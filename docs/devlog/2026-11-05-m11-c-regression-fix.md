@@ -1,6 +1,8 @@
 # M11 片 C 回归修复：活动优先级、resident 与并发停止
 
-> 状态：开发中，尚未交测试专家复验；不进入片 D。
+> 状态：开发侧验收完成，可交测试专家复验；保留已定位的启动饥饿限制，不进入片 D。
+> 尚未正式复验/关卡②/合入；按用户要求暂缓 Linear H-27 同步，不阻塞本轮交付。
+> 本文保留测试时原始哈希；身份重写后的映射见下链本轮报告。
 > 关联：[定位记录](../debug/m11-c-survivor-freeze.md)、
 > [片 C plan](../superpowers/plans/2026-11-04-m11-slice-c-cross-vm-fp.md)、
 > [本轮报告](../reports/2026-11-05-m11-c-regression-fix.md)。
@@ -62,14 +64,15 @@ Kernel panic - not syncing: Oops: Fatal exception in interrupt
 ```
 
 这把 IABT 与 switch-in 失败后的 resident 串用直接对应起来。修复 resident 后连续 6 次
-Linux gate 通过；最终全部修改后的干净树验收尚待执行。
+Linux gate 通过；最终代码 `86e8ad3` 在干净树上又完成两轮全量 gate 与 Linux 三连，见报告。
 
 ## 启动挂死：已定位，保留明确限制
 
-旧 HV 在校准的聚焦启动探测中第 14 次真实挂死（前 13 次通过）：pCPU0 的 VM0/v0 在
-`multi_cpu_stop` 等待排在 pCPU1 的 VM0/v1；pCPU1 的 VM1/v1 在 `csd_lock_wait` /
-`kick_all_cpus_sync` 等待排在 pCPU0 的 VM1/v0。两队列 count=1，AP=0。
-当前 WFE 只跳过，不 yield；这是共享 pCPU 上的协作等待死锁，不是 banner 假阴性。
+旧 HV 在校准的聚焦启动探测中第 14 次真实挂死（前 13 次通过）：pCPU0 current 为 VM0/v0，
+保存的 guest LR 指向 `multi_cpu_stop`，同 VM 的 v1 排在 pCPU1；pCPU1 的 VM1/v1 在
+`csd_lock_wait` / `kick_all_cpus_sync` 等待排在 pCPU0 的 VM1/v0。两队列 count=1。
+before-restore AP 诊断为零，但不是冻结时全部 live AP 的快照。现场支持共享 pCPU 的
+协作等待死锁，不是 banner 假阴性；HV 的 WFE handler 即使可达也只跳过、不 yield。
 
 实际 QEMU trace 证明 WFE 不产生陷阱（4 秒、133 个异常中 WFx=0），故不实施无效的
 WFE handler 修复。无条件 kick 轮转也被架构诊断否决：可能换下刚收到 IPI 的 current，
@@ -86,5 +89,7 @@ IAR 必须返回 spurious（priority 仍 active）。把 AP 恢复临时改为�
 
 本轮不是正式测试专家复验或架构师关卡②。AP 的 6/7 位硬件分支、RK3588 真机尚未运行；
 异步 stop 不承诺 OFF 发布瞬间零 guest 指令，并发 CPU_ON 的完整生命周期协议不在本轮。
-全量 `make test` 已通过 10 个 QEMU 场景；最终干净树 Linux 三连与 Linear 收尾仍待完成。
-当前会话没有可用 Linear CLI / 工具或环境授权，未对远端 H-27 作更新。
+最终干净树：`make test` 两次均 10 场景通过；host 两次均 195＋20 断言与 500000 轮竞争通过；
+Linux gate 连续三次通过。有限次绿色不消除已定位的协作等待饥饿。
+用户已明确暂缓 Linear，同步不再阻塞本轮交付；未对远端 H-27 作更新。
+用户要求恢复同步且接入可用时，再按本轮报告补录，不标记正式验收完成。
