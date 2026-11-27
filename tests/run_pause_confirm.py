@@ -20,6 +20,7 @@ Called by: make test-qemu-pause-confirm.
 """
 import json
 import os
+import shutil
 import socket
 import subprocess
 import sys
@@ -50,6 +51,7 @@ class Qmp:
         self.sock.settimeout(3.0)
         self.sock.connect(path)
         self.buf = b""
+        self.raw = []                     # every raw reply, for the log
         self._read_line()                 # greeting
         self.call("qmp_capabilities")
 
@@ -60,7 +62,9 @@ class Qmp:
                 raise RuntimeError("QMP connection closed")
             self.buf += chunk
         line, self.buf = self.buf.split(b"\n", 1)
-        return json.loads(line.decode())
+        text = line.decode()
+        self.raw.append(text)
+        return json.loads(text)
 
     def call(self, name, args=None):
         msg = {"execute": name}
@@ -183,21 +187,31 @@ def self_test():
         pass
     else:
         raise AssertionError("second target ignored")
+    # A guest-published FAIL phase must abort the wait.
+    try:
+        wait_phase(FakeQmp([PHASE_FAIL] * 2, [7], [1]), PHASE_HOLD, 0.1)
+    except AssertionError:
+        pass
+    else:
+        raise AssertionError("guest PHASE_FAIL not rejected")
     print("pause_confirm self-test PASS")
 
 
-def run_round(env, targets):
-    tmp = tempfile.mkdtemp(prefix="pause-confirm-")
-    sock_path = os.path.join(tmp, "qmp.sock")
-    log_path = os.path.join(tmp, "qemu.log")
+def run_round(env, targets, round_no):
+    log_dir = env.get("PAUSE_CONFIRM_LOG_DIR", "build/pause-confirm-logs")
+    os.makedirs(log_dir, exist_ok=True)
+    sock_dir = tempfile.mkdtemp(prefix="pause-confirm-")
+    sock_path = os.path.join(sock_dir, "qmp.sock")
+    qemu_log_path = os.path.join(log_dir, "round-%d.qemu.log" % round_no)
+    qmp_log_path = os.path.join(log_dir, "round-%d.qmp.log" % round_no)
     env = dict(env)
     env["QEMU_EXTRA_ARGS"] = "-qmp unix:%s,server=on,wait=off" % sock_path
-    log = open(log_path, "w")
+    log = open(qemu_log_path, "w")
     proc = subprocess.Popen(["sh", "scripts/run-qemu.sh"],
                             stdin=subprocess.DEVNULL, stdout=log,
                             stderr=subprocess.STDOUT, env=env)
+    q = None
     try:
-        q = None
         end = time.time() + 10
         while time.time() < end:
             if os.path.exists(sock_path):
@@ -207,7 +221,7 @@ def run_round(env, targets):
                 except OSError:
                     pass
             if proc.poll() is not None:
-                raise AssertionError("QEMU exited early, see %s" % log_path)
+                raise AssertionError("QEMU exited early")
             time.sleep(0.1)
         if q is None:
             raise AssertionError("QMP socket not ready")
@@ -229,13 +243,20 @@ def run_round(env, targets):
         for pa in targets:
             t1, t2 = sample(q, pa, 0.3)
             assert t2 > t1, "target 0x%x did not resume (%d->%d)" % (pa, t1, t2)
+    except Exception as e:
+        raise AssertionError("%s (qemu: %s, qmp: %s)"
+                             % (e, qemu_log_path, qmp_log_path)) from e
     finally:
+        if q is not None:
+            with open(qmp_log_path, "w") as f:
+                f.write("\n".join(q.raw) + "\n")
         proc.terminate()
         try:
             proc.wait(timeout=5)
         except subprocess.TimeoutExpired:
             proc.kill()
         log.close()
+        shutil.rmtree(sock_dir, ignore_errors=True)
 
 
 def main():
@@ -248,7 +269,7 @@ def main():
     for i in range(1, rounds + 1):
         print("pause_confirm round %d/%d" % (i, rounds))
         try:
-            run_round(os.environ, targets)
+            run_round(os.environ, targets, i)
         except AssertionError as e:
             print("FAIL: %s" % e)
             return 1

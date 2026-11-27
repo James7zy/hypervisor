@@ -226,7 +226,7 @@ void SVM_ENTRY _start(void)
     }
     *phase = PHASE_RUNNING;
     {
-        unsigned long until = now() + frq() / 2UL;
+        unsigned long until = now() + frq() * 1UL;
 
         while (now() < until)
             *svc = *svc + 1UL;
@@ -238,6 +238,12 @@ void SVM_ENTRY _start(void)
         int quiesced = 0;
 
         expect(rc == 0L, "pause rc");
+        if (rc != 0L) {
+            /* The external oracle must fail too: publish it, then park. */
+            *phase = PHASE_FAIL;
+            for (;;)
+                ;
+        }
         deadline = now() + frq() * 2UL;
         while (now() < deadline) {
             rc = (long)hvc2(HC_VM_QUERY, peer, &x1);
@@ -267,6 +273,11 @@ void SVM_ENTRY _start(void)
         long rc = (long)hvc2(HC_VM_RESUME, peer, &x1);
 
         expect(rc == 0L, "resume rc");
+        if (rc != 0L) {
+            *phase = PHASE_FAIL;
+            for (;;)
+                ;
+        }
     }
     *phase = PHASE_RESUMED;
 
