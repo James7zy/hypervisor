@@ -344,6 +344,11 @@ HOST_SCHED_SRCS := tests/host/sched_test.c hypervisor/common/vm/vm.c \
     hypervisor/common/sched/sched_q.c hypervisor/common/vm/vcpu_state.c
 
 $(BUILD_DIR)/host/sched_test: $(HOST_SCHED_SRCS) tests/host/host_test.h \
+    hypervisor/include/cpu.h hypervisor/include/percpu.h \
+    hypervisor/include/printk.h hypervisor/include/sched_q.h \
+    hypervisor/include/spinlock.h hypervisor/include/types.h \
+    hypervisor/include/uart.h hypervisor/include/vm.h \
+    hypervisor/include/vm_config.h hypervisor/include/vuart.h \
     hypervisor/include/sched.h hypervisor/include/vcpu_state.h
 	@mkdir -p $(dir $@)
 	$(HOST_CC) $(HOST_TEST_CFLAGS) -Ihypervisor/arch/x86/include \
