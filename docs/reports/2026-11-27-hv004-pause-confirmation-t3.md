@@ -73,8 +73,10 @@ sequenceDiagram
 
 ## 未完成 / 风险
 
-- **未跑 `make test-linux`**：pinned 的 `/tmp/initramfs.cpio.gz` 不在本机（独立复跑同样
-  确认）；本轮改动不触及 Linux 路径，不宣称该门禁通过。
+- `make test-linux`：**通过**。按
+  [Linux gate 重建 devlog](../devlog/2026-11-06-linux-gate-rebuild.md) 重建 initramfs
+  （相对软链，2026-11-27 修订），更新 `tests/linux-gate.sha256` 第 2 行后
+  `boot/topology/console: PASS`、`Linux XVM PASS`。Image 哈希未变。
 - **rc 故障注入**：`pause_fault` 让 Service 暂停自己（被拒），guest 发布 `PHASE_FAIL`，
   `test-qemu-pause-fault` 反转 runner 退出码，断言 oracle 确实判红。RESUME 错误未单独
   注入，走同一 `PHASE_FAIL` 路径。
