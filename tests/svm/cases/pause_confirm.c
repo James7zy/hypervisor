@@ -79,6 +79,30 @@ static void expect(int ok, const char *what)
     svm_puts("\n");
 }
 
+#ifdef PAUSE_CONFIRM_TIMER
+/*
+ * Timer/block/wake target (scene 2): each virtual-timer tick wakes WFI and
+ * publishes progress. A pause that lets that wake bypass the entry gate
+ * would keep changing the target counter during HOLD.
+ */
+void svm_irq_handler(void)
+{
+    unsigned long iar;
+    unsigned long f;
+
+    __asm__ volatile("mrs %0, ICC_IAR1_EL1" : "=r"(iar));
+    if ((iar & 0xFFFFFFUL) == 27UL) {
+        __asm__ volatile("mrs %0, CNTFRQ_EL0" : "=r"(f));
+        __asm__ volatile("msr CNTV_TVAL_EL0, %0" :: "r"(f / 50UL));
+        __asm__ volatile("msr CNTV_CTL_EL0, %0" :: "r"(1UL));
+        __asm__ volatile("isb");
+    }
+    __asm__ volatile("msr ICC_EOIR1_EL1, %0" :: "r"(iar));
+    __asm__ volatile("msr ICC_DIR_EL1, %0"   :: "r"(iar));
+    __asm__ volatile("isb");
+}
+#endif
+
 void SVM_ENTRY _start(void)
 {
     volatile unsigned long *phase = (volatile unsigned long *)COUNTER_IPA;
@@ -115,8 +139,25 @@ void SVM_ENTRY _start(void)
         volatile unsigned long *tgt =
             (volatile unsigned long *)(COUNTER_IPA + 0x10UL);
 
+#ifdef PAUSE_CONFIRM_TIMER
+        svm_gic_el1_init();
+        {
+            unsigned long f;
+
+            __asm__ volatile("mrs %0, CNTFRQ_EL0" : "=r"(f));
+            __asm__ volatile("msr CNTV_TVAL_EL0, %0" :: "r"(f / 50UL));
+            __asm__ volatile("msr CNTV_CTL_EL0, %0" :: "r"(1UL));
+            __asm__ volatile("isb");
+        }
+        __asm__ volatile("msr daifclr, #2");
+        for (;;) {
+            __asm__ volatile("wfi");
+            *tgt = *tgt + 1UL;
+        }
+#else
         for (;;)
             *tgt = *tgt + 1UL;
+#endif
     }
 
     /* Service: drive one pause/hold/resume cycle, then keep breathing. */

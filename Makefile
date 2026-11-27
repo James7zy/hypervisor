@@ -125,7 +125,7 @@ SVM_CFLAGS := -ffreestanding -nostdlib -nostartfiles -fno-pic -fno-pie \
               -Wall -Wextra -Werror -O2 -g -Ihypervisor/include
 # Bare-metal SVM test guests: one shared runtime, one binary per case
 # (tests/svm/cases/<case>.c -> $(BUILD_DIR)/svm/svm-<case>.bin).
-SVM_CASES  := basic vtimer vm1 traps psci ctxsw preempt hcall s2fault pause_confirm pause_smp
+SVM_CASES  := basic vtimer vm1 traps psci ctxsw preempt hcall s2fault pause_confirm pause_smp pause_timer
 SVM_BINS   := $(SVM_CASES:%=$(BUILD_DIR)/svm/svm-%.bin)
 SVM_COMMON := tests/svm/svm_lib.c tests/svm/svm_vectors.S
 
@@ -136,6 +136,7 @@ HOST_CC    := cc
 	test-qemu-traps test-qemu-psci test-qemu-dual test-qemu-shell \
 	test-qemu-ctxsw test-qemu-preempt test-qemu-hcall test-qemu-pause-confirm \
 	test-qemu-pause-confirm-xvm2 test-qemu-hcall-xvm2 test-qemu-pause-smp \
+	test-qemu-pause-timer \
 	test-qemu-s2fault test-qemu-s2bounds \
 	test-linux test-x86-stub test guest
 
@@ -531,6 +532,15 @@ test-qemu-pause-smp:
 	    sh tests/run_svm_test.sh tests/svm/expect/pause_smp.txt; \
 	done
 
+# HV-004 T3 scenario 2: timer/block/wake target on the shared-core profile.
+# A virtual-timer wake must not bypass the pause entry gate.
+test-qemu-pause-timer:
+	$(MAKE) BUILD_DIR=$(PAUSE_CONFIRM_XVM2_BUILD_DIR) HV_GUEST=svm_xvm2 all svm
+	HYPERVISOR_ELF=$(PAUSE_CONFIRM_XVM2_BUILD_DIR)/hypervisor.elf \
+	SVM_BIN=$(PAUSE_CONFIRM_XVM2_BUILD_DIR)/svm/svm-pause_timer.bin \
+	SVM_BIN2=$(PAUSE_CONFIRM_XVM2_BUILD_DIR)/svm/svm-pause_timer.bin \
+	python3 -B tests/run_pause_confirm.py
+
 # HV-011/HV-012: a guest's own Stage-2 fault parks that vCPU, not the pCPU.
 # It runs on the 2x2-on-2 profile because VM1's vCPU0 must share pCPU0 with the
 # faulting VM0 vCPU0 -- that is the only way the log proves the pCPU survived.
@@ -597,7 +607,7 @@ test-qemu-s2perm:
 	    sh tests/run_s2perm_test.sh $$probe $(S2PERM_BUILD_DIR)/s2perm-$$probe.log; \
 	done
 
-test: check-arch-boundary test-x86-stub check-offsets check-offsets-target test-qemu test-qemu-vtimer test-qemu-traps test-qemu-psci test-qemu-dual test-qemu-shell test-qemu-vspi test-qemu-ctxsw test-qemu-preempt test-qemu-xvm test-qemu-xvm2 test-qemu-hcall test-qemu-pause-confirm test-qemu-pause-confirm-xvm2 test-qemu-hcall-xvm2 test-qemu-pause-smp test-qemu-s2fault test-qemu-s2bounds test-qemu-s2perm
+test: check-arch-boundary test-x86-stub check-offsets check-offsets-target test-qemu test-qemu-vtimer test-qemu-traps test-qemu-psci test-qemu-dual test-qemu-shell test-qemu-vspi test-qemu-ctxsw test-qemu-preempt test-qemu-xvm test-qemu-xvm2 test-qemu-hcall test-qemu-pause-confirm test-qemu-pause-confirm-xvm2 test-qemu-hcall-xvm2 test-qemu-pause-smp test-qemu-pause-timer test-qemu-s2fault test-qemu-s2bounds test-qemu-s2perm
 
 # Linux gate (slice D): two real Linux VMs on the 2x2-on-2 shared-pCPU
 # topology in one command. The Image and the initramfs are BUILD PRODUCTS
