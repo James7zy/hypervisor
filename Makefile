@@ -498,6 +498,7 @@ test-qemu-pause-confirm: test-svm-dual-build
 	HYPERVISOR_ELF=$(TEST_DUAL_BUILD_DIR)/hypervisor.elf \
 	SVM_BIN=$(TEST_DUAL_BUILD_DIR)/svm/svm-pause_confirm.bin \
 	SVM_BIN2=$(TEST_DUAL_BUILD_DIR)/svm/svm-pause_confirm.bin \
+	PAUSE_CONFIRM_LOG_DIR=build/pause-confirm-logs/dual \
 	python3 -B tests/run_pause_confirm.py
 
 # Same oracle on the 2x2-on-2 profile: both VMs share pCPU0/1, so the target
@@ -508,6 +509,7 @@ test-qemu-pause-confirm-xvm2:
 	HYPERVISOR_ELF=$(PAUSE_CONFIRM_XVM2_BUILD_DIR)/hypervisor.elf \
 	SVM_BIN=$(PAUSE_CONFIRM_XVM2_BUILD_DIR)/svm/svm-pause_confirm.bin \
 	SVM_BIN2=$(PAUSE_CONFIRM_XVM2_BUILD_DIR)/svm/svm-pause_confirm.bin \
+	PAUSE_CONFIRM_LOG_DIR=build/pause-confirm-logs/xvm2 \
 	python3 -B tests/run_pause_confirm.py
 
 # Same hcall scenario on the shared-core profile: pause/resume, reject and
@@ -539,6 +541,7 @@ test-qemu-pause-timer:
 	HYPERVISOR_ELF=$(PAUSE_CONFIRM_XVM2_BUILD_DIR)/hypervisor.elf \
 	SVM_BIN=$(PAUSE_CONFIRM_XVM2_BUILD_DIR)/svm/svm-pause_timer.bin \
 	SVM_BIN2=$(PAUSE_CONFIRM_XVM2_BUILD_DIR)/svm/svm-pause_timer.bin \
+	PAUSE_CONFIRM_LOG_DIR=build/pause-confirm-logs/timer \
 	python3 -B tests/run_pause_confirm.py
 
 # HV-004 T3 scenario 2: two target vCPUs (the target CPU_ONs its secondary);
@@ -546,6 +549,7 @@ test-qemu-pause-timer:
 test-qemu-pause-dual:
 	$(MAKE) BUILD_DIR=$(PAUSE_CONFIRM_XVM2_BUILD_DIR) HV_GUEST=svm_xvm2 all svm
 	PAUSE_CONFIRM_COUNTERS=2 \
+	PAUSE_CONFIRM_LOG_DIR=build/pause-confirm-logs/dual-vcpu \
 	HYPERVISOR_ELF=$(PAUSE_CONFIRM_XVM2_BUILD_DIR)/hypervisor.elf \
 	SVM_BIN=$(PAUSE_CONFIRM_XVM2_BUILD_DIR)/svm/svm-pause_dual.bin \
 	SVM_BIN2=$(PAUSE_CONFIRM_XVM2_BUILD_DIR)/svm/svm-pause_dual.bin \
