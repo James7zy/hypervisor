@@ -89,8 +89,9 @@ sequenceDiagram
   异步生效、不造 `enum vm_state`」的方向仍然有效。
 - 验证边界：host 确定性交错测试覆盖代次、ack、entry 门与 QUERY 双读；`make test` 的
   `hcall` 场景在 `svm_dual` 上观察 bit33（含从未 CPU_ON 的 OFF secondary 经空闲核 ack）
-  以及 RESUME 后 bit33 清除。T3 场景 1 的外部 QMP 物理进度 oracle 已接入 `make test`
-  （读目标真实 backing PA：HOLD 期间目标计数冻结而 Service 计数持续增长，恢复后目标继续）。
-  **尚未完成**：T3 场景 2（`svm_xvm2` 共享核/timer 阻塞唤醒）与场景 3（共享核并发控制/
-  CPU_ON/拒绝路径）的独立 oracle，以及九次专用启动矩阵中其余六次。
+  以及 RESUME 后 bit33 清除。外部 QMP 物理进度 oracle 已接入 `make test`：`svm_dual`
+  （专用 pCPU）与 `svm_xvm2`（2x2-on-2 共享核）各跑三轮，读目标真实 backing PA 证明
+  HOLD 期间目标计数冻结而 Service 计数持续增长、恢复后目标继续。
+  **尚未完成**：场景 2 的 timer/block/wake 分阶段部分、场景 3（共享核并发控制/CPU_ON/
+  拒绝路径）的独立 oracle，以及九次专用启动矩阵的完整闭合。
 - 代次耗尽、CAS 输家与迟到旧 ack 的硬件路径由 host 交错矩阵覆盖；QEMU 不声称穷尽并发。

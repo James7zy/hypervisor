@@ -135,6 +135,7 @@ HOST_CC    := cc
 	test-svm-build test-svm-dual-build test-qemu test-qemu-vtimer \
 	test-qemu-traps test-qemu-psci test-qemu-dual test-qemu-shell \
 	test-qemu-ctxsw test-qemu-preempt test-qemu-hcall test-qemu-pause-confirm \
+	test-qemu-pause-confirm-xvm2 \
 	test-qemu-s2fault test-qemu-s2bounds \
 	test-linux test-x86-stub test guest
 
@@ -498,6 +499,16 @@ test-qemu-pause-confirm: test-svm-dual-build
 	SVM_BIN2=$(TEST_DUAL_BUILD_DIR)/svm/svm-pause_confirm.bin \
 	python3 -B tests/run_pause_confirm.py
 
+# Same oracle on the 2x2-on-2 profile: both VMs share pCPU0/1, so the target
+# freezing while the Service advances also covers the shared safe point.
+PAUSE_CONFIRM_XVM2_BUILD_DIR := build/test-pause-xvm2
+test-qemu-pause-confirm-xvm2:
+	$(MAKE) BUILD_DIR=$(PAUSE_CONFIRM_XVM2_BUILD_DIR) HV_GUEST=svm_xvm2 all svm
+	HYPERVISOR_ELF=$(PAUSE_CONFIRM_XVM2_BUILD_DIR)/hypervisor.elf \
+	SVM_BIN=$(PAUSE_CONFIRM_XVM2_BUILD_DIR)/svm/svm-pause_confirm.bin \
+	SVM_BIN2=$(PAUSE_CONFIRM_XVM2_BUILD_DIR)/svm/svm-pause_confirm.bin \
+	python3 -B tests/run_pause_confirm.py
+
 # HV-011/HV-012: a guest's own Stage-2 fault parks that vCPU, not the pCPU.
 # It runs on the 2x2-on-2 profile because VM1's vCPU0 must share pCPU0 with the
 # faulting VM0 vCPU0 -- that is the only way the log proves the pCPU survived.
@@ -564,7 +575,7 @@ test-qemu-s2perm:
 	    sh tests/run_s2perm_test.sh $$probe $(S2PERM_BUILD_DIR)/s2perm-$$probe.log; \
 	done
 
-test: check-arch-boundary test-x86-stub check-offsets check-offsets-target test-qemu test-qemu-vtimer test-qemu-traps test-qemu-psci test-qemu-dual test-qemu-shell test-qemu-vspi test-qemu-ctxsw test-qemu-preempt test-qemu-xvm test-qemu-xvm2 test-qemu-hcall test-qemu-pause-confirm test-qemu-s2fault test-qemu-s2bounds test-qemu-s2perm
+test: check-arch-boundary test-x86-stub check-offsets check-offsets-target test-qemu test-qemu-vtimer test-qemu-traps test-qemu-psci test-qemu-dual test-qemu-shell test-qemu-vspi test-qemu-ctxsw test-qemu-preempt test-qemu-xvm test-qemu-xvm2 test-qemu-hcall test-qemu-pause-confirm test-qemu-pause-confirm-xvm2 test-qemu-s2fault test-qemu-s2bounds test-qemu-s2perm
 
 # Linux gate (slice D): two real Linux VMs on the 2x2-on-2 shared-pCPU
 # topology in one command. The Image and the initramfs are BUILD PRODUCTS
