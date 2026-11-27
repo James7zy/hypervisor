@@ -110,6 +110,12 @@ static unsigned long paused_bit(unsigned long x1)
     return (x1 & HC_VM_QUERY_PAUSED) != 0;
 }
 
+/* bit 33: execution quiesced -- every affinity pCPU acked the same epoch. */
+static unsigned long quiesced_bit(unsigned long x1)
+{
+    return (x1 & HC_VM_QUERY_EXEC_QUIESCED) != 0;
+}
+
 /*
  * Guest output is byte-at-a-time, so two VMs printing at once interleave
  * mid-line and no expect line would match; a hypervisor printk in the middle
@@ -285,6 +291,32 @@ void SVM_ENTRY _start(void)
         expect(rc == 0L, "paused query rc");
         expect(paused_bit(x1) == 1UL, "peer paused bit");
 
+        /*
+         * bit33 (EXEC_QUIESCED) is what the confirmation adds over the plain
+         * pause flag: it only goes high once BOTH affinity pCPUs acked the
+         * same epoch -- the running target at its safe point, AND the
+         * never-run OFF secondary on its own pCPU through the no-timer idle
+         * path. Poll with a budget so a missing ack fails the scenario
+         * instead of hanging it.
+         */
+        {
+            unsigned long deadline = now() + frq() * 2UL;
+            unsigned long quiesced = 0UL;
+
+            while (now() < deadline) {
+                rc = (long)hvc2(HC_VM_QUERY, peer, &x1);
+                if (rc == 0L && quiesced_bit(x1)) {
+                    quiesced = 1UL;
+                    break;
+                }
+            }
+            mark(self);
+            svm_puts("peer quiesced=");
+            put_dec(quiesced);
+            svm_puts("\n");
+            expect(quiesced == 1UL, "peer quiesced bit");
+        }
+
         wait_ms(2000UL);   /* the freeze the guest has to notice */
 
         mark(self);
@@ -298,8 +330,12 @@ void SVM_ENTRY _start(void)
         svm_puts("peer paused after resume=");
         rc = (long)hvc2(HC_VM_QUERY, peer, &x1);
         put_dec(paused_bit(x1));
+        svm_puts(" quiesced=");
+        put_dec(quiesced_bit(x1));
         svm_puts("\n");
         expect(rc == 0L && paused_bit(x1) == 0UL, "peer resumed");
+        /* RESUME revokes the confirmation immediately: bit33 cannot outlive it. */
+        expect(quiesced_bit(x1) == 0UL, "peer unquiesced after resume");
 
         /* Already resumed: EBUSY (-5), not a silent OK. */
         mark(self);
