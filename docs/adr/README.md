@@ -120,3 +120,14 @@ was first described in a spec. ADRs are the durable, indexed source of truth for
 | [0015](0015-arch-boundary-core-vs-arch.md) | arch/ 以外的代码只能通过 `*_arch_*` 钩子访问架构层 | Accepted (M11 前置);修订 0003 的偏移宏位置 |
 | [0016](0016-acrn-model-roadmap-decisions.md) | 路线图按 ACRN 模型排序:QEMU 优先、调度器紧随多 VM、virtio 后端只写一次 | Accepted (M10–M15 排序);第 2 条与 SMMU 推迟被 0017 修订 |
 | [0017](0017-el2-hardening-before-scheduler-and-passthrough-milestone.md) | 先给 EL2 加固再做调度器,并把设备直通单独排成 M16 | Accepted (M11 前置 A/B,M11–M16);修订 0016 |
+| [0018](0018-cooperative-yield-before-preemption.md) | 协作式让出先于抢占：调度即运行循环，不做 C 栈切换 | Accepted (M11 B1) |
+| [0019](0019-two-layer-state-division.md) | 两层状态划分：汇编每异常存 GPR 帧，C 每切换存 EL1/vGIC/vtimer | Accepted (M11 B2) |
+| [0020](0020-eager-fp-simd-save.md) | FP/SIMD 急切保存先于惰性陷阱 | Accepted (M11 C) |
+| [0021](0021-time-slice-preemption-in-the-run-loop.md) | 时间片抢占：tick 在 run loop 消费，不在中断上下文切换 | Accepted (M11 D) |
+| [0022](0022-hypercall-abi-vendor-range-table-dispatch.md) | Hypercall ABI：SMCCC vendor 号段、表分发、身份只来自 vCPU | Accepted (H1/HV-005) |
+| [0023](0023-vm-pause-is-a-scheduling-predicate.md) | VM 暂停是调度判据，不是停 guest（异步生效） | Accepted (HV-004 第一刀);语义由 0028 取代 |
+| [0024](0024-device-model-reuse-acrn-contract.md) | DM 复用策略：契约对齐 ACRN，代码后期只 vendor virtio 后端 | Accepted (跨里程碑) |
+| [0025](0025-stage2-allocator-and-vcpu-scoped-fault.md) | Stage-2 表由分配器建，fault 只停 vCPU | Partially superseded by 0026；fault 补充见 0027 |
+| [0026](0026-initial-stage2-ram-authorization.md) | 初始 Stage-2 RAM 映射不得超出 VM 配置授权 | Accepted (XL-003 HV 侧) |
+| [0027](0027-abort-classification-and-startup-permissions.md) | 先分类 abort，再允许 MMIO；以 guest 负向访问验证启动前权限 | Accepted (HV-012) |
+| [0028](0028-pause-request-vs-execution-confirmation.md) | 暂停的三种语义：请求、执行确认、资源静止 | Accepted (HV-004 第二刀);T3 QMP oracle 待补 |
