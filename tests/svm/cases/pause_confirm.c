@@ -233,7 +233,13 @@ void SVM_ENTRY _start(void)
     }
 
     {
+#ifdef PAUSE_CONFIRM_FAULT
+        /* Controlled red: self-pause is rejected (HC_EINVAL), so the guest
+         * publishes PHASE_FAIL and the external oracle must fail. */
+        long rc = (long)hvc2(HC_VM_PAUSE, self, &x1);
+#else
         long rc = (long)hvc2(HC_VM_PAUSE, peer, &x1);
+#endif
         unsigned long deadline;
         int quiesced = 0;
 
