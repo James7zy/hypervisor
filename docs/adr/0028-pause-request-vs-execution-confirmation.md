@@ -91,7 +91,8 @@ sequenceDiagram
   `hcall` 场景在 `svm_dual` 上观察 bit33（含从未 CPU_ON 的 OFF secondary 经空闲核 ack）
   以及 RESUME 后 bit33 清除。外部 QMP 物理进度 oracle 已接入 `make test`：`svm_dual`
   （专用 pCPU）与 `svm_xvm2`（2x2-on-2 共享核）各跑三轮，读目标真实 backing PA 证明
-  HOLD 期间目标计数冻结而 Service 计数持续增长、恢复后目标继续。
-  **尚未完成**：场景 2 的 timer/block/wake 分阶段部分、场景 3（共享核并发控制/CPU_ON/
-  拒绝路径）的独立 oracle，以及九次专用启动矩阵的完整闭合。
+  HOLD 期间目标计数冻结而 Service 计数持续增长、恢复后目标继续。场景 3 的功能冒烟
+  （两个 Service vCPU、暂停/恢复与重复拒绝）在 `svm_xvm2` 上跑三轮。
+  **尚未完成**：场景 2 的 timer/block/wake 分阶段部分；场景 3 的确定性 CPU_ON/pause
+  竞态由 host 交错测试承担，QEMU 侧不重复证明。
 - 代次耗尽、CAS 输家与迟到旧 ack 的硬件路径由 host 交错矩阵覆盖；QEMU 不声称穷尽并发。

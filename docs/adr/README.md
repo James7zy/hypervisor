@@ -130,4 +130,4 @@ was first described in a spec. ADRs are the durable, indexed source of truth for
 | [0025](0025-stage2-allocator-and-vcpu-scoped-fault.md) | Stage-2 表由分配器建，fault 只停 vCPU | Partially superseded by 0026；fault 补充见 0027 |
 | [0026](0026-initial-stage2-ram-authorization.md) | 初始 Stage-2 RAM 映射不得超出 VM 配置授权 | Accepted (XL-003 HV 侧) |
 | [0027](0027-abort-classification-and-startup-permissions.md) | 先分类 abort，再允许 MMIO；以 guest 负向访问验证启动前权限 | Accepted (HV-012) |
-| [0028](0028-pause-request-vs-execution-confirmation.md) | 暂停的三种语义：请求、执行确认、资源静止 | Accepted (HV-004 第二刀);QMP oracle 覆盖 dual + 共享核，场景 2 分阶段/场景 3 待补 |
+| [0028](0028-pause-request-vs-execution-confirmation.md) | 暂停的三种语义：请求、执行确认、资源静止 | Accepted (HV-004 第二刀);dual/共享核 oracle 各三轮，场景 2 分阶段待补 |
