@@ -40,6 +40,12 @@ initramfs 起两个真实 VM，验证 2×2-on-2 共享拓扑下 vtimer、跨 VM 
    > 里"三 gate 全绿"那一次用的镜像不是这份配方产出的 `addf42a`**，两者不是同一个文件；
    > 当天结论在引擎上仍成立，但该段的口径以本修订为准。
 
+   > **2026-11-27 修订（HV-004 T3 复验）**：本机 busybox 的 `busybox --install -s .` 生成的是
+   > 指向构建目录绝对路径的软链（`bin/sh -> /tmp/ir/bin/busybox`），initramfs 进 guest 后
+   > 全部悬空，内核报 `No working init found`。改用相对软链：
+   > `for app in $(./busybox --list); do ln -sf busybox "$app"; done`。
+   > 重建后的镜像 sha256 已更新到 `tests/linux-gate.sha256` 第 2 行。
+
 3. guest DTB + hypervisor ELF：
 
    ```sh
