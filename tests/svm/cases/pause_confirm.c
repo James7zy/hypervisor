@@ -22,7 +22,9 @@
  * image at the base and the guest stack at the top):
  *   phase   @ IPA 0x40300000  (+0x00)  Service writes
  *   service @ IPA 0x40300000  (+0x08)  Service writes
- *   target  @ IPA 0x40300010  (-+0x10) target writes
+ *   target  @ IPA 0x40300010  (+0x10)  target vCPU0 writes
+ *   target2 @ IPA 0x40300000  (+0x18)  target secondary writes
+ *                                       (PAUSE_CONFIRM_TWO variant only)
  * VM0 backs this page at PA 0x40300000, VM1 at PA 0xC0300000.
  *
  * Run: make test-qemu-pause-confirm   (external runner, not the expect-file
