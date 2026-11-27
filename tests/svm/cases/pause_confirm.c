@@ -33,6 +33,7 @@
 #include <hypercall.h>
 
 #define PROBE_VMS 4
+#define PSCI_CPU_ON_64 0xC4000003UL
 
 #define COUNTER_IPA 0x40300000UL
 #define PHASE_INIT     0UL
@@ -103,6 +104,36 @@ void svm_irq_handler(void)
 }
 #endif
 
+#ifdef PAUSE_CONFIRM_TWO
+/*
+ * Two-vCPU target (scene 2): the target's secondary spins on its own counter
+ * so the oracle can require BOTH target vCPUs to freeze during HOLD.
+ */
+static volatile unsigned long sec_flag;
+static unsigned char sec_stack[0x4000] __attribute__((aligned(16), used));
+
+static void sec_main(void) __attribute__((used));
+static void sec_main(void)
+{
+    volatile unsigned long *tgt2 =
+        (volatile unsigned long *)(COUNTER_IPA + 0x18UL);
+
+    sec_flag = 1UL;
+    for (;;)
+        *tgt2 = *tgt2 + 1UL;
+}
+
+extern char pause_two_entry[];
+__asm__(
+    ".global pause_two_entry\n"
+    "pause_two_entry:\n"
+    "   msr daifset, #0xf\n"
+    "   ldr x0, =sec_stack + 0x4000\n"
+    "   mov sp, x0\n"
+    "   b sec_main\n"
+);
+#endif
+
 void SVM_ENTRY _start(void)
 {
     volatile unsigned long *phase = (volatile unsigned long *)COUNTER_IPA;
@@ -138,6 +169,17 @@ void SVM_ENTRY _start(void)
          */
         volatile unsigned long *tgt =
             (volatile unsigned long *)(COUNTER_IPA + 0x10UL);
+
+#ifdef PAUSE_CONFIRM_TWO
+        {
+            unsigned long spins = 200000000UL;
+
+            (void)svm_hvc4(PSCI_CPU_ON_64, 1UL,
+                           (unsigned long)pause_two_entry, 0UL);
+            while (sec_flag != 1UL && --spins)
+                ;
+        }
+#endif
 
 #ifdef PAUSE_CONFIRM_TIMER
         svm_gic_el1_init();

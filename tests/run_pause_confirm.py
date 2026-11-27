@@ -29,6 +29,7 @@ import time
 PHASE_PA = 0x40300000
 SVC_PA = 0x40300008
 TGT_PA = 0xC0300010
+TGT2_PA = 0xC0300018
 PHASE_RUNNING = 1
 PHASE_HOLD = 2
 PHASE_RESUMED = 3
@@ -98,16 +99,18 @@ def sample(q, pa, hold_s=0.15):
     return a, q.read_u64(pa)
 
 
-def check_hold(q, hold_s=0.15):
-    """The P1 claim: target frozen, Service alive, same published window."""
+def check_hold(q, targets, hold_s=0.15):
+    """The P1 claim: every target frozen, Service alive, same window."""
     p_before = q.read_u64(PHASE_PA)
-    t1, t2 = sample(q, TGT_PA, hold_s)
+    pairs = [sample(q, pa, hold_s) for pa in targets]
     s1, s2 = sample(q, SVC_PA, hold_s)
     p_after = q.read_u64(PHASE_PA)
     if not (p_before == PHASE_HOLD and p_after == PHASE_HOLD):
         raise AssertionError("HOLD window ended mid-sample")
-    if t1 != t2:
-        raise AssertionError("target advanced during HOLD (%d->%d)" % (t1, t2))
+    for pa, (a, b) in zip(targets, pairs):
+        if a != b:
+            raise AssertionError("target 0x%x advanced during HOLD (%d->%d)"
+                                 % (pa, a, b))
     if not s2 > s1:
         raise AssertionError("service did not advance during HOLD (%d->%d)"
                              % (s1, s2))
@@ -116,10 +119,11 @@ def check_hold(q, hold_s=0.15):
 class FakeQmp:
     """Canned physical memory for the self-test; no QEMU, no sleeping."""
 
-    def __init__(self, phase, target, service):
+    def __init__(self, phase, target, service, target2=None):
         self.phase = list(phase)
         self.target = list(target)
         self.service = list(service)
+        self.target2 = list(target2) if target2 is not None else None
 
     def _next(self, seq):
         return seq.pop(0) if len(seq) > 1 else seq[0]
@@ -129,6 +133,8 @@ class FakeQmp:
             return self._next(self.phase)
         if pa == TGT_PA:
             return self._next(self.target)
+        if pa == TGT2_PA and self.target2 is not None:
+            return self._next(self.target2)
         if pa == SVC_PA:
             return self._next(self.service)
         raise AssertionError("unexpected PA 0x%x" % pa)
@@ -144,17 +150,19 @@ def self_test():
         raise AssertionError("parser accepted garbage")
 
     # Target frozen, Service alive, stable phase: the oracle passes.
-    check_hold(FakeQmp([PHASE_HOLD] * 3, [7, 7, 7], [1, 2, 3]), 0)
+    check_hold(FakeQmp([PHASE_HOLD] * 3, [7, 7, 7], [1, 2, 3]), [TGT_PA], 0)
     # Whole-machine stop: Service frozen too -- must not pass.
     try:
-        check_hold(FakeQmp([PHASE_HOLD] * 3, [7, 7, 7], [5, 5, 5]), 0)
+        check_hold(FakeQmp([PHASE_HOLD] * 3, [7, 7, 7], [5, 5, 5]),
+                   [TGT_PA], 0)
     except AssertionError:
         pass
     else:
         raise AssertionError("whole-machine stop accepted as target freeze")
     # Target still running: must not pass.
     try:
-        check_hold(FakeQmp([PHASE_HOLD] * 3, [7, 8, 9], [1, 2, 3]), 0)
+        check_hold(FakeQmp([PHASE_HOLD] * 3, [7, 8, 9], [1, 2, 3]),
+                   [TGT_PA], 0)
     except AssertionError:
         pass
     else:
@@ -162,15 +170,23 @@ def self_test():
     # Window ended mid-sample: must not pass.
     try:
         check_hold(FakeQmp([PHASE_HOLD, PHASE_RESUMED, PHASE_RESUMED],
-                           [7, 8, 9], [1, 2, 3]), 0)
+                           [7, 8, 9], [1, 2, 3]), [TGT_PA], 0)
     except AssertionError:
         pass
     else:
         raise AssertionError("stale HOLD accepted")
+    # Two targets: the second one still advancing must fail.
+    try:
+        check_hold(FakeQmp([PHASE_HOLD] * 3, [7, 7, 7], [1, 2, 3],
+                           [4, 5, 6]), [TGT_PA, TGT2_PA], 0)
+    except AssertionError:
+        pass
+    else:
+        raise AssertionError("second target ignored")
     print("pause_confirm self-test PASS")
 
 
-def run_round(env):
+def run_round(env, targets):
     tmp = tempfile.mkdtemp(prefix="pause-confirm-")
     sock_path = os.path.join(tmp, "qmp.sock")
     log_path = os.path.join(tmp, "qemu.log")
@@ -196,20 +212,23 @@ def run_round(env):
         if q is None:
             raise AssertionError("QMP socket not ready")
 
-        # Before pause: both sides advance.
+        # Before pause: every target and the Service advance.
         wait_phase(q, PHASE_RUNNING, 20)
-        t1, t2 = sample(q, TGT_PA)
+        for pa in targets:
+            t1, t2 = sample(q, pa)
+            assert t2 > t1, \
+                "target 0x%x did not advance before pause (%d->%d)" % (pa, t1, t2)
         s1, s2 = sample(q, SVC_PA)
-        assert t2 > t1, "target did not advance before pause (%d->%d)" % (t1, t2)
         assert s2 > s1, "service did not advance before pause (%d->%d)" % (s1, s2)
 
         wait_phase(q, PHASE_HOLD, 10)
-        check_hold(q)
+        check_hold(q, targets)
 
-        # After resume: target advances again.
+        # After resume: every target advances again.
         wait_phase(q, PHASE_RESUMED, 10)
-        t1, t2 = sample(q, TGT_PA, 0.3)
-        assert t2 > t1, "target did not resume (%d->%d)" % (t1, t2)
+        for pa in targets:
+            t1, t2 = sample(q, pa, 0.3)
+            assert t2 > t1, "target 0x%x did not resume (%d->%d)" % (pa, t1, t2)
     finally:
         proc.terminate()
         try:
@@ -224,10 +243,12 @@ def main():
         self_test()
         return 0
     rounds = int(os.environ.get("PAUSE_CONFIRM_ROUNDS", "3"))
+    two = os.environ.get("PAUSE_CONFIRM_COUNTERS", "1") == "2"
+    targets = [TGT_PA, TGT2_PA] if two else [TGT_PA]
     for i in range(1, rounds + 1):
         print("pause_confirm round %d/%d" % (i, rounds))
         try:
-            run_round(os.environ)
+            run_round(os.environ, targets)
         except AssertionError as e:
             print("FAIL: %s" % e)
             return 1
