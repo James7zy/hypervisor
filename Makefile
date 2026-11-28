@@ -426,7 +426,15 @@ $(BUILD_DIR)/host/data_abort_test: $(HOST_ABORT_SRCS) tests/host/host_test.h \
 	$(HOST_CC) $(HOST_TEST_CFLAGS) -Ihypervisor/arch/arm64/include \
 	    -Ihypervisor/arch/arm64/vmexit -o $@ $(HOST_ABORT_SRCS)
 
-host-test: $(BUILD_DIR)/host/pause_confirmation_test $(BUILD_DIR)/host/data_abort_test $(BUILD_DIR)/host/host_test $(BUILD_DIR)/host/sched_test $(BUILD_DIR)/host/vcpu_state_race_test $(BUILD_DIR)/host/hypercall_test $(BUILD_DIR)/host/s2_test $(BUILD_DIR)/host/stage2_build_linux_test $(BUILD_DIR)/host/stage2_build_svm_test
+HOST_INSN_DECODE_SRCS := tests/host/insn_decode_test.c \
+    hypervisor/common/io/insn_decode.c
+
+$(BUILD_DIR)/host/insn_decode_test: $(HOST_INSN_DECODE_SRCS) tests/host/host_test.h \
+    hypervisor/include/insn_decode.h hypervisor/include/types.h
+	@mkdir -p $(dir $@)
+	$(HOST_CC) $(HOST_TEST_CFLAGS) -o $@ $(HOST_INSN_DECODE_SRCS)
+
+host-test: $(BUILD_DIR)/host/pause_confirmation_test $(BUILD_DIR)/host/data_abort_test $(BUILD_DIR)/host/host_test $(BUILD_DIR)/host/sched_test $(BUILD_DIR)/host/vcpu_state_race_test $(BUILD_DIR)/host/hypercall_test $(BUILD_DIR)/host/s2_test $(BUILD_DIR)/host/stage2_build_linux_test $(BUILD_DIR)/host/stage2_build_svm_test $(BUILD_DIR)/host/insn_decode_test
 	$(BUILD_DIR)/host/pause_confirmation_test
 	$(BUILD_DIR)/host/data_abort_test
 	$(BUILD_DIR)/host/host_test
@@ -436,6 +444,7 @@ host-test: $(BUILD_DIR)/host/pause_confirmation_test $(BUILD_DIR)/host/data_abor
 	$(BUILD_DIR)/host/s2_test
 	$(BUILD_DIR)/host/stage2_build_linux_test
 	$(BUILD_DIR)/host/stage2_build_svm_test
+	$(BUILD_DIR)/host/insn_decode_test
 	sh tests/check_svm_output_test.sh
 	python3 -B tests/check_s2perm_output_test.py
 
