@@ -428,6 +428,7 @@ static void test_forwarding(void)
     TEST_ASSERT(tvcpu.io_wait.rt == 3);
     TEST_ASSERT(!tvcpu.io_wait.is_write);
     TEST_ASSERT(put_calls == 1);
+    TEST_ASSERT(tvcpu.stats.mmio == 1);   /* HV-022: forwarded MMIO counted */
     slot = &page->slot[0];
     TEST_ASSERT(io_req_state(slot) == ACRN_IOREQ_STATE_PENDING);
     TEST_ASSERT(slot->reqs.mmio.address == 0x09010000ULL);
