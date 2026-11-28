@@ -17,10 +17,25 @@
  */
 #include "../svm_lib.h"
 
+/* The secondary pCPUs print their online lines while this vCPU starts; a
+ * character-level interleave would break the fixed-string expect. Let them
+ * finish before writing the banner. */
+static void settle(void)
+{
+    unsigned long start, freq, now;
+
+    __asm__ volatile("isb\n\tmrs %0, cntvct_el0" : "=r"(start) :: "memory");
+    __asm__ volatile("mrs %0, cntfrq_el0" : "=r"(freq));
+    do {
+        __asm__ volatile("isb\n\tmrs %0, cntvct_el0" : "=r"(now) :: "memory");
+    } while (now - start < freq / 20UL);   /* 50 ms */
+}
+
 void SVM_ENTRY _start(void)
 {
     volatile unsigned long *unmapped = (volatile unsigned long *)0x80000000UL;
 
+    settle();
     svm_puts("SVM: s2fault vm0 reading unmapped IPA\n");
     (void)*unmapped;   /* Stage-2 translation fault → park this vCPU */
     svm_puts("SVM: s2fault vm0 SURVIVED THE FAULT\n");

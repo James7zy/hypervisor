@@ -8,7 +8,28 @@ int tests_run;
 int tests_failed;
 static int calls;
 static int handler_result;
+static int fail_on_call = -1;
 static struct mmio_access captured;
+static struct mmio_access log_acc[4];
+static u64 handler_data = 0xabcdef;
+
+/* HV-023a: the test supplies the instruction fetch the arch file provides on
+ * target, so the whole ISV=0 path (decode, address check, bus, writeback) is
+ * exercised on the host. */
+static u32 fetched_insn;
+static bool fetch_ok = true;
+static bool fetch_seen;
+static u64 fetched_va;
+
+bool guest_insn_fetch(u64 va, u32 *insn)
+{
+    fetched_va = va;
+    fetch_seen = true;
+    if (!fetch_ok)
+        return false;
+    *insn = fetched_insn;
+    return true;
+}
 
 int printk(const char *fmt, ...)
 {
@@ -18,10 +39,16 @@ int printk(const char *fmt, ...)
 
 static int spy(struct mmio_access *acc, void *ctx)
 {
+    int idx = calls;
+
     (void)ctx;
+    if (idx < 4)
+        log_acc[idx] = *acc;
     calls++;
     captured = *acc;
-    acc->data = 0xabcdef;
+    if (idx == fail_on_call)
+        return -1;
+    acc->data = handler_data;
     return handler_result;
 }
 
@@ -34,6 +61,21 @@ static struct abort_snapshot snapshot(u32 fsc)
     };
 }
 
+/* ISV=0 Data Abort: clear the syndrome markers, set WnR from the instruction
+ * direction, and carry the faulting VA (FAR) separately from the IPA
+ * (HPFAR[39:4] + FAR[11:0]). Valid translations preserve the page offset. */
+static struct abort_snapshot insn_snapshot(u32 fsc, bool write, u64 ipa, u64 va)
+{
+    struct abort_snapshot fault = snapshot(fsc);
+
+    fault.esr &= ~((1ULL << 24) | (1ULL << 6));
+    if (write)
+        fault.esr |= 1ULL << 6;
+    fault.far = va;
+    fault.hpfar = ((ipa >> 12) & 0xfffffffffULL) << 4;
+    return fault;
+}
+
 static void rejected(struct abort_snapshot fault)
 {
     struct arch_regs regs = { .x = { 1, 2, 3, 4 }, .elr_el2 = fault.elr };
@@ -42,6 +84,283 @@ static void rejected(struct abort_snapshot fault)
     TEST_ASSERT(mmio_handle_data_abort(&regs, &fault) != 0);
     TEST_ASSERT(calls == 0);
     TEST_ASSERT(memcmp(&regs, &before, sizeof(regs)) == 0);
+}
+
+/* Real assembler words (GAS, aarch64-none-linux-gnu 13.3). */
+enum {
+    INSN_STR_W0_X1_POST4   = 0xb8004420U,  /* str  w0, [x1], #4       */
+    INSN_LDR_X4_X2_PRE8    = 0xf8408c44U,  /* ldr  x4, [x2, #8]!      */
+    INSN_LDR_W5_X1_POST4   = 0xb8404425U,  /* ldr  w5, [x1], #4       */
+    INSN_STR_W0_SP_PREM4   = 0xb81fcfe0U,  /* str  w0, [sp, #-4]!     */
+    INSN_STP_W0_W1_PRE4    = 0x29808440U,  /* stp  w0, w1, [x2, #4]!  */
+    INSN_LDP_W3_W4_POST8   = 0x28c11043U,  /* ldp  w3, w4, [x2], #8   */
+    INSN_LDP_W3_W4_OFF4    = 0x29409043U,  /* ldp  w3, w4, [x2, #4]   */
+    INSN_STP_W0_W1_OFFM4   = 0x293f8440U,  /* stp  w0, w1, [x2, #-4]  */
+    INSN_LDPSW_X6_X7_POST8 = 0x68c11c46U,  /* ldpsw x6, x7, [x2], #8  */
+    INSN_LDRSW_X4_PRE4     = 0xb8804c44U,  /* ldrsw x4, [x2, #4]!     */
+    INSN_LDRSH_W4_POST2    = 0x78c02444U,  /* ldrsh w4, [x2], #2      */
+    INSN_STR_WZR_X1_POST4  = 0xb800443fU,  /* str  wzr, [x1], #4      */
+    INSN_LDR_XZR_X2_POST8  = 0xf840845fU,  /* ldr  xzr, [x2], #8      */
+    INSN_LDP_X3_X4_PRE16   = 0xa9c11043U,  /* ldp  x3, x4, [x2, #16]! */
+    INSN_STP_X0_X1_POST16  = 0xa8810440U,  /* stp  x0, x1, [x2], #16  */
+    INSN_STRB_W0_X1_POST1  = 0x38001420U,  /* strb w0, [x1], #1       */
+    INSN_LDRB_W5_X2_POST1  = 0x38401445U,  /* ldrb w5, [x2], #1       */
+    INSN_STRH_W0_X1_POST2  = 0x78002420U,  /* strh w0, [x1], #2       */
+    INSN_LDRH_W5_X2_POST2  = 0x78402445U,  /* ldrh w5, [x2], #2       */
+    INSN_STR_X0_X1_POST8   = 0xf8008420U,  /* str  x0, [x1], #8       */
+};
+
+struct icase {
+    const char *name;
+    u32 insn;
+    bool write;
+    u64 ipa;        /* faulting IPA (dispatch address) */
+    u64 va;         /* faulting VA (FAR; base register domain) */
+    u64 base;
+    u8 rn;          /* 31 = SP */
+    u8 rt;
+    u8 rt2;         /* single-register cases: 0 */
+    u64 rtval;
+    u64 rt2val;
+    u64 data;       /* handler's load value */
+    int ncalls;
+    u64 a0, a1;
+    u8 size;
+    u64 d0, d1;     /* expected store data per element */
+    u64 out_rt, out_rt2, out_base;
+    bool check_rt, check_rt2;
+};
+
+static const struct icase icases[] = {
+    { "isv0_post_store", INSN_STR_W0_X1_POST4, true, 0x1080, 0x1080, 0x1080, 1, 0, 0,
+      0x12345678, 0, 0, 1, 0x1080, 0, 4, 0x12345678, 0,
+      0x12345678, 0, 0x1084, true, false },
+    { "isv0_pre_load", INSN_LDR_X4_X2_PRE8, false, 0x1008, 0x1008, 0x1000, 2, 4, 0,
+      0, 0, 0x1122334455667788ULL, 1, 0x1008, 0, 8, 0, 0,
+      0x1122334455667788ULL, 0, 0x1008, true, false },
+    { "isv0_post_ldr_w", INSN_LDR_W5_X1_POST4, false, 0x1080, 0x1080, 0x1080, 1, 5, 0,
+      0, 0, 0xdeadbeefcafebabeULL, 1, 0x1080, 0, 4, 0, 0,
+      0xcafebabeULL, 0, 0x1084, true, false },
+    { "isv0_sp_pre_store", INSN_STR_W0_SP_PREM4, true, 0x1080, 0x1080, 0x1084, 31, 0, 0,
+      0xa5a5a5a5, 0, 0, 1, 0x1080, 0, 4, 0xa5a5a5a5, 0,
+      0xa5a5a5a5, 0, 0x1080, true, false },
+    { "isv0_pair_pre_store", INSN_STP_W0_W1_PRE4, true, 0x1080, 0x1080, 0x107c, 2, 0, 1,
+      0x11111111, 0x22222222, 0, 2, 0x1080, 0x1084, 4,
+      0x11111111, 0x22222222, 0x11111111, 0x22222222, 0x1080, true, true },
+    { "isv0_pair_post_load", INSN_LDP_W3_W4_POST8, false, 0x1080, 0x1080, 0x1080, 2, 3, 4,
+      0, 0, 0x55667788, 2, 0x1080, 0x1084, 4, 0, 0,
+      0x55667788, 0x55667788, 0x1088, true, true },
+    { "isv0_pair_offset_load", INSN_LDP_W3_W4_OFF4, false, 0x1080, 0x1080, 0x107c, 2, 3, 4,
+      0, 0, 0x99aabbcc, 2, 0x1080, 0x1084, 4, 0, 0,
+      0x99aabbcc, 0x99aabbcc, 0x107c, true, true },
+    { "isv0_pair_offset_store", INSN_STP_W0_W1_OFFM4, true, 0x1080, 0x1080, 0x1084, 2, 0, 1,
+      0x3333, 0x4444, 0, 2, 0x1080, 0x1084, 4,
+      0x3333, 0x4444, 0x3333, 0x4444, 0x1084, true, true },
+    { "isv0_ldpsw", INSN_LDPSW_X6_X7_POST8, false, 0x1080, 0x1080, 0x1080, 2, 6, 7,
+      0, 0, 0x80000001, 2, 0x1080, 0x1084, 4, 0, 0,
+      0xffffffff80000001ULL, 0xffffffff80000001ULL, 0x1088, true, true },
+    { "isv0_ldrsw", INSN_LDRSW_X4_PRE4, false, 0x1084, 0x1084, 0x1080, 2, 4, 0,
+      0, 0, 0x80000002, 1, 0x1084, 0, 4, 0, 0,
+      0xffffffff80000002ULL, 0, 0x1084, true, false },
+    { "isv0_ldrsh_wt", INSN_LDRSH_W4_POST2, false, 0x1080, 0x1080, 0x1080, 2, 4, 0,
+      0, 0, 0x8003, 1, 0x1080, 0, 2, 0, 0,
+      0xffff8003, 0, 0x1082, true, false },
+    { "isv0_strb", INSN_STRB_W0_X1_POST1, true, 0x1080, 0x1080, 0x1080, 1, 0, 0,
+      0x1234, 0, 0, 1, 0x1080, 0, 1, 0x1234, 0,
+      0x1234, 0, 0x1081, true, false },
+    { "isv0_ldrb", INSN_LDRB_W5_X2_POST1, false, 0x1080, 0x1080, 0x1080, 2, 5, 0,
+      0, 0, 0x1ff, 1, 0x1080, 0, 1, 0, 0,
+      0xff, 0, 0x1081, true, false },
+    { "isv0_strh", INSN_STRH_W0_X1_POST2, true, 0x1080, 0x1080, 0x1080, 1, 0, 0,
+      0x1234, 0, 0, 1, 0x1080, 0, 2, 0x1234, 0,
+      0x1234, 0, 0x1082, true, false },
+    { "isv0_ldrh", INSN_LDRH_W5_X2_POST2, false, 0x1080, 0x1080, 0x1080, 2, 5, 0,
+      0, 0, 0x1ffff, 1, 0x1080, 0, 2, 0, 0,
+      0xffff, 0, 0x1082, true, false },
+    { "isv0_str_zr", INSN_STR_WZR_X1_POST4, true, 0x1080, 0x1080, 0x1080, 1, 31, 0,
+      0, 0, 0, 1, 0x1080, 0, 4, 0, 0,
+      0, 0, 0x1084, false, false },
+    { "isv0_ldr_zr", INSN_LDR_XZR_X2_POST8, false, 0x1080, 0x1080, 0x1080, 2, 31, 0,
+      0, 0, 0x1234, 1, 0x1080, 0, 8, 0, 0,
+      0, 0, 0x1088, false, false },
+    { "isv0_pair64_pre_load", INSN_LDP_X3_X4_PRE16, false, 0x1080, 0x1080, 0x1070, 2, 3, 4,
+      0, 0, 0x0102030405060708ULL, 2, 0x1080, 0x1088, 8, 0, 0,
+      0x0102030405060708ULL, 0x0102030405060708ULL, 0x1080, true, true },
+    { "isv0_pair64_post_store", INSN_STP_X0_X1_POST16, true, 0x1080, 0x1080, 0x1080, 2, 0, 1,
+      0xaaaaaaaaaaaaaaaaULL, 0xbbbbbbbbbbbbbbbbULL, 0, 2, 0x1080, 0x1088, 8,
+      0xaaaaaaaaaaaaaaaaULL, 0xbbbbbbbbbbbbbbbbULL,
+      0xaaaaaaaaaaaaaaaaULL, 0xbbbbbbbbbbbbbbbbULL, 0x1090, true, true },
+
+    /* Non-identity Stage-1 mappings: the GPR/FAR domain is a VA, the bus
+     * domain is the IPA. A Linux-style ioremap VA must not leak to the bus,
+     * and the writeback must stay in the VA domain. */
+    { "isv0_post_store_va", INSN_STR_W0_X1_POST4, true,
+      0x1080, 0xffff800000001080ULL, 0xffff800000001080ULL, 1, 0, 0,
+      0x12345678, 0, 0, 1, 0x1080, 0, 4, 0x12345678, 0,
+      0x12345678, 0, 0xffff800000001084ULL, true, false },
+    { "isv0_pre_load_va", INSN_LDR_X4_X2_PRE8, false,
+      0x1008, 0xffff800000001008ULL, 0xffff800000001000ULL, 2, 4, 0,
+      0, 0, 0x1122334455667788ULL, 1, 0x1008, 0, 8, 0, 0,
+      0x1122334455667788ULL, 0, 0xffff800000001008ULL, true, false },
+    { "isv0_pair_post_load_va", INSN_LDP_W3_W4_POST8, false,
+      0x1080, 0xffff800000001080ULL, 0xffff800000001080ULL, 2, 3, 4,
+      0, 0, 0x55667788, 2, 0x1080, 0x1084, 4, 0, 0,
+      0x55667788, 0x55667788, 0xffff800000001088ULL, true, true },
+};
+
+static void run_icase(const struct icase *c)
+{
+    struct abort_snapshot fault = insn_snapshot(7, c->write, c->ipa, c->va);
+    struct arch_regs regs;
+    int rc;
+
+    memset(&regs, 0, sizeof(regs));
+    regs.elr_el2 = fault.elr;
+    regs.spsr_el2 = 0x3c5;   /* EL1h: Rn=31 means SP_EL1 */
+    if (c->rn == 31)
+        regs.sp_el1 = c->base;
+    else
+        regs.x[c->rn] = c->base;
+    if (c->rt != 31)
+        regs.x[c->rt] = c->rtval;
+    if (c->ncalls == 2 && c->rt2 != 31)
+        regs.x[c->rt2] = c->rt2val;
+
+    fetched_insn = c->insn;
+    fetch_ok = true;
+    fetch_seen = false;
+    handler_data = c->data;
+    calls = 0;
+
+    rc = mmio_handle_data_abort(&regs, &fault);
+    TEST_ASSERT(rc == 0);
+    TEST_ASSERT(fetch_seen && fetched_va == fault.elr);
+    TEST_ASSERT(calls == c->ncalls);
+    TEST_ASSERT(log_acc[0].addr == c->a0);
+    TEST_ASSERT(log_acc[0].size == c->size);
+    TEST_ASSERT(log_acc[0].is_write == c->write);
+    if (c->ncalls == 2) {
+        TEST_ASSERT(log_acc[1].addr == c->a1);
+        TEST_ASSERT(log_acc[1].size == c->size);
+        TEST_ASSERT(log_acc[1].is_write == c->write);
+    }
+    if (c->write) {
+        TEST_ASSERT(log_acc[0].data == c->d0);
+        if (c->ncalls == 2)
+            TEST_ASSERT(log_acc[1].data == c->d1);
+    }
+    if (c->check_rt)
+        TEST_ASSERT(regs.x[c->rt] == c->out_rt);
+    if (c->check_rt2)
+        TEST_ASSERT(regs.x[c->rt2] == c->out_rt2);
+    if (c->rn == 31)
+        TEST_ASSERT(regs.sp_el1 == c->out_base);
+    else
+        TEST_ASSERT(regs.x[c->rn] == c->out_base);
+    TEST_ASSERT(regs.elr_el2 == fault.elr + 4);
+}
+
+/* ISV=0 must fail closed: no bus call, no register or ELR change. */
+static void rejected_insn(u32 insn, bool write, u64 ipa, u64 va, u64 base,
+                          u8 rn, u64 spsr)
+{
+    struct abort_snapshot fault = insn_snapshot(7, write, ipa, va);
+    struct arch_regs regs;
+    struct arch_regs before;
+
+    memset(&regs, 0, sizeof(regs));
+    regs.elr_el2 = fault.elr;
+    regs.spsr_el2 = spsr;
+    if (rn == 31)
+        regs.sp_el1 = base;
+    else
+        regs.x[rn] = base;
+    before = regs;
+
+    fetched_insn = insn;
+    fetch_ok = true;
+    fetch_seen = false;
+    calls = 0;
+
+    TEST_ASSERT(mmio_handle_data_abort(&regs, &fault) != 0);
+    TEST_ASSERT(calls == 0);
+    TEST_ASSERT(memcmp(&regs, &before, sizeof(regs)) == 0);
+}
+
+static void test_isv0_success(void)
+{
+    for (unsigned i = 0; i < sizeof(icases) / sizeof(icases[0]); i++)
+        run_icase(&icases[i]);
+}
+
+static void test_isv0_rejects(void)
+{
+    /* FAR is the VA; a mismatch with the decoded first access VA (second
+     * pair element, stale/wrong snapshot) is rejected before any bus call. */
+    rejected_insn(INSN_STR_W0_X1_POST4, true, 0x1088, 0x1088, 0x1080, 1, 0x3c5);
+    rejected_insn(INSN_LDP_W3_W4_POST8, false, 0x1084, 0x1084, 0x1080, 2, 0x3c5);
+    rejected_insn(INSN_LDP_W3_W4_OFF4, false, 0x1084, 0x1084, 0x107c, 2, 0x3c5);
+
+    /* Rn=31 outside EL1h: the frame has no SP_EL0, so fail closed instead of
+     * writing SP_EL1. */
+    rejected_insn(INSN_STR_W0_SP_PREM4, true, 0x1080, 0x1080, 0x1084, 31, 0x0);
+
+    /* Access crosses a 4 KB stage-1 page: the second part's IPA is not
+     * necessarily first->ipa + size. */
+    rejected_insn(INSN_STR_X0_X1_POST8, true, 0x1ffc, 0x1ffc, 0x1ffc, 1, 0x3c5);
+
+    /* Instruction fetch failed (AT S12E1R fault, execute-only page, ...). */
+    {
+        struct abort_snapshot fault = insn_snapshot(7, true, 0x1080, 0x1080);
+        struct arch_regs regs;
+        struct arch_regs before;
+
+        memset(&regs, 0, sizeof(regs));
+        regs.elr_el2 = fault.elr;
+        regs.x[1] = 0x1080;
+        before = regs;
+        fetched_insn = INSN_STR_W0_X1_POST4;
+        fetch_ok = false;
+        fetch_seen = false;
+        calls = 0;
+        TEST_ASSERT(mmio_handle_data_abort(&regs, &fault) != 0);
+        TEST_ASSERT(fetch_seen);
+        TEST_ASSERT(calls == 0);
+        TEST_ASSERT(memcmp(&regs, &before, sizeof(regs)) == 0);
+        fetch_ok = true;
+    }
+
+    /* Decode rejects: unsigned-offset LDR (ISV=1 form) and WnR contradiction. */
+    rejected_insn(0xf9400440U, false, 0x1080, 0x1080, 0x1080, 1, 0x3c5);
+    rejected_insn(INSN_STR_W0_X1_POST4, false, 0x1080, 0x1080, 0x1080, 1, 0x3c5);
+    rejected_insn(INSN_LDR_X4_X2_PRE8, true, 0x1008, 0x1008, 0x1000, 2, 0x3c5);
+}
+
+/* A pair whose first element dispatched and second failed must not commit
+ * Rt/Rt2 or the base, even though the device saw the first access. */
+static void test_isv0_partial_pair(void)
+{
+    struct abort_snapshot fault = insn_snapshot(7, false, 0x1080, 0x1080);
+    struct arch_regs regs;
+    struct arch_regs before;
+
+    memset(&regs, 0, sizeof(regs));
+    regs.elr_el2 = fault.elr;
+    regs.spsr_el2 = 0x3c5;
+    regs.x[2] = 0x1080;
+    before = regs;
+
+    fetched_insn = INSN_LDP_W3_W4_POST8;
+    fetch_ok = true;
+    calls = 0;
+    handler_data = 0x1234;
+    fail_on_call = 1;
+
+    TEST_ASSERT(mmio_handle_data_abort(&regs, &fault) != 0);
+    TEST_ASSERT(calls == 2);   /* the first element reached the device */
+    TEST_ASSERT(memcmp(&regs, &before, sizeof(regs)) == 0);
+
+    fail_on_call = -1;
 }
 
 int main(void)
@@ -114,6 +433,11 @@ int main(void)
     }
     fault = snapshot(7); fault.hpfar = 0x200;
     rejected(fault); /* valid IPA, no registered region */
+
+    test_isv0_success();
+    test_isv0_rejects();
+    test_isv0_partial_pair();
+
     printf("data_abort_test: %d assertions, %d failures\n", tests_run, tests_failed);
     return tests_failed != 0;
 }

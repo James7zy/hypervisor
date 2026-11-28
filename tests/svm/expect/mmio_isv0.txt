@@ -1,0 +1,11 @@
+[hv] Hello from EL2
+SVM: launching VMID=
+SVM: ISV0 post-index store ok
+SVM: ISV0 pre-index store ok
+SVM: ISV0 pair store ok
+SVM: ISV0 post-index load ok
+SVM: ISV0 pair load ok
+SVM: ISV0 offset pair load ok
+SVM: ISV0 ldpsw ok
+SVM: ISV0 done
+SVM HVC: done (x1=0x0)
