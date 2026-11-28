@@ -119,7 +119,7 @@ flowchart TB
 | 规则 | 说明 |
 |---|---|
 | 中立层不碰架构 | 不允许内联汇编、系统寄存器名、PSCI、`gic_*` `vgic_*` `stage2_*`、`BOARD_*`（`vm_configs.c` 除外） |
-| 物理 GIC 与 vGIC 分开 | `irq/gic_v3.c` 不能知道 VM、vCPU 或 vGIC；`vgic/` 只通过 `gic_ppi_set_enable()` 和 `gic_kick_pcpu()` 调用它 |
+| 物理 GIC 与 vGIC 分开 | `irq/gic_v3.c` 不能知道 VM、vCPU 或 vGIC；`vgic/` 只通过 `gic_ppi_set_enable()` 和 `gic_kick_pcpu()` 调用它。不要新建两边共用的 GIC 寄存器头文件：`gic_v3.h` 只放 EL2 写的寄存器，`vgic_v3_mmio.h` 放模拟的 `VGICD_`/`VGICR_` 偏移，两边取的是互不重叠的用途子集 |
 | `irq_handler.c` 只做分发 | ack、判断、注入、EOI；设备逻辑（控制台 RX 仲裁）在 `dm/console.c` |
 | 电源策略属于 PSCI | 下电时踢同 VM 其它 pCPU 是 `vpsci.c` 的事，不是 vGIC 的事 |
 | 设备状态归设备模型 | `struct vuart` 私有于 `dm/vuart.c`，`struct vm` 不嵌入它 |
