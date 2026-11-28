@@ -349,7 +349,7 @@ $(BUILD_DIR)/host/host_test: $(HOST_TEST_SRCS) tests/host/host_test.h \
 	$(HOST_CC) $(HOST_TEST_CFLAGS) -o $@ $(HOST_TEST_SRCS)
 
 HOST_SCHED_SRCS := tests/host/sched_test.c hypervisor/common/vm/vm.c \
-    hypervisor/common/sched/sched.c \
+    hypervisor/common/sched/sched.c hypervisor/common/io/io_req.c \
     hypervisor/common/sched/sched_q.c hypervisor/common/vm/vcpu_state.c
 
 $(BUILD_DIR)/host/sched_test: $(HOST_SCHED_SRCS) tests/host/host_test.h \
@@ -358,7 +358,8 @@ $(BUILD_DIR)/host/sched_test: $(HOST_SCHED_SRCS) tests/host/host_test.h \
     hypervisor/include/spinlock.h hypervisor/include/types.h \
     hypervisor/include/uart.h hypervisor/include/vm.h \
     hypervisor/include/vm_config.h hypervisor/include/vuart.h \
-    hypervisor/include/sched.h hypervisor/include/vcpu_state.h
+    hypervisor/include/sched.h hypervisor/include/vcpu_state.h \
+    hypervisor/include/io_req.h
 	@mkdir -p $(dir $@)
 	$(HOST_CC) $(HOST_TEST_CFLAGS) -Ihypervisor/arch/x86/include \
 	    -DCONFIG_NR_CPUS=1 -DCONFIG_NR_VMS=2 -ffunction-sections -fdata-sections \
@@ -369,12 +370,13 @@ $(BUILD_DIR)/host/sched_test: $(HOST_SCHED_SRCS) tests/host/host_test.h \
 HOST_PAUSE_CONFIRMATION_SRCS := tests/host/pause_confirmation_test.c \
     hypervisor/common/sched/sched.c hypervisor/common/sched/sched_q.c \
     hypervisor/common/vm/vcpu_state.c hypervisor/common/vm/vm.c \
-    hypervisor/common/hypercall/hypercall.c
+    hypervisor/common/hypercall/hypercall.c hypervisor/common/io/io_req.c
 
 $(BUILD_DIR)/host/pause_confirmation_test: $(HOST_PAUSE_CONFIRMATION_SRCS) \
     tests/host/host_test.h tests/host/pause_interleave.h \
     hypervisor/include/vm.h hypervisor/include/sched.h \
-    hypervisor/include/hypercall.h hypervisor/include/vcpu_state.h
+    hypervisor/include/hypercall.h hypervisor/include/vcpu_state.h \
+    hypervisor/include/io_req.h
 	@mkdir -p $(dir $@)
 	$(HOST_CC) $(HOST_TEST_CFLAGS) -Ihypervisor/arch/x86/include \
 	    -DCONFIG_NR_CPUS=2 -DCONFIG_NR_VMS=2 -ffunction-sections -fdata-sections \
@@ -392,10 +394,10 @@ $(BUILD_DIR)/host/vcpu_state_race_test: tests/host/vcpu_state_race_test.c \
 	    tests/host/vcpu_state_race_test.c hypervisor/common/vm/vcpu_state.c
 
 HOST_HCALL_SRCS := tests/host/hypercall_test.c hypervisor/common/hypercall/hypercall.c \
-    hypervisor/common/vm/vm.c
+    hypervisor/common/vm/vm.c hypervisor/common/io/io_req.c
 
 $(BUILD_DIR)/host/hypercall_test: $(HOST_HCALL_SRCS) tests/host/host_test.h \
-    hypervisor/include/hypercall.h hypervisor/include/vm.h
+    hypervisor/include/hypercall.h hypervisor/include/vm.h hypervisor/include/io_req.h
 	@mkdir -p $(dir $@)
 	$(HOST_CC) $(HOST_TEST_CFLAGS) -Ihypervisor/arch/x86/include \
 	    -DCONFIG_NR_CPUS=1 -DCONFIG_NR_VMS=3 -ffunction-sections -fdata-sections \

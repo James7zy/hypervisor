@@ -19,6 +19,11 @@
 #define BOARD_HYP_TIMER_IRQ   26U            /* EL2 physical timer (CNTHP) PPI */
 #define BOARD_PL011_IRQ       33U            /* PL011 UART SPI (DTS interrupts=<0 1 4> → 32+1) */
 
+/* HV-025b: one 4 KB io_req page per VM, exposed to the Service VM only, at
+ * BASE + id * 4 KB. Lives inside the unmapped PL011 2 MB hole and outside the
+ * 4 KB vuart window; the rest of the hole stays unmapped. */
+#define BOARD_IO_REQ_IPA      0x09100000UL
+
 /* M3.5: cross-core "kick" SGI used to force a target pCPU into EL2 to drain
  * the shared SGI-pending bitmap (INTID 0..15 are SGIs; pick a high one the
  * guest is unlikely to contend on). */

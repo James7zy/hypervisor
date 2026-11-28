@@ -8,17 +8,24 @@
 #include <cpu.h>
 #include <vm_config.h>
 #include <sched.h>
+#include <io_req.h>
 
 struct vm vm[NR_VMS];
 
+_Static_assert(NR_VMS <= IO_REQ_MAX_PAGES,
+               "io_req page registry must cover every VM");
+
 void vm_init(void)
 {
+    io_req_pages_init(NR_VMS);
+
     for (u32 vmi = 0; vmi < (u32)NR_VMS; vmi++) {
         struct vm *m = &vm[vmi];
 
         m->id     = vmi;
         m->config = &vm_configs[vmi];
         m->pause_state = 0;
+        m->io_req_base_ipa = 0;
         for (u32 p = 0; p < NR_CPUS; p++)
             m->pause_ack[p] = 0;
 

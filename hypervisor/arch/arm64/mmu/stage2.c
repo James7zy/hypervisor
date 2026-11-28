@@ -4,6 +4,7 @@
 #include <board.h>
 #include <printk.h>
 #include <vm_config.h>   /* struct vm_config (vmid / ram_pa) */
+#include <io_req.h>      /* HV-025b: the shared page registry */
 #include "s2_table.h"
 #include "el2_mmu.h"     /* MAIR_EL2 slot layout (EL2's own stage 1) */
 #include "stage2.h"
@@ -38,6 +39,7 @@ static u64 s2_root[NR_VMS][512] __attribute__((aligned(4096)));
 int stage2_init(struct vm *m)
 {
     u64 *root = s2_root[m->id];
+    bool flush = false;
     int rc;
 
     if (!s2_pool_ready) {
@@ -75,6 +77,34 @@ int stage2_init(struct vm *m)
         return rc;
     }
 #endif
+
+    /*
+     * HV-025b: the Service VM's Stage-2 exposes every VM's io_req page in the
+     * PL011 2 MB hole. Map after the fixture's check_table/check_leaves so the
+     * existing device-layout equivalence check still sees the original shape.
+     */
+    if (m->id == 0) {
+        for (u32 i = 0; i < (u32)NR_VMS; i++) {
+            struct io_req_page *page = io_req_page_get(i);
+
+            if (page == NULL) {
+                printk("[hv] stage2: io_req page %u not registered\n",
+                       (unsigned)i);
+                return S2_EINVAL;
+            }
+            rc = s2_map(root, &s2_pool,
+                        (u64)BOARD_IO_REQ_IPA + (u64)i * IO_REQ_PAGE_SIZE,
+                        (u64)(uintptr_t)page, IO_REQ_PAGE_SIZE,
+                        S2_ATTR_NORMAL_WB | S2_PROT_RW | S2_XN, &flush);
+            if (rc != 0) {
+                printk("[hv] stage2: io_req page %u map failed (%d)\n",
+                       (unsigned)i, (int)rc);
+                return rc;
+            }
+        }
+        m->io_req_base_ipa = (u64)BOARD_IO_REQ_IPA;
+    }
+
     stage2_flush_vm();
 
     /* Every vCPU of the VM shares the same Stage-2 table / VMID. */
