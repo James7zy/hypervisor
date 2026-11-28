@@ -74,6 +74,7 @@ void vgic_inject_sw(struct vcpu *vcpu, u32 vintid, u8 prio)
              ((u64)prio << ICH_LR_PRIO_SHIFT) |
              ((u64)vintid & ICH_LR_VINTID_MASK);
 
+    vcpu->stats.virq_sw++;
     vcpu->arch.ich_lr[0] = lr;
     /* Write the live register; the eret back to EL1 synchronises (no isb). */
     SYSREG_WRITE(ICH_LR0_EL2, lr);
@@ -86,6 +87,7 @@ void vgic_inject_hw(struct vcpu *vcpu, u32 vintid, u32 pintid, u8 prio)
              ((u64)pintid << ICH_LR_PINTID_SHIFT) |
              ((u64)vintid & ICH_LR_VINTID_MASK);
 
+    vcpu->stats.virq_hw++;
     vcpu->arch.ich_lr[0] = lr;
     /* Write the live register; the eret back to EL1 synchronises (no isb). */
     SYSREG_WRITE(ICH_LR0_EL2, lr);
@@ -151,6 +153,7 @@ void vgic_inject_spi(struct vcpu *target, u32 intid)
     bool local = target == current_vcpu();
     u32 pcpu = target->owner->config->vcpu_pcpu[target->vcpu_idx];
 
+    target->stats.spi++;
     spin_lock(&target->arch.spi_lock);
     vgic_set_spi_shadow_locked(target, intid);
     if (local) {

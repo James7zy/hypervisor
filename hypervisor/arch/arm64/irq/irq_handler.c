@@ -74,6 +74,8 @@ void el2_irq_handler(void)
             hv_restore();          /* noreturn: run loop re-picks */
         }
 
+        cv->stats.kick++;          /* HV-022: this pCPU took a cross-core kick */
+
         /* Another VM on this CPU may need confirmation too. Only the loop
          * may ack; idle IRQs must return to EL2, never unwind a stale hv_ctx. */
         if (!cpu_arch_this_percpu()->idle_window &&
@@ -141,8 +143,10 @@ void el2_irq_handler(void)
          * cur_vcpu's in every context that can take this (masked sched
          * loop rebinds before restoring). */
         struct vcpu *cv = current_vcpu();
-        if (cv != NULL)
+        if (cv != NULL) {
+            cv->stats.maint++;
             vgic_sgi_drain_vcpu(cv);
+        }
         gic_priority_drop(intid);
         gic_deactivate(intid);
     } else if (intid == BOARD_HYP_TIMER_IRQ) {
