@@ -72,8 +72,18 @@ void el2_mmu_init(void)
     l1_table[1] = 0x40000000ULL | S1_BLOCK | S1_ATTRIDX(1) | S1_AF |
                   S1_SH_ISH;
 
-    /* Every other L1 entry (guest RAM, unused PA space) stays 0: invalid —
-     * EL2 never addresses it through its own Stage-1 translation. */
+    /*
+     * L1[2]/L1[3]: guest RAM backing for both VMs, Normal WB, non-executable.
+     * HV-023a fetches an ISV=0 faulting instruction by translating the guest
+     * VA with AT S12E1R and reading the resulting PA through these entries;
+     * EL2 never executes guest code. See docs/reference/arm/el2-stage1.md.
+     */
+    l1_table[2] = 0x80000000ULL | S1_BLOCK | S1_ATTRIDX(1) | S1_AF |
+                  S1_SH_ISH | S1_XN;
+    l1_table[3] = 0xC0000000ULL | S1_BLOCK | S1_ATTRIDX(1) | S1_AF |
+                  S1_SH_ISH | S1_XN;
+
+    /* Every other L1 entry (unused PA space) stays 0: invalid. */
 }
 
 void el2_mmu_enable(void)

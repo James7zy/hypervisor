@@ -6,9 +6,10 @@
  * EL2's own Stage-1 MMU (M11 prerequisite A, slice 1 — see
  * docs/superpowers/specs/2026-10-22-m11-pre-a-el2-hardening-design.md).
  * Identity-mapped: VA == PA for everything EL2 touches directly (its own
- * image, GICD/GICR, PL011). Guest RAM and Stage-2 state are NOT mapped here
- * — Stage-2 table walks use physical addresses directly and never go
- * through this translation.
+ * image, GICD/GICR, PL011). Guest RAM receives explicit XN entries for the
+ * ISV=0 instruction fetch (HV-023a); EL2 never executes guest code. Stage-2
+ * table walks use physical addresses directly and never go through this
+ * translation.
  */
 
 /*
