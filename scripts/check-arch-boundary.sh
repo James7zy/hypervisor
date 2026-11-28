@@ -21,7 +21,7 @@
 set -eu
 cd "$(dirname "$0")/.."
 
-ROOT=hypervisor
+ROOT=${ARCH_BOUNDARY_ROOT:-hypervisor}
 
 # rule-id  extended-regex (matched against comment-stripped source)
 RULES='
@@ -34,6 +34,7 @@ gic        (^|[^A-Za-z0-9_])gic_
 vtimer     (^|[^A-Za-z0-9_])vtimer
 board      (^|[^A-Za-z0-9_])BOARD_[A-Z0-9_]+|board\.h
 arch-path  #[[:space:]]*include[[:space:]]*[<"].*arch/(arm64|x86|riscv)/
+isa-encoding (^|[^A-Za-z0-9_])(S2_ATTR_|S2_PROT_|S2_XN|s2_table|s2_(map|unmap|protect|pool)|insn_decode)
 '
 
 # Permanent exemptions: the static VM configuration table IS board config

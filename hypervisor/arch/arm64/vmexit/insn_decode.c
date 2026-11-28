@@ -10,7 +10,7 @@
  * job; SIMD/FP, exclusive/atomic, cache maintenance and MTE are out of scope
  * and rejected here so the caller parks instead of guessing.
  */
-#include <insn_decode.h>
+#include "insn_decode.h"
 
 #define WNR (1U << 6)
 
