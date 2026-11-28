@@ -24,7 +24,7 @@ CONFIG ?= .config
 
 # Goals that only write or remove the config, or print help, need neither a
 # config nor a compiler.
-ifeq ($(filter %_defconfig defconfig clean help menuconfig host-test,$(MAKECMDGOALS)),)
+ifeq ($(filter %_defconfig defconfig clean help menuconfig host-test hsm hsm-clean,$(MAKECMDGOALS)),)
 need-config := y
 
 ifeq ($(wildcard $(CONFIG)),)
@@ -140,7 +140,7 @@ HOST_CC    := cc
 	test-qemu-s2fault test-qemu-s2bounds test-qemu-mmio-isv0 \
 	test-qemu-mmio-isv0-mmu \
 	test-qemu-mmio-isv0-vm1 \
-	test-linux test-x86-stub test guest
+	test-linux test-x86-stub test guest hsm hsm-clean
 
 .NOTPARALLEL: test
 
@@ -716,6 +716,28 @@ test-qemu-s2perm:
 	    SVM_BIN2=$(S2PERM_BUILD_DIR)/svm/svm-s2perm_survivor.bin \
 	    sh tests/run_s2perm_test.sh $$probe $(S2PERM_BUILD_DIR)/s2perm-$$probe.log; \
 	done
+
+# HSM-001: out-of-tree guest module + userspace smoke test. Needs a prepared
+# kernel tree (HSM_KERNEL_DIR), so it is not part of `make` or `make test`.
+HSM_KERNEL_DIR ?=
+HSM_BUILD_DIR  := build/hsm
+
+hsm:
+	@test -n "$(HSM_KERNEL_DIR)" || { \
+	    echo "HSM_KERNEL_DIR=<prepared linux tree> is required"; exit 1; }
+	@test -f "$(HSM_KERNEL_DIR)/include/config/auto.conf" || { \
+	    echo "$(HSM_KERNEL_DIR): run olddefconfig/modules first"; exit 1; }
+	@mkdir -p $(HSM_BUILD_DIR)
+	$(MAKE) -C $(HSM_KERNEL_DIR) M=$(abspath guest/hsm) ARCH=arm64 \
+	    CROSS_COMPILE=$(CROSS_COMPILE_arm64) modules
+	$(CROSS_COMPILE_arm64)gcc -static -O2 -s -Iguest/hsm \
+	    -o $(HSM_BUILD_DIR)/hsm_test guest/hsm/hsm_test.c
+	cp guest/hsm/hsm.ko $(HSM_BUILD_DIR)/hsm.ko
+
+hsm-clean:
+	rm -rf $(HSM_BUILD_DIR)
+	rm -f guest/hsm/*.ko guest/hsm/*.mod guest/hsm/*.mod.c \
+	      guest/hsm/.*.cmd guest/hsm/modules.order
 
 test: check-arch-boundary test-x86-stub check-offsets check-offsets-target test-qemu test-qemu-vtimer test-qemu-traps test-qemu-mmio-isv0 test-qemu-mmio-isv0-mmu test-qemu-mmio-isv0-vm1 test-qemu-psci test-qemu-dual test-qemu-shell test-qemu-vspi test-qemu-ctxsw test-qemu-preempt test-qemu-xvm test-qemu-xvm2 test-qemu-hcall test-qemu-ioreq test-qemu-mmio-fwd test-qemu-pause-confirm test-qemu-pause-confirm-xvm2 test-qemu-hcall-xvm2 test-qemu-pause-smp test-qemu-pause-timer test-qemu-pause-dual test-qemu-pause-fault test-qemu-s2fault test-qemu-s2bounds test-qemu-s2perm
 

@@ -6,6 +6,14 @@ build/
 *.map
 *.d
 
+# Guest kernel modules (HSM)
+*.ko
+*.mod
+*.mod.c
+.*.cmd
+modules.order
+Module.symvers
+
 # Kconfig
 .config
 .config.old
