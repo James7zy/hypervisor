@@ -4,7 +4,7 @@
 #include <board.h>
 #include <printk.h>
 #include <vm_config.h>   /* struct vm_config (vmid / ram_pa) */
-#include <s2_table.h>
+#include "s2_table.h"
 #include "el2_mmu.h"     /* MAIR_EL2 slot layout (EL2's own stage 1) */
 #include "stage2.h"
 #include "stage2_build.h"

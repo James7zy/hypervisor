@@ -395,15 +395,15 @@ $(BUILD_DIR)/host/hypercall_test: $(HOST_HCALL_SRCS) tests/host/host_test.h \
 	    -DCONFIG_NR_CPUS=1 -DCONFIG_NR_VMS=3 -ffunction-sections -fdata-sections \
 	    -Wl,--gc-sections -o $@ $(HOST_HCALL_SRCS)
 
-HOST_S2_SRCS := tests/host/s2_test.c hypervisor/common/mmu/s2_table.c
+HOST_S2_SRCS := tests/host/s2_test.c hypervisor/arch/arm64/mmu/s2_table.c
 
 $(BUILD_DIR)/host/s2_test: $(HOST_S2_SRCS) tests/host/host_test.h \
-    hypervisor/include/s2_table.h
+    hypervisor/arch/arm64/mmu/s2_table.h
 	@mkdir -p $(dir $@)
-	$(HOST_CC) $(HOST_TEST_CFLAGS) -o $@ $(HOST_S2_SRCS)
+	$(HOST_CC) $(HOST_TEST_CFLAGS) -Ihypervisor/arch/arm64/mmu -o $@ $(HOST_S2_SRCS)
 
 HOST_STAGE2_BUILD_SRCS := tests/host/stage2_build_test.c \
-    hypervisor/arch/arm64/mmu/stage2_build.c hypervisor/common/mmu/s2_table.c \
+    hypervisor/arch/arm64/mmu/stage2_build.c hypervisor/arch/arm64/mmu/s2_table.c \
     hypervisor/common/vm/vm_configs.c
 HOST_STAGE2_BUILD_FLAGS := -Ihypervisor/arch/x86/include \
     -Ihypervisor/arch/arm64/board/qemu_virt -Ihypervisor/arch/arm64/mmu \
@@ -411,7 +411,7 @@ HOST_STAGE2_BUILD_FLAGS := -Ihypervisor/arch/x86/include \
 
 $(BUILD_DIR)/host/stage2_build_linux_test $(BUILD_DIR)/host/stage2_build_svm_test: \
     $(HOST_STAGE2_BUILD_SRCS) hypervisor/arch/arm64/mmu/stage2_build.h \
-    hypervisor/include/vm_config.h hypervisor/include/s2_table.h \
+    hypervisor/include/vm_config.h hypervisor/arch/arm64/mmu/s2_table.h \
     hypervisor/arch/arm64/board/qemu_virt/board.h tests/host/host_test.h
 	@mkdir -p $(dir $@)
 	$(HOST_CC) $(HOST_TEST_CFLAGS) $(HOST_STAGE2_BUILD_FLAGS) \
@@ -420,22 +420,22 @@ $(BUILD_DIR)/host/stage2_build_linux_test $(BUILD_DIR)/host/stage2_build_svm_tes
 
 HOST_ABORT_SRCS := tests/host/data_abort_test.c \
     hypervisor/arch/arm64/vmexit/data_abort_mmio.c hypervisor/common/io/mmio.c \
-    hypervisor/common/io/insn_decode.c
+    hypervisor/arch/arm64/vmexit/insn_decode.c
 
 $(BUILD_DIR)/host/data_abort_test: $(HOST_ABORT_SRCS) tests/host/host_test.h \
     hypervisor/arch/arm64/vmexit/data_abort.h hypervisor/arch/arm64/include/arch/vm.h \
-    hypervisor/include/insn_decode.h
+    hypervisor/arch/arm64/vmexit/insn_decode.h
 	@mkdir -p $(dir $@)
 	$(HOST_CC) $(HOST_TEST_CFLAGS) -Ihypervisor/arch/arm64/include \
 	    -Ihypervisor/arch/arm64/vmexit -o $@ $(HOST_ABORT_SRCS)
 
 HOST_INSN_DECODE_SRCS := tests/host/insn_decode_test.c \
-    hypervisor/common/io/insn_decode.c
+    hypervisor/arch/arm64/vmexit/insn_decode.c
 
 $(BUILD_DIR)/host/insn_decode_test: $(HOST_INSN_DECODE_SRCS) tests/host/host_test.h \
-    hypervisor/include/insn_decode.h hypervisor/include/types.h
+    hypervisor/arch/arm64/vmexit/insn_decode.h hypervisor/include/types.h
 	@mkdir -p $(dir $@)
-	$(HOST_CC) $(HOST_TEST_CFLAGS) -o $@ $(HOST_INSN_DECODE_SRCS)
+	$(HOST_CC) $(HOST_TEST_CFLAGS) -Ihypervisor/arch/arm64/vmexit -o $@ $(HOST_INSN_DECODE_SRCS)
 
 HOST_IO_REQ_SRCS := tests/host/io_req_test.c hypervisor/common/io/io_req.c
 
@@ -457,6 +457,7 @@ host-test: $(BUILD_DIR)/host/pause_confirmation_test $(BUILD_DIR)/host/data_abor
 	$(BUILD_DIR)/host/insn_decode_test
 	$(BUILD_DIR)/host/io_req_test
 	sh tests/check_svm_output_test.sh
+	sh tests/check_arch_boundary_rule_test.sh
 	python3 -B tests/check_s2perm_output_test.py
 
 TEST_BUILD_DIR := build/test-svm

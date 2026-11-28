@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: TBD */
-#include <insn_decode.h>
+#include "insn_decode.h"
 #include <mmio.h>
 #include "data_abort.h"
 

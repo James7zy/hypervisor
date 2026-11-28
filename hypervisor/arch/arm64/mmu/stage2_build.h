@@ -2,7 +2,7 @@
 #ifndef ARM64_STAGE2_BUILD_H
 #define ARM64_STAGE2_BUILD_H
 
-#include <s2_table.h>
+#include "s2_table.h"
 
 struct vm_config;
 

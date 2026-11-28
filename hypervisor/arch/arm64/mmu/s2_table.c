@@ -1,11 +1,11 @@
 /* SPDX-License-Identifier: TBD */
 /*
- * Stage-2 table pool and descriptor encoder (HV-011 G1/G2). Generic: the
- * descriptor format below is the ARMv8-A stage-2 one, but nothing here reads
- * a register or includes an arch header, so the pool, the walk and the
- * encoding are all host-testable. TLB maintenance belongs to the caller.
+ * Stage-2 table pool and descriptor encoder (HV-011 G1/G2). Pure C, but the
+ * descriptor format is the ARMv8-A stage-2 one; nothing here reads a register
+ * or includes an arch header, so the pool, the walk and the encoding are all
+ * host-testable. TLB maintenance belongs to the caller.
  */
-#include <s2_table.h>
+#include "s2_table.h"
 
 /* Stage-2 block/page descriptor fields (ARM DDI0487 D8.2.6). */
 #define D_VALID     (1ULL << 0)
