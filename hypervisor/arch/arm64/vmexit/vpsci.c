@@ -194,6 +194,7 @@ static u64 psci_affinity_info(struct arch_regs *regs)
     case VCPU_RUNNABLE:
     case VCPU_RUNNING:
     case VCPU_BLOCKED:
+    case VCPU_BLOCKED_IO:
         return PSCI_AFF_LEVEL_ON;
     case VCPU_OFF:
     default:

@@ -1,6 +1,8 @@
 /* SPDX-License-Identifier: TBD */
 #include "insn_decode.h"
 #include <mmio.h>
+#include <vm.h>
+#include <io_req.h>
 #include "data_abort.h"
 
 /* ESR_EL2 ISS fields for a Data Abort (EC = 0x24). */
@@ -96,6 +98,51 @@ static bool mmio_dispatch_one(u64 addr, u8 size, bool is_write, u64 data,
 }
 
 /*
+ * HV-023b: no region covers the IPA. A user VM's request goes to the Service
+ * VM through its io_req page and this vCPU blocks until HC_IO_REQ_DONE.
+ * Returns false (caller fails closed) for the Service VM itself, a missing
+ * page, a busy slot or a lost state race; on success it unwinds (noreturn).
+ */
+static bool mmio_forward(struct vcpu *v, u64 ipa, u8 size, bool is_write,
+                         u64 data, u8 rt)
+{
+    struct acrn_mmio_request req = {
+        .direction = is_write ? ACRN_IOREQ_DIR_WRITE : ACRN_IOREQ_DIR_READ,
+        .address = ipa,
+        .size = size,
+        .value = is_write ? data : 0,
+    };
+    struct io_req_page *page;
+    struct acrn_io_request *slot;
+
+    if (v == NULL || v->owner == NULL || vm_is_service(v->owner))
+        return false;
+    page = io_req_page_get(v->owner->id);
+    if (page == NULL)
+        return false;
+    slot = io_req_publish(page, v->vcpu_idx, &req, 0);
+    if (slot == NULL)
+        return false;
+
+    /* Publish the wait fields before the state CAS: the release CAS orders
+     * them for the Service VM's completion handler. */
+    v->io_wait.is_write = is_write;
+    v->io_wait.rt = rt;
+    v->io_wait.active = true;
+    if (vcpu_state_step(&v->state, VCPU_EV_BLOCK_IO) != 0) {
+        v->io_wait.active = false;
+        io_req_release(slot);
+        return false;
+    }
+
+    /* Put-style save: the pCPU will pick another vCPU, and the guest timer
+     * must resume with the shadow (unmasked) state. */
+    vcpu_arch_put(v);
+    hv_restore();
+    return false;   /* not reached */
+}
+
+/*
  * Apply one decoded ISV=0 access. The GPRs hold virtual addresses; the abort
  * carries the faulting VA (FAR) and the faulting IPA (HPFAR+offset). They
  * differ for any non-identity Stage-1 mapping, so validate the VA against
@@ -153,7 +200,8 @@ static bool mmio_handle_insn(struct arch_regs *regs, const struct insn_access *d
     return true;
 }
 
-int mmio_handle_data_abort(struct arch_regs *regs, const struct abort_snapshot *fault)
+int mmio_handle_data_abort(struct vcpu *v, struct arch_regs *regs,
+                           const struct abort_snapshot *fault)
 {
     u32 iss = (u32)fault->esr;
     struct abort_info info = abort_classify(fault);
@@ -189,7 +237,16 @@ int mmio_handle_data_abort(struct arch_regs *regs, const struct abort_snapshot *
         acc.data = (srt == 31U) ? 0ULL : regs->x[srt];
     }
 
-    /* No region, or the device failed: caller logs DFSC + parks. */
+    /* No region at all: forward a user VM's access to the Service VM. A
+     * registered handler that failed still falls through to -1 (fail closed),
+     * so a misbehaving device is never mistaken for "no device". */
+    if (!mmio_bus_has(info.ipa)) {
+        (void)mmio_forward(v, info.ipa, acc.size, acc.is_write,
+                           acc.is_write ? acc.data : 0, (u8)srt);
+        return -1;
+    }
+
+    /* No handler, or the device failed: caller logs DFSC + parks. */
     if (mmio_bus_dispatch(&acc) != 0)
         return -1;
 

@@ -369,7 +369,7 @@ void handle_exit(struct arch_regs *regs, u64 esr)
     case EC_DABT_LOW: { /* → MMIO trap-and-emulate */
         struct abort_snapshot fault;
         abort_snapshot_read(&fault, esr, regs->elr_el2);
-        if (mmio_handle_data_abort(regs, &fault) == 0)
+        if (mmio_handle_data_abort(current_vcpu(), regs, &fault) == 0)
             return;   /* handled: ELR advanced; el1_sync_handler erets back */
         /* Unmapped IPA or permission fault with no MMIO handler behind it: the
          * guest's own fault to die of. Report it, park this vCPU. */
