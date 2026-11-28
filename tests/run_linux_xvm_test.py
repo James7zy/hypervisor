@@ -152,6 +152,12 @@ def run(log):
                     q.send("\n")
             assert f"hv.vm={vm}" in cmdline.split(), "wrong console focus"
             assert q.command("cat /sys/devices/system/cpu/online").strip() == "0-1"
+            # HSM-001: the initramfs loads the module at boot; the ioctl is
+            # exercised under focus (boot-time output would interleave).
+            assert re.search(r"^hsm\s", q.command("cat /proc/modules"), re.M), \
+                f"hsm module not loaded in vm{vm}"
+            out = q.command(f"/hsm_test {vm}")
+            assert out.strip() == f"HSM: vm{vm} version 0.4", out
         print("boot/topology/console: PASS", flush=True)
         # SYSTEM_OFF cannot return a guest completion marker.
         q.send("poweroff -f\n")

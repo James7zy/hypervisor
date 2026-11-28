@@ -32,4 +32,13 @@ done
 echo
 echo "=== M3.4: busybox rootfs up — vm${VM} interactive shell ==="
 export PS1="vm${VM}:\w # "
+
+# HSM-001: load the guest module skeleton. The Linux gate runs /hsm_test
+# under console focus; running it here would interleave the two VMs' TX.
+if [ -e /hsm.ko ]; then
+    insmod /hsm.ko || echo "HSM: vm${VM} load failed"
+else
+    echo "HSM: vm${VM} module missing"
+fi
+
 exec /bin/sh
