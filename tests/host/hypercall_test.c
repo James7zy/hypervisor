@@ -44,6 +44,24 @@ static void author_vms(void)
 int sched_vm_pause(struct vm *v) { return vm_pause(v); }
 int sched_vm_resume(struct vm *v) { return vm_resume(v); }
 
+/* HV-023b: the arch completion hook and the IO wake are arch/sched symbols.
+ * This binary has no hardware; record the calls instead. */
+static struct vcpu *completed_vcpu;
+static u64 completed_value;
+static struct vcpu *woken_vcpu;
+
+void vcpu_arch_io_complete(struct vcpu *v, u64 value)
+{
+    completed_vcpu = v;
+    completed_value = value;
+    v->io_wait.active = false;
+}
+
+void sched_wake_io(struct vcpu *v)
+{
+    woken_vcpu = v;
+}
+
 static void test_ids(void)
 {
     /* Shipped ids keep their value (E6): the SVM scenarios hardcode this one. */
@@ -53,6 +71,7 @@ static void test_ids(void)
     TEST_ASSERT(HC_VM_PAUSE == 0x87000101UL);
     TEST_ASSERT(HC_VM_RESUME == 0x87000102UL);
     TEST_ASSERT(HC_IO_REQ_PAGE == 0x87000200UL);
+    TEST_ASSERT(HC_IO_REQ_DONE == 0x87000201UL);
     TEST_ASSERT(HC_MOD_IO == 2);
     TEST_ASSERT(HC_ID(HC_MOD_VM, 1) == 0x87000101UL);
     TEST_ASSERT(HC_EBUSY == -5);
@@ -82,7 +101,7 @@ static void test_version(void)
 
     /* Any VM, no arguments used. */
     TEST_ASSERT(hypercall_dispatch(&vm[1], HC_VERSION, 0, 0, &ret) == HC_OK);
-    TEST_ASSERT(ret == 0x00000003ULL);   /* major<<16 | minor = 0.3 */
+    TEST_ASSERT(ret == 0x00000004ULL);   /* major<<16 | minor = 0.4 */
 }
 
 static void test_io_req_page(void)
@@ -115,6 +134,77 @@ static void test_io_req_page(void)
     TEST_ASSERT(hypercall_dispatch(service, HC_IO_REQ_PAGE, 1, 0, &ret)
                 == HC_ENODEV);
     io_req_pages_init(NR_VMS);
+}
+
+static void test_io_req_done(void)
+{
+    struct vm *service = &vm[0];
+    struct vm *guest   = &vm[1];
+    struct io_req_page *page = io_req_page_get(1);
+    struct acrn_mmio_request req = {
+        .direction = ACRN_IOREQ_DIR_READ,
+        .address = 0x09010000,
+        .size = 4,
+    };
+    struct acrn_io_request *slot;
+    u64 ret = 0;
+
+    TEST_ASSERT(page != NULL);
+    if (page == NULL)
+        return;
+    io_req_page_init(page);
+
+    guest->vcpu[0].state = VCPU_BLOCKED_IO;
+    guest->vcpu[0].io_wait.active = true;
+    guest->vcpu[0].io_wait.is_write = false;
+    guest->vcpu[0].io_wait.rt = 3;
+
+    /* Published but not completed: EBUSY, and the target is untouched. */
+    slot = io_req_publish(page, 0, &req, 0);
+    TEST_ASSERT(slot != NULL);
+    if (slot == NULL)
+        return;
+    TEST_ASSERT(hypercall_dispatch(service, HC_IO_REQ_DONE, 1, 0, &ret)
+                == HC_EBUSY);
+    TEST_ASSERT(guest->vcpu[0].state == VCPU_BLOCKED_IO);
+
+    /* Completion: the retry succeeds, consumes the value and releases. */
+    slot->reqs.mmio.value = 0xCAFEF00D;
+    __atomic_store_n(&slot->processed, ACRN_IOREQ_STATE_COMPLETE,
+                     __ATOMIC_RELEASE);
+    completed_vcpu = NULL;
+    completed_value = 0;
+    woken_vcpu = NULL;
+    TEST_ASSERT(hypercall_dispatch(service, HC_IO_REQ_DONE, 1, 0, &ret)
+                == HC_OK);
+    TEST_ASSERT(completed_vcpu == &guest->vcpu[0]);
+    TEST_ASSERT(completed_value == 0xCAFEF00D);
+    TEST_ASSERT(woken_vcpu == &guest->vcpu[0]);
+    TEST_ASSERT(io_req_state(slot) == ACRN_IOREQ_STATE_FREE);
+
+    /* Roles and arguments. */
+    TEST_ASSERT(hypercall_dispatch(guest, HC_IO_REQ_DONE, 1, 0, &ret)
+                == HC_EPERM);
+    TEST_ASSERT(hypercall_dispatch(service, HC_IO_REQ_DONE, 0, 0, &ret)
+                == HC_ENODEV);   /* itself */
+    TEST_ASSERT(hypercall_dispatch(service, HC_IO_REQ_DONE, (u64)NR_VMS, 0, &ret)
+                == HC_ENODEV);
+    TEST_ASSERT(hypercall_dispatch(service, HC_IO_REQ_DONE, 1,
+                                   (u64)VCPUS_PER_VM, &ret) == HC_EINVAL);
+
+    /* A completed slot without a waiting vCPU is EBUSY, not consumed. */
+    guest->vcpu[0].state = VCPU_RUNNING;
+    guest->vcpu[0].io_wait.active = false;
+    slot = io_req_publish(page, 0, &req, 0);
+    TEST_ASSERT(slot != NULL);
+    if (slot == NULL)
+        return;
+    __atomic_store_n(&slot->processed, ACRN_IOREQ_STATE_COMPLETE,
+                     __ATOMIC_RELEASE);
+    TEST_ASSERT(hypercall_dispatch(service, HC_IO_REQ_DONE, 1, 0, &ret)
+                == HC_EBUSY);
+    TEST_ASSERT(io_req_state(slot) == ACRN_IOREQ_STATE_COMPLETE);
+    io_req_release(slot);
 }
 
 static void test_vm_query(void)
@@ -219,6 +309,7 @@ int main(void)
     test_derived_state();
     test_version();
     test_io_req_page();
+    test_io_req_done();
     test_vm_query();
     test_vm_pause_resume();
     test_unknown();

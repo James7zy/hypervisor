@@ -107,6 +107,14 @@ void vcpu_arch_load(struct vcpu *v)
 
 void vcpu_arch_resume(struct vcpu *v) { vcpu_arch_load(v); }
 
+/* HV-023b: hypercall.c references the arch completion hook; this binary never
+ * exercises it. */
+void vcpu_arch_io_complete(struct vcpu *v, u64 value)
+{
+    (void)v;
+    (void)value;
+}
+
 void vcpu_arch_run(struct vcpu *v)
 {
     TEST_ASSERT(v == resident);
@@ -244,7 +252,7 @@ static void fast_gate_case(void)
 
 static void states_and_affinity_case(void)
 {
-    for (enum vcpu_state st = VCPU_OFF; st <= VCPU_BLOCKED; st++) {
+    for (enum vcpu_state st = VCPU_OFF; st <= VCPU_BLOCKED_IO; st++) {
         if (st == VCPU_RUNNING)
             continue; /* RUNNING needs an actual resident; covered separately. */
         reset();
