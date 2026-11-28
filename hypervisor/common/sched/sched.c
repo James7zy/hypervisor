@@ -217,9 +217,16 @@ void sched_loop(u32 pcpu)
             continue;                       /* lost the race above */
 
         if (v != prev) {
-            if (prev != NULL &&
-                __atomic_load_n(&prev->state, __ATOMIC_ACQUIRE) == VCPU_RUNNABLE)
-                vcpu_arch_put(prev);        /* real switch-away only */
+            /* Save on the real switch-away. BLOCKED_IO is included: its
+             * block site no longer puts (H-179) — a put there masked CNTV
+             * while the vCPU could still be re-entered by the self-re-pick
+             * branch without a resume, leaving the guest's timer masked
+             * forever. Here the hardware is still prev's, and every update
+             * is followed by resume(v) below. BLOCKED is already saved. */
+            enum vcpu_state ps = prev != NULL
+                ? __atomic_load_n(&prev->state, __ATOMIC_ACQUIRE) : VCPU_OFF;
+            if (ps == VCPU_RUNNABLE || ps == VCPU_BLOCKED_IO)
+                vcpu_arch_put(prev);
             percpu[pcpu].cur_vcpu = v;      /* every pick re-binds */
             if (v->launched) {
                 vcpu_arch_resume(v);

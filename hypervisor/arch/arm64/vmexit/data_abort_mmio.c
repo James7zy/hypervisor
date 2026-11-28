@@ -135,10 +135,11 @@ static bool mmio_forward(struct vcpu *v, u64 ipa, u8 size, bool is_write,
         return false;
     }
 
-    /* Put-style save: the pCPU will pick another vCPU, and the guest timer
-     * must resume with the shadow (unmasked) state. */
+    /* No save here (H-179): the scheduler's switch-away saves a BLOCKED_IO
+     * prev. Putting at the block site masks CNTV on a pCPU that may idle and
+     * re-enter this vCPU through the self-re-pick branch, which skips
+     * resume — the guest then ran with its timer masked forever. */
     v->stats.mmio++;   /* HV-022: a forwarded access counts as MMIO handled */
-    vcpu_arch_put(v);
     hv_restore();
     return false;   /* not reached */
 }
