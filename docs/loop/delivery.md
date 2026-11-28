@@ -28,6 +28,9 @@
   **RED commit（仅失败测试）→ GREEN commit（最小实现）** 在 git 历史顺序可见。
 - **QEMU gate 层（硬件验收）**：`make test` 全套 + 各里程碑 spec 定义的场景；gate 失败即 red。
   QEMU 驱动用本机 FIFO 工作流（关 VM1 不关 VM0）。
+- **提交粒度**：合并前 doc 与 test 各至多 1 个提交，中间修正 squash 进对应提交；细则见
+  [commit-conventions.md](../reference/commit-conventions.md) 的「提交粒度」。RED 仍是那一个
+  test 提交，GREEN 是生产代码提交。
 
 ## Delivery Loop：切片生命周期
 

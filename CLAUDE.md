@@ -98,6 +98,9 @@ clearly defined units; high cohesion, low coupling. Each milestone gets a spec i
 ## 提交信息（commit）
 1、commit 只允许出现英文。
 2、不允许出现linear的里程碑，特性标识。
+3、一个特性开发（一个切片 / 一个 issue）内，doc 类提交至多 1 个、test 类提交至多 1 个；
+   中间产生的 doc/test 修正须在合入前 squash 进对应提交，不新增同类提交。细则见
+   [commit-conventions.md](docs/reference/commit-conventions.md) 的「提交粒度」。
 格式与范例见 [docs/reference/commit-conventions.md](docs/reference/commit-conventions.md)：
 `[领域][专项] 组件: 摘要` 标题 + 正文，不写 `Test:` / `Bug:` / `Fixed:` 等尾部标签。
 
