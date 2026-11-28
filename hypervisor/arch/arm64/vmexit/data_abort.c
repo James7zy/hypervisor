@@ -2,6 +2,7 @@
 #include <types.h>
 #include <printk.h>
 #include <vm.h>
+#include <vm_config.h>
 #include <mmio.h>
 #include "data_abort.h"
 void abort_snapshot_read(struct abort_snapshot *fault, u64 esr, u64 elr)
@@ -10,6 +11,39 @@ void abort_snapshot_read(struct abort_snapshot *fault, u64 esr, u64 elr)
     fault->elr = elr;
     asm volatile("mrs %0, far_el2" : "=r"(fault->far));
     asm volatile("mrs %0, hpfar_el2" : "=r"(fault->hpfar));
+}
+
+/*
+ * Translate a guest VA with the guest's EL1&0 regime (TTBR0/TTBR1/TCR_EL1 plus
+ * the VM's Stage-2) and read the instruction through EL2's explicit identity
+ * map of guest RAM. PAR_EL1 belongs to EL1 state: save and restore it around
+ * the AT, like Xen's gva_to_ma_par().
+ */
+bool guest_insn_fetch(u64 va, u32 *insn)
+{
+    struct vm *v = current_vcpu()->owner;
+    const struct vm_config *cfg = v->config;
+    u64 par_saved, par, pa;
+
+    asm volatile("mrs %0, par_el1" : "=r"(par_saved));
+    asm volatile("at s12e1r, %0" : : "r"(va) : "memory");
+    asm volatile("isb");
+    asm volatile("mrs %0, par_el1" : "=r"(par));
+    asm volatile("msr par_el1, %0" : : "r"(par_saved));
+
+    if ((par & 1ULL) != 0)
+        return false;
+
+    pa = (par & 0x0000FFFFFFFFF000ULL) | (va & 0xFFFULL);
+
+    /* Only the VM's authorized RAM window is mapped into EL2 for this read.
+     * A PAR outside it would fault EL2's own translation (panic_vector), not
+     * park the vCPU, so fail closed before dereferencing. */
+    if (pa < cfg->ram_pa || pa - cfg->ram_pa >= cfg->mem_size)
+        return false;
+
+    *insn = *(const volatile u32 *)(uintptr_t)pa;
+    return true;
 }
 
 /* One record binds fault identity, syndrome and address validity. */

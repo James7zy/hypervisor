@@ -22,10 +22,17 @@ struct abort_info {
     bool far_valid;
     bool ipa_valid;
     bool wnr_valid;
+    bool isv;
     bool mmio_allowed;
 };
 
 struct abort_info abort_classify(const struct abort_snapshot *fault);
+
+/* HV-023a: read the faulting instruction word for an ISV=0 Data Abort.
+ * Translates the guest VA through Stage-1+Stage-2 (AT S12E1R) and reads the
+ * result through EL2's identity map of guest RAM. False on a translation
+ * fault or when the page is not readable at EL1. */
+bool guest_insn_fetch(u64 va, u32 *insn);
 
 /* Only a successful dispatch changes GPRs or advances ELR. */
 int mmio_handle_data_abort(struct arch_regs *regs, const struct abort_snapshot *fault);
