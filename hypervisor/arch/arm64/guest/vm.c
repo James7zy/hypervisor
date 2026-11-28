@@ -119,7 +119,7 @@ void vcpu_arch_load(struct vcpu *v)
     SYSREG_WRITE(CNTV_CTL_EL0, v->arch.cntv_ctl);
     __asm__ volatile("isb");
 
-    vgic_restore(v);
+    vgic_restore(v);   /* fresh load: boot/guest path owns the initial PPI */
     vgic_sgi_drain_vcpu(v);   /* SGIs sent while off-CPU (M11 C T2) */
     el2_timer_rearm();        /* an off-CPU sleeper's deadline, or the quantum (T4/D) */
 }

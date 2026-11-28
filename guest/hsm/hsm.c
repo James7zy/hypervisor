@@ -5,15 +5,82 @@
  * lifecycle (query/pause/resume) as ioctls over vendor hypercalls.
  */
 #include <linux/arm-smccc.h>
+#include <linux/delay.h>
+#include <linux/err.h>
 #include <linux/fs.h>
+#include <linux/io.h>
 #include <linux/ioctl.h>
+#include <linux/kthread.h>
 #include <linux/miscdevice.h>
 #include <linux/module.h>
+#include <linux/mutex.h>
+#include <linux/string.h>
 #include <linux/uaccess.h>
 
 #include "hsm_uapi.h"
 
 #define HSM_NAME "acrn_hsm"
+
+/* ACRN io_req slot ABI, copied from hypervisor/include/io_req.h. */
+#define HSM_IO_SLOT_SIZE     256U
+#define HSM_IO_SLOTS         16U
+#define HSM_IO_OFF_MMIO      64U
+#define HSM_IO_OFF_VALUE     88U
+#define HSM_IO_OFF_PROCESSED 136U
+#define HSM_IO_STATE_PENDING    0U
+#define HSM_IO_STATE_COMPLETE   1U
+#define HSM_IO_STATE_PROCESSING 2U
+
+struct hsm_io_mmio {
+    u32 direction;
+    u32 reserved;
+    u64 address;
+    u64 size;
+    u64 value;
+};
+
+struct hsm_io_slot {
+    u32 type;
+    u32 completion_polling;
+    u32 reserved0[14];
+    union {
+        struct hsm_io_mmio mmio;    /* 32 bytes */
+        u64 data[8];                /* the ACRN union is 64 bytes */
+    } reqs;
+    u32 reserved1;
+    s32 kernel_handled;
+    u32 processed;
+} __attribute__((aligned(HSM_IO_SLOT_SIZE)));
+
+_Static_assert(sizeof(struct hsm_io_slot) == HSM_IO_SLOT_SIZE, "io_req slot size");
+_Static_assert(__builtin_offsetof(struct hsm_io_slot, reqs) == HSM_IO_OFF_MMIO,
+               "io_req mmio offset");
+_Static_assert(__builtin_offsetof(struct hsm_io_slot, processed) ==
+               HSM_IO_OFF_PROCESSED, "io_req processed offset");
+_Static_assert(__builtin_offsetof(struct hsm_io_slot, reqs.mmio) ==
+               HSM_IO_OFF_MMIO, "io_req mmio body offset");
+_Static_assert(__builtin_offsetof(struct hsm_io_slot, reqs.mmio.direction) ==
+               HSM_IO_OFF_MMIO, "io_req direction offset");
+_Static_assert(__builtin_offsetof(struct hsm_io_slot, reqs.mmio.address) ==
+               HSM_IO_OFF_MMIO + 8U, "io_req address offset");
+_Static_assert(__builtin_offsetof(struct hsm_io_slot, reqs.mmio.size) ==
+               HSM_IO_OFF_MMIO + 16U, "io_req size offset");
+_Static_assert(__builtin_offsetof(struct hsm_io_slot, reqs.mmio.value) ==
+               HSM_IO_OFF_VALUE, "io_req value offset");
+_Static_assert(__builtin_offsetof(struct hsm_io_slot, kernel_handled) == 132U,
+               "io_req kernel_handled offset");
+
+struct hsm_consumer {
+    struct mutex lock;              /* serializes START/STOP/exit */
+    bool running;
+    unsigned int vmid;
+    void *page;                     /* memremap(MEMREMAP_WB) */
+    struct task_struct *task;
+    unsigned long handled;
+    bool done_pending[HSM_IO_SLOTS];/* COMPLETE written, DONE not acked */
+};
+
+static struct hsm_consumer consumer;
 
 /* Vendor HVC: x0 = return code, x1 = payload. The helper pins r0-r3. */
 static s64 hsm_hvc(u64 id, u64 a1, u64 *ret)
@@ -24,6 +91,17 @@ static s64 hsm_hvc(u64 id, u64 a1, u64 *ret)
     /* HC error codes are 64-bit two's complement: HC_EINVAL(-1) IS ~0UL, so
      * there is no safe "SMCCC NOT_SUPPORTED" sentinel here. An unknown vendor
      * id comes back as HC_ENOSYS(-3) from the hypercall table instead. */
+    if (ret != NULL)
+        *ret = res.a1;
+    return (s64)res.a0;
+}
+
+/* Two-argument vendor HVC (HC_IO_REQ_DONE: a1=vmid, a2=vcpu). */
+static s64 hsm_hvc2(u64 id, u64 a1, u64 a2, u64 *ret)
+{
+    struct arm_smccc_res res;
+
+    arm_smccc_1_1_hvc(id, a1, a2, &res);
     if (ret != NULL)
         *ret = res.a1;
     return (s64)res.a0;
@@ -47,6 +125,179 @@ static int hsm_errno(s64 rc)
     default:
         return -EIO;
     }
+}
+
+static void hsm_io_handle(struct hsm_consumer *c, unsigned int slot)
+{
+    void __iomem *base = (void __iomem *)c->page +
+                         (size_t)slot * HSM_IO_SLOT_SIZE;
+    u32 dir = readl(base + HSM_IO_OFF_MMIO);
+    u64 addr = readq(base + HSM_IO_OFF_MMIO + 8);
+    u64 size = readq(base + HSM_IO_OFF_MMIO + 16);
+    u64 value = readq(base + HSM_IO_OFF_VALUE);
+
+    if (addr == HV_HSM_IO_TEST_IPA && size == 4) {
+        if (dir == 0) {
+            value = HV_HSM_IO_READ_MAGIC;
+        } else if ((u32)value != HV_HSM_IO_WRITE_MAGIC) {
+            pr_warn("hsm: io_req write value 0x%llx != magic\n",
+                    (unsigned long long)value);
+        }
+    } else {
+        pr_warn("hsm: unexpected io_req addr=0x%llx size=%llu dir=%u\n",
+                (unsigned long long)addr, (unsigned long long)size, dir);
+    }
+
+    if (dir == 0)
+        writeq(value, base + HSM_IO_OFF_VALUE);
+    /* writel carries the dma_wmb; the state publish is ordered after value. */
+    writel(HSM_IO_STATE_COMPLETE, base + HSM_IO_OFF_PROCESSED);
+    c->done_pending[slot] = true;
+}
+
+static int hsm_io_thread(void *arg)
+{
+    struct hsm_consumer *c = arg;
+
+    while (!kthread_should_stop()) {
+        bool busy = false;
+
+        for (u32 i = 0; i < HSM_IO_SLOTS; i++) {
+            void __iomem *base = (void __iomem *)c->page +
+                                 (size_t)i * HSM_IO_SLOT_SIZE;
+
+            if (c->done_pending[i]) {
+                /* Resumable: never give up on EBUSY, or the vCPU stays
+                 * BLOCKED_IO forever. Only HC_OK clears the pending bit. */
+                u64 unused = 0;
+                s64 rc = hsm_hvc2(HV_HSM_HC_IO_REQ_DONE, c->vmid, i, &unused);
+
+                if (rc == 0) {
+                    c->done_pending[i] = false;
+                    c->handled++;
+                } else if (rc == HV_HSM_HC_EBUSY) {
+                    busy = true;
+                } else {
+                    /* Deliberate deviation from "retry until OK": a target
+                     * that can no longer accept DONE (ENODEV/EINVAL, e.g. the
+                     * VM went off) would make this module impossible to stop.
+                     * EBUSY is the only resumable error. */
+                    pr_warn("hsm: io_req done vmid=%u slot=%u rc=%lld\n",
+                            c->vmid, i, (long long)rc);
+                    c->done_pending[i] = false;
+                }
+            } else if (readl(base + HSM_IO_OFF_PROCESSED) ==
+                       HSM_IO_STATE_PENDING) {
+                writel(HSM_IO_STATE_PROCESSING,
+                       base + HSM_IO_OFF_PROCESSED);
+                hsm_io_handle(c, i);
+            }
+        }
+
+        if (busy)
+            usleep_range(1000, 2000);   /* let the target's pCPU run */
+        else
+            msleep(1);
+    }
+    return 0;
+}
+
+static long hsm_io_req_start(unsigned int vmid)
+{
+    u64 ipa = 0;
+    s64 rc;
+
+    if (mutex_lock_interruptible(&consumer.lock))
+        return -ERESTARTSYS;
+    if (consumer.running) {
+        mutex_unlock(&consumer.lock);
+        return -EBUSY;
+    }
+
+    rc = hsm_hvc(HV_HSM_HC_IO_REQ_PAGE, vmid, &ipa);
+    if (rc != 0) {
+        mutex_unlock(&consumer.lock);
+        return hsm_errno(rc);
+    }
+    consumer.page = memremap((resource_size_t)ipa, HSM_IO_SLOT_SIZE *
+                             HSM_IO_SLOTS, MEMREMAP_WB);
+    if (consumer.page == NULL) {
+        mutex_unlock(&consumer.lock);
+        return -ENOMEM;
+    }
+
+    consumer.vmid = vmid;
+    consumer.handled = 0;
+    memset(consumer.done_pending, 0, sizeof(consumer.done_pending));
+    consumer.task = kthread_run(hsm_io_thread, &consumer, "hsm-io-req");
+    if (IS_ERR(consumer.task)) {
+        long err = PTR_ERR(consumer.task);
+
+        consumer.task = NULL;
+        memunmap(consumer.page);
+        consumer.page = NULL;
+        mutex_unlock(&consumer.lock);
+        return err;
+    }
+    consumer.running = true;
+    mutex_unlock(&consumer.lock);
+    return 0;
+}
+
+static long hsm_io_req_stop(unsigned long *handled)
+{
+    if (mutex_lock_interruptible(&consumer.lock))
+        return -ERESTARTSYS;
+    if (!consumer.running) {
+        mutex_unlock(&consumer.lock);
+        return -EINVAL;
+    }
+    for (u32 i = 0; i < HSM_IO_SLOTS; i++) {
+        if (consumer.done_pending[i]) {
+            mutex_unlock(&consumer.lock);
+            return -EBUSY;   /* a vCPU is still blocked; keep the page */
+        }
+    }
+
+    if (consumer.task != NULL)
+        kthread_stop(consumer.task);
+    consumer.task = NULL;
+
+    for (u32 i = 0; i < HSM_IO_SLOTS; i++) {
+        if (consumer.done_pending[i]) {
+            /* A request raced the stop. Nobody else can retire its DONE
+             * once the thread is gone, so restart the consumer and keep the
+             * page; a later STOP sees a live thread and retries cleanly. */
+            consumer.task = kthread_run(hsm_io_thread, &consumer, "hsm_io");
+            if (IS_ERR(consumer.task))
+                consumer.task = NULL;
+            mutex_unlock(&consumer.lock);
+            return -EBUSY;
+        }
+    }
+
+    memunmap(consumer.page);
+    consumer.page = NULL;
+    consumer.running = false;
+    *handled = consumer.handled;
+    mutex_unlock(&consumer.lock);
+    return 0;
+}
+
+static long hsm_io_probe(u32 *out)
+{
+    void __iomem *p = ioremap((phys_addr_t)HV_HSM_IO_TEST_IPA, 4);
+    u32 v;
+
+    if (p == NULL)
+        return -ENOMEM;
+    v = readl(p);                       /* forwarded to the Service VM */
+    writel(HV_HSM_IO_WRITE_MAGIC, p);   /* forwarded too */
+    iounmap(p);
+    if (v != HV_HSM_IO_READ_MAGIC)
+        return -EIO;
+    *out = v;
+    return 0;
 }
 
 static long hsm_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
@@ -94,6 +345,33 @@ static long hsm_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
             return -EFAULT;
         return hsm_errno(hsm_hvc(id, vmid, &unused));
     }
+    case HV_HSM_IOCTL_IO_REQ_START: {
+        unsigned int vmid;
+
+        if (copy_from_user(&vmid, (void __user *)arg, sizeof(vmid)))
+            return -EFAULT;
+        return hsm_io_req_start(vmid);
+    }
+    case HV_HSM_IOCTL_IO_REQ_STOP: {
+        unsigned long handled;
+        long rc = hsm_io_req_stop(&handled);
+
+        if (rc != 0)
+            return rc;
+        if (copy_to_user((void __user *)arg, &handled, sizeof(handled)))
+            return -EFAULT;
+        return 0;
+    }
+    case HV_HSM_IOCTL_IO_PROBE: {
+        u32 v;
+        long rc = hsm_io_probe(&v);
+
+        if (rc != 0)
+            return rc;
+        if (copy_to_user((void __user *)arg, &v, sizeof(v)))
+            return -EFAULT;
+        return 0;
+    }
     default:
         return -ENOTTY;
     }
@@ -114,12 +392,35 @@ static struct miscdevice hsm_misc = {
 
 static int __init hsm_init(void)
 {
+    mutex_init(&consumer.lock);
     return misc_register(&hsm_misc);
 }
 
 static void __exit hsm_exit(void)
 {
     misc_deregister(&hsm_misc);
+
+    mutex_lock(&consumer.lock);
+    if (consumer.task != NULL) {
+        kthread_stop(consumer.task);
+        consumer.task = NULL;
+    }
+    for (u32 i = 0; i < HSM_IO_SLOTS; i++) {
+        if (consumer.done_pending[i]) {
+            /* Unmapping now would strand a BLOCKED_IO vCPU on a dead page.
+             * Unload is refused by the kernel's module refcount in practice;
+             * keep the page (leak) rather than corrupt the target. */
+            pr_warn("hsm: unload with a pending DONE; page kept\n");
+            mutex_unlock(&consumer.lock);
+            return;
+        }
+    }
+    if (consumer.page != NULL) {
+        memunmap(consumer.page);
+        consumer.page = NULL;
+    }
+    consumer.running = false;
+    mutex_unlock(&consumer.lock);
 }
 
 module_init(hsm_init);
