@@ -22,6 +22,23 @@
 （见 `CLAUDE.md` §验证、§Each unit of work ends with a Linear sync）。没实际跑的检查
 不能写成"已通过"，这条约束不随 `Test:` 标签一起消失。
 
+## 提交粒度
+
+一个特性开发（一个切片 / 一个 issue）合并前，历史里最多保留：
+
+- **1 个 doc 提交**：`docs/`、README、AGENTS.md 等，含 spec/plan/report/devlog。切片过程中
+  新增或修正的文档在收尾时一次提交；后续修正 squash 进它。
+- **1 个 test 提交**：`tests/` 下的测试与 fixture。TDD 的 RED 提交就是这一个；独立复核后
+  补的用例或修正用 amend / 非交互 rebase 并入，不新增 test 提交。
+- **生产代码、构建/脚本提交**不受这两个上限约束，但同样按切片收敛，不每改一点就提交。
+
+允许的例外：一个提交同时含生产代码与测试（例如 GREEN 阶段必须同步调整测试），按主题行的
+主领域归类，不为凑数拆成两个提交；正文说明测试变更。不要为了满足上限隐藏 RED/GREEN 证据：
+RED 仍是唯一的 test 提交，GREEN 是生产代码提交。
+
+本条约束的是**合入后的历史形状**；过程中的 doc/test 修正用 `git commit --amend` 或非交互
+`git rebase` 并进各自那一个，合入时不再出现第二个同类提交。
+
 ## 检查
 
 ```sh
