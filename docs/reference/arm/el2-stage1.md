@@ -48,7 +48,7 @@ flowchart LR
 EL2 Stage-1 的 payload 是**属性和权限**，不是地址变换——这正是恒等映射成立的
 前提：地址不动，只改访问的语义。
 
-## 2. 映射内容：三块 L1 表项
+## 2. 映射内容：L1 表项
 
 `T0SZ=25` → 39 位 VA → L1 表 512 项、每项管 1 GB，4 KB 对齐静态数组，全
 pCPU 共享一张：
@@ -58,13 +58,22 @@ flowchart TB
     subgraph SPACE["EL2 Stage-1 视角的虚拟空间（恒等，VA = PA）"]
         R0["L1[0]  0x00000000–0x3FFFFFFF<br/>Device-nGnRE · XN · OSH<br/>覆盖 GICD/GICR/UART（EL2 唯一直接访问的 MMIO）"]
         R1["L1[1]  0x40000000–0x7FFFFFFF<br/>Normal WB · 可执行 · ISH<br/>覆盖 hv 镜像 @ 0x40080000"]
-        R2["L1[2]–L1[511]  全 0 = invalid<br/>guest RAM（0x80000000 起）故意不映射：<br/>EL2 从不解引用 guest PA，交互全走陷入路径"]
+        R2["L1[2]  0x80000000–0xBFFFFFFF<br/>Normal WB · XN · ISH<br/>VM0 RAM backing（HV-023a 取指）"]
+        R3["L1[3]  0xC0000000–0xFFFFFFFF<br/>Normal WB · XN · ISH<br/>VM1 RAM backing（HV-023a 取指）"]
+        R4["L1[4]–L1[511]  全 0 = invalid"]
     end
 ```
 
-L1[2]+ 留 invalid 是设计而不是疏漏：MMIO 模拟是寄存器级、vuart 是
-trap-and-emulate、hypercall 纯寄存器传参，EL2 没有任何直接访问 guest 物理内存
-的路径。哪天需要，就该显式加表项，而不是靠"未翻译=直通"混过去。
+L1[2]/L1[3] 是 HV-023a 显式加的表项（[ADR-0029](../../adr/0029-isv0-mmio-instruction-fetch.md)）：
+ISV=0 的 MMIO fault 需要先用 `AT S12E1R` 把 `ELR_EL2` 翻成 PA，再从 EL2 读指令字。
+两块都置 **XN**——EL2 仍不执行 guest 代码，只有取指路径会读 guest PA。其余
+L1[4]+ 保持 invalid。
+
+在此之前 EL2 没有任何直接访问 guest 物理内存的路径：MMIO 模拟是寄存器级、vuart 是
+trap-and-emulate、hypercall 纯寄存器传参。现在仍然只有一条窄路径（取指）需要它；
+新增板级 RAM backing 必须同步加表项：取指路径的 `ram_pa/mem_size` 检查只把窗口外的
+PA 转成 park；窗口内但未被 EL2 L1 映射的 PA 仍会触发 EL2 自己的 translation fault
+（`panic_vector`）。
 
 ## 3. 查表机制：下标是输入地址，字段是输出地址
 
@@ -161,7 +170,7 @@ flowchart TB
 | 表 | 一张共享 `l1_table[512]` | 每_vm `l1[512]` + `l2_dev[512]` |
 | 地址变换 | 恒等（VA=PA），只改属性 | IPA→PA 重定位（guest 内存搬到真实 PA） |
 | TCR RES1 | bit23 **和** bit31 | 仅 bit31（两者不同，勿互抄） |
-| 未覆盖区间 | fault（设计使然） | 未映射 IPA 同样 fault（隔离） |
+| 未覆盖区间 | L1[4]+ fault（设计使然） | 未映射 IPA 同样 fault（隔离） |
 
 > non-VHE（`HCR_EL2.E2H=0`）格式。VHE 模式下 EL2 借用 EL1 的翻译寄存器，
 > 布局不同——本仓库不使用。

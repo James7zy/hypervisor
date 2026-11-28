@@ -42,9 +42,10 @@ IPA 的访问被拒绝，且同 pCPU VM1 继续完成；host 另编译真实 Lin
 
 ## Abort 分类与启动前权限（HV-012，2026-11-09）
 
-ARM abort 入口共享单次 ESR/FAR/HPFAR/ELR 快照。只有合格的 Data translation fault
-（ISV=1、S1PTW=0、CM=0、有效 IPA）允许 MMIO 模拟；permission、access-flag、
-Instruction Abort 或未支持类别不模拟，报告后只停当前 vCPU。普通 permission 的
+ARM abort 入口共享单次 ESR/FAR/HPFAR/ELR 快照。合格的 Data translation fault
+（S1PTW=0、CM=0、有效 IPA）允许 MMIO 模拟：ISV=1 直接读 syndrome；ISV=0 先取指解码
+（HV-023a，[ADR-0029](../../adr/0029-isv0-mmio-instruction-fetch.md)）。permission、
+access-flag、Instruction Abort 或未支持类别不模拟，报告后只停当前 vCPU。普通 permission 的
 HPFAR 不可靠，日志必须结合 `ipa_valid` 解读；FAR/WnR 也附有效性字段。
 
 正常生产 RAM 权限不因本片改变。`make test-qemu-s2perm` 专用 profile 在首次激活前

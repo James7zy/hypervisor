@@ -21,6 +21,12 @@ linear scan matches the faulting IPA to a region; the handler is invoked with a
 `struct mmio_access`, and on a read the result is written back to the guest's
 destination GPR before ELR is advanced past the instruction.
 
+> **Amended by [ADR-0029](0029-isv0-mmio-instruction-fetch.md) (HV-023a):**
+> `ISV = 0` is no longer a fail-stop. The trap path now fetches the instruction
+> at `ELR_EL2` with `AT S12E1R`, decodes it, and dispatches each element on this
+> same bus; the `struct mmio_access` contract and every device handler are
+> unchanged.
+
 ### Data abort → structured access → emulator
 
 ```mermaid
@@ -67,7 +73,8 @@ sequenceDiagram
   register (`SRT`), and direction (`WnR`) for free. Building a full AArch64
   load/store decoder to service `ISV = 0` would be substantial code for cases the
   guest does not generate here; we fail closed instead (see
-  [[0007-exception-dispatch-fail-stop]]).
+  [[0007-exception-dispatch-fail-stop]]). **Superseded by
+  [[0029-isv0-mmio-instruction-fetch]]** once HV-024 supplied the decoder.
 
 ## Consequences
 
@@ -85,7 +92,8 @@ sequenceDiagram
   future, less cooperative one) issuing an access the CPU reports with `ISV = 0`
   — e.g. certain load/store variants — will not be emulated; it is logged and
   the caller fail-stops. If such accesses ever appear, the ISV=0 branch must grow
-  a real instruction decoder.
+  a real instruction decoder. *That decoder exists now; see
+  [[0029-isv0-mmio-instruction-fetch]] for the replacement behaviour.*
 - **Writes from / reads to the zero register are special-cased**: `SRT = 31`
   means XZR — a write sources `0`, and a read is discarded rather than clobbering
   a real GPR.
