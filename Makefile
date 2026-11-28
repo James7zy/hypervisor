@@ -125,7 +125,7 @@ SVM_CFLAGS := -ffreestanding -nostdlib -nostartfiles -fno-pic -fno-pie \
               -Wall -Wextra -Werror -O2 -g -Ihypervisor/include
 # Bare-metal SVM test guests: one shared runtime, one binary per case
 # (tests/svm/cases/<case>.c -> $(BUILD_DIR)/svm/svm-<case>.bin).
-SVM_CASES  := basic vtimer vm1 traps psci ctxsw preempt hcall s2fault pause_confirm pause_smp pause_timer pause_dual pause_fault
+SVM_CASES  := basic vtimer vm1 traps psci ctxsw preempt hcall s2fault mmio_isv0 mmio_isv0_hold pause_confirm pause_smp pause_timer pause_dual pause_fault
 SVM_BINS   := $(SVM_CASES:%=$(BUILD_DIR)/svm/svm-%.bin)
 SVM_COMMON := tests/svm/svm_lib.c tests/svm/svm_vectors.S
 
@@ -137,7 +137,8 @@ HOST_CC    := cc
 	test-qemu-ctxsw test-qemu-preempt test-qemu-hcall test-qemu-pause-confirm \
 	test-qemu-pause-confirm-xvm2 test-qemu-hcall-xvm2 test-qemu-pause-smp \
 	test-qemu-pause-timer test-qemu-pause-dual test-qemu-pause-fault \
-	test-qemu-s2fault test-qemu-s2bounds \
+	test-qemu-s2fault test-qemu-s2bounds test-qemu-mmio-isv0 \
+	test-qemu-mmio-isv0-vm1 \
 	test-linux test-x86-stub test guest
 
 .NOTPARALLEL: test
@@ -418,10 +419,12 @@ $(BUILD_DIR)/host/stage2_build_linux_test $(BUILD_DIR)/host/stage2_build_svm_tes
 	    -o $@ $(HOST_STAGE2_BUILD_SRCS)
 
 HOST_ABORT_SRCS := tests/host/data_abort_test.c \
-    hypervisor/arch/arm64/vmexit/data_abort_mmio.c hypervisor/common/io/mmio.c
+    hypervisor/arch/arm64/vmexit/data_abort_mmio.c hypervisor/common/io/mmio.c \
+    hypervisor/common/io/insn_decode.c
 
 $(BUILD_DIR)/host/data_abort_test: $(HOST_ABORT_SRCS) tests/host/host_test.h \
-    hypervisor/arch/arm64/vmexit/data_abort.h hypervisor/arch/arm64/include/arch/vm.h
+    hypervisor/arch/arm64/vmexit/data_abort.h hypervisor/arch/arm64/include/arch/vm.h \
+    hypervisor/include/insn_decode.h
 	@mkdir -p $(dir $@)
 	$(HOST_CC) $(HOST_TEST_CFLAGS) -Ihypervisor/arch/arm64/include \
 	    -Ihypervisor/arch/arm64/vmexit -o $@ $(HOST_ABORT_SRCS)
@@ -472,6 +475,19 @@ test-qemu-traps: test-svm-build
 	LINUX_IMAGE= HYPERVISOR_ELF=$(TEST_BUILD_DIR)/hypervisor.elf \
 	SVM_BIN=$(TEST_BUILD_DIR)/svm/svm-traps.bin \
 	sh tests/run_svm_test.sh tests/svm/expect/traps.txt
+
+test-qemu-mmio-isv0: test-svm-build
+	LINUX_IMAGE= HYPERVISOR_ELF=$(TEST_BUILD_DIR)/hypervisor.elf \
+	SVM_BIN=$(TEST_BUILD_DIR)/svm/svm-mmio_isv0.bin \
+	sh tests/run_svm_test.sh tests/svm/expect/mmio_isv0.txt
+
+# VM1's SVM RAM is at PA 0xC0200000, inside EL2's L1[3] fetch mapping. Run
+# the ISV=0 case as VM1 while VM0 only holds the run open.
+test-qemu-mmio-isv0-vm1: test-svm-dual-build
+	LINUX_IMAGE= HYPERVISOR_ELF=$(TEST_DUAL_BUILD_DIR)/hypervisor.elf \
+	SVM_BIN=$(TEST_DUAL_BUILD_DIR)/svm/svm-mmio_isv0_hold.bin \
+	SVM_BIN2=$(TEST_DUAL_BUILD_DIR)/svm/svm-mmio_isv0.bin \
+	sh tests/run_svm_test.sh tests/svm/expect/mmio_isv0_vm1.txt
 
 test-qemu-psci: test-svm-build
 	LINUX_IMAGE= HYPERVISOR_ELF=$(TEST_BUILD_DIR)/hypervisor.elf \
@@ -645,7 +661,7 @@ test-qemu-s2perm:
 	    sh tests/run_s2perm_test.sh $$probe $(S2PERM_BUILD_DIR)/s2perm-$$probe.log; \
 	done
 
-test: check-arch-boundary test-x86-stub check-offsets check-offsets-target test-qemu test-qemu-vtimer test-qemu-traps test-qemu-psci test-qemu-dual test-qemu-shell test-qemu-vspi test-qemu-ctxsw test-qemu-preempt test-qemu-xvm test-qemu-xvm2 test-qemu-hcall test-qemu-pause-confirm test-qemu-pause-confirm-xvm2 test-qemu-hcall-xvm2 test-qemu-pause-smp test-qemu-pause-timer test-qemu-pause-dual test-qemu-pause-fault test-qemu-s2fault test-qemu-s2bounds test-qemu-s2perm
+test: check-arch-boundary test-x86-stub check-offsets check-offsets-target test-qemu test-qemu-vtimer test-qemu-traps test-qemu-mmio-isv0 test-qemu-mmio-isv0-vm1 test-qemu-psci test-qemu-dual test-qemu-shell test-qemu-vspi test-qemu-ctxsw test-qemu-preempt test-qemu-xvm test-qemu-xvm2 test-qemu-hcall test-qemu-pause-confirm test-qemu-pause-confirm-xvm2 test-qemu-hcall-xvm2 test-qemu-pause-smp test-qemu-pause-timer test-qemu-pause-dual test-qemu-pause-fault test-qemu-s2fault test-qemu-s2bounds test-qemu-s2perm
 
 # Linux gate (slice D): two real Linux VMs on the 2x2-on-2 shared-pCPU
 # topology in one command. The Image and the initramfs are BUILD PRODUCTS
