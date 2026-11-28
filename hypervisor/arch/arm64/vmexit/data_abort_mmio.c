@@ -137,6 +137,7 @@ static bool mmio_forward(struct vcpu *v, u64 ipa, u8 size, bool is_write,
 
     /* Put-style save: the pCPU will pick another vCPU, and the guest timer
      * must resume with the shadow (unmasked) state. */
+    v->stats.mmio++;   /* HV-022: a forwarded access counts as MMIO handled */
     vcpu_arch_put(v);
     hv_restore();
     return false;   /* not reached */

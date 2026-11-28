@@ -351,6 +351,10 @@ static void park_current_vcpu(void)
 void handle_exit(struct arch_regs *regs, u64 esr)
 {
     u32 ec = (u32)(esr >> 26) & 0x3FU;
+    struct vcpu *v = current_vcpu();
+
+    /* HV-022: every synchronous exit lands here before any park/unwind. */
+    v->stats.exits[vcpu_exit_reason(ec)]++;
 
     switch (ec) {
     case EC_WFX:      /* wfe passes through; wfi = B1 cooperative yield */
@@ -369,8 +373,10 @@ void handle_exit(struct arch_regs *regs, u64 esr)
     case EC_DABT_LOW: { /* → MMIO trap-and-emulate */
         struct abort_snapshot fault;
         abort_snapshot_read(&fault, esr, regs->elr_el2);
-        if (mmio_handle_data_abort(current_vcpu(), regs, &fault) == 0)
+        if (mmio_handle_data_abort(v, regs, &fault) == 0) {
+            v->stats.mmio++;
             return;   /* handled: ELR advanced; el1_sync_handler erets back */
+        }
         /* Unmapped IPA or permission fault with no MMIO handler behind it: the
          * guest's own fault to die of. Report it, park this vCPU. */
         data_abort_report(&fault);

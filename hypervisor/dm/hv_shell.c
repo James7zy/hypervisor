@@ -87,11 +87,13 @@ struct hv_shell_cmd {
 static void cmd_help(const char *arg);
 static void cmd_vm_list(const char *arg);
 static void cmd_vm_console(const char *arg);
+static void cmd_stats(const char *arg);
 
 static const struct hv_shell_cmd hv_shell_cmds[] = {
     { "help",       "list commands",                                cmd_help },
     { "vm_list",    "list VMs, their pCPUs, state and console focus", cmd_vm_list },
     { "vm_console", "vm_console <n> - attach console input to VM n", cmd_vm_console },
+    { "stats",      "per-vCPU exit/IRQ counters",                   cmd_stats },
 };
 
 #define HV_SHELL_NR_CMDS (sizeof(hv_shell_cmds) / sizeof(hv_shell_cmds[0]))
@@ -183,6 +185,47 @@ static void cmd_vm_console(const char *arg)
     console_focus = n;
     printk("[hv] console: VM%u\n", (unsigned)n);
     shell_active = false;
+}
+
+/*
+ * HV-022 / H-167: per-vCPU diagnostic counters. Sampling only: each field has
+ * one writer pCPU, this reader may be another; relaxed loads keep the values
+ * single-copy-atomic but not mutually consistent. One printk per line keeps
+ * the header contiguous under the console lock.
+ */
+static void cmd_stats(const char *arg)
+{
+    (void)arg;
+
+    printk(VCPU_STATS_HEADER "\n");
+    for (u32 i = 0U; i < (u32)NR_VMS; i++) {
+        for (u32 j = 0U; j < (u32)VCPUS_PER_VM; j++) {
+            const struct vcpu_stats *s = &vm[i].vcpu[j].stats;
+
+            printk("%u %u %u %u %u %u %u %u %u %u %u %u %u %u %u\n",
+                   (unsigned)i, (unsigned)j,
+                   (unsigned)__atomic_load_n(&s->exits[VCPU_EXIT_WFX],
+                                             __ATOMIC_RELAXED),
+                   (unsigned)__atomic_load_n(&s->exits[VCPU_EXIT_HVC],
+                                             __ATOMIC_RELAXED),
+                   (unsigned)__atomic_load_n(&s->exits[VCPU_EXIT_SMC],
+                                             __ATOMIC_RELAXED),
+                   (unsigned)__atomic_load_n(&s->exits[VCPU_EXIT_SYS],
+                                             __ATOMIC_RELAXED),
+                   (unsigned)__atomic_load_n(&s->exits[VCPU_EXIT_DABT],
+                                             __ATOMIC_RELAXED),
+                   (unsigned)__atomic_load_n(&s->exits[VCPU_EXIT_IABT],
+                                             __ATOMIC_RELAXED),
+                   (unsigned)__atomic_load_n(&s->exits[VCPU_EXIT_OTHER],
+                                             __ATOMIC_RELAXED),
+                   (unsigned)__atomic_load_n(&s->mmio, __ATOMIC_RELAXED),
+                   (unsigned)__atomic_load_n(&s->virq_hw, __ATOMIC_RELAXED),
+                   (unsigned)__atomic_load_n(&s->virq_sw, __ATOMIC_RELAXED),
+                   (unsigned)__atomic_load_n(&s->spi, __ATOMIC_RELAXED),
+                   (unsigned)__atomic_load_n(&s->maint, __ATOMIC_RELAXED),
+                   (unsigned)__atomic_load_n(&s->kick, __ATOMIC_RELAXED));
+        }
+    }
 }
 
 void hv_shell_enter(void)
