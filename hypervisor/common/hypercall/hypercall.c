@@ -11,7 +11,7 @@
 
 /* The ABI version this build implements. */
 #define HC_VERSION_MAJOR 0U
-#define HC_VERSION_MINOR 3U
+#define HC_VERSION_MINOR 4U
 
 /*
  * Caller classes a table entry can require. Every VM is HC_ROLE_ANY; the
@@ -155,6 +155,46 @@ static s64 hc_io_req_page(struct vm *caller, u64 a1, u64 a2, u64 *ret)
     return HC_OK;
 }
 
+/*
+ * HV-023b: the Service VM completed a forwarded request. Check the slot and
+ * the target's wait state, consume the result into the saved frame, release
+ * the slot and wake the vCPU. EBUSY is the documented retry: the request is
+ * published before the target's BLOCK_IO CAS commits.
+ */
+static s64 hc_io_req_done(struct vm *caller, u64 a1, u64 a2, u64 *ret)
+{
+    struct vm *target;
+    struct vcpu *v;
+    struct io_req_page *page;
+    struct acrn_io_request *slot;
+
+    (void)ret;
+
+    if (a1 >> HC_VMID_BITS != 0U)
+        return HC_ENODEV;
+    target = vm_by_id((u32)a1);
+    if (target == NULL || target == caller)
+        return HC_ENODEV;
+    if (a2 >= (u64)VCPUS_PER_VM)
+        return HC_EINVAL;
+    page = io_req_page_get(target->id);
+    if (page == NULL)
+        return HC_ENODEV;
+
+    v = &target->vcpu[(u32)a2];
+    slot = &page->slot[(u32)a2];
+    if (__atomic_load_n(&v->state, __ATOMIC_ACQUIRE) != VCPU_BLOCKED_IO ||
+        !v->io_wait.active)
+        return HC_EBUSY;
+    if (io_req_state(slot) != ACRN_IOREQ_STATE_COMPLETE)
+        return HC_EBUSY;
+
+    vcpu_arch_io_complete(v, io_req_value(slot));
+    io_req_release(slot);
+    sched_wake_io(v);
+    return HC_OK;
+}
+
 /* Ascending id order; dispatch is a linear scan over the few entries. */
 static const struct hypercall hypercalls[] = {
     { HC_VERSION,   HC_ROLE_ANY,     hc_version   },
@@ -162,6 +202,7 @@ static const struct hypercall hypercalls[] = {
     { HC_VM_PAUSE,  HC_ROLE_SERVICE, hc_vm_pause  },
     { HC_VM_RESUME, HC_ROLE_SERVICE, hc_vm_resume },
     { HC_IO_REQ_PAGE, HC_ROLE_SERVICE, hc_io_req_page },
+    { HC_IO_REQ_DONE, HC_ROLE_SERVICE, hc_io_req_done },
 };
 
 s64 hypercall_dispatch(struct vm *caller, u32 func_id, u64 a1, u64 a2, u64 *ret)

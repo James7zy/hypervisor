@@ -247,3 +247,15 @@ void vcpu_arch_inject_irq(struct vcpu *v, u32 irq)
     /* The only injection source outside arch/ today is the vuart's SPI. */
     vgic_inject_spi(v, irq);
 }
+
+/* HV-023b: consume a completed io_req. The vCPU is BLOCKED_IO, so its saved
+ * frame is the one eret will use after sched_wake_io re-queues it. */
+void vcpu_arch_io_complete(struct vcpu *v, u64 value)
+{
+    if (!v->io_wait.active)
+        return;
+    if (!v->io_wait.is_write && v->io_wait.rt != 31U)
+        v->regs.x[v->io_wait.rt] = value;
+    v->regs.elr_el2 += 4;
+    v->io_wait.active = false;
+}

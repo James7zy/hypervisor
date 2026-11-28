@@ -51,4 +51,9 @@ int mmio_bus_register(u64 base, u64 len, mmio_handler_t handler, void *ctx);
  */
 int mmio_bus_dispatch(struct mmio_access *acc);
 
+/* True when a registered region covers `addr`. HV-023b uses this to tell
+ * "no handler at all" (forward to the Service VM) from "the handler failed"
+ * (fail closed). */
+bool mmio_bus_has(u64 addr);
+
 #endif /* HV_MMIO_H */

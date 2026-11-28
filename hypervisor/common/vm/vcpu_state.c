@@ -29,8 +29,16 @@ int vcpu_state_step(enum vcpu_state *s, enum vcpu_event e)
         from = VCPU_RUNNING;
         to = VCPU_BLOCKED;
         break;
+    case VCPU_EV_BLOCK_IO:
+        from = VCPU_RUNNING;
+        to = VCPU_BLOCKED_IO;
+        break;
     case VCPU_EV_WAKE:
         from = VCPU_BLOCKED;
+        to = VCPU_RUNNABLE;
+        break;
+    case VCPU_EV_WAKE_IO:
+        from = VCPU_BLOCKED_IO;
         to = VCPU_RUNNABLE;
         break;
     case VCPU_EV_YIELD:

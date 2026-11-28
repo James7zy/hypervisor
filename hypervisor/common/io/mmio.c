@@ -51,3 +51,8 @@ int mmio_bus_dispatch(struct mmio_access *acc)
     acc->offset = acc->addr - r->base;
     return (r->handler(acc, r->ctx) != 0) ? -1 : 0;
 }
+
+bool mmio_bus_has(u64 addr)
+{
+    return mmio_bus_lookup(addr) != NULL;
+}

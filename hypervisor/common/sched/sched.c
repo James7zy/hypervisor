@@ -279,6 +279,18 @@ void sched_wake(struct vcpu *v)
     cpu_arch_kick(v->owner->config->vcpu_pcpu[v->vcpu_idx]);
 }
 
+/* HV-023b: release an IO wait. Only BLOCKED_IO; an ordinary interrupt wake
+ * must not move it (and this must not move a suspend block). */
+void sched_wake_io(struct vcpu *v)
+{
+    if (__atomic_load_n(&v->state, __ATOMIC_ACQUIRE) != VCPU_BLOCKED_IO)
+        return;
+    if (vcpu_state_step(&v->state, VCPU_EV_WAKE_IO) != 0)
+        return;
+    sched_enqueue(v);
+    cpu_arch_kick(v->owner->config->vcpu_pcpu[v->vcpu_idx]);
+}
+
 /* Locked emptiness probe — the WFI three-way's "alone?" leg (masked ctx). */
 bool sched_queue_empty(u32 pcpu)
 {

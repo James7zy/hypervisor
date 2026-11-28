@@ -77,6 +77,12 @@ void vcpu_arch_inject_irq(struct vcpu *v, u32 irq)
     (void)irq;
 }
 
+void vcpu_arch_io_complete(struct vcpu *v, u64 value)
+{
+    (void)v;
+    (void)value;
+}
+
 void vcpu_arch_run(struct vcpu *v)
 {
     (void)v;
