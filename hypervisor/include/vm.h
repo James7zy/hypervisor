@@ -6,6 +6,7 @@
 #include <types.h>
 #include <spinlock.h>
 #include <vcpu_state.h>
+#include <vcpu_stats.h>
 #include <percpu.h>   /* NR_CPUS (percpu.h forward-declares struct vcpu) */
 #include <arch/vm.h>  /* struct arch_regs, struct vcpu_arch */
 
@@ -46,7 +47,12 @@ struct vcpu {
         bool is_write;
         u8   rt;             /* destination GPR; 31 = zero register */
     } io_wait;
+    /* HV-022/H-167: diagnostic counters (appended; asm offsets unchanged). */
+    struct vcpu_stats stats;
 };
+
+_Static_assert(__builtin_offsetof(struct vcpu, stats) % 4 == 0,
+               "vcpu stats must be 4-byte aligned for relaxed sampling");
 
 struct vm_config;
 
