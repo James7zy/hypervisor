@@ -57,6 +57,19 @@ int main(int argc, char **argv)
     if (fd < 0)
         return fail(vm, "open");
 
+    /* Gate stop step: after both VMs, ask the consumer for its count. */
+    if (argc > 2 && strcmp(argv[2], "stop") == 0) {
+        unsigned long handled = 0;
+
+        if (ioctl(fd, HV_HSM_IOCTL_IO_REQ_STOP, &handled) < 0) {
+            close(fd);
+            return fail(vm, "io_req stop");
+        }
+        printf("HSM: vm0 io_req handled %lu\n", handled);
+        close(fd);
+        return 0;
+    }
+
     if (ioctl(fd, HV_HSM_IOCTL_VERSION, &ver) < 0) {
         close(fd);
         return fail(vm, "version ioctl");
@@ -107,12 +120,22 @@ int main(int argc, char **argv)
         }
         printf("HSM: vm0 pause/resume ok\n");
     } else {
+        unsigned int target = 1;
+
         errno = 0;
         if (pause_vm(fd, 0) >= 0 || errno != EPERM) {
             close(fd);
             return fail(vm, "pause peer");
         }
         printf("HSM: vm1 pause denied\n");
+
+        /* A user VM cannot start the io_req consumer (Service-only HC). */
+        errno = 0;
+        if (ioctl(fd, HV_HSM_IOCTL_IO_REQ_START, &target) >= 0 ||
+            errno != EPERM) {
+            close(fd);
+            return fail(vm, "io_req start role");
+        }
     }
 
     /* Input validation shared by both VMs. */
@@ -140,6 +163,39 @@ int main(int argc, char **argv)
         return fail(vm, "unknown ioctl");
     }
     printf("HSM: vm%s negative ok\n", vm);
+
+    if (self == 0) {
+        unsigned int target = 1;
+        unsigned long tmp = 0;
+
+        errno = 0;
+        if (ioctl(fd, HV_HSM_IOCTL_IO_REQ_STOP, &tmp) >= 0 ||
+            errno != EINVAL) {
+            close(fd);
+            return fail(vm, "io_req stop idle");
+        }
+        if (ioctl(fd, HV_HSM_IOCTL_IO_REQ_START, &target) < 0) {
+            close(fd);
+            return fail(vm, "io_req start");
+        }
+        errno = 0;
+        if (ioctl(fd, HV_HSM_IOCTL_IO_REQ_START, &target) >= 0 ||
+            errno != EBUSY) {
+            close(fd);
+            return fail(vm, "io_req start twice");
+        }
+        printf("HSM: vm0 io_req start\n");
+    } else {
+        unsigned int v = 0;
+
+        if (ioctl(fd, HV_HSM_IOCTL_IO_PROBE, &v) < 0 ||
+            v != HV_HSM_IO_READ_MAGIC) {
+            close(fd);
+            return fail(vm, "io_req probe");
+        }
+        printf("HSM: vm1 io_req read ok\n");
+        printf("HSM: vm1 io_req write ok\n");
+    }
 
     close(fd);
     return 0;
