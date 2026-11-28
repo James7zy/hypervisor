@@ -132,12 +132,39 @@ static void test_all_slots(void)
     }
 }
 
+static void test_page_registry(void)
+{
+    struct io_req_page *p0, *p1;
+
+    TEST_ASSERT(IO_REQ_MAX_PAGES >= 2U);
+    TEST_ASSERT(IO_REQ_PAGE_SIZE == 4096ULL);
+
+    io_req_pages_init(2);
+    p0 = io_req_page_get(0);
+    p1 = io_req_page_get(1);
+    TEST_ASSERT(p0 != NULL);
+    TEST_ASSERT(p1 != NULL);
+    TEST_ASSERT(p0 != p1);
+    if (p0 == NULL || p1 == NULL)
+        return;
+
+    for (u32 i = 0; i < ACRN_IO_REQUEST_MAX; i++) {
+        TEST_ASSERT(io_req_state(&p0->slot[i]) == ACRN_IOREQ_STATE_FREE);
+        TEST_ASSERT(io_req_state(&p1->slot[i]) == ACRN_IOREQ_STATE_FREE);
+    }
+
+    /* Only the initialized count is registered. */
+    TEST_ASSERT(io_req_page_get(2) == NULL);
+    TEST_ASSERT(io_req_page_get(IO_REQ_MAX_PAGES) == NULL);
+}
+
 int main(void)
 {
     test_abi();
     test_init_and_publish();
     test_completion_and_reuse();
     test_all_slots();
+    test_page_registry();
 
     printf("io_req %s (%d assertions)\n",
            tests_failed ? "FAIL" : "PASS", tests_run);
