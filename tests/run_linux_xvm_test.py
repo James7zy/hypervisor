@@ -156,8 +156,19 @@ def run(log):
             # exercised under focus (boot-time output would interleave).
             assert re.search(r"^hsm\s", q.command("cat /proc/modules"), re.M), \
                 f"hsm module not loaded in vm{vm}"
+            if vm == 0:
+                expected = ("HSM: vm0 version 0.4\n"
+                            "HSM: vm0 query self ok\n"
+                            "HSM: vm0 query peer ok\n"
+                            "HSM: vm0 pause/resume ok\n"
+                            "HSM: vm0 negative ok")
+            else:
+                expected = ("HSM: vm1 version 0.4\n"
+                            "HSM: vm1 query self ok\n"
+                            "HSM: vm1 pause denied\n"
+                            "HSM: vm1 negative ok")
             out = q.command(f"/hsm_test {vm}")
-            assert out.strip() == f"HSM: vm{vm} version 0.4", out
+            assert out.strip() == expected, out
         print("boot/topology/console: PASS", flush=True)
         # SYSTEM_OFF cannot return a guest completion marker.
         q.send("poweroff -f\n")
