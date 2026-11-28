@@ -161,14 +161,26 @@ def run(log):
                             "HSM: vm0 query self ok\n"
                             "HSM: vm0 query peer ok\n"
                             "HSM: vm0 pause/resume ok\n"
-                            "HSM: vm0 negative ok")
+                            "HSM: vm0 negative ok\n"
+                            "HSM: vm0 io_req start")
             else:
                 expected = ("HSM: vm1 version 0.4\n"
                             "HSM: vm1 query self ok\n"
                             "HSM: vm1 pause denied\n"
-                            "HSM: vm1 negative ok")
+                            "HSM: vm1 negative ok\n"
+                            "HSM: vm1 io_req read ok\n"
+                            "HSM: vm1 io_req write ok")
             out = q.command(f"/hsm_test {vm}")
+            # A hypervisor printk can land between the command's lines.
+            out = "\n".join(l for l in out.splitlines()
+                            if not l.startswith("[hv]"))
             assert out.strip() == expected, out
+        # The consumer runs in VM0 while VM1 probes; stop it and check the
+        # handled count, then return focus to VM1 for the poweroff below.
+        q.focus(0)
+        stop = q.command("/hsm_test 0 stop")
+        assert stop.strip() == "HSM: vm0 io_req handled 2", stop
+        q.focus(1)
         print("boot/topology/console: PASS", flush=True)
         # SYSTEM_OFF cannot return a guest completion marker.
         q.send("poweroff -f\n")
