@@ -6,6 +6,7 @@
  * a guest cannot name itself in an argument register (E2).
  */
 #include <hypercall.h>
+#include <io_req.h>
 #include <vm.h>
 #include <vm_config.h>
 #include <percpu.h>
@@ -31,6 +32,9 @@ static void author_vms(void)
          * guest's own PSCI CPU_ON. */
         vm[i].vcpu[0].state = VCPU_RUNNABLE;
     }
+    /* HV-025b: the Service VM owns the page registry base. */
+    io_req_pages_init(NR_VMS);
+    vm[0].io_req_base_ipa = 0x09100000ULL;
 }
 
 /* hypercall.c pauses/resumes through these two; sched.c cannot be linked here
@@ -48,6 +52,8 @@ static void test_ids(void)
     TEST_ASSERT(HC_VM_QUERY == 0x87000100UL);
     TEST_ASSERT(HC_VM_PAUSE == 0x87000101UL);
     TEST_ASSERT(HC_VM_RESUME == 0x87000102UL);
+    TEST_ASSERT(HC_IO_REQ_PAGE == 0x87000200UL);
+    TEST_ASSERT(HC_MOD_IO == 2);
     TEST_ASSERT(HC_ID(HC_MOD_VM, 1) == 0x87000101UL);
     TEST_ASSERT(HC_EBUSY == -5);
 }
@@ -76,7 +82,39 @@ static void test_version(void)
 
     /* Any VM, no arguments used. */
     TEST_ASSERT(hypercall_dispatch(&vm[1], HC_VERSION, 0, 0, &ret) == HC_OK);
-    TEST_ASSERT(ret == 0x00000002ULL);   /* major<<16 | minor = 0.2 */
+    TEST_ASSERT(ret == 0x00000003ULL);   /* major<<16 | minor = 0.3 */
+}
+
+static void test_io_req_page(void)
+{
+    struct vm *service = &vm[0];
+    struct vm *guest   = &vm[1];
+    u64 ret;
+
+    /* The IPA is in the Service VM's address space: base + id * 4 KB. */
+    ret = 0;
+    TEST_ASSERT(hypercall_dispatch(service, HC_IO_REQ_PAGE, 0, 0, &ret) == HC_OK);
+    TEST_ASSERT(ret == 0x09100000ULL);
+    ret = 0;
+    TEST_ASSERT(hypercall_dispatch(service, HC_IO_REQ_PAGE, 1, 0, &ret) == HC_OK);
+    TEST_ASSERT(ret == 0x09101000ULL);
+
+    /* Only the Service VM may ask; a refused call writes nothing back. */
+    ret = 0xDEADBEEFULL;
+    TEST_ASSERT(hypercall_dispatch(guest, HC_IO_REQ_PAGE, 1, 0, &ret) == HC_EPERM);
+    TEST_ASSERT(ret == 0xDEADBEEFULL);
+
+    /* No such VM, and the vmid field's width bound. */
+    TEST_ASSERT(hypercall_dispatch(service, HC_IO_REQ_PAGE, (u64)NR_VMS, 0, &ret)
+                == HC_ENODEV);
+    TEST_ASSERT(hypercall_dispatch(service, HC_IO_REQ_PAGE, 0x1FFFFULL, 0, &ret)
+                == HC_ENODEV);
+
+    /* A valid VM whose page was never registered: ENODEV, then restore. */
+    io_req_pages_init(1);
+    TEST_ASSERT(hypercall_dispatch(service, HC_IO_REQ_PAGE, 1, 0, &ret)
+                == HC_ENODEV);
+    io_req_pages_init(NR_VMS);
 }
 
 static void test_vm_query(void)
@@ -180,6 +218,7 @@ int main(void)
     author_vms();
     test_derived_state();
     test_version();
+    test_io_req_page();
     test_vm_query();
     test_vm_pause_resume();
     test_unknown();

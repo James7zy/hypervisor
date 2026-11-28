@@ -17,6 +17,11 @@
  */
 #define ACRN_IO_REQUEST_MAX 16U
 
+/* HV-025b: the fixed registry of guest-visible pages. NR_VMS <= this bound;
+ * the pages live in hypervisor BSS and the Service VM's Stage-2 maps them. */
+#define IO_REQ_MAX_PAGES 8U
+#define IO_REQ_PAGE_SIZE 0x1000ULL
+
 #define ACRN_IOREQ_STATE_PENDING    0U
 #define ACRN_IOREQ_STATE_COMPLETE   1U
 #define ACRN_IOREQ_STATE_PROCESSING 2U
@@ -65,6 +70,13 @@ _Static_assert(sizeof(struct io_req_page) == 4096,
                "io_req ABI: one page holds 16 slots");
 
 void io_req_page_init(struct io_req_page *page);
+
+/* Initialize the first `count` registry pages to all-FREE. */
+void io_req_pages_init(u32 count);
+
+/* The page registered for VM index `idx`, or NULL when it was never
+ * initialized (idx >= the initialized count). */
+struct io_req_page *io_req_page_get(u32 idx);
 
 /*
  * Claim slot[vCPU] (must be FREE), fill it with an MMIO request and publish

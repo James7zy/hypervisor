@@ -51,6 +51,9 @@ struct vm {
     const struct vm_config *config;
     u64                    pause_state; /* low bit: paused; high 63: epoch */
     u64                    pause_ack[NR_CPUS]; /* only affinity pCPU writes its slot */
+    /* HV-025b: Service VM only — base IPA at which every VM's io_req page is
+     * visible in the Service VM's address space; 0 elsewhere. */
+    u64                    io_req_base_ipa;
 };
 
 _Static_assert(_Alignof(struct vm) >= 8 &&

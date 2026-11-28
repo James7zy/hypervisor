@@ -30,6 +30,7 @@ struct vm;
 
 #define HC_MOD_GENERIC 0
 #define HC_MOD_VM      1
+#define HC_MOD_IO      2
 
 #define HC_VERSION      HC_ID(HC_MOD_GENERIC, 0)
 /* Not in the dispatch table: it never returns (the arch's HVC handler keeps
@@ -38,6 +39,9 @@ struct vm;
 #define HC_VM_QUERY     HC_ID(HC_MOD_VM, 0)
 #define HC_VM_PAUSE     HC_ID(HC_MOD_VM, 1)
 #define HC_VM_RESUME    HC_ID(HC_MOD_VM, 2)
+/* Service VM only: a1 = target vmid; x1 = target's io_req page IPA in the
+ * caller's address space (HV-025b). */
+#define HC_IO_REQ_PAGE  HC_ID(HC_MOD_IO, 0)
 
 /* QUERY execution confirmation is not a resource-reclamation guarantee. */
 #define HC_VM_QUERY_PAUSED        (1ULL << 32)

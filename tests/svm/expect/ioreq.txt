@@ -1,0 +1,10 @@
+IOREQ: vm0 page0 rc=0
+IOREQ: vm0 page1 rc=0
+IOREQ: vm0 stride ok
+IOREQ: vm0 slots free
+IOREQ: vm0 rw ok
+IOREQ: vm0 bad vmid rc=-4
+IOREQ: vm1 page0 rc=-2
+IOREQ: vm1 page1 rc=-2
+SVM HVC: done (x1=0x0)
+SVM HVC: done (x1=0x100)
