@@ -18,11 +18,13 @@ struct insn_access {
     bool pair;          /* LDP/STP */
     bool sign_extend;   /* LDPSW / LDRS* */
     bool post_index;    /* writeback after the access; false = pre-index */
+    bool writeback;     /* pair offset form is false; single-register always true */
     u8   size;          /* bytes per register access: 1, 2, 4 or 8 */
     u8   reg_size;      /* destination/source register width: 4 (Wt) or 8 (Xt) */
     u8   rt;            /* transfer register 0..31 (31 = zero register) */
     u8   rt2;           /* second transfer register, pair only */
-    s32  wb_imm;        /* signed writeback offset in bytes; 0 for offset form */
+    u8   rn;            /* base register 0..31 (31 = SP) */
+    s32  offset;        /* signed byte offset from Rn to the first access */
 };
 
 /*

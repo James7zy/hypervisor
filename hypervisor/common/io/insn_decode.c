@@ -38,7 +38,7 @@ static bool decode_pair(u32 insn, struct insn_access *out)
 
     if (opc == 3U)                  /* SIMD/FP pair */
         return false;
-    if (idx == 0U)                  /* reserved indexing */
+    if (idx == 0U)                  /* LDNP/STNP (non-temporal pair) */
         return false;
     if (opc == 1U && !load)         /* STGP / reserved, not LDPSW */
         return false;
@@ -60,10 +60,11 @@ static bool decode_pair(u32 insn, struct insn_access *out)
     out->pair = true;
     out->sign_extend = opc == 1U;
     out->post_index = idx == 1U;
+    out->writeback = idx != 2U;
     out->rt = (u8)(insn & 0x1FU);
     out->rt2 = (u8)((insn >> 10) & 0x1FU);
-    out->wb_imm = (idx == 2U) ? 0 :
-                  sign_extend((insn >> 15) & 0x7FU, 7U) * (s32)scale;
+    out->rn = (u8)((insn >> 5) & 0x1FU);
+    out->offset = sign_extend((insn >> 15) & 0x7FU, 7U) * (s32)scale;
     return true;
 }
 
@@ -85,6 +86,7 @@ static bool decode_single(u32 insn, struct insn_access *out)
     out->is_write = opc == 0U;
     out->sign_extend = opc == 2U || opc == 3U;
     out->post_index = idx == 1U;
+    out->writeback = true;
     out->size = (u8)(1U << size);
     if (opc == 2U)                  /* LDRS* to Xt */
         out->reg_size = 8;
@@ -93,7 +95,8 @@ static bool decode_single(u32 insn, struct insn_access *out)
     else                            /* LDR/STR: Xt only for the doubleword */
         out->reg_size = (size == 3U) ? 8 : 4;
     out->rt = (u8)(insn & 0x1FU);
-    out->wb_imm = sign_extend((insn >> 12) & 0x1FFU, 9U);
+    out->rn = (u8)((insn >> 5) & 0x1FU);
+    out->offset = sign_extend((insn >> 12) & 0x1FFU, 9U);
     return true;
 }
 
