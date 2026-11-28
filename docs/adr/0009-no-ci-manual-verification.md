@@ -17,6 +17,13 @@
 > 检查 + 15 个 QEMU 目标/18 次启动（s2bounds 三次、s2perm 两次）。host 与 Linux 门仍
 > 独立，gate 语义不变；当前计数见[架构入口](../reference/arm/current-architecture.md)，
 > 权限证据与 checker 约束见 [ADR-0027](0027-abort-classification-and-startup-permissions.md)。
+>
+> **2026-11-28:** 单元测试框架选型：**不引入第三方框架**。继续用 `tests/host/` 的
+> `TEST_ASSERT` + 每文件独立 runner（零依赖、host gcc 编译同一份 arch-neutral 源文件）。
+> 评估过 Unity（单文件、可关 stdio，嵌入式常用）与 cmocka（需 libc/cmake，拒绝）；
+> 只有 fixture/测试注册/参数化确实降低维护成本时，才以 ADR 引入 Unity 并迁移现有断言，
+> 避免两套并存。新增用例：`tests/host/<name>_test.c` + Makefile 目标并接入
+> `make host-test`；硬件行为进 QEMU 场景或 Linux gate。
 
 A bare-metal EL2 hypervisor is awkward to unit-test: most of its behaviour is
 only observable on real (or emulated) ARM hardware after a context switch into a
