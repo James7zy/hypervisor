@@ -107,12 +107,27 @@ flowchart TB
 | `include/vm_config.h` | `vuart_base`/`vuart_irq` 默认 vuart 是 PL011 | **接受**。设备相关不等于架构相关(Decision 第 6 条) |
 | `struct vm.off` | 通用字段,只有 arm64 guest PSCI(`vmexit/vpsci.c`)写它;读它的是 arm64 `irq/irq_handler.c`(kick 后停车)和通用的 `dm/hv_shell.c` | **交给 M11**:被每 vCPU 运行状态取代(M11 S2) |
 | `VCPUS_PER_VM`、`secondary_main` | 静态 1:1 绑定,由 pCPU id 推出 (VM, vCPU) | **交给 M11**:调度器引入后映射不再是结构性的 |
+| `common/mmu/s2_table.c` | ARMv8-A Stage-2 描述符格式、granule、S2AP/XN/MemAttr | **已解决(2026-11-27)**:迁至 `arch/arm64/mmu/s2_table.c`;host 测试直接编译该 asm-free arch 文件 |
+| `common/io/insn_decode.c` | AArch64 load/store 指令解码 | **已解决(2026-11-27)**:迁至 `arch/arm64/vmexit/insn_decode.c`;host 测试直接编译该 asm-free arch 文件 |
 
 原先第一项还包括 `NR_CPUS` 写死在通用头文件里,已在同日改为由各板 `board.mk`
 提供(`-DCONFIG_NR_CPUS=N`)。
 
 持续验证的办法:M11 新增的每个钩子都要回答"x86/RISC-V 能否实现",记在
 `docs/superpowers/specs/2026-10-04-m11-arch-boundary-alignment.md` 的钩子可移植性表里。另外,`make test-x86-stub` 在链接阶段把关:新钩子如果没有在 `arch/x86/stub/hooks.c` 里补上 stub,就会链接失败。
+
+## ISA 编码归属(2026-11-27)
+
+边界检查抓的是写法(asm/sysreg/BOARD_/arch 头文件),抓不到“纯 C 但语义是某 ISA”的
+代码。本次明确：**指令解码、页表描述符格式、异常 syndrome 位域等 ISA 专有编码必须
+放在 `arch/` 下，即使它是纯逻辑、可被 host gcc 直接编译。** `common/` 只放 ISA 中立
+的策略与数据结构。
+
+据此把 `s2_table`(ARMv8-A Stage-2 描述符)与 `insn_decode`(AArch64 load/store)迁出
+`common/`。host 测试仍编译同一份 arch 源文件，只是通过 `-Ihypervisor/arch/arm64/...`
+取头文件；“host 可测”不再等于“放 common”。`common/vm/vm_configs.c` 的板级配置
+例外仍在(ADR-0008)；把它经 `vm_arch_config()` 钩子移出 common 是后续候选，不在
+本次完成范围。
 
 ## 公共头文件规则(2026-10-18)
 

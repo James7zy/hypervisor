@@ -18,7 +18,9 @@
 ## Decision
 
 1. **4 KB 表页静态池 + 纯逻辑映射 API**：`s2_pool_init/alloc/free` 与
-   `s2_map/s2_unmap/s2_protect` 放在 **generic** `common/mmu/s2_table.c`，只做描述符算术，
+   `s2_map/s2_unmap/s2_protect` 放在 `s2_table.c`（2026-11-27 从 `common/mmu/`
+   迁至 `arch/arm64/mmu/`，因为描述符格式是 ARMv8-A 专有；host 测试直接编译该
+   asm-free arch 文件），只做描述符算术，
    返回"是否需失效（`*flush`）"；arch 侧才碰 `MAIR/VTCR/VTTBR/dsb/tlbi`。全部可 host 测试。
 2. **初始映射用新 API 重建，并与旧静态值逐字节自检**：`stage2_init` 末尾比对 RAM 块、设备块、
    两处不映射的洞；不一致就打印 `[hv] stage2: EQUIV FAIL …` 并让该 VM 建表失败。这把
