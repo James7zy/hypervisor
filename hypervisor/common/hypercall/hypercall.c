@@ -6,11 +6,12 @@
 #include <types.h>
 #include <vm.h>
 #include <sched.h>
+#include <io_req.h>
 #include <hypercall.h>
 
 /* The ABI version this build implements. */
 #define HC_VERSION_MAJOR 0U
-#define HC_VERSION_MINOR 2U
+#define HC_VERSION_MINOR 3U
 
 /*
  * Caller classes a table entry can require. Every VM is HC_ROLE_ANY; the
@@ -133,12 +134,34 @@ static s64 hc_vm_resume(struct vm *caller, u64 a1, u64 a2, u64 *ret)
     return sched_vm_resume(target) == 0 ? HC_OK : HC_EBUSY;
 }
 
+/*
+ * HV-025b: where is `target`'s io_req page in the caller's address space? The
+ * page is hypervisor memory mapped only into the Service VM's Stage-2, so the
+ * answer is meaningful only to the Service VM (the table role enforces that).
+ */
+static s64 hc_io_req_page(struct vm *caller, u64 a1, u64 a2, u64 *ret)
+{
+    struct vm *target;
+
+    (void)a2;
+
+    if (a1 >> HC_VMID_BITS != 0U)
+        return HC_ENODEV;
+    target = vm_by_id((u32)a1);
+    if (target == NULL || caller->io_req_base_ipa == 0U ||
+        io_req_page_get(target->id) == NULL)
+        return HC_ENODEV;
+    *ret = caller->io_req_base_ipa + (u64)target->id * IO_REQ_PAGE_SIZE;
+    return HC_OK;
+}
+
 /* Ascending id order; dispatch is a linear scan over the few entries. */
 static const struct hypercall hypercalls[] = {
     { HC_VERSION,   HC_ROLE_ANY,     hc_version   },
     { HC_VM_QUERY,  HC_ROLE_ANY,     hc_vm_query  },
     { HC_VM_PAUSE,  HC_ROLE_SERVICE, hc_vm_pause  },
     { HC_VM_RESUME, HC_ROLE_SERVICE, hc_vm_resume },
+    { HC_IO_REQ_PAGE, HC_ROLE_SERVICE, hc_io_req_page },
 };
 
 s64 hypercall_dispatch(struct vm *caller, u32 func_id, u64 a1, u64 a2, u64 *ret)
