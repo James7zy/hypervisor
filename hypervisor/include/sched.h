@@ -31,6 +31,9 @@ struct vcpu  *sched_pick(u32 pcpu);         /* rotate out the next; NULL if idle
 void          sched_yield_cur(void);        /* re-enqueue the current vCPU */
 void          sched_enqueue(struct vcpu *v);/* CPU_ON / wake (idempotent) */
 void          sched_wake(struct vcpu *v);  /* BLOCKED only: WAKE + enqueue + kick */
+/* HV-023b: BLOCKED_IO only: WAKE_IO + enqueue + kick. An ordinary interrupt
+ * wake (sched_wake) must never move an IO-waiting vCPU. */
+void          sched_wake_io(struct vcpu *v);
 /* Asynchronous pause requests every affinity CPU's safe point. Resume queues
  * RUNNABLE/ON_PENDING only. Nonzero means repeated state, CAS loss or exhaustion. */
 int           sched_vm_pause(struct vm *v);

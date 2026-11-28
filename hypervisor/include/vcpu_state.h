@@ -17,6 +17,8 @@ enum vcpu_state {
     VCPU_RUNNABLE,      /* pickable */
     VCPU_RUNNING,       /* loaded on a pCPU (or in its exit path) */
     VCPU_BLOCKED,       /* CPU_SUSPEND retention (in-place wake, slice A) */
+    VCPU_BLOCKED_IO,    /* HV-023b: waiting for an io_req completion; only
+                           HC_IO_REQ_DONE wakes it (an IRQ must not) */
 };
 
 enum vcpu_event {
@@ -29,6 +31,8 @@ enum vcpu_event {
     VCPU_EV_YIELD,      /* cooperative WFI yield (RUNNING → RUNNABLE, M11 B1;
                            B2's block/wake may absorb this edge — ADR-0018
                            records the pending re-ruling) */
+    VCPU_EV_BLOCK_IO,   /* MMIO miss published (RUNNING → BLOCKED_IO) */
+    VCPU_EV_WAKE_IO,    /* io_req completion (BLOCKED_IO → RUNNABLE) */
 };
 
 /*

@@ -125,7 +125,7 @@ SVM_CFLAGS := -ffreestanding -nostdlib -nostartfiles -fno-pic -fno-pie \
               -Wall -Wextra -Werror -O2 -g -Ihypervisor/include
 # Bare-metal SVM test guests: one shared runtime, one binary per case
 # (tests/svm/cases/<case>.c -> $(BUILD_DIR)/svm/svm-<case>.bin).
-SVM_CASES  := basic vtimer vm1 traps psci ctxsw preempt hcall s2fault mmio_isv0 mmio_isv0_mmu mmio_isv0_hold pause_confirm pause_smp pause_timer pause_dual pause_fault ioreq
+SVM_CASES  := basic vtimer vm1 traps psci ctxsw preempt hcall s2fault mmio_isv0 mmio_isv0_mmu mmio_isv0_hold pause_confirm pause_smp pause_timer pause_dual pause_fault ioreq mmio_fwd
 SVM_BINS   := $(SVM_CASES:%=$(BUILD_DIR)/svm/svm-%.bin)
 SVM_COMMON := tests/svm/svm_lib.c tests/svm/svm_vectors.S
 
@@ -134,7 +134,7 @@ HOST_CC    := cc
 .PHONY: all run clean defconfig menuconfig help svm check-offsets host-test check-arch-boundary \
 	test-svm-build test-svm-dual-build test-qemu test-qemu-vtimer \
 	test-qemu-traps test-qemu-psci test-qemu-dual test-qemu-shell \
-	test-qemu-ctxsw test-qemu-preempt test-qemu-hcall test-qemu-ioreq test-qemu-pause-confirm \
+	test-qemu-ctxsw test-qemu-preempt test-qemu-hcall test-qemu-ioreq test-qemu-mmio-fwd test-qemu-pause-confirm \
 	test-qemu-pause-confirm-xvm2 test-qemu-hcall-xvm2 test-qemu-pause-smp \
 	test-qemu-pause-timer test-qemu-pause-dual test-qemu-pause-fault \
 	test-qemu-s2fault test-qemu-s2bounds test-qemu-mmio-isv0 \
@@ -183,6 +183,8 @@ $(BUILD_DIR)/svm/svm-ctxsw.elf $(BUILD_DIR)/svm/svm-s2perm_survivor.elf: SVM_CFL
 $(BUILD_DIR)/svm/svm-mmio_isv0_mmu.elf: SVM_CFLAGS += -mgeneral-regs-only
 # The guest never enables FP; forbid vectorizing the io_req slot loop.
 $(BUILD_DIR)/svm/svm-ioreq.elf: SVM_CFLAGS += -mgeneral-regs-only
+# The HV-023b guest polls the shared page; keep the slot loop off FP/SIMD too.
+$(BUILD_DIR)/svm/svm-mmio_fwd.elf: SVM_CFLAGS += -mgeneral-regs-only
 
 $(BUILD_DIR)/svm/svm-%.bin: $(BUILD_DIR)/svm/svm-%.elf
 	$(OBJCOPY) -O binary $< $@
@@ -428,14 +430,21 @@ $(BUILD_DIR)/host/stage2_build_linux_test $(BUILD_DIR)/host/stage2_build_svm_tes
 
 HOST_ABORT_SRCS := tests/host/data_abort_test.c \
     hypervisor/arch/arm64/vmexit/data_abort_mmio.c hypervisor/common/io/mmio.c \
+    hypervisor/common/io/io_req.c hypervisor/common/vm/vcpu_state.c \
+    hypervisor/common/vm/vm.c \
     hypervisor/arch/arm64/vmexit/insn_decode.c
 
 $(BUILD_DIR)/host/data_abort_test: $(HOST_ABORT_SRCS) tests/host/host_test.h \
     hypervisor/arch/arm64/vmexit/data_abort.h hypervisor/arch/arm64/include/arch/vm.h \
-    hypervisor/arch/arm64/vmexit/insn_decode.h
+    hypervisor/arch/arm64/vmexit/insn_decode.h hypervisor/include/io_req.h \
+    hypervisor/include/vm.h hypervisor/include/vm_config.h
 	@mkdir -p $(dir $@)
-	$(HOST_CC) $(HOST_TEST_CFLAGS) -Ihypervisor/arch/arm64/include \
-	    -Ihypervisor/arch/arm64/vmexit -o $@ $(HOST_ABORT_SRCS)
+	$(HOST_CC) $(HOST_TEST_CFLAGS) -Itests/host \
+	    -Ihypervisor/arch/arm64/include -Ihypervisor/arch/arm64/vmexit \
+	    -Ihypervisor/arch/x86/include \
+	    -DCONFIG_NR_CPUS=1 -DCONFIG_NR_VMS=2 \
+	    -ffunction-sections -fdata-sections -Wl,--gc-sections \
+	    -o $@ $(HOST_ABORT_SRCS)
 
 HOST_INSN_DECODE_SRCS := tests/host/insn_decode_test.c \
     hypervisor/arch/arm64/vmexit/insn_decode.c
@@ -546,6 +555,13 @@ test-qemu-ioreq: test-svm-dual-build
 	SVM_BIN=$(TEST_DUAL_BUILD_DIR)/svm/svm-ioreq.bin \
 	SVM_BIN2=$(TEST_DUAL_BUILD_DIR)/svm/svm-ioreq.bin \
 	sh tests/run_svm_test.sh tests/svm/expect/ioreq.txt
+
+# HV-023b: VM1's unregistered MMIO is forwarded to VM0, which completes it.
+test-qemu-mmio-fwd: test-svm-dual-build
+	HYPERVISOR_ELF=$(TEST_DUAL_BUILD_DIR)/hypervisor.elf \
+	SVM_BIN=$(TEST_DUAL_BUILD_DIR)/svm/svm-mmio_fwd.bin \
+	SVM_BIN2=$(TEST_DUAL_BUILD_DIR)/svm/svm-mmio_fwd.bin \
+	sh tests/run_svm_test.sh tests/svm/expect/mmio_fwd.txt
 
 # HV-004 T3: external QMP progress oracle. The target's counter must freeze
 # while the Service keeps advancing -- a whole-machine stop is not a pass.
@@ -692,7 +708,7 @@ test-qemu-s2perm:
 	    sh tests/run_s2perm_test.sh $$probe $(S2PERM_BUILD_DIR)/s2perm-$$probe.log; \
 	done
 
-test: check-arch-boundary test-x86-stub check-offsets check-offsets-target test-qemu test-qemu-vtimer test-qemu-traps test-qemu-mmio-isv0 test-qemu-mmio-isv0-mmu test-qemu-mmio-isv0-vm1 test-qemu-psci test-qemu-dual test-qemu-shell test-qemu-vspi test-qemu-ctxsw test-qemu-preempt test-qemu-xvm test-qemu-xvm2 test-qemu-hcall test-qemu-ioreq test-qemu-pause-confirm test-qemu-pause-confirm-xvm2 test-qemu-hcall-xvm2 test-qemu-pause-smp test-qemu-pause-timer test-qemu-pause-dual test-qemu-pause-fault test-qemu-s2fault test-qemu-s2bounds test-qemu-s2perm
+test: check-arch-boundary test-x86-stub check-offsets check-offsets-target test-qemu test-qemu-vtimer test-qemu-traps test-qemu-mmio-isv0 test-qemu-mmio-isv0-mmu test-qemu-mmio-isv0-vm1 test-qemu-psci test-qemu-dual test-qemu-shell test-qemu-vspi test-qemu-ctxsw test-qemu-preempt test-qemu-xvm test-qemu-xvm2 test-qemu-hcall test-qemu-ioreq test-qemu-mmio-fwd test-qemu-pause-confirm test-qemu-pause-confirm-xvm2 test-qemu-hcall-xvm2 test-qemu-pause-smp test-qemu-pause-timer test-qemu-pause-dual test-qemu-pause-fault test-qemu-s2fault test-qemu-s2bounds test-qemu-s2perm
 
 # Linux gate (slice D): two real Linux VMs on the 2x2-on-2 shared-pCPU
 # topology in one command. The Image and the initramfs are BUILD PRODUCTS

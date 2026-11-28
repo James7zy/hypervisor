@@ -1,6 +1,10 @@
 /* SPDX-License-Identifier: TBD */
 #include <mmio.h>
+#include <setjmp.h>
 #include <string.h>
+#include <io_req.h>
+#include <vm.h>
+#include <vm_config.h>
 #include "data_abort.h"
 #include "host_test.h"
 
@@ -12,6 +16,37 @@ static int fail_on_call = -1;
 static struct mmio_access captured;
 static struct mmio_access log_acc[4];
 static u64 handler_data = 0xabcdef;
+
+/* HV-023b: the forwarding path needs a vCPU. Host tests construct one
+ * instead of relying on current_vcpu(), and supply the blocking primitives. */
+const struct vm_config vm_configs[NR_VMS];
+static struct vcpu tvcpu;
+static int put_calls;
+static jmp_buf io_blocked;
+
+void vcpu_arch_put(struct vcpu *v)
+{
+    (void)v;
+    put_calls++;
+}
+
+void hv_restore(void)
+{
+    longjmp(io_blocked, 1);
+}
+
+static int call_abort(struct arch_regs *regs, const struct abort_snapshot *fault)
+{
+    tvcpu = (struct vcpu){ .owner = &vm[0], .state = VCPU_RUNNING };
+    return mmio_handle_data_abort(&tvcpu, regs, fault);
+}
+
+static int call_abort_guest(struct arch_regs *regs,
+                            const struct abort_snapshot *fault)
+{
+    tvcpu = (struct vcpu){ .owner = &vm[1], .state = VCPU_RUNNING };
+    return mmio_handle_data_abort(&tvcpu, regs, fault);
+}
 
 /* HV-023a: the test supplies the instruction fetch the arch file provides on
  * target, so the whole ISV=0 path (decode, address check, bus, writeback) is
@@ -81,7 +116,7 @@ static void rejected(struct abort_snapshot fault)
     struct arch_regs regs = { .x = { 1, 2, 3, 4 }, .elr_el2 = fault.elr };
     struct arch_regs before = regs;
     calls = 0;
-    TEST_ASSERT(mmio_handle_data_abort(&regs, &fault) != 0);
+    TEST_ASSERT(call_abort(&regs, &fault) != 0);
     TEST_ASSERT(calls == 0);
     TEST_ASSERT(memcmp(&regs, &before, sizeof(regs)) == 0);
 }
@@ -232,7 +267,7 @@ static void run_icase(const struct icase *c)
     handler_data = c->data;
     calls = 0;
 
-    rc = mmio_handle_data_abort(&regs, &fault);
+    rc = call_abort(&regs, &fault);
     TEST_ASSERT(rc == 0);
     TEST_ASSERT(fetch_seen && fetched_va == fault.elr);
     TEST_ASSERT(calls == c->ncalls);
@@ -282,7 +317,7 @@ static void rejected_insn(u32 insn, bool write, u64 ipa, u64 va, u64 base,
     fetch_seen = false;
     calls = 0;
 
-    TEST_ASSERT(mmio_handle_data_abort(&regs, &fault) != 0);
+    TEST_ASSERT(call_abort(&regs, &fault) != 0);
     TEST_ASSERT(calls == 0);
     TEST_ASSERT(memcmp(&regs, &before, sizeof(regs)) == 0);
 }
@@ -323,7 +358,7 @@ static void test_isv0_rejects(void)
         fetch_ok = false;
         fetch_seen = false;
         calls = 0;
-        TEST_ASSERT(mmio_handle_data_abort(&regs, &fault) != 0);
+        TEST_ASSERT(call_abort(&regs, &fault) != 0);
         TEST_ASSERT(fetch_seen);
         TEST_ASSERT(calls == 0);
         TEST_ASSERT(memcmp(&regs, &before, sizeof(regs)) == 0);
@@ -356,15 +391,81 @@ static void test_isv0_partial_pair(void)
     handler_data = 0x1234;
     fail_on_call = 1;
 
-    TEST_ASSERT(mmio_handle_data_abort(&regs, &fault) != 0);
+    TEST_ASSERT(call_abort(&regs, &fault) != 0);
     TEST_ASSERT(calls == 2);   /* the first element reached the device */
     TEST_ASSERT(memcmp(&regs, &before, sizeof(regs)) == 0);
 
     fail_on_call = -1;
 }
 
+static void test_forwarding(void)
+{
+    struct io_req_page *page = io_req_page_get(1);
+    struct acrn_io_request *slot;
+    struct acrn_mmio_request req = { .direction = ACRN_IOREQ_DIR_WRITE,
+                                     .address = 0x20, .size = 4 };
+    struct abort_snapshot fault = snapshot(7);
+    struct arch_regs regs = { .x = { 1, 2, 3, 4 }, .elr_el2 = fault.elr };
+    /* Unregistered IPA 0x09010000, inside the PL011 2 MB hole. */
+    fault.hpfar = 0x90100ULL;
+    fault.far = 0x09010000ULL;
+
+    TEST_ASSERT(page != NULL);
+    if (page == NULL)
+        return;
+    io_req_page_init(page);
+    vm[1].id = 1;
+    put_calls = 0;
+
+    /* Guest, no region: publish, BLOCK_IO, put-save, unwind. */
+    tvcpu = (struct vcpu){ .owner = &vm[1], .state = VCPU_RUNNING };
+    if (!setjmp(io_blocked)) {
+        (void)mmio_handle_data_abort(&tvcpu, &regs, &fault);
+        TEST_ASSERT(0);   /* hv_restore must not return */
+    }
+    TEST_ASSERT(tvcpu.state == VCPU_BLOCKED_IO);
+    TEST_ASSERT(tvcpu.io_wait.active);
+    TEST_ASSERT(tvcpu.io_wait.rt == 3);
+    TEST_ASSERT(!tvcpu.io_wait.is_write);
+    TEST_ASSERT(put_calls == 1);
+    slot = &page->slot[0];
+    TEST_ASSERT(io_req_state(slot) == ACRN_IOREQ_STATE_PENDING);
+    TEST_ASSERT(slot->reqs.mmio.address == 0x09010000ULL);
+    TEST_ASSERT(slot->reqs.mmio.size == 4);
+    TEST_ASSERT(slot->reqs.mmio.direction == ACRN_IOREQ_DIR_READ);
+    io_req_release(slot);
+
+    /* Service VM: never forwarded, never blocked. */
+    put_calls = 0;
+    TEST_ASSERT(call_abort(&regs, &fault) != 0);
+    TEST_ASSERT(put_calls == 0);
+    TEST_ASSERT(io_req_state(&page->slot[0]) == ACRN_IOREQ_STATE_FREE);
+
+    /* Slot busy: publish fails, fail closed. */
+    slot = io_req_publish(page, 0, &req, 0);
+    TEST_ASSERT(slot != NULL);
+    if (slot == NULL)
+        return;
+    put_calls = 0;
+    TEST_ASSERT(call_abort_guest(&regs, &fault) != 0);
+    TEST_ASSERT(put_calls == 0);
+    TEST_ASSERT(tvcpu.state == VCPU_RUNNING);
+    TEST_ASSERT(!tvcpu.io_wait.active);
+    io_req_release(slot);
+
+    /* State CAS fails (not RUNNING): release the slot and clear the wait. */
+    tvcpu = (struct vcpu){ .owner = &vm[1], .state = VCPU_RUNNABLE };
+    TEST_ASSERT(mmio_handle_data_abort(&tvcpu, &regs, &fault) != 0);
+    TEST_ASSERT(tvcpu.state == VCPU_RUNNABLE);
+    TEST_ASSERT(!tvcpu.io_wait.active);
+    TEST_ASSERT(io_req_state(&page->slot[0]) == ACRN_IOREQ_STATE_FREE);
+}
+
 int main(void)
 {
+    io_req_pages_init(2);
+    vm[0].id = 0;
+    vm[1].id = 1;
     TEST_ASSERT(mmio_bus_register(0x1000, 0x1000, spy, NULL) == 0);
     /* 陈旧 HPFAR 指向真实注册的 spy；旧 ISV-only 路径会 dispatch 并改寄存器。 */
     rejected(snapshot(0x0f));
@@ -372,7 +473,7 @@ int main(void)
     struct abort_snapshot fault = snapshot(0x07);
     struct arch_regs regs = { .elr_el2 = fault.elr };
     calls = 0;
-    TEST_ASSERT(mmio_handle_data_abort(&regs, &fault) == 0);
+    TEST_ASSERT(call_abort(&regs, &fault) == 0);
     TEST_ASSERT(calls == 1 && captured.addr == 0x1080);
     TEST_ASSERT(captured.size == 4 && !captured.is_write);
     TEST_ASSERT(regs.x[3] == 0xabcdef && regs.elr_el2 == fault.elr + 4);
@@ -417,7 +518,7 @@ int main(void)
                 fault.esr |= (size << 22) | ((zero ? 31U : 3U) << 16) | (wr << 6);
                 regs = (struct arch_regs){ .x = { 1, 2, 3, 4 }, .elr_el2 = fault.elr };
                 calls = 0;
-                TEST_ASSERT(mmio_handle_data_abort(&regs, &fault) == 0);
+                TEST_ASSERT(call_abort(&regs, &fault) == 0);
                 TEST_ASSERT(calls == 1 && captured.size == (1U << size));
                 TEST_ASSERT(captured.is_write == (bool)wr);
                 TEST_ASSERT(captured.data == (wr && !zero ? 4U : 0U));
@@ -425,7 +526,7 @@ int main(void)
                 TEST_ASSERT(regs.elr_el2 == fault.elr + 4);
                 struct arch_regs before = regs;
                 handler_result = -1;
-                TEST_ASSERT(mmio_handle_data_abort(&regs, &fault) != 0);
+                TEST_ASSERT(call_abort(&regs, &fault) != 0);
                 TEST_ASSERT(memcmp(&regs, &before, sizeof(regs)) == 0);
                 handler_result = 0;
             }
@@ -437,6 +538,7 @@ int main(void)
     test_isv0_success();
     test_isv0_rejects();
     test_isv0_partial_pair();
+    test_forwarding();
 
     printf("data_abort_test: %d assertions, %d failures\n", tests_run, tests_failed);
     return tests_failed != 0;

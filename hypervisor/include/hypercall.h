@@ -42,6 +42,10 @@ struct vm;
 /* Service VM only: a1 = target vmid; x1 = target's io_req page IPA in the
  * caller's address space (HV-025b). */
 #define HC_IO_REQ_PAGE  HC_ID(HC_MOD_IO, 0)
+/* Service VM only: a1 = target vmid, a2 = target vCPU index. The slot must
+ * be COMPLETE and the vCPU BLOCKED_IO; consumes the result and wakes it
+ * (HV-023b). HC_EBUSY means "not yet" and may be retried. */
+#define HC_IO_REQ_DONE  HC_ID(HC_MOD_IO, 1)
 
 /* QUERY execution confirmation is not a resource-reclamation guarantee. */
 #define HC_VM_QUERY_PAUSED        (1ULL << 32)

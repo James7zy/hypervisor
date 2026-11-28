@@ -39,6 +39,13 @@ struct vcpu {
                                 a FRESH boot (vcpu_arch_load: vGIC blank +
                                 EL1 neutralize); true → resume (vGIC shadow
                                 restore only) */
+    /* HV-023b: the forwarded MMIO access this vCPU is waiting on. Only valid
+     * while state == VCPU_BLOCKED_IO; the arch completion hook consumes it. */
+    struct {
+        bool active;
+        bool is_write;
+        u8   rt;             /* destination GPR; 31 = zero register */
+    } io_wait;
 };
 
 struct vm_config;
@@ -153,6 +160,10 @@ void vcpu_arch_load(struct vcpu *v);
  * (kicking v's pCPU if remote). Only shared peripheral interrupts are
  * supported (the vuart's) -- the one caller today. */
 void vcpu_arch_inject_irq(struct vcpu *v, u32 irq);
+/* HV-023b: consume a completed io_req for a BLOCKED_IO vCPU — write the
+ * result into the saved frame (reads only) and advance ELR past the faulting
+ * instruction. The completion hypercall calls this before sched_wake_io. */
+void vcpu_arch_io_complete(struct vcpu *v, u64 value);
 /* Enter the guest on this pCPU; returns on an exit that needs the caller. */
 void vcpu_arch_run(struct vcpu *v);
 /* Save `v`'s arch state as it leaves this pCPU in a real switch (M11 B1:

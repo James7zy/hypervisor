@@ -161,6 +161,37 @@ static void pause_case(void)
     TEST_ASSERT(sched_pick(0) == &vm[1].vcpu[0]);
 }
 
+/* HV-023b: an IO wait is released only by sched_wake_io. */
+static void wake_io_case(void)
+{
+    for (u32 i = 0; i < NR_VMS; i++)
+        vm[i] = (struct vm){ .id = i, .config = &config };
+    vm[1].vcpu[0].owner = &vm[1];
+    vm[1].vcpu[0].vcpu_idx = 0;
+    vm[1].vcpu[0].state = VCPU_BLOCKED_IO;
+    percpu[0].cur_vcpu = NULL;
+    sched_init();
+    kick_count = 0;
+
+    sched_wake(&vm[1].vcpu[0]);          /* ordinary IRQ wake: no effect */
+    TEST_ASSERT(__atomic_load_n(&vm[1].vcpu[0].state, __ATOMIC_ACQUIRE)
+                == VCPU_BLOCKED_IO);
+
+    sched_wake_io(&vm[1].vcpu[0]);       /* completion: RUNNABLE + queued */
+    TEST_ASSERT(__atomic_load_n(&vm[1].vcpu[0].state, __ATOMIC_ACQUIRE)
+                == VCPU_RUNNABLE);
+    TEST_ASSERT(kick_count == 1);
+    TEST_ASSERT(sched_pick(0) == &vm[1].vcpu[0]);
+
+    /* Resume must not forge the completion event. */
+    vm[1].vcpu[0].state = VCPU_BLOCKED_IO;
+    TEST_ASSERT(sched_vm_pause(&vm[1]) == 0);
+    TEST_ASSERT(sched_vm_resume(&vm[1]) == 0);
+    TEST_ASSERT(__atomic_load_n(&vm[1].vcpu[0].state, __ATOMIC_ACQUIRE)
+                == VCPU_BLOCKED_IO);
+    TEST_ASSERT(sched_pick(0) == NULL);
+}
+
 int main(void)
 {
     for (volatile int launched = 0; launched <= 1; launched++) {
@@ -182,6 +213,7 @@ int main(void)
     }
     preempt_case();
     pause_case();
+    wake_io_case();
     printf("scheduler %s (%d assertions)\n", tests_failed ? "FAIL" : "PASS", tests_run);
     return tests_failed != 0;
 }
