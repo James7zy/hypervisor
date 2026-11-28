@@ -1,0 +1,7 @@
+[hv] Hello from EL2
+SVM: launching VMID=
+SVM: ISV0 MMU on
+SVM: ISV0 mmu post-index store ok
+SVM: ISV0 mmu post-index load ok
+SVM: ISV0 mmu done
+SVM HVC: done (x1=0x0)
