@@ -417,7 +417,9 @@ static void test_forwarding(void)
     vm[1].id = 1;
     put_calls = 0;
 
-    /* Guest, no region: publish, BLOCK_IO, put-save, unwind. */
+    /* Guest, no region: publish, BLOCK_IO, unwind. The save belongs to the
+     * scheduler's switch-away (H-179: a put here masked CNTV and could be
+     * re-entered without a resume). */
     tvcpu = (struct vcpu){ .owner = &vm[1], .state = VCPU_RUNNING };
     if (!setjmp(io_blocked)) {
         (void)mmio_handle_data_abort(&tvcpu, &regs, &fault);
@@ -427,7 +429,7 @@ static void test_forwarding(void)
     TEST_ASSERT(tvcpu.io_wait.active);
     TEST_ASSERT(tvcpu.io_wait.rt == 3);
     TEST_ASSERT(!tvcpu.io_wait.is_write);
-    TEST_ASSERT(put_calls == 1);
+    TEST_ASSERT(put_calls == 0);
     TEST_ASSERT(tvcpu.stats.mmio == 1);   /* HV-022: forwarded MMIO counted */
     slot = &page->slot[0];
     TEST_ASSERT(io_req_state(slot) == ACRN_IOREQ_STATE_PENDING);

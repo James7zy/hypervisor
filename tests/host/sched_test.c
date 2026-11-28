@@ -20,6 +20,10 @@ static int resume_a_count;
  * returns with A still RUNNING and the loop must do the rest. */
 static bool preempt_mode;
 static int tick_arm_count;
+/* H-179: the io-wait abort path leaves the vCPU BLOCKED_IO and unwinds with
+ * no save; the switch-away below must put it (hardware is still its own). */
+static bool io_block_mode;
+static int put_blocked_io;
 
 void cpu_arch_irq_enable(void) {}
 void cpu_arch_irq_disable(void) {}
@@ -34,10 +38,14 @@ void cpu_arch_idle(void)
 
 void vcpu_arch_put(struct vcpu *v)
 {
+    enum vcpu_state st = __atomic_load_n(&v->state, __ATOMIC_ACQUIRE);
     TEST_ASSERT(v == resident);  /* Never save B's hardware into A. */
-    /* Real switch-away only ever leaves a RUNNABLE vCPU (RUNNING is out of
-     * the queue, BLOCKED/OFF are not ours to park on the hardware). */
-    TEST_ASSERT(__atomic_load_n(&v->state, __ATOMIC_ACQUIRE) == VCPU_RUNNABLE);
+    /* Real switch-away leaves a RUNNABLE vCPU, or a BLOCKED_IO one whose
+     * block site deliberately did not save (H-179). BLOCKED is already
+     * saved by vcpu_arch_block; OFF is not ours to park on the hardware. */
+    TEST_ASSERT(st == VCPU_RUNNABLE || st == VCPU_BLOCKED_IO);
+    if (st == VCPU_BLOCKED_IO)
+        put_blocked_io++;
 }
 
 static void switch_in(struct vcpu *v)
@@ -57,8 +65,15 @@ void vcpu_arch_resume(struct vcpu *v) { switch_in(v); }
 
 void vcpu_arch_run(struct vcpu *v)
 {
-    TEST_ASSERT(v == &vm[0].vcpu[0]);
     TEST_ASSERT(v == resident);
+    if (io_block_mode) {
+        if (v == &vm[0].vcpu[1])
+            longjmp(finished, 1);   /* B got the hardware after A's put */
+        TEST_ASSERT(v == &vm[0].vcpu[0]);
+        TEST_ASSERT(vcpu_state_step(&v->state, VCPU_EV_BLOCK_IO) == 0);
+        return;   /* the abort path: BLOCKED_IO, unwind, no save here */
+    }
+    TEST_ASSERT(v == &vm[0].vcpu[0]);
     if (++run_count == 2)
         longjmp(finished, 1);
     TEST_ASSERT(tick_arm_count == run_count);   /* a fresh quantum per entry */
@@ -161,6 +176,39 @@ static void pause_case(void)
     TEST_ASSERT(sched_pick(0) == &vm[1].vcpu[0]);
 }
 
+/* H-179: a BLOCKED_IO vCPU is saved by the scheduler's switch-away, not by
+ * the block site. If it were put there, a pCPU that idles and re-enters it
+ * through the self-re-pick branch would skip resume and run the guest with
+ * CNTV masked forever. */
+static void block_io_case(void)
+{
+    for (u32 i = 0; i < NR_VMS; i++) {
+        vm[i] = (struct vm){ .id = i, .config = &config };
+        for (u32 j = 0; j < VCPUS_PER_VM; j++) {
+            vm[i].vcpu[j].owner = &vm[i];
+            vm[i].vcpu[j].vcpu_idx = j;
+            vm[i].vcpu[j].state = VCPU_RUNNABLE;
+            vm[i].vcpu[j].launched = true;
+        }
+    }
+    resident = NULL;
+    run_count = resume_a_count = tick_arm_count = kick_count = 0;
+    put_blocked_io = 0;
+    percpu[0].cur_vcpu = NULL;
+    io_block_mode = true;
+    sched_init();
+    sched_enqueue(&vm[0].vcpu[1]);      /* B waits while A runs */
+
+    if (!setjmp(finished))
+        sched_loop(0);
+
+    TEST_ASSERT(put_blocked_io == 1);   /* saved exactly once, on the switch */
+    TEST_ASSERT(resident == &vm[0].vcpu[1]);
+    TEST_ASSERT(__atomic_load_n(&vm[0].vcpu[0].state, __ATOMIC_ACQUIRE)
+                == VCPU_BLOCKED_IO);    /* the put did not invent a wake */
+    io_block_mode = false;
+}
+
 /* HV-023b: an IO wait is released only by sched_wake_io. */
 static void wake_io_case(void)
 {
@@ -213,6 +261,7 @@ int main(void)
     }
     preempt_case();
     pause_case();
+    block_io_case();
     wake_io_case();
     printf("scheduler %s (%d assertions)\n", tests_failed ? "FAIL" : "PASS", tests_run);
     return tests_failed != 0;
