@@ -11,6 +11,7 @@ typedef unsigned long u64;
 #define SGI_FRAME 0x10000UL
 #define INJ_INTID 40U
 #define HC_VM_INJECT_IRQ 0x87000400UL
+#define HC_INTID_QUERY   0x87000401UL
 
 #define READ(reg) ({ u64 v; __asm__ volatile("mrs %0, " #reg : "=r"(v)); v; })
 #define WRITE(reg, v) __asm__ volatile("msr " #reg ", %0" :: "r"((u64)(v)) : "memory")
@@ -81,6 +82,18 @@ void irqinj_exception(void)
 }
 
 #if IRQINJ_VM_ID == 0
+static long query_owner(u64 intid, u64 *owner)
+{
+    register u64 x0 __asm__("x0") = HC_INTID_QUERY;
+    register u64 x1 __asm__("x1") = intid;
+
+    __asm__ volatile("hvc #0" : "+r"(x0), "+r"(x1) :: "memory");
+    *owner = x1;
+    return (long)x0;
+}
+#endif
+
+#if IRQINJ_VM_ID == 0
 static u64 inject(u64 vmid, u64 intid)
 {
     register u64 x0 __asm__("x0") = HC_VM_INJECT_IRQ;
@@ -117,6 +130,19 @@ void irqinj_main(void)
     if (inject(1, 15) != (u64)-1)
         irqinj_fail("FAIL sgi accepted");
     marker("sgi rejected");
+
+    /* XL-004: 33 is EL2's console SPI, 40 is unassigned, 1024 is invalid. */
+    u64 w = 0;
+
+    if (query_owner(33, &w) != 0 || w != 1ULL)
+        irqinj_fail("FAIL owner 33");
+    marker("owner 33 el2");
+    if (query_owner(40, &w) != 0 || w != 0ULL)
+        irqinj_fail("FAIL owner 40");
+    marker("owner 40 free");
+    if (query_owner(1024, &w) != -1)
+        irqinj_fail("FAIL owner range");
+    marker("owner range rejected");
 #else
     /* HV-018a: group + priority are set, but ISENABLER is deliberately left
      * clear: an injected SPI must stay pending, not fire. */

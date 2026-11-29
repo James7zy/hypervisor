@@ -266,3 +266,9 @@ int main(void)
     printf("scheduler %s (%d assertions)\n", tests_failed ? "FAIL" : "PASS", tests_run);
     return tests_failed != 0;
 }
+
+/* XL-004: these binaries drive the scheduler/pause paths, not the INTID
+ * table; the board config's initial claims are irrelevant here. */
+void board_intid_owners_init(void)
+{
+}
