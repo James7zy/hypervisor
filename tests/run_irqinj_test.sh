@@ -48,6 +48,9 @@ wait_marker '[hv] console: VM1'
 printf 'e' >&3                       # enable now; the held SPI must arrive
 wait_marker 'IRQINJ VM1 irq 40 count=1'
 wait_marker 'IRQINJ VM0 sgi rejected'
+wait_marker 'IRQINJ VM0 owner 33 el2'
+wait_marker 'IRQINJ VM0 owner 40 free'
+wait_marker 'IRQINJ VM0 owner range rejected'
 
 kill "$qemu_pid" 2>/dev/null || :
 wait "$qemu_pid" 2>/dev/null || :
