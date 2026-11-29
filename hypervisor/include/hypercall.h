@@ -57,6 +57,11 @@ struct vm;
 #define HC_MEM_OP_UNMAP   1ULL
 #define HC_MEM_OP_PROTECT 2ULL
 #define HC_MEM_PROT_RO    (1ULL << 2)   /* PROTECT only */
+/* Service VM only, HSM-005. INJECT_IRQ: a1 = target vmid, a2 = SPI INTID
+ * (32..1019). The vIRQ is delivered to the target's vCPU0 through the same
+ * vGIC path as the vuart's SPI. */
+#define HC_MOD_IRQ       4
+#define HC_VM_INJECT_IRQ HC_ID(HC_MOD_IRQ, 0)
 
 /* QUERY execution confirmation is not a resource-reclamation guarantee. */
 #define HC_VM_QUERY_PAUSED        (1ULL << 32)

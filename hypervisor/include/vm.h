@@ -178,6 +178,9 @@ void vcpu_arch_io_complete(struct vcpu *v, u64 value);
 int vm_arch_mem_region(struct vm *m, u32 op, u64 ipa, u64 pa, u64 len,
                        bool read_only);
 int vm_arch_gpa2hpa(struct vm *m, u64 gpa, u64 *pa);
+/* HSM-005: deliver virtual SPI `intid` to `m`'s vCPU0. Returns 0 or
+ * VM_MEM_EINVAL. */
+int vm_arch_inject_irq(struct vm *m, u32 intid);
 /* Enter the guest on this pCPU; returns on an exit that needs the caller. */
 void vcpu_arch_run(struct vcpu *v);
 /* Save `v`'s arch state as it leaves this pCPU in a real switch (M11 B1:

@@ -483,6 +483,14 @@ static long hsm_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
             return -EFAULT;
         return 0;
     }
+    case HV_HSM_IOCTL_INJECT_IRQ: {
+        struct hv_hsm_inject_irq r;
+
+        if (copy_from_user(&r, (void __user *)arg, sizeof(r)))
+            return -EFAULT;
+        return hsm_errno(hsm_hvc2(HV_HSM_HC_VM_INJECT_IRQ, r.vmid, r.intid,
+                                  NULL));
+    }
     case HV_HSM_IOCTL_MEM_CHECK: {
         struct hv_hsm_mem_check c;
         long rc;
