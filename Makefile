@@ -131,7 +131,7 @@ SVM_COMMON := tests/svm/svm_lib.c tests/svm/svm_vectors.S
 
 HOST_CC    := cc
 
-.PHONY: all run clean defconfig menuconfig help svm check-offsets host-test check-arch-boundary \
+.PHONY: all run clean defconfig menuconfig help svm check-offsets host-test check-arch-boundary irqinj \
 	test-svm-build test-svm-dual-build test-qemu test-qemu-vtimer \
 	test-qemu-traps test-qemu-psci test-qemu-dual test-qemu-shell \
 	test-qemu-ctxsw test-qemu-preempt test-qemu-hcall test-qemu-ioreq test-qemu-mmio-fwd test-qemu-pause-confirm \
@@ -209,6 +209,30 @@ test-qemu-vspi:
 	HYPERVISOR_ELF=$(VSPI_BUILD_DIR)/hypervisor.elf \
 	SVM_BIN=$(VSPI_BUILD_DIR)/vspi/vspi-vm0.bin \
 	SVM_BIN2=$(VSPI_BUILD_DIR)/vspi/vspi-vm1.bin sh tests/run_vspi_test.sh
+
+# HSM-005: HC_VM_INJECT_IRQ delivers a virtual SPI into a bare-metal guest.
+IRQINJ_BUILD_DIR ?= build/test-irqinj
+IRQINJ_BINS := $(IRQINJ_BUILD_DIR)/irqinj/irqinj-vm0.bin \
+               $(IRQINJ_BUILD_DIR)/irqinj/irqinj-vm1.bin
+
+irqinj: $(IRQINJ_BINS)
+
+$(IRQINJ_BUILD_DIR)/irqinj/irqinj-vm%.elf: tests/irqinj/irqinj_main.c \
+    tests/irqinj/irqinj_entry.S tests/irqinj/irqinj_vectors.S tests/irqinj/irqinj.lds
+	@mkdir -p $(dir $@)
+	$(CC) $(SVM_CFLAGS) -mgeneral-regs-only -mstrict-align -fno-stack-protector \
+	      -DIRQINJ_VM_ID=$* -T tests/irqinj/irqinj.lds -o $@ \
+	      tests/irqinj/irqinj_main.c tests/irqinj/irqinj_entry.S \
+	      tests/irqinj/irqinj_vectors.S
+
+$(IRQINJ_BUILD_DIR)/irqinj/irqinj-vm%.bin: $(IRQINJ_BUILD_DIR)/irqinj/irqinj-vm%.elf
+	$(OBJCOPY) -O binary $< $@
+
+test-qemu-irqinj:
+	$(MAKE) BUILD_DIR=$(IRQINJ_BUILD_DIR) HV_GUEST=svm_dual all irqinj
+	HYPERVISOR_ELF=$(IRQINJ_BUILD_DIR)/hypervisor.elf \
+	SVM_BIN=$(IRQINJ_BUILD_DIR)/irqinj/irqinj-vm0.bin \
+	SVM_BIN2=$(IRQINJ_BUILD_DIR)/irqinj/irqinj-vm1.bin sh tests/run_irqinj_test.sh
 
 # M11 ctxsw detector: cooperative round-robin on the shared-affinity
 # profile. Controlled-red through slice A; GREEN and in the `test`
@@ -739,7 +763,7 @@ hsm-clean:
 	rm -f guest/hsm/*.ko guest/hsm/*.mod guest/hsm/*.mod.c \
 	      guest/hsm/.*.cmd guest/hsm/modules.order
 
-test: check-arch-boundary test-x86-stub check-offsets check-offsets-target test-qemu test-qemu-vtimer test-qemu-traps test-qemu-mmio-isv0 test-qemu-mmio-isv0-mmu test-qemu-mmio-isv0-vm1 test-qemu-psci test-qemu-dual test-qemu-shell test-qemu-vspi test-qemu-ctxsw test-qemu-preempt test-qemu-xvm test-qemu-xvm2 test-qemu-hcall test-qemu-ioreq test-qemu-mmio-fwd test-qemu-pause-confirm test-qemu-pause-confirm-xvm2 test-qemu-hcall-xvm2 test-qemu-pause-smp test-qemu-pause-timer test-qemu-pause-dual test-qemu-pause-fault test-qemu-s2fault test-qemu-s2bounds test-qemu-s2perm
+test: check-arch-boundary test-x86-stub check-offsets check-offsets-target test-qemu test-qemu-vtimer test-qemu-traps test-qemu-mmio-isv0 test-qemu-mmio-isv0-mmu test-qemu-mmio-isv0-vm1 test-qemu-psci test-qemu-dual test-qemu-shell test-qemu-vspi test-qemu-irqinj test-qemu-ctxsw test-qemu-preempt test-qemu-xvm test-qemu-xvm2 test-qemu-hcall test-qemu-ioreq test-qemu-mmio-fwd test-qemu-pause-confirm test-qemu-pause-confirm-xvm2 test-qemu-hcall-xvm2 test-qemu-pause-smp test-qemu-pause-timer test-qemu-pause-dual test-qemu-pause-fault test-qemu-s2fault test-qemu-s2bounds test-qemu-s2perm
 
 # Linux gate (slice D): two real Linux VMs on the 2x2-on-2 shared-pCPU
 # topology in one command. The Image and the initramfs are BUILD PRODUCTS

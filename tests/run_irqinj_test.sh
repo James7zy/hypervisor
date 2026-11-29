@@ -1,0 +1,51 @@
+#!/bin/sh
+# HSM-005: the Service VM injects a virtual SPI into VM1; VM1 counts it.
+# The two guests share one console, so VM0 waits for a byte from the runner
+# before injecting and delays its own markers: VM1's output lands between them.
+set -eu
+: "${HYPERVISOR_ELF:?}" "${SVM_BIN:?}" "${SVM_BIN2:?}"
+export HYPERVISOR_ELF SVM_BIN SVM_BIN2
+
+tmp=$(mktemp -d /tmp/irqinj-run-XXXXXX)
+log=${IRQINJ_LOG:-$tmp/qemu.log}
+echo "IRQINJ log: $log"
+qemu_pid=
+cleanup() {
+    if [ -n "$qemu_pid" ]; then
+        kill "$qemu_pid" 2>/dev/null || :
+        wait "$qemu_pid" 2>/dev/null || :
+    fi
+    exec 3>&-
+    rm -rf "$tmp"
+}
+trap cleanup EXIT
+trap 'exit 1' INT TERM
+
+mkfifo "$tmp/input"
+exec 3<>"$tmp/input"
+LINUX_IMAGE= timeout -k 2 60 ./scripts/run-qemu.sh <"$tmp/input" >"$log" 2>&1 &
+qemu_pid=$!
+fail() { echo "IRQINJ FAIL: $*" >&2; cat "$log" >&2; exit 1; }
+wait_marker() {
+    wanted=$1
+    i=0
+    while [ "$i" -lt 600 ]; do
+        if grep -q 'IRQINJ .* FAIL' "$log"; then fail 'guest failure'; fi
+        kill -0 "$qemu_pid" 2>/dev/null || fail 'QEMU exited early'
+        if tr -d '\r' <"$log" | grep -qxF "$wanted"; then return; fi
+        i=$((i + 1)); sleep 0.05
+    done
+    fail "missing marker: $wanted"
+}
+
+wait_marker 'IRQINJ VM1 armed'
+printf 'i' >&3
+wait_marker 'IRQINJ VM0 inject ok'
+wait_marker 'IRQINJ VM1 irq 40 count=1'
+wait_marker 'IRQINJ VM0 sgi rejected'
+
+kill "$qemu_pid" 2>/dev/null || :
+wait "$qemu_pid" 2>/dev/null || :
+qemu_pid=
+if grep -qE 'IRQINJ .* FAIL|PANIC|BUG' "$log"; then fail 'error output'; fi
+echo 'IRQINJ ALL PASS'
