@@ -12,6 +12,9 @@
 /* ICH_HCR_EL2: virtual CPU interface enable + SGI trap control. */
 #define ICH_HCR_EL2_EN      (1ULL << 0)
 #define ICH_HCR_EL2_TC      (1ULL << 10)   /* trap guest ICC_SGI*R_EL1 to EL2 */
+/* EOI maintenance every one deactivation (HV-019): the SPI waiting set and
+ * the SGI refill both depend on it; EOICount=0 disables the event. */
+#define ICH_HCR_EL2_EOICOUNT (1ULL << 27)
 
 #include "vgic_lr.h"   /* ICH_LR_* fields */
 
@@ -43,18 +46,16 @@ void vgic_inject_spi(struct vcpu *target, u32 intid);
 /* True if any live ICH_LRx_EL2 on THIS pCPU holds pending state (M11 B2;
  * live-only by design — see vgic.c). */
 bool vgic_has_pending(struct vcpu *vcpu);
+/* HV-019: place the next deliverable queued SPI into LR1 (current vCPU). */
+void vgic_spi_drain(struct vcpu *vcpu);
 /* Boot-time ICH_VTR probe: BUG-halts if the GIC implements < 4 LRs (M11 B2). */
 void vgic_probe(void);
 
-/* Cross-core companion to vgic_inject_spi: reload ICH_LR1_EL2 on the CALLING
- * pCPU from its own current vCPU's shadow ich_lr[1]. Called unconditionally by
- * the kicked target pCPU (el2_irq_handler's kick-SGI branch) on EVERY kick,
- * including ones that are ordinary SGI/IPI traffic -- it test-and-clears
- * vcpu->arch.spi_shadow_pending and only actually reloads the live register when
- * that flag was set by remote vgic_inject_spi since the last consumption.
- * This prevents replaying a stale, already-consumed shadow LR1 on an unrelated
- * later kick. Payload, live write and consumption share spi_lock; caller must
- * pass its current vCPU in masked EL2 IRQ context. */
+/* Cross-core companion to vgic_inject_spi: called by the kicked target pCPU
+ * (el2_irq_handler's kick branch) so its current vCPU drains the SPI waiting
+ * set into LR1. Remote publishers only enqueue (HV-019); a kick for unrelated
+ * SGI/IPI traffic simply finds the queue empty. Caller passes its current
+ * vCPU in masked EL2 IRQ context. */
 void vgic_reload_spi_lr(struct vcpu *vcpu);
 
 /* Place pending virtual SGIs (bitmap `pend`) into the SGI list registers

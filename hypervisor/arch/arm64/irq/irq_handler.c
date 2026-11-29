@@ -97,14 +97,10 @@ void el2_irq_handler(void)
          * kicking the owner here to write its own live list register.
          *
          * Called unconditionally on EVERY kick-SGI, including ordinary
-         * SGI/IPI traffic that has nothing to do with the console -- safe
-         * because vgic_reload_spi_lr() internally test-and-clears
-         * vcpu->arch.spi_shadow_pending and only actually reloads the live
-         * register when remote vgic_inject_spi() armed it since the last
-         * reload/inject. Without that gate this call would blindly replay a
-         * stale (possibly already-consumed-by-the-guest) shadow LR1 on any
-         * later, unrelated kick. Separate from and does not touch
-         * sgi_pending above.
+         * SGI/IPI traffic: it only drains the current vCPU's SPI waiting set
+         * (HV-019), which is empty unless a publisher enqueued something.
+         * No live LR is ever written from remote state. Separate from and
+         * does not touch sgi_pending above.
          */
         vgic_reload_spi_lr(current_vcpu());
     } else if (intid == BOARD_VTIMER_IRQ) {
@@ -146,6 +142,7 @@ void el2_irq_handler(void)
         if (cv != NULL) {
             cv->stats.maint++;
             vgic_sgi_drain_vcpu(cv);
+            vgic_spi_drain(cv);      /* HV-019: refill the shared SPI slot */
         }
         gic_priority_drop(intid);
         gic_deactivate(intid);

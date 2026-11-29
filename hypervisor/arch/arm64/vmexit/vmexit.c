@@ -117,7 +117,7 @@ static void handle_wfx(struct arch_regs *regs, u64 esr)
              * wake happened — self-WAKE and requeue. (Masked context: the
              * locked probes are safe here.) */
             if (!sched_queue_empty(current_vcpu_id()) ||
-                v->arch.spi_shadow_pending || v->arch.sgi_pending) {
+                v->arch.spi_q.n != 0U || v->arch.sgi_pending) {
                 (void)vcpu_state_step(&v->state, VCPU_EV_WAKE);
                 sched_yield_cur();
             }
