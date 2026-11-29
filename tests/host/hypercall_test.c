@@ -87,6 +87,18 @@ int vm_arch_gpa2hpa(struct vm *m, u64 gpa, u64 *pa)
     return 0;
 }
 
+/* HSM-005: mirror the arch's SPI range check and record the delivery. */
+static u32 injected_intid;
+
+int vm_arch_inject_irq(struct vm *m, u32 intid)
+{
+    (void)m;
+    if (intid < 32U || intid > 1019U)
+        return VM_MEM_EINVAL;
+    injected_intid = intid;
+    return 0;
+}
+
 static void test_ids(void)
 {
     /* Shipped ids keep their value (E6): the SVM scenarios hardcode this one. */
@@ -398,12 +410,41 @@ static void test_mem_region(void)
     vm[1].pause_ack[0] = 0;
 }
 
+/* HSM-005: only the Service VM injects, only into a VM that is on, and only
+ * an SPI reaches the arch. */
+static void test_inject_irq(void)
+{
+    const u64 ok[]    = { 1, 40, 0, 0, 0 };
+    const u64 sgi[]   = { 1, 15, 0, 0, 0 };
+    const u64 high[]  = { 1, 1020, 0, 0, 0 };
+    const u64 nodev[] = { (u64)NR_VMS, 40, 0, 0, 0 };
+    u64 ret = 0;
+    enum vcpu_state save0 = vm[1].vcpu[0].state;
+    enum vcpu_state save1 = vm[1].vcpu[1].state;
+
+    injected_intid = 0;
+    TEST_ASSERT(hypercall_dispatch(&vm[0], HC_VM_INJECT_IRQ, ok, &ret) == HC_OK);
+    TEST_ASSERT(injected_intid == 40);
+    TEST_ASSERT(hypercall_dispatch(&vm[1], HC_VM_INJECT_IRQ, ok, &ret) == HC_EPERM);
+    TEST_ASSERT(hypercall_dispatch(&vm[0], HC_VM_INJECT_IRQ, sgi, &ret) == HC_EINVAL);
+    TEST_ASSERT(hypercall_dispatch(&vm[0], HC_VM_INJECT_IRQ, high, &ret) == HC_EINVAL);
+    TEST_ASSERT(hypercall_dispatch(&vm[0], HC_VM_INJECT_IRQ, nodev, &ret) == HC_ENODEV);
+
+    /* A target with every vCPU off is not a delivery target. */
+    vm[1].vcpu[0].state = VCPU_OFF;
+    vm[1].vcpu[1].state = VCPU_OFF;
+    TEST_ASSERT(hypercall_dispatch(&vm[0], HC_VM_INJECT_IRQ, ok, &ret) == HC_ENODEV);
+    vm[1].vcpu[0].state = save0;   /* later cases expect the authored states */
+    vm[1].vcpu[1].state = save1;
+}
+
 int main(void)
 {
     test_ids();
     author_vms();
     test_derived_state();
     test_mem_region();
+    test_inject_irq();
     test_version();
     test_io_req_page();
     test_io_req_done();

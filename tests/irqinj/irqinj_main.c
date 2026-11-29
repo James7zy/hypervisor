@@ -1,0 +1,139 @@
+/* SPDX-License-Identifier: TBD */
+/* HSM-005 guest-observable regression: the Service VM injects a virtual SPI
+ * (INTID 40) into VM1 through HC_VM_INJECT_IRQ; VM1 enables it and counts the
+ * handler. One vCPU per VM; the secondary is never started. */
+typedef unsigned int u32;
+typedef unsigned long u64;
+
+#define UART 0x09000000UL
+#define GICD 0x08000000UL
+#define GICR 0x080A0000UL
+#define SGI_FRAME 0x10000UL
+#define INJ_INTID 40U
+#define HC_VM_INJECT_IRQ 0x87000400UL
+
+#define READ(reg) ({ u64 v; __asm__ volatile("mrs %0, " #reg : "=r"(v)); v; })
+#define WRITE(reg, v) __asm__ volatile("msr " #reg ", %0" :: "r"((u64)(v)) : "memory")
+
+static void w32(u64 a, u32 v) { __asm__ volatile("str %w0, [%1]" :: "r"(v), "r"(a) : "memory"); }
+static void puts(const char *s) { while (*s) w32(UART, (u32)*s++); }
+static void decimal(u32 n)
+{
+    char s[10]; u32 i = 0;
+    do { s[i++] = '0' + n % 10; n /= 10; } while (n);
+    while (i) w32(UART, (u32)s[--i]);
+}
+static void marker(const char *s)
+{
+    puts("IRQINJ VM"); decimal(IRQINJ_VM_ID); puts(" "); puts(s); puts("\n");
+}
+#define RXFE (1U << 4)
+u32 r32(u64 a) { u32 v; __asm__ volatile("ldr %w0, [%1]" : "=r"(v) : "r"(a) : "memory"); return v; }
+static u64 now(void)
+{
+    __asm__ volatile("isb" ::: "memory");
+    return READ(cntvct_el0);
+}
+void wait_char(void)
+{
+    while (r32(UART + 0x18) & RXFE) { }
+    (void)r32(UART);
+}
+void delay_ms(u32 ms)
+{
+    u64 f = READ(cntfrq_el0);
+    u64 start = now();
+    while (now() - start < f * ms / 1000U) { }
+}
+
+static void idle(void) __attribute__((noreturn));
+static void idle(void) { for (;;) __asm__ volatile("wfi"); }
+
+extern char irqinj_vectors[];
+
+static volatile u32 got;
+static volatile u32 bad;
+
+static void irqinj_fail(const char *s)
+{
+    marker(s);
+    idle();
+}
+
+void irqinj_irq_handler(void)
+{
+    u64 iar = READ(icc_iar1_el1);
+    u32 id = (u32)iar & 0xffffffU;
+
+    if (id == 1023U)
+        return;
+    if (id != INJ_INTID)
+        bad = id;
+    else
+        got++;
+    WRITE(icc_eoir1_el1, iar);
+    __asm__ volatile("isb" ::: "memory");
+}
+
+void irqinj_exception(void)
+{
+    irqinj_fail("FAIL exception");
+}
+
+#if IRQINJ_VM_ID == 0
+static u64 inject(u64 vmid, u64 intid)
+{
+    register u64 x0 __asm__("x0") = HC_VM_INJECT_IRQ;
+    register u64 x1 __asm__("x1") = vmid;
+    register u64 x2 __asm__("x2") = intid;
+
+    __asm__ volatile("hvc #0" : "+r"(x0) : "r"(x1), "r"(x2) : "memory");
+    return x0;
+}
+#endif
+
+void irqinj_main(void)
+{
+    WRITE(vbar_el1, irqinj_vectors);
+    WRITE(icc_sre_el1, 7);
+    __asm__ volatile("isb" ::: "memory");
+    WRITE(icc_pmr_el1, 0xf0);
+    WRITE(icc_ctlr_el1, 0);           /* combined EOI */
+    WRITE(icc_igrpen1_el1, 0);
+    w32(GICD, 1);                     /* GICD_CTLR.EnableGrp1 */
+    w32(GICR + 0x14, 0);              /* GICR_WAKER: clear ProcessorSleep */
+
+#if IRQINJ_VM_ID == 0
+    /* Wait for the runner: VM1 must be armed and its console quiet. */
+    wait_char();
+    if (inject(1, INJ_INTID) != 0)
+        irqinj_fail("FAIL inject rc");
+    /* Let VM1's handler print before this marker (shared console). */
+    delay_ms(500);
+    marker("inject ok");
+    delay_ms(100);
+
+    /* 15 is an SGI: the hypervisor must reject it with HC_EINVAL (-1). */
+    if (inject(1, 15) != (u64)-1)
+        irqinj_fail("FAIL sgi accepted");
+    marker("sgi rejected");
+#else
+    w32(GICD + 0x084, 1U << (INJ_INTID - 32U));           /* IGROUPR1 */
+    w32(GICD + 0x104, 1U << (INJ_INTID - 32U));           /* ISENABLER1 */
+    w32(GICD + 0x400U + INJ_INTID, 0xA0);                 /* priority */
+    WRITE(icc_igrpen1_el1, 1);
+    __asm__ volatile("isb; msr daifclr, #2" ::: "memory");
+    marker("armed");
+
+    for (u64 spin = 0; spin < 2000000000UL && got == 0 && bad == 0; spin++)
+        __asm__ volatile("" ::: "memory");
+    if (bad != 0)
+        irqinj_fail("FAIL unexpected intid");
+    if (got == 0)
+        irqinj_fail("FAIL no irq");
+    puts("IRQINJ VM1 irq 40 count=");
+    decimal(got);
+    puts("\n");
+#endif
+    idle();
+}

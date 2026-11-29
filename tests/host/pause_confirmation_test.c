@@ -130,6 +130,12 @@ int vm_arch_gpa2hpa(struct vm *m, u64 gpa, u64 *pa)
     return VM_MEM_EINVAL;
 }
 
+int vm_arch_inject_irq(struct vm *m, u32 intid)
+{
+    (void)m; (void)intid;
+    return VM_MEM_EINVAL;
+}
+
 void vcpu_arch_run(struct vcpu *v)
 {
     TEST_ASSERT(v == resident);
