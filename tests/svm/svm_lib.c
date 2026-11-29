@@ -63,6 +63,20 @@ void svm_gic_el1_init(void)
     __asm__ volatile("msr ICC_PMR_EL1, %0"     :: "r"(0xFFUL)); /* allow all prios */
     __asm__ volatile("msr ICC_IGRPEN1_EL1, %0" :: "r"(1UL));
     __asm__ volatile("isb");
+
+    /* HV-018a: the vGIC now honours the guest's enable/group bits, so a
+     * fixture must program them like a real GIC driver: distributor Group-1
+     * enable, this vCPU's redistributor awake, SGIs group-1 and enabled. */
+    *(volatile unsigned int *)0x08000000UL = 1U;          /* GICD_CTLR */
+    unsigned long mpidr;
+    __asm__ volatile("mrs %0, mpidr_el1" : "=r"(mpidr));
+    volatile unsigned int *rd =
+        (volatile unsigned int *)(0x080A0000UL +
+                                  (mpidr & 0xFFUL) * 0x20000UL + 0x10000UL);
+    rd[0x14U / 4U] = 0U;            /* GICR_WAKER: clear ProcessorSleep */
+    rd[0x80U / 4U] = 0xFFFFU;       /* IGROUPR0: SGIs -> Group 1 */
+    rd[0x100U / 4U] = 0xFFFFU;      /* ISENABLER0: SGIs 0..15 enabled */
+    __asm__ volatile("dsb sy; isb" ::: "memory");
 }
 
 __attribute__((weak)) void svm_irq_handler(void)

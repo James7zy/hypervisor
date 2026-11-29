@@ -100,7 +100,7 @@ void irqinj_main(void)
     WRITE(icc_pmr_el1, 0xf0);
     WRITE(icc_ctlr_el1, 0);           /* combined EOI */
     WRITE(icc_igrpen1_el1, 0);
-    w32(GICD, 1);                     /* GICD_CTLR.EnableGrp1 */
+    w32(GICD, 0x12);                  /* EnableGrp1NS | ARE_NS */
     w32(GICR + 0x14, 0);              /* GICR_WAKER: clear ProcessorSleep */
 
 #if IRQINJ_VM_ID == 0
@@ -118,19 +118,25 @@ void irqinj_main(void)
         irqinj_fail("FAIL sgi accepted");
     marker("sgi rejected");
 #else
+    /* HV-018a: group + priority are set, but ISENABLER is deliberately left
+     * clear: an injected SPI must stay pending, not fire. */
     w32(GICD + 0x084, 1U << (INJ_INTID - 32U));           /* IGROUPR1 */
-    w32(GICD + 0x104, 1U << (INJ_INTID - 32U));           /* ISENABLER1 */
     w32(GICD + 0x400U + INJ_INTID, 0xA0);                 /* priority */
     WRITE(icc_igrpen1_el1, 1);
     __asm__ volatile("isb; msr daifclr, #2" ::: "memory");
-    marker("armed");
+    marker("masked");
+
+    wait_char();                       /* 'e': enable now */
+    if (got != 0 || bad != 0)
+        irqinj_fail("FAIL delivered while disabled");
+    w32(GICD + 0x104, 1U << (INJ_INTID - 32U));           /* ISENABLER1 */
 
     for (u64 spin = 0; spin < 2000000000UL && got == 0 && bad == 0; spin++)
         __asm__ volatile("" ::: "memory");
     if (bad != 0)
         irqinj_fail("FAIL unexpected intid");
     if (got == 0)
-        irqinj_fail("FAIL no irq");
+        irqinj_fail("FAIL no irq after enable");
     puts("IRQINJ VM1 irq 40 count=");
     decimal(got);
     puts("\n");
