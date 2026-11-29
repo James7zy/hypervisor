@@ -480,6 +480,13 @@ $(BUILD_DIR)/host/insn_decode_test: $(HOST_INSN_DECODE_SRCS) tests/host/host_tes
 	@mkdir -p $(dir $@)
 	$(HOST_CC) $(HOST_TEST_CFLAGS) -Ihypervisor/arch/arm64/vmexit -o $@ $(HOST_INSN_DECODE_SRCS)
 
+HOST_SPI_Q_SRCS := tests/host/spi_q_test.c hypervisor/common/irq/spi_q.c
+
+$(BUILD_DIR)/host/spi_q_test: $(HOST_SPI_Q_SRCS) tests/host/host_test.h \
+    hypervisor/include/spi_q.h
+	@mkdir -p $(dir $@)
+	$(HOST_CC) $(HOST_TEST_CFLAGS) -Ihypervisor/include -o $@ $(HOST_SPI_Q_SRCS)
+
 HOST_INTID_OWNER_SRCS := tests/host/intid_owner_test.c \
     hypervisor/common/irq/intid_owner.c
 
@@ -503,7 +510,7 @@ $(BUILD_DIR)/host/vcpu_stats_test: $(HOST_VCPU_STATS_SRCS) tests/host/host_test.
 	@mkdir -p $(dir $@)
 	$(HOST_CC) $(HOST_TEST_CFLAGS) -o $@ $(HOST_VCPU_STATS_SRCS)
 
-host-test: $(BUILD_DIR)/host/pause_confirmation_test $(BUILD_DIR)/host/data_abort_test $(BUILD_DIR)/host/host_test $(BUILD_DIR)/host/sched_test $(BUILD_DIR)/host/vcpu_state_race_test $(BUILD_DIR)/host/hypercall_test $(BUILD_DIR)/host/s2_test $(BUILD_DIR)/host/stage2_build_linux_test $(BUILD_DIR)/host/stage2_build_svm_test $(BUILD_DIR)/host/insn_decode_test $(BUILD_DIR)/host/io_req_test $(BUILD_DIR)/host/intid_owner_test $(BUILD_DIR)/host/vcpu_stats_test
+host-test: $(BUILD_DIR)/host/pause_confirmation_test $(BUILD_DIR)/host/data_abort_test $(BUILD_DIR)/host/host_test $(BUILD_DIR)/host/sched_test $(BUILD_DIR)/host/vcpu_state_race_test $(BUILD_DIR)/host/hypercall_test $(BUILD_DIR)/host/s2_test $(BUILD_DIR)/host/stage2_build_linux_test $(BUILD_DIR)/host/stage2_build_svm_test $(BUILD_DIR)/host/insn_decode_test $(BUILD_DIR)/host/io_req_test $(BUILD_DIR)/host/intid_owner_test $(BUILD_DIR)/host/spi_q_test $(BUILD_DIR)/host/vcpu_stats_test
 	$(BUILD_DIR)/host/pause_confirmation_test
 	$(BUILD_DIR)/host/data_abort_test
 	$(BUILD_DIR)/host/host_test
@@ -516,6 +523,7 @@ host-test: $(BUILD_DIR)/host/pause_confirmation_test $(BUILD_DIR)/host/data_abor
 	$(BUILD_DIR)/host/insn_decode_test
 	$(BUILD_DIR)/host/io_req_test
 	$(BUILD_DIR)/host/intid_owner_test
+	$(BUILD_DIR)/host/spi_q_test
 	$(BUILD_DIR)/host/vcpu_stats_test
 	sh tests/check_svm_output_test.sh
 	sh tests/check_arch_boundary_rule_test.sh
