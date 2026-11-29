@@ -80,4 +80,9 @@ int s2_unmap(u64 *root, struct s2_pool *p, u64 ipa, u64 len, bool *flush);
 int s2_protect(u64 *root, struct s2_pool *p, u64 ipa, u64 len, u32 attr,
                bool *flush);
 
+/* Translate `ipa` through the tables (no allocation, no TLB work). Returns 0
+ * and the backing PA (with the in-page/in-block offset folded in), or
+ * S2_EINVAL when the IPA is out of range or not mapped. */
+int s2_lookup(const u64 *root, u64 ipa, u64 *pa);
+
 #endif /* HV_S2_TABLE_H */

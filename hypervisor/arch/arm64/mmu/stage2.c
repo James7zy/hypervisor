@@ -149,3 +149,98 @@ void stage2_flush_vm(void)
         : "memory"
     );
 }
+
+/* ── HSM-004: dynamic per-VM Stage-2 maintenance ───────────────────────── */
+
+/* One lock for all VMs: the table pool is shared, so two pCPUs mapping into
+ * different VMs still allocate from the same bitmap. */
+static struct spinlock s2_op_lock;
+
+/* Invalidate the target VM's translations from THIS PE. vmalls12e1is is
+ * VMID-scoped, so VTTBR_EL2 must name it for the duration; the caller's
+ * value is restored before returning (EL2 never walks stage 1/2 itself). */
+static void stage2_flush_vmid(u64 vttbr)
+{
+    u64 cur;
+
+    __asm__ volatile("mrs %0, vttbr_el2" : "=r"(cur));
+    __asm__ volatile(
+        "msr vttbr_el2, %0\n"
+        "dsb ish\n"
+        "tlbi vmalls12e1is\n"
+        "dsb ish\n"
+        "isb\n"
+        :: "r"(vttbr) : "memory");
+    __asm__ volatile("msr vttbr_el2, %0\n\tisb" :: "r"(cur) : "memory");
+}
+
+/* Undo a partially applied map: pages from `ipa` up to `end` that this call
+ * mapped. Failure here means the tables are inconsistent; report it rather
+ * than pretending the operation is atomic. */
+static int stage2_rollback(struct vm *m, u64 ipa, u64 end)
+{
+    bool flush = false;
+
+    if (ipa == end)
+        return 0;
+    if (s2_unmap(s2_root[m->id], &s2_pool, ipa, end - ipa, &flush) != 0) {
+        printk("[hv] stage2: rollback VM%u 0x%lx..0x%lx failed\n",
+               (unsigned)m->id, (unsigned long)ipa, (unsigned long)end);
+        return S2_ENOMEM;
+    }
+    return 0;
+}
+
+int stage2_region_op(struct vm *m, u32 op, u64 ipa, u64 pa, u64 len, u32 attr)
+{
+    bool flush = false;
+    int rc = 0;
+
+    if (m == NULL || !s2_pool_ready)
+        return S2_EINVAL;
+    if (len == 0U || (ipa & (S2_PAGE_SIZE - 1ULL)) != 0U ||
+        (len & (S2_PAGE_SIZE - 1ULL)) != 0U ||
+        ipa + len < ipa || ipa + len > (1ULL << 39))
+        return S2_EINVAL;
+    if (op == STAGE2_OP_MAP &&
+        ((pa & (S2_PAGE_SIZE - 1ULL)) != 0U || pa + len < pa))
+        return S2_EINVAL;
+
+    spin_lock(&s2_op_lock);
+    switch (op) {
+    case STAGE2_OP_MAP:
+        /* Page granularity: this API must know exactly how far it got for
+         * the rollback. Block mappings stay a build-time optimisation.
+         * ponytail: a 4 KB-per-page dynamic map; switch to block-granular
+         * mapping when a consumer maps regions large enough to care. */
+        for (u64 off = 0; off < len; off += S2_PAGE_SIZE) {
+            rc = s2_map(s2_root[m->id], &s2_pool, ipa + off, pa + off,
+                        S2_PAGE_SIZE, attr, &flush);
+            if (rc != 0) {
+                (void)stage2_rollback(m, ipa, ipa + off);
+                break;
+            }
+        }
+        break;
+    case STAGE2_OP_UNMAP:
+        rc = s2_unmap(s2_root[m->id], &s2_pool, ipa, len, &flush);
+        break;
+    case STAGE2_OP_PROTECT:
+        rc = s2_protect(s2_root[m->id], &s2_pool, ipa, len, attr, &flush);
+        break;
+    default:
+        rc = S2_EINVAL;
+        break;
+    }
+    if (rc == 0 && flush)
+        stage2_flush_vmid(m->vcpu[0].arch.vttbr_el2);
+    spin_unlock(&s2_op_lock);
+    return rc;
+}
+
+int stage2_gpa2hpa(struct vm *m, u64 gpa, u64 *pa)
+{
+    if (m == NULL || pa == NULL || !s2_pool_ready)
+        return S2_EINVAL;
+    return s2_lookup(s2_root[m->id], gpa, pa);
+}

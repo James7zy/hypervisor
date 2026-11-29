@@ -24,7 +24,7 @@
 struct hypercall {
     u32 id;
     u8  roles;   /* HC_ROLE_* classes allowed to call it */
-    s64 (*fn)(struct vm *caller, u64 a1, u64 a2, u64 *ret);
+    s64 (*fn)(struct vm *caller, const u64 a[5], u64 *ret);
 };
 
 /* The VM whose id is `vmid`, or NULL when no VM has that id. */
@@ -62,11 +62,10 @@ static struct vm *vm_arg_target(struct vm *caller, u64 a1, s64 *err)
     return target;
 }
 
-static s64 hc_version(struct vm *caller, u64 a1, u64 a2, u64 *ret)
+static s64 hc_version(struct vm *caller, const u64 a[5], u64 *ret)
 {
     (void)caller;
-    (void)a1;
-    (void)a2;
+    (void)a;
 
     *ret = ((u64)HC_VERSION_MAJOR << 16) | (u64)HC_VERSION_MINOR;
     return HC_OK;
@@ -76,14 +75,14 @@ static s64 hc_version(struct vm *caller, u64 a1, u64 a2, u64 *ret)
  * State word: vmid | is-service << 16 | online vCPUs << 17 | paused << 32 | exec_quiesced << 33.
  * Derived state only: fields are added to this word, never moved.
  */
-static s64 hc_vm_query(struct vm *caller, u64 a1, u64 a2, u64 *ret)
+static s64 hc_vm_query(struct vm *caller, const u64 a[5], u64 *ret)
 {
     struct vm *target;
-    (void)a2;
+    (void)a;
 
-    if (a1 >> HC_VMID_BITS != 0U)   /* vmid occupies bits[15:0] of the answer */
+    if (a[0] >> HC_VMID_BITS != 0U)   /* vmid occupies bits[15:0] of the answer */
         return HC_ENODEV;
-    target = vm_by_id((u32)a1);
+    target = vm_by_id((u32)a[0]);
     if (target == NULL)
         return HC_ENODEV;
 
@@ -108,27 +107,27 @@ static s64 hc_vm_query(struct vm *caller, u64 a1, u64 a2, u64 *ret)
  * asynchronous: the answer reports the state transition, not a stopped VM.
  * EBUSY also covers CAS contention and exhausted pause epochs.
  */
-static s64 hc_vm_pause(struct vm *caller, u64 a1, u64 a2, u64 *ret)
+static s64 hc_vm_pause(struct vm *caller, const u64 a[5], u64 *ret)
 {
     struct vm *target;
     s64 err;
 
-    (void)a2;
+    (void)a;
     (void)ret;
-    target = vm_arg_target(caller, a1, &err);
+    target = vm_arg_target(caller, a[0], &err);
     if (target == NULL)
         return err;
     return sched_vm_pause(target) == 0 ? HC_OK : HC_EBUSY;
 }
 
-static s64 hc_vm_resume(struct vm *caller, u64 a1, u64 a2, u64 *ret)
+static s64 hc_vm_resume(struct vm *caller, const u64 a[5], u64 *ret)
 {
     struct vm *target;
     s64 err;
 
-    (void)a2;
+    (void)a;
     (void)ret;
-    target = vm_arg_target(caller, a1, &err);
+    target = vm_arg_target(caller, a[0], &err);
     if (target == NULL)
         return err;
     return sched_vm_resume(target) == 0 ? HC_OK : HC_EBUSY;
@@ -139,15 +138,15 @@ static s64 hc_vm_resume(struct vm *caller, u64 a1, u64 a2, u64 *ret)
  * page is hypervisor memory mapped only into the Service VM's Stage-2, so the
  * answer is meaningful only to the Service VM (the table role enforces that).
  */
-static s64 hc_io_req_page(struct vm *caller, u64 a1, u64 a2, u64 *ret)
+static s64 hc_io_req_page(struct vm *caller, const u64 a[5], u64 *ret)
 {
     struct vm *target;
 
-    (void)a2;
+    (void)a;
 
-    if (a1 >> HC_VMID_BITS != 0U)
+    if (a[0] >> HC_VMID_BITS != 0U)
         return HC_ENODEV;
-    target = vm_by_id((u32)a1);
+    target = vm_by_id((u32)a[0]);
     if (target == NULL || caller->io_req_base_ipa == 0U ||
         io_req_page_get(target->id) == NULL)
         return HC_ENODEV;
@@ -161,7 +160,7 @@ static s64 hc_io_req_page(struct vm *caller, u64 a1, u64 a2, u64 *ret)
  * the slot and wake the vCPU. EBUSY is the documented retry: the request is
  * published before the target's BLOCK_IO CAS commits.
  */
-static s64 hc_io_req_done(struct vm *caller, u64 a1, u64 a2, u64 *ret)
+static s64 hc_io_req_done(struct vm *caller, const u64 a[5], u64 *ret)
 {
     struct vm *target;
     struct vcpu *v;
@@ -170,19 +169,19 @@ static s64 hc_io_req_done(struct vm *caller, u64 a1, u64 a2, u64 *ret)
 
     (void)ret;
 
-    if (a1 >> HC_VMID_BITS != 0U)
+    if (a[0] >> HC_VMID_BITS != 0U)
         return HC_ENODEV;
-    target = vm_by_id((u32)a1);
+    target = vm_by_id((u32)a[0]);
     if (target == NULL || target == caller)
         return HC_ENODEV;
-    if (a2 >= (u64)VCPUS_PER_VM)
+    if (a[1] >= (u64)VCPUS_PER_VM)
         return HC_EINVAL;
     page = io_req_page_get(target->id);
     if (page == NULL)
         return HC_ENODEV;
 
-    v = &target->vcpu[(u32)a2];
-    slot = &page->slot[(u32)a2];
+    v = &target->vcpu[(u32)a[1]];
+    slot = &page->slot[(u32)a[1]];
     if (__atomic_load_n(&v->state, __ATOMIC_ACQUIRE) != VCPU_BLOCKED_IO ||
         !v->io_wait.active)
         return HC_EBUSY;
@@ -195,6 +194,72 @@ static s64 hc_io_req_done(struct vm *caller, u64 a1, u64 a2, u64 *ret)
     return HC_OK;
 }
 
+/*
+ * HSM-004 (Service VM only, table role): change a user VM's Stage-2. The
+ * target must be stopped between its vCPUs' accesses — paused — so the
+ * table edit and the one-PE flush are race-free. `ro` only affects PROTECT.
+ */
+static s64 hc_vm_mem_region(struct vm *caller, const u64 a[5], u64 *ret)
+{
+    struct vm *target;
+    u64 op, ipa, pa, len;
+    int rc;
+
+    (void)ret;
+    if (a[0] >> HC_VMID_BITS != 0U || (a[1] & ~0x7ULL) != 0U)
+        return HC_EINVAL;
+    target = vm_by_id((u32)a[0]);
+    if (target == NULL)
+        return HC_ENODEV;
+    if (target == caller)
+        return HC_EINVAL;      /* cannot edit the running caller's own tables */
+    if (!vm_is_paused(target))
+        return HC_EBUSY;
+
+    bool paused, quiesced;
+    vm_pause_query(target, &paused, &quiesced);
+    if (!paused || !quiesced)
+        return HC_EBUSY;   /* pause is a request: wait for EXEC_QUIESCED */
+
+    op = a[1] & 0x3ULL;
+    ipa = a[2];
+    len = a[4];
+    if (op > HC_MEM_OP_PROTECT)
+        return HC_EINVAL;
+    if (op != HC_MEM_OP_PROTECT && (a[1] & HC_MEM_PROT_RO) != 0U)
+        return HC_EINVAL;
+
+    /* MAP: a4 is a GPA in the CALLER's address space; EL2 translates it with
+     * the caller's own Stage-2, so userspace never needs (or sees) a PA. */
+    pa = 0;
+    if (op == HC_MEM_OP_MAP &&
+        vm_arch_gpa2hpa(caller, a[3], &pa) != 0)
+        return HC_EINVAL;
+
+    rc = vm_arch_mem_region(target, (u32)op, ipa, pa, len,
+                            (a[1] & HC_MEM_PROT_RO) != 0U);
+    return rc == 0 ? HC_OK : (rc == VM_MEM_EBUSY ? HC_EBUSY : HC_EINVAL);
+}
+
+/* HSM-004: read-only Stage-2 walk; safe while the target runs (its tables
+ * only change through the paused-only op above). */
+static s64 hc_vm_gpa2hpa(struct vm *caller, const u64 a[5], u64 *ret)
+{
+    struct vm *target;
+    u64 pa = 0;
+
+    (void)caller;
+    if (a[0] >> HC_VMID_BITS != 0U)
+        return HC_EINVAL;
+    target = vm_by_id((u32)a[0]);
+    if (target == NULL)
+        return HC_ENODEV;
+    if (vm_arch_gpa2hpa(target, a[1], &pa) != 0)
+        return HC_EINVAL;
+    *ret = pa;
+    return HC_OK;
+}
+
 /* Ascending id order; dispatch is a linear scan over the few entries. */
 static const struct hypercall hypercalls[] = {
     { HC_VERSION,   HC_ROLE_ANY,     hc_version   },
@@ -203,9 +268,11 @@ static const struct hypercall hypercalls[] = {
     { HC_VM_RESUME, HC_ROLE_SERVICE, hc_vm_resume },
     { HC_IO_REQ_PAGE, HC_ROLE_SERVICE, hc_io_req_page },
     { HC_IO_REQ_DONE, HC_ROLE_SERVICE, hc_io_req_done },
+    { HC_VM_MEM_REGION, HC_ROLE_SERVICE, hc_vm_mem_region },
+    { HC_VM_GPA2HPA,  HC_ROLE_SERVICE, hc_vm_gpa2hpa },
 };
 
-s64 hypercall_dispatch(struct vm *caller, u32 func_id, u64 a1, u64 a2, u64 *ret)
+s64 hypercall_dispatch(struct vm *caller, u32 func_id, const u64 a[5], u64 *ret)
 {
     u8 caller_roles = HC_ROLE_ANY
                       | (vm_is_service(caller) ? HC_ROLE_SERVICE : 0U);
@@ -215,7 +282,7 @@ s64 hypercall_dispatch(struct vm *caller, u32 func_id, u64 a1, u64 a2, u64 *ret)
             continue;
         if ((hypercalls[i].roles & caller_roles) == 0U)
             return HC_EPERM;
-        return hypercalls[i].fn(caller, a1, a2, ret);
+        return hypercalls[i].fn(caller, a, ret);
     }
     return HC_ENOSYS;
 }

@@ -170,6 +170,14 @@ void vcpu_arch_inject_irq(struct vcpu *v, u32 irq);
  * result into the saved frame (reads only) and advance ELR past the faulting
  * instruction. The completion hypercall calls this before sched_wake_io. */
 void vcpu_arch_io_complete(struct vcpu *v, u64 value);
+/* HSM-004: apply a Stage-2 region operation to `m` (map/unmap/protect,
+ * 4 KB granular, atomic) or translate a GPA. The generic hypercall layer
+ * maps these codes onto HC_EINVAL/HC_EBUSY. */
+#define VM_MEM_EINVAL (-1)
+#define VM_MEM_EBUSY  (-2)
+int vm_arch_mem_region(struct vm *m, u32 op, u64 ipa, u64 pa, u64 len,
+                       bool read_only);
+int vm_arch_gpa2hpa(struct vm *m, u64 gpa, u64 *pa);
 /* Enter the guest on this pCPU; returns on an exit that needs the caller. */
 void vcpu_arch_run(struct vcpu *v);
 /* Save `v`'s arch state as it leaves this pCPU in a real switch (M11 B1:

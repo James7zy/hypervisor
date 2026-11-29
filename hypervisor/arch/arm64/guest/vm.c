@@ -9,6 +9,7 @@
 #include <vm_config.h>
 #include <arch/sysreg.h>
 #include "../mmu/stage2.h"
+#include "../mmu/s2_table.h"
 #include "fp.h"
 #include <vtimer.h>
 #include <vgic.h>
@@ -258,4 +259,30 @@ void vcpu_arch_io_complete(struct vcpu *v, u64 value)
         v->regs.x[v->io_wait.rt] = value;
     v->regs.elr_el2 += 4;
     v->io_wait.active = false;
+}
+
+/* HSM-004: the generic hypercall layer's Stage-2 hooks. */
+int vm_arch_mem_region(struct vm *m, u32 op, u64 ipa, u64 pa, u64 len,
+                       bool read_only)
+{
+    u32 attr = S2_ATTR_NORMAL_WB | (read_only ? S2_PROT_RO : S2_PROT_RW);
+
+    switch (op) {
+    case STAGE2_OP_MAP:
+    case STAGE2_OP_PROTECT:
+    case STAGE2_OP_UNMAP:
+        break;
+    default:
+        return VM_MEM_EINVAL;
+    }
+    int rc = stage2_region_op(m, op, ipa, pa, len, attr);
+
+    if (rc == 0)
+        return 0;
+    return rc == S2_ENOMEM ? VM_MEM_EBUSY : VM_MEM_EINVAL;
+}
+
+int vm_arch_gpa2hpa(struct vm *m, u64 gpa, u64 *pa)
+{
+    return stage2_gpa2hpa(m, gpa, pa) == 0 ? 0 : VM_MEM_EINVAL;
 }
