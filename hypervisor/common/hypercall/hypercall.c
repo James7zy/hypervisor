@@ -7,6 +7,7 @@
 #include <vm.h>
 #include <sched.h>
 #include <io_req.h>
+#include <intid_owner.h>
 #include <hypercall.h>
 
 /* The ABI version this build implements. */
@@ -279,6 +280,21 @@ static s64 hc_vm_inject_irq(struct vm *caller, const u64 a[5], u64 *ret)
     return vm_arch_inject_irq(target, (u32)a[1]) == 0 ? HC_OK : HC_EINVAL;
 }
 
+/* XL-004: the single source of truth for physical INTID ownership. */
+static s64 hc_intid_query(struct vm *caller, const u64 a[5], u64 *ret)
+{
+    u64 word;
+
+    (void)caller;
+    if (a[0] >= (u64)INTID_OWNER_MAX)
+        return HC_EINVAL;
+    word = intid_owner_query((u32)a[0]);
+    if (word == ~0ULL)
+        return HC_EINVAL;
+    *ret = word;
+    return HC_OK;
+}
+
 /* Ascending id order; dispatch is a linear scan over the few entries. */
 static const struct hypercall hypercalls[] = {
     { HC_VERSION,   HC_ROLE_ANY,     hc_version   },
@@ -290,6 +306,7 @@ static const struct hypercall hypercalls[] = {
     { HC_VM_MEM_REGION, HC_ROLE_SERVICE, hc_vm_mem_region },
     { HC_VM_GPA2HPA,  HC_ROLE_SERVICE, hc_vm_gpa2hpa },
     { HC_VM_INJECT_IRQ, HC_ROLE_SERVICE, hc_vm_inject_irq },
+    { HC_INTID_QUERY, HC_ROLE_SERVICE, hc_intid_query },
 };
 
 s64 hypercall_dispatch(struct vm *caller, u32 func_id, const u64 a[5], u64 *ret)
