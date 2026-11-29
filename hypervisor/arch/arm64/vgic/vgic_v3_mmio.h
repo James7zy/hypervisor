@@ -72,4 +72,9 @@
  * vm_init, before the guest runs. */
 void vgicv3_mmio_init(void);
 
+/* HV-018a: may `intid` be delivered to (vmid, vcpu) right now? Relaxed reads
+ * of the shadow enable/group bits: advisory (a stale read costs at most one
+ * extra delivery; pending state is kept, so nothing is lost). */
+bool vgicv3_irq_enabled(u32 vmid, u32 vcpu, u32 intid);
+
 #endif /* HV_VGIC_V3_MMIO_H */

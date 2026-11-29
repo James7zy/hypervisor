@@ -7,6 +7,7 @@
 #include <vm_config.h>
 #include <percpu.h>
 #include <vgic.h>
+#include "vgic_v3_mmio.h"
 #include <gic_v3.h>
 #include <arch/sysreg.h>
 #include <board.h>
@@ -62,6 +63,7 @@ void vgic_init(struct vcpu *vcpu)
      * sender's bit may be lost — same as an SGI to a powered-off PE). */
     vcpu->arch.sgi_pending = 0;
     vcpu->arch.timer_ppi_active = false;   /* restore clears a dead owner's */
+    vcpu->arch.spi_pending = 0;            /* a fresh context has none (HV-018a) */
     for (u32 i = 0; i < 4U; i++) {
         vcpu->arch.ich_ap0r[i] = 0;
         vcpu->arch.ich_ap1r[i] = 0;
@@ -155,6 +157,14 @@ void vgic_inject_spi(struct vcpu *target, u32 intid)
 
     target->stats.spi++;
     spin_lock(&target->arch.spi_lock);
+    if (!vgicv3_irq_enabled(target->owner->id, target->vcpu_idx, intid)) {
+        /* Guest has the line disabled: hold the INTID (single slot) and let
+         * its enable path inject it (HV-018a). */
+        target->arch.spi_pending = intid;
+        spin_unlock(&target->arch.spi_lock);
+        return;
+    }
+    target->arch.spi_pending = 0;
     vgic_set_spi_shadow_locked(target, intid);
     if (local) {
         SYSREG_WRITE(ICH_LR1_EL2, target->arch.ich_lr[1]);
@@ -201,13 +211,22 @@ void vgic_reload_spi_lr(struct vcpu *vcpu)
 u16 vgic_place_sgis(struct vcpu *vcpu, u16 pend)
 {
     u64 lr[2] = { SYSREG_READ(ICH_LR2_EL2), SYSREG_READ(ICH_LR3_EL2) };
+    u16 deliver = 0;
 
-    pend = vgic_sgi_place_lrs(lr, pend);
+    /* HV-018a: only a guest-enabled, Group-1 SGI may be presented; the rest
+     * stay pending in sgi_pending (re-drained when the guest enables them). */
+    for (u32 i = 0; i < 16U; i++) {
+        if ((pend & (1U << i)) != 0U &&
+            vgicv3_irq_enabled(vcpu->owner->id, vcpu->vcpu_idx, i))
+            deliver |= (u16)(1U << i);
+    }
+
+    u16 left = vgic_sgi_place_lrs(lr, deliver);
     vcpu->arch.ich_lr[2] = lr[0];
     vcpu->arch.ich_lr[3] = lr[1];
     SYSREG_WRITE(ICH_LR2_EL2, lr[0]);
     SYSREG_WRITE(ICH_LR3_EL2, lr[1]);
-    return pend;
+    return (u16)((pend & (u16)~deliver) | left);
 }
 
 /* Initial entry (vcpu_arch_load) AND slice-B1 same-pCPU switch re-entry
