@@ -491,6 +491,22 @@ static long hsm_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
         return hsm_errno(hsm_hvc2(HV_HSM_HC_VM_INJECT_IRQ, r.vmid, r.intid,
                                   NULL));
     }
+    case HV_HSM_IOCTL_INTID_QUERY: {
+        struct hv_hsm_intid_query q;
+        u64 word = 0;
+        s64 rc;
+
+        if (copy_from_user(&q, (void __user *)arg, sizeof(q)))
+            return -EFAULT;
+        rc = hsm_hvc2(HV_HSM_HC_INTID_QUERY, q.intid, 0, &word);
+        if (rc != 0)
+            return hsm_errno(rc);
+        q.owner = (unsigned int)(word & 0x3U);
+        q.vmid = (unsigned int)((word >> 8) & 0xFFU);
+        if (copy_to_user((void __user *)arg, &q, sizeof(q)))
+            return -EFAULT;
+        return 0;
+    }
     case HV_HSM_IOCTL_MEM_CHECK: {
         struct hv_hsm_mem_check c;
         long rc;

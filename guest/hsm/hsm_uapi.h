@@ -59,6 +59,16 @@ struct hv_hsm_inject_irq {
 };
 #define HV_HSM_IOCTL_INJECT_IRQ _IOW(HV_HSM_IOCTL_MAGIC, 10, struct hv_hsm_inject_irq)
 
+/* XL-004: who owns a physical INTID (0 = unassigned, 1 = EL2, 2 = Service,
+ * 3 = user VM with `vmid` valid). */
+struct hv_hsm_intid_query {
+    unsigned int       intid;
+    unsigned int       owner;
+    unsigned int       vmid;
+    unsigned int       pad;
+};
+#define HV_HSM_IOCTL_INTID_QUERY _IOWR(HV_HSM_IOCTL_MAGIC, 11, struct hv_hsm_intid_query)
+
 /* hypervisor/include/hypercall.h ids; x0=rc, x1=payload. */
 #define HV_HSM_HC_VERSION      0x87000000U
 #define HV_HSM_HC_VM_QUERY     0x87000100U
@@ -69,6 +79,7 @@ struct hv_hsm_inject_irq {
 #define HV_HSM_HC_VM_MEM_REGION 0x87000300U
 #define HV_HSM_HC_VM_GPA2HPA    0x87000301U
 #define HV_HSM_HC_VM_INJECT_IRQ 0x87000400U
+#define HV_HSM_HC_INTID_QUERY   0x87000401U
 #define HV_HSM_MEM_OP_MAP       0U
 #define HV_HSM_MEM_OP_UNMAP     1U
 /* Gate scratch address in the target VM (board.h BOARD_MEM_SCRATCH_IPA). */

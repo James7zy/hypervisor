@@ -62,6 +62,13 @@ struct vm;
  * vGIC path as the vuart's SPI. */
 #define HC_MOD_IRQ       4
 #define HC_VM_INJECT_IRQ HC_ID(HC_MOD_IRQ, 0)
+/* XL-004, Service VM only: a1 = INTID; x1 = owner word (bits[1:0] owner,
+ * bits[15:8] vmid). Unassigned is a valid answer, out of range is EINVAL. */
+#define HC_INTID_QUERY   HC_ID(HC_MOD_IRQ, 1)
+#define HC_INTID_OWNER_UNASSIGNED 0ULL
+#define HC_INTID_OWNER_HYP        1ULL
+#define HC_INTID_OWNER_SERVICE    2ULL
+#define HC_INTID_OWNER_USER_VM    3ULL
 
 /* QUERY execution confirmation is not a resource-reclamation guarantee. */
 #define HC_VM_QUERY_PAUSED        (1ULL << 32)
