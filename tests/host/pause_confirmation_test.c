@@ -44,14 +44,14 @@ void pause_test_point(enum pause_test_event event, const struct vm *v)
 static u64 query(void)
 {
     u64 ret = 0;
-    TEST_ASSERT(hypercall_dispatch(&vm[0], HC_VM_QUERY, 1, 0, &ret) == HC_OK);
+    TEST_ASSERT(hypercall_dispatch(&vm[0], HC_VM_QUERY, (const u64[]){1, 0, 0, 0, 0}, &ret) == HC_OK);
     return ret;
 }
 
 static void pause_target(void)
 {
     u64 ret = 0;
-    TEST_ASSERT(hypercall_dispatch(&vm[0], HC_VM_PAUSE, 1, 0, &ret) == HC_OK);
+    TEST_ASSERT(hypercall_dispatch(&vm[0], HC_VM_PAUSE, (const u64[]){1, 0, 0, 0, 0}, &ret) == HC_OK);
     TEST_ASSERT(vm_is_paused(&vm[1]));
 }
 
@@ -113,6 +113,21 @@ void vcpu_arch_io_complete(struct vcpu *v, u64 value)
 {
     (void)v;
     (void)value;
+}
+
+/* HSM-004 arch hooks: this binary drives only pause/resume, so a region op
+ * is never expected to reach arch; fail closed if it does. */
+int vm_arch_mem_region(struct vm *m, u32 op, u64 ipa, u64 pa, u64 len,
+                       bool read_only)
+{
+    (void)m; (void)op; (void)ipa; (void)pa; (void)len; (void)read_only;
+    return VM_MEM_EINVAL;
+}
+
+int vm_arch_gpa2hpa(struct vm *m, u64 gpa, u64 *pa)
+{
+    (void)m; (void)gpa; (void)pa;
+    return VM_MEM_EINVAL;
 }
 
 void vcpu_arch_run(struct vcpu *v)
@@ -212,7 +227,7 @@ static void query_closure_case(void)
 static void resume_target(void)
 {
     u64 ret = 0;
-    TEST_ASSERT(hypercall_dispatch(&vm[0], HC_VM_RESUME, 1, 0, &ret) == HC_OK);
+    TEST_ASSERT(hypercall_dispatch(&vm[0], HC_VM_RESUME, (const u64[]){1, 0, 0, 0, 0}, &ret) == HC_OK);
     TEST_ASSERT(!vm_is_paused(&vm[1]));
 }
 
@@ -467,11 +482,11 @@ static void cas_and_exhaustion_case(void)
     reset();
     u64 ret = 0;
     arm_point(PAUSE_BEFORE_CAS, competing_pause_resume);
-    TEST_ASSERT(hypercall_dispatch(&vm[0], HC_VM_PAUSE, 1, 0, &ret) == HC_EBUSY);
+    TEST_ASSERT(hypercall_dispatch(&vm[0], HC_VM_PAUSE, (const u64[]){1, 0, 0, 0, 0}, &ret) == HC_EBUSY);
     TEST_ASSERT(vm[1].pause_state == 2 && !point_action);
     pause_target();
     arm_point(RESUME_BEFORE_CAS, competing_resume_pause);
-    TEST_ASSERT(hypercall_dispatch(&vm[0], HC_VM_RESUME, 1, 0, &ret) == HC_EBUSY);
+    TEST_ASSERT(hypercall_dispatch(&vm[0], HC_VM_RESUME, (const u64[]){1, 0, 0, 0, 0}, &ret) == HC_EBUSY);
     TEST_ASSERT(vm[1].pause_state == 7 && !point_action);
     reset();
     /* Boundary fixture only; requests, acks and QUERY still execute production. */
@@ -481,7 +496,7 @@ static void cas_and_exhaustion_case(void)
     confirm_both();
     resume_target();
     TEST_ASSERT(vm[1].pause_state == ~1ULL);
-    TEST_ASSERT(hypercall_dispatch(&vm[0], HC_VM_PAUSE, 1, 0, &ret) == HC_EBUSY);
+    TEST_ASSERT(hypercall_dispatch(&vm[0], HC_VM_PAUSE, (const u64[]){1, 0, 0, 0, 0}, &ret) == HC_EBUSY);
     TEST_ASSERT(vm[1].pause_state == ~1ULL);
 }
 

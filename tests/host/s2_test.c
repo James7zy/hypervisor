@@ -315,6 +315,35 @@ static void arg_case(void)
                            &flush) == S2_EINVAL);
 }
 
+/* s2_lookup: same walk the hypercall uses for GPA->HPA, at every block size
+ * and on the holes. */
+static void lookup_case(void)
+{
+    bool flush = false;
+    u64 pa = 0;
+
+    reset();
+    TEST_ASSERT(s2_map(root, &pool, 0x40000000ULL, 0x80000000ULL, BLOCK_1G,
+                       S2_ATTR_NORMAL_WB | S2_PROT_RW, &flush) == 0);
+    TEST_ASSERT(s2_lookup(root, 0x40000000ULL, &pa) == 0);
+    TEST_ASSERT(pa == 0x80000000ULL);
+    TEST_ASSERT(s2_lookup(root, 0x40000123ULL, &pa) == 0);
+    TEST_ASSERT(pa == 0x80000123ULL);               /* in-block offset kept */
+
+    /* A 4 KB page in a fresh 1 GB window (a page inside the block above
+     * would need a split, which this slice rejects). */
+    TEST_ASSERT(s2_map(root, &pool, 0x80000000ULL, 0xC0000000ULL, PAGE_4K,
+                       S2_ATTR_NORMAL_WB | S2_PROT_RW, &flush) == 0);
+    TEST_ASSERT(s2_lookup(root, 0x80000010ULL, &pa) == 0);
+    TEST_ASSERT(pa == 0xC0000010ULL);
+    TEST_ASSERT(s2_lookup(root, 0x80200000ULL, &pa) == S2_EINVAL);
+
+    /* Nothing mapped here, and the IPA limit is enforced. */
+    TEST_ASSERT(s2_lookup(root, 0x20000000ULL, &pa) == S2_EINVAL);
+    TEST_ASSERT(s2_lookup(root, 1ULL << 39, &pa) == S2_EINVAL);
+    TEST_ASSERT(s2_lookup(root, 0, NULL) == S2_EINVAL);
+}
+
 int main(void)
 {
     pool_case();
@@ -327,6 +356,7 @@ int main(void)
     mixed_case();
     exhaustion_case();
     arg_case();
+    lookup_case();
 
     printf("s2 table %s (%d assertions)\n",
            tests_failed ? "FAIL" : "PASS", tests_run);

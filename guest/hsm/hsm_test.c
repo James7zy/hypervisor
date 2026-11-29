@@ -45,6 +45,69 @@ static int resume_vm(int fd, unsigned int vmid)
     return ioctl(fd, HV_HSM_IOCTL_VM_RESUME, &vmid);
 }
 
+/* HSM-004 subcommands. VM0 owns the control plane (pause/region/resume) and
+ * VM1 only reads the mapped page, so the read-back proves the target's TLB
+ * sees the new mapping. */
+static int mem_cmd(int fd, unsigned int self, int argc, char **argv)
+{
+    const char *c = argv[2];
+    struct hv_hsm_mem_region r = { 0 };
+    unsigned long long arg = argc > 3 ? strtoull(argv[3], NULL, 0) : 0;
+
+    r.vmid = 1;
+    r.ipa = HV_HSM_MEM_IPA;
+    r.len = 4096;
+
+    if (!strcmp(c, "mem-setup") || !strcmp(c, "mem-swap") ||
+        !strcmp(c, "mem-teardown")) {
+        if (self != 0)
+            return -EPERM;
+        if (pause_vm(fd, 1) < 0)
+            return -1;
+
+        if (strcmp(c, "mem-swap") == 0 || strcmp(c, "mem-teardown") == 0) {
+            r.op = HV_HSM_MEM_OP_UNMAP;
+            if (ioctl(fd, HV_HSM_IOCTL_MEM_REGION, &r) < 0) {
+                resume_vm(fd, 1);
+                return -1;
+            }
+        }
+        if (strcmp(c, "mem-teardown") != 0) {
+            r.op = HV_HSM_MEM_OP_MAP;
+            r.pattern = strcmp(c, "mem-setup") == 0 ? 0x11111111ULL
+                                                    : 0x22222222ULL;
+            if (ioctl(fd, HV_HSM_IOCTL_MEM_REGION, &r) < 0) {
+                resume_vm(fd, 1);
+                return -1;
+            }
+        }
+        if (resume_vm(fd, 1) < 0)
+            return -1;
+        printf("HSM: vm0 %s ok\n", c);
+        return 0;
+    }
+
+    if (!strcmp(c, "mem-check")) {
+        struct hv_hsm_mem_check ch = { .gpa = HV_HSM_MEM_IPA,
+                                       .expect = (unsigned int)arg };
+
+        if (ioctl(fd, HV_HSM_IOCTL_MEM_CHECK, &ch) < 0)
+            return -1;
+        printf("HSM: vm1 mem-check %x ok\n", ch.got);
+        return 0;
+    }
+
+    if (!strcmp(c, "gpa2hpa")) {
+        struct hv_hsm_gpa2hpa q = { .vmid = 1, .gpa = 0x40000000ULL };
+
+        if (ioctl(fd, HV_HSM_IOCTL_GPA2HPA, &q) < 0)
+            return -1;
+        printf("HSM: vm0 gpa2hpa 0x%llx\n", q.hpa);
+        return 0;
+    }
+    return -EINVAL;
+}
+
 int main(int argc, char **argv)
 {
     const char *vm = argc > 1 ? argv[1] : "?";
@@ -68,6 +131,14 @@ int main(int argc, char **argv)
         printf("HSM: vm0 io_req handled %lu\n", handled);
         close(fd);
         return 0;
+    }
+
+    /* HSM-004 subcommands run one step and return. */
+    if (argc > 2) {
+        int rc = mem_cmd(fd, self, argc, argv);
+
+        close(fd);
+        return rc < 0 ? fail(vm, argv[2]) : 0;
     }
 
     if (ioctl(fd, HV_HSM_IOCTL_VERSION, &ver) < 0) {
