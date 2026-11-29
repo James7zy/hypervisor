@@ -101,3 +101,13 @@ void vgic_sgi_drain_vcpu(struct vcpu *v)
     if (pend)
         sched_wake(v);   /* blocked cur_vcpu now has a pending vIRQ */
 }
+
+/* HV-018a: the guest cleared a pending SGI (GICR_ICPENDR0); its private
+ * bitmap must follow, or the (discarded) interrupt would come back on the
+ * next enable. */
+void vgic_sgi_clear_pending(struct vcpu *v, u16 mask)
+{
+    spin_lock(&sgi_lock);
+    v->arch.sgi_pending &= (u16)~mask;
+    spin_unlock(&sgi_lock);
+}

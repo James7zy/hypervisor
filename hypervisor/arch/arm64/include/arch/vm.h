@@ -95,6 +95,9 @@ struct vcpu_arch {
      * it silenced the next vCPU's timer until the owner came back — forever
      * if the owner was killed (SYSTEM_OFF of the other VM). */
     bool timer_ppi_active;
+    /* HV-018a: an SPI held back because the guest had it disabled; 0 = none.
+     * Delivered when the guest enables it (single slot: console today). */
+    u32 spi_pending;
     /* Virtual running priorities belong to the vCPU, including an IRQ
      * handler suspended by a switch or killed before its EOI. */
     u64 ich_ap0r[4];

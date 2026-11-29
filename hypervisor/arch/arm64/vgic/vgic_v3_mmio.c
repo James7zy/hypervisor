@@ -18,6 +18,8 @@
 #include <mmio.h>                /* struct mmio_access, mmio_handler_t, bus */
 #include "vgic_v3_mmio.h"
 #include "vgic_debug.h"
+#include <vgic.h>        /* vgic_inject_spi, vgic_sgi_drain_vcpu (HV-018a) */
+#include "vgic_sgi.h"
 
 /* ── GICD shadow state (1024 INTIDs => 32 words of 1 bit/INTID) ── */
 struct vgicv3_dist {
@@ -96,7 +98,33 @@ static u32 vgicd_read(struct vgicv3_dist *d, u64 off, u8 size)
     return 0U;   /* RAZ */
 }
 
-static void vgicd_write(struct vgicv3_dist *d, u64 off, u32 val, u8 size)
+/* HV-018a: work deferred past vgic_mmio_lock — a kick or an injection must
+ * never run while it is held (spinlock.h rule; also avoids the sgi_lock /
+ * mmio_lock ABBA). */
+struct vgic_post {
+    struct vcpu *drain;    /* re-drain this vCPU's pending SGIs */
+    struct vcpu *inject;   /* re-inject intid into this vCPU */
+    u32 intid;
+};
+
+static void vgic_post_run(struct vgic_post *p)
+{
+    if (p->drain != NULL) {
+        struct vcpu *v = p->drain;
+        u32 pcpu = v->owner->config->vcpu_pcpu[v->vcpu_idx];
+
+        if (v == current_vcpu())
+            vgic_sgi_drain_vcpu(v);
+        else if (pcpu != current_vcpu_id())
+            gic_kick_pcpu(pcpu);
+        /* Same pCPU but not current: its next resume drains it. */
+    }
+    if (p->inject != NULL)
+        vgic_inject_spi(p->inject, p->intid);
+}
+
+static void vgicd_write(struct vgicv3_dist *d, u64 off, u32 val, u8 size,
+                        struct vm *m, struct vgic_post *post)
 {
     if (off >= VGICD_IROUTER_BASE && off <= VGICD_IROUTER_END) {
         u64 aligned = off & ~0x7ULL;
@@ -128,7 +156,16 @@ static void vgicd_write(struct vgicv3_dist *d, u64 off, u32 val, u8 size)
         d->igroupr[reg_index(off, VGICD_IGROUPR_BASE)] = val; return;
     }
     if (off >= VGICD_ISENABLER_BASE && off <= VGICD_ISENABLER_END) {
-        d->enabled[reg_index(off, VGICD_ISENABLER_BASE)] |= val; return;
+        u32 idx = reg_index(off, VGICD_ISENABLER_BASE);
+        u32 pend = __atomic_load_n(&m->vcpu[0].arch.spi_pending, __ATOMIC_RELAXED);
+
+        d->enabled[idx] |= val;
+        if (pend != 0U && (pend >> 5) == idx &&
+            (val & (1U << (pend & 31U))) != 0U) {
+            post->inject = &m->vcpu[0];   /* held while disabled (HV-018a) */
+            post->intid = pend;
+        }
+        return;
     }
     if (off >= VGICD_ICENABLER_BASE && off <= VGICD_ICENABLER_END) {
         d->enabled[reg_index(off, VGICD_ICENABLER_BASE)] &= ~val; return;
@@ -137,7 +174,14 @@ static void vgicd_write(struct vgicv3_dist *d, u64 off, u32 val, u8 size)
         d->ispend[reg_index(off, VGICD_ISPENDR_BASE)] |= val; return;
     }
     if (off >= VGICD_ICPENDR_BASE && off <= VGICD_ICPENDR_END) {
-        d->ispend[reg_index(off, VGICD_ICPENDR_BASE)] &= ~val; return;
+        u32 idx = reg_index(off, VGICD_ICPENDR_BASE);
+        u32 pend = __atomic_load_n(&m->vcpu[0].arch.spi_pending, __ATOMIC_RELAXED);
+
+        d->ispend[idx] &= ~val;
+        if (pend != 0U && (pend >> 5) == idx &&
+            (val & (1U << (pend & 31U))) != 0U)
+            m->vcpu[0].arch.spi_pending = 0;   /* guest discarded it */
+        return;
     }
     if (off >= VGICD_ISACTIVER_BASE && off <= VGICD_ISACTIVER_END) {
         d->isactive[reg_index(off, VGICD_ISACTIVER_BASE)] |= val; return;
@@ -166,6 +210,8 @@ static int vgicd_mmio_handler(struct mmio_access *acc, void *ctx)
              acc->is_write ? "wr" : "rd", (unsigned long)acc->offset,
              (int)acc->size, (unsigned long)acc->data);
 
+    struct vgic_post post = { 0 };
+
     spin_lock(&vgic_mmio_lock[m->id]);
     /* 64-bit IROUTER access, including the complete shadow read/write. */
     if (acc->size == 8U &&
@@ -183,11 +229,12 @@ static int vgicd_mmio_handler(struct mmio_access *acc, void *ctx)
     }
 
     if (acc->is_write)
-        vgicd_write(d, acc->offset, (u32)acc->data, acc->size);
+        vgicd_write(d, acc->offset, (u32)acc->data, acc->size, m, &post);
     else
         acc->data = vgicd_read(d, acc->offset, acc->size);
 out:
     spin_unlock(&vgic_mmio_lock[m->id]);
+    vgic_post_run(&post);
     return 0;
 }
 
@@ -286,7 +333,8 @@ static u32 vgicr_read_sgi(struct vgicv3_redist *r, u64 off)
     }
 }
 
-static void vgicr_write_sgi(u32 pcpu, struct vgicv3_redist *r, u64 off, u32 val)
+static void vgicr_write_sgi(u32 pcpu, struct vgicv3_redist *r, u64 off, u32 val,
+                            struct vm *m, u32 cpu, struct vgic_post *post)
 {
     switch (off) {
     case VGICR_IGROUPR0:   r->igroupr0   = val;  break;
@@ -299,10 +347,20 @@ static void vgicr_write_sgi(u32 pcpu, struct vgicv3_redist *r, u64 off, u32 val)
          * brings it back, by which point VENG1 is set. Idempotent on cpu0. */
         if (val & (1U << BOARD_VTIMER_IRQ))
             gic_ppi_set_enable(pcpu, BOARD_VTIMER_IRQ, true);
+        {
+            u16 pend = __atomic_load_n(&m->vcpu[cpu].arch.sgi_pending,
+                                       __ATOMIC_RELAXED);
+
+            if ((pend & (u16)val & 0xFFFFU) != 0U)
+                post->drain = &m->vcpu[cpu];   /* re-drain after unlock */
+        }
         break;
     case VGICR_ICENABLER0: r->isenabler0 &= ~val; break;  /* clear */
     case VGICR_ISPENDR0:   r->ispendr0   |= val; break;
-    case VGICR_ICPENDR0:   r->ispendr0   &= ~val; break;
+    case VGICR_ICPENDR0:
+        r->ispendr0 &= ~val;
+        vgic_sgi_clear_pending(&m->vcpu[cpu], (u16)val);   /* HV-018a */
+        break;
     case VGICR_ISACTIVER0: r->isactiver0 |= val; break;
     case VGICR_ICACTIVER0: r->isactiver0 &= ~val; break;
     case VGICR_ICFGR0:     break;   /* SGIs RO */
@@ -338,10 +396,13 @@ static int vgicr_mmio_handler(struct mmio_access *acc, void *ctx)
     bool sgi = (foff >= VGICR_SGI_OFFSET);
     u64  off = sgi ? (foff - VGICR_SGI_OFFSET) : foff;
 
+    struct vgic_post post = { 0 };
+
     spin_lock(&vgic_mmio_lock[m->id]);
     if (acc->is_write) {
         if (sgi)
-            vgicr_write_sgi(m->config->vcpu_pcpu[cpu], r, off, (u32)acc->data);
+            vgicr_write_sgi(m->config->vcpu_pcpu[cpu], r, off,
+                            (u32)acc->data, m, cpu, &post);
         else
             vgicr_write_rd(r, off, (u32)acc->data);
     } else {
@@ -349,6 +410,7 @@ static int vgicr_mmio_handler(struct mmio_access *acc, void *ctx)
                         : vgicr_read_rd(r, cpu, off, acc->size);
     }
     spin_unlock(&vgic_mmio_lock[m->id]);
+    vgic_post_run(&post);
     return 0;
 }
 
@@ -365,4 +427,33 @@ void vgicv3_mmio_init(void)
         printk("[hv] vGICv3: GICD 0x%lx/0x%lx GICR 0x%lx/0x%lx registered\n",
                (unsigned long)BOARD_GIC_DIST_BASE, (unsigned long)VGICD_SIZE,
                (unsigned long)BOARD_GIC_RDIST_BASE, (unsigned long)VGICR_SIZE);
+}
+
+/* HV-018a: can `intid` be delivered to (vmid, vcpu) now? Advisory, lock-free:
+ * the shadow words are written under vgic_mmio_lock but an aligned u32 load
+ * cannot tear, and a stale answer costs at most one extra delivery (pending
+ * state is never dropped by this filter). GICD_CTLR: EnableGrp0 (bit0) or
+ * EnableGrp1NS (bit1) counts as "group 1 enabled" — guests write either
+ * depending on the security model they assume (Linux/vspi: bit1). */
+bool vgicv3_irq_enabled(u32 vmid, u32 vcpu, u32 intid)
+{
+    const struct vgicv3_dist *d;
+    u32 word, bit;
+
+    if (vmid >= (u32)NR_VMS || vcpu >= (u32)VCPUS_PER_VM || intid >= 1024U)
+        return false;
+    d = &g_vgicd[vmid];
+    if ((__atomic_load_n(&d->ctlr, __ATOMIC_RELAXED) & 0x3U) == 0U)
+        return false;
+
+    word = intid / 32U;
+    bit = 1U << (intid % 32U);
+    if (intid < 32U) {
+        const struct vgicv3_redist *r = &g_vgicr[vmid][vcpu];
+
+        return (__atomic_load_n(&r->isenabler0, __ATOMIC_RELAXED) & bit) != 0U &&
+               (__atomic_load_n(&r->igroupr0, __ATOMIC_RELAXED) & bit) != 0U;
+    }
+    return (__atomic_load_n(&d->enabled[word], __ATOMIC_RELAXED) & bit) != 0U &&
+           (__atomic_load_n(&d->igroupr[word], __ATOMIC_RELAXED) & bit) != 0U;
 }
