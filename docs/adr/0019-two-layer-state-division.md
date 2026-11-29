@@ -141,3 +141,8 @@ flowchart TB
     RPR 值作逻辑判断的 guest；本轮 active IRQ 测试直接验证 IAR 投递，不借此 stub 判断 AP。
   - pCPU0 负载形态：2×2-on-2 下两个 VM 的 vCPU0 在 pCPU0 上永远让出轮转、不会都阻塞，背景
     定时器只在 pCPU1 上承重。不是缺陷，是覆盖面限制；xvm 用例补了 pCPU0 上的离核阻塞情形。
+
+> **2026-11-29（HV-019）：** 「publisher-wins」合并规则作废。远端 publisher 现在
+> 只把 INTID 放入目标 vCPU 的 SPI 等待集（内存，`spi_lock` 保护），不再写 live
+> LR1 或其影子；`vgic_save` 一律读活 LR1，`vgic_spi_drain` 只在目标 vCPU 自己的
+> pCPU 上写 LR1。等待集随 vCPU 结构常驻，不需要影子合并。
