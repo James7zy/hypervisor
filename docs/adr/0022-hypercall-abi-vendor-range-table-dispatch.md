@@ -97,3 +97,8 @@ classDiagram
   接真实 guest（HV-004 之后）时必须把它放到测试配置门后，或改成一个受权限管理的调用。
 - **`hypercall_dispatch()` 的 `caller` 是前置条件**：只有 arch 入口调用，恒有当前 vCPU；
   不做 NULL 防御（真为 NULL 是入口 bug，应该崩而不是静默）。
+>
+> **2026-11-29:** 参数宽度从 `x1/x2` 扩展为 `x1..x5`（`const u64 a[5]`），由 arch
+> 入口摊平寄存器后传给 generic。身份仍只从 `current_vcpu()->owner` 取，参数数组只
+> 承载显式入参；首个 5 参调用是 `HC_VM_MEM_REGION`（HSM-004），其余调用的未用参数
+> 忽略不校验。
