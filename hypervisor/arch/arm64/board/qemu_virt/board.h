@@ -24,6 +24,11 @@
  * 4 KB vuart window; the rest of the hole stays unmapped. */
 #define BOARD_IO_REQ_IPA      0x09100000UL
 
+/* HSM-004: scratch IPA the Linux gate maps into VM1 to prove dynamic
+ * Stage-2 maintenance. Outside the device 1 GB block (0x00000000-0x3FFFFFFF)
+ * and the RAM window (0x40000000+). */
+#define BOARD_MEM_SCRATCH_IPA 0x50000000UL
+
 /* M3.5: cross-core "kick" SGI used to force a target pCPU into EL2 to drain
  * the shared SGI-pending bitmap (INTID 0..15 are SGIs; pick a high one the
  * guest is unlikely to contend on). */

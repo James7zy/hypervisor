@@ -46,6 +46,17 @@ struct vm;
  * be COMPLETE and the vCPU BLOCKED_IO; consumes the result and wakes it
  * (HV-023b). HC_EBUSY means "not yet" and may be retried. */
 #define HC_IO_REQ_DONE  HC_ID(HC_MOD_IO, 1)
+/* Service VM only, HSM-004. MEM_REGION: a1 = target vmid, a2 = op | RO flag,
+ * a3 = ipa, a4 = pa, a5 = len. The target must be paused and not the caller;
+ * the op is atomic and 4 KB granular. GPA2HPA: a1 = vmid, a2 = gpa; the PA
+ * comes back in x1. */
+#define HC_MOD_MEM      3
+#define HC_VM_MEM_REGION HC_ID(HC_MOD_MEM, 0)
+#define HC_VM_GPA2HPA    HC_ID(HC_MOD_MEM, 1)
+#define HC_MEM_OP_MAP     0ULL
+#define HC_MEM_OP_UNMAP   1ULL
+#define HC_MEM_OP_PROTECT 2ULL
+#define HC_MEM_PROT_RO    (1ULL << 2)   /* PROTECT only */
 
 /* QUERY execution confirmation is not a resource-reclamation guarantee. */
 #define HC_VM_QUERY_PAUSED        (1ULL << 32)
@@ -62,7 +73,7 @@ struct vm;
  * Returns HC_OK or a negative errno; a word the caller should see in x1 comes
  * back through *ret (left untouched on failure).
  */
-s64 hypercall_dispatch(struct vm *caller, u32 func_id, u64 a1, u64 a2,
+s64 hypercall_dispatch(struct vm *caller, u32 func_id, const u64 a[5],
                        u64 *ret);
 
 #endif /* HV_INCLUDE_HYPERCALL_H */

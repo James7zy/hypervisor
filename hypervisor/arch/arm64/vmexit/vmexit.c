@@ -61,8 +61,10 @@ static void handle_hvc(struct arch_regs *regs)
         }
 
         u64 ret = 0;
-        s64 rc = hypercall_dispatch(current_vcpu()->owner, func_id,
-                                    regs->x[1], regs->x[2], &ret);
+        const u64 args[5] = { regs->x[1], regs->x[2], regs->x[3],
+                              regs->x[4], regs->x[5] };
+        s64 rc = hypercall_dispatch(current_vcpu()->owner, func_id, args,
+                                    &ret);
         regs->x[0] = (u64)rc;
         regs->x[1] = ret;
         return;

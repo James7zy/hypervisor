@@ -12,6 +12,7 @@
 #include <linux/ioctl.h>
 #include <linux/kthread.h>
 #include <linux/miscdevice.h>
+#include <linux/mm.h>
 #include <linux/module.h>
 #include <linux/mutex.h>
 #include <linux/string.h>
@@ -102,6 +103,17 @@ static s64 hsm_hvc2(u64 id, u64 a1, u64 a2, u64 *ret)
     struct arm_smccc_res res;
 
     arm_smccc_1_1_hvc(id, a1, a2, &res);
+    if (ret != NULL)
+        *ret = res.a1;
+    return (s64)res.a0;
+}
+
+/* Five-argument vendor HVC (HC_VM_MEM_REGION: x1..x5 are the call's args). */
+static s64 hsm_hvc5(u64 id, u64 a1, u64 a2, u64 a3, u64 a4, u64 a5, u64 *ret)
+{
+    struct arm_smccc_res res;
+
+    arm_smccc_1_1_hvc(id, a1, a2, a3, a4, a5, &res);
     if (ret != NULL)
         *ret = res.a1;
     return (s64)res.a0;
@@ -300,6 +312,93 @@ static long hsm_io_probe(u32 *out)
     return 0;
 }
 
+/* ── HSM-004: one module-owned page mapped into a target VM ───────────── */
+
+static void *mem_page;
+
+/* A pause is a request (ADR-0028); the mapping call needs EXEC_QUIESCED. */
+static int hsm_mem_wait_quiesced(unsigned int vmid)
+{
+    for (int i = 0; i < 200; i++) {
+        u64 state = 0;
+        s64 rc = hsm_hvc2(HV_HSM_HC_VM_QUERY, vmid, 0, &state);
+
+        if (rc != 0)
+            return hsm_errno(rc);
+        if ((state & HV_HSM_VM_QUERY_PAUSED) &&
+            (state & HV_HSM_VM_QUERY_QUIESCED))
+            return 0;
+        msleep(1);
+    }
+    return -EBUSY;
+}
+
+static long hsm_mem_region(struct hv_hsm_mem_region *r)
+{
+    s64 rc;
+
+    if (r->len != PAGE_SIZE)
+        return -EINVAL;      /* ponytail: one page per call, one caller */
+
+    if (r->op == HV_HSM_MEM_OP_MAP) {
+        if (mem_page == NULL) {
+            mem_page = (void *)__get_free_page(GFP_KERNEL);
+            if (mem_page == NULL)
+                return -ENOMEM;
+        }
+        memset(mem_page, (int)r->pattern, PAGE_SIZE);
+        rc = hsm_mem_wait_quiesced(r->vmid);
+        if (rc != 0)
+            return rc;
+        rc = hsm_hvc5(HV_HSM_HC_VM_MEM_REGION, r->vmid, HV_HSM_MEM_OP_MAP,
+                      r->ipa, page_to_phys(virt_to_page(mem_page)), r->len,
+                      NULL);
+        if (rc == 0)
+            return 0;
+        free_page((unsigned long)mem_page);
+        mem_page = NULL;
+        return hsm_errno(rc);
+    }
+
+    if (r->op == HV_HSM_MEM_OP_UNMAP) {
+        rc = hsm_mem_wait_quiesced(r->vmid);
+        if (rc != 0)
+            return rc;
+        rc = hsm_hvc5(HV_HSM_HC_VM_MEM_REGION, r->vmid, HV_HSM_MEM_OP_UNMAP,
+                      r->ipa, 0, r->len, NULL);
+        if (rc != 0)
+            return hsm_errno(rc);
+        if (mem_page != NULL) {
+            free_page((unsigned long)mem_page);
+            mem_page = NULL;
+        }
+        return 0;
+    }
+    return -EINVAL;
+}
+
+static long hsm_gpa2hpa(struct hv_hsm_gpa2hpa *q)
+{
+    u64 hpa = 0;
+    s64 rc = hsm_hvc2(HV_HSM_HC_VM_GPA2HPA, q->vmid, q->gpa, &hpa);
+
+    if (rc != 0)
+        return hsm_errno(rc);
+    q->hpa = hpa;
+    return 0;
+}
+
+static long hsm_mem_check(struct hv_hsm_mem_check *c)
+{
+    void *p = memremap(c->gpa, PAGE_SIZE, MEMREMAP_WB);
+
+    if (p == NULL)
+        return -ENOMEM;
+    c->got = *(volatile u32 *)p;
+    memunmap(p);
+    return c->got == c->expect ? 0 : -EIO;
+}
+
 static long hsm_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 {
     (void)file;
@@ -362,6 +461,39 @@ static long hsm_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
             return -EFAULT;
         return 0;
     }
+    case HV_HSM_IOCTL_MEM_REGION: {
+        struct hv_hsm_mem_region r;
+
+        if (copy_from_user(&r, (void __user *)arg, sizeof(r)))
+            return -EFAULT;
+        return hsm_mem_region(&r);
+    }
+    case HV_HSM_IOCTL_GPA2HPA: {
+        struct hv_hsm_gpa2hpa q;
+
+        if (copy_from_user(&q, (void __user *)arg, sizeof(q)))
+            return -EFAULT;
+        {
+            long rc = hsm_gpa2hpa(&q);
+
+            if (rc != 0)
+                return rc;
+        }
+        if (copy_to_user((void __user *)arg, &q, sizeof(q)))
+            return -EFAULT;
+        return 0;
+    }
+    case HV_HSM_IOCTL_MEM_CHECK: {
+        struct hv_hsm_mem_check c;
+        long rc;
+
+        if (copy_from_user(&c, (void __user *)arg, sizeof(c)))
+            return -EFAULT;
+        rc = hsm_mem_check(&c);
+        if (copy_to_user((void __user *)arg, &c, sizeof(c)))
+            return -EFAULT;
+        return rc;
+    }
     case HV_HSM_IOCTL_IO_PROBE: {
         u32 v;
         long rc = hsm_io_probe(&v);
@@ -418,6 +550,10 @@ static void __exit hsm_exit(void)
     if (consumer.page != NULL) {
         memunmap(consumer.page);
         consumer.page = NULL;
+    }
+    if (mem_page != NULL) {
+        free_page((unsigned long)mem_page);
+        mem_page = NULL;
     }
     consumer.running = false;
     mutex_unlock(&consumer.lock);

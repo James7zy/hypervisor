@@ -333,3 +333,33 @@ int s2_protect(u64 *root, struct s2_pool *p, u64 ipa, u64 len, u32 attr,
     }
     return 0;
 }
+
+int s2_lookup(const u64 *root, u64 ipa, u64 *pa)
+{
+    u64 e;
+
+    if (root == NULL || pa == NULL || ipa >= IPA_LIMIT)
+        return S2_EINVAL;
+
+    e = root[(ipa >> 30) & (TABLE_ENTRIES - 1U)];
+    if ((e & D_VALID) == 0U)
+        return S2_EINVAL;
+    if ((e & 3ULL) != D_TABLE) {            /* 1 GB block */
+        *pa = (e & D_OA_MASK) | (ipa & (S2_L1_BLOCK - 1ULL));
+        return 0;
+    }
+
+    e = ((const u64 *)(uintptr_t)(e & D_OA_MASK))[(ipa >> 21) & (TABLE_ENTRIES - 1U)];
+    if ((e & D_VALID) == 0U)
+        return S2_EINVAL;
+    if ((e & 3ULL) != D_TABLE) {            /* 2 MB block */
+        *pa = (e & D_OA_MASK) | (ipa & (S2_L2_BLOCK - 1ULL));
+        return 0;
+    }
+
+    e = ((const u64 *)(uintptr_t)(e & D_OA_MASK))[(ipa >> PAGE_SHIFT) & (TABLE_ENTRIES - 1U)];
+    if ((e & D_VALID) == 0U)
+        return S2_EINVAL;
+    *pa = (e & D_OA_MASK) | (ipa & (S2_PAGE_SIZE - 1ULL));
+    return 0;
+}
