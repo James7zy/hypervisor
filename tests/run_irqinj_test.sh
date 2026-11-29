@@ -46,7 +46,7 @@ wait_marker 'hv> '
 printf 'vm_console 1\r' >&3
 wait_marker '[hv] console: VM1'
 printf 'e' >&3                       # enable now; the held SPI must arrive
-wait_marker 'IRQINJ VM1 irq 40 count=1'
+wait_marker 'IRQINJ VM1 irq 40/41 count=2'
 wait_marker 'IRQINJ VM0 sgi rejected'
 wait_marker 'IRQINJ VM0 owner 33 el2'
 wait_marker 'IRQINJ VM0 owner 40 free'
