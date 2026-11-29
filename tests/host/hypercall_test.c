@@ -62,6 +62,31 @@ void sched_wake_io(struct vcpu *v)
     woken_vcpu = v;
 }
 
+/* HSM-004: the arch Stage-2 hooks. Record what the generic layer asked for
+ * and let the case choose the outcome; the real translation lives in arch. */
+static int mem_region_rc;
+static u32 mem_region_op;
+static u64 mem_region_ipa, mem_region_pa, mem_region_len;
+
+int vm_arch_mem_region(struct vm *m, u32 op, u64 ipa, u64 pa, u64 len,
+                       bool read_only)
+{
+    (void)m;
+    (void)read_only;
+    mem_region_op = op;
+    mem_region_ipa = ipa;
+    mem_region_pa = pa;
+    mem_region_len = len;
+    return mem_region_rc;
+}
+
+int vm_arch_gpa2hpa(struct vm *m, u64 gpa, u64 *pa)
+{
+    (void)m;
+    *pa = gpa | 0x80000000ULL;
+    return 0;
+}
+
 static void test_ids(void)
 {
     /* Shipped ids keep their value (E6): the SVM scenarios hardcode this one. */
@@ -73,6 +98,9 @@ static void test_ids(void)
     TEST_ASSERT(HC_IO_REQ_PAGE == 0x87000200UL);
     TEST_ASSERT(HC_IO_REQ_DONE == 0x87000201UL);
     TEST_ASSERT(HC_MOD_IO == 2);
+    TEST_ASSERT(HC_VM_MEM_REGION == 0x87000300UL);
+    TEST_ASSERT(HC_VM_GPA2HPA == 0x87000301UL);
+    TEST_ASSERT(HC_MOD_MEM == 3);
     TEST_ASSERT(HC_ID(HC_MOD_VM, 1) == 0x87000101UL);
     TEST_ASSERT(HC_EBUSY == -5);
 }
@@ -100,7 +128,7 @@ static void test_version(void)
     u64 ret = 0xDEADBEEFULL;
 
     /* Any VM, no arguments used. */
-    TEST_ASSERT(hypercall_dispatch(&vm[1], HC_VERSION, 0, 0, &ret) == HC_OK);
+    TEST_ASSERT(hypercall_dispatch(&vm[1], HC_VERSION, (const u64[]){0, 0, 0, 0, 0}, &ret) == HC_OK);
     TEST_ASSERT(ret == 0x00000004ULL);   /* major<<16 | minor = 0.4 */
 }
 
@@ -112,26 +140,26 @@ static void test_io_req_page(void)
 
     /* The IPA is in the Service VM's address space: base + id * 4 KB. */
     ret = 0;
-    TEST_ASSERT(hypercall_dispatch(service, HC_IO_REQ_PAGE, 0, 0, &ret) == HC_OK);
+    TEST_ASSERT(hypercall_dispatch(service, HC_IO_REQ_PAGE, (const u64[]){0, 0, 0, 0, 0}, &ret) == HC_OK);
     TEST_ASSERT(ret == 0x09100000ULL);
     ret = 0;
-    TEST_ASSERT(hypercall_dispatch(service, HC_IO_REQ_PAGE, 1, 0, &ret) == HC_OK);
+    TEST_ASSERT(hypercall_dispatch(service, HC_IO_REQ_PAGE, (const u64[]){1, 0, 0, 0, 0}, &ret) == HC_OK);
     TEST_ASSERT(ret == 0x09101000ULL);
 
     /* Only the Service VM may ask; a refused call writes nothing back. */
     ret = 0xDEADBEEFULL;
-    TEST_ASSERT(hypercall_dispatch(guest, HC_IO_REQ_PAGE, 1, 0, &ret) == HC_EPERM);
+    TEST_ASSERT(hypercall_dispatch(guest, HC_IO_REQ_PAGE, (const u64[]){1, 0, 0, 0, 0}, &ret) == HC_EPERM);
     TEST_ASSERT(ret == 0xDEADBEEFULL);
 
     /* No such VM, and the vmid field's width bound. */
-    TEST_ASSERT(hypercall_dispatch(service, HC_IO_REQ_PAGE, (u64)NR_VMS, 0, &ret)
+    TEST_ASSERT(hypercall_dispatch(service, HC_IO_REQ_PAGE, (const u64[]){(u64)NR_VMS, 0, 0, 0, 0}, &ret)
                 == HC_ENODEV);
-    TEST_ASSERT(hypercall_dispatch(service, HC_IO_REQ_PAGE, 0x1FFFFULL, 0, &ret)
+    TEST_ASSERT(hypercall_dispatch(service, HC_IO_REQ_PAGE, (const u64[]){0x1FFFFULL, 0, 0, 0, 0}, &ret)
                 == HC_ENODEV);
 
     /* A valid VM whose page was never registered: ENODEV, then restore. */
     io_req_pages_init(1);
-    TEST_ASSERT(hypercall_dispatch(service, HC_IO_REQ_PAGE, 1, 0, &ret)
+    TEST_ASSERT(hypercall_dispatch(service, HC_IO_REQ_PAGE, (const u64[]){1, 0, 0, 0, 0}, &ret)
                 == HC_ENODEV);
     io_req_pages_init(NR_VMS);
 }
@@ -164,7 +192,7 @@ static void test_io_req_done(void)
     TEST_ASSERT(slot != NULL);
     if (slot == NULL)
         return;
-    TEST_ASSERT(hypercall_dispatch(service, HC_IO_REQ_DONE, 1, 0, &ret)
+    TEST_ASSERT(hypercall_dispatch(service, HC_IO_REQ_DONE, (const u64[]){1, 0, 0, 0, 0}, &ret)
                 == HC_EBUSY);
     TEST_ASSERT(guest->vcpu[0].state == VCPU_BLOCKED_IO);
 
@@ -175,7 +203,7 @@ static void test_io_req_done(void)
     completed_vcpu = NULL;
     completed_value = 0;
     woken_vcpu = NULL;
-    TEST_ASSERT(hypercall_dispatch(service, HC_IO_REQ_DONE, 1, 0, &ret)
+    TEST_ASSERT(hypercall_dispatch(service, HC_IO_REQ_DONE, (const u64[]){1, 0, 0, 0, 0}, &ret)
                 == HC_OK);
     TEST_ASSERT(completed_vcpu == &guest->vcpu[0]);
     TEST_ASSERT(completed_value == 0xCAFEF00D);
@@ -183,14 +211,15 @@ static void test_io_req_done(void)
     TEST_ASSERT(io_req_state(slot) == ACRN_IOREQ_STATE_FREE);
 
     /* Roles and arguments. */
-    TEST_ASSERT(hypercall_dispatch(guest, HC_IO_REQ_DONE, 1, 0, &ret)
+    TEST_ASSERT(hypercall_dispatch(guest, HC_IO_REQ_DONE, (const u64[]){1, 0, 0, 0, 0}, &ret)
                 == HC_EPERM);
-    TEST_ASSERT(hypercall_dispatch(service, HC_IO_REQ_DONE, 0, 0, &ret)
+    TEST_ASSERT(hypercall_dispatch(service, HC_IO_REQ_DONE, (const u64[]){0, 0, 0, 0, 0}, &ret)
                 == HC_ENODEV);   /* itself */
-    TEST_ASSERT(hypercall_dispatch(service, HC_IO_REQ_DONE, (u64)NR_VMS, 0, &ret)
+    TEST_ASSERT(hypercall_dispatch(service, HC_IO_REQ_DONE, (const u64[]){(u64)NR_VMS, 0, 0, 0, 0}, &ret)
                 == HC_ENODEV);
-    TEST_ASSERT(hypercall_dispatch(service, HC_IO_REQ_DONE, 1,
-                                   (u64)VCPUS_PER_VM, &ret) == HC_EINVAL);
+    TEST_ASSERT(hypercall_dispatch(service, HC_IO_REQ_DONE,
+                                   (const u64[]){1, (u64)VCPUS_PER_VM, 0, 0, 0},
+                                   &ret) == HC_EINVAL);
 
     /* A completed slot without a waiting vCPU is EBUSY, not consumed. */
     guest->vcpu[0].state = VCPU_RUNNING;
@@ -201,7 +230,7 @@ static void test_io_req_done(void)
         return;
     __atomic_store_n(&slot->processed, ACRN_IOREQ_STATE_COMPLETE,
                      __ATOMIC_RELEASE);
-    TEST_ASSERT(hypercall_dispatch(service, HC_IO_REQ_DONE, 1, 0, &ret)
+    TEST_ASSERT(hypercall_dispatch(service, HC_IO_REQ_DONE, (const u64[]){1, 0, 0, 0, 0}, &ret)
                 == HC_EBUSY);
     TEST_ASSERT(io_req_state(slot) == ACRN_IOREQ_STATE_COMPLETE);
     io_req_release(slot);
@@ -215,7 +244,7 @@ static void test_vm_query(void)
 
     /* Self query: succeeds for anyone, reports the caller's own word. */
     ret = 0;
-    TEST_ASSERT(hypercall_dispatch(guest, HC_VM_QUERY, 1, 0, &ret) == HC_OK);
+    TEST_ASSERT(hypercall_dispatch(guest, HC_VM_QUERY, (const u64[]){1, 0, 0, 0, 0}, &ret) == HC_OK);
     TEST_ASSERT((ret & 0xFFFFULL) == 1);          /* bits[15:0]  = vmid */
     TEST_ASSERT(((ret >> 16) & 1ULL) == 0);       /* bit16       = is-service */
     TEST_ASSERT((ret >> 17) == 2);                /* bits[31:17] = online vCPUs */
@@ -223,32 +252,32 @@ static void test_vm_query(void)
     /* Querying someone else: a plain guest is refused no matter what it puts
      * in x1, and a refused call writes nothing back. */
     ret = 0;
-    TEST_ASSERT(hypercall_dispatch(guest, HC_VM_QUERY, 0, 0, &ret) == HC_EPERM);
+    TEST_ASSERT(hypercall_dispatch(guest, HC_VM_QUERY, (const u64[]){0, 0, 0, 0, 0}, &ret) == HC_EPERM);
     TEST_ASSERT(ret == 0);
 
     /* The Service VM may query others; the word describes the target. */
     ret = 0;
-    TEST_ASSERT(hypercall_dispatch(service, HC_VM_QUERY, 1, 0, &ret) == HC_OK);
+    TEST_ASSERT(hypercall_dispatch(service, HC_VM_QUERY, (const u64[]){1, 0, 0, 0, 0}, &ret) == HC_OK);
     TEST_ASSERT((ret & 0xFFFFULL) == 1);
     TEST_ASSERT(((ret >> 16) & 1ULL) == 0);
     TEST_ASSERT((ret >> 17) == 2);
 
     ret = 0;
-    TEST_ASSERT(hypercall_dispatch(service, HC_VM_QUERY, 0, 0, &ret) == HC_OK);
+    TEST_ASSERT(hypercall_dispatch(service, HC_VM_QUERY, (const u64[]){0, 0, 0, 0, 0}, &ret) == HC_OK);
     TEST_ASSERT((ret & 0xFFFFULL) == 0);
     TEST_ASSERT(((ret >> 16) & 1ULL) == 1);
 
     /* A VM whose vCPUs are all OFF still answers: vmid, role, count 0. */
     vm[2].vcpu[0].state = VCPU_OFF;
     ret = 0;
-    TEST_ASSERT(hypercall_dispatch(service, HC_VM_QUERY, 2, 0, &ret) == HC_OK);
+    TEST_ASSERT(hypercall_dispatch(service, HC_VM_QUERY, (const u64[]){2, 0, 0, 0, 0}, &ret) == HC_OK);
     TEST_ASSERT((ret & 0xFFFFULL) == 2);
     TEST_ASSERT((ret >> 17) == 0);
 
     /* No such VM: out of range, and the id field's width bound. */
-    TEST_ASSERT(hypercall_dispatch(service, HC_VM_QUERY, (u64)NR_VMS, 0, &ret)
+    TEST_ASSERT(hypercall_dispatch(service, HC_VM_QUERY, (const u64[]){(u64)NR_VMS, 0, 0, 0, 0}, &ret)
                 == HC_ENODEV);
-    TEST_ASSERT(hypercall_dispatch(guest, HC_VM_QUERY, 0x1FFFFULL, 0, &ret)
+    TEST_ASSERT(hypercall_dispatch(guest, HC_VM_QUERY, (const u64[]){0x1FFFFULL, 0, 0, 0, 0}, &ret)
                 == HC_ENODEV);
 }
 
@@ -260,46 +289,113 @@ static void test_vm_pause_resume(void)
 
     /* Service VM only (F4), so a guest is refused before its arguments are
      * looked at -- even when it names itself. */
-    TEST_ASSERT(hypercall_dispatch(guest, HC_VM_PAUSE, 1, 0, &ret) == HC_EPERM);
-    TEST_ASSERT(hypercall_dispatch(guest, HC_VM_RESUME, 1, 0, &ret) == HC_EPERM);
-    TEST_ASSERT(hypercall_dispatch(guest, HC_VM_PAUSE, 0, 0, &ret) == HC_EPERM);
+    TEST_ASSERT(hypercall_dispatch(guest, HC_VM_PAUSE, (const u64[]){1, 0, 0, 0, 0}, &ret) == HC_EPERM);
+    TEST_ASSERT(hypercall_dispatch(guest, HC_VM_RESUME, (const u64[]){1, 0, 0, 0, 0}, &ret) == HC_EPERM);
+    TEST_ASSERT(hypercall_dispatch(guest, HC_VM_PAUSE, (const u64[]){0, 0, 0, 0, 0}, &ret) == HC_EPERM);
 
     /* Itself: EINVAL. */
-    TEST_ASSERT(hypercall_dispatch(service, HC_VM_PAUSE, 0, 0, &ret) == HC_EINVAL);
-    TEST_ASSERT(hypercall_dispatch(service, HC_VM_RESUME, 0, 0, &ret) == HC_EINVAL);
+    TEST_ASSERT(hypercall_dispatch(service, HC_VM_PAUSE, (const u64[]){0, 0, 0, 0, 0}, &ret) == HC_EINVAL);
+    TEST_ASSERT(hypercall_dispatch(service, HC_VM_RESUME, (const u64[]){0, 0, 0, 0, 0}, &ret) == HC_EINVAL);
 
     /* No such VM, and the vmid field's width bound. */
-    TEST_ASSERT(hypercall_dispatch(service, HC_VM_PAUSE, (u64)NR_VMS, 0, &ret)
+    TEST_ASSERT(hypercall_dispatch(service, HC_VM_PAUSE, (const u64[]){(u64)NR_VMS, 0, 0, 0, 0}, &ret)
                 == HC_ENODEV);
-    TEST_ASSERT(hypercall_dispatch(service, HC_VM_PAUSE, 0x1FFFFULL, 0, &ret)
+    TEST_ASSERT(hypercall_dispatch(service, HC_VM_PAUSE, (const u64[]){0x1FFFFULL, 0, 0, 0, 0}, &ret)
                 == HC_ENODEV);
 
     /* Pause, read it back out of the query word, pause again: EBUSY. */
-    TEST_ASSERT(hypercall_dispatch(service, HC_VM_PAUSE, 1, 0, &ret) == HC_OK);
+    TEST_ASSERT(hypercall_dispatch(service, HC_VM_PAUSE, (const u64[]){1, 0, 0, 0, 0}, &ret) == HC_OK);
     TEST_ASSERT(vm_is_paused(guest));
-    TEST_ASSERT(hypercall_dispatch(service, HC_VM_QUERY, 1, 0, &ret) == HC_OK);
+    TEST_ASSERT(hypercall_dispatch(service, HC_VM_QUERY, (const u64[]){1, 0, 0, 0, 0}, &ret) == HC_OK);
     TEST_ASSERT((ret & HC_VM_QUERY_PAUSED) != 0);       /* bit32 = paused (F5) */
     TEST_ASSERT((ret & 0xFFFFULL) == 1);          /* lower fields untouched */
     TEST_ASSERT(((ret >> 17) & 0x7FFFULL) == 2);
-    TEST_ASSERT(hypercall_dispatch(service, HC_VM_PAUSE, 1, 0, &ret) == HC_EBUSY);
+    TEST_ASSERT(hypercall_dispatch(service, HC_VM_PAUSE, (const u64[]){1, 0, 0, 0, 0}, &ret) == HC_EBUSY);
 
     /* Resume clears it, and a second resume is EBUSY too. */
-    TEST_ASSERT(hypercall_dispatch(service, HC_VM_RESUME, 1, 0, &ret) == HC_OK);
+    TEST_ASSERT(hypercall_dispatch(service, HC_VM_RESUME, (const u64[]){1, 0, 0, 0, 0}, &ret) == HC_OK);
     TEST_ASSERT(!vm_is_paused(guest));
-    TEST_ASSERT(hypercall_dispatch(service, HC_VM_QUERY, 1, 0, &ret) == HC_OK);
+    TEST_ASSERT(hypercall_dispatch(service, HC_VM_QUERY, (const u64[]){1, 0, 0, 0, 0}, &ret) == HC_OK);
     TEST_ASSERT((ret & HC_VM_QUERY_PAUSED) == 0);
-    TEST_ASSERT(hypercall_dispatch(service, HC_VM_RESUME, 1, 0, &ret) == HC_EBUSY);
+    TEST_ASSERT(hypercall_dispatch(service, HC_VM_RESUME, (const u64[]){1, 0, 0, 0, 0}, &ret) == HC_EBUSY);
 }
 
 static void test_unknown(void)
 {
     u64 ret = 0;
 
-    TEST_ASSERT(hypercall_dispatch(&vm[0], 0x8700FF00U, 0, 0, &ret) == HC_ENOSYS);
-    TEST_ASSERT(hypercall_dispatch(&vm[1], 0x8700FF00U, 0, 0, &ret) == HC_ENOSYS);
+    TEST_ASSERT(hypercall_dispatch(&vm[0], 0x8700FF00U, (const u64[]){0, 0, 0, 0, 0}, &ret) == HC_ENOSYS);
+    TEST_ASSERT(hypercall_dispatch(&vm[1], 0x8700FF00U, (const u64[]){0, 0, 0, 0, 0}, &ret) == HC_ENOSYS);
     /* HC_GUEST_DONE never returns, so it is not dispatchable: vmexit.c keeps
      * it before the table (E1). */
-    TEST_ASSERT(hypercall_dispatch(&vm[0], HC_GUEST_DONE, 0, 0, &ret) == HC_ENOSYS);
+    TEST_ASSERT(hypercall_dispatch(&vm[0], HC_GUEST_DONE, (const u64[]){0, 0, 0, 0, 0}, &ret) == HC_ENOSYS);
+}
+
+/* HSM-004: only the Service VM edits another VM's Stage-2, only while that
+ * VM is paused AND quiesced, and MAP takes a GPA in the caller's space. */
+static void test_mem_region(void)
+{
+    const u64 map[] = { 1, HC_MEM_OP_MAP, 0x50000000ULL, 0x40001000ULL, 0x1000ULL };
+    const u64 unmap[] = { 1, HC_MEM_OP_UNMAP, 0x50000000ULL, 0, 0x1000ULL };
+    const u64 self[] = { 0, HC_MEM_OP_MAP, 0x50000000ULL, 0x40001000ULL, 0x1000ULL };
+    u64 ret = 0;
+
+    mem_region_rc = 0;
+    mem_region_pa = mem_region_ipa = mem_region_len = 0;
+    vm[1].pause_state = 0;      /* this case forges pause state below */
+    vm[1].pause_ack[0] = 0;
+
+    /* Not the Service VM: the table role refuses before any argument check. */
+    TEST_ASSERT(hypercall_dispatch(&vm[1], HC_VM_MEM_REGION, map, &ret) == HC_EPERM);
+
+    /* Service VM, but the target is not paused -> EBUSY. */
+    TEST_ASSERT(hypercall_dispatch(&vm[0], HC_VM_MEM_REGION, map, &ret) == HC_EBUSY);
+
+    /* Paused but not quiesced (an ack lags the epoch) -> still EBUSY. */
+    vm[1].pause_state = 1;
+    vm[1].pause_ack[0] = 0;
+    TEST_ASSERT(hypercall_dispatch(&vm[0], HC_VM_MEM_REGION, map, &ret) == HC_EBUSY);
+
+    /* Paused + quiesced: the source GPA is translated in the CALLER's space. */
+    vm[1].pause_ack[0] = 1;
+    TEST_ASSERT(hypercall_dispatch(&vm[0], HC_VM_MEM_REGION, map, &ret) == HC_OK);
+    TEST_ASSERT(mem_region_op == (u32)HC_MEM_OP_MAP);
+    TEST_ASSERT(mem_region_ipa == 0x50000000ULL);
+    TEST_ASSERT(mem_region_pa == (0x40001000ULL | 0x80000000ULL));
+    TEST_ASSERT(mem_region_len == 0x1000ULL);
+
+    /* A pool-exhaustion class failure is EBUSY; other arch failures EINVAL. */
+    mem_region_rc = VM_MEM_EBUSY;
+    TEST_ASSERT(hypercall_dispatch(&vm[0], HC_VM_MEM_REGION, unmap, &ret) == HC_EBUSY);
+    mem_region_rc = VM_MEM_EINVAL;
+    TEST_ASSERT(hypercall_dispatch(&vm[0], HC_VM_MEM_REGION, unmap, &ret) == HC_EINVAL);
+    mem_region_rc = 0;
+    TEST_ASSERT(hypercall_dispatch(&vm[0], HC_VM_MEM_REGION, unmap, &ret) == HC_OK);
+
+    /* Self-target is refused: a running caller cannot edit its own tables. */
+    TEST_ASSERT(hypercall_dispatch(&vm[0], HC_VM_MEM_REGION, self, &ret) == HC_EINVAL);
+
+    /* Unknown op and the PROTECT-only RO bit. */
+    {
+        const u64 bad_op[] = { 1, 3, 0x50000000ULL, 0, 0x1000ULL };
+        const u64 ro_map[] = { 1, HC_MEM_OP_MAP | HC_MEM_PROT_RO,
+                               0x50000000ULL, 0x40001000ULL, 0x1000ULL };
+        TEST_ASSERT(hypercall_dispatch(&vm[0], HC_VM_MEM_REGION, bad_op, &ret) == HC_EINVAL);
+        TEST_ASSERT(hypercall_dispatch(&vm[0], HC_VM_MEM_REGION, ro_map, &ret) == HC_EINVAL);
+    }
+
+    /* GPA2HPA is Service-only and returns the PA through x1. */
+    {
+        const u64 q[] = { 1, 0x50000000ULL, 0, 0, 0 };
+        ret = 0;
+        TEST_ASSERT(hypercall_dispatch(&vm[0], HC_VM_GPA2HPA, q, &ret) == HC_OK);
+        TEST_ASSERT(ret == (0x50000000ULL | 0x80000000ULL));
+        TEST_ASSERT(hypercall_dispatch(&vm[1], HC_VM_GPA2HPA, q, &ret) == HC_EPERM);
+    }
+    /* Restore only what this case forged: the other cases' vCPU states and
+     * pause epochs must survive. */
+    vm[1].pause_state = 0;
+    vm[1].pause_ack[0] = 0;
 }
 
 int main(void)
@@ -307,6 +403,7 @@ int main(void)
     test_ids();
     author_vms();
     test_derived_state();
+    test_mem_region();
     test_version();
     test_io_req_page();
     test_io_req_done();

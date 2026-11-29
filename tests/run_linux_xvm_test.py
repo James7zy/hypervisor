@@ -175,6 +175,26 @@ def run(log):
             out = "\n".join(l for l in out.splitlines()
                             if not l.startswith("[hv]"))
             assert out.strip() == expected, out
+        # HSM-004: dynamic Stage-2. VM0 maps its page into VM1 at the
+        # scratch IPA; VM1 reads it; VM0 then swaps in a second pattern — the
+        # second read through the same IPA is the TLB-invalidation proof.
+        q.focus(0)
+        assert q.command("/hsm_test 0 mem-setup").strip() == "HSM: vm0 mem-setup ok"
+        gpa = q.command("/hsm_test 0 gpa2hpa").strip()
+        m = re.fullmatch(r"HSM: vm0 gpa2hpa 0x([0-9a-f]+)", gpa)
+        assert m is not None and int(m.group(1), 16) != 0, gpa
+        q.focus(1)
+        assert q.command("/hsm_test 1 mem-check 0x11111111").strip() == \
+            "HSM: vm1 mem-check 11111111 ok"
+        q.focus(0)
+        assert q.command("/hsm_test 0 mem-swap").strip() == "HSM: vm0 mem-swap ok"
+        q.focus(1)
+        assert q.command("/hsm_test 1 mem-check 0x22222222").strip() == \
+            "HSM: vm1 mem-check 22222222 ok"
+        q.focus(0)
+        assert q.command("/hsm_test 0 mem-teardown").strip() == \
+            "HSM: vm0 mem-teardown ok"
+
         # The consumer runs in VM0 while VM1 probes; stop it and check the
         # handled count, then return focus to VM1 for the poweroff below.
         q.focus(0)
