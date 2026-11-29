@@ -80,3 +80,8 @@ sequenceDiagram
   消费者（MMIO 直通/按需调页）。
 - **`s2fault` 借用 `svm_xvm2` 拓扑**：两 VM 的 vCPU0 同 pCPU0，所以 VM1 的 banner 才能证明
   pCPU 没死；代价是它与 xvm2 的 survivor 语义耦合。
+>
+> **2026-11-29:** 动态映射协议落地（HSM-004a）：目标是 paused 且 `EXEC_QUIESCED`
+> （ADR-0028），在 EL2 内临时把 `VTTBR_EL2` 换为目标 VMID 做 `tlbi vmalls12e1is`
+> （IS 广播）后恢复；gate 用「map A → guest 读 A → unmap/map B → guest 读 B」
+> 证明失效确实生效（第二次读必须看到 B）。仍不做运行中目标的并发映射。
