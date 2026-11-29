@@ -38,9 +38,14 @@ wait_marker() {
     fail "missing marker: $wanted"
 }
 
-wait_marker 'IRQINJ VM1 armed'
-printf 'i' >&3
+wait_marker 'IRQINJ VM1 masked'
+printf 'i' >&3                       # inject while the guest has it disabled
 wait_marker 'IRQINJ VM0 inject ok'
+printf '\024' >&3                   # Ctrl-T: focus the other guest
+wait_marker 'hv> '
+printf 'vm_console 1\r' >&3
+wait_marker '[hv] console: VM1'
+printf 'e' >&3                       # enable now; the held SPI must arrive
 wait_marker 'IRQINJ VM1 irq 40 count=1'
 wait_marker 'IRQINJ VM0 sgi rejected'
 
