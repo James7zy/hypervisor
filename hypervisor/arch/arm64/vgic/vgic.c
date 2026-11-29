@@ -52,18 +52,18 @@ void vgic_init(struct vcpu *vcpu)
     /* Per-vCPU virtual interface: enabled, blank VMCR and list registers.
      * The guest programs its own VPMR/VENG1 via ICC_PMR_EL1/ICC_IGRPEN1_EL1.
      * TC=1 traps the guest's ICC_SGI1R_EL1 (IPI) writes to EL2 (M3.5). */
-    vcpu->arch.ich_hcr_el2  = ICH_HCR_EL2_EN | ICH_HCR_EL2_TC;
+    vcpu->arch.ich_hcr_el2  = ICH_HCR_EL2_EN | ICH_HCR_EL2_TC |
+                              ICH_HCR_EL2_EOICOUNT;
     vcpu->arch.ich_vmcr_el2 = 0;
     vcpu->arch.ich_lr[0] = 0;
     vcpu->arch.ich_lr[1] = 0;
     vcpu->arch.ich_lr[2] = 0;
     vcpu->arch.ich_lr[3] = 0;
-    vcpu->arch.spi_shadow_pending = false;
+    spi_q_reset(&vcpu->arch.spi_q);
     /* Fresh context: SGIs sent to the dead one are dropped (a racing
      * sender's bit may be lost — same as an SGI to a powered-off PE). */
     vcpu->arch.sgi_pending = 0;
     vcpu->arch.timer_ppi_active = false;   /* restore clears a dead owner's */
-    vcpu->arch.spi_pending = 0;            /* a fresh context has none (HV-018a) */
     for (u32 i = 0; i < 4U; i++) {
         vcpu->arch.ich_ap0r[i] = 0;
         vcpu->arch.ich_ap1r[i] = 0;
@@ -98,18 +98,15 @@ void vgic_inject_hw(struct vcpu *vcpu, u32 vintid, u32 pintid, u8 prio)
 /* Shared encoding for LR1 (the PL011 SPI list register): pending, Group-1,
  * software (HW=0), fixed device-class priority 0xA0. Single place that builds
  * this bit pattern for both local and remote vgic_inject_spi delivery. */
-static u64 vgic_spi_lr_encode(u32 intid)
+static u64 vgic_spi_lr_encode(u32 intid, u32 phys)
 {
-    return ICH_LR_STATE_PENDING | ICH_LR_GROUP1 |
-           ((u64)0xA0 << ICH_LR_PRIO_SHIFT) |
-           ((u64)intid & ICH_LR_VINTID_MASK);
-}
+    u64 lr = ICH_LR_STATE_PENDING | ICH_LR_GROUP1 |
+             ((u64)0xA0 << ICH_LR_PRIO_SHIFT) |
+             ((u64)intid & ICH_LR_VINTID_MASK);
 
-/* Requires spi_lock; publishing the payload and pending is one operation. */
-static void vgic_set_spi_shadow_locked(struct vcpu *vcpu, u32 intid)
-{
-    vcpu->arch.ich_lr[1] = vgic_spi_lr_encode(intid);
-    vcpu->arch.spi_shadow_pending = true;
+    if (phys != 0U)
+        lr |= ICH_LR_HW | ((u64)phys << ICH_LR_PINTID_SHIFT);
+    return lr;
 }
 
 /* Software SPI injection into LR1 (the vtimer owns LR0 and is re-injected
@@ -150,6 +147,50 @@ bool vgic_has_pending(struct vcpu *vcpu)
     return false;
 }
 
+/* Requires spi_lock; `v` is this pCPU's cur_vcpu. Places the first queued
+ * SPI the guest has enabled into LR1 (EOI set while more wait). Never does
+ * MMIO and never re-enters vgic_inject_spi. */
+static void vgic_spi_drain_locked(struct vcpu *v)
+{
+    u64 lr = SYSREG_READ(ICH_LR1_EL2);
+
+    /* Never rewrite a live LR1: a read-modify-write would race the guest's
+     * own EOI and could resurrect or clobber the in-flight interrupt. Every
+     * placed SPI carries EOI instead, so the guest's deactivate always
+     * raises maintenance and this function runs again for a queued entry.
+     *
+     * A deactivated LR keeps its EOI bit and the maintenance condition is
+     * level-sensitive: clear the register here or the maintenance PPI
+     * storms and starves the guest. */
+    if ((lr >> 62) != 0ULL)
+        return;
+    if (lr != 0ULL) {
+        v->arch.ich_lr[1] = 0;
+        SYSREG_WRITE(ICH_LR1_EL2, 0ULL);
+    }
+    for (u32 i = 0; i < v->arch.spi_q.n; i++) {
+        struct spi_q_ent e = v->arch.spi_q.e[i];
+
+        if (!vgicv3_irq_enabled(v->owner->id, v->vcpu_idx, e.intid))
+            continue;                 /* masked: keep it queued (HV-018a) */
+        (void)spi_q_remove(&v->arch.spi_q, e.intid);
+        u64 ent = vgic_spi_lr_encode(e.intid, e.phys) | ICH_LR_EOI;
+        v->arch.ich_lr[1] = ent;
+        SYSREG_WRITE(ICH_LR1_EL2, ent);
+        return;
+    }
+}
+
+void vgic_spi_drain(struct vcpu *v)
+{
+    if (v == NULL || v != current_vcpu())
+        return;                       /* live LR1 lives on its own pCPU */
+
+    spin_lock(&v->arch.spi_lock);
+    vgic_spi_drain_locked(v);
+    spin_unlock(&v->arch.spi_lock);
+}
+
 void vgic_inject_spi(struct vcpu *target, u32 intid)
 {
     bool local = target == current_vcpu();
@@ -157,20 +198,11 @@ void vgic_inject_spi(struct vcpu *target, u32 intid)
 
     target->stats.spi++;
     spin_lock(&target->arch.spi_lock);
-    if (!vgicv3_irq_enabled(target->owner->id, target->vcpu_idx, intid)) {
-        /* Guest has the line disabled: hold the INTID (single slot) and let
-         * its enable path inject it (HV-018a). */
-        target->arch.spi_pending = intid;
-        spin_unlock(&target->arch.spi_lock);
-        return;
-    }
-    target->arch.spi_pending = 0;
-    vgic_set_spi_shadow_locked(target, intid);
-    if (local) {
-        SYSREG_WRITE(ICH_LR1_EL2, target->arch.ich_lr[1]);
-        target->arch.spi_shadow_pending = false;
-    }
+    (void)spi_q_push(&target->arch.spi_q, intid, 0);
     spin_unlock(&target->arch.spi_lock);
+
+    if (local)
+        vgic_spi_drain(target);
 
     if (!local && __atomic_load_n(&target->state, __ATOMIC_ACQUIRE) != VCPU_OFF) {
         asm volatile("dsb ish" ::: "memory");
@@ -185,23 +217,13 @@ void vgic_inject_spi(struct vcpu *target, u32 intid)
      * and a CPU_OFF'd vCPU's re-ON wipes LRs via vgic_init. */
 }
 
-/* Cross-core companion to vgic_inject_spi: reload ICH_LR1_EL2 on the CALLING
- * pCPU from its own current vCPU's shadow ich_lr[1], but ONLY if
- * remote vgic_inject_spi() left something freshly pending for this
- * vCPU. Test-and-clear on spi_shadow_pending: called unconditionally on
- * every kick-SGI (el2_irq_handler), including ones that are ordinary
- * SGI/IPI traffic with nothing to do with the console, so without this gate
- * a stale shadow (already consumed by the guest, never re-armed) would be
- * blindly replayed into the live register and could re-present an
- * already-handled PL011 interrupt. */
+/* Cross-core companion to vgic_inject_spi: the kick handler calls this on
+ * the CALLING pCPU to give its current vCPU's waiting set a chance to fill
+ * LR1. Remote publishers never touch LR1 or its shadow (HV-019), so an
+ * unrelated kick only observes the per-vCPU queue. */
 void vgic_reload_spi_lr(struct vcpu *vcpu)
 {
-    spin_lock(&vcpu->arch.spi_lock);
-    if (vcpu->arch.spi_shadow_pending) {
-        SYSREG_WRITE(ICH_LR1_EL2, vcpu->arch.ich_lr[1]);
-        vcpu->arch.spi_shadow_pending = false;
-    }
-    spin_unlock(&vcpu->arch.spi_lock);
+    vgic_spi_drain(vcpu);
 }
 
 /* Virtual SGIs via LR2/LR3 (LR0 = vtimer, LR1 = PL011 SPI); placement rules
@@ -264,22 +286,19 @@ void vgic_restore(struct vcpu *vcpu)
      * the next put/restore applies it). */
     spin_lock(&vcpu->arch.spi_lock);
     SYSREG_WRITE(ICH_LR1_EL2,  vcpu->arch.ich_lr[1]);
-    vcpu->arch.spi_shadow_pending = false;
     spin_unlock(&vcpu->arch.spi_lock);
+    /* Anything that waited while this vCPU was off gets a chance now. */
+    vgic_spi_drain(vcpu);
     SYSREG_WRITE(ICH_LR2_EL2,  vcpu->arch.ich_lr[2]);
     SYSREG_WRITE(ICH_LR3_EL2,  vcpu->arch.ich_lr[3]);
     asm volatile("isb");
 }
 
-/* M11 B2 runtime protocol (spec 8.1/D13): PUBLISHER WINS. Called by
- * vcpu_arch_put/block on switch-away or block — possibly while a remote
- * pCPU has just published a fresh vuart SPI into our LR1 shadow
- * (vgic_inject_spi under spi_lock + spi_shadow_pending). Reading the live
- * LR1 here would overwrite that publication with the stale pre-publish
- * hardware value and lose the interrupt. Merge rule: if the publisher's
- * flag is set, keep the SHADOW (it is newer than the hardware); otherwise
- * the hardware is the only writer — read it. The whole merge sits under
- * spi_lock so a publisher cannot slip between flag test and shadow use. */
+/* Called by vcpu_arch_put/block on switch-away or block. HV-019 removed the
+ * publisher-wins merge: a remote publisher only enqueues into this vCPU's
+ * waiting set (memory, under spi_lock), never into LR1's shadow, so the live
+ * register is simply the last state the guest saw and is read unconditionally.
+ * The waiting set itself needs no save — it never leaves this struct. */
 void vgic_save(struct vcpu *vcpu)
 {
     vcpu->arch.ich_hcr_el2  = SYSREG_READ(ICH_HCR_EL2);
@@ -302,10 +321,7 @@ void vgic_save(struct vcpu *vcpu)
     vcpu->arch.ich_lr[2] = SYSREG_READ(ICH_LR2_EL2);
     vcpu->arch.ich_lr[3] = SYSREG_READ(ICH_LR3_EL2);
 
-    spin_lock(&vcpu->arch.spi_lock);
-    if (!vcpu->arch.spi_shadow_pending)
-        vcpu->arch.ich_lr[1] = SYSREG_READ(ICH_LR1_EL2);
-    /* else: keep the shadow — the remote publication wins over the live
-     * register (which still holds the pre-publish value). */
-    spin_unlock(&vcpu->arch.spi_lock);
+    /* The waiting set is separate memory, so the live register is simply the
+     * last state this vCPU's guest saw (HV-019: no shadow-publish merge). */
+    vcpu->arch.ich_lr[1] = SYSREG_READ(ICH_LR1_EL2);
 }

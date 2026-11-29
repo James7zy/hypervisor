@@ -13,6 +13,7 @@
 #ifndef __ASSEMBLER__
 #include <types.h>
 #include <spinlock.h>
+#include <spi_q.h>
 
 struct arch_regs {
     u64 x[31];      /* x0–x30   offset 0x000 */
@@ -37,7 +38,8 @@ struct vcpu_arch {
      * live ICH_LR1_EL2 on every unrelated kick. Mirrors arch.sgi_pending's role
      * for the SGI/IPI case (vgic_sgi.c) but is per-vcpu, separate state --
      * does not interact with sgi_pending. */
-    bool spi_shadow_pending;
+    /* HV-019: SPIs waiting for LR1 (console + passthrough share one LR). */
+
     /* Serializes LR1 payload/pending/live completion; never reset at runtime. */
     struct spinlock spi_lock;
     /* Per-vCPU virtual-timer shadow (M11 B2, D4; appended tail — keeps the
@@ -97,7 +99,7 @@ struct vcpu_arch {
     bool timer_ppi_active;
     /* HV-018a: an SPI held back because the guest had it disabled; 0 = none.
      * Delivered when the guest enables it (single slot: console today). */
-    u32 spi_pending;
+    struct spi_q spi_q;
     /* Virtual running priorities belong to the vCPU, including an IRQ
      * handler suspended by a switch or killed before its EOI. */
     u64 ich_ap0r[4];

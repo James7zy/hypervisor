@@ -102,9 +102,8 @@ static u32 vgicd_read(struct vgicv3_dist *d, u64 off, u8 size)
  * never run while it is held (spinlock.h rule; also avoids the sgi_lock /
  * mmio_lock ABBA). */
 struct vgic_post {
-    struct vcpu *drain;    /* re-drain this vCPU's pending SGIs */
-    struct vcpu *inject;   /* re-inject intid into this vCPU */
-    u32 intid;
+    struct vcpu *drain;      /* re-drain this vCPU's pending SGIs */
+    struct vcpu *drain_spi;  /* refill this vCPU's SPI slot */
 };
 
 static void vgic_post_run(struct vgic_post *p)
@@ -119,8 +118,15 @@ static void vgic_post_run(struct vgic_post *p)
             gic_kick_pcpu(pcpu);
         /* Same pCPU but not current: its next resume drains it. */
     }
-    if (p->inject != NULL)
-        vgic_inject_spi(p->inject, p->intid);
+    if (p->drain_spi != NULL) {
+        struct vcpu *v = p->drain_spi;
+        u32 pcpu = v->owner->config->vcpu_pcpu[v->vcpu_idx];
+
+        if (v == current_vcpu())
+            vgic_spi_drain(v);
+        else if (pcpu != current_vcpu_id())
+            gic_kick_pcpu(pcpu);
+    }
 }
 
 static void vgicd_write(struct vgicv3_dist *d, u64 off, u32 val, u8 size,
@@ -157,14 +163,11 @@ static void vgicd_write(struct vgicv3_dist *d, u64 off, u32 val, u8 size,
     }
     if (off >= VGICD_ISENABLER_BASE && off <= VGICD_ISENABLER_END) {
         u32 idx = reg_index(off, VGICD_ISENABLER_BASE);
-        u32 pend = __atomic_load_n(&m->vcpu[0].arch.spi_pending, __ATOMIC_RELAXED);
 
         d->enabled[idx] |= val;
-        if (pend != 0U && (pend >> 5) == idx &&
-            (val & (1U << (pend & 31U))) != 0U) {
-            post->inject = &m->vcpu[0];   /* held while disabled (HV-018a) */
-            post->intid = pend;
-        }
+        /* HV-018a/HV-019: anything waiting on this vCPU may now be enabled. */
+        if (m->vcpu[0].arch.spi_q.n != 0U)
+            post->drain_spi = &m->vcpu[0];
         return;
     }
     if (off >= VGICD_ICENABLER_BASE && off <= VGICD_ICENABLER_END) {
@@ -175,12 +178,15 @@ static void vgicd_write(struct vgicv3_dist *d, u64 off, u32 val, u8 size,
     }
     if (off >= VGICD_ICPENDR_BASE && off <= VGICD_ICPENDR_END) {
         u32 idx = reg_index(off, VGICD_ICPENDR_BASE);
-        u32 pend = __atomic_load_n(&m->vcpu[0].arch.spi_pending, __ATOMIC_RELAXED);
 
         d->ispend[idx] &= ~val;
-        if (pend != 0U && (pend >> 5) == idx &&
-            (val & (1U << (pend & 31U))) != 0U)
-            m->vcpu[0].arch.spi_pending = 0;   /* guest discarded it */
+        /* A queued SPI the guest discarded must leave the waiting set too. */
+        spin_lock(&m->vcpu[0].arch.spi_lock);
+        for (u32 b = 0; b < 32U; b++)
+            if ((val & (1U << b)) != 0U)
+                (void)spi_q_remove(&m->vcpu[0].arch.spi_q,
+                                   idx * 32U + b);
+        spin_unlock(&m->vcpu[0].arch.spi_lock);
         return;
     }
     if (off >= VGICD_ISACTIVER_BASE && off <= VGICD_ISACTIVER_END) {
