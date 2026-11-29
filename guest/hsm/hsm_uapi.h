@@ -52,6 +52,13 @@ struct hv_hsm_mem_check {
 };
 #define HV_HSM_IOCTL_MEM_CHECK _IOWR(HV_HSM_IOCTL_MAGIC, 9, struct hv_hsm_mem_check)
 
+/* HSM-005: inject a virtual SPI (32..1019) into the target's vCPU0. */
+struct hv_hsm_inject_irq {
+    unsigned int vmid;
+    unsigned int intid;
+};
+#define HV_HSM_IOCTL_INJECT_IRQ _IOW(HV_HSM_IOCTL_MAGIC, 10, struct hv_hsm_inject_irq)
+
 /* hypervisor/include/hypercall.h ids; x0=rc, x1=payload. */
 #define HV_HSM_HC_VERSION      0x87000000U
 #define HV_HSM_HC_VM_QUERY     0x87000100U
@@ -61,6 +68,7 @@ struct hv_hsm_mem_check {
 #define HV_HSM_HC_IO_REQ_DONE  0x87000201U
 #define HV_HSM_HC_VM_MEM_REGION 0x87000300U
 #define HV_HSM_HC_VM_GPA2HPA    0x87000301U
+#define HV_HSM_HC_VM_INJECT_IRQ 0x87000400U
 #define HV_HSM_MEM_OP_MAP       0U
 #define HV_HSM_MEM_OP_UNMAP     1U
 /* Gate scratch address in the target VM (board.h BOARD_MEM_SCRATCH_IPA). */

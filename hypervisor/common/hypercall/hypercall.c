@@ -260,6 +260,25 @@ static s64 hc_vm_gpa2hpa(struct vm *caller, const u64 a[5], u64 *ret)
     return HC_OK;
 }
 
+/* HSM-005 (Service VM only): deliver a virtual SPI into another VM. The
+ * target must have a vCPU on; delivery itself goes through the existing
+ * vGIC SPI path, so a remote target is published, ordered and kicked. */
+static s64 hc_vm_inject_irq(struct vm *caller, const u64 a[5], u64 *ret)
+{
+    struct vm *target;
+
+    (void)caller;
+    (void)ret;
+    if (a[0] >> HC_VMID_BITS != 0U)
+        return HC_EINVAL;
+    target = vm_by_id((u32)a[0]);
+    if (target == NULL)
+        return HC_ENODEV;
+    if (!vm_any_vcpu_on(target))
+        return HC_ENODEV;
+    return vm_arch_inject_irq(target, (u32)a[1]) == 0 ? HC_OK : HC_EINVAL;
+}
+
 /* Ascending id order; dispatch is a linear scan over the few entries. */
 static const struct hypercall hypercalls[] = {
     { HC_VERSION,   HC_ROLE_ANY,     hc_version   },
@@ -270,6 +289,7 @@ static const struct hypercall hypercalls[] = {
     { HC_IO_REQ_DONE, HC_ROLE_SERVICE, hc_io_req_done },
     { HC_VM_MEM_REGION, HC_ROLE_SERVICE, hc_vm_mem_region },
     { HC_VM_GPA2HPA,  HC_ROLE_SERVICE, hc_vm_gpa2hpa },
+    { HC_VM_INJECT_IRQ, HC_ROLE_SERVICE, hc_vm_inject_irq },
 };
 
 s64 hypercall_dispatch(struct vm *caller, u32 func_id, const u64 a[5], u64 *ret)

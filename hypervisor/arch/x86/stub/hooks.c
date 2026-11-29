@@ -115,3 +115,9 @@ void vcpu_arch_block(struct vcpu *v)
 {
     (void)v;
 }
+
+int vm_arch_inject_irq(struct vm *m, u32 intid)
+{
+    (void)m; (void)intid;
+    return VM_MEM_EINVAL;
+}

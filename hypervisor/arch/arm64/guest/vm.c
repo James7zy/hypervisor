@@ -286,3 +286,14 @@ int vm_arch_gpa2hpa(struct vm *m, u64 gpa, u64 *pa)
 {
     return stage2_gpa2hpa(m, gpa, pa) == 0 ? 0 : VM_MEM_EINVAL;
 }
+
+/* HSM-005: the Service VM's injected SPI takes the same path as the vuart's
+ * (shadow publish, remote kick, reload); vCPU0 is the control plane's
+ * address under the current static pinning. */
+int vm_arch_inject_irq(struct vm *m, u32 intid)
+{
+    if (m == NULL || intid < 32U || intid > 1019U)
+        return VM_MEM_EINVAL;
+    vgic_inject_spi(&m->vcpu[0], intid);
+    return 0;
+}
