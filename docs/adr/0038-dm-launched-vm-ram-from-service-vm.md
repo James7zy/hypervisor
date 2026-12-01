@@ -1,0 +1,79 @@
+# DM 拉起的 VM：槽位启动方式与 Service VM 提供的 RAM
+
+> **Status:** Accepted（架构师，2026-12-02；关卡①设计评审 approve with changes，已并入）。**归属:** DM-004/通用
+> （[H-239](https://linear.app/jamestam/issue/H-239)），批次 DM-Core 动态部分。**前提:** [[0037-vm-lifecycle-state-machine]]、
+> [[0036-service-vm-peer-ram-window]]、HSM-004（`HC_VM_MEM_REGION`）。
+
+到 HSM-002 为止，所有 VM 都由 hypervisor 在启动时按 `vm_configs[]` 建好并运行，RAM 是 hypervisor 划给每个槽位的物理
+分区（`ram_pa`）。ACRN 的模型里，post-launched User VM 的内存由 Service VM 里的 DM 分配（`vmmapi.c` 的
+`vm_setup_memory` + `hugetlb.c`），经 HSM（`ACRN_IOCTL_SET_MEMSEG`）登记，hypervisor 映射进它的 EPT。DM-Core 动态部分的
+出口要的就是这条路。
+
+**Decision:** 槽位多一个装载方式（ACRN `load_order`）；post-launched 槽位启动时保持 EMPTY、没有 RAM 分区，它的 RAM 由
+Service VM 用户态分配的页提供，经新的 HSM ioctl 固定并登记进它的 Stage-2。
+
+## 规则
+
+1. **装载方式**：`vm_config.load_order`，默认 0 = 静态（现状）；`VM_LOAD_POST_LAUNCHED` = 由 DM 拉起。post-launched 槽位：
+   - `vm_init` 照常给每个槽位设 vCPU 归属 / 下标 / OFF、virq 与认领、vuart、io_req 页；**不 create / start**，`lc` 保持 EMPTY；
+   - `stage2_build` 不映射 RAM，等价自检期望 RAM 字节为 0；它不能被当作对端（`peer_config` 拒绝）；
+   - `ram_pa` 不用；`mem_base / mem_size` 是**被强制的** guest RAM 窗口（规则 4）。
+2. **Linux profile 增加槽位 2（VM2，`CONFIG_NR_VMS=3`）**，post-launched：VMID 3、vCPU 亲和 pCPU {2,3}（今天空闲）、
+   有 vuart、无 upcall、无设备窗口；窗口 `0x4000_0000` + 128 MB、入口 `0x4008_0000`、`bootinfo_ipa 0x4200_0000`（与
+   Linux VM 同一布局，DM-002/ARM 不必改配置）。ponytail：布局归 DM-004/ARM（H-241）。本票**不**给 VM2 设备树或 QEMU
+   装载项（归 DM-002/ARM，镜像由 DM 装进自己的缓冲区）。`[2]` 用 `CONFIG_NR_VMS > 2` 守住；x86 桩补占位宏。VM1 仍是
+   静态的，现有 gate 不变；批次出口改为“DM 运行期创建的 VM2 进入 shell”。
+3. **Service VM 的 RAM**：VM0 用自己的板级宏（`BOARD_SERVICE_RAM_SIZE`）增到 768 MB（PA `0x8000_0000`–`0xB000_0000`，
+   与 VM1 的 `0xC000_0000` 不重叠；QEMU 装载地址都在其中）；设备树的大 memory 节点放在 `#if HV_VM == 0` 下，VM1 仍是 256 MB。
+4. **hypervisor `HC_VM_MEM_REGION`**：目标可以是 CREATED（尚未运行，生命周期锁下；VMID 在 create 时已失效），或已暂停
+   **且**静默的 STARTED；EMPTY 明确返回 EINVAL。目标是 post-launched 时，MAP 必须落在 `[mem_base, mem_base+mem_size)` 内
+   （只对 post-launched：HSM-004 的 gate 在 VM1 窗口外的 `0x5000_0000` 做映射）。
+5. **HSM `HV_HSM_IOCTL_SET_MEMSEG`**（ACRN 同名；`{vmid, attr, user_vm_pa, vma_base, len}`）：
+   - 信任边界校验：页对齐、`len > 0`、不溢出、`len` ≤ 1 GB；属性固定（RWX、写回）。
+   - `pin_user_pages_fast(FOLL_WRITE | FOLL_LONGTERM)`（页数组 `kvmalloc`）；把 VM0 GPA 连续的页合并成一段，每段一次
+     `HC_VM_MEM_REGION MAP`；不等静默（CREATED 的目标本就不运行），EBUSY 视为失败。
+   - 全有或全无：失败时 UNMAP 已映射的段，再解除固定；UNMAP 也失败则保留固定（宁可泄漏，不能让 VM 还能写的页回到 VM0）。
+   - 每个 vmid 一条记录；已有记录时再次 SET_MEMSEG 返回 EBUSY（ponytail：每个 VM 一段）。
+   - **只在 `VM_DESTROY` 成功之后解除固定**（`unpin_user_pages_dirty_lock(..., true)`）；模块卸载时只有查询到 lc 为 EMPTY
+     才解除，否则告警并保留。新 `mem_lock` 覆盖整个 SET_MEMSEG，以及 DESTROY 的 hypercall + 解除固定；锁序
+     `consumer.lock` → `mem_lock`。
+   - DM 死掉后固定仍在（VM 比 DM 活得久，与 H-245 一致），但新 DM 拿不回这块内存，只能销毁 VM——已知缺口。
+6. **DM**：分配放进已有的 `vm_setup_memory`（ACRN 的位置；本仓库的 `mem.c` 是 DM-010 的 MMIO 表）：静态 VM 仍用对端
+   窗口；post-launched VM 用 `mmap` 分配并 SET_MEMSEG，照样填 `ctx->ram / ram_gpa / ram_size`。生命周期只加薄的 ACRN
+   同名封装（`vm_create / vm_run / vm_pause / vm_destroy`，各一次 ioctl）；策略归 DM-003——这是有意、有界的范围扩张。
+7. **页粒度**：沿用 4 KB 逐页映射；128 MB ≈ 66 个表页（池 256 页，合计约 75）。每页一次 TLBI 的开销在片 B 实测；
+   ponytail：GB 级 RAM 或 2 MB 大页时改块映射 / hugetlb，或对 invalid→valid 映射省掉 TLBI。
+8. **验收**（不依赖 Linux）：DM 创建 VM2、映射 128 MB、在入口写一段代码（把魔数 8 字节对齐地存到 RAM 最后 8 字节，
+   然后 `b .`）、启动；DM 以 `volatile` 读、5 秒超时，在自己的缓冲区里看到魔数——证明 VM2 的 RAM 窗口首页（入口）与末页
+   都映射到了 DM 的内存。然后暂停到静默、销毁（HSM 解除固定），**整个循环再做一次**（证明记录已清、表页已还）。
+   启动时 `vm_list` 里 VM2 是 `2 2-3 halted`。
+
+## 设计模式
+
+- 选用：一个配置判别量（ACRN `load_order`）；回滚复用 MEM_REGION 已有的全有或全无，加 HSM 的段列表。
+- 放弃：Strategy / 函数指针式的“RAM 提供者”（只有两种情况，`vm_init` 与 `stage2_build` 各一个分支）；Command 式撤销日志。
+
+## Considered Options
+
+- **Service VM 提供 RAM（选中）**：与 ACRN 一致，DM 掌握 guest 内存。代价：VM0 要更多内存；HSM 固定页、销毁后释放。
+- **hypervisor 槽位分区（bao / Jailhouse 式）**：最简单；否决：偏离 ACRN 目标模型，DM-004 票面就是 ACRN 做法。
+- **把 VM1 改成 DM 拉起 / 运行期改配置**：否决（当前）：要么打掉现有静态 VM1 的 gate 用例，要么改已冻结的 ABI 1.2
+  `HC_VM_CREATE` 编码；都不更小。
+- **VM2 只给 64 MB、VM0 不变**：否决：DM-002 要把 VM2 的 Image 放进 VM0 的 rootfs，256 MB 太紧。
+- **2 MB 块映射 + hugetlb**：推迟（规则 7）。
+
+## Consequences
+
+- Linux profile 3 个 VM：io_req 页、vuart、`vm_list` 多一项；pCPU 2–3 第一次有 vCPU（与 `svm_dual` 的 VM1 同样路径）。
+- 被固定的页属于可信的 Service VM；VM2 销毁后它的 Stage-2 拆除（HV-045/ARM），HSM 才解除固定。
+- **已知缺口**（记录，不在本票修）：`guest_insn_fetch` 只认槽位分区，DM 提供的 RAM 上 ISV=0 的 MMIO 会停住 vCPU（DM-002/ARM
+  修：post-launched 槽位接受 Service VM 分区内的 PA）；io_req 消费者只有一个（DM 不能同时服务 VM1 与 VM2）；DM 重启后拿不回
+  VM 的 RAM；块映射 / hugetlb；逐页 TLBI；真机缓存维护（DM 写入后启动前清 D-cache 到 PoC、作废 I-cache；guest MMU 关闭时的
+  写读回前失效）。
+
+## 分片与估计
+
+- **片 A（hypervisor，约 1 天）**：规则 1–4；host 测试（post-launched 配置建表、对端拒绝、CREATED 时 MEM_REGION、窗口外
+  EINVAL、EMPTY EINVAL）；关卡②含 `make test-linux`（Linux profile 变了）。
+- **片 B（HSM + DM，约 2 天）**：规则 5、6、8；Linux gate 的两轮“DM 创建 VM2 并看到魔数”。
+- 范围锁：hugetlb、块映射、VM2 的设备树与 Linux 启动、多消费者、DM 重新附着、`guest_insn_fetch`、真机缓存维护都不在本票。
