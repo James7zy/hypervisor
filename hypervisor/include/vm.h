@@ -9,6 +9,7 @@
 #include <vcpu_state.h>
 #include <vcpu_stats.h>
 #include <virq.h>
+#include <mmio.h>
 #include <percpu.h>   /* NR_CPUS (percpu.h forward-declares struct vcpu) */
 /* Compile-time VM count. 1 until M5 slice 3; the Makefile overrides it
  * per guest profile (-DCONFIG_NR_VMS=N). */
@@ -79,6 +80,8 @@ struct vm {
     /* Lifeline (ADR-0037): seq << 8 | the last VM_LIFELINE_* the guest
      * itself caused; seq counts every post, so a reader sees a new one. */
     u32                    lifeline;
+    /* XL-012: this VM's MMIO trap-and-emulate bus. */
+    struct mmio_bus        mmio;
     /* HV-045/ARM: arch-private per-VM state (<arch/vm.h>), built by
      * vm_arch_create and released by vm_arch_destroy. */
     struct vm_arch         arch;

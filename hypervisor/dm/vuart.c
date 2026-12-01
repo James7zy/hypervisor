@@ -10,8 +10,9 @@
  * printk under the same lock); RX is filled by the hypervisor's IRQ handler draining the
  * physical FIFO and calling vuart_rx() (console_rx_drain, dm/console.c).
  *
- * Registered ONCE globally on the M3.1 MMIO bus; the handler resolves the
- * faulting VM per-access via current_vcpu()->owner, matching the arch's
+ * Registered once at boot on every VM's own MMIO bus (XL-012), at that VM's
+ * vuart_base; the handler resolves the faulting VM per-access via
+ * current_vcpu()->owner, matching the arch's
  * interrupt-controller emulation (arm64: vgic_v3_mmio.c). The guest's own
  * routing (arm64: GICD_IROUTER) picks the vCPU; the arch's virtual interrupt
  * controller owns delivery.
@@ -190,24 +191,22 @@ void vuart_bus_init(void)
             printk("[hv] BUG: vuart: VM%u line %u not claimable\n",
                    (unsigned)i, (unsigned)vm[i].config->vuart_irq);
 
-    /* One global registration serves every VM: the handler resolves the VM
-     * per access, and all VMs share one guest address map (ADR-0014). */
-    uintptr_t base = vm[0].config->vuart_base;
-    for (u32 i = 1; i < (u32)NR_VMS; i++) {
-        if (vm[i].config->vuart_base != base) {
-            printk("[hv] BUG: vuart: VM%u base 0x%lx != VM0 base 0x%lx\n",
-                   (unsigned)i, (unsigned long)vm[i].config->vuart_base,
-                   (unsigned long)base);
-            return;
-        }
-    }
+    /* XL-012: each VM's PL011 at its own configured base, on its own bus
+     * (the handler still resolves the VM per access). */
+    int r = 0;
 
-    int r = mmio_bus_register(base, 0x1000ULL, vuart_mmio_handler, NULL);
+    for (u32 i = 0; i < (u32)NR_VMS; i++)
+        r |= mmio_bus_register(&vm[i], vm[i].config->vuart_base, 0x1000ULL,
+                               vuart_mmio_handler, NULL);
+    /* ponytail: the line names VM0's base only (every config shares
+     * BOARD_UART_BASE today), and a per-VM base is not checked against the
+     * fixed Stage-2 PL011 hole; both change with the first config whose
+     * VMs differ. */
     if (r != 0)
         printk("[hv] vuart: bus full, registration failed\n");
     else
         printk("[hv] vuart: PL011 0x%lx/0x1000 registered\n",
-               (unsigned long)base);
+               (unsigned long)vm[0].config->vuart_base);
 }
 
 bool vuart_rx_has_room(struct vm *m)
