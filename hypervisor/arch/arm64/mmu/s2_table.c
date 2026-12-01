@@ -84,9 +84,11 @@ static u64 s2_encode(u64 pa, u32 attr)
     return d;
 }
 
+static void s2_reclaim_path(u64 *root, struct pg_pool *p, u64 ipa);
+
 /* The sub-table recorded at *entry, allocated and installed when the entry is
- * invalid. NULL with *rc set when the entry holds a block (no splitting in
- * this slice) or the pool is exhausted. */
+ * invalid. NULL with *rc set when the entry holds a block (map never splits)
+ * or the pool is exhausted. */
 static u64 *s2_child(u64 *entry, struct pg_pool *p, int *rc)
 {
     if ((*entry & D_VALID) != 0U) {
@@ -163,12 +165,21 @@ int s2_map(u64 *root, struct pg_pool *p, u64 ipa, u64 pa, u64 len, u32 attr,
         !s2_attr_ok(attr))
         return S2_EINVAL;
 
+    u64 start = ipa;
+
     while (len != 0U) {
         u64 granule = s2_leaf_size(ipa, pa, len);
         int rc = s2_map_leaf(root, p, ipa, pa, granule, attr, flush);
 
-        if (rc != 0)
+        if (rc != 0) {
+            /* HV-046/ARM: all or nothing. Undo this call's leaves (they are
+             * exact granules, so no split) and any table page allocated
+             * for the failing one that is still empty. */
+            if (ipa != start)
+                (void)s2_unmap(root, p, start, ipa - start, flush);
+            s2_reclaim_path(root, p, ipa);
             return rc;
+        }
         ipa += granule;
         pa  += granule;
         len -= granule;
@@ -207,9 +218,8 @@ static u64 *s2_leaf_at(u64 *root, u64 ipa, u64 *granule)
 }
 
 /* The entry unmapping/protecting `ipa` may touch: it must exist, and the block
- * or page it covers must lie wholly inside [ipa, ipa+len) — this slice has no
- * block splitting, so a range that starts or ends inside a block is refused
- * instead of reshaping it. */
+ * or page it covers must lie wholly inside [ipa, ipa+len) -- s2_split_at()
+ * has already cut any block the range starts or ends inside. */
 static u64 *s2_leaf_cover(u64 *root, u64 ipa, u64 len, u64 *granule)
 {
     u64 *slot = s2_leaf_at(root, ipa, granule);
@@ -242,11 +252,108 @@ static void s2_reclaim(u64 *parent, u32 idx, struct pg_pool *p)
     parent[idx] = 0;
 }
 
+/* Reclaim empty table pages on the walk to `ipa`: the L3 under its L2 slot,
+ * then the L2 under its L1 slot. */
+static void s2_reclaim_path(u64 *root, struct pg_pool *p, u64 ipa)
+{
+    u32 l1 = (u32)((ipa >> 30) & (TABLE_ENTRIES - 1U));
+
+    if ((root[l1] & 3ULL) == D_TABLE)
+        s2_reclaim((u64 *)(uintptr_t)(root[l1] & D_OA_MASK),
+                   (u32)((ipa >> 21) & (TABLE_ENTRIES - 1U)), p);
+    s2_reclaim(root, l1, p);
+}
+
+/* Is every page of [ipa, ipa+len) mapped? */
+static bool s2_range_mapped(u64 *root, u64 ipa, u64 len)
+{
+    u64 pos = ipa, end = ipa + len;
+
+    while (pos < end) {
+        u64 granule;
+
+        if (s2_leaf_at(root, pos, &granule) == NULL)
+            return false;
+        pos = (pos & ~(granule - 1ULL)) + granule;
+    }
+    return true;
+}
+
+/* Replace the block at *entry (granule `size`) by a table of 512 entries of
+ * the next level that translate exactly the same: output addresses step by
+ * size/512, every attribute bit is copied. 1 GB -> 2 MB blocks, 2 MB -> 4 KB
+ * pages. */
+static int s2_split_entry(u64 *entry, u64 size, struct pg_pool *p, bool *flush)
+{
+    u64 *t = pg_pool_alloc(p);
+    u64 step = size / TABLE_ENTRIES;
+    u64 attrs = *entry & ~(D_OA_MASK | 3ULL);
+    u64 type = size == S2_L1_BLOCK ? D_BLOCK : D_TABLE;   /* L3 page: 0b11 */
+
+    if (t == NULL)
+        return S2_ENOMEM;
+    for (u32 i = 0; i < TABLE_ENTRIES; i++)
+        t[i] = attrs | ((*entry & D_OA_MASK) + i * step) | type;
+    /* Same translation, different shape: the caller's VMID-wide TLBI before
+     * the VM runs again keeps the old block out of the TLB (spec: TLBI
+     * protocol; the VM is not running while its tables change). */
+    *entry = (u64)(uintptr_t)t | D_TABLE;
+    *flush = true;
+    return 0;
+}
+
+/* HV-046/ARM: make `addr` a leaf boundary by splitting the 1 GB and/or
+ * 2 MB block it falls inside. Translation never changes, so a failure part
+ * way (S2_ENOMEM) leaves a correct, if finer, map. */
+static int s2_split_at(u64 *root, struct pg_pool *p, u64 addr, bool *flush)
+{
+    u64 *e;
+    int rc;
+
+    if (addr >= IPA_LIMIT)
+        return 0;
+    e = &root[(addr >> 30) & (TABLE_ENTRIES - 1U)];
+    if ((*e & D_VALID) == 0U)
+        return 0;
+    if ((*e & 3ULL) == D_BLOCK) {
+        if ((addr & (S2_L1_BLOCK - 1ULL)) == 0U)
+            return 0;
+        rc = s2_split_entry(e, S2_L1_BLOCK, p, flush);
+        if (rc != 0)
+            return rc;
+    }
+    e = &((u64 *)(uintptr_t)(*e & D_OA_MASK))[(addr >> 21) & (TABLE_ENTRIES - 1U)];
+    if ((*e & D_VALID) == 0U || (*e & 3ULL) != D_BLOCK ||
+        (addr & (S2_L2_BLOCK - 1ULL)) == 0U)
+        return 0;
+    return s2_split_entry(e, S2_L2_BLOCK, p, flush);
+}
+
+/* Shared front half of unmap/protect: the whole range mapped, then cut at
+ * both ends. Nothing changes unless this returns 0 or S2_ENOMEM (splits). */
+static int s2_prepare_range(u64 *root, struct pg_pool *p, u64 ipa, u64 len,
+                            bool *flush)
+{
+    int rc;
+
+    if (!s2_range_mapped(root, ipa, len))
+        return S2_EINVAL;
+    rc = s2_split_at(root, p, ipa, flush);
+    if (rc == 0)
+        rc = s2_split_at(root, p, ipa + len, flush);
+    return rc;
+}
+
 int s2_unmap(u64 *root, struct pg_pool *p, u64 ipa, u64 len, bool *flush)
 {
+    int rc;
+
     if ((ipa & (S2_PAGE_SIZE - 1ULL)) != 0U || (len & (S2_PAGE_SIZE - 1ULL)) != 0U ||
         len == 0U || ipa >= IPA_LIMIT || len > IPA_LIMIT - ipa)
         return S2_EINVAL;
+    rc = s2_prepare_range(root, p, ipa, len, flush);
+    if (rc != 0)
+        return rc;
 
     while (len != 0U) {
         u64 granule;
@@ -278,12 +385,15 @@ int s2_protect(u64 *root, struct pg_pool *p, u64 ipa, u64 len, u32 attr,
                bool *flush)
 {
     u64 want;
+    int rc;
 
-    (void)p;   /* protect never allocates or frees a table page */
     if ((ipa & (S2_PAGE_SIZE - 1ULL)) != 0U || (len & (S2_PAGE_SIZE - 1ULL)) != 0U ||
         len == 0U || ipa >= IPA_LIMIT || len > IPA_LIMIT - ipa ||
         !s2_attr_ok(attr))
         return S2_EINVAL;
+    rc = s2_prepare_range(root, p, ipa, len, flush);
+    if (rc != 0)
+        return rc;
 
     while (len != 0U) {
         u64 granule;

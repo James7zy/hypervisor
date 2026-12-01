@@ -57,20 +57,28 @@ u32 s2_attr_from_prot(u32 prot);
  * Map ipa..ipa+len to pa..pa+len with `attr`, creating tables as needed.
  * len must be a multiple of 4 KB; the largest block that fits both alignments
  * is used (1 GB, then 2 MB, then 4 KB pages). Ranges must be unmapped: an
- * existing entry in the way is S2_EINVAL, as is any request that would have
- * to split an existing block or page (no split support in this slice).
- * *flush is set when a descriptor changed.
+ * existing entry in the way is S2_EINVAL (map never splits a block). All or
+ * nothing (HV-046/ARM): on any failure this call's mappings and the table
+ * pages it allocated are undone. *flush is set when a descriptor changed.
+ *
+ * TLBI protocol (ADR-0025, HV-046/ARM): structural edits -- map, unmap,
+ * protect, block splits -- happen only while no vCPU of the VM runs (before
+ * boot, or paused for HC_VM_MEM_REGION); when *flush is set the caller does
+ * one VMID-wide TLBI before the VM runs again.
  */
 int s2_map(u64 *root, struct pg_pool *p, u64 ipa, u64 pa, u64 len, u32 attr,
            bool *flush);
 
-/* Unmap a range that is mapped exactly as asked at block/page granularity;
- * table pages left empty are returned to the pool. *flush as in s2_map. */
+/* Unmap [ipa, ipa+len), which must be wholly mapped (else S2_EINVAL and
+ * nothing changes). A 1 GB or 2 MB block the range starts or ends inside is
+ * first split; S2_ENOMEM if that needs table pages the pool lacks (the
+ * translation is then unchanged). Table pages left empty are returned to
+ * the pool. *flush as in s2_map. */
 int s2_unmap(u64 *root, struct pg_pool *p, u64 ipa, u64 len, bool *flush);
 
-/* Change attributes/permissions (S2AP, XN, MemAttr) of an already mapped
- * range. Output addresses are preserved. *flush is clear when nothing
- * changed. */
+/* Change attributes/permissions (S2AP, XN, MemAttr) of [ipa, ipa+len), with
+ * the same whole-range and splitting rules as s2_unmap. Output addresses are
+ * preserved. *flush is clear when nothing changed. */
 int s2_protect(u64 *root, struct pg_pool *p, u64 ipa, u64 len, u32 attr,
                bool *flush);
 
