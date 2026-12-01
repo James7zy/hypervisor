@@ -34,6 +34,7 @@ struct hv_hsm_vm_query {
 #define HV_HSM_IOCTL_VM_START   _IOW(HV_HSM_IOCTL_MAGIC, 19, unsigned int)
 #define HV_HSM_IOCTL_VM_RESET   _IOW(HV_HSM_IOCTL_MAGIC, 20, unsigned int)
 #define HV_HSM_IOCTL_VM_DESTROY _IOW(HV_HSM_IOCTL_MAGIC, 21, unsigned int)
+
 /* Fields of the query word since ABI 1.2: online vCPUs [31:17] (mask it),
  * lifecycle 0 empty / 1 created / 2 started [35:34], the last guest-caused
  * lifeline event 1 off / 2 reset [39:36] and its 8-bit count [47:40]. */
@@ -41,6 +42,23 @@ struct hv_hsm_vm_query {
 #define HV_HSM_VM_QUERY_LC(s)        (((s) >> 34) & 0x3ULL)
 #define HV_HSM_VM_QUERY_EVENT(s)     (((s) >> 36) & 0xFULL)
 #define HV_HSM_VM_QUERY_EVENT_SEQ(s) (((s) >> 40) & 0xFFULL)
+
+/* ADR-0038 (ACRN ACRN_IOCTL_SET_MEMSEG): give a post-launched VM its RAM.
+ * The HSM pins the caller's [vma_base, vma_base + len) and maps it at the
+ * VM's guest-physical user_vm_pa (RWX, write-back); all or nothing. The VM
+ * must be CREATED (or paused and quiesced); one region per VM (EBUSY for a
+ * second); page-aligned, len <= 1 GB, attr MBZ. The pages stay pinned --
+ * even if the caller exits -- until VM_DESTROY of that VM succeeds. The HSM
+ * does not tell VM kinds apart: a static VM is accepted too, and keeps the
+ * pages until it is destroyed (the window check binds post-launched VMs). */
+struct hv_hsm_memseg {
+    unsigned int       vmid;
+    unsigned int       attr;       /* MBZ */
+    unsigned long long user_vm_pa; /* guest-physical base */
+    unsigned long long vma_base;   /* the caller's buffer */
+    unsigned long long len;
+};
+#define HV_HSM_IOCTL_SET_MEMSEG _IOW(HV_HSM_IOCTL_MAGIC, 22, struct hv_hsm_memseg)
 #define HV_HSM_IOCTL_IO_REQ_START _IOW(HV_HSM_IOCTL_MAGIC, 4, unsigned int)
 #define HV_HSM_IOCTL_IO_REQ_STOP  _IOR(HV_HSM_IOCTL_MAGIC, 5, unsigned long long)
 #define HV_HSM_IOCTL_IO_PROBE     _IOR(HV_HSM_IOCTL_MAGIC, 6, unsigned int)
