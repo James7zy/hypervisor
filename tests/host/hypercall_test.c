@@ -18,9 +18,12 @@ int tests_run;
 int tests_failed;
 
 /* Three VMs: 0 is the Service VM (E3), 1 and 2 are ordinary guests. The
- * Service VM's RAM bounds what MEM_REGION may hand on (XL-003/ARM). */
+ * Service VM's RAM bounds what MEM_REGION may hand on (XL-003/ARM). VM2 is
+ * post-launched (ADR-0038): its RAM goes only inside a 1 MB window. */
 const struct vm_config vm_configs[NR_VMS] = {
     [0] = { .mem_base = 0x40000000ULL, .mem_size = 0x10000000ULL },
+    [2] = { .load_order = VM_LOAD_POST_LAUNCHED,
+            .mem_base = 0x40000000ULL, .mem_size = 0x100000ULL },
 };
 
 static void author_vms(void)
@@ -425,12 +428,66 @@ static void test_vm_pause_resume(void)
     TEST_ASSERT(!vm_is_paused(guest));
     guest->pause_state |= 1ULL;
     TEST_ASSERT(hypercall_dispatch(service, HC_VM_RESUME, (const u64[]){1, 0, 0, 0, 0}, &ret) == HC_EINVAL);
+    TEST_ASSERT(vm_is_paused(guest));                /* untouched */
+    /* ADR-0038: an EMPTY slot has no tables to edit. */
+    guest->lc = VM_LC_EMPTY;
     TEST_ASSERT(hypercall_dispatch(service, HC_VM_MEM_REGION,
                                    (const u64[]){1, (u64)VM_MEM_R << 2, 0x50000000ULL,
-                                                 0x40000000ULL, 0x1000ULL, }, &ret) == HC_EBUSY);
-    TEST_ASSERT(vm_is_paused(guest));                /* untouched */
+                                                 0x40000000ULL, 0x1000ULL, }, &ret) == HC_EINVAL);
     guest->pause_state &= ~1ULL;
     guest->lc = VM_LC_STARTED;
+}
+
+/* ADR-0038: the device model gives a CREATED post-launched VM its RAM
+ * before it ever runs -- no pause needed -- and only inside its window; once
+ * started, the usual paused-and-quiesced rule applies. */
+static void test_post_launched_mem(void)
+{
+    struct vm *service = &vm[0];
+    struct vm *vm2 = &vm[2];
+    const u64 rw = (u64)(VM_MEM_R | VM_MEM_W) << 2;
+    u64 ret = 0;
+
+    vm2->lc = VM_LC_CREATED;
+    mem_region_rc = 0;
+    mem_log_n = 0;
+    TEST_ASSERT(hypercall_dispatch(service, HC_VM_MEM_REGION,
+                                   (const u64[]){2, rw, 0x40000000ULL, 0x40000000ULL, 0x2000ULL},
+                                   &ret) == HC_OK);
+    TEST_ASSERT(mem_log_n == 2);                     /* one arch call per page */
+    /* The window's last page is fine; one page past it, or below it, or a
+     * length that wraps, is not -- and nothing reaches the arch. */
+    TEST_ASSERT(hypercall_dispatch(service, HC_VM_MEM_REGION,
+                                   (const u64[]){2, rw, 0x400FF000ULL, 0x40000000ULL, 0x1000ULL},
+                                   &ret) == HC_OK);
+    mem_log_n = 0;
+    TEST_ASSERT(hypercall_dispatch(service, HC_VM_MEM_REGION,
+                                   (const u64[]){2, rw, 0x400FF000ULL, 0x40000000ULL, 0x2000ULL},
+                                   &ret) == HC_EINVAL);
+    TEST_ASSERT(hypercall_dispatch(service, HC_VM_MEM_REGION,
+                                   (const u64[]){2, rw, 0x3FFFF000ULL, 0x40000000ULL, 0x1000ULL},
+                                   &ret) == HC_EINVAL);
+    TEST_ASSERT(hypercall_dispatch(service, HC_VM_MEM_REGION,
+                                   (const u64[]){2, rw, 0x09000000ULL, 0x40000000ULL, 0x1000ULL},
+                                   &ret) == HC_EINVAL);   /* its device region */
+    TEST_ASSERT(hypercall_dispatch(service, HC_VM_MEM_REGION,
+                                   (const u64[]){2, rw, 0x40001000ULL, 0x40000000ULL,
+                                                 0xFFFFFFFFFFFFF000ULL}, &ret) == HC_EINVAL);
+    /* Longer than the whole window, without wrapping: one page too many. */
+    TEST_ASSERT(hypercall_dispatch(service, HC_VM_MEM_REGION,
+                                   (const u64[]){2, rw, 0x40000000ULL, 0x40000000ULL, 0x101000ULL},
+                                   &ret) == HC_EINVAL);
+    TEST_ASSERT(mem_log_n == 0);
+    /* Started and running: back to the paused-and-quiesced rule. */
+    vm2->lc = VM_LC_STARTED;
+    TEST_ASSERT(hypercall_dispatch(service, HC_VM_MEM_REGION,
+                                   (const u64[]){2, rw, 0x40000000ULL, 0x40000000ULL, 0x1000ULL},
+                                   &ret) == HC_EBUSY);
+    vm2->lc = VM_LC_EMPTY;
+    TEST_ASSERT(hypercall_dispatch(service, HC_VM_MEM_REGION,
+                                   (const u64[]){2, rw, 0x40000000ULL, 0x40000000ULL, 0x1000ULL},
+                                   &ret) == HC_EINVAL);
+    vm2->lc = VM_LC_STARTED;
 }
 
 /* ADR-0037 (ABI 1.2): the lifecycle as the Service VM drives it. */
@@ -819,6 +876,7 @@ int main(void)
     test_vm_query();
     test_vm_pause_resume();
     test_vm_lifecycle();
+    test_post_launched_mem();
     test_unknown();
 
     printf("hypercall %s (%d assertions)\n",

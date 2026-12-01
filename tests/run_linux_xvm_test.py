@@ -106,6 +106,8 @@ class Qemu:
         self.send("vm_list\n")
         self.wait(r"^\s*0\s+0-1\s+on(?:\s+\*)?\n")
         self.wait(r"^\s*1\s+0-1\s+" + ("halted" if stopped else "on") + r"(?:\s+\*)?\n")
+        # ADR-0038: VM2 is post-launched -- EMPTY, every vCPU OFF.
+        self.wait(r"^\s*2\s+2-3\s+halted(?:\s+\*)?\n")
         self.wait(r"hv> ")
 
     def focus(self, vm):
@@ -394,6 +396,10 @@ def run(log):
         after = timer_counts(q.command("grep arch_timer /proc/interrupts"))
         assert all(b > a for a, b in zip(before, after)), f"timer stalled: {before} -> {after}"
         assert "hv.vm=0" in q.command("cat /proc/cmdline").split()
+        # ADR-0038: the Service VM has 768 MB (room for post-launched VMs'
+        # RAM); the kernel reports a little less than it was given.
+        mem = int(q.command("sed -n 's/^MemTotal: *\\([0-9]*\\) kB/\\1/p' /proc/meminfo"))
+        assert 600 * 1024 < mem <= 768 * 1024, mem
         assert not re.search(r"Kernel panic|Internal error:|!VEC|\[hv\] BUG", q.transcript), "panic in log"
         print(f"survivor timers: {before} -> {after}; console: PASS", flush=True)
         print("Linux XVM PASS", flush=True)

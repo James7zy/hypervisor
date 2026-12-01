@@ -97,8 +97,9 @@ static u64 check_leaves(const u64 *table, unsigned level, u64 base,
             if (profile) {
                 TEST_ASSERT(pa + span <= 0x40080000ULL || pa >= BOARD_SVM_MEM_BASE);
                 for (unsigned vm = 0; vm < NR_VMS; vm++) {
-                    if (&vm_configs[vm] == c)
-                        continue;
+                    if (&vm_configs[vm] == c ||
+                        vm_configs[vm].load_order != VM_LOAD_STATIC)
+                        continue;   /* a post-launched VM owns no PA range */
                     TEST_ASSERT(pa + span <= vm_configs[vm].ram_pa ||
                                 pa >= vm_configs[vm].ram_pa + vm_configs[vm].mem_size);
                 }
@@ -127,7 +128,9 @@ static void check_ram(const struct vm_config *c, bool profile)
 {
     u64 dev_bytes = 0;
     peer_bytes = 0;
-    TEST_ASSERT(check_leaves(root, 1, 0, c, profile, &dev_bytes) == c->mem_size);
+    /* ADR-0038: a post-launched VM's RAM comes from the device model later. */
+    TEST_ASSERT(check_leaves(root, 1, 0, c, profile, &dev_bytes) ==
+                (c->load_order == VM_LOAD_STATIC ? c->mem_size : 0));
     TEST_ASSERT(dev_bytes == window_bytes(c));
     if (peer_of(c)) {
         TEST_ASSERT(peer_bytes == peer_of(c)->mem_size);
@@ -137,8 +140,9 @@ static void check_ram(const struct vm_config *c, bool profile)
     } else {
         TEST_ASSERT(peer_bytes == 0);
     }
-    TEST_ASSERT(mapped(c->mem_base));
-    TEST_ASSERT(mapped(c->mem_base + c->mem_size - S2_PAGE_SIZE));
+    TEST_ASSERT(mapped(c->mem_base) == (c->load_order == VM_LOAD_STATIC));
+    TEST_ASSERT(mapped(c->mem_base + c->mem_size - S2_PAGE_SIZE) ==
+                (c->load_order == VM_LOAD_STATIC));
     TEST_ASSERT(!mapped(c->mem_base + c->mem_size));
     if (c->mem_base > S2_L1_BLOCK)
         TEST_ASSERT(!mapped(c->mem_base - S2_PAGE_SIZE));
@@ -339,6 +343,43 @@ static void test_peer_window(void)
 #endif
 }
 
+/* ADR-0038: a post-launched VM is built without RAM (its window stays
+ * unmapped and the self-check insists), and no Service VM may take one as
+ * its peer -- it has no RAM partition to map. */
+static void test_post_launched(void)
+{
+#if !defined(CONFIG_GUEST_SVM) && CONFIG_NR_VMS > 2
+    const struct vm_config *c = &vm_configs[2];
+
+    TEST_ASSERT(c->load_order == VM_LOAD_POST_LAUNCHED && c->mem_size != 0);
+    TEST_ASSERT(build(c, PG_POOL_PAGES) == 0);
+    TEST_ASSERT(stage2_build_check(root, c));
+    TEST_ASSERT(!mapped(c->mem_base) && !mapped(c->mem_base + c->mem_size - S2_PAGE_SIZE));
+    /* The same tables as a static VM's would be missing all of its RAM. */
+    struct vm_config as_static = *c;
+    as_static.load_order = VM_LOAD_STATIC;
+    TEST_ASSERT(!stage2_build_check(root, &as_static));
+    /* A RAM leaf where none may be is caught -- even a well-formed one
+     * inside the window, which only the "no RAM bytes" rule refuses. */
+    {
+        struct pg_pool spare;   /* pages the build above never reached */
+        bool flush = false;
+
+        TEST_ASSERT(pg_pool_init(&spare, pages + 200 * 512, 8) == 0);
+        TEST_ASSERT(s2_map(root, &spare, c->mem_base, c->ram_pa, S2_PAGE_SIZE,
+                           S2_ATTR_NORMAL_WB | S2_PROT_RW, &flush) == 0);
+        TEST_ASSERT(!stage2_build_check(root, c));
+    }
+    root[1] = (c->mem_base & ~(S2_L1_BLOCK - 1)) | 0x705ULL;
+    TEST_ASSERT(!stage2_build_check(root, c));
+
+    struct vm_config peer = vm_configs[0];
+    peer.peer_ram_vm = 2;
+    peer.peer_ram_ipa = 0x100000000ULL;
+    TEST_ASSERT(build(&peer, PG_POOL_PAGES) != 0);
+#endif
+}
+
 int main(void)
 {
     struct pg_pool pool;
@@ -352,6 +393,7 @@ int main(void)
     test_parameters();
     test_self_check();
     test_peer_window();
+    test_post_launched();
     printf("stage2_build: %d assertions, %d failed\n", tests_run, tests_failed);
     return tests_failed ? 1 : 0;
 }
