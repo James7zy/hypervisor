@@ -57,6 +57,7 @@ initramfs 起两个真实 VM，验证 2×2-on-2 共享拓扑下 vtimer、跨 VM 
    >
    > ```sh
    > mkdir ir2 && cp -a ir/bin ir/dev ir/etc ir/proc ir/sys ir/tmp ir/init ir2/
+   > cp ir/virtio.ko ir/virtio_ring.ko ir/virtio_mmio.ko ir/virtio_console.ko ir2/   # DM-005/ARM：VM2 的 hvc0
    > (cd ir2 && find . | sort | cpio -o -H newc --quiet | gzip -9n > ../vm2-initrd.cpio.gz)
    > mkdir -p ir/vm2 && cp vm2-initrd.cpio.gz ir/vm2/initrd.cpio.gz
    > cp ../linux-6.12.103/arch/arm64/boot/Image ir/vm2/Image     # 与 VM0/VM1 同一个 Image
