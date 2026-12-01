@@ -20,7 +20,7 @@ static void test_reasons(void)
     TEST_ASSERT(VCPU_EXIT_DABT == 4);
     TEST_ASSERT(VCPU_EXIT_IABT == 5);
     TEST_ASSERT(VCPU_EXIT_OTHER == 6);
-    TEST_ASSERT(VCPU_EXIT_COUNT == 7);
+    TEST_ASSERT(VCPU_EXIT_COUNT == 8);   /* HV-041 added SERROR */
 
     /* ESR_EL2.EC values (ARM DDI0487). */
     TEST_ASSERT(vcpu_exit_reason(0x01) == VCPU_EXIT_WFX);
@@ -29,6 +29,7 @@ static void test_reasons(void)
     TEST_ASSERT(vcpu_exit_reason(0x18) == VCPU_EXIT_SYS);
     TEST_ASSERT(vcpu_exit_reason(0x20) == VCPU_EXIT_IABT);
     TEST_ASSERT(vcpu_exit_reason(0x24) == VCPU_EXIT_DABT);
+    TEST_ASSERT(vcpu_exit_reason(0x2f) == VCPU_EXIT_SERROR);   /* HV-041 */
     TEST_ASSERT(vcpu_exit_reason(0x00) == VCPU_EXIT_OTHER);
     TEST_ASSERT(vcpu_exit_reason(0x3f) == VCPU_EXIT_OTHER);
 }
@@ -38,7 +39,7 @@ static void test_header(void)
     const char *h = VCPU_STATS_HEADER;
 
     TEST_ASSERT(strncmp(h, "VM VCPU ", 8) == 0);
-    TEST_ASSERT(strstr(h, "WFX HVC SMC SYS DABT IABT OTHER") != NULL);
+    TEST_ASSERT(strstr(h, "WFX HVC SMC SYS DABT IABT OTHER SERR MMIO") != NULL);
     TEST_ASSERT(strstr(h, "MMIO IRQH IRQS SPI MAINT KICK") != NULL);
 }
 

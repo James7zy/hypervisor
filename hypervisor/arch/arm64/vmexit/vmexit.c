@@ -9,6 +9,9 @@
 #include "vpsci.h"
 #include "data_abort.h"
 #include <vgic_sgi.h>
+#ifdef CONFIG_SVM_SERROR
+#include "serror_hook.h"
+#endif
 
 /*
  * ESR_EL2 Exception Class values (ARM DDI0487, ESR_ELx.EC field; names and
@@ -25,6 +28,11 @@ static void handle_hvc(struct arch_regs *regs)
 {
     u32 func_id = (u32)regs->x[0];
     u8  svc     = (u8)(func_id >> 24);
+
+#ifdef CONFIG_SVM_SERROR
+    if (func_id == SVM_SERROR_HVC)
+        svm_serror_hook();   /* test-only: fake a guest SError (HV-041) */
+#endif
 
     /*
      * SMCCC base probes (M11 pre-B), before the PSCI dispatch: the kernel's
