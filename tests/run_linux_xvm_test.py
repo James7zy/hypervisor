@@ -203,6 +203,11 @@ def run(log):
         q.focus(0)
         stop = q.command("/hsm_test 0 stop")
         assert stop.strip() == "HSM: vm0 io_req handled 2", stop
+        # HSM-007/ARM: the two requests woke the consumer through the io_req
+        # upcall line, not a poll -- its interrupt count is at least 2.
+        irqs = q.command("grep hsm-upcall /proc/interrupts")
+        m = re.search(r"^\s*\d+:\s+(\d+)\s+(\d+)", irqs, re.M)
+        assert m is not None and int(m.group(1)) + int(m.group(2)) >= 2, irqs
         q.focus(1)
         print("boot/topology/console: PASS", flush=True)
         # SYSTEM_OFF cannot return a guest completion marker.

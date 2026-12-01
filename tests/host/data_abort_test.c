@@ -19,7 +19,8 @@ static u64 handler_data = 0xabcdef;
 
 /* HV-023b: the forwarding path needs a vCPU. Host tests construct one
  * instead of relying on current_vcpu(), and supply the blocking primitives. */
-const struct vm_config vm_configs[NR_VMS];
+/* HSM-007/ARM: the Service VM's upcall line, as the board config gives it. */
+const struct vm_config vm_configs[NR_VMS] = { [0] = { .upcall_irq = 96 } };
 static struct vcpu tvcpu;
 static int put_calls;
 static jmp_buf io_blocked;
@@ -33,6 +34,23 @@ void vcpu_arch_put(struct vcpu *v)
 void hv_restore(void)
 {
     longjmp(io_blocked, 1);
+}
+
+/* HSM-007/ARM: the real vm_service_upcall (vm.c) pulses through the virq
+ * core; count the pulses it sends on the Service VM's upcall line. */
+static int upcalls;
+
+int virq_pulse(struct vm *m, u32 virq, u8 src)
+{
+    if (m == &vm[0] && virq == 96U && src == VIRQ_SRC_HV)
+        upcalls++;
+    return 0;
+}
+
+int virq_claim(struct vm *m, u32 virq, u8 src, bool level)
+{
+    (void)m; (void)virq; (void)src; (void)level;
+    return 0;
 }
 
 static int call_abort(struct arch_regs *regs, const struct abort_snapshot *fault)
@@ -416,6 +434,7 @@ static void test_forwarding(void)
     io_req_page_init(page);
     vm[1].id = 1;
     put_calls = 0;
+    upcalls = 0;
 
     /* Guest, no region: publish, BLOCK_IO, unwind. The save belongs to the
      * scheduler's switch-away (H-179: a put here masked CNTV and could be
@@ -431,6 +450,7 @@ static void test_forwarding(void)
     TEST_ASSERT(!tvcpu.io_wait.is_write);
     TEST_ASSERT(put_calls == 0);
     TEST_ASSERT(tvcpu.stats.mmio == 1);   /* HV-022: forwarded MMIO counted */
+    TEST_ASSERT(upcalls == 1);            /* HSM-007/ARM: Service VM told */
     slot = &page->slot[0];
     TEST_ASSERT(io_req_state(slot) == ACRN_IOREQ_STATE_PENDING);
     TEST_ASSERT(slot->reqs.mmio.address == 0x09010000ULL);
@@ -452,6 +472,7 @@ static void test_forwarding(void)
     put_calls = 0;
     TEST_ASSERT(call_abort_guest(&regs, &fault) != 0);
     TEST_ASSERT(put_calls == 0);
+    TEST_ASSERT(upcalls == 1);            /* nothing published, no upcall */
     TEST_ASSERT(tvcpu.state == VCPU_RUNNING);
     TEST_ASSERT(!tvcpu.io_wait.active);
     io_req_release(slot);
@@ -468,6 +489,7 @@ int main(void)
 {
     io_req_pages_init(2);
     vm[0].id = 0;
+    vm[0].config = &vm_configs[0];
     vm[1].id = 1;
     TEST_ASSERT(mmio_bus_register(0x1000, 0x1000, spy, NULL) == 0);
     /* 陈旧 HPFAR 指向真实注册的 spy；旧 ISV-only 路径会 dispatch 并改寄存器。 */
