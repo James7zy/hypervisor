@@ -566,6 +566,6 @@ int main(void)
 
 /* XL-004: these binaries drive the scheduler/pause paths, not the INTID
  * table; the board config's initial claims are irrelevant here. */
-void board_intid_owners_init(void)
+void board_irq_owners_init(void)
 {
 }

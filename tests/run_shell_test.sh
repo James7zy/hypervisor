@@ -113,7 +113,7 @@ check "vm_console	vm_console <n> - attach console input to VM n"
 check "stats	per-vCPU exit/IRQ counters"
 
 # HV-022: the stats table header is fixed; the values vary with the run.
-check "VM VCPU WFX HVC SMC SYS DABT IABT OTHER SERR MMIO IRQH IRQS SPI MAINT KICK"
+check "VM VCPU WFX HVC SMC SYS DABT IABT OTHER SERR MMIO IRQH IRQS LINE MAINT KICK"
 
 # Error paths.
 check "Error: Invalid command."
