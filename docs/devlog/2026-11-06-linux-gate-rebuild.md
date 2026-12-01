@@ -66,6 +66,19 @@ initramfs 起两个真实 VM，验证 2×2-on-2 共享拓扑下 vtimer、跨 VM 
    >
    > 压缩后约 4.9 MB，仍在 DTS 里 16 MB 的 initrd 上界之内。只改了 `tests/linux-gate.sha256` 第 2 行。
 
+   > **2026-12-02 修订（DM-008）**：内核配置加 `CONFIG_BLK_DEV=y`、`CONFIG_VIRTIO_BLK=m`、`CONFIG_EXT2_FS=m`（不开
+   > `EXT2_FS_XATTR`，免得要 `mbcache.ko`），重建 `Image modules`；**Image 变了，两行 sha256 都更新**，`hsm.ko` 与 virtio
+   > 模块都要按新内核重建 / 重拷。VM2 initrd 再加 `drivers/block/virtio_blk.ko`、`fs/ext2/ext2.ko`；VM0 initramfs 加
+   > VM2 的磁盘镜像（种子目录里放 `hello.txt` 与 `bin/busybox`，`hello.txt` 的 md5 写在 `run_linux_xvm_test.py` 的
+   > `VBLK_SEED_MD5`）：
+   >
+   > ```sh
+   > mkdir -p seed/bin && printf 'hyper virtio-blk seed file\n' > seed/hello.txt && cp ir/bin/busybox seed/bin/
+   > mke2fs -q -t ext2 -b 1024 -O ^ext_attr,^resize_inode -E root_owner=0:0 -d seed ir/vm2/disk.img 8M
+   > ```
+   >
+   > 压缩后约 6.2 MB。
+
 3. guest DTB + hypervisor ELF：
 
    ```sh
