@@ -13,3 +13,11 @@ _start:
     b 1b
 2:  b irqinj_main
 
+
+/* HV-042/ARM: VM1's vCPU1, started by PSCI CPU_ON. */
+    .globl irqinj_secondary
+irqinj_secondary:
+    msr daifset, #0xf
+    ldr x0, =irqinj_stack1 + 0x4000
+    mov sp, x0
+    b irqinj_secondary_main
