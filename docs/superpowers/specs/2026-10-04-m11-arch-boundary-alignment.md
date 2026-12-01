@@ -39,6 +39,10 @@ sequenceDiagram
 
 ## 钩子可移植性表
 
+> **2026-12-01 起由 [arch 钩子契约表](../../reference/arch-hook-contract.md) 取代**（HV-044）：
+> 新表登记全部 21 个钩子，x86 列分为 AMD 草案与 Intel 是否阻断，RISC-V 列删除（ADR-0032）。
+> 下表保留为 M11 时期的历史记录。
+
 规则(ADR-0015 复查时定下):**M11 每新增一个钩子,都要在这张表里加一行**,回答
 x86 和 RISC-V 能不能实现它。答不上来,说明钩子里混进了 arm64 语义,要改名或者
 改形状。同时要在 `hypervisor/arch/x86/stub/hooks.c` 里补一个空实现(内联钩子则补在

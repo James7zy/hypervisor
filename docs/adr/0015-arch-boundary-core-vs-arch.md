@@ -116,8 +116,8 @@ flowchart TB
 原先第一项还包括 `NR_CPUS` 写死在通用头文件里,已在同日改为由各板 `board.mk`
 提供(`-DCONFIG_NR_CPUS=N`)。
 
-持续验证的办法:M11 新增的每个钩子都要回答"x86/RISC-V 能否实现",记在
-`docs/superpowers/specs/2026-10-04-m11-arch-boundary-alignment.md` 的钩子可移植性表里。另外,`make test-x86-stub` 在链接阶段把关:新钩子如果没有在 `arch/x86/stub/hooks.c` 里补上 stub,就会链接失败。
+持续验证的办法:每个新钩子都要回答"AMD 和 Intel 各自怎么实现",记在
+[arch 钩子契约表](../reference/arch-hook-contract.md)里(2026-12-01 起取代 M11 spec 中的可移植性表)。另外,`make test-x86-stub` 在链接阶段把关:新钩子如果没有在 `arch/x86/stub/hooks.c` 里补上 stub,就会链接失败。
 
 ## ISA 编码归属(2026-11-27)
 
