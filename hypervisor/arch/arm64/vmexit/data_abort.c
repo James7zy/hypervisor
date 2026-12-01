@@ -38,7 +38,14 @@ bool guest_insn_fetch(u64 va, u32 *insn)
 
     /* Only the VM's authorized RAM window is mapped into EL2 for this read.
      * A PAR outside it would fault EL2's own translation (panic_vector), not
-     * park the vCPU, so fail closed before dereferencing. */
+     * park the vCPU, so fail closed before dereferencing. A post-launched
+     * VM's RAM is Service VM pages the DM gave it (ADR-0038): the AT above
+     * already went through this VM's own Stage-2, so the page is one it
+     * was given. Its PA must lie in the Service VM's partition (VM 0,
+     * vm_is_service) -- the source bound HC_VM_MEM_REGION MAP puts on the
+     * pages it accepts (hypercall.c); change both together. */
+    if (cfg->load_order == VM_LOAD_POST_LAUNCHED)
+        cfg = &vm_configs[0];
     if (pa < cfg->ram_pa || pa - cfg->ram_pa >= cfg->mem_size)
         return false;
 

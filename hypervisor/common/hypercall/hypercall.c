@@ -376,7 +376,9 @@ static s64 mem_region_locked(struct vm *caller, struct vm *target,
         return HC_EINVAL;
     /* Only the caller's configured RAM is its to give. Its Stage-2 also maps
      * EL2's io_req pages (another VM could read and forge a third VM's
-     * requests) and its authorized device windows (XL-003/ARM). */
+     * requests) and its authorized device windows (XL-003/ARM). The ISV=0
+     * instruction fetch for post-launched VMs relies on this bound
+     * (guest_insn_fetch, data_abort.c); change both together. */
     if (a[3] < caller->config->mem_base ||
         a[3] + len > caller->config->mem_base + caller->config->mem_size)
         return HC_EINVAL;
