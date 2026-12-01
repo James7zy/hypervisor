@@ -23,7 +23,8 @@ AMD（vLAPIC + V_IRQ/EVENTINJ）和 Intel（vLAPIC + posted interrupt）接进�
 
 1. **通用层管“线”（virq line）**：每个 VM 一个 virq 号空间，只覆盖**共享的外部中断线**
    （ARM 的 SPI、x86 的 GSI）。通用层负责：
-   - 源所有权：一条线只能有一个注入者（vuart、DM、直通设备），注入前核对；物理侧仍由
+   - 源所有权：一条线只能有一个注入者（vuart、DM、直通设备，以及 2026-12-01 起 hypervisor 自己的
+     io_req upcall `VIRQ_SRC_HV`，HSM-007），注入前核对；物理侧仍由
      XL-004 的所有权表把关。
    - 线状态：电平线记“是否拉高”；边沿线不在通用层留状态，每次脉冲直接交给控制器，
      待送达的边沿由控制器的 pending 位记住。
