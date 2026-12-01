@@ -128,26 +128,25 @@ l1_table[2]  → IPA [0x80000000, 0xC0000000)  ...
 | --- | --- | --- |
 | L0 | 512 GB | 不用（SL0=1 跳过） |
 | L1 | 1 GB | entry[0] 指向 L2，entry[1] 直接映射 RAM |
-| L2 | 2 MB | 低 1 GB 的 Device block，GIC 与 PL011 所在 entry 为 invalid |
-| L3 | 4 KB | 不用 |
+| L2 | 2 MB | RAM block；低 1 GB 只有授权设备窗口（2 MB 对齐时为 block） |
+| L3 | 4 KB | 授权设备窗口与 RAM 的非对齐边缘、HSM 动态映射 |
 
 ---
 
 ## 4. 设备表与 RAM block
 
-### entry[0]：L2 Device 表，包含两个 hole
+### entry[0]：只有授权设备窗口（XL-003/ARM，2026-12-01）
 
-`stage2_init(struct vm *m)` 取本 VM 的 `l1` / `l2`，先填 512 个 2 MB identity
-Device-nGnRE + XN block，再将两项置零：
+`stage2_build()` 只把 `vm_config.dev_win[]` 列出的窗口以 identity Device-nGnRE、RW、XN
+映射；低 1 GB 其余地址都不映射。窗口不能碰下面两个陷入窗口：
 
 | L2 index | IPA 区间（右端不含） | 当前行为 |
 | --- | --- | --- |
-| 64 | `[0x08000000, 0x08200000)` | GICD/GICR hole → vGIC MMIO 模拟 |
-| 72 | `[0x09000000, 0x09200000)` | PL011 hole → `dm/vuart.c` |
-| 其它 | 低 1 GB 的其余 2 MB block | 仍按 IPA == PA 映射 Device |
+| 64 | `[0x08000000, 0x08200000)` | GICD/GICR → vGIC MMIO 模拟 |
+| 72 | `[0x09000000, 0x09200000)` | PL011 → `dm/vuart.c`；Service VM 的 io_req 页在 0x09100000 |
+| 其它 | 未授权地址 | Service VM：`s2 fault` park；用户 VM：MMIO 转发给 Service VM |
 
-`l1[0] = (u64)(uintptr_t)l2 | S2_TABLE` 指向这张表。**earlycon 也访问 vuart，
-不是直通物理 PL011。** hole 覆盖整个 2 MB，而 handler 只接设备窗口，洞中未注册
+**earlycon 也访问 vuart，不是直通物理 PL011。** hole 覆盖整个 2 MB，而 handler 只接设备窗口，洞中未注册
 地址会走 MMIO 未命中后的 fail-stop。
 
 ### entry[1]：guest RAM（Normal WB）
@@ -183,7 +182,8 @@ flowchart LR
 
 > Linux backing 必须 1 GB 对齐。掩码不是合法化任意地址的取整操作；SVM 测试配置
 > 把 entry 所在 PA 交给同一个掩码得到 block 基址，不能照搬成动态内存分配规则。
-> 低地址设备区域仍广泛映射，也没有 SMMU；当前不是面向不可信 guest 的完整设备隔离方案。
+> 低地址设备区（0–1 GiB）只恒等映射 `vm_config.dev_win[]` 授权给该 VM 的窗口（XL-003/ARM，
+> 2026-12-01）；其余地址 fault。仍没有 SMMU，直通设备的 DMA 隔离不在此列。
 
 ---
 

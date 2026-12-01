@@ -43,6 +43,7 @@
 ## 已知缺口
 
 - Service VM 被授权的设备页仍可经 MAP 以 Normal WB 转给别的 VM：归 XL-003/ARM（H-220）。
+  **已于 2026-12-01 在 XL-003/ARM 关闭**（MAP 源区间限定在调用者 RAM 内）。
 - 调用者只读的页会以 RW 映射给目标：只有 `CONFIG_SVM_S2PERM` 测试 fixture 有这种页，
   随 XL-003/ARM 的授权模型处理。
 - 多页 MAP 的性能（每页一次 TLBI）与并发交错：触发条件 DM-004。

@@ -31,13 +31,14 @@
 | Linux | `[0x40000000,0x50000000)` | `[0x80000000,0x90000000)` | `[0xc0000000,0xd0000000)` |
 | SVM | `[0x40200000,0x40400000)` | `[0x40200000,0x40400000)` | `[0xc0200000,0xc0400000)` |
 
-生产自检遍历所有有效叶，检查 RAM 覆盖、OA 与属性，并保留设备窗口/GIC/UART 洞检查。
+生产自检遍历所有有效叶，检查 RAM 覆盖、OA 与属性；设备叶子必须落在本 VM 的授权窗口内
+（XL-003/ARM）。
 QEMU linker 将含 BSS/boot stack 的 HV 末端限制在 SVM backing 起点之前。
 `make test-qemu-s2bounds` 分三次启动验证 HV 镜像 IPA、RAM 授权结束地址、peer backing
 IPA 的访问被拒绝，且同 pCPU VM1 继续完成；host 另编译真实 Linux/SVM 配置检查全部叶。
 
-这只修复当前静态 profile 的 RAM 边界。低地址设备宽映射、DMA、运行期 TLBI、动态配置
-授权与 HSM/DM 布局协议仍未由此解决。见 [ADR-0026](../../adr/0026-initial-stage2-ram-authorization.md)
+低地址设备区自 XL-003/ARM（2026-12-01）起只映射按 VM 授权的窗口。DMA、动态配置授权与
+HSM/DM 布局协议仍未解决。见 [ADR-0026](../../adr/0026-initial-stage2-ram-authorization.md)
 及[独立验收](../../reports/2026-11-08-xl003-ram-bounds-verification.md)。
 
 ## Abort 分类与启动前权限（HV-012，2026-11-09）
