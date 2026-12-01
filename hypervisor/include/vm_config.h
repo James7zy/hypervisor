@@ -5,6 +5,16 @@
 #include <types.h>
 #include <vm.h>       /* NR_VMS */
 
+/* XL-003/ARM: a device window identity-mapped into one VM's second stage
+ * (4 KB granular; size 0 = unused slot). Every other device address faults.
+ * shortcut: two fixed slots cover the first passthrough device (HV-027);
+ * switch to a pointer + count when a VM needs more. */
+#define VM_MAX_DEV_WIN 2U
+struct vm_dev_window {
+    uintptr_t base;
+    size_t    size;
+};
+
 struct vm_config {
     u32       vmid;
     uintptr_t entry;       /* guest address of the kernel entry point    */
@@ -24,6 +34,7 @@ struct vm_config {
                               UART (dm/vuart.c); same in every VM (unified
                               guest address map, ADR-0014) */
     u32       vuart_irq;   /* virtual INTID the vuart raises in this VM */
+    struct vm_dev_window dev_win[VM_MAX_DEV_WIN];   /* authorized devices */
 };
 
 /*

@@ -40,6 +40,10 @@ const struct vm_config vm_configs[NR_VMS] = {
     [0] = { .vmid = 1, .entry = BOARD_SVM_ENTRY, .mem_base = BOARD_SVM_MEM_BASE,
             .ram_pa = BOARD_SVM_MEM_BASE, .mem_size = BOARD_SVM_MEM_SIZE,
             .bootinfo_ipa = 0, .vcpu_pcpu = {0, 1},
+#ifdef CONFIG_SVM_XVM2
+            /* XL-003/ARM: each VM owns one virtio-mmio page (s2bounds 3). */
+            .dev_win = { { BOARD_VIRTIO_MMIO_BASE, 0x1000 } },
+#endif
             VM_VUART_CONFIG },
 #endif
 #if CONFIG_NR_VMS > 1
@@ -60,6 +64,7 @@ const struct vm_config vm_configs[NR_VMS] = {
              * on pCPU1 — the pCPU whose sibling survives the SYSTEM_OFF
              * (tests/svm/cases/xvm2.c). */
             .vcpu_pcpu = {0, 1},
+            .dev_win = { { BOARD_VIRTIO_MMIO_BASE + 0x1000, 0x1000 } },
 #elif defined(CONFIG_SVM_XVM)
             /* Cross-VM isolation profile (M11 C T5): VM1 vCPU1 shares
              * pCPU0 with VM0 vCPU0 (tests/svm/cases/xvm.c). */

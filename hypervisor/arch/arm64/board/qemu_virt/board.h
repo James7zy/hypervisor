@@ -23,9 +23,12 @@
  * BASE + id * 4 KB. Lives inside the unmapped PL011 2 MB hole and outside the
  * 4 KB vuart window; the rest of the hole stays unmapped. */
 #define BOARD_IO_REQ_IPA      0x09100000UL
+/* QEMU virt's 32 virtio-mmio transports (0x200 each, 4 pages). XL-003/ARM's
+ * survivor profile authorizes one page per VM. */
+#define BOARD_VIRTIO_MMIO_BASE 0x0a000000UL
 
 /* HSM-004: scratch IPA the Linux gate maps into VM1 to prove dynamic
- * Stage-2 maintenance. Outside the device 1 GB block (0x00000000-0x3FFFFFFF)
+ * Stage-2 maintenance. Outside the device region (0x00000000-0x3FFFFFFF)
  * and the RAM window (0x40000000+). */
 #define BOARD_MEM_SCRATCH_IPA 0x50000000UL
 

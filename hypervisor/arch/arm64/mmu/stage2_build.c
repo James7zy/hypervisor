@@ -2,11 +2,19 @@
 #include <board.h>
 #include <printk.h>
 #include <vm_config.h>
+#include <percpu.h>
 #include "stage2_build.h"
 
-/* Device descriptors retain the existing layout, including the trap holes. */
-#define REF_DEV_BLOCK(i) (((u64)(i) << 21) | 0x1ULL | (0x1ULL << 2) | \
-                          (0x3ULL << 6) | (0x2ULL << 8) | (1ULL << 10) | (1ULL << 54))
+/* The GIC trap window is one 2 MB block: every vCPU's GICR frame (128 KB
+ * each) must sit in it, or a device window could reach a real one. */
+_Static_assert(((BOARD_GIC_RDIST_BASE + NR_CPUS * 0x20000UL - 1UL) &
+                ~(S2_L2_BLOCK - 1UL)) ==
+               (BOARD_GIC_DIST_BASE & ~(S2_L2_BLOCK - 1UL)),
+               "GICR frames spill out of the GIC 2 MB trap window");
+
+/* Identity Device-nGnRE, RW, XN leaf (XL-003/ARM: authorized windows only). */
+#define REF_DEV_LEAF(pa) ((pa) | 0x1ULL | (0x1ULL << 2) | (0x3ULL << 6) | \
+                          (0x2ULL << 8) | (1ULL << 10) | (1ULL << 54))
 #define REF_RAM_BLOCK(pa) ((pa) | 0x1ULL | (0xFULL << 2) | (0x3ULL << 6) | \
                            (0x3ULL << 8) | (1ULL << 10))
 #define DESC_OA_BITS 0x0000FFFFFFFFF000ULL   /* descriptor bits [47:12] */
@@ -21,6 +29,44 @@ static bool ram_config_valid(const struct vm_config *c)
            c->mem_base >= S2_L1_BLOCK && c->mem_base < ipa_limit &&
            c->mem_size <= ipa_limit - c->mem_base &&
            c->ram_pa < pa_limit && c->mem_size <= pa_limit - c->ram_pa;
+}
+
+/* XL-003/ARM: every window is page-aligned, inside the device region and
+ * clear of the GIC and PL011 2 MB trap windows (their emulation depends on
+ * the fault). *bytes = their total size. */
+static bool dev_config_valid(const struct vm_config *c, u64 *bytes)
+{
+    const u64 gic = BOARD_GIC_DIST_BASE & ~(S2_L2_BLOCK - 1);
+    const u64 uart = BOARD_UART_BASE & ~(S2_L2_BLOCK - 1);
+
+    *bytes = 0;
+    for (u32 w = 0; w < VM_MAX_DEV_WIN; w++) {
+        u64 b = c->dev_win[w].base, n = c->dev_win[w].size;
+
+        if (n == 0)
+            continue;
+        if (((b | n) & (S2_PAGE_SIZE - 1)) != 0 || b >= S2_L1_BLOCK ||
+            n > S2_L1_BLOCK - b ||
+            (b < gic + S2_L2_BLOCK && gic < b + n) ||
+            (b < uart + S2_L2_BLOCK && uart < b + n))
+            return false;
+        /* Overlapping windows would fail mid-build, after some mapping. */
+        for (u32 o = 0; o < w; o++)
+            if (c->dev_win[o].size != 0 && b < c->dev_win[o].base +
+                    c->dev_win[o].size && c->dev_win[o].base < b + n)
+                return false;
+        *bytes += n;
+    }
+    return true;
+}
+
+static bool in_dev_window(const struct vm_config *c, u64 ipa, u64 span)
+{
+    for (u32 w = 0; w < VM_MAX_DEV_WIN; w++)
+        if (c->dev_win[w].size != 0 && ipa >= c->dev_win[w].base &&
+            ipa + span <= c->dev_win[w].base + c->dev_win[w].size)
+            return true;
+    return false;
 }
 
 /* At most three levels; every leaf must be authorized, regardless of MemAttr. */
@@ -38,9 +84,8 @@ static bool check_table(const u64 *table, u32 level, u64 base,
                              level + 1, ipa, c, ram_bytes, dev_bytes))
                 return false;
         } else if (ipa < S2_L1_BLOCK) {
-            if (level != 2 || ipa == (BOARD_GIC_DIST_BASE & ~(S2_L2_BLOCK - 1)) ||
-                ipa == (BOARD_UART_BASE & ~(S2_L2_BLOCK - 1)) ||
-                d != REF_DEV_BLOCK(ipa / S2_L2_BLOCK))
+            if (!in_dev_window(c, ipa, span) ||
+                d != (REF_DEV_LEAF(ipa) | (level == 3 ? 2ULL : 0ULL)))
                 return false;
             *dev_bytes += span;
         } else {
@@ -56,43 +101,35 @@ static bool check_table(const u64 *table, u32 level, u64 base,
 
 bool stage2_build_check(const u64 *root, const struct vm_config *config)
 {
-    u64 ram_bytes = 0, dev_bytes = 0;
+    u64 ram_bytes = 0, dev_bytes = 0, win_bytes;
     return root && ram_config_valid(config) &&
+           dev_config_valid(config, &win_bytes) &&
            check_table(root, 1, 0, config, &ram_bytes, &dev_bytes) &&
-           ram_bytes == config->mem_size &&
-           dev_bytes == S2_L1_BLOCK - 2 * S2_L2_BLOCK;
+           ram_bytes == config->mem_size && dev_bytes == win_bytes;
 }
 
 int stage2_build(u64 *root, struct s2_pool *pool, const struct vm_config *config)
 {
     u32 dev_attr = S2_ATTR_DEVICE_nGnRE | S2_PROT_RW | S2_XN;
-    u64 gic_base  = (u64)(BOARD_GIC_DIST_BASE / S2_L2_BLOCK) * S2_L2_BLOCK;
-    u64 uart_base = (u64)(BOARD_UART_BASE / S2_L2_BLOCK) * S2_L2_BLOCK;
     bool flush = false;
-    int rc;
+    u64 win_bytes;
+    int rc = 0;
 
-    if (!ram_config_valid(config))
+    if (!ram_config_valid(config) || !dev_config_valid(config, &win_bytes))
         return S2_EINVAL;
 
     /*
-     * Device 1 GB (IPA 0x00000000-0x3FFFFFFF) as identity 2 MB blocks, with
-     * the GICD/GICR and PL011 2 MB windows left UNMAPPED: guest accesses there
-     * fault into EL2 → MMIO trap → vgic_v3_mmio / vuart shadow emulation
-     * (ADR-0012, ADR-0014). One L2 table serves all three ranges.
+     * Device region (IPA 0-1 GB): only this VM's authorized windows, identity
+     * mapped (XL-003/ARM). Everything else faults: the GICD/GICR and PL011
+     * windows into their emulation (ADR-0012, ADR-0014), any other address
+     * into the s2-fault park (Service VM) or the MMIO forward to the Service
+     * VM (user VM, HV-023b).
      */
-    if (gic_base != (u64)(BOARD_GIC_RDIST_BASE / S2_L2_BLOCK) * S2_L2_BLOCK)
-        printk("[hv] stage2: WARN GICD/GICR span >1 L2 entry (D=%u R=%u); "
-               "only D's 2 MB window is unmapped\n",
-               (unsigned)(gic_base / S2_L2_BLOCK),
-               (unsigned)(BOARD_GIC_RDIST_BASE / S2_L2_BLOCK));
-
-    rc = s2_map(root, pool, 0, 0, gic_base, dev_attr, &flush);
-    if (rc == 0)
-        rc = s2_map(root, pool, gic_base + S2_L2_BLOCK, gic_base + S2_L2_BLOCK,
-                    uart_base - gic_base - S2_L2_BLOCK, dev_attr, &flush);
-    if (rc == 0)
-        rc = s2_map(root, pool, uart_base + S2_L2_BLOCK, uart_base + S2_L2_BLOCK,
-                    S2_L1_BLOCK - uart_base - S2_L2_BLOCK, dev_attr, &flush);
+    for (u32 w = 0; w < VM_MAX_DEV_WIN && rc == 0; w++)
+        if (config->dev_win[w].size != 0)
+            rc = s2_map(root, pool, config->dev_win[w].base,
+                        config->dev_win[w].base, config->dev_win[w].size,
+                        dev_attr, &flush);
 
     if (rc == 0)
         rc = s2_map(root, pool, config->mem_base, config->ram_pa, config->mem_size,
