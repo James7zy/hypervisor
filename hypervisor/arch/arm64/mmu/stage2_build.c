@@ -35,10 +35,10 @@ static const struct vm_config *peer_config(const struct vm_config *c, bool *ok)
         return NULL;
     *ok = false;
     /* Only the Service VM (vm_configs[0], vm_is_service) may have a window. */
-    if (c->peer_ram_vm >= NR_VMS || c->vmid != vm_configs[0].vmid)
+    if (c->peer_ram_vm >= NR_VMS || c->arch.vmid != vm_configs[0].arch.vmid)
         return NULL;
     p = &vm_configs[c->peer_ram_vm];
-    if (p->vmid == c->vmid || !ram_config_valid(p) ||
+    if (p->arch.vmid == c->arch.vmid || !ram_config_valid(p) ||
         (ipa & (S2_PAGE_SIZE - 1)) != 0 || ipa < S2_L1_BLOCK ||
         ipa >= ipa_limit || p->mem_size > ipa_limit - ipa ||
         (ipa < c->mem_base + c->mem_size && c->mem_base < ipa + p->mem_size))

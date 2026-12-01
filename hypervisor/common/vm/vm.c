@@ -82,18 +82,8 @@ void vm_init(void)
                    (unsigned)vmi);
             continue;
         }
-        vcpu_arch_reset(&m->vcpu[0], cfg);
+        vcpu_arch_reset(&m->vcpu[0], cfg);   /* also logs the launch */
         m->vcpu[0].state = VCPU_RUNNABLE;
-
-#ifdef CONFIG_GUEST_SVM
-        printk("SVM: launching VMID=%u entry=0x%lx ram_pa=0x%lx\n",
-               (unsigned)cfg->vmid, (unsigned long)cfg->entry,
-               (unsigned long)cfg->ram_pa);
-#else
-        printk("[hv] Linux guest: VMID=%u entry=0x%lx dtb=0x%lx ram_pa=0x%lx\n",
-               (unsigned)cfg->vmid, (unsigned long)cfg->entry,
-               (unsigned long)cfg->bootinfo_ipa, (unsigned long)cfg->ram_pa);
-#endif
     }
 
     /* Global MMIO bus registration: once total, not per VM. */
