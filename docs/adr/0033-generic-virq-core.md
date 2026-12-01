@@ -1,0 +1,104 @@
+# 通用 virq 核心：通用层管“线”，arch 管“控制器”
+
+> **Status:** Accepted。**日期:** 2026-12-01。**归属:** HV-042/通用（[H-218](https://linear.app/jamestam/issue/H-218)，
+> 父票 HV-042 / H-203）。**Supersedes:** [[0010-vgic-scope-cpu0-lr0-group1]]。
+> **前提:** [[0032-multi-arch-targets-and-selection]]（三架构、编译期选择、通用层禁用 GIC 语义）。
+> 本 ADR 只定模型与钩子契约；通用实现与 ARM 后端随 HV-019 阶段二（HV-042/ARM），AMD 列只是纸面设计。
+
+## 背景
+
+ADR-0010 定的是“一个 LR、一个重分发器”，早已和代码不符：现在 LR0 给 vtimer、LR1 给所有 SPI
+（console 与直通共用，后面挂一个深度 2 的 `spi_q`）、LR2/LR3 给 SGI。问题有三类：
+
+- **容量**：SPI 只有一个 LR 槽，等待集合深度 2，再多就丢（`spi_q.drops`）；目标写死 vCPU0。
+- **重复钩子**：`vcpu_arch_inject_irq`（vuart 用）和 `vm_arch_inject_irq`（`HC_VM_INJECT_IRQ` 用）
+  语义都是“投一个 GIC SPI”。
+- **通用层里的 GIC 形状**：`spi_q`（“单个 SPI LR 后的等待集合”）放在 common；ADR-0032 已把
+  它列为要清理的残留。
+
+AMD（vLAPIC + V_IRQ/EVENTINJ）和 Intel（vLAPIC + posted interrupt）接进来之前，需要先定下哪些
+状态归通用层、哪些归 arch。
+
+## 决策
+
+1. **通用层管“线”（virq line）**：每个 VM 一个 virq 号空间，只覆盖**共享的外部中断线**
+   （ARM 的 SPI、x86 的 GSI）。通用层负责：
+   - 源所有权：一条线只能有一个注入者（vuart、DM、直通设备），注入前核对；物理侧仍由
+     XL-004 的所有权表把关。
+   - 线状态：电平线记“是否拉高”，边沿线记“有一次待送达的脉冲”。
+   - 路由：问 arch 这条线现在指向哪个 vCPU（`vm_arch_virq_route`），不再写死 vCPU0。
+   - **电平重采样**：arch 报告某条电平线被 guest EOI 后（`virq_eoi`），若线仍拉高，通用层
+     立即再投一次。这是电平语义的唯一实现处，三家共用。
+2. **arch 管“控制器”**：pending/active 位、优先级、使能、LR 或 IRR/ISR 的分配，都留在 arch 的
+   中断控制器模型里（ARM 的 vGIC 分发器影子，x86 的 vLAPIC）。guest 通过 MMIO/MSR 读到的就是
+   这份状态，不在通用层再存一份。
+3. **本地中断不走通用核心**：PPI/SGI（ARM）、LAPIC LVT 与 IPI（x86）是 vCPU 本地的控制器行为，
+   仍在 arch 内部处理（vtimer 的硬件转发见 ADR-0001）。
+4. **两个注入钩子合并**：通用入口 `virq_set_level(vm, virq, level)` 与 `virq_pulse(vm, virq)`；
+   arch 只剩一个 `vcpu_arch_virq_raise`。`vcpu_arch_inject_irq`、`vm_arch_inject_irq` 删除，
+   vuart 和 `HC_VM_INJECT_IRQ` 改走通用入口。
+5. **进出 guest 的两个同步点**：`vcpu_arch_virq_flush`（每次进入 guest 前，中断已屏蔽）把控制器
+   里最高优先级的待送达中断装进硬件；`vcpu_arch_virq_sync`（每次退出后）把硬件里的消费结果
+   折回控制器，并对 EOI 的电平线回调 `virq_eoi`。
+6. **`spi_q` 退役**：ARM 后端改为按优先级动态分配 LR，装不下的留在分发器影子里保持 pending，
+   置 `ICH_HCR_EL2.UIE` 在 LR 用尽时要 underflow 维护中断再补（KVM `vgic_flush_lr_state`、
+   Xen `gic_restore_pending_irqs` 同一做法）。不再有“丢弃”。
+
+### 钩子契约
+
+| 钩子 | 调用方 / 时机 | ARM（HV-042/ARM） | AMD（纸面，AMD-Core） | Intel（移植 ACRN，Intel-Core） |
+|---|---|---|---|---|
+| `vm_arch_virq_route(vm, virq)` → vCPU | 通用层每次投递前 | SPI：分发器影子的 `GICD_IROUTER` | vIOAPIC RTE 的目的 APIC ID → vCPU | 同 AMD（ACRN `vioapic`） |
+| `vcpu_arch_virq_raise(v, virq, flags)` | 通用层，可在任意 pCPU；远端要 kick | 置分发器影子 pending；`flags` 带物理 INTID 时用 HW=1 链接 | 按 RTE 取向量，置 vLAPIC IRR | 置 vLAPIC IRR；APICv 时写 posted-interrupt 描述符 |
+| `vcpu_arch_virq_flush(v)` | 进入 guest 前，本 pCPU，中断屏蔽 | 按优先级装 LR；溢出则置 UIE | 有可投时设 VMCB `V_IRQ`/`V_INTR_VECTOR`/`V_INTR_PRIO`，需精确注入时用 `EVENTINJ` | VM-entry interruption-info，或开 interrupt-window exiting |
+| `vcpu_arch_virq_sync(v)` | 退出后，本 pCPU | 读回 LR：已 EOI 的电平线回调 `virq_eoi`，未消费的保留 | `EXITINTINFO` 有未完成注入则重投；读 V_IRQ 是否被接收 | IDT-vectoring info 重投；EOI-exit bitmap 报告电平 EOI |
+| `virq_eoi(vm, virq)`（通用，arch 调） | sync 中 | LR 的 EOI（HW=0 电平线） | vLAPIC EOI 广播到 vIOAPIC | 同 AMD |
+
+```mermaid
+sequenceDiagram
+    participant S as 来源（vuart / DM / 直通）
+    participant C as 通用 virq 核心
+    participant A as arch 控制器（vGIC / vLAPIC）
+    participant G as guest vCPU
+    S->>C: virq_set_level(vm, virq, 1)
+    C->>C: 核对所有权，记线状态
+    C->>A: vm_arch_virq_route → vCPU
+    C->>A: vcpu_arch_virq_raise（远端则 kick）
+    Note over A,G: 进入 guest 前
+    A->>G: vcpu_arch_virq_flush：按优先级装入硬件
+    G->>A: guest 处理并 EOI；退出
+    A->>A: vcpu_arch_virq_sync：折回状态
+    A->>C: virq_eoi(vm, virq)
+    C->>A: 线仍拉高 → 再 raise（电平重采样）
+```
+
+### 设计模式
+
+- **Bridge**（编译期绑定的 `*_arch_*` 钩子，ADR-0015/0032）：通用核心是抽象侧，三家控制器
+  模型是实现侧。不用运行期 ops 表。
+- **Observer 的最小形态**：`virq_eoi` 是 arch → 通用的单一回调，不建订阅表。
+- 放弃 **Mediator**（让通用核心同时持有控制器状态、居中调度一切）：会在通用层复制一份 GIC/LAPIC
+  pending 语义，正是本 ADR 要避免的。
+
+## Considered Options
+
+- **线 + 控制器分层（选中）**：与 KVM（irqchip 路由 + 各架构 vgic/lapic）、ACRN（vIOAPIC/vPIC
+  线模型 + vLAPIC）、Xen 的划分一致；通用层不需要懂优先级编码。
+- **pending 集合与优先级排序放通用层**（票面原写法的字面理解）：否决。GIC 的 8 位优先级（越小越高）
+  与 LAPIC 的向量分级不同，通用层要么引入两套比较规则，要么在 arch 外再存一份 pending；guest 通过
+  `GICD_ISPENDR` 或 IRR 读到的必须是同一份状态，两份必然漂移。票面“通用层管 pending”在本 ADR 中
+  精确为“线级 pending”。
+- **保留 `spi_q` 并加深**：否决。只是推迟丢弃，且仍是 GIC 形状、仍在 common。
+- **每个来源固定一个 LR（扩成 4 个固定角色）**：否决。QEMU 上 ICH_VTR 只有 4 个 LR，固定角色
+  上限就是 4 个源；RK3588 也只有 4 个。
+
+## Consequences
+
+- 验收调整（写回 H-218/H-226）：通用层 host-test 覆盖**线状态、电平重采样、所有权拒绝、路由**；
+  **优先级与溢出**属于 ARM 后端的 LR 分配器，放 arch 的 asm-free 文件，由 host 直接编译测试
+  （同 `s2_table.c` 的做法）。
+- HV-019 阶段二的 PTDEV 用 `virq_set_level` + `flags` 带物理 INTID，不再自建 SPI 队列。
+- `intid_owner` 管的是物理中断所有权，概念通用，但号段（1024 个 INTID）是 GIC 的；随 XL-010
+  改成中性的物理中断号再定上限。
+- `HC_VM_INJECT_IRQ` 的参数从“SPI INTID”改为“virq 号”属于 ABI 变化，归 XL-010 冻结 v1 时处理。
+- ADR-0010 的剩余约束（只用 Group 1）由 HV-042/ARM 的 spec 继承；本 ADR 不改变它。

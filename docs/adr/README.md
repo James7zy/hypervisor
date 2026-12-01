@@ -112,7 +112,7 @@ was first described in a spec. ADRs are the durable, indexed source of truth for
 | [0007](0007-exception-dispatch-fail-stop.md) | Dispatch EL2 exceptions on `ESR.EC` and fail-stop (park) on anything unhandled | Accepted (M3.1; HVC/PSCI from M1.5) |
 | [0008](0008-static-board-config-vs-fdt.md) | Drive the platform from compile-time board constants, not a parsed FDT | Accepted (M3.0; revisited M4) |
 | [0009](0009-no-ci-manual-verification.md) | Verify with a three-step manual gate, not an automated test suite | Accepted (M0) |
-| [0010](0010-vgic-scope-cpu0-lr0-group1.md) | Scope the vGICv3 to one cpu0 redistributor, one list register, Group 1 | Accepted (M2/M3.2) |
+| [0010](0010-vgic-scope-cpu0-lr0-group1.md) | Scope the vGICv3 to one cpu0 redistributor, one list register, Group 1 | Superseded by [0033](0033-generic-virq-core.md) |
 | [0011](0011-virtio-mmio-v2-modern-only.md) | Implement virtio-mmio as modern (VERSION 2) only, no legacy | Accepted (M3.3) |
 | [0012](0012-physical-gicv3-ownership.md) | Let the hypervisor own the physical GICv3; the guest sees only a virtual GIC | Accepted (M2.5; extended M3.0/M3.2) |
 | [0013](0013-smp-per-cpu-tpidr-guest-driven-bringup.md) | Make EL2 per-CPU via `TPIDR_EL2`, bring secondaries up guest-driven, route IPIs through a kick-SGI | Accepted (M3.5) |
@@ -135,3 +135,4 @@ was first described in a spec. ADRs are the durable, indexed source of truth for
 | [0030](0030-service-vm-kernel-strategy.md) | Service VM 内核：钉主线 LTS + 树外 HSM，不维护内核分支 | Accepted |
 | [0031](0031-repository-license.md) | 仓库许可证：BSD-3-Clause，HSM 内核模块 GPL-2.0-only | Accepted (H-180);了结 0024 的许可前置 |
 | [0032](0032-multi-arch-targets-and-selection.md) | 多架构目标：ARM64 主线、AMD 第二、Intel 最后；编译期选择后端 | Accepted (H-206);修订 0015、0016 |
+| [0033](0033-generic-virq-core.md) | 通用 virq 核心：通用层管“线”，arch 管“控制器” | Accepted (H-218);取代 0010 |
