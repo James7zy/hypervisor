@@ -27,7 +27,10 @@ how pCPUs are statically handed out.
 2. **EL2 takes exclusive ownership of the physical PL011.** The passthrough
    half of ADR-0005 is retired: the guest's PL011 IPA window is punched out
    of Stage-2 (same mechanism already used for the GIC), and every VM gets a
-   trap-and-emulate PL011 model (`hypervisor/dm/vuart.c`) instead. EL2 alone
+   trap-and-emulate PL011 model (`hypervisor/dm/vuart.c`) instead (XL-012,
+   2026-12-02: registered on each VM's own MMIO bus at that VM's `vuart_base`;
+   VMs no longer have to share one base, but a base other than the Stage-2
+   PL011 hole `BOARD_UART_BASE` is not validated yet). EL2 alone
    drains the physical RX FIFO and multiplexes it to whichever VM currently
    holds console *input* focus (a Ctrl-T-cycled `console_focus`); TX from any
    VM is focus-independent and always reaches the wire, serialized under the
