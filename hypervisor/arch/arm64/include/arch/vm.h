@@ -104,6 +104,10 @@ struct vcpu_arch {
      * handler suspended by a switch or killed before its EOI. */
     u64 ich_ap0r[4];
     u64 ich_ap1r[4];
+    /* HV-040: EL1 physical timer shadow — saved at put/block, written at
+     * resume/load (fresh load zeroes it: disabled). */
+    u64 cntp_ctl;
+    u64 cntp_cval;
 };
 
 /* Hypervisor callee-saved context, saved by vcpu_arch_run and restored by

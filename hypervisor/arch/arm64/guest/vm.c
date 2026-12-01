@@ -40,6 +40,8 @@ void vcpu_arch_reset(struct vcpu *v, const struct vm_config *cfg)
     v->arch.cntvoff = 0;
     v->arch.cntv_ctl = (1ULL << 1);   /* IMASK */
     v->arch.cntv_cval = 0;
+    v->arch.cntp_ctl = 0;             /* HV-040: EL1 physical timer off */
+    v->arch.cntp_cval = 0;
     v->regs.x[1] = 0;
     v->regs.x[2] = 0;
     v->regs.x[3] = 0;
@@ -68,6 +70,21 @@ void vcpu_arch_reset(struct vcpu *v, const struct vm_config *cfg)
 }
 
 static void el1_restore(struct vcpu *v);
+
+/* HV-040: CNTHCTL_EL2.EL1PCEN gives the guest CNTP_* untrapped, so they
+ * are vCPU state. No IMASK at put: EL2 never enables PPI 30, so an expired
+ * deadline interrupts no one, and the next load/resume overwrites both. */
+static void cntp_save(struct vcpu *v)
+{
+    v->arch.cntp_cval = SYSREG_READ(CNTP_CVAL_EL0);
+    v->arch.cntp_ctl  = SYSREG_READ(CNTP_CTL_EL0);
+}
+
+static void cntp_restore(const struct vcpu *v)
+{
+    SYSREG_WRITE(CNTP_CVAL_EL0, v->arch.cntp_cval);
+    SYSREG_WRITE(CNTP_CTL_EL0, v->arch.cntp_ctl);
+}
 
 void vcpu_arch_load(struct vcpu *v)
 {
@@ -118,6 +135,10 @@ void vcpu_arch_load(struct vcpu *v)
     SYSREG_WRITE(CNTVOFF_EL2, v->arch.cntvoff);
     SYSREG_WRITE(CNTV_CVAL_EL0, v->arch.cntv_cval);
     SYSREG_WRITE(CNTV_CTL_EL0, v->arch.cntv_ctl);
+    /* HV-040: nor the last resident's EL1 physical timer. */
+    v->arch.cntp_ctl  = 0;
+    v->arch.cntp_cval = 0;
+    cntp_restore(v);
     __asm__ volatile("isb");
 
     vgic_restore(v);   /* fresh load: boot/guest path owns the initial PPI */
@@ -188,6 +209,7 @@ void vcpu_arch_put(struct vcpu *v)
     v->arch.cntv_cval = SYSREG_READ(CNTV_CVAL_EL0);
     v->arch.cntv_ctl  = SYSREG_READ(CNTV_CTL_EL0);
     SYSREG_WRITE(CNTV_CTL_EL0, v->arch.cntv_ctl | (1ULL << 1));  /* IMASK */
+    cntp_save(v);
     __asm__ volatile("dsb ish" ::: "memory");
 }
 
@@ -205,6 +227,7 @@ void vcpu_arch_block(struct vcpu *v)
     fp_save(&v->arch.fp);   /* switching away from a blocker skips put */
     v->arch.cntv_cval = SYSREG_READ(CNTV_CVAL_EL0);
     v->arch.cntv_ctl  = SYSREG_READ(CNTV_CTL_EL0);
+    cntp_save(v);
     __asm__ volatile("dsb ish" ::: "memory");
 }
 
@@ -218,6 +241,7 @@ void vcpu_arch_resume(struct vcpu *v)
     SYSREG_WRITE(CNTVOFF_EL2, v->arch.cntvoff);
     SYSREG_WRITE(CNTV_CVAL_EL0, v->arch.cntv_cval);
     SYSREG_WRITE(CNTV_CTL_EL0, v->arch.cntv_ctl);
+    cntp_restore(v);
     /* Stage-2 BEFORE the EL1 restore (M11 C, gate-1 adjudication a): EL1&0
      * table walks may happen speculatively while we sit at EL2. With the
      * incoming EL1 registers under the OUTGOING VMID, those walks would
