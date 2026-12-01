@@ -93,10 +93,14 @@ CFLAGS += -DCONFIG_GUEST_SVM=1 -DCONFIG_NR_VMS=2 -DCONFIG_SVM_XVM2=1
 else ifeq ($(HV_GUEST),svm_s2perm)
 CFLAGS += -DCONFIG_GUEST_SVM=1 -DCONFIG_NR_VMS=2 -DCONFIG_SVM_XVM2=1 -DCONFIG_SVM_S2PERM=1
 CFLAGS += -Itests/svm
+else ifeq ($(HV_GUEST),svm_serror)
+# HV-041: svm_xvm2 plus the EL2 hook that fakes a guest SError (QEMU has none).
+CFLAGS += -DCONFIG_GUEST_SVM=1 -DCONFIG_NR_VMS=2 -DCONFIG_SVM_XVM2=1 -DCONFIG_SVM_SERROR=1
+CFLAGS += -Itests/svm
 else ifeq ($(HV_GUEST),linux)
 CFLAGS += -DCONFIG_NR_VMS=2
 else
-$(error HV_GUEST must be 'linux', 'svm', 'svm_dual', 'svm_ctxsw', 'svm_xvm' 'svm_xvm2' or 'svm_s2perm')
+$(error HV_GUEST must be 'linux', 'svm', 'svm_dual', 'svm_ctxsw', 'svm_xvm', 'svm_xvm2', 'svm_s2perm' or 'svm_serror')
 endif
 
 ASFLAGS := -g
@@ -125,7 +129,7 @@ SVM_CFLAGS := -ffreestanding -nostdlib -nostartfiles -fno-pic -fno-pie \
               -Wall -Wextra -Werror -O2 -g -Ihypervisor/include
 # Bare-metal SVM test guests: one shared runtime, one binary per case
 # (tests/svm/cases/<case>.c -> $(BUILD_DIR)/svm/svm-<case>.bin).
-SVM_CASES  := basic vtimer vm1 traps psci ctxsw preempt hcall s2fault mmio_isv0 mmio_isv0_mmu mmio_isv0_hold pause_confirm pause_smp pause_timer pause_dual pause_fault ioreq mmio_fwd
+SVM_CASES  := basic vtimer vm1 traps psci ctxsw preempt hcall s2fault mmio_isv0 mmio_isv0_mmu mmio_isv0_hold pause_confirm pause_smp pause_timer pause_dual pause_fault ioreq mmio_fwd serror serror_vm1
 SVM_BINS   := $(SVM_CASES:%=$(BUILD_DIR)/svm/svm-%.bin)
 SVM_COMMON := tests/svm/svm_lib.c tests/svm/svm_vectors.S
 
@@ -137,7 +141,7 @@ HOST_CC    := cc
 	test-qemu-ctxsw test-qemu-preempt test-qemu-hcall test-qemu-ioreq test-qemu-mmio-fwd test-qemu-pause-confirm \
 	test-qemu-pause-confirm-xvm2 test-qemu-hcall-xvm2 test-qemu-pause-smp \
 	test-qemu-pause-timer test-qemu-pause-dual test-qemu-pause-fault \
-	test-qemu-s2fault test-qemu-s2bounds test-qemu-mmio-isv0 \
+	test-qemu-s2fault test-qemu-serror test-qemu-s2bounds test-qemu-mmio-isv0 \
 	test-qemu-mmio-isv0-mmu \
 	test-qemu-mmio-isv0-vm1 \
 	test-linux test-x86-stub test guest hsm hsm-clean
@@ -705,6 +709,17 @@ test-qemu-s2fault:
 	SVM_BIN2=$(S2FAULT_BUILD_DIR)/svm/svm-vm1.bin \
 	sh tests/run_svm_test.sh tests/svm/expect/s2fault.txt
 
+# HV-041: a guest SError parks its vCPU, not the pCPU. Same shared-pCPU0
+# layout as s2fault; the svm_serror profile adds the EL2 SError hook.
+SERROR_BUILD_DIR := build/test-serror
+test-qemu-serror:
+	$(MAKE) BUILD_DIR=$(SERROR_BUILD_DIR) HV_GUEST=svm_serror all svm
+	LINUX_IMAGE= HYPERVISOR_ELF=$(SERROR_BUILD_DIR)/hypervisor.elf \
+	SVM_BIN=$(SERROR_BUILD_DIR)/svm/svm-serror.bin \
+	SVM_BIN2=$(SERROR_BUILD_DIR)/svm/svm-serror_vm1.bin \
+	SVM_FORBID=tests/svm/expect/serror-forbid.txt \
+	sh tests/run_svm_test.sh tests/svm/expect/serror.txt
+
 # XL-003: independent boots, not several fatal accesses in one guest. Probe 3
 # (XL-003/ARM) reads its own device window, then the peer VM's.
 S2BOUNDS_BUILD_DIR := build/test-s2bounds
@@ -783,7 +798,7 @@ hsm-clean:
 	rm -f guest/hsm/*.ko guest/hsm/*.mod guest/hsm/*.mod.c \
 	      guest/hsm/.*.cmd guest/hsm/modules.order
 
-test: check-arch-boundary test-x86-stub check-offsets check-offsets-target test-qemu test-qemu-vtimer test-qemu-traps test-qemu-mmio-isv0 test-qemu-mmio-isv0-mmu test-qemu-mmio-isv0-vm1 test-qemu-psci test-qemu-dual test-qemu-shell test-qemu-vspi test-qemu-irqinj test-qemu-ctxsw test-qemu-preempt test-qemu-xvm test-qemu-xvm2 test-qemu-hcall test-qemu-ioreq test-qemu-mmio-fwd test-qemu-pause-confirm test-qemu-pause-confirm-xvm2 test-qemu-hcall-xvm2 test-qemu-pause-smp test-qemu-pause-timer test-qemu-pause-dual test-qemu-pause-fault test-qemu-s2fault test-qemu-s2bounds test-qemu-s2perm
+test: check-arch-boundary test-x86-stub check-offsets check-offsets-target test-qemu test-qemu-vtimer test-qemu-traps test-qemu-mmio-isv0 test-qemu-mmio-isv0-mmu test-qemu-mmio-isv0-vm1 test-qemu-psci test-qemu-dual test-qemu-shell test-qemu-vspi test-qemu-irqinj test-qemu-ctxsw test-qemu-preempt test-qemu-xvm test-qemu-xvm2 test-qemu-hcall test-qemu-ioreq test-qemu-mmio-fwd test-qemu-pause-confirm test-qemu-pause-confirm-xvm2 test-qemu-hcall-xvm2 test-qemu-pause-smp test-qemu-pause-timer test-qemu-pause-dual test-qemu-pause-fault test-qemu-s2fault test-qemu-serror test-qemu-s2bounds test-qemu-s2perm
 
 # Linux gate (slice D): two real Linux VMs on the 2x2-on-2 shared-pCPU
 # topology in one command. The Image and the initramfs are BUILD PRODUCTS

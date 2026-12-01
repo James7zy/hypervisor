@@ -1,0 +1,6 @@
+[hv] Hello from EL2
+SVM: serror vm0 raising SError
+[hv] lower-EL exception: vm=0 vcpu=0 pcpu=0 ec=0x2f esr=0xbe000000
+serror=1: vCPU parked
+SVM: serror vm1 ran after the SError
+SVM HVC: done (x1=0x10001)
