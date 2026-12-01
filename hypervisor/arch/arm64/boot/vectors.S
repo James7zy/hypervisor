@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
-/* EL2 vector table. M0: every entry funnels into panic_vector. */
+/* EL2 vector table. EL2's own faults panic; a lower EL's park its vCPU. */
 
     .macro VECTOR_ENTRY label
     .align 7                    /* each entry is 128 bytes (1 << 7) */
@@ -23,16 +23,18 @@ hv_vectors:
     VECTOR_ENTRY el2_irq_entry
     VECTOR_ENTRY panic_vector
     VECTOR_ENTRY panic_vector
-    /* Lower EL, AArch64 */
+    /* Lower EL, AArch64. HV-041: an SError (HCR_EL2.AMO routes it here) is
+     * the guest's own to die of -- park its vCPU, not the pCPU. FIQ stays a
+     * panic: Group 0 is EL2's to configure, no guest can raise one. */
     VECTOR_ENTRY el1_sync_handler
     VECTOR_ENTRY el1_irq_handler_asm
     VECTOR_ENTRY panic_vector
-    VECTOR_ENTRY panic_vector
-    /* Lower EL, AArch32 */
-    VECTOR_ENTRY panic_vector
-    VECTOR_ENTRY panic_vector
-    VECTOR_ENTRY panic_vector
-    VECTOR_ENTRY panic_vector
+    VECTOR_ENTRY lower_el_park_entry
+    /* Lower EL, AArch32: unreachable while HCR_EL2.RW = 1; parked if not. */
+    VECTOR_ENTRY lower_el_park_entry
+    VECTOR_ENTRY lower_el_park_entry
+    VECTOR_ENTRY lower_el_park_entry
+    VECTOR_ENTRY lower_el_park_entry
 
     .section .text
     .globl panic_vector
@@ -49,6 +51,13 @@ panic_vector:
     bl      printk
 1:  wfi
     b       1b
+
+/* HV-041: no frame save -- the vCPU is parked, and CPU_ON rebuilds it. */
+    .globl lower_el_park_entry
+lower_el_park_entry:
+    mrs     x0, esr_el2
+    mrs     x1, elr_el2
+    b       handle_lower_park
 
     .section .rodata
 .Lpanic_fmt:
