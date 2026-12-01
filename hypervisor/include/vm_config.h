@@ -16,7 +16,16 @@ struct vm_dev_window {
     size_t    size;
 };
 
+/* ADR-0038 (ACRN load_order): how a slot comes to life. Static (0, the
+ * default of every existing initializer): built and started at boot from
+ * its own RAM partition. Post-launched: left EMPTY at boot, no RAM of its
+ * own -- the device model creates it and supplies its RAM at run time,
+ * inside the [mem_base, mem_base + mem_size) window. */
+#define VM_LOAD_STATIC         0U
+#define VM_LOAD_POST_LAUNCHED  1U
+
 struct vm_config {
+    u32       load_order;  /* VM_LOAD_* (ADR-0038)                       */
     uintptr_t entry;       /* guest address of the kernel entry point    */
     /* Exact RAM authorization: [mem_base, mem_base + mem_size) -> ram_pa. */
     uintptr_t mem_base;    /* guest address of RAM base                  */

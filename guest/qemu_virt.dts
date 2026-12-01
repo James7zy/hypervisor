@@ -47,8 +47,14 @@
 
     memory@40000000 {
         device_type = "memory";
+#if HV_VM == 0
+        /* The Service VM: IPA base 0x40000000, size 0x30000000 (768 MB,
+         * board.h BOARD_SERVICE_RAM_SIZE, ADR-0038). */
+        reg = <0x00000000 0x40000000 0x00000000 0x30000000>;
+#else
         /* IPA base 0x40000000, size 0x10000000 (256 MB). */
         reg = <0x00000000 0x40000000 0x00000000 0x10000000>;
+#endif
     };
 
     psci {

@@ -57,6 +57,11 @@
 #define BOARD_LINUX_RAM_IPA   0x40000000UL  /* guest sees RAM base here     */
 #define BOARD_LINUX_RAM_PA    0x80000000UL  /* backing physical RAM        */
 #define BOARD_LINUX_RAM_SIZE  0x10000000UL  /* 256 MB                       */
+/* ADR-0038: the Service VM (VM0) is 768 MB -- PA 0x80000000-0xB0000000,
+ * clear of VM1 at 0xC0000000 -- so its device model can give post-launched
+ * VMs their RAM; a post-launched VM's RAM window is 128 MB. */
+#define BOARD_SERVICE_RAM_SIZE 0x30000000UL
+#define BOARD_DM_VM_RAM_SIZE   0x08000000UL
 #define BOARD_LINUX_IMAGE_PA  0x80080000UL  /* RAM_PA + text_offset 0x80000 */
 #define BOARD_LINUX_DTB_IPA   0x42000000UL  /* guest sees DTB here          */
 #define BOARD_LINUX_DTB_PA    0x82000000UL  /* RAM_PA + 0x02000000          */

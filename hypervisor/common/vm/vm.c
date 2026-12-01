@@ -60,7 +60,20 @@ void vm_init(void)
             cpu_arch_halt();
         }
 
-        /* HV-045/common (ADR-0037): every configured slot is created and
+        /* ADR-0038: a post-launched slot is the device model's to create
+         * and to give RAM. Only what does not depend on its resources is set
+         * up here: its vCPUs know their VM and index, and stay OFF (an idle
+         * pCPU's cur_vcpu may name one). */
+        if (cfg->load_order == VM_LOAD_POST_LAUNCHED) {
+            for (u32 i = 0; i < (u32)VCPUS_PER_VM; i++) {
+                m->vcpu[i].owner    = m;
+                m->vcpu[i].vcpu_idx = i;
+                m->vcpu[i].state    = VCPU_OFF;
+            }
+            continue;
+        }
+
+        /* HV-045/common (ADR-0037): every static slot is created and
          * started. create leaves every vCPU OFF with vcpu[0] reset (and the
          * launch line logged); start authors vcpu[0] RUNNABLE -- init-time,
          * not a vcpu_state_step event -- which sched_init then queues.

@@ -38,7 +38,9 @@ static const struct vm_config *peer_config(const struct vm_config *c, bool *ok)
     if (c->peer_ram_vm >= NR_VMS || c->arch.vmid != vm_configs[0].arch.vmid)
         return NULL;
     p = &vm_configs[c->peer_ram_vm];
-    if (p->arch.vmid == c->arch.vmid || !ram_config_valid(p) ||
+    /* A post-launched VM has no RAM partition to map (ADR-0038). */
+    if (p->arch.vmid == c->arch.vmid || p->load_order != VM_LOAD_STATIC ||
+        !ram_config_valid(p) ||
         (ipa & (S2_PAGE_SIZE - 1)) != 0 || ipa < S2_L1_BLOCK ||
         ipa >= ipa_limit || p->mem_size > ipa_limit - ipa ||
         (ipa < c->mem_base + c->mem_size && c->mem_base < ipa + p->mem_size))
@@ -148,7 +150,8 @@ bool stage2_build_check(const u64 *root, const struct vm_config *config)
     return peer_ok &&
            check_table(root, 1, 0, config, peer, &ram_bytes, &dev_bytes,
                        &peer_bytes) &&
-           ram_bytes == config->mem_size && dev_bytes == win_bytes &&
+           ram_bytes == (config->load_order == VM_LOAD_STATIC ? config->mem_size : 0) &&
+           dev_bytes == win_bytes &&
            peer_bytes == (peer != NULL ? peer->mem_size : 0);
 }
 
@@ -180,7 +183,9 @@ int stage2_build(u64 *root, struct pg_pool *pool, const struct vm_config *config
                         config->dev_win[w].base, config->dev_win[w].size,
                         dev_attr, &flush);
 
-    if (rc == 0)
+    /* A post-launched VM's RAM arrives later, from the device model
+     * (ADR-0038); its window stays unmapped until then. */
+    if (rc == 0 && config->load_order == VM_LOAD_STATIC)
         rc = s2_map(root, pool, config->mem_base, config->ram_pa, config->mem_size,
                     S2_ATTR_NORMAL_WB | S2_PROT_RW, &flush);
 

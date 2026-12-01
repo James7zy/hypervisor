@@ -327,13 +327,18 @@ static s64 mem_region_locked(struct vm *caller, struct vm *target,
     u32 prot;
     int rc;
 
-    if (target->lc != VM_LC_STARTED || !vm_is_paused(target))
-        return HC_EBUSY;
+    /* ADR-0038: a CREATED VM has never run, so its tables can be edited
+     * as they are (create already flushed its VMID); a STARTED one must be
+     * paused AND quiesced; an EMPTY slot has no tables. */
+    if (target->lc == VM_LC_EMPTY)
+        return HC_EINVAL;
+    if (target->lc == VM_LC_STARTED) {
+        bool paused, quiesced;
 
-    bool paused, quiesced;
-    vm_pause_query(target, &paused, &quiesced);
-    if (!paused || !quiesced)
-        return HC_EBUSY;   /* pause is a request: wait for EXEC_QUIESCED */
+        vm_pause_query(target, &paused, &quiesced);
+        if (!paused || !quiesced)
+            return HC_EBUSY;   /* pause is a request: wait for EXEC_QUIESCED */
+    }
 
     op = a[1] & 0x3ULL;
     prot = (u32)(a[1] >> 2);    /* the VM_MEM_* word (ADR-0034) */
@@ -345,6 +350,15 @@ static s64 mem_region_locked(struct vm *caller, struct vm *target,
     if (op == HC_MEM_OP_UNMAP ? prot != 0U :
         ((prot & VM_MEM_R) == 0U ||
          (prot & VM_MEM_TYPE_MASK) > VM_MEM_WC))
+        return HC_EINVAL;
+
+    /* ADR-0038: a post-launched VM's RAM goes only inside its RAM window --
+     * not over its device region. Static VMs keep HSM-004's freedom (the
+     * HSM-004 gate maps VM1 outside its RAM). */
+    if (op == HC_MEM_OP_MAP &&
+        target->config->load_order == VM_LOAD_POST_LAUNCHED &&
+        (ipa < target->config->mem_base || len > target->config->mem_size ||
+         ipa - target->config->mem_base > target->config->mem_size - len))
         return HC_EINVAL;
 
     if (op != HC_MEM_OP_MAP) {

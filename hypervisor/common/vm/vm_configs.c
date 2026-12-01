@@ -81,8 +81,10 @@ const struct vm_config vm_configs[NR_VMS] = {
 const struct vm_config vm_configs[NR_VMS] = {
     [0] = { .arch.vmid = 1,
             .entry = BOARD_LINUX_IMAGE_PA - BOARD_LINUX_RAM_PA + BOARD_LINUX_RAM_IPA,
+            /* ADR-0038: the Service VM is larger -- the device model takes
+             * post-launched VMs' RAM out of it. */
             .mem_base = BOARD_LINUX_RAM_IPA, .ram_pa = BOARD_LINUX_RAM_PA,
-            .mem_size = BOARD_LINUX_RAM_SIZE, .arch.bootinfo_ipa = BOARD_LINUX_DTB_IPA,
+            .mem_size = BOARD_SERVICE_RAM_SIZE, .arch.bootinfo_ipa = BOARD_LINUX_DTB_IPA,
             .vcpu_pcpu = {0, 1},
             VM_VUART_CONFIG, VM_SERVICE_UPCALL,
 #if CONFIG_NR_VMS > 1 && defined(BOARD_PEER_RAM_IPA)
@@ -103,8 +105,23 @@ const struct vm_config vm_configs[NR_VMS] = {
             .mem_base = BOARD_LINUX_RAM_IPA, .ram_pa = BOARD_LINUX2_RAM_PA,
             .mem_size = BOARD_LINUX_RAM_SIZE, .arch.bootinfo_ipa = BOARD_LINUX_DTB_IPA,
             /* 2x2-on-2 (M11 C T7, adjudication 9.2): VM1 shares pCPU0/1
-             * with VM0; pCPU2/3 idle. */
+             * with VM0; pCPU2/3 belong to the post-launched VM2. */
             .vcpu_pcpu = {0, 1},
+            VM_VUART_CONFIG },
+#endif
+#if CONFIG_NR_VMS > 2
+    /*
+     * ADR-0038: VM2 is post-launched -- EMPTY at boot, created by the
+     * device model, which supplies its RAM inside this window. Same guest
+     * layout as the Linux VMs (entry, DTB address), on pCPU2/3.
+     * ponytail: the layout is DM-004/ARM's (H-241) to own; no DTB or
+     * loader here (DM-002/ARM loads into the device model's buffer).
+     */
+    [2] = { .load_order = VM_LOAD_POST_LAUNCHED, .arch.vmid = 3,
+            .entry = BOARD_LINUX_IMAGE_PA - BOARD_LINUX_RAM_PA + BOARD_LINUX_RAM_IPA,
+            .mem_base = BOARD_LINUX_RAM_IPA, .mem_size = BOARD_DM_VM_RAM_SIZE,
+            .arch.bootinfo_ipa = BOARD_LINUX_DTB_IPA,
+            .vcpu_pcpu = {2, 3},
             VM_VUART_CONFIG },
 #endif
 };
