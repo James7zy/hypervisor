@@ -22,6 +22,24 @@ int printk(const char *fmt, ...)
 
 #define OA_MASK 0x0000fffffffff000ULL
 
+/* XL-003/ARM: the window of `c` that holds [ipa, ipa + span), if any. */
+static bool in_window(const struct vm_config *c, u64 ipa, u64 span)
+{
+    for (unsigned w = 0; w < VM_MAX_DEV_WIN; w++)
+        if (c->dev_win[w].size && ipa >= c->dev_win[w].base &&
+            ipa + span <= c->dev_win[w].base + c->dev_win[w].size)
+            return true;
+    return false;
+}
+
+static u64 window_bytes(const struct vm_config *c)
+{
+    u64 n = 0;
+    for (unsigned w = 0; w < VM_MAX_DEV_WIN; w++)
+        n += c->dev_win[w].size;
+    return n;
+}
+
 /* Independent oracle: classify EVERY leaf by IPA, never by its MemAttr. */
 static u64 check_leaves(const u64 *table, unsigned level, u64 base,
                         const struct vm_config *c, bool profile, u64 *dev_bytes)
@@ -42,13 +60,13 @@ static u64 check_leaves(const u64 *table, unsigned level, u64 base,
         u64 pa = d & OA_MASK;
         u64 attrs = d & ~OA_MASK;
         if (ipa < S2_L1_BLOCK) {
+            /* XL-003/ARM: only the VM's own windows, identity, Device. */
             *dev_bytes += span;
-            TEST_ASSERT(level == 2);
+            TEST_ASSERT(in_window(c, ipa, span));
             TEST_ASSERT(pa == ipa);
-            TEST_ASSERT(ipa != (BOARD_GIC_DIST_BASE & ~(S2_L2_BLOCK - 1)));
-            TEST_ASSERT(ipa != (BOARD_UART_BASE & ~(S2_L2_BLOCK - 1)));
-            TEST_ASSERT(attrs == (1ULL | (1ULL << 2) | (3ULL << 6) |
-                                  (2ULL << 8) | (1ULL << 10) | (1ULL << 54)));
+            TEST_ASSERT(attrs == ((level == 3 ? 3ULL : 1ULL) | (1ULL << 2) |
+                                  (3ULL << 6) | (2ULL << 8) | (1ULL << 10) |
+                                  (1ULL << 54)));
         } else {
             TEST_ASSERT(ipa >= c->mem_base && ipa + span <= c->mem_base + c->mem_size);
             TEST_ASSERT(pa == c->ram_pa + ipa - c->mem_base);
@@ -87,7 +105,7 @@ static void check_ram(const struct vm_config *c, bool profile)
 {
     u64 dev_bytes = 0;
     TEST_ASSERT(check_leaves(root, 1, 0, c, profile, &dev_bytes) == c->mem_size);
-    TEST_ASSERT(dev_bytes == S2_L1_BLOCK - 2 * S2_L2_BLOCK);
+    TEST_ASSERT(dev_bytes == window_bytes(c));
     TEST_ASSERT(mapped(c->mem_base));
     TEST_ASSERT(mapped(c->mem_base + c->mem_size - S2_PAGE_SIZE));
     TEST_ASSERT(!mapped(c->mem_base + c->mem_size));
@@ -96,8 +114,16 @@ static void check_ram(const struct vm_config *c, bool profile)
     TEST_ASSERT(!mapped(BOARD_GIC_DIST_BASE));
     TEST_ASSERT(!mapped(BOARD_GIC_RDIST_BASE));
     TEST_ASSERT(!mapped(BOARD_UART_BASE));
-    TEST_ASSERT(mapped(BOARD_GIC_DIST_BASE - S2_PAGE_SIZE));
-    TEST_ASSERT(mapped(BOARD_UART_BASE + S2_L2_BLOCK));
+    /* The device region outside the windows is no longer identity-mapped. */
+    TEST_ASSERT(!mapped(BOARD_GIC_DIST_BASE - S2_PAGE_SIZE));
+    TEST_ASSERT(!mapped(BOARD_UART_BASE + S2_L2_BLOCK));
+    TEST_ASSERT(!mapped(0));
+    for (unsigned w = 0; w < VM_MAX_DEV_WIN; w++) {
+        if (!c->dev_win[w].size)
+            continue;
+        TEST_ASSERT(mapped(c->dev_win[w].base));
+        TEST_ASSERT(mapped(c->dev_win[w].base + c->dev_win[w].size - S2_PAGE_SIZE));
+    }
 }
 
 static int build(const struct vm_config *c, unsigned npages)
@@ -131,7 +157,44 @@ static void test_parameters(void)
         TEST_ASSERT(build(&invalid[i], S2_POOL_PAGES) == S2_EINVAL);
         TEST_ASSERT(root[0] == 0); /* Reject before installing device mappings. */
     }
-    TEST_ASSERT(build(&good, 1) == S2_ENOMEM);
+    /* Pool exhaustion: RAM's L2 plus a window's L2 and L3 need 3 pages. */
+    c = good;
+    c.dev_win[0] = (struct vm_dev_window){ 0x0a000000, 0x1000 };
+    TEST_ASSERT(build(&c, 1) == S2_ENOMEM);
+
+    /* XL-003/ARM: a bad window rejects the whole build before any mapping. */
+    {
+        const struct vm_dev_window bad_win[] = {
+            { 0x0a000800, 0x1000 },                       /* unaligned base */
+            { 0x0a000000, 0x0800 },                       /* partial page */
+            { S2_L1_BLOCK - 0x1000, 0x2000 },             /* past the region */
+            { ~0xFFFULL, 0x2000 },                        /* wraps */
+            { BOARD_GIC_DIST_BASE + 0x1FF000, 0x1000 },   /* GIC trap window */
+            { BOARD_UART_BASE - 0x1000, 0x2000 },         /* into the UART one */
+        };
+        for (unsigned i = 0; i < sizeof(bad_win) / sizeof(bad_win[0]); i++) {
+            c = good;
+            c.dev_win[0] = bad_win[i];
+            TEST_ASSERT(build(&c, S2_POOL_PAGES) == S2_EINVAL);
+            TEST_ASSERT(root[0] == 0);
+        }
+        /* Two overlapping windows: rejected before any mapping too. */
+        c = good;
+        c.dev_win[0] = (struct vm_dev_window){ 0x0a000000, 0x2000 };
+        c.dev_win[1] = (struct vm_dev_window){ 0x0a001000, 0x1000 };
+        TEST_ASSERT(build(&c, S2_POOL_PAGES) == S2_EINVAL);
+        TEST_ASSERT(root[0] == 0);
+        /* A 4 KB window and a 2 MB block window: exactly those are mapped. */
+        c = good;
+        c.dev_win[0] = (struct vm_dev_window){ 0x0a000000, 0x1000 };
+        c.dev_win[1] = (struct vm_dev_window){ 0x10000000, S2_L2_BLOCK };
+        TEST_ASSERT(build(&c, S2_POOL_PAGES) == 0);
+        check_ram(&c, false);
+        TEST_ASSERT(!mapped(0x0a001000));
+        TEST_ASSERT(!mapped(0x0a000000 - S2_PAGE_SIZE));
+        TEST_ASSERT(!mapped(0x10000000 + S2_L2_BLOCK));
+        TEST_ASSERT(stage2_build_check(root, &c));
+    }
 
     c = good;
     c.mem_base = (1ULL << 39) - 4096;
@@ -155,7 +218,11 @@ static void test_parameters(void)
 
 static void test_self_check(void)
 {
-    const struct vm_config *c = &vm_configs[0];
+    struct vm_config win = vm_configs[0];
+    const struct vm_config *c = &win;
+    /* XL-003/ARM: one 2 MB window, so the planted leaves below are blocks. */
+    win.dev_win[0] = (struct vm_dev_window){ 0x10000000, S2_L2_BLOCK };
+    win.dev_win[1] = (struct vm_dev_window){ 0, 0 };
     TEST_ASSERT(build(c, S2_POOL_PAGES) == 0);
     TEST_ASSERT(stage2_build_check(root, c));
     u64 *ram = (u64 *)(uintptr_t)(root[c->mem_base / S2_L1_BLOCK] & OA_MASK);
@@ -169,15 +236,20 @@ static void test_self_check(void)
     }
     ram[idx] = saved;
     u64 *dev = (u64 *)(uintptr_t)(root[0] & OA_MASK);
-    u64 device = dev[0];
+    const unsigned wi = 0x10000000 / S2_L2_BLOCK;
+    u64 device = dev[wi];
     root[4] = device; /* Extra leaf mislabeled Device must still be rejected. */
     TEST_ASSERT(!stage2_build_check(root, c));
     root[4] = saved;
     TEST_ASSERT(!stage2_build_check(root, c));
     root[4] = 0;
-    dev[0] = 0;
+    dev[wi] = 0;      /* the authorized window must be there */
     TEST_ASSERT(!stage2_build_check(root, c));
-    dev[0] = device;
+    dev[wi] = device;
+    /* A correct-looking identity Device leaf just past the window. */
+    dev[wi + 1] = device + S2_L2_BLOCK;
+    TEST_ASSERT(!stage2_build_check(root, c));
+    dev[wi + 1] = 0;
     dev[BOARD_UART_BASE / S2_L2_BLOCK] = device;
     TEST_ASSERT(!stage2_build_check(root, c));
     dev[BOARD_UART_BASE / S2_L2_BLOCK] = 0;

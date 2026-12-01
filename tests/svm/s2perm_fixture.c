@@ -29,10 +29,14 @@ static bool check_leaves(const u64 *table, u32 level, u64 base,
         }
         u64 expected;
         if (ipa < S2_L1_BLOCK) {
-            if (level != 2 || ipa == (BOARD_GIC_DIST_BASE & ~(S2_L2_BLOCK - 1)) ||
-                ipa == (BOARD_UART_BASE & ~(S2_L2_BLOCK - 1)))
+            /* XL-003/ARM: a device leaf only inside the VM's own window. */
+            bool inside = false;
+            for (u32 w = 0; w < VM_MAX_DEV_WIN; w++)
+                inside |= c->dev_win[w].size && ipa >= c->dev_win[w].base &&
+                          ipa + span <= c->dev_win[w].base + c->dev_win[w].size;
+            if (!inside)
                 return false;
-            expected = ipa | 1 | (1ULL << 2) | (3ULL << 6) |
+            expected = ipa | (level == 3 ? 3 : 1) | (1ULL << 2) | (3ULL << 6) |
                        (2ULL << 8) | (1ULL << 10) | (1ULL << 54);
             *dev += span;
         } else {
@@ -77,8 +81,11 @@ int svm_s2perm_fixture(u64 *root, struct s2_pool *pool, const struct vm *vm)
                        S2_ATTR_NORMAL_WB | S2_PROT_RW | S2_XN, &flush))
             return S2_EINVAL;
     }
+    u64 win = 0;
+    for (u32 w = 0; w < VM_MAX_DEV_WIN; w++)
+        win += c->dev_win[w].size;
     if (!check_leaves(root, 1, 0, vm, &ram, &dev) || ram != c->mem_size ||
-        dev != S2_L1_BLOCK - 2 * S2_L2_BLOCK)
+        dev != win)
         return S2_EINVAL;
     printk("[hv] s2perm fixture: vm=%u checked ro=0x%lx xn=0x%lx\n",
            (unsigned)vm->id, vm->id == 0 ? RO_IPA : 0, vm->id == 0 ? XN_IPA : 0);
