@@ -314,8 +314,9 @@ test-qemu-xvm2:
 
 DTC        ?= dtc
 GUEST_DTS  := guest/qemu_virt.dts
-# One DTS, one DTB per VM: they differ ONLY in the hv.vm= bootargs token, which
-# the initramfs init turns into a distinct prompt (guest/initramfs-init.sh).
+# One DTS, one DTB per VM: they differ in the hv.vm= bootargs token, which
+# the initramfs init turns into a distinct prompt (guest/initramfs-init.sh),
+# and in what `#if HV_VM == 1` adds for VM1 (DM-006/ARM: the virtio-mmio node).
 # Without it both guests render an identical `~ #` on the shared console and
 # there is no way to tell which VM the EL2 shell attached you to.
 GUEST_DTB  := $(BUILD_DIR)/guest/guest.dtb
@@ -332,7 +333,7 @@ define build_guest_dtb
 	    exit 1; }
 	@mkdir -p $(dir $(1))
 	$(CPP) -nostdinc -undef -x assembler-with-cpp \
-	    -DHV_BOOTARGS='"$(GUEST_BOOTARGS_BASE) hv.vm=$(2)"' $(GUEST_DTS) \
+	    -DHV_BOOTARGS='"$(GUEST_BOOTARGS_BASE) hv.vm=$(2)"' -DHV_VM=$(2) $(GUEST_DTS) \
 	    | $(DTC) -I dts -O dtb -o $(1)
 endef
 
@@ -859,11 +860,12 @@ hsm:
 DM_BUILD_DIR := build/dm
 DM_SRCS := devicemodel/core/main.c devicemodel/core/dm.c devicemodel/core/vmmapi.c \
     devicemodel/core/mem.c devicemodel/hw/testdev.c devicemodel/core/virtio.c \
-    third_party/acrn/devicemodel/virtio_vq.c
+    third_party/acrn/devicemodel/virtio_vq.c devicemodel/hw/virtio_mmio.c
 
 .PHONY: dm
 dm: $(DM_SRCS) devicemodel/include/dm.h devicemodel/include/vmmapi.h \
-    devicemodel/include/mem.h devicemodel/include/virtio.h guest/hsm/hsm_uapi.h
+    devicemodel/include/mem.h devicemodel/include/virtio.h \
+    devicemodel/include/virtio_mmio.h guest/hsm/hsm_uapi.h
 	@mkdir -p $(DM_BUILD_DIR)
 	$(CROSS_COMPILE_arm64)gcc -static -O2 -s -Wall -Wextra -Werror \
 	    -Idevicemodel/include -Iguest/hsm -o $(DM_BUILD_DIR)/hyper-dm $(DM_SRCS)

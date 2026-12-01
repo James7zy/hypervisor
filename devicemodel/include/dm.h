@@ -20,8 +20,9 @@ struct dm_stats {
 #define DM_MISS_LOG_MAX 16U
 int dm_emulate_mmio(struct vmctx *ctx, struct hv_hsm_io_req *req);
 
-/* DM-010: the HSM test device at the contract's test address (--test-dev). */
-int testdev_init(void);
+/* DM-010/DM-006: the test devices (--test-dev): the HSM test address and a
+ * virtio-mmio device for VM1. */
+int testdev_init(struct vmctx *ctx);
 
 /* Serve requests until *stop is set, then stop the consumer: 0 once it is
  * stopped with nothing owed. A request that arrives while stopping is
