@@ -20,6 +20,7 @@
 #include <gic_v3.h>
 #include <console.h>
 #include <vtimer.h>
+#include <ptdev.h>
 #include "vgic_debug.h"
 #include "vgic_sgi.h"
 
@@ -165,6 +166,15 @@ void el2_irq_handler(void)
         console_rx_drain();
         gic_priority_drop(intid);
         gic_deactivate(intid);
+    } else if (ptdev_irq(intid)) {
+        /* HV-019/ARM: a passed-through SPI, now pending on its virq line.
+         * Priority-drop only: it stays Active until the guest deactivates
+         * the HW=1 list register linked to it (same rule as the vtimer,
+         * ADR-0001), so a level source cannot storm meanwhile.
+         * ponytail: after a reroute the guest may deactivate it from another
+         * PE than this one; QEMU allows it, confirm on GIC-600 at RK3588
+         * bring-up (else deactivate via GICD_ICACTIVER). */
+        gic_priority_drop(intid);
     } else {
         /* Unexpected (incl. spurious 1023): drop AND deactivate. */
         gic_priority_drop(intid);

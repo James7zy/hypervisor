@@ -19,5 +19,8 @@
  * coalesced. `more`: the caller holds further wants beyond the list (keeps
  * EOI armed). Rules in vgic_lr_place.c. */
 u32 vgic_lr_place(u64 *lr, u32 nlr, const u32 *want, u32 nwant, bool more);
+/* HV-019/ARM: a wanted entry is vINTID[15:0] | pINTID[31:16]; pINTID 0 is a
+ * software entry, else the slot is hardware-linked to that physical SPI. */
+#define VGIC_LR_WANT(vintid, pintid) ((u32)(vintid) | ((u32)(pintid) << 16))
 
 #endif /* HV_VGIC_LR_H */

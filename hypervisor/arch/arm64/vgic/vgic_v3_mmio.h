@@ -81,5 +81,9 @@ bool vgicv3_irq_enabled(u32 vmid, u32 vcpu, u32 intid);
 /* HV-042/ARM: index of the vCPU SPI `intid` (32..1019) is routed to, from
  * the guest's GICD_IROUTER. */
 u32 vgicd_spi_target(struct vm *m, u32 intid);
+/* HV-019/ARM: the physical SPI passed through to SPI `intid` (32..1019) of
+ * `m`, 0 if none. Set by the PTDEV bind hook; read lock-free by vgic_flush. */
+u32  vgicd_spi_phys(struct vm *m, u32 intid);
+void vgicd_spi_set_phys(struct vm *m, u32 intid, u32 phys);
 
 #endif /* HV_VGIC_V3_MMIO_H */

@@ -8,9 +8,13 @@
 #define GICD_CTLR              0x0000U
 #define GICD_CTLR_ENGRP1NS     (1U << 1)   /* Enable Group 1 NS */
 #define GICD_CTLR_ARE_NS       (1U << 4)   /* Affinity Routing Enable, NS */
+#define GICD_CTLR_RWP          (1U << 31)  /* Register Write Pending      */
 /* SPI configuration (INTID >= 32). Index by INTID; see ARM IHI0069. */
 #define GICD_IGROUPR           0x0080U     /* 32 INTIDs per 32-bit word    */
 #define GICD_ISENABLER         0x0100U     /* 32 INTIDs per 32-bit word    */
+#define GICD_ICENABLER         0x0180U     /* 32 INTIDs per 32-bit word    */
+#define GICD_ICACTIVER         0x0380U     /* 32 INTIDs per 32-bit word    */
+#define GICD_ICFGR             0x0C00U     /* 2 bits per INTID, odd = edge */
 #define GICD_IPRIORITYR        0x0400U     /* byte per INTID               */
 #define GICD_IROUTER           0x6000U     /* 64-bit per INTID (from 32)   */
 
@@ -63,5 +67,14 @@ void gic_ppi_set_active(u32 cpu, u32 intid, bool active);
  * must publish and order that state (dsb ish) BEFORE calling. What the target
  * then does with the kick is decided entirely in el2_irq_handler. */
 void gic_kick_pcpu(u32 cpu);
+
+/* HV-019/ARM: a passed-through SPI. config: Group 1 NS, priority 0xA0,
+ * level or edge, routed to `pcpu`, enabled. route: retarget only.
+ * disable: stop it reaching any PE, complete when it returns (RWP).
+ * clear_active: deactivate it at the distributor, from any PE. */
+void gic_spi_config(u32 intid, bool level, u32 pcpu);
+void gic_spi_route(u32 intid, u32 pcpu);
+void gic_spi_disable(u32 intid);
+void gic_spi_clear_active(u32 intid);
 
 #endif /* HV_GIC_V3_H */
