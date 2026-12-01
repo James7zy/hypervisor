@@ -139,16 +139,21 @@ flowchart TB
 ```mermaid
 classDiagram
     class vm_config {
-        u32 vmid
         uintptr_t entry
         uintptr_t mem_base
         uintptr_t ram_pa
         size_t mem_size
-        uintptr_t bootinfo_ipa
-        u8 pcpu_base
+        vm_config_arch arch
+        u8 vcpu_pcpu[VCPUS_PER_VM]
         uintptr_t vuart_base
         u32 vuart_irq
     }
+    class vm_config_arch {
+        <<arm64：XL-003/通用>>
+        u16 vmid
+        uintptr_t bootinfo_ipa
+    }
+    vm_config *-- vm_config_arch
     class vm {
         u32 id
         volatile u32 off
