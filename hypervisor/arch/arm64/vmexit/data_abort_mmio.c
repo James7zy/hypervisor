@@ -140,6 +140,13 @@ static bool mmio_forward(struct vcpu *v, u64 ipa, u8 size, bool is_write,
      * re-enter this vCPU through the self-re-pick branch, which skips
      * resume — the guest then ran with its timer masked forever. */
     v->stats.mmio++;   /* HV-022: a forwarded access counts as MMIO handled */
+    /* HSM-007/ARM: the request is published and this vCPU blocked: wake the
+     * Service VM's consumer (it retries DONE on EBUSY if it races ahead).
+     * ponytail: a Service VM that never enables the line (no HSM loaded)
+     * keeps the edge pending, so its WFI cannot block and it spins (the
+     * HV-018a pending-but-disabled gap). Skip the pulse while the line is
+     * disabled if a Service VM without an HSM ever forwards for long. */
+    vm_service_upcall();
     hv_restore();
     return false;   /* not reached */
 }

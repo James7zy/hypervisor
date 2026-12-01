@@ -101,6 +101,8 @@ bool vm_any_vcpu_on(const struct vm *v);
 u32  vm_online_vcpus(const struct vm *v);
 /* Service VM = VM0: static topology (ADR-0014), not a config field (E3). */
 bool vm_is_service(const struct vm *v);
+/* HSM-007: pulse the Service VM's io_req upcall line, if it has one. */
+void vm_service_upcall(void);
 
 /* Host-only deterministic interleavings; no hook or argument evaluation in
  * production builds. The host test force-includes its private declaration. */

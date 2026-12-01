@@ -8,6 +8,7 @@
 #include <linux/delay.h>
 #include <linux/err.h>
 #include <linux/fs.h>
+#include <linux/interrupt.h>
 #include <linux/io.h>
 #include <linux/ioctl.h>
 #include <linux/kthread.h>
@@ -15,8 +16,11 @@
 #include <linux/mm.h>
 #include <linux/module.h>
 #include <linux/mutex.h>
+#include <linux/of.h>
+#include <linux/of_irq.h>
 #include <linux/string.h>
 #include <linux/uaccess.h>
+#include <linux/wait.h>
 
 #include "hsm_uapi.h"
 #include "hsm_hc.h"
@@ -80,6 +84,10 @@ struct hsm_consumer {
     struct task_struct *task;
     unsigned long handled;
     bool done_pending[HSM_IO_SLOTS];/* COMPLETE written, DONE not acked */
+    /* HSM-007/ARM: the hypervisor's io_req upcall wakes the consumer. */
+    int irq;                        /* 0: no upcall line in the DT */
+    bool kick;                      /* set by the upcall, cleared per scan */
+    wait_queue_head_t wq;
 };
 
 static struct hsm_consumer consumer;
@@ -168,12 +176,26 @@ static void hsm_io_handle(struct hsm_consumer *c, unsigned int slot)
     c->done_pending[slot] = true;
 }
 
+static irqreturn_t hsm_upcall_isr(int irq, void *dev)
+{
+    struct hsm_consumer *c = dev;
+
+    WRITE_ONCE(c->kick, true);
+    wake_up(&c->wq);
+    return IRQ_HANDLED;
+}
+
 static int hsm_io_thread(void *arg)
 {
     struct hsm_consumer *c = arg;
 
     while (!kthread_should_stop()) {
-        bool busy = false;
+        bool busy = false, progress = false;
+
+        /* Cleared before the scan, with a full barrier: the clear must be
+         * visible before the slot loads below, or an upcall that lands in
+         * between is overwritten and the consumer sleeps on a PENDING slot. */
+        smp_store_mb(c->kick, false);
 
         for (u32 i = 0; i < HSM_IO_SLOTS; i++) {
             void __iomem *base = (void __iomem *)c->page +
@@ -188,6 +210,7 @@ static int hsm_io_thread(void *arg)
                 if (rc == 0) {
                     c->done_pending[i] = false;
                     c->handled++;
+                    progress = true;
                 } else if (rc == HV_HSM_HC_EBUSY) {
                     busy = true;
                 } else {
@@ -204,13 +227,17 @@ static int hsm_io_thread(void *arg)
                 writel(HSM_IO_STATE_PROCESSING,
                        base + HSM_IO_OFF_PROCESSED);
                 hsm_io_handle(c, i);
+                progress = true;    /* its DONE goes out on the next pass */
             }
         }
 
+        /* Sleep only when a pass found nothing to do: a handled request
+         * still owes its DONE, and no upcall will announce that. */
         if (busy)
             usleep_range(1000, 2000);   /* let the target's pCPU run */
-        else
-            msleep(1);
+        else if (!progress)
+            wait_event_interruptible(c->wq, READ_ONCE(c->kick) ||
+                                            kthread_should_stop());
     }
     return 0;
 }
@@ -225,6 +252,12 @@ static long hsm_io_req_start(unsigned int vmid)
     if (consumer.running) {
         mutex_unlock(&consumer.lock);
         return -EBUSY;
+    }
+    /* Interrupt-driven only: without the upcall line nothing would wake the
+     * consumer (HSM-007; no polling fallback). */
+    if (consumer.irq <= 0) {
+        mutex_unlock(&consumer.lock);
+        return -ENODEV;
     }
 
     rc = hsm_hvc(HV_HSM_HC_IO_REQ_PAGE, vmid, &ipa);
@@ -552,13 +585,38 @@ static struct miscdevice hsm_misc = {
 
 static int __init hsm_init(void)
 {
+    struct device_node *np;
+    int rc;
+
     mutex_init(&consumer.lock);
-    return misc_register(&hsm_misc);
+    init_waitqueue_head(&consumer.wq);
+    np = of_find_compatible_node(NULL, NULL, "hyper,hsm");
+    if (np != NULL) {
+        consumer.irq = irq_of_parse_and_map(np, 0);
+        of_node_put(np);
+    }
+    if (consumer.irq > 0) {
+        rc = request_irq(consumer.irq, hsm_upcall_isr, 0, "hsm-upcall",
+                         &consumer);
+        if (rc != 0) {
+            pr_warn("hsm: upcall irq %d: %d\n", consumer.irq, rc);
+            consumer.irq = 0;
+        }
+    } else {
+        pr_warn("hsm: no hyper,hsm upcall line; io_req consumer disabled\n");
+    }
+    rc = misc_register(&hsm_misc);
+    if (rc != 0 && consumer.irq > 0)
+        free_irq(consumer.irq, &consumer);
+    return rc;
 }
 
 static void __exit hsm_exit(void)
 {
     misc_deregister(&hsm_misc);
+    /* First: every exit path below must leave no handler into this code. */
+    if (consumer.irq > 0)
+        free_irq(consumer.irq, &consumer);
 
     mutex_lock(&consumer.lock);
     if (consumer.task != NULL) {
