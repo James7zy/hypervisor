@@ -1,6 +1,8 @@
 # Hypercall ABI：SMCCC vendor 号段、表分发、身份只来自 vCPU
 
 > **Status:** Accepted. **Milestone:** H1 / HV-005（2026-11-08）。
+> **修订（2026-12-01）**：[ADR-0034](0034-arch-neutral-hypercall-abi.md) 把 SMCCC vendor 号段移进
+> arm64（线上值不变），通用层只认调用号 `HC_NR(module, index)`；表驱动分发与角色模型不变。
 
 ## 背景
 
