@@ -65,14 +65,38 @@ stateDiagram-v2
    物理定时器仍是唤醒源，EL2 背景定时器与踢核仍可能写它的 vGIC 影子，所以**不**在确认前再保存（再保存会让它
    永远醒不来）。因此复位的安全性靠：vCPU 全部置 OFF 且“未运行过”，下次进入由 `vcpu_arch_load` 全部重新初始化。
 7. **复位丢弃的与保留的**：丢弃待处理的 SPI / SGI、vCPU 正在等待的 MMIO 访问（等待标记清除、槽位释放）；
-   `HC_IO_REQ_DONE` 在生命周期锁内，晚到的完成找不到等待者（`EBUSY`）。保留：内存（清零是 HV-035）、经 MEM_REGION
-   做的 Stage-2 修改、vGIC 分发器 / 重分发器仿真状态、virq 线的认领与电平、ptdev 绑定、x4–x30 与 FP（HV-045/ARM）。
+   `HC_IO_REQ_DONE` 在生命周期锁内，晚到的完成找不到等待者（`EBUSY`）；HV-045/ARM 起 arm64 的 `vcpu_arch_destroy`
+   还清零寄存器（x0–x30 等）、EL1 状态、FP/SIMD 与定时器。保留：内存（清零是 HV-035）、经 MEM_REGION 做的 Stage-2
+   修改、vGIC 分发器 / 重分发器仿真状态（只有 create 重置它）、virq 线的认领与电平、ptdev 绑定。
    **DM 的义务**：reset 前排空该 VM 的 io 请求、拉低它驱动的电平线并释放直通（`PTDEV_RELEASE`）；否则晚完成的
    请求会让槽位停在 COMPLETE（下次访问用不了），电平线在重启后不会再有上升沿。
 8. **`vcpu_arch_reset` 在 Service VM 的 pCPU 上执行**（锁内），并打印启动行；它只写 vCPU 结构，不能改调用核的活动
    寄存器（arm64 的 `ICC_SRE_EL2` 写入是幂等的）。
 9. **MEM_REGION 的 `len` 不设上限（当前）**：锁内时长与长度成正比，期间同一 VM 的 pause / resume 自旋；只有 Service
    VM 能调。ponytail：当 DM 会在别的 vCPU 驱动生命周期时映射大区域（DM-004）再分批或设上限。
+
+## HV-045/ARM 修订（2026-12-02）
+
+arm64 的钩子落地（H-235）：
+
+1. **页表**：每个 VM 的 Stage-2 根页改从表页池分配（不再是 `[NR_VMS]` 静态数组）。`vm_arch_destroy` 把全部表页
+   （含根页）还回池；建表失败时也把已取的页全部还回。建表、拆表、地址查找（`HC_VM_GPA2HPA`）与区域修改都持同一把
+   表锁（`s2_op_lock`）——运行期可能一边建 / 拆一个 VM，一边改 / 查另一个 VM。
+2. **VMID**：仍按槽位静态绑定（`vm_configs[id].arch.vmid`），不做分配器：槽位数是静态的，一个槽一个 VMID 不会泄漏。
+   复用的风险是旧 TLB，所以：destroy 在持锁、页尚未可被重用前，用该 VMID 自己的 VTTBR 失效（`msr vttbr; isb;
+   tlbi vmalls12e1is`——isb 让 TLBI 使用刚写入的 VMID）；create 失效新 VM 的 VMID（不是调用者的）；vCPU 的全新装载
+   做本 PE 的 stage-1 + stage-2 失效（`tlbi vmalls12e1`），覆盖空闲 pCPU 上残留的 VTTBR 可能引起的推测性遍历。
+   ponytail：VM 数超过静态槽或配置在运行期由 DM 提供时（DM-004）做 VMID 分配器。
+3. **每 VM 的 arch 状态**：`struct vm` 增加 `struct vm_arch arch`（ADR-0015 的边界：通用层只持有，不解释）。arm64：
+   Stage-2 根页、vGIC 分发器 / 重分发器影子及其锁；x86 桩只有占位。`<vm.h>` 先定义 `NR_VMS / VCPUS_PER_VM` 再包含
+   `<arch/vm.h>`。create 重置 vGIC 影子（锁不动）。
+4. **destroy 丢弃的与保留的**：丢弃 Stage-2 表（含 MEM_REGION 的映射）、vGIC 影子（下次 create 重置）、vCPU 寄存器
+   等（`vcpu_arch_destroy`）。保留：lifeline 序号、virq 认领与电平、ptdev 绑定、内存。**DM 的义务**（同 reset）：
+   destroy 前 `PTDEV_RELEASE`、拉低电平线、排空 io 请求；hypervisor 侧的强制见 H-248。
+5. **范围**：“guest `reboot` 后重新进入 shell”移出——需要重新装载镜像：DM 拉起的 VM 归 DM-003 / DM-004，静态 VM
+   归 H-247。
+6. **QEMU 看不到的**（需要真机，RK3588）：推测性遍历经残留 VTTBR 植入的 TLB、`msr vttbr` 后缺 isb、多 PE 共享 TLB。
+   这些靠代码审查与上面的协议保证；QEMU 场景只证明不泄漏（表页池 256 页，300 次 create / destroy，每次漏一页就会耗尽）。
 
 ## Considered Options
 

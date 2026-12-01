@@ -133,8 +133,9 @@ flowchart TB
 
 `struct vm` 和 `struct vcpu` 在通用头 `include/vm.h` 里定义；架构相关的字段放进嵌入的
 `struct arch_regs` / `struct vcpu_arch`（`arch/arm64/include/arch/vm.h`），汇编偏移宏也在那里，
-由 `tests/check_offsets*.c` 钉住。per-VM 的 Stage-2 页表、vGIC 影子状态、vuart 设备状态
-都不在 `struct vm` 里，而是各自文件里按 `vm->id` 下标的 static 数组。
+由 `tests/check_offsets*.c` 钉住。HV-045/ARM 起每 VM 的架构状态在 `struct vm` 末尾的 `struct vm_arch`：
+Stage-2 根页（从表页池分配）、vGIC 分发器 / 重分发器影子及其锁，由 `vm_arch_create` 建、`vm_arch_destroy`
+拆（ADR-0037 HV-045/ARM 修订）；vuart 设备状态仍是按 `vm->id` 下标的 static 数组。
 
 ```mermaid
 classDiagram
@@ -156,8 +157,21 @@ classDiagram
     vm_config *-- vm_config_arch
     class vm {
         u32 id
-        volatile u32 off
+        u32 lc
+        spinlock lc_lock
+        u32 lifeline
         vcpu vcpu[VCPUS_PER_VM]
+        vm_arch arch
+    }
+    class vm_arch {
+        <<arm64：HV-045/ARM>>
+        u64* s2_root
+        spinlock vgic_lock
+        vgicv3_dist vgicd
+        vgicv3_redist vgicr[VCPUS_PER_VM]
+    }
+    class pg_pool {
+        <<Stage-2 表页池，256 页>>
     }
     class vcpu {
         arch_regs regs
@@ -191,6 +205,8 @@ classDiagram
         u32 ris
     }
     vm "1" *-- "2" vcpu : 静态 2 个
+    vm *-- vm_arch : 末尾成员
+    vm_arch --> pg_pool : s2_root 与所有表页
     vcpu *-- arch_regs : 第一个成员
     vcpu *-- vcpu_arch
     vcpu --> vm : owner
@@ -209,6 +225,29 @@ classDiagram
 - **板级数据**：pCPU 数量只有一个来源，`board.mk` 里的 `board-nr-cpus`，同时提供给编译
   （`-DCONFIG_NR_CPUS`）和 QEMU 的 `-smp`；运行期板级数据通过 `include/board_info.h`
   （`board_name`、`board_uart_base`）进入通用代码。
+
+### VM 的运行期创建与销毁（HV-045，ADR-0037）
+
+```mermaid
+sequenceDiagram
+    participant S as Service VM（hypercall）
+    participant L as vm_lifecycle（lc_lock）
+    participant A as arm64 钩子
+    participant P as stage2（s2_op_lock）
+    S->>L: HC_VM_DESTROY(1)：已暂停且静默
+    L->>A: vm_arch_destroy
+    A->>P: stage2_destroy
+    P->>P: s2_teardown，根页还回池
+    P->>P: msr vttbr(VMID1); isb; tlbi vmalls12e1is（锁内，页可重用之前）
+    L->>A: vcpu_arch_destroy ×2（寄存器、EL1、FP、定时器清零）
+    L-->>S: EMPTY
+    S->>L: HC_VM_CREATE(1)
+    L->>A: vm_arch_create
+    A->>A: vgic_vm_init（影子重置）
+    A->>P: stage2_init：池中取根页、建表、失效 VMID1
+    L->>A: vcpu_arch_reset(vcpu0)
+    L-->>S: CREATED
+```
 
 ## 3. 启动时序
 
