@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: TBD */
+/* SPDX-License-Identifier: BSD-3-Clause */
 #ifndef HV_TEST_ARCH_PERCPU_H
 #define HV_TEST_ARCH_PERCPU_H
 

@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: TBD */
+/* SPDX-License-Identifier: BSD-3-Clause */
 /*
  * Guest FP/SIMD context save/restore (M11 C T3, ADR-0020: eager). The
  * hypervisor itself is built -mgeneral-regs-only and never touches v0-v31,

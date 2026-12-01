@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: TBD */
+/* SPDX-License-Identifier: BSD-3-Clause */
 #ifndef SVM_S2PERM_FIXTURE_H
 #define SVM_S2PERM_FIXTURE_H
 

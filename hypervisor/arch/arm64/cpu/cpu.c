@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: TBD */
+/* SPDX-License-Identifier: BSD-3-Clause */
 #include <types.h>
 #include <arch/sysreg.h>
 #include <arch/psci.h>

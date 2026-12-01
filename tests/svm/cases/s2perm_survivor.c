@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: TBD */
+/* SPDX-License-Identifier: BSD-3-Clause */
 #include "../svm_lib.h"
 
 void SVM_ENTRY _start(void)

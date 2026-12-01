@@ -1,4 +1,5 @@
 #/usr/bin/bash
+# SPDX-License-Identifier: BSD-3-Clause
 set -x
 
 LINUX_IMAGE=/home/corsair/Music/virtual/linux-6.12.93/arch/arm64/boot/Image \

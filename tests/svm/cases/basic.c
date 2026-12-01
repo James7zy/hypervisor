@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: TBD */
+/* SPDX-License-Identifier: BSD-3-Clause */
 /*
  * SVM case "basic" (M1 / M1.5): EL2 → EL1 entry and the HVC round trip.
  *

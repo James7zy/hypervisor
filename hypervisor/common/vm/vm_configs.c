@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: TBD */
+/* SPDX-License-Identifier: BSD-3-Clause */
 /*
  * Static VM configuration table (ADR-0008). This is board configuration, so
  * it is the one file outside arch/ that reads BOARD_* (the permanent

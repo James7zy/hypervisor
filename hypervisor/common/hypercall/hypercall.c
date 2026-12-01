@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: TBD */
+/* SPDX-License-Identifier: BSD-3-Clause */
 /*
  * HV-005: hypercall dispatch. One table, one permission model, generic only
  * (no arch header) so the host tests build it and a second arch reuses it.

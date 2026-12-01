@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: TBD */
+/* SPDX-License-Identifier: BSD-3-Clause */
 #ifndef BOARD_X86_STUB_H
 #define BOARD_X86_STUB_H
 

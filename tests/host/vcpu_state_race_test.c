@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: TBD */
+/* SPDX-License-Identifier: BSD-3-Clause */
 #include <stdatomic.h>
 #include <stdio.h>
 #include <threads.h>

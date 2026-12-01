@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: TBD */
+/* SPDX-License-Identifier: BSD-3-Clause */
 #ifndef HV_VGIC_V3_MMIO_H
 #define HV_VGIC_V3_MMIO_H
 

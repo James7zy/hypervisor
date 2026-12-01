@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: TBD
+# SPDX-License-Identifier: BSD-3-Clause
 arch-objs := \
     arch/arm64/boot/head.o \
     arch/arm64/boot/vectors.o \

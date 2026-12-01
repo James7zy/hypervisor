@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: TBD */
+/* SPDX-License-Identifier: BSD-3-Clause */
 #ifndef BOARD_QEMU_VIRT_H
 #define BOARD_QEMU_VIRT_H
 

@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: TBD */
+/* SPDX-License-Identifier: BSD-3-Clause */
 /* EL1 vector table for the M2.5 timer SVM guest. The guest runs at EL1h
  * (SP_EL1), so the forwarded virtual timer IRQ enters at offset 0x280
  * (Current EL with SP_ELx, IRQ). Every other vector reports an exception. */

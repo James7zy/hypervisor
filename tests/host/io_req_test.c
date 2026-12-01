@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: TBD */
+/* SPDX-License-Identifier: BSD-3-Clause */
 /*
  * HV-025a host test: ACRN-compatible io_req page layout and slot state
  * machine. The page is the guest-visible ABI, so offsets are pinned here as

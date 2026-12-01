@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: TBD
+# SPDX-License-Identifier: BSD-3-Clause
 # Integration test: boot the hypervisor with one or two bare-metal SVM guests
 # in QEMU and check that every line of an expect file appears in the output
 # (fixed-string match, order-independent). Optional SVM_FORBID names forbidden markers.

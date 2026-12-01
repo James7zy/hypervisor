@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: TBD */
+/* SPDX-License-Identifier: BSD-3-Clause */
 /*
  * SVM case "mmio_isv0_hold" (HV-023a): VM0's role in the dual-VM check.
  *

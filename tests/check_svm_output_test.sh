@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: TBD
+# SPDX-License-Identifier: BSD-3-Clause
 set -eu
 TMP=$(mktemp -d)
 trap 'rm -rf "${TMP}"' EXIT HUP INT TERM

@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: TBD */
+/* SPDX-License-Identifier: BSD-3-Clause */
 /*
  * Shared runtime for the bare-metal SVM test guests (tests/svm/cases/<case>.c).
  *

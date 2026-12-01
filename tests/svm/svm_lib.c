@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: TBD */
+/* SPDX-License-Identifier: BSD-3-Clause */
 #include "svm_lib.h"
 
 #define UART_BASE     0x09000000UL

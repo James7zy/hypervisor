@@ -1,4 +1,5 @@
 #!/bin/sh
+# SPDX-License-Identifier: BSD-3-Clause
 set -eu
 
 # Boot either a bare-metal SVM test guest or an unmodified arm64 Linux Image.

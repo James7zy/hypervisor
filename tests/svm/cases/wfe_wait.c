@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: TBD */
+/* SPDX-License-Identifier: BSD-3-Clause */
 /* Diagnostic only: QEMU 9.2.4 does not trap WFE. On svm_ctxsw's shared
  * pCPU the queued secondary cannot run: expect an external timeout after
  * CPU_ON, not DONE. See docs/debug/m11-c-survivor-freeze.md. Not a gate.

@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: TBD */
+/* SPDX-License-Identifier: BSD-3-Clause */
 #ifndef HV_INCLUDE_HYPERCALL_H
 #define HV_INCLUDE_HYPERCALL_H
 

@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: BSD-3-Clause
 """双 Linux 共享 pCPU 的 SYSTEM_OFF 回归；输入镜像沿用 run-qemu.sh 环境变量。"""
 import argparse
 import codecs

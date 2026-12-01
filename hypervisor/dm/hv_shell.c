@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: TBD */
+/* SPDX-License-Identifier: BSD-3-Clause */
 /*
  * Hypervisor debug shell -- see hv_shell.h for the console-ownership contract.
  *

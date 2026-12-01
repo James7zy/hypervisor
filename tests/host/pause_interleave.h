@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: TBD */
+/* SPDX-License-Identifier: BSD-3-Clause */
 #ifndef HOST_PAUSE_INTERLEAVE_H
 #define HOST_PAUSE_INTERLEAVE_H
 

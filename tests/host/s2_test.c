@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: TBD */
+/* SPDX-License-Identifier: BSD-3-Clause */
 /*
  * Stage-2 table pool + map/unmap/protect (HV-011 T1). Everything the guest
  * sees about a Stage-2 mapping is a descriptor in memory, so the whole API is

@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: TBD */
+/* SPDX-License-Identifier: BSD-3-Clause */
 /* HV-019: the SPI waiting set (see spi_q.h). */
 #include <types.h>
 #include <spi_q.h>

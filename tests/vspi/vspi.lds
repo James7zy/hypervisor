@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: BSD-3-Clause */
 OUTPUT_FORMAT("elf64-littleaarch64")
 ENTRY(_start)
 /* Separate ELF permissions; the bare-metal loader still consumes the .bin. */

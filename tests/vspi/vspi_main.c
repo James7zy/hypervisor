@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: TBD */
+/* SPDX-License-Identifier: BSD-3-Clause */
 /* Guest-observable static vSPI regression; no EL2 private-state seam. */
 typedef unsigned int u32;
 typedef unsigned long u64;

@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: TBD */
+/* SPDX-License-Identifier: BSD-3-Clause */
 /*
  * Stage-2 table pool and descriptor encoder (HV-011 G1/G2). Pure C, but the
  * descriptor format is the ARMv8-A stage-2 one; nothing here reads a register

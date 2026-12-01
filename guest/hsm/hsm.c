@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0
+// SPDX-License-Identifier: GPL-2.0-only
 /*
  * HSM-001/002: acrn_hsm-style character device. The DM reaches EL2 only
  * through this module; it exposes the ABI version and the static-model VM

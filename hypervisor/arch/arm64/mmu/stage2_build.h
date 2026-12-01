@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: TBD */
+/* SPDX-License-Identifier: BSD-3-Clause */
 #ifndef ARM64_STAGE2_BUILD_H
 #define ARM64_STAGE2_BUILD_H
 

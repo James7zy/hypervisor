@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: TBD */
+/* SPDX-License-Identifier: BSD-3-Clause */
 /*
  * SVM case "psci" (m11-pre-b): the completed PSCI/SMCCC interface surface,
  * asserted from the guest over the hvc conduit.

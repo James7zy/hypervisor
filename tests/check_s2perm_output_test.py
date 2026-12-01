@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: TBD
+# SPDX-License-Identifier: BSD-3-Clause
 """check_s2perm_output 的正/反日志自检，不启动 QEMU。"""
 from check_s2perm_output import check
 

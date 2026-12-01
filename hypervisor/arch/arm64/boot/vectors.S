@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: TBD */
+/* SPDX-License-Identifier: BSD-3-Clause */
 /* EL2 vector table. M0: every entry funnels into panic_vector. */
 
     .macro VECTOR_ENTRY label

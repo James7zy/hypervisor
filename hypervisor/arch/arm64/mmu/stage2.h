@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: TBD */
+/* SPDX-License-Identifier: BSD-3-Clause */
 #ifndef ARCH_STAGE2_H
 #define ARCH_STAGE2_H
 

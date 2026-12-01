@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: TBD */
+/* SPDX-License-Identifier: BSD-3-Clause */
 /* T1 behavioral regression: real sched/vm/hypercall, only hardware replaced. */
 #include <setjmp.h>
 #include <sched.h>

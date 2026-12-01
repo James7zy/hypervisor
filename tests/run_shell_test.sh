@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: TBD
+# SPDX-License-Identifier: BSD-3-Clause
 # Integration test: drive the EL2 shell (hypervisor/dm/hv_shell.c) over the
 # physical console and check every command's output.
 #

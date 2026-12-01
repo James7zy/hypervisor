@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: TBD */
+/* SPDX-License-Identifier: BSD-3-Clause */
 /*
  * irq_handler_asm.S — EL2 physical-IRQ entry (Lower EL AArch64 IRQ, +0x480).
  *

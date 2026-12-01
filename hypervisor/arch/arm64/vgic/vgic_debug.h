@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: TBD */
+/* SPDX-License-Identifier: BSD-3-Clause */
 #ifndef ARCH_VGIC_DEBUG_H
 #define ARCH_VGIC_DEBUG_H
 

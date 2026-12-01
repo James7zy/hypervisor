@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: BSD-3-Clause
 choice
     prompt "Target board"
     default BOARD_QEMU_VIRT

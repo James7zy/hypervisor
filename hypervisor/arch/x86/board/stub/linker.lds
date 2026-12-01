@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: TBD */
+/* SPDX-License-Identifier: BSD-3-Clause */
 /* x86 link-check stub: no asm entry, so the ELF entry is hypervisor_main. */
 OUTPUT_FORMAT("elf64-x86-64")
 ENTRY(hypervisor_main)

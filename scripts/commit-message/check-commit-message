@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: BSD-3-Clause
 # Validate a commit message against scripts/commit-message/commit-message.md.
 # Usage: check-commit-message [message-file]   (no file: the HEAD commit message)
 set -u
