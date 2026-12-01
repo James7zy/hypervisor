@@ -74,8 +74,9 @@ graph LR
 
 ## Consequences
 
-- **LICENSE 必须先定**：本仓库 LICENSE 还是 `TBD`（`docs/`），vendor BSD-3 代码前必须先
-  定许可并保留归属；这是 vendor 动作的硬前置条件，不是"以后再说"。
+- **LICENSE 必须先定**：vendor BSD-3 代码前必须先定许可并保留归属；这是 vendor 动作的硬
+  前置条件。2026-12-01 已由 ADR-0031 定为 BSD-3-Clause，vendor 文件放 `third_party/acrn/`
+  并登记进根目录 `NOTICE`。
 - **ACRN 上游会漂**：vendor 时钉 commit 哈希（与 guest 镜像同一纪律）。
 - **MMIO 转发有代价**：每次设备 MMIO 多一次环交互与上下文切换；哪些设备留在 EL2
   （vGIC、可能的早期串口）由各自的消费者决定，ADR 逐项记。

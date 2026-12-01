@@ -1,0 +1,20 @@
+hypervisor
+Copyright (c) 2026, the hypervisor project contributors
+
+Licensing (see docs/adr/0031-repository-license.md)
+  - Everything is BSD-3-Clause (LICENSE) unless a file's SPDX header says
+    otherwise.
+  - guest/hsm/ is a Linux kernel module and is GPL-2.0-only.
+    guest/hsm/hsm_uapi.h is dual-licensed GPL-2.0-only OR BSD-3-Clause so
+    that BSD-3-Clause user space (the Device Model) can include it.
+
+Project ACRN
+  https://github.com/projectacrn/acrn-hypervisor
+  Copyright (C) Intel Corporation. BSD-3-Clause.
+
+  The design follows Project ACRN, and some interfaces mirror ACRN
+  definitions, e.g. the io_req shared-page layout in
+  hypervisor/include/io_req.h follows ACRN's acrn_io_request contract.
+  No ACRN source file is vendored yet. Files vendored later go under
+  third_party/acrn/, keep their original copyright headers, and are listed
+  here with the upstream commit they were taken from.
