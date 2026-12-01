@@ -18,6 +18,7 @@
 #include <linux/mutex.h>
 #include <linux/of.h>
 #include <linux/of_irq.h>
+#include <linux/slab.h>
 #include <linux/string.h>
 #include <linux/uaccess.h>
 #include <linux/wait.h>
@@ -575,6 +576,114 @@ static long hsm_mem_region(struct hv_hsm_mem_region *r)
     return -EINVAL;
 }
 
+/*
+ * ADR-0038: guest RAM a device model supplies to a post-launched VM. One
+ * record per VM; the pages stay pinned until the VM's DESTROY succeeds --
+ * releasing them while its second stage still maps them would hand the
+ * Service VM pages another VM can write. mem_lock orders after
+ * consumer.lock (DESTROY holds both).
+ */
+#define HSM_MEMSEG_VMS 8U
+static DEFINE_MUTEX(mem_lock);
+static struct {
+    struct page **pages;
+    unsigned long npages;
+} memseg[HSM_MEMSEG_VMS];
+
+static void hsm_memseg_unpin(struct page **pages, unsigned long n)
+{
+    unpin_user_pages_dirty_lock(pages, n, true);
+    kvfree(pages);
+}
+
+/* Under mem_lock; after the VM is gone from the hypervisor. */
+static void hsm_memseg_release(unsigned int vmid)
+{
+    if (vmid >= HSM_MEMSEG_VMS || memseg[vmid].pages == NULL)
+        return;
+    hsm_memseg_unpin(memseg[vmid].pages, memseg[vmid].npages);
+    memseg[vmid].pages = NULL;
+    memseg[vmid].npages = 0;
+}
+
+static long hsm_set_memseg(const struct hv_hsm_memseg *m)
+{
+    const u64 prot = HV_HSM_MEM_OP_MAP | HV_HSM_HC_MEM_R | HV_HSM_HC_MEM_W |
+                     HV_HSM_HC_MEM_X;
+    unsigned long n, i, mapped = 0;
+    struct page **pages;
+    long rc = 0;
+    int got;
+
+    /* Trust boundary: everything below is the caller's to choose. */
+    if (m->vmid >= HSM_MEMSEG_VMS || m->attr != 0 || m->len == 0 ||
+        m->len > (1ULL << 30) ||
+        ((m->user_vm_pa | m->vma_base | m->len) & (PAGE_SIZE - 1)) != 0 ||
+        m->vma_base + m->len < m->vma_base ||
+        m->user_vm_pa + m->len < m->user_vm_pa)
+        return -EINVAL;
+    n = (unsigned long)(m->len >> PAGE_SHIFT);
+
+    mutex_lock(&mem_lock);
+    if (memseg[m->vmid].pages != NULL) {
+        rc = -EBUSY;                /* ponytail: one region per VM */
+        goto out;
+    }
+    pages = kvmalloc_array(n, sizeof(*pages), GFP_KERNEL);
+    if (pages == NULL) {
+        rc = -ENOMEM;
+        goto out;
+    }
+    got = pin_user_pages_fast((unsigned long)m->vma_base, (int)n,
+                              FOLL_WRITE | FOLL_LONGTERM, pages);
+    if (got < 0 || (unsigned long)got != n) {
+        if (got > 0)
+            unpin_user_pages(pages, (unsigned long)got);
+        kvfree(pages);
+        rc = got < 0 ? got : -EFAULT;
+        goto out;
+    }
+
+    /* One hypercall per run of pages contiguous in this VM's GPA space (the
+     * hypervisor translates every page itself); the target is
+     * CREATED (never run) or paused and quiesced -- EBUSY is a failure. */
+    for (i = 0; i < n && rc == 0; ) {
+        phys_addr_t pa = page_to_phys(pages[i]);
+        unsigned long j = i + 1;
+
+        while (j < n && page_to_phys(pages[j]) == pa + (j - i) * PAGE_SIZE)
+            j++;
+        rc = hsm_errno(hsm_hvc5(HV_HSM_HC_VM_MEM_REGION, m->vmid, prot,
+                                m->user_vm_pa + i * PAGE_SIZE, pa,
+                                (j - i) * PAGE_SIZE, NULL));
+        if (rc == 0)
+            mapped = j;
+        i = j;
+    }
+    if (rc != 0) {
+        /* All or nothing. If even the rollback fails, the VM may still
+         * reach those pages: keep them pinned (leak), never hand them back. */
+        if (mapped != 0 &&
+            hsm_hvc5(HV_HSM_HC_VM_MEM_REGION, m->vmid, HV_HSM_MEM_OP_UNMAP,
+                     m->user_vm_pa, 0, mapped * PAGE_SIZE, NULL) != 0) {
+            pr_warn("hsm: vm%u memseg rollback failed; %lu pages kept pinned\n",
+                    m->vmid, n);
+            /* Still the VM's: recorded, so its DESTROY releases them (and
+             * a second SET_MEMSEG is refused meanwhile). */
+            memseg[m->vmid].pages = pages;
+            memseg[m->vmid].npages = n;
+            goto out;
+        }
+        hsm_memseg_unpin(pages, n);
+        goto out;
+    }
+    memseg[m->vmid].pages = pages;
+    memseg[m->vmid].npages = n;
+out:
+    mutex_unlock(&mem_lock);
+    return rc;
+}
+
 static long hsm_gpa2hpa(struct hv_hsm_gpa2hpa *q)
 {
     u64 hpa = 0;
@@ -704,8 +813,14 @@ static long hsm_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
              * so no ATTACH slips in between. */
             if (mutex_lock_interruptible(&consumer.lock))
                 return -ERESTARTSYS;
+            mutex_lock(&mem_lock);
             rc = consumer.running && consumer.vmid == vmid ? -EBUSY :
                  hsm_errno(hsm_hvc(id, vmid, &unused));
+            /* ADR-0038: its RAM is the Service VM's again only now that
+             * the VM -- and its second stage -- is gone. */
+            if (rc == 0 && cmd == HV_HSM_IOCTL_VM_DESTROY)
+                hsm_memseg_release(vmid);
+            mutex_unlock(&mem_lock);
             mutex_unlock(&consumer.lock);
             return rc;
         }
@@ -758,6 +873,13 @@ static long hsm_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
         if (copy_from_user(&r, (void __user *)arg, sizeof(r)))
             return -EFAULT;
         return hsm_mem_region(&r);
+    }
+    case HV_HSM_IOCTL_SET_MEMSEG: {
+        struct hv_hsm_memseg m;
+
+        if (copy_from_user(&m, (void __user *)arg, sizeof(m)))
+            return -EFAULT;
+        return hsm_set_memseg(&m);
     }
     case HV_HSM_IOCTL_GPA2HPA: {
         struct hv_hsm_gpa2hpa q;
@@ -930,6 +1052,10 @@ static void __exit hsm_exit(void)
          * page (leak) rather than corrupt the target. */
         pr_warn("hsm: unload with an io_req outstanding; page kept\n");
         mutex_unlock(&consumer.lock);
+        for (unsigned int v = 0; v < HSM_MEMSEG_VMS; v++)
+            if (memseg[v].pages != NULL)
+                pr_warn("hsm: vm%u's %lu RAM pages kept pinned\n", v,
+                        memseg[v].npages);
         return;
     }
     if (consumer.page != NULL) {
@@ -942,6 +1068,23 @@ static void __exit hsm_exit(void)
     }
     consumer.running = false;
     mutex_unlock(&consumer.lock);
+
+    /* ADR-0038: a VM that still exists may still reach its RAM -- keep
+     * those pages pinned (leak) rather than give them back. */
+    mutex_lock(&mem_lock);
+    for (unsigned int v = 0; v < HSM_MEMSEG_VMS; v++) {
+        u64 state = 0;
+
+        if (memseg[v].pages == NULL)
+            continue;
+        if (hsm_hvc(HV_HSM_HC_VM_QUERY, v, &state) == 0 &&
+            HV_HSM_VM_QUERY_LC(state) == 0)
+            hsm_memseg_release(v);
+        else
+            pr_warn("hsm: vm%u still exists; its %lu RAM pages kept pinned\n",
+                    v, memseg[v].npages);
+    }
+    mutex_unlock(&mem_lock);
 }
 
 module_init(hsm_init);
