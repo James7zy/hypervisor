@@ -136,3 +136,5 @@ was first described in a spec. ADRs are the durable, indexed source of truth for
 | [0031](0031-repository-license.md) | 仓库许可证：BSD-3-Clause，HSM 内核模块 GPL-2.0-only | Accepted (H-180);了结 0024 的许可前置 |
 | [0032](0032-multi-arch-targets-and-selection.md) | 多架构目标：ARM64 主线、AMD 第二、Intel 最后；编译期选择后端 | Accepted (H-206);修订 0015、0016 |
 | [0033](0033-generic-virq-core.md) | 通用 virq 核心：通用层管“线”，arch 管“控制器” | Accepted (H-218);取代 0010 |
+| [0034](0034-arch-neutral-hypercall-abi.md) | 公共 hypercall ABI 去架构语义 | Accepted (H-207) |
+| [0035](0035-abi-v1-freeze.md) | 公共 ABI v1 冻结：版本号与兼容规则 | Accepted (H-158);修订 0022 |

@@ -1,0 +1,82 @@
+# 公共 ABI v1 冻结：版本号与兼容规则
+
+> **Status:** Accepted（架构师，2026-12-01）。**归属:** XL-005（[H-158](https://linear.app/jamestam/issue/H-158)），
+> 批次 HSM-Core。**前提:** [[0022-hypercall-abi-vendor-range-table-dispatch]]、[[0034-arch-neutral-hypercall-abi]]。
+> 修订 0022 的“0.x minor 不承诺兼容”。
+
+hypervisor、HSM 与用户态 DM 之间有三块共享契约：hypercall（调用号、参数、返回字、错误码）、io_req 共享页
+布局、HSM 的 ioctl 接口。0.x 期间每个切片都可能改它们（ADR-0022 只承诺“号码只增不改”）。XL-010 已把架构
+语义从这三块里拿掉；DM-Core 即将开工，DM 代码一旦写起来，契约再变就要三层一起返工。所以要在 DM 开工前
+把版本号和兼容规则定下来。
+
+**Decision:** hypercall `HC_VERSION` 返回 **1.0**（`major << 16 | minor`），三块契约共用这一个版本号。
+同一 major 内，已发布的东西不改、不删、不复用，只能追加，追加时 minor 加一。HSM 在加载时查 major，
+不是 1 就拒绝加载；它向用户态报告的 minor 取 hypervisor 与自己两者中较小的那个。
+
+```mermaid
+sequenceDiagram
+    participant D as DM（用户态）
+    participant M as HSM（Service VM 内核）
+    participant H as hypervisor
+    M->>H: HC_VERSION
+    H-->>M: 1.0
+    alt major != HV_HSM_ABI_MAJOR
+        M-->>M: 拒绝加载（-EPROTONOSUPPORT）
+    else major 相同
+        D->>M: HV_HSM_IOCTL_VERSION
+        M-->>D: 1.min(hv minor, HSM minor)（DM 按它判断可用的调用）
+    end
+```
+
+## v1 冻结的内容
+
+| 契约 | 冻结的内容 | 来源 |
+|---|---|---|
+| hypercall 号 | `HC_NR(module, index)`：`0x0000` VERSION、`0x0100..0102` VM_QUERY/PAUSE/RESUME、`0x0200..0201` IO_REQ_PAGE/DONE、`0x0300..0301` MEM_REGION/GPA2HPA、`0x0401` IRQ_OWNER_QUERY、`0x0402` VM_IRQLINE、`0x0404..0405` PTDEV_ASSIGN/RELEASE | `hypervisor/include/hypercall.h` |
+| 保留号 | `0x0400`（已退役，永不复用）、`0x0403`（INJECT_MSI，形状已定、未实现） | 同上 |
+| 参数与返回 | 各调用的参数位置、位域（如 MEM_REGION 的 `op|R|W|X|memtype`）、返回字编码；返回字只能追加新位 | ADR-0022、0034 |
+| 错误码 | `0` / `-1` EINVAL / `-2` EPERM / `-3` ENOSYS / `-4` ENODEV / `-5` EBUSY；只能追加 | `hypercall.h` |
+| io_req 页 | ACRN `acrn_io_request` 布局：每槽 256 字节、槽号即 vCPU 号、16 槽一页；`type` MMIO=1；`mmio` 的 direction/address/size/value 在偏移 64/72/80/88，方向 READ=0/WRITE=1；状态 PENDING=0/COMPLETE=1/PROCESSING=2/FREE=3；`processed` 在偏移 136 | `io_req.h` 的 `_Static_assert` |
+| upcall | Service VM 设备树里 `compatible = "hyper,hsm"` 节点的第一个中断：有新请求时 hypervisor 拉它（脉冲） | HSM-007/ARM |
+| HSM ioctl | magic `'H'`；契约内的编号 0（VERSION）、1–3、5（STOP）、7、8、10–16；各结构体布局只用 `unsigned int` / `unsigned long long` 与显式填充，只支持 64 位用户态（没有 compat_ioctl） | `guest/hsm/hsm_uapi.h` |
+| 测试专用（不属于契约，号码保留） | ioctl 4（内核模式 START）、6（IO_PROBE）、9（MEM_CHECK）；`HV_HSM_IO_TEST_IPA`、`*_MAGIC`、`HV_HSM_MEM_IPA`；hypercall `0x0001` | 以后可改可删，不算 major 变更 |
+
+各架构把调用号放到线上的方式（arm64 为 `0x87000000 | nr`，见 ADR-0034）**不属于 v1 契约**，由 arch 自己定，
+可以单独迁移。已知 arm64 的 `0x87` 不合规：它的 owner 号是 7（保留段），厂商 hypervisor 段是 6（`0x86000000`），
+ADR-0022 称其为“vendor 段”是错的。迁移是安全的：旧 HSM 的 VERSION 调用会得到 NOT_SUPPORTED，于是拒绝加载，
+不会静默错号。迁移连同 PSCI_FEATURES 不报告调用约定版本查询（Linux 因此认为没有 1.1 调用通道）一起记为
+arm64 的调用约定合规缺口（HV-005/ARM-b，[H-244](https://linear.app/jamestam/issue/H-244)），在 RK3588 或任何与其他
+hypervisor 服务共存的场景之前处理。
+
+## 兼容规则
+
+1. **minor 追加**：新调用、新 ioctl、返回字新位、新错误码、结构体尾部新字段（同时加大 ioctl 的 size）
+   都只加 minor。DM 用 HSM 报告的 `minor >= N` 判断能否使用某个新调用——HSM 报告的是自己也支持的 minor，
+   所以旧 HSM 跑在新 hypervisor 上时 DM 不会去调 HSM 没有的 ioctl；hypervisor 对不认识的调用号返回 ENOSYS。
+2. **major 变更**：改号、改参数含义、删除调用、改 io_req 布局、改已有结构体，都是 major 变更，
+   必须写新 ADR。HSM 按 major 拒绝加载，不做跨 major 兼容。
+3. **公共契约不出现架构术语**：hypercall 头、HSM uapi 头与本 ADR 不用任何中断控制器或调用约定特有的
+   词（清单即 `check-arch-boundary.sh` 的 gic-terms 规则）。通用代码由该脚本守住；uapi 头的注释靠评审守住。
+
+## Considered Options
+
+- **一个版本号覆盖三块契约（选中）**：三块总是一起演进（新调用通常配一个新 ioctl），分开计数只会多出
+  组合矩阵。ACRN 同样只有一个 hypervisor API 版本。
+- **hypercall、io_req、uapi 各自版本化**：否决。现在没有任何一块会单独发布；拆开后 DM 要同时比对三个版本。
+- **冻结前先补 MSI、错误/超时语义**：否决。MSI 号已保留、形状已定；超时与 DM 崩溃恢复是 DM-001/DM-010
+  的事，冻结不等它们，届时按 minor 追加。
+- **v1 以后不再接受 HSM 与 hypervisor major 不同**：选中（HSM 加载时检查）。DM 只与 HSM 对话，不直接查
+  hypervisor，所以只需要在 HSM 这一处检查。
+
+## Consequences
+
+- **0.x 时代结束**：此后改已有调用就是 major 变更，代价高；新需求一律设计成追加。
+- **测试期望固定在 1.0**：host、SVM hcall 场景与 Linux gate 都断言 1.0；以后加 minor 时这三处一起改。
+- **端到端用例**（Linux gate，XL-005）：VM1 两个 vCPU 同时访问 MMIO，覆盖 trap → io_req → upcall → HSM →
+  用户态 DM → COMPLETE → DONE → vCPU 恢复整条链路，DM 必须答完 32 个请求并看到两个槽。它不断言两个请求
+  在时间上真正重叠（TCG 下很可能重叠，但不保证）。
+- **已知缺口不阻塞冻结**：DM 崩溃后请求无主（HSM-007/通用 的 ponytail，DM-001）、设备级直通归属
+  （HSM-009）、MSI（`0x0403`）——都能按 minor 追加解决；arm64 线上编码不合规（见上）不在契约内。
+- **HSM 加载时发 hypervisor 调用**：下面没有 hypervisor 时加载会出错；本应先查 arm64 的调用通道，但受上面的
+  PSCI_FEATURES 缺口限制，`hsm.c` 处有 `ponytail:`。
+- **AMD/Intel**：复用同一套号码与 uapi，只实现自己的陷入编码；不需要新 ADR。
