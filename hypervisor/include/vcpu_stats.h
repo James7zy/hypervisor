@@ -18,6 +18,7 @@ enum vcpu_exit_reason {
     VCPU_EXIT_DABT,
     VCPU_EXIT_IABT,
     VCPU_EXIT_OTHER,
+    VCPU_EXIT_SERROR,    /* EC 0x2F, lower-EL SError (HV-041) */
     VCPU_EXIT_COUNT
 };
 
@@ -35,6 +36,6 @@ struct vcpu_stats {
 enum vcpu_exit_reason vcpu_exit_reason(u32 ec);
 
 #define VCPU_STATS_HEADER \
-    "VM VCPU WFX HVC SMC SYS DABT IABT OTHER MMIO IRQH IRQS SPI MAINT KICK"
+    "VM VCPU WFX HVC SMC SYS DABT IABT OTHER SERR MMIO IRQH IRQS SPI MAINT KICK"
 
 #endif /* HV_VCPU_STATS_H */

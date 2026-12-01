@@ -202,7 +202,7 @@ static void cmd_stats(const char *arg)
         for (u32 j = 0U; j < (u32)VCPUS_PER_VM; j++) {
             const struct vcpu_stats *s = &vm[i].vcpu[j].stats;
 
-            printk("%u %u %u %u %u %u %u %u %u %u %u %u %u %u %u\n",
+            printk("%u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u\n",
                    (unsigned)i, (unsigned)j,
                    (unsigned)__atomic_load_n(&s->exits[VCPU_EXIT_WFX],
                                              __ATOMIC_RELAXED),
@@ -217,6 +217,8 @@ static void cmd_stats(const char *arg)
                    (unsigned)__atomic_load_n(&s->exits[VCPU_EXIT_IABT],
                                              __ATOMIC_RELAXED),
                    (unsigned)__atomic_load_n(&s->exits[VCPU_EXIT_OTHER],
+                                             __ATOMIC_RELAXED),
+                   (unsigned)__atomic_load_n(&s->exits[VCPU_EXIT_SERROR],
                                              __ATOMIC_RELAXED),
                    (unsigned)__atomic_load_n(&s->mmio, __ATOMIC_RELAXED),
                    (unsigned)__atomic_load_n(&s->virq_hw, __ATOMIC_RELAXED),

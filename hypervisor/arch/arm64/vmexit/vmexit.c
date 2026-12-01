@@ -358,6 +358,27 @@ static void park_current_vcpu(void)
     hv_restore();   /* unwind to this pCPU's run loop; never erets back */
 }
 
+/* HV-041: a lower-EL SError or AArch32 entry (vectors.S). Same rule as an
+ * unknown EC: the guest loses its own vCPU, the pCPU keeps scheduling.
+ * ponytail: blames whichever vCPU is current. EL2 never unmasks PSTATE.A,
+ * so an SError pending across a switch (or raised by EL2 itself) lands on
+ * the NEXT guest's eret. QEMU raises none; fix on real RAS hardware (dsb +
+ * brief A-unmask at exit, or esb) with XL-007. */
+void handle_lower_park(u64 esr, u64 elr) __attribute__((noreturn));
+void handle_lower_park(u64 esr, u64 elr)
+{
+    u32 ec = (u32)(esr >> 26) & 0x3FU;
+    struct vcpu *v = current_vcpu();
+
+    v->stats.exits[vcpu_exit_reason(ec)]++;
+    printk("[hv] lower-EL exception: vm=%u vcpu=%u pcpu=%u ec=0x%x esr=0x%lx "
+           "elr=0x%lx serror=%u: vCPU parked\n",
+           (unsigned)v->owner->id, (unsigned)v->vcpu_idx,
+           (unsigned)current_vcpu_id(), (unsigned)ec, esr, elr,
+           (unsigned)v->stats.exits[VCPU_EXIT_SERROR]);
+    park_current_vcpu();
+}
+
 void handle_exit(struct arch_regs *regs, u64 esr)
 {
     u32 ec = (u32)(esr >> 26) & 0x3FU;

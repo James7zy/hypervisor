@@ -14,6 +14,7 @@ enum vcpu_exit_reason vcpu_exit_reason(u32 ec)
     case 0x18U: return VCPU_EXIT_SYS;
     case 0x20U: return VCPU_EXIT_IABT;
     case 0x24U: return VCPU_EXIT_DABT;
+    case 0x2FU: return VCPU_EXIT_SERROR;
     default:    return VCPU_EXIT_OTHER;
     }
 }
