@@ -1,6 +1,6 @@
 # Scope the vGICv3 to one cpu0 redistributor, one list register, Group 1
 
-> **Status:** Accepted. **Milestone:** M2 (interface) / M3.2 (GICD/GICR emulation).
+> **Status:** Superseded by [[0033-generic-virq-core]] (2026-12-01). **Milestone:** M2 (interface) / M3.2 (GICD/GICR emulation).
 
 The GICv3 architecture is large: up to 16 list registers per CPU interface, a
 redistributor per PE, and two interrupt groups. A faithful vGIC would model all
