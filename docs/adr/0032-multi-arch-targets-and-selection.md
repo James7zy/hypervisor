@@ -59,10 +59,10 @@ flowchart TB
 | 位置 | 残留 | 处理 |
 |---|---|---|
 | ~~`common/vm/vcpu_stats.c`、`include/vcpu_stats.h`~~ | ~~按 ESR_EL2.EC 分类退出原因~~ | **已解决（2026-12-01，HV-043）**：EC 表移入 `arch/arm64/vmexit/exit_reason.c`；边界脚本新增 `gic-terms` 规则挡住回归，其余残留以带票号的临时豁免登记 |
-| `include/hypercall.h` | ID 空间取自 SMCCC vendor 号段；`INJECT_IRQ` 写 SPI 32..1019；INTID 所有权 | XL-010：ABI 去 ARM 化（中性 virq 号、x86 用 vmcall 约定） |
+| `include/hypercall.h` | ID 空间取自 SMCCC vendor 号段；`INJECT_IRQ` 写 SPI 32..1019；INTID 所有权 | XL-010：ABI 去 ARM 化（中性 virq 号、x86 用 vmcall 约定）——✅ ADR-0034（2026-12-01） |
 | `common/irq/spi_q.c`、`include/spi_q.h` | “单个 SPI LR”的等待集合 | HV-042/通用：并入通用 virq 核心 |
 | `include/vm.h` 注释、`vm_arch_inject_irq` | ~~vGIC/SPI 措辞~~（HV-043 已改为中性描述）；注入钩子与 `vcpu_arch_inject_irq` 重复 | HV-042/通用（合并钩子） |
-| `include/hypercall.h`、`common/irq/intid_owner.*` | `HC_INTID_*`、INTID 所有权表（`gic-terms` 临时豁免） | XL-010 |
+| `include/hypercall.h`、`common/irq/intid_owner.*` | `HC_INTID_*`、INTID 所有权表（`gic-terms` 临时豁免） | XL-010——✅ 已改名 `irq_owner` / `HC_IRQ_OWNER_*`，豁免删除（ADR-0034） |
 
 ## Considered Options
 

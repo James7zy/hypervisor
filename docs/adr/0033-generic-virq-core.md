@@ -114,4 +114,6 @@ sequenceDiagram
 - `intid_owner` 管的是物理中断所有权，概念通用，但号段（1024 个 INTID）是 GIC 的；随 XL-010
   改成中性的物理中断号再定上限。
 - `HC_VM_INJECT_IRQ` 的参数从“SPI INTID”改为“virq 号”属于 ABI 变化，归 XL-010 冻结 v1 时处理。
+  **已完成（2026-12-01，ADR-0034）**：退役 `HC_VM_INJECT_IRQ`，新增 `HC_VM_IRQLINE(vmid, virq, op)`；
+  所有权表改名 `irq_owner`。
 - ADR-0010 的剩余约束（只用 Group 1）由 HV-042/ARM 的 spec 继承；本 ADR 不改变它。

@@ -1,0 +1,84 @@
+# 公共 hypercall ABI 去架构语义：调用号、中断线、内存属性
+
+> **Status:** Accepted（架构师，2026-12-01）。**归属:** XL-010（[H-207](https://linear.app/jamestam/issue/H-207)），
+> 批次 HSM-Core。**前提:** [[0032-multi-arch-targets-and-selection]]、[[0033-generic-virq-core]]。
+> 阻塞 XL-005（ABI v1 冻结）。
+
+HV↔HSM↔DM 的 ABI 在 v1 冻结（XL-005）之前还带着 ARM 语义：通用头 `include/hypercall.h` 写死了
+SMCCC 的 vendor 基址 `0x87000000`；`HC_VM_INJECT_IRQ` 的参数是“GIC SPI INTID”、只有边沿脉冲；
+`HC_VM_MEM_REGION` 只有一个只读位；物理中断所有权表叫 `intid_owner`、取值范围是 GIC 的。冻结之后
+再改，三层都要返工，AMD（VMMCALL、vIOAPIC/GSI、NPT 内存类型）也接不进来。
+
+**Decision:** 通用层只认“调用号”和架构无关的语义；每个架构负责把自己的陷入编码翻成调用号、把
+virq 号映射到本架构的中断线、把内存类型映射到本架构的页表属性。
+
+1. **调用号**：`HC_NR(module, index) = module << 8 | index`（16 位），通用的分发表、角色检查、
+   错误码只用它。陷入编码在 `arch/*/include/arch/hypercall.h`：arm64 = SMCCC vendor 号
+   `0x87000000 | nr`（**线上值不变**）；AMD = `VMMCALL`、Intel = `VMCALL`，调用号放 RAX（各自批次实现）。
+2. **中断**（对齐 ACRN HSM 的 `set_irqline` / `inject_msi`）：
+   - 新增 `HC_VM_IRQLINE`（nr `0x0402`）：a1 = vmid，a2 = virq（该 VM 的 virq 号；arm64 上就是
+     SPI 号 32..1019，映射由 `vm_arch_virq_route` 决定），a3 = op：0 拉低、1 拉高、2 脉冲。
+     电平操作走 `virq_set_level`，脉冲走 `virq_pulse`；未认领的线由第一个使用者按它的用法
+     （电平/边沿）认领。
+   - `HC_VM_INJECT_IRQ`（`0x0400`）**退役**：从分发表删除（返回 `HC_ENOSYS`），号码永不复用。
+   - `HC_VM_INJECT_MSI`（`0x0403`，a1 = vmid，a2 = addr，a3 = data）**只保留号码**：没有架构实现
+     之前不进分发表（`HC_ENOSYS`）。ARM 的 MSI 要 ITS，不在本 ADR 范围。
+   - `HC_INTID_QUERY`（`0x0401`）改名 `HC_IRQ_OWNER_QUERY`，号码与语义不变，参数是“物理中断号”。
+3. **内存属性**：`HC_VM_MEM_REGION` 的 a2 = `op[1:0] | R(bit2) | W(bit3) | X(bit4) | memtype[6:5]`，
+   memtype：0 = WB，1 = DEVICE（UC），2 = WC。MAP 与 PROTECT 必须带 R；UNMAP 的属性位必须为 0。
+   旧的“只读位”就是 bit2，所以 PROTECT 只读的写法不变；MAP 不再默认 RW。arm64 映射：
+   R/W → S2AP，缺 X → XN，WB / DEVICE / WC → Normal-WB / Device-nGnRE / Normal-NC。
+4. **物理中断所有权表**改名 `irq_owner`（`IRQ_OWNER_*`），号段上限仍是 1024，属于“物理中断号”
+   而非 GIC INTID；`check-arch-boundary.sh` 里为 XL-010 留的 gic-terms 豁免全部删除，并把
+   `SMCCC` 加进该规则，通用代码不再出现 `SMCCC`、`SPI`、`INTID`。
+5. **版本**：`HC_VERSION` 0.4 → **0.5**。v1 冻结仍是 XL-005 的事；本 ADR 的两片都在 0.5 内。
+
+```mermaid
+flowchart LR
+    subgraph arm64["arm64 陷入"]
+        H["HVC fid = 0x87000000 | nr"] --> N
+    end
+    subgraph x86["AMD / Intel（以后）"]
+        V["VMMCALL / VMCALL，RAX = nr"] --> N
+    end
+    N["调用号 nr"] --> D["hypercall_dispatch（通用）"]
+    D --> L["HC_VM_IRQLINE：virq_set_level / virq_pulse"]
+    D --> M["HC_VM_MEM_REGION：R/W/X + memtype"]
+    L --> R["vm_arch_virq_route：virq → SPI / vIOAPIC 引脚"]
+    M --> S["vm_arch_mem_region：S2AP/XN/MemAttr 或 NPT/EPT"]
+```
+
+### 新旧对照
+
+| 调用 | 旧（0.4） | 新（0.5） |
+|---|---|---|
+| 号码空间 | 通用头里 `0x87000000 + (module << 8) + index` | 通用头 `HC_NR(module, index)`；arm64 线上值 `0x87000000 | nr` 不变 |
+| `0x0400` | `HC_VM_INJECT_IRQ(vmid, SPI INTID)`，脉冲 | 退役（`HC_ENOSYS`），不复用 |
+| `0x0401` | `HC_INTID_QUERY(INTID)` | `HC_IRQ_OWNER_QUERY(物理中断号)`，值不变 |
+| `0x0402` | — | `HC_VM_IRQLINE(vmid, virq, op)` |
+| `0x0403` | — | `HC_VM_INJECT_MSI(vmid, addr, data)`，保留 |
+| `0x0300` a2 | `op | RO(bit2，仅 PROTECT)`，MAP 隐含 RW | `op | R | W | X | memtype`，MAP/PROTECT 必须带 R |
+| HSM uapi | `INJECT_IRQ {vmid, intid}`、`INTID_QUERY {intid,…}`、hypercall 号写在 uapi 里 | `SET_IRQLINE {vmid, virq, op}`、`IRQ_OWNER {irq,…}`；hypercall 号移进 HSM 内部头 |
+
+## Considered Options
+
+- **通用层只认调用号，编码归 arch（选中）**：ACRN 的 hypercall 号同样与陷入指令无关；arm64 线上值
+  不变，HSM 与测试无需改号。
+- **保留 SMCCC 号段作为跨架构号码**：否决。x86 上没有 SMCCC，通用头仍带 ARM 概念。
+- **原地改 `HC_VM_INJECT_IRQ` 的参数语义**：否决。违反“号码只追加，已发布号码不改义”的规则；退役
+  加新号让旧 HSM 得到明确的 `HC_ENOSYS` 而不是被误解。
+- **MSI 现在就实现（ARM 上转成 SPI）**：否决。没有使用者，且 ARM 的正确做法是 ITS；只占号。
+
+## Consequences
+
+- 分两片实现：A = 1、2、4、5（含 HSM 与 Linux gate 镜像重建）；B = 3（内存属性）。
+- `vm_arch_mem_region` 钩子的 `read_only` 参数改成属性字（片 B），契约表同步。
+- `HC_VM_IRQLINE` 的电平语义使 DM 可以驱动电平线（ADR-0033 的重采样第一次有了软件来源）。
+  **已知缺口（片 A 关卡②，major，记录不修）**：arm64 的 vGIC 还没有在 guest EOI 软件（HW=0）电平线时
+  调 `virq_eoi`，所以 DM 一直拉高的线在 EOI 后不会再次投递，HIGH 在 arm64 上暂时等于“上升沿”。
+  ABI 语义不受影响（修复全在 arm64 内部），代码处有 `ponytail:` 注释，后续票跟踪；触发条件是第一个
+  使用电平线的 DM 设备（arm64 的 virtio-mmio 是边沿，不触发）。
+- arm64 陷入解码收窄到 `0x8700xxxx`：`0x8701xxxx`–`0x87FFxxxx` 以前进分发表得到 `HC_ENOSYS`，
+  现在作为未知 HVC 得到 `SMCCC_NOT_SUPPORTED`。没有已发布的号码受影响。
+- AMD/Intel 的陷入入口只需实现“取调用号 → `hypercall_dispatch`”；GSI→vIOAPIC 引脚的映射在
+  `vm_arch_virq_route` 里完成。

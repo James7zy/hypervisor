@@ -66,7 +66,7 @@ sw/hw 路径写**当前核**的 LR0，调用方必须保证目标在本核。
 
 arch 外的注入都经通用 virq 核心（ADR-0033）：
 `vuart_rx → virq_pulse(vm, vuart_irq, VIRQ_SRC_VUART) → vcpu_arch_virq_raise → vgic_inject_spi`；
-`HC_VM_INJECT_IRQ` 同样以 `VIRQ_SRC_DM` 脉冲。
+`HC_VM_IRQLINE`（ADR-0034）以 `VIRQ_SRC_DM` 拉低、拉高或脉冲；arm64 上 virq 号就是 SPI 号。
 
 **路由（HV-042/ARM 第二片）**：`vm_arch_virq_route` 调 `vgicd_spi_target`，读分发器影子里
 guest 写的 `GICD_IROUTER`。vCPU 的 `VMPIDR_EL2` 就是 `vcpu_idx`，所以 Aff3.Aff2.Aff1 为 0
