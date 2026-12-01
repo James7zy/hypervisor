@@ -1,11 +1,12 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
 /*
- * HV-022 / H-167 host test: the per-vCPU statistics contract. Arch-neutral
- * (only <vcpu_stats.h>): the EC mapping and the shell header are the parts
- * that can silently drift from the code.
+ * HV-022 / H-167 host test: the per-vCPU statistics contract. The counters
+ * and the shell header are generic; the ESR_EL2.EC -> reason table is the
+ * arm64 backend's (HV-043), compiled here from its asm-free arch file.
  */
 #include <string.h>
 #include <vcpu_stats.h>
+#include "exit_reason.h"   /* arch/arm64: ESR_EL2.EC -> reason (HV-043) */
 #include "host_test.h"
 
 int tests_run;
@@ -23,15 +24,15 @@ static void test_reasons(void)
     TEST_ASSERT(VCPU_EXIT_COUNT == 8);   /* HV-041 added SERROR */
 
     /* ESR_EL2.EC values (ARM DDI0487). */
-    TEST_ASSERT(vcpu_exit_reason(0x01) == VCPU_EXIT_WFX);
-    TEST_ASSERT(vcpu_exit_reason(0x16) == VCPU_EXIT_HVC);
-    TEST_ASSERT(vcpu_exit_reason(0x17) == VCPU_EXIT_SMC);
-    TEST_ASSERT(vcpu_exit_reason(0x18) == VCPU_EXIT_SYS);
-    TEST_ASSERT(vcpu_exit_reason(0x20) == VCPU_EXIT_IABT);
-    TEST_ASSERT(vcpu_exit_reason(0x24) == VCPU_EXIT_DABT);
-    TEST_ASSERT(vcpu_exit_reason(0x2f) == VCPU_EXIT_SERROR);   /* HV-041 */
-    TEST_ASSERT(vcpu_exit_reason(0x00) == VCPU_EXIT_OTHER);
-    TEST_ASSERT(vcpu_exit_reason(0x3f) == VCPU_EXIT_OTHER);
+    TEST_ASSERT(arm64_exit_reason(0x01) == VCPU_EXIT_WFX);
+    TEST_ASSERT(arm64_exit_reason(0x16) == VCPU_EXIT_HVC);
+    TEST_ASSERT(arm64_exit_reason(0x17) == VCPU_EXIT_SMC);
+    TEST_ASSERT(arm64_exit_reason(0x18) == VCPU_EXIT_SYS);
+    TEST_ASSERT(arm64_exit_reason(0x20) == VCPU_EXIT_IABT);
+    TEST_ASSERT(arm64_exit_reason(0x24) == VCPU_EXIT_DABT);
+    TEST_ASSERT(arm64_exit_reason(0x2f) == VCPU_EXIT_SERROR);   /* HV-041 */
+    TEST_ASSERT(arm64_exit_reason(0x00) == VCPU_EXIT_OTHER);
+    TEST_ASSERT(arm64_exit_reason(0x3f) == VCPU_EXIT_OTHER);
 }
 
 static void test_header(void)
@@ -40,7 +41,7 @@ static void test_header(void)
 
     TEST_ASSERT(strncmp(h, "VM VCPU ", 8) == 0);
     TEST_ASSERT(strstr(h, "WFX HVC SMC SYS DABT IABT OTHER SERR MMIO") != NULL);
-    TEST_ASSERT(strstr(h, "MMIO IRQH IRQS SPI MAINT KICK") != NULL);
+    TEST_ASSERT(strstr(h, "MMIO IRQH IRQS LINE MAINT KICK") != NULL);
 }
 
 static void test_block(void)
