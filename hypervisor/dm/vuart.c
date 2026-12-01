@@ -12,9 +12,9 @@
  *
  * Registered ONCE globally on the M3.1 MMIO bus; the handler resolves the
  * faulting VM per-access via current_vcpu()->owner, matching the arch's
- * interrupt-controller emulation (arm64: vgic_v3_mmio.c). Each VM's vCPU0 is
- * its console interrupt target; the arch's virtual interrupt controller owns
- * delivery.
+ * interrupt-controller emulation (arm64: vgic_v3_mmio.c). The guest's own
+ * routing (arm64: GICD_IROUTER) picks the vCPU; the arch's virtual interrupt
+ * controller owns delivery.
  */
 #include <types.h>
 #include <printk.h>

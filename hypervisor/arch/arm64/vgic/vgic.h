@@ -44,8 +44,9 @@ bool vgic_has_pending(struct vcpu *vcpu);
 void vgic_flush(struct vcpu *vcpu);
 /* Any SPI pending for `vcpu` (unlocked, relaxed: a wake probe). */
 bool vgic_spi_any(struct vcpu *vcpu);
-/* Drop a pending SPI the guest cleared (GICD_ICPENDR). */
-void vgic_spi_clear(struct vcpu *vcpu, u32 intid);
+/* Drop SPI `intid` from `vcpu`'s pending set (GICD_ICPENDR, or a reroute);
+ * true if it was there. */
+bool vgic_spi_clear(struct vcpu *vcpu, u32 intid);
 /* Boot-time ICH_VTR probe: BUG-halts if the GIC implements < 4 LRs (M11 B2). */
 void vgic_probe(void);
 

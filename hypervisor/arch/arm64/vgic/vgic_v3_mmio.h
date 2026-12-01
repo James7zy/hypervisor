@@ -5,6 +5,8 @@
 #include <types.h>
 #include <percpu.h>   /* NR_CPUS */
 
+struct vm;
+
 /* Frame sizes (QEMU virt GICv3). */
 #define VGICD_SIZE        0x00010000ULL   /* 64 KB distributor frame      */
 #define VGICR_STRIDE      0x00020000ULL   /* one redistributor (RD+SGI)   */
@@ -76,5 +78,8 @@ void vgicv3_mmio_init(void);
  * of the shadow enable/group bits: advisory (a stale read costs at most one
  * extra delivery; pending state is kept, so nothing is lost). */
 bool vgicv3_irq_enabled(u32 vmid, u32 vcpu, u32 intid);
+/* HV-042/ARM: index of the vCPU SPI `intid` (32..1019) is routed to, from
+ * the guest's GICD_IROUTER. */
+u32 vgicd_spi_target(struct vm *m, u32 intid);
 
 #endif /* HV_VGIC_V3_MMIO_H */

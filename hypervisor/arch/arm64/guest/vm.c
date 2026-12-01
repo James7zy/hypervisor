@@ -270,6 +270,7 @@ void vcpu_arch_resume(struct vcpu *v)
 void vcpu_arch_virq_raise(struct vcpu *v, u32 virq, u32 flags)
 {
     (void)flags;
+    v->stats.line++;     /* counted here: a reroute is not a new line */
     vgic_inject_spi(v, virq);
 }
 
@@ -311,11 +312,11 @@ int vm_arch_gpa2hpa(struct vm *m, u64 gpa, u64 *pa)
     return stage2_gpa2hpa(m, gpa, pa) == 0 ? 0 : VM_MEM_EINVAL;
 }
 
-/* HV-042: shared lines are the SPIs, 32..1019. vCPU0 for now: following the
- * guest's GICD_IROUTER is the LR-allocator slice's (HV-042/ARM). */
+/* HV-042: shared lines are the SPIs, 32..1019, delivered to the vCPU the
+ * guest's GICD_IROUTER names (HV-042/ARM). */
 struct vcpu *vm_arch_virq_route(struct vm *m, u32 virq)
 {
     if (m == NULL || virq < 32U || virq > 1019U)
         return NULL;
-    return &m->vcpu[0];
+    return &m->vcpu[vgicd_spi_target(m, virq)];
 }
