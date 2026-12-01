@@ -134,3 +134,4 @@ was first described in a spec. ADRs are the durable, indexed source of truth for
 | [0029](0029-isv0-mmio-instruction-fetch.md) | ISV=0 MMIO：取指、解码、逐元素本地模拟 | Accepted (HV-023a);修订 0006 的 ISV=0 fail-stop |
 | [0030](0030-service-vm-kernel-strategy.md) | Service VM 内核：钉主线 LTS + 树外 HSM，不维护内核分支 | Accepted |
 | [0031](0031-repository-license.md) | 仓库许可证：BSD-3-Clause，HSM 内核模块 GPL-2.0-only | Accepted (H-180);了结 0024 的许可前置 |
+| [0032](0032-multi-arch-targets-and-selection.md) | 多架构目标：ARM64 主线、AMD 第二、Intel 最后；编译期选择后端 | Accepted (H-206);修订 0015、0016 |
