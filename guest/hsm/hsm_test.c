@@ -265,6 +265,18 @@ int main(int argc, char **argv)
         return rc < 0 ? fail(vm, argv[2]) : 0;
     }
 
+    /* DM-001: one probe (a read and a write) against whatever DM is
+     * attached; report the ioctl result, -EIO when the read value is not
+     * the test magic (the real DM has no device there yet). */
+    if (argc > 2 && !strcmp(argv[2], "probe")) {
+        unsigned int v = 0;
+        int rc = ioctl(fd, HV_HSM_IOCTL_IO_PROBE, &v) < 0 ? -errno : 0;
+
+        printf("HSM: vm%s probe rc %d\n", vm, rc);
+        close(fd);
+        return 0;
+    }
+
     if (argc > 2 && !strcmp(argv[2], "ptdev")) {
         int rc = ptdev_cmd(fd);
 
