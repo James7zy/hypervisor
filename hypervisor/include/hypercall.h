@@ -45,8 +45,10 @@ struct vm;
  * be COMPLETE and the vCPU BLOCKED_IO; consumes the result and wakes it
  * (HV-023b). HC_EBUSY means "not yet" and may be retried. */
 #define HC_IO_REQ_DONE  HC_NR(HC_MOD_IO, 1)
-/* Service VM only, HSM-004. MEM_REGION: a1 = target vmid, a2 = op | RO flag,
- * a3 = ipa, a4 = source GPA in the caller's space (MAP), a5 = len. The target
+/* Service VM only, HSM-004. MEM_REGION: a1 = target vmid, a2 = op[1:0] |
+ * R/W/X | memtype (XL-010, ADR-0034; MAP and PROTECT need R, UNMAP takes no
+ * attribute bits), a3 = ipa, a4 = source GPA in the caller's space (MAP),
+ * a5 = len. The target
  * must be paused and not the caller; the op is atomic and 4 KB granular, and
  * MAP translates every source page with the caller's Stage-2 (HV-039).
  * GPA2HPA: a1 = vmid, a2 = gpa; the PA comes back in x1. */
@@ -56,7 +58,13 @@ struct vm;
 #define HC_MEM_OP_MAP     0ULL
 #define HC_MEM_OP_UNMAP   1ULL
 #define HC_MEM_OP_PROTECT 2ULL
-#define HC_MEM_PROT_RO    (1ULL << 2)   /* PROTECT only */
+#define HC_MEM_R          (1ULL << 2)
+#define HC_MEM_W          (1ULL << 3)
+#define HC_MEM_X          (1ULL << 4)
+#define HC_MEM_TYPE(t)    ((u64)(t) << 5)
+#define HC_MEM_TYPE_WB     0ULL
+#define HC_MEM_TYPE_DEVICE 1ULL
+#define HC_MEM_TYPE_WC     2ULL
 #define HC_MEM_PAGE       0x1000ULL
 #define HC_MOD_IRQ       4
 /* HC_NR(HC_MOD_IRQ, 0), the 0.4 pulse-only INJECT_IRQ, is retired (ADR-0034):

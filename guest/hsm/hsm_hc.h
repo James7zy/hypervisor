@@ -21,6 +21,11 @@
 #define HV_HSM_HC_IRQ_OWNER      HV_HSM_HC(0x0401U)
 #define HV_HSM_HC_VM_IRQLINE     HV_HSM_HC(0x0402U)
 
+/* HC_VM_MEM_REGION a2 attribute bits (ADR-0034): R/W/X, memtype WB = 0. */
+#define HV_HSM_HC_MEM_R        (1U << 2)
+#define HV_HSM_HC_MEM_W        (1U << 3)
+#define HV_HSM_HC_MEM_X        (1U << 4)
+
 /* HC_* error codes (hypercall.h). */
 #define HV_HSM_HC_EINVAL       (-1)
 #define HV_HSM_HC_EPERM        (-2)

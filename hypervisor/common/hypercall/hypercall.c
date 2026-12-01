@@ -206,10 +206,12 @@ static s64 hc_vm_mem_region(struct vm *caller, const u64 a[5], u64 *ret)
 {
     struct vm *target;
     u64 op, ipa, pa, len;
+    u32 prot;
     int rc;
 
     (void)ret;
-    if (a[0] >> HC_VMID_BITS != 0U || (a[1] & ~0x7ULL) != 0U)
+    if (a[0] >> HC_VMID_BITS != 0U ||
+        (a[1] & ~(0x3ULL | ((u64)VM_MEM_PROT_MASK << 2))) != 0U)
         return HC_EINVAL;
     target = vm_by_id((u32)a[0]);
     if (target == NULL)
@@ -225,16 +227,19 @@ static s64 hc_vm_mem_region(struct vm *caller, const u64 a[5], u64 *ret)
         return HC_EBUSY;   /* pause is a request: wait for EXEC_QUIESCED */
 
     op = a[1] & 0x3ULL;
+    prot = (u32)(a[1] >> 2);    /* the VM_MEM_* word (ADR-0034) */
     ipa = a[2];
     len = a[4];
     if (op > HC_MEM_OP_PROTECT)
         return HC_EINVAL;
-    if (op != HC_MEM_OP_PROTECT && (a[1] & HC_MEM_PROT_RO) != 0U)
+    /* MAP/PROTECT need R and a known type; UNMAP takes no attributes. */
+    if (op == HC_MEM_OP_UNMAP ? prot != 0U :
+        ((prot & VM_MEM_R) == 0U ||
+         (prot & VM_MEM_TYPE_MASK) > VM_MEM_WC))
         return HC_EINVAL;
 
     if (op != HC_MEM_OP_MAP) {
-        rc = vm_arch_mem_region(target, (u32)op, ipa, 0, len,
-                                (a[1] & HC_MEM_PROT_RO) != 0U);
+        rc = vm_arch_mem_region(target, (u32)op, ipa, 0, len, prot);
         return rc == 0 ? HC_OK : (rc == VM_MEM_EBUSY ? HC_EBUSY : HC_EINVAL);
     }
 
@@ -255,13 +260,13 @@ static s64 hc_vm_mem_region(struct vm *caller, const u64 a[5], u64 *ret)
     for (u64 off = 0; off < len; off += HC_MEM_PAGE) {
         rc = vm_arch_gpa2hpa(caller, a[3] + off, &pa) != 0 ? VM_MEM_EINVAL :
              vm_arch_mem_region(target, (u32)HC_MEM_OP_MAP, ipa + off, pa,
-                                HC_MEM_PAGE, false);
+                                HC_MEM_PAGE, prot);
         if (rc == 0)
             continue;
         /* Atomic: undo the prefix this call mapped. */
         if (off != 0U &&
             vm_arch_mem_region(target, (u32)HC_MEM_OP_UNMAP, ipa, 0, off,
-                               false) != 0)
+                               0) != 0)
             printk("[hv] mem_region: VM%u rollback 0x%lx+0x%lx failed\n",
                    (unsigned)target->id, (unsigned long)ipa,
                    (unsigned long)off);

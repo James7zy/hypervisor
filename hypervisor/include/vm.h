@@ -3,6 +3,7 @@
 #define HV_VM_H
 
 #ifndef __ASSEMBLER__
+#include <vm_mem.h>
 #include <types.h>
 #include <spinlock.h>
 #include <vcpu_state.h>
@@ -190,7 +191,7 @@ void vcpu_arch_io_complete(struct vcpu *v, u64 value);
 #define VM_MEM_EINVAL (-1)
 #define VM_MEM_EBUSY  (-2)
 int vm_arch_mem_region(struct vm *m, u32 op, u64 ipa, u64 pa, u64 len,
-                       bool read_only);
+                       u32 prot);   /* VM_MEM_* (<vm_mem.h>); 0 for UNMAP */
 int vm_arch_gpa2hpa(struct vm *m, u64 gpa, u64 *pa);
 /* Enter the guest on this pCPU; returns on an exit that needs the caller. */
 void vcpu_arch_run(struct vcpu *v);

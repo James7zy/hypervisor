@@ -5,6 +5,7 @@
  * or includes an arch header, so the pool, the walk and the encoding are all
  * host-testable. TLB maintenance belongs to the caller.
  */
+#include <vm_mem.h>
 #include "s2_table.h"
 
 /* Stage-2 block/page descriptor fields (ARM DDI0487 D8.2.6). */
@@ -26,19 +27,21 @@
 #define IPA_LIMIT    (1ULL << 39)           /* VTCR_EL2.T0SZ=25 */
 
 /* Per-selector (MemAttr[3:0], SH[1:0]) from DDI0487's stage-2 attribute
- * table: 0xF = Normal WB RW-allocate, 0x1 = Device-nGnRE. */
+ * table: 0xF = Normal WB RW-allocate, 0x1 = Device-nGnRE, 0x5 = Normal
+ * Outer and Inner Non-cacheable. */
 static const struct {
     u8 memattr;
     u8 sh;
-} s2_attr_bits[2] = {
+} s2_attr_bits[3] = {
     [S2_ATTR_NORMAL_WB]    = { 0xFU, 0x3U },   /* Inner Shareable */
     [S2_ATTR_DEVICE_nGnRE] = { 0x1U, 0x2U },   /* Outer Shareable */
+    [S2_ATTR_NORMAL_NC]    = { 0x5U, 0x3U },   /* Inner Shareable */
 };
 
 /* Block/page descriptor for `pa` with the attribute word `attr`. */
 
 /* Attribute word validation shared by the mapping calls: the selector indexes
- * s2_attr_bits[] (two entries), so an out-of-range value must fail instead of
+ * s2_attr_bits[] (three entries), so an out-of-range value must fail instead of
  * reading past the array (a silently Device-nGnRnE descriptor otherwise). */
 #define S2_ATTR_VALID_BITS (S2_ATTR_MASK | S2_PROT_MASK | S2_XN)
 
@@ -46,7 +49,21 @@ static bool s2_attr_ok(u32 attr)
 {
     if ((attr & ~(u32)S2_ATTR_VALID_BITS) != 0U)
         return false;                       /* unknown bit: caller typo */
-    return (attr & S2_ATTR_MASK) <= S2_ATTR_DEVICE_nGnRE;
+    return (attr & S2_ATTR_MASK) <= S2_ATTR_NORMAL_NC;
+}
+
+u32 s2_attr_from_prot(u32 prot)
+{
+    static const u32 sel[3] = { S2_ATTR_NORMAL_WB, S2_ATTR_DEVICE_nGnRE,
+                                S2_ATTR_NORMAL_NC };
+    u32 type = (prot & VM_MEM_TYPE_MASK) >> VM_MEM_TYPE_SHIFT;
+
+    if ((prot & ~VM_MEM_PROT_MASK) != 0U || (prot & VM_MEM_R) == 0U ||
+        type > 2U)
+        return S2_ATTR_INVALID;
+    return sel[type] |
+           ((prot & VM_MEM_W) != 0U ? S2_PROT_RW : S2_PROT_RO) |
+           ((prot & VM_MEM_X) == 0U || type == 1U ? S2_XN : 0U);
 }
 
 /* Stage-2 output addresses are 48-bit (D_OA_MASK); a larger pa would be
