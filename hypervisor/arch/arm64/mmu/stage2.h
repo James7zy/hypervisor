@@ -9,10 +9,8 @@
  * or a negative code when the table pool is exhausted or the G6 equivalence
  * self-check fails (the VM then never runs). */
 int  stage2_init(struct vm *m);
+void stage2_destroy(struct vm *m);   /* HV-045/ARM */
 void stage2_activate(const struct vcpu *vcpu);
-/* Invalidate every stage-2 entry of every VMID on this PE (VM-level, that is:
- * no range tracking). Call after any map/unmap/protect. */
-void stage2_flush_vm(void);
 
 /* HSM-004: dynamic Stage-2 maintenance for one VM. The caller must have the
  * target paused (no other PE can be running it). Operations are atomic: a

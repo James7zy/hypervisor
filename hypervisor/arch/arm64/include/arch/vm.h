@@ -110,6 +110,44 @@ struct hv_ctx {
 };
 
 extern void hv_restore(void) __attribute__((noreturn));   /* vmexit_asm.S */
+
+/* HV-045/ARM: per-VM arch state (was [NR_VMS] arrays in stage2.c and
+ * vgic_v3_mmio.c). VCPUS_PER_VM comes from <vm.h>, which defines it before
+ * including this header. */
+struct vgicv3_dist {                /* GICD shadow, 1024 INTIDs */
+    u32 ctlr;
+    u32 igroupr[32];
+    u32 enabled[32];      /* ISENABLER/ICENABLER */
+    u32 ispend[32];       /* ISPENDR/ICPENDR     */
+    u32 isactive[32];     /* ISACTIVER/ICACTIVER */
+    u32 ipriorityr[256];  /* 1 byte/INTID, packed 4 per word */
+    u32 icfgr[64];        /* 2 bits/INTID */
+    u64 irouter[988];     /* SPIs 32..1019 */
+    u16 pt_phys[988];     /* HV-019/ARM: passthrough pINTID per SPI, 0 = none */
+};
+
+struct vgicv3_redist {              /* one GICR shadow per vCPU */
+    /* RD frame */
+    u32 ctlr;
+    u32 waker;            /* reset: ProcessorSleep | ChildrenAsleep */
+    /* SGI frame */
+    u32 igroupr0;
+    u32 isenabler0;       /* PPI 27 enable lands here */
+    u32 ispendr0;
+    u32 isactiver0;
+    u32 ipriorityr[8];    /* 8 regs x 4 INTIDs = 32 */
+    u32 icfgr1;           /* PPIs (ICFGR0 = SGIs, RO edge) */
+};
+
+struct vm_arch {
+    u64 *s2_root;                   /* Stage-2 L1 root, a table-pool page */
+    /* Both vCPUs can access GICD and ANY GICR frame. Zero-initialized with
+     * vm[]; never reset at run time. */
+    struct spinlock vgic_lock;
+    struct vgicv3_dist vgicd;
+    struct vgicv3_redist vgicr[VCPUS_PER_VM];
+};
+
 #endif /* !__ASSEMBLER__ */
 
 #ifdef __ASSEMBLER__

@@ -10,8 +10,6 @@
 #include <vcpu_stats.h>
 #include <virq.h>
 #include <percpu.h>   /* NR_CPUS (percpu.h forward-declares struct vcpu) */
-#include <arch/vm.h>  /* struct arch_regs, struct vcpu_arch */
-
 /* Compile-time VM count. 1 until M5 slice 3; the Makefile overrides it
  * per guest profile (-DCONFIG_NR_VMS=N). */
 #ifndef CONFIG_NR_VMS
@@ -22,6 +20,9 @@
                             (validated per entry at boot in vm_init — the
                             compile-time NR_VMS*VCPUS_PER_VM assert was
                             replaced by that check, M11 slice A D6) */
+
+#include <arch/vm.h>  /* struct arch_regs, struct vcpu_arch, struct vm_arch */
+
 
 struct vm;
 
@@ -78,6 +79,9 @@ struct vm {
     /* Lifeline (ADR-0037): seq << 8 | the last VM_LIFELINE_* the guest
      * itself caused; seq counts every post, so a reader sees a new one. */
     u32                    lifeline;
+    /* HV-045/ARM: arch-private per-VM state (<arch/vm.h>), built by
+     * vm_arch_create and released by vm_arch_destroy. */
+    struct vm_arch         arch;
 };
 
 _Static_assert(_Alignof(struct vm) >= 8 &&
@@ -198,12 +202,13 @@ void vm_lifeline_post(struct vm *m, u32 event);
  * under m->lc_lock. Non-zero means the VM cannot run: it stays EMPTY and
  * every vCPU OFF (never halts the pCPU). */
 int vm_arch_create(struct vm *m);
-/* Undo vm_arch_create (tables freed, identifier released, TLB clean), under
+/* Undo vm_arch_create (tables freed, the identifier's TLB entries gone), under
  * m->lc_lock with no vCPU of m running. 0, or VM_LC_ENOSYS / another error
  * with nothing changed. */
 int vm_arch_destroy(struct vm *m);
-/* Drop a vCPU's arch state so it can be reset again (interrupt controller,
- * timers, FP), under m->lc_lock with the vCPU not running. */
+/* Drop a vCPU's arch state so it can be reset again (registers, timers,
+ * FP; the arch may defer the rest to the vCPU's next fresh load), under
+ * m->lc_lock with the vCPU not running. */
 void vcpu_arch_destroy(struct vcpu *v);
 /* Register the arch's emulated platform devices (e.g. the interrupt
  * controller) on the MMIO bus, once for all VMs. */

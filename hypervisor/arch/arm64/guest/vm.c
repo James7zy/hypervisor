@@ -18,28 +18,40 @@
 #include <vgic_sgi.h>
 #include <gic_v3.h>    /* HV-019/ARM: physical SPI configuration */
 
+/* HV-045/ARM: a fresh interrupt controller and Stage-2 tables. The VMID
+ * stays bound to the slot (vm_configs[].arch.vmid): with static slots one
+ * VMID per slot cannot leak, and destroy invalidates its translations.
+ * ponytail: a VMID allocator once VMs outnumber static slots or come with a
+ * run-time configuration (DM-004). */
 int vm_arch_create(struct vm *m)
 {
+    vgic_vm_init(m);
     return stage2_init(m);
 }
 
-/* ponytail: arm64 cannot tear a VM down yet -- VMID recycling and Stage-2
- * teardown are HV-045/ARM; until then destroy is refused, nothing changes. */
+/* Every table page back to the pool and the VMID's TLB entries gone. The
+ * VM is not running (ADR-0037), so nothing walks the tables meanwhile. */
 int vm_arch_destroy(struct vm *m)
 {
-    (void)m;
-    return VM_LC_ENOSYS;
+    stage2_destroy(m);
+    return 0;
 }
 
-/* Empty for now: vm_reset marks every vCPU never-launched, so the next entry
- * goes through vcpu_arch_load (EL1 state neutralized, TLB/I-cache flushed),
- * and vcpu_arch_reset re-authors the boot registers it sets.
- * ponytail: x4-x30, FP and residual vGIC/vtimer state are not zeroed;
- * HV-045/ARM clears them, before destroy + create may hand a slot to a new
- * guest. */
+/* Nothing of the previous guest survives into the next one: registers, EL1
+ * state, FP/SIMD and timers are zeroed. The vGIC list registers, pending
+ * SGIs/SPIs and EL1 control state are re-initialized at the next load
+ * (never-launched, ADR-0037); vttbr_el2 (the slot's tables) and spi_lock
+ * (never reset at run time) are kept. */
 void vcpu_arch_destroy(struct vcpu *v)
 {
-    (void)v;
+    v->regs = (struct arch_regs){ 0 };
+    v->arch.el1 = (struct el1_state){ 0 };
+    v->arch.fp = (struct fp_state){ 0 };
+    v->arch.cntvoff = 0;
+    v->arch.cntv_ctl = 0;
+    v->arch.cntv_cval = 0;
+    v->arch.cntp_ctl = 0;
+    v->arch.cntp_cval = 0;
 }
 
 void vm_arch_devices_init(void)
@@ -155,7 +167,11 @@ void vcpu_arch_load(struct vcpu *v)
     el1_restore(v);                    /* ends with isb */
     __builtin_memset(&v->arch.fp, 0, sizeof(v->arch.fp));
     fp_restore(&v->arch.fp);           /* fresh FP file, not the last resident's */
-    __asm__ volatile("tlbi vmalle1\n\tic iallu\n\tdsb nsh\n\tisb"
+    /* Stage 1 AND stage 2 (HV-045/ARM): a slot's VMID outlives the VM, and
+     * this pCPU may have walked the previous incarnation's tables (a stale
+     * VTTBR left live at EL2 while idle) -- a recreated VM must not see
+     * those entries. */
+    __asm__ volatile("tlbi vmalls12e1\n\tic iallu\n\tdsb nsh\n\tisb"
                      ::: "memory");
 
     /* Per-vCPU virtual timer (M11 B2): offset from the shadow (fresh boot

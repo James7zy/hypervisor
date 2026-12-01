@@ -22,6 +22,10 @@ struct arch_regs {
 struct vcpu_arch {
     u64 vmcb_pa;    /* placeholder */
 };
+/* HV-045: per-VM arch state; the stub keeps none. */
+struct vm_arch {
+    u8 reserved;
+};
 #endif /* !__ASSEMBLER__ */
 
 #endif /* HV_ARCH_VM_H */

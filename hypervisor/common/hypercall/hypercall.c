@@ -384,8 +384,9 @@ static s64 mem_region_locked(struct vm *caller, struct vm *target,
     return HC_OK;
 }
 
-/* HSM-004: read-only Stage-2 walk; safe while the target runs (its tables
- * only change through the paused-only op above). */
+/* HSM-004: read-only Stage-2 walk; safe while the target runs: the arch
+ * walks under its table lock, which every table change -- region edits,
+ * destroy -- also holds. */
 static s64 hc_vm_gpa2hpa(struct vm *caller, const u64 a[5], u64 *ret)
 {
     struct vm *target;

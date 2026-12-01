@@ -22,24 +22,7 @@
 #include <vgic.h>        /* vgic_flush, vgic_spi_any (HV-018a, HV-042) */
 #include "vgic_sgi.h"
 
-/* ── GICD shadow state (1024 INTIDs => 32 words of 1 bit/INTID) ── */
-struct vgicv3_dist {
-    u32 ctlr;
-    u32 igroupr[32];
-    u32 enabled[32];      /* ISENABLER/ICENABLER */
-    u32 ispend[32];       /* ISPENDR/ICPENDR     */
-    u32 isactive[32];     /* ISACTIVER/ICACTIVER */
-    u32 ipriorityr[256];  /* 1 byte/INTID, packed 4 per word */
-    u32 icfgr[64];        /* 2 bits/INTID */
-    u64 irouter[988];     /* SPIs 32..1019 */
-    u16 pt_phys[988];     /* HV-019/ARM: passthrough pINTID per SPI, 0 = none */
-};
-
-/* One distributor shadow per VM, keyed by vm->id (resolved at trap time via
- * current_vcpu()->owner; the MMIO bus registration itself stays global). */
-static struct vgicv3_dist g_vgicd[NR_VMS];
-/* Both vCPUs can access GICD and ANY GICR frame. BSS-zeroed before entry. */
-static struct spinlock vgic_mmio_lock[NR_VMS];
+/* GICD/GICR shadows and their lock live in struct vm_arch (<arch/vm.h>). */
 
 /* GICD_TYPER for a single-cpu, 1024-INTID, GICv3 distributor.
  *   ITLinesNumber[4:0] = 31  -> (31+1)*32 = 1024 INTIDs
@@ -100,7 +83,7 @@ static u32 vgicd_read(struct vgicv3_dist *d, u64 off, u8 size)
     return 0U;   /* RAZ */
 }
 
-/* HV-018a: work deferred past vgic_mmio_lock — a kick or an injection must
+/* HV-018a: work deferred past the VM's vgic_lock — a kick or an injection must
  * never run while it is held (spinlock.h rule; also avoids the sgi_lock /
  * mmio_lock ABBA). */
 struct vgic_post {
@@ -166,19 +149,19 @@ static void vgic_post_run(struct vgic_post *p)
  * aligned 64-bit load is single-copy atomic. */
 u32 vgicd_spi_phys(struct vm *m, u32 intid)
 {
-    return __atomic_load_n(&g_vgicd[m->id].pt_phys[intid - 32U],
+    return __atomic_load_n(&m->arch.vgicd.pt_phys[intid - 32U],
                            __ATOMIC_RELAXED);
 }
 
 void vgicd_spi_set_phys(struct vm *m, u32 intid, u32 phys)
 {
-    __atomic_store_n(&g_vgicd[m->id].pt_phys[intid - 32U], (u16)phys,
+    __atomic_store_n(&m->arch.vgicd.pt_phys[intid - 32U], (u16)phys,
                      __ATOMIC_RELAXED);
 }
 
 u32 vgicd_spi_target(struct vm *m, u32 intid)
 {
-    u64 r = __atomic_load_n(&g_vgicd[m->id].irouter[intid - 32U],
+    u64 r = __atomic_load_n(&m->arch.vgicd.irouter[intid - 32U],
                             __ATOMIC_RELAXED);
 
     if ((r & (1ULL << 31)) != 0ULL || (r & 0xFF00FFFF00ULL) != 0ULL ||
@@ -271,7 +254,7 @@ static int vgicd_mmio_handler(struct mmio_access *acc, void *ctx)
 
     /* Which VM faulted: the current vCPU's owner. */
     struct vm *m = current_vcpu()->owner;
-    struct vgicv3_dist *d = &g_vgicd[m->id];
+    struct vgicv3_dist *d = &m->arch.vgicd;
 
     vgic_dbg("GICD %s off=0x%lx size=%d data=0x%lx\n",
              acc->is_write ? "wr" : "rd", (unsigned long)acc->offset,
@@ -279,7 +262,7 @@ static int vgicd_mmio_handler(struct mmio_access *acc, void *ctx)
 
     struct vgic_post post = { .m = m };
 
-    spin_lock(&vgic_mmio_lock[m->id]);
+    spin_lock(&m->arch.vgic_lock);
     /* 64-bit IROUTER access, including the complete shadow read/write. */
     if (acc->size == 8U &&
         acc->offset >= VGICD_IROUTER_BASE && acc->offset <= VGICD_IROUTER_END) {
@@ -301,34 +284,24 @@ static int vgicd_mmio_handler(struct mmio_access *acc, void *ctx)
     else
         acc->data = vgicd_read(d, acc->offset, acc->size);
 out:
-    spin_unlock(&vgic_mmio_lock[m->id]);
+    spin_unlock(&m->arch.vgic_lock);
     vgic_post_run(&post);
     return 0;
 }
 
 /* ── GICR cpu0 shadow state (INTIDs 0..31: SGIs 0-15 + PPIs 16-31) ── */
-struct vgicv3_redist {
-    /* RD frame */
-    u32 ctlr;
-    u32 waker;            /* reset: ProcessorSleep | ChildrenAsleep */
-    /* SGI frame */
-    u32 igroupr0;
-    u32 isenabler0;       /* PPI 27 enable lands here */
-    u32 ispendr0;
-    u32 isactiver0;
-    u32 ipriorityr[8];    /* 8 regs x 4 INTIDs = 32 */
-    u32 icfgr1;           /* PPIs (ICFGR0 = SGIs, RO edge) */
-};
+/* HV-045/ARM: a created VM starts with a reset distributor and
+ * redistributors (the lock is left alone). */
+void vgic_vm_init(struct vm *m)
+{
+    struct vm_arch *a = &m->arch;
 
-/* Per-VM redistributor shadows: one per vCPU of each VM. */
-static struct vgicv3_redist g_vgicr[NR_VMS][VCPUS_PER_VM] = {
-    [0 ... NR_VMS - 1] = {
-        [0 ... VCPUS_PER_VM - 1] = {
+    a->vgicd = (struct vgicv3_dist){ 0 };
+    for (u32 i = 0; i < (u32)VCPUS_PER_VM; i++)
+        a->vgicr[i] = (struct vgicv3_redist){
             .waker = VGICR_WAKER_PROCESSOR_SLEEP | VGICR_WAKER_CHILDREN_ASLEEP,
-            .icfgr1 = 0,
-        },
-    },
-};
+        };
+}
 
 /* GICR_TYPER for redistributor `cpu` (M3.5: one per vCPU, Aff0 = cpu):
  *   Aff (affinity value)     at bits [63:32] = cpu  (matches VMPIDR_EL2 Aff0)
@@ -458,7 +431,7 @@ static int vgicr_mmio_handler(struct mmio_access *acc, void *ctx)
             acc->data = 0;
         return 0;
     }
-    struct vgicv3_redist *r = &g_vgicr[m->id][cpu];
+    struct vgicv3_redist *r = &m->arch.vgicr[cpu];
     u64 foff = acc->offset - (u64)cpu * VGICR_STRIDE;   /* within this frame */
 
     bool sgi = (foff >= VGICR_SGI_OFFSET);
@@ -466,7 +439,7 @@ static int vgicr_mmio_handler(struct mmio_access *acc, void *ctx)
 
     struct vgic_post post = { 0 };
 
-    spin_lock(&vgic_mmio_lock[m->id]);
+    spin_lock(&m->arch.vgic_lock);
     if (acc->is_write) {
         if (sgi)
             vgicr_write_sgi(m->config->vcpu_pcpu[cpu], r, off,
@@ -477,7 +450,7 @@ static int vgicr_mmio_handler(struct mmio_access *acc, void *ctx)
         acc->data = sgi ? vgicr_read_sgi(r, off)
                         : vgicr_read_rd(r, cpu, off, acc->size);
     }
-    spin_unlock(&vgic_mmio_lock[m->id]);
+    spin_unlock(&m->arch.vgic_lock);
     vgic_post_run(&post);
     return 0;
 }
@@ -498,7 +471,7 @@ void vgicv3_mmio_init(void)
 }
 
 /* HV-018a: can `intid` be delivered to (vmid, vcpu) now? Advisory, lock-free:
- * the shadow words are written under vgic_mmio_lock but an aligned u32 load
+ * the shadow words are written under the VM's vgic_lock but an aligned u32 load
  * cannot tear, and a stale answer costs at most one extra delivery (pending
  * state is never dropped by this filter). GICD_CTLR: EnableGrp0 (bit0) or
  * EnableGrp1NS (bit1) counts as "group 1 enabled" — guests write either
@@ -510,14 +483,14 @@ bool vgicv3_irq_enabled(u32 vmid, u32 vcpu, u32 intid)
 
     if (vmid >= (u32)NR_VMS || vcpu >= (u32)VCPUS_PER_VM || intid >= 1024U)
         return false;
-    d = &g_vgicd[vmid];
+    d = &vm[vmid].arch.vgicd;
     if ((__atomic_load_n(&d->ctlr, __ATOMIC_RELAXED) & 0x3U) == 0U)
         return false;
 
     word = intid / 32U;
     bit = 1U << (intid % 32U);
     if (intid < 32U) {
-        const struct vgicv3_redist *r = &g_vgicr[vmid][vcpu];
+        const struct vgicv3_redist *r = &vm[vmid].arch.vgicr[vcpu];
 
         return (__atomic_load_n(&r->isenabler0, __ATOMIC_RELAXED) & bit) != 0U &&
                (__atomic_load_n(&r->igroupr0, __ATOMIC_RELAXED) & bit) != 0U;
