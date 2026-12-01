@@ -384,7 +384,8 @@ FIFO 有空位做背压）；Ctrl-T 在仲裁层被拦截，不会送达任何�
   的架构来证明。
 - **ACRN 模型**落地了静态部分（§9）：动态创建 VM（DM-Core 动态部分）、交互式控制台端口（DM-011）、
   virtio-blk / net 尚未实现，见 [目标架构](target-architecture.md)。
-- **DM 没起来时 VM1 访问转发地址会一直阻塞**：转发的 MMIO 要等 Service VM 交还；DM 崩溃时的恢复见 H-245。
+- **DM 没起来时 VM1 访问转发地址会一直阻塞**：转发的 MMIO 要等 Service VM 交还。DM 崩溃时（H-245）HSM 按
+  fd 记录请求属主，`release()` 把死去的 DM 拿着的请求放回队列，同一 VM 的新 DM 附着后接着服务；不自动重启 DM。
 
 ## 9. Service VM 用户态 Device Model（DM-001 / DM-010 / DM-006，2026-12-01）
 

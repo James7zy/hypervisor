@@ -46,7 +46,8 @@ sequenceDiagram
 ## 不做
 
 - 多 DM 客户端 / 按地址范围分发（DM-010 的 MMIO 注册表）；ioeventfd（HSM-010）。
-- 请求超时；**DM 崩溃或任何持有 fd 的进程乱发 COMPLETE**（关卡②评审）：槽不记录属主、`release()` 不回收，
+- 请求超时；**DM 崩溃或任何持有 fd 的进程乱发 COMPLETE**（关卡②评审；**2026-12-02 已由 H-245 解决**，见
+  [DM 崩溃恢复设计](2026-12-02-hsm007b-dm-recovery-design.md)）：槽不记录属主、`release()` 不回收，
   DM 拿着请求死掉时该 vCPU 一直阻塞、STOP 一直 `-EBUSY`。代码 `ponytail:` 注释写明，触发条件：DM-001
   跑真正的设备模型时按文件记录属主并在 `release()` 里把槽放回 `ready`。COMPLETE 在消费者锁下执行，同一槽的
   重复 COMPLETE 与 STOP 的解除映射都已串行化。

@@ -33,6 +33,8 @@ for (;;) {
 - 用户 VM 卡在 MMIO：看 Service VM 的 `hsm-upcall` 计数涨没涨（没涨是 upcall 问题，见 HSM-007/ARM）；涨了就看
   DM 是否在 `IO_REQ_WAIT` 里、是否对每个请求都 COMPLETE 了（`STOP` 返回 EBUSY 说明还有请求欠着）。
 - `IO_REQ_WAIT` 返回 EINVAL：消费者没在 DM 模式（用的是 `IO_REQ_START`）或没启动。
+- `IO_REQ_WAIT` / `IO_REQ_COMPLETE` 返回 EPERM（H-245 起）：调用的 fd 不是附着的 DM 的 fd，或要完成的槽不是这个 fd 拿走的。
+- DM 崩溃后 VM 卡住：重新启动同一 VM 的 DM 即可，HSM 已把它拿着的请求放回队列（H-245）。
 
 ## 为什么这样做
 
