@@ -98,6 +98,19 @@ arm64 的钩子落地（H-235）：
 6. **QEMU 看不到的**（需要真机，RK3588）：推测性遍历经残留 VTTBR 植入的 TLB、`msr vttbr` 后缺 isb、多 PE 共享 TLB。
    这些靠代码审查与上面的协议保证；QEMU 场景只证明不泄漏（表页池 256 页，300 次 create / destroy，每次漏一页就会耗尽）。
 
+## HSM-002 修订（2026-12-02）
+
+HSM 把四个调用暴露给用户态（H-110，HSM ABI 1.2）：
+
+1. `HV_HSM_IOCTL_VM_CREATE / START / RESET / DESTROY`（`'H'` 18–21，参数 vmid）各对应一个 hypercall，错误码照常映射。
+   HSM 不保存 VM 对象：hypervisor 的生命周期状态是唯一事实来源。
+2. **HSM 一侧的信任边界**：HSM 的 io_req 消费者仍在服务某个 VM 时，对它的 RESET / DESTROY 返回 `EBUSY`（持消费者锁
+   检查，ATTACH 插不进来）。否则 hypervisor 释放了 io_req 槽，消费者却还欠着请求：之后的 COMPLETE 会落到新一代 VM
+   的请求上，或者 DONE 永远 EBUSY、STOP 永远 EBUSY。DM 必须先 STOP（STOP 本身在有欠账时拒绝），即片 B 修订 7 的
+   “排空 io 请求”义务在 HSM 处被强制。
+3. 片 B 修订 2 更正：运行期由 DM 提供配置归 **DM-004**（不是 HSM-002）。没有“创建 vCPU / 设置初始寄存器”的调用：
+   create 用槽位静态配置，入口与启动寄存器来自它；DM-002/ARM 把镜像装到配置的地址。
+
 ## Considered Options
 
 - **槽位 + 三状态 + 暂停字（选中）**：暂停的机制（纪元、每 pCPU 确认）已经过 HV-004 验证，把它并进一个新的
