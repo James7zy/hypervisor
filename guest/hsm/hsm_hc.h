@@ -12,7 +12,7 @@
  * newer minor's ioctls are not in this module (ADR-0035).
  */
 #define HV_HSM_ABI_MAJOR         1U
-#define HV_HSM_ABI_MINOR         0U
+#define HV_HSM_ABI_MINOR         1U   /* 1.1: VM_RAM + mmap (ADR-0036) */
 #define HV_HSM_HC(nr)            (0x87000000U | (nr))
 #define HV_HSM_HC_VERSION        HV_HSM_HC(0x0000U)
 #define HV_HSM_HC_VM_QUERY       HV_HSM_HC(0x0100U)

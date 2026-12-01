@@ -541,6 +541,51 @@ static long hsm_mem_check(struct hv_hsm_mem_check *c)
     return c->got == c->expect ? 0 : -EIO;
 }
 
+/* XL-017 (ADR-0036): a peer VM's RAM, mapped by the hypervisor into this
+ * Service VM at `ipa`. From the hsm node's "hyper,peer-ram" property
+ * (<vmid gpa ipa size>, 64-bit values as two cells); size 0 = none. */
+static struct {
+    u32 vmid;
+    u64 gpa, ipa, size;
+} peer_ram;
+
+static void hsm_peer_ram_init(struct device_node *np)
+{
+    u32 c[7];
+
+    if (of_property_read_u32_array(np, "hyper,peer-ram", c, 7) != 0)
+        return;
+    peer_ram.vmid = c[0];
+    peer_ram.gpa  = (u64)c[1] << 32 | c[2];
+    peer_ram.ipa  = (u64)c[3] << 32 | c[4];
+    peer_ram.size = (u64)c[5] << 32 | c[6];
+    if (!PAGE_ALIGNED(peer_ram.ipa) || !PAGE_ALIGNED(peer_ram.size)) {
+        pr_warn("hsm: hyper,peer-ram not page aligned, ignored\n");
+        peer_ram.size = 0;
+    }
+}
+
+/* The device model maps the peer's RAM: offset = gpa - peer_ram.gpa. */
+static int hsm_mmap(struct file *file, struct vm_area_struct *vma)
+{
+    u64 off = (u64)vma->vm_pgoff << PAGE_SHIFT;
+    u64 len = vma->vm_end - vma->vm_start;
+
+    (void)file;
+    if (peer_ram.size == 0)
+        return -ENODEV;
+    if (off >= peer_ram.size || len > peer_ram.size - off)
+        return -EINVAL;
+    /* Never executable here (Stage-2 maps it XN), and only shared: a private
+     * mapping would copy-on-write away from the guest's memory. */
+    if ((vma->vm_flags & VM_EXEC) || !(vma->vm_flags & VM_SHARED))
+        return -EPERM;
+    vm_flags_clear(vma, VM_MAYEXEC);
+    vm_flags_set(vma, VM_DONTEXPAND | VM_DONTDUMP);
+    return remap_pfn_range(vma, vma->vm_start, (peer_ram.ipa + off) >> PAGE_SHIFT,
+                           len, vma->vm_page_prot);
+}
+
 static long hsm_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 {
     (void)file;
@@ -670,6 +715,19 @@ static long hsm_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
         return hsm_errno(hsm_hvc5(HV_HSM_HC_PTDEV_ASSIGN, p.vmid, p.phys,
                                   p.virq, p.flags, 0, NULL));
     }
+    case HV_HSM_IOCTL_VM_RAM: {
+        struct hv_hsm_vm_ram r;
+
+        if (copy_from_user(&r, (void __user *)arg, sizeof(r)))
+            return -EFAULT;
+        if (peer_ram.size == 0 || r.vmid != peer_ram.vmid)
+            return -ENODEV;
+        r.gpa = peer_ram.gpa;
+        r.size = peer_ram.size;
+        if (copy_to_user((void __user *)arg, &r, sizeof(r)))
+            return -EFAULT;
+        return 0;
+    }
     case HV_HSM_IOCTL_IRQ_OWNER: {
         struct hv_hsm_irq_owner q;
         u64 word = 0;
@@ -715,6 +773,7 @@ static long hsm_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 static const struct file_operations hsm_fops = {
     .owner          = THIS_MODULE,
     .unlocked_ioctl = hsm_ioctl,
+    .mmap           = hsm_mmap,
     .llseek         = noop_llseek,
 };
 
@@ -753,6 +812,7 @@ static int __init hsm_init(void)
     np = of_find_compatible_node(NULL, NULL, "hyper,hsm");
     if (np != NULL) {
         consumer.irq = irq_of_parse_and_map(np, 0);
+        hsm_peer_ram_init(np);
         of_node_put(np);
     }
     if (consumer.irq > 0) {

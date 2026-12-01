@@ -2,6 +2,7 @@
 /* DM-001: vmmapi over the HSM ioctls (see vmmapi.h). */
 #include <errno.h>
 #include <fcntl.h>
+#include <sys/mman.h>
 #include <unistd.h>
 #include "vmmapi.h"
 
@@ -31,9 +32,31 @@ int vm_open(struct vmctx *ctx, unsigned int vmid, unsigned int *ver)
 
 void vm_close(struct vmctx *ctx)
 {
+    if (ctx->ram != NULL)
+        munmap(ctx->ram, ctx->ram_size);
+    ctx->ram = NULL;
     if (ctx->fd >= 0)
         close(ctx->fd);
     ctx->fd = -1;
+}
+
+int vm_setup_memory(struct vmctx *ctx)
+{
+    struct hv_hsm_vm_ram r = { .vmid = ctx->vmid };
+    void *p;
+    int rc = hsm_ioctl(ctx, HV_HSM_IOCTL_VM_RAM, &r);
+
+    if (rc != 0)
+        return rc;
+    if (r.size == 0 || r.size > SIZE_MAX)
+        return -EINVAL;
+    p = mmap(NULL, (size_t)r.size, PROT_READ | PROT_WRITE, MAP_SHARED, ctx->fd, 0);
+    if (p == MAP_FAILED)
+        return -errno;
+    ctx->ram = p;
+    ctx->ram_gpa = r.gpa;
+    ctx->ram_size = (size_t)r.size;
+    return 0;
 }
 
 int vm_set_gsi_irq(struct vmctx *ctx, uint32_t gsi, uint32_t op)
@@ -45,11 +68,15 @@ int vm_set_gsi_irq(struct vmctx *ctx, uint32_t gsi, uint32_t op)
 
 void *paddr_guest2host(struct vmctx *ctx, uint64_t gpa, size_t len)
 {
-    /* ponytail: the Service VM cannot reach a static VM's RAM yet, so every
-     * lookup fails and virtio queues stay disabled. H-246 (XL-017) maps the
-     * RAM and replaces this. */
-    (void)ctx; (void)gpa; (void)len;
-    return NULL;
+    uint64_t off;
+
+    /* Guest-controlled (gpa, len): subtract, never add, so nothing wraps. */
+    if (ctx->ram == NULL || gpa < ctx->ram_gpa)
+        return NULL;
+    off = gpa - ctx->ram_gpa;
+    if (off >= ctx->ram_size || len > ctx->ram_size - off)
+        return NULL;
+    return (uint8_t *)ctx->ram + off;
 }
 
 int vm_attach_ioreq_client(struct vmctx *ctx)

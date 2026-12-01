@@ -84,7 +84,13 @@ const struct vm_config vm_configs[NR_VMS] = {
             .mem_base = BOARD_LINUX_RAM_IPA, .ram_pa = BOARD_LINUX_RAM_PA,
             .mem_size = BOARD_LINUX_RAM_SIZE, .bootinfo_ipa = BOARD_LINUX_DTB_IPA,
             .vcpu_pcpu = {0, 1},
-            VM_VUART_CONFIG, VM_SERVICE_UPCALL },
+            VM_VUART_CONFIG, VM_SERVICE_UPCALL,
+#if CONFIG_NR_VMS > 1 && defined(BOARD_PEER_RAM_IPA)
+            /* XL-017: the device model reads VM1's virtqueues here. Boards
+             * without a window (the x86 stub until AMD-DM) declare none. */
+            .peer_ram_vm = 1, .peer_ram_ipa = BOARD_PEER_RAM_IPA,
+#endif
+          },
 #if CONFIG_NR_VMS > 1
     /*
      * VM1's Linux guest: SAME guest-visible IPA map as VM0 (entry/mem_base/

@@ -17,7 +17,7 @@
  * major, numbers, argument and return encodings and error codes never
  * change; a new call bumps the minor. */
 #define HC_VERSION_MAJOR 1U
-#define HC_VERSION_MINOR 0U
+#define HC_VERSION_MINOR 1U   /* 1.1: Service VM peer RAM window (ADR-0036) */
 
 /*
  * Caller classes a table entry can require. Every VM is HC_ROLE_ANY; the

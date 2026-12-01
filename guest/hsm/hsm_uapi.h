@@ -106,6 +106,17 @@ struct hv_hsm_ptdev_intr {
 #define HV_HSM_IOCTL_SET_PTDEV_INTR   _IOW(HV_HSM_IOCTL_MAGIC, 15, struct hv_hsm_ptdev_intr)
 #define HV_HSM_IOCTL_RESET_PTDEV_INTR _IOW(HV_HSM_IOCTL_MAGIC, 16, struct hv_hsm_ptdev_intr)
 
+/* XL-017 (ABI 1.1, ADR-0036): the RAM of VM `vmid` that this Service VM can
+ * map -- its guest-physical base and length. ENODEV when there is none.
+ * mmap() on the device then maps it: file offset = gpa - base. */
+struct hv_hsm_vm_ram {
+    unsigned int       vmid;
+    unsigned int       pad;
+    unsigned long long gpa;
+    unsigned long long size;
+};
+#define HV_HSM_IOCTL_VM_RAM _IOWR(HV_HSM_IOCTL_MAGIC, 17, struct hv_hsm_vm_ram)
+
 #define HV_HSM_MEM_OP_MAP       0U
 #define HV_HSM_MEM_OP_UNMAP     1U
 /* Test-only: gate scratch address in the target VM (board.h). */

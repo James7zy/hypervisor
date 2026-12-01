@@ -107,6 +107,12 @@
     hsm {
         compatible = "hyper,hsm";
         interrupts = <0 64 1>;
+#if HV_VM == 0
+        /* XL-017 (ADR-0036): VM1's RAM -- guest base 0x40000000, 256 MB --
+         * is mapped into this Service VM at IPA 0x1_0000_0000
+         * (board.h BOARD_PEER_RAM_IPA). <vmid  gpa(2)  ipa(2)  size(2)>. */
+        hyper,peer-ram = <1  0x0 0x40000000  0x1 0x00000000  0x0 0x10000000>;
+#endif
     };
 
 #if HV_VM == 1

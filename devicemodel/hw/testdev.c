@@ -3,6 +3,7 @@
  * test address of the HSM contract -- test-only per ADR-0035 -- so the gate
  * can prove a request reaches a registered device: reads return the test
  * magic, writes are accepted and dropped. */
+#include <stdio.h>
 #include "dm.h"
 #include "mem.h"
 #include "virtio_mmio.h"
@@ -46,6 +47,17 @@ int testdev_init(struct vmctx *ctx)
 
     if (rc != 0)
         return rc;
+    /* XL-017: prove the window shows VM1's own memory -- its device tree
+     * (loaded at guest-physical 0x42000000, board.h BOARD_LINUX_DTB_IPA)
+     * starts with the FDT magic, big-endian d0 0d fe ed. */
+    const uint8_t *fdt = paddr_guest2host(ctx, 0x42000000ULL, 4);
+    if (fdt == NULL)
+        printf("dm: vm%u guest RAM not mapped\n", ctx->vmid);
+    else if (fdt[0] == 0xd0 && fdt[1] == 0x0d && fdt[2] == 0xfe && fdt[3] == 0xed)
+        printf("dm: vm%u guest RAM mapped, fdt ok\n", ctx->vmid);
+    else
+        printf("dm: vm%u guest RAM mapped, no fdt\n", ctx->vmid);
+
     virtio_linkup(&vtest.base, &vtest_ops, NULL, ctx, vtest.vq);
     vtest.base.device_caps = 1ULL << VIRTIO_F_VERSION_1;
     vtest.vq[0].qsize = 8;

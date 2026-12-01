@@ -18,6 +18,34 @@ _Static_assert(((BOARD_GIC_RDIST_BASE + NR_CPUS * 0x20000UL - 1UL) &
 #define REF_RAM_BLOCK(pa) ((pa) | 0x1ULL | (0xFULL << 2) | (0x3ULL << 6) | \
                            (0x3ULL << 8) | (1ULL << 10))
 #define DESC_OA_BITS 0x0000FFFFFFFFF000ULL   /* descriptor bits [47:12] */
+#define S2_DESC_XN   (1ULL << 54)
+
+static bool ram_config_valid(const struct vm_config *c);
+
+/* XL-017 (ADR-0036): the peer whose RAM a Service VM maps, or NULL when the
+ * config asks for none. *ok = 0 when it asks for one that is not valid. */
+static const struct vm_config *peer_config(const struct vm_config *c, bool *ok)
+{
+    const u64 ipa_limit = 1ULL << 39;
+    const struct vm_config *p;
+    u64 ipa = c->peer_ram_ipa;
+
+    *ok = true;
+    if (c->peer_ram_vm == 0)
+        return NULL;
+    *ok = false;
+    /* Only the Service VM (vm_configs[0], vm_is_service) may have a window. */
+    if (c->peer_ram_vm >= NR_VMS || c->vmid != vm_configs[0].vmid)
+        return NULL;
+    p = &vm_configs[c->peer_ram_vm];
+    if (p->vmid == c->vmid || !ram_config_valid(p) ||
+        (ipa & (S2_PAGE_SIZE - 1)) != 0 || ipa < S2_L1_BLOCK ||
+        ipa >= ipa_limit || p->mem_size > ipa_limit - ipa ||
+        (ipa < c->mem_base + c->mem_size && c->mem_base < ipa + p->mem_size))
+        return NULL;
+    *ok = true;
+    return p;
+}
 
 static bool ram_config_valid(const struct vm_config *c)
 {
@@ -71,7 +99,8 @@ static bool in_dev_window(const struct vm_config *c, u64 ipa, u64 span)
 
 /* At most three levels; every leaf must be authorized, regardless of MemAttr. */
 static bool check_table(const u64 *table, u32 level, u64 base,
-                        const struct vm_config *c, u64 *ram_bytes, u64 *dev_bytes)
+                        const struct vm_config *c, const struct vm_config *peer,
+                        u64 *ram_bytes, u64 *dev_bytes, u64 *peer_bytes)
 {
     u64 span = 1ULL << (39 - 9 * level);
     for (u32 i = 0; i < 512; i++) {
@@ -81,13 +110,20 @@ static bool check_table(const u64 *table, u32 level, u64 base,
         if ((d & 3) == 3 && level < 3) {
             if (d != ((d & DESC_OA_BITS) | 3ULL) ||
                 !check_table((const u64 *)(uintptr_t)(d & DESC_OA_BITS),
-                             level + 1, ipa, c, ram_bytes, dev_bytes))
+                             level + 1, ipa, c, peer, ram_bytes, dev_bytes,
+                             peer_bytes))
                 return false;
         } else if (ipa < S2_L1_BLOCK) {
             if (!in_dev_window(c, ipa, span) ||
                 d != (REF_DEV_LEAF(ipa) | (level == 3 ? 2ULL : 0ULL)))
                 return false;
             *dev_bytes += span;
+        } else if (peer != NULL && ipa >= c->peer_ram_ipa &&
+                   ipa + span <= c->peer_ram_ipa + peer->mem_size) {
+            if (d != (REF_RAM_BLOCK(peer->ram_pa + ipa - c->peer_ram_ipa) |
+                      S2_DESC_XN | (level == 3 ? 2ULL : 0ULL)))
+                return false;
+            *peer_bytes += span;
         } else {
             if (ipa < c->mem_base || ipa + span > c->mem_base + c->mem_size ||
                 d != (REF_RAM_BLOCK(c->ram_pa + ipa - c->mem_base) |
@@ -101,11 +137,19 @@ static bool check_table(const u64 *table, u32 level, u64 base,
 
 bool stage2_build_check(const u64 *root, const struct vm_config *config)
 {
-    u64 ram_bytes = 0, dev_bytes = 0, win_bytes;
-    return root && ram_config_valid(config) &&
-           dev_config_valid(config, &win_bytes) &&
-           check_table(root, 1, 0, config, &ram_bytes, &dev_bytes) &&
-           ram_bytes == config->mem_size && dev_bytes == win_bytes;
+    u64 ram_bytes = 0, dev_bytes = 0, peer_bytes = 0, win_bytes;
+    const struct vm_config *peer;
+    bool peer_ok;
+
+    if (!root || !ram_config_valid(config) ||
+        !dev_config_valid(config, &win_bytes))
+        return false;
+    peer = peer_config(config, &peer_ok);
+    return peer_ok &&
+           check_table(root, 1, 0, config, peer, &ram_bytes, &dev_bytes,
+                       &peer_bytes) &&
+           ram_bytes == config->mem_size && dev_bytes == win_bytes &&
+           peer_bytes == (peer != NULL ? peer->mem_size : 0);
 }
 
 int stage2_build(u64 *root, struct s2_pool *pool, const struct vm_config *config)
@@ -113,9 +157,14 @@ int stage2_build(u64 *root, struct s2_pool *pool, const struct vm_config *config
     u32 dev_attr = S2_ATTR_DEVICE_nGnRE | S2_PROT_RW | S2_XN;
     bool flush = false;
     u64 win_bytes;
+    const struct vm_config *peer;
+    bool peer_ok;
     int rc = 0;
 
     if (!ram_config_valid(config) || !dev_config_valid(config, &win_bytes))
+        return S2_EINVAL;
+    peer = peer_config(config, &peer_ok);
+    if (!peer_ok)
         return S2_EINVAL;
 
     /*
@@ -134,6 +183,12 @@ int stage2_build(u64 *root, struct s2_pool *pool, const struct vm_config *config
     if (rc == 0)
         rc = s2_map(root, pool, config->mem_base, config->ram_pa, config->mem_size,
                     S2_ATTR_NORMAL_WB | S2_PROT_RW, &flush);
+
+    /* XL-017 (ADR-0036): the peer's RAM, never executable here. */
+    if (rc == 0 && peer != NULL)
+        rc = s2_map(root, pool, config->peer_ram_ipa, peer->ram_pa,
+                    peer->mem_size, S2_ATTR_NORMAL_WB | S2_PROT_RW | S2_XN,
+                    &flush);
 
     if (rc == 0 && !stage2_build_check(root, config)) {
         printk("[hv] stage2: RAM bounds check failed\n");
