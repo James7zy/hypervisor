@@ -251,6 +251,19 @@ def run(log):
             "dm: vm1 stopped, io_req 2 unhandled 2 hsm 2",
         ], hdm
         print("DM-001: " + hdm.strip().splitlines()[-1], flush=True)
+        # DM-010: with the test device registered at the probe address the
+        # request is dispatched to it: VM1 reads the magic and nothing misses.
+        q.command("(/hyper-dm --vmid 1 --test-dev > /tmp/hdm.out 2>&1 &)")
+        q.focus(1)
+        probe = q.command("sleep 1; /hsm_test 1 probe").strip()
+        assert probe == "HSM: vm1 probe rc 0", probe
+        q.focus(0)
+        hdm = q.command("killall -TERM hyper-dm; sleep 2; cat /tmp/hdm.out")
+        assert hdm.strip().splitlines() == [
+            "dm: vm1 attached, ABI 1.0",
+            "dm: vm1 stopped, io_req 2 unhandled 0 hsm 2",
+        ], hdm
+        print("DM-010: " + hdm.strip().splitlines()[-1], flush=True)
         # HSM-007/ARM: the requests woke the consumer through the io_req
         # upcall line, not a poll -- its interrupt count is at least 2.
         irqs = q.command("grep hsm-upcall /proc/interrupts")
