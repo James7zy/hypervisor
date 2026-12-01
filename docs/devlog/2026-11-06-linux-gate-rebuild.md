@@ -52,6 +52,19 @@ initramfs 起两个真实 VM，验证 2×2-on-2 共享拓扑下 vtimer、跨 VM 
    > `for app in $(./busybox --list); do ln -sf busybox "$app"; done`。
    > 重建后的镜像 sha256 已更新到 `tests/linux-gate.sha256` 第 2 行。
 
+   > **2026-12-02 修订（DM-002/ARM）**：VM0 的 initramfs 还带着 DM 拉起 VM2 用的镜像。VM2 的 initrd 是同一份 busybox
+   > rootfs，只是不放 HSM、DM 与 virtio 模块（`init` 照常读 `hv.vm=`，打印 `HSM: vm2 module missing` 属正常）：
+   >
+   > ```sh
+   > mkdir ir2 && cp -a ir/bin ir/dev ir/etc ir/proc ir/sys ir/tmp ir/init ir2/
+   > (cd ir2 && find . | sort | cpio -o -H newc --quiet | gzip -9n > ../vm2-initrd.cpio.gz)
+   > mkdir -p ir/vm2 && cp vm2-initrd.cpio.gz ir/vm2/initrd.cpio.gz
+   > cp ../linux-6.12.103/arch/arm64/boot/Image ir/vm2/Image     # 与 VM0/VM1 同一个 Image
+   > (cd ir && find . | sort | cpio -o -H newc --quiet | gzip -9n > /tmp/initramfs.cpio.gz)
+   > ```
+   >
+   > 压缩后约 4.9 MB，仍在 DTS 里 16 MB 的 initrd 上界之内。只改了 `tests/linux-gate.sha256` 第 2 行。
+
 3. guest DTB + hypervisor ELF：
 
    ```sh

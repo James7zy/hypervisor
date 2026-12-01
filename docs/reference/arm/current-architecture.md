@@ -3,6 +3,9 @@
 > **本文是当前实现的入口。** 描述已经落地并在 QEMU 中验证过的东西：两个 Linux VM，
 > 每个 VM 两个 vCPU，EL2 拥有物理控制台和调试 shell；以及 arch 边界重构（ADR-0015）之后的模块划分。
 >
+> **DM-002/ARM 修订（2026-12-02）**：DM 在运行期创建 VM2 并启动 Linux 到 shell（`hyper-dm --kernel`）：RAM、设备树
+> （ADR-0039）、Image 与 initrd 都由 DM 给出，入口是 RAM 起点 `0x4000_0000`。
+>
 > **DM-004/通用 片 A 修订（2026-12-02，ADR-0038）**：Linux profile 有三个 VM 槽位。VM0（Service VM）768 MB、
 > VM1 静态 256 MB，二者照旧共享 pCPU0/1；VM2 是 **post-launched**（`vm_config.load_order`）：启动时 EMPTY、
 > 没有 RAM 分区（Stage-2 不映射 RAM），vCPU 亲和 pCPU2/3，由 DM 经 HSM 创建并提供 RAM（窗口 `0x4000_0000` + 128 MB）。
@@ -432,6 +435,7 @@ flowchart LR
 |---|---|---|
 | vmmapi | `devicemodel/core/vmmapi.c` | HSM ioctl 的唯一调用处（ABI major 检查、ATTACH/WAIT/COMPLETE/STOP、`vm_set_gsi_irq`、`paddr_guest2host`；ADR-0038 起 `vm_create / vm_run / vm_pause / vm_destroy / vm_query` 与 `SET_MEMSEG`（`'H'` 22）） |
 | 拉起测试 | `devicemodel/core/launch.c` | `--launch-test`：创建 post-launched 的 VM2、给它 128 MB、写最小 guest 与设备树、启动、在自己缓冲区里等魔数并核对 guest 在 `x0` 读到的是 DM 的 DTB、销毁（ADR-0038、ADR-0039） |
+| 启动 Linux | `devicemodel/core/launch.c` `launch_boot` | `--kernel/--ramdisk/--bootargs`：校验 arm64 Image 头、Image → `0x4000_0000`、initrd → `0x4400_0000`、设备树带 bootargs 与 initrd 范围，启动 VM2；信号后暂停静默并销毁（DM-002/ARM） |
 | guest 布局与设备树 | `devicemodel/arch/arm64/guest_layout.h`、`fdt.c` | DM 拉起的 ARM guest 的 IPA 布局；只写的 FDT Builder，节点与 `qemu_virt.dts`（`HV_VM=2`）相同，memory 节点是 DM 给的 RAM；与 `vm_configs[2]`、`board.h`、DTS 的一致性由 host 测试守住（ADR-0039） |
 | 主循环 | `devicemodel/core/dm.c`、`main.c` | 单线程取请求、分发、交还；信号停止时先服务完欠着的请求 |
 | 区间表 | `devicemodel/core/mem.c` | ACRN `register_mem`/`emulate_mem`；整段访问落在区间内才分发，否则空总线 |
