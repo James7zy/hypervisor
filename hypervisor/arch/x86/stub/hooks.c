@@ -76,6 +76,11 @@ void vcpu_arch_virq_raise(struct vcpu *v, u32 virq, u32 flags)
     (void)v; (void)virq; (void)flags;
 }
 
+void vm_arch_ptdev_eoi(struct vm *m, u32 phys)
+{
+    (void)m; (void)phys;
+}
+
 void vcpu_arch_io_complete(struct vcpu *v, u64 value)
 {
     (void)v;

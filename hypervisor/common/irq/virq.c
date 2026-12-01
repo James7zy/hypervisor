@@ -2,6 +2,7 @@
 /* HV-042: the generic virq core (see virq.h, ADR-0033). */
 #include <virq.h>
 #include <vm.h>
+#include <ptdev.h>
 
 void virq_init(struct vm *m)
 {
@@ -58,27 +59,57 @@ int virq_set_level(struct vm *m, u32 virq, u8 src, bool high)
     return rise ? deliver(m, virq) : 0;
 }
 
-int virq_pulse(struct vm *m, u32 virq, u8 src)
+int virq_release(struct vm *m, u32 virq, u8 src)
 {
-    if (virq >= VIRQ_MAX)
+    int rc = -1;
+
+    if (virq >= VIRQ_MAX || src == VIRQ_SRC_NONE)
         return -1;
     spin_lock(&m->virq.lock);
-    struct virq_line l = m->virq.line[virq];
+    if (m->virq.line[virq].owner == src) {
+        m->virq.line[virq] = (struct virq_line){ 0, 0, 0 };
+        rc = 0;
+    }
     spin_unlock(&m->virq.lock);
-    if (l.level || (l.owner != VIRQ_SRC_NONE && l.owner != src))
+    return rc;
+}
+
+int virq_pulse(struct vm *m, u32 virq, u8 src)
+{
+    bool ok;
+
+    /* Routable first: an unroutable line must not be claimed below. */
+    if (virq >= VIRQ_MAX || src == VIRQ_SRC_NONE ||
+        vm_arch_virq_route(m, virq) == NULL)
         return -1;
-    return deliver(m, virq);
+    spin_lock(&m->virq.lock);
+    struct virq_line *l = &m->virq.line[virq];
+    /* PTDEV lines are claimed only by ptdev_assign: a pulse racing a
+     * release must not take the freed line back with no binding behind it.
+     * ponytail: a pulser keeps its line for the VM's life (no un-claim for
+     * the DM); add one with HSM-006's line management or a VM reset path. */
+    if (l->owner == VIRQ_SRC_NONE && src != VIRQ_SRC_PTDEV)
+        *l = (struct virq_line){ src, 0, 0 };
+    ok = !l->level && l->owner == src;
+    spin_unlock(&m->virq.lock);
+    return ok ? deliver(m, virq) : -1;
 }
 
 void virq_eoi(struct vm *m, u32 virq)
 {
-    bool again;
+    bool again, pt;
 
     if (virq >= VIRQ_MAX)
         return;
     spin_lock(&m->virq.lock);
-    again = m->virq.line[virq].level && m->virq.line[virq].asserted;
+    struct virq_line *l = &m->virq.line[virq];
+    pt = l->level && l->owner == VIRQ_SRC_PTDEV;
+    if (pt)
+        l->asserted = 0;
+    again = !pt && l->level && l->asserted;
     spin_unlock(&m->virq.lock);
-    if (again)
+    if (pt)
+        ptdev_eoi(m, virq);
+    else if (again)
         (void)deliver(m, virq);
 }

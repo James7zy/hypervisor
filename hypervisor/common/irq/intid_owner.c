@@ -29,6 +29,16 @@ int intid_owner_claim(u32 intid, u8 owner, u8 vmid)
     return 0;
 }
 
+int intid_owner_release(u32 intid, u8 owner, u8 vmid)
+{
+    if (intid >= INTID_OWNER_MAX || owner == INTID_OWNER_UNASSIGNED ||
+        owners[intid].owner != owner || owners[intid].vmid != vmid)
+        return -1;
+    owners[intid].owner = INTID_OWNER_UNASSIGNED;
+    owners[intid].vmid  = 0;
+    return 0;
+}
+
 u64 intid_owner_query(u32 intid)
 {
     if (intid >= INTID_OWNER_MAX)

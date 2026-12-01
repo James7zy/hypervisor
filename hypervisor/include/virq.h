@@ -18,7 +18,7 @@ struct vm;
 /* Size of each VM's line number space; covers GIC SPIs and x86 GSIs. */
 #define VIRQ_MAX 1024U
 
-/* Who drives a line. NONE: unclaimed, any source may pulse it. */
+/* Who drives a line. NONE: unclaimed; the first non-PTDEV pulser claims it. */
 #define VIRQ_SRC_NONE  0U
 #define VIRQ_SRC_VUART 1U
 #define VIRQ_SRC_DM    2U   /* the Service VM's device model (hypercall) */
@@ -38,11 +38,17 @@ struct virq_table {
 void virq_init(struct vm *m);
 /* Claim `virq` for `src`; -1 if out of range or another source holds it. */
 int  virq_claim(struct vm *m, u32 virq, u8 src, bool level);
+/* HV-019/common: give up `virq` (lowered, unclaimed); -1 unless `src` owns it. */
+int  virq_release(struct vm *m, u32 virq, u8 src);
 /* Drive a level line; low -> high delivers once. -1 on a bad line/source. */
 int  virq_set_level(struct vm *m, u32 virq, u8 src, bool high);
-/* Deliver one edge. -1 on a bad line/source or on a level line. */
+/* Deliver one edge. An unclaimed line is first claimed, as an edge line, by
+ * `src` (never by PTDEV, which claims through ptdev_assign): one injector per
+ * line. -1 on a bad line/source or a level line. */
 int  virq_pulse(struct vm *m, u32 virq, u8 src);
-/* The arch saw the guest EOI a level line: deliver again if still high. */
+/* The arch saw the guest EOI a level line: deliver again if still high. A
+ * passthrough line is lowered and handed to ptdev_eoi instead: only the
+ * physical line knows whether the device still asserts. */
 void virq_eoi(struct vm *m, u32 virq);
 
 #endif /* HV_VIRQ_H */

@@ -48,6 +48,7 @@ exempt() {
     case "$1 $2" in
         "$ROOT/common/vm/vm_configs.c board") return 0 ;;
         "$ROOT/common/irq/intid_owner.c gic-terms") return 0 ;;   # XL-010
+        "$ROOT/common/irq/ptdev.c gic-terms") return 0 ;;         # XL-010
         "$ROOT/include/intid_owner.h gic-terms") return 0 ;;      # XL-010
         "$ROOT/common/hypercall/hypercall.c gic-terms") return 0 ;; # XL-010
         "$ROOT/include/hypercall.h gic-terms") return 0 ;;        # XL-010
