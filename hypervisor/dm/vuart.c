@@ -182,6 +182,14 @@ static int vuart_mmio_handler(struct mmio_access *acc, void *ctx)
 
 void vuart_bus_init(void)
 {
+    /* HV-042: each VM's console line is the vuart's alone (edge, as the
+     * console has always been delivered). */
+    for (u32 i = 0; i < (u32)NR_VMS; i++)
+        if (virq_claim(&vm[i], vm[i].config->vuart_irq, VIRQ_SRC_VUART,
+                       false) != 0)
+            printk("[hv] BUG: vuart: VM%u line %u not claimable\n",
+                   (unsigned)i, (unsigned)vm[i].config->vuart_irq);
+
     /* One global registration serves every VM: the handler resolves the VM
      * per access, and all VMs share one guest address map (ADR-0014). */
     uintptr_t base = vm[0].config->vuart_base;
@@ -232,5 +240,5 @@ void vuart_rx(struct vm *m, u8 ch)
     spin_unlock(&u->lock);
     /* Mask decision linearizes at the snapshot; no retroactive unmask delivery. */
     if (notify)
-        vcpu_arch_inject_irq(&m->vcpu[0], m->config->vuart_irq);
+        (void)virq_pulse(m, m->config->vuart_irq, VIRQ_SRC_VUART);
 }

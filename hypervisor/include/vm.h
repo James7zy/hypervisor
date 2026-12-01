@@ -7,6 +7,7 @@
 #include <spinlock.h>
 #include <vcpu_state.h>
 #include <vcpu_stats.h>
+#include <virq.h>
 #include <percpu.h>   /* NR_CPUS (percpu.h forward-declares struct vcpu) */
 #include <arch/vm.h>  /* struct arch_regs, struct vcpu_arch */
 
@@ -67,6 +68,8 @@ struct vm {
     /* HV-025b: Service VM only — base IPA at which every VM's io_req page is
      * visible in the Service VM's address space; 0 elsewhere. */
     u64                    io_req_base_ipa;
+    /* HV-042: this VM's shared interrupt lines (ADR-0033). */
+    struct virq_table      virq;
 };
 
 _Static_assert(_Alignof(struct vm) >= 8 &&
@@ -161,11 +164,13 @@ void vcpu_arch_reset(struct vcpu *v, const struct vm_config *cfg);
  * residual guest state survives (the arch documents which; revisit on the
  * first non-Linux guest or real hardware). */
 void vcpu_arch_load(struct vcpu *v);
-/* Raise virtual interrupt `irq` for vCPU `v`; callable from any pCPU
- * (kicking v's pCPU if remote). Only shared external lines are supported
- * (the vuart's) -- the one caller today. Merges into the virq core's raise
- * hook (ADR-0033). */
-void vcpu_arch_inject_irq(struct vcpu *v, u32 irq);
+/* HV-042 (ADR-0033): the vCPU shared line `virq` of `m` targets now, or
+ * NULL when the number is not a shared line on this arch. */
+struct vcpu *vm_arch_virq_route(struct vm *m, u32 virq);
+/* Make line `virq` pending in `v`'s interrupt controller; callable from any
+ * pCPU without the virq lock (kicks v's pCPU if remote). `flags` is reserved
+ * for hardware-linked delivery (PTDEV) and is 0 today. */
+void vcpu_arch_virq_raise(struct vcpu *v, u32 virq, u32 flags);
 /* HV-023b: consume a completed io_req for a BLOCKED_IO vCPU — write the
  * result into the saved frame (reads only) and advance the guest past the
  * faulting instruction. The completion hypercall calls this before sched_wake_io. */
@@ -178,9 +183,6 @@ void vcpu_arch_io_complete(struct vcpu *v, u64 value);
 int vm_arch_mem_region(struct vm *m, u32 op, u64 ipa, u64 pa, u64 len,
                        bool read_only);
 int vm_arch_gpa2hpa(struct vm *m, u64 gpa, u64 *pa);
-/* HSM-005: deliver shared external line `virq` to `m`'s vCPU0. Returns 0 or
- * VM_MEM_EINVAL. Merges into the virq core (ADR-0033). */
-int vm_arch_inject_irq(struct vm *m, u32 virq);
 /* Enter the guest on this pCPU; returns on an exit that needs the caller. */
 void vcpu_arch_run(struct vcpu *v);
 /* Save `v`'s arch state as it leaves this pCPU in a real switch (interrupt
