@@ -44,6 +44,10 @@ AMD（vLAPIC + V_IRQ/EVENTINJ）和 Intel（vLAPIC + posted interrupt）接进�
 6. **`spi_q` 退役**：ARM 后端改为按优先级动态分配 LR，装不下的留在分发器影子里保持 pending，
    置 `ICH_HCR_EL2.UIE` 在 LR 用尽时要 underflow 维护中断再补（KVM `vgic_flush_lr_state`、
    Xen `gic_restore_pending_irqs` 同一做法）。不再有“丢弃”。
+   **实现说明（2026-12-01，HV-042/ARM 第一片）**：所有虚拟中断目前同为 0xA0，所以“按优先级”
+   退化为“按 INTID 从小到大”（同优先级下 GIC 自己的裁决顺序）；补槽沿用已调通的“已占用 LR
+   置 EOI 位 + EOI 维护中断”，而不是 UIE。EOI 位只对 HW=0 有效，直通线（HW=1）接入时改用 UIE，
+   见 [HV-042/ARM spec](../superpowers/specs/2026-12-01-hv042-arm-lr-alloc-design.md)。
 
 ### 钩子契约
 

@@ -71,7 +71,7 @@ secondary 启动早期的 VENG1=0 软件回退路径**不打印这行**。旧说
   再检查 Stage-2 hole 与总线注册；单凭“没有日志”不能断定 guest 直通了物理 GIC。
 - GIC 访问正常但无 HW timer 行：区分 timer 尚未触发、物理 IRQ 路由未就绪，以及
   VENG1=0 回退路径。日志只覆盖其中一个分支。
-- 键盘无响应：检查 `console_rx_drain → vuart_rx → vcpu_arch_inject_irq` 与目标核
+- 键盘无响应：检查 `console_rx_drain → vuart_rx → virq_pulse → vgic_inject_spi` 与目标核
   kick / pending gate，而不是寻找不存在的 SPI 日志。`make test-qemu-vspi` 有
   guest 可见的 RX/IPI/replay 断言，`make test-qemu-shell` 检查焦点和命令交互。
 - 读日志的 `data=0` 不等于 guest 读回 0；需要读结果时在 handler 出口临时观察。

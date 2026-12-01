@@ -8,7 +8,7 @@
 - `hypervisor/arch/arm64/vgic/vgic.c`：四种注入、SPI 远程交付、save/restore。
 - `hypervisor/arch/arm64/vgic/vgic_sgi.c`：guest IPI 解析与 pending bitmap。
 - `hypervisor/arch/arm64/irq/irq_handler.c`：物理 IRQ 分发。
-- `hypervisor/arch/arm64/guest/vm.c`：通用 `vcpu_arch_inject_irq()` 的 arm64 实现。
+- `hypervisor/arch/arm64/guest/vm.c`：virq 钩子 `vm_arch_virq_route()` / `vcpu_arch_virq_raise()` 的 arm64 实现。
 - `hypervisor/dm/console.c` / `vuart.c`：控制台 RX 仲裁与虚拟设备状态。
 
 ## 1. LR 与状态归属
@@ -24,11 +24,13 @@
 | pINTID | [44:32] | HW=1 时关联的物理 INTID |
 | vINTID | [31:0] | guest 看到的 INTID |
 
-影子位于 **`vcpu->arch.ich_lr[4]`**，与 `spi_lock` / `spi_shadow_pending` 一起定义在
-`arch/arm64/include/arch/vm.h`。影子不是硬件 LR 的持续镜像：guest 消费中断会改变
-live LR，内存不自动回写。远程 SPI 发布期间则可能是内存比 live LR 更新。
+影子位于 **`vcpu->arch.ich_lr[4]`**，定义在 `arch/arm64/include/arch/vm.h`。影子不是硬件 LR
+的持续镜像：guest 消费中断会改变 live LR，内存不自动回写；只有本 pCPU 写自己的 live LR，远端
+发布者只改 pending 集合，从不碰影子。
 
-当前固定分配 LR0=timer、LR1=vuart SPI、LR2/LR3=SGI 双槽（M11 片 C T2）；没有通用 LR 分配器。
+分配（HV-042/ARM 第一片，2026-12-01）：**LR0 = timer**；**LR1–LR3 由 SGI 与 SPI 共用**。待投的
+SGI 在 `sgi_pending`（16 位，`sgi_lock`），待投的 SPI 在 `spi_pend[16]`（1024 位，`spi_lock`）；
+二者都是集合，同号边沿合并，不会丢。`vgic_flush` 按 INTID 从小到大放进空 LR（见第 2、4 节）。
 
 ## 2. 四种注入
 
@@ -36,18 +38,15 @@ live LR，内存不自动回写。远程 SPI 发布期间则可能是内存比 l
 | --- | --- | --- | --- |
 | `vgic_inject_sw(v, vintid, prio)` | LR0 | 0 | secondary 启动早期的 timer 回退路径 |
 | `vgic_inject_hw(v, vintid, pintid, prio)` | LR0 | 1 | guest vGIC 已启用后的 timer PPI 27 |
-| `vgic_inject_spi(target, intid)` | LR1 | 0 | vuart RX，支持本核或远程目标，固定优先级 0xA0 |
-| `vgic_place_sgis(v, pend)` | LR2/LR3 | 0 | 把目标 vCPU 的待决 SGI 位图放进空闲槽（同 vINTID 合并），返回放不下的位；有剩余时占用槽置 EOI 位，guest deactivate 触发维护 PPI 25 再补槽。固定优先级 0xA0 |
+| `vgic_inject_spi(target, intid)` | LR1–LR3 | 0 | 置 `spi_pend`；本核目标立即 `vgic_flush`，远程目标 kick。固定优先级 0xA0 |
+| `vgic_flush(v)` | LR1–LR3 | 0 | 从 `sgi_pending` 与 `spi_pend` 取已使能的项，用纯函数 `vgic_lr_place` 放进空 LR（已在 LR 的同号只 OR pending）；放不下的放回集合，已占用的 LR 置 EOI，guest deactivate 触发维护 PPI 25 再 flush。只在 `v` 是本核当前 vCPU 时生效 |
 
-sw/hw/sgi 路径更新影子并写**当前核**的 live LR，调用方必须保证目标在本核。
-SPI 路径自行判断 `target == current_vcpu()`，远程时只更新影子并 kick。
+sw/hw 路径写**当前核**的 LR0，调用方必须保证目标在本核。
 
-arch 外唯一的注入调用方目前是 vuart：
-
-`vuart_rx → vcpu_arch_inject_irq(&vm->vcpu[0], config->vuart_irq) → vgic_inject_spi`。
-
-通用钩子声明在 `include/vm.h`，当前 arm64 实现**只支持这条 shared peripheral IRQ
-用途**，不是通用 SGI/PPI 注入 API。每个 VM 的控制台 IRQ 固定送它的 vCPU0。
+arch 外的注入都经通用 virq 核心（ADR-0033）：
+`vuart_rx → virq_pulse(vm, vuart_irq, VIRQ_SRC_VUART) → vcpu_arch_virq_raise → vgic_inject_spi`；
+`HC_VM_INJECT_IRQ` 同样以 `VIRQ_SRC_DM` 脉冲。目前每条共享线都路由到 vCPU0
+（`vm_arch_virq_route`；按 `GICD_IROUTER` 路由属于 HV-042/ARM 第二片）。
 
 ## 3. timer：为什么 HW 转发只 drop，不 deactivate
 
@@ -72,16 +71,15 @@ deactivate 并屏蔽物理 PPI。guest 之后写虚拟 PPI-27 enable 时，
 `vuart_rx()` 的设备锁保护 FIFO、RIS 和 IMSC 快照；**先释放设备锁，再调用注入钩子**。
 IMSC 判断在快照时生效，当前没有“以后 unmask 就补送已有 RX”的逻辑。
 
-SPI 的 payload、pending 和本核完成动作由同一把 `target->arch.spi_lock` 保护：
+SPI 的 pending 集合由 `target->arch.spi_lock` 保护；live LR 只由目标所在 pCPU 写：
 
-- **本地**：锁内更新 LR1 shadow / pending，写 live LR1，再清 pending。
-- **远程**：锁内更新 shadow / pending，解锁后 `dsb ish`，再
-  `gic_kick_pcpu(pcpu_base + vcpu_idx)`。
-- **目标核**：kick 分支调用 `vgic_reload_spi_lr(current_vcpu())`，锁内仅在 pending
-  为真时写 live LR1 并清除标志。
+- **本地**：锁内置位，解锁后 `vgic_flush(target)`。
+- **远程**：锁内置位，解锁后 `dsb ish`，再 `gic_kick_pcpu`。
+- **目标核**：kick 分支调用 `vgic_flush(current_vcpu())`。flush 在各自的锁下**取走**已使能的
+  SGI/SPI 位，放置后把放不下的**放回**；`sgi_lock` 与 `spi_lock` 从不嵌套。取走与放回之间发布者
+  新置的位留在集合里，由随后的 kick 或下一次 flush 处理。
 
-普通 IPI 也会进入 kick 分支，因此 pending gate 必须保留；否则已经消费的旧 shadow
-会被一次无关 kick 重放。
+普通 IPI 也会进入 kick 分支；集合里没有新东西时 flush 不改任何 LR，不会重放已消费的中断。
 
 ```mermaid
 sequenceDiagram
@@ -89,20 +87,18 @@ sequenceDiagram
     participant V as vgic_inject_spi(target)
     participant K as gic_kick_pcpu
     participant T as 目标 pCPU IRQ handler
-    participant R as vgic_reload_spi_lr
+    participant R as vgic_flush
     D->>D: 设备锁内写 FIFO/RIS、快照 IMSC，解锁
-    D->>V: vcpu_arch_inject_irq（仅 notify 为真）
-    V->>V: spi_lock 内发布 LR1 shadow + pending
+    D->>V: virq_pulse → vcpu_arch_virq_raise（仅 notify 为真）
+    V->>V: spi_lock 内置 spi_pend 位
     V->>V: 解锁，dsb ish
     V->>K: kick 目标物理核
     K->>T: 物理 SGI
     T->>T: drop + deactivate，检查 owner->off
-    T->>T: vgic_sgi_drain_vcpu(cur_vcpu)（per-vCPU IPI 位图）
-    T->>R: 重载本核当前 vCPU 的 SPI
-    R->>R: spi_lock 内检查 pending
-    opt 有新的远程发布
-        R->>R: 写本核 ICH_LR1_EL2，清 pending
-    end
+    T->>R: flush 本核当前 vCPU
+    R->>R: 分别在 sgi_lock / spi_lock 下取走已使能的位
+    R->>R: vgic_lr_place 放进 LR1–LR3，写 live + 影子
+    R->>R: 放不下的放回集合，占用的 LR 置 EOI
     R-->>T: 返回
     Note over T: IRQ 汇编恢复寄存器，直接 eret 回 guest
 ```
@@ -115,13 +111,13 @@ flowchart TD
     A --> K["kick SGI<br/>drop + deactivate"]
     K --> OFF{"所属 VM off?"}
     OFF -->|"是"| HALT["cpu_arch_halt"]
-    OFF -->|"否"| RELOAD["drain SGI bitmap<br/>+ reload SPI pending"]
+    OFF -->|"否"| RELOAD["vgic_flush<br/>SGI + SPI → LR1–LR3"]
     A --> TIMER{"timer PPI 27<br/>guest VENG1?"}
     TIMER -->|"是"| HW["HW=1 LR0<br/>只 priority-drop"]
     TIMER -->|"否"| SW["HW=0 LR0<br/>drop + deactivate + mask PPI"]
     A --> UART["PL011 SPI 33<br/>console_rx_drain<br/>drop + deactivate"]
     UART --> DM["dm: shell / vuart 路由"]
-    DM --> HOOK["需要虚拟 IRQ 时<br/>vcpu_arch_inject_irq → vGIC"]
+    DM --> HOOK["需要虚拟 IRQ 时<br/>virq_pulse → vGIC"]
     A --> OTHER["其它（含 1023）<br/>当前实现 drop + deactivate"]
 ```
 
