@@ -36,3 +36,9 @@ sequenceDiagram
 - host：`stage2_build`（post-launched 建表无 RAM、自检坚持 0、对端拒绝）、`hypercall`（CREATED 直接映射、窗口内外、
   EMPTY EINVAL、STARTED 未暂停 EBUSY）。
 - Linux gate：`vm_list` 有 `2 2-3 halted`；VM0 的 MemTotal 在 600–768 MB；原有各步不变。
+
+## 片 B 验收
+
+- Linux gate：`/hyper-dm --vmid 2 --launch-test` 两轮“创建、128 MB 映射、VM2 把魔数写进 RAM 最后 8 字节、DM 在自己缓冲区
+  看到、暂停静默、销毁”，第二轮证明记录与表页都已释放；之后 `vm_list` 里 VM2 回到 `halted`（EMPTY）。
+- host：`vmmapi_test` 把最小 guest 的 9 条指令逐字与 GNU as 的输出比较。

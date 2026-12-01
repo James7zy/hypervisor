@@ -116,6 +116,11 @@ HSM 把四个调用暴露给用户态（H-110，HSM ABI 1.2）：
 `HC_VM_MEM_REGION` 的目标状态规则放宽并写明：CREATED（从未运行，create 已失效其 VMID）可直接改表；STARTED 仍须已暂停
 **且**静默；EMPTY 返回 EINVAL（没有表）。post-launched 的目标（ADR-0038）的 MAP 只能落在它的 RAM 窗口内。
 
+## DM-004 片 B 修订（2026-12-02，ADR-0038 规则 5）
+
+HSM 的 DESTROY 在消费者锁之后再取 `mem_lock`（锁序 `consumer.lock` → `mem_lock`），hypercall 成功后才释放该 VM 经
+`SET_MEMSEG` 固定的页；RESET 保留它们（Stage-2 映射也保留）。
+
 ## Considered Options
 
 - **槽位 + 三状态 + 暂停字（选中）**：暂停的机制（纪元、每 pCPU 确认）已经过 HV-004 验证，把它并进一个新的
