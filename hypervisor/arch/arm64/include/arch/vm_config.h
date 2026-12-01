@@ -1,0 +1,18 @@
+/* SPDX-License-Identifier: BSD-3-Clause */
+#ifndef HV_ARCH_VM_CONFIG_H
+#define HV_ARCH_VM_CONFIG_H
+
+/*
+ * XL-003/common: the arm64 part of a VM's static configuration, embedded as
+ * struct vm_config.arch (<vm_config.h>). Common code does not read it.
+ */
+#include <types.h>
+
+struct vm_config_arch {
+    u16       vmid;          /* Stage-2 VMID (VTTBR_EL2[63:48]); allocated
+                                at run time from HV-045 on */
+    uintptr_t bootinfo_ipa;  /* guest address of the device tree: x0 at
+                                entry (arm64 Linux boot protocol) */
+};
+
+#endif /* HV_ARCH_VM_CONFIG_H */

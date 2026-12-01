@@ -7,6 +7,7 @@
 #include <types.h>
 #include <vm.h>
 #include <vm_config.h>
+#include <printk.h>
 #include <arch/sysreg.h>
 #include "../mmu/stage2.h"
 #include "../mmu/s2_table.h"
@@ -35,7 +36,7 @@ void vcpu_arch_reset(struct vcpu *v, const struct vm_config *cfg)
      *   x1 = x2 = x3 = 0 (reserved, must be zero)
      *   PC = kernel entry; CPU in EL1h, DAIF masked, MMU/caches off.
      */
-    v->regs.x[0] = (u64)cfg->bootinfo_ipa;
+    v->regs.x[0] = (u64)cfg->arch.bootinfo_ipa;
     /* vtimer shadow reset (M11 B2): host timebase offset, timer disarmed
      * and masked; load programs the live registers from these. */
     v->arch.cntvoff = 0;
@@ -68,6 +69,18 @@ void vcpu_arch_reset(struct vcpu *v, const struct vm_config *cfg)
     v->arch.hcr_el2 = HCR_EL2_GUEST_BASE;
 
     vgic_init(v);
+
+    /* The launch line reads arch-only config (XL-003/common); vm_init calls
+     * this once per VM, for vCPU0. SVM expect files match its prefix. */
+#ifdef CONFIG_GUEST_SVM
+    printk("SVM: launching VMID=%u entry=0x%lx ram_pa=0x%lx\n",
+           (unsigned)cfg->arch.vmid, (unsigned long)cfg->entry,
+           (unsigned long)cfg->ram_pa);
+#else
+    printk("[hv] Linux guest: VMID=%u entry=0x%lx dtb=0x%lx ram_pa=0x%lx\n",
+           (unsigned)cfg->arch.vmid, (unsigned long)cfg->entry,
+           (unsigned long)cfg->arch.bootinfo_ipa, (unsigned long)cfg->ram_pa);
+#endif
 }
 
 static void el1_restore(struct vcpu *v);

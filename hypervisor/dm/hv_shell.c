@@ -111,7 +111,7 @@ static void cmd_help(const char *arg)
  * takes as its argument -- discovering that mapping is this command's whole
  * reason for existing.
  *
- * Deliberately NOT shown: config->vmid (the second-stage VMID). It is 1-based
+ * Deliberately NOT shown: config->arch.vmid (the second-stage VMID). It is 1-based
  * while the id here is 0-based, so printing both side by side invites exactly
  * the "which number do I type?" confusion this command exists to remove.
  *

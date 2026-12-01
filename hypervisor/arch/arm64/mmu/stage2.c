@@ -108,7 +108,7 @@ int stage2_init(struct vm *m)
     stage2_flush_vm();
 
     /* Every vCPU of the VM shares the same Stage-2 table / VMID. */
-    u64 vttbr = ((u64)m->config->vmid << 48) | (u64)(uintptr_t)root;
+    u64 vttbr = ((u64)m->config->arch.vmid << 48) | (u64)(uintptr_t)root;
     for (u32 i = 0; i < VCPUS_PER_VM; i++)
         m->vcpu[i].arch.vttbr_el2 = vttbr;
     return 0;

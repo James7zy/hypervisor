@@ -4,6 +4,7 @@
 
 #include <types.h>
 #include <vm.h>       /* NR_VMS */
+#include <arch/vm_config.h>   /* struct vm_config_arch (XL-003/common) */
 
 /* XL-003/ARM: a device window identity-mapped into one VM's second stage
  * (4 KB granular; size 0 = unused slot). Every other device address faults.
@@ -16,14 +17,11 @@ struct vm_dev_window {
 };
 
 struct vm_config {
-    u32       vmid;
     uintptr_t entry;       /* guest address of the kernel entry point    */
     /* Exact RAM authorization: [mem_base, mem_base + mem_size) -> ram_pa. */
     uintptr_t mem_base;    /* guest address of RAM base                  */
     uintptr_t ram_pa;      /* physical address backing mem_base (second stage)*/
     size_t    mem_size;
-    uintptr_t bootinfo_ipa; /* guest address where the boot info (e.g. a
-                               device tree) is visible to the guest      */
     /* Per-vCPU pCPU affinity (M11 slice A, D6): vCPU i runs on
      * vcpu_pcpu[i]. 1:N is legal data (several vCPUs may name one pCPU);
      * shared EXECUTION arrives with slice B's scheduler — slice A runs the
@@ -40,6 +38,9 @@ struct vm_config {
      * at IPA peer_ram_ipa (Normal WB, RW, XN). 0 = no peer window. */
     u32       peer_ram_vm;
     uintptr_t peer_ram_ipa;
+    /* XL-003/common: what only the arch reads -- arm64: Stage-2 VMID and the
+     * device tree address; x86 (AMD-Core): ASID and boot parameters. */
+    struct vm_config_arch arch;
 };
 
 /*

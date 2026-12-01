@@ -34,14 +34,14 @@ const struct vm_config vm_configs[NR_VMS] = {
      * lands in B2; until then sharing must not run Linux or any
      * interrupt-driven guest.
      */
-    [0] = { .vmid = 1, .entry = BOARD_SVM_ENTRY, .mem_base = BOARD_SVM_MEM_BASE,
+    [0] = { .arch.vmid = 1, .entry = BOARD_SVM_ENTRY, .mem_base = BOARD_SVM_MEM_BASE,
             .ram_pa = BOARD_SVM_MEM_BASE, .mem_size = BOARD_SVM_MEM_SIZE,
-            .bootinfo_ipa = 0, .vcpu_pcpu = {0, 0},
+            .arch.bootinfo_ipa = 0, .vcpu_pcpu = {0, 0},
             VM_VUART_CONFIG, VM_SERVICE_UPCALL },
 #else
-    [0] = { .vmid = 1, .entry = BOARD_SVM_ENTRY, .mem_base = BOARD_SVM_MEM_BASE,
+    [0] = { .arch.vmid = 1, .entry = BOARD_SVM_ENTRY, .mem_base = BOARD_SVM_MEM_BASE,
             .ram_pa = BOARD_SVM_MEM_BASE, .mem_size = BOARD_SVM_MEM_SIZE,
-            .bootinfo_ipa = 0, .vcpu_pcpu = {0, 1},
+            .arch.bootinfo_ipa = 0, .vcpu_pcpu = {0, 1},
 #ifdef CONFIG_SVM_XVM2
             /* XL-003/ARM: each VM owns one virtio-mmio page (s2bounds 3). */
             .dev_win = { { BOARD_VIRTIO_MMIO_BASE, 0x1000 } },
@@ -58,9 +58,9 @@ const struct vm_config vm_configs[NR_VMS] = {
      * guest code executes correctly regardless of which physical RAM backs
      * its IPA.
      */
-    [1] = { .vmid = 2, .entry = BOARD_SVM_ENTRY, .mem_base = BOARD_SVM_MEM_BASE,
+    [1] = { .arch.vmid = 2, .entry = BOARD_SVM_ENTRY, .mem_base = BOARD_SVM_MEM_BASE,
             .ram_pa = BOARD_SVM2_RAM_PA, .mem_size = BOARD_SVM_MEM_SIZE,
-            .bootinfo_ipa = 0,
+            .arch.bootinfo_ipa = 0,
 #ifdef CONFIG_SVM_XVM2
             /* Survivor profile (M11 C): BOTH pCPUs shared 2x2-on-2, VM1 vCPU1
              * on pCPU1 — the pCPU whose sibling survives the SYSTEM_OFF
@@ -79,10 +79,10 @@ const struct vm_config vm_configs[NR_VMS] = {
 };
 #else
 const struct vm_config vm_configs[NR_VMS] = {
-    [0] = { .vmid = 1,
+    [0] = { .arch.vmid = 1,
             .entry = BOARD_LINUX_IMAGE_PA - BOARD_LINUX_RAM_PA + BOARD_LINUX_RAM_IPA,
             .mem_base = BOARD_LINUX_RAM_IPA, .ram_pa = BOARD_LINUX_RAM_PA,
-            .mem_size = BOARD_LINUX_RAM_SIZE, .bootinfo_ipa = BOARD_LINUX_DTB_IPA,
+            .mem_size = BOARD_LINUX_RAM_SIZE, .arch.bootinfo_ipa = BOARD_LINUX_DTB_IPA,
             .vcpu_pcpu = {0, 1},
             VM_VUART_CONFIG, VM_SERVICE_UPCALL,
 #if CONFIG_NR_VMS > 1 && defined(BOARD_PEER_RAM_IPA)
@@ -98,10 +98,10 @@ const struct vm_config vm_configs[NR_VMS] = {
      * for both VMs) but backed by the distinct physical block at
      * BOARD_LINUX2_RAM_PA/BOARD_LINUX2_IMAGE_PA.
      */
-    [1] = { .vmid = 2,
+    [1] = { .arch.vmid = 2,
             .entry = BOARD_LINUX2_IMAGE_PA - BOARD_LINUX2_RAM_PA + BOARD_LINUX_RAM_IPA,
             .mem_base = BOARD_LINUX_RAM_IPA, .ram_pa = BOARD_LINUX2_RAM_PA,
-            .mem_size = BOARD_LINUX_RAM_SIZE, .bootinfo_ipa = BOARD_LINUX_DTB_IPA,
+            .mem_size = BOARD_LINUX_RAM_SIZE, .arch.bootinfo_ipa = BOARD_LINUX_DTB_IPA,
             /* 2x2-on-2 (M11 C T7, adjudication 9.2): VM1 shares pCPU0/1
              * with VM0; pCPU2/3 idle. */
             .vcpu_pcpu = {0, 1},
