@@ -18,6 +18,9 @@ struct vmctx {
     void *ram;           /* that VM's RAM mapped here (vm_setup_memory) */
     uint64_t ram_gpa;    /* its guest-physical base */
     size_t ram_size;
+    /* ADR-0038: the DM launched this VM and supplies its RAM -- set before
+     * vm_setup_memory, with ram_gpa / ram_size the RAM to give it. */
+    int launched;
 };
 
 /* Open the HSM and check the ABI major (ADR-0035); *ver gets major.minor. */
@@ -35,9 +38,23 @@ int vm_notify_request_done(struct vmctx *ctx, const struct hv_hsm_io_req *req);
  * the number of requests the HSM saw through. */
 int vm_destroy_ioreq_client(struct vmctx *ctx, unsigned long long *handled);
 
-/* Map the VM's RAM into this process (ACRN's name). -ENODEV when the
- * hypervisor gives this Service VM no window onto it (ADR-0036). */
+/* Map the VM's RAM into this process (ACRN's name). A static VM's RAM
+ * through the peer window (-ENODEV when there is none, ADR-0036); a VM
+ * this DM launched gets fresh memory here, pinned and registered by the HSM
+ * at ram_gpa (ADR-0038). */
 int vm_setup_memory(struct vmctx *ctx);
+/* Drop this process's view of the RAM; a launched VM keeps it until
+ * vm_destroy. */
+void vm_unsetup_memory(struct vmctx *ctx);
+
+/* The VM lifecycle (ACRN's names, ADR-0037): one HSM ioctl each. The
+ * policy -- when to call them -- is DM-003's. */
+int vm_create(struct vmctx *ctx);
+int vm_run(struct vmctx *ctx);
+int vm_pause(struct vmctx *ctx);
+int vm_destroy(struct vmctx *ctx);
+/* The HC_VM_QUERY word of ctx's VM. */
+int vm_query(struct vmctx *ctx, unsigned long long *state);
 
 /* Drive the VM's interrupt line `gsi` (ACRN's name): op is
  * HV_HSM_IRQLINE_LOW / HIGH / PULSE. */

@@ -9,6 +9,7 @@
 #include <unistd.h>
 #include "dm.h"
 #include "virtio_console.h"
+#include "launch.h"
 
 /* DM-007: VM1's second virtio-mmio slot (its device tree carries the node). */
 #define VCON_IPA  0x0b000200ULL
@@ -24,7 +25,7 @@ static void on_signal(int sig)
 
 static int usage(void)
 {
-    fprintf(stderr, "usage: hyper-dm --vmid N [--test-dev] [--vcon] [--hold]\n");
+    fprintf(stderr, "usage: hyper-dm --vmid N [--test-dev] [--vcon] [--hold] [--launch-test]\n");
     return 2;
 }
 
@@ -38,7 +39,7 @@ int main(int argc, char **argv)
     long vmid;
     int rc;
 
-    int test_dev = 0, vcon = 0, hold = 0;
+    int test_dev = 0, vcon = 0, hold = 0, launch = 0;
 
     if (argc < 3 || strcmp(argv[1], "--vmid") != 0)
         return usage();
@@ -49,6 +50,8 @@ int main(int argc, char **argv)
             vcon = 1;
         else if (strcmp(argv[i], "--hold") == 0 && !hold)
             hold = 1;   /* gate hook (H-245): take one request, never answer */
+        else if (strcmp(argv[i], "--launch-test") == 0 && !launch)
+            launch = 1; /* ADR-0038: launch the VM on our RAM, twice */
         else
             return usage();
     }
@@ -67,6 +70,20 @@ int main(int argc, char **argv)
         fprintf(stderr, "dm: open HSM: %s\n", strerror(-rc));
         return 1;
     }
+    if (launch) {
+        /* ponytail: the guest layout is DM-004/ARM's (H-241) to own; until
+         * then the post-launched slot's window and entry are these. */
+        ctx.launched = 1;
+        ctx.ram_gpa = 0x40000000ULL;
+        ctx.ram_size = 128U << 20;
+        for (int round = 1; round <= 2 && rc == 0; round++)
+            rc = launch_test(&ctx, 0x40080000ULL);
+        if (rc == 0)
+            printf("dm: vm%ld launch test passed twice\n", vmid);
+        vm_close(&ctx);
+        return rc != 0;
+    }
+
     rc = vm_attach_ioreq_client(&ctx);
     if (rc != 0) {
         fprintf(stderr, "dm: vm%ld attach: %s\n", vmid, strerror(-rc));

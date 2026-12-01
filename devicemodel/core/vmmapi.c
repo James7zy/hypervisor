@@ -32,9 +32,7 @@ int vm_open(struct vmctx *ctx, unsigned int vmid, unsigned int *ver)
 
 void vm_close(struct vmctx *ctx)
 {
-    if (ctx->ram != NULL)
-        munmap(ctx->ram, ctx->ram_size);
-    ctx->ram = NULL;
+    vm_unsetup_memory(ctx);
     if (ctx->fd >= 0)
         close(ctx->fd);
     ctx->fd = -1;
@@ -44,7 +42,30 @@ int vm_setup_memory(struct vmctx *ctx)
 {
     struct hv_hsm_vm_ram r = { .vmid = ctx->vmid };
     void *p;
-    int rc = hsm_ioctl(ctx, HV_HSM_IOCTL_VM_RAM, &r);
+    int rc;
+
+    if (ctx->launched) {
+        /* ADR-0038: private anonymous memory, faulted in up front; the HSM
+         * pins it for as long as the VM exists. ponytail: 4 KB pages --
+         * hugetlb (and 2 MB block maps) when guest RAM grows. */
+        struct hv_hsm_memseg m = { .vmid = ctx->vmid, .user_vm_pa = ctx->ram_gpa,
+                                   .len = ctx->ram_size };
+
+        p = mmap(NULL, ctx->ram_size, PROT_READ | PROT_WRITE,
+                 MAP_PRIVATE | MAP_ANONYMOUS | MAP_POPULATE, -1, 0);
+        if (p == MAP_FAILED)
+            return -errno;
+        m.vma_base = (uintptr_t)p;
+        rc = hsm_ioctl(ctx, HV_HSM_IOCTL_SET_MEMSEG, &m);
+        if (rc != 0) {
+            munmap(p, ctx->ram_size);
+            return rc;
+        }
+        ctx->ram = p;
+        return 0;
+    }
+
+    rc = hsm_ioctl(ctx, HV_HSM_IOCTL_VM_RAM, &r);
 
     if (rc != 0)
         return rc;
@@ -57,6 +78,42 @@ int vm_setup_memory(struct vmctx *ctx)
     ctx->ram_gpa = r.gpa;
     ctx->ram_size = (size_t)r.size;
     return 0;
+}
+
+void vm_unsetup_memory(struct vmctx *ctx)
+{
+    if (ctx->ram != NULL)
+        munmap(ctx->ram, ctx->ram_size);
+    ctx->ram = NULL;
+}
+
+int vm_create(struct vmctx *ctx)
+{
+    return hsm_ioctl(ctx, HV_HSM_IOCTL_VM_CREATE, &ctx->vmid);
+}
+
+int vm_run(struct vmctx *ctx)
+{
+    return hsm_ioctl(ctx, HV_HSM_IOCTL_VM_START, &ctx->vmid);
+}
+
+int vm_pause(struct vmctx *ctx)
+{
+    return hsm_ioctl(ctx, HV_HSM_IOCTL_VM_PAUSE, &ctx->vmid);
+}
+
+int vm_destroy(struct vmctx *ctx)
+{
+    return hsm_ioctl(ctx, HV_HSM_IOCTL_VM_DESTROY, &ctx->vmid);
+}
+
+int vm_query(struct vmctx *ctx, unsigned long long *state)
+{
+    struct hv_hsm_vm_query q = { .vmid = ctx->vmid };
+    int rc = hsm_ioctl(ctx, HV_HSM_IOCTL_VM_QUERY, &q);
+
+    *state = q.state;
+    return rc;
 }
 
 int vm_set_gsi_irq(struct vmctx *ctx, uint32_t gsi, uint32_t op)

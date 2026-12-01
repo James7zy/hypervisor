@@ -558,10 +558,11 @@ $(BUILD_DIR)/host/virtio_mmio_test: $(HOST_VIRTIO_MMIO_SRCS) tests/host/host_tes
 	    -o $@ $(HOST_VIRTIO_MMIO_SRCS)
 
 # XL-017: vmmapi's guest address translation bounds.
-HOST_VMMAPI_SRCS := tests/host/vmmapi_test.c devicemodel/core/vmmapi.c
+HOST_VMMAPI_SRCS := tests/host/vmmapi_test.c devicemodel/core/vmmapi.c \
+    devicemodel/core/launch.c
 
 $(BUILD_DIR)/host/vmmapi_test: $(HOST_VMMAPI_SRCS) tests/host/host_test.h \
-    devicemodel/include/vmmapi.h guest/hsm/hsm_uapi.h
+    devicemodel/include/vmmapi.h devicemodel/include/launch.h guest/hsm/hsm_uapi.h
 	@mkdir -p $(dir $@)
 	$(HOST_CC) $(HOST_TEST_CFLAGS) -D_DEFAULT_SOURCE -Idevicemodel/include -Iguest/hsm \
 	    -o $@ $(HOST_VMMAPI_SRCS)
@@ -932,12 +933,13 @@ DM_BUILD_DIR := build/dm
 DM_SRCS := devicemodel/core/main.c devicemodel/core/dm.c devicemodel/core/vmmapi.c \
     devicemodel/core/mem.c devicemodel/hw/testdev.c devicemodel/core/virtio.c \
     third_party/acrn/devicemodel/virtio_vq.c devicemodel/hw/virtio_mmio.c \
-    devicemodel/hw/virtio_console.c
+    devicemodel/hw/virtio_console.c devicemodel/core/launch.c
 
 .PHONY: dm
 dm: $(DM_SRCS) devicemodel/include/dm.h devicemodel/include/vmmapi.h \
     devicemodel/include/mem.h devicemodel/include/virtio.h \
     devicemodel/include/virtio_mmio.h devicemodel/include/virtio_console.h \
+    devicemodel/include/launch.h \
     guest/hsm/hsm_uapi.h
 	@mkdir -p $(DM_BUILD_DIR)
 	$(CROSS_COMPILE_arm64)gcc -static -O2 -s -Wall -Wextra -Werror \
