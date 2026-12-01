@@ -14,9 +14,14 @@ struct dm_stats {
 /* dm_run: the consumer was stopped by someone else (nothing left to stop). */
 #define DM_STOPPED_ELSEWHERE 1
 
-/* Emulate one MMIO request in place; -1 when no device claims it (a read
- * then sees an empty bus: all ones). DM-010 puts the device table here. */
-int dm_emulate_mmio(const struct vmctx *ctx, struct hv_hsm_io_req *req);
+/* Emulate one MMIO request in place through the range table (mem.h); -1
+ * when no device claims it or the device fails: a read then sees an empty
+ * bus (all ones). Only the first DM_MISS_LOG_MAX misses are logged. */
+#define DM_MISS_LOG_MAX 16U
+int dm_emulate_mmio(struct vmctx *ctx, struct hv_hsm_io_req *req);
+
+/* DM-010: the HSM test device at the contract's test address (--test-dev). */
+int testdev_init(void);
 
 /* Serve requests until *stop is set, then stop the consumer: 0 once it is
  * stopped with nothing owed. A request that arrives while stopping is

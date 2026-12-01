@@ -406,8 +406,8 @@ static long hsm_io_req_wait(struct hv_hsm_io_req *r)
  * leaves in_dm, so STOP always sees it owed; the thread sends the DONE.
  * ponytail: any holder of the fd may complete any handed-out slot, and a DM
  * that dies holding one strands that vCPU (STOP then says EBUSY forever).
- * Track the owning file per slot and re-queue on release() once DM-001
- * runs real device models. */
+ * Track the owning file per slot and re-queue on release(): H-245
+ * (HSM-007/common-b), due before the dynamic half of DM-Core. */
 static long hsm_io_req_complete(const struct hv_hsm_io_req *r)
 {
     struct hsm_consumer *c = &consumer;
