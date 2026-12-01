@@ -18,7 +18,8 @@
 #define ACRN_IO_REQUEST_MAX 16U
 
 /* HV-025b: the fixed registry of guest-visible pages. NR_VMS <= this bound;
- * the pages live in hypervisor BSS and the Service VM's Stage-2 maps them. */
+ * the pages live in hypervisor BSS and the Service VM's second-stage
+ * mapping maps them. */
 #define IO_REQ_MAX_PAGES 8U
 #define IO_REQ_PAGE_SIZE 0x1000ULL
 
@@ -34,7 +35,7 @@
 struct acrn_mmio_request {
     u32 direction;      /* ACRN_IOREQ_DIR_READ / WRITE */
     u32 reserved;
-    u64 address;        /* fault IPA */
+    u64 address;        /* faulting guest-physical address */
     u64 size;           /* access width in bytes */
     u64 value;          /* read result, or write source */
 };
@@ -64,6 +65,15 @@ _Static_assert(__builtin_offsetof(struct acrn_io_request, kernel_handled) == 132
                "io_req ABI: kernel_handled at 132");
 _Static_assert(__builtin_offsetof(struct acrn_io_request, processed) == 136,
                "io_req ABI: processed at 136");
+/* ABI v1 (ADR-0035): the mmio request fields as the DM reads them. */
+_Static_assert(__builtin_offsetof(struct acrn_io_request, reqs.mmio.direction) == 64,
+               "mmio.direction offset");
+_Static_assert(__builtin_offsetof(struct acrn_io_request, reqs.mmio.address) == 72,
+               "mmio.address offset");
+_Static_assert(__builtin_offsetof(struct acrn_io_request, reqs.mmio.size) == 80,
+               "mmio.size offset");
+_Static_assert(__builtin_offsetof(struct acrn_io_request, reqs.mmio.value) == 88,
+               "mmio.value offset");
 _Static_assert(sizeof(struct acrn_io_request) == 256,
                "io_req ABI: one slot is 256 bytes");
 _Static_assert(sizeof(struct io_req_page) == 4096,

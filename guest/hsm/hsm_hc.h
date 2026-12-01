@@ -6,9 +6,13 @@
  * The module's side of the hypervisor call ABI (hypervisor/include/
  * hypercall.h, ADR-0034). Kernel-internal: userspace sees only the ioctls in
  * hsm_uapi.h. Call numbers are arch-neutral; how they go on the wire is the
- * arch's -- arm64: an SMCCC vendor HVC, 0x87000000 | number, x0 = rc,
- * x1 = payload.
+ * arch's (arm64: 0x87000000 | number, see hsm.c). The module drives ABI
+ * HV_HSM_ABI_MAJOR.HV_HSM_ABI_MINOR: it refuses to load against another
+ * major and reports min(hypervisor minor, its own) to userspace, since a
+ * newer minor's ioctls are not in this module (ADR-0035).
  */
+#define HV_HSM_ABI_MAJOR         1U
+#define HV_HSM_ABI_MINOR         0U
 #define HV_HSM_HC(nr)            (0x87000000U | (nr))
 #define HV_HSM_HC_VERSION        HV_HSM_HC(0x0000U)
 #define HV_HSM_HC_VM_QUERY       HV_HSM_HC(0x0100U)
