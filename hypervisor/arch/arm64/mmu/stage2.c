@@ -232,7 +232,9 @@ int stage2_region_op(struct vm *m, u32 op, u64 ipa, u64 pa, u64 len, u32 attr)
         rc = S2_EINVAL;
         break;
     }
-    if (rc == 0 && flush)
+    /* Also on failure: a split that ran out of pages, or a map rolled
+     * back, changed descriptors even though no translation changed. */
+    if (flush)
         stage2_flush_vmid(m->vcpu[0].arch.vttbr_el2);
     spin_unlock(&s2_op_lock);
     return rc;
