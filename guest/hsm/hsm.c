@@ -93,6 +93,10 @@ struct hsm_consumer {
     unsigned long ready;            /* PROCESSING, not yet handed out */
     unsigned long in_dm;            /* handed out, COMPLETE not yet seen */
     wait_queue_head_t dm_wq;        /* IO_REQ_WAIT sleepers */
+    /* H-245: the attached DM's fd (NULL once it closed: detached, the next
+     * ATTACH of this VM adopts the consumer) and which fd took each slot. */
+    struct file *dm_file;
+    struct file *owner[HSM_IO_SLOTS];
 };
 
 static struct hsm_consumer consumer;
@@ -253,7 +257,7 @@ static int hsm_io_thread(void *arg)
     return 0;
 }
 
-static long hsm_io_req_start(unsigned int vmid, bool user)
+static long hsm_io_req_start(unsigned int vmid, bool user, struct file *file)
 {
     u64 ipa = 0;
     s64 rc;
@@ -261,6 +265,15 @@ static long hsm_io_req_start(unsigned int vmid, bool user)
     if (mutex_lock_interruptible(&consumer.lock))
         return -ERESTARTSYS;
     if (consumer.running) {
+        /* H-245: a DM that died left the consumer running, detached, with
+         * its requests back in `ready`; a new DM of the same VM takes over
+         * and serves them. */
+        if (user && consumer.user && consumer.dm_file == NULL &&
+            vmid == consumer.vmid) {
+            consumer.dm_file = file;
+            mutex_unlock(&consumer.lock);
+            return 0;
+        }
         mutex_unlock(&consumer.lock);
         return -EBUSY;
     }
@@ -288,6 +301,8 @@ static long hsm_io_req_start(unsigned int vmid, bool user)
     consumer.user = user;
     consumer.ready = 0;
     consumer.in_dm = 0;
+    consumer.dm_file = user ? file : NULL;
+    memset(consumer.owner, 0, sizeof(consumer.owner));
     memset(consumer.done_pending, 0, sizeof(consumer.done_pending));
     consumer.task = kthread_run(hsm_io_thread, &consumer, "hsm-io-req");
     if (IS_ERR(consumer.task)) {
@@ -309,7 +324,9 @@ static long hsm_io_req_start(unsigned int vmid, bool user)
 static bool hsm_io_outstanding(void)
 {
     /* Read in the order slots move (ready -> in_dm -> done_pending, each set
-     * before the previous is cleared), so a slot in transit is seen once. */
+     * before the previous is cleared), so a slot in transit is seen once.
+     * release() also moves in_dm -> ready (H-245); every caller of this
+     * holds the consumer lock, which release() takes too. */
     if (READ_ONCE(consumer.ready) != 0UL)
         return true;
     smp_rmb();
@@ -351,6 +368,7 @@ static long hsm_io_req_stop(u64 *handled)
     }
 
     WRITE_ONCE(consumer.running, false);
+    consumer.dm_file = NULL;            /* non-NULL only while running */
     wake_up_all(&consumer.dm_wq);       /* WAIT returns ENODEV */
     memunmap(consumer.page);
     consumer.page = NULL;
@@ -359,8 +377,9 @@ static long hsm_io_req_stop(u64 *handled)
     return 0;
 }
 
-/* HSM-007/common: hand the lowest ready request to the DM. */
-static long hsm_io_req_wait(struct hv_hsm_io_req *r)
+/* HSM-007/common: hand the lowest ready request to the DM -- only to the
+ * attached DM's fd, which then owns the slot (H-245). */
+static long hsm_io_req_wait(struct hv_hsm_io_req *r, struct file *file)
 {
     struct hsm_consumer *c = &consumer;
     void __iomem *base;
@@ -369,6 +388,8 @@ static long hsm_io_req_wait(struct hv_hsm_io_req *r)
 
     if (!READ_ONCE(c->running) || !c->user)
         return -EINVAL;
+    if (READ_ONCE(c->dm_file) != file)
+        return -EPERM;      /* fail now, not after the next request */
     for (;;) {
         rc = wait_event_interruptible(c->dm_wq, READ_ONCE(c->ready) != 0UL ||
                                                 !READ_ONCE(c->running));
@@ -383,11 +404,16 @@ static long hsm_io_req_wait(struct hv_hsm_io_req *r)
             mutex_unlock(&c->lock);
             return -ENODEV;
         }
+        if (c->dm_file != file) {
+            mutex_unlock(&c->lock);
+            return -EPERM;
+        }
         if (READ_ONCE(c->ready) != 0UL)
             break;
         mutex_unlock(&c->lock);         /* another waiter took it */
     }
     slot = __ffs(READ_ONCE(c->ready));
+    c->owner[slot] = file;
     set_bit(slot, &c->in_dm);
     clear_bit(slot, &c->ready);
     base = (void __iomem *)c->page + (size_t)slot * HSM_IO_SLOT_SIZE;
@@ -404,11 +430,9 @@ static long hsm_io_req_wait(struct hv_hsm_io_req *r)
  * one slot, or a COMPLETE racing STOP's unmap, are serialized -- the second
  * finds the slot no longer in_dm. COMPLETE + done_pending before the slot
  * leaves in_dm, so STOP always sees it owed; the thread sends the DONE.
- * ponytail: any holder of the fd may complete any handed-out slot, and a DM
- * that dies holding one strands that vCPU (STOP then says EBUSY forever).
- * Track the owning file per slot and re-queue on release(): H-245
- * (HSM-007/common-b), due before the dynamic half of DM-Core. */
-static long hsm_io_req_complete(const struct hv_hsm_io_req *r)
+ * Only the fd that took the slot may complete it (H-245). */
+static long hsm_io_req_complete(const struct hv_hsm_io_req *r,
+                                struct file *file)
 {
     struct hsm_consumer *c = &consumer;
     void __iomem *base;
@@ -421,6 +445,11 @@ static long hsm_io_req_complete(const struct hv_hsm_io_req *r)
         mutex_unlock(&c->lock);
         return -EINVAL;
     }
+    if (c->owner[r->slot] != file) {
+        mutex_unlock(&c->lock);
+        return -EPERM;
+    }
+    c->owner[r->slot] = NULL;
     base = (void __iomem *)c->page + (size_t)r->slot * HSM_IO_SLOT_SIZE;
     if (readl(base + HSM_IO_OFF_MMIO) == HV_HSM_IO_DIR_READ)
         writeq(r->value, base + HSM_IO_OFF_VALUE);
@@ -432,6 +461,33 @@ static long hsm_io_req_complete(const struct hv_hsm_io_req *r)
     smp_mb();                           /* done_pending before the kick */
     WRITE_ONCE(c->kick, true);
     wake_up(&c->wq);
+    return 0;
+}
+
+/* H-245: an fd is gone (closed, or its process died). Every request it
+ * held goes back to `ready`, and if it was the attached DM's the consumer
+ * stays running, detached, until a new DM of this VM attaches -- the
+ * blocked vCPUs wait instead of being stranded. Under the consumer lock,
+ * so STOP's "outstanding" check never sees a slot in transit. */
+static int hsm_release(struct inode *inode, struct file *file)
+{
+    struct hsm_consumer *c = &consumer;
+
+    (void)inode;
+    mutex_lock(&c->lock);
+    if (c->running && c->user) {
+        for (u32 i = 0; i < HSM_IO_SLOTS; i++) {
+            if (c->owner[i] != file || !test_bit(i, &c->in_dm))
+                continue;
+            c->owner[i] = NULL;
+            set_bit(i, &c->ready);
+            smp_mb__before_atomic();
+            clear_bit(i, &c->in_dm);
+        }
+        if (c->dm_file == file)
+            c->dm_file = NULL;
+    }
+    mutex_unlock(&c->lock);
     return 0;
 }
 
@@ -588,8 +644,6 @@ static int hsm_mmap(struct file *file, struct vm_area_struct *vma)
 
 static long hsm_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 {
-    (void)file;
-
     switch (cmd) {
     case HV_HSM_IOCTL_VERSION: {
         u64 ver = 0;
@@ -637,18 +691,18 @@ static long hsm_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 
         if (copy_from_user(&vmid, (void __user *)arg, sizeof(vmid)))
             return -EFAULT;
-        return hsm_io_req_start(vmid, false);
+        return hsm_io_req_start(vmid, false, file);
     }
     case HV_HSM_IOCTL_IO_REQ_ATTACH: {
         unsigned int vmid;
 
         if (copy_from_user(&vmid, (void __user *)arg, sizeof(vmid)))
             return -EFAULT;
-        return hsm_io_req_start(vmid, true);
+        return hsm_io_req_start(vmid, true, file);
     }
     case HV_HSM_IOCTL_IO_REQ_WAIT: {
         struct hv_hsm_io_req r;
-        long rc = hsm_io_req_wait(&r);
+        long rc = hsm_io_req_wait(&r, file);
 
         if (rc != 0)
             return rc;
@@ -661,7 +715,7 @@ static long hsm_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 
         if (copy_from_user(&r, (void __user *)arg, sizeof(r)))
             return -EFAULT;
-        return hsm_io_req_complete(&r);
+        return hsm_io_req_complete(&r, file);
     }
     case HV_HSM_IOCTL_IO_REQ_STOP: {
         u64 handled;
@@ -774,6 +828,7 @@ static const struct file_operations hsm_fops = {
     .owner          = THIS_MODULE,
     .unlocked_ioctl = hsm_ioctl,
     .mmap           = hsm_mmap,
+    .release        = hsm_release,
     .llseek         = noop_llseek,
 };
 
