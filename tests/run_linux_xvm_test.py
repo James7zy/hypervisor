@@ -158,14 +158,14 @@ def run(log):
             assert re.search(r"^hsm\s", q.command("cat /proc/modules"), re.M), \
                 f"hsm module not loaded in vm{vm}"
             if vm == 0:
-                expected = ("HSM: vm0 version 0.6\n"
+                expected = ("HSM: vm0 version 1.0\n"
                             "HSM: vm0 query self ok\n"
                             "HSM: vm0 query peer ok\n"
                             "HSM: vm0 pause/resume ok\n"
                             "HSM: vm0 negative ok\n"
                             "HSM: vm0 io_req start")
             else:
-                expected = ("HSM: vm1 version 0.6\n"
+                expected = ("HSM: vm1 version 1.0\n"
                             "HSM: vm1 query self ok\n"
                             "HSM: vm1 pause denied\n"
                             "HSM: vm1 negative ok\n"
@@ -215,7 +215,24 @@ def run(log):
         print(rtt, flush=True)
         q.focus(0)
         dm = q.command("sleep 2; cat /tmp/dm.out").strip()   # STOP retry <= ~1 s
-        assert dm == "HSM: vm0 dm handled 16", dm
+        assert re.fullmatch(r"HSM: vm0 dm handled 16 slots 0x[0-9a-f]+", dm), dm
+        # XL-005: the end-to-end case of ABI v1. Both of VM1's vCPUs (one
+        # io_req slot each) issue MMIO at once: trap -> io_req -> upcall ->
+        # HSM -> userspace DM -> COMPLETE -> DONE -> the vCPU resumes with the
+        # DM's read value (rtt fails otherwise). The DM must answer all 32
+        # requests and see both slots.
+        q.command("(/hsm_test 0 dm 32 > /tmp/e2e.out 2>&1 &)")
+        q.focus(1)
+        e2e = q.command("(taskset -c 1 /hsm_test 1 rtt 8 > /tmp/r1 2>&1 &); "
+                        "taskset -c 0 /hsm_test 1 rtt 8; "
+                        "i=0; while [ ! -s /tmp/r1 ] && [ $i -lt 20 ]; "
+                        "do sleep 1; i=$((i+1)); done; cat /tmp/r1")
+        assert re.fullmatch(r"HSM: vm1 io_req rtt \d+ us\s+"
+                            r"HSM: vm1 io_req rtt \d+ us", e2e.strip()), e2e
+        q.focus(0)
+        dm = q.command("sleep 2; cat /tmp/e2e.out").strip()
+        assert dm == "HSM: vm0 dm handled 32 slots 0x3", dm
+        print("XL-005 e2e: " + dm, flush=True)
         # HSM-007/ARM: the requests woke the consumer through the io_req
         # upcall line, not a poll -- its interrupt count is at least 2.
         irqs = q.command("grep hsm-upcall /proc/interrupts")
