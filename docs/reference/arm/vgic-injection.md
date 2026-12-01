@@ -45,8 +45,34 @@ sw/hw 路径写**当前核**的 LR0，调用方必须保证目标在本核。
 
 arch 外的注入都经通用 virq 核心（ADR-0033）：
 `vuart_rx → virq_pulse(vm, vuart_irq, VIRQ_SRC_VUART) → vcpu_arch_virq_raise → vgic_inject_spi`；
-`HC_VM_INJECT_IRQ` 同样以 `VIRQ_SRC_DM` 脉冲。目前每条共享线都路由到 vCPU0
-（`vm_arch_virq_route`；按 `GICD_IROUTER` 路由属于 HV-042/ARM 第二片）。
+`HC_VM_INJECT_IRQ` 同样以 `VIRQ_SRC_DM` 脉冲。
+
+**路由（HV-042/ARM 第二片）**：`vm_arch_virq_route` 调 `vgicd_spi_target`，读分发器影子里
+guest 写的 `GICD_IROUTER`。vCPU 的 `VMPIDR_EL2` 就是 `vcpu_idx`，所以 Aff3.Aff2.Aff1 为 0
+且 Aff0 小于 `VCPUS_PER_VM` 时送到 `vcpu[Aff0]`；IRM=1 与不存在的亲和值落到 vCPU0
+（pending 集合按 vCPU 存，没有分发器级的停放处）。分发器写的配套动作都在 `vgic_mmio_lock`
+之外经 `vgic_post` 执行：
+
+| guest 写 | 动作 |
+|----------|------|
+| `IROUTER[n]` | 其他 vCPU 集合里还没进 LR 的 `n` 取走、投到新目标；已在 LR 的留在原 vCPU 完成 |
+| `ISENABLER` | 每个有 pending SPI 且不是 OFF 的 vCPU：本核当前则 flush，否则 kick |
+| `ICPENDR` | 从每个 vCPU 的集合里清除 |
+
+```mermaid
+sequenceDiagram
+    participant G as guest vCPU0
+    participant D as vgic_v3_mmio（影子）
+    participant P as vgic_post_run
+    participant A as 旧目标 vCPU
+    participant B as 新目标 vCPU
+    G->>D: 写 IROUTER[n]（持 vgic_mmio_lock）
+    D-->>P: post.reroute = n（放锁后）
+    P->>A: vgic_spi_clear(n) == true?
+    P->>B: vgic_inject_spi(n)：置位，本核 flush / 远端 kick
+```
+
+`stats.line` 在 `vcpu_arch_virq_raise` 计数，搬移不算新注入。
 
 ## 3. timer：为什么 HW 转发只 drop，不 deactivate
 
