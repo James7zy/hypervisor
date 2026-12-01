@@ -248,7 +248,8 @@ sequenceDiagram
 | `0x18` | 系统寄存器 trap | `ICC_SGI*` 写入交给 `vgic_sgi_trap`（IPI）；`ICC_PMR/CTLR/RPR` 映射到 `ICH_VMCR_EL2` |
 | `0x24` | lower-EL Data Abort | ARM 先分类/检查地址有效性，仅合格 translation 才调用 MMIO；未处理则报告并 park |
 | `0x20` | lower-EL Instruction Abort | 分类与有效性诊断，不模拟 MMIO，park 当前 vCPU |
-| 其它 | 未预期 | 打印并 `cpu_arch_halt` |
+| 其它 | 未预期 | 打印并 park 当前 vCPU（ADR-0007） |
+| `0x2F` | lower-EL SError（异步，经 `lower_el_park_entry`，不走 `handle_exit`） | 计入 `SERR`，打印并 park 当前 vCPU（HV-041）；lower-EL AArch32 槽位同样 park |
 
 **物理 IRQ**（`irq_handler.c` 的 `el2_irq_handler`，只分发）：
 
