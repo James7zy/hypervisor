@@ -12,6 +12,8 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/ioctl.h>
+#include <sys/mman.h>
+#include <termios.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -44,6 +46,117 @@ static int pause_vm(int fd, unsigned int vmid)
 static int resume_vm(int fd, unsigned int vmid)
 {
     return ioctl(fd, HV_HSM_IOCTL_VM_RESUME, &vmid);
+}
+
+/* HSM-002: one lifecycle ioctl, its result as -errno. */
+static int vm_op(int fd, unsigned long cmd, unsigned int vmid)
+{
+    return ioctl(fd, cmd, &vmid) < 0 ? -errno : 0;
+}
+
+static unsigned long long lc_state(int fd, unsigned int vmid)
+{
+    unsigned long long s = 0;
+
+    (void)query(fd, vmid, 0, &s);
+    return s;
+}
+
+/* Pause `vmid` and wait (2 s at most) for the quiesce confirmation. */
+static int pause_quiesced(int fd, unsigned int vmid)
+{
+    for (int i = 0; i < 200; i++) {
+        if (lc_state(fd, vmid) & HV_HSM_VM_QUERY_QUIESCED)
+            return 1;
+        usleep(10000);
+    }
+    return 0;
+}
+
+/*
+ * HSM-002: drive VM `t`'s lifecycle as a device model would after its guest
+ * powered off (the lifeline event). `entry` is its static entry IPA: before
+ * START the boot code there is replaced by a branch-to-self through the
+ * peer RAM window, so the restarted VM runs harmless code -- the way DM-002
+ * will load a real image. One fixed line per step.
+ */
+static int lifecycle_cmd(int fd, unsigned int t, unsigned long long entry)
+{
+    unsigned long long s = lc_state(fd, t);
+    struct hv_hsm_vm_ram r = { .vmid = t };
+
+    int rc;
+
+    printf("HSM: vm0 lifeline event %llu seq %llu lc %llu\n",
+           HV_HSM_VM_QUERY_EVENT(s), HV_HSM_VM_QUERY_EVENT_SEQ(s), HV_HSM_VM_QUERY_LC(s));
+    /* Each call's result in a local first: printf's argument order is
+     * unspecified, and the query after it must see the call's effect. */
+    rc = vm_op(fd, HV_HSM_IOCTL_VM_RESET, t);
+    printf("HSM: vm0 reset running rc %d\n", rc);
+    rc = vm_op(fd, HV_HSM_IOCTL_VM_START, t);
+    printf("HSM: vm0 start running rc %d\n", rc);
+    rc = vm_op(fd, HV_HSM_IOCTL_VM_DESTROY, 0);
+    printf("HSM: vm0 destroy self rc %d\n", rc);
+
+    /* While an io_req consumer serves the VM, reset and destroy would drop
+     * requests it still owes: the HSM refuses them even when the VM is
+     * paused and quiesced. Stopping the consumer lifts that. */
+    if (ioctl(fd, HV_HSM_IOCTL_IO_REQ_ATTACH, &t) < 0)
+        return fail("0", "attach");
+    rc = pause_vm(fd, t) < 0 ? -errno : 0;
+    printf("HSM: vm0 attached pause rc %d quiesced %d\n", rc, pause_quiesced(fd, t));
+    rc = vm_op(fd, HV_HSM_IOCTL_VM_DESTROY, t);
+    printf("HSM: vm0 destroy attached rc %d\n", rc);
+    rc = vm_op(fd, HV_HSM_IOCTL_VM_RESET, t);
+    printf("HSM: vm0 reset attached rc %d\n", rc);
+    {
+        unsigned long long handled = 0;
+
+        if (ioctl(fd, HV_HSM_IOCTL_IO_REQ_STOP, &handled) < 0)
+            return fail("0", "io_req stop");
+    }
+
+    rc = vm_op(fd, HV_HSM_IOCTL_VM_DESTROY, t);
+    printf("HSM: vm0 destroy rc %d lc %llu\n", rc, HV_HSM_VM_QUERY_LC(lc_state(fd, t)));
+    rc = vm_op(fd, HV_HSM_IOCTL_VM_START, t);
+    printf("HSM: vm0 start empty rc %d\n", rc);
+    /* CREATE logs the hypervisor's launch line: let our own output reach
+     * the wire first, or the two interleave byte by byte. */
+    fflush(stdout);
+    tcdrain(1);
+    rc = vm_op(fd, HV_HSM_IOCTL_VM_CREATE, t);
+    printf("HSM: vm0 create rc %d lc %llu\n", rc, HV_HSM_VM_QUERY_LC(lc_state(fd, t)));
+
+    /* b . (0x14000000) at the entry, through a shared non-exec mapping of
+     * the target's RAM. ponytail: no cache maintenance -- QEMU does not
+     * model caches; DM-002 cleans the D-cache to PoC and invalidates the
+     * I-cache before START on real hardware. */
+    if (ioctl(fd, HV_HSM_IOCTL_VM_RAM, &r) < 0 || entry < r.gpa ||
+        entry - r.gpa >= r.size)
+        return fail("0", "vm_ram");
+    long pg = sysconf(_SC_PAGESIZE);
+    unsigned long long off = (entry - r.gpa) & ~(unsigned long long)(pg - 1);
+    int wfd = open(HSM_DEV, O_RDWR);    /* a writable shared mapping needs it */
+    unsigned int *p = wfd < 0 ? MAP_FAILED :
+        mmap(NULL, (size_t)pg, PROT_READ | PROT_WRITE, MAP_SHARED, wfd, (off_t)off);
+    if (p == MAP_FAILED) {
+        if (wfd >= 0)
+            close(wfd);
+        return fail("0", "mmap");
+    }
+    p[(entry - r.gpa - off) / 4] = 0x14000000U;
+    munmap(p, (size_t)pg);
+    close(wfd);
+
+    rc = vm_op(fd, HV_HSM_IOCTL_VM_START, t);
+    s = lc_state(fd, t);
+    printf("HSM: vm0 start rc %d lc %llu online %llu\n", rc, HV_HSM_VM_QUERY_LC(s),
+           HV_HSM_VM_QUERY_ONLINE(s));
+    rc = vm_op(fd, HV_HSM_IOCTL_VM_PAUSE, t);
+    printf("HSM: vm0 final pause rc %d quiesced %d\n", rc, pause_quiesced(fd, t));
+    rc = vm_op(fd, HV_HSM_IOCTL_VM_DESTROY, t);
+    printf("HSM: vm0 final destroy rc %d lc %llu\n", rc, HV_HSM_VM_QUERY_LC(lc_state(fd, t)));
+    return 0;
 }
 
 /* HSM-004 subcommands. VM0 owns the control plane (pause/region/resume) and
@@ -263,6 +376,27 @@ int main(int argc, char **argv)
 
         close(fd);
         return rc < 0 ? fail(vm, argv[2]) : 0;
+    }
+
+    /* HSM-002: the whole lifecycle on a powered-off VM, and a single call. */
+    if (argc > 4 && !strcmp(argv[2], "lifecycle")) {
+        int rc = lifecycle_cmd(fd, (unsigned int)strtoul(argv[3], NULL, 0),
+                               strtoull(argv[4], NULL, 0));
+
+        close(fd);
+        return rc;
+    }
+    if (argc > 4 && !strcmp(argv[2], "vmop")) {
+        static const struct { const char *name; unsigned long cmd; } ops[] = {
+            { "create", HV_HSM_IOCTL_VM_CREATE }, { "start", HV_HSM_IOCTL_VM_START },
+            { "reset", HV_HSM_IOCTL_VM_RESET }, { "destroy", HV_HSM_IOCTL_VM_DESTROY },
+        };
+        for (unsigned i = 0; i < sizeof(ops) / sizeof(ops[0]); i++)
+            if (!strcmp(argv[3], ops[i].name))
+                printf("HSM: vm%s %s rc %d\n", vm, argv[3],
+                       vm_op(fd, ops[i].cmd, (unsigned int)strtoul(argv[4], NULL, 0)));
+        close(fd);
+        return 0;
     }
 
     /* H-245: complete a slot this fd never took -- the HSM must refuse. */

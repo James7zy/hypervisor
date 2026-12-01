@@ -158,14 +158,14 @@ def run(log):
             assert re.search(r"^hsm\s", q.command("cat /proc/modules"), re.M), \
                 f"hsm module not loaded in vm{vm}"
             if vm == 0:
-                expected = ("HSM: vm0 version 1.1\n"
+                expected = ("HSM: vm0 version 1.2\n"
                             "HSM: vm0 query self ok\n"
                             "HSM: vm0 query peer ok\n"
                             "HSM: vm0 pause/resume ok\n"
                             "HSM: vm0 negative ok\n"
                             "HSM: vm0 io_req start")
             else:
-                expected = ("HSM: vm1 version 1.1\n"
+                expected = ("HSM: vm1 version 1.2\n"
                             "HSM: vm1 query self ok\n"
                             "HSM: vm1 pause denied\n"
                             "HSM: vm1 negative ok\n"
@@ -245,7 +245,7 @@ def run(log):
         q.focus(0)
         hdm = q.command("killall -TERM hyper-dm; sleep 2; cat /tmp/hdm.out")
         assert hdm.strip().splitlines() == [
-            "dm: vm1 attached, ABI 1.1",
+            "dm: vm1 attached, ABI 1.2",
             "dm: vm1 unhandled read 0x9010000 size 4",
             "dm: vm1 unhandled write 0x9010000 size 4",
             "dm: vm1 stopped, io_req 2 unhandled 2 hsm 2",
@@ -260,7 +260,7 @@ def run(log):
         q.focus(0)
         hdm = q.command("killall -TERM hyper-dm; sleep 2; cat /tmp/hdm.out")
         assert hdm.strip().splitlines() == [
-            "dm: vm1 attached, ABI 1.1",
+            "dm: vm1 attached, ABI 1.2",
             "dm: vm1 guest RAM mapped, fdt ok",
             "dm: vm1 stopped, io_req 2 unhandled 0 hsm 2",
         ], hdm
@@ -275,7 +275,7 @@ def run(log):
         q.send("sleep 1; /hsm_test 1 probe\n")         # answered only after the restart
         q.focus(0)
         held = q.command("sleep 3; cat /tmp/hdm.out").strip().splitlines()
-        assert held[0] == "dm: vm1 attached, ABI 1.1" and len(held) == 3, held
+        assert held[0] == "dm: vm1 attached, ABI 1.2" and len(held) == 3, held
         m = re.fullmatch(r"dm: vm1 holding slot (\d+)", held[2])
         assert m, held
         steal = q.command(f"/hsm_test 0 steal {m.group(1)}").strip()
@@ -291,7 +291,7 @@ def run(log):
         assert rc == "0", q.transcript[mark:][-300:]
         hdm = q.command("killall -TERM hyper-dm; sleep 2; cat /tmp/hdm.out")
         assert hdm.strip().splitlines() == [
-            "dm: vm1 attached, ABI 1.1",
+            "dm: vm1 attached, ABI 1.2",
             "dm: vm1 guest RAM mapped, fdt ok",
             "dm: vm1 stopped, io_req 2 unhandled 0 hsm 2",
         ], hdm
@@ -326,7 +326,7 @@ def run(log):
                          lines[3]) if len(lines) == 4 else None
         # The console's notify and interrupt counts follow the guest's buffer
         # timing, so the totals are no longer fixed: DM and HSM must agree.
-        assert lines[:2] == ["dm: vm1 attached, ABI 1.1",
+        assert lines[:2] == ["dm: vm1 attached, ABI 1.2",
                              "dm: vm1 guest RAM mapped, fdt ok"] and m and con and \
             m.group(1) == m.group(2) and con.group(1) == con.group(2) and \
             int(con.group(1)) == len("hvc-echo-ok\n"), hdm
@@ -347,12 +347,43 @@ def run(log):
         m = re.search(r"^\s*\d+:\s+(\d+)\s+(\d+)", irqs, re.M)
         assert m is not None and int(m.group(1)) + int(m.group(2)) >= 2, irqs
         q.focus(1)
+        # HSM-002: the lifecycle is the Service VM's alone.
+        own = q.command("/hsm_test 1 vmop destroy 0").strip()
+        assert own == "HSM: vm1 destroy rc -1", own        # -EPERM
         print("boot/topology/console: PASS", flush=True)
         # SYSTEM_OFF cannot return a guest completion marker.
         q.send("poweroff -f\n")
         q.wait(r"^\[hv\] PSCI: VM1 SYSTEM_OFF - stopping all vCPUs\n", 30)
         q.topology(stopped=True)
         q.focus(0)
+        # HSM-002: act on VM1's power-off as a device model would (ADR-0037):
+        # the lifeline says "off"; pause, destroy, create; a branch-to-self at
+        # the static entry stands in for a loaded image; start, then pause and
+        # destroy again. Illegal transitions are refused along the way, and
+        # so are reset and destroy while an io_req consumer serves VM1.
+        entry = re.search(r"^\[hv\] Linux guest: VMID=2 entry=(0x[0-9a-f]+)",
+                          q.transcript, re.M).group(1)
+        # create re-runs VM1's boot-vCPU reset, which logs the launch line
+        # in the middle of the output: compare the HSM lines only.
+        life = [l for l in q.command(f"/hsm_test 0 lifecycle 1 {entry}").splitlines()
+                if l.startswith("HSM: ")]
+        assert life == [
+            "HSM: vm0 lifeline event 1 seq 1 lc 2",
+            "HSM: vm0 reset running rc -16",
+            "HSM: vm0 start running rc -22",
+            "HSM: vm0 destroy self rc -22",
+            "HSM: vm0 attached pause rc 0 quiesced 1",
+            "HSM: vm0 destroy attached rc -16",
+            "HSM: vm0 reset attached rc -16",
+            "HSM: vm0 destroy rc 0 lc 0",
+            "HSM: vm0 start empty rc -22",
+            "HSM: vm0 create rc 0 lc 1",
+            "HSM: vm0 start rc 0 lc 2 online 1",
+            "HSM: vm0 final pause rc 0 quiesced 1",
+            "HSM: vm0 final destroy rc 0 lc 0",
+        ], life
+        print("HSM-002: VM1 off -> destroy, create, start, destroy via ioctls; "
+              "illegal transitions refused", flush=True)
         # NO_HZ_IDLE legitimately stops arch_timer on an idle CPU. Pin a timer
         # workload on EACH surviving vCPU before requiring counter progress.
         for cpu in (0, 1):
