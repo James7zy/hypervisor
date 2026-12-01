@@ -204,7 +204,7 @@ static void test_version(void)
 
     /* Any VM, no arguments used. */
     TEST_ASSERT(hypercall_dispatch(&vm[1], HC_VERSION, (const u64[]){0, 0, 0, 0, 0}, &ret) == HC_OK);
-    TEST_ASSERT(ret == 0x00010000ULL);   /* major<<16 | minor = 1.0 (frozen) */
+    TEST_ASSERT(ret == 0x00010001ULL);   /* major<<16 | minor = 1.1 (peer RAM) */
 }
 
 static void test_io_req_page(void)

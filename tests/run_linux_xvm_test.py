@@ -158,14 +158,14 @@ def run(log):
             assert re.search(r"^hsm\s", q.command("cat /proc/modules"), re.M), \
                 f"hsm module not loaded in vm{vm}"
             if vm == 0:
-                expected = ("HSM: vm0 version 1.0\n"
+                expected = ("HSM: vm0 version 1.1\n"
                             "HSM: vm0 query self ok\n"
                             "HSM: vm0 query peer ok\n"
                             "HSM: vm0 pause/resume ok\n"
                             "HSM: vm0 negative ok\n"
                             "HSM: vm0 io_req start")
             else:
-                expected = ("HSM: vm1 version 1.0\n"
+                expected = ("HSM: vm1 version 1.1\n"
                             "HSM: vm1 query self ok\n"
                             "HSM: vm1 pause denied\n"
                             "HSM: vm1 negative ok\n"
@@ -245,7 +245,7 @@ def run(log):
         q.focus(0)
         hdm = q.command("killall -TERM hyper-dm; sleep 2; cat /tmp/hdm.out")
         assert hdm.strip().splitlines() == [
-            "dm: vm1 attached, ABI 1.0",
+            "dm: vm1 attached, ABI 1.1",
             "dm: vm1 unhandled read 0x9010000 size 4",
             "dm: vm1 unhandled write 0x9010000 size 4",
             "dm: vm1 stopped, io_req 2 unhandled 2 hsm 2",
@@ -260,7 +260,8 @@ def run(log):
         q.focus(0)
         hdm = q.command("killall -TERM hyper-dm; sleep 2; cat /tmp/hdm.out")
         assert hdm.strip().splitlines() == [
-            "dm: vm1 attached, ABI 1.0",
+            "dm: vm1 attached, ABI 1.1",
+            "dm: vm1 guest RAM mapped, fdt ok",
             "dm: vm1 stopped, io_req 2 unhandled 0 hsm 2",
         ], hdm
         print("DM-010: " + hdm.strip().splitlines()[-1], flush=True)
@@ -278,12 +279,22 @@ def run(log):
         hdm = q.command("killall -TERM hyper-dm; sleep 2; cat /tmp/hdm.out")
         lines = hdm.strip().splitlines()
         m = re.fullmatch(r"dm: vm1 stopped, io_req (\d+) unhandled 0 hsm (\d+)",
-                         lines[-1]) if len(lines) == 2 else None
+                         lines[-1]) if len(lines) == 3 else None
         # Linux 6.12's probe is fixed: 4 ID reads, the reset write, ACK
         # (read + write), then the sysfs status read -- 8 requests.
-        assert lines[:1] == ["dm: vm1 attached, ABI 1.0"] and m and \
+        assert lines[:2] == ["dm: vm1 attached, ABI 1.1",
+                             "dm: vm1 guest RAM mapped, fdt ok"] and m and \
             m.group(1) == m.group(2) == "8", hdm
         print("DM-006/ARM: virtio0 " + " ".join(vio) + "; " + lines[-1], flush=True)
+        # XL-017: only the Service VM sees a peer RAM window (VM1's RAM at
+        # its guest base, 256 MB); VM1 asking for one is refused.
+        vr = q.command("/hsm_test 0 vmram").strip()
+        assert vr == "HSM: vm0 vmram gpa 0x40000000 size 0x10000000", vr
+        q.focus(1)
+        vr1 = q.command("/hsm_test 1 vmram").strip()
+        assert vr1 == "HSM: vm1 vmram rc -19", vr1
+        q.focus(0)
+        print("XL-017: " + vr + "; " + vr1, flush=True)
         # HSM-007/ARM: the requests woke the consumer through the io_req
         # upcall line, not a poll -- its interrupt count is at least 2.
         irqs = q.command("grep hsm-upcall /proc/interrupts")

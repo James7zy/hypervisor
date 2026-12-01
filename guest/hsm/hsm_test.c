@@ -277,6 +277,18 @@ int main(int argc, char **argv)
         return 0;
     }
 
+    /* XL-017: the peer RAM window the HSM can map (Service VM only). */
+    if (argc > 2 && !strcmp(argv[2], "vmram")) {
+        struct hv_hsm_vm_ram r = { .vmid = 1 };
+
+        if (ioctl(fd, HV_HSM_IOCTL_VM_RAM, &r) < 0)
+            printf("HSM: vm%s vmram rc %d\n", vm, -errno);
+        else
+            printf("HSM: vm%s vmram gpa 0x%llx size 0x%llx\n", vm, r.gpa, r.size);
+        close(fd);
+        return 0;
+    }
+
     if (argc > 2 && !strcmp(argv[2], "ptdev")) {
         int rc = ptdev_cmd(fd);
 
