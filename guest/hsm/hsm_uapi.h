@@ -24,6 +24,24 @@ struct hv_hsm_vm_query {
 #define HV_HSM_IOCTL_IO_REQ_STOP  _IOR(HV_HSM_IOCTL_MAGIC, 5, unsigned long)
 #define HV_HSM_IOCTL_IO_PROBE     _IOR(HV_HSM_IOCTL_MAGIC, 6, unsigned int)
 
+/* HSM-007/common: the userspace device model's side of io_req (ACRN ioreq
+ * client). ATTACH starts the consumer for `vmid` in DM mode; WAIT blocks
+ * until a request is ready and hands it out (ENODEV once stopped); COMPLETE
+ * returns it, with `value` for a read. STOP (above) refuses with EBUSY while
+ * a handed-out or ready request is outstanding. */
+struct hv_hsm_io_req {
+    unsigned int       slot;
+    unsigned int       dir;     /* HV_HSM_IO_DIR_* */
+    unsigned long long addr;
+    unsigned long long size;
+    unsigned long long value;
+};
+#define HV_HSM_IO_DIR_READ        0U
+#define HV_HSM_IO_DIR_WRITE       1U
+#define HV_HSM_IOCTL_IO_REQ_ATTACH   _IOW(HV_HSM_IOCTL_MAGIC, 12, unsigned int)
+#define HV_HSM_IOCTL_IO_REQ_WAIT     _IOR(HV_HSM_IOCTL_MAGIC, 13, struct hv_hsm_io_req)
+#define HV_HSM_IOCTL_IO_REQ_COMPLETE _IOW(HV_HSM_IOCTL_MAGIC, 14, struct hv_hsm_io_req)
+
 /* HSM-004: dynamic Stage-2 maintenance. MEM_REGION maps/unmaps one 4 KB page
  * the module owns (MAP fills it with `pattern` first); the hypervisor
  * translates the module's page to a PA, so userspace never handles one. */
