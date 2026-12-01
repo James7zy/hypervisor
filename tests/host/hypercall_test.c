@@ -67,6 +67,12 @@ void sched_wake_io(struct vcpu *v)
 static int mem_region_rc;
 static u32 mem_region_op;
 static u64 mem_region_ipa, mem_region_pa, mem_region_len;
+/* HV-039: every arch call in order, so a case can see per-page maps and the
+ * rollback, not just the last call. */
+#define MEM_LOG_MAX 8
+static struct { u32 op; u64 ipa, pa, len; } mem_log[MEM_LOG_MAX];
+static u32 mem_log_n;
+static u32 mem_fail_call;   /* 1-based arch call that fails with EBUSY; 0 = none */
 
 int vm_arch_mem_region(struct vm *m, u32 op, u64 ipa, u64 pa, u64 len,
                        bool read_only)
@@ -77,13 +83,37 @@ int vm_arch_mem_region(struct vm *m, u32 op, u64 ipa, u64 pa, u64 len,
     mem_region_ipa = ipa;
     mem_region_pa = pa;
     mem_region_len = len;
+    if (mem_log_n < MEM_LOG_MAX) {
+        mem_log[mem_log_n].op = op;
+        mem_log[mem_log_n].ipa = ipa;
+        mem_log[mem_log_n].pa = pa;
+        mem_log[mem_log_n].len = len;
+    }
+    mem_log_n++;
+    if (mem_fail_call != 0U && mem_log_n == mem_fail_call)
+        return VM_MEM_EBUSY;
     return mem_region_rc;
 }
+
+/* HV-039: GPAs at or past caller_ram_end are unmapped in the caller; with
+ * gpa_scatter the caller's pages sit at descending PAs (non-contiguous). */
+static u64 caller_ram_end = ~0ULL;
+static bool gpa_scatter;
 
 int vm_arch_gpa2hpa(struct vm *m, u64 gpa, u64 *pa)
 {
     (void)m;
-    *pa = gpa | 0x80000000ULL;
+    if (gpa >= caller_ram_end)
+        return VM_MEM_EINVAL;
+    *pa = gpa_scatter ? 0xA0000000ULL - (gpa - 0x40000000ULL)
+                      : gpa | 0x80000000ULL;
+    return 0;
+}
+
+/* HV-039: hypercall.c logs a failed MEM_REGION rollback. */
+int printk(const char *fmt, ...)
+{
+    (void)fmt;
     return 0;
 }
 
@@ -410,6 +440,99 @@ static void test_mem_region(void)
     vm[1].pause_ack[0] = 0;
 }
 
+/* HV-039: MAP translates EVERY page with the caller's Stage-2; a page the
+ * caller does not own fails the whole op and the mapped prefix is undone. */
+#define PG 0x1000ULL   /* the ABI's 4 KB granule */
+
+static void test_mem_region_per_page(void)
+{
+    u64 ret = 0;
+
+    vm[1].pause_state = 1;
+    vm[1].pause_ack[0] = 1;
+    mem_region_rc = 0;
+
+    /* Crossing the caller's RAM end: pages 0-1 owned, page 2 is not. */
+    {
+        const u64 cross[] = { 1, HC_MEM_OP_MAP, 0x50000000ULL,
+                              0x40000000ULL, 3 * PG };
+        caller_ram_end = 0x40002000ULL;
+        mem_log_n = 0;
+        TEST_ASSERT(hypercall_dispatch(&vm[0], HC_VM_MEM_REGION, cross, &ret) == HC_EINVAL);
+        TEST_ASSERT(mem_log_n == 3);   /* map p0, map p1, rollback */
+        TEST_ASSERT(mem_log[0].op == (u32)HC_MEM_OP_MAP && mem_log[0].len == PG);
+        TEST_ASSERT(mem_log[1].op == (u32)HC_MEM_OP_MAP &&
+                    mem_log[1].ipa == 0x50001000ULL &&
+                    mem_log[1].pa == (0x40001000ULL | 0x80000000ULL));
+        TEST_ASSERT(mem_log[2].op == (u32)HC_MEM_OP_UNMAP &&
+                    mem_log[2].ipa == 0x50000000ULL &&
+                    mem_log[2].len == 2 * PG);
+        caller_ram_end = ~0ULL;
+    }
+
+    /* Non-contiguous PAs: each page goes to its own translated PA. */
+    {
+        const u64 scat[] = { 1, HC_MEM_OP_MAP, 0x50000000ULL,
+                             0x40000000ULL, 2 * PG };
+        gpa_scatter = true;
+        mem_log_n = 0;
+        TEST_ASSERT(hypercall_dispatch(&vm[0], HC_VM_MEM_REGION, scat, &ret) == HC_OK);
+        TEST_ASSERT(mem_log_n == 2);
+        TEST_ASSERT(mem_log[0].ipa == 0x50000000ULL && mem_log[0].pa == 0xA0000000ULL);
+        TEST_ASSERT(mem_log[1].ipa == 0x50001000ULL && mem_log[1].pa == 0x9FFFF000ULL);
+        TEST_ASSERT(mem_log[1].len == PG);
+        gpa_scatter = false;
+    }
+
+    /* len = 0, a partial page and an unaligned source never reach the arch. */
+    {
+        const u64 zero[] = { 1, HC_MEM_OP_MAP, 0x50000000ULL, 0x40000000ULL, 0 };
+        const u64 half[] = { 1, HC_MEM_OP_MAP, 0x50000000ULL, 0x40000000ULL, 0x1800ULL };
+        const u64 odd[]  = { 1, HC_MEM_OP_MAP, 0x50000000ULL, 0x40000800ULL, PG };
+        const u64 oddi[] = { 1, HC_MEM_OP_MAP, 0x50000800ULL, 0x40000000ULL, PG };
+        mem_log_n = 0;
+        TEST_ASSERT(hypercall_dispatch(&vm[0], HC_VM_MEM_REGION, zero, &ret) == HC_EINVAL);
+        TEST_ASSERT(hypercall_dispatch(&vm[0], HC_VM_MEM_REGION, half, &ret) == HC_EINVAL);
+        TEST_ASSERT(hypercall_dispatch(&vm[0], HC_VM_MEM_REGION, odd, &ret) == HC_EINVAL);
+        TEST_ASSERT(hypercall_dispatch(&vm[0], HC_VM_MEM_REGION, oddi, &ret) == HC_EINVAL);
+        TEST_ASSERT(mem_log_n == 0);
+    }
+
+    /* An arch failure mid-range keeps its code and undoes the prefix; one
+     * on the first page has nothing to undo. */
+    {
+        const u64 two[] = { 1, HC_MEM_OP_MAP, 0x50000000ULL,
+                            0x40000000ULL, 2 * PG };
+        mem_fail_call = 2;
+        mem_log_n = 0;
+        TEST_ASSERT(hypercall_dispatch(&vm[0], HC_VM_MEM_REGION, two, &ret) == HC_EBUSY);
+        TEST_ASSERT(mem_log_n == 3);   /* map p0, failed map p1, rollback */
+        TEST_ASSERT(mem_log[2].op == (u32)HC_MEM_OP_UNMAP &&
+                    mem_log[2].ipa == 0x50000000ULL && mem_log[2].len == PG);
+        mem_fail_call = 1;
+        mem_log_n = 0;
+        TEST_ASSERT(hypercall_dispatch(&vm[0], HC_VM_MEM_REGION, two, &ret) == HC_EBUSY);
+        TEST_ASSERT(mem_log_n == 1);
+        mem_fail_call = 0;
+    }
+
+    /* The caller's io_req window is EL2's, not the caller's to give: neither
+     * a page inside it nor a range running into it reaches the arch. */
+    {
+        const u64 inside[] = { 1, HC_MEM_OP_MAP, 0x50000000ULL,
+                               0x09100000ULL + PG, PG };
+        const u64 into[]   = { 1, HC_MEM_OP_MAP, 0x50000000ULL,
+                               0x09100000ULL - PG, 2 * PG };
+        mem_log_n = 0;
+        TEST_ASSERT(hypercall_dispatch(&vm[0], HC_VM_MEM_REGION, inside, &ret) == HC_EINVAL);
+        TEST_ASSERT(hypercall_dispatch(&vm[0], HC_VM_MEM_REGION, into, &ret) == HC_EINVAL);
+        TEST_ASSERT(mem_log_n == 0);
+    }
+
+    vm[1].pause_state = 0;
+    vm[1].pause_ack[0] = 0;
+}
+
 /* HSM-005: only the Service VM injects, only into a VM that is on, and only
  * an SPI reaches the arch. */
 static void test_inject_irq(void)
@@ -444,6 +567,7 @@ int main(void)
     author_vms();
     test_derived_state();
     test_mem_region();
+    test_mem_region_per_page();
     test_inject_irq();
     test_version();
     test_io_req_page();
