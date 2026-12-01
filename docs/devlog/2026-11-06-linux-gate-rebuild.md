@@ -23,6 +23,11 @@ initramfs 起两个真实 VM，验证 2×2-on-2 共享拓扑下 vtimer、跨 VM 
    make -j"$(nproc)" ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- Image
    ```
 
+   > **2026-12-01 修订（DM-006/ARM）**：配置里 `CONFIG_VIRTIO=m`、`CONFIG_VIRTIO_MMIO=m`，目标改为
+   > `Image modules`；`drivers/virtio/{virtio,virtio_ring,virtio_mmio}.ko` 放进 initramfs 根目录（见
+   > HSM-001 devlog 的 initramfs 配方）。本机实际用的工具链前缀是 `aarch64-none-linux-gnu-`。
+   > Image 与 initramfs 两行 sha256 一起更新。
+
 2. BusyBox initramfs（`../busybox/busybox` 已构建，applet 集合见其 `.config`）：
 
    ```sh

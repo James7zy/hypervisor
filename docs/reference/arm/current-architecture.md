@@ -13,7 +13,11 @@
 > 中断上下文只置旗标并 `hv_restore()` 解栈，RUNNING→RUNNABLE 与入队发生在 `sched_loop`
 > （ADR-0021）。一个不让出的 vCPU 不再能饿死同 pCPU 的他者。
 >
-> **不包含：** ACRN 模型（Service VM + 用户态 Device Model，见
+> **DM-Core 修订（2026-12-01）**：ACRN 模型的第一段已经落地：Service VM 里的 HSM 把 VM1 转发来的
+> MMIO 交给用户态 `hyper-dm`（§9），DM 有设备区间表、virtio 核心和 virtio-mmio 传输层；VM1 还看不到
+> 真正的 virtio 设备后端（DM-007），DM 也还不能读写 VM1 的内存（H-246）。
+>
+> **不包含：** 完整的 ACRN 模型（动态创建 VM、virtio 后端，见
 > [目标架构](target-architecture.md)）、任何能运行的第二架构。`arch/x86/` 目前只是一个
 > 链接检查 stub（`make test-x86-stub`），证明通用代码能编译和链接，**不能运行**。
 >
@@ -326,5 +330,49 @@ FIFO 有空位做背压）；Ctrl-T 在仲裁层被拦截，不会送达任何�
 - **`vm_console <n>` 接受已停机的 VM**：焦点切过去后没有任何反应（M10 已知缺口）。
 - **x86 只有链接检查。** 没有启动入口，所有钩子都是空实现；真正的可移植性需要第二个能运行
   的架构来证明。
-- **ACRN 模型**（Service VM、用户态 Device Model、virtio 后端）属于 M12–M15，见
-  [目标架构](target-architecture.md)。
+- **ACRN 模型**只落地了静态部分的前半（§9）：virtio 后端（DM-007）、DM 访问 VM1 内存（H-246）、
+  动态创建 VM（DM-Core 动态部分）尚未实现，见 [目标架构](target-architecture.md)。
+- **DM 没起来时 VM1 访问转发地址会一直阻塞**：转发的 MMIO 要等 Service VM 交还；DM 崩溃时的恢复见 H-245。
+
+## 9. Service VM 用户态 Device Model（DM-001 / DM-010 / DM-006，2026-12-01）
+
+VM1 访问一个既不在 Stage-2、也不在 EL2 MMIO 总线上的地址时，hypervisor 发布 io_req 并阻塞该 vCPU；
+Service VM 的 HSM 经 upcall 中断收到请求，交给用户态 `hyper-dm`。DM 查设备区间表，交给设备处理，
+再经 HSM 交还；hypervisor 收到 DONE 后恢复 vCPU。设备要通知 guest 时经 `SET_IRQLINE` 拉 VM1 的中断线。
+
+```mermaid
+flowchart LR
+    subgraph VM1["VM1（guest Linux）"]
+        DRV["virtio_mmio.ko"]
+    end
+    subgraph EL2["hypervisor"]
+        DA["data_abort_mmio<br/>mmio_forward"]
+        IOR["io_req 页"]
+        VIRQ["virq 核心"]
+    end
+    subgraph VM0["VM0（Service VM）"]
+        HSM["HSM<br/>/dev/acrn_hsm"]
+        subgraph DM["hyper-dm（devicemodel/）"]
+            RUN["dm_run 主循环"]
+            API["vmmapi"]
+            MEM["mem 区间表"]
+            VMMIO["virtio_mmio 传输层"]
+            CORE["virtio 核心<br/>+ third_party/acrn 环处理"]
+        end
+    end
+    DRV -->|MMIO trap| DA --> IOR -->|upcall| HSM
+    HSM -->|IO_REQ_WAIT| API --> RUN --> MEM --> VMMIO --> CORE
+    RUN -->|IO_REQ_COMPLETE| API --> HSM -->|HC_IO_REQ_DONE| DA
+    VMMIO -->|vm_set_gsi_irq| API -->|SET_IRQLINE| VIRQ --> DRV
+```
+
+| 层 | 文件 | 职责 |
+|---|---|---|
+| vmmapi | `devicemodel/core/vmmapi.c` | HSM ioctl 的唯一调用处（ABI major 检查、ATTACH/WAIT/COMPLETE/STOP、`vm_set_gsi_irq`、`paddr_guest2host`） |
+| 主循环 | `devicemodel/core/dm.c`、`main.c` | 单线程取请求、分发、交还；信号停止时先服务完欠着的请求 |
+| 区间表 | `devicemodel/core/mem.c` | ACRN `register_mem`/`emulate_mem`；整段访问落在区间内才分发，否则空总线 |
+| virtio 核心 | `devicemodel/core/virtio.c`、`third_party/acrn/devicemodel/virtio_vq.c` | 状态、feature 协商、队列启用；split ring（vendor 自 ACRN，补 arm64 屏障） |
+| virtio-mmio | `devicemodel/hw/virtio_mmio.c` | v2 寄存器组；配置空间访问先校验再交后端 |
+
+设计与评审记录：DM-001、DM-010、DM-006/通用、DM-006/ARM 各自的 spec 与报告（`docs/superpowers/specs/`、
+`docs/reports/` 中 2026-12-01 的 `dm*` 文件）。
