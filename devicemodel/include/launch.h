@@ -3,6 +3,7 @@
 #define DM_LAUNCH_H
 
 #include <stddef.h>
+#include <signal.h>
 #include <stdint.h>
 #include "vmmapi.h"
 
@@ -11,9 +12,11 @@
  * VM runs on the RAM this DM gave it and finds the DM's device tree at x0.
  * Writes into out[] the AArch64 code that stores the 4 bytes at [x0] at
  * guest-physical `addr`, then `magic` (8 bytes, aligned) at addr + 8, and
- * spins; returns the number of instruction words (at most 14).
+ * spins; returns the number of instruction words (at most 17). It first
+ * reads the PL011's UARTIFLS with a post-indexed load (ISV=0), so the
+ * hypervisor has to fetch that instruction from the DM-supplied RAM.
  */
-#define LAUNCH_STUB_WORDS 14
+#define LAUNCH_STUB_WORDS 17
 size_t launch_stub(uint32_t out[LAUNCH_STUB_WORDS], uint64_t addr, uint64_t magic);
 
 /* Create ctx->vmid, give it ctx->ram_size bytes at ctx->ram_gpa, put the
@@ -23,5 +26,18 @@ size_t launch_stub(uint32_t out[LAUNCH_STUB_WORDS], uint64_t addr, uint64_t magi
  * for quiescence and destroy. 0 when all of it worked; one line per step
  * on stdout. */
 int launch_test(struct vmctx *ctx);
+
+/* DM-002/ARM: an arm64 Image header (Documentation/arm64/booting.rst) that
+ * fits this layout: magic, little-endian, image_size set, text_offset
+ * matching the slot's entry. *span is what it occupies once running
+ * (bss included); 0, -EINVAL, or -EFBIG if it would reach the DTB. */
+#define IMAGE_HDR_SIZE 64
+int image_check(const uint8_t *hdr, size_t file_len, uint64_t *span);
+
+/* Create the VM, load the Image (and the ramdisk) at the layout's
+ * addresses, build its device tree with bootargs, start it, and run until
+ * *stop; then pause to quiescence and destroy. 0 when all of it worked. */
+int launch_boot(struct vmctx *ctx, const char *kernel, const char *ramdisk,
+                const char *bootargs, volatile sig_atomic_t *stop);
 
 #endif /* DM_LAUNCH_H */

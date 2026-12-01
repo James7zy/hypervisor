@@ -26,7 +26,8 @@ static void on_signal(int sig)
 
 static int usage(void)
 {
-    fprintf(stderr, "usage: hyper-dm --vmid N [--test-dev] [--vcon] [--hold] [--launch-test]\n");
+    fprintf(stderr, "usage: hyper-dm --vmid N [--test-dev] [--vcon] [--hold] [--launch-test]\n"
+                    "       hyper-dm --vmid N --kernel IMAGE [--ramdisk FILE] [--bootargs ARGS]\n");
     return 2;
 }
 
@@ -41,6 +42,7 @@ int main(int argc, char **argv)
     int rc;
 
     int test_dev = 0, vcon = 0, hold = 0, launch = 0;
+    const char *kernel = NULL, *ramdisk = NULL, *bootargs = NULL;
 
     if (argc < 3 || strcmp(argv[1], "--vmid") != 0)
         return usage();
@@ -53,9 +55,19 @@ int main(int argc, char **argv)
             hold = 1;   /* gate hook (H-245): take one request, never answer */
         else if (strcmp(argv[i], "--launch-test") == 0 && !launch)
             launch = 1; /* ADR-0038: launch the VM on our RAM, twice */
+        else if (i + 1 < argc && strcmp(argv[i], "--kernel") == 0 && !kernel)
+            kernel = argv[++i];     /* DM-002/ARM: boot an arm64 Image */
+        else if (i + 1 < argc && strcmp(argv[i], "--ramdisk") == 0 && !ramdisk)
+            ramdisk = argv[++i];
+        else if (i + 1 < argc && strcmp(argv[i], "--bootargs") == 0 && !bootargs)
+            bootargs = argv[++i];
         else
             return usage();
     }
+    /* Booting is a mode of its own: no devices, no launch test. */
+    if ((kernel == NULL && (ramdisk != NULL || bootargs != NULL)) ||
+        (kernel != NULL && (launch || test_dev || vcon || hold)))
+        return usage();
     errno = 0;
     vmid = strtol(argv[2], &end, 10);
     if (errno != 0 || end == argv[2] || *end != '\0' || vmid < 0 || vmid > 0xFFFF)
@@ -70,6 +82,14 @@ int main(int argc, char **argv)
     if (rc != 0) {
         fprintf(stderr, "dm: open HSM: %s\n", strerror(-rc));
         return 1;
+    }
+    if (kernel != NULL) {
+        ctx.launched = 1;
+        ctx.ram_gpa = GUEST_RAM_BASE;       /* ADR-0039 layout */
+        ctx.ram_size = GUEST_RAM_MAX;
+        rc = launch_boot(&ctx, kernel, ramdisk, bootargs, &stop_requested);
+        vm_close(&ctx);
+        return rc != 0;
     }
     if (launch) {
         ctx.launched = 1;

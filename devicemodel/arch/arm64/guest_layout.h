@@ -22,7 +22,8 @@
 
 #define GUEST_RAM_BASE       0x40000000ULL
 #define GUEST_RAM_MAX        0x08000000ULL   /* the hypervisor's window */
-#define GUEST_KERNEL_IPA     (GUEST_RAM_BASE + 0x00080000ULL)
+/* booting.rst: a 2 MB-aligned base plus text_offset (0 since Linux 5.8). */
+#define GUEST_KERNEL_IPA     GUEST_RAM_BASE
 #define GUEST_DTB_IPA        (GUEST_RAM_BASE + 0x02000000ULL)
 #define GUEST_DTB_MAX        0x00200000ULL   /* Linux's limit */
 #define GUEST_INITRD_IPA     (GUEST_RAM_BASE + 0x04000000ULL)
