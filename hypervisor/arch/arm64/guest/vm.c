@@ -274,6 +274,16 @@ void vcpu_arch_virq_raise(struct vcpu *v, u32 virq, u32 flags)
     vgic_inject_spi(v, virq);
 }
 
+/* HV-019/common: nothing to release. Passthrough lines use the HW=1 link,
+ * so the guest's deactivation already freed the physical SPI, and the vGIC
+ * never reports their EOI; this matters on a controller that masks the
+ * source until EOI (x86 IOAPIC). */
+void vm_arch_ptdev_eoi(struct vm *m, u32 phys)
+{
+    (void)m;
+    (void)phys;
+}
+
 /* HV-023b: consume a completed io_req. The vCPU is BLOCKED_IO, so its saved
  * frame is the one eret will use after sched_wake_io re-queues it. */
 void vcpu_arch_io_complete(struct vcpu *v, u64 value)

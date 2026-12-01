@@ -171,6 +171,9 @@ struct vcpu *vm_arch_virq_route(struct vm *m, u32 virq);
  * pCPU without the virq lock (kicks v's pCPU if remote). `flags` is reserved
  * for hardware-linked delivery (PTDEV) and is 0 today. */
 void vcpu_arch_virq_raise(struct vcpu *v, u32 virq, u32 flags);
+/* HV-019/common: `m`'s guest has EOI'd its passthrough level line from
+ * physical source `phys`: let the source interrupt again. */
+void vm_arch_ptdev_eoi(struct vm *m, u32 phys);
 /* HV-023b: consume a completed io_req for a BLOCKED_IO vCPU — write the
  * result into the saved frame (reads only) and advance the guest past the
  * faulting instruction. The completion hypercall calls this before sched_wake_io. */

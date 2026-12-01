@@ -1,0 +1,31 @@
+/* SPDX-License-Identifier: BSD-3-Clause */
+#ifndef HV_PTDEV_H
+#define HV_PTDEV_H
+
+#include <types.h>
+
+/*
+ * HV-019/common: the passthrough interrupt table (ACRN ptirq, INTx half).
+ * A binding ties one physical interrupt source to one virq line of one VM:
+ * the physical side is claimed in the owner table (XL-004), the virq side in
+ * the virq core as VIRQ_SRC_PTDEV. Arch-neutral; host-testable.
+ */
+
+struct vm;
+
+#define PTDEV_MAX 16U
+
+/* Bind physical `phys` to line `virt` of `m`. -1 if either side is taken,
+ * out of range or unroutable, or the table is full; nothing is left claimed. */
+int  ptdev_assign(struct vm *m, u32 phys, u32 virt, bool level);
+/* Undo `m`'s binding of `phys`; -1 if `m` holds none. The physical source
+ * is not released here even if active: quiescing it is the physical
+ * configuration's job. */
+int  ptdev_release(struct vm *m, u32 phys);
+/* A physical interrupt arrived (arch dispatch). False if `phys` is not
+ * passed through; else it is delivered to the bound line. */
+bool ptdev_irq(u32 phys);
+/* virq_eoi of a passthrough level line: release the physical source. */
+void ptdev_eoi(struct vm *m, u32 virt);
+
+#endif /* HV_PTDEV_H */
