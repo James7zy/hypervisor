@@ -6,11 +6,13 @@
 #include <fcntl.h>
 #include <stdio.h>
 #include <string.h>
+#include <sys/eventfd.h>
 #include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
 #include "launch.h"
 #include "dm.h"
+#include "virtio_mmio.h"
 #include "guest_layout.h"
 
 #define MAGIC 0x4B4F4D454D2D4D44ULL         /* "DM-MEMOK", little-endian */
@@ -248,15 +250,71 @@ static int load_file(struct vmctx *ctx, const char *path, uint64_t gpa, uint64_t
     return rc;
 }
 
-int launch_boot(struct vmctx *ctx, const char *kernel, const char *ramdisk,
-                const char *bootargs, struct dm_stats *st, volatile sig_atomic_t *stop)
+/* Load the Image and the ramdisk at the layout's addresses and build the
+ * device tree after them; one line per failure. */
+static int load_guest(struct vmctx *ctx, const char *kernel, const char *ramdisk,
+                      const char *bootargs, size_t *klen, size_t *rlen, uint64_t *span)
 {
     struct guest_dt dt = { .ram_size = ctx->ram_size, .nr_vcpus = GUEST_NR_VCPUS,
                            .bootargs = bootargs, .virtio_slots = ctx->irqs.used };
     unsigned id = ctx->vmid;
-    size_t klen = 0, rlen = 0;
+    int rc;
+
+    *klen = *rlen = 0;
+    /* ponytail: QEMU does not model caches; on real hardware clean the
+     * D-cache to PoC over the Image, initrd and DTB before starting. */
+    rc = load_file(ctx, kernel, GUEST_KERNEL_IPA, GUEST_DTB_IPA - GUEST_KERNEL_IPA, klen);
+    if (rc == 0)
+        rc = image_check((const uint8_t *)ctx->ram + (GUEST_KERNEL_IPA - ctx->ram_gpa),
+                         *klen, span);
+    if (rc != 0) {
+        printf("dm: vm%u kernel %s: %s\n", id, kernel, strerror(-rc));
+        return rc;
+    }
+    if (ramdisk != NULL &&
+        (rc = load_file(ctx, ramdisk, GUEST_INITRD_IPA,
+                        ctx->ram_gpa + ctx->ram_size - GUEST_INITRD_IPA, rlen)) != 0) {
+        printf("dm: vm%u ramdisk %s: %s\n", id, ramdisk, strerror(-rc));
+        return rc;
+    }
+    if (ramdisk != NULL) {
+        dt.initrd_start = GUEST_INITRD_IPA;
+        dt.initrd_end = GUEST_INITRD_IPA + *rlen;
+    }
+    if (guest_fdt_build((uint8_t *)ctx->ram + (GUEST_DTB_IPA - ctx->ram_gpa),
+                        GUEST_DTB_MAX, &dt) == 0) {
+        printf("dm: vm%u device tree does not fit\n", id);
+        return -ENOSPC;
+    }
+    return 0;
+}
+
+/* Stop serving; the HSM's count for this attach adds up (ADR-0040). */
+static void detach(struct vmctx *ctx, struct dm_stats *st)
+{
+    unsigned long long h = 0;
+
+    if (vm_destroy_ioreq_client(ctx, &h) == 0)
+        st->hsm_handled += h;
+}
+
+static int lifeline(struct vmctx *ctx, unsigned *event, unsigned *seq)
+{
+    unsigned long long s = 0;
+    int rc = vm_query(ctx, &s);
+
+    *event = (unsigned)HV_HSM_VM_QUERY_EVENT(s);
+    *seq = (unsigned)HV_HSM_VM_QUERY_EVENT_SEQ(s);
+    return rc;
+}
+
+int launch_boot(struct vmctx *ctx, const char *kernel, const char *ramdisk,
+                const char *bootargs, struct dm_stats *st, volatile sig_atomic_t *stop)
+{
+    unsigned id = ctx->vmid;
+    size_t klen, rlen;
     uint64_t span = 0;
-    int ran = 0, rc;
+    int ran = 0, rc, evfd;
 
     /* The line table's bits are the device tree's slots only from this
      * base (DM-005/ARM); devices need someone to serve them (st). */
@@ -265,51 +323,88 @@ int launch_boot(struct vmctx *ctx, const char *kernel, const char *ramdisk,
         return -EINVAL;
     if ((rc = launch_create(ctx)) != 0)
         return rc;
-    /* ponytail: QEMU does not model caches; on real hardware clean the
-     * D-cache to PoC over the Image, initrd and DTB before starting. */
-    rc = load_file(ctx, kernel, GUEST_KERNEL_IPA, GUEST_DTB_IPA - GUEST_KERNEL_IPA, &klen);
-    if (rc == 0)
-        rc = image_check((const uint8_t *)ctx->ram + (GUEST_KERNEL_IPA - ctx->ram_gpa),
-                         klen, &span);
-    if (rc != 0) {
-        printf("dm: vm%u kernel %s: %s\n", id, kernel, strerror(-rc));
-    } else if (ramdisk != NULL &&
-               (rc = load_file(ctx, ramdisk, GUEST_INITRD_IPA,
-                               ctx->ram_gpa + ctx->ram_size - GUEST_INITRD_IPA, &rlen)) != 0) {
-        printf("dm: vm%u ramdisk %s: %s\n", id, ramdisk, strerror(-rc));
-    } else {
-        if (ramdisk != NULL) {
-            dt.initrd_start = GUEST_INITRD_IPA;
-            dt.initrd_end = GUEST_INITRD_IPA + rlen;
-        }
-        if (guest_fdt_build((uint8_t *)ctx->ram + (GUEST_DTB_IPA - ctx->ram_gpa),
-                            GUEST_DTB_MAX, &dt) == 0) {
-            printf("dm: vm%u device tree does not fit\n", id);
-            rc = -ENOSPC;
-        } else if (*stop) {
+    /* DM-003 (ADR-0040): the guest's power-off and reset reach us here;
+     * registered before the first start, so no event predates it. */
+    evfd = eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
+    if (evfd < 0 || (rc = vm_setup_event_fd(ctx, evfd)) != 0) {
+        printf("dm: vm%u no guest power events: %s\n", id,
+               strerror(evfd < 0 ? errno : -rc));
+        if (evfd >= 0)
+            close(evfd);
+        evfd = -1;
+    }
+    for (;;) {
+        unsigned ev = 0, seq0 = 0, seq = 0;
+
+        if ((rc = load_guest(ctx, kernel, ramdisk, bootargs, &klen, &rlen, &span)) != 0)
+            break;
+        if (*stop) {
             rc = -EINTR;        /* stopped while loading: do not start it */
-        } else if (st != NULL && (rc = vm_attach_ioreq_client(ctx)) != 0) {
-            printf("dm: vm%u attach: %s\n", id, strerror(-rc));
-        } else if ((rc = vm_run(ctx)) != 0) {
-            printf("dm: vm%u start: %s\n", id, strerror(-rc));
-            /* Nothing can be owed yet; DESTROY is refused while we serve. */
-            if (st != NULL)
-                (void)vm_destroy_ioreq_client(ctx, &st->hsm_handled);
-        } else {
-            ran = 1;
-            printf("dm: vm%u started, kernel %zu bytes (%llu in memory), ramdisk %zu bytes\n",
-                   id, klen, (unsigned long long)span, rlen);
-            if (st == NULL) {
-                while (!*stop)
-                    sleep(1);   /* a signal cuts it short */
-            } else if ((rc = dm_run(ctx, st, stop)) == DM_STOPPED_ELSEWHERE) {
-                printf("dm: vm%u consumer stopped elsewhere\n", id);
-                rc = 0;
-            } else if (rc != 0) {
-                printf("dm: vm%u io_req loop: %s\n", id, strerror(-rc));
-                (void)vm_destroy_ioreq_client(ctx, &st->hsm_handled);   /* once more */
-            }
+            break;
         }
+        if (evfd >= 0)
+            dm_drain_event(evfd);   /* only events of this boot count */
+        if ((rc = lifeline(ctx, &ev, &seq0)) != 0) {
+            printf("dm: vm%u query: %s\n", id, strerror(-rc));
+            break;
+        }
+        if (st != NULL && (rc = vm_attach_ioreq_client(ctx)) != 0) {
+            printf("dm: vm%u attach: %s\n", id, strerror(-rc));
+            break;
+        }
+        if ((rc = vm_run(ctx)) != 0) {
+            printf("dm: vm%u start: %s\n", id, strerror(-rc));
+            if (st != NULL)
+                detach(ctx, st);    /* nothing owed yet; DESTROY needs it gone */
+            break;
+        }
+        ran = 1;
+        printf("dm: vm%u started, kernel %zu bytes (%llu in memory), ramdisk %zu bytes\n",
+               id, klen, (unsigned long long)span, rlen);
+        rc = st != NULL ? dm_run(ctx, st, stop, evfd) : dm_wait_event(stop, evfd);
+        if (rc == DM_STOPPED_ELSEWHERE) {
+            printf("dm: vm%u consumer stopped elsewhere\n", id);
+            rc = 0;
+            break;
+        }
+        if (rc != DM_VM_EVENT) {
+            if (rc != 0) {
+                printf("dm: vm%u io_req loop: %s\n", id, strerror(-rc));
+                if (st != NULL)
+                    detach(ctx, st);    /* once more */
+            }
+            break;
+        }
+        rc = 0;
+        if (*stop)
+            break;              /* a signal wins over the guest's event */
+        if ((rc = lifeline(ctx, &ev, &seq)) != 0 || seq == seq0) {
+            printf("dm: vm%u event without a lifeline change\n", id);
+            rc = rc != 0 ? rc : -EPROTO;
+            break;
+        }
+        if (ev == HV_HSM_LIFELINE_GUEST_OFF) {
+            printf("dm: vm%u powered off\n", id);
+            break;              /* all vCPUs are off: pause, destroy */
+        }
+        if (ev != HV_HSM_LIFELINE_GUEST_RESET) {
+            printf("dm: vm%u unknown lifeline event %u\n", id, ev);
+            rc = -EPROTO;
+            break;
+        }
+        /* ACRN vm_system_reset: back to CREATED with memory and Stage-2
+         * kept (no create, no SET_MEMSEG), our devices reset, reload. */
+        printf("dm: vm%u reset by the guest\n", id);
+        if ((rc = pause_quiesced(ctx)) != 0 || (rc = vm_reset(ctx)) != 0) {
+            printf("dm: vm%u reset: %s\n", id, strerror(-rc));
+            break;
+        }
+        ran = 0;
+        virtio_mmio_reset_all();
+    }
+    if (evfd >= 0) {
+        (void)vm_setup_event_fd(ctx, -1);
+        close(evfd);
     }
     return launch_stop(ctx, ran, rc);
 }

@@ -161,6 +161,18 @@ static int mmio_access(struct vmctx *ctx, int vcpu, int dir, uint64_t addr,
     return 0;
 }
 
+/* DM-003: every registered device, for a reset the guest did not ask for. */
+static struct virtio_mmio_dev *devs[32];
+static unsigned int ndevs;
+
+void virtio_mmio_reset_all(void)
+{
+    for (unsigned int i = 0; i < ndevs; i++) {
+        virtio_set_status(devs[i]->base, 0);    /* the guest's status-0 write */
+        transport_reset(devs[i]);
+    }
+}
+
 int virtio_mmio_init(struct virtio_mmio_dev *t, struct virtio_base *base,
                      uint32_t device_id, uint64_t ipa, uint32_t irq)
 {
@@ -170,7 +182,8 @@ int virtio_mmio_init(struct virtio_mmio_dev *t, struct virtio_base *base,
     int rc;
 
     if (base->vops->nvq > VIRTIO_MMIO_MAX_QUEUES ||
-        base->vops->cfgsize > VIRTIO_MMIO_WINDOW - VIRTIO_MMIO_CONFIG)
+        base->vops->cfgsize > VIRTIO_MMIO_WINDOW - VIRTIO_MMIO_CONFIG ||
+        ndevs == sizeof(devs) / sizeof(devs[0]))
         return -EINVAL;
     *t = (struct virtio_mmio_dev){ .base = base, .device_id = device_id,
                                    .ipa = ipa, .irq = irq };
@@ -181,5 +194,6 @@ int virtio_mmio_init(struct virtio_mmio_dev *t, struct virtio_base *base,
         t->qmax[i] = base->queues[i].qsize;
     base->transport = &mmio_transport;
     base->transport_dev = t;
+    devs[ndevs++] = t;
     return 0;
 }
