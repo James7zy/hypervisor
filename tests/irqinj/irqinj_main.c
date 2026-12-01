@@ -11,6 +11,8 @@ typedef unsigned long u64;
 #define SGI_FRAME 0x10000UL
 #define INJ_INTID 40U
 #define INJ_INTID_B 41U
+#define INJ_INTID_C 42U   /* HV-042/ARM: one more than the old depth-2 queue */
+#define SELF_SGI 1U
 #define HC_VM_INJECT_IRQ 0x87000400UL
 #define HC_INTID_QUERY   0x87000401UL
 
@@ -54,6 +56,7 @@ static void idle(void) { for (;;) __asm__ volatile("wfi"); }
 extern char irqinj_vectors[];
 
 static volatile u32 got;
+static volatile u32 sgis;
 static volatile u32 bad;
 
 static void irqinj_fail(const char *s)
@@ -69,8 +72,10 @@ void irqinj_irq_handler(void)
 
     if (id == 1023U)
         return;
-    if (id == INJ_INTID || id == INJ_INTID_B)
+    if (id == INJ_INTID || id == INJ_INTID_B || id == INJ_INTID_C)
         got++;
+    else if (id == SELF_SGI)
+        sgis++;
     else
         bad = id;
     WRITE(icc_eoir1_el1, iar);
@@ -122,7 +127,8 @@ void irqinj_main(void)
 #if IRQINJ_VM_ID == 0
     /* Wait for the runner: VM1 must be armed and its console quiet. */
     wait_char();
-    if (inject(1, INJ_INTID) != 0 || inject(1, INJ_INTID_B) != 0)
+    if (inject(1, INJ_INTID) != 0 || inject(1, INJ_INTID_B) != 0 ||
+        inject(1, INJ_INTID_C) != 0)
         irqinj_fail("FAIL inject rc");
     /* Let VM1's handler print before this marker (shared console). */
     delay_ms(500);
@@ -156,7 +162,8 @@ void irqinj_main(void)
     /* HV-018a: group + priority are set, but ISENABLER is deliberately left
      * clear: an injected SPI must stay pending, not fire. */
     w32(GICD + 0x084, (1U << (INJ_INTID - 32U)) |
-                      (1U << (INJ_INTID_B - 32U)));        /* IGROUPR1 */
+                      (1U << (INJ_INTID_B - 32U)) |
+                      (1U << (INJ_INTID_C - 32U)));        /* IGROUPR1 */
     w32(GICD + 0x400U + INJ_INTID, 0xA0);                 /* priority */
     WRITE(icc_igrpen1_el1, 1);
     __asm__ volatile("isb; msr daifclr, #2" ::: "memory");
@@ -165,23 +172,37 @@ void irqinj_main(void)
     wait_char();                       /* 'e': enable now */
     if (got != 0 || bad != 0)
         irqinj_fail("FAIL delivered while disabled");
+    /* HV-042/ARM: hold everything pending at once -- three SPIs plus a
+     * self-SGI is one more than the three list registers they share -- then
+     * unmask and expect every one of them. */
+    __asm__ volatile("msr daifset, #2; isb" ::: "memory");
+    w32(GICR + SGI_FRAME + 0x080, 1U << SELF_SGI);         /* IGROUPR0 */
+    w32(GICR + SGI_FRAME + 0x100, 1U << SELF_SGI);         /* ISENABLER0 */
     w32(GICD + 0x104, (1U << (INJ_INTID - 32U)) |
-                      (1U << (INJ_INTID_B - 32U)));        /* ISENABLER1 */
+                      (1U << (INJ_INTID_B - 32U)) |
+                      (1U << (INJ_INTID_C - 32U)));        /* ISENABLER1 */
+    WRITE(icc_sgi1r_el1, ((u64)SELF_SGI << 24) | 1U);      /* to vCPU0 = self */
+    __asm__ volatile("isb; msr daifclr, #2" ::: "memory");
 
-    for (u64 spin = 0; spin < 2000000000UL && got < 2 && bad == 0; spin++)
+    for (u64 spin = 0; spin < 2000000000UL && (got < 3 || sgis < 1) && bad == 0;
+         spin++)
         __asm__ volatile("" ::: "memory");
     if (bad != 0)
         irqinj_fail("FAIL unexpected intid");
-    if (got < 2) {
+    if (got < 3 || sgis < 1) {
         puts("IRQINJ VM1 got=");
         decimal(got);
+        puts(" sgi=");
+        decimal(sgis);
         puts(" bad=");
         decimal(bad);
         puts("\n");
         irqinj_fail("FAIL no irq after enable");
     }
-    puts("IRQINJ VM1 irq 40/41 count=");
+    puts("IRQINJ VM1 irq 40/41/42 count=");
     decimal(got);
+    puts(" sgi1=");
+    decimal(sgis);
     puts("\n");
 #endif
     idle();

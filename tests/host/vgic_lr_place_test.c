@@ -1,0 +1,85 @@
+/* SPDX-License-Identifier: BSD-3-Clause */
+/*
+ * HV-042/ARM: list-register placement shared by SGIs and SPIs. Pure, so the
+ * host covers every rule the live LRs depend on.
+ */
+#include <vgic_lr.h>
+#include "host_test.h"
+
+#define ST_MASK  (3ULL << 62)
+#define ACTIVE   (2ULL << 62)
+#define VID(lr)  ((unsigned)((lr) & ICH_LR_VINTID_MASK))
+
+void test_vgic_lr_place(void)
+{
+    u64 lr[3];
+
+    /* Three free slots, four wanted (SGI 1 and SPIs 40/41/42 in delivery
+     * order): the first three go in, the occupied slots carry EOI so a
+     * deactivate signals the refill. */
+    {
+        const u32 want[] = { 1, 40, 41, 42 };
+        lr[0] = lr[1] = lr[2] = 0;
+        TEST_ASSERT(vgic_lr_place(lr, 3, want, 4, false) == 0x7);
+        TEST_ASSERT(VID(lr[0]) == 1 && VID(lr[1]) == 40 && VID(lr[2]) == 41);
+        TEST_ASSERT((lr[0] & ST_MASK) == ICH_LR_STATE_PENDING);
+        TEST_ASSERT((lr[0] & ICH_LR_EOI) && (lr[1] & ICH_LR_EOI) &&
+                    (lr[2] & ICH_LR_EOI));
+        TEST_ASSERT((lr[1] & ICH_LR_GROUP1) && !(lr[1] & ICH_LR_HW));
+    }
+
+    /* The guest deactivated slot 1 (invalid, EOI still set): the leftover
+     * goes there; nothing is left, so EOI is cleared everywhere. */
+    {
+        const u32 want[] = { 42 };
+        lr[1] &= ~ST_MASK;
+        TEST_ASSERT(vgic_lr_place(lr, 3, want, 1, false) == 0x1);
+        TEST_ASSERT(VID(lr[0]) == 1 && VID(lr[1]) == 42 && VID(lr[2]) == 41);
+        TEST_ASSERT(!(lr[0] & ICH_LR_EOI) && !(lr[1] & ICH_LR_EOI) &&
+                    !(lr[2] & ICH_LR_EOI));
+    }
+
+    /* Coalesce: an INTID already in a slot takes no second LR. */
+    {
+        const u32 want[] = { 41 };
+        TEST_ASSERT(vgic_lr_place(lr, 3, want, 1, false) == 0x1);
+        TEST_ASSERT(VID(lr[2]) == 41);
+    }
+
+    /* Active-only slot with the same INTID becomes active+pending. */
+    {
+        const u32 want[] = { 1 };
+        lr[0] = (lr[0] & ~ST_MASK) | ACTIVE;
+        TEST_ASSERT(vgic_lr_place(lr, 3, want, 1, false) == 0x1);
+        TEST_ASSERT((lr[0] & ST_MASK) == (ACTIVE | ICH_LR_STATE_PENDING));
+    }
+
+    /* Every slot busy with other INTIDs: nothing placed, EOI armed. */
+    {
+        const u32 want[] = { 3 };
+        for (int i = 0; i < 3; i++)
+            lr[i] = (lr[i] & ~ST_MASK) | ACTIVE;
+        TEST_ASSERT(vgic_lr_place(lr, 3, want, 1, false) == 0);
+        TEST_ASSERT((lr[0] & ICH_LR_EOI) && (lr[1] & ICH_LR_EOI) &&
+                    (lr[2] & ICH_LR_EOI));
+    }
+
+    /* Everything placed but the caller holds more beyond its list: the
+     * occupied slots still carry EOI. */
+    {
+        const u32 want[] = { 50 };
+        lr[0] = lr[1] = lr[2] = 0;
+        TEST_ASSERT(vgic_lr_place(lr, 3, want, 1, true) == 0x1);
+        TEST_ASSERT(lr[0] & ICH_LR_EOI);
+        TEST_ASSERT(lr[1] == 0 && lr[2] == 0);
+    }
+
+    /* Nothing wanted: an invalid slot with a stale EOI is zeroed (drops the
+     * level maintenance condition). */
+    {
+        lr[0] = ICH_LR_EOI | 5U;
+        lr[1] = lr[2] = 0;
+        TEST_ASSERT(vgic_lr_place(lr, 3, NULL, 0, false) == 0);
+        TEST_ASSERT(lr[0] == 0 && lr[1] == 0 && lr[2] == 0);
+    }
+}

@@ -7,7 +7,7 @@ XVM1: fresh-load FP zero
 XVM1: fresh-load CNTP zero
 XVM1: no SGI leaked from VM0
 XVM0: own timer woke it via the bg timer, before the SGIs
-XVM0: SGI 5, 6 and 7 received (EOI refill)
+XVM0: SGI 5, 6 and 7 received
 XVM1: isolation intact (EL1/FP/memory/CNTP)
 [hv] PSCI: VM1 SYSTEM_OFF - stopping all vCPUs
 XVM0: isolation intact (EL1/FP/memory/CNTP)

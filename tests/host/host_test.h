@@ -20,6 +20,6 @@ void test_string(void);
 void test_mmio(void);
 void test_vcpu_state(void);
 void test_sched_q(void);
-void test_vgic_sgi_place(void);
+void test_vgic_lr_place(void);
 
 #endif /* HV_HOST_TEST_H */

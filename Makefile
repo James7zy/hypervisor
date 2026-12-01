@@ -365,11 +365,11 @@ HOST_TEST_CFLAGS := -Wall -Wextra -Werror -O2 -g -fno-builtin -U_FORTIFY_SOURCE 
     -std=c11 -Ihypervisor/include -Ihypervisor/arch/arm64/vgic
 HOST_TEST_SRCS := tests/host/runner.c tests/host/string_test.c tests/host/mmio_test.c \
     tests/host/vcpu_state_test.c tests/host/sched_q_test.c \
-    tests/host/vgic_sgi_place_test.c \
+    tests/host/vgic_lr_place_test.c \
     hypervisor/lib/string.c hypervisor/common/io/mmio.c \
     hypervisor/common/vm/vcpu_state.c \
     hypervisor/common/sched/sched_q.c \
-    hypervisor/arch/arm64/vgic/vgic_sgi_place.c
+    hypervisor/arch/arm64/vgic/vgic_lr_place.c
 
 $(BUILD_DIR)/host/host_test: $(HOST_TEST_SRCS) tests/host/host_test.h \
     hypervisor/include/mmio.h hypervisor/include/types.h \
@@ -484,13 +484,6 @@ $(BUILD_DIR)/host/insn_decode_test: $(HOST_INSN_DECODE_SRCS) tests/host/host_tes
 	@mkdir -p $(dir $@)
 	$(HOST_CC) $(HOST_TEST_CFLAGS) -Ihypervisor/arch/arm64/vmexit -o $@ $(HOST_INSN_DECODE_SRCS)
 
-HOST_SPI_Q_SRCS := tests/host/spi_q_test.c hypervisor/common/irq/spi_q.c
-
-$(BUILD_DIR)/host/spi_q_test: $(HOST_SPI_Q_SRCS) tests/host/host_test.h \
-    hypervisor/include/spi_q.h
-	@mkdir -p $(dir $@)
-	$(HOST_CC) $(HOST_TEST_CFLAGS) -Ihypervisor/include -o $@ $(HOST_SPI_Q_SRCS)
-
 HOST_INTID_OWNER_SRCS := tests/host/intid_owner_test.c \
     hypervisor/common/irq/intid_owner.c
 
@@ -523,7 +516,7 @@ $(BUILD_DIR)/host/vcpu_stats_test: $(HOST_VCPU_STATS_SRCS) tests/host/host_test.
 	@mkdir -p $(dir $@)
 	$(HOST_CC) $(HOST_TEST_CFLAGS) -Ihypervisor/arch/arm64/vmexit -o $@ $(HOST_VCPU_STATS_SRCS)
 
-host-test: $(BUILD_DIR)/host/pause_confirmation_test $(BUILD_DIR)/host/data_abort_test $(BUILD_DIR)/host/host_test $(BUILD_DIR)/host/sched_test $(BUILD_DIR)/host/vcpu_state_race_test $(BUILD_DIR)/host/hypercall_test $(BUILD_DIR)/host/s2_test $(BUILD_DIR)/host/stage2_build_linux_test $(BUILD_DIR)/host/stage2_build_svm_test $(BUILD_DIR)/host/insn_decode_test $(BUILD_DIR)/host/io_req_test $(BUILD_DIR)/host/intid_owner_test $(BUILD_DIR)/host/spi_q_test $(BUILD_DIR)/host/vcpu_stats_test $(BUILD_DIR)/host/virq_test
+host-test: $(BUILD_DIR)/host/pause_confirmation_test $(BUILD_DIR)/host/data_abort_test $(BUILD_DIR)/host/host_test $(BUILD_DIR)/host/sched_test $(BUILD_DIR)/host/vcpu_state_race_test $(BUILD_DIR)/host/hypercall_test $(BUILD_DIR)/host/s2_test $(BUILD_DIR)/host/stage2_build_linux_test $(BUILD_DIR)/host/stage2_build_svm_test $(BUILD_DIR)/host/insn_decode_test $(BUILD_DIR)/host/io_req_test $(BUILD_DIR)/host/intid_owner_test $(BUILD_DIR)/host/vcpu_stats_test $(BUILD_DIR)/host/virq_test
 	$(BUILD_DIR)/host/pause_confirmation_test
 	$(BUILD_DIR)/host/data_abort_test
 	$(BUILD_DIR)/host/host_test
@@ -536,7 +529,6 @@ host-test: $(BUILD_DIR)/host/pause_confirmation_test $(BUILD_DIR)/host/data_abor
 	$(BUILD_DIR)/host/insn_decode_test
 	$(BUILD_DIR)/host/io_req_test
 	$(BUILD_DIR)/host/intid_owner_test
-	$(BUILD_DIR)/host/spi_q_test
 	$(BUILD_DIR)/host/vcpu_stats_test
 	$(BUILD_DIR)/host/virq_test
 	sh tests/check_svm_output_test.sh
