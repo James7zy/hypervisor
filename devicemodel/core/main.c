@@ -83,6 +83,8 @@ int main(int argc, char **argv)
         fprintf(stderr, "dm: open HSM: %s\n", strerror(-rc));
         return 1;
     }
+    /* DM-005: the lines our devices may hold, one per virtio-mmio slot. */
+    (void)irq_table_init(&ctx.irqs, GUEST_VIRTIO_GSI, GUEST_VIRTIO_SLOTS);
     if (kernel != NULL) {
         ctx.launched = 1;
         ctx.ram_gpa = GUEST_RAM_BASE;       /* ADR-0039 layout */
@@ -116,7 +118,8 @@ int main(int argc, char **argv)
     if (rc != 0 && rc != -ENODEV)
         fprintf(stderr, "dm: vm%ld guest RAM: %s\n", vmid, strerror(-rc));
     int setup_failed = (test_dev && testdev_init(&ctx) != 0) ||
-                       (vcon && virtio_console_init(&ctx, VCON_IPA, VCON_IRQ) != 0);
+                       (vcon && (irq_reserve(&ctx.irqs, VCON_IRQ) != 0 ||
+                                 virtio_console_init(&ctx, VCON_IPA, VCON_IRQ) != 0));
     if (setup_failed) {
         fprintf(stderr, "dm: device registration failed\n");
         stop_requested = 1;     /* dm_run stops the consumer and returns */

@@ -19,6 +19,11 @@
 #define GUEST_VIRTIO_BASE    0x0B000000ULL   /* DM's slots, trapped and forwarded */
 #define GUEST_VIRTIO_STRIDE  0x200ULL
 #define GUEST_VIRTIO_SPI     65U             /* slot n -> SPI 65 + n */
+/* DM-005: the DM's lines as HSM virq numbers (INTID = SPI + 32), one per
+ * slot; above VM0's upcall line 96, below VIRQ_MAX. */
+#define GUEST_VIRTIO_GSI     97U
+#define GUEST_VIRTIO_SLOTS   32U
+_Static_assert(GUEST_VIRTIO_GSI == GUEST_VIRTIO_SPI + 32U, "a line is its slot's SPI as an INTID");
 
 #define GUEST_RAM_BASE       0x40000000ULL
 #define GUEST_RAM_MAX        0x08000000ULL   /* the hypervisor's window */

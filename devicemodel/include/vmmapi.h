@@ -11,6 +11,7 @@
 #include <stdint.h>
 #include <sys/ioctl.h>
 #include "hsm_uapi.h"
+#include "irq.h"
 
 struct vmctx {
     int fd;              /* /dev/acrn_hsm */
@@ -21,6 +22,7 @@ struct vmctx {
     /* ADR-0038: the DM launched this VM and supplies its RAM -- set before
      * vm_setup_memory, with ram_gpa / ram_size the RAM to give it. */
     int launched;
+    struct dm_irq_table irqs;   /* DM-005: lines the DM's devices hold */
 };
 
 /* Open the HSM and check the ABI major (ADR-0035); *ver gets major.minor. */
