@@ -28,6 +28,9 @@ virq 号映射到本架构的中断线、把内存类型映射到本架构的页
    memtype：0 = WB，1 = DEVICE（UC），2 = WC。MAP 与 PROTECT 必须带 R；UNMAP 的属性位必须为 0。
    旧的“只读位”就是 bit2，所以 PROTECT 只读的写法不变；MAP 不再默认 RW。arm64 映射：
    R/W → S2AP，缺 X → XN，WB / DEVICE / WC → Normal-WB / Device-nGnRE / Normal-NC。
+   **缓存维护归调用方**：hypervisor 不做 `DC CIVAC`。把 Service VM 以 WB 用过的页按 DEVICE / WC 映射给
+   目标、或把已有页 PROTECT 成不可缓存之前，调用方须经自己的 WB 别名 clean+invalidate，否则属性
+   不一致（DDI0487 B2.12）会丢写。编码以 `HCR_EL2.FWB = 0` 为前提。
 4. **物理中断所有权表**改名 `irq_owner`（`IRQ_OWNER_*`），号段上限仍是 1024，属于“物理中断号”
    而非 GIC INTID；`check-arch-boundary.sh` 里为 XL-010 留的 gic-terms 豁免全部删除，并把
    `SMCCC` 加进该规则，通用代码不再出现 `SMCCC`、`SPI`、`INTID`。
@@ -71,8 +74,10 @@ flowchart LR
 
 ## Consequences
 
-- 分两片实现：A = 1、2、4、5（含 HSM 与 Linux gate 镜像重建）；B = 3（内存属性）。
-- `vm_arch_mem_region` 钩子的 `read_only` 参数改成属性字（片 B），契约表同步。
+- 分两片实现：A = 1、2、4、5（含 HSM 与 Linux gate 镜像重建）；B = 3（内存属性）。两片都已落地（2026-12-01）：
+  中性属性字定义在 `include/vm_mem.h`（= a2 >> 2），arm64 由 `s2_attr_from_prot` 映射，并新增 Normal-NC 选择子。
+- `vm_arch_mem_region` 钩子的 `read_only` 参数改成属性字 `prot`（片 B），契约表同步。HSM 的 MAP 现在显式传
+  R/W/X + WB（旧语义“MAP 隐含 RW、可执行”），行为不变。
 - `HC_VM_IRQLINE` 的电平语义使 DM 可以驱动电平线（ADR-0033 的重采样第一次有了软件来源）。
   **已知缺口（片 A 关卡②，major，记录不修）**：arm64 的 vGIC 还没有在 guest EOI 软件（HW=0）电平线时
   调 `virq_eoi`，所以 DM 一直拉高的线在 EOI 后不会再次投递，HIGH 在 arm64 上暂时等于“上升沿”。
