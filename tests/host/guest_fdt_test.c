@@ -63,6 +63,22 @@ int main(int argc, char **argv)
 
         TEST_ASSERT(f != NULL && fwrite(buf, 1, n, f) == n && fclose(f) == 0);
     }
+
+    /* DM-005/ARM: slots 0 and 1 are VM1's two virtio-mmio nodes; every slot
+     * fits; a bit past the last slot is refused. */
+    bad = dt;
+    bad.virtio_slots = (1ULL << GUEST_VIRTIO_SLOTS) - 1;
+    TEST_ASSERT(guest_fdt_build(tight, sizeof(tight), &bad) > n);
+    bad.virtio_slots = 1ULL << GUEST_VIRTIO_SLOTS;
+    TEST_ASSERT(guest_fdt_build(tight, sizeof(tight), &bad) == 0);
+    bad.virtio_slots = 3;
+    size_t nv = guest_fdt_build(tight, sizeof(tight), &bad);
+    TEST_ASSERT(nv > n);
+    if (argc > 2) {
+        FILE *f = fopen(argv[2], "wb");
+
+        TEST_ASSERT(f != NULL && fwrite(tight, 1, nv, f) == nv && fclose(f) == 0);
+    }
     printf("guest_fdt %s (%d assertions)\n", tests_failed ? "FAIL" : "PASS", tests_run);
     return tests_failed != 0;
 }

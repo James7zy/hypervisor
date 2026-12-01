@@ -348,9 +348,13 @@ def run(log):
         # VM2 reaches its shell with the DM's 128 MB and two CPUs. A signal
         # to the DM pauses and destroys it again; the launch test below then
         # reuses the slot after a real guest's destroy.
+        # DM-005/ARM: the DM also gives VM2 its console on a line from its
+        # table (97, slot 0); the device tree it builds carries the node, and
+        # VM2's Linux binds it and takes its interrupts. VM1's hvc0 is not
+        # driven meanwhile: this DM holds the single io_req consumer.
         q.command("/hyper-dm --vmid 2 --kernel /vm2/Image --ramdisk /vm2/initrd.cpio.gz "
                   "--bootargs 'earlycon=pl011,0x9000000 console=ttyAMA0 nokaslr hv.vm=2' "
-                  "> /tmp/dm2.log 2>&1 & echo $! > /tmp/dm2.pid")
+                  "--vcon > /tmp/dm2.log 2>&1 & echo $! > /tmp/dm2.pid")
         # Its console prints regardless of focus: wait for the shell before
         # typing into a vuart nothing reads yet (H-249).
         q.wait(r"vm2 interactive shell", 90)
@@ -368,15 +372,34 @@ def run(log):
         assert q.command("cat /sys/devices/system/cpu/online").strip() == "0-1"
         mem = re.search(r"^MemTotal:\s+(\d+) kB", q.command("cat /proc/meminfo"), re.M)
         assert mem is not None and 100 * 1024 <= int(mem.group(1)) <= 128 * 1024, mem
+        # Status 1 (ACKNOWLEDGE) only until virtio_console binds: read it first.
+        vio = q.command("insmod /virtio.ko && insmod /virtio_ring.ko && insmod /virtio_mmio.ko && "
+                        "for d in /sys/bus/virtio/devices/*; do cat $d/device $d/status; done").split()
+        assert vio == ["0x0003", "0x00000001"], vio
+        hvc2 = q.command("insmod /virtio_console.ko && sleep 1 && "
+                         "{ stty raw -echo; (sleep 1; echo hvc-echo-ok > /dev/hvc0) & "
+                         "timeout 10 head -n1; } < /dev/hvc0").strip()
+        assert hvc2 == "hvc-echo-ok", hvc2
+        # /proc/interrupts shows the INTID (SPI 65 + 32), both CPUs' counts.
+        irq2 = re.search(r"^\s*\d+:\s+(\d+)\s+(\d+)\s+GICv3\s+97\s+Edge\s+virtio0$",
+                         q.command("cat /proc/interrupts"), re.M)
+        assert irq2 is not None and int(irq2.group(1)) + int(irq2.group(2)) > 0, irq2
         q.focus(0)
         # wait gives the DM's exit status: pause to quiescence and destroy
         # must both have worked.
         q.command("kill $(cat /tmp/dm2.pid); wait $(cat /tmp/dm2.pid)", timeout=30)
         dm2 = [l for l in q.command("cat /tmp/dm2.log").splitlines() if l.startswith("dm: ")]
-        assert len(dm2) == 3 and dm2[0] == "dm: vm2 created, 128 MB at 0x40000000" and \
-            dm2[1].startswith("dm: vm2 started, kernel ") and dm2[2] == "dm: vm2 destroyed", dm2
+        con2 = re.fullmatch(r"dm: vm2 hvc0 tx (\d+) rx (\d+)", dm2[3]) if len(dm2) == 5 else None
+        st2 = re.fullmatch(r"dm: vm2 stopped, io_req (\d+) unhandled 0 hsm (\d+)",
+                           dm2[4]) if len(dm2) == 5 else None
+        assert con2 and st2 and dm2[0] == "dm: vm2 created, 128 MB at 0x40000000" and \
+            dm2[1].startswith("dm: vm2 started, kernel ") and dm2[2] == "dm: vm2 destroyed" and \
+            con2.group(1) == con2.group(2) == str(len("hvc-echo-ok\n")) and \
+            st2.group(1) == st2.group(2), dm2
         print(f"DM-002/ARM: VM2 Linux reached its shell, MemTotal {int(mem.group(1)) // 1024} MB, "
               f"CPUs 0-1; {dm2[1][4:]}", flush=True)
+        print(f"DM-005/ARM: VM2 hvc0 echo ok on line 97 (slot 0), virtio0 interrupts "
+              f"{int(irq2.group(1)) + int(irq2.group(2))}; {dm2[3][4:]}; {dm2[4][4:]}", flush=True)
         # DM-004/common (ADR-0038): the DM launches the post-launched VM2 on
         # 128 MB of its own memory -- the HSM pins and maps it -- and the
         # guest's store into its last 8 bytes shows up in the DM's buffer;
