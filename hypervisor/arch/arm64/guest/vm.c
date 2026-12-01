@@ -141,8 +141,7 @@ void vcpu_arch_load(struct vcpu *v)
     cntp_restore(v);
     __asm__ volatile("isb");
 
-    vgic_restore(v);   /* fresh load: boot/guest path owns the initial PPI */
-    vgic_sgi_drain_vcpu(v);   /* SGIs sent while off-CPU (M11 C T2) */
+    vgic_restore(v);   /* also flushes SGIs/SPIs sent while off-CPU */
     el2_timer_rearm();        /* an off-CPU sleeper's deadline, or the quantum (T4/D) */
 }
 
@@ -262,13 +261,12 @@ void vcpu_arch_resume(struct vcpu *v)
      * fresh-loaded vCPU's Aff0 (TID3 forwards the live register). */
     SYSREG_WRITE(VMPIDR_EL2, (u64)v->vcpu_idx);
     __asm__ volatile("isb");
-    vgic_restore(v);
-    vgic_sgi_drain_vcpu(v);   /* SGIs sent while off-CPU (M11 C T2) */
+    vgic_restore(v);          /* also flushes SGIs/SPIs sent while off-CPU */
     el2_timer_rearm();        /* an off-CPU sleeper's deadline, or the quantum (T4/D) */
 }
 
-/* HV-042 (ADR-0033): the virq core's raise is the existing SPI path (queue,
- * remote kick, drain on the owning pCPU). */
+/* HV-042 (ADR-0033): the virq core's raise is the SPI path (pending set,
+ * remote kick, flush on the owning pCPU). */
 void vcpu_arch_virq_raise(struct vcpu *v, u32 virq, u32 flags)
 {
     (void)flags;

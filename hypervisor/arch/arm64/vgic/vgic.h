@@ -30,39 +30,24 @@ void vgic_inject_sw(struct vcpu *vcpu, u32 vintid, u8 prio);
  * the virtual IRQ releases the physical one. See docs/adr/0001-*. */
 void vgic_inject_hw(struct vcpu *vcpu, u32 vintid, u32 pintid, u8 prio);
 
-/* Initiate delivery of the supported PL011 SPI: fixed LR1, software HW=0,
- * Group1, priority 0xA0. Requires initialized target/owner/config, a valid
- * vcpu_idx, stable static 1:1 pinning and EL2 trap/IRQ context with IRQs masked.
- *
- * Writes live LR1 only when target == current_vcpu(); otherwise internally
- * publishes, orders and kicks the target's affinity pCPU
- * (owner->config->vcpu_pcpu[vcpu_idx], via gic_kick_pcpu) for reload.
- * Payload, pending and any live write/consumption share the target's spi_lock.
- * A remote target must be online and able to handle the kick. No startup,
- * offline or lifecycle guarantee, scheduling support, or IRQ queue is added.
- * Return means delivery initiated, not guest acknowledgement; notifications
- * may coalesce (no IRQ-per-character guarantee). */
+/* Make SPI `intid` pending for `target` (its pending set, under spi_lock)
+ * and get it delivered: flush now when target is this pCPU's current vCPU,
+ * else kick the target's affinity pCPU, whose kick handler flushes. Return
+ * means delivery initiated, not acknowledged; edges coalesce. */
 void vgic_inject_spi(struct vcpu *target, u32 intid);
 /* True if any live ICH_LRx_EL2 on THIS pCPU holds pending state (M11 B2;
  * live-only by design — see vgic.c). */
 bool vgic_has_pending(struct vcpu *vcpu);
-/* HV-019: place the next deliverable queued SPI into LR1 (current vCPU). */
-void vgic_spi_drain(struct vcpu *vcpu);
+/* HV-042/ARM: fill LR1..LR3 of `vcpu` -- THIS pCPU's cur_vcpu, else a no-op
+ * -- from its pending SGIs and SPIs (vgic.c). Called on every path that can
+ * make something deliverable: injection, kick, maintenance, enable, resume. */
+void vgic_flush(struct vcpu *vcpu);
+/* Any SPI pending for `vcpu` (unlocked, relaxed: a wake probe). */
+bool vgic_spi_any(struct vcpu *vcpu);
+/* Drop a pending SPI the guest cleared (GICD_ICPENDR). */
+void vgic_spi_clear(struct vcpu *vcpu, u32 intid);
 /* Boot-time ICH_VTR probe: BUG-halts if the GIC implements < 4 LRs (M11 B2). */
 void vgic_probe(void);
-
-/* Cross-core companion to vgic_inject_spi: called by the kicked target pCPU
- * (el2_irq_handler's kick branch) so its current vCPU drains the SPI waiting
- * set into LR1. Remote publishers only enqueue (HV-019); a kick for unrelated
- * SGI/IPI traffic simply finds the queue empty. Caller passes its current
- * vCPU in masked EL2 IRQ context. */
-void vgic_reload_spi_lr(struct vcpu *vcpu);
-
-/* Place pending virtual SGIs (bitmap `pend`) into the SGI list registers
- * LR2/LR3 of `vcpu`, which must be THIS pCPU's cur_vcpu (its state is in
- * the live LRs). Returns the bits that found no LR. Software (HW=0)
- * Group-1. Used by vgic_sgi.c's drain under sgi_lock. */
-u16 vgic_place_sgis(struct vcpu *vcpu, u16 pend);
 
 /* save has no callers; restore is initial-entry-only under static pinning.
  * Neither is runtime scheduler-safe against remote SPI publication. */

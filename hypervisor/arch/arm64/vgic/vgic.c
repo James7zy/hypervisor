@@ -8,6 +8,8 @@
 #include <percpu.h>
 #include <vgic.h>
 #include "vgic_v3_mmio.h"
+#include "vgic_sgi.h"
+#include "vgic_lr.h"
 #include <gic_v3.h>
 #include <arch/sysreg.h>
 #include <board.h>
@@ -59,7 +61,8 @@ void vgic_init(struct vcpu *vcpu)
     vcpu->arch.ich_lr[1] = 0;
     vcpu->arch.ich_lr[2] = 0;
     vcpu->arch.ich_lr[3] = 0;
-    spi_q_reset(&vcpu->arch.spi_q);
+    for (u32 i = 0; i < VGIC_SPI_WORDS; i++)
+        vcpu->arch.spi_pend[i] = 0;
     /* Fresh context: SGIs sent to the dead one are dropped (a racing
      * sender's bit may be lost — same as an SGI to a powered-off PE). */
     vcpu->arch.sgi_pending = 0;
@@ -95,29 +98,6 @@ void vgic_inject_hw(struct vcpu *vcpu, u32 vintid, u32 pintid, u8 prio)
     SYSREG_WRITE(ICH_LR0_EL2, lr);
 }
 
-/* Shared encoding for LR1 (the PL011 SPI list register): pending, Group-1,
- * software (HW=0), fixed device-class priority 0xA0. Single place that builds
- * this bit pattern for both local and remote vgic_inject_spi delivery. */
-static u64 vgic_spi_lr_encode(u32 intid, u32 phys)
-{
-    u64 lr = ICH_LR_STATE_PENDING | ICH_LR_GROUP1 |
-             ((u64)0xA0 << ICH_LR_PRIO_SHIFT) |
-             ((u64)intid & ICH_LR_VINTID_MASK);
-
-    if (phys != 0U)
-        lr |= ICH_LR_HW | ((u64)phys << ICH_LR_PINTID_SHIFT);
-    return lr;
-}
-
-/* Software SPI injection into LR1 (the vtimer owns LR0 and is re-injected
- * every tick, so sharing LR0 would clobber this before the guest takes it).
- *
- * HW=0: EL2 owns the physical PL011, drains it and deactivates its IRQ in
- * irq_handler.c; guest completion must not release physical Active state.
- * Only the current target can use this PE's live LR1. Its live write and
- * pending clear stay under spi_lock so a later unrelated kick cannot replay
- * the shadow or clear a newer publication. Remote publication uses the same
- * lock, then orders the shadow before notifying the statically pinned PE. */
 /* Live-pending probe for the WFI three-way (M11 B2, gate-1 R3): MUST read
  * the live ICH_LRx_EL2 state bits, never the shadow arrays — HW=1 LRs
  * (the vtimer PPI via LR0, ADR-0001) gain pending state in hardware from
@@ -147,47 +127,111 @@ bool vgic_has_pending(struct vcpu *vcpu)
     return false;
 }
 
-/* Requires spi_lock; `v` is this pCPU's cur_vcpu. Places the first queued
- * SPI the guest has enabled into LR1 (EOI set while more wait). Never does
- * MMIO and never re-enters vgic_inject_spi. */
-static void vgic_spi_drain_locked(struct vcpu *v)
+/* HV-042/ARM (ADR-0033): fill LR1..LR3 from this vCPU's pending SGIs and
+ * SPIs, lowest INTID first at the one shared priority (the GIC's own
+ * tie-break). Each source is taken out of its set under its own lock and the
+ * unplaced remainder put back -- sgi_lock and spi_lock never nest, and a
+ * bit set by a publisher in between simply stays pending for the next flush.
+ * Only this pCPU writes its live LRs, so placement itself needs no lock.
+ * Never does MMIO; safe in the maintenance and kick handlers. */
+#define VGIC_FLUSH_WANT 8U   /* > the 3 LRs: beyond it, `more` keeps EOI armed */
+
+static bool spi_enabled(struct vcpu *v, u32 intid)
 {
-    u64 lr = SYSREG_READ(ICH_LR1_EL2);
-
-    /* Never rewrite a live LR1: a read-modify-write would race the guest's
-     * own EOI and could resurrect or clobber the in-flight interrupt. Every
-     * placed SPI carries EOI instead, so the guest's deactivate always
-     * raises maintenance and this function runs again for a queued entry.
-     *
-     * A deactivated LR keeps its EOI bit and the maintenance condition is
-     * level-sensitive: clear the register here or the maintenance PPI
-     * storms and starves the guest. */
-    if ((lr >> 62) != 0ULL)
-        return;
-    if (lr != 0ULL) {
-        v->arch.ich_lr[1] = 0;
-        SYSREG_WRITE(ICH_LR1_EL2, 0ULL);
-    }
-    for (u32 i = 0; i < v->arch.spi_q.n; i++) {
-        struct spi_q_ent e = v->arch.spi_q.e[i];
-
-        if (!vgicv3_irq_enabled(v->owner->id, v->vcpu_idx, e.intid))
-            continue;                 /* masked: keep it queued (HV-018a) */
-        (void)spi_q_remove(&v->arch.spi_q, e.intid);
-        u64 ent = vgic_spi_lr_encode(e.intid, e.phys) | ICH_LR_EOI;
-        v->arch.ich_lr[1] = ent;
-        SYSREG_WRITE(ICH_LR1_EL2, ent);
-        return;
-    }
+    return vgicv3_irq_enabled(v->owner->id, v->vcpu_idx, intid);
 }
 
-void vgic_spi_drain(struct vcpu *v)
+void vgic_flush(struct vcpu *v)
 {
-    if (v == NULL || v != current_vcpu())
-        return;                       /* live LR1 lives on its own pCPU */
+    u32 want[VGIC_FLUSH_WANT], n = 0;
+    bool more = false;
 
+    if (v == NULL || v != current_vcpu())
+        return;                       /* live LRs live on their own pCPU */
+
+    /* SGIs: only guest-enabled ones are taken and presented (HV-018a). */
+    u16 en = 0, sgi_keep = 0;
+    for (u32 i = 0; i < 16U; i++)
+        if (spi_enabled(v, i))
+            en |= (u16)(1U << i);
+    u16 sgi = vgic_sgi_take(v, en);
+    for (u32 i = 0; i < 16U; i++) {
+        if ((sgi & (1U << i)) == 0U)
+            continue;
+        if (n < VGIC_FLUSH_WANT) {
+            want[n++] = i;
+        } else {
+            sgi_keep |= (u16)(1U << i);   /* past the cap: back, EOI stays */
+            more = true;
+        }
+    }
+    u32 nsgi = n;
+
+    /* SPIs: take the enabled pending ones (the disabled stay, HV-018a). */
     spin_lock(&v->arch.spi_lock);
-    vgic_spi_drain_locked(v);
+    for (u32 w = 0; w < VGIC_SPI_WORDS; w++) {
+        u64 bits = v->arch.spi_pend[w];
+        while (bits != 0ULL) {
+            u32 b = (u32)__builtin_ctzll(bits);
+            u32 intid = w * 64U + b;
+            bits &= bits - 1ULL;
+            if (!spi_enabled(v, intid))
+                continue;
+            if (n == VGIC_FLUSH_WANT) {
+                more = true;
+                break;
+            }
+            v->arch.spi_pend[w] &= ~(1ULL << b);
+            want[n++] = intid;
+        }
+    }
+    spin_unlock(&v->arch.spi_lock);
+
+    u64 lr[3] = { SYSREG_READ(ICH_LR1_EL2), SYSREG_READ(ICH_LR2_EL2),
+                  SYSREG_READ(ICH_LR3_EL2) };
+    u32 placed = vgic_lr_place(lr, 3, want, n, more);
+    v->arch.ich_lr[1] = lr[0];
+    v->arch.ich_lr[2] = lr[1];
+    v->arch.ich_lr[3] = lr[2];
+    SYSREG_WRITE(ICH_LR1_EL2, lr[0]);
+    SYSREG_WRITE(ICH_LR2_EL2, lr[1]);
+    SYSREG_WRITE(ICH_LR3_EL2, lr[2]);
+
+    /* Put back what found no slot (n <= VGIC_FLUSH_WANT < 32 bits). */
+    bool spi_left = false;
+    for (u32 i = 0; i < n; i++) {
+        if ((placed & (1U << i)) != 0U)
+            continue;
+        if (i < nsgi)
+            sgi_keep |= (u16)(1U << want[i]);
+        else
+            spi_left = true;
+    }
+    if (sgi_keep != 0U)
+        vgic_sgi_putback(v, sgi_keep);
+    if (spi_left) {
+        spin_lock(&v->arch.spi_lock);
+        for (u32 i = nsgi; i < n; i++)
+            if ((placed & (1U << i)) == 0U)
+                v->arch.spi_pend[want[i] / 64U] |= 1ULL << (want[i] % 64U);
+        spin_unlock(&v->arch.spi_lock);
+    }
+    if (placed != 0U)
+        sched_wake(v);   /* a blocked cur_vcpu now has a pending vIRQ */
+}
+
+bool vgic_spi_any(struct vcpu *v)
+{
+    for (u32 w = 0; w < VGIC_SPI_WORDS; w++)
+        if (__atomic_load_n(&v->arch.spi_pend[w], __ATOMIC_RELAXED) != 0ULL)
+            return true;
+    return false;
+}
+
+void vgic_spi_clear(struct vcpu *v, u32 intid)
+{
+    spin_lock(&v->arch.spi_lock);
+    v->arch.spi_pend[intid / 64U] &= ~(1ULL << (intid % 64U));
     spin_unlock(&v->arch.spi_lock);
 }
 
@@ -197,12 +241,14 @@ void vgic_inject_spi(struct vcpu *target, u32 intid)
     u32 pcpu = target->owner->config->vcpu_pcpu[target->vcpu_idx];
 
     target->stats.line++;
-    spin_lock(&target->arch.spi_lock);
-    (void)spi_q_push(&target->arch.spi_q, intid, 0);
-    spin_unlock(&target->arch.spi_lock);
+    if (intid >= 32U && intid < VGIC_SPI_WORDS * 64U) {
+        spin_lock(&target->arch.spi_lock);
+        target->arch.spi_pend[intid / 64U] |= 1ULL << (intid % 64U);
+        spin_unlock(&target->arch.spi_lock);
+    }
 
     if (local)
-        vgic_spi_drain(target);
+        vgic_flush(target);
 
     if (!local && __atomic_load_n(&target->state, __ATOMIC_ACQUIRE) != VCPU_OFF) {
         asm volatile("dsb ish" ::: "memory");
@@ -215,40 +261,6 @@ void vgic_inject_spi(struct vcpu *target, u32 intid)
      * busy-spin on a dead VM's keystrokes. The shadow publication above is
      * terminal-state garbage either way: nothing re-ONs a SYSTEM_OFF'd VM,
      * and a CPU_OFF'd vCPU's re-ON wipes LRs via vgic_init. */
-}
-
-/* Cross-core companion to vgic_inject_spi: the kick handler calls this on
- * the CALLING pCPU to give its current vCPU's waiting set a chance to fill
- * LR1. Remote publishers never touch LR1 or its shadow (HV-019), so an
- * unrelated kick only observes the per-vCPU queue. */
-void vgic_reload_spi_lr(struct vcpu *vcpu)
-{
-    vgic_spi_drain(vcpu);
-}
-
-/* Virtual SGIs via LR2/LR3 (LR0 = vtimer, LR1 = PL011 SPI); placement rules
- * in vgic_sgi_place.c. Live and shadow are written together, so this is
- * correct for a BLOCKED cur_vcpu too (its shadow was saved from these same
- * LRs, which nothing else changes while it sleeps). */
-u16 vgic_place_sgis(struct vcpu *vcpu, u16 pend)
-{
-    u64 lr[2] = { SYSREG_READ(ICH_LR2_EL2), SYSREG_READ(ICH_LR3_EL2) };
-    u16 deliver = 0;
-
-    /* HV-018a: only a guest-enabled, Group-1 SGI may be presented; the rest
-     * stay pending in sgi_pending (re-drained when the guest enables them). */
-    for (u32 i = 0; i < 16U; i++) {
-        if ((pend & (1U << i)) != 0U &&
-            vgicv3_irq_enabled(vcpu->owner->id, vcpu->vcpu_idx, i))
-            deliver |= (u16)(1U << i);
-    }
-
-    u16 left = vgic_sgi_place_lrs(lr, deliver);
-    vcpu->arch.ich_lr[2] = lr[0];
-    vcpu->arch.ich_lr[3] = lr[1];
-    SYSREG_WRITE(ICH_LR2_EL2, lr[0]);
-    SYSREG_WRITE(ICH_LR3_EL2, lr[1]);
-    return (u16)((pend & (u16)~deliver) | left);
 }
 
 /* Initial entry (vcpu_arch_load) AND slice-B1 same-pCPU switch re-entry
@@ -276,21 +288,13 @@ void vgic_restore(struct vcpu *vcpu)
     SYSREG_WRITE(ICH_LR0_EL2,  vcpu->arch.ich_lr[0]);
     gic_ppi_set_active(current_vcpu_id(), BOARD_VTIMER_IRQ,
                        vcpu->arch.timer_ppi_active);
-    /* LR1 under spi_lock, and the publisher flag cleared there (M11 C):
-     * once the shadow is in the live register, the live register is the
-     * authority. A flag left set made the NEXT put keep a stale shadow
-     * (publisher-wins merge) over a fresher live value — lost or replayed
-     * console bytes. Same lock as the publisher, so the orders are only
-     * "restore after publish" (new value goes live; the later kick reload
-     * is a no-op) or "publish after restore" (flag stays set; the kick or
-     * the next put/restore applies it). */
-    spin_lock(&vcpu->arch.spi_lock);
+    /* LR1..LR3: publishers only touch the pending sets, never these
+     * shadows (HV-019/HV-042), so the shadow is the guest's last view. */
     SYSREG_WRITE(ICH_LR1_EL2,  vcpu->arch.ich_lr[1]);
-    spin_unlock(&vcpu->arch.spi_lock);
-    /* Anything that waited while this vCPU was off gets a chance now. */
-    vgic_spi_drain(vcpu);
     SYSREG_WRITE(ICH_LR2_EL2,  vcpu->arch.ich_lr[2]);
     SYSREG_WRITE(ICH_LR3_EL2,  vcpu->arch.ich_lr[3]);
+    /* Anything that waited while this vCPU was off gets a chance now. */
+    vgic_flush(vcpu);
     asm volatile("isb");
 }
 
@@ -318,10 +322,9 @@ void vgic_save(struct vcpu *vcpu)
     vcpu->arch.ich_lr[0] = SYSREG_READ(ICH_LR0_EL2);
     vcpu->arch.timer_ppi_active =
         gic_ppi_get_active(current_vcpu_id(), BOARD_VTIMER_IRQ);
+    /* LR1..LR3: the pending sets are separate memory, so the live registers
+     * are simply the last state this vCPU's guest saw (HV-019/HV-042). */
+    vcpu->arch.ich_lr[1] = SYSREG_READ(ICH_LR1_EL2);
     vcpu->arch.ich_lr[2] = SYSREG_READ(ICH_LR2_EL2);
     vcpu->arch.ich_lr[3] = SYSREG_READ(ICH_LR3_EL2);
-
-    /* The waiting set is separate memory, so the live register is simply the
-     * last state this vCPU's guest saw (HV-019: no shadow-publish merge). */
-    vcpu->arch.ich_lr[1] = SYSREG_READ(ICH_LR1_EL2);
 }

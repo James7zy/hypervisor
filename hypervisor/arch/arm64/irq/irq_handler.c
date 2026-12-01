@@ -84,25 +84,12 @@ void el2_irq_handler(void)
             hv_restore();
         }
 
-        /* Drain the current vCPU's pending SGI bitmap into its LRs (M11 C:
-         * per vCPU; a kick for a queued sibling is a no-op here — its
-         * resume drains). */
-        vgic_sgi_drain_vcpu(cv);
-
-        /*
-         * M5 slice 3: reload ICH_LR1_EL2 (the PL011 vSPI LR) from this
-         * pCPU's own current vCPU shadow state. Covers the cross-core
-         * console-focus injection path (vuart_rx -> vgic_inject_spi ->
-         * gic_kick_pcpu): vGIC publishes and orders remote state before
-         * kicking the owner here to write its own live list register.
-         *
-         * Called unconditionally on EVERY kick-SGI, including ordinary
-         * SGI/IPI traffic: it only drains the current vCPU's SPI waiting set
-         * (HV-019), which is empty unless a publisher enqueued something.
-         * No live LR is ever written from remote state. Separate from and
-         * does not touch sgi_pending above.
-         */
-        vgic_reload_spi_lr(current_vcpu());
+        /* Fill the current vCPU's LRs from its pending SGIs and SPIs: a
+         * remote publisher only set a pending bit and kicked this pCPU,
+         * which alone writes its live LRs (HV-042/ARM). A kick for a queued
+         * sibling, or plain IPI traffic, finds nothing new -- its resume
+         * flushes. */
+        vgic_flush(cv);
     } else if (intid == BOARD_VTIMER_IRQ) {
         /* vtimer PPI is per-CPU: inject into THIS core's current vCPU. */
         if (guest_veng1()) {
@@ -132,8 +119,8 @@ void el2_irq_handler(void)
             gic_ppi_set_enable(current_vcpu_id(), BOARD_VTIMER_IRQ, false);
         }
     } else if (intid == BOARD_VGIC_MAINT_IRQ) {
-        /* EOI maintenance (M11 C T2): the guest deactivated an SGI slot
-         * that vgic_place_sgis marked EOI because leftovers were waiting.
+        /* EOI maintenance (M11 C T2, HV-042): the guest deactivated an LR
+         * that vgic_flush marked EOI because leftovers were waiting.
          * Refilling (or zeroing) the free slot removes the level
          * condition, so a full deactivate is storm-free. The live LRs are
          * cur_vcpu's in every context that can take this (masked sched
@@ -141,8 +128,7 @@ void el2_irq_handler(void)
         struct vcpu *cv = current_vcpu();
         if (cv != NULL) {
             cv->stats.maint++;
-            vgic_sgi_drain_vcpu(cv);
-            vgic_spi_drain(cv);      /* HV-019: refill the shared SPI slot */
+            vgic_flush(cv);          /* refill the freed slot (HV-042/ARM) */
         }
         gic_priority_drop(intid);
         gic_deactivate(intid);
