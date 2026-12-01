@@ -42,10 +42,6 @@ int main(int argc, char **argv)
         return usage();
 
     setvbuf(stdout, NULL, _IOLBF, 0);
-    if (test_dev && testdev_init(&ctx) != 0) {
-        fprintf(stderr, "dm: test device registration failed\n");
-        return 1;
-    }
     sigemptyset(&sa.sa_mask);
     sigaction(SIGINT, &sa, NULL);
     sigaction(SIGTERM, &sa, NULL);
@@ -63,6 +59,16 @@ int main(int argc, char **argv)
     }
     printf("dm: vm%ld attached, ABI %u.%u\n", vmid, ver >> 16, ver & 0xFFFFU);
 
+    /* ABI 1.1 added the RAM window (ADR-0035 rule 1: check the minor). */
+    rc = (ver & 0xFFFFU) >= 1 ? vm_setup_memory(&ctx) : -ENODEV;
+    if (rc != 0 && rc != -ENODEV)
+        fprintf(stderr, "dm: vm%ld guest RAM: %s\n", vmid, strerror(-rc));
+    int setup_failed = test_dev && testdev_init(&ctx) != 0;
+    if (setup_failed) {
+        fprintf(stderr, "dm: test device registration failed\n");
+        stop_requested = 1;     /* dm_run stops the consumer and returns */
+    }
+
     rc = dm_run(&ctx, &st, &stop_requested);
     if (rc == DM_STOPPED_ELSEWHERE) {
         printf("dm: vm%ld consumer stopped elsewhere\n", vmid);
@@ -73,5 +79,5 @@ int main(int argc, char **argv)
     vm_close(&ctx);
     printf("dm: vm%ld stopped, io_req %llu unhandled %llu hsm %llu\n", vmid,
            st.handled, st.unhandled, st.hsm_handled);
-    return rc != 0;
+    return rc != 0 || setup_failed;
 }

@@ -36,6 +36,10 @@ struct vm_config {
     u32       vuart_irq;   /* virtual INTID the vuart raises in this VM */
     u32       upcall_irq;  /* HSM-007: virq line for io_req upcalls (0 = none) */
     struct vm_dev_window dev_win[VM_MAX_DEV_WIN];   /* authorized devices */
+    /* XL-017 (ADR-0036), Service VM only: map the RAM of vm_configs[peer_ram_vm]
+     * at IPA peer_ram_ipa (Normal WB, RW, XN). 0 = no peer window. */
+    u32       peer_ram_vm;
+    uintptr_t peer_ram_ipa;
 };
 
 /*

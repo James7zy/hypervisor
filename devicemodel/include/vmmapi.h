@@ -15,6 +15,9 @@
 struct vmctx {
     int fd;              /* /dev/acrn_hsm */
     unsigned int vmid;   /* the VM whose io_reqs this DM serves */
+    void *ram;           /* that VM's RAM mapped here (vm_setup_memory) */
+    uint64_t ram_gpa;    /* its guest-physical base */
+    size_t ram_size;
 };
 
 /* Open the HSM and check the ABI major (ADR-0035); *ver gets major.minor. */
@@ -31,6 +34,10 @@ int vm_notify_request_done(struct vmctx *ctx, const struct hv_hsm_io_req *req);
  * -EBUSY: a request is still owed and must be served first. *handled gets
  * the number of requests the HSM saw through. */
 int vm_destroy_ioreq_client(struct vmctx *ctx, unsigned long long *handled);
+
+/* Map the VM's RAM into this process (ACRN's name). -ENODEV when the
+ * hypervisor gives this Service VM no window onto it (ADR-0036). */
+int vm_setup_memory(struct vmctx *ctx);
 
 /* Drive the VM's interrupt line `gsi` (ACRN's name): op is
  * HV_HSM_IRQLINE_LOW / HIGH / PULSE. */

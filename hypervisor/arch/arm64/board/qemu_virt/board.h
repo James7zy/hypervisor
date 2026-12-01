@@ -70,6 +70,10 @@
 #define BOARD_LINUX2_RAM_PA    0xC0000000UL  /* VM1 backing                 */
 #define BOARD_LINUX2_IMAGE_PA  0xC0080000UL  /* RAM_PA + text_offset 0x80000 */
 #define BOARD_LINUX2_DTB_PA    0xC2000000UL  /* RAM_PA + 0x02000000          */
+/* XL-017 (ADR-0036): where VM0 (Service VM) sees VM1's RAM. Above VM0's own
+ * RAM and the 1 GB device region, inside the 39-bit IPA space. The Service
+ * VM's device tree (guest/qemu_virt.dts, hsm node) repeats it. */
+#define BOARD_PEER_RAM_IPA     0x100000000UL
 
 /* M5 slice 3: dual-SVM scenario, VM1's bare-metal test binary. Guest IPA
  * stays BOARD_SVM_MEM_BASE (identical to VM0's — unified address map); only
