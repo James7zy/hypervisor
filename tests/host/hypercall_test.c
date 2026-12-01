@@ -7,6 +7,7 @@
  */
 #include <hypercall.h>
 #include <io_req.h>
+#include <irq_owner.h>
 #include <vm.h>
 #include <vm_config.h>
 #include <percpu.h>
@@ -173,6 +174,8 @@ static void test_ids(void)
     TEST_ASSERT(HC_IRQ_OWNER_QUERY == 0x0401U);
     TEST_ASSERT(HC_VM_IRQLINE == 0x0402U);
     TEST_ASSERT(HC_VM_INJECT_MSI == 0x0403U);
+    TEST_ASSERT(HC_PTDEV_ASSIGN == 0x0404U);
+    TEST_ASSERT(HC_PTDEV_RELEASE == 0x0405U);
     TEST_ASSERT(HC_NR(HC_MOD_VM, 1) == 0x0101U);
     TEST_ASSERT(HC_EBUSY == -5);
 }
@@ -201,7 +204,7 @@ static void test_version(void)
 
     /* Any VM, no arguments used. */
     TEST_ASSERT(hypercall_dispatch(&vm[1], HC_VERSION, (const u64[]){0, 0, 0, 0, 0}, &ret) == HC_OK);
-    TEST_ASSERT(ret == 0x00000005ULL);   /* major<<16 | minor = 0.5 (XL-010) */
+    TEST_ASSERT(ret == 0x00000006ULL);   /* major<<16 | minor = 0.6 (HSM-006) */
 }
 
 static void test_io_req_page(void)
@@ -659,6 +662,50 @@ static void test_irqline(void)
     vm[1].vcpu[1].state = save1;
 }
 
+/* HSM-006: the Service VM drives the passthrough table through two calls;
+ * the arch hooks are this file's stubs (bind accepts everything). */
+static void test_ptdev(void)
+{
+    const u64 as[]     = { 1, 100, 46, 1, 0 };
+    const u64 rel[]    = { 1, 100, 0, 0, 0 };
+    const u64 flags[]  = { 1, 101, 47, 2, 0 };
+    const u64 bigp[]   = { 1, (u64)IRQ_OWNER_MAX, 47, 0, 0 };
+    const u64 widep[]  = { 1, 0x100000064ULL, 47, 0, 0 };
+    const u64 bigv[]   = { 1, 101, (u64)VIRQ_MAX, 0, 0 };
+    const u64 nodev[]  = { (u64)NR_VMS, 101, 47, 0, 0 };
+    const u64 widev[]  = { 0x10001ULL, 101, 47, 0, 0 };
+    const u64 line[]   = { 1, 101, 46, 0, 0 };   /* VM1 line 46 is taken */
+    const u64 wrong[]  = { 0, 100, 0, 0, 0 };    /* bound to VM1, not VM0 */
+    const u64 self[]   = { 0, 102, 48, 0, 0 };
+    const u64 selfrel[] = { 0, 102, 0, 0, 0 };
+    u64 ret = 0;
+
+    TEST_ASSERT(hypercall_dispatch(&vm[1], HC_PTDEV_ASSIGN, as, &ret) == HC_EPERM);
+    TEST_ASSERT(hypercall_dispatch(&vm[1], HC_PTDEV_RELEASE, rel, &ret) == HC_EPERM);
+    TEST_ASSERT(hypercall_dispatch(&vm[0], HC_PTDEV_ASSIGN, flags, &ret) == HC_EINVAL);
+    TEST_ASSERT(hypercall_dispatch(&vm[0], HC_PTDEV_ASSIGN, bigp, &ret) == HC_EINVAL);
+    TEST_ASSERT(hypercall_dispatch(&vm[0], HC_PTDEV_ASSIGN, widep, &ret) == HC_EINVAL);
+    TEST_ASSERT(hypercall_dispatch(&vm[0], HC_PTDEV_ASSIGN, bigv, &ret) == HC_EINVAL);
+    TEST_ASSERT(hypercall_dispatch(&vm[0], HC_PTDEV_ASSIGN, nodev, &ret) == HC_ENODEV);
+    TEST_ASSERT(hypercall_dispatch(&vm[0], HC_PTDEV_ASSIGN, widev, &ret) == HC_EINVAL);
+
+    TEST_ASSERT(hypercall_dispatch(&vm[0], HC_PTDEV_ASSIGN, as, &ret) == HC_OK);
+    TEST_ASSERT(irq_owner_query(100) == (IRQ_OWNER_USER_VM | (1ULL << 8)));
+    TEST_ASSERT(hypercall_dispatch(&vm[0], HC_PTDEV_ASSIGN, as, &ret) == HC_EINVAL);
+    /* A taken virtual line refuses the bind and rolls the physical claim back. */
+    TEST_ASSERT(hypercall_dispatch(&vm[0], HC_PTDEV_ASSIGN, line, &ret) == HC_EINVAL);
+    TEST_ASSERT(irq_owner_query(101) == IRQ_OWNER_UNASSIGNED);
+    TEST_ASSERT(hypercall_dispatch(&vm[0], HC_PTDEV_RELEASE, wrong, &ret) == HC_EINVAL);
+    TEST_ASSERT(irq_owner_query(100) == (IRQ_OWNER_USER_VM | (1ULL << 8)));
+    /* The Service VM may bind a line of its own; it owns it as SERVICE. */
+    TEST_ASSERT(hypercall_dispatch(&vm[0], HC_PTDEV_ASSIGN, self, &ret) == HC_OK);
+    TEST_ASSERT(irq_owner_query(102) == IRQ_OWNER_SERVICE);
+    TEST_ASSERT(hypercall_dispatch(&vm[0], HC_PTDEV_RELEASE, selfrel, &ret) == HC_OK);
+    TEST_ASSERT(hypercall_dispatch(&vm[0], HC_PTDEV_RELEASE, rel, &ret) == HC_OK);
+    TEST_ASSERT(irq_owner_query(100) == IRQ_OWNER_UNASSIGNED);
+    TEST_ASSERT(hypercall_dispatch(&vm[0], HC_PTDEV_RELEASE, rel, &ret) == HC_EINVAL);
+}
+
 int main(void)
 {
     test_ids();
@@ -667,6 +714,7 @@ int main(void)
     test_mem_region();
     test_mem_region_per_page();
     test_irqline();
+    test_ptdev();
     test_version();
     test_io_req_page();
     test_io_req_done();
