@@ -29,17 +29,24 @@
 #define VTCR_EL2_VALUE \
     (VTCR_RES1 | VTCR_T0SZ | VTCR_SL0 | VTCR_IRGN0 | VTCR_ORGN0 | VTCR_SH0 | VTCR_TG0 | VTCR_PS)
 
-/* 4 KB table pages (HV-011 G1) and one L1 root per VM. VTTBR_EL2[11:0] are
- * reserved, so both must be 4 KB-aligned. */
+/* 4 KB table pages (HV-011 G1); each VM's L1 root is one of them too
+ * (HV-045/ARM), so destroy returns it. VTTBR_EL2[11:0] are reserved, so
+ * pages must be 4 KB-aligned. */
 static u64 s2_pool_mem[PG_POOL_PAGES * 512] __attribute__((aligned(4096)));
 static struct pg_pool s2_pool;
 static bool s2_pool_ready;
-static u64 s2_root[NR_VMS][512] __attribute__((aligned(4096)));
+
+/* One lock for all VMs: the table pool is shared, so two pCPUs mapping into
+ * different VMs still allocate from the same bitmap. Since HV-045 a VM may
+ * also be built or torn down at run time, so build and teardown hold it. */
+static struct spinlock s2_op_lock;
+
+static int stage2_build_locked(struct vm *m, u64 *root);
+static void stage2_flush_vmid(u64 vttbr);
 
 int stage2_init(struct vm *m)
 {
-    u64 *root = s2_root[m->id];
-    bool flush = false;
+    u64 *root;
     int rc;
 
     if (!s2_pool_ready) {
@@ -60,7 +67,42 @@ int stage2_init(struct vm *m)
     __asm__ volatile("msr mair_el2, %0\nisb" :: "r"((u64)MAIR_EL2_VALUE)
                      : "memory");
 
-    rc = stage2_build(root, &s2_pool, m->config);
+    spin_lock(&s2_op_lock);
+    root = pg_pool_alloc(&s2_pool);
+    if (root == NULL) {
+        rc = S2_ENOMEM;
+    } else {
+        rc = stage2_build_locked(m, root);
+        if (rc != 0) {
+            /* Nothing of a failed build stays behind (it used to leak the
+             * pages it had taken). */
+            s2_teardown(root, &s2_pool);
+            pg_pool_free(&s2_pool, root);
+        }
+    }
+    spin_unlock(&s2_op_lock);
+    if (root == NULL)
+        printk("[hv] stage2: VM%u has no root page\n", (unsigned)m->id);
+    if (rc != 0)
+        return rc;
+    m->arch.s2_root = root;
+
+    /* Every vCPU of the VM shares the same Stage-2 table / VMID. */
+    u64 vttbr = ((u64)m->config->arch.vmid << 48) | (u64)(uintptr_t)root;
+    for (u32 i = 0; i < VCPUS_PER_VM; i++)
+        m->vcpu[i].arch.vttbr_el2 = vttbr;
+    /* This VM's VMID, not the caller's (HV-045/ARM): at run time create
+     * runs on the Service VM's PE, and the slot's VMID may still be cached
+     * from a destroyed incarnation. */
+    stage2_flush_vmid(vttbr);
+    return 0;
+}
+
+/* The tables of `m` under `root`, with s2_op_lock held. */
+static int stage2_build_locked(struct vm *m, u64 *root)
+{
+    bool flush = false;
+    int rc = stage2_build(root, &s2_pool, m->config);
 
     if (rc != 0) {
         /* Pool exhausted / a mapping changed shape: this VM cannot run.
@@ -104,13 +146,6 @@ int stage2_init(struct vm *m)
         }
         m->io_req_base_ipa = (u64)BOARD_IO_REQ_IPA;
     }
-
-    stage2_flush_vm();
-
-    /* Every vCPU of the VM shares the same Stage-2 table / VMID. */
-    u64 vttbr = ((u64)m->config->arch.vmid << 48) | (u64)(uintptr_t)root;
-    for (u32 i = 0; i < VCPUS_PER_VM; i++)
-        m->vcpu[i].arch.vttbr_el2 = vttbr;
     return 0;
 }
 
@@ -131,30 +166,8 @@ void stage2_activate(const struct vcpu *vcpu)
     );
 }
 
-void stage2_flush_vm(void)
-{
-    /*
-     * Invalidate stage-1/stage-2 translations for the current VMID, not all
-     * VMIDs. Runtime callers must establish the target VTTBR context and
-     * synchronization; the startup call does not validate that protocol.
-     * The leading dsb publishes table writes before invalidation.
-     */
-    asm volatile(
-        "dsb ish\n"
-        "tlbi vmalls12e1is\n"
-        "dsb ish\n"
-        "isb\n"
-        :
-        :
-        : "memory"
-    );
-}
 
 /* ── HSM-004: dynamic per-VM Stage-2 maintenance ───────────────────────── */
-
-/* One lock for all VMs: the table pool is shared, so two pCPUs mapping into
- * different VMs still allocate from the same bitmap. */
-static struct spinlock s2_op_lock;
 
 /* Invalidate the target VM's translations from THIS PE. vmalls12e1is is
  * VMID-scoped, so VTTBR_EL2 must name it for the duration; the caller's
@@ -164,8 +177,11 @@ static void stage2_flush_vmid(u64 vttbr)
     u64 cur;
 
     __asm__ volatile("mrs %0, vttbr_el2" : "=r"(cur));
+    /* The isb makes the TLBI use the VMID just written: a dsb is not a
+     * context synchronization event (Linux __tlb_switch_to_guest). */
     __asm__ volatile(
         "msr vttbr_el2, %0\n"
+        "isb\n"
         "dsb ish\n"
         "tlbi vmalls12e1is\n"
         "dsb ish\n"
@@ -183,7 +199,7 @@ static int stage2_rollback(struct vm *m, u64 ipa, u64 end)
 
     if (ipa == end)
         return 0;
-    if (s2_unmap(s2_root[m->id], &s2_pool, ipa, end - ipa, &flush) != 0) {
+    if (s2_unmap(m->arch.s2_root, &s2_pool, ipa, end - ipa, &flush) != 0) {
         printk("[hv] stage2: rollback VM%u 0x%lx..0x%lx failed\n",
                (unsigned)m->id, (unsigned long)ipa, (unsigned long)end);
         return S2_ENOMEM;
@@ -196,7 +212,7 @@ int stage2_region_op(struct vm *m, u32 op, u64 ipa, u64 pa, u64 len, u32 attr)
     bool flush = false;
     int rc = 0;
 
-    if (m == NULL || !s2_pool_ready)
+    if (m == NULL || !s2_pool_ready || m->arch.s2_root == NULL)
         return S2_EINVAL;
     if (len == 0U || (ipa & (S2_PAGE_SIZE - 1ULL)) != 0U ||
         (len & (S2_PAGE_SIZE - 1ULL)) != 0U ||
@@ -214,7 +230,7 @@ int stage2_region_op(struct vm *m, u32 op, u64 ipa, u64 pa, u64 len, u32 attr)
          * ponytail: a 4 KB-per-page dynamic map; switch to block-granular
          * mapping when a consumer maps regions large enough to care. */
         for (u64 off = 0; off < len; off += S2_PAGE_SIZE) {
-            rc = s2_map(s2_root[m->id], &s2_pool, ipa + off, pa + off,
+            rc = s2_map(m->arch.s2_root, &s2_pool, ipa + off, pa + off,
                         S2_PAGE_SIZE, attr, &flush);
             if (rc != 0) {
                 (void)stage2_rollback(m, ipa, ipa + off);
@@ -223,10 +239,10 @@ int stage2_region_op(struct vm *m, u32 op, u64 ipa, u64 pa, u64 len, u32 attr)
         }
         break;
     case STAGE2_OP_UNMAP:
-        rc = s2_unmap(s2_root[m->id], &s2_pool, ipa, len, &flush);
+        rc = s2_unmap(m->arch.s2_root, &s2_pool, ipa, len, &flush);
         break;
     case STAGE2_OP_PROTECT:
-        rc = s2_protect(s2_root[m->id], &s2_pool, ipa, len, attr, &flush);
+        rc = s2_protect(m->arch.s2_root, &s2_pool, ipa, len, attr, &flush);
         break;
     default:
         rc = S2_EINVAL;
@@ -240,9 +256,33 @@ int stage2_region_op(struct vm *m, u32 op, u64 ipa, u64 pa, u64 len, u32 attr)
     return rc;
 }
 
+/* HV-045/ARM: every table page of `m`, root included, back to the pool,
+ * then its VMID's translations invalidated -- before the pages can be
+ * handed out again (the lock is held throughout), and before the VMID runs
+ * again, since it stays bound to the slot. */
+void stage2_destroy(struct vm *m)
+{
+    spin_lock(&s2_op_lock);
+    if (m->arch.s2_root != NULL) {
+        s2_teardown(m->arch.s2_root, &s2_pool);
+        pg_pool_free(&s2_pool, m->arch.s2_root);
+        m->arch.s2_root = NULL;
+        stage2_flush_vmid(m->vcpu[0].arch.vttbr_el2);
+    }
+    spin_unlock(&s2_op_lock);
+}
+
+/* Under the table lock: destroy (and an unmap reclaiming a table) frees
+ * pages this walk would otherwise follow after they are reused. */
 int stage2_gpa2hpa(struct vm *m, u64 gpa, u64 *pa)
 {
+    int rc = S2_EINVAL;
+
     if (m == NULL || pa == NULL || !s2_pool_ready)
         return S2_EINVAL;
-    return s2_lookup(s2_root[m->id], gpa, pa);
+    spin_lock(&s2_op_lock);
+    if (m->arch.s2_root != NULL)
+        rc = s2_lookup(m->arch.s2_root, gpa, pa);
+    spin_unlock(&s2_op_lock);
+    return rc;
 }

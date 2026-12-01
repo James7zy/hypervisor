@@ -444,3 +444,20 @@ int s2_lookup(const u64 *root, u64 ipa, u64 *pa)
     *pa = (e & D_OA_MASK) | (ipa & (S2_PAGE_SIZE - 1ULL));
     return 0;
 }
+
+void s2_teardown(u64 *root, struct pg_pool *p)
+{
+    /* At L1 and L2 a descriptor with [1:0] = 0b11 is a table; L3 entries are
+     * leaves (the same encoding means "page" there) and own no page. */
+    for (u32 i = 0; i < TABLE_ENTRIES; i++) {
+        if ((root[i] & 3ULL) == D_TABLE) {
+            u64 *l2 = (u64 *)(uintptr_t)(root[i] & D_OA_MASK);
+
+            for (u32 j = 0; j < TABLE_ENTRIES; j++)
+                if ((l2[j] & 3ULL) == D_TABLE)
+                    pg_pool_free(p, (u64 *)(uintptr_t)(l2[j] & D_OA_MASK));
+            pg_pool_free(p, l2);
+        }
+        root[i] = 0;
+    }
+}

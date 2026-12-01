@@ -87,4 +87,9 @@ int s2_protect(u64 *root, struct pg_pool *p, u64 ipa, u64 len, u32 attr,
  * S2_EINVAL when the IPA is out of range or not mapped. */
 int s2_lookup(const u64 *root, u64 ipa, u64 *pa);
 
+/* HV-045/ARM: drop every mapping under `root` and return every table page
+ * below it to `p`; `root` itself is left all-zero and stays the caller's.
+ * The caller invalidates the VMID's TLB entries afterwards. */
+void s2_teardown(u64 *root, struct pg_pool *p);
+
 #endif /* HV_S2_TABLE_H */

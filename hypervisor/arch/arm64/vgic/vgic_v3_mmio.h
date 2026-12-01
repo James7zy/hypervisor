@@ -73,6 +73,8 @@ struct vm;
 /* Register the GICD + GICR(cpu0) frames on the M3.1 MMIO bus. Call once during
  * vm_init, before the guest runs. */
 void vgicv3_mmio_init(void);
+/* HV-045/ARM: reset `m`'s distributor and redistributor shadows. */
+void vgic_vm_init(struct vm *m);
 
 /* HV-018a: may `intid` be delivered to (vmid, vcpu) right now? Relaxed reads
  * of the shadow enable/group bits: advisory (a stale read costs at most one
