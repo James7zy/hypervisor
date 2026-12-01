@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
 /* HV-045/common (ADR-0037): VM lifecycle state machine (see vm.h). */
 #include <vm.h>
+#include <io_req.h>
 
 void vm_lc_lock(struct vm *m)
 {
@@ -22,13 +23,23 @@ static bool stopped(const struct vm *m)
 }
 
 /* Every vCPU OFF and never launched: the next entry must load it fresh
- * (vcpu_arch_load), not resume the CPU state it had before a reset. */
+ * (vcpu_arch_load), not resume the CPU state it had before a reset. An
+ * MMIO access it was waiting on is dropped with it: its slot is freed, and
+ * a completion that comes later finds no waiter (HC_IO_REQ_DONE: EBUSY,
+ * serialised with this by the lifecycle lock). The device model drains a
+ * VM's requests before reset: a request it completes after this leaves
+ * its slot COMPLETE with no waiter, which the next access cannot use. */
 static void vcpus_off(struct vm *m)
 {
+    struct io_req_page *page = io_req_page_get(m->id);
+
     for (u32 i = 0; i < (u32)VCPUS_PER_VM; i++) {
         m->vcpu[i].owner    = m;
         m->vcpu[i].vcpu_idx = i;
         m->vcpu[i].launched = false;
+        m->vcpu[i].io_wait.active = false;
+        if (page != NULL)
+            io_req_release(&page->slot[i]);
         /* Wake paths CAS this field; at run time (reset) publish it like them. */
         __atomic_store_n(&m->vcpu[i].state, VCPU_OFF, __ATOMIC_RELEASE);
     }
@@ -42,13 +53,14 @@ int vm_create(struct vm *m, const struct vm_config *cfg)
     if (m->lc == VM_LC_EMPTY) {
         m->config = cfg;
         vcpus_off(m);
-        /* The arch's error is passed up as is; it may share a value with
-         * VM_LC_EINVAL (stage2_init's S2_EINVAL is -1). Slice B's hypercall
-         * maps any create failure to one answer. */
-        rc = vm_arch_create(m);
-        if (rc == 0) {
+        /* Any arch failure is one answer: its own codes may equal
+         * VM_LC_EINVAL (stage2_init's S2_EINVAL is -1). */
+        if (vm_arch_create(m) != 0) {
+            rc = VM_LC_ENOMEM;
+        } else {
             vcpu_arch_reset(&m->vcpu[0], cfg);
             m->lc = VM_LC_CREATED;
+            rc = VM_LC_OK;
         }
     }
     vm_lc_unlock(m);
@@ -120,4 +132,16 @@ int vm_destroy(struct vm *m)
     }
     vm_lc_unlock(m);
     return rc;
+}
+
+void vm_lifeline_post(struct vm *m, u32 event)
+{
+    u32 old = __atomic_load_n(&m->lifeline, __ATOMIC_RELAXED);
+    u32 next;
+
+    do {
+        next = ((((old >> 8) + 1U) & 0xFFU) << 8) | (event & 0xFFU);
+    } while (!__atomic_compare_exchange_n(&m->lifeline, &old, next, false,
+                                          __ATOMIC_RELEASE, __ATOMIC_RELAXED));
+    vm_service_upcall();
 }

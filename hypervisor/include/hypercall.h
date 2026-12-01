@@ -39,6 +39,17 @@ struct vm;
 #define HC_VM_QUERY     HC_NR(HC_MOD_VM, 0)
 #define HC_VM_PAUSE     HC_NR(HC_MOD_VM, 1)
 #define HC_VM_RESUME    HC_NR(HC_MOD_VM, 2)
+/* ABI 1.2, Service VM only, a1 = target vmid (never the caller), ADR-0037.
+ * CREATE builds an EMPTY slot from its static configuration; START runs a
+ * CREATED VM; RESET returns a paused, quiesced VM to CREATED; DESTROY empties
+ * it (paused and quiesced if STARTED). EINVAL: not legal from the current
+ * state; EBUSY: not paused/quiesced, or no resources; ENOSYS: the arch
+ * cannot destroy yet. The device model drains the VM's io requests and
+ * lowers its lines before RESET/DESTROY (ADR-0037). */
+#define HC_VM_CREATE    HC_NR(HC_MOD_VM, 3)
+#define HC_VM_START     HC_NR(HC_MOD_VM, 4)
+#define HC_VM_RESET     HC_NR(HC_MOD_VM, 5)
+#define HC_VM_DESTROY   HC_NR(HC_MOD_VM, 6)
 /* Service VM only: a1 = target vmid; returns the guest-physical address of
  * the target's io_req page in the caller's address space (HV-025b). */
 #define HC_IO_REQ_PAGE  HC_NR(HC_MOD_IO, 0)
@@ -100,6 +111,11 @@ struct vm;
 /* QUERY execution confirmation is not a resource-reclamation guarantee. */
 #define HC_VM_QUERY_PAUSED        (1ULL << 32)
 #define HC_VM_QUERY_EXEC_QUIESCED (1ULL << 33)
+/* ABI 1.2: lifecycle state [35:34] (0 empty, 1 created, 2 started), the last
+ * guest-caused lifeline event [39:36] and its sequence number [47:40]. */
+#define HC_VM_QUERY_LC(x)        (((x) >> 34) & 0x3ULL)
+#define HC_VM_QUERY_EVENT(x)     (((x) >> 36) & 0xFULL)
+#define HC_VM_QUERY_EVENT_SEQ(x) (((x) >> 40) & 0xFFULL)
 
 /* Width of the vmid field in the answers (bits[15:0]). */
 #define HC_VMID_BITS 16

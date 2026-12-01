@@ -12,12 +12,13 @@
 #include <hypercall.h>
 #include <printk.h>
 #include <vm_config.h>
+#include <cpu.h>
 
 /* The ABI version this build implements. v1 is frozen (ADR-0035): within a
  * major, numbers, argument and return encodings and error codes never
  * change; a new call bumps the minor. */
 #define HC_VERSION_MAJOR 1U
-#define HC_VERSION_MINOR 1U   /* 1.1: Service VM peer RAM window (ADR-0036) */
+#define HC_VERSION_MINOR 2U   /* 1.1: peer RAM window (ADR-0036); 1.2: VM lifecycle (ADR-0037) */
 
 /*
  * Caller classes a table entry can require. Every VM is HC_ROLE_ANY; the
@@ -78,7 +79,8 @@ static s64 hc_version(struct vm *caller, const u64 a[5], u64 *ret)
 }
 
 /*
- * State word: vmid | is-service << 16 | online vCPUs << 17 | paused << 32 | exec_quiesced << 33.
+ * State word: vmid | is-service << 16 | online vCPUs << 17 | paused << 32 | exec_quiesced << 33
+ * | lifecycle << 34 | lifeline event << 36 | its sequence << 40 (ABI 1.2).
  * Derived state only: fields are added to this word, never moved.
  */
 static s64 hc_vm_query(struct vm *caller, const u64 a[5], u64 *ret)
@@ -105,7 +107,79 @@ static s64 hc_vm_query(struct vm *caller, const u64 a[5], u64 *ret)
            | ((u64)vm_online_vcpus(target) << 17)
            | (paused ? HC_VM_QUERY_PAUSED : 0)
            | (quiesced ? HC_VM_QUERY_EXEC_QUIESCED : 0);
+    /* Samples, like the rest of the word. */
+    u32 lifeline = __atomic_load_n(&target->lifeline, __ATOMIC_ACQUIRE);
+    *ret |= ((u64)(__atomic_load_n(&target->lc, __ATOMIC_RELAXED) & 0x3U) << 34)
+            | ((u64)(lifeline & 0xFU) << 36)
+            | ((u64)((lifeline >> 8) & 0xFFU) << 40);
     return HC_OK;
+}
+
+/* VM_LC_* -> HC_*: same meanings (hypercall.h, HC_VM_CREATE). */
+static s64 lc_to_hc(int rc)
+{
+    switch (rc) {
+    case VM_LC_OK:     return HC_OK;
+    case VM_LC_EINVAL: return HC_EINVAL;
+    case VM_LC_EPERM:  return HC_EPERM;
+    case VM_LC_ENOSYS: return HC_ENOSYS;
+    default:           return HC_EBUSY;     /* EBUSY, ENOMEM */
+    }
+}
+
+/*
+ * Lifecycle (ADR-0037, ABI 1.2). Service VM only (table roles), never on the
+ * caller itself (vm_arg_target). CREATE takes the slot's static
+ * configuration. ponytail: a configuration supplied at run time (by the
+ * device model) is HSM-002/DM-004's; until then a slot can only be rebuilt
+ * as it was configured.
+ */
+static s64 hc_vm_create(struct vm *caller, const u64 a[5], u64 *ret)
+{
+    struct vm *target;
+    s64 err;
+
+    (void)ret;
+    target = vm_arg_target(caller, a[0], &err);
+    if (target == NULL)
+        return err;
+    return lc_to_hc(vm_create(target, &vm_configs[target->id]));
+}
+
+static s64 hc_vm_start(struct vm *caller, const u64 a[5], u64 *ret)
+{
+    struct vm *target;
+    s64 err;
+
+    (void)ret;
+    target = vm_arg_target(caller, a[0], &err);
+    if (target == NULL)
+        return err;
+    return lc_to_hc(sched_vm_start(target));
+}
+
+static s64 hc_vm_reset(struct vm *caller, const u64 a[5], u64 *ret)
+{
+    struct vm *target;
+    s64 err;
+
+    (void)ret;
+    target = vm_arg_target(caller, a[0], &err);
+    if (target == NULL)
+        return err;
+    return lc_to_hc(vm_reset(target));
+}
+
+static s64 hc_vm_destroy(struct vm *caller, const u64 a[5], u64 *ret)
+{
+    struct vm *target;
+    s64 err;
+
+    (void)ret;
+    target = vm_arg_target(caller, a[0], &err);
+    if (target == NULL)
+        return err;
+    return lc_to_hc(vm_destroy(target));
 }
 
 /*
@@ -199,15 +273,20 @@ static s64 hc_io_req_done(struct vm *caller, const u64 a[5], u64 *ret)
 
     v = &target->vcpu[(u32)a[1]];
     slot = &page->slot[(u32)a[1]];
+    /* ADR-0037: under the lifecycle lock, so a reset cannot land between
+     * the waiter check and the register write (the restarted vCPU would
+     * boot with a completion applied to it). */
+    vm_lc_lock(target);
     if (__atomic_load_n(&v->state, __ATOMIC_ACQUIRE) != VCPU_BLOCKED_IO ||
-        !v->io_wait.active)
+        !v->io_wait.active ||
+        io_req_state(slot) != ACRN_IOREQ_STATE_COMPLETE) {
+        vm_lc_unlock(target);
         return HC_EBUSY;
-    if (io_req_state(slot) != ACRN_IOREQ_STATE_COMPLETE)
-        return HC_EBUSY;
-
+    }
     vcpu_arch_io_complete(v, io_req_value(slot));
     io_req_release(slot);
     sched_wake_io(v);
+    vm_lc_unlock(target);
     return HC_OK;
 }
 
@@ -423,6 +502,10 @@ static const struct hypercall hypercalls[] = {
     { HC_VM_QUERY,  HC_ROLE_ANY,     hc_vm_query  },
     { HC_VM_PAUSE,  HC_ROLE_SERVICE, hc_vm_pause  },
     { HC_VM_RESUME, HC_ROLE_SERVICE, hc_vm_resume },
+    { HC_VM_CREATE, HC_ROLE_SERVICE, hc_vm_create },
+    { HC_VM_START,  HC_ROLE_SERVICE, hc_vm_start  },
+    { HC_VM_RESET,  HC_ROLE_SERVICE, hc_vm_reset  },
+    { HC_VM_DESTROY, HC_ROLE_SERVICE, hc_vm_destroy },
     { HC_IO_REQ_PAGE, HC_ROLE_SERVICE, hc_io_req_page },
     { HC_IO_REQ_DONE, HC_ROLE_SERVICE, hc_io_req_done },
     { HC_VM_MEM_REGION, HC_ROLE_SERVICE, hc_vm_mem_region },

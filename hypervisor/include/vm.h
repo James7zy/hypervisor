@@ -75,6 +75,9 @@ struct vm {
      * every transition and every edit of the VM's second stage holds. */
     u32                    lc;
     struct spinlock        lc_lock;
+    /* Lifeline (ADR-0037): seq << 8 | the last VM_LIFELINE_* the guest
+     * itself caused; seq counts every post, so a reader sees a new one. */
+    u32                    lifeline;
 };
 
 _Static_assert(_Alignof(struct vm) >= 8 &&
@@ -166,10 +169,16 @@ void vm_pause_query(const struct vm *v, bool *paused, bool *quiesced);
 #define VM_LC_EBUSY   (-2)    /* not paused, or not quiesced yet */
 #define VM_LC_EPERM   (-3)    /* the Service VM */
 #define VM_LC_ENOSYS  (-4)    /* the arch cannot do it (yet) */
+#define VM_LC_ENOMEM  (-5)    /* the arch could not build it (pages, ids) */
+
+/* Lifeline events: what the guest did to its own lifecycle. */
+#define VM_LIFELINE_NONE        0U
+#define VM_LIFELINE_GUEST_OFF   1U    /* powered itself off */
+#define VM_LIFELINE_GUEST_RESET 2U    /* asked to be reset */
 
 int  vm_create(struct vm *m, const struct vm_config *cfg);
 /* vCPU0 becomes RUNNABLE. At boot sched_init queues it; a run-time start
- * also needs it queued and its pCPU kicked (HV-045/common slice B). */
+ * also queues it and kicks its pCPU (the hypercall does). */
 int  vm_start(struct vm *m);
 int  vm_reset(struct vm *m);
 int  vm_destroy(struct vm *m);
@@ -178,6 +187,9 @@ int  vm_destroy(struct vm *m);
  * before any arch table lock. */
 void vm_lc_lock(struct vm *m);
 void vm_lc_unlock(struct vm *m);
+/* Record a guest-caused lifeline event on m and notify the Service VM (its
+ * upcall line); it reads the event with HC_VM_QUERY. Any context. */
+void vm_lifeline_post(struct vm *m, u32 event);
 
 /*
  * VM/vCPU hooks every arch implements (ADR-0015); no weak defaults.

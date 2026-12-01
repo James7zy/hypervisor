@@ -87,6 +87,19 @@ int sched_vm_pause(struct vm *v)
     return 0;
 }
 
+/* Run-time start (ADR-0037): at boot sched_init queues the authored boot
+ * vCPU; later its pCPU may be idle, so queue it and kick. */
+int sched_vm_start(struct vm *v)
+{
+    int r = vm_start(v);
+
+    if (r != 0)
+        return r;
+    sched_enqueue(&v->vcpu[0]);
+    cpu_arch_kick(v->config->vcpu_pcpu[0]);
+    return 0;
+}
+
 int sched_vm_resume(struct vm *v)
 {
     int r = vm_resume(v);
@@ -110,16 +123,26 @@ int sched_vm_resume(struct vm *v)
     return 0;
 }
 
-/* Only the owner loop excludes a resident and publishes its execution ack. */
-static void sched_pause_exclude(struct vcpu *v)
+/* Only the owner loop excludes a resident and publishes its execution ack.
+ * Excluding also saves it (ADR-0037): once a paused VM is quiesced, every
+ * one of its vCPUs is in memory and no pCPU touches it again, so reset can
+ * rewrite it. Returns true when the hardware no longer holds `v` -- the
+ * caller then forgets it as prev, so the next entry restores it. */
+static bool sched_pause_exclude(struct vcpu *v)
 {
     VM_PAUSE_TEST_POINT(PAUSE_BEFORE_EXCLUDE, v->owner);
-    if (vcpu_state_step(&v->state, VCPU_EV_YIELD) == 0)
-        sched_enqueue(v); /* unconditional: RESUME may already have scanned RUNNING */
+    if (vcpu_state_step(&v->state, VCPU_EV_YIELD) != 0)
+        return false;
+    vcpu_arch_put(v);
+    sched_enqueue(v); /* unconditional: RESUME may already have scanned RUNNING */
+    return true;
 }
 
-static void sched_pause_safe_point(u32 pcpu, struct vcpu *prev)
+/* Returns true when it saved prev off the hardware (see sched_pause_exclude). */
+static bool sched_pause_safe_point(u32 pcpu, struct vcpu *prev)
 {
+    bool saved = false;
+
     for (u32 i = 0; i < NR_VMS; i++) {
         struct vm *m = &vm[i];
         if (!vm_has_pcpu(m, pcpu))
@@ -127,13 +150,26 @@ static void sched_pause_safe_point(u32 pcpu, struct vcpu *prev)
         u64 s = __atomic_load_n(&m->pause_state, __ATOMIC_ACQUIRE);
         if (!(s & 1ULL))
             continue;
-        if (prev != NULL && prev->owner == m &&
-            __atomic_load_n(&prev->state, __ATOMIC_ACQUIRE) == VCPU_RUNNING)
-            sched_pause_exclude(prev);
+        if (prev != NULL && prev->owner == m && !saved) {
+            enum vcpu_state ps = __atomic_load_n(&prev->state, __ATOMIC_ACQUIRE);
+
+            if (ps == VCPU_RUNNING) {
+                saved = sched_pause_exclude(prev);
+            } else if (ps == VCPU_RUNNABLE || ps == VCPU_BLOCKED_IO) {
+                /* Still on the hardware: left RUNNABLE by the kick's own
+                 * preemption (or a tick/yield) before this point, or
+                 * BLOCKED_IO, whose block site does not save (H-179).
+                 * BLOCKED was saved by vcpu_arch_block, and its live timer
+                 * is its wake source, so it stays. */
+                vcpu_arch_put(prev);
+                saved = true;
+            }
+        }
         VM_PAUSE_TEST_POINT(PAUSE_BEFORE_ACK, m);
         __atomic_store_n(&m->pause_ack[pcpu], s, __ATOMIC_RELEASE);
         VM_PAUSE_TEST_POINT(PAUSE_AFTER_ACK, m);
     }
+    return saved;
 }
 
 bool sched_pause_pending(u32 pcpu)
@@ -173,7 +209,8 @@ void sched_loop(u32 pcpu)
             if (vcpu_state_step(&prev->state, VCPU_EV_YIELD) == 0)
                 sched_yield_cur();
         }
-        sched_pause_safe_point(pcpu, prev);
+        if (sched_pause_safe_point(pcpu, prev))
+            prev = NULL;
         VM_PAUSE_TEST_POINT(PAUSE_SAFE_POINT_DONE, NULL);
         if (prev != NULL &&
             __atomic_load_n(&prev->state, __ATOMIC_ACQUIRE) == VCPU_RUNNING) {
@@ -184,7 +221,8 @@ void sched_loop(u32 pcpu)
              * directly. Picking here would see an empty queue and idle
              * forever. */
             if (vm_is_paused(prev->owner)) {
-                sched_pause_exclude(prev);
+                if (sched_pause_exclude(prev))
+                    prev = NULL;
                 continue;
             }
             vcpu_arch_run(prev);
@@ -265,7 +303,8 @@ void sched_loop(u32 pcpu)
          * the deadline it already has (re-arming it would restart the
          * quantum on every trap-free unwind). */
         if (vm_is_paused(v->owner)) {
-            sched_pause_exclude(v);
+            if (sched_pause_exclude(v))
+                prev = NULL;
             continue;
         }
         cpu_arch_timer_tick_arm();

@@ -38,6 +38,7 @@ void          sched_wake_io(struct vcpu *v);
  * RUNNABLE/ON_PENDING only. Nonzero means repeated state, CAS loss or exhaustion. */
 int           sched_vm_pause(struct vm *v);
 int           sched_vm_resume(struct vm *v);
+int           sched_vm_start(struct vm *v);   /* vm_start + queue + kick */
 bool          sched_queue_empty(u32 pcpu); /* locked probe (WFI "alone?" leg) */
 /* Pending execution confirmation, including non-current VMs (IRQ-safe read). */
 bool          sched_pause_pending(u32 pcpu);
