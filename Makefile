@@ -611,6 +611,19 @@ $(BUILD_DIR)/host/virtio_console_test: $(HOST_VTCON_SRCS) tests/host/host_test.h
 	$(HOST_CC) $(HOST_TEST_CFLAGS) -D_DEFAULT_SOURCE -Idevicemodel/include -Iguest/hsm \
 	    -o $@ $(HOST_VTCON_SRCS)
 
+# DM-008: the virtio-blk backend over the virtio-mmio transport.
+HOST_VTBLK_SRCS := tests/host/virtio_block_test.c devicemodel/hw/virtio_block.c \
+    devicemodel/hw/virtio_mmio.c devicemodel/core/virtio.c devicemodel/core/mem.c \
+    third_party/acrn/devicemodel/virtio_vq.c
+
+$(BUILD_DIR)/host/virtio_block_test: $(HOST_VTBLK_SRCS) tests/host/host_test.h \
+    devicemodel/include/virtio_block.h devicemodel/include/virtio_mmio.h \
+    devicemodel/include/virtio.h devicemodel/include/mem.h devicemodel/include/vmmapi.h \
+    devicemodel/include/irq.h guest/hsm/hsm_uapi.h
+	@mkdir -p $(dir $@)
+	$(HOST_CC) $(HOST_TEST_CFLAGS) -D_DEFAULT_SOURCE -Idevicemodel/include -Iguest/hsm \
+	    -o $@ $(HOST_VTBLK_SRCS)
+
 # DM-010: the MMIO range table.
 HOST_MEM_SRCS := tests/host/mem_test.c devicemodel/core/mem.c
 
@@ -654,7 +667,7 @@ $(BUILD_DIR)/host/vcpu_stats_test: $(HOST_VCPU_STATS_SRCS) tests/host/host_test.
 	@mkdir -p $(dir $@)
 	$(HOST_CC) $(HOST_TEST_CFLAGS) -Ihypervisor/arch/arm64/vmexit -o $@ $(HOST_VCPU_STATS_SRCS)
 
-host-test: $(BUILD_DIR)/host/pause_confirmation_test $(BUILD_DIR)/host/data_abort_test $(BUILD_DIR)/host/host_test $(BUILD_DIR)/host/sched_test $(BUILD_DIR)/host/vcpu_state_race_test $(BUILD_DIR)/host/hypercall_test $(BUILD_DIR)/host/s2_test $(BUILD_DIR)/host/stage2_build_linux_test $(BUILD_DIR)/host/stage2_build_svm_test $(BUILD_DIR)/host/insn_decode_test $(BUILD_DIR)/host/io_req_test $(BUILD_DIR)/host/irq_owner_test $(BUILD_DIR)/host/vcpu_stats_test $(BUILD_DIR)/host/virq_test $(BUILD_DIR)/host/ptdev_test $(BUILD_DIR)/host/dm_test $(BUILD_DIR)/host/mem_test $(BUILD_DIR)/host/virtio_test $(BUILD_DIR)/host/virtio_mmio_test $(BUILD_DIR)/host/vmmapi_test $(BUILD_DIR)/host/virtio_console_test $(BUILD_DIR)/host/pgpool_test $(BUILD_DIR)/host/vm_memmap_test $(BUILD_DIR)/host/vm_lifecycle_test $(BUILD_DIR)/host/guest_fdt_test $(BUILD_DIR)/host/guest-ref-vm2.dtb $(BUILD_DIR)/host/irq_table_test $(BUILD_DIR)/host/guest-ref-vm1.dtb
+host-test: $(BUILD_DIR)/host/pause_confirmation_test $(BUILD_DIR)/host/data_abort_test $(BUILD_DIR)/host/host_test $(BUILD_DIR)/host/sched_test $(BUILD_DIR)/host/vcpu_state_race_test $(BUILD_DIR)/host/hypercall_test $(BUILD_DIR)/host/s2_test $(BUILD_DIR)/host/stage2_build_linux_test $(BUILD_DIR)/host/stage2_build_svm_test $(BUILD_DIR)/host/insn_decode_test $(BUILD_DIR)/host/io_req_test $(BUILD_DIR)/host/irq_owner_test $(BUILD_DIR)/host/vcpu_stats_test $(BUILD_DIR)/host/virq_test $(BUILD_DIR)/host/ptdev_test $(BUILD_DIR)/host/dm_test $(BUILD_DIR)/host/mem_test $(BUILD_DIR)/host/virtio_test $(BUILD_DIR)/host/virtio_mmio_test $(BUILD_DIR)/host/vmmapi_test $(BUILD_DIR)/host/virtio_console_test $(BUILD_DIR)/host/pgpool_test $(BUILD_DIR)/host/vm_memmap_test $(BUILD_DIR)/host/vm_lifecycle_test $(BUILD_DIR)/host/guest_fdt_test $(BUILD_DIR)/host/guest-ref-vm2.dtb $(BUILD_DIR)/host/irq_table_test $(BUILD_DIR)/host/guest-ref-vm1.dtb $(BUILD_DIR)/host/virtio_block_test
 	$(BUILD_DIR)/host/pause_confirmation_test
 	$(BUILD_DIR)/host/data_abort_test
 	$(BUILD_DIR)/host/host_test
@@ -683,6 +696,7 @@ host-test: $(BUILD_DIR)/host/pause_confirmation_test $(BUILD_DIR)/host/data_abor
 	python3 tests/host/guest_fdt_compare.py $(BUILD_DIR)/host/guest-ref-vm2.dtb $(BUILD_DIR)/host/guest-dm.dtb
 	python3 tests/host/guest_fdt_compare.py --virtio $(BUILD_DIR)/host/guest-ref-vm1.dtb $(BUILD_DIR)/host/guest-dm-virtio.dtb
 	$(BUILD_DIR)/host/irq_table_test
+	$(BUILD_DIR)/host/virtio_block_test
 	sh tests/check_svm_output_test.sh
 	sh tests/check_arch_boundary_rule_test.sh
 	python3 -B tests/check_s2perm_output_test.py
@@ -969,14 +983,14 @@ DM_SRCS := devicemodel/core/main.c devicemodel/core/dm.c devicemodel/core/vmmapi
     devicemodel/core/mem.c devicemodel/hw/testdev.c devicemodel/core/virtio.c \
     third_party/acrn/devicemodel/virtio_vq.c devicemodel/hw/virtio_mmio.c \
     devicemodel/hw/virtio_console.c devicemodel/core/launch.c \
-    devicemodel/arch/arm64/fdt.c devicemodel/core/irq.c
+    devicemodel/arch/arm64/fdt.c devicemodel/core/irq.c devicemodel/hw/virtio_block.c
 
 .PHONY: dm
 dm: $(DM_SRCS) devicemodel/include/dm.h devicemodel/include/vmmapi.h \
     devicemodel/include/mem.h devicemodel/include/virtio.h \
     devicemodel/include/virtio_mmio.h devicemodel/include/virtio_console.h \
     devicemodel/include/launch.h devicemodel/arch/arm64/guest_layout.h \
-    devicemodel/include/irq.h guest/hsm/hsm_uapi.h
+    devicemodel/include/irq.h devicemodel/include/virtio_block.h guest/hsm/hsm_uapi.h
 	@mkdir -p $(DM_BUILD_DIR)
 	$(CROSS_COMPILE_arm64)gcc -static -O2 -s -Wall -Wextra -Werror \
 	    -Idevicemodel/include -Idevicemodel/arch/arm64 -Iguest/hsm \
