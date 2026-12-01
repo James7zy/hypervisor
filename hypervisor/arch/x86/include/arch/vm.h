@@ -5,8 +5,9 @@
 /*
  * x86 part of the vCPU -- link-check stub (ADR-0015). The fields are
  * placeholders that only give the generic struct vcpu (<vm.h>) something to
- * embed; a real VMX port will reshape them around the VMCS. No asm offset
- * macros: the stub has no assembly.
+ * embed. AMD SVM is the first real x86 backend (ADR-0032), so the placeholder
+ * follows the VMCB; the Intel VMX port comes later. No asm offset macros: the
+ * stub has no assembly.
  */
 
 #ifndef __ASSEMBLER__
@@ -19,7 +20,7 @@ struct arch_regs {
 };
 
 struct vcpu_arch {
-    u64 vmcs_pa;    /* placeholder */
+    u64 vmcb_pa;    /* placeholder */
 };
 #endif /* !__ASSEMBLER__ */
 

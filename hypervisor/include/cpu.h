@@ -33,12 +33,12 @@ void cpu_arch_irq_disable(void);
 /* Ask pCPU `pcpu` to re-check its runnable work (asynchronous; the target
  * observes it as an interrupt and re-runs its pick loop). Request stores must
  * be visible before the notification (ARM: DSB ISH before SGI). Portability:
- * x86 = IPI, RISC-V = software-interrupt IPI. */
+ * x86 = fixed-vector LAPIC IPI. */
 void cpu_arch_kick(u32 pcpu);
 
 /* Arm this pCPU's next SCHED_QUANTUM_MS preemption tick and reprogram the
  * physical timer (sched_loop calls it before every guest entry). Portability:
- * x86 = VMX preemption timer or LAPIC timer, RISC-V = SBI timer (ADR-0015).
+ * x86 = the host LAPIC (TSC-deadline) timer (docs/reference/arch-hook-contract.md).
  * The deadline itself belongs to the arch timer module; the generic layer
  * knows only that a quantum has to be re-armed. */
 void cpu_arch_timer_tick_arm(void);
