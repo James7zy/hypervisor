@@ -22,8 +22,8 @@
  *         and yields straight back.
  *   +500  VM0 v1 (pCPU1) sends SGI 5, 6, 7 to VM0 v0 while VM1 v1 is
  *         current on pCPU0: VM1 v1 must take none (T2, per-vCPU pending).
- *   +700  VM1 v1 yields; VM0 v0 resumes: 5/6 in LR2/LR3, 7 via the EOI
- *         maintenance refill. 8
+ *   +700  VM1 v1 yields; VM0 v0 resumes: 5, 6 and 7 share LR1..LR3
+ *         (HV-042/ARM; the EOI refill is irqinj's to cover). 8
  *         rotation rounds; each side's EL1, FP and the same-IPA memory
  *         word must be its own.
  *   HV-040: each side also stamps its own EL1 physical timer (CNTP_CVAL and
@@ -191,8 +191,8 @@ static void secondary_main(void)
     busy_until(t_start + ms(500));
     __asm__ volatile("msr ICC_SGI1R_EL1, %0" :: "r"((5UL << 24) | 1UL));
     __asm__ volatile("msr ICC_SGI1R_EL1, %0" :: "r"((6UL << 24) | 1UL));
-    /* Third SGI: only two SGI LRs (LR2/LR3), so 7 is a leftover at the
-     * resume drain — delivered only via the EOI maintenance refill (T2). */
+    /* Third SGI: all three fit LR1..LR3 since HV-042/ARM; before, 7 was a
+     * leftover delivered only via the EOI maintenance refill (T2). */
     __asm__ volatile("msr ICC_SGI1R_EL1, %0" :: "r"((7UL << 24) | 1UL));
     __asm__ volatile("isb");
     for (;;)
@@ -229,7 +229,7 @@ void SVM_ENTRY _start(void)
           t_wake < t_start + ms(500),
           "XVM0: own timer woke it via the bg timer, before the SGIs\n");
     check(sgi5 == 1 && sgi6 == 1 && sgi7 == 1 && sgi_other == 0,
-          "XVM0: SGI 5, 6 and 7 received (EOI refill)\n");
+          "XVM0: SGI 5, 6 and 7 received\n");
 
     /* Round 8 does not return until VM1 v1 stops running: it busy-loops
      * forever after its own round 8, so only the SYSTEM_OFF kick unwind
