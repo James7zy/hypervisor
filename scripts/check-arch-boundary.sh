@@ -42,8 +42,7 @@ gic-terms  (^|[^A-Za-z0-9])(ESR|esr|INTID|intid|SPI|spi)(_|s?[^A-Za-z0-9_]|s?$)
 # (ADR-0008), so it may read BOARD_* constants.
 # Temporary gic-terms exemptions (HV-043), each owned by a ticket that removes
 # it: the physical INTID owner table and its query hypercall go neutral with
-# the ABI rework (XL-010); the SPI waiting set is replaced by the virq core
-# (HV-042, ADR-0033). Do not add to this list without a ticket. A future SPI
+# the ABI rework (XL-010). Do not add to this list without a ticket. A future SPI
 # *bus* driver outside arch/ would trip this rule too: exempt it here then.
 exempt() {
     case "$1 $2" in
@@ -52,8 +51,6 @@ exempt() {
         "$ROOT/include/intid_owner.h gic-terms") return 0 ;;      # XL-010
         "$ROOT/common/hypercall/hypercall.c gic-terms") return 0 ;; # XL-010
         "$ROOT/include/hypercall.h gic-terms") return 0 ;;        # XL-010
-        "$ROOT/common/irq/spi_q.c gic-terms") return 0 ;;         # HV-042
-        "$ROOT/include/spi_q.h gic-terms") return 0 ;;            # HV-042
     esac
     return 1
 }

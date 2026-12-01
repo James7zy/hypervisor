@@ -13,7 +13,6 @@
 #ifndef __ASSEMBLER__
 #include <types.h>
 #include <spinlock.h>
-#include <spi_q.h>
 
 struct arch_regs {
     u64 x[31];      /* x0–x30   offset 0x000 */
@@ -22,6 +21,8 @@ struct arch_regs {
     u64 spsr_el2;   /*           offset 0x108 */
 };
 
+#define VGIC_SPI_WORDS 16U   /* 1024 INTIDs */
+
 struct vcpu_arch {
     u64 hcr_el2;             /* vcpu offset 0x110 */
     u64 vttbr_el2;           /* vcpu offset 0x118 */
@@ -29,18 +30,7 @@ struct vcpu_arch {
     u64 ich_vmcr_el2;        /* vcpu offset 0x128 */
     u64 ich_lr[4];           /* vcpu offset 0x130 (LR0..LR3, 0x130..0x14F) */
     /* Fields below are NOT read by the exception-entry asm — append only. */
-    /* M5 slice 3 fix: set by remote vgic_inject_spi() before kicking the
-     * owning pCPU, test-and-cleared by vgic_reload_spi_lr() on that pCPU.
-     * Distinguishes "this kick-SGI carries a freshly-shadowed PL011 SPI" from
-     * "this kick-SGI is an ordinary cross-core IPI/park-check with nothing
-     * new in ich_lr[1]" -- without it, vgic_reload_spi_lr() would blindly
-     * replay a stale shadow (already consumed by the guest) back into the
-     * live ICH_LR1_EL2 on every unrelated kick. Mirrors arch.sgi_pending's role
-     * for the SGI/IPI case (vgic_sgi.c) but is per-vcpu, separate state --
-     * does not interact with sgi_pending. */
-    /* HV-019: SPIs waiting for LR1 (console + passthrough share one LR). */
-
-    /* Serializes LR1 payload/pending/live completion; never reset at runtime. */
+    /* Guards spi_pend below; never reset at runtime. */
     struct spinlock spi_lock;
     /* Per-vCPU virtual-timer shadow (M11 B2, D4; appended tail — keeps the
      * generic struct vcpu tail's pinned offsets stable). CNTVOFF: per-vCPU
@@ -78,8 +68,8 @@ struct vcpu_arch {
     } el1;
     /* Pending virtual SGIs (INTID 0..15 -> bits), per TARGET vCPU (M11 C
      * T2; was per pCPU, wrong once a pCPU hosts several vCPUs). Written
-     * cross-core under vgic_sgi.c's sgi_lock; drained into LR2/LR3 by the
-     * pCPU whose cur_vcpu this is. */
+     * cross-core under vgic_sgi.c's sgi_lock; flushed into LR1..LR3 by the
+     * pCPU whose cur_vcpu this is (vgic_flush). */
     u16 sgi_pending;
     /* Guest FP/SIMD context (M11 C T3, ADR-0020 eager): saved at put AND
      * block, restored at resume/load. Layout bound to fp.S by the pins in
@@ -97,9 +87,10 @@ struct vcpu_arch {
      * it silenced the next vCPU's timer until the owner came back — forever
      * if the owner was killed (SYSTEM_OFF of the other VM). */
     bool timer_ppi_active;
-    /* HV-018a: an SPI held back because the guest had it disabled; 0 = none.
-     * Delivered when the guest enables it (single slot: console today). */
-    struct spi_q spi_q;
+    /* HV-042/ARM: pending SPIs by INTID (bit n = INTID n, under spi_lock).
+     * A set, not a queue: an edge pending twice coalesces and nothing is
+     * ever dropped; vgic_flush moves them into LR1..LR3. */
+    u64 spi_pend[VGIC_SPI_WORDS];
     /* Virtual running priorities belong to the vCPU, including an IRQ
      * handler suspended by a switch or killed before its EOI. */
     u64 ich_ap0r[4];

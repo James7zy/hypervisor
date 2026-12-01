@@ -18,7 +18,7 @@
 #include <mmio.h>                /* struct mmio_access, mmio_handler_t, bus */
 #include "vgic_v3_mmio.h"
 #include "vgic_debug.h"
-#include <vgic.h>        /* vgic_inject_spi, vgic_sgi_drain_vcpu (HV-018a) */
+#include <vgic.h>        /* vgic_flush, vgic_spi_any (HV-018a, HV-042) */
 #include "vgic_sgi.h"
 
 /* ── GICD shadow state (1024 INTIDs => 32 words of 1 bit/INTID) ── */
@@ -113,7 +113,7 @@ static void vgic_post_run(struct vgic_post *p)
         u32 pcpu = v->owner->config->vcpu_pcpu[v->vcpu_idx];
 
         if (v == current_vcpu())
-            vgic_sgi_drain_vcpu(v);
+            vgic_flush(v);
         else if (pcpu != current_vcpu_id())
             gic_kick_pcpu(pcpu);
         /* Same pCPU but not current: its next resume drains it. */
@@ -123,7 +123,7 @@ static void vgic_post_run(struct vgic_post *p)
         u32 pcpu = v->owner->config->vcpu_pcpu[v->vcpu_idx];
 
         if (v == current_vcpu())
-            vgic_spi_drain(v);
+            vgic_flush(v);
         else if (pcpu != current_vcpu_id())
             gic_kick_pcpu(pcpu);
     }
@@ -166,7 +166,7 @@ static void vgicd_write(struct vgicv3_dist *d, u64 off, u32 val, u8 size,
 
         d->enabled[idx] |= val;
         /* HV-018a/HV-019: anything waiting on this vCPU may now be enabled. */
-        if (m->vcpu[0].arch.spi_q.n != 0U)
+        if (vgic_spi_any(&m->vcpu[0]))
             post->drain_spi = &m->vcpu[0];
         return;
     }
@@ -180,13 +180,10 @@ static void vgicd_write(struct vgicv3_dist *d, u64 off, u32 val, u8 size,
         u32 idx = reg_index(off, VGICD_ICPENDR_BASE);
 
         d->ispend[idx] &= ~val;
-        /* A queued SPI the guest discarded must leave the waiting set too. */
-        spin_lock(&m->vcpu[0].arch.spi_lock);
+        /* A pending SPI the guest discarded must leave the pending set too. */
         for (u32 b = 0; b < 32U; b++)
             if ((val & (1U << b)) != 0U)
-                (void)spi_q_remove(&m->vcpu[0].arch.spi_q,
-                                   idx * 32U + b);
-        spin_unlock(&m->vcpu[0].arch.spi_lock);
+                vgic_spi_clear(&m->vcpu[0], idx * 32U + b);
         return;
     }
     if (off >= VGICD_ISACTIVER_BASE && off <= VGICD_ISACTIVER_END) {

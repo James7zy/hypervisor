@@ -14,9 +14,10 @@
 #define ICH_LR_PINTID_SHIFT  32              /* pINTID[44:32] (HW=1)        */
 #define ICH_LR_VINTID_MASK   0xFFFFFFFFULL   /* vINTID[31:0]                */
 
-/* Place the pending virtual SGIs `pend` (INTID 0..15 -> bits) into the two
- * SGI list-register images lr[0..1] (LR2/LR3); returns the bits that found
- * no slot. Rules in vgic_sgi_place.c. */
-u16 vgic_sgi_place_lrs(u64 lr[2], u16 pend);
+/* Place `want[0..nwant)` (vINTIDs in delivery order, nwant <= 32) into the
+ * list-register images lr[0..nlr); returns a bitmask of the wants placed or
+ * coalesced. `more`: the caller holds further wants beyond the list (keeps
+ * EOI armed). Rules in vgic_lr_place.c. */
+u32 vgic_lr_place(u64 *lr, u32 nlr, const u32 *want, u32 nwant, bool more);
 
 #endif /* HV_VGIC_LR_H */

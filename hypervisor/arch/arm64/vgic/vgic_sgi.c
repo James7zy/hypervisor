@@ -75,7 +75,7 @@ void vgic_sgi_trap(u64 sgi1r)
         spin_unlock(&sgi_lock);
 
         if (t == sender) {
-            vgic_sgi_drain_vcpu(t);         /* self-IPI: no kick needed */
+            vgic_flush(t);         /* self-IPI: no kick needed */
         } else {
             if (pcpu != current_vcpu_id())
                 gic_kick_pcpu(pcpu);
@@ -84,27 +84,22 @@ void vgic_sgi_trap(u64 sgi1r)
     }
 }
 
-/*
- * Inject `v`'s pending SGIs into its LRs, clearing only the bits that were
- * placed (vgic_place_sgis); leftovers wait for the EOI maintenance PPI or
- * the next resume. `v` must be this pCPU's cur_vcpu. Called from the
- * self-IPI trap, the kick and maintenance IRQ branches, and resume/load.
- */
-void vgic_sgi_drain_vcpu(struct vcpu *v)
+u16 vgic_sgi_take(struct vcpu *v, u16 enabled)
 {
     spin_lock(&sgi_lock);
-    u16 pend = v->arch.sgi_pending;
-    if (pend)
-        v->arch.sgi_pending = vgic_place_sgis(v, pend);
+    u16 pend = v->arch.sgi_pending & enabled;
+    v->arch.sgi_pending &= (u16)~pend;
     spin_unlock(&sgi_lock);
-
-    if (pend)
-        sched_wake(v);   /* blocked cur_vcpu now has a pending vIRQ */
+    return pend;
 }
 
-/* HV-018a: the guest cleared a pending SGI (GICR_ICPENDR0); its private
- * bitmap must follow, or the (discarded) interrupt would come back on the
- * next enable. */
+void vgic_sgi_putback(struct vcpu *v, u16 bits)
+{
+    spin_lock(&sgi_lock);
+    v->arch.sgi_pending |= bits;
+    spin_unlock(&sgi_lock);
+}
+
 void vgic_sgi_clear_pending(struct vcpu *v, u16 mask)
 {
     spin_lock(&sgi_lock);
