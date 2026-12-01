@@ -26,6 +26,10 @@
  *         maintenance refill. 8
  *         rotation rounds; each side's EL1, FP and the same-IPA memory
  *         word must be its own.
+ *   HV-040: each side also stamps its own EL1 physical timer (CNTP_CVAL and
+ *         CTL; VM0's is armed, unmasked and already expired). VM1 v1's fresh
+ *         load must not see VM0's, the rounds must not swap them, and
+ *         neither side may take PPI 30.
  *   tail  VM1 v1 busy-loops forever; VM1 v0 SYSTEM_OFFs VM1 -> the kick
  *         unwinds VM1 v1 (T6) and pCPU0 runs VM0 v0 again: it prints last.
  *
@@ -53,7 +57,7 @@
 
 static volatile unsigned long t_start;     /* this VM's time origin */
 static volatile unsigned long shared_word; /* SAME IPA in both VMs */
-static volatile int fired, sgi5, sgi6, sgi7, sgi_other;
+static volatile int fired, sgi5, sgi6, sgi7, sgi_other, ppi30;
 static volatile int v1_final;              /* VM1: v1 reached its tail */
 
 static volatile unsigned char v1_stack[0x4000] __attribute__((aligned(16), used));
@@ -100,6 +104,8 @@ void svm_irq_handler(void)
         sgi7++;
     } else if (intid < 16U) {
         sgi_other++;
+    } else if (intid == 30U) {
+        ppi30++;
     }
     __asm__ volatile("msr ICC_EOIR1_EL1, %0" :: "r"(iar));
     __asm__ volatile("msr ICC_DIR_EL1, %0"   :: "r"(iar));
@@ -132,8 +138,29 @@ static void enable_fp(void)
     __asm__ volatile("msr cpacr_el1, %0\n\tisb" :: "r"(3UL << 20));  /* FPEN=11 */
 }
 
+/* HV-040: CTL bit 2 (ISTATUS) is read-only, UNKNOWN while disabled. */
+#define CNTP_CTL_VAL (XVM_ID ? 3UL : 1UL)   /* ENABLE|IMASK / ENABLE, unmasked */
+
+static void cntp_read(unsigned long *ctl, unsigned long *cval)
+{
+    __asm__ volatile("mrs %0, CNTP_CTL_EL0\n\tmrs %1, CNTP_CVAL_EL0"
+                     : "=r"(*ctl), "=r"(*cval));
+    *ctl &= 3UL;
+}
+
+static int cntp_intact(void)
+{
+    unsigned long ctl, cval;
+
+    cntp_read(&ctl, &cval);
+    return ctl == CNTP_CTL_VAL && cval == STAMP(5) && ppi30 == 0;
+}
+
 static void stamp_all(void)
 {
+    /* STAMP(5) is far in the past: VM0's enabled, unmasked CNTP has fired. */
+    __asm__ volatile("msr CNTP_CVAL_EL0, %0\n\tmsr CNTP_CTL_EL0, %1\n\tisb"
+                     :: "r"(STAMP(5)), "r"(CNTP_CTL_VAL));
     el1_stamp();
     fp_stamp(FP_SEED, FPCR_VAL, FPSR_VAL);
     shared_word = WORD_VAL;
@@ -142,7 +169,7 @@ static void stamp_all(void)
 static int all_intact(void)
 {
     return el1_intact() && fp_check(FP_SEED, FPCR_VAL, FPSR_VAL) == 0UL &&
-           shared_word == WORD_VAL;
+           shared_word == WORD_VAL && cntp_intact();
 }
 
 static void secondary_main(void) __attribute__((used, noreturn));
@@ -209,7 +236,7 @@ void SVM_ENTRY _start(void)
      * (T6) gives pCPU0 back. */
     for (int i = 0; i < ROUNDS; i++)
         __asm__ volatile("wfi");
-    check(all_intact(), "XVM0: isolation intact (EL1/FP/memory)\n");
+    check(all_intact(), "XVM0: isolation intact (EL1/FP/memory/CNTP)\n");
     svm_puts("XVM0: ran after VM1 SYSTEM_OFF\n");
     svm_done(0);
 }
@@ -231,6 +258,11 @@ static void secondary_main(void)
     }
     enable_fp();
     check(fp_check_zero() == 0UL, "XVM1: fresh-load FP zero\n");
+    {
+        unsigned long ctl, cval;
+        cntp_read(&ctl, &cval);
+        check(ctl == 0UL && cval == 0UL, "XVM1: fresh-load CNTP zero\n");
+    }
 
     svm_gic_el1_init();
     __asm__ volatile("msr daifclr, #2");
@@ -243,7 +275,7 @@ static void secondary_main(void)
 
     for (int i = 0; i < ROUNDS; i++)
         __asm__ volatile("wfi");             /* rotate with VM0 v0 */
-    check(all_intact(), "XVM1: isolation intact (EL1/FP/memory)\n");
+    check(all_intact(), "XVM1: isolation intact (EL1/FP/memory/CNTP)\n");
 
     v1_final = 1;
     __asm__ volatile("dsb ish" ::: "memory");
