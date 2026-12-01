@@ -148,6 +148,11 @@ void vcpu_arch_virq_raise(struct vcpu *v, u32 virq, u32 flags)
     (void)v; (void)virq; (void)flags;
 }
 
+void vm_arch_ptdev_eoi(struct vm *m, u32 phys)
+{
+    (void)m; (void)phys;
+}
+
 void vcpu_arch_run(struct vcpu *v)
 {
     TEST_ASSERT(v == resident);

@@ -137,6 +137,11 @@ void vcpu_arch_virq_raise(struct vcpu *v, u32 virq, u32 flags)
     injected_intid = virq;
 }
 
+void vm_arch_ptdev_eoi(struct vm *m, u32 phys)
+{
+    (void)m; (void)phys;
+}
+
 static void test_ids(void)
 {
     /* Shipped ids keep their value (E6): the SVM scenarios hardcode this one. */
