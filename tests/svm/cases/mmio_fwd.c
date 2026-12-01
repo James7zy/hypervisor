@@ -118,7 +118,7 @@ static unsigned long self_vmid(void)
     int probe;
 
     for (probe = 0; probe < PROBE_VMS; probe++) {
-        long rc = (long)hvc2(HC_VM_QUERY, (unsigned long)probe, &x1);
+        long rc = (long)hvc2(SVM_HC(HC_VM_QUERY), (unsigned long)probe, &x1);
 
         if (rc == HC_ENODEV)
             break;
@@ -137,7 +137,7 @@ static void service_loop(unsigned long self)
     unsigned long budget = 5UL * frq();
     int handled = 0;
 
-    long rc = (long)hvc2(HC_IO_REQ_PAGE, 1UL, &ipa);
+    long rc = (long)hvc2(SVM_HC(HC_IO_REQ_PAGE), 1UL, &ipa);
     mark(self);
     svm_puts(rc == 0L && ipa != 0UL ? "page ok\n" : "page BAD\n");
     expect(rc == 0L && ipa != 0UL, "page ipa");
@@ -175,7 +175,7 @@ static void service_loop(unsigned long self)
         /* The target may still be RUNNING for a few instructions after the
          * publish; HC_EBUSY is the documented retry. */
         for (int i = 0; i < 1000; i++) {
-            rc = (long)hvc3(HC_IO_REQ_DONE, 1UL, 0UL, &x1);
+            rc = (long)hvc3(SVM_HC(HC_IO_REQ_DONE), 1UL, 0UL, &x1);
             if (rc != HC_EBUSY)
                 break;
         }

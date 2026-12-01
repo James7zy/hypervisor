@@ -155,19 +155,23 @@ void vm_arch_ptdev_unbind(struct vm *m, u32 phys, u32 virt)
 
 static void test_ids(void)
 {
-    /* Shipped ids keep their value (E6): the SVM scenarios hardcode this one. */
-    TEST_ASSERT(HC_GUEST_DONE == 0x87000001UL);
-    TEST_ASSERT(HC_VERSION == 0x87000000UL);
-    TEST_ASSERT(HC_VM_QUERY == 0x87000100UL);
-    TEST_ASSERT(HC_VM_PAUSE == 0x87000101UL);
-    TEST_ASSERT(HC_VM_RESUME == 0x87000102UL);
-    TEST_ASSERT(HC_IO_REQ_PAGE == 0x87000200UL);
-    TEST_ASSERT(HC_IO_REQ_DONE == 0x87000201UL);
+    /* Shipped call numbers keep their value (E6). XL-010: the generic layer
+     * sees only the number; arm64 puts it on the wire as 0x87000000 | nr. */
+    TEST_ASSERT(HC_GUEST_DONE == 0x0001U);
+    TEST_ASSERT(HC_VERSION == 0x0000U);
+    TEST_ASSERT(HC_VM_QUERY == 0x0100U);
+    TEST_ASSERT(HC_VM_PAUSE == 0x0101U);
+    TEST_ASSERT(HC_VM_RESUME == 0x0102U);
+    TEST_ASSERT(HC_IO_REQ_PAGE == 0x0200U);
+    TEST_ASSERT(HC_IO_REQ_DONE == 0x0201U);
     TEST_ASSERT(HC_MOD_IO == 2);
-    TEST_ASSERT(HC_VM_MEM_REGION == 0x87000300UL);
-    TEST_ASSERT(HC_VM_GPA2HPA == 0x87000301UL);
+    TEST_ASSERT(HC_VM_MEM_REGION == 0x0300U);
+    TEST_ASSERT(HC_VM_GPA2HPA == 0x0301U);
     TEST_ASSERT(HC_MOD_MEM == 3);
-    TEST_ASSERT(HC_ID(HC_MOD_VM, 1) == 0x87000101UL);
+    TEST_ASSERT(HC_IRQ_OWNER_QUERY == 0x0401U);
+    TEST_ASSERT(HC_VM_IRQLINE == 0x0402U);
+    TEST_ASSERT(HC_VM_INJECT_MSI == 0x0403U);
+    TEST_ASSERT(HC_NR(HC_MOD_VM, 1) == 0x0101U);
     TEST_ASSERT(HC_EBUSY == -5);
 }
 
@@ -195,7 +199,7 @@ static void test_version(void)
 
     /* Any VM, no arguments used. */
     TEST_ASSERT(hypercall_dispatch(&vm[1], HC_VERSION, (const u64[]){0, 0, 0, 0, 0}, &ret) == HC_OK);
-    TEST_ASSERT(ret == 0x00000004ULL);   /* major<<16 | minor = 0.4 */
+    TEST_ASSERT(ret == 0x00000005ULL);   /* major<<16 | minor = 0.5 (XL-010) */
 }
 
 static void test_io_req_page(void)
@@ -390,8 +394,8 @@ static void test_unknown(void)
 {
     u64 ret = 0;
 
-    TEST_ASSERT(hypercall_dispatch(&vm[0], 0x8700FF00U, (const u64[]){0, 0, 0, 0, 0}, &ret) == HC_ENOSYS);
-    TEST_ASSERT(hypercall_dispatch(&vm[1], 0x8700FF00U, (const u64[]){0, 0, 0, 0, 0}, &ret) == HC_ENOSYS);
+    TEST_ASSERT(hypercall_dispatch(&vm[0], 0xFF00U, (const u64[]){0, 0, 0, 0, 0}, &ret) == HC_ENOSYS);
+    TEST_ASSERT(hypercall_dispatch(&vm[1], 0xFF00U, (const u64[]){0, 0, 0, 0, 0}, &ret) == HC_ENOSYS);
     /* HC_GUEST_DONE never returns, so it is not dispatchable: vmexit.c keeps
      * it before the table (E1). */
     TEST_ASSERT(hypercall_dispatch(&vm[0], HC_GUEST_DONE, (const u64[]){0, 0, 0, 0, 0}, &ret) == HC_ENOSYS);
@@ -564,37 +568,63 @@ static void test_mem_region_per_page(void)
     vm[1].pause_ack[0] = 0;
 }
 
-/* HSM-005: only the Service VM injects, only into a VM that is on, and only
- * an SPI reaches the arch. */
-static void test_inject_irq(void)
+/* XL-010: HC_VM_IRQLINE drives a virq line (low / high / pulse); only the
+ * Service VM, only into a VM that is on, only a line the arch can route.
+ * The retired INJECT_IRQ number and the reserved MSI one answer ENOSYS. */
+static void test_irqline(void)
 {
-    const u64 ok[]    = { 1, 40, 0, 0, 0 };
-    const u64 sgi[]   = { 1, 15, 0, 0, 0 };
-    const u64 high[]  = { 1, 1020, 0, 0, 0 };
-    const u64 nodev[] = { (u64)NR_VMS, 40, 0, 0, 0 };
+    const u64 pulse[] = { 1, 40, HC_IRQLINE_PULSE, 0, 0 };
+    const u64 sgi[]   = { 1, 15, HC_IRQLINE_PULSE, 0, 0 };
+    const u64 over[]  = { 1, 1020, HC_IRQLINE_PULSE, 0, 0 };
+    const u64 nodev[] = { (u64)NR_VMS, 40, HC_IRQLINE_PULSE, 0, 0 };
+    const u64 badop[] = { 1, 40, 3, 0, 0 };
+    const u64 hi41[]  = { 1, 41, HC_IRQLINE_HIGH, 0, 0 };
+    const u64 lo41[]  = { 1, 41, HC_IRQLINE_LOW, 0, 0 };
+    const u64 pu41[]  = { 1, 41, HC_IRQLINE_PULSE, 0, 0 };
+    const u64 hi40[]  = { 1, 40, HC_IRQLINE_HIGH, 0, 0 };
+    const u64 zero[]  = { 0, 0, 0, 0, 0 };
     u64 ret = 0;
     enum vcpu_state save0 = vm[1].vcpu[0].state;
     enum vcpu_state save1 = vm[1].vcpu[1].state;
 
+    TEST_ASSERT(hypercall_dispatch(&vm[0], 0x0400U, pulse, &ret) == HC_ENOSYS);
+    TEST_ASSERT(hypercall_dispatch(&vm[0], HC_VM_INJECT_MSI, zero, &ret) == HC_ENOSYS);
+
     injected_intid = 0;
-    TEST_ASSERT(hypercall_dispatch(&vm[0], HC_VM_INJECT_IRQ, ok, &ret) == HC_OK);
+    TEST_ASSERT(hypercall_dispatch(&vm[0], HC_VM_IRQLINE, pulse, &ret) == HC_OK);
     TEST_ASSERT(injected_intid == 40);
-    TEST_ASSERT(hypercall_dispatch(&vm[1], HC_VM_INJECT_IRQ, ok, &ret) == HC_EPERM);
-    TEST_ASSERT(hypercall_dispatch(&vm[0], HC_VM_INJECT_IRQ, sgi, &ret) == HC_EINVAL);
-    TEST_ASSERT(hypercall_dispatch(&vm[0], HC_VM_INJECT_IRQ, high, &ret) == HC_EINVAL);
-    TEST_ASSERT(hypercall_dispatch(&vm[0], HC_VM_INJECT_IRQ, nodev, &ret) == HC_ENODEV);
+    TEST_ASSERT(hypercall_dispatch(&vm[1], HC_VM_IRQLINE, pulse, &ret) == HC_EPERM);
+    TEST_ASSERT(hypercall_dispatch(&vm[0], HC_VM_IRQLINE, sgi, &ret) == HC_EINVAL);
+    TEST_ASSERT(hypercall_dispatch(&vm[0], HC_VM_IRQLINE, over, &ret) == HC_EINVAL);
+    TEST_ASSERT(hypercall_dispatch(&vm[0], HC_VM_IRQLINE, nodev, &ret) == HC_ENODEV);
+    TEST_ASSERT(hypercall_dispatch(&vm[0], HC_VM_IRQLINE, badop, &ret) == HC_EINVAL);
     /* HV-042: a 64-bit line number is not truncated into a valid one. */
     {
-        const u64 wide[] = { 1, 0x100000028ULL, 0, 0, 0 };
+        const u64 wide[] = { 1, 0x100000028ULL, HC_IRQLINE_PULSE, 0, 0 };
         injected_intid = 0;
-        TEST_ASSERT(hypercall_dispatch(&vm[0], HC_VM_INJECT_IRQ, wide, &ret) == HC_EINVAL);
+        TEST_ASSERT(hypercall_dispatch(&vm[0], HC_VM_IRQLINE, wide, &ret) == HC_EINVAL);
         TEST_ASSERT(injected_intid == 0);
     }
+
+    /* Level: the first HIGH claims 41 as a level line and delivers once;
+     * HIGH again does not; LOW then HIGH delivers again. A pulse on a level
+     * line, or a level op on the edge line 40, is a caller error. */
+    injected_intid = 0;
+    TEST_ASSERT(hypercall_dispatch(&vm[0], HC_VM_IRQLINE, hi41, &ret) == HC_OK);
+    TEST_ASSERT(injected_intid == 41);
+    injected_intid = 0;
+    TEST_ASSERT(hypercall_dispatch(&vm[0], HC_VM_IRQLINE, hi41, &ret) == HC_OK);
+    TEST_ASSERT(injected_intid == 0);
+    TEST_ASSERT(hypercall_dispatch(&vm[0], HC_VM_IRQLINE, lo41, &ret) == HC_OK);
+    TEST_ASSERT(hypercall_dispatch(&vm[0], HC_VM_IRQLINE, hi41, &ret) == HC_OK);
+    TEST_ASSERT(injected_intid == 41);
+    TEST_ASSERT(hypercall_dispatch(&vm[0], HC_VM_IRQLINE, pu41, &ret) == HC_EINVAL);
+    TEST_ASSERT(hypercall_dispatch(&vm[0], HC_VM_IRQLINE, hi40, &ret) == HC_EINVAL);
 
     /* A target with every vCPU off is not a delivery target. */
     vm[1].vcpu[0].state = VCPU_OFF;
     vm[1].vcpu[1].state = VCPU_OFF;
-    TEST_ASSERT(hypercall_dispatch(&vm[0], HC_VM_INJECT_IRQ, ok, &ret) == HC_ENODEV);
+    TEST_ASSERT(hypercall_dispatch(&vm[0], HC_VM_IRQLINE, pulse, &ret) == HC_ENODEV);
     vm[1].vcpu[0].state = save0;   /* later cases expect the authored states */
     vm[1].vcpu[1].state = save1;
 }
@@ -606,7 +636,7 @@ int main(void)
     test_derived_state();
     test_mem_region();
     test_mem_region_per_page();
-    test_inject_irq();
+    test_irqline();
     test_version();
     test_io_req_page();
     test_io_req_done();

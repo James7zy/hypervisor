@@ -22,7 +22,8 @@ fi
 for leak in 'unsigned int x = ESR_EC_MASK;' 'unsigned int intid = 33;' \
             'struct spi_q *q;' 'unsigned int y = INTID_MAX;' 'u64 esr;' \
             'unsigned int z = HC_INTID_X;' 'unsigned int nr_spis;' \
-            'void vm_arch_inject_spi(void);' 'unsigned int w = MAX_INTID;'; do
+            'void vm_arch_inject_spi(void);' 'unsigned int w = MAX_INTID;' \
+            'u32 a = SMCCC_VERSION;' 'void smccc_call(void);'; do
     printf '%s\n' "$leak" > "$tmp/hypervisor/common/leak.c"
     if CC= CPPFLAGS= ARCH_BOUNDARY_ROOT="$tmp/hypervisor" \
         sh scripts/check-arch-boundary.sh >/dev/null 2>&1; then

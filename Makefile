@@ -178,7 +178,7 @@ $(OBJ_DIR)/%.o: hypervisor/%.S
 .SECONDARY: $(SVM_BINS:.bin=.elf)
 svm: $(SVM_BINS)
 
-$(BUILD_DIR)/svm/svm-%.elf: tests/svm/cases/%.c $(SVM_COMMON) tests/svm/svm_lib.h tests/svm/svm_fp.h tests/svm/svm.lds
+$(BUILD_DIR)/svm/svm-%.elf: tests/svm/cases/%.c $(SVM_COMMON) tests/svm/svm_lib.h hypervisor/include/hypercall.h tests/svm/svm_fp.h tests/svm/svm.lds
 	@mkdir -p $(dir $@)
 	$(CC) $(SVM_CFLAGS) -Wl,--no-warn-rwx-segments -T tests/svm/svm.lds \
 	      -o $@ $< $(SVM_COMMON)
@@ -218,7 +218,7 @@ test-qemu-vspi:
 	SVM_BIN=$(VSPI_BUILD_DIR)/vspi/vspi-vm0.bin \
 	SVM_BIN2=$(VSPI_BUILD_DIR)/vspi/vspi-vm1.bin sh tests/run_vspi_test.sh
 
-# HSM-005: HC_VM_INJECT_IRQ delivers a virtual SPI into a bare-metal guest.
+# HSM-005 / XL-010: HC_VM_IRQLINE delivers a virtual SPI into a bare-metal guest.
 IRQINJ_BUILD_DIR ?= build/test-irqinj
 IRQINJ_BINS := $(IRQINJ_BUILD_DIR)/irqinj/irqinj-vm0.bin \
                $(IRQINJ_BUILD_DIR)/irqinj/irqinj-vm1.bin
@@ -270,7 +270,7 @@ XVM_BINS := $(BUILD_DIR)/xvm/xvm-vm0.bin $(BUILD_DIR)/xvm/xvm-vm1.bin
 .SECONDARY: $(XVM_BINS:.bin=.elf)
 xvm: $(XVM_BINS)
 
-$(BUILD_DIR)/xvm/xvm-vm%.elf: tests/svm/cases/xvm.c $(SVM_COMMON) tests/svm/svm_lib.h tests/svm/svm_fp.h tests/svm/svm.lds
+$(BUILD_DIR)/xvm/xvm-vm%.elf: tests/svm/cases/xvm.c $(SVM_COMMON) tests/svm/svm_lib.h hypervisor/include/hypercall.h tests/svm/svm_fp.h tests/svm/svm.lds
 	@mkdir -p $(dir $@)
 	$(CC) $(SVM_CFLAGS) -mgeneral-regs-only -DXVM_ID=$* \
 	      -Wl,--no-warn-rwx-segments -T tests/svm/svm.lds -o $@ $< $(SVM_COMMON)
@@ -296,7 +296,7 @@ XVM2_BINS := $(BUILD_DIR)/xvm2/xvm2-vm0.bin $(BUILD_DIR)/xvm2/xvm2-vm1.bin
 .SECONDARY: $(XVM2_BINS:.bin=.elf)
 xvm2: $(XVM2_BINS)
 
-$(BUILD_DIR)/xvm2/xvm2-vm%.elf: tests/svm/cases/xvm2.c $(SVM_COMMON) tests/svm/svm_lib.h tests/svm/svm.lds
+$(BUILD_DIR)/xvm2/xvm2-vm%.elf: tests/svm/cases/xvm2.c $(SVM_COMMON) tests/svm/svm_lib.h hypervisor/include/hypercall.h tests/svm/svm.lds
 	@mkdir -p $(dir $@)
 	$(CC) $(SVM_CFLAGS) -DXVM_ID=$* \
 	      -Wl,--no-warn-rwx-segments -T tests/svm/svm.lds -o $@ $< $(SVM_COMMON)
@@ -405,7 +405,7 @@ HOST_PAUSE_CONFIRMATION_SRCS := tests/host/pause_confirmation_test.c \
     hypervisor/common/sched/sched.c hypervisor/common/sched/sched_q.c \
     hypervisor/common/vm/vcpu_state.c hypervisor/common/vm/vm.c \
     hypervisor/common/hypercall/hypercall.c hypervisor/common/io/io_req.c \
-    hypervisor/common/irq/intid_owner.c hypervisor/common/irq/virq.c \
+    hypervisor/common/irq/irq_owner.c hypervisor/common/irq/virq.c \
     hypervisor/common/irq/ptdev.c
 
 $(BUILD_DIR)/host/pause_confirmation_test: $(HOST_PAUSE_CONFIRMATION_SRCS) \
@@ -430,7 +430,7 @@ $(BUILD_DIR)/host/vcpu_state_race_test: tests/host/vcpu_state_race_test.c \
 	    tests/host/vcpu_state_race_test.c hypervisor/common/vm/vcpu_state.c
 
 HOST_HCALL_SRCS := tests/host/hypercall_test.c hypervisor/common/hypercall/hypercall.c \
-    hypervisor/common/irq/intid_owner.c hypervisor/common/irq/virq.c \
+    hypervisor/common/irq/irq_owner.c hypervisor/common/irq/virq.c \
     hypervisor/common/irq/ptdev.c \
     hypervisor/common/vm/vm.c hypervisor/common/io/io_req.c
 
@@ -490,13 +490,13 @@ $(BUILD_DIR)/host/insn_decode_test: $(HOST_INSN_DECODE_SRCS) tests/host/host_tes
 	@mkdir -p $(dir $@)
 	$(HOST_CC) $(HOST_TEST_CFLAGS) -Ihypervisor/arch/arm64/vmexit -o $@ $(HOST_INSN_DECODE_SRCS)
 
-HOST_INTID_OWNER_SRCS := tests/host/intid_owner_test.c \
-    hypervisor/common/irq/intid_owner.c
+HOST_IRQ_OWNER_SRCS := tests/host/irq_owner_test.c \
+    hypervisor/common/irq/irq_owner.c
 
-$(BUILD_DIR)/host/intid_owner_test: $(HOST_INTID_OWNER_SRCS) tests/host/host_test.h \
-    hypervisor/include/intid_owner.h
+$(BUILD_DIR)/host/irq_owner_test: $(HOST_IRQ_OWNER_SRCS) tests/host/host_test.h \
+    hypervisor/include/irq_owner.h
 	@mkdir -p $(dir $@)
-	$(HOST_CC) $(HOST_TEST_CFLAGS) -Ihypervisor/include -o $@ $(HOST_INTID_OWNER_SRCS)
+	$(HOST_CC) $(HOST_TEST_CFLAGS) -Ihypervisor/include -o $@ $(HOST_IRQ_OWNER_SRCS)
 
 HOST_IO_REQ_SRCS := tests/host/io_req_test.c hypervisor/common/io/io_req.c
 
@@ -519,11 +519,11 @@ $(BUILD_DIR)/host/virq_test: $(HOST_VIRQ_SRCS) tests/host/host_test.h \
 
 # HV-019/common: the passthrough table on the real virq core and owner table.
 HOST_PTDEV_SRCS := tests/host/ptdev_test.c hypervisor/common/irq/ptdev.c \
-    hypervisor/common/irq/virq.c hypervisor/common/irq/intid_owner.c
+    hypervisor/common/irq/virq.c hypervisor/common/irq/irq_owner.c
 
 $(BUILD_DIR)/host/ptdev_test: $(HOST_PTDEV_SRCS) tests/host/host_test.h \
     hypervisor/include/ptdev.h hypervisor/include/virq.h \
-    hypervisor/include/intid_owner.h hypervisor/include/vm.h
+    hypervisor/include/irq_owner.h hypervisor/include/vm.h
 	@mkdir -p $(dir $@)
 	$(HOST_CC) $(HOST_TEST_CFLAGS) -Ihypervisor/arch/x86/include \
 	    -DCONFIG_NR_CPUS=1 -DCONFIG_NR_VMS=3 -o $@ $(HOST_PTDEV_SRCS)
@@ -533,7 +533,7 @@ $(BUILD_DIR)/host/vcpu_stats_test: $(HOST_VCPU_STATS_SRCS) tests/host/host_test.
 	@mkdir -p $(dir $@)
 	$(HOST_CC) $(HOST_TEST_CFLAGS) -Ihypervisor/arch/arm64/vmexit -o $@ $(HOST_VCPU_STATS_SRCS)
 
-host-test: $(BUILD_DIR)/host/pause_confirmation_test $(BUILD_DIR)/host/data_abort_test $(BUILD_DIR)/host/host_test $(BUILD_DIR)/host/sched_test $(BUILD_DIR)/host/vcpu_state_race_test $(BUILD_DIR)/host/hypercall_test $(BUILD_DIR)/host/s2_test $(BUILD_DIR)/host/stage2_build_linux_test $(BUILD_DIR)/host/stage2_build_svm_test $(BUILD_DIR)/host/insn_decode_test $(BUILD_DIR)/host/io_req_test $(BUILD_DIR)/host/intid_owner_test $(BUILD_DIR)/host/vcpu_stats_test $(BUILD_DIR)/host/virq_test $(BUILD_DIR)/host/ptdev_test
+host-test: $(BUILD_DIR)/host/pause_confirmation_test $(BUILD_DIR)/host/data_abort_test $(BUILD_DIR)/host/host_test $(BUILD_DIR)/host/sched_test $(BUILD_DIR)/host/vcpu_state_race_test $(BUILD_DIR)/host/hypercall_test $(BUILD_DIR)/host/s2_test $(BUILD_DIR)/host/stage2_build_linux_test $(BUILD_DIR)/host/stage2_build_svm_test $(BUILD_DIR)/host/insn_decode_test $(BUILD_DIR)/host/io_req_test $(BUILD_DIR)/host/irq_owner_test $(BUILD_DIR)/host/vcpu_stats_test $(BUILD_DIR)/host/virq_test $(BUILD_DIR)/host/ptdev_test
 	$(BUILD_DIR)/host/pause_confirmation_test
 	$(BUILD_DIR)/host/data_abort_test
 	$(BUILD_DIR)/host/host_test
@@ -545,7 +545,7 @@ host-test: $(BUILD_DIR)/host/pause_confirmation_test $(BUILD_DIR)/host/data_abor
 	$(BUILD_DIR)/host/stage2_build_svm_test
 	$(BUILD_DIR)/host/insn_decode_test
 	$(BUILD_DIR)/host/io_req_test
-	$(BUILD_DIR)/host/intid_owner_test
+	$(BUILD_DIR)/host/irq_owner_test
 	$(BUILD_DIR)/host/vcpu_stats_test
 	$(BUILD_DIR)/host/virq_test
 	$(BUILD_DIR)/host/ptdev_test
@@ -745,7 +745,7 @@ test-qemu-serror:
 S2BOUNDS_BUILD_DIR := build/test-s2bounds
 S2BOUNDS_BINS := $(addprefix $(S2BOUNDS_BUILD_DIR)/svm/svm-s2bounds-,0.bin 1.bin 2.bin 3.bin)
 
-$(BUILD_DIR)/svm/svm-s2bounds-%.elf: tests/svm/cases/s2bounds.c $(SVM_COMMON) tests/svm/svm_lib.h tests/svm/svm.lds
+$(BUILD_DIR)/svm/svm-s2bounds-%.elf: tests/svm/cases/s2bounds.c $(SVM_COMMON) tests/svm/svm_lib.h hypervisor/include/hypercall.h tests/svm/svm.lds
 	@mkdir -p $(dir $@)
 	$(CC) $(SVM_CFLAGS) -DS2_BOUNDS_PROBE=$* -Wl,--no-warn-rwx-segments \
 	    -T tests/svm/svm.lds -o $@ $< $(SVM_COMMON)
@@ -781,7 +781,7 @@ test-x86-stub:
 S2PERM_BUILD_DIR := build/test-s2perm
 S2PERM_BINS := $(addprefix $(S2PERM_BUILD_DIR)/svm/svm-s2perm-,0.bin 1.bin)
 
-$(BUILD_DIR)/svm/svm-s2perm-%.elf: tests/svm/cases/s2perm.c $(SVM_COMMON) tests/svm/svm_lib.h tests/svm/s2perm.lds
+$(BUILD_DIR)/svm/svm-s2perm-%.elf: tests/svm/cases/s2perm.c $(SVM_COMMON) tests/svm/svm_lib.h hypervisor/include/hypercall.h tests/svm/s2perm.lds
 	@mkdir -p $(dir $@)
 	$(CC) $(SVM_CFLAGS) -mgeneral-regs-only -DS2PERM_PROBE=$* -Wl,--no-warn-rwx-segments \
 	    -T tests/svm/s2perm.lds -o $@ $< $(SVM_COMMON)

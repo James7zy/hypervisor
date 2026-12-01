@@ -7,7 +7,7 @@
  */
 #include <ptdev.h>
 #include <virq.h>
-#include <intid_owner.h>
+#include <irq_owner.h>
 #include <vm.h>
 #include "host_test.h"
 
@@ -79,26 +79,26 @@ static void setup(void)
         vm[i] = (struct vm){ .id = i };
         virq_init(&vm[i]);
     }
-    intid_owner_reset();
-    TEST_ASSERT(intid_owner_claim(33, INTID_OWNER_HYP, 0) == 0);
+    irq_owner_reset();
+    TEST_ASSERT(irq_owner_claim(33, IRQ_OWNER_HYP, 0) == 0);
 }
 
 static void test_assign_rejects(void)
 {
     struct vm *m = &vm[1];
 
-    TEST_ASSERT(ptdev_assign(m, INTID_OWNER_MAX, 40, true) != 0);
+    TEST_ASSERT(ptdev_assign(m, IRQ_OWNER_MAX, 40, true) != 0);
     TEST_ASSERT(ptdev_assign(m, 33, 40, true) != 0);          /* EL2's own */
     /* A virq the arch cannot route: the physical claim is rolled back. */
     TEST_ASSERT(ptdev_assign(m, 100, 20, true) != 0);
-    TEST_ASSERT(intid_owner_query(100) == INTID_OWNER_UNASSIGNED);
+    TEST_ASSERT(irq_owner_query(100) == IRQ_OWNER_UNASSIGNED);
     /* A line the device model already drives belongs to it. */
     TEST_ASSERT(virq_pulse(m, 45, VIRQ_SRC_DM) == 0);
     TEST_ASSERT(ptdev_assign(m, 100, 45, true) != 0);
-    TEST_ASSERT(intid_owner_query(100) == INTID_OWNER_UNASSIGNED);
+    TEST_ASSERT(irq_owner_query(100) == IRQ_OWNER_UNASSIGNED);
     /* HV-019/ARM: the arch refuses the source: both claims rolled back. */
     TEST_ASSERT(ptdev_assign(m, 999, 46, true) != 0);
-    TEST_ASSERT(intid_owner_query(999) == INTID_OWNER_UNASSIGNED);
+    TEST_ASSERT(irq_owner_query(999) == IRQ_OWNER_UNASSIGNED);
     TEST_ASSERT(virq_claim(m, 46, VIRQ_SRC_DM, false) == 0);
     TEST_ASSERT(bind_n == 0 && unbind_n == 0);
 }
@@ -107,13 +107,13 @@ static void test_assign(void)
 {
     TEST_ASSERT(ptdev_assign(&vm[1], 100, 40, true) == 0);
     TEST_ASSERT(bind_n == 1);
-    TEST_ASSERT(intid_owner_query(100) == owner_word(INTID_OWNER_USER_VM, 1));
+    TEST_ASSERT(irq_owner_query(100) == owner_word(IRQ_OWNER_USER_VM, 1));
     TEST_ASSERT(ptdev_assign(&vm[0], 101, 41, true) == 0);
-    TEST_ASSERT(intid_owner_query(101) == owner_word(INTID_OWNER_SERVICE, 0));
+    TEST_ASSERT(irq_owner_query(101) == owner_word(IRQ_OWNER_SERVICE, 0));
     /* One physical source, one binding; one virq, one source. */
     TEST_ASSERT(ptdev_assign(&vm[2], 100, 50, true) != 0);
     TEST_ASSERT(ptdev_assign(&vm[1], 102, 40, false) != 0);
-    TEST_ASSERT(intid_owner_query(102) == INTID_OWNER_UNASSIGNED);
+    TEST_ASSERT(irq_owner_query(102) == IRQ_OWNER_UNASSIGNED);
     /* The device model may not drive a passthrough line. */
     TEST_ASSERT(virq_pulse(&vm[1], 40, VIRQ_SRC_DM) != 0);
     TEST_ASSERT(raised_n == 1);          /* only test_assign_rejects' pulse */
@@ -179,7 +179,7 @@ static void test_release(void)
     TEST_ASSERT(hw_eoi_n == 0);
     /* ...the arch quiesces it instead (HV-019/ARM). */
     TEST_ASSERT(unbind_n == 1 && unbind_phys == 100);
-    TEST_ASSERT(intid_owner_query(100) == INTID_OWNER_UNASSIGNED);
+    TEST_ASSERT(irq_owner_query(100) == IRQ_OWNER_UNASSIGNED);
     raised_n = 0;
     TEST_ASSERT(!ptdev_irq(100));
     TEST_ASSERT(raised_n == 0);
@@ -207,7 +207,7 @@ static void test_full(void)
         n++;
     TEST_ASSERT(n == PTDEV_MAX - 2U);
     /* The refused one left nothing claimed behind. */
-    TEST_ASSERT(intid_owner_query(300U + n) == INTID_OWNER_UNASSIGNED);
+    TEST_ASSERT(irq_owner_query(300U + n) == IRQ_OWNER_UNASSIGNED);
     TEST_ASSERT(virq_claim(m, 300U + n, VIRQ_SRC_DM, false) == 0);
     /* Releasing one frees its slot. */
     TEST_ASSERT(ptdev_release(m, 300) == 0);

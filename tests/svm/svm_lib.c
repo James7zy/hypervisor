@@ -43,7 +43,7 @@ unsigned long svm_hvc4(unsigned long x0, unsigned long x1,
 
 void svm_done(unsigned long result)
 {
-    svm_hvc(HC_GUEST_DONE, result);
+    svm_hvc(SVM_HC(HC_GUEST_DONE), result);
     for (;;)
         __asm__ volatile("wfi");
 }

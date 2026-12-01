@@ -109,7 +109,7 @@ static unsigned long self_vmid(void)
     int probe;
 
     for (probe = 0; probe < PROBE_VMS; probe++) {
-        long rc = (long)hvc2(HC_VM_QUERY, (unsigned long)probe, &x1);
+        long rc = (long)hvc2(SVM_HC(HC_VM_QUERY), (unsigned long)probe, &x1);
 
         if (rc == HC_ENODEV)
             break;
@@ -140,14 +140,14 @@ void SVM_ENTRY _start(void)
         int all_free = 1;
         u64 probe;
 
-        rc = (long)hvc2(HC_IO_REQ_PAGE, 0UL, &ipa0);
+        rc = (long)hvc2(SVM_HC(HC_IO_REQ_PAGE), 0UL, &ipa0);
         mark(self);
         svm_puts("page0 rc=");
         put_sdec(rc);
         svm_puts("\n");
         expect(rc == 0L, "page0 rc");
 
-        rc = (long)hvc2(HC_IO_REQ_PAGE, 1UL, &ipa1);
+        rc = (long)hvc2(SVM_HC(HC_IO_REQ_PAGE), 1UL, &ipa1);
         mark(self);
         svm_puts("page1 rc=");
         put_sdec(rc);
@@ -189,7 +189,7 @@ void SVM_ENTRY _start(void)
         }
         expect(probe == 0x1122334455667788UL, "rw ok");
 
-        rc = (long)hvc2(HC_IO_REQ_PAGE, (unsigned long)PROBE_VMS, &x1);
+        rc = (long)hvc2(SVM_HC(HC_IO_REQ_PAGE), (unsigned long)PROBE_VMS, &x1);
         mark(self);
         svm_puts("bad vmid rc=");
         put_sdec(rc);
@@ -197,14 +197,14 @@ void SVM_ENTRY _start(void)
         expect(rc == HC_ENODEV, "bad vmid rc");
     } else {
         /* A plain guest must not learn any io_req page GPA. */
-        rc = (long)hvc2(HC_IO_REQ_PAGE, 0UL, &x1);
+        rc = (long)hvc2(SVM_HC(HC_IO_REQ_PAGE), 0UL, &x1);
         mark(self);
         svm_puts("page0 rc=");
         put_sdec(rc);
         svm_puts("\n");
         expect(rc == HC_EPERM, "guest page0 rc");
 
-        rc = (long)hvc2(HC_IO_REQ_PAGE, 1UL, &x1);
+        rc = (long)hvc2(SVM_HC(HC_IO_REQ_PAGE), 1UL, &x1);
         mark(self);
         svm_puts("page1 rc=");
         put_sdec(rc);

@@ -105,6 +105,16 @@ static void test_route(void)
     TEST_ASSERT(virq_pulse(m, 61, VIRQ_SRC_NONE) != 0);   /* NONE never injects */
     TEST_ASSERT(virq_pulse(m, 61, VIRQ_SRC_PTDEV) != 0);  /* PTDEV claims via assign */
     TEST_ASSERT(virq_claim(m, 61, VIRQ_SRC_DM, false) == 0);
+    /* XL-010: an unclaimed line is claimed as a LEVEL line by the first
+     * source that drives its level -- but never by PTDEV (ptdev_assign). */
+    TEST_ASSERT(virq_set_level(m, 62, VIRQ_SRC_PTDEV, true) != 0);
+    TEST_ASSERT(virq_set_level(m, 62, VIRQ_SRC_NONE, true) != 0);
+    TEST_ASSERT(virq_set_level(m, 20, VIRQ_SRC_DM, true) != 0);  /* unroutable */
+    TEST_ASSERT(virq_set_level(m, 62, VIRQ_SRC_DM, true) == 0);
+    TEST_ASSERT(raised_n == 1 && raised_virq == 62);
+    TEST_ASSERT(virq_pulse(m, 62, VIRQ_SRC_DM) != 0);             /* level now */
+    TEST_ASSERT(virq_set_level(m, 62, VIRQ_SRC_VUART, false) != 0);
+    raised_n = 0;
 }
 
 static void test_edge(void)
