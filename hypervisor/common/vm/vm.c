@@ -50,6 +50,15 @@ void vm_init(void)
             }
         }
 
+        /* HSM-007: the io_req upcall line is the hypervisor's own, so neither
+         * the device model nor a passthrough binding can take it over. */
+        if (cfg->upcall_irq != 0U &&
+            virq_claim(m, cfg->upcall_irq, VIRQ_SRC_HV, false) != 0) {
+            printk("[hv] BUG: vm[%u] upcall line %u not claimable\n",
+                   (unsigned)vmi, (unsigned)cfg->upcall_irq);
+            cpu_arch_halt();
+        }
+
         /* Every vCPU knows its VM and its VM-local index; vcpu[1+]'s regs are
          * authored later when the guest powers it on (arm64: PSCI CPU_ON).
          * All vCPUs start OFF (zero-init, restated for clarity); vcpu[0] is
@@ -122,6 +131,15 @@ u32 vm_online_vcpus(const struct vm *v)
 bool vm_any_vcpu_on(const struct vm *v)
 {
     return vm_online_vcpus(v) != 0U;
+}
+
+/* HSM-007: tell the Service VM a new io_req is waiting -- one edge on its
+ * upcall line (ACRN's upcall vector). */
+void vm_service_upcall(void)
+{
+    for (u32 i = 0; i < (u32)NR_VMS; i++)
+        if (vm_is_service(&vm[i]) && vm[i].config->upcall_irq != 0U)
+            (void)virq_pulse(&vm[i], vm[i].config->upcall_irq, VIRQ_SRC_HV);
 }
 
 bool vm_is_service(const struct vm *v)

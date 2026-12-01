@@ -8,6 +8,7 @@
  */
 #define BOARD_UART_BASE        0x000003F8UL   /* COM1 (I/O port, placeholder) */
 #define BOARD_PL011_IRQ        4U             /* COM1 IRQ */
+#define BOARD_HSM_UPCALL_IRQ   0U             /* no io_req upcall until AMD-DM */
 
 #define BOARD_SVM_ENTRY        0x00200000UL
 #define BOARD_SVM_MEM_BASE     0x00200000UL

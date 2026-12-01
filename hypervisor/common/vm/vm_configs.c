@@ -11,6 +11,8 @@
 
 /* Every VM's console: the PL011 window and SPI the guest DTS describes. */
 #define VM_VUART_CONFIG .vuart_base = BOARD_UART_BASE, .vuart_irq = BOARD_PL011_IRQ
+/* HSM-007/ARM: the Service VM (VM0) is told of a new io_req on this line. */
+#define VM_SERVICE_UPCALL .upcall_irq = BOARD_HSM_UPCALL_IRQ
 
 #ifdef CONFIG_GUEST_SVM
 const struct vm_config vm_configs[NR_VMS] = {
@@ -35,7 +37,7 @@ const struct vm_config vm_configs[NR_VMS] = {
     [0] = { .vmid = 1, .entry = BOARD_SVM_ENTRY, .mem_base = BOARD_SVM_MEM_BASE,
             .ram_pa = BOARD_SVM_MEM_BASE, .mem_size = BOARD_SVM_MEM_SIZE,
             .bootinfo_ipa = 0, .vcpu_pcpu = {0, 0},
-            VM_VUART_CONFIG },
+            VM_VUART_CONFIG, VM_SERVICE_UPCALL },
 #else
     [0] = { .vmid = 1, .entry = BOARD_SVM_ENTRY, .mem_base = BOARD_SVM_MEM_BASE,
             .ram_pa = BOARD_SVM_MEM_BASE, .mem_size = BOARD_SVM_MEM_SIZE,
@@ -44,7 +46,7 @@ const struct vm_config vm_configs[NR_VMS] = {
             /* XL-003/ARM: each VM owns one virtio-mmio page (s2bounds 3). */
             .dev_win = { { BOARD_VIRTIO_MMIO_BASE, 0x1000 } },
 #endif
-            VM_VUART_CONFIG },
+            VM_VUART_CONFIG, VM_SERVICE_UPCALL },
 #endif
 #if CONFIG_NR_VMS > 1
     /*
@@ -82,7 +84,7 @@ const struct vm_config vm_configs[NR_VMS] = {
             .mem_base = BOARD_LINUX_RAM_IPA, .ram_pa = BOARD_LINUX_RAM_PA,
             .mem_size = BOARD_LINUX_RAM_SIZE, .bootinfo_ipa = BOARD_LINUX_DTB_IPA,
             .vcpu_pcpu = {0, 1},
-            VM_VUART_CONFIG },
+            VM_VUART_CONFIG, VM_SERVICE_UPCALL },
 #if CONFIG_NR_VMS > 1
     /*
      * VM1's Linux guest: SAME guest-visible IPA map as VM0 (entry/mem_base/

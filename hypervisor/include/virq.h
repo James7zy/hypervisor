@@ -23,6 +23,7 @@ struct vm;
 #define VIRQ_SRC_VUART 1U
 #define VIRQ_SRC_DM    2U   /* the Service VM's device model (hypercall) */
 #define VIRQ_SRC_PTDEV 3U   /* a passed-through physical interrupt */
+#define VIRQ_SRC_HV    4U   /* the hypervisor itself: the io_req upcall */
 
 struct virq_line {
     u8 owner;

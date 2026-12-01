@@ -34,6 +34,7 @@ struct vm_config {
                               UART (dm/vuart.c); same in every VM (unified
                               guest address map, ADR-0014) */
     u32       vuart_irq;   /* virtual INTID the vuart raises in this VM */
+    u32       upcall_irq;  /* HSM-007: virq line for io_req upcalls (0 = none) */
     struct vm_dev_window dev_win[VM_MAX_DEV_WIN];   /* authorized devices */
 };
 
