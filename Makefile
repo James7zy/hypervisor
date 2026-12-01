@@ -884,12 +884,14 @@ hsm:
 DM_BUILD_DIR := build/dm
 DM_SRCS := devicemodel/core/main.c devicemodel/core/dm.c devicemodel/core/vmmapi.c \
     devicemodel/core/mem.c devicemodel/hw/testdev.c devicemodel/core/virtio.c \
-    third_party/acrn/devicemodel/virtio_vq.c devicemodel/hw/virtio_mmio.c
+    third_party/acrn/devicemodel/virtio_vq.c devicemodel/hw/virtio_mmio.c \
+    devicemodel/hw/virtio_console.c
 
 .PHONY: dm
 dm: $(DM_SRCS) devicemodel/include/dm.h devicemodel/include/vmmapi.h \
     devicemodel/include/mem.h devicemodel/include/virtio.h \
-    devicemodel/include/virtio_mmio.h guest/hsm/hsm_uapi.h
+    devicemodel/include/virtio_mmio.h devicemodel/include/virtio_console.h \
+    guest/hsm/hsm_uapi.h
 	@mkdir -p $(DM_BUILD_DIR)
 	$(CROSS_COMPILE_arm64)gcc -static -O2 -s -Wall -Wextra -Werror \
 	    -Idevicemodel/include -Iguest/hsm -o $(DM_BUILD_DIR)/hyper-dm $(DM_SRCS)

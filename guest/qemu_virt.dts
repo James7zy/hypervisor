@@ -126,6 +126,15 @@
         interrupts = <0 65 1>;
         dma-coherent;
     };
+
+    /* DM-007: the device model's virtio-console (hyper-dm --vcon), the next
+     * 0x200 slot, line 98 = SPI 66. */
+    virtio_mmio@b000200 {
+        compatible = "virtio,mmio";
+        reg = <0x00000000 0x0b000200 0x00000000 0x00000200>;
+        interrupts = <0 66 1>;
+        dma-coherent;
+    };
 #endif
 
     apb_clk: apb-clk {

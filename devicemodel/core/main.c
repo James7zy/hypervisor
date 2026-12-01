@@ -7,6 +7,11 @@
 #include <stdlib.h>
 #include <string.h>
 #include "dm.h"
+#include "virtio_console.h"
+
+/* DM-007: VM1's second virtio-mmio slot (its device tree carries the node). */
+#define VCON_IPA  0x0b000200ULL
+#define VCON_IRQ  98U           /* SPI 66 */
 
 static volatile sig_atomic_t stop_requested;
 
@@ -18,7 +23,7 @@ static void on_signal(int sig)
 
 static int usage(void)
 {
-    fprintf(stderr, "usage: hyper-dm --vmid N [--test-dev]\n");
+    fprintf(stderr, "usage: hyper-dm --vmid N [--test-dev] [--vcon]\n");
     return 2;
 }
 
@@ -32,10 +37,18 @@ int main(int argc, char **argv)
     long vmid;
     int rc;
 
-    int test_dev = argc == 4 && strcmp(argv[3], "--test-dev") == 0;
+    int test_dev = 0, vcon = 0;
 
-    if ((argc != 3 && !test_dev) || strcmp(argv[1], "--vmid") != 0)
+    if (argc < 3 || strcmp(argv[1], "--vmid") != 0)
         return usage();
+    for (int i = 3; i < argc; i++) {
+        if (strcmp(argv[i], "--test-dev") == 0 && !test_dev)
+            test_dev = 1;
+        else if (strcmp(argv[i], "--vcon") == 0 && !vcon)
+            vcon = 1;
+        else
+            return usage();
+    }
     errno = 0;
     vmid = strtol(argv[2], &end, 10);
     if (errno != 0 || end == argv[2] || *end != '\0' || vmid < 0 || vmid > 0xFFFF)
@@ -63,9 +76,10 @@ int main(int argc, char **argv)
     rc = (ver & 0xFFFFU) >= 1 ? vm_setup_memory(&ctx) : -ENODEV;
     if (rc != 0 && rc != -ENODEV)
         fprintf(stderr, "dm: vm%ld guest RAM: %s\n", vmid, strerror(-rc));
-    int setup_failed = test_dev && testdev_init(&ctx) != 0;
+    int setup_failed = (test_dev && testdev_init(&ctx) != 0) ||
+                       (vcon && virtio_console_init(&ctx, VCON_IPA, VCON_IRQ) != 0);
     if (setup_failed) {
-        fprintf(stderr, "dm: test device registration failed\n");
+        fprintf(stderr, "dm: device registration failed\n");
         stop_requested = 1;     /* dm_run stops the consumer and returns */
     }
 
@@ -75,6 +89,14 @@ int main(int argc, char **argv)
         rc = 0;
     } else if (rc != 0) {
         fprintf(stderr, "dm: vm%ld io_req loop: %s\n", vmid, strerror(-rc));
+    }
+    if (vcon) {
+        unsigned long long tx, rx, dropped;
+        virtio_console_counts(&tx, &rx, &dropped);
+        printf("dm: vm%ld hvc0 tx %llu rx %llu", vmid, tx, rx);
+        if (dropped)
+            printf(" dropped %llu", dropped);
+        printf("\n");
     }
     vm_close(&ctx);
     printf("dm: vm%ld stopped, io_req %llu unhandled %llu hsm %llu\n", vmid,
