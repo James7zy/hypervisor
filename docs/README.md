@@ -24,9 +24,11 @@
 2. [`reference/arm/current-architecture.md`](reference/arm/current-architecture.md) —
    **当前实现**：双 VM 静态分区、arch 钩子、对象归属、启动与控制台时序。
 3. [Linear Hyper 项目](https://linear.app/jamestam/project/hyper-4cbc13150332) —
-   **唯一的路线图**：4 个能力面里程碑（CPU/内存/中断/设备）+ 56 条需求，执行顺序见
-   项目描述里的 H1 → H2 → S1 → D1。仓库里的 `M0`–`M16` 只是**历史命名**（ADR/spec/devlog
-   文件名，且经过一次重排：文件名里的 M5 = 现在的 M10），不是计划；当前进度对应 `HV-003`。
+   **唯一的路线图**：8 个里程碑对应 ACRN HLD 章节；执行顺序看 `Batch` 标签（HV-Core、
+   HSM-Core、DM-Core…）和项目描述里唯一的一行“执行顺序”；需要分架构实现的能力用父票 +
+   子票（`HV-042/通用`、`HV-042/ARM`，以后加 `/AMD`、`/Intel`）。仓库里的 `M0`–`M16`
+   只是**历史命名**（ADR/spec/devlog 文件名，且经过一次重排：文件名里的 M5 = 现在的 M10），
+   不是计划；当前进度看 Linear。
 4. [`reference/arm/target-architecture.md`](reference/arm/target-architecture.md) —
    **目标形态**（ACRN 模型）与当前实现的差距。
 5. [`CLAUDE.md`](../CLAUDE.md) — 修改代码时遵守的边界、构建约束和已知缺陷。

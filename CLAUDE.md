@@ -61,7 +61,9 @@ Architecture docs must use Mermaid: sequence, class and module-relationship diag
 ## Project
 
 A research Type-1 multi-architecture hypervisor: ARM64 (AArch64) first, on QEMU `virt` and later
-RK3588, with AMD/Intel x86-64 (AMD SVM / Intel VT-x) as the second architecture. Only ARM64 runs
+RK3588. The end goal is full feature parity on ARM64, AMD (SVM/NPT) and Intel (VT-x): Service VM,
+HSM, user-space DM, virtio and passthrough on all three. Priority is ARM64 > AMD > Intel; the Intel
+backend comes last and mostly ports ACRN's `arch/x86` code. RISC-V is out of scope. Only ARM64 runs
 today; `arch/x86/` is a link-check stub. Inspired by ACRN, Xvisor and bao; the directory layout
 mirrors ACRN's `hypervisor/`.
 
@@ -71,9 +73,11 @@ merged into `dev`, gates green, milestone acceptance still open. The long-term t
 is the full ACRN model (Service VM + userspace Device Model).
 
 **The roadmap lives only in Linear**:
-[Hyper project](https://linear.app/jamestam/project/hyper-4cbc13150332) — 4 capability
-milestones (CPU / 内存 / 中断 / 设备) over a 56-item requirement list, executed in the
-H1 → H2 → S1 → D1 order recorded in the project description. Do not restate or re-plan
+[Hyper project](https://linear.app/jamestam/project/hyper-4cbc13150332) — 8 milestones
+aligned with the ACRN HLD chapters. Execution order comes from the `Batch` labels (HV-Core,
+HSM-Core, DM-Core, …), written once as an order line in the project description. Work that
+differs per architecture lives on sub-issues (`HV-042/通用`, `HV-042/ARM`, later `/AMD`,
+`/Intel`) under an umbrella parent issue. Do not restate or re-plan
 the roadmap in this repo; track progress there, not here.
 
 **Each unit of work ends with a Linear sync** (user direction, 2026-11-07): after a slice,
