@@ -57,6 +57,11 @@ Service VM 用户态分配的页提供，经新的 HSM ioctl 固定并登记进�
 - 回滚失败时页仍记在该 VM 名下（不再登记新段），之后的 DESTROY 成功时照常释放。
 - 规则 7 的开销：gate 计时两轮 128 MB 共约 1.4 s（见片 B 报告），逐页映射在此规模下不是瓶颈。
 
+## DM-004/ARM 修订（2026-12-02）
+
+规则 2 的“布局归 DM-004/ARM”已落地：VM2 的布局与设备树由 DM 在运行期给出（[[0039-dm-builds-arm-guest-device-tree]]），
+`vm_configs[2]` 仍决定入口与 `x0`，两者由 host 测试保持相等；镜像装载仍归 DM-002/ARM。
+
 ## 设计模式
 
 - 选用：一个配置判别量（ACRN `load_order`）；回滚复用 MEM_REGION 已有的全有或全无，加 HSM 的段列表。

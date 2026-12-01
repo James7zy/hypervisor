@@ -431,7 +431,8 @@ flowchart LR
 | 层 | 文件 | 职责 |
 |---|---|---|
 | vmmapi | `devicemodel/core/vmmapi.c` | HSM ioctl 的唯一调用处（ABI major 检查、ATTACH/WAIT/COMPLETE/STOP、`vm_set_gsi_irq`、`paddr_guest2host`；ADR-0038 起 `vm_create / vm_run / vm_pause / vm_destroy / vm_query` 与 `SET_MEMSEG`（`'H'` 22）） |
-| 拉起测试 | `devicemodel/core/launch.c` | `--launch-test`：创建 post-launched 的 VM2、给它 128 MB、写最小 guest、启动、在自己缓冲区里等魔数、销毁（ADR-0038） |
+| 拉起测试 | `devicemodel/core/launch.c` | `--launch-test`：创建 post-launched 的 VM2、给它 128 MB、写最小 guest 与设备树、启动、在自己缓冲区里等魔数并核对 guest 在 `x0` 读到的是 DM 的 DTB、销毁（ADR-0038、ADR-0039） |
+| guest 布局与设备树 | `devicemodel/arch/arm64/guest_layout.h`、`fdt.c` | DM 拉起的 ARM guest 的 IPA 布局；只写的 FDT Builder，节点与 `qemu_virt.dts`（`HV_VM=2`）相同，memory 节点是 DM 给的 RAM；与 `vm_configs[2]`、`board.h`、DTS 的一致性由 host 测试守住（ADR-0039） |
 | 主循环 | `devicemodel/core/dm.c`、`main.c` | 单线程取请求、分发、交还；信号停止时先服务完欠着的请求 |
 | 区间表 | `devicemodel/core/mem.c` | ACRN `register_mem`/`emulate_mem`；整段访问落在区间内才分发，否则空总线 |
 | virtio 核心 | `devicemodel/core/virtio.c`、`third_party/acrn/devicemodel/virtio_vq.c` | 状态、feature 协商、队列启用；split ring（vendor 自 ACRN，补 arm64 屏障） |
