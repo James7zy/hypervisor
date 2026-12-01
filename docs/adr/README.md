@@ -140,3 +140,4 @@ was first described in a spec. ADRs are the durable, indexed source of truth for
 | [0035](0035-abi-v1-freeze.md) | 公共 ABI v1 冻结：版本号与兼容规则 | Accepted (H-158);修订 0022 |
 | [0036](0036-service-vm-maps-static-user-vm-ram.md) | Service VM 映射静态 User VM 的 RAM（对端 RAM 窗口） | Accepted (H-246) |
 | [0037](0037-vm-lifecycle-state-machine.md) | VM 生命周期状态机：槽位、三个状态与生命周期锁 | Accepted (H-227) |
+| [0038](0038-dm-launched-vm-ram-from-service-vm.md) | DM 拉起的 VM：槽位启动方式与 Service VM 提供的 RAM | Accepted (H-239) |

@@ -3,6 +3,12 @@
 > **本文是当前实现的入口。** 描述已经落地并在 QEMU 中验证过的东西：两个 Linux VM，
 > 每个 VM 两个 vCPU，EL2 拥有物理控制台和调试 shell；以及 arch 边界重构（ADR-0015）之后的模块划分。
 >
+> **DM-004/通用 片 A 修订（2026-12-02，ADR-0038）**：Linux profile 有三个 VM 槽位。VM0（Service VM）768 MB、
+> VM1 静态 256 MB，二者照旧共享 pCPU0/1；VM2 是 **post-launched**（`vm_config.load_order`）：启动时 EMPTY、
+> 没有 RAM 分区（Stage-2 不映射 RAM），vCPU 亲和 pCPU2/3，由 DM 经 HSM 创建并提供 RAM（窗口 `0x4000_0000` + 128 MB）。
+> `HC_VM_MEM_REGION` 的目标：CREATED（从未运行）可以直接改；STARTED 须已暂停且静默；EMPTY 返回 EINVAL；
+> post-launched 目标的 MAP 必须落在其 RAM 窗口内。
+>
 > **M11 片 C 修订（2026-11-04）**：Linux 演示拓扑为 2×2-on-2——两个 VM 的 vCPU0 共享 pCPU0、
 > vCPU1 共享 pCPU1（`vcpu_pcpu = {0, 1}`），协作式轮转（WFI 让出），pCPU2/3 空闲（`-smp 4`
 > 保留）。跨 VM 切换保存 EL1 集、vGIC、vtimer 与 FP/SIMD（ADR-0019/0020）。下文 §1–§7 的
