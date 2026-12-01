@@ -52,34 +52,30 @@ struct hv_hsm_mem_check {
 };
 #define HV_HSM_IOCTL_MEM_CHECK _IOWR(HV_HSM_IOCTL_MAGIC, 9, struct hv_hsm_mem_check)
 
-/* HSM-005: inject a virtual SPI (32..1019) into the target's vCPU0. */
-struct hv_hsm_inject_irq {
+/* XL-010: drive virq line `virq` of `vmid` (the target's line number; the
+ * hypervisor maps it to its interrupt controller) -- ACRN set_irqline.
+ * Replaces the 0.4 INJECT_IRQ, which took a GIC SPI number. */
+struct hv_hsm_irqline {
     unsigned int vmid;
-    unsigned int intid;
+    unsigned int virq;
+    unsigned int op;        /* HV_HSM_IRQLINE_* */
+    unsigned int pad;
 };
-#define HV_HSM_IOCTL_INJECT_IRQ _IOW(HV_HSM_IOCTL_MAGIC, 10, struct hv_hsm_inject_irq)
+#define HV_HSM_IRQLINE_LOW   0U
+#define HV_HSM_IRQLINE_HIGH  1U
+#define HV_HSM_IRQLINE_PULSE 2U
+#define HV_HSM_IOCTL_SET_IRQLINE _IOW(HV_HSM_IOCTL_MAGIC, 10, struct hv_hsm_irqline)
 
-/* XL-004: who owns a physical INTID (0 = unassigned, 1 = EL2, 2 = Service,
- * 3 = user VM with `vmid` valid). */
-struct hv_hsm_intid_query {
-    unsigned int       intid;
+/* XL-004: who owns a physical interrupt (0 = unassigned, 1 = EL2,
+ * 2 = Service, 3 = user VM with `vmid` valid). */
+struct hv_hsm_irq_owner {
+    unsigned int       irq;
     unsigned int       owner;
     unsigned int       vmid;
     unsigned int       pad;
 };
-#define HV_HSM_IOCTL_INTID_QUERY _IOWR(HV_HSM_IOCTL_MAGIC, 11, struct hv_hsm_intid_query)
+#define HV_HSM_IOCTL_IRQ_OWNER _IOWR(HV_HSM_IOCTL_MAGIC, 11, struct hv_hsm_irq_owner)
 
-/* hypervisor/include/hypercall.h ids; x0=rc, x1=payload. */
-#define HV_HSM_HC_VERSION      0x87000000U
-#define HV_HSM_HC_VM_QUERY     0x87000100U
-#define HV_HSM_HC_VM_PAUSE     0x87000101U
-#define HV_HSM_HC_VM_RESUME    0x87000102U
-#define HV_HSM_HC_IO_REQ_PAGE  0x87000200U
-#define HV_HSM_HC_IO_REQ_DONE  0x87000201U
-#define HV_HSM_HC_VM_MEM_REGION 0x87000300U
-#define HV_HSM_HC_VM_GPA2HPA    0x87000301U
-#define HV_HSM_HC_VM_INJECT_IRQ 0x87000400U
-#define HV_HSM_HC_INTID_QUERY   0x87000401U
 #define HV_HSM_MEM_OP_MAP       0U
 #define HV_HSM_MEM_OP_UNMAP     1U
 /* Gate scratch address in the target VM (board.h BOARD_MEM_SCRATCH_IPA). */
@@ -93,12 +89,5 @@ struct hv_hsm_intid_query {
 /* HC_VM_QUERY word: paused bit (hypercall.h HC_VM_QUERY_PAUSED). */
 #define HV_HSM_VM_QUERY_PAUSED (1ULL << 32)
 #define HV_HSM_VM_QUERY_QUIESCED (1ULL << 33)
-
-/* HC_* error codes (hypercall.h). */
-#define HV_HSM_HC_EINVAL       (-1)
-#define HV_HSM_HC_EPERM        (-2)
-#define HV_HSM_HC_ENOSYS       (-3)
-#define HV_HSM_HC_ENODEV       (-4)
-#define HV_HSM_HC_EBUSY        (-5)
 
 #endif /* HV_HSM_UAPI_H */

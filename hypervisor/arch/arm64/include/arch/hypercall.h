@@ -2,10 +2,16 @@
 #ifndef HV_HYPERCALL_H
 #define HV_HYPERCALL_H
 
-/* The hypercall ABI itself (ids, error codes, dispatch) is generic — see
- * <hypercall.h>. This header is what the arm64 trap entry includes: the ABI
- * plus the SMCCC constants only this port answers. */
+/* The hypercall ABI itself (call numbers, error codes, dispatch) is generic
+ * -- see <hypercall.h>. This header is what the arm64 trap entry includes:
+ * the ABI, how arm64 puts a call number on the wire, and the SMCCC constants
+ * only this port answers. */
 #include <hypercall.h>
+
+/* XL-010 (ADR-0034): an HVC in the SMCCC vendor-specific range carries the
+ * call number in its low 16 bits (wire values unchanged since HV-005). */
+#define HVC_VENDOR_BASE 0x87000000U
+#define HVC_VENDOR_MASK 0xFFFF0000U
 
 #define SMCCC_NOT_SUPPORTED  (~0ULL)
 

@@ -1,0 +1,31 @@
+/* SPDX-License-Identifier: GPL-2.0-only OR BSD-3-Clause */
+#ifndef HV_HSM_HC_H
+#define HV_HSM_HC_H
+
+/*
+ * The module's side of the hypervisor call ABI (hypervisor/include/
+ * hypercall.h, ADR-0034). Kernel-internal: userspace sees only the ioctls in
+ * hsm_uapi.h. Call numbers are arch-neutral; how they go on the wire is the
+ * arch's -- arm64: an SMCCC vendor HVC, 0x87000000 | number, x0 = rc,
+ * x1 = payload.
+ */
+#define HV_HSM_HC(nr)            (0x87000000U | (nr))
+#define HV_HSM_HC_VERSION        HV_HSM_HC(0x0000U)
+#define HV_HSM_HC_VM_QUERY       HV_HSM_HC(0x0100U)
+#define HV_HSM_HC_VM_PAUSE       HV_HSM_HC(0x0101U)
+#define HV_HSM_HC_VM_RESUME      HV_HSM_HC(0x0102U)
+#define HV_HSM_HC_IO_REQ_PAGE    HV_HSM_HC(0x0200U)
+#define HV_HSM_HC_IO_REQ_DONE    HV_HSM_HC(0x0201U)
+#define HV_HSM_HC_VM_MEM_REGION  HV_HSM_HC(0x0300U)
+#define HV_HSM_HC_VM_GPA2HPA     HV_HSM_HC(0x0301U)
+#define HV_HSM_HC_IRQ_OWNER      HV_HSM_HC(0x0401U)
+#define HV_HSM_HC_VM_IRQLINE     HV_HSM_HC(0x0402U)
+
+/* HC_* error codes (hypercall.h). */
+#define HV_HSM_HC_EINVAL       (-1)
+#define HV_HSM_HC_EPERM        (-2)
+#define HV_HSM_HC_ENOSYS       (-3)
+#define HV_HSM_HC_ENODEV       (-4)
+#define HV_HSM_HC_EBUSY        (-5)
+
+#endif /* HV_HSM_HC_H */

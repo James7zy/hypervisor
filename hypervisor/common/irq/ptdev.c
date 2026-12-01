@@ -2,7 +2,7 @@
 /* HV-019/common: the passthrough interrupt table (see ptdev.h). */
 #include <ptdev.h>
 #include <virq.h>
-#include <intid_owner.h>
+#include <irq_owner.h>
 #include <spinlock.h>
 #include <vm.h>
 
@@ -30,7 +30,7 @@ static struct ptdev *find_phys(u32 phys)
 
 static u8 owner_kind(const struct vm *m)
 {
-    return vm_is_service(m) ? INTID_OWNER_SERVICE : INTID_OWNER_USER_VM;
+    return vm_is_service(m) ? IRQ_OWNER_SERVICE : IRQ_OWNER_USER_VM;
 }
 
 int ptdev_assign(struct vm *m, u32 phys, u32 virt, bool level)
@@ -46,7 +46,7 @@ int ptdev_assign(struct vm *m, u32 phys, u32 virt, bool level)
      * binding's (virq_claim refused it), so only release it after our own
      * claim succeeded. */
     if (slot != NULL &&
-        intid_owner_claim(phys, owner_kind(m), (u8)m->id) == 0) {
+        irq_owner_claim(phys, owner_kind(m), (u8)m->id) == 0) {
         if (virq_claim(m, virt, VIRQ_SRC_PTDEV, level) == 0) {
             if (vm_arch_ptdev_bind(m, phys, virt, level) == 0) {
                 *slot = (struct ptdev){ m, phys, virt, level, false };
@@ -56,7 +56,7 @@ int ptdev_assign(struct vm *m, u32 phys, u32 virt, bool level)
             }
         }
         if (rc != 0)
-            (void)intid_owner_release(phys, owner_kind(m), (u8)m->id);
+            (void)irq_owner_release(phys, owner_kind(m), (u8)m->id);
     }
     spin_unlock(&ptdev_lock);
     return rc;
@@ -76,7 +76,7 @@ int ptdev_release(struct vm *m, u32 phys)
     if (p != NULL && p->vm == m) {
         vm_arch_ptdev_unbind(m, p->phys, p->virt);
         (void)virq_release(m, p->virt, VIRQ_SRC_PTDEV);
-        (void)intid_owner_release(p->phys, owner_kind(m), (u8)m->id);
+        (void)irq_owner_release(p->phys, owner_kind(m), (u8)m->id);
         *p = (struct ptdev){ 0 };
         rc = 0;
     }

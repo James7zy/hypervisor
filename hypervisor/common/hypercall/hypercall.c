@@ -7,14 +7,14 @@
 #include <vm.h>
 #include <sched.h>
 #include <io_req.h>
-#include <intid_owner.h>
+#include <irq_owner.h>
 #include <hypercall.h>
 #include <printk.h>
 #include <vm_config.h>
 
 /* The ABI version this build implements. */
 #define HC_VERSION_MAJOR 0U
-#define HC_VERSION_MINOR 4U
+#define HC_VERSION_MINOR 5U   /* XL-010: arch-neutral ABI (ADR-0034) */
 
 /*
  * Caller classes a table entry can require. Every VM is HC_ROLE_ANY; the
@@ -289,12 +289,18 @@ static s64 hc_vm_gpa2hpa(struct vm *caller, const u64 a[5], u64 *ret)
     return HC_OK;
 }
 
-/* HSM-005 (Service VM only): deliver a virtual SPI into another VM. The
- * target must have a vCPU on; delivery itself goes through the existing
- * vGIC SPI path, so a remote target is published, ordered and kicked. */
-static s64 hc_vm_inject_irq(struct vm *caller, const u64 a[5], u64 *ret)
+/* XL-010 (Service VM only): drive a virq line of another VM as the device
+ * model -- level low/high or one edge (ACRN set_irqline). The target must
+ * have a vCPU on. A line another source owns (the target's console), one
+ * the arch cannot route, or the wrong op for the line's trigger is refused.
+ * ponytail: on arm64 HIGH acts as a rising edge only -- the vGIC does not
+ * yet report a software level line's EOI (virq_eoi), so a line the DM keeps
+ * high is not delivered again after the guest's EOI. Wire it before the
+ * first DM device that uses level lines (virtio-mmio on arm64 is edge). */
+static s64 hc_vm_irqline(struct vm *caller, const u64 a[5], u64 *ret)
 {
     struct vm *target;
+    int rc;
 
     (void)caller;
     (void)ret;
@@ -305,22 +311,25 @@ static s64 hc_vm_inject_irq(struct vm *caller, const u64 a[5], u64 *ret)
         return HC_ENODEV;
     if (!vm_any_vcpu_on(target))
         return HC_ENODEV;
-    /* HV-042: the device model's pulse; a line another source owns (the
-     * target's console) or one outside the arch's range is refused. */
-    if (a[1] >= VIRQ_MAX)
+    if (a[1] >= VIRQ_MAX || a[2] > HC_IRQLINE_PULSE)
         return HC_EINVAL;
-    return virq_pulse(target, (u32)a[1], VIRQ_SRC_DM) == 0 ? HC_OK : HC_EINVAL;
+    if (a[2] == HC_IRQLINE_PULSE)
+        rc = virq_pulse(target, (u32)a[1], VIRQ_SRC_DM);
+    else
+        rc = virq_set_level(target, (u32)a[1], VIRQ_SRC_DM,
+                            a[2] == HC_IRQLINE_HIGH);
+    return rc == 0 ? HC_OK : HC_EINVAL;
 }
 
-/* XL-004: the single source of truth for physical INTID ownership. */
-static s64 hc_intid_query(struct vm *caller, const u64 a[5], u64 *ret)
+/* XL-004: the single source of truth for physical interrupt ownership. */
+static s64 hc_irq_owner_query(struct vm *caller, const u64 a[5], u64 *ret)
 {
     u64 word;
 
     (void)caller;
-    if (a[0] >= (u64)INTID_OWNER_MAX)
+    if (a[0] >= (u64)IRQ_OWNER_MAX)
         return HC_EINVAL;
-    word = intid_owner_query((u32)a[0]);
+    word = irq_owner_query((u32)a[0]);
     if (word == ~0ULL)
         return HC_EINVAL;
     *ret = word;
@@ -337,17 +346,17 @@ static const struct hypercall hypercalls[] = {
     { HC_IO_REQ_DONE, HC_ROLE_SERVICE, hc_io_req_done },
     { HC_VM_MEM_REGION, HC_ROLE_SERVICE, hc_vm_mem_region },
     { HC_VM_GPA2HPA,  HC_ROLE_SERVICE, hc_vm_gpa2hpa },
-    { HC_VM_INJECT_IRQ, HC_ROLE_SERVICE, hc_vm_inject_irq },
-    { HC_INTID_QUERY, HC_ROLE_SERVICE, hc_intid_query },
+    { HC_IRQ_OWNER_QUERY, HC_ROLE_SERVICE, hc_irq_owner_query },
+    { HC_VM_IRQLINE,  HC_ROLE_SERVICE, hc_vm_irqline },
 };
 
-s64 hypercall_dispatch(struct vm *caller, u32 func_id, const u64 a[5], u64 *ret)
+s64 hypercall_dispatch(struct vm *caller, u32 nr, const u64 a[5], u64 *ret)
 {
     u8 caller_roles = HC_ROLE_ANY
                       | (vm_is_service(caller) ? HC_ROLE_SERVICE : 0U);
 
     for (u32 i = 0; i < (u32)(sizeof(hypercalls) / sizeof(hypercalls[0])); i++) {
-        if (hypercalls[i].id != func_id)
+        if (hypercalls[i].id != nr)
             continue;
         if ((hypercalls[i].roles & caller_roles) == 0U)
             return HC_EPERM;
