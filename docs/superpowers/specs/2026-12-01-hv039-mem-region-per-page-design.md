@@ -58,7 +58,8 @@ sequenceDiagram
 - 块粒度映射优化（票面不做项）。
 - 区分调用者 Stage-2 中的 RAM 与设备窗口：`vm_arch_gpa2hpa` 不返回属性，Service VM
   仍可把自己被授权的设备页以 Normal WB 映射给别的 VM。归 XL-003/ARM（H-220，设备窗口
-  按 VM 授权）处理，记为已知缺口。
+  按 VM 授权）处理，记为已知缺口。**2026-12-01 已由 XL-003/ARM 关闭**：MAP 的源区间限定在
+  调用者配置的 RAM 内（同时取代下面的 io_req 特判）。
 - 每页一次加锁与一次 VMID 广播 TLBI 的性能：`s2_map_leaf` 每建一页都置 flush，N 页即
   N 次；当前 HSM 只发单页。触发条件：出现多页 MAP 的消费者（DM-004 guest RAM）。
 - 并发：逐页调用后 `s2_op_lock` 不再覆盖整个区间。两个 Service VM vCPU 同时改同一个
