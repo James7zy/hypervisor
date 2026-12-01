@@ -51,6 +51,24 @@ static void author_vms(void)
 int sched_vm_pause(struct vm *v) { return vm_pause(v); }
 int sched_vm_resume(struct vm *v) { return vm_resume(v); }
 
+/* HV-045 lifecycle: the arch hooks, and the scheduler's start (its queue
+ * and kick are sched_test's). */
+static unsigned n_vcpu_reset, n_start;
+int vm_arch_create(struct vm *m) { (void)m; return 0; }
+int vm_arch_destroy(struct vm *m) { (void)m; return VM_LC_ENOSYS; }
+void vcpu_arch_destroy(struct vcpu *v) { (void)v; }
+void vcpu_arch_reset(struct vcpu *v, const struct vm_config *cfg)
+{
+    (void)v;
+    (void)cfg;
+    n_vcpu_reset++;
+}
+int sched_vm_start(struct vm *v)
+{
+    n_start++;
+    return vm_start(v);
+}
+
 /* HV-023b: the arch completion hook and the IO wake are arch/sched symbols.
  * This binary has no hardware; record the calls instead. */
 static struct vcpu *completed_vcpu;
@@ -168,6 +186,8 @@ static void test_ids(void)
     TEST_ASSERT(HC_VM_QUERY == 0x0100U);
     TEST_ASSERT(HC_VM_PAUSE == 0x0101U);
     TEST_ASSERT(HC_VM_RESUME == 0x0102U);
+    TEST_ASSERT(HC_VM_CREATE == 0x0103U && HC_VM_START == 0x0104U);
+    TEST_ASSERT(HC_VM_RESET == 0x0105U && HC_VM_DESTROY == 0x0106U);
     TEST_ASSERT(HC_IO_REQ_PAGE == 0x0200U);
     TEST_ASSERT(HC_IO_REQ_DONE == 0x0201U);
     TEST_ASSERT(HC_MOD_IO == 2);
@@ -207,7 +227,7 @@ static void test_version(void)
 
     /* Any VM, no arguments used. */
     TEST_ASSERT(hypercall_dispatch(&vm[1], HC_VERSION, (const u64[]){0, 0, 0, 0, 0}, &ret) == HC_OK);
-    TEST_ASSERT(ret == 0x00010001ULL);   /* major<<16 | minor = 1.1 (peer RAM) */
+    TEST_ASSERT(ret == 0x00010002ULL);   /* major<<16 | minor = 1.2 (VM lifecycle) */
 }
 
 static void test_io_req_page(void)
@@ -325,7 +345,7 @@ static void test_vm_query(void)
     TEST_ASSERT(hypercall_dispatch(guest, HC_VM_QUERY, (const u64[]){1, 0, 0, 0, 0}, &ret) == HC_OK);
     TEST_ASSERT((ret & 0xFFFFULL) == 1);          /* bits[15:0]  = vmid */
     TEST_ASSERT(((ret >> 16) & 1ULL) == 0);       /* bit16       = is-service */
-    TEST_ASSERT((ret >> 17) == 2);                /* bits[31:17] = online vCPUs */
+    TEST_ASSERT(((ret >> 17) & 0x7FFFULL) == 2);  /* bits[31:17] = online vCPUs */
 
     /* Querying someone else: a plain guest is refused no matter what it puts
      * in x1, and a refused call writes nothing back. */
@@ -338,7 +358,7 @@ static void test_vm_query(void)
     TEST_ASSERT(hypercall_dispatch(service, HC_VM_QUERY, (const u64[]){1, 0, 0, 0, 0}, &ret) == HC_OK);
     TEST_ASSERT((ret & 0xFFFFULL) == 1);
     TEST_ASSERT(((ret >> 16) & 1ULL) == 0);
-    TEST_ASSERT((ret >> 17) == 2);
+    TEST_ASSERT(((ret >> 17) & 0x7FFFULL) == 2);
 
     ret = 0;
     TEST_ASSERT(hypercall_dispatch(service, HC_VM_QUERY, (const u64[]){0, 0, 0, 0, 0}, &ret) == HC_OK);
@@ -350,7 +370,7 @@ static void test_vm_query(void)
     ret = 0;
     TEST_ASSERT(hypercall_dispatch(service, HC_VM_QUERY, (const u64[]){2, 0, 0, 0, 0}, &ret) == HC_OK);
     TEST_ASSERT((ret & 0xFFFFULL) == 2);
-    TEST_ASSERT((ret >> 17) == 0);
+    TEST_ASSERT(((ret >> 17) & 0x7FFFULL) == 0);
 
     /* No such VM: out of range, and the id field's width bound. */
     TEST_ASSERT(hypercall_dispatch(service, HC_VM_QUERY, (const u64[]){(u64)NR_VMS, 0, 0, 0, 0}, &ret)
@@ -411,6 +431,66 @@ static void test_vm_pause_resume(void)
     TEST_ASSERT(vm_is_paused(guest));                /* untouched */
     guest->pause_state &= ~1ULL;
     guest->lc = VM_LC_STARTED;
+}
+
+/* ADR-0037 (ABI 1.2): the lifecycle as the Service VM drives it. */
+static void test_vm_lifecycle(void)
+{
+    struct vm *service = &vm[0];
+    struct vm *guest   = &vm[1];
+    const u64 g[5] = {1, 0, 0, 0, 0};
+    u64 ret = 0;
+
+    /* Service VM only, never on the caller itself. */
+    TEST_ASSERT(hypercall_dispatch(guest, HC_VM_RESET, g, &ret) == HC_EPERM);
+    TEST_ASSERT(hypercall_dispatch(guest, HC_VM_START, (const u64[]){0, 0, 0, 0, 0}, &ret) == HC_EPERM);
+    TEST_ASSERT(hypercall_dispatch(service, HC_VM_DESTROY, (const u64[]){0, 0, 0, 0, 0}, &ret) == HC_EINVAL);
+    TEST_ASSERT(hypercall_dispatch(service, HC_VM_CREATE, (const u64[]){(u64)NR_VMS, 0, 0, 0, 0}, &ret)
+                == HC_ENODEV);
+
+    /* Started: query says so; create/start are not legal; reset needs the
+     * VM paused and quiesced. */
+    TEST_ASSERT(hypercall_dispatch(service, HC_VM_QUERY, g, &ret) == HC_OK);
+    TEST_ASSERT(HC_VM_QUERY_LC(ret) == VM_LC_STARTED);
+    TEST_ASSERT(hypercall_dispatch(service, HC_VM_CREATE, g, &ret) == HC_EINVAL);
+    TEST_ASSERT(hypercall_dispatch(service, HC_VM_START, g, &ret) == HC_EINVAL);
+    TEST_ASSERT(hypercall_dispatch(service, HC_VM_RESET, g, &ret) == HC_EBUSY);
+    TEST_ASSERT(hypercall_dispatch(service, HC_VM_PAUSE, g, &ret) == HC_OK);
+    TEST_ASSERT(hypercall_dispatch(service, HC_VM_RESET, g, &ret) == HC_EBUSY);   /* no acks yet */
+    for (u32 p = 0; p < NR_CPUS; p++)
+        guest->pause_ack[p] = guest->pause_state;
+    guest->vcpu[0].launched = true;
+    TEST_ASSERT(hypercall_dispatch(service, HC_VM_RESET, g, &ret) == HC_OK);
+    TEST_ASSERT(hypercall_dispatch(service, HC_VM_QUERY, g, &ret) == HC_OK);
+    TEST_ASSERT(HC_VM_QUERY_LC(ret) == VM_LC_CREATED && !(ret & HC_VM_QUERY_PAUSED));
+    TEST_ASSERT(guest->vcpu[0].state == VCPU_OFF && !guest->vcpu[0].launched);
+    TEST_ASSERT(n_vcpu_reset == 1);
+    /* A completion for an access the reset dropped finds no waiter. */
+    TEST_ASSERT(hypercall_dispatch(service, HC_IO_REQ_DONE, (const u64[]){1, 0, 0, 0, 0}, &ret)
+                == HC_EBUSY);
+
+    /* Start goes through the scheduler (it queues and kicks). */
+    n_start = 0;
+    TEST_ASSERT(hypercall_dispatch(service, HC_VM_START, g, &ret) == HC_OK);
+    TEST_ASSERT(guest->vcpu[0].state == VCPU_RUNNABLE && guest->lc == VM_LC_STARTED);
+    TEST_ASSERT(n_start == 1);
+    TEST_ASSERT(hypercall_dispatch(service, HC_VM_START, g, &ret) == HC_EINVAL);
+
+    /* Destroy the arch cannot do yet: refused, nothing changes. */
+    TEST_ASSERT(hypercall_dispatch(service, HC_VM_PAUSE, g, &ret) == HC_OK);
+    for (u32 p = 0; p < NR_CPUS; p++)
+        guest->pause_ack[p] = guest->pause_state;
+    TEST_ASSERT(hypercall_dispatch(service, HC_VM_DESTROY, g, &ret) == HC_ENOSYS);
+    TEST_ASSERT(guest->lc == VM_LC_STARTED);
+
+    /* The lifeline event and its count ride in the query word. */
+    vm_lifeline_post(guest, VM_LIFELINE_GUEST_OFF);
+    TEST_ASSERT(hypercall_dispatch(service, HC_VM_QUERY, g, &ret) == HC_OK);
+    TEST_ASSERT(HC_VM_QUERY_EVENT(ret) == VM_LIFELINE_GUEST_OFF);
+    TEST_ASSERT(HC_VM_QUERY_EVENT_SEQ(ret) == 1);
+    TEST_ASSERT((ret & 0xFFFFULL) == 1 && ((ret >> 17) & 0x7FFFULL) == 1);   /* old fields intact */
+
+    TEST_ASSERT(hypercall_dispatch(service, HC_VM_RESUME, g, &ret) == HC_OK);
 }
 
 static void test_unknown(void)
@@ -738,6 +818,7 @@ int main(void)
     test_io_req_done();
     test_vm_query();
     test_vm_pause_resume();
+    test_vm_lifecycle();
     test_unknown();
 
     printf("hypercall %s (%d assertions)\n",

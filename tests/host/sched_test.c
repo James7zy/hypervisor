@@ -176,6 +176,26 @@ static void pause_case(void)
     TEST_ASSERT(sched_pick(0) == &vm[1].vcpu[0]);
 }
 
+/* ADR-0037 run-time start: the boot vCPU is authored RUNNABLE, queued on
+ * its pCPU, and that pCPU kicked -- it may be idling on an empty queue. A
+ * refused start (not CREATED) queues and kicks nothing. */
+static void start_case(void)
+{
+    for (u32 i = 0; i < NR_VMS; i++) {
+        vm[i] = (struct vm){ .id = i, .config = &config };
+        vm[i].vcpu[0].owner = &vm[i];
+    }
+    sched_init();
+    kick_count = 0;
+    TEST_ASSERT(sched_vm_start(&vm[1]) == VM_LC_EINVAL);    /* EMPTY */
+    TEST_ASSERT(kick_count == 0 && sched_pick(0) == NULL);
+    vm[1].lc = VM_LC_CREATED;
+    TEST_ASSERT(sched_vm_start(&vm[1]) == 0);
+    TEST_ASSERT(vm[1].lc == VM_LC_STARTED && kick_count == 1);
+    TEST_ASSERT(vm[1].vcpu[0].state == VCPU_RUNNABLE);
+    TEST_ASSERT(sched_pick(0) == &vm[1].vcpu[0]);
+}
+
 /* H-179: a BLOCKED_IO vCPU is saved by the scheduler's switch-away, not by
  * the block site. If it were put there, a pCPU that idles and re-enters it
  * through the self-re-pick branch would skip resume and run the guest with
@@ -263,6 +283,7 @@ int main(void)
     pause_case();
     block_io_case();
     wake_io_case();
+    start_case();
     printf("scheduler %s (%d assertions)\n", tests_failed ? "FAIL" : "PASS", tests_run);
     return tests_failed != 0;
 }
