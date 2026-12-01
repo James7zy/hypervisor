@@ -39,61 +39,61 @@ int tests_failed;
 
 static u64 pool_mem[8 * 512] __attribute__((aligned(4096)));
 static u64 root[512] __attribute__((aligned(4096)));
-static struct s2_pool pool;
+static struct pg_pool pool;
 
 /* Fresh empty root + an 8-page pool. */
 static void reset(void)
 {
     for (u32 i = 0; i < 512U; i++)
         root[i] = 0;
-    TEST_ASSERT(s2_pool_init(&pool, pool_mem, 8) == 0);
+    TEST_ASSERT(pg_pool_init(&pool, pool_mem, 8) == 0);
 }
 
 /* Pages still free, measured by draining and giving back. */
-static u32 pool_free_pages(struct s2_pool *p)
+static u32 pool_free_pages(struct pg_pool *p)
 {
-    u64 *taken[S2_POOL_PAGES];
+    u64 *taken[PG_POOL_PAGES];
     u32 n = 0;
 
-    while (n < (u32)S2_POOL_PAGES && (taken[n] = s2_pool_alloc(p)) != NULL)
+    while (n < (u32)PG_POOL_PAGES && (taken[n] = pg_pool_alloc(p)) != NULL)
         n++;
     for (u32 i = 0; i < n; i++)
-        s2_pool_free(p, taken[i]);
+        pg_pool_free(p, taken[i]);
     return n;
 }
 
 static void pool_case(void)
 {
-    struct s2_pool p;
+    struct pg_pool p;
     u64 *a, *b, *c;
 
     /* 0 pages or more than the struct can track is a configuration bug, not
      * a smaller pool: reject, never clamp. */
-    TEST_ASSERT(s2_pool_init(&p, pool_mem, 0) == S2_EINVAL);
-    TEST_ASSERT(s2_pool_init(&p, pool_mem, S2_POOL_PAGES + 1) == S2_EINVAL);
+    TEST_ASSERT(pg_pool_init(&p, pool_mem, 0) == S2_EINVAL);
+    TEST_ASSERT(pg_pool_init(&p, pool_mem, PG_POOL_PAGES + 1) == S2_EINVAL);
     /* Table addresses come from descriptor bits [47:12]: 4 KB alignment is
      * not negotiable. */
-    TEST_ASSERT(s2_pool_init(&p, (u8 *)pool_mem + 8, 4) == S2_EINVAL);
+    TEST_ASSERT(pg_pool_init(&p, (u8 *)pool_mem + 8, 4) == S2_EINVAL);
 
-    TEST_ASSERT(s2_pool_init(&p, pool_mem, 3) == 0);
-    a = s2_pool_alloc(&p);
-    b = s2_pool_alloc(&p);
-    c = s2_pool_alloc(&p);
+    TEST_ASSERT(pg_pool_init(&p, pool_mem, 3) == 0);
+    a = pg_pool_alloc(&p);
+    b = pg_pool_alloc(&p);
+    c = pg_pool_alloc(&p);
     TEST_ASSERT(a != NULL && b != NULL && c != NULL);
     TEST_ASSERT(a != b && b != c && a != c);
-    TEST_ASSERT(s2_pool_alloc(&p) == NULL);         /* exhausted, not wrapped */
+    TEST_ASSERT(pg_pool_alloc(&p) == NULL);         /* exhausted, not wrapped */
 
     /* A freed page is reusable and comes back zeroed: no leak, and no
      * previous owner's descriptors left behind. */
     a[0] = 0xDEADULL;
-    s2_pool_free(&p, a);
-    TEST_ASSERT(s2_pool_alloc(&p) == a);
+    pg_pool_free(&p, a);
+    TEST_ASSERT(pg_pool_alloc(&p) == a);
     TEST_ASSERT(a[0] == 0);
-    TEST_ASSERT(s2_pool_alloc(&p) == NULL);
+    TEST_ASSERT(pg_pool_alloc(&p) == NULL);
 
-    s2_pool_free(&p, b);
-    s2_pool_free(&p, c);
-    s2_pool_free(&p, a);
+    pg_pool_free(&p, b);
+    pg_pool_free(&p, c);
+    pg_pool_free(&p, a);
     TEST_ASSERT(pool_free_pages(&p) == 3);
 }
 
@@ -269,12 +269,12 @@ static void mixed_case(void)
  * silently keeps part of the range. */
 static void exhaustion_case(void)
 {
-    struct s2_pool p;
+    struct pg_pool p;
     bool flush = false;
 
     for (u32 i = 0; i < 512U; i++)
         root[i] = 0;
-    TEST_ASSERT(s2_pool_init(&p, pool_mem, 2) == 0);
+    TEST_ASSERT(pg_pool_init(&p, pool_mem, 2) == 0);
     TEST_ASSERT(s2_map(root, &p, 0, 0, PAGE_4K,
                        S2_ATTR_NORMAL_WB | S2_PROT_RW, &flush) == 0);
     TEST_ASSERT(s2_map(root, &p, BLOCK_1G, BLOCK_1G, PAGE_4K,
@@ -309,7 +309,7 @@ static void arg_case(void)
     TEST_ASSERT(root[0] == 0);
 
     /* Same guard on the attribute path of an existing mapping. */
-    TEST_ASSERT(s2_pool_alloc(&pool) != NULL);
+    TEST_ASSERT(pg_pool_alloc(&pool) != NULL);
     reset();
     TEST_ASSERT(s2_map(root, &pool, 0, 0, PAGE_4K, S2_ATTR_NORMAL_WB,
                        &flush) == 0);

@@ -4,6 +4,6 @@
 
 #include <s2_table.h>
 struct vm;
-int svm_s2perm_fixture(u64 *root, struct s2_pool *pool, const struct vm *vm);
+int svm_s2perm_fixture(u64 *root, struct pg_pool *pool, const struct vm *vm);
 
 #endif
