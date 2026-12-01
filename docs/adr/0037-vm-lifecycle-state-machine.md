@@ -43,6 +43,37 @@ stateDiagram-v2
    的 hypercall、HSM ioctl 与 lifeline 事件是片 B（ABI 1.2）；arm64 的 `vm_arch_destroy` / VMID 回收是 HV-045/ARM，
    在那之前 arm64 的 destroy 返回“不支持”，状态不变。
 
+## 片 B 修订（2026-12-02）
+
+片 B 落地运行期生命周期（ABI 1.2），并在这里补上片 A 留给片 B 的决定：
+
+1. **hypercall**：`HC_VM_CREATE / START / RESET / DESTROY`（0x0103–0x0106），只有 Service VM 能调，且不能对自己调
+   （`EINVAL`）；返回码：`EINVAL` 当前状态不允许，`EBUSY` 未暂停 / 未静默或资源不足（含 create 失败，统一为
+   `VM_LC_ENOMEM`），`ENOSYS` arch 还不能销毁。**HSM ioctl 不在本片**：按 Linear 的拆分归 HSM-002（H-110）；HSM 仍
+   报告 min(hv, HSM) = 1.1，直到它接上这四个调用。
+2. **create 的配置来源**：槽位的静态配置 `vm_configs[id]`。运行期由 DM 提供配置是 HSM-002 / DM-004 的事。在 arm64 上，
+   HV-045/ARM 之前 destroy 返回 `ENOSYS`，所以没有槽位会变成 EMPTY，create 实际只对启动时建失败的槽有用。
+3. **运行期 start**：`sched_vm_start` 与 `sched_vm_pause / resume` 并列（同一个调度器包装模式），负责入队并踢 pCPU。
+4. **查询字追加字段**：`[35:34]` 生命周期状态、`[39:36]` 最近一次 lifeline 事件、`[47:40]` 事件序号（8 位，回绕）。
+   在线 vCPU 数仍是 `[31:17]`，**读者必须加掩码**（以前不加掩码的两个 SVM 用例已改）。
+5. **lifeline**：只记录 guest 自己造成的事件——PSCI `SYSTEM_OFF`（1）与 `SYSTEM_RESET` / `SYSTEM_RESET2`（2）。事件
+   与序号存在 VM 上，跨 reset / create 保留，消费者比较序号；每次都在 Service VM 的 upcall 线上打一个脉冲（与 io_req
+   共用，HSM 收到后查询即可）。guest 的关机 / 重启请求本身只让它的 vCPU 全部 OFF，下一步由 Service VM 决定。对
+   Service VM 自身发布的事件没有意义。
+6. **静默的含义加强**：暂停的 pCPU 在确认（ack）之前保存仍在硬件上的该 VM 的 vCPU——RUNNING（排除时）、RUNNABLE
+   （暂停的踢核先被当成抢占）、BLOCKED_IO（H-179 的阻塞点不保存）。BLOCKED 已由 `vcpu_arch_block` 保存，但它的
+   物理定时器仍是唤醒源，EL2 背景定时器与踢核仍可能写它的 vGIC 影子，所以**不**在确认前再保存（再保存会让它
+   永远醒不来）。因此复位的安全性靠：vCPU 全部置 OFF 且“未运行过”，下次进入由 `vcpu_arch_load` 全部重新初始化。
+7. **复位丢弃的与保留的**：丢弃待处理的 SPI / SGI、vCPU 正在等待的 MMIO 访问（等待标记清除、槽位释放）；
+   `HC_IO_REQ_DONE` 在生命周期锁内，晚到的完成找不到等待者（`EBUSY`）。保留：内存（清零是 HV-035）、经 MEM_REGION
+   做的 Stage-2 修改、vGIC 分发器 / 重分发器仿真状态、virq 线的认领与电平、ptdev 绑定、x4–x30 与 FP（HV-045/ARM）。
+   **DM 的义务**：reset 前排空该 VM 的 io 请求、拉低它驱动的电平线并释放直通（`PTDEV_RELEASE`）；否则晚完成的
+   请求会让槽位停在 COMPLETE（下次访问用不了），电平线在重启后不会再有上升沿。
+8. **`vcpu_arch_reset` 在 Service VM 的 pCPU 上执行**（锁内），并打印启动行；它只写 vCPU 结构，不能改调用核的活动
+   寄存器（arm64 的 `ICC_SRE_EL2` 写入是幂等的）。
+9. **MEM_REGION 的 `len` 不设上限（当前）**：锁内时长与长度成正比，期间同一 VM 的 pause / resume 自旋；只有 Service
+   VM 能调。ponytail：当 DM 会在别的 vCPU 驱动生命周期时映射大区域（DM-004）再分批或设上限。
+
 ## Considered Options
 
 - **槽位 + 三状态 + 暂停字（选中）**：暂停的机制（纪元、每 pCPU 确认）已经过 HV-004 验证，把它并进一个新的
@@ -56,6 +87,6 @@ stateDiagram-v2
 ## Consequences
 
 - 改 Stage-2 与 resume 之间的竞争消失（`MEM_REGION` 在锁内检查与修改）。
-- 状态查询（`HC_VM_QUERY`）以后可以直接报告 `lc`；本片不改它的编码（ABI 只追加，片 B 再加位）。
-- 槽位数仍是 `NR_VMS`（静态上限）；动态 create 只能用空槽，配置来源在片 B 定（静态槽描述或 DM 提供）。
+- 状态查询（`HC_VM_QUERY`）报告 `lc` 与 lifeline（片 B，只追加位）。
+- 槽位数仍是 `NR_VMS`（静态上限）；动态 create 只能用空槽，配置取自静态槽描述（片 B 修订 2）。
 - arm64 的 destroy 在 HV-045/ARM 之前不可用；host 测试用假钩子验证通用层的配对调用与 100 次循环不泄漏。
