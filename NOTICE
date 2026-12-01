@@ -15,6 +15,12 @@ Project ACRN
   The design follows Project ACRN, and some interfaces mirror ACRN
   definitions, e.g. the io_req shared-page layout in
   hypervisor/include/io_req.h follows ACRN's acrn_io_request contract.
-  No ACRN source file is vendored yet. Files vendored later go under
-  third_party/acrn/, keep their original copyright headers, and are listed
-  here with the upstream commit they were taken from.
+  Vendored ACRN files live under third_party/acrn/, keep their original
+  copyright headers, and are listed here with the upstream commit they
+  were taken from:
+
+  - third_party/acrn/devicemodel/virtio_vq.c
+      from devicemodel/hw/pci/virtio/virtio.c at 14d244b99
+      (split-ring functions only; modified, see the file header).
+      Copyright (c) 2013 Chris Torek. BSD-2-Clause; the full license text
+      is kept in the file and must accompany any distributed hyper-dm binary.

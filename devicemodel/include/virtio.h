@@ -1,0 +1,103 @@
+/* SPDX-License-Identifier: BSD-3-Clause */
+#ifndef DM_VIRTIO_H
+#define DM_VIRTIO_H
+
+/*
+ * DM-006/common: the transport-neutral virtio core. Names and roles follow
+ * ACRN devicemodel/include/virtio.h without the PCI parts: a backend fills
+ * struct virtio_ops and puts struct virtio_base first in its own struct; a
+ * transport (virtio-mmio on ARM, later virtio-pci) fills struct
+ * virtio_transport and drives the base. Modern (virtio 1.x) only, split
+ * rings only (ADR-0011).
+ */
+#include <stddef.h>
+#include <stdint.h>
+#include <sys/uio.h>
+#include <linux/virtio_config.h>
+#include <linux/virtio_ring.h>
+#include "vmmapi.h"
+
+#define VIRTIO_ISR_QUEUE   0x1   /* isr bit, as the transports report it */
+
+struct virtio_base;
+struct virtio_vq_info;
+
+/* Backend operations (ACRN struct virtio_ops). `dev` is the backend's own
+ * struct, whose first member is its struct virtio_base. As in ACRN,
+ * `reset` is called when the driver writes status 0 and must itself call
+ * virtio_reset_dev(); without a `reset` the core resets the base alone. */
+struct virtio_ops {
+    const char *name;
+    int nvq;
+    size_t cfgsize;
+    void (*reset)(void *dev);
+    void (*qnotify)(void *dev, struct virtio_vq_info *vq);
+    int (*cfgread)(void *dev, int offset, int size, uint32_t *retval);
+    int (*cfgwrite)(void *dev, int offset, int size, uint32_t value);
+    void (*apply_features)(void *dev, uint64_t caps);
+    void (*set_status)(void *dev, uint64_t status);
+};
+
+/* Transport operations: how the guest is told a queue has used entries.
+ * The transport also owns the rule that queues are used only after
+ * DRIVER_OK, and the per-queue maximum size it offers (DM-006/ARM). */
+struct virtio_transport {
+    void (*notify)(struct virtio_base *base, struct virtio_vq_info *vq);
+};
+
+struct virtio_vq_info {
+    uint16_t qsize;          /* entries, a power of 2; set by the transport */
+    uint16_t num;            /* index in base->queues */
+    int enabled;
+    uint16_t last_avail;     /* next avail entry the device will take */
+    uint16_t save_used;      /* used->idx at the last vq_endchains */
+    uint64_t desc_gpa, avail_gpa, used_gpa;
+    volatile struct vring_desc *desc;
+    volatile struct vring_avail *avail;
+    volatile struct vring_used *used;
+    struct virtio_base *base;
+};
+
+struct virtio_base {
+    struct virtio_ops *vops;
+    const struct virtio_transport *transport;
+    struct vmctx *ctx;
+    struct virtio_vq_info *queues;
+    uint64_t device_caps;        /* offered */
+    uint64_t negotiated_caps;    /* written by the driver; valid once FEATURES_OK */
+    uint8_t status;
+    uint8_t isr;
+};
+
+#define VQ_USED_EVENT_IDX(vq)  ((vq)->avail->ring[(vq)->qsize])
+
+void virtio_linkup(struct virtio_base *base, struct virtio_ops *vops,
+                   const struct virtio_transport *transport, struct vmctx *ctx,
+                   struct virtio_vq_info *queues);
+void virtio_reset_dev(struct virtio_base *base);
+/* Driver writes its feature bits; checked when it sets FEATURES_OK and
+ * ignored after that. */
+void virtio_set_driver_features(struct virtio_base *base, uint64_t caps);
+/* Driver writes status. 0 resets. FEATURES_OK is kept only if the driver's
+ * features are a subset of the offer and include VERSION_1. */
+void virtio_set_status(struct virtio_base *base, uint8_t status);
+/* Map the three ring areas at their GPAs; -1 leaves the queue disabled. */
+int virtio_vq_enable(struct virtio_base *base, struct virtio_vq_info *vq);
+/* Set the queue bit in isr and notify through the transport. */
+void vq_interrupt(struct virtio_base *base, struct virtio_vq_info *vq);
+
+static inline int vq_ring_ready(const struct virtio_vq_info *vq)
+{
+    return vq->enabled;
+}
+
+int vq_has_descs(struct virtio_vq_info *vq);
+
+/* Split ring processing, vendored from ACRN (third_party/acrn/). */
+int vq_getchain(struct virtio_vq_info *vq, uint16_t *pidx, struct iovec *iov,
+                int n_iov, uint16_t *flags);
+void vq_retchain(struct virtio_vq_info *vq);
+void vq_relchain(struct virtio_vq_info *vq, uint16_t idx, uint32_t iolen);
+void vq_endchains(struct virtio_vq_info *vq, int used_all_avail);
+
+#endif /* DM_VIRTIO_H */

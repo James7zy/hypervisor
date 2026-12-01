@@ -36,6 +36,15 @@ void vm_close(struct vmctx *ctx)
     ctx->fd = -1;
 }
 
+void *paddr_guest2host(struct vmctx *ctx, uint64_t gpa, size_t len)
+{
+    /* ponytail: the Service VM cannot reach a static VM's RAM yet, so every
+     * lookup fails and virtio queues stay disabled. H-246 (XL-017) maps the
+     * RAM and replaces this. */
+    (void)ctx; (void)gpa; (void)len;
+    return NULL;
+}
+
 int vm_attach_ioreq_client(struct vmctx *ctx)
 {
     return hsm_ioctl(ctx, HV_HSM_IOCTL_IO_REQ_ATTACH, &ctx->vmid);
