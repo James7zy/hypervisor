@@ -46,12 +46,19 @@ struct s2_pool {
 #define S2_ATTR_MASK          0x3U
 #define S2_ATTR_NORMAL_WB     0x0U   /* Normal, WB RW-allocate, Inner Shareable */
 #define S2_ATTR_DEVICE_nGnRE  0x1U   /* Device-nGnRE, Outer Shareable          */
+#define S2_ATTR_NORMAL_NC     0x2U   /* Normal Non-cacheable, Inner Shareable  */
 
 /* Permissions (stage-2 S2AP) and execute-never, OR-ed into the same word. */
 #define S2_PROT_MASK  (0x3U << 2)
 #define S2_PROT_RO    (0x1U << 2)    /* read-only: the write bit stays 0 */
 #define S2_PROT_RW    (0x3U << 2)
 #define S2_XN         (0x1U << 4)    /* Device mappings are always XN */
+
+/* XL-010: the stage-2 attr for an arch-neutral VM_MEM_* word (<vm_mem.h>),
+ * or S2_ATTR_INVALID. A missing X sets XN, Device is never executable, WC
+ * is Normal Non-cacheable. */
+#define S2_ATTR_INVALID 0xFFFFFFFFU
+u32 s2_attr_from_prot(u32 prot);
 
 /* Prepare `mem` (npages x 4 KB, 4 KB-aligned) as a table-page pool. */
 int   s2_pool_init(struct s2_pool *p, void *mem, u32 npages);

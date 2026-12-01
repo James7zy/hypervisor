@@ -324,9 +324,13 @@ void vcpu_arch_io_complete(struct vcpu *v, u64 value)
 
 /* HSM-004: the generic hypercall layer's Stage-2 hooks. */
 int vm_arch_mem_region(struct vm *m, u32 op, u64 ipa, u64 pa, u64 len,
-                       bool read_only)
+                       u32 prot)
 {
-    u32 attr = S2_ATTR_NORMAL_WB | (read_only ? S2_PROT_RO : S2_PROT_RW);
+    /* UNMAP carries no attributes; the encoder ignores attr for it. */
+    u32 attr = op == STAGE2_OP_UNMAP ? 0U : s2_attr_from_prot(prot);
+
+    if (attr == S2_ATTR_INVALID)
+        return VM_MEM_EINVAL;
 
     switch (op) {
     case STAGE2_OP_MAP:

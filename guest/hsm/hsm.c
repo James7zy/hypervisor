@@ -351,7 +351,10 @@ static long hsm_mem_region(struct hv_hsm_mem_region *r)
         rc = hsm_mem_wait_quiesced(r->vmid);
         if (rc != 0)
             return rc;
-        rc = hsm_hvc5(HV_HSM_HC_VM_MEM_REGION, r->vmid, HV_HSM_MEM_OP_MAP,
+        /* Ordinary guest RAM: R/W/X, write-back (ADR-0034). */
+        rc = hsm_hvc5(HV_HSM_HC_VM_MEM_REGION, r->vmid,
+                      HV_HSM_MEM_OP_MAP | HV_HSM_HC_MEM_R | HV_HSM_HC_MEM_W |
+                      HV_HSM_HC_MEM_X,
                       r->ipa, page_to_phys(virt_to_page(mem_page)), r->len,
                       NULL);
         if (rc == 0)
