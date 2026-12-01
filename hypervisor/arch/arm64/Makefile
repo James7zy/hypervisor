@@ -17,6 +17,7 @@ arch-objs := \
     arch/arm64/vmexit/data_abort.o \
     arch/arm64/vmexit/data_abort_mmio.o \
     arch/arm64/vmexit/insn_decode.o \
+    arch/arm64/vmexit/exit_reason.o \
     arch/arm64/vmexit/vpsci.o \
     arch/arm64/vgic/vgic.o \
     arch/arm64/vgic/vgic_sgi.o \

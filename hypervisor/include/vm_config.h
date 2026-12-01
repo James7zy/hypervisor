@@ -45,6 +45,6 @@ struct vm_config {
 extern const struct vm_config vm_configs[NR_VMS];
 
 /* XL-004: the board config's initial physical-INTID claims (EL2-owned). */
-void board_intid_owners_init(void);
+void board_irq_owners_init(void);
 
 #endif /* HV_VM_CONFIG_H */

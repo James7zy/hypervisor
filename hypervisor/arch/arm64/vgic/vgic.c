@@ -196,7 +196,7 @@ void vgic_inject_spi(struct vcpu *target, u32 intid)
     bool local = target == current_vcpu();
     u32 pcpu = target->owner->config->vcpu_pcpu[target->vcpu_idx];
 
-    target->stats.spi++;
+    target->stats.line++;
     spin_lock(&target->arch.spi_lock);
     (void)spi_q_push(&target->arch.spi_q, intid, 0);
     spin_unlock(&target->arch.spi_lock);

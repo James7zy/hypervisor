@@ -37,15 +37,15 @@ struct vcpu {
                                 tests/check_offsets_target.c) */
     bool       launched;     /* has run at least once since its latest CPU_ON
                                 authorization (M11 B1): false → next entry is
-                                a FRESH boot (vcpu_arch_load: vGIC blank +
-                                EL1 neutralize); true → resume (vGIC shadow
-                                restore only) */
+                                a FRESH boot (vcpu_arch_load: interrupt state
+                                blanked, guest CPU state neutralized); true →
+                                resume (saved interrupt state restored only) */
     /* HV-023b: the forwarded MMIO access this vCPU is waiting on. Only valid
      * while state == VCPU_BLOCKED_IO; the arch completion hook consumes it. */
     struct {
         bool active;
         bool is_write;
-        u8   rt;             /* destination GPR; 31 = zero register */
+        u8   rt;             /* arch handle of the destination register */
     } io_wait;
     /* HV-022/H-167: diagnostic counters (appended; asm offsets unchanged). */
     struct vcpu_stats stats;
@@ -155,22 +155,22 @@ void vm_arch_devices_init(void);
  * interface). */
 void vcpu_arch_reset(struct vcpu *v, const struct vm_config *cfg);
 /* Load `v` onto this pCPU's virtualization hardware (CPU identity,
- * second-stage tables, virtual interrupt state) and neutralize this pCPU's
- * live EL1 CPU state for a fresh boot: SCTLR_EL1=0 (M=0 makes residual
- * TTBR/TCR/MAIR/etc. inert until the guest reprograms them) plus a stage-1
- * TLB + I-cache flush. Not a full warm reset: FP/SIMD, PMU and vtimer
- * residuals survive (known limitation, revisit on first non-Linux guest or
- * real hardware). */
+ * second-stage tables, virtual interrupt state) and neutralize the live guest
+ * CPU state left by the previous resident for a fresh boot (guest paging off,
+ * guest TLB and instruction cache flushed). Not a full warm reset: some
+ * residual guest state survives (the arch documents which; revisit on the
+ * first non-Linux guest or real hardware). */
 void vcpu_arch_load(struct vcpu *v);
 /* Raise virtual interrupt `irq` for vCPU `v`; callable from any pCPU
- * (kicking v's pCPU if remote). Only shared peripheral interrupts are
- * supported (the vuart's) -- the one caller today. */
+ * (kicking v's pCPU if remote). Only shared external lines are supported
+ * (the vuart's) -- the one caller today. Merges into the virq core's raise
+ * hook (ADR-0033). */
 void vcpu_arch_inject_irq(struct vcpu *v, u32 irq);
 /* HV-023b: consume a completed io_req for a BLOCKED_IO vCPU — write the
- * result into the saved frame (reads only) and advance ELR past the faulting
- * instruction. The completion hypercall calls this before sched_wake_io. */
+ * result into the saved frame (reads only) and advance the guest past the
+ * faulting instruction. The completion hypercall calls this before sched_wake_io. */
 void vcpu_arch_io_complete(struct vcpu *v, u64 value);
-/* HSM-004: apply a Stage-2 region operation to `m` (map/unmap/protect,
+/* HSM-004: apply a second-stage region operation to `m` (map/unmap/protect,
  * 4 KB granular, atomic) or translate a GPA. The generic hypercall layer
  * maps these codes onto HC_EINVAL/HC_EBUSY. */
 #define VM_MEM_EINVAL (-1)
@@ -178,17 +178,18 @@ void vcpu_arch_io_complete(struct vcpu *v, u64 value);
 int vm_arch_mem_region(struct vm *m, u32 op, u64 ipa, u64 pa, u64 len,
                        bool read_only);
 int vm_arch_gpa2hpa(struct vm *m, u64 gpa, u64 *pa);
-/* HSM-005: deliver virtual SPI `intid` to `m`'s vCPU0. Returns 0 or
- * VM_MEM_EINVAL. */
-int vm_arch_inject_irq(struct vm *m, u32 intid);
+/* HSM-005: deliver shared external line `virq` to `m`'s vCPU0. Returns 0 or
+ * VM_MEM_EINVAL. Merges into the virq core (ADR-0033). */
+int vm_arch_inject_irq(struct vm *m, u32 virq);
 /* Enter the guest on this pCPU; returns on an exit that needs the caller. */
 void vcpu_arch_run(struct vcpu *v);
-/* Save `v`'s arch state as it leaves this pCPU in a real switch (M11 B1:
- * vGIC shadow only — the EL1 bulk set is slice B2; called by the run loops
- * ONLY on switch-away, never on the yield/same-vCPU re-entry path). */
+/* Save `v`'s arch state as it leaves this pCPU in a real switch (interrupt
+ * state and guest CPU state; called by the run loops ONLY on switch-away,
+ * never on the yield/same-vCPU re-entry path). */
 void vcpu_arch_put(struct vcpu *v);
-/* Re-enter an ALREADY-launched vCPU on this pCPU: vGIC shadow restore only —
- * NO vgic_init blanking, NO EL1 neutralize (that would wipe a live guest). */
+/* Re-enter an ALREADY-launched vCPU on this pCPU: restore its saved state
+ * only — NO interrupt-state blanking, NO guest CPU neutralize (that would
+ * wipe a live guest). */
 void vcpu_arch_resume(struct vcpu *v);
 /* Block-site save: leaves the CPU without a switch (M11 B2 R1) — same
  * shadows as put; the physical timer stays armed (block's wake source). */
