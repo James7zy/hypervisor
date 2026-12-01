@@ -264,6 +264,26 @@ def run(log):
             "dm: vm1 stopped, io_req 2 unhandled 0 hsm 2",
         ], hdm
         print("DM-010: " + hdm.strip().splitlines()[-1], flush=True)
+        # DM-006/ARM: the DM's virtio-mmio test device (id 0xffff, no driver
+        # claims it) appears in VM1 once the virtio modules load after the
+        # DM is attached. Linux resets it and acknowledges it; the status
+        # read back proves the DM's register round trip.
+        q.command("(/hyper-dm --vmid 1 --test-dev > /tmp/hdm.out 2>&1 &)")
+        q.focus(1)
+        vio = q.command("sleep 1; insmod /virtio.ko && insmod /virtio_ring.ko && "
+                        "insmod /virtio_mmio.ko && cd /sys/bus/virtio/devices/virtio0 "
+                        "&& cat device vendor status; cd /").split()
+        assert vio == ["0xffff", "0x52505948", "0x00000001"], vio
+        q.focus(0)
+        hdm = q.command("killall -TERM hyper-dm; sleep 2; cat /tmp/hdm.out")
+        lines = hdm.strip().splitlines()
+        m = re.fullmatch(r"dm: vm1 stopped, io_req (\d+) unhandled 0 hsm (\d+)",
+                         lines[-1]) if len(lines) == 2 else None
+        # Linux 6.12's probe is fixed: 4 ID reads, the reset write, ACK
+        # (read + write), then the sysfs status read -- 8 requests.
+        assert lines[:1] == ["dm: vm1 attached, ABI 1.0"] and m and \
+            m.group(1) == m.group(2) == "8", hdm
+        print("DM-006/ARM: virtio0 " + " ".join(vio) + "; " + lines[-1], flush=True)
         # HSM-007/ARM: the requests woke the consumer through the io_req
         # upcall line, not a poll -- its interrupt count is at least 2.
         irqs = q.command("grep hsm-upcall /proc/interrupts")
