@@ -1,10 +1,13 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
 /* XL-017: paddr_guest2host bounds. Guest-controlled (gpa, len) pairs from
  * virtqueues must never resolve outside the mapped guest RAM. */
+#include <errno.h>
 #include <stdint.h>
+#include <string.h>
 #include "host_test.h"
 #include "vmmapi.h"
 #include "launch.h"
+#include "guest_layout.h"
 
 int tests_run;
 int tests_failed;
@@ -37,6 +40,9 @@ int main(void)
         uint32_t w[LAUNCH_STUB_WORDS];
         size_t n = launch_stub(w, 0x47FFFFF0ULL, 0x4B4F4D454D2D4D44ULL);
         static const uint32_t as[] = {
+            0xD2800684U,    /* movz x4, #0x34 */
+            0xF2A12004U,    /* movk x4, #0x900, lsl #16 */
+            0xB8404483U,    /* ldr  w3, [x4], #4 */
             0xB9400002U,    /* ldr  w2, [x0] */
             0xD29FFE01U,    /* movz x1, #0xfff0 */
             0xF2A8FFE1U,    /* movk x1, #0x47ff, lsl #16 */
@@ -55,7 +61,49 @@ int main(void)
         for (size_t i = 0; i < n; i++)
             TEST_ASSERT(w[i] == as[i]);
         /* Zero halfwords take no movk: an address of 0x40000000 is two words. */
-        TEST_ASSERT(launch_stub(w, 0x40000000ULL, 1) == 1 + 2 + 1 + 5);
+        TEST_ASSERT(launch_stub(w, 0x40000000ULL, 1) == 4 + 2 + 1 + 5);
+    }
+
+    /* DM-002/ARM: the Image header (booting.rst) against this layout. */
+    {
+        uint8_t h[IMAGE_HDR_SIZE] = { 0 };
+        uint64_t span = 0, v;
+        const uint64_t room = GUEST_DTB_IPA - GUEST_KERNEL_IPA;
+
+        memcpy(h + 56, "ARM\x64", 4);
+        v = 0x510000;
+        memcpy(h + 16, &v, 8);                          /* image_size */
+        v = 0xA;
+        memcpy(h + 24, &v, 8);                          /* LE, 4K, anywhere */
+        TEST_ASSERT(image_check(h, 0x4A9000, &span) == 0 && span == 0x510000);
+        TEST_ASSERT(image_check(h, 0x600000, &span) == 0 && span == 0x600000);
+        TEST_ASSERT(image_check(h, IMAGE_HDR_SIZE - 1, &span) == -EINVAL);
+        v = room;                                       /* just fits */
+        memcpy(h + 16, &v, 8);
+        TEST_ASSERT(image_check(h, 0x4A9000, &span) == 0);
+        v = room + 1;                                   /* bss reaches the DTB */
+        memcpy(h + 16, &v, 8);
+        TEST_ASSERT(image_check(h, 0x4A9000, &span) == -EFBIG);
+        v = 0x510000;
+        memcpy(h + 16, &v, 8);
+        TEST_ASSERT(image_check(h, room + 1, &span) == -EFBIG);     /* file too */
+        v = 0;                                          /* pre-3.17 */
+        memcpy(h + 16, &v, 8);
+        TEST_ASSERT(image_check(h, 0x4A9000, &span) == -EINVAL);
+        v = 0x510000;
+        memcpy(h + 16, &v, 8);
+        v = 0x80000;                                    /* entry is fixed */
+        memcpy(h + 8, &v, 8);
+        TEST_ASSERT(image_check(h, 0x4A9000, &span) == -EINVAL);
+        v = 0;
+        memcpy(h + 8, &v, 8);
+        v = 0xB;                                        /* big-endian */
+        memcpy(h + 24, &v, 8);
+        TEST_ASSERT(image_check(h, 0x4A9000, &span) == -EINVAL);
+        v = 0xA;
+        memcpy(h + 24, &v, 8);
+        h[59] = 0x65;                                   /* not "ARM\x64" */
+        TEST_ASSERT(image_check(h, 0x4A9000, &span) == -EINVAL);
     }
 
     printf("vmmapi %s (%d assertions)\n", tests_failed ? "FAIL" : "PASS", tests_run);

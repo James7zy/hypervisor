@@ -343,6 +343,40 @@ def run(log):
         assert vr1 == "HSM: vm1 vmram rc -19", vr1
         q.focus(0)
         print("XL-017: " + vr + "; " + vr1, flush=True)
+        # DM-002/ARM: the DM boots Linux in the post-launched VM2 -- the
+        # same Image, a busybox initrd, the device tree the DM builds -- and
+        # VM2 reaches its shell with the DM's 128 MB and two CPUs. A signal
+        # to the DM pauses and destroys it again; the launch test below then
+        # reuses the slot after a real guest's destroy.
+        q.command("/hyper-dm --vmid 2 --kernel /vm2/Image --ramdisk /vm2/initrd.cpio.gz "
+                  "--bootargs 'earlycon=pl011,0x9000000 console=ttyAMA0 nokaslr hv.vm=2' "
+                  "> /tmp/dm2.log 2>&1 & echo $! > /tmp/dm2.pid")
+        # Its console prints regardless of focus: wait for the shell before
+        # typing into a vuart nothing reads yet (H-249).
+        q.wait(r"vm2 interactive shell", 90)
+        q.focus(2)
+        end = time.monotonic() + 30
+        while True:
+            try:
+                cmdline = q.command("cat /proc/cmdline", timeout=5)
+                break
+            except TimeoutError:
+                if time.monotonic() >= end:
+                    raise
+                q.send("\n")
+        assert "hv.vm=2" in cmdline.split(), cmdline
+        assert q.command("cat /sys/devices/system/cpu/online").strip() == "0-1"
+        mem = re.search(r"^MemTotal:\s+(\d+) kB", q.command("cat /proc/meminfo"), re.M)
+        assert mem is not None and 100 * 1024 <= int(mem.group(1)) <= 128 * 1024, mem
+        q.focus(0)
+        # wait gives the DM's exit status: pause to quiescence and destroy
+        # must both have worked.
+        q.command("kill $(cat /tmp/dm2.pid); wait $(cat /tmp/dm2.pid)", timeout=30)
+        dm2 = [l for l in q.command("cat /tmp/dm2.log").splitlines() if l.startswith("dm: ")]
+        assert len(dm2) == 3 and dm2[0] == "dm: vm2 created, 128 MB at 0x40000000" and \
+            dm2[1].startswith("dm: vm2 started, kernel ") and dm2[2] == "dm: vm2 destroyed", dm2
+        print(f"DM-002/ARM: VM2 Linux reached its shell, MemTotal {int(mem.group(1)) // 1024} MB, "
+              f"CPUs 0-1; {dm2[1][4:]}", flush=True)
         # DM-004/common (ADR-0038): the DM launches the post-launched VM2 on
         # 128 MB of its own memory -- the HSM pins and maps it -- and the
         # guest's store into its last 8 bytes shows up in the DM's buffer;
