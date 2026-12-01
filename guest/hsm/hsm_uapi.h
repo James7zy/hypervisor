@@ -42,6 +42,9 @@ struct hv_hsm_vm_query {
 #define HV_HSM_VM_QUERY_LC(s)        (((s) >> 34) & 0x3ULL)
 #define HV_HSM_VM_QUERY_EVENT(s)     (((s) >> 36) & 0xFULL)
 #define HV_HSM_VM_QUERY_EVENT_SEQ(s) (((s) >> 40) & 0xFFULL)
+/* Lifeline events (ADR-0037 rule 5): the guest's PSCI SYSTEM_OFF, RESET. */
+#define HV_HSM_LIFELINE_GUEST_OFF   1U
+#define HV_HSM_LIFELINE_GUEST_RESET 2U
 
 /* ADR-0038 (ACRN ACRN_IOCTL_SET_MEMSEG): give a post-launched VM its RAM.
  * The HSM pins the caller's [vma_base, vma_base + len) and maps it at the
@@ -59,6 +62,20 @@ struct hv_hsm_memseg {
     unsigned long long len;
 };
 #define HV_HSM_IOCTL_SET_MEMSEG _IOW(HV_HSM_IOCTL_MAGIC, 22, struct hv_hsm_memseg)
+
+/* DM-003 (ADR-0040, ACRN SETUP_VM_EVENT_FD): signal eventfd `fd` whenever
+ * VM `vmid` posts a lifeline event (the guest powered off or reset); read
+ * which with VM_QUERY. One registration per VM, owned by this file: it
+ * goes when the file is closed, or with fd = -1 from the same file.
+ * EBUSY: already registered; EPERM: another file's; ENODEV: no upcall
+ * line (events are interrupt-driven only). Also new: poll() on the file
+ * is readable when IO_REQ_WAIT would not block. */
+struct hv_hsm_vm_event_fd {
+    unsigned int vmid;
+    int fd;
+};
+#define HV_HSM_IOCTL_SETUP_VM_EVENT_FD \
+    _IOW(HV_HSM_IOCTL_MAGIC, 23, struct hv_hsm_vm_event_fd)
 #define HV_HSM_IOCTL_IO_REQ_START _IOW(HV_HSM_IOCTL_MAGIC, 4, unsigned int)
 #define HV_HSM_IOCTL_IO_REQ_STOP  _IOR(HV_HSM_IOCTL_MAGIC, 5, unsigned long long)
 #define HV_HSM_IOCTL_IO_PROBE     _IOR(HV_HSM_IOCTL_MAGIC, 6, unsigned int)

@@ -12,6 +12,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/ioctl.h>
+#include <sys/eventfd.h>
 #include <sys/mman.h>
 #include <termios.h>
 #include <time.h>
@@ -235,6 +236,36 @@ static long owner_of(int fd, unsigned int irq)
 /* HSM-006: bind physical SPI 100 to VM1's line 46 (level) and unbind it;
  * a second bind, a PPI (23) and a second unbind are refused. The owner
  * table is read back after each step (3 = user VM, vmid 1). */
+/* DM-003 (ADR-0040): the event-fd registration's refusals, printed as the
+ * errno each step got. A second open of the device stands in for another
+ * DM. VM1 (a static VM) is only registered, never driven. */
+static int evfd_cmd(int fd, const char *vm)
+{
+    int efd = eventfd(0, EFD_NONBLOCK), fd2 = open(HSM_DEV, O_RDONLY);
+    struct hv_hsm_vm_event_fd e = { .vmid = 8, .fd = efd };
+    int r[6];
+
+    if (efd < 0 || fd2 < 0)
+        return -1;
+#define TRY(f, ev) (ioctl(f, HV_HSM_IOCTL_SETUP_VM_EVENT_FD, &(ev)) < 0 ? -errno : 0)
+    r[0] = TRY(fd, e);                          /* vmid out of range */
+    e.vmid = 1;
+    e.fd = -1;
+    r[1] = TRY(fd, e);                          /* nothing to drop */
+    e.fd = efd;
+    r[2] = TRY(fd, e);                          /* registered */
+    r[3] = TRY(fd2, e);                         /* again: taken */
+    e.fd = -1;
+    r[4] = TRY(fd2, e);                         /* another file's */
+    r[5] = TRY(fd, e);                          /* its own: dropped */
+#undef TRY
+    printf("HSM: vm%s evfd range %d none %d set %d again %d other %d drop %d\n", vm,
+           r[0], r[1], r[2], r[3], r[4], r[5]);
+    close(fd2);
+    close(efd);
+    return 0;
+}
+
 static int ptdev_cmd(int fd)
 {
     struct hv_hsm_ptdev_intr p = { .vmid = 1, .phys = 100, .virq = 46,
@@ -431,6 +462,13 @@ int main(int argc, char **argv)
             printf("HSM: vm%s vmram gpa 0x%llx size 0x%llx\n", vm, r.gpa, r.size);
         close(fd);
         return 0;
+    }
+
+    if (argc > 2 && !strcmp(argv[2], "evfd")) {
+        int rc = evfd_cmd(fd, vm);
+
+        close(fd);
+        return rc < 0 ? fail(vm, argv[2]) : 0;
     }
 
     if (argc > 2 && !strcmp(argv[2], "ptdev")) {
