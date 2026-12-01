@@ -265,27 +265,41 @@ def run(log):
             "dm: vm1 stopped, io_req 2 unhandled 0 hsm 2",
         ], hdm
         print("DM-010: " + hdm.strip().splitlines()[-1], flush=True)
-        # DM-006/ARM: the DM's virtio-mmio test device (id 0xffff, no driver
-        # claims it) appears in VM1 once the virtio modules load after the
-        # DM is attached. Linux resets it and acknowledges it; the status
-        # read back proves the DM's register round trip.
-        q.command("(/hyper-dm --vmid 1 --test-dev > /tmp/hdm.out 2>&1 &)")
+        # DM-006/ARM + DM-007: VM1's two virtio-mmio devices are the DM's
+        # test device (id 0xffff, no driver claims it) and its console (id 3).
+        # The virtio modules load in VM1 once the DM is attached; Linux resets
+        # and acknowledges the test device. virtio_console then binds the
+        # console and /dev/hvc0 appears: a line written to it comes back (the
+        # DM's port echoes), through rings in VM1's RAM and the interrupt line.
+        q.command("(/hyper-dm --vmid 1 --test-dev --vcon > /tmp/hdm.out 2>&1 &)")
         q.focus(1)
         vio = q.command("sleep 1; insmod /virtio.ko && insmod /virtio_ring.ko && "
-                        "insmod /virtio_mmio.ko && cd /sys/bus/virtio/devices/virtio0 "
-                        "&& cat device vendor status; cd /").split()
-        assert vio == ["0xffff", "0x52505948", "0x00000001"], vio
+                        "insmod /virtio_mmio.ko && for d in /sys/bus/virtio/devices/*; "
+                        "do cat $d/device $d/status; done").split()
+        assert sorted(zip(vio[0::2], vio[1::2])) == [("0x0003", "0x00000001"),
+                                                     ("0xffff", "0x00000001")], vio
+        # One fd stays open on hvc0 for the whole exchange: the hvc tty
+        # resets its termios on last close (TTY_DRIVER_RESET_TERMIOS), and
+        # with tty echo left on the DM's echo port would loop forever.
+        hvc = q.command("insmod /virtio_console.ko && sleep 1 && "
+                        "{ stty raw -echo; (sleep 1; echo hvc-echo-ok > /dev/hvc0) & "
+                        "timeout 10 head -n1; } < /dev/hvc0").strip()
+        assert hvc == "hvc-echo-ok", hvc
         q.focus(0)
         hdm = q.command("killall -TERM hyper-dm; sleep 2; cat /tmp/hdm.out")
         lines = hdm.strip().splitlines()
+        con = re.fullmatch(r"dm: vm1 hvc0 tx (\d+) rx (\d+)", lines[2]) \
+            if len(lines) == 4 else None
         m = re.fullmatch(r"dm: vm1 stopped, io_req (\d+) unhandled 0 hsm (\d+)",
-                         lines[-1]) if len(lines) == 3 else None
-        # Linux 6.12's probe is fixed: 4 ID reads, the reset write, ACK
-        # (read + write), then the sysfs status read -- 8 requests.
+                         lines[3]) if len(lines) == 4 else None
+        # The console's notify and interrupt counts follow the guest's buffer
+        # timing, so the totals are no longer fixed: DM and HSM must agree.
         assert lines[:2] == ["dm: vm1 attached, ABI 1.1",
-                             "dm: vm1 guest RAM mapped, fdt ok"] and m and \
-            m.group(1) == m.group(2) == "8", hdm
-        print("DM-006/ARM: virtio0 " + " ".join(vio) + "; " + lines[-1], flush=True)
+                             "dm: vm1 guest RAM mapped, fdt ok"] and m and con and \
+            m.group(1) == m.group(2) and con.group(1) == con.group(2) and \
+            int(con.group(1)) == len("hvc-echo-ok\n"), hdm
+        print("DM-006/ARM + DM-007: hvc0 echo ok; " + lines[2] + "; " + lines[3],
+              flush=True)
         # XL-017: only the Service VM sees a peer RAM window (VM1's RAM at
         # its guest base, 256 MB); VM1 asking for one is refused.
         vr = q.command("/hsm_test 0 vmram").strip()
