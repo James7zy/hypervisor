@@ -138,3 +138,7 @@ vGIC, PSCI, virtio…). Specs: [ARM ARM](https://developer.arm.com/documentation
 [GIC](https://developer.arm.com/documentation/ihi0069/latest),
 [pKVM](https://source.android.com/docs/core/virtualization).
 
+
+## Code Review
+
+切片关卡②按 [REVIEW.md](REVIEW.md) 执行风险分级与独立审查；保留 LOOP 三专家、双关卡、2-strike 护栏及 develop 集成规则。GitHub CI 仅为辅助证据，不替代独立验收。
