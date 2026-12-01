@@ -25,7 +25,8 @@ AMD（vLAPIC + V_IRQ/EVENTINJ）和 Intel（vLAPIC + posted interrupt）接进�
    （ARM 的 SPI、x86 的 GSI）。通用层负责：
    - 源所有权：一条线只能有一个注入者（vuart、DM、直通设备），注入前核对；物理侧仍由
      XL-004 的所有权表把关。
-   - 线状态：电平线记“是否拉高”，边沿线记“有一次待送达的脉冲”。
+   - 线状态：电平线记“是否拉高”；边沿线不在通用层留状态，每次脉冲直接交给控制器，
+     待送达的边沿由控制器的 pending 位记住。
    - 路由：问 arch 这条线现在指向哪个 vCPU（`vm_arch_virq_route`），不再写死 vCPU0。
    - **电平重采样**：arch 报告某条电平线被 guest EOI 后（`virq_eoi`），若线仍拉高，通用层
      立即再投一次。这是电平语义的唯一实现处，三家共用。
