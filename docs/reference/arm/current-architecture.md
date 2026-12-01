@@ -109,7 +109,7 @@ flowchart TB
     IRQ --> VGIC
     VGIC -->|gic_kick_pcpu| IRQ
     DM --> DRV
-    DM -->|vcpu_arch_inject_irq| GUEST
+    DM -->|virq_pulse| GUEST
     HEAD --> CPU
     BOARD -.->|board_info 数据| BOOT
     STUB -.->|实现同一组钩子| VMC
@@ -166,7 +166,8 @@ classDiagram
         u64 hcr_el2
         u64 vttbr_el2
         u64 ich_lr[4]
-        bool spi_shadow_pending
+        u64 spi_pend[16]
+        u16 sgi_pending
         spinlock spi_lock
     }
     class percpu {
@@ -255,7 +256,7 @@ sequenceDiagram
 
 | INTID | 来源 | 处理 |
 |---|---|---|
-| kick SGI | 跨核踢醒 | 如果本 VM 已下电则停核；否则 `vgic_sgi_drain_vcpu` 取出当前 vCPU 待投递的 IPI（per-vCPU 位图，LR2/LR3 双槽），`vgic_reload_spi_lr` 重载 SPI 影子 |
+| kick SGI | 跨核踢醒 | 如果本 VM 已下电则停核；否则 `vgic_flush` 把当前 vCPU 待投递的 SGI 与 SPI（各自的 pending 集合）放进 LR1–LR3（HV-042/ARM） |
 | 27 | 虚拟 timer PPI | guest 使能了虚拟中断时硬件转发（`vgic_inject_hw`），否则软件注入并临时屏蔽 |
 | PL011 SPI | 物理 UART RX | `console_rx_drain()`，设备逻辑不在这里 |
 
@@ -284,8 +285,8 @@ sequenceDiagram
         C->>H: hv_shell_rx
     else 否则
         C->>VU: vuart_rx 到 console_focus 的 VM
-        VU->>VG: vcpu_arch_inject_irq 到 vgic_inject_spi
-        VG->>G: 必要时 gic_kick_pcpu，写入 ICH_LR1
+        VU->>VG: virq_pulse 经 vcpu_arch_virq_raise 到 vgic_inject_spi
+        VG->>G: 置 spi_pend；本核 vgic_flush，远程 gic_kick_pcpu 后由目标核 flush 进 LR1–LR3
     end
     G->>VU: 读 DR，Stage-2 trap 到 mmio_bus_dispatch
     G->>VU: 写 DR 发送字符，经 console_putc 输出
@@ -308,7 +309,7 @@ FIFO 有空位做背压）；Ctrl-T 在仲裁层被拦截，不会送达任何�
 | `include/cpu.h` | `cpu_arch_init` `cpu_arch_halt` `cpu_arch_power_on` `cpu_arch_idle` `cpu_arch_kick` `cpu_arch_irq_enable` `cpu_arch_irq_disable` `cpu_arch_timer_tick_arm` |
 | `include/percpu.h` | `cpu_arch_this_percpu` `cpu_arch_set_this_percpu`（内联，在 `<arch/percpu.h>`） |
 | `include/spinlock.h` | `atomic_arch_fetch_inc_u32` `cpu_arch_relax`（内联，在 `<arch/spinlock.h>`） |
-| `include/vm.h` | `vm_arch_init` `vm_arch_devices_init` `vcpu_arch_reset` `vcpu_arch_load` `vcpu_arch_run` `vcpu_arch_inject_irq` `vcpu_arch_put` `vcpu_arch_block` `vcpu_arch_resume` |
+| `include/vm.h` | `vm_arch_init` `vm_arch_devices_init` `vcpu_arch_reset` `vcpu_arch_load` `vcpu_arch_run` `vm_arch_virq_route` `vcpu_arch_virq_raise` `vcpu_arch_put` `vcpu_arch_block` `vcpu_arch_resume` |
 
 没有 weak 默认实现：缺钩子在链接时就失败，`arch/x86/stub/hooks.c` 就是靠这一点做第二道
 检查的。新增钩子时要同时补 x86 stub，并在
