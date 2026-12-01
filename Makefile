@@ -822,6 +822,16 @@ hsm:
 	    -o $(HSM_BUILD_DIR)/hsm_test guest/hsm/hsm_test.c
 	cp guest/hsm/hsm.ko $(HSM_BUILD_DIR)/hsm.ko
 
+# DM-001: the userspace device model (Service VM), static, no kernel tree.
+DM_BUILD_DIR := build/dm
+DM_SRCS := devicemodel/core/main.c devicemodel/core/dm.c devicemodel/core/vmmapi.c
+
+.PHONY: dm
+dm: $(DM_SRCS) devicemodel/include/dm.h devicemodel/include/vmmapi.h guest/hsm/hsm_uapi.h
+	@mkdir -p $(DM_BUILD_DIR)
+	$(CROSS_COMPILE_arm64)gcc -static -O2 -s -Wall -Wextra -Werror \
+	    -Idevicemodel/include -Iguest/hsm -o $(DM_BUILD_DIR)/hyper-dm $(DM_SRCS)
+
 hsm-clean:
 	rm -rf $(HSM_BUILD_DIR)
 	rm -f guest/hsm/*.ko guest/hsm/*.mod guest/hsm/*.mod.c \
