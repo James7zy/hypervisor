@@ -3,6 +3,7 @@
  * test address of the HSM contract -- test-only per ADR-0035 -- so the gate
  * can prove a request reaches a registered device: reads return the test
  * magic, writes are accepted and dropped. */
+#include <errno.h>
 #include <stdio.h>
 #include "dm.h"
 #include "mem.h"
@@ -43,7 +44,12 @@ int testdev_init(struct vmctx *ctx)
     static const struct mem_range r = {
         .name = "hsm-testdev", .flags = MEM_F_RW, .handler = testdev_access,
         .base = HV_HSM_IO_TEST_IPA, .size = 4 };
-    int rc = register_mem(&r);
+    /* VM1's device tree fixes the line: hold it, do not allocate one. */
+    int rc = irq_reserve(&ctx->irqs, VTEST_IRQ);
+
+    if (rc != 0)
+        return rc;
+    rc = register_mem(&r);
 
     if (rc != 0)
         return rc;
