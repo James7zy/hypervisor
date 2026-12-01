@@ -1,0 +1,176 @@
+/* SPDX-License-Identifier: BSD-3-Clause */
+/* DM-001: the device model's main loop against a scripted vmmapi. Each WAIT
+ * takes the next script step: a request, or an error the real HSM returns
+ * (-EINTR on a signal, -ENODEV once stopped). STOP answers from its own
+ * script; COMPLETE can be made to fail. */
+#include <errno.h>
+#include <string.h>
+#include "host_test.h"
+#include "vmmapi.h"
+#include "dm.h"
+
+int tests_run;
+int tests_failed;
+
+struct step {
+    int rc;                     /* 0: deliver req */
+    int sets_stop;              /* a signal arrived during this wait */
+    struct hv_hsm_io_req req;
+};
+
+static volatile sig_atomic_t stop;
+static struct step script[8];
+static unsigned int script_len, script_pos;
+static struct hv_hsm_io_req done[8];
+static unsigned int done_len;
+static int complete_fail[4];    /* COMPLETE results to return first, 0-ended */
+static unsigned int complete_pos, complete_calls;
+static int stop_rc[4];          /* STOP results in order; then 0 */
+static unsigned int stop_pos, stop_calls;
+
+int vm_wait_ioreq(struct vmctx *ctx, struct hv_hsm_io_req *req)
+{
+    (void)ctx;
+    if (script_pos == script_len)
+        return -EFAULT;         /* the test ran off its script */
+    struct step *s = &script[script_pos++];
+    if (s->sets_stop)
+        stop = 1;
+    if (s->rc == 0)
+        *req = s->req;
+    return s->rc;
+}
+
+int vm_notify_request_done(struct vmctx *ctx, const struct hv_hsm_io_req *req)
+{
+    (void)ctx;
+    complete_calls++;
+    if (complete_pos < 4 && complete_fail[complete_pos] != 0)
+        return complete_fail[complete_pos++];
+    done[done_len++] = *req;
+    return 0;
+}
+
+int vm_destroy_ioreq_client(struct vmctx *ctx, unsigned long long *handled)
+{
+    (void)ctx;
+    stop_calls++;
+    int rc = stop_pos < 4 ? stop_rc[stop_pos++] : 0;
+    if (rc == 0)
+        *handled = done_len;
+    return rc;
+}
+
+static void reset(void)
+{
+    stop = 0;
+    script_len = script_pos = done_len = 0;
+    memset(complete_fail, 0, sizeof(complete_fail));
+    memset(stop_rc, 0, sizeof(stop_rc));
+    complete_pos = complete_calls = stop_pos = stop_calls = 0;
+}
+
+static void add_req(unsigned int dir, unsigned long long addr,
+                    unsigned long long size, unsigned long long value)
+{
+    unsigned int i = script_len++;
+
+    script[i] = (struct step){ .req = { .slot = i % 2, .dir = dir, .addr = addr,
+                                        .size = size, .value = value } };
+}
+
+static void add_err(int rc, int sets_stop)
+{
+    script[script_len++] = (struct step){ .rc = rc, .sets_stop = sets_stop };
+}
+
+int main(void)
+{
+    struct vmctx ctx = { .fd = -1, .vmid = 1 };
+    struct dm_stats st;
+
+    /* Nothing is registered yet: a read sees an empty bus (all ones, cut to
+     * the access width), a write is dropped; both go back to the HSM. A
+     * signal then interrupts the wait and the consumer is stopped. */
+    reset();
+    add_req(HV_HSM_IO_DIR_READ, 0x9010000ULL, 1, 0);
+    add_req(HV_HSM_IO_DIR_READ, 0x9010000ULL, 2, 0);
+    add_req(HV_HSM_IO_DIR_READ, 0x9010000ULL, 3, 0);
+    add_req(HV_HSM_IO_DIR_READ, 0x9010000ULL, 4, 0);
+    add_req(HV_HSM_IO_DIR_READ, 0x9010000ULL, 8, 0);
+    add_req(HV_HSM_IO_DIR_WRITE, 0x9010004ULL, 4, 0xA5A5C3C3ULL);
+    add_err(-EINTR, 1);
+    memset(&st, 0, sizeof(st));
+    TEST_ASSERT(dm_run(&ctx, &st, &stop) == 0);
+    TEST_ASSERT(st.handled == 6 && st.unhandled == 6 && st.hsm_handled == 6);
+    TEST_ASSERT(done_len == 6 && stop_calls == 1);
+    TEST_ASSERT(done[0].value == 0xFFULL);
+    TEST_ASSERT(done[1].value == 0xFFFFULL);
+    TEST_ASSERT(done[2].value == 0xFFFFFFULL);
+    TEST_ASSERT(done[3].value == 0xFFFFFFFFULL);
+    TEST_ASSERT(done[4].value == ~0ULL);
+    TEST_ASSERT(done[5].value == 0xA5A5C3C3ULL);   /* write returned as given */
+    TEST_ASSERT(done[5].slot == script[5].req.slot && done[5].addr == 0x9010004ULL);
+
+    /* A signal outside the wait (stop already set) is not lost: the loop
+     * stops before waiting at all. */
+    reset();
+    stop = 1;
+    memset(&st, 0, sizeof(st));
+    TEST_ASSERT(dm_run(&ctx, &st, &stop) == 0);
+    TEST_ASSERT(stop_calls == 1 && script_pos == 0);
+
+    /* A request arrives while stopping (STOP: EBUSY): it is served, then
+     * the stop goes through -- no vCPU is left blocked on this DM. */
+    reset();
+    stop = 1;
+    stop_rc[0] = -EBUSY;
+    add_req(HV_HSM_IO_DIR_READ, 0x9010000ULL, 4, 0);
+    memset(&st, 0, sizeof(st));
+    TEST_ASSERT(dm_run(&ctx, &st, &stop) == 0);
+    TEST_ASSERT(stop_calls == 2 && done_len == 1 && st.handled == 1);
+
+    /* COMPLETE interrupted by a signal before the HSM took it: retried, the
+     * request is completed exactly once. */
+    reset();
+    add_req(HV_HSM_IO_DIR_READ, 0x9010000ULL, 4, 0);
+    add_err(-EINTR, 1);
+    complete_fail[0] = -EINTR;
+    memset(&st, 0, sizeof(st));
+    TEST_ASSERT(dm_run(&ctx, &st, &stop) == 0);
+    TEST_ASSERT(complete_calls == 2 && done_len == 1 && st.handled == 1);
+
+    /* A wakeup with no stop request (EINTR, stop clear) keeps serving. */
+    reset();
+    add_err(-EINTR, 0);
+    add_req(HV_HSM_IO_DIR_WRITE, 0x9010000ULL, 4, 1);
+    add_err(-EINTR, 1);
+    memset(&st, 0, sizeof(st));
+    TEST_ASSERT(dm_run(&ctx, &st, &stop) == 0);
+    TEST_ASSERT(st.handled == 1);
+
+    /* The consumer was stopped from elsewhere: reported, and no STOP. */
+    reset();
+    add_err(-ENODEV, 0);
+    memset(&st, 0, sizeof(st));
+    TEST_ASSERT(dm_run(&ctx, &st, &stop) == DM_STOPPED_ELSEWHERE);
+    TEST_ASSERT(stop_calls == 0);
+
+    /* Any other WAIT, COMPLETE or STOP failure is passed up. */
+    reset();
+    add_err(-EFAULT, 0);
+    TEST_ASSERT(dm_run(&ctx, &st, &stop) == -EFAULT);
+    reset();
+    add_req(HV_HSM_IO_DIR_READ, 0x9010000ULL, 4, 0);
+    complete_fail[0] = -EINVAL;
+    memset(&st, 0, sizeof(st));
+    TEST_ASSERT(dm_run(&ctx, &st, &stop) == -EINVAL);
+    TEST_ASSERT(st.handled == 0);
+    reset();
+    stop = 1;
+    stop_rc[0] = -EINVAL;
+    TEST_ASSERT(dm_run(&ctx, &st, &stop) == -EINVAL);
+
+    printf("dm %s (%d assertions)\n", tests_failed ? "FAIL" : "PASS", tests_run);
+    return tests_failed != 0;
+}

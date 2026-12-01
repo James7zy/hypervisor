@@ -233,6 +233,24 @@ def run(log):
         dm = q.command("sleep 2; cat /tmp/e2e.out").strip()
         assert dm == "HSM: vm0 dm handled 32 slots 0x3", dm
         print("XL-005 e2e: " + dm, flush=True)
+        # DM-001: the real device model process attaches VM1 and serves its
+        # io_reqs. Nothing is registered at the probe address yet, so the
+        # read sees an empty bus and VM1's probe reports -EIO -- after it
+        # resumed. SIGTERM interrupts the DM's wait; it stops the consumer
+        # and reports what it served.
+        q.command("(/hyper-dm --vmid 1 > /tmp/hdm.out 2>&1 &)")
+        q.focus(1)
+        probe = q.command("sleep 1; /hsm_test 1 probe").strip()
+        assert probe == "HSM: vm1 probe rc -5", probe
+        q.focus(0)
+        hdm = q.command("killall -TERM hyper-dm; sleep 2; cat /tmp/hdm.out")
+        assert hdm.strip().splitlines() == [
+            "dm: vm1 attached, ABI 1.0",
+            "dm: vm1 unhandled read 0x9010000 size 4",
+            "dm: vm1 unhandled write 0x9010000 size 4",
+            "dm: vm1 stopped, io_req 2 unhandled 2 hsm 2",
+        ], hdm
+        print("DM-001: " + hdm.strip().splitlines()[-1], flush=True)
         # HSM-007/ARM: the requests woke the consumer through the io_req
         # upcall line, not a poll -- its interrupt count is at least 2.
         irqs = q.command("grep hsm-upcall /proc/interrupts")
