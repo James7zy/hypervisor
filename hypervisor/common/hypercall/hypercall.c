@@ -131,8 +131,8 @@ static s64 lc_to_hc(int rc)
  * Lifecycle (ADR-0037, ABI 1.2). Service VM only (table roles), never on the
  * caller itself (vm_arg_target). CREATE takes the slot's static
  * configuration. ponytail: a configuration supplied at run time (by the
- * device model) is HSM-002/DM-004's; until then a slot can only be rebuilt
- * as it was configured.
+ * device model) is DM-004's; until then a slot can only be rebuilt as it
+ * was configured, and its boot registers come from that configuration.
  */
 static s64 hc_vm_create(struct vm *caller, const u64 a[5], u64 *ret)
 {

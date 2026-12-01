@@ -20,6 +20,27 @@ struct hv_hsm_vm_query {
 #define HV_HSM_IOCTL_VM_QUERY  _IOWR(HV_HSM_IOCTL_MAGIC, 1, struct hv_hsm_vm_query)
 #define HV_HSM_IOCTL_VM_PAUSE  _IOW(HV_HSM_IOCTL_MAGIC, 2, unsigned int)
 #define HV_HSM_IOCTL_VM_RESUME _IOW(HV_HSM_IOCTL_MAGIC, 3, unsigned int)
+/* HSM-002 (ABI 1.2, ADR-0037): the VM lifecycle, argument = vmid. CREATE
+ * rebuilds an EMPTY slot from its static configuration (entry and boot
+ * registers come from it; there is no vCPU/register ioctl); START runs a
+ * CREATED VM; RESET (paused and quiesced) returns it to CREATED; DESTROY
+ * empties it. EINVAL: not legal now or the caller itself; EBUSY: not
+ * paused/quiesced, no resources, or (RESET/DESTROY) an io_req consumer
+ * still serves the VM -- STOP it first; EPERM: not the Service VM;
+ * ENODEV: no such VM; ENOSYS: the hypervisor is older than ABI 1.2. Before
+ * RESET/DESTROY the device model also releases its passthrough lines
+ * (RESET_PTDEV_INTR) and lowers the lines it drives (ADR-0037). */
+#define HV_HSM_IOCTL_VM_CREATE  _IOW(HV_HSM_IOCTL_MAGIC, 18, unsigned int)
+#define HV_HSM_IOCTL_VM_START   _IOW(HV_HSM_IOCTL_MAGIC, 19, unsigned int)
+#define HV_HSM_IOCTL_VM_RESET   _IOW(HV_HSM_IOCTL_MAGIC, 20, unsigned int)
+#define HV_HSM_IOCTL_VM_DESTROY _IOW(HV_HSM_IOCTL_MAGIC, 21, unsigned int)
+/* Fields of the query word since ABI 1.2: online vCPUs [31:17] (mask it),
+ * lifecycle 0 empty / 1 created / 2 started [35:34], the last guest-caused
+ * lifeline event 1 off / 2 reset [39:36] and its 8-bit count [47:40]. */
+#define HV_HSM_VM_QUERY_ONLINE(s)    (((s) >> 17) & 0x7FFFULL)
+#define HV_HSM_VM_QUERY_LC(s)        (((s) >> 34) & 0x3ULL)
+#define HV_HSM_VM_QUERY_EVENT(s)     (((s) >> 36) & 0xFULL)
+#define HV_HSM_VM_QUERY_EVENT_SEQ(s) (((s) >> 40) & 0xFFULL)
 #define HV_HSM_IOCTL_IO_REQ_START _IOW(HV_HSM_IOCTL_MAGIC, 4, unsigned int)
 #define HV_HSM_IOCTL_IO_REQ_STOP  _IOR(HV_HSM_IOCTL_MAGIC, 5, unsigned long long)
 #define HV_HSM_IOCTL_IO_PROBE     _IOR(HV_HSM_IOCTL_MAGIC, 6, unsigned int)
