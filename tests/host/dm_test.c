@@ -8,6 +8,7 @@
 #include "host_test.h"
 #include "vmmapi.h"
 #include "dm.h"
+#include "mem.h"
 
 int tests_run;
 int tests_failed;
@@ -84,6 +85,15 @@ static void add_err(int rc, int sets_stop)
     script[script_len++] = (struct step){ .rc = rc, .sets_stop = sets_stop };
 }
 
+static int answer42(struct vmctx *ctx, int vcpu, int dir, uint64_t addr,
+                    int size, uint64_t *val, void *arg1, long arg2)
+{
+    (void)ctx; (void)vcpu; (void)addr; (void)size; (void)arg1; (void)arg2;
+    if (dir == MEM_F_READ)
+        *val = 42;
+    return 0;
+}
+
 int main(void)
 {
     struct vmctx ctx = { .fd = -1, .vmid = 1 };
@@ -111,6 +121,21 @@ int main(void)
     TEST_ASSERT(done[4].value == ~0ULL);
     TEST_ASSERT(done[5].value == 0xA5A5C3C3ULL);   /* write returned as given */
     TEST_ASSERT(done[5].slot == script[5].req.slot && done[5].addr == 0x9010004ULL);
+
+    /* DM-010: a registered device answers before the empty bus does; an
+     * access outside it still misses. */
+    struct mem_range dev = { .name = "t", .flags = MEM_F_RW, .handler = answer42,
+                             .base = 0x9010000ULL, .size = 4 };
+    TEST_ASSERT(register_mem(&dev) == 0);
+    reset();
+    add_req(HV_HSM_IO_DIR_READ, 0x9010000ULL, 4, 0);
+    add_req(HV_HSM_IO_DIR_READ, 0x9010004ULL, 4, 0);
+    add_err(-EINTR, 1);
+    memset(&st, 0, sizeof(st));
+    TEST_ASSERT(dm_run(&ctx, &st, &stop) == 0);
+    TEST_ASSERT(st.handled == 2 && st.unhandled == 1);
+    TEST_ASSERT(done[0].value == 42 && done[1].value == 0xFFFFFFFFULL);
+    TEST_ASSERT(unregister_mem(&dev) == 0);
 
     /* A signal outside the wait (stop already set) is not lost: the loop
      * stops before waiting at all. */
