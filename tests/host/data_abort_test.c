@@ -344,6 +344,23 @@ static void test_isv0_success(void)
 {
     for (unsigned i = 0; i < sizeof(icases) / sizeof(icases[0]); i++)
         run_icase(&icases[i]);
+
+    /* XL-012: the decoded access goes to the FAULTING VM's bus. The spy is
+     * VM0's only; the same instruction from VM1 finds no device there and
+     * fails closed (the decode path never forwards). */
+    const struct icase *c = &icases[0];
+    struct abort_snapshot fault = insn_snapshot(7, c->write, c->ipa, c->va);
+    struct arch_regs regs;
+
+    memset(&regs, 0, sizeof(regs));
+    regs.elr_el2 = fault.elr;
+    regs.spsr_el2 = 0x3c5;
+    regs.x[c->rn] = c->base;
+    fetched_insn = c->insn;
+    fetch_ok = true;
+    calls = 0;
+    tvcpu = (struct vcpu){ .owner = &vm[1], .state = VCPU_RUNNABLE };
+    TEST_ASSERT(mmio_handle_data_abort(&tvcpu, &regs, &fault) != 0 && calls == 0);
 }
 
 static void test_isv0_rejects(void)
@@ -491,7 +508,7 @@ int main(void)
     vm[0].id = 0;
     vm[0].config = &vm_configs[0];
     vm[1].id = 1;
-    TEST_ASSERT(mmio_bus_register(0x1000, 0x1000, spy, NULL) == 0);
+    TEST_ASSERT(mmio_bus_register(&vm[0], 0x1000, 0x1000, spy, NULL) == 0);
     /* 陈旧 HPFAR 指向真实注册的 spy；旧 ISV-only 路径会 dispatch 并改寄存器。 */
     rejected(snapshot(0x0f));
 
@@ -502,6 +519,12 @@ int main(void)
     TEST_ASSERT(calls == 1 && captured.addr == 0x1080);
     TEST_ASSERT(captured.size == 4 && !captured.is_write);
     TEST_ASSERT(regs.x[3] == 0xabcdef && regs.elr_el2 == fault.elr + 4);
+    /* XL-012：同一地址从 VM1 触发，走的是 VM1 自己的总线——spy 只在 VM0 上，
+     * 不能被调到（RUNNABLE 让转发失败关闭，不阻塞）。 */
+    calls = 0;
+    tvcpu = (struct vcpu){ .owner = &vm[1], .state = VCPU_RUNNABLE };
+    regs = (struct arch_regs){ .elr_el2 = fault.elr };
+    TEST_ASSERT(mmio_handle_data_abort(&tvcpu, &regs, &fault) != 0 && calls == 0);
     /* 所有 FSC 精确白名单；FnV 在这些类别不是通用无效位。 */
     for (u32 fsc = 0; fsc < 64; fsc++) {
         fault = snapshot(fsc);
