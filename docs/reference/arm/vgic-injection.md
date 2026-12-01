@@ -67,6 +67,9 @@ sw/hw 路径写**当前核**的 LR0，调用方必须保证目标在本核。
 arch 外的注入都经通用 virq 核心（ADR-0033）：
 `vuart_rx → virq_pulse(vm, vuart_irq, VIRQ_SRC_VUART) → vcpu_arch_virq_raise → vgic_inject_spi`；
 `HC_VM_IRQLINE`（ADR-0034）以 `VIRQ_SRC_DM` 拉低、拉高或脉冲；arm64 上 virq 号就是 SPI 号。
+**io_req upcall（HSM-007/ARM）**：用户 VM 的 MMIO 请求发布到 io_req 页、vCPU 转入 BLOCKED_IO 后，
+`mmio_forward` 调 `vm_service_upcall()`，以 `VIRQ_SRC_HV` 脉冲 Service VM 配置的 `upcall_irq`
+（`BOARD_HSM_UPCALL_IRQ` = 96，启动时由 hypervisor 认领）。
 
 **路由（HV-042/ARM 第二片）**：`vm_arch_virq_route` 调 `vgicd_spi_target`，读分发器影子里
 guest 写的 `GICD_IROUTER`。vCPU 的 `VMPIDR_EL2` 就是 `vcpu_idx`，所以 Aff3.Aff2.Aff1 为 0
