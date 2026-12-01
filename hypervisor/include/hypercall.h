@@ -17,7 +17,8 @@
 
 struct vm;
 
-/* Return convention: x0 = HC_OK, or a negative errno. */
+/* Return convention: the status is HC_OK or a negative errno; a call that
+ * answers a value returns it as a second word. */
 #define HC_OK        0
 #define HC_EINVAL   -1
 #define HC_EPERM    -2
@@ -32,14 +33,14 @@ struct vm;
 #define HC_MOD_IO      2
 
 #define HC_VERSION      HC_NR(HC_MOD_GENERIC, 0)
-/* Not in the dispatch table: it never returns (the arch's HVC handler keeps
- * it and unwinds to the run loop). Its value predates this ABI. */
+/* Test-only, not in the dispatch table: it never returns (the arch's trap
+ * handler keeps it and unwinds to the run loop). Not part of ABI v1. */
 #define HC_GUEST_DONE   HC_NR(HC_MOD_GENERIC, 1)
 #define HC_VM_QUERY     HC_NR(HC_MOD_VM, 0)
 #define HC_VM_PAUSE     HC_NR(HC_MOD_VM, 1)
 #define HC_VM_RESUME    HC_NR(HC_MOD_VM, 2)
-/* Service VM only: a1 = target vmid; x1 = target's io_req page IPA in the
- * caller's address space (HV-025b). */
+/* Service VM only: a1 = target vmid; returns the guest-physical address of
+ * the target's io_req page in the caller's address space (HV-025b). */
 #define HC_IO_REQ_PAGE  HC_NR(HC_MOD_IO, 0)
 /* Service VM only: a1 = target vmid, a2 = target vCPU index. The slot must
  * be COMPLETE and the vCPU BLOCKED_IO; consumes the result and wakes it
@@ -50,8 +51,8 @@ struct vm;
  * attribute bits), a3 = ipa, a4 = source GPA in the caller's space (MAP),
  * a5 = len. The target
  * must be paused and not the caller; the op is atomic and 4 KB granular, and
- * MAP translates every source page with the caller's Stage-2 (HV-039).
- * GPA2HPA: a1 = vmid, a2 = gpa; the PA comes back in x1. */
+ * MAP translates every source page with the caller's second-stage mapping
+ * (HV-039). GPA2HPA: a1 = vmid, a2 = gpa; returns the host PA. */
 #define HC_MOD_MEM      3
 #define HC_VM_MEM_REGION HC_NR(HC_MOD_MEM, 0)
 #define HC_VM_GPA2HPA    HC_NR(HC_MOD_MEM, 1)
@@ -69,7 +70,7 @@ struct vm;
 #define HC_MOD_IRQ       4
 /* HC_NR(HC_MOD_IRQ, 0), the 0.4 pulse-only INJECT_IRQ, is retired (ADR-0034):
  * it answers HC_ENOSYS and the number is never reused. */
-/* XL-004, Service VM only: a1 = physical interrupt number; x1 = owner word
+/* XL-004, Service VM only: a1 = physical interrupt number; returns the owner word
  * (bits[1:0] owner, bits[15:8] vmid). Unassigned is a valid answer, out of
  * range is EINVAL. */
 #define HC_IRQ_OWNER_QUERY HC_NR(HC_MOD_IRQ, 1)
@@ -108,7 +109,7 @@ struct vm;
  * nothing from the guest's argument registers identifies the caller; `caller`
  * is therefore a precondition, not a parameter to validate (only an arch entry
  * calls this, and it always has a current vCPU).
- * Returns HC_OK or a negative errno; a word the caller should see in x1 comes
+ * Returns HC_OK or a negative errno; the value word the caller sees comes
  * back through *ret (left untouched on failure).
  */
 s64 hypercall_dispatch(struct vm *caller, u32 nr, const u64 a[5], u64 *ret);

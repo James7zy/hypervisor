@@ -13,9 +13,11 @@
 #include <printk.h>
 #include <vm_config.h>
 
-/* The ABI version this build implements. */
-#define HC_VERSION_MAJOR 0U
-#define HC_VERSION_MINOR 6U   /* HSM-006: passthrough assign/release */
+/* The ABI version this build implements. v1 is frozen (ADR-0035): within a
+ * major, numbers, argument and return encodings and error codes never
+ * change; a new call bumps the minor. */
+#define HC_VERSION_MAJOR 1U
+#define HC_VERSION_MINOR 0U
 
 /*
  * Caller classes a table entry can require. Every VM is HC_ROLE_ANY; the

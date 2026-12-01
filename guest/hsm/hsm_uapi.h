@@ -21,7 +21,7 @@ struct hv_hsm_vm_query {
 #define HV_HSM_IOCTL_VM_PAUSE  _IOW(HV_HSM_IOCTL_MAGIC, 2, unsigned int)
 #define HV_HSM_IOCTL_VM_RESUME _IOW(HV_HSM_IOCTL_MAGIC, 3, unsigned int)
 #define HV_HSM_IOCTL_IO_REQ_START _IOW(HV_HSM_IOCTL_MAGIC, 4, unsigned int)
-#define HV_HSM_IOCTL_IO_REQ_STOP  _IOR(HV_HSM_IOCTL_MAGIC, 5, unsigned long)
+#define HV_HSM_IOCTL_IO_REQ_STOP  _IOR(HV_HSM_IOCTL_MAGIC, 5, unsigned long long)
 #define HV_HSM_IOCTL_IO_PROBE     _IOR(HV_HSM_IOCTL_MAGIC, 6, unsigned int)
 
 /* HSM-007/common: the userspace device model's side of io_req (ACRN ioreq
@@ -42,7 +42,7 @@ struct hv_hsm_io_req {
 #define HV_HSM_IOCTL_IO_REQ_WAIT     _IOR(HV_HSM_IOCTL_MAGIC, 13, struct hv_hsm_io_req)
 #define HV_HSM_IOCTL_IO_REQ_COMPLETE _IOW(HV_HSM_IOCTL_MAGIC, 14, struct hv_hsm_io_req)
 
-/* HSM-004: dynamic Stage-2 maintenance. MEM_REGION maps/unmaps one 4 KB page
+/* HSM-004: dynamic second-stage mapping maintenance. MEM_REGION maps/unmaps one 4 KB page
  * the module owns (MAP fills it with `pattern` first); the hypervisor
  * translates the module's page to a PA, so userspace never handles one. */
 struct hv_hsm_mem_region {
@@ -62,7 +62,7 @@ struct hv_hsm_gpa2hpa {
 };
 #define HV_HSM_IOCTL_GPA2HPA _IOWR(HV_HSM_IOCTL_MAGIC, 8, struct hv_hsm_gpa2hpa)
 
-/* Test-only: read a GPA through the caller's own Stage-2. */
+/* Test-only: read a GPA through the caller's own second-stage mapping. */
 struct hv_hsm_mem_check {
     unsigned long long gpa;
     unsigned int       expect;
@@ -72,7 +72,7 @@ struct hv_hsm_mem_check {
 
 /* XL-010: drive virq line `virq` of `vmid` (the target's line number; the
  * hypervisor maps it to its interrupt controller) -- ACRN set_irqline.
- * Replaces the 0.4 INJECT_IRQ, which took a GIC SPI number. */
+ * Replaces the 0.4 INJECT_IRQ, which took a platform interrupt number. */
 struct hv_hsm_irqline {
     unsigned int vmid;
     unsigned int virq;
@@ -84,7 +84,7 @@ struct hv_hsm_irqline {
 #define HV_HSM_IRQLINE_PULSE 2U
 #define HV_HSM_IOCTL_SET_IRQLINE _IOW(HV_HSM_IOCTL_MAGIC, 10, struct hv_hsm_irqline)
 
-/* XL-004: who owns a physical interrupt (0 = unassigned, 1 = EL2,
+/* XL-004: who owns a physical interrupt (0 = unassigned, 1 = hypervisor,
  * 2 = Service, 3 = user VM with `vmid` valid). */
 struct hv_hsm_irq_owner {
     unsigned int       irq;
@@ -108,10 +108,10 @@ struct hv_hsm_ptdev_intr {
 
 #define HV_HSM_MEM_OP_MAP       0U
 #define HV_HSM_MEM_OP_UNMAP     1U
-/* Gate scratch address in the target VM (board.h BOARD_MEM_SCRATCH_IPA). */
+/* Test-only: gate scratch address in the target VM (board.h). */
 #define HV_HSM_MEM_IPA          0x50000000ULL
 
-/* HSM-007a test device: fixed IPA and magic values. */
+/* HSM-007a test device (test-only): fixed guest address and magic values. */
 #define HV_HSM_IO_TEST_IPA     0x09010000ULL
 #define HV_HSM_IO_READ_MAGIC   0xCAFEF00DU
 #define HV_HSM_IO_WRITE_MAGIC  0xA5A5C3C3U

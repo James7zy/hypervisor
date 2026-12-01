@@ -82,7 +82,7 @@ struct hsm_consumer {
     unsigned int vmid;
     void *page;                     /* memremap(MEMREMAP_WB) */
     struct task_struct *task;
-    unsigned long handled;
+    u64 handled;
     bool done_pending[HSM_IO_SLOTS];/* COMPLETE written, DONE not acked */
     /* HSM-007/ARM: the hypervisor's io_req upcall wakes the consumer. */
     int irq;                        /* 0: no upcall line in the DT */
@@ -322,7 +322,7 @@ static bool hsm_io_outstanding(void)
     return false;
 }
 
-static long hsm_io_req_stop(unsigned long *handled)
+static long hsm_io_req_stop(u64 *handled)
 {
     if (mutex_lock_interruptible(&consumer.lock))
         return -ERESTARTSYS;
@@ -553,7 +553,8 @@ static long hsm_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 
         if (rc != 0)
             return hsm_errno(rc);
-        out = (u32)ver;
+        out = (u32)(ver >> 16) << 16 |
+              min_t(u32, ver & 0xFFFFU, HV_HSM_ABI_MINOR);
         if (copy_to_user((u32 __user *)arg, &out, sizeof(out)))
             return -EFAULT;
         return 0;
@@ -618,7 +619,7 @@ static long hsm_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
         return hsm_io_req_complete(&r);
     }
     case HV_HSM_IOCTL_IO_REQ_STOP: {
-        unsigned long handled;
+        u64 handled;
         long rc = hsm_io_req_stop(&handled);
 
         if (rc != 0)
@@ -727,7 +728,24 @@ static struct miscdevice hsm_misc = {
 static int __init hsm_init(void)
 {
     struct device_node *np;
+    u64 ver = 0;
     int rc;
+
+    /* ponytail: no conduit check -- the hypervisor's PSCI_FEATURES does not
+     * advertise SMCCC_VERSION, so Linux reports no SMCCC 1.1 conduit even on
+     * it. Loading the module without EL2 underneath faults on this call;
+     * check arm_smccc_1_1_get_conduit() once PSCI_FEATURES is fixed. */
+    /* A different major may have renumbered or re-encoded any call. */
+    rc = (int)hsm_hvc(HV_HSM_HC_VERSION, 0, &ver);
+    if (rc != 0) {
+        pr_err("hsm: hypervisor version call failed: %d\n", rc);
+        return -ENODEV;
+    }
+    if ((ver >> 16) != HV_HSM_ABI_MAJOR) {
+        pr_err("hsm: hypervisor ABI %llu.%llu, need major %u\n",
+               ver >> 16, ver & 0xFFFFU, HV_HSM_ABI_MAJOR);
+        return -EPROTONOSUPPORT;
+    }
 
     mutex_init(&consumer.lock);
     init_waitqueue_head(&consumer.wq);
