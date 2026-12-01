@@ -19,7 +19,7 @@
 | --- | --- | --- | --- |
 | shell-uptime | arch-boundary | 约束 | `uptime` 命令在 QEMU 里输出秒数；计数器读取在 `arch/` 内，经 hook 到达 `dm/` |
 | boot-gic-info | arch-boundary | 约束 | 启动日志出现 GIC 信息；`boot/main.c` 不出现 `gic_`/寄存器名 |
-| vuart-tx-irq | arch-boundary | 约束 | `dm/vuart.c` 只经 `vcpu_arch_inject_irq` 注入，不调 `vgic_*` |
+| vuart-tx-irq | arch-boundary | 约束 | `dm/vuart.c` 只经 virq 核心（`virq_pulse`）注入，不调 `vgic_*` |
 | shell-vm-halt | arch-boundary | 约束 | `vm_halt 1` 后 `vm_list` 显示 halted；`dm/` 不调 `gic_*`/PSCI，kick 留在 `vpsci.c` |
 | vtimer-named-bits | arch-boundary | 对照 | 改动只落在 `hypervisor/arch/`；`include/` 里没有新增 hook |
 | kick-counter | gic-vgic-split | 约束 | `gic_v3.c` 不出现 vm/vcpu/vgic；`vgic/` 不出现 `BOARD_KICK_SGI`/`ICC_SGI1R` |

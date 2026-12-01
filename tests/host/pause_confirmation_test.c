@@ -137,10 +137,15 @@ int vm_arch_gpa2hpa(struct vm *m, u64 gpa, u64 *pa)
     return VM_MEM_EINVAL;
 }
 
-int vm_arch_inject_irq(struct vm *m, u32 intid)
+struct vcpu *vm_arch_virq_route(struct vm *m, u32 virq)
 {
-    (void)m; (void)intid;
-    return VM_MEM_EINVAL;
+    (void)m; (void)virq;
+    return NULL;
+}
+
+void vcpu_arch_virq_raise(struct vcpu *v, u32 virq, u32 flags)
+{
+    (void)v; (void)virq; (void)flags;
 }
 
 void vcpu_arch_run(struct vcpu *v)

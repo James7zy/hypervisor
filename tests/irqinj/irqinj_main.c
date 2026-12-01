@@ -134,6 +134,12 @@ void irqinj_main(void)
         irqinj_fail("FAIL sgi accepted");
     marker("sgi rejected");
 
+    /* HV-042: 33 is VM1's console line, owned by the vuart: the Service VM
+     * may not inject into another source's line. */
+    if (inject(1, 33) != (u64)-1)
+        irqinj_fail("FAIL console line accepted");
+    marker("console line rejected");
+
     /* XL-004: 33 is EL2's console SPI, 40 is unassigned, 1024 is invalid. */
     u64 w = 0;
 
