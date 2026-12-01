@@ -343,6 +343,20 @@ def run(log):
         assert vr1 == "HSM: vm1 vmram rc -19", vr1
         q.focus(0)
         print("XL-017: " + vr + "; " + vr1, flush=True)
+        # DM-004/common (ADR-0038): the DM launches the post-launched VM2 on
+        # 128 MB of its own memory -- the HSM pins and maps it -- and the
+        # guest's store into its last 8 bytes shows up in the DM's buffer;
+        # destroy hands the pages back, so a second round works the same.
+        # (Each create also logs the hypervisor's launch line.)
+        t0 = time.monotonic()
+        dm2 = [l for l in q.command("/hyper-dm --vmid 2 --launch-test", timeout=120).splitlines()
+               if l.startswith("dm: ")]
+        took = time.monotonic() - t0           # ADR-0038 rule 7: the 4 KB map cost
+        rounds = ["dm: vm2 created, 128 MB at 0x40000000",
+                  "dm: vm2 wrote its last 8 bytes into our memory",
+                  "dm: vm2 destroyed"]
+        assert dm2 == rounds + rounds + ["dm: vm2 launch test passed twice"], dm2
+        print(f"DM-004/common: {dm2[-1]} ({took:.1f} s for two 128 MB rounds)", flush=True)
         # HSM-007/ARM: the requests woke the consumer through the io_req
         # upcall line, not a poll -- its interrupt count is at least 2.
         irqs = q.command("grep hsm-upcall /proc/interrupts")
