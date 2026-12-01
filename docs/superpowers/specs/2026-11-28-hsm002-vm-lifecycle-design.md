@@ -35,6 +35,9 @@ create/destroy/start/reset 的 hypercall。已有的生命周期能力是：
 
 ## 非目标（H-110 的剩余缺口）
 
+> 2026-12-02：create / start / reset / destroy 已由 HSM-002 第二片交付（ABI 1.2），见
+> [HSM-002 生命周期 ioctl 设计](2026-12-02-hsm002-lifecycle-ioctls-design.md)；创建 vCPU 与设置初始寄存器不做（理由见那里）。
+
 - `create/destroy/start/reset`、创建 vCPU、设置初始寄存器/亲和：静态模型没有对应
   hypercall；需要动态 VM 管理，属后续大特性。H-110 保持 In Progress。
 - 不等待 `EXEC_QUIESCED`：测试只验证 pause 后的 PAUSED 位，随即 resume；Linux
