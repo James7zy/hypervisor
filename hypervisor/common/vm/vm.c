@@ -24,7 +24,8 @@ void vm_init(void)
         struct vm *m = &vm[vmi];
 
         m->id     = vmi;
-        m->config = &vm_configs[vmi];
+        m->config = &vm_configs[vmi];   /* read below; vm_create sets it too */
+        m->lc     = VM_LC_EMPTY;
         m->pause_state = 0;
         m->io_req_base_ipa = 0;
         virq_init(m);
@@ -59,31 +60,22 @@ void vm_init(void)
             cpu_arch_halt();
         }
 
-        /* Every vCPU knows its VM and its VM-local index; vcpu[1+]'s regs are
-         * authored later when the guest powers it on (arm64: PSCI CPU_ON).
-         * All vCPUs start OFF (zero-init, restated for clarity); vcpu[0] is
-         * then authored straight to RUNNABLE — init-only direct write, not a
-         * vcpu_state_step event: the hypervisor itself is the boot vCPU's
-         * authorizer (the guest is not running yet to issue PSCI for it),
-         * the same way the state machine's [*] --> OFF edge is vm_init's.
-         */
-        for (u32 i = 0; i < (u32)VCPUS_PER_VM; i++) {
-            m->vcpu[i].owner    = m;
-            m->vcpu[i].vcpu_idx = i;
-            m->vcpu[i].state    = VCPU_OFF;
-        }
-
-        if (vm_arch_init(m) != 0) {
-            /* Its Stage-2 tables could not be built (pool exhausted or the
-             * equivalence self-check failed): every vCPU stays OFF, so the
-             * VM never runs. One bad VM must not stop the others or the
-             * pCPU. */
+        /* HV-045/common (ADR-0037): every configured slot is created and
+         * started. create leaves every vCPU OFF with vcpu[0] reset (and the
+         * launch line logged); start authors vcpu[0] RUNNABLE -- init-time,
+         * not a vcpu_state_step event -- which sched_init then queues.
+         * vcpu[1+]'s regs are authored when the guest powers them on
+         * (arm64: PSCI CPU_ON). */
+        if (vm_create(m, cfg) != VM_LC_OK) {
+            /* Its second-stage tables could not be built (pool exhausted or
+             * the equivalence self-check failed): the slot stays EMPTY and
+             * every vCPU OFF, so the VM never runs. One bad VM must not
+             * stop the others or the pCPU. */
             printk("[hv] BUG: VM%u arch init failed; VM left OFF\n",
                    (unsigned)vmi);
             continue;
         }
-        vcpu_arch_reset(&m->vcpu[0], cfg);   /* also logs the launch */
-        m->vcpu[0].state = VCPU_RUNNABLE;
+        (void)vm_start(m);
     }
 
     /* Global MMIO bus registration: once total, not per VM. */

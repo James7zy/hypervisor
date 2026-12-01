@@ -18,9 +18,28 @@
 #include <vgic_sgi.h>
 #include <gic_v3.h>    /* HV-019/ARM: physical SPI configuration */
 
-int vm_arch_init(struct vm *m)
+int vm_arch_create(struct vm *m)
 {
     return stage2_init(m);
+}
+
+/* ponytail: arm64 cannot tear a VM down yet -- VMID recycling and Stage-2
+ * teardown are HV-045/ARM; until then destroy is refused, nothing changes. */
+int vm_arch_destroy(struct vm *m)
+{
+    (void)m;
+    return VM_LC_ENOSYS;
+}
+
+/* Empty for now: vm_reset marks every vCPU never-launched, so the next entry
+ * goes through vcpu_arch_load (EL1 state neutralized, TLB/I-cache flushed),
+ * and vcpu_arch_reset re-authors the boot registers it sets.
+ * ponytail: x4-x30, FP and residual vGIC/vtimer state are not zeroed;
+ * HV-045/ARM clears them, before destroy + create may hand a slot to a new
+ * guest. */
+void vcpu_arch_destroy(struct vcpu *v)
+{
+    (void)v;
 }
 
 void vm_arch_devices_init(void)

@@ -50,10 +50,21 @@ void cpu_arch_timer_tick_arm(void)
 {
 }
 
-int vm_arch_init(struct vm *m)
+int vm_arch_create(struct vm *m)
 {
     (void)m;
     return 0;
+}
+
+int vm_arch_destroy(struct vm *m)
+{
+    (void)m;
+    return VM_LC_ENOSYS;
+}
+
+void vcpu_arch_destroy(struct vcpu *v)
+{
+    (void)v;
 }
 
 void vm_arch_devices_init(void)
