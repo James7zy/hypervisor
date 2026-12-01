@@ -265,6 +265,38 @@ def run(log):
             "dm: vm1 stopped, io_req 2 unhandled 0 hsm 2",
         ], hdm
         print("DM-010: " + hdm.strip().splitlines()[-1], flush=True)
+        # H-245: a DM that dies holding a request. The first DM takes VM1's
+        # probe and never answers (VM1's vCPU stays blocked); another fd may
+        # not complete that slot; kill -9 the DM, and the HSM puts the request
+        # back: a new DM of the same VM attaches, serves it, VM1 resumes.
+        q.command("(/hyper-dm --vmid 1 --test-dev --hold > /tmp/hdm.out 2>&1 &)")
+        q.focus(1)
+        mark = len(q.transcript)        # DM-010 above printed the same answer
+        q.send("sleep 1; /hsm_test 1 probe\n")         # answered only after the restart
+        q.focus(0)
+        held = q.command("sleep 3; cat /tmp/hdm.out").strip().splitlines()
+        assert held[0] == "dm: vm1 attached, ABI 1.1" and len(held) == 3, held
+        m = re.fullmatch(r"dm: vm1 holding slot (\d+)", held[2])
+        assert m, held
+        steal = q.command(f"/hsm_test 0 steal {m.group(1)}").strip()
+        assert steal == "HSM: vm0 steal rc -1", steal  # -EPERM: not this fd's
+        q.command("killall -KILL hyper-dm; sleep 1")
+        q.command("(/hyper-dm --vmid 1 --test-dev > /tmp/hdm.out 2>&1 &)")
+        end = time.monotonic() + 20
+        answer = re.compile(r"HSM: vm1 probe rc (-?\d+)\n")   # whole line: output arrives in pieces
+        while not answer.search(q.transcript, mark):
+            assert time.monotonic() < end, "VM1 probe not answered after the DM restart"
+            q.read(0.2)
+        rc = answer.search(q.transcript, mark).group(1)
+        assert rc == "0", q.transcript[mark:][-300:]
+        hdm = q.command("killall -TERM hyper-dm; sleep 2; cat /tmp/hdm.out")
+        assert hdm.strip().splitlines() == [
+            "dm: vm1 attached, ABI 1.1",
+            "dm: vm1 guest RAM mapped, fdt ok",
+            "dm: vm1 stopped, io_req 2 unhandled 0 hsm 2",
+        ], hdm
+        print(f"H-245: held slot {m.group(1)}, steal EPERM, "
+              "restarted DM served it: " + hdm.strip().splitlines()[-1], flush=True)
         # DM-006/ARM + DM-007: VM1's two virtio-mmio devices are the DM's
         # test device (id 0xffff, no driver claims it) and its console (id 3).
         # The virtio modules load in VM1 once the DM is attached; Linux resets
