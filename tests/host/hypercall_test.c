@@ -120,16 +120,21 @@ int printk(const char *fmt, ...)
     return 0;
 }
 
-/* HSM-005: mirror the arch's SPI range check and record the delivery. */
+/* HSM-005 / HV-042: mirror arm64's shared-line range and record the
+ * delivery the virq core asks for. */
 static u32 injected_intid;
 
-int vm_arch_inject_irq(struct vm *m, u32 intid)
+struct vcpu *vm_arch_virq_route(struct vm *m, u32 virq)
 {
-    (void)m;
-    if (intid < 32U || intid > 1019U)
-        return VM_MEM_EINVAL;
-    injected_intid = intid;
-    return 0;
+    if (virq < 32U || virq > 1019U)
+        return NULL;
+    return &m->vcpu[0];
+}
+
+void vcpu_arch_virq_raise(struct vcpu *v, u32 virq, u32 flags)
+{
+    (void)v; (void)flags;
+    injected_intid = virq;
 }
 
 static void test_ids(void)
@@ -562,6 +567,13 @@ static void test_inject_irq(void)
     TEST_ASSERT(hypercall_dispatch(&vm[0], HC_VM_INJECT_IRQ, sgi, &ret) == HC_EINVAL);
     TEST_ASSERT(hypercall_dispatch(&vm[0], HC_VM_INJECT_IRQ, high, &ret) == HC_EINVAL);
     TEST_ASSERT(hypercall_dispatch(&vm[0], HC_VM_INJECT_IRQ, nodev, &ret) == HC_ENODEV);
+    /* HV-042: a 64-bit line number is not truncated into a valid one. */
+    {
+        const u64 wide[] = { 1, 0x100000028ULL, 0, 0, 0 };
+        injected_intid = 0;
+        TEST_ASSERT(hypercall_dispatch(&vm[0], HC_VM_INJECT_IRQ, wide, &ret) == HC_EINVAL);
+        TEST_ASSERT(injected_intid == 0);
+    }
 
     /* A target with every vCPU off is not a delivery target. */
     vm[1].vcpu[0].state = VCPU_OFF;
