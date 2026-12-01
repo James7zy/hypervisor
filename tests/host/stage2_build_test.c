@@ -40,6 +40,20 @@ static u64 window_bytes(const struct vm_config *c)
     return n;
 }
 
+/* XL-017: the configured peer RAM window of `c`, or NULL. */
+static const struct vm_config *peer_of(const struct vm_config *c)
+{
+    return c->peer_ram_vm ? &vm_configs[c->peer_ram_vm] : NULL;
+}
+
+static bool in_peer(const struct vm_config *c, u64 ipa, u64 span)
+{
+    const struct vm_config *p = peer_of(c);
+    return p && ipa >= c->peer_ram_ipa && ipa + span <= c->peer_ram_ipa + p->mem_size;
+}
+
+static u64 peer_bytes;
+
 /* Independent oracle: classify EVERY leaf by IPA, never by its MemAttr. */
 static u64 check_leaves(const u64 *table, unsigned level, u64 base,
                         const struct vm_config *c, bool profile, u64 *dev_bytes)
@@ -67,6 +81,14 @@ static u64 check_leaves(const u64 *table, unsigned level, u64 base,
             TEST_ASSERT(attrs == ((level == 3 ? 3ULL : 1ULL) | (1ULL << 2) |
                                   (3ULL << 6) | (2ULL << 8) | (1ULL << 10) |
                                   (1ULL << 54)));
+        } else if (in_peer(c, ipa, span)) {
+            /* XL-017: the peer's RAM, linear, Normal WB, RW, never executable. */
+            const struct vm_config *p = peer_of(c);
+            TEST_ASSERT(pa == p->ram_pa + ipa - c->peer_ram_ipa);
+            TEST_ASSERT(attrs == ((level == 3 ? 3ULL : 1ULL) | (15ULL << 2) |
+                                  (3ULL << 6) | (3ULL << 8) | (1ULL << 10) |
+                                  (1ULL << 54)));
+            peer_bytes += span;
         } else {
             TEST_ASSERT(ipa >= c->mem_base && ipa + span <= c->mem_base + c->mem_size);
             TEST_ASSERT(pa == c->ram_pa + ipa - c->mem_base);
@@ -104,8 +126,17 @@ static bool mapped(u64 ipa)
 static void check_ram(const struct vm_config *c, bool profile)
 {
     u64 dev_bytes = 0;
+    peer_bytes = 0;
     TEST_ASSERT(check_leaves(root, 1, 0, c, profile, &dev_bytes) == c->mem_size);
     TEST_ASSERT(dev_bytes == window_bytes(c));
+    if (peer_of(c)) {
+        TEST_ASSERT(peer_bytes == peer_of(c)->mem_size);
+        TEST_ASSERT(mapped(c->peer_ram_ipa));
+        TEST_ASSERT(mapped(c->peer_ram_ipa + peer_bytes - S2_PAGE_SIZE));
+        TEST_ASSERT(!mapped(c->peer_ram_ipa + peer_bytes));
+    } else {
+        TEST_ASSERT(peer_bytes == 0);
+    }
     TEST_ASSERT(mapped(c->mem_base));
     TEST_ASSERT(mapped(c->mem_base + c->mem_size - S2_PAGE_SIZE));
     TEST_ASSERT(!mapped(c->mem_base + c->mem_size));
@@ -220,6 +251,7 @@ static void test_self_check(void)
 {
     struct vm_config win = vm_configs[0];
     const struct vm_config *c = &win;
+    win.peer_ram_vm = 0;    /* the planted leaves below use root[4] */
     /* XL-003/ARM: one 2 MB window, so the planted leaves below are blocks. */
     win.dev_win[0] = (struct vm_dev_window){ 0x10000000, S2_L2_BLOCK };
     win.dev_win[1] = (struct vm_dev_window){ 0, 0 };
@@ -256,6 +288,57 @@ static void test_self_check(void)
     TEST_ASSERT(stage2_build_check(root, c));
 }
 
+/* XL-017: a Service VM may map one peer VM's RAM at a window IPA. */
+static void test_peer_window(void)
+{
+#if !defined(CONFIG_GUEST_SVM)  /* the Linux pair: 2 MB-block RAM, peer window */
+    /* VM0 (Service) sees VM1's RAM at BOARD_PEER_RAM_IPA. */
+    TEST_ASSERT(vm_configs[0].peer_ram_vm == 1 &&
+                vm_configs[0].peer_ram_ipa == BOARD_PEER_RAM_IPA);
+    TEST_ASSERT(vm_configs[1].peer_ram_vm == 0);
+    struct vm_config c = vm_configs[0];
+    c.peer_ram_vm = 1;
+    c.peer_ram_ipa = 0x100000000ULL;
+    TEST_ASSERT(build(&c, S2_POOL_PAGES) == 0);
+    TEST_ASSERT(stage2_build_check(root, &c));
+    check_ram(&c, false);
+
+    /* Tampering with the window is caught by the check. */
+    u64 *l2 = (u64 *)(uintptr_t)(root[4] & OA_MASK);
+    u64 saved = l2[0];
+    l2[0] = saved & ~(1ULL << 54);              /* executable */
+    TEST_ASSERT(!stage2_build_check(root, &c));
+    l2[0] = 0;                                  /* a block missing */
+    TEST_ASSERT(!stage2_build_check(root, &c));
+    l2[0] = saved;
+    u64 past = vm_configs[1].mem_size / S2_L2_BLOCK;
+    l2[past] = saved + vm_configs[1].mem_size;  /* one block too many */
+    TEST_ASSERT(!stage2_build_check(root, &c));
+    l2[past] = 0;
+    TEST_ASSERT(stage2_build_check(root, &c));
+
+    /* Invalid windows are refused before anything is mapped. */
+    struct vm_config bad[6];
+    for (unsigned i = 0; i < 6; i++)
+        bad[i] = c;
+    bad[0].peer_ram_vm = NR_VMS;                     /* no such VM */
+    bad[1] = vm_configs[1];                          /* itself */
+    bad[1].peer_ram_vm = 1;
+    bad[1].peer_ram_ipa = 0x100000000ULL;
+    bad[2].peer_ram_ipa = 0x100000800ULL;            /* misaligned */
+    bad[3].peer_ram_ipa = 0x08000000ULL;             /* device region */
+    bad[4].peer_ram_ipa = c.mem_base;                /* over its own RAM */
+    bad[5].peer_ram_ipa = (1ULL << 39) - S2_PAGE_SIZE; /* past the IPA space */
+    for (unsigned i = 0; i < 6; i++)
+        TEST_ASSERT(build(&bad[i], S2_POOL_PAGES) != 0);
+    /* Only the Service VM may declare a window: the same window in a config
+     * whose vmid is not the Service VM's is refused. */
+    struct vm_config user = c;
+    user.vmid = vm_configs[1].vmid + 7;
+    TEST_ASSERT(build(&user, S2_POOL_PAGES) != 0);
+#endif
+}
+
 int main(void)
 {
     struct s2_pool pool;
@@ -268,6 +351,7 @@ int main(void)
     }
     test_parameters();
     test_self_check();
+    test_peer_window();
     printf("stage2_build: %d assertions, %d failed\n", tests_run, tests_failed);
     return tests_failed ? 1 : 0;
 }
