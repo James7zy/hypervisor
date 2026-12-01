@@ -705,9 +705,10 @@ test-qemu-s2fault:
 	SVM_BIN2=$(S2FAULT_BUILD_DIR)/svm/svm-vm1.bin \
 	sh tests/run_svm_test.sh tests/svm/expect/s2fault.txt
 
-# XL-003: three independent boots, not three fatal accesses in one guest.
+# XL-003: independent boots, not several fatal accesses in one guest. Probe 3
+# (XL-003/ARM) reads its own device window, then the peer VM's.
 S2BOUNDS_BUILD_DIR := build/test-s2bounds
-S2BOUNDS_BINS := $(addprefix $(S2BOUNDS_BUILD_DIR)/svm/svm-s2bounds-,0.bin 1.bin 2.bin)
+S2BOUNDS_BINS := $(addprefix $(S2BOUNDS_BUILD_DIR)/svm/svm-s2bounds-,0.bin 1.bin 2.bin 3.bin)
 
 $(BUILD_DIR)/svm/svm-s2bounds-%.elf: tests/svm/cases/s2bounds.c $(SVM_COMMON) tests/svm/svm_lib.h tests/svm/svm.lds
 	@mkdir -p $(dir $@)
@@ -716,7 +717,7 @@ $(BUILD_DIR)/svm/svm-s2bounds-%.elf: tests/svm/cases/s2bounds.c $(SVM_COMMON) te
 
 test-qemu-s2bounds:
 	$(MAKE) BUILD_DIR=$(S2BOUNDS_BUILD_DIR) HV_GUEST=svm_xvm2 all svm $(S2BOUNDS_BINS)
-	@set -e; for probe in 0 1 2; do \
+	@set -e; for probe in 0 1 2 3; do \
 	    echo "Stage-2 bounds probe $$probe (independent QEMU boot)"; \
 	    LINUX_IMAGE= HYPERVISOR_ELF=$(S2BOUNDS_BUILD_DIR)/hypervisor.elf \
 	    SVM_BIN=$(S2BOUNDS_BUILD_DIR)/svm/svm-s2bounds-$$probe.bin \

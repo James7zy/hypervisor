@@ -16,8 +16,11 @@
 int tests_run;
 int tests_failed;
 
-/* Three VMs: 0 is the Service VM (E3), 1 and 2 are ordinary guests. */
-const struct vm_config vm_configs[NR_VMS];
+/* Three VMs: 0 is the Service VM (E3), 1 and 2 are ordinary guests. The
+ * Service VM's RAM bounds what MEM_REGION may hand on (XL-003/ARM). */
+const struct vm_config vm_configs[NR_VMS] = {
+    [0] = { .mem_base = 0x40000000ULL, .mem_size = 0x10000000ULL },
+};
 
 static void author_vms(void)
 {
@@ -516,16 +519,23 @@ static void test_mem_region_per_page(void)
         mem_fail_call = 0;
     }
 
-    /* The caller's io_req window is EL2's, not the caller's to give: neither
-     * a page inside it nor a range running into it reaches the arch. */
+    /* Mapped in the caller is not enough: its io_req window (EL2's pages), a
+     * device window and a range running past its configured RAM are not the
+     * caller's to give, so none reaches the arch (XL-003/ARM). */
     {
         const u64 inside[] = { 1, HC_MEM_OP_MAP, 0x50000000ULL,
                                0x09100000ULL + PG, PG };
         const u64 into[]   = { 1, HC_MEM_OP_MAP, 0x50000000ULL,
                                0x09100000ULL - PG, 2 * PG };
+        const u64 dev[]    = { 1, HC_MEM_OP_MAP, 0x50000000ULL,
+                               0x0a000000ULL, PG };
+        const u64 past[]   = { 1, HC_MEM_OP_MAP, 0x50000000ULL,
+                               0x50000000ULL - PG, 2 * PG };
         mem_log_n = 0;
         TEST_ASSERT(hypercall_dispatch(&vm[0], HC_VM_MEM_REGION, inside, &ret) == HC_EINVAL);
         TEST_ASSERT(hypercall_dispatch(&vm[0], HC_VM_MEM_REGION, into, &ret) == HC_EINVAL);
+        TEST_ASSERT(hypercall_dispatch(&vm[0], HC_VM_MEM_REGION, dev, &ret) == HC_EINVAL);
+        TEST_ASSERT(hypercall_dispatch(&vm[0], HC_VM_MEM_REGION, past, &ret) == HC_EINVAL);
         TEST_ASSERT(mem_log_n == 0);
     }
 
