@@ -35,23 +35,18 @@ vtimer     (^|[^A-Za-z0-9_])vtimer
 board      (^|[^A-Za-z0-9_])BOARD_[A-Z0-9_]+|board\.h
 arch-path  #[[:space:]]*include[[:space:]]*[<"].*arch/(arm64|x86|riscv)/
 isa-encoding (^|[^A-Za-z0-9_])(S2_ATTR_|S2_PROT_|S2_XN|s2_table|s2_(map|unmap|protect|pool)|insn_decode)
-gic-terms  (^|[^A-Za-z0-9])(ESR|esr|INTID|intid|SPI|spi)(_|s?[^A-Za-z0-9_]|s?$)
+gic-terms  (^|[^A-Za-z0-9])(ESR|esr|INTID|intid|SPI|spi|SMCCC|smccc)(_|s?[^A-Za-z0-9_]|s?$)
 '
 
 # Permanent exemptions: the static VM configuration table IS board config
 # (ADR-0008), so it may read BOARD_* constants.
-# Temporary gic-terms exemptions (HV-043), each owned by a ticket that removes
-# it: the physical INTID owner table and its query hypercall go neutral with
-# the ABI rework (XL-010). Do not add to this list without a ticket. A future SPI
-# *bus* driver outside arch/ would trip this rule too: exempt it here then.
+# Temporary gic-terms exemptions must each name the ticket that removes them;
+# XL-010 removed the last ones (ADR-0034). Do not add one without a ticket. A
+# future SPI *bus* driver outside arch/ would trip this rule too: exempt it
+# here then.
 exempt() {
     case "$1 $2" in
         "$ROOT/common/vm/vm_configs.c board") return 0 ;;
-        "$ROOT/common/irq/intid_owner.c gic-terms") return 0 ;;   # XL-010
-        "$ROOT/common/irq/ptdev.c gic-terms") return 0 ;;         # XL-010
-        "$ROOT/include/intid_owner.h gic-terms") return 0 ;;      # XL-010
-        "$ROOT/common/hypercall/hypercall.c gic-terms") return 0 ;; # XL-010
-        "$ROOT/include/hypercall.h gic-terms") return 0 ;;        # XL-010
     esac
     return 1
 }

@@ -67,13 +67,16 @@ static void handle_hvc(struct arch_regs *regs)
     }
 
     /*
-     * Vendor range (0x87): the HV-005 hypercall ABI. The caller is
-     * current_vcpu()->owner and nothing in x1..x5 names it (E2: a guest must
-     * not be able to claim another's identity). HC_GUEST_DONE stays here, not
-     * in the generic table, because it never returns.
+     * Vendor range (0x8700xxxx): the HV-005 hypercall ABI, call number in
+     * the low 16 bits (ADR-0034). The caller is current_vcpu()->owner and
+     * nothing in x1..x5 names it (E2: a guest must not be able to claim
+     * another's identity). HC_GUEST_DONE stays here, not in the generic
+     * table, because it never returns.
      */
-    if ((func_id & 0xFF000000U) == HVC_VENDOR_BASE) {
-        if (func_id == HC_GUEST_DONE) {
+    if ((func_id & HVC_VENDOR_MASK) == HVC_VENDOR_BASE) {
+        u32 nr = func_id & ~HVC_VENDOR_MASK;
+
+        if (nr == HC_GUEST_DONE) {
             printk("[hv] SVM HVC: done (x1=0x%lx)\n", regs->x[1]);
             hv_restore();   /* no return */
         }
@@ -81,8 +84,7 @@ static void handle_hvc(struct arch_regs *regs)
         u64 ret = 0;
         const u64 args[5] = { regs->x[1], regs->x[2], regs->x[3],
                               regs->x[4], regs->x[5] };
-        s64 rc = hypercall_dispatch(current_vcpu()->owner, func_id, args,
-                                    &ret);
+        s64 rc = hypercall_dispatch(current_vcpu()->owner, nr, args, &ret);
         regs->x[0] = (u64)rc;
         regs->x[1] = ret;
         return;

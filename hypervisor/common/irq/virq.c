@@ -45,10 +45,17 @@ int virq_set_level(struct vm *m, u32 virq, u8 src, bool high)
 {
     bool rise = false;
 
-    if (virq >= VIRQ_MAX)
+    /* Routable first: an unroutable line must not be claimed below. */
+    if (virq >= VIRQ_MAX || src == VIRQ_SRC_NONE ||
+        vm_arch_virq_route(m, virq) == NULL)
         return -1;
     spin_lock(&m->virq.lock);
     struct virq_line *l = &m->virq.line[virq];
+    /* XL-010: the first level driver claims an unclaimed line as a level
+     * line, as the first pulser claims an edge one (never PTDEV), and keeps
+     * it for the VM's life (the ponytail note at virq_pulse). */
+    if (l->owner == VIRQ_SRC_NONE && src != VIRQ_SRC_PTDEV)
+        *l = (struct virq_line){ src, 1, 0 };
     if (!l->level || l->owner != src) {
         spin_unlock(&m->virq.lock);
         return -1;

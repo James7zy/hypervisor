@@ -12,7 +12,7 @@ hv-objs := \
     common/percpu.o \
     common/io/mmio.o \
     common/io/io_req.o \
-    common/irq/intid_owner.o \
+    common/irq/irq_owner.o \
     common/irq/virq.o \
     common/irq/ptdev.o \
     dm/vuart.o \

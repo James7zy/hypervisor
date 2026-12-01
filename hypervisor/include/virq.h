@@ -18,7 +18,7 @@ struct vm;
 /* Size of each VM's line number space; covers GIC SPIs and x86 GSIs. */
 #define VIRQ_MAX 1024U
 
-/* Who drives a line. NONE: unclaimed; the first non-PTDEV pulser claims it. */
+/* Who drives a line. NONE: unclaimed; the first non-PTDEV user claims it. */
 #define VIRQ_SRC_NONE  0U
 #define VIRQ_SRC_VUART 1U
 #define VIRQ_SRC_DM    2U   /* the Service VM's device model (hypercall) */
@@ -40,7 +40,9 @@ void virq_init(struct vm *m);
 int  virq_claim(struct vm *m, u32 virq, u8 src, bool level);
 /* HV-019/common: give up `virq` (lowered, unclaimed); -1 unless `src` owns it. */
 int  virq_release(struct vm *m, u32 virq, u8 src);
-/* Drive a level line; low -> high delivers once. -1 on a bad line/source. */
+/* Drive a level line; low -> high delivers once. An unclaimed line is first
+ * claimed, as a level line, by `src` (never PTDEV). -1 on a bad line/source
+ * or an edge line. */
 int  virq_set_level(struct vm *m, u32 virq, u8 src, bool high);
 /* Deliver one edge. An unclaimed line is first claimed, as an edge line, by
  * `src` (never by PTDEV, which claims through ptdev_assign): one injector per

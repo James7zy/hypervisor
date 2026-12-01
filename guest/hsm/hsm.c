@@ -19,6 +19,7 @@
 #include <linux/uaccess.h>
 
 #include "hsm_uapi.h"
+#include "hsm_hc.h"
 
 #define HSM_NAME "acrn_hsm"
 
@@ -483,22 +484,22 @@ static long hsm_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
             return -EFAULT;
         return 0;
     }
-    case HV_HSM_IOCTL_INJECT_IRQ: {
-        struct hv_hsm_inject_irq r;
+    case HV_HSM_IOCTL_SET_IRQLINE: {
+        struct hv_hsm_irqline r;
 
         if (copy_from_user(&r, (void __user *)arg, sizeof(r)))
             return -EFAULT;
-        return hsm_errno(hsm_hvc2(HV_HSM_HC_VM_INJECT_IRQ, r.vmid, r.intid,
-                                  NULL));
+        return hsm_errno(hsm_hvc5(HV_HSM_HC_VM_IRQLINE, r.vmid, r.virq, r.op,
+                                  0, 0, NULL));
     }
-    case HV_HSM_IOCTL_INTID_QUERY: {
-        struct hv_hsm_intid_query q;
+    case HV_HSM_IOCTL_IRQ_OWNER: {
+        struct hv_hsm_irq_owner q;
         u64 word = 0;
         s64 rc;
 
         if (copy_from_user(&q, (void __user *)arg, sizeof(q)))
             return -EFAULT;
-        rc = hsm_hvc2(HV_HSM_HC_INTID_QUERY, q.intid, 0, &word);
+        rc = hsm_hvc2(HV_HSM_HC_IRQ_OWNER, q.irq, 0, &word);
         if (rc != 0)
             return hsm_errno(rc);
         q.owner = (unsigned int)(word & 0x3U);
