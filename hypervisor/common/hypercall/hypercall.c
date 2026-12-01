@@ -9,6 +9,7 @@
 #include <io_req.h>
 #include <intid_owner.h>
 #include <hypercall.h>
+#include <printk.h>
 
 /* The ABI version this build implements. */
 #define HC_VERSION_MAJOR 0U
@@ -230,16 +231,42 @@ static s64 hc_vm_mem_region(struct vm *caller, const u64 a[5], u64 *ret)
     if (op != HC_MEM_OP_PROTECT && (a[1] & HC_MEM_PROT_RO) != 0U)
         return HC_EINVAL;
 
-    /* MAP: a4 is a GPA in the CALLER's address space; EL2 translates it with
-     * the caller's own Stage-2, so userspace never needs (or sees) a PA. */
-    pa = 0;
-    if (op == HC_MEM_OP_MAP &&
-        vm_arch_gpa2hpa(caller, a[3], &pa) != 0)
-        return HC_EINVAL;
+    if (op != HC_MEM_OP_MAP) {
+        rc = vm_arch_mem_region(target, (u32)op, ipa, 0, len,
+                                (a[1] & HC_MEM_PROT_RO) != 0U);
+        return rc == 0 ? HC_OK : (rc == VM_MEM_EBUSY ? HC_EBUSY : HC_EINVAL);
+    }
 
-    rc = vm_arch_mem_region(target, (u32)op, ipa, pa, len,
-                            (a[1] & HC_MEM_PROT_RO) != 0U);
-    return rc == 0 ? HC_OK : (rc == VM_MEM_EBUSY ? HC_EBUSY : HC_EINVAL);
+    /* MAP: a4 is a GPA in the CALLER's address space. HV-039: EVERY page is
+     * translated with the caller's own Stage-2 -- a mapping there is what
+     * makes the page the caller's to give -- so one page per arch call; the
+     * PAs need not be contiguous. Alignment is checked here because the arch
+     * only ever sees 4 KB. */
+    if (len == 0U || ((ipa | a[3] | len) & (HC_MEM_PAGE - 1ULL)) != 0U ||
+        a[3] + len < a[3])
+        return HC_EINVAL;
+    /* The io_req window is mapped in the caller but owned by EL2: handing
+     * it on would let another VM read and forge a third VM's requests. */
+    if (caller->io_req_base_ipa != 0U && a[3] < caller->io_req_base_ipa +
+            (u64)IO_REQ_MAX_PAGES * IO_REQ_PAGE_SIZE &&
+        caller->io_req_base_ipa < a[3] + len)
+        return HC_EINVAL;
+    for (u64 off = 0; off < len; off += HC_MEM_PAGE) {
+        rc = vm_arch_gpa2hpa(caller, a[3] + off, &pa) != 0 ? VM_MEM_EINVAL :
+             vm_arch_mem_region(target, (u32)HC_MEM_OP_MAP, ipa + off, pa,
+                                HC_MEM_PAGE, false);
+        if (rc == 0)
+            continue;
+        /* Atomic: undo the prefix this call mapped. */
+        if (off != 0U &&
+            vm_arch_mem_region(target, (u32)HC_MEM_OP_UNMAP, ipa, 0, off,
+                               false) != 0)
+            printk("[hv] mem_region: VM%u rollback 0x%lx+0x%lx failed\n",
+                   (unsigned)target->id, (unsigned long)ipa,
+                   (unsigned long)off);
+        return rc == VM_MEM_EBUSY ? HC_EBUSY : HC_EINVAL;
+    }
+    return HC_OK;
 }
 
 /* HSM-004: read-only Stage-2 walk; safe while the target runs (its tables

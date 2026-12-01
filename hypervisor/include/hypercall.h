@@ -47,9 +47,10 @@ struct vm;
  * (HV-023b). HC_EBUSY means "not yet" and may be retried. */
 #define HC_IO_REQ_DONE  HC_ID(HC_MOD_IO, 1)
 /* Service VM only, HSM-004. MEM_REGION: a1 = target vmid, a2 = op | RO flag,
- * a3 = ipa, a4 = pa, a5 = len. The target must be paused and not the caller;
- * the op is atomic and 4 KB granular. GPA2HPA: a1 = vmid, a2 = gpa; the PA
- * comes back in x1. */
+ * a3 = ipa, a4 = source GPA in the caller's space (MAP), a5 = len. The target
+ * must be paused and not the caller; the op is atomic and 4 KB granular, and
+ * MAP translates every source page with the caller's Stage-2 (HV-039).
+ * GPA2HPA: a1 = vmid, a2 = gpa; the PA comes back in x1. */
 #define HC_MOD_MEM      3
 #define HC_VM_MEM_REGION HC_ID(HC_MOD_MEM, 0)
 #define HC_VM_GPA2HPA    HC_ID(HC_MOD_MEM, 1)
@@ -57,6 +58,7 @@ struct vm;
 #define HC_MEM_OP_UNMAP   1ULL
 #define HC_MEM_OP_PROTECT 2ULL
 #define HC_MEM_PROT_RO    (1ULL << 2)   /* PROTECT only */
+#define HC_MEM_PAGE       0x1000ULL
 /* Service VM only, HSM-005. INJECT_IRQ: a1 = target vmid, a2 = SPI INTID
  * (32..1019). The vIRQ is delivered to the target's vCPU0 through the same
  * vGIC path as the vuart's SPI. */
