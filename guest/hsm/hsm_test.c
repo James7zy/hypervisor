@@ -529,15 +529,16 @@ int main(int argc, char **argv)
         close(fd);
         return fail(vm, "query flags");
     }
+    /* No VM 3: the Linux profile has three (ADR-0038 added VM2). */
     errno = 0;
-    if (query(fd, 2, 0, &st) >= 0 || errno != ENODEV) {
+    if (query(fd, 3, 0, &st) >= 0 || errno != ENODEV) {
         close(fd);
         return fail(vm, "query nodev");
     }
     /* Pause is Service-only: the role check runs before the vmid lookup, so
      * VM1 gets EPERM even for a nonexistent target. */
     errno = 0;
-    if (pause_vm(fd, 2) >= 0 || errno != (self == 0 ? ENODEV : EPERM)) {
+    if (pause_vm(fd, 3) >= 0 || errno != (self == 0 ? ENODEV : EPERM)) {
         close(fd);
         return fail(vm, "pause nodev");
     }
