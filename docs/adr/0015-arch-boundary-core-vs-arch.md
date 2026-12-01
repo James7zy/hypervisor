@@ -111,6 +111,7 @@ flowchart TB
 | `VCPUS_PER_VM`、`secondary_main` | 静态 1:1 绑定,由 pCPU id 推出 (VM, vCPU) | **交给 M11**:调度器引入后映射不再是结构性的 |
 | `common/mmu/s2_table.c` | ARMv8-A Stage-2 描述符格式、granule、S2AP/XN/MemAttr | **已解决(2026-11-27)**:迁至 `arch/arm64/mmu/s2_table.c`;host 测试直接编译该 asm-free arch 文件 |
 | `common/io/insn_decode.c` | AArch64 load/store 指令解码 | **已解决(2026-11-27)**:迁至 `arch/arm64/vmexit/insn_decode.c`;host 测试直接编译该 asm-free arch 文件 |
+| `common/vm/vcpu_stats.c` | ESR_EL2.EC → 退出原因 | **已解决(2026-12-01,HV-043)**:迁至 `arch/arm64/vmexit/exit_reason.c`;`check-arch-boundary.sh` 新增 `gic-terms` 规则(`ESR`/`INTID`/`SPI` 词汇),临时豁免逐条写明认领票 |
 
 原先第一项还包括 `NR_CPUS` 写死在通用头文件里,已在同日改为由各板 `board.mk`
 提供(`-DCONFIG_NR_CPUS=N`)。
