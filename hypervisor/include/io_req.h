@@ -28,7 +28,11 @@
 #define ACRN_IOREQ_STATE_PROCESSING 2U
 #define ACRN_IOREQ_STATE_FREE       3U
 
+/* XL-012: ACRN's numbering. Only MMIO is produced; port I/O (x86, with
+ * AMD-Core) and PCI configuration requests are reserved, not implemented. */
+#define ACRN_IOREQ_TYPE_PORTIO      0U
 #define ACRN_IOREQ_TYPE_MMIO        1U
+#define ACRN_IOREQ_TYPE_PCICFG      2U
 #define ACRN_IOREQ_DIR_READ         0U
 #define ACRN_IOREQ_DIR_WRITE        1U
 

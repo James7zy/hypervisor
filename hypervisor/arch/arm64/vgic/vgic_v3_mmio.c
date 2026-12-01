@@ -457,10 +457,15 @@ static int vgicr_mmio_handler(struct mmio_access *acc, void *ctx)
 
 void vgicv3_mmio_init(void)
 {
-    int rd = mmio_bus_register(BOARD_GIC_DIST_BASE, VGICD_SIZE,
-                               vgicd_mmio_handler, NULL);
-    int rr = mmio_bus_register(BOARD_GIC_RDIST_BASE, VGICR_SIZE,
-                               vgicr_mmio_handler, NULL);
+    int rd = 0, rr = 0;
+
+    /* XL-012: every VM gets the same two windows on its own bus. */
+    for (u32 i = 0; i < (u32)NR_VMS; i++) {
+        rd |= mmio_bus_register(&vm[i], BOARD_GIC_DIST_BASE, VGICD_SIZE,
+                                vgicd_mmio_handler, NULL);
+        rr |= mmio_bus_register(&vm[i], BOARD_GIC_RDIST_BASE, VGICR_SIZE,
+                                vgicr_mmio_handler, NULL);
+    }
     if (rd != 0 || rr != 0)
         printk("[hv] vGICv3: bus full, registration failed (d=%d r=%d)\n",
                rd, rr);

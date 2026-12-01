@@ -38,22 +38,47 @@ struct mmio_access {
 typedef int (*mmio_handler_t)(struct mmio_access *acc, void *ctx);
 
 /*
- * Register a device over the guest-physical range [base, base + len).
- * Returns 0 on success, -1 if the bus is full. Ranges are not checked for
- * overlap (single-author bus, M3.x).
+ * XL-012: one bus per VM (struct vm.mmio), so two VMs can have different
+ * devices -- or different devices at the same address. A handful of regions
+ * each: the interrupt-controller windows (arm64: GICD, GICR), the vuart,
+ * a virtio-mmio frame or two. Populated at boot for every slot and kept
+ * across destroy/create (the device set is the slot's).
  */
-int mmio_bus_register(u64 base, u64 len, mmio_handler_t handler, void *ctx);
+#define MMIO_MAX_REGIONS 8
+
+struct mmio_region {
+    u64            base;
+    u64            len;
+    mmio_handler_t handler;
+    void          *ctx;
+};
+
+struct mmio_bus {
+    struct mmio_region regions[MMIO_MAX_REGIONS];
+    u32                count;
+};
+
+struct vm;
 
 /*
- * Route a decoded access (acc->addr/size/is_write/data set) to the region
- * that covers acc->addr: fills acc->offset and calls its handler. Returns 0
- * if handled, -1 if no region covers the address or the handler failed.
+ * Register a device over the guest-physical range [base, base + len) of
+ * `m`. Returns 0 on success, -1 if its bus is full. Ranges are not checked
+ * for overlap (one author per VM, at boot).
  */
-int mmio_bus_dispatch(struct mmio_access *acc);
+int mmio_bus_register(struct vm *m, u64 base, u64 len, mmio_handler_t handler,
+                      void *ctx);
 
-/* True when a registered region covers `addr`. HV-023b uses this to tell
+/*
+ * Route a decoded access of `m` (acc->addr/size/is_write/data set) to the
+ * region of m's bus that covers acc->addr: fills acc->offset and calls its
+ * handler. Returns 0 if handled, -1 if no region covers the address or the
+ * handler failed.
+ */
+int mmio_bus_dispatch(struct vm *m, struct mmio_access *acc);
+
+/* True when a region of m's bus covers `addr`. HV-023b uses this to tell
  * "no handler at all" (forward to the Service VM) from "the handler failed"
  * (fail closed). */
-bool mmio_bus_has(u64 addr);
+bool mmio_bus_has(struct vm *m, u64 addr);
 
 #endif /* HV_MMIO_H */

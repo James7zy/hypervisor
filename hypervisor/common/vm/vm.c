@@ -78,7 +78,7 @@ void vm_init(void)
         (void)vm_start(m);
     }
 
-    /* Global MMIO bus registration: once total, not per VM. */
+    /* MMIO devices, once at boot, on every VM's own bus (XL-012). */
     vm_arch_devices_init();
     vuart_bus_init();
 

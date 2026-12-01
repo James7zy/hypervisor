@@ -80,8 +80,8 @@ static u64 insn_value(const struct insn_access *d, u64 raw)
     return raw;
 }
 
-static bool mmio_dispatch_one(u64 addr, u8 size, bool is_write, u64 data,
-                              u64 *result)
+static bool mmio_dispatch_one(struct vm *m, u64 addr, u8 size, bool is_write,
+                              u64 data, u64 *result)
 {
     struct mmio_access acc = {
         .addr = addr,
@@ -90,7 +90,7 @@ static bool mmio_dispatch_one(u64 addr, u8 size, bool is_write, u64 data,
         .data = data,
     };
 
-    if (mmio_bus_dispatch(&acc) != 0)
+    if (mmio_bus_dispatch(m, &acc) != 0)
         return false;
     if (!is_write)
         *result = acc.data;
@@ -160,7 +160,8 @@ static bool mmio_forward(struct vcpu *v, u64 ipa, u8 size, bool is_write,
  * rather than replayed. Register state is committed only after every
  * element dispatched.
  */
-static bool mmio_handle_insn(struct arch_regs *regs, const struct insn_access *d,
+static bool mmio_handle_insn(struct vm *m, struct arch_regs *regs,
+                             const struct insn_access *d,
                              const struct abort_snapshot *fault,
                              const struct abort_info *info)
 {
@@ -193,7 +194,7 @@ static bool mmio_handle_insn(struct arch_regs *regs, const struct insn_access *d
         u8 rt = i ? d->rt2 : d->rt;
         u64 data = (d->is_write && rt != GPR_ZR) ? regs->x[rt] : 0;
 
-        if (!mmio_dispatch_one(info->ipa + (u64)i * d->size, d->size,
+        if (!mmio_dispatch_one(m, info->ipa + (u64)i * d->size, d->size,
                                d->is_write, data, &values[i]))
             return false;
     }
@@ -226,7 +227,7 @@ int mmio_handle_data_abort(struct vcpu *v, struct arch_regs *regs,
             return -1;
         if (!insn_decode(iss, insn, &d))
             return -1;
-        if (!mmio_handle_insn(regs, &d, fault, &info))
+        if (!mmio_handle_insn(v->owner, regs, &d, fault, &info))
             return -1;
         regs->elr_el2 += 4;
         return 0;
@@ -249,14 +250,14 @@ int mmio_handle_data_abort(struct vcpu *v, struct arch_regs *regs,
     /* No region at all: forward a user VM's access to the Service VM. A
      * registered handler that failed still falls through to -1 (fail closed),
      * so a misbehaving device is never mistaken for "no device". */
-    if (!mmio_bus_has(info.ipa)) {
+    if (!mmio_bus_has(v->owner, info.ipa)) {
         (void)mmio_forward(v, info.ipa, acc.size, acc.is_write,
                            acc.is_write ? acc.data : 0, (u8)srt);
         return -1;
     }
 
     /* No handler, or the device failed: caller logs DFSC + parks. */
-    if (mmio_bus_dispatch(&acc) != 0)
+    if (mmio_bus_dispatch(v->owner, &acc) != 0)
         return -1;
 
     if (!acc.is_write && srt != 31U) {

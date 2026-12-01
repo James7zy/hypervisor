@@ -1,50 +1,41 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
 #include <types.h>
 #include <mmio.h>
+#include <vm.h>
 
-/*
- * Fixed-size MMIO bus. M3.x needs only a handful of regions:
- * the interrupt-controller windows (arm64: GICD, GICR), the vuart, and one
- * or two virtio-mmio frames. 8 is ample headroom.
- */
-#define MMIO_MAX_REGIONS 8
+/* XL-012: the bus is per VM (struct vm.mmio); see <mmio.h>. */
 
-struct mmio_region {
-    u64            base;
-    u64            len;
-    mmio_handler_t handler;
-    void          *ctx;
-};
-
-static struct mmio_region mmio_regions[MMIO_MAX_REGIONS];
-static u32 mmio_region_count;
-
-int mmio_bus_register(u64 base, u64 len, mmio_handler_t handler, void *ctx)
+int mmio_bus_register(struct vm *m, u64 base, u64 len, mmio_handler_t handler,
+                      void *ctx)
 {
-    if (mmio_region_count >= MMIO_MAX_REGIONS)
+    struct mmio_bus *b = &m->mmio;
+
+    if (b->count >= MMIO_MAX_REGIONS)
         return -1;
 
-    mmio_regions[mmio_region_count].base    = base;
-    mmio_regions[mmio_region_count].len     = len;
-    mmio_regions[mmio_region_count].handler = handler;
-    mmio_regions[mmio_region_count].ctx     = ctx;
-    mmio_region_count++;
+    b->regions[b->count].base    = base;
+    b->regions[b->count].len     = len;
+    b->regions[b->count].handler = handler;
+    b->regions[b->count].ctx     = ctx;
+    b->count++;
     return 0;
 }
 
-static struct mmio_region *mmio_bus_lookup(u64 addr)
+static struct mmio_region *mmio_bus_lookup(struct vm *m, u64 addr)
 {
-    for (u32 i = 0; i < mmio_region_count; i++) {
-        struct mmio_region *r = &mmio_regions[i];
+    struct mmio_bus *b = &m->mmio;
+
+    for (u32 i = 0; i < b->count; i++) {
+        struct mmio_region *r = &b->regions[i];
         if (addr >= r->base && addr < r->base + r->len)
             return r;
     }
     return NULL;
 }
 
-int mmio_bus_dispatch(struct mmio_access *acc)
+int mmio_bus_dispatch(struct vm *m, struct mmio_access *acc)
 {
-    struct mmio_region *r = mmio_bus_lookup(acc->addr);
+    struct mmio_region *r = mmio_bus_lookup(m, acc->addr);
     if (r == NULL)
         return -1;   /* caller logs + parks */
 
@@ -52,7 +43,7 @@ int mmio_bus_dispatch(struct mmio_access *acc)
     return (r->handler(acc, r->ctx) != 0) ? -1 : 0;
 }
 
-bool mmio_bus_has(u64 addr)
+bool mmio_bus_has(struct vm *m, u64 addr)
 {
-    return mmio_bus_lookup(addr) != NULL;
+    return mmio_bus_lookup(m, addr) != NULL;
 }
