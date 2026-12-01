@@ -10,6 +10,7 @@
 #include <intid_owner.h>
 #include <hypercall.h>
 #include <printk.h>
+#include <vm_config.h>
 
 /* The ABI version this build implements. */
 #define HC_VERSION_MAJOR 0U
@@ -245,11 +246,11 @@ static s64 hc_vm_mem_region(struct vm *caller, const u64 a[5], u64 *ret)
     if (len == 0U || ((ipa | a[3] | len) & (HC_MEM_PAGE - 1ULL)) != 0U ||
         a[3] + len < a[3])
         return HC_EINVAL;
-    /* The io_req window is mapped in the caller but owned by EL2: handing
-     * it on would let another VM read and forge a third VM's requests. */
-    if (caller->io_req_base_ipa != 0U && a[3] < caller->io_req_base_ipa +
-            (u64)IO_REQ_MAX_PAGES * IO_REQ_PAGE_SIZE &&
-        caller->io_req_base_ipa < a[3] + len)
+    /* Only the caller's configured RAM is its to give. Its Stage-2 also maps
+     * EL2's io_req pages (another VM could read and forge a third VM's
+     * requests) and its authorized device windows (XL-003/ARM). */
+    if (a[3] < caller->config->mem_base ||
+        a[3] + len > caller->config->mem_base + caller->config->mem_size)
         return HC_EINVAL;
     for (u64 off = 0; off < len; off += HC_MEM_PAGE) {
         rc = vm_arch_gpa2hpa(caller, a[3] + off, &pa) != 0 ? VM_MEM_EINVAL :
