@@ -30,6 +30,10 @@ AMD（vLAPIC + V_IRQ/EVENTINJ）和 Intel（vLAPIC + posted interrupt）接进�
    - 路由：问 arch 这条线现在指向哪个 vCPU（`vm_arch_virq_route`），不再写死 vCPU0。
    - **电平重采样**：arch 报告某条电平线被 guest EOI 后（`virq_eoi`），若线仍拉高，通用层
      立即再投一次。这是电平语义的唯一实现处，三家共用。
+     **修订（2026-12-01，HV-019/通用）**：直通（PTDEV）的电平线例外。设备是否仍拉高只有物理线
+     知道，所以 `virq_eoi` 对它不重采样，而是拉低线并转给 `ptdev_eoi` 放开物理源（ACRN
+     `ptirq_intx_ack` 同一做法）；物理线再次到达时重新拉高。见
+     [HV-019/通用 spec](../superpowers/specs/2026-12-01-hv019-ptdev-common-design.md)。
 2. **arch 管“控制器”**：pending/active 位、优先级、使能、LR 或 IRR/ISR 的分配，都留在 arch 的
    中断控制器模型里（ARM 的 vGIC 分发器影子，x86 的 vLAPIC）。guest 通过 MMIO/MSR 读到的就是
    这份状态，不在通用层再存一份。

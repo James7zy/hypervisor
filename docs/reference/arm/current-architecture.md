@@ -309,11 +309,11 @@ FIFO 有空位做背压）；Ctrl-T 在仲裁层被拦截，不会送达任何�
 | `include/cpu.h` | `cpu_arch_init` `cpu_arch_halt` `cpu_arch_power_on` `cpu_arch_idle` `cpu_arch_kick` `cpu_arch_irq_enable` `cpu_arch_irq_disable` `cpu_arch_timer_tick_arm` |
 | `include/percpu.h` | `cpu_arch_this_percpu` `cpu_arch_set_this_percpu`（内联，在 `<arch/percpu.h>`） |
 | `include/spinlock.h` | `atomic_arch_fetch_inc_u32` `cpu_arch_relax`（内联，在 `<arch/spinlock.h>`） |
-| `include/vm.h` | `vm_arch_init` `vm_arch_devices_init` `vcpu_arch_reset` `vcpu_arch_load` `vcpu_arch_run` `vm_arch_virq_route` `vcpu_arch_virq_raise` `vcpu_arch_put` `vcpu_arch_block` `vcpu_arch_resume` |
+| `include/vm.h` | `vm_arch_init` `vm_arch_devices_init` `vcpu_arch_reset` `vcpu_arch_load` `vcpu_arch_run` `vm_arch_virq_route` `vcpu_arch_virq_raise` `vm_arch_ptdev_eoi` `vcpu_arch_put` `vcpu_arch_block` `vcpu_arch_resume` `vcpu_arch_io_complete` `vm_arch_mem_region` `vm_arch_gpa2hpa` |
 
 没有 weak 默认实现：缺钩子在链接时就失败，`arch/x86/stub/hooks.c` 就是靠这一点做第二道
-检查的。新增钩子时要同时补 x86 stub，并在
-[M11 对齐说明](../../superpowers/specs/2026-10-04-m11-arch-boundary-alignment.md) 的可移植性表里加一行。
+检查的。新增钩子时要同时补 x86 stub，并在 [arch 钩子契约表](../arch-hook-contract.md) 里加一行
+（三家各自的实现写清楚）。
 
 ## 8. 尚未实现与已知缺陷
 
