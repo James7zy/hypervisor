@@ -7,6 +7,7 @@
 #include <linux/arm-smccc.h>
 #include <linux/delay.h>
 #include <linux/err.h>
+#include <linux/eventfd.h>
 #include <linux/fs.h>
 #include <linux/interrupt.h>
 #include <linux/io.h>
@@ -18,10 +19,12 @@
 #include <linux/mutex.h>
 #include <linux/of.h>
 #include <linux/of_irq.h>
+#include <linux/poll.h>
 #include <linux/slab.h>
 #include <linux/string.h>
 #include <linux/uaccess.h>
 #include <linux/wait.h>
+#include <linux/workqueue.h>
 
 #include "hsm_uapi.h"
 #include "hsm_hc.h"
@@ -186,13 +189,118 @@ static void hsm_io_handle(struct hsm_consumer *c, unsigned int slot)
     c->done_pending[slot] = true;
 }
 
+/* DM-003 (ADR-0040): lifeline events go to a DM's eventfd. The upcall that
+ * announces them is the io_req one; the ISR only schedules the work, which
+ * queries every registered VM and signals those whose sequence moved. */
+#define HSM_EVENT_VMS 8U
+static DEFINE_SPINLOCK(event_lock);
+static struct {
+    struct eventfd_ctx *ctx;        /* NULL: not registered */
+    struct file *file;              /* the registering fd */
+    u8 seq;                         /* last lifeline sequence signalled */
+} vm_events[HSM_EVENT_VMS];
+static unsigned int vm_events_nr;   /* the ISR skips the work at 0 */
+
+static void hsm_event_work_fn(struct work_struct *w)
+{
+    (void)w;
+    for (unsigned int v = 0; v < HSM_EVENT_VMS; v++) {
+        struct eventfd_ctx *ctx = READ_ONCE(vm_events[v].ctx);
+        u64 s = 0;
+
+        if (ctx == NULL || hsm_hvc2(HV_HSM_HC_VM_QUERY, v, 0, &s) != 0)
+            continue;
+        /* Only for the registration we queried for: a new one meanwhile
+         * took its own baseline, which a stale `s` must not roll back. */
+        spin_lock(&event_lock);
+        if (vm_events[v].ctx == ctx &&
+            vm_events[v].seq != (u8)HV_HSM_VM_QUERY_EVENT_SEQ(s)) {
+            vm_events[v].seq = (u8)HV_HSM_VM_QUERY_EVENT_SEQ(s);
+            eventfd_signal(vm_events[v].ctx);
+        }
+        spin_unlock(&event_lock);
+    }
+}
+static DECLARE_WORK(hsm_event_work, hsm_event_work_fn);
+
 static irqreturn_t hsm_upcall_isr(int irq, void *dev)
 {
     struct hsm_consumer *c = dev;
 
     WRITE_ONCE(c->kick, true);
     wake_up(&c->wq);
+    if (READ_ONCE(vm_events_nr) != 0U)
+        schedule_work(&hsm_event_work);   /* no hypercall in the ISR */
     return IRQ_HANDLED;
+}
+
+static long hsm_setup_event_fd(const struct hv_hsm_vm_event_fd *e, struct file *file)
+{
+    struct eventfd_ctx *ctx = NULL, *old = NULL;
+    u64 s = 0;
+    long rc = 0;
+
+    if (e->vmid >= HSM_EVENT_VMS)
+        return -EINVAL;
+    if (consumer.irq <= 0)
+        return -ENODEV;                 /* interrupt-driven only */
+    if (e->fd >= 0) {
+        s64 hrc = hsm_hvc2(HV_HSM_HC_VM_QUERY, e->vmid, 0, &s);
+
+        if (hrc != 0)
+            return hsm_errno(hrc);
+        ctx = eventfd_ctx_fdget(e->fd);
+        if (IS_ERR(ctx))
+            return PTR_ERR(ctx);
+    }
+    spin_lock(&event_lock);
+    if (ctx != NULL) {
+        if (vm_events[e->vmid].ctx != NULL) {
+            rc = -EBUSY;
+        } else {
+            /* The baseline: only events after this are signalled. */
+            vm_events[e->vmid].ctx = ctx;
+            vm_events[e->vmid].file = file;
+            vm_events[e->vmid].seq = (u8)HV_HSM_VM_QUERY_EVENT_SEQ(s);
+            WRITE_ONCE(vm_events_nr, vm_events_nr + 1U);
+            ctx = NULL;
+        }
+    } else if (vm_events[e->vmid].ctx == NULL) {
+        rc = -EINVAL;
+    } else if (vm_events[e->vmid].file != file) {
+        rc = -EPERM;
+    } else {
+        old = vm_events[e->vmid].ctx;
+        vm_events[e->vmid].ctx = NULL;
+        vm_events[e->vmid].file = NULL;
+        WRITE_ONCE(vm_events_nr, vm_events_nr - 1U);
+    }
+    spin_unlock(&event_lock);
+    if (ctx != NULL)
+        eventfd_ctx_put(ctx);
+    if (old != NULL)
+        eventfd_ctx_put(old);
+    return rc;
+}
+
+/* Drop the registrations `file` holds (every one when file is NULL). */
+static void hsm_event_release(struct file *file)
+{
+    struct eventfd_ctx *gone[HSM_EVENT_VMS] = { NULL };
+
+    spin_lock(&event_lock);
+    for (unsigned int v = 0; v < HSM_EVENT_VMS; v++) {
+        if (vm_events[v].ctx == NULL || (file != NULL && vm_events[v].file != file))
+            continue;
+        gone[v] = vm_events[v].ctx;
+        vm_events[v].ctx = NULL;
+        vm_events[v].file = NULL;
+        WRITE_ONCE(vm_events_nr, vm_events_nr - 1U);
+    }
+    spin_unlock(&event_lock);
+    for (unsigned int v = 0; v < HSM_EVENT_VMS; v++)
+        if (gone[v] != NULL)
+            eventfd_ctx_put(gone[v]);
 }
 
 static int hsm_io_thread(void *arg)
@@ -387,7 +495,11 @@ static long hsm_io_req_wait(struct hv_hsm_io_req *r, struct file *file)
     unsigned int slot;
     int rc;
 
-    if (!READ_ONCE(c->running) || !c->user)
+    /* ENODEV once stopped (the uapi's word): a DM that polls is never asleep
+     * in here when someone else stops the consumer, it comes in afterwards. */
+    if (!READ_ONCE(c->running))
+        return -ENODEV;
+    if (!c->user)
         return -EINVAL;
     if (READ_ONCE(c->dm_file) != file)
         return -EPERM;      /* fail now, not after the next request */
@@ -475,6 +587,7 @@ static int hsm_release(struct inode *inode, struct file *file)
     struct hsm_consumer *c = &consumer;
 
     (void)inode;
+    hsm_event_release(file);
     mutex_lock(&c->lock);
     if (c->running && c->user) {
         for (u32 i = 0; i < HSM_IO_SLOTS; i++) {
@@ -874,6 +987,13 @@ static long hsm_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
             return -EFAULT;
         return hsm_mem_region(&r);
     }
+    case HV_HSM_IOCTL_SETUP_VM_EVENT_FD: {
+        struct hv_hsm_vm_event_fd e;
+
+        if (copy_from_user(&e, (void __user *)arg, sizeof(e)))
+            return -EFAULT;
+        return hsm_setup_event_fd(&e, file);
+    }
     case HV_HSM_IOCTL_SET_MEMSEG: {
         struct hv_hsm_memseg m;
 
@@ -971,9 +1091,23 @@ static long hsm_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
     }
 }
 
+/* DM-003 (ADR-0040): readable when IO_REQ_WAIT would not block -- a request
+ * is ready, or the consumer is gone (WAIT then answers ENODEV) -- so a DM
+ * can wait on this and its event fd together. */
+static __poll_t hsm_poll(struct file *file, poll_table *wait)
+{
+    struct hsm_consumer *c = &consumer;
+
+    poll_wait(file, &c->dm_wq, wait);
+    if (!READ_ONCE(c->running) || READ_ONCE(c->ready) != 0UL)
+        return EPOLLIN | EPOLLRDNORM;
+    return 0;
+}
+
 static const struct file_operations hsm_fops = {
     .owner          = THIS_MODULE,
     .unlocked_ioctl = hsm_ioctl,
+    .poll           = hsm_poll,
     .mmap           = hsm_mmap,
     .release        = hsm_release,
     .llseek         = noop_llseek,
@@ -1039,6 +1173,8 @@ static void __exit hsm_exit(void)
     /* First: every exit path below must leave no handler into this code. */
     if (consumer.irq > 0)
         free_irq(consumer.irq, &consumer);
+    cancel_work_sync(&hsm_event_work);  /* after free_irq: nothing requeues it */
+    hsm_event_release(NULL);
 
     mutex_lock(&consumer.lock);
     if (consumer.task != NULL) {
