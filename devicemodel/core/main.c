@@ -18,7 +18,7 @@ static void on_signal(int sig)
 
 static int usage(void)
 {
-    fprintf(stderr, "usage: hyper-dm --vmid N\n");
+    fprintf(stderr, "usage: hyper-dm --vmid N [--test-dev]\n");
     return 2;
 }
 
@@ -32,7 +32,9 @@ int main(int argc, char **argv)
     long vmid;
     int rc;
 
-    if (argc != 3 || strcmp(argv[1], "--vmid") != 0)
+    int test_dev = argc == 4 && strcmp(argv[3], "--test-dev") == 0;
+
+    if ((argc != 3 && !test_dev) || strcmp(argv[1], "--vmid") != 0)
         return usage();
     errno = 0;
     vmid = strtol(argv[2], &end, 10);
@@ -40,6 +42,10 @@ int main(int argc, char **argv)
         return usage();
 
     setvbuf(stdout, NULL, _IOLBF, 0);
+    if (test_dev && testdev_init() != 0) {
+        fprintf(stderr, "dm: test device registration failed\n");
+        return 1;
+    }
     sigemptyset(&sa.sa_mask);
     sigaction(SIGINT, &sa, NULL);
     sigaction(SIGTERM, &sa, NULL);

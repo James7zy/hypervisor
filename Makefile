@@ -834,10 +834,12 @@ hsm:
 
 # DM-001: the userspace device model (Service VM), static, no kernel tree.
 DM_BUILD_DIR := build/dm
-DM_SRCS := devicemodel/core/main.c devicemodel/core/dm.c devicemodel/core/vmmapi.c
+DM_SRCS := devicemodel/core/main.c devicemodel/core/dm.c devicemodel/core/vmmapi.c \
+    devicemodel/core/mem.c devicemodel/hw/testdev.c
 
 .PHONY: dm
-dm: $(DM_SRCS) devicemodel/include/dm.h devicemodel/include/vmmapi.h guest/hsm/hsm_uapi.h
+dm: $(DM_SRCS) devicemodel/include/dm.h devicemodel/include/vmmapi.h \
+    devicemodel/include/mem.h guest/hsm/hsm_uapi.h
 	@mkdir -p $(DM_BUILD_DIR)
 	$(CROSS_COMPILE_arm64)gcc -static -O2 -s -Wall -Wextra -Werror \
 	    -Idevicemodel/include -Iguest/hsm -o $(DM_BUILD_DIR)/hyper-dm $(DM_SRCS)
