@@ -1,7 +1,11 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
 /* DM-001: the device model's main loop (ACRN vm_loop, one thread). */
+#define _GNU_SOURCE             /* ppoll */
 #include <errno.h>
+#include <poll.h>
+#include <stdint.h>
 #include <stdio.h>
+#include <unistd.h>
 #include "dm.h"
 #include "mem.h"
 
@@ -21,22 +25,57 @@ int dm_emulate_mmio(struct vmctx *ctx, struct hv_hsm_io_req *req)
     return -1;
 }
 
-int dm_run(struct vmctx *ctx, struct dm_stats *st, volatile sig_atomic_t *stop)
+/* SIGTERM / SIGINT blocked except inside ppoll (ADR-0040): a signal that
+ * lands between the stop check and the wait stays pending until ppoll. */
+static void block_stop_signals(sigset_t *old)
+{
+    sigset_t s;
+
+    sigemptyset(&s);
+    sigaddset(&s, SIGTERM);
+    sigaddset(&s, SIGINT);
+    sigprocmask(SIG_BLOCK, &s, old);
+}
+
+void dm_drain_event(int evfd)
+{
+    uint64_t v;
+
+    while (read(evfd, &v, sizeof(v)) == (ssize_t)sizeof(v))
+        ;           /* non-blocking: a counter, read until EAGAIN */
+}
+
+static int serve(struct vmctx *ctx, struct dm_stats *st, volatile sig_atomic_t *stop,
+                 int evfd, const sigset_t *open)
 {
     struct hv_hsm_io_req req;
-    int rc;
+    int event = 0, rc;
 
     for (;;) {
-        /* ponytail: a signal landing between this check and the wait is
-         * seen at the next request or signal; close it with a signalfd or
-         * ppoll loop when the DM grows more event sources. */
-        if (*stop) {
-            rc = vm_destroy_ioreq_client(ctx, &st->hsm_handled);
+        if (*stop || event) {
+            unsigned long long h = 0;
+
+            rc = vm_destroy_ioreq_client(ctx, &h);
+            if (rc == 0)
+                st->hsm_handled += h;   /* per attach: add up (ADR-0040) */
             if (rc != -EBUSY)
-                return rc;
+                return rc == 0 && event ? DM_VM_EVENT : rc;
             /* Still owed a request (one arrived meanwhile): serve it. */
         }
-        rc = vm_wait_ioreq(ctx, &req);
+        struct pollfd p[2] = { { ctx->fd, POLLIN, 0 }, { evfd, POLLIN, 0 } };
+
+        if (ppoll(p, evfd >= 0 ? 2 : 1, NULL, open) < 0) {
+            if (errno == EINTR)
+                continue;
+            return -errno;
+        }
+        if (evfd >= 0 && (p[1].revents & POLLIN)) {
+            dm_drain_event(evfd);
+            event = 1;
+        }
+        if (!(p[0].revents & POLLIN))
+            continue;
+        rc = vm_wait_ioreq(ctx, &req);  /* readable: does not block */
         if (rc == -EINTR)
             continue;
         if (rc == -ENODEV)
@@ -52,4 +91,40 @@ int dm_run(struct vmctx *ctx, struct dm_stats *st, volatile sig_atomic_t *stop)
         st->handled++;
         st->unhandled += (unsigned long long)miss;
     }
+}
+
+int dm_run(struct vmctx *ctx, struct dm_stats *st, volatile sig_atomic_t *stop, int evfd)
+{
+    sigset_t open;
+
+    block_stop_signals(&open);
+    int rc = serve(ctx, st, stop, evfd, &open);
+    sigprocmask(SIG_SETMASK, &open, NULL);
+    return rc;
+}
+
+int dm_wait_event(volatile sig_atomic_t *stop, int evfd)
+{
+    sigset_t open;
+    int rc = 0;
+
+    block_stop_signals(&open);
+    while (!*stop) {
+        struct pollfd p = { evfd, POLLIN, 0 };
+
+        /* evfd -1: ppoll on nothing, just waits for a signal */
+        if (ppoll(&p, evfd >= 0 ? 1 : 0, NULL, &open) < 0) {
+            if (errno == EINTR)
+                continue;
+            rc = -errno;
+            break;
+        }
+        if (p.revents & POLLIN) {
+            dm_drain_event(evfd);
+            rc = DM_VM_EVENT;
+            break;
+        }
+    }
+    sigprocmask(SIG_SETMASK, &open, NULL);
+    return rc;
 }

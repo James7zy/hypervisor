@@ -561,7 +561,8 @@ $(BUILD_DIR)/host/virtio_mmio_test: $(HOST_VIRTIO_MMIO_SRCS) tests/host/host_tes
 # XL-017: vmmapi's guest address translation bounds.
 HOST_VMMAPI_SRCS := tests/host/vmmapi_test.c devicemodel/core/vmmapi.c \
     devicemodel/core/launch.c devicemodel/arch/arm64/fdt.c devicemodel/core/dm.c \
-    devicemodel/core/mem.c
+    devicemodel/core/mem.c devicemodel/hw/virtio_mmio.c devicemodel/core/virtio.c \
+    third_party/acrn/devicemodel/virtio_vq.c
 
 $(BUILD_DIR)/host/vmmapi_test: $(HOST_VMMAPI_SRCS) tests/host/host_test.h \
     devicemodel/include/vmmapi.h devicemodel/include/irq.h devicemodel/include/launch.h guest/hsm/hsm_uapi.h \

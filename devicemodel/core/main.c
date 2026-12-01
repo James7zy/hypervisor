@@ -164,7 +164,7 @@ int main(int argc, char **argv)
             pause();    /* until killed: the HSM must re-queue the request */
     }
 
-    rc = dm_run(&ctx, &st, &stop_requested);
+    rc = dm_run(&ctx, &st, &stop_requested, -1);
     if (rc == DM_STOPPED_ELSEWHERE) {
         printf("dm: vm%ld consumer stopped elsewhere\n", vmid);
         rc = 0;

@@ -13,6 +13,8 @@ struct dm_stats {
 
 /* dm_run: the consumer was stopped by someone else (nothing left to stop). */
 #define DM_STOPPED_ELSEWHERE 1
+/* dm_run: the VM posted a lifeline event (the consumer is stopped). */
+#define DM_VM_EVENT 2
 
 /* Emulate one MMIO request in place through the range table (mem.h); -1
  * when no device claims it or the device fails: a read then sees an empty
@@ -24,12 +26,20 @@ int dm_emulate_mmio(struct vmctx *ctx, struct hv_hsm_io_req *req);
  * virtio-mmio device for VM1. */
 int testdev_init(struct vmctx *ctx);
 
-/* Serve requests until *stop is set, then stop the consumer: 0 once it is
+/* Serve requests until *stop is set or eventfd evfd (-1: none) is
+ * signalled, then stop the consumer: 0 (or DM_VM_EVENT) once it is
  * stopped with nothing owed. A request that arrives while stopping is
  * still served, so no vCPU is left blocked on this DM. Returns
  * DM_STOPPED_ELSEWHERE if the consumer was stopped from outside, or a
- * negative errno on any other failure. A signal only needs to set *stop
- * and interrupt the wait. */
-int dm_run(struct vmctx *ctx, struct dm_stats *st, volatile sig_atomic_t *stop);
+ * negative errno on any other failure. SIGTERM and SIGINT are only let in
+ * while it waits (ppoll), so a signal that sets *stop is never missed. */
+int dm_run(struct vmctx *ctx, struct dm_stats *st, volatile sig_atomic_t *stop, int evfd);
+
+/* Read a non-blocking eventfd empty. */
+void dm_drain_event(int evfd);
+
+/* The same wait with nothing to serve: until *stop (0) or evfd fires
+ * (DM_VM_EVENT, the eventfd read empty). */
+int dm_wait_event(volatile sig_atomic_t *stop, int evfd);
 
 #endif /* DM_DM_H */

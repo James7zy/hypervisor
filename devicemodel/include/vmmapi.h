@@ -54,6 +54,11 @@ void vm_unsetup_memory(struct vmctx *ctx);
 int vm_create(struct vmctx *ctx);
 int vm_run(struct vmctx *ctx);
 int vm_pause(struct vmctx *ctx);
+/* DM-003 (ADR-0040): back to CREATED with memory kept (paused and quiesced
+ * first); and an eventfd the HSM signals on the VM's lifeline events
+ * (fd -1: drop it). */
+int vm_reset(struct vmctx *ctx);
+int vm_setup_event_fd(struct vmctx *ctx, int fd);
 int vm_destroy(struct vmctx *ctx);
 /* The HC_VM_QUERY word of ctx's VM. */
 int vm_query(struct vmctx *ctx, unsigned long long *state);

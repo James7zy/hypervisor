@@ -102,6 +102,18 @@ int vm_pause(struct vmctx *ctx)
     return hsm_ioctl(ctx, HV_HSM_IOCTL_VM_PAUSE, &ctx->vmid);
 }
 
+int vm_reset(struct vmctx *ctx)
+{
+    return hsm_ioctl(ctx, HV_HSM_IOCTL_VM_RESET, &ctx->vmid);
+}
+
+int vm_setup_event_fd(struct vmctx *ctx, int fd)
+{
+    struct hv_hsm_vm_event_fd e = { .vmid = ctx->vmid, .fd = fd };
+
+    return hsm_ioctl(ctx, HV_HSM_IOCTL_SETUP_VM_EVENT_FD, &e);
+}
+
 int vm_destroy(struct vmctx *ctx)
 {
     return hsm_ioctl(ctx, HV_HSM_IOCTL_VM_DESTROY, &ctx->vmid);
