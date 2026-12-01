@@ -75,6 +75,12 @@ stateDiagram-v2
 9. **MEM_REGION 的 `len` 不设上限（当前）**：锁内时长与长度成正比，期间同一 VM 的 pause / resume 自旋；只有 Service
    VM 能调。ponytail：当 DM 会在别的 vCPU 驱动生命周期时映射大区域（DM-004）再分批或设上限。
 
+## DM-003 修订（2026-12-02）
+
+规则 5 的 lifeline 有了消费者：HSM 在 upcall 后查询登记了 eventfd 的 VM、序号变了就通知 DM（[[0040-vm-events-to-the-device-model]]）；
+DM 拉起的 VM 的 guest 重启由 DM 复位 + 重新装载 + 再启动，关机由 DM 销毁。静态 VM 仍无人处理（H-247）。
+规则 7 的 DM 义务：DM 在复位前撤下 io_req 消费者（排空请求）并把自己的 virtio 设备复位到 status 0；它只驱动边沿线、没有直通。
+
 ## HV-045/ARM 修订（2026-12-02）
 
 arm64 的钩子落地（H-235）：
