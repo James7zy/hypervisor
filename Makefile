@@ -102,7 +102,8 @@ else ifeq ($(HV_GUEST),svm_ptdev)
 CFLAGS += -DCONFIG_GUEST_SVM=1 -DCONFIG_NR_VMS=2 -DCONFIG_SVM_PTDEV=1
 CFLAGS += -Itests/svm
 else ifeq ($(HV_GUEST),linux)
-CFLAGS += -DCONFIG_NR_VMS=2
+# ADR-0038: VM2 is post-launched (the device model creates it).
+CFLAGS += -DCONFIG_NR_VMS=3
 else
 $(error HV_GUEST must be 'linux', 'svm', 'svm_dual', 'svm_ctxsw', 'svm_xvm', 'svm_xvm2', 'svm_s2perm', 'svm_serror' or 'svm_ptdev')
 endif
@@ -481,7 +482,7 @@ HOST_STAGE2_BUILD_SRCS := tests/host/stage2_build_test.c \
     hypervisor/common/vm/vm_configs.c
 HOST_STAGE2_BUILD_FLAGS := -Ihypervisor/arch/x86/include \
     -Ihypervisor/arch/arm64/board/qemu_virt -Ihypervisor/arch/arm64/mmu \
-    -DCONFIG_NR_CPUS=4 -DCONFIG_NR_VMS=2
+    -DCONFIG_NR_CPUS=4
 
 $(BUILD_DIR)/host/stage2_build_linux_test $(BUILD_DIR)/host/stage2_build_svm_test: \
     $(HOST_STAGE2_BUILD_SRCS) hypervisor/arch/arm64/mmu/stage2_build.h \
@@ -489,7 +490,7 @@ $(BUILD_DIR)/host/stage2_build_linux_test $(BUILD_DIR)/host/stage2_build_svm_tes
     hypervisor/arch/arm64/board/qemu_virt/board.h tests/host/host_test.h
 	@mkdir -p $(dir $@)
 	$(HOST_CC) $(HOST_TEST_CFLAGS) $(HOST_STAGE2_BUILD_FLAGS) \
-	    $(if $(findstring _svm_,$@),-DCONFIG_GUEST_SVM=1 -DCONFIG_SVM_XVM2=1) \
+	    $(if $(findstring _svm_,$@),-DCONFIG_GUEST_SVM=1 -DCONFIG_SVM_XVM2=1 -DCONFIG_NR_VMS=2,-DCONFIG_NR_VMS=3) \
 	    -o $@ $(HOST_STAGE2_BUILD_SRCS)
 
 HOST_ABORT_SRCS := tests/host/data_abort_test.c \
