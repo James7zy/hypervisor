@@ -13,6 +13,9 @@
 #ifdef CONFIG_SVM_SERROR
 #include "serror_hook.h"
 #endif
+#ifdef CONFIG_SVM_PTDEV
+#include "ptdev_hook.h"
+#endif
 
 /*
  * ESR_EL2 Exception Class values (ARM DDI0487, ESR_ELx.EC field; names and
@@ -33,6 +36,12 @@ static void handle_hvc(struct arch_regs *regs)
 #ifdef CONFIG_SVM_SERROR
     if (func_id == SVM_SERROR_HVC)
         svm_serror_hook();   /* test-only: fake a guest SError (HV-041) */
+#endif
+#ifdef CONFIG_SVM_PTDEV
+    if (func_id == SVM_PTDEV_HVC) {
+        svm_ptdev_hook(regs);   /* test-only: PTDEV driver (HV-019/ARM) */
+        return;
+    }
 #endif
 
     /*

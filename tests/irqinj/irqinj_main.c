@@ -16,6 +16,9 @@ typedef unsigned long u64;
 #define CPU1_INTID   43U   /* routed to vCPU1 before it is injected */
 #define MOVED_INTID  44U   /* injected towards vCPU0, then rerouted to vCPU1 */
 #define PSCI_CPU_ON_64 0xC4000003UL
+#define PT_VIRT      45U   /* HV-019/ARM: VM1's line for the passed-through SPI */
+#define PT_PHYS      100U  /* an unwired physical SPI on QEMU virt */
+#define SVM_PTDEV_HVC 0x8700FFFDUL
 #define SELF_SGI 1U
 #define HC_VM_INJECT_IRQ 0x87000400UL
 #define HC_INTID_QUERY   0x87000401UL
@@ -64,6 +67,7 @@ static volatile u32 got;
 static volatile u32 sgis;
 static volatile u32 bad;
 static volatile u32 got1;      /* vCPU1: bit 0 = SPI 43, bit 1 = SPI 44 */
+static volatile u32 pt_n;      /* passthrough deliveries, either vCPU */
 static volatile u32 cpu1_up;
 
 static void irqinj_fail(const char *s)
@@ -79,7 +83,20 @@ void irqinj_irq_handler(void)
 
     if (id == 1023U)
         return;
-    if ((READ(mpidr_el1) & 0xffU) == 1U) {
+    if (id == PT_VIRT) {
+        /* HV-019/ARM: the physical SPI, hardware-linked. Report where it
+         * landed; after the second one, send the line to vCPU0. The EOI
+         * below deactivates it, which must free the physical SPI. */
+        u32 n = ++pt_n;
+
+        puts("IRQINJ VM1 pt cpu");
+        decimal((u32)(READ(mpidr_el1) & 0xffU));
+        puts(" n=");
+        decimal(n);
+        puts("\n");
+        if (n == 2U)
+            w64(GICD + 0x6000U + PT_VIRT * 8U, 0U);       /* IROUTER -> vCPU0 */
+    } else if ((READ(mpidr_el1) & 0xffU) == 1U) {
         if (id == CPU1_INTID || id == MOVED_INTID)
             got1 |= 1U << (id - CPU1_INTID);
         else
@@ -142,6 +159,20 @@ void irqinj_secondary_main(void)
 }
 
 #if IRQINJ_VM_ID == 0
+static long pt_op(u64 op, u64 phys, u64 virt)
+{
+    register u64 x0 __asm__("x0") = SVM_PTDEV_HVC;
+    register u64 x1 __asm__("x1") = op;
+    register u64 x2 __asm__("x2") = 1;          /* VM1 */
+    register u64 x3 __asm__("x3") = phys;
+    register u64 x4 __asm__("x4") = virt;
+    register u64 x5 __asm__("x5") = 1;          /* level */
+
+    __asm__ volatile("hvc #0" : "+r"(x0), "+r"(x1), "+r"(x2), "+r"(x3),
+                     "+r"(x4), "+r"(x5) :: "memory");
+    return (long)x0;
+}
+
 static u64 inject(u64 vmid, u64 intid)
 {
     register u64 x0 __asm__("x0") = HC_VM_INJECT_IRQ;
@@ -201,6 +232,40 @@ void irqinj_main(void)
     if (query_owner(1024, &w) != -1)
         irqinj_fail("FAIL owner range");
     marker("owner range rejected");
+
+    /* HV-019/ARM: pass physical SPI 100 through to VM1's line 45 (VM1
+     * routed it to vCPU1). Four physical interrupts: two on vCPU1, one on
+     * vCPU0 after VM1 reroutes, none after the release. */
+    wait_char();                       /* 'p': VM1 has enabled line 45 */
+    if (pt_op(0, PT_PHYS, PT_VIRT) != 0)
+        irqinj_fail("FAIL pt assign");
+    /* Physical side: enabled, inactive, routed to VM1 vCPU1's pCPU (3). */
+    if (pt_op(3, PT_PHYS, 0) != (1L | (3L << 8)))
+        irqinj_fail("FAIL pt physical config");
+    marker("pt assigned");
+    for (u32 i = 0; i < 3U; i++) {
+        if (pt_op(2, PT_PHYS, 0) != 0)
+            irqinj_fail("FAIL pt pend");
+        delay_ms(300);
+    }
+    /* VM1 moved the line to vCPU0: the physical route followed (pCPU 2),
+     * and every delivery was deactivated through the HW link. */
+    if (pt_op(3, PT_PHYS, 0) != (1L | (2L << 8)))
+        irqinj_fail("FAIL pt physical reroute");
+    marker("pt rerouted");
+    if (pt_op(1, PT_PHYS, 0) != 0)
+        irqinj_fail("FAIL pt release");
+    /* Released: the source is disabled at the distributor. */
+    if ((pt_op(3, PT_PHYS, 0) & 3L) != 0)
+        irqinj_fail("FAIL pt not quiesced");
+    if (pt_op(2, PT_PHYS, 0) != 0)
+        irqinj_fail("FAIL pt pend");
+    delay_ms(300);
+    marker("pt released");
+    /* Only SPIs pass through: PPI 23 is unclaimed, yet refused. */
+    if (pt_op(0, 23, PT_VIRT) == 0)
+        irqinj_fail("FAIL pt ppi accepted");
+    marker("pt ppi rejected");
 #else
     /* HV-018a: group + priority are set, but ISENABLER is deliberately left
      * clear: an injected SPI must stay pending, not fire. */
@@ -208,7 +273,8 @@ void irqinj_main(void)
                       (1U << (INJ_INTID_B - 32U)) |
                       (1U << (INJ_INTID_C - 32U)) |
                       (1U << (CPU1_INTID - 32U)) |
-                      (1U << (MOVED_INTID - 32U)));        /* IGROUPR1 */
+                      (1U << (MOVED_INTID - 32U)) |
+                      (1U << (PT_VIRT - 32U)));            /* IGROUPR1 */
     w32(GICD + 0x400U + INJ_INTID, 0xA0);                 /* priority */
     /* HV-042/ARM: vCPU1 up, and 43 routed to it (Aff0 = 1) before VM0
      * injects; 44 keeps the reset route (vCPU0) until 'e'. */
@@ -216,6 +282,7 @@ void irqinj_main(void)
         irqinj_fail("FAIL cpu_on");
     while (cpu1_up == 0) { }
     w64(GICD + 0x6000U + CPU1_INTID * 8U, 1U);            /* IROUTER */
+    w64(GICD + 0x6000U + PT_VIRT * 8U, 1U);
     WRITE(icc_igrpen1_el1, 1);
     __asm__ volatile("isb; msr daifclr, #2" ::: "memory");
     marker("masked");
@@ -234,7 +301,8 @@ void irqinj_main(void)
                       (1U << (INJ_INTID_B - 32U)) |
                       (1U << (INJ_INTID_C - 32U)) |
                       (1U << (CPU1_INTID - 32U)) |
-                      (1U << (MOVED_INTID - 32U)));        /* ISENABLER1 */
+                      (1U << (MOVED_INTID - 32U)) |
+                      (1U << (PT_VIRT - 32U)));            /* ISENABLER1 */
     WRITE(icc_sgi1r_el1, ((u64)SELF_SGI << 24) | 1U);      /* to vCPU0 = self */
     __asm__ volatile("isb; msr daifclr, #2" ::: "memory");
 

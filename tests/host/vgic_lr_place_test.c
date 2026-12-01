@@ -82,4 +82,38 @@ void test_vgic_lr_place(void)
         TEST_ASSERT(vgic_lr_place(lr, 3, NULL, 0, false) == 0);
         TEST_ASSERT(lr[0] == 0 && lr[1] == 0 && lr[2] == 0);
     }
+
+    /* HV-019/ARM: a passthrough SPI (want = vINTID | pINTID << 16) goes in
+     * hardware-linked: HW=1 and pINTID, so the guest's deactivate releases
+     * the physical SPI. Its EOI bit is pINTID bit 9 -- never set, even with
+     * leftovers; the software slots still carry EOI. */
+    {
+        const u32 want[] = { 1, 45U | (100U << 16), 41, 42 };
+        lr[0] = lr[1] = lr[2] = 0;
+        TEST_ASSERT(vgic_lr_place(lr, 3, want, 4, false) == 0x7);
+        TEST_ASSERT(VID(lr[1]) == 45 && (lr[1] & ICH_LR_HW));
+        TEST_ASSERT(((lr[1] >> ICH_LR_PINTID_SHIFT) & 0x1FFFU) == 100U);
+        TEST_ASSERT((lr[1] & ST_MASK) == ICH_LR_STATE_PENDING);
+        TEST_ASSERT((lr[1] & ICH_LR_GROUP1) != 0ULL);
+        TEST_ASSERT((lr[0] & ICH_LR_EOI) && (lr[2] & ICH_LR_EOI));
+        TEST_ASSERT(!(lr[0] & ICH_LR_HW) && !(lr[2] & ICH_LR_HW));
+
+        /* Nothing left: SW slots drop EOI, the HW slot keeps its pINTID. */
+        lr[2] &= ~ST_MASK;
+        const u32 rest[] = { 42 };
+        TEST_ASSERT(vgic_lr_place(lr, 3, rest, 1, false) == 0x1);
+        TEST_ASSERT(((lr[1] >> ICH_LR_PINTID_SHIFT) & 0x1FFFU) == 100U);
+        TEST_ASSERT(!(lr[0] & ICH_LR_EOI) && !(lr[2] & ICH_LR_EOI));
+    }
+
+    /* A hardware slot matched by its vINTID alone (coalesce, no second LR). */
+    {
+        const u32 want[] = { 45U | (100U << 16) };
+        lr[0] = ICH_LR_HW | ICH_LR_GROUP1 | (100ULL << ICH_LR_PINTID_SHIFT) |
+                ACTIVE | 45U;
+        lr[1] = lr[2] = 0;
+        TEST_ASSERT(vgic_lr_place(lr, 3, want, 1, false) == 0x1);
+        TEST_ASSERT(lr[1] == 0 && lr[2] == 0);
+        TEST_ASSERT(((lr[0] >> ICH_LR_PINTID_SHIFT) & 0x1FFFU) == 100U);
+    }
 }

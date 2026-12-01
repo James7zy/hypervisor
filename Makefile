@@ -97,10 +97,14 @@ else ifeq ($(HV_GUEST),svm_serror)
 # HV-041: svm_xvm2 plus the EL2 hook that fakes a guest SError (QEMU has none).
 CFLAGS += -DCONFIG_GUEST_SVM=1 -DCONFIG_NR_VMS=2 -DCONFIG_SVM_XVM2=1 -DCONFIG_SVM_SERROR=1
 CFLAGS += -Itests/svm
+else ifeq ($(HV_GUEST),svm_ptdev)
+# HV-019/ARM: svm_dual plus the test hook that drives the PTDEV table.
+CFLAGS += -DCONFIG_GUEST_SVM=1 -DCONFIG_NR_VMS=2 -DCONFIG_SVM_PTDEV=1
+CFLAGS += -Itests/svm
 else ifeq ($(HV_GUEST),linux)
 CFLAGS += -DCONFIG_NR_VMS=2
 else
-$(error HV_GUEST must be 'linux', 'svm', 'svm_dual', 'svm_ctxsw', 'svm_xvm', 'svm_xvm2', 'svm_s2perm' or 'svm_serror')
+$(error HV_GUEST must be 'linux', 'svm', 'svm_dual', 'svm_ctxsw', 'svm_xvm', 'svm_xvm2', 'svm_s2perm', 'svm_serror' or 'svm_ptdev')
 endif
 
 ASFLAGS := -g
@@ -233,7 +237,7 @@ $(IRQINJ_BUILD_DIR)/irqinj/irqinj-vm%.bin: $(IRQINJ_BUILD_DIR)/irqinj/irqinj-vm%
 	$(OBJCOPY) -O binary $< $@
 
 test-qemu-irqinj:
-	$(MAKE) BUILD_DIR=$(IRQINJ_BUILD_DIR) HV_GUEST=svm_dual all irqinj
+	$(MAKE) BUILD_DIR=$(IRQINJ_BUILD_DIR) HV_GUEST=svm_ptdev all irqinj
 	HYPERVISOR_ELF=$(IRQINJ_BUILD_DIR)/hypervisor.elf \
 	SVM_BIN=$(IRQINJ_BUILD_DIR)/irqinj/irqinj-vm0.bin \
 	SVM_BIN2=$(IRQINJ_BUILD_DIR)/irqinj/irqinj-vm1.bin sh tests/run_irqinj_test.sh

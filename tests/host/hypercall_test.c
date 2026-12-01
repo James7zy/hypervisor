@@ -142,6 +142,17 @@ void vm_arch_ptdev_eoi(struct vm *m, u32 phys)
     (void)m; (void)phys;
 }
 
+int vm_arch_ptdev_bind(struct vm *m, u32 phys, u32 virt, bool level)
+{
+    (void)m; (void)phys; (void)virt; (void)level;
+    return 0;
+}
+
+void vm_arch_ptdev_unbind(struct vm *m, u32 phys, u32 virt)
+{
+    (void)m; (void)phys; (void)virt;
+}
+
 static void test_ids(void)
 {
     /* Shipped ids keep their value (E6): the SVM scenarios hardcode this one. */
