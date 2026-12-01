@@ -63,7 +63,8 @@ Architecture docs must use Mermaid: sequence, class and module-relationship diag
 A research Type-1 multi-architecture hypervisor: ARM64 (AArch64) first, on QEMU `virt` and later
 RK3588. The end goal is full feature parity on ARM64, AMD (SVM/NPT) and Intel (VT-x): Service VM,
 HSM, user-space DM, virtio and passthrough on all three. Priority is ARM64 > AMD > Intel; the Intel
-backend comes last and mostly ports ACRN's `arch/x86` code. RISC-V is out of scope. Only ARM64 runs
+backend comes last and mostly ports ACRN's `arch/x86` code. RISC-V is out of scope (why and how the
+backend is selected: ADR-0032). Only ARM64 runs
 today; `arch/x86/` is a link-check stub. Inspired by ACRN, Xvisor and bao; the directory layout
 mirrors ACRN's `hypervisor/`.
 
