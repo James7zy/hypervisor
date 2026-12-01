@@ -228,11 +228,16 @@ bool vgic_spi_any(struct vcpu *v)
     return false;
 }
 
-void vgic_spi_clear(struct vcpu *v, u32 intid)
+bool vgic_spi_clear(struct vcpu *v, u32 intid)
 {
+    u64 bit = 1ULL << (intid % 64U);
+    bool was;
+
     spin_lock(&v->arch.spi_lock);
-    v->arch.spi_pend[intid / 64U] &= ~(1ULL << (intid % 64U));
+    was = (v->arch.spi_pend[intid / 64U] & bit) != 0ULL;
+    v->arch.spi_pend[intid / 64U] &= ~bit;
     spin_unlock(&v->arch.spi_lock);
+    return was;
 }
 
 void vgic_inject_spi(struct vcpu *target, u32 intid)
@@ -240,7 +245,6 @@ void vgic_inject_spi(struct vcpu *target, u32 intid)
     bool local = target == current_vcpu();
     u32 pcpu = target->owner->config->vcpu_pcpu[target->vcpu_idx];
 
-    target->stats.line++;
     if (intid >= 32U && intid < VGIC_SPI_WORDS * 64U) {
         spin_lock(&target->arch.spi_lock);
         target->arch.spi_pend[intid / 64U] |= 1ULL << (intid % 64U);

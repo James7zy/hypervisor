@@ -6,7 +6,8 @@
  * GICD/GICR register accesses never touch the physical GIC. The one physical
  * interrupt the guest consumes (vtimer PPI 27) is owned by gic_init() and
  * hardware-forwarded by el2_irq_handler (M2.5/ADR-0001); device SPIs are
- * software-injected via vgic_inject_spi. Single VM, single vCPU, cpu0 only.
+ * software-injected via vgic_inject_spi to the vCPU GICD_IROUTER names.
+ * One distributor shadow per VM, one redistributor frame per vCPU.
  */
 #include <types.h>
 #include <printk.h>
@@ -102,31 +103,68 @@ static u32 vgicd_read(struct vgicv3_dist *d, u64 off, u8 size)
  * never run while it is held (spinlock.h rule; also avoids the sgi_lock /
  * mmio_lock ABBA). */
 struct vgic_post {
+    struct vm   *m;
     struct vcpu *drain;      /* re-drain this vCPU's pending SGIs */
-    struct vcpu *drain_spi;  /* refill this vCPU's SPI slot */
+    bool spi_enabled;        /* refill every vCPU holding a pending SPI */
+    u32  reroute;            /* HV-042/ARM: this SPI's IROUTER changed (0: none) */
 };
+
+static void vgic_post_flush(struct vcpu *v)
+{
+    u32 pcpu = v->owner->config->vcpu_pcpu[v->vcpu_idx];
+
+    if (v == current_vcpu())
+        vgic_flush(v);
+    else if (pcpu != current_vcpu_id())
+        gic_kick_pcpu(pcpu);
+    /* Same pCPU but not current: its next resume flushes it. */
+}
 
 static void vgic_post_run(struct vgic_post *p)
 {
-    if (p->drain != NULL) {
-        struct vcpu *v = p->drain;
-        u32 pcpu = v->owner->config->vcpu_pcpu[v->vcpu_idx];
+    if (p->drain != NULL)
+        vgic_post_flush(p->drain);
+    /* A pending SPI follows its new route. One already in the old vCPU's
+     * LRs (pending or active) finishes there.
+     * ponytail: if that vCPU then CPU_OFFs, vgic_init on its next CPU_ON
+     * wipes the LR and the SPI is lost (a level line stays asserted with no
+     * EOI). Fine without guest CPU hotplug; when hotplug or RK3588 bring-up
+     * needs it, move pending LR SPIs back to their route target at CPU_OFF. */
+    if (p->reroute != 0U) {
+        struct vcpu *t = &p->m->vcpu[vgicd_spi_target(p->m, p->reroute)];
 
-        if (v == current_vcpu())
-            vgic_flush(v);
-        else if (pcpu != current_vcpu_id())
-            gic_kick_pcpu(pcpu);
-        /* Same pCPU but not current: its next resume drains it. */
-    }
-    if (p->drain_spi != NULL) {
-        struct vcpu *v = p->drain_spi;
-        u32 pcpu = v->owner->config->vcpu_pcpu[v->vcpu_idx];
+        for (u32 i = 0; i < VCPUS_PER_VM; i++) {
+            struct vcpu *v = &p->m->vcpu[i];
 
-        if (v == current_vcpu())
-            vgic_flush(v);
-        else if (pcpu != current_vcpu_id())
-            gic_kick_pcpu(pcpu);
+            if (v != t && vgic_spi_clear(v, p->reroute))
+                vgic_inject_spi(t, p->reroute);
+        }
     }
+    if (p->spi_enabled)
+        for (u32 i = 0; i < VCPUS_PER_VM; i++) {
+            struct vcpu *v = &p->m->vcpu[i];
+
+            /* No kick to an OFF vCPU's pCPU (see vgic_inject_spi). */
+            if (vgic_spi_any(v) &&
+                __atomic_load_n(&v->state, __ATOMIC_ACQUIRE) != VCPU_OFF)
+                vgic_post_flush(v);
+        }
+}
+
+/* HV-042/ARM: the vCPU SPI `intid` (32..1019) is routed to. VMPIDR_EL2.Aff0
+ * is vcpu_idx, so Aff3.Aff2.Aff1 = 0 and Aff0 < VCPUS_PER_VM names one.
+ * IRM=1 (any PE) and affinities no vCPU has go to vCPU0: pending state is
+ * per vCPU, there is no distributor-level place to hold it. Lock-free: an
+ * aligned 64-bit load is single-copy atomic. */
+u32 vgicd_spi_target(struct vm *m, u32 intid)
+{
+    u64 r = __atomic_load_n(&g_vgicd[m->id].irouter[intid - 32U],
+                            __ATOMIC_RELAXED);
+
+    if ((r & (1ULL << 31)) != 0ULL || (r & 0xFF00FFFF00ULL) != 0ULL ||
+        (r & 0xFFU) >= VCPUS_PER_VM)
+        return 0U;
+    return (u32)(r & 0xFFU);
 }
 
 static void vgicd_write(struct vgicv3_dist *d, u64 off, u32 val, u8 size,
@@ -147,6 +185,7 @@ static void vgicd_write(struct vgicv3_dist *d, u64 off, u32 val, u8 size,
         else
             d->irouter[idx] =
                 (d->irouter[idx] & 0xFFFFFFFF00000000ULL) | (u64)val;
+        post->reroute = idx + 32U;
         return;
     }
 
@@ -165,9 +204,8 @@ static void vgicd_write(struct vgicv3_dist *d, u64 off, u32 val, u8 size,
         u32 idx = reg_index(off, VGICD_ISENABLER_BASE);
 
         d->enabled[idx] |= val;
-        /* HV-018a/HV-019: anything waiting on this vCPU may now be enabled. */
-        if (vgic_spi_any(&m->vcpu[0]))
-            post->drain_spi = &m->vcpu[0];
+        /* HV-018a/HV-019: anything waiting on a vCPU may now be enabled. */
+        post->spi_enabled = true;
         return;
     }
     if (off >= VGICD_ICENABLER_BASE && off <= VGICD_ICENABLER_END) {
@@ -180,10 +218,12 @@ static void vgicd_write(struct vgicv3_dist *d, u64 off, u32 val, u8 size,
         u32 idx = reg_index(off, VGICD_ICPENDR_BASE);
 
         d->ispend[idx] &= ~val;
-        /* A pending SPI the guest discarded must leave the pending set too. */
+        /* A pending SPI the guest discarded must leave the pending set too,
+         * on whichever vCPU it was routed to. */
         for (u32 b = 0; b < 32U; b++)
             if ((val & (1U << b)) != 0U)
-                vgic_spi_clear(&m->vcpu[0], idx * 32U + b);
+                for (u32 i = 0; i < VCPUS_PER_VM; i++)
+                    (void)vgic_spi_clear(&m->vcpu[i], idx * 32U + b);
         return;
     }
     if (off >= VGICD_ISACTIVER_BASE && off <= VGICD_ISACTIVER_END) {
@@ -213,7 +253,7 @@ static int vgicd_mmio_handler(struct mmio_access *acc, void *ctx)
              acc->is_write ? "wr" : "rd", (unsigned long)acc->offset,
              (int)acc->size, (unsigned long)acc->data);
 
-    struct vgic_post post = { 0 };
+    struct vgic_post post = { .m = m };
 
     spin_lock(&vgic_mmio_lock[m->id]);
     /* 64-bit IROUTER access, including the complete shadow read/write. */
@@ -221,9 +261,10 @@ static int vgicd_mmio_handler(struct mmio_access *acc, void *ctx)
         acc->offset >= VGICD_IROUTER_BASE && acc->offset <= VGICD_IROUTER_END) {
         u32 idx = (u32)(((acc->offset & ~0x7ULL) - VGICD_IROUTER_BASE) / 8U);
         if (idx < 988U) {
-            if (acc->is_write)
+            if (acc->is_write) {
                 d->irouter[idx] = acc->data;
-            else
+                post.reroute = idx + 32U;
+            } else
                 acc->data = d->irouter[idx];
         } else if (!acc->is_write) {
             acc->data = 0;
