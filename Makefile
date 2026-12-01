@@ -379,9 +379,10 @@ HOST_TEST_SRCS := tests/host/runner.c tests/host/string_test.c tests/host/mmio_t
 $(BUILD_DIR)/host/host_test: $(HOST_TEST_SRCS) tests/host/host_test.h \
     hypervisor/include/mmio.h hypervisor/include/types.h \
     hypervisor/include/vcpu_state.h hypervisor/include/sched_q.h \
-    hypervisor/arch/arm64/vgic/vgic_lr.h
+    hypervisor/arch/arm64/vgic/vgic_lr.h hypervisor/include/vm.h
 	@mkdir -p $(dir $@)
-	$(HOST_CC) $(HOST_TEST_CFLAGS) -o $@ $(HOST_TEST_SRCS)
+	$(HOST_CC) $(HOST_TEST_CFLAGS) -Ihypervisor/arch/x86/include -DCONFIG_NR_CPUS=2 \
+	    -DCONFIG_NR_VMS=2 -o $@ $(HOST_TEST_SRCS)
 
 HOST_SCHED_SRCS := tests/host/sched_test.c hypervisor/common/vm/vm.c \
     hypervisor/common/sched/sched.c hypervisor/common/io/io_req.c \
