@@ -499,8 +499,40 @@ static void prot_case(void)
                           DESC_AF | DESC_XN | BLOCK_2M));
 }
 
+/* HV-045/ARM: teardown returns every table page under the root -- L2 and
+ * L3 tables in several L1 slots, blocks and pages mixed -- and leaves the
+ * root empty, so a hundred build/teardown cycles never drain the pool. */
+static void teardown_case(void)
+{
+    bool flush = false;
+
+    reset();
+    for (u32 cycle = 0; cycle < 100U; cycle++) {
+        /* 2 MB block + 4 KB pages at 1 GB (L2 + L3), a page at 3 GB (L2 +
+         * L3 under another L1 slot), a 1 GB block at 4 GB (no table). */
+        TEST_ASSERT(s2_map(root, &pool, BLOCK_1G, 0x80000000ULL, BLOCK_2M,
+                           S2_ATTR_NORMAL_WB | S2_PROT_RW, &flush) == 0);
+        TEST_ASSERT(s2_map(root, &pool, BLOCK_1G + BLOCK_2M, 0x80200000ULL,
+                           4 * PAGE_4K, S2_ATTR_NORMAL_WB | S2_PROT_RO, &flush) == 0);
+        TEST_ASSERT(s2_map(root, &pool, 3 * BLOCK_1G, 0x9000000ULL, PAGE_4K,
+                           S2_ATTR_DEVICE_nGnRE | S2_PROT_RW | S2_XN, &flush) == 0);
+        TEST_ASSERT(s2_map(root, &pool, 4 * BLOCK_1G, 4 * BLOCK_1G, BLOCK_1G,
+                           S2_ATTR_NORMAL_WB | S2_PROT_RW, &flush) == 0);
+        TEST_ASSERT(pg_pool_used(&pool) == 4);
+        s2_teardown(root, &pool);
+        TEST_ASSERT(pg_pool_used(&pool) == 0);
+        for (u32 i = 0; i < 512U; i++)
+            TEST_ASSERT(root[i] == 0);
+    }
+    u64 pa;
+    TEST_ASSERT(s2_lookup(root, BLOCK_1G, &pa) != 0);
+    s2_teardown(root, &pool);                       /* empty: a no-op */
+    TEST_ASSERT(pg_pool_used(&pool) == 0);
+}
+
 int main(void)
 {
+    teardown_case();
     pool_case();
     map_block_case();
     map_1g_case();

@@ -14,8 +14,10 @@
  *   - started, so START and CREATE are refused (EINVAL), and RESET of a
  *     running VM is refused (EBUSY);
  *   - pause, wait for the quiesce confirmation, RESET: the guest is CREATED,
- *     no vCPU online, no longer paused; DESTROY is ENOSYS on arm64 until
- *     HV-045/ARM;
+ *     no vCPU online, no longer paused;
+ *   - DESTROY empties the slot (START is then refused), and 300 CREATE/
+ *     DESTROY cycles all succeed -- the 256-page table pool would run dry if
+ *     a cycle leaked a page (HV-045/ARM); CREATE again;
  *   - START: the guest boots again ("boot 2") and asks for SYSTEM_RESET;
  *   - the query word then carries lifeline event 2 (guest reset) with
  *     sequence 1;
@@ -186,7 +188,26 @@ static void service(void)
     line(0, "after reset online=", (long)((w >> 17) & 0x7FFFUL));
     expect(HC_VM_QUERY_LC(w) == 1UL && !(w & HC_VM_QUERY_PAUSED), "created");
     expect(((w >> 17) & 0x7FFFUL) == 0UL, "no vCPU online");
-    call("destroy rc=", HC_VM_DESTROY, HC_ENOSYS);
+    /* HV-045/ARM: destroy empties the slot; create/destroy 300 times. The
+     * table pool has 256 pages, so leaking even one per cycle runs it dry
+     * and a create fails. */
+    call("destroy rc=", HC_VM_DESTROY, 0L);
+    w = query1();
+    line(0, "after destroy lc=", (long)HC_VM_QUERY_LC(w));
+    expect(HC_VM_QUERY_LC(w) == 0UL, "empty");
+    call("start empty rc=", HC_VM_START, HC_EINVAL);
+    {
+        unsigned long x1 = 0, ok = 0;
+
+        for (int i = 0; i < 300; i++) {
+            if (hvc2(SVM_HC(HC_VM_CREATE), 1UL, &x1) == 0UL &&
+                hvc2(SVM_HC(HC_VM_DESTROY), 1UL, &x1) == 0UL)
+                ok++;
+        }
+        line(0, "create/destroy cycles ok=", (long)ok);
+        expect(ok == 300UL, "cycles");
+    }
+    call("create rc=", HC_VM_CREATE, 0L);
 
     call("start rc=", HC_VM_START, 0L);
     /* Silent while the guest boots again and asks for its reset. */
@@ -220,6 +241,15 @@ static void service(void)
     wait_ms(200UL);
     line(0, "lifeline seq=", (long)HC_VM_QUERY_EVENT_SEQ(w));
     expect(HC_VM_QUERY_EVENT_SEQ(w) == 2UL, "second lifeline");
+
+    /* Destroy a STARTED VM: paused and quiesced first, then gone. */
+    call("final destroy running rc=", HC_VM_DESTROY, HC_EBUSY);
+    call("final pause rc=", HC_VM_PAUSE, 0L);
+    line(0, "final quiesced=", (long)wait_bit(HC_VM_QUERY_EXEC_QUIESCED));
+    call("final destroy rc=", HC_VM_DESTROY, 0L);
+    w = query1();
+    line(0, "final lc=", (long)HC_VM_QUERY_LC(w));
+    expect(HC_VM_QUERY_LC(w) == 0UL, "final empty");
 
     svm_done((unsigned long)fails);
 }
