@@ -31,8 +31,8 @@
 
 /* 4 KB table pages (HV-011 G1) and one L1 root per VM. VTTBR_EL2[11:0] are
  * reserved, so both must be 4 KB-aligned. */
-static u64 s2_pool_mem[S2_POOL_PAGES * 512] __attribute__((aligned(4096)));
-static struct s2_pool s2_pool;
+static u64 s2_pool_mem[PG_POOL_PAGES * 512] __attribute__((aligned(4096)));
+static struct pg_pool s2_pool;
 static bool s2_pool_ready;
 static u64 s2_root[NR_VMS][512] __attribute__((aligned(4096)));
 
@@ -43,7 +43,7 @@ int stage2_init(struct vm *m)
     int rc;
 
     if (!s2_pool_ready) {
-        rc = s2_pool_init(&s2_pool, s2_pool_mem, S2_POOL_PAGES);
+        rc = pg_pool_init(&s2_pool, s2_pool_mem, PG_POOL_PAGES);
         if (rc != 0) {
             printk("[hv] stage2: table pool init failed (%d)\n", (int)rc);
             return rc;

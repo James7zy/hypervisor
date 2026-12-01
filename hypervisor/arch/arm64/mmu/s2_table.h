@@ -3,6 +3,7 @@
 #define HV_S2_TABLE_H
 
 #include <types.h>
+#include <pgpool.h>   /* HV-046: the table pages come from the common pool */
 
 /*
  * Stage-2 translation tables: a 4 KB table-page pool plus the map/unmap/
@@ -22,20 +23,12 @@
                              would need a block split (G6-limit) */
 #define S2_ENOMEM  (-2)   /* table-page pool exhausted */
 
-/* Upper bound on the pages one pool may be handed. */
-#define S2_POOL_PAGES 64
-
 /* Granules of the layout above. The arch side needs them to express its
  * block-aligned windows (e.g. which 2 MB of a device range stays unmapped). */
 #define S2_PAGE_SIZE    0x1000ULL
 #define S2_L2_BLOCK     0x200000ULL
 #define S2_L1_BLOCK     0x40000000ULL
 
-struct s2_pool {
-    u64 *pages;      /* npages x 512 descriptors, 4 KB-aligned */
-    u32  npages;
-    u64  bitmap[(S2_POOL_PAGES + 63) / 64];   /* 1 = allocated */
-};
 
 /*
  * Attribute selectors for s2_map()/s2_protect(). The number picks the
@@ -60,12 +53,6 @@ struct s2_pool {
 #define S2_ATTR_INVALID 0xFFFFFFFFU
 u32 s2_attr_from_prot(u32 prot);
 
-/* Prepare `mem` (npages x 4 KB, 4 KB-aligned) as a table-page pool. */
-int   s2_pool_init(struct s2_pool *p, void *mem, u32 npages);
-/* One zeroed table page, or NULL when the pool is exhausted. */
-u64  *s2_pool_alloc(struct s2_pool *p);
-void  s2_pool_free(struct s2_pool *p, u64 *table);
-
 /*
  * Map ipa..ipa+len to pa..pa+len with `attr`, creating tables as needed.
  * len must be a multiple of 4 KB; the largest block that fits both alignments
@@ -74,17 +61,17 @@ void  s2_pool_free(struct s2_pool *p, u64 *table);
  * to split an existing block or page (no split support in this slice).
  * *flush is set when a descriptor changed.
  */
-int s2_map(u64 *root, struct s2_pool *p, u64 ipa, u64 pa, u64 len, u32 attr,
+int s2_map(u64 *root, struct pg_pool *p, u64 ipa, u64 pa, u64 len, u32 attr,
            bool *flush);
 
 /* Unmap a range that is mapped exactly as asked at block/page granularity;
  * table pages left empty are returned to the pool. *flush as in s2_map. */
-int s2_unmap(u64 *root, struct s2_pool *p, u64 ipa, u64 len, bool *flush);
+int s2_unmap(u64 *root, struct pg_pool *p, u64 ipa, u64 len, bool *flush);
 
 /* Change attributes/permissions (S2AP, XN, MemAttr) of an already mapped
  * range. Output addresses are preserved. *flush is clear when nothing
  * changed. */
-int s2_protect(u64 *root, struct s2_pool *p, u64 ipa, u64 len, u32 attr,
+int s2_protect(u64 *root, struct pg_pool *p, u64 ipa, u64 len, u32 attr,
                bool *flush);
 
 /* Translate `ipa` through the tables (no allocation, no TLB work). Returns 0

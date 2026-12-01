@@ -152,7 +152,7 @@ bool stage2_build_check(const u64 *root, const struct vm_config *config)
            peer_bytes == (peer != NULL ? peer->mem_size : 0);
 }
 
-int stage2_build(u64 *root, struct s2_pool *pool, const struct vm_config *config)
+int stage2_build(u64 *root, struct pg_pool *pool, const struct vm_config *config)
 {
     u32 dev_attr = S2_ATTR_DEVICE_nGnRE | S2_PROT_RW | S2_XN;
     bool flush = false;

@@ -84,56 +84,10 @@ static u64 s2_encode(u64 pa, u32 attr)
     return d;
 }
 
-int s2_pool_init(struct s2_pool *p, void *mem, u32 npages)
-{
-    if (npages == 0U || npages > (u32)S2_POOL_PAGES)
-        return S2_EINVAL;
-    if (((uintptr_t)mem & (S2_PAGE_SIZE - 1ULL)) != 0U)
-        return S2_EINVAL;
-
-    p->pages  = mem;
-    p->npages = npages;
-    for (u32 i = 0; i < (u32)((S2_POOL_PAGES + 63) / 64); i++)
-        p->bitmap[i] = 0;
-    return 0;
-}
-
-u64 *s2_pool_alloc(struct s2_pool *p)
-{
-    for (u32 i = 0; i < p->npages; i++) {
-        u64 bit = 1ULL << (i % 64U);
-
-        if ((p->bitmap[i / 64U] & bit) == 0U) {
-            u64 *t = &p->pages[(u64)i * TABLE_ENTRIES];
-
-            p->bitmap[i / 64U] |= bit;
-            /* A recycled page must not resurrect the old owner's entries. */
-            for (u32 j = 0; j < TABLE_ENTRIES; j++)
-                t[j] = 0;
-            return t;
-        }
-    }
-    return NULL;
-}
-
-void s2_pool_free(struct s2_pool *p, u64 *table)
-{
-    uintptr_t off = (uintptr_t)table - (uintptr_t)p->pages;
-
-    /* Not a page of this pool: nothing to give back (a double free must not
-     * hand out someone else's table). */
-    if ((uintptr_t)table < (uintptr_t)p->pages || (off & (S2_PAGE_SIZE - 1ULL)) != 0U)
-        return;
-    u32 i = (u32)(off >> PAGE_SHIFT);
-    if (i >= p->npages)
-        return;
-    p->bitmap[i / 64U] &= ~(1ULL << (i % 64U));
-}
-
 /* The sub-table recorded at *entry, allocated and installed when the entry is
  * invalid. NULL with *rc set when the entry holds a block (no splitting in
  * this slice) or the pool is exhausted. */
-static u64 *s2_child(u64 *entry, struct s2_pool *p, int *rc)
+static u64 *s2_child(u64 *entry, struct pg_pool *p, int *rc)
 {
     if ((*entry & D_VALID) != 0U) {
         if ((*entry & 3ULL) != D_TABLE) {
@@ -143,7 +97,7 @@ static u64 *s2_child(u64 *entry, struct s2_pool *p, int *rc)
         return (u64 *)(uintptr_t)(*entry & D_OA_MASK);
     }
 
-    u64 *t = s2_pool_alloc(p);
+    u64 *t = pg_pool_alloc(p);
     if (t == NULL) {
         *rc = S2_ENOMEM;
         return NULL;
@@ -155,7 +109,7 @@ static u64 *s2_child(u64 *entry, struct s2_pool *p, int *rc)
 
 /* Map one block/page: `len` is exactly the granule, ipa and pa are aligned to
  * it. */
-static int s2_map_leaf(u64 *root, struct s2_pool *p, u64 ipa, u64 pa, u64 len,
+static int s2_map_leaf(u64 *root, struct pg_pool *p, u64 ipa, u64 pa, u64 len,
                        u32 attr, bool *flush)
 {
     int rc = 0;
@@ -199,7 +153,7 @@ static u64 s2_leaf_size(u64 ipa, u64 pa, u64 len)
     return S2_PAGE_SIZE;
 }
 
-int s2_map(u64 *root, struct s2_pool *p, u64 ipa, u64 pa, u64 len, u32 attr,
+int s2_map(u64 *root, struct pg_pool *p, u64 ipa, u64 pa, u64 len, u32 attr,
            bool *flush)
 {
     if ((ipa & (S2_PAGE_SIZE - 1ULL)) != 0U || (pa & (S2_PAGE_SIZE - 1ULL)) != 0U ||
@@ -275,7 +229,7 @@ static bool s2_table_empty(const u64 *t)
 
 /* Drop a table page that unmapping just emptied, and the parent entry with
  * it, so a re-map of the same range reuses the page instead of leaking it. */
-static void s2_reclaim(u64 *parent, u32 idx, struct s2_pool *p)
+static void s2_reclaim(u64 *parent, u32 idx, struct pg_pool *p)
 {
     if ((parent[idx] & 3ULL) != D_TABLE)
         return;
@@ -284,11 +238,11 @@ static void s2_reclaim(u64 *parent, u32 idx, struct s2_pool *p)
 
     if (!s2_table_empty(t))
         return;
-    s2_pool_free(p, t);
+    pg_pool_free(p, t);
     parent[idx] = 0;
 }
 
-int s2_unmap(u64 *root, struct s2_pool *p, u64 ipa, u64 len, bool *flush)
+int s2_unmap(u64 *root, struct pg_pool *p, u64 ipa, u64 len, bool *flush)
 {
     if ((ipa & (S2_PAGE_SIZE - 1ULL)) != 0U || (len & (S2_PAGE_SIZE - 1ULL)) != 0U ||
         len == 0U || ipa >= IPA_LIMIT || len > IPA_LIMIT - ipa)
@@ -320,7 +274,7 @@ int s2_unmap(u64 *root, struct s2_pool *p, u64 ipa, u64 len, bool *flush)
     return 0;
 }
 
-int s2_protect(u64 *root, struct s2_pool *p, u64 ipa, u64 len, u32 attr,
+int s2_protect(u64 *root, struct pg_pool *p, u64 ipa, u64 len, u32 attr,
                bool *flush)
 {
     u64 want;
