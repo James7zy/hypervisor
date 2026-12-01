@@ -1,10 +1,14 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
 /* ADR-0038: the DM launches a VM on RAM it supplies -- the minimal guest
- * of DM-004/common's acceptance. */
+ * of DM-004/common's acceptance, and (DM-002/ARM) an ARM64 Linux Image
+ * booted per Documentation/arm64/booting.rst. */
 #include <errno.h>
+#include <fcntl.h>
 #include <stdio.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <time.h>
+#include <unistd.h>
 #include "launch.h"
 #include "guest_layout.h"
 
@@ -37,8 +41,12 @@ size_t launch_stub(uint32_t out[LAUNCH_STUB_WORDS], uint64_t addr, uint64_t magi
 {
     size_t n = 0;
 
-    /* Two 64-bit loads (4 words each at most) and six fixed words fit
-     * the 14-word buffer. */
+    /* Three fixed loads, two 64-bit loads (4 words each at most) and six
+     * fixed words fit the 17-word buffer. */
+    out[n++] = 0xD2800684U;        /* movz x4, #0x34 */
+    out[n++] = 0xF2A12004U;        /* movk x4, #0x900, lsl #16   PL011 UARTIFLS */
+    out[n++] = 0xB8404483U;        /* ldr  w3, [x4], #4   ISV=0: the hypervisor
+                                    * fetches this from DM-supplied RAM */
     out[n++] = 0xB9400002U;        /* ldr  w2, [x0]   x0: the DTB address */
     n += load64(out + n, 1, addr);
     n += load64(out + n, 0, magic);
@@ -83,21 +91,12 @@ static int pause_quiesced(struct vmctx *ctx)
     return -ETIMEDOUT;
 }
 
-int launch_test(struct vmctx *ctx)
+/* Create the VM and give it ctx->ram_size bytes at ctx->ram_gpa. */
+static int launch_create(struct vmctx *ctx)
 {
-    uint32_t code[LAUNCH_STUB_WORDS];
-    uint64_t entry = GUEST_KERNEL_IPA;
-    uint64_t report = ctx->ram_gpa + ctx->ram_size - 16;   /* FDT word, then magic */
-    size_t n = launch_stub(code, report, MAGIC);
-    struct guest_dt dt = { .ram_size = ctx->ram_size, .nr_vcpus = GUEST_NR_VCPUS };
     unsigned id = ctx->vmid;
-    size_t dtb_len;
     int rc;
 
-    /* The device tree describes RAM at GUEST_RAM_BASE: it must be there. */
-    if (ctx->ram_gpa != GUEST_RAM_BASE || addr_ok(ctx, entry, sizeof(code)) == 0 ||
-        addr_ok(ctx, GUEST_DTB_IPA, GUEST_DTB_MAX) == 0 || (report & 7U) != 0)
-        return -EINVAL;
     if ((rc = vm_create(ctx)) != 0) {
         printf("dm: vm%u create: %s\n", id, strerror(-rc));
         return rc;
@@ -109,6 +108,50 @@ int launch_test(struct vmctx *ctx)
     }
     printf("dm: vm%u created, %zu MB at 0x%llx\n", id, ctx->ram_size >> 20,
            (unsigned long long)ctx->ram_gpa);
+    return 0;
+}
+
+/* Pause to quiescence if it ran, destroy, hand the RAM back; rc is the
+ * caller's result so far, kept unless it was 0. */
+static int launch_stop(struct vmctx *ctx, int ran, int rc)
+{
+    unsigned id = ctx->vmid;
+
+    if (ran) {
+        int prc = pause_quiesced(ctx);
+        if (prc != 0) {
+            printf("dm: vm%u pause: %s\n", id, strerror(-prc));
+            if (rc == 0)
+                rc = prc;
+        }
+    }
+    int drc = vm_destroy(ctx);
+    vm_unsetup_memory(ctx);
+    if (drc != 0) {
+        printf("dm: vm%u destroy: %s\n", id, strerror(-drc));
+        return rc != 0 ? rc : drc;
+    }
+    printf("dm: vm%u destroyed\n", id);
+    return rc;
+}
+
+int launch_test(struct vmctx *ctx)
+{
+    uint32_t code[LAUNCH_STUB_WORDS];
+    uint64_t entry = GUEST_KERNEL_IPA;
+    uint64_t report = ctx->ram_gpa + ctx->ram_size - 16;   /* FDT word, then magic */
+    size_t n = launch_stub(code, report, MAGIC);
+    struct guest_dt dt = { .ram_size = ctx->ram_size, .nr_vcpus = GUEST_NR_VCPUS };
+    unsigned id = ctx->vmid;
+    size_t dtb_len;
+    int ran = 0, rc;
+
+    /* The device tree describes RAM at GUEST_RAM_BASE: it must be there. */
+    if (ctx->ram_gpa != GUEST_RAM_BASE || addr_ok(ctx, entry, sizeof(code)) == 0 ||
+        addr_ok(ctx, GUEST_DTB_IPA, GUEST_DTB_MAX) == 0 || (report & 7U) != 0)
+        return -EINVAL;
+    if ((rc = launch_create(ctx)) != 0)
+        return rc;
     /* ponytail: QEMU does not model caches; on real hardware clean the
      * D-cache to PoC for the code and the DTB and invalidate the I-cache
      * here, and invalidate the report line before polling it: the guest
@@ -127,6 +170,7 @@ int launch_test(struct vmctx *ctx)
     } else {
         double end = now() + 5.0;
 
+        ran = 1;
         /* Acquire pairs with the guest's dsb: its word is older. */
         while (__atomic_load_n(seen, __ATOMIC_ACQUIRE) != MAGIC && now() < end)
             ;
@@ -143,16 +187,112 @@ int launch_test(struct vmctx *ctx)
             printf("dm: vm%u magic not seen\n", id);
             rc = -ETIMEDOUT;
         }
-        int prc = pause_quiesced(ctx);
-        if (prc != 0 && rc == 0)
-            rc = prc;
     }
-    int drc = vm_destroy(ctx);
-    vm_unsetup_memory(ctx);
-    if (drc != 0) {
-        printf("dm: vm%u destroy: %s\n", id, strerror(-drc));
-        return rc != 0 ? rc : drc;
+    return launch_stop(ctx, ran, rc);
+}
+
+int image_check(const uint8_t *hdr, size_t file_len, uint64_t *span)
+{
+    uint64_t text_offset, image_size, flags;
+
+    if (file_len < IMAGE_HDR_SIZE)
+        return -EINVAL;
+    memcpy(&text_offset, hdr + 8, 8);   /* the header is little-endian, so are we */
+    memcpy(&image_size, hdr + 16, 8);
+    memcpy(&flags, hdr + 24, 8);
+    if (memcmp(hdr + 56, "ARM\x64", 4) != 0 || (flags & 1U) != 0 || image_size == 0)
+        return -EINVAL;     /* not an arm64 Image, big-endian, or pre-3.17 */
+    /* The entry is the slot's, so the Image must want exactly it:
+     * a 2 MB-aligned base (the RAM start) plus text_offset. */
+    if (text_offset != GUEST_KERNEL_IPA - GUEST_RAM_BASE)
+        return -EINVAL;
+    *span = image_size > file_len ? image_size : file_len;
+    if (*span > GUEST_DTB_IPA - GUEST_KERNEL_IPA)
+        return -EFBIG;      /* would run into the device tree */
+    return 0;
+}
+
+/* Read the file at path into guest RAM at gpa, at most max bytes. */
+static int load_file(struct vmctx *ctx, const char *path, uint64_t gpa, uint64_t max,
+                     size_t *len)
+{
+    struct stat st;
+    int fd = open(path, O_RDONLY | O_CLOEXEC);
+    int rc = 0;
+
+    if (fd < 0)
+        return -errno;
+    if (fstat(fd, &st) != 0) {
+        rc = -errno;
+    } else if (!S_ISREG(st.st_mode) || (uint64_t)st.st_size > max ||
+               !addr_ok(ctx, gpa, (size_t)st.st_size)) {
+        rc = -EFBIG;
+    } else {
+        uint8_t *dst = (uint8_t *)ctx->ram + (gpa - ctx->ram_gpa);
+        size_t done = 0;
+
+        while (done < (size_t)st.st_size) {
+            ssize_t r = read(fd, dst + done, (size_t)st.st_size - done);
+            if (r < 0 && errno == EINTR)
+                continue;
+            if (r <= 0) {
+                rc = r < 0 ? -errno : -EIO;     /* error, or shrank under us */
+                break;
+            }
+            done += (size_t)r;
+        }
+        *len = done;
     }
-    printf("dm: vm%u destroyed\n", id);
+    close(fd);
     return rc;
+}
+
+int launch_boot(struct vmctx *ctx, const char *kernel, const char *ramdisk,
+                const char *bootargs, volatile sig_atomic_t *stop)
+{
+    struct guest_dt dt = { .ram_size = ctx->ram_size, .nr_vcpus = GUEST_NR_VCPUS,
+                           .bootargs = bootargs };
+    unsigned id = ctx->vmid;
+    size_t klen = 0, rlen = 0;
+    uint64_t span = 0;
+    int ran = 0, rc;
+
+    if (ctx->ram_gpa != GUEST_RAM_BASE || ctx->ram_size <= GUEST_INITRD_IPA - GUEST_RAM_BASE)
+        return -EINVAL;
+    if ((rc = launch_create(ctx)) != 0)
+        return rc;
+    /* ponytail: QEMU does not model caches; on real hardware clean the
+     * D-cache to PoC over the Image, initrd and DTB before starting. */
+    rc = load_file(ctx, kernel, GUEST_KERNEL_IPA, GUEST_DTB_IPA - GUEST_KERNEL_IPA, &klen);
+    if (rc == 0)
+        rc = image_check((const uint8_t *)ctx->ram + (GUEST_KERNEL_IPA - ctx->ram_gpa),
+                         klen, &span);
+    if (rc != 0) {
+        printf("dm: vm%u kernel %s: %s\n", id, kernel, strerror(-rc));
+    } else if (ramdisk != NULL &&
+               (rc = load_file(ctx, ramdisk, GUEST_INITRD_IPA,
+                               ctx->ram_gpa + ctx->ram_size - GUEST_INITRD_IPA, &rlen)) != 0) {
+        printf("dm: vm%u ramdisk %s: %s\n", id, ramdisk, strerror(-rc));
+    } else {
+        if (ramdisk != NULL) {
+            dt.initrd_start = GUEST_INITRD_IPA;
+            dt.initrd_end = GUEST_INITRD_IPA + rlen;
+        }
+        if (guest_fdt_build((uint8_t *)ctx->ram + (GUEST_DTB_IPA - ctx->ram_gpa),
+                            GUEST_DTB_MAX, &dt) == 0) {
+            printf("dm: vm%u device tree does not fit\n", id);
+            rc = -ENOSPC;
+        } else if (*stop) {
+            rc = -EINTR;        /* stopped while loading: do not start it */
+        } else if ((rc = vm_run(ctx)) != 0) {
+            printf("dm: vm%u start: %s\n", id, strerror(-rc));
+        } else {
+            ran = 1;
+            printf("dm: vm%u started, kernel %zu bytes (%llu in memory), ramdisk %zu bytes\n",
+                   id, klen, (unsigned long long)span, rlen);
+            while (!*stop)
+                sleep(1);       /* a signal cuts it short */
+        }
+    }
+    return launch_stop(ctx, ran, rc);
 }
