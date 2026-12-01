@@ -6,6 +6,7 @@
  * (arch/arm64/mmu/stage2.c).
  */
 #include <s2_table.h>
+#include <vm_mem.h>
 #include "host_test.h"
 
 int tests_run;
@@ -23,6 +24,7 @@ int tests_failed;
 #define DESC_PAGE     0x3ULL            /* [1:0]=0b11 at L3 = page     */
 #define DESC_DEV      (0x1ULL << 2)     /* Device-nGnRE                */
 #define DESC_NORM     (0xFULL << 2)     /* Normal WB, RW-allocate      */
+#define DESC_NC       (0x5ULL << 2)     /* Normal Non-cacheable        */
 #define DESC_S2AP_RW  (0x3ULL << 6)
 #define DESC_S2AP_RO  (0x1ULL << 6)
 #define DESC_SH_OSH   (0x2ULL << 8)
@@ -294,9 +296,9 @@ static void arg_case(void)
     /* 39-bit IPA space (VTCR_EL2.T0SZ=25): past the end is not an address. */
     TEST_ASSERT(s2_map(root, &pool, 0x7FFFF00000ULL, 0, BLOCK_2M,
                        S2_ATTR_NORMAL_WB, &flush) == S2_EINVAL);
-    /* The attribute selector indexes a two-entry table: 0b10/0b11 would read
-     * past it (and silently build a Device-nGnRnE descriptor). */
-    TEST_ASSERT(s2_map(root, &pool, 0, 0, PAGE_4K, 0x2U | S2_PROT_RW,
+    /* The attribute selector indexes a three-entry table (WB, Device,
+     * Normal-NC since XL-010): 0b11 would read past it. */
+    TEST_ASSERT(s2_map(root, &pool, 0, 0, PAGE_4K, 0x3U | S2_PROT_RW,
                        &flush) == S2_EINVAL);
     TEST_ASSERT(s2_map(root, &pool, 0, 0, PAGE_4K, S2_ATTR_NORMAL_WB | 0x20U,
                        &flush) == S2_EINVAL);
@@ -344,6 +346,55 @@ static void lookup_case(void)
     TEST_ASSERT(s2_lookup(root, 0, NULL) == S2_EINVAL);
 }
 
+/* XL-010 (ADR-0034): the arch-neutral protection word -> stage-2 attr.
+ * R is mandatory; a missing X sets XN; Device is never executable; WC is
+ * Normal Non-cacheable. */
+static void prot_case(void)
+{
+    const u32 rw = VM_MEM_R | VM_MEM_W;
+    bool flush = false;
+    u64 *l2, *l3;
+
+    TEST_ASSERT(s2_attr_from_prot(rw | VM_MEM_X) ==
+                (S2_ATTR_NORMAL_WB | S2_PROT_RW));
+    TEST_ASSERT(s2_attr_from_prot(VM_MEM_R) ==
+                (S2_ATTR_NORMAL_WB | S2_PROT_RO | S2_XN));
+    TEST_ASSERT(s2_attr_from_prot(VM_MEM_R | VM_MEM_X) ==
+                (S2_ATTR_NORMAL_WB | S2_PROT_RO));
+    TEST_ASSERT(s2_attr_from_prot(rw | VM_MEM_WC) ==
+                (S2_ATTR_NORMAL_NC | S2_PROT_RW | S2_XN));
+    TEST_ASSERT(s2_attr_from_prot(rw | VM_MEM_X | VM_MEM_DEVICE) ==
+                (S2_ATTR_DEVICE_nGnRE | S2_PROT_RW | S2_XN));
+    TEST_ASSERT(s2_attr_from_prot(VM_MEM_W) == S2_ATTR_INVALID);
+    TEST_ASSERT(s2_attr_from_prot(0) == S2_ATTR_INVALID);
+    TEST_ASSERT(s2_attr_from_prot(VM_MEM_R | (3U << VM_MEM_TYPE_SHIFT)) ==
+                S2_ATTR_INVALID);
+    TEST_ASSERT(s2_attr_from_prot(VM_MEM_R | 0x20U) == S2_ATTR_INVALID);
+
+    /* PROTECT may change the memory type of a live page: WB -> NC moves
+     * MemAttr (and keeps SH/OA), and asks for the TLB flush. */
+    reset();
+    TEST_ASSERT(s2_map(root, &pool, BLOCK_2M, BLOCK_2M, PAGE_4K,
+                       S2_ATTR_NORMAL_WB | S2_PROT_RW, &flush) == 0);
+    flush = false;
+    TEST_ASSERT(s2_protect(root, &pool, BLOCK_2M, PAGE_4K,
+                           S2_ATTR_NORMAL_NC | S2_PROT_RO | S2_XN, &flush) == 0);
+    TEST_ASSERT(flush);
+    l2 = (u64 *)(uintptr_t)DESC_OA(root[0]);
+    l3 = (u64 *)(uintptr_t)DESC_OA(l2[1]);
+    TEST_ASSERT(l3[0] == (DESC_PAGE | DESC_NC | DESC_S2AP_RO | DESC_SH_ISH |
+                          DESC_AF | DESC_XN | BLOCK_2M));
+
+    /* And the Normal-NC selector reaches the descriptor. */
+    reset();
+    TEST_ASSERT(s2_map(root, &pool, BLOCK_2M, BLOCK_2M, PAGE_4K,
+                       S2_ATTR_NORMAL_NC | S2_PROT_RW | S2_XN, &flush) == 0);
+    l2 = (u64 *)(uintptr_t)DESC_OA(root[0]);
+    l3 = (u64 *)(uintptr_t)DESC_OA(l2[1]);
+    TEST_ASSERT(l3[0] == (DESC_PAGE | DESC_NC | DESC_S2AP_RW | DESC_SH_ISH |
+                          DESC_AF | DESC_XN | BLOCK_2M));
+}
+
 int main(void)
 {
     pool_case();
@@ -357,6 +408,7 @@ int main(void)
     exhaustion_case();
     arg_case();
     lookup_case();
+    prot_case();
 
     printf("s2 table %s (%d assertions)\n",
            tests_failed ? "FAIL" : "PASS", tests_run);

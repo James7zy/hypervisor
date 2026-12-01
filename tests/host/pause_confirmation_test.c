@@ -125,9 +125,9 @@ void vcpu_arch_io_complete(struct vcpu *v, u64 value)
 /* HSM-004 arch hooks: this binary drives only pause/resume, so a region op
  * is never expected to reach arch; fail closed if it does. */
 int vm_arch_mem_region(struct vm *m, u32 op, u64 ipa, u64 pa, u64 len,
-                       bool read_only)
+                       u32 prot)
 {
-    (void)m; (void)op; (void)ipa; (void)pa; (void)len; (void)read_only;
+    (void)m; (void)op; (void)ipa; (void)pa; (void)len; (void)prot;
     return VM_MEM_EINVAL;
 }
 
