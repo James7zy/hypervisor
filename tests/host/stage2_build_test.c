@@ -334,7 +334,7 @@ static void test_peer_window(void)
     /* Only the Service VM may declare a window: the same window in a config
      * whose vmid is not the Service VM's is refused. */
     struct vm_config user = c;
-    user.vmid = vm_configs[1].vmid + 7;
+    user.arch.vmid = (u16)(vm_configs[1].arch.vmid + 7);
     TEST_ASSERT(build(&user, PG_POOL_PAGES) != 0);
 #endif
 }
