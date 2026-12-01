@@ -1,0 +1,189 @@
+/* SPDX-License-Identifier: BSD-3-Clause */
+/* HV-045/common slice A: the VM lifecycle state machine (ADR-0037) against
+ * fake arch hooks that take real resources -- pages from a pg_pool for the
+ * "second-stage tables", bits of a bitmap for the "VM identifier" -- so a
+ * missing or unpaired hook call shows up as a leak. */
+#include <string.h>
+#include <vm.h>
+#include <vm_config.h>
+#include <pgpool.h>
+#include "host_test.h"
+
+int tests_run, tests_failed;
+
+struct vm vm[NR_VMS];
+const struct vm_config vm_configs[NR_VMS];
+
+static u64 mem[16 * 512] __attribute__((aligned(4096)));
+static struct pg_pool pool;
+static u64 *tables[NR_VMS];
+static u32 ids;                         /* bit i = identifier i in use */
+static u32 vm_id_bit[NR_VMS];           /* the identifier each VM holds */
+static int arch_create_fail, arch_destroy_rc;
+static int n_create, n_destroy, n_vreset, n_vdestroy;
+
+int vm_arch_create(struct vm *m)
+{
+    n_create++;
+    if (arch_create_fail)
+        return -1;
+    tables[m->id] = pg_pool_alloc(&pool);
+    if (tables[m->id] == NULL)
+        return -1;
+    for (u32 i = 0; i < 16; i++)
+        if (!(ids & (1U << i))) {
+            ids |= 1U << i;
+            vm_id_bit[m->id] = 1U << i;
+            return 0;
+        }
+    return -1;
+}
+
+int vm_arch_destroy(struct vm *m)
+{
+    n_destroy++;
+    if (arch_destroy_rc != 0)
+        return arch_destroy_rc;
+    pg_pool_free(&pool, tables[m->id]);
+    tables[m->id] = NULL;
+    ids &= ~vm_id_bit[m->id];
+    vm_id_bit[m->id] = 0;
+    return 0;
+}
+
+void vcpu_arch_reset(struct vcpu *v, const struct vm_config *cfg)
+{
+    (void)v; (void)cfg;
+    n_vreset++;
+}
+
+void vcpu_arch_destroy(struct vcpu *v)
+{
+    (void)v;
+    n_vdestroy++;
+}
+
+bool vm_is_service(const struct vm *v)
+{
+    return v->id == 0U;
+}
+
+/* The pause machinery is the scheduler's (ADR-0028); the test decides. */
+static bool fake_quiesced;
+void vm_pause_query(const struct vm *v, bool *paused, bool *quiesced)
+{
+    *paused = vm_is_paused(v);
+    *quiesced = *paused && fake_quiesced;
+}
+
+static void pause(struct vm *m, bool quiesced)
+{
+    m->pause_state |= 1ULL;
+    fake_quiesced = quiesced;
+}
+
+static void reset_counts(void)
+{
+    n_create = n_destroy = n_vreset = n_vdestroy = 0;
+    arch_create_fail = 0;
+    arch_destroy_rc = 0;
+}
+
+int main(void)
+{
+    struct vm *m = &vm[1], *svc = &vm[0];
+
+    TEST_ASSERT(pg_pool_init(&pool, mem, 16) == 0);
+    for (u32 i = 0; i < NR_VMS; i++)
+        vm[i].id = i;
+
+    /* EMPTY: only create is legal. */
+    TEST_ASSERT(m->lc == VM_LC_EMPTY);
+    TEST_ASSERT(vm_start(m) == VM_LC_EINVAL);
+    TEST_ASSERT(vm_reset(m) == VM_LC_EINVAL);
+    TEST_ASSERT(vm_destroy(m) == VM_LC_EINVAL);
+
+    /* An arch create that fails leaves the slot EMPTY. */
+    reset_counts();
+    arch_create_fail = 1;
+    TEST_ASSERT(vm_create(m, &vm_configs[1]) != 0);
+    TEST_ASSERT(m->lc == VM_LC_EMPTY && n_vreset == 0);
+
+    /* create: arch create once, every vCPU OFF, vCPU0 reset. */
+    reset_counts();
+    m->vcpu[1].state = VCPU_RUNNABLE;               /* stale state is cleared */
+    TEST_ASSERT(vm_create(m, &vm_configs[1]) == VM_LC_OK);
+    TEST_ASSERT(m->lc == VM_LC_CREATED && m->config == &vm_configs[1]);
+    TEST_ASSERT(n_create == 1 && n_vreset == 1);
+    for (u32 i = 0; i < VCPUS_PER_VM; i++)
+        TEST_ASSERT(m->vcpu[i].state == VCPU_OFF && m->vcpu[i].owner == m &&
+                    m->vcpu[i].vcpu_idx == i && !m->vcpu[i].launched);
+    TEST_ASSERT(vm_create(m, &vm_configs[1]) == VM_LC_EINVAL);
+    TEST_ASSERT(vm_reset(m) == VM_LC_EINVAL);
+
+    /* start: vCPU0 RUNNABLE, once. */
+    TEST_ASSERT(vm_start(m) == VM_LC_OK);
+    TEST_ASSERT(m->lc == VM_LC_STARTED && m->vcpu[0].state == VCPU_RUNNABLE);
+    TEST_ASSERT(m->vcpu[1].state == VCPU_OFF);
+    TEST_ASSERT(vm_start(m) == VM_LC_EINVAL);
+    TEST_ASSERT(vm_create(m, &vm_configs[1]) == VM_LC_EINVAL);
+
+    /* reset/destroy of a running VM need it paused AND quiesced. */
+    TEST_ASSERT(vm_reset(m) == VM_LC_EBUSY);
+    TEST_ASSERT(vm_destroy(m) == VM_LC_EBUSY);
+    pause(m, false);
+    TEST_ASSERT(vm_reset(m) == VM_LC_EBUSY);
+    TEST_ASSERT(vm_destroy(m) == VM_LC_EBUSY);
+    TEST_ASSERT(m->lc == VM_LC_STARTED);
+
+    /* reset: back to CREATED, every vCPU destroyed and OFF, vCPU0 reset,
+     * no longer paused. */
+    reset_counts();
+    pause(m, true);
+    m->vcpu[1].state = VCPU_RUNNABLE;
+    m->vcpu[0].launched = m->vcpu[1].launched = true;   /* it has run */
+    TEST_ASSERT(vm_reset(m) == VM_LC_OK);
+    TEST_ASSERT(m->lc == VM_LC_CREATED && !vm_is_paused(m));
+    TEST_ASSERT(n_vdestroy == VCPUS_PER_VM && n_vreset == 1 && n_create == 0);
+    /* Never launched again: the next entry loads it fresh instead of
+     * resuming the CPU state it had before the reset. */
+    for (u32 i = 0; i < VCPUS_PER_VM; i++)
+        TEST_ASSERT(m->vcpu[i].state == VCPU_OFF && !m->vcpu[i].launched);
+
+    /* destroy that the arch cannot do yet: nothing changes. */
+    reset_counts();
+    arch_destroy_rc = VM_LC_ENOSYS;
+    TEST_ASSERT(vm_destroy(m) == VM_LC_ENOSYS);
+    TEST_ASSERT(m->lc == VM_LC_CREATED && n_vdestroy == 0 && tables[1] != NULL);
+
+    /* destroy from CREATED: arch destroy and every vCPU, slot EMPTY. */
+    reset_counts();
+    TEST_ASSERT(vm_destroy(m) == VM_LC_OK);
+    TEST_ASSERT(m->lc == VM_LC_EMPTY && n_destroy == 1 && n_vdestroy == VCPUS_PER_VM);
+    TEST_ASSERT(pg_pool_used(&pool) == 0 && ids == 0);
+
+    /* The Service VM is never reset or destroyed. */
+    TEST_ASSERT(vm_create(svc, &vm_configs[0]) == VM_LC_OK);
+    TEST_ASSERT(vm_start(svc) == VM_LC_OK);
+    pause(svc, true);
+    TEST_ASSERT(vm_reset(svc) == VM_LC_EPERM);
+    TEST_ASSERT(vm_destroy(svc) == VM_LC_EPERM);
+    TEST_ASSERT(svc->lc == VM_LC_STARTED);
+
+    /* create -> start -> pause -> destroy, 100 times: nothing leaks. */
+    reset_counts();
+    u32 base_used = pg_pool_used(&pool), base_ids = ids;
+    for (u32 i = 0; i < 100; i++) {
+        TEST_ASSERT(vm_create(m, &vm_configs[1]) == VM_LC_OK);
+        TEST_ASSERT(vm_start(m) == VM_LC_OK);
+        m->pause_state = (u64)i << 1;               /* a later epoch, not paused */
+        pause(m, true);
+        TEST_ASSERT(vm_destroy(m) == VM_LC_OK);
+    }
+    TEST_ASSERT(n_create == 100 && n_destroy == 100);
+    TEST_ASSERT(pg_pool_used(&pool) == base_used && ids == base_ids);
+    TEST_ASSERT(m->lc == VM_LC_EMPTY);
+
+    printf("vm_lifecycle %s (%d assertions)\n", tests_failed ? "FAIL" : "PASS", tests_run);
+    return tests_failed != 0;
+}

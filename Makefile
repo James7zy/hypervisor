@@ -407,7 +407,7 @@ HOST_PAUSE_CONFIRMATION_SRCS := tests/host/pause_confirmation_test.c \
     hypervisor/common/vm/vcpu_state.c hypervisor/common/vm/vm.c \
     hypervisor/common/hypercall/hypercall.c hypervisor/common/io/io_req.c \
     hypervisor/common/irq/irq_owner.c hypervisor/common/irq/virq.c \
-    hypervisor/common/irq/ptdev.c
+    hypervisor/common/irq/ptdev.c hypervisor/common/vm/vm_lifecycle.c
 
 $(BUILD_DIR)/host/pause_confirmation_test: $(HOST_PAUSE_CONFIRMATION_SRCS) \
     tests/host/host_test.h tests/host/pause_interleave.h \
@@ -433,7 +433,8 @@ $(BUILD_DIR)/host/vcpu_state_race_test: tests/host/vcpu_state_race_test.c \
 HOST_HCALL_SRCS := tests/host/hypercall_test.c hypervisor/common/hypercall/hypercall.c \
     hypervisor/common/irq/irq_owner.c hypervisor/common/irq/virq.c \
     hypervisor/common/irq/ptdev.c \
-    hypervisor/common/vm/vm.c hypervisor/common/io/io_req.c
+    hypervisor/common/vm/vm.c hypervisor/common/io/io_req.c \
+    hypervisor/common/vm/vm_lifecycle.c
 
 $(BUILD_DIR)/host/hypercall_test: $(HOST_HCALL_SRCS) tests/host/host_test.h \
     hypervisor/include/hypercall.h hypervisor/include/vm.h hypervisor/include/io_req.h
@@ -449,6 +450,15 @@ $(BUILD_DIR)/host/s2_test: $(HOST_S2_SRCS) tests/host/host_test.h \
     hypervisor/arch/arm64/mmu/s2_table.h hypervisor/include/pgpool.h
 	@mkdir -p $(dir $@)
 	$(HOST_CC) $(HOST_TEST_CFLAGS) -Ihypervisor/arch/arm64/mmu -o $@ $(HOST_S2_SRCS)
+
+# HV-045/common A: the VM lifecycle state machine, arch hooks faked by the test.
+$(BUILD_DIR)/host/vm_lifecycle_test: tests/host/vm_lifecycle_test.c \
+    hypervisor/common/vm/vm_lifecycle.c hypervisor/common/mm/pgpool.c \
+    hypervisor/include/vm.h hypervisor/include/pgpool.h tests/host/host_test.h
+	@mkdir -p $(dir $@)
+	$(HOST_CC) $(HOST_TEST_CFLAGS) -Ihypervisor/arch/x86/include -DCONFIG_NR_CPUS=2 \
+	    -DCONFIG_NR_VMS=2 -o $@ tests/host/vm_lifecycle_test.c \
+	    hypervisor/common/vm/vm_lifecycle.c hypervisor/common/mm/pgpool.c
 
 # HV-046/common: the shared page-table page pool and the per-VM map registry.
 $(BUILD_DIR)/host/pgpool_test: tests/host/pgpool_test.c hypervisor/common/mm/pgpool.c \
@@ -607,7 +617,7 @@ $(BUILD_DIR)/host/vcpu_stats_test: $(HOST_VCPU_STATS_SRCS) tests/host/host_test.
 	@mkdir -p $(dir $@)
 	$(HOST_CC) $(HOST_TEST_CFLAGS) -Ihypervisor/arch/arm64/vmexit -o $@ $(HOST_VCPU_STATS_SRCS)
 
-host-test: $(BUILD_DIR)/host/pause_confirmation_test $(BUILD_DIR)/host/data_abort_test $(BUILD_DIR)/host/host_test $(BUILD_DIR)/host/sched_test $(BUILD_DIR)/host/vcpu_state_race_test $(BUILD_DIR)/host/hypercall_test $(BUILD_DIR)/host/s2_test $(BUILD_DIR)/host/stage2_build_linux_test $(BUILD_DIR)/host/stage2_build_svm_test $(BUILD_DIR)/host/insn_decode_test $(BUILD_DIR)/host/io_req_test $(BUILD_DIR)/host/irq_owner_test $(BUILD_DIR)/host/vcpu_stats_test $(BUILD_DIR)/host/virq_test $(BUILD_DIR)/host/ptdev_test $(BUILD_DIR)/host/dm_test $(BUILD_DIR)/host/mem_test $(BUILD_DIR)/host/virtio_test $(BUILD_DIR)/host/virtio_mmio_test $(BUILD_DIR)/host/vmmapi_test $(BUILD_DIR)/host/virtio_console_test $(BUILD_DIR)/host/pgpool_test $(BUILD_DIR)/host/vm_memmap_test
+host-test: $(BUILD_DIR)/host/pause_confirmation_test $(BUILD_DIR)/host/data_abort_test $(BUILD_DIR)/host/host_test $(BUILD_DIR)/host/sched_test $(BUILD_DIR)/host/vcpu_state_race_test $(BUILD_DIR)/host/hypercall_test $(BUILD_DIR)/host/s2_test $(BUILD_DIR)/host/stage2_build_linux_test $(BUILD_DIR)/host/stage2_build_svm_test $(BUILD_DIR)/host/insn_decode_test $(BUILD_DIR)/host/io_req_test $(BUILD_DIR)/host/irq_owner_test $(BUILD_DIR)/host/vcpu_stats_test $(BUILD_DIR)/host/virq_test $(BUILD_DIR)/host/ptdev_test $(BUILD_DIR)/host/dm_test $(BUILD_DIR)/host/mem_test $(BUILD_DIR)/host/virtio_test $(BUILD_DIR)/host/virtio_mmio_test $(BUILD_DIR)/host/vmmapi_test $(BUILD_DIR)/host/virtio_console_test $(BUILD_DIR)/host/pgpool_test $(BUILD_DIR)/host/vm_memmap_test $(BUILD_DIR)/host/vm_lifecycle_test
 	$(BUILD_DIR)/host/pause_confirmation_test
 	$(BUILD_DIR)/host/data_abort_test
 	$(BUILD_DIR)/host/host_test
@@ -631,6 +641,7 @@ host-test: $(BUILD_DIR)/host/pause_confirmation_test $(BUILD_DIR)/host/data_abor
 	$(BUILD_DIR)/host/virtio_console_test
 	$(BUILD_DIR)/host/pgpool_test
 	$(BUILD_DIR)/host/vm_memmap_test
+	$(BUILD_DIR)/host/vm_lifecycle_test
 	sh tests/check_svm_output_test.sh
 	sh tests/check_arch_boundary_rule_test.sh
 	python3 -B tests/check_s2perm_output_test.py

@@ -186,7 +186,8 @@ void vcpu_arch_run(struct vcpu *v)
 static void reset(void)
 {
     for (u32 i = 0; i < NR_VMS; i++) {
-        vm[i] = (struct vm){ .id = i, .config = &config };
+        vm[i] = (struct vm){ .id = i, .config = &config,
+                             .lc = VM_LC_STARTED };   /* as vm_init leaves it */
         for (u32 j = 0; j < VCPUS_PER_VM; j++) {
             vm[i].vcpu[j].owner = &vm[i];
             vm[i].vcpu[j].vcpu_idx = j;
@@ -508,8 +509,20 @@ static void query_change_case(void)
     TEST_ASSERT(query() & EXPECT_EXEC_QUIESCED);
 }
 
-static void competing_pause_resume(void) { pause_target(); resume_target(); }
-static void competing_resume_pause(void) { resume_target(); pause_target(); }
+/* ADR-0037: two PAUSE/RESUME hypercalls on one VM are serialised by its
+ * lifecycle lock, so this race can no longer come through the hypercall
+ * layer; the competing operation goes straight to the scheduler to keep the
+ * pause word's CAS guard pinned. */
+static void competing_pause_resume(void)
+{
+    TEST_ASSERT(sched_vm_pause(&vm[1]) == 0);
+    TEST_ASSERT(sched_vm_resume(&vm[1]) == 0);
+}
+static void competing_resume_pause(void)
+{
+    TEST_ASSERT(sched_vm_resume(&vm[1]) == 0);
+    TEST_ASSERT(sched_vm_pause(&vm[1]) == 0);
+}
 
 static void cas_and_exhaustion_case(void)
 {
