@@ -6,6 +6,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 #include "dm.h"
 #include "virtio_console.h"
 
@@ -23,7 +24,7 @@ static void on_signal(int sig)
 
 static int usage(void)
 {
-    fprintf(stderr, "usage: hyper-dm --vmid N [--test-dev] [--vcon]\n");
+    fprintf(stderr, "usage: hyper-dm --vmid N [--test-dev] [--vcon] [--hold]\n");
     return 2;
 }
 
@@ -37,7 +38,7 @@ int main(int argc, char **argv)
     long vmid;
     int rc;
 
-    int test_dev = 0, vcon = 0;
+    int test_dev = 0, vcon = 0, hold = 0;
 
     if (argc < 3 || strcmp(argv[1], "--vmid") != 0)
         return usage();
@@ -46,6 +47,8 @@ int main(int argc, char **argv)
             test_dev = 1;
         else if (strcmp(argv[i], "--vcon") == 0 && !vcon)
             vcon = 1;
+        else if (strcmp(argv[i], "--hold") == 0 && !hold)
+            hold = 1;   /* gate hook (H-245): take one request, never answer */
         else
             return usage();
     }
@@ -81,6 +84,17 @@ int main(int argc, char **argv)
     if (setup_failed) {
         fprintf(stderr, "dm: device registration failed\n");
         stop_requested = 1;     /* dm_run stops the consumer and returns */
+    }
+
+    if (hold && !setup_failed) {
+        struct hv_hsm_io_req req;
+
+        while ((rc = vm_wait_ioreq(&ctx, &req)) == -EINTR && !stop_requested)
+            ;
+        if (rc == 0)
+            printf("dm: vm%ld holding slot %u\n", vmid, req.slot);
+        for (;;)
+            pause();    /* until killed: the HSM must re-queue the request */
     }
 
     rc = dm_run(&ctx, &st, &stop_requested);

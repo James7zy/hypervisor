@@ -265,6 +265,16 @@ int main(int argc, char **argv)
         return rc < 0 ? fail(vm, argv[2]) : 0;
     }
 
+    /* H-245: complete a slot this fd never took -- the HSM must refuse. */
+    if (argc > 3 && !strcmp(argv[2], "steal")) {
+        struct hv_hsm_io_req r = { .slot = (unsigned int)strtoul(argv[3], NULL, 0) };
+        int rc = ioctl(fd, HV_HSM_IOCTL_IO_REQ_COMPLETE, &r) < 0 ? -errno : 0;
+
+        printf("HSM: vm%s steal rc %d\n", vm, rc);
+        close(fd);
+        return 0;
+    }
+
     /* DM-001: one probe (a read and a write) against whatever DM is
      * attached; report the ioctl result, -EIO when the read value is not
      * the test magic (the real DM has no device there yet). */
