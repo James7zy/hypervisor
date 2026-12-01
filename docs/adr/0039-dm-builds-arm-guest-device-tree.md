@@ -65,6 +65,12 @@ flowchart LR
      DTB 前 4 字节比较。真正的“guest 读 memory 节点”在 DM-002/ARM
      Linux 进 shell 时证明（MemTotal ≈ 128 MB）。
 
+## DM-005/ARM 修订（2026-12-02）
+
+规则 2 的 virtio-mmio 节点已加：`guest_dt.virtio_slots` 是 DM 中断线表的位图（表的基线是 `GUEST_VIRTIO_GSI`，所以第 i 位
+就是槽 i），每一位出一个 `virtio_mmio@<0x0B00_0000 + i × 0x200>` 节点，`interrupts = <0 (65 + i) 1>`、`dma-coherent`，
+与 VM1 的 DTS 节点逐行相同（`guest_fdt_compare.py --virtio`）。gsi → SPI 的换算只在 arm64 的布局与 `fdt.c` 里。
+
 ## 设计模式
 
 - 选用：**Builder**——`begin / prop* / end` 分步构造、最后写 `FDT_END` 与头部，`guest_fdt_build` 是唯一的 Director。
