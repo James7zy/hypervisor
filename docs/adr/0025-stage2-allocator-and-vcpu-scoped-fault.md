@@ -75,13 +75,19 @@ sequenceDiagram
   不能由 MAIR 交换实验推导 XN 或权限无法在 QEMU 验证。真实 cacheability、共享性与
   设备访问行为仍待真机复验。
 - **`s2_map` 无回滚**：中途 `ENOMEM` 会留下已装映射与已分配表页；当前唯一调用者失败即弃 VM，
-  动态消费者（M13）必须自己 unmap。
+  动态消费者（M13）必须自己 unmap。**2026-12-02 已解除（HV-046/ARM）**：`s2_map` 全有或全无，失败时撤销本次
+  映射并回收它分配的表页。
 - **`*flush` 暂无运行期消费点**：`stage2_init()` 确实调用 `stage2_flush_vm()`，但
   `VMALLS12E1IS` 针对当前 VMID，不是所有 VMID。建表时尚未安装目标 VTTBR；首次启动
   未复用 VMID 不能验证动态失效正确性。动态映射前须落实目标上下文、同步与失效测试。
 - **保守全刷 TLB**：每次映射变更都 VM 级失效；升级条件 = 实测开销成为瓶颈（RK3588 直通）。
 - **没有巨页拆分**：遇到"块中间改一页"的请求一律 `S2_EINVAL`；触发 = 第一个部分改写的
-  消费者（MMIO 直通/按需调页）。
+  消费者（MMIO 直通/按需调页）。**2026-12-02 已解除（HV-046/ARM）**：`s2_unmap` / `s2_protect` 先校验整段已映射，
+  再在两端拆块（1 GB → 2 MB → 4 KB，翻译与属性不变），拆到一半表页耗尽返回 `S2_ENOMEM` 且翻译不变；`s2_map`
+  仍不拆块。**TLBI 协议**：结构性修改只在目标 VM 没有 vCPU 在跑时进行（启动前，或 MEM_REGION 要求的
+  paused + `EXEC_QUIESCED`），只要有描述符改动（含失败路径上的拆分与回滚），恢复前做一次整个 VMID 的
+  `tlbi vmalls12e1is`。拆分后不合并回块。见
+  [HV-046/ARM spec](../superpowers/specs/2026-12-02-hv046-arm-split-design.md)。
 - **`s2fault` 借用 `svm_xvm2` 拓扑**：两 VM 的 vCPU0 同 pCPU0，所以 VM1 的 banner 才能证明
   pCPU 没死；代价是它与 xvm2 的 survivor 语义耦合。
 >
