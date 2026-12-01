@@ -26,7 +26,10 @@ const struct vm_config vm_configs[NR_VMS] = {
 static void author_vms(void)
 {
     for (u32 i = 0; i < (u32)NR_VMS; i++) {
-        vm[i] = (struct vm){ .id = i, .config = &vm_configs[i] };
+        /* As vm_init leaves every configured slot: created and started
+         * (ADR-0037), so pause/resume/MEM_REGION apply. */
+        vm[i] = (struct vm){ .id = i, .config = &vm_configs[i],
+                             .lc = VM_LC_STARTED };
         for (u32 j = 0; j < (u32)VCPUS_PER_VM; j++) {
             vm[i].vcpu[j].owner    = &vm[i];
             vm[i].vcpu[j].vcpu_idx = j;
@@ -393,6 +396,21 @@ static void test_vm_pause_resume(void)
     TEST_ASSERT(hypercall_dispatch(service, HC_VM_QUERY, (const u64[]){1, 0, 0, 0, 0}, &ret) == HC_OK);
     TEST_ASSERT((ret & HC_VM_QUERY_PAUSED) == 0);
     TEST_ASSERT(hypercall_dispatch(service, HC_VM_RESUME, (const u64[]){1, 0, 0, 0, 0}, &ret) == HC_EBUSY);
+
+    /* ADR-0037: pause, resume and second-stage edits apply to a started VM
+     * only -- not to a slot that is merely created (or whose create failed),
+     * even one that looks paused. */
+    guest->lc = VM_LC_CREATED;
+    TEST_ASSERT(hypercall_dispatch(service, HC_VM_PAUSE, (const u64[]){1, 0, 0, 0, 0}, &ret) == HC_EINVAL);
+    TEST_ASSERT(!vm_is_paused(guest));
+    guest->pause_state |= 1ULL;
+    TEST_ASSERT(hypercall_dispatch(service, HC_VM_RESUME, (const u64[]){1, 0, 0, 0, 0}, &ret) == HC_EINVAL);
+    TEST_ASSERT(hypercall_dispatch(service, HC_VM_MEM_REGION,
+                                   (const u64[]){1, (u64)VM_MEM_R << 2, 0x50000000ULL,
+                                                 0x40000000ULL, 0x1000ULL, }, &ret) == HC_EBUSY);
+    TEST_ASSERT(vm_is_paused(guest));                /* untouched */
+    guest->pause_state &= ~1ULL;
+    guest->lc = VM_LC_STARTED;
 }
 
 static void test_unknown(void)
