@@ -1,0 +1,45 @@
+/* SPDX-License-Identifier: BSD-3-Clause */
+/* ADR-0039: the ARM guest's IPA layout for VMs the DM launches, and the
+ * device tree the DM builds for them. Every value the hypervisor also
+ * defines (board.h, vm_configs[2]) is compared with it by
+ * tests/host/stage2_build_test.c; the tree with guest/qemu_virt.dts by
+ * tests/host/guest_fdt_compare.py. */
+#ifndef DM_GUEST_LAYOUT_H
+#define DM_GUEST_LAYOUT_H
+
+#include <stddef.h>
+#include <stdint.h>
+
+#define GUEST_GICD_BASE      0x08000000ULL   /* hypervisor vGIC */
+#define GUEST_GICD_SIZE      0x00010000ULL
+#define GUEST_GICR_BASE      0x080A0000ULL
+#define GUEST_GICR_STRIDE    0x00020000ULL   /* RD + SGI frame per vCPU */
+#define GUEST_UART_BASE      0x09000000ULL   /* hypervisor vuart (PL011) */
+#define GUEST_UART_SPI       1U
+#define GUEST_VIRTIO_BASE    0x0B000000ULL   /* DM's slots, trapped and forwarded */
+#define GUEST_VIRTIO_STRIDE  0x200ULL
+#define GUEST_VIRTIO_SPI     65U             /* slot n -> SPI 65 + n */
+
+#define GUEST_RAM_BASE       0x40000000ULL
+#define GUEST_RAM_MAX        0x08000000ULL   /* the hypervisor's window */
+#define GUEST_KERNEL_IPA     (GUEST_RAM_BASE + 0x00080000ULL)
+#define GUEST_DTB_IPA        (GUEST_RAM_BASE + 0x02000000ULL)
+#define GUEST_DTB_MAX        0x00200000ULL   /* Linux's limit */
+#define GUEST_INITRD_IPA     (GUEST_RAM_BASE + 0x04000000ULL)
+
+/* ponytail: two vCPUs, vm_configs[2].vcpu_pcpu; a runtime value once the
+ * VM query or the DM's VM config (DM-003) carries it. */
+#define GUEST_NR_VCPUS       2U
+
+struct guest_dt {
+    uint64_t ram_size;
+    unsigned int nr_vcpus;
+    const char *bootargs;
+    uint64_t initrd_start, initrd_end;   /* both 0: no initrd */
+};
+
+/* Write the guest's flattened device tree into buf; its size, or 0 if
+ * it does not fit (nothing usable is left in buf then). */
+size_t guest_fdt_build(void *buf, size_t cap, const struct guest_dt *dt);
+
+#endif

@@ -10,6 +10,7 @@
 #include "dm.h"
 #include "virtio_console.h"
 #include "launch.h"
+#include "guest_layout.h"
 
 /* DM-007: VM1's second virtio-mmio slot (its device tree carries the node). */
 #define VCON_IPA  0x0b000200ULL
@@ -71,13 +72,11 @@ int main(int argc, char **argv)
         return 1;
     }
     if (launch) {
-        /* ponytail: the guest layout is DM-004/ARM's (H-241) to own; until
-         * then the post-launched slot's window and entry are these. */
         ctx.launched = 1;
-        ctx.ram_gpa = 0x40000000ULL;
-        ctx.ram_size = 128U << 20;
+        ctx.ram_gpa = GUEST_RAM_BASE;       /* ADR-0039 layout */
+        ctx.ram_size = GUEST_RAM_MAX;
         for (int round = 1; round <= 2 && rc == 0; round++)
-            rc = launch_test(&ctx, 0x40080000ULL);
+            rc = launch_test(&ctx);
         if (rc == 0)
             printf("dm: vm%ld launch test passed twice\n", vmid);
         vm_close(&ctx);
