@@ -32,6 +32,27 @@
 SGI 在 `sgi_pending`（16 位，`sgi_lock`），待投的 SPI 在 `spi_pend[16]`（1024 位，`spi_lock`）；
 二者都是集合，同号边沿合并，不会丢。`vgic_flush` 按 INTID 从小到大放进空 LR（见第 2、4 节）。
 
+**直通 SPI（HV-019/ARM）**：`vm_arch_ptdev_bind` 在分发器影子里记 `pt_phys[virt] = phys`。flush
+取到这条线时交给 `vgic_lr_place` 的是 `VGIC_LR_WANT(virt, phys)`，放进去的是 `HW=1 | pINTID`：
+guest 的 deactivate 经 LR 链接直接 deactivate 物理 SPI，EL2 对它只做 priority-drop（同 vtimer，
+ADR-0001）。HW 项不置 EOI（EOI 位是 pINTID 的一部分）；有放不下的项时 flush 另置
+`ICH_HCR_EL2.UIE`，无剩余时清掉。guest 改这条线的 IROUTER 时，物理 IROUTER 跟着改到新目标
+vCPU 的 pCPU。
+
+```mermaid
+sequenceDiagram
+    participant G as 物理 GICD
+    participant E as el2_irq_handler
+    participant P as ptdev（通用）
+    participant F as vgic_flush
+    participant V as guest
+    G->>E: SPI phys（路由到目标 vCPU 的 pCPU）
+    E->>P: ptdev_irq(phys) → virq 线拉高 → spi_pend
+    E->>G: 只 priority-drop，物理保持 Active
+    F->>V: LR = HW | pINTID | vINTID
+    V->>G: EOI/deactivate 经 HW 链接释放物理 SPI
+```
+
 ## 2. 四种注入
 
 | 函数 | LR | HW | 当前用途 |
@@ -144,7 +165,9 @@ flowchart TD
     A --> UART["PL011 SPI 33<br/>console_rx_drain<br/>drop + deactivate"]
     UART --> DM["dm: shell / vuart 路由"]
     DM --> HOOK["需要虚拟 IRQ 时<br/>virq_pulse → vGIC"]
-    A --> OTHER["其它（含 1023）<br/>当前实现 drop + deactivate"]
+    A --> PT{"ptdev_irq？<br/>直通 SPI"}
+    PT -->|"是"| PTD["只 priority-drop<br/>HW=1 LR 释放"]
+    PT -->|"否"| OTHER["其它（含 1023）<br/>drop + deactivate"]
 ```
 
 `irq/gic_v3.c` 只拥有物理控制器；`irq_handler.c` 做分发；`vgic/` 拥有虚拟中断状态；

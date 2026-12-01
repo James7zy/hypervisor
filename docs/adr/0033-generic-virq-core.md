@@ -52,13 +52,15 @@ AMD（vLAPIC + V_IRQ/EVENTINJ）和 Intel（vLAPIC + posted interrupt）接进�
    退化为“按 INTID 从小到大”（同优先级下 GIC 自己的裁决顺序）；补槽沿用已调通的“已占用 LR
    置 EOI 位 + EOI 维护中断”，而不是 UIE。EOI 位只对 HW=0 有效，直通线（HW=1）接入时改用 UIE，
    见 [HV-042/ARM spec](../superpowers/specs/2026-12-01-hv042-arm-lr-alloc-design.md)。
+   **实现说明（2026-12-01，HV-019/ARM）**：HW=1 直通项已接入：HW 项不置 EOI；放不下时另置
+   `ICH_HCR_EL2.UIE`（此时三个 LR 全满，UIE 不会空转），无剩余时清掉。
 
 ### 钩子契约
 
 | 钩子 | 调用方 / 时机 | ARM（HV-042/ARM） | AMD（纸面，AMD-Core） | Intel（移植 ACRN，Intel-Core） |
 |---|---|---|---|---|
 | `vm_arch_virq_route(vm, virq)` → vCPU | 通用层每次投递前 | SPI：分发器影子的 `GICD_IROUTER` | vIOAPIC RTE 的目的 APIC ID → vCPU | 同 AMD（ACRN `vioapic`） |
-| `vcpu_arch_virq_raise(v, virq, flags)` | 通用层，可在任意 pCPU；远端要 kick | 置分发器影子 pending；`flags` 带物理 INTID 时用 HW=1 链接 | 按 RTE 取向量，置 vLAPIC IRR | 置 vLAPIC IRR；APICv 时写 posted-interrupt 描述符 |
+| `vcpu_arch_virq_raise(v, virq, flags)` | 通用层，可在任意 pCPU；远端要 kick | 置 vCPU 的 SPI pending 集合；直通线由 flush 按 bind 时记下的 `virt→phys` 放 HW=1（`flags` 为 0，见下方实现说明） | 按 RTE 取向量，置 vLAPIC IRR | 置 vLAPIC IRR；APICv 时写 posted-interrupt 描述符 |
 | `vcpu_arch_virq_flush(v)` | 进入 guest 前，本 pCPU，中断屏蔽 | 按优先级装 LR；溢出则置 UIE | 有可投时设 VMCB `V_IRQ`/`V_INTR_VECTOR`/`V_INTR_PRIO`，需精确注入时用 `EVENTINJ` | VM-entry interruption-info，或开 interrupt-window exiting |
 | `vcpu_arch_virq_sync(v)` | 退出后，本 pCPU | 读回 LR：已 EOI 的电平线回调 `virq_eoi`，未消费的保留 | `EXITINTINFO` 有未完成注入则重投；读 V_IRQ 是否被接收 | IDT-vectoring info 重投；EOI-exit bitmap 报告电平 EOI |
 | `virq_eoi(vm, virq)`（通用，arch 调） | sync 中 | LR 的 EOI（HW=0 电平线） | vLAPIC EOI 广播到 vIOAPIC | 同 AMD |
@@ -106,7 +108,9 @@ sequenceDiagram
 - 验收调整（写回 H-218/H-226）：通用层 host-test 覆盖**线状态、电平重采样、所有权拒绝、路由**；
   **优先级与溢出**属于 ARM 后端的 LR 分配器，放 arch 的 asm-free 文件，由 host 直接编译测试
   （同 `s2_table.c` 的做法）。
-- HV-019 阶段二的 PTDEV 用 `virq_set_level` + `flags` 带物理 INTID，不再自建 SPI 队列。
+- HV-019 阶段二的 PTDEV 用 `virq_set_level`，不再自建 SPI 队列。**实现说明（2026-12-01，HV-019/ARM）**：
+  物理号没有走 `flags`——arch 在 `vm_arch_ptdev_bind` 时记下 `virt→phys`（IROUTER 改路由也要这张表），
+  `vcpu_arch_virq_raise` 的 `flags` 仍为 0。
 - `intid_owner` 管的是物理中断所有权，概念通用，但号段（1024 个 INTID）是 GIC 的；随 XL-010
   改成中性的物理中断号再定上限。
 - `HC_VM_INJECT_IRQ` 的参数从“SPI INTID”改为“virq 号”属于 ABI 变化，归 XL-010 冻结 v1 时处理。
