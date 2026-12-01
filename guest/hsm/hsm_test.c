@@ -108,6 +108,46 @@ static int rtt_cmd(int fd, unsigned long n)
     return 0;
 }
 
+/* Owner of physical `irq` as (owner | vmid << 8), or -1. */
+static long owner_of(int fd, unsigned int irq)
+{
+    struct hv_hsm_irq_owner o = { .irq = irq };
+
+    if (ioctl(fd, HV_HSM_IOCTL_IRQ_OWNER, &o) < 0)
+        return -1;
+    return (long)(o.owner | o.vmid << 8);
+}
+
+/* HSM-006: bind physical SPI 100 to VM1's line 46 (level) and unbind it;
+ * a second bind, a PPI (23) and a second unbind are refused. The owner
+ * table is read back after each step (3 = user VM, vmid 1). */
+static int ptdev_cmd(int fd)
+{
+    struct hv_hsm_ptdev_intr p = { .vmid = 1, .phys = 100, .virq = 46,
+                                   .flags = HV_HSM_PTDEV_LEVEL };
+
+    if (ioctl(fd, HV_HSM_IOCTL_SET_PTDEV_INTR, &p) < 0 ||
+        owner_of(fd, 100) != (3 | 1 << 8))
+        return -1;
+    errno = 0;
+    if (ioctl(fd, HV_HSM_IOCTL_SET_PTDEV_INTR, &p) >= 0 || errno != EINVAL)
+        return -1;
+    p.phys = 23;
+    errno = 0;
+    if (ioctl(fd, HV_HSM_IOCTL_SET_PTDEV_INTR, &p) >= 0 || errno != EINVAL ||
+        owner_of(fd, 23) != 0)
+        return -1;
+    p.phys = 100;
+    if (ioctl(fd, HV_HSM_IOCTL_RESET_PTDEV_INTR, &p) < 0 ||
+        owner_of(fd, 100) != 0)
+        return -1;
+    errno = 0;
+    if (ioctl(fd, HV_HSM_IOCTL_RESET_PTDEV_INTR, &p) >= 0 || errno != EINVAL)
+        return -1;
+    printf("HSM: vm0 ptdev ok\n");
+    return 0;
+}
+
 static int irqline_cmd(int fd)
 {
     struct hv_hsm_irqline l = { .vmid = 1, .virq = 45,
@@ -219,6 +259,13 @@ int main(int argc, char **argv)
     if (argc > 3 && (!strcmp(argv[2], "dm") || !strcmp(argv[2], "rtt"))) {
         unsigned long n = strtoul(argv[3], NULL, 0);
         int rc = !strcmp(argv[2], "dm") ? dm_cmd(fd, n) : rtt_cmd(fd, n);
+
+        close(fd);
+        return rc < 0 ? fail(vm, argv[2]) : 0;
+    }
+
+    if (argc > 2 && !strcmp(argv[2], "ptdev")) {
+        int rc = ptdev_cmd(fd);
 
         close(fd);
         return rc < 0 ? fail(vm, argv[2]) : 0;

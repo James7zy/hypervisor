@@ -26,6 +26,8 @@ typedef unsigned long u64;
 #define HC_IRQ_OWNER_QUERY 0x87000401UL
 #define HC_VM_IRQLINE      0x87000402UL
 #define HC_IRQLINE_PULSE   2UL
+#define HC_PTDEV_ASSIGN    0x87000404UL   /* HSM-006 */
+#define HC_PTDEV_RELEASE   0x87000405UL
 
 #define READ(reg) ({ u64 v; __asm__ volatile("mrs %0, " #reg : "=r"(v)); v; })
 #define WRITE(reg, v) __asm__ volatile("msr " #reg ", %0" :: "r"((u64)(v)) : "memory")
@@ -177,6 +179,31 @@ static long pt_op(u64 op, u64 phys, u64 virt)
     return (long)x0;
 }
 
+/* HSM-006: the real passthrough calls (VM1, level); the test hook keeps
+ * only the physical trigger and state read-back. */
+static long pt_assign(u64 phys, u64 virt)
+{
+    register u64 x0 __asm__("x0") = HC_PTDEV_ASSIGN;
+    register u64 x1 __asm__("x1") = 1;          /* VM1 */
+    register u64 x2 __asm__("x2") = phys;
+    register u64 x3 __asm__("x3") = virt;
+    register u64 x4 __asm__("x4") = 1;          /* level */
+
+    __asm__ volatile("hvc #0" : "+r"(x0), "+r"(x1), "+r"(x2), "+r"(x3),
+                     "+r"(x4) :: "memory");
+    return (long)x0;
+}
+
+static long pt_release(u64 phys)
+{
+    register u64 x0 __asm__("x0") = HC_PTDEV_RELEASE;
+    register u64 x1 __asm__("x1") = 1;          /* VM1 */
+    register u64 x2 __asm__("x2") = phys;
+
+    __asm__ volatile("hvc #0" : "+r"(x0), "+r"(x1), "+r"(x2) :: "memory");
+    return (long)x0;
+}
+
 static u64 hvc3(u64 id, u64 a1, u64 a2, u64 a3)
 {
     register u64 x0 __asm__("x0") = id;
@@ -254,7 +281,7 @@ void irqinj_main(void)
      * routed it to vCPU1). Four physical interrupts: two on vCPU1, one on
      * vCPU0 after VM1 reroutes, none after the release. */
     wait_char();                       /* 'p': VM1 has enabled line 45 */
-    if (pt_op(0, PT_PHYS, PT_VIRT) != 0)
+    if (pt_assign(PT_PHYS, PT_VIRT) != 0)
         irqinj_fail("FAIL pt assign");
     /* Physical side: enabled, inactive, routed to VM1 vCPU1's pCPU (3). */
     if (pt_op(3, PT_PHYS, 0) != (1L | (3L << 8)))
@@ -270,7 +297,7 @@ void irqinj_main(void)
     if (pt_op(3, PT_PHYS, 0) != (1L | (2L << 8)))
         irqinj_fail("FAIL pt physical reroute");
     marker("pt rerouted");
-    if (pt_op(1, PT_PHYS, 0) != 0)
+    if (pt_release(PT_PHYS) != 0)
         irqinj_fail("FAIL pt release");
     /* Released: the source is disabled at the distributor. */
     if ((pt_op(3, PT_PHYS, 0) & 3L) != 0)
@@ -280,7 +307,7 @@ void irqinj_main(void)
     delay_ms(300);
     marker("pt released");
     /* Only SPIs pass through: PPI 23 is unclaimed, yet refused. */
-    if (pt_op(0, 23, PT_VIRT) == 0)
+    if (pt_assign(23, PT_VIRT) == 0)
         irqinj_fail("FAIL pt ppi accepted");
     marker("pt ppi rejected");
 #else
