@@ -22,6 +22,10 @@
    迁至 `arch/arm64/mmu/`，因为描述符格式是 ARMv8-A 专有；host 测试直接编译该
    asm-free arch 文件），只做描述符算术，
    返回"是否需失效（`*flush`）"；arch 侧才碰 `MAIR/VTCR/VTTBR/dsb/tlbi`。全部可 host 测试。
+   > **2026-12-02 修订（HV-046/通用）**：页池部分（与架构无关的位图分配）移到 `common/mm/pgpool.c`，
+   > 改名 `pg_pool_*`，加已用计数，容量由 `CONFIG_PGTABLE_POOL_PAGES` 配置、默认 256 页；描述符算术
+   > （`s2_map/unmap/protect`）仍在 `arch/arm64/mmu/`。见
+   > [HV-046/通用 spec](../superpowers/specs/2026-12-02-hv046-common-pgpool-design.md)。
 2. **初始映射用新 API 重建，并与旧静态值逐字节自检**：`stage2_init` 末尾比对 RAM 块、设备块、
    两处不映射的洞；不一致就打印 `[hv] stage2: EQUIV FAIL …` 并让该 VM 建表失败。这把
    "重构没改语义"变成可执行断言。
