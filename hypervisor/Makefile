@@ -14,6 +14,7 @@ hv-objs := \
     common/io/io_req.o \
     common/irq/intid_owner.o \
     common/irq/spi_q.o \
+    common/irq/virq.o \
     dm/vuart.o \
     dm/console.o \
     dm/hv_shell.o

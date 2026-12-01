@@ -267,10 +267,12 @@ void vcpu_arch_resume(struct vcpu *v)
     el2_timer_rearm();        /* an off-CPU sleeper's deadline, or the quantum (T4/D) */
 }
 
-void vcpu_arch_inject_irq(struct vcpu *v, u32 irq)
+/* HV-042 (ADR-0033): the virq core's raise is the existing SPI path (queue,
+ * remote kick, drain on the owning pCPU). */
+void vcpu_arch_virq_raise(struct vcpu *v, u32 virq, u32 flags)
 {
-    /* The only injection source outside arch/ today is the vuart's SPI. */
-    vgic_inject_spi(v, irq);
+    (void)flags;
+    vgic_inject_spi(v, virq);
 }
 
 /* HV-023b: consume a completed io_req. The vCPU is BLOCKED_IO, so its saved
@@ -311,13 +313,11 @@ int vm_arch_gpa2hpa(struct vm *m, u64 gpa, u64 *pa)
     return stage2_gpa2hpa(m, gpa, pa) == 0 ? 0 : VM_MEM_EINVAL;
 }
 
-/* HSM-005: the Service VM's injected SPI takes the same path as the vuart's
- * (shadow publish, remote kick, reload); vCPU0 is the control plane's
- * address under the current static pinning. */
-int vm_arch_inject_irq(struct vm *m, u32 intid)
+/* HV-042: shared lines are the SPIs, 32..1019. vCPU0 for now: following the
+ * guest's GICD_IROUTER is the LR-allocator slice's (HV-042/ARM). */
+struct vcpu *vm_arch_virq_route(struct vm *m, u32 virq)
 {
-    if (m == NULL || intid < 32U || intid > 1019U)
-        return VM_MEM_EINVAL;
-    vgic_inject_spi(&m->vcpu[0], intid);
-    return 0;
+    if (m == NULL || virq < 32U || virq > 1019U)
+        return NULL;
+    return &m->vcpu[0];
 }

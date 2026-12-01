@@ -27,6 +27,7 @@ void vm_init(void)
         m->config = &vm_configs[vmi];
         m->pause_state = 0;
         m->io_req_base_ipa = 0;
+        virq_init(m);
         for (u32 p = 0; p < NR_CPUS; p++)
             m->pause_ack[p] = 0;
 

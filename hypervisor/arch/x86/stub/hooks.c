@@ -71,10 +71,9 @@ void vcpu_arch_load(struct vcpu *v)
     (void)v;
 }
 
-void vcpu_arch_inject_irq(struct vcpu *v, u32 irq)
+void vcpu_arch_virq_raise(struct vcpu *v, u32 virq, u32 flags)
 {
-    (void)v;
-    (void)irq;
+    (void)v; (void)virq; (void)flags;
 }
 
 void vcpu_arch_io_complete(struct vcpu *v, u64 value)
@@ -116,8 +115,8 @@ void vcpu_arch_block(struct vcpu *v)
     (void)v;
 }
 
-int vm_arch_inject_irq(struct vm *m, u32 virq)
+struct vcpu *vm_arch_virq_route(struct vm *m, u32 virq)
 {
     (void)m; (void)virq;
-    return VM_MEM_EINVAL;
+    return NULL;
 }

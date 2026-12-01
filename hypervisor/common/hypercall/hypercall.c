@@ -305,7 +305,11 @@ static s64 hc_vm_inject_irq(struct vm *caller, const u64 a[5], u64 *ret)
         return HC_ENODEV;
     if (!vm_any_vcpu_on(target))
         return HC_ENODEV;
-    return vm_arch_inject_irq(target, (u32)a[1]) == 0 ? HC_OK : HC_EINVAL;
+    /* HV-042: the device model's pulse; a line another source owns (the
+     * target's console) or one outside the arch's range is refused. */
+    if (a[1] >= VIRQ_MAX)
+        return HC_EINVAL;
+    return virq_pulse(target, (u32)a[1], VIRQ_SRC_DM) == 0 ? HC_OK : HC_EINVAL;
 }
 
 /* XL-004: the single source of truth for physical INTID ownership. */
