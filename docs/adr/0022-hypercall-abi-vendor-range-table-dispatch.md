@@ -80,7 +80,7 @@ classDiagram
 
 ## Consequences
 
-- **ABI 版本 0.1，只有测试消费者**：id 与错误码承诺"只增不改"，但 minor 兼容不承诺；
+- **ABI 版本 0.1，只有测试消费者**（2026-12-01 起由 [[0035-abi-v1-freeze]] 取代：v1 冻结，同一 major 内只追加）：id 与错误码承诺"只增不改"，但 minor 兼容不承诺；
   等 DM 接上后再谈稳定。**只支持 32 位调用约定的 `0x87` 号段**：SMCCC 64 位私有段
   （`0xC7000000+`）落到 unknown HVC → `SMCCC_NOT_SUPPORTED`；id 在 arch 入口按 `u32`
   截断（与 SMCCC 一致），要 64 位 id 必须改入口。
