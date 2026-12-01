@@ -110,7 +110,7 @@ void SVM_ENTRY _start(void)
     unsigned long spins;
 
     for (probe = 0; probe < PROBE_VMS; probe++) {
-        long rc = (long)hvc2(HC_VM_QUERY, (unsigned long)probe, &x1);
+        long rc = (long)hvc2(SVM_HC(HC_VM_QUERY), (unsigned long)probe, &x1);
 
         if (rc == HC_ENODEV)
             break;
@@ -133,7 +133,7 @@ void SVM_ENTRY _start(void)
     for (probe = 0; probe < PROBE_VMS; probe++) {
         if (probe == (int)self)
             continue;
-        if ((long)hvc2(HC_VM_QUERY, (unsigned long)probe, &x1) == 0L) {
+        if ((long)hvc2(SVM_HC(HC_VM_QUERY), (unsigned long)probe, &x1) == 0L) {
             peer = (unsigned long)probe;
             break;
         }
@@ -149,14 +149,14 @@ void SVM_ENTRY _start(void)
     check(sec_flag == 1UL, "service vcpu1 alive");
 
     {
-        long rc = (long)hvc2(HC_VM_PAUSE, peer, &x1);
+        long rc = (long)hvc2(SVM_HC(HC_VM_PAUSE), peer, &x1);
         unsigned long deadline;
         int quiesced = 0;
 
         check(rc == 0L, "pause rc");
         deadline = now() + frq() * 2UL;
         while (now() < deadline) {
-            rc = (long)hvc2(HC_VM_QUERY, peer, &x1);
+            rc = (long)hvc2(SVM_HC(HC_VM_QUERY), peer, &x1);
             if (rc == 0L && (x1 & HC_VM_QUERY_EXEC_QUIESCED) != 0UL) {
                 quiesced = 1;
                 break;
@@ -167,7 +167,7 @@ void SVM_ENTRY _start(void)
 
     /* Both Service vCPUs must be online while the target is paused. */
     {
-        long rc = (long)hvc2(HC_VM_QUERY, self, &x1);
+        long rc = (long)hvc2(SVM_HC(HC_VM_QUERY), self, &x1);
 
         check(rc == 0L, "self query rc");
         svm_puts("PAUSE_SMP: service online=");
@@ -177,10 +177,10 @@ void SVM_ENTRY _start(void)
     }
 
     {
-        long rc = (long)hvc2(HC_VM_RESUME, peer, &x1);
+        long rc = (long)hvc2(SVM_HC(HC_VM_RESUME), peer, &x1);
 
         check(rc == 0L, "resume rc");
-        rc = (long)hvc2(HC_VM_RESUME, peer, &x1);
+        rc = (long)hvc2(SVM_HC(HC_VM_RESUME), peer, &x1);
         check(rc == HC_EBUSY, "repeat resume busy");
     }
 

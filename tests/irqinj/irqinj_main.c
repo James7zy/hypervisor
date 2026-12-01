@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
 /* HSM-005 guest-observable regression: the Service VM injects virtual SPIs
- * into VM1 through HC_VM_INJECT_IRQ; VM1 enables them and counts the handler.
+ * into VM1 through HC_VM_IRQLINE (XL-010; the 0.4 INJECT_IRQ is retired);
+ * VM1 enables them and counts the handler.
  * HV-042/ARM: VM1 also starts its vCPU1 and routes 43/44 there through
  * GICD_IROUTER; VM0 never starts its secondary. */
 typedef unsigned int u32;
@@ -20,8 +21,11 @@ typedef unsigned long u64;
 #define PT_PHYS      100U  /* an unwired physical SPI on QEMU virt */
 #define SVM_PTDEV_HVC 0x8700FFFDUL
 #define SELF_SGI 1U
-#define HC_VM_INJECT_IRQ 0x87000400UL
-#define HC_INTID_QUERY   0x87000401UL
+/* arm64 wire ids = 0x87000000 | call number (ADR-0034). */
+#define HC_VM_INJECT_IRQ_RETIRED 0x87000400UL
+#define HC_IRQ_OWNER_QUERY 0x87000401UL
+#define HC_VM_IRQLINE      0x87000402UL
+#define HC_IRQLINE_PULSE   2UL
 
 #define READ(reg) ({ u64 v; __asm__ volatile("mrs %0, " #reg : "=r"(v)); v; })
 #define WRITE(reg, v) __asm__ volatile("msr " #reg ", %0" :: "r"((u64)(v)) : "memory")
@@ -120,7 +124,7 @@ void irqinj_exception(void)
 #if IRQINJ_VM_ID == 0
 static long query_owner(u64 intid, u64 *owner)
 {
-    register u64 x0 __asm__("x0") = HC_INTID_QUERY;
+    register u64 x0 __asm__("x0") = HC_IRQ_OWNER_QUERY;
     register u64 x1 __asm__("x1") = intid;
 
     __asm__ volatile("hvc #0" : "+r"(x0), "+r"(x1) :: "memory");
@@ -173,16 +177,24 @@ static long pt_op(u64 op, u64 phys, u64 virt)
     return (long)x0;
 }
 
-static u64 inject(u64 vmid, u64 intid)
+static u64 hvc3(u64 id, u64 a1, u64 a2, u64 a3)
 {
-    register u64 x0 __asm__("x0") = HC_VM_INJECT_IRQ;
-    register u64 x1 __asm__("x1") = vmid;
-    register u64 x2 __asm__("x2") = intid;
+    register u64 x0 __asm__("x0") = id;
+    register u64 x1 __asm__("x1") = a1;
+    register u64 x2 __asm__("x2") = a2;
+    register u64 x3 __asm__("x3") = a3;
 
     /* x1 carries the return payload, so it must be in-out or GCC reuses a
      * value the hypervisor already overwrote. */
-    __asm__ volatile("hvc #0" : "+r"(x0), "+r"(x1), "+r"(x2) : : "memory");
+    __asm__ volatile("hvc #0" : "+r"(x0), "+r"(x1), "+r"(x2), "+r"(x3)
+                     : : "memory");
     return x0;
+}
+
+/* XL-010: a pulse on virq line `virq` of `vmid`. */
+static u64 inject(u64 vmid, u64 virq)
+{
+    return hvc3(HC_VM_IRQLINE, vmid, virq, HC_IRQLINE_PULSE);
 }
 #endif
 
@@ -208,6 +220,11 @@ void irqinj_main(void)
     delay_ms(500);
     marker("inject ok");
     delay_ms(100);
+
+    /* XL-010: the retired INJECT_IRQ number answers HC_ENOSYS (-3). */
+    if (hvc3(HC_VM_INJECT_IRQ_RETIRED, 1, 40, 0) != (u64)-3)
+        irqinj_fail("FAIL retired call accepted");
+    marker("retired call rejected");
 
     /* 15 is an SGI: the hypervisor must reject it with HC_EINVAL (-1). */
     if (inject(1, 15) != (u64)-1)

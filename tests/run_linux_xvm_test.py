@@ -158,14 +158,14 @@ def run(log):
             assert re.search(r"^hsm\s", q.command("cat /proc/modules"), re.M), \
                 f"hsm module not loaded in vm{vm}"
             if vm == 0:
-                expected = ("HSM: vm0 version 0.4\n"
+                expected = ("HSM: vm0 version 0.5\n"
                             "HSM: vm0 query self ok\n"
                             "HSM: vm0 query peer ok\n"
                             "HSM: vm0 pause/resume ok\n"
                             "HSM: vm0 negative ok\n"
                             "HSM: vm0 io_req start")
             else:
-                expected = ("HSM: vm1 version 0.4\n"
+                expected = ("HSM: vm1 version 0.5\n"
                             "HSM: vm1 query self ok\n"
                             "HSM: vm1 pause denied\n"
                             "HSM: vm1 negative ok\n"
@@ -195,6 +195,8 @@ def run(log):
         q.focus(0)
         assert q.command("/hsm_test 0 mem-teardown").strip() == \
             "HSM: vm0 mem-teardown ok"
+        # XL-010: the arch-neutral interrupt-line ioctl and the owner query.
+        assert q.command("/hsm_test 0 irqline").strip() == "HSM: vm0 irqline ok"
 
         # The consumer runs in VM0 while VM1 probes; stop it and check the
         # handled count, then return focus to VM1 for the poweroff below.

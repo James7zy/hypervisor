@@ -8,7 +8,7 @@
  * answer set of HC_VM_QUERY -- a plain guest may query exactly one vmid (its
  * own), the Service VM may query every existing one.
  *
- * Asserted per VM: HC_VERSION answers 0.4; the self query reports
+ * Asserted per VM: HC_VERSION answers 0.5 (XL-010); the self query reports
  * vmid/service/online as that VM's own; querying the other VM succeeds for
  * the Service VM and is refused with HC_EPERM for the guest; an unused id in
  * the vendor range answers HC_ENOSYS. HV-004 adds the pause/resume pair: the
@@ -150,7 +150,7 @@ void SVM_ENTRY _start(void)
      * puts it at vmid 0.
      */
     for (probe = 0; probe < PROBE_VMS; probe++) {
-        rc = (long)hvc2(HC_VM_QUERY, (unsigned long)probe, &x1);
+        rc = (long)hvc2(SVM_HC(HC_VM_QUERY), (unsigned long)probe, &x1);
         if (rc == HC_ENODEV)
             break;
         if (rc == HC_EPERM) {
@@ -175,7 +175,7 @@ void SVM_ENTRY _start(void)
     /* HC_VERSION: any VM, no arguments, x1 = major<<16 | minor. */
     mark(self);
     svm_puts("version ");
-    rc = (long)hvc2(HC_VERSION, 0UL, &x1);
+    rc = (long)hvc2(SVM_HC(HC_VERSION), 0UL, &x1);
     if (rc == 0L) {
         put_dec((x1 >> 16) & 0xFFFFUL);
         svm_puts(".");
@@ -188,11 +188,11 @@ void SVM_ENTRY _start(void)
     }
     expect(rc == 0L, "version rc");
     expect((x1 >> 16) == 0UL, "version major");
-    expect((x1 & 0xFFFFUL) == 4UL, "version minor");
+    expect((x1 & 0xFFFFUL) == 5UL, "version minor");
 
     /* Own word: vmid | is-service << 16 | online vCPUs << 17. */
     mark(self);
-    rc = (long)hvc2(HC_VM_QUERY, self, &x1);
+    rc = (long)hvc2(SVM_HC(HC_VM_QUERY), self, &x1);
     svm_puts("self vmid=");
     put_dec(x1 & 0xFFFFUL);
     svm_puts(" service=");
@@ -210,7 +210,7 @@ void SVM_ENTRY _start(void)
     peer = (self == 0UL) ? 1UL : 0UL;
     mark(self);
     svm_puts("query peer rc=");
-    rc = (long)hvc2(HC_VM_QUERY, peer, &x1);
+    rc = (long)hvc2(SVM_HC(HC_VM_QUERY), peer, &x1);
     put_sdec(rc);
     svm_puts("\n");
     expect(rc == (is_service ? 0L : HC_EPERM), "peer rc");
@@ -237,7 +237,7 @@ void SVM_ENTRY _start(void)
         /* Pausing someone else is the Service VM's privilege alone (F4). */
         mark(self);
         svm_puts("pause peer rc=");
-        rc = (long)hvc2(HC_VM_PAUSE, peer, &x1);
+        rc = (long)hvc2(SVM_HC(HC_VM_PAUSE), peer, &x1);
         put_sdec(rc);
         svm_puts("\n");
         expect(rc == HC_EPERM, "pause peer rc");
@@ -276,14 +276,14 @@ void SVM_ENTRY _start(void)
 
         mark(self);
         svm_puts("pause rc=");
-        rc = (long)hvc2(HC_VM_PAUSE, peer, &x1);
+        rc = (long)hvc2(SVM_HC(HC_VM_PAUSE), peer, &x1);
         put_sdec(rc);
         svm_puts("\n");
         expect(rc == 0L, "pause rc");
 
         mark(self);
         svm_puts("peer paused=");
-        rc = (long)hvc2(HC_VM_QUERY, peer, &x1);
+        rc = (long)hvc2(SVM_HC(HC_VM_QUERY), peer, &x1);
         put_dec(paused_bit(x1));
         svm_puts(" online=");
         put_dec((x1 >> 17) & 0x7FFFUL);
@@ -304,7 +304,7 @@ void SVM_ENTRY _start(void)
             unsigned long quiesced = 0UL;
 
             while (now() < deadline) {
-                rc = (long)hvc2(HC_VM_QUERY, peer, &x1);
+                rc = (long)hvc2(SVM_HC(HC_VM_QUERY), peer, &x1);
                 if (rc == 0L && quiesced_bit(x1)) {
                     quiesced = 1UL;
                     break;
@@ -321,14 +321,14 @@ void SVM_ENTRY _start(void)
 
         mark(self);
         svm_puts("resume rc=");
-        rc = (long)hvc2(HC_VM_RESUME, peer, &x1);
+        rc = (long)hvc2(SVM_HC(HC_VM_RESUME), peer, &x1);
         put_sdec(rc);
         svm_puts("\n");
         expect(rc == 0L, "resume rc");
 
         mark(self);
         svm_puts("peer paused after resume=");
-        rc = (long)hvc2(HC_VM_QUERY, peer, &x1);
+        rc = (long)hvc2(SVM_HC(HC_VM_QUERY), peer, &x1);
         put_dec(paused_bit(x1));
         svm_puts(" quiesced=");
         put_dec(quiesced_bit(x1));
@@ -340,7 +340,7 @@ void SVM_ENTRY _start(void)
         /* Already resumed: EBUSY (-5), not a silent OK. */
         mark(self);
         svm_puts("repeat resume rc=");
-        rc = (long)hvc2(HC_VM_RESUME, peer, &x1);
+        rc = (long)hvc2(SVM_HC(HC_VM_RESUME), peer, &x1);
         put_sdec(rc);
         svm_puts("\n");
         expect(rc == HC_EBUSY, "repeat resume rc");

@@ -149,7 +149,7 @@ void SVM_ENTRY _start(void)
     int probe;
 
     for (probe = 0; probe < PROBE_VMS; probe++) {
-        long rc = (long)hvc2(HC_VM_QUERY, (unsigned long)probe, &x1);
+        long rc = (long)hvc2(SVM_HC(HC_VM_QUERY), (unsigned long)probe, &x1);
 
         if (rc == HC_ENODEV)
             break;
@@ -209,7 +209,7 @@ void SVM_ENTRY _start(void)
     for (probe = 0; probe < PROBE_VMS; probe++) {
         if (probe == (int)self)
             continue;
-        if ((long)hvc2(HC_VM_QUERY, (unsigned long)probe, &x1) == 0L) {
+        if ((long)hvc2(SVM_HC(HC_VM_QUERY), (unsigned long)probe, &x1) == 0L) {
             peer = (unsigned long)probe;
             break;
         }
@@ -236,9 +236,9 @@ void SVM_ENTRY _start(void)
 #ifdef PAUSE_CONFIRM_FAULT
         /* Controlled red: self-pause is rejected (HC_EINVAL), so the guest
          * publishes PHASE_FAIL and the external oracle must fail. */
-        long rc = (long)hvc2(HC_VM_PAUSE, self, &x1);
+        long rc = (long)hvc2(SVM_HC(HC_VM_PAUSE), self, &x1);
 #else
-        long rc = (long)hvc2(HC_VM_PAUSE, peer, &x1);
+        long rc = (long)hvc2(SVM_HC(HC_VM_PAUSE), peer, &x1);
 #endif
         unsigned long deadline;
         int quiesced = 0;
@@ -252,7 +252,7 @@ void SVM_ENTRY _start(void)
         }
         deadline = now() + frq() * 2UL;
         while (now() < deadline) {
-            rc = (long)hvc2(HC_VM_QUERY, peer, &x1);
+            rc = (long)hvc2(SVM_HC(HC_VM_QUERY), peer, &x1);
             if (rc == 0L && (x1 & HC_VM_QUERY_EXEC_QUIESCED) != 0UL) {
                 quiesced = 1;
                 break;
@@ -276,7 +276,7 @@ void SVM_ENTRY _start(void)
     }
 
     {
-        long rc = (long)hvc2(HC_VM_RESUME, peer, &x1);
+        long rc = (long)hvc2(SVM_HC(HC_VM_RESUME), peer, &x1);
 
         expect(rc == 0L, "resume rc");
         if (rc != 0L) {

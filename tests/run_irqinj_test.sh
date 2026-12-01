@@ -49,6 +49,7 @@ wait_marker '[hv] console: VM1'
 printf 'e' >&3                       # enable now; the held SPI must arrive
 wait_marker 'IRQINJ VM1 irq 40/41/42 count=3 sgi1=1'
 wait_marker 'IRQINJ VM1 cpu1 irq 43/44 mask=3'
+wait_marker 'IRQINJ VM0 retired call rejected'
 wait_marker 'IRQINJ VM0 sgi rejected'
 wait_marker 'IRQINJ VM0 console line rejected'
 wait_marker 'IRQINJ VM0 owner 33 el2'

@@ -48,6 +48,32 @@ static int resume_vm(int fd, unsigned int vmid)
 /* HSM-004 subcommands. VM0 owns the control plane (pause/region/resume) and
  * VM1 only reads the mapped page, so the read-back proves the target's TLB
  * sees the new mapping. */
+/* XL-010: SET_IRQLINE pulses VM1's line 45 (unclaimed, Linux never
+ * enables it); its console line 33 belongs to the vuart and a bad op is
+ * refused; IRQ_OWNER reports EL2 as the owner of physical 33. */
+static int irqline_cmd(int fd)
+{
+    struct hv_hsm_irqline l = { .vmid = 1, .virq = 45,
+                                .op = HV_HSM_IRQLINE_PULSE };
+    struct hv_hsm_irq_owner o = { .irq = 33 };
+
+    if (ioctl(fd, HV_HSM_IOCTL_SET_IRQLINE, &l) < 0)
+        return -1;
+    l.virq = 33;
+    errno = 0;
+    if (ioctl(fd, HV_HSM_IOCTL_SET_IRQLINE, &l) >= 0 || errno != EINVAL)
+        return -1;
+    l.virq = 45;
+    l.op = 3;
+    errno = 0;
+    if (ioctl(fd, HV_HSM_IOCTL_SET_IRQLINE, &l) >= 0 || errno != EINVAL)
+        return -1;
+    if (ioctl(fd, HV_HSM_IOCTL_IRQ_OWNER, &o) < 0 || o.owner != 1)
+        return -1;
+    printf("HSM: vm0 irqline ok\n");
+    return 0;
+}
+
 static int mem_cmd(int fd, unsigned int self, int argc, char **argv)
 {
     const char *c = argv[2];
@@ -131,6 +157,13 @@ int main(int argc, char **argv)
         printf("HSM: vm0 io_req handled %lu\n", handled);
         close(fd);
         return 0;
+    }
+
+    if (argc > 2 && !strcmp(argv[2], "irqline")) {
+        int rc = irqline_cmd(fd);
+
+        close(fd);
+        return rc < 0 ? fail(vm, argv[2]) : 0;
     }
 
     /* HSM-004 subcommands run one step and return. */
