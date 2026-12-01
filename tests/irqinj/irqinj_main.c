@@ -1,7 +1,8 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
-/* HSM-005 guest-observable regression: the Service VM injects a virtual SPI
- * (INTID 40) into VM1 through HC_VM_INJECT_IRQ; VM1 enables it and counts the
- * handler. One vCPU per VM; the secondary is never started. */
+/* HSM-005 guest-observable regression: the Service VM injects virtual SPIs
+ * into VM1 through HC_VM_INJECT_IRQ; VM1 enables them and counts the handler.
+ * HV-042/ARM: VM1 also starts its vCPU1 and routes 43/44 there through
+ * GICD_IROUTER; VM0 never starts its secondary. */
 typedef unsigned int u32;
 typedef unsigned long u64;
 
@@ -12,6 +13,9 @@ typedef unsigned long u64;
 #define INJ_INTID 40U
 #define INJ_INTID_B 41U
 #define INJ_INTID_C 42U   /* HV-042/ARM: one more than the old depth-2 queue */
+#define CPU1_INTID   43U   /* routed to vCPU1 before it is injected */
+#define MOVED_INTID  44U   /* injected towards vCPU0, then rerouted to vCPU1 */
+#define PSCI_CPU_ON_64 0xC4000003UL
 #define SELF_SGI 1U
 #define HC_VM_INJECT_IRQ 0x87000400UL
 #define HC_INTID_QUERY   0x87000401UL
@@ -20,6 +24,7 @@ typedef unsigned long u64;
 #define WRITE(reg, v) __asm__ volatile("msr " #reg ", %0" :: "r"((u64)(v)) : "memory")
 
 static void w32(u64 a, u32 v) { __asm__ volatile("str %w0, [%1]" :: "r"(v), "r"(a) : "memory"); }
+static void __attribute__((unused)) w64(u64 a, u64 v) { __asm__ volatile("str %0, [%1]" :: "r"(v), "r"(a) : "memory"); }
 static void puts(const char *s) { while (*s) w32(UART, (u32)*s++); }
 static void decimal(u32 n)
 {
@@ -58,6 +63,8 @@ extern char irqinj_vectors[];
 static volatile u32 got;
 static volatile u32 sgis;
 static volatile u32 bad;
+static volatile u32 got1;      /* vCPU1: bit 0 = SPI 43, bit 1 = SPI 44 */
+static volatile u32 cpu1_up;
 
 static void irqinj_fail(const char *s)
 {
@@ -72,12 +79,18 @@ void irqinj_irq_handler(void)
 
     if (id == 1023U)
         return;
-    if (id == INJ_INTID || id == INJ_INTID_B || id == INJ_INTID_C)
+    if ((READ(mpidr_el1) & 0xffU) == 1U) {
+        if (id == CPU1_INTID || id == MOVED_INTID)
+            got1 |= 1U << (id - CPU1_INTID);
+        else
+            bad = 1000U + id;              /* vCPU1 took someone else's */
+    } else if (id == INJ_INTID || id == INJ_INTID_B || id == INJ_INTID_C) {
         got++;
-    else if (id == SELF_SGI)
+    } else if (id == SELF_SGI) {
         sgis++;
-    else
+    } else {
         bad = id;
+    }
     WRITE(icc_eoir1_el1, iar);
     __asm__ volatile("isb" ::: "memory");
 }
@@ -98,6 +111,35 @@ static long query_owner(u64 intid, u64 *owner)
     return (long)x0;
 }
 #endif
+
+#if IRQINJ_VM_ID == 1
+extern char irqinj_secondary[];
+
+static long cpu_on(u64 mpidr, u64 entry)
+{
+    register u64 x0 __asm__("x0") = PSCI_CPU_ON_64;
+    register u64 x1 __asm__("x1") = mpidr;
+    register u64 x2 __asm__("x2") = entry;
+    register u64 x3 __asm__("x3") = 0;
+
+    __asm__ volatile("hvc #0" : "+r"(x0), "+r"(x1), "+r"(x2), "+r"(x3) :: "memory");
+    return (long)x0;
+}
+#endif
+
+/* vCPU1 (only VM1 starts it): take Group 1 interrupts, then idle. */
+void irqinj_secondary_main(void)
+{
+    WRITE(vbar_el1, irqinj_vectors);
+    WRITE(icc_sre_el1, 7);
+    __asm__ volatile("isb" ::: "memory");
+    WRITE(icc_pmr_el1, 0xf0);
+    WRITE(icc_ctlr_el1, 0);
+    WRITE(icc_igrpen1_el1, 1);
+    __asm__ volatile("isb; msr daifclr, #2" ::: "memory");
+    cpu1_up = 1;
+    idle();
+}
 
 #if IRQINJ_VM_ID == 0
 static u64 inject(u64 vmid, u64 intid)
@@ -128,7 +170,8 @@ void irqinj_main(void)
     /* Wait for the runner: VM1 must be armed and its console quiet. */
     wait_char();
     if (inject(1, INJ_INTID) != 0 || inject(1, INJ_INTID_B) != 0 ||
-        inject(1, INJ_INTID_C) != 0)
+        inject(1, INJ_INTID_C) != 0 || inject(1, CPU1_INTID) != 0 ||
+        inject(1, MOVED_INTID) != 0)
         irqinj_fail("FAIL inject rc");
     /* Let VM1's handler print before this marker (shared console). */
     delay_ms(500);
@@ -163,8 +206,16 @@ void irqinj_main(void)
      * clear: an injected SPI must stay pending, not fire. */
     w32(GICD + 0x084, (1U << (INJ_INTID - 32U)) |
                       (1U << (INJ_INTID_B - 32U)) |
-                      (1U << (INJ_INTID_C - 32U)));        /* IGROUPR1 */
+                      (1U << (INJ_INTID_C - 32U)) |
+                      (1U << (CPU1_INTID - 32U)) |
+                      (1U << (MOVED_INTID - 32U)));        /* IGROUPR1 */
     w32(GICD + 0x400U + INJ_INTID, 0xA0);                 /* priority */
+    /* HV-042/ARM: vCPU1 up, and 43 routed to it (Aff0 = 1) before VM0
+     * injects; 44 keeps the reset route (vCPU0) until 'e'. */
+    if (cpu_on(1, (u64)irqinj_secondary) != 0)
+        irqinj_fail("FAIL cpu_on");
+    while (cpu1_up == 0) { }
+    w64(GICD + 0x6000U + CPU1_INTID * 8U, 1U);            /* IROUTER */
     WRITE(icc_igrpen1_el1, 1);
     __asm__ volatile("isb; msr daifclr, #2" ::: "memory");
     marker("masked");
@@ -176,24 +227,30 @@ void irqinj_main(void)
      * self-SGI is one more than the three list registers they share -- then
      * unmask and expect every one of them. */
     __asm__ volatile("msr daifset, #2; isb" ::: "memory");
+    w64(GICD + 0x6000U + MOVED_INTID * 8U, 1U);           /* reroute pending 44 */
     w32(GICR + SGI_FRAME + 0x080, 1U << SELF_SGI);         /* IGROUPR0 */
     w32(GICR + SGI_FRAME + 0x100, 1U << SELF_SGI);         /* ISENABLER0 */
     w32(GICD + 0x104, (1U << (INJ_INTID - 32U)) |
                       (1U << (INJ_INTID_B - 32U)) |
-                      (1U << (INJ_INTID_C - 32U)));        /* ISENABLER1 */
+                      (1U << (INJ_INTID_C - 32U)) |
+                      (1U << (CPU1_INTID - 32U)) |
+                      (1U << (MOVED_INTID - 32U)));        /* ISENABLER1 */
     WRITE(icc_sgi1r_el1, ((u64)SELF_SGI << 24) | 1U);      /* to vCPU0 = self */
     __asm__ volatile("isb; msr daifclr, #2" ::: "memory");
 
-    for (u64 spin = 0; spin < 2000000000UL && (got < 3 || sgis < 1) && bad == 0;
+    for (u64 spin = 0;
+         spin < 2000000000UL && (got < 3 || sgis < 1 || got1 != 3U) && bad == 0;
          spin++)
         __asm__ volatile("" ::: "memory");
     if (bad != 0)
         irqinj_fail("FAIL unexpected intid");
-    if (got < 3 || sgis < 1) {
+    if (got < 3 || sgis < 1 || got1 != 3U) {
         puts("IRQINJ VM1 got=");
         decimal(got);
         puts(" sgi=");
         decimal(sgis);
+        puts(" cpu1=");
+        decimal(got1);
         puts(" bad=");
         decimal(bad);
         puts("\n");
@@ -203,6 +260,9 @@ void irqinj_main(void)
     decimal(got);
     puts(" sgi1=");
     decimal(sgis);
+    puts("\n");
+    puts("IRQINJ VM1 cpu1 irq 43/44 mask=");
+    decimal(got1);
     puts("\n");
 #endif
     idle();
