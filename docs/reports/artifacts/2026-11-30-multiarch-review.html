@@ -1,0 +1,1515 @@
+<!DOCTYPE html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Hyper 多架构（ARM64 主线 + AMD SVM/NPT）架构与研发计划审查</title>
+<style>
+body{font-family:system-ui,"Noto Sans CJK SC","PingFang SC",sans-serif;line-height:1.6;max-width:1200px;margin:2em auto;padding:0 1.5em;color:#1f2328;background:#fff}
+h1,h2,h3{border-bottom:1px solid #d0d7de;padding-bottom:.3em}
+table{border-collapse:collapse;margin:1em 0;display:block;overflow-x:auto;font-size:.92em}
+th,td{border:1px solid #d0d7de;padding:6px 10px;vertical-align:top}
+th{background:#f6f8fa} tr:nth-child(even) td{background:#fbfcfd}
+code{background:#f6f8fa;padding:.1em .35em;border-radius:4px;font-size:.9em}
+pre{background:#f6f8fa;padding:1em;overflow-x:auto;border-radius:6px}
+pre code{background:none;padding:0}
+pre.mermaid{background:#fff;text-align:center}
+blockquote{border-left:4px solid #d0d7de;margin:0;padding:0 1em;color:#59636e}
+</style></head><body>
+<h1 id="hyper-arm64-amd-svmnpt">Hyper 多架构（ARM64 主线 + AMD SVM/NPT）架构与研发计划审查</h1>
+<blockquote>
+<p><strong>日期</strong>：2026-11-30。
+<strong>审查对象</strong>：</p>
+<ul>
+<li>Linear 项目 <a href="https://linear.app/jamestam/project/hyper-4cbc13150332">Hyper (P-H-3)</a>：8 个里程碑，86 张票；文档<a href="https://linear.app/jamestam/document/hyper-开发任务地图按-acrn-hld-对照-b5a5c428489f">《开发任务地图》</a>。</li>
+<li>仓库 HEAD <code>761f31a</code>（= <code>dev</code>）。</li>
+</ul>
+<p><strong>只读</strong>：没有修改 Linear，也没有修改仓库。</p>
+</blockquote>
+<p><strong>证据标记</strong>：</p>
+<ul>
+<li><strong>[事实]</strong>：本次直接读到的代码或 Linear 数据。</li>
+<li><strong>[推断]</strong>：由事实推出的结论。</li>
+<li><strong>[假设]</strong>：硬件或规范层面的论断，依据 AMD APM / ARM ARM 的记忆，本次没有逐条核对原文。</li>
+<li><strong>[建议]</strong>：审查意见。</li>
+</ul>
+<p><strong>范围口径</strong>：本次的需求是“ARM64 主线，AMD SVM/NPT 第二，Intel VMX 不阻断”。上一轮对话里提到的 RISC-V 不在这次需求里，所以下文不讨论。上一轮“第二架构先做 RISC-V”的建议<strong>撤回</strong>，以本文“AMD 第二”为准。如果 RISC-V 仍然是目标，需要另外确认。</p>
+<p><strong>未做</strong>：</p>
+<ul>
+<li>没有运行 <code>make test</code>、<code>make host-test</code>、<code>make test-x86-stub</code>。</li>
+<li>下文对 AMD 的适配性判断都是<strong>接口层面的纸面分析</strong>，不是功能验证。仓库里没有任何 SVM 代码。</li>
+</ul>
+<hr />
+<h2 id="0">0. 现状还原</h2>
+<h3 id="01-linear">0.1 Linear 实际结构 [事实]</h3>
+<p><strong>组织方式</strong>：</p>
+<ul>
+<li>1 个项目，8 个里程碑，按 ACRN HLD 章节划分。</li>
+<li>执行顺序看标签：H1 → H2 → S1 → D1，尾部是 H3 / S2 / D2。</li>
+<li>子票只有 1 张：H-174 挂在 H-115 下面。</li>
+</ul>
+<p><strong>状态分布（86 张）</strong>：21 Done，1 In Progress（<a href="https://linear.app/jamestam/issue/H-142">H-142</a> HV-019），9 Todo，55 Backlog。</p>
+<p><strong>和多架构相关的票</strong>：</p>
+<ul>
+<li>只有 <a href="https://linear.app/jamestam/issue/H-177">H-177</a>「ARCH: ISA 编码移出 common/」，已 Done。</li>
+<li><strong>没有任何 x86、AMD、SVM 的票。</strong> 搜索 “x86”“AMD” 命中的都是正文里顺带提到的文字。</li>
+<li>项目里没有“多架构”的里程碑、标签或 ADR 任务。</li>
+</ul>
+<p><strong>H1 的 8 张票（H-107/109/123/124/125/127/128/129）</strong>：</p>
+<ul>
+<li>11-29 在 7 分钟内被批量从 In Progress 改回 Todo，没有评论说明原因。</li>
+<li>评论里写的却都是“受限切片已交付，余量待做”。</li>
+</ul>
+<p><strong>验收标准</strong>：86 张票里只有 <a href="https://linear.app/jamestam/issue/H-180">H-180</a> 写了。</p>
+<p><strong>依赖关系</strong>：</p>
+<ul>
+<li>大多只写在正文里，没有挂成 relation。</li>
+<li>已挂的 relation 有方向错的：H-125 被 H-131 阻塞。</li>
+<li>也有过时的：H-139 已 Done，却还挂着被 H-125 阻塞。</li>
+</ul>
+<h3 id="02">0.2 已实现、开发中、未开发、只有接口</h3>
+<table>
+<thead>
+<tr>
+<th>类别</th>
+<th>内容</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>已实现（ARM64，QEMU virt）[事实]</strong></td>
+<td>EL2 启动与 Stage-1；4 个 pCPU 的 SMP（TPIDR_EL2 per-cpu）；2 个 VM × 2 个 vCPU；每 pCPU 一个 RR 队列 + 10 ms 抢占；vPSCI；Stage-2（64 页表池，4K/2M/1G，静态 VMID）；GICv3 + vGIC（4 个 LR 固定角色）；vtimer 硬件转发 + CNTHP 多路复用；ESR 表分发；MMIO 总线 + ISV=0 取指解码；io_req 页（ACRN 布局）；hypercall ABI v0.4；out-of-tree HSM 内核模块（11 个 ioctl，轮询）；EL2 console 和 shell</td>
+</tr>
+<tr>
+<td><strong>开发中</strong></td>
+<td>HV-019 PTDEV（阶段二：物理 GICD 配置、ASSIGN、IROUTER）</td>
+</tr>
+<tr>
+<td><strong>未开发</strong></td>
+<td>VM 动态 create/destroy；用户态 DM（<code>devicemodel/</code> 只有 <code>.gitkeep</code>）；virtio 后端；PCIe 与直通；SMMU；RK3588；trace</td>
+</tr>
+<tr>
+<td><strong>只有接口（x86）[事实]</strong></td>
+<td><code>hypervisor/arch/x86/</code>：<code>stub/hooks.c</code> 是 21 个空钩子；<code>include/arch/{vm,percpu,spinlock}.h</code> 是占位结构；<code>board/stub</code> 链接的是 PL011。用途只有一个：让 <code>make test-x86-stub</code> <strong>链接</strong>通过，代码<strong>从来不运行</strong>。<strong>不能把它当成“AMD 已支持”。</strong></td>
+</tr>
+</tbody>
+</table>
+<hr />
+<h2 id="1">1. 总体评价</h2>
+<table>
+<thead>
+<tr>
+<th>维度</th>
+<th>分</th>
+<th>依据</th>
+<th>证据充分度</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>架构合理性</td>
+<td>7</td>
+<td><strong>加分</strong>：ARM 侧选型正确；ADR 纪律好；调度、vcpu_state、pause 这些通用核心确实架构无关。<strong>扣分</strong>：固定角色 LR、全局 MMIO 总线、io_req 无 upcall；4 个隔离缺陷（见上一份报告）。</td>
+<td>高（读过代码）</td>
+</tr>
+<tr>
+<td>多架构扩展性</td>
+<td>5</td>
+<td><strong>加分</strong>：ADR-0015 边界加脚本检查；不提供 weak 默认实现，链接期就能发现漏掉的钩子；ISA 编码规则；host-test 有 fake 钩子。<strong>扣分</strong>：ARM 语义漏进了<strong>公共 ABI</strong>（hypercall ID、SPI INTID）和<strong>通用结构</strong>（<code>io_wait.rt</code>、<code>vcpu_stats</code> 按 ESR.EC 分类、<code>spi_q</code>、<code>intid_owner</code>、<code>vm_config.vmid</code>）；x86 的设计参照全是 Intel VMX（<code>vmcs_pa</code>、“VMX preemption timer”、钩子表只有 VMX 列），对 AMD 零分析；缺通用 timer 队列、通用 virq 核心、PIO/MSR 路径和 <code>vm_arch</code>。</td>
+<td>高（读过头文件与 stub）</td>
+</tr>
+<tr>
+<td>需求完整性</td>
+<td>5</td>
+<td>ARM 的 HLD 覆盖很全；多架构相关票为零；隔离缺陷、upcall、virq 核心都没有票。</td>
+<td>高</td>
+</tr>
+<tr>
+<td>任务拆解</td>
+<td>4</td>
+<td>票是“功能清单”而不是交付单元；没有验收标准；混装；切片只在评论里。</td>
+<td>高</td>
+</tr>
+<tr>
+<td>研发顺序</td>
+<td>5</td>
+<td>按依赖波次切的思路对，但实际执行与声明相反（H1 没收口，S1 已经在它上面施工）。</td>
+<td>高</td>
+</tr>
+<tr>
+<td>依赖关系</td>
+<td>3</td>
+<td>relation 缺失，或方向错、或过时。</td>
+<td>高</td>
+</tr>
+<tr>
+<td>可测试性</td>
+<td>6</td>
+<td><strong>加分</strong>：host-test 18 个文件，其中 sched/hypercall 有记录调用的 fake 钩子；28 个 QEMU 目标；x86 stub 链接检查已在 <code>make test</code> 里。<strong>扣分</strong>：钩子没有<strong>语义</strong>契约测试；没有 AMD 测试规划；没有 CI、压力测试、性能测试。</td>
+<td>高</td>
+</tr>
+<tr>
+<td>工程风险</td>
+<td>5</td>
+<td>公共 ABI 即将在 XL-005 冻结，ARM 语义一旦冻结，三层都要返工；Intel 偏置的设计文档会把 AMD 实现引偏；没有 AMD 可行性验证。</td>
+<td>中（AMD 部分是纸面分析）</td>
+</tr>
+</tbody>
+</table>
+<hr />
+<h2 id="2-acrn-arm64-amd">2. 多架构适配矩阵（ACRN → 通用核心 → ARM64 → AMD）</h2>
+<table>
+<thead>
+<tr>
+<th>子系统</th>
+<th>ACRN 设计</th>
+<th>通用抽象（应有 / 现有）</th>
+<th>ARM64 实现（现状）</th>
+<th>AMD 实现规划 [假设：依据 APM Vol.2]</th>
+<th>Linear 覆盖</th>
+<th>风险</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Boot、CPU 初始化、SMP</td>
+<td>multiboot/UEFI，<code>init_pcpu_pre/post</code>，INIT-SIPI 拉起 AP</td>
+<td>现有：<code>cpu_arch_init/power_on/halt</code>、<code>percpu</code>、<code>secondary_main</code> 契约 [事实]</td>
+<td>head.S，TF-A PSCI 拉起从核</td>
+<td>进入长模式；EFER.SVME；每 CPU 设 VM_HSAVE_PA；低于 1 MiB 的 INIT-SIPI trampoline；能力探测（CPUID 8000_000A：NPT、NRIPS、DecodeAssists、AVIC、NASID）</td>
+<td>只有 ARM（HV-001 ✅）</td>
+<td>低。钩子形状可用；<code>cpu_arch_power_on</code> 返回“固件状态”在 x86 上无意义，但无害</td>
+</tr>
+<tr>
+<td>VM/vCPU 生命周期</td>
+<td><code>vm_state</code>、create/start/pause/reset/destroy</td>
+<td>现有：<code>vcpu_state</code>、pause epoch，都是通用的 [事实]。<strong>缺</strong>：VM 级状态机、<code>vm_arch</code> 成员、<code>*_arch_destroy</code></td>
+<td>只有静态 VM；不能 destroy/reset</td>
+<td>VMCB、NPT、ASID 的分配与回收</td>
+<td>HV-004 ⚪（只有 ARM 视角）</td>
+<td>中。各 arch 的 per-VM 状态目前都是 <code>[NR_VMS]</code> 静态数组，按 <code>m-&gt;id</code> 索引 [事实]，动态生命周期时两个 arch 都要改</td>
+</tr>
+<tr>
+<td>CPU 上下文与 Entry/Exit</td>
+<td>VMCS + 软件补齐，<code>vcpu_thread</code> 循环</td>
+<td>现有：load/resume/put/block/run 五个钩子，以 <code>launched</code> 区分首次启动与恢复 [事实]。整体形状对 SVM 可用</td>
+<td>软件保存 18 个 EL1 sysreg、eager FP、vGIC；异常向量 unwind 回 <code>sched_loop</code></td>
+<td><code>vcpu_arch_run</code> 内部循环执行 VMRUN；guest 状态大多在 VMCB；put/resume 做 VMSAVE/VMLOAD 和 XSAVE；clean bits</td>
+<td>HV-002 ✅（ARM）</td>
+<td>低到中。钩子注释写的是 ARM 语义（<code>SCTLR_EL1=0</code>），要改成中性的契约描述</td>
+</tr>
+<tr>
+<td>异常、Trap、事件注入</td>
+<td>exit reason 表、<code>vcpu_inject_*</code></td>
+<td>现有：exit 解码完全在 arch 内 ✔。<strong>泄漏</strong>：<code>common/vm/vcpu_stats.c</code> 解码 ESR_EL2.EC [事实]，违反 ADR-0015 的 ISA 规则</td>
+<td>ESR.EC 分发；未处理的 exit park vCPU；SError panic pCPU</td>
+<td>EXITCODE 表；EVENTINJ 注入异常和中断；#VMEXIT(INTR) 后 STGI 处理物理中断</td>
+<td>无</td>
+<td>低。统计分桶移进 arch 即可</td>
+</tr>
+<tr>
+<td>物理内存管理</td>
+<td>静态分区；<code>hv_memory</code> + <code>mmu</code> 页池</td>
+<td><strong>缺通用</strong>：页分配器、内存区所有权登记（现在 64 页池在 arm64 内）[事实]</td>
+<td><code>s2_table</code> 位图池</td>
+<td>同一个分配器；NPT 根表 4K；AMD-Vi 页表格式与 NPT 不同 [假设] → 需要一份通用的“映射登记”向两边重放</td>
+<td>HV-011 ⚪</td>
+<td>中。P2 动态 VM 时必须抽出来</td>
+</tr>
+<tr>
+<td>Guest 地址转换</td>
+<td>EPT，<code>ept_add/del/modify_mr</code>，VPID</td>
+<td>现有：<code>vm_arch_mem_region(op, ipa, pa, len, ro)</code> 和 <code>vm_arch_gpa2hpa</code> [事实]。TLB 失效封装在 arch 内 ✔；运行期修改要求目标 VM 已暂停且执行已确认（通用层强制）[事实] ✔</td>
+<td>Stage-2，TLBI 广播，静态 VMID</td>
+<td>NPT（legacy x86 PTE 格式）；ASID 每 pCPU 分配；通过 VMCB TLB_CONTROL 在下次 VMRUN 时生效；暂停前提让“下次 entry 前失效”就足够</td>
+<td>HV-011/012 ⚪</td>
+<td>中。属性只有 <code>read_only</code> 一位，缺 X/NX 和内存类型；<code>vm_config.vmid</code> 是 ARM 概念</td>
+</tr>
+<tr>
+<td>中断控制器与虚拟中断</td>
+<td>vLAPIC、vIOAPIC、vPIC、posted interrupt；HSM 用 <code>set_irqline</code> / <code>inject_msi</code></td>
+<td><strong>缺通用 virq 核心</strong>。现有两个注入钩子：<code>vcpu_arch_inject_irq(v, irq)</code>（注释：仅 SPI）和 <code>vm_arch_inject_irq(m, intid)</code>（注释：SPI 投给 vCPU0）[事实]；<code>spi_q</code>、<code>intid_owner</code> 是 GIC 形状却放在 common/ [事实]</td>
+<td>4 个 LR 固定角色；单 SPI 槽；HW=1 的 vtimer</td>
+<td>软件 vLAPIC（IRR/ISR/TPR）+ VMCB V_IRQ / EVENTINJ；vIOAPIC（引脚、电平、RTE）；MSI 地址/数据；后续 AVIC</td>
+<td>HV-015~019（ARM）</td>
+<td><strong>高</strong>。注入语义已经写进公共 ABI（<code>HC_VM_INJECT_IRQ</code> = SPI INTID），且横跨 HV、HSM、DM 三层</td>
+</tr>
+<tr>
+<td>Timer 与虚拟时间</td>
+<td><code>hv_timer</code> 通用队列 + vLAPIC timer 模拟 + TSC offset</td>
+<td>现有：只有 <code>cpu_arch_timer_tick_arm()</code>（时间片）[事实]。被阻塞 vCPU 的唤醒 deadline 放在 <code>arch/arm64/timer/vtimer.c</code> 的 <code>tick_deadline[]</code> 里 [事实]</td>
+<td>CNTV 直通 + HW 转发；CNTHP 统一编程 min(quantum, 唤醒)</td>
+<td><strong>没有</strong>硬件转发的 guest timer；LAPIC timer / TSC deadline 必须软件模拟，需要通用 deadline 队列；VMCB TSC_OFFSET 对应 CNTVOFF；<strong>AMD 没有 VMX preemption timer</strong> [假设]</td>
+<td>HV-007 ✅（ARM）</td>
+<td><strong>高</strong>。ARM 的设计让 timer 几乎不经过 hypervisor，AMD 正好相反，通用层缺这块</td>
+</tr>
+<tr>
+<td>vCPU 调度</td>
+<td>noop / BVT / IORR，sched_object</td>
+<td>现有：<code>sched_loop</code>、RR 队列、pause 安全点，完全通用 [事实] ✔</td>
+<td>同左</td>
+<td>直接复用；idle 契约需要 <code>sti; hlt</code> 的原子语义（现在注释写的是 ARM 的“屏蔽中断下 WFI”）[事实]</td>
+<td>HV-003 ✅</td>
+<td>低。改写契约描述即可</td>
+</tr>
+<tr>
+<td>MMIO、PIO 与指令模拟</td>
+<td><code>io_emul</code>：PIO + MMIO + PCI cfg；<code>instr_emul.c</code>（x86 解码）</td>
+<td>现有：<code>mmio_bus</code> 是通用的，但<strong>全局</strong>（不分 VM），最多 8 项 [事实]；io_req 的 <code>type</code> 和 64 B union 能容纳 PIO/PCI [事实] ✔。<strong>泄漏</strong>：<code>struct vcpu.io_wait.rt</code>（“31 = zero register”）[事实]。<strong>缺</strong>：PIO 总线、MSR 表</td>
+<td>ESR ISV 解码 + ISV=0 取指（依赖 EL2 恒等映射全部 guest RAM）</td>
+<td>IOIO intercept 走 PIO 总线；MMIO 走 NPF，取指加完整 x86 解码（<strong>复用 ACRN <code>instr_emul.c</code></strong>，需要 guest 页表遍历）；DecodeAssists 提供指令字节；NRIPS 提供下一条 RIP</td>
+<td>HV-023/024/025 ✅（ARM）</td>
+<td>中到高。x86 的 vUART 16550 在 0x3F8 是 PIO，没有 PIO 路径连 console 都接不上</td>
+</tr>
+<tr>
+<td>Hypercall 与管理接口</td>
+<td>VMCALL，<code>hcall</code> 表，只允许 Service VM</td>
+<td>现有：表驱动，调用者身份取自当前 vCPU ✔。<strong>泄漏</strong>：<code>include/hypercall.h</code> 写死 SMCCC vendor 基址 <code>0x87000000</code> [事实]</td>
+<td>HVC + SMCCC</td>
+<td>VMMCALL，rax 放 ID，参数放 rdi/rsi/rdx…</td>
+<td>HV-005 ✅、XL-005 ⏸</td>
+<td><strong>高</strong>（ABI 冻结前要改）</td>
+</tr>
+<tr>
+<td>PCIe、设备模拟、直通</td>
+<td>vPCI、vdev ops、<code>ptdev</code>、MSI 重映射</td>
+<td>未开始。DM 侧应当“后端与传输层分离”</td>
+<td>无</td>
+<td>PCI 是 x86 的一等公民；virtio-pci；vIOAPIC/MSI；配置空间走 0xCF8/0xCFC（PIO）或 ECAM</td>
+<td>DM-012、HV-027/037 ⏸</td>
+<td>中。ADR-0011 的 virtio-mmio 不适用 x86</td>
+</tr>
+<tr>
+<td>IOMMU 与 DMA 隔离</td>
+<td>VT-d：DMAR 解析、域、中断重映射</td>
+<td><strong>没有任何钩子</strong></td>
+<td>无（HV-028 待确认）</td>
+<td>AMD-Vi：IVRS 解析、Device Table、I/O 页表、中断重映射表</td>
+<td>HV-028（只写 SMMU）</td>
+<td>中。接口设计应该在 P3 一次做对</td>
+</tr>
+<tr>
+<td>Service VM 与 DM</td>
+<td>SOS + HSM + acrn-dm</td>
+<td>HSM 是 out-of-tree Linux 模块；<strong>hypercall 指令直接写在模块里</strong>（推断：ARM 用 HVC）</td>
+<td>轮询型 HSM</td>
+<td>HSM 需要 VMMCALL 版本；DM 复用 ACRN（PCI 形状，正适合 x86）</td>
+<td>HSM/DM 系列</td>
+<td>中</td>
+</tr>
+<tr>
+<td>VM 资源管理与隔离</td>
+<td>静态分区、FFI</td>
+<td><code>vm_config</code> 包含 <code>vmid</code>、<code>vuart_irq</code>（INTID）、<code>bootinfo_ipa</code>（已中性化）[事实]</td>
+<td>静态表；设备区恒等映射给所有 VM（缺陷）</td>
+<td>x86 的静态 VM 需要 hypervisor 生成 e820、ACPI、boot_params（<strong>复用 ACRN <code>ve820.c</code>/<code>vacpi.c</code></strong>）</td>
+<td>XL-001/003 ⚪</td>
+<td>中</td>
+</tr>
+<tr>
+<td>安全、日志、调试</td>
+<td>sbuf、acrntrace、shell、vUART</td>
+<td>现有：console 和 shell 通用；stats 通用但带 EC 分桶</td>
+<td>PL011 归 EL2</td>
+<td>16550（PIO）驱动</td>
+<td>HV-022/030/032</td>
+<td>低</td>
+</tr>
+<tr>
+<td>构建、测试、CI</td>
+<td>Kconfig，config tool</td>
+<td>Kconfig + <code>ARCH=</code>；<code>test-x86-stub</code> 链接检查 [事实]</td>
+<td>完整</td>
+<td>需要 x86 交叉编译器与 QEMU-x86 / 嵌套 SVM 的 gate</td>
+<td>无</td>
+<td>中。没有 CI</td>
+</tr>
+</tbody>
+</table>
+<p><strong>ACRN 可以继承的</strong>：</p>
+<ul>
+<li>VM 生命周期与 hypercall 的语义。</li>
+<li>io_req 页及 HSM/DM 的分工。</li>
+<li><code>hv_timer</code> 通用 deadline 队列。</li>
+<li>静态分区与 FFI 思想。</li>
+<li>x86 设备侧代码：<code>vlapic</code>（软件路径）、<code>vioapic</code>、<code>vpic</code>、<code>instr_emul</code>、<code>ve820</code>、<code>vacpi</code>、vPCI。</li>
+</ul>
+<p><strong>ACRN 不能继承的</strong>：</p>
+<ul>
+<li>ACRN <strong>只支持 Intel VT-x</strong>，VMX、EPT、VT-d、posted interrupt 都与 AMD 无关 [事实，指 ACRN 上游现状]。</li>
+<li>对 AMD 的复用只在“设备模拟层”，<strong>不在 VM-entry 层</strong>。</li>
+</ul>
+<hr />
+<h2 id="3-hook">3. Hook 专项审查</h2>
+<p><strong>整体判断 [推断]</strong>：</p>
+<ul>
+<li><strong>调用骨架</strong>适合 SVM：通用层按 vCPU 状态驱动 load/resume/put/run，exit 解码完全由 arch 负责，没有通用的 exit-reason 抽象。这一点做对了。</li>
+<li><strong>语义层</strong>有三类问题：
+  1. ARM 语义漏进了钩子契约，以及通用结构和公共 ABI。
+  2. 缺少 AMD 必需的通用件：timer 队列、virq 核心、PIO/MSR、<code>vm_arch</code>、destroy。
+  3. x86 侧的设计参照是 Intel VMX，不是 AMD。</li>
+</ul>
+<p><strong>选择机制</strong>：</p>
+<ul>
+<li>现在是编译期链接，没有 weak 默认实现、没有运行期 ops。<strong>这是对的，应该保持。</strong></li>
+<li>只有一个场景值得用运行期 ops：同一个 x86 镜像要同时支持 SVM 和 VMX（KVM <code>kvm_x86_ops</code> 的理由）。本项目“Intel 不交付”，所以建议 x86 内部用 <code>CONFIG_X86_SVM</code> 在编译期二选一，目录分成 <code>arch/x86/{svm,vmx?}</code> 和共享的 <code>arch/x86/</code>（LAPIC、IOAPIC、instr_emul、boot、CPUID、MSR）。这样 Intel 以后可以并列加入，不会被阻断。</li>
+</ul>
+<table>
+<thead>
+<tr>
+<th>接口 / Hook</th>
+<th>当前语义（代码与注释）[事实]</th>
+<th>ARM64 适配性</th>
+<th>AMD 适配性 [假设]</th>
+<th>存在问题</th>
+<th>修改建议</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>cpu_arch_init()</code></td>
+<td>启动 pCPU 上的一次性 arch 初始化</td>
+<td>✔</td>
+<td>✔（SVM 使能、HSAVE、能力探测都可以放进去，不满足就 fail-fast）</td>
+<td>能力探测没有约定；从核的初始化在 arch 的 secondary 入口里（对称，可接受）</td>
+<td>不加通用 capability 接口（YAGNI）；在契约里写明“缺必需能力就停在启动阶段”</td>
+</tr>
+<tr>
+<td><code>cpu_arch_power_on(pcpu)</code></td>
+<td>返回“arch 相关的固件状态”</td>
+<td>✔（PSCI）</td>
+<td>✔（INIT-SIPI，返回值只有 0 或 -1）</td>
+<td>无大问题</td>
+<td>保持</td>
+</tr>
+<tr>
+<td><code>cpu_arch_idle()</code> + <code>irq_enable/disable</code></td>
+<td>“屏蔽 IRQ 下等待一次”，注释写的是 DSB/WFI，并明确说“不是 masked-HLT 契约”</td>
+<td>✔</td>
+<td>可以实现，但必须写成 <code>sti; hlt</code>（STI 阴影期保证原子性），中断会在钩子内部被处理</td>
+<td>契约是 ARM 的表述</td>
+<td>改写为中性契约：“原子地开中断并等待；返回时 IRQ 处于屏蔽状态；pending 的 kick 不丢”。sched_test 的 fake 已经覆盖了调用顺序</td>
+</tr>
+<tr>
+<td><code>cpu_arch_kick(pcpu)</code></td>
+<td>异步通知，要求请求的写入在通知前可见</td>
+<td>✔（DSB + SGI）</td>
+<td>✔（IPI，x86 TSO 下自然满足）</td>
+<td>—</td>
+<td>保持</td>
+</tr>
+<tr>
+<td><code>cpu_arch_timer_tick_arm()</code></td>
+<td>设置下一个时间片；注释写“x86 = VMX preemption timer”</td>
+<td>✔</td>
+<td>只能用 LAPIC TSC-deadline timer，<strong>AMD 没有 preemption timer</strong>；还要和 vLAPIC timer 模拟、被阻塞 vCPU 的唤醒共用同一个硬件 timer</td>
+<td>① 名字里的 <code>_arm</code> 读起来像“ARM 专用”；② Intel 偏置；③ 唤醒 deadline 藏在 arm64 的 vtimer 里，AMD 没有对应件</td>
+<td>ADR：通用 <code>hv_timer</code> deadline 队列（参照 ACRN <code>timer.c</code>），arch 只提供 <code>now()</code> 和 <code>program(deadline)</code>。<strong>现在只出设计，A2 再实现</strong>。改名为 <code>cpu_arch_quantum_arm</code> 或并入 <code>hv_timer</code></td>
+</tr>
+<tr>
+<td><code>cpu_arch_this_percpu()</code> / <code>set</code></td>
+<td>内联；asm 在偏移 0 读 <code>cur_vcpu</code></td>
+<td>✔ TPIDR_EL2</td>
+<td>✔ GS base</td>
+<td><code>struct percpu</code> 没有 arch 扩展槽（arch 用静态数组，可接受）</td>
+<td>保持</td>
+</tr>
+<tr>
+<td><code>vm_arch_init(m)</code></td>
+<td>“二级页表及其标识”</td>
+<td>✔</td>
+<td>✔（NPT 根、ASID）</td>
+<td>标识来自 <code>vm_config.vmid</code>（ARM 概念）；没有 <code>vm_arch</code> 成员；<strong>没有 destroy</strong></td>
+<td>和 NEW-B1 一起：给 <code>struct vm</code> 加 <code>struct vm_arch arch;</code>，加 <code>vm_arch_destroy</code>；VMID/ASID 由 arch 自己分配，从 <code>vm_config</code> 里删掉 <code>vmid</code></td>
+</tr>
+<tr>
+<td><code>vm_arch_devices_init()</code></td>
+<td>一次性为所有 VM 注册中断控制器到<strong>全局</strong> MMIO 总线</td>
+<td>✔</td>
+<td>✗ 不够：x2APIC 走 MSR，PIC/PIT/16550 走 PIO，IOAPIC 走 MMIO；而且每个 VM 的设备集合可能不同</td>
+<td>全局总线、单入口</td>
+<td>总线改成<strong>每 VM 一个</strong>（ARM P2 本来就需要）；PIO/MSR 到 AMD 阶段再加，<strong>不提前写</strong></td>
+</tr>
+<tr>
+<td><code>vcpu_arch_reset(v, cfg)</code></td>
+<td>boot 协议寄存器、虚拟化控制、vGIC</td>
+<td>✔（x0=DTB，PC=entry）</td>
+<td>✔（VMCB 初始化；32 位 boot 协议 + boot_params，或 real mode）</td>
+<td>首次启动与 CPU_ON / SIPI 的二次启动，入口语义不同（arch 自己处理）</td>
+<td>保持；契约补上“只负责 vCPU 状态，guest 平台描述（DTB、e820、ACPI）由谁生成”</td>
+</tr>
+<tr>
+<td><code>vcpu_arch_load / resume / put / block</code></td>
+<td>首次装载、恢复、切走保存、阻塞点保存；注释含 <code>SCTLR_EL1=0</code> 和“物理 timer 保持 armed”</td>
+<td>✔</td>
+<td>✔（VMCB 指针、VMLOAD/VMSAVE、XSAVE、ASID 选择）；block 的“唤醒源”在 AMD 上是软件 timer</td>
+<td>契约用 ARM 语言描述；block 依赖 timer 设计</td>
+<td>契约改写为中性表述（“使 v 的 guest 可见状态在本 pCPU 生效 / 从本 pCPU 撤下”）；sched_test 已覆盖调用顺序，<strong>保持</strong></td>
+</tr>
+<tr>
+<td><code>vcpu_arch_run(v)</code></td>
+<td>进入 guest，在需要调用者处理的 exit 时返回</td>
+<td>✔（异常 unwind）</td>
+<td>✔（天然适合 VMRUN 循环）</td>
+<td>返回原因靠 vCPU 状态隐式表达，没有写成文档</td>
+<td>在契约里列出返回条件：yield / block / block_io / park / preempt / pause</td>
+</tr>
+<tr>
+<td><code>vcpu_arch_inject_irq(v, irq)</code></td>
+<td>“只支持 SPI”，vuart 调用</td>
+<td>✔</td>
+<td>✗：x86 需要向量 + 触发方式 + 目的 APIC，经过 vIOAPIC 的引脚模型</td>
+<td>与下一行重复；GIC 语义</td>
+<td>两个合并成一个<strong>通用 virq API</strong>：<code>virq_set_line(vm, gsi, level)</code> 和 <code>virq_msi(vm, addr, data)</code>（与 ACRN HSM 的 <code>set_irqline</code> / <code>inject_msi</code> 语义一致）；arch 后端把 gsi 映射到 SPI 或 IOAPIC 引脚。ARM 侧顺带解决电平中断的 assert/deassert</td>
+</tr>
+<tr>
+<td><code>vm_arch_inject_irq(m, intid)</code></td>
+<td>把虚拟 SPI 投给 vCPU0，hypercall 调用</td>
+<td>✔（但目标写死）</td>
+<td>✗（同上）</td>
+<td>写进了公共 ABI（<code>HC_VM_INJECT_IRQ</code> a2 = SPI INTID）</td>
+<td>同上；ABI 在 XL-005 冻结<strong>之前</strong>改成 line/MSI 两种语义</td>
+</tr>
+<tr>
+<td><code>vcpu_arch_io_complete(v, value)</code></td>
+<td>写回目标寄存器，并让 PC 越过触发指令</td>
+<td>✔</td>
+<td>✔（写 GPR；RIP = NRIP 或解码长度；可能还涉及字符串指令、多次访存）</td>
+<td><strong>待完成上下文 <code>io_wait.rt</code>（u8，“31 = zero register”）放在通用的 <code>struct vcpu</code> 里</strong></td>
+<td>把 <code>io_wait</code> 移进 <code>vcpu_arch</code>，通用层只保留 <code>bool io_pending</code>。改动小</td>
+</tr>
+<tr>
+<td><code>vm_arch_mem_region(m, op, ipa, pa, len, ro)</code></td>
+<td>4K 粒度 map/unmap/protect，原子操作；目标必须已暂停且执行已确认（通用层强制）</td>
+<td>✔</td>
+<td>✔（NPT；暂停前提下 TLB 失效可以推迟到下次 VMRUN）</td>
+<td>属性只有 <code>ro</code>；缺 X 和内存类型（Device/Normal ↔ UC/WB/WC）；参数名 <code>ipa</code>；<strong>首页翻译缺陷在通用层的 <code>hypercall.c</code></strong></td>
+<td>属性改为 <code>R|W|X</code> + <code>memtype</code> 枚举，一并进 ABI v1；在契约里写明“返回后，下次进入 guest 之前一定生效”；通用层逐页校验（NEW-A1）</td>
+</tr>
+<tr>
+<td><code>vm_arch_gpa2hpa(m, gpa, &amp;pa)</code></td>
+<td>只读页表遍历</td>
+<td>✔</td>
+<td>✔</td>
+<td>—</td>
+<td>保持</td>
+</tr>
+<tr>
+<td>异常 / Exit reason</td>
+<td>全部在 arch；<code>vcpu_stats.c</code>（common）解码 ESR_EL2.EC</td>
+<td>✔</td>
+<td>分桶要自己做一份</td>
+<td>违反 ADR-0015 的 ISA 规则</td>
+<td>把 EC→桶的映射移进 arch（<code>vcpu_arch_exit_bucket(raw)</code>，或在 arch 里直接计数），通用层只保留中性的桶名</td>
+</tr>
+<tr>
+<td>TLB 失效</td>
+<td>封装在 mem_region 和 load 里，没有独立钩子</td>
+<td>✔</td>
+<td>✔</td>
+<td>—</td>
+<td><strong>保持不加钩子</strong>，这是对的</td>
+</tr>
+<tr>
+<td>CPU 能力</td>
+<td>无通用接口；ARM 在 <code>vgic_probe</code> 里探测</td>
+<td>✔</td>
+<td>在 <code>cpu_arch_init</code> 里探测</td>
+<td>—</td>
+<td>保持不加（YAGNI）</td>
+</tr>
+<tr>
+<td>架构配置（<code>vm_config</code>）</td>
+<td>含 <code>vmid</code>、<code>vuart_irq</code>（INTID）、<code>entry</code>、<code>bootinfo_ipa</code>、<code>vcpu_pcpu</code></td>
+<td>✔</td>
+<td>需要加 boot_params / e820 / ACPI 的位置</td>
+<td><code>vmid</code> 和 INTID 是 ARM 概念</td>
+<td>通用核心（RAM、vCPU、亲和、设备窗口、virq 号）+ <code>struct vm_config_arch</code>；<strong>和 XL-003 一起做</strong></td>
+</tr>
+<tr>
+<td>arch_iommu</td>
+<td><strong>不存在</strong></td>
+<td>—</td>
+<td>—</td>
+<td>P3 前必须设计</td>
+<td>P3 出 ADR：<code>iommu_domain_create / attach(dev) / map / unmap / destroy</code>，由通用的映射登记驱动，SMMUv3 与 AMD-Vi 双列评审</td>
+</tr>
+<tr>
+<td>x86 stub 的结构</td>
+<td><code>vcpu_arch { u64 vmcs_pa; }</code>，注释写“real VMX port will reshape around the VMCS”；board 链接 PL011</td>
+<td>—</td>
+<td>✗ Intel 偏置</td>
+<td>文档和占位误导方向</td>
+<td>改为 <code>vmcb_pa</code>，注释改为“AMD SVM 优先”；<strong>钩子可移植性表</strong>（<code>docs/superpowers/specs/2026-10-04-m11-arch-boundary-alignment.md</code>）把 x86 列拆成 AMD SVM 与 Intel VMX（后者可写“不阻断”），并补齐 21 个钩子（现在只有 5 行，HSM 期间新增的 6 个钩子没登记）[事实]</td>
+</tr>
+</tbody>
+</table>
+<p><strong>并发、上下文与所有权（横切）</strong>：</p>
+<ul>
+<li>已有的好约定 [事实]：</li>
+<li><code>inject</code> 写明“任意 pCPU 可调用并 kick”。</li>
+<li><code>irq_enable</code> 写明“调用时不持有锁”。</li>
+<li><code>mem_region</code> 的“已暂停 + 执行已确认”前提由通用层强制。</li>
+<li>问题：约定散在注释里，没有统一格式。</li>
+<li>建议：给每个钩子补四项——调用上下文（本 pCPU / 任意 pCPU / IRQ 上下文）、调用时持有的锁、前置状态、资源归属。集中写在可移植性表里，不另起文档。</li>
+</ul>
+<hr />
+<h2 id="4-issue">4. 现有 Issue 审查（含分类）</h2>
+<p>分类：COMMON / ARM64 / AMD / ARCH / PLATFORM / TEST / INFRA。</p>
+<table>
+<thead>
+<tr>
+<th>Issue</th>
+<th>当前需求</th>
+<th>分类</th>
+<th>存在问题</th>
+<th>修改建议</th>
+<th>优先级</th>
+<th>依赖</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><a href="https://linear.app/jamestam/issue/H-125">H-125</a> HV-011</td>
+<td>Stage-2 页表、页分配器、VMID/TLB</td>
+<td>COMMON + ARM64 混装</td>
+<td>分配器（通用）和 Stage-2 格式（ARM）混在一起；主体已交付却是 Todo；被 H-131 阻塞方向错；挂在 H-139 上的阻塞已过时</td>
+<td>SPLIT：本票按已交付关单；新票 COMMON「通用页分配器 + 映射登记」（P2）、ARM64「VMID 与页表回收」（P2）；删除两条错误 relation</td>
+<td>High</td>
+<td>—</td>
+</tr>
+<tr>
+<td><a href="https://linear.app/jamestam/issue/H-123">H-123</a> HV-012</td>
+<td>fault 分类、权限、写保护</td>
+<td>ARM64</td>
+<td>“ARM 没有硬件脏位”是错的（FEAT_HAFDBS）；混装</td>
+<td>按已交付关单；删掉脏页追踪；运行期 protect 并入 NEW-A3</td>
+<td>Med</td>
+<td>—</td>
+</tr>
+<tr>
+<td><a href="https://linear.app/jamestam/issue/H-127">H-127</a> HV-013</td>
+<td>Stage-2 属性 / MAIR</td>
+<td>ARM64 + PLATFORM</td>
+<td>标题误导；只能真机验证</td>
+<td>改名“Stage-2 MemAttr/FWB”；移到 RK3588 阶段；ABI 的属性枚举由 ARCH-1 定义</td>
+<td>Low</td>
+<td>XL-007</td>
+</tr>
+<tr>
+<td><a href="https://linear.app/jamestam/issue/H-124">H-124</a> XL-003</td>
+<td>IPA/PA 布局与隔离契约</td>
+<td>COMMON + ARM64</td>
+<td>和 XL-001、DM-004 重叠；设备白名单没做（缺陷 b）</td>
+<td>MERGE XL-001；UPDATE：通用配置核心 + <code>vm_config_arch</code>；去掉 <code>vmid</code>；按 VM 授权设备</td>
+<td><strong>Urgent</strong></td>
+<td>ARCH-1</td>
+</tr>
+<tr>
+<td><a href="https://linear.app/jamestam/issue/H-128">H-128</a> XL-001</td>
+<td>VM 配置描述</td>
+<td>COMMON</td>
+<td>没有任何交付</td>
+<td>MERGE → H-124</td>
+<td>—</td>
+<td>—</td>
+</tr>
+<tr>
+<td><a href="https://linear.app/jamestam/issue/H-107">H-107</a> HV-004</td>
+<td>生命周期状态机</td>
+<td>COMMON</td>
+<td>pause 已交付；create/destroy 没做</td>
+<td>SPLIT：本票按 pause 关单；新票 COMMON+ARCH「create/destroy/reset + <code>vm_arch</code> + destroy 钩子」</td>
+<td>High</td>
+<td>ARCH-4</td>
+</tr>
+<tr>
+<td><a href="https://linear.app/jamestam/issue/H-109">H-109</a> HV-006</td>
+<td>PSCI/SMCCC</td>
+<td>ARM64</td>
+<td>片 A 已交付；SYSTEM_RESET 不是真重启</td>
+<td>关单；真重启并入 NEW-B1</td>
+<td>Med</td>
+<td>—</td>
+</tr>
+<tr>
+<td><a href="https://linear.app/jamestam/issue/H-129">H-129</a> XL-002</td>
+<td>Service VM 特权 + lifeline</td>
+<td>COMMON</td>
+<td>两件事混装；特权部分已由 hypercall 角色表实现</td>
+<td>SPLIT/关单</td>
+<td>Low</td>
+<td>—</td>
+</tr>
+<tr>
+<td><a href="https://linear.app/jamestam/issue/H-113">H-113</a> HV-005 ✅</td>
+<td>Hypercall ABI</td>
+<td>COMMON + ARM64</td>
+<td>SMCCC 基址写在 common 头文件里</td>
+<td>后续由 ARCH-1 处理，本票不再打开</td>
+<td>—</td>
+<td>—</td>
+</tr>
+<tr>
+<td><a href="https://linear.app/jamestam/issue/H-142">H-142</a> HV-019 🔵</td>
+<td>PTDEV</td>
+<td>ARM64 + COMMON</td>
+<td>固定 LR；<code>spi_q</code> 在 common；注入目标写死</td>
+<td>UPDATE：阶段二先等 ARCH-2（virq 核心）的 ADR；<code>spi_q</code> 移进 arm64</td>
+<td>High</td>
+<td>ARCH-2</td>
+</tr>
+<tr>
+<td><a href="https://linear.app/jamestam/issue/H-137">H-137</a> XL-004 ✅</td>
+<td>INTID 所有权</td>
+<td>COMMON（实际是 GIC 形状）</td>
+<td>在 common 里用 GIC 的 0..1023 编号；注入路径不检查它</td>
+<td>由 ARCH-2 改成 virq 源号 + arch 校验范围</td>
+<td>—</td>
+<td>ARCH-2</td>
+</tr>
+<tr>
+<td><a href="https://linear.app/jamestam/issue/H-148">H-148</a> HSM-007</td>
+<td>io_req 分发</td>
+<td>COMMON（Service VM）</td>
+<td>轮询；没有 upcall</td>
+<td>UPDATE：加 upcall（ARM 用保留 PPI，AMD 用向量）；分发到用户态</td>
+<td>High</td>
+<td>NEW-A4</td>
+</tr>
+<tr>
+<td><a href="https://linear.app/jamestam/issue/H-158">H-158</a> XL-005</td>
+<td>端到端协议与 ABI 版本化</td>
+<td>ARCH</td>
+<td>混装；<strong>是 ARM 语义冻结进 ABI 的最后关口</strong></td>
+<td>UPDATE：只做“ABI v1 冻结 ADR + 端到端用例”；依赖 ARCH-1</td>
+<td><strong>Urgent</strong></td>
+<td>ARCH-1</td>
+</tr>
+<tr>
+<td><a href="https://linear.app/jamestam/issue/H-111">H-111</a> / <a href="https://linear.app/jamestam/issue/H-130">H-130</a> / <a href="https://linear.app/jamestam/issue/H-141">H-141</a> HSM-001/004/005 ✅</td>
+<td>HSM 的 ioctl</td>
+<td>COMMON</td>
+<td>HSM 里的 hypercall 调用只有 ARM 版本（推断）；INJECT 用的是 SPI INTID</td>
+<td>ARCH-1 落地时，HSM uapi 改为 line/MSI，hypercall 调用封装成一个 arch 内联函数</td>
+<td>—</td>
+<td>ARCH-1</td>
+</tr>
+<tr>
+<td><a href="https://linear.app/jamestam/issue/H-110">H-110</a> / <a href="https://linear.app/jamestam/issue/H-118">H-118</a> / <a href="https://linear.app/jamestam/issue/H-140">H-140</a></td>
+<td>HSM 生命周期、亲和、直通中断</td>
+<td>COMMON</td>
+<td>relation 缺失</td>
+<td>补上 relation；分别 REORDER 到 P2/P5/P3</td>
+<td>Med</td>
+<td>NEW-B1 / H-142</td>
+</tr>
+<tr>
+<td><a href="https://linear.app/jamestam/issue/H-180">H-180</a></td>
+<td>LICENSE</td>
+<td>INFRA</td>
+<td>只有用户能决定；没挂 blocks；<code>LICENSE</code> 文件内容是 <code>TBD</code></td>
+<td>KEEP；blocks H-112</td>
+<td><strong>Urgent（需要你决定）</strong></td>
+<td>—</td>
+</tr>
+<tr>
+<td><a href="https://linear.app/jamestam/issue/H-112">H-112</a> DM-001</td>
+<td>DM 骨架</td>
+<td>COMMON</td>
+<td>被 P2 的票阻塞</td>
+<td>P1 版本：附着到静态 VM</td>
+<td>High</td>
+<td>H-180、H-148</td>
+</tr>
+<tr>
+<td><a href="https://linear.app/jamestam/issue/H-153">H-153</a> DM-006</td>
+<td>virtio-mmio</td>
+<td>COMMON</td>
+<td>x86 需要 virtio-pci</td>
+<td>验收加“后端不依赖传输层”</td>
+<td>High</td>
+<td>H-112</td>
+</tr>
+<tr>
+<td><a href="https://linear.app/jamestam/issue/H-155">H-155</a> / <a href="https://linear.app/jamestam/issue/H-160">H-160</a> / <a href="https://linear.app/jamestam/issue/H-159">H-159</a></td>
+<td>console / blk / net</td>
+<td>COMMON</td>
+<td>缺 blockedBy H-153</td>
+<td>补 relation</td>
+<td>High / Med</td>
+<td>H-153</td>
+</tr>
+<tr>
+<td><a href="https://linear.app/jamestam/issue/H-134">H-134</a> DM-005</td>
+<td>虚拟中断线路模型</td>
+<td>COMMON</td>
+<td>和 XL-004 重叠</td>
+<td>改为消费 ARCH-2 的 virq/gsi 模型；FDT（ARM）与 ACPI（x86）分别出描述</td>
+<td>Med</td>
+<td>ARCH-2</td>
+</tr>
+<tr>
+<td><a href="https://linear.app/jamestam/issue/H-161">H-161</a> DM-012</td>
+<td>PCIe 呈现</td>
+<td>COMMON</td>
+<td>对 x86 是必需品，不是可选项</td>
+<td>ARM 侧 DEFER；在 AMD 阶段 A4 成为前置</td>
+<td>Low（ARM）/ High（A4）</td>
+<td>—</td>
+</tr>
+<tr>
+<td><a href="https://linear.app/jamestam/issue/H-144">H-144</a> HV-028 + <a href="https://linear.app/jamestam/issue/H-154">H-154</a> XL-006</td>
+<td>SMMUv3、DMA 协议</td>
+<td>ARCH + ARM64</td>
+<td>只写了 SMMU；缺通用 iommu 接口</td>
+<td>MERGE；先出 ARCH-8 接口 ADR（SMMUv3 与 AMD-Vi 双列评审）</td>
+<td>Med（P3）</td>
+<td>ARCH-8</td>
+</tr>
+<tr>
+<td><a href="https://linear.app/jamestam/issue/H-146">H-146</a> HV-027</td>
+<td>MMIO 直通</td>
+<td>ARM64</td>
+<td>缺 relation</td>
+<td>首版只做无 DMA 的设备</td>
+<td>Med</td>
+<td>H-124</td>
+</tr>
+<tr>
+<td><a href="https://linear.app/jamestam/issue/H-116">H-116</a> HV-008</td>
+<td>vtimer offload</td>
+<td>ARM64</td>
+<td>物理和虚拟 timer 混为一谈</td>
+<td>先核实还剩什么；可能已经基本完成</td>
+<td>Low</td>
+<td>—</td>
+</tr>
+<tr>
+<td><a href="https://linear.app/jamestam/issue/H-170">H-170</a> HV-029</td>
+<td>cache 维护仿真</td>
+<td>ARM64</td>
+<td>x86 WBINVD 思路</td>
+<td>改为 set/way（HCR_EL2.TSW）+ FWB</td>
+<td>Low</td>
+<td>XL-007</td>
+</tr>
+<tr>
+<td><a href="https://linear.app/jamestam/issue/H-143">H-143</a> HV-020</td>
+<td>GICv4</td>
+<td>ARM64</td>
+<td>RK3588 很可能没有 [假设]</td>
+<td>核实后 REMOVE</td>
+<td>—</td>
+<td>—</td>
+</tr>
+<tr>
+<td><a href="https://linear.app/jamestam/issue/H-182">H-182</a> HV-031</td>
+<td>MPAM</td>
+<td>ARM64</td>
+<td>A76/A55 没有 [假设]</td>
+<td>核实后 REMOVE</td>
+<td>—</td>
+<td>—</td>
+</tr>
+<tr>
+<td><a href="https://linear.app/jamestam/issue/H-184">H-184</a> / <a href="https://linear.app/jamestam/issue/H-185">H-185</a></td>
+<td>S3/S5、C/P-state</td>
+<td>COMMON / ARM64</td>
+<td>ACPI 思路</td>
+<td>DEFER；“全部 VM 关机后再关平台”写成 COMMON，PSCI/ACPI 部分写成 arch</td>
+<td>Low</td>
+<td>—</td>
+</tr>
+<tr>
+<td><a href="https://linear.app/jamestam/issue/H-177">H-177</a> ✅</td>
+<td>ISA 编码移出 common</td>
+<td>ARCH</td>
+<td>漏掉了 <code>vcpu_stats.c</code> 的 EC 解码，以及 <code>spi_q</code> / <code>intid_owner</code></td>
+<td>作为 ARCH-3 的先例补齐</td>
+<td>—</td>
+<td>—</td>
+</tr>
+<tr>
+<td><a href="https://linear.app/jamestam/issue/H-175">H-175</a> XL-007</td>
+<td>RK3588</td>
+<td>PLATFORM</td>
+<td>太大</td>
+<td>SPLIT</td>
+<td>Med</td>
+<td>P2</td>
+</tr>
+<tr>
+<td><a href="https://linear.app/jamestam/issue/H-173">H-173</a> ✅</td>
+<td>host-test harness</td>
+<td>TEST</td>
+<td>—</td>
+<td>KEEP；作为钩子 fake 的基础</td>
+<td>—</td>
+<td>—</td>
+</tr>
+<tr>
+<td>其余 D2 / H3 / S2 尾部票</td>
+<td>—</td>
+<td>COMMON / ARM64</td>
+<td>范围模糊</td>
+<td>DEFER</td>
+<td>Low</td>
+<td>—</td>
+</tr>
+</tbody>
+</table>
+<hr />
+<h2 id="5">5. 缺失需求</h2>
+<p>（P0 的 4 个 ARM 隔离缺陷 NEW-A1/A2/A3/A6、upcall NEW-A4、动态 VM NEW-B1、测试项 NEW-C1~C3，沿用上一份报告 <code>docs/reports/2026-11-30-linear-plan-review.md</code> 的编号与验收标准，这里不重复。）</p>
+<table>
+<thead>
+<tr>
+<th>建议新增任务</th>
+<th>模块</th>
+<th>新增原因</th>
+<th>阶段</th>
+<th>优先级</th>
+<th>验收标准</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>ARCH-0</strong> ADR：多架构目标（ARM 主线，AMD 第二，Intel 不阻断）与选择机制</td>
+<td>ARCH</td>
+<td>CLAUDE.md、ADR-0015、ADR-0016 写的都是 “AMD/Intel”，设计参照是 VMX；没有一处写明“AMD 优先”</td>
+<td>P0</td>
+<td>High</td>
+<td>ADR 合入；CLAUDE.md 一行同步；写明编译期选择 + <code>arch/x86/{svm}</code> 目录约定；Intel 以“不阻断”约束列出</td>
+</tr>
+<tr>
+<td><strong>ARCH-1</strong> 公共 ABI 去 ARM 化（XL-005 冻结前）</td>
+<td>ARCH / COMMON</td>
+<td>SMCCC 基址写在 common；INJECT 用 SPI INTID；内存属性只有 <code>ro</code></td>
+<td>P0–P1</td>
+<td><strong>Urgent</strong></td>
+<td>hypercall ID 只用 (module, index)，调用约定在 arch；中断改为 <code>irqline(gsi, level)</code> / <code>msi(addr, data)</code>；内存属性改为 <code>R/W/X + memtype</code>；HSM uapi 同步改；<code>make test-linux</code> 10/10；<code>make test-x86-stub</code> 通过</td>
+</tr>
+<tr>
+<td><strong>ARCH-2</strong> ADR + 实现：通用 virq 核心与 arch 注入后端</td>
+<td>ARCH / COMMON / ARM64</td>
+<td>两个注入钩子语义是 GIC 的；<code>spi_q</code>、<code>intid_owner</code> 在 common；LR 固定角色</td>
+<td>ADR 在 P0，ARM 实现随 HV-019</td>
+<td>High</td>
+<td>common 层：pending、电平/边沿、目标、所有权；ARM 后端：按优先级选 LR + 溢出；Supersede ADR-0010；host-test 覆盖 common 层；钩子表填好 AMD 列（vLAPIC / EVENTINJ / vIOAPIC）</td>
+</tr>
+<tr>
+<td><strong>ARCH-3</strong> 清理 common 里的 ISA 残留</td>
+<td>ARCH</td>
+<td><code>vcpu_stats.c</code> 解码 ESR.EC；<code>io_wait.rt</code>；<code>spi_q.c</code></td>
+<td>P0</td>
+<td>Med</td>
+<td>这三处移进 arm64；<code>check-arch-boundary</code> 增加规则（common 不得出现 <code>ESR_</code>、<code>INTID</code>、<code>SPI</code> 等关键字，或白名单）；host-test 全绿</td>
+</tr>
+<tr>
+<td><strong>ARCH-4</strong> 钩子契约表补全与改写</td>
+<td>ARCH</td>
+<td>可移植性表只有 5 行、x86 列全是 VMX；钩子注释用 ARM 语言</td>
+<td>P0</td>
+<td>Med</td>
+<td>21 个钩子逐行填写：语义、调用上下文、锁、前置状态、ARM 实现、<strong>AMD SVM 实现草案</strong>、Intel 是否阻断；stub 的 <code>vmcs_pa</code> 改为 <code>vmcb_pa</code>；<code>cpu.h</code> 删掉“VMX preemption timer”</td>
+</tr>
+<tr>
+<td><strong>ARCH-5</strong> <code>vm_arch</code> 成员与 destroy 钩子</td>
+<td>ARCH / COMMON</td>
+<td>动态 VM 需要；两个 arch 都用 <code>[NR_VMS]</code> 静态数组</td>
+<td>P2（随 NEW-B1）</td>
+<td>High</td>
+<td><code>struct vm.arch</code>；<code>vm_arch_destroy</code> / <code>vcpu_arch_destroy</code>；VMID/ASID 由 arch 分配；create/destroy 100 次无泄漏</td>
+</tr>
+<tr>
+<td><strong>ARCH-6</strong> 每 VM 一条 I/O 总线</td>
+<td>COMMON</td>
+<td>全局 8 项总线；ARM 的 P2 DM 也需要按 VM 区分</td>
+<td>P2</td>
+<td>Med</td>
+<td><code>mmio_bus</code> 带 vm 参数；io_req 的 <code>type</code> 预留 PIO 和 PCI；PIO 总线<strong>不实现</strong></td>
+</tr>
+<tr>
+<td><strong>ARCH-7</strong> ADR：通用 hv_timer deadline 队列</td>
+<td>ARCH</td>
+<td>AMD 没有硬件转发的 guest timer；唤醒 deadline 藏在 arm64 的 vtimer 里</td>
+<td>P1 出 ADR，A2 实现</td>
+<td>Med</td>
+<td>ADR 写出 <code>now / program</code> 两个 arch 原语，以及与时间片、vCPU 唤醒的关系；ARM 迁移计划（行为不变）</td>
+</tr>
+<tr>
+<td><strong>ARCH-8</strong> ADR：arch_iommu 接口</td>
+<td>ARCH</td>
+<td>没有任何 IOMMU 抽象</td>
+<td>P3 前</td>
+<td>Med</td>
+<td>接口与 SMMUv3 / AMD-Vi 双列评审；通用映射登记驱动两套页表</td>
+</tr>
+<tr>
+<td><strong>AMD-0</strong> SVM 可行性 spike（时间盒 1–2 周）</td>
+<td>AMD</td>
+<td>“Hook 能撑住 AMD”目前只是纸面结论</td>
+<td>P1 之后（ARCH-1/2/4 完成后）</td>
+<td>Med</td>
+<td>QEMU（TCG SVM 或宿主嵌套 KVM-AMD [待验证]）上：长模式启动 → VMRUN 一个 64 位小 guest → VMMCALL 退出 → 返回 → 再次进入；NPT 恒等映射；产出“钩子差距清单”。<strong>不进 <code>make test</code>，不算 AMD 已支持</strong></td>
+</tr>
+<tr>
+<td><strong>TEST-1</strong> 钩子调用契约测试</td>
+<td>TEST</td>
+<td>sched/hypercall 的 fake 散落在各个测试里</td>
+<td>P0–P1</td>
+<td>Low</td>
+<td>抽出共享的 <code>tests/host/fake_arch.c</code>，记录调用序列；断言 load/resume/put 的分叉、只在切走时 put、block 不 put、io_complete 先于 wake</td>
+</tr>
+<tr>
+<td><strong>TEST-2</strong> x86 交叉编译可用性</td>
+<td>INFRA</td>
+<td><code>test-x86-stub</code> 依赖 <code>X86_CROSS_COMPILE</code></td>
+<td>P0</td>
+<td>Low</td>
+<td>写明工具链，缺失时 gate 显式失败而不是跳过（本次未核实当前行为）</td>
+</tr>
+</tbody>
+</table>
+<hr />
+<h2 id="6-linear">6. 优化后的项目结构（Linear）</h2>
+<p><strong>做法</strong>：不新开 Project。在 Hyper 项目里加两条线的里程碑，用标签表达分类。层级保持 Project → Milestone → Issue（→ Sub-issue 仅用于拆分 SPLIT 的票）。</p>
+<pre><code>Project: Hyper
+├─ Milestones（按可运行能力划分，带日期）
+│   ├─ P0 收口 + 隔离 + 接缝设计（至 2026-12-13，时间盒）
+│   ├─ P1 第一个 virtio（Service VM 中的 DM 服务静态 VM1）
+│   ├─ P2 动态 VM 与存储网络
+│   ├─ P3 直通与 DMA 隔离（QEMU smmuv3）
+│   ├─ P4 RK3588
+│   ├─ A1 AMD spike（时间盒）
+│   ├─ A2 AMD 单 VM Linux
+│   ├─ A3 AMD SMP 与多 VM
+│   ├─ A4 AMD Service VM + DM（virtio-pci）
+│   └─ A5 AMD-Vi 直通
+├─ Labels（新增组 “Arch”）：COMMON / ARM64 / AMD / ARCH / PLATFORM / TEST / INFRA
+│   └─ 现有 H1/H2/S1/D1 批次标签：迁移完成后退役（里程碑已经表达顺序）
+│       现有 ACRN HLD 章节：改为标签组 “HLD”（保留对照价值）
+└─ Parent Issue 示例
+    ├─ ARCH-2 virq 核心
+    │   ├─ Sub: ADR
+    │   ├─ Sub: common 实现 + host-test
+    │   └─ Sub: ARM LR 后端（= HV-019 阶段二的前置）
+    └─ H-175 XL-007 RK3588
+        ├─ Sub: board / DTB
+        ├─ Sub: UART / GIC / timer
+        ├─ Sub: 单 VM
+        └─ Sub: 双 VM（收纳 H-127、H-170）
+</code></pre>
+<hr />
+<h2 id="7">7. 研发路线图</h2>
+<h3 id="71">7.1 模块依赖图</h3>
+<pre class="mermaid">flowchart TB
+  subgraph COMMON[&quot;Generic Core（common/）&quot;]
+    SCHED[sched / vcpu_state / pause ✅]
+    HC[&quot;hypercall 表 ✅&lt;br/&gt;ID 编码待移出 → ARCH-1&quot;]
+    VIRQ[&quot;virq 核心&lt;br/&gt;ARCH-2 ✗&quot;]
+    TMR[&quot;hv_timer 队列&lt;br/&gt;ARCH-7 ✗&quot;]
+    MEM[&quot;页分配器 + 映射登记&lt;br/&gt;H-125 余量 ✗&quot;]
+    IO[&quot;每 VM I/O 总线 + io_req ✅/ARCH-6&quot;]
+    LIFE[&quot;VM create/destroy&lt;br/&gt;NEW-B1 + ARCH-5 ✗&quot;]
+  end
+  subgraph ARM[&quot;arch/arm64（交付）&quot;]
+    A_EXIT[ESR 分发 ✅]
+    A_S2[Stage-2 / VMID ✅]
+    A_GIC[&quot;GIC LR 后端&lt;br/&gt;HV-019&quot;]
+    A_TMR[CNTV/CNTHP ✅]
+    A_SMMU[SMMUv3 P3]
+  end
+  subgraph AMD[&quot;arch/x86/svm（后续）&quot;]
+    X_RUN[VMCB / VMRUN A1-A2]
+    X_NPT[NPT / ASID A2]
+    X_APIC[&quot;vLAPIC/vIOAPIC A2&lt;br/&gt;复用 ACRN&quot;]
+    X_EMU[&quot;instr_emul / PIO / MSR A2&lt;br/&gt;复用 ACRN&quot;]
+    X_IOMMU[AMD-Vi A5]
+  end
+  ABI[&quot;公共 ABI v1（XL-005）&lt;br/&gt;HSM / DM 共用&quot;]
+  HC --&gt; ABI
+  VIRQ --&gt; ABI
+  MEM --&gt; ABI
+  VIRQ --&gt; A_GIC
+  VIRQ --&gt; X_APIC
+  TMR --&gt; A_TMR
+  TMR --&gt; X_APIC
+  MEM --&gt; A_S2
+  MEM --&gt; X_NPT
+  MEM --&gt; A_SMMU
+  MEM --&gt; X_IOMMU
+  IO --&gt; X_EMU
+  LIFE --&gt; MEM
+  SCHED --&gt; X_RUN
+</pre>
+<h3 id="72">7.2 双架构路线</h3>
+<pre class="mermaid">gantt
+  dateFormat YYYY-MM-DD
+  title ARM64 主线 + AMD 后续（日期为建议值）
+  section ARM64
+  P0 收口/隔离/接缝 ADR      :p0, 2026-12-01, 13d
+  P1 第一个 virtio(ABI v1)   :p1, after p0, 40d
+  P2 动态 VM + blk/net       :p2, after p1, 50d
+  P3 直通 + SMMUv3           :p3, after p2, 40d
+  P4 RK3588                  :p4, after p2, 40d
+  section ARCH（接缝）
+  ARCH-0/1/2/3/4 设计与清理   :a, 2026-12-01, 25d
+  ARCH-7 hv_timer ADR        :after a, 7d
+  ARCH-5/6 随 P2             :after p1, 20d
+  ARCH-8 iommu ADR           :after p2, 7d
+  section AMD
+  A1 spike(时间盒)            :x1, after p1, 10d
+  A2 单 VM Linux             :x2, after p2, 45d
+  A3 SMP 多 VM               :x3, after x2, 30d
+  A4 Service VM + DM         :x4, after x3, 40d
+  A5 AMD-Vi                  :x5, after x4, 30d
+</pre>
+<h3 id="73">7.3 当前关键路径</h3>
+<pre class="mermaid">flowchart LR
+  ARCH1[&quot;ARCH-1 ABI 去 ARM 化&quot;] --&gt; XL5[XL-005 ABI v1 冻结]
+  LIC[H-180 LICENSE] --&gt; DM1
+  UP[NEW-A4 upcall] --&gt; H7[HSM-007] --&gt; DM1[DM-001 静态附着]
+  XL5 --&gt; DM1 --&gt; D10[DM-010] --&gt; D6[DM-006] --&gt; D7[DM-007&lt;br/&gt;P1 出口]
+  D7 --&gt; B1[NEW-B1 + ARCH-5] --&gt; P2[P2 出口]
+  P2 --&gt; X2[A2 AMD 单 VM]
+</pre>
+<p><strong>可以并行的工作</strong>：</p>
+<ul>
+<li>P0 的隔离修补（ARM64），与 ARCH-0/3/4（文档和搬移）、H-180 决策三者并行。</li>
+<li>ARCH-2 的 ADR，与 NEW-A4 upcall 并行。</li>
+<li>AMD-0 spike，与 P2 并行。条件是有空闲人手；单人开发时排在 P1 之后、P2 之前，用时间盒限制。</li>
+<li>P4 RK3588 与 P3 并行。</li>
+</ul>
+<h3 id="74">7.4 各里程碑说明</h3>
+<table>
+<thead>
+<tr>
+<th>里程碑</th>
+<th>目标</th>
+<th>前置</th>
+<th>交付能力</th>
+<th>验收标准</th>
+<th>非目标</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>P0</td>
+<td>ARM 地基不漏；多架构接缝定稿</td>
+<td>—</td>
+<td>4 个隔离缺陷修复；H1 收口；ARCH-0/1/2 三份 ADR；ARCH-3/4 清理</td>
+<td><code>make test</code> 加 3 个负例并全绿；<code>make test-linux</code> 10/10；<code>make test-x86-stub</code> 通过；ADR 合入</td>
+<td>任何 x86 代码；virq 的 ARM 实现</td>
+</tr>
+<tr>
+<td>P1</td>
+<td>Service VM 中的 DM 服务一个 virtio 设备；ABI v1 冻结</td>
+<td>P0、H-180</td>
+<td>upcall、HSM-007、ABI v1（中性）、DM-001/010/006/007</td>
+<td>VM1 的 hvc0 回显；io_req 往返时延写进报告；ABI 文档中不出现 SPI/SMCCC 字样</td>
+<td>动态 VM、PCI</td>
+</tr>
+<tr>
+<td>P2</td>
+<td>DM 拉起 VM</td>
+<td>P1</td>
+<td>NEW-B1、ARCH-5/6、HSM-002、DM-002/003/004/008/009</td>
+<td>100 次 create/destroy 无泄漏；30 分钟 soak</td>
+<td>直通</td>
+</tr>
+<tr>
+<td>P3</td>
+<td>直通与 DMA 隔离</td>
+<td>P2、ARCH-2/8</td>
+<td>HV-019 完整、HV-027、HV-028</td>
+<td>QEMU smmuv3 越界 DMA 负例</td>
+<td>GICv4、ITS</td>
+</tr>
+<tr>
+<td>P4</td>
+<td>RK3588</td>
+<td>P2</td>
+<td>XL-007 子票</td>
+<td>真机检查清单</td>
+<td>GPU/VPU</td>
+</tr>
+<tr>
+<td>A1</td>
+<td>验证钩子与 SVM 的契合度</td>
+<td>P1、ARCH-4</td>
+<td>VMRUN 循环、VMMCALL、NPT 恒等映射</td>
+<td>能重复进出 guest；钩子差距清单入报告</td>
+<td>Linux guest、任何 gate</td>
+</tr>
+<tr>
+<td>A2</td>
+<td>AMD 单 VM Linux</td>
+<td>P2、ARCH-7</td>
+<td>SVM 初始化、VMCB、NPT/ASID、vLAPIC（含 timer）、16550（PIO）、instr_emul、e820/ACPI、TSC offset</td>
+<td>QEMU-x86（嵌套 SVM）启动 Linux 到 shell；同一套 host-test 全绿</td>
+<td>SMP、AVIC</td>
+</tr>
+<tr>
+<td>A3</td>
+<td>AMD SMP 与多 VM</td>
+<td>A2</td>
+<td>INIT/SIPI、IPI、vIOAPIC、调度复用</td>
+<td>2 个 VM × 2 个 vCPU 到 shell</td>
+<td>直通</td>
+</tr>
+<tr>
+<td>A4</td>
+<td>AMD Service VM + DM</td>
+<td>A3、P2</td>
+<td>virtio-pci、vPCI、MSI、HSM 的 VMMCALL 版本</td>
+<td>x86 上跑通 virtio-console / virtio-blk</td>
+<td>AVIC</td>
+</tr>
+<tr>
+<td>A5</td>
+<td>AMD-Vi 直通</td>
+<td>A4、ARCH-8</td>
+<td>IVRS、DTE、I/O 页表、中断重映射</td>
+<td>越界 DMA 负例</td>
+<td>SR-IOV</td>
+</tr>
+</tbody>
+</table>
+<p><strong>现在做 / 只做设计 / 延后</strong>：</p>
+<ul>
+<li><strong>现在做（P0–P1）</strong>：ARCH-0/1/3/4；ARCH-2 的 ADR；io_wait 搬移；可移植性表；stub 去掉 Intel 偏置。</li>
+<li><strong>现在只做设计</strong>：ARCH-2 的 AMD 后端、ARCH-7 hv_timer、ARCH-8 iommu、PIO/MSR 总线形状（只在 ADR 里留位置）。</li>
+<li><strong>延后到 AMD 阶段</strong>：VMCB、NPT 格式、ASID 分配、vLAPIC/vIOAPIC/AVIC、instr_emul、e820/ACPI、INIT-SIPI、16550、AMD-Vi、virtio-pci、x86 的 gate。</li>
+</ul>
+<hr />
+<h2 id="8">8. 测试与工程质量</h2>
+<table>
+<thead>
+<tr>
+<th>项</th>
+<th>现状 [事实]</th>
+<th>建议</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>通用核心 host 单测</td>
+<td>18 个文件；host gcc 直接编译 common 源码，<strong>本身不依赖 ARM</strong> ✔</td>
+<td>保持；ARCH-3 之后，common 里应该再没有 ISA 常量</td>
+</tr>
+<tr>
+<td>钩子契约测试</td>
+<td>sched / hypercall 测试有记录调用的 fake（<code>tests/host/sched_test.c:28-66</code>）</td>
+<td>TEST-1：抽成共享 fake，断言调用顺序与前置条件</td>
+</tr>
+<tr>
+<td>ARM64 功能测试</td>
+<td>28 个 QEMU 目标 + Linux gate</td>
+<td>保持</td>
+</tr>
+<tr>
+<td>AMD 测试规划</td>
+<td>无</td>
+<td>A1 只出报告；A2 起新增 <code>make test-x86</code>（QEMU-x86 嵌套 SVM），在那之前<strong>不进 gate</strong></td>
+</tr>
+<tr>
+<td>多架构编译链接</td>
+<td><code>test-x86-stub</code> 已在 <code>make test</code> 里</td>
+<td>它<strong>只证明能链接</strong>，不能当成 AMD 能力的证据，在 ADR 里明确这一点</td>
+</tr>
+<tr>
+<td>Entry/Exit 与异常</td>
+<td>ARM 有负例（s2perm、pause_fault）；SError 没有</td>
+<td>NEW-A6</td>
+</tr>
+<tr>
+<td>内存隔离</td>
+<td>只有 RAM 边界</td>
+<td>NEW-A1/A3</td>
+</tr>
+<tr>
+<td>中断、timer、多核并发</td>
+<td><code>vcpu_state_race</code>、pause-smp、vspi、irqinj</td>
+<td>加 virq 核心的 host-test；soak（NEW-C1）</td>
+</tr>
+<tr>
+<td>Guest 集成</td>
+<td>Linux gate（sha256 固定镜像）</td>
+<td>保持</td>
+</tr>
+<tr>
+<td>直通与 DMA</td>
+<td>零</td>
+<td>P3 / A5</td>
+</tr>
+<tr>
+<td>回归与性能</td>
+<td>有回归，没有性能</td>
+<td>NEW-C2</td>
+</tr>
+<tr>
+<td>CI</td>
+<td>无（ADR-0009）</td>
+<td>NEW-C3：本机定时跑</td>
+</tr>
+</tbody>
+</table>
+<p><strong>区分口径</strong>（建议写进 ARCH-0）：</p>
+<table>
+<thead>
+<tr>
+<th>级别</th>
+<th>含义</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>Stub</strong></td>
+<td>能链接，从不运行</td>
+</tr>
+<tr>
+<td><strong>Mock</strong></td>
+<td>host-test 的 fake，验证通用层的调用逻辑</td>
+</tr>
+<tr>
+<td><strong>编译通过</strong></td>
+<td>只说明类型和链接正确</td>
+</tr>
+<tr>
+<td><strong>功能验证</strong></td>
+<td>在 QEMU 或真机上运行，并有 gate</td>
+</tr>
+</tbody>
+</table>
+<p>只有到了“功能验证”这一级，才能在 Linear 里把某个架构标为“支持”。</p>
+<hr />
+<h2 id="9-linear">9. Linear 修改清单（待你确认；本次未执行）</h2>
+<p><strong>KEEP</strong>：H-180、H-153（加验收）、H-162、H-155、H-173、全部 Done 票（只删除过时 relation）。</p>
+<p><strong>UPDATE</strong>：</p>
+<table>
+<thead>
+<tr>
+<th>票</th>
+<th>改法</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>H-158</td>
+<td>依赖 ARCH-1</td>
+</tr>
+<tr>
+<td>H-142</td>
+<td>依赖 ARCH-2；<code>spi_q</code> 移进 arm64</td>
+</tr>
+<tr>
+<td>H-124</td>
+<td>通用配置核心 + <code>vm_config_arch</code>，去掉 <code>vmid</code></td>
+</tr>
+<tr>
+<td>H-148</td>
+<td>加 upcall</td>
+</tr>
+<tr>
+<td>H-134</td>
+<td>改用 virq/gsi 模型</td>
+</tr>
+<tr>
+<td>H-153</td>
+<td>后端与传输层分离</td>
+</tr>
+<tr>
+<td>H-123、H-127、H-116、H-170</td>
+<td>见 §4 表格</td>
+</tr>
+<tr>
+<td>项目描述</td>
+<td>修正“先读”链接（指向的文档已归档）与自相矛盾的描述</td>
+</tr>
+</tbody>
+</table>
+<p><strong>SPLIT</strong>：H-125（COMMON 分配器 / ARM64 回收）、H-107、H-129、H-175、H-114。</p>
+<p><strong>MERGE</strong>：H-128 → H-124；H-154 → H-144；H-181 → H-157（vUART 部分）；H-188 → H-156。</p>
+<p><strong>ADD</strong>：ARCH-0~8、AMD-0、A1~A5 里程碑、TEST-1/2，以及上一份报告里的 NEW-A1~A7、B1、C1~C3。</p>
+<p><strong>REMOVE</strong>（核实硬件之后）：H-143、H-182。</p>
+<p><strong>REORDER</strong>：</p>
+<ul>
+<li>H-110、H-121、H-131、H-126 → P2。</li>
+<li>H-112 → P1（静态附着）。</li>
+<li>H-127、H-170 → P4。</li>
+<li>H-161 → A4 的前置。</li>
+</ul>
+<p><strong>DEFER</strong>：H-145、H-118、H-156、H-161（ARM 侧）、H-184、H-185、H-152、全部 D2 票。</p>
+<h3 id="_1">可直接录入的票</h3>
+<blockquote>
+<p><strong>ARCH-1 公共 ABI 去 ARM 化（hypercall 编码、中断注入、内存属性）</strong>
+标签：ARCH、COMMON；里程碑 P0→P1；优先级 Urgent。</p>
+<p><strong>背景</strong>：XL-005 要把 HV↔HSM↔DM 的 ABI 冻结为 v1。现在 <code>include/hypercall.h</code> 把 SMCCC vendor 基址 <code>0x87000000</code> 写在通用层；<code>HC_VM_INJECT_IRQ</code> 的参数是 GIC SPI INTID；<code>HC_VM_MEM_REGION</code> 只有 RO 一位属性。冻结后再改，HV、HSM、DM 三层都要返工，AMD 也接不进来。</p>
+<p><strong>技术边界</strong>：</p>
+<ul>
+<li>通用层只认 (module, index) 和角色；ID 编码与寄存器约定移到 <code>arch/*/include/arch/hypercall.h</code>（ARM：HVC/SMCCC；AMD：VMMCALL）。</li>
+<li>中断：<code>irqline(vm, gsi, level)</code> 与 <code>msi(vm, addr, data)</code> 两种语义，对齐 ACRN HSM 的 <code>set_irqline</code> / <code>inject_msi</code>；gsi 到 SPI 的映射由 arm64 负责。</li>
+<li>内存属性：<code>R/W/X</code> + <code>memtype{WB, UC/Device, WC}</code>。</li>
+<li>HSM uapi 与 HSM 内部的 hypercall 调用同步改。</li>
+</ul>
+<p><strong>依赖</strong>：blocks H-158；relates H-141、H-130、H-137。</p>
+<p><strong>验收</strong>：</p>
+<ul>
+<li><code>make host-test</code>、<code>make test</code>（含 <code>test-x86-stub</code>）全绿；<code>make test-linux</code> 10/10。</li>
+<li>通用头文件里不出现 <code>SMCCC</code>、<code>SPI</code>、<code>INTID</code>。</li>
+<li>ADR 写出新旧 ID 对照，ABI 版本号 +1。</li>
+</ul>
+<p><strong>非目标</strong>：x86 的任何实现；PIO 请求类型；MSI 在 ARM 上的实际投递（ITS）。</p>
+<p><strong>ARCH-2 通用 virq 核心与 arch 注入后端</strong>
+标签：ARCH、COMMON、ARM64；ADR 在 P0，实现随 HV-019；优先级 High。</p>
+<p><strong>背景</strong>：<code>vcpu_arch_inject_irq</code> 与 <code>vm_arch_inject_irq</code> 是重复的两个钩子，都是 SPI 语义；<code>common/irq/spi_q.c</code> 与 <code>intid_owner.c</code> 是 GIC 形状；ARM 的 4 个 LR 是固定角色，SPI 只有 1 个槽，注入目标写死为 vCPU0。</p>
+<p><strong>技术边界</strong>：</p>
+<ul>
+<li>common 层：per-vCPU pending、电平/边沿状态、目标 vCPU、源所有权（virq 号）。</li>
+<li>arch 层：<code>*_arch_virq_flush / sync</code>。ARM：按优先级选 LR、溢出、underflow 维护中断、IROUTER。</li>
+<li>AMD 列只写纸面设计：vLAPIC IRR/ISR + V_IRQ / EVENTINJ，vIOAPIC RTE。</li>
+<li>设计模式：Bridge（C 钩子），不用运行期 ops。</li>
+</ul>
+<p><strong>依赖</strong>：blocks H-142 阶段二、H-140、H-134；relates ARCH-1。</p>
+<p><strong>验收</strong>：</p>
+<ul>
+<li>ADR Supersede ADR-0010。</li>
+<li>common 层的 host-test 覆盖优先级、溢出、电平保持、所有权拒绝。</li>
+<li>QEMU 场景：2 个 SPI 同时 pending 加 1 个 SGI，不丢中断；<code>make test-linux</code> 10/10。</li>
+</ul>
+<p><strong>非目标</strong>：GICv4、ITS/LPI、AMD 代码。</p>
+<p><strong>ARCH-4 钩子契约表补全与去除 Intel 偏置</strong>
+标签：ARCH、TEST；P0；优先级 Med。</p>
+<p><strong>内容</strong>：可移植性表（<code>docs/superpowers/specs/2026-10-04-m11-arch-boundary-alignment.md</code>）补齐全部 21 个钩子，每行填写：语义、调用上下文、锁、前置状态、ARM 实现、AMD SVM 草案、Intel VMX 是否阻断。</p>
+<p><strong>同时修改</strong>：</p>
+<ul>
+<li><code>arch/x86/include/arch/vm.h</code>：<code>vmcs_pa</code> 改为 <code>vmcb_pa</code>，注释改为 AMD 优先。</li>
+<li><code>include/cpu.h</code>：删掉 “VMX preemption timer”。</li>
+<li><code>include/vm.h</code> 的钩子注释：去掉 ARM 寄存器名。</li>
+</ul>
+<p><strong>验收</strong>：表中没有空格；<code>test-x86-stub</code> 通过；文档全部用中文。</p>
+<p><strong>非目标</strong>：改钩子签名（由 ARCH-1/2/5 负责）。</p>
+<p><strong>AMD-0 SVM 可行性 spike</strong>
+标签：AMD；里程碑 A1；时间盒 10 个工作日，到期即止。</p>
+<p><strong>内容</strong>：在 QEMU-x86 上（TCG SVM 或宿主嵌套 KVM-AMD，需要先核实哪一种可用），从长模式启动 hypervisor，VMRUN 一个 64 位小 guest，guest 执行 VMMCALL 后退出，hypervisor 再重新进入；NPT 恒等映射一段 guest RAM。</p>
+<p><strong>验收</strong>：报告列出“21 个钩子对 SVM 的差距清单”和 ARCH-1/2/7 的修正项。</p>
+<p><strong>非目标</strong>：Linux guest、进 gate、宣称支持 AMD。</p>
+</blockquote>
+<hr />
+<h2 id="10">10. 最终结论</h2>
+<h3 id="1-hypervisor">1. 当前架构是否适合发展为多架构 Hypervisor？</h3>
+<p><strong>适合，但前提是现在修正 ABI 和通用结构里的 ARM 泄漏。</strong></p>
+<ul>
+<li>调度、vCPU 状态机、pause、hypercall 表、MMIO 总线、io_req 都是真正的通用核心。</li>
+<li>钩子的调用骨架（load/resume/put/run，exit 由 arch 处理）也适合 SVM。</li>
+<li>边界检查、不提供 weak 默认实现、ISA 规则，这几项机制是多架构的良好基础。</li>
+</ul>
+<h3 id="2-arm64">2. ARM64 的需求拆解是否合理？</h3>
+<p><strong>方向合理，交付粒度不合理。</strong></p>
+<ul>
+<li>票是功能清单，没有验收标准；依赖缺失或写错。</li>
+<li>H1 声明为基座却没有收口，S1 已经在它上面施工。</li>
+<li>4 个已确认的隔离缺陷没有立票。</li>
+<li>多架构相关的票是零。</li>
+</ul>
+<h3 id="3-x86-hook-amd-svmnpt">3. 已预留的 x86 Hook 能否支撑 AMD SVM/NPT？</h3>
+<p><strong>只证明了“能链接”，不能证明“能支撑”。</strong> 按接口逐个看 [推断]：</p>
+<table>
+<thead>
+<tr>
+<th>结论</th>
+<th>钩子</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>约 13 个形状可用，改写契约描述即可</td>
+<td>cpu_init / power_on / kick / percpu / load / resume / put / block / run / reset / gpa2hpa / mem_region（属性除外）/ devices_init（单 VM 场景）</td>
+</tr>
+<tr>
+<td>2 个注入钩子语义不对</td>
+<td>需要 virq 核心</td>
+</tr>
+<tr>
+<td>1 个 timer 钩子缺少对应的通用件</td>
+<td>需要 hv_timer</td>
+</tr>
+<tr>
+<td>缺失的钩子</td>
+<td>destroy、<code>vm_arch</code>、iommu、PIO/MSR 路径</td>
+</tr>
+</tbody>
+</table>
+<p>另外 stub 和设计表都参照 Intel VMX，没有 AMD 分析。</p>
+<h3 id="4">4. 必须现在修正的问题</h3>
+<ol>
+<li>公共 ABI 去 ARM 化（ARCH-1），必须在 XL-005 冻结之前。</li>
+<li>virq 核心 ADR（ARCH-2），必须在 HV-019 阶段二之前。</li>
+<li>common 里的 ISA 残留：<code>vcpu_stats</code> 的 EC 解码、<code>io_wait.rt</code>、<code>spi_q</code>（ARCH-3）。</li>
+<li>钩子契约表加 AMD 列，stub 去掉 Intel 偏置，写一份 ADR 定下“AMD 优先”（ARCH-0/4）。</li>
+<li>ARM 的 4 个隔离缺陷（与多架构无关，但属于安全底线）。</li>
+</ol>
+<h3 id="5-amd">5. 可以延迟到 AMD 阶段的设计</h3>
+<p>VMCB、NPT、ASID、vLAPIC/vIOAPIC/AVIC、instr_emul、PIO/MSR 总线、e820/ACPI、INIT-SIPI、16550、AMD-Vi、virtio-pci、x86 gate。其中 hv_timer 与 iommu 现在只出 ADR。</p>
+<h3 id="6">6. 最值得优先推进的五项</h3>
+<table>
+<thead>
+<tr>
+<th>#</th>
+<th>任务</th>
+<th>理由</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>①</td>
+<td>P0 隔离修补（NEW-A1/A2/A3/A6）</td>
+<td>安全底线</td>
+</tr>
+<tr>
+<td>②</td>
+<td>ARCH-1 ABI 去 ARM 化 + XL-005 冻结 v1</td>
+<td>避免最大的一次跨层返工</td>
+</tr>
+<tr>
+<td>③</td>
+<td>ARCH-2 virq 核心 ADR</td>
+<td>解除 HV-019、virtio、AMD 三方阻塞</td>
+</tr>
+<tr>
+<td>④</td>
+<td>H1 收口 + Linear 卫生</td>
+<td>验收标准、relation、Arch 标签</td>
+</tr>
+<tr>
+<td>⑤</td>
+<td>NEW-A4 upcall → HSM-007 → DM-001 静态附着</td>
+<td>推进到 P1 出口</td>
+</tr>
+</tbody>
+</table>
+<h3 id="7_1">7. 按现有路线开发，未来最可能出现的架构级重构</h3>
+<p>按可能性从高到低：</p>
+<ol>
+<li><strong>中断注入链路。</strong> SPI 语义贯穿 HV、HSM ABI、DM，AMD 需要 line/MSI 加 vLAPIC 的模型。</li>
+<li><strong>Timer。</strong> ARM 的 timer 几乎不经过 hypervisor，AMD 需要通用 deadline 队列；唤醒逻辑目前在 arm64 的 vtimer 里。</li>
+<li><strong>I/O 模拟。</strong> 只有 MMIO、全局总线、<code>io_wait</code> 是 ARM 形状；没有 PIO/MSR；x86 解码还要遍历 guest 页表。</li>
+<li><strong>VM 资源模型。</strong> 静态数组、config 里的 VMID、没有 destroy、没有 <code>vm_arch</code>。</li>
+<li><strong>Guest 平台描述与启动协议。</strong> FDT 和 ACPI/e820/boot_params 两套。</li>
+<li><strong>DM 传输层。</strong> virtio-mmio 和 virtio-pci。</li>
+<li><strong>IOMMU。</strong> SMMU-only 的设计会和 AMD-Vi 页表格式冲突，需要通用映射登记。</li>
+</ol>
+<hr />
+<h2 id="_2">本次未做与风险</h2>
+<ul>
+<li><strong>AMD 部分全部是纸面分析</strong>：基于 AMD APM 与 ACRN 源码的记忆，本次没有逐条核对原文；仓库里没有一行 SVM 代码。</li>
+<li>QEMU TCG 对 SVM/NPT 的支持程度没有核实，AMD-0 开工前要先确认。</li>
+<li>没有运行任何 make 目标；没有核实 <code>test-x86-stub</code> 缺少工具链时是失败还是跳过。</li>
+<li>RISC-V 不在这次需求里；如果仍然是目标，需要你另外确认。</li>
+<li>上一份报告 <code>docs/reports/2026-11-30-linear-plan-review.md</code> 是在本次“不改仓库”的指令之前写进仓库的（未跟踪、未提交），去留由你决定。</li>
+</ul>
+<script type="module">
+import mermaid from "https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.esm.min.mjs";
+mermaid.initialize({startOnLoad:true, securityLevel:"strict"});
+</script>
+</body></html>
