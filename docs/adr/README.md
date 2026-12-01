@@ -138,3 +138,4 @@ was first described in a spec. ADRs are the durable, indexed source of truth for
 | [0033](0033-generic-virq-core.md) | 通用 virq 核心：通用层管“线”，arch 管“控制器” | Accepted (H-218);取代 0010 |
 | [0034](0034-arch-neutral-hypercall-abi.md) | 公共 hypercall ABI 去架构语义 | Accepted (H-207) |
 | [0035](0035-abi-v1-freeze.md) | 公共 ABI v1 冻结：版本号与兼容规则 | Accepted (H-158);修订 0022 |
+| [0036](0036-service-vm-maps-static-user-vm-ram.md) | Service VM 映射静态 User VM 的 RAM（对端 RAM 窗口） | Accepted (H-246) |
