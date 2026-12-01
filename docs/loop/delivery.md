@@ -78,3 +78,7 @@ sequenceDiagram
 ## 与其他闭环的交接
 
 当前切片内失败仍按本协议修复，不重置重试预算。跨切片缺陷与非阻塞验证缺口交 [Quality Loop](quality.md) 裁定；重复流程失败与 Harness 瓶颈交 [Evolution Loop](evolution.md) 复盘。
+
+## Code Review 执行细则
+
+关卡②使用 [REVIEW.md](../../REVIEW.md) 的风险分类、审查维度和 finding 输出约定。架构师可通过 `sh scripts/review.sh BASE HEAD` 获取独立只读审查意见；不增加常驻专家或重试预算。GitHub CI 不替代本协议的独立 gate（尤其 `make test-linux`）。
