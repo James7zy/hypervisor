@@ -7,7 +7,7 @@
 > [ADR-0032](../adr/0032-multi-arch-targets-and-selection.md)（ARM64 > AMD > Intel，编译期选择，RISC-V 不做）、
 > [ADR-0033](../adr/0033-generic-virq-core.md)（virq 核心）。
 
-通用代码只能经这 22 个钩子进入架构层；钩子全集以 `hypervisor/arch/x86/stub/hooks.c` 为准
+通用代码只能经这 24 个钩子进入架构层；钩子全集以 `hypervisor/arch/x86/stub/hooks.c` 为准
 （没有弱符号默认实现，缺一个就链接失败，`make test-x86-stub` 把关）。声明在
 `include/cpu.h`（物理 CPU）与 `include/vm.h`（VM/vCPU）。
 
@@ -47,7 +47,8 @@
 | `vcpu_arch_block(v)` | 不切走地保存状态，vCPU 即将 BLOCKED；自身唤醒源保持有效 | arch 内部：WFI 退出、PSCI `CPU_SUSPEND` | `v` 在自己的 pCPU 上，状态将变 BLOCKED | 同 put 但 vtimer 不屏蔽（它是唤醒源） | `HLT` 拦截；保存状态；guest LAPIC timer 截止时间交给 host 定时器 | 不阻断（HLT exit；ACRN `vcpu_make_request` 唤醒） |
 | `vm_arch_virq_route(m, virq)` | 共享线 `virq` 现在指向哪个 vCPU；不是本架构的共享线则 NULL（ADR-0033） | `common/irq/virq.c`，任意 pCPU，认领与每次投递前 | 不持 `virq` 锁也可；只读 | SPI 32..1019 → guest `GICD_IROUTER` 指的 vCPU（`vgicd_spi_target`；IRM=1 或无此 vCPU → vCPU0） | vIOAPIC RTE 的目的 APIC ID → vCPU | 不阻断（ACRN `vioapic` RTE 路由） |
 | `vcpu_arch_virq_raise(v, virq, flags)` | 在 `v` 的中断控制器里把共享线 `virq` 置为 pending；远端则 kick | `common/irq/virq.c`（vuart、`HC_VM_INJECT_IRQ`、将来 PTDEV），任意 pCPU | 调用前已释放 `virq` 锁与 vuart 锁；不得睡眠 | 置 `spi_pend`，本核 `vgic_flush`，远端 kick 后由目标核 flush 进 LR1–LR3 | 按 RTE 取向量，置 vLAPIC IRR + kick（`flags` 带物理中断时走 AVIC/直通） | 不阻断（vLAPIC IRR；APICv 时 posted-interrupt 描述符） |
-| `vm_arch_ptdev_eoi(m, phys)` | `m` 的 guest 已 EOI 它的直通电平线：让物理源 `phys` 可以再次中断（绑定被释放时**不**调用：没有绑定的源由物理配置负责静默，同 ACRN 移除映射时屏蔽引脚） | `common/irq/ptdev.c`（经 `virq_eoi`），任意 pCPU | 不持 `ptdev`/`virq` 锁 | 空：直通线走 HW=1 链接，guest 的 deactivate 已释放物理 SPI，vGIC 也不报这类 EOI | 解除 IOAPIC RTE 屏蔽（AVIC 下同；物理线在投递时被屏蔽） | 不阻断（ACRN `ptirq_intx_ack` → `ioapic_gsi_unmask_irq`） |
+| `vm_arch_ptdev_bind(m, phys, virt, level)` / `vm_arch_ptdev_unbind(m, phys, virt)` | 让物理源 `phys` 投到 `m` 的线 `virt`（配置、按线的目标 vCPU 路由、使能），不能直通则 -1；unbind 静默物理源 | `common/irq/ptdev.c` 的 assign / release，任意 pCPU | 持 `ptdev_lock`；bind 失败则 assign 回滚 | 只收 SPI 32..1019；分发器影子记 `pt_phys[virt]`（供 HW=1 LR 与 IROUTER 改路由）；物理 GICD 组/优先级/ICFGR/IROUTER/使能；unbind = `ICENABLER` + 等 RWP + `ICACTIVER`（已确认但还在 `spi_pend` 里的会被放成软件 LR，不这样就永远 Active） | 编程 IOAPIC RTE（向量、目的、触发方式）并解除屏蔽；unbind 屏蔽 RTE | 不阻断（ACRN `ptirq_intx_pin_remap` / `remove_intx_remapping`） |
+| `vm_arch_ptdev_eoi(m, phys)` | `m` 的 guest 已 EOI 它的直通电平线：让物理源 `phys` 可以再次中断（绑定被释放时**不**调用：由 `vm_arch_ptdev_unbind` 静默物理源，同 ACRN 移除映射时屏蔽引脚） | `common/irq/ptdev.c`（经 `virq_eoi`），任意 pCPU | 不持 `ptdev`/`virq` 锁 | 空：直通线走 HW=1 链接，guest 的 deactivate 已释放物理 SPI，vGIC 也不报这类 EOI | 解除 IOAPIC RTE 屏蔽（AVIC 下同；物理线在投递时被屏蔽） | 不阻断（ACRN `ptirq_intx_ack` → `ioapic_gsi_unmask_irq`） |
 | `vcpu_arch_io_complete(v, value)` | 消费已完成的 io_req：读写回结果、跳过触发指令 | `hypercall.c` 的 `HC_IO_REQ_DONE`，Service VM 的 pCPU | `v` 为 BLOCKED_IO 且不在运行；之后 `sched_wake_io` | 读则写 `x[rt]`（rt = 31 丢弃），`ELR += 4` | 读则写解码出的 GPR；`RIP = nRIP`（DecodeAssists 的 next-RIP） | 不阻断（VM-exit instruction length） |
 | `vm_arch_mem_region(m, op, ipa, pa, len, ro)` | 改目标 VM 的二级映射（map/unmap/protect，4 KB，原子） | `hypercall.c` 的 `HC_VM_MEM_REGION`（通用层逐页调用 MAP） | 目标已暂停且 quiesced；arch 内部持全局页表锁 | Stage-2 编辑 + VMID 广播 TLBI | NPT 编辑；下次 `VMRUN` 前用 `TLB_CONTROL` 刷该 ASID | 不阻断（EPT 编辑 + `INVEPT`） |
 | `vm_arch_gpa2hpa(m, gpa, &pa)` | 只读地翻译目标 VM 的 GPA | `hypercall.c`（`HC_VM_GPA2HPA`、MEM_REGION 逐页翻译） | 目标可在运行（表只在暂停时改） | Stage-2 遍历 | NPT 遍历 | 不阻断（EPT 遍历） |
