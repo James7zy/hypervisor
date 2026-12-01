@@ -20,3 +20,7 @@
 ## 与其他闭环的交接
 
 收集 [Delivery](delivery.md) 与 [Quality](quality.md) 的真实证据；经用户批准的改进反馈至相应协议或工具。不自行改变共同治理或产品验收门禁。
+
+## Reviewer Eval
+
+与现有 Coding Agent Eval 区分：Reviewer Eval 输入固定 base/head 的已知缺陷 patch 及干净对照，按真实 finding 检出、误报、定位和证据质量判分。先由实际缺陷积累样本，遵守既有基线、独立评分和用户批准规则，不在本次引入新 runner。
