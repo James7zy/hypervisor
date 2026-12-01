@@ -8,7 +8,7 @@
 #include "host_test.h"
 
 int tests_run, tests_failed;
-static u64 pages[S2_POOL_PAGES * 512] __attribute__((aligned(4096)));
+static u64 pages[PG_POOL_PAGES * 512] __attribute__((aligned(4096)));
 static u64 root[512] __attribute__((aligned(4096)));
 
 int printk(const char *fmt, ...)
@@ -159,9 +159,9 @@ static void check_ram(const struct vm_config *c, bool profile)
 
 static int build(const struct vm_config *c, unsigned npages)
 {
-    struct s2_pool pool;
+    struct pg_pool pool;
     memset(root, 0, sizeof(root));
-    TEST_ASSERT(s2_pool_init(&pool, pages, npages) == 0);
+    TEST_ASSERT(pg_pool_init(&pool, pages, npages) == 0);
     return stage2_build(root, &pool, c);
 }
 
@@ -183,9 +183,9 @@ static void test_parameters(void)
         { .mem_base = 0, .ram_pa = 0x80000000, .mem_size = 4096 },
         { .mem_base = BOARD_UART_BASE, .ram_pa = 0x80000000, .mem_size = 4096 },
     };
-    TEST_ASSERT(build(NULL, S2_POOL_PAGES) == S2_EINVAL);
+    TEST_ASSERT(build(NULL, PG_POOL_PAGES) == S2_EINVAL);
     for (unsigned i = 0; i < sizeof(invalid) / sizeof(invalid[0]); i++) {
-        TEST_ASSERT(build(&invalid[i], S2_POOL_PAGES) == S2_EINVAL);
+        TEST_ASSERT(build(&invalid[i], PG_POOL_PAGES) == S2_EINVAL);
         TEST_ASSERT(root[0] == 0); /* Reject before installing device mappings. */
     }
     /* Pool exhaustion: RAM's L2 plus a window's L2 and L3 need 3 pages. */
@@ -206,20 +206,20 @@ static void test_parameters(void)
         for (unsigned i = 0; i < sizeof(bad_win) / sizeof(bad_win[0]); i++) {
             c = good;
             c.dev_win[0] = bad_win[i];
-            TEST_ASSERT(build(&c, S2_POOL_PAGES) == S2_EINVAL);
+            TEST_ASSERT(build(&c, PG_POOL_PAGES) == S2_EINVAL);
             TEST_ASSERT(root[0] == 0);
         }
         /* Two overlapping windows: rejected before any mapping too. */
         c = good;
         c.dev_win[0] = (struct vm_dev_window){ 0x0a000000, 0x2000 };
         c.dev_win[1] = (struct vm_dev_window){ 0x0a001000, 0x1000 };
-        TEST_ASSERT(build(&c, S2_POOL_PAGES) == S2_EINVAL);
+        TEST_ASSERT(build(&c, PG_POOL_PAGES) == S2_EINVAL);
         TEST_ASSERT(root[0] == 0);
         /* A 4 KB window and a 2 MB block window: exactly those are mapped. */
         c = good;
         c.dev_win[0] = (struct vm_dev_window){ 0x0a000000, 0x1000 };
         c.dev_win[1] = (struct vm_dev_window){ 0x10000000, S2_L2_BLOCK };
-        TEST_ASSERT(build(&c, S2_POOL_PAGES) == 0);
+        TEST_ASSERT(build(&c, PG_POOL_PAGES) == 0);
         check_ram(&c, false);
         TEST_ASSERT(!mapped(0x0a001000));
         TEST_ASSERT(!mapped(0x0a000000 - S2_PAGE_SIZE));
@@ -231,19 +231,19 @@ static void test_parameters(void)
     c.mem_base = (1ULL << 39) - 4096;
     c.ram_pa = (1ULL << 40) - 4096;
     c.mem_size = 4096;
-    TEST_ASSERT(build(&c, S2_POOL_PAGES) == 0);
+    TEST_ASSERT(build(&c, PG_POOL_PAGES) == 0);
     TEST_ASSERT(check_leaves(root, 1, 0, &c, false, &(u64){0}) == c.mem_size);
     TEST_ASSERT(stage2_build_check(root, &c));
 
     c.mem_base = 0x80001000;
     c.ram_pa = 0x100001000ULL;
     c.mem_size = 0x204000;
-    TEST_ASSERT(build(&c, S2_POOL_PAGES) == 0);
+    TEST_ASSERT(build(&c, PG_POOL_PAGES) == 0);
     check_ram(&c, false); /* Non-rounded OA; L3 edges across L2 boundaries. */
     c.mem_base = 0x80000000;
     c.ram_pa = 0x100000000ULL;
     c.mem_size = S2_L1_BLOCK;
-    TEST_ASSERT(build(&c, S2_POOL_PAGES) == 0);
+    TEST_ASSERT(build(&c, PG_POOL_PAGES) == 0);
     check_ram(&c, false);
 }
 
@@ -255,7 +255,7 @@ static void test_self_check(void)
     /* XL-003/ARM: one 2 MB window, so the planted leaves below are blocks. */
     win.dev_win[0] = (struct vm_dev_window){ 0x10000000, S2_L2_BLOCK };
     win.dev_win[1] = (struct vm_dev_window){ 0, 0 };
-    TEST_ASSERT(build(c, S2_POOL_PAGES) == 0);
+    TEST_ASSERT(build(c, PG_POOL_PAGES) == 0);
     TEST_ASSERT(stage2_build_check(root, c));
     u64 *ram = (u64 *)(uintptr_t)(root[c->mem_base / S2_L1_BLOCK] & OA_MASK);
     unsigned idx = (c->mem_base / S2_L2_BLOCK) & 511;
@@ -299,7 +299,7 @@ static void test_peer_window(void)
     struct vm_config c = vm_configs[0];
     c.peer_ram_vm = 1;
     c.peer_ram_ipa = 0x100000000ULL;
-    TEST_ASSERT(build(&c, S2_POOL_PAGES) == 0);
+    TEST_ASSERT(build(&c, PG_POOL_PAGES) == 0);
     TEST_ASSERT(stage2_build_check(root, &c));
     check_ram(&c, false);
 
@@ -330,22 +330,22 @@ static void test_peer_window(void)
     bad[4].peer_ram_ipa = c.mem_base;                /* over its own RAM */
     bad[5].peer_ram_ipa = (1ULL << 39) - S2_PAGE_SIZE; /* past the IPA space */
     for (unsigned i = 0; i < 6; i++)
-        TEST_ASSERT(build(&bad[i], S2_POOL_PAGES) != 0);
+        TEST_ASSERT(build(&bad[i], PG_POOL_PAGES) != 0);
     /* Only the Service VM may declare a window: the same window in a config
      * whose vmid is not the Service VM's is refused. */
     struct vm_config user = c;
     user.vmid = vm_configs[1].vmid + 7;
-    TEST_ASSERT(build(&user, S2_POOL_PAGES) != 0);
+    TEST_ASSERT(build(&user, PG_POOL_PAGES) != 0);
 #endif
 }
 
 int main(void)
 {
-    struct s2_pool pool;
+    struct pg_pool pool;
 
     for (u32 i = 0; i < NR_VMS; i++) {
         memset(root, 0, sizeof(root));
-        TEST_ASSERT(s2_pool_init(&pool, pages, S2_POOL_PAGES) == 0);
+        TEST_ASSERT(pg_pool_init(&pool, pages, PG_POOL_PAGES) == 0);
         TEST_ASSERT(stage2_build(root, &pool, &vm_configs[i]) == 0);
         check_ram(&vm_configs[i], true);
     }

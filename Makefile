@@ -442,15 +442,28 @@ $(BUILD_DIR)/host/hypercall_test: $(HOST_HCALL_SRCS) tests/host/host_test.h \
 	    -DCONFIG_NR_CPUS=1 -DCONFIG_NR_VMS=3 -ffunction-sections -fdata-sections \
 	    -Wl,--gc-sections -o $@ $(HOST_HCALL_SRCS)
 
-HOST_S2_SRCS := tests/host/s2_test.c hypervisor/arch/arm64/mmu/s2_table.c
+HOST_S2_SRCS := tests/host/s2_test.c hypervisor/arch/arm64/mmu/s2_table.c \
+    hypervisor/common/mm/pgpool.c
 
 $(BUILD_DIR)/host/s2_test: $(HOST_S2_SRCS) tests/host/host_test.h \
-    hypervisor/arch/arm64/mmu/s2_table.h
+    hypervisor/arch/arm64/mmu/s2_table.h hypervisor/include/pgpool.h
 	@mkdir -p $(dir $@)
 	$(HOST_CC) $(HOST_TEST_CFLAGS) -Ihypervisor/arch/arm64/mmu -o $@ $(HOST_S2_SRCS)
 
+# HV-046/common: the shared page-table page pool and the per-VM map registry.
+$(BUILD_DIR)/host/pgpool_test: tests/host/pgpool_test.c hypervisor/common/mm/pgpool.c \
+    hypervisor/include/pgpool.h tests/host/host_test.h
+	@mkdir -p $(dir $@)
+	$(HOST_CC) $(HOST_TEST_CFLAGS) -o $@ tests/host/pgpool_test.c hypervisor/common/mm/pgpool.c
+
+$(BUILD_DIR)/host/vm_memmap_test: tests/host/vm_memmap_test.c hypervisor/common/vm/vm_memmap.c \
+    hypervisor/include/vm_memmap.h tests/host/host_test.h
+	@mkdir -p $(dir $@)
+	$(HOST_CC) $(HOST_TEST_CFLAGS) -o $@ tests/host/vm_memmap_test.c hypervisor/common/vm/vm_memmap.c
+
 HOST_STAGE2_BUILD_SRCS := tests/host/stage2_build_test.c \
     hypervisor/arch/arm64/mmu/stage2_build.c hypervisor/arch/arm64/mmu/s2_table.c \
+    hypervisor/common/mm/pgpool.c \
     hypervisor/common/vm/vm_configs.c
 HOST_STAGE2_BUILD_FLAGS := -Ihypervisor/arch/x86/include \
     -Ihypervisor/arch/arm64/board/qemu_virt -Ihypervisor/arch/arm64/mmu \
@@ -594,7 +607,7 @@ $(BUILD_DIR)/host/vcpu_stats_test: $(HOST_VCPU_STATS_SRCS) tests/host/host_test.
 	@mkdir -p $(dir $@)
 	$(HOST_CC) $(HOST_TEST_CFLAGS) -Ihypervisor/arch/arm64/vmexit -o $@ $(HOST_VCPU_STATS_SRCS)
 
-host-test: $(BUILD_DIR)/host/pause_confirmation_test $(BUILD_DIR)/host/data_abort_test $(BUILD_DIR)/host/host_test $(BUILD_DIR)/host/sched_test $(BUILD_DIR)/host/vcpu_state_race_test $(BUILD_DIR)/host/hypercall_test $(BUILD_DIR)/host/s2_test $(BUILD_DIR)/host/stage2_build_linux_test $(BUILD_DIR)/host/stage2_build_svm_test $(BUILD_DIR)/host/insn_decode_test $(BUILD_DIR)/host/io_req_test $(BUILD_DIR)/host/irq_owner_test $(BUILD_DIR)/host/vcpu_stats_test $(BUILD_DIR)/host/virq_test $(BUILD_DIR)/host/ptdev_test $(BUILD_DIR)/host/dm_test $(BUILD_DIR)/host/mem_test $(BUILD_DIR)/host/virtio_test $(BUILD_DIR)/host/virtio_mmio_test $(BUILD_DIR)/host/vmmapi_test $(BUILD_DIR)/host/virtio_console_test
+host-test: $(BUILD_DIR)/host/pause_confirmation_test $(BUILD_DIR)/host/data_abort_test $(BUILD_DIR)/host/host_test $(BUILD_DIR)/host/sched_test $(BUILD_DIR)/host/vcpu_state_race_test $(BUILD_DIR)/host/hypercall_test $(BUILD_DIR)/host/s2_test $(BUILD_DIR)/host/stage2_build_linux_test $(BUILD_DIR)/host/stage2_build_svm_test $(BUILD_DIR)/host/insn_decode_test $(BUILD_DIR)/host/io_req_test $(BUILD_DIR)/host/irq_owner_test $(BUILD_DIR)/host/vcpu_stats_test $(BUILD_DIR)/host/virq_test $(BUILD_DIR)/host/ptdev_test $(BUILD_DIR)/host/dm_test $(BUILD_DIR)/host/mem_test $(BUILD_DIR)/host/virtio_test $(BUILD_DIR)/host/virtio_mmio_test $(BUILD_DIR)/host/vmmapi_test $(BUILD_DIR)/host/virtio_console_test $(BUILD_DIR)/host/pgpool_test $(BUILD_DIR)/host/vm_memmap_test
 	$(BUILD_DIR)/host/pause_confirmation_test
 	$(BUILD_DIR)/host/data_abort_test
 	$(BUILD_DIR)/host/host_test
@@ -616,6 +629,8 @@ host-test: $(BUILD_DIR)/host/pause_confirmation_test $(BUILD_DIR)/host/data_abor
 	$(BUILD_DIR)/host/virtio_mmio_test
 	$(BUILD_DIR)/host/vmmapi_test
 	$(BUILD_DIR)/host/virtio_console_test
+	$(BUILD_DIR)/host/pgpool_test
+	$(BUILD_DIR)/host/vm_memmap_test
 	sh tests/check_svm_output_test.sh
 	sh tests/check_arch_boundary_rule_test.sh
 	python3 -B tests/check_s2perm_output_test.py

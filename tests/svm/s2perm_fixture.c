@@ -57,7 +57,7 @@ static bool check_leaves(const u64 *table, u32 level, u64 base,
     return true;
 }
 
-int svm_s2perm_fixture(u64 *root, struct s2_pool *pool, const struct vm *vm)
+int svm_s2perm_fixture(u64 *root, struct pg_pool *pool, const struct vm *vm)
 {
     const struct vm_config *c = vm->config;
     bool flush = false;
