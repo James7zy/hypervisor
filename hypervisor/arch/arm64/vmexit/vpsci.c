@@ -109,7 +109,7 @@ static void psci_cpu_off_self(void)
  * (gate-1 R5). Parked siblings observe OFF that way only via their own exit
  * paths, which never come; that is correct: they are already stopped.
  */
-static void psci_system_off_vm(const char *what)
+static void psci_system_off_vm(const char *what, u32 event)
 {
     struct vm *m = current_vcpu()->owner;
     u32 caller_pcpu = current_vcpu_id();
@@ -128,6 +128,7 @@ static void psci_system_off_vm(const char *what)
             cpu_arch_kick(pcpu);   /* in-guest sibling: unwinds in el2_irq_handler */
         }
     }
+    vm_lifeline_post(m, event);   /* the Service VM decides what follows */
 
     hv_restore();   /* own pCPU unwinds; run loop sees OFF, picks the next
                      * vCPU (another VM's on a shared pCPU) or idles */
@@ -251,10 +252,10 @@ void psci_handle(struct arch_regs *regs)
         psci_cpu_off_self();                /* no return */
         break;
     case PSCI_SYSTEM_OFF:
-        psci_system_off_vm("SYSTEM_OFF");   /* no return */
+        psci_system_off_vm("SYSTEM_OFF", VM_LIFELINE_GUEST_OFF);   /* no return */
         break;
     case PSCI_SYSTEM_RESET:
-        psci_system_off_vm("SYSTEM_RESET"); /* no return */
+        psci_system_off_vm("SYSTEM_RESET", VM_LIFELINE_GUEST_RESET); /* no return */
         break;
     case PSCI_SYSTEM_RESET2_32:
     case PSCI_SYSTEM_RESET2_64:
@@ -264,7 +265,7 @@ void psci_handle(struct arch_regs *regs)
             regs->x[0] = PSCI_RET_INVALID_PARAMETERS;
             break;
         }
-        psci_system_off_vm("SYSTEM_RESET2"); /* no return */
+        psci_system_off_vm("SYSTEM_RESET2", VM_LIFELINE_GUEST_RESET); /* no return */
         break;
     case PSCI_CPU_ON_32:
     case PSCI_CPU_ON_64:
