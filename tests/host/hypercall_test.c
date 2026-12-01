@@ -77,11 +77,13 @@ static struct { u32 op; u64 ipa, pa, len; } mem_log[MEM_LOG_MAX];
 static u32 mem_log_n;
 static u32 mem_fail_call;   /* 1-based arch call that fails with EBUSY; 0 = none */
 
+static u32 mem_region_prot;
+
 int vm_arch_mem_region(struct vm *m, u32 op, u64 ipa, u64 pa, u64 len,
-                       bool read_only)
+                       u32 prot)
 {
     (void)m;
-    (void)read_only;
+    mem_region_prot = prot;
     mem_region_op = op;
     mem_region_ipa = ipa;
     mem_region_pa = pa;
@@ -403,11 +405,13 @@ static void test_unknown(void)
 
 /* HSM-004: only the Service VM edits another VM's Stage-2, only while that
  * VM is paused AND quiesced, and MAP takes a GPA in the caller's space. */
+#define HC_MEM_RW (HC_MEM_R | HC_MEM_W)
+
 static void test_mem_region(void)
 {
-    const u64 map[] = { 1, HC_MEM_OP_MAP, 0x50000000ULL, 0x40001000ULL, 0x1000ULL };
+    const u64 map[] = { 1, HC_MEM_OP_MAP | HC_MEM_RW, 0x50000000ULL, 0x40001000ULL, 0x1000ULL };
     const u64 unmap[] = { 1, HC_MEM_OP_UNMAP, 0x50000000ULL, 0, 0x1000ULL };
-    const u64 self[] = { 0, HC_MEM_OP_MAP, 0x50000000ULL, 0x40001000ULL, 0x1000ULL };
+    const u64 self[] = { 0, HC_MEM_OP_MAP | HC_MEM_RW, 0x50000000ULL, 0x40001000ULL, 0x1000ULL };
     u64 ret = 0;
 
     mem_region_rc = 0;
@@ -445,13 +449,39 @@ static void test_mem_region(void)
     /* Self-target is refused: a running caller cannot edit its own tables. */
     TEST_ASSERT(hypercall_dispatch(&vm[0], HC_VM_MEM_REGION, self, &ret) == HC_EINVAL);
 
-    /* Unknown op and the PROTECT-only RO bit. */
+    /* Unknown op; XL-010 attributes (ADR-0034): MAP and PROTECT carry
+     * R/W/X + memtype and must have R; UNMAP carries none; memtype 3 and
+     * bits above the field are refused. The arch sees a2 >> 2. */
     {
         const u64 bad_op[] = { 1, 3, 0x50000000ULL, 0, 0x1000ULL };
-        const u64 ro_map[] = { 1, HC_MEM_OP_MAP | HC_MEM_PROT_RO,
+        const u64 no_r[]   = { 1, HC_MEM_OP_MAP | HC_MEM_W,
                                0x50000000ULL, 0x40001000ULL, 0x1000ULL };
+        const u64 type3[]  = { 1, HC_MEM_OP_MAP | HC_MEM_RW | HC_MEM_TYPE(3),
+                               0x50000000ULL, 0x40001000ULL, 0x1000ULL };
+        const u64 high[]   = { 1, HC_MEM_OP_MAP | HC_MEM_RW | (1ULL << 7),
+                               0x50000000ULL, 0x40001000ULL, 0x1000ULL };
+        const u64 um_attr[] = { 1, HC_MEM_OP_UNMAP | HC_MEM_R,
+                                0x50000000ULL, 0, 0x1000ULL };
+        const u64 wc_x[]   = { 1, HC_MEM_OP_MAP | HC_MEM_RW | HC_MEM_X |
+                                  HC_MEM_TYPE(HC_MEM_TYPE_WC),
+                               0x50000000ULL, 0x40001000ULL, 0x1000ULL };
+        const u64 ro[]     = { 1, HC_MEM_OP_PROTECT | HC_MEM_R,
+                               0x50000000ULL, 0, 0x1000ULL };
+        const u64 prot_none[] = { 1, HC_MEM_OP_PROTECT,
+                                  0x50000000ULL, 0, 0x1000ULL };
         TEST_ASSERT(hypercall_dispatch(&vm[0], HC_VM_MEM_REGION, bad_op, &ret) == HC_EINVAL);
-        TEST_ASSERT(hypercall_dispatch(&vm[0], HC_VM_MEM_REGION, ro_map, &ret) == HC_EINVAL);
+        TEST_ASSERT(hypercall_dispatch(&vm[0], HC_VM_MEM_REGION, no_r, &ret) == HC_EINVAL);
+        TEST_ASSERT(hypercall_dispatch(&vm[0], HC_VM_MEM_REGION, type3, &ret) == HC_EINVAL);
+        TEST_ASSERT(hypercall_dispatch(&vm[0], HC_VM_MEM_REGION, high, &ret) == HC_EINVAL);
+        TEST_ASSERT(hypercall_dispatch(&vm[0], HC_VM_MEM_REGION, um_attr, &ret) == HC_EINVAL);
+        TEST_ASSERT(hypercall_dispatch(&vm[0], HC_VM_MEM_REGION, prot_none, &ret) == HC_EINVAL);
+        mem_region_prot = 0xFFU;
+        TEST_ASSERT(hypercall_dispatch(&vm[0], HC_VM_MEM_REGION, wc_x, &ret) == HC_OK);
+        TEST_ASSERT(mem_region_prot == (VM_MEM_R | VM_MEM_W | VM_MEM_X | VM_MEM_WC));
+        TEST_ASSERT(hypercall_dispatch(&vm[0], HC_VM_MEM_REGION, ro, &ret) == HC_OK);
+        TEST_ASSERT(mem_region_prot == VM_MEM_R);
+        TEST_ASSERT(hypercall_dispatch(&vm[0], HC_VM_MEM_REGION, unmap, &ret) == HC_OK);
+        TEST_ASSERT(mem_region_prot == 0U);
     }
 
     /* GPA2HPA is Service-only and returns the PA through x1. */
@@ -482,7 +512,7 @@ static void test_mem_region_per_page(void)
 
     /* Crossing the caller's RAM end: pages 0-1 owned, page 2 is not. */
     {
-        const u64 cross[] = { 1, HC_MEM_OP_MAP, 0x50000000ULL,
+        const u64 cross[] = { 1, HC_MEM_OP_MAP | HC_MEM_RW, 0x50000000ULL,
                               0x40000000ULL, 3 * PG };
         caller_ram_end = 0x40002000ULL;
         mem_log_n = 0;
@@ -500,7 +530,7 @@ static void test_mem_region_per_page(void)
 
     /* Non-contiguous PAs: each page goes to its own translated PA. */
     {
-        const u64 scat[] = { 1, HC_MEM_OP_MAP, 0x50000000ULL,
+        const u64 scat[] = { 1, HC_MEM_OP_MAP | HC_MEM_RW, 0x50000000ULL,
                              0x40000000ULL, 2 * PG };
         gpa_scatter = true;
         mem_log_n = 0;
@@ -514,10 +544,10 @@ static void test_mem_region_per_page(void)
 
     /* len = 0, a partial page and an unaligned source never reach the arch. */
     {
-        const u64 zero[] = { 1, HC_MEM_OP_MAP, 0x50000000ULL, 0x40000000ULL, 0 };
-        const u64 half[] = { 1, HC_MEM_OP_MAP, 0x50000000ULL, 0x40000000ULL, 0x1800ULL };
-        const u64 odd[]  = { 1, HC_MEM_OP_MAP, 0x50000000ULL, 0x40000800ULL, PG };
-        const u64 oddi[] = { 1, HC_MEM_OP_MAP, 0x50000800ULL, 0x40000000ULL, PG };
+        const u64 zero[] = { 1, HC_MEM_OP_MAP | HC_MEM_RW, 0x50000000ULL, 0x40000000ULL, 0 };
+        const u64 half[] = { 1, HC_MEM_OP_MAP | HC_MEM_RW, 0x50000000ULL, 0x40000000ULL, 0x1800ULL };
+        const u64 odd[]  = { 1, HC_MEM_OP_MAP | HC_MEM_RW, 0x50000000ULL, 0x40000800ULL, PG };
+        const u64 oddi[] = { 1, HC_MEM_OP_MAP | HC_MEM_RW, 0x50000800ULL, 0x40000000ULL, PG };
         mem_log_n = 0;
         TEST_ASSERT(hypercall_dispatch(&vm[0], HC_VM_MEM_REGION, zero, &ret) == HC_EINVAL);
         TEST_ASSERT(hypercall_dispatch(&vm[0], HC_VM_MEM_REGION, half, &ret) == HC_EINVAL);
@@ -529,7 +559,7 @@ static void test_mem_region_per_page(void)
     /* An arch failure mid-range keeps its code and undoes the prefix; one
      * on the first page has nothing to undo. */
     {
-        const u64 two[] = { 1, HC_MEM_OP_MAP, 0x50000000ULL,
+        const u64 two[] = { 1, HC_MEM_OP_MAP | HC_MEM_RW, 0x50000000ULL,
                             0x40000000ULL, 2 * PG };
         mem_fail_call = 2;
         mem_log_n = 0;
@@ -548,13 +578,13 @@ static void test_mem_region_per_page(void)
      * device window and a range running past its configured RAM are not the
      * caller's to give, so none reaches the arch (XL-003/ARM). */
     {
-        const u64 inside[] = { 1, HC_MEM_OP_MAP, 0x50000000ULL,
+        const u64 inside[] = { 1, HC_MEM_OP_MAP | HC_MEM_RW, 0x50000000ULL,
                                0x09100000ULL + PG, PG };
-        const u64 into[]   = { 1, HC_MEM_OP_MAP, 0x50000000ULL,
+        const u64 into[]   = { 1, HC_MEM_OP_MAP | HC_MEM_RW, 0x50000000ULL,
                                0x09100000ULL - PG, 2 * PG };
-        const u64 dev[]    = { 1, HC_MEM_OP_MAP, 0x50000000ULL,
+        const u64 dev[]    = { 1, HC_MEM_OP_MAP | HC_MEM_RW, 0x50000000ULL,
                                0x0a000000ULL, PG };
-        const u64 past[]   = { 1, HC_MEM_OP_MAP, 0x50000000ULL,
+        const u64 past[]   = { 1, HC_MEM_OP_MAP | HC_MEM_RW, 0x50000000ULL,
                                0x50000000ULL - PG, 2 * PG };
         mem_log_n = 0;
         TEST_ASSERT(hypercall_dispatch(&vm[0], HC_VM_MEM_REGION, inside, &ret) == HC_EINVAL);
