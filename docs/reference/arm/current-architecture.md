@@ -106,7 +106,7 @@ flowchart TB
     GUEST --> VGIC
     CPU --> IRQ
     CPU --> TIMER
-    EXIT -->|mmio_bus_dispatch| MMIO
+    EXIT -->|mmio_bus_dispatch(出错 VM 的总线)| MMIO
     MMIO --> DM
     MMIO --> VGIC
     IRQ -->|console_rx_drain| DM
@@ -135,7 +135,8 @@ flowchart TB
 `struct arch_regs` / `struct vcpu_arch`（`arch/arm64/include/arch/vm.h`），汇编偏移宏也在那里，
 由 `tests/check_offsets*.c` 钉住。HV-045/ARM 起每 VM 的架构状态在 `struct vm` 末尾的 `struct vm_arch`：
 Stage-2 根页（从表页池分配）、vGIC 分发器 / 重分发器影子及其锁，由 `vm_arch_create` 建、`vm_arch_destroy`
-拆（ADR-0037 HV-045/ARM 修订）；vuart 设备状态仍是按 `vm->id` 下标的 static 数组。
+拆（ADR-0037 HV-045/ARM 修订）；每个 VM 还有自己的 MMIO 总线 `vm.mmio`（XL-012，启动时注册 vGICv3 与
+vuart，数据中止按出错 VM 查找）；vuart 设备状态仍是按 `vm->id` 下标的 static 数组。
 
 ```mermaid
 classDiagram
@@ -161,7 +162,13 @@ classDiagram
         spinlock lc_lock
         u32 lifeline
         vcpu vcpu[VCPUS_PER_VM]
+        mmio_bus mmio
         vm_arch arch
+    }
+    class mmio_bus {
+        <<XL-012：每 VM 一条>>
+        mmio_region regions[8]
+        u32 count
     }
     class vm_arch {
         <<arm64：HV-045/ARM>>
@@ -206,6 +213,7 @@ classDiagram
     }
     vm "1" *-- "2" vcpu : 静态 2 个
     vm *-- vm_arch : 末尾成员
+    vm *-- mmio_bus : 每 VM 的设备
     vm_arch --> pg_pool : s2_root 与所有表页
     vcpu *-- arch_regs : 第一个成员
     vcpu *-- vcpu_arch

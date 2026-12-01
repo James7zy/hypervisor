@@ -27,6 +27,14 @@ destination GPR before ELR is advanced past the instruction.
 > same bus; the `struct mmio_access` contract and every device handler are
 > unchanged.
 
+> **Amended 2026-12-02（XL-012，[H-210](https://linear.app/jamestam/issue/H-210)）：总线按 VM 区分。**
+> 代码早已在 `hypervisor/common/io/mmio.c`（ADR-0015）。现在每个 VM 在 `struct vm.mmio` 里有自己的一条总线（每条
+> 8 个区域），接口变为 `mmio_bus_register / dispatch / has(struct vm *, …)`（与 ACRN 的
+> `register_mmio_emulation_handler(vm, …)` 同形）；数据中止路径用出错 vCPU 所属 VM 的总线，两个 VM 可以在同一地址
+> 挂不同的设备。启动时为每个槽位注册一次（vGICv3 的 GICD / GICR、vuart），destroy / create 不清空：`create` 总是用
+> 槽位自己的配置（ADR-0037），设备集合属于槽位。ponytail：`create` 接受别的配置（DM-004）时，在 create / destroy
+> 里重建总线。io_req 的 `type` 按 ACRN 预留 `PORTIO = 0`、`PCICFG = 2`，没有实现（x86 的 PIO 总线随 AMD-Core）。
+
 ### Data abort → structured access → emulator
 
 ```mermaid
@@ -35,7 +43,7 @@ sequenceDiagram
     participant G as Guest EL1
     participant V as el1_sync_handler
     participant M as mmio_handle_data_abort
-    participant B as MMIO bus<br/>(fixed [8] array)
+    participant B as 出错 VM 的 MMIO bus<br/>(vm.mmio, [8])
     participant H as Device handler<br/>(vGIC / virtio)
 
     G->>V: load/store to emulated IPA<br/>(ESR.EC = 0x24 Data Abort)
@@ -97,6 +105,6 @@ sequenceDiagram
 - **Writes from / reads to the zero register are special-cased**: `SRT = 31`
   means XZR — a write sources `0`, and a read is discarded rather than clobbering
   a real GPR.
-- The cap (`8`) is shared across all VMs because there is a single bus, matching
-  [[0002-single-global-vm-single-vcpu]]; a multi-VM design would need a per-VM
-  bus.
+- The cap (`8`) is per VM since XL-012 (one bus per VM, see the amendment
+  above); originally it was shared because there was a single bus, matching
+  [[0002-single-global-vm-single-vcpu]].

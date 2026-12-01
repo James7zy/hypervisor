@@ -20,7 +20,7 @@
 flowchart LR
     ASM["el1_sync_handler"] --> EXIT["arch: handle_exit"]
     EXIT --> ABORT["arch: data_abort.c<br/>解码 ISS / 拼 IPA / GPR 写回"]
-    ABORT --> BUS["common/io/mmio.c<br/>mmio_bus_dispatch"]
+    ABORT --> BUS["common/io/mmio.c<br/>mmio_bus_dispatch(出错 VM 的总线)"]
     BUS --> VGIC["arch/arm64/vgic/<br/>GICD / GICR handler"]
     BUS --> VUART["dm/vuart.c<br/>PL011 handler"]
 ```
@@ -108,7 +108,7 @@ if (acc.is_write)
 
 ### 5.2 总线分发
 
-`mmio_bus_dispatch(&acc)` 在线性扫描的 8 项静态表中按 `acc.addr` 查区域，填
+`mmio_bus_dispatch(v->owner, &acc)` 在出错 vCPU 所属 VM 的总线（`vm.mmio`，每 VM 8 项，XL-012）里线性扫描，按 `acc.addr` 查区域，填
 `acc.offset = acc.addr - region.base`，再调用 `handler(acc, ctx)`。
 
 `vm_init()` 经 `vm_arch_devices_init()` 注册 GICD/GICR，再经 `vuart_bus_init()`
@@ -132,7 +132,7 @@ sequenceDiagram
     S->>E: handle_exit(regs, esr)
     E->>A: EC 0x24
     A->>A: 校验 ISV、解码 ISS、重建 IPA、取写数据
-    A->>B: mmio_bus_dispatch(acc)
+    A->>B: mmio_bus_dispatch(v->owner, acc)
     B->>B: 查区域，填 offset
     B->>D: handler(acc, ctx)
     D->>D: current_vcpu()->owner 选择 VM
