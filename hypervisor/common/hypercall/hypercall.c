@@ -123,7 +123,12 @@ static s64 hc_vm_pause(struct vm *caller, const u64 a[5], u64 *ret)
     target = vm_arg_target(caller, a[0], &err);
     if (target == NULL)
         return err;
-    return sched_vm_pause(target) == 0 ? HC_OK : HC_EBUSY;
+    /* ADR-0037: pause and resume are lifecycle operations on a STARTED VM. */
+    vm_lc_lock(target);
+    err = target->lc != VM_LC_STARTED ? HC_EINVAL :
+          sched_vm_pause(target) == 0 ? HC_OK : HC_EBUSY;
+    vm_lc_unlock(target);
+    return err;
 }
 
 static s64 hc_vm_resume(struct vm *caller, const u64 a[5], u64 *ret)
@@ -136,7 +141,13 @@ static s64 hc_vm_resume(struct vm *caller, const u64 a[5], u64 *ret)
     target = vm_arg_target(caller, a[0], &err);
     if (target == NULL)
         return err;
-    return sched_vm_resume(target) == 0 ? HC_OK : HC_EBUSY;
+    /* Under the lifecycle lock: a second-stage edit in progress (it holds
+     * the same lock) finishes, flush included, before the VM runs again. */
+    vm_lc_lock(target);
+    err = target->lc != VM_LC_STARTED ? HC_EINVAL :
+          sched_vm_resume(target) == 0 ? HC_OK : HC_EBUSY;
+    vm_lc_unlock(target);
+    return err;
 }
 
 /*
@@ -205,12 +216,13 @@ static s64 hc_io_req_done(struct vm *caller, const u64 a[5], u64 *ret)
  * target must be stopped between its vCPUs' accesses — paused — so the
  * table edit and the one-PE flush are race-free. `ro` only affects PROTECT.
  */
+static s64 mem_region_locked(struct vm *caller, struct vm *target,
+                             const u64 a[5]);
+
 static s64 hc_vm_mem_region(struct vm *caller, const u64 a[5], u64 *ret)
 {
     struct vm *target;
-    u64 op, ipa, pa, len;
-    u32 prot;
-    int rc;
+    s64 rc;
 
     (void)ret;
     if (a[0] >> HC_VMID_BITS != 0U ||
@@ -221,7 +233,22 @@ static s64 hc_vm_mem_region(struct vm *caller, const u64 a[5], u64 *ret)
         return HC_ENODEV;
     if (target == caller)
         return HC_EINVAL;      /* cannot edit the running caller's own tables */
-    if (!vm_is_paused(target))
+    /* ADR-0037: the pause check, the table edit and its flush all happen
+     * under the target's lifecycle lock, so nothing resumes it meanwhile. */
+    vm_lc_lock(target);
+    rc = mem_region_locked(caller, target, a);
+    vm_lc_unlock(target);
+    return rc;
+}
+
+static s64 mem_region_locked(struct vm *caller, struct vm *target,
+                             const u64 a[5])
+{
+    u64 op, ipa, pa, len;
+    u32 prot;
+    int rc;
+
+    if (target->lc != VM_LC_STARTED || !vm_is_paused(target))
         return HC_EBUSY;
 
     bool paused, quiesced;

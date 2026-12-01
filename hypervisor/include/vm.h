@@ -71,6 +71,10 @@ struct vm {
     u64                    io_req_base_ipa;
     /* HV-042: this VM's shared interrupt lines (ADR-0033). */
     struct virq_table      virq;
+    /* HV-045/common (ADR-0037): lifecycle state (VM_LC_*) and the lock that
+     * every transition and every edit of the VM's second stage holds. */
+    u32                    lc;
+    struct spinlock        lc_lock;
 };
 
 _Static_assert(_Alignof(struct vm) >= 8 &&
@@ -147,12 +151,48 @@ static inline int vm_resume(struct vm *v)
 void vm_pause_query(const struct vm *v, bool *paused, bool *quiesced);
 
 /*
+ * HV-045/common (ADR-0037): the VM lifecycle. A slot is EMPTY, CREATED
+ * (resources built, every vCPU OFF, vCPU0 reset) or STARTED; "paused" is
+ * the pause word on a STARTED VM. Each call takes m->lc_lock; reset and
+ * destroy of a STARTED VM need it paused and quiesced, and never apply to
+ * the Service VM.
+ */
+#define VM_LC_EMPTY    0U
+#define VM_LC_CREATED  1U
+#define VM_LC_STARTED  2U
+
+#define VM_LC_OK       0
+#define VM_LC_EINVAL  (-1)    /* not legal from the current state */
+#define VM_LC_EBUSY   (-2)    /* not paused, or not quiesced yet */
+#define VM_LC_EPERM   (-3)    /* the Service VM */
+#define VM_LC_ENOSYS  (-4)    /* the arch cannot do it (yet) */
+
+int  vm_create(struct vm *m, const struct vm_config *cfg);
+/* vCPU0 becomes RUNNABLE. At boot sched_init queues it; a run-time start
+ * also needs it queued and its pCPU kicked (HV-045/common slice B). */
+int  vm_start(struct vm *m);
+int  vm_reset(struct vm *m);
+int  vm_destroy(struct vm *m);
+/* For callers that must hold the lifecycle across their own work (the
+ * hypercall layer: pause, resume, second-stage edits). Order: lc_lock
+ * before any arch table lock. */
+void vm_lc_lock(struct vm *m);
+void vm_lc_unlock(struct vm *m);
+
+/*
  * VM/vCPU hooks every arch implements (ADR-0015); no weak defaults.
  */
-/* Per-VM arch setup (second-stage translation tables and their identifier).
- * Non-zero means the VM cannot run: vm_init reports it and leaves every vCPU
- * OFF (never halts the pCPU). */
-int vm_arch_init(struct vm *m);
+/* Per-VM arch setup (second-stage translation tables and their identifier),
+ * under m->lc_lock. Non-zero means the VM cannot run: it stays EMPTY and
+ * every vCPU OFF (never halts the pCPU). */
+int vm_arch_create(struct vm *m);
+/* Undo vm_arch_create (tables freed, identifier released, TLB clean), under
+ * m->lc_lock with no vCPU of m running. 0, or VM_LC_ENOSYS / another error
+ * with nothing changed. */
+int vm_arch_destroy(struct vm *m);
+/* Drop a vCPU's arch state so it can be reset again (interrupt controller,
+ * timers, FP), under m->lc_lock with the vCPU not running. */
+void vcpu_arch_destroy(struct vcpu *v);
 /* Register the arch's emulated platform devices (e.g. the interrupt
  * controller) on the MMIO bus, once for all VMs. */
 void vm_arch_devices_init(void);

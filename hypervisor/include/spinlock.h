@@ -19,7 +19,9 @@ static inline void cpu_arch_relax(void);               /* spin-wait hint */
  * Locks do NOT mask interrupts. Current callers run with hypervisor interrupts
  * masked (boot or exception entry), and must not unmask while holding a lock.
  * No device/interrupt/MMIO lock is held across console output, cross-CPU kicks
- * or guest waits.
+ * or guest waits. Exception: a VM's lifecycle lock (ADR-0037) is held while
+ * pause/resume kick pCPUs and while a second-stage edit may print; neither
+ * the kick's target nor printk ever takes a lifecycle lock.
  *
  * Ticket lock: `next` hands out tickets, `owner` is the ticket currently
  * served. A waiter spins until owner == its ticket, giving FIFO fairness.
