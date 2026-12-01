@@ -23,7 +23,7 @@
 struct fdt {
     uint8_t *buf;
     size_t cap, off;
-    char strs[1024];        /* property names */
+    char strs[2048];        /* property names: ~1.7 KB with all 32 virtio slots */
     size_t slen;
     int err;
 };
@@ -59,7 +59,7 @@ static void put32(struct fdt *f, uint32_t v)
     put(f, b, 4);
 }
 
-/* Property names are not deduplicated: ~1 KB of strings either way. */
+/* Property names are not deduplicated: a few KB of strings at most. */
 static uint32_t name_off(struct fdt *f, const char *name)
 {
     size_t n = strlen(name) + 1;
@@ -124,7 +124,8 @@ size_t guest_fdt_build(void *buf, size_t cap, const struct guest_dt *dt)
     /* RAM must at least reach past the DTB's 2 MB. */
     if (cap < FDT_STRUCT_OFF || dt->ram_size > GUEST_RAM_MAX ||
         dt->ram_size < GUEST_DTB_IPA - GUEST_RAM_BASE + GUEST_DTB_MAX ||
-        dt->nr_vcpus == 0 || dt->nr_vcpus > 8 || dt->initrd_end < dt->initrd_start)
+        dt->nr_vcpus == 0 || dt->nr_vcpus > 8 || dt->initrd_end < dt->initrd_start ||
+        (GUEST_VIRTIO_SLOTS < 64 && (dt->virtio_slots >> GUEST_VIRTIO_SLOTS) != 0))
         return 0;
     memset(buf, 0, FDT_STRUCT_OFF);      /* header (filled last) + rsvmap terminator */
 
@@ -202,6 +203,23 @@ size_t guest_fdt_build(void *buf, size_t cap, const struct guest_dt *dt)
     }
     PROP_STR(&f, "clock-names", "uartclk\0apb_pclk");
     end(&f);
+
+    /* DM-005/ARM: the gsi -> SPI mapping lives here, in the arm64 layout. */
+    for (unsigned int i = 0; i < GUEST_VIRTIO_SLOTS; i++) {
+        uint64_t ipa = GUEST_VIRTIO_BASE + i * GUEST_VIRTIO_STRIDE;
+        uint32_t reg[4] = { HI(ipa), LO(ipa), 0, (uint32_t)GUEST_VIRTIO_STRIDE };
+        uint32_t irq[3] = { 0, GUEST_VIRTIO_SPI + i, 1 };     /* SPI, edge rising */
+
+        if (!(dt->virtio_slots & (1ULL << i)))
+            continue;
+        snprintf(name, sizeof(name), "virtio_mmio@%llx", (unsigned long long)ipa);
+        begin(&f, name);
+        PROP_STR(&f, "compatible", "virtio,mmio");
+        prop_cells(&f, "reg", reg, 4);
+        prop_cells(&f, "interrupts", irq, 3);
+        prop(&f, "dma-coherent", NULL, 0);
+        end(&f);
+    }
 
     begin(&f, "apb-clk");
     PROP_STR(&f, "compatible", "fixed-clock");
