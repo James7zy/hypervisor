@@ -271,7 +271,7 @@ flowchart TD
 | "punch hole"：把 1 GB block 拆成 L2 table 再置某项无效 | 同样操作：拆 1 GB EPT 项为 2 MB 表，把目标项权限清空 | **ADR-0004 的整套推导在 x86 上逐字成立** |
 
 > **可复用的是职责，不是寄存器接口**：页表格式、TLB 失效与激活流程需要各 arch
-> 实现。当前通用代码经 `vm_arch_init()` / `vcpu_arch_load()` 进入 ARM Stage-2，
+> 实现。当前通用代码经 `vm_arch_create()` / `vcpu_arch_load()` 进入 ARM Stage-2，
 > 不直接调用 `stage2_*`；本仓库没有通用 `stage2_map()` API。移植成本尚未实证。
 
 ---
