@@ -15,6 +15,8 @@ hv-objs := \
     common/irq/irq_owner.o \
     common/irq/virq.o \
     common/irq/ptdev.o \
+    common/mm/pgpool.o \
+    common/vm/vm_memmap.o \
     dm/vuart.o \
     dm/console.o \
     dm/hv_shell.o
