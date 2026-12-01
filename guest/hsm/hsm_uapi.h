@@ -94,6 +94,18 @@ struct hv_hsm_irq_owner {
 };
 #define HV_HSM_IOCTL_IRQ_OWNER _IOWR(HV_HSM_IOCTL_MAGIC, 11, struct hv_hsm_irq_owner)
 
+/* HSM-006: bind (SET) / unbind (RESET, flags and virq ignored) a physical
+ * interrupt to line `virq` of VM `vmid` (ACRN set/reset_ptdev_intr_info). */
+struct hv_hsm_ptdev_intr {
+    unsigned int vmid;
+    unsigned int phys;
+    unsigned int virq;
+    unsigned int flags;     /* HV_HSM_PTDEV_* */
+};
+#define HV_HSM_PTDEV_LEVEL 1U
+#define HV_HSM_IOCTL_SET_PTDEV_INTR   _IOW(HV_HSM_IOCTL_MAGIC, 15, struct hv_hsm_ptdev_intr)
+#define HV_HSM_IOCTL_RESET_PTDEV_INTR _IOW(HV_HSM_IOCTL_MAGIC, 16, struct hv_hsm_ptdev_intr)
+
 #define HV_HSM_MEM_OP_MAP       0U
 #define HV_HSM_MEM_OP_UNMAP     1U
 /* Gate scratch address in the target VM (board.h BOARD_MEM_SCRATCH_IPA). */

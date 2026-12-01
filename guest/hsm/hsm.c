@@ -657,6 +657,18 @@ static long hsm_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
         return hsm_errno(hsm_hvc5(HV_HSM_HC_VM_IRQLINE, r.vmid, r.virq, r.op,
                                   0, 0, NULL));
     }
+    case HV_HSM_IOCTL_SET_PTDEV_INTR:
+    case HV_HSM_IOCTL_RESET_PTDEV_INTR: {
+        struct hv_hsm_ptdev_intr p;
+
+        if (copy_from_user(&p, (void __user *)arg, sizeof(p)))
+            return -EFAULT;
+        if (cmd == HV_HSM_IOCTL_RESET_PTDEV_INTR)
+            return hsm_errno(hsm_hvc2(HV_HSM_HC_PTDEV_RELEASE, p.vmid, p.phys,
+                                      NULL));
+        return hsm_errno(hsm_hvc5(HV_HSM_HC_PTDEV_ASSIGN, p.vmid, p.phys,
+                                  p.virq, p.flags, 0, NULL));
+    }
     case HV_HSM_IOCTL_IRQ_OWNER: {
         struct hv_hsm_irq_owner q;
         u64 word = 0;

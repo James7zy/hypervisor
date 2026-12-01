@@ -8,13 +8,14 @@
 #include <sched.h>
 #include <io_req.h>
 #include <irq_owner.h>
+#include <ptdev.h>
 #include <hypercall.h>
 #include <printk.h>
 #include <vm_config.h>
 
 /* The ABI version this build implements. */
 #define HC_VERSION_MAJOR 0U
-#define HC_VERSION_MINOR 5U   /* XL-010: arch-neutral ABI (ADR-0034) */
+#define HC_VERSION_MINOR 6U   /* HSM-006: passthrough assign/release */
 
 /*
  * Caller classes a table entry can require. Every VM is HC_ROLE_ANY; the
@@ -326,6 +327,52 @@ static s64 hc_vm_irqline(struct vm *caller, const u64 a[5], u64 *ret)
     return rc == 0 ? HC_OK : HC_EINVAL;
 }
 
+/* HSM-006 (Service VM only): bind / unbind a passthrough interrupt. The
+ * PTDEV table claims both sides and asks the arch to configure the source;
+ * any refusal there (taken, not passthrough-able, table full) is EINVAL. */
+static struct vm *ptdev_target(const u64 a[5], s64 *rc)
+{
+    struct vm *t;
+
+    if (a[0] >> HC_VMID_BITS != 0U || a[1] >= (u64)IRQ_OWNER_MAX) {
+        *rc = HC_EINVAL;
+        return NULL;
+    }
+    t = vm_by_id((u32)a[0]);
+    *rc = t == NULL ? HC_ENODEV : HC_OK;
+    return t;
+}
+
+/* ponytail: no device-level ownership yet: the Service VM may bind any SPI
+ * EL2 does not claim, including one wired to another VM's device window.
+ * Refuse those once HSM-009 records which VM a device belongs to. */
+static s64 hc_ptdev_assign(struct vm *caller, const u64 a[5], u64 *ret)
+{
+    s64 rc;
+    struct vm *t = ptdev_target(a, &rc);
+
+    (void)caller;
+    (void)ret;
+    if (t == NULL)
+        return rc;
+    if (a[2] >= VIRQ_MAX || (a[3] & ~HC_PTDEV_LEVEL) != 0U)
+        return HC_EINVAL;
+    return ptdev_assign(t, (u32)a[1], (u32)a[2],
+                        (a[3] & HC_PTDEV_LEVEL) != 0U) == 0 ? HC_OK : HC_EINVAL;
+}
+
+static s64 hc_ptdev_release(struct vm *caller, const u64 a[5], u64 *ret)
+{
+    s64 rc;
+    struct vm *t = ptdev_target(a, &rc);
+
+    (void)caller;
+    (void)ret;
+    if (t == NULL)
+        return rc;
+    return ptdev_release(t, (u32)a[1]) == 0 ? HC_OK : HC_EINVAL;
+}
+
 /* XL-004: the single source of truth for physical interrupt ownership. */
 static s64 hc_irq_owner_query(struct vm *caller, const u64 a[5], u64 *ret)
 {
@@ -353,6 +400,8 @@ static const struct hypercall hypercalls[] = {
     { HC_VM_GPA2HPA,  HC_ROLE_SERVICE, hc_vm_gpa2hpa },
     { HC_IRQ_OWNER_QUERY, HC_ROLE_SERVICE, hc_irq_owner_query },
     { HC_VM_IRQLINE,  HC_ROLE_SERVICE, hc_vm_irqline },
+    { HC_PTDEV_ASSIGN,  HC_ROLE_SERVICE, hc_ptdev_assign },
+    { HC_PTDEV_RELEASE, HC_ROLE_SERVICE, hc_ptdev_release },
 };
 
 s64 hypercall_dispatch(struct vm *caller, u32 nr, const u64 a[5], u64 *ret)

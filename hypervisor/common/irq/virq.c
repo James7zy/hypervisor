@@ -94,7 +94,7 @@ int virq_pulse(struct vm *m, u32 virq, u8 src)
     /* PTDEV lines are claimed only by ptdev_assign: a pulse racing a
      * release must not take the freed line back with no binding behind it.
      * ponytail: a pulser keeps its line for the VM's life (no un-claim for
-     * the DM); add one with HSM-006's line management or a VM reset path. */
+     * the DM); add one with a VM reset path (HV-027) or DM line release. */
     if (l->owner == VIRQ_SRC_NONE && src != VIRQ_SRC_PTDEV)
         *l = (struct virq_line){ src, 0, 0 };
     ok = !l->level && l->owner == src;
