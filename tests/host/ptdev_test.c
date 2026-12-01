@@ -44,6 +44,25 @@ void vm_arch_ptdev_eoi(struct vm *m, u32 phys)
     hw_eoi_phys = phys;
 }
 
+/* HV-019/ARM: the arch configures (or refuses) the physical source. */
+static u32 bind_n, unbind_n, unbind_phys;
+
+int vm_arch_ptdev_bind(struct vm *m, u32 phys, u32 virt, bool level)
+{
+    (void)m; (void)virt; (void)level;
+    if (phys == 999U)
+        return -1;          /* e.g. not a source this arch can pass through */
+    bind_n++;
+    return 0;
+}
+
+void vm_arch_ptdev_unbind(struct vm *m, u32 phys, u32 virt)
+{
+    (void)m; (void)virt;
+    unbind_n++;
+    unbind_phys = phys;
+}
+
 bool vm_is_service(const struct vm *v)
 {
     return v->id == 0U;
@@ -77,11 +96,17 @@ static void test_assign_rejects(void)
     TEST_ASSERT(virq_pulse(m, 45, VIRQ_SRC_DM) == 0);
     TEST_ASSERT(ptdev_assign(m, 100, 45, true) != 0);
     TEST_ASSERT(intid_owner_query(100) == INTID_OWNER_UNASSIGNED);
+    /* HV-019/ARM: the arch refuses the source: both claims rolled back. */
+    TEST_ASSERT(ptdev_assign(m, 999, 46, true) != 0);
+    TEST_ASSERT(intid_owner_query(999) == INTID_OWNER_UNASSIGNED);
+    TEST_ASSERT(virq_claim(m, 46, VIRQ_SRC_DM, false) == 0);
+    TEST_ASSERT(bind_n == 0 && unbind_n == 0);
 }
 
 static void test_assign(void)
 {
     TEST_ASSERT(ptdev_assign(&vm[1], 100, 40, true) == 0);
+    TEST_ASSERT(bind_n == 1);
     TEST_ASSERT(intid_owner_query(100) == owner_word(INTID_OWNER_USER_VM, 1));
     TEST_ASSERT(ptdev_assign(&vm[0], 101, 41, true) == 0);
     TEST_ASSERT(intid_owner_query(101) == owner_word(INTID_OWNER_SERVICE, 0));
@@ -152,6 +177,8 @@ static void test_release(void)
      * source would storm (ACRN masks the pin on removal). */
     TEST_ASSERT(ptdev_release(m, 100) == 0);
     TEST_ASSERT(hw_eoi_n == 0);
+    /* ...the arch quiesces it instead (HV-019/ARM). */
+    TEST_ASSERT(unbind_n == 1 && unbind_phys == 100);
     TEST_ASSERT(intid_owner_query(100) == INTID_OWNER_UNASSIGNED);
     raised_n = 0;
     TEST_ASSERT(!ptdev_irq(100));

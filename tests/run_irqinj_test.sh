@@ -54,6 +54,22 @@ wait_marker 'IRQINJ VM0 console line rejected'
 wait_marker 'IRQINJ VM0 owner 33 el2'
 wait_marker 'IRQINJ VM0 owner 40 free'
 wait_marker 'IRQINJ VM0 owner range rejected'
+# HV-019/ARM: back to VM0's console, then let it drive the passthrough SPI.
+# (This 'hv> ' wait matches the earlier prompt line at once; the real sync
+# is '[hv] console: VM0' plus the shell reading its bytes in order.)
+printf '\024' >&3
+wait_marker 'hv> '
+printf 'vm_console 0\r' >&3
+wait_marker '[hv] console: VM0'
+printf 'p' >&3
+wait_marker 'IRQINJ VM0 pt assigned'
+wait_marker 'IRQINJ VM1 pt cpu1 n=1'
+wait_marker 'IRQINJ VM1 pt cpu1 n=2'
+wait_marker 'IRQINJ VM1 pt cpu0 n=3'
+wait_marker 'IRQINJ VM0 pt rerouted'
+wait_marker 'IRQINJ VM0 pt released'
+wait_marker 'IRQINJ VM0 pt ppi rejected'
+if grep -q 'IRQINJ VM1 pt cpu. n=4' "$log"; then fail 'delivered after release'; fi
 
 kill "$qemu_pid" 2>/dev/null || :
 wait "$qemu_pid" 2>/dev/null || :
