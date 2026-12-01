@@ -12,6 +12,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/ioctl.h>
+#include <time.h>
 #include <unistd.h>
 
 #include "hsm_uapi.h"
@@ -51,6 +52,62 @@ static int resume_vm(int fd, unsigned int vmid)
 /* XL-010: SET_IRQLINE pulses VM1's line 45 (unclaimed, Linux never
  * enables it); its console line 33 belongs to the vuart and a bad op is
  * refused; IRQ_OWNER reports EL2 as the owner of physical 33. */
+/* HSM-007/common: be the userspace device model for VM1's test device --
+ * wait for a request, emulate it, complete it -- n times, then stop. */
+static int dm_cmd(int fd, unsigned long n)
+{
+    unsigned int vmid = 1;
+    unsigned long handled = 0;
+
+    if (ioctl(fd, HV_HSM_IOCTL_IO_REQ_ATTACH, &vmid) < 0)
+        return -1;
+    for (unsigned long i = 0; i < n; i++) {
+        struct hv_hsm_io_req r;
+
+        if (ioctl(fd, HV_HSM_IOCTL_IO_REQ_WAIT, &r) < 0)
+            return -1;
+        if (r.addr != HV_HSM_IO_TEST_IPA || r.size != 4)
+            return -1;
+        if (r.dir == HV_HSM_IO_DIR_READ)
+            r.value = HV_HSM_IO_READ_MAGIC;
+        else if ((unsigned int)r.value != HV_HSM_IO_WRITE_MAGIC)
+            return -1;
+        if (ioctl(fd, HV_HSM_IOCTL_IO_REQ_COMPLETE, &r) < 0)
+            return -1;
+    }
+    /* The last COMPLETE's DONE goes out from the HSM's thread after it
+     * returns: STOP says EBUSY until then, so retry briefly. */
+    for (int tries = 1000; ioctl(fd, HV_HSM_IOCTL_IO_REQ_STOP, &handled) < 0;
+         tries--) {
+        if (errno != EBUSY || tries == 0)
+            return -1;
+        usleep(1000);
+    }
+    printf("HSM: vm0 dm handled %lu\n", handled);
+    return 0;
+}
+
+/* HSM-007/common: n probes (one read + one write each, both forwarded to
+ * the Service VM's DM); report wall time per request -- an upper bound on
+ * the io_req round trip (it includes ioremap/iounmap and the ioctl). */
+static int rtt_cmd(int fd, unsigned long n)
+{
+    struct timespec a, b;
+    unsigned int v;
+
+    if (n == 0)
+        return -1;
+
+    clock_gettime(CLOCK_MONOTONIC, &a);
+    for (unsigned long i = 0; i < n; i++)
+        if (ioctl(fd, HV_HSM_IOCTL_IO_PROBE, &v) < 0)
+            return -1;
+    clock_gettime(CLOCK_MONOTONIC, &b);
+    long long ns = (b.tv_sec - a.tv_sec) * 1000000000LL + (b.tv_nsec - a.tv_nsec);
+    printf("HSM: vm1 io_req rtt %lld us\n", ns / (long long)(2 * n) / 1000);
+    return 0;
+}
+
 static int irqline_cmd(int fd)
 {
     struct hv_hsm_irqline l = { .vmid = 1, .virq = 45,
@@ -157,6 +214,14 @@ int main(int argc, char **argv)
         printf("HSM: vm0 io_req handled %lu\n", handled);
         close(fd);
         return 0;
+    }
+
+    if (argc > 3 && (!strcmp(argv[2], "dm") || !strcmp(argv[2], "rtt"))) {
+        unsigned long n = strtoul(argv[3], NULL, 0);
+        int rc = !strcmp(argv[2], "dm") ? dm_cmd(fd, n) : rtt_cmd(fd, n);
+
+        close(fd);
+        return rc < 0 ? fail(vm, argv[2]) : 0;
     }
 
     if (argc > 2 && !strcmp(argv[2], "irqline")) {

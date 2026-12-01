@@ -203,7 +203,18 @@ def run(log):
         q.focus(0)
         stop = q.command("/hsm_test 0 stop")
         assert stop.strip() == "HSM: vm0 io_req handled 2", stop
-        # HSM-007/ARM: the two requests woke the consumer through the io_req
+        # HSM-007/common: the same requests through a userspace device model.
+        # VM0 runs it in the background (16 requests = 8 probes x read+write);
+        # VM1 probes and reports the mean round trip (QEMU TCG reference).
+        q.command("(/hsm_test 0 dm 16 > /tmp/dm.out 2>&1 &)")
+        q.focus(1)
+        rtt = q.command("/hsm_test 1 rtt 8").strip()
+        assert re.fullmatch(r"HSM: vm1 io_req rtt \d+ us", rtt), rtt
+        print(rtt, flush=True)
+        q.focus(0)
+        dm = q.command("sleep 2; cat /tmp/dm.out").strip()   # STOP retry <= ~1 s
+        assert dm == "HSM: vm0 dm handled 16", dm
+        # HSM-007/ARM: the requests woke the consumer through the io_req
         # upcall line, not a poll -- its interrupt count is at least 2.
         irqs = q.command("grep hsm-upcall /proc/interrupts")
         m = re.search(r"^\s*\d+:\s+(\d+)\s+(\d+)", irqs, re.M)
