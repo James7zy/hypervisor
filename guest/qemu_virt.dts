@@ -109,6 +109,19 @@
         interrupts = <0 64 1>;
     };
 
+#if HV_VM == 1
+    /* DM-006/ARM: virtio-mmio device served by the Service VM's device model
+     * (hyper-dm --test-dev). Unmapped in VM1's Stage-2, so every access is
+     * forwarded; line 97 = SPI 65, edge rising. VM1 only: the Service VM's
+     * own forwarded accesses fail closed. */
+    virtio_mmio@b000000 {
+        compatible = "virtio,mmio";
+        reg = <0x00000000 0x0b000000 0x00000000 0x00000200>;
+        interrupts = <0 65 1>;
+        dma-coherent;
+    };
+#endif
+
     apb_clk: apb-clk {
         compatible = "fixed-clock";
         #clock-cells = <0>;

@@ -32,6 +32,10 @@ int vm_notify_request_done(struct vmctx *ctx, const struct hv_hsm_io_req *req);
  * the number of requests the HSM saw through. */
 int vm_destroy_ioreq_client(struct vmctx *ctx, unsigned long long *handled);
 
+/* Drive the VM's interrupt line `gsi` (ACRN's name): op is
+ * HV_HSM_IRQLINE_LOW / HIGH / PULSE. */
+int vm_set_gsi_irq(struct vmctx *ctx, uint32_t gsi, uint32_t op);
+
 /* Host address of guest-physical [gpa, gpa + len) of ctx's VM, or NULL
  * when that range is not mapped into this process (ACRN's name). */
 void *paddr_guest2host(struct vmctx *ctx, uint64_t gpa, size_t len);

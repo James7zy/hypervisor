@@ -42,7 +42,7 @@ int main(int argc, char **argv)
         return usage();
 
     setvbuf(stdout, NULL, _IOLBF, 0);
-    if (test_dev && testdev_init() != 0) {
+    if (test_dev && testdev_init(&ctx) != 0) {
         fprintf(stderr, "dm: test device registration failed\n");
         return 1;
     }

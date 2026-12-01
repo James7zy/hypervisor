@@ -36,6 +36,13 @@ void vm_close(struct vmctx *ctx)
     ctx->fd = -1;
 }
 
+int vm_set_gsi_irq(struct vmctx *ctx, uint32_t gsi, uint32_t op)
+{
+    struct hv_hsm_irqline l = { .vmid = ctx->vmid, .virq = gsi, .op = op };
+
+    return hsm_ioctl(ctx, HV_HSM_IOCTL_SET_IRQLINE, &l);
+}
+
 void *paddr_guest2host(struct vmctx *ctx, uint64_t gpa, size_t len)
 {
     /* ponytail: the Service VM cannot reach a static VM's RAM yet, so every

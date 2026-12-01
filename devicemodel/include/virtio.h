@@ -61,6 +61,7 @@ struct virtio_vq_info {
 struct virtio_base {
     struct virtio_ops *vops;
     const struct virtio_transport *transport;
+    void *transport_dev;         /* the transport's instance (ACRN: base->dev) */
     struct vmctx *ctx;
     struct virtio_vq_info *queues;
     uint64_t device_caps;        /* offered */
