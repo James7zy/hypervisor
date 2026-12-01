@@ -9,6 +9,13 @@
 
 int tests_run;
 int tests_failed;
+
+/* HV-039: hypercall.c logs a failed MEM_REGION rollback. */
+int printk(const char *fmt, ...)
+{
+    (void)fmt;
+    return 0;
+}
 struct percpu percpu[NR_CPUS];
 struct percpu *x86_this_percpu = &percpu[0];
 static const struct vm_config config = { .vcpu_pcpu = {0, 1} };
