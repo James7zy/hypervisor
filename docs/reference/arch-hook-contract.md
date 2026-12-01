@@ -1,0 +1,58 @@
+# arch 钩子契约表
+
+> 2026-12-01 建立（HV-044，[H-205](https://linear.app/jamestam/issue/H-205)）。取代
+> [M11 arch-boundary 对齐 spec](../superpowers/specs/2026-10-04-m11-arch-boundary-alignment.md)
+> 里只登记 5 个钩子、x86 列写 VMX、另有 RISC-V 列的“钩子可移植性表”。
+> 依据：[ADR-0015](../adr/0015-arch-boundary-core-vs-arch.md)（边界）、
+> [ADR-0032](../adr/0032-multi-arch-targets-and-selection.md)（ARM64 > AMD > Intel，编译期选择，RISC-V 不做）、
+> [ADR-0033](../adr/0033-generic-virq-core.md)（virq 核心）。
+
+通用代码只能经这 21 个钩子进入架构层；钩子全集以 `hypervisor/arch/x86/stub/hooks.c` 为准
+（没有弱符号默认实现，缺一个就链接失败，`make test-x86-stub` 把关）。声明在
+`include/cpu.h`（物理 CPU）与 `include/vm.h`（VM/vCPU）。
+
+**新增钩子的评审问题**：AMD 和 Intel 各自怎么实现？写不出 AMD 一列的钩子不能合入。
+
+## 列说明
+
+- **调用方 / 上下文**：谁调、在哪个 pCPU、中断是否屏蔽。
+- **锁 / 前置**：调用时持有的锁与必须成立的状态。
+- **ARM**：现有实现（`arch/arm64/`）。
+- **AMD（SVM/NPT）**：纸面草案，AMD-Core 落地时以此为起点。
+- **Intel（VMX/EPT）**：是否阻断移植；Intel 主要移植 ACRN，括号内为对应的 ACRN 机制。
+
+## 物理 CPU 钩子（`include/cpu.h`）
+
+| 钩子 | 语义 | 调用方 / 上下文 | 锁 / 前置 | ARM | AMD（SVM/NPT） | Intel（VMX/EPT） |
+|---|---|---|---|---|---|---|
+| `cpu_arch_init()` | 启动 pCPU 上一次性的架构初始化 | `boot/main.c`，启动 pCPU，控制台已可用 | 无锁；单核阶段 | 确认在 EL2、GICv3、EL2 timer、`CNTHCTL_EL2` | CPUID `8000_000A` 查 SVM/NPT，置 `EFER.SVME`，写 `VM_HSAVE_PA`，LAPIC 初始化 | 不阻断（ACRN `init_vmx`：`CR4.VMXE`、VMXON 区、feature-control MSR） |
+| `cpu_arch_halt()` | 永久停下本 pCPU（noreturn） | `boot/main.c`、`vm.c` 的致命配置错误 | 任意 | 屏蔽中断后 `wfi` 死循环 | `cli; hlt` 循环 | 不阻断（同 AMD） |
+| `cpu_arch_power_on(pcpu)` | 让 `pcpu` 从 hypervisor 次核入口开始跑 `secondary_main` | `vm.c`，启动 pCPU | 无锁；目标 pCPU 尚未上电 | 物理 PSCI `CPU_ON`（SMC 进固件） | LAPIC ICR 发 INIT-SIPI-SIPI，实模式 trampoline 进长模式（x86 公共层） | 不阻断（同 AMD，ACRN `start_pcpus`） |
+| `cpu_arch_idle()` | 调度器最后一次检查后的一次空闲等待 | `sched.c` 调度循环 | 中断屏蔽；`idle_window = 1`；不持锁 | `dsb; wfi`：屏蔽状态下合法路由的 IRQ 仍能唤醒 | 屏蔽状态下 `hlt` 不会被唤醒：实现为 `sti; hlt`（STI 影子保证无竞态窗口），中断在钩子内被接收 | 不阻断（同 AMD）。契约差异：x86 的中断在 idle 内就被处理，随后的 `irq_enable` 只是空操作 |
+| `cpu_arch_irq_enable()` / `cpu_arch_irq_disable()` | 打开并同步待处理中断的识别，再关上 | `sched.c`，紧跟 idle | 不持锁；`idle_window` 保持到重新屏蔽 | `daifclr/daifset #2` + `isb` | `sti` / `cli`（`sti` 后有一条指令的影子） | 不阻断 |
+| `cpu_arch_kick(pcpu)` | 异步通知 `pcpu` 重新检查可运行工作 | `sched.c`（唤醒、暂停、远端投递），任意 pCPU | 可持锁调用；请求写入须在通知前可见 | `dsb ish` 后发 SGI 15 | LAPIC 固定向量 IPI；x2APIC 的 ICR 写不是序列化指令，之前要 `mfence` | 不阻断（同 AMD；ACRN `send_single_ipi`） |
+| `cpu_arch_timer_tick_arm()` | 进入 guest 前重设本 pCPU 的抢占 tick | `sched.c`，每次进入 guest 前 | 中断屏蔽 | `CNTHP` 设为 min（后台截止时间, 时间片） | 没有 VMX preemption timer：用 host LAPIC TSC-deadline，`INTR` 拦截保证到期时 `#VMEXIT` | 不阻断（VMX preemption timer 或 LAPIC timer；ACRN `hv_timer`，见 HV-047） |
+
+## VM / vCPU 钩子（`include/vm.h`）
+
+| 钩子 | 语义 | 调用方 / 上下文 | 锁 / 前置 | ARM | AMD（SVM/NPT） | Intel（VMX/EPT） |
+|---|---|---|---|---|---|---|
+| `vm_arch_init(m)` | 建 VM 的二级地址转换与 VM 级 arch 状态；失败则该 VM 保持 OFF | `vm.c`，启动 pCPU，每个 VM 一次 | 单核阶段 | Stage-2（RAM + 授权设备窗口 + io_req 页）、VMID | NPT 根表、ASID 分配 | 不阻断（EPT + VPID；ACRN `ept`） |
+| `vm_arch_devices_init()` | 把仿真的平台设备注册到 MMIO 总线，全局一次 | `vm.c`，所有 VM 初始化之后 | 单核阶段 | vGICv3 的 GICD/GICR 区 | vIOAPIC MMIO（`0xFEC00000`）；vLAPIC 走 APIC 页拦截或 AVIC；PIO 设备需要 PIO 总线（x86 公共层） | 不阻断（ACRN `vioapic`、`vlapic`） |
+| `vcpu_arch_reset(v, cfg)` | 把启动 vCPU 置为 `cfg` 的复位/启动状态 | `vm.c`，启动 pCPU，vCPU0 | vCPU 为 OFF | 启动协议寄存器（x0 = DTB）、`HCR_EL2`、`VTTBR`、vtimer/CNTP 影子清零 | 初始化 VMCB：保存区 CR0/CR4/EFER、RIP = 入口、拦截位、`N_CR3` = NPT 根、ASID；x86 启动协议（`RSI` = boot_params） | 不阻断（ACRN `init_vmcs`） |
+| `vcpu_arch_load(v)` | 把从未运行过的 vCPU 装到本 pCPU 并清掉前一个驻留者的 guest 状态 | `sched.c`，`launched == false` 的切入 | 中断屏蔽；`cur_vcpu` 已指向 `v` | VMPIDR/HCR/VTTBR，`SCTLR_EL1 = 0`，TLB/I-cache 刷新，vGIC 清空，vtimer/CNTP 清零，FP 清零 | 清 VMCB clean 位，`TLB_CONTROL` 刷本 ASID，`VMLOAD` 段状态，FPU 清零 | 不阻断（`VMCLEAR` + `VMPTRLD`，首次 `VMLAUNCH`） |
+| `vcpu_arch_run(v)` | 进入 guest；在需要调用方处理的退出时返回 | `sched.c` 调度循环 | 中断屏蔽；`v` 已 load/resume | 保存 `hv_ctx` 后 `eret`；退出经向量表，必要时 `hv_restore` 回到调用方 | `VMRUN` 循环（`VMSAVE`/`VMLOAD` host 状态），`#VMEXIT` 后自然回到 C | 不阻断（`VMLAUNCH`/`VMRESUME`，退出到 host RIP） |
+| `vcpu_arch_put(v)` | 真正切走时保存 `v` 的 arch 状态 | `sched.c`，`v != next` 且 `v` 为 RUNNABLE/BLOCKED_IO | 硬件仍属于 `v`；随后必有 resume/load | vGIC 影子、EL1 寄存器、FP、CNTV（置 IMASK）、CNTP | `VMSAVE`（FS/GS/TR/LDTR/KernelGSBase/STAR…）、XSAVE、vLAPIC timer 截止时间 | 不阻断（XSAVE、VMCS 外的 MSR） |
+| `vcpu_arch_resume(v)` | 已运行过的 vCPU 重新进入本 pCPU：只恢复，不清空 | `sched.c`，`launched == true` 的切入 | 中断屏蔽；`cur_vcpu` 已指向 `v` | 恢复 vtimer/CNTP、VTTBR、EL1、FP、vGIC，排空待投 SGI | `VMLOAD`、XRSTOR、按 vLAPIC 重设 V_IRQ（ADR-0033 flush） | 不阻断（`VMPTRLD` + `VMRESUME`） |
+| `vcpu_arch_block(v)` | 不切走地保存状态，vCPU 即将 BLOCKED；自身唤醒源保持有效 | arch 内部：WFI 退出、PSCI `CPU_SUSPEND` | `v` 在自己的 pCPU 上，状态将变 BLOCKED | 同 put 但 vtimer 不屏蔽（它是唤醒源） | `HLT` 拦截；保存状态；guest LAPIC timer 截止时间交给 host 定时器 | 不阻断（HLT exit；ACRN `vcpu_make_request` 唤醒） |
+| `vcpu_arch_inject_irq(v, irq)` | 给 `v` 投一条共享外部线；可在任意 pCPU 调用，远端则 kick | `dm/vuart.c`（控制台收字符），任意 pCPU | 调用前已释放 vuart 锁；不得睡眠 | `vgic_inject_spi`：影子发布 + kick | vIOAPIC 引脚 → vLAPIC IRR + kick | 不阻断（ACRN `vioapic_set_irqline`）。按 ADR-0033 并入 `vcpu_arch_virq_raise` |
+| `vm_arch_inject_irq(m, virq)` | Service VM 经 hypercall 给 `m` 投一条共享外部线（当前投到 vCPU0） | `hypercall.c` 的 `HC_VM_INJECT_IRQ` | 目标至少一个 vCPU 在线 | 范围检查后 `vgic_inject_spi(vCPU0)` | 同上（vIOAPIC 引脚） | 不阻断。按 ADR-0033 合并进通用入口 |
+| `vcpu_arch_io_complete(v, value)` | 消费已完成的 io_req：读写回结果、跳过触发指令 | `hypercall.c` 的 `HC_IO_REQ_DONE`，Service VM 的 pCPU | `v` 为 BLOCKED_IO 且不在运行；之后 `sched_wake_io` | 读则写 `x[rt]`（rt = 31 丢弃），`ELR += 4` | 读则写解码出的 GPR；`RIP = nRIP`（DecodeAssists 的 next-RIP） | 不阻断（VM-exit instruction length） |
+| `vm_arch_mem_region(m, op, ipa, pa, len, ro)` | 改目标 VM 的二级映射（map/unmap/protect，4 KB，原子） | `hypercall.c` 的 `HC_VM_MEM_REGION`（通用层逐页调用 MAP） | 目标已暂停且 quiesced；arch 内部持全局页表锁 | Stage-2 编辑 + VMID 广播 TLBI | NPT 编辑；下次 `VMRUN` 前用 `TLB_CONTROL` 刷该 ASID | 不阻断（EPT 编辑 + `INVEPT`） |
+| `vm_arch_gpa2hpa(m, gpa, &pa)` | 只读地翻译目标 VM 的 GPA | `hypercall.c`（`HC_VM_GPA2HPA`、MEM_REGION 逐页翻译） | 目标可在运行（表只在暂停时改） | Stage-2 遍历 | NPT 遍历 | 不阻断（EPT 遍历） |
+
+## 维护规则
+
+- 新钩子：在 `include/cpu.h` 或 `include/vm.h` 声明，`arch/x86/stub/hooks.c` 补 stub，本表加一行，
+  AMD 列不得为空。
+- 钩子签名变化由对应票负责（XL-010 ABI、HV-042 virq、HV-045 VM 生命周期），同时更新本表。
