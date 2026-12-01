@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: TBD */
+/* SPDX-License-Identifier: BSD-3-Clause */
 /* HSM-005 guest-observable regression: the Service VM injects a virtual SPI
  * (INTID 40) into VM1 through HC_VM_INJECT_IRQ; VM1 enables it and counts the
  * handler. One vCPU per VM; the secondary is never started. */

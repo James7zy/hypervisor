@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: TBD */
+/* SPDX-License-Identifier: BSD-3-Clause */
 /*
  * Virtual timer setup for the guest.
  *

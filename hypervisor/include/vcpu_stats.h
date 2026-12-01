@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: TBD */
+/* SPDX-License-Identifier: BSD-3-Clause */
 #ifndef HV_VCPU_STATS_H
 #define HV_VCPU_STATS_H
 

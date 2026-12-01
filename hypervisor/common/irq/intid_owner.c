@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: TBD */
+/* SPDX-License-Identifier: BSD-3-Clause */
 /* XL-004: the physical-INTID ownership table (see intid_owner.h). */
 #include <types.h>
 #include <intid_owner.h>

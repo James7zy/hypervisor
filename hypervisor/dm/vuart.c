@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: TBD */
+/* SPDX-License-Identifier: BSD-3-Clause */
 /*
  * PL011 "vuart": per-VM trap-and-emulate console.
  *

@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: TBD
+# SPDX-License-Identifier: BSD-3-Clause
 # 保留每次 QEMU 启动的原始输出与 exit；持续运行的 survivor 预期 timeout=124。
 set -eu
 probe=${1:?probe required}

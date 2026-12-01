@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: TBD */
+/* SPDX-License-Identifier: BSD-3-Clause */
 /*
  * Cross-compiled struct offset check.
  * Compiled by the AArch64 cross-toolchain against the real vm.h, so

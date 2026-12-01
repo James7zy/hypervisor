@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: TBD */
+/* SPDX-License-Identifier: BSD-3-Clause */
 /*
  * SVM case "s2fault" (HV-011/HV-012 T3): a guest's own Stage-2 fault must stop
  * that vCPU only, never the pCPU.

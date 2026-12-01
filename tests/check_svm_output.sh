@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: TBD
+# SPDX-License-Identifier: BSD-3-Clause
 # Fixed-string positive and optional forbidden markers, independent of QEMU.
 set -eu
 EXPECT=${1:?usage: check_svm_output.sh <expect-file> [forbid-file]}

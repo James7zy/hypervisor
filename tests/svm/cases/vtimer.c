@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: TBD */
+/* SPDX-License-Identifier: BSD-3-Clause */
 /*
  * SVM case "vtimer" (M2.5): hardware-forwarded virtual-timer injection.
  *

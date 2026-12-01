@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: TBD
+# SPDX-License-Identifier: BSD-3-Clause
 # Device drivers this board's hardware needs (paths relative to hypervisor/).
 board-drivers := \
     drivers/uart/pl011.o

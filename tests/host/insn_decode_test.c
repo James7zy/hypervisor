@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: TBD */
+/* SPDX-License-Identifier: BSD-3-Clause */
 /*
  * HV-024 host test: AArch64 load/store decoding for ISV=0 Data Aborts.
  * Table-driven against the real insn_decode.c; the fault IPA is not part of

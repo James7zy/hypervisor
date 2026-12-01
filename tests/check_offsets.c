@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: TBD */
+/* SPDX-License-Identifier: BSD-3-Clause */
 /*
  * Offset regression test: verifies that C struct layout matches the
  * hardcoded numeric offsets used in vmexit_asm.S (#ifdef __ASSEMBLER__

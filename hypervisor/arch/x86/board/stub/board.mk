@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: TBD
+# SPDX-License-Identifier: BSD-3-Clause
 # Link-check board for the x86 stub. PL011 is portable MMIO C and only
 # satisfies the uart_* symbols the generic code links against; a real x86
 # board would select a 16550 driver instead.

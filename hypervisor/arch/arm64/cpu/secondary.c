@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: TBD */
+/* SPDX-License-Identifier: BSD-3-Clause */
 /*
  * secondary_main — per-CPU EL2 init for a PSCI-woken secondary core
  * (M3.5 Slice 2). Reached from secondary_entry (head.S) with SP_EL2,

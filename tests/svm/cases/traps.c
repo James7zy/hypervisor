@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: TBD */
+/* SPDX-License-Identifier: BSD-3-Clause */
 /*
  * SVM case "traps" (m11-pre-a slice 3): the new HCR_EL2 trap set, made
  * observable in order:

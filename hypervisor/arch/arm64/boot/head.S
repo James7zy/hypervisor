@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: TBD */
+/* SPDX-License-Identifier: BSD-3-Clause */
 /*
  * AArch64 EL2 entry point. QEMU passes:
  *   x0 = DTB physical address

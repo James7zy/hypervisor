@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: TBD */
+/* SPDX-License-Identifier: BSD-3-Clause */
 /* The real generic loop, with x86's existing host-safe layout/lock hooks. */
 #include <setjmp.h>
 #include <sched.h>

@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: TBD */
+/* SPDX-License-Identifier: BSD-3-Clause */
 /*
  * HV-005 host test: generic hypercall dispatch and the derived per-VM state it
  * shares with the EL2 shell's vm_list. Linked against the real hypercall.c and

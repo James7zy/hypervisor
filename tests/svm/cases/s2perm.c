@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: TBD */
+/* SPDX-License-Identifier: BSD-3-Clause */
 #include "../svm_lib.h"
 
 const unsigned long ro_probe __attribute__((section(".probe_ro"), used)) = 0x12345678;

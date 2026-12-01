@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: BSD-3-Clause
 # Point .git/hooks/commit-msg at check-commit-message so the format fails locally.
 set -eu
 

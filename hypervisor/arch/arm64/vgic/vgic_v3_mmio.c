@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: TBD */
+/* SPDX-License-Identifier: BSD-3-Clause */
 /*
  * vGICv3 distributor (GICD) + redistributor (GICR cpu0) MMIO trap-and-emulate.
  *

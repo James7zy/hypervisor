@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: TBD */
+/* SPDX-License-Identifier: BSD-3-Clause */
 /* HV-019: the SPI waiting set behind LR1. */
 #include <spi_q.h>
 #include "host_test.h"

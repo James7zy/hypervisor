@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: TBD */
+/* SPDX-License-Identifier: BSD-3-Clause */
 /*
  * SVM case "xvm2" (M11 slice C): cross-VM detector for the OTHER pCPU.
  *

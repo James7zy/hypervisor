@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: TBD */
+/* SPDX-License-Identifier: BSD-3-Clause */
 #include "insn_decode.h"
 #include <mmio.h>
 #include <vm.h>

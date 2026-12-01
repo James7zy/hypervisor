@@ -1,4 +1,5 @@
 #!/bin/sh
+# SPDX-License-Identifier: BSD-3-Clause
 # Guest initramfs /init.
 #
 # Kept in-tree so the initramfs is reproducible: the .cpio.gz itself lives

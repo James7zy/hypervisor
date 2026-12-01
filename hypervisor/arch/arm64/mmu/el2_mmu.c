@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: TBD */
+/* SPDX-License-Identifier: BSD-3-Clause */
 /*
  * EL2 Stage-1 MMU: identity map, MMU + D/I caches on (SCTLR_EL2.M=1,
  * C=1, I=1). See

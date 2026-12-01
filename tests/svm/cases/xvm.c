@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: TBD */
+/* SPDX-License-Identifier: BSD-3-Clause */
 /*
  * SVM case "xvm" (M11 slice C T5): cross-VM isolation on a SHARED pCPU.
  * Profile svm_xvm: VM0 vcpu_pcpu = {0, 1}, VM1 = {2, 0} — VM0 vCPU0 and

@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: TBD */
+/* SPDX-License-Identifier: BSD-3-Clause */
 #include "../svm_lib.h"
 
 /* One fatal access per boot; VM1's vCPU0 shares pCPU0 and must finish. */

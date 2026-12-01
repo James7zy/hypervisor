@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: TBD */
+/* SPDX-License-Identifier: BSD-3-Clause */
 #include <sched.h>   /* sched_wake (M11 B2) */
 #include <printk.h>
 #include <cpu.h>

@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: TBD */
+/* SPDX-License-Identifier: BSD-3-Clause */
 /*
  * Virtual-SGI slot placement over LR2/LR3 (M11 C T2). Pure — no sysregs —
  * so tests/host covers it. Two slots because under Linux SMP several IPI

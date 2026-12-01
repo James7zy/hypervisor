@@ -1,4 +1,5 @@
 #!/bin/sh
+# SPDX-License-Identifier: BSD-3-Clause
 # HSM-005: the Service VM injects a virtual SPI into VM1; VM1 counts it.
 # The two guests share one console, so VM0 waits for a byte from the runner
 # before injecting and delays its own markers: VM1's output lands between them.

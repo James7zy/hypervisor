@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: TBD */
+/* SPDX-License-Identifier: BSD-3-Clause */
 #include <sched.h>
 #include <cpu.h>            /* cpu_arch_idle, cpu_arch_timer_tick_arm */
 #include <vm_config.h>   /* vcpu_pcpu[] affinity */

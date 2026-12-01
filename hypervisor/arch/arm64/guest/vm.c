@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: TBD */
+/* SPDX-License-Identifier: BSD-3-Clause */
 /*
  * arm64 implementation of the generic VM/vCPU hooks (ADR-0015). The generic
  * VM lifecycle lives in common/vm/vm.c; everything it needs from the

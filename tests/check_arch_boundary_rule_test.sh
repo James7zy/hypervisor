@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: TBD
+# SPDX-License-Identifier: BSD-3-Clause
 # Regression test for check-arch-boundary.sh's isa-encoding rule: a synthetic
 # non-arch file using an ISA encoding must fail the scan, and a clean file must
 # pass. Without this, a dead regex would ship with every gate green.

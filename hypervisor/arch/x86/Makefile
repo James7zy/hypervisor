@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: TBD
+# SPDX-License-Identifier: BSD-3-Clause
 # x86 is a link-check stub (ADR-0015): it proves the generic code compiles for
 # a second architecture and that every *_arch_* hook has an implementation.
 # It is built by `make test-x86-stub` and never run.

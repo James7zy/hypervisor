@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: TBD */
+/* SPDX-License-Identifier: BSD-3-Clause */
 #include <vcpu_state.h>
 
 enum vcpu_state vcpu_state_stop(enum vcpu_state *s)

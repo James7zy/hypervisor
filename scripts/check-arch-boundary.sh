@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: TBD
+# SPDX-License-Identifier: BSD-3-Clause
 # Arch boundary check (ADR-0015; migration: docs/superpowers/specs/2026-09-29-arch-boundary-design.md).
 #
 # Code outside hypervisor/arch/ must reach the architecture only through

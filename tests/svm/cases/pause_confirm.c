@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: TBD */
+/* SPDX-License-Identifier: BSD-3-Clause */
 /*
  * SVM case "pause_confirm" (HV-004 T3): external progress oracle for
  * HC_VM_QUERY bit33 (EXEC_QUIESCED).

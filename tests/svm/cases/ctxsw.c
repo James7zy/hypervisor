@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: TBD */
+/* SPDX-License-Identifier: BSD-3-Clause */
 /*
  * SVM case "ctxsw" (M11 slice B1): cooperative round-robin on a SHARED pCPU.
  * The svm_ctxsw profile affines both vCPUs to pCPU0; the B1 scheduler plus

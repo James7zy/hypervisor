@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0
+// SPDX-License-Identifier: GPL-2.0-only
 /*
  * hsm_test — HSM-001/002 userspace smoke test, run by the Linux gate under
  * console focus: version, VM query, pause/resume (VM0 only), and the negative

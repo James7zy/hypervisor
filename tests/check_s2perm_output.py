@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: TBD
+# SPDX-License-Identifier: BSD-3-Clause
 """检查同一 fault 记录的身份/地址，以及故障后同核 survivor 的新进展。"""
 import re
 import sys

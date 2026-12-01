@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: TBD */
+/* SPDX-License-Identifier: BSD-3-Clause */
 /*
  * SVM case "preempt" (M11 slice D): time-slice preemption on a SHARED pCPU.
  *

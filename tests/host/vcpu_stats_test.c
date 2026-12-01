@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: TBD */
+/* SPDX-License-Identifier: BSD-3-Clause */
 /*
  * HV-022 / H-167 host test: the per-vCPU statistics contract. Arch-neutral
  * (only <vcpu_stats.h>): the EC mapping and the shell header are the parts

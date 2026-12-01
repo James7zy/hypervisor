@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: TBD */
+/* SPDX-License-Identifier: BSD-3-Clause */
 #ifndef HV_ARCH_ARM64_EL2_MMU_H
 #define HV_ARCH_ARM64_EL2_MMU_H
 

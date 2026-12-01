@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: TBD */
+/* SPDX-License-Identifier: BSD-3-Clause */
 /*
  * x86 link-check stub (ADR-0015): one do-nothing implementation of every
  * *_arch_* hook the generic code calls. Hooks have no weak defaults, so a

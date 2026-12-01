@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: TBD */
+/* SPDX-License-Identifier: BSD-3-Clause */
 #ifndef HV_ARCH_SYSREG_H
 #define HV_ARCH_SYSREG_H
 

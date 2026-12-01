@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: TBD */
+/* SPDX-License-Identifier: BSD-3-Clause */
 /* EL1 vector table shared by every SVM test case. The guest runs at EL1h
  * (SP_EL1), so a virtual IRQ enters at offset 0x280 (Current EL with SP_ELx,
  * IRQ) and is dispatched to the case's svm_irq_handler(). Every other vector

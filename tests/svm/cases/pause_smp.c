@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: TBD */
+/* SPDX-License-Identifier: BSD-3-Clause */
 /*
  * SVM case "pause_smp" (HV-004 T3 scenario 3): two Service vCPUs with the
  * pause/query/resume path on the shared-core profile.

@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: TBD */
+/* SPDX-License-Identifier: BSD-3-Clause */
 #ifndef HV_DM_CONSOLE_H
 #define HV_DM_CONSOLE_H
 #include <types.h>

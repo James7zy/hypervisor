@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: BSD-3-Clause
 # Documentation only (Kconfig is not parsed). The arch is chosen by the ARCH
 # variable; make <board>_defconfig writes CONFIG_ARCH_*/CONFIG_BOARD_* and the
 # Makefile checks they agree with ARCH.
