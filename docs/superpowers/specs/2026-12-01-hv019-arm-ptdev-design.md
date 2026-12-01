@@ -37,7 +37,8 @@ EL2 会被当成“意外中断”直接 deactivate；LR 只会放软件（HW=0�
   reroute 也要这张表，所以 `vcpu_arch_virq_raise` 的 `flags` 继续为 0；ADR 加实现说明。
 - **测试触发器**（只在 `svm_ptdev` 测试配置里编译，沿用 `svm_serror` 的先例）：Service VM 的测试
   HVC `0x8700FFFD`：op 0 = `ptdev_assign`，1 = `ptdev_release`，2 = 写物理 `GICD_ISPENDR`，
-  3 = 读回物理状态（使能、Active、IROUTER 的 Aff0）。QEMU 的
+  3 = 读回物理状态（使能、Active、IROUTER 的 Aff0）。（HSM-006 起 op 0/1 由正式 hypercall
+  `HC_PTDEV_ASSIGN`/`HC_PTDEV_RELEASE` 取代，钩子只留 op 2/3。）QEMU 的
   GIC 在 acknowledge 时清掉软件置的 pending 锁存，所以对空闲（未接线）的 SPI 100 每写一次就是一次
   真实的物理中断。
 

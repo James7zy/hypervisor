@@ -60,6 +60,7 @@ flowchart LR
 | `0x0401` | `HC_INTID_QUERY(INTID)` | `HC_IRQ_OWNER_QUERY(物理中断号)`，值不变 |
 | `0x0402` | — | `HC_VM_IRQLINE(vmid, virq, op)` |
 | `0x0403` | — | `HC_VM_INJECT_MSI(vmid, addr, data)`，保留 |
+| `0x0404` / `0x0405` | — | `HC_PTDEV_ASSIGN(vmid, phys, virq, flags)` / `HC_PTDEV_RELEASE(vmid, phys)`（HSM-006，0.6 追加） |
 | `0x0300` a2 | `op | RO(bit2，仅 PROTECT)`，MAP 隐含 RW | `op | R | W | X | memtype`，MAP/PROTECT 必须带 R |
 | HSM uapi | `INJECT_IRQ {vmid, intid}`、`INTID_QUERY {intid,…}`、hypercall 号写在 uapi 里 | `SET_IRQLINE {vmid, virq, op}`、`IRQ_OWNER {irq,…}`；hypercall 号移进 HSM 内部头 |
 
