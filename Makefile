@@ -401,7 +401,8 @@ HOST_PAUSE_CONFIRMATION_SRCS := tests/host/pause_confirmation_test.c \
     hypervisor/common/sched/sched.c hypervisor/common/sched/sched_q.c \
     hypervisor/common/vm/vcpu_state.c hypervisor/common/vm/vm.c \
     hypervisor/common/hypercall/hypercall.c hypervisor/common/io/io_req.c \
-    hypervisor/common/irq/intid_owner.c hypervisor/common/irq/virq.c
+    hypervisor/common/irq/intid_owner.c hypervisor/common/irq/virq.c \
+    hypervisor/common/irq/ptdev.c
 
 $(BUILD_DIR)/host/pause_confirmation_test: $(HOST_PAUSE_CONFIRMATION_SRCS) \
     tests/host/host_test.h tests/host/pause_interleave.h \
@@ -426,6 +427,7 @@ $(BUILD_DIR)/host/vcpu_state_race_test: tests/host/vcpu_state_race_test.c \
 
 HOST_HCALL_SRCS := tests/host/hypercall_test.c hypervisor/common/hypercall/hypercall.c \
     hypervisor/common/irq/intid_owner.c hypervisor/common/irq/virq.c \
+    hypervisor/common/irq/ptdev.c \
     hypervisor/common/vm/vm.c hypervisor/common/io/io_req.c
 
 $(BUILD_DIR)/host/hypercall_test: $(HOST_HCALL_SRCS) tests/host/host_test.h \
@@ -511,12 +513,23 @@ $(BUILD_DIR)/host/virq_test: $(HOST_VIRQ_SRCS) tests/host/host_test.h \
 	$(HOST_CC) $(HOST_TEST_CFLAGS) -Ihypervisor/arch/x86/include \
 	    -DCONFIG_NR_CPUS=1 -DCONFIG_NR_VMS=3 -o $@ $(HOST_VIRQ_SRCS)
 
+# HV-019/common: the passthrough table on the real virq core and owner table.
+HOST_PTDEV_SRCS := tests/host/ptdev_test.c hypervisor/common/irq/ptdev.c \
+    hypervisor/common/irq/virq.c hypervisor/common/irq/intid_owner.c
+
+$(BUILD_DIR)/host/ptdev_test: $(HOST_PTDEV_SRCS) tests/host/host_test.h \
+    hypervisor/include/ptdev.h hypervisor/include/virq.h \
+    hypervisor/include/intid_owner.h hypervisor/include/vm.h
+	@mkdir -p $(dir $@)
+	$(HOST_CC) $(HOST_TEST_CFLAGS) -Ihypervisor/arch/x86/include \
+	    -DCONFIG_NR_CPUS=1 -DCONFIG_NR_VMS=3 -o $@ $(HOST_PTDEV_SRCS)
+
 $(BUILD_DIR)/host/vcpu_stats_test: $(HOST_VCPU_STATS_SRCS) tests/host/host_test.h \
     hypervisor/include/vcpu_stats.h hypervisor/arch/arm64/vmexit/exit_reason.h
 	@mkdir -p $(dir $@)
 	$(HOST_CC) $(HOST_TEST_CFLAGS) -Ihypervisor/arch/arm64/vmexit -o $@ $(HOST_VCPU_STATS_SRCS)
 
-host-test: $(BUILD_DIR)/host/pause_confirmation_test $(BUILD_DIR)/host/data_abort_test $(BUILD_DIR)/host/host_test $(BUILD_DIR)/host/sched_test $(BUILD_DIR)/host/vcpu_state_race_test $(BUILD_DIR)/host/hypercall_test $(BUILD_DIR)/host/s2_test $(BUILD_DIR)/host/stage2_build_linux_test $(BUILD_DIR)/host/stage2_build_svm_test $(BUILD_DIR)/host/insn_decode_test $(BUILD_DIR)/host/io_req_test $(BUILD_DIR)/host/intid_owner_test $(BUILD_DIR)/host/vcpu_stats_test $(BUILD_DIR)/host/virq_test
+host-test: $(BUILD_DIR)/host/pause_confirmation_test $(BUILD_DIR)/host/data_abort_test $(BUILD_DIR)/host/host_test $(BUILD_DIR)/host/sched_test $(BUILD_DIR)/host/vcpu_state_race_test $(BUILD_DIR)/host/hypercall_test $(BUILD_DIR)/host/s2_test $(BUILD_DIR)/host/stage2_build_linux_test $(BUILD_DIR)/host/stage2_build_svm_test $(BUILD_DIR)/host/insn_decode_test $(BUILD_DIR)/host/io_req_test $(BUILD_DIR)/host/intid_owner_test $(BUILD_DIR)/host/vcpu_stats_test $(BUILD_DIR)/host/virq_test $(BUILD_DIR)/host/ptdev_test
 	$(BUILD_DIR)/host/pause_confirmation_test
 	$(BUILD_DIR)/host/data_abort_test
 	$(BUILD_DIR)/host/host_test
@@ -531,6 +544,7 @@ host-test: $(BUILD_DIR)/host/pause_confirmation_test $(BUILD_DIR)/host/data_abor
 	$(BUILD_DIR)/host/intid_owner_test
 	$(BUILD_DIR)/host/vcpu_stats_test
 	$(BUILD_DIR)/host/virq_test
+	$(BUILD_DIR)/host/ptdev_test
 	sh tests/check_svm_output_test.sh
 	sh tests/check_arch_boundary_rule_test.sh
 	python3 -B tests/check_s2perm_output_test.py
