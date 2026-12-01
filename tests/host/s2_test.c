@@ -193,7 +193,7 @@ static void protect_case(void)
                            &flush) == 0);
     TEST_ASSERT(!flush);
 
-    /* Unmapped range: error. Partially mapped range: error (see no_split). */
+    /* Unmapped range: error (see split_case for partial ranges). */
     TEST_ASSERT(s2_protect(root, &pool, 0x00100000ULL, PAGE_4K,
                            S2_ATTR_NORMAL_WB | S2_PROT_RO, &flush) == S2_EINVAL);
 }
@@ -227,21 +227,125 @@ static void protect_page_case(void)
     }
 }
 
-/* HV-011 G6-limited scope: no block splitting, so a page-range request that
- * lands inside an existing block is refused, never silently reshaped. */
-static void no_split_case(void)
+/* HV-046/ARM: unmap/protect inside a block split it; map onto a mapped
+ * address is still refused. */
+#define NORM_RW (DESC_NORM | DESC_S2AP_RW | DESC_SH_ISH | DESC_AF)
+static bool maps(u64 ipa, u64 pa)
+{
+    u64 got = 0;
+    return s2_lookup(root, ipa, &got) == 0 && got == pa;
+}
+
+static void split_case(void)
 {
     bool flush = false;
     u64 before;
 
+    /* Map onto an existing block: refused, untouched. */
     reset();
     TEST_ASSERT(s2_map(root, &pool, 0x40000000ULL, 0x80000000ULL, BLOCK_1G,
                        S2_ATTR_NORMAL_WB | S2_PROT_RW, &flush) == 0);
     before = root[1];
     TEST_ASSERT(s2_map(root, &pool, 0x40100000ULL, 0x80100000ULL, PAGE_4K,
                        S2_ATTR_NORMAL_WB | S2_PROT_RW, &flush) == S2_EINVAL);
-    TEST_ASSERT(s2_unmap(root, &pool, 0x40100000ULL, PAGE_4K, &flush) == S2_EINVAL);
-    TEST_ASSERT(root[1] == before);          /* untouched by the refusals */
+    TEST_ASSERT(root[1] == before && pg_pool_used(&pool) == 0);
+
+    /* Unmap one page inside the 1 GB block: L1 -> L2 blocks -> L3 pages for
+     * the 2 MB around it; every other address translates as before. */
+    flush = false;
+    TEST_ASSERT(s2_unmap(root, &pool, 0x40100000ULL, PAGE_4K, &flush) == 0);
+    TEST_ASSERT(flush && pg_pool_used(&pool) == 2);
+    TEST_ASSERT(!maps(0x40100000ULL, 0x80100000ULL));
+    TEST_ASSERT(maps(0x40000000ULL, 0x80000000ULL) && maps(0x40101000ULL, 0x80101000ULL));
+    TEST_ASSERT(maps(0x400FF123ULL, 0x800FF123ULL) && maps(0x7FFFF000ULL, 0xBFFFF000ULL));
+    TEST_ASSERT((root[1] & 0x3ULL) == DESC_TABLE);
+    u64 *l2 = (u64 *)(uintptr_t)DESC_OA(root[1]);
+    TEST_ASSERT(l2[1] == (0x80200000ULL | DESC_BLOCK | NORM_RW));     /* still a block */
+    TEST_ASSERT((l2[0] & 0x3ULL) == DESC_TABLE);
+    u64 *l3 = (u64 *)(uintptr_t)DESC_OA(l2[0]);
+    TEST_ASSERT(l3[0x100] == 0);
+    TEST_ASSERT(l3[0x101] == (0x80101000ULL | DESC_PAGE | NORM_RW));
+
+    /* Protect one page inside a 2 MB block: only that page changes. */
+    reset();
+    TEST_ASSERT(s2_map(root, &pool, 0x40000000ULL, 0x80000000ULL, BLOCK_2M,
+                       S2_ATTR_NORMAL_WB | S2_PROT_RW, &flush) == 0);
+    TEST_ASSERT(pg_pool_used(&pool) == 1);
+    flush = false;
+    TEST_ASSERT(s2_protect(root, &pool, 0x40001000ULL, PAGE_4K,
+                           S2_ATTR_NORMAL_WB | S2_PROT_RO | S2_XN, &flush) == 0);
+    TEST_ASSERT(flush && pg_pool_used(&pool) == 2);
+    l2 = (u64 *)(uintptr_t)DESC_OA(root[1]);
+    l3 = (u64 *)(uintptr_t)DESC_OA(l2[0]);
+    TEST_ASSERT(l3[1] == (0x80001000ULL | DESC_PAGE | DESC_NORM | DESC_S2AP_RO |
+                          DESC_SH_ISH | DESC_AF | DESC_XN));
+    TEST_ASSERT(l3[0] == (0x80000000ULL | DESC_PAGE | NORM_RW));
+    TEST_ASSERT(l3[2] == (0x80002000ULL | DESC_PAGE | NORM_RW));
+
+    /* A range with a hole: refused before anything changes. */
+    reset();
+    TEST_ASSERT(s2_map(root, &pool, 0x40000000ULL, 0x80000000ULL, PAGE_4K,
+                       S2_ATTR_NORMAL_WB | S2_PROT_RW, &flush) == 0);
+    TEST_ASSERT(s2_map(root, &pool, 0x40002000ULL, 0x80002000ULL, PAGE_4K,
+                       S2_ATTR_NORMAL_WB | S2_PROT_RW, &flush) == 0);
+    TEST_ASSERT(s2_unmap(root, &pool, 0x40000000ULL, 3 * PAGE_4K, &flush) == S2_EINVAL);
+    TEST_ASSERT(s2_protect(root, &pool, 0x40000000ULL, 3 * PAGE_4K,
+                           S2_ATTR_NORMAL_WB | S2_PROT_RO, &flush) == S2_EINVAL);
+    TEST_ASSERT(maps(0x40000000ULL, 0x80000000ULL) && maps(0x40002000ULL, 0x80002000ULL));
+    l2 = (u64 *)(uintptr_t)DESC_OA(root[1]);
+    l3 = (u64 *)(uintptr_t)DESC_OA(l2[0]);
+    TEST_ASSERT(l3[0] == (0x80000000ULL | DESC_PAGE | NORM_RW));
+
+    /* Splitting runs out of table pages: S2_ENOMEM, translation unchanged. */
+    struct pg_pool small;
+    for (u32 i = 0; i < 512U; i++)
+        root[i] = 0;
+    TEST_ASSERT(pg_pool_init(&small, pool_mem, 1) == 0);
+    TEST_ASSERT(s2_map(root, &small, 0x40000000ULL, 0x80000000ULL, BLOCK_1G,
+                       S2_ATTR_NORMAL_WB | S2_PROT_RW, &flush) == 0);
+    flush = false;
+    TEST_ASSERT(s2_unmap(root, &small, 0x40100000ULL, PAGE_4K, &flush) == S2_ENOMEM);
+    TEST_ASSERT(maps(0x40100000ULL, 0x80100000ULL) && maps(0x7FE00000ULL, 0xBFE00000ULL));
+    /* The L1 split happened (one page kept) and is reported: the shape
+     * changed, so the caller must still invalidate before the VM runs. */
+    TEST_ASSERT(pg_pool_used(&small) == 1 && flush);
+}
+
+/* HV-046/ARM: a failed map leaves nothing behind, table pages included. */
+static void map_rollback_case(void)
+{
+    struct pg_pool small;
+    bool flush = false;
+
+    /* Crossing a 1 GB boundary needs L2 + L3 on each side: 4 pages; 3 are
+     * not enough, and the first page and every table come back. */
+    for (u32 i = 0; i < 512U; i++)
+        root[i] = 0;
+    TEST_ASSERT(pg_pool_init(&small, pool_mem, 3) == 0);
+    TEST_ASSERT(s2_map(root, &small, 0x7FFFF000ULL, 0x1000ULL, 2 * PAGE_4K,
+                       S2_ATTR_NORMAL_WB | S2_PROT_RW, &flush) == S2_ENOMEM);
+    TEST_ASSERT(pg_pool_used(&small) == 0 && root[1] == 0 && root[2] == 0);
+    TEST_ASSERT(s2_lookup(root, 0x7FFFF000ULL, &(u64){ 0 }) == S2_EINVAL);
+
+    /* Running into an existing page: the prefix is undone, the old page
+     * stays, and so do only its tables. */
+    reset();
+    TEST_ASSERT(s2_map(root, &pool, 0x40002000ULL, 0x90002000ULL, PAGE_4K,
+                       S2_ATTR_NORMAL_WB | S2_PROT_RW, &flush) == 0);
+    TEST_ASSERT(s2_map(root, &pool, 0x40000000ULL, 0x80000000ULL, 4 * PAGE_4K,
+                       S2_ATTR_NORMAL_WB | S2_PROT_RW, &flush) == S2_EINVAL);
+    TEST_ASSERT(!maps(0x40000000ULL, 0x80000000ULL) && !maps(0x40001000ULL, 0x80001000ULL));
+    TEST_ASSERT(maps(0x40002000ULL, 0x90002000ULL) && pg_pool_used(&pool) == 2);
+
+    /* Map / unmap cycles leak no table pages. */
+    reset();
+    for (u32 i = 0; i < 100; i++) {
+        TEST_ASSERT(s2_map(root, &pool, 0x40000000ULL + i * BLOCK_2M, 0x80000000ULL,
+                           3 * PAGE_4K, S2_ATTR_NORMAL_WB | S2_PROT_RW, &flush) == 0);
+        TEST_ASSERT(s2_unmap(root, &pool, 0x40000000ULL + i * BLOCK_2M, 3 * PAGE_4K,
+                             &flush) == 0);
+    }
+    TEST_ASSERT(pg_pool_used(&pool) == 0 && root[1] == 0);
 }
 
 /* Blocks and pages in one call: the first 2 MB as a block, the rest as pages. */
@@ -332,8 +436,8 @@ static void lookup_case(void)
     TEST_ASSERT(s2_lookup(root, 0x40000123ULL, &pa) == 0);
     TEST_ASSERT(pa == 0x80000123ULL);               /* in-block offset kept */
 
-    /* A 4 KB page in a fresh 1 GB window (a page inside the block above
-     * would need a split, which this slice rejects). */
+    /* A 4 KB page in a fresh 1 GB window (mapping onto the block above is
+     * still refused: map never splits). */
     TEST_ASSERT(s2_map(root, &pool, 0x80000000ULL, 0xC0000000ULL, PAGE_4K,
                        S2_ATTR_NORMAL_WB | S2_PROT_RW, &flush) == 0);
     TEST_ASSERT(s2_lookup(root, 0x80000010ULL, &pa) == 0);
@@ -403,7 +507,8 @@ int main(void)
     map_page_case();
     protect_case();
     protect_page_case();
-    no_split_case();
+    split_case();
+    map_rollback_case();
     mixed_case();
     exhaustion_case();
     arg_case();
