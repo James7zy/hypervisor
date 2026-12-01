@@ -3,6 +3,9 @@
 > **本文是当前实现的入口。** 描述已经落地并在 QEMU 中验证过的东西：两个 Linux VM，
 > 每个 VM 两个 vCPU，EL2 拥有物理控制台和调试 shell；以及 arch 边界重构（ADR-0015）之后的模块划分。
 >
+> **DM-003 修订（2026-12-02，ADR-0040）**：guest 的关机 / 重启（lifeline）经 HSM 的 eventfd 交给 DM：DM 拉起的 VM2
+> 重启后由 DM 复位、重新装载、再进 shell；关机后 DM 销毁它并退出。HSM 设备 fd 支持 `poll`。
+>
 > **DM-002/ARM 修订（2026-12-02）**：DM 在运行期创建 VM2 并启动 Linux 到 shell（`hyper-dm --kernel`）：RAM、设备树
 > （ADR-0039）、Image 与 initrd 都由 DM 给出，入口是 RAM 起点 `0x4000_0000`。
 >
@@ -436,6 +439,7 @@ flowchart LR
 | vmmapi | `devicemodel/core/vmmapi.c` | HSM ioctl 的唯一调用处（ABI major 检查、ATTACH/WAIT/COMPLETE/STOP、`vm_set_gsi_irq`、`paddr_guest2host`；ADR-0038 起 `vm_create / vm_run / vm_pause / vm_destroy / vm_query` 与 `SET_MEMSEG`（`'H'` 22）） |
 | 拉起测试 | `devicemodel/core/launch.c` | `--launch-test`：创建 post-launched 的 VM2、给它 128 MB、写最小 guest 与设备树、启动、在自己缓冲区里等魔数并核对 guest 在 `x0` 读到的是 DM 的 DTB、销毁（ADR-0038、ADR-0039） |
 | 启动 Linux | `devicemodel/core/launch.c` `launch_boot` | `--kernel/--ramdisk/--bootargs [--vcon]`：校验 arm64 Image 头、Image → `0x4000_0000`、initrd → `0x4400_0000`、设备树带 bootargs、initrd 范围与每个已分配槽的 `virtio_mmio` 节点，启动 VM2；有设备时紧挨启动前附着为 io_req 消费者、`dm_run` 服务；信号后先撤消费者再暂停静默并销毁（DM-002/ARM、DM-005/ARM） |
+| 生命周期循环 | `devicemodel/core/launch.c`、`dm.c` | create 后登记 eventfd（HSM `SETUP_VM_EVENT_FD`）；`dm_run` / `dm_wait_event` 用 `ppoll` 同时等 HSM fd 与 eventfd，SIGTERM / SIGINT 只在 `ppoll` 里放开；guest 重启 → 撤消费者、暂停静默、`VM_RESET`、设备复位、重新装载、再启动；guest 关机 → 销毁、退出码 0（DM-003，ADR-0040） |
 | 中断线表 | `devicemodel/core/irq.c` | 每 VM 一张，段 97 起 32 条，一线一 virtio-mmio 槽；静态 VM 的固定线 `irq_reserve`，DM 拉起的 VM `irq_alloc`（DM-005） |
 | guest 布局与设备树 | `devicemodel/arch/arm64/guest_layout.h`、`fdt.c` | DM 拉起的 ARM guest 的 IPA 布局；只写的 FDT Builder，节点与 `qemu_virt.dts`（`HV_VM=2`）相同，memory 节点是 DM 给的 RAM；与 `vm_configs[2]`、`board.h`、DTS 的一致性由 host 测试守住（ADR-0039） |
 | 主循环 | `devicemodel/core/dm.c`、`main.c` | 单线程取请求、分发、交还；信号停止时先服务完欠着的请求 |
