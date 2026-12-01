@@ -19,7 +19,7 @@ Service VM 用户态分配的页提供，经新的 HSM ioctl 固定并登记进�
    - `stage2_build` 不映射 RAM，等价自检期望 RAM 字节为 0；它不能被当作对端（`peer_config` 拒绝）；
    - `ram_pa` 不用；`mem_base / mem_size` 是**被强制的** guest RAM 窗口（规则 4）。
 2. **Linux profile 增加槽位 2（VM2，`CONFIG_NR_VMS=3`）**，post-launched：VMID 3、vCPU 亲和 pCPU {2,3}（今天空闲）、
-   有 vuart、无 upcall、无设备窗口；窗口 `0x4000_0000` + 128 MB、入口 `0x4008_0000`、`bootinfo_ipa 0x4200_0000`（与
+   有 vuart、无 upcall、无设备窗口；窗口 `0x4000_0000` + 128 MB、入口 `0x4008_0000`（DM-002/ARM 改为 `0x4000_0000`，见文末修订）、`bootinfo_ipa 0x4200_0000`（与
    Linux VM 同一布局，DM-002/ARM 不必改配置）。ponytail：布局归 DM-004/ARM（H-241）。本票**不**给 VM2 设备树或 QEMU
    装载项（归 DM-002/ARM，镜像由 DM 装进自己的缓冲区）。`[2]` 用 `CONFIG_NR_VMS > 2` 守住；x86 桩补占位宏。VM1 仍是
    静态的，现有 gate 不变；批次出口改为“DM 运行期创建的 VM2 进入 shell”。
@@ -62,6 +62,13 @@ Service VM 用户态分配的页提供，经新的 HSM ioctl 固定并登记进�
 规则 2 的“布局归 DM-004/ARM”已落地：VM2 的布局与设备树由 DM 在运行期给出（[[0039-dm-builds-arm-guest-device-tree]]），
 `vm_configs[2]` 仍决定入口与 `x0`，两者由 host 测试保持相等；镜像装载仍归 DM-002/ARM。
 
+## DM-002/ARM 修订（2026-12-02）
+
+- VM2 的入口改为 RAM 起点 `0x4000_0000`：`booting.rst` 要求 Image 在 2 MB 对齐的基址 + `text_offset`（今天为 0）。静态 VM
+  仍是 `0x4008_0000`（能跑，内核自己重定位；不在本票改）。
+- `guest_insn_fetch` 的缺口已关：post-launched VM 的取指窗口换成 Service VM 的分区，与 `HC_VM_MEM_REGION` MAP 的来源边界
+  （只能是 Service VM 自己的 RAM）一致。
+
 ## 设计模式
 
 - 选用：一个配置判别量（ACRN `load_order`）；回滚复用 MEM_REGION 已有的全有或全无，加 HSM 的段列表。
@@ -80,7 +87,7 @@ Service VM 用户态分配的页提供，经新的 HSM ioctl 固定并登记进�
 
 - Linux profile 3 个 VM：io_req 页、vuart、`vm_list` 多一项；pCPU 2–3 第一次有 vCPU（与 `svm_dual` 的 VM1 同样路径）。
 - 被固定的页属于可信的 Service VM；VM2 销毁后它的 Stage-2 拆除（HV-045/ARM），HSM 才解除固定。
-- **已知缺口**（记录，不在本票修）：`guest_insn_fetch` 只认槽位分区，DM 提供的 RAM 上 ISV=0 的 MMIO 会停住 vCPU（DM-002/ARM
+- **已知缺口**（记录，不在本票修）：~~`guest_insn_fetch` 只认槽位分区~~（DM-002/ARM 已修），DM 提供的 RAM 上 ISV=0 的 MMIO 会停住 vCPU（DM-002/ARM
   修：post-launched 槽位接受 Service VM 分区内的 PA）；io_req 消费者只有一个（DM 不能同时服务 VM1 与 VM2）；DM 重启后拿不回
   VM 的 RAM；块映射 / hugetlb；逐页 TLBI；真机缓存维护（DM 写入后启动前清 D-cache 到 PoC、作废 I-cache；guest MMU 关闭时的
   写读回前失效）。

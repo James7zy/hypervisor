@@ -38,7 +38,7 @@ flowchart LR
    | PL011 | `0x0900_0000`，SPI 1 | 4 KB | hypervisor vuart |
    | virtio-mmio 槽 | `0x0B00_0000` + n × `0x200`，SPI 65 + n | 每槽 `0x200` | DM（未映射，陷入转发） |
    | RAM | `0x4000_0000` | DM 分配，≤ 窗口 128 MB | DM（ADR-0038） |
-   | Image | RAM + `0x8_0000` | 至 DTB 之前 | DM-002/ARM 装入 |
+   | Image | RAM + 0（2 MB 对齐基址 + `text_offset` 0；DM-002/ARM 修订，原为 `+0x8_0000`） | 至 DTB 之前 | DM-002/ARM 装入 |
    | DTB | RAM + `0x200_0000` | ≤ 2 MB（Linux 上限）；RAM 至少要盖住它 | 本票 |
    | initrd | RAM + `0x400_0000` | 至 RAM 末尾 | DM-002/ARM 装入 |
 
