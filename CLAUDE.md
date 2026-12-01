@@ -89,7 +89,3 @@ vGIC, PSCI, virtio…). Specs: [ARM ARM](https://developer.arm.com/documentation
 [GIC](https://developer.arm.com/documentation/ihi0069/latest),
 [pKVM](https://source.android.com/docs/core/virtualization).
 
-
-## Code Review
-
-非平凡代码变更遵循 [REVIEW.md](REVIEW.md)：作者自验证、独立只读审查、风险分类及人工合并确认。复用现有测试，不为审查流程阻塞里程碑。
