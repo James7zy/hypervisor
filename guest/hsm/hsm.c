@@ -676,14 +676,39 @@ static long hsm_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
         return 0;
     }
     case HV_HSM_IOCTL_VM_PAUSE:
-    case HV_HSM_IOCTL_VM_RESUME: {
+    case HV_HSM_IOCTL_VM_RESUME:
+    case HV_HSM_IOCTL_VM_CREATE:
+    case HV_HSM_IOCTL_VM_START:
+    case HV_HSM_IOCTL_VM_RESET:
+    case HV_HSM_IOCTL_VM_DESTROY: {
         unsigned int vmid;
         u64 unused = 0;
-        u64 id = (cmd == HV_HSM_IOCTL_VM_PAUSE) ? HV_HSM_HC_VM_PAUSE
-                                                : HV_HSM_HC_VM_RESUME;
+        /* One hypercall each, same argument; HSM-002 keeps no VM object --
+         * the hypervisor's lifecycle state is the only one (ADR-0037). */
+        u64 id = cmd == HV_HSM_IOCTL_VM_PAUSE   ? HV_HSM_HC_VM_PAUSE   :
+                 cmd == HV_HSM_IOCTL_VM_RESUME  ? HV_HSM_HC_VM_RESUME  :
+                 cmd == HV_HSM_IOCTL_VM_CREATE  ? HV_HSM_HC_VM_CREATE  :
+                 cmd == HV_HSM_IOCTL_VM_START   ? HV_HSM_HC_VM_START   :
+                 cmd == HV_HSM_IOCTL_VM_RESET   ? HV_HSM_HC_VM_RESET   :
+                                                  HV_HSM_HC_VM_DESTROY;
 
         if (copy_from_user(&vmid, (void __user *)arg, sizeof(vmid)))
             return -EFAULT;
+        if (cmd == HV_HSM_IOCTL_VM_RESET || cmd == HV_HSM_IOCTL_VM_DESTROY) {
+            long rc;
+
+            /* Trust boundary: the hypervisor frees the VM's io_req slots,
+             * so a consumer still serving it would complete into another
+             * incarnation's requests (or never retire its own). Refuse
+             * until the device model STOPs it -- under the consumer lock,
+             * so no ATTACH slips in between. */
+            if (mutex_lock_interruptible(&consumer.lock))
+                return -ERESTARTSYS;
+            rc = consumer.running && consumer.vmid == vmid ? -EBUSY :
+                 hsm_errno(hsm_hvc(id, vmid, &unused));
+            mutex_unlock(&consumer.lock);
+            return rc;
+        }
         return hsm_errno(hsm_hvc(id, vmid, &unused));
     }
     case HV_HSM_IOCTL_IO_REQ_START: {

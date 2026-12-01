@@ -12,12 +12,16 @@
  * newer minor's ioctls are not in this module (ADR-0035).
  */
 #define HV_HSM_ABI_MAJOR         1U
-#define HV_HSM_ABI_MINOR         1U   /* 1.1: VM_RAM + mmap (ADR-0036) */
+#define HV_HSM_ABI_MINOR         2U   /* 1.1: VM_RAM + mmap (ADR-0036); 1.2: VM lifecycle (ADR-0037) */
 #define HV_HSM_HC(nr)            (0x87000000U | (nr))
 #define HV_HSM_HC_VERSION        HV_HSM_HC(0x0000U)
 #define HV_HSM_HC_VM_QUERY       HV_HSM_HC(0x0100U)
 #define HV_HSM_HC_VM_PAUSE       HV_HSM_HC(0x0101U)
 #define HV_HSM_HC_VM_RESUME      HV_HSM_HC(0x0102U)
+#define HV_HSM_HC_VM_CREATE      HV_HSM_HC(0x0103U)   /* ABI 1.2 */
+#define HV_HSM_HC_VM_START       HV_HSM_HC(0x0104U)
+#define HV_HSM_HC_VM_RESET       HV_HSM_HC(0x0105U)
+#define HV_HSM_HC_VM_DESTROY     HV_HSM_HC(0x0106U)
 #define HV_HSM_HC_IO_REQ_PAGE    HV_HSM_HC(0x0200U)
 #define HV_HSM_HC_IO_REQ_DONE    HV_HSM_HC(0x0201U)
 #define HV_HSM_HC_VM_MEM_REGION  HV_HSM_HC(0x0300U)
