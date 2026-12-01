@@ -88,6 +88,13 @@ struct vm;
 /* Reserved for a1 = vmid, a2 = address, a3 = data (ACRN inject_msi); not
  * dispatched until an arch delivers MSIs, so it answers HC_ENOSYS. */
 #define HC_VM_INJECT_MSI HC_NR(HC_MOD_IRQ, 3)
+/* HSM-006, Service VM only (ACRN set/reset_ptdev_intr_info). ASSIGN: a1 =
+ * target vmid, a2 = physical interrupt number, a3 = the target's virq, a4 =
+ * flags (bit0 = level; others MBZ). RELEASE: a1 = vmid, a2 = physical
+ * number. Which physical numbers can pass through is the arch's call. */
+#define HC_PTDEV_ASSIGN  HC_NR(HC_MOD_IRQ, 4)
+#define HC_PTDEV_RELEASE HC_NR(HC_MOD_IRQ, 5)
+#define HC_PTDEV_LEVEL   1ULL
 
 /* QUERY execution confirmation is not a resource-reclamation guarantee. */
 #define HC_VM_QUERY_PAUSED        (1ULL << 32)

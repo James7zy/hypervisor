@@ -20,6 +20,8 @@
 #define HV_HSM_HC_VM_GPA2HPA     HV_HSM_HC(0x0301U)
 #define HV_HSM_HC_IRQ_OWNER      HV_HSM_HC(0x0401U)
 #define HV_HSM_HC_VM_IRQLINE     HV_HSM_HC(0x0402U)
+#define HV_HSM_HC_PTDEV_ASSIGN   HV_HSM_HC(0x0404U)
+#define HV_HSM_HC_PTDEV_RELEASE  HV_HSM_HC(0x0405U)
 
 /* HC_VM_MEM_REGION a2 attribute bits (ADR-0034): R/W/X, memtype WB = 0. */
 #define HV_HSM_HC_MEM_R        (1U << 2)
