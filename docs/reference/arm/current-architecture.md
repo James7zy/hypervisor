@@ -430,13 +430,14 @@ flowchart LR
 
 | 层 | 文件 | 职责 |
 |---|---|---|
-| vmmapi | `devicemodel/core/vmmapi.c` | HSM ioctl 的唯一调用处（ABI major 检查、ATTACH/WAIT/COMPLETE/STOP、`vm_set_gsi_irq`、`paddr_guest2host`） |
+| vmmapi | `devicemodel/core/vmmapi.c` | HSM ioctl 的唯一调用处（ABI major 检查、ATTACH/WAIT/COMPLETE/STOP、`vm_set_gsi_irq`、`paddr_guest2host`；ADR-0038 起 `vm_create / vm_run / vm_pause / vm_destroy / vm_query` 与 `SET_MEMSEG`（`'H'` 22）） |
+| 拉起测试 | `devicemodel/core/launch.c` | `--launch-test`：创建 post-launched 的 VM2、给它 128 MB、写最小 guest、启动、在自己缓冲区里等魔数、销毁（ADR-0038） |
 | 主循环 | `devicemodel/core/dm.c`、`main.c` | 单线程取请求、分发、交还；信号停止时先服务完欠着的请求 |
 | 区间表 | `devicemodel/core/mem.c` | ACRN `register_mem`/`emulate_mem`；整段访问落在区间内才分发，否则空总线 |
 | virtio 核心 | `devicemodel/core/virtio.c`、`third_party/acrn/devicemodel/virtio_vq.c` | 状态、feature 协商、队列启用；split ring（vendor 自 ACRN，补 arm64 屏障） |
 | virtio-mmio | `devicemodel/hw/virtio_mmio.c` | v2 寄存器组；配置空间访问先校验再交后端 |
 | virtio-console | `devicemodel/hw/virtio_console.c` | 单端口，回环；`--vcon` 挂在 VM1 的第二个 virtio-mmio 槽 |
-| guest 内存 | `vmmapi.c` `vm_setup_memory` | 经 HSM `mmap` 对端 RAM 窗口（ADR-0036），`paddr_guest2host` 线性换算 |
+| guest 内存 | `vmmapi.c` `vm_setup_memory` | 静态 VM：经 HSM `mmap` 对端 RAM 窗口（ADR-0036）；DM 拉起的 VM：私有匿名 `mmap` 后 `SET_MEMSEG`，HSM 固定这些页直到 `VM_DESTROY` 成功（ADR-0038）；`paddr_guest2host` 线性换算 |
 
 设计与评审记录：DM-001、DM-010、DM-006/通用、DM-006/ARM 各自的 spec 与报告（`docs/superpowers/specs/`、
 `docs/reports/` 中 2026-12-01 的 `dm*` 文件）。
