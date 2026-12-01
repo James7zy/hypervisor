@@ -56,8 +56,8 @@ static int resume_vm(int fd, unsigned int vmid)
  * wait for a request, emulate it, complete it -- n times, then stop. */
 static int dm_cmd(int fd, unsigned long n)
 {
-    unsigned int vmid = 1;
-    unsigned long handled = 0;
+    unsigned int vmid = 1, slots = 0;
+    unsigned long long handled = 0;
 
     if (ioctl(fd, HV_HSM_IOCTL_IO_REQ_ATTACH, &vmid) < 0)
         return -1;
@@ -66,8 +66,9 @@ static int dm_cmd(int fd, unsigned long n)
 
         if (ioctl(fd, HV_HSM_IOCTL_IO_REQ_WAIT, &r) < 0)
             return -1;
-        if (r.addr != HV_HSM_IO_TEST_IPA || r.size != 4)
+        if (r.addr != HV_HSM_IO_TEST_IPA || r.size != 4 || r.slot >= 32)
             return -1;
+        slots |= 1U << r.slot;
         if (r.dir == HV_HSM_IO_DIR_READ)
             r.value = HV_HSM_IO_READ_MAGIC;
         else if ((unsigned int)r.value != HV_HSM_IO_WRITE_MAGIC)
@@ -83,7 +84,7 @@ static int dm_cmd(int fd, unsigned long n)
             return -1;
         usleep(1000);
     }
-    printf("HSM: vm0 dm handled %lu\n", handled);
+    printf("HSM: vm0 dm handled %llu slots 0x%x\n", handled, slots);
     return 0;
 }
 
@@ -245,13 +246,13 @@ int main(int argc, char **argv)
 
     /* Gate stop step: after both VMs, ask the consumer for its count. */
     if (argc > 2 && strcmp(argv[2], "stop") == 0) {
-        unsigned long handled = 0;
+        unsigned long long handled = 0;
 
         if (ioctl(fd, HV_HSM_IOCTL_IO_REQ_STOP, &handled) < 0) {
             close(fd);
             return fail(vm, "io_req stop");
         }
-        printf("HSM: vm0 io_req handled %lu\n", handled);
+        printf("HSM: vm0 io_req handled %llu\n", handled);
         close(fd);
         return 0;
     }
@@ -382,7 +383,7 @@ int main(int argc, char **argv)
 
     if (self == 0) {
         unsigned int target = 1;
-        unsigned long tmp = 0;
+        unsigned long long tmp = 0;
 
         errno = 0;
         if (ioctl(fd, HV_HSM_IOCTL_IO_REQ_STOP, &tmp) >= 0 ||
