@@ -6,6 +6,7 @@
 #include <board.h>
 #include "stage2_build.h"
 #include "host_test.h"
+#include "guest_layout.h"
 
 int tests_run, tests_failed;
 static u64 pages[PG_POOL_PAGES * 512] __attribute__((aligned(4096)));
@@ -352,6 +353,14 @@ static void test_post_launched(void)
     const struct vm_config *c = &vm_configs[2];
 
     TEST_ASSERT(c->load_order == VM_LOAD_POST_LAUNCHED && c->mem_size != 0);
+    /* ADR-0039: the DM's layout is this slot's, and the hypervisor's vGIC
+     * and vuart sit where the DM's device tree says. */
+    TEST_ASSERT(c->mem_base == GUEST_RAM_BASE && c->mem_size == GUEST_RAM_MAX);
+    TEST_ASSERT(c->entry == GUEST_KERNEL_IPA && c->arch.bootinfo_ipa == GUEST_DTB_IPA);
+    TEST_ASSERT(VCPUS_PER_VM == GUEST_NR_VCPUS);
+    TEST_ASSERT(BOARD_GIC_DIST_BASE == GUEST_GICD_BASE &&
+                BOARD_GIC_RDIST_BASE == GUEST_GICR_BASE);
+    TEST_ASSERT(BOARD_UART_BASE == GUEST_UART_BASE && BOARD_PL011_IRQ == 32U + GUEST_UART_SPI);
     TEST_ASSERT(build(c, PG_POOL_PAGES) == 0);
     TEST_ASSERT(stage2_build_check(root, c));
     TEST_ASSERT(!mapped(c->mem_base) && !mapped(c->mem_base + c->mem_size - S2_PAGE_SIZE));
