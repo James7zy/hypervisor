@@ -343,11 +343,15 @@ def run(log):
         assert vr1 == "HSM: vm1 vmram rc -19", vr1
         q.focus(0)
         print("XL-017: " + vr + "; " + vr1, flush=True)
+        # DM-003 (ADR-0040): the event-fd registration refuses an out-of-range
+        # VM, dropping nothing, a second registration and another file's drop.
+        ev = q.command("/hsm_test 0 evfd").strip()
+        assert ev == "HSM: vm0 evfd range -22 none -22 set 0 again -16 other -1 drop 0", ev
         # DM-002/ARM: the DM boots Linux in the post-launched VM2 -- the
         # same Image, a busybox initrd, the device tree the DM builds -- and
-        # VM2 reaches its shell with the DM's 128 MB and two CPUs. A signal
-        # to the DM pauses and destroys it again; the launch test below then
-        # reuses the slot after a real guest's destroy.
+        # VM2 reaches its shell with the DM's 128 MB and two CPUs. Its own
+        # power-off ends it (DM-003 below); the launch test below then reuses
+        # the slot after a real guest's destroy.
         # DM-005/ARM: the DM also gives VM2 its console on a line from its
         # table (97, slot 0); the device tree it builds carries the node, and
         # VM2's Linux binds it and takes its interrupts. VM1's hvc0 is not
@@ -384,22 +388,48 @@ def run(log):
         irq2 = re.search(r"^\s*\d+:\s+(\d+)\s+(\d+)\s+GICv3\s+97\s+Edge\s+virtio0$",
                          q.command("cat /proc/interrupts"), re.M)
         assert irq2 is not None and int(irq2.group(1)) + int(irq2.group(2)) > 0, irq2
+        # DM-003 (ADR-0040): the guest reboots -- PSCI SYSTEM_RESET, the DM
+        # gets the lifeline event, resets the VM, reloads it and starts it
+        # again -- and its shell and console come back; then it powers off
+        # and the DM destroys it and exits by itself (wait: status 0).
+        q.send("reboot -f\n")
+        q.wait(r"^\[hv\] PSCI: VM2 SYSTEM_RESET - stopping all vCPUs\n", 30)
+        q.wait(r"vm2 interactive shell", 90)
+        end = time.monotonic() + 30
+        while True:
+            try:
+                cmdline = q.command("cat /proc/cmdline", timeout=5)
+                break
+            except TimeoutError:
+                if time.monotonic() >= end:
+                    raise
+                q.send("\n")
+        assert "hv.vm=2" in cmdline.split(), cmdline
+        hvc3 = q.command("insmod /virtio.ko && insmod /virtio_ring.ko && insmod /virtio_mmio.ko && "
+                         "insmod /virtio_console.ko && sleep 1 && "
+                         "{ stty raw -echo; (sleep 1; echo hvc-echo-ok > /dev/hvc0) & "
+                         "timeout 10 head -n1; } < /dev/hvc0").strip()
+        assert hvc3 == "hvc-echo-ok", hvc3
+        q.send("poweroff -f\n")
+        q.wait(r"^\[hv\] PSCI: VM2 SYSTEM_OFF - stopping all vCPUs\n", 30)
         q.focus(0)
-        # wait gives the DM's exit status: pause to quiescence and destroy
-        # must both have worked.
-        q.command("kill $(cat /tmp/dm2.pid); wait $(cat /tmp/dm2.pid)", timeout=30)
+        q.command("wait $(cat /tmp/dm2.pid)", timeout=30)
         dm2 = [l for l in q.command("cat /tmp/dm2.log").splitlines() if l.startswith("dm: ")]
-        con2 = re.fullmatch(r"dm: vm2 hvc0 tx (\d+) rx (\d+)", dm2[3]) if len(dm2) == 5 else None
+        con2 = re.fullmatch(r"dm: vm2 hvc0 tx (\d+) rx (\d+)", dm2[6]) if len(dm2) == 8 else None
         st2 = re.fullmatch(r"dm: vm2 stopped, io_req (\d+) unhandled 0 hsm (\d+)",
-                           dm2[4]) if len(dm2) == 5 else None
+                           dm2[7]) if len(dm2) == 8 else None
         assert con2 and st2 and dm2[0] == "dm: vm2 created, 128 MB at 0x40000000" and \
-            dm2[1].startswith("dm: vm2 started, kernel ") and dm2[2] == "dm: vm2 destroyed" and \
-            con2.group(1) == con2.group(2) == str(len("hvc-echo-ok\n")) and \
+            dm2[1].startswith("dm: vm2 started, kernel ") and \
+            dm2[2] == "dm: vm2 reset by the guest" and dm2[3] == dm2[1] and \
+            dm2[4] == "dm: vm2 powered off" and dm2[5] == "dm: vm2 destroyed" and \
+            con2.group(1) == con2.group(2) == str(2 * len("hvc-echo-ok\n")) and \
             st2.group(1) == st2.group(2), dm2
         print(f"DM-002/ARM: VM2 Linux reached its shell, MemTotal {int(mem.group(1)) // 1024} MB, "
               f"CPUs 0-1; {dm2[1][4:]}", flush=True)
         print(f"DM-005/ARM: VM2 hvc0 echo ok on line 97 (slot 0), virtio0 interrupts "
-              f"{int(irq2.group(1)) + int(irq2.group(2))}; {dm2[3][4:]}; {dm2[4][4:]}", flush=True)
+              f"{int(irq2.group(1)) + int(irq2.group(2))}; {dm2[6][4:]}; {dm2[7][4:]}", flush=True)
+        print("DM-003: VM2 reboot -> DM reset, reloaded, shell and hvc0 back; poweroff -> "
+              "DM destroyed it and exited 0", flush=True)
         # DM-004/common (ADR-0038): the DM launches the post-launched VM2 on
         # 128 MB of its own memory -- the HSM pins and maps it -- and the
         # guest's store into its last 8 bytes shows up in the DM's buffer;

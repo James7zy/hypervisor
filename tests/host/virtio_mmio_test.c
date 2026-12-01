@@ -2,6 +2,7 @@
 /* DM-006/ARM: the virtio-mmio v2 transport, driven through the DM's MMIO
  * range table exactly as forwarded guest accesses arrive. Guest memory and
  * the interrupt line are faked by this file. */
+#include <errno.h>
 #include <string.h>
 #include <linux/virtio_mmio.h>
 #include "host_test.h"
@@ -216,6 +217,24 @@ int main(void)
     TEST_ASSERT(dev.vq[0].qsize == 4);
     WR(VIRTIO_MMIO_STATUS, 0x100);
     TEST_ASSERT(resets == 2 && dev.vq[0].qsize == 8);
+
+    /* DM-003: a guest reset the guest did not write -- every registered
+     * device goes back to status 0, its queues to their maximum size. */
+    WR(VIRTIO_MMIO_STATUS, 1);
+    WR(VIRTIO_MMIO_QUEUE_SEL, 0);
+    WR(VIRTIO_MMIO_QUEUE_NUM, 4);
+    virtio_mmio_reset_all();
+    TEST_ASSERT(resets == 3 && RD(VIRTIO_MMIO_STATUS) == 0 && dev.vq[0].qsize == 8);
+    /* The registry holds 32 devices; the 33rd is refused. */
+    static struct virtio_ops small = { .name = "small", .nvq = 1 };
+    static struct { struct virtio_base base; struct virtio_vq_info vq[1]; } sdev;
+    static struct virtio_mmio_dev more[32];
+    virtio_linkup(&sdev.base, &small, NULL, NULL, sdev.vq);
+    for (unsigned int i = 0; i < 31; i++)
+        TEST_ASSERT(virtio_mmio_init(&more[i], &sdev.base, 9,
+                                     IPA + 0x10000 + i * 0x1000, IRQ) == 0);
+    TEST_ASSERT(virtio_mmio_init(&more[31], &sdev.base, 9,
+                                 IPA + 0x10000 + 31 * 0x1000, IRQ) == -EINVAL);
 
     printf("virtio_mmio %s (%d assertions)\n", tests_failed ? "FAIL" : "PASS", tests_run);
     return tests_failed != 0;

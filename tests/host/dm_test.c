@@ -4,7 +4,11 @@
  * (-EINTR on a signal, -ENODEV once stopped). STOP answers from its own
  * script; COMPLETE can be made to fail. */
 #include <errno.h>
+#include <fcntl.h>
+#include <stdint.h>
 #include <string.h>
+#include <sys/eventfd.h>
+#include <unistd.h>
 #include "host_test.h"
 #include "vmmapi.h"
 #include "dm.h"
@@ -96,8 +100,12 @@ static int answer42(struct vmctx *ctx, int vcpu, int dir, uint64_t addr,
 
 int main(void)
 {
-    struct vmctx ctx = { .fd = -1, .vmid = 1 };
+    /* dm_run ppolls the HSM fd before each WAIT: /dev/zero is always
+     * readable, so the script alone decides what WAIT returns. */
+    struct vmctx ctx = { .fd = open("/dev/zero", O_RDONLY), .vmid = 1 };
     struct dm_stats st;
+
+    TEST_ASSERT(ctx.fd >= 0);
 
     /* Nothing is registered yet: a read sees an empty bus (all ones, cut to
      * the access width), a write is dropped; both go back to the HSM. A
@@ -111,7 +119,7 @@ int main(void)
     add_req(HV_HSM_IO_DIR_WRITE, 0x9010004ULL, 4, 0xA5A5C3C3ULL);
     add_err(-EINTR, 1);
     memset(&st, 0, sizeof(st));
-    TEST_ASSERT(dm_run(&ctx, &st, &stop) == 0);
+    TEST_ASSERT(dm_run(&ctx, &st, &stop, -1) == 0);
     TEST_ASSERT(st.handled == 6 && st.unhandled == 6 && st.hsm_handled == 6);
     TEST_ASSERT(done_len == 6 && stop_calls == 1);
     TEST_ASSERT(done[0].value == 0xFFULL);
@@ -132,7 +140,7 @@ int main(void)
     add_req(HV_HSM_IO_DIR_READ, 0x9010004ULL, 4, 0);
     add_err(-EINTR, 1);
     memset(&st, 0, sizeof(st));
-    TEST_ASSERT(dm_run(&ctx, &st, &stop) == 0);
+    TEST_ASSERT(dm_run(&ctx, &st, &stop, -1) == 0);
     TEST_ASSERT(st.handled == 2 && st.unhandled == 1);
     TEST_ASSERT(done[0].value == 42 && done[1].value == 0xFFFFFFFFULL);
     TEST_ASSERT(unregister_mem(&dev) == 0);
@@ -142,7 +150,7 @@ int main(void)
     reset();
     stop = 1;
     memset(&st, 0, sizeof(st));
-    TEST_ASSERT(dm_run(&ctx, &st, &stop) == 0);
+    TEST_ASSERT(dm_run(&ctx, &st, &stop, -1) == 0);
     TEST_ASSERT(stop_calls == 1 && script_pos == 0);
 
     /* A request arrives while stopping (STOP: EBUSY): it is served, then
@@ -152,7 +160,7 @@ int main(void)
     stop_rc[0] = -EBUSY;
     add_req(HV_HSM_IO_DIR_READ, 0x9010000ULL, 4, 0);
     memset(&st, 0, sizeof(st));
-    TEST_ASSERT(dm_run(&ctx, &st, &stop) == 0);
+    TEST_ASSERT(dm_run(&ctx, &st, &stop, -1) == 0);
     TEST_ASSERT(stop_calls == 2 && done_len == 1 && st.handled == 1);
 
     /* COMPLETE interrupted by a signal before the HSM took it: retried, the
@@ -162,7 +170,7 @@ int main(void)
     add_err(-EINTR, 1);
     complete_fail[0] = -EINTR;
     memset(&st, 0, sizeof(st));
-    TEST_ASSERT(dm_run(&ctx, &st, &stop) == 0);
+    TEST_ASSERT(dm_run(&ctx, &st, &stop, -1) == 0);
     TEST_ASSERT(complete_calls == 2 && done_len == 1 && st.handled == 1);
 
     /* A wakeup with no stop request (EINTR, stop clear) keeps serving. */
@@ -171,30 +179,57 @@ int main(void)
     add_req(HV_HSM_IO_DIR_WRITE, 0x9010000ULL, 4, 1);
     add_err(-EINTR, 1);
     memset(&st, 0, sizeof(st));
-    TEST_ASSERT(dm_run(&ctx, &st, &stop) == 0);
+    TEST_ASSERT(dm_run(&ctx, &st, &stop, -1) == 0);
     TEST_ASSERT(st.handled == 1);
 
     /* The consumer was stopped from elsewhere: reported, and no STOP. */
     reset();
     add_err(-ENODEV, 0);
     memset(&st, 0, sizeof(st));
-    TEST_ASSERT(dm_run(&ctx, &st, &stop) == DM_STOPPED_ELSEWHERE);
+    TEST_ASSERT(dm_run(&ctx, &st, &stop, -1) == DM_STOPPED_ELSEWHERE);
     TEST_ASSERT(stop_calls == 0);
 
     /* Any other WAIT, COMPLETE or STOP failure is passed up. */
     reset();
     add_err(-EFAULT, 0);
-    TEST_ASSERT(dm_run(&ctx, &st, &stop) == -EFAULT);
+    TEST_ASSERT(dm_run(&ctx, &st, &stop, -1) == -EFAULT);
     reset();
     add_req(HV_HSM_IO_DIR_READ, 0x9010000ULL, 4, 0);
     complete_fail[0] = -EINVAL;
     memset(&st, 0, sizeof(st));
-    TEST_ASSERT(dm_run(&ctx, &st, &stop) == -EINVAL);
+    TEST_ASSERT(dm_run(&ctx, &st, &stop, -1) == -EINVAL);
     TEST_ASSERT(st.handled == 0);
     reset();
     stop = 1;
     stop_rc[0] = -EINVAL;
-    TEST_ASSERT(dm_run(&ctx, &st, &stop) == -EINVAL);
+    TEST_ASSERT(dm_run(&ctx, &st, &stop, -1) == -EINVAL);
+
+    /* DM-003 (ADR-0040): a lifeline event on the eventfd ends the loop like a
+     * stop -- the request that came with it is served first, the consumer
+     * stopped -- and reports DM_VM_EVENT; the HSM's count adds up across
+     * attaches instead of being overwritten. */
+    int efd = eventfd(0, EFD_NONBLOCK);
+    uint64_t one = 1, v;
+
+    TEST_ASSERT(efd >= 0);
+    reset();
+    add_req(HV_HSM_IO_DIR_READ, 0x9010000ULL, 4, 0);
+    TEST_ASSERT(write(efd, &one, sizeof(one)) == (ssize_t)sizeof(one));
+    memset(&st, 0, sizeof(st));
+    st.hsm_handled = 5;                         /* an earlier attach's */
+    TEST_ASSERT(dm_run(&ctx, &st, &stop, efd) == DM_VM_EVENT);
+    TEST_ASSERT(done_len == 1 && stop_calls == 1 && st.hsm_handled == 6);
+    TEST_ASSERT(read(efd, &v, sizeof(v)) < 0 && errno == EAGAIN);   /* drained */
+
+    /* With nothing to serve: the event wakes the wait, a stop ends it. */
+    TEST_ASSERT(write(efd, &one, sizeof(one)) == (ssize_t)sizeof(one));
+    stop = 0;
+    TEST_ASSERT(dm_wait_event(&stop, efd) == DM_VM_EVENT);
+    TEST_ASSERT(read(efd, &v, sizeof(v)) < 0 && errno == EAGAIN);
+    stop = 1;
+    TEST_ASSERT(dm_wait_event(&stop, efd) == 0);
+    close(efd);
+    close(ctx.fd);
 
     printf("dm %s (%d assertions)\n", tests_failed ? "FAIL" : "PASS", tests_run);
     return tests_failed != 0;
