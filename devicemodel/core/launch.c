@@ -10,6 +10,7 @@
 #include <time.h>
 #include <unistd.h>
 #include "launch.h"
+#include "dm.h"
 #include "guest_layout.h"
 
 #define MAGIC 0x4B4F4D454D2D4D44ULL         /* "DM-MEMOK", little-endian */
@@ -128,7 +129,7 @@ static int launch_stop(struct vmctx *ctx, int ran, int rc)
     int drc = vm_destroy(ctx);
     vm_unsetup_memory(ctx);
     if (drc != 0) {
-        printf("dm: vm%u destroy: %s\n", id, strerror(-drc));
+        printf("dm: vm%u destroy: %s (left in place)\n", id, strerror(-drc));
         return rc != 0 ? rc : drc;
     }
     printf("dm: vm%u destroyed\n", id);
@@ -248,16 +249,19 @@ static int load_file(struct vmctx *ctx, const char *path, uint64_t gpa, uint64_t
 }
 
 int launch_boot(struct vmctx *ctx, const char *kernel, const char *ramdisk,
-                const char *bootargs, volatile sig_atomic_t *stop)
+                const char *bootargs, struct dm_stats *st, volatile sig_atomic_t *stop)
 {
     struct guest_dt dt = { .ram_size = ctx->ram_size, .nr_vcpus = GUEST_NR_VCPUS,
-                           .bootargs = bootargs };
+                           .bootargs = bootargs, .virtio_slots = ctx->irqs.used };
     unsigned id = ctx->vmid;
     size_t klen = 0, rlen = 0;
     uint64_t span = 0;
     int ran = 0, rc;
 
-    if (ctx->ram_gpa != GUEST_RAM_BASE || ctx->ram_size <= GUEST_INITRD_IPA - GUEST_RAM_BASE)
+    /* The line table's bits are the device tree's slots only from this
+     * base (DM-005/ARM); devices need someone to serve them (st). */
+    if (ctx->ram_gpa != GUEST_RAM_BASE || ctx->ram_size <= GUEST_INITRD_IPA - GUEST_RAM_BASE ||
+        (ctx->irqs.used != 0 && (ctx->irqs.base != GUEST_VIRTIO_GSI || st == NULL)))
         return -EINVAL;
     if ((rc = launch_create(ctx)) != 0)
         return rc;
@@ -284,14 +288,27 @@ int launch_boot(struct vmctx *ctx, const char *kernel, const char *ramdisk,
             rc = -ENOSPC;
         } else if (*stop) {
             rc = -EINTR;        /* stopped while loading: do not start it */
+        } else if (st != NULL && (rc = vm_attach_ioreq_client(ctx)) != 0) {
+            printf("dm: vm%u attach: %s\n", id, strerror(-rc));
         } else if ((rc = vm_run(ctx)) != 0) {
             printf("dm: vm%u start: %s\n", id, strerror(-rc));
+            /* Nothing can be owed yet; DESTROY is refused while we serve. */
+            if (st != NULL)
+                (void)vm_destroy_ioreq_client(ctx, &st->hsm_handled);
         } else {
             ran = 1;
             printf("dm: vm%u started, kernel %zu bytes (%llu in memory), ramdisk %zu bytes\n",
                    id, klen, (unsigned long long)span, rlen);
-            while (!*stop)
-                sleep(1);       /* a signal cuts it short */
+            if (st == NULL) {
+                while (!*stop)
+                    sleep(1);   /* a signal cuts it short */
+            } else if ((rc = dm_run(ctx, st, stop)) == DM_STOPPED_ELSEWHERE) {
+                printf("dm: vm%u consumer stopped elsewhere\n", id);
+                rc = 0;
+            } else if (rc != 0) {
+                printf("dm: vm%u io_req loop: %s\n", id, strerror(-rc));
+                (void)vm_destroy_ioreq_client(ctx, &st->hsm_handled);   /* once more */
+            }
         }
     }
     return launch_stop(ctx, ran, rc);

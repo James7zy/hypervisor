@@ -42,6 +42,10 @@ struct guest_dt {
     unsigned int nr_vcpus;
     const char *bootargs;
     uint64_t initrd_start, initrd_end;   /* both 0: no initrd */
+    /* DM-005/ARM: bit i set -- a virtio-mmio device in slot i, at
+     * GUEST_VIRTIO_BASE + i * GUEST_VIRTIO_STRIDE on SPI GUEST_VIRTIO_SPI + i
+     * (the DM's line table, whose base is GUEST_VIRTIO_GSI). */
+    uint64_t virtio_slots;
 };
 
 /* Write the guest's flattened device tree into buf; its size, or 0 if

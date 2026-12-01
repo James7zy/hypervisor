@@ -560,7 +560,8 @@ $(BUILD_DIR)/host/virtio_mmio_test: $(HOST_VIRTIO_MMIO_SRCS) tests/host/host_tes
 
 # XL-017: vmmapi's guest address translation bounds.
 HOST_VMMAPI_SRCS := tests/host/vmmapi_test.c devicemodel/core/vmmapi.c \
-    devicemodel/core/launch.c devicemodel/arch/arm64/fdt.c
+    devicemodel/core/launch.c devicemodel/arch/arm64/fdt.c devicemodel/core/dm.c \
+    devicemodel/core/mem.c
 
 $(BUILD_DIR)/host/vmmapi_test: $(HOST_VMMAPI_SRCS) tests/host/host_test.h \
     devicemodel/include/vmmapi.h devicemodel/include/irq.h devicemodel/include/launch.h guest/hsm/hsm_uapi.h \
@@ -590,6 +591,11 @@ $(BUILD_DIR)/host/guest_fdt_test: $(HOST_GUEST_FDT_SRCS) tests/host/host_test.h 
 $(BUILD_DIR)/host/guest-ref-vm2.dtb: CPP := cpp
 $(BUILD_DIR)/host/guest-ref-vm2.dtb: $(GUEST_DTS)
 	$(call build_guest_dtb,$@,2)
+
+# DM-005/ARM: VM1's DTS carries the virtio-mmio nodes the DM's must match.
+$(BUILD_DIR)/host/guest-ref-vm1.dtb: CPP := cpp
+$(BUILD_DIR)/host/guest-ref-vm1.dtb: $(GUEST_DTS)
+	$(call build_guest_dtb,$@,1)
 
 # DM-007: the virtio-console backend over the virtio-mmio transport.
 HOST_VTCON_SRCS := tests/host/virtio_console_test.c devicemodel/hw/virtio_console.c \
@@ -647,7 +653,7 @@ $(BUILD_DIR)/host/vcpu_stats_test: $(HOST_VCPU_STATS_SRCS) tests/host/host_test.
 	@mkdir -p $(dir $@)
 	$(HOST_CC) $(HOST_TEST_CFLAGS) -Ihypervisor/arch/arm64/vmexit -o $@ $(HOST_VCPU_STATS_SRCS)
 
-host-test: $(BUILD_DIR)/host/pause_confirmation_test $(BUILD_DIR)/host/data_abort_test $(BUILD_DIR)/host/host_test $(BUILD_DIR)/host/sched_test $(BUILD_DIR)/host/vcpu_state_race_test $(BUILD_DIR)/host/hypercall_test $(BUILD_DIR)/host/s2_test $(BUILD_DIR)/host/stage2_build_linux_test $(BUILD_DIR)/host/stage2_build_svm_test $(BUILD_DIR)/host/insn_decode_test $(BUILD_DIR)/host/io_req_test $(BUILD_DIR)/host/irq_owner_test $(BUILD_DIR)/host/vcpu_stats_test $(BUILD_DIR)/host/virq_test $(BUILD_DIR)/host/ptdev_test $(BUILD_DIR)/host/dm_test $(BUILD_DIR)/host/mem_test $(BUILD_DIR)/host/virtio_test $(BUILD_DIR)/host/virtio_mmio_test $(BUILD_DIR)/host/vmmapi_test $(BUILD_DIR)/host/virtio_console_test $(BUILD_DIR)/host/pgpool_test $(BUILD_DIR)/host/vm_memmap_test $(BUILD_DIR)/host/vm_lifecycle_test $(BUILD_DIR)/host/guest_fdt_test $(BUILD_DIR)/host/guest-ref-vm2.dtb $(BUILD_DIR)/host/irq_table_test
+host-test: $(BUILD_DIR)/host/pause_confirmation_test $(BUILD_DIR)/host/data_abort_test $(BUILD_DIR)/host/host_test $(BUILD_DIR)/host/sched_test $(BUILD_DIR)/host/vcpu_state_race_test $(BUILD_DIR)/host/hypercall_test $(BUILD_DIR)/host/s2_test $(BUILD_DIR)/host/stage2_build_linux_test $(BUILD_DIR)/host/stage2_build_svm_test $(BUILD_DIR)/host/insn_decode_test $(BUILD_DIR)/host/io_req_test $(BUILD_DIR)/host/irq_owner_test $(BUILD_DIR)/host/vcpu_stats_test $(BUILD_DIR)/host/virq_test $(BUILD_DIR)/host/ptdev_test $(BUILD_DIR)/host/dm_test $(BUILD_DIR)/host/mem_test $(BUILD_DIR)/host/virtio_test $(BUILD_DIR)/host/virtio_mmio_test $(BUILD_DIR)/host/vmmapi_test $(BUILD_DIR)/host/virtio_console_test $(BUILD_DIR)/host/pgpool_test $(BUILD_DIR)/host/vm_memmap_test $(BUILD_DIR)/host/vm_lifecycle_test $(BUILD_DIR)/host/guest_fdt_test $(BUILD_DIR)/host/guest-ref-vm2.dtb $(BUILD_DIR)/host/irq_table_test $(BUILD_DIR)/host/guest-ref-vm1.dtb
 	$(BUILD_DIR)/host/pause_confirmation_test
 	$(BUILD_DIR)/host/data_abort_test
 	$(BUILD_DIR)/host/host_test
@@ -672,8 +678,9 @@ host-test: $(BUILD_DIR)/host/pause_confirmation_test $(BUILD_DIR)/host/data_abor
 	$(BUILD_DIR)/host/pgpool_test
 	$(BUILD_DIR)/host/vm_memmap_test
 	$(BUILD_DIR)/host/vm_lifecycle_test
-	$(BUILD_DIR)/host/guest_fdt_test $(BUILD_DIR)/host/guest-dm.dtb
+	$(BUILD_DIR)/host/guest_fdt_test $(BUILD_DIR)/host/guest-dm.dtb $(BUILD_DIR)/host/guest-dm-virtio.dtb
 	python3 tests/host/guest_fdt_compare.py $(BUILD_DIR)/host/guest-ref-vm2.dtb $(BUILD_DIR)/host/guest-dm.dtb
+	python3 tests/host/guest_fdt_compare.py --virtio $(BUILD_DIR)/host/guest-ref-vm1.dtb $(BUILD_DIR)/host/guest-dm-virtio.dtb
 	$(BUILD_DIR)/host/irq_table_test
 	sh tests/check_svm_output_test.sh
 	sh tests/check_arch_boundary_rule_test.sh

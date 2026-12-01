@@ -27,7 +27,7 @@ static void on_signal(int sig)
 static int usage(void)
 {
     fprintf(stderr, "usage: hyper-dm --vmid N [--test-dev] [--vcon] [--hold] [--launch-test]\n"
-                    "       hyper-dm --vmid N --kernel IMAGE [--ramdisk FILE] [--bootargs ARGS]\n");
+                    "       hyper-dm --vmid N --kernel IMAGE [--ramdisk FILE] [--bootargs ARGS] [--vcon]\n");
     return 2;
 }
 
@@ -66,7 +66,7 @@ int main(int argc, char **argv)
     }
     /* Booting is a mode of its own: no devices, no launch test. */
     if ((kernel == NULL && (ramdisk != NULL || bootargs != NULL)) ||
-        (kernel != NULL && (launch || test_dev || vcon || hold)))
+        (kernel != NULL && (launch || test_dev || hold)))
         return usage();
     errno = 0;
     vmid = strtol(argv[2], &end, 10);
@@ -89,7 +89,35 @@ int main(int argc, char **argv)
         ctx.launched = 1;
         ctx.ram_gpa = GUEST_RAM_BASE;       /* ADR-0039 layout */
         ctx.ram_size = GUEST_RAM_MAX;
-        rc = launch_boot(&ctx, kernel, ramdisk, bootargs, &stop_requested);
+        if (vcon) {
+            /* DM-005/ARM: the line picks the slot, the slot the window. */
+            uint32_t gsi = 0;
+
+            rc = irq_alloc(&ctx.irqs, &gsi);
+            if (rc != 0) {
+                fprintf(stderr, "dm: vm%ld console: no free line\n", vmid);
+            } else if ((rc = virtio_console_init(&ctx, GUEST_VIRTIO_BASE +
+                                                 (gsi - GUEST_VIRTIO_GSI) * GUEST_VIRTIO_STRIDE,
+                                                 gsi)) != 0) {
+                fprintf(stderr, "dm: vm%ld console on line %u: %s\n", vmid, gsi, strerror(-rc));
+            }
+            if (rc != 0) {
+                vm_close(&ctx);
+                return 1;
+            }
+        }
+        rc = launch_boot(&ctx, kernel, ramdisk, bootargs, vcon ? &st : NULL, &stop_requested);
+        if (vcon) {
+            unsigned long long tx, rx, dropped;
+
+            virtio_console_counts(&tx, &rx, &dropped);
+            printf("dm: vm%ld hvc0 tx %llu rx %llu", vmid, tx, rx);
+            if (dropped)
+                printf(" dropped %llu", dropped);
+            printf("\n");
+            printf("dm: vm%ld stopped, io_req %llu unhandled %llu hsm %llu\n", vmid,
+                   st.handled, st.unhandled, st.hsm_handled);
+        }
         vm_close(&ctx);
         return rc != 0;
     }
