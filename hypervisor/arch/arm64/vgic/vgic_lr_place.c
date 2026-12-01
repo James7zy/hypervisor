@@ -4,23 +4,32 @@
  * ADR-0033; generalizes the M11 C T2 SGI placement). Pure -- no sysregs --
  * so tests/host covers it. For each wanted vINTID, in delivery order:
  *   - already in a slot (pending and/or active): OR in Pending -- edges
- *     coalesce, and one vINTID must never sit in two LRs;
- *   - else a free slot (State == 0): inject (software, Group 1, 0xA0);
+ *     coalesce, and one vINTID must never sit in two LRs. Matched by vINTID
+ *     alone: a passthrough SPI cannot re-arrive while its HW slot lives
+ *     (it stays Active until the guest's deactivate), and unbind
+ *     deactivates it, so a HW want never meets a SW or active HW slot;
+ *   - else a free slot (State == 0): inject (Group 1, 0xA0; software, or
+ *     HW=1 + pINTID for a passthrough SPI -- HV-019/ARM);
  *   - else: leave it to the caller.
  * While anything is left (or the caller holds more), the occupied slots
  * carry EOI: the guest's deactivate raises the maintenance PPI, whose flush
  * refills the slot. Not NPIE: NPIE stays asserted while every slot is
  * active-only with nothing injectable -- a level storm that starves the
  * guest. Free slots are rewritten as 0, which also drops a stale EOI.
- * Software (HW=0) entries only: the EOI bit shares bits with pINTID.
+ * HW slots never carry EOI: the bit is part of their pINTID, and the guest's
+ * deactivate already reaches the physical SPI. The caller's UIE covers a
+ * table full of HW slots.
  */
 #include "vgic_lr.h"
 
-static u64 lr_encode(u32 intid)
+static u64 lr_encode(u32 want)
 {
+    u64 p = want >> 16;
+
     return ICH_LR_STATE_PENDING | ICH_LR_GROUP1 |
            ((u64)0xA0 << ICH_LR_PRIO_SHIFT) |
-           ((u64)intid & ICH_LR_VINTID_MASK);
+           (p != 0ULL ? ICH_LR_HW | (p << ICH_LR_PINTID_SHIFT) : 0ULL) |
+           ((u64)want & 0xFFFFULL);
 }
 
 static bool lr_free(u64 lr)
@@ -34,7 +43,8 @@ u32 vgic_lr_place(u64 *lr, u32 nlr, const u32 *want, u32 nwant, bool more)
 
     for (u32 w = 0; w < nwant; w++) {
         for (u32 i = 0; i < nlr; i++) {
-            if (!lr_free(lr[i]) && (lr[i] & ICH_LR_VINTID_MASK) == want[w]) {
+            if (!lr_free(lr[i]) &&
+                (lr[i] & ICH_LR_VINTID_MASK) == (want[w] & 0xFFFFU)) {
                 lr[i] |= ICH_LR_STATE_PENDING;
                 placed |= 1U << w;
                 break;
@@ -57,6 +67,8 @@ u32 vgic_lr_place(u64 *lr, u32 nlr, const u32 *want, u32 nwant, bool more)
     for (u32 i = 0; i < nlr; i++) {
         if (lr_free(lr[i]))
             lr[i] = 0;
+        else if ((lr[i] & ICH_LR_HW) != 0ULL)
+            continue;
         else if (left)
             lr[i] |= ICH_LR_EOI;
         else

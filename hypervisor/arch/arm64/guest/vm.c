@@ -15,6 +15,7 @@
 #include <vgic.h>
 #include <vgic_v3_mmio.h>
 #include <vgic_sgi.h>
+#include <gic_v3.h>    /* HV-019/ARM: physical SPI configuration */
 
 int vm_arch_init(struct vm *m)
 {
@@ -282,6 +283,31 @@ void vm_arch_ptdev_eoi(struct vm *m, u32 phys)
 {
     (void)m;
     (void)phys;
+}
+
+/* HV-019/ARM: SPIs only (an SGI/PPI is per-PE state the guest cannot own).
+ * Remember virt -> phys for the HW=1 list register, then configure the
+ * physical SPI to reach the pCPU of the vCPU the line routes to. */
+int vm_arch_ptdev_bind(struct vm *m, u32 phys, u32 virt, bool level)
+{
+    if (phys < 32U || phys > 1019U)
+        return -1;
+    struct vcpu *t = vm_arch_virq_route(m, virt);
+
+    vgicd_spi_set_phys(m, virt, phys);
+    gic_spi_config(phys, level, m->config->vcpu_pcpu[t->vcpu_idx]);
+    return 0;
+}
+
+/* Disable, then deactivate at the distributor. Without the deactivate, an
+ * SPI acked but still waiting in spi_pend would be placed as a software
+ * LR once pt_phys is cleared, and nothing would ever release it. A HW LR
+ * still live in the guest later deactivates an inactive SPI: harmless. */
+void vm_arch_ptdev_unbind(struct vm *m, u32 phys, u32 virt)
+{
+    gic_spi_disable(phys);
+    vgicd_spi_set_phys(m, virt, 0);
+    gic_spi_clear_active(phys);
 }
 
 /* HV-023b: consume a completed io_req. The vCPU is BLOCKED_IO, so its saved

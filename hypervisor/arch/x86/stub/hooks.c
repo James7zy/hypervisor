@@ -81,6 +81,17 @@ void vm_arch_ptdev_eoi(struct vm *m, u32 phys)
     (void)m; (void)phys;
 }
 
+int vm_arch_ptdev_bind(struct vm *m, u32 phys, u32 virt, bool level)
+{
+    (void)m; (void)phys; (void)virt; (void)level;
+    return -1;
+}
+
+void vm_arch_ptdev_unbind(struct vm *m, u32 phys, u32 virt)
+{
+    (void)m; (void)phys; (void)virt;
+}
+
 void vcpu_arch_io_complete(struct vcpu *v, u64 value)
 {
     (void)v;

@@ -168,9 +168,15 @@ void vcpu_arch_load(struct vcpu *v);
  * NULL when the number is not a shared line on this arch. */
 struct vcpu *vm_arch_virq_route(struct vm *m, u32 virq);
 /* Make line `virq` pending in `v`'s interrupt controller; callable from any
- * pCPU without the virq lock (kicks v's pCPU if remote). `flags` is reserved
- * for hardware-linked delivery (PTDEV) and is 0 today. */
+ * pCPU without the virq lock (kicks v's pCPU if remote). `flags` is 0: a
+ * passthrough line's physical side is known to the arch from
+ * vm_arch_ptdev_bind. */
 void vcpu_arch_virq_raise(struct vcpu *v, u32 virq, u32 flags);
+/* HV-019/ARM: make physical source `phys` deliver to `m`'s line `virt`
+ * (configure, route to the line's vCPU, enable); -1 if this arch cannot pass
+ * it through. unbind quiesces the source. Called under the PTDEV lock. */
+int  vm_arch_ptdev_bind(struct vm *m, u32 phys, u32 virt, bool level);
+void vm_arch_ptdev_unbind(struct vm *m, u32 phys, u32 virt);
 /* HV-019/common: `m`'s guest has EOI'd its passthrough level line from
  * physical source `phys`: let the source interrupt again. */
 void vm_arch_ptdev_eoi(struct vm *m, u32 phys);

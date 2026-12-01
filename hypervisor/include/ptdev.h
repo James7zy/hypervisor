@@ -16,11 +16,11 @@ struct vm;
 #define PTDEV_MAX 16U
 
 /* Bind physical `phys` to line `virt` of `m`. -1 if either side is taken,
- * out of range or unroutable, or the table is full; nothing is left claimed. */
+ * out of range or unroutable, the arch refuses the source, or the table is
+ * full; nothing is left claimed. */
 int  ptdev_assign(struct vm *m, u32 phys, u32 virt, bool level);
-/* Undo `m`'s binding of `phys`; -1 if `m` holds none. The physical source
- * is not released here even if active: quiescing it is the physical
- * configuration's job. */
+/* Undo `m`'s binding of `phys`; -1 if `m` holds none. The arch quiesces the
+ * source (vm_arch_ptdev_unbind); an active one is not released. */
 int  ptdev_release(struct vm *m, u32 phys);
 /* A physical interrupt arrived (arch dispatch). False if `phys` is not
  * passed through; else it is delivered to the bound line. */

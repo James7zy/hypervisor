@@ -182,7 +182,7 @@ void vgic_flush(struct vcpu *v)
                 break;
             }
             v->arch.spi_pend[w] &= ~(1ULL << b);
-            want[n++] = intid;
+            want[n++] = VGIC_LR_WANT(intid, vgicd_spi_phys(v->owner, intid));
         }
     }
     spin_unlock(&v->arch.spi_lock);
@@ -190,6 +190,21 @@ void vgic_flush(struct vcpu *v)
     u64 lr[3] = { SYSREG_READ(ICH_LR1_EL2), SYSREG_READ(ICH_LR2_EL2),
                   SYSREG_READ(ICH_LR3_EL2) };
     u32 placed = vgic_lr_place(lr, 3, want, n, more);
+    u32 all = n >= 32U ? ~0U : (1U << n) - 1U;
+    bool hw = false;
+    for (u32 i = 0; i < 3U; i++)
+        hw = hw || ((lr[i] & ICH_LR_HW) != 0ULL && (lr[i] >> 62) != 0ULL);
+    /* HV-019/ARM: a HW slot cannot carry EOI, so with leftovers and a HW
+     * slot also ask for the underflow maintenance (<= 1 LR valid); all-SW
+     * tables refill on EOI alone. Leftovers mean all three slots are full,
+     * so UIE never fires on an idle table. */
+    bool uie = hw && (more || placed != all);
+    u64 hcr = uie ? (v->arch.ich_hcr_el2 | ICH_HCR_EL2_UIE)
+                  : (v->arch.ich_hcr_el2 & ~ICH_HCR_EL2_UIE);
+    if (hcr != v->arch.ich_hcr_el2) {
+        v->arch.ich_hcr_el2 = hcr;
+        SYSREG_WRITE(ICH_HCR_EL2, hcr);
+    }
     v->arch.ich_lr[1] = lr[0];
     v->arch.ich_lr[2] = lr[1];
     v->arch.ich_lr[3] = lr[2];
@@ -212,8 +227,10 @@ void vgic_flush(struct vcpu *v)
     if (spi_left) {
         spin_lock(&v->arch.spi_lock);
         for (u32 i = nsgi; i < n; i++)
-            if ((placed & (1U << i)) == 0U)
-                v->arch.spi_pend[want[i] / 64U] |= 1ULL << (want[i] % 64U);
+            if ((placed & (1U << i)) == 0U) {
+                u32 id = want[i] & 0xFFFFU;     /* drop the pINTID half */
+                v->arch.spi_pend[id / 64U] |= 1ULL << (id % 64U);
+            }
         spin_unlock(&v->arch.spi_lock);
     }
     if (placed != 0U)

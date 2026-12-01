@@ -11,6 +11,7 @@
 
 /* ICH_HCR_EL2: virtual CPU interface enable + SGI trap control. */
 #define ICH_HCR_EL2_EN      (1ULL << 0)
+#define ICH_HCR_EL2_UIE     (1ULL << 1)    /* maintenance when <= 1 LR valid */
 #define ICH_HCR_EL2_TC      (1ULL << 10)   /* trap guest ICC_SGI*R_EL1 to EL2 */
 /* EOI maintenance every one deactivation (HV-019): the SPI waiting set and
  * the SGI refill both depend on it; EOICount=0 disables the event. */

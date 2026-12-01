@@ -135,6 +135,48 @@ void gic_kick_pcpu(u32 cpu)
     asm volatile("msr ICC_SGI1R_EL1, %0; isb" :: "r"(sgi) : "memory");
 }
 
+/* The pCPU index is Aff0 in our flat topology (see gic_kick_pcpu).
+ * ponytail: flat Aff0 only; RK3588's clusters need the real MPIDR affinity
+ * here (and in gic_kick_pcpu) at its bring-up. */
+void gic_spi_route(u32 intid, u32 pcpu)
+{
+    mmio_write64(BOARD_GIC_DIST_BASE + GICD_IROUTER + intid * 8U, (u64)pcpu);
+}
+
+void gic_spi_disable(u32 intid)
+{
+    mmio_write32(BOARD_GIC_DIST_BASE + GICD_ICENABLER + (intid / 32U) * 4U,
+                 1U << (intid % 32U));
+    /* The disable is only guaranteed visible once RWP clears (Linux
+     * gic_poke_irq does the same); ICFGR must not change before that. */
+    while (mmio_read32(BOARD_GIC_DIST_BASE + GICD_CTLR) & GICD_CTLR_RWP)
+        ;
+}
+
+void gic_spi_clear_active(u32 intid)
+{
+    mmio_write32(BOARD_GIC_DIST_BASE + GICD_ICACTIVER + (intid / 32U) * 4U,
+                 1U << (intid % 32U));
+}
+
+void gic_spi_config(u32 intid, bool level, u32 pcpu)
+{
+    const unsigned long dist = BOARD_GIC_DIST_BASE;
+    const u32 word = intid / 32U, bit = intid % 32U;
+    const unsigned long cfg = dist + GICD_ICFGR + (intid / 16U) * 4U;
+    const u32 edge = 2U << ((intid % 16U) * 2U);
+
+    /* ICFGR may only change while the interrupt is disabled. */
+    gic_spi_disable(intid);
+    mmio_write32(dist + GICD_IGROUPR + word * 4U,
+                 mmio_read32(dist + GICD_IGROUPR + word * 4U) | (1U << bit));
+    mmio_write8(dist + GICD_IPRIORITYR + intid, 0xA0);
+    mmio_write32(cfg, level ? (mmio_read32(cfg) & ~edge)
+                            : (mmio_read32(cfg) | edge));
+    gic_spi_route(intid, pcpu);
+    mmio_write32(dist + GICD_ISENABLER + word * 4U, 1U << bit);
+}
+
 void gic_ppi_set_enable(u32 cpu, u32 intid, bool enable)
 {
     const unsigned long sgi = BOARD_GIC_RDIST_BASE

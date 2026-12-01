@@ -42,14 +42,21 @@ int ptdev_assign(struct vm *m, u32 phys, u32 virt, bool level)
     for (u32 i = 0; i < PTDEV_MAX && slot == NULL; i++)
         if (table[i].vm == NULL)
             slot = &table[i];
+    /* Undo exactly what this call claimed: the line may be another
+     * binding's (virq_claim refused it), so only release it after our own
+     * claim succeeded. */
     if (slot != NULL &&
         intid_owner_claim(phys, owner_kind(m), (u8)m->id) == 0) {
         if (virq_claim(m, virt, VIRQ_SRC_PTDEV, level) == 0) {
-            *slot = (struct ptdev){ m, phys, virt, level, false };
-            rc = 0;
-        } else {
-            (void)intid_owner_release(phys, owner_kind(m), (u8)m->id);
+            if (vm_arch_ptdev_bind(m, phys, virt, level) == 0) {
+                *slot = (struct ptdev){ m, phys, virt, level, false };
+                rc = 0;
+            } else {
+                (void)virq_release(m, virt, VIRQ_SRC_PTDEV);
+            }
         }
+        if (rc != 0)
+            (void)intid_owner_release(phys, owner_kind(m), (u8)m->id);
     }
     spin_unlock(&ptdev_lock);
     return rc;
@@ -62,12 +69,12 @@ int ptdev_release(struct vm *m, u32 phys)
     /* Both releases under ptdev_lock: the owner table has no lock of its own
      * and assign claims under this one. A racing ptdev_irq then either misses
      * the entry or drives a line PTDEV no longer owns (refused, never
-     * re-claimed: see virq_pulse). An active source is NOT let go: with no
-     * binding behind it, it is the physical configuration's to quiesce
-     * (H-236), as ACRN masks the pin when it removes a mapping. */
+     * re-claimed: see virq_pulse). An active source is NOT let go: the arch
+     * quiesces it (unbind), as ACRN masks the pin when it removes a mapping. */
     spin_lock(&ptdev_lock);
     struct ptdev *p = find_phys(phys);
     if (p != NULL && p->vm == m) {
+        vm_arch_ptdev_unbind(m, p->phys, p->virt);
         (void)virq_release(m, p->virt, VIRQ_SRC_PTDEV);
         (void)intid_owner_release(p->phys, owner_kind(m), (u8)m->id);
         *p = (struct ptdev){ 0 };

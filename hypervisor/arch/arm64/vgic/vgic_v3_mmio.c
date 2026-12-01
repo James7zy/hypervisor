@@ -32,6 +32,7 @@ struct vgicv3_dist {
     u32 ipriorityr[256];  /* 1 byte/INTID, packed 4 per word */
     u32 icfgr[64];        /* 2 bits/INTID */
     u64 irouter[988];     /* SPIs 32..1019 */
+    u16 pt_phys[988];     /* HV-019/ARM: passthrough pINTID per SPI, 0 = none */
 };
 
 /* One distributor shadow per VM, keyed by vm->id (resolved at trap time via
@@ -128,10 +129,17 @@ static void vgic_post_run(struct vgic_post *p)
      * LRs (pending or active) finishes there.
      * ponytail: if that vCPU then CPU_OFFs, vgic_init on its next CPU_ON
      * wipes the LR and the SPI is lost (a level line stays asserted with no
-     * EOI). Fine without guest CPU hotplug; when hotplug or RK3588 bring-up
-     * needs it, move pending LR SPIs back to their route target at CPU_OFF. */
+     * EOI; a passthrough SPI stays Active until unbind). Fine without guest
+     * CPU hotplug; when hotplug or RK3588 bring-up needs it, move pending LR
+     * SPIs back to their route target at CPU_OFF. */
     if (p->reroute != 0U) {
         struct vcpu *t = &p->m->vcpu[vgicd_spi_target(p->m, p->reroute)];
+        u32 phys = vgicd_spi_phys(p->m, p->reroute);
+
+        /* A passthrough SPI's physical side follows too, so it is taken
+         * on the target's pCPU instead of costing a kick every time. */
+        if (phys != 0U)
+            gic_spi_route(phys, t->owner->config->vcpu_pcpu[t->vcpu_idx]);
 
         for (u32 i = 0; i < VCPUS_PER_VM; i++) {
             struct vcpu *v = &p->m->vcpu[i];
@@ -156,6 +164,18 @@ static void vgic_post_run(struct vgic_post *p)
  * IRM=1 (any PE) and affinities no vCPU has go to vCPU0: pending state is
  * per vCPU, there is no distributor-level place to hold it. Lock-free: an
  * aligned 64-bit load is single-copy atomic. */
+u32 vgicd_spi_phys(struct vm *m, u32 intid)
+{
+    return __atomic_load_n(&g_vgicd[m->id].pt_phys[intid - 32U],
+                           __ATOMIC_RELAXED);
+}
+
+void vgicd_spi_set_phys(struct vm *m, u32 intid, u32 phys)
+{
+    __atomic_store_n(&g_vgicd[m->id].pt_phys[intid - 32U], (u16)phys,
+                     __ATOMIC_RELAXED);
+}
+
 u32 vgicd_spi_target(struct vm *m, u32 intid)
 {
     u64 r = __atomic_load_n(&g_vgicd[m->id].irouter[intid - 32U],
@@ -219,7 +239,11 @@ static void vgicd_write(struct vgicv3_dist *d, u64 off, u32 val, u8 size,
 
         d->ispend[idx] &= ~val;
         /* A pending SPI the guest discarded must leave the pending set too,
-         * on whichever vCPU it was routed to. */
+         * on whichever vCPU it was routed to.
+         * ponytail: for a passthrough SPI the physical one, acked by EL2 and
+         * left Active, then stays Active (no LR will release it) until
+         * unbind. Deactivate it here when a guest driver is seen using
+         * ICPENDR on a passthrough line. */
         for (u32 b = 0; b < 32U; b++)
             if ((val & (1U << b)) != 0U)
                 for (u32 i = 0; i < VCPUS_PER_VM; i++)
