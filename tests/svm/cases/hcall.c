@@ -8,7 +8,7 @@
  * answer set of HC_VM_QUERY -- a plain guest may query exactly one vmid (its
  * own), the Service VM may query every existing one.
  *
- * Asserted per VM: HC_VERSION answers 1.1 (ABI v1, peer RAM); the self query reports
+ * Asserted per VM: HC_VERSION answers 1.2 (ABI v1, VM lifecycle); the self query reports
  * vmid/service/online as that VM's own; querying the other VM succeeds for
  * the Service VM and is refused with HC_EPERM for the guest; an unused id in
  * the vendor range answers HC_ENOSYS. HV-004 adds the pause/resume pair: the
@@ -188,7 +188,7 @@ void SVM_ENTRY _start(void)
     }
     expect(rc == 0L, "version rc");
     expect((x1 >> 16) == 1UL, "version major");
-    expect((x1 & 0xFFFFUL) == 1UL, "version minor");
+    expect((x1 & 0xFFFFUL) == 2UL, "version minor");
 
     /* Own word: vmid | is-service << 16 | online vCPUs << 17. */
     mark(self);
@@ -198,12 +198,12 @@ void SVM_ENTRY _start(void)
     svm_puts(" service=");
     put_dec((x1 >> 16) & 1UL);
     svm_puts(" online=");
-    put_dec(x1 >> 17);
+    put_dec((x1 >> 17) & 0x7FFFUL);
     svm_puts("\n");
     expect(rc == 0L, "self rc");
     expect((x1 & 0xFFFFUL) == self, "self vmid");
     expect(((x1 >> 16) & 1UL) == (is_service ? 1UL : 0UL), "self service bit");
-    expect((x1 >> 17) >= 1UL, "self online");
+    expect(((x1 >> 17) & 0x7FFFUL) >= 1UL, "self online");
 
     /* The other VM: allowed for the Service VM, refused for a guest, and the
      * refusal must not depend on anything the guest puts in x1. */

@@ -7,6 +7,7 @@
 #include <vm.h>
 #include <vm_config.h>
 #include <pgpool.h>
+#include <io_req.h>
 #include "host_test.h"
 
 int tests_run, tests_failed;
@@ -68,6 +69,12 @@ bool vm_is_service(const struct vm *v)
     return v->id == 0U;
 }
 
+static int n_upcall;
+void vm_service_upcall(void)
+{
+    n_upcall++;
+}
+
 /* The pause machinery is the scheduler's (ADR-0028); the test decides. */
 static bool fake_quiesced;
 void vm_pause_query(const struct vm *v, bool *paused, bool *quiesced)
@@ -94,6 +101,7 @@ int main(void)
     struct vm *m = &vm[1], *svc = &vm[0];
 
     TEST_ASSERT(pg_pool_init(&pool, mem, 16) == 0);
+    io_req_pages_init(NR_VMS);
     for (u32 i = 0; i < NR_VMS; i++)
         vm[i].id = i;
 
@@ -106,7 +114,8 @@ int main(void)
     /* An arch create that fails leaves the slot EMPTY. */
     reset_counts();
     arch_create_fail = 1;
-    TEST_ASSERT(vm_create(m, &vm_configs[1]) != 0);
+    /* One answer for any arch failure: never confused with EINVAL. */
+    TEST_ASSERT(vm_create(m, &vm_configs[1]) == VM_LC_ENOMEM);
     TEST_ASSERT(m->lc == VM_LC_EMPTY && n_vreset == 0);
 
     /* create: arch create once, every vCPU OFF, vCPU0 reset. */
@@ -142,7 +151,13 @@ int main(void)
     pause(m, true);
     m->vcpu[1].state = VCPU_RUNNABLE;
     m->vcpu[0].launched = m->vcpu[1].launched = true;   /* it has run */
+    /* ...and vCPU1 was waiting on an MMIO access the device model holds. */
+    m->vcpu[1].io_wait.active = true;
+    io_req_page_get(1)->slot[1].processed = ACRN_IOREQ_STATE_PROCESSING;
     TEST_ASSERT(vm_reset(m) == VM_LC_OK);
+    /* The access is dropped with it: no waiter, the slot is free again. */
+    TEST_ASSERT(!m->vcpu[1].io_wait.active);
+    TEST_ASSERT(io_req_page_get(1)->slot[1].processed == ACRN_IOREQ_STATE_FREE);
     TEST_ASSERT(m->lc == VM_LC_CREATED && !vm_is_paused(m));
     TEST_ASSERT(n_vdestroy == VCPUS_PER_VM && n_vreset == 1 && n_create == 0);
     /* Never launched again: the next entry loads it fresh instead of
@@ -183,6 +198,17 @@ int main(void)
     TEST_ASSERT(n_create == 100 && n_destroy == 100);
     TEST_ASSERT(pg_pool_used(&pool) == base_used && ids == base_ids);
     TEST_ASSERT(m->lc == VM_LC_EMPTY);
+
+    /* Lifeline: each post records the event, counts up, notifies once; the
+     * 8-bit count wraps rather than spilling into the event field. */
+    TEST_ASSERT(m->lifeline == 0U);
+    vm_lifeline_post(m, VM_LIFELINE_GUEST_OFF);
+    TEST_ASSERT(m->lifeline == (1U << 8 | VM_LIFELINE_GUEST_OFF) && n_upcall == 1);
+    vm_lifeline_post(m, VM_LIFELINE_GUEST_RESET);
+    TEST_ASSERT(m->lifeline == (2U << 8 | VM_LIFELINE_GUEST_RESET) && n_upcall == 2);
+    m->lifeline = 0xFFU << 8 | VM_LIFELINE_GUEST_OFF;
+    vm_lifeline_post(m, VM_LIFELINE_GUEST_RESET);
+    TEST_ASSERT(m->lifeline == VM_LIFELINE_GUEST_RESET);
 
     printf("vm_lifecycle %s (%d assertions)\n", tests_failed ? "FAIL" : "PASS", tests_run);
     return tests_failed != 0;

@@ -171,9 +171,9 @@ void SVM_ENTRY _start(void)
 
         check(rc == 0L, "self query rc");
         svm_puts("PAUSE_SMP: service online=");
-        put_dec(x1 >> 17);
+        put_dec((x1 >> 17) & 0x7FFFUL);
         svm_puts("\n");
-        check((x1 >> 17) == 2UL, "service online 2");
+        check(((x1 >> 17) & 0x7FFFUL) == 2UL, "service online 2");
     }
 
     {

@@ -1,0 +1,25 @@
+LC: vm1 boot 1
+LC: vm1 reset peer rc=-2
+SVM HVC: done (x1=0x100)
+LC: vm0 peer lc=2
+LC: vm0 start running rc=-1
+LC: vm0 create running rc=-1
+LC: vm0 reset running rc=-5
+LC: vm0 pause rc=0
+LC: vm0 peer quiesced=1
+LC: vm0 reset rc=0
+LC: vm0 after reset lc=1
+LC: vm0 after reset online=0
+LC: vm0 destroy rc=-3
+LC: vm0 start rc=0
+LC: vm1 boot 2
+PSCI: VM1 SYSTEM_RESET - stopping all vCPUs
+LC: vm0 lifeline event=2
+LC: vm0 lifeline seq=1
+LC: vm0 lifeline pause rc=0
+LC: vm0 lifeline quiesced=1
+LC: vm0 lifeline reset rc=0
+LC: vm0 lifeline start rc=0
+LC: vm1 boot 3
+LC: vm0 lifeline seq=2
+SVM HVC: done (x1=0x0)

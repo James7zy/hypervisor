@@ -93,7 +93,7 @@ void cpu_arch_idle(void)
 void vcpu_arch_put(struct vcpu *v)
 {
     TEST_ASSERT(v == resident);
-    TEST_ASSERT(v->state == VCPU_RUNNABLE);
+    TEST_ASSERT(v->state == VCPU_RUNNABLE || v->state == VCPU_BLOCKED_IO);
     if (v == &vm[1].vcpu[0])
         put_target++;
 }
@@ -106,7 +106,10 @@ void vcpu_arch_load(struct vcpu *v)
         return;
     }
     if (pause_in_load) {
-        /* Request arrives after pick's check, before LOAD and final entry. */
+        /* Request arrives after pick's check, before LOAD and final entry.
+         * One-shot: an excluded vCPU is saved, so its re-entry is a real
+         * resume (ADR-0037) and must not re-pause. */
+        pause_in_load = false;
         pause_target();
         TEST_ASSERT(!(query() & EXPECT_EXEC_QUIESCED));
     }
@@ -163,6 +166,14 @@ void vm_arch_ptdev_unbind(struct vm *m, u32 phys, u32 virt)
 {
     (void)m; (void)phys; (void)virt;
 }
+
+/* HV-045 lifecycle hypercalls are in the table; this binary drives only
+ * pause/resume, so their arch side and the static slots are inert. */
+const struct vm_config vm_configs[NR_VMS];
+int vm_arch_create(struct vm *m) { (void)m; return -1; }
+int vm_arch_destroy(struct vm *m) { (void)m; return VM_LC_ENOSYS; }
+void vcpu_arch_destroy(struct vcpu *v) { (void)v; }
+void vcpu_arch_reset(struct vcpu *v, const struct vm_config *cfg) { (void)v; (void)cfg; }
 
 void vcpu_arch_run(struct vcpu *v)
 {
@@ -227,7 +238,40 @@ static void running_entry_case(bool in_load)
     sched_enqueue(&vm[1].vcpu[0]);
     run_until_idle(0);
     TEST_ASSERT(entries == (in_load ? 0U : 1U));
+    /* ADR-0037: the excluded resident was saved before this pCPU's ack, so
+     * once every pCPU acks the VM is entirely in memory and reset may
+     * rewrite it. */
+    TEST_ASSERT(put_target == 1 && vm[1].pause_ack[0] == vm[1].pause_state);
     printf("%s: guest entries=%u\n", in_load ? "load-entry" : "running-fast-path", entries);
+}
+
+/* ADR-0037: every resident shape is saved before this pCPU acks. The
+ * pause's own kick usually lands as a preemption, which leaves the
+ * resident RUNNABLE before the safe point; BLOCKED_IO (H-179) was never
+ * saved at its block site. */
+static void pause_then_preempt(struct vcpu *v)
+{
+    TEST_ASSERT(v == &vm[1].vcpu[0]);
+    pause_target();
+    sched_preempt_request();
+}
+
+static void pause_then_block_io(struct vcpu *v)
+{
+    TEST_ASSERT(v == &vm[1].vcpu[0]);
+    pause_target();
+    TEST_ASSERT(vcpu_state_step(&v->state, VCPU_EV_BLOCK_IO) == 0);
+}
+
+static void saved_before_ack_case(void (*action)(struct vcpu *))
+{
+    reset();
+    vm[1].vcpu[0].state = VCPU_RUNNABLE;
+    sched_enqueue(&vm[1].vcpu[0]);
+    run_action = action;
+    run_until_idle(0);
+    TEST_ASSERT(entries == 1 && put_target == 1);
+    TEST_ASSERT(vm[1].pause_ack[0] == vm[1].pause_state);
 }
 
 static void idle_pending_case(void)
@@ -581,6 +625,8 @@ int main(void)
 {
     running_entry_case(false);
     running_entry_case(true);
+    saved_before_ack_case(pause_then_preempt);
+    saved_before_ack_case(pause_then_block_io);
     idle_pending_case();
     query_closure_case();
     fast_gate_case();
