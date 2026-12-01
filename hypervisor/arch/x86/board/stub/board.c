@@ -6,7 +6,7 @@
 const char      board_name[]    = "x86_stub";
 const uintptr_t board_uart_base = BOARD_UART_BASE;
 
-void board_intid_owners_init(void)
+void board_irq_owners_init(void)
 {
     intid_owner_reset();
 }

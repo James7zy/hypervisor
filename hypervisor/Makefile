@@ -7,7 +7,6 @@ hv-objs := \
     common/vm/vm.o \
     common/vm/vm_configs.o \
     common/vm/vcpu_state.o \
-    common/vm/vcpu_stats.o \
     common/sched/sched_q.o \
     common/sched/sched.o \
     common/percpu.o \

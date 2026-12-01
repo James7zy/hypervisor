@@ -223,7 +223,7 @@ static void cmd_stats(const char *arg)
                    (unsigned)__atomic_load_n(&s->mmio, __ATOMIC_RELAXED),
                    (unsigned)__atomic_load_n(&s->virq_hw, __ATOMIC_RELAXED),
                    (unsigned)__atomic_load_n(&s->virq_sw, __ATOMIC_RELAXED),
-                   (unsigned)__atomic_load_n(&s->spi, __ATOMIC_RELAXED),
+                   (unsigned)__atomic_load_n(&s->line, __ATOMIC_RELAXED),
                    (unsigned)__atomic_load_n(&s->maint, __ATOMIC_RELAXED),
                    (unsigned)__atomic_load_n(&s->kick, __ATOMIC_RELAXED));
         }

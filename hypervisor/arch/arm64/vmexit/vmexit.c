@@ -8,6 +8,7 @@
 #include <arch/hypercall.h>
 #include "vpsci.h"
 #include "data_abort.h"
+#include "exit_reason.h"
 #include <vgic_sgi.h>
 #ifdef CONFIG_SVM_SERROR
 #include "serror_hook.h"
@@ -370,7 +371,7 @@ void handle_lower_park(u64 esr, u64 elr)
     u32 ec = (u32)(esr >> 26) & 0x3FU;
     struct vcpu *v = current_vcpu();
 
-    v->stats.exits[vcpu_exit_reason(ec)]++;
+    v->stats.exits[arm64_exit_reason(ec)]++;
     printk("[hv] lower-EL exception: vm=%u vcpu=%u pcpu=%u ec=0x%x esr=0x%lx "
            "elr=0x%lx serror=%u: vCPU parked\n",
            (unsigned)v->owner->id, (unsigned)v->vcpu_idx,
@@ -385,7 +386,7 @@ void handle_exit(struct arch_regs *regs, u64 esr)
     struct vcpu *v = current_vcpu();
 
     /* HV-022: every synchronous exit lands here before any park/unwind. */
-    v->stats.exits[vcpu_exit_reason(ec)]++;
+    v->stats.exits[arm64_exit_reason(ec)]++;
 
     switch (ec) {
     case EC_WFX:      /* wfe passes through; wfi = B1 cooperative yield */

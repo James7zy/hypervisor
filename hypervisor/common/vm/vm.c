@@ -18,7 +18,7 @@ _Static_assert(NR_VMS <= IO_REQ_MAX_PAGES,
 void vm_init(void)
 {
     io_req_pages_init(NR_VMS);
-    board_intid_owners_init();   /* XL-004: the EL2 INTID claims */
+    board_irq_owners_init();   /* XL-004: the EL2 INTID claims */
 
     for (u32 vmi = 0; vmi < (u32)NR_VMS; vmi++) {
         struct vm *m = &vm[vmi];

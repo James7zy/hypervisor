@@ -1,11 +1,12 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
-#include <vcpu_stats.h>
+#include "exit_reason.h"
 
 /*
- * ESR_EL2.EC values are architectural (ARM DDI0487 D17.2.37), so this stays in
- * common/ and is host-testable; the arch only supplies the EC number.
+ * HV-043: ESR_EL2.EC (ARM DDI0487 D17.2.37) -> the generic exit reason. The
+ * syndrome is arm64's; common code only counts the reason. Asm-free, so the
+ * host test compiles this file directly.
  */
-enum vcpu_exit_reason vcpu_exit_reason(u32 ec)
+enum vcpu_exit_reason arm64_exit_reason(u32 ec)
 {
     switch (ec) {
     case 0x01U: return VCPU_EXIT_WFX;    /* WFI and WFE */
