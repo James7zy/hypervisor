@@ -88,6 +88,11 @@ struct hsm_consumer {
     int irq;                        /* 0: no upcall line in the DT */
     bool kick;                      /* set by the upcall, cleared per scan */
     wait_queue_head_t wq;
+    /* HSM-007/common: DM mode -- the thread hands requests to userspace. */
+    bool user;
+    unsigned long ready;            /* PROCESSING, not yet handed out */
+    unsigned long in_dm;            /* handed out, COMPLETE not yet seen */
+    wait_queue_head_t dm_wq;        /* IO_REQ_WAIT sleepers */
 };
 
 static struct hsm_consumer consumer;
@@ -201,7 +206,7 @@ static int hsm_io_thread(void *arg)
             void __iomem *base = (void __iomem *)c->page +
                                  (size_t)i * HSM_IO_SLOT_SIZE;
 
-            if (c->done_pending[i]) {
+            if (READ_ONCE(c->done_pending[i])) {
                 /* Resumable: never give up on EBUSY, or the vCPU stays
                  * BLOCKED_IO forever. Only HC_OK clears the pending bit. */
                 u64 unused = 0;
@@ -226,8 +231,14 @@ static int hsm_io_thread(void *arg)
                        HSM_IO_STATE_PENDING) {
                 writel(HSM_IO_STATE_PROCESSING,
                        base + HSM_IO_OFF_PROCESSED);
-                hsm_io_handle(c, i);
-                progress = true;    /* its DONE goes out on the next pass */
+                if (c->user) {
+                    /* DM mode: COMPLETE kicks this thread for the DONE. */
+                    set_bit(i, &c->ready);
+                    wake_up(&c->dm_wq);
+                } else {
+                    hsm_io_handle(c, i);
+                    progress = true;    /* its DONE goes out next pass */
+                }
             }
         }
 
@@ -242,7 +253,7 @@ static int hsm_io_thread(void *arg)
     return 0;
 }
 
-static long hsm_io_req_start(unsigned int vmid)
+static long hsm_io_req_start(unsigned int vmid, bool user)
 {
     u64 ipa = 0;
     s64 rc;
@@ -274,6 +285,9 @@ static long hsm_io_req_start(unsigned int vmid)
 
     consumer.vmid = vmid;
     consumer.handled = 0;
+    consumer.user = user;
+    consumer.ready = 0;
+    consumer.in_dm = 0;
     memset(consumer.done_pending, 0, sizeof(consumer.done_pending));
     consumer.task = kthread_run(hsm_io_thread, &consumer, "hsm-io-req");
     if (IS_ERR(consumer.task)) {
@@ -285,9 +299,27 @@ static long hsm_io_req_start(unsigned int vmid)
         mutex_unlock(&consumer.lock);
         return err;
     }
-    consumer.running = true;
+    WRITE_ONCE(consumer.running, true);
     mutex_unlock(&consumer.lock);
     return 0;
+}
+
+/* A request is still owed to a blocked vCPU: ready, handed to the DM, or
+ * completed but not yet acknowledged by the hypervisor. */
+static bool hsm_io_outstanding(void)
+{
+    /* Read in the order slots move (ready -> in_dm -> done_pending, each set
+     * before the previous is cleared), so a slot in transit is seen once. */
+    if (READ_ONCE(consumer.ready) != 0UL)
+        return true;
+    smp_rmb();
+    if (READ_ONCE(consumer.in_dm) != 0UL)
+        return true;
+    smp_rmb();
+    for (u32 i = 0; i < HSM_IO_SLOTS; i++)
+        if (READ_ONCE(consumer.done_pending[i]))
+            return true;
+    return false;
 }
 
 static long hsm_io_req_stop(unsigned long *handled)
@@ -298,35 +330,108 @@ static long hsm_io_req_stop(unsigned long *handled)
         mutex_unlock(&consumer.lock);
         return -EINVAL;
     }
-    for (u32 i = 0; i < HSM_IO_SLOTS; i++) {
-        if (consumer.done_pending[i]) {
-            mutex_unlock(&consumer.lock);
-            return -EBUSY;   /* a vCPU is still blocked; keep the page */
-        }
+    if (hsm_io_outstanding()) {
+        mutex_unlock(&consumer.lock);
+        return -EBUSY;   /* a vCPU is still blocked; keep the page */
     }
 
     if (consumer.task != NULL)
         kthread_stop(consumer.task);
     consumer.task = NULL;
 
-    for (u32 i = 0; i < HSM_IO_SLOTS; i++) {
-        if (consumer.done_pending[i]) {
-            /* A request raced the stop. Nobody else can retire its DONE
-             * once the thread is gone, so restart the consumer and keep the
-             * page; a later STOP sees a live thread and retries cleanly. */
-            consumer.task = kthread_run(hsm_io_thread, &consumer, "hsm_io");
-            if (IS_ERR(consumer.task))
-                consumer.task = NULL;
-            mutex_unlock(&consumer.lock);
-            return -EBUSY;
-        }
+    if (hsm_io_outstanding()) {
+        /* A request raced the stop. Nobody else can retire its DONE once
+         * the thread is gone, so restart the consumer and keep the page; a
+         * later STOP sees a live thread and retries cleanly. */
+        consumer.task = kthread_run(hsm_io_thread, &consumer, "hsm_io");
+        if (IS_ERR(consumer.task))
+            consumer.task = NULL;
+        mutex_unlock(&consumer.lock);
+        return -EBUSY;
     }
 
+    WRITE_ONCE(consumer.running, false);
+    wake_up_all(&consumer.dm_wq);       /* WAIT returns ENODEV */
     memunmap(consumer.page);
     consumer.page = NULL;
-    consumer.running = false;
     *handled = consumer.handled;
     mutex_unlock(&consumer.lock);
+    return 0;
+}
+
+/* HSM-007/common: hand the lowest ready request to the DM. */
+static long hsm_io_req_wait(struct hv_hsm_io_req *r)
+{
+    struct hsm_consumer *c = &consumer;
+    void __iomem *base;
+    unsigned int slot;
+    int rc;
+
+    if (!READ_ONCE(c->running) || !c->user)
+        return -EINVAL;
+    for (;;) {
+        rc = wait_event_interruptible(c->dm_wq, READ_ONCE(c->ready) != 0UL ||
+                                                !READ_ONCE(c->running));
+        if (rc != 0)
+            return rc;
+        /* Claim and read under the consumer lock: two waiters cannot take
+         * one slot, and STOP cannot unmap the page meanwhile. In DM before
+         * leaving ready, so STOP always sees the slot owed. */
+        if (mutex_lock_interruptible(&c->lock))
+            return -ERESTARTSYS;
+        if (!c->running) {
+            mutex_unlock(&c->lock);
+            return -ENODEV;
+        }
+        if (READ_ONCE(c->ready) != 0UL)
+            break;
+        mutex_unlock(&c->lock);         /* another waiter took it */
+    }
+    slot = __ffs(READ_ONCE(c->ready));
+    set_bit(slot, &c->in_dm);
+    clear_bit(slot, &c->ready);
+    base = (void __iomem *)c->page + (size_t)slot * HSM_IO_SLOT_SIZE;
+    r->slot = slot;
+    r->dir = readl(base + HSM_IO_OFF_MMIO);
+    r->addr = readq(base + HSM_IO_OFF_MMIO + 8);
+    r->size = readq(base + HSM_IO_OFF_MMIO + 16);
+    r->value = readq(base + HSM_IO_OFF_VALUE);
+    mutex_unlock(&c->lock);
+    return 0;
+}
+
+/* HSM-007/common: the DM's result. Under the consumer lock: two COMPLETEs of
+ * one slot, or a COMPLETE racing STOP's unmap, are serialized -- the second
+ * finds the slot no longer in_dm. COMPLETE + done_pending before the slot
+ * leaves in_dm, so STOP always sees it owed; the thread sends the DONE.
+ * ponytail: any holder of the fd may complete any handed-out slot, and a DM
+ * that dies holding one strands that vCPU (STOP then says EBUSY forever).
+ * Track the owning file per slot and re-queue on release() once DM-001
+ * runs real device models. */
+static long hsm_io_req_complete(const struct hv_hsm_io_req *r)
+{
+    struct hsm_consumer *c = &consumer;
+    void __iomem *base;
+
+    if (r->slot >= HSM_IO_SLOTS)
+        return -EINVAL;
+    if (mutex_lock_interruptible(&c->lock))
+        return -ERESTARTSYS;
+    if (!test_bit(r->slot, &c->in_dm)) {
+        mutex_unlock(&c->lock);
+        return -EINVAL;
+    }
+    base = (void __iomem *)c->page + (size_t)r->slot * HSM_IO_SLOT_SIZE;
+    if (readl(base + HSM_IO_OFF_MMIO) == HV_HSM_IO_DIR_READ)
+        writeq(r->value, base + HSM_IO_OFF_VALUE);
+    writel(HSM_IO_STATE_COMPLETE, base + HSM_IO_OFF_PROCESSED);
+    WRITE_ONCE(c->done_pending[r->slot], true);
+    smp_mb__before_atomic();
+    clear_bit(r->slot, &c->in_dm);
+    mutex_unlock(&c->lock);
+    smp_mb();                           /* done_pending before the kick */
+    WRITE_ONCE(c->kick, true);
+    wake_up(&c->wq);
     return 0;
 }
 
@@ -486,7 +591,31 @@ static long hsm_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 
         if (copy_from_user(&vmid, (void __user *)arg, sizeof(vmid)))
             return -EFAULT;
-        return hsm_io_req_start(vmid);
+        return hsm_io_req_start(vmid, false);
+    }
+    case HV_HSM_IOCTL_IO_REQ_ATTACH: {
+        unsigned int vmid;
+
+        if (copy_from_user(&vmid, (void __user *)arg, sizeof(vmid)))
+            return -EFAULT;
+        return hsm_io_req_start(vmid, true);
+    }
+    case HV_HSM_IOCTL_IO_REQ_WAIT: {
+        struct hv_hsm_io_req r;
+        long rc = hsm_io_req_wait(&r);
+
+        if (rc != 0)
+            return rc;
+        if (copy_to_user((void __user *)arg, &r, sizeof(r)))
+            return -EFAULT;
+        return 0;
+    }
+    case HV_HSM_IOCTL_IO_REQ_COMPLETE: {
+        struct hv_hsm_io_req r;
+
+        if (copy_from_user(&r, (void __user *)arg, sizeof(r)))
+            return -EFAULT;
+        return hsm_io_req_complete(&r);
     }
     case HV_HSM_IOCTL_IO_REQ_STOP: {
         unsigned long handled;
@@ -590,6 +719,7 @@ static int __init hsm_init(void)
 
     mutex_init(&consumer.lock);
     init_waitqueue_head(&consumer.wq);
+    init_waitqueue_head(&consumer.dm_wq);
     np = of_find_compatible_node(NULL, NULL, "hyper,hsm");
     if (np != NULL) {
         consumer.irq = irq_of_parse_and_map(np, 0);
@@ -623,15 +753,14 @@ static void __exit hsm_exit(void)
         kthread_stop(consumer.task);
         consumer.task = NULL;
     }
-    for (u32 i = 0; i < HSM_IO_SLOTS; i++) {
-        if (consumer.done_pending[i]) {
-            /* Unmapping now would strand a BLOCKED_IO vCPU on a dead page.
-             * Unload is refused by the kernel's module refcount in practice;
-             * keep the page (leak) rather than corrupt the target. */
-            pr_warn("hsm: unload with a pending DONE; page kept\n");
-            mutex_unlock(&consumer.lock);
-            return;
-        }
+    if (hsm_io_outstanding()) {
+        /* Unmapping now would strand a BLOCKED_IO vCPU on a dead page
+         * (a pending DONE, or a request still with the DM). Unload is
+         * refused by the kernel's module refcount in practice; keep the
+         * page (leak) rather than corrupt the target. */
+        pr_warn("hsm: unload with an io_req outstanding; page kept\n");
+        mutex_unlock(&consumer.lock);
+        return;
     }
     if (consumer.page != NULL) {
         memunmap(consumer.page);
