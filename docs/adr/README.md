@@ -132,3 +132,5 @@ was first described in a spec. ADRs are the durable, indexed source of truth for
 | [0027](0027-abort-classification-and-startup-permissions.md) | 先分类 abort，再允许 MMIO；以 guest 负向访问验证启动前权限 | Accepted (HV-012) |
 | [0028](0028-pause-request-vs-execution-confirmation.md) | 暂停的三种语义：请求、执行确认、资源静止 | Accepted (HV-004 第二刀);oracle 覆盖双核/共享核/timer/双计数，场景 3 功能冒烟 |
 | [0029](0029-isv0-mmio-instruction-fetch.md) | ISV=0 MMIO：取指、解码、逐元素本地模拟 | Accepted (HV-023a);修订 0006 的 ISV=0 fail-stop |
+| [0030](0030-service-vm-kernel-strategy.md) | Service VM 内核：钉主线 LTS + 树外 HSM，不维护内核分支 | Accepted |
+| [0031](0031-repository-license.md) | 仓库许可证：BSD-3-Clause，HSM 内核模块 GPL-2.0-only | Accepted (H-180);了结 0024 的许可前置 |
