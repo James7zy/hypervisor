@@ -21,6 +21,9 @@
 #define X86_BOOT_CMDLINE_MAX 2048U
 #define X86_BOOT_MAX_CPUS    23U             /* the MADT's 0x100-byte slot */
 #define X86_BOOT_GSI_MAX     24U             /* the vIOAPIC's pins */
+/* DM-014/AMD: the FADT's SLEEP_CONTROL_REG, SLEEP_STATUS_REG the next port;
+ * Linux's power-off writes SLP_EN | SLP_TYP 5 (the DSDT's \_S5) there. */
+#define X86_BOOT_SLEEP_PORT  0x0600U
 /* Every Linux VM's line, the static ones' and the DM's default.
  * reboot=acpi: on HW-reduced ACPI with CONFIG_EFI Linux would reboot by
  * EFI (absent), then BIOS (real mode into empty RAM); this way it writes
@@ -45,6 +48,8 @@ struct x86_boot_cfg {
     u64 tsc_khz;           /* appended as tsc_early_khz= */
     u32 vm_id;             /* appended as hv.vm= (which VM the guest is) */
     u32 upcall_gsi;        /* HSM-007/AMD: the DSDT's HSM device and its GSI; 0 = none */
+    u64 pci_mmio_base;     /* DM-014/AMD: the DSDT's PCI0 and its memory window ... */
+    u64 pci_mmio_size;     /* ... past RAM, below the I/O APIC; 0 = no PCI0 */
     const char *cmdline;
 };
 
@@ -52,7 +57,8 @@ struct x86_boot_cfg {
  * place (protocol below 2.12, loads low, or neither relocatable nor built
  * for X86_BOOT_KERNEL_GPA), -2 does not fit (image, decompression area or
  * initrd past RAM, the decompression area over the initrd, the staged
- * image under the kernel's copy, ncpus or upcall_gsi out of range), -3 command line
+ * image under the kernel's copy, ncpus or upcall_gsi out of range, a PCI
+ * window over RAM or past the I/O APIC), -3 command line
  * too long. The caller (svm.c) adds -4: the VM's layout is not this one.
  * Every value read from the image is bounded, so a guest-written image
  * (a destroyed and re-created VM) only spoils its own boot. */

@@ -1064,14 +1064,33 @@ static int reset_port(struct mmio_access *acc, void *ctx)
     return 0;
 }
 
+/* The sleep control register (the FADT's SLEEP_CONTROL_REG, DM-014/AMD):
+ * SLP_EN (bit 5) with SLP_TYP 5, the DSDT's \_S5, powers the VM off as
+ * PSCI SYSTEM_OFF does on arm64. The status register next to it reads 0;
+ * other writes are dropped. */
+static int sleep_port(struct mmio_access *acc, void *ctx)
+{
+    struct vm *m = ctx;
+
+    if (!acc->is_write) {
+        acc->data = 0;
+    } else if (acc->addr == X86_BOOT_SLEEP_PORT && (acc->data & 0x20U) &&
+               ((acc->data >> 2) & 7U) == 5U) {
+        printk("[hv] SVM: VM%u power-off (S5) - stopping all vCPUs\n", (unsigned)m->id);
+        vm_guest_stop(m, VM_LIFELINE_GUEST_OFF);
+    }
+    return 0;
+}
+
 /* Each VM's I/O APIC on its MMIO bus (the vLAPIC is per vCPU: svm.c's
- * NPF path takes its page itself) and its reset port. */
+ * NPF path takes its page itself), its reset port and its sleep ports. */
 void vm_arch_devices_init(void)
 {
     for (u32 i = 0; i < (u32)NR_VMS; i++)
         if (mmio_bus_register(&vm[i], VIOAPIC_GPA, VIOAPIC_SIZE, ioapic_mmio, &vm[i]) != 0 ||
-            pio_bus_register(&vm[i], 0xCF9U, 1U, reset_port, &vm[i]) != 0)
-            printk("[hv] BUG: VM%u: no room for the I/O APIC or the reset port\n", (unsigned)i);
+            pio_bus_register(&vm[i], 0xCF9U, 1U, reset_port, &vm[i]) != 0 ||
+            pio_bus_register(&vm[i], X86_BOOT_SLEEP_PORT, 2U, sleep_port, &vm[i]) != 0)
+            printk("[hv] BUG: VM%u: no room for the I/O APIC or the reset / sleep ports\n", (unsigned)i);
 #ifdef CONFIG_X86_MMIO_TESTDEV
     x86_mmio_testdev_init();                            /* test-only (HV-053) */
 #endif

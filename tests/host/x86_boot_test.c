@@ -116,6 +116,11 @@ static void acpi_case(void)
     TEST_ASSERT(rd(fadt + 112, 4) & (1U << 10));                 /* RESET_REG_SUP */
     TEST_ASSERT(ram[fadt + 116] == 1 && ram[fadt + 117] == 8 && ram[fadt + 119] == 1 &&
                 rd(fadt + 120, 8) == 0xCF9 && ram[fadt + 128] == 6);
+    /* DM-014/AMD: SLEEP_CONTROL_REG and SLEEP_STATUS_REG, SystemIO bytes. */
+    TEST_ASSERT(ram[fadt + 244] == 1 && ram[fadt + 245] == 8 && ram[fadt + 247] == 1 &&
+                rd(fadt + 248, 8) == X86_BOOT_SLEEP_PORT);
+    TEST_ASSERT(ram[fadt + 256] == 1 && ram[fadt + 257] == 8 && ram[fadt + 259] == 1 &&
+                rd(fadt + 260, 8) == X86_BOOT_SLEEP_PORT + 1U);
     u64 dsdt = rd(fadt + 140, 8);
 
     TEST_ASSERT(dsdt == rd(fadt + 40, 4) && memcmp(ram + dsdt, "DSDT", 4) == 0);
@@ -125,9 +130,13 @@ static void acpi_case(void)
     static const u8 crs[] = { 0x47, 0x01, 0xF8, 0x03, 0xF8, 0x03, 0x01, 0x08, 0x22, 0x10, 0x00,
                               0x79, 0x00 };
 
-    TEST_ASSERT(rd(dsdt + 4, 4) == 87 && sum0(dsdt, 87));
+    /* Then \_S5 = { 5, 5, 0, 0 }, so power-off writes SLP_TYP 5. */
+    static const u8 s5[14] = { 0x08, '_', 'S', '5', '_', 0x12, 0x08, 0x04, 0x0A, 5, 0x0A, 5, 0, 0 };
+
+    TEST_ASSERT(rd(dsdt + 4, 4) == 87 + 14 && sum0(dsdt, 87 + 14));
     TEST_ASSERT(memcmp(ram + dsdt + 42, com1, sizeof(com1)) == 0);
     TEST_ASSERT(memcmp(ram + dsdt + 87 - sizeof(crs), crs, sizeof(crs)) == 0);
+    TEST_ASSERT(memcmp(ram + dsdt + 87, s5, sizeof(s5)) == 0);
     /* MADT: two enabled LAPICs (IDs 0, 1), IOAPIC at 0xFEC00000 GSI 0, COM1 override. */
     u32 len = (u32)rd(madt + 4, 4);
 
@@ -145,14 +154,15 @@ static void acpi_case(void)
     TEST_ASSERT(ram[io + 12] == 2 && ram[io + 13] == 10 && ram[io + 15] == 4 &&
                 rd(io + 16, 4) == 4 && rd(io + 20, 2) == 5);
     /* The tables sit in the e820 reserved hole, below 1 MB. */
-    TEST_ASSERT(rsdp >= 0x9FC00 && dsdt + 87 <= 0x100000 && rsdp % 16 == 0);
+    TEST_ASSERT(rsdp >= 0x9FC00 && dsdt + 87 + 14 <= 0x100000 && rsdp % 16 == 0);
 
     c.ncpus = 1;
     stage();
     TEST_ASSERT(x86_boot_build(ram, &c) == 0 && rd(madt + 4, 4) == 44 + 8 + 12 + 10 && sum0(madt, 74));
     c.ncpus = X86_BOOT_MAX_CPUS;                       /* the most that fit before the DSDT */
     stage();
-    TEST_ASSERT(x86_boot_build(ram, &c) == 0 && sum0(madt, (u32)rd(madt + 4, 4)) && sum0(dsdt, 87));
+    TEST_ASSERT(x86_boot_build(ram, &c) == 0 && sum0(madt, (u32)rd(madt + 4, 4)) &&
+                sum0(dsdt, 87 + 14));
     TEST_ASSERT(madt + rd(madt + 4, 4) <= dsdt);
 
     /* HSM-007/AMD: an upcall GSI appends the HSM device after COM1, its GSI
@@ -168,9 +178,37 @@ static void acpi_case(void)
     c = cfg();
     c.upcall_gsi = 5;
     stage();
-    TEST_ASSERT(x86_boot_build(ram, &c) == 0 && rd(dsdt + 4, 4) == 87 + 54 && sum0(dsdt, 87 + 54));
+    TEST_ASSERT(x86_boot_build(ram, &c) == 0 && rd(dsdt + 4, 4) == 87 + 54 + 14 &&
+                sum0(dsdt, 87 + 54 + 14));
     TEST_ASSERT(memcmp(ram + dsdt + 87, hsm, sizeof(hsm)) == 0);
     TEST_ASSERT(memcmp(ram + dsdt + 87 - sizeof(crs), crs, sizeof(crs)) == 0);   /* COM1 intact */
+    TEST_ASSERT(memcmp(ram + dsdt + 87 + 54, s5, sizeof(s5)) == 0);
+
+    /* DM-014/AMD: a PCI window appends PCI0 last: bus 0-255, CF8-CFF, and
+     * the window (here [0xD000_0000, 0xE000_0000), not the template's: a
+     * wrong offset must show). */
+    static const u8 pci[98] = {
+        0x10, 0x41, 0x06, '_', 'S', 'B', '_', 0x5B, 0x82, 0x49, 0x05, 'P', 'C', 'I', '0',
+        0x08, '_', 'H', 'I', 'D', 0x0C, 0x41, 0xD0, 0x0A, 0x03,
+        0x08, '_', 'U', 'I', 'D', 0x00, 0x08, '_', 'B', 'B', 'N', 0x00,
+        0x08, '_', 'C', 'R', 'S', 0x11, 0x37, 0x0A, 0x34,
+        0x88, 0x0D, 0x00, 0x02, 0x0C, 0x00, 0x00, 0x00, 0x00, 0x00, 0xFF, 0x00, 0x00, 0x00,
+        0x00, 0x01,
+        0x47, 0x01, 0xF8, 0x0C, 0xF8, 0x0C, 0x01, 0x08,
+        0x87, 0x17, 0x00, 0x00, 0x0C, 0x01, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0xD0, 0xFF, 0xFF, 0xFF, 0xDF, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x10, 0x79, 0x00,
+    };
+
+    c = cfg();
+    c.upcall_gsi = 5;
+    c.pci_mmio_base = 0xD0000000U;
+    c.pci_mmio_size = 0x10000000U;
+    stage();
+    TEST_ASSERT(x86_boot_build(ram, &c) == 0 && rd(dsdt + 4, 4) == 87 + 54 + 14 + 98 &&
+                sum0(dsdt, 87 + 54 + 14 + 98));
+    TEST_ASSERT(memcmp(ram + dsdt + 87 + 54 + 14, pci, sizeof(pci)) == 0);
+    TEST_ASSERT(dsdt + 87 + 54 + 14 + 98 <= 0x100000);
 }
 
 /* Each rejected image or layout writes nothing. */
@@ -190,6 +228,19 @@ static void reject_case(void)
     stage(); wr(BZ + 0x206, 0x020B, 2); reject(-1, &c);                 /* protocol 2.11 */
     stage(); wr(BZ + 0x211, 0x00, 1); reject(-1, &c);                   /* loads low */
     stage(); wr(BZ + 0x201, 0x90, 1); reject(-2, &c);                   /* header past 0x290 */
+    /* DM-014/AMD: a PCI window over RAM, over the I/O APIC, past 4 GB, or
+     * wrapping; from the end of RAM right up to the I/O APIC fits. */
+    c.pci_mmio_base = c.ram_size - 0x1000; c.pci_mmio_size = 0x2000;
+    stage(); reject(-2, &c);
+    c.pci_mmio_base = 0xF0000000U; c.pci_mmio_size = 0x0EC00001U;
+    stage(); reject(-2, &c);
+    c.pci_mmio_base = 0xF0000000U; c.pci_mmio_size = 0x10000001U;
+    stage(); reject(-2, &c);
+    c.pci_mmio_base = ~0ULL - 0xFFF; c.pci_mmio_size = 0x2000;
+    stage(); reject(-2, &c);
+    c.pci_mmio_base = c.ram_size; c.pci_mmio_size = 0xFEC00000U - c.ram_size;
+    stage(); TEST_ASSERT(x86_boot_build(ram, &c) == 0);
+    c = cfg();
     stage(); c.initrd_gpa = X86_BOOT_KERNEL_GPA + 0x80000; reject(-2, &c); /* initrd in init_size */
     c = cfg();
     /* A relocatable kernel decompresses at max(align_up(16 MB), pref_address). */
