@@ -139,3 +139,8 @@ AMD SVM spike（[报告](../reports/2026-12-02-hv048-svm-spike.md)）在 QEMU TC
   占用时的判定只有 host-test（guest 造不出这两种进入）；`EXITINTINFO` 重投与 AVIC 仍未测。
 
 模型（线 + 控制器分层、钩子集合）不变。
+
+**片 B2 补充（2026-12-02）**：vCPU 间 IPI（[片 B2 spec](../superpowers/specs/2026-12-02-hv042amd-b2-x2apic-ipi-design.md)）留在 arch 内部，
+不经通用 virq 核心（规则 3：LAPIC 的 IPI 是 vCPU 本地控制器的行为）：发送方在目标 vLAPIC 上收下（IRR 原子置位），之后读目标状态——
+BLOCKED 且 guest 能接收才 `sched_wake`，RUNNING 才 `cpu_arch_kick`，其余状态下一次进入前必经 flush。目标在 `do_hlt` 里 BLOCK 之后再查一次
+IRR，兜住发送方读到 RUNNING 的竞争（x86 locked 指令是全屏障）。AMD 列的 `vcpu_arch_virq_raise`（设备线经 vIOAPIC）沿用这个顺序，片 D 落地。

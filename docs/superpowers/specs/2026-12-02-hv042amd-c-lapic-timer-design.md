@@ -97,7 +97,8 @@ sequenceDiagram
 - guest TSC 即 host TSC；没有 ARAT。
 - 共享 pCPU 上，`sched_wake` 的自 kick 不抢占正在跑的兄弟，被唤醒的 vCPU 最多等一个时间片（10 ms）才跑——ARM 也是如此，HV-054 的
   Linux tick 会看到。
-- 只有 vCPU0 经 `vcpu_arch_reset` 得到 `vlapic_reset`（含周期下限）：B2 的 AP 启动路径（INIT / SIPI）必须同样调 `vlapic_reset(..., 下限)`，
+- 只有 vCPU0 经 `vcpu_arch_reset` 得到 `vlapic_reset`（含周期下限）：AP 启动路径（INIT / SIPI；B2 把它移给了 HV-054，见
+  [片 B2 spec](2026-12-02-hv042amd-b2-x2apic-ipi-design.md) 范围决定 7）必须同样调 `vlapic_reset(..., 下限)`，
   否则 vCPU1 的周期定时器没有下限，M2 的风暴回来。
 - 校准失败（`cpu_arch_timer_freq() == 0`）时下限为 0，`cpu_arch_timer_program` 也不开物理定时器：guest 定时器永不到期，等在 HLT 里的
   guest 挂住——与调度器“没有时间片”同一行为。
@@ -162,7 +163,7 @@ host-test 绿；`make test-x86` 七次运行全绿（`irq` 含定时器）；`ma
 
 0 blocker / 0 major / 4 minor / 8 nit，处理如下：
 
-1. vCPU1 起的 vLAPIC 不经 `vlapic_reset`，周期下限只保护 vCPU0 → 已知限制写明 B2 的 AP 启动路径必须调 `vlapic_reset(..., 下限)`。
+1. vCPU1 起的 vLAPIC 不经 `vlapic_reset`，周期下限只保护 vCPU0 → 已知限制写明 AP 启动路径必须调 `vlapic_reset(..., 下限)`（后随 INIT / SIPI 移给 HV-054）。
 2. TSC-deadline 模式下“写初值被忽略”的断言写的是原值，存下来也通过（评审的变异存活）→ 改写 77、断言仍读 50。
 3. 契约表 `cpu_arch_timer_freq()` 的调用方补 `svm.c`。
 4. ADR 说“补 `hv_timer.h`”而头文件没改 → `hv_timer_del` 注释补一句：quiesce 不停 pCPU 的定时器中断，回调改自身状态的使用者自持锁。
