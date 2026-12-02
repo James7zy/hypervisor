@@ -25,6 +25,7 @@
 #define BP_HDR_END     0x290
 #define BP_E820        0x2D0
 #define LOADED_HIGH    0x01
+#define IOAPIC_GPA     0xFEC00000U     /* the MADT's; a PCI window ends below */
 
 static void put(u8 *p, u64 v, u32 n) { for (u32 i = 0; i < n; i++) p[i] = (u8)(v >> (8 * i)); }
 static u64 get(const u8 *p, u32 n)
@@ -95,8 +96,46 @@ static const u8 hsm_aml[] = {
 };
 #define HSM_AML_GSI 48U
 
+/*
+ * DM-014/AMD: S5 for every Linux VM, so poweroff writes the FADT's
+ * SLEEP_CONTROL_REG instead of halting (iasl 2023 output):
+ *   Name (\_S5, Package (0x04) { 0x05, 0x05, Zero, Zero })
+ */
+static const u8 s5_aml[] = {
+    0x08, 0x5F, 0x53, 0x35, 0x5F, 0x12, 0x08, 0x04, 0x0A, 0x05, 0x0A, 0x05, 0x00, 0x00,
+};
+
+/*
+ * DM-014/AMD: the PCI host bridge of a VM with a PCI window, a third \_SB
+ * scope (iasl 2023 output):
+ *   Scope (\_SB) { Device (PCI0) {
+ *       Name (_HID, EisaId ("PNP0A03"))  Name (_UID, Zero)  Name (_BBN, Zero)
+ *       Name (_CRS, ResourceTemplate () {
+ *           WordBusNumber (ResourceProducer, MinFixed, MaxFixed, PosDecode,
+ *                          0x0000, 0x0000, 0x00FF, 0x0000, 0x0100)
+ *           IO (Decode16, 0x0CF8, 0x0CF8, 0x01, 0x08)
+ *           DWordMemory (ResourceProducer, PosDecode, MinFixed, MaxFixed,
+ *                        NonCacheable, ReadWrite, 0x00000000, 0xC0000000,
+ *                        0xFEBFFFFF, 0x00000000, 0x3EC00000) }) } }
+ * The window's minimum, maximum and length (u32s at PCI_AML_MIN / _MAX /
+ * _LEN) are the VM's. No _PRT: that is the interrupt routing's (DM-005/AMD).
+ */
+static const u8 pci_aml[] = {
+    0x10, 0x41, 0x06, 0x5F, 0x53, 0x42, 0x5F, 0x5B, 0x82, 0x49, 0x05, 0x50, 0x43,
+    0x49, 0x30, 0x08, 0x5F, 0x48, 0x49, 0x44, 0x0C, 0x41, 0xD0, 0x0A, 0x03, 0x08,
+    0x5F, 0x55, 0x49, 0x44, 0x00, 0x08, 0x5F, 0x42, 0x42, 0x4E, 0x00, 0x08, 0x5F,
+    0x43, 0x52, 0x53, 0x11, 0x37, 0x0A, 0x34, 0x88, 0x0D, 0x00, 0x02, 0x0C, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0xFF, 0x00, 0x00, 0x00, 0x00, 0x01, 0x47, 0x01, 0xF8,
+    0x0C, 0xF8, 0x0C, 0x01, 0x08, 0x87, 0x17, 0x00, 0x00, 0x0C, 0x01, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0xC0, 0xFF, 0xFF, 0xBF, 0xFE, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0xC0, 0x3E, 0x79, 0x00,
+};
+#define PCI_AML_MIN 80U
+#define PCI_AML_MAX 84U
+#define PCI_AML_LEN 92U
+
 /* RSDP, XSDT, FADT (HW-reduced), MADT, DSDT, at X86_BOOT_ACPI_GPA. */
-static void acpi(u8 *ram, u32 ncpus, u32 upcall_gsi)
+static void acpi(u8 *ram, const struct x86_boot_cfg *c)
 {
     const u64 rsdp = X86_BOOT_ACPI_GPA, xsdt = rsdp + 0x40, fadt = xsdt + 0x40,
               madt = fadt + 0x120, dsdt = madt + 0x100;
@@ -127,12 +166,17 @@ static void acpi(u8 *ram, u32 ncpus, u32 upcall_gsi)
     p[116] = 1; p[117] = 8; p[119] = 1;               /* RESET_REG: SystemIO, byte */
     put(p + 120, 0xCF9, 8);
     p[128] = 6;                                       /* RESET_VALUE: hard reset */
+    /* SLEEP_CONTROL_REG and SLEEP_STATUS_REG: SystemIO, byte. */
+    p[244] = 1; p[245] = 8; p[247] = 1;
+    put(p + 248, X86_BOOT_SLEEP_PORT, 8);
+    p[256] = 1; p[257] = 8; p[259] = 1;
+    put(p + 260, X86_BOOT_SLEEP_PORT + 1U, 8);
     p[131] = 0;                                       /* minor version */
     put(p + 140, dsdt, 8);                            /* X_DSDT */
     checksum(p, 276, 9);
 
     p = ram + madt;
-    u32 len = 44 + 8 * ncpus + 12 + 10;
+    u32 ncpus = c->ncpus, len = 44 + 8 * ncpus + 12 + 10;
 
     hdr(p, "APIC", len, 4);
     put(p + 36, 0xFEE00000U, 4);
@@ -144,7 +188,7 @@ static void acpi(u8 *ram, u32 ncpus, u32 upcall_gsi)
         put(e + 4, 1, 4);                             /* enabled */
     }
     e[0] = 1; e[1] = 12; e[2] = 0; e[3] = 0;          /* I/O APIC, ID 0 */
-    put(e + 4, 0xFEC00000U, 4);
+    put(e + 4, IOAPIC_GPA, 4);
     put(e + 8, 0, 4);                                 /* GSI base */
     e += 12;
     /* ISA IRQ 4 (COM1) = GSI 4, edge, active high: without a legacy PIC
@@ -155,14 +199,24 @@ static void acpi(u8 *ram, u32 ncpus, u32 upcall_gsi)
     checksum(p, len, 9);
 
     p = ram + dsdt;
-    len = 36 + sizeof(dsdt_aml) + (upcall_gsi != 0U ? sizeof(hsm_aml) : 0U);
+    len = 36 + sizeof(dsdt_aml) + (c->upcall_gsi != 0U ? sizeof(hsm_aml) : 0U) +
+          sizeof(s5_aml) + (c->pci_mmio_size != 0U ? sizeof(pci_aml) : 0U);
     hdr(p, "DSDT", len, 2);                           /* zeroes the table: first */
-    __builtin_memcpy(p + 36, dsdt_aml, sizeof(dsdt_aml));
-    if (upcall_gsi != 0U) {
-        u8 *h = p + 36 + sizeof(dsdt_aml);
-
-        __builtin_memcpy(h, hsm_aml, sizeof(hsm_aml));
-        put(h + HSM_AML_GSI, upcall_gsi, 4);
+    e = p + 36;
+    __builtin_memcpy(e, dsdt_aml, sizeof(dsdt_aml));
+    e += sizeof(dsdt_aml);
+    if (c->upcall_gsi != 0U) {
+        __builtin_memcpy(e, hsm_aml, sizeof(hsm_aml));
+        put(e + HSM_AML_GSI, c->upcall_gsi, 4);
+        e += sizeof(hsm_aml);
+    }
+    __builtin_memcpy(e, s5_aml, sizeof(s5_aml));
+    e += sizeof(s5_aml);
+    if (c->pci_mmio_size != 0U) {
+        __builtin_memcpy(e, pci_aml, sizeof(pci_aml));
+        put(e + PCI_AML_MIN, c->pci_mmio_base, 4);
+        put(e + PCI_AML_MAX, c->pci_mmio_base + c->pci_mmio_size - 1U, 4);
+        put(e + PCI_AML_LEN, c->pci_mmio_size, 4);
     }
     checksum(p, len, 9);
 }
@@ -214,6 +268,12 @@ int x86_boot_build(u8 *ram, const struct x86_boot_cfg *c)
 
     if (end < X86_BOOT_KERNEL_GPA + size)
         end = X86_BOOT_KERNEL_GPA + size;
+    /* A PCI window lies past RAM and below the I/O APIC, which the MADT
+     * puts at IOAPIC_GPA (and the AML holds u32s). */
+    if (c->pci_mmio_size != 0U && (c->pci_mmio_base < c->ram_size ||
+                                   c->pci_mmio_base + c->pci_mmio_size > IOAPIC_GPA ||
+                                   c->pci_mmio_base + c->pci_mmio_size < c->pci_mmio_base))
+        return -2;
     /* [start, end) is the kernel's working area: it must stay clear of the
      * initrd, which Linux uses in place. The copy below needs the staged
      * image above where the kernel lands. */
@@ -260,6 +320,6 @@ int x86_boot_build(u8 *ram, const struct x86_boot_cfg *c)
     put(e + 20, low_end, 8); put(e + 28, 0x100000ULL - low_end, 8);  put(e + 36, 2, 4);
     put(e + 40, 0x100000ULL, 8); put(e + 48, c->ram_size - 0x100000ULL, 8); put(e + 56, 1, 4);
     bp[BP_E820_N] = 3;
-    acpi(ram, c->ncpus, c->upcall_gsi);
+    acpi(ram, c);
     return 0;
 }
