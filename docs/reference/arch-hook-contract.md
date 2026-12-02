@@ -70,11 +70,11 @@
 
 | 钩子 | 语义 | 调用方 / 上下文 | 锁 / 前置 | ARM | AMD（AMD-Vi） | Intel（VT-d） |
 |---|---|---|---|---|---|---|
-| `iommu_arch_present()` | IOMMU 已启用，且没有接上的请求方一律被挡住（三家启用后的默认都是不翻译，后端要先改成挡住）；false 时一切直通被拒绝 | `iommu_assign` 开头，任意 pCPU | 不持锁 | stub：false（SMMUv3 在 HV-028/ARM） | IVRS 找到 IOMMU 并已启用（HV-028/AMD；落地前 stub 为 false） | 不阻断（ACRN `init_iommu` / DMAR） |
-| `iommu_arch_map(m, gpa, pa, len)` / `iommu_arch_unmap_all(m)` | 在 `m` 的域里读写映射一段 RAM；清空域并释放表 | assign（VM 的第一个设备，先于 attach；失败则 unmap_all 回滚）；release / destroy（最后一个设备 detach 之后） | 持 `iommu_lock`；unmap_all 时 `m` 没有设备接着 | stub | 每 VM 一份 v1 I/O 页表，`INVALIDATE_IOMMU_PAGES` + `COMPLETION_WAIT`；不与 NPT 共用（格式不同） | 不阻断（ACRN 用 EPT 当二级页表；本工程各自建表，ADR-0043） |
-| `iommu_arch_attach(m, dev)` / `iommu_arch_detach(dev)` | 把请求方 `dev` 指向 `m` 的域 / 挡回去；返回时已生效；attach 失败时 `dev` 仍被挡住 | assign / release、`iommu_vm_release`（`vm_destroy`） | 持 `iommu_lock`；attach 前域已填好 | stub | DTE 指向域（`V` = `TV` = 1、IR/IW）/ 挡住的 DTE，`INVALIDATE_DEVTAB_ENTRY` + `COMPLETION_WAIT` | 不阻断（ACRN `move_pt_device`） |
+| `iommu_arch_present()` | IOMMU 已启用，且没有接上的请求方一律被挡住（三家启用后的默认都是不翻译，后端要先改成挡住）；false 时一切直通被拒绝 | `iommu_assign` 开头，任意 pCPU | 不持锁 | stub：false（SMMUv3 在 HV-028/ARM） | `svm/amd_iommu.c`：IVRS 里只有一个 IOMMU、段 0；65536 项设备表全部挡住后再启用（`x86_iommu_init`，HV-028/AMD） | 不阻断（ACRN `init_iommu` / DMAR） |
+| `iommu_arch_map(m, gpa, pa, len)` / `iommu_arch_unmap_all(m)` | 在 `m` 的域里读写映射一段 RAM；清空域并释放表 | assign（VM 的第一个设备，先于 attach；失败则 unmap_all 回滚）；release / destroy（最后一个设备 detach 之后） | 持 `iommu_lock`；unmap_all 时 `m` 没有设备接着 | stub | 每 VM 一份 4 级 v1 I/O 页表（`svm/amdvi_tbl.c`，自己的页池），域 ID = VM id + 1；unmap_all 先 `INVALIDATE_IOMMU_PAGES` + `COMPLETION_WAIT` 再释放；不与 NPT 共用（格式不同） | 不阻断（ACRN 用 EPT 当二级页表；本工程各自建表，ADR-0043） |
+| `iommu_arch_attach(m, dev)` / `iommu_arch_detach(dev)` | 把请求方 `dev` 指向 `m` 的域 / 挡回去；返回时已生效；attach 失败时 `dev` 仍被挡住 | assign / release、`iommu_vm_release`（`vm_destroy`） | 持 `iommu_lock`；attach 前域已填好 | stub | attach 先写 DTE 的高三个 qword、最后写 qword 0（翻译在这一步打开）；detach 先写挡住的 qword 0；两者都发 `INVALIDATE_DEVTAB_ENTRY` + `INVALIDATE_IOMMU_PAGES`（attach 用新域，detach 用旧域）+ `COMPLETION_WAIT`；等待超时就停机。已接上的 DTE 中止该设备的 MSI。拒绝 IOMMU 自己的 BDF | 不阻断（ACRN `move_pt_device`） |
 
-`iommu_fault(dev, addr, write)` 是反方向的入口：arch 的故障处理调用它，不能在上面的钩子里调用。
+`iommu_fault(dev, addr, write)` 是反方向的入口：arch 的故障处理调用它，不能在上面的钩子里调用。AMD-Vi 在 pCPU0 上用 100 Hz 定时器轮询事件日志，在中断上下文里调用它，此时不持任何锁。
 
 ## 维护规则
 
