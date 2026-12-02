@@ -18,7 +18,7 @@ Service VM 用户态分配的页提供，经新的 HSM ioctl 固定并登记进�
    - `vm_init` 照常给每个槽位设 vCPU 归属 / 下标 / OFF、virq 与认领、vuart、io_req 页；**不 create / start**，`lc` 保持 EMPTY；
    - `stage2_build` 不映射 RAM，等价自检期望 RAM 字节为 0；它不能被当作对端（`peer_config` 拒绝）；
    - `ram_pa` 不用；`mem_base / mem_size` 是**被强制的** guest RAM 窗口（规则 4）。
-2. **Linux profile 增加槽位 2（VM2，`CONFIG_NR_VMS=3`）**，post-launched：VMID 3、vCPU 亲和 pCPU {2,3}（今天空闲）、
+2. **Linux profile 增加槽位 2（VM2，`CONFIG_NR_VMS=3`）**，post-launched：VMID 3、vCPU 亲和 pCPU {2,3}（今天空闲；x86 板子放在 {4,5}，见 2026-12-02 XL-020 修订）、
    有 vuart、无 upcall、无设备窗口；窗口 `0x4000_0000` + 128 MB、入口 `0x4008_0000`（DM-002/ARM 改为 `0x4000_0000`，见文末修订）、`bootinfo_ipa 0x4200_0000`（与
    Linux VM 同一布局，DM-002/ARM 不必改配置）。ponytail：布局归 DM-004/ARM（H-241）。本票**不**给 VM2 设备树或 QEMU
    装载项（归 DM-002/ARM，镜像由 DM 装进自己的缓冲区）。`[2]` 用 `CONFIG_NR_VMS > 2` 守住；x86 桩补占位宏。VM1 仍是
@@ -98,3 +98,5 @@ Service VM 用户态分配的页提供，经新的 HSM ioctl 固定并登记进�
   EINVAL、EMPTY EINVAL）；关卡②含 `make test-linux`（Linux profile 变了）。
 - **片 B（HSM + DM，约 2 天）**：规则 5、6、8；Linux gate 的两轮“DM 创建 VM2 并看到魔数”。
 - 范围锁：hugetlb、块映射、VM2 的设备树与 Linux 启动、多消费者、DM 重新附着、`guest_insn_fetch`、真机缓存维护都不在本票。
+
+**修订（2026-12-02，XL-020）**：x86 板子把 VM2 放在 pCPU {4,5}（`BOARD_DM_VM_VCPU_PCPU`，板子有 6 个 pCPU），不与 VM1 共用。原因是两个 Linux VM 在一个 pCPU 上交替时 QEMU TCG 上 host 会崩溃（H-260）；修好后回到 {2,3}。arm64 不变。
