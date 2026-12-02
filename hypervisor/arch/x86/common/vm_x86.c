@@ -12,6 +12,7 @@
 #include "vioapic.h"
 #include "vintr.h"
 #include "vendor.h"
+#include "pci.h"
 #include "../guest/x86_boot.h"
 #ifdef CONFIG_X86_MMIO_TESTDEV
 #include "mmio_testdev.h"
@@ -29,7 +30,20 @@ _Static_assert(X86_BOOT_GSI_MAX == VIOAPIC_PINS, "the DSDT's GSIs are the vIOAPI
 int x86_vm_boot_prepare(struct vm *m)
 {
     const struct vm_config *cfg = m->config;
+    /* XL-022: a VM whose passthrough table cannot be honoured stays down.
+     * The check reads the static table, so m->config must be its entry. */
+    int pt = cfg != &vm_configs[m->id] ? PCI_PT_ENODEV :
+             pci_pt_check(vm_configs, (u32)NR_VMS, m->id, pci_pdevs, pci_n_pdevs);
 
+    if (pt != 0) {
+        printk("[hv] %s: VM%u: passthrough table refused (%d)\n", x86_virt_name,
+               (unsigned)m->id, pt);
+        return -1;
+    }
+    for (u32 k = 0; k < X86_PT_MAX; k++)
+        for (u32 i = 0; i < pci_n_pdevs; i++)
+            if (cfg->arch.pt[k].bdf != 0U && pci_pdevs[i].bdf == cfg->arch.pt[k].bdf)
+                pci_pt_log(&pci_pdevs[i], m->id);
     if (cfg->load_order != VM_LOAD_STATIC || cfg->arch.bootinfo_ipa == 0U)
         return 0;
     /* shortcut: one command line for every Linux VM; move it into
