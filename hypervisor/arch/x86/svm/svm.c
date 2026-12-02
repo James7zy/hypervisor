@@ -13,6 +13,7 @@
 #include <vm_config.h>
 #include <vcpu_state.h>
 #include <hypercall.h>
+#include <vm_mem.h>
 #include <pgpool.h>
 #include <spinlock.h>
 #include "../common/x86.h"
@@ -50,14 +51,15 @@ static page_t vmcb[NR_VMS][VCPUS_PER_VM];
 static page_t hsave[NR_CPUS], host_save[NR_CPUS];
 static u8 msrpm[2 * PG] __attribute__((aligned(PG)));
 static u8 iopm[3 * PG] __attribute__((aligned(PG)));
-/* NPT pages for every VM (HV-045/AMD), roots included; one lock because
- * the pool is shared and create / destroy run on the Service VM's pCPU. */
+/* NPT pages for every VM (HV-045/AMD), roots included. One lock for the
+ * shared pool, every table edit and every root read or write: create,
+ * destroy, region edits and gpa2hpa may run on any pCPU. */
 static u64 npt_mem[PG_POOL_PAGES * 512] __attribute__((aligned(PG)));
 static struct pg_pool npt_pool;
 static bool npt_pool_ready;
 static struct spinlock npt_lock;
 static u32 n_asids;
-static bool nrips;
+static bool nrips, flush_by_asid;
 
 static inline u64 pa(const void *p) { return (u64)(uintptr_t)p; }
 
@@ -75,14 +77,19 @@ void x86_virt_cpu_init(u32 pcpu)
     u32 a, b, c, d;
 
     x86_cpuid(0x80000001U, 0, &a, &b, &c, &d);
-    bool svm = (c >> 2) & 1U;
+    bool svm = (c >> 2) & 1U, nx = (d >> 20) & 1U;
 
     x86_cpuid(0x8000000AU, 0, &a, &b, &c, &d);
-    if (!svm || !(d & 1U) || b < 2U || (x86_rdmsr(MSR_VM_CR) & VM_CR_SVMDIS)) {
+    if (!svm || !nx || !(d & 1U) || b < 2U || (x86_rdmsr(MSR_VM_CR) & VM_CR_SVMDIS)) {
         printk("x86: SVM with NPT is not available\n");
         cpu_arch_halt();
     }
-    x86_wrmsr(MSR_EFER, x86_rdmsr(MSR_EFER) | EFER_SVME);
+    /* NXE: nested walks take it from the host EFER, and NPT leaves use NX. */
+    x86_wrmsr(MSR_EFER, x86_rdmsr(MSR_EFER) | EFER_SVME | EFER_NXE);
+    /* The host PAT NPT leaves index (npt.h): the power-on value with entry
+     * 1 WC instead of WT, written whole so a loader's PAT cannot change
+     * entries 0 (WB) and 3 (UC). The host's own tables use entry 0 only. */
+    x86_wrmsr(MSR_PAT, 0x0007040600070106ULL);
     x86_wrmsr(MSR_VM_HSAVE_PA, pa(hsave[pcpu]));
     /* FXSAVE / FXRSTOR then cover the XMM registers of the guests. */
     u64 cr4;
@@ -97,6 +104,7 @@ void x86_virt_cpu_init(u32 pcpu)
         return;
     n_asids = b;
     nrips = (d >> 3) & 1U;
+    flush_by_asid = (d >> 6) & 1U;      /* CPUID 8000_000A EDX bit 6 */
     for (u32 i = 0; i < sizeof(msrpm); i++)
         msrpm[i] = 0xFF;
     /* State VMLOAD / VMSAVE switch: FS, GS, KernelGsBase, STAR..SFMASK,
@@ -115,8 +123,8 @@ void x86_virt_cpu_init(u32 pcpu)
 /* A static VM's RAM, 2 MB pages from the pool; a post-launched VM starts
  * empty (its RAM is the device model's to map, ADR-0038), as on arm64. A
  * failure leaves nothing taken.
- * ponytail: ram_pa is trusted (not checked against RAM / e820), and only RAM
- * is mapped; HV-046/AMD adds 4 KB pages and editing.
+ * ponytail: ram_pa is trusted (not checked against RAM / e820); everything
+ * beyond RAM is mapped later through vm_arch_mem_region.
  * ponytail: the ASID is the slot's vmid (ADR-0037, HV-045/AMD), unique
  * among the static vm_configs (a run-time configuration, DM-004, must be
  * checked too) and never recycled. Reusing it for a rebuilt VM is safe because its vCPUs are not
@@ -141,36 +149,87 @@ int vm_arch_create(struct vm *m)
     if (npt_pool_ready)
         root = pg_pool_alloc(&npt_pool);
     if (root != NULL) {
+        bool flush = false;
+
         rc = cfg->load_order != VM_LOAD_STATIC ? 0 :
-             npt_map_2m(&npt_pool, root, cfg->mem_base, cfg->ram_pa, cfg->mem_size);
+             npt_map(&npt_pool, root, cfg->mem_base, cfg->ram_pa, cfg->mem_size,
+                     NPT_RW, &flush);
         if (rc != 0) {
             npt_teardown(&npt_pool, root);
             pg_pool_free(&npt_pool, root);
         }
     }
+    if (rc == 0)
+        m->arch.npt_root = pa(root);    /* under the lock: gpa2hpa reads it there */
     spin_unlock(&npt_lock);
-    if (rc != 0) {
+    if (rc != 0)
         printk("[hv] SVM: VM%u: no nested page table\n", (unsigned)m->id);
-        return rc;
-    }
-    m->arch.npt_root = pa(root);
-    return 0;
+    return rc;
 }
 
 /* Every NPT page back to the pool. The VM is not running (ADR-0037), and
  * its stale TLB entries die at its vCPUs' next vcpu_arch_load. */
 int vm_arch_destroy(struct vm *m)
 {
+    spin_lock(&npt_lock);
     u64 *root = (u64 *)(uintptr_t)m->arch.npt_root;
 
-    spin_lock(&npt_lock);
     if (root != NULL) {
         npt_teardown(&npt_pool, root);
         pg_pool_free(&npt_pool, root);
     }
-    spin_unlock(&npt_lock);
+    /* Before the unlock: a gpa2hpa on another pCPU must not walk freed
+     * (perhaps already reused) pages. */
     m->arch.npt_root = 0;
+    spin_unlock(&npt_lock);
     return 0;
+}
+
+/* HSM-004 on NPT (HV-046/AMD). The target is paused and quiesced, or
+ * CREATED (the hypercall layer checks), so no vCPU of it runs: a changed translation
+ * only needs each vCPU's next VMRUN -- on its pinned pCPU -- to flush. */
+int vm_arch_mem_region(struct vm *m, u32 op, u64 ipa, u64 pa, u64 len, u32 prot)
+{
+    /* UNMAP carries no attributes (prot 0, which has no R). */
+    u64 attr = op == HC_MEM_OP_UNMAP ? 0U : npt_attr_from_prot(prot);
+    bool flush = false;
+    int rc;
+
+    if (attr == NPT_ATTR_INVALID || op > HC_MEM_OP_PROTECT)
+        return VM_MEM_EINVAL;
+    spin_lock(&npt_lock);
+    u64 *root = (u64 *)(uintptr_t)m->arch.npt_root;
+
+    if (root == NULL)
+        rc = NPT_EINVAL;
+    else if (op == HC_MEM_OP_MAP)
+        rc = npt_map(&npt_pool, root, ipa, pa, len, attr, &flush);
+    else if (op == HC_MEM_OP_UNMAP)
+        rc = npt_unmap(&npt_pool, root, ipa, len, &flush);
+    else
+        rc = npt_protect(&npt_pool, root, ipa, len, attr, &flush);
+    spin_unlock(&npt_lock);
+    /* Failures too: a split may have happened before an ENOMEM. A vCPU
+     * never reset has no VMCB (and gets TLB_CONTROL = 1 when it is). */
+    if (flush)
+        for (u32 i = 0; i < (u32)VCPUS_PER_VM; i++)
+            if (m->vcpu[i].arch.vmcb != NULL)
+                V8(m->vcpu[i].arch.vmcb, VMCB_TLB_CONTROL) = flush_by_asid ? 3U : 1U;
+    if (rc == 0)
+        return 0;
+    return rc == NPT_ENOMEM ? VM_MEM_EBUSY : VM_MEM_EINVAL;
+}
+
+/* Under the table lock: the target may be running, and destroy frees
+ * pages this walk would follow. */
+int vm_arch_gpa2hpa(struct vm *m, u64 gpa, u64 *pa)
+{
+    int rc;
+
+    spin_lock(&npt_lock);
+    rc = npt_lookup((const u64 *)(uintptr_t)m->arch.npt_root, gpa, pa);
+    spin_unlock(&npt_lock);
+    return rc == 0 ? 0 : VM_MEM_EINVAL;
 }
 
 static void seg(u8 *vb, u32 off, u16 sel, u16 attr, u32 limit, u64 base)
@@ -437,8 +496,14 @@ void vcpu_arch_run(struct vcpu *v)
         inject(vb, 6, false);                           /* #UD: not offered */
         break;
     case SVM_EXIT_NPF:
+        /* An unmapped GPA or a write / fetch the NPT forbids. ponytail: no
+         * MMIO emulation before instruction decode (HV-053), so the guest's
+         * own fault stops its vCPU, as an unhandled abort does on arm64. */
         ex[VCPU_EXIT_DABT]++;
-        park(v, vb, code);                              /* MMIO decode: HV-053 */
+        printk("[hv] SVM NPF: VM%u gpa=0x%lx info=0x%lx rip=0x%lx vcpu=%u: vCPU parked\n",
+               (unsigned)v->owner->id, V64(vb, VMCB_EXITINFO2), V64(vb, VMCB_EXITINFO1),
+               V64(vb, VMCB_RIP), (unsigned)v->vcpu_idx);
+        (void)vcpu_state_step(&v->state, VCPU_EV_OFF);
         break;
     default:                                            /* SHUTDOWN, IOIO, INVALID, ... */
         ex[VCPU_EXIT_OTHER]++;

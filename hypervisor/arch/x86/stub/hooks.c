@@ -43,19 +43,6 @@ void vcpu_arch_io_complete(struct vcpu *v, u64 value)
     (void)value;
 }
 
-int vm_arch_mem_region(struct vm *m, u32 op, u64 ipa, u64 pa, u64 len,
-                       u32 prot)
-{
-    (void)m; (void)op; (void)ipa; (void)pa; (void)len; (void)prot;
-    return VM_MEM_EINVAL;
-}
-
-int vm_arch_gpa2hpa(struct vm *m, u64 gpa, u64 *pa)
-{
-    (void)m; (void)gpa; (void)pa;
-    return VM_MEM_EINVAL;
-}
-
 struct vcpu *vm_arch_virq_route(struct vm *m, u32 virq)
 {
     (void)m; (void)virq;
