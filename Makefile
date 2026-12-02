@@ -490,6 +490,13 @@ $(BUILD_DIR)/host/x86_pci_test: tests/host/x86_pci_test.c hypervisor/arch/x86/co
 	    -DCONFIG_NR_CPUS=1 -DCONFIG_NR_VMS=2 -o $@ tests/host/x86_pci_test.c \
 	    hypervisor/arch/x86/common/pci.c
 
+# HV-028/AMD: AMD-Vi I/O page table, device table entries, IVRS, events.
+$(BUILD_DIR)/host/amdvi_test: tests/host/amdvi_test.c hypervisor/arch/x86/svm/amdvi_tbl.c \
+    hypervisor/arch/x86/svm/amdvi_tbl.h hypervisor/common/mm/pgpool.c tests/host/host_test.h
+	@mkdir -p $(dir $@)
+	$(HOST_CC) $(HOST_TEST_CFLAGS) -o $@ tests/host/amdvi_test.c \
+	    hypervisor/arch/x86/svm/amdvi_tbl.c hypervisor/common/mm/pgpool.c
+
 HOST_S2_SRCS := tests/host/s2_test.c hypervisor/arch/arm64/mmu/s2_table.c \
     hypervisor/common/mm/pgpool.c
 
@@ -868,7 +875,7 @@ $(BUILD_DIR)/host/vcpu_stats_test: $(HOST_VCPU_STATS_SRCS) tests/host/host_test.
 
 host-test: $(BUILD_DIR)/host/pause_confirmation_test $(BUILD_DIR)/host/data_abort_test $(BUILD_DIR)/host/host_test $(BUILD_DIR)/host/sched_test $(BUILD_DIR)/host/vcpu_state_race_test $(BUILD_DIR)/host/hypercall_test $(BUILD_DIR)/host/s2_test $(BUILD_DIR)/host/stage2_build_linux_test $(BUILD_DIR)/host/stage2_build_svm_test $(BUILD_DIR)/host/insn_decode_test $(BUILD_DIR)/host/io_req_test $(BUILD_DIR)/host/irq_owner_test $(BUILD_DIR)/host/vcpu_stats_test $(BUILD_DIR)/host/virq_test $(BUILD_DIR)/host/ptdev_test $(BUILD_DIR)/host/iommu_test $(BUILD_DIR)/host/dm_test $(BUILD_DIR)/host/mem_test $(BUILD_DIR)/host/virtio_test $(BUILD_DIR)/host/virtio_mmio_test $(BUILD_DIR)/host/vmmapi_test $(BUILD_DIR)/host/virtio_console_test $(BUILD_DIR)/host/pgpool_test $(BUILD_DIR)/host/npt_test $(BUILD_DIR)/host/vm_memmap_test $(BUILD_DIR)/host/vm_lifecycle_test $(BUILD_DIR)/host/guest_fdt_test $(BUILD_DIR)/host/guest-ref-vm2.dtb $(BUILD_DIR)/host/irq_table_test $(BUILD_DIR)/host/acpi_test $(BUILD_DIR)/host/guest-ref-vm1.dtb $(BUILD_DIR)/host/virtio_block_test $(BUILD_DIR)/host/virtio_net_test $(BUILD_DIR)/host/vuart_test $(BUILD_DIR)/host/vuart16550_test $(BUILD_DIR)/host/instr_emul_test $(BUILD_DIR)/host/guest_fetch_test $(BUILD_DIR)/host/hv_timer_test $(BUILD_DIR)/host/lapic_conv_test $(BUILD_DIR)/host/vlapic_test $(BUILD_DIR)/host/vioapic_test $(BUILD_DIR)/host/x86_boot_test $(BUILD_DIR)/host/x86_guest_layout_test $(BUILD_DIR)/host/dm_x86_load_test \
     $(BUILD_DIR)/host/pci_core_test $(BUILD_DIR)/host/pci_conf1_test $(BUILD_DIR)/host/x86_io_fwd_test \
-    $(BUILD_DIR)/host/x86_pci_test \
+    $(BUILD_DIR)/host/x86_pci_test $(BUILD_DIR)/host/amdvi_test \
     $(BUILD_DIR)/host/virtio_pci_test $(BUILD_DIR)/host/x86_vmexit_test
 	$(BUILD_DIR)/host/pause_confirmation_test
 	$(BUILD_DIR)/host/data_abort_test
@@ -918,6 +925,7 @@ host-test: $(BUILD_DIR)/host/pause_confirmation_test $(BUILD_DIR)/host/data_abor
 	$(BUILD_DIR)/host/pci_conf1_test
 	$(BUILD_DIR)/host/x86_io_fwd_test
 	$(BUILD_DIR)/host/x86_pci_test
+	$(BUILD_DIR)/host/amdvi_test
 	$(BUILD_DIR)/host/x86_vmexit_test
 	$(BUILD_DIR)/host/virtio_pci_test
 	$(MAKE) --no-print-directory dm-x86 DM_X86_CC=$(HOST_CC)    # needs static libc; build.sh rebuilds it
@@ -1185,7 +1193,9 @@ X86_SVM_BUILD_DIR := build/test-x86-svm
 X86_PT_BUILD_DIR := build/test-x86-pt
 # q35's own functions (host bridge, 1f.0/2/3 multi-function), AMD-Vi, edu
 # at 0:4.0 for VM1 and a second edu behind a root port: 7 devices scanned.
-X86_PT_DEVICES := -device amd-iommu -device edu,addr=4 \
+# pt=off: QEMU 9.2's amd-iommu defaults to pt=on, which leaves every
+# device's DMA untranslated whatever the device table says.
+X86_PT_DEVICES := -device amd-iommu,pt=off -device edu,addr=4 \
     -device pcie-root-port,id=rp0,addr=5 -device edu,bus=rp0
 X86_GUESTS := $(addprefix $(X86_SVM_BUILD_DIR)/guest/,basic.bin lifecycle.bin npt0.bin npt1.bin uart0.bin uart1.bin mmio.bin mmio1.bin irq.bin irq1.bin)
 .SECONDARY: $(X86_GUESTS:.bin=.elf)

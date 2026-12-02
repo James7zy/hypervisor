@@ -210,9 +210,15 @@ int vm_arch_create(struct vm *m)
     spin_unlock(&npt_lock);
     if (bad_page < (u32)NR_VMS)
         printk("[hv] SVM: VM%u: io_req page %u not mapped\n", (unsigned)m->id, (unsigned)bad_page);
-    if (rc != 0)
+    if (rc != 0) {
         printk("[hv] SVM: VM%u: no nested page table\n", (unsigned)m->id);
-    return rc;
+        return rc;
+    }
+    if (x86_vm_pt_assign(m) != 0) {         /* HV-028/AMD: its devices, last */
+        (void)vm_arch_destroy(m);
+        return -1;
+    }
+    return 0;
 }
 
 /* Every NPT page back to the pool. The VM is not running (ADR-0037), and
