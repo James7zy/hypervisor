@@ -37,6 +37,14 @@ def self_test():
             pass
         else:
             raise AssertionError("accepted invalid RES rows")
+    assert upcall_count(" 24:          2          1   IO-APIC  23-edge      hsm-upcall".strip()) == 3
+    for bad in ("24: 0 0 IO-APIC 4-edge hsm-upcall", "24: 0 0 IO-APIC 23-fasteoi hsm-upcall"):
+        try:
+            upcall_count(bad)
+        except AssertionError:
+            pass
+        else:
+            raise AssertionError("accepted invalid hsm-upcall row")
     print("x86 parser self-test PASS")
 
 
@@ -117,6 +125,18 @@ def check_vm(q, vm, ver=None):
     return hcv.group(2)
 
 
+def upcall_count(row):
+    """The hsm-upcall row of /proc/interrupts (2 CPUs): its total count."""
+    assert re.fullmatch(r"\d+:\s+\d+\s+\d+\s+IO-APIC\s+23-edge\s+hsm-upcall", row), row
+    return sum(int(n) for n in row.split()[1:3])
+
+
+def upcall_line(q):
+    """VM0's hsm-upcall row: (total count, the row)."""
+    row = cmd(q, "busybox grep hsm-upcall /proc/interrupts").strip()
+    return upcall_count(row), row
+
+
 def run(log):
     q = Qemu(log, qemu_argv(), dict(os.environ))
     try:
@@ -127,6 +147,15 @@ def run(log):
         for vm in (0, 1):
             # No ^: a hypervisor line can land inside a guest's line.
             assert re.search(rf"\[hv\] SVM: VM{vm} SIPI vCPU1 at 0x", q.transcript), vm
+        # HSM-007/AMD: the Service VM's HSM loads (HC_VERSION's major
+        # matches), finds its upcall line in the DSDT (the event fd needs
+        # it) and queries through VMMCALL.
+        q.focus(0)
+        cmd(q, "busybox insmod /lib/hsm.ko")
+        assert re.search(r"^hsm ", cmd(q, "cat /proc/modules"), re.M), "hsm not loaded"
+        ev = cmd(q, "/hsm_test 0 evfd").strip()
+        assert ev == "HSM: vm0 evfd range -22 none -22 set 0 again -16 other -1 drop 0", ev
+        up0, _ = upcall_line(q)
         # Linux's reboot writes the FADT's RESET_REG (port 0xCF9): VM1
         # stops, VM0 keeps running.
         q.focus(1)
@@ -135,6 +164,10 @@ def run(log):
         topology(q, "halted")
         q.focus(0)
         assert "hv.vm=0" in cmd(q, "cat /proc/cmdline").split()
+        # VM1's reset posted a lifeline event: an edge on VM0's GSI 23.
+        up1, row = upcall_line(q)
+        assert up1 > up0, (up0, row)
+        print(f"VM0: hsm loaded; upcalls {up0} -> {up1} on VM1's reset", flush=True)
         assert not re.search(r"Kernel panic|\[hv\] BUG|parked|EXCEPTION", q.transcript), \
             "failure in log"
         print("x86 Linux PASS", flush=True)

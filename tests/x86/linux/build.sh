@@ -4,7 +4,8 @@
 # by sha256 in tests/x86-linux-gate.sha256 for make test-x86-linux):
 #   $OUT/bzImage           x86_64 kernel (x86_64_defconfig + x86-linux.config)
 #   $OUT/initramfs.cpio.gz static x86_64 busybox, /init starts a shell,
-#                          /lib/hcver.ko (XL-020's hypercall privilege probe)
+#                          /lib/hcver.ko (XL-020's hypercall privilege probe),
+#                          /lib/hsm.ko and /hsm_test (guest/hsm, HSM-007/AMD)
 # The arm64 kernel tree is configured in place, so it builds from a clean
 # copy under $OUT (Kbuild refuses O= on a configured tree); busybox builds
 # from its committed tree. objtool needs libelf headers on the build host;
@@ -33,6 +34,9 @@ cp "$k/arch/x86/boot/bzImage" "$OUT/bzImage"
 # Out-of-tree module from a copy: Kbuild writes its objects next to the source.
 rm -rf "$OUT/hcver" && cp -r "$here/hcver" "$OUT/hcver"
 make -C "$OUT/linux-src" O="$k" ARCH=x86_64 M="$OUT/hcver" modules
+h="$here/../../../guest/hsm"
+rm -rf "$OUT/hsm" && mkdir "$OUT/hsm" && cp "$h/hsm.c" "$h/hsm_hc.h" "$h/hsm_uapi.h" "$h/Makefile" "$OUT/hsm/"
+make -C "$OUT/linux-src" O="$k" ARCH=x86_64 M="$OUT/hsm" modules
 
 b="$OUT/busybox-src"                # the committed tree: the checkout may be configured or CRLF
 if [ ! -d "$b" ]; then
@@ -48,11 +52,14 @@ rm -rf "$r"
 mkdir -p "$r/bin" "$r/dev" "$r/proc" "$r/sys" "$r/lib"
 cp "$b/busybox" "$r/bin/busybox"
 cp "$OUT/hcver/hcver.ko" "$r/lib/hcver.ko"
+cp "$OUT/hsm/hsm.ko" "$r/lib/hsm.ko"
+${CC:-cc} -static -O2 -s -I"$h" -o "$r/hsm_test" "$h/hsm_test.c"
 for a in sh ls cat echo mount uname nproc; do ln -s busybox "$r/bin/$a"; done
 cat > "$r/init" <<'INIT'
 #!/bin/sh
 mount -t proc proc /proc
 mount -t sysfs sysfs /sys
+mount -t devtmpfs devtmpfs /dev
 echo "x86 guest up: $(nproc) cpu"
 exec /bin/sh
 INIT

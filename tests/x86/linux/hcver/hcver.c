@@ -5,8 +5,9 @@
  * VM, and HC_VM_QUERY of VM2, which only the Service VM may ask about
  * another VM. ADR-0034: RAX = number in, status out; RDI = a1 in, value out.
  * A test tool, not part of the HSM (HSM-007/AMD wraps the same instruction).
- * shortcut: the gate's only kernel-mode caller until then; drop it once the
- * x86 HSM loads in the gate and reports HC_VERSION itself.
+ * shortcut: the hsm module now covers VM0's half; this stays as the only
+ * non-Service witness of HC_EPERM -- drop it once a gate checks EPERM from
+ * a VM other than the Service VM some other way.
  */
 #include <linux/module.h>
 #include <linux/printk.h>
