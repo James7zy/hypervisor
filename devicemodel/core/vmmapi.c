@@ -25,6 +25,7 @@ int vm_open(struct vmctx *ctx, unsigned int vmid, unsigned int *ver)
     rc = hsm_ioctl(ctx, HV_HSM_IOCTL_VERSION, ver);
     if (rc == 0 && (*ver >> 16) != DM_ABI_MAJOR)
         rc = -EPROTONOSUPPORT;
+    ctx->abi_minor = *ver & 0xFFFFU;
     if (rc != 0)
         vm_close(ctx);
     return rc;
@@ -153,14 +154,23 @@ int vm_attach_ioreq_client(struct vmctx *ctx)
     return hsm_ioctl(ctx, HV_HSM_IOCTL_IO_REQ_ATTACH, &ctx->vmid);
 }
 
+/* ADR-0035 rule 1: an HSM before 1.3 has only the 32-byte calls, and all
+ * its requests are MMIO -- the type it cannot report is set here, as 0
+ * would read as a port. */
 int vm_wait_ioreq(struct vmctx *ctx, struct hv_hsm_io_req *req)
 {
-    return hsm_ioctl(ctx, HV_HSM_IOCTL_IO_REQ_WAIT, req);
+    if (ctx->abi_minor >= 3U)
+        return hsm_ioctl(ctx, HV_HSM_IOCTL_IO_REQ_WAIT, req);
+    req->type = HV_HSM_IO_TYPE_MMIO;
+    req->reserved = 0;
+    return hsm_ioctl(ctx, HV_HSM_IOCTL_IO_REQ_WAIT_V10, req);
 }
 
 int vm_notify_request_done(struct vmctx *ctx, const struct hv_hsm_io_req *req)
 {
-    return hsm_ioctl(ctx, HV_HSM_IOCTL_IO_REQ_COMPLETE, (void *)req);
+    return hsm_ioctl(ctx, ctx->abi_minor >= 3U ? HV_HSM_IOCTL_IO_REQ_COMPLETE
+                                               : HV_HSM_IOCTL_IO_REQ_COMPLETE_V10,
+                     (void *)req);
 }
 
 int vm_destroy_ioreq_client(struct vmctx *ctx, unsigned long long *handled)

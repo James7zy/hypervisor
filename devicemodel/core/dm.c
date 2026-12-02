@@ -8,19 +8,23 @@
 #include <unistd.h>
 #include "dm.h"
 #include "mem.h"
+#include "inout.h"
 
 int dm_emulate_mmio(struct vmctx *ctx, struct hv_hsm_io_req *req)
 {
     static unsigned int logged;     /* a guest can miss as often as it likes */
     int rd = req->dir == HV_HSM_IO_DIR_READ;
+    int pio = req->type == HV_HSM_IO_TYPE_PORTIO;
+    int rc = pio ? emulate_inout(ctx, req)
+                 : req->type == HV_HSM_IO_TYPE_MMIO ? emulate_mem(ctx, req) : -1;
 
-    if (emulate_mem(ctx, req) == 0)
+    if (rc == 0)
         return 0;
     if (rd)
         req->value = req->size >= 8 ? ~0ULL : (1ULL << (8 * req->size)) - 1;
     if (logged < DM_MISS_LOG_MAX)
-        printf("dm: vm%u unhandled %s 0x%llx size %llu%s\n", ctx->vmid,
-               rd ? "read" : "write", req->addr, req->size,
+        printf("dm: vm%u unhandled %s %s0x%llx size %llu%s\n", ctx->vmid,
+               rd ? "read" : "write", pio ? "port " : "", req->addr, req->size,
                ++logged == DM_MISS_LOG_MAX ? " (further misses not logged)" : "");
     return -1;
 }

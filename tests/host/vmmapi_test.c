@@ -2,6 +2,7 @@
 /* XL-017: paddr_guest2host bounds. Guest-controlled (gpa, len) pairs from
  * virtqueues must never resolve outside the mapped guest RAM. */
 #include <errno.h>
+#include <stdarg.h>
 #include <stdint.h>
 #include <string.h>
 #include "host_test.h"
@@ -14,8 +15,50 @@ int tests_failed;
 
 static uint8_t ram[0x4000];
 
+/* DM-012/AMD: the HSM, faked at the ioctl call -- what was asked for and
+ * how many bytes the request had (a 1.2 HSM writes only 32). */
+static unsigned long last_cmd;
+
+int ioctl(int fd, unsigned long cmd, ...)
+{
+    va_list ap;
+    struct hv_hsm_io_req *r;
+
+    (void)fd;
+    va_start(ap, cmd);
+    r = va_arg(ap, struct hv_hsm_io_req *);
+    va_end(ap);
+    last_cmd = cmd;
+    if (cmd == HV_HSM_IOCTL_IO_REQ_WAIT_V10 || cmd == HV_HSM_IOCTL_IO_REQ_WAIT)
+        memset(r, 0, _IOC_SIZE(cmd));           /* a 32-byte one leaves type alone */
+    return 0;
+}
+
+/* ADR-0035 rule 1: a 1.3 DM on a 1.2 HSM uses the 32-byte calls and sees
+ * MMIO requests; on a 1.3 HSM the 40-byte ones, type as the HSM wrote it. */
+static void test_abi_fallback(void)
+{
+    struct vmctx ctx = { .fd = 3, .abi_minor = 2 };
+    struct hv_hsm_io_req r;
+
+    memset(&r, 0xA5, sizeof(r));
+    TEST_ASSERT(vm_wait_ioreq(&ctx, &r) == 0 && last_cmd == HV_HSM_IOCTL_IO_REQ_WAIT_V10);
+    TEST_ASSERT(r.type == HV_HSM_IO_TYPE_MMIO && r.reserved == 0 && r.addr == 0);
+    TEST_ASSERT(vm_notify_request_done(&ctx, &r) == 0 &&
+                last_cmd == HV_HSM_IOCTL_IO_REQ_COMPLETE_V10);
+    ctx.abi_minor = 3;
+    memset(&r, 0xA5, sizeof(r));
+    TEST_ASSERT(vm_wait_ioreq(&ctx, &r) == 0 && last_cmd == HV_HSM_IOCTL_IO_REQ_WAIT);
+    TEST_ASSERT(r.type == HV_HSM_IO_TYPE_PORTIO);
+    TEST_ASSERT(vm_notify_request_done(&ctx, &r) == 0 &&
+                last_cmd == HV_HSM_IOCTL_IO_REQ_COMPLETE);
+    TEST_ASSERT(_IOC_SIZE(HV_HSM_IOCTL_IO_REQ_WAIT_V10) == 32 &&
+                _IOC_NR(HV_HSM_IOCTL_IO_REQ_WAIT_V10) == _IOC_NR(HV_HSM_IOCTL_IO_REQ_WAIT));
+}
+
 int main(void)
 {
+    test_abi_fallback();
     struct vmctx ctx = { .fd = -1, .vmid = 1 };
 
     /* Nothing mapped: every lookup fails. */
