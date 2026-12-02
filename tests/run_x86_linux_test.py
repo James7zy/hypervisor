@@ -155,6 +155,14 @@ def run(log):
         assert re.search(r"^hsm ", cmd(q, "cat /proc/modules"), re.M), "hsm not loaded"
         ev = cmd(q, "/hsm_test 0 evfd").strip()
         assert ev == "HSM: vm0 evfd range -22 none -22 set 0 again -16 other -1 drop 0", ev
+        # DM-004/AMD: the HSM's default checks (as on arm64) end by starting
+        # the io_req consumer on VM1's io_req page, which the Service VM
+        # now reaches at BOARD_IO_REQ_IPA; nothing is forwarded on x86 yet.
+        out = cmd(q, "/hsm_test 0").strip()
+        assert out == ("HSM: vm0 version 1.2\nHSM: vm0 query self ok\n"
+                       "HSM: vm0 query peer ok\nHSM: vm0 pause/resume ok\n"
+                       "HSM: vm0 negative ok\nHSM: vm0 io_req start"), out
+        assert cmd(q, "/hsm_test 0 stop").strip() == "HSM: vm0 io_req handled 0"
         up0, _ = upcall_line(q)
         # Linux's reboot writes the FADT's RESET_REG (port 0xCF9): VM1
         # stops, VM0 keeps running.
