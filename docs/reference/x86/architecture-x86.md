@@ -366,6 +366,8 @@ flowchart TD
 > `dm/console.c`。若 x86 guest 仍看 PL011，可复用其设备语义；若改成 16550，就要
 > 实现另一套寄存器模型。HV-053 片 A（2026-12-02）：x86 选了 16550（`CONFIG_VUART_NS16550`），与 PL011 共用
 > 后端；guest 的端口 I/O 经 SVM IOIO 退出分发到每个 VM 的 PIO 总线（`common/io/mmio.c`，ADR-0006 HV-053 修订）。
+> HV-053 片 B：设备 GPA 上的 NPF 经取指（`arch/x86/common/guest_fetch.c`，guest 四级页表）与解码
+> （`arch/x86/common/instr_emul.c`，移植 ACRN，只留 MOV / MOVZX / MOVSX / STOS）后分发到 MMIO 总线。
 
 ---
 
