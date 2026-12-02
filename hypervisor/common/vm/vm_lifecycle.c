@@ -7,6 +7,7 @@
 #include <cpu.h>
 #include <io_req.h>
 #include <vuart.h>
+#include <virq.h>
 
 void vm_lc_lock(struct vm *m)
 {
@@ -50,6 +51,15 @@ static void vcpus_off(struct vm *m)
     }
 }
 
+/* DM-006/AMD: the device model's lines go with the guest. A level line
+ * left high -- the guest reset, or the DM died, before lowering it -- would
+ * fire again at every EOI of the next guest on this slot. */
+static void dm_lines_off(struct vm *m)
+{
+    for (u32 i = 0; i < (u32)VIRQ_MAX; i++)
+        (void)virq_release(m, i, VIRQ_SRC_DM);
+}
+
 int vm_create(struct vm *m, const struct vm_config *cfg)
 {
     int rc = VM_LC_EINVAL;
@@ -65,6 +75,7 @@ int vm_create(struct vm *m, const struct vm_config *cfg)
         } else {
             vcpu_arch_reset(&m->vcpu[0], cfg);
             vuart_reset(m);         /* DM-011: nothing typed while EMPTY */
+            dm_lines_off(m);
             m->lc = VM_LC_CREATED;
             rc = VM_LC_OK;
         }
@@ -115,6 +126,7 @@ int vm_reset(struct vm *m)
         vcpus_off(m);
         vcpu_arch_reset(&m->vcpu[0], m->config);
         vuart_reset(m);                 /* the rebooted guest starts clean */
+        dm_lines_off(m);
         (void)vm_resume(m);             /* pause bit only: nothing is queued */
         m->lc = VM_LC_CREATED;
     }
@@ -135,6 +147,7 @@ int vm_destroy(struct vm *m)
             vcpu_arch_destroy(&m->vcpu[i]);
         vcpus_off(m);
         vuart_reset(m);                 /* no stale mask to pulse an EMPTY VM */
+        dm_lines_off(m);
         (void)vm_resume(m);
         m->lc = VM_LC_EMPTY;
     }
