@@ -26,6 +26,7 @@
 #include "../common/guest_fetch.h"
 #include "../common/vlapic.h"
 #include "../common/vioapic.h"
+#include "../common/pio_fwd.h"
 #include "../guest/x86_boot.h"
 
 _Static_assert(X86_BOOT_GSI_MAX == VIOAPIC_PINS, "the DSDT's GSIs are the vIOAPIC's pins");
@@ -667,8 +668,8 @@ static void do_hlt(struct vcpu *v, u8 *vb)
  * handler fails, acts as an empty ISA bus: reads all ones, writes dropped
  * (ACRN's pio_default_read / write). A 4-byte IN zero-extends into RAX in
  * every mode: 64-bit mode requires it, elsewhere bits 63:32 are not visible.
- * ponytail: nothing goes to a device model; add io_req forwarding of a
- * post-launched VM's unclaimed ports when AMD-DM takes port I/O.
+ * DM-012/AMD: a DM-launched VM's unclaimed port goes to its device model
+ * instead (common/pio_fwd.c); a static VM has none, so its ports stay empty.
  */
 static void do_ioio(struct vcpu *v, u8 *vb)
 {
@@ -686,16 +687,18 @@ static void do_ioio(struct vcpu *v, u8 *vb)
         return;
     }
     u64 mask = (1ULL << (acc.size * 8U)) - 1U;
-    u64 rax = V64(vb, VMCB_RAX);
 
-    if (acc.is_write)
-        acc.data = rax & mask;
-    if (pio_bus_dispatch(v->owner, &acc) != 0)
-        acc.data = mask;                                /* unclaimed: all ones */
-    if (!acc.is_write)                                  /* a 4-byte IN zero-extends into RAX */
-        V64(vb, VMCB_RAX) = acc.size == 4U ? acc.data & mask
-                                           : (rax & ~mask) | (acc.data & mask);
+    /* Past the instruction before anything can block the vCPU on it. */
     rip_to(vb, V64(vb, VMCB_EXITINFO2));
+    if (acc.is_write)
+        acc.data = V64(vb, VMCB_RAX) & mask;
+    if (pio_bus_dispatch(v->owner, &acc) != 0) {
+        if (x86_pio_forward(v, &acc))
+            return;                                     /* RAX waits for the DM */
+        acc.data = mask;                                /* unclaimed: all ones */
+    }
+    if (!acc.is_write)
+        V64(vb, VMCB_RAX) = x86_pio_in_rax(V64(vb, VMCB_RAX), acc.size, acc.data);
 }
 
 /*
@@ -1098,12 +1101,20 @@ void vm_arch_devices_init(void)
 
 /* A device model's answer (HC_IO_REQ_DONE, on the Service VM's pCPU): the
  * arm64 shape. Nothing can fail here -- the decode was checked at the exit.
- * x86 forwards nothing yet (AMD-DM), so io_wait is never active today. */
+ * Port I/O (DM-012/AMD) only; MMIO is not forwarded yet (DM-006/AMD). */
 void vcpu_arch_io_complete(struct vcpu *v, u64 value)
 {
+    u8 *vb = v->arch.vmcb;
+    u32 size;
+
     if (!v->io_wait.active)
         return;
-    (void)mmio_finish(v, v->arch.vmcb, value);
+    if ((size = x86_pio_take(v)) != 0U) {
+        if (!v->io_wait.is_write)
+            V64(vb, VMCB_RAX) = x86_pio_in_rax(V64(vb, VMCB_RAX), size, value);
+    } else {
+        (void)mmio_finish(v, vb, value);
+    }
     v->io_wait.active = false;
 }
 
