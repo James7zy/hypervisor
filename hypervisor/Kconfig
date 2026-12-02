@@ -8,7 +8,7 @@ choice
 config ARCH_ARM64
     bool "ARM64 (AArch64)"
 config ARCH_X86
-    bool "x86-64 (link-check stub only, not runnable)"
+    bool "x86-64 (boots on QEMU pc; no vCPU backend yet)"
 endchoice
 
 source "hypervisor/arch/arm64/Kconfig"
