@@ -161,9 +161,10 @@ def run(log):
         assert ev == "HSM: vm0 evfd range -22 none -22 set 0 again -16 other -1 drop 0", ev
         # DM-004/AMD: the HSM's default checks (as on arm64) end by starting
         # the io_req consumer on VM1's io_req page, which the Service VM
-        # now reaches at BOARD_IO_REQ_IPA; nothing is forwarded on x86 yet.
+        # now reaches at BOARD_IO_REQ_IPA; VM1 is static, so none of its
+        # ports is forwarded (DM-012/AMD forwards a DM-launched VM's).
         out = cmd(q, "/hsm_test 0").strip()
-        assert out == ("HSM: vm0 version 1.2\nHSM: vm0 query self ok\n"
+        assert out == ("HSM: vm0 version 1.3\nHSM: vm0 query self ok\n"
                        "HSM: vm0 query peer ok\nHSM: vm0 pause/resume ok\n"
                        "HSM: vm0 negative ok\nHSM: vm0 io_req start"), out
         assert cmd(q, "/hsm_test 0 stop").strip() == "HSM: vm0 io_req handled 0"
@@ -180,6 +181,7 @@ def run(log):
         up1, row = upcall_line(q)
         assert up1 > up0, (up0, row)
         print(f"VM0: hsm loaded; upcalls {up0} -> {up1} on VM1's reset", flush=True)
+        up2, _ = upcall_line(q)
         # DM-002/AMD: VM0's DM boots Linux in the post-launched VM2 -- the
         # same bzImage and the image's initramfs without /guest, laid out
         # by x86_boot_build in the DM's 128 MB -- at the kernel's 16 MB, and
@@ -194,6 +196,14 @@ def run(log):
         assert not re.search(FORBIDDEN, vm2), "VM2's kernel log"
         assert re.search(r"root bus resource \[mem 0xc0000000-0xfebfffff window\]", vm2), \
             "VM2's PCI0 window"
+        # DM-012/AMD: VM2's ports the hypervisor does not claim reach the DM
+        # as io_reqs (each an upcall edge on VM0's GSI 23): Linux finds
+        # configuration mechanism #1 at CF8 / CFC and the DM's host bridge.
+        assert "PCI: Using configuration type 1 for base access" in vm2, "VM2's CF8 probe"
+        assert re.search(r"pci 0000:00:00\.0: \[1275:1275\] type 00 class 0x060000", vm2), \
+            "VM2's host bridge"
+        up3, row = upcall_line(q)
+        assert up3 > up2, (up2, row)
         # Its power-off writes SLP_TYP 5 to SLEEP_CONTROL_REG: the hypervisor
         # stops it, the DM sees GUEST_OFF, destroys it and exits 0 -- the
         # shell that started the DM waits for it.
@@ -207,6 +217,9 @@ def run(log):
                          r"ramdisk \d+ bytes$", dm, re.M), dm
         assert "dm: vm2 powered off" in dm and "dm: vm2 destroyed" in dm, dm
         assert dm.startswith("rc=0\n"), dm
+        # Only CF8-CFF is forwarded, and the DM claims all of it.
+        io = re.search(r"^dm: vm2 stopped, io_req (\d+) unhandled 0 hsm (\d+)$", dm, re.M)
+        assert io and int(io.group(1)) > 0 and io.group(2) == io.group(1), dm
         # The DM's own stop: a second VM2 in the slot, SIGINT while it runs.
         cmd(q, "hyper-dm --vmid 2 --kernel /guest/bzImage --ramdisk /guest/initramfs.cpio.gz "
                "> /tmp/dm2.log 2>&1 & echo $! > /tmp/dm2.pid")
@@ -214,8 +227,9 @@ def run(log):
         dm = cmd(q, "p=$(cat /tmp/dm2.pid); kill -INT $p; wait $p; echo rc=$?; cat /tmp/dm2.log", 30)
         assert dm.startswith("rc=0\n") and "dm: vm2 started" in dm and "dm: vm2 destroyed" in dm, dm
         topology(q, "halted")            # not running; "destroyed" above is the real check
-        print("VM0: the DM booted VM2 to its /init; its power-off ended it; "
-              "a second one stopped on SIGINT", flush=True)
+        print(f"VM0: the DM booted VM2 to its /init (PCI host bridge over CF8/CFC; "
+              f"io_req {io.group(1)}, upcalls {up2} -> {up3}); "
+              "its power-off ended it; a second one stopped on SIGINT", flush=True)
         assert not re.search(r"Kernel panic|\[hv\] BUG|parked|EXCEPTION", q.transcript), \
             "failure in log"
         print("x86 Linux PASS", flush=True)

@@ -58,6 +58,21 @@ hypervisor 服务共存的场景之前处理。
 3. **公共契约不出现架构术语**：hypercall 头、HSM uapi 头与本 ADR 不用任何中断控制器或调用约定特有的
    词（清单即 `check-arch-boundary.sh` 的 gic-terms 规则）。通用代码由该脚本守住；uapi 头的注释靠评审守住。
 
+> **2026-12-02 修订（DM-012/AMD，[H-267](https://linear.app/jamestam/issue/H-267)）：ABI 1.3，端口 I/O 请求。**
+> 判断依据是规则 1，不是规则 2 的“改 io_req 布局”：
+>
+> - io_req 新出现的类型值 `ACRN_IOREQ_TYPE_PORTIO`（0）本来就在 v1 号段里保留着；
+> - `acrn_pio_request` 的 address、size、value 与 MMIO 请求同偏移，页、槽、状态字都不变；
+> - HSM uapi 的 `hv_hsm_io_req` 在尾部追加 `type`、`reserved`（32 → 40 字节），WAIT、COMPLETE 的 size 跟着变大。
+>
+> 旧的 32 字节 ioctl 号继续服务。两个方向的兼容：
+>
+> - **旧 DM、新 HSM**：1.2 的 DM 收到端口请求时，会把它当作 64 KB 以下的 MMIO 地址处理，那里没有映射，结果是空总线。所以 x86 DM 要求 HSM minor ≥ 3 才拉起 VM。
+> - **新 DM、旧 HSM**：HSM 报告 minor < 3 时，DM 改用 32 字节调用，并把请求的 type 置为 MMIO。
+> hypervisor 只给 DM 拉起的 x86 VM 发端口请求，arm64 不发。
+> 三处版本期望（host、SVM hcall 场景、两个 Linux gate）一起改到 1.3。
+> 细节见 [DM-012/AMD spec](../superpowers/specs/2026-12-02-dm012amd-x86-pci-conf1-design.md)。
+
 ## Considered Options
 
 - **一个版本号覆盖三块契约（选中）**：三块总是一起演进（新调用通常配一个新 ioctl），分开计数只会多出

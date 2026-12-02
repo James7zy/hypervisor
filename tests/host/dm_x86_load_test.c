@@ -112,8 +112,9 @@ int main(void)
     TEST_ASSERT(get(GUEST_BOOT_PARAMS + 0x218, 4) == GUEST_INITRD &&
                 get(GUEST_BOOT_PARAMS + 0x21C, 4) == 0x1234);
     TEST_ASSERT(get(GUEST_BOOT_PARAMS + 0x228, 4) == GUEST_CMDLINE);
-    TEST_ASSERT(strcmp(cl, X86_BOOT_LINUX_CMDLINE " tsc_early_khz=2504341 hv.vm=2") == 0);
+    TEST_ASSERT(strcmp(cl, X86_BOOT_PCI_CMDLINE " tsc_early_khz=2504341 hv.vm=2") == 0);
     TEST_ASSERT(strstr(cl, " reboot=acpi ") != NULL);
+    TEST_ASSERT(strstr(cl, "pci=off") == NULL);     /* DM-012/AMD: PCI behind CF8 / CFC */
     /* --bootargs replaces the line; no ramdisk: none in boot_params. */
     TEST_ASSERT(load(NULL, "quiet", &klen, &rlen, &span) == 0 && rlen == 0);
     TEST_ASSERT(strncmp(cl, "quiet tsc_early_khz=", 20) == 0);

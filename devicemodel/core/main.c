@@ -13,6 +13,9 @@
 #include "virtio_net.h"
 #include "launch.h"
 #include "guest_layout.h"
+#ifndef GUEST_VIRTIO_BASE
+#include "pci_conf1.h"
+#endif
 
 /* DM-007: VM1's second virtio-mmio slot (its device tree carries the node). */
 #define VCON_IPA  0x0b000200ULL
@@ -44,7 +47,7 @@ int main(int argc, char **argv)
     long vmid;
     int rc;
 
-    int test_dev = 0, vcon = 0, hold = 0, launch = 0;
+    int test_dev = 0, vcon = 0, hold = 0, launch = 0, pci = 0;
     const char *kernel = NULL, *ramdisk = NULL, *bootargs = NULL, *vblk = NULL, *vnet = NULL;
 
     if (argc < 3 || strcmp(argv[1], "--vmid") != 0)
@@ -105,6 +108,21 @@ int main(int argc, char **argv)
         fprintf(stderr, "dm: vm%ld: no virtio transport on this architecture yet\n", vmid);
         vm_close(&ctx);
         return 1;
+    }
+    /* DM-012/AMD: the guest reaches PCI through ports, which come to us as
+     * typed requests from ABI 1.3 on. */
+    if (kernel != NULL) {
+        if ((ver & 0xFFFFU) < 3U)
+            rc = -ENOSYS;
+        else
+            rc = x86_pci_init(&ctx);
+        if (rc != 0) {
+            fprintf(stderr, "dm: vm%ld PCI: %s\n", vmid,
+                    rc == -ENOSYS ? "port I/O needs HSM ABI 1.3" : strerror(-rc));
+            vm_close(&ctx);
+            return 1;
+        }
+        pci = 1;
     }
 #endif
     if (kernel != NULL) {
@@ -167,7 +185,7 @@ int main(int argc, char **argv)
             }
         }
 #endif
-        int devices = vcon || vblk != NULL || vnet != NULL;
+        int devices = vcon || vblk != NULL || vnet != NULL || pci;
         rc = launch_boot(&ctx, kernel, ramdisk, bootargs, devices ? &st : NULL, &stop_requested);
         if (vcon) {
             unsigned long long tx, rx, dropped;

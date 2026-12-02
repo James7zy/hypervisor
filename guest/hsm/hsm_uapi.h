@@ -88,15 +88,28 @@ struct hv_hsm_vm_event_fd {
 struct hv_hsm_io_req {
     unsigned int       slot;
     unsigned int       dir;     /* HV_HSM_IO_DIR_* */
-    unsigned long long addr;
+    unsigned long long addr;    /* a guest-physical address, or a port */
     unsigned long long size;
     unsigned long long value;
+    /* ABI 1.3 (DM-012/AMD): appended, so WAIT / COMPLETE grew. */
+    unsigned int       type;    /* HV_HSM_IO_TYPE_* */
+    unsigned int       reserved;
 };
 #define HV_HSM_IO_DIR_READ        0U
 #define HV_HSM_IO_DIR_WRITE       1U
+#define HV_HSM_IO_TYPE_PORTIO     0U   /* ACRN_IOREQ_TYPE_* */
+#define HV_HSM_IO_TYPE_MMIO       1U
 #define HV_HSM_IOCTL_IO_REQ_ATTACH   _IOW(HV_HSM_IOCTL_MAGIC, 12, unsigned int)
 #define HV_HSM_IOCTL_IO_REQ_WAIT     _IOR(HV_HSM_IOCTL_MAGIC, 13, struct hv_hsm_io_req)
 #define HV_HSM_IOCTL_IO_REQ_COMPLETE _IOW(HV_HSM_IOCTL_MAGIC, 14, struct hv_hsm_io_req)
+/* ABI 1.0-1.2: the same calls with the 32-byte request (no type), still
+ * served; such a DM sees a port as an MMIO address below 64 KB, which no
+ * DM maps, so it answers as an empty bus. */
+#define HV_HSM_IO_REQ_SIZE_V10       32U
+#define HV_HSM_IOCTL_IO_REQ_WAIT_V10 \
+    _IOC(_IOC_READ, HV_HSM_IOCTL_MAGIC, 13, HV_HSM_IO_REQ_SIZE_V10)
+#define HV_HSM_IOCTL_IO_REQ_COMPLETE_V10 \
+    _IOC(_IOC_WRITE, HV_HSM_IOCTL_MAGIC, 14, HV_HSM_IO_REQ_SIZE_V10)
 
 /* HSM-004: dynamic second-stage mapping maintenance. MEM_REGION maps/unmaps one 4 KB page
  * the module owns (MAP fills it with `pattern` first); the hypervisor
