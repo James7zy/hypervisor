@@ -3,6 +3,7 @@
 #include "host_test.h"
 
 void *memset(void *dst, int c, size_t n);
+void *memcpy(void *dst, const void *src, size_t n);
 
 void test_string(void)
 {
@@ -32,4 +33,11 @@ void test_string(void)
     /* 非零起点：只写 [buf+8, buf+16)，两侧不碰（buf[16] 属于后半哨兵区） */
     memset(buf + 8, 0x77, 8);
     TEST_ASSERT(buf[7] == 0xAA && buf[8] == 0x77 && buf[15] == 0x77 && buf[16] == 0x55);
+
+    /* memcpy：只写 [dst, dst+n)，按字节顺序拷 */
+    unsigned char src[4] = { 1, 2, 3, 4 };
+
+    TEST_ASSERT(memcpy(buf + 20, src, 0) == buf + 20 && buf[20] == 0x55);
+    TEST_ASSERT(memcpy(buf + 20, src, 4) == buf + 20);
+    TEST_ASSERT(buf[19] == 0x55 && buf[20] == 1 && buf[23] == 4 && buf[24] == 0x55);
 }

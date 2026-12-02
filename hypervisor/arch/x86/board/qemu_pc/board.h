@@ -5,9 +5,11 @@
 /*
  * QEMU pc. The console is real (COM1). The test-guest ("SVM") range is
  * real since HV-052: GPA 16 MB, at HPA 16 MB (VM0) and 0x40200000 (VM1),
- * clear of the hypervisor image at 1 MB. The Linux layout and the rest
- * are placeholders for the BOARD_* macros common/vm/vm_configs.c reads,
- * until HV-054 defines an x86 Linux VM.
+ * clear of the hypervisor image at 1 MB. The Linux VMs (HV-054): 256 MB
+ * at GPA 0, at HPA 1 GB (VM0) and 2 GB (VM1), entry at the kernel's
+ * 16 MB load address and RSI = boot_params (arch/x86/guest/x86_boot.h,
+ * which also fixes where the images are staged). The rest are
+ * placeholders for the BOARD_* macros common/vm/vm_configs.c reads.
  */
 #define BOARD_UART_BASE        0x000003F8UL   /* COM1 I/O port */
 #define BOARD_PL011_IRQ        4U             /* COM1 IRQ */
@@ -24,9 +26,9 @@
 #define BOARD_LINUX_RAM_SIZE   0x10000000UL
 #define BOARD_SERVICE_RAM_SIZE 0x10000000UL   /* ADR-0038 placeholders */
 #define BOARD_DM_VM_RAM_SIZE   0x08000000UL
-#define BOARD_LINUX_IMAGE_PA   0x40100000UL
-#define BOARD_LINUX_DTB_IPA    0x00000000UL
+#define BOARD_LINUX_IMAGE_PA   0x41000000UL
+#define BOARD_LINUX_DTB_IPA    0x00010000UL   /* boot_params */
 #define BOARD_LINUX2_RAM_PA    0x80000000UL
-#define BOARD_LINUX2_IMAGE_PA  0x80100000UL
+#define BOARD_LINUX2_IMAGE_PA  0x81000000UL
 
 #endif /* BOARD_X86_QEMU_PC_H */

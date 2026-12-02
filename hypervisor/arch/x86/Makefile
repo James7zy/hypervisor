@@ -22,6 +22,7 @@ arch-objs := \
     arch/x86/common/guest_fetch.o \
     arch/x86/common/vlapic.o \
     arch/x86/common/vioapic.o \
+    arch/x86/guest/x86_boot.o \
     arch/x86/$(X86)/svm.o \
     arch/x86/$(X86)/npt.o \
     arch/x86/$(X86)/svm_run.o \

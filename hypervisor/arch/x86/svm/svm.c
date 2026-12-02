@@ -24,6 +24,7 @@
 #include "../common/guest_fetch.h"
 #include "../common/vlapic.h"
 #include "../common/vioapic.h"
+#include "../guest/x86_boot.h"
 #ifdef CONFIG_X86_MMIO_TESTDEV
 #include "mmio_testdev.h"
 #endif
@@ -202,6 +203,29 @@ int vm_arch_create(struct vm *m)
     for (u32 i = 0; i < (u32)NR_VMS; i++)
         if (&vm_configs[i] != cfg && vm_configs[i].arch.vmid == cfg->arch.vmid)
             return -1;
+    /* A Linux VM (HV-054): lay out its boot from the images QEMU's loader
+     * staged in its RAM (identity-mapped, so ram_pa is a host pointer).
+     * shortcut: vm_reset does not rebuild, and a VM re-created after
+     * hc_vm_destroy rebuilds from RAM its last run wrote (bounded, it only
+     * spoils its own boot); HV-054 L3 decides how a Linux VM restarts. */
+    if (cfg->load_order == VM_LOAD_STATIC && cfg->arch.bootinfo_ipa != 0U) {
+        /* shortcut: one command line and one vCPU for every Linux VM; move
+         * them into vm_config_arch when two VMs differ (AP start: L2). */
+        const struct x86_boot_cfg bc = {
+            .ram_size = cfg->mem_size, .bzimage_gpa = X86_BOOT_BZIMAGE_GPA,
+            .initrd_gpa = X86_BOOT_INITRD_GPA, .initrd_size = X86_BOOT_INITRD_MAX,
+            .ncpus = 1, .tsc_khz = cpu_arch_timer_freq() / 1000U,
+            .cmdline = "console=ttyS0 earlyprintk=serial,ttyS0,115200 tsc=reliable pci=off",
+        };
+        int b = cfg->mem_base != 0U || cfg->entry != X86_BOOT_KERNEL_GPA ||
+                cfg->arch.bootinfo_ipa != X86_BOOT_PARAMS_GPA ? -4 :
+                x86_boot_build((u8 *)cfg->ram_pa, &bc);
+
+        if (b != 0) {
+            printk("[hv] SVM: VM%u: no Linux to boot (%d)\n", (unsigned)m->id, b);
+            return -1;
+        }
+    }
     spin_lock(&npt_lock);
     if (!npt_pool_ready)
         npt_pool_ready = pg_pool_init(&npt_pool, npt_mem, PG_POOL_PAGES) == 0;
@@ -328,6 +352,10 @@ void vcpu_arch_reset(struct vcpu *v, const struct vm_config *cfg)
     seg(vb, VMCB_GS, 0x18, 0x0C93, 0xFFFFFFFFU, 0);
     seg(vb, VMCB_LDTR, 0, 0x0082, 0, 0);
     seg(vb, VMCB_TR, 0, 0x008B, 0x67, 0);
+    /* ponytail: no GDT behind the flat selectors. boot.rst asks for one
+     * with 0x10 / 0x18; Linux's 32-bit entry loads its own before reloading
+     * a segment, and so does every test guest. Give it a GDT in guest RAM
+     * if another loader target reloads a segment first. */
     seg(vb, VMCB_GDTR, 0, 0, 0, 0);
     seg(vb, VMCB_IDTR, 0, 0, 0, 0);
     V64(vb, VMCB_EFER) = EFER_SVME;                     /* VMRUN requires it */
@@ -417,6 +445,11 @@ static void park(struct vcpu *v, u8 *vb, u64 code)
     (void)vcpu_state_step(&v->state, VCPU_EV_OFF);
 }
 
+/* MCE, MTRR, MCA: their MSRs are not emulated, and Linux treats a #GP on
+ * the machine-check ones as fatal ("MCA architectural violation"). */
+#define CPUID_NO_MSRS ((1U << 7) | (1U << 12) | (1U << 14))
+#define MSR_K8_INT_PENDING_MSG 0xC0010055U
+
 static void do_cpuid(struct vcpu *v, u8 *vb)
 {
     u32 leaf = (u32)V64(vb, VMCB_RAX), sub = (u32)v->regs.gpr[X86_RCX];
@@ -429,11 +462,15 @@ static void do_cpuid(struct vcpu *v, u8 *vb)
         c &= ~((1U << 3) | (1U << 5) | (1U << 26) | (1U << 27) | (1U << 28));
         c |= (1U << 21) | (1U << 24);                   /* x2APIC, TSC-deadline: the vLAPIC's */
         b = (b & 0x00FFFFFFU) | (v->vcpu_idx << 24);    /* initial APIC ID */
+        d &= ~CPUID_NO_MSRS;
     } else if (leaf == 0x80000001U) {
         c &= ~(1U << 2);                                /* SVM */
+        d &= ~CPUID_NO_MSRS;                            /* AMD mirrors them here */
     } else if (leaf == 7U && sub == 0U) {
         b &= ~((1U << 5) | (1U << 16) | (1U << 17) | (1U << 21) | (1U << 26) |
                (1U << 27) | (1U << 28) | (1U << 30) | (1U << 31));   /* AVX2, AVX-512 */
+    } else if (leaf == 6U) {
+        a |= 1U << 2;               /* ARAT: the vLAPIC timer runs in every C-state */
     } else if (leaf == 0xBU) {
         d = v->vcpu_idx;                                /* x2APIC ID */
     } else if (leaf == 0xDU || leaf == 0x8000000AU || (leaf >> 8) == 0x400000U) {
@@ -448,7 +485,8 @@ static void do_cpuid(struct vcpu *v, u8 *vb)
     skip(vb, 2);
 }
 
-/* ponytail: EFER, PAT, the APIC's MSRs only; HV-054 adds what Linux reads. Without NRIPS
+/* ponytail: EFER, PAT, the APIC's MSRs and the one other MSR Linux reads
+ * unguarded (HV-054; MCE / MTRR are hidden in CPUID instead). Without NRIPS
  * (TCG) RIP steps assume no prefixes -- HV-053's decoder has no CPUID / MSR
  * opcodes; decode them when a guest prefixes one on a host without NRIPS. */
 static void do_msr(struct vcpu *v, u8 *vb)
@@ -514,6 +552,8 @@ static void do_msr(struct vcpu *v, u8 *vb)
         } else {
             val = vlapic_tsc_deadline(l, cpu_arch_now());
         }
+    } else if (msr == MSR_K8_INT_PENDING_MSG && !wr) {
+        val = 0;                    /* no C1E: Linux reads it on family 0xF */
     } else {
         inject(vb, 13, true);
         return;
@@ -641,11 +681,7 @@ static bool gpa_read(void *ctx, u64 gpa, void *dst, u32 n)
 
     if (vm_arch_gpa2hpa(ctx, gpa, &hpa) != 0 || hpa + n > HOST_MAPPED)
         return false;
-    /* volatile: no memcpy in this hypervisor for gcc to turn the loop into */
-    const volatile u8 *src = (const volatile u8 *)(uintptr_t)hpa;
-
-    for (u32 i = 0; i < n; i++)
-        ((u8 *)dst)[i] = src[i];
+    __builtin_memcpy(dst, (const void *)(uintptr_t)hpa, n);
     return true;
 }
 
