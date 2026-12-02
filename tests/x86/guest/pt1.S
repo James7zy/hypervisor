@@ -14,6 +14,14 @@
  *        what was written
  *   0x80 a word at 0xCFE and a byte at 0xCFD read their lanes of the ID
  *   0x100 with the latch's enable bit clear, 0:4.0 reads all ones
+ *   0x400 (HV-057) edu DMA, driven by VM1 with guest-physical addresses,
+ *        copies 8 bytes of its RAM into edu's buffer and back to another
+ *        word of its RAM (both through its AMD-Vi domain)
+ *   0x800 a DMA write to GPA 0x40216010 -- VM1's own backing HPA for that
+ *        word, outside its 2 MB window -- is blocked: untranslated it
+ *        would overwrite the sentinel in the very word the guest checks
+ *        (QEMU runs edu with dma_mask=0xffffffff: its default 28 bits
+ *        would cut the address)
  *   0x200 (HV-019/AMD) edu's INTx, raised through BAR0 twice, arrives
  *        twice on vIOAPIC pin 16 (level, low, vector 0x50) -- the second
  *        only because the guest's EOI unmasked the host pin -- and not
@@ -33,6 +41,8 @@
 #define IOAPIC 0xFEC00000
 #define HC_GUEST_DONE 1
 #define EDU   0x80002000                /* enable | 0:4.0 */
+#define WORDS (BASE + 0x16000)          /* DMA source, copy, blocked target */
+#define HPA_OF(gpa) ((gpa) - BASE + 0x40200000)   /* board.h BOARD_SVM2_RAM_PA */
 #define HB    0x80000000                /* 0:0.0 */
 
 /* %eax = configuration dword `off` of `dev`. */
@@ -68,6 +78,29 @@
     orq  %rax, %rdx
     cmpq %rsi, %rdx
     jb   1b
+2:
+.endm
+
+/* One 8-byte edu DMA (RBX = BAR0): source, destination, command (bit 1:
+ * edu -> memory); fail with 0x400 if it does not finish in ~1 s. */
+.macro DMA src, dst, cmd
+    movq $\src, 0x80(%rbx)
+    movq $\dst, 0x88(%rbx)
+    movq $8, 0x90(%rbx)
+    movq $(1 | \cmd), 0x98(%rbx)
+    rdtsc
+    shlq $32, %rdx
+    orq  %rax, %rdx
+    movq %rdx, %rsi
+    addq $2000000000, %rsi
+1:  testq $1, 0x98(%rbx)
+    jz   2f
+    rdtsc
+    shlq $32, %rdx
+    orq  %rax, %rdx
+    cmpq %rsi, %rdx
+    jb   1b
+    orl  $0x400, %r12d
 2:
 .endm
 
@@ -160,6 +193,25 @@ main:
      * the vIOAPIC level, low, vector 0x50 to APIC ID 0. */
     movl $0x0006, %ecx
     CFGWR EDU, 0x04
+
+    /* DMA within VM1, then at its own backing address from outside. */
+    movabsq $0x3174702d616d6431, %rax   /* "1dma-pt1" */
+    movq %rax, WORDS
+    movq $0, WORDS + 8
+    movabsq $0x5A5A5A5A5A5A5A5A, %rax    /* the blocked target's sentinel */
+    movq %rax, WORDS + 16
+    DMA WORDS, 0x40000, 0
+    DMA 0x40000, (WORDS + 8), 2
+    movq WORDS + 8, %rax
+    cmpq WORDS, %rax
+    je   1f
+    orl  $0x400, %r12d
+1:  DMA 0x40000, HPA_OF(WORDS + 16), 2
+    movabsq $0x5A5A5A5A5A5A5A5A, %rax
+    cmpq %rax, WORDS + 16
+    je   1f
+    orl  $0x800, %r12d
+1:
     movq $h_int, %rax
     movl $0x50, %ecx
     call gate
