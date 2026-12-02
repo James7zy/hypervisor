@@ -104,6 +104,21 @@ arm64 的钩子落地（H-235）：
 6. **QEMU 看不到的**（需要真机，RK3588）：推测性遍历经残留 VTTBR 植入的 TLB、`msr vttbr` 后缺 isb、多 PE 共享 TLB。
    这些靠代码审查与上面的协议保证；QEMU 场景只证明不泄漏（表页池 256 页，300 次 create / destroy，每次漏一页就会耗尽）。
 
+## HV-045/AMD 修订（2026-12-02）
+
+AMD SVM 的钩子落地（H-253）：
+
+1. **页表**：每个 VM 的 NPT（4 级、每级 U = 1）从通用表页池分配，同 HV-045/ARM 第 1 条；`vm_arch_destroy` 持表锁把全部
+   表页（含根页）还回池，建表失败时也全部还回。只映射 VM 的 RAM、2 MB 页（4 KB 页与编辑归 HV-046/AMD）。
+2. **ASID**：与槽位静态绑定（ASID = `vm_configs[id].arch.vmid`，同 ARM 的 VMID），不做分配器和代际号；建 VM 时拒绝与
+   其他配置同 `vmid`。复用安全的理由：create / reset / destroy 都把 vCPU 标为未运行，它们的下一次进入必经
+   `vcpu_arch_load`，load 置 `TLB_CONTROL` = 1，在该 pCPU 上刷新全部 ASID；vCPU 静态绑核，旧化身留下 TLB 项的 pCPU
+   正是新化身首次装载的那些。与 ARM 不同，destroy 时不必刷：#VMEXIT 后没有寄存器还指着旧 nCR3，不存在 ARM 那种经残留
+   VTTBR 的推测性遍历。ponytail：VM 数超过 ASID 数、vCPU 可迁移、或 load 不再刷新时，改成带代际号的分配器。
+3. **QEMU 看不到的**（需要 AMD 真机）：`TLB_CONTROL` 的实际语义、按 ASID 标记的 TLB 与页遍历缓存、FlushByAsid。QEMU
+   在 VMRUN 时重载 CR3、整体刷新，永远看不到旧翻译；QEMU 场景只证明不漏页（256 页的池，300 次 create / destroy）
+   以及暂停 / 复位 / 重建后的 VM 能再跑。
+
 ## HSM-002 修订（2026-12-02）
 
 HSM 把四个调用暴露给用户态（H-110，HSM ABI 1.2）：
