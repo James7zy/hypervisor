@@ -9,7 +9,8 @@
 >    凡是两栏能一一对上的，通常属于前者，抽象层就该切在那里。
 >
 > 本文不改变路线图（路线图在 Linear）。`arch/x86/` 现在能在 QEMU TCG 上启动、起多核，并经 AMD SVM
-> 跑测试 guest（XL-018/019、HV-052，`make test-x86`）；`make test-x86-stub` 仍把关“缺钩子即链接失败”。
+> 跑测试 guest（XL-018/019、HV-052，`make test-x86`），以及单 vCPU 的 Linux 到 busybox shell（HV-054 L1，§6）；
+> `make test-x86-stub` 仍把关“缺钩子即链接失败”。
 
 配套阅读：[当前 ARM 架构](../arm/current-architecture.md)、
 [目标架构](../arm/target-architecture.md)、
@@ -341,6 +342,28 @@ guest 服务端在 `hypervisor/arch/arm64/vmexit/vpsci.c`；平台 SMC 客户端
 | `CPU_ON`（M9 用它拉起第二个 vCPU） | guest 发 **INIT-SIPI-SIPI** IPI 序列，hypervisor 陷入并模拟 | 同一目的，但 x86 要模拟一个三步握手时序 |
 | `SYSTEM_OFF` / `SYSTEM_RESET` | guest 写 ACPI PM1a 控制端口（PIO 陷入）或三重故障 | x86 走 PIO 陷入路径 |
 | HVC 作为 hypercall 载体（计划 M12 的 hypercall ABI） | **`VMCALL`** | 完全同构；ACRN 的 hypercall 就走 `VMCALL` |
+
+**本仓库 x86 guest 的平台描述（HV-054 L1）**：没有固件，hypervisor 在 `vm_arch_create` 里替 Linux 的引导程序做事。
+`arch/x86/guest/x86_boot.c` 读 QEMU 暂存在 guest RAM 的 bzImage，把内核放到 16 MB，写 `boot_params`（e820、命令行、
+`tsc_early_khz=`），再写一组硬件精简（HW-reduced）ACPI 表：MADT 给出 LAPIC 与 vIOAPIC，DSDT 里只有 COM1（`PNP0501`、IRQ 4），
+FADT 的复位寄存器指向 0xCF9。精简模式让 Linux 不找 PIT / 8259；代价是没有预分配的 legacy IRQ，所以 COM1 的中断必须由
+ACPI 设备给出（与 ARM 上 guest DTB 描述 PL011 的中断同一个角色）。设计与取舍：
+[HV-054 spec](../../superpowers/specs/2026-12-02-hv054-x86-linux-design.md)。
+
+```mermaid
+sequenceDiagram
+    participant Q as QEMU loader
+    participant HV as vm_arch_create
+    participant B as x86_boot_build
+    participant L as guest Linux
+    Q->>Q: bzImage 放 GPA 64 MB，initramfs 放 128 MB
+    HV->>B: VM 的 RAM、TSC 频率
+    B->>B: 校验 setup header，内核拷到 16 MB
+    B->>B: boot_params、e820、命令行、ACPI 表
+    B-->>HV: 0，或负值则 VM 留 EMPTY
+    HV->>L: vCPU0 从 16 MB 进 32 位入口，RSI 指向 boot_params
+    L->>L: 解析 MADT 与 DSDT，ttyS0 拿到 GSI 4
+```
 
 > **已知缺陷的对照**：`CLAUDE.md` 记录的 `CPU_OFF` 缺陷（`PSCI_CPU_OFF` 误用
 > `psci_power_down()` 把整个 VM 拉下线，应只停调用者 vCPU）在 x86 上是**同一个 bug 类**——
