@@ -21,7 +21,7 @@ static u64 *tables[NR_VMS];
 static u32 ids;                         /* bit i = identifier i in use */
 static u32 vm_id_bit[NR_VMS];           /* the identifier each VM holds */
 static int arch_create_fail, arch_destroy_rc;
-static int n_create, n_destroy, n_vreset, n_vdestroy;
+static int n_create, n_destroy, n_vreset, n_vdestroy, n_vuart;
 
 int vm_arch_create(struct vm *m)
 {
@@ -64,6 +64,13 @@ void vcpu_arch_destroy(struct vcpu *v)
     n_vdestroy++;
 }
 
+/* DM-011: the VM's console state is emptied on create, reset, destroy. */
+void vuart_reset(struct vm *m)
+{
+    (void)m;
+    n_vuart++;
+}
+
 bool vm_is_service(const struct vm *v)
 {
     return v->id == 0U;
@@ -91,7 +98,7 @@ static void pause(struct vm *m, bool quiesced)
 
 static void reset_counts(void)
 {
-    n_create = n_destroy = n_vreset = n_vdestroy = 0;
+    n_create = n_destroy = n_vreset = n_vdestroy = n_vuart = 0;
     arch_create_fail = 0;
     arch_destroy_rc = 0;
 }
@@ -116,14 +123,14 @@ int main(void)
     arch_create_fail = 1;
     /* One answer for any arch failure: never confused with EINVAL. */
     TEST_ASSERT(vm_create(m, &vm_configs[1]) == VM_LC_ENOMEM);
-    TEST_ASSERT(m->lc == VM_LC_EMPTY && n_vreset == 0);
+    TEST_ASSERT(m->lc == VM_LC_EMPTY && n_vreset == 0 && n_vuart == 0);
 
     /* create: arch create once, every vCPU OFF, vCPU0 reset. */
     reset_counts();
     m->vcpu[1].state = VCPU_RUNNABLE;               /* stale state is cleared */
     TEST_ASSERT(vm_create(m, &vm_configs[1]) == VM_LC_OK);
     TEST_ASSERT(m->lc == VM_LC_CREATED && m->config == &vm_configs[1]);
-    TEST_ASSERT(n_create == 1 && n_vreset == 1);
+    TEST_ASSERT(n_create == 1 && n_vreset == 1 && n_vuart == 1);
     for (u32 i = 0; i < VCPUS_PER_VM; i++)
         TEST_ASSERT(m->vcpu[i].state == VCPU_OFF && m->vcpu[i].owner == m &&
                     m->vcpu[i].vcpu_idx == i && !m->vcpu[i].launched);
@@ -159,7 +166,7 @@ int main(void)
     TEST_ASSERT(!m->vcpu[1].io_wait.active);
     TEST_ASSERT(io_req_page_get(1)->slot[1].processed == ACRN_IOREQ_STATE_FREE);
     TEST_ASSERT(m->lc == VM_LC_CREATED && !vm_is_paused(m));
-    TEST_ASSERT(n_vdestroy == VCPUS_PER_VM && n_vreset == 1 && n_create == 0);
+    TEST_ASSERT(n_vdestroy == VCPUS_PER_VM && n_vreset == 1 && n_create == 0 && n_vuart == 1);
     /* Never launched again: the next entry loads it fresh instead of
      * resuming the CPU state it had before the reset. */
     for (u32 i = 0; i < VCPUS_PER_VM; i++)
@@ -169,12 +176,12 @@ int main(void)
     reset_counts();
     arch_destroy_rc = VM_LC_ENOSYS;
     TEST_ASSERT(vm_destroy(m) == VM_LC_ENOSYS);
-    TEST_ASSERT(m->lc == VM_LC_CREATED && n_vdestroy == 0 && tables[1] != NULL);
+    TEST_ASSERT(m->lc == VM_LC_CREATED && n_vdestroy == 0 && tables[1] != NULL && n_vuart == 0);
 
     /* destroy from CREATED: arch destroy and every vCPU, slot EMPTY. */
     reset_counts();
     TEST_ASSERT(vm_destroy(m) == VM_LC_OK);
-    TEST_ASSERT(m->lc == VM_LC_EMPTY && n_destroy == 1 && n_vdestroy == VCPUS_PER_VM);
+    TEST_ASSERT(m->lc == VM_LC_EMPTY && n_destroy == 1 && n_vdestroy == VCPUS_PER_VM && n_vuart == 1);
     TEST_ASSERT(pg_pool_used(&pool) == 0 && ids == 0);
 
     /* The Service VM is never reset or destroyed. */

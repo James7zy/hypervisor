@@ -17,8 +17,10 @@ for probe in (0, 1):
     pre = progress + "00000001\n"
     post = progress + "00000002\n"
     good = pre + f"SVM: s2perm {kind} read ok\n" + fault + post
+    # DM-011: VM1 (never the console's focus) prints "[vm1] " lines.
+    prefixed = good.replace(progress, "[vm1] " + progress)
     for positive in (good, good.replace("\n", "\r\n"), good.removeprefix(pre),
-                     good.rstrip("\n")):
+                     good.rstrip("\n"), prefixed):
         assert check(positive, probe), positive
         checks += 1
     bad_logs = [

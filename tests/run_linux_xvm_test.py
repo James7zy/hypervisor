@@ -572,6 +572,15 @@ def run(log):
         assert 600 * 1024 < mem <= 768 * 1024, mem
         assert not re.search(r"Kernel panic|Internal error:|!VEC|\[hv\] BUG", q.transcript), "panic in log"
         print(f"survivor timers: {before} -> {after}; console: PASS", flush=True)
+        # DM-011: nothing typed into any VM was dropped -- every byte the
+        # gate sent fitted its VM's ring.
+        q.enter_shell()
+        q.send("vm_list\n")
+        mark = len(q.transcript)
+        q.wait(r"hv> ")
+        table = q.transcript[mark:]
+        assert "console input dropped" not in table, table
+        print("DM-011: no console input dropped", flush=True)
         print("Linux XVM PASS", flush=True)
     finally:
         q.close()

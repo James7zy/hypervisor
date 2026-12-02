@@ -173,6 +173,7 @@ const struct vm_config vm_configs[NR_VMS];
 int vm_arch_create(struct vm *m) { (void)m; return -1; }
 int vm_arch_destroy(struct vm *m) { (void)m; return VM_LC_ENOSYS; }
 void vcpu_arch_destroy(struct vcpu *v) { (void)v; }
+void vuart_reset(struct vm *m) { (void)m; }     /* DM-011 */
 void vcpu_arch_reset(struct vcpu *v, const struct vm_config *cfg) { (void)v; (void)cfg; }
 
 void vcpu_arch_run(struct vcpu *v)

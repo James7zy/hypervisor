@@ -62,6 +62,11 @@ drive_shell() {
     # the HV shell (the bare-metal VM deliberately does not consume it).
     printf 'post_attach_probe\r'
     sleep "${STEP}"
+    # DM-011 / H-249: VM1 never reads its input. 300 more bytes overflow its
+    # 255-byte ring (18 + 300 - 255 = 63 dropped) and the Ctrl-T behind them
+    # must still reach the shell -- the old drain stopped reading and froze.
+    printf '%0300d' 0
+    sleep "${STEP}"
     printf '%s' "${ESC}"          # re-enter the shell from VM1
     sleep "${STEP}"
     printf 'vm_list\r'            # focus moved to VM1
@@ -125,6 +130,10 @@ check "[hv] console: VM1"
 check_absent "post_attach_probe"
 # Ctrl-T re-entered the shell, and the second vm_list shows VM1 focused.
 check "   1    2-3  on      *"
+# DM-011: past a full ring, VM1's input was dropped and counted, not stalled.
+check "  VM1 console input dropped: 63"
+# DM-011: VM1 printed while VM0 had the focus: whole lines, "[vm1] " first.
+check "[vm1] SVM: hello from VM1"
 
 # The escape key is consumed by the drain loop, never echoed and never
 # delivered to a guest (hv_shell.h's contract).
