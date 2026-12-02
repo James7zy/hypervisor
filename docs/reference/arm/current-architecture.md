@@ -399,7 +399,7 @@ VM 取得焦点时（`vm_console`、退出 shell）先把它攒着的半行原�
   `vm->off`，没有 per-vCPU 状态。`vm_list` 里显示为 `halted`。M11 会重写这部分状态管理。
 - **`vm_console <n>` 接受已停机的 VM**：焦点切过去后没有任何反应（M10 已知缺口）。
 - **x86 只跑测试 guest。** SVM 的 vCPU 进出、hypercall、HLT 让出与时间片抢占已实现（HV-052）；VM 的建立 / 复位 / 销毁已实现，NPT 取自表页池，
-  只映射静态 VM 的 RAM（HV-045/AMD）；没有虚拟中断，
+  静态 VM 的 RAM 在建立时映射（HV-045/AMD），Service VM 可经 `HC_VM_MEM_REGION` 编辑、`HC_VM_GPA2HPA` 查询（HV-046/AMD）；没有虚拟中断，
   I/O 与 MMIO 退出直接停 vCPU；其余 VM 钩子仍在 `stub/hooks.c`。
 - **ACRN 模型**落地了静态部分（§9）：动态创建 VM（DM-Core 动态部分）、交互式控制台端口（DM-011）、
   virtio-blk / net 尚未实现，见 [目标架构](target-architecture.md)。

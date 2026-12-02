@@ -1,0 +1,6 @@
+[hv] SVM NPF: VM1 gpa=0x1100000 info=0x100000007
+[hv] SVM HVC: done VM0 (x1=0x0)
+[hv] SVM HVC: done VM1 (x1=0x2)
+!SVM exit 0x
+!(x1=0xf1)
+!no nested page table

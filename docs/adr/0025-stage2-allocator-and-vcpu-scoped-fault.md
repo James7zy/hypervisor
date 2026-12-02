@@ -88,6 +88,12 @@ sequenceDiagram
   paused + `EXEC_QUIESCED`），只要有描述符改动（含失败路径上的拆分与回滚），恢复前做一次整个 VMID 的
   `tlbi vmalls12e1is`。拆分后不合并回块。见
   [HV-046/ARM spec](../superpowers/specs/2026-12-02-hv046-arm-split-design.md)。
+- **AMD 的同一协议（HV-046/AMD，2026-12-02）**：NPT 编辑（`svm/npt.c`，与 `s2_table.c` 逐函数同形）同样只在目标
+  paused + `EXEC_QUIESCED` 时进行，有描述符改动（含失败路径上的拆分）就给目标每个已有 VMCB 的 vCPU 置
+  `TLB_CONTROL`（有 FlushByAsid 为 3 = 只刷本 ASID，否则 1 = 全刷），在该 vCPU 下次 `VMRUN` 时生效；依赖 vCPU
+  静态绑核（旧翻译只在它绑定的 pCPU 上）。还没 reset 过的 vCPU 没有 VMCB，reset / load 本来就置 1。
+  写只读页或访问未映射 GPA 的 NPF 打印 GPA 与错误码后停该 vCPU（同 arm64 没有 MMIO 处理者的中止），转交 MMIO
+  分发随指令解码归 HV-053。见 [HV-046/AMD spec](../superpowers/specs/2026-12-02-hv046-amd-npt-edit-design.md)。
 - **`s2fault` 借用 `svm_xvm2` 拓扑**：两 VM 的 vCPU0 同 pCPU0，所以 VM1 的 banner 才能证明
   pCPU 没死；代价是它与 xvm2 的 survivor 语义耦合。
 >
