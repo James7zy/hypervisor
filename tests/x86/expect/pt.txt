@@ -7,7 +7,7 @@ x86:   BAR0 mem 0x
 [hv] pt-dma: released ok, its write blocked; assigned again ok
 [hv] pt-dma: unassigned device blocked
 [hv] pt-irq: GSI 20 -> VM1 pin 16 unmasked; released: masked; bound again: ok; arrival: masked
-[hv] SVM HVC: done VM0 (x1=0x3)
+[hv] SVM HVC: done VM0 (x1=0xffffffff)
 [hv] SVM HVC: done VM1 (x1=0x10000ed)
 [hv] SVM NPF: VM1 gpa=0xfe900000 
 !passthrough table refused

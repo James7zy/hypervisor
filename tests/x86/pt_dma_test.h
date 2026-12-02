@@ -20,8 +20,9 @@
  *   5. the unassigned edu writes to 32 MB: blocked by its default entry.
  * Every word touched is restored. edu (QEMU hw/misc/edu.c): DMA source
  * 0x80, destination 0x88, count 0x90, command 0x98 (bit 0 run, bit 1 edu ->
- * memory); its buffer is at 0x40000; it masks addresses to 28 bits, so
- * every address here is below 256 MB.
+ * memory); its buffer is at 0x40000; the unassigned edu masks addresses
+ * to 28 bits (VM1's runs with 32, for pt1), so every address here is
+ * below 256 MB.
  */
 #include <cpu.h>
 #include <printk.h>
