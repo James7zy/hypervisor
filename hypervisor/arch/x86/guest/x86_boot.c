@@ -76,8 +76,27 @@ static const u8 dsdt_aml[] = {
     0x47, 0x01, 0xF8, 0x03, 0xF8, 0x03, 0x01, 0x08, 0x22, 0x10, 0x00, 0x79, 0x00,
 };
 
+/*
+ * HSM-007/AMD: the Service VM's HSM device, a second \_SB scope after COM1.
+ * The hsm module finds it by _HID and takes its IRQ (iasl 2023 output):
+ *   Scope (\_SB) { Device (HSM0) {
+ *       Name (_HID, "HYPR0001")  Name (_UID, Zero)
+ *       Name (_CRS, ResourceTemplate () {
+ *           Interrupt (ResourceConsumer, Edge, ActiveHigh, Exclusive) {23} }) } }
+ * The GSI (u32 at HSM_AML_GSI) is the VM's upcall line. Linux takes an
+ * extended Interrupt() as written (COM1's IRQNoFlags() needed the ISO).
+ */
+static const u8 hsm_aml[] = {
+    0x10, 0x35, 0x5F, 0x53, 0x42, 0x5F, 0x5B, 0x82, 0x2E, 0x48, 0x53, 0x4D, 0x30,
+    0x08, 0x5F, 0x48, 0x49, 0x44, 0x0D, 0x48, 0x59, 0x50, 0x52, 0x30, 0x30, 0x30, 0x31, 0x00,
+    0x08, 0x5F, 0x55, 0x49, 0x44, 0x00,
+    0x08, 0x5F, 0x43, 0x52, 0x53, 0x11, 0x0E, 0x0A, 0x0B,
+    0x89, 0x06, 0x00, 0x03, 0x01, 0x17, 0x00, 0x00, 0x00, 0x79, 0x00,
+};
+#define HSM_AML_GSI 48U
+
 /* RSDP, XSDT, FADT (HW-reduced), MADT, DSDT, at X86_BOOT_ACPI_GPA. */
-static void acpi(u8 *ram, u32 ncpus)
+static void acpi(u8 *ram, u32 ncpus, u32 upcall_gsi)
 {
     const u64 rsdp = X86_BOOT_ACPI_GPA, xsdt = rsdp + 0x40, fadt = xsdt + 0x40,
               madt = fadt + 0x120, dsdt = madt + 0x100;
@@ -136,9 +155,16 @@ static void acpi(u8 *ram, u32 ncpus)
     checksum(p, len, 9);
 
     p = ram + dsdt;
-    hdr(p, "DSDT", 36 + sizeof(dsdt_aml), 2);
+    len = 36 + sizeof(dsdt_aml) + (upcall_gsi != 0U ? sizeof(hsm_aml) : 0U);
+    hdr(p, "DSDT", len, 2);                           /* zeroes the table: first */
     __builtin_memcpy(p + 36, dsdt_aml, sizeof(dsdt_aml));
-    checksum(p, 36 + sizeof(dsdt_aml), 9);
+    if (upcall_gsi != 0U) {
+        u8 *h = p + 36 + sizeof(dsdt_aml);
+
+        __builtin_memcpy(h, hsm_aml, sizeof(hsm_aml));
+        put(h + HSM_AML_GSI, upcall_gsi, 4);
+    }
+    checksum(p, len, 9);
 }
 
 /* Decimal `v` at `s` (no terminator); returns the digits written. */
@@ -191,7 +217,7 @@ int x86_boot_build(u8 *ram, const struct x86_boot_cfg *c)
     /* [start, end) is the kernel's working area: it must stay clear of the
      * initrd, which Linux uses in place. The copy below needs the staged
      * image above where the kernel lands. */
-    if (c->ncpus == 0U || c->ncpus > X86_BOOT_MAX_CPUS ||
+    if (c->ncpus == 0U || c->ncpus > X86_BOOT_MAX_CPUS || c->upcall_gsi >= X86_BOOT_GSI_MAX ||
         hend > BP_HDR_END || c->bzimage_gpa + off + size > c->ram_size ||
         c->bzimage_gpa + off < X86_BOOT_KERNEL_GPA + size ||
         c->initrd_gpa + c->initrd_size > c->ram_size || end > c->ram_size ||
@@ -234,6 +260,6 @@ int x86_boot_build(u8 *ram, const struct x86_boot_cfg *c)
     put(e + 20, low_end, 8); put(e + 28, 0x100000ULL - low_end, 8);  put(e + 36, 2, 4);
     put(e + 40, 0x100000ULL, 8); put(e + 48, c->ram_size - 0x100000ULL, 8); put(e + 56, 1, 4);
     bp[BP_E820_N] = 3;
-    acpi(ram, c->ncpus);
+    acpi(ram, c->ncpus, c->upcall_gsi);
     return 0;
 }
