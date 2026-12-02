@@ -23,6 +23,11 @@
  *        across three more periods)
  *   0x80 TSC-deadline: CPUID.1 ECX[24], 0x52 by IA32_TSC_DEADLINE wakes a
  *        HLT, and the MSR reads 0 once it fired
+ *   0x100 x2APIC (slice B2): CPUID.1 ECX[21] and APIC ID 0; IA32_APIC_BASE
+ *        reads 0xFEE00900, then EXTD sticks; ID 0 and LDR 1 by MSR; the ICR
+ *        MSR (physical, ID 0) and SELF_IPI with IF = 0 deliver 0x41 then
+ *        0x40 at STI; TPR 0x50 by MSR holds a SELF_IPI 0x45 until TPR 0;
+ *        an all-but-self IPI reaches nobody (vCPU1 is off)
  * then HC_GUEST_DONE(fail << 8).
  */
 #define BASE    0x1000000
@@ -229,6 +234,96 @@ main:
     orl  %edx, %eax
     movl %eax, tmp
     CHECK tmp, 0, 0x80
+
+    /* 0x100 */
+    cli                                     /* handlers need RBX */
+    pushq %rbx
+    movl $1, %eax
+    cpuid
+    movl %ebx, %eax
+    popq %rbx
+    sti
+    shrl $24, %eax
+    movl %eax, tmp
+    CHECK tmp, 0, 0x100                     /* APIC ID */
+    shrl $21, %ecx
+    andl $1, %ecx
+    movl %ecx, tmp
+    CHECK tmp, 1, 0x100                     /* x2APIC */
+    movl $0x1B, %ecx
+    rdmsr
+    movl %eax, tmp
+    CHECK tmp, 0xFEE00900, 0x100
+    orl  $0x400, %eax                       /* EXTD: into x2APIC */
+    wrmsr
+    rdmsr
+    movl %eax, tmp
+    CHECK tmp, 0xFEE00D00, 0x100
+    movl $0x802, %ecx
+    rdmsr
+    movl %eax, tmp
+    CHECK tmp, 0, 0x100
+    movl $0x80D, %ecx
+    rdmsr
+    movl %eax, tmp
+    CHECK tmp, 1, 0x100
+    movl nlog, %r13d
+    cli
+    xorl %edx, %edx
+    movl $0x40, %eax                        /* fixed, physical, ID 0 */
+    movl $0x830, %ecx
+    wrmsr
+    movl $0x41, %eax
+    movl $0x83F, %ecx                       /* SELF_IPI */
+    wrmsr
+    sti
+    nop
+    leal 2(%r13), %eax
+    movl %eax, tmp
+    movl nlog, %eax
+    cmpl tmp, %eax
+    je   1f
+    orl  $0x100, %r12d
+1:  movl vlog(, %r13, 4), %eax
+    movl %eax, tmp
+    CHECK tmp, 0x41, 0x100
+    movl vlog + 4(, %r13, 4), %eax
+    movl %eax, tmp
+    CHECK tmp, 0x40, 0x100
+    movl $0x808, %ecx                       /* TPR */
+    xorl %edx, %edx
+    movl $0x50, %eax
+    wrmsr
+    rdmsr
+    movl %eax, tmp
+    CHECK tmp, 0x50, 0x100
+    movl $0x45, %eax
+    movl $0x83F, %ecx
+    wrmsr
+    nop
+    addl $2, %r13d
+    cmpl nlog, %r13d
+    je   1f
+    orl  $0x100, %r12d
+1:  movl $0x808, %ecx
+    xorl %eax, %eax
+    wrmsr
+    nop
+    movl vlog(, %r13, 4), %eax
+    movl %eax, tmp
+    CHECK tmp, 0x45, 0x100
+    incl %r13d
+    cmpl nlog, %r13d
+    je   1f
+    orl  $0x100, %r12d
+1:  movl $(3 << 18 | 0x40), %eax            /* all but self */
+    movl $0x830, %ecx
+    wrmsr
+    nop
+    cmpl nlog, %r13d
+    je   1f
+    orl  $0x100, %r12d
+1:
 
     movl %r12d, %edi
     shll $8, %edi
