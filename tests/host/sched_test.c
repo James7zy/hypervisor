@@ -266,6 +266,18 @@ static void wake_io_case(void)
     TEST_ASSERT(sched_pick(0) == NULL);
 }
 
+/* The quantum: an expiry past the slice's deadline flags it once, for
+ * this pCPU; sched_slice_take clears it. */
+static void slice_case(void)
+{
+    TEST_ASSERT(!sched_slice_take());
+    stub_now = 1000;                      /* every slice armed at 0 + 10 is due */
+    hv_timer_expire(0);
+    TEST_ASSERT(sched_slice_take());
+    TEST_ASSERT(!sched_slice_take());
+    stub_now = 0;
+}
+
 int main(void)
 {
     for (volatile int launched = 0; launched <= 1; launched++) {
@@ -290,6 +302,7 @@ int main(void)
     block_io_case();
     wake_io_case();
     start_case();
+    slice_case();
     printf("scheduler %s (%d assertions)\n", tests_failed ? "FAIL" : "PASS", tests_run);
     return tests_failed != 0;
 }
