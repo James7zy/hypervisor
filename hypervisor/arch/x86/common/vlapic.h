@@ -60,6 +60,11 @@ struct vlapic_ipi vlapic_icr(const struct x86_vlapic *l);
 /* Whether `dst` is a destination of `ipi`, sent by `src` (SDM 10.6.2). */
 bool vlapic_ipi_hits(const struct vlapic_ipi *ipi, const struct x86_vlapic *src,
                      const struct x86_vlapic *dst);
+/* Whether INIT / SIPI `ipi` from vCPU `src_idx` targets vCPU `idx` (HV-054
+ * L2). By index, not by the target's APIC ID register: an AP that never ran
+ * has a vLAPIC that was never reset. Its LDR is 0 until then, so a logical
+ * destination never names it. */
+bool vlapic_startup_hits(const struct vlapic_ipi *ipi, u32 src_idx, u32 idx);
 /* IA32_TSC_DEADLINE: armed only in TSC-deadline mode, reads 0 otherwise
  * and once due. */
 u64  vlapic_tsc_deadline(const struct x86_vlapic *l, u64 now);
