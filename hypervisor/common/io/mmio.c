@@ -36,6 +36,9 @@ static int bus_dispatch(struct mmio_bus *b, struct mmio_access *acc)
     if (r == NULL)
         return -1;   /* MMIO caller logs + parks; PIO caller reads all ones */
 
+    /* HV-053: x86 allows unaligned accesses -- one may run past the end. */
+    if (acc->size > r->base + r->len - acc->addr)
+        return -1;
     acc->offset = acc->addr - r->base;
     return (r->handler(acc, r->ctx) != 0) ? -1 : 0;
 }

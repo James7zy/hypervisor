@@ -24,3 +24,19 @@ Project ACRN
       (split-ring functions only; modified, see the file header).
       Copyright (c) 2013 Chris Torek. BSD-2-Clause; the full license text
       is kept in the file and must accompany any distributed hyper-dm binary.
+
+  Ported (not vendored) ACRN files keep their original copyright headers
+  and are listed with the upstream commit they were taken from:
+
+  - hypervisor/arch/x86/common/instr_emul.c
+      from hypervisor/arch/x86/guest/instr_emul.c at 14d244b99
+      (decoder and MOV / MOVZX / MOVSX / STOS emulation; modified, see the
+      file header). Copyright (c) 2012 Sandvine, Inc., (c) 2012 NetApp,
+      Inc., (c) 2017-2022 Intel Corporation. BSD-2-Clause; the license text
+      is kept in the file and must accompany any distributed hypervisor
+      binary.
+  - hypervisor/arch/x86/common/instr_emul.h
+      decode fields of struct instr_emul_vie from
+      hypervisor/include/arch/x86/asm/guest/instr_emul.h at 14d244b99.
+      Copyright (c) 2012 NetApp, Inc., (c) 2017-2022 Intel Corporation.
+      BSD-2-Clause, as above.
