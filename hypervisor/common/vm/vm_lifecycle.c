@@ -2,6 +2,7 @@
 /* HV-045/common (ADR-0037): VM lifecycle state machine (see vm.h). */
 #include <vm.h>
 #include <io_req.h>
+#include <vuart.h>
 
 void vm_lc_lock(struct vm *m)
 {
@@ -59,6 +60,7 @@ int vm_create(struct vm *m, const struct vm_config *cfg)
             rc = VM_LC_ENOMEM;
         } else {
             vcpu_arch_reset(&m->vcpu[0], cfg);
+            vuart_reset(m);         /* DM-011: nothing typed while EMPTY */
             m->lc = VM_LC_CREATED;
             rc = VM_LC_OK;
         }
@@ -108,6 +110,7 @@ int vm_reset(struct vm *m)
             vcpu_arch_destroy(&m->vcpu[i]);
         vcpus_off(m);
         vcpu_arch_reset(&m->vcpu[0], m->config);
+        vuart_reset(m);                 /* the rebooted guest starts clean */
         (void)vm_resume(m);             /* pause bit only: nothing is queued */
         m->lc = VM_LC_CREATED;
     }
@@ -127,6 +130,7 @@ int vm_destroy(struct vm *m)
         for (u32 i = 0; i < (u32)VCPUS_PER_VM; i++)
             vcpu_arch_destroy(&m->vcpu[i]);
         vcpus_off(m);
+        vuart_reset(m);                 /* no stale mask to pulse an EMPTY VM */
         (void)vm_resume(m);
         m->lc = VM_LC_EMPTY;
     }

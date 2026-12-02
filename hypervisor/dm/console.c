@@ -21,21 +21,14 @@ u32 console_focus = 0;
 void console_rx_drain(void)
 {
     /*
-     * Room-checking is per-consumer and must happen BEFORE uart_getc(),
-     * because a physical DR read is destructive (it pops the hardware FIFO).
-     * If the consumer cannot take the byte we must stop the loop WITHOUT
-     * consuming it -- QEMU's pl011 model backpressures its chardev on the
-     * physical FIFO having room, so an un-popped byte simply waits for a
-     * later RX IRQ instead of being lost. The shell always has room (its line
-     * buffer submits-and-resets when full), so only the vuart path needs the
-     * check -- and it must be re-evaluated every iteration against the
-     * CURRENT consumer, since a Ctrl-T mid-drain switches it.
+     * Drain everything the physical FIFO holds (DM-011 / H-249). The old
+     * per-consumer room check stopped the loop when the focused VM's ring
+     * was full, so with focus on a VM that never reads its input (EMPTY,
+     * powered off, a test guest) the Ctrl-T behind those bytes could never
+     * be read and the console froze. The vuart now drops and counts what it
+     * has no room for; the shell's line buffer always has room.
      */
     for (;;) {
-        if (!shell_active && !vuart_rx_has_room(&vm[console_focus])) {
-            break;
-        }
-
         int c = uart_getc();
         if (c < 0) {
             break;
