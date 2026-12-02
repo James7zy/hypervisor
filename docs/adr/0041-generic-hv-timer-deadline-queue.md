@@ -142,3 +142,16 @@ flowchart LR
 ## 分片与估计
 
 本票：ADR，约半天（已在时间盒内）。ARM 迁移：片① 约 1 天、片② 约 1 天（另开票）。AMD / Intel 的使用随各自批次。
+
+## HV-042/AMD 片 C 修订（2026-12-02）：AMD 的 vLAPIC 定时器
+
+[片 C spec](../superpowers/specs/2026-12-02-hv042amd-c-lapic-timer-design.md) 落地了规则 6 的 AMD 用法，四处与原文不同或补充：
+
+- **虚拟 LAPIC 定时器的时钟取 TSC 频率**（ACRN 同）：初值 × 分频就是 TSC 周期数，一次性与周期模式不用单独校准，也就没有“LAPIC 定时器
+  不以 TSC 频率计数”的问题。物理 LAPIC 仍按片 A 的校准换算。
+- **`TSC_OFFSET` 推迟**：guest TSC = host TSC，TSC-deadline 不换算。有了非零偏移（存取、要求 guest TSC 从 0 起）再做换算与回绕。
+- **周期下限**：周期模式每次重新加不早于 500 µs（ACRN `MIN_TIMER_PERIOD_US`），否则 guest 能用极短周期淹没与其他 VM 共享的 pCPU。
+  一次性与 TSC-deadline 每次武装都要 guest 退出一次，不设下限。
+- **新约定（补规则 3 / `hv_timer.h`）**：回调若改其使用者的状态（vLAPIC 的截止时间与 IRR），使用者要有自己的锁挡远端拆除——暂停 /
+  quiesce 停的是 vCPU，不停它 pCPU 的定时器中断，`hv_timer_del` 又不等正在跑的回调。回调持锁改状态、放锁后再 `sched_wake`；reset /
+  destroy 持同一把锁 `del` 并清状态。ARM 的唤醒回调只调 `sched_wake`，不需要。

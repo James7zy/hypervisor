@@ -17,6 +17,7 @@
 #include <pgpool.h>
 #include <spinlock.h>
 #include <mmio.h>
+#include <hv_timer.h>
 #include "../common/x86.h"
 #include "../common/instr_emul.h"
 #include "../common/guest_fetch.h"
@@ -29,6 +30,7 @@
 
 #define MSR_EFER        0xC0000080U
 #define MSR_PAT         0x00000277U
+#define MSR_TSC_DEADLINE 0x000006E0U
 #define MSR_VM_CR       0xC0010114U
 #define MSR_VM_HSAVE_PA 0xC0010117U
 #define VM_CR_SVMDIS    (1ULL << 4)
@@ -63,6 +65,23 @@ void svm_run(u64 vmcb_pa, struct arch_regs *r, u64 host_save_pa);
 
 static page_t vmcb[NR_VMS][VCPUS_PER_VM];
 static struct x86_vlapic vlapic[NR_VMS][VCPUS_PER_VM];
+/* Each vCPU's LAPIC timer on its affinity pCPU's hv_timer queue; never
+ * re-initialised (it may be queued). `lock`: the callback changes the
+ * vLAPIC on that pCPU while a paused VM is reset or destroyed from another
+ * (pausing stops vCPUs, not their pCPU's timer interrupt). Its own exits
+ * need no lock: same pCPU, interrupts masked, never during a reset. */
+struct lapic_timer {
+    struct hv_timer t;
+    struct spinlock lock;
+};
+#define LAPIC_MIN_PERIOD_US 500U        /* ACRN MIN_TIMER_PERIOD_US */
+static void lapic_timer_fire(struct hv_timer *t);
+static void lapic_timer_sync(struct vcpu *v);
+static struct lapic_timer lapic_timer[NR_VMS][VCPUS_PER_VM] = {
+    [0 ... NR_VMS - 1] = { [0 ... VCPUS_PER_VM - 1] = {
+        .t = { .fn = lapic_timer_fire, .pcpu = HV_TIMER_IDLE },
+        .lock = SPINLOCK_INIT } },
+};
 static page_t hsave[NR_CPUS], host_save[NR_CPUS];
 static u8 msrpm[2 * PG] __attribute__((aligned(PG)));
 static u8 iopm[3 * PG] __attribute__((aligned(PG)));
@@ -298,7 +317,13 @@ void vcpu_arch_reset(struct vcpu *v, const struct vm_config *cfg)
 
     __builtin_memset(&v->regs, 0, sizeof(v->regs));
     v->regs.gpr[X86_RSI] = cfg->arch.bootinfo_ipa;
-    vlapic_reset(&vlapic[v->owner->id][v->vcpu_idx], v->vcpu_idx);
+    struct lapic_timer *lt = &lapic_timer[v->owner->id][v->vcpu_idx];
+
+    spin_lock(&lt->lock);
+    hv_timer_del(&lt->t);
+    vlapic_reset(&vlapic[v->owner->id][v->vcpu_idx], v->vcpu_idx,
+                 cpu_arch_timer_freq() * LAPIC_MIN_PERIOD_US / 1000000U);
+    spin_unlock(&lt->lock);
     __builtin_memset(v->arch.fx, 0, sizeof(v->arch.fx));
     *(u16 *)&v->arch.fx[0] = 0x037F;                    /* FCW */
     *(u32 *)&v->arch.fx[24] = 0x1F80;                   /* MXCSR */
@@ -309,7 +334,12 @@ void vcpu_arch_destroy(struct vcpu *v)
 {
     if (v->arch.vmcb != NULL)
         __builtin_memset(v->arch.vmcb, 0, PG);
+    struct lapic_timer *lt = &lapic_timer[v->owner->id][v->vcpu_idx];
+
+    spin_lock(&lt->lock);                   /* see struct lapic_timer */
+    hv_timer_del(&lt->t);
     __builtin_memset(&vlapic[v->owner->id][v->vcpu_idx], 0, sizeof(struct x86_vlapic));
+    spin_unlock(&lt->lock);
     __builtin_memset(&v->regs, 0, sizeof(v->regs));
     __builtin_memset(v->arch.fx, 0, sizeof(v->arch.fx));
 }
@@ -368,6 +398,7 @@ static void do_cpuid(struct vcpu *v, u8 *vb)
         c |= 1U << 31;                                  /* hypervisor present */
         /* MONITOR, VMX, x2APIC, XSAVE, OSXSAVE, AVX: not offered (HV-052). */
         c &= ~((1U << 3) | (1U << 5) | (1U << 21) | (1U << 26) | (1U << 27) | (1U << 28));
+        c |= 1U << 24;                                  /* TSC-deadline: the vLAPIC's */
     } else if (leaf == 0x80000001U) {
         c &= ~(1U << 2);                                /* SVM */
     } else if (leaf == 7U && sub == 0U) {
@@ -385,7 +416,7 @@ static void do_cpuid(struct vcpu *v, u8 *vb)
     skip(vb, 2);
 }
 
-/* ponytail: EFER and PAT only; HV-054 adds what Linux reads. Without NRIPS
+/* ponytail: EFER, PAT and TSC_DEADLINE only; HV-054 adds what Linux reads. Without NRIPS
  * (TCG) RIP steps assume no prefixes -- HV-053's decoder has no CPUID / MSR
  * opcodes; decode them when a guest prefixes one on a host without NRIPS. */
 static void do_msr(struct vcpu *v, u8 *vb)
@@ -419,6 +450,20 @@ static void do_msr(struct vcpu *v, u8 *vb)
         V64(vb, VMCB_G_PAT) = val;
     } else if (msr == MSR_PAT) {
         val = V64(vb, VMCB_G_PAT);
+    } else if (msr == MSR_TSC_DEADLINE) {
+        struct x86_vlapic *l = &vlapic[v->owner->id][v->vcpu_idx];
+
+        /* ponytail: guest TSC = host TSC (TSC_OFFSET 0), so no conversion;
+         * add it with a nonzero offset (VM save / restore). */
+        if (wr) {
+            u64 dl = l->timer_dl;
+
+            vlapic_set_tsc_deadline(l, val);
+            if (l->timer_dl != dl)
+                lapic_timer_sync(v);
+        } else {
+            val = vlapic_tsc_deadline(l, cpu_arch_now());
+        }
     } else {
         inject(vb, 13, true);
         return;
@@ -456,9 +501,9 @@ static void do_vmmcall(struct vcpu *v, u8 *vb)
 }
 
 /* HLT: an interrupt the guest can take ends it at once; else yield to a
- * queued sibling, else block. ponytail: only a self-IPI raises an
- * interrupt (B1), so a blocked vCPU has no wake source yet; HV-042/AMD C
- * and B2 add one with the ordering their spec fixes. */
+ * queued sibling, else block. Wake sources: its LAPIC timer (local, see
+ * lapic_timer_fire); IPIs from other vCPUs come with HV-042/AMD B2 and the
+ * ordering rule its spec fixes. */
 static void do_hlt(struct vcpu *v, u8 *vb)
 {
     skip(vb, 1);
@@ -612,20 +657,58 @@ static int mmio_finish(struct vcpu *v, u8 *vb, u64 value)
     return 0;
 }
 
+/* Arm the vCPU's hv_timer at its vLAPIC deadline, or take it off. On the
+ * vCPU's own pCPU: its exits and its timer callback. */
+static void lapic_timer_sync(struct vcpu *v)
+{
+    struct lapic_timer *lt = &lapic_timer[v->owner->id][v->vcpu_idx];
+    u64 dl = vlapic[v->owner->id][v->vcpu_idx].timer_dl;
+
+    if (dl != 0U)
+        hv_timer_add(&lt->t, v->owner->config->vcpu_pcpu[v->vcpu_idx], dl);
+    else
+        hv_timer_del(&lt->t);
+}
+
+/* Timer interrupt, on the vCPU's pCPU: raise the vector, re-arm a periodic
+ * timer, wake a vCPU halted waiting for it with IF set (do_hlt's rule; the
+ * next entry injects). Its HLT path runs with interrupts masked on this
+ * pCPU, so it cannot lose this wake. */
+static void lapic_timer_fire(struct hv_timer *t)
+{
+    struct lapic_timer *lt = (struct lapic_timer *)((u8 *)t - __builtin_offsetof(struct lapic_timer, t));
+    u32 i = (u32)(lt - &lapic_timer[0][0]);
+    struct vcpu *v = &vm[i / VCPUS_PER_VM].vcpu[i % VCPUS_PER_VM];
+    struct x86_vlapic *l = &vlapic[i / VCPUS_PER_VM][i % VCPUS_PER_VM];
+
+    spin_lock(&lt->lock);
+    vlapic_timer_expire(l, cpu_arch_now());
+    lapic_timer_sync(v);
+    bool wake = vlapic_pending(l) >= 0 && v->arch.vmcb != NULL &&
+                (V64(v->arch.vmcb, VMCB_RFLAGS) & RFLAGS_IF) != 0U;
+    spin_unlock(&lt->lock);
+    if (wake)
+        sched_wake(v);
+}
+
 /* The vCPU's own xAPIC page: register access, and a self-IPI it sends. */
 static void apic_access(struct vcpu *v, struct mmio_access *a)
 {
     struct x86_vlapic *l = &vlapic[v->owner->id][v->vcpu_idx];
     u32 off = (u32)(a->addr - VLAPIC_GPA);
 
+    u64 dl = l->timer_dl;
+
     if (!a->is_write) {
-        a->data = vlapic_read(l, off, a->size);
+        a->data = vlapic_read(l, off, a->size, cpu_arch_now());
         return;
     }
-    int vec = vlapic_write(l, off, a->size, (u32)a->data);
+    int vec = vlapic_write(l, off, a->size, (u32)a->data, cpu_arch_now());
 
     if (vec >= 0)
         (void)vlapic_accept(l, (u32)vec);
+    if (l->timer_dl != dl)
+        lapic_timer_sync(v);
 }
 
 /* Before entry: an interrupt the guest can take now goes in EVENTINJ; one
