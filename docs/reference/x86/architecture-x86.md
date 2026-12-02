@@ -362,7 +362,7 @@ io_req 共享页（DM-004/AMD）：`vm_arch_create` 把每个 VM 的 io_req 页�
 
 DM 拉起 x86 guest（DM-002/AMD）：`make dm-x86` 用 `devicemodel/arch/x86/launch.c` 替换 arm64 的装载代码；它把 bzImage 和 initramfs 读进 DM 的 RAM，再调用 hypervisor 的 `x86_boot_build`（原文件编进 DM），写好 `boot_params`、命令行、ACPI 和 e820。VM2 从 `BOARD_DM_VM_ENTRY`（16 MB）进入，RSI 指向 `boot_params`；初始寄存器由 `vcpu_arch_reset` 按配置设置，不经过 hypercall。`launch_boot` 的循环（创建、装载、启动、复位后重新装载、销毁）与 arm64 共用（[DM-002/AMD spec](../../superpowers/specs/2026-12-02-dm002amd-x86-bzimage-load-design.md)）。
 
-x86 guest 的 ACPI（DM-014/AMD）：`x86_boot_build` 给每个 Linux VM 的 DSDT 写 `\_S5`，给 FADT 写睡眠寄存器（端口 0x600 / 0x601）。`svm.c` 的 `sleep_port` 把 `SLP_TYP` 5 的写变成 `vm_guest_stop(GUEST_OFF)`，与 0xCF9 变成 GUEST_RESET 对称。DM 的 VM2 另有 `\_SB.PCI0`，`_CRS` 写出 DM-004/AMD 的 PCI 洞（[DM-014/AMD spec](../../superpowers/specs/2026-12-02-dm014amd-x86-acpi-design.md)）。
+x86 guest 的 ACPI（DM-014/AMD）：`x86_boot_build` 给每个 Linux VM 的 DSDT 写 `\_S5`，给 FADT 写睡眠寄存器（端口 0x600 / 0x601）。`svm.c` 的 `sleep_port` 把 `SLP_TYP` 5 的写变成 `vm_guest_stop(GUEST_OFF)`，与 0xCF9 变成 GUEST_RESET 对称。DM 的 VM2 另有 `\_SB.PCI0`，`_CRS` 写出 DM-004/AMD 的 PCI 洞（[DM-014/AMD spec](../../superpowers/specs/2026-12-02-dm014amd-x86-acpi-design.md)）。PCI0 的 `_PRT` 把每个插槽的 INTA–INTD 轮转到 GSI 16–19，也就是 vIOAPIC 的同号引脚；映射函数 `x86_boot_intx_gsi` 只有一份，表由它生成，DM-006/AMD 的设备也将用它拉线（[DM-005/AMD spec](../../superpowers/specs/2026-12-02-dm005amd-x86-intx-routing-design.md)）。
 
 ```mermaid
 sequenceDiagram
