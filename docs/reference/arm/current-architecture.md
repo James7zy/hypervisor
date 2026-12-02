@@ -25,6 +25,10 @@
 > 中断上下文只置旗标并 `hv_restore()` 解栈，RUNNING→RUNNABLE 与入队发生在 `sched_loop`
 > （ADR-0021）。一个不让出的 vCPU 不再能饿死同 pCPU 的他者。
 >
+> **HV-050 修订（2026-12-02）**：时间片成了通用 `hv_timer` 队列（`common/timer/hv_timer.c`，ADR-0041 片①）里每 pCPU
+> 一个定时器；队列经 `cpu_arch_timer_program` 记下队首，`el2_timer_rearm()` 仍是 CNTHP 唯一的写者，取 min(队首, 背景最早期限)。
+> CNTHP 中断：先唤醒到期的背景 vCPU，再 `hv_timer_expire`（到期回调、编程一次），再消费时间片标志，最后 EOI。
+>
 > **DM-Core 修订（2026-12-01）**：ACRN 模型的第一段已经落地：Service VM 里的 HSM 把 VM1 转发来的
 > MMIO 交给用户态 `hyper-dm`（§9），DM 有设备区间表、virtio 核心、virtio-mmio 传输层和 virtio-console
 > 后端；Service VM 经对端 RAM 窗口读写 VM1 的内存（ADR-0036），VM1 的 `/dev/hvc0` 由 DM 提供（回环端口）。
@@ -90,6 +94,7 @@ flowchart TB
         BOOT["boot/main.c<br/>hypervisor_main"]
         VMC["common/vm<br/>vm.c vm_configs.c"]
         PCPU["common/percpu.c"]
+        HVT["common/timer/hv_timer.c<br/>每 pCPU 截止时间队列"]
         MMIO["common/io/mmio.c<br/>MMIO 总线"]
         DM["dm/<br/>console vuart hv_shell"]
         DRV["drivers/uart/pl011.c<br/>物理 UART"]
@@ -380,7 +385,7 @@ VM 取得焦点时（`vm_console`、退出 shell）先把它攒着的半行原�
 
 | 头文件 | 钩子 |
 |---|---|
-| `include/cpu.h` | `cpu_arch_init` `cpu_arch_halt` `cpu_arch_power_on` `cpu_arch_idle` `cpu_arch_kick` `cpu_arch_irq_enable` `cpu_arch_irq_disable` `cpu_arch_timer_tick_arm` |
+| `include/cpu.h` | `cpu_arch_init` `cpu_arch_halt` `cpu_arch_power_on` `cpu_arch_idle` `cpu_arch_kick` `cpu_arch_irq_enable` `cpu_arch_irq_disable` `cpu_arch_timer_tick_arm` `cpu_arch_now` `cpu_arch_timer_freq` `cpu_arch_timer_program` |
 | `include/percpu.h` | `cpu_arch_this_percpu` `cpu_arch_set_this_percpu`（内联，在 `<arch/percpu.h>`） |
 | `include/spinlock.h` | `atomic_arch_fetch_inc_u32` `cpu_arch_relax`（内联，在 `<arch/spinlock.h>`） |
 | `include/vm.h` | `vm_arch_create` `vm_arch_destroy` `vcpu_arch_destroy` `vm_arch_devices_init` `vcpu_arch_reset` `vcpu_arch_load` `vcpu_arch_run` `vm_arch_virq_route` `vcpu_arch_virq_raise` `vm_arch_ptdev_bind` `vm_arch_ptdev_unbind` `vm_arch_ptdev_eoi` `vcpu_arch_put` `vcpu_arch_block` `vcpu_arch_resume` `vcpu_arch_io_complete` `vm_arch_mem_region` `vm_arch_gpa2hpa` |
