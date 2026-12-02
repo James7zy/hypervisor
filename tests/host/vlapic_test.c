@@ -42,8 +42,8 @@ static void access_case(void)
     vlapic_reset(&l, 0, 0);
     wr(&l, 0x0F0, 0x1FF);
     /* Only aligned 4-byte accesses count. */
-    TEST_ASSERT(vlapic_write(&l, 0x080, 2, 0x50, 0) == -1 && rd(&l, 0x080) == 0);
-    TEST_ASSERT(vlapic_write(&l, 0x084, 4, 0x50, 0) == -1 && rd(&l, 0x080) == 0);
+    TEST_ASSERT(vlapic_write(&l, 0x080, 2, 0x50, 0) == 0 && rd(&l, 0x080) == 0);
+    TEST_ASSERT(vlapic_write(&l, 0x084, 4, 0x50, 0) == 0 && rd(&l, 0x080) == 0);
     wr(&l, 0x080, 0x150);
     TEST_ASSERT(rd(&l, 0x080) == 0x50U && vlapic_read(&l, 0x080, 1, 0) == 0);
     /* Read-only registers ignore writes. */
@@ -63,7 +63,7 @@ static void access_case(void)
     wr(&l, 0x0D0, 0xFFFFFFFFU);
     TEST_ASSERT(rd(&l, 0x0D0) == 0xFF000000U);
     wr(&l, 0x310, 0);
-    TEST_ASSERT(wr(&l, 0x300, 0xFFFFFFFFU) == -1 && rd(&l, 0x300) == 0x000CCFFFU);
+    TEST_ASSERT(wr(&l, 0x300, 0xFFFFFFFFU) == 1 && rd(&l, 0x300) == 0x000CCFFFU);
     wr(&l, 0x0F0, 0xFFFFFFFFU);
     TEST_ASSERT(rd(&l, 0x0F0) == 0x3FFU);
 }
@@ -164,24 +164,47 @@ static void overlap_case(void)
     TEST_ASSERT(!vlapic_overlaps(a + 0x1000, ~0ULL - a - 0x1000));
 }
 
+/* Destination matching (SDM 10.6.2): a sends with ICR `lo` / `hi`. */
+static bool hits(struct x86_vlapic *a, struct x86_vlapic *d, u32 lo, u32 hi)
+{
+    wr(a, 0x310, hi);
+    TEST_ASSERT(wr(a, 0x300, lo) == 1);                /* the low word sends */
+    struct vlapic_ipi ipi = vlapic_icr(a);
+
+    return vlapic_ipi_hits(&ipi, a, d);
+}
+
 static void icr_case(void)
 {
-    struct x86_vlapic l;
+    struct x86_vlapic a, b;
 
-    vlapic_reset(&l, 2, 0);
-    wr(&l, 0x0F0, 0x1FF);
-    TEST_ASSERT(wr(&l, 0x300, (1U << 18) | 0x44) == 0x44);         /* self */
-    TEST_ASSERT((rd(&l, 0x300) & (1U << 12)) == 0);                /* idle */
-    wr(&l, 0x310, 2U << 24);
-    TEST_ASSERT(wr(&l, 0x300, 0x45) == 0x45);                      /* phys = own ID */
-    wr(&l, 0x310, 1U << 24);
-    TEST_ASSERT(wr(&l, 0x300, 0x46) == -1);                        /* another vCPU */
-    wr(&l, 0x310, 2U << 24);
-    TEST_ASSERT(wr(&l, 0x300, (1U << 11) | 0x47) == -1);           /* logical */
-    TEST_ASSERT(wr(&l, 0x300, (2U << 18) | 0x48) == -1);           /* all incl. self */
-    TEST_ASSERT(wr(&l, 0x300, (3U << 18) | 0x49) == -1);           /* all excl. self */
-    TEST_ASSERT(wr(&l, 0x300, (1U << 18) | (4U << 8) | 2) == -1);  /* NMI */
-    TEST_ASSERT(wr(&l, 0x300, (1U << 18) | (5U << 8)) == -1);      /* INIT */
+    vlapic_reset(&a, 0, 0);
+    vlapic_reset(&b, 1, 0);
+    TEST_ASSERT((rd(&a, 0x300) & (1U << 12)) == 0);    /* delivery idle */
+    wr(&a, 0x310, 0x01000000U);
+    wr(&a, 0x300, (5U << 8) | (1U << 11) | (1U << 14) | (3U << 18) | 0x30);
+    struct vlapic_ipi ipi = vlapic_icr(&a);
+    TEST_ASSERT(ipi.vector == 0x30 && ipi.mode == 5 && ipi.shorthand == 3);
+    TEST_ASSERT(ipi.dest == 1 && ipi.logical && !ipi.x2apic);
+    /* Shorthands: self, all, all but self. */
+    TEST_ASSERT(hits(&a, &a, (1U << 18) | 0x40, 0) && !hits(&a, &b, (1U << 18) | 0x40, 0));
+    TEST_ASSERT(hits(&a, &a, (2U << 18) | 0x40, 0) && hits(&a, &b, (2U << 18) | 0x40, 0));
+    TEST_ASSERT(!hits(&a, &a, (3U << 18) | 0x40, 0) && hits(&a, &b, (3U << 18) | 0x40, 0));
+    /* Physical: the 8-bit ID, 0xFF to everyone. */
+    TEST_ASSERT(hits(&a, &b, 0x40, 1U << 24) && !hits(&a, &a, 0x40, 1U << 24));
+    TEST_ASSERT(hits(&a, &a, 0x40, 0xFFU << 24) && hits(&a, &b, 0x40, 0xFFU << 24));
+    TEST_ASSERT(!hits(&a, &b, 0x40, 2U << 24));
+    TEST_ASSERT(hits(&a, &b, (1U << 11) | 0x40, 0xFFU << 24));        /* logical broadcast */
+    /* Logical flat: LDR bits against the 8-bit mask. */
+    wr(&a, 0x0D0, 0x01000000U);
+    wr(&b, 0x0D0, 0x02000000U);
+    TEST_ASSERT(hits(&a, &b, (1U << 11) | 0x40, 0x02U << 24) && !hits(&a, &a, (1U << 11) | 0x40, 0x02U << 24));
+    TEST_ASSERT(hits(&a, &a, (1U << 11) | 0x40, 0x03U << 24) && hits(&a, &b, (1U << 11) | 0x40, 0x03U << 24));
+    /* Logical cluster: same cluster nibble, then member bits. */
+    wr(&b, 0x0E0, 0x0FFFFFFFU);
+    wr(&b, 0x0D0, 0x21000000U);
+    TEST_ASSERT(hits(&a, &b, (1U << 11) | 0x40, 0x21U << 24) && hits(&a, &b, (1U << 11) | 0x40, 0x23U << 24));
+    TEST_ASSERT(!hits(&a, &b, (1U << 11) | 0x40, 0x11U << 24) && !hits(&a, &b, (1U << 11) | 0x40, 0x22U << 24));
 }
 
 static void timer_case(void)
