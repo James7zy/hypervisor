@@ -186,9 +186,10 @@ static void acpi_case(void)
 
     /* DM-014/AMD: a PCI window appends PCI0 last: bus 0-255, CF8-CFF, and
      * the window (here [0xD000_0000, 0xE000_0000), not the template's: a
-     * wrong offset must show). */
+     * wrong offset must show). DM-005/AMD: then its _PRT, inside the
+     * Device: both package lengths grow by its 1673 bytes. */
     static const u8 pci[98] = {
-        0x10, 0x41, 0x06, '_', 'S', 'B', '_', 0x5B, 0x82, 0x49, 0x05, 'P', 'C', 'I', '0',
+        0x10, 0x4A, 0x6E, '_', 'S', 'B', '_', 0x5B, 0x82, 0x42, 0x6E, 'P', 'C', 'I', '0',
         0x08, '_', 'H', 'I', 'D', 0x0C, 0x41, 0xD0, 0x0A, 0x03,
         0x08, '_', 'U', 'I', 'D', 0x00, 0x08, '_', 'B', 'B', 'N', 0x00,
         0x08, '_', 'C', 'R', 'S', 0x11, 0x37, 0x0A, 0x34,
@@ -205,10 +206,26 @@ static void acpi_case(void)
     c.pci_mmio_base = 0xD0000000U;
     c.pci_mmio_size = 0x10000000U;
     stage();
-    TEST_ASSERT(x86_boot_build(ram, &c) == 0 && rd(dsdt + 4, 4) == 87 + 54 + 14 + 98 &&
-                sum0(dsdt, 87 + 54 + 14 + 98));
+    TEST_ASSERT(x86_boot_build(ram, &c) == 0 && rd(dsdt + 4, 4) == 87 + 54 + 14 + 98 + 1673 &&
+                sum0(dsdt, 87 + 54 + 14 + 98 + 1673));
     TEST_ASSERT(memcmp(ram + dsdt + 87 + 54 + 14, pci, sizeof(pci)) == 0);
-    TEST_ASSERT(dsdt + 87 + 54 + 14 + 98 <= 0x100000);
+    TEST_ASSERT(dsdt + 87 + 54 + 14 + 98 + 1673 <= 0x100000);
+
+    /* DM-005/AMD: the routing, written out: INTA-INTD of slot s turn
+     * through GSI 16-19 starting at 16 + s % 4. */
+    static const u8 prt_head[9] = { 0x08, '_', 'P', 'R', 'T', 0x12, 0x43, 0x68, 0x80 };
+    const u64 t = dsdt + 87 + 54 + 14 + 98;
+    int ok = memcmp(ram + t, prt_head, sizeof(prt_head)) == 0;
+
+    for (u32 s = 0; s < 32; s++)
+        for (u32 pin = 0; pin < 4; pin++) {
+            const u8 want[13] = { 0x12, 12, 4, 0x0C, 0xFF, 0xFF, (u8)s, 0,
+                                  0x0A, (u8)pin, 0x00, 0x0A, (u8)(16 + (s + pin) % 4) };
+            ok = ok && memcmp(ram + t + 9 + (s * 4 + pin) * 13, want, 13) == 0;
+        }
+    TEST_ASSERT(ok);
+    TEST_ASSERT(x86_boot_intx_gsi(0, 0) == 16 && x86_boot_intx_gsi(1, 3) == 16 &&
+                x86_boot_intx_gsi(2, 1) == 19 && x86_boot_intx_gsi(31, 0) == 19);
 }
 
 /* Each rejected image or layout writes nothing. */

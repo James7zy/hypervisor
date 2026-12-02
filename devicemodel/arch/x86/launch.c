@@ -47,8 +47,8 @@ static uint64_t tsc_khz(void)
 int guest_check(const struct vmctx *ctx, int serving)
 {
     (void)serving;
-    /* x86_boot_build lays out GPA 0 up; no interrupt lines until the
-     * vIOAPIC's pins are the DM's (DM-005/AMD). */
+    /* x86_boot_build lays out GPA 0 up. PCI INTx lines come by slot from
+     * x86_boot_intx_gsi and are shared, so the line table stays empty. */
     if (ctx->ram_gpa != GUEST_RAM_BASE || ctx->ram_size <= GUEST_INITRD - GUEST_RAM_BASE ||
         ctx->irqs.used != 0)
         return -EINVAL;
