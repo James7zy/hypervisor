@@ -227,6 +227,34 @@ int main(void)
     TEST_ASSERT(access(0, 5, false, 0) == 0x61);     /* DR */
     TEST_ASSERT(access(0, 0, false, 0) == 'r');
     access(0, 2, true, 0x03);                        /* FCR: clear RX */
+    /* THR empty is one-shot (HV-054), as Linux's THRE test probes it: set
+     * when ETBEI turns on and after each THR write, cleared by its IIR
+     * read; the line pulses only as it sets with ETBEI on. */
+    access(0, 1, true, 0x00);
+    pulses = 0;
+    access(0, 1, true, 0x02);
+    TEST_ASSERT(pulses == 1 && access(0, 2, false, 0) == 0xC2);
+    TEST_ASSERT(access(0, 2, false, 0) == 0xC1);     /* read: gone */
+    access(0, 1, true, 0x02);                        /* already on: no new edge */
+    TEST_ASSERT(pulses == 1 && access(0, 2, false, 0) == 0xC1);
+    access(0, 1, true, 0x00);
+    access(0, 1, true, 0x02);                        /* off and on: again */
+    TEST_ASSERT(pulses == 2 && access(0, 2, false, 0) == 0xC2);
+    puts_vm(0, "ab");                                /* a burst: one edge */
+    TEST_ASSERT(pulses == 3 && access(0, 2, false, 0) == 0xC2);
+    access(0, 1, true, 0x00);
+    puts_vm(0, "c");                                 /* ETBEI off: latched, no edge */
+    TEST_ASSERT(pulses == 3 && access(0, 2, false, 0) == 0xC1);
+    /* Received data outranks THR empty in IIR and leaves it latched; a THR
+     * write then adds no edge, and the next IIR read reports it (Linux's
+     * interrupt loop reads IIR until none is left). */
+    access(0, 1, true, 0x03);                        /* RX and ETBEI on: edge, latched */
+    vuart_rx(&vm[0], 'z');
+    TEST_ASSERT(pulses == 5 && access(0, 2, false, 0) == 0xC4);
+    puts_vm(0, "d");
+    TEST_ASSERT(pulses == 5 && access(0, 0, false, 0) == 'z');
+    TEST_ASSERT(access(0, 2, false, 0) == 0xC2 && access(0, 2, false, 0) == 0xC1);
+    access(0, 1, true, 0x03);
     TEST_ASSERT(access(0, 5, false, 0) == 0x60);
     TEST_ASSERT(access(0, 6, false, 0) == 0xB0);     /* MSR */
     access(0, 4, true, 0xFF);
