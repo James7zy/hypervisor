@@ -1,7 +1,7 @@
 #!/bin/sh
 # SPDX-License-Identifier: BSD-3-Clause
-# Regression test for check-arch-boundary.sh's isa-encoding and gic-terms
-# rules: a synthetic non-arch file using an ISA encoding or a GIC/syndrome term
+# Regression test for check-arch-boundary.sh's isa-encoding, gic-terms and
+# x86-vendor rules: a synthetic non-arch file using an ISA encoding or a GIC/syndrome term
 # must fail the scan, and a clean file must pass. Without this, a dead regex
 # would ship with every gate green.
 set -eu
@@ -31,6 +31,20 @@ for leak in 'unsigned int x = ESR_EC_MASK;' 'unsigned int intid = 33;' \
         exit 1
     fi
 done
+
+# XL-021: arch/x86/common reaches a backend only through vendor.h.
+mkdir -p "$tmp/hypervisor/arch/x86/common"
+printf 'unsigned int clean = 1;\n' > "$tmp/hypervisor/common/leak.c"
+for leak in '#include "../svm/vmcb.h"' '#include <vmx/vmcs.h>' 'u64 r = V64(vb, VMCB_RIP);' \
+            'u32 f = VMCS_GUEST_RIP;' 'u8 *b = v->arch.vmcb;' 'u64 r = m->arch.npt_root;'; do
+    printf '%s\n' "$leak" > "$tmp/hypervisor/arch/x86/common/leak.c"
+    if CC= CPPFLAGS= ARCH_BOUNDARY_ROOT="$tmp/hypervisor" \
+        sh scripts/check-arch-boundary.sh >/dev/null 2>&1; then
+        echo "FAIL: x86-vendor rule missed: $leak"
+        exit 1
+    fi
+done
+printf '/* the VMCB_RIP field, svm/svm.c */\nunsigned int clean = 1;\n' > "$tmp/hypervisor/arch/x86/common/leak.c"
 
 printf 'unsigned int clean = 1;\n' > "$tmp/hypervisor/common/leak.c"
 CC= CPPFLAGS= ARCH_BOUNDARY_ROOT="$tmp/hypervisor" \
