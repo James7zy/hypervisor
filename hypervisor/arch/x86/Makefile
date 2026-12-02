@@ -1,13 +1,16 @@
 # SPDX-License-Identifier: BSD-3-Clause
 # x86 (ADR-0032): arch/x86/common is the vendor-neutral layer (boot, IDT,
-# 16550, ACPI, LAPIC, SMP, port I/O forwarding). stub/hooks.c still supplies every hook not implemented yet, so the
+# 16550, ACPI, LAPIC, SMP, the exits' emulation, the vLAPIC / vIOAPIC
+# plumbing, I/O forwarding). stub/hooks.c still supplies every hook not implemented yet, so the
 # link keeps failing on a hook nobody wrote (ADR-0015). `make test-x86` runs
 # the image on QEMU; `make test-x86-stub` builds it as part of `make test`.
 # arch/x86/$(X86) is the virtualization backend (ADR-0032): svm (AMD)
-# today; vmx (Intel) is a later port.
+# today; vmx (Intel) is a later port. A backend provides the first half of
+# common/vendor.h and the vcpu_arch_* / vm_arch_* hooks svm.c defines; the
+# seam table is in docs/reference/x86/architecture-x86.md.
 X86 ?= svm
 ifneq ($(X86),svm)
-$(error X86=$(X86) is not implemented (only svm))
+$(error X86=$(X86) is not implemented (only svm); a backend provides common/vendor.h's backend half)
 endif
 
 arch-objs := \
@@ -23,6 +26,9 @@ arch-objs := \
     arch/x86/common/vlapic.o \
     arch/x86/common/vioapic.o \
     arch/x86/common/io_fwd.o \
+    arch/x86/common/vmexit.o \
+    arch/x86/common/vintr.o \
+    arch/x86/common/vm_x86.o \
     arch/x86/guest/x86_boot.o \
     arch/x86/$(X86)/svm.o \
     arch/x86/$(X86)/npt.o \

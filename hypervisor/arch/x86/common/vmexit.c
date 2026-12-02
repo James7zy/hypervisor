@@ -1,0 +1,418 @@
+/* SPDX-License-Identifier: BSD-3-Clause */
+/*
+ * The exits, once the backend has decoded them (XL-021; ACRN
+ * arch/x86/guest/vmexit.c, vmsr.c, vcpuid.c, io_emul.c): CPUID, MSRs, the
+ * hypercall, HLT, port I/O and MMIO. Vendor-neutral: guest state only
+ * through vendor.h's accessors.
+ */
+#include <types.h>
+#include <cpu.h>
+#include <printk.h>
+#include <sched.h>
+#include <vm.h>
+#include <vcpu_state.h>
+#include <hypercall.h>
+#include <mmio.h>
+#include "x86.h"
+#include "instr_emul.h"
+#include "guest_fetch.h"
+#include "vlapic.h"
+#include "io_fwd.h"
+#include "vintr.h"
+#include "vendor.h"
+
+#define MSR_EFER        0xC0000080U
+#define MSR_PAT         0x00000277U
+#define MSR_TSC_DEADLINE 0x000006E0U
+#define MSR_APIC_BASE   0x0000001BU
+
+/* MCE, MTRR, MCA: their MSRs are not emulated, and Linux treats a #GP on
+ * the machine-check ones as fatal ("MCA architectural violation"). */
+#define CPUID_NO_MSRS ((1U << 7) | (1U << 12) | (1U << 14))
+#define MSR_K8_INT_PENDING_MSG 0xC0010055U
+/* APIC ID bits for VCPUS_PER_VM cores: order(VCPUS_PER_VM). */
+#define TOPO_CORE_SHIFT (VCPUS_PER_VM > 1 ? 32U - (u32)__builtin_clz(VCPUS_PER_VM - 1U) : 0U)
+
+void x86_exit_cpuid(struct vcpu *v)
+{
+    u32 leaf = (u32)x86_guest_rax(v), sub = (u32)v->regs.gpr[X86_RCX];
+    u32 a, b, c, d;
+
+    x86_cpuid(leaf, sub, &a, &b, &c, &d);
+    if (leaf == 1U) {
+        c |= 1U << 31;                                  /* hypervisor present */
+        /* MONITOR, VMX, XSAVE, OSXSAVE, AVX: not offered (HV-052). */
+        c &= ~((1U << 3) | (1U << 5) | (1U << 26) | (1U << 27) | (1U << 28));
+        c |= (1U << 21) | (1U << 24);                   /* x2APIC, TSC-deadline: the vLAPIC's */
+        /* initial APIC ID; one package of VCPUS_PER_VM cores (HTT) */
+        b = (b & 0x0000FFFFU) | ((u32)VCPUS_PER_VM << 16) | (v->vcpu_idx << 24);
+        d = (d & ~CPUID_NO_MSRS) | (1U << 28);
+    } else if (leaf == 0x80000001U) {
+        /* SVM; NodeId (its MSR is not emulated); TOPOEXT (0x8000001E) */
+        c &= ~((1U << 2) | (1U << 19) | (1U << 22));
+        d &= ~CPUID_NO_MSRS;                            /* AMD mirrors them here */
+    } else if (leaf == 0x80000008U) {
+        c = (c & ~0xF0FFU) | (VCPUS_PER_VM - 1U);       /* NC: cores - 1 */
+    } else if (leaf == 7U && sub == 0U) {
+        b &= ~((1U << 5) | (1U << 16) | (1U << 17) | (1U << 21) | (1U << 26) |
+               (1U << 27) | (1U << 28) | (1U << 30) | (1U << 31));   /* AVX2, AVX-512 */
+    } else if (leaf == 6U) {
+        a |= 1U << 2;               /* ARAT: the vLAPIC timer runs in every C-state */
+    } else if (leaf == 0xBU || leaf == 0x1FU) {
+        /* Levels: SMT (one thread), then core (VCPUS_PER_VM); then none. */
+        a = sub == 1U ? TOPO_CORE_SHIFT : 0U;
+        b = sub == 0U ? 1U : sub == 1U ? VCPUS_PER_VM : 0U;
+        c = sub < 2U ? sub | ((sub + 1U) << 8) : sub & 0xFFU;
+        d = v->vcpu_idx;                                /* x2APIC ID */
+    } else if (leaf == 0xDU || leaf == 0x8000000AU || leaf == 0x80000026U ||
+               (leaf >> 8) == 0x400000U) {
+        /* XSAVE, SVM, the host's extended topology, no hypervisor signature yet */
+        a = b = c = d = 0;
+    }
+    x86_guest_set_rax(v, a);
+    v->regs.gpr[X86_RBX] = b;
+    v->regs.gpr[X86_RCX] = c;
+    v->regs.gpr[X86_RDX] = d;
+    x86_guest_skip(v, 2);
+}
+
+/* ponytail: EFER, PAT, the APIC's MSRs and the one other MSR Linux reads
+ * unguarded (HV-054; MCE / MTRR are hidden in CPUID instead). Without NRIPS
+ * (TCG) RIP steps assume no prefixes -- HV-053's decoder has no CPUID / MSR
+ * opcodes; decode them when a guest prefixes one on a host without NRIPS. */
+void x86_exit_msr(struct vcpu *v, bool wr)
+{
+    u32 msr = (u32)v->regs.gpr[X86_RCX];
+    u64 val = ((v->regs.gpr[X86_RDX] & 0xFFFFFFFFULL) << 32) | (x86_guest_rax(v) & 0xFFFFFFFFULL);
+
+    if (msr == MSR_EFER) {
+        struct x86_guest_ctl c;
+
+        x86_guest_ctl(v, &c);
+        if (wr && ((val & ~(EFER_SCE | EFER_LME | EFER_LMA | EFER_NXE)) ||
+                   ((c.cr0 & (1ULL << 31)) && ((val ^ c.efer) & EFER_LME)))) {
+            x86_guest_inject(v, 13, true);
+            return;
+        }
+        if (wr)
+            x86_guest_set_efer(v, val);
+        else
+            val = c.efer;
+    } else if (msr == MSR_PAT && wr) {
+        for (u32 i = 0; i < 64U; i += 8U) {
+            u64 t = (val >> i) & 0xFFU;
+
+            if (t == 2U || t == 3U || t > 7U) {         /* reserved memory types */
+                x86_guest_inject(v, 13, true);
+                return;
+            }
+        }
+        x86_guest_set_pat(v, val);
+    } else if (msr == MSR_PAT) {
+        val = x86_guest_pat(v);
+    } else if (msr == MSR_APIC_BASE || (msr >= 0x800U && msr <= 0x8FFU)) {
+        struct x86_vlapic *l = x86_vlapic(v);
+        u64 dl = l->timer_dl;
+        int rc;
+
+        if (msr == MSR_APIC_BASE && wr)
+            rc = vlapic_set_apic_base(l, val);
+        else if (msr == MSR_APIC_BASE)
+            rc = 0, val = vlapic_apic_base(l);
+        else
+            rc = vlapic_msr(l, msr, wr, &val, cpu_arch_now());
+        if (rc < 0) {
+            x86_guest_inject(v, 13, true);
+            return;
+        }
+        x86_apic_result(v, rc);
+        if (l->timer_dl != dl)
+            x86_lapic_timer_sync(v);
+    } else if (msr == MSR_TSC_DEADLINE) {
+        struct x86_vlapic *l = x86_vlapic(v);
+
+        /* ponytail: guest TSC = host TSC (TSC_OFFSET 0), so no conversion;
+         * add it with a nonzero offset (VM save / restore). */
+        if (wr) {
+            u64 dl = l->timer_dl;
+
+            vlapic_set_tsc_deadline(l, val);
+            if (l->timer_dl != dl)
+                x86_lapic_timer_sync(v);
+        } else {
+            val = vlapic_tsc_deadline(l, cpu_arch_now());
+        }
+    } else if (msr == MSR_K8_INT_PENDING_MSG && !wr) {
+        val = 0;                    /* no C1E: Linux reads it on family 0xF */
+    } else {
+        x86_guest_inject(v, 13, true);
+        return;
+    }
+    if (!wr) {
+        x86_guest_set_rax(v, val & 0xFFFFFFFFULL);
+        v->regs.gpr[X86_RDX] = val >> 32;
+    }
+    x86_guest_skip(v, 2);
+}
+
+/* ADR-0034: RAX = nr, a1..a5 = RDI RSI RDX R10 R8; back: RAX = status,
+ * RDI = value word (a1's register, as arm64's x1). VMMCALL / VMCALL work at
+ * any CPL, unlike arm64's HVC at EL0: only the guest kernel may call. Both
+ * are 3 bytes. */
+void x86_exit_hypercall(struct vcpu *v)
+{
+    u32 nr = (u32)x86_guest_rax(v);
+    u64 *g = v->regs.gpr;
+
+    x86_guest_skip(v, 3);
+    if (x86_guest_cpl(v) != 0U) {
+        x86_guest_set_rax(v, (u64)(s64)HC_EPERM);
+        return;
+    }
+    if (nr == HC_GUEST_DONE) {
+        printk("[hv] %s HVC: done VM%u (x1=0x%lx)\n", x86_virt_name, (unsigned)v->owner->id,
+               g[X86_RDI]);
+        return;
+    }
+    u64 ret = 0;
+    const u64 args[5] = { g[X86_RDI], g[X86_RSI], g[X86_RDX], g[X86_R10], g[X86_R8] };
+    s64 rc = hypercall_dispatch(v->owner, nr, args, &ret);
+
+    x86_guest_set_rax(v, (u64)rc);
+    g[X86_RDI] = ret;
+}
+
+/* HLT: an interrupt the guest can take ends it at once; else yield to a
+ * queued sibling, else block. Wake sources: its LAPIC timer (local, see
+ * vintr.c's lapic_timer_fire) and IPIs from other vCPUs (deliver_ipi, which
+ * pairs with the re-check after BLOCK). */
+void x86_exit_hlt(struct vcpu *v)
+{
+    x86_guest_skip(v, 1);
+    if (x86_irq_wakeable(v))
+        return;
+    if (!sched_queue_empty(current_vcpu_id())) {
+        if (vcpu_state_step(&v->state, VCPU_EV_YIELD) == 0)
+            sched_yield_cur();
+    } else if (vcpu_state_step(&v->state, VCPU_EV_BLOCK) == 0) {
+        vcpu_arch_block(v);
+        /* Another vCPU's IPI may have landed between the check above and
+         * BLOCK: deliver_ipi then saw RUNNING, and its kick is lost in the
+         * idle loop. Look again. x86 locked instructions (the IRR `lock or`,
+         * the state CAS) are full fences: either it saw BLOCKED or this sees
+         * its IRR bit. */
+        if (x86_irq_wakeable(v))
+            sched_wake(v);
+    }
+}
+
+/*
+ * Port I/O (HV-053). A port nobody claims, or whose handler fails, acts as
+ * an empty ISA bus: reads all ones, writes dropped (ACRN's pio_default_read
+ * / write). A 4-byte IN zero-extends into RAX in every mode: 64-bit mode
+ * requires it, elsewhere bits 63:32 are not visible. DM-012/AMD: a
+ * DM-launched VM's unclaimed port goes to its device model instead
+ * (io_fwd.c); a static VM has none, so its ports stay empty.
+ */
+void x86_exit_pio(struct vcpu *v, struct mmio_access *acc)
+{
+    u64 mask = (1ULL << (acc->size * 8U)) - 1U;
+
+    if (acc->is_write)
+        acc->data = x86_guest_rax(v) & mask;
+    if (pio_bus_dispatch(v->owner, acc) != 0) {
+        if (x86_pio_forward(v, acc))
+            return;                                     /* RAX waits for the DM */
+        acc->data = mask;                               /* unclaimed: all ones */
+    }
+    if (!acc->is_write)
+        x86_guest_set_rax(v, x86_pio_in_rax(x86_guest_rax(v), acc->size, acc->data));
+}
+
+/*
+ * MMIO (HV-053): a not-present stage-2 fault on a GPA this VM's vLAPIC,
+ * MMIO bus or device model claims. TCG has no DecodeAssists, so the
+ * instruction is read through the guest's own page tables and decoded
+ * (instr_emul.c). One pending access per vCPU, finished by mmio_finish --
+ * here at once, or later by vcpu_arch_io_complete once a device model
+ * answers.
+ */
+struct mmio_pending {
+    struct x86_insn insn;
+    u64 gpa;
+    bool is_write, repeat;
+};
+static struct mmio_pending mmio_pend[NR_VMS][VCPUS_PER_VM];
+
+#define HOST_MAPPED (1ULL << 32)                        /* head.S identity-maps 4 GB */
+
+bool x86_mmio_claims(struct vcpu *v, u64 gpa)
+{
+    return vlapic_overlaps(gpa, 1) || mmio_bus_has(v->owner, gpa) || x86_io_forwards(v);
+}
+
+/* Guest RAM through the host identity map, one page at most.
+ * ponytail: guest code and page tables are taken to be RAM below 4 GB (all
+ * a static VM has); bound the read by the region's type when a device model
+ * maps device memory or RAM above 4 GB into a guest. */
+static bool gpa_read(void *ctx, u64 gpa, void *dst, u32 n)
+{
+    u64 hpa;
+
+    if (vm_arch_gpa2hpa(ctx, gpa, &hpa) != 0 || hpa + n > HOST_MAPPED)
+        return false;
+    __builtin_memcpy(dst, (const void *)(uintptr_t)hpa, n);
+    return true;
+}
+
+static enum x86_cpu_mode cpu_mode(const struct x86_guest_ctl *c)
+{
+    if ((c->efer & EFER_LMA) != 0U)
+        return c->cs_l ? X86_MODE_64 : X86_MODE_COMPAT;
+    return (c->cr0 & 1U) != 0U ? X86_MODE_PROT : X86_MODE_REAL;
+}
+
+/* The bytes at CS:RIP (64-bit mode ignores CS.base; elsewhere the linear
+ * address is 32 bits); the count read. */
+static u32 fetch_insn(struct vcpu *v, const struct x86_guest_ctl *c, enum x86_cpu_mode mode,
+                      u8 *buf)
+{
+    const struct x86_paging pg = { c->cr0, c->cr3, c->cr4, c->efer };
+    u64 gla = x86_guest_rip(v);
+
+    if (mode != X86_MODE_64)
+        gla = (gla + c->cs_base) & 0xFFFFFFFFULL;
+    return x86_insn_fetch(&pg, gpa_read, v->owner, gla, buf, X86_INSN_MAX);
+}
+
+/* RAX and RSP live in the control block; the emulator wants all sixteen. */
+static void gpr_in(struct vcpu *v)
+{
+    v->regs.gpr[X86_RAX] = x86_guest_rax(v);
+    v->regs.gpr[X86_RSP] = x86_guest_rsp(v);
+}
+
+static void gpr_out(struct vcpu *v)
+{
+    x86_guest_set_rax(v, v->regs.gpr[X86_RAX]);
+    x86_guest_set_rsp(v, v->regs.gpr[X86_RSP]);
+}
+
+/* ponytail: every failure stops the vCPU where ACRN injects #PF / #UD, and
+ * RIP + length does not wrap in 16 / 32-bit code; do them when HV-054's
+ * Linux meets one ("SVM MMIO: ..." lines). */
+static void mmio_park(struct vcpu *v, const char *why)
+{
+    printk("[hv] %s MMIO: VM%u gpa=0x%lx rip=0x%lx vcpu=%u: %s, vCPU parked\n", x86_virt_name,
+           (unsigned)v->owner->id, mmio_pend[v->owner->id][v->vcpu_idx].gpa, x86_guest_rip(v),
+           (unsigned)v->vcpu_idx, why);
+    (void)vcpu_state_step(&v->state, VCPU_EV_OFF);
+}
+
+/* A load's value into its register, then past the instruction -- unless a
+ * REP STOS has more to store, which then runs (and faults) again. */
+static int mmio_finish(struct vcpu *v, u64 value)
+{
+    struct mmio_pending *p = &mmio_pend[v->owner->id][v->vcpu_idx];
+
+    if (!p->is_write) {
+        gpr_in(v);
+        if (x86_insn_emulate(&p->insn, v->regs.gpr, x86_guest_rflags(v), &value,
+                             &p->repeat) != 0)
+            return -1;
+        gpr_out(v);
+    }
+    if (!p->repeat)
+        x86_guest_set_rip(v, x86_guest_rip(v) + p->insn.len);
+    return 0;
+}
+
+/* A device model's answer (HC_IO_REQ_DONE, on the Service VM's pCPU): the
+ * arm64 shape. Nothing can fail here -- the decode was checked at the exit.
+ * A port wait (DM-012/AMD) or an MMIO one (DM-006/AMD). */
+void vcpu_arch_io_complete(struct vcpu *v, u64 value)
+{
+    u32 size;
+
+    if (!v->io_wait.active)
+        return;
+    if ((size = x86_pio_take(v)) != 0U) {
+        if (!v->io_wait.is_write)
+            x86_guest_set_rax(v, x86_pio_in_rax(x86_guest_rax(v), size, value));
+    } else {
+        (void)mmio_finish(v, value);
+    }
+    v->io_wait.active = false;
+}
+
+void x86_exit_mmio(struct vcpu *v, u64 gpa, bool fault_write)
+{
+    struct mmio_pending *p = &mmio_pend[v->owner->id][v->vcpu_idx];
+    struct x86_guest_ctl c;
+
+    x86_guest_ctl(v, &c);
+    p->gpa = gpa;
+
+    enum x86_cpu_mode mode = cpu_mode(&c);
+    u8 buf[X86_INSN_MAX];
+    u32 n = fetch_insn(v, &c, mode, buf);
+    struct mmio_access acc = { .addr = gpa };
+    u64 g[16];
+
+    if (n == 0U) {
+        mmio_park(v, "instruction not readable");
+        return;
+    }
+    int size = x86_insn_decode(&p->insn, buf, n, mode, c.cs_d);
+
+    if (size < 0) {
+        mmio_park(v, "instruction not emulated");
+        return;
+    }
+    p->is_write = x86_insn_writes(&p->insn);
+    p->repeat = false;
+    /* Another vCPU may have rewritten the code since the fault. */
+    if (p->is_write != fault_write) {
+        mmio_park(v, "instruction does not match the fault");
+        return;
+    }
+    acc.size = (u8)size;
+    acc.is_write = p->is_write;
+    /* A store is emulated on a copy: the registers (STOS: RDI, RCX) change
+     * only once the device has taken it. */
+    if (p->is_write) {
+        gpr_in(v);
+        __builtin_memcpy(g, v->regs.gpr, sizeof(g));
+        if (x86_insn_emulate(&p->insn, g, x86_guest_rflags(v), &acc.data, &p->repeat) != 0) {
+            mmio_park(v, "store not emulated");
+            return;
+        }
+    }
+    if (vlapic_overlaps(gpa, 1)) {
+        x86_apic_access(v, &acc);
+    } else if (!mmio_bus_has(v->owner, gpa)) {
+        /* DM-006/AMD: the device model's. A store's register effects
+         * (STOS: RDI, RCX) land before the vCPU can block -- a failed
+         * forward parks it anyway; the RIP move and a load's result come
+         * with the answer (vcpu_arch_io_complete). */
+        if (p->is_write) {
+            __builtin_memcpy(v->regs.gpr, g, sizeof(g));
+            gpr_out(v);
+        }
+        /* ponytail: a load is not trial-emulated before it goes out; every
+         * load the decoder accepts emulates today, so mmio_finish cannot
+         * fail at completion. Check here when the decoder gains one that can. */
+        if (!x86_mmio_forward(v, &acc))
+            mmio_park(v, "not forwarded");
+        return;
+    } else if (mmio_bus_dispatch(v->owner, &acc) != 0) {
+        mmio_park(v, "device failed");
+        return;
+    }
+    if (p->is_write) {
+        __builtin_memcpy(v->regs.gpr, g, sizeof(g));
+        gpr_out(v);
+    }
+    if (mmio_finish(v, acc.data) != 0)
+        mmio_park(v, "load not emulated");
+}
