@@ -12,12 +12,6 @@
 #include <percpu.h>
 #include <vm.h>
 
-int vm_arch_destroy(struct vm *m)
-{
-    (void)m;
-    return VM_LC_ENOSYS;
-}
-
 void vm_arch_devices_init(void)
 {
 }
