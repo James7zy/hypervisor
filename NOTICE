@@ -40,3 +40,13 @@ Project ACRN
       hypervisor/include/arch/x86/asm/guest/instr_emul.h at 14d244b99.
       Copyright (c) 2012 NetApp, Inc., (c) 2017-2022 Intel Corporation.
       BSD-2-Clause, as above.
+
+  Interfaces mirrored (own code, no ACRN text copied):
+
+  - devicemodel/include/pci_core.h
+      names, member names and callback signatures of a subset of ACRN's
+      devicemodel/include/pci_core.h, which comes from bhyve
+      (Copyright (c) 2011 NetApp, Inc., BSD-2-Clause); the host bridge's
+      PCI IDs (0x1275:0x1275) are bhyve's. The implementation in
+      devicemodel/core/pci_core.c and devicemodel/hw/hostbridge.c is the
+      project's own.
