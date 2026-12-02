@@ -22,9 +22,10 @@ CROSS_COMPILE ?= $(CROSS_COMPILE_$(ARCH))
 
 CONFIG ?= .config
 
-# Goals that only write or remove the config, or print help, need neither a
+# Goals that only write or remove the config, print help, or build for the
+# host or a guest (host-test, hsm, dm-x86), need neither a
 # config nor a compiler.
-ifeq ($(filter %_defconfig defconfig clean help menuconfig host-test hsm hsm-clean,$(MAKECMDGOALS)),)
+ifeq ($(filter %_defconfig defconfig clean help menuconfig host-test hsm hsm-clean dm-x86,$(MAKECMDGOALS)),)
 need-config := y
 
 ifeq ($(wildcard $(CONFIG)),)
@@ -1165,6 +1166,20 @@ dm: $(DM_SRCS) $(DM_HDRS) devicemodel/arch/arm64/guest_layout.h
 	$(CROSS_COMPILE_arm64)gcc -static -O2 -s -Wall -Wextra -Werror \
 	    -Idevicemodel/include -Idevicemodel/arch/arm64 -Iguest/hsm \
 	    -o $(DM_BUILD_DIR)/hyper-dm $(DM_SRCS)
+
+# DM-002/AMD: the same DM for the x86 Service VM, with the hypervisor's
+# boot builder compiled as it is (its <types.h> after libc's headers, so
+# hypervisor/include shadows none of them). DM_X86_CC: tests/x86/linux/build.sh.
+DM_X86_CC ?= $(CROSS_COMPILE_x86)gcc
+DM_X86_SRCS := $(DM_CORE_SRCS) devicemodel/arch/x86/launch.c hypervisor/arch/x86/guest/x86_boot.c
+
+.PHONY: dm-x86
+dm-x86: $(DM_X86_SRCS) $(DM_HDRS) devicemodel/arch/x86/guest_layout.h \
+    hypervisor/arch/x86/guest/x86_boot.h
+	@mkdir -p $(DM_BUILD_DIR)
+	$(DM_X86_CC) -static -O2 -s -Wall -Wextra -Werror \
+	    -Idevicemodel/include -Idevicemodel/arch/x86 -Ihypervisor/arch/x86/guest -Iguest/hsm \
+	    -idirafter hypervisor/include -o $(DM_BUILD_DIR)/hyper-dm-x86 $(DM_X86_SRCS)
 
 hsm-clean:
 	rm -rf $(HSM_BUILD_DIR)
