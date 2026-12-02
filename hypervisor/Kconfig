@@ -17,3 +17,7 @@ source "hypervisor/arch/x86/Kconfig"
 config DEBUG_UART
     bool "Early UART output"
     default y
+
+config VUART_NS16550
+    bool "Guest console vUART is a 16550 on the port I/O bus (x86), not a PL011"
+    depends on ARCH_X86

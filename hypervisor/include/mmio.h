@@ -33,7 +33,8 @@ struct mmio_access {
 /*
  * Device handler. Receives the decoded access and the ctx registered with the
  * region. Returns 0 on success, non-zero to signal an unhandled/failed access
- * (which the trap path treats like "no handler": diagnostic + park).
+ * (which the trap path treats like "no handler": on the MMIO bus diagnostic +
+ * park, on the PIO bus all ones / dropped, HV-053).
  */
 typedef int (*mmio_handler_t)(struct mmio_access *acc, void *ctx);
 
@@ -75,6 +76,12 @@ int mmio_bus_register(struct vm *m, u64 base, u64 len, mmio_handler_t handler,
  * handler failed.
  */
 int mmio_bus_dispatch(struct vm *m, struct mmio_access *acc);
+
+/* HV-053: the same for port I/O (x86 IN / OUT): acc->addr is the port,
+ * regions are port ranges on m's PIO bus. */
+int pio_bus_register(struct vm *m, u64 port, u64 len, mmio_handler_t handler,
+                     void *ctx);
+int pio_bus_dispatch(struct vm *m, struct mmio_access *acc);
 
 /* True when a region of m's bus covers `addr`. HV-023b uses this to tell
  * "no handler at all" (forward to the Service VM) from "the handler failed"

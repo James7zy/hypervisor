@@ -9,6 +9,7 @@
 #include <percpu.h>
 #include <printk.h>
 #include <sched.h>
+#include <console.h>   /* console_rx_drain */
 #include "x86.h"
 
 #define LAPIC_BASE     0xFEE00000UL
@@ -133,6 +134,15 @@ void x86_irq(u32 vector)
 
     if (vector == X86_VEC_TIMER) {
         x86_ticks[me]++;
+        /* HV-053: COM1's RX interrupt is not routed (no IOAPIC setup), so
+         * pCPU0's tick polls it, as arm64's RX interrupt would drain it.
+         * ponytail: input -- Ctrl-T and the shell included -- waits while
+         * pCPU0 has no vCPU to run (the tick is armed only to run one), and
+         * on real hardware a 16-byte FIFO polled every 10 ms overruns above
+         * ~1600 bytes/s (a paste at 115200 baud); route IRQ 4 through the
+         * IOAPIC with HV-042/AMD. */
+        if (me == 0U)
+            console_rx_drain();
         if (!idle)
             sched_preempt_request();
     } else {
