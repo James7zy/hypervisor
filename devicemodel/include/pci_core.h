@@ -1,0 +1,148 @@
+/* SPDX-License-Identifier: BSD-3-Clause */
+#ifndef DM_PCI_CORE_H
+#define DM_PCI_CORE_H
+
+/*
+ * DM-012/common: the device model's PCI core -- configuration space, BARs
+ * and their MMIO registration, on bus 0. A source-compatible subset of
+ * ACRN devicemodel pci_core.h (bhyve's interface): the same names, member
+ * names and callback signatures, so ACRN device code written with
+ * designated initializers registers unchanged once the members it uses
+ * exist (ADR-0024); see the DM-012/common spec for what virtio-pci adds. How the guest reaches
+ * configuration space (CF8/CFC, ECAM) is the arch's: it calls
+ * emulate_pci_cfgrw.
+ * ponytail: bus 0, function 0, no capabilities, MSI or INTx state, no I/O
+ * BARs (PCI0 has no I/O window, DM-014/AMD) -- each comes with the first
+ * device that needs it.
+ */
+#include <stdbool.h>
+#include <stdint.h>
+#include "vmmapi.h"
+
+#define PCI_REGMAX   255
+#define PCI_BARMAX   5
+#define PCI_SLOTMAX  31
+#define PI_NAMESZ    40
+
+#define PCIR_VENDOR    0x00
+#define PCIR_DEVICE    0x02
+#define PCIR_COMMAND   0x04
+#define PCIR_STATUS    0x06
+#define PCIR_REVID     0x08
+#define PCIR_PROGIF    0x09
+#define PCIR_SUBCLASS  0x0a
+#define PCIR_CLASS     0x0b
+#define PCIR_HDRTYPE   0x0e
+#define PCIR_BAR(x)    (0x10 + (x) * 4)
+#define PCIR_SUBVEND_0 0x2c
+#define PCIR_SUBDEV_0  0x2e
+#define PCIR_INTLINE   0x3c
+#define PCIR_INTPIN    0x3d
+
+#define PCIM_CMD_PORTEN       0x0001
+#define PCIM_CMD_MEMEN        0x0002
+#define PCIM_STATUS_CAPPRESENT 0x0010
+#define PCIM_HDRTYPE_NORMAL   0x00
+#define PCIM_BAR_MEM_64       0x04
+#define PCIC_BRIDGE           0x06
+#define PCIS_BRIDGE_HOST      0x00
+
+enum pcibar_type {
+    PCIBAR_NONE,
+    PCIBAR_IO,
+    PCIBAR_MEM32,
+    PCIBAR_MEM64,
+    PCIBAR_MEMHI64          /* the upper half of the BAR before it */
+};
+
+struct pcibar {
+    enum pcibar_type type;
+    uint64_t size;
+    uint64_t addr;
+    bool     sizing;        /* reads back the size mask; informational, as in ACRN */
+    bool     decoded;       /* in the MMIO table (not in ACRN's struct) */
+};
+
+struct pci_vdev;
+
+struct pci_vdev_ops {
+    char *class_name;
+    int  (*vdev_init)(struct vmctx *, struct pci_vdev *, char *opts);
+    /* 0: handled here; otherwise the core's default runs. */
+    int  (*vdev_cfgwrite)(struct vmctx *ctx, int vcpu, struct pci_vdev *pi,
+                          int offset, int bytes, uint32_t val);
+    int  (*vdev_cfgread)(struct vmctx *ctx, int vcpu, struct pci_vdev *pi,
+                         int offset, int bytes, uint32_t *retval);
+    void (*vdev_barwrite)(struct vmctx *ctx, int vcpu, struct pci_vdev *pi,
+                          int baridx, uint64_t offset, int size, uint64_t value);
+    uint64_t (*vdev_barread)(struct vmctx *ctx, int vcpu, struct pci_vdev *pi,
+                             int baridx, uint64_t offset, int size);
+};
+
+struct pci_vdev {
+    struct pci_vdev_ops *dev_ops;
+    struct vmctx *vmctx;
+    uint8_t bus, slot, func;
+    char    name[PI_NAMESZ];
+    void   *arg;            /* the device's own data */
+    struct pcibar bar[PCI_BARMAX + 1];
+    uint8_t cfgdata[PCI_REGMAX + 1];
+};
+
+/* Start an empty bus 0 whose memory BARs come from [membase, memlimit). */
+void init_pci(struct vmctx *ctx, uint64_t membase, uint64_t memlimit);
+/* Put a device made by ops at bus 0 `slot` and run its vdev_init: 0,
+ * -EINVAL (bad slot), -EEXIST (slot taken), -ENOMEM, or vdev_init's
+ * error. *out (may be NULL) gets the device. */
+int pci_emul_add(struct vmctx *ctx, int slot, struct pci_vdev_ops *ops, char *opts,
+                 struct pci_vdev **out);
+/* Give BAR idx `size` bytes (rounded up to a power of two, 16 bytes to
+ * 2 GB) from the window, naturally aligned (a 32-bit BAR below 4 GB),
+ * write it to configuration space and turn memory decoding on, as firmware
+ * would: 0, -EINVAL (bad idx, type or size; a 64-bit BAR needs
+ * idx < PCI_BARMAX), -ENOSPC (window full) or -EEXIST (its range is
+ * taken in the MMIO table, or the table is full: a DM configuration bug). */
+int pci_emul_alloc_bar(struct pci_vdev *pdi, int idx, enum pcibar_type type, uint64_t size);
+/* A configuration access to bus/slot/func, register coff, 1, 2 or 4
+ * bytes: in = read into *value. No device, a misaligned access or one
+ * past offset 255 reads all ones (offsets 256-259: 0, no extended
+ * capabilities) and writes nothing. Always 0. */
+int emulate_pci_cfgrw(struct vmctx *ctx, int vcpu, int in, int bus, int slot, int func,
+                      int coff, int bytes, uint32_t *value);
+
+/* DM-012/common: the host bridge (ACRN hostbridge.c), for slot 0. */
+extern struct pci_vdev_ops pci_ops_hostbridge;
+
+static inline void pci_set_cfgdata8(struct pci_vdev *d, int off, uint8_t v)
+{
+    d->cfgdata[off] = v;
+}
+
+static inline void pci_set_cfgdata16(struct pci_vdev *d, int off, uint16_t v)
+{
+    d->cfgdata[off] = (uint8_t)v;
+    d->cfgdata[off + 1] = (uint8_t)(v >> 8);
+}
+
+static inline void pci_set_cfgdata32(struct pci_vdev *d, int off, uint32_t v)
+{
+    pci_set_cfgdata16(d, off, (uint16_t)v);
+    pci_set_cfgdata16(d, off + 2, (uint16_t)(v >> 16));
+}
+
+static inline uint8_t pci_get_cfgdata8(const struct pci_vdev *d, int off)
+{
+    return d->cfgdata[off];
+}
+
+static inline uint16_t pci_get_cfgdata16(const struct pci_vdev *d, int off)
+{
+    return (uint16_t)(d->cfgdata[off] | d->cfgdata[off + 1] << 8);
+}
+
+static inline uint32_t pci_get_cfgdata32(const struct pci_vdev *d, int off)
+{
+    return pci_get_cfgdata16(d, off) | (uint32_t)pci_get_cfgdata16(d, off + 2) << 16;
+}
+
+#endif /* DM_PCI_CORE_H */
