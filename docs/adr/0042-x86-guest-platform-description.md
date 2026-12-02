@@ -27,7 +27,7 @@ flowchart LR
     CREATE["vm_arch_create<br/>x86_boot_build"] --> BP & CL & ACPI & K
     ST --> CREATE
     G["guest: outb(6, 0xCF9)"] --> STOP["vm_guest_stop<br/>+ lifeline GUEST_RESET"]
-    STOP --> SVC["Service VM 决定后续<br/>（x86 今天没有 HSM）"]
+    STOP --> SVC["Service VM 决定后续<br/>（HSM 经 upcall 收到，见文末修订）"]
 ```
 
 ## Considered Options
@@ -46,3 +46,5 @@ flowchart LR
 - CMOS RTC 端口是空的，读回全 1。`mc146818_get_time` 会空等 1000 ms 的 guest 时间，然后打印 `Unable to read current time from RTC`。真机上也一样；要消掉，就让 0x70 / 0x71 给一个最小应答。
 - 命令行是一个常量（`svm.c`），只有 `hv.vm=` 随 VM 变化。两个 VM 需要不同参数时，把它移进 `vm_config_arch`。
 - AMD-DM 给晚启动的 VM 造平台时，沿用同一套表和约定，像 ARM 的 DM 沿用 ADR-0039 的 DTB 一样。`x86_boot_build` 是纯函数，设备模型可以直接复用。
+
+**修订（2026-12-02，HSM-007/AMD）**：VM 配置里有 upcall 线（`upcall_irq`，今天只有 Service VM）时，DSDT 在 COM1 之后再接一段 `Scope (\_SB) { Device (HSM0) }`：`_HID "HYPR0001"`，`_CRS` 是一个扩展 `Interrupt (Consumer, Edge, ActiveHigh, Exclusive)`，GSI 取 `upcall_irq`（qemu_pc 为 23）。扩展 `Interrupt()` 描述符在任何 GSI 上都按写的触发方式生效（COM1 的 `IRQNoFlags()` 才需要 ISO）；选 16 以上只是避开 ISA 的 0–15 和以后 PCI INTx 常用的 16–19。`HYPR` 不是注册过的 ACPI 厂商 ID：格式合法，Linux 不查注册表，这个 ID 只在本 hypervisor 里用。HSM 模块按 `_HID` 找到它，取 ACPI 为它创建的 platform 设备的 IRQ。它是 ARM 上 DTB 里 `hyper,hsm` 节点的对应物，但只出现在 Service VM 的表里。设计见 [HSM-007/AMD spec](../superpowers/specs/2026-12-02-hsm007-amd-design.md)。
