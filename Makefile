@@ -1201,8 +1201,8 @@ test-x86-stub:
 # which destroys and rebuilds VM1 ("basic"), against lifecycle.txt;
 # HV-046/AMD runs "npt0" as the Service VM editing the NPT of VM1 ("npt1")
 # against npt.txt. XL-022 boots the svm_x86_pt profile twice: on q35 with an
-# edu device that VM1 ("pt1", HV-027) gets (pt.txt), and on pc without it
-# (pt-absent.txt). The
+# edu device that VM1 ("pt1", HV-027) gets and VM0 ("pt0", HV-057) must
+# not see (pt.txt), and on pc without it (pt-absent.txt). The
 # default (Linux) profile is link-only in test-x86-stub and boots Linux in
 # make test-x86-linux.
 .PHONY: test-x86
@@ -1212,9 +1212,11 @@ X86_PT_BUILD_DIR := build/test-x86-pt
 # at 0:4.0 for VM1 and a second edu behind a root port: 7 devices scanned.
 # pt=off: QEMU 9.2's amd-iommu defaults to pt=on, which leaves every
 # device's DMA untranslated whatever the device table says.
-X86_PT_DEVICES := -device amd-iommu,pt=off -device edu,addr=4 \
+# dma_mask: edu cuts DMA addresses to 28 bits by default; VM1's pt1 aims a
+# DMA at its own backing address above 1 GB (HV-057).
+X86_PT_DEVICES := -device amd-iommu,pt=off -device edu,addr=4,dma_mask=0xffffffff \
     -device pcie-root-port,id=rp0,addr=5 -device edu,bus=rp0
-X86_GUESTS := $(addprefix $(X86_SVM_BUILD_DIR)/guest/,basic.bin lifecycle.bin npt0.bin npt1.bin uart0.bin uart1.bin mmio.bin mmio1.bin irq.bin irq1.bin pt1.bin)
+X86_GUESTS := $(addprefix $(X86_SVM_BUILD_DIR)/guest/,basic.bin lifecycle.bin npt0.bin npt1.bin uart0.bin uart1.bin mmio.bin mmio1.bin irq.bin irq1.bin pt0.bin pt1.bin)
 .SECONDARY: $(X86_GUESTS:.bin=.elf)
 
 $(X86_SVM_BUILD_DIR)/guest/%.elf: tests/x86/guest/boot.S tests/x86/guest/%.S tests/x86/guest/guest.lds
@@ -1252,7 +1254,7 @@ test-x86: $(X86_GUESTS)
 	        CONFIG=hypervisor/arch/x86/configs/qemu_pc_defconfig \
 	        BUILD_DIR=$(X86_PT_BUILD_DIR) all
 	$(X86_CROSS_COMPILE)objcopy -O elf32-i386 $(X86_PT_BUILD_DIR)/hypervisor.elf $(X86_PT_BUILD_DIR)/hypervisor32.elf
-	X86_GUEST_LOADERS="$(X86_SVM_BUILD_DIR)/guest/basic.bin@0x1000000 $(X86_SVM_BUILD_DIR)/guest/pt1.bin@0x40200000" \
+	X86_GUEST_LOADERS="$(X86_SVM_BUILD_DIR)/guest/pt0.bin@0x1000000 $(X86_SVM_BUILD_DIR)/guest/pt1.bin@0x40200000" \
 	X86_TEST_MACHINE=q35 X86_TEST_DEVICES="$(X86_PT_DEVICES)" \
 	sh tests/run_x86_test.sh $(X86_PT_BUILD_DIR)/hypervisor32.elf \
 	    tests/x86/expect/pt.txt
