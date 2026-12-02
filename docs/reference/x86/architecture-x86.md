@@ -8,8 +8,8 @@
 > 2. 判断本仓库某个设计是「体系结构无关的通用虚拟化结构」还是「ARM 特有的实现细节」——
 >    凡是两栏能一一对上的，通常属于前者，抽象层就该切在那里。
 >
-> 本文不改变路线图。RK3588 是 M15，尚无 x86 移植里程碑。`arch/x86/` 目前只是链接检查用的
-> stub（`make test-x86-stub`）：它证明通用代码能用 x86_64 编译和链接，不能运行。
+> 本文不改变路线图（路线图在 Linear）。`arch/x86/` 现在能在 QEMU TCG 上启动、起多核，并经 AMD SVM
+> 跑测试 guest（XL-018/019、HV-052，`make test-x86`）；`make test-x86-stub` 仍把关“缺钩子即链接失败”。
 
 配套阅读：[当前 ARM 架构](../arm/current-architecture.md)、
 [目标架构](../arm/target-architecture.md)、
