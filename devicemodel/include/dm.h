@@ -16,9 +16,10 @@ struct dm_stats {
 /* dm_run: the VM posted a lifeline event (the consumer is stopped). */
 #define DM_VM_EVENT 2
 
-/* Emulate one MMIO request in place through the range table (mem.h); -1
- * when no device claims it or the device fails: a read then sees an empty
- * bus (all ones). Only the first DM_MISS_LOG_MAX misses are logged. */
+/* Emulate one request in place through the range table: an MMIO one
+ * through mem.h's, a port one (ABI 1.3) through inout.h's; -1 when no
+ * device claims it or the device fails: a read then sees an empty bus (all
+ * ones). Only the first DM_MISS_LOG_MAX misses are logged. */
 #define DM_MISS_LOG_MAX 16U
 int dm_emulate_mmio(struct vmctx *ctx, struct hv_hsm_io_req *req);
 

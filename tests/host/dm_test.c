@@ -13,6 +13,7 @@
 #include "vmmapi.h"
 #include "dm.h"
 #include "mem.h"
+#include "inout.h"
 
 int tests_run;
 int tests_failed;
@@ -75,13 +76,29 @@ static void reset(void)
     complete_pos = complete_calls = stop_pos = stop_calls = 0;
 }
 
+static int port_7(struct vmctx *ctx, int vcpu, int in, int port, int bytes,
+                  uint32_t *eax, void *arg)
+{
+    (void)ctx; (void)vcpu; (void)in; (void)port; (void)bytes; (void)arg;
+    *eax = 7;
+    return 0;
+}
+
 static void add_req(unsigned int dir, unsigned long long addr,
                     unsigned long long size, unsigned long long value)
 {
     unsigned int i = script_len++;
 
     script[i] = (struct step){ .req = { .slot = i % 2, .dir = dir, .addr = addr,
-                                        .size = size, .value = value } };
+                                        .size = size, .value = value,
+                                        .type = HV_HSM_IO_TYPE_MMIO } };
+}
+
+/* DM-012/AMD (ABI 1.3): the same as a port request. */
+static void add_pio(unsigned int dir, unsigned long long port, unsigned long long size)
+{
+    add_req(dir, port, size, 0);
+    script[script_len - 1].req.type = HV_HSM_IO_TYPE_PORTIO;
 }
 
 static void add_err(int rc, int sets_stop)
@@ -153,6 +170,29 @@ int main(void)
     TEST_ASSERT(st.handled == 2 && st.unhandled == 1);
     TEST_ASSERT(done[0].value == 42 && done[1].value == 0xFFFFFFFFULL);
     TEST_ASSERT(unregister_mem(&dev) == 0);
+
+    /* DM-012/AMD: a port request goes to the port table only -- an MMIO
+     * range at the same number does not answer it, nor a port range an
+     * MMIO request, nor either table a type it does not know; a missed
+     * read is all ones at its width. */
+    struct mem_range low = { .name = "low", .flags = MEM_F_RW, .handler = answer42,
+                             .base = 0x60ULL, .size = 4 };
+    struct inout_port kbd = { "kbd", 0x60, 1, IOPORT_F_IN, port_7, NULL };
+    TEST_ASSERT(register_mem(&low) == 0 && register_inout(&kbd) == 0);
+    reset();
+    add_pio(HV_HSM_IO_DIR_READ, 0x60, 1);
+    add_pio(HV_HSM_IO_DIR_READ, 0x61, 2);
+    add_req(HV_HSM_IO_DIR_READ, 0x60ULL, 1, 0);
+    add_req(HV_HSM_IO_DIR_READ, 0x60ULL, 1, 0);
+    script[script_len - 1].req.type = 2;            /* PCICFG: no table takes it */
+    add_err(-EINTR, 1);
+    memset(&st, 0, sizeof(st));
+    TEST_ASSERT(dm_run(&ctx, &st, &stop, -1) == 0);
+    TEST_ASSERT(st.handled == 4 && st.unhandled == 2);
+    TEST_ASSERT(done[0].value == 7 && done[1].value == 0xFFFFULL && done[2].value == 42 &&
+                done[3].value == 0xFFULL);
+    TEST_ASSERT(done[0].type == HV_HSM_IO_TYPE_PORTIO && done[2].type == HV_HSM_IO_TYPE_MMIO);
+    TEST_ASSERT(unregister_mem(&low) == 0 && unregister_inout(&kbd) == 0);
 
     /* A signal outside the wait (stop already set) is not lost: the loop
      * stops before waiting at all. */

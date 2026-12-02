@@ -23,6 +23,7 @@ struct vmctx {
      * vm_setup_memory, with ram_gpa / ram_size the RAM to give it. */
     int launched;
     struct dm_irq_table irqs;   /* DM-005: lines the DM's devices hold */
+    unsigned int abi_minor;     /* the HSM's (vm_open): below 3, 32-byte io_reqs */
 };
 
 /* Open the HSM and check the ABI major (ADR-0035); *ver gets major.minor. */
