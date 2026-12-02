@@ -38,11 +38,24 @@ void cpu_arch_irq_disable(void);
 void cpu_arch_kick(u32 pcpu);
 
 /* Arm this pCPU's next SCHED_QUANTUM_MS preemption tick and reprogram the
- * physical timer (sched_loop calls it before every guest entry). Portability:
- * x86 = the host LAPIC one-shot timer (TSC-deadline on hardware, ADR-0041;
- * docs/reference/arch-hook-contract.md).
+ * physical timer (sched_loop calls it before every guest entry). ARM: a
+ * per-pCPU hv_timer (HV-050); x86: the host LAPIC one-shot timer directly
+ * until HV-042/AMD, when the slice timer moves into sched.c and this hook
+ * goes (ADR-0041; docs/reference/arch-hook-contract.md).
  * The deadline itself belongs to the arch timer module; the generic layer
  * knows only that a quantum has to be re-armed. */
 void cpu_arch_timer_tick_arm(void);
+
+/* hv_timer's clock and this pCPU's physical timer (ADR-0041 rule 1):
+ * a monotonic count, its frequency in Hz, and the one-shot programming of
+ * a deadline in those counts (one already past fires at once; ~0 stops
+ * it). Only common/timer/hv_timer.c calls program (on ARM, CNTHP also
+ * takes the background-vtimer scan until ADR-0041 slice 2).
+ * ARM: CNTPCT / CNTFRQ / CNTHP. x86 until HV-042/AMD: now and program
+ * stubbed, freq absent -- it has no generic caller until the slice timer
+ * moves into sched.c. */
+u64 cpu_arch_now(void);
+u64 cpu_arch_timer_freq(void);
+void cpu_arch_timer_program(u64 deadline);
 
 #endif /* HV_CPU_H */

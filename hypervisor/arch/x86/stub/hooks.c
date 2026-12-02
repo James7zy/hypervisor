@@ -38,3 +38,15 @@ struct vcpu *vm_arch_virq_route(struct vm *m, u32 virq)
     (void)m; (void)virq;
     return NULL;
 }
+
+/* hv_timer's primitives (ADR-0041): nothing on x86 adds a timer until
+ * HV-042/AMD supplies rdtsc and the LAPIC programming. */
+u64 cpu_arch_now(void)
+{
+    return 0;
+}
+
+void cpu_arch_timer_program(u64 deadline)
+{
+    (void)deadline;
+}

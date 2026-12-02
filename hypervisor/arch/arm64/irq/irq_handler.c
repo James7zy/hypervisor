@@ -20,6 +20,7 @@
 #include <gic_v3.h>
 #include <console.h>
 #include <vtimer.h>
+#include <hv_timer.h>
 #include <ptdev.h>
 #include "vgic_debug.h"
 #include "vgic_sgi.h"
@@ -134,12 +135,15 @@ void el2_irq_handler(void)
         gic_priority_drop(intid);
         gic_deactivate(intid);
     } else if (intid == BOARD_HYP_TIMER_IRQ) {
-        /* EL2 timer (M11 C T4) plus the preemption quantum (slice D):
-         * level-triggered on CNTHP, so consume the expired deadline and
-         * re-program (or stop) it BEFORE drop+deactivate, or it re-fires at
-         * once. Never HW-forwarded: no guest owns this timer. */
+        /* EL2 timer (M11 C T4) plus the hv_timer queue (ADR-0041; the
+         * preemption quantum is one): level-triggered on CNTHP, so consume
+         * the expired deadlines and re-program (or stop) it BEFORE
+         * drop+deactivate, or it re-fires at once. Wake sleepers first so
+         * hv_timer_expire's single programming no longer sees them. Never
+         * HW-forwarded: no guest owns this timer. */
+        vtimer_bg_expire();
+        hv_timer_expire(current_vcpu_id());
         bool tick = vtimer_tick_expire();
-        vtimer_bg_expire();   /* wakes expired sleepers, rearms min(...) */
         gic_priority_drop(intid);
         gic_deactivate(intid);
         if (tick && !cpu_arch_this_percpu()->idle_window) {
