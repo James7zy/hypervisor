@@ -63,3 +63,8 @@ DM 的副本在 `devicemodel/arch/x86/guest_layout.h`，与 ADR-0039 规则 1、
 - 配置了 PCI 窗口的 VM（DM 的 VM2）另有 `\_SB.PCI0`（PNP0A03），`_CRS` 写出总线 0–255、CF8–CFF 和那个窗口（在 RAM 之上、I/O APIC 之下）。`_PRT` 属于 DM-005/AMD。
 - 没有 I/O 窗口：DM 的 PCI 设备只能用 MMIO BAR（modern virtio-pci）。要用 I/O BAR 的设备，得先加一个 WordIO 窗口。
 - 见 [DM-014/AMD spec](../superpowers/specs/2026-12-02-dm014amd-x86-acpi-design.md)。
+
+**修订（2026-12-02，DM-005/AMD）**：PCI0 有了 `_PRT`。
+- 总线 0 的 32 个插槽，INTA–INTD 直接写到 GSI 16–19：GSI = 16 + (插槽 + 引脚) % 4，电平、低有效。没有 link 设备，因为没有 8259。
+- 映射只有一份，是 `x86_boot_intx_gsi`。DM-006/AMD 的设备拉线也将用它。
+- 见 [DM-005/AMD spec](../superpowers/specs/2026-12-02-dm005amd-x86-intx-routing-design.md)。

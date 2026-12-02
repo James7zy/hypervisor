@@ -95,6 +95,11 @@ static void level_case(void)
     TEST_ASSERT(!vioapic_raise(&io, 7, &ipi) && reg(&io, 0x10 + 2 * 7) == 0x8402U);
     set(&io, 0x10 + 2 * 7, 0x0700);
     TEST_ASSERT(!vioapic_raise(&io, 7, &ipi));
+    /* DM-005/AMD: a PCI line, level and active low, as Linux programs it:
+     * a raised line is asserted whatever the polarity. */
+    TEST_ASSERT(set(&io, 0x10 + 2 * 16, 0xA065) == 16);
+    TEST_ASSERT(vioapic_raise(&io, 16, &ipi) && ipi.level && ipi.vector == 0x65);
+    TEST_ASSERT(vioapic_eoi(&io, 0x65) == 1U << 16);
 }
 
 static void overlap_case(void)
