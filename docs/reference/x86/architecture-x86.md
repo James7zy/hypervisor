@@ -371,6 +371,7 @@ x86 guest 的 ACPI（DM-014/AMD）：`x86_boot_build` 给每个 Linux VM 的 DSD
 - 静态 VM 在 `vm_config_arch.pt` 里列出要直通的设备（BDF 加给 guest 的 GSI）。`x86_vm_boot_prepare` 在建 VM 时检查：设备存在、只分给一个 VM、内存 BAR 已由固件放置、BAR 不与该 VM 的 RAM、设备窗口或 APIC 页重叠（BAR 将来按 GPA = HPA 映射）。检查不过，这个 VM 不启动。
 - AMD-Vi 和 VT-d 都按这里的 BDF 建表（[XL-022 spec](../../superpowers/specs/2026-12-02-xl022-x86-host-pci-design.md)）。
 - 建 VM 的最后一步把直通表里的设备交给 `iommu_assign`：设备的 DMA 只能到达这个 VM 的 RAM，没有 IOMMU 时这个 VM 不启动（[HV-028/AMD spec](../../superpowers/specs/2026-12-02-hv028-amd-vi-design.md)）。
+- 之后把设备的内存 BAR 按 GPA = HPA 映射进这个 VM 的 NPT（UC），BAR 必须是整页。这个 VM 的 0xCF8–0xCFF 由 `cfg_port` 处理：自己设备的配置空间经 `common/pci_vdev.c` 过滤（BAR 不能移动但能被探测大小，命令寄存器只放行 Memory / Bus Master / INTx Disable，其余头部的写丢弃，能力区透传），其他 BDF 读全 1。没有直通设备的 VM 不注册这组端口（[HV-027/AMD spec](../../superpowers/specs/2026-12-02-hv027-amd-bar-design.md)）。
 
 virtio-pci（DM-006/AMD）：DM 拉起的 VM 访问一个不在本地总线上、也不属于 vLAPIC 的 GPA 时，`io_fwd.c` 的 `x86_mmio_forward` 把它作为 `ACRN_IOREQ_TYPE_MMIO` 的 io_req 转发给 DM。它和端口转发共用同一套阻塞与撤回逻辑。XL-021 之后，`svm.c` 只判断 NPF 的错误码；归属判断（`x86_mmio_claims`）、解码、store 对寄存器的副作用和完成都在 `common/vmexit.c`。
 
@@ -514,6 +515,7 @@ classDiagram
     }
     class vm_x86_c["common/vm_x86.c"] {
         静态 Linux VM 的启动布局、直通表检查
+        直通设备的 BAR 映射、配置端口
         0xCF9 复位端口、S5 睡眠端口
         vm_arch_devices_init
     }
@@ -525,6 +527,7 @@ classDiagram
     class pci_c["common/pci.c"] {
         主机 PCI 扫描：BDF、BAR、引脚
         pci_pt_check：直通表检查
+        pci_vdev：直通设备的配置空间视图
     }
     class vmx_c["vmx/（Intel，未实现）"] {
         VMCS、EPT、VPID、VMLAUNCH
@@ -534,7 +537,7 @@ classDiagram
     vmexit_c ..> vendor_h : 只经访问函数
     vintr_c ..> vendor_h
     vm_x86_c ..> vendor_h
-    vm_x86_c --> pci_c : 建 VM 时检查直通表
+    vm_x86_c --> pci_c : 建 VM 时检查直通表；转发配置访问
     svm_c ..|> vendor_h : 实现后端一半
     vmx_c ..|> vendor_h : 将来实现
     svm_c --> vmexit_c : 解码后调用 x86_exit_*
