@@ -30,8 +30,9 @@
 > 后端；Service VM 经对端 RAM 窗口读写 VM1 的内存（ADR-0036），VM1 的 `/dev/hvc0` 由 DM 提供（回环端口）。
 >
 > **不包含：** 完整的 ACRN 模型（动态创建 VM、virtio 后端，见
-> [目标架构](target-architecture.md)）。`arch/x86/` 是启动与平台基座：在 QEMU TCG 上进长模式、
-> 起 4 个 pCPU、LAPIC 定时器与 kick（XL-018/019，`make test-x86`）；还不能跑 guest（SVM 从 HV-052 开始）。
+> [目标架构](target-architecture.md)）。`arch/x86/` 在 QEMU TCG 上进长模式、起 4 个 pCPU、
+> LAPIC 定时器与 kick（XL-018/019），并经 AMD SVM 跑测试 guest：VMMCALL 进通用 hypercall，两个 VM 在一个 pCPU 上按时间片
+> 轮转（HV-052，`make test-x86`）；还没有虚拟中断、设备与 Linux（HV-042/AMD、HV-053、HV-054）。
 >
 > 历史快照 [架构鸟瞰](2026-06-21-architecture-zoom-out.md) 是 M3 时代的单 VM 视图，
 > 不反映现状。设计决定见 [ADR-0014](../../adr/0014-multi-vm-static-partition-el2-console.md)、
@@ -106,8 +107,9 @@ flowchart TB
         TIMER["timer/vtimer.c"]
         BOARD["board/qemu_virt<br/>board.mk board.h linker.lds"]
     end
-    subgraph X86["arch/x86（启动与平台基座，XL-018/019；make test-x86）"]
+    subgraph X86["arch/x86（XL-018/019、HV-052；make test-x86）"]
         X86C["common/<br/>head.S entry.S cpu.c uart_16550.c<br/>acpi.c lapic.c smp.c"]
+        X86S["svm/（X86=svm）<br/>svm.c svm_run.S vmcb.h"]
         STUB["stub/hooks.c（尚未实现的钩子）<br/>board/qemu_pc"]
     end
 
@@ -396,8 +398,8 @@ VM 取得焦点时（`vm_console`、退出 shell）先把它攒着的半行原�
 - **`CPU_OFF` 会杀掉整个 VM**：它与 `SYSTEM_OFF` 共用 `psci_power_down()`，设置的是 per-VM 的
   `vm->off`，没有 per-vCPU 状态。`vm_list` 里显示为 `halted`。M11 会重写这部分状态管理。
 - **`vm_console <n>` 接受已停机的 VM**：焦点切过去后没有任何反应（M10 已知缺口）。
-- **x86 还不能跑 guest。** 启动、SMP、LAPIC 定时器、kick 与空闲钩子已实现；VM / vCPU 钩子仍是
-  `stub/hooks.c` 里的空实现，SVM 从 HV-052 开始。
+- **x86 只跑测试 guest。** SVM 的 vCPU 进出、hypercall、HLT 让出与时间片抢占已实现（HV-052）；静态 NPT、没有虚拟中断，
+  I/O 与 MMIO 退出直接停 vCPU；其余 VM 钩子仍在 `stub/hooks.c`。
 - **ACRN 模型**落地了静态部分（§9）：动态创建 VM（DM-Core 动态部分）、交互式控制台端口（DM-011）、
   virtio-blk / net 尚未实现，见 [目标架构](target-architecture.md)。
 - **DM 没起来时 VM1 访问转发地址会一直阻塞**：转发的 MMIO 要等 Service VM 交还。DM 崩溃时（H-245）HSM 按

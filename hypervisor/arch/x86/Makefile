@@ -3,6 +3,13 @@
 # 16550, ACPI, LAPIC, SMP). stub/hooks.c still supplies every hook not implemented yet, so the
 # link keeps failing on a hook nobody wrote (ADR-0015). `make test-x86` runs
 # the image on QEMU; `make test-x86-stub` builds it as part of `make test`.
+# arch/x86/$(X86) is the virtualization backend (ADR-0032): svm (AMD)
+# today; vmx (Intel) is a later port.
+X86 ?= svm
+ifneq ($(X86),svm)
+$(error X86=$(X86) is not implemented (only svm))
+endif
+
 arch-objs := \
     arch/x86/common/head.o \
     arch/x86/common/entry.o \
@@ -11,6 +18,8 @@ arch-objs := \
     arch/x86/common/acpi.o \
     arch/x86/common/lapic.o \
     arch/x86/common/smp.o \
+    arch/x86/$(X86)/svm.o \
+    arch/x86/$(X86)/svm_run.o \
     arch/x86/stub/hooks.o \
     arch/x86/board/$(BOARD)/board.o
 

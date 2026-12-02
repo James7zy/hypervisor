@@ -964,7 +964,8 @@ check-arch-boundary:
 # Second-arch check (ADR-0015): the generic code must compile for x86_64 and
 # link against arch/x86's hooks (stub/hooks.c supplies the unimplemented
 # ones). No weak defaults, so a missing hook fails the link. `make test`
-# only builds it; `make test-x86` below boots it.
+# only builds it (the default Linux profile); `make test-x86` below boots
+# the svm_xvm2 profile.
 X86_BUILD_DIR := build/test-x86
 # Not the exported CROSS_COMPILE: that one is for the main ARCH.
 X86_CROSS_COMPILE ?= $(CROSS_COMPILE_x86)
@@ -976,10 +977,31 @@ test-x86-stub:
 
 # x86 on QEMU (ADR-0032 decision 7): not part of `make test` until the
 # AMD-Core exit. QEMU's Multiboot loader takes only elf32, hence the objcopy.
+# One QEMU run checks the platform (boot.txt) and the SVM guests (svm.txt).
+# HV-052: two VMs' vCPU0 on pCPU0 (the svm_xvm2 profile) run the same
+# guest at GPA 16 MB -- VM0 at HPA 16 MB, VM1 at 0x40200000 (board.h). The
+# default (Linux) profile stays link-only in test-x86-stub until HV-054:
+# its placeholder layout is not runnable.
 .PHONY: test-x86
-test-x86: test-x86-stub
-	$(X86_CROSS_COMPILE)objcopy -O elf32-i386 $(X86_BUILD_DIR)/hypervisor.elf $(X86_BUILD_DIR)/hypervisor32.elf
-	sh tests/run_x86_test.sh $(X86_BUILD_DIR)/hypervisor32.elf tests/x86/expect/boot.txt
+X86_SVM_BUILD_DIR := build/test-x86-svm
+X86_GUEST := $(X86_SVM_BUILD_DIR)/guest/basic.bin
+
+$(X86_SVM_BUILD_DIR)/guest/basic.elf: tests/x86/guest/basic.S tests/x86/guest/guest.lds
+	@mkdir -p $(dir $@)
+	$(X86_CROSS_COMPILE)gcc -nostdlib -static -no-pie -Wl,--build-id=none \
+	    -T tests/x86/guest/guest.lds -o $@ $<
+
+$(X86_GUEST): $(X86_SVM_BUILD_DIR)/guest/basic.elf
+	$(X86_CROSS_COMPILE)objcopy -O binary $< $@
+
+test-x86: $(X86_GUEST)
+	$(MAKE) ARCH=x86 CROSS_COMPILE=$(X86_CROSS_COMPILE) HV_GUEST=svm_xvm2 \
+	        CONFIG=hypervisor/arch/x86/configs/qemu_pc_defconfig \
+	        BUILD_DIR=$(X86_SVM_BUILD_DIR) all
+	$(X86_CROSS_COMPILE)objcopy -O elf32-i386 $(X86_SVM_BUILD_DIR)/hypervisor.elf $(X86_SVM_BUILD_DIR)/hypervisor32.elf
+	X86_GUEST_LOADERS="$(X86_GUEST)@0x1000000 $(X86_GUEST)@0x40200000" \
+	sh tests/run_x86_test.sh $(X86_SVM_BUILD_DIR)/hypervisor32.elf \
+	    tests/x86/expect/boot.txt tests/x86/expect/svm.txt
 
 S2PERM_BUILD_DIR := build/test-s2perm
 S2PERM_BINS := $(addprefix $(S2PERM_BUILD_DIR)/svm/svm-s2perm-,0.bin 1.bin)

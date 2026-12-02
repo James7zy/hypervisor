@@ -97,3 +97,13 @@ flowchart LR
 
 否决：**沿用 ACRN 的 x86 ABI**（R8 = 调用号，RDI / RSI = 参数）。Intel 后端虽主要移植 ACRN，但 ACRN 只有两个参数寄存器，
 而本工程的通用分发按 a1..a5 传参（arm64 的 SMCCC x1..x5）；调用号放 RAX 已在上文定下，移植时改入口取寄存器的几行即可。
+
+## HV-052 修订（2026-12-02）
+
+上一节只写了“返回值 RAX”，但通用分发有两个返回：状态码与值字（arm64 是 x0 / x1）。定下：**RAX = 状态码，RDI = 值字**，
+值字回到 a1 的寄存器，与 arm64 的 x1 对称。`HC_GUEST_DONE` 的载荷同样取 RDI（a1）。
+
+否决：**RDX 作值字**（System V 的 RDX:RAX 返回对）。RDX 是 a3，选它并不比 RDI 更省事，而 a1 对称让两个架构的 guest 库形状相同。
+
+**特权级**：x86 的 VMMCALL 在任何 CPL 都能执行（arm64 的 HVC 在 EL0 是未定义指令），hypercall 入口只在 CPL 0 时分发，
+否则回 `HC_EPERM`，不打印、不执行（HV-052 关卡②）。

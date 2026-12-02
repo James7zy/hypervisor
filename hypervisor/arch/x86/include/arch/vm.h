@@ -3,28 +3,31 @@
 #define HV_ARCH_VM_H
 
 /*
- * x86 part of the vCPU -- link-check stub (ADR-0015). The fields are
- * placeholders that only give the generic struct vcpu (<vm.h>) something to
- * embed. AMD SVM is the first real x86 backend (ADR-0032), so the placeholder
- * follows the VMCB; the Intel VMX port comes later. No asm offset macros: the
- * stub has no assembly.
+ * x86 part of the vCPU (ADR-0015). AMD SVM is the first real x86 backend
+ * (ADR-0032, HV-052); the Intel VMX port comes later. No asm offset
+ * macros: svm/svm_run.S indexes struct arch_regs by its fixed layout.
  */
 
 #ifndef __ASSEMBLER__
 #include <types.h>
 
+/* Hardware register-number order: rax rcx rdx rbx rsp rbp rsi rdi r8..r15.
+ * RAX and RSP live in the VMCB; their slots here are unused. */
+enum { X86_RAX, X86_RCX, X86_RDX, X86_RBX, X86_RSP, X86_RBP, X86_RSI, X86_RDI,
+       X86_R8, X86_R9, X86_R10, X86_R11, X86_R12, X86_R13, X86_R14, X86_R15 };
+
 struct arch_regs {
-    u64 gpr[16];    /* rax..r15 */
-    u64 rip;
-    u64 rflags;
+    u64 gpr[16];
 };
 
 struct vcpu_arch {
-    u64 vmcb_pa;    /* placeholder */
+    u8 *vmcb;                                   /* svm/svm.c's page for it */
+    u8  fx[512] __attribute__((aligned(16)));   /* FXSAVE image */
 };
-/* HV-045: per-VM arch state; the stub keeps none. */
+
+/* HV-052: the NPT root (HV-045/AMD adds the ASID and teardown). */
 struct vm_arch {
-    u8 reserved;
+    u64 npt_root;
 };
 #endif /* !__ASSEMBLER__ */
 
