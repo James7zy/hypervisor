@@ -13,7 +13,7 @@
  */
 #define BOARD_UART_BASE        0x000003F8UL   /* COM1 I/O port */
 #define BOARD_PL011_IRQ        4U             /* COM1 IRQ */
-#define BOARD_HSM_UPCALL_IRQ   0U             /* no io_req upcall until HSM-007/AMD */
+#define BOARD_HSM_UPCALL_IRQ   23U            /* vIOAPIC GSI; the DSDT's HSM device */
 
 #define BOARD_SVM_ENTRY        0x01000000UL
 #define BOARD_SVM_MEM_BASE     0x01000000UL

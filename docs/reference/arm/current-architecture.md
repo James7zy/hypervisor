@@ -38,7 +38,8 @@
 > [目标架构](target-architecture.md)）。`arch/x86/` 在 QEMU TCG 上进长模式、起 6 个 pCPU、
 > LAPIC 定时器与 kick（XL-018/019，XL-020 起为 6 个），并经 AMD SVM 跑测试 guest：VMMCALL 进通用 hypercall，两个 VM 在一个 pCPU 上按时间片
 > 轮转（HV-052，`make test-x86`）；vLAPIC / vIOAPIC、PIO 与 16550、两个 SMP Linux VM 到 shell（HV-042/AMD、HV-053、HV-054，
-> `make test-x86-linux`）。x86 上还没有 HSM 与 DM（AMD-DM）。
+> `make test-x86-linux`）。x86 的 Service VM 里 HSM 模块已能加载，upcall 是 vIOAPIC GSI 23（HSM-007/AMD）；
+> x86 还没有 io_req 转发与 DM（AMD-DM）。
 >
 > 历史快照 [架构鸟瞰](2026-06-21-architecture-zoom-out.md) 是 M3 时代的单 VM 视图，
 > 不反映现状。设计决定见 [ADR-0014](../../adr/0014-multi-vm-static-partition-el2-console.md)、

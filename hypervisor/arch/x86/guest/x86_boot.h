@@ -18,6 +18,7 @@
 #define X86_BOOT_ACPI_GPA    0x000E0000ULL   /* RSDP first: Linux scans here */
 #define X86_BOOT_CMDLINE_MAX 2048U
 #define X86_BOOT_MAX_CPUS    23U             /* the MADT's 0x100-byte slot */
+#define X86_BOOT_GSI_MAX     24U             /* the vIOAPIC's pins */
 /* Where QEMU's loader stages the images in a Linux VM's RAM (the run
  * scripts add the VM's ram_pa); the initrd area is zero past the file,
  * which Linux's initramfs unpacker skips. */
@@ -35,6 +36,7 @@ struct x86_boot_cfg {
     u32 ncpus;             /* MADT local APICs, IDs 0..ncpus-1 (1..X86_BOOT_MAX_CPUS) */
     u64 tsc_khz;           /* appended as tsc_early_khz= */
     u32 vm_id;             /* appended as hv.vm= (which VM the guest is) */
+    u32 upcall_gsi;        /* HSM-007/AMD: the DSDT's HSM device and its GSI; 0 = none */
     const char *cmdline;
 };
 
@@ -42,7 +44,7 @@ struct x86_boot_cfg {
  * place (protocol below 2.12, loads low, or neither relocatable nor built
  * for X86_BOOT_KERNEL_GPA), -2 does not fit (image, decompression area or
  * initrd past RAM, the decompression area over the initrd, the staged
- * image under the kernel's copy, or ncpus out of range), -3 command line
+ * image under the kernel's copy, ncpus or upcall_gsi out of range), -3 command line
  * too long. The caller (svm.c) adds -4: the VM's layout is not this one.
  * Every value read from the image is bounded, so a guest-written image
  * (a destroyed and re-created VM) only spoils its own boot. */
