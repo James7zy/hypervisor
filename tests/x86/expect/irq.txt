@@ -1,0 +1,5 @@
+[hv] SVM HVC: done VM0 (x1=0x0)
+!SVM exit 0x
+[hv] SVM NPF: VM1 gpa=0x3fe00000
+!SVM NPF: VM0
+!SVM MMIO
