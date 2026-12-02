@@ -132,6 +132,13 @@ flowchart LR
 > `hv_timer.h` 写明了片② 要依赖的两条：`del` 不等正在跑的回调，与属主 pCPU 上的 `add` 竞争时定时器最后是武装的（远端调用方先让
 > 属主停下，reset / destroy 都在 quiesce 之后）；回调重新加自己要用晚于 `now` 的截止时间，否则同一次 expire 里再跑一次。
 
+> **Amended 2026-12-02（HV-042/AMD 片 A，[H-257](https://linear.app/jamestam/issue/H-257)）：x86 原语与通用时间片。**
+> x86 的三个原语实现了（`arch/x86/common/lapic.c`）：`rdtsc`；TSC 频率与 LAPIC 计数在同一个 PIT 窗口里校准；`program` 只用
+> LAPIC 一次性模式（规则 1 / 6 的回退；有 TSC-deadline 的真机也一样，TSC-deadline 路径等真机验证），每次写 LVT。
+> 规则 5 落地：时间片是 `sched.c` 里静态初始化的 `slice[NR_CPUS]`（不是 `pcpu->slice`：`struct percpu` 的大小与汇编偏移不动），
+> 回调置标志，两个 arch 的定时器中断在 `hv_timer_expire` 之后用 `sched_slice_take` 消费；`cpu_arch_timer_tick_arm` 删掉。
+> 上面 HV-050 修订第 4 条的 x86 部分与 Consequences 里“由通用的时间片定时器取代”就此完成。
+
 ## 分片与估计
 
 本票：ADR，约半天（已在时间盒内）。ARM 迁移：片① 约 1 天、片② 约 1 天（另开票）。AMD / Intel 的使用随各自批次。
