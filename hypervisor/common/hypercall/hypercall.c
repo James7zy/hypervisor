@@ -427,7 +427,9 @@ static s64 hc_vm_gpa2hpa(struct vm *caller, const u64 a[5], u64 *ret)
  * ponytail: on arm64 HIGH acts as a rising edge only -- the vGIC does not
  * yet report a software level line's EOI (virq_eoi), so a line the DM keeps
  * high is not delivered again after the guest's EOI. Wire it before the
- * first DM device that uses level lines (virtio-mmio on arm64 is edge). */
+ * first DM device that uses level lines (virtio-mmio on arm64 is edge).
+ * On x86 (vIOAPIC, HV-042/AMD D) level lines are real -- sampled again at
+ * the guest's EOI -- and HIGH means asserted whatever the RTE's polarity. */
 static s64 hc_vm_irqline(struct vm *caller, const u64 a[5], u64 *ret)
 {
     struct vm *target;
