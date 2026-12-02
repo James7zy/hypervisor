@@ -362,9 +362,18 @@ io_req 共享页（DM-004/AMD）：`vm_arch_create` 把每个 VM 的 io_req 页�
 
 DM 拉起 x86 guest（DM-002/AMD）：`make dm-x86` 用 `devicemodel/arch/x86/launch.c` 替换 arm64 的装载代码；它把 bzImage 和 initramfs 读进 DM 的 RAM，再调用 hypervisor 的 `x86_boot_build`（原文件编进 DM），写好 `boot_params`、命令行、ACPI 和 e820。VM2 从 `BOARD_DM_VM_ENTRY`（16 MB）进入，RSI 指向 `boot_params`；初始寄存器由 `vcpu_arch_reset` 按配置设置，不经过 hypercall。`launch_boot` 的循环（创建、装载、启动、复位后重新装载、销毁）与 arm64 共用（[DM-002/AMD spec](../../superpowers/specs/2026-12-02-dm002amd-x86-bzimage-load-design.md)）。
 
-x86 guest 的 ACPI（DM-014/AMD）：`x86_boot_build` 给每个 Linux VM 的 DSDT 写 `\_S5`，给 FADT 写睡眠寄存器（端口 0x600 / 0x601）。`svm.c` 的 `sleep_port` 把 `SLP_TYP` 5 的写变成 `vm_guest_stop(GUEST_OFF)`，与 0xCF9 变成 GUEST_RESET 对称。DM 的 VM2 另有 `\_SB.PCI0`，`_CRS` 写出 DM-004/AMD 的 PCI 洞（[DM-014/AMD spec](../../superpowers/specs/2026-12-02-dm014amd-x86-acpi-design.md)）。PCI0 的 `_PRT` 把每个插槽的 INTA–INTD 轮转到 GSI 16–19，也就是 vIOAPIC 的同号引脚；映射函数 `x86_boot_intx_gsi` 只有一份，表由它生成，DM-006/AMD 的设备也将用它拉线（[DM-005/AMD spec](../../superpowers/specs/2026-12-02-dm005amd-x86-intx-routing-design.md)）。
+x86 guest 的 ACPI（DM-014/AMD）：`x86_boot_build` 给每个 Linux VM 的 DSDT 写 `\_S5`，给 FADT 写睡眠寄存器（端口 0x600 / 0x601）。`svm.c` 的 `sleep_port` 把 `SLP_TYP` 5 的写变成 `vm_guest_stop(GUEST_OFF)`，与 0xCF9 变成 GUEST_RESET 对称。DM 的 VM2 另有 `\_SB.PCI0`，`_CRS` 写出 DM-004/AMD 的 PCI 洞（[DM-014/AMD spec](../../superpowers/specs/2026-12-02-dm014amd-x86-acpi-design.md)）。PCI0 的 `_PRT` 把每个插槽的 INTA–INTD 轮转到 GSI 16–19，也就是 vIOAPIC 的同号引脚；表由 `x86_boot_intx_gsi` 生成；DM-006/AMD 的设备按同一轮转拉线。DM 的 `pci_intx_gsi` 是它的副本，`x86_guest_layout_test` 逐个 slot、逐个 pin 对照两者（[DM-005/AMD spec](../../superpowers/specs/2026-12-02-dm005amd-x86-intx-routing-design.md)）。
 
-端口 I/O 转发与 PCI 配置机制 #1（DM-012/AMD）：只有 DM 拉起的 VM（`VM_LOAD_POST_LAUNCHED`）才转发，而且只转发 hypervisor 不认领的 CF8–CFF。转发由厂商中立的 `arch/x86/common/pio_fwd.c` 完成：发布 `ACRN_IOREQ_TYPE_PORTIO` 的 io_req，vCPU 进入 `BLOCKED_IO`，再发 upcall。`svm.c` 只做与 VMCB 有关的部分：EXITINFO 解码、移动 RIP、写 RAX。将来的 VMX 后端调用同样三个函数，只是换成 exit qualification 和 GPR 帧里的 RAX。HSM ABI 升到 1.3：`hv_hsm_io_req` 带上 `type`。DM 按 `type` 把请求分派给端口表（`inout.c`，ACRN 接口）或 MMIO 表；x86 的 `pci_conf1.c` 把 CF8/CFC 接到 PCI 核心，hostbridge 在 00:00.0。VM2 的默认命令行因此去掉了 `pci=off`。其余未认领端口（PIT、CMOS……）仍由 hypervisor 当空总线处理：VM2 开机时 Linux 会轮询 PIT 约 14 万次，全部转发会让开机慢 22 s（[DM-012/AMD spec](../../superpowers/specs/2026-12-02-dm012amd-x86-pci-conf1-design.md)）。svm.c 里其余厂商中立的逻辑由 XL-021 下沉。
+端口 I/O 转发与 PCI 配置机制 #1（DM-012/AMD）：只有 DM 拉起的 VM（`VM_LOAD_POST_LAUNCHED`）才转发，而且只转发 hypervisor 不认领的 CF8–CFF。转发由厂商中立的 `arch/x86/common/io_fwd.c` 完成：发布 `ACRN_IOREQ_TYPE_PORTIO` 的 io_req，vCPU 进入 `BLOCKED_IO`，再发 upcall。`svm.c` 只做与 VMCB 有关的部分：EXITINFO 解码、移动 RIP、写 RAX。将来的 VMX 后端调用同样三个函数，只是换成 exit qualification 和 GPR 帧里的 RAX。HSM ABI 升到 1.3：`hv_hsm_io_req` 带上 `type`。DM 按 `type` 把请求分派给端口表（`inout.c`，ACRN 接口）或 MMIO 表；x86 的 `pci_conf1.c` 把 CF8/CFC 接到 PCI 核心，hostbridge 在 00:00.0。VM2 的默认命令行因此去掉了 `pci=off`。其余未认领端口（PIT、CMOS……）仍由 hypervisor 当空总线处理：VM2 开机时 Linux 会轮询 PIT 约 14 万次，全部转发会让开机慢 22 s（[DM-012/AMD spec](../../superpowers/specs/2026-12-02-dm012amd-x86-pci-conf1-design.md)）。svm.c 里其余厂商中立的逻辑由 XL-021 下沉。
+
+virtio-pci（DM-006/AMD）：DM 拉起的 VM 访问一个不在本地总线上、也不属于 vLAPIC 的 GPA 时，`io_fwd.c` 的 `x86_mmio_forward` 把它作为 `ACRN_IOREQ_TYPE_MMIO` 的 io_req 转发给 DM。它和端口转发共用同一套阻塞与撤回逻辑；`svm.c` 只负责 NPF 的判断，以及 store 对寄存器的副作用。
+
+DM 侧分三部分：
+- 后端（console、blk、net）通过传输接缝 `virtio_attach` 注册，每个架构只链接一个传输层：arm64 是 virtio-mmio，x86 是 `hw/virtio_pci.c`。
+- 每个 modern 设备占一个 slot（从 1 起），有一个 64 位 BAR 4，四页依次是 common、ISR、device、notify。
+- 中断是 INTA 电平：slot s 走 GSI 16 + s % 4，与 `_PRT` 一致；guest 读 ISR 时线拉低。
+
+x86 gate 让 VM2 带 hvc0 和 vda 启动，检查回显、读写和两条中断线（[DM-006/AMD spec](../../superpowers/specs/2026-12-02-dm006amd-virtio-pci-design.md)）。
 
 ```mermaid
 sequenceDiagram
