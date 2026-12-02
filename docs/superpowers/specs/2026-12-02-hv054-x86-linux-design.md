@@ -17,7 +17,7 @@ hypervisor 在 QEMU TCG（`-cpu qemu64,+svm,+npt`）上静态拉起两个 x86 Li
    - **FADT**：
      - `HW_REDUCED_ACPI`。
      - `IAPC_BOOT_ARCH` = 无 VGA、无 CMOS RTC；8042 与 LEGACY_DEVICES 位留 0。
-     - `RESET_REG` = SystemIO 0xCF9 写 6，并置 `RESET_REG_SUP`。这样 Linux 重启先走 0xCF9，L3 只需实现 0xCF9，8042 复位可不做。
+     - `RESET_REG` = SystemIO 0xCF9 写 6，并置 `RESET_REG_SUP`。L3 只需实现 0xCF9，8042 复位可不做。（更正，L3 gate ①：Linux 只有在命令行带 `reboot=acpi` 时才先走它，见 L3 决定 1。）
    - **MADT**：
      - 每个 vCPU 一个 LAPIC；IOAPIC 在 0xFEC00000，GSI 从 0 起。
      - 一条 ISA 4 → GSI 4 的中断源覆盖（ISO）。
@@ -59,7 +59,7 @@ hypervisor 在 QEMU TCG（`-cpu qemu64,+svm,+npt`）上静态拉起两个 x86 Li
      - `RANDOMIZE_BASE` 关，模块关。
    - 内核源码：从一份干净拷贝构建。`../linux-6.12.103` 里有 arm64 的树内构建，Kbuild 拒绝 `O=`。
    - busybox：从 `git archive` 出的提交树构建（工作树是 CRLF）。
-   - initramfs 可复现：固定时间戳、排序、`gzip -n`。
+   - initramfs 的打包是确定的：固定时间戳、排序、`gzip -n`。但内核和 busybox 都嵌入了构建时间、用户和主机名，所以重新构建会改变两个哈希，要重新钉 `tests/x86-linux-gate.sha256`（L3 gate ② 更正）。
    - 构建机要有 libelf 头文件（objtool）。
    - 两个镜像的 sha256 与 `make test-x86-linux` 在 L3 一起钉住。
 6. **构建器在 `vm_arch_create` 里跑，不在 `vcpu_arch_reset`。**
@@ -144,7 +144,7 @@ gate ① 的阻断与主要项（1–5）都是 L1 验收的前提，不按“�
   - `ttyS0` IRQ 24 计数增长，`LOC` 增长；
   - 没有 `unchecked MSR`、`ACPI Error` 或 panic。
 
-  可复现命令写在 L3 的 gate 里。
+  这些检查已写进 L3 的 gate（`make test-x86-linux`）。
 - **回归**：`make test`、`test-linux` ×3、`test-x86`、`host-test`、`check-arch-boundary`、`test-x86-stub`（结果见文末）。
 
 ## 文档影响
@@ -220,7 +220,7 @@ gate ① 的阻断与主要项（1–5）都是 L1 验收的前提，不按“�
      4. 发布 `VCPU_EV_CPU_ON`，`sched_enqueue`，kick 目标所在的 pCPU。
 2. **INIT**（模式 5，置位或撤销）：对 OFF 的 vCPU 什么都不做——它已经在等 SIPI。发给运行中 vCPU 的 INIT 也忽略，并带 `shortcut:` 注记：真正的复位要从别的 pCPU 停下它；需要 CPU 热插拔重新上线时再做。
    - Linux 启动 AP 时按序发 INIT 置位、INIT 撤销、两次 SIPI，都用物理目的地，目标都是 OFF，所以这个决定对它是对的。
-   - L3 的重启也不受影响：`stop_other_cpus` 用固定向量的 REBOOT IPI 让 AP 停在 `cli; hlt`，NMI 回退被丢弃，然后经 0xCF9 和 `vm_reset` 复位。
+   - L3 的重启也不受影响：`stop_other_cpus` 用固定向量的 REBOOT IPI 让 AP 停在 `cli; hlt`，NMI 回退被丢弃，然后经 0xCF9（需要 `reboot=acpi`，L3 决定 1）和 `vm_reset` 复位。
    - CPU 下线后再上线（以及 kexec）会失败：约 10 s 后 Linux 报 CPU 没有上线，不会挂死。
 3. **“INIT 复位与并发收下”的互斥**：复位只发生在 SIPI 路径上，此时目标是 OFF。`deliver_ipi` 跳过 OFF 的目标；复位先于状态发布完成。读到 ON_PENDING 的发送者，收进的是已复位、软件禁用的 vLAPIC，中断被丢弃。不变式：模式 5 / 6 只来自 ICR（`vioapic_raise` 丢弃模式 > 1），`deliver_ipi` 对 `src` 为空另做检查。
    - 剩下的窗口：发送者看到 AP 正在运行，随后 AP 停下（OFF），而 SIPI 复位它时那个发送者还在收下。今天这不会发生。AP 只会自己在 pCPU1 上停下，或经 `vm_reset`（要求 VM 已暂停且静默）。各个发送者也都已串行：
@@ -302,3 +302,146 @@ gate ① 的阻断与主要项（1–5）都是 L1 验收的前提，不按“�
 - 必须有 `smp: Brought up 1 node, 2 CPUs`、`x86 guest up: 2 cpu` 和 `[hv] SVM: VM0 SIPI vCPU1 at`（VM1 同理）；
 - 不得有 `FW_BUG`、`APIC ID mismatch`、`failed to report alive`、`unchecked MSR`；
 - 包括 50 次钉核运行与 RES 增长检查。
+
+## 片 L3 设计：两个 VM、复位与 `make test-x86-linux`
+
+范围（锁定）：
+- 第二个 Linux VM 的镜像；
+- 让 guest 可区分 VM 的命令行记号；
+- guest 复位（0xCF9）；
+- 自动 gate `make test-x86-linux`；
+- 收尾报告。
+
+不在范围：从镜像重建 VM（重新启动）；关机（HW-reduced 下没有 `\_S5`）；RTC；PCI。
+
+### 关键决定
+
+1. **复位 = 停下整个 VM + lifeline 事件，不重建**。这与 arm64 的 PSCI `SYSTEM_RESET` 相同：之后由 Service VM 决定怎么办。
+   - 0xCF9 上一次带 bit 2（RST_CPU）的写，停下这个 VM 的所有 vCPU，并投递 `VM_LIFELINE_GUEST_RESET`。
+   - 读回 0；不带 bit 2 的写丢弃。
+   - **命令行加 `reboot=acpi`**（gate ① 阻断项）。原因如下：
+     - FADT 带 HW_REDUCED 时，`efi_reboot_required()` 为真。不带 `reboot=` 的话，`reboot_init` 会把默认的 BOOT_ACPI 换成 BOOT_EFI。
+     - 我们不经 EFI 启动，所以 `efi_reboot` 直接返回，接着走 BOOT_BIOS：先进实模式，再跳到 0xF000:0xFFF0，而那里是空的 guest RAM。0xCF9 永远写不到。
+     - 加上 `reboot=acpi` 后，路径是 `acpi_reboot` → `outb(6, 0xCF9)`。之前只有 0xCF9 自己会响应：8250 关闭、vIOAPIC 清空、REBOOT IPI、vLAPIC 关闭、写 0x472。
+     - 这是平台约定的一部分，写进 ADR：非 EFI、HW-reduced 的 guest 需要它。
+   - 所以只需要这一个端口；8042 和三重故障不做。三重故障仍是 SHUTDOWN 退出，只停下那个 vCPU。
+   - 不重建，所以不跨越决定 6 的信任边界，风险保持 R2。重新启动 Linux VM 要么由设备模型重新拷入镜像（AMD-DM），要么把镜像暂存在任何 VM 之外的 host 区；在那之前，x86 上一个 Linux VM 停下后就一直停着。`vm_reset` 今天在 x86 上只有测试 guest 的生命周期超级调用会用到，Linux VM 没有 HSM，碰不到它。这一点写成 `shortcut:` 注记。
+   - Service VM（VM0）自己复位时也一样：它停下，事件没有人读。这与 arm64 相同。
+2. **停 VM 的那段循环提到通用代码**（GoF：两个架构共用的一个操作；不是新模式，只是把 arm64 `psci_system_off_vm` 里与架构无关的部分搬进 `vm_lifecycle.c`）。新函数是 `vm_guest_stop(m, event)`：
+   - 对每个 vCPU 调 `vcpu_state_stop`；
+   - 只 kick 在**别的** pCPU 上 RUNNING 的兄弟 vCPU（注释说明为什么不 kick 停在 EL2 的 pCPU，随代码一起搬）；
+   - 最后 `vm_lifeline_post`。
+   - arm64 保留打印和 `hv_restore`。`cpu_arch_kick` 在 arm64 上已经先做 `dsb ish`，原来那条显式的屏障随之删掉。
+   - x86 在退出处理里调用：当前 vCPU 变成 OFF，`vcpu_arch_run` 返回后 `sched_loop` 看到 OFF 就去挑下一个。
+3. **`hv.vm=N` 记号**：`x86_boot_cfg` 加 `vm_id`，构建器在 `tsc_early_khz=` 之后追加 ` hv.vm=N`；命令行余量从 36 加到 53。它和 arm64 的 DTB bootargs 里那个记号一样，gate 用它确认焦点切到了对的 VM。命令行仍是一个常量。
+4. **镜像暂存**：VM1 的镜像由 QEMU 的 loader 放在 HPA 0x8400_0000 / 0x8800_0000（VM1 的 `ram_pa` 加上同样的 GPA）。hypervisor 不需要改。
+5. **gate**：`make test-x86-linux`。不进 `make test`：它要镜像，而新检出的树里没有。和 `test-linux` 一样是切片关卡与 AMD-Core 出口的固定项。
+   - **前置**：`tests/x86-linux-gate.sha256` 两行（bzImage、initramfs）。镜像不存在或哈希不符就报错，指向 `tests/x86/linux/build.sh`。
+   - **构建**：`test-x86-stub`（默认的 Linux profile）加 objcopy。
+   - **驱动**：`tests/run_x86_linux_test.py` 复用 `run_linux_xvm_test.py` 的 `Qemu` 类（给构造函数加可选的 argv / env，arm64 的调用不变），命令的令牌协议也来自它。`topology` 是 x86 自己的一份，因为 VM1 在 pCPU2/3。x86 上 VM2 同样是晚启动、两个 vCPU 都 OFF，`vm_list` 的格式也是同一份通用 shell。
+   - **步骤**：
+     1. `vm_list` 拓扑。
+     2. 对 VM0、VM1 各做一遍：
+        - 切焦点；
+        - `cat /proc/cmdline` 含 `hv.vm=N`；
+        - `cpu/online` 为 `0-1`；
+        - dmesg 里有 `smp: Brought up 1 node, 2 CPUs`；
+        - dmesg 里没有 `FW_BUG`、`APIC ID mismatch`、`failed to report alive`、`unchecked MSR`；
+        - 50 次 `taskset -c 1 true`，CPU1 的 RES 增长 ≥ 45，循环 ≤ 10 s（阈值的理由见 gate ① 的 m4）。
+     3. 记录里必须有 `[hv] SVM: VMn SIPI vCPU1 at`。
+     4. 焦点切到 VM1，`busybox reboot -f`，等 `[hv] SVM: VM1 reset`。`vm_list` 显示 VM1 halted，VM0 仍然 on。焦点回到 VM0，命令仍然有回应。
+     5. 打印每个 VM 的启动时间（报告用）：取 dmesg 里 `Run /init` 的时间戳，即该 VM 自己的时钟。
+   - 输入只敲一次：沿用 4 字节一块、3 ms 间隔的发送；启动期间的重试只发换行。
+   - 跑 3 次。
+6. **RTC 空转**：本片不处理。空端口读回全 1，UIP 总是 1，`mc146818_get_time` 每 100 µs 重试，直到 1000 ms 的 guest 时间用完。所以它是约 1 s 的固定代价，由时间决定，与 TCG 和 CPU 速度无关，真机上也一样（启动到 `/init` 约 3 s，guest 时间）。让 0x70 / 0x71 回最小应答是一个新设备，记为已知缺口，不追加进本片。
+7. **ADR**：写“x86 guest 的平台描述”。内容是 HW-reduced ACPI 加 COM1 DSDT、e820、复位寄存器 0xCF9，以及镜像来自 loader 暂存（不重建）。它和 ARM 的 ADR-0039（DTB）对应，AMD-DM 会面对同一个选择。
+
+### 片 L3 改动
+
+- `common/vm/vm_lifecycle.c`、`include/vm.h`：`vm_guest_stop`；
+- `arch/arm64/vmexit/vpsci.c`：改为调用它；
+- `arch/x86/svm/svm.c`：0xCF9 端口和 `vm_id`；
+- `arch/x86/guest/x86_boot.{c,h}`：追加 `hv.vm=`；
+- `tests/host/x86_boot_test.c`；
+- Makefile 规则和 sha256 文件；
+- `tests/run_x86_linux_test.py`，以及 `run_linux_xvm_test.py` 的构造函数参数；
+- `build.sh` 头注释里 libelf 的说明；
+- ADR；
+- spec / 架构文档。
+
+风险 R2：通用代码里的停 VM 路径（arm64 的 `test-linux` 和 PSCI 场景都要重跑）；跨 pCPU 的 kick。
+
+### L3 gate ① 评审（独立子代理，2026-12-02）
+
+结论：**有条件通过**。1 个阻断、1 个主要、5 个次要、4 个 nit：
+
+| # | 级别 | 内容 | 处置 |
+|---|---|---|---|
+| B1 | 阻断 | Linux 在本平台上 `reboot -f` 走 EFI 再走 BIOS，从不写 0xCF9（草稿 gate 跑出来就是在这里超时） | 命令行加 `reboot=acpi`；更正 L1 决定 1 和 L2 决定 2；写进 ADR |
+| M1 | 主要 | 两个 Linux VM 共用 pCPU 时，VM1 的 BSP 曾经三重故障（RIP 在 `pv_native_safe_halt` 的 `hlt` 之后） | 列为 L3 条目，先诊断（见下面“两个 VM 共用 pCPU”）；受时间盒约束 |
+| m1 | 次要 | CPU_ON / SIPI 已过 OFF 检查时，会重新启动一个刚被停下的 vCPU | `vm_guest_stop` 上加 `shortcut:` 注记；arm64 也有同样的窗口 |
+| m2 | 次要 | 停下的 vCPU 的 LAPIC 定时器仍在它的 pCPU 上触发 | 记为已知缺口（`park()` 也一样；Linux 自己重启前会屏蔽定时器） |
+| m3 | 次要 | `vm_lifecycle_test` 链接不上，循环没有测试 | 链入 `vcpu_state.c`，桩出 `cpu_arch_kick` 和 percpu；测试四种情况（354 个断言） |
+| m4 | 次要 | gate 的阈值与 spec 不一致 | 规则：RES 增长 ≥ 45（Linux 在 CPU1 已醒时会省一次 IPI，实测见过 49 / 50），循环 ≤ 10 s。时间上限证明唤醒及时，计数证明用的是 IPI。L2 要求的 `x86 guest up: 2 cpu` 由 `cpu/online` 和 dmesg 检查代替 |
+| m5 | 次要 | hypervisor 的行可能插在 guest 行中间，`^` 锚点会漏 | 去掉 `^` |
+| n1 | nit | “启动用时”包含了 VM0 的检查 | 改为该 VM 第一次回应时自己的 `/proc/uptime` |
+| n2 | nit | 搬到通用代码的注释只讲 arm64 | 改成两个架构都适用 |
+| n3 | nit | RTC 的说法 | 更正：约 1 s（`mc146818_get_time` 的 1000 ms 超时），与 TCG 无关 |
+| n4 | nit | `poweroff -f` 没有关机路径，变成 HALT，`vm_list` 仍显示 on | 写入 ADR 和已知缺口 |
+
+### L3 实现中的两个发现
+
+**1. 两个 VM 共用 pCPU 时 host 崩溃（M1，没修好，转 [H-260](https://linear.app/jamestam/issue/H-260)）。**
+
+- **现象**：
+  - 多数时候 host 三重故障：刚 `#VMEXIT` 回到 `svm_run` 的 `vmsave`，取指就缺页，再取 IDT 的 #DF 项也失败。
+  - 少数时候 guest 崩溃：从 `hlt` 醒来投递中断时取指缺页，或 `%gs:` 访问递归缺页。
+- **诊断**：
+  - QEMU 在故障处暂停后，host 页表和 `hsave` 都完好。
+  - 两个 VM 分开 pCPU 时，6 / 6 通过；共用时 4 / 6 失败，`thread=single` 也失败。
+  - 只有一个 VM 时，8 次启动都正常。
+  - QEMU 9.2.4 在 VMRUN 和 `#VMEXIT` 上都清空 TLB。
+  - 根因没有找到：可能在我们的 SVM 切换路径，也可能在 QEMU TCG 的 SVM。
+- **决定（按时间盒，L3 预算 1 天已用完）**：
+  - x86 Linux profile 把 VM1 钉到 pCPU2/3（`board.h` 的 `BOARD_LINUX2_VCPU_PCPU`，`vm_configs.c` 认它；arm64 不变，仍是 2x2-on-2）。
+  - 共用 pCPU 的崩溃记为已知缺口，开 H-260，复现方法和下一步都写在票里。
+- **对出口的影响**：H-258 的验收是“两个 VM 到 shell、焦点切换、SMP、跨 vCPU IPI”，不要求共用 pCPU。共用 pCPU 的调度在 `make test-x86` 里由测试 guest 覆盖（svm_xvm2 profile）。
+
+**2. 控制台输入停顿（修好）。**
+
+- **原因**：COM1 的接收靠 pCPU0 的调度 tick 轮询，而 tick 只在 pCPU0 有 vCPU 要跑时才武装。Linux 的 vCPU0 进入 tickless idle（HLT）后，输入可能等好几秒，gate 的命令就超时了。这是 HV-053 时写下的 `ponytail:` 限制。
+- **修法**：x86 的 `uart_rx_irq_enable` 武装 pCPU0 上一个自己重新武装的 10 ms `hv_timer` 来排空 COM1，tick 里的轮询删掉。真机 FIFO 溢出的上限仍在 `shortcut:` 注记里。
+- gate 自己也改了两处：
+  - 等 shell 提示符出来再打字；
+  - 先 `dmesg -n 1`，让内核消息不插进命令输出。
+
+### L3 结果
+
+- **`make test-x86-linux` 连跑 3 次绿**（VM1 在 pCPU2/3）：
+  - 两个 VM 都起来两个 CPU；焦点切换后 `hv.vm=` 对应；
+  - 每个 VM 的 50 次钉核运行，CPU1 的 RES 增长 53–57，循环 ≤ 1 s；
+  - VM1 的 `busybox reboot -f` 让它停下（`vm_list` 显示 halted），VM0 仍然回应。
+- **启动时间**（TCG，guest 自己的时钟，dmesg 里 `Run /init` 的时间戳）：两个 VM 都约 3.2 s（最后一轮 gate 连跑 3 次，3.1–3.2 s）。
+- **真机没验证的项**：
+  - ASID 按标签刷新（TCG 每次 VMRUN 全刷）；
+  - NRIPS（TCG 没有，走解码长度）；
+  - VMCB clean 位（TCG 忽略）；
+  - TSC-deadline（guest 没有用）；
+  - AVIC（没用）；
+  - 0xCF9 在真机上的宽度和时序；
+  - COM1 轮询在 115200 baud 粘贴时的 FIFO 溢出。
+
+### L3 gate ② 评审（独立子代理，2026-12-02）
+
+结论：**通过，需小改**。0 个阻断、0 个主要、4 个次要、4 个 nit：
+
+| # | 级别 | 内容 | 处置 |
+|---|---|---|---|
+| 1 | 次要 | `build.sh` 说镜像可复现，其实内核和 busybox 嵌入了构建时间 | 改成“重新构建会改变哈希，要重新钉”；spec 的 L1 决定一并更正 |
+| 2 | 次要 | 另一个 VM 的整行输出（`[vmN] …`）可能插进命令回应 | `cmd()` 同时滤掉 `[hv]` 和 `[vmN]` 开头的行 |
+| 3 | 次要 | spec 的阈值、复用说明、启动时间口径和代码不一致 | 决定 5 改为 ≥ 45 / ≤ 10 s、x86 自己的 `topology`、dmesg 时间戳 |
+| 4 | 次要 | 提交拆分需要按块暂存 | 照做：c1 带测试桩和链接行，c3 带 `x86_boot_test` 的期望值，其余测试进 c4 |
+| 5 | nit | `dmesg -n 1` 之后等的提示符可能是旧的 | 改用带返回码检查的 `cmd()` |
+| 6 | nit | 没有 `Run /init` 时报的是 `AttributeError` | 改为明确的断言 |
+| 7 | nit | `hv_timer.c` 的规模注释没算 pCPU0 的控制台轮询 | 补上 |
+| 8 | nit | `test-x86-linux` 与 `make test` 共用 `build/test-x86` | 不改（同类问题早已存在）；两者不同时跑 |

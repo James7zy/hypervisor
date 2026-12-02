@@ -144,3 +144,4 @@ was first described in a spec. ADRs are the durable, indexed source of truth for
 | [0039](0039-dm-builds-arm-guest-device-tree.md) | DM 在运行期为 ARM guest 生成设备树，布局与 hypervisor 配置逐项对照 | Accepted (H-241) |
 | [0040](0040-vm-events-to-the-device-model.md) | guest 的关机 / 重启经 HSM 的 eventfd 交给 DM | Accepted (H-131) |
 | [0041](0041-generic-hv-timer-deadline-queue.md) | 通用 hv_timer：每 pCPU 一条截止时间队列，arch 只给 now / program | Accepted (H-211) |
+| [0042](0042-x86-guest-platform-description.md) | x86 guest 的平台描述：精简 ACPI、COM1 DSDT、0xCF9 复位，镜像由 loader 暂存 | Accepted (H-258) |
