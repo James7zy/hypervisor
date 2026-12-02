@@ -13,7 +13,7 @@ from run_linux_xvm_test import Qemu    # noqa: E402
 # Images staged by QEMU's loader at each VM's ram_pa + the builder's GPAs
 # (board.h, x86_boot.h): bzImage at 64 MB, initramfs at 128 MB.
 STAGE = {0: (0x44000000, 0x48000000), 1: (0x84000000, 0x88000000)}
-FORBIDDEN = r"FW_BUG|APIC ID mismatch|failed to report alive|unchecked MSR"
+FORBIDDEN = r"FW_BUG|APIC ID mismatch|failed to report alive|unchecked MSR|ACPI (BIOS )?Error"
 # Linux skips the IPI when CPU1 is awake already (49 of 50 seen), so 90%.
 IPI_RUNS, IPI_MIN, IPI_SECS = 50, 45, 10
 
@@ -75,8 +75,7 @@ def cmd(q, command, timeout=20):
     return "\n".join(l for l in out.splitlines() if not re.match(r"\[(hv|vm\d+)\] ", l))
 
 
-def check_vm(q, vm, ver=None):
-    q.focus(vm)
+def prompt(q):
     # Bytes typed before the shell reads the console are lost, and half a
     # command can leave it waiting for a quote: type nothing but newlines
     # until a prompt answers one.
@@ -89,6 +88,11 @@ def check_vm(q, vm, ver=None):
         except TimeoutError:
             if time.monotonic() >= end:
                 raise
+
+
+def check_vm(q, vm, ver=None):
+    q.focus(vm)
+    prompt(q)
     # Kernel messages would land inside command replies: the checks read
     # them with dmesg instead.
     cmd(q, "busybox dmesg -n 1")
@@ -185,15 +189,33 @@ def run(log):
         q.wait(r"SVM: launching VMID=3 entry=0x1000000\n", 30)    # no ^: after a prompt
         q.wait(r"\[vm2\] x86 guest up: 2 cpu", 120)
         assert re.search(r"\[vm2\] .*Linux version", q.transcript), "no kernel log from VM2"
+        # DM-014/AMD: VM2's tables (PCI0, _S5, the sleep registers) parse.
         vm2 = "\n".join(re.findall(r"^\[vm2\] .*$", q.transcript, re.M))
         assert not re.search(FORBIDDEN, vm2), "VM2's kernel log"
-        # The shell that started the DM waits for it: pause, quiesce, destroy.
-        dm = cmd(q, "p=$(cat /tmp/dm2.pid); kill -INT $p; wait $p; echo rc=$?; cat /tmp/dm2.log", 30)
+        assert re.search(r"root bus resource \[mem 0xc0000000-0xfebfffff window\]", vm2), \
+            "VM2's PCI0 window"
+        # Its power-off writes SLP_TYP 5 to SLEEP_CONTROL_REG: the hypervisor
+        # stops it, the DM sees GUEST_OFF, destroys it and exits 0 -- the
+        # shell that started the DM waits for it.
+        q.focus(2)
+        prompt(q)
+        q.send("busybox poweroff -f\n")
+        q.wait(r"\[hv\] SVM: VM2 power-off \(S5\) - stopping all vCPUs\n", 30)
+        q.focus(0)
+        dm = cmd(q, "p=$(cat /tmp/dm2.pid); wait $p; echo rc=$?; cat /tmp/dm2.log", 30)
         assert re.search(r"^dm: vm2 started, kernel \d+ bytes \(\d+ in memory\), "
-                         r"ramdisk \d+ bytes$", dm, re.M) and "dm: vm2 destroyed" in dm, dm
+                         r"ramdisk \d+ bytes$", dm, re.M), dm
+        assert "dm: vm2 powered off" in dm and "dm: vm2 destroyed" in dm, dm
         assert dm.startswith("rc=0\n"), dm
+        # The DM's own stop: a second VM2 in the slot, SIGINT while it runs.
+        cmd(q, "hyper-dm --vmid 2 --kernel /guest/bzImage --ramdisk /guest/initramfs.cpio.gz "
+               "> /tmp/dm2.log 2>&1 & echo $! > /tmp/dm2.pid")
+        q.wait(r"\[vm2\] [^\n]*Linux version", 60)     # started: past the loading
+        dm = cmd(q, "p=$(cat /tmp/dm2.pid); kill -INT $p; wait $p; echo rc=$?; cat /tmp/dm2.log", 30)
+        assert dm.startswith("rc=0\n") and "dm: vm2 started" in dm and "dm: vm2 destroyed" in dm, dm
         topology(q, "halted")            # not running; "destroyed" above is the real check
-        print("VM0: the DM booted VM2 to its /init and destroyed it", flush=True)
+        print("VM0: the DM booted VM2 to its /init; its power-off ended it; "
+              "a second one stopped on SIGINT", flush=True)
         assert not re.search(r"Kernel panic|\[hv\] BUG|parked|EXCEPTION", q.transcript), \
             "failure in log"
         print("x86 Linux PASS", flush=True)
