@@ -221,8 +221,8 @@ int main(void)
     vuart_rx(&vm[0], 's');
     TEST_ASSERT(pulses == 2);
     TEST_ASSERT(access(0, 2, false, 0) == 0xC4);     /* data first */
-    access(0, 1, true, 0x02);                        /* IER: THRE only */
-    TEST_ASSERT(access(0, 2, false, 0) == 0xC2);     /* data not reported unasked */
+    access(0, 1, true, 0x02);                        /* IER: THRE only, still on */
+    TEST_ASSERT(access(0, 2, false, 0) == 0xC1);     /* data not reported unasked; THRE read */
     access(0, 1, true, 0x03);
     TEST_ASSERT(access(0, 5, false, 0) == 0x61);     /* DR */
     TEST_ASSERT(access(0, 0, false, 0) == 'r');
