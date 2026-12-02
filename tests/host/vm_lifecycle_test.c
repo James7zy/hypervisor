@@ -8,12 +8,23 @@
 #include <vm_config.h>
 #include <pgpool.h>
 #include <io_req.h>
+#include <percpu.h>
+#include <cpu.h>
 #include "host_test.h"
 
 int tests_run, tests_failed;
 
 struct vm vm[NR_VMS];
-const struct vm_config vm_configs[NR_VMS];
+const struct vm_config vm_configs[NR_VMS] = { [1] = { .vcpu_pcpu = {0, 1} } };
+struct percpu percpu[NR_CPUS];
+struct percpu *x86_this_percpu = &percpu[0];
+
+static int n_kick, last_kick = -1;
+void cpu_arch_kick(u32 pcpu)
+{
+    n_kick++;
+    last_kick = (int)pcpu;
+}
 
 static u64 mem[16 * 512] __attribute__((aligned(4096)));
 static struct pg_pool pool;
@@ -216,6 +227,30 @@ int main(void)
     m->lifeline = 0xFFU << 8 | VM_LIFELINE_GUEST_OFF;
     vm_lifeline_post(m, VM_LIFELINE_GUEST_RESET);
     TEST_ASSERT(m->lifeline == VM_LIFELINE_GUEST_RESET);
+
+    /* The guest stops itself from vCPU0 on pCPU0: every vCPU OFF, only a
+     * sibling running on another pCPU is kicked, then the lifeline. */
+    m->config = &vm_configs[1];
+    percpu[1].cpu_id = 1;
+    m->lifeline = 0;
+    m->vcpu[0].state = VCPU_RUNNING;
+    m->vcpu[1].state = VCPU_RUNNING;
+    vm_guest_stop(m, VM_LIFELINE_GUEST_RESET);
+    TEST_ASSERT(n_kick == 1 && last_kick == 1);
+    TEST_ASSERT(m->vcpu[0].state == VCPU_OFF && m->vcpu[1].state == VCPU_OFF);
+    TEST_ASSERT(m->lifeline == (1U << 8 | VM_LIFELINE_GUEST_RESET) && n_upcall == 4);
+    m->vcpu[0].state = VCPU_RUNNING;                /* a parked sibling: no kick */
+    m->vcpu[1].state = VCPU_BLOCKED;
+    vm_guest_stop(m, VM_LIFELINE_GUEST_OFF);
+    TEST_ASSERT(n_kick == 1 && m->vcpu[1].state == VCPU_OFF);
+    m->vcpu[1].state = VCPU_RUNNABLE;
+    vm_guest_stop(m, VM_LIFELINE_GUEST_OFF);
+    TEST_ASSERT(n_kick == 1 && m->vcpu[1].state == VCPU_OFF);
+    x86_this_percpu = &percpu[1];                   /* from vCPU1: vCPU0's pCPU */
+    m->vcpu[0].state = VCPU_RUNNING;
+    m->vcpu[1].state = VCPU_RUNNING;
+    vm_guest_stop(m, VM_LIFELINE_GUEST_OFF);
+    TEST_ASSERT(n_kick == 2 && last_kick == 0 && m->lifeline == (4U << 8 | VM_LIFELINE_GUEST_OFF));
 
     printf("vm_lifecycle %s (%d assertions)\n", tests_failed ? "FAIL" : "PASS", tests_run);
     return tests_failed != 0;

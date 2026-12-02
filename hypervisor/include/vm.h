@@ -199,6 +199,10 @@ void vm_lc_unlock(struct vm *m);
 /* Record a guest-caused lifeline event on m and notify the Service VM (its
  * upcall line); it reads the event with HC_VM_QUERY. Any context. */
 void vm_lifeline_post(struct vm *m, u32 event);
+/* A guest stops itself: every vCPU of m OFF, the running ones kicked out
+ * of their guest, then vm_lifeline_post(m, event). From one of m's own
+ * vCPUs' exits; the caller leaves its guest afterwards. */
+void vm_guest_stop(struct vm *m, u32 event);
 
 /*
  * VM/vCPU hooks every arch implements (ADR-0015); no weak defaults.

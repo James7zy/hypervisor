@@ -10,7 +10,6 @@
 #include <percpu.h>
 #include <printk.h>
 #include <sched.h>
-#include <console.h>   /* console_rx_drain */
 #include <hv_timer.h>
 #include "x86.h"
 
@@ -163,17 +162,7 @@ void x86_irq(u32 vector)
 
     if (vector == X86_VEC_TIMER) {
         x86_ticks[me]++;
-        /* HV-053: COM1's RX interrupt is not routed (no IOAPIC setup), so
-         * pCPU0's tick polls it, as arm64's RX interrupt would drain it.
-         * ponytail: input -- Ctrl-T and the shell included -- waits while
-         * pCPU0 has no vCPU to run (the tick is armed only to run one), and
-         * on real hardware a 16-byte FIFO polled every 10 ms overruns above
-         * ~1600 bytes/s (a paste at 115200 baud); route IRQ 4 through the
-         * physical IOAPIC with AMD-Passthrough, which programs physical
-         * lines anyway (HV-042/AMD is the virtual IOAPIC only). */
-        if (me == 0U)
-            console_rx_drain();
-        hv_timer_expire(me);
+        hv_timer_expire(me);            /* COM1's RX poll too (uart_16550.c) */
         if (sched_slice_take() && !idle)
             sched_preempt_request();
     } else {

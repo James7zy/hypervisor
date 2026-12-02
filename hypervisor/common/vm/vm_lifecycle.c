@@ -1,6 +1,10 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
 /* HV-045/common (ADR-0037): VM lifecycle state machine (see vm.h). */
 #include <vm.h>
+#include <vm_config.h>
+#include <vcpu_state.h>
+#include <percpu.h>
+#include <cpu.h>
 #include <io_req.h>
 #include <vuart.h>
 
@@ -136,6 +140,30 @@ int vm_destroy(struct vm *m)
     }
     vm_lc_unlock(m);
     return rc;
+}
+
+/*
+ * The guest stops itself (arm64 PSCI SYSTEM_OFF / RESET, x86 port 0xCF9):
+ * every vCPU (ON_PENDING included) goes OFF; only the siblings RUNNING in
+ * their guest on another pCPU get kicked. Parked siblings are already
+ * stopped, and on arm64 a kick to a pCPU parked at EL2 (IRQs masked) pends
+ * forever and makes its wfi return at once: an unbounded busy-spin (gate-1
+ * R5). The caller's own pCPU sees its vCPU OFF back in its run loop.
+ * shortcut: a CPU_ON / SIPI already past its OFF check can start a vCPU
+ * just stopped here -- it runs in a VM the Service VM was told stopped,
+ * harming only that guest; a per-VM "stopping" flag closes it if needed.
+ */
+void vm_guest_stop(struct vm *m, u32 event)
+{
+    u32 here = current_vcpu_id();
+
+    for (u32 idx = 0; idx < (u32)VCPUS_PER_VM; idx++) {
+        u32 pcpu = m->config->vcpu_pcpu[idx];
+
+        if (vcpu_state_stop(&m->vcpu[idx].state) == VCPU_RUNNING && pcpu != here)
+            cpu_arch_kick(pcpu);   /* orders the OFF store before the IPI */
+    }
+    vm_lifeline_post(m, event);   /* the Service VM decides what follows */
 }
 
 void vm_lifeline_post(struct vm *m, u32 event)

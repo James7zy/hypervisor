@@ -153,7 +153,7 @@ HOST_CC    := cc
 	test-qemu-s2fault test-qemu-serror test-qemu-s2bounds test-qemu-mmio-isv0 \
 	test-qemu-mmio-isv0-mmu \
 	test-qemu-mmio-isv0-vm1 \
-	test-linux test-x86-stub test guest hsm hsm-clean
+	test-linux test-x86-stub test-x86-linux test guest hsm hsm-clean
 
 .NOTPARALLEL: test
 
@@ -524,13 +524,13 @@ $(BUILD_DIR)/host/vuart16550_test: tests/host/vuart_test.c hypervisor/dm/vuart.c
 
 $(BUILD_DIR)/host/vm_lifecycle_test: tests/host/vm_lifecycle_test.c \
     hypervisor/common/vm/vm_lifecycle.c hypervisor/common/mm/pgpool.c \
-    hypervisor/common/io/io_req.c \
+    hypervisor/common/io/io_req.c hypervisor/common/vm/vcpu_state.c \
     hypervisor/include/vm.h hypervisor/include/pgpool.h tests/host/host_test.h
 	@mkdir -p $(dir $@)
 	$(HOST_CC) $(HOST_TEST_CFLAGS) -Ihypervisor/arch/x86/include -DCONFIG_NR_CPUS=2 \
 	    -DCONFIG_NR_VMS=2 -o $@ tests/host/vm_lifecycle_test.c \
 	    hypervisor/common/vm/vm_lifecycle.c hypervisor/common/mm/pgpool.c \
-	    hypervisor/common/io/io_req.c
+	    hypervisor/common/io/io_req.c hypervisor/common/vm/vcpu_state.c
 
 # HV-045/AMD, HV-046/AMD: SVM nested page tables from that pool, and their editing.
 $(BUILD_DIR)/host/npt_test: tests/host/npt_test.c hypervisor/arch/x86/svm/npt.c \
@@ -1061,8 +1061,8 @@ test-x86-stub:
 # which destroys and rebuilds VM1 ("basic"), against lifecycle.txt;
 # HV-046/AMD runs "npt0" as the Service VM editing the NPT of VM1 ("npt1")
 # against npt.txt. The
-# default (Linux) profile is link-only in test-x86-stub; it boots Linux by
-# hand since HV-054 L1 (the gate, make test-x86-linux, comes with L3).
+# default (Linux) profile is link-only in test-x86-stub and boots Linux in
+# make test-x86-linux.
 .PHONY: test-x86
 X86_SVM_BUILD_DIR := build/test-x86-svm
 X86_GUESTS := $(addprefix $(X86_SVM_BUILD_DIR)/guest/,basic.bin lifecycle.bin npt0.bin npt1.bin uart0.bin uart1.bin mmio.bin mmio1.bin irq.bin irq1.bin)
@@ -1209,6 +1209,33 @@ test-linux:
 	    python3 tests/run_linux_xvm_test.py --self-test
 	$(LINUX_GATE_ENV) LINUX_IMAGE="$(LINUX_IMAGE)" LINUX_INITRD="$(LINUX_INITRD)" \
 	    python3 tests/run_linux_xvm_test.py
+
+# x86 Linux gate (HV-054): two SMP Linux VMs on the x86 Linux profile --
+# console focus, the cross-vCPU IPI wake, and guest reset by port 0xCF9 --
+# against the two images tests/x86/linux/build.sh builds, pinned like
+# test-linux's (line 1 the bzImage, line 2 the initramfs). NOT in `test`:
+# a fresh checkout has no images.
+X86_LINUX_IMAGE    ?= $(HOME)/Music/virtual/x86-linux-gate/bzImage
+X86_LINUX_INITRD   ?= $(HOME)/Music/virtual/x86-linux-gate/initramfs.cpio.gz
+X86_LINUX_GATE_SHA := tests/x86-linux-gate.sha256
+X86_LINUX_HELP     := tests/x86/linux/build.sh
+
+test-x86-linux:
+	@for f in "$(X86_LINUX_IMAGE)" "$(X86_LINUX_INITRD)"; do \
+	    if [ ! -f "$$f" ]; then \
+	        echo "ERROR: $$f not found -- build it with $(X86_LINUX_HELP)"; \
+	        exit 1; \
+	    fi; \
+	done
+	@awk 'NR==1{print $$1 "  $(X86_LINUX_IMAGE)"} NR==2{print $$1 "  $(X86_LINUX_INITRD)"}' \
+	    $(X86_LINUX_GATE_SHA) | sha256sum -c - || { \
+	    echo "ERROR: image hash != $(X86_LINUX_GATE_SHA) -- rebuild both with $(X86_LINUX_HELP)"; \
+	    exit 1; }
+	$(MAKE) test-x86-stub
+	$(X86_CROSS_COMPILE)objcopy -O elf32-i386 $(X86_BUILD_DIR)/hypervisor.elf $(X86_BUILD_DIR)/hypervisor32.elf
+	python3 tests/run_x86_linux_test.py --self-test
+	X86_HV_ELF=$(X86_BUILD_DIR)/hypervisor32.elf X86_LINUX_IMAGE="$(X86_LINUX_IMAGE)" \
+	X86_LINUX_INITRD="$(X86_LINUX_INITRD)" python3 tests/run_x86_linux_test.py
 
 run: $(ELF) $(GUEST_DTB) $(GUEST_DTB1)
 	./scripts/run-qemu.sh
