@@ -144,3 +144,9 @@ AMD SVM spike（[报告](../reports/2026-12-02-hv048-svm-spike.md)）在 QEMU TC
 不经通用 virq 核心（规则 3：LAPIC 的 IPI 是 vCPU 本地控制器的行为）：发送方在目标 vLAPIC 上收下（IRR 原子置位），之后读目标状态——
 BLOCKED 且 guest 能接收才 `sched_wake`，RUNNING 才 `cpu_arch_kick`，其余状态下一次进入前必经 flush。目标在 `do_hlt` 里 BLOCK 之后再查一次
 IRR，兜住发送方读到 RUNNING 的竞争（x86 locked 指令是全屏障）。AMD 列的 `vcpu_arch_virq_raise`（设备线经 vIOAPIC）沿用这个顺序，片 D 落地。
+
+**片 D 补充（2026-12-02）**：AMD 的共享线是每 VM 一个 vIOAPIC 的 24 个引脚（[片 D spec](../superpowers/specs/2026-12-02-hv042amd-d-vioapic-design.md)）。
+`vm_arch_virq_route` 只判“可路由”（引脚 < 24，返回 vCPU0 作 VM 的句柄），目标由 `vcpu_arch_virq_raise` 按 RTE 定——逻辑目标可以
+多个，与 ARM 一条 SPI 一个目标不同，钩子集合不变。电平线在 vIOAPIC 置 remote IRR，guest 的 EOI 经 vLAPIC 的 TMR 与 EOI 广播清它并
+调 `virq_eoi`（线仍拉高就再投）；RTE 写成可接收时也经 `virq_eoi` 重采样（只对非直通线成立，AMD-Passthrough 时给核心加重采样入口）。
+vIOAPIC 锁不跨通用核心调用，锁序仍是 virq → arch、不回 virq。
