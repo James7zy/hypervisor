@@ -160,8 +160,37 @@ static void test_page_registry(void)
     TEST_ASSERT(io_req_page_get(IO_REQ_MAX_PAGES) == NULL);
 }
 
+/* DM-012/AMD: a port I/O request -- type PORTIO, the port and width where
+ * the DM reads an MMIO request's address and size, the upper half of the
+ * 64-bit value word zero (a dirty slot must not leak into it). */
+static void test_pio(void)
+{
+    struct acrn_pio_request req = {
+        .direction = ACRN_IOREQ_DIR_READ, .address = 0xCFC, .size = 2, .value = 0,
+    };
+    struct acrn_io_request *s;
+
+    io_req_page_init(&page);
+    page.slot[1].reqs.data[3] = ~0ULL;
+    s = io_req_publish_pio(&page, 1, &req);
+    TEST_ASSERT(s == &page.slot[1] && io_req_state(s) == ACRN_IOREQ_STATE_PENDING);
+    TEST_ASSERT(s->type == ACRN_IOREQ_TYPE_PORTIO && s->completion_polling == 0);
+    TEST_ASSERT(s->reqs.mmio.direction == ACRN_IOREQ_DIR_READ && s->reqs.mmio.address == 0xCFC &&
+                s->reqs.mmio.size == 2 && s->reqs.mmio.value == 0);
+    TEST_ASSERT(io_req_publish_pio(&page, 1, &req) == NULL);          /* outstanding */
+    TEST_ASSERT(io_req_publish_pio(&page, ACRN_IO_REQUEST_MAX, &req) == NULL);
+    TEST_ASSERT(io_req_publish_pio(&page, 2, NULL) == NULL);
+    TEST_ASSERT(io_req_publish_pio(NULL, 2, &req) == NULL);
+    /* The MMIO publisher still says MMIO after a port request used a slot. */
+    io_req_release(s);
+    struct acrn_mmio_request m = { .direction = ACRN_IOREQ_DIR_WRITE, .address = 0x1000, .size = 4, .value = 7 };
+    s = io_req_publish(&page, 1, &m, 0);
+    TEST_ASSERT(s != NULL && s->type == ACRN_IOREQ_TYPE_MMIO && s->reqs.mmio.value == 7);
+}
+
 int main(void)
 {
+    test_pio();
     test_abi();
     test_init_and_publish();
     test_completion_and_reuse();

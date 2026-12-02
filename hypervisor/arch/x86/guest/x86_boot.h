@@ -38,8 +38,10 @@ static inline u32 x86_boot_intx_gsi(u32 slot, u32 pin)
  * reboot=acpi: on HW-reduced ACPI with CONFIG_EFI Linux would reboot by
  * EFI (absent), then BIOS (real mode into empty RAM); this way it writes
  * the FADT's RESET_REG, port 0xCF9. */
-#define X86_BOOT_LINUX_CMDLINE \
-    "console=ttyS0 earlyprintk=serial,ttyS0,115200 tsc=reliable pci=off reboot=acpi"
+#define X86_BOOT_CMDLINE_BASE "console=ttyS0 earlyprintk=serial,ttyS0,115200 tsc=reliable"
+#define X86_BOOT_LINUX_CMDLINE X86_BOOT_CMDLINE_BASE " pci=off reboot=acpi"
+/* DM-012/AMD: the DM's VM has a PCI host bridge behind CF8 / CFC. */
+#define X86_BOOT_PCI_CMDLINE   X86_BOOT_CMDLINE_BASE " reboot=acpi"
 /* Where QEMU's loader stages the images in a Linux VM's RAM (the run
  * scripts add the VM's ram_pa); the initrd area is zero past the file,
  * which Linux's initramfs unpacker skips. */

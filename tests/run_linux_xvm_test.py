@@ -165,14 +165,14 @@ def run(log):
             assert re.search(r"^hsm\s", q.command("cat /proc/modules"), re.M), \
                 f"hsm module not loaded in vm{vm}"
             if vm == 0:
-                expected = ("HSM: vm0 version 1.2\n"
+                expected = ("HSM: vm0 version 1.3\n"
                             "HSM: vm0 query self ok\n"
                             "HSM: vm0 query peer ok\n"
                             "HSM: vm0 pause/resume ok\n"
                             "HSM: vm0 negative ok\n"
                             "HSM: vm0 io_req start")
             else:
-                expected = ("HSM: vm1 version 1.2\n"
+                expected = ("HSM: vm1 version 1.3\n"
                             "HSM: vm1 query self ok\n"
                             "HSM: vm1 pause denied\n"
                             "HSM: vm1 negative ok\n"
@@ -252,7 +252,7 @@ def run(log):
         q.focus(0)
         hdm = q.command("killall -TERM hyper-dm; sleep 2; cat /tmp/hdm.out")
         assert hdm.strip().splitlines() == [
-            "dm: vm1 attached, ABI 1.2",
+            "dm: vm1 attached, ABI 1.3",
             "dm: vm1 unhandled read 0x9010000 size 4",
             "dm: vm1 unhandled write 0x9010000 size 4",
             "dm: vm1 stopped, io_req 2 unhandled 2 hsm 2",
@@ -267,7 +267,7 @@ def run(log):
         q.focus(0)
         hdm = q.command("killall -TERM hyper-dm; sleep 2; cat /tmp/hdm.out")
         assert hdm.strip().splitlines() == [
-            "dm: vm1 attached, ABI 1.2",
+            "dm: vm1 attached, ABI 1.3",
             "dm: vm1 guest RAM mapped, fdt ok",
             "dm: vm1 stopped, io_req 2 unhandled 0 hsm 2",
         ], hdm
@@ -282,7 +282,7 @@ def run(log):
         q.send("sleep 1; /hsm_test 1 probe\n")         # answered only after the restart
         q.focus(0)
         held = q.command("sleep 3; cat /tmp/hdm.out").strip().splitlines()
-        assert held[0] == "dm: vm1 attached, ABI 1.2" and len(held) == 3, held
+        assert held[0] == "dm: vm1 attached, ABI 1.3" and len(held) == 3, held
         m = re.fullmatch(r"dm: vm1 holding slot (\d+)", held[2])
         assert m, held
         steal = q.command(f"/hsm_test 0 steal {m.group(1)}").strip()
@@ -298,7 +298,7 @@ def run(log):
         assert rc == "0", q.transcript[mark:][-300:]
         hdm = q.command("killall -TERM hyper-dm; sleep 2; cat /tmp/hdm.out")
         assert hdm.strip().splitlines() == [
-            "dm: vm1 attached, ABI 1.2",
+            "dm: vm1 attached, ABI 1.3",
             "dm: vm1 guest RAM mapped, fdt ok",
             "dm: vm1 stopped, io_req 2 unhandled 0 hsm 2",
         ], hdm
@@ -333,7 +333,7 @@ def run(log):
                          lines[3]) if len(lines) == 4 else None
         # The console's notify and interrupt counts follow the guest's buffer
         # timing, so the totals are no longer fixed: DM and HSM must agree.
-        assert lines[:2] == ["dm: vm1 attached, ABI 1.2",
+        assert lines[:2] == ["dm: vm1 attached, ABI 1.3",
                              "dm: vm1 guest RAM mapped, fdt ok"] and m and con and \
             m.group(1) == m.group(2) and con.group(1) == con.group(2) and \
             int(con.group(1)) == len("hvc-echo-ok\n"), hdm

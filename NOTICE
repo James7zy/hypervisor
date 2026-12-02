@@ -43,6 +43,11 @@ Project ACRN
 
   Interfaces mirrored (own code, no ACRN text copied):
 
+  - devicemodel/include/inout.h
+      names, struct inout_port field order and the inout_func_t signature
+      of ACRN's devicemodel/include/inout.h (bhyve's); the range table in
+      devicemodel/core/inout.c is the project's own.
+
   - devicemodel/include/pci_core.h
       names, member names and callback signatures of a subset of ACRN's
       devicemodel/include/pci_core.h, which comes from bhyve
