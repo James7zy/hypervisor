@@ -168,6 +168,15 @@ static void cmd_vm_list(const char *arg)
                state,
                focused ? (short_state ? "      *" : "  *") : "");
     }
+    /* DM-011: console input a VM had no room for, after the table (a row
+     * must end at its state or marker). */
+    for (u32 i = 0U; i < (u32)NR_VMS; i++) {
+        u64 d = vuart_rx_dropped(&vm[i]);
+
+        if (d != 0U)
+            /* printk has no %lu: the count fits 32 bits in practice. */
+            printk("  VM%u console input dropped: %u\n", (unsigned)i, (unsigned)d);
+    }
 }
 
 static void cmd_vm_console(const char *arg)
@@ -184,7 +193,7 @@ static void cmd_vm_console(const char *arg)
     }
     console_focus = n;
     printk("[hv] console: VM%u\n", (unsigned)n);
-    shell_active = false;
+    vuart_take_focus(&vm[n]);       /* after that line: it leaves the shell */
 }
 
 /*
@@ -241,8 +250,8 @@ void hv_shell_enter(void)
 
 void hv_shell_exit(void)
 {
-    shell_active = false;
     printk("\n");
+    vuart_take_focus(&vm[console_focus]);   /* after the shell's last line */
 }
 
 /*

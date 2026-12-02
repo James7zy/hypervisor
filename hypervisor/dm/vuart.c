@@ -6,9 +6,12 @@
  * the guest's window at config->vuart_base is left unmapped in the
  * second-stage tables (arm64: punched out of Stage-2 in stage2.c) so every
  * guest access traps here instead of touching hardware.
- * TX is forwarded to the physical UART via console_putc (serialized with
- * printk under the same lock); RX is filled by the hypervisor's IRQ handler draining the
- * physical FIFO and calling vuart_rx() (console_rx_drain, dm/console.c).
+ * TX: the console's focused VM goes straight to the physical UART via
+ * console_putc (serialized with printk under the same lock); every other
+ * VM's output is gathered into whole lines printed as "[vmN] line" (DM-011).
+ * RX is filled by the hypervisor's IRQ handler draining the physical FIFO
+ * and calling vuart_rx() (console_rx_drain, dm/console.c); a full ring
+ * drops and counts the byte instead of stopping the drain.
  *
  * Registered once at boot on every VM's own MMIO bus (XL-012), at that VM's
  * vuart_base; the handler resolves the faulting VM per-access via
@@ -26,6 +29,7 @@
 #include <vm_config.h>   /* vuart_base / vuart_irq */
 #include <vuart.h>
 #include <console.h>   /* console_focus */
+#include <hv_shell.h> /* shell_active */
 
 /*
  * Buffer depth for the emulated RX ring. The real PL011 hardware FIFO is only
@@ -40,6 +44,7 @@
  * it via DR reads.
  */
 #define VUART_RX_FIFO 256U
+#define VUART_TX_LINE 128U      /* a background VM's line, NUL included */
 
 struct vuart {
     struct spinlock lock;       /* BSS-zeroed; all mutable device state */
@@ -47,6 +52,13 @@ struct vuart {
     u32 rx_head, rx_tail;        /* head==tail -> empty */
     u32 imsc, ris;               /* interrupt mask / raw status      */
     u32 ibrd, fbrd, lcr_h, cr, ifls;  /* stored, no modelled effect  */
+    u64 rx_dropped;              /* DM-011: typed while the ring was full */
+    /* DM-011: output while this VM is not the console's focus, one line at
+     * a time. Its own lock: the RX interrupt never waits behind a line.
+     * Lock order: tx_lock -> print_lock. */
+    struct spinlock tx_lock;
+    char tx_buf[VUART_TX_LINE];
+    u32 tx_len;
 };
 
 /* ── PL011 register offsets this model implements ── */
@@ -159,6 +171,42 @@ static void vuart_write(struct vuart *u, u64 off, u32 val)
     }
 }
 
+/* DM-011: the console's focus -- this VM, with the EL2 shell not up. */
+static bool vuart_focused(const struct vm *m)
+{
+    return m->id == console_focus && !shell_active;
+}
+
+/* Out with a background VM's line: the prefix and the line in one printk,
+ * so it is never torn by another VM's bytes. Caller holds u->tx_lock. */
+static void vuart_tx_emit(const struct vm *m, struct vuart *u)
+{
+    u->tx_buf[u->tx_len] = '\0';
+    printk("[vm%u] %s\n", (unsigned)m->id, u->tx_buf);
+    u->tx_len = 0;
+}
+
+/* The focused VM's bytes go straight out (interactive); the others are
+ * gathered into whole lines with a "[vmN] " prefix. A full buffer ends its
+ * line early, so a later hv line still starts at column 0.
+ * ponytail: a background line can still land inside the focused VM's (or
+ * the hv> prompt's) unfinished line; make it wait for the foreground's
+ * newline if that ever matters. */
+static void vuart_tx(const struct vm *m, struct vuart *u, char c)
+{
+    spin_lock(&u->tx_lock);
+    if (vuart_focused(m)) {
+        console_putc(c);
+    } else if (c == '\n') {
+        vuart_tx_emit(m, u);
+    } else if (c != '\r') {            /* printk ends the line itself */
+        u->tx_buf[u->tx_len++] = c;
+        if (u->tx_len == VUART_TX_LINE - 1U)
+            vuart_tx_emit(m, u);
+    }
+    spin_unlock(&u->tx_lock);
+}
+
 static int vuart_mmio_handler(struct mmio_access *acc, void *ctx)
 {
     (void)ctx;
@@ -168,7 +216,7 @@ static int vuart_mmio_handler(struct mmio_access *acc, void *ctx)
 
     /* TX can wait on hardware and takes the print lock, never the device lock. */
     if (acc->is_write && acc->offset == VUART_DR) {
-        console_putc((char)(u8)acc->data);
+        vuart_tx(m, u, (char)(u8)acc->data);
         return 0;
     }
     spin_lock(&u->lock);
@@ -179,6 +227,36 @@ static int vuart_mmio_handler(struct mmio_access *acc, void *ctx)
     spin_unlock(&u->lock);
 
     return 0;
+}
+
+void vuart_take_focus(struct vm *m)
+{
+    struct vuart *u = vuart_of(m);
+
+    spin_lock(&u->tx_lock);
+    shell_active = false;               /* now it is the focus... */
+    for (u32 i = 0; i < u->tx_len; i++)
+        console_putc(u->tx_buf[i]);     /* ...so its half line goes out as is */
+    u->tx_len = 0;
+    spin_unlock(&u->tx_lock);
+}
+
+void vuart_reset(struct vm *m)
+{
+    struct vuart *u = vuart_of(m);
+
+    spin_lock(&u->tx_lock);
+    u->tx_len = 0;
+    spin_unlock(&u->tx_lock);
+    spin_lock(&u->lock);
+    u->rx_head = u->rx_tail = 0;
+    u->imsc = u->ris = 0;
+    spin_unlock(&u->lock);
+}
+
+u64 vuart_rx_dropped(const struct vm *m)
+{
+    return __atomic_load_n(&vuart_of(m)->rx_dropped, __ATOMIC_RELAXED);
 }
 
 void vuart_bus_init(void)
@@ -209,30 +287,20 @@ void vuart_bus_init(void)
                (unsigned long)vm[0].config->vuart_base);
 }
 
-bool vuart_rx_has_room(struct vm *m)
-{
-    struct vuart *u = vuart_of(m);
-
-    spin_lock(&u->lock);
-    bool room = !vuart_rx_full(u);
-    spin_unlock(&u->lock);
-    return room;
-}
-
 void vuart_rx(struct vm *m, u8 ch)
 {
     struct vuart *u = vuart_of(m);
 
     spin_lock(&u->lock);
-    if (!vuart_rx_full(u)) {
-        u->rx_buf[u->rx_head] = ch;
-        u->rx_head = (u->rx_head + 1U) % VUART_RX_FIFO;
+    if (vuart_rx_full(u)) {
+        /* DM-011 / H-249: a VM that does not read its input (EMPTY, off, a
+         * test guest) must not stop the console: drop and count. */
+        u->rx_dropped++;
+        spin_unlock(&u->lock);
+        return;
     }
-    /* else: silently drop. Callers are expected to check vuart_rx_has_room()
-     * before pulling a byte off the physical UART, so this only fires if the
-     * ring filled between that check and this call -- not expected on the
-     * current single-drain-loop caller, but kept as a safe fallback rather
-     * than corrupting the ring. */
+    u->rx_buf[u->rx_head] = ch;
+    u->rx_head = (u->rx_head + 1U) % VUART_RX_FIFO;
 
     u->ris |= VUART_RIS_RX_MASK;
     bool notify = (u->imsc & VUART_RIS_RX_MASK) != 0;
