@@ -345,7 +345,7 @@ guest 服务端在 `hypervisor/arch/arm64/vmexit/vpsci.c`；平台 SMC 客户端
 
 **本仓库 x86 guest 的平台描述（HV-054 L1）**：没有固件，hypervisor 在 `vm_arch_create` 里替 Linux 的引导程序做事。
 `arch/x86/guest/x86_boot.c` 读 QEMU 暂存在 guest RAM 的 bzImage，把内核放到 16 MB，写 `boot_params`（e820、命令行、
-`tsc_early_khz=`），再写一组硬件精简（HW-reduced）ACPI 表：MADT 给出 LAPIC 与 vIOAPIC，DSDT 里只有 COM1（`PNP0501`、IRQ 4；Service VM 另有 HSM0，见下），
+`tsc_early_khz=`），再写一组硬件精简（HW-reduced）ACPI 表：MADT 给出 LAPIC 与 vIOAPIC，DSDT 里有 COM1（`PNP0501`、IRQ 4；Service VM 另有 HSM0；`\_S5` 与 VM2 的 PCI0 见下），
 FADT 的复位寄存器指向 0xCF9。精简模式让 Linux 不找 PIT / 8259；代价是没有预分配的 legacy IRQ，所以 COM1 的中断必须由
 ACPI 设备给出（与 ARM 上 guest DTB 描述 PL011 的中断同一个角色）。设计与取舍：
 [HV-054 spec](../../superpowers/specs/2026-12-02-hv054-x86-linux-design.md)，平台约定见 [ADR-0042](../../adr/0042-x86-guest-platform-description.md)。
@@ -361,6 +361,8 @@ Service VM 的 HSM（HSM-007/AMD）：`guest/hsm` 的 hypercall 封装在 x86 �
 io_req 共享页（DM-004/AMD）：`vm_arch_create` 把每个 VM 的 io_req 页映射进 Service VM 的 NPT，从 `BOARD_IO_REQ_IPA`（0xFE00_0000，VM0 的 RAM 之上、vIOAPIC 之下）起每 VM 一页，RW、NX，并设置 `io_req_base_ipa`，与 arm64 的 `stage2.c` 相同。DM 创建的 x86 guest 的 GPA 布局在 `devicemodel/arch/x86/guest_layout.h`：128 MB RAM 从 GPA 0 起，e820 与静态 VM 相同，镜像暂存在 64 MB / 96 MB，PCI MMIO 洞 [0xC000_0000, 0xFEC0_0000)。host 测试 `x86_guest_layout_test` 逐项对照 hypervisor 的值，并用这份布局跑 `x86_boot_build` 检查 e820（[DM-004/AMD spec](../../superpowers/specs/2026-12-02-dm004amd-x86-guest-layout-design.md)）。
 
 DM 拉起 x86 guest（DM-002/AMD）：`make dm-x86` 用 `devicemodel/arch/x86/launch.c` 替换 arm64 的装载代码；它把 bzImage 和 initramfs 读进 DM 的 RAM，再调用 hypervisor 的 `x86_boot_build`（原文件编进 DM），写好 `boot_params`、命令行、ACPI 和 e820。VM2 从 `BOARD_DM_VM_ENTRY`（16 MB）进入，RSI 指向 `boot_params`；初始寄存器由 `vcpu_arch_reset` 按配置设置，不经过 hypercall。`launch_boot` 的循环（创建、装载、启动、复位后重新装载、销毁）与 arm64 共用（[DM-002/AMD spec](../../superpowers/specs/2026-12-02-dm002amd-x86-bzimage-load-design.md)）。
+
+x86 guest 的 ACPI（DM-014/AMD）：`x86_boot_build` 给每个 Linux VM 的 DSDT 写 `\_S5`，给 FADT 写睡眠寄存器（端口 0x600 / 0x601）。`svm.c` 的 `sleep_port` 把 `SLP_TYP` 5 的写变成 `vm_guest_stop(GUEST_OFF)`，与 0xCF9 变成 GUEST_RESET 对称。DM 的 VM2 另有 `\_SB.PCI0`，`_CRS` 写出 DM-004/AMD 的 PCI 洞（[DM-014/AMD spec](../../superpowers/specs/2026-12-02-dm014amd-x86-acpi-design.md)）。
 
 ```mermaid
 sequenceDiagram
