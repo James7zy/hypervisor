@@ -141,3 +141,6 @@ was first described in a spec. ADRs are the durable, indexed source of truth for
 | [0036](0036-service-vm-maps-static-user-vm-ram.md) | Service VM 映射静态 User VM 的 RAM（对端 RAM 窗口） | Accepted (H-246) |
 | [0037](0037-vm-lifecycle-state-machine.md) | VM 生命周期状态机：槽位、三个状态与生命周期锁 | Accepted (H-227) |
 | [0038](0038-dm-launched-vm-ram-from-service-vm.md) | DM 拉起的 VM：槽位启动方式与 Service VM 提供的 RAM | Accepted (H-239) |
+| [0039](0039-dm-builds-arm-guest-device-tree.md) | DM 在运行期为 ARM guest 生成设备树，布局与 hypervisor 配置逐项对照 | Accepted (H-241) |
+| [0040](0040-vm-events-to-the-device-model.md) | guest 的关机 / 重启经 HSM 的 eventfd 交给 DM | Accepted (H-131) |
+| [0041](0041-generic-hv-timer-deadline-queue.md) | 通用 hv_timer：每 pCPU 一条截止时间队列，arch 只给 now / program | Accepted (H-211) |
