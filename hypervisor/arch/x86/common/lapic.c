@@ -1,7 +1,8 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
 /*
  * Physical local APIC (XL-019): xAPIC MMIO, EOI, IPIs, the one-shot timer
- * the scheduler's tick uses, and the cpu_arch_* hooks built on them.
+ * behind hv_timer (cpu_arch_now / timer_freq / timer_program, HV-042/AMD
+ * slice A), and the cpu_arch_* hooks built on them.
  * ponytail: xAPIC only -- add x2APIC for > 255 CPUs or with AVIC.
  */
 #include <types.h>
@@ -10,6 +11,7 @@
 #include <printk.h>
 #include <sched.h>
 #include <console.h>   /* console_rx_drain */
+#include <hv_timer.h>
 #include "x86.h"
 
 #define LAPIC_BASE     0xFEE00000UL
@@ -34,6 +36,21 @@ u8 x86_apic_id[NR_CPUS];
 volatile u32 x86_kicks[NR_CPUS];
 volatile u64 x86_ticks[NR_CPUS];
 static u32 lapic_counts_per_ms;          /* at divide-by-16, same on every core */
+static u64 tsc_per_ms;                   /* hv_timer's clock (ADR-0041 rule 6) */
+
+/* Deadlines compare TSCs of one core only (add and expire run on the
+ * queue's own pCPU, del ignores deadlines, affinity is static), so cores
+ * need not be synchronized; the rate must be invariant (AMD Zen; QEMU's
+ * is too, but its default CPU model does not say so, so it warns).
+ * ponytail: a non-invariant TSC is only warned about; use the HPET there,
+ * and synchronize TSCs before vCPUs migrate or timers are added remotely. */
+static inline u64 rdtsc(void)
+{
+    u32 lo, hi;
+
+    __asm__ volatile("rdtsc" : "=a"(lo), "=d"(hi));
+    return ((u64)hi << 32) | lo;
+}
 
 static inline u32 lr(u32 off) { return *(volatile u32 *)(LAPIC_BASE + off); }
 static inline void lw(u32 off, u32 v) { *(volatile u32 *)(LAPIC_BASE + off) = v; }
@@ -72,17 +89,29 @@ void pit_wait_us(u32 us)
 void lapic_timer_calibrate(void)
 {
     lw(LAPIC_TMR_INIT, 0xFFFFFFFFU);
+    u64 t0 = rdtsc();
     pit_wait_us(10000);
     u32 elapsed = 0xFFFFFFFFU - lr(LAPIC_TMR_CUR);
+    tsc_per_ms = (rdtsc() - t0) / 10U;
     lw(LAPIC_TMR_INIT, 0);
     lapic_counts_per_ms = elapsed / 10U;
+    u32 max, a, b, c, d;
+
+    x86_cpuid(0x80000000U, 0, &max, &b, &c, &d);
+    d = 0;
+    if (max >= 0x80000007U)
+        x86_cpuid(0x80000007U, 0, &a, &b, &c, &d);
+    if (!(d & (1U << 8)))
+        printk("x86: TSC not invariant: hypervisor timers drift with its rate\n");
     /* 1 MHz .. 1 GHz after divide-by-16 covers every real bus clock; outside
      * it the PIT gate (port 0x61) did not work. */
-    if (lapic_counts_per_ms < 1000U || lapic_counts_per_ms > 1000000U)
+    if (lapic_counts_per_ms < 1000U || lapic_counts_per_ms > 1000000U) {
         printk("x86: LAPIC timer calibration FAILED (%u counts/ms)\n",
                (unsigned)lapic_counts_per_ms);
-    else
-        printk("x86: LAPIC timer %u kHz (divide 16)\n", (unsigned)lapic_counts_per_ms);
+        lapic_counts_per_ms = 0;    /* freq 0: no quantum, the timer stays off */
+    } else
+        printk("x86: LAPIC timer %u kHz (divide 16), TSC %u kHz\n",
+               (unsigned)lapic_counts_per_ms, (unsigned)tsc_per_ms);
 }
 
 static void lapic_timer_oneshot_ms(u32 ms)
@@ -140,10 +169,12 @@ void x86_irq(u32 vector)
          * pCPU0 has no vCPU to run (the tick is armed only to run one), and
          * on real hardware a 16-byte FIFO polled every 10 ms overruns above
          * ~1600 bytes/s (a paste at 115200 baud); route IRQ 4 through the
-         * IOAPIC with HV-042/AMD. */
+         * physical IOAPIC with AMD-Passthrough, which programs physical
+         * lines anyway (HV-042/AMD is the virtual IOAPIC only). */
         if (me == 0U)
             console_rx_drain();
-        if (!idle)
+        hv_timer_expire(me);
+        if (sched_slice_take() && !idle)
             sched_preempt_request();
     } else {
         x86_kicks[me]++;
@@ -153,9 +184,32 @@ void x86_irq(u32 vector)
     lw(LAPIC_EOI, 0);
 }
 
-void cpu_arch_timer_tick_arm(void)
+u64 cpu_arch_now(void)
 {
-    lapic_timer_oneshot_ms(SCHED_QUANTUM_MS);
+    return rdtsc();
+}
+
+/* 0 when calibration failed: sched_loop then arms no quantum. */
+u64 cpu_arch_timer_freq(void)
+{
+    return lapic_counts_per_ms == 0U ? 0U : tsc_per_ms * 1000U;
+}
+
+/* One-shot LAPIC mode: TCG has no TSC-deadline (HV-048). The LAPIC counts
+ * at its own rate, so convert (lapic_tsc_to_count). */
+void cpu_arch_timer_program(u64 deadline)
+{
+    if (deadline == ~0ULL || tsc_per_ms == 0U || lapic_counts_per_ms == 0U) {
+        lw(LAPIC_TMR_INIT, 0);
+        return;
+    }
+    u64 now = rdtsc();
+
+    /* Every program writes the LVT: lapic_enable leaves it masked on each
+     * AP, and only the BSP's self-test ever unmasked it. */
+    lw(LAPIC_LVT_TMR, X86_VEC_TIMER);                   /* one-shot, unmasked */
+    lw(LAPIC_TMR_INIT, lapic_tsc_to_count(deadline > now ? deadline - now : 0,
+                                          tsc_per_ms, lapic_counts_per_ms));
 }
 
 void cpu_arch_kick(u32 pcpu)

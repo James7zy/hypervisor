@@ -2,6 +2,7 @@
 /* The real generic loop, with x86's existing host-safe layout/lock hooks. */
 #include <setjmp.h>
 #include <sched.h>
+#include <hv_timer.h>
 #include <cpu.h>
 #include <vm_config.h>
 #include "host_test.h"
@@ -29,7 +30,12 @@ void cpu_arch_irq_enable(void) {}
 void cpu_arch_irq_disable(void) {}
 static int kick_count;
 void cpu_arch_kick(u32 cpu) { (void)cpu; kick_count++; }
-void cpu_arch_timer_tick_arm(void) { tick_arm_count++; }
+/* The quantum is an hv_timer: with it the only timer, every re-arm
+ * programs (HV-050), so programming counts the re-arms. */
+static u64 stub_now;
+u64 cpu_arch_now(void) { return stub_now; }
+u64 cpu_arch_timer_freq(void) { return 1000; }
+void cpu_arch_timer_program(u64 dl) { (void)dl; tick_arm_count++; }
 void cpu_arch_idle(void)
 {
     TEST_ASSERT(0);  /* A must not be stranded. */
@@ -260,6 +266,18 @@ static void wake_io_case(void)
     TEST_ASSERT(sched_pick(0) == NULL);
 }
 
+/* The quantum: an expiry past the slice's deadline flags it once, for
+ * this pCPU; sched_slice_take clears it. */
+static void slice_case(void)
+{
+    TEST_ASSERT(!sched_slice_take());
+    stub_now = 1000;                      /* every slice armed at 0 + 10 is due */
+    hv_timer_expire(0);
+    TEST_ASSERT(sched_slice_take());
+    TEST_ASSERT(!sched_slice_take());
+    stub_now = 0;
+}
+
 int main(void)
 {
     for (volatile int launched = 0; launched <= 1; launched++) {
@@ -284,6 +302,7 @@ int main(void)
     block_io_case();
     wake_io_case();
     start_case();
+    slice_case();
     printf("scheduler %s (%d assertions)\n", tests_failed ? "FAIL" : "PASS", tests_run);
     return tests_failed != 0;
 }
