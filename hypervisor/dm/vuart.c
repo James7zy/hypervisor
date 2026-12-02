@@ -58,6 +58,7 @@ struct vuart {
     u32 imsc, ris;               /* interrupt mask / raw status      */
     u32 ibrd, fbrd, lcr_h, cr, ifls;  /* stored, no modelled effect  */
     u8  ier, lcr, mcr, scr, dll, dlm, fcr; /* 16550 front end (HV-053) */
+    bool thri;                   /* 16550: THR-empty interrupt latched (HV-054) */
     u64 rx_dropped;              /* DM-011: typed while the ring was full */
     /* DM-011: output while this VM is not the console's focus, one line at
      * a time. Its own lock: the RX interrupt never waits behind a line.
@@ -258,10 +259,10 @@ static int vuart_mmio_handler(struct mmio_access *acc, void *ctx)
  * modelled: loopback (Linux skips the probe for legacy COM ports), FIFO
  * trigger levels, line status errors; the divisor is stored only. IIR:
  * received data before THR empty, FIFO bits from FCR.
- * ponytail: THR-empty is reported while IER.ETBEI is set (level), not as the
- * 16550's one-shot cleared by an IIR read; make it one-shot when HV-042/AMD
- * delivers this interrupt. No interrupt is delivered on x86 yet: the guest
- * polls LSR.
+ * THR empty is the 16550's one-shot (HV-054): latched when IER.ETBEI turns
+ * on and after each THR write (TX is instant), cleared by the IIR read that
+ * reports it; the line pulses as the latch sets with ETBEI on. Linux's 8250
+ * driver transmits from that interrupt, so without it output stalls.
  */
 #define NS_DLAB  0x80U
 #define NS_LSR_DR    0x01U
@@ -284,8 +285,10 @@ static u8 ns_read(struct vuart *u, u64 off)
 
         if ((u->ier & 0x01U) != 0U && !vuart_rx_empty(u))
             return fifo | 0x04U;                    /* received data */
-        if ((u->ier & 0x02U) != 0U)
+        if ((u->ier & 0x02U) != 0U && u->thri) {
+            u->thri = false;
             return fifo | 0x02U;                    /* THR empty */
+        }
         return fifo | 0x01U;                        /* none */
     }
     case 3: return u->lcr;
@@ -297,17 +300,34 @@ static u8 ns_read(struct vuart *u, u64 off)
     }
 }
 
-static void ns_write(struct vuart *u, u64 off, u8 val)
+/* Latch THR empty; true if that should pulse the line. */
+static bool ns_thr_empty(struct vuart *u)
+{
+    bool rise = !u->thri && (u->ier & 0x02U) != 0U;
+
+    u->thri = true;
+    return rise;
+}
+
+/* True if the write turned ETBEI on: THR empty is then pending. */
+static bool ns_write(struct vuart *u, u64 off, u8 val)
 {
     bool dlab = (u->lcr & NS_DLAB) != 0U;
 
     switch (off) {
     case 0: u->dll = val; break;                    /* THR is handled by the caller */
     case 1:
-        if (dlab)
+        if (dlab) {
             u->dlm = val;
-        else
+        } else {
+            bool on = (u->ier & 0x02U) == 0U && (val & 0x02U) != 0U;
+
             u->ier = val & 0x0FU;
+            if (on) {
+                u->thri = false;
+                return ns_thr_empty(u);
+            }
+        }
         break;
     case 2:
         u->fcr = val & 0xC9U;
@@ -319,6 +339,7 @@ static void ns_write(struct vuart *u, u64 off, u8 val)
     case 7: u->scr = val; break;
     default: break;                                 /* LSR, MSR: read-only */
     }
+    return false;
 }
 
 static int vuart_pio_handler(struct mmio_access *acc, void *ctx)
@@ -328,18 +349,25 @@ static int vuart_pio_handler(struct mmio_access *acc, void *ctx)
     struct vm *m = current_vcpu()->owner;
     struct vuart *u = vuart_of(m);
 
+    bool pulse = false;
+
     spin_lock(&u->lock);
     if (acc->is_write && acc->offset == 0U && (u->lcr & NS_DLAB) == 0U) {
+        /* The write clears THR empty and the byte leaves at once: it sets
+         * again, an edge only if the guest had already read it. */
+        pulse = ns_thr_empty(u);
         spin_unlock(&u->lock);
         /* TX can wait on hardware and takes the print lock, never the device lock. */
         vuart_tx(m, u, (char)(u8)acc->data);
-        return 0;
+    } else {
+        if (acc->is_write)
+            pulse = ns_write(u, acc->offset, (u8)acc->data);
+        else
+            acc->data = ns_read(u, acc->offset);
+        spin_unlock(&u->lock);
     }
-    if (acc->is_write)
-        ns_write(u, acc->offset, (u8)acc->data);
-    else
-        acc->data = ns_read(u, acc->offset);
-    spin_unlock(&u->lock);
+    if (pulse)
+        (void)virq_pulse(m, m->config->vuart_irq, VIRQ_SRC_VUART);
     return 0;
 }
 #endif
@@ -367,6 +395,7 @@ void vuart_reset(struct vm *m)
     u->rx_head = u->rx_tail = 0;
     u->imsc = u->ris = 0;
     u->ier = u->lcr = u->mcr = u->scr = u->dll = u->dlm = u->fcr = 0;
+    u->thri = false;
     spin_unlock(&u->lock);
 }
 
