@@ -31,6 +31,7 @@
 #define MSR_EFER        0xC0000080U
 #define MSR_PAT         0x00000277U
 #define MSR_TSC_DEADLINE 0x000006E0U
+#define MSR_APIC_BASE   0x0000001BU
 #define MSR_VM_CR       0xC0010114U
 #define MSR_VM_HSAVE_PA 0xC0010117U
 #define VM_CR_SVMDIS    (1ULL << 4)
@@ -75,8 +76,20 @@ struct lapic_timer {
     struct spinlock lock;
 };
 #define LAPIC_MIN_PERIOD_US 500U        /* ACRN MIN_TIMER_PERIOD_US */
+/* A halted v leaves HLT for an interrupt it can take now: one its vLAPIC
+ * would deliver, with guest IF = 1 (no wake for a masked one, as on
+ * hardware). Stable while v is BLOCKED; a remote reader racing a wake of
+ * v at worst calls sched_wake on a vCPU no longer BLOCKED (a no-op) or
+ * skips one whose flush after LOAD sees the IRR bit: harmless. */
+static bool irq_wakeable(struct vcpu *v)
+{
+    return vlapic_pending(&vlapic[v->owner->id][v->vcpu_idx]) >= 0 && v->arch.vmcb != NULL &&
+           (V64(v->arch.vmcb, VMCB_RFLAGS) & RFLAGS_IF) != 0U;
+}
+
 static void lapic_timer_fire(struct hv_timer *t);
 static void lapic_timer_sync(struct vcpu *v);
+static void send_ipi(struct vcpu *v);
 static struct lapic_timer lapic_timer[NR_VMS][VCPUS_PER_VM] = {
     [0 ... NR_VMS - 1] = { [0 ... VCPUS_PER_VM - 1] = {
         .t = { .fn = lapic_timer_fire, .pcpu = HV_TIMER_IDLE },
@@ -396,19 +409,22 @@ static void do_cpuid(struct vcpu *v, u8 *vb)
     x86_cpuid(leaf, sub, &a, &b, &c, &d);
     if (leaf == 1U) {
         c |= 1U << 31;                                  /* hypervisor present */
-        /* MONITOR, VMX, x2APIC, XSAVE, OSXSAVE, AVX: not offered (HV-052). */
-        c &= ~((1U << 3) | (1U << 5) | (1U << 21) | (1U << 26) | (1U << 27) | (1U << 28));
-        c |= 1U << 24;                                  /* TSC-deadline: the vLAPIC's */
+        /* MONITOR, VMX, XSAVE, OSXSAVE, AVX: not offered (HV-052). */
+        c &= ~((1U << 3) | (1U << 5) | (1U << 26) | (1U << 27) | (1U << 28));
+        c |= (1U << 21) | (1U << 24);                   /* x2APIC, TSC-deadline: the vLAPIC's */
+        b = (b & 0x00FFFFFFU) | (v->vcpu_idx << 24);    /* initial APIC ID */
     } else if (leaf == 0x80000001U) {
         c &= ~(1U << 2);                                /* SVM */
     } else if (leaf == 7U && sub == 0U) {
         b &= ~((1U << 5) | (1U << 16) | (1U << 17) | (1U << 21) | (1U << 26) |
                (1U << 27) | (1U << 28) | (1U << 30) | (1U << 31));   /* AVX2, AVX-512 */
+    } else if (leaf == 0xBU) {
+        d = v->vcpu_idx;                                /* x2APIC ID */
     } else if (leaf == 0xDU || leaf == 0x8000000AU || (leaf >> 8) == 0x400000U) {
         a = b = c = d = 0;          /* XSAVE, SVM, and no hypervisor signature yet */
     }
-    /* ponytail: leaf 1 EBX and leaf 0xB still show the host's APIC ID and
-     * topology; HV-054 gives the guest its own. */
+    /* ponytail: leaf 0xB's levels, leaf 0x1F and 0x8000001E (extended APIC
+     * ID) are still the host's topology; HV-054 gives the guest its own. */
     V64(vb, VMCB_RAX) = a;
     v->regs.gpr[X86_RBX] = b;
     v->regs.gpr[X86_RCX] = c;
@@ -416,7 +432,7 @@ static void do_cpuid(struct vcpu *v, u8 *vb)
     skip(vb, 2);
 }
 
-/* ponytail: EFER, PAT and TSC_DEADLINE only; HV-054 adds what Linux reads. Without NRIPS
+/* ponytail: EFER, PAT, the APIC's MSRs only; HV-054 adds what Linux reads. Without NRIPS
  * (TCG) RIP steps assume no prefixes -- HV-053's decoder has no CPUID / MSR
  * opcodes; decode them when a guest prefixes one on a host without NRIPS. */
 static void do_msr(struct vcpu *v, u8 *vb)
@@ -450,6 +466,25 @@ static void do_msr(struct vcpu *v, u8 *vb)
         V64(vb, VMCB_G_PAT) = val;
     } else if (msr == MSR_PAT) {
         val = V64(vb, VMCB_G_PAT);
+    } else if (msr == MSR_APIC_BASE || (msr >= 0x800U && msr <= 0x8FFU)) {
+        struct x86_vlapic *l = &vlapic[v->owner->id][v->vcpu_idx];
+        u64 dl = l->timer_dl;
+        int rc;
+
+        if (msr == MSR_APIC_BASE && wr)
+            rc = vlapic_set_apic_base(l, val);
+        else if (msr == MSR_APIC_BASE)
+            rc = 0, val = vlapic_apic_base(l);
+        else
+            rc = vlapic_msr(l, msr, wr, &val, cpu_arch_now());
+        if (rc < 0) {
+            inject(vb, 13, true);
+            return;
+        }
+        if (rc > 0)
+            send_ipi(v);
+        if (l->timer_dl != dl)
+            lapic_timer_sync(v);
     } else if (msr == MSR_TSC_DEADLINE) {
         struct x86_vlapic *l = &vlapic[v->owner->id][v->vcpu_idx];
 
@@ -502,19 +537,25 @@ static void do_vmmcall(struct vcpu *v, u8 *vb)
 
 /* HLT: an interrupt the guest can take ends it at once; else yield to a
  * queued sibling, else block. Wake sources: its LAPIC timer (local, see
- * lapic_timer_fire); IPIs from other vCPUs come with HV-042/AMD B2 and the
- * ordering rule its spec fixes. */
+ * lapic_timer_fire) and IPIs from other vCPUs (send_ipi, which pairs with
+ * the re-check after BLOCK). */
 static void do_hlt(struct vcpu *v, u8 *vb)
 {
     skip(vb, 1);
-    if ((V64(vb, VMCB_RFLAGS) & RFLAGS_IF) != 0U &&
-        vlapic_pending(&vlapic[v->owner->id][v->vcpu_idx]) >= 0)
+    if (irq_wakeable(v))
         return;
     if (!sched_queue_empty(current_vcpu_id())) {
         if (vcpu_state_step(&v->state, VCPU_EV_YIELD) == 0)
             sched_yield_cur();
     } else if (vcpu_state_step(&v->state, VCPU_EV_BLOCK) == 0) {
         vcpu_arch_block(v);
+        /* Another vCPU's IPI may have landed between the check above and
+         * BLOCK: send_ipi then saw RUNNING, and its kick is lost in the idle
+         * loop. Look again. x86 locked instructions (the IRR `lock or`, the
+         * state CAS) are full fences: either it saw BLOCKED or this sees
+         * its IRR bit. */
+        if (irq_wakeable(v))
+            sched_wake(v);
     }
 }
 
@@ -684,14 +725,57 @@ static void lapic_timer_fire(struct hv_timer *t)
     spin_lock(&lt->lock);
     vlapic_timer_expire(l, cpu_arch_now());
     lapic_timer_sync(v);
-    bool wake = vlapic_pending(l) >= 0 && v->arch.vmcb != NULL &&
-                (V64(v->arch.vmcb, VMCB_RFLAGS) & RFLAGS_IF) != 0U;
+    bool wake = irq_wakeable(v);
     spin_unlock(&lt->lock);
     if (wake)
         sched_wake(v);
 }
 
-/* The vCPU's own xAPIC page: register access, and a self-IPI it sends. */
+/* The IPI v just sent through its ICR, to every vCPU of its VM it hits.
+ * Fixed and lowest priority only: a vCPU that is OFF (waiting for SIPI)
+ * ignores them. Another target, read after the IRR `lock or`: BLOCKED is
+ * woken when it can take the interrupt (do_hlt pairs with this), RUNNING
+ * is kicked out of its guest to the flush; any other state passes the
+ * flush before it next enters. No kick otherwise: the pCPU may be running
+ * another VM. ponytail: dest is decoded in the sender's mode and matched
+ * against each target's own ID / LDR / DFR; mixed xAPIC / x2APIC VMs only
+ * arise during AP start (HV-054). Vendor-neutral: moves into vlapic.c
+ * with the vLAPIC storage when a VMX backend shares it.
+ * ponytail: lowest priority goes to the first hit that accepts, not by
+ * arbitration (SDM 10.6.2.4), broadcasts included; arbitrate when a guest
+ * spreads device or IPI load by it (MSI with AMD-DM). NMI, SMI, INIT, SIPI
+ * and ExtINT are dropped -- AP start (INIT / SIPI) comes with HV-054,
+ * which has guest RAM below 1 MB; NMI IPIs when a guest needs them. */
+static void send_ipi(struct vcpu *v)
+{
+    struct vm *m = v->owner;
+    struct x86_vlapic *src = &vlapic[m->id][v->vcpu_idx];
+    struct vlapic_ipi ipi = vlapic_icr(src);
+
+    if (ipi.mode > 1U)
+        return;
+    for (u32 i = 0; i < VCPUS_PER_VM; i++) {
+        struct vcpu *t = &m->vcpu[i];
+
+        if (!vlapic_ipi_hits(&ipi, src, &vlapic[m->id][i]) ||
+            __atomic_load_n(&t->state, __ATOMIC_ACQUIRE) == VCPU_OFF)
+            continue;
+        if (!vlapic_accept(&vlapic[m->id][i], ipi.vector))
+            continue;
+        if (t != v) {
+            u32 st = __atomic_load_n(&t->state, __ATOMIC_SEQ_CST);
+
+            if (st == VCPU_BLOCKED && irq_wakeable(t))
+                sched_wake(t);
+            else if (st == VCPU_RUNNING)
+                cpu_arch_kick(m->config->vcpu_pcpu[i]);
+        }
+        if (ipi.mode == 1U)
+            break;
+    }
+}
+
+/* The vCPU's own xAPIC page: register access, and an IPI it sends. */
 static void apic_access(struct vcpu *v, struct mmio_access *a)
 {
     struct x86_vlapic *l = &vlapic[v->owner->id][v->vcpu_idx];
@@ -703,10 +787,8 @@ static void apic_access(struct vcpu *v, struct mmio_access *a)
         a->data = vlapic_read(l, off, a->size, cpu_arch_now());
         return;
     }
-    int vec = vlapic_write(l, off, a->size, (u32)a->data, cpu_arch_now());
-
-    if (vec >= 0)
-        (void)vlapic_accept(l, (u32)vec);
+    if (vlapic_write(l, off, a->size, (u32)a->data, cpu_arch_now()) > 0)
+        send_ipi(v);
     if (l->timer_dl != dl)
         lapic_timer_sync(v);
 }
