@@ -8,7 +8,8 @@
 # QEMU runs until the timeout; -no-reboot turns a triple fault into an early
 # exit. The CPU model drops the hypervisor bit and adds XSAVE, so the
 # guest can tell the hypervisor's CPUID edits from QEMU's defaults.
-# X86_TEST_MEM overrides the 2G of RAM. X86_TEST_INPUT, if set, is typed on the serial console once a second from
+# X86_TEST_MEM overrides the 2G of RAM; X86_TEST_MACHINE the machine (pc) and
+# X86_TEST_DEVICES adds -device options (XL-022: q35 with AMD-Vi and edu). X86_TEST_INPUT, if set, is typed on the serial console once a second from
 # 1 s on: a byte that arrives before the hypervisor's UART init is cleared by
 # it, so a slow host still gets a later copy.
 set -u
@@ -27,8 +28,8 @@ for l in ${X86_GUEST_LOADERS:-}; do
     loaders="$loaders -device loader,file=${l%@*},addr=${l#*@},force-raw=on"
 done
 run() {
-    timeout "$secs" qemu-system-x86_64 -accel tcg -cpu qemu64,+svm,+npt,-hypervisor,+xsave -m ${X86_TEST_MEM:-2G} -smp 6 \
-        -nodefaults -no-reboot -display none -serial stdio $loaders -kernel "$img" 2>&1
+    timeout "$secs" qemu-system-x86_64 -accel tcg -M ${X86_TEST_MACHINE:-pc} -cpu qemu64,+svm,+npt,-hypervisor,+xsave -m ${X86_TEST_MEM:-2G} -smp 6 \
+        -nodefaults -no-reboot -display none -serial stdio ${X86_TEST_DEVICES:-} $loaders -kernel "$img" 2>&1
 }
 if [ -n "${X86_TEST_INPUT:-}" ]; then
     # The writer ends on its first failed write after QEMU's exit (SIGPIPE

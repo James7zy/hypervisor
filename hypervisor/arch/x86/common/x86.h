@@ -27,6 +27,32 @@ static inline u8 inb(u16 p)
     return v;
 }
 
+static inline void outw(u16 p, u16 v)
+{
+    __asm__ volatile("outw %0, %1" :: "a"(v), "Nd"(p));
+}
+
+static inline u16 inw(u16 p)
+{
+    u16 v;
+
+    __asm__ volatile("inw %1, %0" : "=a"(v) : "Nd"(p));
+    return v;
+}
+
+static inline void outl(u16 p, u32 v)
+{
+    __asm__ volatile("outl %0, %1" :: "a"(v), "Nd"(p));
+}
+
+static inline u32 inl(u16 p)
+{
+    u32 v;
+
+    __asm__ volatile("inl %1, %0" : "=a"(v) : "Nd"(p));
+    return v;
+}
+
 static inline void x86_cpuid(u32 leaf, u32 sub, u32 *a, u32 *b, u32 *c, u32 *d)
 {
     __asm__ volatile("cpuid" : "=a"(*a), "=b"(*b), "=c"(*c), "=d"(*d) : "a"(leaf), "c"(sub));
