@@ -7,10 +7,10 @@
 > [ADR-0032](../adr/0032-multi-arch-targets-and-selection.md)（ARM64 > AMD > Intel，编译期选择，RISC-V 不做）、
 > [ADR-0033](../adr/0033-generic-virq-core.md)（virq 核心）。
 
-通用代码只能经这 26 个钩子进入架构层；钩子全集以 x86 的链接为准：
+通用代码只能经这 31 个钩子进入架构层；钩子全集以 x86 的链接为准：
 `hypervisor/arch/x86/common/*.c` 与 `svm/`（`X86=svm`）是已实现的，`stub/hooks.c` 是还没实现的（没有弱符号默认实现，缺一个就链接失败，
 `make test-x86-stub` 把关）。声明在
-`include/cpu.h`（物理 CPU）与 `include/vm.h`（VM/vCPU）。
+`include/cpu.h`（物理 CPU）、`include/vm.h`（VM/vCPU）与 `include/iommu.h`（DMA 隔离，HV-028/通用 起）。
 
 **新增钩子的评审问题**：AMD 和 Intel 各自怎么实现？写不出 AMD 一列的钩子不能合入。
 
@@ -64,8 +64,20 @@
 | `vm_arch_mem_region(m, op, ipa, pa, len, prot)` | 改目标 VM 的二级映射（map/unmap/protect，4 KB，原子）；`prot` 是中性的 `VM_MEM_*`（R/W/X + WB/DEVICE/WC，`<vm_mem.h>`，ADR-0034），UNMAP 为 0 | `hypercall.c` 的 `HC_VM_MEM_REGION`（通用层逐页调用 MAP） | 目标已暂停且 quiesced；arch 内部持全局页表锁 | `s2_attr_from_prot`：R/W → S2AP，缺 X → XN，WB/DEVICE/WC → Normal-WB / Device-nGnRE（恒 XN）/ Normal-NC（`HCR_EL2.FWB = 0`）；不做缓存维护（降为不可缓存前由调用方 clean+invalidate，ADR-0034）；Stage-2 编辑 + VMID 广播 TLBI | NPT 编辑（R/W/NX，PWT/PCD 选 host PAT 的 WB / WC / UC；每级 U = 1；2 MB 叶子按需拆分，ENOMEM 全有或全无）；有改动就给该 VM 各 vCPU 的 VMCB 置 `TLB_CONTROL`（有 FlushByAsid 为 3，否则 1），下次 `VMRUN` 生效 —— **已实现**（HV-046/AMD，`svm/npt.c`、`svm.c`）；不存在的设备 GPA 的 NPF 由 HV-053 分发到 MMIO 总线；与 APIC 页（`0xFEE00000`，HV-042/AMD B1）或 I/O APIC 页（`0xFEC00000`，D）重叠的 MAP / PROTECT 返回 EINVAL | 不阻断（EPT 编辑：R/W/X + EPT memory type + `INVEPT`） |
 | `vm_arch_gpa2hpa(m, gpa, &pa)` | 只读地翻译目标 VM 的 GPA | `hypercall.c`（`HC_VM_GPA2HPA`、MEM_REGION 逐页翻译）；x86 `common/vmexit.c` 的 MMIO 取指（退出路径，本 VM 自己的 NPT，HV-053） | 目标可在运行（表只在暂停时改） | Stage-2 遍历 | NPT 软件遍历，持表锁 —— **已实现**（HV-046/AMD） | 不阻断（EPT 遍历） |
 
+## IOMMU 钩子（`include/iommu.h`，[ADR-0043](../adr/0043-arch-iommu-dma-isolation.md)）
+
+调用方都是 `common/mm/iommu.c`，持 `iommu_lock`，不在中断处理里；`iommu_arch_present` 例外，不持锁。域按 VM 分，开始是空的。
+
+| 钩子 | 语义 | 调用方 / 上下文 | 锁 / 前置 | ARM | AMD（AMD-Vi） | Intel（VT-d） |
+|---|---|---|---|---|---|---|
+| `iommu_arch_present()` | IOMMU 已启用，且没有接上的请求方一律被挡住（三家启用后的默认都是不翻译，后端要先改成挡住）；false 时一切直通被拒绝 | `iommu_assign` 开头，任意 pCPU | 不持锁 | stub：false（SMMUv3 在 HV-028/ARM） | IVRS 找到 IOMMU 并已启用（HV-028/AMD；落地前 stub 为 false） | 不阻断（ACRN `init_iommu` / DMAR） |
+| `iommu_arch_map(m, gpa, pa, len)` / `iommu_arch_unmap_all(m)` | 在 `m` 的域里读写映射一段 RAM；清空域并释放表 | assign（VM 的第一个设备，先于 attach；失败则 unmap_all 回滚）；release / destroy（最后一个设备 detach 之后） | 持 `iommu_lock`；unmap_all 时 `m` 没有设备接着 | stub | 每 VM 一份 v1 I/O 页表，`INVALIDATE_IOMMU_PAGES` + `COMPLETION_WAIT`；不与 NPT 共用（格式不同） | 不阻断（ACRN 用 EPT 当二级页表；本工程各自建表，ADR-0043） |
+| `iommu_arch_attach(m, dev)` / `iommu_arch_detach(dev)` | 把请求方 `dev` 指向 `m` 的域 / 挡回去；返回时已生效；attach 失败时 `dev` 仍被挡住 | assign / release、`iommu_vm_release`（`vm_destroy`） | 持 `iommu_lock`；attach 前域已填好 | stub | DTE 指向域（`V` = `TV` = 1、IR/IW）/ 挡住的 DTE，`INVALIDATE_DEVTAB_ENTRY` + `COMPLETION_WAIT` | 不阻断（ACRN `move_pt_device`） |
+
+`iommu_fault(dev, addr, write)` 是反方向的入口：arch 的故障处理调用它，不能在上面的钩子里调用。
+
 ## 维护规则
 
-- 新钩子：在 `include/cpu.h` 或 `include/vm.h` 声明，`arch/x86/stub/hooks.c` 补 stub，本表加一行，
+- 新钩子：在 `include/cpu.h`、`include/vm.h` 或 `include/iommu.h` 声明，`arch/x86/stub/hooks.c` 补 stub，本表加一行，
   AMD 列不得为空。
 - 钩子签名变化由对应票负责（XL-010 ABI、HV-042 virq、HV-045 VM 生命周期），同时更新本表。

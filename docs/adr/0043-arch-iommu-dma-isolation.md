@@ -1,0 +1,76 @@
+# 直通设备的 DMA 隔离：通用层管“设备归谁”，arch 管 IOMMU 表
+
+> **Status:** Accepted（架构师，2026-12-02）。**归属:** HV-028/通用（[H-222](https://linear.app/jamestam/issue/H-222)），批次 AMD-Passthrough。
+> **前提:** [[0015-arch-boundary-core-vs-arch]]（编译期钩子，无弱符号默认）、[[0032-multi-arch-targets-and-selection]]（三架构、编译期选择）、[[0037-vm-lifecycle-state-machine]]（destroy 路径）。
+> 后端：HV-028/AMD（AMD-Vi，本批）、HV-028/ARM（SMMUv3，HV-Extended）、Intel-Passthrough（VT-d，移植 ACRN）。
+
+把一个能做 DMA 的设备直通给 VM，等于把一支能写任意物理地址的笔交给 guest。CPU 的二级页表管不住它：
+设备的访问不经过 CPU，只能靠 IOMMU 按请求方（x86 的 BDF、arm64 的 StreamID）查自己的表。三种 IOMMU 的表格式、
+失效命令、故障上报各不相同，但“哪个设备归哪个 VM、能碰哪些内存、VM 销毁时设备怎么办”在三家完全一样。
+这一部分要在通用层写一次，各 arch 只写硬件。
+
+**Decision:**
+
+* 通用层 `common/mm/iommu.c` 维护“请求方 → VM”表。设备只有两种状态：分给一个 VM，或被挡住。
+* VM 的第一个设备到来时，通用层把该 VM 配置的 RAM 窗口（`mem_base` → `ram_pa`，`mem_size`）读写映射进它的域，然后接上设备。
+* 释放时先断设备、再在最后一个设备离开时清空域；`vm_destroy` 释放这个 VM 的全部设备。
+* 没有 IOMMU 时 `iommu_assign` 一律拒绝，不做 bounce buffer。
+* arch 只提供 5 个编译期钩子：`iommu_arch_present / map / unmap_all / attach / detach`，加一个上报入口 `iommu_fault`。
+
+```mermaid
+sequenceDiagram
+    participant C as 静态配置 / 将来的 DM
+    participant I as iommu.c（通用）
+    participant A as iommu_arch_*（AMD-Vi / SMMUv3 / VT-d）
+    participant L as vm_destroy
+    C->>I: iommu_assign(VM1, dev)
+    I->>A: present? 否则 -1
+    I->>A: map(VM1, mem_base → ram_pa, mem_size)（VM1 的第一个设备）
+    I->>A: attach(VM1, dev)（返回时已生效）
+    Note over A: 设备 DMA 越界 → 硬件拦截
+    A->>I: iommu_fault(dev, addr, write)
+    I-->>I: 打印设备、所属 VM、地址；VM 继续跑
+    L->>I: iommu_vm_release(VM1)
+    I->>A: detach(dev)：先挡住设备
+    I->>A: unmap_all(VM1)：再清空域
+```
+
+## 三家怎么接
+
+| 钩子 | SMMUv3（HV-028/ARM） | AMD-Vi（HV-028/AMD） | VT-d（Intel-Passthrough，移植 ACRN） |
+|---|---|---|---|
+| `present` | IORT / 设备树找到 SMMU；启用前 STE 全部为 abort（`GBPA.ABORT` 也置上） | IVRS 找到 IOMMU；启用前每个 DTE 都写成挡住（`V` = 0 的 DTE 不翻译，设备能碰全部内存） | DMAR 找到 DRHD；启用翻译，上下文表项默认 `P` = 0（`init_iommu`） |
+| 域 | 每个 VM 一份 Stage-2 表，一个 S2VMID | 每个 VM 一份 I/O 页表（v1 格式），一个域 ID | 每个 VM 一份二级页表，一个域 ID（`create_iommu_domain`） |
+| `map` / `unmap_all` | 填 / 拆 Stage-2 表，`CMD_TLBI_S12_VMALL` | 填 / 拆 I/O 页表，`INVALIDATE_IOMMU_PAGES` + `COMPLETION_WAIT` | 填 / 拆二级页表，IOTLB 失效 |
+| `attach` | STE：`Config` = S2 only，指向域；`CMD_CFGI_STE` + `CMD_SYNC` | DTE：`V` = `TV` = 1，`Mode`（页表级数）、页表根、`DomainID`、IR = IW = 1；`INVALIDATE_DEVTAB_ENTRY` + `COMPLETION_WAIT` | 上下文表项指向域（`move_pt_device`），上下文缓存失效 |
+| `detach` / 默认 | STE：`Config` = abort，`CMD_CFGI_STE` + `CMD_SYNC` | DTE：`V` = `TV` = 1、`Mode` = 0、IR = IW = 0（挡住，同 Linux `clear_dte_entry`），失效同上 | 上下文表项 `P` = 0，上下文缓存与 IOTLB 失效 |
+| 故障 | event 队列 `F_TRANSLATION` / `F_PERMISSION` | 事件日志 `IO_PAGE_FAULT` | fault 记录寄存器 |
+
+## Considered Options
+
+- **通用层管归属与顺序，arch 管表（选用）**：Bridge（ADR-0015 的编译期钩子），与 `ptdev.c` / `vm_arch_ptdev_*` 同一模式。归属唯一、
+  “先 map 再 attach / 先 detach 再 unmap”、destroy 时释放这三条规则在 host-test 里一次验证，三个后端照着实现就不会各自漏。
+- **域直接复用 CPU 的二级页表**（ACRN 的 VT-d 用 EPT 当二级页表；SMMUv3 也能共用 Stage-2 格式）：不用。AMD-Vi 的 v1 页表格式和 NPT 不同，
+  做不到；更关键的是 CPU 二级页表里还有 io_req 页、授权的设备窗口、APIC 页（ARM 还有 Service VM 的对端 RAM 窗口，ADR-0036），
+  设备不能碰这些。各自建表的代价是同一段 RAM 有两份表项，换来域里只有 RAM。
+- **arch 自己维护设备表**（bao 的 `iommu_arch_vm_add_device` 一类）：不用。归属检查和销毁时的释放会在三个后端各写一遍。
+- **运行期 ops 表**（Strategy）：不用。ADR-0032 定了编译期选择，一个镜像只有一种 IOMMU。
+
+## Consequences
+
+- 直通有 DMA 的设备，前提是 `iommu_assign` 成功；BAR 映射与中断直通（HV-027、HV-019）在它之后做。没有 DMA 的设备
+  （例如 ARM 的 PL061）不经过这里，由 HV-027 的配置标明。
+- `iommu_arch_present()` 的含义是“已启用，并且没有接上的请求方一律被挡住”。三家启用后的默认都是不翻译（设备能碰全部内存），
+  所以后端必须在启用前把默认改成挡住。`iommu_arch_attach` 失败时设备仍被挡住，通用层因此不回滚其他设备。
+- 调用 `iommu_assign` 时持 `vm_lc_lock(m)`，`m` 不是 EMPTY；锁序是“生命周期锁 → 设备表锁”，与 `vm_destroy` 一致。
+- 域只含**静态** VM 的配置 RAM，`iommu_assign` 拒绝 post-launched VM：它的 RAM 由 Service VM 经 `HC_VM_MEM_REGION` 提供（ADR-0038），
+  `ram_pa` 不是它的后备内存。本批只直通静态 VM 的设备。
+  DM 驱动的直通（原 XL-006 的“DM/HSM 声明 DMA 需求”）建票时，在 MEM_REGION 路径上同步域，记录用 HV-046/通用 的 `vm_memmap`；
+  代码里以 `shortcut:` 注释标出。
+- `vm_destroy` 先挡住设备再让 VM 的 RAM 可被他人使用。被销毁后重建的静态 VM 不会自动拿回设备：静态分配只在启动时做一次。
+  `vm_reset` 不动设备：旧 guest 发起、还在路上的 DMA 可能写进重启后的镜像，影响只在本 VM 内。复位时对设备做 FLR 归 HV-027。
+- `iommu_fault` 不在钩子里调用（钩子持表锁）。它每次故障打印一行，不限速；设备在故障里打转时会刷屏，到时再加计数与节流。
+- 表 8 项、线性扫描，与 `ptdev` 相同的取舍；一块板直通的设备多了再按请求方编号索引。
+- 不启用 ATS / PRI / PASID：设备不自带地址缓存，所以不需要设备侧 IOTLB 失效（AMD-Vi 的 `INVALIDATE_IOTLB_PAGES`）。以后启用 ATS 时，
+  `unmap_all` 与 `detach` 要加上它。
+- arm64 与 x86 的 stub 都报告“没有 IOMMU”，所以在各自后端落地之前，任何直通请求都被拒绝。
