@@ -366,6 +366,11 @@ x86 guest 的 ACPI（DM-014/AMD）：`x86_boot_build` 给每个 Linux VM 的 DSD
 
 端口 I/O 转发与 PCI 配置机制 #1（DM-012/AMD）：只有 DM 拉起的 VM（`VM_LOAD_POST_LAUNCHED`）才转发，而且只转发 hypervisor 不认领的 CF8–CFF。转发由厂商中立的 `arch/x86/common/io_fwd.c` 完成：发布 `ACRN_IOREQ_TYPE_PORTIO` 的 io_req，vCPU 进入 `BLOCKED_IO`，再发 upcall。XL-021 之后，`svm.c` 只解码 EXITINFO、拒绝串操作并移动 RIP，然后调用 `common/vmexit.c` 的 `x86_exit_pio`；分发、转发和写 RAX 都在 common。VMX 后端改从 exit qualification 解码，调用同一个函数。HSM ABI 升到 1.3：`hv_hsm_io_req` 带上 `type`。DM 按 `type` 把请求分派给端口表（`inout.c`，ACRN 接口）或 MMIO 表；x86 的 `pci_conf1.c` 把 CF8/CFC 接到 PCI 核心，hostbridge 在 00:00.0。VM2 的默认命令行因此去掉了 `pci=off`。其余未认领端口（PIT、CMOS……）仍由 hypervisor 当空总线处理：VM2 开机时 Linux 会轮询 PIT 约 14 万次，全部转发会让开机慢 22 s（[DM-012/AMD spec](../../superpowers/specs/2026-12-02-dm012amd-x86-pci-conf1-design.md)）。svm.c 里其余厂商中立的逻辑已由 XL-021 下沉，见 §8.1。
 
+主机 PCI 与直通设备表（XL-022）：直通给 VM 的是主机上真实的 PCI 设备，这和上面 DM 模拟的 PCI 无关。
+- 启动时，厂商中立的 `arch/x86/common/pci.c` 用配置机制一（0xCF8/0xCFC，只访问 0x100 以下的寄存器）扫描总线 0 及桥后的总线。它记下每个设备的 BDF、ID、中断引脚和 BAR：写全 1 读回来算大小，读写期间关闭该设备的解码，host bridge 除外。
+- 静态 VM 在 `vm_config_arch.pt` 里列出要直通的设备（BDF 加给 guest 的 GSI）。`x86_vm_boot_prepare` 在建 VM 时检查：设备存在、只分给一个 VM、内存 BAR 已由固件放置、BAR 不与该 VM 的 RAM、设备窗口或 APIC 页重叠（BAR 将来按 GPA = HPA 映射）。检查不过，这个 VM 不启动。
+- AMD-Vi 和 VT-d 都按这里的 BDF 建表（[XL-022 spec](../../superpowers/specs/2026-12-02-xl022-x86-host-pci-design.md)）。
+
 virtio-pci（DM-006/AMD）：DM 拉起的 VM 访问一个不在本地总线上、也不属于 vLAPIC 的 GPA 时，`io_fwd.c` 的 `x86_mmio_forward` 把它作为 `ACRN_IOREQ_TYPE_MMIO` 的 io_req 转发给 DM。它和端口转发共用同一套阻塞与撤回逻辑。XL-021 之后，`svm.c` 只判断 NPF 的错误码；归属判断（`x86_mmio_claims`）、解码、store 对寄存器的副作用和完成都在 `common/vmexit.c`。
 
 DM 侧分三部分：
@@ -507,7 +512,7 @@ classDiagram
         vm_arch_virq_route / vcpu_arch_virq_raise
     }
     class vm_x86_c["common/vm_x86.c"] {
-        静态 Linux VM 的启动布局
+        静态 Linux VM 的启动布局、直通表检查
         0xCF9 复位端口、S5 睡眠端口
         vm_arch_devices_init
     }
@@ -515,6 +520,10 @@ classDiagram
         VMCB、NPT、ASID、VMRUN
         EXITCODE / EXITINFO 解码
         EVENTINJ、V_IRQ 窗口、V_TPR
+    }
+    class pci_c["common/pci.c"] {
+        主机 PCI 扫描：BDF、BAR、引脚
+        pci_pt_check：直通表检查
     }
     class vmx_c["vmx/（Intel，未实现）"] {
         VMCS、EPT、VPID、VMLAUNCH
@@ -524,6 +533,7 @@ classDiagram
     vmexit_c ..> vendor_h : 只经访问函数
     vintr_c ..> vendor_h
     vm_x86_c ..> vendor_h
+    vm_x86_c --> pci_c : 建 VM 时检查直通表
     svm_c ..|> vendor_h : 实现后端一半
     vmx_c ..|> vendor_h : 将来实现
     svm_c --> vmexit_c : 解码后调用 x86_exit_*
