@@ -1,0 +1,21 @@
+/* SPDX-License-Identifier: BSD-3-Clause */
+#ifndef DM_VIRTIO_NET_H
+#define DM_VIRTIO_NET_H
+
+/* DM-009: a virtio-net device whose other end is a tap (virtio 1.x 5.1):
+ * no offloads, no mergeable buffers, one RX and one TX queue. */
+#include <stdint.h>
+#include "vmmapi.h"
+
+/* Register the NIC on a virtio-mmio window at `ipa`, line `irq`, with
+ * frames going to and from `tapfd` (non-blocking, one frame per read and
+ * write, no packet-info header). 0, or a negative errno. */
+int virtio_net_init(struct vmctx *ctx, uint64_t ipa, uint32_t irq, int tapfd);
+/* Open (creating if needed) the tap called `name`: a non-blocking fd for
+ * virtio_net_init, or a negative errno. */
+int virtio_net_tap_open(const char *name);
+/* Frames sent by the guest, delivered to it, and dropped either way. */
+void virtio_net_counts(unsigned long long *tx, unsigned long long *rx,
+                       unsigned long long *dropped);
+
+#endif /* DM_VIRTIO_NET_H */

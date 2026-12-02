@@ -25,6 +25,37 @@ int dm_emulate_mmio(struct vmctx *ctx, struct hv_hsm_io_req *req)
     return -1;
 }
 
+/* DM-009: other things the loop waits on -- a device's host-side fd (a
+ * tap), with the callback that drains it (ACRN mevent, minus its thread).
+ * A source starts disabled; its device turns it on and off. */
+#define DM_FD_SOURCES 4
+static struct {
+    int fd;
+    void (*cb)(void *arg);
+    void *arg;
+    int enabled;
+} srcs[DM_FD_SOURCES];
+static int nsrcs;
+
+int dm_add_fd(int fd, void (*cb)(void *arg), void *arg)
+{
+    if (nsrcs == DM_FD_SOURCES)
+        return -ENOSPC;
+    srcs[nsrcs].fd = fd;
+    srcs[nsrcs].cb = cb;
+    srcs[nsrcs].arg = arg;
+    srcs[nsrcs].enabled = 0;
+    nsrcs++;
+    return 0;
+}
+
+void dm_enable_fd(int fd, int on)
+{
+    for (int i = 0; i < nsrcs; i++)
+        if (srcs[i].fd == fd)
+            srcs[i].enabled = on;
+}
+
 /* SIGTERM / SIGINT blocked except inside ppoll (ADR-0040): a signal that
  * lands between the stop check and the wait stays pending until ppoll. */
 static void block_stop_signals(sigset_t *old)
@@ -62,9 +93,17 @@ static int serve(struct vmctx *ctx, struct dm_stats *st, volatile sig_atomic_t *
                 return rc == 0 && event ? DM_VM_EVENT : rc;
             /* Still owed a request (one arrived meanwhile): serve it. */
         }
-        struct pollfd p[2] = { { ctx->fd, POLLIN, 0 }, { evfd, POLLIN, 0 } };
+        /* Rebuilt each pass: callbacks and requests switch sources. */
+        struct pollfd p[2 + DM_FD_SOURCES] = { { ctx->fd, POLLIN, 0 }, { evfd, POLLIN, 0 } };
+        int which[DM_FD_SOURCES], n = 2;
 
-        if (ppoll(p, evfd >= 0 ? 2 : 1, NULL, open) < 0) {
+        for (int i = 0; i < nsrcs; i++) {
+            if (!srcs[i].enabled)
+                continue;
+            which[n - 2] = i;
+            p[n++] = (struct pollfd){ srcs[i].fd, POLLIN, 0 };
+        }
+        if (ppoll(p, (nfds_t)n, NULL, open) < 0) {
             if (errno == EINTR)
                 continue;
             return -errno;
@@ -73,6 +112,9 @@ static int serve(struct vmctx *ctx, struct dm_stats *st, volatile sig_atomic_t *
             dm_drain_event(evfd);
             event = 1;
         }
+        for (int k = 2; k < n; k++)
+            if (p[k].revents & (POLLIN | POLLERR | POLLHUP))
+                srcs[which[k - 2]].cb(srcs[which[k - 2]].arg);
         if (!(p[0].revents & POLLIN))
             continue;
         rc = vm_wait_ioreq(ctx, &req);  /* readable: does not block */

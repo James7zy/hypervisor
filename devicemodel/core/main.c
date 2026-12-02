@@ -10,6 +10,7 @@
 #include "dm.h"
 #include "virtio_console.h"
 #include "virtio_block.h"
+#include "virtio_net.h"
 #include "launch.h"
 #include "guest_layout.h"
 
@@ -29,7 +30,7 @@ static int usage(void)
 {
     fprintf(stderr, "usage: hyper-dm --vmid N [--test-dev] [--vcon] [--hold] [--launch-test]\n"
                     "       hyper-dm --vmid N --kernel IMAGE [--ramdisk FILE] [--bootargs ARGS] [--vcon]\n"
-                    "                [--vblk DISK]\n");
+                    "                [--vblk DISK] [--vnet TAP]\n");
     return 2;
 }
 
@@ -44,7 +45,7 @@ int main(int argc, char **argv)
     int rc;
 
     int test_dev = 0, vcon = 0, hold = 0, launch = 0;
-    const char *kernel = NULL, *ramdisk = NULL, *bootargs = NULL, *vblk = NULL;
+    const char *kernel = NULL, *ramdisk = NULL, *bootargs = NULL, *vblk = NULL, *vnet = NULL;
 
     if (argc < 3 || strcmp(argv[1], "--vmid") != 0)
         return usage();
@@ -65,11 +66,14 @@ int main(int argc, char **argv)
             bootargs = argv[++i];
         else if (i + 1 < argc && strcmp(argv[i], "--vblk") == 0 && !vblk)
             vblk = argv[++i];       /* DM-008: a disk for the VM we launch */
+        else if (i + 1 < argc && strcmp(argv[i], "--vnet") == 0 && !vnet)
+            vnet = argv[++i];       /* DM-009: a NIC on this tap */
         else
             return usage();
     }
     /* Booting is a mode of its own: no devices, no launch test. */
-    if ((kernel == NULL && (ramdisk != NULL || bootargs != NULL || vblk != NULL)) ||
+    if ((kernel == NULL && (ramdisk != NULL || bootargs != NULL || vblk != NULL ||
+                            vnet != NULL)) ||
         (kernel != NULL && (launch || test_dev || hold)))
         return usage();
     errno = 0;
@@ -128,7 +132,29 @@ int main(int argc, char **argv)
                 return 1;
             }
         }
-        int devices = vcon || vblk != NULL;
+        if (vnet != NULL) {
+            /* After the console and the disk: slot 2 when both are there. */
+            uint32_t gsi = 0;
+            int tap = virtio_net_tap_open(vnet);
+
+            rc = tap < 0 ? tap : irq_alloc(&ctx.irqs, &gsi);
+            if (tap < 0) {
+                fprintf(stderr, "dm: vm%ld tap %s: %s\n", vmid, vnet, strerror(-tap));
+            } else if (rc != 0) {
+                fprintf(stderr, "dm: vm%ld nic: no free line\n", vmid);
+            } else if ((rc = virtio_net_init(&ctx, GUEST_VIRTIO_BASE +
+                                             (gsi - GUEST_VIRTIO_GSI) * GUEST_VIRTIO_STRIDE,
+                                             gsi, tap)) != 0) {
+                fprintf(stderr, "dm: vm%ld nic on line %u: %s\n", vmid, gsi, strerror(-rc));
+            }
+            if (rc != 0) {
+                if (tap >= 0)
+                    close(tap);
+                vm_close(&ctx);
+                return 1;
+            }
+        }
+        int devices = vcon || vblk != NULL || vnet != NULL;
         rc = launch_boot(&ctx, kernel, ramdisk, bootargs, devices ? &st : NULL, &stop_requested);
         if (vcon) {
             unsigned long long tx, rx, dropped;
@@ -145,6 +171,12 @@ int main(int argc, char **argv)
             virtio_block_counts(&rd, &wr, &fl, &err);
             printf("dm: vm%ld vda reads %llu writes %llu flushes %llu errors %llu\n", vmid,
                    rd, wr, fl, err);
+        }
+        if (vnet != NULL) {
+            unsigned long long tx, rx, dropped;
+
+            virtio_net_counts(&tx, &rx, &dropped);
+            printf("dm: vm%ld net tx %llu rx %llu dropped %llu\n", vmid, tx, rx, dropped);
         }
         if (devices)
             printf("dm: vm%ld stopped, io_req %llu unhandled %llu hsm %llu\n", vmid,
