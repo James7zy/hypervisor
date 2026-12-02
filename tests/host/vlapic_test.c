@@ -5,8 +5,8 @@
 
 int tests_run, tests_failed;
 
-static u32 rd(struct x86_vlapic *l, u32 off) { return vlapic_read(l, off, 4); }
-static int wr(struct x86_vlapic *l, u32 off, u32 v) { return vlapic_write(l, off, 4, v); }
+static u32 rd(struct x86_vlapic *l, u32 off) { return vlapic_read(l, off, 4, 0); }
+static int wr(struct x86_vlapic *l, u32 off, u32 v) { return vlapic_write(l, off, 4, v, 0); }
 static bool bit(struct x86_vlapic *l, u32 base, u32 vec)
 {
     return (rd(l, base + (vec >> 5) * 0x10U) >> (vec & 31)) & 1U;
@@ -16,7 +16,7 @@ static void reset_case(void)
 {
     struct x86_vlapic l;
 
-    vlapic_reset(&l, 3);
+    vlapic_reset(&l, 3, 0);
     TEST_ASSERT(rd(&l, 0x020) == 3U << 24);
     TEST_ASSERT(rd(&l, 0x030) == 0x00050014U);
     TEST_ASSERT(rd(&l, 0x0F0) == 0xFFU);              /* software-disabled */
@@ -39,13 +39,13 @@ static void access_case(void)
 {
     struct x86_vlapic l;
 
-    vlapic_reset(&l, 0);
+    vlapic_reset(&l, 0, 0);
     wr(&l, 0x0F0, 0x1FF);
     /* Only aligned 4-byte accesses count. */
-    TEST_ASSERT(vlapic_write(&l, 0x080, 2, 0x50) == -1 && rd(&l, 0x080) == 0);
-    TEST_ASSERT(vlapic_write(&l, 0x084, 4, 0x50) == -1 && rd(&l, 0x080) == 0);
+    TEST_ASSERT(vlapic_write(&l, 0x080, 2, 0x50, 0) == -1 && rd(&l, 0x080) == 0);
+    TEST_ASSERT(vlapic_write(&l, 0x084, 4, 0x50, 0) == -1 && rd(&l, 0x080) == 0);
     wr(&l, 0x080, 0x150);
-    TEST_ASSERT(rd(&l, 0x080) == 0x50U && vlapic_read(&l, 0x080, 1) == 0);
+    TEST_ASSERT(rd(&l, 0x080) == 0x50U && vlapic_read(&l, 0x080, 1, 0) == 0);
     /* Read-only registers ignore writes. */
     wr(&l, 0x020, 0x7000000);
     wr(&l, 0x030, 0);
@@ -72,7 +72,7 @@ static void priority_case(void)
 {
     struct x86_vlapic l;
 
-    vlapic_reset(&l, 0);
+    vlapic_reset(&l, 0, 0);
     wr(&l, 0x0F0, 0x1FF);
     TEST_ASSERT(vlapic_pending(&l) == -1);
     TEST_ASSERT(!vlapic_accept(&l, 15));               /* < 16: dropped */
@@ -124,7 +124,7 @@ static void flush_case(void)
     struct x86_vlapic l;
     bool win;
 
-    vlapic_reset(&l, 0);
+    vlapic_reset(&l, 0, 0);
     wr(&l, 0x0F0, 0x1FF);
     win = true;
     TEST_ASSERT(vlapic_flush(&l, true, false, false, &win) == -1 && !win);  /* nothing */
@@ -168,7 +168,7 @@ static void icr_case(void)
 {
     struct x86_vlapic l;
 
-    vlapic_reset(&l, 2);
+    vlapic_reset(&l, 2, 0);
     wr(&l, 0x0F0, 0x1FF);
     TEST_ASSERT(wr(&l, 0x300, (1U << 18) | 0x44) == 0x44);         /* self */
     TEST_ASSERT((rd(&l, 0x300) & (1U << 12)) == 0);                /* idle */

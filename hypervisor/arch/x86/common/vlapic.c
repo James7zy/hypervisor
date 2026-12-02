@@ -5,6 +5,17 @@
 #define SVR_ENABLE  (1U << 8)
 #define LVT_MASKED  (1U << 16)
 #define ICR_LOGICAL (1U << 11)
+#define LVT_TIMER   0U
+#define TMR_PERIODIC 1U
+#define TMR_DEADLINE 2U
+
+static u32 timer_mode(const struct x86_vlapic *l) { return (l->lvt[LVT_TIMER] >> 17) & 3U; }
+
+/* DCR bits 0, 1, 3: 000 divides by 2 ... 110 by 128, 111 by 1. */
+static u32 timer_shift(const struct x86_vlapic *l)
+{
+    return (((l->timer_div & 3U) | ((l->timer_div >> 1) & 4U)) + 1U) & 7U;
+}
 
 /* Writable bits per LVT (SDM figure 10-8); delivery status and remote IRR
  * are read-only and never set here. */
@@ -26,9 +37,10 @@ static int highest(const u32 *bits, bool atomic)
     return -1;
 }
 
-void vlapic_reset(struct x86_vlapic *l, u32 apic_id)
+void vlapic_reset(struct x86_vlapic *l, u32 apic_id, u64 min_period)
 {
     __builtin_memset(l, 0, sizeof(*l));
+    l->timer_min = min_period;
     l->id = apic_id << 24;
     l->dfr = 0xFFFFFFFFU;
     l->svr = 0xFFU;
@@ -44,7 +56,7 @@ u32 vlapic_ppr(const struct x86_vlapic *l)
     return (l->tpr & 0xF0U) >= isr_class ? l->tpr : isr_class;
 }
 
-u32 vlapic_read(const struct x86_vlapic *l, u32 off, u32 size)
+u32 vlapic_read(const struct x86_vlapic *l, u32 off, u32 size, u64 now)
 {
     if (size != 4U || (off & 0xFU) != 0U)
         return 0;
@@ -65,12 +77,19 @@ u32 vlapic_read(const struct x86_vlapic *l, u32 off, u32 size)
     case 0x300: return l->icr_lo;    /* delivery status always idle */
     case 0x310: return l->icr_hi;
     case 0x380: return l->timer_init;
+    case 0x390:                      /* current count */
+        if (timer_mode(l) == TMR_DEADLINE || l->timer_dl <= now)
+            return 0;
+        /* Bounded by the initial count: a floored period runs longer. */
+        u64 left = (l->timer_dl - now) >> timer_shift(l);
+
+        return left < l->timer_init ? (u32)left : l->timer_init;
     case 0x3E0: return l->timer_div;
-    default:    return 0;            /* APR, TMR, ESR, current count, ... */
+    default:    return 0;            /* APR, TMR, ESR, ... */
     }
 }
 
-int vlapic_write(struct x86_vlapic *l, u32 off, u32 size, u32 val)
+int vlapic_write(struct x86_vlapic *l, u32 off, u32 size, u32 val, u64 now)
 {
     bool on = (l->svr & SVR_ENABLE) != 0U;
 
@@ -78,9 +97,12 @@ int vlapic_write(struct x86_vlapic *l, u32 off, u32 size, u32 val)
         return -1;
     if (off >= 0x320U && off < 0x320U + VLAPIC_NLVT * 0x10U) {
         u32 i = (off - 0x320U) >> 4;
+        u32 mode = timer_mode(l);
 
         /* Software-disabled: every mask bit stays set (SDM 10.4.7.2). */
         l->lvt[i] = (val & lvt_bits[i]) | (on ? 0U : LVT_MASKED);
+        if (i == LVT_TIMER && timer_mode(l) != mode)
+            l->timer_dl = 0;         /* a new mode starts stopped */
         return -1;
     }
     switch (off) {
@@ -113,7 +135,13 @@ int vlapic_write(struct x86_vlapic *l, u32 off, u32 size, u32 val)
             return (int)(val & 0xFFU);
         break;
     }
-    case 0x380: l->timer_init = val; break;
+    case 0x380:
+        if (timer_mode(l) == TMR_DEADLINE)
+            break;                   /* ignored in TSC-deadline mode */
+        l->timer_init = val;
+        l->timer_period = (u64)val << timer_shift(l);
+        l->timer_dl = val == 0U ? 0U : now + l->timer_period;
+        break;
     case 0x3E0: l->timer_div = val & 0xBU; break;
     default: break;                  /* read-only or undefined: dropped */
     }
@@ -162,4 +190,34 @@ int vlapic_flush(struct x86_vlapic *l, bool rflags_if, bool shadow, bool inj_bus
     }
     vlapic_ack(l, (u32)vec);
     return vec;
+}
+
+u64 vlapic_tsc_deadline(const struct x86_vlapic *l, u64 now)
+{
+    return timer_mode(l) == TMR_DEADLINE && l->timer_dl > now ? l->timer_dl : 0U;
+}
+
+void vlapic_set_tsc_deadline(struct x86_vlapic *l, u64 val)
+{
+    if (timer_mode(l) == TMR_DEADLINE)
+        l->timer_dl = val;
+}
+
+void vlapic_timer_expire(struct x86_vlapic *l, u64 now)
+{
+    if (l->timer_dl == 0U || now < l->timer_dl)
+        return;
+    if ((l->lvt[LVT_TIMER] & LVT_MASKED) == 0U)
+        (void)vlapic_accept(l, l->lvt[LVT_TIMER] & 0xFFU);
+    if (timer_mode(l) != TMR_PERIODIC) {
+        l->timer_dl = 0;
+        return;
+    }
+    /* Missed periods coalesce into the one IRR bit, and the next deadline
+     * is never sooner than timer_min (ACRN's 500 us floor). */
+    u64 step = l->timer_period < l->timer_min ? l->timer_min : l->timer_period;
+
+    l->timer_dl += step;
+    if (l->timer_dl <= now)
+        l->timer_dl = now + step;
 }
