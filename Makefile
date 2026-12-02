@@ -644,8 +644,8 @@ $(BUILD_DIR)/host/virtio_mmio_test: $(HOST_VIRTIO_MMIO_SRCS) tests/host/host_tes
 
 # XL-017: vmmapi's guest address translation bounds.
 HOST_VMMAPI_SRCS := tests/host/vmmapi_test.c devicemodel/core/vmmapi.c \
-    devicemodel/core/launch.c devicemodel/arch/arm64/fdt.c devicemodel/core/dm.c \
-    devicemodel/core/mem.c devicemodel/hw/virtio_mmio.c devicemodel/core/virtio.c \
+    devicemodel/core/launch.c devicemodel/arch/arm64/launch.c devicemodel/arch/arm64/fdt.c \
+    devicemodel/core/dm.c devicemodel/core/mem.c devicemodel/hw/virtio_mmio.c devicemodel/core/virtio.c \
     third_party/acrn/devicemodel/virtio_vq.c
 
 $(BUILD_DIR)/host/vmmapi_test: $(HOST_VMMAPI_SRCS) tests/host/host_test.h \
@@ -1147,20 +1147,20 @@ hsm:
 
 # DM-001: the userspace device model (Service VM), static, no kernel tree.
 DM_BUILD_DIR := build/dm
-DM_SRCS := devicemodel/core/main.c devicemodel/core/dm.c devicemodel/core/vmmapi.c \
+DM_CORE_SRCS := devicemodel/core/main.c devicemodel/core/dm.c devicemodel/core/vmmapi.c \
     devicemodel/core/mem.c devicemodel/hw/testdev.c devicemodel/core/virtio.c \
     third_party/acrn/devicemodel/virtio_vq.c devicemodel/hw/virtio_mmio.c \
     devicemodel/hw/virtio_console.c devicemodel/core/launch.c \
-    devicemodel/arch/arm64/fdt.c devicemodel/core/irq.c devicemodel/hw/virtio_block.c \
-    devicemodel/hw/virtio_net.c
-
-.PHONY: dm
-dm: $(DM_SRCS) devicemodel/include/dm.h devicemodel/include/vmmapi.h \
+    devicemodel/core/irq.c devicemodel/hw/virtio_block.c devicemodel/hw/virtio_net.c
+DM_SRCS := $(DM_CORE_SRCS) devicemodel/arch/arm64/launch.c devicemodel/arch/arm64/fdt.c
+DM_HDRS := devicemodel/include/dm.h devicemodel/include/vmmapi.h \
     devicemodel/include/mem.h devicemodel/include/virtio.h \
     devicemodel/include/virtio_mmio.h devicemodel/include/virtio_console.h \
-    devicemodel/include/launch.h devicemodel/arch/arm64/guest_layout.h \
-    devicemodel/include/irq.h devicemodel/include/virtio_block.h \
+    devicemodel/include/launch.h devicemodel/include/irq.h devicemodel/include/virtio_block.h \
     devicemodel/include/virtio_net.h guest/hsm/hsm_uapi.h
+
+.PHONY: dm
+dm: $(DM_SRCS) $(DM_HDRS) devicemodel/arch/arm64/guest_layout.h
 	@mkdir -p $(DM_BUILD_DIR)
 	$(CROSS_COMPILE_arm64)gcc -static -O2 -s -Wall -Wextra -Werror \
 	    -Idevicemodel/include -Idevicemodel/arch/arm64 -Iguest/hsm \
