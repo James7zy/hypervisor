@@ -5,7 +5,9 @@
  */
 #include <types.h>
 #include <cpu.h>
+#include <percpu.h>
 #include <printk.h>
+#include "x86.h"
 
 /* Built by entry.S, lowest address first. */
 struct x86_frame {
@@ -21,38 +23,63 @@ _Static_assert(sizeof(struct x86_frame) == 22U * 8U,
 #define X86_CS       0x08U                  /* head.S's 64-bit code selector */
 
 extern const u64 x86_vectors[32];
+extern const u64 x86_irq_vectors[3];      /* timer, kick, spurious (entry.S) */
 void x86_exception(struct x86_frame *f);
 
-static u64 idt[2 * 32] __attribute__((aligned(16)));
+static u64 idt[2 * 256] __attribute__((aligned(16)));
 static volatile int ud_selftest;
 
-static void idt_init(void)
+/* GS base -> slot; slot -> &percpu[id] (arch/percpu.h). */
+static struct percpu *percpu_slot[NR_CPUS];
+
+static void set_gate(u32 v, u64 h)
 {
-    for (u32 v = 0; v < 32U; v++) {
-        u64 h = x86_vectors[v];
+    /* 64-bit interrupt gate, present, DPL 0, no IST. */
+    idt[2 * v] = (h & 0xFFFFULL) | ((u64)X86_CS << 16) | (0x8EULL << 40) |
+                 (((h >> 16) & 0xFFFFULL) << 48);
+    idt[2 * v + 1] = h >> 32;
+}
 
-        /* 64-bit interrupt gate, present, DPL 0, no IST. */
-        idt[2 * v] = (h & 0xFFFFULL) | ((u64)X86_CS << 16) | (0x8EULL << 40) |
-                     (((h >> 16) & 0xFFFFULL) << 48);
-        idt[2 * v + 1] = h >> 32;
-    }
-
+void x86_idt_load(void)
+{
     struct __attribute__((packed)) { u16 limit; u64 base; } d = {
         (u16)(sizeof(idt) - 1U), (u64)(uintptr_t)idt,
     };
     __asm__ volatile("lidt %0" :: "m"(d));
 }
 
-static inline void outb(u16 p, u8 v)
+static void idt_init(void)
 {
-    __asm__ volatile("outb %0, %1" :: "a"(v), "Nd"(p));
+    for (u32 v = 0; v < 32U; v++)
+        set_gate(v, x86_vectors[v]);
+    set_gate(X86_VEC_TIMER, x86_irq_vectors[0]);
+    set_gate(X86_VEC_KICK, x86_irq_vectors[1]);
+    set_gate(X86_VEC_SPURIOUS, x86_irq_vectors[2]);
+    x86_idt_load();
+}
+
+void x86_set_this_percpu(struct percpu *pc)
+{
+    u32 id = (u32)(pc - percpu);
+    u64 slot = (u64)(uintptr_t)&percpu_slot[id];
+
+    percpu_slot[id] = pc;
+    __asm__ volatile("wrmsr" :: "c"(0xC0000101U), "a"((u32)slot),
+                     "d"((u32)(slot >> 32)) : "memory");    /* IA32_GS_BASE */
+}
+
+void x86_percpu_bind(u32 pcpu)
+{
+    x86_set_this_percpu(&percpu[pcpu]);
 }
 
 void cpu_arch_init(void)
 {
+    x86_percpu_bind(0);                   /* the IRQ path reads it from here on */
     /* Mask both 8259s: the BIOS leaves them on vectors 0x08-0x0F, which
      * would alias #DF..#PF the first time interrupts are enabled. The
-     * LAPIC / IOAPIC replace them (XL-019). */
+     * LAPIC replaces them (XL-019); the IOAPIC is programmed with the
+     * first device interrupt. */
     outb(0x21, 0xFF);
     outb(0xA1, 0xFF);
     idt_init();
@@ -66,12 +93,21 @@ void cpu_arch_init(void)
     ud_selftest = 1;
     __asm__ volatile("ud2" ::: "memory");
     printk(ud_selftest ? "x86: #UD self-test FAILED\n" : "x86: #UD self-test ok\n");
+
+    lapic_enable();
+    lapic_timer_calibrate();
+    lapic_timer_selftest();
+    smp_init();
 }
 
 void x86_exception(struct x86_frame *f)
 {
     u64 cr2;
 
+    if (f->vector >= 32U) {
+        x86_irq((u32)f->vector);
+        return;
+    }
     if (f->vector == X86_VEC_UD && ud_selftest) {
         ud_selftest = 0;
         f->rip += 2U;                       /* UD2 is 0F 0B */
