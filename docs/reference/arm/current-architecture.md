@@ -346,23 +346,26 @@ sequenceDiagram
 
     U->>I: RX 中断
     I->>C: console_rx_drain
-    C->>C: 先 vuart_rx_has_room，再 uart_getc
+    C->>C: uart_getc，读空物理 FIFO（DM-011：从不因环满停读）
     alt 收到 Ctrl-T
         C->>H: hv_shell_enter 或 hv_shell_exit
     else shell 处于活动状态
         C->>H: hv_shell_rx
     else 否则
-        C->>VU: vuart_rx 到 console_focus 的 VM
+        C->>VU: vuart_rx 到 console_focus 的 VM（环满：丢弃并计数，不发中断）
         VU->>VG: virq_pulse 经 vcpu_arch_virq_raise 到 vgic_inject_spi
         VG->>G: 置 spi_pend；本核 vgic_flush，远程 gic_kick_pcpu 后由目标核 flush 进 LR1–LR3
     end
     G->>VU: 读 DR，Stage-2 trap 到 mmio_bus_dispatch
-    G->>VU: 写 DR 发送字符，经 console_putc 输出
+    G->>VU: 写 DR：焦点 VM 经 console_putc 直出；其他 VM 攒成整行，printk "[vmN] 行"
 ```
 
-要点：先检查接收方是否有空位，再从物理 FIFO 读字节（读是破坏性的，QEMU 的 PL011 模型靠
-FIFO 有空位做背压）；Ctrl-T 在仲裁层被拦截，不会送达任何一方；TX 不仲裁，每个 VM 的输出
-都直接到物理 UART，与 `printk` 共用同一把锁。
+要点（DM-011 修订，2026-12-02）：物理 FIFO 总是读空——焦点 VM 的环满时丢弃并计数（`vm_list` 表后
+列出），所以不读输入的 VM（EMPTY、已关机、测试 guest）再也挡不住其后的 Ctrl-T（H-249）；Ctrl-T 在
+仲裁层被拦截，不会送达任何一方。TX：焦点 VM（且 shell 不在前台）的字节直出，交互不变；其他 VM 的
+输出在各自的 `tx_lock` 下攒成整行（128 字节），以 `[vmN] ` 开头整行 `printk`，不再与别的 VM 逐字节交错；
+VM 取得焦点时（`vm_console`、退出 shell）先把它攒着的半行原样吐出。VM create / reset / destroy 时清空
+它的 vUART（环、中断状态、半行）。锁序：`lc_lock` → vUART 锁；`tx_lock` → `print_lock`。
 
 ## 6. 跨核电源管理
 
