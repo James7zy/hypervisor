@@ -452,8 +452,8 @@ flowchart LR
 | 层 | 文件 | 职责 |
 |---|---|---|
 | vmmapi | `devicemodel/core/vmmapi.c` | HSM ioctl 的唯一调用处（ABI major 检查、ATTACH/WAIT/COMPLETE/STOP、`vm_set_gsi_irq`、`paddr_guest2host`；ADR-0038 起 `vm_create / vm_run / vm_pause / vm_destroy / vm_query` 与 `SET_MEMSEG`（`'H'` 22）） |
-| 拉起测试 | `devicemodel/core/launch.c` | `--launch-test`：创建 post-launched 的 VM2、给它 128 MB、写最小 guest 与设备树、启动、在自己缓冲区里等魔数并核对 guest 在 `x0` 读到的是 DM 的 DTB、销毁（ADR-0038、ADR-0039） |
-| 启动 Linux | `devicemodel/core/launch.c` `launch_boot` | `--kernel/--ramdisk/--bootargs [--vcon]`：校验 arm64 Image 头、Image → `0x4000_0000`、initrd → `0x4400_0000`、设备树带 bootargs、initrd 范围与每个已分配槽的 `virtio_mmio` 节点，启动 VM2；有设备时紧挨启动前附着为 io_req 消费者、`dm_run` 服务；信号后先撤消费者再暂停静默并销毁（DM-002/ARM、DM-005/ARM） |
+| 拉起测试 | `devicemodel/arch/arm64/launch.c` | `--launch-test`：创建 post-launched 的 VM2、给它 128 MB、写最小 guest 与设备树、启动、在自己缓冲区里等魔数并核对 guest 在 `x0` 读到的是 DM 的 DTB、销毁（ADR-0038、ADR-0039） |
+| 启动 Linux | `devicemodel/core/launch.c` `launch_boot`，装载在 `arch/arm64/launch.c` | `--kernel/--ramdisk/--bootargs [--vcon]`：校验 arm64 Image 头、Image → `0x4000_0000`、initrd → `0x4400_0000`、设备树带 bootargs、initrd 范围与每个已分配槽的 `virtio_mmio` 节点，启动 VM2；有设备时紧挨启动前附着为 io_req 消费者、`dm_run` 服务；信号后先撤消费者再暂停静默并销毁（DM-002/ARM、DM-005/ARM） |
 | 生命周期循环 | `devicemodel/core/launch.c`、`dm.c` | create 后登记 eventfd（HSM `SETUP_VM_EVENT_FD`）；`dm_run` / `dm_wait_event` 用 `ppoll` 同时等 HSM fd 与 eventfd，SIGTERM / SIGINT 只在 `ppoll` 里放开；guest 重启 → 撤消费者、暂停静默、`VM_RESET`、设备复位、重新装载、再启动；guest 关机 → 销毁、退出码 0（DM-003，ADR-0040） |
 | virtio-blk 后端 | `devicemodel/hw/virtio_block.c` | `--vblk 镜像`（与 `--kernel` 一起）：一个队列、文件后端、同步 `preadv` / `pwritev` / `fdatasync`；请求头先拷后验，读写不越过文件末尾；IN / OUT / FLUSH / GET_ID（DM-008） |
 | virtio-net 后端 | `devicemodel/hw/virtio_net.c` | `--vnet tap`（与 `--kernel` 一起）：Service VM 的 tap（`IFF_TAP | IFF_NO_PI`）；TX 从第 0 段裁掉 12 字节头，RX 加零头；guest 没有接收缓冲时不读 tap（事件源停用），RX notify 时再启用；无 offload、无 `MRG_RXBUF`（DM-009） |

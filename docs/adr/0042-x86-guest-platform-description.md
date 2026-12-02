@@ -55,3 +55,5 @@ flowchart LR
 - 另有 PCI MMIO 洞 [0xC000_0000, 0xFEC0_0000)，由 `PCI0._CRS` 描述（DM-014/AMD）。
 
 DM 的副本在 `devicemodel/arch/x86/guest_layout.h`，与 ADR-0039 规则 1、4 相同：两边各写一份，由 host 测试 `x86_guest_layout_test` 逐项对照，并用这份布局跑 `x86_boot_build` 检查 e820。Service VM 在自己的 GPA 0xFE00_0000（`BOARD_IO_REQ_IPA`）起每 VM 映射一页 io_req 页。设计见 [DM-004/AMD spec](../superpowers/specs/2026-12-02-dm004amd-x86-guest-layout-design.md)。
+
+**修订（2026-12-02，DM-002/AMD）**：DM 直接编译 `hypervisor/arch/x86/guest/x86_boot.c` 来装载 VM2，不拷贝，也不抽库；它的 `<types.h>` 用 `-idirafter` 找到，以免遮住 libc 的头文件。这是 ADR-0039“两边不共享头文件”的例外，换来的耦合是：`x86_boot.c` 只能包含 `<types.h>`，它一改 DM 就要重编；x86 gate 镜像里带着 DM 二进制，所以 `devicemodel/` 或 `x86_boot.c` 的任何改动都要重建并重新钉镜像，gate 才会测到；`host-test` 会构建 `dm-x86`，以便及早发现。VM2 的 RIP 来自 `BOARD_DM_VM_ENTRY`（16 MB），RSI 来自 `bootinfo_ipa`（boot_params）。DM 的默认命令行与静态 VM 相同（含 `reboot=acpi`），`tsc_early_khz=` 取自 Service VM 自己的命令行。见 [DM-002/AMD spec](../superpowers/specs/2026-12-02-dm002amd-x86-bzimage-load-design.md)。
