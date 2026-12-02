@@ -201,3 +201,104 @@ gate ① 的阻断与主要项（1–5）都是 L1 验收的前提，不按“�
 | 7e | nit | 命令行余量只够 16 位数字 | 采纳：余量改为 36 |
 
 修完后：`x86_boot` 118、`vuart16550` 270 个断言。
+
+## 片 L2 设计：AP 启动（INIT / SIPI）与 guest 拓扑
+
+> 2026-12-02。风险 R2（跨 pCPU 写另一个 vCPU 的 VMCB、发布状态并 kick）。时间盒 1 天。
+
+**做**
+
+1. **SIPI**（ICR 投递模式 6）：
+   - **目标**：按 vCPU 下标匹配——物理目的地 = 下标，或简写“除自己外全部”/“全部”。不能用目标 vLAPIC 的 ID 寄存器：从没启动过的 AP 的 vLAPIC 还没复位，ID 是 0。纯函数 `vlapic_startup_hits`，放在 `vlapic.c`，有 host-test。
+   - **目标**里，物理广播 0xFF（x2APIC 下 0xFFFFFFFF）也算命中。Linux 发 INIT / SIPI 只用物理目的地，所以逻辑目的地不需要支持。
+   - **目标不能与兄弟 vCPU 钉在同一 pCPU 上**（gate ② 指出）：一个 VM 的 vCPU 共用 ASID，`vcpu_arch_resume` 不刷 TLB，同一 pCPU 上切换会让一个 vCPU 用到另一个的翻译。今天所有 x86 配置都是 `{0, 1}`；有共享时拒绝 SIPI 并打印原因。
+   - **目标必须是 OFF**（等待 SIPI 状态），而且不是 vCPU0。否则忽略。Linux 每个 AP 发两次 SIPI，第二次就落在这条路径上。不接受 vCPU0 是因为 `vcpu_arch_reset` 会连带复位 VM 的 vIOAPIC；停下的 BSP 只能随整个 VM 复位（`shortcut:` 注记）。
+   - **启动过程**与 ARM 的 PSCI `CPU_ON` 同形：
+     1. `vcpu_arch_reset`，带 vLAPIC 复位与 500 µs 周期下限；
+     2. 改写成实模式：CS 选择子 = 向量 << 8、基址 = 向量 << 12、属性 0x009B（**不带 D 位**——QEMU 的 SVM 在 CR0.PE = 0 时也按 D 位决定 32 位代码，留着 `vcpu_arch_reset` 的 0x0C9B 会让跳板的 `ljmpw` 按 32 位解码）；ES、SS、DS、FS、GS 选择子 0、基址 0、属性 0x0093；所有段界限 0xFFFF；IP = 0；CR0 = 0x10（只有 ET，开着缓存；架构上的 INIT 值 0x6000_0010 会关缓存）；IDTR / GDTR 界限 0xFFFF；RSI 清零；只有 vCPU0 打印 `launching … entry=`，AP 打印 SIPI 那一行；
+     3. `launched = false`；
+     4. 发布 `VCPU_EV_CPU_ON`，`sched_enqueue`，kick 目标所在的 pCPU。
+2. **INIT**（模式 5，置位或撤销）：对 OFF 的 vCPU 什么都不做——它已经在等 SIPI。发给运行中 vCPU 的 INIT 也忽略，并带 `shortcut:` 注记：真正的复位要从别的 pCPU 停下它；需要 CPU 热插拔重新上线时再做。
+   - Linux 启动 AP 时按序发 INIT 置位、INIT 撤销、两次 SIPI，都用物理目的地，目标都是 OFF，所以这个决定对它是对的。
+   - L3 的重启也不受影响：`stop_other_cpus` 用固定向量的 REBOOT IPI 让 AP 停在 `cli; hlt`，NMI 回退被丢弃，然后经 0xCF9 和 `vm_reset` 复位。
+   - CPU 下线后再上线（以及 kexec）会失败：约 10 s 后 Linux 报 CPU 没有上线，不会挂死。
+3. **“INIT 复位与并发收下”的互斥**：复位只发生在 SIPI 路径上，此时目标是 OFF。`deliver_ipi` 跳过 OFF 的目标；复位先于状态发布完成。读到 ON_PENDING 的发送者，收进的是已复位、软件禁用的 vLAPIC，中断被丢弃。不变式：模式 5 / 6 只来自 ICR（`vioapic_raise` 丢弃模式 > 1），`deliver_ipi` 对 `src` 为空另做检查。
+   - 剩下的窗口：发送者看到 AP 正在运行，随后 AP 停下（OFF），而 SIPI 复位它时那个发送者还在收下。今天这不会发生。AP 只会自己在 pCPU1 上停下，或经 `vm_reset`（要求 VM 已暂停且静默）。各个发送者也都已串行：
+     - BSP 的 ICR：就是发 SIPI 的那次退出本身；
+     - vUART 的 THR 脉冲：在写它的 vCPU 自己的 pCPU 上；
+     - 控制台 RX；
+     - AP 自己的 EOI：在它停下之前；
+     - `lapic_timer_fire`：持 `lt->lock`，复位也持它。
+   - 即使发生，损害也只在该 guest 内。并发的两个 SIPI 需要 ≥ 3 个 vCPU，而 `VCPUS_PER_VM` = 2 时唯一的发送者是兄弟 vCPU，自然串行（`shortcut:` 注记）。
+4. **guest 自己的拓扑**：一个封装、`VCPUS_PER_VM` 个核、无 SMT。
+   - CPUID.1：EBX[23:16] = vCPU 数，EDX.HTT 置位。
+   - leaf 0xB 与 0x1F：子叶 0 是 SMT（移位 0、1 个），子叶 1 是核（移位 = order(vCPU 数)），更高子叶无效；EDX = APIC ID。
+   - 0x8000_0008 ECX：NC = vCPU 数 − 1。
+   - 隐藏 TOPOEXT（0x8000_0001 ECX[22]），让 Linux 不读 0x8000_001E。在有它的真机上，那个 leaf 会露出 host 的拓扑。
+   - 同时隐藏 NodeId（ECX[19]）：没有 TOPOEXT 时，Linux 会不加保护地读 0xC001100C。
+   - 0x8000_0026 清零：扩展叶上限 ≥ 它的真机上，Linux 会优先用它。
+   - 在 TCG 的 `qemu64` 上（基本叶上限 0xD，扩展叶上限 0x8000_000A），Linux 只读 leaf 0xB。0x1F、0x8000_001E 和 0x8000_0026 都不存在。后面这几条是为真机准备的。
+5. **MADT 列出 `VCPUS_PER_VM` 个 LAPIC**：`svm.c` 里那条 `shortcut:` 的 vCPU 数一项随之去掉。
+
+**不做**：INIT 复位运行中的 vCPU（CPU 热插拔）；x2APIC 下的 SIPI 已经在同一条路径上（ICR 解码相同），不单独测。
+
+**验收**（QEMU，一个 VM）：
+- `smp: Brought up 1 node, 2 CPUs`，`nproc` = 2。
+- `/proc/interrupts` 里两个 CPU 的 LOC 都在增长。
+- 跨 vCPU 的固定 IPI 能唤醒 HLT 中的 vCPU。只看到“计数增长、命令完成”还不够：IPI 唤醒丢了的话，AP 自己的 hrtimer 迟早也会叫醒它，命令只是变慢（gate ① 主要项）。所以验收是：
+  - 连续 50 次 `busybox taskset -c 1 true`；
+  - CPU1 的 RES 至少增长 50；
+  - 整个循环有墙钟上限。
+
+  这是 H-257 片 B2 远端投递与唤醒顺序的第一次真正运行。Linux 6.12 x86_64 只有 physflat：固定 IPI 是物理目的地，所有 CPU 上线后再加“除自己外全部”简写，所以 B2 的逻辑目的地匹配 Linux 仍然用不到。
+- 日志里必须有 `smp: Brought up 1 node, 2 CPUs` 和 `x86 guest up: 2 cpu`；不得出现 `FW_BUG`、`APIC ID mismatch`、`Topology domain`、`failed to report alive`、`unchecked MSR`。
+- host-test：`vlapic_startup_hits`。
+- 回归：`make test`、`test-linux` ×3、`test-x86`。
+
+### L2 gate ① 评审（独立子代理，2026-12-02）
+
+结论：**有条件通过**。0 个阻断、1 个主要、5 个次要、2 个 nit。全部采纳，已写进上面的设计：
+
+| # | 级别 | 内容 | 处置 |
+|---|---|---|---|
+| 1 | 主要 | 验收证明不了唤醒：唤醒丢了 hrtimer 也会叫醒 AP；`taskset` 没有链接 | 改成 50 次 `busybox taskset`，要求 RES 增长 ≥ 50，循环有墙钟上限 |
+| 2 | 次要 | 实模式段属性没写，D 位会让跳板按 32 位解码 | 写进设计（代码本来就是 0x009B / 0x0093） |
+| 3 | 次要 | SIPI 调用完整的 `vcpu_arch_reset`：发给 vCPU0 会复位 vIOAPIC；AP 会打出错误的 entry | 拒绝发给 vCPU0 的 SIPI；`launching` 那行只给 vCPU0 打 |
+| 4 | 次要 | “不需要新锁”的论证要列全发送者，并写明不变式；`src` 可能为空 | 列全；加 `src != NULL` 检查；更新 `deliver_ipi` 的注释 |
+| 5 | 次要 | 拓扑在真机上有两处泄漏：NodeId 的 MSR、0x8000_0026 | 隐藏 NodeId，0x8000_0026 清零 |
+| 6 | 次要 | INIT 空操作的边界要写下来 | 写入决定 2（Linux 启动、L3 重启、CPU 热插拔） |
+| 7、8 | nit | 物理广播；需要出现与不得出现的日志行 | 写入设计与验收 |
+
+### L2 结果
+
+- **QEMU**（一个 VM、两个 vCPU，gate ① 修改后重建）：
+  - 第一次启动就有 `[hv] SVM: VM0 SIPI vCPU1 at 0x99000`、`smp: Brought up 1 node, 2 CPUs`、`x86 guest up: 2 cpu`。
+  - `CPU topo: Num. cores per package: 2`。
+  - 50 次 `busybox taskset -c 1 busybox true`：CPU1 的 RES 从 15 增到 67（+52 ≥ 50），整个循环约 1 s。
+  - 不得出现的日志行：0 处。
+- **gate**（gate ① 修改前的工作树；修改只涉及 x86 代码，`test-x86-stub` 与上面的 QEMU 运行之后重跑过）：
+  - `make test`：rc=0，唯一的 FAIL 行是预期的 pause-fault 那条。
+  - `make test-linux`：3 / 3。
+  - `make test-x86`：7 / 7。
+  - `host-test`：`vlapic` 199 个断言。
+  - `check-arch-boundary`、`test-x86-stub`：通过。
+
+### L2 gate ② 评审（独立子代理，2026-12-02）
+
+结论：**有条件通过**。0 个主要、3 个次要、5 个 nit。全部采纳：
+
+| # | 级别 | 内容 | 处置 |
+|---|---|---|---|
+| 1 | 次要 | 一个 VM 的 vCPU 共用 ASID，只有不在同一 pCPU 上才安全；没有记录也没有检查 | `start_ap` 拒绝与兄弟 vCPU 同 pCPU 的 AP；ASID 注释补上这一条 |
+| 2 | 次要 | gate 证据早于 gate ① 的代码修改 | 合入前在最终提交上重跑 `host-test`、`test-x86`（见合入记录） |
+| 3 | 次要 | AP 启动还没有可重复的 gate | 记为 L3 要求（下面） |
+| 4 | nit | 子叶 ≥ 2 的 ECX 回显了整个输入 | 改为 `sub & 0xFF` |
+| 5 | nit | `start_ap` 的注释说得过满 | 改为“看到 OFF 的发送者”，并指向本 spec |
+| 6 | nit | CR0 = 0x10 的理由写错了 | 更正：为了开着缓存 |
+| 7 | nit | `architecture-x86.md` 里 B2 那句已过时 | 改为指向 L2 |
+| 8 | nit | 没有逻辑广播的用例；循环条件难读 | 补用例（`vlapic` 200 个断言）；改写循环 |
+
+**给 L3 的要求**：`make test-x86-linux` 的期望文件：
+- 必须有 `smp: Brought up 1 node, 2 CPUs`、`x86 guest up: 2 cpu` 和 `[hv] SVM: VM0 SIPI vCPU1 at`（VM1 同理）；
+- 不得有 `FW_BUG`、`APIC ID mismatch`、`failed to report alive`、`unchecked MSR`；
+- 包括 50 次钉核运行与 RES 增长检查。

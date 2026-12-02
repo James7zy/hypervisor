@@ -316,6 +316,19 @@ struct vlapic_ipi vlapic_icr(const struct x86_vlapic *l)
     };
 }
 
+bool vlapic_startup_hits(const struct vlapic_ipi *ipi, u32 src_idx, u32 idx)
+{
+    switch (ipi->shorthand) {
+    case 1: return idx == src_idx;
+    case 2: return true;
+    case 3: return idx != src_idx;
+    default: break;
+    }
+    if (ipi->dest == (ipi->x2apic ? 0xFFFFFFFFU : 0xFFU))
+        return true;                 /* broadcast */
+    return !ipi->logical && ipi->dest == idx;   /* APIC ID = vCPU index */
+}
+
 bool vlapic_ipi_hits(const struct vlapic_ipi *ipi, const struct x86_vlapic *src,
                      const struct x86_vlapic *dst)
 {

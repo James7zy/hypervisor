@@ -187,7 +187,9 @@ void x86_virt_cpu_init(u32 pcpu)
  * checked too) and never recycled. Reusing it for a rebuilt VM is safe because its vCPUs are not
  * launched again without vcpu_arch_load flushing every ASID on their pinned
  * pCPU; an ASID allocator with generations is needed once VMs outnumber
- * ASIDs or vCPUs migrate. */
+ * ASIDs or vCPUs migrate. A VM's vCPUs share its ASID, and vcpu_arch_resume
+ * does not flush, so they must not share a pCPU: start_ap refuses an AP
+ * pinned where a sibling runs (per-vCPU ASIDs or a flush lift that). */
 int vm_arch_create(struct vm *m)
 {
     const struct vm_config *cfg = m->config;
@@ -209,12 +211,12 @@ int vm_arch_create(struct vm *m)
      * hc_vm_destroy rebuilds from RAM its last run wrote (bounded, it only
      * spoils its own boot); HV-054 L3 decides how a Linux VM restarts. */
     if (cfg->load_order == VM_LOAD_STATIC && cfg->arch.bootinfo_ipa != 0U) {
-        /* shortcut: one command line and one vCPU for every Linux VM; move
-         * them into vm_config_arch when two VMs differ (AP start: L2). */
+        /* shortcut: one command line for every Linux VM; move it into
+         * vm_config_arch when two VMs differ. */
         const struct x86_boot_cfg bc = {
             .ram_size = cfg->mem_size, .bzimage_gpa = X86_BOOT_BZIMAGE_GPA,
             .initrd_gpa = X86_BOOT_INITRD_GPA, .initrd_size = X86_BOOT_INITRD_MAX,
-            .ncpus = 1, .tsc_khz = cpu_arch_timer_freq() / 1000U,
+            .ncpus = VCPUS_PER_VM, .tsc_khz = cpu_arch_timer_freq() / 1000U,
             .cmdline = "console=ttyS0 earlyprintk=serial,ttyS0,115200 tsc=reliable pci=off",
         };
         int b = cfg->mem_base != 0U || cfg->entry != X86_BOOT_KERNEL_GPA ||
@@ -384,7 +386,8 @@ void vcpu_arch_reset(struct vcpu *v, const struct vm_config *cfg)
     __builtin_memset(v->arch.fx, 0, sizeof(v->arch.fx));
     *(u16 *)&v->arch.fx[0] = 0x037F;                    /* FCW */
     *(u32 *)&v->arch.fx[24] = 0x1F80;                   /* MXCSR */
-    printk("SVM: launching VMID=%u entry=0x%lx\n", (unsigned)cfg->arch.vmid, cfg->entry);
+    if (v->vcpu_idx == 0U)                              /* an AP prints its SIPI */
+        printk("SVM: launching VMID=%u entry=0x%lx\n", (unsigned)cfg->arch.vmid, cfg->entry);
 }
 
 void vcpu_arch_destroy(struct vcpu *v)
@@ -449,6 +452,8 @@ static void park(struct vcpu *v, u8 *vb, u64 code)
  * the machine-check ones as fatal ("MCA architectural violation"). */
 #define CPUID_NO_MSRS ((1U << 7) | (1U << 12) | (1U << 14))
 #define MSR_K8_INT_PENDING_MSG 0xC0010055U
+/* APIC ID bits for VCPUS_PER_VM cores: order(VCPUS_PER_VM). */
+#define TOPO_CORE_SHIFT (VCPUS_PER_VM > 1 ? 32U - (u32)__builtin_clz(VCPUS_PER_VM - 1U) : 0U)
 
 static void do_cpuid(struct vcpu *v, u8 *vb)
 {
@@ -461,23 +466,31 @@ static void do_cpuid(struct vcpu *v, u8 *vb)
         /* MONITOR, VMX, XSAVE, OSXSAVE, AVX: not offered (HV-052). */
         c &= ~((1U << 3) | (1U << 5) | (1U << 26) | (1U << 27) | (1U << 28));
         c |= (1U << 21) | (1U << 24);                   /* x2APIC, TSC-deadline: the vLAPIC's */
-        b = (b & 0x00FFFFFFU) | (v->vcpu_idx << 24);    /* initial APIC ID */
-        d &= ~CPUID_NO_MSRS;
+        /* initial APIC ID; one package of VCPUS_PER_VM cores (HTT) */
+        b = (b & 0x0000FFFFU) | ((u32)VCPUS_PER_VM << 16) | (v->vcpu_idx << 24);
+        d = (d & ~CPUID_NO_MSRS) | (1U << 28);
     } else if (leaf == 0x80000001U) {
-        c &= ~(1U << 2);                                /* SVM */
+        /* SVM; NodeId (its MSR is not emulated); TOPOEXT (0x8000001E) */
+        c &= ~((1U << 2) | (1U << 19) | (1U << 22));
         d &= ~CPUID_NO_MSRS;                            /* AMD mirrors them here */
+    } else if (leaf == 0x80000008U) {
+        c = (c & ~0xF0FFU) | (VCPUS_PER_VM - 1U);       /* NC: cores - 1 */
     } else if (leaf == 7U && sub == 0U) {
         b &= ~((1U << 5) | (1U << 16) | (1U << 17) | (1U << 21) | (1U << 26) |
                (1U << 27) | (1U << 28) | (1U << 30) | (1U << 31));   /* AVX2, AVX-512 */
     } else if (leaf == 6U) {
         a |= 1U << 2;               /* ARAT: the vLAPIC timer runs in every C-state */
-    } else if (leaf == 0xBU) {
+    } else if (leaf == 0xBU || leaf == 0x1FU) {
+        /* Levels: SMT (one thread), then core (VCPUS_PER_VM); then none. */
+        a = sub == 1U ? TOPO_CORE_SHIFT : 0U;
+        b = sub == 0U ? 1U : sub == 1U ? VCPUS_PER_VM : 0U;
+        c = sub < 2U ? sub | ((sub + 1U) << 8) : sub & 0xFFU;
         d = v->vcpu_idx;                                /* x2APIC ID */
-    } else if (leaf == 0xDU || leaf == 0x8000000AU || (leaf >> 8) == 0x400000U) {
-        a = b = c = d = 0;          /* XSAVE, SVM, and no hypervisor signature yet */
+    } else if (leaf == 0xDU || leaf == 0x8000000AU || leaf == 0x80000026U ||
+               (leaf >> 8) == 0x400000U) {
+        /* XSAVE, SVM, the host's extended topology, no hypervisor signature yet */
+        a = b = c = d = 0;
     }
-    /* ponytail: leaf 0xB's levels, leaf 0x1F and 0x8000001E (extended APIC
-     * ID) are still the host's topology; HV-054 gives the guest its own. */
     V64(vb, VMCB_RAX) = a;
     v->regs.gpr[X86_RBX] = b;
     v->regs.gpr[X86_RCX] = c;
@@ -782,6 +795,49 @@ static void lapic_timer_fire(struct hv_timer *t)
         sched_wake(v);
 }
 
+/*
+ * SIPI (HV-054 L2): an OFF vCPU is waiting for one; it starts in real mode
+ * at vector << 12, the shape of arm64's PSCI CPU_ON -- author its state,
+ * publish ON_PENDING, queue, kick. A vCPU that is not OFF ignores it (Linux
+ * sends two). A sender that sees OFF skips its vLAPIC (deliver_ipi), so the
+ * reset races none of them; the window left is in the HV-054 spec (L2, 3).
+ * shortcut: with VCPUS_PER_VM = 2 the only sender is the sibling, so two
+ * SIPIs never author one target at once; a third vCPU needs a claim.
+ */
+static void start_ap(struct vcpu *t, u32 vector)
+{
+    /* shortcut: never vCPU0 -- vcpu_arch_reset would reset the VM's I/O
+     * APIC with it; a parked BSP restarts only with the VM (vm_reset). */
+    if (t->vcpu_idx == 0U || __atomic_load_n(&t->state, __ATOMIC_ACQUIRE) != VCPU_OFF)
+        return;
+    const u8 *pin = t->owner->config->vcpu_pcpu;
+
+    for (u32 i = 0; i < VCPUS_PER_VM; i++)
+        if (i != t->vcpu_idx && pin[i] == pin[t->vcpu_idx]) {
+            printk("[hv] SVM: VM%u vCPU%u shares pCPU%u with a sibling: no SIPI\n",
+                   (unsigned)t->owner->id, (unsigned)t->vcpu_idx, (unsigned)pin[i]);
+            return;
+        }
+    vcpu_arch_reset(t, t->owner->config);
+    u8 *vb = t->arch.vmcb;
+
+    seg(vb, VMCB_CS, (u16)(vector << 8), 0x009B, 0xFFFF, (u64)vector << 12);
+    for (u32 s = VMCB_ES; s <= VMCB_GS; s += 0x10U)     /* ES CS SS DS FS GS */
+        if (s != VMCB_CS)
+            seg(vb, s, 0, 0x0093, 0xFFFF, 0);
+    seg(vb, VMCB_GDTR, 0, 0, 0xFFFF, 0);
+    seg(vb, VMCB_IDTR, 0, 0, 0xFFFF, 0);
+    V64(vb, VMCB_CR0) = 0x10;                           /* ET: real mode */
+    V64(vb, VMCB_RIP) = 0;
+    t->regs.gpr[X86_RSI] = 0;
+    t->launched = false;
+    printk("[hv] SVM: VM%u SIPI vCPU%u at 0x%x\n", (unsigned)t->owner->id,
+           (unsigned)t->vcpu_idx, (unsigned)(vector << 12));
+    (void)vcpu_state_step(&t->state, VCPU_EV_CPU_ON);   /* a locked op: orders the above */
+    sched_enqueue(t);
+    cpu_arch_kick(t->owner->config->vcpu_pcpu[t->vcpu_idx]);
+}
+
 /* An interrupt message -- an IPI from `src`'s ICR, or an I/O APIC RTE
  * (src NULL) -- to every vCPU of m it hits. Fixed and lowest priority
  * only: a vCPU that is OFF (waiting for SIPI) ignores them. A target's
@@ -796,11 +852,24 @@ static void lapic_timer_fire(struct hv_timer *t)
  * with the vLAPIC storage when a VMX backend shares it.
  * ponytail: lowest priority goes to the first hit that accepts, not by
  * arbitration (SDM 10.6.2.4), broadcasts included; arbitrate when a guest
- * spreads device or IPI load by it (MSI with AMD-DM). NMI, SMI, INIT, SIPI
- * and ExtINT are dropped -- AP start (INIT / SIPI) comes with HV-054,
- * which has guest RAM below 1 MB; NMI IPIs when a guest needs them. */
+ * spreads device or IPI load by it (MSI with AMD-DM). INIT and SIPI come
+ * only from an ICR (vioapic_raise drops modes above 1) and go to start_ap
+ * by vCPU index. NMI, SMI and ExtINT are dropped; NMI IPIs when a guest
+ * needs them. */
 static void deliver_ipi(struct vm *m, const struct x86_vlapic *src, const struct vlapic_ipi *ipi)
 {
+    /* INIT: an OFF vCPU already waits for SIPI. shortcut: INIT to a running
+     * vCPU is ignored (resetting it means stopping it on its pCPU); needed
+     * once a guest re-onlines a CPU it took down. */
+    if ((ipi->mode == 5U || ipi->mode == 6U) && src != NULL) {
+        u32 self = (u32)(src - vlapic[m->id]);
+
+        if (ipi->mode == 6U)
+            for (u32 i = 0; i < VCPUS_PER_VM; i++)
+                if (vlapic_startup_hits(ipi, self, i))
+                    start_ap(&m->vcpu[i], ipi->vector);
+        return;
+    }
     if (ipi->mode > 1U)
         return;
     for (u32 i = 0; i < VCPUS_PER_VM; i++) {
