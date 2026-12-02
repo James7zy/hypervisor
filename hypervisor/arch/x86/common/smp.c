@@ -86,13 +86,12 @@ s64 cpu_arch_power_on(u32 pcpu)
     return 0;
 }
 
-/* Per-pCPU arch state goes here too: HV-052 adds EFER.SVME and this
- * pCPU's VM_HSAVE_PA. */
 void x86_secondary_main(u32 id)
 {
     x86_percpu_bind(id);
     x86_idt_load();
     lapic_enable();
+    x86_virt_cpu_init(id);
 
     struct vcpu *v = vcpu_for_pcpu(id);
     percpu[id].cur_vcpu = v;

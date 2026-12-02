@@ -12,36 +12,14 @@
 #include <percpu.h>
 #include <vm.h>
 
-int vm_arch_create(struct vm *m)
-{
-    (void)m;
-    return 0;
-}
-
 int vm_arch_destroy(struct vm *m)
 {
     (void)m;
     return VM_LC_ENOSYS;
 }
 
-void vcpu_arch_destroy(struct vcpu *v)
-{
-    (void)v;
-}
-
 void vm_arch_devices_init(void)
 {
-}
-
-void vcpu_arch_reset(struct vcpu *v, const struct vm_config *cfg)
-{
-    (void)v;
-    (void)cfg;
-}
-
-void vcpu_arch_load(struct vcpu *v)
-{
-    (void)v;
 }
 
 void vcpu_arch_virq_raise(struct vcpu *v, u32 virq, u32 flags)
@@ -82,26 +60,6 @@ int vm_arch_gpa2hpa(struct vm *m, u64 gpa, u64 *pa)
 {
     (void)m; (void)gpa; (void)pa;
     return VM_MEM_EINVAL;
-}
-
-void vcpu_arch_run(struct vcpu *v)
-{
-    (void)v;
-}
-
-void vcpu_arch_put(struct vcpu *v)
-{
-    (void)v;
-}
-
-void vcpu_arch_resume(struct vcpu *v)
-{
-    (void)v;
-}
-
-void vcpu_arch_block(struct vcpu *v)
-{
-    (void)v;
 }
 
 struct vcpu *vm_arch_virq_route(struct vm *m, u32 virq)

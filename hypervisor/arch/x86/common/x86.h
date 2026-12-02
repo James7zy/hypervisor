@@ -22,6 +22,28 @@ static inline u8 inb(u16 p)
     return v;
 }
 
+static inline void x86_cpuid(u32 leaf, u32 sub, u32 *a, u32 *b, u32 *c, u32 *d)
+{
+    __asm__ volatile("cpuid" : "=a"(*a), "=b"(*b), "=c"(*c), "=d"(*d) : "a"(leaf), "c"(sub));
+}
+
+static inline u64 x86_rdmsr(u32 msr)
+{
+    u32 lo, hi;
+
+    __asm__ volatile("rdmsr" : "=a"(lo), "=d"(hi) : "c"(msr));
+    return (u64)hi << 32 | lo;
+}
+
+static inline void x86_wrmsr(u32 msr, u64 v)
+{
+    __asm__ volatile("wrmsr" :: "c"(msr), "a"((u32)v), "d"((u32)(v >> 32)) : "memory");
+}
+
+/* The virtualization backend (X86=svm: svm/svm.c): enable it on this
+ * pCPU, after its GS base is bound. */
+void x86_virt_cpu_init(u32 pcpu);
+
 /* lapic.c */
 extern u8 x86_apic_id[];                 /* pCPU -> LAPIC ID, from the MADT */
 extern volatile u32 x86_kicks[];         /* kick IPIs taken, per pCPU */

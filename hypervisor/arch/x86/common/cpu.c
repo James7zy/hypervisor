@@ -64,8 +64,7 @@ void x86_set_this_percpu(struct percpu *pc)
     u64 slot = (u64)(uintptr_t)&percpu_slot[id];
 
     percpu_slot[id] = pc;
-    __asm__ volatile("wrmsr" :: "c"(0xC0000101U), "a"((u32)slot),
-                     "d"((u32)(slot >> 32)) : "memory");    /* IA32_GS_BASE */
+    x86_wrmsr(0xC0000101U, slot);                         /* IA32_GS_BASE */
 }
 
 void x86_percpu_bind(u32 pcpu)
@@ -98,6 +97,7 @@ void cpu_arch_init(void)
     lapic_timer_calibrate();
     lapic_timer_selftest();
     smp_init();
+    x86_virt_cpu_init(0);
 }
 
 void x86_exception(struct x86_frame *f)

@@ -126,10 +126,20 @@ void x86_irq(u32 vector)
     /* Only these three IDT gates exist above 31 (cpu.c). */
     if (vector == X86_VEC_SPURIOUS)
         return;                                         /* no EOI for spurious */
-    if (vector == X86_VEC_TIMER)
+    /* As arm64's irq_handler.c: the quantum tick, or a kick with a pause
+     * to confirm, asks sched_loop to switch -- vcpu_arch_run returns to it
+     * after every exit. In the idle window there is nothing to preempt. */
+    bool idle = cpu_arch_this_percpu()->idle_window;
+
+    if (vector == X86_VEC_TIMER) {
         x86_ticks[me]++;
-    else
+        if (!idle)
+            sched_preempt_request();
+    } else {
         x86_kicks[me]++;
+        if (!idle && sched_pause_pending(me))
+            sched_preempt_request();
+    }
     lw(LAPIC_EOI, 0);
 }
 
