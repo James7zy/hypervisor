@@ -42,7 +42,7 @@ def self_test():
 
 def qemu_argv():
     argv = ["qemu-system-x86_64", "-accel", "tcg", "-cpu", "qemu64,+svm,+npt,-hypervisor,+xsave",
-            "-m", "3G", "-smp", "4", "-nodefaults", "-no-reboot", "-display", "none",
+            "-m", "3G", "-smp", "6", "-nodefaults", "-no-reboot", "-display", "none",
             "-serial", "stdio"]
     for vm, (bz, rd) in STAGE.items():
         for f, addr in ((os.environ["X86_LINUX_IMAGE"], bz), (os.environ["X86_LINUX_INITRD"], rd)):
@@ -51,12 +51,12 @@ def qemu_argv():
 
 
 def topology(q, vm1):
-    """vm_list: VM0 on pCPU0-1, VM1 on 2-3 (board.h), VM2 post-launched."""
+    """vm_list: VM0 on pCPU0-1, VM1 on 2-3, post-launched VM2 on 4-5 (board.h)."""
     q.enter_shell()
     q.send("vm_list\n")
     q.wait(r"^\s*0\s+0-1\s+on(?:\s+\*)?\n")
     q.wait(r"^\s*1\s+2-3\s+" + vm1 + r"(?:\s+\*)?\n")
-    q.wait(r"^\s*2\s+2-3\s+halted(?:\s+\*)?\n")
+    q.wait(r"^\s*2\s+4-5\s+halted(?:\s+\*)?\n")
     q.wait(r"hv> ")
 
 

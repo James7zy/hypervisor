@@ -27,7 +27,7 @@ for l in ${X86_GUEST_LOADERS:-}; do
     loaders="$loaders -device loader,file=${l%@*},addr=${l#*@},force-raw=on"
 done
 run() {
-    timeout "$secs" qemu-system-x86_64 -accel tcg -cpu qemu64,+svm,+npt,-hypervisor,+xsave -m ${X86_TEST_MEM:-2G} -smp 4 \
+    timeout "$secs" qemu-system-x86_64 -accel tcg -cpu qemu64,+svm,+npt,-hypervisor,+xsave -m ${X86_TEST_MEM:-2G} -smp 6 \
         -nodefaults -no-reboot -display none -serial stdio $loaders -kernel "$img" 2>&1
 }
 if [ -n "${X86_TEST_INPUT:-}" ]; then
