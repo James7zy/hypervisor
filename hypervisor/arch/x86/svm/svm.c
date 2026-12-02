@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
 /*
- * AMD SVM backend (HV-052): per-pCPU enable, the static NPT, the VMCB, the
+ * AMD SVM backend (HV-052): per-pCPU enable, the NPT (npt.c), the VMCB, the
  * vcpu_arch_* run hooks and exit dispatch. Every exit returns to sched_loop;
  * a vCPU still RUNNING is re-entered by its fast path.
  */
@@ -13,7 +13,10 @@
 #include <vm_config.h>
 #include <vcpu_state.h>
 #include <hypercall.h>
+#include <pgpool.h>
+#include <spinlock.h>
 #include "../common/x86.h"
+#include "npt.h"
 #include "vmcb.h"
 
 #define MSR_EFER        0xC0000080U
@@ -47,7 +50,12 @@ static page_t vmcb[NR_VMS][VCPUS_PER_VM];
 static page_t hsave[NR_CPUS], host_save[NR_CPUS];
 static u8 msrpm[2 * PG] __attribute__((aligned(PG)));
 static u8 iopm[3 * PG] __attribute__((aligned(PG)));
-static u64 npt[NR_VMS][3][512] __attribute__((aligned(PG)));   /* PML4, PDPT, PD */
+/* NPT pages for every VM (HV-045/AMD), roots included; one lock because
+ * the pool is shared and create / destroy run on the Service VM's pCPU. */
+static u64 npt_mem[PG_POOL_PAGES * 512] __attribute__((aligned(PG)));
+static struct pg_pool npt_pool;
+static bool npt_pool_ready;
+static struct spinlock npt_lock;
 static u32 n_asids;
 static bool nrips;
 
@@ -104,29 +112,64 @@ void x86_virt_cpu_init(u32 pcpu)
     printk("x86: SVM on: NPT, %u ASIDs, NRIPS %u\n", (unsigned)n_asids, (unsigned)nrips);
 }
 
-/* ponytail: a static map -- one 2 MB-aligned RAM range per VM inside a
- * single 1 GB of GPA, three table pages per VM, no teardown, and ram_pa
- * is trusted (not checked against RAM / e820); HV-045/AMD moves it to the
- * page pool and HV-046/AMD adds 4 KB pages and editing. */
+/* A static VM's RAM, 2 MB pages from the pool; a post-launched VM starts
+ * empty (its RAM is the device model's to map, ADR-0038), as on arm64. A
+ * failure leaves nothing taken.
+ * ponytail: ram_pa is trusted (not checked against RAM / e820), and only RAM
+ * is mapped; HV-046/AMD adds 4 KB pages and editing.
+ * ponytail: the ASID is the slot's vmid (ADR-0037, HV-045/AMD), unique
+ * among the static vm_configs (a run-time configuration, DM-004, must be
+ * checked too) and never recycled. Reusing it for a rebuilt VM is safe because its vCPUs are not
+ * launched again without vcpu_arch_load flushing every ASID on their pinned
+ * pCPU; an ASID allocator with generations is needed once VMs outnumber
+ * ASIDs or vCPUs migrate. */
 int vm_arch_create(struct vm *m)
 {
     const struct vm_config *cfg = m->config;
-    u64 (*t)[512] = npt[m->id];
-    u64 base = cfg->mem_base, size = cfg->mem_size, hpa = cfg->ram_pa;
-    const u64 mb2 = 0x200000ULL;
+    u64 *root = NULL;
+    int rc = -1;
 
-    /* ponytail: ASIDs (vmid) are trusted to be unique across VMs. */
-    if (cfg->arch.vmid == 0U || cfg->arch.vmid >= n_asids ||
-        ((base | size | hpa) & (mb2 - 1U)) != 0U || size == 0U ||
-        (base >> 30) != ((base + size - 1U) >> 30))
+    if (cfg->arch.vmid == 0U || cfg->arch.vmid >= n_asids)
         return -1;
-    __builtin_memset(t, 0, sizeof(npt[0]));
-    /* Nested walks count as user accesses: U = 1 at every level. */
-    t[0][(base >> 39) & 511U] = pa(t[1]) | 0x7U;
-    t[1][(base >> 30) & 511U] = pa(t[2]) | 0x7U;
-    for (u64 off = 0; off < size; off += mb2)
-        t[2][((base + off) >> 21) & 511U] = (hpa + off) | 0x87U;   /* P RW U PS */
-    m->arch.npt_root = pa(t[0]);
+    /* A shared ASID would let one VM hit the other's translations. */
+    for (u32 i = 0; i < (u32)NR_VMS; i++)
+        if (&vm_configs[i] != cfg && vm_configs[i].arch.vmid == cfg->arch.vmid)
+            return -1;
+    spin_lock(&npt_lock);
+    if (!npt_pool_ready)
+        npt_pool_ready = pg_pool_init(&npt_pool, npt_mem, PG_POOL_PAGES) == 0;
+    if (npt_pool_ready)
+        root = pg_pool_alloc(&npt_pool);
+    if (root != NULL) {
+        rc = cfg->load_order != VM_LOAD_STATIC ? 0 :
+             npt_map_2m(&npt_pool, root, cfg->mem_base, cfg->ram_pa, cfg->mem_size);
+        if (rc != 0) {
+            npt_teardown(&npt_pool, root);
+            pg_pool_free(&npt_pool, root);
+        }
+    }
+    spin_unlock(&npt_lock);
+    if (rc != 0) {
+        printk("[hv] SVM: VM%u: no nested page table\n", (unsigned)m->id);
+        return rc;
+    }
+    m->arch.npt_root = pa(root);
+    return 0;
+}
+
+/* Every NPT page back to the pool. The VM is not running (ADR-0037), and
+ * its stale TLB entries die at its vCPUs' next vcpu_arch_load. */
+int vm_arch_destroy(struct vm *m)
+{
+    u64 *root = (u64 *)(uintptr_t)m->arch.npt_root;
+
+    spin_lock(&npt_lock);
+    if (root != NULL) {
+        npt_teardown(&npt_pool, root);
+        pg_pool_free(&npt_pool, root);
+    }
+    spin_unlock(&npt_lock);
+    m->arch.npt_root = 0;
     return 0;
 }
 
@@ -188,6 +231,7 @@ void vcpu_arch_destroy(struct vcpu *v)
     if (v->arch.vmcb != NULL)
         __builtin_memset(v->arch.vmcb, 0, PG);
     __builtin_memset(&v->regs, 0, sizeof(v->regs));
+    __builtin_memset(v->arch.fx, 0, sizeof(v->arch.fx));
 }
 
 static void fx_save(struct vcpu *v) { __asm__ volatile("fxsaveq %0" : "=m"(v->arch.fx)); }
