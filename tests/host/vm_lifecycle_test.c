@@ -32,7 +32,7 @@ static u64 *tables[NR_VMS];
 static u32 ids;                         /* bit i = identifier i in use */
 static u32 vm_id_bit[NR_VMS];           /* the identifier each VM holds */
 static int arch_create_fail, arch_destroy_rc;
-static int n_create, n_destroy, n_vreset, n_vdestroy, n_vuart, n_dmline;
+static int n_create, n_destroy, n_vreset, n_vdestroy, n_vuart, n_dmline, n_iommu;
 
 int vm_arch_create(struct vm *m)
 {
@@ -61,6 +61,13 @@ int vm_arch_destroy(struct vm *m)
     ids &= ~vm_id_bit[m->id];
     vm_id_bit[m->id] = 0;
     return 0;
+}
+
+/* HV-028/common: a destroyed VM's devices stop reaching its RAM. */
+void iommu_vm_release(struct vm *m)
+{
+    (void)m;
+    n_iommu++;
 }
 
 void vcpu_arch_reset(struct vcpu *v, const struct vm_config *cfg)
@@ -118,7 +125,7 @@ static void pause(struct vm *m, bool quiesced)
 
 static void reset_counts(void)
 {
-    n_create = n_destroy = n_vreset = n_vdestroy = n_vuart = n_dmline = 0;
+    n_create = n_destroy = n_vreset = n_vdestroy = n_vuart = n_dmline = n_iommu = 0;
     arch_create_fail = 0;
     arch_destroy_rc = 0;
 }
@@ -187,6 +194,7 @@ int main(void)
     TEST_ASSERT(io_req_page_get(1)->slot[1].processed == ACRN_IOREQ_STATE_FREE);
     TEST_ASSERT(m->lc == VM_LC_CREATED && !vm_is_paused(m));
     TEST_ASSERT(n_vdestroy == VCPUS_PER_VM && n_vreset == 1 && n_create == 0 && n_vuart == 1);
+    TEST_ASSERT(n_iommu == 0);         /* a reset keeps its devices */
     TEST_ASSERT(n_dmline == VIRQ_MAX);      /* a DM level line high at reset drops */
     /* Never launched again: the next entry loads it fresh instead of
      * resuming the CPU state it had before the reset. */
@@ -197,12 +205,14 @@ int main(void)
     reset_counts();
     arch_destroy_rc = VM_LC_ENOSYS;
     TEST_ASSERT(vm_destroy(m) == VM_LC_ENOSYS);
-    TEST_ASSERT(m->lc == VM_LC_CREATED && n_vdestroy == 0 && tables[1] != NULL && n_vuart == 0);
+    TEST_ASSERT(m->lc == VM_LC_CREATED && n_vdestroy == 0 && tables[1] != NULL && n_vuart == 0 &&
+                n_iommu == 0);
 
     /* destroy from CREATED: arch destroy and every vCPU, slot EMPTY. */
     reset_counts();
     TEST_ASSERT(vm_destroy(m) == VM_LC_OK);
-    TEST_ASSERT(m->lc == VM_LC_EMPTY && n_destroy == 1 && n_vdestroy == VCPUS_PER_VM && n_vuart == 1);
+    TEST_ASSERT(m->lc == VM_LC_EMPTY && n_destroy == 1 && n_vdestroy == VCPUS_PER_VM && n_vuart == 1 &&
+                n_iommu == 1);
     TEST_ASSERT(n_dmline == VIRQ_MAX);
     TEST_ASSERT(pg_pool_used(&pool) == 0 && ids == 0);
 
