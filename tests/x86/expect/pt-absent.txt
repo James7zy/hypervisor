@@ -1,0 +1,4 @@
+VM1: passthrough table refused (-1)
+!x86: PCI 0:4.0
+!SVM: launching VMID=2
+!SVM HVC: done VM1

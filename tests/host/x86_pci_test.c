@@ -1,0 +1,123 @@
+/* SPDX-License-Identifier: BSD-3-Clause */
+/* XL-022: BAR sizing from the all-ones read-back, and the static VMs'
+ * passthrough tables checked against the devices found at boot. */
+#include <stdarg.h>
+#include "host_test.h"
+#include <vm_config.h>
+#include "../../hypervisor/arch/x86/common/pci.h"
+
+int tests_run;
+int tests_failed;
+
+int printk(const char *fmt, ...) { (void)fmt; return 0; }
+
+static void test_bar_size(void)
+{
+    TEST_ASSERT(pci_bar_size(0xFFF00000U, 0, false, false) == 0x100000U);   /* 32-bit, 1 MB */
+    TEST_ASSERT(pci_bar_size(0xFFFFC00CU, 0xFFFFFFFFU, true, false) == 0x4000U);
+    TEST_ASSERT(pci_bar_size(0x0000000CU, 0xFFFFFFFFU, true, false) == 0x100000000ULL);
+    TEST_ASSERT(pci_bar_size(0xFFFFFF01U, 0, false, true) == 0x100U);       /* io, 256 B */
+    TEST_ASSERT(pci_bar_size(0x0000FF01U, 0, false, true) == 0x100U);       /* 16-bit decoder */
+    /* Not implemented: everything reads back 0. */
+    TEST_ASSERT(pci_bar_size(0, 0, false, false) == 0U);
+    TEST_ASSERT(pci_bar_size(0x4U, 0, true, false) == 0U);
+    TEST_ASSERT(pci_bar_size(0x1U, 0, false, true) == 0U);
+}
+
+#define EDU PCI_BDF(0, 4, 0)
+#define NIC PCI_BDF(1, 0, 0)
+
+static const struct pci_pdev devs[] = {
+    { .bdf = EDU, .vendor = 0x1234, .device = 0x11e8,
+      .bar = { { 0xFEA00000U, 0x100000U, false } } },
+    { .bdf = NIC, .bar = { { 0xC000U, 0x20U, true }, { 0xFEB00000U, 0x1000U, false } } },
+};
+
+static struct vm_config cfg[2];
+
+static void reset(void)
+{
+    for (u32 i = 0; i < 2U; i++)
+        cfg[i] = (struct vm_config){ .load_order = VM_LOAD_STATIC,
+                                     .mem_base = 0x1000000U, .mem_size = 0x200000U };
+}
+
+static int check(u32 id)
+{
+    return pci_pt_check(cfg, 2, id, devs, 2);
+}
+
+static void test_pt_check(void)
+{
+    reset();
+    TEST_ASSERT(check(0) == 0 && check(1) == 0);            /* empty tables */
+    cfg[1].arch.pt[0] = (struct x86_pt_dev){ EDU, 16 };
+    cfg[1].arch.pt[1] = (struct x86_pt_dev){ NIC, 17 };
+    TEST_ASSERT(check(1) == 0);
+    /* An io BAR is not in the guest's memory space, whatever its number. */
+    cfg[1].mem_base = 0xC000U;
+    TEST_ASSERT(check(1) == 0);
+
+    reset();
+    cfg[1].arch.pt[0] = (struct x86_pt_dev){ PCI_BDF(0, 5, 0), 16 };
+    TEST_ASSERT(check(1) == PCI_PT_ENODEV);
+
+    /* Twice: in two VMs (each one is refused), or twice in one VM. */
+    reset();
+    cfg[0].arch.pt[0] = (struct x86_pt_dev){ EDU, 16 };
+    cfg[1].arch.pt[1] = (struct x86_pt_dev){ EDU, 16 };
+    TEST_ASSERT(check(0) == PCI_PT_ETAKEN && check(1) == PCI_PT_ETAKEN);
+    reset();
+    cfg[1].arch.pt[0] = (struct x86_pt_dev){ EDU, 16 };
+    cfg[1].arch.pt[1] = (struct x86_pt_dev){ EDU, 17 };
+    TEST_ASSERT(check(1) == PCI_PT_ETAKEN);
+
+    /* A BAR over the VM's RAM, or over one of its device windows; the
+     * edges just touching are fine. */
+    reset();
+    cfg[1].arch.pt[0] = (struct x86_pt_dev){ EDU, 16 };
+    cfg[1].mem_base = 0xFEAFF000U;
+    TEST_ASSERT(check(1) == PCI_PT_EOVERLAP);
+    cfg[1].mem_base = 0xFE800000U;                           /* ends at the BAR */
+    TEST_ASSERT(check(1) == 0);
+    cfg[1].mem_base = 0x1000000U;
+    cfg[1].dev_win[0] = (struct vm_dev_window){ 0xFEA80000U, 0x1000U };
+    TEST_ASSERT(check(1) == PCI_PT_EOVERLAP);
+    cfg[1].dev_win[0] = (struct vm_dev_window){ 0xFEB00000U, 0x1000U };
+    TEST_ASSERT(check(1) == 0);
+    /* Another VM's windows are its own business. */
+    cfg[0].mem_base = 0xFEA00000U;
+    TEST_ASSERT(check(1) == 0);
+
+    /* A memory BAR the firmware never placed; an empty BAR is ignored. */
+    {
+        struct pci_pdev d[1] = { { .bdf = EDU, .bar = { { 0, 0x1000U, false },
+                                                        { 0, 0, false } } } };
+
+        reset();
+        cfg[1].arch.pt[0] = (struct x86_pt_dev){ EDU, 16 };
+        TEST_ASSERT(pci_pt_check(cfg, 2, 1, d, 1) == PCI_PT_EUNSET);
+        d[0].bar[0].base = 0xFEA00000U;
+        TEST_ASSERT(pci_pt_check(cfg, 2, 1, d, 1) == 0);
+        /* Over the I/O APIC or the local APIC page. */
+        d[0].bar[0].base = 0xFEC00000U;
+        TEST_ASSERT(pci_pt_check(cfg, 2, 1, d, 1) == PCI_PT_EOVERLAP);
+        d[0].bar[0] = (struct pci_bar){ 0xFE000000U, 0x2000000U, false };
+        TEST_ASSERT(pci_pt_check(cfg, 2, 1, d, 1) == PCI_PT_EOVERLAP);
+    }
+
+    /* A post-launched VM's RAM is not known at boot. */
+    reset();
+    cfg[1].load_order = VM_LOAD_POST_LAUNCHED;
+    TEST_ASSERT(check(1) == 0);                              /* no table */
+    cfg[1].arch.pt[0] = (struct x86_pt_dev){ EDU, 16 };
+    TEST_ASSERT(check(1) == PCI_PT_ELATE);
+}
+
+int main(void)
+{
+    test_bar_size();
+    test_pt_check();
+    printf("x86_pci %s (%d assertions)\n", tests_failed ? "FAIL" : "PASS", tests_run);
+    return tests_failed != 0;
+}
