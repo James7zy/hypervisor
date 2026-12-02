@@ -20,7 +20,8 @@ struct vm;
  * is no IOMMU (no bounce buffers: a DMA-capable device is not passed
  * through without one), `dev` is taken, `m` is not a static VM with RAM,
  * the table is full, or the arch fails. The caller holds vm_lc_lock(m) and
- * `m` is not EMPTY (lock order: lifecycle, then this table). */
+ * `m` is not EMPTY, or is inside its vm_arch_create (lock order: lifecycle,
+ * then this table). */
 int  iommu_assign(struct vm *m, u32 dev);
 /* `dev` of `m` back to blocked; the last one empties the domain. -1 if
  * `m` does not hold `dev`. */

@@ -13,6 +13,7 @@
 #include "vintr.h"
 #include "vendor.h"
 #include "pci.h"
+#include <iommu.h>
 #include "../guest/x86_boot.h"
 #ifdef CONFIG_X86_MMIO_TESTDEV
 #include "mmio_testdev.h"
@@ -99,6 +100,25 @@ static int sleep_port(struct mmio_access *acc, void *ctx)
         printk("[hv] %s: VM%u power-off (S5) - stopping all vCPUs\n", x86_virt_name,
                (unsigned)m->id);
         vm_guest_stop(m, VM_LIFELINE_GUEST_OFF);
+    }
+    return 0;
+}
+
+int x86_vm_pt_assign(struct vm *m)
+{
+    const struct vm_config *cfg = m->config;
+
+    for (u32 k = 0; k < X86_PT_MAX; k++) {
+        u16 bdf = cfg->arch.pt[k].bdf;
+
+        if (bdf == 0U)
+            continue;
+        if (iommu_assign(m, bdf) != 0) {
+            printk("[hv] %s: VM%u: device 0x%x not assigned (no IOMMU, or the IOMMU refused)\n",
+                   x86_virt_name, (unsigned)m->id, (unsigned)bdf);
+            iommu_vm_release(m);
+            return -1;
+        }
     }
     return 0;
 }

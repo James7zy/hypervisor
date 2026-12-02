@@ -1,0 +1,65 @@
+/* SPDX-License-Identifier: BSD-3-Clause */
+#ifndef X86_SVM_AMDVI_TBL_H
+#define X86_SVM_AMDVI_TBL_H
+
+/*
+ * HV-028/AMD (ADR-0043): the AMD-Vi formats -- a domain's v1 I/O page
+ * table, the 256-bit device table entry, the IVRS table and an event log
+ * entry. Pure C over memory (the hypervisor is identity-mapped, so a table
+ * pointer is its physical address); the registers and commands are in
+ * amd_iommu.c.
+ */
+#include <types.h>
+#include <pgpool.h>
+
+#define AMDVI_EINVAL (-1)       /* unaligned / zero / out of range / mapped */
+#define AMDVI_ENOMEM (-2)       /* the pool is empty */
+
+#define AMDVI_PAGE   0x1000ULL
+#define AMDVI_2M     0x200000ULL
+#define AMDVI_LEVELS 4U         /* DTE Mode: a 48-bit I/O address space */
+
+/* Map [iova, iova + len) -> pa read/write: 2 MB leaves where both addresses
+ * and the remaining length allow, 4 KB otherwise. Anything already mapped
+ * in the way is AMDVI_EINVAL. On failure part of the range may be mapped:
+ * the caller empties the domain (iommu.c calls unmap_all, ADR-0043). */
+int  amdvi_pt_map(struct pg_pool *pool, u64 *root, u64 iova, u64 pa, u64 len);
+/* Every table below `root` back to `pool`; the root page is the caller's. */
+void amdvi_pt_teardown(struct pg_pool *pool, u64 *root);
+/* Software walk: 0 and the physical address (offset included), or
+ * AMDVI_EINVAL. */
+int  amdvi_pt_lookup(const u64 *root, u64 iova, u64 *pa);
+
+/* A requester that may do no DMA: valid, translated, Mode 0, no read or
+ * write permission (Linux clear_dte_entry). Its interrupts pass untouched
+ * (IV = 0): on real boards the I/O APIC and HPET signal through their own
+ * requester ids, which stay blocked for DMA. */
+void amdvi_dte_blocked(u64 dte[4]);
+/* A requester translated through `root` (AMDVI_LEVELS) in domain `domid`.
+ * Its MSIs are target-aborted (IV = 1, IntCtl = 00b, no pass bits): a
+ * guest could otherwise aim one at any pCPU, an NMI or an unhandled vector
+ * halting the host. Passing MSIs through needs interrupt remapping. */
+void amdvi_dte_attach(u64 dte[4], const u64 *root, u16 domid);
+
+/* The IOMMU an IVRS describes: its register base and its own requester id. */
+struct amdvi_ivhd {
+    u64 base;
+    u16 devid;
+};
+/* 0 and the IOMMU from the first IVHD block (types 10h, 11h, 40h); -1 if
+ * there is none, a block is malformed, or blocks name a second IOMMU or a
+ * PCI segment other than 0 (one IOMMU, segment 0 only). The caller checked
+ * the table's signature and checksum (acpi_find). */
+int  amdvi_ivrs_parse(const u8 *ivrs, struct amdvi_ivhd *out);
+
+#define AMDVI_EV_IO_PAGE_FAULT 2U
+struct amdvi_event {
+    u16  devid;
+    u8   type;
+    bool write;
+    u64  addr;
+};
+/* One 128-bit event log entry. */
+void amdvi_event_decode(const u64 ev[2], struct amdvi_event *out);
+
+#endif /* X86_SVM_AMDVI_TBL_H */

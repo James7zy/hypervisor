@@ -85,6 +85,15 @@ bool x86_irq_wakeable(struct vcpu *v);
 void x86_vcpu_reset(struct vcpu *v, const struct vm_config *cfg);
 void x86_vcpu_destroy(struct vcpu *v);
 
+/* The backend's IOMMU (AMD-Vi / VT-d): enable it with every requester
+ * blocked, once, on the boot pCPU after pci_scan; no IOMMU leaves
+ * iommu_arch_present() false. */
+void x86_iommu_init(void);
+/* vm_x86.c: give the VM the devices of its passthrough table (iommu_assign);
+ * vm_arch_create calls it last, once the VM exists, and destroys the VM if
+ * it fails. */
+int x86_vm_pt_assign(struct vm *m);
+
 /* vm_x86.c: check the VM's PCI passthrough table and lay out a static
  * Linux VM's boot; vm_arch_create calls it after its config checks, before
  * building the stage-2 tables. */
