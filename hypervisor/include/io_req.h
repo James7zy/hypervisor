@@ -28,8 +28,9 @@
 #define ACRN_IOREQ_STATE_PROCESSING 2U
 #define ACRN_IOREQ_STATE_FREE       3U
 
-/* XL-012: ACRN's numbering. Only MMIO is produced; port I/O (x86, with
- * AMD-Core) and PCI configuration requests are reserved, not implemented. */
+/* XL-012: ACRN's numbering. MMIO is produced; port I/O since DM-012/AMD
+ * (ABI 1.3: a DM-launched x86 VM's unclaimed ports). PCI configuration
+ * requests are reserved, not implemented. */
 #define ACRN_IOREQ_TYPE_PORTIO      0U
 #define ACRN_IOREQ_TYPE_MMIO        1U
 #define ACRN_IOREQ_TYPE_PCICFG      2U
@@ -44,12 +45,25 @@ struct acrn_mmio_request {
     u64 value;          /* read result, or write source */
 };
 
+/* DM-012/AMD: ACRN's acrn_pio_request -- the MMIO layout with a port and
+ * a 32-bit value at the same offsets. */
+struct acrn_pio_request {
+    u32 direction;      /* ACRN_IOREQ_DIR_READ / WRITE */
+    u32 reserved;
+    u64 address;        /* port */
+    u64 size;           /* 1, 2 or 4 */
+    u32 value;          /* IN result, or OUT source */
+    u32 reserved1;      /* 0: the upper half of the MMIO value word */
+};
+_Static_assert(sizeof(struct acrn_pio_request) == 32, "pio request: 32 bytes");
+
 struct acrn_io_request {
-    u32 type;               /* ACRN_IOREQ_TYPE_MMIO */
+    u32 type;               /* ACRN_IOREQ_TYPE_MMIO / _PORTIO */
     u32 completion_polling; /* hypervisor should poll for COMPLETE */
     u32 reserved0[14];
     union {
         struct acrn_mmio_request mmio;
+        struct acrn_pio_request pio;
         u64 data[8];
     } reqs;                 /* offset 64 */
     u32 reserved1;          /* offset 128 */
@@ -78,6 +92,10 @@ _Static_assert(__builtin_offsetof(struct acrn_io_request, reqs.mmio.size) == 80,
                "mmio.size offset");
 _Static_assert(__builtin_offsetof(struct acrn_io_request, reqs.mmio.value) == 88,
                "mmio.value offset");
+_Static_assert(__builtin_offsetof(struct acrn_io_request, reqs.pio.address) == 72 &&
+               __builtin_offsetof(struct acrn_io_request, reqs.pio.size) == 80 &&
+               __builtin_offsetof(struct acrn_io_request, reqs.pio.value) == 88,
+               "pio request: the mmio offsets");
 _Static_assert(sizeof(struct acrn_io_request) == 256,
                "io_req ABI: one slot is 256 bytes");
 _Static_assert(sizeof(struct io_req_page) == 4096,
@@ -100,6 +118,10 @@ struct io_req_page *io_req_page_get(u32 idx);
 struct acrn_io_request *io_req_publish(struct io_req_page *page, u32 vcpu_idx,
                                        const struct acrn_mmio_request *req,
                                        u32 completion_polling);
+
+/* DM-012/AMD: the same for a port I/O request (type PORTIO). */
+struct acrn_io_request *io_req_publish_pio(struct io_req_page *page, u32 vcpu_idx,
+                                           const struct acrn_pio_request *req);
 
 u32 io_req_state(const struct acrn_io_request *slot);
 u64 io_req_value(const struct acrn_io_request *slot);
