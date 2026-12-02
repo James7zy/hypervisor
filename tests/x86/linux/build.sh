@@ -1,18 +1,24 @@
 #!/bin/sh
 # SPDX-License-Identifier: BSD-3-Clause
-# HV-054: build the x86 guest images OUTSIDE the repo (build products, pinned
-# by sha256 in tests/x86-linux-gate.sha256 for make test-x86-linux):
+# HV-054: build the x86 guest images outside the repo (build products, pinned
+# by sha256 in tests/x86-linux-gate.sha256 for make test-x86-linux; only the
+# DM goes through the repo's build/dm/):
 #   $OUT/bzImage           x86_64 kernel (x86_64_defconfig + x86-linux.config)
 #   $OUT/initramfs.cpio.gz static x86_64 busybox, /init starts a shell,
 #                          /lib/hcver.ko (XL-020's hypercall privilege probe),
-#                          /lib/hsm.ko and /hsm_test (guest/hsm, HSM-007/AMD)
+#                          /lib/hsm.ko and /hsm_test (guest/hsm, HSM-007/AMD),
+#                          /bin/hyper-dm (make dm-x86) and /guest/: the same
+#                          bzImage and the initramfs without /guest, for the
+#                          VM2 the DM boots (DM-002/AMD)
 # The arm64 kernel tree is configured in place, so it builds from a clean
 # copy under $OUT (Kbuild refuses O= on a configured tree); busybox builds
 # from its committed tree. objtool needs libelf headers on the build host;
 # without root, unpack libelf-dev somewhere and pass HOSTCFLAGS="-I<dir>/usr/include"
 # HOSTLDFLAGS="-L<dir>/usr/lib/x86_64-linux-gnu" through the environment.
 # The kernel and busybox embed build time, user and host, so a rebuild
-# changes both hashes: re-pin tests/x86-linux-gate.sha256 after one.
+# changes both hashes: re-pin tests/x86-linux-gate.sha256 after one. The
+# image carries the DM: a change under devicemodel/ or to x86_boot.c reaches
+# make test-x86-linux only through a rebuild and a re-pin.
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
 LINUX_SRC=${LINUX_SRC:-$HOME/Music/virtual/linux-6.12.103}
@@ -49,11 +55,13 @@ make -C "$b" oldconfig </dev/null >/dev/null
 make -C "$b" -j"$J" busybox
 r="$OUT/rootfs"
 rm -rf "$r"
-mkdir -p "$r/bin" "$r/dev" "$r/proc" "$r/sys" "$r/lib"
+mkdir -p "$r/bin" "$r/dev" "$r/proc" "$r/sys" "$r/lib" "$r/tmp"
 cp "$b/busybox" "$r/bin/busybox"
 cp "$OUT/hcver/hcver.ko" "$r/lib/hcver.ko"
 cp "$OUT/hsm/hsm.ko" "$r/lib/hsm.ko"
 ${CC:-cc} -static -O2 -s -I"$h" -o "$r/hsm_test" "$h/hsm_test.c"
+make -C "$here/../../.." dm-x86 DM_X86_CC="${CC:-cc}"
+cp "$here/../../../build/dm/hyper-dm-x86" "$r/bin/hyper-dm"
 for a in sh ls cat echo mount uname nproc; do ln -s busybox "$r/bin/$a"; done
 cat > "$r/init" <<'INIT'
 #!/bin/sh
@@ -65,6 +73,13 @@ exec /bin/sh
 INIT
 chmod +x "$r/init"
 # Reproducible: fixed times, sorted names, no gzip timestamp.
-find "$r" -exec touch -h -d @0 {} +
-(cd "$r" && find . | LC_ALL=C sort | cpio -o -H newc --quiet --reproducible | gzip -9n) > "$OUT/initramfs.cpio.gz"
+pack() {
+    find "$r" -exec touch -h -d @0 {} +
+    (cd "$r" && find . | LC_ALL=C sort | cpio -o -H newc --quiet --reproducible | gzip -9n) > "$1"
+}
+pack "$OUT/initramfs-vm2.cpio.gz"
+mkdir "$r/guest"
+cp "$OUT/bzImage" "$r/guest/bzImage"
+cp "$OUT/initramfs-vm2.cpio.gz" "$r/guest/initramfs.cpio.gz"
+pack "$OUT/initramfs.cpio.gz"
 sha256sum "$OUT/bzImage" "$OUT/initramfs.cpio.gz"
