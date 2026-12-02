@@ -1,0 +1,101 @@
+/* SPDX-License-Identifier: BSD-3-Clause */
+/* DM-002/AMD: the x86 side of launching -- a Linux bzImage booted per
+ * Documentation/arch/x86/boot.rst, laid out by the hypervisor's own
+ * builder (hypervisor/arch/x86/guest/x86_boot.c, ADR-0042), which the
+ * DM compiles as it is. */
+#include <errno.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include "launch.h"
+#include "guest_layout.h"
+#include "x86_boot.h"
+
+int launch_test(struct vmctx *ctx)
+{
+    printf("dm: vm%u launch test: an arm64 guest (ADR-0038)\n", ctx->vmid);
+    return -EOPNOTSUPP;
+}
+
+const char *launch_cmdline_path = "/proc/cmdline";
+
+uint64_t cmdline_tsc_khz(const char *line)
+{
+    uint64_t khz = 0;
+
+    for (const char *p = line; (p = strstr(p, "tsc_early_khz=")) != NULL; p++)
+        if (p == line || p[-1] == ' ')
+            khz = strtoull(p + 14, NULL, 10);   /* the last one wins, as in Linux */
+    return khz;
+}
+
+/* The TSC rate the hypervisor gave the Service VM, or 0. shortcut: every
+ * VM shares the host's TSC rate today; ask the hypervisor (a hypercall or
+ * a CPUID leaf) once a VM's rate can differ. */
+static uint64_t tsc_khz(void)
+{
+    char line[4096];            /* x86's COMMAND_LINE_SIZE is 2048 */
+    FILE *f = fopen(launch_cmdline_path, "r");
+    size_t n = f != NULL ? fread(line, 1, sizeof(line) - 1, f) : 0;
+
+    if (f != NULL)
+        fclose(f);
+    line[n] = '\0';
+    return cmdline_tsc_khz(line);
+}
+
+int guest_check(const struct vmctx *ctx, int serving)
+{
+    (void)serving;
+    /* x86_boot_build lays out GPA 0 up; no interrupt lines until the
+     * vIOAPIC's pins are the DM's (DM-005/AMD). */
+    if (ctx->ram_gpa != GUEST_RAM_BASE || ctx->ram_size <= GUEST_INITRD - GUEST_RAM_BASE ||
+        ctx->irqs.used != 0)
+        return -EINVAL;
+    return 0;
+}
+
+int guest_load(struct vmctx *ctx, const char *kernel, const char *ramdisk,
+               const char *bootargs, size_t *klen, size_t *rlen, uint64_t *span)
+{
+    struct x86_boot_cfg bc = {
+        .ram_size = ctx->ram_size, .bzimage_gpa = GUEST_BZIMAGE, .initrd_gpa = GUEST_INITRD,
+        .ncpus = GUEST_NR_VCPUS, .tsc_khz = tsc_khz(), .vm_id = ctx->vmid,
+        /* The static Linux VMs' line; --bootargs replaces it whole. */
+        .cmdline = bootargs != NULL ? bootargs : X86_BOOT_LINUX_CMDLINE,
+    };
+    unsigned id = ctx->vmid;
+    uint32_t init_size;
+    int rc;
+
+    *klen = *rlen = 0;
+    /* Staged above the kernel's working area; x86_boot_build copies the
+     * protected-mode part to 16 MB, so a reload after a reset starts over. */
+    rc = launch_load_file(ctx, kernel, GUEST_BZIMAGE, GUEST_BZIMAGE_MAX, klen);
+    if (rc != 0) {
+        printf("dm: vm%u kernel %s: %s\n", id, kernel, strerror(-rc));
+        return rc;
+    }
+    if (ramdisk != NULL &&
+        (rc = launch_load_file(ctx, ramdisk, GUEST_INITRD,
+                               ctx->ram_gpa + ctx->ram_size - GUEST_INITRD, rlen)) != 0) {
+        printf("dm: vm%u ramdisk %s: %s\n", id, ramdisk, strerror(-rc));
+        return rc;
+    }
+    bc.initrd_size = *rlen;     /* Linux uses it in place, exactly this long */
+    if (bc.tsc_khz == 0) {
+        /* Without a PIT the guest cannot calibrate its TSC (HV-054). */
+        printf("dm: vm%u no tsc_early_khz= in %s\n", id, launch_cmdline_path);
+        return -ENODEV;
+    }
+    rc = x86_boot_build((uint8_t *)ctx->ram, &bc);  /* ram_gpa is 0: guest_check */
+    if (rc != 0) {
+        printf("dm: vm%u kernel %s: %s\n", id, kernel,
+               rc == -1 ? "not a bzImage this loader can place" :
+               rc == -2 ? "does not fit the layout" : "command line too long");
+        return rc == -1 ? -EINVAL : rc == -2 ? -EFBIG : -E2BIG;
+    }
+    memcpy(&init_size, (const uint8_t *)ctx->ram + GUEST_BOOT_PARAMS + 0x260, 4);
+    *span = init_size;          /* boot_params.hdr.init_size */
+    return 0;
+}

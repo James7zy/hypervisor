@@ -7,7 +7,7 @@
 #include <stdint.h>
 #include "vmmapi.h"
 
-/*
+/* arm64 only (arch/arm64/launch.c; x86 answers -EOPNOTSUPP):
  * ADR-0038 / ADR-0039 acceptance: the smallest guest that proves a launched
  * VM runs on the RAM this DM gave it and finds the DM's device tree at x0.
  * Writes into out[] the AArch64 code that stores the 4 bytes at [x0] at
@@ -27,7 +27,7 @@ size_t launch_stub(uint32_t out[LAUNCH_STUB_WORDS], uint64_t addr, uint64_t magi
  * on stdout. */
 int launch_test(struct vmctx *ctx);
 
-/* DM-002/ARM: an arm64 Image header (Documentation/arm64/booting.rst) that
+/* arm64 only. DM-002/ARM: an arm64 Image header (Documentation/arm64/booting.rst) that
  * fits this layout: magic, little-endian, image_size set, text_offset
  * matching the slot's entry. *span is what it occupies once running
  * (bss included); 0, -EINVAL, or -EFBIG if it would reach the DTB. */
@@ -42,5 +42,32 @@ int image_check(const uint8_t *hdr, size_t file_len, uint64_t *span);
 struct dm_stats;
 int launch_boot(struct vmctx *ctx, const char *kernel, const char *ramdisk,
                 const char *bootargs, struct dm_stats *st, volatile sig_atomic_t *stop);
+
+/* x86 only: the value of the last tsc_early_khz= token in a command
+ * line, 0 if none -- the TSC rate the hypervisor gave the Service VM. */
+uint64_t cmdline_tsc_khz(const char *line);
+extern const char *launch_cmdline_path;    /* "/proc/cmdline"; the host test's file */
+
+/* The arch's half (arch/<arch>/launch.c), a link-time strategy as the
+ * hypervisor's arch/ split: whether ctx fits the arch's guest layout (0 or
+ * -EINVAL; serving: someone serves its devices' io_reqs), and putting the
+ * kernel, the ramdisk and what the boot protocol needs into its RAM --
+ * *klen, *rlen the file sizes, *span what the kernel occupies running; one
+ * line per failure. */
+int guest_check(const struct vmctx *ctx, int serving);
+int guest_load(struct vmctx *ctx, const char *kernel, const char *ramdisk,
+               const char *bootargs, size_t *klen, size_t *rlen, uint64_t *span);
+
+/* The core's helpers for the arch's half: [gpa, gpa + len) in the VM's RAM
+ * without wrapping; a monotonic clock in seconds; create the VM with its
+ * RAM (one line per failure); pause to quiescence if it ran, destroy and
+ * hand the RAM back (rc kept unless 0); read a regular file into RAM at
+ * gpa, at most max bytes. */
+int launch_addr_ok(const struct vmctx *ctx, uint64_t gpa, size_t len);
+double launch_now(void);
+int launch_create(struct vmctx *ctx);
+int launch_stop(struct vmctx *ctx, int ran, int rc);
+int launch_load_file(struct vmctx *ctx, const char *path, uint64_t gpa, uint64_t max,
+                     size_t *len);
 
 #endif /* DM_LAUNCH_H */

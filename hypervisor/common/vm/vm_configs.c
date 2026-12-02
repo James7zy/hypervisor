@@ -123,13 +123,17 @@ const struct vm_config vm_configs[NR_VMS] = {
      * builds the guest's device tree from its copy of this layout
      * (devicemodel/arch/arm64/guest_layout.h, ADR-0039; stage2_build_test
      * compares the two; on x86 devicemodel/arch/x86/guest_layout.h, checked
-     * against board.h by x86_guest_layout_test -- entry is DM-002/AMD's).
+     * against board.h by x86_guest_layout_test).
      * ponytail: entry and x0 stay here until the HSM
      * can set vCPU registers.
      */
     [2] = { .load_order = VM_LOAD_POST_LAUNCHED, .arch.vmid = 3,
+#ifdef BOARD_DM_VM_ENTRY
+            .entry = BOARD_DM_VM_ENTRY,     /* DM-002/AMD: the kernel, not the RAM */
+#else
             /* DM-002/ARM: the RAM start, 2 MB aligned (booting.rst). */
             .entry = BOARD_LINUX_RAM_IPA,
+#endif
             .mem_base = BOARD_LINUX_RAM_IPA, .mem_size = BOARD_DM_VM_RAM_SIZE,
             .arch.bootinfo_ipa = BOARD_LINUX_DTB_IPA,
 #ifdef BOARD_DM_VM_VCPU_PCPU

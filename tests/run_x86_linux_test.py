@@ -176,6 +176,24 @@ def run(log):
         up1, row = upcall_line(q)
         assert up1 > up0, (up0, row)
         print(f"VM0: hsm loaded; upcalls {up0} -> {up1} on VM1's reset", flush=True)
+        # DM-002/AMD: VM0's DM boots Linux in the post-launched VM2 -- the
+        # same bzImage and the image's initramfs without /guest, laid out
+        # by x86_boot_build in the DM's 128 MB -- at the kernel's 16 MB, and
+        # VM2's /init runs on both CPUs (its shell and checks: HV-056).
+        cmd(q, "hyper-dm --vmid 2 --kernel /guest/bzImage --ramdisk /guest/initramfs.cpio.gz "
+               "> /tmp/dm2.log 2>&1 & echo $! > /tmp/dm2.pid")
+        q.wait(r"SVM: launching VMID=3 entry=0x1000000\n", 30)    # no ^: after a prompt
+        q.wait(r"\[vm2\] x86 guest up: 2 cpu", 120)
+        assert re.search(r"\[vm2\] .*Linux version", q.transcript), "no kernel log from VM2"
+        vm2 = "\n".join(re.findall(r"^\[vm2\] .*$", q.transcript, re.M))
+        assert not re.search(FORBIDDEN, vm2), "VM2's kernel log"
+        # The shell that started the DM waits for it: pause, quiesce, destroy.
+        dm = cmd(q, "p=$(cat /tmp/dm2.pid); kill -INT $p; wait $p; echo rc=$?; cat /tmp/dm2.log", 30)
+        assert re.search(r"^dm: vm2 started, kernel \d+ bytes \(\d+ in memory\), "
+                         r"ramdisk \d+ bytes$", dm, re.M) and "dm: vm2 destroyed" in dm, dm
+        assert dm.startswith("rc=0\n"), dm
+        topology(q, "halted")            # not running; "destroyed" above is the real check
+        print("VM0: the DM booted VM2 to its /init and destroyed it", flush=True)
         assert not re.search(r"Kernel panic|\[hv\] BUG|parked|EXCEPTION", q.transcript), \
             "failure in log"
         print("x86 Linux PASS", flush=True)

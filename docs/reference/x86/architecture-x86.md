@@ -360,6 +360,8 @@ Service VM 的 HSM（HSM-007/AMD）：`guest/hsm` 的 hypercall 封装在 x86 �
 
 io_req 共享页（DM-004/AMD）：`vm_arch_create` 把每个 VM 的 io_req 页映射进 Service VM 的 NPT，从 `BOARD_IO_REQ_IPA`（0xFE00_0000，VM0 的 RAM 之上、vIOAPIC 之下）起每 VM 一页，RW、NX，并设置 `io_req_base_ipa`，与 arm64 的 `stage2.c` 相同。DM 创建的 x86 guest 的 GPA 布局在 `devicemodel/arch/x86/guest_layout.h`：128 MB RAM 从 GPA 0 起，e820 与静态 VM 相同，镜像暂存在 64 MB / 96 MB，PCI MMIO 洞 [0xC000_0000, 0xFEC0_0000)。host 测试 `x86_guest_layout_test` 逐项对照 hypervisor 的值，并用这份布局跑 `x86_boot_build` 检查 e820（[DM-004/AMD spec](../../superpowers/specs/2026-12-02-dm004amd-x86-guest-layout-design.md)）。
 
+DM 拉起 x86 guest（DM-002/AMD）：`make dm-x86` 用 `devicemodel/arch/x86/launch.c` 替换 arm64 的装载代码；它把 bzImage 和 initramfs 读进 DM 的 RAM，再调用 hypervisor 的 `x86_boot_build`（原文件编进 DM），写好 `boot_params`、命令行、ACPI 和 e820。VM2 从 `BOARD_DM_VM_ENTRY`（16 MB）进入，RSI 指向 `boot_params`；初始寄存器由 `vcpu_arch_reset` 按配置设置，不经过 hypercall。`launch_boot` 的循环（创建、装载、启动、复位后重新装载、销毁）与 arm64 共用（[DM-002/AMD spec](../../superpowers/specs/2026-12-02-dm002amd-x86-bzimage-load-design.md)）。
+
 ```mermaid
 sequenceDiagram
     participant Q as QEMU loader

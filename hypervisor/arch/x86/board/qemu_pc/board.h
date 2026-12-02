@@ -29,6 +29,7 @@
 #define BOARD_LINUX_RAM_SIZE   0x10000000UL
 #define BOARD_SERVICE_RAM_SIZE 0x10000000UL   /* VM0's RAM (ADR-0038) */
 #define BOARD_DM_VM_RAM_SIZE   0x08000000UL   /* VM2's window: the DM's guest_layout.h */
+#define BOARD_DM_VM_ENTRY      0x01000000UL   /* VM2's kernel: X86_BOOT_KERNEL_GPA */
 #define BOARD_LINUX_IMAGE_PA   0x41000000UL
 #define BOARD_LINUX_DTB_IPA    0x00010000UL   /* boot_params */
 #define BOARD_LINUX2_RAM_PA    0x80000000UL

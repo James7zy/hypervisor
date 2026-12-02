@@ -5,7 +5,9 @@
  * protected-mode kernel at 16 MB, boot_params with e820 and the command
  * line, and HW-reduced ACPI tables (RSDP, XSDT, FADT, MADT, DSDT). The
  * x86 counterpart of the arm64 guest DTB. Pure: it writes through a host
- * pointer to the VM's GPA 0, so the host tests run it on a buffer.
+ * pointer to the VM's GPA 0, so the host tests run it on a buffer, and
+ * the device model compiles it as it is (DM-002/AMD): include nothing but
+ * <types.h> here or in x86_boot.c.
  */
 #ifndef HV_X86_BOOT_H
 #define HV_X86_BOOT_H
@@ -19,6 +21,12 @@
 #define X86_BOOT_CMDLINE_MAX 2048U
 #define X86_BOOT_MAX_CPUS    23U             /* the MADT's 0x100-byte slot */
 #define X86_BOOT_GSI_MAX     24U             /* the vIOAPIC's pins */
+/* Every Linux VM's line, the static ones' and the DM's default.
+ * reboot=acpi: on HW-reduced ACPI with CONFIG_EFI Linux would reboot by
+ * EFI (absent), then BIOS (real mode into empty RAM); this way it writes
+ * the FADT's RESET_REG, port 0xCF9. */
+#define X86_BOOT_LINUX_CMDLINE \
+    "console=ttyS0 earlyprintk=serial,ttyS0,115200 tsc=reliable pci=off reboot=acpi"
 /* Where QEMU's loader stages the images in a Linux VM's RAM (the run
  * scripts add the VM's ram_pa); the initrd area is zero past the file,
  * which Linux's initramfs unpacker skips. */
