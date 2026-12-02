@@ -131,7 +131,7 @@ flowchart LR
 - 只有 MOV / MOVZX / MOVSX（字节）/ STOS；0F BF、A0、A2、MOVS 与 ALU 指令停 vCPU，不注入 #UD。
 - 取指只支持分页关闭与四级长模式分页；guest 页表读失败停 vCPU，不注入 #PF；guest 代码与页表须在 4 GB 以下的 RAM。
 - 从 RAM 跨进设备区的访问按 NPF 的 GPA 整宽分发；越过设备区末端的访问停 vCPU。
-- 32 位模式下 RIP + 长度不回绕到 32 位；不清中断影子（同 `skip()`）；单步 #DB 会丢（同片 A）。代码里的 `ponytail:` 注记在
+- 32 位模式下 RIP + 长度不回绕到 32 位；不清中断影子（同 `skip()`；HV-042/AMD 片 B1 已去掉，`rip_to()`）；单步 #DB 会丢（同片 A）。代码里的 `ponytail:` 注记在
   `mmio_park` 上。
 - `make test-x86` 五次运行都用 `svm_x86` 构建（多一个测试设备）；不带它的 `svm_xvm2` 只差 `#ifdef`，不再单独上 QEMU。
 - 测试设备两个 VM 用同一套数据，VM 之间的总线隔离由 `mmio_test` 覆盖。

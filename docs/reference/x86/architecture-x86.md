@@ -315,6 +315,10 @@ sequenceDiagram
 | HW 位 + pINTID（guest deactivate 释放物理 Active） | Posted Interrupt 可把中断直接投给运行中的 guest | 不能直接等同：当前 ARM timer 仍先陷入 EL2，HW 链接主要管理完成时机 |
 | `vgicv3_mmio_init()` 陷入模拟 GICD/GICR | vLAPIC 陷入模拟（APICv 关时）/ APIC-access page（APICv 开时） | 同构：都是 trap-and-emulate 一组寄存器 |
 
+> **HV-042/AMD 片 B1（2026-12-02）**：AMD 侧的 vLAPIC 寄存器模型在 `arch/x86/common/vlapic.c`（xAPIC 页，固定 `0xFEE00000`，NPF 经 HV-053
+> 的解码分流过来）；注入只用 `EVENTINJ`，guest 不能接收时用 `V_IRQ` + VINTR 拦截当中断窗口（ADR-0033 B1 修订）。目前只有自 IPI；
+> 别的 vCPU 的 IPI、x2APIC、LAPIC 定时器与 vIOAPIC 是片 B2 / C / D。
+>
 > **当前接口**：`vgic_inject_sw/hw/spi/sgi` 都是 ARM 内部实现，LR0/1/2 分配不跨
 > arch 边界。vuart 只请求 `vcpu_arch_inject_irq(target, irq)`；当前 arm64 只实现
 > vuart SPI 用途。未来 x86 实现需要定义该请求如何交付，不能照搬 HW/pINTID 语义。

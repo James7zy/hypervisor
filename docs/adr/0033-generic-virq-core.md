@@ -125,3 +125,17 @@ AMD SVM spike（[报告](../reports/2026-12-02-hv048-svm-spike.md)）在 QEMU TC
 `EVENTINJ` 路径：向量经 guest 的 IDT 投递，`IRETQ` 返回，`EVENTINJ.V` 投递后被清。spike 注入时 guest 的 RFLAGS.IF = 0 也照样投递——
 **EVENTINJ 不看 IF 与中断影子**，所以 flush 用它之前必须自己检查 IF 与 `INT_SHADOW`（VMCB 0x68），不能投时改用 `V_IRQ` 等中断窗口。
 `V_IRQ`、`EXITINTINFO` 重投（sync 列）与 AVIC 没测。**模型不变**。
+
+## HV-042/AMD 片 B1 修订（2026-12-02）：AMD 的 flush 只用 EVENTINJ
+
+[片 B1 spec](../superpowers/specs/2026-12-02-hv042amd-b1-vlapic-design.md) 落地了钩子表 AMD 列的 flush / sync，与原写法不同：
+
+- **flush**：能投（guest IF = 1、无中断影子、`EVENTINJ` 空）时 IRR → ISR 并写 `EVENTINJ`；不能投时只把 `V_IRQ` + `V_IGN_TPR` + VINTR 拦截当作
+  “中断窗口”请求，虚拟中断本身从不投递，guest 能接收时 VINTR 退出、下一次 flush 再注入（KVM 无 AVIC 时的做法）。原写法“可投时设
+  `V_IRQ / V_INTR_VECTOR / V_INTR_PRIO`”要在 sync 里读回 `V_IRQ` 是否被收下，且 `V_INTR_PRIO` 与 `V_TPR` 的比较是第二套优先级规则；现在优先级
+  只在 vLAPIC 里算一次，IRR → ISR 只在注入时发生一次。
+- **sync**：不读回 `V_IRQ`；`EXITINTINFO` 重投沿用 HV-052；`V_INTR_MASKING` 下 guest 写 CR8 落在 `V_TPR`，退出后折回 vLAPIC TPR。
+- **证据**：`V_IRQ` / VINTR 窗口、IF 判定、模拟指令后清影子在 QEMU TCG 上由 `make test-x86` 的 `irq` 场景跑过；带影子进入与 `EVENTINJ`
+  占用时的判定只有 host-test（guest 造不出这两种进入）；`EXITINTINFO` 重投与 AVIC 仍未测。
+
+模型（线 + 控制器分层、钩子集合）不变。
