@@ -17,8 +17,8 @@
     .code32
     .global _start
 _start:
-    /* EAX = 0x2BADB002 is not checked: nothing reads the Multiboot info yet
-     * (XL-019 adds the check when ACPI discovery starts using it). */
+    /* EAX = 0x2BADB002 is not checked: nothing reads the Multiboot info
+     * (ACPI discovery scans the BIOS areas instead). */
     cli
     movl $boot_stack_top, %esp          /* EBX (Multiboot info) is kept to the end */
 
@@ -84,6 +84,61 @@ long_entry:
 3:  cli
     hlt
     jmp  3b
+
+/*
+ * Secondary pCPUs (XL-019). cpu_arch_power_on copies x86_tramp_start ..
+ * x86_tramp_end to TRAMP_BASE and sends INIT-SIPI-SIPI; the AP starts in
+ * real mode there. Every address inside the copy is TRAMP_BASE + offset.
+ * It enters long mode directly -- PE and PG set together with EFER.LME on,
+ * then a far jump to the 64-bit CS -- using the BSP's page tables and GDT.
+ * ponytail: real mode -> long mode in one step works on QEMU TCG, but the
+ * APM / SDM describe it from protected mode; retest on real AMD hardware
+ * and add a PE-only step first if it does not hold there.
+ * ponytail: TRAMP_BASE is assumed free (no E820 check); read the memory map
+ * when the hypervisor starts using low memory for anything else.
+ */
+#define TRAMP_BASE 0x8000
+#define T(x) (TRAMP_BASE + (x) - x86_tramp_start)
+
+    .code16
+    .global x86_tramp_start, x86_tramp_end
+x86_tramp_start:
+    cli
+    xorw %ax, %ax
+    movw %ax, %ds
+    lgdtl T(tramp_gdt_desc)
+    movl %cr4, %eax
+    orl  $(1 << 5), %eax                /* PAE */
+    movl %eax, %cr4
+    movl $pml4, %eax
+    movl %eax, %cr3
+    movl $0xC0000080, %ecx              /* EFER.LME */
+    rdmsr
+    orl  $(1 << 8), %eax
+    wrmsr
+    movl $0x80000031, %eax              /* PG | NE | ET | PE; clears CD / NW */
+    movl %eax, %cr0
+    ljmpl $0x08, $x86_ap_entry64
+    .align 4
+tramp_gdt_desc:
+    .word gdt_end - x86_gdt - 1
+    .long x86_gdt
+x86_tramp_end:
+
+    .code64
+x86_ap_entry64:
+    movw $0x10, %ax
+    movw %ax, %ds
+    movw %ax, %es
+    movw %ax, %ss
+    movw %ax, %fs
+    movw %ax, %gs
+    movq x86_ap_stack(%rip), %rsp
+    movl x86_ap_id(%rip), %edi
+    call x86_secondary_main
+4:  cli
+    hlt
+    jmp  4b
 
     .section .rodata
     .align 8

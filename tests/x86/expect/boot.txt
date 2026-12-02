@@ -1,4 +1,12 @@
 H   H Y   Y PPPP  EEEEE RRRR
 x86: long mode, 4 GB identity map, IDT armed
 x86: #UD self-test ok
-[hv] pCPU3 power-on failed (-1)
+kHz (divide 16)
+x86: LAPIC timer self-test ok
+x86: ACPI MADT: 4 CPUs
+[hv] pCPU1 online
+[hv] pCPU2 online
+[hv] pCPU3 online
+!power-on failed
+!self-test FAILED
+!calibration FAILED

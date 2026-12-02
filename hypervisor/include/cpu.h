@@ -23,7 +23,8 @@ s64 cpu_arch_power_on(u32 pcpu);
 
 /* One idle wait with local IRQ masked, after the scheduler's final check.
  * ARM uses DSB/WFI: an enabled, correctly routed IRQ must wake despite the PE
- * mask. This is NOT a masked-HLT contract; x86 remains a link-only stub. */
+ * mask. This is NOT a masked-HLT contract: x86 uses STI; HLT; CLI, taking
+ * the IRQ inside the wait (STI's shadow keeps it from landing before HLT). */
 void cpu_arch_idle(void);
 /* Open and synchronize pending IRQ recognition, then close the idle window.
  * Callers must hold NO locks and retain idle_window until IRQ is masked again. */
@@ -38,7 +39,8 @@ void cpu_arch_kick(u32 pcpu);
 
 /* Arm this pCPU's next SCHED_QUANTUM_MS preemption tick and reprogram the
  * physical timer (sched_loop calls it before every guest entry). Portability:
- * x86 = the host LAPIC (TSC-deadline) timer (docs/reference/arch-hook-contract.md).
+ * x86 = the host LAPIC one-shot timer (TSC-deadline on hardware, ADR-0041;
+ * docs/reference/arch-hook-contract.md).
  * The deadline itself belongs to the arch timer module; the generic layer
  * knows only that a quantum has to be re-armed. */
 void cpu_arch_timer_tick_arm(void);
