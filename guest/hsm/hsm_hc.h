@@ -12,7 +12,8 @@
  * newer minor's ioctls are not in this module (ADR-0035).
  */
 #define HV_HSM_ABI_MAJOR         1U
-#define HV_HSM_ABI_MINOR         2U   /* 1.1: VM_RAM + mmap (ADR-0036); 1.2: VM lifecycle (ADR-0037) */
+#define HV_HSM_ABI_MINOR         3U   /* 1.1: VM_RAM + mmap (ADR-0036); 1.2: VM lifecycle (ADR-0037);
+                                         1.3: port I/O io_reqs, io_req type (DM-012/AMD) */
 #define HV_HSM_HC(nr)            (nr)
 #define HV_HSM_HC_VERSION        HV_HSM_HC(0x0000U)
 #define HV_HSM_HC_VM_QUERY       HV_HSM_HC(0x0100U)
