@@ -19,6 +19,8 @@
 #include <mmio.h>
 #include <hv_timer.h>
 #include <virq.h>
+#include <io_req.h>
+#include <board.h>
 #include "../common/x86.h"
 #include "../common/instr_emul.h"
 #include "../common/guest_fetch.h"
@@ -179,6 +181,11 @@ void x86_virt_cpu_init(u32 pcpu)
     printk("x86: SVM on: NPT, %u ASIDs, NRIPS %u\n", (unsigned)n_asids, (unsigned)nrips);
 }
 
+_Static_assert(BOARD_IO_REQ_IPA % IO_REQ_PAGE_SIZE == 0U &&
+               BOARD_IO_REQ_IPA >= BOARD_LINUX_RAM_IPA + BOARD_SERVICE_RAM_SIZE &&
+               BOARD_IO_REQ_IPA + NR_VMS * IO_REQ_PAGE_SIZE <= VIOAPIC_GPA,
+               "the io_req pages sit between the Service VM's RAM and the vIOAPIC");
+
 /* A static VM's RAM, 2 MB pages from the pool; a post-launched VM starts
  * empty (its RAM is the device model's to map, ADR-0038), as on arm64. A
  * failure leaves nothing taken.
@@ -197,6 +204,7 @@ int vm_arch_create(struct vm *m)
     const struct vm_config *cfg = m->config;
     u64 *root = NULL;
     int rc = -1;
+    u32 bad_page = NR_VMS;
 
     /* RAM over the APIC pages would turn their accesses into memory. */
     if (cfg->arch.vmid == 0U || cfg->arch.vmid >= n_asids ||
@@ -247,14 +255,34 @@ int vm_arch_create(struct vm *m)
         rc = cfg->load_order != VM_LOAD_STATIC ? 0 :
              npt_map(&npt_pool, root, cfg->mem_base, cfg->ram_pa, cfg->mem_size,
                      NPT_RW, &flush);
+        /* DM-004/AMD: the Service VM reaches every VM's io_req page at
+         * BOARD_IO_REQ_IPA, as on arm64 (stage2.c); HC_IO_REQ_PAGE answers
+         * from io_req_base_ipa.
+         * ponytail: WB only on the NPT side -- the guest maps it UC-, since
+         * CPUID hides MTRRs and Linux then assumes UC. Fine on QEMU; on real
+         * AMD hardware or for io_req speed, report MTRRdefType=WB. */
+        for (u32 i = 0; rc == 0 && vm_is_service(m) && i < (u32)NR_VMS; i++) {
+            struct io_req_page *page = io_req_page_get(i);
+
+            rc = page == NULL ? -1 :
+                 npt_map(&npt_pool, root, (u64)BOARD_IO_REQ_IPA + (u64)i * IO_REQ_PAGE_SIZE,
+                         pa(page), IO_REQ_PAGE_SIZE, NPT_RW | NPT_NX, &flush);
+            if (rc != 0)
+                bad_page = i;
+        }
         if (rc != 0) {
             npt_teardown(&npt_pool, root);
             pg_pool_free(&npt_pool, root);
         }
     }
-    if (rc == 0)
+    if (rc == 0) {
         m->arch.npt_root = pa(root);    /* under the lock: gpa2hpa reads it there */
+        if (vm_is_service(m))
+            m->io_req_base_ipa = (u64)BOARD_IO_REQ_IPA;
+    }
     spin_unlock(&npt_lock);
+    if (bad_page < (u32)NR_VMS)
+        printk("[hv] SVM: VM%u: io_req page %u not mapped\n", (unsigned)m->id, (unsigned)bad_page);
     if (rc != 0)
         printk("[hv] SVM: VM%u: no nested page table\n", (unsigned)m->id);
     return rc;
