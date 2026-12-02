@@ -266,5 +266,6 @@ void vm_arch_devices_init(void)
 #endif
 #ifdef CONFIG_X86_PT_TEST
     x86_pt_dma_test();                                  /* test-only (HV-028/AMD) */
+    x86_pt_irq_test();                                  /* test-only (HV-019/AMD) */
 #endif
 }
