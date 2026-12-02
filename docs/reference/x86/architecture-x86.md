@@ -348,7 +348,13 @@ guest 服务端在 `hypervisor/arch/arm64/vmexit/vpsci.c`；平台 SMC 客户端
 `tsc_early_khz=`），再写一组硬件精简（HW-reduced）ACPI 表：MADT 给出 LAPIC 与 vIOAPIC，DSDT 里只有 COM1（`PNP0501`、IRQ 4），
 FADT 的复位寄存器指向 0xCF9。精简模式让 Linux 不找 PIT / 8259；代价是没有预分配的 legacy IRQ，所以 COM1 的中断必须由
 ACPI 设备给出（与 ARM 上 guest DTB 描述 PL011 的中断同一个角色）。设计与取舍：
-[HV-054 spec](../../superpowers/specs/2026-12-02-hv054-x86-linux-design.md)。
+[HV-054 spec](../../superpowers/specs/2026-12-02-hv054-x86-linux-design.md)，平台约定见 [ADR-0042](../../adr/0042-x86-guest-platform-description.md)。
+
+guest 复位（L3）：命令行带 `reboot=acpi`，Linux 重启时写 0xCF9。`svm.c` 的 `reset_port` 调用通用的 `vm_guest_stop`，整个 VM 停下并投递 lifeline 事件，与 arm64 的 PSCI SYSTEM_RESET 走同一个函数；不重建。
+
+控制台输入：COM1 的中断没有路由，`uart_rx_irq_enable` 在 pCPU0 上武装一个 10 ms 的 `hv_timer` 轮询它，不论 pCPU0 当时有没有 vCPU 在跑。
+
+两个 Linux VM：x86 profile 把 VM1 放在 pCPU2/3（`BOARD_LINUX2_VCPU_PCPU`）。两个 VM 共用 pCPU 在 QEMU TCG 上会让 host 崩溃，见 [H-260](https://linear.app/jamestam/issue/H-260)。gate 是 `make test-x86-linux`。
 
 ```mermaid
 sequenceDiagram
