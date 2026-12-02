@@ -18,8 +18,8 @@ Commands:
   build    configure if needed, then make            (default)
   guest    build the per-VM guest DTBs (needs dtc)
   run      boot two Linux VMs in QEMU (needs LINUX_IMAGE; LINUX_INITRD optional)
-  test     make test: boundary, offsets, QEMU scenarios, x86 stub link check
-  x86      link-check the x86 stub only (build/test-x86; never run)
+  test     make test: boundary, offsets, QEMU scenarios, x86 build check
+  x86      build x86 only (build/test-x86; `make test-x86` boots it on QEMU)
   clean    remove build/
   help     show this text
 
@@ -80,7 +80,7 @@ esac
 
 case "$ARCH" in
   arm64) : "${BOARD:=qemu_virt}"; : "${CROSS_COMPILE:=aarch64-none-linux-gnu-}" ;;
-  x86)   : "${BOARD:=stub}";      : "${CROSS_COMPILE:=x86_64-linux-gnu-}" ;;
+  x86)   : "${BOARD:=qemu_pc}";   : "${CROSS_COMPILE:=x86_64-linux-gnu-}" ;;
   *)     die "unsupported ARCH '$ARCH' (arm64 or x86)" ;;
 esac
 
@@ -93,7 +93,7 @@ export ARCH CROSS_COMPILE PATH
 MAKE_J=""
 [ -n "$JOBS" ] && MAKE_J="-j$JOBS"
 
-# `clean` and `x86` need no .config; the x86 stub supplies its own.
+# `clean` and `x86` need no .config; the x86 build supplies its own.
 if [ "$CMD" = "clean" ]; then
   exec make clean
 fi
@@ -101,7 +101,7 @@ fi
 command -v "${CROSS_COMPILE}gcc" >/dev/null 2>&1 || {
   X86_CC=x86_64-linux-gnu-gcc
   if [ "$CMD" = "x86" ] && command -v "$X86_CC" >/dev/null 2>&1; then
-    :   # the x86 stub target uses its own compiler, not CROSS_COMPILE
+    :   # the x86 build target uses its own compiler, not CROSS_COMPILE
   else
     die "'${CROSS_COMPILE}gcc' not found in PATH.
        Put the toolchain on PATH, or run with TOOLCHAIN_BIN=<dir>, or set CROSS_COMPILE."

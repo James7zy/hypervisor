@@ -2,7 +2,7 @@
 
 # Board selection works like Linux:
 #
-#   export ARCH=arm64                              # default; ARCH=x86 = link-check stub
+#   export ARCH=arm64                              # default; ARCH=x86 = QEMU pc build
 #   export CROSS_COMPILE=aarch64-none-linux-gnu-   # that compiler must be on PATH
 #   make qemu_virt_defconfig                       # copy arch/$(ARCH)/configs/ -> .config
 #   make
@@ -953,16 +953,24 @@ check-arch-boundary:
 	CC="$(CC)" CPPFLAGS="$(filter -D% -I%,$(CFLAGS))" sh scripts/check-arch-boundary.sh
 
 # Second-arch check (ADR-0015): the generic code must compile for x86_64 and
-# link against arch/x86's stub hooks. No weak defaults, so a hook the stub
-# lacks fails the link. Build/link only -- the result is never run.
+# link against arch/x86's hooks (stub/hooks.c supplies the unimplemented
+# ones). No weak defaults, so a missing hook fails the link. `make test`
+# only builds it; `make test-x86` below boots it.
 X86_BUILD_DIR := build/test-x86
 # Not the exported CROSS_COMPILE: that one is for the main ARCH.
 X86_CROSS_COMPILE ?= $(CROSS_COMPILE_x86)
 
 test-x86-stub:
 	$(MAKE) ARCH=x86 CROSS_COMPILE=$(X86_CROSS_COMPILE) \
-	        CONFIG=hypervisor/arch/x86/configs/stub_defconfig \
+	        CONFIG=hypervisor/arch/x86/configs/qemu_pc_defconfig \
 	        BUILD_DIR=$(X86_BUILD_DIR) all
+
+# x86 on QEMU (ADR-0032 decision 7): not part of `make test` until the
+# AMD-Core exit. QEMU's Multiboot loader takes only elf32, hence the objcopy.
+.PHONY: test-x86
+test-x86: test-x86-stub
+	$(X86_CROSS_COMPILE)objcopy -O elf32-i386 $(X86_BUILD_DIR)/hypervisor.elf $(X86_BUILD_DIR)/hypervisor32.elf
+	sh tests/run_x86_test.sh $(X86_BUILD_DIR)/hypervisor32.elf tests/x86/expect/boot.txt
 
 S2PERM_BUILD_DIR := build/test-s2perm
 S2PERM_BINS := $(addprefix $(S2PERM_BUILD_DIR)/svm/svm-s2perm-,0.bin 1.bin)
@@ -1083,7 +1091,7 @@ clean:
 # `make <board>_defconfig` copies hypervisor/arch/$(ARCH)/configs/<board>_defconfig
 # to .config; plain `make defconfig` uses the arch's default board.
 DEFCONFIG_arm64 := qemu_virt
-DEFCONFIG_x86   := stub
+DEFCONFIG_x86   := qemu_pc
 DEFCONFIG       ?= $(DEFCONFIG_$(ARCH))
 ARCH_CONFIGS    := hypervisor/arch/$(ARCH)/configs
 
