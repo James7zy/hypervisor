@@ -33,7 +33,8 @@ wait_marker() {
     while [ "$i" -lt 600 ]; do
         if grep -q 'IRQINJ .* FAIL' "$log"; then fail 'guest failure'; fi
         kill -0 "$qemu_pid" 2>/dev/null || fail 'QEMU exited early'
-        if tr -d '\r' <"$log" | grep -qxF "$wanted"; then return; fi
+        # DM-011: a VM without the console's focus prints "[vmN] " lines.
+        if tr -d '\r' <"$log" | sed -E 's/^\[vm[0-9]+\] //' | grep -qxF "$wanted"; then return; fi
         i=$((i + 1)); sleep 0.05
     done
     fail "missing marker: $wanted"

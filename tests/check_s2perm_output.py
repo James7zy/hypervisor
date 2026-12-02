@@ -39,13 +39,15 @@ def check(text, probe):
                          (esr & (1 << 8) or ((esr >> 6) & 1) != int(fields["wnr"]))):
         return False
     marker = "SVM: s2perm " + ("RO" if probe == 0 else "XN") + " read ok"
-    if not re.search("^" + re.escape(marker) + r"\r?$", text[:fault.start()], re.M):
+    # DM-011: a VM without the console's focus prints "[vmN] " lines.
+    if not re.search(r"^(?:\[vm[0-9]+\] )?" + re.escape(marker) + r"\r?$", text[:fault.start()], re.M):
         return False
     if any(marker in text for marker in ("STORE SURVIVED", "XN ENTERED", "XN RETURNED")):
         return False
     before = 0
     progressed = False
-    for match in re.finditer(r"^SVM: s2perm survivor vm=1 vcpu=0 pcpu=0 progress=([0-9a-f]{8})\r?$", text, re.M):
+    for match in re.finditer(r"^(?:\[vm1\] )?SVM: s2perm survivor vm=1 vcpu=0 pcpu=0 "
+                             r"progress=([0-9a-f]{8})\r?$", text, re.M):
         value = int(match.group(1), 16)
         if match.start() < fault.start():
             before = max(before, value)
