@@ -12,6 +12,7 @@
 > **2026-12-02（XL-018）:** x86 有了启动入口（`arch/x86/common/`：Multiboot → 长模式、IDT、16550），
 > `make test-x86` 在 QEMU 上启动到通用的 `vm_init` / `vm_run`。`test-x86-stub` 改为构建 `qemu_pc` 板子；
 > 还没实现的钩子仍由 `stub/hooks.c` 提供，所以“缺钩子即链接失败”不变。vCPU 后端从 HV-052 起。
+> **2026-12-02（HV-019/AMD）:** x86 实现了全部钩子，`stub/hooks.c` 已删除；“缺钩子即链接失败”仍由 `make test-x86-stub` 把关。
 > **2026-10-18(同日):** 公共头文件收拢到 `include/`,见文末"公共头文件规则"。
 > **2026-12-01:** 钩子可移植性问题改为"AMD 与 Intel 各自怎么实现",RISC-V 不再作为要求,
 > 见 [[0032-multi-arch-targets-and-selection]]。

@@ -118,7 +118,7 @@ flowchart TB
     subgraph X86["arch/x86（XL-018/019、HV-052；make test-x86）"]
         X86C["common/<br/>head.S entry.S cpu.c uart_16550.c<br/>acpi.c lapic.c smp.c"]
         X86S["svm/（X86=svm）<br/>svm.c svm_run.S vmcb.h npt.c"]
-        STUB["stub/hooks.c（尚未实现的钩子）<br/>board/qemu_pc"]
+        STUB["board/qemu_pc<br/>（stub/hooks.c 已在 HV-019/AMD 删除）"]
     end
 
     BOOT -->|cpu_arch_init| CPU
@@ -393,8 +393,8 @@ VM 取得焦点时（`vm_console`、退出 shell）先把它攒着的半行原�
 | `include/spinlock.h` | `atomic_arch_fetch_inc_u32` `cpu_arch_relax`（内联，在 `<arch/spinlock.h>`） |
 | `include/vm.h` | `vm_arch_create` `vm_arch_destroy` `vcpu_arch_destroy` `vm_arch_devices_init` `vcpu_arch_reset` `vcpu_arch_load` `vcpu_arch_run` `vm_arch_virq_route` `vcpu_arch_virq_raise` `vm_arch_ptdev_bind` `vm_arch_ptdev_unbind` `vm_arch_ptdev_eoi` `vcpu_arch_put` `vcpu_arch_block` `vcpu_arch_resume` `vcpu_arch_io_complete` `vm_arch_mem_region` `vm_arch_gpa2hpa` |
 
-没有 weak 默认实现：缺钩子在链接时就失败，`arch/x86/stub/hooks.c` 就是靠这一点做第二道
-检查的。新增钩子时要同时补 x86 stub，并在 [arch 钩子契约表](../arch-hook-contract.md) 里加一行
+没有 weak 默认实现：缺钩子在链接时就失败，`make test-x86-stub` 就是靠这一点做第二道
+检查的。新增钩子时要同时给出 x86 实现，并在 [arch 钩子契约表](../arch-hook-contract.md) 里加一行
 （三家各自的实现写清楚）。
 
 ## 8. 尚未实现与已知缺陷
@@ -408,7 +408,7 @@ VM 取得焦点时（`vm_console`、退出 shell）先把它攒着的半行原�
 - **`vm_console <n>` 接受已停机的 VM**：焦点切过去后没有任何反应（M10 已知缺口）。
 - **x86 只跑测试 guest。** SVM 的 vCPU 进出、hypercall、HLT 让出与时间片抢占已实现（HV-052）；VM 的建立 / 复位 / 销毁已实现，NPT 取自表页池，
   静态 VM 的 RAM 在建立时映射（HV-045/AMD），Service VM 可经 `HC_VM_MEM_REGION` 编辑、`HC_VM_GPA2HPA` 查询（HV-046/AMD）；没有虚拟中断，
-  I/O 与 MMIO 退出直接停 vCPU；其余 VM 钩子仍在 `stub/hooks.c`。
+  I/O 与 MMIO 退出直接停 vCPU；之后各票陆续补齐，HV-019/AMD 起 x86 已实现全部钩子。
 - **ACRN 模型**落地了静态部分（§9）：动态创建 VM（DM-Core 动态部分）、交互式控制台端口（DM-011）、
   virtio-blk / net 尚未实现，见 [目标架构](target-architecture.md)。
 - **DM 没起来时 VM1 访问转发地址会一直阻塞**：转发的 MMIO 要等 Service VM 交还。DM 崩溃时（H-245）HSM 按
