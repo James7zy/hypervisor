@@ -1,0 +1,346 @@
+/* SPDX-License-Identifier: BSD-3-Clause */
+/* DM-012/common: the PCI core -- configuration reads and writes (read-only
+ * and write-1-to-clear bits), BAR sizing, allocation and decoding through
+ * the MMIO table, and the host bridge's identity. */
+#include <errno.h>
+#include <stdio.h>
+#include <string.h>
+#include "host_test.h"
+#include "mem.h"
+#include "pci_core.h"
+
+int tests_run;
+int tests_failed;
+
+static uint32_t rd(int slot, int coff, int bytes)
+{
+    uint32_t v = 0x5A5A5A5A;
+
+    emulate_pci_cfgrw(NULL, 0, 1, 0, slot, 0, coff, bytes, &v);
+    return v;
+}
+
+static void wr(int slot, int coff, int bytes, uint32_t v)
+{
+    emulate_pci_cfgrw(NULL, 0, 0, 0, slot, 0, coff, bytes, &v);
+}
+
+/* The test device: BAR0 32-bit 0x100 bytes, BAR2 64-bit 0x3000 (0x4000
+ * once rounded); a BAR read returns BV(idx, offset) with junk above bit 31,
+ * which the core must cut to the access width. */
+#define BV(i, off) ((0xB0ULL + (i)) << 24 | (off))
+static struct { int n, idx[2], size[2]; uint64_t off[2], val[2]; } bw;
+static uint32_t cfgw_44;
+static uint64_t late_addr;
+
+static uint64_t t_barread(struct vmctx *ctx, int vcpu, struct pci_vdev *pi, int baridx,
+                          uint64_t offset, int size)
+{
+    (void)ctx; (void)vcpu; (void)pi; (void)size;
+    return 0xDEAD00000000ULL | BV(baridx, offset);
+}
+
+static void t_barwrite(struct vmctx *ctx, int vcpu, struct pci_vdev *pi, int baridx,
+                       uint64_t offset, int size, uint64_t value)
+{
+    (void)ctx; (void)vcpu; (void)pi;
+    int k = bw.n++ & 1;
+    bw.idx[k] = baridx; bw.off[k] = offset; bw.size[k] = size; bw.val[k] = value;
+}
+
+static int t_cfgread(struct vmctx *ctx, int vcpu, struct pci_vdev *pi, int offset,
+                     int bytes, uint32_t *retval)
+{
+    (void)ctx; (void)vcpu; (void)pi; (void)bytes;
+    if (offset != 0x40)
+        return 1;
+    *retval = 0x12345678;
+    return 0;
+}
+
+static int t_cfgwrite(struct vmctx *ctx, int vcpu, struct pci_vdev *pi, int offset,
+                      int bytes, uint32_t val)
+{
+    (void)ctx; (void)vcpu; (void)pi; (void)bytes;
+    if (offset != 0x44)
+        return 1;
+    cfgw_44 = val;
+    return 0;
+}
+
+static int t_init(struct vmctx *ctx, struct pci_vdev *pi, char *opts)
+{
+    (void)ctx;
+    pci_set_cfgdata16(pi, PCIR_VENDOR, 0x1AF4);
+    if (opts != NULL && strcmp(opts, "fail") == 0)
+        return -EIO;
+    if (pci_emul_alloc_bar(pi, 0, PCIBAR_MEM32, 0x100) != 0)
+        return -EIO;
+    if (opts != NULL && strcmp(opts, "late") == 0) {   /* fails holding a BAR */
+        late_addr = pi->bar[0].addr;
+        return -EIO;
+    }
+    if (opts != NULL)                                  /* "one": BAR0 only */
+        return 0;
+    if (
+        pci_emul_alloc_bar(pi, 2, PCIBAR_MEM64, 0x3000) != 0)
+        return -EIO;
+    return 0;
+}
+
+static struct pci_vdev_ops t_ops = {
+    .class_name = "t", .vdev_init = t_init, .vdev_cfgread = t_cfgread,
+    .vdev_cfgwrite = t_cfgwrite, .vdev_barread = t_barread, .vdev_barwrite = t_barwrite,
+};
+
+/* A 4-byte MMIO read at addr: the value, or ~0 when nothing decodes it. */
+static uint64_t mmio(uint64_t addr)
+{
+    struct hv_hsm_io_req r = { .dir = HV_HSM_IO_DIR_READ, .addr = addr, .size = 4 };
+
+    return emulate_mem(NULL, &r) == 0 ? r.value : ~0ULL;
+}
+
+static void hostbridge(void)
+{
+    struct pci_vdev *hb = NULL;
+
+    TEST_ASSERT(pci_emul_add(NULL, 0, &pci_ops_hostbridge, NULL, &hb) == 0 && hb != NULL);
+    TEST_ASSERT(pci_emul_add(NULL, 0, &pci_ops_hostbridge, NULL, NULL) == -EEXIST);
+    TEST_ASSERT(pci_emul_add(NULL, 32, &pci_ops_hostbridge, NULL, NULL) == -EINVAL);
+    /* Identity: NetApp 0x1275:0x1275, class 06 (bridge) / 00 (host). */
+    TEST_ASSERT(rd(0, 0, 4) == 0x12751275U && rd(0, 0, 2) == 0x1275U && rd(0, 2, 2) == 0x1275U);
+    TEST_ASSERT(rd(0, 0x08, 4) == 0x06000000U && rd(0, 0x0b, 1) == 0x06U && rd(0, 0x0a, 1) == 0);
+    TEST_ASSERT(rd(0, 0x0c, 4) == 0);                          /* header type 0 */
+    TEST_ASSERT(strcmp(hb->name, "hostbridge-pci-0") == 0);
+
+    /* Read-only header: IDs, class, subsystem, BARs of nothing. */
+    wr(0, 0, 4, 0xDEADBEEF);
+    wr(0, 0x08, 4, 0xFFFFFFFF);
+    wr(0, 0x2c, 4, 0xFFFFFFFF);
+    wr(0, 0x0e, 1, 0x80);
+    TEST_ASSERT(rd(0, 0, 4) == 0x12751275U && rd(0, 0x08, 4) == 0x06000000U);
+    TEST_ASSERT(rd(0, 0x2c, 4) == 0 && rd(0, 0x0e, 1) == 0);
+    wr(0, PCIR_BAR(0), 4, 0xFFFFFFFF);
+    TEST_ASSERT(rd(0, PCIR_BAR(0), 4) == 0);                  /* no BAR: nothing to size */
+    /* Writable: cache line, latency, interrupt line, device-specific area. */
+    wr(0, 0x0c, 2, 0x4010);
+    wr(0, PCIR_INTLINE, 1, 0x0b);
+    wr(0, 0x40, 4, 0xCAFEF00D);
+    TEST_ASSERT(rd(0, 0x0c, 2) == 0x4010U && rd(0, PCIR_INTLINE, 1) == 0x0bU);
+    TEST_ASSERT(rd(0, PCIR_INTPIN, 1) == 0 && rd(0, 0x40, 4) == 0xCAFEF00DU);
+
+    /* Command: only bits 0-6 and 8-10 are writable. */
+    wr(0, PCIR_COMMAND, 2, 0xFFFF);
+    TEST_ASSERT(rd(0, PCIR_COMMAND, 2) == 0x077FU);
+    wr(0, PCIR_COMMAND, 2, 0);
+    /* Status: bits 8 and 11-15 clear when written with 1, the rest is
+     * read-only (capabilities present, here). */
+    pci_set_cfgdata16(hb, PCIR_STATUS, 0x0600);                /* DEVSEL: read-only */
+    wr(0, PCIR_STATUS, 2, 0x0600);
+    TEST_ASSERT(rd(0, PCIR_STATUS, 2) == 0x0600U);
+    pci_set_cfgdata16(hb, PCIR_STATUS, 0x8000 | 0x0100 | 0x0800 | PCIM_STATUS_CAPPRESENT);
+    wr(0, PCIR_STATUS, 2, 0x8000);
+    TEST_ASSERT(rd(0, PCIR_STATUS, 2) == 0x0910U);
+    wr(0, PCIR_STATUS, 2, PCIM_STATUS_CAPPRESENT | 0x0200);   /* RO: no change */
+    TEST_ASSERT(rd(0, PCIR_STATUS, 2) == 0x0910U);
+    wr(0, PCIR_STATUS, 2, 0);
+    TEST_ASSERT(rd(0, PCIR_STATUS, 2) == 0x0910U);
+    wr(0, PCIR_COMMAND, 4, 0x01000000U | 0x0002U);             /* dword: command + status */
+    TEST_ASSERT(rd(0, PCIR_COMMAND, 4) == 0x08100002U);
+    wr(0, PCIR_STATUS + 1, 1, 0x08);
+    TEST_ASSERT(rd(0, PCIR_STATUS, 2) == 0x0010U);
+    wr(0, PCIR_COMMAND, 2, 0);
+}
+
+static void no_device(void)
+{
+    TEST_ASSERT(rd(5, 0, 4) == 0xFFFFFFFFU && rd(5, 0, 1) == 0xFFFFFFFFU);
+    uint32_t v = 0;
+    emulate_pci_cfgrw(NULL, 0, 1, 1, 0, 0, 0, 4, &v);           /* bus 1 */
+    TEST_ASSERT(v == 0xFFFFFFFFU);
+    v = 0;
+    emulate_pci_cfgrw(NULL, 0, 1, 0, 0, 1, 0, 4, &v);           /* function 1 */
+    TEST_ASSERT(v == 0xFFFFFFFFU);
+    v = 0;
+    emulate_pci_cfgrw(NULL, 0, 1, 0, 33, 0, 0, 4, &v);
+    TEST_ASSERT(v == 0xFFFFFFFFU);
+    /* Misaligned or odd-sized: all ones; past 255: no extended capability. */
+    TEST_ASSERT(rd(0, 2, 4) == 0xFFFFFFFFU && rd(0, 1, 2) == 0xFFFFFFFFU && rd(0, 0, 3) == 0xFFFFFFFFU);
+    TEST_ASSERT(rd(0, 256, 4) == 0 && rd(0, 260, 4) == 0xFFFFFFFFU && rd(0, 4096, 4) == 0xFFFFFFFFU);
+    TEST_ASSERT(rd(0, 256, 3) == 0xFFFFFFFFU && rd(0, -4, 4) == 0xFFFFFFFFU);
+    wr(5, 0, 4, 0);                                            /* nobody: nothing happens */
+    wr(0, 2, 4, 0);                                            /* misaligned: ignored */
+    TEST_ASSERT(rd(0, 0, 4) == 0x12751275U);
+}
+
+static void bars(void)
+{
+    struct pci_vdev *d = NULL;
+    struct hv_hsm_io_req w = { .dir = HV_HSM_IO_DIR_WRITE, .addr = 0xC0004008, .size = 8,
+                               .value = 0x1122334455667788ULL };
+
+    TEST_ASSERT(pci_emul_add(NULL, 3, &t_ops, NULL, &d) == 0);
+    /* Allocation: aligned to the size, rounded up to a power of two;
+     * firmware's way: written to the BARs, memory decoding on. */
+    TEST_ASSERT(d->bar[0].addr == 0xC0000000U && d->bar[0].size == 0x100);
+    TEST_ASSERT(d->bar[2].addr == 0xC0004000U && d->bar[2].size == 0x4000);
+    TEST_ASSERT(d->bar[3].type == PCIBAR_MEMHI64 && d->bar[1].type == PCIBAR_NONE);
+    TEST_ASSERT(rd(3, PCIR_BAR(0), 4) == 0xC0000000U && rd(3, PCIR_BAR(1), 4) == 0);
+    TEST_ASSERT(rd(3, PCIR_BAR(2), 4) == 0xC0004004U && rd(3, PCIR_BAR(3), 4) == 0);
+    TEST_ASSERT(rd(3, PCIR_COMMAND, 2) == PCIM_CMD_MEMEN);
+
+    /* Decoded: an access inside a BAR reaches the device at its offset,
+     * cut to the access width; 8 bytes go as two 4-byte halves, low first
+     * (ACRN pci_emul_mem_handler). */
+    TEST_ASSERT(mmio(0xC0000010) == BV(0, 0x10) && mmio(0xC00040FC) == BV(2, 0xFC));
+    TEST_ASSERT(mmio(0xC0000100) == ~0ULL && mmio(0xC0008000) == ~0ULL);
+    struct hv_hsm_io_req q = { .dir = HV_HSM_IO_DIR_READ, .addr = 0xC0004010, .size = 8 };
+    TEST_ASSERT(emulate_mem(NULL, &q) == 0 && q.value == (BV(2, 0x14) << 32 | BV(2, 0x10)));
+    q = (struct hv_hsm_io_req){ .dir = HV_HSM_IO_DIR_READ, .addr = 0xC0004011, .size = 1 };
+    TEST_ASSERT(emulate_mem(NULL, &q) == 0 && q.value == 0x11);
+    TEST_ASSERT(emulate_mem(NULL, &w) == 0);
+    TEST_ASSERT(bw.n == 2 && bw.idx[0] == 2 && bw.off[0] == 8 && bw.size[0] == 4 &&
+                bw.val[0] == 0x55667788U && bw.idx[1] == 2 && bw.off[1] == 0xC &&
+                bw.size[1] == 4 && bw.val[1] == 0x11223344U);
+    w.size = 2;
+    TEST_ASSERT(emulate_mem(NULL, &w) == 0 && bw.n == 3 && bw.size[0] == 2 && bw.val[0] == 0x7788U);
+
+    /* Sizing with decoding on: the mask reads back, the BAR stays put. */
+    wr(3, PCIR_BAR(0), 4, 0xFFFFFFFF);
+    TEST_ASSERT(rd(3, PCIR_BAR(0), 4) == 0xFFFFFF00U && mmio(0xC0000010) == BV(0, 0x10));
+    wr(3, PCIR_BAR(0), 4, 0xC0000000);
+    TEST_ASSERT(rd(3, PCIR_BAR(0), 4) == 0xC0000000U);
+    wr(3, PCIR_BAR(2), 4, 0xFFFFFFFF);
+    wr(3, PCIR_BAR(3), 4, 0xFFFFFFFF);
+    TEST_ASSERT(rd(3, PCIR_BAR(2), 4) == 0xFFFFC004U && rd(3, PCIR_BAR(3), 4) == 0xFFFFFFFFU);
+    TEST_ASSERT(mmio(0xC0004000) == BV(2, 0));
+    wr(3, PCIR_BAR(2), 4, 0xC0004000);
+    wr(3, PCIR_BAR(3), 4, 0);
+    TEST_ASSERT(rd(3, PCIR_BAR(2), 4) == 0xC0004004U && rd(3, PCIR_BAR(3), 4) == 0);
+    TEST_ASSERT(d->bar[2].addr == 0xC0004000U && mmio(0xC0004000) == BV(2, 0));
+    wr(3, PCIR_BAR(0), 2, 0xFFFF);                             /* not a dword: ignored */
+    TEST_ASSERT(rd(3, PCIR_BAR(0), 4) == 0xC0000000U);
+
+    /* Moving: the low bits below the size are dropped; the old place
+     * decodes nothing. */
+    wr(3, PCIR_BAR(0), 4, 0xD0000080);
+    TEST_ASSERT(rd(3, PCIR_BAR(0), 4) == 0xD0000000U && d->bar[0].addr == 0xD0000000U);
+    TEST_ASSERT(mmio(0xC0000010) == ~0ULL && mmio(0xD0000010) == BV(0, 0x10));
+
+    /* Memory decoding off: no BAR answers; a move meanwhile is followed. */
+    wr(3, PCIR_COMMAND, 2, 0);
+    TEST_ASSERT(mmio(0xD0000010) == ~0ULL && mmio(0xC0004000) == ~0ULL);
+    wr(3, PCIR_BAR(0), 4, 0xE0000000);
+    TEST_ASSERT(mmio(0xE0000010) == ~0ULL);
+    wr(3, PCIR_COMMAND, 2, PCIM_CMD_MEMEN);
+    TEST_ASSERT(mmio(0xE0000010) == BV(0, 0x10) && mmio(0xC0004000) == BV(2, 0));
+
+    /* Moved over another BAR: not decoded, and the other BAR keeps its
+     * range when this one moves away again. */
+    wr(3, PCIR_BAR(0), 4, 0xC0004000);
+    TEST_ASSERT(!d->bar[0].decoded && mmio(0xC0004000) == BV(2, 0));
+    wr(3, PCIR_BAR(0), 4, 0xE0000000);
+    TEST_ASSERT(d->bar[0].decoded && mmio(0xE0000010) == BV(0, 0x10) && mmio(0xC0004000) == BV(2, 0));
+
+    /* A 64-bit BAR moved above 4 GB low half first, and back high half
+     * first: each step decodes where the halves say, the end place only. */
+    wr(3, PCIR_BAR(2), 4, 0x00010000);
+    wr(3, PCIR_BAR(3), 4, 0x1);
+    TEST_ASSERT(d->bar[2].addr == 0x100010000ULL && rd(3, PCIR_BAR(2), 4) == 0x00010004U &&
+                rd(3, PCIR_BAR(3), 4) == 1);
+    TEST_ASSERT(mmio(0x100010000ULL) == BV(2, 0) && mmio(0xC0004000) == ~0ULL && mmio(0x10000) == ~0ULL);
+    wr(3, PCIR_BAR(2), 4, 0x00020000);                         /* the low half alone */
+    TEST_ASSERT(d->bar[2].addr == 0x100020000ULL && mmio(0x100020000ULL) == BV(2, 0) &&
+                mmio(0x100010000ULL) == ~0ULL);
+    wr(3, PCIR_BAR(3), 4, 0);
+    wr(3, PCIR_BAR(2), 4, 0xC0004000);
+    TEST_ASSERT(d->bar[2].addr == 0xC0004000U && mmio(0xC0004000) == BV(2, 0));
+    TEST_ASSERT(mmio(0x100010000ULL) == ~0ULL && mmio(0x10000) == ~0ULL);
+
+    /* A same-sized BAR moved onto this one is not decoded, and moving it
+     * away again leaves this one's range alone (the `decoded` guard). */
+    struct pci_vdev *e = NULL;
+    TEST_ASSERT(pci_emul_add(NULL, 5, &t_ops, "one", &e) == 0 && e->bar[0].size == 0x100);
+    wr(5, PCIR_BAR(0), 4, 0xE0000000);
+    TEST_ASSERT(!e->bar[0].decoded && mmio(0xE0000010) == BV(0, 0x10) && d->bar[0].decoded);
+    wr(5, PCIR_BAR(0), 4, 0xE0001000);
+    TEST_ASSERT(e->bar[0].decoded && mmio(0xE0000010) == BV(0, 0x10) && mmio(0xE0001010) == BV(0, 0x10));
+
+    /* The device's own configuration handlers come first. */
+    TEST_ASSERT(rd(3, 0x40, 4) == 0x12345678U && rd(3, 0, 2) == 0x1AF4U);
+    wr(3, 0x44, 4, 0xABCD);
+    TEST_ASSERT(cfgw_44 == 0xABCD && rd(3, 0x44, 4) == 0);
+
+    /* Bad requests. */
+    TEST_ASSERT(pci_emul_alloc_bar(d, 6, PCIBAR_MEM32, 0x100) == -EINVAL);
+    TEST_ASSERT(pci_emul_alloc_bar(d, -1, PCIBAR_MEM32, 0x100) == -EINVAL);
+    TEST_ASSERT(pci_emul_alloc_bar(d, 5, PCIBAR_MEM64, 0x100) == -EINVAL);
+    TEST_ASSERT(pci_emul_alloc_bar(d, 1, PCIBAR_MEM64, 0x100) == -EINVAL);   /* 2 is taken */
+    TEST_ASSERT(pci_emul_alloc_bar(d, 1, PCIBAR_IO, 0x100) == -EINVAL);      /* no I/O BARs */
+    TEST_ASSERT(pci_emul_alloc_bar(d, 0, PCIBAR_MEM32, 0x100) == -EINVAL);   /* taken */
+    TEST_ASSERT(pci_emul_alloc_bar(d, 3, PCIBAR_MEM32, 0x100) == -EINVAL);   /* BAR2's top */
+    TEST_ASSERT(pci_emul_alloc_bar(d, 1, PCIBAR_MEM32, 0) == -EINVAL);
+    TEST_ASSERT(pci_emul_alloc_bar(d, 1, PCIBAR_MEM32, 0x100000001ULL) == -EINVAL);
+    TEST_ASSERT(pci_emul_alloc_bar(d, 1, PCIBAR_MEM32, 0x80000001ULL) == -EINVAL);   /* > 2 GB */
+    TEST_ASSERT(pci_emul_alloc_bar(d, 1, PCIBAR_MEM32, 1) == 0 && d->bar[1].size == 16 &&
+                d->bar[1].addr == 0xC0008100U);              /* at least 16, after e's BAR0 */
+
+    /* A failing vdev_init leaves the slot free, and the BARs it took
+     * decode nothing (the MMIO table must not keep the freed device). */
+    TEST_ASSERT(pci_emul_add(NULL, 4, &t_ops, "fail", NULL) == -EIO);
+    TEST_ASSERT(rd(4, 0, 4) == 0xFFFFFFFFU);
+    TEST_ASSERT(pci_emul_add(NULL, 4, &t_ops, "late", NULL) == -EIO);
+    TEST_ASSERT(late_addr != 0 && rd(4, 0, 4) == 0xFFFFFFFFU && mmio(late_addr) == ~0ULL);
+}
+
+static int other_mmio(struct vmctx *ctx, int vcpu, int dir, uint64_t addr, int size,
+                      uint64_t *val, void *arg1, long arg2)
+{
+    (void)ctx; (void)vcpu; (void)dir; (void)addr; (void)size; (void)arg1; (void)arg2;
+    *val = 0;
+    return 0;
+}
+
+static void window(void)
+{
+    struct pci_vdev *d = NULL;
+
+    /* A new bus drops the old devices and their BARs. */
+    init_pci(NULL, 0x1000, 0x2000);
+    TEST_ASSERT(rd(0, 0, 4) == 0xFFFFFFFFU && mmio(0xE0000010) == ~0ULL && mmio(0xC0004000) == ~0ULL);
+    TEST_ASSERT(pci_emul_add(NULL, 1, &pci_ops_hostbridge, NULL, &d) == 0);
+    TEST_ASSERT(pci_emul_alloc_bar(d, 0, PCIBAR_MEM32, 0x800) == 0 && d->bar[0].addr == 0x1000);
+    TEST_ASSERT(pci_emul_alloc_bar(d, 1, PCIBAR_MEM32, 0x800) == 0 && d->bar[1].addr == 0x1800);
+    TEST_ASSERT(pci_emul_alloc_bar(d, 2, PCIBAR_MEM32, 0x10) == -ENOSPC);
+
+    /* A range already in the MMIO table: the BAR is refused, not left
+     * silently dead. */
+    static struct mem_range other = { "other", MEM_F_RW, NULL, NULL, 0, 0x3000, 0x1000 };
+    init_pci(NULL, 0x3000, 0x5000);
+    TEST_ASSERT(pci_emul_add(NULL, 1, &pci_ops_hostbridge, NULL, &d) == 0);
+    other.handler = other_mmio;
+    TEST_ASSERT(register_mem(&other) == 0);
+    TEST_ASSERT(pci_emul_alloc_bar(d, 0, PCIBAR_MEM32, 0x1000) == -EEXIST && !d->bar[0].decoded);
+    TEST_ASSERT(pci_emul_alloc_bar(d, 1, PCIBAR_MEM32, 0x1000) == 0 && d->bar[1].addr == 0x4000);
+    TEST_ASSERT(unregister_mem(&other) == 0);
+
+    /* A window above 4 GB takes 64-bit BARs only. */
+    init_pci(NULL, 0x100000000ULL, 0x200000000ULL);
+    TEST_ASSERT(pci_emul_add(NULL, 1, &pci_ops_hostbridge, NULL, &d) == 0);
+    TEST_ASSERT(pci_emul_alloc_bar(d, 0, PCIBAR_MEM32, 0x1000) == -ENOSPC);
+    TEST_ASSERT(pci_emul_alloc_bar(d, 0, PCIBAR_MEM64, 0x1000) == 0 &&
+                rd(1, PCIR_BAR(0), 4) == 0x4U && rd(1, PCIR_BAR(1), 4) == 1);
+    init_pci(NULL, 0, 0);
+}
+
+int main(void)
+{
+    init_pci(NULL, 0xC0000000U, 0xFEC00000U);
+    hostbridge();
+    no_device();
+    bars();
+    window();
+    printf("pci_core %s (%d assertions)\n", tests_failed ? "FAIL" : "PASS", tests_run);
+    return tests_failed != 0;
+}
