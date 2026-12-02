@@ -9,6 +9,7 @@ hv-objs := \
     common/vm/vcpu_state.o \
     common/sched/sched_q.o \
     common/sched/sched.o \
+    common/timer/hv_timer.o \
     common/percpu.o \
     common/io/mmio.o \
     common/io/io_req.o \
