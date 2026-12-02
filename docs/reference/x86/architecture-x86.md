@@ -358,6 +358,8 @@ guest 复位（L3）：命令行带 `reboot=acpi`，Linux 重启时写 0xCF9。`
 
 Service VM 的 HSM（HSM-007/AMD）：`guest/hsm` 的 hypercall 封装在 x86 上用 VMMCALL（ADR-0034 的寄存器），其余代码与 arm64 相同。upcall 线是 vIOAPIC 的 GSI 23（`BOARD_HSM_UPCALL_IRQ`）：`vm_arch_create` 把它交给 `x86_boot_build`，Service VM 的 DSDT 里就多一个 `HYPR0001` 设备（ADR-0042 修订），模块从 ACPI 为它创建的 platform 设备取 IRQ。gate 在 VM0 里装 `hsm.ko`，让 VM1 复位，看 `hsm-upcall` 的中断计数增加：`vm_lifeline_post → vm_service_upcall → GSI 23`。x86 还没有 io_req 转发，所以 io_req 的消费者在 x86 上还没有请求可收（[HSM-007/AMD spec](../../superpowers/specs/2026-12-02-hsm007-amd-design.md)）。
 
+io_req 共享页（DM-004/AMD）：`vm_arch_create` 把每个 VM 的 io_req 页映射进 Service VM 的 NPT，从 `BOARD_IO_REQ_IPA`（0xFE00_0000，VM0 的 RAM 之上、vIOAPIC 之下）起每 VM 一页，RW、NX，并设置 `io_req_base_ipa`，与 arm64 的 `stage2.c` 相同。DM 创建的 x86 guest 的 GPA 布局在 `devicemodel/arch/x86/guest_layout.h`：128 MB RAM 从 GPA 0 起，e820 与静态 VM 相同，镜像暂存在 64 MB / 96 MB，PCI MMIO 洞 [0xC000_0000, 0xFEC0_0000)。host 测试 `x86_guest_layout_test` 逐项对照 hypervisor 的值，并用这份布局跑 `x86_boot_build` 检查 e820（[DM-004/AMD spec](../../superpowers/specs/2026-12-02-dm004amd-x86-guest-layout-design.md)）。
+
 ```mermaid
 sequenceDiagram
     participant Q as QEMU loader

@@ -122,7 +122,9 @@ const struct vm_config vm_configs[NR_VMS] = {
      * elsewhere: x86, board.h). The DM
      * builds the guest's device tree from its copy of this layout
      * (devicemodel/arch/arm64/guest_layout.h, ADR-0039; stage2_build_test
-     * compares the two). ponytail: entry and x0 stay here until the HSM
+     * compares the two; on x86 devicemodel/arch/x86/guest_layout.h, checked
+     * against board.h by x86_guest_layout_test -- entry is DM-002/AMD's).
+     * ponytail: entry and x0 stay here until the HSM
      * can set vCPU registers.
      */
     [2] = { .load_order = VM_LOAD_POST_LAUNCHED, .arch.vmid = 3,

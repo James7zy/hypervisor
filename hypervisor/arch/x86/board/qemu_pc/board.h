@@ -14,6 +14,9 @@
 #define BOARD_UART_BASE        0x000003F8UL   /* COM1 I/O port */
 #define BOARD_PL011_IRQ        4U             /* COM1 IRQ */
 #define BOARD_HSM_UPCALL_IRQ   23U            /* vIOAPIC GSI; the DSDT's HSM device */
+/* DM-004/AMD: every VM's io_req page in the Service VM, NR_VMS pages from
+ * here -- above its RAM, below the vIOAPIC; VM0 runs pci=off. */
+#define BOARD_IO_REQ_IPA       0xFE000000UL
 
 #define BOARD_SVM_ENTRY        0x01000000UL
 #define BOARD_SVM_MEM_BASE     0x01000000UL
@@ -24,8 +27,8 @@
 #define BOARD_LINUX_RAM_IPA    0x00000000UL
 #define BOARD_LINUX_RAM_PA     0x40000000UL
 #define BOARD_LINUX_RAM_SIZE   0x10000000UL
-#define BOARD_SERVICE_RAM_SIZE 0x10000000UL   /* ADR-0038 placeholders */
-#define BOARD_DM_VM_RAM_SIZE   0x08000000UL
+#define BOARD_SERVICE_RAM_SIZE 0x10000000UL   /* VM0's RAM (ADR-0038) */
+#define BOARD_DM_VM_RAM_SIZE   0x08000000UL   /* VM2's window: the DM's guest_layout.h */
 #define BOARD_LINUX_IMAGE_PA   0x41000000UL
 #define BOARD_LINUX_DTB_IPA    0x00010000UL   /* boot_params */
 #define BOARD_LINUX2_RAM_PA    0x80000000UL
