@@ -100,21 +100,29 @@ void iommu_vm_release(struct vm *m)
     spin_unlock(&iommu_lock);
 }
 
+/* A guest that owns a device can make it fault in a loop: printing every
+ * fault would hold the console (and print_lock) against every pCPU. The
+ * first IOMMU_FAULT_LOUD are printed, then one in 1024 with the total. */
+#define IOMMU_FAULT_LOUD 8U
+
 void iommu_fault(u32 dev, u64 addr, bool write)
 {
+    static u32 faults;
     int owner = -1;
+    u32 n;
 
     spin_lock(&iommu_lock);
     for (u32 i = 0; i < IOMMU_DEV_MAX; i++)
         if (table[i].vm != NULL && table[i].dev == dev)
             owner = (int)table[i].vm->id;
+    n = ++faults;
     spin_unlock(&iommu_lock);
-    /* shortcut: one line per fault, no rate limit -- a device stuck in a
-     * faulting loop floods the console; count and throttle if one does. */
+    if (n > IOMMU_FAULT_LOUD && n % 1024U != 0U)
+        return;
     if (owner < 0)
-        printk("[hv] IOMMU: DMA blocked: dev 0x%x (unassigned) %s 0x%lx\n",
-               (unsigned)dev, write ? "write" : "read", (unsigned long)addr);
+        printk("[hv] IOMMU: DMA blocked: dev 0x%x (unassigned) %s 0x%lx (fault %u)\n",
+               (unsigned)dev, write ? "write" : "read", (unsigned long)addr, (unsigned)n);
     else
-        printk("[hv] IOMMU: DMA blocked: dev 0x%x (VM%d) %s 0x%lx\n",
-               (unsigned)dev, owner, write ? "write" : "read", (unsigned long)addr);
+        printk("[hv] IOMMU: DMA blocked: dev 0x%x (VM%d) %s 0x%lx (fault %u)\n",
+               (unsigned)dev, owner, write ? "write" : "read", (unsigned long)addr, (unsigned)n);
 }
