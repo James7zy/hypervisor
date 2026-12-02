@@ -141,10 +141,80 @@ static void bar_write(struct pci_vdev *d, int idx, uint32_t val)
                       (uint32_t)(addr >> 32) : ((uint32_t)addr | bar_props(m)));
 }
 
+/* Drive the guest line to the device's level, unless Interrupt Disable. */
+static void lintr_drive(struct pci_vdev *d)
+{
+    bool on = d->lintr.asserted &&
+              (pci_get_cfgdata16(d, PCIR_COMMAND) & PCIM_CMD_INTxDIS) == 0;
+
+    if (d->lintr.pin == 0 || on == d->lintr.driven)
+        return;
+    /* Refused (the guest's vCPUs are all off across a reset): try again
+     * at the next change rather than believe the line moved. */
+    if (vm_set_gsi_irq(d->vmctx, d->lintr.ioapic_irq,
+                       on ? HV_HSM_IRQLINE_HIGH : HV_HSM_IRQLINE_LOW) == 0)
+        d->lintr.driven = on;
+}
+
+static void lintr_set(struct pci_vdev *d, bool asserted)
+{
+    uint16_t sts = pci_get_cfgdata16(d, PCIR_STATUS);
+
+    if (d->lintr.pin == 0)
+        return;
+    d->lintr.asserted = asserted;
+    pci_set_cfgdata16(d, PCIR_STATUS, asserted ? sts | PCIM_STATUS_INTxSTATE
+                                               : sts & ~PCIM_STATUS_INTxSTATE);
+    lintr_drive(d);
+}
+
+void pci_lintr_assert(struct pci_vdev *dev)   { lintr_set(dev, true); }
+void pci_lintr_deassert(struct pci_vdev *dev) { lintr_set(dev, false); }
+
+/* The line is the slot's (firmware routes it); the DM's irq table is not
+ * used -- on x86 launch requires it empty (guest_check).
+ * ponytail: one INTx device per line; four slots apart share one. Add
+ * sharing (ACRN pirq's assert count) with the fifth INTx device. */
+int pci_lintr_request(struct pci_vdev *dev)
+{
+    uint32_t gsi = pci_intx_gsi(dev->slot, 0);
+
+    for (int s = 0; s <= PCI_SLOTMAX; s++)
+        if (pci_slots[s] != NULL && pci_slots[s] != dev && pci_slots[s]->lintr.pin != 0 &&
+            pci_slots[s]->lintr.ioapic_irq == gsi)
+            return -EBUSY;
+    dev->lintr.pin = 1;
+    dev->lintr.ioapic_irq = gsi;
+    pci_set_cfgdata8(dev, PCIR_INTPIN, 1);
+    pci_set_cfgdata8(dev, PCIR_INTLINE, (uint8_t)gsi);
+    return 0;
+}
+
+int pci_emul_add_capability(struct pci_vdev *dev, uint8_t *capdata, int caplen)
+{
+    int off = dev->capend == 0 ? PCI_CAP_START : (dev->capend + 3) & ~3;
+
+    if (caplen < 2 || off + caplen > PCI_REGMAX + 1)
+        return -ENOSPC;
+    memcpy(&dev->cfgdata[off], capdata, (size_t)caplen);
+    dev->cfgdata[off + 1] = 0;                  /* the end of the chain */
+    if (dev->prevcap == 0)
+        pci_set_cfgdata8(dev, PCIR_CAP_PTR, (uint8_t)off);
+    else
+        dev->cfgdata[dev->prevcap + 1] = (uint8_t)off;
+    pci_set_cfgdata16(dev, PCIR_STATUS,
+                      pci_get_cfgdata16(dev, PCIR_STATUS) | PCIM_STATUS_CAPPRESENT);
+    dev->prevcap = off;
+    dev->capend = off + caplen;
+    return 0;
+}
+
 /* The core's own write: BARs as above; in the header only the command
  * register's writable bits, status's write-1-to-clear bits, cache line
  * size, latency timer and interrupt line change; the device-specific
- * area (0x40 up) takes any write. */
+ * area (0x40 up) takes any write past the capability chain.
+ * ponytail: the chain is read-only whole -- MSI / MSI-X need their control
+ * words writable; carve those out when they come. */
 static void cfg_write(struct pci_vdev *d, int coff, int bytes, uint32_t val)
 {
     uint16_t cmd = pci_get_cfgdata16(d, PCIR_COMMAND);
@@ -172,13 +242,15 @@ static void cfg_write(struct pci_vdev *d, int coff, int bytes, uint32_t val)
             d->cfgdata[off] = v;
             break;
         default:
-            if (off >= 0x40)
+            if (off >= PCI_CAP_START && off >= d->capend)
                 d->cfgdata[off] = v;
             break;
         }
     }
     if ((cmd ^ pci_get_cfgdata16(d, PCIR_COMMAND)) & PCIM_CMD_MEMEN)
         bars_decode(d, memen(d));
+    if ((cmd ^ pci_get_cfgdata16(d, PCIR_COMMAND)) & PCIM_CMD_INTxDIS)
+        lintr_drive(d);
 }
 
 int emulate_pci_cfgrw(struct vmctx *ctx, int vcpu, int in, int bus, int slot, int func,
