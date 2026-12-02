@@ -462,6 +462,7 @@ flowchart LR
 | guest 布局与设备树 | `devicemodel/arch/arm64/guest_layout.h`、`fdt.c` | DM 拉起的 ARM guest 的 IPA 布局；只写的 FDT Builder，节点与 `qemu_virt.dts`（`HV_VM=2`）相同，memory 节点是 DM 给的 RAM；与 `vm_configs[2]`、`board.h`、DTS 的一致性由 host 测试守住（ADR-0039） |
 | 主循环 | `devicemodel/core/dm.c`、`main.c` | 单线程取请求、分发、交还；信号停止时先服务完欠着的请求 |
 | 区间表 | `devicemodel/core/mem.c` | ACRN `register_mem`/`emulate_mem`；整段访问落在区间内才分发，否则空总线 |
+| PCI 核心 | `devicemodel/core/pci_core.c`、`hw/hostbridge.c` | ACRN `pci_core.h` 的子集：总线 0 的配置空间读写（头部只读、状态写 1 清除）、内存 BAR 的分配 / 大小探测 / 移动，按命令寄存器的解码位登记进区间表；hostbridge 0x1275:0x1275。尚未链进 `hyper-dm`，由 DM-012/AMD 接上（DM-012/通用） |
 | virtio 核心 | `devicemodel/core/virtio.c`、`third_party/acrn/devicemodel/virtio_vq.c` | 状态、feature 协商、队列启用；split ring（vendor 自 ACRN，补 arm64 屏障） |
 | virtio-mmio | `devicemodel/hw/virtio_mmio.c` | v2 寄存器组；配置空间访问先校验再交后端 |
 | virtio-console | `devicemodel/hw/virtio_console.c` | 单端口，回环；`--vcon` 挂在 VM1 的第二个 virtio-mmio 槽 |
