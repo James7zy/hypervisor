@@ -89,6 +89,15 @@ static void add_err(int rc, int sets_stop)
     script[script_len++] = (struct step){ .rc = rc, .sets_stop = sets_stop };
 }
 
+static int source_calls;
+static void on_source(void *arg)
+{
+    char b;
+
+    if (read(*(int *)arg, &b, 1) == 1)
+        source_calls++;
+}
+
 static int answer42(struct vmctx *ctx, int vcpu, int dir, uint64_t addr,
                     int size, uint64_t *val, void *arg1, long arg2)
 {
@@ -230,6 +239,34 @@ int main(void)
     TEST_ASSERT(dm_wait_event(&stop, efd) == 0);
     close(efd);
     close(ctx.fd);
+
+    /* DM-009: an event source (a tap's fd) is polled with the rest: when it
+     * is readable its callback runs; disabled, it is left alone. */
+    {
+        int pfd[2];
+        char b;
+
+        TEST_ASSERT(pipe(pfd) == 0);
+        TEST_ASSERT(dm_add_fd(pfd[0], on_source, &pfd[0]) == 0);
+        TEST_ASSERT(write(pfd[1], "x", 1) == 1);
+        reset();
+        add_err(-EINTR, 1);
+        TEST_ASSERT(dm_run(&ctx, &st, &stop, -1) == 0);
+        TEST_ASSERT(source_calls == 0);             /* added disabled */
+        dm_enable_fd(pfd[0], 1);
+        reset();
+        add_err(-EINTR, 1);
+        TEST_ASSERT(dm_run(&ctx, &st, &stop, -1) == 0);
+        TEST_ASSERT(source_calls == 1);             /* it drained the byte */
+        dm_enable_fd(pfd[0], 0);
+        TEST_ASSERT(write(pfd[1], "y", 1) == 1);
+        reset();
+        add_err(-EINTR, 1);
+        TEST_ASSERT(dm_run(&ctx, &st, &stop, -1) == 0);
+        TEST_ASSERT(source_calls == 1 && read(pfd[0], &b, 1) == 1 && b == 'y');
+        close(pfd[0]);
+        close(pfd[1]);
+    }
 
     printf("dm %s (%d assertions)\n", tests_failed ? "FAIL" : "PASS", tests_run);
     return tests_failed != 0;
