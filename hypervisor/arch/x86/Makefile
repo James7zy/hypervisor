@@ -29,6 +29,7 @@ arch-objs := \
     arch/x86/common/vmexit.o \
     arch/x86/common/vintr.o \
     arch/x86/common/vm_x86.o \
+    arch/x86/common/pci.o \
     arch/x86/guest/x86_boot.o \
     arch/x86/$(X86)/svm.o \
     arch/x86/$(X86)/npt.o \

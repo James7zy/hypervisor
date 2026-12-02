@@ -43,4 +43,10 @@
 #define BOARD_LINUX2_VCPU_PCPU {2, 3}
 #define BOARD_DM_VM_VCPU_PCPU  {4, 5}
 
+/* XL-022 test profile (svm_x86_pt; QEMU q35, edu at slot 4): VM1 gets
+ * the edu device, its INTx on the guest's GSI 16. */
+#ifdef CONFIG_X86_PT_TEST
+#define BOARD_SVM2_PT          { { 0x20U, 16U } }
+#endif
+
 #endif /* BOARD_X86_QEMU_PC_H */

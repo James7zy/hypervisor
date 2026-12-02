@@ -1,0 +1,8 @@
+x86: PCI 0:4.0 1234:11e8 -> VM1
+x86: PCI: 7 devices
+x86:   BAR0 mem 0x
+ +0x100000
+[hv] SVM HVC: done VM0 (x1=0x3)
+[hv] SVM HVC: done VM1 (x1=0x3)
+!passthrough table refused
+!arch init failed

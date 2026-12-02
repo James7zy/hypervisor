@@ -8,6 +8,7 @@
 #include <percpu.h>
 #include <printk.h>
 #include "x86.h"
+#include "pci.h"
 
 /* Built by entry.S, lowest address first. */
 struct x86_frame {
@@ -98,6 +99,8 @@ void cpu_arch_init(void)
     lapic_timer_selftest();
     smp_init();
     x86_virt_cpu_init(0);
+    pci_scan();                           /* XL-022: before any VM is created */
+    printk("x86: PCI: %u devices\n", (unsigned)pci_n_pdevs);
 }
 
 void x86_exception(struct x86_frame *f)
