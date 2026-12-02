@@ -25,6 +25,8 @@ RISC-V 是否在范围内也没有定论。2026-11-30 的多架构审查发现�
    `arch/x86/common`（长模式启动、页表、LAPIC/IOAPIC、ACPI、PIO、16550）+ `arch/x86/svm`
    + `arch/x86/vmx`。现有 `arch/x86/stub` 继续做链接检查，直到 AMD-Core 用真实后端取代它。
    **不引入运行期 ops 表**；只有当同一个 x86 二进制必须同时支持 SVM 和 VMX 时才重新评估。
+   （2026-12-02 HV-053 注：这里的“PIO”指物理 `IN`/`OUT` 访问函数；guest 的端口 I/O 总线在通用层
+   `common/io/mmio.c`，见 ADR-0006 HV-053 修订。）
 6. **guest 平台按架构走各自的标准**：ARM 用 FDT + virtio-mmio + PL011；x86 用 ACPI +
    virtio-pci + PIO + PCI 配置空间（ACRN 模型）。DM 的 virtio 后端只写一份（ADR-0016 第 3 条），
    传输层按架构选。

@@ -35,6 +35,14 @@ destination GPR before ELR is advanced past the instruction.
 > 槽位自己的配置（ADR-0037），设备集合属于槽位。ponytail：`create` 接受别的配置（DM-004）时，在 create / destroy
 > 里重建总线。io_req 的 `type` 按 ACRN 预留 `PORTIO = 0`、`PCICFG = 2`，没有实现（x86 的 PIO 总线随 AMD-Core）。
 
+> **Amended 2026-12-02（HV-053 片 A，[H-255](https://linear.app/jamestam/issue/H-255)）：第二条总线：端口 I/O。**
+> `struct vm.pio` 与 `vm.mmio` 同一个 `struct mmio_bus` 类型、同一张区域表，键是端口号；`common/io/mmio.c` 的
+> 查找 / 分发改为以总线为参数，新增 `pio_bus_register / pio_bus_dispatch`，访问描述沿用 `struct mmio_access`
+> （`addr` 即端口）。放在通用层而不是 `arch/x86/common`：注册者 `dm/vuart.c` 是通用代码，与 ACRN
+> `register_pio_emulation_handler(vm, …)` 同形；ARM 构建也带这条空总线（8 个区域）。生命周期同 MMIO 总线：启动时
+> 为每个槽位注册一次，destroy / create 不清空。只有 x86 的 IOIO 退出分发到它；没人认领的端口与处理函数失败一律
+> 读全 1、写丢弃（ACRN `pio_default_read / write` 对 Service VM 与预启动 VM 的做法），转发给 DM 随 AMD-DM。
+
 ### Data abort → structured access → emulator
 
 ```mermaid
