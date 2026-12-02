@@ -14,7 +14,7 @@ virq 号映射到本架构的中断线、把内存类型映射到本架构的页
 
 1. **调用号**：`HC_NR(module, index) = module << 8 | index`（16 位），通用的分发表、角色检查、
    错误码只用它。陷入编码在 `arch/*/include/arch/hypercall.h`：arm64 = SMCCC vendor 号
-   `0x87000000 | nr`（**线上值不变**）；AMD = `VMMCALL`、Intel = `VMCALL`，调用号放 RAX（各自批次实现）。
+   `0x87000000 | nr`（**线上值不变**）；AMD = `VMMCALL`、Intel = `VMCALL`，调用号放 RAX（各自批次实现；参数寄存器见文末 HV-048 修订）。
 2. **中断**（对齐 ACRN HSM 的 `set_irqline` / `inject_msi`）：
    - 新增 `HC_VM_IRQLINE`（nr `0x0402`）：a1 = vmid，a2 = virq（该 VM 的 virq 号；arm64 上就是
      SPI 号 32..1019，映射由 `vm_arch_virq_route` 决定），a3 = op：0 拉低、1 拉高、2 脉冲。
@@ -88,3 +88,12 @@ flowchart LR
   现在作为未知 HVC 得到 `SMCCC_NOT_SUPPORTED`。没有已发布的号码受影响。
 - AMD/Intel 的陷入入口只需实现“取调用号 → `hypercall_dispatch`”；GSI→vIOAPIC 引脚的映射在
   `vm_arch_virq_route` 里完成。
+
+## HV-048 修订（2026-12-02）
+
+原文只定了 x86 的调用号寄存器，没定参数寄存器；AMD SVM spike（[报告](../reports/2026-12-02-hv048-svm-spike.md)）实现 VMMCALL 退出时
+需要这个选择（VMRUN 只把 RAX / RSP / RIP 放进 VMCB，参数从 hypervisor 保存的寄存器块取）。在这里定下：**调用号 RAX，参数 a1..a5 = RDI、RSI、RDX、R10、R8，返回值 RAX**
+（与 Linux x86-64 系统调用、Xen x86 hypercall 的寄存器一致；AMD 的 VMMCALL 与 Intel 的 VMCALL 相同）。hypercall 入口从保存的寄存器块取参数。
+
+否决：**沿用 ACRN 的 x86 ABI**（R8 = 调用号，RDI / RSI = 参数）。Intel 后端虽主要移植 ACRN，但 ACRN 只有两个参数寄存器，
+而本工程的通用分发按 a1..a5 传参（arm64 的 SMCCC x1..x5）；调用号放 RAX 已在上文定下，移植时改入口取寄存器的几行即可。

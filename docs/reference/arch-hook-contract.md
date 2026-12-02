@@ -13,6 +13,11 @@
 
 **新增钩子的评审问题**：AMD 和 Intel 各自怎么实现？写不出 AMD 一列的钩子不能合入。
 
+**AMD 列的证据（2026-12-02，HV-048 spike）**：在 QEMU TCG（`-cpu qemu64,+svm,+npt`）上实测了 `cpu_arch_init`、`vm_arch_create`、`vcpu_arch_reset`、
+`vcpu_arch_run`（不含 `VMLOAD`/`VMSAVE`）的核心路径，以及 `vcpu_arch_load`（全部刷新的回退）、`vcpu_arch_io_complete`（RIP 前进）、
+`vm_arch_mem_region`（映射与 NPF）、`vm_arch_gpa2hpa`（软件遍历 NPT）的一部分；ADR-0033 flush 的 `EVENTINJ` 路径也跑过。其余是纸面。TCG 没有 NRIPS、VMCB clean、FlushByAsid、DecodeAssists、
+TSC-deadline，这些路径要真机验证。详见 [HV-048 报告](../reports/2026-12-02-hv048-svm-spike.md)。
+
 ## 列说明
 
 - **调用方 / 上下文**：谁调、在哪个 pCPU、中断是否屏蔽。
@@ -42,7 +47,7 @@
 | `vcpu_arch_destroy(v)` | 清掉 vCPU 的 arch 状态，使它能再次复位（ADR-0037） | `vm_reset`、`vm_destroy` | 持 `m->lc_lock`；vCPU 不运行 | 清零 GPR / SP / ELR / SPSR、EL1 状态、FP/SIMD、CNTV / CNTP 影子；vGIC LR 与挂起位在下次全新装载时由 `vgic_init` 重置（通用层把 vCPU 标为未运行）；保留 `vttbr_el2` 与 `spi_lock` | 清 VMCB、AVIC 页 | 不阻断（`VMCLEAR`） |
 | `vm_arch_devices_init()` | 把仿真的平台设备注册到每个 VM 自己的 MMIO 总线（XL-012），启动时一次 | `vm.c`，所有 VM 初始化之后 | 单核阶段 | vGICv3 的 GICD/GICR 区 | vIOAPIC MMIO（`0xFEC00000`）；vLAPIC 走 APIC 页拦截或 AVIC；PIO 设备需要 PIO 总线（x86 公共层） | 不阻断（ACRN `vioapic`、`vlapic`） |
 | `vcpu_arch_reset(v, cfg)` | 把启动 vCPU 置为 `cfg` 的复位/启动状态，并打印启动行（`SVM: launching VMID=…` / `[hv] Linux guest: VMID=…`，SVM 期望文件与 Linux gate 依赖它；XL-003/通用 起读 `cfg->arch`） | `vm_create`（启动时经 `vm_init`）与 `vm_reset`（运行期，片 B 起可达），vCPU0，持 `m->lc_lock` | vCPU 为 OFF | 启动协议寄存器（x0 = `cfg->arch.bootinfo_ipa`）、`HCR_EL2`、`VTTBR`、vtimer/CNTP 影子清零、启动行 | 初始化 VMCB：保存区 CR0/CR4/EFER、RIP = 入口、拦截位、`N_CR3` = NPT 根、ASID；x86 启动协议（`RSI` = boot_params） | 不阻断（ACRN `init_vmcs`） |
-| `vcpu_arch_load(v)` | 把从未运行过的 vCPU 装到本 pCPU 并清掉前一个驻留者的 guest 状态 | `sched.c`，`launched == false` 的切入 | 中断屏蔽；`cur_vcpu` 已指向 `v` | VMPIDR/HCR/VTTBR，`SCTLR_EL1 = 0`，TLB/I-cache 刷新，vGIC 清空，vtimer/CNTP 清零，FP 清零 | 清 VMCB clean 位，`TLB_CONTROL` 刷本 ASID，`VMLOAD` 段状态，FPU 清零 | 不阻断（`VMCLEAR` + `VMPTRLD`，首次 `VMLAUNCH`） |
+| `vcpu_arch_load(v)` | 把从未运行过的 vCPU 装到本 pCPU 并清掉前一个驻留者的 guest 状态 | `sched.c`，`launched == false` 的切入 | 中断屏蔽；`cur_vcpu` 已指向 `v` | VMPIDR/HCR/VTTBR，`SCTLR_EL1 = 0`，TLB/I-cache 刷新，vGIC 清空，vtimer/CNTP 清零，FP 清零 | 清 VMCB clean 位（无 clean 特性时恒为 0），`TLB_CONTROL`：有 FlushByAsid 刷本 ASID（3），否则全部刷新（1）（HV-048：TCG 没有 FlushByAsid），`VMLOAD` 段状态，FPU 清零 | 不阻断（`VMCLEAR` + `VMPTRLD`，首次 `VMLAUNCH`） |
 | `vcpu_arch_run(v)` | 进入 guest；在需要调用方处理的退出时返回 | `sched.c` 调度循环 | 中断屏蔽；`v` 已 load/resume | 保存 `hv_ctx` 后 `eret`；退出经向量表，必要时 `hv_restore` 回到调用方 | `VMRUN` 循环（`VMSAVE`/`VMLOAD` host 状态），`#VMEXIT` 后自然回到 C | 不阻断（`VMLAUNCH`/`VMRESUME`，退出到 host RIP） |
 | `vcpu_arch_put(v)` | 真正切走时保存 `v` 的 arch 状态 | `sched.c`，`v != next` 且 `v` 为 RUNNABLE/BLOCKED_IO | 硬件仍属于 `v`；随后必有 resume/load | vGIC 影子、EL1 寄存器、FP、CNTV（置 IMASK）、CNTP | `VMSAVE`（FS/GS/TR/LDTR/KernelGSBase/STAR…）、XSAVE、vLAPIC timer 截止时间 | 不阻断（XSAVE、VMCS 外的 MSR） |
 | `vcpu_arch_resume(v)` | 已运行过的 vCPU 重新进入本 pCPU：只恢复，不清空 | `sched.c`，`launched == true` 的切入 | 中断屏蔽；`cur_vcpu` 已指向 `v` | 恢复 vtimer/CNTP、VTTBR、EL1、FP、vGIC，排空待投 SGI | `VMLOAD`、XRSTOR、按 vLAPIC 重设 V_IRQ（ADR-0033 flush） | 不阻断（`VMPTRLD` + `VMRESUME`） |
@@ -51,8 +56,8 @@
 | `vcpu_arch_virq_raise(v, virq, flags)` | 在 `v` 的中断控制器里把共享线 `virq` 置为 pending；远端则 kick | `common/irq/virq.c`（vuart、`HC_VM_IRQLINE`、PTDEV），任意 pCPU | 调用前已释放 `virq` 锁与 vuart 锁；不得睡眠 | 置 `spi_pend`，本核 `vgic_flush`，远端 kick 后由目标核 flush 进 LR1–LR3 | 按 RTE 取向量，置 vLAPIC IRR + kick（`flags` 带物理中断时走 AVIC/直通） | 不阻断（vLAPIC IRR；APICv 时 posted-interrupt 描述符） |
 | `vm_arch_ptdev_bind(m, phys, virt, level)` / `vm_arch_ptdev_unbind(m, phys, virt)` | 让物理源 `phys` 投到 `m` 的线 `virt`（配置、按线的目标 vCPU 路由、使能），不能直通则 -1；unbind 静默物理源 | `common/irq/ptdev.c` 的 assign / release，任意 pCPU | 持 `ptdev_lock`；bind 失败则 assign 回滚 | 只收 SPI 32..1019；分发器影子记 `pt_phys[virt]`（供 HW=1 LR 与 IROUTER 改路由）；物理 GICD 组/优先级/ICFGR/IROUTER/使能；unbind = `ICENABLER` + 等 RWP + `ICACTIVER`（已确认但还在 `spi_pend` 里的会被放成软件 LR，不这样就永远 Active） | 编程 IOAPIC RTE（向量、目的、触发方式）并解除屏蔽；unbind 屏蔽 RTE | 不阻断（ACRN `ptirq_intx_pin_remap` / `remove_intx_remapping`） |
 | `vm_arch_ptdev_eoi(m, phys)` | `m` 的 guest 已 EOI 它的直通电平线：让物理源 `phys` 可以再次中断（绑定被释放时**不**调用：由 `vm_arch_ptdev_unbind` 静默物理源，同 ACRN 移除映射时屏蔽引脚） | `common/irq/ptdev.c`（经 `virq_eoi`），任意 pCPU | 不持 `ptdev`/`virq` 锁 | 空：直通线走 HW=1 链接，guest 的 deactivate 已释放物理 SPI，vGIC 也不报这类 EOI | 解除 IOAPIC RTE 屏蔽（AVIC 下同；物理线在投递时被屏蔽） | 不阻断（ACRN `ptirq_intx_ack` → `ioapic_gsi_unmask_irq`） |
-| `vcpu_arch_io_complete(v, value)` | 消费已完成的 io_req：读写回结果、跳过触发指令 | `hypercall.c` 的 `HC_IO_REQ_DONE`，Service VM 的 pCPU | `v` 为 BLOCKED_IO 且不在运行；之后 `sched_wake_io` | 读则写 `x[rt]`（rt = 31 丢弃），`ELR += 4` | 读则写解码出的 GPR；`RIP = nRIP`（DecodeAssists 的 next-RIP） | 不阻断（VM-exit instruction length） |
-| `vm_arch_mem_region(m, op, ipa, pa, len, prot)` | 改目标 VM 的二级映射（map/unmap/protect，4 KB，原子）；`prot` 是中性的 `VM_MEM_*`（R/W/X + WB/DEVICE/WC，`<vm_mem.h>`，ADR-0034），UNMAP 为 0 | `hypercall.c` 的 `HC_VM_MEM_REGION`（通用层逐页调用 MAP） | 目标已暂停且 quiesced；arch 内部持全局页表锁 | `s2_attr_from_prot`：R/W → S2AP，缺 X → XN，WB/DEVICE/WC → Normal-WB / Device-nGnRE（恒 XN）/ Normal-NC（`HCR_EL2.FWB = 0`）；不做缓存维护（降为不可缓存前由调用方 clean+invalidate，ADR-0034）；Stage-2 编辑 + VMID 广播 TLBI | NPT 编辑（R/W/NX + PAT 选 WB/UC/WC）；下次 `VMRUN` 前用 `TLB_CONTROL` 刷该 ASID | 不阻断（EPT 编辑：R/W/X + EPT memory type + `INVEPT`） |
+| `vcpu_arch_io_complete(v, value)` | 消费已完成的 io_req：读写回结果、跳过触发指令 | `hypercall.c` 的 `HC_IO_REQ_DONE`，Service VM 的 pCPU | `v` 为 BLOCKED_IO 且不在运行；之后 `sched_wake_io` | 读则写 `x[rt]`（rt = 31 丢弃），`ELR += 4` | 读则写解码出的 GPR；RIP：有 NRIPS 用 `nRIP`，否则自己解码指令长度（NPF / MMIO 退出即使有 NRIPS 也不可靠给 nRIP，需要 ACRN `instr_emul` 式解码器；HV-048：TCG 没有 NRIPS） | 不阻断（VM-exit instruction length） |
+| `vm_arch_mem_region(m, op, ipa, pa, len, prot)` | 改目标 VM 的二级映射（map/unmap/protect，4 KB，原子）；`prot` 是中性的 `VM_MEM_*`（R/W/X + WB/DEVICE/WC，`<vm_mem.h>`，ADR-0034），UNMAP 为 0 | `hypercall.c` 的 `HC_VM_MEM_REGION`（通用层逐页调用 MAP） | 目标已暂停且 quiesced；arch 内部持全局页表锁 | `s2_attr_from_prot`：R/W → S2AP，缺 X → XN，WB/DEVICE/WC → Normal-WB / Device-nGnRE（恒 XN）/ Normal-NC（`HCR_EL2.FWB = 0`）；不做缓存维护（降为不可缓存前由调用方 clean+invalidate，ADR-0034）；Stage-2 编辑 + VMID 广播 TLBI | NPT 编辑（R/W/NX + PAT 选 WB/UC/WC；每级 U = 1）；下次 `VMRUN` 前用 `TLB_CONTROL` 刷该 ASID，无 FlushByAsid 时全部刷新或换新 ASID | 不阻断（EPT 编辑：R/W/X + EPT memory type + `INVEPT`） |
 | `vm_arch_gpa2hpa(m, gpa, &pa)` | 只读地翻译目标 VM 的 GPA | `hypercall.c`（`HC_VM_GPA2HPA`、MEM_REGION 逐页翻译） | 目标可在运行（表只在暂停时改） | Stage-2 遍历 | NPT 遍历 | 不阻断（EPT 遍历） |
 
 ## 维护规则

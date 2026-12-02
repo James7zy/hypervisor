@@ -1027,6 +1027,19 @@ hsm-clean:
 
 test: check-arch-boundary test-x86-stub check-offsets check-offsets-target test-qemu test-qemu-vtimer test-qemu-traps test-qemu-mmio-isv0 test-qemu-mmio-isv0-mmu test-qemu-mmio-isv0-vm1 test-qemu-psci test-qemu-dual test-qemu-shell test-qemu-vspi test-qemu-irqinj test-qemu-ctxsw test-qemu-preempt test-qemu-xvm test-qemu-xvm2 test-qemu-hcall test-qemu-ioreq test-qemu-mmio-fwd test-qemu-pause-confirm test-qemu-pause-confirm-xvm2 test-qemu-hcall-xvm2 test-qemu-lifecycle test-qemu-lifecycle-xvm2 test-qemu-pause-smp test-qemu-pause-timer test-qemu-pause-dual test-qemu-pause-fault test-qemu-s2fault test-qemu-serror test-qemu-s2bounds test-qemu-s2perm
 
+# HV-048: the AMD SVM/NPT feasibility spike (spikes/svm/). Not hypervisor
+# code and not in `test`: builds a standalone program and runs it once on
+# QEMU's TCG with SVM + NPT (spikes/svm/run.sh checks the exit code).
+SPIKE_SVM_DIR := build/spike-svm
+.PHONY: spike-svm
+spike-svm:
+	@mkdir -p $(SPIKE_SVM_DIR)
+	$(CROSS_COMPILE_x86)gcc -O2 -fno-pie -no-pie -fno-stack-protector -mgeneral-regs-only \
+	    -mno-red-zone -ffreestanding -nostdlib -static -Wall -Wextra -Werror \
+	    -T spikes/svm/linker.ld -o $(SPIKE_SVM_DIR)/svm.elf spikes/svm/boot.S spikes/svm/svm.c
+	$(CROSS_COMPILE_x86)objcopy -O elf32-i386 $(SPIKE_SVM_DIR)/svm.elf $(SPIKE_SVM_DIR)/svm32.elf
+	sh spikes/svm/run.sh $(SPIKE_SVM_DIR)/svm32.elf
+
 # Linux gate (slice D): two real Linux VMs on the 2x2-on-2 shared-pCPU
 # topology in one command. The Image and the initramfs are BUILD PRODUCTS
 # (steps: docs/devlog/2026-11-06-linux-gate-rebuild.md) and their sha256 is
