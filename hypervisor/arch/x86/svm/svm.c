@@ -20,6 +20,7 @@
 #include "../common/x86.h"
 #include "../common/instr_emul.h"
 #include "../common/guest_fetch.h"
+#include "../common/vlapic.h"
 #ifdef CONFIG_X86_MMIO_TESTDEV
 #include "mmio_testdev.h"
 #endif
@@ -48,12 +49,20 @@
 #define EV_ERRCODE (1ULL << 11)
 #define EV_EXCEPT  (3ULL << 8)
 
+#define INTERCEPT3_VINTR (1U << 4)
+#define V_TPR      0xFULL
+#define V_IRQ      (1ULL << 8)
+#define V_PRIO     (0xFULL << 16)
+#define V_IGN_TPR  (1ULL << 20)
+#define RFLAGS_IF  (1ULL << 9)
+
 #define PG 4096U
 typedef u8 page_t[PG] __attribute__((aligned(PG)));
 
 void svm_run(u64 vmcb_pa, struct arch_regs *r, u64 host_save_pa);
 
 static page_t vmcb[NR_VMS][VCPUS_PER_VM];
+static struct x86_vlapic vlapic[NR_VMS][VCPUS_PER_VM];
 static page_t hsave[NR_CPUS], host_save[NR_CPUS];
 static u8 msrpm[2 * PG] __attribute__((aligned(PG)));
 static u8 iopm[3 * PG] __attribute__((aligned(PG)));
@@ -143,7 +152,9 @@ int vm_arch_create(struct vm *m)
     u64 *root = NULL;
     int rc = -1;
 
-    if (cfg->arch.vmid == 0U || cfg->arch.vmid >= n_asids)
+    /* RAM over the APIC page would turn its accesses into memory. */
+    if (cfg->arch.vmid == 0U || cfg->arch.vmid >= n_asids ||
+        (cfg->mem_size != 0U && vlapic_overlaps(cfg->mem_base, cfg->mem_size)))
         return -1;
     /* A shared ASID would let one VM hit the other's translations. */
     for (u32 i = 0; i < (u32)NR_VMS; i++)
@@ -201,7 +212,9 @@ int vm_arch_mem_region(struct vm *m, u32 op, u64 ipa, u64 pa, u64 len, u32 prot)
     bool flush = false;
     int rc;
 
-    if (attr == NPT_ATTR_INVALID || op > HC_MEM_OP_PROTECT)
+    /* The APIC page must keep faulting, or its accesses would reach RAM. */
+    if (attr == NPT_ATTR_INVALID || op > HC_MEM_OP_PROTECT ||
+        (op != HC_MEM_OP_UNMAP && vlapic_overlaps(ipa, len)))
         return VM_MEM_EINVAL;
     spin_lock(&npt_lock);
     u64 *root = (u64 *)(uintptr_t)m->arch.npt_root;
@@ -285,6 +298,7 @@ void vcpu_arch_reset(struct vcpu *v, const struct vm_config *cfg)
 
     __builtin_memset(&v->regs, 0, sizeof(v->regs));
     v->regs.gpr[X86_RSI] = cfg->arch.bootinfo_ipa;
+    vlapic_reset(&vlapic[v->owner->id][v->vcpu_idx], v->vcpu_idx);
     __builtin_memset(v->arch.fx, 0, sizeof(v->arch.fx));
     *(u16 *)&v->arch.fx[0] = 0x037F;                    /* FCW */
     *(u32 *)&v->arch.fx[24] = 0x1F80;                   /* MXCSR */
@@ -295,6 +309,7 @@ void vcpu_arch_destroy(struct vcpu *v)
 {
     if (v->arch.vmcb != NULL)
         __builtin_memset(v->arch.vmcb, 0, PG);
+    __builtin_memset(&vlapic[v->owner->id][v->vcpu_idx], 0, sizeof(struct x86_vlapic));
     __builtin_memset(&v->regs, 0, sizeof(v->regs));
     __builtin_memset(v->arch.fx, 0, sizeof(v->arch.fx));
 }
@@ -312,14 +327,25 @@ void vcpu_arch_resume(struct vcpu *v) { fx_load(v); }
 void vcpu_arch_put(struct vcpu *v)    { fx_save(v); }
 void vcpu_arch_block(struct vcpu *v)  { fx_save(v); }
 
+/* ponytail: overwrites EVENTINJ, so a #DB / #AC raised while delivering an
+ * event drops the event re-injected from EXITINTINFO (an interrupt then
+ * stays in service with no handler run). Queue both as KVM does if a guest
+ * ever meets it; nothing else injects. */
 static void inject(u8 *vb, u64 vector, bool errcode)
 {
     V64(vb, VMCB_EVENTINJ) = vector | EV_EXCEPT | EV_VALID | (errcode ? EV_ERRCODE : 0U);
 }
 
+/* Past an emulated instruction: an STI / MOV SS shadow ends with it. */
+static void rip_to(u8 *vb, u64 rip)
+{
+    V64(vb, VMCB_RIP) = rip;
+    V64(vb, VMCB_INT_STATE) &= ~1ULL;
+}
+
 static void skip(u8 *vb, u64 len)
 {
-    V64(vb, VMCB_RIP) = nrips ? V64(vb, VMCB_NRIP) : V64(vb, VMCB_RIP) + len;
+    rip_to(vb, nrips ? V64(vb, VMCB_NRIP) : V64(vb, VMCB_RIP) + len);
 }
 
 /* Stop only this vCPU (as arm64's park_current_vcpu): the pCPU keeps
@@ -429,11 +455,16 @@ static void do_vmmcall(struct vcpu *v, u8 *vb)
     g[X86_RDI] = ret;
 }
 
-/* HLT: yield to a queued sibling, else block (no wake source until
- * HV-042/AMD gives x86 virtual interrupts). */
+/* HLT: an interrupt the guest can take ends it at once; else yield to a
+ * queued sibling, else block. ponytail: only a self-IPI raises an
+ * interrupt (B1), so a blocked vCPU has no wake source yet; HV-042/AMD C
+ * and B2 add one with the ordering their spec fixes. */
 static void do_hlt(struct vcpu *v, u8 *vb)
 {
     skip(vb, 1);
+    if ((V64(vb, VMCB_RFLAGS) & RFLAGS_IF) != 0U &&
+        vlapic_pending(&vlapic[v->owner->id][v->vcpu_idx]) >= 0)
+        return;
     if (!sched_queue_empty(current_vcpu_id())) {
         if (vcpu_state_step(&v->state, VCPU_EV_YIELD) == 0)
             sched_yield_cur();
@@ -477,7 +508,7 @@ static void do_ioio(struct vcpu *v, u8 *vb)
     if (!acc.is_write)                                  /* a 4-byte IN zero-extends into RAX */
         V64(vb, VMCB_RAX) = acc.size == 4U ? acc.data & mask
                                            : (rax & ~mask) | (acc.data & mask);
-    V64(vb, VMCB_RIP) = V64(vb, VMCB_EXITINFO2);
+    rip_to(vb, V64(vb, VMCB_EXITINFO2));
 }
 
 /*
@@ -552,10 +583,9 @@ static void gpr_out(struct vcpu *v, u8 *vb)
     V64(vb, VMCB_RSP) = v->regs.gpr[X86_RSP];
 }
 
-/* ponytail: every failure stops the vCPU where ACRN injects #PF / #UD, RIP
- * + length does not wrap in 16 / 32-bit code, and the interrupt shadow is
- * not cleared after an emulated instruction; do them when HV-054's Linux
- * meets one ("SVM MMIO: ..." lines). */
+/* ponytail: every failure stops the vCPU where ACRN injects #PF / #UD, and
+ * RIP + length does not wrap in 16 / 32-bit code; do them when HV-054's
+ * Linux meets one ("SVM MMIO: ..." lines). */
 static void mmio_park(struct vcpu *v, u8 *vb, const char *why)
 {
     printk("[hv] SVM MMIO: VM%u gpa=0x%lx rip=0x%lx vcpu=%u: %s, vCPU parked\n",
@@ -578,11 +608,53 @@ static int mmio_finish(struct vcpu *v, u8 *vb, u64 value)
         gpr_out(v, vb);
     }
     if (!p->repeat)
-        V64(vb, VMCB_RIP) += p->insn.len;
+        rip_to(vb, V64(vb, VMCB_RIP) + p->insn.len);
     return 0;
 }
 
-/* No emulated platform device yet (vIOAPIC / vLAPIC come with HV-042/AMD). */
+/* The vCPU's own xAPIC page: register access, and a self-IPI it sends. */
+static void apic_access(struct vcpu *v, struct mmio_access *a)
+{
+    struct x86_vlapic *l = &vlapic[v->owner->id][v->vcpu_idx];
+    u32 off = (u32)(a->addr - VLAPIC_GPA);
+
+    if (!a->is_write) {
+        a->data = vlapic_read(l, off, a->size);
+        return;
+    }
+    int vec = vlapic_write(l, off, a->size, (u32)a->data);
+
+    if (vec >= 0)
+        (void)vlapic_accept(l, (u32)vec);
+}
+
+/* Before entry: an interrupt the guest can take now goes in EVENTINJ; one
+ * it cannot take yet opens the interrupt window -- V_IRQ with the VINTR
+ * intercept, so the virtual interrupt itself is never delivered: the
+ * window exit brings the guest back here to inject (KVM without AVIC).
+ * Guest GIF is always 1 (CLGI / STGI raise #UD). V_TPR mirrors TPR, as
+ * CR8 writes land there. */
+static void irq_flush(struct vcpu *v, u8 *vb)
+{
+    struct x86_vlapic *l = &vlapic[v->owner->id][v->vcpu_idx];
+    u64 vi = (V64(vb, VMCB_VINTR) & ~(V_TPR | V_IRQ | V_PRIO | V_IGN_TPR)) | (l->tpr >> 4);
+    bool window;
+    int vec = vlapic_flush(l, (V64(vb, VMCB_RFLAGS) & RFLAGS_IF) != 0U,
+                           (V64(vb, VMCB_INT_STATE) & 1U) != 0U,
+                           (V64(vb, VMCB_EVENTINJ) & EV_VALID) != 0U, &window);
+
+    if (vec >= 0)
+        V64(vb, VMCB_EVENTINJ) = (u64)vec | EV_VALID;   /* type 0: INTR */
+    if (window) {
+        vi |= V_IRQ | V_PRIO | V_IGN_TPR;
+        V32(vb, VMCB_INTERCEPT3) |= INTERCEPT3_VINTR;
+    } else {
+        V32(vb, VMCB_INTERCEPT3) &= ~INTERCEPT3_VINTR;
+    }
+    V64(vb, VMCB_VINTR) = vi;
+}
+
+/* No emulated platform device but the vLAPIC yet (vIOAPIC: HV-042/AMD D). */
 void vm_arch_devices_init(void)
 {
 #ifdef CONFIG_X86_MMIO_TESTDEV
@@ -640,7 +712,9 @@ static void do_mmio(struct vcpu *v, u8 *vb, u64 gpa, u64 info)
             return;
         }
     }
-    if (mmio_bus_dispatch(v->owner, &acc) != 0) {
+    if (vlapic_overlaps(gpa, 1))
+        apic_access(v, &acc);
+    else if (mmio_bus_dispatch(v->owner, &acc) != 0) {
         mmio_park(v, vb, "device failed");
         return;
     }
@@ -656,8 +730,19 @@ void vcpu_arch_run(struct vcpu *v)
 {
     u8 *vb = v->arch.vmcb;
 
+    irq_flush(v, vb);
     svm_run(pa(vb), &v->regs, pa(host_save[current_vcpu_id()]));
     V8(vb, VMCB_TLB_CONTROL) = 0;
+    /* A CR8 write changed V_TPR (TPR[3:0] is lost, as with CR8 itself; a
+     * write of the same class keeps them). ponytail: lowering TPR by CR8
+     * does not exit, so an interrupt it unblocks waits for the next exit (a
+     * quantum at most); if a guest relies on it, open the window with
+     * V_IGN_TPR = 0 and V_INTR_PRIO = the blocked class while TPR is all
+     * that blocks it (the ADR-0033 form), or intercept CR8 writes. */
+    struct x86_vlapic *lap = &vlapic[v->owner->id][v->vcpu_idx];
+
+    if ((V64(vb, VMCB_VINTR) & V_TPR) != lap->tpr >> 4)
+        lap->tpr = (u32)(V64(vb, VMCB_VINTR) & V_TPR) << 4;
     /* An event being delivered when the exit came is in EXITINTINFO:
      * deliver it again -- interrupts, NMIs and hardware exceptions. INTn,
      * #BP and #OF are not: RIP is still at their instruction, which
@@ -676,6 +761,9 @@ void vcpu_arch_run(struct vcpu *v)
     case SVM_EXIT_INTR:
         /* The physical interrupt is still pending: take it here. */
         __asm__ volatile("sti; nop; cli" ::: "memory");
+        break;
+    case SVM_EXIT_VINTR:
+        /* The window opened: irq_flush injects at the next entry. */
         break;
     case SVM_EXIT_NMI:
         /* Already delivered to the host at STGI: vector 2, which
@@ -723,7 +811,8 @@ void vcpu_arch_run(struct vcpu *v)
          * instruction, not the access (a stack or IDT on a device GPA). */
         if ((V64(vb, VMCB_EXITINFO1) & (PF_P | PF_ID | PF_FINAL)) == PF_FINAL &&
             (V64(vb, VMCB_EXITINTINFO) & EV_VALID) == 0U &&
-            mmio_bus_has(v->owner, V64(vb, VMCB_EXITINFO2))) {
+            (vlapic_overlaps(V64(vb, VMCB_EXITINFO2), 1) ||
+             mmio_bus_has(v->owner, V64(vb, VMCB_EXITINFO2)))) {
             do_mmio(v, vb, V64(vb, VMCB_EXITINFO2), V64(vb, VMCB_EXITINFO1));
             break;
         }

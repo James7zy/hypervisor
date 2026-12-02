@@ -16,7 +16,9 @@
 #define VMCB_MSRPM_PA     0x048U
 #define VMCB_ASID         0x058U
 #define VMCB_TLB_CONTROL  0x05CU
-#define VMCB_VINTR        0x060U   /* bit 24: V_INTR_MASKING */
+#define VMCB_VINTR        0x060U   /* V_TPR 3:0, V_IRQ 8, V_INTR_PRIO 19:16,
+                                      V_IGN_TPR 20, V_INTR_MASKING 24 */
+#define VMCB_INT_STATE    0x068U   /* bit 0: interrupt shadow */
 #define VMCB_EXITCODE     0x070U
 #define VMCB_EXITINFO1    0x078U
 #define VMCB_EXITINFO2    0x080U
@@ -54,6 +56,7 @@
 /* Exit codes */
 #define SVM_EXIT_EXC(v)   (0x040U + (v))
 #define SVM_EXIT_INTR     0x060U
+#define SVM_EXIT_VINTR    0x064U
 #define SVM_EXIT_NMI      0x061U
 #define SVM_EXIT_CPUID    0x072U
 #define SVM_EXIT_HLT      0x078U
