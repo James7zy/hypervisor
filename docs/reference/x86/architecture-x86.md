@@ -320,7 +320,7 @@ sequenceDiagram
 > 的解码分流过来）；注入只用 `EVENTINJ`，guest 不能接收时用 `V_IRQ` + VINTR 拦截当中断窗口（ADR-0033 B1 修订）。目前只有自 IPI；
 > 片 C：LAPIC 定时器（一次性 / 周期 / TSC-deadline）挂在 vCPU 亲和 pCPU 的 `hv_timer` 队列上，虚拟时钟取 TSC 频率，到期回调置 IRR 并唤醒 HLT
 > 中的 vCPU（ADR-0041 C 修订）。片 B2：x2APIC（`IA32_APIC_BASE` 的 EXTD、MSR 0x800–0x8FF 复用同一寄存器模型）、ICR 按物理 / 逻辑 /
-> 简写目标给同一 VM 的 vCPU 发固定 IPI（`send_ipi`：BLOCKED 且可唤醒才唤醒、RUNNING 才 kick；`do_hlt` 在 BLOCK 后再查）。INIT / SIPI
+> 简写目标给同一 VM 的 vCPU 发固定 IPI（XL-021 起是 `common/vintr.c` 的 `deliver_ipi`：BLOCKED 且可唤醒才唤醒、RUNNING 才 kick；`common/vmexit.c` 的 `x86_exit_hlt` 在 BLOCK 后再查）。INIT / SIPI
 > （AP 启动）由 HV-054 L2 实现（§6），跨 vCPU 投递从那时起在 SMP Linux 下运行。片 D：每 VM 一个 vIOAPIC（`arch/x86/common/vioapic.c`，
 > 82093AA 版本 0x11、24 引脚，挂 VM 的 MMIO 总线 `0xFEC00000`）实现 ADR-0033 的 `vm_arch_virq_route` / `vcpu_arch_virq_raise`：RTE 变成
 > 与 IPI 同一种消息走 `deliver_ipi`；电平线靠 vLAPIC 的 TMR 与 EOI 广播回 `virq_eoi`。vUART 的线 4 由此可认领。
@@ -350,7 +350,7 @@ FADT 的复位寄存器指向 0xCF9。精简模式让 Linux 不找 PIT / 8259；
 ACPI 设备给出（与 ARM 上 guest DTB 描述 PL011 的中断同一个角色）。设计与取舍：
 [HV-054 spec](../../superpowers/specs/2026-12-02-hv054-x86-linux-design.md)，平台约定见 [ADR-0042](../../adr/0042-x86-guest-platform-description.md)。
 
-guest 复位（L3）：命令行带 `reboot=acpi`，Linux 重启时写 0xCF9。`svm.c` 的 `reset_port` 调用通用的 `vm_guest_stop`，整个 VM 停下并投递 lifeline 事件，与 arm64 的 PSCI SYSTEM_RESET 走同一个函数；不重建。
+guest 复位（L3）：命令行带 `reboot=acpi`，Linux 重启时写 0xCF9。`common/vm_x86.c` 的 `reset_port` 调用通用的 `vm_guest_stop`，整个 VM 停下并投递 lifeline 事件，与 arm64 的 PSCI SYSTEM_RESET 走同一个函数；不重建。
 
 控制台输入：COM1 的中断没有路由，`uart_rx_irq_enable` 在 pCPU0 上武装一个 10 ms 的 `hv_timer` 轮询它，不论 pCPU0 当时有没有 vCPU 在跑。
 
@@ -362,11 +362,11 @@ io_req 共享页（DM-004/AMD）：`vm_arch_create` 把每个 VM 的 io_req 页�
 
 DM 拉起 x86 guest（DM-002/AMD）：`make dm-x86` 用 `devicemodel/arch/x86/launch.c` 替换 arm64 的装载代码；它把 bzImage 和 initramfs 读进 DM 的 RAM，再调用 hypervisor 的 `x86_boot_build`（原文件编进 DM），写好 `boot_params`、命令行、ACPI 和 e820。VM2 从 `BOARD_DM_VM_ENTRY`（16 MB）进入，RSI 指向 `boot_params`；初始寄存器由 `vcpu_arch_reset` 按配置设置，不经过 hypercall。`launch_boot` 的循环（创建、装载、启动、复位后重新装载、销毁）与 arm64 共用（[DM-002/AMD spec](../../superpowers/specs/2026-12-02-dm002amd-x86-bzimage-load-design.md)）。
 
-x86 guest 的 ACPI（DM-014/AMD）：`x86_boot_build` 给每个 Linux VM 的 DSDT 写 `\_S5`，给 FADT 写睡眠寄存器（端口 0x600 / 0x601）。`svm.c` 的 `sleep_port` 把 `SLP_TYP` 5 的写变成 `vm_guest_stop(GUEST_OFF)`，与 0xCF9 变成 GUEST_RESET 对称。DM 的 VM2 另有 `\_SB.PCI0`，`_CRS` 写出 DM-004/AMD 的 PCI 洞（[DM-014/AMD spec](../../superpowers/specs/2026-12-02-dm014amd-x86-acpi-design.md)）。PCI0 的 `_PRT` 把每个插槽的 INTA–INTD 轮转到 GSI 16–19，也就是 vIOAPIC 的同号引脚；表由 `x86_boot_intx_gsi` 生成；DM-006/AMD 的设备按同一轮转拉线。DM 的 `pci_intx_gsi` 是它的副本，`x86_guest_layout_test` 逐个 slot、逐个 pin 对照两者（[DM-005/AMD spec](../../superpowers/specs/2026-12-02-dm005amd-x86-intx-routing-design.md)）。
+x86 guest 的 ACPI（DM-014/AMD）：`x86_boot_build` 给每个 Linux VM 的 DSDT 写 `\_S5`，给 FADT 写睡眠寄存器（端口 0x600 / 0x601）。`common/vm_x86.c` 的 `sleep_port` 把 `SLP_TYP` 5 的写变成 `vm_guest_stop(GUEST_OFF)`，与 0xCF9 变成 GUEST_RESET 对称。DM 的 VM2 另有 `\_SB.PCI0`，`_CRS` 写出 DM-004/AMD 的 PCI 洞（[DM-014/AMD spec](../../superpowers/specs/2026-12-02-dm014amd-x86-acpi-design.md)）。PCI0 的 `_PRT` 把每个插槽的 INTA–INTD 轮转到 GSI 16–19，也就是 vIOAPIC 的同号引脚；表由 `x86_boot_intx_gsi` 生成；DM-006/AMD 的设备按同一轮转拉线。DM 的 `pci_intx_gsi` 是它的副本，`x86_guest_layout_test` 逐个 slot、逐个 pin 对照两者（[DM-005/AMD spec](../../superpowers/specs/2026-12-02-dm005amd-x86-intx-routing-design.md)）。
 
-端口 I/O 转发与 PCI 配置机制 #1（DM-012/AMD）：只有 DM 拉起的 VM（`VM_LOAD_POST_LAUNCHED`）才转发，而且只转发 hypervisor 不认领的 CF8–CFF。转发由厂商中立的 `arch/x86/common/io_fwd.c` 完成：发布 `ACRN_IOREQ_TYPE_PORTIO` 的 io_req，vCPU 进入 `BLOCKED_IO`，再发 upcall。`svm.c` 只做与 VMCB 有关的部分：EXITINFO 解码、移动 RIP、写 RAX。将来的 VMX 后端调用同样三个函数，只是换成 exit qualification 和 GPR 帧里的 RAX。HSM ABI 升到 1.3：`hv_hsm_io_req` 带上 `type`。DM 按 `type` 把请求分派给端口表（`inout.c`，ACRN 接口）或 MMIO 表；x86 的 `pci_conf1.c` 把 CF8/CFC 接到 PCI 核心，hostbridge 在 00:00.0。VM2 的默认命令行因此去掉了 `pci=off`。其余未认领端口（PIT、CMOS……）仍由 hypervisor 当空总线处理：VM2 开机时 Linux 会轮询 PIT 约 14 万次，全部转发会让开机慢 22 s（[DM-012/AMD spec](../../superpowers/specs/2026-12-02-dm012amd-x86-pci-conf1-design.md)）。svm.c 里其余厂商中立的逻辑由 XL-021 下沉。
+端口 I/O 转发与 PCI 配置机制 #1（DM-012/AMD）：只有 DM 拉起的 VM（`VM_LOAD_POST_LAUNCHED`）才转发，而且只转发 hypervisor 不认领的 CF8–CFF。转发由厂商中立的 `arch/x86/common/io_fwd.c` 完成：发布 `ACRN_IOREQ_TYPE_PORTIO` 的 io_req，vCPU 进入 `BLOCKED_IO`，再发 upcall。XL-021 之后，`svm.c` 只解码 EXITINFO、拒绝串操作并移动 RIP，然后调用 `common/vmexit.c` 的 `x86_exit_pio`；分发、转发和写 RAX 都在 common。VMX 后端改从 exit qualification 解码，调用同一个函数。HSM ABI 升到 1.3：`hv_hsm_io_req` 带上 `type`。DM 按 `type` 把请求分派给端口表（`inout.c`，ACRN 接口）或 MMIO 表；x86 的 `pci_conf1.c` 把 CF8/CFC 接到 PCI 核心，hostbridge 在 00:00.0。VM2 的默认命令行因此去掉了 `pci=off`。其余未认领端口（PIT、CMOS……）仍由 hypervisor 当空总线处理：VM2 开机时 Linux 会轮询 PIT 约 14 万次，全部转发会让开机慢 22 s（[DM-012/AMD spec](../../superpowers/specs/2026-12-02-dm012amd-x86-pci-conf1-design.md)）。svm.c 里其余厂商中立的逻辑已由 XL-021 下沉，见 §8.1。
 
-virtio-pci（DM-006/AMD）：DM 拉起的 VM 访问一个不在本地总线上、也不属于 vLAPIC 的 GPA 时，`io_fwd.c` 的 `x86_mmio_forward` 把它作为 `ACRN_IOREQ_TYPE_MMIO` 的 io_req 转发给 DM。它和端口转发共用同一套阻塞与撤回逻辑；`svm.c` 只负责 NPF 的判断，以及 store 对寄存器的副作用。
+virtio-pci（DM-006/AMD）：DM 拉起的 VM 访问一个不在本地总线上、也不属于 vLAPIC 的 GPA 时，`io_fwd.c` 的 `x86_mmio_forward` 把它作为 `ACRN_IOREQ_TYPE_MMIO` 的 io_req 转发给 DM。它和端口转发共用同一套阻塞与撤回逻辑。XL-021 之后，`svm.c` 只判断 NPF 的错误码；归属判断（`x86_mmio_claims`）、解码、store 对寄存器的副作用和完成都在 `common/vmexit.c`。
 
 DM 侧分三部分：
 - 后端（console、blk、net）通过传输接缝 `virtio_attach` 注册，每个架构只链接一个传输层：arm64 是 virtio-mmio，x86 是 `hw/virtio_pci.c`。
@@ -467,8 +467,106 @@ flowchart TD
 ```
 
 `handle_exit` 与 PSCI 没有搬到 common；中性电源状态机属于 M11 后续工作。
+（这张图画的是 arm64 落地时的状态；x86 的后端分层见 §8.1。）
 调度器（M11）和用户态 virtio 后端（M14）也不是当前已有模块。检查脚本能阻止源码 /
 头文件越界，不能证明不同架构的语义契约完全一致。
+
+### 8.1 x86 厂商接缝（XL-021）
+
+ADR-0032 规定在编译期用 `X86=svm|vmx` 选一个后端，不设运行期 ops 表。`arch/x86/common` 是厂商中立层：一次 exit 对 guest 意味着什么，都在这里处理，guest 状态只经 `common/vendor.h` 的访问函数读写。后端只负责以下几样：
+- 控制块（VMCB / VMCS）；
+- 二级页表（NPT / EPT）；
+- 标签（ASID / VPID）；
+- 进入 guest（VMRUN / VMLAUNCH）；
+- 退出码解码；
+- 进入前的中断注入窗口。
+
+`make check-arch-boundary` 检查 `arch/x86/common` 不 include `svm/`、`vmx/` 的头文件，也不出现 `VMCB_*` / `VMCS_*`。`x86_vmexit_test` 把 `vmexit.c` 链接到一个用普通变量实现的假后端上，说明 `vmexit.c` 不依赖 SVM；`vintr.c` 和 `vm_x86.c` 只靠上面的检查规则把关。
+
+```mermaid
+classDiagram
+    direction LR
+    class vendor_h["common/vendor.h（接缝）"] {
+        后端提供：x86_guest_rip / set_rip / skip
+        x86_guest_rax / rsp / rflags / cpl
+        x86_guest_ctl / set_efer / pat / set_pat
+        x86_guest_inject / x86_guest_sipi
+        x86_virt_name
+        common 提供：x86_exit_* / x86_mmio_claims
+        x86_vlapic / x86_irq_wakeable
+        x86_vcpu_reset / x86_vcpu_destroy / x86_vm_boot_prepare
+    }
+    class vmexit_c["common/vmexit.c"] {
+        CPUID、MSR、hypercall、HLT
+        端口 I/O、MMIO 解码与完成
+        vcpu_arch_io_complete
+    }
+    class vintr_c["common/vintr.c"] {
+        vLAPIC、vIOAPIC 实例与锁
+        LAPIC timer、IPI、SIPI
+        vm_arch_virq_route / vcpu_arch_virq_raise
+    }
+    class vm_x86_c["common/vm_x86.c"] {
+        静态 Linux VM 的启动布局
+        0xCF9 复位端口、S5 睡眠端口
+        vm_arch_devices_init
+    }
+    class svm_c["svm/svm.c（AMD）"] {
+        VMCB、NPT、ASID、VMRUN
+        EXITCODE / EXITINFO 解码
+        EVENTINJ、V_IRQ 窗口、V_TPR
+    }
+    class vmx_c["vmx/（Intel，未实现）"] {
+        VMCS、EPT、VPID、VMLAUNCH
+        exit reason / qualification 解码
+        中断窗口 exiting、TPR shadow
+    }
+    vmexit_c ..> vendor_h : 只经访问函数
+    vintr_c ..> vendor_h
+    vm_x86_c ..> vendor_h
+    svm_c ..|> vendor_h : 实现后端一半
+    vmx_c ..|> vendor_h : 将来实现
+    svm_c --> vmexit_c : 解码后调用 x86_exit_*
+    vmx_c --> vmexit_c
+```
+
+**接缝表：后端要提供的符号**（Intel 列写的是移植时对照的 ACRN 文件，都在 `hypervisor/arch/x86/` 下）
+
+| 符号 | 作用 | AMD（`svm/svm.c`） | Intel（移植 ACRN） |
+|---|---|---|---|
+| `x86_virt_name` | 日志前缀，gate 按它匹配 | `"SVM"` | `"VMX"` |
+| `x86_guest_rip` / `x86_guest_set_rip` | 读写 RIP；设新 RIP 时结束 STI / MOV SS 阴影 | VMCB RIP，清 INT_STATE bit 0 | `guest/vcpu.c` `vcpu_get_rip` / `vcpu_set_rip`；阴影在 VMCS 的 guest interruptibility state |
+| `x86_guest_skip` | 跳过刚退出的指令 | NRIPS 时取 NRIP，否则加 `len` | `guest/vcpu.c` 从 `VMX_EXIT_INSTR_LEN` 取长度，忽略 `len` |
+| `x86_guest_rax` / `set_rax`、`x86_guest_rsp` / `set_rsp` | RAX、RSP 不在 `v->regs` 里 | VMCB RAX / RSP | RAX 在 GPR 帧里（`guest/vcpu.c` `vcpu_get_gpreg`）；RSP 是 VMCS `GUEST_RSP`（`vcpu_get_rsp`） |
+| `x86_guest_rflags` | IF 判断、指令模拟；未复位的 vCPU 返回 0 | VMCB RFLAGS | `guest/vcpu.c` `vcpu_get_rflags` |
+| `x86_guest_cpl` | hypercall 只允许 CPL 0 | VMCB CPL | VMCS SS 访问权限的 DPL（`guest/guest_memory.c` 的取法；ACRN 的 hypercall 检查 `common/hypercall.c` `is_hypercall_from_ring0` 用 CS 选择子的 RPL） |
+| `x86_guest_ctl` | CR0/3/4、guest 视角的 EFER、CS base、CS.L/D | VMCB 各字段；EFER 去掉 SVME；CS 属性是压缩格式 | `guest/virtual_cr.c` `vcpu_get_cr0/4`，`guest/vcpu.c` `vcpu_get_efer`；CS 取 VMCS 的 base 与访问权限 |
+| `x86_guest_set_efer` | 写入已检查过的 EFER | 保留 CPU 的 LMA，强制 SVME | `guest/vcpu.c` `vcpu_set_efer`；LMA 跟随 VM-entry 的 IA-32e 控制位（`guest/virtual_cr.c`） |
+| `x86_guest_pat` / `set_pat` | guest PAT | VMCB G_PAT | VMCS `GUEST_IA32_PAT`（`guest/vmsr.c` `write_pat_msr`） |
+| `x86_guest_inject` | 下次进入时注入硬件异常 | EVENTINJ | VM-entry interruption info（`guest/virq.c` `vcpu_inject_gp` 一族） |
+| `x86_guest_sipi` | AP 收到 SIPI：实模式，CS = vector << 8 | 写 VMCB 段寄存器、CR0、RIP | `guest/vcpu.c` `set_vcpu_startup_entry` |
+
+后端还要实现 `vm_arch_*` / `vcpu_arch_*` 钩子里与硬件有关的那些：
+- `vm_arch_create` / `destroy` / `mem_region` / `gpa2hpa`：NPT ↔ `guest/ept.c`；
+- `vcpu_arch_reset` / `destroy` / `load` / `run`：VMCB ↔ `guest/vmcs.c` `init_vmcs`、`guest/vmexit.c`、`guest/vmx_asm.S`；
+- `x86_virt_cpu_init`：EFER.SVME ↔ `vmx.c` 的 VMXON。
+
+**调用约定**：访问函数也会对**不在本 pCPU 上运行**的 vCPU 调用，而且可能在别的 pCPU 上：
+- `vcpu_arch_io_complete` 在 Service VM 的 pCPU 上执行；
+- SIPI 由发送方执行；
+- IPI 和定时器唤醒前会读 `x86_guest_rflags`。
+
+SVM 的 VMCB 就是普通内存，所以没有问题。VMX 不能直接用 VMREAD / VMWRITE，因为它们只能访问本 pCPU 当前加载的 VMCS。VMX 后端要像 ACRN `guest/vcpu.c` 的 `run_context` 加 `reg_cached` / `reg_updated` 那样，把这些字段放在内存里，进入 guest 前再写进 VMCS。RFLAGS 要在 put / block 时写回，因为 `x86_irq_wakeable` 依赖它在 BLOCKED 期间保持稳定。
+
+`vcpu_arch_reset` 和 `vcpu_arch_destroy` 末尾要调用 `x86_vcpu_reset` / `x86_vcpu_destroy`。`vm_arch_create` 要在配置检查（vmid、APIC 页重叠、ASID 唯一）之后、建二级页表之前调用 `x86_vm_boot_prepare`。`vcpu_arch_resume` / `put` / `block` 用 `x86_fx_load` / `x86_fx_save`。退出之后，用解码出来的信息调用 `x86_exit_*`。进入 guest 之前，用 `x86_vlapic` 和 `vlapic_flush` 决定注入哪个中断、是否打开中断窗口。
+
+留在后端、VMX 会写一份对应实现的部分：
+- vCPU 的初始寄存器状态（32 位平坦保护模式的段、CR0、DR6/DR7、RFLAGS、默认 PAT）：只是常量，写成 VMCS 的形式时对照 ACRN `init_vcpu_protect_mode_regs`；
+- 拒绝把 RAM 映射到 APIC 页上；
+- io_req 页在 Service VM 里的映射；
+- ASID 唯一性检查。
+
+后三项与 NPT / EPT 的接口绑在一起。VMX 落地时，如果两份实现确实相同，再抽出一个二级页表接缝（[XL-021 spec](../../superpowers/specs/2026-12-02-xl021-x86-vendor-seam-design.md)）。
 
 ---
 
