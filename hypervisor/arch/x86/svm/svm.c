@@ -25,6 +25,8 @@
 #include "../common/vlapic.h"
 #include "../common/vioapic.h"
 #include "../guest/x86_boot.h"
+
+_Static_assert(X86_BOOT_GSI_MAX == VIOAPIC_PINS, "the DSDT's GSIs are the vIOAPIC's pins");
 #ifdef CONFIG_X86_MMIO_TESTDEV
 #include "mmio_testdev.h"
 #endif
@@ -222,6 +224,7 @@ int vm_arch_create(struct vm *m)
             .ram_size = cfg->mem_size, .bzimage_gpa = X86_BOOT_BZIMAGE_GPA,
             .initrd_gpa = X86_BOOT_INITRD_GPA, .initrd_size = X86_BOOT_INITRD_MAX,
             .ncpus = VCPUS_PER_VM, .tsc_khz = cpu_arch_timer_freq() / 1000U, .vm_id = m->id,
+            .upcall_gsi = cfg->upcall_irq,
             .cmdline = "console=ttyS0 earlyprintk=serial,ttyS0,115200 tsc=reliable pci=off reboot=acpi",
         };
         int b = cfg->mem_base != 0U || cfg->entry != X86_BOOT_KERNEL_GPA ||

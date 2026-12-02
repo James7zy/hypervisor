@@ -154,6 +154,23 @@ static void acpi_case(void)
     stage();
     TEST_ASSERT(x86_boot_build(ram, &c) == 0 && sum0(madt, (u32)rd(madt + 4, 4)) && sum0(dsdt, 87));
     TEST_ASSERT(madt + rd(madt + 4, 4) <= dsdt);
+
+    /* HSM-007/AMD: an upcall GSI appends the HSM device after COM1, its GSI
+     * patched in (5, not the template's 23: a wrong offset must show). */
+    static const u8 hsm[54] = {
+        0x10, 0x35, '_', 'S', 'B', '_', 0x5B, 0x82, 0x2E, 'H', 'S', 'M', '0',
+        0x08, '_', 'H', 'I', 'D', 0x0D, 'H', 'Y', 'P', 'R', '0', '0', '0', '1', 0x00,
+        0x08, '_', 'U', 'I', 'D', 0x00,
+        0x08, '_', 'C', 'R', 'S', 0x11, 0x0E, 0x0A, 0x0B,
+        0x89, 0x06, 0x00, 0x03, 0x01, 5, 0, 0, 0, 0x79, 0x00,
+    };
+
+    c = cfg();
+    c.upcall_gsi = 5;
+    stage();
+    TEST_ASSERT(x86_boot_build(ram, &c) == 0 && rd(dsdt + 4, 4) == 87 + 54 && sum0(dsdt, 87 + 54));
+    TEST_ASSERT(memcmp(ram + dsdt + 87, hsm, sizeof(hsm)) == 0);
+    TEST_ASSERT(memcmp(ram + dsdt + 87 - sizeof(crs), crs, sizeof(crs)) == 0);   /* COM1 intact */
 }
 
 /* Each rejected image or layout writes nothing. */
@@ -196,6 +213,8 @@ static void reject_case(void)
     stage_at(RAM - 0x2000); c.bzimage_gpa = RAM - 0x2000;
     wr(RAM - 0x2000 + 0x1F4, 0x200, 4); reject(-2, &c);                 /* kernel past RAM */
     stage(); c.bzimage_gpa = RAM - 0x100; reject(-2, &c);               /* header past RAM */
+    c = cfg();
+    stage(); c.upcall_gsi = X86_BOOT_GSI_MAX; reject(-2, &c);           /* past the vIOAPIC */
     c = cfg();
     memset(longline, 'a', sizeof(longline) - 1);
     longline[sizeof(longline) - 1] = '\0';

@@ -4,7 +4,10 @@
  * through this module; it exposes the ABI version and the static-model VM
  * lifecycle (query/pause/resume) as ioctls over vendor hypercalls.
  */
+#include <linux/acpi.h>
+#ifdef CONFIG_ARM64
 #include <linux/arm-smccc.h>
+#endif
 #include <linux/delay.h>
 #include <linux/err.h>
 #include <linux/eventfd.h>
@@ -19,6 +22,7 @@
 #include <linux/mutex.h>
 #include <linux/of.h>
 #include <linux/of_irq.h>
+#include <linux/platform_device.h>
 #include <linux/poll.h>
 #include <linux/slab.h>
 #include <linux/string.h>
@@ -105,12 +109,16 @@ struct hsm_consumer {
 
 static struct hsm_consumer consumer;
 
+#ifdef CONFIG_ARM64
+/* The SMCCC vendor range carries the call number (ADR-0034). */
+#define HSM_HVC(id)  (0x87000000U | (id))
+
 /* Vendor HVC: x0 = return code, x1 = payload. The helper pins r0-r3. */
 static s64 hsm_hvc(u64 id, u64 a1, u64 *ret)
 {
     struct arm_smccc_res res;
 
-    arm_smccc_1_1_hvc(id, a1, &res);
+    arm_smccc_1_1_hvc(HSM_HVC(id), a1, &res);
     /* HC error codes are 64-bit two's complement: HC_EINVAL(-1) IS ~0UL, so
      * there is no safe "SMCCC NOT_SUPPORTED" sentinel here. An unknown vendor
      * id comes back as HC_ENOSYS(-3) from the hypercall table instead. */
@@ -124,7 +132,7 @@ static s64 hsm_hvc2(u64 id, u64 a1, u64 a2, u64 *ret)
 {
     struct arm_smccc_res res;
 
-    arm_smccc_1_1_hvc(id, a1, a2, &res);
+    arm_smccc_1_1_hvc(HSM_HVC(id), a1, a2, &res);
     if (ret != NULL)
         *ret = res.a1;
     return (s64)res.a0;
@@ -135,11 +143,43 @@ static s64 hsm_hvc5(u64 id, u64 a1, u64 a2, u64 a3, u64 a4, u64 a5, u64 *ret)
 {
     struct arm_smccc_res res;
 
-    arm_smccc_1_1_hvc(id, a1, a2, a3, a4, a5, &res);
+    arm_smccc_1_1_hvc(HSM_HVC(id), a1, a2, a3, a4, a5, &res);
     if (ret != NULL)
         *ret = res.a1;
     return (s64)res.a0;
 }
+#elif defined(CONFIG_X86_64)
+/* HSM-007/AMD, ADR-0034: RAX = number in, status out; a1..a5 in RDI, RSI,
+ * RDX, R10, R8; RDI = the value out. The hypervisor changes no other GPR.
+ * shortcut: AMD only (VMMCALL); the Intel backend needs VMCALL here. */
+static s64 hsm_hvc5(u64 id, u64 a1, u64 a2, u64 a3, u64 a4, u64 a5, u64 *ret)
+{
+    register u64 rdi asm("rdi") = a1;
+    register u64 rsi asm("rsi") = a2;
+    register u64 rdx asm("rdx") = a3;
+    register u64 r10 asm("r10") = a4;
+    register u64 r8 asm("r8") = a5;
+    u64 rax = id;
+
+    asm volatile("vmmcall" : "+a"(rax), "+r"(rdi)
+                 : "r"(rsi), "r"(rdx), "r"(r10), "r"(r8) : "memory");
+    if (ret != NULL)
+        *ret = rdi;
+    return (s64)rax;
+}
+
+static s64 hsm_hvc(u64 id, u64 a1, u64 *ret)
+{
+    return hsm_hvc5(id, a1, 0, 0, 0, 0, ret);
+}
+
+static s64 hsm_hvc2(u64 id, u64 a1, u64 a2, u64 *ret)
+{
+    return hsm_hvc5(id, a1, a2, 0, 0, 0, ret);
+}
+#else
+#error "hsm: no hypercall instruction for this architecture"
+#endif
 
 static int hsm_errno(s64 rc)
 {
@@ -1120,6 +1160,25 @@ static struct miscdevice hsm_misc = {
     .mode  = 0600,
 };
 
+/* HSM-007/AMD: on x86 the upcall line is the DSDT's HYPR0001 device's IRQ
+ * (ADR-0042); ACPI made a platform device for it, which owns the mapping. */
+static int hsm_acpi_irq(void)
+{
+    int irq = 0;
+#ifdef CONFIG_ACPI
+    struct acpi_device *adev = acpi_dev_get_first_match_dev("HYPR0001", NULL, -1);
+    struct device *dev;
+
+    if (adev == NULL)
+        return 0;
+    dev = acpi_get_first_physical_node(adev);
+    if (dev != NULL && dev_is_platform(dev))
+        irq = platform_get_irq_optional(to_platform_device(dev), 0);
+    acpi_dev_put(adev);
+#endif
+    return irq > 0 ? irq : 0;
+}
+
 static int __init hsm_init(void)
 {
     struct device_node *np;
@@ -1129,7 +1188,8 @@ static int __init hsm_init(void)
     /* ponytail: no conduit check -- the hypervisor's PSCI_FEATURES does not
      * advertise SMCCC_VERSION, so Linux reports no SMCCC 1.1 conduit even on
      * it. Loading the module without EL2 underneath faults on this call;
-     * check arm_smccc_1_1_get_conduit() once PSCI_FEATURES is fixed. */
+     * check arm_smccc_1_1_get_conduit() once PSCI_FEATURES is fixed. On x86
+     * VMMCALL without this hypervisor raises #UD the same way. */
     /* A different major may have renumbered or re-encoded any call. */
     rc = (int)hsm_hvc(HV_HSM_HC_VERSION, 0, &ver);
     if (rc != 0) {
@@ -1150,6 +1210,8 @@ static int __init hsm_init(void)
         consumer.irq = irq_of_parse_and_map(np, 0);
         hsm_peer_ram_init(np);
         of_node_put(np);
+    } else {
+        consumer.irq = hsm_acpi_irq();
     }
     if (consumer.irq > 0) {
         rc = request_irq(consumer.irq, hsm_upcall_isr, 0, "hsm-upcall",

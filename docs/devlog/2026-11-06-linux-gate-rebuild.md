@@ -84,6 +84,18 @@ initramfs 起两个真实 VM，验证 2×2-on-2 共享拓扑下 vtimer、跨 VM 
    > `hsm.ko` 与全部模块按新内核重建 / 重拷。VM0 initramfs 根目录加 `drivers/net/tun.ko`；VM2 initrd 加 `net/core/failover.ko`、
    > `drivers/net/net_failover.ko`、`drivers/net/virtio_net.ko`。压缩后约 6.9 MB。
 
+   > **2026-12-02 修订（HSM-007/AMD）**：`guest/hsm/hsm.c` 改了（hypercall 封装分架构，arm64 的 vendor 前缀移进封装），内核没变。
+   > 只换 initramfs 根目录的 `hsm.ko`，**只更新第 2 行 sha256**。不在源目录里构建：
+   >
+   > ```sh
+   > T=$(mktemp -d) && mkdir "$T/m" "$T/ir"
+   > cp guest/hsm/hsm.c guest/hsm/hsm_hc.h guest/hsm/hsm_uapi.h guest/hsm/Makefile "$T/m/"
+   > make -C ../linux-6.12.103 ARCH=arm64 CROSS_COMPILE=aarch64-none-linux-gnu- M="$T/m" modules
+   > (cd "$T/ir" && zcat /tmp/initramfs.cpio.gz | cpio -id --quiet) && cp "$T/m/hsm.ko" "$T/ir/"
+   > (cd "$T/ir" && find . | sort | cpio -o -H newc --quiet | gzip -9n) > "$T/new.cpio.gz"
+   > cp "$T/new.cpio.gz" /tmp/initramfs.cpio.gz
+   > ```
+
 3. guest DTB + hypervisor ELF：
 
    ```sh
