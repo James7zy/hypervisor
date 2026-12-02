@@ -6,6 +6,10 @@
  */
 #include <types.h>
 #include <uart.h>
+#include <cpu.h>
+#include <percpu.h>
+#include <console.h>
+#include <hv_timer.h>
 
 #define THR 0           /* transmit holding (write) / receive buffer (read) */
 #define IER 1
@@ -63,7 +67,31 @@ int uart_getc(void)
     return inb(port + THR);
 }
 
+/*
+ * COM1's interrupt is not routed (no physical IOAPIC setup): a timer on
+ * this pCPU (0) drains it every 10 ms instead, whether or not the pCPU has
+ * a vCPU to run -- a tick-based poll left input waiting while pCPU0 idled.
+ * shortcut: a 16-byte FIFO polled at 100 Hz overruns above ~1600 bytes/s
+ * on real hardware (a paste at 115200 baud); route IRQ 4 through the
+ * physical IOAPIC with AMD-Passthrough, which programs physical lines.
+ */
+static struct hv_timer rx_poll;
+
+static u64 rx_poll_next(void)
+{
+    return cpu_arch_now() + cpu_arch_timer_freq() / 100U;
+}
+
+static void rx_poll_fire(struct hv_timer *t)
+{
+    console_rx_drain();
+    hv_timer_add(t, current_vcpu_id(), rx_poll_next());
+}
+
 void uart_rx_irq_enable(void)
 {
     outb(port + IER, IER_RDA);
+    rx_poll = HV_TIMER_INIT(rx_poll_fire);
+    if (cpu_arch_timer_freq() != 0U)
+        hv_timer_add(&rx_poll, current_vcpu_id(), rx_poll_next());
 }
