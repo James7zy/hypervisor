@@ -18,3 +18,5 @@ SECTIONS
     }
     /DISCARD/ : { *(.note.* .comment .eh_frame) }
 }
+/* The SVM test profile's VM0 RAM starts at 16 MB (BOARD_SVM_MEM_BASE). */
+ASSERT(__bss_end <= 0x1000000, "hypervisor image overlaps guest RAM at 16 MB")

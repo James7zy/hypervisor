@@ -1,0 +1,6 @@
+[hv] SVM HVC: done VM0 (x1=0x0)
+[hv] SVM HVC: done VM1 (x1=0x3)
+!vCPU parked
+!power-on failed
+!no nested page table
+!(x1=0xbad)

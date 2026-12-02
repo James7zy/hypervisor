@@ -1,10 +1,8 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
 /*
  * x86 test guest "basic" (HV-052). One image for both VMs of the
- * svm_xvm2 profile (both vCPU0s on pCPU0). Starts in 32-bit flat
- * protected mode at GPA 16 MB (the hypervisor's reset state), builds an
- * identity map of the first 1 GB and enters long mode -- the EFER write
- * is an MSR exit. Then, with R12 collecting failure bits (never cleared,
+ * svm_xvm2 profile (both vCPU0s on pCPU0), after boot.S has entered long
+ * mode. With R12 collecting failure bits (never cleared,
  * so a failure in any round reaches the last payload):
  *   0x001 CPUID.1: hypervisor bit clear or XSAVE shown (QEMU runs -hypervisor +xsave)
  *   0x002 CPUID 8000_0001 shows SVM      0x004 HC_VERSION not OK / not major 1
@@ -21,12 +19,8 @@
  * if the timer preempts this one.
  */
 #define BASE    0x1000000
-#define PML4    (BASE + 0x10000)
-#define PDPT    (BASE + 0x11000)
-#define PD      (BASE + 0x12000)
 #define IDT     (BASE + 0x13000)
 #define SCRATCH (BASE + 0x14000)
-#define STACK   (BASE + 0x1F0000)
 #define USTACK  (BASE + 0x1E0000)
 #define SPIN    0x4000000
 #define HC_VERSION    0          /* hypervisor/include/hypercall.h */
@@ -44,45 +38,9 @@
 .endm
 
     .text
-    .code32
-    .global _start
-_start:
-    cld
-    movl $PML4, %edi
-    xorl %eax, %eax
-    movl $(4 * 4096 / 4), %ecx          /* PML4, PDPT, PD, IDT */
-    rep stosl
-    movl $(PDPT + 7), PML4
-    movl $(PD + 7), PDPT
-    movl $PD, %edi
-    movl $0x87, %eax                    /* P RW U PS: ring 3 runs here too */
-    movl $512, %ecx
-1:  movl %eax, (%edi)
-    addl $0x200000, %eax
-    addl $8, %edi
-    loop 1b
-    lgdtl gdt_desc
-    movl %cr4, %eax
-    orl  $((1 << 5) | (1 << 9) | (1 << 10)), %eax   /* PAE OSFXSR OSXMMEXCPT */
-    movl %eax, %cr4
-    movl $PML4, %eax
-    movl %eax, %cr3
-    movl $0xC0000080, %ecx              /* EFER.LME: an MSR exit */
-    rdmsr
-    orl  $(1 << 8), %eax
-    wrmsr
-    movl %cr0, %eax
-    orl  $0x80000000, %eax
-    movl %eax, %cr0
-    ljmpl $0x08, $long64
-
     .code64
-long64:
-    movw $0x10, %ax
-    movw %ax, %ds
-    movw %ax, %es
-    movw %ax, %ss
-    movq $STACK, %rsp
+    .global main
+main:
     xorl %r12d, %r12d
     movq $h_db, %rax
     movl $1, %ecx
@@ -319,16 +277,6 @@ last_vec:
     .long 0, 0
 resume:
     .quad 0
-gdt:
-    .quad 0
-    .quad 0x00AF9A000000FFFF            /* 0x08: 64-bit code */
-    .quad 0x00CF92000000FFFF            /* 0x10: data */
-    .quad 0x00AFFA000000FFFF            /* 0x18: 64-bit code, DPL 3 */
-    .quad 0x00CFF2000000FFFF            /* 0x20: data, DPL 3 */
-gdt_end:
-gdt_desc:
-    .word gdt_end - gdt - 1
-    .long gdt
 idt_desc:
     .word 256 * 16 - 1
     .quad IDT

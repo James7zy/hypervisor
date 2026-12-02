@@ -109,7 +109,7 @@ flowchart TB
     end
     subgraph X86["arch/x86（XL-018/019、HV-052；make test-x86）"]
         X86C["common/<br/>head.S entry.S cpu.c uart_16550.c<br/>acpi.c lapic.c smp.c"]
-        X86S["svm/（X86=svm）<br/>svm.c svm_run.S vmcb.h"]
+        X86S["svm/（X86=svm）<br/>svm.c svm_run.S vmcb.h npt.c"]
         STUB["stub/hooks.c（尚未实现的钩子）<br/>board/qemu_pc"]
     end
 
@@ -398,7 +398,8 @@ VM 取得焦点时（`vm_console`、退出 shell）先把它攒着的半行原�
 - **`CPU_OFF` 会杀掉整个 VM**：它与 `SYSTEM_OFF` 共用 `psci_power_down()`，设置的是 per-VM 的
   `vm->off`，没有 per-vCPU 状态。`vm_list` 里显示为 `halted`。M11 会重写这部分状态管理。
 - **`vm_console <n>` 接受已停机的 VM**：焦点切过去后没有任何反应（M10 已知缺口）。
-- **x86 只跑测试 guest。** SVM 的 vCPU 进出、hypercall、HLT 让出与时间片抢占已实现（HV-052）；静态 NPT、没有虚拟中断，
+- **x86 只跑测试 guest。** SVM 的 vCPU 进出、hypercall、HLT 让出与时间片抢占已实现（HV-052）；VM 的建立 / 复位 / 销毁已实现，NPT 取自表页池，
+  只映射静态 VM 的 RAM（HV-045/AMD）；没有虚拟中断，
   I/O 与 MMIO 退出直接停 vCPU；其余 VM 钩子仍在 `stub/hooks.c`。
 - **ACRN 模型**落地了静态部分（§9）：动态创建 VM（DM-Core 动态部分）、交互式控制台端口（DM-011）、
   virtio-blk / net 尚未实现，见 [目标架构](target-architecture.md)。
