@@ -24,6 +24,16 @@
 /* DM-014/AMD: the FADT's SLEEP_CONTROL_REG, SLEEP_STATUS_REG the next port;
  * Linux's power-off writes SLP_EN | SLP_TYP 5 (the DSDT's \_S5) there. */
 #define X86_BOOT_SLEEP_PORT  0x0600U
+/* DM-005/AMD: PCI INTx. Pin 0-3 (INTA-INTD) of slot s is GSI
+ * X86_BOOT_PCI_GSI + (s + pin) % 4, level, active low -- PCI0's _PRT,
+ * every slot. Above the ISA lines (COM1 is 4), below the HSM upcall (23). */
+#define X86_BOOT_PCI_GSI     16U
+#define X86_BOOT_PCI_GSIS    4U
+#define X86_BOOT_PCI_SLOTS   32U
+static inline u32 x86_boot_intx_gsi(u32 slot, u32 pin)
+{
+    return X86_BOOT_PCI_GSI + (slot + pin) % X86_BOOT_PCI_GSIS;
+}
 /* Every Linux VM's line, the static ones' and the DM's default.
  * reboot=acpi: on HW-reduced ACPI with CONFIG_EFI Linux would reboot by
  * EFI (absent), then BIOS (real mode into empty RAM); this way it writes

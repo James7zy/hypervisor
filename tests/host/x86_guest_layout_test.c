@@ -37,6 +37,11 @@ static void same_as_hypervisor(void)
     TEST_ASSERT(GUEST_BOOT_PARAMS == BOARD_LINUX_DTB_IPA);        /* VM2's bootinfo (RSI) */
     TEST_ASSERT(GUEST_KERNEL == BOARD_DM_VM_ENTRY);               /* and its RIP */
     TEST_ASSERT(GUEST_NR_VCPUS == sizeof((u8[])BOARD_DM_VM_VCPU_PCPU));
+    /* DM-005/AMD: the PCI INTx lines are vIOAPIC pins of their own: not
+     * COM1's (4), not the HSM upcall's. */
+    TEST_ASSERT(X86_BOOT_PCI_GSI >= 16U && X86_BOOT_PCI_GSI + X86_BOOT_PCI_GSIS <= VIOAPIC_PINS &&
+                (BOARD_HSM_UPCALL_IRQ < X86_BOOT_PCI_GSI ||
+                 BOARD_HSM_UPCALL_IRQ >= X86_BOOT_PCI_GSI + X86_BOOT_PCI_GSIS));
 }
 
 static void regions(void)
