@@ -48,3 +48,10 @@ flowchart LR
 - AMD-DM 给晚启动的 VM 造平台时，沿用同一套表和约定，像 ARM 的 DM 沿用 ADR-0039 的 DTB 一样。`x86_boot_build` 是纯函数，设备模型可以直接复用。
 
 **修订（2026-12-02，HSM-007/AMD）**：VM 配置里有 upcall 线（`upcall_irq`，今天只有 Service VM）时，DSDT 在 COM1 之后再接一段 `Scope (\_SB) { Device (HSM0) }`：`_HID "HYPR0001"`，`_CRS` 是一个扩展 `Interrupt (Consumer, Edge, ActiveHigh, Exclusive)`，GSI 取 `upcall_irq`（qemu_pc 为 23）。扩展 `Interrupt()` 描述符在任何 GSI 上都按写的触发方式生效（COM1 的 `IRQNoFlags()` 才需要 ISO）；选 16 以上只是避开 ISA 的 0–15 和以后 PCI INTx 常用的 16–19。`HYPR` 不是注册过的 ACPI 厂商 ID：格式合法，Linux 不查注册表，这个 ID 只在本 hypervisor 里用。HSM 模块按 `_HID` 找到它，取 ACPI 为它创建的 platform 设备的 IRQ。它是 ARM 上 DTB 里 `hyper,hsm` 节点的对应物，但只出现在 Service VM 的表里。设计见 [HSM-007/AMD spec](../superpowers/specs/2026-12-02-hsm007-amd-design.md)。
+
+**修订（2026-12-02，DM-004/AMD）**：DM 创建的 x86 guest（VM2）沿用本 ADR 的低端固定位置（boot_params、命令行、ACPI 表、16 MB 内核、e820 三段），差别如下：
+- RAM 是 128 MB，等于 `vm_configs[2]` 的窗口；
+- 镜像暂存在 64 MB / 96 MB（静态 VM 是 64 MB / 128 MB）；
+- 另有 PCI MMIO 洞 [0xC000_0000, 0xFEC0_0000)，由 `PCI0._CRS` 描述（DM-014/AMD）。
+
+DM 的副本在 `devicemodel/arch/x86/guest_layout.h`，与 ADR-0039 规则 1、4 相同：两边各写一份，由 host 测试 `x86_guest_layout_test` 逐项对照，并用这份布局跑 `x86_boot_build` 检查 e820。Service VM 在自己的 GPA 0xFE00_0000（`BOARD_IO_REQ_IPA`）起每 VM 映射一页 io_req 页。设计见 [DM-004/AMD spec](../superpowers/specs/2026-12-02-dm004amd-x86-guest-layout-design.md)。
