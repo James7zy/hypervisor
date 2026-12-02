@@ -5,6 +5,10 @@
 #define SVR_ENABLE  (1U << 8)
 #define LVT_MASKED  (1U << 16)
 #define ICR_LOGICAL (1U << 11)
+#define ICR_BITS    0x000CCFFFU      /* writable ICR low bits */
+#define BASE_BSP    (1U << 8)
+#define BASE_EXTD   (1U << 10)
+#define BASE_EN     (1U << 11)
 #define LVT_TIMER   0U
 #define TMR_PERIODIC 1U
 #define TMR_DEADLINE 2U
@@ -94,7 +98,7 @@ int vlapic_write(struct x86_vlapic *l, u32 off, u32 size, u32 val, u64 now)
     bool on = (l->svr & SVR_ENABLE) != 0U;
 
     if (size != 4U || (off & 0xFU) != 0U)
-        return -1;
+        return 0;
     if (off >= 0x320U && off < 0x320U + VLAPIC_NLVT * 0x10U) {
         u32 i = (off - 0x320U) >> 4;
         u32 mode = timer_mode(l);
@@ -103,7 +107,7 @@ int vlapic_write(struct x86_vlapic *l, u32 off, u32 size, u32 val, u64 now)
         l->lvt[i] = (val & lvt_bits[i]) | (on ? 0U : LVT_MASKED);
         if (i == LVT_TIMER && timer_mode(l) != mode)
             l->timer_dl = 0;         /* a new mode starts stopped */
-        return -1;
+        return 0;
     }
     switch (off) {
     case 0x080: l->tpr = val & 0xFFU; break;
@@ -123,18 +127,9 @@ int vlapic_write(struct x86_vlapic *l, u32 off, u32 size, u32 val, u64 now)
                 l->lvt[i] |= LVT_MASKED;
         break;
     case 0x310: l->icr_hi = val & 0xFF000000U; break;
-    case 0x300: {
-        u32 mode = (val >> 8) & 7U, sh = (val >> 18) & 3U;
-
-        l->icr_lo = val & 0x000CCFFFU;
-        /* ponytail: only a fixed IPI to this vCPU (self shorthand, or a
-         * physical destination equal to its ID) is sent; slice B2 adds
-         * other vCPUs, broadcasts, logical mode and INIT / SIPI / NMI. */
-        if (mode == 0U && (sh == 1U || (sh == 0U && (val & ICR_LOGICAL) == 0U &&
-                                        l->icr_hi >> 24 == l->id >> 24)))
-            return (int)(val & 0xFFU);
-        break;
-    }
+    case 0x300:
+        l->icr_lo = val & ICR_BITS;  /* delivery status always idle */
+        return 1;
     case 0x380:
         if (timer_mode(l) == TMR_DEADLINE)
             break;                   /* ignored in TSC-deadline mode */
@@ -145,7 +140,7 @@ int vlapic_write(struct x86_vlapic *l, u32 off, u32 size, u32 val, u64 now)
     case 0x3E0: l->timer_div = val & 0xBU; break;
     default: break;                  /* read-only or undefined: dropped */
     }
-    return -1;
+    return 0;
 }
 
 bool vlapic_accept(struct x86_vlapic *l, u32 vec)
@@ -220,4 +215,111 @@ void vlapic_timer_expire(struct x86_vlapic *l, u64 now)
     l->timer_dl += step;
     if (l->timer_dl <= now)
         l->timer_dl = now + step;
+}
+
+u64 vlapic_apic_base(const struct x86_vlapic *l)
+{
+    return VLAPIC_GPA | BASE_EN | (l->x2apic ? BASE_EXTD : 0U) | (l->id == 0U ? BASE_BSP : 0U);
+}
+
+int vlapic_set_apic_base(struct x86_vlapic *l, u64 val)
+{
+    u64 v = val & ~(u64)BASE_BSP;   /* read-only, written back as read */
+    u32 id = l->id >> 24;
+
+    /* ponytail: no relocation and no global disable (64-bit Linux uses
+     * neither); a guest that does needs the SDM's disable / power-on reset.
+     * x2APIC -> xAPIC is illegal anyway (SDM 10.12.5). */
+    if (v != (VLAPIC_GPA | BASE_EN) && v != (VLAPIC_GPA | BASE_EN | BASE_EXTD))
+        return -1;
+    if (l->x2apic && (v & BASE_EXTD) == 0U)
+        return -1;
+    if (!l->x2apic && (v & BASE_EXTD) != 0U) {
+        l->x2apic = true;
+        l->ldr = ((id >> 4) << 16) | (1U << (id & 0xFU));
+    }
+    return 0;
+}
+
+int vlapic_msr(struct x86_vlapic *l, u32 msr, bool wr, u64 *val, u64 now)
+{
+    u32 off = (msr & 0xFFU) << 4;
+    bool table = (off >= 0x100U && off < 0x280U) ||                  /* ISR TMR IRR */
+                 (off >= 0x320U && off < 0x320U + VLAPIC_NLVT * 0x10U);
+
+    if (!l->x2apic || msr < 0x800U || msr > 0x8FFU)
+        return -1;
+    if (!wr) {
+        switch (off) {
+        case 0x020: *val = l->id >> 24; return 0;
+        case 0x300: *val = (u64)l->icr_hi << 32 | l->icr_lo; return 0;
+        case 0x030: case 0x080: case 0x0A0: case 0x0D0: case 0x0F0:
+        case 0x280: case 0x380: case 0x390: case 0x3E0:
+            break;
+        default:                     /* EOI, SELF_IPI, DFR, ICR high, ... */
+            if (!table)
+                return -1;
+            break;
+        }
+        *val = vlapic_read(l, off, 4, now);
+        return 0;
+    }
+    if (off == 0x300U) {
+        l->icr_lo = (u32)*val & ICR_BITS;
+        l->icr_hi = (u32)(*val >> 32);
+        return 1;
+    }
+    if (*val >> 32 != 0U)
+        return -1;
+    switch (off) {
+    case 0x0B0: case 0x280:          /* EOI, ESR: only 0 */
+        if (*val != 0U)
+            return -1;
+        break;
+    case 0x3F0:                      /* SELF_IPI: the ICR is left alone */
+        if (*val > 0xFFU)
+            return -1;
+        (void)vlapic_accept(l, (u32)*val & 0xFFU);
+        return 0;
+    case 0x080: case 0x0F0: case 0x380: case 0x3E0:
+        break;
+    default:
+        if (!table || off < 0x320U)
+            return -1;               /* read-only or undefined */
+        break;
+    }
+    (void)vlapic_write(l, off, 4, (u32)*val, now);
+    return 0;
+}
+
+struct vlapic_ipi vlapic_icr(const struct x86_vlapic *l)
+{
+    return (struct vlapic_ipi){
+        .vector = l->icr_lo & 0xFFU, .mode = (l->icr_lo >> 8) & 7U,
+        .shorthand = (l->icr_lo >> 18) & 3U,
+        .dest = l->x2apic ? l->icr_hi : l->icr_hi >> 24,
+        .logical = (l->icr_lo & ICR_LOGICAL) != 0U, .x2apic = l->x2apic,
+    };
+}
+
+bool vlapic_ipi_hits(const struct vlapic_ipi *ipi, const struct x86_vlapic *src,
+                     const struct x86_vlapic *dst)
+{
+    switch (ipi->shorthand) {
+    case 1: return dst == src;
+    case 2: return true;
+    case 3: return dst != src;
+    default: break;
+    }
+    if (ipi->dest == (ipi->x2apic ? 0xFFFFFFFFU : 0xFFU))
+        return true;                 /* broadcast */
+    if (!ipi->logical)
+        return dst->id >> 24 == ipi->dest;
+    if (ipi->x2apic)                 /* cluster [31:16], member bits [15:0] */
+        return ipi->dest >> 16 == dst->ldr >> 16 && (ipi->dest & dst->ldr & 0xFFFFU) != 0U;
+    u32 ldr = dst->ldr >> 24;
+
+    if (dst->dfr >> 28 == 0xFU)      /* flat */
+        return (ldr & ipi->dest) != 0U;
+    return ldr >> 4 == ipi->dest >> 4 && (ldr & ipi->dest & 0xFU) != 0U;   /* cluster */
 }

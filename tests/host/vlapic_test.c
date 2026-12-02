@@ -42,8 +42,8 @@ static void access_case(void)
     vlapic_reset(&l, 0, 0);
     wr(&l, 0x0F0, 0x1FF);
     /* Only aligned 4-byte accesses count. */
-    TEST_ASSERT(vlapic_write(&l, 0x080, 2, 0x50, 0) == -1 && rd(&l, 0x080) == 0);
-    TEST_ASSERT(vlapic_write(&l, 0x084, 4, 0x50, 0) == -1 && rd(&l, 0x080) == 0);
+    TEST_ASSERT(vlapic_write(&l, 0x080, 2, 0x50, 0) == 0 && rd(&l, 0x080) == 0);
+    TEST_ASSERT(vlapic_write(&l, 0x084, 4, 0x50, 0) == 0 && rd(&l, 0x080) == 0);
     wr(&l, 0x080, 0x150);
     TEST_ASSERT(rd(&l, 0x080) == 0x50U && vlapic_read(&l, 0x080, 1, 0) == 0);
     /* Read-only registers ignore writes. */
@@ -63,7 +63,7 @@ static void access_case(void)
     wr(&l, 0x0D0, 0xFFFFFFFFU);
     TEST_ASSERT(rd(&l, 0x0D0) == 0xFF000000U);
     wr(&l, 0x310, 0);
-    TEST_ASSERT(wr(&l, 0x300, 0xFFFFFFFFU) == -1 && rd(&l, 0x300) == 0x000CCFFFU);
+    TEST_ASSERT(wr(&l, 0x300, 0xFFFFFFFFU) == 1 && rd(&l, 0x300) == 0x000CCFFFU);
     wr(&l, 0x0F0, 0xFFFFFFFFU);
     TEST_ASSERT(rd(&l, 0x0F0) == 0x3FFU);
 }
@@ -164,24 +164,134 @@ static void overlap_case(void)
     TEST_ASSERT(!vlapic_overlaps(a + 0x1000, ~0ULL - a - 0x1000));
 }
 
+/* Destination matching (SDM 10.6.2): a sends with ICR `lo` / `hi`. */
+static bool hits(struct x86_vlapic *a, struct x86_vlapic *d, u32 lo, u32 hi)
+{
+    wr(a, 0x310, hi);
+    TEST_ASSERT(wr(a, 0x300, lo) == 1);                /* the low word sends */
+    struct vlapic_ipi ipi = vlapic_icr(a);
+
+    return vlapic_ipi_hits(&ipi, a, d);
+}
+
 static void icr_case(void)
 {
-    struct x86_vlapic l;
+    struct x86_vlapic a, b;
 
-    vlapic_reset(&l, 2, 0);
-    wr(&l, 0x0F0, 0x1FF);
-    TEST_ASSERT(wr(&l, 0x300, (1U << 18) | 0x44) == 0x44);         /* self */
-    TEST_ASSERT((rd(&l, 0x300) & (1U << 12)) == 0);                /* idle */
-    wr(&l, 0x310, 2U << 24);
-    TEST_ASSERT(wr(&l, 0x300, 0x45) == 0x45);                      /* phys = own ID */
-    wr(&l, 0x310, 1U << 24);
-    TEST_ASSERT(wr(&l, 0x300, 0x46) == -1);                        /* another vCPU */
-    wr(&l, 0x310, 2U << 24);
-    TEST_ASSERT(wr(&l, 0x300, (1U << 11) | 0x47) == -1);           /* logical */
-    TEST_ASSERT(wr(&l, 0x300, (2U << 18) | 0x48) == -1);           /* all incl. self */
-    TEST_ASSERT(wr(&l, 0x300, (3U << 18) | 0x49) == -1);           /* all excl. self */
-    TEST_ASSERT(wr(&l, 0x300, (1U << 18) | (4U << 8) | 2) == -1);  /* NMI */
-    TEST_ASSERT(wr(&l, 0x300, (1U << 18) | (5U << 8)) == -1);      /* INIT */
+    vlapic_reset(&a, 0, 0);
+    vlapic_reset(&b, 1, 0);
+    TEST_ASSERT((rd(&a, 0x300) & (1U << 12)) == 0);    /* delivery idle */
+    wr(&a, 0x310, 0x01000000U);
+    wr(&a, 0x300, (5U << 8) | (1U << 11) | (1U << 14) | (3U << 18) | 0x30);
+    struct vlapic_ipi ipi = vlapic_icr(&a);
+    TEST_ASSERT(ipi.vector == 0x30 && ipi.mode == 5 && ipi.shorthand == 3);
+    TEST_ASSERT(ipi.dest == 1 && ipi.logical && !ipi.x2apic);
+    /* Shorthands: self, all, all but self. */
+    TEST_ASSERT(hits(&a, &a, (1U << 18) | 0x40, 0) && !hits(&a, &b, (1U << 18) | 0x40, 0));
+    TEST_ASSERT(hits(&a, &a, (2U << 18) | 0x40, 0) && hits(&a, &b, (2U << 18) | 0x40, 0));
+    TEST_ASSERT(!hits(&a, &a, (3U << 18) | 0x40, 0) && hits(&a, &b, (3U << 18) | 0x40, 0));
+    /* Physical: the 8-bit ID, 0xFF to everyone. */
+    TEST_ASSERT(hits(&a, &b, 0x40, 1U << 24) && !hits(&a, &a, 0x40, 1U << 24));
+    TEST_ASSERT(hits(&a, &a, 0x40, 0xFFU << 24) && hits(&a, &b, 0x40, 0xFFU << 24));
+    TEST_ASSERT(!hits(&a, &b, 0x40, 2U << 24));
+    TEST_ASSERT(hits(&a, &b, (1U << 11) | 0x40, 0xFFU << 24));        /* logical broadcast */
+    /* Logical flat: LDR bits against the 8-bit mask. */
+    wr(&a, 0x0D0, 0x01000000U);
+    wr(&b, 0x0D0, 0x02000000U);
+    TEST_ASSERT(hits(&a, &b, (1U << 11) | 0x40, 0x02U << 24) && !hits(&a, &a, (1U << 11) | 0x40, 0x02U << 24));
+    TEST_ASSERT(hits(&a, &a, (1U << 11) | 0x40, 0x03U << 24) && hits(&a, &b, (1U << 11) | 0x40, 0x03U << 24));
+    /* Logical cluster: same cluster nibble, then member bits. */
+    wr(&b, 0x0E0, 0x0FFFFFFFU);
+    wr(&b, 0x0D0, 0x21000000U);
+    TEST_ASSERT(hits(&a, &b, (1U << 11) | 0x40, 0x21U << 24) && hits(&a, &b, (1U << 11) | 0x40, 0x23U << 24));
+    TEST_ASSERT(!hits(&a, &b, (1U << 11) | 0x40, 0x11U << 24) && !hits(&a, &b, (1U << 11) | 0x40, 0x22U << 24));
+}
+
+static void x2apic_case(void)
+{
+    struct x86_vlapic a, b;
+    u64 v;
+
+    vlapic_reset(&a, 0, 0);
+    vlapic_reset(&b, 17, 0);
+    TEST_ASSERT(vlapic_apic_base(&a) == 0xFEE00900ULL && vlapic_apic_base(&b) == 0xFEE00800ULL);
+    TEST_ASSERT(vlapic_msr(&a, 0x802, false, &v, 0) == -1);        /* xAPIC mode */
+    /* Base changes and disabling are refused; BSP is ignored on write. */
+    TEST_ASSERT(vlapic_set_apic_base(&a, 0xFED00800ULL) == -1);
+    TEST_ASSERT(vlapic_set_apic_base(&a, 0xFEE00000ULL) == -1);
+    TEST_ASSERT(vlapic_set_apic_base(&a, 0xFEE00801ULL) == -1);
+    TEST_ASSERT(vlapic_set_apic_base(&a, 0xFEE00800ULL) == 0 && !a.x2apic);
+    TEST_ASSERT(vlapic_set_apic_base(&a, 0xFEE00D00ULL) == 0 && a.x2apic);
+    TEST_ASSERT(vlapic_apic_base(&a) == 0xFEE00D00ULL);
+    TEST_ASSERT(vlapic_set_apic_base(&a, 0xFEE00900ULL) == -1 && a.x2apic);  /* back: illegal */
+    TEST_ASSERT(vlapic_set_apic_base(&b, 0xFEE00C00ULL) == 0);
+    /* ID and the derived LDR: cluster ID >> 4, member bit 1 << (ID & 15). */
+    TEST_ASSERT(vlapic_msr(&b, 0x802, false, &v, 0) == 0 && v == 17);
+    TEST_ASSERT(vlapic_msr(&b, 0x80D, false, &v, 0) == 0 && v == 0x10002ULL);
+    TEST_ASSERT(vlapic_msr(&a, 0x80D, false, &v, 0) == 0 && v == 0x1ULL);
+    /* #GP: read-only written, write-only read, absent registers, non-zero
+     * EOI / ESR, reserved upper bits. */
+    v = 5;
+    TEST_ASSERT(vlapic_msr(&a, 0x802, true, &v, 0) == -1 && vlapic_msr(&a, 0x803, true, &v, 0) == -1);
+    TEST_ASSERT(vlapic_msr(&a, 0x80A, true, &v, 0) == -1 && vlapic_msr(&a, 0x80D, true, &v, 0) == -1);
+    TEST_ASSERT(vlapic_msr(&a, 0x820, true, &v, 0) == -1 && vlapic_msr(&a, 0x839, true, &v, 0) == -1);
+    TEST_ASSERT(vlapic_msr(&a, 0x80B, false, &v, 0) == -1 && vlapic_msr(&a, 0x83F, false, &v, 0) == -1);
+    TEST_ASSERT(vlapic_msr(&a, 0x80E, false, &v, 0) == -1 && vlapic_msr(&a, 0x831, false, &v, 0) == -1);
+    TEST_ASSERT(vlapic_msr(&a, 0x82F, false, &v, 0) == -1 && vlapic_msr(&a, 0x809, false, &v, 0) == -1);
+    TEST_ASSERT(vlapic_msr(&a, 0x80B, true, &v, 0) == -1 && vlapic_msr(&a, 0x828, true, &v, 0) == -1);
+    v = 1ULL << 32;
+    TEST_ASSERT(vlapic_msr(&a, 0x808, true, &v, 0) == -1);
+    v = 0;                                             /* ESR: write 0, read */
+    TEST_ASSERT(vlapic_msr(&a, 0x828, true, &v, 0) == 0 && vlapic_msr(&a, 0x828, false, &v, 0) == 0);
+    TEST_ASSERT(vlapic_msr(&a, 0x900, false, &v, 0) == -1);
+    /* Through the MSRs: SVR, TPR, PPR, a self-IPI by SELF_IPI and its EOI. */
+    v = 0x1FF;
+    TEST_ASSERT(vlapic_msr(&a, 0x80F, true, &v, 0) == 0);
+    v = 0x20;
+    TEST_ASSERT(vlapic_msr(&a, 0x808, true, &v, 0) == 0);
+    TEST_ASSERT(vlapic_msr(&a, 0x808, false, &v, 0) == 0 && v == 0x20);
+    v = 0x145;                                         /* bits 31:8 reserved */
+    TEST_ASSERT(vlapic_msr(&a, 0x83F, true, &v, 0) == -1 && vlapic_pending(&a) == -1);
+    v = 0x45;
+    TEST_ASSERT(vlapic_msr(&a, 0x83F, true, &v, 0) == 0 && vlapic_pending(&a) == 0x45);
+    TEST_ASSERT(vlapic_msr(&a, 0x830, false, &v, 0) == 0 && v == 0);  /* ICR untouched */
+    vlapic_ack(&a, 0x45);
+    TEST_ASSERT(vlapic_msr(&a, 0x80A, false, &v, 0) == 0 && v == 0x40);
+    TEST_ASSERT(vlapic_msr(&a, 0x810 + 2, false, &v, 0) == 0 && v == 0x20);   /* ISR[95:64] */
+    v = 0;
+    TEST_ASSERT(vlapic_msr(&a, 0x80B, true, &v, 0) == 0 && vlapic_ppr(&a) == 0x20);
+    /* The 64-bit ICR: destination in [63:32]; writing it sends. */
+    v = (17ULL << 32) | 0x46;
+    TEST_ASSERT(vlapic_msr(&a, 0x830, true, &v, 0) == 1);
+    TEST_ASSERT(vlapic_msr(&a, 0x830, false, &v, 0) == 0 && v == ((17ULL << 32) | 0x46));
+    struct vlapic_ipi ipi = vlapic_icr(&a);
+    TEST_ASSERT(ipi.x2apic && ipi.dest == 17 && vlapic_ipi_hits(&ipi, &a, &b) && !vlapic_ipi_hits(&ipi, &a, &a));
+    v = (0xFFFFFFFFULL << 32) | 0x46;                  /* broadcast */
+    vlapic_msr(&a, 0x830, true, &v, 0);
+    ipi = vlapic_icr(&a);
+    TEST_ASSERT(vlapic_ipi_hits(&ipi, &a, &a) && vlapic_ipi_hits(&ipi, &a, &b));
+    v = (0xFFULL << 32) | 0x46;                        /* x2APIC: 0xFF is an ID */
+    vlapic_msr(&a, 0x830, true, &v, 0);
+    ipi = vlapic_icr(&a);
+    TEST_ASSERT(!vlapic_ipi_hits(&ipi, &a, &a) && !vlapic_ipi_hits(&ipi, &a, &b));
+    v = (0xFFFFFFFFULL << 32) | (1U << 11) | 0x46;     /* logical broadcast */
+    vlapic_msr(&a, 0x830, true, &v, 0);
+    ipi = vlapic_icr(&a);
+    TEST_ASSERT(vlapic_ipi_hits(&ipi, &a, &b));
+    v = (0x10002ULL << 32) | (1U << 11) | 0x46;        /* logical cluster 1, member 1 */
+    vlapic_msr(&a, 0x830, true, &v, 0);
+    ipi = vlapic_icr(&a);
+    TEST_ASSERT(vlapic_ipi_hits(&ipi, &a, &b) && !vlapic_ipi_hits(&ipi, &a, &a));
+    v = (0x00002ULL << 32) | (1U << 11) | 0x46;        /* cluster 0: not b */
+    vlapic_msr(&a, 0x830, true, &v, 0);
+    ipi = vlapic_icr(&a);
+    TEST_ASSERT(!vlapic_ipi_hits(&ipi, &a, &b));
+    /* The timer through the MSRs: LVT and initial count. */
+    v = 0x20050;
+    TEST_ASSERT(vlapic_msr(&a, 0x832, true, &v, 0) == 0);
+    v = 10;
+    TEST_ASSERT(vlapic_msr(&a, 0x838, true, &v, 100) == 0 && a.timer_dl != 0);
+    TEST_ASSERT(vlapic_msr(&a, 0x839, false, &v, 100) == 0 && v != 0);
 }
 
 static void timer_case(void)
@@ -276,6 +386,7 @@ int main(void)
     access_case();
     priority_case();
     icr_case();
+    x2apic_case();
     flush_case();
     overlap_case();
     timer_case();

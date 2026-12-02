@@ -1,8 +1,8 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
 /*
- * Virtual local APIC register model (HV-042/AMD slice B1): the xAPIC
- * register page of one vCPU, priority (TPR / PPR / ISR / IRR) and the
- * self-IPI subset of the ICR. No hardware access: svm.c owns injection,
+ * Virtual local APIC register model (HV-042/AMD slices B1, C, B2): the
+ * xAPIC register page and x2APIC MSRs of one vCPU, priority (TPR / PPR /
+ * ISR / IRR), the timer, and ICR decoding and destination matching. No hardware access: svm.c owns injection,
  * and the host tests compile this file directly. After ACRN vlapic.c and
  * SDM vol. 3 ch. 10.
  */
@@ -11,7 +11,7 @@
 
 #include <types.h>
 
-#define VLAPIC_GPA   0xFEE00000ULL   /* xAPIC page; fixed until IA32_APIC_BASE */
+#define VLAPIC_GPA   0xFEE00000ULL   /* xAPIC page; IA32_APIC_BASE cannot move it */
 #define VLAPIC_SIZE  0x1000U
 #define VLAPIC_NLVT  6U              /* timer, thermal, perf, LINT0, LINT1, error */
 
@@ -26,6 +26,14 @@ struct x86_vlapic {
     u64 timer_min;                   /* shortest periodic re-arm, TSC cycles */
     u32 irr[8];                      /* atomics only (B2 / D set it remotely) */
     u32 isr[8];                      /* owner pCPU only */
+    bool x2apic;                     /* IA32_APIC_BASE.EXTD */
+};
+
+/* The ICR as last written, decoded (slice B2). `dest` is 8 bits in xAPIC
+ * mode, 32 in x2APIC mode. */
+struct vlapic_ipi {
+    u32 vector, mode, shorthand, dest;
+    bool logical, x2apic;
 };
 
 /* `min_period`: the shortest periodic re-arm in TSC cycles, so a guest
@@ -34,8 +42,19 @@ void vlapic_reset(struct x86_vlapic *l, u32 apic_id, u64 min_period);
 /* A register access at page offset `off`, at TSC `now`: anything but an
  * aligned 4-byte access to a defined register reads 0 and is dropped. */
 u32  vlapic_read(const struct x86_vlapic *l, u32 off, u32 size, u64 now);
-/* Returns the vector of a fixed self-IPI the write sent, else -1. */
+/* Returns 1 when the write sent an IPI (the ICR low word: vlapic_icr), else 0. */
 int  vlapic_write(struct x86_vlapic *l, u32 off, u32 size, u32 val, u64 now);
+/* x2APIC MSR 0x800-0x8FF (SDM 10.12.1.2): -1 for #GP, 1 when a write sent
+ * an IPI through the ICR, else 0. Only in x2APIC mode. */
+int  vlapic_msr(struct x86_vlapic *l, u32 msr, bool wr, u64 *val, u64 now);
+/* IA32_APIC_BASE: fixed base, enabled; the only change allowed is into
+ * x2APIC mode (-1 for #GP otherwise). BSP: the vCPU with ID 0. */
+u64  vlapic_apic_base(const struct x86_vlapic *l);
+int  vlapic_set_apic_base(struct x86_vlapic *l, u64 val);
+struct vlapic_ipi vlapic_icr(const struct x86_vlapic *l);
+/* Whether `dst` is a destination of `ipi`, sent by `src` (SDM 10.6.2). */
+bool vlapic_ipi_hits(const struct vlapic_ipi *ipi, const struct x86_vlapic *src,
+                     const struct x86_vlapic *dst);
 /* IA32_TSC_DEADLINE: armed only in TSC-deadline mode, reads 0 otherwise
  * and once due. */
 u64  vlapic_tsc_deadline(const struct x86_vlapic *l, u64 now);
