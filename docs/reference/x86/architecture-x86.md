@@ -321,7 +321,7 @@ sequenceDiagram
 > 片 C：LAPIC 定时器（一次性 / 周期 / TSC-deadline）挂在 vCPU 亲和 pCPU 的 `hv_timer` 队列上，虚拟时钟取 TSC 频率，到期回调置 IRR 并唤醒 HLT
 > 中的 vCPU（ADR-0041 C 修订）。片 B2：x2APIC（`IA32_APIC_BASE` 的 EXTD、MSR 0x800–0x8FF 复用同一寄存器模型）、ICR 按物理 / 逻辑 /
 > 简写目标给同一 VM 的 vCPU 发固定 IPI（`send_ipi`：BLOCKED 且可唤醒才唤醒、RUNNING 才 kick；`do_hlt` 在 BLOCK 后再查）。INIT / SIPI
-> （AP 启动）归 HV-054，在那之前 vCPU1 不会离开 OFF，跨 vCPU 路径不可达。片 D：每 VM 一个 vIOAPIC（`arch/x86/common/vioapic.c`，
+> （AP 启动）由 HV-054 L2 实现（§6），跨 vCPU 投递从那时起在 SMP Linux 下运行。片 D：每 VM 一个 vIOAPIC（`arch/x86/common/vioapic.c`，
 > 82093AA 版本 0x11、24 引脚，挂 VM 的 MMIO 总线 `0xFEC00000`）实现 ADR-0033 的 `vm_arch_virq_route` / `vcpu_arch_virq_raise`：RTE 变成
 > 与 IPI 同一种消息走 `deliver_ipi`；电平线靠 vLAPIC 的 TMR 与 EOI 广播回 `virq_eoi`。vUART 的线 4 由此可认领。
 >
@@ -339,7 +339,7 @@ guest 服务端在 `hypervisor/arch/arm64/vmexit/vpsci.c`；平台 SMC 客户端
 | ARM64 | x86-64 | 说明 |
 | --- | --- | --- |
 | PSCI over `HVC`（`PSCI_VERSION`/`CPU_ON`/`CPU_OFF`/`SYSTEM_OFF`） | 无统一等价物：拆成 **ACPI**（S 状态、`_S5` 关机）+ **INIT-SIPI-SIPI**（启动 AP 核） | **x86 更零碎**：ARM 用一个 SMC/HVC 接口统一了"开核/关核/关机/重启" |
-| `CPU_ON`（M9 用它拉起第二个 vCPU） | guest 发 **INIT-SIPI-SIPI** IPI 序列，hypervisor 陷入并模拟 | 同一目的，但 x86 要模拟一个三步握手时序 |
+| `CPU_ON`（M9 用它拉起第二个 vCPU） | guest 发 **INIT-SIPI-SIPI** IPI 序列，hypervisor 陷入并模拟 | 同一目的，但 x86 要模拟一个三步握手时序。本仓库（HV-054 L2）：INIT 对 OFF 的 vCPU 是空操作，SIPI 按 `CPU_ON` 的形状启动它（实模式 `向量 << 12`），第二次 SIPI 被忽略 |
 | `SYSTEM_OFF` / `SYSTEM_RESET` | guest 写 ACPI PM1a 控制端口（PIO 陷入）或三重故障 | x86 走 PIO 陷入路径 |
 | HVC 作为 hypercall 载体（计划 M12 的 hypercall ABI） | **`VMCALL`** | 完全同构；ACRN 的 hypercall 就走 `VMCALL` |
 

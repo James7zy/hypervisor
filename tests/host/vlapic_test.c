@@ -409,6 +409,33 @@ static void tmr_case(void)
     TEST_ASSERT(vlapic_msr(&l, 0x80B, true, &v, 0) == 0);
 }
 
+/* INIT / SIPI targets by vCPU index (HV-054 L2). */
+static void startup_case(void)
+{
+    struct vlapic_ipi p = { .vector = 0x9A, .mode = 6, .dest = 1 };
+
+    TEST_ASSERT(vlapic_startup_hits(&p, 0, 1) && !vlapic_startup_hits(&p, 0, 0));
+    p.dest = 2;
+    TEST_ASSERT(!vlapic_startup_hits(&p, 0, 1));         /* no such vCPU */
+    p.dest = 0xFF;
+    TEST_ASSERT(vlapic_startup_hits(&p, 0, 0) && vlapic_startup_hits(&p, 0, 1));
+    p.x2apic = true;
+    TEST_ASSERT(!vlapic_startup_hits(&p, 0, 1));         /* 0xFF is an ID under x2APIC */
+    p.dest = 0xFFFFFFFFU;
+    TEST_ASSERT(vlapic_startup_hits(&p, 0, 1));
+    p = (struct vlapic_ipi){ .mode = 6, .dest = 1, .logical = true };
+    TEST_ASSERT(!vlapic_startup_hits(&p, 0, 1));         /* an AP has no logical ID yet */
+    p.dest = 0xFF;
+    TEST_ASSERT(vlapic_startup_hits(&p, 0, 1));          /* but a broadcast is one */
+    p.dest = 1;
+    p.shorthand = 3;                                     /* all but self */
+    TEST_ASSERT(vlapic_startup_hits(&p, 0, 1) && !vlapic_startup_hits(&p, 0, 0));
+    p.shorthand = 2;                                     /* all */
+    TEST_ASSERT(vlapic_startup_hits(&p, 0, 1) && vlapic_startup_hits(&p, 0, 0));
+    p.shorthand = 1;                                     /* self */
+    TEST_ASSERT(!vlapic_startup_hits(&p, 0, 1) && vlapic_startup_hits(&p, 1, 1));
+}
+
 int main(void)
 {
     reset_case();
@@ -420,6 +447,7 @@ int main(void)
     overlap_case();
     timer_case();
     tmr_case();
+    startup_case();
     printf("vlapic %s (%d assertions)\n", tests_failed ? "FAIL" : "PASS", tests_run);
     return tests_failed != 0;
 }
