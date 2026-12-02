@@ -5,12 +5,12 @@
 /* DM-008: a virtio-blk device backed by a regular file (virtio 1.x 5.2),
  * one queue, synchronous I/O in the DM's one thread. */
 #include <stdint.h>
-#include "vmmapi.h"
+#include "virtio.h"
 
-/* Register the disk on a virtio-mmio window at `ipa`, line `irq`, backed by
+/* Register the disk on this arch's transport at `w` (virtio_attach), backed by
  * the file at `path` (opened read-write; its size must be a multiple of
  * 512). 0, or a negative errno. */
-int virtio_block_init(struct vmctx *ctx, uint64_t ipa, uint32_t irq, const char *path);
+int virtio_block_init(struct vmctx *ctx, const struct virtio_where *w, const char *path);
 /* Requests completed: reads, writes, flushes, and requests refused (IOERR,
  * UNSUPP, no usable status byte, or a chain the ring code rejected). */
 void virtio_block_counts(unsigned long long *rd, unsigned long long *wr,

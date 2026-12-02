@@ -5,12 +5,12 @@
 /* DM-009: a virtio-net device whose other end is a tap (virtio 1.x 5.1):
  * no offloads, no mergeable buffers, one RX and one TX queue. */
 #include <stdint.h>
-#include "vmmapi.h"
+#include "virtio.h"
 
-/* Register the NIC on a virtio-mmio window at `ipa`, line `irq`, with
+/* Register the NIC on this arch's transport at `w` (virtio_attach), with
  * frames going to and from `tapfd` (non-blocking, one frame per read and
  * write, no packet-info header). 0, or a negative errno. */
-int virtio_net_init(struct vmctx *ctx, uint64_t ipa, uint32_t irq, int tapfd);
+int virtio_net_init(struct vmctx *ctx, const struct virtio_where *w, int tapfd);
 /* Open (creating if needed) the tap called `name`: a non-blocking fd for
  * virtio_net_init, or a negative errno. */
 int virtio_net_tap_open(const char *name);

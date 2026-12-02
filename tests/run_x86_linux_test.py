@@ -186,8 +186,11 @@ def run(log):
         # same bzImage and the image's initramfs without /guest, laid out
         # by x86_boot_build in the DM's 128 MB -- at the kernel's 16 MB, and
         # VM2's /init runs on both CPUs (its shell and checks: HV-056).
+        # DM-006/AMD: with a virtio-pci console (slot 1) and a 64-sector
+        # disk (slot 2) whose first sector starts HYPRDISK.
+        cmd(q, "{ printf HYPRDISK; busybox head -c 32760 /dev/zero; } > /tmp/vda.img")
         cmd(q, "hyper-dm --vmid 2 --kernel /guest/bzImage --ramdisk /guest/initramfs.cpio.gz "
-               "> /tmp/dm2.log 2>&1 & echo $! > /tmp/dm2.pid")
+               "--vcon --vblk /tmp/vda.img > /tmp/dm2.log 2>&1 & echo $! > /tmp/dm2.pid")
         q.wait(r"SVM: launching VMID=3 entry=0x1000000\n", 30)    # no ^: after a prompt
         q.wait(r"\[vm2\] x86 guest up: 2 cpu", 120)
         assert re.search(r"\[vm2\] .*Linux version", q.transcript), "no kernel log from VM2"
@@ -202,6 +205,33 @@ def run(log):
         assert "PCI: Using configuration type 1 for base access" in vm2, "VM2's CF8 probe"
         assert re.search(r"pci 0000:00:00\.0: \[1275:1275\] type 00 class 0x060000", vm2), \
             "VM2's host bridge"
+        # DM-006/AMD: the DM's devices at slots 1 and 2, modern virtio-pci
+        # (device 0x1040 + ID) whose BAR is forwarded MMIO in the PCI hole,
+        # INTA routed by PCI0's _PRT: slot 1 -> GSI 17, slot 2 -> GSI 18.
+        assert re.search(r"pci 0000:00:01\.0: \[1af4:1043\] type 00 class 0x078000", vm2), \
+            "VM2's virtio console"
+        assert re.search(r"pci 0000:00:02\.0: \[1af4:1042\] type 00 class 0x018000", vm2), \
+            "VM2's virtio disk"
+        assert re.search(r"virtio_blk virtio1: \[vda\] 64 512-byte logical blocks", vm2), \
+            "VM2's vda"
+        q.focus(2)
+        prompt(q)
+        # The focused VM's printk is unprefixed and can land mid-line in a
+        # command's output: keep it off VM2's console (dmesg still has it).
+        cmd(q, "busybox dmesg -n 1")
+        hvc = cmd(q, "{ busybox stty raw -echo; (busybox sleep 1; echo hvc-echo-ok > /dev/hvc0) & "
+                     "busybox timeout 10 busybox head -n1; } < /dev/hvc0").strip()
+        assert hvc == "hvc-echo-ok", hvc
+        disk = cmd(q, "busybox head -c 8 /dev/vda; echo; printf WRITEOK | "
+                      "busybox dd of=/dev/vda bs=512 seek=1 conv=fsync 2>/dev/null; echo rc=$?")
+        assert disk.split() == ["HYPRDISK", "rc=0"], disk
+        ints = cmd(q, "busybox grep virtio /proc/interrupts")
+        for gsi, dev in ((17, "virtio0"), (18, "virtio1")):
+            # Linux's IRQ number is its own; "17-fasteoi" is the IO-APIC pin.
+            row = re.search(rf"^\s*\d+:\s+(\d+)\s+(\d+)\s+IO-APIC\s+{gsi}-fasteoi\s+{dev}$",
+                            ints, re.M)
+            assert row and int(row.group(1)) + int(row.group(2)) > 0, ints
+        q.focus(0)
         up3, row = upcall_line(q)
         assert up3 > up2, (up2, row)
         # Its power-off writes SLP_TYP 5 to SLEEP_CONTROL_REG: the hypervisor
@@ -217,7 +247,13 @@ def run(log):
                          r"ramdisk \d+ bytes$", dm, re.M), dm
         assert "dm: vm2 powered off" in dm and "dm: vm2 destroyed" in dm, dm
         assert dm.startswith("rc=0\n"), dm
-        # Only CF8-CFF is forwarded, and the DM claims all of it.
+        # The echo went out and came back; the disk saw reads and the write.
+        con = re.search(r"^dm: vm2 hvc0 tx (\d+) rx (\d+)$", dm, re.M)
+        assert con and int(con.group(1)) >= 12 and con.group(2) == con.group(1), dm
+        blk = re.search(r"^dm: vm2 vda reads (\d+) writes (\d+) flushes \d+ errors 0$", dm, re.M)
+        assert blk and int(blk.group(1)) > 0 and int(blk.group(2)) > 0, dm
+        assert cmd(q, "busybox dd if=/tmp/vda.img bs=1 skip=512 count=7 2>/dev/null; echo").strip() == "WRITEOK"
+        # Only CF8-CFF and the PCI hole are forwarded, and the DM claims all of it.
         io = re.search(r"^dm: vm2 stopped, io_req (\d+) unhandled 0 hsm (\d+)$", dm, re.M)
         assert io and int(io.group(1)) > 0 and io.group(2) == io.group(1), dm
         # The DM's own stop: a second VM2 in the slot, SIGINT while it runs.
@@ -228,6 +264,7 @@ def run(log):
         assert dm.startswith("rc=0\n") and "dm: vm2 started" in dm and "dm: vm2 destroyed" in dm, dm
         topology(q, "halted")            # not running; "destroyed" above is the real check
         print(f"VM0: the DM booted VM2 to its /init (PCI host bridge over CF8/CFC; "
+              f"virtio-pci hvc0 echo and vda read/write, INTx on GSI 17/18; "
               f"io_req {io.group(1)}, upcalls {up2} -> {up3}); "
               "its power-off ended it; a second one stopped on SIGINT", flush=True)
         assert not re.search(r"Kernel panic|\[hv\] BUG|parked|EXCEPTION", q.transcript), \

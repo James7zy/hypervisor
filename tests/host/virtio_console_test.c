@@ -100,7 +100,7 @@ int main(void)
 {
     unsigned long long tx, rx, drop;
 
-    TEST_ASSERT(virtio_console_init(NULL, IPA, 98) == 0);
+    TEST_ASSERT(virtio_console_init(NULL, &(struct virtio_where){ .ipa = IPA, .irq = 98, .slot = -1 }) == 0);
     TEST_ASSERT(rd(VIRTIO_MMIO_DEVICE_ID, 4) == 3);
     /* Only VERSION_1 offered; 12 bytes of zero config, nothing beyond. */
     wr(VIRTIO_MMIO_DEVICE_FEATURES_SEL, 0);

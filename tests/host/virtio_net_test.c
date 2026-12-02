@@ -98,8 +98,8 @@ int main(void)
 
     TEST_ASSERT(socketpair(AF_UNIX, SOCK_SEQPACKET, 0, sv) == 0);
     TEST_ASSERT(fcntl(sv[0], F_SETFL, O_NONBLOCK) == 0 && fcntl(sv[1], F_SETFL, O_NONBLOCK) == 0);
-    TEST_ASSERT(virtio_net_init(NULL, IPA, 99, sv[0]) == 0);
-    TEST_ASSERT(virtio_net_init(NULL, IPA + 0x200, 100, sv[0]) == -EBUSY);   /* one NIC */
+    TEST_ASSERT(virtio_net_init(NULL, &(struct virtio_where){ .ipa = IPA, .irq = 99, .slot = -1 }, sv[0]) == 0);
+    TEST_ASSERT(virtio_net_init(NULL, &(struct virtio_where){ .ipa = IPA + 0x200, .irq = 100, .slot = -1 }, sv[0]) == -EBUSY);   /* one NIC */
     TEST_ASSERT(tap_fd == sv[0] && tap_cb != NULL && tap_on == 0);         /* starts off */
 
     /* Identity, features, config: MAC and LINK_UP. */
