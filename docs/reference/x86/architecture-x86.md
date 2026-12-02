@@ -354,7 +354,7 @@ guest 复位（L3）：命令行带 `reboot=acpi`，Linux 重启时写 0xCF9。`
 
 控制台输入：COM1 的中断没有路由，`uart_rx_irq_enable` 在 pCPU0 上武装一个 10 ms 的 `hv_timer` 轮询它，不论 pCPU0 当时有没有 vCPU 在跑。
 
-两个 Linux VM：x86 profile 把 VM1 放在 pCPU2/3（`BOARD_LINUX2_VCPU_PCPU`）。两个 VM 共用 pCPU 在 QEMU TCG 上会让 host 崩溃，见 [H-260](https://linear.app/jamestam/issue/H-260)。gate 是 `make test-x86-linux`。
+两个 Linux VM：x86 profile 把 VM1 放在 pCPU2/3（`BOARD_LINUX2_VCPU_PCPU`）。两个 VM 共用 pCPU 在 QEMU TCG 上会让 host 崩溃，见 [H-260](https://linear.app/jamestam/issue/H-260)。所以 x86 板子有 6 个 pCPU，post-launched 的 VM2 放在 pCPU4/5（`BOARD_DM_VM_VCPU_PCPU`，XL-020），所有 x86 运行都用 `-smp 6`。gate 是 `make test-x86-linux`。它还在两个 VM 里各装一次 `hcver.ko`：内核态 VMMCALL 查询 VM2，VM0（Service VM）得到 0，VM1 得到 `HC_EPERM`（[XL-020 spec](../../superpowers/specs/2026-12-02-xl020-x86-service-vm-design.md)）。
 
 ```mermaid
 sequenceDiagram

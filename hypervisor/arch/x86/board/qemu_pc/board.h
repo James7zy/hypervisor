@@ -13,7 +13,7 @@
  */
 #define BOARD_UART_BASE        0x000003F8UL   /* COM1 I/O port */
 #define BOARD_PL011_IRQ        4U             /* COM1 IRQ */
-#define BOARD_HSM_UPCALL_IRQ   0U             /* no io_req upcall until AMD-DM */
+#define BOARD_HSM_UPCALL_IRQ   0U             /* no io_req upcall until HSM-007/AMD */
 
 #define BOARD_SVM_ENTRY        0x01000000UL
 #define BOARD_SVM_MEM_BASE     0x01000000UL
@@ -33,8 +33,10 @@
 /* shortcut: VM1's Linux on pCPU2/3, not sharing VM0's (arm64's 2x2-on-2).
  * Two Linux VMs alternating on one pCPU crash the host under QEMU TCG
  * (HV-054 L3: the host page walk fails right after #VMEXIT, page tables
- * intact); share again once that is diagnosed. VM2 (post-launched, not
- * started on x86 before AMD-DM) keeps pCPU2/3 too. */
+ * intact); share again once that is diagnosed. The post-launched VM2 is a
+ * Linux VM too, so it gets pCPU4/5 for the same reason (XL-020; arm64
+ * puts it on 2/3, its 2x2-on-2 layout). */
 #define BOARD_LINUX2_VCPU_PCPU {2, 3}
+#define BOARD_DM_VM_VCPU_PCPU  {4, 5}
 
 #endif /* BOARD_X86_QEMU_PC_H */
