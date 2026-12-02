@@ -85,7 +85,7 @@ static void build_case(void)
     TEST_ASSERT(rd(bp + 0x218, 4) == INITRD && rd(bp + 0x21C, 4) == 0x1000);
     TEST_ASSERT(rd(bp + 0x228, 4) == X86_BOOT_CMDLINE_GPA);
     TEST_ASSERT(rd(bp + 0x070, 8) == X86_BOOT_ACPI_GPA);
-    TEST_ASSERT(strcmp((char *)ram + X86_BOOT_CMDLINE_GPA, "console=ttyS0 tsc_early_khz=2500000") == 0);
+    TEST_ASSERT(strcmp((char *)ram + X86_BOOT_CMDLINE_GPA, "console=ttyS0 tsc_early_khz=2500000 hv.vm=0") == 0);
     /* e820: low RAM, the reserved BIOS hole, RAM from 1 MB to the end. */
     TEST_ASSERT(ram[bp + 0x1E8] == 3);
     TEST_ASSERT(rd(bp + 0x2D0, 8) == 0 && rd(bp + 0x2D8, 8) == 0x9FC00 && rd(bp + 0x2E0, 4) == 1);
