@@ -77,4 +77,23 @@ void test_mmio(void)
     for (int i = 1; i < 8; i++)
         TEST_ASSERT(mmio_bus_register(&vb, 0x2000 + 0x100 * i, 0x100, capture_handler, &cb) == 0);
     TEST_ASSERT(mmio_bus_register(&vb, 0x9000, 0x100, capture_handler, &cb) == -1);
+
+    /* HV-053: the port I/O bus is the same table, apart from the MMIO
+     * one: a port reaches only its PIO region, an address only MMIO. */
+    struct vm vc = { 0 };
+    struct capture cp = { .ret = 0 }, cm = { .ret = 0 };
+
+    TEST_ASSERT(pio_bus_register(&vc, 0x3F8, 8, capture_handler, &cp) == 0);
+    TEST_ASSERT(mmio_bus_register(&vc, 0x3F8, 8, capture_handler, &cm) == 0);
+    a.addr = 0x3FD; a.size = 1; a.is_write = false; a.data = 0;
+    TEST_ASSERT(pio_bus_dispatch(&vc, &a) == 0);
+    TEST_ASSERT(cp.calls == 1 && cm.calls == 0 && cp.acc.offset == 5 && cp.acc.size == 1);
+    TEST_ASSERT(mmio_bus_dispatch(&vc, &a) == 0 && cm.calls == 1 && cp.calls == 1);
+    a.addr = 0x400;
+    TEST_ASSERT(pio_bus_dispatch(&vc, &a) == -1);
+    a.addr = 0x2F8;
+    TEST_ASSERT(pio_bus_dispatch(&vb, &a) == -1);    /* vb's PIO bus is empty */
+    cp.ret = 1;
+    a.addr = 0x3F8;
+    TEST_ASSERT(pio_bus_dispatch(&vc, &a) == -1);    /* handler failure */
 }

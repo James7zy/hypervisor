@@ -435,6 +435,44 @@ static void do_hlt(struct vcpu *v, u8 *vb)
     }
 }
 
+/*
+ * Port I/O (HV-053). EXITINFO1: TYPE (bit 0, 1 = IN), STR (2), REP (3),
+ * SZ8 / SZ16 / SZ32 (4-6), port (16-31); EXITINFO2 is the next RIP (a
+ * single-step #DB is lost, as with skip()). A port nobody claims, or whose
+ * handler fails, acts as an empty ISA bus: reads all ones, writes dropped
+ * (ACRN's pio_default_read / write). A 4-byte IN zero-extends into RAX in
+ * every mode: 64-bit mode requires it, elsewhere bits 63:32 are not visible.
+ * ponytail: nothing goes to a device model; add io_req forwarding of a
+ * post-launched VM's unclaimed ports when AMD-DM takes port I/O.
+ */
+static void do_ioio(struct vcpu *v, u8 *vb)
+{
+    u64 info = V64(vb, VMCB_EXITINFO1);
+    struct mmio_access acc = {
+        .addr = info >> 16 & 0xFFFFU,
+        .size = (u8)(info >> 4 & 7U),                   /* 1, 2 or 4 */
+        .is_write = (info & 1U) == 0U,
+    };
+
+    if ((info & 0xCU) != 0U || (acc.size != 1U && acc.size != 2U && acc.size != 4U)) {
+        printk("[hv] SVM IOIO: VM%u port 0x%lx info=0x%lx rip=0x%lx: string / REP I/O refused, vCPU parked\n",
+               (unsigned)v->owner->id, acc.addr, info, V64(vb, VMCB_RIP));
+        (void)vcpu_state_step(&v->state, VCPU_EV_OFF);
+        return;
+    }
+    u64 mask = (1ULL << (acc.size * 8U)) - 1U;
+    u64 rax = V64(vb, VMCB_RAX);
+
+    if (acc.is_write)
+        acc.data = rax & mask;
+    if (pio_bus_dispatch(v->owner, &acc) != 0)
+        acc.data = mask;                                /* unclaimed: all ones */
+    if (!acc.is_write)                                  /* a 4-byte IN zero-extends into RAX */
+        V64(vb, VMCB_RAX) = acc.size == 4U ? acc.data & mask
+                                           : (rax & ~mask) | (acc.data & mask);
+    V64(vb, VMCB_RIP) = V64(vb, VMCB_EXITINFO2);
+}
+
 void vcpu_arch_run(struct vcpu *v)
 {
     u8 *vb = v->arch.vmcb;
@@ -495,6 +533,10 @@ void vcpu_arch_run(struct vcpu *v)
         ex[VCPU_EXIT_OTHER]++;
         inject(vb, 6, false);                           /* #UD: not offered */
         break;
+    case SVM_EXIT_IOIO:
+        ex[VCPU_EXIT_DABT]++;
+        do_ioio(v, vb);
+        break;
     case SVM_EXIT_NPF:
         /* An unmapped GPA or a write / fetch the NPT forbids. ponytail: no
          * MMIO emulation before instruction decode (HV-053), so the guest's
@@ -505,7 +547,7 @@ void vcpu_arch_run(struct vcpu *v)
                V64(vb, VMCB_RIP), (unsigned)v->vcpu_idx);
         (void)vcpu_state_step(&v->state, VCPU_EV_OFF);
         break;
-    default:                                            /* SHUTDOWN, IOIO, INVALID, ... */
+    default:                                            /* SHUTDOWN, INVALID, ... */
         ex[VCPU_EXIT_OTHER]++;
         park(v, vb, code);
         break;

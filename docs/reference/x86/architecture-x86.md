@@ -364,7 +364,8 @@ flowchart TD
 
 > **设备与架构分开**：`dm/vuart.c` 模拟 PL011 的 DR/FR/IMSC 等寄存器，焦点属于
 > `dm/console.c`。若 x86 guest 仍看 PL011，可复用其设备语义；若改成 16550，就要
-> 实现另一套寄存器模型。PIO 解码/总线是将来的需求，当前仓库没有该实现。
+> 实现另一套寄存器模型。HV-053 片 A（2026-12-02）：x86 选了 16550（`CONFIG_VUART_NS16550`），与 PL011 共用
+> 后端；guest 的端口 I/O 经 SVM IOIO 退出分发到每个 VM 的 PIO 总线（`common/io/mmio.c`，ADR-0006 HV-053 修订）。
 
 ---
 
