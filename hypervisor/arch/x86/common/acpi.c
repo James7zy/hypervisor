@@ -106,7 +106,7 @@ static const u8 *rsdp_scan(uintptr_t start, uintptr_t end)
     return NULL;
 }
 
-const u8 *acpi_find_madt(void)
+const u8 *acpi_find(const char sig[4])
 {
     /* The BIOS data area word at 0x40E holds the EBDA segment. The empty
      * asm hides the constant from gcc, which flags near-null reads. */
@@ -123,10 +123,10 @@ const u8 *acpi_find_madt(void)
 
     /* ACPI 2.0+: prefer the XSDT, whose extended checksum covers 36 bytes. */
     if (rsdp[15] >= 2U && acpi_checksum_ok(rsdp, 36) && rd64(rsdp + 24) != 0U) {
-        const u8 *t = acpi_root_find((const u8 *)(uintptr_t)rd64(rsdp + 24), 8, "APIC");
+        const u8 *t = acpi_root_find((const u8 *)(uintptr_t)rd64(rsdp + 24), 8, sig);
 
         if (t != NULL)
             return t;
     }
-    return acpi_root_find((const u8 *)(uintptr_t)rd32(rsdp + 16), 4, "APIC");
+    return acpi_root_find((const u8 *)(uintptr_t)rd32(rsdp + 16), 4, sig);
 }

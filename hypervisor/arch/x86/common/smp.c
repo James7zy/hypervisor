@@ -29,7 +29,7 @@ static u8 ap_stacks[NR_CPUS - 1][AP_STACK_SIZE] __attribute__((aligned(16)));
 
 void smp_init(void)
 {
-    const u8 *madt = acpi_find_madt();
+    const u8 *madt = acpi_find("APIC");
     struct acpi_madt_info mi;
     u8 ids[NR_CPUS];
     u32 me = lapic_id();

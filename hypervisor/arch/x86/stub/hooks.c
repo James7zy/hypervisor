@@ -11,7 +11,6 @@
 #include <cpu.h>
 #include <percpu.h>
 #include <vm.h>
-#include <iommu.h>
 
 void vm_arch_ptdev_eoi(struct vm *m, u32 phys)
 {
@@ -27,32 +26,4 @@ int vm_arch_ptdev_bind(struct vm *m, u32 phys, u32 virt, bool level)
 void vm_arch_ptdev_unbind(struct vm *m, u32 phys, u32 virt)
 {
     (void)m; (void)phys; (void)virt;
-}
-
-/* No AMD-Vi yet (HV-028/AMD): nothing is passed through. */
-bool iommu_arch_present(void)
-{
-    return false;
-}
-
-int iommu_arch_map(struct vm *m, u64 gpa, u64 pa, u64 len)
-{
-    (void)m; (void)gpa; (void)pa; (void)len;
-    return -1;
-}
-
-void iommu_arch_unmap_all(struct vm *m)
-{
-    (void)m;
-}
-
-int iommu_arch_attach(struct vm *m, u32 dev)
-{
-    (void)m; (void)dev;
-    return -1;
-}
-
-void iommu_arch_detach(u32 dev)
-{
-    (void)dev;
 }
