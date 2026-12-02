@@ -9,6 +9,11 @@
 #define X86_VEC_KICK      0xF0U
 #define X86_VEC_SPURIOUS  0xFFU
 
+#define EFER_SCE  (1ULL << 0)
+#define EFER_LME  (1ULL << 8)
+#define EFER_LMA  (1ULL << 10)
+#define EFER_NXE  (1ULL << 11)
+
 static inline void outb(u16 p, u8 v)
 {
     __asm__ volatile("outb %0, %1" :: "a"(v), "Nd"(p));

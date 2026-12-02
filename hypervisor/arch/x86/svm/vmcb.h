@@ -77,11 +77,7 @@
 #define SVM_EXIT_XSETBV   0x08DU
 #define SVM_EXIT_NPF      0x400U
 
-/* EFER */
-#define EFER_SCE  (1ULL << 0)
-#define EFER_LME  (1ULL << 8)
-#define EFER_LMA  (1ULL << 10)
-#define EFER_NXE  (1ULL << 11)
+/* EFER: the architectural bits are in common/x86.h. */
 #define EFER_SVME (1ULL << 12)
 
 #define V8(b, o)  (*(volatile u8 *)((b) + (o)))
