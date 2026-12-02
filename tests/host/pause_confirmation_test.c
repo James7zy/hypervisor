@@ -626,6 +626,31 @@ static void idle_windows_case(void)
     }
 }
 
+/* HV-042/AMD A: the quantum is per pCPU -- a vCPU entered on pCPU1 arms
+ * pCPU1's slice, and its expiry flags pCPU1 only. */
+static void slice_per_pcpu_case(void)
+{
+    reset();
+    struct vcpu *v = &vm[1].vcpu[1];            /* affinity pCPU1 */
+
+    v->state = VCPU_RUNNABLE;
+    sched_enqueue(v);
+    run_action = stop_run;
+    run_until_idle(1);
+    TEST_ASSERT(entries == 1);
+    x86_this_percpu = &percpu[1];
+    TEST_ASSERT(!sched_slice_take());
+    stub_now = 1000;                            /* past now + 10 */
+    hv_timer_expire(1);
+    x86_this_percpu = &percpu[0];
+    TEST_ASSERT(!sched_slice_take());
+    x86_this_percpu = &percpu[1];
+    TEST_ASSERT(sched_slice_take());
+    TEST_ASSERT(!sched_slice_take());
+    x86_this_percpu = &percpu[0];
+    stub_now = 0;
+}
+
 int main(void)
 {
     running_entry_case(false);
@@ -644,6 +669,7 @@ int main(void)
     query_change_case();
     cas_and_exhaustion_case();
     idle_windows_case();
+    slice_per_pcpu_case();
     printf("pause_confirmation %s (%d assertions, %d failed)\n",
            tests_failed ? "FAIL" : "PASS", tests_run, tests_failed);
     return tests_failed != 0;
