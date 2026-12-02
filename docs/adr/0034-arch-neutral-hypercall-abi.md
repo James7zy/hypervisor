@@ -107,3 +107,10 @@ flowchart LR
 
 **特权级**：x86 的 VMMCALL 在任何 CPL 都能执行（arm64 的 HVC 在 EL0 是未定义指令），hypercall 入口只在 CPL 0 时分发，
 否则回 `HC_EPERM`，不打印、不执行（HV-052 关卡②）。
+
+## HV-046/AMD 修订（2026-12-02）
+
+上文“决定”里的内存属性只写了 arm64 的类型映射。x86（NPT）：R/W → 叶子 RW 位，缺 X → NX（第 63 位，host `EFER.NXE` 置 1），
+memtype 经叶子的 PWT / PCD 选 host PAT 的项：**WB → 0，DEVICE → 3（UC，恒 NX），WC → 1**。每个 pCPU 的 SVM 初始化
+整体写入 host PAT：复位值，只把第 1 项由 WT 改成 WC（整写，不依赖加载器留下的值；host 自己的页表只用第 0 项）。叶子的 PAT 位（PTE 第 7 位、2 MB 叶子第 12 位）
+不用。NPT 项选的是 host PAT，guest 的 PAT（VMCB 的 `G_PAT`）只管 guest 自己的页表，两者按 APM 的规则合成（host UC 优先）。

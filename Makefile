@@ -472,10 +472,10 @@ $(BUILD_DIR)/host/vm_lifecycle_test: tests/host/vm_lifecycle_test.c \
 	    hypervisor/common/vm/vm_lifecycle.c hypervisor/common/mm/pgpool.c \
 	    hypervisor/common/io/io_req.c
 
-# HV-045/AMD: SVM nested page tables built from that pool.
+# HV-045/AMD, HV-046/AMD: SVM nested page tables from that pool, and their editing.
 $(BUILD_DIR)/host/npt_test: tests/host/npt_test.c hypervisor/arch/x86/svm/npt.c \
     hypervisor/arch/x86/svm/npt.h hypervisor/common/mm/pgpool.c \
-    hypervisor/include/pgpool.h tests/host/host_test.h
+    hypervisor/include/pgpool.h hypervisor/include/vm_mem.h tests/host/host_test.h
 	@mkdir -p $(dir $@)
 	$(HOST_CC) $(HOST_TEST_CFLAGS) -Ihypervisor/arch/x86/svm -o $@ tests/host/npt_test.c \
 	    hypervisor/arch/x86/svm/npt.c hypervisor/common/mm/pgpool.c
@@ -990,12 +990,14 @@ test-x86-stub:
 # guests at GPA 16 MB -- VM0 at HPA 16 MB, VM1 at 0x40200000, board.h):
 # HV-052 runs "basic" in both VMs and checks the platform (boot.txt) and
 # the SVM guests (svm.txt); HV-045/AMD runs "lifecycle" as the Service VM,
-# which destroys and rebuilds VM1 ("basic"), against lifecycle.txt. The
+# which destroys and rebuilds VM1 ("basic"), against lifecycle.txt;
+# HV-046/AMD runs "npt0" as the Service VM editing the NPT of VM1 ("npt1")
+# against npt.txt. The
 # default (Linux) profile stays link-only in test-x86-stub until HV-054:
 # its placeholder layout is not runnable.
 .PHONY: test-x86
 X86_SVM_BUILD_DIR := build/test-x86-svm
-X86_GUESTS := $(X86_SVM_BUILD_DIR)/guest/basic.bin $(X86_SVM_BUILD_DIR)/guest/lifecycle.bin
+X86_GUESTS := $(addprefix $(X86_SVM_BUILD_DIR)/guest/,basic.bin lifecycle.bin npt0.bin npt1.bin)
 .SECONDARY: $(X86_GUESTS:.bin=.elf)
 
 $(X86_SVM_BUILD_DIR)/guest/%.elf: tests/x86/guest/boot.S tests/x86/guest/%.S tests/x86/guest/guest.lds
@@ -1017,6 +1019,9 @@ test-x86: $(X86_GUESTS)
 	X86_GUEST_LOADERS="$(X86_SVM_BUILD_DIR)/guest/lifecycle.bin@0x1000000 $(X86_SVM_BUILD_DIR)/guest/basic.bin@0x40200000" \
 	sh tests/run_x86_test.sh $(X86_SVM_BUILD_DIR)/hypervisor32.elf \
 	    tests/x86/expect/lifecycle.txt
+	X86_GUEST_LOADERS="$(X86_SVM_BUILD_DIR)/guest/npt0.bin@0x1000000 $(X86_SVM_BUILD_DIR)/guest/npt1.bin@0x40200000" \
+	sh tests/run_x86_test.sh $(X86_SVM_BUILD_DIR)/hypervisor32.elf \
+	    tests/x86/expect/npt.txt
 
 S2PERM_BUILD_DIR := build/test-s2perm
 S2PERM_BINS := $(addprefix $(S2PERM_BUILD_DIR)/svm/svm-s2perm-,0.bin 1.bin)
