@@ -8,6 +8,9 @@
 # and string literals are blanked first, so prose and log text such as
 # "[hv] PSCI: ..." do not count; #include paths are kept and checked.
 #
+# It also checks the x86 vendor seam: arch/x86/common must not reach into a
+# virtualization backend (svm/, vmx/) except through common/vendor.h.
+#
 # The exceptions are in exempt() below: permanent ones, and gic-terms ones
 # that each name the ticket removing them.
 #
@@ -117,6 +120,23 @@ if [ -n "${CC:-}" ]; then
     done
 fi
 
+# The x86 vendor seam (ADR-0032, XL-021): arch/x86/common reaches a
+# backend's guest state only through common/vendor.h -- never a backend's
+# headers, its control block's fields (VMCB_* / VMCS_*) or the vcpu / vm
+# fields that hold them (->vmcb, ->npt_root, ...).
+for f in $(find "$ROOT/arch/x86/common" -type f \( -name '*.c' -o -name '*.h' \) 2>/dev/null | sort); do
+    perl -0777 -pe 's{(/\*.*?\*/)|(//[^\n]*)}{(my $c = $&) =~ s/[^\n]//g; $c}gse' "$f" > "$tmp/src"
+    rc=0
+    grep -En -- '#[[:space:]]*include[[:space:]]*[<"][^>"]*(svm|vmx)/|vmcb\.h|vmcs\.h|(^|[^A-Za-z0-9_])(VMCB|VMCS)_[A-Z0-9_]+|(\.|->)(vmcb|vmcs|npt_root|ept_root)([^A-Za-z0-9_]|$)' \
+        "$tmp/src" > "$tmp/hits" || rc=$?
+    if [ "$rc" -eq 0 ]; then
+        sed "s#^#$f: x86-vendor: #" "$tmp/hits" | record "$f" x86-vendor
+    elif [ "$rc" -ne 1 ]; then
+        echo "ERROR: grep failed (rc=$rc) on rule x86-vendor for $f" >&2
+        exit 2
+    fi
+done
+
 sort -u "$found" -o "$found"
 
 if [ -s "$found" ]; then
@@ -124,7 +144,8 @@ if [ -s "$found" ]; then
     while read -r f id; do
         sed 's/^/  /' "$(report_file "$f" "$id")"
     done < "$found"
-    echo "  Move the code into arch/ behind a *_arch_* hook (see CLAUDE.md)."
+    echo "  Move the code into arch/ behind a *_arch_* hook (see CLAUDE.md);"
+    echo "  an x86-vendor hit goes behind arch/x86/common/vendor.h instead."
     status=1
 else
     echo "PASS: arch boundary holds"

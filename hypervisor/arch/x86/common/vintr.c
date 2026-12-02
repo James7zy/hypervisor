@@ -1,0 +1,316 @@
+/* SPDX-License-Identifier: BSD-3-Clause */
+/*
+ * A VM's interrupt plumbing (XL-021; ACRN arch/x86/guest/vlapic.c's
+ * delivery side, vioapic.c, virq.c): each vCPU's vLAPIC and LAPIC timer,
+ * each VM's I/O APIC, IPIs and SIPI, and the virq core's hooks. The models
+ * themselves are vlapic.c and vioapic.c (host-tested); injection at entry
+ * is the backend's (EVENTINJ / VM-entry interruption info).
+ */
+#include <types.h>
+#include <cpu.h>
+#include <percpu.h>
+#include <printk.h>
+#include <sched.h>
+#include <vm.h>
+#include <vm_config.h>
+#include <vcpu_state.h>
+#include <spinlock.h>
+#include <mmio.h>
+#include <hv_timer.h>
+#include <virq.h>
+#include "vlapic.h"
+#include "vioapic.h"
+#include "vintr.h"
+#include "vendor.h"
+
+static struct x86_vlapic vlapic[NR_VMS][VCPUS_PER_VM];
+/* One I/O APIC per VM (HV-042/AMD D); the lock guards its RTEs against
+ * raises from any pCPU and the guest's own accesses. Taken only with host
+ * interrupts masked (exits, interrupt context), and never across a virq
+ * call or a wake / kick. */
+static struct vioapic vioapic[NR_VMS];
+static struct spinlock vioapic_lock[NR_VMS] = { [0 ... NR_VMS - 1] = SPINLOCK_INIT };
+/* Each vCPU's LAPIC timer on its affinity pCPU's hv_timer queue; never
+ * re-initialised (it may be queued). `lock`: the callback changes the
+ * vLAPIC on that pCPU while a paused VM is reset or destroyed from another
+ * (pausing stops vCPUs, not their pCPU's timer interrupt). Its own exits
+ * need no lock: same pCPU, interrupts masked, never during a reset. */
+struct lapic_timer {
+    struct hv_timer t;
+    struct spinlock lock;
+};
+#define LAPIC_MIN_PERIOD_US 500U        /* ACRN MIN_TIMER_PERIOD_US */
+#define RFLAGS_IF  (1ULL << 9)
+
+static void lapic_timer_fire(struct hv_timer *t);
+static struct lapic_timer lapic_timer[NR_VMS][VCPUS_PER_VM] = {
+    [0 ... NR_VMS - 1] = { [0 ... VCPUS_PER_VM - 1] = {
+        .t = { .fn = lapic_timer_fire, .pcpu = HV_TIMER_IDLE },
+        .lock = SPINLOCK_INIT } },
+};
+
+struct x86_vlapic *x86_vlapic(const struct vcpu *v)
+{
+    return &vlapic[v->owner->id][v->vcpu_idx];
+}
+
+/* A halted v leaves HLT for an interrupt it can take now: one its vLAPIC
+ * would deliver, with guest IF = 1 (no wake for a masked one, as on
+ * hardware). Stable while v is BLOCKED; a remote reader racing a wake of
+ * v at worst calls sched_wake on a vCPU no longer BLOCKED (a no-op) or
+ * skips one whose flush after LOAD sees the IRR bit: harmless. */
+bool x86_irq_wakeable(struct vcpu *v)
+{
+    return vlapic_pending(x86_vlapic(v)) >= 0 && (x86_guest_rflags(v) & RFLAGS_IF) != 0U;
+}
+
+/* The vendor-neutral half of vcpu_arch_reset: registers, the vLAPIC and its
+ * timer, the VM's I/O APIC with its boot vCPU, the FPU image. */
+void x86_vcpu_reset(struct vcpu *v, const struct vm_config *cfg)
+{
+    __builtin_memset(&v->regs, 0, sizeof(v->regs));
+    v->regs.gpr[X86_RSI] = cfg->arch.bootinfo_ipa;
+    struct lapic_timer *lt = &lapic_timer[v->owner->id][v->vcpu_idx];
+
+    spin_lock(&lt->lock);
+    hv_timer_del(&lt->t);
+    vlapic_reset(x86_vlapic(v), v->vcpu_idx,
+                 cpu_arch_timer_freq() * LAPIC_MIN_PERIOD_US / 1000000U);
+    spin_unlock(&lt->lock);
+    /* The VM's I/O APIC resets with its boot vCPU (vm_create, vm_reset). */
+    if (v->vcpu_idx == 0U) {
+        spin_lock(&vioapic_lock[v->owner->id]);
+        vioapic_reset(&vioapic[v->owner->id]);
+        spin_unlock(&vioapic_lock[v->owner->id]);
+    }
+    __builtin_memset(v->arch.fx, 0, sizeof(v->arch.fx));
+    *(u16 *)&v->arch.fx[0] = 0x037F;                    /* FCW */
+    *(u32 *)&v->arch.fx[24] = 0x1F80;                   /* MXCSR */
+    if (v->vcpu_idx == 0U)                              /* an AP prints its SIPI */
+        printk("%s: launching VMID=%u entry=0x%lx\n", x86_virt_name,
+               (unsigned)cfg->arch.vmid, cfg->entry);
+}
+
+void x86_vcpu_destroy(struct vcpu *v)
+{
+    struct lapic_timer *lt = &lapic_timer[v->owner->id][v->vcpu_idx];
+
+    spin_lock(&lt->lock);                   /* see struct lapic_timer */
+    hv_timer_del(&lt->t);
+    __builtin_memset(x86_vlapic(v), 0, sizeof(struct x86_vlapic));
+    spin_unlock(&lt->lock);
+    __builtin_memset(&v->regs, 0, sizeof(v->regs));
+    __builtin_memset(v->arch.fx, 0, sizeof(v->arch.fx));
+}
+
+/* On the vCPU's own pCPU: its exits and its timer callback. */
+void x86_lapic_timer_sync(struct vcpu *v)
+{
+    struct lapic_timer *lt = &lapic_timer[v->owner->id][v->vcpu_idx];
+    u64 dl = x86_vlapic(v)->timer_dl;
+
+    if (dl != 0U)
+        hv_timer_add(&lt->t, v->owner->config->vcpu_pcpu[v->vcpu_idx], dl);
+    else
+        hv_timer_del(&lt->t);
+}
+
+/* Timer interrupt, on the vCPU's pCPU: raise the vector, re-arm a periodic
+ * timer, wake a vCPU halted waiting for it with IF set (x86_exit_hlt's
+ * rule; the next entry injects). Its HLT path runs with interrupts masked
+ * on this pCPU, so it cannot lose this wake. */
+static void lapic_timer_fire(struct hv_timer *t)
+{
+    struct lapic_timer *lt = (struct lapic_timer *)((u8 *)t - __builtin_offsetof(struct lapic_timer, t));
+    u32 i = (u32)(lt - &lapic_timer[0][0]);
+    struct vcpu *v = &vm[i / VCPUS_PER_VM].vcpu[i % VCPUS_PER_VM];
+
+    spin_lock(&lt->lock);
+    vlapic_timer_expire(x86_vlapic(v), cpu_arch_now());
+    x86_lapic_timer_sync(v);
+    bool wake = x86_irq_wakeable(v);
+    spin_unlock(&lt->lock);
+    if (wake)
+        sched_wake(v);
+}
+
+/*
+ * SIPI (HV-054 L2): an OFF vCPU is waiting for one; it starts in real mode
+ * at vector << 12, the shape of arm64's PSCI CPU_ON -- author its state,
+ * publish ON_PENDING, queue, kick. A vCPU that is not OFF ignores it (Linux
+ * sends two). A sender that sees OFF skips its vLAPIC (deliver_ipi), so the
+ * reset races none of them; the window left is in the HV-054 spec (L2, 3).
+ * shortcut: with VCPUS_PER_VM = 2 the only sender is the sibling, so two
+ * SIPIs never author one target at once; a third vCPU needs a claim.
+ */
+static void start_ap(struct vcpu *t, u32 vector)
+{
+    /* shortcut: never vCPU0 -- vcpu_arch_reset would reset the VM's I/O
+     * APIC with it; a parked BSP restarts only with the VM (vm_reset). */
+    if (t->vcpu_idx == 0U || __atomic_load_n(&t->state, __ATOMIC_ACQUIRE) != VCPU_OFF)
+        return;
+    const u8 *pin = t->owner->config->vcpu_pcpu;
+
+    /* The VM's vCPUs share its ASID / VPID (vm_arch_create). */
+    for (u32 i = 0; i < VCPUS_PER_VM; i++)
+        if (i != t->vcpu_idx && pin[i] == pin[t->vcpu_idx]) {
+            printk("[hv] %s: VM%u vCPU%u shares pCPU%u with a sibling: no SIPI\n", x86_virt_name,
+                   (unsigned)t->owner->id, (unsigned)t->vcpu_idx, (unsigned)pin[i]);
+            return;
+        }
+    vcpu_arch_reset(t, t->owner->config);
+    x86_guest_sipi(t, vector);
+    t->regs.gpr[X86_RSI] = 0;
+    t->launched = false;
+    printk("[hv] %s: VM%u SIPI vCPU%u at 0x%x\n", x86_virt_name, (unsigned)t->owner->id,
+           (unsigned)t->vcpu_idx, (unsigned)(vector << 12));
+    (void)vcpu_state_step(&t->state, VCPU_EV_CPU_ON);   /* a locked op: orders the above */
+    sched_enqueue(t);
+    cpu_arch_kick(t->owner->config->vcpu_pcpu[t->vcpu_idx]);
+}
+
+/* An interrupt message -- an IPI from `src`'s ICR, or an I/O APIC RTE
+ * (src NULL) -- to every vCPU of m it hits. Fixed and lowest priority
+ * only: a vCPU that is OFF (waiting for SIPI) ignores them. A target's
+ * state is read after the IRR `lock or`: BLOCKED is woken when it can take
+ * the interrupt (x86_exit_hlt pairs with this), RUNNING is kicked out of
+ * its guest to the flush unless it is this pCPU's own vCPU (then this is
+ * its exit or a host interrupt, and the flush comes before it re-enters);
+ * any other state passes the flush before it next enters. No kick
+ * otherwise: the pCPU may be running another VM. ponytail: dest is decoded
+ * in the sender's mode and matched against each target's own ID / LDR /
+ * DFR; mixed xAPIC / x2APIC VMs only arise during AP start (HV-054).
+ * ponytail: lowest priority goes to the first hit that accepts, not by
+ * arbitration (SDM 10.6.2.4), broadcasts included; arbitrate when a guest
+ * spreads device or IPI load by it (MSI with AMD-DM). INIT and SIPI come
+ * only from an ICR (vioapic_raise drops modes above 1) and go to start_ap
+ * by vCPU index. NMI, SMI and ExtINT are dropped; NMI IPIs when a guest
+ * needs them. */
+static void deliver_ipi(struct vm *m, const struct x86_vlapic *src, const struct vlapic_ipi *ipi)
+{
+    /* INIT: an OFF vCPU already waits for SIPI. shortcut: INIT to a running
+     * vCPU is ignored (resetting it means stopping it on its pCPU); needed
+     * once a guest re-onlines a CPU it took down. */
+    if ((ipi->mode == 5U || ipi->mode == 6U) && src != NULL) {
+        u32 self = (u32)(src - vlapic[m->id]);
+
+        if (ipi->mode == 6U)
+            for (u32 i = 0; i < VCPUS_PER_VM; i++)
+                if (vlapic_startup_hits(ipi, self, i))
+                    start_ap(&m->vcpu[i], ipi->vector);
+        return;
+    }
+    if (ipi->mode > 1U)
+        return;
+    for (u32 i = 0; i < VCPUS_PER_VM; i++) {
+        struct vcpu *t = &m->vcpu[i];
+        struct x86_vlapic *l = &vlapic[m->id][i];
+
+        if (!vlapic_ipi_hits(ipi, src, l) ||
+            __atomic_load_n(&t->state, __ATOMIC_ACQUIRE) == VCPU_OFF)
+            continue;
+        if (!(ipi->level ? vlapic_accept_level(l, ipi->vector) : vlapic_accept(l, ipi->vector)))
+            continue;
+        u32 st = __atomic_load_n(&t->state, __ATOMIC_SEQ_CST);
+
+        if (st == VCPU_BLOCKED && x86_irq_wakeable(t))
+            sched_wake(t);
+        else if (st == VCPU_RUNNING && t != current_vcpu())
+            cpu_arch_kick(m->config->vcpu_pcpu[i]);
+        if (ipi->mode == 1U)
+            break;
+    }
+}
+
+static void send_ipi(struct vcpu *v)
+{
+    struct x86_vlapic *src = x86_vlapic(v);
+    struct vlapic_ipi ipi = vlapic_icr(src);
+
+    deliver_ipi(v->owner, src, &ipi);
+}
+
+/* ADR-0033 on x86: the shared lines are the I/O APIC's pins. The vCPU is
+ * only the core's handle on the VM: vcpu_arch_virq_raise reads the
+ * targets from the RTE (a logical one may name several). */
+struct vcpu *vm_arch_virq_route(struct vm *m, u32 virq)
+{
+    return m != NULL && virq < VIOAPIC_PINS ? &m->vcpu[0] : NULL;
+}
+
+/* A line rose (or is high): its RTE decides whether and where it goes --
+ * `v` is only the core's hint, a logical RTE may name several vCPUs.
+ * Delivery outside the lock: it may wake or kick. */
+void vcpu_arch_virq_raise(struct vcpu *v, u32 virq, u32 flags)
+{
+    struct vm *m = v->owner;
+    struct vlapic_ipi ipi;
+    bool go;
+
+    (void)flags;
+    if (virq >= VIOAPIC_PINS)
+        return;
+    spin_lock(&vioapic_lock[m->id]);
+    go = vioapic_raise(&vioapic[m->id], virq, &ipi);
+    spin_unlock(&vioapic_lock[m->id]);
+    if (go)
+        deliver_ipi(m, NULL, &ipi);
+}
+
+void x86_apic_access(struct vcpu *v, struct mmio_access *a)
+{
+    struct x86_vlapic *l = x86_vlapic(v);
+    u32 off = (u32)(a->addr - VLAPIC_GPA);
+
+    u64 dl = l->timer_dl;
+
+    if (!a->is_write) {
+        a->data = vlapic_read(l, off, a->size, cpu_arch_now());
+        return;
+    }
+    x86_apic_result(v, vlapic_write(l, off, a->size, (u32)a->data, cpu_arch_now()));
+    if (l->timer_dl != dl)
+        x86_lapic_timer_sync(v);
+}
+
+/* An RTE left level and unmasked with remote IRR clear takes its line now
+ * if it is high: virq_eoi samples it again (outside the lock).
+ * ponytail: virq_eoi releases a passthrough line's physical source; x86
+ * has none (vm_arch_ptdev_bind refuses). AMD-Passthrough adds a resample
+ * entry to the virq core. */
+int x86_ioapic_mmio(struct mmio_access *a, void *ctx)
+{
+    struct vm *m = ctx;
+    int pin;
+
+    spin_lock(&vioapic_lock[m->id]);
+    if (!a->is_write) {
+        a->data = vioapic_read(&vioapic[m->id], (u32)a->offset, a->size);
+        spin_unlock(&vioapic_lock[m->id]);
+        return 0;
+    }
+    pin = vioapic_write(&vioapic[m->id], (u32)a->offset, a->size, (u32)a->data);
+    spin_unlock(&vioapic_lock[m->id]);
+    if (pin >= 0)
+        virq_eoi(m, (u32)pin);
+    return 0;
+}
+
+/* Lines still high after a level EOI are delivered again (virq_eoi,
+ * outside the lock). */
+void x86_apic_result(struct vcpu *v, int rc)
+{
+    struct vm *m = v->owner;
+
+    if (rc == VLAPIC_SENT) {
+        send_ipi(v);
+    } else if (rc > 0 && (rc & VLAPIC_EOI_LEVEL) != 0) {
+        spin_lock(&vioapic_lock[m->id]);
+        u32 pins = vioapic_eoi(&vioapic[m->id], (u32)rc & 0xFFU);
+
+        spin_unlock(&vioapic_lock[m->id]);
+        for (u32 i = 0; pins != 0U; i++, pins >>= 1)
+            if ((pins & 1U) != 0U)
+                virq_eoi(m, i);
+    }
+}
