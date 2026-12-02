@@ -1,0 +1,185 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: BSD-3-Clause
+"""AMD-DM exit gate (HV-056): the x86 Service VM's DM boots VM2 to a shell.
+
+VM0's hyper-dm creates VM2 through the HSM, loads the bzImage, gives it a
+virtio-pci console and an ext2 disk, and handles its reboot and power-off.
+The checks: two CPUs, /proc/iomem against the DM-004/AMD layout, lspci,
+INTx counts growing on IO-APIC pins 16-19, ext2 data surviving a reboot,
+the DM's reset-and-reload, its destroy on power-off, and console focus
+moving between VM0 and VM2. It reports VM2's boot time under TCG.
+"""
+import argparse
+import os
+import re
+import sys
+import time
+
+sys.dont_write_bytecode = True
+from run_x86_linux_test import Qemu, qemu_argv, cmd, prompt, FORBIDDEN  # noqa: E402
+
+DM = ("hyper-dm --vmid 2 --kernel /guest/bzImage --ramdisk /guest/initramfs.cpio.gz "
+      "--vcon --vblk /tmp/vda.img > /tmp/dm2.log 2>&1 & echo $! > /tmp/dm2.pid")
+# DM-004/AMD: RAM to 128 MB in two e820 ranges, the PCI hole up to the
+# vIOAPIC, the console's BAR first in it, the disk's next (one 16 KB BAR4 each).
+IOMEM = [r"^\s*00001000-0009fbff : System RAM$", r"^0009fc00-000fffff : Reserved$",
+         r"^\s*00100000-07ffffff : System RAM$",
+         r"^c0000000-febfffff : PCI Bus 0000:00$", r"^\s+c0000000-c0003fff : 0000:00:01\.0$",
+         r"^\s+c0004000-c0007fff : 0000:00:02\.0$", r"^fec00000-fec003ff : IOAPIC 0$"]
+LSPCI = ["00:00.0 Class 0600: 1275:1275", "00:01.0 Class 0780: 1af4:1043 virtio-pci",
+         "00:02.0 Class 0180: 1af4:1042 virtio-pci"]
+
+
+def irq_counts(text):
+    """{(pin, device): total} for the virtio rows of /proc/interrupts (2 CPUs)."""
+    rows = re.findall(r"^\s*\d+:\s+(\d+)\s+(\d+)\s+IO-APIC\s+(1[6-9])-fasteoi\s+(virtio\d)$",
+                      text, re.M)
+    return {(int(p), d): int(a) + int(b) for a, b, p, d in rows}
+
+
+def iomem_ok(text):
+    """Every expected range present; no RAM past 128 MB."""
+    ram = re.findall(r"^\s*([0-9a-f]+)-([0-9a-f]+) : System RAM$", text, re.M)
+    return all(re.search(p, text, re.M) for p in IOMEM) and \
+        all(int(end, 16) < 0x08000000 for _, end in ram)
+
+
+def self_test():
+    ints = (" 25:          1          0   IO-APIC  17-fasteoi   virtio0\n"
+            " 26:          0          5   IO-APIC  18-fasteoi   virtio1\n"
+            " 24:          3          1   IO-APIC  23-edge      hsm-upcall\n")
+    assert irq_counts(ints) == {(17, "virtio0"): 1, (18, "virtio1"): 5}
+    good = ("00000000-00000fff : Reserved\n00001000-0009fbff : System RAM\n"
+            "0009fc00-000fffff : Reserved\n"
+            "00100000-07ffffff : System RAM\n  01000000-01ffffff : Kernel code\n"
+            "c0000000-febfffff : PCI Bus 0000:00\n  c0000000-c0003fff : 0000:00:01.0\n"
+            "    c0000000-c0003fff : virtio-pci-modern\n  c0004000-c0007fff : 0000:00:02.0\n"
+            "fec00000-fec003ff : IOAPIC 0\n")
+    assert iomem_ok(good)
+    assert not iomem_ok(good + "08000000-0fffffff : System RAM\n")
+    assert not iomem_ok(good.replace("PCI Bus 0000:00", "PCI Bus 0000:01"))
+    assert not iomem_ok(good.replace("0009fc00-000fffff : Reserved", "0009fc00-000fffff : System RAM"))
+    assert not iomem_ok(good.replace("  c0004000-c0007fff : 0000:00:02.0\n", ""))
+    assert irq_counts(" 25: 1 0 IO-APIC 20-fasteoi virtio0\n 26: 1 0 0 IO-APIC 17-fasteoi virtio1\n") == {}
+    print("x86 DM parser self-test PASS")
+
+
+def vm2_shell(q, t0, prefix):
+    """Wait for VM2's /init, take the focus, quiet its printk; seconds to /init.
+
+    `prefix` is "[vm2] " unless VM2 already has the focus (its reboot)."""
+    q.wait(re.escape(prefix) + r"x86 guest up: 2 cpu", 180)
+    secs = time.monotonic() - t0
+    q.focus(2)
+    prompt(q)
+    cmd(q, "busybox dmesg -n 1")
+    # The focus is VM2's; the DM gave it its own id and kept PCI on.
+    cl = cmd(q, "cat /proc/cmdline").split()
+    assert "hv.vm=2" in cl and "pci=off" not in cl, cl
+    return secs
+
+
+def run(log):
+    q = Qemu(log, qemu_argv(), dict(os.environ))
+    try:
+        q.wait(r"^\[hv\] vuart: .* registered\n", 30)
+        q.focus(0)
+        prompt(q)
+        cmd(q, "busybox dmesg -n 1")
+        cmd(q, "busybox insmod /lib/hsm.ko")
+        # A 4 MB ext2 disk in VM0's RAM, made by busybox.
+        out = cmd(q, "busybox dd if=/dev/zero of=/tmp/vda.img bs=1024 count=4096 2>/dev/null && "
+                     "busybox mke2fs -F /tmp/vda.img >/dev/null 2>&1; echo rc=$?")
+        assert out.strip() == "rc=0", out
+        t0 = time.monotonic()
+        cmd(q, DM)
+        q.wait(r"SVM: launching VMID=3 entry=0x1000000\n", 30)
+        boot1 = vm2_shell(q, t0, "[vm2] ")
+        # Two CPUs; the DM-004/AMD layout; the bus as the DM built it.
+        assert cmd(q, "cat /sys/devices/system/cpu/online").strip() == "0-1"
+        iomem = cmd(q, "cat /proc/iomem")
+        assert iomem_ok(iomem), iomem
+        lspci = sorted(cmd(q, "busybox lspci -k").strip().splitlines())   # sysfs order
+        assert lspci == LSPCI, lspci
+        bad = cmd(q, f"busybox dmesg | busybox grep -E '{FORBIDDEN}'; true").strip()
+        assert bad == "", bad
+        init = re.search(r"\[\s*([\d.]+)\] Run /init", cmd(q, "busybox dmesg | busybox grep 'Run /init'"))
+        assert init, "no 'Run /init' in VM2's dmesg"
+        # INTx at run time (DM-005/AMD's deferred check): the console's and
+        # the disk's lines count up while they work.
+        before = irq_counts(cmd(q, "cat /proc/interrupts"))
+        assert set(before) == {(17, "virtio0"), (18, "virtio1")}, before
+        hvc = cmd(q, "{ busybox stty raw -echo; (busybox sleep 1; echo hvc-echo-ok > /dev/hvc0) & "
+                     "busybox timeout 10 busybox head -n1; } < /dev/hvc0").strip()
+        assert hvc == "hvc-echo-ok", hvc
+        # ext2 on the disk: write busybox, remount, compare.
+        blk = cmd(q, "busybox mkdir -p /mnt && busybox mount -t ext2 /dev/vda /mnt && "
+                     "busybox cp /bin/busybox /mnt/copy && busybox fsync /mnt/copy && busybox sync && "
+                     "busybox umount /mnt && busybox mount -t ext2 /dev/vda /mnt && "
+                     "busybox md5sum /mnt/copy /bin/busybox && busybox umount /mnt", 60).split()
+        assert len(blk) == 4 and blk[0] == blk[2] and blk[1] == "/mnt/copy", blk
+        after = irq_counts(cmd(q, "cat /proc/interrupts"))
+        assert all(after[k] > before[k] for k in before), (before, after)
+        # Focus moves back to VM0, whose shell still answers, and to VM2 again.
+        q.focus(0)
+        prompt(q)
+        assert "hv.vm=0" in cmd(q, "cat /proc/cmdline").split()
+        q.focus(2)
+        prompt(q)
+        # reboot: the hypervisor stops VM2 at CF9, the DM resets it, loads it
+        # again and starts it; the file is still on the disk.
+        t1 = time.monotonic()
+        q.send("busybox reboot -f\n")
+        q.wait(r"\[hv\] SVM: VM2 reset \(port 0xcf9\) - stopping all vCPUs\n", 30)
+        boot2 = vm2_shell(q, t1, "")
+        md5 = cmd(q, "busybox mkdir -p /mnt && busybox mount -t ext2 /dev/vda /mnt && "
+                     "busybox md5sum /mnt/copy && busybox umount /mnt", 60).split()
+        assert md5 == [blk[0], "/mnt/copy"], md5
+        hvc = cmd(q, "{ busybox stty raw -echo; (busybox sleep 1; echo hvc-echo-ok > /dev/hvc0) & "
+                     "busybox timeout 10 busybox head -n1; } < /dev/hvc0").strip()
+        assert hvc == "hvc-echo-ok", hvc
+        ints = irq_counts(cmd(q, "cat /proc/interrupts"))
+        assert ints.get((17, "virtio0"), 0) > 0 and ints.get((18, "virtio1"), 0) > 0, ints
+        # poweroff: the DM destroys VM2 and exits 0.
+        q.send("busybox poweroff -f\n")
+        q.wait(r"\[hv\] SVM: VM2 power-off \(S5\) - stopping all vCPUs\n", 30)
+        q.focus(0)
+        prompt(q)
+        dm = cmd(q, "p=$(cat /tmp/dm2.pid); wait $p; echo rc=$?; cat /tmp/dm2.log", 30)
+        lines = [l for l in dm.splitlines() if l.startswith("dm: ") or l.startswith("rc=")]
+        started = [l for l in lines if l.startswith("dm: vm2 started, kernel ")]
+        assert lines[0] == "rc=0" and len(started) == 2 and started[0] == started[1], dm
+        order = [l for l in lines if l in ("dm: vm2 reset by the guest", "dm: vm2 powered off",
+                                           "dm: vm2 destroyed")]
+        assert order == ["dm: vm2 reset by the guest", "dm: vm2 powered off",
+                         "dm: vm2 destroyed"], dm
+        con = re.search(r"^dm: vm2 hvc0 tx (\d+) rx (\d+)$", dm, re.M)
+        assert con and con.group(1) == con.group(2) == str(2 * len("hvc-echo-ok\n")), dm
+        vda = re.search(r"^dm: vm2 vda reads (\d+) writes (\d+) flushes (\d+) errors 0$", dm, re.M)
+        assert vda and int(vda.group(2)) > 0 and int(vda.group(3)) > 0, dm
+        io = re.search(r"^dm: vm2 stopped, io_req (\d+) unhandled 0 hsm (\d+)$", dm, re.M)
+        assert io and io.group(1) == io.group(2), dm
+        assert not re.search(r"Kernel panic|\[hv\] BUG|parked|EXCEPTION", q.transcript), \
+            "failure in log"
+        print(f"VM2: /init {boot1:.0f} s after the DM's start (TCG), at "
+              f"{float(init.group(1)):.1f} s on its clock; 2 CPUs; /proc/iomem as DM-004/AMD; "
+              f"lspci host bridge + virtio console, disk", flush=True)
+        print(f"VM2: INTx pins 17/18 {before[(17, 'virtio0')]}/{before[(18, 'virtio1')]} -> "
+              f"{after[(17, 'virtio0')]}/{after[(18, 'virtio1')]}; hvc0 echo; ext2 copy intact "
+              f"after remount and reboot; {vda.group(0)[4:]}", flush=True)
+        print(f"VM2: reboot -> DM reset, reloaded, /init again in {boot2:.0f} s; poweroff -> "
+              f"destroyed, DM exit 0; {io.group(0)[4:]}", flush=True)
+        print("x86 DM PASS", flush=True)
+    finally:
+        q.close()
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--self-test", action="store_true")
+    parser.add_argument("--log", default="build/x86-dm-gate.log")
+    args = parser.parse_args()
+    if args.self_test:
+        self_test()
+    else:
+        run(args.log)

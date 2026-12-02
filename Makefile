@@ -154,7 +154,7 @@ HOST_CC    := cc
 	test-qemu-s2fault test-qemu-serror test-qemu-s2bounds test-qemu-mmio-isv0 \
 	test-qemu-mmio-isv0-mmu \
 	test-qemu-mmio-isv0-vm1 \
-	test-linux test-x86-stub test-x86-linux test guest hsm hsm-clean
+	test-linux test-x86-stub test-x86-linux test-x86-dm test guest hsm hsm-clean
 
 .NOTPARALLEL: test
 
@@ -1334,6 +1334,27 @@ test-x86-linux:
 	python3 tests/run_x86_linux_test.py --self-test
 	X86_HV_ELF=$(X86_BUILD_DIR)/hypervisor32.elf X86_LINUX_IMAGE="$(X86_LINUX_IMAGE)" \
 	X86_LINUX_INITRD="$(X86_LINUX_INITRD)" python3 tests/run_x86_linux_test.py
+
+# HV-056: the AMD-DM exit gate on the same pinned images -- VM0's DM boots
+# VM2 to a shell with a virtio-pci console and ext2 disk, through a reboot
+# and a power-off. Not part of make test (minutes, Linux images). It
+# rebuilds build/test-x86 as test-x86-linux does: run the two in turn.
+test-x86-dm:
+	@for f in "$(X86_LINUX_IMAGE)" "$(X86_LINUX_INITRD)"; do \
+	    if [ ! -f "$$f" ]; then \
+	        echo "ERROR: $$f not found -- build it with $(X86_LINUX_HELP)"; \
+	        exit 1; \
+	    fi; \
+	done
+	@awk 'NR==1{print $$1 "  $(X86_LINUX_IMAGE)"} NR==2{print $$1 "  $(X86_LINUX_INITRD)"}' \
+	    $(X86_LINUX_GATE_SHA) | sha256sum -c - || { \
+	    echo "ERROR: image hash != $(X86_LINUX_GATE_SHA) -- rebuild both with $(X86_LINUX_HELP)"; \
+	    exit 1; }
+	$(MAKE) test-x86-stub
+	$(X86_CROSS_COMPILE)objcopy -O elf32-i386 $(X86_BUILD_DIR)/hypervisor.elf $(X86_BUILD_DIR)/hypervisor32.elf
+	python3 tests/run_x86_dm_test.py --self-test
+	X86_HV_ELF=$(X86_BUILD_DIR)/hypervisor32.elf X86_LINUX_IMAGE="$(X86_LINUX_IMAGE)" \
+	X86_LINUX_INITRD="$(X86_LINUX_INITRD)" python3 tests/run_x86_dm_test.py
 
 run: $(ELF) $(GUEST_DTB) $(GUEST_DTB1)
 	./scripts/run-qemu.sh

@@ -375,6 +375,17 @@ DM 侧分三部分：
 
 x86 gate 让 VM2 带 hvc0 和 vda 启动，检查回显、读写和两条中断线（[DM-006/AMD spec](../../superpowers/specs/2026-12-02-dm006amd-virtio-pci-design.md)）。
 
+AMD-DM 出口门禁 `make test-x86-dm`（HV-056）：VM0 的 DM 拉起 VM2，带 virtio-pci 的 console 和 ext2 磁盘，检查以下各项：
+- 两个 CPU；
+- `/proc/iomem` 与 DM-004/AMD 的布局一致；
+- `lspci`；
+- INTx 计数增长；
+- 重启后数据仍在；
+- 重启时 DM 复位并重新装载 VM2，关机时 DM 销毁 VM2；
+- 焦点切换。
+
+门禁与 `make test-x86-linux` 共用镜像，不并入 `make test`（[HV-056 spec](../../superpowers/specs/2026-12-02-hv056-amd-dm-exit-design.md)）。
+
 ```mermaid
 sequenceDiagram
     participant Q as QEMU loader
