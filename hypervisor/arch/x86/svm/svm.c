@@ -16,7 +16,13 @@
 #include <vm_mem.h>
 #include <pgpool.h>
 #include <spinlock.h>
+#include <mmio.h>
 #include "../common/x86.h"
+#include "../common/instr_emul.h"
+#include "../common/guest_fetch.h"
+#ifdef CONFIG_X86_MMIO_TESTDEV
+#include "mmio_testdev.h"
+#endif
 #include "npt.h"
 #include "vmcb.h"
 
@@ -353,8 +359,9 @@ static void do_cpuid(struct vcpu *v, u8 *vb)
     skip(vb, 2);
 }
 
-/* ponytail: EFER and PAT only; HV-054 adds what Linux reads. RIP steps
- * assume no prefixes until HV-053's decoder (TCG has no NRIPS). */
+/* ponytail: EFER and PAT only; HV-054 adds what Linux reads. Without NRIPS
+ * (TCG) RIP steps assume no prefixes -- HV-053's decoder has no CPUID / MSR
+ * opcodes; decode them when a guest prefixes one on a host without NRIPS. */
 static void do_msr(struct vcpu *v, u8 *vb)
 {
     u32 msr = (u32)v->regs.gpr[X86_RCX];
@@ -473,6 +480,178 @@ static void do_ioio(struct vcpu *v, u8 *vb)
     V64(vb, VMCB_RIP) = V64(vb, VMCB_EXITINFO2);
 }
 
+/*
+ * MMIO (HV-053): a not-present NPF on a GPA a device of this VM's MMIO bus
+ * claims. TCG has no DecodeAssists, so the instruction is read through the
+ * guest's own page tables and decoded (common/instr_emul.c). One pending
+ * access per vCPU, finished by mmio_finish -- here at once, or later by
+ * vcpu_arch_io_complete once a device model answers.
+ */
+struct mmio_pending {
+    struct x86_insn insn;
+    bool is_write, repeat;
+};
+static struct mmio_pending mmio_pend[NR_VMS][VCPUS_PER_VM];
+
+#define PF_P     (1ULL << 0)
+#define PF_RW    (1ULL << 1)
+#define PF_ID    (1ULL << 4)                            /* an instruction fetch */
+#define PF_FINAL (1ULL << 32)                           /* the final GPA, not a guest table */
+#define HOST_MAPPED (1ULL << 32)                        /* head.S identity-maps 4 GB */
+
+/* Guest RAM through the host identity map, one page at most.
+ * ponytail: guest code and page tables are taken to be RAM below 4 GB (all
+ * a static VM has); bound the read by the region's type when a device model
+ * maps device memory or RAM above 4 GB into a guest. */
+static bool gpa_read(void *ctx, u64 gpa, void *dst, u32 n)
+{
+    u64 hpa;
+
+    if (vm_arch_gpa2hpa(ctx, gpa, &hpa) != 0 || hpa + n > HOST_MAPPED)
+        return false;
+    /* volatile: no memcpy in this hypervisor for gcc to turn the loop into */
+    const volatile u8 *src = (const volatile u8 *)(uintptr_t)hpa;
+
+    for (u32 i = 0; i < n; i++)
+        ((u8 *)dst)[i] = src[i];
+    return true;
+}
+
+static enum x86_cpu_mode cpu_mode(u8 *vb)
+{
+    u16 cs = V16(vb, VMCB_CS + 2U);
+
+    if ((V64(vb, VMCB_EFER) & EFER_LMA) != 0U)
+        return (cs & (1U << 9)) != 0U ? X86_MODE_64 : X86_MODE_COMPAT;
+    return (V64(vb, VMCB_CR0) & 1U) != 0U ? X86_MODE_PROT : X86_MODE_REAL;
+}
+
+/* The bytes at CS:RIP (64-bit mode ignores CS.base; elsewhere the linear
+ * address is 32 bits); the count read. */
+static u32 fetch_insn(struct vm *m, u8 *vb, enum x86_cpu_mode mode, u8 *buf)
+{
+    const struct x86_paging pg = { V64(vb, VMCB_CR0), V64(vb, VMCB_CR3),
+                                   V64(vb, VMCB_CR4), V64(vb, VMCB_EFER) };
+    u64 gla = V64(vb, VMCB_RIP);
+
+    if (mode != X86_MODE_64)
+        gla = (gla + V64(vb, VMCB_CS + 8U)) & 0xFFFFFFFFULL;
+    return x86_insn_fetch(&pg, gpa_read, m, gla, buf, X86_INSN_MAX);
+}
+
+/* RAX and RSP live in the VMCB; the emulator wants all sixteen. */
+static void gpr_in(struct vcpu *v, u8 *vb)
+{
+    v->regs.gpr[X86_RAX] = V64(vb, VMCB_RAX);
+    v->regs.gpr[X86_RSP] = V64(vb, VMCB_RSP);
+}
+
+static void gpr_out(struct vcpu *v, u8 *vb)
+{
+    V64(vb, VMCB_RAX) = v->regs.gpr[X86_RAX];
+    V64(vb, VMCB_RSP) = v->regs.gpr[X86_RSP];
+}
+
+/* ponytail: every failure stops the vCPU where ACRN injects #PF / #UD, RIP
+ * + length does not wrap in 16 / 32-bit code, and the interrupt shadow is
+ * not cleared after an emulated instruction; do them when HV-054's Linux
+ * meets one ("SVM MMIO: ..." lines). */
+static void mmio_park(struct vcpu *v, u8 *vb, const char *why)
+{
+    printk("[hv] SVM MMIO: VM%u gpa=0x%lx rip=0x%lx vcpu=%u: %s, vCPU parked\n",
+           (unsigned)v->owner->id, V64(vb, VMCB_EXITINFO2), V64(vb, VMCB_RIP),
+           (unsigned)v->vcpu_idx, why);
+    (void)vcpu_state_step(&v->state, VCPU_EV_OFF);
+}
+
+/* A load's value into its register, then past the instruction -- unless a
+ * REP STOS has more to store, which then runs (and faults) again. */
+static int mmio_finish(struct vcpu *v, u8 *vb, u64 value)
+{
+    struct mmio_pending *p = &mmio_pend[v->owner->id][v->vcpu_idx];
+
+    if (!p->is_write) {
+        gpr_in(v, vb);
+        if (x86_insn_emulate(&p->insn, v->regs.gpr, V64(vb, VMCB_RFLAGS), &value,
+                             &p->repeat) != 0)
+            return -1;
+        gpr_out(v, vb);
+    }
+    if (!p->repeat)
+        V64(vb, VMCB_RIP) += p->insn.len;
+    return 0;
+}
+
+/* No emulated platform device yet (vIOAPIC / vLAPIC come with HV-042/AMD). */
+void vm_arch_devices_init(void)
+{
+#ifdef CONFIG_X86_MMIO_TESTDEV
+    x86_mmio_testdev_init();                            /* test-only (HV-053) */
+#endif
+}
+
+/* A device model's answer (HC_IO_REQ_DONE, on the Service VM's pCPU): the
+ * arm64 shape. Nothing can fail here -- the decode was checked at the exit.
+ * x86 forwards nothing yet (AMD-DM), so io_wait is never active today. */
+void vcpu_arch_io_complete(struct vcpu *v, u64 value)
+{
+    if (!v->io_wait.active)
+        return;
+    (void)mmio_finish(v, v->arch.vmcb, value);
+    v->io_wait.active = false;
+}
+
+static void do_mmio(struct vcpu *v, u8 *vb, u64 gpa, u64 info)
+{
+    struct mmio_pending *p = &mmio_pend[v->owner->id][v->vcpu_idx];
+    enum x86_cpu_mode mode = cpu_mode(vb);
+    u8 buf[X86_INSN_MAX];
+    u32 n = fetch_insn(v->owner, vb, mode, buf);
+    struct mmio_access acc = { .addr = gpa };
+    u64 g[16];
+
+    if (n == 0U) {
+        mmio_park(v, vb, "instruction not readable");
+        return;
+    }
+    int size = x86_insn_decode(&p->insn, buf, n, mode,
+                               (V16(vb, VMCB_CS + 2U) & (1U << 10)) != 0U);
+
+    if (size < 0) {
+        mmio_park(v, vb, "instruction not emulated");
+        return;
+    }
+    p->is_write = x86_insn_writes(&p->insn);
+    p->repeat = false;
+    /* Another vCPU may have rewritten the code since the fault. */
+    if (p->is_write != ((info & PF_RW) != 0U)) {
+        mmio_park(v, vb, "instruction does not match the fault");
+        return;
+    }
+    acc.size = (u8)size;
+    acc.is_write = p->is_write;
+    /* A store is emulated on a copy: the registers (STOS: RDI, RCX) change
+     * only once the device has taken it. */
+    if (p->is_write) {
+        gpr_in(v, vb);
+        __builtin_memcpy(g, v->regs.gpr, sizeof(g));
+        if (x86_insn_emulate(&p->insn, g, V64(vb, VMCB_RFLAGS), &acc.data, &p->repeat) != 0) {
+            mmio_park(v, vb, "store not emulated");
+            return;
+        }
+    }
+    if (mmio_bus_dispatch(v->owner, &acc) != 0) {
+        mmio_park(v, vb, "device failed");
+        return;
+    }
+    if (p->is_write) {
+        __builtin_memcpy(v->regs.gpr, g, sizeof(g));
+        gpr_out(v, vb);
+    }
+    if (mmio_finish(v, vb, acc.data) != 0)
+        mmio_park(v, vb, "load not emulated");
+}
+
 void vcpu_arch_run(struct vcpu *v)
 {
     u8 *vb = v->arch.vmcb;
@@ -538,10 +717,20 @@ void vcpu_arch_run(struct vcpu *v)
         do_ioio(v, vb);
         break;
     case SVM_EXIT_NPF:
-        /* An unmapped GPA or a write / fetch the NPT forbids. ponytail: no
-         * MMIO emulation before instruction decode (HV-053), so the guest's
-         * own fault stops its vCPU, as an unhandled abort does on arm64. */
         ex[VCPU_EXIT_DABT]++;
+        /* HV-053: a device's GPA is never mapped, so it faults not-present. */
+        /* Not while delivering an event: RIP is then the interrupted
+         * instruction, not the access (a stack or IDT on a device GPA). */
+        if ((V64(vb, VMCB_EXITINFO1) & (PF_P | PF_ID | PF_FINAL)) == PF_FINAL &&
+            (V64(vb, VMCB_EXITINTINFO) & EV_VALID) == 0U &&
+            mmio_bus_has(v->owner, V64(vb, VMCB_EXITINFO2))) {
+            do_mmio(v, vb, V64(vb, VMCB_EXITINFO2), V64(vb, VMCB_EXITINFO1));
+            break;
+        }
+        /* Any other GPA, or a write / fetch the NPT forbids: the guest's own
+         * fault stops its vCPU, as an unhandled abort does on arm64.
+         * ponytail: no io_req to a device model; with AMD-DM, forward a
+         * post-launched VM's unclaimed GPAs. */
         printk("[hv] SVM NPF: VM%u gpa=0x%lx info=0x%lx rip=0x%lx vcpu=%u: vCPU parked\n",
                (unsigned)v->owner->id, V64(vb, VMCB_EXITINFO2), V64(vb, VMCB_EXITINFO1),
                V64(vb, VMCB_RIP), (unsigned)v->vcpu_idx);

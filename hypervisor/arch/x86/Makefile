@@ -18,6 +18,8 @@ arch-objs := \
     arch/x86/common/acpi.o \
     arch/x86/common/lapic.o \
     arch/x86/common/smp.o \
+    arch/x86/common/instr_emul.o \
+    arch/x86/common/guest_fetch.o \
     arch/x86/$(X86)/svm.o \
     arch/x86/$(X86)/npt.o \
     arch/x86/$(X86)/svm_run.o \

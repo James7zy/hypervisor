@@ -12,10 +12,6 @@
 #include <percpu.h>
 #include <vm.h>
 
-void vm_arch_devices_init(void)
-{
-}
-
 void vcpu_arch_virq_raise(struct vcpu *v, u32 virq, u32 flags)
 {
     (void)v; (void)virq; (void)flags;
@@ -35,12 +31,6 @@ int vm_arch_ptdev_bind(struct vm *m, u32 phys, u32 virt, bool level)
 void vm_arch_ptdev_unbind(struct vm *m, u32 phys, u32 virt)
 {
     (void)m; (void)phys; (void)virt;
-}
-
-void vcpu_arch_io_complete(struct vcpu *v, u64 value)
-{
-    (void)v;
-    (void)value;
 }
 
 struct vcpu *vm_arch_virq_route(struct vm *m, u32 virq)
