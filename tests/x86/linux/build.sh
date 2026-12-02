@@ -1,12 +1,16 @@
 #!/bin/sh
 # SPDX-License-Identifier: BSD-3-Clause
 # HV-054: build the x86 guest images OUTSIDE the repo (build products, pinned
-# by sha256 once HV-054 L3 adds its gate):
+# by sha256 in tests/x86-linux-gate.sha256 for make test-x86-linux):
 #   $OUT/bzImage           x86_64 kernel (x86_64_defconfig + x86-linux.config)
 #   $OUT/initramfs.cpio.gz static x86_64 busybox, /init starts a shell
 # The arm64 kernel tree is configured in place, so it builds from a clean
 # copy under $OUT (Kbuild refuses O= on a configured tree); busybox builds
-# from its committed tree. objtool needs libelf headers on the build host.
+# from its committed tree. objtool needs libelf headers on the build host;
+# without root, unpack libelf-dev somewhere and pass HOSTCFLAGS="-I<dir>/usr/include"
+# HOSTLDFLAGS="-L<dir>/usr/lib/x86_64-linux-gnu" through the environment.
+# The kernel and busybox embed build time, user and host, so a rebuild
+# changes both hashes: re-pin tests/x86-linux-gate.sha256 after one.
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
 LINUX_SRC=${LINUX_SRC:-$HOME/Music/virtual/linux-6.12.103}

@@ -54,15 +54,17 @@ def self_test():
 
 
 class Qemu:
-    def __init__(self, log):
+    def __init__(self, log, argv=None, env=None):
         self.log = open(log, "w")
         self.pending = ""
         self.transcript = ""
         self.decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
         self.seq = 0
         self.shell = False
-        env = dict(os.environ, HV_NR_CPUS="4", SVM_BIN="", SVM_BIN2="")
-        self.proc = subprocess.Popen([str(ROOT / "scripts/run-qemu.sh")], cwd=ROOT,
+        if argv is None:                # the arm64 gate; run_x86_linux_test.py passes its own
+            argv = [str(ROOT / "scripts/run-qemu.sh")]
+            env = dict(os.environ, HV_NR_CPUS="4", SVM_BIN="", SVM_BIN2="")
+        self.proc = subprocess.Popen(argv, cwd=ROOT,
                                      env=env, stdin=subprocess.PIPE,
                                      stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
 
