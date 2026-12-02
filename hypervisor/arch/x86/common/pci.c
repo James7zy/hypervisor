@@ -14,8 +14,9 @@ u32 pci_n_pdevs;
 static bool full;
 
 /* shortcut: interrupts stay on and BAR sizing takes the lock per access;
- * fine for the boot scan. A run-time or interrupt-context caller needs an
- * irqsave lock held across the whole write-read-restore. */
+ * fine for the boot scan and for HV-027's exit handlers (interrupts masked,
+ * one access at a time). An interrupt-context caller needs an irqsave
+ * lock, and a run-time BAR probe one held across write-read-restore. */
 static struct spinlock cfg_lock = SPINLOCK_INIT;
 
 static u32 cfg_addr(u16 bdf, u32 off)
@@ -87,7 +88,7 @@ static u32 probe_bar(struct pci_pdev *p, u32 i)
     }
     p->bar[i] = (struct pci_bar){
         .base = io ? (lo & ~3U) : ((u64)hi << 32) | (lo & ~0xFU),
-        .size = pci_bar_size(lo_m, hi_m, is64, io), .io = io };
+        .size = pci_bar_size(lo_m, hi_m, is64, io), .io = io, .is64 = is64 };
     return is64 ? i + 2U : i + 1U;
 }
 
@@ -172,12 +173,29 @@ int pci_pt_check(const struct vm_config *cfgs, u32 nvms, u32 id,
              * host memory from 0. */
             if (base == 0U)
                 return PCI_PT_EUNSET;
+            /* shortcut: the NPT maps whole pages, and another device's
+             * registers may share a partial one: refused. Map it after
+             * checking the page's other occupants when a board needs such
+             * a device. */
+            if (((base | size) & 0xFFFU) != 0U)
+                return PCI_PT_EPAGE;
             if (overlaps(base, size, c->mem_base, c->mem_size) ||
                 vlapic_overlaps(base, size) || vioapic_overlaps(base, size))
                 return PCI_PT_EOVERLAP;
             for (u32 w = 0; w < VM_MAX_DEV_WIN; w++)
                 if (overlaps(base, size, c->dev_win[w].base, c->dev_win[w].size))
                     return PCI_PT_EOVERLAP;
+            /* The HPA side (HV-027 maps it as is): no static VM's backing
+             * RAM, no other function's registers. */
+            for (u32 v = 0; v < nvms; v++)
+                if (cfgs[v].load_order == VM_LOAD_STATIC &&
+                    overlaps(base, size, cfgs[v].ram_pa, cfgs[v].mem_size))
+                    return PCI_PT_EOVERLAP;
+            for (u32 i = 0; i < ndev; i++)
+                for (u32 o = 0; o < 6U; o++)
+                    if (&devs[i] != p && !devs[i].bar[o].io &&
+                        overlaps(base, size, devs[i].bar[o].base, devs[i].bar[o].size))
+                        return PCI_PT_EOVERLAP;
         }
     }
     return 0;

@@ -14,6 +14,8 @@
 #include "vendor.h"
 #include "pci.h"
 #include <iommu.h>
+#include <hypercall.h>
+#include <vm_mem.h>
 #include "../guest/x86_boot.h"
 #ifdef CONFIG_X86_MMIO_TESTDEV
 #include "mmio_testdev.h"
@@ -107,21 +109,95 @@ static int sleep_port(struct mmio_access *acc, void *ctx)
     return 0;
 }
 
+/* HV-027: each VM's view of its passed-through functions, and its
+ * configuration address latch (0xCF8).
+ * shortcut: set when the VM is created, not by vm_reset -- a guest reset
+ * between a BAR's sizing write and its restore boots to a BAR reading its
+ * size mask once. Clear them on reset when a static VM with a device is
+ * reset in use (vm_reset has no arch hook for the VM yet). */
+static struct pci_vdev vdevs[NR_VMS][X86_PT_MAX];
+static u32 cf8[NR_VMS];
+
+/* A device's memory BARs into the VM's NPT, GPA = HPA, uncached; the BARs
+ * cannot move (pci_vdev_write), and pci_pt_check kept them off the VM's
+ * RAM, device windows and APIC pages. Torn down with the NPT. */
+static int map_bars(struct vm *m, const struct pci_pdev *p)
+{
+    for (u32 b = 0; b < 6U; b++) {
+        const struct pci_bar *r = &p->bar[b];
+
+        if (!r->io && r->size != 0U &&
+            vm_arch_mem_region(m, HC_MEM_OP_MAP, r->base, r->base, r->size,
+                               VM_MEM_R | VM_MEM_W | VM_MEM_DEVICE) != 0)
+            return -1;
+    }
+    return 0;
+}
+
+/* Called last in vm_arch_create: DMA isolation before anything else
+ * (ADR-0043), then the BARs and the configuration space. */
 int x86_vm_pt_assign(struct vm *m)
 {
     const struct vm_config *cfg = m->config;
 
+    cf8[m->id] = 0;
     for (u32 k = 0; k < X86_PT_MAX; k++) {
         u16 bdf = cfg->arch.pt[k].bdf;
+        const struct pci_pdev *p = NULL;
 
+        vdevs[m->id][k] = (struct pci_vdev){ 0 };
         if (bdf == 0U)
             continue;
+        for (u32 i = 0; i < pci_n_pdevs; i++)
+            if (pci_pdevs[i].bdf == bdf)
+                p = &pci_pdevs[i];
         if (iommu_assign(m, bdf) != 0) {
             printk("[hv] %s: VM%u: device 0x%x not assigned (no IOMMU, or the IOMMU refused)\n",
                    x86_virt_name, (unsigned)m->id, (unsigned)bdf);
             iommu_vm_release(m);
             return -1;
         }
+        if (p == NULL || map_bars(m, p) != 0) {
+            printk("[hv] %s: VM%u: device 0x%x: its BARs not mapped\n", x86_virt_name,
+                   (unsigned)m->id, (unsigned)bdf);
+            iommu_vm_release(m);
+            return -1;
+        }
+        vdevs[m->id][k].p = p;
+    }
+    return 0;
+}
+
+/* Configuration mechanism one for a VM with passthrough devices: the
+ * 0xCF8 latch (dword accesses only) and the 0xCFC-0xCFF data window. Its
+ * own functions go through pci_vdev; every other one reads as absent.
+ * 0xCF9 stays the reset port, registered before this. */
+static int cfg_port(struct mmio_access *acc, void *ctx)
+{
+    struct vm *m = ctx;
+    u32 latch = cf8[m->id], off = (latch & 0xFCU) | (u32)(acc->offset & 3U);
+    struct pci_vdev *d = NULL;
+
+    if (acc->offset == 0U && acc->size == 4U) {
+        if (acc->is_write)
+            cf8[m->id] = (u32)acc->data;
+        else
+            acc->data = latch;
+        return 0;
+    }
+    /* Bits 30:24 set (AMD's extended-register selector, reserved): absent. */
+    for (u32 k = 0; acc->offset >= 4U && (latch & 0xFF000000U) == 0x80000000U && k < X86_PT_MAX; k++)
+        if (vdevs[m->id][k].p != NULL && vdevs[m->id][k].p->bdf == (u16)(latch >> 8))
+            d = &vdevs[m->id][k];
+    /* The bus keeps an access inside 0xCFC-0xCFF; pci_vdev also wants it
+     * naturally aligned. */
+    if (d == NULL || (off & (acc->size - 1U)) != 0U) {
+        if (!acc->is_write)
+            acc->data = ~0ULL;
+    } else if (acc->is_write) {
+        pci_vdev_write(d, off, acc->size, (u32)acc->data);
+    } else {
+        acc->data = pci_vdev_read(d, off, acc->size);
     }
     return 0;
 }
@@ -135,6 +211,13 @@ void vm_arch_devices_init(void)
             pio_bus_register(&vm[i], 0xCF9U, 1U, reset_port, &vm[i]) != 0 ||
             pio_bus_register(&vm[i], X86_BOOT_SLEEP_PORT, 2U, sleep_port, &vm[i]) != 0)
             printk("[hv] BUG: VM%u: no room for the I/O APIC or the reset / sleep ports\n", (unsigned)i);
+    for (u32 i = 0; i < (u32)NR_VMS; i++)
+        for (u32 k = 0; k < X86_PT_MAX; k++)
+            if (vm_configs[i].arch.pt[k].bdf != 0U) {
+                if (pio_bus_register(&vm[i], 0xCF8U, 8U, cfg_port, &vm[i]) != 0)
+                    printk("[hv] BUG: VM%u: no room for the PCI configuration ports\n", (unsigned)i);
+                break;
+            }
 #ifdef CONFIG_X86_MMIO_TESTDEV
     x86_mmio_testdev_init();                            /* test-only (HV-053) */
 #endif
