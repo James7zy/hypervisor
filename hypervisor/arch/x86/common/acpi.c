@@ -47,7 +47,7 @@ int acpi_madt_parse(const u8 *madt, u8 *ids, u32 max, struct acpi_madt_info *out
 
     if (len < MADT_ENTRIES)
         return -1;
-    out->n_ids = out->n_enabled = out->ioapic_addr = 0;
+    out->n_ids = out->n_enabled = out->ioapic_addr = out->ioapic_gsi_base = 0;
     for (u32 off = MADT_ENTRIES; off < len; ) {
         if (len - off < 2U)
             return -1;
@@ -61,6 +61,7 @@ int acpi_madt_parse(const u8 *madt, u8 *ids, u32 max, struct acpi_madt_info *out
             out->n_enabled++;
         } else if (type == MADT_IOAPIC && elen >= 12U && out->ioapic_addr == 0U) {
             out->ioapic_addr = rd32(madt + off + 4);
+            out->ioapic_gsi_base = rd32(madt + off + 8);
         }
         off += elen;
     }

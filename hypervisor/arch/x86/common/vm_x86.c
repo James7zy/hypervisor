@@ -13,6 +13,9 @@
 #include "vintr.h"
 #include "vendor.h"
 #include "pci.h"
+#include "ioapic.h"
+#include "x86.h"
+#include <ptdev.h>
 #include <iommu.h>
 #include <hypercall.h>
 #include <vm_mem.h>
@@ -135,7 +138,7 @@ static int map_bars(struct vm *m, const struct pci_pdev *p)
 }
 
 /* Called last in vm_arch_create: DMA isolation before anything else
- * (ADR-0043), then the BARs and the configuration space. */
+ * (ADR-0043), then the BARs, the configuration space and the INTx line. */
 int x86_vm_pt_assign(struct vm *m)
 {
     const struct vm_config *cfg = m->config;
@@ -163,9 +166,49 @@ int x86_vm_pt_assign(struct vm *m)
             iommu_vm_release(m);
             return -1;
         }
+        /* The bindings made so far are vm_arch_destroy's to undo. */
+        if (cfg->arch.pt[k].host_gsi != 0U &&
+            ptdev_assign(m, cfg->arch.pt[k].host_gsi, cfg->arch.pt[k].gsi, true) != 0) {
+            printk("[hv] %s: VM%u: device 0x%x: GSI %u not bound to pin %u\n", x86_virt_name,
+                   (unsigned)m->id, (unsigned)bdf, (unsigned)cfg->arch.pt[k].host_gsi,
+                   (unsigned)cfg->arch.pt[k].gsi);
+            iommu_vm_release(m);
+            return -1;
+        }
         vdevs[m->id][k].p = p;
     }
     return 0;
+}
+
+void x86_vm_pt_release(struct vm *m)
+{
+    if (m->config == NULL)
+        return;
+    for (u32 k = 0; k < X86_PT_MAX; k++)
+        if (m->config->arch.pt[k].host_gsi != 0U)
+            (void)ptdev_release(m, m->config->arch.pt[k].host_gsi);    /* -1: never bound */
+}
+
+/* HV-019/AMD: a passed-through PCI INTx -- level, active low -- goes to
+ * the pCPU of the VM's vCPU0; edge sources are not offered, nor the ISA
+ * GSIs 0-15 (edge, active high: COM1's among them). Masked from its
+ * arrival (lapic.c) until the guest EOIs the line. */
+int vm_arch_ptdev_bind(struct vm *m, u32 phys, u32 virt, bool level)
+{
+    (void)virt;
+    return level && phys >= 16U ? x86_ioapic_route(phys, x86_apic_id[m->config->vcpu_pcpu[0]]) : -1;
+}
+
+void vm_arch_ptdev_unbind(struct vm *m, u32 phys, u32 virt)
+{
+    (void)m; (void)virt;
+    x86_ioapic_mask(phys, true);
+}
+
+void vm_arch_ptdev_eoi(struct vm *m, u32 phys)
+{
+    (void)m;
+    x86_ioapic_mask(phys, false);
 }
 
 /* Configuration mechanism one for a VM with passthrough devices: the

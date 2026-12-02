@@ -44,9 +44,10 @@
 #define BOARD_DM_VM_VCPU_PCPU  {4, 5}
 
 /* XL-022 test profile (svm_x86_pt; QEMU q35, edu at slot 4): VM1 gets
- * the edu device, its INTx on the guest's GSI 16. */
+ * the edu device, its INTx on the guest's GSI 16. q35 wires slot 4's
+ * INTA to PIRQE (QEMU lpc_ich9.c: (slot + pin) % 4 + 4), host GSI 20. */
 #ifdef CONFIG_X86_PT_TEST
-#define BOARD_SVM2_PT          { { 0x20U, 16U } }
+#define BOARD_SVM2_PT          { { 0x20U, 16U, 20U } }
 #endif
 
 #endif /* BOARD_X86_QEMU_PC_H */

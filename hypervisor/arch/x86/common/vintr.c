@@ -274,10 +274,10 @@ void x86_apic_access(struct vcpu *v, struct mmio_access *a)
 }
 
 /* An RTE left level and unmasked with remote IRR clear takes its line now
- * if it is high: virq_eoi samples it again (outside the lock).
- * ponytail: virq_eoi releases a passthrough line's physical source; x86
- * has none (vm_arch_ptdev_bind refuses). AMD-Passthrough adds a resample
- * entry to the virq core. */
+ * if it is high: virq_eoi samples it again (outside the lock). For a
+ * passthrough line virq_eoi lowers it and releases the physical source
+ * instead (vm_arch_ptdev_eoi unmasks the host pin, HV-019/AMD): if the
+ * device still asserts, the pin fires again and raises the line. */
 int x86_ioapic_mmio(struct mmio_access *a, void *ctx)
 {
     struct vm *m = ctx;

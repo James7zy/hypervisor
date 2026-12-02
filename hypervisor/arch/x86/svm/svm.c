@@ -225,6 +225,7 @@ int vm_arch_create(struct vm *m)
  * its stale TLB entries die at its vCPUs' next vcpu_arch_load. */
 int vm_arch_destroy(struct vm *m)
 {
+    x86_vm_pt_release(m);
     spin_lock(&npt_lock);
     u64 *root = (u64 *)(uintptr_t)m->arch.npt_root;
 
