@@ -97,4 +97,19 @@ void test_mmio(void)
     cp.ret = 1;
     a.addr = 0x3F8;
     TEST_ASSERT(pio_bus_dispatch(&vc, &a) == -1);    /* handler failure */
+
+    /* HV-053: an access running past the end of its region (x86 allows
+     * unaligned ones) reaches no handler; one ending at the end does. */
+    cp.ret = 0;
+    cp.calls = 0;
+    a.addr = 0x3FC; a.size = 4;
+    TEST_ASSERT(pio_bus_dispatch(&vc, &a) == 0 && cp.calls == 1);
+    a.addr = 0x3FD;
+    TEST_ASSERT(pio_bus_dispatch(&vc, &a) == -1 && cp.calls == 1);
+    a.addr = 0x3FF; a.size = 2;
+    TEST_ASSERT(pio_bus_dispatch(&vc, &a) == -1 && cp.calls == 1);
+    a.addr = 0x3FF; a.size = 1;
+    TEST_ASSERT(pio_bus_dispatch(&vc, &a) == 0 && cp.calls == 2);
+    a.addr = 0x3FF; a.size = 8;
+    TEST_ASSERT(mmio_bus_dispatch(&vc, &a) == -1);
 }

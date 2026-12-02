@@ -1,0 +1,11 @@
+[hv] SVM HVC: done VM0 (x1=0x0)
+[hv] SVM HVC: done VM1 (x1=0x0)
+[hv] SVM MMIO: VM0 gpa=0x3f000000
+instruction not emulated, vCPU parked
+[hv] SVM NPF: VM1 gpa=0x3f000000 info=0x2000000
+!SVM exit 0x
+!SVM NPF: VM0
+!SVM MMIO: VM1
+!device failed
+!does not match
+!not readable
