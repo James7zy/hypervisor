@@ -1,6 +1,11 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
 /*
- * PL011 "vuart": per-VM trap-and-emulate console.
+ * The "vuart": per-VM trap-and-emulate console. One backend -- the RX ring,
+ * whole-line TX for VMs without the console's focus, focus and reset -- and
+ * a register front end per board (HV-053, two compile-time Adapters over the
+ * one backend): PL011 on
+ * the MMIO bus (arm64), or, with CONFIG_VUART_NS16550, a 16550 on the port
+ * I/O bus (x86, COM1). The PL011 description:
  *
  * The hypervisor owns the physical console UART exclusively (see drivers/uart/pl011.c / print.c);
  * the guest's window at config->vuart_base is left unmapped in the
@@ -52,6 +57,7 @@ struct vuart {
     u32 rx_head, rx_tail;        /* head==tail -> empty */
     u32 imsc, ris;               /* interrupt mask / raw status      */
     u32 ibrd, fbrd, lcr_h, cr, ifls;  /* stored, no modelled effect  */
+    u8  ier, lcr, mcr, scr, dll, dlm, fcr; /* 16550 front end (HV-053) */
     u64 rx_dropped;              /* DM-011: typed while the ring was full */
     /* DM-011: output while this VM is not the console's focus, one line at
      * a time. Its own lock: the RX interrupt never waits behind a line.
@@ -85,12 +91,14 @@ struct vuart {
 #define VUART_RIS_RTIS  (1U << 6)
 #define VUART_RIS_RX_MASK (VUART_RIS_RXIS | VUART_RIS_RTIS)
 
+#ifndef CONFIG_VUART_NS16550
 /* AMBA PrimeCell identification block at 0xFE0..0xFFC (PeriphID0-3, then
  * PCellID0-3, 4 bytes apart). Linux's amba bus driver reads these BEFORE
  * binding the pl011 driver -- wrong values here mean ttyAMA0 never probes. */
 static const u8 vuart_amba_id[8] = {
     0x11, 0x10, 0x14, 0x00, 0x0D, 0xF0, 0x05, 0xB1,
 };
+#endif
 
 
 /* Per-VM device state lives here, keyed by vm->id (the same idiom as stage2.c /
@@ -119,6 +127,7 @@ static u8 vuart_rx_pop(struct vuart *u)
     return c;
 }
 
+#ifndef CONFIG_VUART_NS16550
 static u32 vuart_read(struct vuart *u, u64 off)
 {
     if (off >= 0xFE0U && off <= 0xFFCU && ((off & 0x3U) == 0U)) {
@@ -170,6 +179,17 @@ static void vuart_write(struct vuart *u, u64 off, u32 val)
         break;   /* WI, incl. DMACR */
     }
 }
+#endif
+
+/* The guest wants an interrupt for received bytes. */
+static bool vuart_rx_irq_on(const struct vuart *u)
+{
+#ifdef CONFIG_VUART_NS16550
+    return (u->ier & 0x01U) != 0U;                   /* IER.ERBFI */
+#else
+    return (u->imsc & VUART_RIS_RX_MASK) != 0U;
+#endif
+}
 
 /* DM-011: the console's focus -- this VM, with the EL2 shell not up. */
 static bool vuart_focused(const struct vm *m)
@@ -207,6 +227,7 @@ static void vuart_tx(const struct vm *m, struct vuart *u, char c)
     spin_unlock(&u->tx_lock);
 }
 
+#ifndef CONFIG_VUART_NS16550
 static int vuart_mmio_handler(struct mmio_access *acc, void *ctx)
 {
     (void)ctx;
@@ -228,6 +249,100 @@ static int vuart_mmio_handler(struct mmio_access *acc, void *ctx)
 
     return 0;
 }
+#else
+/*
+ * 16550 front end (HV-053): eight ports from vuart_base. Modelled: RBR / THR,
+ * IER, IIR / FCR (FIFO-enabled bits, FCR bit 1 empties RX), LCR with DLAB over
+ * DLL / DLM, MCR, LSR (THR always empty, DR from the RX ring), MSR (carrier,
+ * DSR, CTS up), SCR. Any access width is one byte at its offset. Not
+ * modelled: loopback (Linux skips the probe for legacy COM ports), FIFO
+ * trigger levels, line status errors; the divisor is stored only. IIR:
+ * received data before THR empty, FIFO bits from FCR.
+ * ponytail: THR-empty is reported while IER.ETBEI is set (level), not as the
+ * 16550's one-shot cleared by an IIR read; make it one-shot when HV-042/AMD
+ * delivers this interrupt. No interrupt is delivered on x86 yet: the guest
+ * polls LSR.
+ */
+#define NS_DLAB  0x80U
+#define NS_LSR_DR    0x01U
+#define NS_LSR_THRE  0x20U
+#define NS_LSR_TEMT  0x40U
+
+static u8 ns_read(struct vuart *u, u64 off)
+{
+    bool dlab = (u->lcr & NS_DLAB) != 0U;
+
+    switch (off) {
+    case 0:
+        if (dlab)
+            return u->dll;
+        return vuart_rx_empty(u) ? 0U : vuart_rx_pop(u);
+    case 1:
+        return dlab ? u->dlm : u->ier;
+    case 2: {                                       /* IIR */
+        u8 fifo = (u->fcr & 0x01U) != 0U ? 0xC0U : 0U;
+
+        if ((u->ier & 0x01U) != 0U && !vuart_rx_empty(u))
+            return fifo | 0x04U;                    /* received data */
+        if ((u->ier & 0x02U) != 0U)
+            return fifo | 0x02U;                    /* THR empty */
+        return fifo | 0x01U;                        /* none */
+    }
+    case 3: return u->lcr;
+    case 4: return u->mcr;
+    case 5:
+        return (u8)(NS_LSR_THRE | NS_LSR_TEMT | (vuart_rx_empty(u) ? 0U : NS_LSR_DR));
+    case 6: return 0xB0U;                           /* DCD DSR CTS */
+    default: return u->scr;                         /* 7 */
+    }
+}
+
+static void ns_write(struct vuart *u, u64 off, u8 val)
+{
+    bool dlab = (u->lcr & NS_DLAB) != 0U;
+
+    switch (off) {
+    case 0: u->dll = val; break;                    /* THR is handled by the caller */
+    case 1:
+        if (dlab)
+            u->dlm = val;
+        else
+            u->ier = val & 0x0FU;
+        break;
+    case 2:
+        u->fcr = val & 0xC9U;
+        if ((val & 0x02U) != 0U)
+            u->rx_head = u->rx_tail = 0;            /* clear RX FIFO */
+        break;
+    case 3: u->lcr = val; break;
+    case 4: u->mcr = val & 0x1FU; break;
+    case 7: u->scr = val; break;
+    default: break;                                 /* LSR, MSR: read-only */
+    }
+}
+
+static int vuart_pio_handler(struct mmio_access *acc, void *ctx)
+{
+    (void)ctx;
+
+    struct vm *m = current_vcpu()->owner;
+    struct vuart *u = vuart_of(m);
+
+    spin_lock(&u->lock);
+    if (acc->is_write && acc->offset == 0U && (u->lcr & NS_DLAB) == 0U) {
+        spin_unlock(&u->lock);
+        /* TX can wait on hardware and takes the print lock, never the device lock. */
+        vuart_tx(m, u, (char)(u8)acc->data);
+        return 0;
+    }
+    if (acc->is_write)
+        ns_write(u, acc->offset, (u8)acc->data);
+    else
+        acc->data = ns_read(u, acc->offset);
+    spin_unlock(&u->lock);
+    return 0;
+}
+#endif
 
 void vuart_take_focus(struct vm *m)
 {
@@ -251,6 +366,7 @@ void vuart_reset(struct vm *m)
     spin_lock(&u->lock);
     u->rx_head = u->rx_tail = 0;
     u->imsc = u->ris = 0;
+    u->ier = u->lcr = u->mcr = u->scr = u->dll = u->dlm = u->fcr = 0;
     spin_unlock(&u->lock);
 }
 
@@ -269,10 +385,21 @@ void vuart_bus_init(void)
             printk("[hv] BUG: vuart: VM%u line %u not claimable\n",
                    (unsigned)i, (unsigned)vm[i].config->vuart_irq);
 
-    /* XL-012: each VM's PL011 at its own configured base, on its own bus
-     * (the handler still resolves the VM per access). */
     int r = 0;
 
+#ifdef CONFIG_VUART_NS16550
+    /* HV-053: each VM's 16550 at its configured port, on its PIO bus. */
+    for (u32 i = 0; i < (u32)NR_VMS; i++)
+        r |= pio_bus_register(&vm[i], vm[i].config->vuart_base, 8ULL,
+                              vuart_pio_handler, NULL);
+    if (r != 0)
+        printk("[hv] vuart: bus full, registration failed\n");
+    else
+        printk("[hv] vuart: 16550 port 0x%lx/8 registered\n",
+               (unsigned long)vm[0].config->vuart_base);
+#else
+    /* XL-012: each VM's PL011 at its own configured base, on its own bus
+     * (the handler still resolves the VM per access). */
     for (u32 i = 0; i < (u32)NR_VMS; i++)
         r |= mmio_bus_register(&vm[i], vm[i].config->vuart_base, 0x1000ULL,
                                vuart_mmio_handler, NULL);
@@ -285,6 +412,7 @@ void vuart_bus_init(void)
     else
         printk("[hv] vuart: PL011 0x%lx/0x1000 registered\n",
                (unsigned long)vm[0].config->vuart_base);
+#endif
 }
 
 void vuart_rx(struct vm *m, u8 ch)
@@ -303,7 +431,7 @@ void vuart_rx(struct vm *m, u8 ch)
     u->rx_head = (u->rx_head + 1U) % VUART_RX_FIFO;
 
     u->ris |= VUART_RIS_RX_MASK;
-    bool notify = (u->imsc & VUART_RIS_RX_MASK) != 0;
+    bool notify = vuart_rx_irq_on(u);
     spin_unlock(&u->lock);
     /* Mask decision linearizes at the snapshot; no retroactive unmask delivery. */
     if (notify)

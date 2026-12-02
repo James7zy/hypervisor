@@ -80,8 +80,10 @@ struct vm {
     /* Lifeline (ADR-0037): seq << 8 | the last VM_LIFELINE_* the guest
      * itself caused; seq counts every post, so a reader sees a new one. */
     u32                    lifeline;
-    /* XL-012: this VM's MMIO trap-and-emulate bus. */
+    /* XL-012: this VM's MMIO trap-and-emulate bus; HV-053: its port I/O
+     * bus, the same region table keyed by port (x86 only fills it). */
     struct mmio_bus        mmio;
+    struct mmio_bus        pio;
     /* HV-045/ARM: arch-private per-VM state (<arch/vm.h>), built by
      * vm_arch_create and released by vm_arch_destroy. */
     struct vm_arch         arch;
