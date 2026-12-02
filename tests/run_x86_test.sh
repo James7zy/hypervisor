@@ -8,6 +8,9 @@
 # QEMU runs until the timeout; -no-reboot turns a triple fault into an early
 # exit. The CPU model drops the hypervisor bit and adds XSAVE, so the
 # guest can tell the hypervisor's CPUID edits from QEMU's defaults.
+# X86_TEST_INPUT, if set, is typed on the serial console once a second from
+# 1 s on: a byte that arrives before the hypervisor's UART init is cleared by
+# it, so a slow host still gets a later copy.
 set -u
 usage="usage: run_x86_test.sh <elf32 image> <expect file>..."
 img=${1:?$usage}
@@ -23,8 +26,17 @@ for l in ${X86_GUEST_LOADERS:-}; do
     [ -f "${l%@*}" ] || { echo "x86 test: no guest image: ${l%@*}"; exit 1; }
     loaders="$loaders -device loader,file=${l%@*},addr=${l#*@},force-raw=on"
 done
-out=$(timeout "$secs" qemu-system-x86_64 -accel tcg -cpu qemu64,+svm,+npt,-hypervisor,+xsave -m 2G -smp 4 \
-    -nodefaults -no-reboot -display none -serial stdio $loaders -kernel "$img" 2>&1)
+run() {
+    timeout "$secs" qemu-system-x86_64 -accel tcg -cpu qemu64,+svm,+npt,-hypervisor,+xsave -m 2G -smp 4 \
+        -nodefaults -no-reboot -display none -serial stdio $loaders -kernel "$img" 2>&1
+}
+if [ -n "${X86_TEST_INPUT:-}" ]; then
+    # The writer ends on its first failed write after QEMU's exit (SIGPIPE
+    # or, if a parent ignores it, EPIPE).
+    out=$({ sleep 1; while printf '%s' "$X86_TEST_INPUT"; do sleep 1; done; } 2>/dev/null | run)
+else
+    out=$(run)
+fi
 printf '%s\n' "$out"
 rc=0
 if printf '%s\n' "$out" | grep -q 'EXCEPTION'; then

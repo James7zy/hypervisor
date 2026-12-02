@@ -1,5 +1,7 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
-/* DM-011: the PL011 vUART's console multiplexing -- input never stalls (a
+/* Built twice: PL011 front end, and with -DCONFIG_VUART_NS16550 the 16550
+ * one (HV-053) over the same backend.
+ * DM-011: the vUART's console multiplexing -- input never stalls (a
  * full ring drops and counts), output of a VM without the console's focus
  * comes out in whole "[vmN] " lines, a VM taking the focus gets its part
  * line out first, and create/reset/destroy empty it. */
@@ -17,9 +19,14 @@
 int tests_run, tests_failed;
 
 struct vm vm[NR_VMS];
+#ifdef CONFIG_VUART_NS16550
+#define UART_BASE 0x3F8ULL                  /* COM1 */
+#else
+#define UART_BASE 0x09000000ULL
+#endif
 const struct vm_config vm_configs[NR_VMS] = {
-    [0] = { .vuart_base = 0x09000000ULL, .vuart_irq = 33 },
-    [1] = { .vuart_base = 0x09000000ULL, .vuart_irq = 33 },
+    [0] = { .vuart_base = UART_BASE, .vuart_irq = 33 },
+    [1] = { .vuart_base = UART_BASE, .vuart_irq = 33 },
 };
 u32 console_focus;
 bool shell_active;
@@ -60,17 +67,35 @@ int virq_pulse(struct vm *m, u32 virq, u8 src)
     return 0;
 }
 
-int mmio_bus_register(struct vm *m, u64 base, u64 len, mmio_handler_t h, void *ctx)
+#ifdef CONFIG_VUART_NS16550
+#define BUS_REGISTER pio_bus_register
+#define ACC_SIZE     1
+#define REG_RXIE     1                      /* IER */
+#define RXIE_ON      0x01                   /* ERBFI */
+#define REG_STATUS   5                      /* LSR */
+#define RX_EMPTY(v)  (((v) & 0x01) == 0)    /* DR clear */
+#else
+#define BUS_REGISTER mmio_bus_register
+#define ACC_SIZE     4
+#define REG_RXIE     0x038                  /* UARTIMSC */
+#define RXIE_ON      0x50                   /* RX, RT */
+#define REG_STATUS   0x018                  /* UARTFR */
+#define RX_EMPTY(v)  (((v) & 0x10) != 0)    /* RXFE */
+#endif
+static u64 regbase;
+
+int BUS_REGISTER(struct vm *m, u64 base, u64 len, mmio_handler_t h, void *ctx)
 {
-    (void)m; (void)base; (void)len; (void)ctx;
+    (void)m; (void)len; (void)ctx;
     handler = h;
+    regbase = base;
     return 0;
 }
 
-/* A guest access to its PL011, from VM `id`'s vCPU. */
+/* A guest access to its vUART, from VM `id`'s vCPU. */
 static u64 access(u32 id, u64 off, bool write, u64 data)
 {
-    struct mmio_access a = { .offset = off, .size = 4, .is_write = write, .data = data };
+    struct mmio_access a = { .offset = off, .size = ACC_SIZE, .is_write = write, .data = data };
 
     pc.cur_vcpu = &vm[id].vcpu[0];
     TEST_ASSERT(handler(&a, NULL) == 0);
@@ -80,7 +105,7 @@ static u64 access(u32 id, u64 off, bool write, u64 data)
 static void puts_vm(u32 id, const char *s)
 {
     while (*s)
-        access(id, 0x000, true, (u8)*s++);          /* UARTDR */
+        access(id, 0x000, true, (u8)*s++);          /* UARTDR / THR */
 }
 
 static int saw(const char *s)
@@ -141,7 +166,7 @@ int main(void)
 
     /* Input: 255 bytes fill the ring; more are dropped and counted, and
      * draw no interrupt; the console is never stopped. */
-    access(1, 0x038, true, 0x50);                    /* UARTIMSC: RX, RT */
+    access(1, REG_RXIE, true, RXIE_ON);
     pulses = 0;
     for (int i = 0; i < 300; i++)
         vuart_rx(&vm[1], 'k');
@@ -153,8 +178,11 @@ int main(void)
     puts_vm(0, "half");                              /* VM0 is not the focus */
     vuart_reset(&vm[1]);
     vuart_reset(&vm[0]);
-    TEST_ASSERT(access(1, 0x018, false, 0) & 0x10);  /* UARTFR: RXFE */
-    TEST_ASSERT(access(1, 0x038, false, 0) == 0 && access(1, 0x03C, false, 0) == 0);
+    TEST_ASSERT(RX_EMPTY(access(1, REG_STATUS, false, 0)));
+    TEST_ASSERT(access(1, REG_RXIE, false, 0) == 0);
+#ifndef CONFIG_VUART_NS16550
+    TEST_ASSERT(access(1, 0x03C, false, 0) == 0);    /* UARTRIS */
+#endif
     pulses = 0;
     vuart_rx(&vm[1], 'z');
     TEST_ASSERT(pulses == 0);                        /* masked again */
@@ -162,6 +190,55 @@ int main(void)
     console_focus = 0;
     vuart_take_focus(&vm[0]);
     TEST_ASSERT(outlen == 0);                        /* "half" is gone */
+
+#ifdef CONFIG_VUART_NS16550
+    /* The 16550 registers (HV-053), VM0 the focus. */
+    TEST_ASSERT(regbase == UART_BASE);
+    TEST_ASSERT(access(0, 5, false, 0) == 0x60);     /* LSR: THRE TEMT, no DR */
+    access(0, 7, true, 0xA5);
+    TEST_ASSERT(access(0, 7, false, 0) == 0xA5);     /* SCR */
+    TEST_ASSERT(access(1, 7, false, 0) == 0);        /* per VM */
+    access(0, 3, true, 0x83);                        /* LCR: DLAB */
+    outlen = 0;
+    access(0, 0, true, 0x0C);                        /* DLL, not THR */
+    access(0, 1, true, 0x05);                        /* DLM, not IER */
+    TEST_ASSERT(outlen == 0);
+    TEST_ASSERT(access(0, 0, false, 0) == 0x0C && access(0, 3, false, 0) == 0x83);
+    TEST_ASSERT(access(0, 1, false, 0) == 0x05);
+    access(0, 3, true, 0x03);
+    TEST_ASSERT(access(0, 1, false, 0) == 0);        /* IER untouched by DLM */
+    access(0, 1, true, 0xFF);
+    TEST_ASSERT(access(0, 1, false, 0) == 0x0F);     /* IER keeps 4 bits (UUE probe) */
+    access(0, 1, true, 0x00);
+    access(0, 0, true, 'q');
+    TEST_ASSERT(outlen == 1 && out[0] == 'q');       /* THR again */
+    TEST_ASSERT(access(0, 2, false, 0) == 0x01);     /* IIR: none pending */
+    access(0, 2, true, 0x01);                        /* FCR: FIFO on */
+    access(0, 1, true, 0x03);                        /* IER: RX, THRE */
+    TEST_ASSERT(access(0, 2, false, 0) == 0xC2);     /* THR empty */
+    pulses = 0;
+    vuart_rx(&vm[0], 'r');
+    vuart_rx(&vm[0], 's');
+    TEST_ASSERT(pulses == 2);
+    TEST_ASSERT(access(0, 2, false, 0) == 0xC4);     /* data first */
+    access(0, 1, true, 0x02);                        /* IER: THRE only */
+    TEST_ASSERT(access(0, 2, false, 0) == 0xC2);     /* data not reported unasked */
+    access(0, 1, true, 0x03);
+    TEST_ASSERT(access(0, 5, false, 0) == 0x61);     /* DR */
+    TEST_ASSERT(access(0, 0, false, 0) == 'r');
+    access(0, 2, true, 0x03);                        /* FCR: clear RX */
+    TEST_ASSERT(access(0, 5, false, 0) == 0x60);
+    TEST_ASSERT(access(0, 6, false, 0) == 0xB0);     /* MSR */
+    access(0, 4, true, 0xFF);
+    TEST_ASSERT(access(0, 4, false, 0) == 0x1F);     /* MCR */
+    access(0, 2, true, 0xFF);                        /* FCR: also clears RX */
+    access(0, 3, true, 0x83);
+    vuart_reset(&vm[0]);
+    TEST_ASSERT(access(0, 7, false, 0) == 0 && access(0, 1, false, 0) == 0);
+    TEST_ASSERT(access(0, 3, false, 0) == 0 && access(0, 4, false, 0) == 0);
+    TEST_ASSERT(access(0, 2, false, 0) == 0x01);     /* FIFO off, nothing pending */
+    TEST_ASSERT(access(0, 0, false, 0) == 0);        /* DLAB off: RBR, empty */
+#endif
 
     printf("vuart %s (%d assertions)\n", tests_failed ? "FAIL" : "PASS", tests_run);
     return tests_failed != 0;
