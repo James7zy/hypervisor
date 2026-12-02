@@ -7,7 +7,7 @@
 #include <stdint.h>
 #include "vmmapi.h"
 
-/* arm64 only (arch/arm64/launch.c):
+/* arm64 only (arch/arm64/launch.c; x86 answers -EOPNOTSUPP):
  * ADR-0038 / ADR-0039 acceptance: the smallest guest that proves a launched
  * VM runs on the RAM this DM gave it and finds the DM's device tree at x0.
  * Writes into out[] the AArch64 code that stores the 4 bytes at [x0] at
@@ -42,6 +42,11 @@ int image_check(const uint8_t *hdr, size_t file_len, uint64_t *span);
 struct dm_stats;
 int launch_boot(struct vmctx *ctx, const char *kernel, const char *ramdisk,
                 const char *bootargs, struct dm_stats *st, volatile sig_atomic_t *stop);
+
+/* x86 only: the value of the last tsc_early_khz= token in a command
+ * line, 0 if none -- the TSC rate the hypervisor gave the Service VM. */
+uint64_t cmdline_tsc_khz(const char *line);
+extern const char *launch_cmdline_path;    /* "/proc/cmdline"; the host test's file */
 
 /* The arch's half (arch/<arch>/launch.c), a link-time strategy as the
  * hypervisor's arch/ split: whether ctx fits the arch's guest layout (0 or

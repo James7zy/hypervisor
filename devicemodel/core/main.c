@@ -59,7 +59,7 @@ int main(int argc, char **argv)
         else if (strcmp(argv[i], "--launch-test") == 0 && !launch)
             launch = 1; /* ADR-0038: launch the VM on our RAM, twice */
         else if (i + 1 < argc && strcmp(argv[i], "--kernel") == 0 && !kernel)
-            kernel = argv[++i];     /* DM-002/ARM: boot an arm64 Image */
+            kernel = argv[++i];     /* DM-002: an arm64 Image or x86 bzImage */
         else if (i + 1 < argc && strcmp(argv[i], "--ramdisk") == 0 && !ramdisk)
             ramdisk = argv[++i];
         else if (i + 1 < argc && strcmp(argv[i], "--bootargs") == 0 && !bootargs)
@@ -91,12 +91,24 @@ int main(int argc, char **argv)
         fprintf(stderr, "dm: open HSM: %s\n", strerror(-rc));
         return 1;
     }
-    /* DM-005: the lines our devices may hold, one per virtio-mmio slot. */
-    (void)irq_table_init(&ctx.irqs, GUEST_VIRTIO_GSI, GUEST_VIRTIO_SLOTS);
     if (kernel != NULL) {
         ctx.launched = 1;
         ctx.ram_gpa = GUEST_RAM_BASE;       /* ADR-0039 layout */
         ctx.ram_size = GUEST_RAM_MAX;
+    }
+#ifdef GUEST_VIRTIO_BASE
+    /* DM-005: the lines our devices may hold, one per virtio-mmio slot. */
+    (void)irq_table_init(&ctx.irqs, GUEST_VIRTIO_GSI, GUEST_VIRTIO_SLOTS);
+#else
+    /* x86: no virtio-mmio; virtio-pci is DM-006/AMD's. */
+    if (vcon || vblk != NULL || vnet != NULL) {
+        fprintf(stderr, "dm: vm%ld: no virtio transport on this architecture yet\n", vmid);
+        vm_close(&ctx);
+        return 1;
+    }
+#endif
+    if (kernel != NULL) {
+#ifdef GUEST_VIRTIO_BASE
         if (vcon) {
             /* DM-005/ARM: the line picks the slot, the slot the window. */
             uint32_t gsi = 0;
@@ -154,6 +166,7 @@ int main(int argc, char **argv)
                 return 1;
             }
         }
+#endif
         int devices = vcon || vblk != NULL || vnet != NULL;
         rc = launch_boot(&ctx, kernel, ramdisk, bootargs, devices ? &st : NULL, &stop_requested);
         if (vcon) {
