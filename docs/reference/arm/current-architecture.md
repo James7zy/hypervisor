@@ -30,8 +30,8 @@
 > 后端；Service VM 经对端 RAM 窗口读写 VM1 的内存（ADR-0036），VM1 的 `/dev/hvc0` 由 DM 提供（回环端口）。
 >
 > **不包含：** 完整的 ACRN 模型（动态创建 VM、virtio 后端，见
-> [目标架构](target-architecture.md)）、任何能运行的第二架构。`arch/x86/` 目前只是一个
-> 链接检查 stub（`make test-x86-stub`），证明通用代码能编译和链接，**不能运行**。
+> [目标架构](target-architecture.md)）。`arch/x86/` 是启动与平台基座：在 QEMU TCG 上进长模式、
+> 起 4 个 pCPU、LAPIC 定时器与 kick（XL-018/019，`make test-x86`）；还不能跑 guest（SVM 从 HV-052 开始）。
 >
 > 历史快照 [架构鸟瞰](2026-06-21-architecture-zoom-out.md) 是 M3 时代的单 VM 视图，
 > 不反映现状。设计决定见 [ADR-0014](../../adr/0014-multi-vm-static-partition-el2-console.md)、
@@ -106,8 +106,8 @@ flowchart TB
         TIMER["timer/vtimer.c"]
         BOARD["board/qemu_virt<br/>board.mk board.h linker.lds"]
     end
-    subgraph X86["arch/x86（启动基座，XL-018；make test-x86）"]
-        X86C["common/<br/>head.S entry.S cpu.c uart_16550.c"]
+    subgraph X86["arch/x86（启动与平台基座，XL-018/019；make test-x86）"]
+        X86C["common/<br/>head.S entry.S cpu.c uart_16550.c<br/>acpi.c lapic.c smp.c"]
         STUB["stub/hooks.c（尚未实现的钩子）<br/>board/qemu_pc"]
     end
 
@@ -396,8 +396,8 @@ VM 取得焦点时（`vm_console`、退出 shell）先把它攒着的半行原�
 - **`CPU_OFF` 会杀掉整个 VM**：它与 `SYSTEM_OFF` 共用 `psci_power_down()`，设置的是 per-VM 的
   `vm->off`，没有 per-vCPU 状态。`vm_list` 里显示为 `halted`。M11 会重写这部分状态管理。
 - **`vm_console <n>` 接受已停机的 VM**：焦点切过去后没有任何反应（M10 已知缺口）。
-- **x86 只有链接检查。** 没有启动入口，所有钩子都是空实现；真正的可移植性需要第二个能运行
-  的架构来证明。
+- **x86 还不能跑 guest。** 启动、SMP、LAPIC 定时器、kick 与空闲钩子已实现；VM / vCPU 钩子仍是
+  `stub/hooks.c` 里的空实现，SVM 从 HV-052 开始。
 - **ACRN 模型**落地了静态部分（§9）：动态创建 VM（DM-Core 动态部分）、交互式控制台端口（DM-011）、
   virtio-blk / net 尚未实现，见 [目标架构](target-architecture.md)。
 - **DM 没起来时 VM1 访问转发地址会一直阻塞**：转发的 MMIO 要等 Service VM 交还。DM 崩溃时（H-245）HSM 按
