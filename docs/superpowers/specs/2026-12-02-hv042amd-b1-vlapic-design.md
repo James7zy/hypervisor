@@ -23,7 +23,8 @@ guest 能启用自己的 LAPIC、给自己发中断、按优先级收到、EOI�
      pCPU 上调用（自 IPI）；远端调用与唤醒见范围决定 8。
    - **应答**（`vlapic_ack`）：IRR → ISR（原子清 IRR）。**EOI**：清 ISR 最高位；TMR 置位（电平线）时的 EOI 广播随片 D。
    - **ICR**：写低 32 位即发送；本片只处理固定投递模式（000）且目标是自己（简写 01，或简写 00 + 物理目标等于自己的 ID）——返回要
-     收下的向量。其余（别的 vCPU、广播、NMI / INIT / SIPI、逻辑目标）是片 B2：本片丢弃，`ponytail:` 注记。投递状态位恒为 0。
+     收下的向量。其余（别的 vCPU、广播、NMI / INIT / SIPI、逻辑目标）是片 B2：本片丢弃，`ponytail:` 注记。投递状态位恒为 0。**片 B2 落地后**：别的 vCPU、广播、逻辑目标由 B2 做；INIT / SIPI 移给
+     HV-054（[片 B2 spec](2026-12-02-hv042amd-b2-x2apic-ipi-design.md) 范围决定 7）。
 2. **xAPIC MMIO 入口**（`svm.c`）：GPA `0xFEE00000` 起的 4 KB（固定基址；`IA32_APIC_BASE` 的读写与重定位是 B2）不映射，NPF 谓词加上
    “落在 APIC 页”，`do_mmio` 解码后在分发处按 GPA 分流：APIC 页 → `vlapic_read / write`（带着 vCPU），其余 → MMIO 总线。ICR 写返回的
    自 IPI 向量当场 `vlapic_accept`。
@@ -55,7 +56,8 @@ guest 能启用自己的 LAPIC、给自己发中断、按优先级收到、EOI�
 8. **远端“收下”与唤醒的顺序（定给片 C / B2，B1 不实现）**：`sched_wake` 只对已经 BLOCKED 的 vCPU 起作用。目标正在 `do_hlt` 里、刚查过“无可投”
    还没变 BLOCKED 时，远端置 IRR + `sched_wake` 会落空，kick 又在目标 host IF = 0 时到达——vCPU 带着 IRR 永久阻塞。规则：`do_hlt` 在
    `VCPU_EV_BLOCK` 成功之后再查一次 IRR，有就自己 `sched_wake(v)`（CAS 与 accept 的 locked OR 在 x86 上都是全屏障）；远端来源置 IRR 后
-   无条件 kick 目标的亲和 pCPU（运行中的 vCPU 也要靠它退出）。第一个非自身来源（片 C 的 LAPIC 定时器或片 B2 的 IPI）带上这条规则与它的测试。**片 C 落地后**：LAPIC 定时器是本地来源（回调只在亲和 pCPU 上跑，`do_hlt` 关中断完成），用不上这条规则；由 B2 负责（[片 C spec](2026-12-02-hv042amd-c-lapic-timer-design.md) 范围决定 3）。
+   无条件 kick 目标的亲和 pCPU（运行中的 vCPU 也要靠它退出）。第一个非自身来源（片 C 的 LAPIC 定时器或片 B2 的 IPI）带上这条规则与它的测试。**片 C 落地后**：LAPIC 定时器是本地来源（回调只在亲和 pCPU 上跑，`do_hlt` 关中断完成），用不上这条规则；由 B2 负责（[片 C spec](2026-12-02-hv042amd-c-lapic-timer-design.md) 范围决定 3）。**片 B2 落地**：再查照做；“无条件 kick”改为按目标状态
+   （BLOCKED 且可唤醒才唤醒、RUNNING 才 kick），避免打扰共享 pCPU 上的别的 VM（[片 B2 spec](2026-12-02-hv042amd-b2-x2apic-ipi-design.md) 范围决定 5、6）。
 
 **不做**：x2APIC、`IA32_APIC_BASE`、别的 vCPU 的 IPI、远端收下与唤醒（B2 / C，范围决定 8）；LAPIC 定时器计时（C）；vIOAPIC、
 `vcpu_arch_virq_raise`、电平 EOI 广播、TMR（D）；NMI / SMI / INIT / ExtINT 投递；ESR 的错误位；AVIC。CPUID.1 EBX[31:24] 仍是 host 的 APIC ID
