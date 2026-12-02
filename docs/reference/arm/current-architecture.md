@@ -106,8 +106,9 @@ flowchart TB
         TIMER["timer/vtimer.c"]
         BOARD["board/qemu_virt<br/>board.mk board.h linker.lds"]
     end
-    subgraph X86["arch/x86（仅链接检查）"]
-        STUB["stub/hooks.c<br/>board/stub"]
+    subgraph X86["arch/x86（启动基座，XL-018；make test-x86）"]
+        X86C["common/<br/>head.S entry.S cpu.c uart_16550.c"]
+        STUB["stub/hooks.c（尚未实现的钩子）<br/>board/qemu_pc"]
     end
 
     BOOT -->|cpu_arch_init| CPU

@@ -8,7 +8,7 @@ x86-64 (AMD SVM / Intel VT-x) is planned.
 |---|---|
 | ARM64 (QEMU `virt`) | **runs** two Linux VMs; covered by `make test` |
 | ARM64 (RK3588) | planned (M15 bring-up, M16 passthrough) |
-| x86-64 (AMD/Intel) | link-check stub only — compiles, nothing boots |
+| x86-64 (AMD/Intel) | boots to long mode on QEMU (`make test-x86`); no vCPU backend yet |
 
 ## Status
 
@@ -18,7 +18,7 @@ pCPUs (no scheduler yet). EL2 owns the physical PL011; `Ctrl-T` opens an EL2
 shell to switch console focus between the two vuarts.
 
 The generic code reaches the architecture only through `*_arch_*` hooks and
-`<arch/...>` headers, enforced by `make test`; the x86 stub is linked on every
+`<arch/...>` headers, enforced by `make test`; the x86 build is linked on every
 `make test` to prove the generic code builds for a second architecture.
 
 The roadmap and its execution tracking live only in Linear
@@ -34,7 +34,7 @@ historical names, not the plan. Ordering rationale behind them:
 ## Quickstart
 
 ```sh
-export ARCH=arm64                               # default; ARCH=x86 selects the stub
+export ARCH=arm64                               # default; ARCH=x86 selects the x86 build
 export CROSS_COMPILE=aarch64-none-linux-gnu-    # the compiler must be on PATH
 make qemu_virt_defconfig   # copy arch/arm64/configs/qemu_virt_defconfig → .config
 make                    # build build/hypervisor.elf + build/hypervisor.bin
@@ -46,7 +46,8 @@ With an initramfs configured, both VMs boot to a busybox shell (`vm0:~ #` /
 `vm1:~ #`). Exit QEMU with `Ctrl-A x`.
 
 `make help` lists the boards of the current `ARCH`; `scripts/build.sh -h` wraps
-all of this; `make test-x86-stub` link-checks x86 without touching `.config`.
+all of this; `make test-x86-stub` builds x86 without touching `.config`, and
+`make test-x86` boots it on QEMU (TCG with SVM + NPT).
 
 Constraints that are easy to trip over:
 
@@ -88,7 +89,7 @@ aarch64-none-linux-gnu-gdb build/hypervisor.elf -ex 'target remote :1234'
 
 No CI; verification is local.
 
-1. `make test` — arch-boundary check, x86 stub link check, offset checks, then
+1. `make test` — arch-boundary check, x86 build check, offset checks, then
    QEMU scenarios: `basic`/`vtimer` (single VM), dual-VM + EL2 shell, vSPI
    RX/IPI/replay. Guests live in `tests/svm/` and `tests/vspi/`.
 2. `make` must build with zero warnings (`-Werror` is on).
