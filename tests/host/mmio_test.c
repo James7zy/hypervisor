@@ -42,8 +42,9 @@ void test_mmio(void)
     /* 边界：[base, base+len) 半开区间 */
     a.addr = 0x1000;
     TEST_ASSERT(mmio_bus_dispatch(&va, &a) == 0 && cap.acc.offset == 0);
-    a.addr = 0x10FF;
+    a.addr = 0x10FF; a.size = 1;        /* the last byte (4 would run past it) */
     TEST_ASSERT(mmio_bus_dispatch(&va, &a) == 0 && cap.acc.offset == 0xFF);
+    a.size = 4;
     a.addr = 0x1100;                    /* base+len：不属区间 */
     TEST_ASSERT(mmio_bus_dispatch(&va, &a) == -1);
     a.addr = 0x0FFF;                    /* base-1 */
