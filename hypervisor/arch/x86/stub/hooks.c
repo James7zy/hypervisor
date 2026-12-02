@@ -1,10 +1,11 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
 /*
- * x86 link-check stub (ADR-0015): one do-nothing implementation of every
- * *_arch_* hook the generic code calls. Hooks have no weak defaults, so a
- * hook added to a generic header without a line here fails `make
- * test-x86-stub` at link time -- that failure is the point of this file.
- * Nothing here is ever executed.
+ * x86 hooks not implemented yet (ADR-0015): one do-nothing implementation
+ * of every *_arch_* hook the generic code calls and no AMD ticket has taken
+ * over. Hooks have no weak defaults, so a hook added to a generic header
+ * without a line here fails `make test-x86-stub` at link time. Each AMD
+ * ticket moves the hooks it implements out of here; delete the file when it
+ * is empty.
  */
 #include <types.h>
 #include <cpu.h>
@@ -12,16 +13,6 @@
 #include <vm.h>
 
 struct percpu *x86_this_percpu;
-
-void cpu_arch_init(void)
-{
-}
-
-void cpu_arch_halt(void)
-{
-    for (;;)
-        __asm__ volatile("cli; hlt");
-}
 
 s64 cpu_arch_power_on(u32 pcpu)
 {

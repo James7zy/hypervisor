@@ -1,0 +1,4 @@
+H   H Y   Y PPPP  EEEEE RRRR
+x86: long mode, 4 GB identity map, IDT armed
+x86: #UD self-test ok
+[hv] pCPU3 power-on failed (-1)
