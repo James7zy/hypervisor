@@ -102,8 +102,34 @@ static void test_pt_check(void)
         /* Over the I/O APIC or the local APIC page. */
         d[0].bar[0].base = 0xFEC00000U;
         TEST_ASSERT(pci_pt_check(cfg, 2, 1, d, 1) == PCI_PT_EOVERLAP);
-        d[0].bar[0] = (struct pci_bar){ 0xFE000000U, 0x2000000U, false };
+        d[0].bar[0] = (struct pci_bar){ 0xFE000000U, 0x2000000U, false, false };
         TEST_ASSERT(pci_pt_check(cfg, 2, 1, d, 1) == PCI_PT_EOVERLAP);
+        /* Not whole pages: a neighbour's registers may share the page. */
+        d[0].bar[0] = (struct pci_bar){ 0xFEA00000U, 0x100U, false, false };
+        TEST_ASSERT(pci_pt_check(cfg, 2, 1, d, 1) == PCI_PT_EPAGE);
+        d[0].bar[0] = (struct pci_bar){ 0xFEA00800U, 0x1000U, false, false };
+        TEST_ASSERT(pci_pt_check(cfg, 2, 1, d, 1) == PCI_PT_EPAGE);
+        /* Over a static VM's backing RAM (the HPA side), or over another
+         * function's BAR. */
+        d[0].bar[0] = (struct pci_bar){ 0xFEA00000U, 0x100000U, false, false };
+        cfg[0].ram_pa = 0xFE000000U;
+        cfg[0].mem_size = 0x1000000U;
+        TEST_ASSERT(pci_pt_check(cfg, 2, 1, d, 1) == PCI_PT_EOVERLAP);
+        cfg[0].load_order = VM_LOAD_POST_LAUNCHED;              /* not its RAM */
+        TEST_ASSERT(pci_pt_check(cfg, 2, 1, d, 1) == 0);
+        reset();
+        cfg[1].arch.pt[0] = (struct x86_pt_dev){ EDU, 16 };
+        {
+            struct pci_pdev two[2] = { d[0], { .bdf = NIC,
+                .bar = { { 0xFEAFF000U, 0x1000U, false, false } } } };
+
+            TEST_ASSERT(pci_pt_check(cfg, 2, 1, two, 2) == PCI_PT_EOVERLAP);
+            two[1].bar[0].base = 0xFEB00000U;
+            TEST_ASSERT(pci_pt_check(cfg, 2, 1, two, 2) == 0);
+        }
+        /* An io BAR is not mapped: any size. */
+        d[0].bar[0] = (struct pci_bar){ 0xC000U, 0x20U, true, false };
+        TEST_ASSERT(pci_pt_check(cfg, 2, 1, d, 1) == 0);
     }
 
     /* A post-launched VM's RAM is not known at boot. */

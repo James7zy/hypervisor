@@ -67,9 +67,10 @@ sequenceDiagram
   `ram_pa` 不是它的后备内存。本批只直通静态 VM 的设备。
   DM 驱动的直通（原 XL-006 的“DM/HSM 声明 DMA 需求”）建票时，在 MEM_REGION 路径上同步域，记录用 HV-046/通用 的 `vm_memmap`；
   代码里以 `shortcut:` 注释标出。
-- `vm_destroy` 先挡住设备再让 VM 的 RAM 可被他人使用。被销毁后重建的静态 VM 会在 `vm_arch_create` 里重新拿回设备（x86，见下方修订），但设备本身没有被复位：旧实例还在路上的 DMA 可能到达新实例，影响只在本 VM 内（FLR 归 HV-027）。
-  `vm_reset` 不动设备：旧 guest 发起、还在路上的 DMA 可能写进重启后的镜像，影响只在本 VM 内。复位时对设备做 FLR 归 HV-027。
-- `iommu_fault` 不在钩子里调用（钩子持表锁）。它每次故障打印一行，不限速；设备在故障里打转时会刷屏，到时再加计数与节流。
+- `vm_destroy` 先挡住设备再让 VM 的 RAM 可被他人使用。被销毁后重建的静态 VM 会在 `vm_arch_create` 里重新拿回设备（x86，见下方修订），但设备本身没有被复位：旧实例还在路上的 DMA 可能到达新实例，影响只在本 VM 内（FLR 未做，HV-027/AMD 记为已知缺口）。
+  `vm_reset` 不动设备：旧 guest 发起、还在路上的 DMA 可能写进重启后的镜像，影响只在本 VM 内。复位时对设备做 FLR 是已知缺口（见 HV-027/AMD spec）。
+- `iommu_fault` 不在钩子里调用（钩子持表锁）。HV-027/AMD 之后，guest 能编程自己的设备，可以故意让它不停地出故障，所以 `iommu_fault` 只打印前 8 次，之后每 1024 次打印一行并带上总数；否则串口和 `print_lock` 会被占住，拖住所有 pCPU。AMD-Vi 的其他事件也一样处理。
+- **隔离组不检查**：多功能设备的兄弟功能、没有 ACS 的交换机后面的设备之间可以点对点 DMA，不经过 IOMMU。把它们分给不同 VM 会破坏隔离。测试平台没有这种拓扑；真机直通开始之前，要在 XL-022 的扫描里记录拓扑并检查。
 - 表 8 项、线性扫描，与 `ptdev` 相同的取舍；一块板直通的设备多了再按请求方编号索引。
 - 不启用 ATS / PRI / PASID：设备不自带地址缓存，所以不需要设备侧 IOTLB 失效（AMD-Vi 的 `INVALIDATE_IOTLB_PAGES`）。以后启用 ATS 时，
   `unmap_all` 与 `detach` 要加上它。

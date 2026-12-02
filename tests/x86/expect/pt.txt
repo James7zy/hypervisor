@@ -4,11 +4,13 @@ x86: PCI 0:4.0 1234:11e8 -> VM1
 x86:   BAR0 mem 0x
  +0x100000
 [hv] pt-dma: 3 DMAs done; VM1 RAM written; VM0 RAM untouched; outside blocked
+[hv] pt-dma: released ok, its write blocked; assigned again ok
+[hv] pt-dma: unassigned device blocked
 [hv] SVM HVC: done VM0 (x1=0x3)
-[hv] SVM HVC: done VM1 (x1=0x3)
+[hv] SVM HVC: done VM1 (x1=0x10000ed)
+[hv] SVM NPF: VM1 gpa=0xfe900000 
 !passthrough table refused
 !arch init failed
 !not assigned
+!not mapped
 !BUG
-[hv] pt-dma: released ok, its write blocked; assigned again ok
-[hv] pt-dma: unassigned device blocked

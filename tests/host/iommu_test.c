@@ -176,6 +176,15 @@ static void test_fault(void)
     TEST_ASSERT(strstr(out, "dev 0x28 (VM2) write 0x5000") != NULL);
     iommu_fault(0x99, 0x6000, false);
     TEST_ASSERT(strstr(out, "dev 0x99 (unassigned) read 0x6000") != NULL);
+    /* A faulting loop: 8 printed, then one in 1024 with the total. */
+    for (u32 i = 3; i <= 8U; i++)
+        iommu_fault(0x28, i, true);
+    TEST_ASSERT(strstr(out, "write 0x8 (fault 8)") != NULL);
+    iommu_fault(0x28, 9, true);
+    TEST_ASSERT(strstr(out, "(fault 8)") != NULL);           /* the 9th is not printed */
+    for (u32 i = 10; i <= 1024U; i++)
+        iommu_fault(0x28, i, true);
+    TEST_ASSERT(strstr(out, "write 0x400 (fault 1024)") != NULL);
     iommu_vm_release(&vm[2]);
     log_[0] = '\0';
 }
