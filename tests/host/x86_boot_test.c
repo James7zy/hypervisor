@@ -204,6 +204,17 @@ static void reject_case(void)
     stage(); wr(BZ + 0x238, 255, 4); reject(-3, &c);                    /* the kernel's limit */
     stage(); wr(BZ + 0x238, 2048, 4);
     TEST_ASSERT(x86_boot_build(ram, &c) == 0);
+    /* The longest line that fits the widest numbers, and one byte more. */
+    c.tsc_khz = ~0ULL; c.vm_id = ~0U;
+    memset(longline, 'a', sizeof(longline));
+    longline[X86_BOOT_CMDLINE_MAX - 53U] = '\0';
+    stage(); TEST_ASSERT(x86_boot_build(ram, &c) == 0);
+    TEST_ASSERT(strlen((char *)ram + X86_BOOT_CMDLINE_GPA) == X86_BOOT_CMDLINE_MAX - 1U);
+    TEST_ASSERT(strcmp((char *)ram + X86_BOOT_CMDLINE_GPA + X86_BOOT_CMDLINE_MAX - 53U,
+                       " tsc_early_khz=18446744073709551615 hv.vm=4294967295") == 0);
+    longline[X86_BOOT_CMDLINE_MAX - 53U] = 'a';
+    longline[X86_BOOT_CMDLINE_MAX - 52U] = '\0';
+    stage(); reject(-3, &c);
     c = cfg();
     c.ncpus = 0;
     stage(); reject(-2, &c);                                            /* no CPU */
