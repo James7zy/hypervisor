@@ -488,6 +488,13 @@ $(BUILD_DIR)/host/guest_fetch_test: tests/host/guest_fetch_test.c \
 	$(HOST_CC) $(HOST_TEST_CFLAGS) -o $@ tests/host/guest_fetch_test.c \
 	    hypervisor/arch/x86/common/guest_fetch.c
 
+$(BUILD_DIR)/host/vlapic_test: tests/host/vlapic_test.c \
+    hypervisor/arch/x86/common/vlapic.c hypervisor/arch/x86/common/vlapic.h \
+    tests/host/host_test.h
+	@mkdir -p $(dir $@)
+	$(HOST_CC) $(HOST_TEST_CFLAGS) -o $@ tests/host/vlapic_test.c \
+	    hypervisor/arch/x86/common/vlapic.c
+
 $(BUILD_DIR)/host/instr_emul_test: tests/host/instr_emul_test.c \
     hypervisor/arch/x86/common/instr_emul.c hypervisor/arch/x86/common/instr_emul.h \
     tests/host/host_test.h
@@ -742,7 +749,7 @@ $(BUILD_DIR)/host/vcpu_stats_test: $(HOST_VCPU_STATS_SRCS) tests/host/host_test.
 	@mkdir -p $(dir $@)
 	$(HOST_CC) $(HOST_TEST_CFLAGS) -Ihypervisor/arch/arm64/vmexit -o $@ $(HOST_VCPU_STATS_SRCS)
 
-host-test: $(BUILD_DIR)/host/pause_confirmation_test $(BUILD_DIR)/host/data_abort_test $(BUILD_DIR)/host/host_test $(BUILD_DIR)/host/sched_test $(BUILD_DIR)/host/vcpu_state_race_test $(BUILD_DIR)/host/hypercall_test $(BUILD_DIR)/host/s2_test $(BUILD_DIR)/host/stage2_build_linux_test $(BUILD_DIR)/host/stage2_build_svm_test $(BUILD_DIR)/host/insn_decode_test $(BUILD_DIR)/host/io_req_test $(BUILD_DIR)/host/irq_owner_test $(BUILD_DIR)/host/vcpu_stats_test $(BUILD_DIR)/host/virq_test $(BUILD_DIR)/host/ptdev_test $(BUILD_DIR)/host/dm_test $(BUILD_DIR)/host/mem_test $(BUILD_DIR)/host/virtio_test $(BUILD_DIR)/host/virtio_mmio_test $(BUILD_DIR)/host/vmmapi_test $(BUILD_DIR)/host/virtio_console_test $(BUILD_DIR)/host/pgpool_test $(BUILD_DIR)/host/npt_test $(BUILD_DIR)/host/vm_memmap_test $(BUILD_DIR)/host/vm_lifecycle_test $(BUILD_DIR)/host/guest_fdt_test $(BUILD_DIR)/host/guest-ref-vm2.dtb $(BUILD_DIR)/host/irq_table_test $(BUILD_DIR)/host/acpi_test $(BUILD_DIR)/host/guest-ref-vm1.dtb $(BUILD_DIR)/host/virtio_block_test $(BUILD_DIR)/host/virtio_net_test $(BUILD_DIR)/host/vuart_test $(BUILD_DIR)/host/vuart16550_test $(BUILD_DIR)/host/instr_emul_test $(BUILD_DIR)/host/guest_fetch_test $(BUILD_DIR)/host/hv_timer_test $(BUILD_DIR)/host/lapic_conv_test
+host-test: $(BUILD_DIR)/host/pause_confirmation_test $(BUILD_DIR)/host/data_abort_test $(BUILD_DIR)/host/host_test $(BUILD_DIR)/host/sched_test $(BUILD_DIR)/host/vcpu_state_race_test $(BUILD_DIR)/host/hypercall_test $(BUILD_DIR)/host/s2_test $(BUILD_DIR)/host/stage2_build_linux_test $(BUILD_DIR)/host/stage2_build_svm_test $(BUILD_DIR)/host/insn_decode_test $(BUILD_DIR)/host/io_req_test $(BUILD_DIR)/host/irq_owner_test $(BUILD_DIR)/host/vcpu_stats_test $(BUILD_DIR)/host/virq_test $(BUILD_DIR)/host/ptdev_test $(BUILD_DIR)/host/dm_test $(BUILD_DIR)/host/mem_test $(BUILD_DIR)/host/virtio_test $(BUILD_DIR)/host/virtio_mmio_test $(BUILD_DIR)/host/vmmapi_test $(BUILD_DIR)/host/virtio_console_test $(BUILD_DIR)/host/pgpool_test $(BUILD_DIR)/host/npt_test $(BUILD_DIR)/host/vm_memmap_test $(BUILD_DIR)/host/vm_lifecycle_test $(BUILD_DIR)/host/guest_fdt_test $(BUILD_DIR)/host/guest-ref-vm2.dtb $(BUILD_DIR)/host/irq_table_test $(BUILD_DIR)/host/acpi_test $(BUILD_DIR)/host/guest-ref-vm1.dtb $(BUILD_DIR)/host/virtio_block_test $(BUILD_DIR)/host/virtio_net_test $(BUILD_DIR)/host/vuart_test $(BUILD_DIR)/host/vuart16550_test $(BUILD_DIR)/host/instr_emul_test $(BUILD_DIR)/host/guest_fetch_test $(BUILD_DIR)/host/hv_timer_test $(BUILD_DIR)/host/lapic_conv_test $(BUILD_DIR)/host/vlapic_test
 	$(BUILD_DIR)/host/pause_confirmation_test
 	$(BUILD_DIR)/host/data_abort_test
 	$(BUILD_DIR)/host/host_test
@@ -781,6 +788,7 @@ host-test: $(BUILD_DIR)/host/pause_confirmation_test $(BUILD_DIR)/host/data_abor
 	$(BUILD_DIR)/host/guest_fetch_test
 	$(BUILD_DIR)/host/hv_timer_test
 	$(BUILD_DIR)/host/lapic_conv_test
+	$(BUILD_DIR)/host/vlapic_test
 	sh tests/check_svm_output_test.sh
 	sh tests/check_arch_boundary_rule_test.sh
 	python3 -B tests/check_s2perm_output_test.py
@@ -1041,7 +1049,7 @@ test-x86-stub:
 # its placeholder layout is not runnable.
 .PHONY: test-x86
 X86_SVM_BUILD_DIR := build/test-x86-svm
-X86_GUESTS := $(addprefix $(X86_SVM_BUILD_DIR)/guest/,basic.bin lifecycle.bin npt0.bin npt1.bin uart0.bin uart1.bin mmio.bin mmio1.bin)
+X86_GUESTS := $(addprefix $(X86_SVM_BUILD_DIR)/guest/,basic.bin lifecycle.bin npt0.bin npt1.bin uart0.bin uart1.bin mmio.bin mmio1.bin irq.bin irq1.bin)
 .SECONDARY: $(X86_GUESTS:.bin=.elf)
 
 $(X86_SVM_BUILD_DIR)/guest/%.elf: tests/x86/guest/boot.S tests/x86/guest/%.S tests/x86/guest/guest.lds
@@ -1072,6 +1080,9 @@ test-x86: $(X86_GUESTS)
 	X86_GUEST_LOADERS="$(X86_SVM_BUILD_DIR)/guest/mmio.bin@0x1000000 $(X86_SVM_BUILD_DIR)/guest/mmio1.bin@0x40200000" \
 	sh tests/run_x86_test.sh $(X86_SVM_BUILD_DIR)/hypervisor32.elf \
 	    tests/x86/expect/mmio.txt
+	X86_GUEST_LOADERS="$(X86_SVM_BUILD_DIR)/guest/irq.bin@0x1000000 $(X86_SVM_BUILD_DIR)/guest/irq1.bin@0x40200000" \
+	sh tests/run_x86_test.sh $(X86_SVM_BUILD_DIR)/hypervisor32.elf \
+	    tests/x86/expect/irq.txt
 
 S2PERM_BUILD_DIR := build/test-s2perm
 S2PERM_BINS := $(addprefix $(S2PERM_BUILD_DIR)/svm/svm-s2perm-,0.bin 1.bin)

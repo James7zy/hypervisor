@@ -11,7 +11,7 @@
 | 片 | 内容 | 估计 |
 |---|---|---|
 | **A（本文）** | x86 的 `cpu_arch_now / timer_freq / timer_program`；时间片定时器挪进 `sched.c`，删 `cpu_arch_timer_tick_arm` | 0.5 天 |
-| B1 | vLAPIC 寄存器模型（IRR / ISR / TPR / PPR、EOI、SVR）、xAPIC MMIO（HV-053 解码）；arch 内部的“收下一个向量”（置 IRR + kick），自 IPI 用它；flush（`V_IRQ` / `V_INTR_VECTOR` / `V_INTR_PRIO`，`EVENTINJ` 前先查 RFLAGS.IF 与中断影子，不可投开 VINTR 窗口）与 sync（`EXITINTINFO` 重投、读回 `V_IRQ` 是否被收下）；`V_INTR_MASKING` 下 guest 的 CR8 落在 `V_TPR`，与 vLAPIC TPR 同步；host-test（优先级、EOI、flush 的 IF / 影子判定）与 guest 载荷（IF = 0 不注入、开中断后注入一次） | 1 天 |
+| B1 | vLAPIC 寄存器模型（IRR / ISR / TPR / PPR、EOI、SVR）、xAPIC MMIO（HV-053 解码）；arch 内部的“收下一个向量”（置 IRR + kick），自 IPI 用它；flush（`V_IRQ` / `V_INTR_VECTOR` / `V_INTR_PRIO`，`EVENTINJ` 前先查 RFLAGS.IF 与中断影子，不可投开 VINTR 窗口）与 sync（`EXITINTINFO` 重投、读回 `V_IRQ` 是否被收下）；`V_INTR_MASKING` 下 guest 的 CR8 落在 `V_TPR`，与 vLAPIC TPR 同步；host-test（优先级、EOI、flush 的 IF / 影子判定）与 guest 载荷（IF = 0 不注入、开中断后注入一次）。**落地**见 [B1 spec](2026-12-02-hv042amd-b1-vlapic-design.md)：只用 EVENTINJ，不读回 `V_IRQ`；远端收下 + 唤醒顺序移给 C / B2 | 1 天 |
 | B2 | x2APIC（MSR，`IA32_APIC_BASE` 切换、CPUID.1 ECX[21]）、ICR（vCPU 间 IPI） | 0.5 天 |
 | C | vLAPIC timer（一次性 / 周期 / TSC-deadline）挂 hv_timer，`TSC_OFFSET`；guest 载荷收到定时器中断 | 0.5 天 |
 | D | vIOAPIC（RTE、`vm_arch_virq_route`、电平线 EOI → `virq_eoi`）；`vcpu_arch_virq_raise` = 查 RTE 得向量 + B1 的“收下”（ADR-0033 AMD 列：raise 收的是线号，向量要 RTE，所以在 D 不在 B）；16550 的线 4 因此可认领；guest 载荷收到 vIOAPIC 线中断 | 1 天 |
