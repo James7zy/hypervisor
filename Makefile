@@ -524,13 +524,13 @@ $(BUILD_DIR)/host/vuart16550_test: tests/host/vuart_test.c hypervisor/dm/vuart.c
 
 $(BUILD_DIR)/host/vm_lifecycle_test: tests/host/vm_lifecycle_test.c \
     hypervisor/common/vm/vm_lifecycle.c hypervisor/common/mm/pgpool.c \
-    hypervisor/common/io/io_req.c \
+    hypervisor/common/io/io_req.c hypervisor/common/vm/vcpu_state.c \
     hypervisor/include/vm.h hypervisor/include/pgpool.h tests/host/host_test.h
 	@mkdir -p $(dir $@)
 	$(HOST_CC) $(HOST_TEST_CFLAGS) -Ihypervisor/arch/x86/include -DCONFIG_NR_CPUS=2 \
 	    -DCONFIG_NR_VMS=2 -o $@ tests/host/vm_lifecycle_test.c \
 	    hypervisor/common/vm/vm_lifecycle.c hypervisor/common/mm/pgpool.c \
-	    hypervisor/common/io/io_req.c
+	    hypervisor/common/io/io_req.c hypervisor/common/vm/vcpu_state.c
 
 # HV-045/AMD, HV-046/AMD: SVM nested page tables from that pool, and their editing.
 $(BUILD_DIR)/host/npt_test: tests/host/npt_test.c hypervisor/arch/x86/svm/npt.c \
