@@ -16,6 +16,13 @@
  *   0x08 0x41 and 0x61 pending together: 0x61 first
  *   0x10 STI; HLT with 0x42 pending: HLT does not block and the interrupt
  *        arrives before the instruction after HLT (the shadow ends there)
+ *   0x20 LAPIC timer, one-shot (slice C): masked, it expires silently; then
+ *        0x50 after 2 x 10^7 TSC cycles wakes a HLT (the vCPU blocks: only
+ *        the timer callback can wake it), counting down before, 0 after
+ *   0x40 periodic: 0x51 twice, then initial count 0 stops it (no tick
+ *        across three more periods)
+ *   0x80 TSC-deadline: CPUID.1 ECX[24], 0x52 by IA32_TSC_DEADLINE wakes a
+ *        HLT, and the MSR reads 0 once it fired
  * then HC_GUEST_DONE(fail << 8).
  */
 #define BASE    0x1000000
@@ -39,6 +46,20 @@ h_\vec:
     call gate
 .endm
 
+/* Spin until the TSC has advanced by `n`. */
+.macro SPIN n
+    rdtsc
+    shlq $32, %rdx
+    orq  %rax, %rdx
+    movq %rdx, %rsi
+    addq $\n, %rsi
+1:  rdtsc
+    shlq $32, %rdx
+    orq  %rax, %rdx
+    cmpq %rsi, %rdx
+    jb   1b
+.endm
+
 /* Fail with `bit` unless the 32-bit `mem` == `want`. */
 .macro CHECK mem, want, bit
     cmpl $\want, \mem
@@ -52,16 +73,7 @@ h_\vec:
     .global main
 main:
     xorl %r12d, %r12d
-    rdtsc
-    shlq $32, %rdx
-    orq  %rax, %rdx
-    movq %rdx, %rsi
-    addq $400000000, %rsi
-1:  rdtsc
-    shlq $32, %rdx
-    orq  %rax, %rdx
-    cmpq %rsi, %rdx
-    jb   1b
+    SPIN 400000000
     movl $PD3, %edi
     xorl %eax, %eax
     movl $1024, %ecx
@@ -75,6 +87,9 @@ main:
     GATE 0x42
     GATE 0x45
     GATE 0x61
+    GATE 0x50
+    GATE 0x51
+    GATE 0x52
     lidt idt_desc
     movl $APIC, %ebx                        /* kept in RBX throughout */
     movl $0x1FF, 0xF0(%rbx)                 /* SVR: software-enabled */
@@ -133,6 +148,88 @@ main:
     CHECK vlog + 16, 0x42, 0x10
     CHECK mlog + 16, 0, 0x10
 
+    /* 0x20: armed with IF = 0, waited for by STI; HLT (an early expiry
+     * then just keeps the HLT from blocking) */
+    movl $0xB, 0x3E0(%rbx)                  /* divide by 1 */
+    movl $0x10050, 0x320(%rbx)              /* one-shot, masked */
+    movl $20000000, 0x380(%rbx)
+    SPIN 40000000
+    CHECK nlog, 5, 0x20
+    movl 0x390(%rbx), %eax                  /* it ran out all the same */
+    movl %eax, tmp
+    CHECK tmp, 0, 0x20
+    cli
+    movl $0x50, 0x320(%rbx)
+    movl $20000000, 0x380(%rbx)
+    movl 0x390(%rbx), %eax
+    testl %eax, %eax
+    jnz  1f
+    orl  $0x20, %r12d
+1:  sti
+    hlt
+    CHECK nlog, 6, 0x20
+    CHECK vlog + 20, 0x50, 0x20
+    movl 0x390(%rbx), %eax
+    movl %eax, tmp
+    CHECK tmp, 0, 0x20
+
+    /* 0x40: two ticks, then initial count 0 stops it for good */
+    cli
+    movl $0x20051, 0x320(%rbx)              /* periodic */
+    movl $20000000, 0x380(%rbx)
+2:  sti
+    hlt
+    cmpl $8, nlog
+    jb   2b
+    cli
+    movl $0, 0x380(%rbx)
+    sti
+    nop                                     /* a tick already in IRR lands here */
+    CHECK vlog + 24, 0x51, 0x40
+    CHECK vlog + 28, 0x51, 0x40
+    movl nlog, %eax
+    movl %eax, tmp
+    SPIN 60000000
+    movl nlog, %eax
+    cmpl %eax, tmp
+    je   1f
+    orl  $0x40, %r12d
+1:
+
+    /* 0x80 */
+    pushq %rbx
+    movl $1, %eax
+    cpuid
+    popq %rbx
+    btl  $24, %ecx
+    jc   1f
+    orl  $0x80, %r12d
+1:  movl nlog, %r13d
+    cli
+    movl $0x40052, 0x320(%rbx)              /* TSC-deadline */
+    rdtsc
+    shlq $32, %rdx
+    orq  %rax, %rdx
+    addq $20000000, %rdx
+    movl %edx, %eax
+    shrq $32, %rdx
+    movl $0x6E0, %ecx
+    wrmsr
+    sti
+    hlt
+    leal 1(%r13), %eax
+    cmpl %eax, nlog
+    jne  2f
+    movl vlog(, %r13, 4), %eax
+    cmpl $0x52, %eax
+    je   1f
+2:  orl  $0x80, %r12d
+1:  movl $0x6E0, %ecx
+    rdmsr
+    orl  %edx, %eax
+    movl %eax, tmp
+    CHECK tmp, 0, 0x80
+
     movl %r12d, %edi
     shll $8, %edi
     movl $HC_GUEST_DONE, %eax
@@ -145,11 +242,14 @@ main:
     HANDLER 0x42
     HANDLER 0x45
     HANDLER 0x61
+    HANDLER 0x50
+    HANDLER 0x51
+    HANDLER 0x52
 h_common:
     pushq %rcx
     pushq %rdx
     movl nlog, %ecx
-    andl $7, %ecx
+    andl $15, %ecx
     movl %eax, vlog(, %rcx, 4)
     movl 0xA0(%rbx), %edx                   /* PPR */
     movl %edx, plog(, %rcx, 4)
@@ -184,9 +284,9 @@ gate:
 nlog:   .long 0
 marker: .long 0
 tmp:    .long 0
-vlog:   .fill 8, 4, 0
-plog:   .fill 8, 4, 0
-mlog:   .fill 8, 4, 0
+vlog:   .fill 16, 4, 0
+plog:   .fill 16, 4, 0
+mlog:   .fill 16, 4, 0
 idt_desc:
     .word 256 * 16 - 1
     .quad IDT
