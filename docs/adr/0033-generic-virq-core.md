@@ -118,3 +118,10 @@ sequenceDiagram
   **已完成（2026-12-01，ADR-0034）**：退役 `HC_VM_INJECT_IRQ`，新增 `HC_VM_IRQLINE(vmid, virq, op)`；
   所有权表改名 `irq_owner`。
 - ADR-0010 的剩余约束（只用 Group 1）由 HV-042/ARM 的 spec 继承；本 ADR 不改变它。
+
+## HV-048 证据（2026-12-02）
+
+AMD SVM spike（[报告](../reports/2026-12-02-hv048-svm-spike.md)）在 QEMU TCG 上跑通了上表 `vcpu_arch_virq_flush` AMD 列的
+`EVENTINJ` 路径：向量经 guest 的 IDT 投递，`IRETQ` 返回，`EVENTINJ.V` 投递后被清。spike 注入时 guest 的 RFLAGS.IF = 0 也照样投递——
+**EVENTINJ 不看 IF 与中断影子**，所以 flush 用它之前必须自己检查 IF 与 `INT_SHADOW`（VMCB 0x68），不能投时改用 `V_IRQ` 等中断窗口。
+`V_IRQ`、`EXITINTINFO` 重投（sync 列）与 AVIC 没测。**模型不变**。

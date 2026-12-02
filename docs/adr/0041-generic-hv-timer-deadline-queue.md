@@ -113,6 +113,8 @@ flowchart LR
 - ARM 的迁移需要另开两张票（HV-Extended 或随 AMD-Core 之前的批次），本 ADR 不改代码；在迁移完成前，`el2_timer_rearm` 仍是 arm64 的
   唯一编程点，`vtimer.h` 的注释照旧有效。
 - `cpu_arch_timer_tick_arm`（x86 桩里已有占位）在迁移片①后由通用的时间片定时器取代。
+- HV-048（[报告](../reports/2026-12-02-hv048-svm-spike.md)）：QEMU TCG 不支持 TSC-deadline，开发机上的 AMD 走的一定是 LAPIC 一次性模式回退；
+  TSC-deadline 路径要真机验证。模型不变。
 - **已知缺口**：只有一次性定时器（规则 2）；只能给本 pCPU 加定时器（摘下可以跨 pCPU，规则 3）；有序链表的 O(n)（规则 3）；
   pCPU 不下线、亲和静态的前提（规则 3）。
 
