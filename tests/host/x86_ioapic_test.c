@@ -1,0 +1,66 @@
+/* SPDX-License-Identifier: BSD-3-Clause */
+/* HV-019/AMD: the host I/O APIC driver against a fake register window --
+ * the redirection entry's encoding, every pin masked at init, a route
+ * unmasked, the mask on arrival and the unmask on the guest's EOI keeping
+ * the route, and the GSI <-> vector mapping. */
+#include "host_test.h"
+#include "../../hypervisor/arch/x86/common/ioapic.h"
+
+int tests_run;
+int tests_failed;
+
+/* IOREGSEL at [0], IOWIN at [4]: the fake keeps the last write to each. */
+static u32 win[8] __attribute__((aligned(16)));
+
+static void test_none(void)
+{
+    /* No I/O APIC: nothing routes, every GSI reads masked. */
+    x86_ioapic_init(0, 0);
+    TEST_ASSERT(x86_ioapic_route(20, 0) == -1);
+    TEST_ASSERT(x86_ioapic_masked(20));
+    TEST_ASSERT(x86_ioapic_gsi(0x30) == -1);
+}
+
+static void test_rte(void)
+{
+    /* Fixed, physical, level, active low; vector 0x30 + pin. */
+    TEST_ASSERT(x86_ioapic_rte(4, 2, false) == (0x34ULL | 0xA000U | (2ULL << 56)));
+    TEST_ASSERT(x86_ioapic_rte(20, 0, true) == (0x44ULL | 0xA000U | 0x10000U));
+}
+
+static void test_route(void)
+{
+    win[4] = 0x00170011U;                       /* version: 24 entries */
+    x86_ioapic_init((u64)(uintptr_t)win, 0);
+    TEST_ASSERT(x86_ioapic_masked(0) && x86_ioapic_masked(23));
+    TEST_ASSERT(win[0] == 0x10U + 2U * 23U && (win[4] & 0x10000U) != 0U);   /* last pin, masked */
+    TEST_ASSERT(x86_ioapic_route(24, 0) == -1);                             /* past its pins */
+
+    /* Bound: unmasked to the target's LAPIC; low half written last. */
+    TEST_ASSERT(x86_ioapic_route(20, 3) == 0 && !x86_ioapic_masked(20));
+    TEST_ASSERT(win[0] == 0x10U + 40U && win[4] == 0xA044U);
+    /* Arrival masks it; the guest's EOI unmasks it with the same route. */
+    x86_ioapic_mask(20, true);
+    TEST_ASSERT(x86_ioapic_masked(20) && win[4] == 0x1A044U);
+    x86_ioapic_mask(20, false);
+    TEST_ASSERT(!x86_ioapic_masked(20) && win[0] == 0x10U + 40U && win[4] == 0xA044U);
+    TEST_ASSERT(x86_ioapic_masked(21));                                     /* its neighbour untouched */
+
+    TEST_ASSERT(x86_ioapic_gsi(0x44) == 20 && x86_ioapic_gsi(0x30) == 0);
+    TEST_ASSERT(x86_ioapic_gsi(0x48) == -1 && x86_ioapic_gsi(0x2F) == -1 && x86_ioapic_gsi(0xF0) == -1);
+
+    /* A second I/O APIC's numbering: GSIs 24-47 on its pins 0-23. */
+    win[4] = 0x00170011U;
+    x86_ioapic_init((u64)(uintptr_t)win, 24);
+    TEST_ASSERT(x86_ioapic_route(20, 0) == -1 && x86_ioapic_route(44, 0) == 0);
+    TEST_ASSERT(x86_ioapic_gsi(0x44) == 44);
+}
+
+int main(void)
+{
+    test_none();
+    test_rte();
+    test_route();
+    printf("x86_ioapic %s (%d assertions)\n", tests_failed ? "FAIL" : "PASS", tests_run);
+    return tests_failed != 0;
+}

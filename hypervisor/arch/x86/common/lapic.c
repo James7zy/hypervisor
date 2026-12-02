@@ -10,8 +10,10 @@
 #include <percpu.h>
 #include <printk.h>
 #include <sched.h>
+#include <ptdev.h>
 #include <hv_timer.h>
 #include "x86.h"
+#include "ioapic.h"
 
 #define LAPIC_BASE     0xFEE00000UL
 #define LAPIC_ID       0x020U
@@ -152,9 +154,22 @@ void x86_irq(u32 vector)
 {
     u32 me = cpu_arch_this_percpu()->cpu_id;
 
-    /* Only these three IDT gates exist above 31 (cpu.c). */
+    /* Only these IDT gates exist above 31 (cpu.c). */
     if (vector == X86_VEC_SPURIOUS)
         return;                                         /* no EOI for spurious */
+    if (vector >= X86_VEC_GSI && vector < X86_VEC_GSI + IOAPIC_PINS_MAX) {
+        int gsi = x86_ioapic_gsi(vector);
+
+        /* A passed-through level line: masked before the EOI below, so
+         * it cannot arrive again until the guest EOIs it (ptdev_eoi ->
+         * vm_arch_ptdev_eoi). A pin nobody binds stays masked. */
+        if (gsi >= 0) {
+            x86_ioapic_mask((u32)gsi, true);
+            (void)ptdev_irq((u32)gsi);
+        }
+        lw(LAPIC_EOI, 0);
+        return;
+    }
     /* As arm64's irq_handler.c: the quantum tick, or a kick with a pause
      * to confirm, asks sched_loop to switch -- vcpu_arch_run returns to it
      * after every exit. In the idle window there is nothing to preempt. */

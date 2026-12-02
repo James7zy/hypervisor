@@ -10,6 +10,7 @@
 #include "x86.h"
 #include "pci.h"
 #include "vendor.h"
+#include "ioapic.h"
 
 /* Built by entry.S, lowest address first. */
 struct x86_frame {
@@ -26,6 +27,7 @@ _Static_assert(sizeof(struct x86_frame) == 22U * 8U,
 
 extern const u64 x86_vectors[32];
 extern const u64 x86_irq_vectors[3];      /* timer, kick, spurious (entry.S) */
+extern const u64 x86_gsi_vectors[IOAPIC_PINS_MAX];
 void x86_exception(struct x86_frame *f);
 
 static u64 idt[2 * 256] __attribute__((aligned(16)));
@@ -57,6 +59,8 @@ static void idt_init(void)
     set_gate(X86_VEC_TIMER, x86_irq_vectors[0]);
     set_gate(X86_VEC_KICK, x86_irq_vectors[1]);
     set_gate(X86_VEC_SPURIOUS, x86_irq_vectors[2]);
+    for (u32 p = 0; p < IOAPIC_PINS_MAX; p++)
+        set_gate(X86_VEC_GSI + p, x86_gsi_vectors[p]);
     x86_idt_load();
 }
 
@@ -79,8 +83,7 @@ void cpu_arch_init(void)
     x86_percpu_bind(0);                   /* the IRQ path reads it from here on */
     /* Mask both 8259s: the BIOS leaves them on vectors 0x08-0x0F, which
      * would alias #DF..#PF the first time interrupts are enabled. The
-     * LAPIC replaces them (XL-019); the IOAPIC is programmed with the
-     * first device interrupt. */
+     * LAPIC replaces them (XL-019); smp_init masks every I/O APIC pin. */
     outb(0x21, 0xFF);
     outb(0xA1, 0xFF);
     idt_init();

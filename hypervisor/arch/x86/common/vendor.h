@@ -93,6 +93,9 @@ void x86_iommu_init(void);
  * vm_arch_create calls it last, once the VM exists, and destroys the VM if
  * it fails. */
 int x86_vm_pt_assign(struct vm *m);
+/* vm_x86.c: undo the interrupt bindings x86_vm_pt_assign made (the IOMMU
+ * side is vm_destroy's). vm_arch_destroy calls it, before its NPT lock. */
+void x86_vm_pt_release(struct vm *m);
 
 /* vm_x86.c: check the VM's PCI passthrough table and lay out a static
  * Linux VM's boot; vm_arch_create calls it after its config checks, before

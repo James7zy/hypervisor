@@ -1,7 +1,8 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
 /*
  * Exception and interrupt entry (XL-018/019): one stub per vector -- 0-31,
- * plus the LAPIC timer, kick and spurious vectors -- makes the frame
+ * plus the LAPIC timer, kick and spurious vectors and one per I/O APIC pin
+ * (0x30-0x47, HV-019/AMD) -- makes the frame
  * uniform -- error code (0 if the CPU pushed none), vector, then all GPRs --
  * and calls x86_exception(frame). The layout is struct x86_frame in cpu.c.
  * The CPU aligns RSP to 16 before its 40-byte push; 40 + 8 + 8 + 15 * 8 =
@@ -52,6 +53,9 @@ x86_vec_\n:
     VEC 0x20, 0                         /* LAPIC timer (XL-019) */
     VEC 0xF0, 0                         /* kick IPI */
     VEC 0xFF, 0                         /* LAPIC spurious */
+    .irp n, 0x30,0x31,0x32,0x33,0x34,0x35,0x36,0x37,0x38,0x39,0x3A,0x3B,0x3C,0x3D,0x3E,0x3F,0x40,0x41,0x42,0x43,0x44,0x45,0x46,0x47
+    VEC \n, 0                           /* I/O APIC pins */
+    .endr
 
 x86_exc_common:
     pushq %rax
@@ -100,5 +104,10 @@ x86_vectors:
     .global x86_irq_vectors
 x86_irq_vectors:
     .quad x86_vec_0x20, x86_vec_0xF0, x86_vec_0xFF
+    .global x86_gsi_vectors
+x86_gsi_vectors:
+    .irp n, 0x30,0x31,0x32,0x33,0x34,0x35,0x36,0x37,0x38,0x39,0x3A,0x3B,0x3C,0x3D,0x3E,0x3F,0x40,0x41,0x42,0x43,0x44,0x45,0x46,0x47
+    .quad x86_vec_\n
+    .endr
 
     .section .note.GNU-stack, "", @progbits

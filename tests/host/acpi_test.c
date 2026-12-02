@@ -47,6 +47,7 @@ static void add_ioapic(u32 addr)
 
     e[0] = 1; e[1] = 12; e[2] = 9;
     put32(e + 4, addr);
+    put32(e + 8, addr == 0xFEC00000U ? 0U : 24U);     /* its first GSI */
     mlen += 12;
 }
 
@@ -70,6 +71,7 @@ int main(void)
     TEST_ASSERT(acpi_madt_parse(madt, ids, 4, &mi) == 0);
     TEST_ASSERT(mi.n_ids == 4 && mi.n_enabled == 4 && ids[3] == 3);
     TEST_ASSERT(mi.ioapic_addr == 0xFEC00000U);
+    TEST_ASSERT(mi.ioapic_gsi_base == 0U);
 
     /* A disabled LAPIC is skipped; more enabled CPUs than room are counted. */
     madt_begin();

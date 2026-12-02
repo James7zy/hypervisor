@@ -14,6 +14,7 @@ struct acpi_madt_info {
     u32 n_ids;
     u32 n_enabled;
     u32 ioapic_addr;        /* first IOAPIC; 0 if none */
+    u32 ioapic_gsi_base;    /* its first GSI */
 };
 
 bool acpi_checksum_ok(const u8 *p, u32 len);
