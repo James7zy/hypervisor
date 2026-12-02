@@ -37,26 +37,52 @@ struct io_req_page *io_req_page_get(u32 idx)
     return &io_req_pages[idx];
 }
 
-struct acrn_io_request *io_req_publish(struct io_req_page *page, u32 vcpu_idx,
-                                       const struct acrn_mmio_request *req,
-                                       u32 completion_polling)
+/* slot[vcpu_idx] if it is FREE, else NULL. */
+static struct acrn_io_request *free_slot(struct io_req_page *page, u32 vcpu_idx)
 {
     struct acrn_io_request *slot;
 
-    if (page == NULL || req == NULL || vcpu_idx >= ACRN_IO_REQUEST_MAX)
+    if (page == NULL || vcpu_idx >= ACRN_IO_REQUEST_MAX)
         return NULL;
-
     slot = &page->slot[vcpu_idx];
     if (__atomic_load_n(&slot->processed, __ATOMIC_ACQUIRE) !=
         ACRN_IOREQ_STATE_FREE)
         return NULL;
+    return slot;
+}
 
-    slot->type = ACRN_IOREQ_TYPE_MMIO;
+static void publish(struct acrn_io_request *slot, u32 type, u32 completion_polling)
+{
+    slot->type = type;
     slot->completion_polling = completion_polling;
-    slot->reqs.mmio = *req;
     slot->kernel_handled = 0;
     __atomic_store_n(&slot->processed, ACRN_IOREQ_STATE_PENDING,
                      __ATOMIC_RELEASE);
+}
+
+struct acrn_io_request *io_req_publish(struct io_req_page *page, u32 vcpu_idx,
+                                       const struct acrn_mmio_request *req,
+                                       u32 completion_polling)
+{
+    struct acrn_io_request *slot = free_slot(page, vcpu_idx);
+
+    if (slot == NULL || req == NULL)
+        return NULL;
+    slot->reqs.mmio = *req;
+    publish(slot, ACRN_IOREQ_TYPE_MMIO, completion_polling);
+    return slot;
+}
+
+struct acrn_io_request *io_req_publish_pio(struct io_req_page *page, u32 vcpu_idx,
+                                           const struct acrn_pio_request *req)
+{
+    struct acrn_io_request *slot = free_slot(page, vcpu_idx);
+
+    if (slot == NULL || req == NULL)
+        return NULL;
+    slot->reqs.pio = *req;
+    slot->reqs.pio.reserved1 = 0;       /* whatever the caller left there */
+    publish(slot, ACRN_IOREQ_TYPE_PORTIO, 0);
     return slot;
 }
 
