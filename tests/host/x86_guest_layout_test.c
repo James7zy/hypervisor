@@ -42,6 +42,11 @@ static void same_as_hypervisor(void)
     TEST_ASSERT(X86_BOOT_PCI_GSI >= 16U && X86_BOOT_PCI_GSI + X86_BOOT_PCI_GSIS <= VIOAPIC_PINS &&
                 (BOARD_HSM_UPCALL_IRQ < X86_BOOT_PCI_GSI ||
                  BOARD_HSM_UPCALL_IRQ >= X86_BOOT_PCI_GSI + X86_BOOT_PCI_GSIS));
+    /* DM-006/AMD: the DM's pci_intx_gsi rotates the same lines. */
+    TEST_ASSERT(GUEST_PCI_GSI == X86_BOOT_PCI_GSI && GUEST_PCI_GSIS == X86_BOOT_PCI_GSIS);
+    for (u32 s = 0; s < X86_BOOT_PCI_SLOTS; s++)    /* pci_conf1.c's formula, every pin */
+        for (u32 p = 0; p < 4U; p++)
+            TEST_ASSERT(GUEST_PCI_GSI + (s + p) % GUEST_PCI_GSIS == x86_boot_intx_gsi(s, p));
 }
 
 static void regions(void)

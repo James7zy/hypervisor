@@ -12,6 +12,18 @@
 int tests_run;
 int tests_failed;
 
+/* DM-006/AMD: the arch's INTx routing (x86's rotation) and the line. */
+uint32_t pci_intx_gsi(int slot, int pin) { return 16U + (uint32_t)(slot + pin) % 4U; }
+
+static struct { int n, rc; uint32_t gsi, op; } line;
+
+int vm_set_gsi_irq(struct vmctx *ctx, uint32_t gsi, uint32_t op)
+{
+    (void)ctx;
+    line.n++; line.gsi = gsi; line.op = op;
+    return line.rc;
+}
+
 static uint32_t rd(int slot, int coff, int bytes)
 {
     uint32_t v = 0x5A5A5A5A;
@@ -334,6 +346,79 @@ static void window(void)
     init_pci(NULL, 0, 0);
 }
 
+/* DM-006/AMD: the capability chain -- linked from 0x34 then from each
+ * header, dword aligned, read-only; and INTx as a level line. */
+static void caps(void)
+{
+    struct pci_vdev *d, *e;
+    uint8_t a[5] = { PCIY_VENDOR, 0xEE, 5, 1, 2 }, b[16] = { PCIY_VENDOR, 0, 16 };
+
+    init_pci(NULL, 0xC0000000U, 0xFEC00000U);
+    TEST_ASSERT(pci_emul_add(NULL, 1, &pci_ops_hostbridge, NULL, &d) == 0);
+    TEST_ASSERT(rd(1, PCIR_CAP_PTR, 1) == 0 && (rd(1, PCIR_STATUS, 2) & PCIM_STATUS_CAPPRESENT) == 0);
+    TEST_ASSERT(pci_emul_add_capability(d, a, sizeof(a)) == 0);
+    TEST_ASSERT(rd(1, PCIR_CAP_PTR, 1) == 0x40 && (rd(1, PCIR_STATUS, 2) & PCIM_STATUS_CAPPRESENT));
+    TEST_ASSERT(rd(1, 0x40, 4) == 0x01050009U);            /* next forced to 0 */
+    TEST_ASSERT(pci_emul_add_capability(d, b, sizeof(b)) == 0);
+    TEST_ASSERT(rd(1, 0x41, 1) == 0x48 && rd(1, 0x48, 2) == 0x0009);   /* 0x45 up to 0x48 */
+    /* The chain and the pointer to it keep their values; past it is free. */
+    wr(1, 0x41, 1, 0x80);
+    wr(1, 0x54, 4, 0xFFFFFFFFU);
+    wr(1, PCIR_CAP_PTR, 1, 0x60);
+    TEST_ASSERT(rd(1, 0x41, 1) == 0x48 && rd(1, 0x54, 4) == 0 && rd(1, PCIR_CAP_PTR, 1) == 0x40);
+    wr(1, 0x58, 4, 0x11223344U);
+    TEST_ASSERT(rd(1, 0x58, 4) == 0x11223344U);
+    TEST_ASSERT(pci_emul_add_capability(d, b, 200) == -ENOSPC);  /* past 255 */
+    TEST_ASSERT(pci_emul_add_capability(d, b, 1) == -ENOSPC);
+
+    /* INTx: nothing before the request. */
+    pci_lintr_assert(d);
+    TEST_ASSERT(line.n == 0 && (rd(1, PCIR_STATUS, 2) & PCIM_STATUS_INTxSTATE) == 0);
+    TEST_ASSERT(pci_lintr_request(d) == 0);
+    TEST_ASSERT(rd(1, PCIR_INTPIN, 1) == 1 && rd(1, PCIR_INTLINE, 1) == 17);
+    /* Slot 5 rotates onto slot 1's line: refused; slot 2 has its own. */
+    TEST_ASSERT(pci_emul_add(NULL, 5, &pci_ops_hostbridge, NULL, &e) == 0);
+    TEST_ASSERT(pci_lintr_request(e) == -EBUSY && rd(5, PCIR_INTPIN, 1) == 0);
+    TEST_ASSERT(pci_emul_add(NULL, 2, &pci_ops_hostbridge, NULL, &e) == 0);
+    TEST_ASSERT(pci_lintr_request(e) == 0 && rd(2, PCIR_INTLINE, 1) == 18);
+    /* A level: high once, Interrupt Status follows the device. */
+    pci_lintr_assert(d);
+    pci_lintr_assert(d);
+    TEST_ASSERT(line.n == 1 && line.gsi == 17 && line.op == HV_HSM_IRQLINE_HIGH);
+    TEST_ASSERT(rd(1, PCIR_STATUS, 2) & PCIM_STATUS_INTxSTATE);
+    wr(1, PCIR_STATUS, 2, PCIM_STATUS_INTxSTATE);           /* read-only */
+    TEST_ASSERT(rd(1, PCIR_STATUS, 2) & PCIM_STATUS_INTxSTATE);
+    /* Interrupt Disable drops the line, not the status; clearing it while
+     * the device still asserts raises the line again. */
+    wr(1, PCIR_COMMAND, 2, rd(1, PCIR_COMMAND, 2) | PCIM_CMD_INTxDIS);
+    TEST_ASSERT(line.n == 2 && line.op == HV_HSM_IRQLINE_LOW);
+    TEST_ASSERT(rd(1, PCIR_STATUS, 2) & PCIM_STATUS_INTxSTATE);
+    wr(1, PCIR_COMMAND, 2, rd(1, PCIR_COMMAND, 2) & ~PCIM_CMD_INTxDIS);
+    TEST_ASSERT(line.n == 3 && line.op == HV_HSM_IRQLINE_HIGH);
+    pci_lintr_deassert(d);
+    TEST_ASSERT(line.n == 4 && line.op == HV_HSM_IRQLINE_LOW &&
+                (rd(1, PCIR_STATUS, 2) & PCIM_STATUS_INTxSTATE) == 0);
+    /* Disabled and quiet: nothing to send either way. */
+    wr(1, PCIR_COMMAND, 2, rd(1, PCIR_COMMAND, 2) | PCIM_CMD_INTxDIS);
+    pci_lintr_assert(d);
+    TEST_ASSERT(line.n == 4);
+    pci_lintr_deassert(d);
+    wr(1, PCIR_COMMAND, 2, rd(1, PCIR_COMMAND, 2) & ~PCIM_CMD_INTxDIS);
+    TEST_ASSERT(line.n == 4);
+    /* A refused LOW (the guest's vCPUs off across a reset) is not taken
+     * for done: the next deassert sends it again. */
+    pci_lintr_assert(d);
+    line.rc = -19;
+    pci_lintr_deassert(d);
+    TEST_ASSERT(line.n == 6 && line.op == HV_HSM_IRQLINE_LOW);
+    line.rc = 0;
+    pci_lintr_deassert(d);
+    TEST_ASSERT(line.n == 7 && line.op == HV_HSM_IRQLINE_LOW);
+    pci_lintr_deassert(d);
+    TEST_ASSERT(line.n == 7);
+    init_pci(NULL, 0, 0);
+}
+
 int main(void)
 {
     init_pci(NULL, 0xC0000000U, 0xFEC00000U);
@@ -341,6 +426,7 @@ int main(void)
     no_device();
     bars();
     window();
+    caps();
     printf("pci_core %s (%d assertions)\n", tests_failed ? "FAIL" : "PASS", tests_run);
     return tests_failed != 0;
 }

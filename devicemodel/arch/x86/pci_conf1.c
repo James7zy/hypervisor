@@ -50,6 +50,14 @@ static int conf1_data_io(struct vmctx *ctx, int vcpu, int in, int port, int byte
                              (int)(conf1_addr & 0xFC) + (port - CONF1_DATA_PORT), bytes, eax);
 }
 
+/* DM-006/AMD: the rotation PCI0's _PRT describes. A copy of
+ * x86_boot_intx_gsi -- x86_boot.h's <types.h> and our <stdbool.h> cannot
+ * share a file -- that x86_guest_layout_test compares for every slot and pin. */
+uint32_t pci_intx_gsi(int slot, int pin)
+{
+    return GUEST_PCI_GSI + (uint32_t)(slot + pin) % GUEST_PCI_GSIS;
+}
+
 int x86_pci_init(struct vmctx *ctx)
 {
     static const struct inout_port addr = {
