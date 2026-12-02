@@ -19,8 +19,4 @@ void el2_timer_rearm(void);
  * context. */
 void vtimer_bg_expire(void);
 
-/* True when this pCPU's preemption quantum has run out (its hv_timer fired
- * in hv_timer_expire); consumes it. */
-bool vtimer_tick_expire(void);
-
 #endif /* HV_VTIMER_H */

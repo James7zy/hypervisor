@@ -16,32 +16,19 @@
 #include <vm_config.h>
 #include <percpu.h>
 #include <sched.h>
-#include <hv_timer.h>
 
-/* Per-pCPU preemption quantum (M11 slice D), an hv_timer since HV-050
- * (ADR-0041): slice_fire flags it, vtimer_tick_expire consumes the flag.
- * head_dl is this pCPU's hv_timer queue head (CNTPCT; ~0ULL: empty), as
- * last programmed. Owned here, never in struct percpu: PERCPU_SIZE and the
- * asm offsets stay untouched. */
-static struct hv_timer slice[NR_CPUS];
-static bool slice_due[NR_CPUS];
+/* This pCPU's hv_timer queue head (CNTPCT; ~0ULL: empty), as last
+ * programmed (ADR-0041). Owned here, never in struct percpu: PERCPU_SIZE
+ * and the asm offsets stay untouched. */
 static u64 head_dl[NR_CPUS];
-
-static void slice_fire(struct hv_timer *t)
-{
-    slice_due[t - slice] = true;
-}
 
 void vtimer_init(void)
 {
-    /* Boot CPU, once, before any hv_timer_add (re-running it would reset a
-     * queued slice timer), and must cover every pCPU: BSS zero is NOT "no
+    /* Boot CPU, once, and must cover every pCPU: BSS zero is NOT "no
      * deadline" (a zero CVAL fires at once), and secondaries read their
      * own slot. */
-    for (u32 p = 0; p < (u32)NR_CPUS; p++) {
+    for (u32 p = 0; p < (u32)NR_CPUS; p++)
         head_dl[p] = ~0ULL;
-        slice[p] = HV_TIMER_INIT(slice_fire);
-    }
 
     /* CNTVOFF_EL2 is per-vCPU since M11 B2 (vcpu_arch load/resume program
      * it from the shadow); only the EL1 access trap control is global. */
@@ -57,7 +44,7 @@ void vtimer_init(void)
  * in, the live CNTV is the newcomer's: the sleeper's deadline would never
  * fire. One CNTHP per pCPU stands in for all of them, armed at the EARLIEST
  * deadline (QEMU virt/cortex-a72 is v8.0 — no CNTHV); the hv_timer queue
- * head (the preemption quantum) shares it as min(head, earliest).
+ * head (the preemption quantum, sched.c) shares it as min(head, earliest).
  *
  * Physical deadline: CNTVCT = CNTPCT - CNTVOFF, so the virtual compare
  * cntv_cval fires at CNTPCT >= cntv_cval + cntvoff. Only timers with
@@ -129,16 +116,6 @@ void vtimer_bg_expire(void)
     /* No rearm: hv_timer_expire, next in the handler, programs once. */
 }
 
-bool vtimer_tick_expire(void)
-{
-    u32 me = current_vcpu_id();
-
-    if (!slice_due[me])
-        return false;
-    slice_due[me] = false;
-    return true;
-}
-
 u64 cpu_arch_now(void)
 {
     return SYSREG_READ(CNTPCT_EL0);
@@ -155,17 +132,4 @@ void cpu_arch_timer_program(u64 deadline)
 {
     head_dl[current_vcpu_id()] = deadline;
     el2_timer_rearm();
-}
-
-void cpu_arch_timer_tick_arm(void)
-{
-    u64 freq = cpu_arch_timer_freq();
-    u32 me = current_vcpu_id();
-
-    if (freq == 0)
-        return;   /* no readable timebase (architecturally impossible): run unpreempted */
-    /* ms -> counts at runtime; freq*MS cannot overflow (freq <= 1 GHz).
-     * Re-arming also takes back a quantum still queued (a vCPU that
-     * yielded before it ran out). */
-    hv_timer_add(&slice[me], me, cpu_arch_now() + freq * SCHED_QUANTUM_MS / 1000u);
 }
