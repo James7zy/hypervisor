@@ -84,6 +84,11 @@ _Static_assert(__builtin_offsetof(struct hsm_io_slot, reqs.mmio.value) ==
 _Static_assert(__builtin_offsetof(struct hsm_io_slot, kernel_handled) == 132U,
                "io_req kernel_handled offset");
 
+/* ABI 1.3: the 1.0-1.2 request is the first 32 bytes of today's. */
+_Static_assert(sizeof(struct hv_hsm_io_req) == 40 &&
+               __builtin_offsetof(struct hv_hsm_io_req, type) == HV_HSM_IO_REQ_SIZE_V10,
+               "io_req: 1.0-1.2 prefix, then type");
+
 struct hsm_consumer {
     struct mutex lock;              /* serializes START/STOP/exit */
     bool running;
@@ -571,6 +576,8 @@ static long hsm_io_req_wait(struct hv_hsm_io_req *r, struct file *file)
     clear_bit(slot, &c->ready);
     base = (void __iomem *)c->page + (size_t)slot * HSM_IO_SLOT_SIZE;
     r->slot = slot;
+    r->type = readl(base);
+    r->reserved = 0;
     r->dir = readl(base + HSM_IO_OFF_MMIO);
     r->addr = readq(base + HSM_IO_OFF_MMIO + 8);
     r->size = readq(base + HSM_IO_OFF_MMIO + 16);
@@ -993,20 +1000,23 @@ static long hsm_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
             return -EFAULT;
         return hsm_io_req_start(vmid, true, file);
     }
-    case HV_HSM_IOCTL_IO_REQ_WAIT: {
+    /* The 1.0-1.2 calls carry the request's first 32 bytes (no type). */
+    case HV_HSM_IOCTL_IO_REQ_WAIT:
+    case HV_HSM_IOCTL_IO_REQ_WAIT_V10: {
         struct hv_hsm_io_req r;
         long rc = hsm_io_req_wait(&r, file);
 
         if (rc != 0)
             return rc;
-        if (copy_to_user((void __user *)arg, &r, sizeof(r)))
+        if (copy_to_user((void __user *)arg, &r, _IOC_SIZE(cmd)))
             return -EFAULT;
         return 0;
     }
-    case HV_HSM_IOCTL_IO_REQ_COMPLETE: {
-        struct hv_hsm_io_req r;
+    case HV_HSM_IOCTL_IO_REQ_COMPLETE:
+    case HV_HSM_IOCTL_IO_REQ_COMPLETE_V10: {
+        struct hv_hsm_io_req r = { 0 };
 
-        if (copy_from_user(&r, (void __user *)arg, sizeof(r)))
+        if (copy_from_user(&r, (void __user *)arg, _IOC_SIZE(cmd)))
             return -EFAULT;
         return hsm_io_req_complete(&r, file);
     }
