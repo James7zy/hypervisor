@@ -8,12 +8,23 @@
 #include <vm_config.h>
 #include <pgpool.h>
 #include <io_req.h>
+#include <percpu.h>
+#include <cpu.h>
 #include "host_test.h"
 
 int tests_run, tests_failed;
 
 struct vm vm[NR_VMS];
-const struct vm_config vm_configs[NR_VMS];
+const struct vm_config vm_configs[NR_VMS] = { [1] = { .vcpu_pcpu = {0, 1} } };
+struct percpu percpu[NR_CPUS];
+struct percpu *x86_this_percpu = &percpu[0];
+
+static int n_kick, last_kick = -1;
+void cpu_arch_kick(u32 pcpu)
+{
+    n_kick++;
+    last_kick = (int)pcpu;
+}
 
 static u64 mem[16 * 512] __attribute__((aligned(4096)));
 static struct pg_pool pool;
