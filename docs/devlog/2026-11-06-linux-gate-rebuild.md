@@ -79,6 +79,11 @@ initramfs 起两个真实 VM，验证 2×2-on-2 共享拓扑下 vtimer、跨 VM 
    >
    > 压缩后约 6.2 MB。
 
+   > **2026-12-02 修订（DM-009）**：内核配置再加 IPv4（`NET`、`INET`、`NETDEVICES`）、`TUN=m`、`VIRTIO_NET=m`（自动带出
+   > `NET_FAILOVER=m`、`FAILOVER=m`），关 `IPV6`、`NETFILTER`、`WLAN`、`ETHERNET`、`UNIX`；Image 约 6.4 MB，**两行 sha256 都更新**，
+   > `hsm.ko` 与全部模块按新内核重建 / 重拷。VM0 initramfs 根目录加 `drivers/net/tun.ko`；VM2 initrd 加 `net/core/failover.ko`、
+   > `drivers/net/net_failover.ko`、`drivers/net/virtio_net.ko`。压缩后约 6.9 MB。
+
 3. guest DTB + hypervisor ELF：
 
    ```sh
