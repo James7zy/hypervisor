@@ -1,0 +1,45 @@
+/* SPDX-License-Identifier: BSD-3-Clause */
+/* arch/x86/common's private interfaces between cpu.c, lapic.c and smp.c. */
+#ifndef X86_COMMON_H
+#define X86_COMMON_H
+
+#include <types.h>
+
+#define X86_VEC_TIMER     0x20U
+#define X86_VEC_KICK      0xF0U
+#define X86_VEC_SPURIOUS  0xFFU
+
+static inline void outb(u16 p, u8 v)
+{
+    __asm__ volatile("outb %0, %1" :: "a"(v), "Nd"(p));
+}
+
+static inline u8 inb(u16 p)
+{
+    u8 v;
+
+    __asm__ volatile("inb %1, %0" : "=a"(v) : "Nd"(p));
+    return v;
+}
+
+/* lapic.c */
+extern u8 x86_apic_id[];                 /* pCPU -> LAPIC ID, from the MADT */
+extern volatile u32 x86_kicks[];         /* kick IPIs taken, per pCPU */
+extern volatile u64 x86_ticks[];         /* LAPIC timer interrupts, per pCPU */
+void lapic_enable(void);                 /* this pCPU's LAPIC */
+u32  lapic_id(void);
+void lapic_timer_calibrate(void);        /* BSP, once */
+void lapic_timer_selftest(void);         /* BSP, once */
+void lapic_ipi(u32 apic, u32 icr_lo);
+void pit_wait_us(u32 us);
+void x86_irq(u32 vector);
+
+/* smp.c */
+void smp_init(void);                     /* BSP: ACPI discovery, pCPU numbering */
+void x86_secondary_main(u32 id);         /* AP entry from head.S */
+
+/* cpu.c */
+void x86_idt_load(void);
+void x86_percpu_bind(u32 pcpu);          /* GS base -> this pCPU's slot */
+
+#endif /* X86_COMMON_H */

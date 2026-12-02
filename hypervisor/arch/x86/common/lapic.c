@@ -1,0 +1,166 @@
+/* SPDX-License-Identifier: BSD-3-Clause */
+/*
+ * Physical local APIC (XL-019): xAPIC MMIO, EOI, IPIs, the one-shot timer
+ * the scheduler's tick uses, and the cpu_arch_* hooks built on them.
+ * ponytail: xAPIC only -- add x2APIC for > 255 CPUs or with AVIC.
+ */
+#include <types.h>
+#include <cpu.h>
+#include <percpu.h>
+#include <printk.h>
+#include <sched.h>
+#include "x86.h"
+
+#define LAPIC_BASE     0xFEE00000UL
+#define LAPIC_ID       0x020U
+#define LAPIC_TPR      0x080U
+#define LAPIC_EOI      0x0B0U
+#define LAPIC_SVR      0x0F0U
+#define LAPIC_ICR_LO   0x300U
+#define LAPIC_ICR_HI   0x310U
+#define LAPIC_LVT_TMR  0x320U
+#define LAPIC_TMR_INIT 0x380U
+#define LAPIC_TMR_CUR  0x390U
+#define LAPIC_TMR_DIV  0x3E0U
+
+#define SVR_ENABLE     (1U << 8)
+#define LVT_MASKED     (1U << 16)
+#define ICR_PENDING    (1U << 12)
+#define TMR_DIV_16     0x3U
+#define PIT_HZ         1193182U
+
+u8 x86_apic_id[NR_CPUS];
+volatile u32 x86_kicks[NR_CPUS];
+volatile u64 x86_ticks[NR_CPUS];
+static u32 lapic_counts_per_ms;          /* at divide-by-16, same on every core */
+
+static inline u32 lr(u32 off) { return *(volatile u32 *)(LAPIC_BASE + off); }
+static inline void lw(u32 off, u32 v) { *(volatile u32 *)(LAPIC_BASE + off) = v; }
+
+u32 lapic_id(void)
+{
+    return lr(LAPIC_ID) >> 24;
+}
+
+void lapic_enable(void)
+{
+    lw(LAPIC_TPR, 0);
+    lw(LAPIC_SVR, SVR_ENABLE | X86_VEC_SPURIOUS);
+    lw(LAPIC_TMR_DIV, TMR_DIV_16);
+    lw(LAPIC_LVT_TMR, LVT_MASKED | X86_VEC_TIMER);
+}
+
+/* PIT channel 2, mode 0, gated through port 0x61; polls OUT2 (bit 5). At
+ * most 65535 counts, i.e. ~54 ms.
+ * ponytail: needs a PIT (unbounded poll); use the HPET or the CPUID 15h TSC
+ * frequency on hardware without one. */
+void pit_wait_us(u32 us)
+{
+    u32 cnt = (u32)((u64)PIT_HZ * us / 1000000U);
+
+    if (cnt > 0xFFFFU)
+        cnt = 0xFFFFU;
+    outb(0x61, (u8)((inb(0x61) & ~0x02U) | 0x01U));     /* gate on, speaker off */
+    outb(0x43, 0xB0);                                   /* ch2, lo/hi, mode 0 */
+    outb(0x42, (u8)cnt);
+    outb(0x42, (u8)(cnt >> 8));
+    while (!(inb(0x61) & 0x20U))
+        ;
+}
+
+void lapic_timer_calibrate(void)
+{
+    lw(LAPIC_TMR_INIT, 0xFFFFFFFFU);
+    pit_wait_us(10000);
+    u32 elapsed = 0xFFFFFFFFU - lr(LAPIC_TMR_CUR);
+    lw(LAPIC_TMR_INIT, 0);
+    lapic_counts_per_ms = elapsed / 10U;
+    /* 1 MHz .. 1 GHz after divide-by-16 covers every real bus clock; outside
+     * it the PIT gate (port 0x61) did not work. */
+    if (lapic_counts_per_ms < 1000U || lapic_counts_per_ms > 1000000U)
+        printk("x86: LAPIC timer calibration FAILED (%u counts/ms)\n",
+               (unsigned)lapic_counts_per_ms);
+    else
+        printk("x86: LAPIC timer %u kHz (divide 16)\n", (unsigned)lapic_counts_per_ms);
+}
+
+static void lapic_timer_oneshot_ms(u32 ms)
+{
+    lw(LAPIC_LVT_TMR, X86_VEC_TIMER);                   /* one-shot, unmasked */
+    lw(LAPIC_TMR_INIT, lapic_counts_per_ms * ms);
+}
+
+/* Prove the timer interrupt arrives: arm 1 ms, then poll for up to 100 ms
+ * of PIT time with interrupts open. */
+void lapic_timer_selftest(void)
+{
+    u64 before = x86_ticks[0];
+
+    lapic_timer_oneshot_ms(1);
+    __asm__ volatile("sti" ::: "memory");
+    for (u32 i = 0; i < 1000U && x86_ticks[0] == before; i++)
+        pit_wait_us(100);
+    __asm__ volatile("cli" ::: "memory");
+    printk(x86_ticks[0] != before ? "x86: LAPIC timer self-test ok\n"
+                                  : "x86: LAPIC timer self-test FAILED\n");
+}
+
+/* ICR is two writes; an interrupt between them that sends its own IPI
+ * would retarget this one, so they run with IF clear. */
+void lapic_ipi(u32 apic, u32 icr_lo)
+{
+    u64 flags;
+
+    __asm__ volatile("pushfq; popq %0; cli" : "=r"(flags) :: "memory");
+    for (u32 i = 0; i < 1000000U && (lr(LAPIC_ICR_LO) & ICR_PENDING); i++)
+        __asm__ volatile("pause");
+    lw(LAPIC_ICR_HI, apic << 24);
+    lw(LAPIC_ICR_LO, icr_lo);
+    __asm__ volatile("pushq %0; popfq" :: "r"(flags) : "memory", "cc");
+}
+
+void x86_irq(u32 vector)
+{
+    u32 me = cpu_arch_this_percpu()->cpu_id;
+
+    /* Only these three IDT gates exist above 31 (cpu.c). */
+    if (vector == X86_VEC_SPURIOUS)
+        return;                                         /* no EOI for spurious */
+    if (vector == X86_VEC_TIMER)
+        x86_ticks[me]++;
+    else
+        x86_kicks[me]++;
+    lw(LAPIC_EOI, 0);
+}
+
+void cpu_arch_timer_tick_arm(void)
+{
+    lapic_timer_oneshot_ms(SCHED_QUANTUM_MS);
+}
+
+void cpu_arch_kick(u32 pcpu)
+{
+    /* x86 is TSO: the caller's request stores are already ordered before
+     * the ICR write; only the compiler must not sink them past it. */
+    __asm__ volatile("" ::: "memory");
+    lapic_ipi(x86_apic_id[pcpu], X86_VEC_KICK);         /* fixed, physical, edge */
+}
+
+/* HLT with IF = 0 is not woken by an ordinary interrupt, so the idle wait
+ * opens IF: STI's one-instruction shadow keeps the interrupt from landing
+ * before HLT, so no wakeup is lost; it is handled here, which matches ARM
+ * taking it at the following cpu_arch_irq_enable(). */
+void cpu_arch_idle(void)
+{
+    __asm__ volatile("sti; hlt; cli" ::: "memory");
+}
+
+void cpu_arch_irq_enable(void)
+{
+    __asm__ volatile("sti; nop" ::: "memory");          /* NOP: STI's shadow ends */
+}
+
+void cpu_arch_irq_disable(void)
+{
+    __asm__ volatile("cli" ::: "memory");
+}

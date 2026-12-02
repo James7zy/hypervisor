@@ -12,35 +12,6 @@
 #include <percpu.h>
 #include <vm.h>
 
-struct percpu *x86_this_percpu;
-
-s64 cpu_arch_power_on(u32 pcpu)
-{
-    (void)pcpu;
-    return -1;
-}
-
-void cpu_arch_idle(void)
-{
-}
-
-void cpu_arch_irq_enable(void)
-{
-}
-
-void cpu_arch_irq_disable(void)
-{
-}
-
-void cpu_arch_kick(u32 pcpu)
-{
-    (void)pcpu;
-}
-
-void cpu_arch_timer_tick_arm(void)
-{
-}
-
 int vm_arch_create(struct vm *m)
 {
     (void)m;
