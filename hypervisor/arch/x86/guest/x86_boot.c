@@ -1,0 +1,236 @@
+/* SPDX-License-Identifier: BSD-3-Clause */
+/* x86 Linux boot builder: see x86_boot.h. */
+#include "x86_boot.h"
+
+/* boot_params / setup header offsets (asm/bootparam.h). */
+#define BP_ACPI_RSDP   0x070
+#define BP_E820_N      0x1E8
+#define BP_HDR         0x1F1
+#define BP_SETUP_SECTS 0x1F1
+#define BP_SYSSIZE     0x1F4
+#define BP_JUMP        0x200
+#define BP_MAGIC       0x202           /* "HdrS" */
+#define BP_VERSION     0x206
+#define BP_LOADER      0x210
+#define BP_LOADFLAGS   0x211
+#define BP_CODE32      0x214
+#define BP_RAMDISK     0x218
+#define BP_RAMDISK_SZ  0x21C
+#define BP_CMDLINE     0x228
+#define BP_ALIGN       0x230
+#define BP_RELOCATABLE 0x234
+#define BP_CMDLINE_SZ  0x238
+#define BP_PREF        0x258
+#define BP_INIT_SIZE   0x260
+#define BP_HDR_END     0x290
+#define BP_E820        0x2D0
+#define LOADED_HIGH    0x01
+
+static void put(u8 *p, u64 v, u32 n) { for (u32 i = 0; i < n; i++) p[i] = (u8)(v >> (8 * i)); }
+static u64 get(const u8 *p, u32 n)
+{
+    u64 v = 0;
+
+    for (u32 i = n; i-- > 0;)
+        v = (v << 8) | p[i];
+    return v;
+}
+
+static void checksum(u8 *t, u32 len, u32 at)
+{
+    u8 s = 0;
+
+    t[at] = 0;
+    for (u32 i = 0; i < len; i++)
+        s = (u8)(s + t[i]);
+    t[at] = (u8)-s;
+}
+
+/* An ACPI table header (36 bytes); the checksum is set by checksum(). */
+static void hdr(u8 *t, const char *sig, u32 len, u8 rev)
+{
+    __builtin_memset(t, 0, len);
+    __builtin_memcpy(t, sig, 4);
+    put(t + 4, len, 4);
+    t[8] = rev;
+    __builtin_memcpy(t + 10, "HVRSCH", 6);           /* OEM ID */
+    __builtin_memcpy(t + 16, "HV-X86  ", 8);         /* OEM table ID */
+    put(t + 24, 1, 4);
+    __builtin_memcpy(t + 28, "HVRS", 4);             /* creator */
+    put(t + 32, 1, 4);
+}
+
+/*
+ * The DSDT's AML (iasl 2023 output). HW-reduced mode leaves Linux no legacy
+ * IRQs, so COM1's IRQ 4 must come from an ACPI device, as on a real PC:
+ *   Scope (\_SB) { Device (COM1) {
+ *       Name (_HID, EisaId ("PNP0501"))  Name (_UID, One)
+ *       Name (_CRS, ResourceTemplate () {
+ *           IO (Decode16, 0x03F8, 0x03F8, 0x01, 0x08)  IRQNoFlags () {4} }) } }
+ */
+static const u8 dsdt_aml[] = {
+    0x10, 0x32, 0x5F, 0x53, 0x42, 0x5F, 0x5B, 0x82, 0x2B, 0x43, 0x4F, 0x4D, 0x31,
+    0x08, 0x5F, 0x48, 0x49, 0x44, 0x0C, 0x41, 0xD0, 0x05, 0x01,
+    0x08, 0x5F, 0x55, 0x49, 0x44, 0x01,
+    0x08, 0x5F, 0x43, 0x52, 0x53, 0x11, 0x10, 0x0A, 0x0D,
+    0x47, 0x01, 0xF8, 0x03, 0xF8, 0x03, 0x01, 0x08, 0x22, 0x10, 0x00, 0x79, 0x00,
+};
+
+/* RSDP, XSDT, FADT (HW-reduced), MADT, DSDT, at X86_BOOT_ACPI_GPA. */
+static void acpi(u8 *ram, u32 ncpus)
+{
+    const u64 rsdp = X86_BOOT_ACPI_GPA, xsdt = rsdp + 0x40, fadt = xsdt + 0x40,
+              madt = fadt + 0x120, dsdt = madt + 0x100;
+    u8 *p = ram + rsdp;
+
+    __builtin_memset(p, 0, 36);
+    __builtin_memcpy(p, "RSD PTR ", 8);
+    __builtin_memcpy(p + 9, "HVRSCH", 6);
+    p[15] = 2;                                        /* ACPI 2.0+ */
+    put(p + 20, 36, 4);
+    put(p + 24, xsdt, 8);
+    checksum(p, 20, 8);
+    checksum(p, 36, 32);
+
+    p = ram + xsdt;
+    hdr(p, "XSDT", 36 + 16, 1);
+    put(p + 36, fadt, 8);
+    put(p + 44, madt, 8);
+    checksum(p, 36 + 16, 9);
+
+    p = ram + fadt;
+    hdr(p, "FACP", 276, 6);
+    put(p + 40, dsdt, 4);
+    put(p + 46, 9, 2);                                /* SCI_INT: no device */
+    /* IAPC_BOOT_ARCH: no VGA, no CMOS RTC; no 8042, no legacy devices. */
+    put(p + 109, (1U << 2) | (1U << 5), 2);
+    put(p + 112, (1U << 20) | (1U << 10), 4);         /* HW_REDUCED_ACPI, RESET_REG_SUP */
+    p[116] = 1; p[117] = 8; p[119] = 1;               /* RESET_REG: SystemIO, byte */
+    put(p + 120, 0xCF9, 8);
+    p[128] = 6;                                       /* RESET_VALUE: hard reset */
+    p[131] = 0;                                       /* minor version */
+    put(p + 140, dsdt, 8);                            /* X_DSDT */
+    checksum(p, 276, 9);
+
+    p = ram + madt;
+    u32 len = 44 + 8 * ncpus + 12 + 10;
+
+    hdr(p, "APIC", len, 4);
+    put(p + 36, 0xFEE00000U, 4);
+    put(p + 40, 0, 4);                                /* no 8259 (PCAT_COMPAT 0) */
+    u8 *e = p + 44;
+
+    for (u32 i = 0; i < ncpus; i++, e += 8) {         /* processor local APIC */
+        e[0] = 0; e[1] = 8; e[2] = (u8)i; e[3] = (u8)i;
+        put(e + 4, 1, 4);                             /* enabled */
+    }
+    e[0] = 1; e[1] = 12; e[2] = 0; e[3] = 0;          /* I/O APIC, ID 0 */
+    put(e + 4, 0xFEC00000U, 4);
+    put(e + 8, 0, 4);                                 /* GSI base */
+    e += 12;
+    /* ISA IRQ 4 (COM1) = GSI 4, edge, active high: without a legacy PIC
+     * Linux would otherwise program it as a PCI-style level line. */
+    e[0] = 2; e[1] = 10; e[2] = 0; e[3] = 4;
+    put(e + 4, 4, 4);
+    put(e + 8, 0x5, 2);                               /* high, edge */
+    checksum(p, len, 9);
+
+    p = ram + dsdt;
+    hdr(p, "DSDT", 36 + sizeof(dsdt_aml), 2);
+    __builtin_memcpy(p + 36, dsdt_aml, sizeof(dsdt_aml));
+    checksum(p, 36 + sizeof(dsdt_aml), 9);
+}
+
+/* Decimal `v` at `s` (no terminator); returns the digits written. */
+static u32 dec(char *s, u64 v)
+{
+    char t[20];
+    u32 n = 0;
+
+    do {
+        t[n++] = (char)('0' + v % 10U);
+        v /= 10U;
+    } while (v != 0U);
+    for (u32 i = 0; i < n; i++)
+        s[i] = t[n - 1U - i];
+    return n;
+}
+
+int x86_boot_build(u8 *ram, const struct x86_boot_cfg *c)
+{
+    const u8 *bz = ram + c->bzimage_gpa;
+    u8 *bp = ram + X86_BOOT_PARAMS_GPA;
+
+    if (c->bzimage_gpa + BP_HDR_END > c->ram_size)
+        return -2;
+    if (get(bz + BP_MAGIC, 4) != 0x53726448U || get(bz + BP_VERSION, 2) < 0x020CU ||
+        (bz[BP_LOADFLAGS] & LOADED_HIGH) == 0U)
+        return -1;
+    u64 pref = get(bz + BP_PREF, 8), align = get(bz + BP_ALIGN, 4);
+    u64 start = X86_BOOT_KERNEL_GPA;
+
+    if (bz[BP_RELOCATABLE] != 0U && align != 0U && (align & (align - 1U)) == 0U) {
+        /* head_64.S decompresses at max(align_up(load), pref_address). */
+        start = (start + align - 1U) & ~(align - 1U);
+        if (pref > start)
+            start = pref;
+    } else if (pref != X86_BOOT_KERNEL_GPA) {
+        return -1;
+    }
+    u32 sects = bz[BP_SETUP_SECTS] != 0U ? bz[BP_SETUP_SECTS] : 4U;
+    u64 off = (sects + 1ULL) * 512U, size = get(bz + BP_SYSSIZE, 4) * 16ULL;
+    u64 init = get(bz + BP_INIT_SIZE, 4);
+    u32 hend = 0x202U + bz[BP_JUMP + 1];
+
+    if (start >= c->ram_size || init > c->ram_size - start)    /* no wrap on pref */
+        return -2;
+    u64 end = start + init;
+
+    if (end < X86_BOOT_KERNEL_GPA + size)
+        end = X86_BOOT_KERNEL_GPA + size;
+    /* [start, end) is the kernel's working area: it must stay clear of the
+     * initrd, which Linux uses in place. The copy below needs the staged
+     * image above where the kernel lands. */
+    if (c->ncpus == 0U || c->ncpus > X86_BOOT_MAX_CPUS ||
+        hend > BP_HDR_END || c->bzimage_gpa + off + size > c->ram_size ||
+        c->bzimage_gpa + off < X86_BOOT_KERNEL_GPA + size ||
+        c->initrd_gpa + c->initrd_size > c->ram_size || end > c->ram_size ||
+        (c->initrd_size != 0U && end > c->initrd_gpa && X86_BOOT_KERNEL_GPA < c->initrd_gpa + c->initrd_size))
+        return -2;
+
+    char *cl = (char *)ram + X86_BOOT_CMDLINE_GPA;
+    u32 n = 0;
+
+    while (c->cmdline[n] != '\0' && n < X86_BOOT_CMDLINE_MAX)
+        n++;
+    /* Room for " tsc_early_khz=" (15), 20 digits and the terminator. */
+    if (n + 36U > X86_BOOT_CMDLINE_MAX || (get(bz + BP_CMDLINE_SZ, 4) != 0U &&
+                                           n + 36U > get(bz + BP_CMDLINE_SZ, 4)))
+        return -3;
+    __builtin_memcpy(cl, c->cmdline, n);
+    __builtin_memcpy(cl + n, " tsc_early_khz=", 15);
+    n += 15U + dec(cl + n + 15, c->tsc_khz);
+    cl[n] = '\0';
+
+    /* The header first: a payload ending in the staged setup area would
+     * overwrite it. */
+    __builtin_memset(bp, 0, 4096);
+    __builtin_memcpy(bp + BP_HDR, bz + BP_HDR, hend - BP_HDR);
+    __builtin_memcpy(ram + X86_BOOT_KERNEL_GPA, bz + off, size);
+    bp[BP_LOADER] = 0xFF;                             /* undefined loader */
+    put(bp + BP_CODE32, X86_BOOT_KERNEL_GPA, 4);
+    put(bp + BP_RAMDISK, c->initrd_gpa, 4);
+    put(bp + BP_RAMDISK_SZ, c->initrd_size, 4);
+    put(bp + BP_CMDLINE, X86_BOOT_CMDLINE_GPA, 4);
+    put(bp + BP_ACPI_RSDP, X86_BOOT_ACPI_GPA, 8);
+    /* e820: low RAM, the BIOS hole (EBDA, ACPI tables), RAM from 1 MB. */
+    static const u64 low_end = 0x9FC00ULL;
+    u8 *e = bp + BP_E820;
+
+    put(e, 0, 8);            put(e + 8, low_end, 8);                 put(e + 16, 1, 4);
+    put(e + 20, low_end, 8); put(e + 28, 0x100000ULL - low_end, 8);  put(e + 36, 2, 4);
+    put(e + 40, 0x100000ULL, 8); put(e + 48, c->ram_size - 0x100000ULL, 8); put(e + 56, 1, 4);
+    bp[BP_E820_N] = 3;
+    acpi(ram, c->ncpus);
+    return 0;
+}
