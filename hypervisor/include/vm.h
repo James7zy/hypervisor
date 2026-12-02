@@ -230,11 +230,14 @@ void vcpu_arch_reset(struct vcpu *v, const struct vm_config *cfg);
  * residual guest state survives (the arch documents which; revisit on the
  * first non-Linux guest or real hardware). */
 void vcpu_arch_load(struct vcpu *v);
-/* HV-042 (ADR-0033): the vCPU shared line `virq` of `m` targets now, or
- * NULL when the number is not a shared line on this arch. */
+/* HV-042 (ADR-0033): a vCPU of `m` that shared line `virq` can reach (on
+ * arm64 the one it targets now), or NULL when the number is not a shared
+ * line on this arch. The arch may deliver to others per its controller
+ * (x86: the I/O APIC's RTE, possibly several vCPUs). */
 struct vcpu *vm_arch_virq_route(struct vm *m, u32 virq);
-/* Make line `virq` pending in `v`'s interrupt controller; callable from any
- * pCPU without the virq lock (kicks v's pCPU if remote). `flags` is 0: a
+/* Make line `virq` pending in `v`'s VM -- in v's interrupt controller on
+ * arm64, in the vCPUs the RTE names on x86; callable from any pCPU without
+ * the virq lock (kicks a remote target's pCPU). `flags` is 0: a
  * passthrough line's physical side is known to the arch from
  * vm_arch_ptdev_bind. */
 void vcpu_arch_virq_raise(struct vcpu *v, u32 virq, u32 flags);
