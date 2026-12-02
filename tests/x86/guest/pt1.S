@@ -14,6 +14,10 @@
  *        what was written
  *   0x80 a word at 0xCFE and a byte at 0xCFD read their lanes of the ID
  *   0x100 with the latch's enable bit clear, 0:4.0 reads all ones
+ *   0x200 (HV-019/AMD) edu's INTx, raised through BAR0 twice, arrives
+ *        twice on vIOAPIC pin 16 (level, low, vector 0x50) -- the second
+ *        only because the guest's EOI unmasked the host pin -- and not
+ *        a third time: the handler acks edu before its EOI
  * the liveness check after mapping 3-4 GB uncached and reading edu's
  * identification register (0x010000ed) through BAR0 too. The BAR is in VM1's NPT, so neither is an
  * exit: the hypervisor has no edu model, and an unmapped GPA would park the
@@ -23,7 +27,10 @@
  */
 #define BASE  0x1000000
 #define PDPT  (BASE + 0x11000)
+#define IDT   (BASE + 0x13000)
 #define PD3   (BASE + 0x15000)
+#define APIC  0xFEE00000
+#define IOAPIC 0xFEC00000
 #define HC_GUEST_DONE 1
 #define EDU   0x80002000                /* enable | 0:4.0 */
 #define HB    0x80000000                /* 0:0.0 */
@@ -45,6 +52,23 @@
     movw $0xCFC, %dx
     movl %ecx, %eax
     outl %eax, %dx
+.endm
+
+/* Wait (TSC-bounded, ~1 s on TCG) until `n` interrupts have arrived. */
+.macro WAITN n
+    rdtsc
+    shlq $32, %rdx
+    orq  %rax, %rdx
+    movq %rdx, %rsi
+    addq $2000000000, %rsi
+1:  cmpl $\n, nint
+    jae  2f
+    rdtsc
+    shlq $32, %rdx
+    orq  %rax, %rdx
+    cmpq %rsi, %rdx
+    jb   1b
+2:
 .endm
 
 /* Fail with `bit` unless %eax == `want`. */
@@ -132,6 +156,33 @@ main:
     movl 4(%rbx), %eax
     WANT 0xEDCBA987, 0x40
 
+    /* INTx: INTx Disable off again (Memory, Bus Master kept); pin 16 of
+     * the vIOAPIC level, low, vector 0x50 to APIC ID 0. */
+    movl $0x0006, %ecx
+    CFGWR EDU, 0x04
+    movq $h_int, %rax
+    movl $0x50, %ecx
+    call gate
+    lidt idt_desc
+    movl $APIC, %r14d
+    movl $0x1FF, 0xF0(%r14)             /* SVR: software-enabled */
+    movl $IOAPIC, %r15d
+    movl $0x31, (%r15)
+    movl $0, 0x10(%r15)
+    movl $0x30, (%r15)
+    movl $0xA050, 0x10(%r15)
+    sti
+    movl $1, 0x60(%rbx)                 /* edu: raise */
+    WAITN 1
+    movl $1, 0x60(%rbx)
+    WAITN 2
+    WAITN 3                             /* a third must not come */
+    cli
+    cmpl $2, nint
+    je   1f
+    orl  $0x200, %r12d
+1:
+
     movq %r12, %rdi
     shlq $32, %rdi
     orq  %r13, %rdi
@@ -140,3 +191,39 @@ main:
     movl 0x100000(%rbx), %eax           /* past the BAR: parked */
 1:  hlt
     jmp  1b
+
+/* edu's INTx: ack it (the line drops), count, EOI. RBX = BAR0, R14 = APIC. */
+h_int:
+    pushq %rax
+    movl 0x24(%rbx), %eax
+    movl %eax, 0x64(%rbx)
+    incl nint
+    movl $0, 0xB0(%r14)
+    popq %rax
+    iretq
+
+/* IDT gate `ecx` -> handler `rax` (64-bit interrupt gate, selector 0x08). */
+gate:
+    shll $4, %ecx
+    addl $IDT, %ecx
+    movq %rax, %rdx
+    andl $0xFFFF, %edx
+    orl  $(0x08 << 16), %edx
+    movl %edx, (%rcx)
+    movq %rax, %rdx
+    andl $0xFFFF0000, %edx
+    orl  $0x8E00, %edx
+    movl %edx, 4(%rcx)
+    shrq $32, %rax
+    movl %eax, 8(%rcx)
+    movl $0, 12(%rcx)
+    ret
+
+    .data
+    .align 8
+nint:
+    .long 0
+    .align 8
+idt_desc:
+    .word 256 * 16 - 1
+    .quad IDT
