@@ -13,9 +13,13 @@
 #include "vintr.h"
 #include "vendor.h"
 #include "pci.h"
+#include <iommu.h>
 #include "../guest/x86_boot.h"
 #ifdef CONFIG_X86_MMIO_TESTDEV
 #include "mmio_testdev.h"
+#endif
+#ifdef CONFIG_X86_PT_TEST
+#include "pt_dma_test.h"
 #endif
 
 _Static_assert(X86_BOOT_GSI_MAX == VIOAPIC_PINS, "the DSDT's GSIs are the vIOAPIC's pins");
@@ -103,6 +107,25 @@ static int sleep_port(struct mmio_access *acc, void *ctx)
     return 0;
 }
 
+int x86_vm_pt_assign(struct vm *m)
+{
+    const struct vm_config *cfg = m->config;
+
+    for (u32 k = 0; k < X86_PT_MAX; k++) {
+        u16 bdf = cfg->arch.pt[k].bdf;
+
+        if (bdf == 0U)
+            continue;
+        if (iommu_assign(m, bdf) != 0) {
+            printk("[hv] %s: VM%u: device 0x%x not assigned (no IOMMU, or the IOMMU refused)\n",
+                   x86_virt_name, (unsigned)m->id, (unsigned)bdf);
+            iommu_vm_release(m);
+            return -1;
+        }
+    }
+    return 0;
+}
+
 /* Each VM's I/O APIC on its MMIO bus (the vLAPIC is per vCPU: the stage-2
  * fault path takes its page itself), its reset port and its sleep ports. */
 void vm_arch_devices_init(void)
@@ -114,5 +137,8 @@ void vm_arch_devices_init(void)
             printk("[hv] BUG: VM%u: no room for the I/O APIC or the reset / sleep ports\n", (unsigned)i);
 #ifdef CONFIG_X86_MMIO_TESTDEV
     x86_mmio_testdev_init();                            /* test-only (HV-053) */
+#endif
+#ifdef CONFIG_X86_PT_TEST
+    x86_pt_dma_test();                                  /* test-only (HV-028/AMD) */
 #endif
 }

@@ -370,6 +370,7 @@ x86 guest 的 ACPI（DM-014/AMD）：`x86_boot_build` 给每个 Linux VM 的 DSD
 - 启动时，厂商中立的 `arch/x86/common/pci.c` 用配置机制一（0xCF8/0xCFC，只访问 0x100 以下的寄存器）扫描总线 0 及桥后的总线。它记下每个设备的 BDF、ID、中断引脚和 BAR：写全 1 读回来算大小，读写期间关闭该设备的解码，host bridge 除外。
 - 静态 VM 在 `vm_config_arch.pt` 里列出要直通的设备（BDF 加给 guest 的 GSI）。`x86_vm_boot_prepare` 在建 VM 时检查：设备存在、只分给一个 VM、内存 BAR 已由固件放置、BAR 不与该 VM 的 RAM、设备窗口或 APIC 页重叠（BAR 将来按 GPA = HPA 映射）。检查不过，这个 VM 不启动。
 - AMD-Vi 和 VT-d 都按这里的 BDF 建表（[XL-022 spec](../../superpowers/specs/2026-12-02-xl022-x86-host-pci-design.md)）。
+- 建 VM 的最后一步把直通表里的设备交给 `iommu_assign`：设备的 DMA 只能到达这个 VM 的 RAM，没有 IOMMU 时这个 VM 不启动（[HV-028/AMD spec](../../superpowers/specs/2026-12-02-hv028-amd-vi-design.md)）。
 
 virtio-pci（DM-006/AMD）：DM 拉起的 VM 访问一个不在本地总线上、也不属于 vLAPIC 的 GPA 时，`io_fwd.c` 的 `x86_mmio_forward` 把它作为 `ACRN_IOREQ_TYPE_MMIO` 的 io_req 转发给 DM。它和端口转发共用同一套阻塞与撤回逻辑。XL-021 之后，`svm.c` 只判断 NPF 的错误码；归属判断（`x86_mmio_claims`）、解码、store 对寄存器的副作用和完成都在 `common/vmexit.c`。
 
@@ -555,6 +556,11 @@ classDiagram
 | `x86_guest_pat` / `set_pat` | guest PAT | VMCB G_PAT | VMCS `GUEST_IA32_PAT`（`guest/vmsr.c` `write_pat_msr`） |
 | `x86_guest_inject` | 下次进入时注入硬件异常 | EVENTINJ | VM-entry interruption info（`guest/virq.c` `vcpu_inject_gp` 一族） |
 | `x86_guest_sipi` | AP 收到 SIPI：实模式，CS = vector << 8 | 写 VMCB 段寄存器、CR0、RIP | `guest/vcpu.c` `set_vcpu_startup_entry` |
+
+后端还提供 IOMMU（HV-028/AMD，ADR-0043）：
+- `x86_iommu_init`：`cpu.c` 在 `pci_scan` 之后调用一次。AMD 是 `svm/amd_iommu.c`（AMD-Vi），Intel 移植 ACRN `vtd.c`（VT-d）；
+- 5 个 `iommu_arch_*` 钩子；
+- `vm_arch_create` 最后调用 common 的 `x86_vm_pt_assign`，按直通表逐个 `iommu_assign`，失败就销毁这个 VM。
 
 后端还要实现 `vm_arch_*` / `vcpu_arch_*` 钩子里与硬件有关的那些：
 - `vm_arch_create` / `destroy` / `mem_region` / `gpa2hpa`：NPT ↔ `guest/ept.c`；

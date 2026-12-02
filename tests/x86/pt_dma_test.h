@@ -1,0 +1,139 @@
+/* SPDX-License-Identifier: BSD-3-Clause */
+#ifndef X86_PT_DMA_TEST_H
+#define X86_PT_DMA_TEST_H
+
+/*
+ * HV-028/AMD self-test, svm_x86_pt profile only (QEMU q35 + amd-iommu,pt=off
+ * + edu at 00:04.0 for VM1 + a second edu behind a root port): the
+ * hypervisor drives the devices before any guest runs, with guest-physical
+ * DMA addresses as a VM1 driver would.
+ *   1. VM1's edu reads 8 bytes from VM1's last RAM page (GPA) into its
+ *      buffer and 2. writes them back 8 bytes further on: both must go
+ *      through VM1's domain to VM1's RAM -- untranslated, the GPA would be
+ *      VM0's RAM;
+ *   3. it writes them to GPA 32 MB, outside VM1's window: blocked, the host
+ *      word there unchanged (QEMU logs no event for it, see the HV-028/AMD
+ *      spec);
+ *   4. VM1 gives the device back: a write to the GPA of step 2 is blocked
+ *      even though steps 1-2 left translations in QEMU's IOTLB (detach
+ *      flushes them); then VM1 gets the device again;
+ *   5. the unassigned edu writes to 32 MB: blocked by its default entry.
+ * Every word touched is restored. edu (QEMU hw/misc/edu.c): DMA source
+ * 0x80, destination 0x88, count 0x90, command 0x98 (bit 0 run, bit 1 edu ->
+ * memory); its buffer is at 0x40000; it masks addresses to 28 bits, so
+ * every address here is below 256 MB.
+ */
+#include <cpu.h>
+#include <printk.h>
+#include <iommu.h>
+#include <vm.h>
+#include <vm_config.h>
+
+#define PT_DMA_BUF     0x40000ULL
+#define PT_DMA_OUTSIDE 0x2000000ULL
+#define PT_DMA_MARK    0x5A5A5A5A5A5A5A5AULL
+
+static bool pt_dma(const struct pci_pdev *p, u64 src, u64 dst, bool to_mem)
+{
+    volatile u8 *bar = (volatile u8 *)(uintptr_t)p->bar[0].base;
+    u64 end = cpu_arch_now() + cpu_arch_timer_freq();       /* 1 s */
+
+    *(volatile u64 *)(bar + 0x80) = src;
+    *(volatile u64 *)(bar + 0x88) = dst;
+    *(volatile u64 *)(bar + 0x90) = 8;
+    *(volatile u64 *)(bar + 0x98) = 1U | (to_mem ? 2U : 0U);
+    while ((*(volatile u64 *)(bar + 0x98) & 1U) != 0U)
+        if (cpu_arch_now() > end)
+            return false;
+    return true;
+}
+
+/* Memory decoding and bus mastering on; the old command word back. */
+static u16 pt_dma_master(u16 bdf)
+{
+    u16 cmd = (u16)pci_cfg_read(bdf, 0x04, 2);
+
+    pci_cfg_write(bdf, 0x04, 2, cmd | 6U);
+    return cmd;
+}
+
+/* The bridge on bus 0 whose secondary bus is `bus` (0 if none). */
+static u16 pt_dma_bridge(u32 bus)
+{
+    for (u32 d = 0; d < 32U; d++) {
+        u16 b = PCI_BDF(0, d, 0);
+
+        if ((u16)pci_cfg_read(b, 0x00, 2) != 0xFFFFU &&
+            (pci_cfg_read(b, 0x0E, 1) & 0x7FU) == 1U && pci_cfg_read(b, 0x19, 1) == bus)
+            return b;
+    }
+    return 0;
+}
+
+static void x86_pt_dma_test(void)
+{
+    const struct vm_config *c = &vm_configs[1];
+    const struct pci_pdev *p = NULL, *other = NULL;
+    u64 gpa = c->mem_base + c->mem_size - 0x1000U;
+    volatile u64 *mine = (volatile u64 *)(uintptr_t)(c->ram_pa + c->mem_size - 0x1000U);
+    volatile u64 *alias = (volatile u64 *)(uintptr_t)gpa;          /* VM0's RAM */
+    volatile u64 *outside = (volatile u64 *)(uintptr_t)PT_DMA_OUTSIDE;
+    u64 save[3] = { mine[0], mine[1], *outside }, alias1 = alias[1];
+    bool ok, back, after, rel_ok, again, other_ok = false, other_blocked = false;
+
+    for (u32 i = 0; i < pci_n_pdevs; i++) {
+        if (pci_pdevs[i].bdf == c->arch.pt[0].bdf)
+            p = &pci_pdevs[i];
+        else if (pci_pdevs[i].vendor == 0x1234U && pci_pdevs[i].device == 0x11E8U)
+            other = &pci_pdevs[i];
+    }
+    if (p == NULL || vm[1].lc == VM_LC_EMPTY) {
+        printk("[hv] pt-dma: VM1 has no device, skipped\n");
+        return;
+    }
+    u16 cmd = pt_dma_master(p->bdf);
+
+    mine[0] = 0x316d642d7470ULL;                                    /* "pt-dm1" */
+    mine[1] = 0;
+    *outside = PT_DMA_MARK;
+    ok = pt_dma(p, gpa, PT_DMA_BUF, false) && pt_dma(p, PT_DMA_BUF, gpa + 8U, true) &&
+         pt_dma(p, PT_DMA_BUF, PT_DMA_OUTSIDE, true);
+    printk("[hv] pt-dma: %s; VM1 RAM %s; VM0 RAM %s; outside %s\n",
+           ok ? "3 DMAs done" : "a DMA timed out",
+           mine[1] == mine[0] ? "written" : "NOT written",
+           alias[1] == alias1 ? "untouched" : "WRITTEN",
+           *outside == PT_DMA_MARK ? "blocked" : "WRITTEN");
+
+    mine[1] = 0;
+    vm_lc_lock(&vm[1]);
+    rel_ok = iommu_release(&vm[1], p->bdf) == 0;
+    back = pt_dma(p, PT_DMA_BUF, gpa + 8U, true);
+    after = mine[1] == 0U;
+    again = iommu_assign(&vm[1], p->bdf) == 0;
+    vm_lc_unlock(&vm[1]);
+    printk("[hv] pt-dma: released %s, its write %s; assigned again %s\n",
+           rel_ok && back ? "ok" : "FAILED", after ? "blocked" : "WRITTEN",
+           again ? "ok" : "FAILED");
+
+    if (other != NULL) {
+        u16 br = pt_dma_bridge((u32)(other->bdf >> 8));
+        u16 brcmd = br != 0U ? pt_dma_master(br) : 0;
+        u16 ocmd = pt_dma_master(other->bdf);
+
+        other_ok = pt_dma(other, PT_DMA_BUF, PT_DMA_OUTSIDE, true);
+        other_blocked = *outside == PT_DMA_MARK;
+        pci_cfg_write(other->bdf, 0x04, 2, ocmd);
+        if (br != 0U)
+            pci_cfg_write(br, 0x04, 2, brcmd);
+    }
+    printk("[hv] pt-dma: unassigned device %s\n",
+           other == NULL ? "absent" : !other_ok ? "timed out" :
+           other_blocked ? "blocked" : "WRITTEN");
+
+    pci_cfg_write(p->bdf, 0x04, 2, cmd);
+    mine[0] = save[0];
+    mine[1] = save[1];
+    *outside = save[2];
+}
+
+#endif /* X86_PT_DMA_TEST_H */

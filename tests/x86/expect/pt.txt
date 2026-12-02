@@ -1,8 +1,14 @@
-x86: PCI 0:4.0 1234:11e8 -> VM1
 x86: PCI: 7 devices
+x86: AMD-Vi at 0xfed80000 (itself 0:1.0): on, every requester blocked
+x86: PCI 0:4.0 1234:11e8 -> VM1
 x86:   BAR0 mem 0x
  +0x100000
+[hv] pt-dma: 3 DMAs done; VM1 RAM written; VM0 RAM untouched; outside blocked
 [hv] SVM HVC: done VM0 (x1=0x3)
 [hv] SVM HVC: done VM1 (x1=0x3)
 !passthrough table refused
 !arch init failed
+!not assigned
+!BUG
+[hv] pt-dma: released ok, its write blocked; assigned again ok
+[hv] pt-dma: unassigned device blocked

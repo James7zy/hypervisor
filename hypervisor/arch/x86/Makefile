@@ -34,6 +34,8 @@ arch-objs := \
     arch/x86/$(X86)/svm.o \
     arch/x86/$(X86)/npt.o \
     arch/x86/$(X86)/svm_run.o \
+    arch/x86/$(X86)/amdvi_tbl.o \
+    arch/x86/$(X86)/amd_iommu.o \
     arch/x86/stub/hooks.o \
     arch/x86/board/$(BOARD)/board.o
 

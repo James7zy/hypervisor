@@ -67,10 +67,27 @@ sequenceDiagram
   `ram_pa` 不是它的后备内存。本批只直通静态 VM 的设备。
   DM 驱动的直通（原 XL-006 的“DM/HSM 声明 DMA 需求”）建票时，在 MEM_REGION 路径上同步域，记录用 HV-046/通用 的 `vm_memmap`；
   代码里以 `shortcut:` 注释标出。
-- `vm_destroy` 先挡住设备再让 VM 的 RAM 可被他人使用。被销毁后重建的静态 VM 不会自动拿回设备：静态分配只在启动时做一次。
+- `vm_destroy` 先挡住设备再让 VM 的 RAM 可被他人使用。被销毁后重建的静态 VM 会在 `vm_arch_create` 里重新拿回设备（x86，见下方修订），但设备本身没有被复位：旧实例还在路上的 DMA 可能到达新实例，影响只在本 VM 内（FLR 归 HV-027）。
   `vm_reset` 不动设备：旧 guest 发起、还在路上的 DMA 可能写进重启后的镜像，影响只在本 VM 内。复位时对设备做 FLR 归 HV-027。
 - `iommu_fault` 不在钩子里调用（钩子持表锁）。它每次故障打印一行，不限速；设备在故障里打转时会刷屏，到时再加计数与节流。
 - 表 8 项、线性扫描，与 `ptdev` 相同的取舍；一块板直通的设备多了再按请求方编号索引。
 - 不启用 ATS / PRI / PASID：设备不自带地址缓存，所以不需要设备侧 IOTLB 失效（AMD-Vi 的 `INVALIDATE_IOTLB_PAGES`）。以后启用 ATS 时，
   `unmap_all` 与 `detach` 要加上它。
 - arm64 与 x86 的 stub 都报告“没有 IOMMU”，所以在各自后端落地之前，任何直通请求都被拒绝。
+
+## 2026-12-02 修订：AMD-Vi 落地（HV-028/AMD）
+
+- **谁调用 `iommu_assign`**：x86 的静态 VM 由 `vm_arch_create` 的最后一步调用（common 的 `x86_vm_pt_assign`），参数取自 `vm_config_arch.pt`。
+  失败时先 `iommu_vm_release`，再销毁这个 VM，VM 不启动。此时 VM 还处在 EMPTY，因为它正在被创建，所以 `iommu.h` 的前置条件加上“或在它的
+  `vm_arch_create` 里”。ARM 的调用点由 HV-027/ARM 决定。
+- **分给 VM 的设备不能发 MSI**：如果不加限制，guest 可以让设备对 0xFEExxxxx 做 DMA 写，把任意中断发给任意 pCPU。发 NMI，或者发一个
+  hypervisor 没有处理的向量，都会让整台主机停机。所以已接上的 DTE 设 IV = 1、IntCtl = 00b、各 pass 位为 0：这个设备的 MSI 一律被目标中止。
+  被挡住的 DTE 保持 IV = 0：真机上 I/O APIC 和 HPET 的中断经由它们自己的请求方 ID 送达，不能被挡掉。本批只直通 INTx（HV-019/AMD，
+  经 I/O APIC），所以不受影响。要直通 MSI，必须先做中断重映射（不在本批范围）。QEMU 只有在 `intremap=on` 时才会检查 IV，所以 gate 验证不到这一条。
+- **别名**：传统 PCI 桥（以及 PCIe 转 PCI 桥）后面的设备，DMA 用的是桥的请求方 ID。只要别名 ID 没有分给任何 VM，这样的设备 DMA 会被挡住，
+  功能上失败，但隔离不会被破坏。只有当同一个传统桥后面的两个设备分给不同 VM 时，它们才会共用一个域。本批不检查这种情况：测试平台只有 PCIe
+  root port，没有传统桥。真机上开始直通桥后设备之前，需要在 XL-022 的扫描里记录父桥。
+- **QEMU 的差异**（[调试记录](../debug/2026-12-02-qemu-amd-iommu-pt.md)）：
+  - `amd-iommu` 默认 `pt=on`，设备 DMA 根本不经过翻译，所以测试要加 `pt=off`；
+  - 下一级表项为 0 时只拦截、不记事件，所以 gate 只能验证“被挡住”（内存没被改），验证不到 `IO_PAGE_FAULT` 的上报；
+  - 事件里 RW 标志的位置与规范不同。

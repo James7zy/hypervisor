@@ -26,7 +26,8 @@ int acpi_madt_parse(const u8 *madt, u8 *ids, u32 max, struct acpi_madt_info *out
  * most `max`; returns the count (>= 1). */
 u32 acpi_pcpu_map(const u8 *ids, u32 n, u8 bsp, u8 *out, u32 max);
 const u8 *acpi_root_find(const u8 *root, u32 entry_size, const char sig[4]);
-/* The RSDP from the BIOS areas, then the MADT through the XSDT or RSDT. */
-const u8 *acpi_find_madt(void);
+/* The RSDP from the BIOS areas, then the table `sig` (MADT "APIC", IVRS)
+ * through the XSDT or RSDT; NULL if absent. */
+const u8 *acpi_find(const char sig[4]);
 
 #endif /* X86_ACPI_H */
