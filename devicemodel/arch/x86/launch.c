@@ -61,6 +61,8 @@ int guest_load(struct vmctx *ctx, const char *kernel, const char *ramdisk,
     struct x86_boot_cfg bc = {
         .ram_size = ctx->ram_size, .bzimage_gpa = GUEST_BZIMAGE, .initrd_gpa = GUEST_INITRD,
         .ncpus = GUEST_NR_VCPUS, .tsc_khz = tsc_khz(), .vm_id = ctx->vmid,
+        /* DM-014/AMD: the DSDT's PCI0 claims the layout's hole. */
+        .pci_mmio_base = GUEST_PCI_MMIO, .pci_mmio_size = GUEST_PCI_MMIO_END - GUEST_PCI_MMIO,
         /* The static Linux VMs' line; --bootargs replaces it whole. */
         .cmdline = bootargs != NULL ? bootargs : X86_BOOT_LINUX_CMDLINE,
     };
