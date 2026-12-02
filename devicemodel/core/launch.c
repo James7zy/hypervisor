@@ -12,7 +12,7 @@
 #include <unistd.h>
 #include "launch.h"
 #include "dm.h"
-#include "virtio_mmio.h"
+#include "virtio.h"
 
 /* [gpa, gpa + len) inside the VM's RAM, without wrapping. */
 int launch_addr_ok(const struct vmctx *ctx, uint64_t gpa, size_t len)
@@ -234,7 +234,7 @@ int launch_boot(struct vmctx *ctx, const char *kernel, const char *ramdisk,
             break;
         }
         ran = 0;
-        virtio_mmio_reset_all();
+        virtio_reset_all();
     }
     if (evfd >= 0) {
         (void)vm_setup_event_fd(ctx, -1);

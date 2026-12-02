@@ -6,7 +6,6 @@
 #include <linux/virtio_ids.h>
 #include "virtio.h"
 #include "virtio_console.h"
-#include "virtio_mmio.h"
 
 #define VTCON_RXQ    0
 #define VTCON_TXQ    1
@@ -16,7 +15,6 @@
 static struct vtcon {
     struct virtio_base base;     /* first: the backend's handle */
     struct virtio_vq_info vq[2];
-    struct virtio_mmio_dev mmio;
     uint8_t pending[VTCON_PENDING];
     size_t pending_len;
     unsigned long long tx, rx, dropped;
@@ -120,13 +118,13 @@ static struct virtio_ops con_ops = {
     .cfgread = con_cfgread, .cfgwrite = con_cfgwrite,
 };
 
-int virtio_console_init(struct vmctx *ctx, uint64_t ipa, uint32_t irq)
+int virtio_console_init(struct vmctx *ctx, const struct virtio_where *w)
 {
     virtio_linkup(&con.base, &con_ops, NULL, ctx, con.vq);
     con.base.device_caps = 1ULL << VIRTIO_F_VERSION_1;
     con.vq[VTCON_RXQ].qsize = VTCON_RINGSZ;
     con.vq[VTCON_TXQ].qsize = VTCON_RINGSZ;
-    return virtio_mmio_init(&con.mmio, &con.base, VIRTIO_ID_CONSOLE, ipa, irq);
+    return virtio_attach(&con.base, VIRTIO_ID_CONSOLE, w);
 }
 
 void virtio_console_counts(unsigned long long *tx, unsigned long long *rx,

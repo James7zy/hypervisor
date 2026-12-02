@@ -72,6 +72,22 @@ struct virtio_base {
 
 #define VQ_USED_EVENT_IDX(vq)  ((vq)->avail->ring[(vq)->qsize])
 
+/* DM-006/AMD: where a backend's device goes. Each arch links one transport,
+ * which reads its half: virtio-mmio (arm64) a register window and a line,
+ * virtio-pci (x86) a bus-0 slot (the line follows from the slot). */
+struct virtio_where {
+    uint64_t ipa;
+    uint32_t irq;
+    int slot;
+};
+
+/* Put base, linked up, on this arch's transport as virtio device
+ * `device_id`: 0 or a negative errno (nothing registered). */
+int virtio_attach(struct virtio_base *base, uint32_t device_id, const struct virtio_where *w);
+/* DM-003 (ADR-0040, ACRN vm_reset_vdevs): every attached device back to
+ * status 0, as a guest reset leaves them. */
+void virtio_reset_all(void);
+
 void virtio_linkup(struct virtio_base *base, struct virtio_ops *vops,
                    const struct virtio_transport *transport, struct vmctx *ctx,
                    struct virtio_vq_info *queues);

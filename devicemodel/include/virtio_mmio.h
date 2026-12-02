@@ -33,8 +33,4 @@ struct virtio_mmio_dev {
 int virtio_mmio_init(struct virtio_mmio_dev *t, struct virtio_base *base,
                      uint32_t device_id, uint64_t ipa, uint32_t irq);
 
-/* DM-003 (ADR-0040, ACRN vm_reset_vdevs): put every registered device back
- * to status 0, as a guest reset leaves them. */
-void virtio_mmio_reset_all(void);
-
 #endif /* DM_VIRTIO_MMIO_H */
