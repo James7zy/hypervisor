@@ -22,6 +22,7 @@ struct pci_bar {
     u64  base;
     u64  size;      /* 0: not implemented */
     bool io;
+    bool is64;      /* a 64-bit memory BAR: the next slot is its upper half */
 };
 
 struct pci_pdev {
@@ -49,6 +50,7 @@ u64  pci_bar_size(u32 lo, u32 hi, bool is64, bool io);
 #define PCI_PT_EOVERLAP (-3)  /* a BAR over the VM's RAM or a device window */
 #define PCI_PT_ELATE   (-4)   /* a post-launched VM: its RAM is not known yet */
 #define PCI_PT_EUNSET  (-5)   /* a memory BAR the firmware never placed */
+#define PCI_PT_EPAGE   (-6)   /* a memory BAR not whole 4 KB pages */
 /* 0 if VM `id`'s passthrough table can be honoured against devs[]. BARs
  * are checked as mapped GPA = HPA (HV-027): not over the VM's RAM, its
  * device windows or the APIC pages. */
@@ -56,5 +58,26 @@ int  pci_pt_check(const struct vm_config *cfgs, u32 nvms, u32 id,
                   const struct pci_pdev *devs, u32 ndev);
 /* One boot-log entry: the device, its BARs and the VM it goes to. */
 void pci_pt_log(const struct pci_pdev *p, u32 vm_id);
+
+/*
+ * HV-027 (pci_vdev.c): what the VM a function is passed through to sees of
+ * its configuration space, offsets below 0x100, at the function's own BDF.
+ * Reads come from the device, except a BAR being sized (the guest wrote
+ * all ones: it reads the size mask, as hardware answers) and the
+ * expansion ROM BAR (0: no ROM). Writes reach the command register's
+ * Memory Space, Bus Master and INTx Disable bits, and the capabilities
+ * (0x40 and up) except the PCIe Device Control bits that reach beyond
+ * the function (an MSI the guest enables is aborted by the IOMMU,
+ * ADR-0043). BARs never move (mapped GPA = HPA when the VM is created):
+ * turning Memory Space on writes them back, after a reset the guest
+ * started. The rest of the header is dropped. `off` is naturally aligned for
+ * `size` (1, 2 or 4) within one dword.
+ */
+struct pci_vdev {
+    const struct pci_pdev *p;
+    u8 sizing;      /* bit i: BAR i was last written all ones */
+};
+u32  pci_vdev_read(const struct pci_vdev *v, u32 off, u32 size);
+void pci_vdev_write(struct pci_vdev *v, u32 off, u32 size, u32 val);
 
 #endif
