@@ -143,7 +143,7 @@ void el2_irq_handler(void)
          * HW-forwarded: no guest owns this timer. */
         vtimer_bg_expire();
         hv_timer_expire(current_vcpu_id());
-        bool tick = vtimer_tick_expire();
+        bool tick = sched_slice_take();
         gic_priority_drop(intid);
         gic_deactivate(intid);
         if (tick && !cpu_arch_this_percpu()->idle_window) {

@@ -22,8 +22,8 @@ struct vcpu;
 /* Preemption quantum (M11 slice D): the EL2 tick preempts a running vCPU
  * after this much time on the pCPU, so two RUNNING/RUNNABLE vCPUs on one
  * pCPU make progress without either yielding. 10 ms @ 100 Hz: safe on QEMU
- * TCG and real hardware alike. The arch derives it from CNTFRQ_EL0 at
- * runtime (no hard-coded frequency). */
+ * TCG and real hardware alike. sched_loop arms it as an hv_timer in
+ * cpu_arch_timer_freq() counts (HV-042/AMD slice A, ADR-0041 rule 5). */
 #define SCHED_QUANTUM_MS 10
 
 void          sched_init(void);             /* build + fill NR_CPUS queues */
@@ -53,5 +53,9 @@ void          sched_loop(u32 pcpu) __attribute__((noreturn));
  * must stay in sched_loop (one path through vcpu_state_step). */
 void          sched_preempt_request(void);
 bool          sched_preempt_take(void);   /* clear-and-test, in sched_loop */
+/* The timer interrupt, after hv_timer_expire: did this pCPU's quantum run
+ * out? Clear-and-test; the caller then requests preemption outside the
+ * idle window. */
+bool          sched_slice_take(void);
 
 #endif /* HV_SCHED_H */

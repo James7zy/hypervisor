@@ -64,4 +64,20 @@ void x86_secondary_main(u32 id);         /* AP entry from head.S */
 void x86_idt_load(void);
 void x86_percpu_bind(u32 pcpu);          /* GS base -> this pCPU's slot */
 
+/* TSC counts until a deadline -> LAPIC timer initial count (lapic.c's
+ * cpu_arch_timer_program; pure, host-tested). Clamped to [1, 2^32 - 1]:
+ * 0 stops the timer, and a delta beyond 32 bits fires early (hv_timer
+ * then finds nothing due and reprograms). Checking delta first keeps the
+ * product below 2^32 * tsc_per_ms. Both rates nonzero, tsc_per_ms < 2^32
+ * (the caller checks); rounds down, so it may fire a count early. */
+static inline u32 lapic_tsc_to_count(u64 delta, u64 tsc_per_ms, u32 lapic_per_ms)
+{
+    if (delta > (u64)0xFFFFFFFFU * tsc_per_ms / lapic_per_ms)
+        return 0xFFFFFFFFU;
+
+    u64 n = delta * lapic_per_ms / tsc_per_ms;
+
+    return n == 0 ? 1U : (u32)n;
+}
+
 #endif /* X86_COMMON_H */
