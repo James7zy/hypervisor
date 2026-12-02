@@ -209,15 +209,20 @@ int vm_arch_create(struct vm *m)
      * staged in its RAM (identity-mapped, so ram_pa is a host pointer).
      * shortcut: vm_reset does not rebuild, and a VM re-created after
      * hc_vm_destroy rebuilds from RAM its last run wrote (bounded, it only
-     * spoils its own boot); HV-054 L3 decides how a Linux VM restarts. */
+     * spoils its own boot). A Linux VM that resets itself (port 0xCF9)
+     * stays stopped; restarting it needs the images from outside any VM
+     * (the device model, AMD-DM). */
     if (cfg->load_order == VM_LOAD_STATIC && cfg->arch.bootinfo_ipa != 0U) {
         /* shortcut: one command line for every Linux VM; move it into
-         * vm_config_arch when two VMs differ. */
+         * vm_config_arch when two VMs differ. reboot=acpi: on HW-reduced
+         * ACPI with CONFIG_EFI Linux would reboot by EFI (absent), then
+         * BIOS (real mode into empty RAM); this way it writes the FADT's
+         * RESET_REG, port 0xCF9. */
         const struct x86_boot_cfg bc = {
             .ram_size = cfg->mem_size, .bzimage_gpa = X86_BOOT_BZIMAGE_GPA,
             .initrd_gpa = X86_BOOT_INITRD_GPA, .initrd_size = X86_BOOT_INITRD_MAX,
-            .ncpus = VCPUS_PER_VM, .tsc_khz = cpu_arch_timer_freq() / 1000U,
-            .cmdline = "console=ttyS0 earlyprintk=serial,ttyS0,115200 tsc=reliable pci=off",
+            .ncpus = VCPUS_PER_VM, .tsc_khz = cpu_arch_timer_freq() / 1000U, .vm_id = m->id,
+            .cmdline = "console=ttyS0 earlyprintk=serial,ttyS0,115200 tsc=reliable pci=off reboot=acpi",
         };
         int b = cfg->mem_base != 0U || cfg->entry != X86_BOOT_KERNEL_GPA ||
                 cfg->arch.bootinfo_ipa != X86_BOOT_PARAMS_GPA ? -4 :
@@ -1014,13 +1019,31 @@ static void irq_flush(struct vcpu *v, u8 *vb)
     V64(vb, VMCB_VINTR) = vi;
 }
 
+/* The reset control register (the FADT's RESET_REG): a write with RST_CPU
+ * (bit 2) stops the whole VM and tells the Service VM, as arm64's PSCI
+ * SYSTEM_RESET does. Reads 0; other writes are dropped. On the writing
+ * vCPU's own exit, so its run loop sees it OFF next. */
+static int reset_port(struct mmio_access *acc, void *ctx)
+{
+    struct vm *m = ctx;
+
+    if (!acc->is_write) {
+        acc->data = 0;
+    } else if (acc->data & 4U) {
+        printk("[hv] SVM: VM%u reset (port 0xcf9) - stopping all vCPUs\n", (unsigned)m->id);
+        vm_guest_stop(m, VM_LIFELINE_GUEST_RESET);
+    }
+    return 0;
+}
+
 /* Each VM's I/O APIC on its MMIO bus (the vLAPIC is per vCPU: svm.c's
- * NPF path takes its page itself). */
+ * NPF path takes its page itself) and its reset port. */
 void vm_arch_devices_init(void)
 {
     for (u32 i = 0; i < (u32)NR_VMS; i++)
-        if (mmio_bus_register(&vm[i], VIOAPIC_GPA, VIOAPIC_SIZE, ioapic_mmio, &vm[i]) != 0)
-            printk("[hv] BUG: VM%u: no room for the I/O APIC\n", (unsigned)i);
+        if (mmio_bus_register(&vm[i], VIOAPIC_GPA, VIOAPIC_SIZE, ioapic_mmio, &vm[i]) != 0 ||
+            pio_bus_register(&vm[i], 0xCF9U, 1U, reset_port, &vm[i]) != 0)
+            printk("[hv] BUG: VM%u: no room for the I/O APIC or the reset port\n", (unsigned)i);
 #ifdef CONFIG_X86_MMIO_TESTDEV
     x86_mmio_testdev_init();                            /* test-only (HV-053) */
 #endif

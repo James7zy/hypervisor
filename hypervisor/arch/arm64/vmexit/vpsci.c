@@ -101,34 +101,14 @@ static void psci_cpu_off_self(void)
     hv_restore();   /* unwind to this pCPU's run loop; never erets back */
 }
 
-/*
- * SYSTEM_OFF / SYSTEM_RESET(2): the WHOLE VM stops. Every vCPU (ON_PENDING
- * included) goes OFF; only the siblings that were RUNNING in their guest get
- * kicked — a kick to a pCPU parked at EL2 (idle/OFF-wait, IRQs masked at EL2
- * C) pends forever and makes its wfi return immediately: unbounded busy-spin
- * (gate-1 R5). Parked siblings observe OFF that way only via their own exit
- * paths, which never come; that is correct: they are already stopped.
- */
+/* SYSTEM_OFF / SYSTEM_RESET(2): the WHOLE VM stops (vm_guest_stop). */
 static void psci_system_off_vm(const char *what, u32 event)
 {
     struct vm *m = current_vcpu()->owner;
-    u32 caller_pcpu = current_vcpu_id();
 
     printk("[hv] PSCI: VM%u %s - stopping all vCPUs\n",
            (unsigned)m->id, what);
-
-    for (u32 idx = 0; idx < (u32)VCPUS_PER_VM; idx++) {
-        struct vcpu *v = &m->vcpu[idx];
-        enum vcpu_state old = vcpu_state_stop(&v->state);
-        if (old == VCPU_RUNNING) {
-            u32 pcpu = m->config->vcpu_pcpu[idx];
-            if (pcpu == caller_pcpu)
-                continue;
-            __asm__ volatile("dsb ish" ::: "memory");
-            cpu_arch_kick(pcpu);   /* in-guest sibling: unwinds in el2_irq_handler */
-        }
-    }
-    vm_lifeline_post(m, event);   /* the Service VM decides what follows */
+    vm_guest_stop(m, event);   /* an in-guest sibling unwinds in el2_irq_handler */
 
     hv_restore();   /* own pCPU unwinds; run loop sees OFF, picks the next
                      * vCPU (another VM's on a shared pCPU) or idles */

@@ -105,8 +105,13 @@ const struct vm_config vm_configs[NR_VMS] = {
             .mem_base = BOARD_LINUX_RAM_IPA, .ram_pa = BOARD_LINUX2_RAM_PA,
             .mem_size = BOARD_LINUX_RAM_SIZE, .arch.bootinfo_ipa = BOARD_LINUX_DTB_IPA,
             /* 2x2-on-2 (M11 C T7, adjudication 9.2): VM1 shares pCPU0/1
-             * with VM0; pCPU2/3 belong to the post-launched VM2. */
+             * with VM0; pCPU2/3 belong to the post-launched VM2. A board
+             * may place it elsewhere (x86: board.h). */
+#ifdef BOARD_LINUX2_VCPU_PCPU
+            .vcpu_pcpu = BOARD_LINUX2_VCPU_PCPU,
+#else
             .vcpu_pcpu = {0, 1},
+#endif
             VM_VUART_CONFIG },
 #endif
 #if CONFIG_NR_VMS > 2

@@ -203,13 +203,16 @@ int x86_boot_build(u8 *ram, const struct x86_boot_cfg *c)
 
     while (c->cmdline[n] != '\0' && n < X86_BOOT_CMDLINE_MAX)
         n++;
-    /* Room for " tsc_early_khz=" (15), 20 digits and the terminator. */
-    if (n + 36U > X86_BOOT_CMDLINE_MAX || (get(bz + BP_CMDLINE_SZ, 4) != 0U &&
-                                           n + 36U > get(bz + BP_CMDLINE_SZ, 4)))
+    /* Room for " tsc_early_khz=" (15) and 20 digits, " hv.vm=" (7) and 10
+     * digits, and the terminator. */
+    if (n + 53U > X86_BOOT_CMDLINE_MAX || (get(bz + BP_CMDLINE_SZ, 4) != 0U &&
+                                           n + 53U > get(bz + BP_CMDLINE_SZ, 4)))
         return -3;
     __builtin_memcpy(cl, c->cmdline, n);
     __builtin_memcpy(cl + n, " tsc_early_khz=", 15);
     n += 15U + dec(cl + n + 15, c->tsc_khz);
+    __builtin_memcpy(cl + n, " hv.vm=", 7);
+    n += 7U + dec(cl + n + 7, c->vm_id);
     cl[n] = '\0';
 
     /* The header first: a payload ending in the staged setup area would

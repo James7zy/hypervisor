@@ -30,5 +30,11 @@
 #define BOARD_LINUX_DTB_IPA    0x00010000UL   /* boot_params */
 #define BOARD_LINUX2_RAM_PA    0x80000000UL
 #define BOARD_LINUX2_IMAGE_PA  0x81000000UL
+/* shortcut: VM1's Linux on pCPU2/3, not sharing VM0's (arm64's 2x2-on-2).
+ * Two Linux VMs alternating on one pCPU crash the host under QEMU TCG
+ * (HV-054 L3: the host page walk fails right after #VMEXIT, page tables
+ * intact); share again once that is diagnosed. VM2 (post-launched, not
+ * started on x86 before AMD-DM) keeps pCPU2/3 too. */
+#define BOARD_LINUX2_VCPU_PCPU {2, 3}
 
 #endif /* BOARD_X86_QEMU_PC_H */

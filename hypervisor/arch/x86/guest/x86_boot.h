@@ -34,6 +34,7 @@ struct x86_boot_cfg {
     u64 initrd_size;       /* ... this many bytes (zero padding is fine) */
     u32 ncpus;             /* MADT local APICs, IDs 0..ncpus-1 (1..X86_BOOT_MAX_CPUS) */
     u64 tsc_khz;           /* appended as tsc_early_khz= */
+    u32 vm_id;             /* appended as hv.vm= (which VM the guest is) */
     const char *cmdline;
 };
 
