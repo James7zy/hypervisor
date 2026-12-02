@@ -26,6 +26,7 @@ struct x86_vlapic {
     u64 timer_min;                   /* shortest periodic re-arm, TSC cycles */
     u32 irr[8];                      /* atomics only (B2 / D set it remotely) */
     u32 isr[8];                      /* owner pCPU only */
+    u32 tmr[8];                      /* atomics only: set before IRR */
     bool x2apic;                     /* IA32_APIC_BASE.EXTD */
 };
 
@@ -33,8 +34,12 @@ struct x86_vlapic {
  * mode, 32 in x2APIC mode. */
 struct vlapic_ipi {
     u32 vector, mode, shorthand, dest;
-    bool logical, x2apic;
+    bool logical, x2apic, level;     /* level: a vIOAPIC level line (slice D) */
 };
+
+/* What a register write asks of the caller (vlapic_write, vlapic_msr). */
+#define VLAPIC_SENT      1           /* the ICR low word: vlapic_icr */
+#define VLAPIC_EOI_LEVEL 0x100       /* | vector: a level interrupt ended */
 
 /* `min_period`: the shortest periodic re-arm in TSC cycles, so a guest
  * cannot storm a pCPU it shares with other VMs. */
@@ -42,10 +47,10 @@ void vlapic_reset(struct x86_vlapic *l, u32 apic_id, u64 min_period);
 /* A register access at page offset `off`, at TSC `now`: anything but an
  * aligned 4-byte access to a defined register reads 0 and is dropped. */
 u32  vlapic_read(const struct x86_vlapic *l, u32 off, u32 size, u64 now);
-/* Returns 1 when the write sent an IPI (the ICR low word: vlapic_icr), else 0. */
+/* Returns VLAPIC_SENT, VLAPIC_EOI_LEVEL | vector, or 0. */
 int  vlapic_write(struct x86_vlapic *l, u32 off, u32 size, u32 val, u64 now);
-/* x2APIC MSR 0x800-0x8FF (SDM 10.12.1.2): -1 for #GP, 1 when a write sent
- * an IPI through the ICR, else 0. Only in x2APIC mode. */
+/* x2APIC MSR 0x800-0x8FF (SDM 10.12.1.2): -1 for #GP, else as
+ * vlapic_write. Only in x2APIC mode. */
 int  vlapic_msr(struct x86_vlapic *l, u32 msr, bool wr, u64 *val, u64 now);
 /* IA32_APIC_BASE: fixed base, enabled; the only change allowed is into
  * x2APIC mode (-1 for #GP otherwise). BSP: the vCPU with ID 0. */
@@ -62,8 +67,10 @@ void vlapic_set_tsc_deadline(struct x86_vlapic *l, u64 val);
 /* The timer's deadline came: deliver its vector unless masked, and set the
  * next deadline (periodic) or stop. A stale or early call does nothing. */
 void vlapic_timer_expire(struct x86_vlapic *l, u64 now);
-/* Latch `vec` in IRR; false when dropped (vector < 16, APIC disabled). */
+/* Latch `vec` in IRR, edge or level in TMR first (SDM 10.8.4); false
+ * when dropped (vector < 16, APIC disabled). */
 bool vlapic_accept(struct x86_vlapic *l, u32 vec);
+bool vlapic_accept_level(struct x86_vlapic *l, u32 vec);
 /* The highest IRR vector above PPR's class, or -1. A software-disabled
  * APIC still delivers what it holds (SDM 10.4.7.2); it accepts nothing. */
 int  vlapic_pending(const struct x86_vlapic *l);

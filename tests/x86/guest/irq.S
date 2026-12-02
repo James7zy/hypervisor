@@ -28,6 +28,12 @@
  *        MSR (physical, ID 0) and SELF_IPI with IF = 0 deliver 0x41 then
  *        0x40 at STI; TPR 0x50 by MSR holds a SELF_IPI 0x45 until TPR 0;
  *        an all-but-self IPI reaches nobody (vCPU1 is off)
+ *   0x200 vIOAPIC (slice D), lines driven by this Service VM's own
+ *        HC_VM_IRQLINE: VER 0x00170011, RTE6 reset masked; an edge pulse
+ *        on RTE6 0x62 arrives once; masked, a pulse is lost (not even on
+ *        unmask); level RTE5 0x63 raised while masked arrives on unmask,
+ *        again after the first EOI (still high), and not after the second
+ *        handler lowers the line before its EOI; remote IRR is then clear
  * then HC_GUEST_DONE(fail << 8).
  */
 #define BASE    0x1000000
@@ -37,6 +43,27 @@
 #define APIC    0xFEE00000
 #define SELF    0x40000                     /* ICR: fixed, self shorthand */
 #define HC_GUEST_DONE 1
+#define HC_VM_IRQLINE 0x402
+#define IOAPIC  0xFEC00000
+
+/* I/O APIC register `sel` = `val`, or into EAX (R14 = IOAPIC). */
+.macro IOW sel, val
+    movl $\sel, (%r14)
+    movl $\val, 0x10(%r14)
+.endm
+.macro IOR sel
+    movl $\sel, (%r14)
+    movl 0x10(%r14), %eax
+.endm
+
+/* HC_VM_IRQLINE on this VM (ID 0): op 0 low, 1 high, 2 pulse. */
+.macro IRQLINE pin, op
+    movl $HC_VM_IRQLINE, %eax
+    xorl %edi, %edi
+    movl $\pin, %esi
+    movl $\op, %edx
+    vmmcall
+.endm
 
 .macro HANDLER vec
 h_\vec:
@@ -95,6 +122,8 @@ main:
     GATE 0x50
     GATE 0x51
     GATE 0x52
+    GATE 0x62
+    GATE 0x63
     lidt idt_desc
     movl $APIC, %ebx                        /* kept in RBX throughout */
     movl $0x1FF, 0xF0(%rbx)                 /* SVR: software-enabled */
@@ -325,6 +354,64 @@ main:
     orl  $0x100, %r12d
 1:
 
+    /* 0x200 */
+    movl $(IOAPIC + 0x93), PD3 + 502 * 8    /* P RW PCD PS: 2 MB at IOAPIC */
+    movq %cr3, %rax
+    movq %rax, %cr3
+    movl $IOAPIC, %r14d
+    IOR  0x01
+    movl %eax, tmp
+    CHECK tmp, 0x00170011, 0x200
+    IOR  0x1C                               /* RTE6 low */
+    movl %eax, tmp
+    CHECK tmp, 0x10000, 0x200
+    movl nlog, %r13d
+    IOW  0x1D, 0                            /* RTE6: physical ID 0 */
+    IOW  0x1C, 0x62                         /* edge, fixed, unmasked */
+    IRQLINE 6, 2
+    nop
+    leal 1(%r13), %eax
+    movl %eax, tmp
+    movl nlog, %eax
+    cmpl tmp, %eax
+    je   1f
+    orl  $0x200, %r12d
+1:  movl vlog(, %r13, 4), %eax
+    movl %eax, tmp
+    CHECK tmp, 0x62, 0x200
+    incl %r13d
+    IOW  0x1C, 0x10062                      /* masked: the pulse is lost */
+    IRQLINE 6, 2
+    nop
+    IOW  0x1C, 0x62
+    nop
+    cmpl nlog, %r13d
+    je   1f
+    orl  $0x200, %r12d
+1:  IOW  0x1B, 0                            /* RTE5: physical ID 0 */
+    IOW  0x1A, 0x18063                      /* level, masked */
+    IRQLINE 5, 1
+    nop
+    cmpl nlog, %r13d
+    je   1f
+    orl  $0x200, %r12d
+1:  IOW  0x1A, 0x8063                       /* unmask: twice, see h_63 */
+    nop
+    leal 2(%r13), %eax
+    movl %eax, tmp
+    movl nlog, %eax
+    cmpl tmp, %eax
+    je   1f
+    orl  $0x200, %r12d
+1:  movl vlog(, %r13, 4), %eax
+    movl vlog + 4(, %r13, 4), %ecx
+    andl %ecx, %eax                         /* 0x63 both times */
+    movl %eax, tmp
+    CHECK tmp, 0x63, 0x200
+    IOR  0x1A
+    movl %eax, tmp
+    CHECK tmp, 0x8063, 0x200                /* remote IRR clear */
+
     movl %r12d, %edi
     shll $8, %edi
     movl $HC_GUEST_DONE, %eax
@@ -340,11 +427,28 @@ main:
     HANDLER 0x50
     HANDLER 0x51
     HANDLER 0x52
+    HANDLER 0x62
+/* Level line 5: the first delivery leaves it high (so its EOI delivers it
+ * again), the second lowers it before the EOI. */
+h_0x63:
+    pushq %rax
+    cmpl $0, n63
+    je   1f
+    pushq %rdi
+    pushq %rsi
+    pushq %rdx
+    IRQLINE 5, 0
+    popq %rdx
+    popq %rsi
+    popq %rdi
+1:  incl n63
+    movl $0x63, %eax
+    jmp  h_common
 h_common:
     pushq %rcx
     pushq %rdx
     movl nlog, %ecx
-    andl $15, %ecx
+    andl $31, %ecx
     movl %eax, vlog(, %rcx, 4)
     movl 0xA0(%rbx), %edx                   /* PPR */
     movl %edx, plog(, %rcx, 4)
@@ -379,9 +483,10 @@ gate:
 nlog:   .long 0
 marker: .long 0
 tmp:    .long 0
-vlog:   .fill 16, 4, 0
-plog:   .fill 16, 4, 0
-mlog:   .fill 16, 4, 0
+n63:    .long 0
+vlog:   .fill 32, 4, 0
+plog:   .fill 32, 4, 0
+mlog:   .fill 32, 4, 0
 idt_desc:
     .word 256 * 16 - 1
     .quad IDT

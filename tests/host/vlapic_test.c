@@ -380,6 +380,35 @@ static void timer_case(void)
     TEST_ASSERT(l.timer_dl == 101);
 }
 
+/* Slice D: TMR at acceptance and the level EOI the vIOAPIC broadcasts. */
+static void tmr_case(void)
+{
+    struct x86_vlapic l;
+    u64 v;
+
+    vlapic_reset(&l, 0, 0);
+    TEST_ASSERT(!vlapic_accept_level(&l, 0x63) && !bit(&l, 0x180, 0x63));   /* disabled */
+    wr(&l, 0x0F0, 0x1FF);
+    TEST_ASSERT(vlapic_accept_level(&l, 0x63) && bit(&l, 0x180, 0x63) && bit(&l, 0x200, 0x63));
+    TEST_ASSERT(vlapic_accept(&l, 0x52) && !bit(&l, 0x180, 0x52));
+    vlapic_ack(&l, 0x63);
+    TEST_ASSERT(wr(&l, 0x0B0, 0) == (VLAPIC_EOI_LEVEL | 0x63));
+    TEST_ASSERT(bit(&l, 0x180, 0x63));                 /* TMR kept until the next accept */
+    vlapic_ack(&l, 0x52);
+    TEST_ASSERT(wr(&l, 0x0B0, 0) == 0);                /* edge: no broadcast */
+    TEST_ASSERT(wr(&l, 0x0B0, 0) == 0);                /* nothing in service */
+    TEST_ASSERT(vlapic_accept(&l, 0x63) && !bit(&l, 0x180, 0x63));          /* edge clears */
+    /* Through the x2APIC MSRs: TMR reads, EOI reports the level vector. */
+    TEST_ASSERT(vlapic_set_apic_base(&l, 0xFEE00D00ULL) == 0);
+    vlapic_ack(&l, 0x63);
+    TEST_ASSERT(vlapic_accept_level(&l, 0x70));
+    vlapic_ack(&l, 0x70);
+    TEST_ASSERT(vlapic_msr(&l, 0x81B, false, &v, 0) == 0 && v == 0x10000U);   /* TMR[127:96] */
+    v = 0;
+    TEST_ASSERT(vlapic_msr(&l, 0x80B, true, &v, 0) == (VLAPIC_EOI_LEVEL | 0x70));
+    TEST_ASSERT(vlapic_msr(&l, 0x80B, true, &v, 0) == 0);
+}
+
 int main(void)
 {
     reset_case();
@@ -390,6 +419,7 @@ int main(void)
     flush_case();
     overlap_case();
     timer_case();
+    tmr_case();
     printf("vlapic %s (%d assertions)\n", tests_failed ? "FAIL" : "PASS", tests_run);
     return tests_failed != 0;
 }

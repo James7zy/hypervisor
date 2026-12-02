@@ -66,6 +66,8 @@ u32 vlapic_read(const struct x86_vlapic *l, u32 off, u32 size, u64 now)
         return 0;
     if (off >= 0x100U && off < 0x180U)
         return l->isr[(off - 0x100U) >> 4];
+    if (off >= 0x180U && off < 0x200U)
+        return __atomic_load_n(&l->tmr[(off - 0x180U) >> 4], __ATOMIC_RELAXED);
     if (off >= 0x200U && off < 0x280U)
         return __atomic_load_n(&l->irr[(off - 0x200U) >> 4], __ATOMIC_ACQUIRE);
     if (off >= 0x320U && off < 0x320U + VLAPIC_NLVT * 0x10U)
@@ -89,7 +91,7 @@ u32 vlapic_read(const struct x86_vlapic *l, u32 off, u32 size, u64 now)
 
         return left < l->timer_init ? (u32)left : l->timer_init;
     case 0x3E0: return l->timer_div;
-    default:    return 0;            /* APR, TMR, ESR, ... */
+    default:    return 0;            /* APR, RRD, ESR, ... */
     }
 }
 
@@ -114,8 +116,11 @@ int vlapic_write(struct x86_vlapic *l, u32 off, u32 size, u32 val, u64 now)
     case 0x0B0: {                    /* EOI: the highest in service ends */
         int v = highest(l->isr, false);
 
-        if (v >= 0)
-            l->isr[v >> 5] &= ~(1U << (v & 31));
+        if (v < 0)
+            break;
+        l->isr[v >> 5] &= ~(1U << (v & 31));
+        if (__atomic_load_n(&l->tmr[v >> 5], __ATOMIC_RELAXED) & (1U << (v & 31)))
+            return VLAPIC_EOI_LEVEL | v;     /* the vIOAPIC's EOI broadcast */
         break;
     }
     case 0x0D0: l->ldr = val & 0xFF000000U; break;
@@ -129,7 +134,7 @@ int vlapic_write(struct x86_vlapic *l, u32 off, u32 size, u32 val, u64 now)
     case 0x310: l->icr_hi = val & 0xFF000000U; break;
     case 0x300:
         l->icr_lo = val & ICR_BITS;  /* delivery status always idle */
-        return 1;
+        return VLAPIC_SENT;
     case 0x380:
         if (timer_mode(l) == TMR_DEADLINE)
             break;                   /* ignored in TSC-deadline mode */
@@ -143,14 +148,24 @@ int vlapic_write(struct x86_vlapic *l, u32 off, u32 size, u32 val, u64 now)
     return 0;
 }
 
-bool vlapic_accept(struct x86_vlapic *l, u32 vec)
+static bool accept(struct x86_vlapic *l, u32 vec, bool level)
 {
+    u32 bit = 1U << (vec & 31);
+
     if (vec < 16U ||
         (__atomic_load_n(&l->svr, __ATOMIC_RELAXED) & SVR_ENABLE) == 0U)
         return false;
-    __atomic_fetch_or(&l->irr[vec >> 5], 1U << (vec & 31), __ATOMIC_RELEASE);
+    /* TMR before IRR: the EOI that ends this vector must see it. */
+    if (level)
+        __atomic_fetch_or(&l->tmr[vec >> 5], bit, __ATOMIC_RELAXED);
+    else
+        __atomic_fetch_and(&l->tmr[vec >> 5], ~bit, __ATOMIC_RELAXED);
+    __atomic_fetch_or(&l->irr[vec >> 5], bit, __ATOMIC_RELEASE);
     return true;
 }
+
+bool vlapic_accept(struct x86_vlapic *l, u32 vec) { return accept(l, vec, false); }
+bool vlapic_accept_level(struct x86_vlapic *l, u32 vec) { return accept(l, vec, true); }
 
 int vlapic_pending(const struct x86_vlapic *l)
 {
@@ -267,7 +282,7 @@ int vlapic_msr(struct x86_vlapic *l, u32 msr, bool wr, u64 *val, u64 now)
     if (off == 0x300U) {
         l->icr_lo = (u32)*val & ICR_BITS;
         l->icr_hi = (u32)(*val >> 32);
-        return 1;
+        return VLAPIC_SENT;
     }
     if (*val >> 32 != 0U)
         return -1;
@@ -288,8 +303,7 @@ int vlapic_msr(struct x86_vlapic *l, u32 msr, bool wr, u64 *val, u64 now)
             return -1;               /* read-only or undefined */
         break;
     }
-    (void)vlapic_write(l, off, 4, (u32)*val, now);
-    return 0;
+    return vlapic_write(l, off, 4, (u32)*val, now);
 }
 
 struct vlapic_ipi vlapic_icr(const struct x86_vlapic *l)

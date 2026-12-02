@@ -320,7 +320,9 @@ sequenceDiagram
 > 片 C：LAPIC 定时器（一次性 / 周期 / TSC-deadline）挂在 vCPU 亲和 pCPU 的 `hv_timer` 队列上，虚拟时钟取 TSC 频率，到期回调置 IRR 并唤醒 HLT
 > 中的 vCPU（ADR-0041 C 修订）。片 B2：x2APIC（`IA32_APIC_BASE` 的 EXTD、MSR 0x800–0x8FF 复用同一寄存器模型）、ICR 按物理 / 逻辑 /
 > 简写目标给同一 VM 的 vCPU 发固定 IPI（`send_ipi`：BLOCKED 且可唤醒才唤醒、RUNNING 才 kick；`do_hlt` 在 BLOCK 后再查）。INIT / SIPI
-> （AP 启动）归 HV-054，在那之前 vCPU1 不会离开 OFF，跨 vCPU 路径不可达。vIOAPIC 是片 D。
+> （AP 启动）归 HV-054，在那之前 vCPU1 不会离开 OFF，跨 vCPU 路径不可达。片 D：每 VM 一个 vIOAPIC（`arch/x86/common/vioapic.c`，
+> 82093AA 版本 0x11、24 引脚，挂 VM 的 MMIO 总线 `0xFEC00000`）实现 ADR-0033 的 `vm_arch_virq_route` / `vcpu_arch_virq_raise`：RTE 变成
+> 与 IPI 同一种消息走 `deliver_ipi`；电平线靠 vLAPIC 的 TMR 与 EOI 广播回 `virq_eoi`。vUART 的线 4 由此可认领。
 >
 > **当前接口**：`vgic_inject_sw/hw/spi/sgi` 都是 ARM 内部实现，LR0/1/2 分配不跨
 > arch 边界。vuart 只请求 `vcpu_arch_inject_irq(target, irq)`；当前 arm64 只实现

@@ -8,3 +8,4 @@ uart0 got x
 !SVM exit 0x
 ![vm0]
 !(x1=0xf1)
+!BUG:
