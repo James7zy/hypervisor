@@ -18,6 +18,9 @@
 #ifdef CONFIG_X86_MMIO_TESTDEV
 #include "mmio_testdev.h"
 #endif
+#ifdef CONFIG_X86_PT_TEST
+#include "pt_dma_test.h"
+#endif
 
 _Static_assert(X86_BOOT_GSI_MAX == VIOAPIC_PINS, "the DSDT's GSIs are the vIOAPIC's pins");
 
@@ -134,5 +137,8 @@ void vm_arch_devices_init(void)
             printk("[hv] BUG: VM%u: no room for the I/O APIC or the reset / sleep ports\n", (unsigned)i);
 #ifdef CONFIG_X86_MMIO_TESTDEV
     x86_mmio_testdev_init();                            /* test-only (HV-053) */
+#endif
+#ifdef CONFIG_X86_PT_TEST
+    x86_pt_dma_test();                                  /* test-only (HV-028/AMD) */
 #endif
 }
