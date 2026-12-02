@@ -1,0 +1,50 @@
+/* SPDX-License-Identifier: BSD-3-Clause */
+/*
+ * x86 Linux boot builder (HV-054 L1): lays out, in a VM's RAM, what the
+ * 32-bit boot protocol (Documentation/arch/x86/boot.rst) needs -- the
+ * protected-mode kernel at 16 MB, boot_params with e820 and the command
+ * line, and HW-reduced ACPI tables (RSDP, XSDT, FADT, MADT, DSDT). The
+ * x86 counterpart of the arm64 guest DTB. Pure: it writes through a host
+ * pointer to the VM's GPA 0, so the host tests run it on a buffer.
+ */
+#ifndef HV_X86_BOOT_H
+#define HV_X86_BOOT_H
+
+#include <types.h>
+
+#define X86_BOOT_KERNEL_GPA  0x01000000ULL   /* code32_start: the usual pref_address */
+#define X86_BOOT_PARAMS_GPA  0x00010000ULL   /* boot_params (RSI) */
+#define X86_BOOT_CMDLINE_GPA 0x00020000ULL
+#define X86_BOOT_ACPI_GPA    0x000E0000ULL   /* RSDP first: Linux scans here */
+#define X86_BOOT_CMDLINE_MAX 2048U
+#define X86_BOOT_MAX_CPUS    23U             /* the MADT's 0x100-byte slot */
+/* Where QEMU's loader stages the images in a Linux VM's RAM (the run
+ * scripts add the VM's ram_pa); the initrd area is zero past the file,
+ * which Linux's initramfs unpacker skips. */
+#define X86_BOOT_BZIMAGE_GPA 0x04000000ULL   /* 64 MB */
+#define X86_BOOT_INITRD_GPA  0x08000000ULL   /* 128 MB */
+/* shortcut: a fixed 32 MB window -- a larger initramfs is cut short;
+ * pass the real size when the loader can (L3's gate or a device model). */
+#define X86_BOOT_INITRD_MAX  0x02000000ULL   /* 32 MB */
+
+struct x86_boot_cfg {
+    u64 ram_size;          /* RAM is GPA [0, ram_size) */
+    u64 bzimage_gpa;       /* where the loader put the whole bzImage */
+    u64 initrd_gpa;        /* initramfs, used in place ... */
+    u64 initrd_size;       /* ... this many bytes (zero padding is fine) */
+    u32 ncpus;             /* MADT local APICs, IDs 0..ncpus-1 (1..X86_BOOT_MAX_CPUS) */
+    u64 tsc_khz;           /* appended as tsc_early_khz= */
+    const char *cmdline;
+};
+
+/* 0, or negative with nothing written: -1 not a bzImage this loader can
+ * place (protocol below 2.12, loads low, or neither relocatable nor built
+ * for X86_BOOT_KERNEL_GPA), -2 does not fit (image, decompression area or
+ * initrd past RAM, the decompression area over the initrd, the staged
+ * image under the kernel's copy, or ncpus out of range), -3 command line
+ * too long. The caller (svm.c) adds -4: the VM's layout is not this one.
+ * Every value read from the image is bounded, so a guest-written image
+ * (a destroyed and re-created VM) only spoils its own boot. */
+int x86_boot_build(u8 *ram, const struct x86_boot_cfg *c);
+
+#endif
