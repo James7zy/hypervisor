@@ -118,6 +118,20 @@ flowchart LR
 - **已知缺口**：只有一次性定时器（规则 2）；只能给本 pCPU 加定时器（摘下可以跨 pCPU，规则 3）；有序链表的 O(n)（规则 3）；
   pCPU 不下线、亲和静态的前提（规则 3）。
 
+> **Amended 2026-12-02（HV-050 片①，[H-256](https://linear.app/jamestam/issue/H-256)）：实现时的四处偏离。**
+> 1. `hv_timer_expire(pcpu)` 带参数：通用层不查本 pCPU，host-test 直接测；调用方传自己的。
+> 2. `hv_timer_add` 在 t 成为新队首**或原来就是队首**时都编程（规则 3 只写“成为队首”）：队首被改晚也不留一次早到的中断。
+>    不变式：编程值从不晚于真实队首；`del` 不编程只会多一次早到的中断。
+> 3. CNTHP 处理顺序改为先唤醒背景 vCPU、再 `hv_timer_expire`（编程一次）、再消费时间片标志（规则 5 写的是先 expire）：
+>    唯一一次编程发生在两件事都做完之后，扫描看不到刚唤醒的。
+> 4. 片①里 `vm.c` 在 load / resume 后仍直接调 `el2_timer_rearm`（规则 1 说 `cpu_arch_timer_program` 是唯一写者、只由队列调用）：
+>    它读的是队列记下的队首，到片②删扫描时一并收拢。x86 还没有原语（XL-019 交给本票的 x86 实现顺延到 HV-042/AMD）：
+>    `hv_timer.o` 照常进通用对象表，`stub/hooks.c` 给 `cpu_arch_now` / `cpu_arch_timer_program` 空实现；x86 的
+>    `cpu_arch_timer_tick_arm` 仍直接编程 LAPIC，时间片挪进 `sched.c`、删掉这个钩子随 HV-042/AMD。
+>
+> `hv_timer.h` 写明了片② 要依赖的两条：`del` 不等正在跑的回调，与属主 pCPU 上的 `add` 竞争时定时器最后是武装的（远端调用方先让
+> 属主停下，reset / destroy 都在 quiesce 之后）；回调重新加自己要用晚于 `now` 的截止时间，否则同一次 expire 里再跑一次。
+
 ## 分片与估计
 
 本票：ADR，约半天（已在时间盒内）。ARM 迁移：片① 约 1 天、片② 约 1 天（另开票）。AMD / Intel 的使用随各自批次。
