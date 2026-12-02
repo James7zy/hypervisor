@@ -390,11 +390,12 @@ $(BUILD_DIR)/host/host_test: $(HOST_TEST_SRCS) tests/host/host_test.h \
 	    -DCONFIG_NR_VMS=2 -o $@ $(HOST_TEST_SRCS)
 
 HOST_SCHED_SRCS := tests/host/sched_test.c hypervisor/common/vm/vm.c \
-    hypervisor/common/sched/sched.c hypervisor/common/io/io_req.c \
+    hypervisor/common/sched/sched.c hypervisor/common/timer/hv_timer.c hypervisor/common/io/io_req.c \
     hypervisor/common/sched/sched_q.c hypervisor/common/vm/vcpu_state.c \
     hypervisor/common/vm/vm_lifecycle.c
 
 $(BUILD_DIR)/host/sched_test: $(HOST_SCHED_SRCS) tests/host/host_test.h \
+    hypervisor/include/hv_timer.h \
     hypervisor/include/cpu.h hypervisor/include/percpu.h \
     hypervisor/include/printk.h hypervisor/include/sched_q.h \
     hypervisor/include/spinlock.h hypervisor/include/types.h \
@@ -410,13 +411,14 @@ $(BUILD_DIR)/host/sched_test: $(HOST_SCHED_SRCS) tests/host/host_test.h \
 # HV-004 production-path pause confirmation regression.
 # Link the actual VM query helpers; discard only unused boot/arch dependencies.
 HOST_PAUSE_CONFIRMATION_SRCS := tests/host/pause_confirmation_test.c \
-    hypervisor/common/sched/sched.c hypervisor/common/sched/sched_q.c \
+    hypervisor/common/sched/sched.c hypervisor/common/timer/hv_timer.c hypervisor/common/sched/sched_q.c \
     hypervisor/common/vm/vcpu_state.c hypervisor/common/vm/vm.c \
     hypervisor/common/hypercall/hypercall.c hypervisor/common/io/io_req.c \
     hypervisor/common/irq/irq_owner.c hypervisor/common/irq/virq.c \
     hypervisor/common/irq/ptdev.c hypervisor/common/vm/vm_lifecycle.c
 
 $(BUILD_DIR)/host/pause_confirmation_test: $(HOST_PAUSE_CONFIRMATION_SRCS) \
+    hypervisor/include/hv_timer.h \
     tests/host/host_test.h tests/host/pause_interleave.h \
     hypervisor/include/vm.h hypervisor/include/sched.h \
     hypervisor/include/hypercall.h hypervisor/include/vcpu_state.h \

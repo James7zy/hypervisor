@@ -2,6 +2,7 @@
 /* The real generic loop, with x86's existing host-safe layout/lock hooks. */
 #include <setjmp.h>
 #include <sched.h>
+#include <hv_timer.h>
 #include <cpu.h>
 #include <vm_config.h>
 #include "host_test.h"
@@ -29,7 +30,12 @@ void cpu_arch_irq_enable(void) {}
 void cpu_arch_irq_disable(void) {}
 static int kick_count;
 void cpu_arch_kick(u32 cpu) { (void)cpu; kick_count++; }
-void cpu_arch_timer_tick_arm(void) { tick_arm_count++; }
+/* The quantum is an hv_timer: with it the only timer, every re-arm
+ * programs (HV-050), so programming counts the re-arms. */
+static u64 stub_now;
+u64 cpu_arch_now(void) { return stub_now; }
+u64 cpu_arch_timer_freq(void) { return 1000; }
+void cpu_arch_timer_program(u64 dl) { (void)dl; tick_arm_count++; }
 void cpu_arch_idle(void)
 {
     TEST_ASSERT(0);  /* A must not be stranded. */

@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
 #include <sched.h>
-#include <cpu.h>            /* cpu_arch_idle, cpu_arch_timer_tick_arm */
+#include <cpu.h>            /* cpu_arch_idle, cpu_arch_now, cpu_arch_timer_freq */
+#include <hv_timer.h>
 #include <vm_config.h>   /* vcpu_pcpu[] affinity */
 #include <sched_q.h>
 #include <percpu.h>
@@ -24,6 +25,42 @@ bool sched_preempt_take(void)
 {
     return __atomic_exchange_n(&preempt_req[current_vcpu_id()], 0u,
                                __ATOMIC_ACQ_REL) != 0u;
+}
+
+/* Per-pCPU quantum (ADR-0041 rule 5): an hv_timer whose callback only
+ * flags it; the timer interrupt consumes the flag (sched_slice_take). */
+static bool slice_due[NR_CPUS];
+static void slice_fire(struct hv_timer *t);
+/* Initialized statically, not in sched_init: re-initializing a queued
+ * timer would corrupt its queue (host tests re-run sched_init). */
+static struct hv_timer slice[NR_CPUS] = {
+    [0 ... NR_CPUS - 1] = { .fn = slice_fire, .pcpu = HV_TIMER_IDLE },
+};
+
+static void slice_fire(struct hv_timer *t)
+{
+    slice_due[t - slice] = true;
+}
+
+bool sched_slice_take(void)
+{
+    u32 me = current_vcpu_id();
+    bool due = slice_due[me];
+
+    slice_due[me] = false;
+    return due;
+}
+
+/* Re-arming also takes back a quantum still queued (a vCPU that yielded
+ * before it ran out). */
+static void slice_arm(u32 me)
+{
+    u64 freq = cpu_arch_timer_freq();
+
+    if (freq == 0)
+        return;   /* no readable timebase: run unpreempted */
+    /* freq <= a few GHz: freq * 10 cannot overflow. */
+    hv_timer_add(&slice[me], me, cpu_arch_now() + freq * SCHED_QUANTUM_MS / 1000u);
 }
 
 void sched_init(void)
@@ -307,7 +344,7 @@ void sched_loop(u32 pcpu)
                 prev = NULL;
             continue;
         }
-        cpu_arch_timer_tick_arm();
+        slice_arm(pcpu);
         vcpu_arch_run(v);
     }
 }

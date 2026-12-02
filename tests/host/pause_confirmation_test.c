@@ -2,6 +2,7 @@
 /* T1 behavioral regression: real sched/vm/hypercall, only hardware replaced. */
 #include <setjmp.h>
 #include <sched.h>
+#include <hv_timer.h>
 #include <cpu.h>
 #include <hypercall.h>
 #include <vm_config.h>
@@ -74,7 +75,10 @@ void cpu_arch_irq_disable(void)
     TEST_ASSERT(!irq_masked && x86_this_percpu->idle_window);
     irq_masked = true;
 }
-void cpu_arch_timer_tick_arm(void) {}
+static u64 stub_now;
+u64 cpu_arch_now(void) { return stub_now; }
+u64 cpu_arch_timer_freq(void) { return 1000; }
+void cpu_arch_timer_program(u64 dl) { (void)dl; }
 void cpu_arch_kick(u32 pcpu)
 {
     kicks[pcpu]++;
