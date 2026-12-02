@@ -136,4 +136,31 @@ static void x86_pt_dma_test(void)
     *outside = save[2];
 }
 
+/* HV-019/AMD: VM1's edu INTx (host GSI 20 -> its pin 16) is routed to
+ * the host I/O APIC unmasked; released, the host pin is masked; then it is
+ * bound again for the guest (pt1). Last, the arrival path itself (q35's
+ * GSI base is 0) must leave the pin masked: the guest's line is then high
+ * and active, and pt1 unmasking its RTE goes through virq_eoi, which
+ * unmasks the pin again -- so pt1's two interrupts prove that path too.
+ * ioapic.h, ptdev.h and x86.h come with vm_x86.c, as pci.h does. */
+static void x86_pt_irq_test(void)
+{
+    const struct x86_pt_dev *d = &vm_configs[1].arch.pt[0];
+    bool on, rel, again, arrival;
+
+    if (vm[1].lc == VM_LC_EMPTY || d->host_gsi == 0U) {
+        printk("[hv] pt-irq: VM1 has no INTx, skipped\n");
+        return;
+    }
+    on = !x86_ioapic_masked(d->host_gsi);
+    rel = ptdev_release(&vm[1], d->host_gsi) == 0 && x86_ioapic_masked(d->host_gsi);
+    again = ptdev_assign(&vm[1], d->host_gsi, d->gsi, true) == 0 &&
+            !x86_ioapic_masked(d->host_gsi);
+    x86_irq(X86_VEC_GSI + d->host_gsi);         /* no LAPIC ISR bit: its EOI is ignored */
+    arrival = x86_ioapic_masked(d->host_gsi);
+    printk("[hv] pt-irq: GSI %u -> VM1 pin %u %s; released: %s; bound again: %s; arrival: %s\n",
+           (unsigned)d->host_gsi, (unsigned)d->gsi, on ? "unmasked" : "MASKED",
+           rel ? "masked" : "FAILED", again ? "ok" : "FAILED", arrival ? "masked" : "UNMASKED");
+}
+
 #endif /* X86_PT_DMA_TEST_H */

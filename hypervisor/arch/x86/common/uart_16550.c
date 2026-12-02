@@ -68,12 +68,13 @@ int uart_getc(void)
 }
 
 /*
- * COM1's interrupt is not routed (no physical IOAPIC setup): a timer on
+ * COM1's interrupt is not routed (ioapic.c routes only level, active-low
+ * PCI lines): a timer on
  * this pCPU (0) drains it every 10 ms instead, whether or not the pCPU has
  * a vCPU to run -- a tick-based poll left input waiting while pCPU0 idled.
  * shortcut: a 16-byte FIFO polled at 100 Hz overruns above ~1600 bytes/s
- * on real hardware (a paste at 115200 baud); route IRQ 4 through the
- * physical IOAPIC with AMD-Passthrough, which programs physical lines.
+ * on real hardware (a paste at 115200 baud); give ioapic.c an edge,
+ * active-high route and a handler of its own for IRQ 4 when that matters.
  */
 static struct hv_timer rx_poll;
 

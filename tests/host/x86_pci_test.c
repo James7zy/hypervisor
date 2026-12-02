@@ -51,31 +51,31 @@ static void test_pt_check(void)
 {
     reset();
     TEST_ASSERT(check(0) == 0 && check(1) == 0);            /* empty tables */
-    cfg[1].arch.pt[0] = (struct x86_pt_dev){ EDU, 16 };
-    cfg[1].arch.pt[1] = (struct x86_pt_dev){ NIC, 17 };
+    cfg[1].arch.pt[0] = (struct x86_pt_dev){ EDU, 16, 0 };
+    cfg[1].arch.pt[1] = (struct x86_pt_dev){ NIC, 17, 0 };
     TEST_ASSERT(check(1) == 0);
     /* An io BAR is not in the guest's memory space, whatever its number. */
     cfg[1].mem_base = 0xC000U;
     TEST_ASSERT(check(1) == 0);
 
     reset();
-    cfg[1].arch.pt[0] = (struct x86_pt_dev){ PCI_BDF(0, 5, 0), 16 };
+    cfg[1].arch.pt[0] = (struct x86_pt_dev){ PCI_BDF(0, 5, 0), 16, 0 };
     TEST_ASSERT(check(1) == PCI_PT_ENODEV);
 
     /* Twice: in two VMs (each one is refused), or twice in one VM. */
     reset();
-    cfg[0].arch.pt[0] = (struct x86_pt_dev){ EDU, 16 };
-    cfg[1].arch.pt[1] = (struct x86_pt_dev){ EDU, 16 };
+    cfg[0].arch.pt[0] = (struct x86_pt_dev){ EDU, 16, 0 };
+    cfg[1].arch.pt[1] = (struct x86_pt_dev){ EDU, 16, 0 };
     TEST_ASSERT(check(0) == PCI_PT_ETAKEN && check(1) == PCI_PT_ETAKEN);
     reset();
-    cfg[1].arch.pt[0] = (struct x86_pt_dev){ EDU, 16 };
-    cfg[1].arch.pt[1] = (struct x86_pt_dev){ EDU, 17 };
+    cfg[1].arch.pt[0] = (struct x86_pt_dev){ EDU, 16, 0 };
+    cfg[1].arch.pt[1] = (struct x86_pt_dev){ EDU, 17, 0 };
     TEST_ASSERT(check(1) == PCI_PT_ETAKEN);
 
     /* A BAR over the VM's RAM, or over one of its device windows; the
      * edges just touching are fine. */
     reset();
-    cfg[1].arch.pt[0] = (struct x86_pt_dev){ EDU, 16 };
+    cfg[1].arch.pt[0] = (struct x86_pt_dev){ EDU, 16, 0 };
     cfg[1].mem_base = 0xFEAFF000U;
     TEST_ASSERT(check(1) == PCI_PT_EOVERLAP);
     cfg[1].mem_base = 0xFE800000U;                           /* ends at the BAR */
@@ -95,7 +95,7 @@ static void test_pt_check(void)
                                                         { 0, 0, false } } } };
 
         reset();
-        cfg[1].arch.pt[0] = (struct x86_pt_dev){ EDU, 16 };
+        cfg[1].arch.pt[0] = (struct x86_pt_dev){ EDU, 16, 0 };
         TEST_ASSERT(pci_pt_check(cfg, 2, 1, d, 1) == PCI_PT_EUNSET);
         d[0].bar[0].base = 0xFEA00000U;
         TEST_ASSERT(pci_pt_check(cfg, 2, 1, d, 1) == 0);
@@ -118,7 +118,7 @@ static void test_pt_check(void)
         cfg[0].load_order = VM_LOAD_POST_LAUNCHED;              /* not its RAM */
         TEST_ASSERT(pci_pt_check(cfg, 2, 1, d, 1) == 0);
         reset();
-        cfg[1].arch.pt[0] = (struct x86_pt_dev){ EDU, 16 };
+        cfg[1].arch.pt[0] = (struct x86_pt_dev){ EDU, 16, 0 };
         {
             struct pci_pdev two[2] = { d[0], { .bdf = NIC,
                 .bar = { { 0xFEAFF000U, 0x1000U, false, false } } } };
@@ -136,7 +136,7 @@ static void test_pt_check(void)
     reset();
     cfg[1].load_order = VM_LOAD_POST_LAUNCHED;
     TEST_ASSERT(check(1) == 0);                              /* no table */
-    cfg[1].arch.pt[0] = (struct x86_pt_dev){ EDU, 16 };
+    cfg[1].arch.pt[0] = (struct x86_pt_dev){ EDU, 16, 0 };
     TEST_ASSERT(check(1) == PCI_PT_ELATE);
 }
 

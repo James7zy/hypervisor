@@ -19,6 +19,9 @@
 struct x86_pt_dev {
     u16 bdf;
     u8  gsi;                 /* the guest's vIOAPIC pin for its INTx */
+    u8  host_gsi;            /* its INTx at the host I/O APIC (the board's
+                              * routing); 0: not passed through (GSI 0 is
+                              * the timer, never a PCI INTx) */
 };
 
 struct vm_config_arch {
