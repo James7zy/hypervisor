@@ -106,11 +106,16 @@ else ifeq ($(HV_GUEST),svm_x86)
 # HV-053: svm_xvm2 plus the x86 MMIO test device (make test-x86 only).
 CFLAGS += -DCONFIG_GUEST_SVM=1 -DCONFIG_NR_VMS=2 -DCONFIG_SVM_XVM2=1 -DCONFIG_X86_MMIO_TESTDEV=1
 CFLAGS += -Itests/x86
+else ifeq ($(HV_GUEST),svm_x86_pt)
+# XL-022: svm_x86 plus VM1's passthrough table (QEMU q35 with an edu device).
+CFLAGS += -DCONFIG_GUEST_SVM=1 -DCONFIG_NR_VMS=2 -DCONFIG_SVM_XVM2=1 -DCONFIG_X86_MMIO_TESTDEV=1
+CFLAGS += -DCONFIG_X86_PT_TEST=1
+CFLAGS += -Itests/x86
 else ifeq ($(HV_GUEST),linux)
 # ADR-0038: VM2 is post-launched (the device model creates it).
 CFLAGS += -DCONFIG_NR_VMS=3
 else
-$(error HV_GUEST must be 'linux', 'svm', 'svm_dual', 'svm_ctxsw', 'svm_xvm', 'svm_xvm2', 'svm_s2perm', 'svm_serror', 'svm_ptdev' or 'svm_x86')
+$(error HV_GUEST must be 'linux', 'svm', 'svm_dual', 'svm_ctxsw', 'svm_xvm', 'svm_xvm2', 'svm_s2perm', 'svm_serror', 'svm_ptdev', 'svm_x86' or 'svm_x86_pt')
 endif
 
 ASFLAGS := -g

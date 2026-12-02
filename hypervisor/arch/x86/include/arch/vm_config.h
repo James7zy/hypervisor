@@ -13,9 +13,18 @@
  */
 #include <types.h>
 
+/* XL-022: a host PCI device given to the VM (static VMs only). bdf 0 is
+ * an empty entry: 00:00.0 is the host bridge, never passed through. */
+#define X86_PT_MAX 2U
+struct x86_pt_dev {
+    u16 bdf;
+    u8  gsi;                 /* the guest's vIOAPIC pin for its INTx */
+};
+
 struct vm_config_arch {
     u16       vmid;          /* AMD: ASID */
     uintptr_t bootinfo_ipa;  /* AMD: boot parameters page */
+    struct x86_pt_dev pt[X86_PT_MAX];
 };
 
 #endif /* HV_ARCH_VM_CONFIG_H */

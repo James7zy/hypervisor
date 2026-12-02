@@ -67,6 +67,9 @@ const struct vm_config vm_configs[NR_VMS] = {
              * (tests/svm/cases/xvm2.c). */
             .vcpu_pcpu = {0, 1},
             .dev_win = { { BOARD_VIRTIO_MMIO_BASE + 0x1000, 0x1000 } },
+#ifdef BOARD_SVM2_PT
+            .arch.pt = BOARD_SVM2_PT,       /* XL-022: x86 passthrough profile */
+#endif
 #elif defined(CONFIG_SVM_XVM)
             /* Cross-VM isolation profile (M11 C T5): VM1 vCPU1 shares
              * pCPU0 with VM0 vCPU0 (tests/svm/cases/xvm.c). */

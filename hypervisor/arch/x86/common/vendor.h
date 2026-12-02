@@ -85,8 +85,9 @@ bool x86_irq_wakeable(struct vcpu *v);
 void x86_vcpu_reset(struct vcpu *v, const struct vm_config *cfg);
 void x86_vcpu_destroy(struct vcpu *v);
 
-/* vm_x86.c: lay out a static Linux VM's boot; vm_arch_create calls it after
- * its config checks, before building the stage-2 tables. */
+/* vm_x86.c: check the VM's PCI passthrough table and lay out a static
+ * Linux VM's boot; vm_arch_create calls it after its config checks, before
+ * building the stage-2 tables. */
 int x86_vm_boot_prepare(struct vm *m);
 
 /* FXSAVE image: x87 / SSE state across the vCPU's runs. */
