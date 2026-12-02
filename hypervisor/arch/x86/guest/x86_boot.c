@@ -118,7 +118,9 @@ static const u8 s5_aml[] = {
  *                        NonCacheable, ReadWrite, 0x00000000, 0xC0000000,
  *                        0xFEBFFFFF, 0x00000000, 0x3EC00000) }) } }
  * The window's minimum, maximum and length (u32s at PCI_AML_MIN / _MAX /
- * _LEN) are the VM's. No _PRT: that is the interrupt routing's (DM-005/AMD).
+ * _LEN) are the VM's. The Device ends the template: prt() appends its
+ * _PRT there and both package lengths (2-byte, at PCI_AML_SCOPE_LEN and
+ * PCI_AML_DEV_LEN) grow by PRT_LEN.
  */
 static const u8 pci_aml[] = {
     0x10, 0x41, 0x06, 0x5F, 0x53, 0x42, 0x5F, 0x5B, 0x82, 0x49, 0x05, 0x50, 0x43,
@@ -133,6 +135,42 @@ static const u8 pci_aml[] = {
 #define PCI_AML_MIN 80U
 #define PCI_AML_MAX 84U
 #define PCI_AML_LEN 92U
+#define PCI_AML_SCOPE_LEN 1U
+#define PCI_AML_DEV_LEN   9U
+
+/* DM-005/AMD: Name (_PRT, Package () { Package () { slot << 16 | 0xFFFF,
+ * pin, Zero, GSI }, ... }), every slot and pin, x86_boot_intx_gsi's line.
+ * Longhand AML (a byte prefix even for 0 and 1) keeps each entry 13 bytes. */
+#define PRT_ENTRY 13U
+#define PRT_LEN   (9U + X86_BOOT_PCI_SLOTS * 4U * PRT_ENTRY)
+_Static_assert(sizeof(pci_aml) - PCI_AML_SCOPE_LEN + PRT_LEN <= 4095U &&
+               X86_BOOT_PCI_SLOTS * 4U <= 255U, "a 2-byte PkgLength, a byte NumElements");
+
+/* A 2-byte AML PkgLength: up to 4095. */
+static void pkglen2(u8 *p, u32 len)
+{
+    p[0] = (u8)(0x40U | (len & 0xFU));
+    p[1] = (u8)(len >> 4);
+}
+
+static void prt(u8 *e)
+{
+    e[0] = 0x08;                                      /* NameOp */
+    __builtin_memcpy(e + 1, "_PRT", 4);
+    e[5] = 0x12;                                      /* PackageOp */
+    pkglen2(e + 6, PRT_LEN - 6U);
+    e[8] = (u8)(X86_BOOT_PCI_SLOTS * 4U);
+    e += 9;
+    for (u32 s = 0; s < X86_BOOT_PCI_SLOTS; s++)
+        for (u32 pin = 0; pin < 4U; pin++, e += PRT_ENTRY) {
+            e[0] = 0x12; e[1] = PRT_ENTRY - 1U; e[2] = 4;
+            e[3] = 0x0C;                              /* DWordPrefix */
+            put(e + 4, s << 16 | 0xFFFFU, 4);
+            e[8] = 0x0A; e[9] = (u8)pin;              /* BytePrefix */
+            e[10] = 0x00;                             /* source: Zero, a GSI */
+            e[11] = 0x0A; e[12] = (u8)x86_boot_intx_gsi(s, pin);
+        }
+}
 
 /* RSDP, XSDT, FADT (HW-reduced), MADT, DSDT, at X86_BOOT_ACPI_GPA. */
 static void acpi(u8 *ram, const struct x86_boot_cfg *c)
@@ -200,7 +238,7 @@ static void acpi(u8 *ram, const struct x86_boot_cfg *c)
 
     p = ram + dsdt;
     len = 36 + sizeof(dsdt_aml) + (c->upcall_gsi != 0U ? sizeof(hsm_aml) : 0U) +
-          sizeof(s5_aml) + (c->pci_mmio_size != 0U ? sizeof(pci_aml) : 0U);
+          sizeof(s5_aml) + (c->pci_mmio_size != 0U ? sizeof(pci_aml) + PRT_LEN : 0U);
     hdr(p, "DSDT", len, 2);                           /* zeroes the table: first */
     e = p + 36;
     __builtin_memcpy(e, dsdt_aml, sizeof(dsdt_aml));
@@ -217,6 +255,9 @@ static void acpi(u8 *ram, const struct x86_boot_cfg *c)
         put(e + PCI_AML_MIN, c->pci_mmio_base, 4);
         put(e + PCI_AML_MAX, c->pci_mmio_base + c->pci_mmio_size - 1U, 4);
         put(e + PCI_AML_LEN, c->pci_mmio_size, 4);
+        pkglen2(e + PCI_AML_SCOPE_LEN, sizeof(pci_aml) - PCI_AML_SCOPE_LEN + PRT_LEN);
+        pkglen2(e + PCI_AML_DEV_LEN, sizeof(pci_aml) - PCI_AML_DEV_LEN + PRT_LEN);
+        prt(e + sizeof(pci_aml));
     }
     checksum(p, len, 9);
 }
