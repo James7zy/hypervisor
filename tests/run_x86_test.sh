@@ -1,31 +1,47 @@
 #!/bin/sh
 # SPDX-License-Identifier: BSD-3-Clause
 # Run the x86 hypervisor once on QEMU's TCG (SVM + NPT exposed) and check its
-# console: every line of the expect file must appear (fixed strings), every
-# line starting with "!" must not, and there must be no "EXCEPTION" report.
-# The hypervisor does not exit by itself, so QEMU runs until the timeout; -no-reboot turns a triple fault into an early exit.
+# console against one or more expect files: every line must appear (fixed
+# strings), every line starting with "!" must not, and there must be no
+# "EXCEPTION" report. X86_GUEST_LOADERS="file@addr ..." loads raw guest
+# images (QEMU's loader device). The hypervisor does not exit by itself, so
+# QEMU runs until the timeout; -no-reboot turns a triple fault into an early
+# exit. The CPU model drops the hypervisor bit and adds XSAVE, so the
+# guest can tell the hypervisor's CPUID edits from QEMU's defaults.
 set -u
-img=${1:?usage: run_x86_test.sh <elf32 image> <expect file>}
-expect=${2:?usage: run_x86_test.sh <elf32 image> <expect file>}
+usage="usage: run_x86_test.sh <elf32 image> <expect file>..."
+img=${1:?$usage}
+shift
+[ $# -ge 1 ] || { echo "$usage"; exit 1; }
 secs=${X86_TEST_SECS:-10}
 [ -f "$img" ] || { echo "x86 test: no image: $img"; exit 1; }
-[ -s "$expect" ] || { echo "x86 test: no expectations: $expect"; exit 1; }
-out=$(timeout "$secs" qemu-system-x86_64 -accel tcg -cpu qemu64,+svm,+npt -m 2G -smp 4 \
-    -nodefaults -no-reboot -display none -serial stdio -kernel "$img" 2>&1)
+for expect in "$@"; do
+    [ -s "$expect" ] || { echo "x86 test: no expectations: $expect"; exit 1; }
+done
+loaders=
+for l in ${X86_GUEST_LOADERS:-}; do
+    [ -f "${l%@*}" ] || { echo "x86 test: no guest image: ${l%@*}"; exit 1; }
+    loaders="$loaders -device loader,file=${l%@*},addr=${l#*@},force-raw=on"
+done
+out=$(timeout "$secs" qemu-system-x86_64 -accel tcg -cpu qemu64,+svm,+npt,-hypervisor,+xsave -m 2G -smp 4 \
+    -nodefaults -no-reboot -display none -serial stdio $loaders -kernel "$img" 2>&1)
 printf '%s\n' "$out"
-fail=0
-while IFS= read -r want; do
-    [ -n "$want" ] || continue
-    case $want in
-    '!'*)
-        bad=${want#!}
-        printf '%s\n' "$out" | grep -qF -- "$bad" && { echo "x86 test: present: $bad"; fail=1; } ;;
-    *)
-        printf '%s\n' "$out" | grep -qF -- "$want" || { echo "x86 test: missing: $want"; fail=1; } ;;
-    esac
-done < "$expect"
+rc=0
 if printf '%s\n' "$out" | grep -q 'EXCEPTION'; then
-    echo "x86 test: unexpected exception"; fail=1
+    echo "x86 test: unexpected exception"; rc=1
 fi
-[ "$fail" -eq 0 ] && echo "x86 test: PASS $(basename "$expect")" || echo "x86 test: FAIL $(basename "$expect")"
-exit "$fail"
+for expect in "$@"; do
+    fail=0
+    while IFS= read -r want; do
+        [ -n "$want" ] || continue
+        case $want in
+        '!'*)
+            bad=${want#!}
+            printf '%s\n' "$out" | grep -qF -- "$bad" && { echo "x86 test: present: $bad"; fail=1; } ;;
+        *)
+            printf '%s\n' "$out" | grep -qF -- "$want" || { echo "x86 test: missing: $want"; fail=1; } ;;
+        esac
+    done < "$expect"
+    [ "$fail" -eq 0 ] && echo "x86 test: PASS $(basename "$expect")" || { echo "x86 test: FAIL $(basename "$expect")"; rc=1; }
+done
+exit "$rc"

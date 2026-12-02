@@ -1,0 +1,10 @@
+x86: SVM on: NPT
+SVM: launching VMID=1 entry=0x1000000
+SVM: launching VMID=2 entry=0x1000000
+[hv] SVM HVC: done VM0 (x1=0x1)
+[hv] SVM HVC: done VM1 (x1=0x1)
+[hv] SVM HVC: done VM0 (x1=0x3)
+[hv] SVM HVC: done VM1 (x1=0x3)
+!vCPU parked
+!power-on failed
+!(x1=0xbad)
