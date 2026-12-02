@@ -318,7 +318,9 @@ sequenceDiagram
 > **HV-042/AMD 片 B1（2026-12-02）**：AMD 侧的 vLAPIC 寄存器模型在 `arch/x86/common/vlapic.c`（xAPIC 页，固定 `0xFEE00000`，NPF 经 HV-053
 > 的解码分流过来）；注入只用 `EVENTINJ`，guest 不能接收时用 `V_IRQ` + VINTR 拦截当中断窗口（ADR-0033 B1 修订）。目前只有自 IPI；
 > 片 C：LAPIC 定时器（一次性 / 周期 / TSC-deadline）挂在 vCPU 亲和 pCPU 的 `hv_timer` 队列上，虚拟时钟取 TSC 频率，到期回调置 IRR 并唤醒 HLT
-> 中的 vCPU（ADR-0041 C 修订）。别的 vCPU 的 IPI、x2APIC 与 vIOAPIC 是片 B2 / D。
+> 中的 vCPU（ADR-0041 C 修订）。片 B2：x2APIC（`IA32_APIC_BASE` 的 EXTD、MSR 0x800–0x8FF 复用同一寄存器模型）、ICR 按物理 / 逻辑 /
+> 简写目标给同一 VM 的 vCPU 发固定 IPI（`send_ipi`：BLOCKED 且可唤醒才唤醒、RUNNING 才 kick；`do_hlt` 在 BLOCK 后再查）。INIT / SIPI
+> （AP 启动）归 HV-054，在那之前 vCPU1 不会离开 OFF，跨 vCPU 路径不可达。vIOAPIC 是片 D。
 >
 > **当前接口**：`vgic_inject_sw/hw/spi/sgi` 都是 ARM 内部实现，LR0/1/2 分配不跨
 > arch 边界。vuart 只请求 `vcpu_arch_inject_irq(target, irq)`；当前 arm64 只实现
