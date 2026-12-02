@@ -463,6 +463,19 @@ $(BUILD_DIR)/host/x86_io_fwd_test: $(HOST_X86_IO_FWD_SRCS) tests/host/host_test.
 	$(HOST_CC) $(HOST_TEST_CFLAGS) -Ihypervisor/arch/x86/include \
 	    -DCONFIG_NR_CPUS=1 -DCONFIG_NR_VMS=3 -o $@ $(HOST_X86_IO_FWD_SRCS)
 
+# XL-021: the exits' emulation against a fake (non-SVM) backend.
+HOST_X86_VMEXIT_SRCS := tests/host/x86_vmexit_test.c hypervisor/arch/x86/common/vmexit.c \
+    hypervisor/arch/x86/common/io_fwd.c hypervisor/arch/x86/common/vlapic.c \
+    hypervisor/arch/x86/common/instr_emul.c hypervisor/arch/x86/common/guest_fetch.c \
+    hypervisor/common/io/io_req.c hypervisor/common/vm/vcpu_state.c
+
+$(BUILD_DIR)/host/x86_vmexit_test: $(HOST_X86_VMEXIT_SRCS) tests/host/host_test.h \
+    hypervisor/arch/x86/common/vendor.h hypervisor/arch/x86/common/vintr.h \
+    hypervisor/arch/x86/common/vlapic.h hypervisor/include/vm.h
+	@mkdir -p $(dir $@)
+	$(HOST_CC) $(HOST_TEST_CFLAGS) -Ihypervisor/arch/x86/include \
+	    -DCONFIG_NR_CPUS=1 -DCONFIG_NR_VMS=3 -o $@ $(HOST_X86_VMEXIT_SRCS)
+
 HOST_S2_SRCS := tests/host/s2_test.c hypervisor/arch/arm64/mmu/s2_table.c \
     hypervisor/common/mm/pgpool.c
 
@@ -834,7 +847,7 @@ $(BUILD_DIR)/host/vcpu_stats_test: $(HOST_VCPU_STATS_SRCS) tests/host/host_test.
 
 host-test: $(BUILD_DIR)/host/pause_confirmation_test $(BUILD_DIR)/host/data_abort_test $(BUILD_DIR)/host/host_test $(BUILD_DIR)/host/sched_test $(BUILD_DIR)/host/vcpu_state_race_test $(BUILD_DIR)/host/hypercall_test $(BUILD_DIR)/host/s2_test $(BUILD_DIR)/host/stage2_build_linux_test $(BUILD_DIR)/host/stage2_build_svm_test $(BUILD_DIR)/host/insn_decode_test $(BUILD_DIR)/host/io_req_test $(BUILD_DIR)/host/irq_owner_test $(BUILD_DIR)/host/vcpu_stats_test $(BUILD_DIR)/host/virq_test $(BUILD_DIR)/host/ptdev_test $(BUILD_DIR)/host/dm_test $(BUILD_DIR)/host/mem_test $(BUILD_DIR)/host/virtio_test $(BUILD_DIR)/host/virtio_mmio_test $(BUILD_DIR)/host/vmmapi_test $(BUILD_DIR)/host/virtio_console_test $(BUILD_DIR)/host/pgpool_test $(BUILD_DIR)/host/npt_test $(BUILD_DIR)/host/vm_memmap_test $(BUILD_DIR)/host/vm_lifecycle_test $(BUILD_DIR)/host/guest_fdt_test $(BUILD_DIR)/host/guest-ref-vm2.dtb $(BUILD_DIR)/host/irq_table_test $(BUILD_DIR)/host/acpi_test $(BUILD_DIR)/host/guest-ref-vm1.dtb $(BUILD_DIR)/host/virtio_block_test $(BUILD_DIR)/host/virtio_net_test $(BUILD_DIR)/host/vuart_test $(BUILD_DIR)/host/vuart16550_test $(BUILD_DIR)/host/instr_emul_test $(BUILD_DIR)/host/guest_fetch_test $(BUILD_DIR)/host/hv_timer_test $(BUILD_DIR)/host/lapic_conv_test $(BUILD_DIR)/host/vlapic_test $(BUILD_DIR)/host/vioapic_test $(BUILD_DIR)/host/x86_boot_test $(BUILD_DIR)/host/x86_guest_layout_test $(BUILD_DIR)/host/dm_x86_load_test \
     $(BUILD_DIR)/host/pci_core_test $(BUILD_DIR)/host/pci_conf1_test $(BUILD_DIR)/host/x86_io_fwd_test \
-    $(BUILD_DIR)/host/virtio_pci_test
+    $(BUILD_DIR)/host/virtio_pci_test $(BUILD_DIR)/host/x86_vmexit_test
 	$(BUILD_DIR)/host/pause_confirmation_test
 	$(BUILD_DIR)/host/data_abort_test
 	$(BUILD_DIR)/host/host_test
@@ -881,6 +894,7 @@ host-test: $(BUILD_DIR)/host/pause_confirmation_test $(BUILD_DIR)/host/data_abor
 	$(BUILD_DIR)/host/pci_core_test
 	$(BUILD_DIR)/host/pci_conf1_test
 	$(BUILD_DIR)/host/x86_io_fwd_test
+	$(BUILD_DIR)/host/x86_vmexit_test
 	$(BUILD_DIR)/host/virtio_pci_test
 	$(MAKE) --no-print-directory dm-x86 DM_X86_CC=$(HOST_CC)    # needs static libc; build.sh rebuilds it
 	sh tests/check_svm_output_test.sh
