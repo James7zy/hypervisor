@@ -8,6 +8,7 @@
 #include <io_req.h>
 #include <vuart.h>
 #include <virq.h>
+#include <iommu.h>
 
 void vm_lc_lock(struct vm *m)
 {
@@ -143,6 +144,7 @@ int vm_destroy(struct vm *m)
     if (rc == VM_LC_OK)
         rc = vm_arch_destroy(m);        /* first: on failure nothing changed */
     if (rc == VM_LC_OK) {
+        iommu_vm_release(m);            /* its devices stop reaching its RAM */
         for (u32 i = 0; i < (u32)VCPUS_PER_VM; i++)
             vcpu_arch_destroy(&m->vcpu[i]);
         vcpus_off(m);

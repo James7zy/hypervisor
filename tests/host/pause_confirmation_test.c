@@ -176,6 +176,7 @@ void vm_arch_ptdev_unbind(struct vm *m, u32 phys, u32 virt)
 const struct vm_config vm_configs[NR_VMS];
 int vm_arch_create(struct vm *m) { (void)m; return -1; }
 int vm_arch_destroy(struct vm *m) { (void)m; return VM_LC_ENOSYS; }
+void iommu_vm_release(struct vm *m) { (void)m; }
 void vcpu_arch_destroy(struct vcpu *v) { (void)v; }
 void vuart_reset(struct vm *m) { (void)m; }     /* DM-011 */
 void vcpu_arch_reset(struct vcpu *v, const struct vm_config *cfg) { (void)v; (void)cfg; }
