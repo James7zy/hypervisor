@@ -29,6 +29,28 @@ static void on_signal(int sig)
     stop_requested = 1;     /* and the blocking wait returns EINTR */
 }
 
+/* Where the next device of the VM we boot goes. arm64 (DM-005/ARM): the
+ * lowest free line, which picks the virtio-mmio slot. x86: the next PCI
+ * slot from 1 (0 is the host bridge); its INTx line follows the slot. */
+static int next_where(struct vmctx *ctx, struct virtio_where *w)
+{
+#ifdef GUEST_VIRTIO_BASE
+    uint32_t gsi = 0;
+    int rc = irq_alloc(&ctx->irqs, &gsi);
+
+    if (rc == 0)
+        *w = (struct virtio_where){ .slot = -1, .irq = gsi, .ipa = GUEST_VIRTIO_BASE +
+                                    (gsi - GUEST_VIRTIO_GSI) * GUEST_VIRTIO_STRIDE };
+    return rc;
+#else
+    static int slot;
+
+    (void)ctx;
+    *w = (struct virtio_where){ .slot = ++slot };
+    return 0;
+#endif
+}
+
 static int usage(void)
 {
     fprintf(stderr, "usage: hyper-dm --vmid N [--test-dev] [--vcon] [--hold] [--launch-test]\n"
@@ -103,9 +125,11 @@ int main(int argc, char **argv)
     /* DM-005: the lines our devices may hold, one per virtio-mmio slot. */
     (void)irq_table_init(&ctx.irqs, GUEST_VIRTIO_GSI, GUEST_VIRTIO_SLOTS);
 #else
-    /* x86: no virtio-mmio; virtio-pci is DM-006/AMD's. */
-    if (vcon || vblk != NULL || vnet != NULL) {
-        fprintf(stderr, "dm: vm%ld: no virtio transport on this architecture yet\n", vmid);
+    /* x86: virtio-pci in the VM we boot (DM-006/AMD); no virtio-net yet,
+     * nor devices for a static VM (its tables have no PCI). */
+    if (vnet != NULL || test_dev || (vcon && kernel == NULL)) {
+        fprintf(stderr, "dm: vm%ld: %s not on this architecture yet\n", vmid,
+                vnet != NULL ? "virtio-net" : test_dev ? "--test-dev" : "a static VM's console");
         vm_close(&ctx);
         return 1;
     }
@@ -126,57 +150,42 @@ int main(int argc, char **argv)
     }
 #endif
     if (kernel != NULL) {
-#ifdef GUEST_VIRTIO_BASE
-        if (vcon) {
-            /* DM-005/ARM: the line picks the slot, the slot the window. */
-            uint32_t gsi = 0;
+        /* In this order: console, disk, NIC (arm64: lines 97, 98, 99 and
+         * virtio0-2; x86: PCI slots 1, 2). */
+        struct virtio_where w;
 
-            rc = irq_alloc(&ctx.irqs, &gsi);
-            if (rc != 0) {
+        if (vcon) {
+            rc = next_where(&ctx, &w);
+            if (rc == 0 && (rc = virtio_console_init(&ctx, &w)) != 0)
+                fprintf(stderr, "dm: vm%ld console: %s\n", vmid, strerror(-rc));
+            else if (rc != 0)
                 fprintf(stderr, "dm: vm%ld console: no free line\n", vmid);
-            } else if ((rc = virtio_console_init(&ctx, GUEST_VIRTIO_BASE +
-                                                 (gsi - GUEST_VIRTIO_GSI) * GUEST_VIRTIO_STRIDE,
-                                                 gsi)) != 0) {
-                fprintf(stderr, "dm: vm%ld console on line %u: %s\n", vmid, gsi, strerror(-rc));
-            }
             if (rc != 0) {
                 vm_close(&ctx);
                 return 1;
             }
         }
         if (vblk != NULL) {
-            /* After the console: it keeps slot 0, line 97, virtio0. */
-            uint32_t gsi = 0;
-
-            rc = irq_alloc(&ctx.irqs, &gsi);
-            if (rc != 0) {
+            rc = next_where(&ctx, &w);
+            if (rc == 0 && (rc = virtio_block_init(&ctx, &w, vblk)) != 0)
+                fprintf(stderr, "dm: vm%ld disk %s: %s\n", vmid, vblk, strerror(-rc));
+            else if (rc != 0)
                 fprintf(stderr, "dm: vm%ld disk: no free line\n", vmid);
-            } else if ((rc = virtio_block_init(&ctx, GUEST_VIRTIO_BASE +
-                                               (gsi - GUEST_VIRTIO_GSI) * GUEST_VIRTIO_STRIDE,
-                                               gsi, vblk)) != 0) {
-                fprintf(stderr, "dm: vm%ld disk %s on line %u: %s\n", vmid, vblk, gsi,
-                        strerror(-rc));
-            }
             if (rc != 0) {
                 vm_close(&ctx);
                 return 1;
             }
         }
         if (vnet != NULL) {
-            /* After the console and the disk: slot 2 when both are there. */
-            uint32_t gsi = 0;
             int tap = virtio_net_tap_open(vnet);
 
-            rc = tap < 0 ? tap : irq_alloc(&ctx.irqs, &gsi);
-            if (tap < 0) {
+            rc = tap < 0 ? tap : next_where(&ctx, &w);
+            if (tap < 0)
                 fprintf(stderr, "dm: vm%ld tap %s: %s\n", vmid, vnet, strerror(-tap));
-            } else if (rc != 0) {
+            else if (rc != 0)
                 fprintf(stderr, "dm: vm%ld nic: no free line\n", vmid);
-            } else if ((rc = virtio_net_init(&ctx, GUEST_VIRTIO_BASE +
-                                             (gsi - GUEST_VIRTIO_GSI) * GUEST_VIRTIO_STRIDE,
-                                             gsi, tap)) != 0) {
-                fprintf(stderr, "dm: vm%ld nic on line %u: %s\n", vmid, gsi, strerror(-rc));
-            }
+            else if ((rc = virtio_net_init(&ctx, &w, tap)) != 0)
+                fprintf(stderr, "dm: vm%ld nic: %s\n", vmid, strerror(-rc));
             if (rc != 0) {
                 if (tap >= 0)
                     close(tap);
@@ -184,7 +193,6 @@ int main(int argc, char **argv)
                 return 1;
             }
         }
-#endif
         int devices = vcon || vblk != NULL || vnet != NULL || pci;
         rc = launch_boot(&ctx, kernel, ramdisk, bootargs, devices ? &st : NULL, &stop_requested);
         if (vcon) {
@@ -239,9 +247,14 @@ int main(int argc, char **argv)
     rc = (ver & 0xFFFFU) >= 1 ? vm_setup_memory(&ctx) : -ENODEV;
     if (rc != 0 && rc != -ENODEV)
         fprintf(stderr, "dm: vm%ld guest RAM: %s\n", vmid, strerror(-rc));
-    int setup_failed = (test_dev && testdev_init(&ctx) != 0) ||
-                       (vcon && (irq_reserve(&ctx.irqs, VCON_IRQ) != 0 ||
-                                 virtio_console_init(&ctx, VCON_IPA, VCON_IRQ) != 0));
+    const struct virtio_where vcon_at = { .ipa = VCON_IPA, .irq = VCON_IRQ, .slot = -1 };
+    int setup_failed = 0;
+#ifdef GUEST_VIRTIO_BASE
+    setup_failed = test_dev && testdev_init(&ctx) != 0;
+#endif
+    setup_failed = setup_failed ||
+                   (vcon && (irq_reserve(&ctx.irqs, VCON_IRQ) != 0 ||
+                             virtio_console_init(&ctx, &vcon_at) != 0));
     if (setup_failed) {
         fprintf(stderr, "dm: device registration failed\n");
         stop_requested = 1;     /* dm_run stops the consumer and returns */

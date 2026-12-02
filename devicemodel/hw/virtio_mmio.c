@@ -165,7 +165,7 @@ static int mmio_access(struct vmctx *ctx, int vcpu, int dir, uint64_t addr,
 static struct virtio_mmio_dev *devs[32];
 static unsigned int ndevs;
 
-void virtio_mmio_reset_all(void)
+void virtio_reset_all(void)
 {
     for (unsigned int i = 0; i < ndevs; i++) {
         virtio_set_status(devs[i]->base, 0);    /* the guest's status-0 write */
@@ -196,4 +196,19 @@ int virtio_mmio_init(struct virtio_mmio_dev *t, struct virtio_base *base,
     base->transport_dev = t;
     devs[ndevs++] = t;
     return 0;
+}
+
+/* DM-006/AMD: the arm64 DM's transport behind virtio_attach (virtio.h). */
+int virtio_attach(struct virtio_base *base, uint32_t device_id, const struct virtio_where *w)
+{
+    static struct virtio_mmio_dev pool[32];
+    static unsigned int npool;
+    int rc;
+
+    if (npool == sizeof(pool) / sizeof(pool[0]))
+        return -EINVAL;
+    rc = virtio_mmio_init(&pool[npool], base, device_id, w->ipa, w->irq);
+    if (rc == 0)
+        npool++;
+    return rc;
 }

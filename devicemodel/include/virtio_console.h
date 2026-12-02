@@ -5,12 +5,12 @@
 /* DM-007: a single-port virtio-console whose port echoes: bytes the guest
  * transmits come back as its input. Real pty/socket ports belong to DM-011. */
 #include <stdint.h>
-#include "vmmapi.h"
+#include "virtio.h"
 
 #define VTCON_PENDING 4096U     /* transmitted bytes waiting for receive buffers */
 
-/* Register the console on a virtio-mmio window at `ipa`, line `irq`. */
-int virtio_console_init(struct vmctx *ctx, uint64_t ipa, uint32_t irq);
+/* Register the console on this arch's transport at `w` (virtio_attach). */
+int virtio_console_init(struct vmctx *ctx, const struct virtio_where *w);
 /* Bytes taken from the guest, given back to it, and dropped (no room). */
 void virtio_console_counts(unsigned long long *tx, unsigned long long *rx,
                            unsigned long long *dropped);

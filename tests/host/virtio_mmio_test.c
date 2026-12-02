@@ -223,7 +223,7 @@ int main(void)
     WR(VIRTIO_MMIO_STATUS, 1);
     WR(VIRTIO_MMIO_QUEUE_SEL, 0);
     WR(VIRTIO_MMIO_QUEUE_NUM, 4);
-    virtio_mmio_reset_all();
+    virtio_reset_all();
     TEST_ASSERT(resets == 3 && RD(VIRTIO_MMIO_STATUS) == 0 && dev.vq[0].qsize == 8);
     /* The registry holds 32 devices; the 33rd is refused. */
     static struct virtio_ops small = { .name = "small", .nvq = 1 };

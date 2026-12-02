@@ -15,7 +15,6 @@
 #include <linux/virtio_net.h>
 #include "dm.h"
 #include "virtio.h"
-#include "virtio_mmio.h"
 #include "virtio_net.h"
 
 #define VTNET_RXQ    0
@@ -29,7 +28,6 @@
 static struct vtnet {
     struct virtio_base base;     /* first: the backend's handle */
     struct virtio_vq_info vq[2];
-    struct virtio_mmio_dev mmio;
     int tap;
     uint8_t config[8];           /* mac[6], status (le16) */
     uint8_t frame[VTNET_MAX];
@@ -205,7 +203,7 @@ int virtio_net_tap_open(const char *name)
     return fd;
 }
 
-int virtio_net_init(struct vmctx *ctx, uint64_t ipa, uint32_t irq, int tapfd)
+int virtio_net_init(struct vmctx *ctx, const struct virtio_where *w, int tapfd)
 {
     uint16_t status = VIRTIO_NET_S_LINK_UP;
     int rc;
@@ -222,7 +220,7 @@ int virtio_net_init(struct vmctx *ctx, uint64_t ipa, uint32_t irq, int tapfd)
     net.vq[VTNET_TXQ].qsize = VTNET_RINGSZ;
     rc = dm_add_fd(tapfd, receive, NULL);
     if (rc == 0)
-        rc = virtio_mmio_init(&net.mmio, &net.base, VIRTIO_ID_NET, ipa, irq);
+        rc = virtio_attach(&net.base, VIRTIO_ID_NET, w);
     if (rc != 0)
         net.tap = -1;
     return rc;

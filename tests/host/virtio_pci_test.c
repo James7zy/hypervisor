@@ -1,0 +1,262 @@
+/* SPDX-License-Identifier: BSD-3-Clause */
+/* DM-006/AMD: the virtio-pci modern transport -- identity and capability
+ * chain in configuration space, then the BAR's common / ISR / device /
+ * notify structures driven through the MMIO table as forwarded guest
+ * accesses arrive. Guest memory, the line and INTx routing are faked. */
+#include <errno.h>
+#include <stdio.h>
+#include <linux/virtio_ids.h>
+#include <linux/virtio_pci.h>
+#include "host_test.h"
+#include "mem.h"
+#include "virtio_pci.h"
+
+int tests_run;
+int tests_failed;
+
+#define GMEM 0x4000U
+static _Alignas(4096) uint8_t gmem[GMEM];
+
+void *paddr_guest2host(struct vmctx *ctx, uint64_t gpa, size_t len)
+{
+    (void)ctx;
+    return gpa < GMEM && len <= GMEM - gpa ? gmem + gpa : NULL;
+}
+
+uint32_t pci_intx_gsi(int slot, int pin) { return 16U + (uint32_t)(slot + pin) % 4U; }
+
+static struct { int n; uint32_t gsi, op; } line;
+
+int vm_set_gsi_irq(struct vmctx *ctx, uint32_t gsi, uint32_t op)
+{
+    (void)ctx;
+    line.n++; line.gsi = gsi; line.op = op;
+    return 0;
+}
+
+static int qnotifies, resets, cfgreads, cfg_off, cfg_size;
+
+static struct { struct virtio_base base; struct virtio_vq_info vq[2]; } dev;
+
+static void b_reset(void *d) { resets++; virtio_reset_dev(d); }
+static void b_qnotify(void *d, struct virtio_vq_info *vq)
+{
+    qnotifies++;
+    vq_interrupt(d, vq);            /* as if a chain had completed */
+}
+static int b_cfgread(void *d, int off, int size, uint32_t *v)
+{
+    (void)d;
+    cfgreads++; cfg_off = off; cfg_size = size;
+    *v = 0xAB;
+    return 0;
+}
+
+static struct virtio_ops ops = { .name = "vptest", .nvq = 2, .cfgsize = 8, .reset = b_reset,
+                                 .qnotify = b_qnotify, .cfgread = b_cfgread };
+
+#define SLOT 1
+static uint64_t bar;
+
+static uint32_t cfg(int coff, int bytes)
+{
+    uint32_t v = 0;
+
+    emulate_pci_cfgrw(NULL, 0, 1, 0, SLOT, 0, coff, bytes, &v);
+    return v;
+}
+
+static uint64_t rd(uint64_t off, int size)
+{
+    struct hv_hsm_io_req r = { .dir = HV_HSM_IO_DIR_READ, .addr = bar + off, .size = size };
+
+    TEST_ASSERT(emulate_mem(NULL, &r) == 0);
+    return r.value;
+}
+
+static void wr(uint64_t off, int size, uint64_t v)
+{
+    struct hv_hsm_io_req r = { .dir = HV_HSM_IO_DIR_WRITE, .addr = bar + off, .size = size,
+                               .value = v };
+
+    TEST_ASSERT(emulate_mem(NULL, &r) == 0);
+}
+
+#define C(f) (VIRTIO_PCI_CAP_COMMON + VIRTIO_PCI_COMMON_##f)
+
+/* Linux's virtio_pci_find_capability walk: each type once, in BAR 4. */
+static void config_space(void)
+{
+    int seen = 0, ptr = (int)cfg(PCIR_CAP_PTR, 1);
+    static const uint32_t where[5] = { 0, VIRTIO_PCI_CAP_COMMON, VIRTIO_PCI_CAP_NOTIFY,
+                                       VIRTIO_PCI_CAP_ISR, VIRTIO_PCI_CAP_DEVICE };
+
+    TEST_ASSERT(cfg(PCIR_VENDOR, 4) == (0x1043U << 16 | 0x1AF4U));     /* 0x1040 + console */
+    TEST_ASSERT(cfg(PCIR_REVID, 4) == 0x07800001U);    /* rev 1, communication / other */
+    TEST_ASSERT(cfg(PCIR_SUBVEND_0, 4) == (0x1043U << 16 | 0x1AF4U));
+    TEST_ASSERT(cfg(PCIR_STATUS, 2) & PCIM_STATUS_CAPPRESENT);
+    TEST_ASSERT(cfg(PCIR_INTPIN, 1) == 1 && cfg(PCIR_INTLINE, 1) == 17);
+    for (int n = 0; ptr != 0 && n < 8; n++, ptr = (int)cfg(ptr + 1, 1)) {
+        int type = (int)cfg(ptr + 3, 1);
+
+        TEST_ASSERT(cfg(ptr, 1) == PCIY_VENDOR && (ptr & 3) == 0 && type >= 1 && type <= 4);
+        TEST_ASSERT(cfg(ptr + 4, 1) == VIRTIO_PCI_BAR && cfg(ptr + 8, 4) == where[type] &&
+                    cfg(ptr + 12, 4) == VIRTIO_PCI_CAP_SIZE);
+        TEST_ASSERT(cfg(ptr + 2, 1) == (type == VIRTIO_PCI_CAP_NOTIFY_CFG ? 20U : 16U));
+        if (type == VIRTIO_PCI_CAP_NOTIFY_CFG)
+            TEST_ASSERT(cfg(ptr + 16, 4) == VIRTIO_PCI_NOTIFY_MULT);
+        seen |= 1 << type;
+    }
+    TEST_ASSERT(seen == 0x1E && ptr == 0);
+    /* One 64-bit memory BAR, the first in the window, decoding on. */
+    TEST_ASSERT((cfg(PCIR_BAR(4), 4) & 0xF) == PCIM_BAR_MEM_64);
+    bar = (cfg(PCIR_BAR(4), 4) & ~0xFULL) | (uint64_t)cfg(PCIR_BAR(5), 4) << 32;
+    TEST_ASSERT(bar == 0xC0000000ULL && (cfg(PCIR_COMMAND, 2) & PCIM_CMD_MEMEN));
+}
+
+static void common_cfg(void)
+{
+    const uint64_t v1 = 1ULL << VIRTIO_F_VERSION_1;
+
+    TEST_ASSERT(rd(C(NUMQ), 2) == 2 && rd(C(MSIX), 2) == VIRTIO_MSI_NO_VECTOR);
+    TEST_ASSERT(rd(C(CFGGENERATION), 1) == 0);
+    wr(C(DFSELECT), 4, 0);
+    TEST_ASSERT(rd(C(DF), 4) == 2);
+    wr(C(DFSELECT), 4, 1);
+    TEST_ASSERT(rd(C(DF), 4) == 1 && rd(C(DFSELECT), 4) == 1);
+    wr(C(DFSELECT), 4, 2);
+    TEST_ASSERT(rd(C(DF), 4) == 0);
+    /* A field at the wrong width reads 0 and writes nothing. */
+    TEST_ASSERT(rd(C(NUMQ), 4) == 0);
+    wr(C(STATUS), 4, VIRTIO_CONFIG_S_ACKNOWLEDGE);
+    TEST_ASSERT(rd(C(STATUS), 1) == 0);
+
+    wr(C(STATUS), 1, VIRTIO_CONFIG_S_ACKNOWLEDGE | VIRTIO_CONFIG_S_DRIVER);
+    wr(C(GFSELECT), 4, 0);
+    wr(C(GF), 4, 2);
+    wr(C(GFSELECT), 4, 1);
+    wr(C(GF), 4, 1);
+    TEST_ASSERT(rd(C(GF), 4) == 1);
+    wr(C(STATUS), 1, VIRTIO_CONFIG_S_ACKNOWLEDGE | VIRTIO_CONFIG_S_DRIVER |
+                     VIRTIO_CONFIG_S_FEATURES_OK);
+    TEST_ASSERT((rd(C(STATUS), 1) & VIRTIO_CONFIG_S_FEATURES_OK) && dev.base.negotiated_caps == (v1 | 2));
+
+    /* Queue size: the backend's maximum, a smaller power of two; queue n
+     * notifies at offset n; a queue that does not exist reads 0. */
+    wr(C(Q_SELECT), 2, 1);
+    TEST_ASSERT(rd(C(Q_SIZE), 2) == 8 && rd(C(Q_NOFF), 2) == 1);
+    wr(C(Q_SELECT), 2, 5);
+    TEST_ASSERT(rd(C(Q_SIZE), 2) == 0 && rd(C(Q_ENABLE), 2) == 0 && rd(C(Q_DESCLO), 4) == 0);
+    /* Past the structure nothing aliases a field: 0x114 is not STATUS,
+     * 0x404 not the device features. */
+    TEST_ASSERT(rd(VIRTIO_PCI_CAP_COMMON + 0x114, 1) == 0 && rd(VIRTIO_PCI_CAP_COMMON + 0x404, 4) == 0);
+    wr(VIRTIO_PCI_CAP_COMMON + 0x114, 1, 0);
+    TEST_ASSERT(resets == 0 && rd(C(STATUS), 1) != 0);
+    wr(C(Q_SELECT), 2, 0);
+    wr(C(Q_SIZE), 2, 16);
+    wr(C(Q_SIZE), 2, 6);
+    TEST_ASSERT(rd(C(Q_SIZE), 2) == 8);
+    wr(C(Q_SIZE), 2, 4);
+    TEST_ASSERT(rd(C(Q_SIZE), 2) == 4 && rd(C(Q_MSIX), 2) == VIRTIO_MSI_NO_VECTOR);
+    /* Ring addresses as two dwords (Linux vp_iowrite64_twopart) or one
+     * 8-byte store, which the PCI core splits. */
+    wr(C(Q_DESCLO), 4, 0x1000);
+    wr(C(Q_DESCHI), 4, 0);
+    wr(C(Q_AVAILLO), 8, 0x2000);
+    wr(C(Q_USEDLO), 4, 0x3000);
+    wr(C(Q_USEDHI), 4, 0);
+    TEST_ASSERT(rd(C(Q_DESCLO), 4) == 0x1000 && rd(C(Q_AVAILLO), 4) == 0x2000 &&
+                rd(C(Q_AVAILHI), 4) == 0 && rd(C(Q_USEDLO), 4) == 0x3000);
+    wr(C(Q_ENABLE), 2, 1);
+    TEST_ASSERT(rd(C(Q_ENABLE), 2) == 1 && dev.vq[0].enabled && dev.vq[0].qsize == 4);
+    /* A live queue keeps its size and rings; 0 does not turn it off. */
+    wr(C(Q_SIZE), 2, 2);
+    wr(C(Q_DESCLO), 4, 0x1800);
+    wr(C(Q_ENABLE), 2, 0);
+    TEST_ASSERT(dev.vq[0].qsize == 4 && dev.vq[0].desc_gpa == 0x1000 && dev.vq[0].enabled);
+    /* Queue 1's rings are outside guest memory: it stays off. */
+    wr(C(Q_SELECT), 2, 1);
+    wr(C(Q_DESCLO), 4, 0x8000);
+    wr(C(Q_ENABLE), 2, 1);
+    TEST_ASSERT(rd(C(Q_ENABLE), 2) == 0);
+}
+
+static void notify_isr_device(void)
+{
+    /* Doorbells count once DRIVER_OK is set, on an enabled queue. */
+    wr(VIRTIO_PCI_CAP_NOTIFY, 2, 0);
+    TEST_ASSERT(qnotifies == 0 && line.n == 0);
+    wr(C(STATUS), 1, rd(C(STATUS), 1) | VIRTIO_CONFIG_S_DRIVER_OK);
+    wr(VIRTIO_PCI_CAP_NOTIFY + 1 * VIRTIO_PCI_NOTIFY_MULT, 2, 1);      /* queue 1: off */
+    wr(VIRTIO_PCI_CAP_NOTIFY + 5 * VIRTIO_PCI_NOTIFY_MULT, 2, 5);      /* no such queue */
+    TEST_ASSERT(qnotifies == 0);
+    wr(VIRTIO_PCI_CAP_NOTIFY, 2, 0);
+    TEST_ASSERT(qnotifies == 1 && line.n == 1 && line.gsi == 17 && line.op == HV_HSM_IRQLINE_HIGH);
+    TEST_ASSERT(cfg(PCIR_STATUS, 2) & PCIM_STATUS_INTxSTATE);
+    /* A second used buffer before the driver looks: still one level. */
+    wr(VIRTIO_PCI_CAP_NOTIFY, 2, 0);
+    TEST_ASSERT(qnotifies == 2 && line.n == 1);
+    /* The ISR read returns and clears the cause and drops the line. */
+    wr(VIRTIO_PCI_CAP_ISR, 1, 0xFF);                                    /* read-only */
+    TEST_ASSERT(rd(VIRTIO_PCI_CAP_ISR, 1) == VIRTIO_ISR_QUEUE);
+    TEST_ASSERT(line.n == 2 && line.op == HV_HSM_IRQLINE_LOW && rd(VIRTIO_PCI_CAP_ISR, 1) == 0);
+    TEST_ASSERT((cfg(PCIR_STATUS, 2) & PCIM_STATUS_INTxSTATE) == 0);
+    TEST_ASSERT(rd(VIRTIO_PCI_CAP_NOTIFY, 4) == 0);
+
+    /* Device configuration, bounded by the backend's size. */
+    TEST_ASSERT(rd(VIRTIO_PCI_CAP_DEVICE + 4, 4) == 0xAB && cfg_off == 4 && cfg_size == 4);
+    TEST_ASSERT(rd(VIRTIO_PCI_CAP_DEVICE + 6, 4) == 0 && rd(VIRTIO_PCI_CAP_DEVICE + 8, 1) == 0);
+    TEST_ASSERT(cfgreads == 1);
+    wr(VIRTIO_PCI_CAP_DEVICE, 4, 1);                                    /* no cfgwrite: dropped */
+
+    /* Status 0 resets device and transport, and lowers a raised line. */
+    wr(VIRTIO_PCI_CAP_NOTIFY, 2, 0);
+    TEST_ASSERT(line.op == HV_HSM_IRQLINE_HIGH);
+    wr(C(Q_SELECT), 2, 1);
+    wr(C(STATUS), 1, 0);
+    TEST_ASSERT(resets == 1 && rd(C(STATUS), 1) == 0 && rd(C(Q_SELECT), 2) == 0);
+    TEST_ASSERT(rd(C(Q_SIZE), 2) == 8 && !dev.vq[0].enabled && line.op == HV_HSM_IRQLINE_LOW);
+    TEST_ASSERT(rd(VIRTIO_PCI_CAP_ISR, 1) == 0);
+
+    /* DM-003: a guest reset resets every attached device the same way. */
+    wr(C(Q_SELECT), 2, 1);
+    virtio_reset_all();
+    TEST_ASSERT(resets == 2 && rd(C(Q_SELECT), 2) == 0);
+}
+
+int main(void)
+{
+    struct virtio_ops big = ops;
+    struct virtio_base other;
+
+    init_pci(NULL, 0xC0000000U, 0xFEC00000U);
+    virtio_linkup(&dev.base, &ops, NULL, NULL, dev.vq);
+    dev.base.device_caps = (1ULL << VIRTIO_F_VERSION_1) | 2ULL;
+    dev.vq[0].qsize = dev.vq[1].qsize = 8;
+    TEST_ASSERT(virtio_attach(&dev.base, VIRTIO_ID_CONSOLE, &(struct virtio_where){ .slot = SLOT }) == 0);
+    TEST_ASSERT(dev.base.transport_dev != NULL);
+    /* A taken slot, a bad slot, too many queues, too much configuration. */
+    virtio_linkup(&other, &ops, NULL, NULL, (struct virtio_vq_info[2]){ 0 });
+    TEST_ASSERT(virtio_attach(&other, VIRTIO_ID_BLOCK, &(struct virtio_where){ .slot = SLOT }) == -EEXIST);
+    TEST_ASSERT(virtio_attach(&other, VIRTIO_ID_BLOCK, &(struct virtio_where){ .slot = 32 }) == -EINVAL);
+    TEST_ASSERT(other.transport == NULL);
+    big.nvq = VIRTIO_PCI_MAX_QUEUES + 1;
+    other.vops = &big;
+    TEST_ASSERT(virtio_attach(&other, VIRTIO_ID_BLOCK, &(struct virtio_where){ .slot = 2 }) == -EINVAL);
+    big.nvq = 1;
+    big.cfgsize = VIRTIO_PCI_CAP_SIZE + 1;
+    TEST_ASSERT(virtio_attach(&other, VIRTIO_ID_BLOCK, &(struct virtio_where){ .slot = 2 }) == -EINVAL);
+    /* Slot 5 rotates onto slot 1's INTx line: refused, not shared. */
+    big.cfgsize = 0;
+    TEST_ASSERT(virtio_attach(&other, VIRTIO_ID_BLOCK, &(struct virtio_where){ .slot = 5 }) == -EBUSY);
+    TEST_ASSERT(cfg(PCIR_VENDOR, 4) == (0x1043U << 16 | 0x1AF4U));
+    /* The refused device's BAR (the next 16 KB) left the MMIO table. */
+    TEST_ASSERT(emulate_mem(NULL, &(struct hv_hsm_io_req){ .dir = HV_HSM_IO_DIR_READ,
+                                                         .addr = 0xC0004000ULL, .size = 4 }) != 0);
+
+    config_space();
+    common_cfg();
+    notify_isr_device();
+    printf("virtio_pci %s (%d assertions)\n", tests_failed ? "FAIL" : "PASS", tests_run);
+    return tests_failed != 0;
+}
