@@ -55,7 +55,7 @@ guest 能启用自己的 LAPIC、给自己发中断、按优先级收到、EOI�
 8. **远端“收下”与唤醒的顺序（定给片 C / B2，B1 不实现）**：`sched_wake` 只对已经 BLOCKED 的 vCPU 起作用。目标正在 `do_hlt` 里、刚查过“无可投”
    还没变 BLOCKED 时，远端置 IRR + `sched_wake` 会落空，kick 又在目标 host IF = 0 时到达——vCPU 带着 IRR 永久阻塞。规则：`do_hlt` 在
    `VCPU_EV_BLOCK` 成功之后再查一次 IRR，有就自己 `sched_wake(v)`（CAS 与 accept 的 locked OR 在 x86 上都是全屏障）；远端来源置 IRR 后
-   无条件 kick 目标的亲和 pCPU（运行中的 vCPU 也要靠它退出）。第一个非自身来源（片 C 的 LAPIC 定时器或片 B2 的 IPI）带上这条规则与它的测试。
+   无条件 kick 目标的亲和 pCPU（运行中的 vCPU 也要靠它退出）。第一个非自身来源（片 C 的 LAPIC 定时器或片 B2 的 IPI）带上这条规则与它的测试。**片 C 落地后**：LAPIC 定时器是本地来源（回调只在亲和 pCPU 上跑，`do_hlt` 关中断完成），用不上这条规则；由 B2 负责（[片 C spec](2026-12-02-hv042amd-c-lapic-timer-design.md) 范围决定 3）。
 
 **不做**：x2APIC、`IA32_APIC_BASE`、别的 vCPU 的 IPI、远端收下与唤醒（B2 / C，范围决定 8）；LAPIC 定时器计时（C）；vIOAPIC、
 `vcpu_arch_virq_raise`、电平 EOI 广播、TMR（D）；NMI / SMI / INIT / ExtINT 投递；ESR 的错误位；AVIC。CPUID.1 EBX[31:24] 仍是 host 的 APIC ID

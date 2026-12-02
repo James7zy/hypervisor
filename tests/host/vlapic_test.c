@@ -5,8 +5,8 @@
 
 int tests_run, tests_failed;
 
-static u32 rd(struct x86_vlapic *l, u32 off) { return vlapic_read(l, off, 4); }
-static int wr(struct x86_vlapic *l, u32 off, u32 v) { return vlapic_write(l, off, 4, v); }
+static u32 rd(struct x86_vlapic *l, u32 off) { return vlapic_read(l, off, 4, 0); }
+static int wr(struct x86_vlapic *l, u32 off, u32 v) { return vlapic_write(l, off, 4, v, 0); }
 static bool bit(struct x86_vlapic *l, u32 base, u32 vec)
 {
     return (rd(l, base + (vec >> 5) * 0x10U) >> (vec & 31)) & 1U;
@@ -16,7 +16,7 @@ static void reset_case(void)
 {
     struct x86_vlapic l;
 
-    vlapic_reset(&l, 3);
+    vlapic_reset(&l, 3, 0);
     TEST_ASSERT(rd(&l, 0x020) == 3U << 24);
     TEST_ASSERT(rd(&l, 0x030) == 0x00050014U);
     TEST_ASSERT(rd(&l, 0x0F0) == 0xFFU);              /* software-disabled */
@@ -39,13 +39,13 @@ static void access_case(void)
 {
     struct x86_vlapic l;
 
-    vlapic_reset(&l, 0);
+    vlapic_reset(&l, 0, 0);
     wr(&l, 0x0F0, 0x1FF);
     /* Only aligned 4-byte accesses count. */
-    TEST_ASSERT(vlapic_write(&l, 0x080, 2, 0x50) == -1 && rd(&l, 0x080) == 0);
-    TEST_ASSERT(vlapic_write(&l, 0x084, 4, 0x50) == -1 && rd(&l, 0x080) == 0);
+    TEST_ASSERT(vlapic_write(&l, 0x080, 2, 0x50, 0) == -1 && rd(&l, 0x080) == 0);
+    TEST_ASSERT(vlapic_write(&l, 0x084, 4, 0x50, 0) == -1 && rd(&l, 0x080) == 0);
     wr(&l, 0x080, 0x150);
-    TEST_ASSERT(rd(&l, 0x080) == 0x50U && vlapic_read(&l, 0x080, 1) == 0);
+    TEST_ASSERT(rd(&l, 0x080) == 0x50U && vlapic_read(&l, 0x080, 1, 0) == 0);
     /* Read-only registers ignore writes. */
     wr(&l, 0x020, 0x7000000);
     wr(&l, 0x030, 0);
@@ -72,7 +72,7 @@ static void priority_case(void)
 {
     struct x86_vlapic l;
 
-    vlapic_reset(&l, 0);
+    vlapic_reset(&l, 0, 0);
     wr(&l, 0x0F0, 0x1FF);
     TEST_ASSERT(vlapic_pending(&l) == -1);
     TEST_ASSERT(!vlapic_accept(&l, 15));               /* < 16: dropped */
@@ -124,7 +124,7 @@ static void flush_case(void)
     struct x86_vlapic l;
     bool win;
 
-    vlapic_reset(&l, 0);
+    vlapic_reset(&l, 0, 0);
     wr(&l, 0x0F0, 0x1FF);
     win = true;
     TEST_ASSERT(vlapic_flush(&l, true, false, false, &win) == -1 && !win);  /* nothing */
@@ -168,7 +168,7 @@ static void icr_case(void)
 {
     struct x86_vlapic l;
 
-    vlapic_reset(&l, 2);
+    vlapic_reset(&l, 2, 0);
     wr(&l, 0x0F0, 0x1FF);
     TEST_ASSERT(wr(&l, 0x300, (1U << 18) | 0x44) == 0x44);         /* self */
     TEST_ASSERT((rd(&l, 0x300) & (1U << 12)) == 0);                /* idle */
@@ -184,6 +184,92 @@ static void icr_case(void)
     TEST_ASSERT(wr(&l, 0x300, (1U << 18) | (5U << 8)) == -1);      /* INIT */
 }
 
+static void timer_case(void)
+{
+    struct x86_vlapic l;
+    const u32 dcr[8] = { 0x0, 0x1, 0x2, 0x3, 0x8, 0x9, 0xA, 0xB };
+    const u32 shift[8] = { 1, 2, 3, 4, 5, 6, 7, 0 };
+
+    vlapic_reset(&l, 0, 0);
+    wr(&l, 0x0F0, 0x1FF);
+    for (u32 i = 0; i < 8; i++) {                      /* DCR -> divide */
+        wr(&l, 0x3E0, dcr[i]);
+        vlapic_write(&l, 0x380, 4, 100, 1000);
+        TEST_ASSERT(l.timer_dl == 1000 + (100ULL << shift[i]));
+    }
+    /* One-shot, divide 2: current count runs down at TSC / 2. */
+    wr(&l, 0x3E0, 0x0);
+    wr(&l, 0x320, 0x40);
+    vlapic_write(&l, 0x380, 4, 500, 1000);
+    TEST_ASSERT(l.timer_dl == 2000 && vlapic_read(&l, 0x380, 4, 1000) == 500);
+    TEST_ASSERT(vlapic_read(&l, 0x390, 4, 1000) == 500);
+    TEST_ASSERT(vlapic_read(&l, 0x390, 4, 1600) == 200);
+    TEST_ASSERT(vlapic_read(&l, 0x390, 4, 2000) == 0);
+    vlapic_timer_expire(&l, 1999);                     /* early: nothing */
+    TEST_ASSERT(l.timer_dl == 2000 && vlapic_pending(&l) == -1);
+    vlapic_timer_expire(&l, 2005);                     /* fires once, stops */
+    TEST_ASSERT(l.timer_dl == 0 && vlapic_pending(&l) == 0x40);
+    vlapic_ack(&l, 0x40);
+    wr(&l, 0x0B0, 0);
+    vlapic_timer_expire(&l, 3000);                     /* stale: nothing */
+    TEST_ASSERT(vlapic_pending(&l) == -1 && vlapic_read(&l, 0x390, 4, 3000) == 0);
+    /* Initial count 0 stops it. */
+    vlapic_write(&l, 0x380, 4, 500, 4000);
+    vlapic_write(&l, 0x380, 4, 0, 4100);
+    TEST_ASSERT(l.timer_dl == 0 && vlapic_read(&l, 0x390, 4, 4100) == 0);
+    /* Masked: no vector, the timer still runs out. */
+    wr(&l, 0x320, 0x10040);
+    vlapic_write(&l, 0x380, 4, 10, 5000);
+    vlapic_timer_expire(&l, 5020);
+    TEST_ASSERT(l.timer_dl == 0 && vlapic_pending(&l) == -1);
+    /* Periodic: re-arms by one period; far behind, from now. */
+    wr(&l, 0x320, 0x20041);
+    vlapic_write(&l, 0x380, 4, 50, 6000);              /* period 100 */
+    vlapic_timer_expire(&l, 6110);
+    TEST_ASSERT(l.timer_dl == 6200 && vlapic_pending(&l) == 0x41);
+    vlapic_timer_expire(&l, 6950);
+    TEST_ASSERT(l.timer_dl == 7050);
+    /* Changing the mode stops it. */
+    wr(&l, 0x320, 0x00041);
+    TEST_ASSERT(l.timer_dl == 0);
+    vlapic_write(&l, 0x380, 4, 50, 8000);
+    wr(&l, 0x320, 0x10041);                            /* same mode, masked */
+    TEST_ASSERT(l.timer_dl == 8100);
+    /* TSC-deadline: the MSR arms; the initial count is ignored. */
+    TEST_ASSERT(vlapic_tsc_deadline(&l, 0) == 0);
+    vlapic_set_tsc_deadline(&l, 9000);                 /* wrong mode: ignored */
+    TEST_ASSERT(l.timer_dl == 8100);
+    wr(&l, 0x320, 0x40042);
+    TEST_ASSERT(l.timer_dl == 0);
+    vlapic_write(&l, 0x380, 4, 77, 8000);
+    TEST_ASSERT(l.timer_dl == 0 && vlapic_read(&l, 0x380, 4, 8000) == 50);
+    vlapic_set_tsc_deadline(&l, 9000);
+    TEST_ASSERT(vlapic_tsc_deadline(&l, 8500) == 9000 && vlapic_read(&l, 0x390, 4, 8500) == 0);
+    TEST_ASSERT(vlapic_tsc_deadline(&l, 9000) == 0);   /* due: reads 0 already */
+    vlapic_timer_expire(&l, 9001);
+    TEST_ASSERT(vlapic_tsc_deadline(&l, 8500) == 0 && bit(&l, 0x200, 0x42));
+    vlapic_set_tsc_deadline(&l, 9500);
+    vlapic_set_tsc_deadline(&l, 0);                    /* 0 disarms */
+    TEST_ASSERT(l.timer_dl == 0);
+
+    /* A periodic re-arm is never sooner than the floor; the current count
+     * stays within the initial count meanwhile. */
+    vlapic_reset(&l, 0, 1000);
+    wr(&l, 0x0F0, 0x1FF);
+    wr(&l, 0x3E0, 0xB);
+    wr(&l, 0x320, 0x20043);
+    vlapic_write(&l, 0x380, 4, 1, 100);                /* period 1 */
+    TEST_ASSERT(l.timer_dl == 101);
+    vlapic_timer_expire(&l, 101);
+    TEST_ASSERT(l.timer_dl == 1101 && vlapic_read(&l, 0x390, 4, 200) == 1);
+    vlapic_timer_expire(&l, 5000);
+    TEST_ASSERT(l.timer_dl == 6000);
+    /* A one-shot is not floored (one exit per arm). */
+    wr(&l, 0x320, 0x00043);
+    vlapic_write(&l, 0x380, 4, 1, 100);
+    TEST_ASSERT(l.timer_dl == 101);
+}
+
 int main(void)
 {
     reset_case();
@@ -192,6 +278,7 @@ int main(void)
     icr_case();
     flush_case();
     overlap_case();
+    timer_case();
     printf("vlapic %s (%d assertions)\n", tests_failed ? "FAIL" : "PASS", tests_run);
     return tests_failed != 0;
 }
