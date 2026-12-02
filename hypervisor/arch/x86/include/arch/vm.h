@@ -25,7 +25,7 @@ struct vcpu_arch {
     u8  fx[512] __attribute__((aligned(16)));   /* FXSAVE image */
 };
 
-/* HV-052: the NPT root (HV-045/AMD adds the ASID and teardown). */
+/* The NPT root, from the page pool (HV-045/AMD); the ASID is the config's vmid. */
 struct vm_arch {
     u64 npt_root;
 };

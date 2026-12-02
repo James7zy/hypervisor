@@ -205,7 +205,8 @@ void vm_lifeline_post(struct vm *m, u32 event);
  * under m->lc_lock. Non-zero means the VM cannot run: it stays EMPTY and
  * every vCPU OFF (never halts the pCPU). */
 int vm_arch_create(struct vm *m);
-/* Undo vm_arch_create (tables freed, the identifier's TLB entries gone), under
+/* Undo vm_arch_create (tables freed; the identifier's TLB entries gone, or
+ * unusable until the vCPUs' next fresh load -- AMD, ADR-0037), under
  * m->lc_lock with no vCPU of m running. 0, or VM_LC_ENOSYS / another error
  * with nothing changed. */
 int vm_arch_destroy(struct vm *m);

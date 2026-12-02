@@ -4,7 +4,7 @@
 
 /*
  * HV-046/common: the 4 KB page pool every arch's second-stage tables draw
- * from (arm64 Stage-2 today; AMD NPT and Intel EPT later). A bitmap over
+ * from (arm64 Stage-2 and AMD NPT today; Intel EPT later). A bitmap over
  * memory the arch provides: pages come back zeroed, exhaustion is NULL.
  */
 #include <types.h>
@@ -12,7 +12,8 @@
 /* Upper bound on the pages one pool may be handed.
  * ponytail: 256 pages (1 MB) because the pool lives in the EL2 image, and on
  * qemu_virt image + BSS + stack must end below 0x40200000 (1.5 MB from
- * 0x40080000, linker assert; about 330 pages is the ceiling). Move the pool
+ * 0x40080000, linker assert; about 330 pages is the ceiling; on qemu_pc the
+ * image must end below the SVM test guests' RAM at 16 MB, linker assert). Move the pool
  * out of the image (a board carve-out or RAM taken at boot) when dynamic VMs'
  * mappings fill it. */
 #ifndef CONFIG_PGTABLE_POOL_PAGES
