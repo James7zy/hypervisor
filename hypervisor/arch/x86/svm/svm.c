@@ -224,16 +224,13 @@ int vm_arch_create(struct vm *m)
      * (the device model, AMD-DM). */
     if (cfg->load_order == VM_LOAD_STATIC && cfg->arch.bootinfo_ipa != 0U) {
         /* shortcut: one command line for every Linux VM; move it into
-         * vm_config_arch when two VMs differ. reboot=acpi: on HW-reduced
-         * ACPI with CONFIG_EFI Linux would reboot by EFI (absent), then
-         * BIOS (real mode into empty RAM); this way it writes the FADT's
-         * RESET_REG, port 0xCF9. */
+         * vm_config_arch when two VMs differ. */
         const struct x86_boot_cfg bc = {
             .ram_size = cfg->mem_size, .bzimage_gpa = X86_BOOT_BZIMAGE_GPA,
             .initrd_gpa = X86_BOOT_INITRD_GPA, .initrd_size = X86_BOOT_INITRD_MAX,
             .ncpus = VCPUS_PER_VM, .tsc_khz = cpu_arch_timer_freq() / 1000U, .vm_id = m->id,
             .upcall_gsi = cfg->upcall_irq,
-            .cmdline = "console=ttyS0 earlyprintk=serial,ttyS0,115200 tsc=reliable pci=off reboot=acpi",
+            .cmdline = X86_BOOT_LINUX_CMDLINE,
         };
         int b = cfg->mem_base != 0U || cfg->entry != X86_BOOT_KERNEL_GPA ||
                 cfg->arch.bootinfo_ipa != X86_BOOT_PARAMS_GPA ? -4 :

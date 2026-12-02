@@ -96,6 +96,8 @@ initramfs 起两个真实 VM，验证 2×2-on-2 共享拓扑下 vtimer、跨 VM 
    > cp "$T/new.cpio.gz" /tmp/initramfs.cpio.gz
    > ```
 
+   > **2026-12-02 修订（DM-002/AMD）**：DM 的启动代码拆成 core 与 `arch/arm64/` 两半，arm64 行为不变。按上面的办法只换 initramfs 根目录的 `/hyper-dm`（`make dm` 的 `build/dm/hyper-dm`），**只更新第 2 行 sha256**。
+
 3. guest DTB + hypervisor ELF：
 
    ```sh
