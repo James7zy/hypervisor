@@ -118,7 +118,8 @@ const struct vm_config vm_configs[NR_VMS] = {
     /*
      * ADR-0038: VM2 is post-launched -- EMPTY at boot, created by the
      * device model, which supplies its RAM inside this window. The Linux
-     * VMs' DTB address, its own entry, on pCPU2/3. The DM
+     * VMs' DTB address, its own entry, on pCPU2/3 (a board may place it
+     * elsewhere: x86, board.h). The DM
      * builds the guest's device tree from its copy of this layout
      * (devicemodel/arch/arm64/guest_layout.h, ADR-0039; stage2_build_test
      * compares the two). ponytail: entry and x0 stay here until the HSM
@@ -129,7 +130,11 @@ const struct vm_config vm_configs[NR_VMS] = {
             .entry = BOARD_LINUX_RAM_IPA,
             .mem_base = BOARD_LINUX_RAM_IPA, .mem_size = BOARD_DM_VM_RAM_SIZE,
             .arch.bootinfo_ipa = BOARD_LINUX_DTB_IPA,
+#ifdef BOARD_DM_VM_VCPU_PCPU
+            .vcpu_pcpu = BOARD_DM_VM_VCPU_PCPU,
+#else
             .vcpu_pcpu = {2, 3},
+#endif
             VM_VUART_CONFIG },
 #endif
 };
