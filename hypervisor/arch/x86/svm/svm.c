@@ -1,0 +1,404 @@
+/* SPDX-License-Identifier: BSD-3-Clause */
+/*
+ * AMD SVM backend (HV-052): per-pCPU enable, the static NPT, the VMCB, the
+ * vcpu_arch_* run hooks and exit dispatch. Every exit returns to sched_loop;
+ * a vCPU still RUNNING is re-entered by its fast path.
+ */
+#include <types.h>
+#include <cpu.h>
+#include <percpu.h>
+#include <printk.h>
+#include <sched.h>
+#include <vm.h>
+#include <vm_config.h>
+#include <vcpu_state.h>
+#include <hypercall.h>
+#include "../common/x86.h"
+#include "vmcb.h"
+
+#define MSR_EFER        0xC0000080U
+#define MSR_PAT         0x00000277U
+#define MSR_VM_CR       0xC0010114U
+#define MSR_VM_HSAVE_PA 0xC0010117U
+#define VM_CR_SVMDIS    (1ULL << 4)
+
+/* The guest runs with the real EFER.SVME = 1 (VMRUN requires it), so every
+ * SVM instruction must exit: VMSAVE / VMLOAD take a host-physical address,
+ * CLGI would block the preemption tick. INVD would drop other VMs' dirty
+ * lines, XSETBV would change XCR0, which VMRUN does not switch. */
+#define INTERCEPT3 ((1U << 0) | (1U << 1) | (1U << 18) | (1U << 22) | (1U << 24) | \
+                    (1U << 26) | (1U << 27) | (1U << 28) | (1U << 31))
+#define INTERCEPT4 (0x7FU | (1U << 10) | (1U << 11) | (1U << 13))
+/* #DB and #AC: a guest can make their delivery loop forever inside the
+ * CPU with no INTR exit (CVE-2015-8104, CVE-2015-5307); intercept and
+ * inject them ourselves, as KVM does. */
+#define INTERCEPT_EXC ((1U << 1) | (1U << 17))
+
+#define EV_VALID   (1ULL << 31)
+#define EV_ERRCODE (1ULL << 11)
+#define EV_EXCEPT  (3ULL << 8)
+
+#define PG 4096U
+typedef u8 page_t[PG] __attribute__((aligned(PG)));
+
+void svm_run(u64 vmcb_pa, struct arch_regs *r, u64 host_save_pa);
+
+static page_t vmcb[NR_VMS][VCPUS_PER_VM];
+static page_t hsave[NR_CPUS], host_save[NR_CPUS];
+static u8 msrpm[2 * PG] __attribute__((aligned(PG)));
+static u8 iopm[3 * PG] __attribute__((aligned(PG)));
+static u64 npt[NR_VMS][3][512] __attribute__((aligned(PG)));   /* PML4, PDPT, PD */
+static u32 n_asids;
+static bool nrips;
+
+static inline u64 pa(const void *p) { return (u64)(uintptr_t)p; }
+
+/* Let the guest read and write `msr` directly (two bits per MSR). */
+static void msr_pass(u32 msr)
+{
+    u32 base = msr >= 0xC0010000U ? 0x1000U : msr >= 0xC0000000U ? 0x800U : 0U;
+    u32 bit = (msr & 0x1FFFU) * 2U;
+
+    msrpm[base + bit / 8U] &= (u8)~(3U << (bit % 8U));
+}
+
+void x86_virt_cpu_init(u32 pcpu)
+{
+    u32 a, b, c, d;
+
+    x86_cpuid(0x80000001U, 0, &a, &b, &c, &d);
+    bool svm = (c >> 2) & 1U;
+
+    x86_cpuid(0x8000000AU, 0, &a, &b, &c, &d);
+    if (!svm || !(d & 1U) || b < 2U || (x86_rdmsr(MSR_VM_CR) & VM_CR_SVMDIS)) {
+        printk("x86: SVM with NPT is not available\n");
+        cpu_arch_halt();
+    }
+    x86_wrmsr(MSR_EFER, x86_rdmsr(MSR_EFER) | EFER_SVME);
+    x86_wrmsr(MSR_VM_HSAVE_PA, pa(hsave[pcpu]));
+    /* FXSAVE / FXRSTOR then cover the XMM registers of the guests. */
+    u64 cr4;
+    __asm__ volatile("mov %%cr4, %0" : "=r"(cr4));
+    __asm__ volatile("mov %0, %%cr4" :: "r"(cr4 | (1ULL << 9) | (1ULL << 10)));
+    /* The host's FS/GS/TR/... as svm_run's VMLOAD restores them: GS base
+     * is already this pCPU's slot. ponytail: captured once -- a later
+     * change of the host's GS base, TR or STAR must VMSAVE again. */
+    __asm__ volatile("vmsave %%rax" :: "a"(pa(host_save[pcpu])) : "memory");
+
+    if (pcpu != 0U)
+        return;
+    n_asids = b;
+    nrips = (d >> 3) & 1U;
+    for (u32 i = 0; i < sizeof(msrpm); i++)
+        msrpm[i] = 0xFF;
+    /* State VMLOAD / VMSAVE switch: FS, GS, KernelGsBase, STAR..SFMASK,
+     * SYSENTER_CS/ESP/EIP. */
+    for (u32 m = 0xC0000100U; m <= 0xC0000102U; m++)
+        msr_pass(m);
+    for (u32 m = 0xC0000081U; m <= 0xC0000084U; m++)
+        msr_pass(m);
+    for (u32 m = 0x174U; m <= 0x176U; m++)
+        msr_pass(m);
+    for (u32 i = 0; i < sizeof(iopm); i++)
+        iopm[i] = 0xFF;                 /* every port exits (HV-053 emulates) */
+    printk("x86: SVM on: NPT, %u ASIDs, NRIPS %u\n", (unsigned)n_asids, (unsigned)nrips);
+}
+
+/* ponytail: a static map -- one 2 MB-aligned RAM range per VM inside a
+ * single 1 GB of GPA, three table pages per VM, no teardown, and ram_pa
+ * is trusted (not checked against RAM / e820); HV-045/AMD moves it to the
+ * page pool and HV-046/AMD adds 4 KB pages and editing. */
+int vm_arch_create(struct vm *m)
+{
+    const struct vm_config *cfg = m->config;
+    u64 (*t)[512] = npt[m->id];
+    u64 base = cfg->mem_base, size = cfg->mem_size, hpa = cfg->ram_pa;
+    const u64 mb2 = 0x200000ULL;
+
+    /* ponytail: ASIDs (vmid) are trusted to be unique across VMs. */
+    if (cfg->arch.vmid == 0U || cfg->arch.vmid >= n_asids ||
+        ((base | size | hpa) & (mb2 - 1U)) != 0U || size == 0U ||
+        (base >> 30) != ((base + size - 1U) >> 30))
+        return -1;
+    __builtin_memset(t, 0, sizeof(npt[0]));
+    /* Nested walks count as user accesses: U = 1 at every level. */
+    t[0][(base >> 39) & 511U] = pa(t[1]) | 0x7U;
+    t[1][(base >> 30) & 511U] = pa(t[2]) | 0x7U;
+    for (u64 off = 0; off < size; off += mb2)
+        t[2][((base + off) >> 21) & 511U] = (hpa + off) | 0x87U;   /* P RW U PS */
+    m->arch.npt_root = pa(t[0]);
+    return 0;
+}
+
+static void seg(u8 *vb, u32 off, u16 sel, u16 attr, u32 limit, u64 base)
+{
+    V16(vb, off) = sel;
+    V16(vb, off + 2U) = attr;
+    V32(vb, off + 4U) = limit;
+    V64(vb, off + 8U) = base;
+}
+
+/* 32-bit flat protected mode, paging off: the Linux x86 32-bit boot
+ * protocol's entry state (HV-054 keeps it). */
+void vcpu_arch_reset(struct vcpu *v, const struct vm_config *cfg)
+{
+    u8 *vb = vmcb[v->owner->id][v->vcpu_idx];
+
+    v->arch.vmcb = vb;
+    __builtin_memset(vb, 0, PG);
+    V32(vb, VMCB_INTERCEPT_EXC) = INTERCEPT_EXC;
+    V32(vb, VMCB_INTERCEPT3) = INTERCEPT3;
+    V32(vb, VMCB_INTERCEPT4) = INTERCEPT4;
+    V64(vb, VMCB_IOPM_PA) = pa(iopm);
+    V64(vb, VMCB_MSRPM_PA) = pa(msrpm);
+    V32(vb, VMCB_ASID) = cfg->arch.vmid;
+    V8(vb, VMCB_TLB_CONTROL) = 1;
+    V64(vb, VMCB_VINTR) = 1ULL << 24;                   /* V_INTR_MASKING */
+    V64(vb, VMCB_NP_ENABLE) = 1;
+    V64(vb, VMCB_N_CR3) = v->owner->arch.npt_root;
+
+    seg(vb, VMCB_CS, 0x10, 0x0C9B, 0xFFFFFFFFU, 0);     /* 32-bit code, G, D */
+    seg(vb, VMCB_DS, 0x18, 0x0C93, 0xFFFFFFFFU, 0);
+    seg(vb, VMCB_ES, 0x18, 0x0C93, 0xFFFFFFFFU, 0);
+    seg(vb, VMCB_SS, 0x18, 0x0C93, 0xFFFFFFFFU, 0);
+    seg(vb, VMCB_FS, 0x18, 0x0C93, 0xFFFFFFFFU, 0);
+    seg(vb, VMCB_GS, 0x18, 0x0C93, 0xFFFFFFFFU, 0);
+    seg(vb, VMCB_LDTR, 0, 0x0082, 0, 0);
+    seg(vb, VMCB_TR, 0, 0x008B, 0x67, 0);
+    seg(vb, VMCB_GDTR, 0, 0, 0, 0);
+    seg(vb, VMCB_IDTR, 0, 0, 0, 0);
+    V64(vb, VMCB_EFER) = EFER_SVME;                     /* VMRUN requires it */
+    V64(vb, VMCB_CR0) = 0x31;                           /* PE ET NE */
+    V64(vb, VMCB_DR6) = 0xFFFF0FF0ULL;
+    V64(vb, VMCB_DR7) = 0x400;
+    V64(vb, VMCB_RFLAGS) = 0x2;
+    V64(vb, VMCB_RIP) = cfg->entry;
+    V64(vb, VMCB_G_PAT) = 0x0007040600070406ULL;
+
+    __builtin_memset(&v->regs, 0, sizeof(v->regs));
+    v->regs.gpr[X86_RSI] = cfg->arch.bootinfo_ipa;
+    __builtin_memset(v->arch.fx, 0, sizeof(v->arch.fx));
+    *(u16 *)&v->arch.fx[0] = 0x037F;                    /* FCW */
+    *(u32 *)&v->arch.fx[24] = 0x1F80;                   /* MXCSR */
+    printk("SVM: launching VMID=%u entry=0x%lx\n", (unsigned)cfg->arch.vmid, cfg->entry);
+}
+
+void vcpu_arch_destroy(struct vcpu *v)
+{
+    if (v->arch.vmcb != NULL)
+        __builtin_memset(v->arch.vmcb, 0, PG);
+    __builtin_memset(&v->regs, 0, sizeof(v->regs));
+}
+
+static void fx_save(struct vcpu *v) { __asm__ volatile("fxsaveq %0" : "=m"(v->arch.fx)); }
+static void fx_load(struct vcpu *v) { __asm__ volatile("fxrstorq %0" :: "m"(v->arch.fx)); }
+
+void vcpu_arch_load(struct vcpu *v)
+{
+    V8(v->arch.vmcb, VMCB_TLB_CONTROL) = 1;             /* no FlushByAsid on TCG */
+    fx_load(v);
+}
+
+void vcpu_arch_resume(struct vcpu *v) { fx_load(v); }
+void vcpu_arch_put(struct vcpu *v)    { fx_save(v); }
+void vcpu_arch_block(struct vcpu *v)  { fx_save(v); }
+
+static void inject(u8 *vb, u64 vector, bool errcode)
+{
+    V64(vb, VMCB_EVENTINJ) = vector | EV_EXCEPT | EV_VALID | (errcode ? EV_ERRCODE : 0U);
+}
+
+static void skip(u8 *vb, u64 len)
+{
+    V64(vb, VMCB_RIP) = nrips ? V64(vb, VMCB_NRIP) : V64(vb, VMCB_RIP) + len;
+}
+
+/* Stop only this vCPU (as arm64's park_current_vcpu): the pCPU keeps
+ * scheduling everyone else. */
+static void park(struct vcpu *v, u8 *vb, u64 code)
+{
+    printk("[hv] SVM exit 0x%lx: vm=%u vcpu=%u rip=0x%lx info1=0x%lx info2=0x%lx: vCPU parked\n",
+           code, (unsigned)v->owner->id, (unsigned)v->vcpu_idx, V64(vb, VMCB_RIP),
+           V64(vb, VMCB_EXITINFO1), V64(vb, VMCB_EXITINFO2));
+    (void)vcpu_state_step(&v->state, VCPU_EV_OFF);
+}
+
+static void do_cpuid(struct vcpu *v, u8 *vb)
+{
+    u32 leaf = (u32)V64(vb, VMCB_RAX), sub = (u32)v->regs.gpr[X86_RCX];
+    u32 a, b, c, d;
+
+    x86_cpuid(leaf, sub, &a, &b, &c, &d);
+    if (leaf == 1U) {
+        c |= 1U << 31;                                  /* hypervisor present */
+        /* MONITOR, VMX, x2APIC, XSAVE, OSXSAVE, AVX: not offered (HV-052). */
+        c &= ~((1U << 3) | (1U << 5) | (1U << 21) | (1U << 26) | (1U << 27) | (1U << 28));
+    } else if (leaf == 0x80000001U) {
+        c &= ~(1U << 2);                                /* SVM */
+    } else if (leaf == 7U && sub == 0U) {
+        b &= ~((1U << 5) | (1U << 16) | (1U << 17) | (1U << 21) | (1U << 26) |
+               (1U << 27) | (1U << 28) | (1U << 30) | (1U << 31));   /* AVX2, AVX-512 */
+    } else if (leaf == 0xDU || leaf == 0x8000000AU || (leaf >> 8) == 0x400000U) {
+        a = b = c = d = 0;          /* XSAVE, SVM, and no hypervisor signature yet */
+    }
+    /* ponytail: leaf 1 EBX and leaf 0xB still show the host's APIC ID and
+     * topology; HV-054 gives the guest its own. */
+    V64(vb, VMCB_RAX) = a;
+    v->regs.gpr[X86_RBX] = b;
+    v->regs.gpr[X86_RCX] = c;
+    v->regs.gpr[X86_RDX] = d;
+    skip(vb, 2);
+}
+
+/* ponytail: EFER and PAT only; HV-054 adds what Linux reads. RIP steps
+ * assume no prefixes until HV-053's decoder (TCG has no NRIPS). */
+static void do_msr(struct vcpu *v, u8 *vb)
+{
+    u32 msr = (u32)v->regs.gpr[X86_RCX];
+    bool wr = V64(vb, VMCB_EXITINFO1) & 1U;
+    u64 val = ((v->regs.gpr[X86_RDX] & 0xFFFFFFFFULL) << 32) | (V64(vb, VMCB_RAX) & 0xFFFFFFFFULL);
+
+    if (msr == MSR_EFER && wr) {
+        bool pg = V64(vb, VMCB_CR0) & (1ULL << 31);
+
+        if ((val & ~(EFER_SCE | EFER_LME | EFER_LMA | EFER_NXE)) ||
+            (pg && ((val ^ V64(vb, VMCB_EFER)) & EFER_LME))) {
+            inject(vb, 13, true);
+            return;
+        }
+        /* LMA belongs to the CPU; SVME stays on (VMRUN requires it). */
+        val = (val & ~EFER_LMA) | (V64(vb, VMCB_EFER) & EFER_LMA) | EFER_SVME;
+        V64(vb, VMCB_EFER) = val;
+    } else if (msr == MSR_EFER) {
+        val = V64(vb, VMCB_EFER) & ~EFER_SVME;
+    } else if (msr == MSR_PAT && wr) {
+        for (u32 i = 0; i < 64U; i += 8U) {
+            u64 t = (val >> i) & 0xFFU;
+
+            if (t == 2U || t == 3U || t > 7U) {         /* reserved memory types */
+                inject(vb, 13, true);
+                return;
+            }
+        }
+        V64(vb, VMCB_G_PAT) = val;
+    } else if (msr == MSR_PAT) {
+        val = V64(vb, VMCB_G_PAT);
+    } else {
+        inject(vb, 13, true);
+        return;
+    }
+    if (!wr) {
+        V64(vb, VMCB_RAX) = val & 0xFFFFFFFFULL;
+        v->regs.gpr[X86_RDX] = val >> 32;
+    }
+    skip(vb, 2);
+}
+
+/* ADR-0034: RAX = nr, a1..a5 = RDI RSI RDX R10 R8; back: RAX = status,
+ * RDI = value word (a1's register, as arm64's x1). VMMCALL works at any
+ * CPL, unlike arm64's HVC at EL0: only the guest kernel may call. */
+static void do_vmmcall(struct vcpu *v, u8 *vb)
+{
+    u32 nr = (u32)V64(vb, VMCB_RAX);
+    u64 *g = v->regs.gpr;
+
+    skip(vb, 3);
+    if (V8(vb, VMCB_CPL) != 0U) {
+        V64(vb, VMCB_RAX) = (u64)(s64)HC_EPERM;
+        return;
+    }
+    if (nr == HC_GUEST_DONE) {
+        printk("[hv] SVM HVC: done VM%u (x1=0x%lx)\n", (unsigned)v->owner->id, g[X86_RDI]);
+        return;
+    }
+    u64 ret = 0;
+    const u64 args[5] = { g[X86_RDI], g[X86_RSI], g[X86_RDX], g[X86_R10], g[X86_R8] };
+    s64 rc = hypercall_dispatch(v->owner, nr, args, &ret);
+
+    V64(vb, VMCB_RAX) = (u64)rc;
+    g[X86_RDI] = ret;
+}
+
+/* HLT: yield to a queued sibling, else block (no wake source until
+ * HV-042/AMD gives x86 virtual interrupts). */
+static void do_hlt(struct vcpu *v, u8 *vb)
+{
+    skip(vb, 1);
+    if (!sched_queue_empty(current_vcpu_id())) {
+        if (vcpu_state_step(&v->state, VCPU_EV_YIELD) == 0)
+            sched_yield_cur();
+    } else if (vcpu_state_step(&v->state, VCPU_EV_BLOCK) == 0) {
+        vcpu_arch_block(v);
+    }
+}
+
+void vcpu_arch_run(struct vcpu *v)
+{
+    u8 *vb = v->arch.vmcb;
+
+    svm_run(pa(vb), &v->regs, pa(host_save[current_vcpu_id()]));
+    V8(vb, VMCB_TLB_CONTROL) = 0;
+    /* An event being delivered when the exit came is in EXITINTINFO:
+     * deliver it again -- interrupts, NMIs and hardware exceptions. INTn,
+     * #BP and #OF are not: RIP is still at their instruction, which
+     * raises them again when it re-executes. */
+    u64 ii = V64(vb, VMCB_EXITINTINFO);
+    u64 type = (ii >> 8) & 7U, vec = ii & 0xFFU;
+
+    if ((ii & EV_VALID) && (type == 0U || type == 2U ||
+                            (type == 3U && vec != 3U && vec != 4U)))
+        V64(vb, VMCB_EVENTINJ) = ii;
+
+    u64 code = V64(vb, VMCB_EXITCODE);
+    u32 *ex = v->stats.exits;
+
+    switch (code) {
+    case SVM_EXIT_INTR:
+        /* The physical interrupt is still pending: take it here. */
+        __asm__ volatile("sti; nop; cli" ::: "memory");
+        break;
+    case SVM_EXIT_NMI:
+        /* Already delivered to the host at STGI: vector 2, which
+         * x86_exception reports as an EXCEPTION and halts on. */
+        break;
+    case SVM_EXIT_EXC(1):
+        ex[VCPU_EXIT_OTHER]++;
+        inject(vb, 1, false);
+        break;
+    case SVM_EXIT_EXC(17):
+        ex[VCPU_EXIT_OTHER]++;
+        inject(vb, 17, true);                           /* error code 0 */
+        break;
+    case SVM_EXIT_VMMCALL:
+        ex[VCPU_EXIT_HVC]++;
+        do_vmmcall(v, vb);
+        break;
+    case SVM_EXIT_CPUID:
+        ex[VCPU_EXIT_SYS]++;
+        do_cpuid(v, vb);
+        break;
+    case SVM_EXIT_MSR:
+        ex[VCPU_EXIT_SYS]++;
+        do_msr(v, vb);
+        break;
+    case SVM_EXIT_HLT:
+        ex[VCPU_EXIT_WFX]++;
+        do_hlt(v, vb);
+        break;
+    case SVM_EXIT_VMRUN: case SVM_EXIT_VMLOAD: case SVM_EXIT_VMSAVE:
+    case SVM_EXIT_STGI: case SVM_EXIT_CLGI: case SVM_EXIT_SKINIT:
+    case SVM_EXIT_INVLPGA: case SVM_EXIT_INVD: case SVM_EXIT_MONITOR:
+    case SVM_EXIT_MWAIT: case SVM_EXIT_XSETBV:
+        ex[VCPU_EXIT_OTHER]++;
+        inject(vb, 6, false);                           /* #UD: not offered */
+        break;
+    case SVM_EXIT_NPF:
+        ex[VCPU_EXIT_DABT]++;
+        park(v, vb, code);                              /* MMIO decode: HV-053 */
+        break;
+    default:                                            /* SHUTDOWN, IOIO, INVALID, ... */
+        ex[VCPU_EXIT_OTHER]++;
+        park(v, vb, code);
+        break;
+    }
+}
