@@ -42,8 +42,9 @@ void test_mmio(void)
     /* 边界：[base, base+len) 半开区间 */
     a.addr = 0x1000;
     TEST_ASSERT(mmio_bus_dispatch(&va, &a) == 0 && cap.acc.offset == 0);
-    a.addr = 0x10FF;
+    a.addr = 0x10FF; a.size = 1;        /* the last byte (4 would run past it) */
     TEST_ASSERT(mmio_bus_dispatch(&va, &a) == 0 && cap.acc.offset == 0xFF);
+    a.size = 4;
     a.addr = 0x1100;                    /* base+len：不属区间 */
     TEST_ASSERT(mmio_bus_dispatch(&va, &a) == -1);
     a.addr = 0x0FFF;                    /* base-1 */
@@ -96,4 +97,19 @@ void test_mmio(void)
     cp.ret = 1;
     a.addr = 0x3F8;
     TEST_ASSERT(pio_bus_dispatch(&vc, &a) == -1);    /* handler failure */
+
+    /* HV-053: an access running past the end of its region (x86 allows
+     * unaligned ones) reaches no handler; one ending at the end does. */
+    cp.ret = 0;
+    cp.calls = 0;
+    a.addr = 0x3FC; a.size = 4;
+    TEST_ASSERT(pio_bus_dispatch(&vc, &a) == 0 && cp.calls == 1);
+    a.addr = 0x3FD;
+    TEST_ASSERT(pio_bus_dispatch(&vc, &a) == -1 && cp.calls == 1);
+    a.addr = 0x3FF; a.size = 2;
+    TEST_ASSERT(pio_bus_dispatch(&vc, &a) == -1 && cp.calls == 1);
+    a.addr = 0x3FF; a.size = 1;
+    TEST_ASSERT(pio_bus_dispatch(&vc, &a) == 0 && cp.calls == 2);
+    a.addr = 0x3FF; a.size = 8;
+    TEST_ASSERT(mmio_bus_dispatch(&vc, &a) == -1);
 }

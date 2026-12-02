@@ -43,6 +43,12 @@ destination GPR before ELR is advanced past the instruction.
 > 为每个槽位注册一次，destroy / create 不清空。只有 x86 的 IOIO 退出分发到它；没人认领的端口与处理函数失败一律
 > 读全 1、写丢弃（ACRN `pio_default_read / write` 对 Service VM 与预启动 VM 的做法），转发给 DM 随 AMD-DM。
 
+> **Amended 2026-12-02（HV-053 片 B，[H-255](https://linear.app/jamestam/issue/H-255)）：x86 的 MMIO 入口与越界。**
+> x86 的 NPF（最终 GPA 不存在、不是取指）落在本 VM 的 MMIO 总线上时，由 `svm.c` 取指、解码（`arch/x86/common/instr_emul.c`，
+> 移植 ACRN）后分发，与 arm64 的数据中止路径汇到同一个 `mmio_bus_dispatch`。x86 允许非对齐访问，一次访问可能越过区域末端：
+> `bus_dispatch` 现在拒绝 `addr + size > base + len` 的访问（两条总线都适用；arm64 的访问天然对齐，不受影响），MMIO 上表现为
+> 停 vCPU，PIO 上读全 1。从 RAM 跨进设备区的访问按 NPF 的 GPA 整宽分发，是已知限制。
+
 ### Data abort → structured access → emulator
 
 ```mermaid
