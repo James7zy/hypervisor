@@ -67,7 +67,7 @@ def cmd(q, command, timeout=20):
     return "\n".join(l for l in out.splitlines() if not re.match(r"\[(hv|vm\d+)\] ", l))
 
 
-def check_vm(q, vm):
+def check_vm(q, vm, ver=None):
     q.focus(vm)
     # Bytes typed before the shell reads the console are lost, and half a
     # command can leave it waiting for a quote: type nothing but newlines
@@ -93,6 +93,14 @@ def check_vm(q, vm):
                      cmd(q, "busybox dmesg | busybox grep 'Run /init'"))
     assert init, "no 'Run /init' in dmesg"
     up = float(init.group(1))
+    # XL-020: a kernel-mode VMMCALL; only the Service VM may query VM2.
+    cmd(q, "busybox insmod /lib/hcver.ko")
+    hcv = re.search(r"hcver: version rc=(-?\d+) ver=(0x[0-9a-f]+) "
+                    r"query\(vm2\) rc=(-?\d+) state=(0x[0-9a-f]+)",
+                    cmd(q, "busybox dmesg | busybox grep hcver:"))
+    assert hcv and hcv.group(1) == "0" and ver in (None, hcv.group(2)), hcv
+    # VM0 sees VM2 as id 2, EMPTY, nothing online (hc_vm_query); VM1 may not ask.
+    assert (hcv.group(3), hcv.group(4)) == (("0", "0x2") if vm == 0 else ("-2", "0x0")), hcv.group(0)
     bad = cmd(q, f"busybox dmesg | busybox grep -E '{FORBIDDEN}'; true").strip()
     assert bad == "", bad
     # A lost IPI wake would still finish (the AP's own timer wakes it), only
@@ -105,7 +113,8 @@ def check_vm(q, vm):
     secs = int(re.search(r"^secs=(\d+)$", out, re.M).group(1))
     assert after[1] - before[1] >= IPI_MIN and secs <= IPI_SECS, (before, after, secs)
     print(f"VM{vm}: /init at {up:.1f} s; CPU1 RES {before[1]} -> {after[1]} "
-          f"in {secs} s", flush=True)
+          f"in {secs} s; hcver {hcv.group(2)} query(vm2) rc={hcv.group(3)}", flush=True)
+    return hcv.group(2)
 
 
 def run(log):
@@ -113,8 +122,8 @@ def run(log):
     try:
         q.wait(r"^\[hv\] vuart: .* registered\n", 30)
         topology(q, "on")
-        for vm in (0, 1):
-            check_vm(q, vm)
+        ver = check_vm(q, 0)
+        check_vm(q, 1, ver)              # the same ABI version word in both
         for vm in (0, 1):
             # No ^: a hypervisor line can land inside a guest's line.
             assert re.search(rf"\[hv\] SVM: VM{vm} SIPI vCPU1 at 0x", q.transcript), vm
