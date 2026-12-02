@@ -12,6 +12,12 @@
 int tests_run;
 int tests_failed;
 
+int vm_set_gsi_irq(struct vmctx *ctx, uint32_t gsi, uint32_t op)
+{
+    (void)ctx; (void)gsi; (void)op;
+    return 0;
+}
+
 static int pio(int write, int port, int bytes, uint32_t val, uint64_t *out)
 {
     struct hv_hsm_io_req r = {
@@ -142,6 +148,11 @@ static void test_conf1(void)
     out(0xCFC, 4, 0x12345678U);                            /* dropped */
     out(0xCF8, 4, CF8(0, 0, 0, 0x08));
     TEST_ASSERT((in(0xCFC, 4) >> 16) == 0x0600);
+
+    /* DM-006/AMD: INTx lines rotate over GSI 16-19 by slot and pin, as
+     * PCI0's _PRT says (x86_boot_intx_gsi; layout test checks the base). */
+    TEST_ASSERT(pci_intx_gsi(0, 0) == 16 && pci_intx_gsi(1, 0) == 17 && pci_intx_gsi(3, 0) == 19 &&
+                pci_intx_gsi(4, 0) == 16 && pci_intx_gsi(1, 3) == 16 && pci_intx_gsi(31, 1) == 16);
 
     /* The DM sets PCI up once; a second init is refused (ports taken). */
     TEST_ASSERT(x86_pci_init(NULL) != 0);

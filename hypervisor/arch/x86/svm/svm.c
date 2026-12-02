@@ -26,7 +26,7 @@
 #include "../common/guest_fetch.h"
 #include "../common/vlapic.h"
 #include "../common/vioapic.h"
-#include "../common/pio_fwd.h"
+#include "../common/io_fwd.h"
 #include "../guest/x86_boot.h"
 
 _Static_assert(X86_BOOT_GSI_MAX == VIOAPIC_PINS, "the DSDT's GSIs are the vIOAPIC's pins");
@@ -669,7 +669,7 @@ static void do_hlt(struct vcpu *v, u8 *vb)
  * (ACRN's pio_default_read / write). A 4-byte IN zero-extends into RAX in
  * every mode: 64-bit mode requires it, elsewhere bits 63:32 are not visible.
  * DM-012/AMD: a DM-launched VM's unclaimed port goes to its device model
- * instead (common/pio_fwd.c); a static VM has none, so its ports stay empty.
+ * instead (common/io_fwd.c); a static VM has none, so its ports stay empty.
  */
 static void do_ioio(struct vcpu *v, u8 *vb)
 {
@@ -1101,7 +1101,7 @@ void vm_arch_devices_init(void)
 
 /* A device model's answer (HC_IO_REQ_DONE, on the Service VM's pCPU): the
  * arm64 shape. Nothing can fail here -- the decode was checked at the exit.
- * Port I/O (DM-012/AMD) only; MMIO is not forwarded yet (DM-006/AMD). */
+ * A port wait (DM-012/AMD) or an MMIO one (DM-006/AMD). */
 void vcpu_arch_io_complete(struct vcpu *v, u64 value)
 {
     u8 *vb = v->arch.vmcb;
@@ -1157,9 +1157,24 @@ static void do_mmio(struct vcpu *v, u8 *vb, u64 gpa, u64 info)
             return;
         }
     }
-    if (vlapic_overlaps(gpa, 1))
+    if (vlapic_overlaps(gpa, 1)) {
         apic_access(v, &acc);
-    else if (mmio_bus_dispatch(v->owner, &acc) != 0) {
+    } else if (!mmio_bus_has(v->owner, gpa)) {
+        /* DM-006/AMD: the device model's. A store's register effects
+         * (STOS: RDI, RCX) land before the vCPU can block -- a failed
+         * forward parks it anyway; the RIP move and a load's result come
+         * with the answer (vcpu_arch_io_complete). */
+        if (p->is_write) {
+            __builtin_memcpy(v->regs.gpr, g, sizeof(g));
+            gpr_out(v, vb);
+        }
+        /* ponytail: a load is not trial-emulated before it goes out; every
+         * load the decoder accepts emulates today, so mmio_finish cannot
+         * fail at completion. Check here when the decoder gains one that can. */
+        if (!x86_mmio_forward(v, &acc))
+            mmio_park(v, vb, "not forwarded");
+        return;
+    } else if (mmio_bus_dispatch(v->owner, &acc) != 0) {
         mmio_park(v, vb, "device failed");
         return;
     }
@@ -1257,14 +1272,13 @@ void vcpu_arch_run(struct vcpu *v)
         if ((V64(vb, VMCB_EXITINFO1) & (PF_P | PF_ID | PF_FINAL)) == PF_FINAL &&
             (V64(vb, VMCB_EXITINTINFO) & EV_VALID) == 0U &&
             (vlapic_overlaps(V64(vb, VMCB_EXITINFO2), 1) ||
-             mmio_bus_has(v->owner, V64(vb, VMCB_EXITINFO2)))) {
+             mmio_bus_has(v->owner, V64(vb, VMCB_EXITINFO2)) || x86_io_forwards(v))) {
             do_mmio(v, vb, V64(vb, VMCB_EXITINFO2), V64(vb, VMCB_EXITINFO1));
             break;
         }
-        /* Any other GPA, or a write / fetch the NPT forbids: the guest's own
-         * fault stops its vCPU, as an unhandled abort does on arm64.
-         * ponytail: no io_req to a device model; with AMD-DM, forward a
-         * post-launched VM's unclaimed GPAs. */
+        /* Any other GPA of a VM without a device model, or a write / fetch
+         * the NPT forbids: the guest's own fault stops its vCPU, as an
+         * unhandled abort does on arm64. */
         printk("[hv] SVM NPF: VM%u gpa=0x%lx info=0x%lx rip=0x%lx vcpu=%u: vCPU parked\n",
                (unsigned)v->owner->id, V64(vb, VMCB_EXITINFO2), V64(vb, VMCB_EXITINFO1),
                V64(vb, VMCB_RIP), (unsigned)v->vcpu_idx);

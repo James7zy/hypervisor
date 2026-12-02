@@ -17,7 +17,6 @@
 #include <linux/virtio_ids.h>
 #include "virtio.h"
 #include "virtio_block.h"
-#include "virtio_mmio.h"
 
 #define VTBLK_RINGSZ  64
 #define VTBLK_SEG_MAX 32                    /* data segments per request */
@@ -28,7 +27,6 @@
 static struct vtblk {
     struct virtio_base base;     /* first: the backend's handle */
     struct virtio_vq_info vq[1];
-    struct virtio_mmio_dev mmio;
     int fd;
     uint64_t sectors;
     uint8_t config[16];          /* capacity (le64), size_max (le32), seg_max (le32) */
@@ -172,7 +170,7 @@ static struct virtio_ops blk_ops = {
     .qnotify = blk_qnotify, .cfgread = blk_cfgread, .cfgwrite = blk_cfgwrite,
 };
 
-int virtio_block_init(struct vmctx *ctx, uint64_t ipa, uint32_t irq, const char *path)
+int virtio_block_init(struct vmctx *ctx, const struct virtio_where *w, const char *path)
 {
     struct stat st;
     uint32_t seg_max = VTBLK_SEG_MAX;
@@ -201,7 +199,7 @@ int virtio_block_init(struct vmctx *ctx, uint64_t ipa, uint32_t irq, const char 
     blk.base.device_caps = (1ULL << VIRTIO_F_VERSION_1) | (1ULL << VIRTIO_BLK_F_FLUSH) |
                            (1ULL << VIRTIO_BLK_F_SEG_MAX);
     blk.vq[0].qsize = VTBLK_RINGSZ;
-    rc = virtio_mmio_init(&blk.mmio, &blk.base, VIRTIO_ID_BLOCK, ipa, irq);
+    rc = virtio_attach(&blk.base, VIRTIO_ID_BLOCK, w);
     if (rc != 0) {
         close(blk.fd);
         blk.fd = -1;

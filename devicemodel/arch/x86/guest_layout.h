@@ -25,6 +25,9 @@
  * leaves it out, as it does everything past RAM. */
 #define GUEST_PCI_MMIO       0xC0000000ULL
 #define GUEST_PCI_MMIO_END   0xFEC00000ULL
+/* PCI0's _PRT (DM-005/AMD): pin p of slot s is GSI base + (s + p) % count. */
+#define GUEST_PCI_GSI        16U
+#define GUEST_PCI_GSIS       4U
 
 /* ponytail: two vCPUs, vm_configs[2].vcpu_pcpu; a runtime value once the
  * VM query or the DM's VM config carries it. */

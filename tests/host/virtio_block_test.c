@@ -96,11 +96,11 @@ int main(void)
     for (size_t i = 0; i < sizeof(disk); i++)
         disk[i] = (uint8_t)(i * 7 + 3);
     TEST_ASSERT(write(fd, disk, 100) == 100);           /* not a multiple of 512 */
-    TEST_ASSERT(virtio_block_init(NULL, IPA, 98, path) == -EINVAL);
-    TEST_ASSERT(virtio_block_init(NULL, IPA, 98, "/nonexistent/disk") == -ENOENT);
+    TEST_ASSERT(virtio_block_init(NULL, &(struct virtio_where){ .ipa = IPA, .irq = 98, .slot = -1 }, path) == -EINVAL);
+    TEST_ASSERT(virtio_block_init(NULL, &(struct virtio_where){ .ipa = IPA, .irq = 98, .slot = -1 }, "/nonexistent/disk") == -ENOENT);
     TEST_ASSERT(pwrite(fd, disk, sizeof(disk), 0) == (ssize_t)sizeof(disk));
-    TEST_ASSERT(virtio_block_init(NULL, IPA, 98, path) == 0);
-    TEST_ASSERT(virtio_block_init(NULL, IPA + 0x200, 99, path) == -EBUSY);   /* one disk */
+    TEST_ASSERT(virtio_block_init(NULL, &(struct virtio_where){ .ipa = IPA, .irq = 98, .slot = -1 }, path) == 0);
+    TEST_ASSERT(virtio_block_init(NULL, &(struct virtio_where){ .ipa = IPA + 0x200, .irq = 99, .slot = -1 }, path) == -EBUSY);   /* one disk */
 
     /* Identity, features and config: capacity in sectors, seg_max 32. */
     TEST_ASSERT(rd(VIRTIO_MMIO_DEVICE_ID) == 2);

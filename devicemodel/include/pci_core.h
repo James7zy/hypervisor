@@ -11,7 +11,9 @@
  * exist (ADR-0024); see the DM-012/common spec for what virtio-pci adds. How the guest reaches
  * configuration space (CF8/CFC, ECAM) is the arch's: it calls
  * emulate_pci_cfgrw.
- * ponytail: bus 0, function 0, no capabilities, MSI or INTx state, no I/O
+ * DM-006/AMD added capabilities and INTx (ACRN pci_emul_add_capability,
+ * pci_lintr_*), for virtio-pci.
+ * ponytail: bus 0, function 0, no MSI / MSI-X, no INTx sharing, no I/O
  * BARs (PCI0 has no I/O window, DM-014/AMD) -- each comes with the first
  * device that needs it.
  */
@@ -36,12 +38,17 @@
 #define PCIR_BAR(x)    (0x10 + (x) * 4)
 #define PCIR_SUBVEND_0 0x2c
 #define PCIR_SUBDEV_0  0x2e
+#define PCIR_CAP_PTR   0x34
 #define PCIR_INTLINE   0x3c
 #define PCIR_INTPIN    0x3d
+#define PCI_CAP_START  0x40     /* where the first capability goes */
 
 #define PCIM_CMD_PORTEN       0x0001
 #define PCIM_CMD_MEMEN        0x0002
+#define PCIM_CMD_INTxDIS      0x0400
+#define PCIM_STATUS_INTxSTATE 0x0008
 #define PCIM_STATUS_CAPPRESENT 0x0010
+#define PCIY_VENDOR           0x09     /* vendor-specific capability */
 #define PCIM_HDRTYPE_NORMAL   0x00
 #define PCIM_BAR_MEM_64       0x04
 #define PCIC_BRIDGE           0x06
@@ -86,6 +93,13 @@ struct pci_vdev {
     char    name[PI_NAMESZ];
     void   *arg;            /* the device's own data */
     struct pcibar bar[PCI_BARMAX + 1];
+    int prevcap, capend;    /* the last capability; the end of the chain (0: none) */
+    struct {
+        int8_t   pin;       /* 1 (INTA): pci_lintr_request was called; 0: none */
+        bool     asserted;  /* the device's line, before Interrupt Disable */
+        bool     driven;    /* what the guest's line is (HIGH sent, no LOW since) */
+        uint32_t ioapic_irq;    /* the guest line (GSI) */
+    } lintr;
     uint8_t cfgdata[PCI_REGMAX + 1];
 };
 
@@ -109,6 +123,24 @@ int pci_emul_alloc_bar(struct pci_vdev *pdi, int idx, enum pcibar_type type, uin
  * capabilities) and writes nothing. Always 0. */
 int emulate_pci_cfgrw(struct vmctx *ctx, int vcpu, int in, int bus, int slot, int func,
                       int coff, int bytes, uint32_t *value);
+
+/* DM-006/AMD: append a capability of caplen bytes (capdata[0] its ID; the
+ * next pointer is filled in) at the next dword from 0x40, linking it from
+ * PCIR_CAP_PTR or the previous one and setting CAPPRESENT. The chain is
+ * read-only to the guest. 0, or -ENOSPC past offset 255. */
+int pci_emul_add_capability(struct pci_vdev *dev, uint8_t *capdata, int caplen);
+
+/* DM-006/AMD: INTx. request: the device uses INTA; its line is the arch's
+ * pci_intx_gsi for the slot, written to INTLINE. 0, or -EBUSY: another
+ * device already holds that line (sharing is not supported). assert / deassert drive the line as a level and track the
+ * status register's Interrupt Status bit; with the command register's
+ * Interrupt Disable set the line stays low (it follows that bit). */
+int pci_lintr_request(struct pci_vdev *dev);
+void pci_lintr_assert(struct pci_vdev *dev);
+void pci_lintr_deassert(struct pci_vdev *dev);
+/* The arch's INTx routing: the guest line of `pin` (0 = INTA) of `slot`,
+ * as its firmware tables describe it (x86: PCI0's _PRT). */
+uint32_t pci_intx_gsi(int slot, int pin);
 
 /* DM-012/common: the host bridge (ACRN hostbridge.c), for slot 0. */
 extern struct pci_vdev_ops pci_ops_hostbridge;

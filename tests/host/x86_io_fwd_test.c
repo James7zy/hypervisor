@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
-/* DM-012/AMD: x86 port I/O forwarding (vendor-neutral, arch/x86/common) --
+/* DM-012/AMD, DM-006/AMD: x86 port and MMIO forwarding (vendor-neutral) --
  * only a DM-launched VM forwards, only CF8-CFF; a busy slot or a lost state race undoes
  * everything; the width comes back once; an IN merges into RAX by width. */
 #include <stdio.h>
@@ -7,7 +7,7 @@
 #include <io_req.h>
 #include <vcpu_state.h>
 #include <vm_config.h>
-#include "../../hypervisor/arch/x86/common/pio_fwd.h"
+#include "../../hypervisor/arch/x86/common/io_fwd.h"
 
 int tests_run;
 int tests_failed;
@@ -76,6 +76,48 @@ static void test_forward(void)
                 !v->io_wait.is_write && x86_pio_take(v) == 2);
 }
 
+/* DM-006/AMD: MMIO goes out at any GPA, typed MMIO with the full 64-bit
+ * value, and resets a stale port width so its answer is not taken for an IN. */
+static void test_mmio_fwd(void)
+{
+    struct vcpu *s = &vms[0].vcpu[1], *v = &vms[1].vcpu[0];
+    struct mmio_access st = { .addr = 0xC0001000ULL, .size = 8, .is_write = true,
+                              .data = 0x1122334455667788ULL };
+    struct mmio_access ld = { .addr = 0xC0001014ULL, .size = 2, .is_write = false, .data = 9 };
+    struct acrn_io_request *slot;
+    int up;
+
+    io_req_pages_init(2);
+    slot = &io_req_page_get(1)->slot[0];
+    TEST_ASSERT(x86_io_forwards(v) && !x86_io_forwards(s));
+    s->state = VCPU_RUNNING;
+    TEST_ASSERT(!x86_mmio_forward(s, &st) && s->state == VCPU_RUNNING);
+
+    /* A port wait a reset dropped: its width must not survive the next publish. */
+    v->state = VCPU_RUNNING;
+    TEST_ASSERT(x86_pio_forward(v, &(struct mmio_access){ .addr = 0xCFC, .size = 4 }));
+    io_req_release(slot);
+    v->state = VCPU_RUNNING;
+    v->io_wait.active = false;
+
+    up = upcalls;
+    TEST_ASSERT(x86_mmio_forward(v, &st));
+    TEST_ASSERT(slot->type == ACRN_IOREQ_TYPE_MMIO && slot->reqs.mmio.direction == ACRN_IOREQ_DIR_WRITE &&
+                slot->reqs.mmio.address == 0xC0001000ULL && slot->reqs.mmio.size == 8 &&
+                slot->reqs.mmio.value == 0x1122334455667788ULL);
+    TEST_ASSERT(v->state == VCPU_BLOCKED_IO && v->io_wait.active && v->io_wait.is_write &&
+                upcalls == up + 1 && x86_pio_take(v) == 0);
+
+    /* A load carries no value; a busy slot refuses and changes nothing. */
+    io_req_release(slot);
+    v->state = VCPU_RUNNING;
+    TEST_ASSERT(x86_mmio_forward(v, &ld) && slot->reqs.mmio.value == 0 &&
+                slot->reqs.mmio.direction == ACRN_IOREQ_DIR_READ && !v->io_wait.is_write);
+    v->state = VCPU_RUNNING;
+    v->io_wait.active = false;
+    TEST_ASSERT(!x86_mmio_forward(v, &ld) && v->state == VCPU_RUNNING && !v->io_wait.active);
+}
+
 static void test_in_rax(void)
 {
     u64 rax = 0x1122334455667788ULL;
@@ -88,7 +130,8 @@ static void test_in_rax(void)
 int main(void)
 {
     test_forward();
+    test_mmio_fwd();
     test_in_rax();
-    printf("x86_pio_fwd %s (%d assertions)\n", tests_failed ? "FAIL" : "PASS", tests_run);
+    printf("x86_io_fwd %s (%d assertions)\n", tests_failed ? "FAIL" : "PASS", tests_run);
     return tests_failed != 0;
 }
