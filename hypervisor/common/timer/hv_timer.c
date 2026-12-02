@@ -5,7 +5,8 @@
  * another pCPU (VM reset / destroy); add and expire run on the queue's own
  * pCPU. BSS zero is an empty queue and an unlocked SPINLOCK_INIT.
  * ponytail: O(n) insert -- n is one slice plus at most NR_VMS x
- * VCPUS_PER_VM vCPU timers; use a heap when that reaches the hundreds.
+ * VCPUS_PER_VM vCPU timers (and x86 pCPU0's console poll); use a heap
+ * when that reaches the hundreds.
  */
 #include <hv_timer.h>
 #include <cpu.h>
