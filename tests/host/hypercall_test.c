@@ -59,6 +59,7 @@ int sched_vm_resume(struct vm *v) { return vm_resume(v); }
 static unsigned n_vcpu_reset, n_start;
 int vm_arch_create(struct vm *m) { (void)m; return 0; }
 int vm_arch_destroy(struct vm *m) { (void)m; return VM_LC_ENOSYS; }
+void iommu_vm_release(struct vm *m) { (void)m; }
 void vcpu_arch_destroy(struct vcpu *v) { (void)v; }
 void vuart_reset(struct vm *m) { (void)m; }     /* DM-011 */
 void vcpu_arch_reset(struct vcpu *v, const struct vm_config *cfg)

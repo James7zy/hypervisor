@@ -6,6 +6,7 @@
  */
 #include <types.h>
 #include <vm.h>
+#include <iommu.h>
 #include <vm_config.h>
 #include <printk.h>
 #include <arch/sysreg.h>
@@ -356,6 +357,35 @@ void vm_arch_ptdev_unbind(struct vm *m, u32 phys, u32 virt)
     gic_spi_disable(phys);
     vgicd_spi_set_phys(m, virt, 0);
     gic_spi_clear_active(phys);
+}
+
+/* HV-028/common: no SMMU driver yet (HV-028/ARM), so iommu_assign refuses
+ * every device and the other hooks are never reached. */
+bool iommu_arch_present(void)
+{
+    return false;
+}
+
+int iommu_arch_map(struct vm *m, u64 gpa, u64 pa, u64 len)
+{
+    (void)m; (void)gpa; (void)pa; (void)len;
+    return -1;
+}
+
+void iommu_arch_unmap_all(struct vm *m)
+{
+    (void)m;
+}
+
+int iommu_arch_attach(struct vm *m, u32 dev)
+{
+    (void)m; (void)dev;
+    return -1;
+}
+
+void iommu_arch_detach(u32 dev)
+{
+    (void)dev;
 }
 
 /* HV-023b: consume a completed io_req. The vCPU is BLOCKED_IO, so its saved
