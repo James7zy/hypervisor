@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: BSD-3-Clause
 choice
     prompt "Target board"
-    default BOARD_STUB
-config BOARD_STUB
-    bool "Link-check stub (never run)"
+    default BOARD_QEMU_PC
+config BOARD_QEMU_PC
+    bool "QEMU pc / q35 (TCG with SVM + NPT)"
     depends on ARCH_X86
 endchoice

@@ -1,12 +1,13 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
-#ifndef BOARD_X86_STUB_H
-#define BOARD_X86_STUB_H
+#ifndef BOARD_X86_QEMU_PC_H
+#define BOARD_X86_QEMU_PC_H
 
 /*
- * Placeholder values for the BOARD_* macros common/vm/vm_configs.c reads.
- * The stub is linked, never run, so these describe no real machine.
+ * QEMU pc. The console is real (COM1); the VM layout below is still the
+ * old stub's placeholders for the BOARD_* macros common/vm/vm_configs.c
+ * reads -- no x86 VM runs until HV-054 defines one.
  */
-#define BOARD_UART_BASE        0x000003F8UL   /* COM1 (I/O port, placeholder) */
+#define BOARD_UART_BASE        0x000003F8UL   /* COM1 I/O port */
 #define BOARD_PL011_IRQ        4U             /* COM1 IRQ */
 #define BOARD_HSM_UPCALL_IRQ   0U             /* no io_req upcall until AMD-DM */
 
@@ -25,4 +26,4 @@
 #define BOARD_LINUX2_RAM_PA    0x80000000UL
 #define BOARD_LINUX2_IMAGE_PA  0x80100000UL
 
-#endif /* BOARD_X86_STUB_H */
+#endif /* BOARD_X86_QEMU_PC_H */
