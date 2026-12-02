@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: BSD-3-Clause
 # x86 (ADR-0032): arch/x86/common is the vendor-neutral layer (boot, IDT,
 # 16550, ACPI, LAPIC, SMP, the exits' emulation, the vLAPIC / vIOAPIC
-# plumbing, I/O forwarding). stub/hooks.c still supplies every hook not implemented yet, so the
-# link keeps failing on a hook nobody wrote (ADR-0015). `make test-x86` runs
+# plumbing, I/O forwarding). Every hook is implemented (HV-019/AMD emptied
+# stub/hooks.c), so a new hook nobody wrote for x86 fails the link (ADR-0015). `make test-x86` runs
 # the image on QEMU; `make test-x86-stub` builds it as part of `make test`.
 # arch/x86/$(X86) is the virtualization backend (ADR-0032): svm (AMD)
 # today; vmx (Intel) is a later port. A backend provides the first half of
@@ -31,13 +31,13 @@ arch-objs := \
     arch/x86/common/vm_x86.o \
     arch/x86/common/pci.o \
     arch/x86/common/pci_vdev.o \
+    arch/x86/common/ioapic.o \
     arch/x86/guest/x86_boot.o \
     arch/x86/$(X86)/svm.o \
     arch/x86/$(X86)/npt.o \
     arch/x86/$(X86)/svm_run.o \
     arch/x86/$(X86)/amdvi_tbl.o \
     arch/x86/$(X86)/amd_iommu.o \
-    arch/x86/stub/hooks.o \
     arch/x86/board/$(BOARD)/board.o
 
 arch-includes := \

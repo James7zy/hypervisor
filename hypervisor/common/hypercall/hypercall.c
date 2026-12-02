@@ -472,7 +472,8 @@ static struct vm *ptdev_target(const u64 a[5], s64 *rc)
 }
 
 /* ponytail: no device-level ownership yet: the Service VM may bind any SPI
- * EL2 does not claim, including one wired to another VM's device window.
+ * (x86: GSI 16 and up) the hypervisor does not claim, including one wired
+ * to another VM's device window.
  * Refuse those once HSM-009 records which VM a device belongs to. */
 static s64 hc_ptdev_assign(struct vm *caller, const u64 a[5], u64 *ret)
 {

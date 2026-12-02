@@ -124,7 +124,9 @@ void ptdev_eoi(struct vm *m, u32 virt)
             phys = table[i].phys;
             break;
         }
-    spin_unlock(&ptdev_lock);
+    /* Under the lock (ptdev -> arch, as bind / unbind): a release racing
+     * this EOI must not see its quiesced source re-enabled afterwards. */
     if (held)
         vm_arch_ptdev_eoi(m, phys);
+    spin_unlock(&ptdev_lock);
 }

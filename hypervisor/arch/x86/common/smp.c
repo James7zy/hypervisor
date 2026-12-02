@@ -11,6 +11,7 @@
 #include <sched.h>
 #include <vm.h>
 #include "acpi.h"
+#include "ioapic.h"
 #include "x86.h"
 
 #define TRAMP_BASE     0x8000UL         /* must match head.S */
@@ -41,6 +42,7 @@ void smp_init(void)
     }
     printk("x86: ACPI MADT: %u CPUs, IOAPIC 0x%x\n",
            (unsigned)mi.n_enabled, (unsigned)mi.ioapic_addr);
+    x86_ioapic_init(mi.ioapic_addr, mi.ioapic_gsi_base);   /* every pin masked */
     n_pcpus = acpi_pcpu_map(ids, mi.n_ids, (u8)me, x86_apic_id, NR_CPUS);
 }
 
