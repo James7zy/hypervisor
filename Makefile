@@ -664,7 +664,7 @@ HOST_STAGE2_BUILD_FLAGS := -Ihypervisor/arch/x86/include \
 
 $(BUILD_DIR)/host/stage2_build_linux_test $(BUILD_DIR)/host/stage2_build_svm_test: \
     $(HOST_STAGE2_BUILD_SRCS) hypervisor/arch/arm64/mmu/stage2_build.h \
-    hypervisor/include/vm_config.h hypervisor/arch/arm64/mmu/s2_table.h \
+    hypervisor/include/vm_config.h hypervisor/include/io_req.h hypervisor/arch/arm64/mmu/s2_table.h \
     hypervisor/arch/arm64/board/qemu_virt/board.h tests/host/host_test.h \
     devicemodel/arch/arm64/guest_layout.h
 	@mkdir -p $(dir $@)
