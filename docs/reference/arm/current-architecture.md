@@ -6,6 +6,12 @@
 >
 > 下面按时间倒序的“修订”块记录各票的增量；§1–§9 的正文已在 XL-013（2026-12-03）对齐到当前代码。
 >
+> **DM-015/ARM 修订（2026-12-03）**：DM 拉起的 VM2 有了墙上时钟：DM 在 `0x0901_0000`（QEMU virt 放 PL031 的地方）模拟一个
+> PL031（`devicemodel/hw/pl031.c`，走 DM-010 范围表），设备树多一个 `rtc@9010000`（无 `interrupts`，不做闹钟）。计数器 =
+> Service VM 的 `CLOCK_REALTIME` 秒 + guest 经 RTCLR 写入的 offset；offset 只在这个 DM 进程里，按 VM、跨 guest 重启保留，宿主
+> 时钟从不被写。gate 内核没有 RTC 驱动，Linux 绑定 rtc-pl031 留到下次重建 Image。见
+> [spec](../../superpowers/specs/2026-12-03-dm015-arm-pl031-vrtc-design.md)。
+>
 > **HV-028/ARM 修订（2026-12-03，ADR-0043）**：ARM 有了 DMA 隔离的后端 SMMUv3（`arch/arm64/iommu/`），但只在 `CONFIG_ARM_SMMUV3` 打开时编进去。
 > 打开后，`cpu_arch_init` 在 vtimer 之后调用 `smmuv3_init`：板级地址 `BOARD_SMMUV3_BASE` 上的 SMMU 只做 Stage 2，256 项线性流表全部 abort，event 队列由 pCPU0 的 100 Hz 定时器轮询，交给 `iommu_fault`。
 > `vm_arch_create` 按 `vm_config_arch.pt_sid[]` 调 `iommu_assign`；拿不到设备的 VM 不启动。
@@ -512,6 +518,7 @@ flowchart LR
 | 生命周期循环 | `devicemodel/core/launch.c`、`dm.c` | create 后登记 eventfd（HSM `SETUP_VM_EVENT_FD`）；`dm_run` / `dm_wait_event` 用 `ppoll` 同时等 HSM fd 与 eventfd，SIGTERM / SIGINT 只在 `ppoll` 里放开；guest 重启 → 撤消费者、暂停静默、`VM_RESET`、设备复位、重新装载、再启动；guest 关机 → 销毁、退出码 0（DM-003，ADR-0040） |
 | virtio-blk 后端 | `devicemodel/hw/virtio_block.c` | `--vblk 镜像`（与 `--kernel` 一起）：一个队列、文件后端、同步 `preadv` / `pwritev` / `fdatasync`；请求头先拷后验，读写不越过文件末尾；IN / OUT / FLUSH / GET_ID（DM-008） |
 | virtio-net 后端 | `devicemodel/hw/virtio_net.c` | `--vnet tap`（与 `--kernel` 一起）：Service VM 的 tap（`IFF_TAP | IFF_NO_PI`）；TX 从第 0 段裁掉 12 字节头，RX 加零头；guest 没有接收缓冲时不读 tap（事件源停用），RX notify 时再启用；无 offload、无 `MRG_RXBUF`（DM-009） |
+| vRTC | `devicemodel/hw/pl031.c` | arm64 `--kernel` 启动的 VM 总有：PL031 在 `0x0901_0000`，RTCDR = 宿主 `CLOCK_REALTIME` 秒 + RTCLR 写入的 offset（按 DM 进程即按 VM，跨 guest 重启保留）；无闹钟中断；只认 32 位对齐访问，其余读 0 写丢弃（DM-015/ARM） |
 | 事件源表 | `devicemodel/core/dm.c` `dm_add_fd` | `dm_run` 的 `ppoll` 除 HSM fd 与 eventfd 外还等至多 4 个设备 fd（ACRN `mevent` 的最小形态，单线程） |
 | 中断线表 | `devicemodel/core/irq.c` | 每 VM 一张，段 97 起 32 条，一线一 virtio-mmio 槽；静态 VM 的固定线 `irq_reserve`，DM 拉起的 VM `irq_alloc`（DM-005） |
 | guest 布局与设备树 | `devicemodel/arch/arm64/guest_layout.h`、`fdt.c` | DM 拉起的 ARM guest 的 IPA 布局；FDT Builder，psci / cpus / timer / GIC 从 Service VM 的 `/sys/firmware/fdt` 派生（带边界检查的只读遍历器，白名单），其余节点由布局生成，与 `qemu_virt.dts`（`HV_VM=2`）相同，memory 节点是 DM 给的 RAM；与 `vm_configs[2]`、`board.h`、DTS 的一致性由 host 测试守住（ADR-0039，DM-014/ARM） |
