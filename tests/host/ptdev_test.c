@@ -46,12 +46,13 @@ void vm_arch_ptdev_eoi(struct vm *m, u32 phys)
 
 /* HV-019/ARM: the arch configures (or refuses) the physical source. */
 static u32 bind_n, unbind_n, unbind_phys;
+static u32 refuse_phys = 999U;  /* e.g. not a source this arch can pass through */
 
 int vm_arch_ptdev_bind(struct vm *m, u32 phys, u32 virt, bool level)
 {
     (void)m; (void)virt; (void)level;
-    if (phys == 999U)
-        return -1;          /* e.g. not a source this arch can pass through */
+    if (phys == refuse_phys)
+        return -1;
     bind_n++;
     return 0;
 }
@@ -214,6 +215,59 @@ static void test_full(void)
     TEST_ASSERT(ptdev_assign(m, 300, 300, false) == 0);
 }
 
+/* HV-048: what vm_reset and vm_destroy do with a VM's bindings. Before:
+ * 101 (VM0); 104 -> 40 level (VM1); 300..313 edge (VM2): all 16 slots. */
+static void test_vm_teardown(void)
+{
+    struct vm *m = &vm[1];
+
+    TEST_ASSERT(ptdev_release(&vm[2], 312) == 0);       /* the table is full: */
+    TEST_ASSERT(ptdev_release(&vm[2], 313) == 0);       /* two free slots */
+    TEST_ASSERT(ptdev_assign(m, 105, 50, true) == 0);
+    TEST_ASSERT(ptdev_assign(m, 106, 51, false) == 0);
+    /* 104 delivered, never EOI'd: the old guest's EOI will never come. */
+    raised_n = 0;
+    TEST_ASSERT(ptdev_irq(104) && raised_n == 1);
+
+    bind_n = unbind_n = 0;
+    hw_eoi_n = 0;
+    ptdev_reset_vm(m);
+    TEST_ASSERT(unbind_n == 3 && bind_n == 3);          /* VM1's three, quiesced and set up again */
+    /* The line was lowered: driving it high is a fresh assertion... */
+    raised_n = 0;
+    TEST_ASSERT(virq_set_level(m, 40, VIRQ_SRC_PTDEV, true) == 0);
+    TEST_ASSERT(raised_n == 1 && raised_virq == 40);
+    TEST_ASSERT(virq_set_level(m, 40, VIRQ_SRC_PTDEV, false) == 0);
+    /* ...nothing is held, so a late EOI releases nothing, and the source
+     * arriving again delivers to the next guest. */
+    virq_eoi(m, 40);
+    TEST_ASSERT(hw_eoi_n == 0);
+    raised_n = 0;
+    TEST_ASSERT(ptdev_irq(104) && raised_n == 1 && raised_virq == 40);
+    TEST_ASSERT(irq_owner_query(104) == owner_word(IRQ_OWNER_USER_VM, 1));
+
+    /* A source the arch no longer accepts is released, not left half set up. */
+    refuse_phys = 105U;
+    ptdev_reset_vm(m);
+    refuse_phys = 999U;
+    TEST_ASSERT(irq_owner_query(105) == IRQ_OWNER_UNASSIGNED);
+    TEST_ASSERT(ptdev_release(m, 105) != 0);
+    TEST_ASSERT(virq_claim(m, 50, VIRQ_SRC_DM, true) == 0);
+    TEST_ASSERT(irq_owner_query(104) == owner_word(IRQ_OWNER_USER_VM, 1));
+
+    /* Destroy: every VM1 binding goes, quiesced; VM0's and VM2's stay. */
+    unbind_n = 0;
+    ptdev_release_vm(m);
+    TEST_ASSERT(unbind_n == 2);                         /* 104, 106 */
+    TEST_ASSERT(irq_owner_query(104) == IRQ_OWNER_UNASSIGNED);
+    TEST_ASSERT(irq_owner_query(106) == IRQ_OWNER_UNASSIGNED);
+    TEST_ASSERT(!ptdev_irq(104) && !ptdev_irq(106));
+    TEST_ASSERT(irq_owner_query(101) == owner_word(IRQ_OWNER_SERVICE, 0));
+    TEST_ASSERT(ptdev_irq(300));
+    /* The freed lines and slots are usable again. */
+    TEST_ASSERT(ptdev_assign(m, 104, 40, true) == 0);
+}
+
 int main(void)
 {
     setup();
@@ -223,6 +277,7 @@ int main(void)
     test_edge();
     test_release();
     test_full();
+    test_vm_teardown();
 
     printf("ptdev %s (%d assertions)\n", tests_failed ? "FAIL" : "PASS", tests_run);
     return tests_failed != 0;

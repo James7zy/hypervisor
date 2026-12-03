@@ -486,8 +486,17 @@ static s64 hc_ptdev_assign(struct vm *caller, const u64 a[5], u64 *ret)
         return rc;
     if (a[2] >= VIRQ_MAX || (a[3] & ~HC_PTDEV_LEVEL) != 0U)
         return HC_EINVAL;
-    return ptdev_assign(t, (u32)a[1], (u32)a[2],
-                        (a[3] & HC_PTDEV_LEVEL) != 0U) == 0 ? HC_OK : HC_EINVAL;
+    /* HV-048: under the target's lifecycle lock, so a binding cannot land
+     * in a VM that a destroy or reset is tearing down, nor in an EMPTY slot
+     * (no configuration to route to; destroy would never release it). */
+    vm_lc_lock(t);
+    if (t->lc == VM_LC_EMPTY)
+        rc = HC_EINVAL;
+    else
+        rc = ptdev_assign(t, (u32)a[1], (u32)a[2], (a[3] & HC_PTDEV_LEVEL) != 0U) == 0 ?
+             HC_OK : HC_EINVAL;
+    vm_lc_unlock(t);
+    return rc;
 }
 
 static s64 hc_ptdev_release(struct vm *caller, const u64 a[5], u64 *ret)
@@ -499,7 +508,10 @@ static s64 hc_ptdev_release(struct vm *caller, const u64 a[5], u64 *ret)
     (void)ret;
     if (t == NULL)
         return rc;
-    return ptdev_release(t, (u32)a[1]) == 0 ? HC_OK : HC_EINVAL;
+    vm_lc_lock(t);
+    rc = ptdev_release(t, (u32)a[1]) == 0 ? HC_OK : HC_EINVAL;
+    vm_lc_unlock(t);
+    return rc;
 }
 
 /* XL-004: the single source of truth for physical interrupt ownership. */

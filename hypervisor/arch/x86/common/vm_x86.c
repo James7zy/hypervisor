@@ -137,6 +137,15 @@ static int map_bars(struct vm *m, const struct pci_pdev *p)
     return 0;
 }
 
+/* A failed create undoes what x86_vm_pt_assign did so far; a destroy is
+ * vm_destroy's (iommu_vm_release, ptdev_release_vm). The BAR mappings go
+ * with the NPT. */
+static void pt_undo(struct vm *m)
+{
+    iommu_vm_release(m);
+    ptdev_release_vm(m);
+}
+
 /* Called last in vm_arch_create: DMA isolation before anything else
  * (ADR-0043), then the BARs, the configuration space and the INTx line. */
 int x86_vm_pt_assign(struct vm *m)
@@ -157,36 +166,26 @@ int x86_vm_pt_assign(struct vm *m)
         if (iommu_assign(m, bdf) != 0) {
             printk("[hv] %s: VM%u: device 0x%x not assigned (no IOMMU, or the IOMMU refused)\n",
                    x86_virt_name, (unsigned)m->id, (unsigned)bdf);
-            iommu_vm_release(m);
+            pt_undo(m);
             return -1;
         }
         if (p == NULL || map_bars(m, p) != 0) {
             printk("[hv] %s: VM%u: device 0x%x: its BARs not mapped\n", x86_virt_name,
                    (unsigned)m->id, (unsigned)bdf);
-            iommu_vm_release(m);
+            pt_undo(m);
             return -1;
         }
-        /* The bindings made so far are vm_arch_destroy's to undo. */
         if (cfg->arch.pt[k].host_gsi != 0U &&
             ptdev_assign(m, cfg->arch.pt[k].host_gsi, cfg->arch.pt[k].gsi, true) != 0) {
             printk("[hv] %s: VM%u: device 0x%x: GSI %u not bound to pin %u\n", x86_virt_name,
                    (unsigned)m->id, (unsigned)bdf, (unsigned)cfg->arch.pt[k].host_gsi,
                    (unsigned)cfg->arch.pt[k].gsi);
-            iommu_vm_release(m);
+            pt_undo(m);
             return -1;
         }
         vdevs[m->id][k].p = p;
     }
     return 0;
-}
-
-void x86_vm_pt_release(struct vm *m)
-{
-    if (m->config == NULL)
-        return;
-    for (u32 k = 0; k < X86_PT_MAX; k++)
-        if (m->config->arch.pt[k].host_gsi != 0U)
-            (void)ptdev_release(m, m->config->arch.pt[k].host_gsi);    /* -1: never bound */
 }
 
 /* HV-019/AMD: a passed-through PCI INTx -- level, active low -- goes to

@@ -10,6 +10,11 @@
  *   0x04 DESTROY(1) failed         0x08 a CREATE(1) failed
  *   0x10 a cycle's DESTROY failed  0x20 START(1) failed
  *   0x40 RESET(1) failed
+ *   0x80 PTDEV_ASSIGN(VM1, host GSI 21 -> pin 17, level) failed
+ *   0x100 (HV-048) that binding did not survive RESET(1): assigning it
+ *        again succeeded
+ *   0x200 (HV-048) it survived DESTROY(1): assigning it to the next VM1
+ *        failed. Nothing drives GSI 21 on pc; only the binding is checked
  * VM1 is stopped (pause, wait for quiesced), reset, started and run, then
  * stopped and destroyed; 20 times created, started, run, stopped and
  * destroyed; 300 times created and destroyed -- the 256-page NPT pool runs
@@ -24,6 +29,7 @@
 #define HC_VM_START   0x104
 #define HC_VM_RESET   0x105
 #define HC_VM_DESTROY 0x106
+#define HC_PTDEV_ASSIGN 0x404
 #define QUIESCED_BIT  33
 #define POLLS         100000
 #define RUNS          20
@@ -40,6 +46,17 @@
 7:
 .endm
 
+/* PTDEV_ASSIGN(VM1, GSI 21, pin 17, level) (ADR-0034: RDI, RSI, RDX,
+ * R10); RAX = its result. */
+.macro PT21
+    movl $HC_PTDEV_ASSIGN, %eax
+    movl $1, %edi
+    movl $21, %esi
+    movl $17, %edx
+    movl $1, %r10d
+    vmmcall
+.endm
+
     .text
     .code64
     .global main
@@ -47,11 +64,25 @@ main:
     xorl %r12d, %r12d
     hlt
     call stop1
-    HC1  HC_VM_RESET, 0x40
-    HC1  HC_VM_START, 0x20
+    PT21
+    testq %rax, %rax
+    jz   6f
+    orl  $0x80, %r12d
+6:  HC1  HC_VM_RESET, 0x40
+    PT21                                /* still bound: must be refused */
+    testq %rax, %rax
+    jnz  6f
+    orl  $0x100, %r12d
+6:  HC1  HC_VM_START, 0x20
     hlt
     call stop1
     HC1  HC_VM_DESTROY, 0x04
+    HC1  HC_VM_CREATE, 0x08
+    PT21                                /* released with the old VM1 */
+    testq %rax, %rax
+    jz   6f
+    orl  $0x200, %r12d
+6:  HC1  HC_VM_DESTROY, 0x04
 
     movl $RUNS, %r15d
 5:  HC1  HC_VM_CREATE, 0x08

@@ -861,6 +861,12 @@ static void test_ptdev(void)
     TEST_ASSERT(hypercall_dispatch(&vm[0], HC_PTDEV_RELEASE, rel, &ret) == HC_OK);
     TEST_ASSERT(irq_owner_query(100) == IRQ_OWNER_UNASSIGNED);
     TEST_ASSERT(hypercall_dispatch(&vm[0], HC_PTDEV_RELEASE, rel, &ret) == HC_EINVAL);
+    /* HV-048: an EMPTY slot has no configuration to route to, and no
+     * destroy would ever release the binding. */
+    vm[1].lc = VM_LC_EMPTY;
+    TEST_ASSERT(hypercall_dispatch(&vm[0], HC_PTDEV_ASSIGN, as, &ret) == HC_EINVAL);
+    TEST_ASSERT(irq_owner_query(100) == IRQ_OWNER_UNASSIGNED);
+    vm[1].lc = VM_LC_STARTED;
 }
 
 int main(void)
