@@ -59,4 +59,12 @@ void cpu_arch_timer_program(u64 deadline);
  * nothing to do). */
 void cpu_arch_dcache_clean(const void *p, size_t len);
 
+/* Reach RAM outside the hypervisor's own image -- a guest's -- for one
+ * access: map [pa, pa + len), use the returned pointer, unmap it with the
+ * same len before the next map on this pCPU. NULL: not mappable now.
+ * ARM (HV-038): EL2 maps no guest RAM by default; this is the pCPU's
+ * private window, at most 1 GB. x86: RAM is identity-mapped, pa itself. */
+void *cpu_arch_map_ram(uintptr_t pa, size_t len);
+void cpu_arch_unmap_ram(void *va, size_t len);
+
 #endif /* HV_CPU_H */

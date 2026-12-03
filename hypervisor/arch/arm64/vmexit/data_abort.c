@@ -4,6 +4,7 @@
 #include <vm.h>
 #include <vm_config.h>
 #include <mmio.h>
+#include <cpu.h>
 #include "data_abort.h"
 void abort_snapshot_read(struct abort_snapshot *fault, u64 esr, u64 elr)
 {
@@ -15,14 +16,15 @@ void abort_snapshot_read(struct abort_snapshot *fault, u64 esr, u64 elr)
 
 /*
  * Translate a guest VA with the guest's EL1&0 regime (TTBR0/TTBR1/TCR_EL1 plus
- * the VM's Stage-2) and read the instruction through EL2's explicit identity
- * map of guest RAM. PAR_EL1 belongs to EL1 state: save and restore it around
- * the AT, like Xen's gva_to_ma_par().
+ * the VM's Stage-2) and read the instruction through this pCPU's EL2 RAM
+ * window (HV-038: EL2 maps no guest RAM otherwise). PAR_EL1 belongs to EL1
+ * state: save and restore it around the AT, like Xen's gva_to_ma_par().
  */
 bool guest_insn_fetch(u64 va, u32 *insn)
 {
     struct vm *v = current_vcpu()->owner;
     const struct vm_config *cfg = v->config;
+    const volatile u32 *p;
     u64 par_saved, par, pa;
 
     asm volatile("mrs %0, par_el1" : "=r"(par_saved));
@@ -36,20 +38,23 @@ bool guest_insn_fetch(u64 va, u32 *insn)
 
     pa = (par & 0x0000FFFFFFFFF000ULL) | (va & 0xFFFULL);
 
-    /* Only the VM's authorized RAM window is mapped into EL2 for this read.
-     * A PAR outside it would fault EL2's own translation (panic_vector), not
-     * park the vCPU, so fail closed before dereferencing. A post-launched
-     * VM's RAM is Service VM pages the DM gave it (ADR-0038): the AT above
-     * already went through this VM's own Stage-2, so the page is one it
-     * was given. Its PA must lie in the Service VM's partition (VM 0,
-     * vm_is_service) -- the source bound HC_VM_MEM_REGION MAP puts on the
-     * pages it accepts (hypercall.c); change both together. */
+    /* Only the VM's authorized RAM is EL2's to read here; anything else
+     * (a device page, another VM's RAM) fails closed: the vCPU is parked.
+     * A post-launched VM's RAM is Service VM pages the DM gave it
+     * (ADR-0038): the AT above already went through this VM's own Stage-2,
+     * so the page is one it was given. Its PA must lie in the Service VM's
+     * partition (VM 0, vm_is_service) -- the source bound HC_VM_MEM_REGION
+     * MAP puts on the pages it accepts (hypercall.c); change both together. */
     if (cfg->load_order == VM_LOAD_POST_LAUNCHED)
         cfg = &vm_configs[0];
     if (pa < cfg->ram_pa || pa - cfg->ram_pa >= cfg->mem_size)
         return false;
 
-    *insn = *(const volatile u32 *)(uintptr_t)pa;
+    p = cpu_arch_map_ram(pa, sizeof(*insn));
+    if (p == NULL)
+        return false;
+    *insn = *p;
+    cpu_arch_unmap_ram((void *)(uintptr_t)p, sizeof(*insn));
     return true;
 }
 

@@ -6,6 +6,13 @@
 >
 > 下面按时间倒序的“修订”块记录各票的增量；§1–§9 的正文已在 XL-013（2026-12-03）对齐到当前代码。
 >
+> **HV-038 修订（2026-12-03）**：EL2 Stage-1 加固。
+> - **W^X**：镜像所在的 2 MB 改为 4 KB 页。`.text` 只读可执行，`.rodata` 只读，`.data`、`.bss`、栈可读写；除 `.text` 外一律 XN，并置 `SCTLR_EL2.WXN`。
+> - **guest RAM 默认不映射**：原来的 `L1[2]/L1[3]` 恒等块撤掉了。三条访问路径（ISV=0 取指、启动镜像拷贝、`vm_restart` 重写 RAM）改走新的 arch 钩子 `cpu_arch_map_ram/unmap_ram`：每个 pCPU 在 `L1[256+cpu]` 有一个私有窗口，用完立即 unmap，并做 `tlbi vae2is`。
+> - **仍然恒等映射的**：HV-047 的 boot copy（hypervisor 自己的内存）和 `L1[0]` 的设备块。
+> - 新场景 `test-qemu-wx`。见
+> [spec](../../superpowers/specs/2026-12-03-hv038-el2-hardening-design.md)。
+>
 > **DM-015/ARM 修订（2026-12-03）**：DM 拉起的 VM2 有了墙上时钟：DM 在 `0x0901_0000`（QEMU virt 放 PL031 的地方）模拟一个
 > PL031（`devicemodel/hw/pl031.c`，走 DM-010 范围表），设备树多一个 `rtc@9010000`（无 `interrupts`，不做闹钟）。计数器 =
 > Service VM 的 `CLOCK_REALTIME` 秒 + guest 经 RTCLR 写入的 offset；offset 只在这个 DM 进程里，按 VM、跨 guest 重启保留，宿主

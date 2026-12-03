@@ -141,6 +141,20 @@ void cpu_arch_system_off(void)
     cpu_arch_halt();
 }
 
+/* shortcut: x86 maps all RAM identity at its ring 0 (no NX/SMEP/SMAP
+ * hardening yet); give it a window like arm64's with that sub-ticket. */
+void *cpu_arch_map_ram(uintptr_t pa, size_t len)
+{
+    (void)len;
+    return (void *)pa;
+}
+
+void cpu_arch_unmap_ram(void *va, size_t len)
+{
+    (void)va;
+    (void)len;
+}
+
 /* Caches are coherent with every access the guest can make. */
 void cpu_arch_dcache_clean(const void *p, size_t len)
 {

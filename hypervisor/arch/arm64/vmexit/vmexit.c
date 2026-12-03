@@ -17,6 +17,9 @@
 #ifdef CONFIG_SVM_PTDEV
 #include "ptdev_hook.h"
 #endif
+#ifdef CONFIG_SVM_WX
+#include "wx_hook.h"
+#endif
 
 /*
  * ESR_EL2 Exception Class values (ARM DDI0487, ESR_ELx.EC field; names and
@@ -37,6 +40,12 @@ static void handle_hvc(struct arch_regs *regs)
 #ifdef CONFIG_SVM_SERROR
     if (func_id == SVM_SERROR_HVC)
         svm_serror_hook();   /* test-only: fake a guest SError (HV-041) */
+#endif
+#ifdef CONFIG_SVM_WX
+    if (func_id == SVM_WX_HVC) {
+        svm_wx_hook(regs);      /* test-only: EL2 W^X probes (HV-038) */
+        return;
+    }
 #endif
 #ifdef CONFIG_SVM_PTDEV
     if (func_id == SVM_PTDEV_HVC) {

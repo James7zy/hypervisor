@@ -1,14 +1,20 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
 /*
  * EL2 Stage-1 MMU: identity map, MMU + D/I caches on (SCTLR_EL2.M=1,
- * C=1, I=1). See
+ * C=1, I=1); W^X and no guest RAM by default since HV-038
+ * (docs/superpowers/specs/2026-12-03-hv038-el2-hardening-design.md). See
  * docs/superpowers/specs/2026-10-22-m11-pre-a-el2-hardening-design.md for
  * the full design and the register values' provenance (cross-checked
  * against bao-hypervisor and xvisor, two independent real-hardware-booting
  * AArch64 EL2 implementations).
  */
 #include <types.h>
+#include <cpu.h>
+#include <percpu.h>
+#include <printk.h>
+#include <vm_config.h>
 #include "el2_mmu.h"
+#include "el2_pt.h"
 
 /*
  * TCR_EL2, non-VHE (HCR_EL2.E2H==0) format. RES1 at bit23 AND bit31 — this
@@ -28,62 +34,148 @@
     (TCR_RES1 | TCR_T0SZ | TCR_IRGN0_WBWA | TCR_ORGN0_WBWA | TCR_SH0_ISH | \
      TCR_TG0_4K | TCR_PS_40BIT)
 
-/* SCTLR_EL2 bits we program: MMU, D-cache (C, bit2), I-cache (I, bit12). */
+/* SCTLR_EL2 bits we program: MMU, D-cache (C, bit2), I-cache (I, bit12),
+ * and WXN (bit19): a writable page is execute-never whatever its XN says,
+ * so a descriptor mistake cannot make data executable. */
 #define SCTLR_EL2_M     (1ULL << 0)
 #define SCTLR_EL2_C     (1ULL << 2)
 #define SCTLR_EL2_I     (1ULL << 12)
+#define SCTLR_EL2_WXN   (1ULL << 19)
 
-/*
- * Stage-1 VMSAv8-64 L1 block descriptor fields, EL2 translation regime
- * (single privilege level, no EL0 underneath). AP is a single bit at
- * bit[7]; leaving it unset means read-write (matches bao's
- * PTE_AP_RW_PRIV == 0). XN is a single bit at bit[54] (no separate
- * UXN/PXN split at this regime).
- */
-#define S1_BLOCK        0x1ULL
-#define S1_ATTRIDX(i)   ((u64)(i) << 2)
-#define S1_AF           (1ULL << 10)
-#define S1_SH_ISH       (3ULL << 8)
-#define S1_SH_OSH       (2ULL << 8)
-#define S1_XN           (1ULL << 54)
+/* Per-pCPU RAM windows (cpu_arch_map_ram): L1 slot 256 + pCPU, VA 256 GB
+ * up -- far above any PA this board's EL2 maps, inside the 39-bit VA. */
+#define EL2_WIN_L1      256U
+#define EL2_WIN_VA(cpu) ((u64)(EL2_WIN_L1 + (cpu)) << 30)
+_Static_assert(EL2_WIN_L1 + NR_CPUS <= 512U, "windows overflow the L1 table");
 
-/* 512 x 1 GB L1 block entries. One shared table — all pCPUs use the same
- * identity map, so there is no per-CPU variant to build. */
+/* Linker script: page-aligned section bounds of the image. */
+extern char __text_start[], __rodata_start[], __data_start[], __stack_top[];
+
+/* One L1 table shared by every pCPU. The image's 2 MB gets 4 KB pages;
+ * L2 tables come from a small pool (the image's GB, a boot copy's GB). */
 static u64 l1_table[512] __attribute__((aligned(4096)));
+static u64 l2_pool[2][512] __attribute__((aligned(4096)));
+static u32 l2_used;
+static u64 l3_image[512] __attribute__((aligned(4096)));
+static u64 win_l2[NR_CPUS][512] __attribute__((aligned(4096)));
+
+static void el2_mmu_bug(const char *what)
+{
+    printk("[hv] BUG: EL2 page table: %s\n", what);
+    cpu_arch_halt();
+}
+
+/* The L2 table under pa's L1 slot, taken from the pool if the slot is
+ * empty; NULL if the slot holds a block or the pool is used up. */
+static u64 *l2_for(u64 pa)
+{
+    u64 *e = &l1_table[(pa >> 30) & 511U];
+
+    if (*e == 0U && l2_used < sizeof(l2_pool) / sizeof(l2_pool[0]))
+        *e = (u64)(uintptr_t)l2_pool[l2_used++] | S1_TABLE;
+    return (*e & 3U) == S1_TABLE ? (u64 *)(uintptr_t)(*e & S1_OA_MASK) : NULL;
+}
 
 void el2_mmu_init(void)
 {
+    const struct el2_image img = {
+        .text   = (u64)(uintptr_t)__text_start,
+        .rodata = (u64)(uintptr_t)__rodata_start,
+        .data   = (u64)(uintptr_t)__data_start,
+        .end    = ((u64)(uintptr_t)__stack_top + EL2_PAGE - 1U) & ~(EL2_PAGE - 1U),
+    };
+    u64 base = img.text & ~(EL2_BLOCK - 1U);
+    u64 *l2;
+
     /*
      * L1[0]: 0x00000000-0x3FFFFFFF, Device-nGnRE, non-executable, identity.
-     * Covers BOARD_GIC_DIST_BASE (0x08000000), BOARD_GIC_RDIST_BASE
-     * (0x080A0000) and BOARD_UART_BASE (0x09000000) — the only addresses in
-     * this block EL2 ever touches directly.
+     * Covers GICD/GICR, the PL011 and any other MMIO page EL2 programs
+     * (an SMMU's registers included): EL2's device map stays one block.
      */
     l1_table[0] = 0x00000000ULL | S1_BLOCK | S1_ATTRIDX(0) | S1_AF |
-                  S1_SH_OSH | S1_XN;
+                  S1_SH_OSH | S1_AP_RES1 | S1_XN;
 
     /*
-     * L1[1]: 0x40000000-0x7FFFFFFF, Normal WB, executable, identity. Covers
-     * the hv image (loaded at 0x40080000) — nothing else lives in this 1 GB
-     * block (board.h: guest RAM backing starts at BOARD_LINUX_RAM_PA =
-     * 0x80000000, the next 1 GB block). No W^X in this slice (ADR-0017
-     * defers permission tightening): the whole block is RW and executable.
+     * HV-038: the image, identity, page by page (el2_pt.c: text RX, rodata
+     * R, the rest RW, only text executable). Nothing else in its GB is
+     * mapped: not the DTB QEMU put below it, not the guest RAM above it.
      */
-    l1_table[1] = 0x40000000ULL | S1_BLOCK | S1_ATTRIDX(1) | S1_AF |
-                  S1_SH_ISH;
+    l2 = l2_for(img.text);
+    if (l2 == NULL || img.end - base > EL2_BLOCK)
+        el2_mmu_bug("image");
+    l2[(base >> EL2_BLOCK_SHIFT) & 511U] = (u64)(uintptr_t)l3_image | S1_TABLE;
+    for (u32 i = 0; i < 512U; i++)
+        l3_image[i] = el2_pt_image_page(base + (u64)i * EL2_PAGE, &img);
 
     /*
-     * L1[2]/L1[3]: guest RAM backing for both VMs, Normal WB, non-executable.
-     * HV-023a fetches an ISV=0 faulting instruction by translating the guest
-     * VA with AT S12E1R and reading the resulting PA through these entries;
-     * EL2 never executes guest code. See docs/reference/arm/el2-stage1.md.
+     * HV-047's boot copies are the hypervisor's own memory, outside every
+     * VM's RAM (vm_boot_image_ok): identity, read-write, XN, 2 MB blocks.
      */
-    l1_table[2] = 0x80000000ULL | S1_BLOCK | S1_ATTRIDX(1) | S1_AF |
-                  S1_SH_ISH | S1_XN;
-    l1_table[3] = 0xC0000000ULL | S1_BLOCK | S1_ATTRIDX(1) | S1_AF |
-                  S1_SH_ISH | S1_XN;
+    for (u32 v = 0; v < (u32)NR_VMS; v++) {
+        const struct vm_config *c = &vm_configs[v];
+
+        if (c->boot_len != 0U &&
+            ((c->boot_copy_pa | c->boot_len) & (EL2_BLOCK - 1U)) != 0U)
+            el2_mmu_bug("boot copy not 2 MB aligned");
+        for (u64 pa = c->boot_copy_pa; pa - c->boot_copy_pa < c->boot_len;
+             pa += EL2_BLOCK) {
+            u32 i = (u32)(pa >> EL2_BLOCK_SHIFT) & 511U;
+
+            if ((l2 = l2_for(pa)) == NULL || l2[i] != 0U)
+                el2_mmu_bug("boot copy");
+            l2[i] = pa | S1_BLOCK | S1_NORMAL | S1_XN;
+        }
+    }
+
+    /*
+     * HV-038: no guest RAM by default. EL2 reaches it only through its own
+     * pCPU's window, mapped for one access and unmapped after it.
+     */
+    for (u32 cpu = 0; cpu < (u32)NR_CPUS; cpu++)
+        l1_table[EL2_WIN_L1 + cpu] = (u64)(uintptr_t)win_l2[cpu] | S1_TABLE;
 
     /* Every other L1 entry (unused PA space) stays 0: invalid. */
+}
+
+/*
+ * Map [pa, pa + len) at this pCPU's window, Normal WB, read-write, XN, in
+ * 2 MB blocks: the window shows up to 2 MB either side, to this pCPU only.
+ * Invalid-to-valid needs no TLB maintenance. One window per pCPU: NULL if
+ * it is in use or too small. EL2 does not migrate between map and unmap.
+ */
+void *cpu_arch_map_ram(uintptr_t pa, size_t len)
+{
+    u32 cpu = current_vcpu_id();
+    u64 *l2 = win_l2[cpu];
+    u64 base = (u64)pa & ~(EL2_BLOCK - 1U);
+    u32 n;
+
+    if (el2_pt_span(pa, len, &n) != 0 || l2[0] != 0U)
+        return NULL;
+    for (u32 i = 0; i < n; i++)
+        l2[i] = (base + (u64)i * EL2_BLOCK) | S1_BLOCK | S1_NORMAL | S1_XN;
+    __asm__ volatile("dsb ishst\n\tisb" ::: "memory");
+    return (void *)(uintptr_t)(EL2_WIN_VA(cpu) + ((u64)pa - base));
+}
+
+/* Undo cpu_arch_map_ram: clear the blocks, then drop them from every
+ * pCPU's TLB (a walk may have cached them wherever the table is live). */
+void cpu_arch_unmap_ram(void *va, size_t len)
+{
+    u32 cpu = current_vcpu_id();
+    u64 *l2 = win_l2[cpu];
+    u64 off = (u64)(uintptr_t)va - EL2_WIN_VA(cpu);
+    u32 n;
+
+    if (off >= EL2_WIN_SIZE || el2_pt_span(off, len, &n) != 0)
+        el2_mmu_bug("unmap outside this pCPU's window");
+    for (u32 i = 0; i < n; i++)
+        l2[i] = 0;
+    __asm__ volatile("dsb ishst" ::: "memory");
+    for (u32 i = 0; i < n; i++)
+        __asm__ volatile("tlbi vae2is, %0" ::
+                         "r"((EL2_WIN_VA(cpu) + (u64)i * EL2_BLOCK) >> 12));
+    __asm__ volatile("dsb ish\n\tisb" ::: "memory");
 }
 
 void el2_mmu_enable(void)
@@ -113,7 +205,7 @@ void el2_mmu_enable(void)
 
     u64 sctlr;
     __asm__ volatile("mrs %0, sctlr_el2" : "=r"(sctlr));
-    sctlr |= SCTLR_EL2_M | SCTLR_EL2_C | SCTLR_EL2_I;
+    sctlr |= SCTLR_EL2_M | SCTLR_EL2_C | SCTLR_EL2_I | SCTLR_EL2_WXN;
     /*
      * Identity map: the next instruction (and everything after) sits at the
      * same VA it was already executing at, so enabling M here does not
