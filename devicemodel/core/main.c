@@ -15,6 +15,7 @@
 #include "guest_layout.h"
 #ifdef GUEST_VIRTIO_BASE
 #include "pl031.h"
+#include "pci_ecam.h"
 #else
 #include "pci_conf1.h"
 #endif
@@ -165,6 +166,14 @@ int main(int argc, char **argv)
             return 1;
         }
         rtc = 1;
+        /* DM-012/ARM: and the PCI bus 0 behind its ECAM node. */
+        rc = arm64_pci_init(&ctx);
+        if (rc != 0) {
+            fprintf(stderr, "dm: vm%ld PCI: %s\n", vmid, strerror(-rc));
+            vm_close(&ctx);
+            return 1;
+        }
+        pci = 1;
 #endif
         if (vcon) {
             rc = next_where(&ctx, &w);

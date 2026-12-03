@@ -1487,7 +1487,8 @@ DM_CORE_SRCS := devicemodel/core/main.c devicemodel/core/dm.c devicemodel/core/v
     devicemodel/core/inout.c
 # DM-006/AMD: each arch links one virtio transport (virtio_attach).
 DM_SRCS := $(DM_CORE_SRCS) devicemodel/arch/arm64/launch.c devicemodel/arch/arm64/fdt.c \
-    devicemodel/hw/virtio_mmio.c devicemodel/hw/testdev.c devicemodel/hw/pl031.c
+    devicemodel/hw/virtio_mmio.c devicemodel/hw/testdev.c devicemodel/hw/pl031.c \
+    devicemodel/arch/arm64/pci_ecam.c devicemodel/core/pci_core.c devicemodel/hw/hostbridge.c
 DM_HDRS := devicemodel/include/dm.h devicemodel/include/vmmapi.h \
     devicemodel/include/mem.h devicemodel/include/virtio.h \
     devicemodel/include/virtio_mmio.h devicemodel/include/virtio_console.h \
@@ -1496,7 +1497,8 @@ DM_HDRS := devicemodel/include/dm.h devicemodel/include/vmmapi.h \
     guest/hsm/hsm_uapi.h
 
 .PHONY: dm
-dm: $(DM_SRCS) $(DM_HDRS) devicemodel/arch/arm64/guest_layout.h
+dm: $(DM_SRCS) $(DM_HDRS) devicemodel/arch/arm64/guest_layout.h \
+    devicemodel/arch/arm64/pci_ecam.h devicemodel/include/pci_core.h
 	@mkdir -p $(DM_BUILD_DIR)
 	$(CROSS_COMPILE_arm64)gcc -static -O2 -s -Wall -Wextra -Werror \
 	    -Idevicemodel/include -Idevicemodel/arch/arm64 -Iguest/hsm \
