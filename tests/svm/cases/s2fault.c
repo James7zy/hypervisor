@@ -8,10 +8,11 @@
  * abort, logs `[hv] s2 fault: ...` and parks the vCPU (VCPU_EV_OFF + hv_restore).
  *
  * The scenario runs on the 2x2-on-2 profile (CONFIG_SVM_XVM2): VM1's vCPU0 is
- * affined to the SAME pCPU0 as VM0's vCPU0, so VM1's "hello from VM1" (from
- * svm-vm1.bin) can only appear if the pCPU kept running and picked the other
- * VM after VM0 was parked. With the old cpu_arch_halt() the pCPU dies here and
- * VM1 never boots.
+ * affined to the SAME pCPU0 as VM0's vCPU0. VM1 runs the "survivor" case,
+ * which prints only at +300 ms, so its line can only appear if the pCPU kept
+ * running and picked the other VM after VM0 was parked (H-242: an immediate
+ * banner would print before the fault). With the old cpu_arch_halt() the pCPU
+ * dies here and the survivor never prints.
  *
  * Run: make test-qemu-s2fault   (included in the `test` aggregate)
  */

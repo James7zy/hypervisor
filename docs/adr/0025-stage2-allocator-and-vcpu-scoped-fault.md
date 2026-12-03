@@ -94,8 +94,9 @@ sequenceDiagram
   静态绑核（旧翻译只在它绑定的 pCPU 上）。还没 reset 过的 vCPU 没有 VMCB，reset / load 本来就置 1。
   写只读页或访问未映射 GPA 的 NPF 打印 GPA 与错误码后停该 vCPU（同 arm64 没有 MMIO 处理者的中止），转交 MMIO
   分发随指令解码归 HV-053。见 [HV-046/AMD spec](../superpowers/specs/2026-12-02-hv046-amd-npt-edit-design.md)。
-- **`s2fault` 借用 `svm_xvm2` 拓扑**：两 VM 的 vCPU0 同 pCPU0，所以 VM1 的 banner 才能证明
-  pCPU 没死；代价是它与 xvm2 的 survivor 语义耦合。
+- **`s2fault` 借用 `svm_xvm2` 拓扑**：两 VM 的 vCPU0 同 pCPU0，VM1 的输出才能证明 pCPU 没死；代价是它与
+  xvm2 的 survivor 语义耦合。2026-12-03 更正（H-242）：VM1 一启动就打印的 banner 会早于 fault 出现，证明不了什么。
+  现在 VM1 跑 `survivor` 用例，+300 ms 才打印；s2bounds、serror 也一样。
 >
 > **2026-11-29:** 动态映射协议落地（HSM-004a）：目标是 paused 且 `EXEC_QUIESCED`
 > （ADR-0028），在 EL2 内临时把 `VTTBR_EL2` 换为目标 VMID 做 `tlbi vmalls12e1is`
