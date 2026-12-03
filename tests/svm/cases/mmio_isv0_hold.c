@@ -3,7 +3,7 @@
  * SVM case "mmio_isv0_hold" (HV-023a): VM0's role in the dual-VM check.
  *
  * It does no MMIO itself; it only keeps VM0 alive so VM1 (whose SVM RAM sits
- * at PA 0xC0200000, inside EL2's L1[3] fetch mapping) can run the ISV=0 case.
+ * at PA 0xC0200000, a second RAM partition) can run the ISV=0 case.
  * If VM1 parks, this VM ends the run after two seconds without the expected
  * VM1 lines, so the scenario fails instead of hitting the QEMU timeout.
  */
