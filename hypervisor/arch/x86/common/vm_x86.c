@@ -34,8 +34,8 @@ _Static_assert(X86_BOOT_GSI_MAX == VIOAPIC_PINS, "the DSDT's GSIs are the vIOAPI
  * shortcut: vm_reset does not rebuild, and a VM re-created after
  * hc_vm_destroy rebuilds from RAM its last run wrote (bounded, it only
  * spoils its own boot). A static Linux VM that resets itself (port 0xCF9)
- * stays stopped; restarting one needs the images from outside any VM
- * (a DM-launched VM is reloaded by its device model). */
+ * is rebooted by vm_restart, which puts the images back first (HV-047);
+ * a DM-launched VM is reloaded by its device model. */
 int x86_vm_boot_prepare(struct vm *m)
 {
     const struct vm_config *cfg = m->config;
