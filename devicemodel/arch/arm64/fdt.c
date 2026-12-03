@@ -378,8 +378,9 @@ size_t guest_fdt_build(void *buf, size_t cap, const struct guest_dt *dt)
     }
     end(&f);
 
-    /* The conduit is the hypervisor's: it answers a guest's smc with
-     * NOT_SUPPORTED (ADR-0017), whatever the host's firmware uses. */
+    /* The conduit is the hypervisor's, whatever the host's firmware uses.
+     * PSCI over smc would get the same answers (HV-010), but hvc names the
+     * hypervisor as the callee; a User VM's smc never reaches firmware. */
     begin(&f, "psci");
     copy(&f, &h, hn.psci, "compatible");
     PROP_STR(&f, "method", "hvc");

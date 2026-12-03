@@ -6,6 +6,13 @@
 #define BOARD_UART_BASE  0x09000000UL
 #define BOARD_DRAM_BASE  0x40000000UL
 
+/* HV-010: an smc from EL2 reaches firmware, so a guest's TEE call can be
+ * forwarded. There is no EL3 here: with virtualization=on QEMU's own PSCI
+ * model is the smc conduit (EL2 already uses it for CPU_ON / SYSTEM_OFF)
+ * and answers every other ID NOT_SUPPORTED (target/arm/tcg/psci.c). Every
+ * board states this; vmexit.c reads it unguarded. */
+#define BOARD_SMC_FIRMWARE 1
+
 /* M1: SVM interface contract — stable ABI between hypervisor and external SVM binary */
 #define BOARD_SVM_ENTRY    0x40200000UL
 #define BOARD_SVM_MEM_BASE 0x40200000UL
