@@ -51,8 +51,8 @@ bool vgic_spi_clear(struct vcpu *vcpu, u32 intid);
 /* Boot-time ICH_VTR probe: BUG-halts if the GIC implements < 4 LRs (M11 B2). */
 void vgic_probe(void);
 
-/* save has no callers; restore is initial-entry-only under static pinning.
- * Neither is runtime scheduler-safe against remote SPI publication. */
+/* Switch-away / block save (vcpu_arch_put/block) and load / resume restore
+ * of THIS pCPU's vGIC state; remote publishers touch only the pending sets. */
 void vgic_save(struct vcpu *vcpu);
 void vgic_restore(struct vcpu *vcpu);
 
