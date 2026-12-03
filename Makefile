@@ -408,12 +408,12 @@ $(BUILD_DIR)/host/host_test: $(HOST_TEST_SRCS) tests/host/host_test.h \
 	$(HOST_CC) $(HOST_TEST_CFLAGS) -Ihypervisor/arch/x86/include -DCONFIG_NR_CPUS=2 \
 	    -DCONFIG_NR_VMS=2 -o $@ $(HOST_TEST_SRCS)
 
-HOST_SCHED_SRCS := tests/host/sched_test.c hypervisor/common/vm/vm.c \
+HOST_SCHED_SRCS := tests/host/sched_test.c tests/host/fake_arch.c hypervisor/common/vm/vm.c \
     hypervisor/common/sched/sched.c hypervisor/common/timer/hv_timer.c hypervisor/common/io/io_req.c \
     hypervisor/common/sched/sched_q.c hypervisor/common/vm/vcpu_state.c \
     hypervisor/common/vm/vm_lifecycle.c
 
-$(BUILD_DIR)/host/sched_test: $(HOST_SCHED_SRCS) tests/host/host_test.h \
+$(BUILD_DIR)/host/sched_test: $(HOST_SCHED_SRCS) tests/host/host_test.h tests/host/fake_arch.h \
     hypervisor/include/hv_timer.h \
     hypervisor/include/cpu.h hypervisor/include/percpu.h \
     hypervisor/include/printk.h hypervisor/include/sched_q.h \
@@ -429,7 +429,7 @@ $(BUILD_DIR)/host/sched_test: $(HOST_SCHED_SRCS) tests/host/host_test.h \
 
 # HV-004 production-path pause confirmation regression.
 # Link the actual VM query helpers; discard only unused boot/arch dependencies.
-HOST_PAUSE_CONFIRMATION_SRCS := tests/host/pause_confirmation_test.c \
+HOST_PAUSE_CONFIRMATION_SRCS := tests/host/pause_confirmation_test.c tests/host/fake_arch.c \
     hypervisor/common/sched/sched.c hypervisor/common/timer/hv_timer.c hypervisor/common/sched/sched_q.c \
     hypervisor/common/vm/vcpu_state.c hypervisor/common/vm/vm.c \
     hypervisor/common/hypercall/hypercall.c hypervisor/common/io/io_req.c \
@@ -438,7 +438,7 @@ HOST_PAUSE_CONFIRMATION_SRCS := tests/host/pause_confirmation_test.c \
 
 $(BUILD_DIR)/host/pause_confirmation_test: $(HOST_PAUSE_CONFIRMATION_SRCS) \
     hypervisor/include/hv_timer.h \
-    tests/host/host_test.h tests/host/pause_interleave.h \
+    tests/host/host_test.h tests/host/pause_interleave.h tests/host/fake_arch.h \
     hypervisor/include/vm.h hypervisor/include/sched.h \
     hypervisor/include/hypercall.h hypervisor/include/vcpu_state.h \
     hypervisor/include/io_req.h
@@ -447,6 +447,23 @@ $(BUILD_DIR)/host/pause_confirmation_test: $(HOST_PAUSE_CONFIRMATION_SRCS) \
 	    -DCONFIG_NR_CPUS=2 -DCONFIG_NR_VMS=2 -ffunction-sections -fdata-sections \
 	    -include tests/host/pause_interleave.h \
 	    -Wl,--gc-sections -o $@ $(HOST_PAUSE_CONFIRMATION_SRCS)
+
+# XL-014: the hook-call order contract on the real loop, against the
+# shared fake (tests/host/fake_arch.c) every backend's contract is read from.
+HOST_CONTRACT_SRCS := tests/host/hook_contract_test.c tests/host/fake_arch.c \
+    hypervisor/common/sched/sched.c hypervisor/common/timer/hv_timer.c hypervisor/common/sched/sched_q.c \
+    hypervisor/common/vm/vcpu_state.c hypervisor/common/vm/vm.c \
+    hypervisor/common/hypercall/hypercall.c hypervisor/common/io/io_req.c \
+    hypervisor/common/irq/irq_owner.c hypervisor/common/irq/virq.c \
+    hypervisor/common/irq/ptdev.c hypervisor/common/vm/vm_lifecycle.c
+
+$(BUILD_DIR)/host/hook_contract_test: $(HOST_CONTRACT_SRCS) tests/host/host_test.h tests/host/fake_arch.h \
+    hypervisor/include/hv_timer.h hypervisor/include/vm.h hypervisor/include/sched.h \
+    hypervisor/include/hypercall.h hypervisor/include/vcpu_state.h hypervisor/include/io_req.h
+	@mkdir -p $(dir $@)
+	$(HOST_CC) $(HOST_TEST_CFLAGS) -Ihypervisor/arch/x86/include \
+	    -DCONFIG_NR_CPUS=1 -DCONFIG_NR_VMS=2 -ffunction-sections -fdata-sections \
+	    -Wl,--gc-sections -o $@ $(HOST_CONTRACT_SRCS)
 
 .PHONY: host-test-pause-confirmation
 host-test-pause-confirmation: $(BUILD_DIR)/host/pause_confirmation_test
@@ -900,7 +917,7 @@ $(BUILD_DIR)/host/vcpu_stats_test: $(HOST_VCPU_STATS_SRCS) tests/host/host_test.
 	@mkdir -p $(dir $@)
 	$(HOST_CC) $(HOST_TEST_CFLAGS) -Ihypervisor/arch/arm64/vmexit -o $@ $(HOST_VCPU_STATS_SRCS)
 
-host-test: $(BUILD_DIR)/host/pause_confirmation_test $(BUILD_DIR)/host/data_abort_test $(BUILD_DIR)/host/host_test $(BUILD_DIR)/host/sched_test $(BUILD_DIR)/host/vcpu_state_race_test $(BUILD_DIR)/host/hypercall_test $(BUILD_DIR)/host/s2_test $(BUILD_DIR)/host/stage2_build_linux_test $(BUILD_DIR)/host/stage2_build_svm_test $(BUILD_DIR)/host/insn_decode_test $(BUILD_DIR)/host/io_req_test $(BUILD_DIR)/host/irq_owner_test $(BUILD_DIR)/host/vcpu_stats_test $(BUILD_DIR)/host/virq_test $(BUILD_DIR)/host/ptdev_test $(BUILD_DIR)/host/iommu_test $(BUILD_DIR)/host/dm_test $(BUILD_DIR)/host/mem_test $(BUILD_DIR)/host/virtio_test $(BUILD_DIR)/host/virtio_mmio_test $(BUILD_DIR)/host/vmmapi_test $(BUILD_DIR)/host/virtio_console_test $(BUILD_DIR)/host/pgpool_test $(BUILD_DIR)/host/npt_test $(BUILD_DIR)/host/vm_memmap_test $(BUILD_DIR)/host/vm_lifecycle_test $(BUILD_DIR)/host/guest_fdt_test $(BUILD_DIR)/host/guest-ref-vm2.dtb $(BUILD_DIR)/host/irq_table_test $(BUILD_DIR)/host/acpi_test $(BUILD_DIR)/host/guest-ref-vm1.dtb $(BUILD_DIR)/host/virtio_block_test $(BUILD_DIR)/host/virtio_net_test $(BUILD_DIR)/host/vuart_test $(BUILD_DIR)/host/vuart16550_test $(BUILD_DIR)/host/instr_emul_test $(BUILD_DIR)/host/guest_fetch_test $(BUILD_DIR)/host/hv_timer_test $(BUILD_DIR)/host/lapic_conv_test $(BUILD_DIR)/host/vlapic_test $(BUILD_DIR)/host/vioapic_test $(BUILD_DIR)/host/x86_boot_test $(BUILD_DIR)/host/x86_guest_layout_test $(BUILD_DIR)/host/dm_x86_load_test \
+host-test: $(BUILD_DIR)/host/pause_confirmation_test $(BUILD_DIR)/host/hook_contract_test $(BUILD_DIR)/host/data_abort_test $(BUILD_DIR)/host/host_test $(BUILD_DIR)/host/sched_test $(BUILD_DIR)/host/vcpu_state_race_test $(BUILD_DIR)/host/hypercall_test $(BUILD_DIR)/host/s2_test $(BUILD_DIR)/host/stage2_build_linux_test $(BUILD_DIR)/host/stage2_build_svm_test $(BUILD_DIR)/host/insn_decode_test $(BUILD_DIR)/host/io_req_test $(BUILD_DIR)/host/irq_owner_test $(BUILD_DIR)/host/vcpu_stats_test $(BUILD_DIR)/host/virq_test $(BUILD_DIR)/host/ptdev_test $(BUILD_DIR)/host/iommu_test $(BUILD_DIR)/host/dm_test $(BUILD_DIR)/host/mem_test $(BUILD_DIR)/host/virtio_test $(BUILD_DIR)/host/virtio_mmio_test $(BUILD_DIR)/host/vmmapi_test $(BUILD_DIR)/host/virtio_console_test $(BUILD_DIR)/host/pgpool_test $(BUILD_DIR)/host/npt_test $(BUILD_DIR)/host/vm_memmap_test $(BUILD_DIR)/host/vm_lifecycle_test $(BUILD_DIR)/host/guest_fdt_test $(BUILD_DIR)/host/guest-ref-vm2.dtb $(BUILD_DIR)/host/irq_table_test $(BUILD_DIR)/host/acpi_test $(BUILD_DIR)/host/guest-ref-vm1.dtb $(BUILD_DIR)/host/virtio_block_test $(BUILD_DIR)/host/virtio_net_test $(BUILD_DIR)/host/vuart_test $(BUILD_DIR)/host/vuart16550_test $(BUILD_DIR)/host/instr_emul_test $(BUILD_DIR)/host/guest_fetch_test $(BUILD_DIR)/host/hv_timer_test $(BUILD_DIR)/host/lapic_conv_test $(BUILD_DIR)/host/vlapic_test $(BUILD_DIR)/host/vioapic_test $(BUILD_DIR)/host/x86_boot_test $(BUILD_DIR)/host/x86_guest_layout_test $(BUILD_DIR)/host/dm_x86_load_test \
     $(BUILD_DIR)/host/pci_core_test $(BUILD_DIR)/host/pci_conf1_test $(BUILD_DIR)/host/x86_io_fwd_test \
     $(BUILD_DIR)/host/x86_pci_test $(BUILD_DIR)/host/x86_pci_vdev_test $(BUILD_DIR)/host/x86_ioapic_test $(BUILD_DIR)/host/amdvi_test \
     $(BUILD_DIR)/host/virtio_pci_test $(BUILD_DIR)/host/x86_vmexit_test
@@ -908,6 +925,7 @@ host-test: $(BUILD_DIR)/host/pause_confirmation_test $(BUILD_DIR)/host/data_abor
 	$(BUILD_DIR)/host/data_abort_test
 	$(BUILD_DIR)/host/host_test
 	$(BUILD_DIR)/host/sched_test
+	$(BUILD_DIR)/host/hook_contract_test
 	$(BUILD_DIR)/host/vcpu_state_race_test
 	$(BUILD_DIR)/host/hypercall_test
 	$(BUILD_DIR)/host/s2_test
