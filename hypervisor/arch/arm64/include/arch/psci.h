@@ -56,5 +56,6 @@
  * pCPU at `entry` (an EL2 PA, since EL2 runs MMU-off) with x0 = ctx_id.
  * `target_mpidr` is the affinity of the target pCPU. Returns the PSCI status. */
 s64 psci_cpu_on(u64 target_mpidr, u64 entry, u64 ctx_id);
+void psci_system_off(void);     /* returns only if the firmware refuses */
 
 #endif /* HV_ARCH_PSCI_H */

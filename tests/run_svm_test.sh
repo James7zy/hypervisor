@@ -2,7 +2,8 @@
 # SPDX-License-Identifier: BSD-3-Clause
 # Integration test: boot the hypervisor with one or two bare-metal SVM guests
 # in QEMU and check that every line of an expect file appears in the output
-# (fixed-string match, order-independent). Optional SVM_FORBID names forbidden markers.
+# (fixed-string match, order-independent). Optional SVM_FORBID names forbidden markers;
+# SVM_EXPECT_EXIT=1 also requires QEMU to exit by itself (platform power-off).
 #
 # Usage: sh tests/run_svm_test.sh tests/svm/expect/<scenario>.txt
 # Called by: make test-qemu / test-qemu-vtimer / test-qemu-dual
@@ -16,6 +17,12 @@ EXPECT=${1:?usage: run_svm_test.sh <expect-file>}
 
 TIMEOUT=10
 
-OUTPUT=$(timeout "${TIMEOUT}" ./scripts/run-qemu.sh </dev/null 2>&1 || true)
+RC=0
+OUTPUT=$(timeout "${TIMEOUT}" ./scripts/run-qemu.sh </dev/null 2>&1) || RC=$?
 
 printf '%s\n' "${OUTPUT}" | sh tests/check_svm_output.sh "${EXPECT}" "${SVM_FORBID:-}"
+if [ "${SVM_EXPECT_EXIT:-0}" = 1 ]; then
+    [ "${RC}" -ne 124 ] || { echo "FAIL: QEMU still running after ${TIMEOUT}s (no platform power-off)"; exit 1; }
+    [ "${RC}" -eq 0 ] || { echo "FAIL: QEMU exited with rc=${RC}, not a power-off"; exit 1; }
+    echo "PASS: QEMU exited by itself (rc=${RC})"
+fi

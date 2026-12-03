@@ -53,6 +53,12 @@ void cpu_arch_halt(void)
         __asm__ volatile("wfi");
 }
 
+void cpu_arch_system_off(void)
+{
+    psci_system_off();
+    cpu_arch_halt();        /* the firmware has no SYSTEM_OFF */
+}
+
 /* Physical PSCI CPU_ON; ctx = pCPU id, and the target affinity equals the
  * pCPU id on QEMU virt GICv3 (<16 cores). */
 s64 cpu_arch_power_on(u32 pcpu)
