@@ -3,7 +3,9 @@
  * into VM1 through HC_VM_IRQLINE (XL-010; the 0.4 INJECT_IRQ is retired);
  * VM1 enables them and counts the handler.
  * HV-042/ARM: VM1 also starts its vCPU1 and routes 43/44 there through
- * GICD_IROUTER; VM0 never starts its secondary. */
+ * GICD_IROUTER; VM0 never starts its secondary.
+ * HV-042/ARM-b: VM0 holds VM1's line 46 high, then low: a level line is
+ * delivered again after each guest EOI while high, and stops once low. */
 typedef unsigned int u32;
 typedef unsigned long u64;
 
@@ -21,10 +23,13 @@ typedef unsigned long u64;
 #define PT_PHYS      100U  /* an unwired physical SPI on QEMU virt */
 #define SVM_PTDEV_HVC 0x8600FFFDUL
 #define SELF_SGI 1U
+#define LVL_INTID    46U   /* HV-042/ARM-b: a DM-driven level line */
 /* arm64 wire ids = 0x86000000 | call number (ADR-0034). */
 #define HC_VM_INJECT_IRQ_RETIRED 0x86000400UL
 #define HC_IRQ_OWNER_QUERY 0x86000401UL
 #define HC_VM_IRQLINE      0x86000402UL
+#define HC_IRQLINE_LOW     0UL
+#define HC_IRQLINE_HIGH    1UL
 #define HC_IRQLINE_PULSE   2UL
 #define HC_PTDEV_ASSIGN    0x86000404UL   /* HSM-006 */
 #define HC_PTDEV_RELEASE   0x86000405UL
@@ -75,6 +80,7 @@ static volatile u32 bad;
 static volatile u32 got1;      /* vCPU1: bit 0 = SPI 43, bit 1 = SPI 44 */
 static volatile u32 pt_n;      /* passthrough deliveries, either vCPU */
 static volatile u32 cpu1_up;
+static volatile u32 lvl_n;     /* level-line deliveries */
 
 static void irqinj_fail(const char *s)
 {
@@ -89,7 +95,9 @@ void irqinj_irq_handler(void)
 
     if (id == 1023U)
         return;
-    if (id == PT_VIRT) {
+    if (id == LVL_INTID) {
+        lvl_n++;                   /* EOI below; the line may still be high */
+    } else if (id == PT_VIRT) {
         /* HV-019/ARM: the physical SPI, hardware-linked. Report where it
          * landed; after the second one, send the line to vCPU0. The EOI
          * below deactivates it, which must free the physical SPI. */
@@ -310,6 +318,17 @@ void irqinj_main(void)
     if (pt_assign(23, PT_VIRT) == 0)
         irqinj_fail("FAIL pt ppi accepted");
     marker("pt ppi rejected");
+
+    /* HV-042/ARM-b: hold VM1's level line high for 100 ms, then drop it. */
+    if (hvc3(HC_VM_IRQLINE, 1, LVL_INTID, HC_IRQLINE_HIGH) != 0)
+        irqinj_fail("FAIL level high");
+    delay_ms(100);
+    if (hvc3(HC_VM_IRQLINE, 1, LVL_INTID, HC_IRQLINE_LOW) != 0)
+        irqinj_fail("FAIL level low");
+    /* VM1 prints both its lines within ~400 ms of the drop (shared
+     * console: printing at the same time garbles both). */
+    delay_ms(600);
+    marker("level driven");
 #else
     /* HV-018a: group + priority are set, but ISENABLER is deliberately left
      * clear: an injected SPI must stay pending, not fire. */
@@ -318,7 +337,8 @@ void irqinj_main(void)
                       (1U << (INJ_INTID_C - 32U)) |
                       (1U << (CPU1_INTID - 32U)) |
                       (1U << (MOVED_INTID - 32U)) |
-                      (1U << (PT_VIRT - 32U)));            /* IGROUPR1 */
+                      (1U << (PT_VIRT - 32U)) |
+                      (1U << (LVL_INTID - 32U)));          /* IGROUPR1 */
     w32(GICD + 0x400U + INJ_INTID, 0xA0);                 /* priority */
     /* HV-042/ARM: vCPU1 up, and 43 routed to it (Aff0 = 1) before VM0
      * injects; 44 keeps the reset route (vCPU0) until 'e'. */
@@ -346,7 +366,8 @@ void irqinj_main(void)
                       (1U << (INJ_INTID_C - 32U)) |
                       (1U << (CPU1_INTID - 32U)) |
                       (1U << (MOVED_INTID - 32U)) |
-                      (1U << (PT_VIRT - 32U)));            /* ISENABLER1 */
+                      (1U << (PT_VIRT - 32U)) |
+                      (1U << (LVL_INTID - 32U)));          /* ISENABLER1 */
     WRITE(icc_sgi1r_el1, ((u64)SELF_SGI << 24) | 1U);      /* to vCPU0 = self */
     __asm__ volatile("isb; msr daifclr, #2" ::: "memory");
 
@@ -376,6 +397,17 @@ void irqinj_main(void)
     puts("IRQINJ VM1 cpu1 irq 43/44 mask=");
     decimal(got1);
     puts("\n");
+
+    /* HV-042/ARM-b: an edge would arrive once; a level line held high keeps
+     * coming back after each EOI. Once VM0 drops it, no more for 200 ms. */
+    while (lvl_n < 3U) { }
+    marker("level resampled");
+    for (u32 n = lvl_n;; n = lvl_n) {
+        delay_ms(200);
+        if (lvl_n == n)
+            break;
+    }
+    marker("level quiet");
 #endif
     idle();
 }

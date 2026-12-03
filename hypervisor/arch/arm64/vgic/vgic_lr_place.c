@@ -76,3 +76,36 @@ u32 vgic_lr_place(u64 *lr, u32 nlr, const u32 *want, u32 nwant, bool more)
     }
     return placed;
 }
+
+static bool lr_sw_line(u64 lr, u32 *id)
+{
+    *id = (u32)(lr & ICH_LR_VINTID_MASK);
+    return (lr & ICH_LR_HW) == 0ULL && *id >= 32U && *id < 1024U;
+}
+
+u32 vgic_lr_completed(const u64 *lr, u32 nlr, u64 *resample, u32 *done)
+{
+    u32 n = 0, id;
+
+    for (u32 i = 0; i < nlr; i++) {
+        if (!lr_free(lr[i]) || (lr[i] & ICH_LR_EOI) == 0ULL ||
+            !lr_sw_line(lr[i], &id))
+            continue;
+        u64 bit = 1ULL << (id % 64U);
+        if ((__atomic_fetch_and(&resample[id / 64U], ~bit,
+                                __ATOMIC_RELAXED) & bit) != 0ULL)
+            done[n++] = id;
+    }
+    return n;
+}
+
+void vgic_lr_mark_resample(u64 *lr, u32 nlr, const u64 *resample)
+{
+    u32 id;
+
+    for (u32 i = 0; i < nlr; i++)
+        if (!lr_free(lr[i]) && lr_sw_line(lr[i], &id) &&
+            ((__atomic_load_n(&resample[id / 64U], __ATOMIC_RELAXED) >>
+              (id % 64U)) & 1ULL) != 0ULL)
+            lr[i] |= ICH_LR_EOI;
+}

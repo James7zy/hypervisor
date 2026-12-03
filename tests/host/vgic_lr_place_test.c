@@ -116,4 +116,40 @@ void test_vgic_lr_place(void)
         TEST_ASSERT(lr[1] == 0 && lr[2] == 0);
         TEST_ASSERT(((lr[0] >> ICH_LR_PINTID_SHIFT) & 0x1FFFU) == 100U);
     }
+
+    /* HV-042/ARM-b: a software level line (46) in the resample set. After
+     * placement its slot carries EOI even with nothing left over; an edge
+     * line's (40) and a HW slot's do not. */
+    {
+        u64 rs[16] = { 0 };
+        u32 done[3];
+        const u32 want[] = { 40, 46 };
+
+        rs[0] = (1ULL << 46) | (1ULL << 45);
+        lr[0] = lr[1] = 0;
+        lr[2] = ICH_LR_HW | ICH_LR_GROUP1 | (100ULL << ICH_LR_PINTID_SHIFT) |
+                ACTIVE | 45U;            /* HW slot: never touched */
+        TEST_ASSERT(vgic_lr_place(lr, 3, want, 2, false) == 0x3);
+        vgic_lr_mark_resample(lr, 3, rs);
+        TEST_ASSERT(VID(lr[0]) == 40 && !(lr[0] & ICH_LR_EOI));
+        TEST_ASSERT(VID(lr[1]) == 46 && (lr[1] & ICH_LR_EOI));
+        TEST_ASSERT(((lr[2] >> ICH_LR_PINTID_SHIFT) & 0x1FFFU) == 100U);
+
+        /* Still pending/active: not a completion. */
+        TEST_ASSERT(vgic_lr_completed(lr, 3, rs, done) == 0);
+
+        /* The guest deactivated both: only the resample line is reported,
+         * once -- its bit is taken, a second scan finds nothing. */
+        lr[0] &= ~ST_MASK;
+        lr[1] &= ~ST_MASK;
+        lr[0] |= ICH_LR_EOI;             /* an edge slot left with EOI */
+        TEST_ASSERT(vgic_lr_completed(lr, 3, rs, done) == 1 && done[0] == 46);
+        TEST_ASSERT(rs[0] == 1ULL << 45);
+        TEST_ASSERT(vgic_lr_completed(lr, 3, rs, done) == 0);
+
+        /* A free SW slot without EOI is not a completion either. */
+        rs[0] |= 1ULL << 46;
+        lr[1] &= ~ICH_LR_EOI;
+        TEST_ASSERT(vgic_lr_completed(lr, 3, rs, done) == 0 && rs[0] != 0);
+    }
 }
