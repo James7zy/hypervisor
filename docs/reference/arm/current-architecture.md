@@ -6,6 +6,13 @@
 >
 > 下面按时间倒序的“修订”块记录各票的增量；§1–§9 的正文已在 XL-013（2026-12-03）对齐到当前代码。
 >
+> **HV-010 修订（2026-12-03，ADR-0017 修订）**：guest 的 `smc`（EC 0x17）按 SMCCC 功能号路由（`vmexit/smc_route.c`，查表，host 测试覆盖）：
+> PSCI、SMCCC 架构调用、hypervisor 服务交给 hvc 的同一个处理函数 `handle_hvc`，回答与 hvc 相同；Trusted OS / Trusted App 调用只在
+> Service VM 发出且板级声明 `BOARD_SMC_FIRMWARE` 时由 EL2 转给固件（只传 x0–x7，只带回 x0–x3），QEMU 上接住它的是 QEMU 的 PSCI
+> 模型（回 `NOT_SUPPORTED`）；其余回 `NOT_SUPPORTED` 并打印 `denied`。同时修掉 `handle_smc` 不推进 ELR 的 bug（陷入的 smc 的
+> ELR 指向指令本身）。DM 设备树的 psci `method` 仍是 `hvc`。见
+> [spec](../../superpowers/specs/2026-12-03-hv010-arm-smc-routing-design.md)。
+>
 > **HV-036 修订（2026-12-03）**：通用 virq 核心加了注入限流。Service VM 用 `HC_VM_IRQ_THROTTLE(vmid, 间隔 µs)`（ABI 1.4）给某个 VM 设一个最小投递间隔：
 > 该 VM 的 DM 线和直通线第一次投递立即进行并开一个窗口，窗口内的投递只在 `virq_table.thr_pend` 里置位，窗口结束时由当前 pCPU 的 `hv_timer`
 > 一次投出（边沿合并，电平线仍拉高才投）。vuart 和 io_req upcall 不受限。VM 的 create / reset / destroy 关掉限流。没有新的 arch 钩子，
@@ -400,6 +407,7 @@ WFI 让出、阻塞、下电、暂停）经 `hv_restore()` 回到本核的 `sche
 | EC | 含义 | 处理 |
 |---|---|---|
 | `0x16` | guest 的 HVC | SMCCC 基础探测（`0x8000000x`）；PSCI（`0x84`/`0xC4`）交给 `psci_handle`，PSCI_FEATURES 报告 SMCCC_VERSION，guest 走 SMCCC 1.1；厂商 hypervisor 段 `0x8600xxxx` 是 hypercall（`hypercall_dispatch`），`0x8600FF01` 回本 hypervisor 的 Call UID（ADR-0022 H-244 修订）；其它返回 `SMCCC_NOT_SUPPORTED` |
+| `0x17` | guest 的 SMC（`HCR_EL2.TSC`） | ELR 加 4，再按 `smc_route` 路由：LOCAL 交给 `handle_hvc`；Service VM 的 TEE 调用（OEN 48–63）在 `BOARD_SMC_FIRMWARE` 板子上转给固件；其余 `SMCCC_NOT_SUPPORTED`（HV-010） |
 | `0x18` | 系统寄存器 trap | `ICC_SGI*` 写入交给 `vgic_sgi_trap`（IPI）；`ICC_PMR/CTLR/RPR` 映射到 `ICH_VMCR_EL2` |
 | `0x24` | lower-EL Data Abort | ARM 先分类/检查地址有效性，仅合格 translation 才调用 MMIO；未处理则报告并 park |
 | `0x20` | lower-EL Instruction Abort | 分类与有效性诊断，不模拟 MMIO，park 当前 vCPU |

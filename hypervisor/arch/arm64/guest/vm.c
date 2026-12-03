@@ -145,9 +145,9 @@ void vcpu_arch_reset(struct vcpu *v, const struct vm_config *cfg)
      * TID3: trap ID-group reads (MIDR/MPIDR/ID_AA64*) -- the handler
      * forwards the physical value minus the features EL2 does not switch
      * (id_filter.c, HV-009).
-     * TSC: trap guest smc -- handler returns SMCCC_NOT_SUPPORTED instead of
-     * letting it reach EL3 (ADR-0017; no-op on QEMU, which forces TSC RES0
-     * without EL3, but live on RK3588's EL3/TF-A).
+     * TSC: trap guest smc -- routed by function ID (smc_route.c, HV-010),
+     * never straight to EL3 (ADR-0017). Live on QEMU too: virt's PSCI
+     * conduit is smc, so QEMU keeps TSC writable without EL3.
      */
     v->arch.hcr_el2 = HCR_EL2_GUEST_BASE;
 

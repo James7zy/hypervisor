@@ -1,5 +1,11 @@
 [hv] Hello from EL2
 SVM: launching VMID=
+SVM: smc PSCI_VERSION == hvc
+SVM: smc SMCCC version 1.1
+SVM: smc FEATURES(CPU_SUSPEND) == 0
+SVM: smc SiP/OEM/Trusted OS == NOT_SUPPORTED
+[hv] SMC func_id=0x82000000 denied
+[hv] SMC func_id=0x83000000 denied
 SVM: SMCCC version 1.1
 SVM: SMCCC ARCH_FEATURES(self) == 0
 SVM: FEATURES(CPU_SUSPEND) == 0

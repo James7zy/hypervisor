@@ -14,10 +14,7 @@
  *     register (Op0=2) trapped by MDCR_EL2.TDA, sharing CRn=0 with the ID
  *     group -- reads 0, not the ID_ISAR2_EL1 value the old decode forwarded.
  *
- * Not covered: HCR.TSC/handle_smc. Without EL3, QEMU forces TSC to RES0
- * (target/arm/helper.c hcr_write) and a guest smc UNDEFs at EL1 -- it never
- * reaches EL2, so smc interception is static-verified until real hardware
- * with EL3 (M15, RK3588).
+ * HCR.TSC/handle_smc is covered by the "psci" case (HV-010).
  */
 #include "../svm_lib.h"
 

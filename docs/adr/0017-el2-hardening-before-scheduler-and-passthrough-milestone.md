@@ -15,6 +15,14 @@
 > 其余可读写，非 text 一律 XN，并置 `SCTLR_EL2.WXN`。EL2 的 Stage-1 也不再默认映射 guest RAM，
 > 访问一律经 `cpu_arch_map_ram/unmap_ram` 的每 pCPU 临时窗口。这取代了 ADR-0029 决定 5 的 `L1[2]/L1[3]` 恒等映射。见
 > [HV-038 spec](../superpowers/specs/2026-12-03-hv038-el2-hardening-design.md)。
+> **2026-12-03 修订（HV-010）:** 决定 1② 的 `TSC` 不再意味着“guest 的 smc 一律回 `NOT_SUPPORTED`、
+> 绝不到 EL3”。新规则：smc 按 SMCCC 功能号路由。PSCI 与 SMCCC 架构调用、hypervisor 服务在本地处理，
+> 回答与 hvc 相同，PSCI 永不转发。只有 Trusted Application / Trusted OS 调用（OEN 48–63）、只从
+> Service VM 发出、只在 `board.h` 声明 `BOARD_SMC_FIRMWARE` 的板子上，才由 EL2 转给固件，且只传
+> x0–x7、只带回 x0–x3，w7 的 Client ID 由 hypervisor 填写。其余（SiP、OEM、User VM 的 TEE 调用）
+> 仍回 `NOT_SUPPORTED`。另：本 ADR 原来写“`TSC` 陷入可以用 SVM 用例在 QEMU 里验证”是对的，而代码注释
+> 里“QEMU 把 TSC 当 RES0”是错的：QEMU virt 的 PSCI conduit 是 SMC，`TSC` 生效。见
+> [HV-010 spec](../superpowers/specs/2026-12-03-hv010-arm-smc-routing-design.md)。
 
 arch 边界重构完成后,对照 xvisor、bao 的 ARM64 实现盘点了现有实现的缺口。其中有几项
 **不在 ADR-0016 的路线里**,却是学透 EL2 和在 RK3588 上跑业务都绕不开的(以下都已在
