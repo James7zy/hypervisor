@@ -378,7 +378,7 @@ def run(log):
         assert "hsm" in dt0 and "psci" in dt0, dt0
         q.command("/hyper-dm --vmid 2 --kernel /vm2/Image --ramdisk /vm2/initrd.cpio.gz "
                   "--bootargs 'earlycon=pl011,0x9000000 console=ttyAMA0 nokaslr hv.vm=2' "
-                  "--vcon --vblk /vm2/disk.img --vnet tap0 > /tmp/dm2.log 2>&1 & "
+                  "--vcon --vblk /vm2/disk.img --vnet tap0 --vrnd > /tmp/dm2.log 2>&1 & "
                   "echo $! > /tmp/dm2.pid")
         tap = q.command("for i in 1 2 3 4 5; do ip link show tap0 >/dev/null 2>&1 && break; "
                         "sleep 1; done; ip link set tap0 up && ip addr add 10.0.2.1/24 dev tap0 "
@@ -405,7 +405,7 @@ def run(log):
         assert dt2 == ["apb-clk", "chosen", "cpus", "interrupt-controller@8000000",
                        "memory@40000000", "pcie@3f000000", "pl011@9000000", "psci",
                        "rtc@9010000", "timer", "virtio_mmio@b000000", "virtio_mmio@b000200",
-                       "virtio_mmio@b000400"], dt2
+                       "virtio_mmio@b000400", "virtio_mmio@b000600"], dt2
         print(f"DM-014/ARM: VM2's device tree from the Service VM's: {' '.join(dt2)}; "
               f"hsm only in VM0", flush=True)
         # DM-012/ARM: the DM's PCI bus 0 behind ECAM. VM2's stock
@@ -505,7 +505,7 @@ def run(log):
         vio = q.command("insmod /virtio.ko && insmod /virtio_ring.ko && insmod /virtio_mmio.ko && "
                         "for d in /sys/bus/virtio/devices/*; do cat $d/device $d/status; done").split()
         assert vio == ["0x0003", "0x00000001", "0x0002", "0x00000001",
-                       "0x0001", "0x00000001"], vio
+                       "0x0001", "0x00000001", "0x0004", "0x00000001"], vio
         hvc2 = q.command("insmod /virtio_console.ko && sleep 1 && "
                          "{ stty raw -echo; (sleep 1; echo hvc-echo-ok > /dev/hvc0) & "
                          "timeout 10 head -n1; } < /dev/hvc0").strip()
@@ -544,6 +544,20 @@ def run(log):
         irq4 = re.search(r"^\s*\d+:\s+(\d+)\s+(\d+)\s+GICv3\s+99\s+Edge\s+virtio2",
                          q.command("cat /proc/interrupts"), re.M)
         assert irq4 is not None and int(irq4.group(1)) + int(irq4.group(2)) > 0, irq4
+        # DM-019: VM2's hwrng is the DM's virtio-rnd on line 100 (slot 3),
+        # fed from the Service VM's /dev/urandom. Two 4 KiB reads: full
+        # length, different, and most of the 256 byte values (a fill has one).
+        rng = q.command("insmod /rng-core.ko && insmod /virtio-rng.ko && "
+                        "cat /sys/class/misc/hw_random/rng_current && "
+                        "head -c 4096 /dev/hwrng > /tmp/r1 && head -c 4096 /dev/hwrng > /tmp/r2 && "
+                        "wc -c < /tmp/r1 && { cmp -s /tmp/r1 /tmp/r2 && echo same || echo differ; } && "
+                        "od -An -tx1 -v /tmp/r1 | tr -s ' ' '\\n' | sort -u | grep -c .", timeout=30)
+        rng = " ".join(l for l in rng.splitlines() if not l.startswith("[")).split()
+        assert len(rng) == 4 and re.fullmatch(r"virtio_rng\.\d+", rng[0]) and \
+            rng[1:3] == ["4096", "differ"] and int(rng[3]) >= 200, rng
+        irq5 = re.search(r"^\s*\d+:\s+(\d+)\s+(\d+)\s+GICv3\s+100\s+Edge\s+virtio3$",
+                         q.command("cat /proc/interrupts"), re.M)
+        assert irq5 is not None and int(irq5.group(1)) + int(irq5.group(2)) > 0, irq5
         q.focus(0)
         png0 = q.command("ping -c 3 -W 3 10.0.2.2", timeout=40)
         assert re.search(r"3 packets transmitted, 3 packets received", png0), png0
@@ -589,17 +603,19 @@ def run(log):
         miss = [l for l in dm2 if " unhandled " in l and not l.startswith("dm: vm2 stopped")]
         assert miss == ["dm: vm2 unhandled read 0x3f100000 size 4"], dm2
         dm2 = [l for l in dm2 if l not in miss]
-        ok = len(dm2) == 10
+        ok = len(dm2) == 11
         con2 = re.fullmatch(r"dm: vm2 hvc0 tx (\d+) rx (\d+)", dm2[6]) if ok else None
         vda2 = re.fullmatch(r"dm: vm2 vda reads (\d+) writes (\d+) flushes (\d+) errors 0",
                             dm2[7]) if ok else None
         net2 = re.fullmatch(r"dm: vm2 net tx (\d+) rx (\d+) dropped (\d+)", dm2[8]) if ok else None
+        rng2 = re.fullmatch(r"dm: vm2 rng bytes (\d+) refused 0", dm2[9]) if ok else None
         st2 = re.fullmatch(r"dm: vm2 stopped, io_req (\d+) unhandled 1 hsm (\d+)",
-                           dm2[9]) if ok else None
+                           dm2[10]) if ok else None
         # fsync on ext2 reaches the disk as a FLUSH request.
         # Six pings each way, at least: frames both ways through the DM.
         assert con2 and vda2 and int(vda2.group(2)) > 0 and int(vda2.group(3)) > 0 and \
-            net2 and int(net2.group(1)) >= 6 and int(net2.group(2)) >= 6 and st2 and dm2[0] == "dm: vm2 created, 128 MB at 0x40000000" and \
+            net2 and int(net2.group(1)) >= 6 and int(net2.group(2)) >= 6 and st2 and \
+            rng2 and int(rng2.group(1)) >= 2 * 4096 and dm2[0] == "dm: vm2 created, 128 MB at 0x40000000" and \
             dm2[1].startswith("dm: vm2 started, kernel ") and \
             dm2[2] == "dm: vm2 reset by the guest" and dm2[3] == dm2[1] and \
             dm2[4] == "dm: vm2 powered off" and dm2[5] == "dm: vm2 destroyed" and \
@@ -608,7 +624,7 @@ def run(log):
         print(f"DM-002/ARM: VM2 Linux reached its shell, MemTotal {int(mem.group(1)) // 1024} MB, "
               f"CPUs 0-1; {dm2[1][4:]}", flush=True)
         print(f"DM-005/ARM: VM2 hvc0 echo ok on line 97 (slot 0), virtio0 interrupts "
-              f"{int(irq2.group(1)) + int(irq2.group(2))}; {dm2[6][4:]}; {dm2[9][4:]}", flush=True)
+              f"{int(irq2.group(1)) + int(irq2.group(2))}; {dm2[6][4:]}; {dm2[10][4:]}", flush=True)
         print("DM-003: VM2 reboot -> DM reset, reloaded, shell and hvc0 back; poweroff -> "
               "DM destroyed it and exited 0", flush=True)
         print(f"DM-008: VM2 mounted ext2 from virtio-blk (line 98), chroot md5 ok, 2 MB copy "
@@ -616,6 +632,9 @@ def run(log):
               f"{int(irq3.group(1)) + int(irq3.group(2))}; {dm2[7][4:]}", flush=True)
         print(f"DM-009: VM2 <-> Service VM ping 3/3 both ways over virtio-net (line 99) and tap0, "
               f"virtio2 interrupts {int(irq4.group(1)) + int(irq4.group(2))}; {dm2[8][4:]}", flush=True)
+        print(f"DM-019: VM2 hwrng {rng[0]} (line 100), two 4 KiB reads differ, {rng[3]} distinct "
+              f"byte values, virtio3 interrupts {int(irq5.group(1)) + int(irq5.group(2))}; "
+              f"{dm2[9][4:]}", flush=True)
         # DM-004/common (ADR-0038): the DM launches the post-launched VM2 on
         # 128 MB of its own memory -- the HSM pins and maps it -- and the
         # guest's store into its last 8 bytes shows up in the DM's buffer;

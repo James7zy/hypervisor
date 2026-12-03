@@ -6,6 +6,13 @@
 >
 > 下面按时间倒序的“修订”块记录各票的增量；§1–§9 的正文已在 XL-013（2026-12-03）对齐到当前代码。
 >
+> **DM-019 修订（2026-12-03）**：DM 有了 virtio-rnd 后端（`--vrnd`，与 `--kernel` 一起）。代码 vendor 自 ACRN 的 `virtio_rnd.c`
+> （`third_party/acrn/devicemodel/virtio_rnd.c`，`NOTICE` 登记 14d244b99），去掉 rx 线程与 VBS-K，在 `qnotify` 里同步处理：每条链的
+> 设备可写段用一次 `readv` 从 Service VM 的 `/dev/urandom` 填满，used 长度是实际读到的字节；链里有设备只读段就整条拒绝（used 0）。
+> 经 `virtio_attach` 挂在本 arch 的传输上：arm64 的 gate 里是线 100、`virtio_mmio@b000600`；x86 走 virtio-pci（只编过，gate 未接）。
+> gate 内核加 `HW_RANDOM=m`、`HW_RANDOM_VIRTIO=m`，Image 不变，两个模块放进 VM2 的 initrd。见
+> [spec](../../superpowers/specs/2026-12-03-dm019-virtio-rnd-design.md)。
+>
 > **HV-032 修订（2026-12-03）**：debug 构建有了 ACRN 格式的 trace / log 缓冲区（`debug/sbuf.c`）。Service VM 在自己的 RAM 里初始化 `shared_buf`，用
 > `HC_SETUP_SBUF(pCPU, id, GPA)`（ABI 1.5，GPA 0 = 注销）给每个 pCPU 登记 trace（32 字节条目）和 log（80 字节条目）。登记时检查头和 RAM 边界，
 > 之后经新的 arch 钩子 `cpu_arch_map_ram_slot` 长期映射（`L1[256+NR_CPUS]`，4 KB 页，XN）；每次 put 重新校验 head/tail，出错就停下并计数。
@@ -553,6 +560,7 @@ flowchart LR
 | 生命周期循环 | `devicemodel/core/launch.c`、`dm.c` | create 后登记 eventfd（HSM `SETUP_VM_EVENT_FD`）；`dm_run` / `dm_wait_event` 用 `ppoll` 同时等 HSM fd 与 eventfd，SIGTERM / SIGINT 只在 `ppoll` 里放开；guest 重启 → 撤消费者、暂停静默、`VM_RESET`、设备复位、重新装载、再启动；guest 关机 → 销毁、退出码 0（DM-003，ADR-0040） |
 | virtio-blk 后端 | `devicemodel/hw/virtio_block.c` | `--vblk 镜像`（与 `--kernel` 一起）：一个队列、文件后端、同步 `preadv` / `pwritev` / `fdatasync`；请求头先拷后验，读写不越过文件末尾；IN / OUT / FLUSH / GET_ID（DM-008） |
 | virtio-net 后端 | `devicemodel/hw/virtio_net.c` | `--vnet tap`（与 `--kernel` 一起）：Service VM 的 tap（`IFF_TAP | IFF_NO_PI`）；TX 从第 0 段裁掉 12 字节头，RX 加零头；guest 没有接收缓冲时不读 tap（事件源停用），RX notify 时再启用；无 offload、无 `MRG_RXBUF`（DM-009） |
+| virtio-rnd 后端 | `third_party/acrn/devicemodel/virtio_rnd.c` | `--vrnd`（与 `--kernel` 一起）：vendor 自 ACRN；一个队列，`qnotify` 里同步 `readv` Service VM 的 `/dev/urandom`，used 长度为实际读到的字节；含设备只读段的链整条拒绝（DM-019） |
 | vRTC | `devicemodel/hw/pl031.c` | arm64 `--kernel` 启动的 VM 总有：PL031 在 `0x0901_0000`，RTCDR = 宿主 `CLOCK_REALTIME` 秒 + RTCLR 写入的 offset（按 DM 进程即按 VM，跨 guest 重启保留）；无闹钟中断；只认 32 位对齐访问，其余读 0 写丢弃（DM-015/ARM） |
 | 事件源表 | `devicemodel/core/dm.c` `dm_add_fd` | `dm_run` 的 `ppoll` 除 HSM fd 与 eventfd 外还等至多 4 个设备 fd（ACRN `mevent` 的最小形态，单线程） |
 | 中断线表 | `devicemodel/core/irq.c` | 每 VM 一张，段 97 起 32 条，一线一 virtio-mmio 槽；静态 VM 的固定线 `irq_reserve`，DM 拉起的 VM `irq_alloc`（DM-005） |
