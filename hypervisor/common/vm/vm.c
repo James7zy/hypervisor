@@ -51,6 +51,12 @@ void vm_init(void)
             }
         }
 
+        /* The Service VM's reset is the whole system's (HV-047). */
+        if (!vm_boot_image_ok(cfg) || (vmi == 0U && cfg->boot_len != 0U)) {
+            printk("[hv] BUG: vm[%u] boot image window or copy overlaps\n", (unsigned)vmi);
+            cpu_arch_halt();
+        }
+
         /* HSM-007: the io_req upcall line is the hypervisor's own, so neither
          * the device model nor a passthrough binding can take it over. */
         if (cfg->upcall_irq != 0U &&
@@ -79,6 +85,11 @@ void vm_init(void)
          * not a vcpu_state_step event -- which sched_init then queues.
          * vcpu[1+]'s regs are authored when the guest powers them on
          * (arm64: PSCI CPU_ON). */
+        /* HV-047: keep the boot image as the loader left it, before the
+         * guest runs on it; vm_restart puts it back. */
+        if (cfg->boot_len != 0U)
+            __builtin_memcpy((void *)cfg->boot_copy_pa,
+                             (const void *)(cfg->ram_pa + cfg->boot_off), cfg->boot_len);
         if (vm_create(m, cfg) != VM_LC_OK) {
             /* Its second-stage tables could not be built (pool exhausted or
              * the equivalence self-check failed): the slot stays EMPTY and

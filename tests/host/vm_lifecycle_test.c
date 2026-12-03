@@ -15,7 +15,10 @@
 int tests_run, tests_failed;
 
 struct vm vm[NR_VMS];
-const struct vm_config vm_configs[NR_VMS] = { [1] = { .vcpu_pcpu = {0, 1} } };
+const struct vm_config vm_configs[NR_VMS] = {
+    [0] = { .ram_pa = 0x100000, .mem_size = 0x100000 },   /* HV-047's overlap check */
+    [1] = { .vcpu_pcpu = {0, 1} },
+};
 struct percpu percpu[NR_CPUS];
 struct percpu *x86_this_percpu = &percpu[0];
 
@@ -24,6 +27,27 @@ void cpu_arch_kick(u32 pcpu)
 {
     n_kick++;
     last_kick = (int)pcpu;
+}
+
+bool vm_has_pcpu(const struct vm *v, u32 pcpu)
+{
+    for (u32 i = 0; i < VCPUS_PER_VM; i++)
+        if (v->config->vcpu_pcpu[i] == pcpu)
+            return true;
+    return false;
+}
+
+/* HV-047: a VM's RAM and its kept boot image, and what was cleaned. */
+static u8 part[4096], image[512];
+static struct vm_config rcfg;
+static int n_clean;
+static const void *clean_p;
+static size_t clean_len;
+void cpu_arch_dcache_clean(const void *p, size_t len)
+{
+    n_clean++;
+    clean_p = p;
+    clean_len = len;
 }
 
 static u64 mem[16 * 512] __attribute__((aligned(4096)));
@@ -287,6 +311,106 @@ int main(void)
     m->vcpu[1].state = VCPU_RUNNING;
     vm_guest_stop(m, VM_LIFELINE_GUEST_OFF);
     TEST_ASSERT(n_kick == 2 && last_kick == 0 && m->lifeline == (4U << 8 | VM_LIFELINE_GUEST_OFF));
+
+    /* HV-047: a VM that keeps its boot image is rebooted from it, by
+     * vCPU0's pCPU (pCPU0) once every pCPU of it confirmed the pause. */
+    rcfg = vm_configs[1];
+    rcfg.ram_pa = (uintptr_t)part;
+    rcfg.mem_size = sizeof(part);
+    rcfg.boot_off = 1024;
+    rcfg.boot_len = sizeof(image);
+    rcfg.boot_copy_pa = (uintptr_t)image;
+    memset(image, 0xB0, sizeof(image));
+    x86_this_percpu = &percpu[0];
+    TEST_ASSERT(vm_create(m, &rcfg) == VM_LC_OK && vm_start(m) == VM_LC_OK);
+    TEST_ASSERT(vm_restart(m) == VM_LC_EINVAL);    /* nothing asked */
+    memset(part, 0x5A, sizeof(part));               /* the last boot's data */
+    n_kick = 0;
+    m->vcpu[0].state = VCPU_RUNNING;
+    m->vcpu[1].state = VCPU_BLOCKED;
+    vm_guest_stop(m, VM_LIFELINE_GUEST_OFF);        /* power-off: it stays off */
+    TEST_ASSERT(!m->restart && !vm_is_paused(m) && n_kick == 0);
+    m->vcpu[0].state = VCPU_RUNNING;
+    vm_guest_stop(m, VM_LIFELINE_GUEST_RESET);
+    /* Paused, and pCPU1 kicked to its safe point to confirm. */
+    TEST_ASSERT(m->restart && vm_is_paused(m) && n_kick == 1 && last_kick == 1);
+    TEST_ASSERT((m->lifeline & 0xFFU) == VM_LIFELINE_GUEST_RESET);
+    fake_quiesced = false;                          /* pCPU1 not there yet */
+    TEST_ASSERT(vm_restart(m) == VM_LC_EBUSY && m->restart && part[0] == 0x5A);
+    fake_quiesced = true;
+    reset_counts();
+    n_clean = 0;
+    TEST_ASSERT(vm_restart(m) == VM_LC_OK);
+    TEST_ASSERT(!m->restart && m->lc == VM_LC_STARTED && !vm_is_paused(m));
+    TEST_ASSERT(m->vcpu[0].state == VCPU_RUNNABLE && m->vcpu[1].state == VCPU_OFF);
+    TEST_ASSERT(n_destroy == 1 && n_iommu == 1 && n_create == 1 && n_vreset == 1);
+    bool fresh = true;
+    for (u32 i = 0; i < sizeof(part); i++)
+        fresh &= part[i] == (i >= 1024 && i < 1024 + sizeof(image) ? 0xB0 : 0);
+    TEST_ASSERT(fresh);
+    TEST_ASSERT(n_clean == 1 && clean_p == part && clean_len == sizeof(part));
+
+    /* The Service VM's call wins: resumed, destroyed or reset first, the
+     * request is dropped and the RAM left alone. */
+    memset(part, 0x5A, sizeof(part));
+    m->vcpu[0].state = VCPU_RUNNING;
+    vm_guest_stop(m, VM_LIFELINE_GUEST_RESET);
+    TEST_ASSERT(vm_resume(m) == 0);
+    TEST_ASSERT(vm_restart(m) == VM_LC_EINVAL && !m->restart && part[0] == 0x5A);
+    m->vcpu[0].state = VCPU_RUNNING;                /* resumed, then its own pause */
+    vm_guest_stop(m, VM_LIFELINE_GUEST_RESET);
+    TEST_ASSERT(vm_resume(m) == 0 && vm_pause(m) == 0);
+    TEST_ASSERT(vm_restart(m) == VM_LC_EINVAL && !m->restart && part[0] == 0x5A);
+    TEST_ASSERT(vm_resume(m) == 0);
+    m->vcpu[0].state = VCPU_RUNNING;
+    vm_guest_stop(m, VM_LIFELINE_GUEST_RESET);
+    TEST_ASSERT(vm_reset(m) == VM_LC_OK && !m->restart);
+    TEST_ASSERT(vm_start(m) == VM_LC_OK);
+    m->vcpu[0].state = VCPU_RUNNING;
+    vm_guest_stop(m, VM_LIFELINE_GUEST_RESET);
+    TEST_ASSERT(vm_destroy(m) == VM_LC_OK && !m->restart);
+    TEST_ASSERT(vm_restart(m) == VM_LC_EINVAL && part[0] == 0x5A);
+
+    /* A rebuild that fails leaves the slot EMPTY and the request gone. */
+    TEST_ASSERT(vm_create(m, &rcfg) == VM_LC_OK && vm_start(m) == VM_LC_OK);
+    m->vcpu[0].state = VCPU_RUNNING;
+    vm_guest_stop(m, VM_LIFELINE_GUEST_RESET);
+    arch_create_fail = 1;
+    TEST_ASSERT(vm_restart(m) == VM_LC_ENOMEM && m->lc == VM_LC_EMPTY && !m->restart);
+    arch_create_fail = 0;
+
+    /* Under the Service VM's own pause (a second-stage edit) the reset only
+     * stops it: the pause and what follows stay the Service VM's. */
+    TEST_ASSERT(vm_create(m, &rcfg) == VM_LC_OK && vm_start(m) == VM_LC_OK);
+    pause(m, false);
+    m->vcpu[0].state = VCPU_RUNNING;
+    vm_guest_stop(m, VM_LIFELINE_GUEST_RESET);
+    TEST_ASSERT(!m->restart && m->vcpu[0].state == VCPU_OFF);
+
+    /* vm_init's check: the window inside the VM's RAM, the copy outside
+     * every static VM's RAM (VM0's here is [0x100000, 0x200000)). */
+    struct vm_config c = rcfg;
+    TEST_ASSERT(vm_boot_image_ok(&c));
+    c.boot_len = 0;
+    c.boot_off = ~(uintptr_t)0;
+    TEST_ASSERT(vm_boot_image_ok(&c));              /* no image: nothing to check */
+    c = rcfg;
+    c.boot_off = sizeof(part) - sizeof(image) + 1;  /* runs past the RAM */
+    TEST_ASSERT(!vm_boot_image_ok(&c));
+    c.boot_off = sizeof(part) + 1;
+    TEST_ASSERT(!vm_boot_image_ok(&c));
+    c = rcfg;
+    c.boot_copy_pa = 0x100000 - sizeof(image) + 1;  /* its last byte in VM0 */
+    TEST_ASSERT(!vm_boot_image_ok(&c));
+    c.boot_copy_pa = 0x100000 - sizeof(image);      /* just below */
+    TEST_ASSERT(vm_boot_image_ok(&c));
+    c.boot_copy_pa = 0x200000;                      /* just above */
+    TEST_ASSERT(vm_boot_image_ok(&c));
+    c.boot_copy_pa = ~(uintptr_t)0 - 8;             /* wraps */
+    TEST_ASSERT(!vm_boot_image_ok(&c));
+    c = rcfg;
+    c.load_order = VM_LOAD_POST_LAUNCHED;           /* the DM reloads those */
+    TEST_ASSERT(!vm_boot_image_ok(&c));
 
     printf("vm_lifecycle %s (%d assertions)\n", tests_failed ? "FAIL" : "PASS", tests_run);
     return tests_failed != 0;

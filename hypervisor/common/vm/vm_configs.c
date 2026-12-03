@@ -115,6 +115,11 @@ const struct vm_config vm_configs[NR_VMS] = {
 #else
             .vcpu_pcpu = {0, 1},
 #endif
+#ifdef BOARD_LINUX2_BOOT_LEN
+            /* HV-047: the hypervisor reboots it from its boot image. */
+            .boot_off = BOARD_LINUX2_BOOT_OFF, .boot_len = BOARD_LINUX2_BOOT_LEN,
+            .boot_copy_pa = BOARD_LINUX2_BOOT_COPY_PA,
+#endif
             VM_VUART_CONFIG },
 #endif
 #if CONFIG_NR_VMS > 2
