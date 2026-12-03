@@ -28,7 +28,7 @@
 | 6 | **物理中断和 MMIO 直通** | 只有 vuart 的软件 SPI 注入 | 业务要用网卡和存储：物理 SPI 要路由给 guest、处理 EOI/deactivate，设备 MMIO 要映射进 guest | xvisor：`arch/arm/cpu/common/vgic_v3.c`、`core/vmm_host_irq.c`；bao：`src/arch/armv8/vgicv3.c` | M16 |
 | 7 | **SMMU（DMA 隔离）** | 无 | 直通设备做 DMA 会绕过 Stage-2，没有它就没有隔离 | xvisor：`drivers/iommu/`（含 `arm-smmu-regs.h`）、`core/vmm_iommu.c`；bao：`armv8-a/smmuv2.c`、`iommu.c` | M16 |
 | 8 | **vGIC 完备性** | LR 数量固定为 4（`ich_lr[4]`），未按 `ICH_VTR_EL2` 探测；无 maintenance 中断；无 ITS/LPI | PCIe MSI、virtio-pci 需要 ITS/LPI；LR 数量随实现而变 | xvisor：`vgic_v3.c`；bao：`vgicv3.c`、`gicv3.c` | LR 探测在 M11；maintenance 与 ITS/LPI 在 M16 |
-| 9 | **ID 寄存器过滤** | 无 | 决定 guest 能看到 PAuth、MTE、SVE、PMU 哪些特性，必须和实际保存/恢复的状态一致 | xvisor：`cpu_vcpu_sysregs.c`、`cpu_vcpu_ptrauth.c`、`cpu_vcpu_vfp.c` | 过滤在 M11 前置 A；**与 M11 保存状态的对齐未排**，见 §3 |
+| 9 | **ID 寄存器过滤** | 无 | 决定 guest 能看到 PAuth、MTE、SVE、PMU 哪些特性，必须和实际保存/恢复的状态一致 | xvisor：`cpu_vcpu_sysregs.c`、`cpu_vcpu_ptrauth.c`、`cpu_vcpu_vfp.c` | 过滤在 M11 前置 A；与保存状态的对齐在 HV-009 完成（2026-12-03：EL2 不切换的特性一律报告为未实现，[spec](../../superpowers/specs/2026-12-03-hv009-trap-reduction-design.md)） |
 
 ## 2. 缺口落在哪个里程碑
 
@@ -63,7 +63,7 @@ flowchart LR
 | SError 与 RAS | 真机上会遇到，QEMU 里几乎不触发 | M15 上板前 |
 | Spectre 类缓解 | 如 `SMCCC_ARCH_WORKAROUND`。前置 B 的 SMCCC 探测会涉及，但没写成交付物 | M15 上板前 |
 | hypervisor 栈保护页 | 开了 Stage-1 之后才有实现基础，但没有排进具体阶段 | 前置 A 完成后 |
-| ID 过滤与保存状态对齐 | 前置 A 过滤后暴露的特性，M11 的上下文切换是否都保存了，需要在两份 spec 里对齐 | 写 M11 spec 时 |
+| ID 过滤与保存状态对齐 | 前置 A 过滤后暴露的特性，M11 的上下文切换是否都保存了，需要在两份 spec 里对齐 | **已完成**（HV-009，2026-12-03）：PMU、SPE、TRBE、trace、BRBE、SVE、SME、MTE、AMU、MPAM、PAuth 报告为未实现，约束的是遵守 ID 寄存器的 guest；对不遵守的 guest，trace / AMU / SPE / TRBE / MPAM / RAS 寄存器的陷入还没开，随真机（XL-007、HV-038） |
 
 > **更正：** 此前我曾提议把其中三类作为前置 A 的可选切片写进 spec。前置 A 已定 2 周时间盒且范围
 > 锁定，所以这里改为已知缺口，不并入前置 A。

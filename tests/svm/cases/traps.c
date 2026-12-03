@@ -8,7 +8,11 @@
  *  2. wfi -- HCR.TWI traps it (QEMU: target/arm/tcg/op_helper.c
  *     check_wfx_trap reports ELR AT the instruction); the handler advances
  *     past it as a no-op. Reaching the next print proves the return path.
- *  3. wfe -- HCR.TWE, same.
+ *  3. wfe -- not trapped since HV-009 (TWE clear); it returns in place.
+ *  4. HV-009 ID filter: ID_AA64DFR0_EL1.PMUVer reads 0 (cortex-a72 has
+ *     PMUv3, so only the hide table makes it 0), and MDSCR_EL1 -- a debug
+ *     register (Op0=2) trapped by MDCR_EL2.TDA, sharing CRn=0 with the ID
+ *     group -- reads 0, not the ID_ISAR2_EL1 value the old decode forwarded.
  *
  * Not covered: HCR.TSC/handle_smc. Without EL3, QEMU forces TSC to RES0
  * (target/arm/helper.c hcr_write) and a guest smc UNDEFs at EL1 -- it never
@@ -65,7 +69,16 @@ void SVM_ENTRY _start(void)
         __asm__ volatile("msr daifset, #2");
     }
     svm_puts("SVM: TWI wfi slept and woke (B2 block)\n");
-    __asm__ volatile("wfe");
-    svm_puts("SVM: TWE wfe passed through\n");
+    __asm__ volatile("sevl; wfe");     /* sevl: the wfe returns at once */
+    svm_puts("SVM: wfe returned in place\n");
+    {
+        unsigned long dfr0, mdscr;
+        __asm__ volatile("mrs %0, id_aa64dfr0_el1" : "=r"(dfr0));
+        __asm__ volatile("mrs %0, mdscr_el1" : "=r"(mdscr));
+        svm_puts(((dfr0 >> 8) & 0xFUL) == 0UL ? "SVM: ID filter hides PMU\n"
+                                              : "SVM: ID filter PMU BAD\n");
+        svm_puts(mdscr == 0UL ? "SVM: MDSCR_EL1 is not an ID register\n"
+                              : "SVM: MDSCR_EL1 BAD\n");
+    }
     svm_done(0);
 }

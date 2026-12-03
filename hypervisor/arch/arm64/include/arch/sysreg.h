@@ -16,10 +16,24 @@
 
 /* Non-VHE host idle routes physical IRQs before the first guest entry. */
 #define HCR_EL2_HOST_BASE (HCR_EL2_RW | HCR_EL2_FMO | HCR_EL2_IMO | HCR_EL2_AMO)
+/* No TWE (HV-009): a trapped wfe only stepped over the instruction. */
 #define HCR_EL2_GUEST_BASE (HCR_EL2_HOST_BASE | HCR_EL2_VM | HCR_EL2_TWI | \
-                            HCR_EL2_TWE | HCR_EL2_TID3 | HCR_EL2_TSC)
+                            HCR_EL2_TID3 | HCR_EL2_TSC)
 _Static_assert(HCR_EL2_HOST_BASE == 0x80000038ULL, "host HCR baseline");
-_Static_assert(HCR_EL2_GUEST_BASE == 0x800c6039ULL, "guest HCR unchanged");
+_Static_assert(HCR_EL2_GUEST_BASE == 0x800c2039ULL, "guest HCR baseline");
+
+/* MDCR_EL2 (HV-009): trap guest PMU (TPM/TPMCR) and debug-register
+ * (TDA/TDOSA/TDRA) access, every pCPU. Not TDE: that would also take the
+ * guest's own BRK (Linux WARN/BUG) to EL2. HPMN[4:0] keeps the value
+ * firmware or reset left (PMCR_EL0.N): 0 needs FEAT_HPMN0. */
+#define MDCR_EL2_HPMN_MASK 0x1FULL
+#define MDCR_EL2_TPMCR (1ULL << 5)
+#define MDCR_EL2_TPM   (1ULL << 6)
+#define MDCR_EL2_TDA   (1ULL << 9)
+#define MDCR_EL2_TDOSA (1ULL << 10)
+#define MDCR_EL2_TDRA  (1ULL << 11)
+#define MDCR_EL2_TRAPS (MDCR_EL2_TPMCR | MDCR_EL2_TPM | MDCR_EL2_TDA | \
+                        MDCR_EL2_TDOSA | MDCR_EL2_TDRA)
 
 #define SYSREG_READ(reg) ({                              \
     u64 __v;                                             \
@@ -31,5 +45,8 @@ _Static_assert(HCR_EL2_GUEST_BASE == 0x800c6039ULL, "guest HCR unchanged");
     u64 __v = (u64)(val);                                \
     __asm__ volatile("msr " #reg ", %0" :: "r"(__v));    \
 } while (0)
+
+#define MDCR_EL2_INIT() SYSREG_WRITE(MDCR_EL2, \
+    (SYSREG_READ(MDCR_EL2) & MDCR_EL2_HPMN_MASK) | MDCR_EL2_TRAPS)
 
 #endif /* HV_ARCH_SYSREG_H */

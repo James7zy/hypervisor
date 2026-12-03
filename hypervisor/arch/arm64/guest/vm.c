@@ -90,12 +90,17 @@ void vcpu_arch_reset(struct vcpu *v, const struct vm_config *cfg)
     v->regs.sp_el1   = cfg->mem_base + cfg->mem_size - 0x10UL;
 
     /*
-     * HCR_EL2: VM(0)|FMO(3)|IMO(4)|AMO(5)|TWI(13)|TWE(14)|TID3(18)|TSC(19)|
+     * HCR_EL2: VM(0)|FMO(3)|IMO(4)|AMO(5)|TWI(13)|TID3(18)|TSC(19)|
      * RW(31) set; HCD(29) clear (allow HVC). RW=1: EL1 executes in AArch64
-     * state. TWI/TWE: trap guest wfi/wfe -- wfe passes through, wfi is
-     * the B1 cooperative yield point. TID3: trap ID-group reads
-     * (MIDR/MPIDR/ID_AA64*) --
-     * handler forwards the value the guest saw before the trap existed.
+     * state. TWI: trap guest wfi, the B1 cooperative yield point. TWE stays
+     * clear (HV-009): wfe waits in the guest, and a physical IRQ (routed to
+     * EL2 by IMO) still wakes it for the slice, a kick or a device.
+     * ponytail: no directed yield on a spinning wfe; set TWE only while
+     * other vCPUs queue on this pCPU, and yield on it, once real hardware
+     * shows lock-holder spinning (QEMU 9.2.4 never traps wfe).
+     * TID3: trap ID-group reads (MIDR/MPIDR/ID_AA64*) -- the handler
+     * forwards the physical value minus the features EL2 does not switch
+     * (id_filter.c, HV-009).
      * TSC: trap guest smc -- handler returns SMCCC_NOT_SUPPORTED instead of
      * letting it reach EL3 (ADR-0017; no-op on QEMU, which forces TSC RES0
      * without EL3, but live on RK3588's EL3/TF-A).
