@@ -140,6 +140,19 @@ ALL_OBJS += $(OBJ_DIR)/tests/svm/s2perm_fixture.o
 endif
 LD_SCRIPT := $(arch-ldscript)
 
+# Objects also depend on the flags they were built with: -MMD tracks headers
+# only, so a changed CONFIG_*, HV_GUEST or board.mk value (CONFIG_NR_CPUS)
+# would leave stale objects behind. The stamp changes only with the flags.
+ifneq ($(need-config),)
+FLAGS_STAMP := $(OBJ_DIR)/.flags
+flags-now   := $(CC) $(CFLAGS) | $(ASFLAGS)
+ifneq ($(flags-now),$(file < $(FLAGS_STAMP)))
+$(shell mkdir -p $(OBJ_DIR))
+$(file > $(FLAGS_STAMP),$(flags-now))
+endif
+$(ALL_OBJS): $(FLAGS_STAMP)
+endif
+
 SVM_CFLAGS := -ffreestanding -nostdlib -nostartfiles -fno-pic -fno-pie \
               -Wall -Wextra -Werror -O2 -g -Ihypervisor/include
 # Bare-metal SVM test guests: one shared runtime, one binary per case
