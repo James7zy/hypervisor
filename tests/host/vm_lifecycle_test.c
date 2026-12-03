@@ -3,6 +3,7 @@
  * fake arch hooks that take real resources -- pages from a pg_pool for the
  * "second-stage tables", bits of a bitmap for the "VM identifier" -- so a
  * missing or unpaired hook call shows up as a leak. */
+#include <setjmp.h>
 #include <string.h>
 #include <vm.h>
 #include <vm_config.h>
@@ -57,6 +58,58 @@ static u32 ids;                         /* bit i = identifier i in use */
 static u32 vm_id_bit[NR_VMS];           /* the identifier each VM holds */
 static int arch_create_fail, arch_destroy_rc;
 static int n_create, n_destroy, n_vreset, n_vdestroy, n_vuart, n_dmline, n_iommu, n_ptrel, n_ptreset;
+
+/* HV-033: the platform power-off, which does not return. */
+static int n_sysoff;
+static jmp_buf sysoff_at;
+int printk(const char *fmt, ...) { (void)fmt; return 0; }
+void cpu_arch_system_off(void)
+{
+    n_sysoff++;
+    longjmp(sysoff_at, 1);
+}
+
+static void stop(struct vm *v, u32 event)
+{
+    if (!setjmp(sysoff_at))
+        vm_guest_stop(v, event);
+}
+
+/* The last VM to power off powers the platform off, whichever it is; a
+ * reset is not a power-off, and a VM with a reboot pending is on. */
+static void system_off_case(void)
+{
+    struct vm *svc = &vm[0], *u = &vm[1];
+
+    for (u32 i = 0; i < NR_VMS; i++) {
+        vm[i].config = &vm_configs[i];
+        vm[i].restart = 0;
+        for (u32 j = 0; j < VCPUS_PER_VM; j++)
+            vm[i].vcpu[j].state = VCPU_OFF;
+    }
+    x86_this_percpu = &percpu[0];
+    n_sysoff = 0;
+    svc->vcpu[0].state = VCPU_RUNNING;
+    u->vcpu[1].state = VCPU_BLOCKED;
+    stop(u, VM_LIFELINE_GUEST_OFF);
+    TEST_ASSERT(n_sysoff == 0);                     /* the Service VM is on */
+    stop(svc, VM_LIFELINE_GUEST_OFF);
+    TEST_ASSERT(n_sysoff == 1);
+    svc->vcpu[0].state = VCPU_RUNNING;              /* Service VM first */
+    u->vcpu[0].state = VCPU_RUNNABLE;
+    stop(svc, VM_LIFELINE_GUEST_OFF);
+    TEST_ASSERT(n_sysoff == 1);
+    stop(u, VM_LIFELINE_GUEST_OFF);
+    TEST_ASSERT(n_sysoff == 2);
+    svc->vcpu[0].state = VCPU_RUNNING;
+    stop(svc, VM_LIFELINE_GUEST_RESET);
+    TEST_ASSERT(n_sysoff == 2);
+    svc->vcpu[0].state = VCPU_RUNNING;
+    u->restart = 1;                                 /* rebooting: on */
+    stop(svc, VM_LIFELINE_GUEST_OFF);
+    TEST_ASSERT(n_sysoff == 2);
+    u->restart = 0;
+}
 
 int vm_arch_create(struct vm *m)
 {
@@ -412,6 +465,7 @@ int main(void)
     c.load_order = VM_LOAD_POST_LAUNCHED;           /* the DM reloads those */
     TEST_ASSERT(!vm_boot_image_ok(&c));
 
+    system_off_case();
     printf("vm_lifecycle %s (%d assertions)\n", tests_failed ? "FAIL" : "PASS", tests_run);
     return tests_failed != 0;
 }

@@ -2,6 +2,7 @@
 /* XL-014: see fake_arch.h. The asserts here are the hook-call contract of
  * docs/reference/arch-hook-contract.md as the generic loop must honour it,
  * whatever the test drives. */
+#include <stdlib.h>
 #include <cpu.h>
 #include <vm.h>
 #include "fake_arch.h"
@@ -108,6 +109,13 @@ u64 cpu_arch_now(void) { return fake_now; }
 u64 cpu_arch_timer_freq(void) { return 1000; }
 void cpu_arch_timer_program(u64 deadline) { (void)deadline; record(F_TIMER_PROGRAM, NULL); }
 void cpu_arch_dcache_clean(const void *p, size_t len) { (void)p; (void)len; }
+
+/* HV-033: no case here powers every VM off. */
+void cpu_arch_system_off(void)
+{
+    TEST_ASSERT(!"platform powered off");
+    abort();
+}
 
 void cpu_arch_kick(u32 pcpu)
 {

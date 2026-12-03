@@ -1,0 +1,5 @@
+[svm] sysoff: VM0 powering off
+[hv] PSCI: VM0 SYSTEM_OFF - stopping all vCPUs
+[svm] sysoff: VM1 still on after VM0 off
+[hv] PSCI: VM1 SYSTEM_OFF - stopping all vCPUs
+[hv] platform: every VM is off - system off
