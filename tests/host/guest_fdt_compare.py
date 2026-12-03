@@ -8,8 +8,9 @@ usage: guest_fdt_compare.py REF.dtb DM.dtb
 
 REF is the DTS built with HV_VM=2. Every top-level node they share must
 decompile to the same text; memory and chosen are what the DM fills in
-at runtime (checked here against guest_fdt_test's inputs), and hsm is
-the Service VM's alone.
+at runtime (checked here against guest_fdt_test's inputs), the rtc is the
+DM's own device (DM-015/ARM, checked here), and hsm is the Service VM's
+alone.
 
 --virtio (DM-005/ARM): REF1 is the DTS built with HV_VM=1; the DM's
 virtio_mmio nodes (slots 0 and 1) must decompile to the same text as
@@ -24,7 +25,7 @@ nothing more (no ITS, no cpu-map, no PSCI 0.1 ids, the vGIC's compatible).
 import subprocess
 import sys
 
-DM_ONLY = ("memory@", "chosen")
+DM_ONLY = ("memory@", "chosen", "rtc@")
 REF_ONLY = ("hsm",)
 
 
@@ -75,7 +76,8 @@ def host(host_dtb, dm_dtb):
         gic: compat(d.get(gic, [])),
     }
     errors = []
-    names = ["chosen", "memory@40000000", "psci", "cpus", "timer", "pl011@9000000", "apb-clk", gic]
+    names = ["chosen", "memory@40000000", "psci", "cpus", "timer", "pl011@9000000",
+             "rtc@9010000", "apb-clk", gic]
     if list(d) != names:
         errors.append(f"nodes: {list(d)}")
     for n in want:
@@ -117,6 +119,11 @@ def main():
                    "\t\tstdout-path = \"/pl011@9000000\";",
                    "\t\tlinux,initrd-start = <0x00 0x44000000>;",
                    "\t\tlinux,initrd-end = <0x00 0x44100000>;"],
+        # QEMU virt's pl031 node, without its interrupts (no alarm).
+        "rtc@9010000": ["\t\tcompatible = \"arm,pl031\\0arm,primecell\";",
+                        "\t\treg = <0x00 0x9010000 0x00 0x1000>;",
+                        "\t\tclocks = <0x02>;",
+                        "\t\tclock-names = \"apb_pclk\";"],
     }
     for n, lines in expect.items():
         if dm.get(n) != lines:

@@ -423,6 +423,20 @@ size_t guest_fdt_build(void *buf, size_t cap, const struct guest_dt *dt)
     PROP_STR(&f, "clock-names", "uartclk\0apb_pclk");
     end(&f);
 
+    /* DM-015/ARM: the DM's RTC; no interrupts property (no alarm). The AMBA
+     * bus reads its PrimeCell IDs, with apb_pclk enabled. */
+    snprintf(name, sizeof(name), "rtc@%llx", (unsigned long long)GUEST_RTC_BASE);
+    begin(&f, name);
+    PROP_STR(&f, "compatible", "arm,pl031\0arm,primecell");
+    {
+        uint32_t reg[4] = { HI(GUEST_RTC_BASE), LO(GUEST_RTC_BASE), 0, 0x1000 };
+
+        prop_cells(&f, "reg", reg, 4);
+    }
+    prop_u32(&f, "clocks", PH_CLK);
+    PROP_STR(&f, "clock-names", "apb_pclk");
+    end(&f);
+
     /* DM-005/ARM: the gsi -> SPI mapping lives here, in the arm64 layout. */
     for (unsigned int i = 0; i < GUEST_VIRTIO_SLOTS; i++) {
         uint64_t ipa = GUEST_VIRTIO_BASE + i * GUEST_VIRTIO_STRIDE;
