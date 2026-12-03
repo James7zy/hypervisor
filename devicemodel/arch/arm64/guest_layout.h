@@ -16,6 +16,9 @@
 #define GUEST_GICR_STRIDE    0x00020000ULL   /* RD + SGI frame per vCPU */
 #define GUEST_UART_BASE      0x09000000ULL   /* hypervisor vuart (PL011) */
 #define GUEST_UART_SPI       1U
+/* DM-015/ARM: the DM's PL031, where QEMU virt puts its own; no interrupt
+ * (no alarm). Past the vuart's page, so Stage-2 forwards it to the DM. */
+#define GUEST_RTC_BASE       0x09010000ULL
 #define GUEST_VIRTIO_BASE    0x0B000000ULL   /* DM's slots, trapped and forwarded */
 #define GUEST_VIRTIO_STRIDE  0x200ULL
 #define GUEST_VIRTIO_SPI     65U             /* slot n -> SPI 65 + n */
@@ -24,6 +27,8 @@
 #define GUEST_VIRTIO_GSI     97U
 #define GUEST_VIRTIO_SLOTS   32U
 _Static_assert(GUEST_VIRTIO_GSI == GUEST_VIRTIO_SPI + 32U, "a line is its slot's SPI as an INTID");
+_Static_assert(GUEST_RTC_BASE >= GUEST_UART_BASE + 0x1000ULL &&
+               GUEST_RTC_BASE + 0x1000ULL <= GUEST_VIRTIO_BASE, "the RTC between the vuart and virtio");
 
 #define GUEST_RAM_BASE       0x40000000ULL
 #define GUEST_RAM_MAX        0x08000000ULL   /* the hypervisor's window */
