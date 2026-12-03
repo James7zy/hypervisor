@@ -10,6 +10,7 @@
 #include <virq.h>
 #include <iommu.h>
 #include <ptdev.h>
+#include <printk.h>
 
 void vm_lc_lock(struct vm *m)
 {
@@ -244,6 +245,27 @@ int vm_restart(struct vm *m)
  * just stopped here -- it runs in a VM the Service VM was told stopped,
  * harming only that guest; a per-VM "stopping" flag closes it if needed.
  */
+/* Every VM off: no vCPU on and no restart pending. The fence pairs with
+ * another VM's own stop: of two last VMs stopping at once, at least one
+ * sees both off.
+ * shortcut: vm_guest_stop stores a restart only after its vCPUs are OFF,
+ * so a static VM rebooting in that window counts as off; only when every
+ * other VM powers off at that moment. Store the request first if a reboot
+ * must never be cut short. A failed vm_restart leaves its VM off without a
+ * new check: the platform then idles instead of powering off. */
+static bool vm_all_off(void)
+{
+    __atomic_thread_fence(__ATOMIC_SEQ_CST);
+    for (u32 i = 0; i < (u32)NR_VMS; i++) {
+        if (__atomic_load_n(&vm[i].restart, __ATOMIC_ACQUIRE) != 0U)
+            return false;
+        for (u32 j = 0; j < (u32)VCPUS_PER_VM; j++)
+            if (__atomic_load_n(&vm[i].vcpu[j].state, __ATOMIC_ACQUIRE) != VCPU_OFF)
+                return false;
+    }
+    return true;
+}
+
 void vm_guest_stop(struct vm *m, u32 event)
 {
     u32 here = current_vcpu_id();
@@ -277,6 +299,13 @@ void vm_guest_stop(struct vm *m, u32 event)
                 cpu_arch_kick(p);
     }
     vm_lifeline_post(m, event);   /* the Service VM still sees the reset */
+
+    /* HV-033 (ACRN's shutdown_vm -> shutdown_system): the last VM to power
+     * off powers the platform off, whichever it is. */
+    if (event == VM_LIFELINE_GUEST_OFF && vm_all_off()) {
+        printk("[hv] platform: every VM is off - system off\n");
+        cpu_arch_system_off();
+    }
 }
 
 void vm_lifeline_post(struct vm *m, u32 event)

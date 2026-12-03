@@ -15,3 +15,10 @@ s64 psci_cpu_on(u64 target_mpidr, u64 entry, u64 ctx_id)
                      : "memory");
     return (s64)x0;
 }
+
+void psci_system_off(void)
+{
+    register u64 x0 __asm__("x0") = PSCI_SYSTEM_OFF;
+
+    __asm__ volatile("smc #0" : "+r"(x0) :: "memory");
+}

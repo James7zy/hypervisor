@@ -134,6 +134,13 @@ void cpu_arch_halt(void)
         __asm__ volatile("cli; hlt");
 }
 
+/* shortcut: no ACPI S5 yet (PM1a_CNT and \_S5 from the FADT): the other
+ * pCPUs are idle, this one halts; do it with the AMD/Intel Extended batch. */
+void cpu_arch_system_off(void)
+{
+    cpu_arch_halt();
+}
+
 /* Caches are coherent with every access the guest can make. */
 void cpu_arch_dcache_clean(const void *p, size_t len)
 {
