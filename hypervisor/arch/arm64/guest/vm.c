@@ -45,6 +45,7 @@ int vm_arch_destroy(struct vm *m)
  * (never reset at run time) are kept. */
 void vcpu_arch_destroy(struct vcpu *v)
 {
+    vtimer_wake_del(v);     /* stopped vCPU: may sit on its pCPU's queue */
     v->regs = (struct arch_regs){ 0 };
     v->arch.el1 = (struct el1_state){ 0 };
     v->arch.fp = (struct fp_state){ 0 };
@@ -69,6 +70,7 @@ void vcpu_arch_reset(struct vcpu *v, const struct vm_config *cfg)
      *   PC = kernel entry; CPU in EL1h, DAIF masked, MMU/caches off.
      */
     v->regs.x[0] = (u64)cfg->arch.bootinfo_ipa;
+    vtimer_wake_del(v);     /* the rebooted guest arms its own */
     /* vtimer shadow reset (M11 B2): host timebase offset, timer disarmed
      * and masked; load programs the live registers from these. */
     v->arch.cntvoff = 0;
@@ -192,7 +194,6 @@ void vcpu_arch_load(struct vcpu *v)
     __asm__ volatile("isb");
 
     vgic_restore(v);   /* also flushes SGIs/SPIs sent while off-CPU */
-    el2_timer_rearm();        /* an off-CPU sleeper's deadline, or the quantum (T4/D) */
 }
 
 
@@ -267,8 +268,8 @@ void vcpu_arch_put(struct vcpu *v)
  * the blocked vCPU's own wake source: the PPI fires at EL2, inject_hw
  * targets cur_vcpu == this blocked owner, sched_wake requeues. Once this
  * pCPU switches ANOTHER vCPU in, the live CNTV is the newcomer's; the
- * sleeper's deadline is then covered by the EL2 background timer
- * (el2_timer_rearm at resume/load, M11 C T4). */
+ * sleeper's deadline is then covered by its hv_timer wake-up (vtimer.c,
+ * ADR-0041 rule 5). */
 void vcpu_arch_block(struct vcpu *v)
 {
     vgic_save(v);
@@ -277,6 +278,7 @@ void vcpu_arch_block(struct vcpu *v)
     v->arch.cntv_cval = SYSREG_READ(CNTV_CVAL_EL0);
     v->arch.cntv_ctl  = SYSREG_READ(CNTV_CTL_EL0);
     cntp_save(v);
+    vtimer_wake_arm(v);     /* its deadline outlives the switch-away */
     __asm__ volatile("dsb ish" ::: "memory");
 }
 
@@ -312,7 +314,6 @@ void vcpu_arch_resume(struct vcpu *v)
     SYSREG_WRITE(VMPIDR_EL2, (u64)v->vcpu_idx);
     __asm__ volatile("isb");
     vgic_restore(v);          /* also flushes SGIs/SPIs sent while off-CPU */
-    el2_timer_rearm();        /* an off-CPU sleeper's deadline, or the quantum (T4/D) */
 }
 
 /* HV-042 (ADR-0033): the virq core's raise is the SPI path (pending set,

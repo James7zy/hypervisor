@@ -30,6 +30,10 @@
 > CNTHP 中断：先唤醒到期的背景 vCPU，再 `hv_timer_expire`（到期回调、编程一次），再消费时间片标志，最后 EOI。
 > HV-042/AMD 片 A：时间片定时器与它的标志挪进 `common/sched/sched.c`（`sched_slice_take` 消费），`cpu_arch_timer_tick_arm` 钩子删掉。
 >
+> **HV-051 修订（2026-12-03）**：背景扫描删掉（`el2_timer_rearm`、`vtimer_bg_expire`）。vCPU 挡住时，`vcpu_arch_block` 把它的 CNTV
+> 截止时间作为本 pCPU 队列上的一个 `hv_timer` 武装（`vtimer_wake_arm`，回调 `sched_wake`），destroy / reset 时摘下。CNTHP 只由
+> `cpu_arch_timer_program` 按队首编程；CNTHP 中断只剩 `hv_timer_expire` 与时间片标志。
+>
 > **DM-Core 修订（2026-12-01）**：ACRN 模型的第一段已经落地：Service VM 里的 HSM 把 VM1 转发来的
 > MMIO 交给用户态 `hyper-dm`（§9），DM 有设备区间表、virtio 核心、virtio-mmio 传输层和 virtio-console
 > 后端；Service VM 经对端 RAM 窗口读写 VM1 的内存（ADR-0036），VM1 的 `/dev/hvc0` 由 DM 提供（回环端口）。

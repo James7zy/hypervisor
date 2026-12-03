@@ -135,13 +135,11 @@ void el2_irq_handler(void)
         gic_priority_drop(intid);
         gic_deactivate(intid);
     } else if (intid == BOARD_HYP_TIMER_IRQ) {
-        /* EL2 timer (M11 C T4) plus the hv_timer queue (ADR-0041; the
-         * preemption quantum is one): level-triggered on CNTHP, so consume
-         * the expired deadlines and re-program (or stop) it BEFORE
-         * drop+deactivate, or it re-fires at once. Wake sleepers first so
-         * hv_timer_expire's single programming no longer sees them. Never
+        /* EL2 timer: the hv_timer queue (ADR-0041; the preemption quantum
+         * and blocked vCPUs' wake-ups). Level-triggered on CNTHP, so
+         * consume the expired deadlines and re-program (or stop) it
+         * BEFORE drop+deactivate, or it re-fires at once. Never
          * HW-forwarded: no guest owns this timer. */
-        vtimer_bg_expire();
         hv_timer_expire(current_vcpu_id());
         bool tick = sched_slice_take();
         gic_priority_drop(intid);

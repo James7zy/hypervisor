@@ -40,8 +40,8 @@ void cpu_arch_kick(u32 pcpu);
 /* hv_timer's clock and this pCPU's physical timer (ADR-0041 rule 1):
  * a monotonic count, its frequency in Hz, and the one-shot programming of
  * a deadline in those counts (one already past fires at once; ~0 stops
- * it). Only common/timer/hv_timer.c calls program (on ARM, CNTHP also
- * takes the background-vtimer scan until ADR-0041 slice 2).
+ * it). Only common/timer/hv_timer.c calls program; on ARM the queue also
+ * carries blocked vCPUs' wake-ups (ADR-0041 rule 5).
  * ARM: CNTPCT / CNTFRQ / CNTHP. x86: TSC / its PIT-calibrated frequency
  * / the LAPIC one-shot timer (HV-042/AMD slice A). The timer interrupt
  * calls hv_timer_expire, then sched_slice_take. */
