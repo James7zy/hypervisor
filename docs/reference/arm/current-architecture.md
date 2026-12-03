@@ -6,6 +6,13 @@
 >
 > 下面按时间倒序的“修订”块记录各票的增量；§1–§9 的正文已在 XL-013（2026-12-03）对齐到当前代码。
 >
+> **HV-028/ARM 修订（2026-12-03，ADR-0043）**：ARM 有了 DMA 隔离的后端 SMMUv3（`arch/arm64/iommu/`），但只在 `CONFIG_ARM_SMMUV3` 打开时编进去。
+> 打开后，`cpu_arch_init` 在 vtimer 之后调用 `smmuv3_init`：板级地址 `BOARD_SMMUV3_BASE` 上的 SMMU 只做 Stage 2，256 项线性流表全部 abort，event 队列由 pCPU0 的 100 Hz 定时器轮询，交给 `iommu_fault`。
+> `vm_arch_create` 按 `vm_config_arch.pt_sid[]` 调 `iommu_assign`；拿不到设备的 VM 不启动。
+> 默认构建不打开这个选项，行为不变：`vm.c` 里的 stub 报告“没有 IOMMU”。
+> 门禁是 `test-qemu-smmu`：QEMU 加 `iommu=smmuv3`，两台 edu 设备。ARM 的配置空间模拟（HV-027/ARM）还没有，所以 guest 自己设 BAR。见
+> [spec](../../superpowers/specs/2026-12-03-hv028-arm-smmuv3-design.md)。
+>
 > **HV-042/ARM-b 修订（2026-12-03）**：DM 驱动的软件电平线在 arm64 上真正按电平工作了。通用层对这类线带 `VIRQ_RAISE_RESAMPLE` 投递，arm64 按 VM 记一张位图，给它们的 LR 置 EOI 位；guest deactivate 会触发维护中断；之后任何一次 `vgic_flush`（维护中断、注入、kick、resume、阻塞前）取走这一位并调 `virq_eoi`，线仍高就再投。直通线（HW=1）不走这条路。见
 > [spec](../../superpowers/specs/2026-12-03-hv042-arm-b-level-resample-design.md)。
 >
@@ -56,7 +63,7 @@
 > MMIO 交给用户态 `hyper-dm`（§9），DM 有设备区间表、virtio 核心、virtio-mmio 传输层和 virtio-console
 > 后端；Service VM 经对端 RAM 窗口读写 VM1 的内存（ADR-0036），VM1 的 `/dev/hvc0` 由 DM 提供（回环端口）。
 >
-> **不包含：** [目标架构](target-architecture.md) 里还没落地的部分：直通（ARM 的 SMMUv3、MMIO 直通）、MSI、
+> **不包含：** [目标架构](target-architecture.md) 里还没落地的部分：直通（ARM 的 MMIO 直通；SMMUv3 见 HV-028/ARM 修订）、MSI、
 > vhost / ioeventfd、真机（RK3588）。`arch/x86/` 的 AMD SVM 后端已跑到同一层次（两个 Linux VM、Service VM + DM 拉起的
 > VM2、AMD-Vi 后的 PCI 直通），Intel VMX 后端未写，见 [x86 架构](../x86/architecture-x86.md)。
 >
@@ -448,7 +455,7 @@ VM 取得焦点时（`vm_console`、退出 shell）先把它攒着的半行原�
   前向进度，不保证时延）；掩中断构型只在 QEMU 验证（真机 M15）。
 - **`vm_console <n>` 接受已停机的 VM**：焦点切过去后不会卡死（H-249 后物理 FIFO 总是读空），但输入被丢弃。
 - **DM 一次只服务一个 VM**：一个 io_req 消费者；DM 被 SIGKILL 后它拉起的 VM 无人处理；两次 lifeline 事件之间会合并。
-- **ARM 没有直通 DMA 隔离与 MMIO 直通**（SMMUv3、HV-027/ARM、HV-028/ARM 在 HV-Extended），也没有 MSI。
+- **ARM 的 DMA 隔离只在 `CONFIG_ARM_SMMUV3` 构建里有**（HV-028/ARM，只在 QEMU 的测试 profile 里用过）；MMIO 直通与配置空间模拟（HV-027/ARM）、MSI 都还没有。
 - **真机未验证**：缓存维护（DM 装载、HV-047 的重建）、TLB / VMID 协议，都只在 QEMU 上跑过。
 - **DM 没起来时 VM1 访问转发地址会一直阻塞**：转发的 MMIO 要等 Service VM 交还。DM 崩溃时（H-245）HSM 按
   fd 记录请求属主，`release()` 把死去的 DM 拿着的请求放回队列，同一 VM 的新 DM 附着后接着服务；不自动重启 DM。
