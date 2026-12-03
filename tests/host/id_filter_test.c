@@ -1,0 +1,49 @@
+/* SPDX-License-Identifier: BSD-3-Clause */
+/*
+ * HV-009 host test: the ID-register hide table (arch/arm64, asm-free). Each
+ * hidden field reads 0 whatever the hardware reports, every other bit of the
+ * register survives, and registers outside the table pass through unchanged.
+ */
+#include "id_filter.h"
+#include "host_test.h"
+
+int tests_run;
+int tests_failed;
+
+#define ALL ~0ULL
+#define F(lsb) (0xFULL << (lsb))
+
+static void hides(u32 enc, u64 fields)
+{
+    TEST_ASSERT(id_reg_filter(enc, ALL) == (ALL & ~fields));
+    TEST_ASSERT(id_reg_filter(enc, 0) == 0);
+}
+
+int main(void)
+{
+    /* ID_AA64PFR0_EL1: SVE[35:32] MPAM[43:40] AMU[47:44]; GIC, FP, AdvSIMD,
+     * EL0-3 and RAS stay. */
+    hides(ID_ENC(4U, 0U), F(32) | F(40) | F(44));
+    /* ID_AA64PFR1_EL1: MTE[11:8] MPAM_frac[19:16] SME[27:24]; SSBS stays. */
+    hides(ID_ENC(4U, 1U), F(8) | F(16) | F(24));
+    /* ID_AA64DFR0_EL1: everything but DebugVer and the BRP/WRP counts. */
+    hides(ID_ENC(5U, 0U), F(4) | F(8) | F(32) | F(40) | F(44) | F(52));
+    TEST_ASSERT((id_reg_filter(ID_ENC(5U, 0U), 0x0000000000F0F006ULL) & 0xFU) == 6U);
+    /* PAuth (since M11 C T6). */
+    hides(ID_ENC(6U, 1U), F(4) | F(8) | F(24) | F(28));
+    hides(ID_ENC(6U, 2U), F(8) | F(12));
+
+    /* cortex-a72's DFR0 (PMUv3, DebugVer v8): PMUVer reads 0. */
+    TEST_ASSERT(id_reg_filter(ID_ENC(5U, 0U), 0x10305106ULL) == 0x10305006ULL);
+
+    /* Not in the table: MIDR, MPIDR, ISAR0, MMFR0, DFR1, ID_DFR0 (AArch32). */
+    for (u32 enc = 0; enc < 0x80U; enc++) {
+        if (enc == ID_ENC(4U, 0U) || enc == ID_ENC(4U, 1U) || enc == ID_ENC(5U, 0U) ||
+            enc == ID_ENC(6U, 1U) || enc == ID_ENC(6U, 2U))
+            continue;
+        TEST_ASSERT(id_reg_filter(enc, 0x123456789ABCDEF0ULL) == 0x123456789ABCDEF0ULL);
+    }
+
+    printf("id_filter %s (%d assertions)\n", tests_failed ? "FAIL" : "PASS", tests_run);
+    return tests_failed != 0;
+}

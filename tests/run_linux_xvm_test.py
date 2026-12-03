@@ -603,6 +603,15 @@ def run(log):
         unknown = re.findall(r"\[hv\] (?:PSCI: unknown fn|HVC: unknown func_id)=\S+",
                              q.transcript)
         assert not unknown, f"unanswered SMCCC calls: {sorted(set(unknown))}"
+        # HV-009: every pCPU traps guest debug-register access (MDCR_EL2):
+        # each Linux CPU's boot-time OSLAR_EL1 write reaches EL2 on its own
+        # pCPU. A pCPU missing here lets a guest program the physical
+        # breakpoints / PMU, unswitched across VMs.
+        pcpus = {0} | {int(n) for n in re.findall(r"\[hv\] pCPU(\d+) online", q.transcript)}
+        trapped = {int(n) for n in re.findall(
+            r"\[hv\] EC=0x18 unhandled sysreg cpu(\d+) S2_0_C1_C0_4 wr", q.transcript)}
+        assert pcpus <= trapped, f"debug traps missing on pCPU {sorted(pcpus - trapped)}"
+        print(f"HV-009: debug-register traps on pCPU {sorted(trapped)}", flush=True)
         print("Linux XVM PASS", flush=True)
     finally:
         q.close()
