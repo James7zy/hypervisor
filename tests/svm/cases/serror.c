@@ -5,7 +5,7 @@
  * EL2 hook (tests/svm/serror_hook.h) turns the test HVC below into a jump to
  * the real lower-EL SError vector slot with ESR_EL2 = SError.
  *
- * Same layout as s2fault (2x2-on-2): VM1's vCPU0 (serror_vm1.c) shares
+ * Same layout as s2fault (2x2-on-2): VM1's vCPU0 (survivor.c) shares
  * pCPU0 with this vCPU and prints only at +300 ms, so its line proves the
  * pCPU kept running after the park.
  *

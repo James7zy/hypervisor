@@ -157,7 +157,7 @@ SVM_CFLAGS := -ffreestanding -nostdlib -nostartfiles -fno-pic -fno-pie \
               -Wall -Wextra -Werror -O2 -g -Ihypervisor/include
 # Bare-metal SVM test guests: one shared runtime, one binary per case
 # (tests/svm/cases/<case>.c -> $(BUILD_DIR)/svm/svm-<case>.bin).
-SVM_CASES  := basic vtimer vm1 traps psci ctxsw preempt hcall s2fault mmio_isv0 mmio_isv0_mmu mmio_isv0_hold pause_confirm pause_smp pause_timer pause_dual pause_fault ioreq mmio_fwd serror serror_vm1 lifecycle
+SVM_CASES  := basic vtimer vm1 traps psci ctxsw preempt hcall s2fault mmio_isv0 mmio_isv0_mmu mmio_isv0_hold pause_confirm pause_smp pause_timer pause_dual pause_fault ioreq mmio_fwd serror survivor lifecycle
 SVM_BINS   := $(SVM_CASES:%=$(BUILD_DIR)/svm/svm-%.bin)
 SVM_COMMON := tests/svm/svm_lib.c tests/svm/svm_vectors.S
 
@@ -1146,12 +1146,13 @@ test-qemu-pause-fault:
 # HV-011/HV-012: a guest's own Stage-2 fault parks that vCPU, not the pCPU.
 # It runs on the 2x2-on-2 profile because VM1's vCPU0 must share pCPU0 with the
 # faulting VM0 vCPU0 -- that is the only way the log proves the pCPU survived.
+# VM1 runs the "survivor" case: it prints only at +300 ms, after the fault.
 S2FAULT_BUILD_DIR := build/test-s2fault
 test-qemu-s2fault:
 	$(MAKE) BUILD_DIR=$(S2FAULT_BUILD_DIR) HV_GUEST=svm_xvm2 all svm
 	LINUX_IMAGE= HYPERVISOR_ELF=$(S2FAULT_BUILD_DIR)/hypervisor.elf \
 	SVM_BIN=$(S2FAULT_BUILD_DIR)/svm/svm-s2fault.bin \
-	SVM_BIN2=$(S2FAULT_BUILD_DIR)/svm/svm-vm1.bin \
+	SVM_BIN2=$(S2FAULT_BUILD_DIR)/svm/svm-survivor.bin \
 	sh tests/run_svm_test.sh tests/svm/expect/s2fault.txt
 
 # HV-041: a guest SError parks its vCPU, not the pCPU. Same shared-pCPU0
@@ -1161,7 +1162,7 @@ test-qemu-serror:
 	$(MAKE) BUILD_DIR=$(SERROR_BUILD_DIR) HV_GUEST=svm_serror all svm
 	LINUX_IMAGE= HYPERVISOR_ELF=$(SERROR_BUILD_DIR)/hypervisor.elf \
 	SVM_BIN=$(SERROR_BUILD_DIR)/svm/svm-serror.bin \
-	SVM_BIN2=$(SERROR_BUILD_DIR)/svm/svm-serror_vm1.bin \
+	SVM_BIN2=$(SERROR_BUILD_DIR)/svm/svm-survivor.bin \
 	SVM_FORBID=tests/svm/expect/serror-forbid.txt \
 	sh tests/run_svm_test.sh tests/svm/expect/serror.txt
 
@@ -1181,7 +1182,7 @@ test-qemu-s2bounds:
 	    echo "Stage-2 bounds probe $$probe (independent QEMU boot)"; \
 	    LINUX_IMAGE= HYPERVISOR_ELF=$(S2BOUNDS_BUILD_DIR)/hypervisor.elf \
 	    SVM_BIN=$(S2BOUNDS_BUILD_DIR)/svm/svm-s2bounds-$$probe.bin \
-	    SVM_BIN2=$(S2BOUNDS_BUILD_DIR)/svm/svm-vm1.bin \
+	    SVM_BIN2=$(S2BOUNDS_BUILD_DIR)/svm/svm-survivor.bin \
 	    SVM_FORBID=tests/svm/expect/s2bounds-forbid.txt \
 	    sh tests/run_svm_test.sh tests/svm/expect/s2bounds-$$probe.txt; \
 	done
