@@ -78,7 +78,11 @@ const struct vm_config vm_configs[NR_VMS] = {
              * on pCPU1 — the pCPU whose sibling survives the SYSTEM_OFF
              * (tests/svm/cases/xvm2.c). */
             .vcpu_pcpu = {0, 1},
-            .dev_win = { { BOARD_VIRTIO_MMIO_BASE + 0x1000, 0x1000 } },
+            .dev_win = { { BOARD_VIRTIO_MMIO_BASE + 0x1000, 0x1000 },
+#ifdef BOARD_SVM2_PT_MMIO
+                         BOARD_SVM2_PT_MMIO,   /* HV-027: VM1's own device */
+#endif
+                       },
 #ifdef BOARD_SVM2_PT
             .arch.pt = BOARD_SVM2_PT,       /* XL-022: x86 passthrough profile */
 #endif

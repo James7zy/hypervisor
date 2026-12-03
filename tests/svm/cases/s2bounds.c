@@ -12,6 +12,9 @@
 /* XL-003/ARM: virtio-mmio page 2 is VM1's window only (svm_xvm2 profile). */
 #define OWN_WIN   0x0a000000UL
 #define PROBE_IPA 0x0a001000UL
+#elif S2_BOUNDS_PROBE == 4
+/* HV-027/ARM: QEMU virt's PL061, passed through to VM1 only (mmio_pt). */
+#define PROBE_IPA 0x09030000UL
 #else
 #error Invalid S2_BOUNDS_PROBE
 #endif
