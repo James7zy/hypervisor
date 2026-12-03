@@ -3,6 +3,7 @@
 > **Status:** Accepted. **Milestone:** H1 / HV-005（2026-11-08）。
 > **修订（2026-12-01）**：[ADR-0034](0034-arch-neutral-hypercall-abi.md) 把 SMCCC vendor 号段移进
 > arm64（线上值不变），通用层只认调用号 `HC_NR(module, index)`；表驱动分发与角色模型不变。
+> **修订（2026-12-03，H-244）**：`0x87` 不是 SMCCC 的厂商 hypervisor 段；arm64 线上值改为 `0x86000000 | nr`，见文末。
 
 ## 背景
 
@@ -21,7 +22,7 @@
 
 ## Decision
 
-1. **号段**：hypercall 用 SMCCC **vendor 服务范围** `0x87000000+`（DEN 0028 B），
+1. **号段**：hypercall 用 SMCCC **vendor 服务范围** `0x87000000+`（DEN 0028 B；号段有误，已由文末 H-244 修订改为 `0x86000000`），
    编码 `id = base + (module << 8) + index`。已发布的 `HC_GUEST_DONE = 0x87000001`
    **值不变**；本片新增 `HC_VERSION = 0x87000000`、`HC_VM_QUERY = 0x87000100`。
    PSCI 与 SMCCC base 的既有分支顺序与行为不动。
@@ -104,3 +105,28 @@ classDiagram
 > 入口摊平寄存器后传给 generic。身份仍只从 `current_vcpu()->owner` 取，参数数组只
 > 承载显式入参；首个 5 参调用是 `HC_VM_MEM_REGION`（HSM-004），其余调用的未用参数
 > 忽略不校验。
+
+## H-244 修订（2026-12-03）：arm64 线上号段改为厂商 hypervisor 段
+
+上文把 `0x87000000` 称为 SMCCC 的“vendor 服务范围”，这是错的。SMCCC 的 Function ID 第 29:24 位是 owner 号：
+`0x87` 的 owner 是 7，不是 hypervisor 的段；**厂商 hypervisor 服务（Vendor Specific Hypervisor Service）是 owner 6，
+即 `0x86000000`**（KVM 的厂商调用也在这里）。
+
+1. **arm64 线上值改为 `0x86000000 | nr`**，调用号 `HC_NR(module, index)` 与 v1 契约都不变（ADR-0035 已把线上编码划在契约外）。
+   `0x87xxxxxx` 不再是我们的：落到未知 HVC，回 `SMCCC_NOT_SUPPORTED`。旧 HSM 的 VERSION 调用因此失败，拒绝加载，不会错号。
+2. **Call UID**：该段的通用查询 `0x8600FF01` 在 x0..x3 回本 hypervisor 的 UUID `a4d543c5-cc61-4cd5-876c-3f8376988e3b`
+   （按 KVM 的打包方式：UUID 第 0 字节在 w0 的 7:0 位）。Linux 用同一个查询识别 KVM，得到别的 UID 就不启用 KVM 的服务。
+   `0xFF00`–`0xFFFF` 是 SMCCC 的通用查询，不进 hypercall 表（`HC_NR` 的 module `0xFF` 因此保留，只有测试钩子用）：
+   除 Call UID 外，Call Count（`0xFF00`，已废弃）、Revision（`0xFF03`）等一律回 `SMCCC_NOT_SUPPORTED`。
+3. **PSCI_FEATURES(SMCCC_VERSION) 回 SUCCESS**。Linux 的 `psci_init_smccc` 只在这里说“有”时才读 SMCCC_VERSION，
+   否则停在 v1.0，`arm_smccc_1_1_get_conduit()` 为 NONE。打开之后 guest 在启动时多出几个 1.1 探测，回答如下：
+   `SMCCC_ARCH_FEATURES` 对 `ARCH_WORKAROUND_1/2/3`、PV time 等一律 NOT_SUPPORTED（与 v1.0 时 Linux 自己得出的结论相同：
+   没有固件缓解）；TRNG_VERSION（`0x84000050`）回 NOT_SUPPORTED，不打印；厂商 Call UID 见上。
+4. **HSM 加载前检查**：SMCCC 1.1 的 HVC 通道存在，且 Call UID 是本 hypervisor 的，否则 `-ENODEV`。x86 仍无此检查
+   （没有 VMMCALL 下的 #UD 以外的保护，`shortcut:` 注释写在 `hsm_init`）。
+
+否决：**只改文档、保留 `0x87`**。在 QEMU 上没有区别，但真机上 EL3 固件或与其他 hypervisor 服务共存时，owner 7 的号码
+可能另有主人，guest 也无从识别下面是谁。
+
+已知缺口：`ARCH_WORKAROUND_1/2/3` 回 NOT_SUPPORTED 在真机上意味着 guest 认为没有固件缓解；RK3588（Cortex-A76/A55）
+上是否需要由 hypervisor 转发这些调用，随真机 bring-up（XL-007）决定。
