@@ -7,16 +7,24 @@ SECTIONS
 {
     . = 0x40080000;
 
+    /* EL2 maps the image page by page (el2_mmu.c): text read-only and
+     * executable, rodata read-only, the rest read-write; only text runs.
+     * Each boundary is page-aligned so no page needs two of these. */
+    __text_start = .;
     .text : ALIGN(4) {
         KEEP(*(.text._start))
         *(.text.vectors)
         *(.text*)
     }
 
+    . = ALIGN(4096);
+    __rodata_start = .;
     .rodata : ALIGN(8) {
         *(.rodata*)
     }
 
+    . = ALIGN(4096);
+    __data_start = .;
     .data : ALIGN(8) {
         *(.data*)
     }

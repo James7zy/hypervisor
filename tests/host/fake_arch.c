@@ -109,6 +109,8 @@ u64 cpu_arch_now(void) { return fake_now; }
 u64 cpu_arch_timer_freq(void) { return 1000; }
 void cpu_arch_timer_program(u64 deadline) { (void)deadline; record(F_TIMER_PROGRAM, NULL); }
 void cpu_arch_dcache_clean(const void *p, size_t len) { (void)p; (void)len; }
+void *cpu_arch_map_ram(uintptr_t pa, size_t len) { (void)len; return (void *)pa; }
+void cpu_arch_unmap_ram(void *va, size_t len) { (void)va; (void)len; }
 
 /* HV-033: no case here powers every VM off. */
 void cpu_arch_system_off(void)

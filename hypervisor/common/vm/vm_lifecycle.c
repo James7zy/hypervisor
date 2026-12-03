@@ -210,7 +210,7 @@ int vm_restart(struct vm *m)
         vm_lc_unlock(m);
         return VM_LC_EBUSY;             /* a pCPU has yet to confirm */
     } else if ((rc = destroy_locked(m)) == VM_LC_OK) {
-        u8 *ram = (u8 *)cfg->ram_pa;
+        u8 *ram = cpu_arch_map_ram(cfg->ram_pa, cfg->mem_size);
         size_t end = cfg->boot_off + cfg->boot_len;
 
         /* Nothing of the last boot survives (H-186's static half): the
@@ -218,12 +218,16 @@ int vm_restart(struct vm *m)
          * shortcut: done in one go with IRQs masked (about 1 s for 256 MB
          * on TCG), stalling this pCPU's other vCPUs; split it into chunks
          * that yield once a latency-bound VM shares the pCPU. */
-        __builtin_memcpy(ram + cfg->boot_off, (const void *)cfg->boot_copy_pa,
-                         cfg->boot_len);
-        __builtin_memset(ram, 0, cfg->boot_off);
-        __builtin_memset(ram + end, 0, cfg->mem_size - end);
-        cpu_arch_dcache_clean(ram, cfg->mem_size);   /* it boots MMU off */
-        rc = create_locked(m, cfg);
+        if (ram != NULL) {
+            __builtin_memcpy(ram + cfg->boot_off,
+                             (const void *)cfg->boot_copy_pa, cfg->boot_len);
+            __builtin_memset(ram, 0, cfg->boot_off);
+            __builtin_memset(ram + end, 0, cfg->mem_size - end);
+            cpu_arch_dcache_clean(ram, cfg->mem_size);   /* it boots MMU off */
+            cpu_arch_unmap_ram(ram, cfg->mem_size);
+        }
+        /* Unmappable: left off, as a failed create leaves it. */
+        rc = ram == NULL ? VM_LC_EINVAL : create_locked(m, cfg);
         if (rc == VM_LC_OK) {
             m->vcpu[0].state = VCPU_RUNNABLE;        /* as vm_start */
             m->lc = VM_LC_STARTED;

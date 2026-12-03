@@ -44,6 +44,8 @@ static struct vm_config rcfg;
 static int n_clean;
 static const void *clean_p;
 static size_t clean_len;
+void *cpu_arch_map_ram(uintptr_t pa, size_t len) { (void)len; return (void *)pa; }
+void cpu_arch_unmap_ram(void *va, size_t len) { (void)va; (void)len; }
 void cpu_arch_dcache_clean(const void *p, size_t len)
 {
     n_clean++;
