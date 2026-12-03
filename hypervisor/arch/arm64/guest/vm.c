@@ -308,6 +308,11 @@ void vcpu_arch_put(struct vcpu *v)
  * ADR-0041 rule 5). */
 void vcpu_arch_block(struct vcpu *v)
 {
+    /* HV-042/ARM-b: report a level line the guest completed just before
+     * blocking, while its LRs are still live -- a sibling's restore would
+     * bury the completion in our shadow, and a line still high would never
+     * wake us. The re-delivery's sched_wake undoes the block. */
+    vgic_flush(v);
     vgic_save(v);
     el1_save(v);
     fp_save(&v->arch.fp);   /* switching away from a blocker skips put */
@@ -356,7 +361,11 @@ void vcpu_arch_resume(struct vcpu *v)
  * remote kick, flush on the owning pCPU). */
 void vcpu_arch_virq_raise(struct vcpu *v, u32 virq, u32 flags)
 {
-    (void)flags;
+    /* HV-042/ARM-b: before the pending bit, so the flush that places the
+     * line (after spi_lock) already sees it and arms EOI. */
+    if ((flags & VIRQ_RAISE_RESAMPLE) != 0U && virq < VGIC_SPI_WORDS * 64U)
+        __atomic_fetch_or(&v->owner->arch.vgicd.resample[virq / 64U],
+                          1ULL << (virq % 64U), __ATOMIC_RELAXED);
     v->stats.line++;     /* counted here: a reroute is not a new line */
     vgic_inject_spi(v, virq);
 }

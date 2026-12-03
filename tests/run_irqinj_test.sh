@@ -71,6 +71,10 @@ wait_marker 'IRQINJ VM1 pt cpu0 n=3'
 wait_marker 'IRQINJ VM0 pt rerouted'
 wait_marker 'IRQINJ VM0 pt released'
 wait_marker 'IRQINJ VM0 pt ppi rejected'
+# HV-042/ARM-b: a DM level line is resampled at each guest EOI.
+wait_marker 'IRQINJ VM0 level driven'
+wait_marker 'IRQINJ VM1 level resampled'
+wait_marker 'IRQINJ VM1 level quiet'
 if grep -q 'IRQINJ VM1 pt cpu. n=4' "$log"; then fail 'delivered after release'; fi
 
 kill "$qemu_pid" 2>/dev/null || :

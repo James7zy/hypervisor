@@ -25,9 +25,11 @@ struct vcpu *vm_arch_virq_route(struct vm *m, u32 virq)
     return &m->vcpu[0];
 }
 
+static u32 raised_flags;
+
 void vcpu_arch_virq_raise(struct vcpu *v, u32 virq, u32 flags)
 {
-    (void)flags;
+    raised_flags = flags;
     raised_n++;
     raised_v = v;
     raised_virq = virq;
@@ -53,6 +55,7 @@ static void reset(void)
     raised_n = 0;
     raised_v = NULL;
     raised_virq = 0;
+    raised_flags = 0;
     pt_eoi_n = 0;
     pt_eoi_virt = 0;
 }
@@ -126,6 +129,7 @@ static void test_edge(void)
     TEST_ASSERT(virq_pulse(m, 41, VIRQ_SRC_DM) == 0);
     TEST_ASSERT(virq_pulse(m, 41, VIRQ_SRC_DM) == 0);
     TEST_ASSERT(raised_n == 2);          /* every edge is delivered */
+    TEST_ASSERT(raised_flags == 0U);     /* nothing to report back */
     virq_eoi(m, 41);
     TEST_ASSERT(raised_n == 2);          /* an edge line never resamples */
     /* Level control on an edge line is a caller error. */
@@ -143,11 +147,13 @@ static void test_level(void)
 
     TEST_ASSERT(virq_set_level(m, 50, VIRQ_SRC_DM, true) == 0);
     TEST_ASSERT(raised_n == 1 && raised_virq == 50);
+    TEST_ASSERT(raised_flags == VIRQ_RAISE_RESAMPLE);   /* EOI comes back */
     TEST_ASSERT(virq_set_level(m, 50, VIRQ_SRC_DM, true) == 0);
     TEST_ASSERT(raised_n == 1);          /* still high: no second delivery */
 
+    raised_flags = 0;
     virq_eoi(m, 50);                     /* guest EOI while high: resample */
-    TEST_ASSERT(raised_n == 2);
+    TEST_ASSERT(raised_n == 2 && raised_flags == VIRQ_RAISE_RESAMPLE);
 
     TEST_ASSERT(virq_set_level(m, 50, VIRQ_SRC_DM, false) == 0);
     virq_eoi(m, 50);                     /* EOI after the line dropped */
@@ -170,6 +176,7 @@ static void test_ptdev_eoi(void)
     TEST_ASSERT(virq_claim(m, 52, VIRQ_SRC_PTDEV, true) == 0);
     TEST_ASSERT(virq_set_level(m, 52, VIRQ_SRC_PTDEV, true) == 0);
     TEST_ASSERT(raised_n == 1);
+    TEST_ASSERT(raised_flags == 0U);     /* the physical link reports EOI */
     virq_eoi(m, 52);
     TEST_ASSERT(raised_n == 1);          /* no resample */
     TEST_ASSERT(pt_eoi_n == 1 && pt_eoi_virt == 52);

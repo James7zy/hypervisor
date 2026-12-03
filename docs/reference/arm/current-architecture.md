@@ -6,6 +6,9 @@
 >
 > 下面按时间倒序的“修订”块记录各票的增量；§1–§9 的正文已在 XL-013（2026-12-03）对齐到当前代码。
 >
+> **HV-042/ARM-b 修订（2026-12-03）**：DM 驱动的软件电平线在 arm64 上真正按电平工作了。通用层对这类线带 `VIRQ_RAISE_RESAMPLE` 投递，arm64 按 VM 记一张位图，给它们的 LR 置 EOI 位；guest deactivate 会触发维护中断；之后任何一次 `vgic_flush`（维护中断、注入、kick、resume、阻塞前）取走这一位并调 `virq_eoi`，线仍高就再投。直通线（HW=1）不走这条路。见
+> [spec](../../superpowers/specs/2026-12-03-hv042-arm-b-level-resample-design.md)。
+>
 > **HV-034 修订（2026-12-03）**：idle 直通。`vcpu_arch_run` 变成一个 C 包装（汇编改名为 `vcpu_arch_run_asm`），每次进入 guest 时看本 pCPU 的队列：队列空就清 `HCR_EL2.TWI`，guest 的 WFI 直接在硬件上睡；队列不空就置 TWI，WFI 仍是让出点。kick 的处理分支发现有 vCPU 入队时会把 TWI 置回去。`HCR_EL2_GUEST_BASE` 仍带 TWI。陷入的 WFI 只剩前两种情况（有挂起的虚拟中断、让出）：TWI 只在队列不空时置位，`handle_wfx` 的 BLOCK 分支因此走不到，guest 要阻塞就用 PSCI CPU_SUSPEND。RK3588 的调频走 SCMI，留给 XL-007。见
 > [spec](../../superpowers/specs/2026-12-03-hv034-cpu-idle-design.md)。
 >
