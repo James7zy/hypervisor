@@ -9,6 +9,7 @@
 #include "vpsci.h"
 #include "data_abort.h"
 #include "exit_reason.h"
+#include "id_filter.h"
 #include <vgic_sgi.h>
 #ifdef CONFIG_SVM_SERROR
 #include "serror_hook.h"
@@ -107,14 +108,15 @@ static void handle_hvc(struct arch_regs *regs)
     /* ELR_EL2 already points past the HVC instruction */
 }
 
-/* EC=0x01, trapped wfi/wfe (HCR_EL2.TWI/TWE). WFE passes through; WFI is
- * the M11-B1 cooperative yield point (see the body). Unlike HVC/SMC, a
+/* EC=0x01, trapped wfi (HCR_EL2.TWI): the M11-B1 cooperative yield point
+ * (see the body). TWE is clear (HV-009): a wfe never traps here; the
+ * WFE leg below only steps over one should it ever arrive. Unlike HVC/SMC, a
  * trapped instruction exception reports ELR AT the instruction, so
  * advancing past it is required -- without it the guest re-executes the
  * same wfi forever. */
 static void handle_wfx(struct arch_regs *regs, u64 esr)
 {
-    /* WFE (bit 0 of the ISS): passes through — events are self-contained.
+    /* WFE (bit 0 of the ISS): not trapped (TWE clear); stepped over if seen.
      * WFI is three-way (M11 B2, gate-1 R2/R3):
      *  (1) a virtual interrupt already pends (live ICH_LRx probe) — the wfi
      *      completes immediately: advance ELR and unwind WITHOUT a state
@@ -158,7 +160,7 @@ static void handle_wfx(struct arch_regs *regs, u64 esr)
          * unwind without requeue. */
         hv_restore();                           /* noreturn */
     }
-    regs->elr_el2 += 4ULL;                      /* WFE: pass through */
+    regs->elr_el2 += 4ULL;                      /* WFE: step over */
 }
 
 /* EC=0x17, trapped smc (HCR_EL2.TSC, ADR-0017): never let a guest smc reach
@@ -186,30 +188,33 @@ static void handle_smc(struct arch_regs *regs)
  * register so the guest sees correct behaviour.
  *
  * ISS layout: Op0[21:20] Op2[19:17] Op1[16:14] CRn[13:10] Rt[9:5] CRm[4:1]
- * Direction[0] (0 = write).
+ * Direction[0] (0 = write). Op0=2 is the debug group, trapped by
+ * MDCR_EL2.TDA/TDOSA (MDCR_EL2_INIT): it shares CRn=0 with the ID group, so the
+ * ID branch must check Op0 (HV-009: MDSCR_EL1 read back ID_ISAR2_EL1).
  */
 static void handle_sysreg_trap(struct arch_regs *regs, u64 esr)
 {
     u32 iss = (u32)(esr & 0x1FFFFFFU);
+    u32 op0 = (iss >> 20) & 0x3U;
     u32 op2 = (iss >> 17) & 0x7U;
     u32 op1 = (iss >> 14) & 0x7U;
     u32 crn = (iss >> 10) & 0xFU;
     u32 crm = (iss >>  1) & 0xFU;
     u32 rt  = (iss >>  5) & 0x1FU;
     bool wr = (iss & 0x1U) == 0U;       /* direction bit 0: 0 = write */
-    u64 enc = ((u64)crn << 8) | ((u64)crm << 4) | op2;   /* op0=3 implied */
+    u64 enc = ((u64)crn << 8) | ((u64)crm << 4) | op2;   /* Op0=3 cases only */
 
     /*
      * TID3 ID group (op0=3, op1=0, CRn=0): read the physical register and
-     * forward the real value, so the guest sees exactly what it saw before
-     * the trap existed. One exception: MPIDR_EL1 must return the VIRTUAL
+     * forward it through id_reg_filter, which reports the features EL2 does
+     * not switch as absent (HV-009). One exception: MPIDR_EL1 must return the VIRTUAL
      * cpu id -- an untrapped EL1 read returns VMPIDR_EL2 (set by
      * vcpu_arch_load), and forwarding the physical MPIDR would break VM1's
      * SMP boot (its pCPUs are Aff0=2/3, its DTB says 0/1). TID2's
      * CSSELR/CCSIDR/CLIDR/CTR_EL0 are not trapped (TID2 clear) and never
      * reach this branch.
      */
-    if (crn == 0U && op1 == 0U) {
+    if (op0 == 3U && crn == 0U && op1 == 0U) {
         if (wr) {
             printk("[hv] TID3: write to ID reg C0_C%u_%u dropped\n",
                    (unsigned)crm, (unsigned)op2);
@@ -285,15 +290,9 @@ static void handle_sysreg_trap(struct arch_regs *regs, u64 esr)
                        (unsigned)crm, (unsigned)op2);
                 break;
             }
-            /* PAuth hidden (M11 C T6, gate-1 R8): no key save/restore, so
-             * the guest must never enable it. ISAR1 APA[7:4] API[11:8]
-             * GPA[27:24] GPI[31:28]; ISAR2 GPA3[11:8] APA3[15:12]. The PAC
-             * instructions in HINT space then stay NOPs. */
-            if (enc == ((6U << 4) | 1U))
-                v &= ~((0xFULL << 4) | (0xFULL << 8) | (0xFULL << 24) |
-                       (0xFULL << 28));
-            else if (enc == ((6U << 4) | 2U))
-                v &= ~((0xFULL << 8) | (0xFULL << 12));
+            /* Features EL2 does not switch read as absent (HV-009 table;
+             * PAuth there since M11 C T6). */
+            v = id_reg_filter((u32)enc, v);
             if (rt != 31U)
                 regs->x[rt] = v;
         }
@@ -355,9 +354,9 @@ static void handle_sysreg_trap(struct arch_regs *regs, u64 esr)
          * EL1 and every SVM case: EOIR already deactivates). A guest with
          * EOImode=1 would leave SGI LRs and the HW-linked PPI 27 Active
          * forever — implement DIR (ICH_LR state update) before such a guest. */
-        printk("[hv] EC=0x18 unhandled sysreg cpu%u C%u_C%u_%u %s\n",
-               (unsigned)current_vcpu_id(), (unsigned)crn, (unsigned)crm,
-               (unsigned)op2, wr ? "wr" : "rd");
+        printk("[hv] EC=0x18 unhandled sysreg cpu%u S%u_%u_C%u_C%u_%u %s\n",
+               (unsigned)current_vcpu_id(), (unsigned)op0, (unsigned)op1,
+               (unsigned)crn, (unsigned)crm, (unsigned)op2, wr ? "wr" : "rd");
         break;
     }
     if (!wr && rt != 31U)
@@ -412,7 +411,7 @@ void handle_exit(struct arch_regs *regs, u64 esr)
     v->stats.exits[arm64_exit_reason(ec)]++;
 
     switch (ec) {
-    case EC_WFX:      /* wfe passes through; wfi = B1 cooperative yield */
+    case EC_WFX:      /* wfi = B1 cooperative yield (wfe untrapped) */
         handle_wfx(regs, esr);
         return;
     case EC_HVC64:
