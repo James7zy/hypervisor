@@ -42,23 +42,36 @@ void vcpu_arch_run(struct vcpu *v)
  * run-time configuration (DM-004). */
 int vm_arch_create(struct vm *m)
 {
-    const u32 *spi = m->config->arch.pt_spi;
+    const struct vm_config_arch *a = &m->config->arch;
     int rc;
 
     vgic_vm_init(m);
     rc = stage2_init(m);
+    if (rc != 0)
+        return rc;
     /* HV-030: static passthrough (the release console UART, VM0's). The
      * Service VM is never destroyed or reset alone (a reset is the whole
      * system's), so it is bound once; another VM's goes with its destroy. */
-    for (u32 i = 0; rc == 0 && i < 2U && spi[i] != 0U; i++)
-        if (ptdev_assign(m, spi[i], spi[i], true) != 0) {
+    for (u32 i = 0; i < 2U && a->pt_spi[i] != 0U; i++)
+        if (ptdev_assign(m, a->pt_spi[i], a->pt_spi[i], true) != 0) {
             printk("[hv] VM%u: SPI %u not passed through\n",
-                   (unsigned)m->id, (unsigned)spi[i]);
-            ptdev_release_vm(m);
-            stage2_destroy(m);
-            rc = -1;
+                   (unsigned)m->id, (unsigned)a->pt_spi[i]);
+            goto undo;
         }
-    return rc;
+    /* HV-028/ARM: its DMA requesters, each refused without an SMMU (no
+     * bounce buffers); vm_destroy releases them (iommu_vm_release). */
+    for (u32 i = 0; i < 2U && a->pt_sid[i] != 0U; i++)
+        if (iommu_assign(m, a->pt_sid[i]) != 0) {
+            printk("[hv] VM%u: StreamID 0x%x not assigned (no SMMU, or the SMMU refused)\n",
+                   (unsigned)m->id, (unsigned)a->pt_sid[i]);
+            goto undo;
+        }
+    return 0;
+undo:
+    iommu_vm_release(m);
+    ptdev_release_vm(m);
+    stage2_destroy(m);
+    return -1;
 }
 
 /* Every table page back to the pool and the VMID's TLB entries gone. The
@@ -405,8 +418,10 @@ void vm_arch_ptdev_unbind(struct vm *m, u32 phys, u32 virt)
     gic_spi_clear_active(phys);
 }
 
-/* HV-028/common: no SMMU driver yet (HV-028/ARM), so iommu_assign refuses
- * every device and the other hooks are never reached. */
+#ifndef CONFIG_ARM_SMMUV3
+/* HV-028/common: no SMMUv3 on this board (iommu/smmuv3.c when
+ * CONFIG_ARM_SMMUV3), so iommu_assign refuses every device and the other
+ * hooks are never reached. */
 bool iommu_arch_present(void)
 {
     return false;
@@ -433,6 +448,7 @@ void iommu_arch_detach(u32 dev)
 {
     (void)dev;
 }
+#endif
 
 /* HV-023b: consume a completed io_req. The vCPU is BLOCKED_IO, so its saved
  * frame is the one eret will use after sched_wake_io re-queues it. */

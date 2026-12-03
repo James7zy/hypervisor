@@ -29,6 +29,11 @@ arch-objs := \
     arch/arm64/irq/irq_handler_asm.o \
     arch/arm64/timer/vtimer.o
 
+# HV-028/ARM: the SMMUv3 driver replaces vm.c's "no IOMMU" hooks.
+ifneq ($(filter -DCONFIG_ARM_SMMUV3=1,$(CFLAGS) $(CONFIG_DEFS)),)
+arch-objs += arch/arm64/iommu/smmuv3.o arch/arm64/iommu/smmuv3_tbl.o
+endif
+
 arch-includes := \
     -Ihypervisor/arch/arm64/board/$(BOARD) \
     -Ihypervisor/arch/arm64/include \

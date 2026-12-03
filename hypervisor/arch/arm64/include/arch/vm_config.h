@@ -16,6 +16,10 @@ struct vm_config_arch {
     /* HV-030: physical SPIs passed through at create, level, as the same
      * INTID (HW=1, ptdev); 0 ends the list. arm64's twin of x86 arch.pt[]. */
     u32       pt_spi[2];
+    /* HV-028/ARM: StreamIDs whose DMA reaches this VM's RAM through the
+     * SMMU (iommu_assign at create); 0 ends the list (00:00.0 is the host
+     * bridge). arm64's twin of x86 arch.pt[].bdf. */
+    u32       pt_sid[2];
 };
 
 #endif /* HV_ARCH_VM_CONFIG_H */
