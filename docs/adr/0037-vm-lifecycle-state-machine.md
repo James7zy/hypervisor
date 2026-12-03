@@ -66,7 +66,7 @@ stateDiagram-v2
    永远醒不来）。因此复位的安全性靠：vCPU 全部置 OFF 且“未运行过”，下次进入由 `vcpu_arch_load` 全部重新初始化。
 7. **复位丢弃的与保留的**：丢弃待处理的 SPI / SGI、vCPU 正在等待的 MMIO 访问（等待标记清除、槽位释放）；
    `HC_IO_REQ_DONE` 在生命周期锁内，晚到的完成找不到等待者（`EBUSY`）；HV-045/ARM 起 arm64 的 `vcpu_arch_destroy`
-   还清零寄存器（x0–x30 等）、EL1 状态、FP/SIMD 与定时器。保留：内存（清零是 HV-035）、经 MEM_REGION 做的 Stage-2
+   还清零寄存器（x0–x30 等）、EL1 状态、FP/SIMD 与定时器。保留：内存（DM 拉起的 VM 在 destroy 后由 DM 清零，HV-035，见 ADR-0038）、经 MEM_REGION 做的 Stage-2
    修改、vGIC 分发器 / 重分发器仿真状态（只有 create 重置它）、virq 线的认领与电平、ptdev 绑定。
    **DM 的义务**：reset 前排空该 VM 的 io 请求、拉低它驱动的电平线并释放直通（`PTDEV_RELEASE`）；否则晚完成的
    请求会让槽位停在 COMPLETE（下次访问用不了），电平线在重启后不会再有上升沿。
