@@ -6,6 +6,9 @@
 >
 > 下面按时间倒序的“修订”块记录各票的增量；§1–§9 的正文已在 XL-013（2026-12-03）对齐到当前代码。
 >
+> **HV-027/ARM 修订（2026-12-03）**：无 DMA 设备的 MMIO 直通。沿用 XL-003 的 `dev_win`，冲突规则收窄成 hypervisor 真正服务的地址：GIC 2 MB、本 VM 的 vuart 页、io_req 页。PL011 所在 2 MB 块的其余地址因此可以授权。另加一条：一个窗口不能和其他 VM 的窗口重叠。`svm_xvm2` profile 把 QEMU virt 的 PL061（`0x09030000`，`BOARD_SVM2_PT_MMIO`）授权给 VM1。VM0 访问同一页时 Stage-2 fault 并被 park（`test-qemu-mmio-pt`）。中断、DMA、Linux profile 都不在这次范围内。见
+> [spec](../../superpowers/specs/2026-12-03-hv027-arm-mmio-passthrough-design.md)。
+>
 > **HV-042/ARM-b 修订（2026-12-03）**：DM 驱动的软件电平线在 arm64 上真正按电平工作了。通用层对这类线带 `VIRQ_RAISE_RESAMPLE` 投递，arm64 按 VM 记一张位图，给它们的 LR 置 EOI 位；guest deactivate 会触发维护中断；之后任何一次 `vgic_flush`（维护中断、注入、kick、resume、阻塞前）取走这一位并调 `virq_eoi`，线仍高就再投。直通线（HW=1）不走这条路。见
 > [spec](../../superpowers/specs/2026-12-03-hv042-arm-b-level-resample-design.md)。
 >
@@ -448,7 +451,7 @@ VM 取得焦点时（`vm_console`、退出 shell）先把它攒着的半行原�
   前向进度，不保证时延）；掩中断构型只在 QEMU 验证（真机 M15）。
 - **`vm_console <n>` 接受已停机的 VM**：焦点切过去后不会卡死（H-249 后物理 FIFO 总是读空），但输入被丢弃。
 - **DM 一次只服务一个 VM**：一个 io_req 消费者；DM 被 SIGKILL 后它拉起的 VM 无人处理；两次 lifeline 事件之间会合并。
-- **ARM 没有直通 DMA 隔离与 MMIO 直通**（SMMUv3、HV-027/ARM、HV-028/ARM 在 HV-Extended），也没有 MSI。
+- **ARM 只有静态配置的无 DMA 设备 MMIO 直通**（HV-027/ARM，`dev_win`）：没有直通 DMA 隔离（SMMUv3、HV-028/ARM 在 HV-Extended），也没有 MSI。
 - **真机未验证**：缓存维护（DM 装载、HV-047 的重建）、TLB / VMID 协议，都只在 QEMU 上跑过。
 - **DM 没起来时 VM1 访问转发地址会一直阻塞**：转发的 MMIO 要等 Service VM 交还。DM 崩溃时（H-245）HSM 按
   fd 记录请求属主，`release()` 把死去的 DM 拿着的请求放回队列，同一 VM 的新 DM 附着后接着服务；不自动重启 DM。
