@@ -6,6 +6,7 @@
 #include <cpu.h>
 #include <hypercall.h>
 #include <vm_config.h>
+#include "fake_arch.h"
 #include "host_test.h"
 
 int tests_run;
@@ -21,7 +22,6 @@ struct percpu percpu[NR_CPUS];
 struct percpu *x86_this_percpu = &percpu[0];
 static const struct vm_config config = { .vcpu_pcpu = {0, 1} };
 static jmp_buf finished;
-static struct vcpu *resident;
 static unsigned entries;
 static unsigned kicks[NR_CPUS];
 static bool pause_in_load;
@@ -63,30 +63,26 @@ static void pause_target(void)
     TEST_ASSERT(vm_is_paused(&vm[1]));
 }
 
-void cpu_arch_irq_enable(void)
+/* XL-014: the scheduling hooks are the shared fake (fake_arch.c), which
+ * logs each call and asserts the contract; these are this test's ops. */
+static void irq_enable(void)
 {
     TEST_ASSERT(irq_masked && x86_this_percpu->idle_window);
     irq_masked = false;
     irq_pending[current_vcpu_id()] = false; /* stand-in for IRQ consumption, not ack */
     irq_windows++;
 }
-void cpu_arch_irq_disable(void)
+static void irq_disable(void)
 {
     TEST_ASSERT(!irq_masked && x86_this_percpu->idle_window);
     irq_masked = true;
 }
-static u64 stub_now;
-u64 cpu_arch_now(void) { return stub_now; }
-u64 cpu_arch_timer_freq(void) { return 1000; }
-void cpu_arch_timer_program(u64 dl) { (void)dl; }
-void cpu_arch_kick(u32 pcpu)
+static void kick(u32 pcpu)
 {
     kicks[pcpu]++;
     irq_pending[pcpu] = true;
 }
-/* HV-047: vm_restart's cache maintenance; nothing to clean on the host. */
-void cpu_arch_dcache_clean(const void *p, size_t len) { (void)p; (void)len; }
-void cpu_arch_idle(void)
+static void idle(void)
 {
     TEST_ASSERT(irq_masked && x86_this_percpu->idle_window);
     sleeps++;
@@ -96,17 +92,14 @@ void cpu_arch_idle(void)
     TEST_ASSERT(irq_pending[current_vcpu_id()]);
 }
 
-void vcpu_arch_put(struct vcpu *v)
+static void put(struct vcpu *v)
 {
-    TEST_ASSERT(v == resident);
-    TEST_ASSERT(v->state == VCPU_RUNNABLE || v->state == VCPU_BLOCKED_IO);
     if (v == &vm[1].vcpu[0])
         put_target++;
 }
 
-void vcpu_arch_load(struct vcpu *v)
+static void load(struct vcpu *v)
 {
-    resident = v;
     if (load_action) {
         load_action(v);
         return;
@@ -121,58 +114,6 @@ void vcpu_arch_load(struct vcpu *v)
     }
 }
 
-void vcpu_arch_resume(struct vcpu *v) { vcpu_arch_load(v); }
-
-/* HV-023b: hypercall.c references the arch completion hook; this binary never
- * exercises it. */
-void vcpu_arch_io_complete(struct vcpu *v, u64 value)
-{
-    (void)v;
-    (void)value;
-}
-
-/* HSM-004 arch hooks: this binary drives only pause/resume, so a region op
- * is never expected to reach arch; fail closed if it does. */
-int vm_arch_mem_region(struct vm *m, u32 op, u64 ipa, u64 pa, u64 len,
-                       u32 prot)
-{
-    (void)m; (void)op; (void)ipa; (void)pa; (void)len; (void)prot;
-    return VM_MEM_EINVAL;
-}
-
-int vm_arch_gpa2hpa(struct vm *m, u64 gpa, u64 *pa)
-{
-    (void)m; (void)gpa; (void)pa;
-    return VM_MEM_EINVAL;
-}
-
-struct vcpu *vm_arch_virq_route(struct vm *m, u32 virq)
-{
-    (void)m; (void)virq;
-    return NULL;
-}
-
-void vcpu_arch_virq_raise(struct vcpu *v, u32 virq, u32 flags)
-{
-    (void)v; (void)virq; (void)flags;
-}
-
-void vm_arch_ptdev_eoi(struct vm *m, u32 phys)
-{
-    (void)m; (void)phys;
-}
-
-int vm_arch_ptdev_bind(struct vm *m, u32 phys, u32 virt, bool level)
-{
-    (void)m; (void)phys; (void)virt; (void)level;
-    return 0;
-}
-
-void vm_arch_ptdev_unbind(struct vm *m, u32 phys, u32 virt)
-{
-    (void)m; (void)phys; (void)virt;
-}
-
 /* HV-045 lifecycle hypercalls are in the table; this binary drives only
  * pause/resume, so their arch side and the static slots are inert. */
 const struct vm_config vm_configs[NR_VMS];
@@ -183,9 +124,8 @@ void vcpu_arch_destroy(struct vcpu *v) { (void)v; }
 void vuart_reset(struct vm *m) { (void)m; }     /* DM-011 */
 void vcpu_arch_reset(struct vcpu *v, const struct vm_config *cfg) { (void)v; (void)cfg; }
 
-void vcpu_arch_run(struct vcpu *v)
+static void run(struct vcpu *v)
 {
-    TEST_ASSERT(v == resident);
     entries++;
     if (run_action) {
         run_action(v);
@@ -217,7 +157,11 @@ static void reset(void)
         kicks[p] = 0;
         irq_pending[p] = false;
     }
-    resident = NULL;
+    fake_reset();
+    fake_ops = (struct fake_arch_ops){ .load = load, .put = put, .run = run,
+                                       .kick = kick, .idle = idle,
+                                       .irq_enable = irq_enable,
+                                       .irq_disable = irq_disable };
     entries = 0;
     pause_in_load = false;
     run_action = load_action = NULL;
@@ -421,7 +365,7 @@ static void resume_running_exclude_case(void)
     run_action = stop_run;
     run_until_idle(0);
     TEST_ASSERT(entries == 1 && !point_action);
-    TEST_ASSERT(resident == &vm[1].vcpu[0] && resident->launched);
+    TEST_ASSERT(fake_resident == &vm[1].vcpu[0] && fake_resident->launched);
 }
 
 static void load_pause_target(struct vcpu *v)
@@ -643,7 +587,7 @@ static void slice_per_pcpu_case(void)
     TEST_ASSERT(entries == 1);
     x86_this_percpu = &percpu[1];
     TEST_ASSERT(!sched_slice_take());
-    stub_now = 1000;                            /* past now + 10 */
+    fake_now = 1000;                            /* past now + 10 */
     hv_timer_expire(1);
     x86_this_percpu = &percpu[0];
     TEST_ASSERT(!sched_slice_take());
@@ -651,7 +595,7 @@ static void slice_per_pcpu_case(void)
     TEST_ASSERT(sched_slice_take());
     TEST_ASSERT(!sched_slice_take());
     x86_this_percpu = &percpu[0];
-    stub_now = 0;
+    fake_now = 0;
 }
 
 int main(void)
