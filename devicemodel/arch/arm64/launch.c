@@ -3,8 +3,10 @@
  * DM-004/common's acceptance, and (DM-002/ARM) an ARM64 Linux Image booted
  * per Documentation/arm64/booting.rst with our device tree at x0. */
 #include <errno.h>
+#include <fcntl.h>
 #include <stdio.h>
 #include <string.h>
+#include <unistd.h>
 #include "launch.h"
 #include "guest_layout.h"
 
@@ -54,6 +56,39 @@ size_t launch_stub(uint32_t out[LAUNCH_STUB_WORDS], uint64_t addr, uint64_t magi
     return n;
 }
 
+/* DM-014/ARM: the Service VM's own tree, which the guest's is derived from. */
+static uint8_t host_dtb[GUEST_DTB_MAX];
+
+/* Build the guest's device tree at the DTB address from the Service VM's;
+ * its size, or 0 after one line saying why. */
+static size_t guest_dtb(struct vmctx *ctx, struct guest_dt *dt)
+{
+    static const char path[] = "/sys/firmware/fdt";
+    int fd = open(path, O_RDONLY), err = 0;
+    size_t n = 0, len;
+    ssize_t r = 0;
+
+    if (fd < 0) {
+        err = errno;
+    } else {
+        while (n < sizeof(host_dtb) && (r = read(fd, host_dtb + n, sizeof(host_dtb) - n)) > 0)
+            n += (size_t)r;
+        err = r < 0 ? errno : n == sizeof(host_dtb) ? EFBIG : 0;
+        close(fd);
+    }
+    if (err != 0) {
+        printf("dm: vm%u %s: %s\n", ctx->vmid, path, strerror(err));
+        return 0;
+    }
+    dt->host = host_dtb;
+    dt->host_len = n;
+    len = guest_fdt_build((uint8_t *)ctx->ram + (GUEST_DTB_IPA - ctx->ram_gpa), GUEST_DTB_MAX, dt);
+    if (len == 0)
+        printf("dm: vm%u no device tree from %s: malformed, unusable or too big\n",
+               ctx->vmid, path);
+    return len;
+}
+
 int launch_test(struct vmctx *ctx)
 {
     uint32_t code[LAUNCH_STUB_WORDS];
@@ -77,13 +112,12 @@ int launch_test(struct vmctx *ctx)
      * writes it with its MMU off (DM-002/ARM). */
     memcpy((uint8_t *)ctx->ram + (entry - ctx->ram_gpa), code, n * sizeof(code[0]));
     uint8_t *dtb = (uint8_t *)ctx->ram + (GUEST_DTB_IPA - ctx->ram_gpa);
-    dtb_len = guest_fdt_build(dtb, GUEST_DTB_MAX, &dt);
+    dtb_len = guest_dtb(ctx, &dt);
 
     uint64_t *seen = (uint64_t *)((uint8_t *)ctx->ram + ctx->ram_size - 8);
     const uint8_t *word = (const uint8_t *)seen - 8;
     if (dtb_len == 0) {
-        printf("dm: vm%u device tree does not fit\n", id);
-        rc = -ENOSPC;
+        rc = -EINVAL;
     } else if ((rc = vm_run(ctx)) != 0) {
         printf("dm: vm%u start: %s\n", id, strerror(-rc));
     } else {
@@ -172,10 +206,5 @@ int guest_load(struct vmctx *ctx, const char *kernel, const char *ramdisk,
         dt.initrd_start = GUEST_INITRD_IPA;
         dt.initrd_end = GUEST_INITRD_IPA + *rlen;
     }
-    if (guest_fdt_build((uint8_t *)ctx->ram + (GUEST_DTB_IPA - ctx->ram_gpa),
-                        GUEST_DTB_MAX, &dt) == 0) {
-        printf("dm: vm%u device tree does not fit\n", id);
-        return -ENOSPC;
-    }
-    return 0;
+    return guest_dtb(ctx, &dt) != 0 ? 0 : -EINVAL;
 }

@@ -1,7 +1,10 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
 /* ADR-0039: the DM's guest device tree. Bounds and header here; the
- * tree itself is written to argv[1] for guest_fdt_compare.py to check
- * against guest/qemu_virt.dts with dtc. */
+ * tree itself is written out for guest_fdt_compare.py to check against
+ * guest/qemu_virt.dts with dtc.
+ * usage: guest_fdt_test VM0.dtb QEMU.dtb OUT.dtb OUT-virtio.dtb OUT-qemu.dtb
+ * DM-014/ARM: the tree is derived from a host tree -- VM0.dtb, the
+ * Service VM's, and QEMU.dtb, a raw QEMU virt one (qemu_virt_host.dts). */
 #include <stdio.h>
 #include <string.h>
 #include "host_test.h"
@@ -10,19 +13,93 @@
 int tests_run;
 int tests_failed;
 
+#define PH_GIC_HOST 1U       /* the phandle dtc gives the VM0 DTS's GIC */
+
 static uint8_t buf[0x4000];
+static uint8_t vm0[0x4000], qemu[0x4000], bent[0x4000];
 
 static uint32_t be32(const uint8_t *p)
 {
     return (uint32_t)p[0] << 24 | (uint32_t)p[1] << 16 | (uint32_t)p[2] << 8 | p[3];
 }
 
+static size_t load(const char *path, uint8_t *b, size_t cap)
+{
+    FILE *f = fopen(path, "rb");
+    size_t n = f != NULL ? fread(b, 1, cap, f) : 0;
+
+    if (f != NULL)
+        fclose(f);
+    return n < cap ? n : 0;
+}
+
+static void save(const char *path, const uint8_t *b, size_t n)
+{
+    FILE *f = fopen(path, "wb");
+
+    TEST_ASSERT(f != NULL && fwrite(b, 1, n, f) == n && fclose(f) == 0);
+}
+
+/* Copy the host tree into bent with every `from` replaced by `to` (same
+ * length); whether there was one. */
+static int bend(const uint8_t *host, size_t len, const void *from, const void *to, size_t n)
+{
+    int hit = 0;
+
+    memcpy(bent, host, len);
+    for (size_t i = 0; i + n <= len; i++)
+        if (memcmp(bent + i, from, n) == 0) {
+            memcpy(bent + i, to, n);
+            hit = 1;
+        }
+    return hit;
+}
+
+/* A one-cell property's token: FDT_PROP, length 4, the name's offset in
+ * the strings block, the value. */
+static size_t cell_prop(const uint8_t *host, const char *name, uint32_t v, uint8_t out[16])
+{
+    const uint8_t *str = host + be32(host + 12);
+    size_t slen = be32(host + 32), n = strlen(name) + 1;
+    uint32_t w[4] = { 3, 4, 0, v };
+
+    for (size_t i = 0; i + n <= slen; i++)
+        if (memcmp(str + i, name, n) == 0) {
+            w[2] = (uint32_t)i;
+            for (int k = 0; k < 4; k++)
+                for (int j = 0; j < 4; j++)
+                    out[4 * k + j] = (uint8_t)(w[k] >> (24 - 8 * j));
+            return 16;
+        }
+    return 0;
+}
+
+/* The VM0 tree with one-cell property `name` changed from v to w builds
+ * nothing. */
+static int refused_cell(struct guest_dt *dt, size_t len, const char *name, uint32_t v, uint32_t w)
+{
+    uint8_t from[16], to[16];
+
+    if (cell_prop(vm0, name, v, from) == 0 || cell_prop(vm0, name, w, to) == 0 ||
+        !bend(vm0, len, from, to, 16))
+        return 0;
+    dt->host = bent;
+    return guest_fdt_build(buf + 0x2000, 0x2000, dt) == 0;
+}
+
 int main(int argc, char **argv)
 {
+    if (argc != 6) {
+        fprintf(stderr, "usage: %s VM0.dtb QEMU.dtb OUT.dtb OUT-virtio.dtb OUT-qemu.dtb\n", argv[0]);
+        return 2;
+    }
+    size_t vm0_len = load(argv[1], vm0, sizeof(vm0)), qemu_len = load(argv[2], qemu, sizeof(qemu));
+    TEST_ASSERT(vm0_len > 0 && qemu_len > 0);
     struct guest_dt dt = {
         .ram_size = GUEST_RAM_MAX, .nr_vcpus = GUEST_NR_VCPUS,
         .bootargs = "console=ttyAMA0 hv.vm=2",
         .initrd_start = GUEST_INITRD_IPA, .initrd_end = GUEST_INITRD_IPA + 0x100000,
+        .host = vm0, .host_len = vm0_len,
     };
     size_t n = guest_fdt_build(buf, sizeof(buf), &dt);
 
@@ -58,11 +135,7 @@ int main(int argc, char **argv)
     bad.initrd_end = bad.initrd_start - 1;
     TEST_ASSERT(guest_fdt_build(tight, sizeof(tight), &bad) == 0);
 
-    if (argc > 1) {
-        FILE *f = fopen(argv[1], "wb");
-
-        TEST_ASSERT(f != NULL && fwrite(buf, 1, n, f) == n && fclose(f) == 0);
-    }
+    save(argv[3], buf, n);
 
     /* DM-005/ARM: slots 0 and 1 are VM1's two virtio-mmio nodes; every slot
      * fits; a bit past the last slot is refused. */
@@ -74,11 +147,76 @@ int main(int argc, char **argv)
     bad.virtio_slots = 3;
     size_t nv = guest_fdt_build(tight, sizeof(tight), &bad);
     TEST_ASSERT(nv > n);
-    if (argc > 2) {
-        FILE *f = fopen(argv[2], "wb");
+    save(argv[4], tight, nv);
 
-        TEST_ASSERT(f != NULL && fwrite(tight, 1, nv, f) == nv && fclose(f) == 0);
+    /* DM-014/ARM: the guest's tree is itself a host tree that gives the
+     * same tree back; QEMU's own tree works too (compare.py --host). */
+    bad = dt;
+    bad.host = buf;
+    bad.host_len = n;
+    TEST_ASSERT(guest_fdt_build(tight, sizeof(tight), &bad) == n && memcmp(tight, buf, n) == 0);
+    bad.host = qemu;
+    bad.host_len = qemu_len;
+    size_t nq = guest_fdt_build(tight, sizeof(tight), &bad);
+    TEST_ASSERT(nq > 0);
+    save(argv[5], tight, nq);
+
+    /* A host tree that is missing, cut short or whose blocks overrun it. */
+    bad = dt;
+    bad.host = NULL;
+    TEST_ASSERT(guest_fdt_build(tight, sizeof(tight), &bad) == 0);
+    bad.host = vm0;
+    bad.host_len = be32(vm0 + 4) - 1;
+    TEST_ASSERT(guest_fdt_build(tight, sizeof(tight), &bad) == 0);
+    bad.host_len = vm0_len;
+    TEST_ASSERT(guest_fdt_build(tight, sizeof(tight), &bad) == n);   /* the control */
+    static const uint8_t magic[4] = { 0xD0, 0x0D, 0xFE, 0xED }, nomagic[4] = { 0xD0, 0x0D, 0xFE, 0xEE };
+    TEST_ASSERT(bend(vm0, vm0_len, magic, nomagic, 4));
+    bad.host = bent;
+    TEST_ASSERT(guest_fdt_build(tight, sizeof(tight), &bad) == 0);
+    memcpy(bent, vm0, vm0_len);
+    bent[36] = 0x7F;                    /* size_dt_struct past totalsize */
+    TEST_ASSERT(guest_fdt_build(tight, sizeof(tight), &bad) == 0);
+    memcpy(bent, vm0, vm0_len);
+    bent[12] = 0x7F;                    /* off_dt_strings past totalsize */
+    TEST_ASSERT(guest_fdt_build(tight, sizeof(tight), &bad) == 0);
+    memcpy(bent, vm0, vm0_len);
+    bent[36] = bent[37] = bent[38] = 0;
+    bent[39] = 5;                       /* the root's name ends the block */
+    TEST_ASSERT(guest_fdt_build(tight, sizeof(tight), &bad) == 0);
+
+    /* A host tree without a node the guest takes, or one the hypervisor
+     * does not provide that way: no PSCI 0.2+, no armv8 timer, no CPU, no
+     * timer interrupts, a GIC that is not v3, not at the layout's GICD or
+     * GICR, not the interrupt parent, or with four interrupt cells; reg
+     * not in two cells. */
+    static const struct { const char *from, *to; size_t n; } names[] = {
+        { "arm,psci-", "arm,psci_", 9 },
+        { "arm,armv8-timer", "arm,armv9-timer", 15 },
+        { "cpu\0", "cpx\0", 4 },
+        { "interrupts\0", "interruptz\0", 11 },
+        { "arm,gic-v3", "arm,gic-v2", 10 },
+        { "\0\0\0\0\x08\0\0\0\0\0\0\0\0\x01\0\0", "\0\0\0\0\x08\x01\0\0\0\0\0\0\0\x01\0\0", 16 },
+        { "\0\0\0\0\x08\x0A\0\0\0\0\0\0\0\x04\0\0", "\0\0\0\0\x08\x0C\0\0\0\0\0\0\0\x04\0\0", 16 },
+    };
+    for (size_t i = 0; i < sizeof(names) / sizeof(names[0]); i++) {
+        TEST_ASSERT(bend(vm0, vm0_len, names[i].from, names[i].to, names[i].n));
+        TEST_ASSERT(guest_fdt_build(tight, sizeof(tight), &bad) == 0);
     }
+    /* A property whose name or value lies past its block. */
+    uint8_t tok[16], far[16];
+    TEST_ASSERT(cell_prop(vm0, "interrupt-parent", PH_GIC_HOST, tok) == 16);
+    memcpy(far, tok, 16);
+    far[8] = 0x7F;                      /* name offset */
+    TEST_ASSERT(bend(vm0, vm0_len, tok, far, 16));
+    TEST_ASSERT(guest_fdt_build(tight, sizeof(tight), &bad) == 0);
+    memcpy(far, tok, 16);
+    far[4] = 0x7F;                      /* length */
+    TEST_ASSERT(bend(vm0, vm0_len, tok, far, 16));
+    TEST_ASSERT(guest_fdt_build(tight, sizeof(tight), &bad) == 0);
+    TEST_ASSERT(refused_cell(&bad, vm0_len, "interrupt-parent", PH_GIC_HOST, 7));
+    TEST_ASSERT(refused_cell(&bad, vm0_len, "#interrupt-cells", 3, 4));
+    TEST_ASSERT(refused_cell(&bad, vm0_len, "#size-cells", 2, 1));
     printf("guest_fdt %s (%d assertions)\n", tests_failed ? "FAIL" : "PASS", tests_run);
     return tests_failed != 0;
 }
