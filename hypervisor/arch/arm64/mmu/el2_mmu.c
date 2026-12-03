@@ -48,6 +48,14 @@
 #define EL2_WIN_VA(cpu) ((u64)(EL2_WIN_L1 + (cpu)) << 30)
 _Static_assert(EL2_WIN_L1 + NR_CPUS <= 512U, "windows overflow the L1 table");
 
+/* Long-lived RAM slots (cpu_arch_map_ram_slot, HV-032): the L1 slot after
+ * the windows, one L2 table, one L3 table holding every slot's pages. */
+#define EL2_SLOT_L1     (EL2_WIN_L1 + NR_CPUS)
+#define EL2_SLOT_PAGES  (CPU_RAM_SLOT_SIZE / EL2_PAGE)
+#define EL2_SLOT_VA(s)  (((u64)EL2_SLOT_L1 << 30) + (u64)(s) * CPU_RAM_SLOT_SIZE)
+_Static_assert(EL2_SLOT_L1 < 512U, "slots overflow the L1 table");
+_Static_assert(CPU_RAM_SLOTS * EL2_SLOT_PAGES <= 512U, "slots overflow one L3 table");
+
 /* Linker script: page-aligned section bounds of the image. */
 extern char __text_start[], __rodata_start[], __data_start[], __stack_top[];
 
@@ -58,6 +66,8 @@ static u64 l2_pool[2][512] __attribute__((aligned(4096)));
 static u32 l2_used;
 static u64 l3_image[512] __attribute__((aligned(4096)));
 static u64 win_l2[NR_CPUS][512] __attribute__((aligned(4096)));
+static u64 slot_l2[512] __attribute__((aligned(4096)));
+static u64 slot_l3[512] __attribute__((aligned(4096)));
 
 static void el2_mmu_bug(const char *what)
 {
@@ -133,6 +143,8 @@ void el2_mmu_init(void)
      */
     for (u32 cpu = 0; cpu < (u32)NR_CPUS; cpu++)
         l1_table[EL2_WIN_L1 + cpu] = (u64)(uintptr_t)win_l2[cpu] | S1_TABLE;
+    l1_table[EL2_SLOT_L1] = (u64)(uintptr_t)slot_l2 | S1_TABLE;
+    slot_l2[0] = (u64)(uintptr_t)slot_l3 | S1_TABLE;
 
     /* Every other L1 entry (unused PA space) stays 0: invalid. */
 }
@@ -175,6 +187,40 @@ void cpu_arch_unmap_ram(void *va, size_t len)
     for (u32 i = 0; i < n; i++)
         __asm__ volatile("tlbi vae2is, %0" ::
                          "r"((EL2_WIN_VA(cpu) + (u64)i * EL2_BLOCK) >> 12));
+    __asm__ volatile("dsb ish\n\tisb" ::: "memory");
+}
+
+/*
+ * HV-032: map [pa, pa + len) at slot `slot` of the shared L3 table, Normal
+ * WB, read-write, XN, in 4 KB pages: only the buffer, not the 2 MB around
+ * it. Every pCPU walks the same tables, so the mapping is theirs too.
+ */
+void *cpu_arch_map_ram_slot(u32 slot, uintptr_t pa, size_t len)
+{
+    u64 *pte = &slot_l3[(slot % CPU_RAM_SLOTS) * EL2_SLOT_PAGES];
+
+    if (slot >= CPU_RAM_SLOTS || len == 0U || len > CPU_RAM_SLOT_SIZE ||
+        ((u64)pa & (EL2_PAGE - 1U)) != 0U || pte[0] != 0U)
+        return NULL;
+    for (u64 off = 0; off < len; off += EL2_PAGE)
+        pte[off / EL2_PAGE] = ((u64)pa + off) | S1_PAGE | S1_NORMAL | S1_XN;
+    __asm__ volatile("dsb ishst\n\tisb" ::: "memory");
+    return (void *)(uintptr_t)EL2_SLOT_VA(slot);
+}
+
+/* Clear the whole slot and drop it from every pCPU's TLB. */
+void cpu_arch_unmap_ram_slot(u32 slot)
+{
+    u64 *pte = &slot_l3[(slot % CPU_RAM_SLOTS) * EL2_SLOT_PAGES];
+
+    if (slot >= CPU_RAM_SLOTS)
+        el2_mmu_bug("unmap of a slot that does not exist");
+    for (u32 i = 0; i < EL2_SLOT_PAGES; i++)
+        pte[i] = 0;
+    __asm__ volatile("dsb ishst" ::: "memory");
+    for (u32 i = 0; i < EL2_SLOT_PAGES; i++)
+        __asm__ volatile("tlbi vae2is, %0" ::
+                         "r"((EL2_SLOT_VA(slot) + (u64)i * EL2_PAGE) >> 12));
     __asm__ volatile("dsb ish\n\tisb" ::: "memory");
 }
 

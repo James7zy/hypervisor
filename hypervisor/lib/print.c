@@ -3,12 +3,26 @@
 #include <printk.h>
 #include <uart.h>
 #include <spinlock.h>
+#ifdef CONFIG_DEBUG_UART
+#include <cpu.h>
+#include <percpu.h>
+#include <sbuf.h>
+#endif
 
 #include <stdarg.h>
 
 /* Serialize printk across pCPUs so concurrent hypervisor output is not interleaved
  * character-by-character (M3.5). The only shared sink is the console UART. */
 static struct spinlock print_lock = SPINLOCK_INIT;
+
+#ifdef CONFIG_DEBUG_UART
+/* HV-032: a message at or above LOG_MEM_LEVEL, as this pCPU's log buffer
+ * gets it -- ACRN's "[<us>us][cpu=<n>][sev=<level>][seq=<n>]:" prefix,
+ * then the text without its newline. All under print_lock. */
+static char log_line[4U * SBUF_LOG_ELE];
+static u32 log_len, log_seq;
+static bool log_capture, log_quiet;
+#endif
 
 /* Raw emit, no locking -- caller must already hold print_lock. */
 static int emit_char_locked(char c)
@@ -23,6 +37,12 @@ static int emit_char_locked(char c)
 
 static int emit_char(char c)
 {
+#ifdef CONFIG_DEBUG_UART
+    if (log_capture && log_len < sizeof(log_line))
+        log_line[log_len++] = c;
+    if (log_quiet)
+        return 0;               /* the prefix: the log's, not the console's */
+#endif
     return emit_char_locked(c);
 }
 
@@ -91,13 +111,10 @@ static int emit_hex(u64 v)
     return n;
 }
 
-int printk(const char *fmt, ...)
+static int vprint_locked(const char *fmt, va_list ap)
 {
-    va_list ap;
     int n = 0;
 
-    spin_lock(&print_lock);
-    va_start(ap, fmt);
     while (*fmt) {
         if (*fmt != '%') {
             n += emit_char(*fmt++);
@@ -116,6 +133,8 @@ int printk(const char *fmt, ...)
             fmt++;
             if (*fmt == 'x') {
                 n += emit_hex((u64)va_arg(ap, unsigned long));
+            } else if (*fmt == 'u') {
+                n += emit_unsigned((u64)va_arg(ap, unsigned long));
             } else {
                 n += emit_char('%'); n += emit_char('l');
                 if (*fmt) n += emit_char(*fmt); else goto done;
@@ -127,7 +146,72 @@ int printk(const char *fmt, ...)
         fmt++;
     }
 done:
+    return n;
+}
+
+#ifdef CONFIG_DEBUG_UART
+static void print_locked(const char *fmt, ...)
+{
+    va_list ap;
+
+    va_start(ap, fmt);
+    (void)vprint_locked(fmt, ap);
     va_end(ap);
+}
+#endif
+
+static int vprintk_level(u32 level, const char *fmt, va_list ap)
+{
+    int n;
+
+    spin_lock(&print_lock);
+#ifndef CONFIG_DEBUG_UART
+    (void)level;                /* HV-030 release: no log buffer either */
+#else
+    log_capture = level <= LOG_MEM_LEVEL && sbuf_log_on();
+    if (log_capture) {
+        u64 now = cpu_arch_now(), hz = cpu_arch_timer_freq();
+
+        log_len = 0;
+        log_quiet = true;
+        print_locked("[%luus][cpu=%u][sev=%u][seq=%u]:",
+                     (unsigned long)(hz == 0U ? 0U :
+                         now / hz * 1000000U + now % hz * 1000000U / hz),
+                     (unsigned)current_vcpu_id(), (unsigned)level, ++log_seq);
+        log_quiet = false;
+    }
+#endif
+    n = vprint_locked(fmt, ap);
+#ifdef CONFIG_DEBUG_UART
+    if (log_capture) {
+        if (log_len != 0U && log_line[log_len - 1U] == '\n')
+            log_len--;
+        sbuf_log_put(log_line, log_len);
+        log_capture = false;
+    }
+#endif
     spin_unlock(&print_lock);
+    return n;
+}
+
+int printk_level(unsigned int level, const char *fmt, ...)
+{
+    va_list ap;
+    int n;
+
+    va_start(ap, fmt);
+    n = vprintk_level(level, fmt, ap);
+    va_end(ap);
+    return n;
+}
+
+int printk(const char *fmt, ...)
+{
+    va_list ap;
+    int n;
+
+    va_start(ap, fmt);
+    n = vprintk_level(LOG_INFO, fmt, ap);
+    va_end(ap);
     return n;
 }
