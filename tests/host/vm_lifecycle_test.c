@@ -58,6 +58,7 @@ static u32 ids;                         /* bit i = identifier i in use */
 static u32 vm_id_bit[NR_VMS];           /* the identifier each VM holds */
 static int arch_create_fail, arch_destroy_rc;
 static int n_create, n_destroy, n_vreset, n_vdestroy, n_vuart, n_dmline, n_iommu, n_ptrel, n_ptreset;
+static int n_throttle;
 
 /* HV-033: the platform power-off, which does not return. */
 static int n_sysoff;
@@ -188,6 +189,13 @@ void vuart_reset(struct vm *m)
     n_vuart++;
 }
 
+/* HV-036: the Service VM's throttle goes with the guest. */
+void virq_throttle_reset(struct vm *m)
+{
+    (void)m;
+    n_throttle++;
+}
+
 bool vm_is_service(const struct vm *v)
 {
     return v->id == 0U;
@@ -216,7 +224,7 @@ static void pause(struct vm *m, bool quiesced)
 static void reset_counts(void)
 {
     n_create = n_destroy = n_vreset = n_vdestroy = n_vuart = n_dmline = n_iommu = 0;
-    n_ptrel = n_ptreset = 0;
+    n_ptrel = n_ptreset = n_throttle = 0;
     arch_create_fail = 0;
     arch_destroy_rc = 0;
 }
@@ -248,7 +256,7 @@ int main(void)
     m->vcpu[1].state = VCPU_RUNNABLE;               /* stale state is cleared */
     TEST_ASSERT(vm_create(m, &vm_configs[1]) == VM_LC_OK);
     TEST_ASSERT(m->lc == VM_LC_CREATED && m->config == &vm_configs[1]);
-    TEST_ASSERT(n_create == 1 && n_vreset == 1 && n_vuart == 1);
+    TEST_ASSERT(n_create == 1 && n_vreset == 1 && n_vuart == 1 && n_throttle == 1);
     for (u32 i = 0; i < VCPUS_PER_VM; i++)
         TEST_ASSERT(m->vcpu[i].state == VCPU_OFF && m->vcpu[i].owner == m &&
                     m->vcpu[i].vcpu_idx == i && !m->vcpu[i].launched);
@@ -288,6 +296,7 @@ int main(void)
     TEST_ASSERT(n_iommu == 0);         /* a reset keeps its devices */
     TEST_ASSERT(n_ptreset == 1 && n_ptrel == 0);   /* and its bindings, re-armed */
     TEST_ASSERT(n_dmline == VIRQ_MAX);      /* a DM level line high at reset drops */
+    TEST_ASSERT(n_throttle == 1);           /* the rebooted guest is unthrottled */
     /* Never launched again: the next entry loads it fresh instead of
      * resuming the CPU state it had before the reset. */
     for (u32 i = 0; i < VCPUS_PER_VM; i++)
@@ -305,7 +314,7 @@ int main(void)
     TEST_ASSERT(vm_destroy(m) == VM_LC_OK);
     TEST_ASSERT(m->lc == VM_LC_EMPTY && n_destroy == 1 && n_vdestroy == VCPUS_PER_VM && n_vuart == 1 &&
                 n_iommu == 1 && n_ptrel == 1 && n_ptreset == 0);
-    TEST_ASSERT(n_dmline == VIRQ_MAX);
+    TEST_ASSERT(n_dmline == VIRQ_MAX && n_throttle == 1);
     TEST_ASSERT(pg_pool_used(&pool) == 0 && ids == 0);
 
     /* The Service VM is never reset or destroyed. */

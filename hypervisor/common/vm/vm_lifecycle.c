@@ -56,11 +56,14 @@ static void vcpus_off(struct vm *m)
 
 /* DM-006/AMD: the device model's lines go with the guest. A level line
  * left high -- the guest reset, or the DM died, before lowering it -- would
- * fire again at every EOI of the next guest on this slot. */
+ * fire again at every EOI of the next guest on this slot. HV-036: so does
+ * the Service VM's throttle and what it held: the next guest starts
+ * unthrottled. */
 static void dm_lines_off(struct vm *m)
 {
     for (u32 i = 0; i < (u32)VIRQ_MAX; i++)
         (void)virq_release(m, i, VIRQ_SRC_DM);
+    virq_throttle_reset(m);
 }
 
 /* vm_create's body, lock held: from EMPTY only. */
