@@ -33,7 +33,7 @@ static bool stopped(const struct vm *m)
 /* Every vCPU OFF and never launched: the next entry must load it fresh
  * (vcpu_arch_load), not resume the CPU state it had before a reset. An
  * MMIO access it was waiting on is dropped with it: its slot is freed, and
- * a completion that comes later finds no waiter (HC_IO_REQ_DONE: EBUSY,
+ * a completion that comes later finds no waiter (HC_IO_REQ_DONE: ENODEV,
  * serialised with this by the lifecycle lock). The device model drains a
  * VM's requests before reset: a request it completes after this leaves
  * its slot COMPLETE with no waiter, which the next access cannot use. */
@@ -62,26 +62,28 @@ static void dm_lines_off(struct vm *m)
         (void)virq_release(m, i, VIRQ_SRC_DM);
 }
 
+/* vm_create's body, lock held: from EMPTY only. */
+static int create_locked(struct vm *m, const struct vm_config *cfg)
+{
+    if (m->lc != VM_LC_EMPTY)
+        return VM_LC_EINVAL;
+    m->config = cfg;
+    vcpus_off(m);
+    /* Any arch failure is one answer: its own codes may equal
+     * VM_LC_EINVAL (stage2_init's S2_EINVAL is -1). */
+    if (vm_arch_create(m) != 0)
+        return VM_LC_ENOMEM;
+    vcpu_arch_reset(&m->vcpu[0], cfg);
+    vuart_reset(m);         /* DM-011: nothing typed while EMPTY */
+    dm_lines_off(m);
+    m->lc = VM_LC_CREATED;
+    return VM_LC_OK;
+}
+
 int vm_create(struct vm *m, const struct vm_config *cfg)
 {
-    int rc = VM_LC_EINVAL;
-
     vm_lc_lock(m);
-    if (m->lc == VM_LC_EMPTY) {
-        m->config = cfg;
-        vcpus_off(m);
-        /* Any arch failure is one answer: its own codes may equal
-         * VM_LC_EINVAL (stage2_init's S2_EINVAL is -1). */
-        if (vm_arch_create(m) != 0) {
-            rc = VM_LC_ENOMEM;
-        } else {
-            vcpu_arch_reset(&m->vcpu[0], cfg);
-            vuart_reset(m);         /* DM-011: nothing typed while EMPTY */
-            dm_lines_off(m);
-            m->lc = VM_LC_CREATED;
-            rc = VM_LC_OK;
-        }
-    }
+    int rc = create_locked(m, cfg);
     vm_lc_unlock(m);
     return rc;
 }
@@ -123,6 +125,7 @@ int vm_reset(struct vm *m)
     if (rc == VM_LC_OK && m->lc != VM_LC_STARTED)
         rc = VM_LC_EINVAL;              /* only a started VM resets */
     if (rc == VM_LC_OK) {
+        __atomic_store_n(&m->restart, 0, __ATOMIC_RELEASE);   /* the Service VM's call wins */
         for (u32 i = 0; i < (u32)VCPUS_PER_VM; i++)
             vcpu_arch_destroy(&m->vcpu[i]);
         vcpus_off(m);
@@ -137,15 +140,15 @@ int vm_reset(struct vm *m)
     return rc;
 }
 
-int vm_destroy(struct vm *m)
+/* vm_destroy's body, lock held. */
+static int destroy_locked(struct vm *m)
 {
-    int rc;
+    int rc = teardown_check(m);
 
-    vm_lc_lock(m);
-    rc = teardown_check(m);
     if (rc == VM_LC_OK)
         rc = vm_arch_destroy(m);        /* first: on failure nothing changed */
     if (rc == VM_LC_OK) {
+        __atomic_store_n(&m->restart, 0, __ATOMIC_RELEASE);   /* the Service VM's call wins */
         iommu_vm_release(m);            /* its devices stop reaching its RAM */
         ptdev_release_vm(m);            /* HV-048: and their lines it */
         for (u32 i = 0; i < (u32)VCPUS_PER_VM; i++)
@@ -156,6 +159,76 @@ int vm_destroy(struct vm *m)
         (void)vm_resume(m);
         m->lc = VM_LC_EMPTY;
     }
+    return rc;
+}
+
+int vm_destroy(struct vm *m)
+{
+    vm_lc_lock(m);
+    int rc = destroy_locked(m);
+    vm_lc_unlock(m);
+    return rc;
+}
+
+bool vm_boot_image_ok(const struct vm_config *cfg)
+{
+    if (cfg->boot_len == 0U)
+        return true;
+    if (cfg->load_order != VM_LOAD_STATIC || cfg->boot_off > cfg->mem_size ||
+        cfg->boot_len > cfg->mem_size - cfg->boot_off ||
+        cfg->boot_copy_pa + cfg->boot_len < cfg->boot_copy_pa)
+        return false;
+    /* Post-launched VMs' RAM comes from the Service VM's: static RAM covers
+     * every VM's, and the peer window maps a static VM's. */
+    for (u32 i = 0; i < NR_VMS; i++) {
+        const struct vm_config *o = &vm_configs[i];
+
+        if (o->load_order == VM_LOAD_STATIC && o->mem_size != 0U &&
+            cfg->boot_copy_pa < o->ram_pa + o->mem_size &&
+            o->ram_pa < cfg->boot_copy_pa + cfg->boot_len)
+            return false;
+    }
+    return true;
+}
+
+int vm_restart(struct vm *m)
+{
+    const struct vm_config *cfg = m->config;
+    int rc;
+
+    vm_lc_lock(m);
+    u64 want = __atomic_load_n(&m->restart, __ATOMIC_ACQUIRE);
+
+    if (want == 0U) {
+        rc = VM_LC_EINVAL;              /* overruled before we got here */
+    } else if (m->lc != VM_LC_STARTED ||
+               __atomic_load_n(&m->pause_state, __ATOMIC_ACQUIRE) != want) {
+        rc = VM_LC_EINVAL;              /* the Service VM resumed it (and maybe
+                                         * paused it again): its call */
+    } else if (!stopped(m)) {
+        vm_lc_unlock(m);
+        return VM_LC_EBUSY;             /* a pCPU has yet to confirm */
+    } else if ((rc = destroy_locked(m)) == VM_LC_OK) {
+        u8 *ram = (u8 *)cfg->ram_pa;
+        size_t end = cfg->boot_off + cfg->boot_len;
+
+        /* Nothing of the last boot survives (H-186's static half): the
+         * window is overwritten, the rest zeroed.
+         * shortcut: done in one go with IRQs masked (about 1 s for 256 MB
+         * on TCG), stalling this pCPU's other vCPUs; split it into chunks
+         * that yield once a latency-bound VM shares the pCPU. */
+        __builtin_memcpy(ram + cfg->boot_off, (const void *)cfg->boot_copy_pa,
+                         cfg->boot_len);
+        __builtin_memset(ram, 0, cfg->boot_off);
+        __builtin_memset(ram + end, 0, cfg->mem_size - end);
+        cpu_arch_dcache_clean(ram, cfg->mem_size);   /* it boots MMU off */
+        rc = create_locked(m, cfg);
+        if (rc == VM_LC_OK) {
+            m->vcpu[0].state = VCPU_RUNNABLE;        /* as vm_start */
+            m->lc = VM_LC_STARTED;
+        }
+    }
+    __atomic_store_n(&m->restart, 0, __ATOMIC_RELEASE);
     vm_lc_unlock(m);
     return rc;
 }
@@ -181,7 +254,29 @@ void vm_guest_stop(struct vm *m, u32 event)
         if (vcpu_state_stop(&m->vcpu[idx].state) == VCPU_RUNNING && pcpu != here)
             cpu_arch_kick(pcpu);   /* orders the OFF store before the IPI */
     }
-    vm_lifeline_post(m, event);   /* the Service VM decides what follows */
+    /* HV-047: a static VM that kept its boot image is rebooted by the
+     * hypervisor. Paused, so each of its pCPUs confirms at its safe point
+     * (the kick wakes an idle one); vCPU0's pCPU then runs vm_restart. Not
+     * under a pause the Service VM holds (a second-stage edit): its resume
+     * would fail and its edit land on the new boot. The request is the
+     * pause word itself, so a resume (and any later pause) cancels it; a
+     * resume racing the read below leaves an unpaused word: no request.
+     * Every pCPU of m is kicked, as sched_vm_pause does: none of them is
+     * parked for good (the busy-spin case above).
+     * shortcut: a pCPU of m that never confirms (it failed to power on)
+     * keeps vCPU0's pCPU polling out of WFI until the Service VM resumes or
+     * destroys m; check the pCPUs are online once one can be missing. */
+    u64 word;
+
+    if (event == VM_LIFELINE_GUEST_RESET && m->config->boot_len != 0U &&
+        vm_pause(m) == 0 &&
+        ((word = __atomic_load_n(&m->pause_state, __ATOMIC_ACQUIRE)) & 1ULL)) {
+        __atomic_store_n(&m->restart, word, __ATOMIC_RELEASE);
+        for (u32 p = 0; p < NR_CPUS; p++)
+            if (p != here && vm_has_pcpu(m, p))
+                cpu_arch_kick(p);
+    }
+    vm_lifeline_post(m, event);   /* the Service VM still sees the reset */
 }
 
 void vm_lifeline_post(struct vm *m, u32 event)

@@ -80,6 +80,10 @@ struct vm {
     /* Lifeline (ADR-0037): seq << 8 | the last VM_LIFELINE_* the guest
      * itself caused; seq counts every post, so a reader sees a new one. */
     u32                    lifeline;
+    /* HV-047: the guest asked for a reset and the hypervisor reboots it
+     * from its boot image (vm_restart): the pause word that request made
+     * (never 0); cleared when done or overruled. */
+    u64                    restart;
     /* XL-012: this VM's MMIO trap-and-emulate bus; HV-053: its port I/O
      * bus, the same region table keyed by port (x86 only fills it). */
     struct mmio_bus        mmio;
@@ -203,6 +207,16 @@ void vm_lifeline_post(struct vm *m, u32 event);
  * of their guest, then vm_lifeline_post(m, event). From one of m's own
  * vCPUs' exits; the caller leaves its guest afterwards. */
 void vm_guest_stop(struct vm *m, u32 event);
+/* HV-047: once every pCPU of m confirmed its pause, put a VM whose reset
+ * request is pending back to how it booted -- destroy, zero its RAM,
+ * restore its boot image, create, start -- and clear the request.
+ * VM_LC_OK: restarted, vCPU0 RUNNABLE (the caller queues it); EBUSY: not
+ * confirmed yet; else the request was dropped (the Service VM paused it
+ * no longer, reset or destroyed it) or the rebuild failed. */
+int  vm_restart(struct vm *m);
+/* A boot window inside the VM's own RAM, kept where no static VM's RAM is:
+ * vm_init refuses to boot otherwise. */
+bool vm_boot_image_ok(const struct vm_config *cfg);
 
 /*
  * VM/vCPU hooks every arch implements (ADR-0015); no weak defaults.

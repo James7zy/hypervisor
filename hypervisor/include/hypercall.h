@@ -55,7 +55,9 @@ struct vm;
 #define HC_IO_REQ_PAGE  HC_NR(HC_MOD_IO, 0)
 /* Service VM only: a1 = target vmid, a2 = target vCPU index. The slot must
  * be COMPLETE and the vCPU BLOCKED_IO; consumes the result and wakes it
- * (HV-023b). HC_EBUSY means "not yet" and may be retried. */
+ * (HV-023b). HC_EBUSY means "not yet" and may be retried. HC_ENODEV
+ * also answers a completion nobody waits for any more -- its vCPU was
+ * reset or rebooted under it (HV-047) -- after freeing the slot: drop it. */
 #define HC_IO_REQ_DONE  HC_NR(HC_MOD_IO, 1)
 /* Service VM only, HSM-004. MEM_REGION: a1 = target vmid, a2 = op[1:0] |
  * R/W/X | memtype (XL-010, ADR-0034; MAP and PROTECT need R, UNMAP takes no

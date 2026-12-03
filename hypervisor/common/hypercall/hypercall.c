@@ -278,8 +278,19 @@ static s64 hc_io_req_done(struct vm *caller, const u64 a[5], u64 *ret)
      * the waiter check and the register write (the restarted vCPU would
      * boot with a completion applied to it). */
     vm_lc_lock(target);
-    if (__atomic_load_n(&v->state, __ATOMIC_ACQUIRE) != VCPU_BLOCKED_IO ||
-        !v->io_wait.active ||
+    enum vcpu_state st = __atomic_load_n(&v->state, __ATOMIC_ACQUIRE);
+
+    /* HV-047: no waiter, and not between publishing and blocking (that
+     * window runs RUNNING): the vCPU was reset or rebooted under the
+     * request. Retire it instead of an EBUSY the consumer would retry
+     * forever. State first: BLOCKED_IO's acquire orders `active`. */
+    if (st != VCPU_RUNNING && !v->io_wait.active) {
+        if (io_req_state(slot) == ACRN_IOREQ_STATE_COMPLETE)
+            io_req_release(slot);
+        vm_lc_unlock(target);
+        return HC_ENODEV;
+    }
+    if (st != VCPU_BLOCKED_IO || !v->io_wait.active ||
         io_req_state(slot) != ACRN_IOREQ_STATE_COMPLETE) {
         vm_lc_unlock(target);
         return HC_EBUSY;

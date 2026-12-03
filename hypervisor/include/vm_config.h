@@ -47,6 +47,13 @@ struct vm_config {
      * at IPA peer_ram_ipa (Normal WB, RW, XN). 0 = no peer window. */
     u32       peer_ram_vm;
     uintptr_t peer_ram_ipa;
+    /* HV-047, static VMs only: [ram_pa + boot_off, + boot_len) holds its
+     * boot image as the loader left it; vm_init keeps a copy at
+     * boot_copy_pa, memory no VM maps, and a guest reset reloads it
+     * (vm_restart). boot_len 0: a reset only stops the VM. */
+    uintptr_t boot_off;
+    size_t    boot_len;
+    uintptr_t boot_copy_pa;
     /* XL-003/common: what only the arch reads -- arm64: Stage-2 VMID and the
      * device tree address; x86 (AMD-Core): ASID and boot parameters. */
     struct vm_config_arch arch;
