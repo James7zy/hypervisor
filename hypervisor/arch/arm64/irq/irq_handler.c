@@ -16,6 +16,7 @@
 #include <percpu.h>
 #include <cpu.h>
 #include <sched.h>
+#include <arch/sysreg.h>
 #include <vgic.h>
 #include <gic_v3.h>
 #include <console.h>
@@ -77,6 +78,16 @@ void el2_irq_handler(void)
         }
 
         cv->stats.kick++;          /* HV-022: this pCPU took a cross-core kick */
+
+        /* HV-034: a vCPU was queued here while cv's wfi went untrapped:
+         * trap it again, so cv's next wfi yields now, not at the quantum's
+         * end. Live only when cv's guest is what this IRQ interrupted. */
+        if ((cv->arch.hcr_el2 & HCR_EL2_TWI) == 0ULL &&
+            !sched_queue_empty(current_vcpu_id())) {
+            cv->arch.hcr_el2 |= HCR_EL2_TWI;
+            if (!cpu_arch_this_percpu()->idle_window)
+                SYSREG_WRITE(HCR_EL2, cv->arch.hcr_el2);  /* eret syncs it */
+        }
 
         /* Another VM on this CPU may need confirmation too. Only the loop
          * may ack; idle IRQs must return to EL2, never unwind a stale hv_ctx. */

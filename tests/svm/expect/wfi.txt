@@ -1,0 +1,2 @@
+[svm] wfi: 20 timer wakeups
+[hv] SVM HVC: done (x1=0x14) wfi exits 0

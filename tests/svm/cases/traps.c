@@ -54,8 +54,9 @@ void SVM_ENTRY _start(void)
 {
     svm_puts(midr_impl_ok() ? "SVM: TID3 MIDR forwarded (impl=0x41)\n"
                             : "SVM: TID3 MIDR BAD\n");
-    /* M11 B2: a bare wfi no longer passes through — it blocks until an
-     * interrupt. Arm the virtual timer as the wake source, then sleep. */
+    /* HV-034: alone on its pCPU, a bare wfi is not trapped -- it sleeps on
+     * the hardware until an interrupt. Arm the virtual timer as the wake
+     * source, then sleep. */
     {
         unsigned long freq;
         svm_gic_el1_init();
@@ -68,7 +69,7 @@ void SVM_ENTRY _start(void)
             __asm__ volatile("wfi");
         __asm__ volatile("msr daifset, #2");
     }
-    svm_puts("SVM: TWI wfi slept and woke (B2 block)\n");
+    svm_puts("SVM: wfi slept and woke (idle passthrough)\n");
     __asm__ volatile("sevl; wfe");     /* sevl: the wfe returns at once */
     svm_puts("SVM: wfe returned in place\n");
     {
