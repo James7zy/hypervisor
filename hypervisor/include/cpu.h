@@ -49,4 +49,10 @@ u64 cpu_arch_now(void);
 u64 cpu_arch_timer_freq(void);
 void cpu_arch_timer_program(u64 deadline);
 
+/* Make [p, p + len) as this pCPU wrote it visible to a reader with its
+ * caches off -- a guest booting with its MMU off -- and drop the cached
+ * copies (ARM: DC CIVAC to the point of coherency, then DSB; x86: coherent,
+ * nothing to do). */
+void cpu_arch_dcache_clean(const void *p, size_t len);
+
 #endif /* HV_CPU_H */

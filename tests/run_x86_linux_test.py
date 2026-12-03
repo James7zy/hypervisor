@@ -170,11 +170,21 @@ def run(log):
         assert cmd(q, "/hsm_test 0 stop").strip() == "HSM: vm0 io_req handled 0"
         up0, _ = upcall_line(q)
         # Linux's reboot writes the FADT's RESET_REG (port 0xCF9): VM1
-        # stops, VM0 keeps running.
+        # stops, VM0 keeps running. HV-047: the hypervisor puts VM1's
+        # staged images back and reboots it to a shell of its own.
         q.focus(1)
+        t0 = time.monotonic()
         q.send("busybox reboot -f\n")
         q.wait(r"\[hv\] SVM: VM1 reset \(port 0xcf9\) - stopping all vCPUs\n", 30)
-        topology(q, "halted")
+        q.wait(r"\[hv\] VM1 rebooted from its boot image \(0\)\n", 30)
+        prompt(q)
+        cmd(q, "busybox dmesg -n 1")     # as check_vm: no kernel lines in replies
+        assert "hv.vm=1" in cmd(q, "cat /proc/cmdline").split()
+        bad = cmd(q, f"busybox dmesg | busybox grep -E '{FORBIDDEN}'; true").strip()
+        assert bad == "", bad            # the second boot is as clean as the first
+        print(f"HV-047: VM1 reboot -> reloaded by the hypervisor, shell back in "
+              f"{time.monotonic() - t0:.1f} s", flush=True)
+        topology(q, "on")
         q.focus(0)
         assert "hv.vm=0" in cmd(q, "cat /proc/cmdline").split()
         # VM1's reset posted a lifeline event: an edge on VM0's GSI 23.
@@ -262,7 +272,7 @@ def run(log):
         q.wait(r"\[vm2\] [^\n]*Linux version", 60)     # started: past the loading
         dm = cmd(q, "p=$(cat /tmp/dm2.pid); kill -INT $p; wait $p; echo rc=$?; cat /tmp/dm2.log", 30)
         assert dm.startswith("rc=0\n") and "dm: vm2 started" in dm and "dm: vm2 destroyed" in dm, dm
-        topology(q, "halted")            # not running; "destroyed" above is the real check
+        topology(q, "on")                # VM1 rebooted above; "destroyed" is VM2's real check
         print(f"VM0: the DM booted VM2 to its /init (PCI host bridge over CF8/CFC; "
               f"virtio-pci hvc0 echo and vda read/write, INTx on GSI 17/18; "
               f"io_req {io.group(1)}, upcalls {up2} -> {up3}); "

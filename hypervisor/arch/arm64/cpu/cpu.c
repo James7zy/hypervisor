@@ -82,3 +82,17 @@ void cpu_arch_kick(u32 pcpu)
     __asm__ volatile("dsb ish" ::: "memory");
     gic_kick_pcpu(pcpu);
 }
+
+void cpu_arch_dcache_clean(const void *p, size_t len)
+{
+    u64 ctr;
+
+    __asm__ volatile("mrs %0, ctr_el0" : "=r"(ctr));
+    /* CTR_EL0.DminLine: log2 of the smallest D-cache line, in words. */
+    uintptr_t line = 4UL << ((ctr >> 16) & 0xFU);
+    uintptr_t a = (uintptr_t)p & ~(line - 1U), end = (uintptr_t)p + len;
+
+    for (; a < end; a += line)
+        __asm__ volatile("dc civac, %0" :: "r"(a) : "memory");
+    __asm__ volatile("dsb sy" ::: "memory");
+}

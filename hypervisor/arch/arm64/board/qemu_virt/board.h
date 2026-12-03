@@ -75,6 +75,14 @@
 #define BOARD_LINUX2_RAM_PA    0xC0000000UL  /* VM1 backing                 */
 #define BOARD_LINUX2_IMAGE_PA  0xC0080000UL  /* RAM_PA + text_offset 0x80000 */
 #define BOARD_LINUX2_DTB_PA    0xC2000000UL  /* RAM_PA + 0x02000000          */
+/* HV-047: VM1's boot image -- Image, DTB, initramfs at +0x4000000
+ * (scripts/run-qemu.sh) -- kept for its reboots in memory no VM maps, past
+ * VM1's RAM and inside EL2's identity map (el2_mmu.c, L1[3]).
+ * shortcut: an initramfs over 16 MB is cut at the window's end; widen
+ * BOARD_LINUX2_BOOT_LEN when it grows. */
+#define BOARD_LINUX2_BOOT_OFF     0x00000000UL
+#define BOARD_LINUX2_BOOT_LEN     0x05000000UL
+#define BOARD_LINUX2_BOOT_COPY_PA 0xD0000000UL
 /* XL-017 (ADR-0036): where VM0 (Service VM) sees VM1's RAM. Above VM0's own
  * RAM and the 1 GB device region, inside the 39-bit IPA space. The Service
  * VM's device tree (guest/qemu_virt.dts, hsm node) repeats it. */

@@ -84,6 +84,8 @@ void cpu_arch_kick(u32 pcpu)
     kicks[pcpu]++;
     irq_pending[pcpu] = true;
 }
+/* HV-047: vm_restart's cache maintenance; nothing to clean on the host. */
+void cpu_arch_dcache_clean(const void *p, size_t len) { (void)p; (void)len; }
 void cpu_arch_idle(void)
 {
     TEST_ASSERT(irq_masked && x86_this_percpu->idle_window);

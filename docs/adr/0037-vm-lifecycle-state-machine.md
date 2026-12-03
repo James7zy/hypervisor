@@ -154,6 +154,41 @@ HSM 的 DESTROY 在消费者锁之后再取 `mem_lock`（锁序 `consumer.lock` 
 
 验证：host-test（`ptdev_test` 的 reset / destroy 两节、`vm_lifecycle_test` 的调用次数、`hypercall_test` 的 EMPTY 槽），x86 `lifecycle.txt` 里 Service VM 绑定 GSI 21 后 reset、destroy、再 create（失败位 0x80 / 0x100 / 0x200），两个变异（destroy 不释放、reset 改成释放）都让 gate 失败。arm64 没有专门的 QEMU 场景：它的 unbind / bind 与 HV-019/ARM 的释放 / 绑定是同一对钩子。
 
+## HV-047 修订（2026-12-03）：静态 VM 由 hypervisor 重启
+
+静态 VM 没有 DM 管，guest 的 reset 以前只能让它停着（H-247）。设计见
+[HV-047 spec](../superpowers/specs/2026-12-03-hv047-static-vm-restart-design.md)。
+
+1. **哪些 VM**：`vm_config.boot_len != 0` 的静态 VM（今天是 Linux profile 的 VM1）。`[ram_pa + boot_off, + boot_len)` 是
+   loader 放启动镜像的窗口，`vm_init` 在 create 之前把它拷到 `boot_copy_pa`（不在任何 VM 的第二阶段里）。
+2. **触发**：`vm_guest_stop(GUEST_RESET)` 暂停这个 VM、把这次暂停的暂停字记进 `vm.restart`，并 kick 它的其他 pCPU 去安全点确认。lifeline 照常
+   上报，Service VM 看到的仍是一次 GUEST_RESET。关机（GUEST_OFF）不触发。暂停已由 Service VM 持有时（例如正在改第二阶段）
+   不触发，VM 照旧停着：那次暂停和之后的决定仍归 Service VM。
+   **对规则 5、规则 8 的例外**：对这类 VM，guest 停下之后的下一步由 hypervisor 决定；`vcpu_arch_reset` 在 VM 自己的 vCPU0
+   所在 pCPU 上执行，而不是 Service VM 的 pCPU。DM-003 修订里“静态 VM 仍无人处理”、HV-045/ARM 修订第 5 条的缺口，
+   对配置了启动镜像的 VM 由此关闭。
+3. **执行**：vCPU0 所在的 pCPU 在 `sched_loop` 的安全点之后调 `vm_restart`，全程持生命周期锁：destroy 的主体 → 拷回启动镜像
+   → 窗口以外清零 → `cpu_arch_dcache_clean`（guest 关着 MMU 启动）→ create 的主体 → STARTED，vCPU0 RUNNABLE 入队。
+   重启的 VM 的 vCPU 若是本 pCPU 的 `prev`，循环把它忘掉（新的 vCPU0 在硬件上什么也没有，不能被 put）。
+   不用 reset：reset 保留 vGIC 仿真状态与 MEM_REGION 改过的第二阶段，x86 的 `boot_params` 也只在 create 里生成。
+   这个 pCPU 在请求未完成时不进 WFI（别的 pCPU 的确认没有人通知它）。
+4. **Service VM 优先**：执行之前 Service VM 恢复（之后再暂停也算）、reset 或 destroy 了这个 VM，请求作废，内存不动：
+   `vm_restart` 要求暂停字仍等于请求记下的那个。Service VM（VM0）不能配置启动镜像，它的 reset 是整个系统的。
+   **io_req**：重启释放这个 VM 的所有槽位（与 reset 相同），但它绕过了 HSM 的“有消费者时拒绝 RESET/DESTROY”。消费者之后
+   送来的 `HC_IO_REQ_DONE` 找不到等待者：vCPU 不在 RUNNING（发布到阻塞之间的窗口里它总是 RUNNING）且 `io_wait.active`
+   为假时，hypervisor 释放已 COMPLETE 的槽并返回 ENODEV，HSM 丢弃这次完成，不再对 EBUSY 无限重试。
+   **启动时检查**：`vm_boot_image_ok`，窗口在 VM 自己的 RAM 里、副本不与任何静态 VM 的 RAM 重叠，否则 `vm_init` 停机。
+5. **新 arch 钩子** `cpu_arch_dcache_clean(p, len)`：ARM 按 `CTR_EL0.DminLine` 逐行 `DC CIVAC` 再 `DSB SY`；x86 缓存一致，
+   空实现。
+6. **与 HV-048 修订第 5 条**：重启走 destroy + create，直通绑定随 destroy 释放，不经过 `ptdev_reset_vm`；那一条的触发
+   条件“静态 VM 支持 reset”没有因此成立。create 只恢复配置表里的绑定（x86 `x86_vm_pt_assign`）。
+7. **已知限制**：
+   - 执行者在 EL2 关中断做完拷贝和清零（先拷回窗口，只清窗口以外），同一 pCPU 上的其他 vCPU 这段时间停顿（ARM 上
+     VM1 与 Service VM 共用 pCPU0）。其他 pCPU 上对这个 VM 的生命周期 hypercall 和 `HC_IO_REQ_DONE` 在生命周期锁上
+     同样关中断自旋这么久。
+   - 有 DM 服务这个静态 VM 时（DM-007 的 virtio），重启放掉 DM 的中断线（`dm_lines_off`），DM 只从 lifeline 知道发生了
+     reset，要自己重新 attach。gate 里重启时没有 DM 连着。
+
 ## Considered Options
 
 - **槽位 + 三状态 + 暂停字（选中）**：暂停的机制（纪元、每 pCPU 确认）已经过 HV-004 验证，把它并进一个新的

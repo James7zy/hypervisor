@@ -34,6 +34,12 @@
 #define BOARD_LINUX_DTB_IPA    0x00010000UL   /* boot_params */
 #define BOARD_LINUX2_RAM_PA    0x80000000UL
 #define BOARD_LINUX2_IMAGE_PA  0x81000000UL
+/* HV-047: VM1's staged bzImage (+64 MB) and initramfs (+128 MB, at most
+ * X86_BOOT_INITRD_MAX), kept for its reboots past its RAM, inside the
+ * 4 GB identity map (head.S) and the gate's 3 GB of low RAM (QEMU pc). */
+#define BOARD_LINUX2_BOOT_OFF     0x04000000UL
+#define BOARD_LINUX2_BOOT_LEN     0x06000000UL
+#define BOARD_LINUX2_BOOT_COPY_PA 0x90000000UL
 /* shortcut: VM1's Linux on pCPU2/3, not sharing VM0's (arm64's 2x2-on-2),
  * and the post-launched VM2 on pCPU4/5 (arm64: 2/3). Two Linux VMs on one
  * pCPU make QEMU 9.2's multi-threaded TCG lose CPU0's SVM state: any

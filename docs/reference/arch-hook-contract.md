@@ -41,6 +41,7 @@
 | `cpu_arch_now()` | `hv_timer` 的单调计数（ADR-0041 规则 1） | `common/timer/hv_timer.c` 的 `hv_timer_expire`；`sched.c` 武装时间片；x86 `common/vintr.c` 的 vLAPIC 定时器 | 本 pCPU | `CNTPCT_EL0` —— **已实现**（HV-050，`vtimer.c`） | `rdtsc`（不变 TSC；不是不变 TSC 时启动打印警告）—— **已实现**（HV-042/AMD 片 A，`lapic.c`） | 不阻断（`rdtsc`，ACRN `hv_timer`） |
 | `cpu_arch_timer_freq()` | 计数频率（Hz） | `sched.c` 武装时间片（0 = 不武装）；x86 `common/vintr.c` 的 `x86_vcpu_reset`（由 `vcpu_arch_reset` 调用）算 vLAPIC 周期下限 | 本 pCPU | `CNTFRQ_EL0` —— **已实现**（HV-050） | TSC 频率：与 LAPIC 在同一个 10 ms PIT 窗口里校准；校准失败为 0 —— **已实现**（HV-042/AMD 片 A） | 不阻断（同 AMD） |
 | `cpu_arch_timer_program(dl)` | 把本 pCPU 的物理定时器编程到截止时间（已过去的立即触发，`~0` 停止） | 只有 `hv_timer.c`（add 时队首变化、expire 结束） | 中断屏蔽、本 pCPU | 直接写 `CNTHP_CVAL/CTL`（HV-051 删掉扫描之后；被挡住 vCPU 的唤醒也是队列上的定时器） | LAPIC 一次性模式：每次写 LVT（AP 上原本屏蔽）与 TSC → LAPIC 计数换算（`lapic_tsc_to_count`，钳到 [1, 2³² − 1]）—— **已实现**（HV-042/AMD 片 A）；TSC-deadline 路径没有（TCG 不支持，等真机） | 不阻断（`IA32_TSC_DEADLINE`） |
+| `cpu_arch_dcache_clean(p, len)` | 让本 pCPU 写入 `[p, p + len)` 的数据对关着缓存的读者可见，并丢掉缓存里的副本（HV-047） | `vm_lifecycle.c` 的 `vm_restart`：清零分区、拷回启动镜像之后，guest 关着 MMU 启动 | 持该 VM 的生命周期锁；中断屏蔽 | 按 `CTR_EL0.DminLine` 逐行 `DC CIVAC`，再 `DSB SY` —— **已实现**（`arch/arm64/cpu/cpu.c`） | 缓存一致，空实现 —— **已实现**（`arch/x86/common/cpu.c`） | 同 AMD |
 
 ## VM / vCPU 钩子（`include/vm.h`）
 
