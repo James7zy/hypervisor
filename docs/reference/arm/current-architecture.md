@@ -6,6 +6,9 @@
 >
 > 下面按时间倒序的“修订”块记录各票的增量；§1–§9 的正文已在 XL-013（2026-12-03）对齐到当前代码。
 >
+> **HV-033 修订（2026-12-03）**：采用 ACRN 的 S5 规则，最后一个关机的 VM 让平台断电。`vm_guest_stop` 收到 OFF 事件时检查是否所有 VM 都已关机：没有开着的 vCPU，也没有挂着的重启请求。如果是，调用新的 arch 钩子 `cpu_arch_system_off()`，ARM 上就是通过 SMC 发 PSCI SYSTEM_OFF，QEMU 随之退出。S3（SYSTEM_SUSPEND）仍不支持。见
+> [spec](../../superpowers/specs/2026-12-03-hv033-system-power-design.md)。
+>
 > **HV-030 修订（2026-12-03）**：上面说的“EL2 拥有物理控制台和调试 shell”只对 debug 构建成立。release 构建（`qemu_virt_release_defconfig`，不设
 > `CONFIG_DEBUG_UART`）下 EL2 不碰物理 PL011：不初始化它，不开它的中断，`printk` 不输出，`dm/console.c` 和 `hv_shell.c` 不编译。
 > UART 那一页作为 VM0 的设备窗口直接映射，SPI 33 按 `vm_config_arch.pt_spi[]` 在 `vm_arch_create` 里 HW=1 直通给 VM0。
@@ -422,7 +425,7 @@ VM 取得焦点时（`vm_console`、退出 shell）先把它攒着的半行原�
 
 | 头文件 | 钩子 |
 |---|---|
-| `include/cpu.h` | `cpu_arch_init` `cpu_arch_halt` `cpu_arch_power_on` `cpu_arch_idle` `cpu_arch_kick` `cpu_arch_irq_enable` `cpu_arch_irq_disable` `cpu_arch_now` `cpu_arch_timer_freq` `cpu_arch_timer_program` |
+| `include/cpu.h` | `cpu_arch_init` `cpu_arch_halt` `cpu_arch_system_off` `cpu_arch_power_on` `cpu_arch_idle` `cpu_arch_kick` `cpu_arch_irq_enable` `cpu_arch_irq_disable` `cpu_arch_now` `cpu_arch_timer_freq` `cpu_arch_timer_program` |
 | `include/percpu.h` | `cpu_arch_this_percpu` `cpu_arch_set_this_percpu`（内联，在 `<arch/percpu.h>`） |
 | `include/spinlock.h` | `atomic_arch_fetch_inc_u32` `cpu_arch_relax`（内联，在 `<arch/spinlock.h>`） |
 | `include/vm.h` | `vm_arch_create` `vm_arch_destroy` `vcpu_arch_destroy` `vm_arch_devices_init` `vcpu_arch_reset` `vcpu_arch_load` `vcpu_arch_run` `vm_arch_virq_route` `vcpu_arch_virq_raise` `vm_arch_ptdev_bind` `vm_arch_ptdev_unbind` `vm_arch_ptdev_eoi` `vcpu_arch_put` `vcpu_arch_block` `vcpu_arch_resume` `vcpu_arch_io_complete` `vm_arch_mem_region` `vm_arch_gpa2hpa` |
