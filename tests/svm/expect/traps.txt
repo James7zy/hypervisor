@@ -3,5 +3,7 @@ SVM: launching VMID=
 SVM: TID3 MIDR forwarded (impl=0x41)
 SVM: timer woke
 SVM: TWI wfi slept and woke (B2 block)
-SVM: TWE wfe passed through
+SVM: wfe returned in place
+SVM: ID filter hides PMU
+SVM: MDSCR_EL1 is not an ID register
 SVM HVC: done (x1=0x0)
