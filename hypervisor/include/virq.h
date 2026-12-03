@@ -36,6 +36,11 @@ struct virq_table {
     struct virq_line line[VIRQ_MAX];
 };
 
+/* vcpu_arch_virq_raise flag (HV-042/ARM-b): report this delivery's guest
+ * EOI through virq_eoi. Set for software level lines only: an edge needs no
+ * resample, a passthrough line's physical link reports itself. */
+#define VIRQ_RAISE_RESAMPLE 1U
+
 void virq_init(struct vm *m);
 /* Claim `virq` for `src`; -1 if out of range or another source holds it. */
 int  virq_claim(struct vm *m, u32 virq, u8 src, bool level);

@@ -133,7 +133,8 @@ void el2_irq_handler(void)
         }
     } else if (intid == BOARD_VGIC_MAINT_IRQ) {
         /* EOI maintenance (M11 C T2, HV-042): the guest deactivated an LR
-         * that vgic_flush marked EOI because leftovers were waiting.
+         * that vgic_flush marked EOI because leftovers were waiting, or
+         * because it is a level line to resample (HV-042/ARM-b).
          * Refilling (or zeroing) the free slot removes the level
          * condition, so a full deactivate is storm-free. The live LRs are
          * cur_vcpu's in every context that can take this (masked sched

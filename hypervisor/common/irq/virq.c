@@ -31,19 +31,19 @@ int virq_claim(struct vm *m, u32 virq, u8 src, bool level)
 
 /* Raise outside virq.lock: the arch takes its own per-vCPU locks and may
  * call virq_eoi back, so the lock order is never virq -> arch -> virq. */
-static int deliver(struct vm *m, u32 virq)
+static int deliver(struct vm *m, u32 virq, u32 flags)
 {
     struct vcpu *v = vm_arch_virq_route(m, virq);
 
     if (v == NULL)
         return -1;
-    vcpu_arch_virq_raise(v, virq, 0);
+    vcpu_arch_virq_raise(v, virq, flags);
     return 0;
 }
 
 int virq_set_level(struct vm *m, u32 virq, u8 src, bool high)
 {
-    bool rise = false;
+    bool rise = false, pt;
 
     /* Routable first: an unroutable line must not be claimed below. */
     if (virq >= VIRQ_MAX || src == VIRQ_SRC_NONE ||
@@ -62,8 +62,9 @@ int virq_set_level(struct vm *m, u32 virq, u8 src, bool high)
     }
     rise = high && !l->asserted;
     l->asserted = high ? 1U : 0U;
+    pt = l->owner == VIRQ_SRC_PTDEV;
     spin_unlock(&m->virq.lock);
-    return rise ? deliver(m, virq) : 0;
+    return rise ? deliver(m, virq, pt ? 0U : VIRQ_RAISE_RESAMPLE) : 0;
 }
 
 int virq_release(struct vm *m, u32 virq, u8 src)
@@ -99,7 +100,7 @@ int virq_pulse(struct vm *m, u32 virq, u8 src)
         *l = (struct virq_line){ src, 0, 0 };
     ok = !l->level && l->owner == src;
     spin_unlock(&m->virq.lock);
-    return ok ? deliver(m, virq) : -1;
+    return ok ? deliver(m, virq, 0U) : -1;
 }
 
 void virq_eoi(struct vm *m, u32 virq)
@@ -118,5 +119,5 @@ void virq_eoi(struct vm *m, u32 virq)
     if (pt)
         ptdev_eoi(m, virq);
     else if (again)
-        (void)deliver(m, virq);
+        (void)deliver(m, virq, VIRQ_RAISE_RESAMPLE);
 }

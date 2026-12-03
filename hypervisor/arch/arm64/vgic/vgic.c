@@ -10,6 +10,7 @@
 #include "vgic_v3_mmio.h"
 #include "vgic_sgi.h"
 #include "vgic_lr.h"
+#include <virq.h>         /* HV-042/ARM-b: virq_eoi */
 #include <gic_v3.h>
 #include <arch/sysreg.h>
 #include <board.h>
@@ -133,7 +134,9 @@ bool vgic_has_pending(struct vcpu *vcpu)
  * unplaced remainder put back -- sgi_lock and spi_lock never nest, and a
  * bit set by a publisher in between simply stays pending for the next flush.
  * Only this pCPU writes its live LRs, so placement itself needs no lock.
- * Never does MMIO; safe in the maintenance and kick handlers. */
+ * Never does MMIO; safe in the maintenance and kick handlers. HV-042/ARM-b:
+ * must be called with no lock held -- completed level lines go to virq_eoi
+ * (virq.lock), whose re-delivery may kick a pCPU and nest one flush. */
 #define VGIC_FLUSH_WANT 8U   /* > the 3 LRs: beyond it, `more` keeps EOI armed */
 
 static bool spi_enabled(struct vcpu *v, u32 intid)
@@ -189,7 +192,13 @@ void vgic_flush(struct vcpu *v)
 
     u64 lr[3] = { SYSREG_READ(ICH_LR1_EL2), SYSREG_READ(ICH_LR2_EL2),
                   SYSREG_READ(ICH_LR3_EL2) };
+    /* HV-042/ARM-b: completed level lines, taken before placement reuses
+     * their slots; reported to the virq core at the end, outside locks. */
+    u64 *rs = v->owner->arch.vgicd.resample;
+    u32 done[3];
+    u32 ndone = vgic_lr_completed(lr, 3, rs, done);
     u32 placed = vgic_lr_place(lr, 3, want, n, more);
+    vgic_lr_mark_resample(lr, 3, rs);
     u32 all = n >= 32U ? ~0U : (1U << n) - 1U;
     bool hw = false;
     for (u32 i = 0; i < 3U; i++)
@@ -235,6 +244,10 @@ void vgic_flush(struct vcpu *v)
     }
     if (placed != 0U)
         sched_wake(v);   /* a blocked cur_vcpu now has a pending vIRQ */
+    /* A line still high is raised again. That may nest one flush, which
+     * finds no completion: this one already rewrote every reported slot. */
+    for (u32 i = 0; i < ndone; i++)
+        virq_eoi(v->owner, done[i]);
 }
 
 bool vgic_spi_any(struct vcpu *v)

@@ -255,8 +255,9 @@ void vcpu_arch_load(struct vcpu *v);
 struct vcpu *vm_arch_virq_route(struct vm *m, u32 virq);
 /* Make line `virq` pending in `v`'s VM -- in v's interrupt controller on
  * arm64, in the vCPUs the RTE names on x86; callable from any pCPU without
- * the virq lock (kicks a remote target's pCPU). `flags` is 0: a
- * passthrough line's physical side is known to the arch from
+ * the virq lock (kicks a remote target's pCPU). `flags`: VIRQ_RAISE_RESAMPLE
+ * asks for virq_eoi at the guest's EOI (x86 reports every level RTE's EOI
+ * anyway). A passthrough line's physical side is known to the arch from
  * vm_arch_ptdev_bind. */
 void vcpu_arch_virq_raise(struct vcpu *v, u32 virq, u32 flags);
 /* HV-019/ARM: make physical source `phys` deliver to `m`'s line `virt`
