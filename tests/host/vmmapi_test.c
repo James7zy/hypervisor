@@ -1,10 +1,13 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
 /* XL-017: paddr_guest2host bounds. Guest-controlled (gpa, len) pairs from
  * virtqueues must never resolve outside the mapped guest RAM. */
+#define _GNU_SOURCE                     /* memfd_create */
 #include <errno.h>
 #include <stdarg.h>
 #include <stdint.h>
 #include <string.h>
+#include <sys/mman.h>
+#include <unistd.h>
 #include "host_test.h"
 #include "vmmapi.h"
 #include "launch.h"
@@ -18,6 +21,7 @@ static uint8_t ram[0x4000];
 /* DM-012/AMD: the HSM, faked at the ioctl call -- what was asked for and
  * how many bytes the request had (a 1.2 HSM writes only 32). */
 static unsigned long last_cmd;
+static int destroy_rc;                          /* what VM_DESTROY answers */
 
 int ioctl(int fd, unsigned long cmd, ...)
 {
@@ -31,6 +35,10 @@ int ioctl(int fd, unsigned long cmd, ...)
     last_cmd = cmd;
     if (cmd == HV_HSM_IOCTL_IO_REQ_WAIT_V10 || cmd == HV_HSM_IOCTL_IO_REQ_WAIT)
         memset(r, 0, _IOC_SIZE(cmd));           /* a 32-byte one leaves type alone */
+    if (cmd == HV_HSM_IOCTL_VM_DESTROY && destroy_rc != 0) {
+        errno = -destroy_rc;
+        return -1;
+    }
     return 0;
 }
 
@@ -56,9 +64,42 @@ static void test_abi_fallback(void)
                 _IOC_NR(HV_HSM_IOCTL_IO_REQ_WAIT_V10) == _IOC_NR(HV_HSM_IOCTL_IO_REQ_WAIT));
 }
 
+/* HV-035: a launched VM's RAM is zeroed once the VM is destroyed, before
+ * the DM lets it go; never while the VM may still run on it, nor a static
+ * VM's peer window (launched 0). The RAM is a
+ * memfd mapped twice, so the test still sees it after launch_stop unmaps
+ * the DM's view. */
+static void test_scrub(void)
+{
+    const size_t len = 0x4000;
+
+    for (int k = 0; k < 3; k++) {
+        int fail = k == 1, keep = k != 0;       /* destroy fails / static VM */
+        int fd = memfd_create("ram", 0);
+        uint8_t *probe;
+        struct vmctx ctx = { .fd = 3, .vmid = 2, .launched = k != 2, .ram_size = len };
+        size_t dirty = 0;
+
+        TEST_ASSERT(fd >= 0 && ftruncate(fd, (off_t)len) == 0);
+        probe = mmap(NULL, len, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+        ctx.ram = mmap(NULL, len, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+        TEST_ASSERT(probe != MAP_FAILED && ctx.ram != MAP_FAILED);
+        memset(probe, 0x5A, len);
+        destroy_rc = fail ? -EBUSY : 0;
+        TEST_ASSERT(launch_stop(&ctx, 0, 0) == destroy_rc && ctx.ram == NULL);
+        for (size_t i = 0; i < len; i++)
+            dirty += probe[i] != 0;
+        TEST_ASSERT(dirty == (keep ? len : 0));  /* still in use: untouched */
+        munmap(probe, len);
+        close(fd);
+    }
+    destroy_rc = 0;
+}
+
 int main(void)
 {
     test_abi_fallback();
+    test_scrub();
     struct vmctx ctx = { .fd = -1, .vmid = 1 };
 
     /* Nothing mapped: every lookup fails. */
