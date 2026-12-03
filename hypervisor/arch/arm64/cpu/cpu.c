@@ -26,13 +26,12 @@ void cpu_arch_init(void)
     el2_mmu_enable();
 
     /*
-     * MDCR_EL2: TDE(8) traps guest debug exceptions, TPM(6)/TPMCR(5) trap
-     * guest PMU register access to EL2 (ADR-0017). No virtual debug or PMU
-     * support yet: register accesses land in handle_sysreg_trap's default
-     * (logged, read-as-zero, writes dropped); a real debug exception halts
-     * with the unexpected-exit log line.
+     * MDCR_EL2 (ADR-0017, HV-009): guest PMU and debug-register accesses
+     * trap to EL2. No virtual debug or PMU support yet: they land in
+     * handle_sysreg_trap's default (logged, read-as-zero, writes dropped),
+     * and the ID filter reports the PMU absent. Every pCPU (secondary.c).
      */
-    SYSREG_WRITE(MDCR_EL2, (1ULL << 8) | (1ULL << 6) | (1ULL << 5));
+    MDCR_EL2_INIT();
 
     /* CPTR_EL2 (M11 C T3): full defined value, never read-modify-write —
      * the reset value is architecturally UNKNOWN. 0x33FF = the E2H=0 RES1
