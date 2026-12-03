@@ -6,6 +6,7 @@
 #include <sched_q.h>
 #include <percpu.h>
 #include <spinlock.h>
+#include <printk.h>
 
 /* One queue + one lock per pCPU. Static sizing: NR_CPUS queues of
  * SCHED_Q_MAX entries each — trivial next to struct vm. */
@@ -209,6 +210,39 @@ static bool sched_pause_safe_point(u32 pcpu, struct vcpu *prev)
     return saved;
 }
 
+/* HV-047: the restarts vm_guest_stop asked of this pCPU, the boot vCPU's. */
+static bool restart_pending(u32 pcpu)
+{
+    for (u32 i = 0; i < NR_VMS; i++)
+        if (__atomic_load_n(&vm[i].restart, __ATOMIC_ACQUIRE) &&
+            vm[i].config->vcpu_pcpu[0] == pcpu)
+            return true;
+    return false;
+}
+
+/* True when prev was a vCPU of a VM it rebooted: that vCPU is new now, so
+ * the hardware holds nothing of it to save. */
+static bool restart_poll(u32 pcpu, const struct vcpu *prev)
+{
+    bool forget = false;
+
+    for (u32 i = 0; i < NR_VMS; i++) {
+        struct vm *m = &vm[i];
+        int rc;
+
+        if (!__atomic_load_n(&m->restart, __ATOMIC_ACQUIRE) ||
+            m->config->vcpu_pcpu[0] != pcpu || (rc = vm_restart(m)) == VM_LC_EBUSY)
+            continue;
+        if (rc == VM_LC_OK) {
+            sched_enqueue(&m->vcpu[0]);
+            forget |= prev != NULL && prev->owner == m;
+        }
+        printk("[hv] VM%u %s (%d)\n", (unsigned)i,
+               rc == VM_LC_OK ? "rebooted from its boot image" : "reboot dropped", rc);
+    }
+    return forget;
+}
+
 bool sched_pause_pending(u32 pcpu)
 {
     for (u32 i = 0; i < NR_VMS; i++) {
@@ -249,6 +283,8 @@ void sched_loop(u32 pcpu)
         if (sched_pause_safe_point(pcpu, prev))
             prev = NULL;
         VM_PAUSE_TEST_POINT(PAUSE_SAFE_POINT_DONE, NULL);
+        if (restart_poll(pcpu, prev))
+            prev = NULL;
         if (prev != NULL &&
             __atomic_load_n(&prev->state, __ATOMIC_ACQUIRE) == VCPU_RUNNING) {
             /* Unwind without a state change (HC_GUEST_DONE park; a timer
@@ -386,5 +422,8 @@ bool sched_queue_empty(u32 pcpu)
 /* IRQ masked, no lock held across the subsequent sleep/IRQ window. */
 bool sched_idle_may_sleep(u32 pcpu)
 {
-    return sched_queue_empty(pcpu) && !sched_pause_pending(pcpu);
+    /* A pending restart waits for other pCPUs' confirmations, which
+     * nobody signals: poll instead of sleeping. */
+    return sched_queue_empty(pcpu) && !sched_pause_pending(pcpu) &&
+           !restart_pending(pcpu);
 }

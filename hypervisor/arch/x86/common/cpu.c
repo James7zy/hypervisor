@@ -133,3 +133,10 @@ void cpu_arch_halt(void)
     for (;;)
         __asm__ volatile("cli; hlt");
 }
+
+/* Caches are coherent with every access the guest can make. */
+void cpu_arch_dcache_clean(const void *p, size_t len)
+{
+    (void)p;
+    (void)len;
+}
