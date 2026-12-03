@@ -1,0 +1,3 @@
+[svm] release: UART IMSC untouched by EL2
+[svm] release: VM0 owns the UART
+[svm] release: UART interrupt received (INTID=33)
