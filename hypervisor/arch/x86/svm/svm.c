@@ -19,6 +19,7 @@
 #include <spinlock.h>
 #include <mmio.h>
 #include <io_req.h>
+#include <trace.h>
 #include <board.h>
 #include "../common/x86.h"
 #include "../common/vlapic.h"
@@ -536,6 +537,8 @@ void vcpu_arch_run(struct vcpu *v)
 
     u64 code = V64(vb, VMCB_EXITCODE);
     u32 *ex = v->stats.exits;
+
+    trace_2l(TRACE_VM_EXIT, code, V64(vb, VMCB_RIP));
 
     switch (code) {
     case SVM_EXIT_INTR:

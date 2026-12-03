@@ -155,6 +155,20 @@ void cpu_arch_unmap_ram(void *va, size_t len)
     (void)len;
 }
 
+/* HV-032: the same identity map (see cpu_arch_map_ram's shortcut). */
+void *cpu_arch_map_ram_slot(u32 slot, uintptr_t pa, size_t len)
+{
+    if (slot >= CPU_RAM_SLOTS || len == 0U || len > CPU_RAM_SLOT_SIZE ||
+        (pa & 0xFFFU) != 0U)
+        return NULL;
+    return (void *)pa;
+}
+
+void cpu_arch_unmap_ram_slot(u32 slot)
+{
+    (void)slot;
+}
+
 /* Caches are coherent with every access the guest can make. */
 void cpu_arch_dcache_clean(const void *p, size_t len)
 {

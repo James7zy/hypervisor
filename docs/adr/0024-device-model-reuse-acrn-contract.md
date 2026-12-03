@@ -1,6 +1,10 @@
 # DM 复用策略：契约对齐 ACRN，代码后期只 vendor virtio 后端
 
 > **Status:** Accepted. **Milestone:** 跨里程碑（DM/HSM 方向）。**日期:** 2026-11-08。
+> **2026-12-03 修订（HV-032）**：sbuf 的契约按决定 1 对齐 ACRN。`struct shared_buf` 的布局、magic、flags 照抄，trace 条目（32 字节）和 log 条目
+> （80 字节、`[..us][cpu=..][sev=..][seq=..]:` 前缀）也是 ACRN 的格式，所以 ACRN DM 的 `core/sbuf.c`、`acrntrace`、`acrnlog` 的读法都适用。
+> 有两处偏离：hypercall 用寄存器传参，并且 GPA 0 表示注销、返回丢弃统计（ADR-0035 的 HV-032 修订）；
+> 另外，hypervisor 不信任头里的任何字段，每次 put 都重新校验 head 和 tail（ACRN 没有）。Service VM 侧的收集器是 HSM-011。
 
 ## 背景
 

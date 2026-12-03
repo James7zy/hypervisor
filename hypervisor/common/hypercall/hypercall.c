@@ -13,14 +13,17 @@
 #include <printk.h>
 #include <vm_config.h>
 #include <cpu.h>
+#include <sbuf.h>
+#include <trace.h>
 
 /* The ABI version this build implements. v1 is frozen (ADR-0035): within a
  * major, numbers, argument and return encodings and error codes never
  * change; a new call bumps the minor. */
 #define HC_VERSION_MAJOR 1U
-#define HC_VERSION_MINOR 4U   /* 1.1: peer RAM window (ADR-0036); 1.2: VM lifecycle (ADR-0037);
+#define HC_VERSION_MINOR 5U   /* 1.1: peer RAM window (ADR-0036); 1.2: VM lifecycle (ADR-0037);
                                  1.3: port I/O io_reqs (DM-012/AMD);
-                                 1.4: interrupt injection throttle (HV-036) */
+                                 1.4: interrupt injection throttle (HV-036);
+                                 1.5: trace and log buffers (HV-032) */
 
 /*
  * Caller classes a table entry can require. Every VM is HC_ROLE_ANY; the
@@ -546,6 +549,15 @@ static s64 hc_vm_irq_throttle(struct vm *caller, const u64 a[5], u64 *ret)
     return err;
 }
 
+#ifdef CONFIG_DEBUG_UART
+/* HV-032 (Service VM only, ACRN hcall_setup_sbuf): register, replace or
+ * drop (GPA 0) the buffer a pCPU's trace or log goes to. */
+static s64 hc_setup_sbuf(struct vm *caller, const u64 a[5], u64 *ret)
+{
+    return sbuf_setup(caller, a[0], a[1], a[2], ret) == 0 ? HC_OK : HC_EINVAL;
+}
+#endif
+
 /* XL-004: the single source of truth for physical interrupt ownership. */
 static s64 hc_irq_owner_query(struct vm *caller, const u64 a[5], u64 *ret)
 {
@@ -575,6 +587,9 @@ static const struct hypercall hypercalls[] = {
     { HC_IO_REQ_DONE, HC_ROLE_SERVICE, hc_io_req_done },
     { HC_VM_MEM_REGION, HC_ROLE_SERVICE, hc_vm_mem_region },
     { HC_VM_GPA2HPA,  HC_ROLE_SERVICE, hc_vm_gpa2hpa },
+#ifdef CONFIG_DEBUG_UART
+    { HC_SETUP_SBUF,  HC_ROLE_SERVICE, hc_setup_sbuf },   /* release: ENOSYS */
+#endif
     { HC_IRQ_OWNER_QUERY, HC_ROLE_SERVICE, hc_irq_owner_query },
     { HC_VM_IRQLINE,  HC_ROLE_SERVICE, hc_vm_irqline },
     { HC_PTDEV_ASSIGN,  HC_ROLE_SERVICE, hc_ptdev_assign },
@@ -586,6 +601,8 @@ s64 hypercall_dispatch(struct vm *caller, u32 nr, const u64 a[5], u64 *ret)
 {
     u8 caller_roles = HC_ROLE_ANY
                       | (vm_is_service(caller) ? HC_ROLE_SERVICE : 0U);
+
+    trace_2l(TRACE_VMEXIT_VMCALL, caller->id, nr);
 
     for (u32 i = 0; i < (u32)(sizeof(hypercalls) / sizeof(hypercalls[0])); i++) {
         if (hypercalls[i].id != nr)

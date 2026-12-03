@@ -12,6 +12,8 @@
 #include <vm_config.h>
 #include <percpu.h>
 #include <sched.h>
+#include <sbuf.h>
+#include <trace.h>
 #include "host_test.h"
 
 int tests_run;
@@ -194,6 +196,34 @@ void vm_arch_ptdev_unbind(struct vm *m, u32 phys, u32 virt)
     (void)m; (void)phys; (void)virt;
 }
 
+/* HV-032 (built as a debug build): the buffer registration's body is
+ * sbuf_test's; here only what dispatch adds -- role, arguments, answer --
+ * and the hypercall trace event. */
+static struct vm *sbuf_vm;
+static u64 sbuf_args[3];
+static int sbuf_rc;
+
+int sbuf_setup(struct vm *svm, u64 pcpu, u64 id, u64 gpa, u64 *prev)
+{
+    sbuf_vm = svm;
+    sbuf_args[0] = pcpu;
+    sbuf_args[1] = id;
+    sbuf_args[2] = gpa;
+    if (sbuf_rc == 0)
+        *prev = HC_SBUF_STOPPED | 7U;
+    return sbuf_rc;
+}
+
+static u32 traced_id;
+static u64 traced_e, traced_f;
+
+void trace_2l(u32 evid, u64 e, u64 f)
+{
+    traced_id = evid;
+    traced_e = e;
+    traced_f = f;
+}
+
 static void test_ids(void)
 {
     /* Shipped call numbers keep their value (E6). XL-010: the generic layer
@@ -210,6 +240,7 @@ static void test_ids(void)
     TEST_ASSERT(HC_MOD_IO == 2);
     TEST_ASSERT(HC_VM_MEM_REGION == 0x0300U);
     TEST_ASSERT(HC_VM_GPA2HPA == 0x0301U);
+    TEST_ASSERT(HC_SETUP_SBUF == 0x0302U && HC_SBUF_STOPPED == 1ULL << 32);
     TEST_ASSERT(HC_MOD_MEM == 3);
     TEST_ASSERT(HC_IRQ_OWNER_QUERY == 0x0401U);
     TEST_ASSERT(HC_VM_IRQLINE == 0x0402U);
@@ -245,7 +276,7 @@ static void test_version(void)
 
     /* Any VM, no arguments used. */
     TEST_ASSERT(hypercall_dispatch(&vm[1], HC_VERSION, (const u64[]){0, 0, 0, 0, 0}, &ret) == HC_OK);
-    TEST_ASSERT(ret == 0x00010004ULL);   /* major<<16 | minor = 1.4 (irq throttle) */
+    TEST_ASSERT(ret == 0x00010005ULL);   /* major<<16 | minor = 1.5 (trace and log buffers) */
 }
 
 static void test_io_req_page(void)
@@ -848,6 +879,35 @@ static void test_irqline(void)
 /* HV-036: only the Service VM throttles, only another VM that exists and is
  * not EMPTY, only up to one second; the interval lands in the target's virq
  * table in counter units (here a 1 MHz counter: one per microsecond). */
+static void test_setup_sbuf(void)
+{
+    const u64 a[5] = { 1ULL << 32, 1, 0x40001000ULL, 0, 0 };
+    u64 ret = 0xDEADBEEFULL;
+
+    /* Service VM only; refused before anything is looked at. */
+    sbuf_vm = NULL;
+    TEST_ASSERT(hypercall_dispatch(&vm[1], HC_SETUP_SBUF, a, &ret) == HC_EPERM);
+    TEST_ASSERT(sbuf_vm == NULL && ret == 0xDEADBEEFULL);
+    /* The arguments go through whole (sbuf_setup checks all 64 bits). */
+    sbuf_rc = 0;
+    TEST_ASSERT(hypercall_dispatch(&vm[0], HC_SETUP_SBUF, a, &ret) == HC_OK);
+    TEST_ASSERT(sbuf_vm == &vm[0] && sbuf_args[0] == 1ULL << 32 &&
+                sbuf_args[1] == 1U && sbuf_args[2] == 0x40001000ULL);
+    TEST_ASSERT(ret == (HC_SBUF_STOPPED | 7U));
+    /* Refused: EINVAL, the answer word untouched. */
+    sbuf_rc = -1;
+    ret = 0xDEADBEEFULL;
+    TEST_ASSERT(hypercall_dispatch(&vm[0], HC_SETUP_SBUF, a, &ret) == HC_EINVAL);
+    TEST_ASSERT(ret == 0xDEADBEEFULL);
+
+    /* Every call is a trace event: the caller's vmid and the number,
+     * refused and unknown ones included. */
+    TEST_ASSERT(traced_id == TRACE_VMEXIT_VMCALL && traced_e == 0U &&
+                traced_f == HC_SETUP_SBUF);
+    (void)hypercall_dispatch(&vm[1], HC_NR(7, 7), a, &ret);
+    TEST_ASSERT(traced_e == 1U && traced_f == HC_NR(7, 7));
+}
+
 static void test_irq_throttle(void)
 {
     const u64 on[]    = { 1, 500, 0, 0, 0 };
@@ -942,6 +1002,7 @@ int main(void)
     test_irqline();
     test_ptdev();
     test_irq_throttle();
+    test_setup_sbuf();
     test_version();
     test_io_req_page();
     test_io_req_done();

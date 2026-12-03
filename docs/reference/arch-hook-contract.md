@@ -7,7 +7,7 @@
 > [ADR-0032](../adr/0032-multi-arch-targets-and-selection.md)（ARM64 > AMD > Intel，编译期选择，RISC-V 不做）、
 > [ADR-0033](../adr/0033-generic-virq-core.md)（virq 核心）。
 
-通用代码只能经这 31 个钩子进入架构层；钩子全集以 x86 的链接为准：
+通用代码只能经这 35 个钩子进入架构层（HV-032 补登了 HV-038 漏登的 `cpu_arch_map_ram/unmap_ram`）；钩子全集以 x86 的链接为准：
 `hypervisor/arch/x86/common/*.c` 与 `svm/`（`X86=svm`）实现了全部钩子；HV-019/AMD 搬走最后三个之后，`stub/hooks.c` 已删除（没有弱符号默认实现，缺一个就链接失败，
 `make test-x86-stub` 把关）。声明在
 `include/cpu.h`（物理 CPU）、`include/vm.h`（VM/vCPU）与 `include/iommu.h`（DMA 隔离，HV-028/通用 起）。
@@ -42,6 +42,8 @@
 | `cpu_arch_now()` | `hv_timer` 的单调计数（ADR-0041 规则 1） | `common/timer/hv_timer.c` 的 `hv_timer_expire`；`sched.c` 武装时间片；x86 `common/vintr.c` 的 vLAPIC 定时器 | 本 pCPU | `CNTPCT_EL0` —— **已实现**（HV-050，`vtimer.c`） | `rdtsc`（不变 TSC；不是不变 TSC 时启动打印警告）—— **已实现**（HV-042/AMD 片 A，`lapic.c`） | 不阻断（`rdtsc`，ACRN `hv_timer`） |
 | `cpu_arch_timer_freq()` | 计数频率（Hz） | `sched.c` 武装时间片（0 = 不武装）；x86 `common/vintr.c` 的 `x86_vcpu_reset`（由 `vcpu_arch_reset` 调用）算 vLAPIC 周期下限 | 本 pCPU | `CNTFRQ_EL0` —— **已实现**（HV-050） | TSC 频率：与 LAPIC 在同一个 10 ms PIT 窗口里校准；校准失败为 0 —— **已实现**（HV-042/AMD 片 A） | 不阻断（同 AMD） |
 | `cpu_arch_timer_program(dl)` | 把本 pCPU 的物理定时器编程到截止时间（已过去的立即触发，`~0` 停止） | 只有 `hv_timer.c`（add 时队首变化、expire 结束） | 中断屏蔽、本 pCPU | 直接写 `CNTHP_CVAL/CTL`（HV-051 删掉扫描之后；被挡住 vCPU 的唤醒也是队列上的定时器） | LAPIC 一次性模式：每次写 LVT（AP 上原本屏蔽）与 TSC → LAPIC 计数换算（`lapic_tsc_to_count`，钳到 [1, 2³² − 1]）—— **已实现**（HV-042/AMD 片 A）；TSC-deadline 路径没有（TCG 不支持，等真机） | 不阻断（`IA32_TSC_DEADLINE`） |
+| `cpu_arch_map_ram(pa, len)` / `cpu_arch_unmap_ram(va, len)` | 为一次访问把 guest RAM `[pa, pa + len)` 映射进来，用完 unmap；NULL = 现在不能映射（HV-038） | `vm.c` 启动镜像拷贝、`vm_lifecycle.c` 的 `vm_restart`、arm64 ISV=0 取指、`debug/sbuf.c` 登记时读头 | 本 pCPU；同一 pCPU 下一次 map 之前必须先 unmap；不迁移 | 本 pCPU 的窗口 `L1[256+cpu]`，2 MB 块，RW、XN，最大 1 GB；unmap 时清表项并 `tlbi vae2is` | 恒等映射，返回 pa（`shortcut:`，NX/SMEP 加固时改成窗口） | 同 AMD |
+| `cpu_arch_map_ram_slot(slot, pa, len)` / `cpu_arch_unmap_ram_slot(slot)` | 长期映射 guest RAM `[pa, pa + len)` 到槽 `slot`，所有 pCPU 同一地址，直到 unmap；pa 页对齐、`0 < len ≤ CPU_RAM_SLOT_SIZE`（128 KB）、`slot < CPU_RAM_SLOTS`（16）且槽空闲，否则 NULL（HV-032） | 只有 `debug/sbuf.c` 的 `sbuf_setup`（`HC_SETUP_SBUF`，Service VM 的 pCPU） | 调用方持该槽的锁，unmap 时保证没有 pCPU 还在用这个槽 | 共享的 `L1[256+NR_CPUS]` → 一张 L2 → 一张 L3（16 槽 × 32 页），4 KB 页，Normal WB、RW、XN；unmap 清整槽并逐页 `tlbi vae2is` | 恒等映射，返回 pa，同 `cpu_arch_map_ram` 的 `shortcut:` —— **已实现**（`arch/x86/common/cpu.c`） | 不阻断（同 AMD；以后有 EL2 式的 host 页表时改为固定 VA 区） |
 | `cpu_arch_dcache_clean(p, len)` | 让本 pCPU 写入 `[p, p + len)` 的数据对关着缓存的读者可见，并丢掉缓存里的副本（HV-047） | `vm_lifecycle.c` 的 `vm_restart`：清零分区、拷回启动镜像之后，guest 关着 MMU 启动 | 持该 VM 的生命周期锁；中断屏蔽 | 按 `CTR_EL0.DminLine` 逐行 `DC CIVAC`，再 `DSB SY` —— **已实现**（`arch/arm64/cpu/cpu.c`） | 缓存一致，空实现 —— **已实现**（`arch/x86/common/cpu.c`） | 同 AMD |
 
 ## VM / vCPU 钩子（`include/vm.h`）
