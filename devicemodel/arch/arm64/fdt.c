@@ -25,7 +25,7 @@
 struct fdt {
     uint8_t *buf;
     size_t cap, off;
-    char strs[2048];        /* property names: ~1.7 KB with all 32 virtio slots */
+    char strs[2048];        /* property names: ~1.9 KB with all 32 virtio slots */
     size_t slen;
     int err;
 };
@@ -436,6 +436,44 @@ size_t guest_fdt_build(void *buf, size_t cap, const struct guest_dt *dt)
     }
     prop_u32(&f, "clocks", PH_CLK);
     PROP_STR(&f, "clock-names", "apb_pclk");
+    end(&f);
+
+    /* DM-012/ARM: the DM's PCI bus 0, as QEMU virt describes its own --
+     * ECAM, the 32-bit MMIO window, INTx through the GIC by the layout's
+     * swizzle (16 entries: the mask keeps slot bits 1:0 and the pin). No
+     * I/O window; no msi-parent: MSI needs a vITS. */
+    snprintf(name, sizeof(name), "pcie@%llx", (unsigned long long)GUEST_PCI_ECAM);
+    begin(&f, name);
+    PROP_STR(&f, "compatible", "pci-host-ecam-generic");
+    PROP_STR(&f, "device_type", "pci");
+    prop_u32(&f, "#address-cells", 3);
+    prop_u32(&f, "#size-cells", 2);
+    prop_u32(&f, "#interrupt-cells", 1);
+    {
+        uint64_t msz = GUEST_PCI_MMIO_END - GUEST_PCI_MMIO;
+        uint32_t bus[2] = { 0, 0 };
+        uint32_t reg[4] = { HI(GUEST_PCI_ECAM), LO(GUEST_PCI_ECAM), 0, (uint32_t)GUEST_PCI_ECAM_SIZE };
+        uint32_t rng[7] = { 0x02000000, HI(GUEST_PCI_MMIO), LO(GUEST_PCI_MMIO),    /* 32-bit memory */
+                            HI(GUEST_PCI_MMIO), LO(GUEST_PCI_MMIO), HI(msz), LO(msz) };
+        uint32_t mask[4] = { 0x1800, 0, 0, 7 };
+        _Static_assert(GUEST_PCI_SPIS == 4, "the mask's two slot bits pick the line");
+        uint8_t map[16 * 10 * 4];
+
+        for (uint32_t i = 0; i < 16; i++) {
+            uint32_t slot = i / 4, pin = i % 4;
+            uint32_t e[10] = { slot << 11, 0, 0, pin + 1, PH_GIC, 0, 0,
+                               0, GUEST_PCI_SPI + (slot + pin) % GUEST_PCI_SPIS, 4 };  /* SPI, level-high */
+
+            for (uint32_t c = 0; c < 10; c++)
+                be32_at(map + 4 * (10 * i + c), e[c]);
+        }
+        prop_cells(&f, "bus-range", bus, 2);
+        prop_cells(&f, "reg", reg, 4);
+        prop_cells(&f, "ranges", rng, 7);
+        prop_cells(&f, "interrupt-map-mask", mask, 4);
+        prop(&f, "interrupt-map", map, sizeof(map));
+    }
+    prop(&f, "dma-coherent", NULL, 0);
     end(&f);
 
     /* DM-005/ARM: the gsi -> SPI mapping lives here, in the arm64 layout. */

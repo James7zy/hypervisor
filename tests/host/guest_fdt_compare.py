@@ -8,9 +8,9 @@ usage: guest_fdt_compare.py REF.dtb DM.dtb
 
 REF is the DTS built with HV_VM=2. Every top-level node they share must
 decompile to the same text; memory and chosen are what the DM fills in
-at runtime (checked here against guest_fdt_test's inputs), the rtc is the
-DM's own device (DM-015/ARM, checked here), and hsm is the Service VM's
-alone.
+at runtime (checked here against guest_fdt_test's inputs), the rtc and
+the PCI host bridge are the DM's own devices (DM-015/ARM, DM-012/ARM,
+checked here), and hsm is the Service VM's alone.
 
 --virtio (DM-005/ARM): REF1 is the DTS built with HV_VM=1; the DM's
 virtio_mmio nodes (slots 0 and 1) must decompile to the same text as
@@ -25,7 +25,7 @@ nothing more (no ITS, no cpu-map, no PSCI 0.1 ids, the vGIC's compatible).
 import subprocess
 import sys
 
-DM_ONLY = ("memory@", "chosen", "rtc@")
+DM_ONLY = ("memory@", "chosen", "rtc@", "pcie@")
 REF_ONLY = ("hsm",)
 
 
@@ -46,6 +46,16 @@ def nodes(dtb):
         elif line.startswith("\t") and line.endswith(";"):
             root.append(line)
     return root, top
+
+
+def pci_map():
+    """QEMU virt's create_pcie_irq_map: slot s pin p -> SPI 3 + (s + p) % 4,
+    level-high, for slots 0-3 under the mask 0x1800 (the GIC's phandle 1)."""
+    cells = []
+    for slot in range(4):
+        for pin in range(4):
+            cells += [slot << 11, 0, 0, pin + 1, 1, 0, 0, 0, 3 + (slot + pin) % 4, 4]
+    return " ".join(f"{c:#04x}" if c < 0x10 else f"{c:#x}" for c in cells)
 
 
 def virtio(ref1, dm_dtb):
@@ -77,7 +87,7 @@ def host(host_dtb, dm_dtb):
     }
     errors = []
     names = ["chosen", "memory@40000000", "psci", "cpus", "timer", "pl011@9000000",
-             "rtc@9010000", "apb-clk", gic]
+             "rtc@9010000", "pcie@3f000000", "apb-clk", gic]
     if list(d) != names:
         errors.append(f"nodes: {list(d)}")
     for n in want:
@@ -124,6 +134,20 @@ def main():
                         "\t\treg = <0x00 0x9010000 0x00 0x1000>;",
                         "\t\tclocks = <0x02>;",
                         "\t\tclock-names = \"apb_pclk\";"],
+        # DM-012/ARM: QEMU virt's pcie node for bus 0 only, ECAM at
+        # 0x3f000000 (1 MB), the 32-bit MMIO window below it, no I/O
+        # window and no msi-parent (no vITS).
+        "pcie@3f000000": ["\t\tcompatible = \"pci-host-ecam-generic\";",
+                          "\t\tdevice_type = \"pci\";",
+                          "\t\t#address-cells = <0x03>;",
+                          "\t\t#size-cells = <0x02>;",
+                          "\t\t#interrupt-cells = <0x01>;",
+                          "\t\tbus-range = <0x00 0x00>;",
+                          "\t\treg = <0x00 0x3f000000 0x00 0x100000>;",
+                          "\t\tranges = <0x2000000 0x00 0x10000000 0x00 0x10000000 0x00 0x2f000000>;",
+                          "\t\tinterrupt-map-mask = <0x1800 0x00 0x00 0x07>;",
+                          f"\t\tinterrupt-map = <{pci_map()}>;",
+                          "\t\tdma-coherent;"],
     }
     for n, lines in expect.items():
         if dm.get(n) != lines:
