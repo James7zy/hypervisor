@@ -139,6 +139,21 @@ flowchart LR
 > 回调置标志，两个 arch 的定时器中断在 `hv_timer_expire` 之后用 `sched_slice_take` 消费；`cpu_arch_timer_tick_arm` 删掉。
 > 上面 HV-050 修订第 4 条的 x86 部分与 Consequences 里“由通用的时间片定时器取代”就此完成。
 
+> **Amended 2026-12-03（HV-051 片②，[H-259](https://linear.app/jamestam/issue/H-259)）：唤醒迁到队列，扫描删掉。**
+> 1. 唤醒定时器放在 `vtimer.c` 的静态数组 `wake[NR_VMS][VCPUS_PER_VM]` 里，不放进 `struct vcpu_arch`：后者的汇编偏移有钉住测试，
+>    x86 的 `lapic_timer[][]` 也是这个形状。回调由数组下标找回 vCPU，调 `sched_wake`。
+> 2. `vtimer_wake_arm` 在 `vcpu_arch_block` 保存完影子寄存器之后调用：CNTV 使能且未屏蔽时 `hv_timer_add`，否则 `hv_timer_del`
+>    （规则 5 写的是先 del 再 add；`add` 本身会先摘下，效果相同）。`cntvoff` 回绕的 ponytail 原样带过来。
+> 3. `vcpu_arch_destroy` 与 `vcpu_arch_reset` 都调 `vtimer_wake_del`（vm_destroy、vm_reset 先 destroy 每个 vCPU，create 与
+>    reset 再 reset vCPU0）。PSCI CPU_OFF / CPU_ON 和 guest 自己关机不摘：留下的定时器到期时 `sched_wake` 遇到的 vCPU 不是
+>    BLOCKED，空跑一次；重新上线的 vCPU 下次挡住时 `add` 先把它摘下。
+> 4. ARM 侧不需要 x86 那把锁：回调 `sched_wake` 只用一次从 BLOCKED 出发的比较交换改运行状态并入队，不碰 teardown 会重写的状态
+>    （x86 的回调要改 vLAPIC）。与远端 reset / destroy 竞争时，要么 `vcpus_off` 的 OFF 覆盖它，要么它失败；队列里多出的一项由取队
+>    时丢掉。中断注入的唤醒路径本来就有同样的竞争。
+> 5. 删掉 `el2_timer_rearm`、`vtimer_bg_expire`、`bg_deadline` 与 `head_dl[]`；`vm.c` 的 load / resume 不再碰 CNTHP（切换 vCPU 不改变
+>    队列）。`cpu_arch_timer_program` 成为 CNTHP 唯一的写者，片①修订第 4 条的偏离就此收拢。
+> 6. 与以前的一个差别（规则 5 已预告）：仍是当前 vCPU 的被挡住者也在队列上，CNTV 的 PPI 27 和 CNTHP 各唤醒一次，`sched_wake` 幂等。
+
 ## 分片与估计
 
 本票：ADR，约半天（已在时间盒内）。ARM 迁移：片① 约 1 天、片② 约 1 天（另开票）。AMD / Intel 的使用随各自批次。

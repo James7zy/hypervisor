@@ -40,7 +40,7 @@
 | `cpu_arch_kick(pcpu)` | 异步通知 `pcpu` 重新检查可运行工作 | `sched.c`（唤醒、暂停、远端投递）；x86 `common/vintr.c` 的 vCPU 间 IPI（目标 RUNNING 时，HV-042/AMD B2），任意 pCPU | 可持锁调用；请求写入须在通知前可见 | `dsb ish` 后发 SGI 15 | LAPIC 固定向量 IPI；x2APIC 的 ICR 写不是序列化指令，之前要 `mfence` —— **已实现**：xAPIC MMIO，向量 0xF0，ICR 两次写在关中断下完成，`lapic.c`（XL-019；x2APIC 未做） | 不阻断（同 AMD；ACRN `send_single_ipi`） |
 | `cpu_arch_now()` | `hv_timer` 的单调计数（ADR-0041 规则 1） | `common/timer/hv_timer.c` 的 `hv_timer_expire`；`sched.c` 武装时间片；x86 `common/vintr.c` 的 vLAPIC 定时器 | 本 pCPU | `CNTPCT_EL0` —— **已实现**（HV-050，`vtimer.c`） | `rdtsc`（不变 TSC；不是不变 TSC 时启动打印警告）—— **已实现**（HV-042/AMD 片 A，`lapic.c`） | 不阻断（`rdtsc`，ACRN `hv_timer`） |
 | `cpu_arch_timer_freq()` | 计数频率（Hz） | `sched.c` 武装时间片（0 = 不武装）；x86 `common/vintr.c` 的 `x86_vcpu_reset`（由 `vcpu_arch_reset` 调用）算 vLAPIC 周期下限 | 本 pCPU | `CNTFRQ_EL0` —— **已实现**（HV-050） | TSC 频率：与 LAPIC 在同一个 10 ms PIT 窗口里校准；校准失败为 0 —— **已实现**（HV-042/AMD 片 A） | 不阻断（同 AMD） |
-| `cpu_arch_timer_program(dl)` | 把本 pCPU 的物理定时器编程到截止时间（已过去的立即触发，`~0` 停止） | 只有 `hv_timer.c`（add 时队首变化、expire 结束） | 中断屏蔽、本 pCPU | 记下队首 `head_dl[me]`，`el2_timer_rearm` 写 `CNTHP = min(队首, 后台 vtimer 扫描)`（片①；片② 删扫描后直接写 CNTHP） | LAPIC 一次性模式：每次写 LVT（AP 上原本屏蔽）与 TSC → LAPIC 计数换算（`lapic_tsc_to_count`，钳到 [1, 2³² − 1]）—— **已实现**（HV-042/AMD 片 A）；TSC-deadline 路径没有（TCG 不支持，等真机） | 不阻断（`IA32_TSC_DEADLINE`） |
+| `cpu_arch_timer_program(dl)` | 把本 pCPU 的物理定时器编程到截止时间（已过去的立即触发，`~0` 停止） | 只有 `hv_timer.c`（add 时队首变化、expire 结束） | 中断屏蔽、本 pCPU | 直接写 `CNTHP_CVAL/CTL`（HV-051 删掉扫描之后；被挡住 vCPU 的唤醒也是队列上的定时器） | LAPIC 一次性模式：每次写 LVT（AP 上原本屏蔽）与 TSC → LAPIC 计数换算（`lapic_tsc_to_count`，钳到 [1, 2³² − 1]）—— **已实现**（HV-042/AMD 片 A）；TSC-deadline 路径没有（TCG 不支持，等真机） | 不阻断（`IA32_TSC_DEADLINE`） |
 
 ## VM / vCPU 钩子（`include/vm.h`）
 
