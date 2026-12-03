@@ -186,7 +186,9 @@ void vm_run(void)
      * itself on every RX interrupt and feeds bytes to the vuart model
      * (M5 slice 2).
      */
-    uart_rx_irq_enable();
+#ifdef CONFIG_DEBUG_UART
+    uart_rx_irq_enable();   /* release (HV-030): the Service VM's UART */
+#endif
 
     /*
      * M11 slice A boot flow: the hypervisor brings up EVERY physical pCPU.

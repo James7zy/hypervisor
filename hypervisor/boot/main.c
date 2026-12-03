@@ -10,7 +10,9 @@ void hypervisor_main(uintptr_t dtb_phys)
 {
     (void)dtb_phys;
 
-    uart_init(board_uart_base);
+#ifdef CONFIG_DEBUG_UART
+    uart_init(board_uart_base);     /* release (HV-030): the Service VM's */
+#endif
 
     printk("\n");
     printk("  H   H Y   Y PPPP  EEEEE RRRR  V   V IIIII SSSSS  OOO  RRRR  \n");

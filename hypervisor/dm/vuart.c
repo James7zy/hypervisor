@@ -195,7 +195,12 @@ static bool vuart_rx_irq_on(const struct vuart *u)
 /* DM-011: the console's focus -- this VM, with the EL2 shell not up. */
 static bool vuart_focused(const struct vm *m)
 {
+#ifdef CONFIG_DEBUG_UART
     return m->id == console_focus && !shell_active;
+#else
+    (void)m;
+    return false;   /* HV-030 release: no console; printk drops the line */
+#endif
 }
 
 /* Out with a background VM's line: the prefix and the line in one printk,
@@ -372,6 +377,7 @@ static int vuart_pio_handler(struct mmio_access *acc, void *ctx)
 }
 #endif
 
+#ifdef CONFIG_DEBUG_UART
 void vuart_take_focus(struct vm *m)
 {
     struct vuart *u = vuart_of(m);
@@ -383,6 +389,7 @@ void vuart_take_focus(struct vm *m)
     u->tx_len = 0;
     spin_unlock(&u->tx_lock);
 }
+#endif
 
 void vuart_reset(struct vm *m)
 {
@@ -407,9 +414,10 @@ u64 vuart_rx_dropped(const struct vm *m)
 void vuart_bus_init(void)
 {
     /* HV-042: each VM's console line is the vuart's alone (edge, as the
-     * console has always been delivered). */
+     * console has always been delivered). vuart_base 0: the VM has no vuart
+     * (HV-030 release: the Service VM drives the physical UART). */
     for (u32 i = 0; i < (u32)NR_VMS; i++)
-        if (virq_claim(&vm[i], vm[i].config->vuart_irq, VIRQ_SRC_VUART,
+        if (vm[i].config->vuart_base != 0U && virq_claim(&vm[i], vm[i].config->vuart_irq, VIRQ_SRC_VUART,
                        false) != 0)
             printk("[hv] BUG: vuart: VM%u line %u not claimable\n",
                    (unsigned)i, (unsigned)vm[i].config->vuart_irq);
@@ -419,8 +427,9 @@ void vuart_bus_init(void)
 #ifdef CONFIG_VUART_NS16550
     /* HV-053: each VM's 16550 at its configured port, on its PIO bus. */
     for (u32 i = 0; i < (u32)NR_VMS; i++)
-        r |= pio_bus_register(&vm[i], vm[i].config->vuart_base, 8ULL,
-                              vuart_pio_handler, NULL);
+        if (vm[i].config->vuart_base != 0U)
+            r |= pio_bus_register(&vm[i], vm[i].config->vuart_base, 8ULL,
+                                  vuart_pio_handler, NULL);
     if (r != 0)
         printk("[hv] vuart: bus full, registration failed\n");
     else
@@ -430,8 +439,9 @@ void vuart_bus_init(void)
     /* XL-012: each VM's PL011 at its own configured base, on its own bus
      * (the handler still resolves the VM per access). */
     for (u32 i = 0; i < (u32)NR_VMS; i++)
-        r |= mmio_bus_register(&vm[i], vm[i].config->vuart_base, 0x1000ULL,
-                               vuart_mmio_handler, NULL);
+        if (vm[i].config->vuart_base != 0U)
+            r |= mmio_bus_register(&vm[i], vm[i].config->vuart_base, 0x1000ULL,
+                                   vuart_mmio_handler, NULL);
     /* ponytail: the line names VM0's base only (every config shares
      * BOARD_UART_BASE today), and a per-VM base is not checked against the
      * fixed Stage-2 PL011 hole; both change with the first config whose

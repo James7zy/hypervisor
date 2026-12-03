@@ -18,6 +18,10 @@
 #define BOARD_VGIC_MAINT_IRQ  25U            /* GIC virtual-interface maintenance PPI */
 #define BOARD_HYP_TIMER_IRQ   26U            /* EL2 physical timer (CNTHP) PPI */
 #define BOARD_PL011_IRQ       33U            /* PL011 UART SPI (DTS interrupts=<0 1 4> → 32+1) */
+/* HV-030 release: the Service VM's own UART -- its page a Stage-2 device
+ * window, its SPI passed through (vm_config field initializers). */
+#define BOARD_RELEASE_CONSOLE .dev_win = { { BOARD_UART_BASE, 0x1000 } }, \
+                              .arch.pt_spi = { BOARD_PL011_IRQ }
 /* HSM-007/ARM: the io_req upcall the Service VM's HSM listens on (DTS
  * hsm node, interrupts=<0 64 1> → 32+64). An SPI no QEMU virt device
  * drives (UART 33, PCIe 35-38, GPIO 39, virtio-mmio 48-79). */

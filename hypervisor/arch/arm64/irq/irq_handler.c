@@ -154,6 +154,7 @@ void el2_irq_handler(void)
             sched_preempt_request();
             hv_restore();   /* noreturn: sched_loop consumes the flag */
         }
+#ifdef CONFIG_DEBUG_UART
     } else if (intid == BOARD_PL011_IRQ) {
         /*
          * PL011 RX: EL2 owns the physical UART exclusively (M5 slice 2).
@@ -168,6 +169,7 @@ void el2_irq_handler(void)
         console_rx_drain();
         gic_priority_drop(intid);
         gic_deactivate(intid);
+#endif  /* release (HV-030): SPI 33 is the Service VM's, via ptdev */
     } else if (ptdev_irq(intid)) {
         /* HV-019/ARM: a passed-through SPI, now pending on its virq line.
          * Priority-drop only: it stays Active until the guest deactivates
