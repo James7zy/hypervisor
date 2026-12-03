@@ -6,6 +6,14 @@
 >
 > 下面按时间倒序的“修订”块记录各票的增量；§1–§9 的正文已在 XL-013（2026-12-03）对齐到当前代码。
 >
+> **DM-012/ARM 修订（2026-12-03，顺带 H-282）**：DM 拉起的 VM2 有了 PCI 总线。DM 的 PCI 核心（`core/pci_core.c`、`hw/hostbridge.c`，
+> 原先只有 x86 用）接到 arm64 上：新文件 `arch/arm64/pci_ecam.c` 在 `0x3F00_0000` 注册 1 MB 的 ECAM 范围（只有 bus 0），把偏移拆成
+> bus/dev/fn/reg 交给 `emulate_pci_cfgrw`；BAR 窗口 `0x1000_0000`–`0x3F00_0000`；INTx 走 SPI 3–6（QEMU 的 swizzle）。设备树多一个
+> `pcie@3f000000`（`pci-host-ecam-generic`，`bus-range = <0 0>`，`interrupt-map`，`dma-coherent`，没有 `msi-parent`：MSI 要 vITS）。
+> 总线上只有 00:00.0 主桥。这两段 IPA 在 VM2 的 Stage-2 里不映射，访问转给 DM。gate 内核开了 `PCI`、`PCI_HOST_GENERIC`，以及 H-282 的
+> `RTC_CLASS`、`RTC_DRV_PL031`、`RTC_HCTOSYS`：VM2 用自带驱动枚举总线，并把 DM 的 PL031 绑定为 `rtc0`。见
+> [spec](../../superpowers/specs/2026-12-03-dm012-arm-ecam-pci-design.md)。
+>
 > **HV-038 修订（2026-12-03）**：EL2 Stage-1 加固。
 > - **W^X**：镜像所在的 2 MB 改为 4 KB 页。`.text` 只读可执行，`.rodata` 只读，`.data`、`.bss`、栈可读写；除 `.text` 外一律 XN，并置 `SCTLR_EL2.WXN`。
 > - **guest RAM 默认不映射**：原来的 `L1[2]/L1[3]` 恒等块撤掉了。三条访问路径（ISV=0 取指、启动镜像拷贝、`vm_restart` 重写 RAM）改走新的 arch 钩子 `cpu_arch_map_ram/unmap_ram`：每个 pCPU 在 `L1[256+cpu]` 有一个私有窗口，用完立即 unmap，并做 `tlbi vae2is`。
