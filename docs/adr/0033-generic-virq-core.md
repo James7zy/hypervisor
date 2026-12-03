@@ -112,6 +112,10 @@ sequenceDiagram
 - HV-019 阶段二的 PTDEV 用 `virq_set_level`，不再自建 SPI 队列。**实现说明（2026-12-01，HV-019/ARM）**：
   物理号没有走 `flags`——arch 在 `vm_arch_ptdev_bind` 时记下 `virt→phys`（IROUTER 改路由也要这张表），
   `vcpu_arch_virq_raise` 的 `flags` 仍为 0。
+  **实现说明（2026-12-03，HV-042/ARM-b）**：`flags` 有了第一个用途 `VIRQ_RAISE_RESAMPLE`：通用层对软件电平线带上它，
+  表示这次投递的 guest EOI 要报回 `virq_eoi`。arm64 据此按 VM 记位图、给这些 LR 置 EOI 位，并在 `vgic_flush`
+  里读回已 deactivate 的槽（arm64 没有单独的 sync 钩子，读回放在 flush 里）；x86 忽略它。见
+  [spec](../superpowers/specs/2026-12-03-hv042-arm-b-level-resample-design.md)。
 - `intid_owner` 管的是物理中断所有权，概念通用，但号段（1024 个 INTID）是 GIC 的；随 XL-010
   改成中性的物理中断号再定上限。
 - `HC_VM_INJECT_IRQ` 的参数从“SPI INTID”改为“virq 号”属于 ABI 变化，归 XL-010 冻结 v1 时处理。
