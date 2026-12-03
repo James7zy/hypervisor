@@ -6,6 +6,11 @@
 >
 > 下面按时间倒序的“修订”块记录各票的增量；§1–§9 的正文已在 XL-013（2026-12-03）对齐到当前代码。
 >
+> **HV-036 修订（2026-12-03）**：通用 virq 核心加了注入限流。Service VM 用 `HC_VM_IRQ_THROTTLE(vmid, 间隔 µs)`（ABI 1.4）给某个 VM 设一个最小投递间隔：
+> 该 VM 的 DM 线和直通线第一次投递立即进行并开一个窗口，窗口内的投递只在 `virq_table.thr_pend` 里置位，窗口结束时由当前 pCPU 的 `hv_timer`
+> 一次投出（边沿合并，电平线仍拉高才投）。vuart 和 io_req upcall 不受限。VM 的 create / reset / destroy 关掉限流。没有新的 arch 钩子，
+> HSM/DM 还没接这个调用。门禁是 `test-qemu-throttle`。见 [spec](../../superpowers/specs/2026-12-03-hv036-irq-storm-throttle-design.md)。
+>
 > **HV-028/ARM 修订（2026-12-03，ADR-0043）**：ARM 有了 DMA 隔离的后端 SMMUv3（`arch/arm64/iommu/`），但只在 `CONFIG_ARM_SMMUV3` 打开时编进去。
 > 打开后，`cpu_arch_init` 在 vtimer 之后调用 `smmuv3_init`：板级地址 `BOARD_SMMUV3_BASE` 上的 SMMU 只做 Stage 2，256 项线性流表全部 abort，event 队列由 pCPU0 的 100 Hz 定时器轮询，交给 `iommu_fault`。
 > `vm_arch_create` 按 `vm_config_arch.pt_sid[]` 调 `iommu_assign`；拿不到设备的 VM 不启动。

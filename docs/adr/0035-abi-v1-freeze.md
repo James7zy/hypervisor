@@ -74,6 +74,11 @@ SMCCC_VERSION，见 [ADR-0022 的 H-244 修订](0022-hypercall-abi-vendor-range-
 > 三处版本期望（host、SVM hcall 场景、两个 Linux gate）一起改到 1.3。
 > 细节见 [DM-012/AMD spec](../superpowers/specs/2026-12-02-dm012amd-x86-pci-conf1-design.md)。
 
+> **2026-12-03 修订（HV-036，[H-187](https://linear.app/jamestam/issue/H-187)）：ABI 1.4，注入限流。**
+> 新调用 `HC_VM_IRQ_THROTTLE`（`0x0406`，只限 Service VM），按规则 1 只加 minor。HSM 和 DM 这次不接：HSM 报告
+> min(hypervisor minor, 自己的 3) = 1.3，所以两个 Linux gate 的版本期望不变；只有 host 和 SVM hcall 场景改成 1.4。
+> 细节见 [HV-036 spec](../superpowers/specs/2026-12-03-hv036-irq-storm-throttle-design.md)。
+
 ## Considered Options
 
 - **一个版本号覆盖三块契约（选中）**：三块总是一起演进（新调用通常配一个新 ioctl），分开计数只会多出
