@@ -284,6 +284,26 @@ sequenceDiagram
     L-->>S: CREATED
 ```
 
+**HV-047 修订（2026-12-03）**：静态 VM 的 guest reset 由 hypervisor 自己完成（ADR-0037 HV-047 修订）。配置了
+`boot_len` 的 VM（今天是 VM1）在 `vm_init` 时把启动窗口（Image、DTB、initramfs，`0xC0000000` 起 80 MB）拷到
+`0xD0000000`。guest 发 PSCI SYSTEM_RESET 后，`vm_guest_stop` 请求重启并暂停它；VM1 的 vCPU0 所在的 pCPU0 在调度循环
+的安全点之后执行 `vm_restart`：
+
+```mermaid
+sequenceDiagram
+    participant G as VM1 vCPU（pCPU1）
+    participant L as vm_lifecycle（lc_lock）
+    participant P0 as pCPU0 sched_loop
+    participant P1 as pCPU1 sched_loop
+    G->>L: SYSTEM_RESET → vm_guest_stop：vCPU 全 OFF，暂停，restart = 暂停字，kick pCPU0
+    L-->>L: lifeline GUEST_RESET（Service VM 照常收到）
+    P1->>P1: 安全点：确认暂停
+    P0->>P0: 安全点：确认暂停
+    P0->>L: restart_poll → vm_restart（两个 pCPU 都已确认）
+    L->>L: destroy 主体 → 拷回启动窗口 → 窗口以外清零 → cpu_arch_dcache_clean → create 主体 → STARTED
+    P0->>P0: 入队 vCPU0，忘掉旧的 prev，vcpu_arch_load，从 Image 入口重新启动
+```
+
 ## 3. 启动时序
 
 pCPU0 是唯一的启动核；其它核由 PSCI `CPU_ON` 拉起，落在 `secondary_entry`。VM0 的 vCPU0
