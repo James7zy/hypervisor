@@ -214,6 +214,14 @@ static void test_parameters(void)
             TEST_ASSERT(build(&c, PG_POOL_PAGES) == S2_EINVAL);
             TEST_ASSERT(root[0] == 0);
         }
+        /* HV-030: a VM without a vuart has no UART trap window, so the
+         * physical UART page is an ordinary device window. */
+        c = good;
+        c.dev_win[0] = (struct vm_dev_window){ BOARD_UART_BASE, 0x1000 };
+        c.vuart_base = 0;
+        TEST_ASSERT(build(&c, PG_POOL_PAGES) == 0);
+        TEST_ASSERT(mapped(BOARD_UART_BASE) && !mapped(BOARD_UART_BASE + 0x1000));
+        TEST_ASSERT(stage2_build_check(root, &c));
         /* Two overlapping windows: rejected before any mapping too. */
         c = good;
         c.dev_win[0] = (struct vm_dev_window){ 0x0a000000, 0x2000 };
