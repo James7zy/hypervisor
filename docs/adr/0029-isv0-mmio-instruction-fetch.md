@@ -2,6 +2,8 @@
 
 > **Status:** Accepted。**Milestone:** HV-023a（2026-11-27）。修订
 > [ADR-0006](0006-mmio-trap-and-emulate-bus.md) 的 ISV=0 处置。
+> **2026-12-03（HV-038）:** 决定 5 已被取代。EL2 不再恒等映射 guest RAM，取指改为在本 pCPU 的临时窗口里读
+> （`cpu_arch_map_ram`），读完就 unmap。见 [ADR-0017](0017-el2-hardening-before-scheduler-and-passthrough-milestone.md) 的修订。
 
 ## 背景
 
