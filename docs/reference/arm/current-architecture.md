@@ -6,6 +6,13 @@
 >
 > 下面按时间倒序的“修订”块记录各票的增量；§1–§9 的正文已在 XL-013（2026-12-03）对齐到当前代码。
 >
+> **HV-032 修订（2026-12-03）**：debug 构建有了 ACRN 格式的 trace / log 缓冲区（`debug/sbuf.c`）。Service VM 在自己的 RAM 里初始化 `shared_buf`，用
+> `HC_SETUP_SBUF(pCPU, id, GPA)`（ABI 1.5，GPA 0 = 注销）给每个 pCPU 登记 trace（32 字节条目）和 log（80 字节条目）。登记时检查头和 RAM 边界，
+> 之后经新的 arch 钩子 `cpu_arch_map_ram_slot` 长期映射（`L1[256+NR_CPUS]`，4 KB 页，XN）；每次 put 重新校验 head/tail，出错就停下并计数。
+> 探针：`hypercall_dispatch`（VMCALL）、arm64 的 `handle_exit` 与 `el2_irq_handler`、x86 SVM 的退出分发。`printk` 成了 `LOG_INFO`，
+> 新的 `printk_level` 分级；级别够、且本 pCPU 登记了 log 时，消息另外进 log 缓冲区。release 构建整个编译掉（调用返回 ENOSYS）。
+> HSM/DM 还没接（HSM-011）。门禁是 `test-qemu-sbuf`。见 [spec](../../superpowers/specs/2026-12-03-hv032-sbuf-trace-log-design.md)。
+>
 > **HV-036 修订（2026-12-03）**：通用 virq 核心加了注入限流。Service VM 用 `HC_VM_IRQ_THROTTLE(vmid, 间隔 µs)`（ABI 1.4）给某个 VM 设一个最小投递间隔：
 > 该 VM 的 DM 线和直通线第一次投递立即进行并开一个窗口，窗口内的投递只在 `virq_table.thr_pend` 里置位，窗口结束时由当前 pCPU 的 `hv_timer`
 > 一次投出（边沿合并，电平线仍拉高才投）。vuart 和 io_req upcall 不受限。VM 的 create / reset / destroy 关掉限流。没有新的 arch 钩子，
