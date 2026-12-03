@@ -34,6 +34,10 @@
 /* QEMU virt's 32 virtio-mmio transports (0x200 each, 4 pages). XL-003/ARM's
  * survivor profile authorizes one page per VM. */
 #define BOARD_VIRTIO_MMIO_BASE 0x0a000000UL
+/* HV-027/ARM: QEMU virt's PL061 GPIO (no DMA), a dev_win initializer for
+ * VM1 of the svm_xvm2 profile. It shares the PL011 2 MB block with the
+ * vuart page and the io_req pages, clear of both. */
+#define BOARD_SVM2_PT_MMIO     { 0x09030000UL, 0x1000 }
 
 /* HSM-004: scratch IPA the Linux gate maps into VM1 to prove dynamic
  * Stage-2 maintenance. Outside the device region (0x00000000-0x3FFFFFFF)
