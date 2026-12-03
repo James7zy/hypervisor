@@ -156,6 +156,29 @@ initramfs 起两个真实 VM，验证 2×2-on-2 共享拓扑下 vtimer、跨 VM 
    > 模块的 vermagic 仍是 `6.12.103-hv+ SMP mod_unload aarch64`。压缩后约 7.1 MB。gate 不再需要 `mmio_peek.ko` 读 RTC 的时间（rtc0 就有），
    > 它留着做寄存器级与坏访问的检查（DM-015、DM-012/ARM）。
 
+   > **2026-12-03 修订（H-193）**：DM 加了 virtio-rnd（`hyper-dm` 变了）。内核配置加 `CONFIG_HW_RANDOM=m`、`CONFIG_HW_RANDOM_VIRTIO=m`，
+   > 并显式关掉 `olddefconfig` 默认带出的 `HW_RANDOM_ARM_SMCCC_TRNG`（hypervisor 不实现 SMCCC TRNG）。**只编模块，Image 不变，只更新第 2 行
+   > sha256**：`make modules` 不重链 vmlinux，树里也没有内建对象依赖 `HW_RANDOM*`；本配置没有 `MODVERSIONS`，vermagic 一致即可加载。
+   >
+   > ```sh
+   > cp -a ../linux-6.12.103 ../linux-6.12.103-rng && K=../linux-6.12.103-rng
+   > cp guest/linux-6.12-qemu_virt.config $K/.config
+   > make -C $K ARCH=arm64 CROSS_COMPILE=aarch64-none-linux-gnu- olddefconfig
+   > make -C $K -j"$(nproc)" ARCH=arm64 CROSS_COMPILE=aarch64-none-linux-gnu- modules
+   > modinfo -F vermagic $K/drivers/char/hw_random/virtio-rng.ko     # 6.12.103-hv+ SMP mod_unload aarch64
+   > G=build/gate && mkdir -p $G/work/ir $G/work/ir2
+   > (cd $G/work/ir && zcat /tmp/initramfs.cpio.gz | cpio -id --quiet)
+   > (cd $G/work/ir2 && zcat ../ir/vm2/initrd.cpio.gz | cpio -id --quiet)
+   > cp $K/drivers/char/hw_random/rng-core.ko $K/drivers/char/hw_random/virtio-rng.ko $G/work/ir2/
+   > (cd $G/work/ir2 && find . | sort | cpio -o -H newc --quiet | gzip -9n) > $G/work/ir/vm2/initrd.cpio.gz
+   > make dm && cp build/dm/hyper-dm $G/work/ir/hyper-dm
+   > (cd $G/work/ir && find . | sort | cpio -o -H newc --quiet | gzip -9n) > $G/initramfs.cpio.gz
+   > make test-linux LINUX_INITRD=$PWD/$G/initramfs.cpio.gz
+   > ```
+   >
+   > 单独编两个 `.ko`（`make drivers/char/hw_random/virtio-rng.ko`）不行：单目标的 modpost 不读整树的符号表，报 virtio 符号未定义。
+   > 共享源目录的 `.config` 仍是旧的；之后在共享树里编模块的票先把本配置拷进去，或以 `../linux-6.12.103-rng` 为 `make -C` 的树。
+
 3. guest DTB + hypervisor ELF：
 
    ```sh
