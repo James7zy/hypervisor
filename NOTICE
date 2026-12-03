@@ -24,6 +24,12 @@ Project ACRN
       (split-ring functions only; modified, see the file header).
       Copyright (c) 2013 Chris Torek. BSD-2-Clause; the full license text
       is kept in the file and must accompany any distributed hyper-dm binary.
+  - third_party/acrn/devicemodel/virtio_rnd.c
+      from devicemodel/hw/pci/virtio/virtio_rnd.c at 14d244b99
+      (VBS-U path; modified, see the file header).
+      Copyright (c) 2014 Nahanni Systems Inc. BSD-2-Clause; the full
+      license text is kept in the file and must accompany any distributed
+      hyper-dm binary.
 
   Ported (not vendored) ACRN files keep their original copyright headers
   and are listed with the upstream commit they were taken from:

@@ -2,6 +2,7 @@
 /* DM-001: hyper-dm -- serve one statically configured VM's io_reqs until
  * SIGINT/SIGTERM. */
 #include <errno.h>
+#include <fcntl.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -11,6 +12,7 @@
 #include "virtio_console.h"
 #include "virtio_block.h"
 #include "virtio_net.h"
+#include "virtio_rnd.h"
 #include "launch.h"
 #include "guest_layout.h"
 #ifdef GUEST_VIRTIO_BASE
@@ -58,7 +60,7 @@ static int usage(void)
 {
     fprintf(stderr, "usage: hyper-dm --vmid N [--test-dev] [--vcon] [--hold] [--launch-test]\n"
                     "       hyper-dm --vmid N --kernel IMAGE [--ramdisk FILE] [--bootargs ARGS] [--vcon]\n"
-                    "                [--vblk DISK] [--vnet TAP]\n");
+                    "                [--vblk DISK] [--vnet TAP] [--vrnd]\n");
     return 2;
 }
 
@@ -72,7 +74,7 @@ int main(int argc, char **argv)
     long vmid;
     int rc;
 
-    int test_dev = 0, vcon = 0, hold = 0, launch = 0, pci = 0, rtc = 0;
+    int test_dev = 0, vcon = 0, vrnd = 0, hold = 0, launch = 0, pci = 0, rtc = 0;
     const char *kernel = NULL, *ramdisk = NULL, *bootargs = NULL, *vblk = NULL, *vnet = NULL;
 
     if (argc < 3 || strcmp(argv[1], "--vmid") != 0)
@@ -82,6 +84,8 @@ int main(int argc, char **argv)
             test_dev = 1;
         else if (strcmp(argv[i], "--vcon") == 0 && !vcon)
             vcon = 1;
+        else if (strcmp(argv[i], "--vrnd") == 0 && !vrnd)
+            vrnd = 1;   /* DM-019: an entropy device for the VM we launch */
         else if (strcmp(argv[i], "--hold") == 0 && !hold)
             hold = 1;   /* gate hook (H-245): take one request, never answer */
         else if (strcmp(argv[i], "--launch-test") == 0 && !launch)
@@ -101,7 +105,7 @@ int main(int argc, char **argv)
     }
     /* Booting is a mode of its own: no devices, no launch test. */
     if ((kernel == NULL && (ramdisk != NULL || bootargs != NULL || vblk != NULL ||
-                            vnet != NULL)) ||
+                            vnet != NULL || vrnd)) ||
         (kernel != NULL && (launch || test_dev || hold)))
         return usage();
     errno = 0;
@@ -153,8 +157,8 @@ int main(int argc, char **argv)
     }
 #endif
     if (kernel != NULL) {
-        /* In this order: console, disk, NIC (arm64: lines 97, 98, 99 and
-         * virtio0-2; x86: PCI slots 1, 2). */
+        /* In this order: console, disk, NIC, entropy (arm64: lines 97-100
+         * and virtio0-3 when all are given; x86: PCI slots from 1). */
         struct virtio_where w;
 
 #ifdef GUEST_VIRTIO_BASE
@@ -214,7 +218,21 @@ int main(int argc, char **argv)
                 return 1;
             }
         }
-        int devices = vcon || vblk != NULL || vnet != NULL || pci || rtc;
+        if (vrnd) {
+            int fd = open("/dev/urandom", O_RDONLY | O_CLOEXEC);
+
+            rc = fd < 0 ? -errno : next_where(&ctx, &w);
+            if (rc == 0)
+                rc = virtio_rnd_init(&ctx, &w, fd);
+            if (rc != 0) {
+                fprintf(stderr, "dm: vm%ld rng: %s\n", vmid, strerror(-rc));
+                if (fd >= 0)
+                    close(fd);
+                vm_close(&ctx);
+                return 1;
+            }
+        }
+        int devices = vcon || vblk != NULL || vnet != NULL || vrnd || pci || rtc;
         rc = launch_boot(&ctx, kernel, ramdisk, bootargs, devices ? &st : NULL, &stop_requested);
         if (vcon) {
             unsigned long long tx, rx, dropped;
@@ -237,6 +255,12 @@ int main(int argc, char **argv)
 
             virtio_net_counts(&tx, &rx, &dropped);
             printf("dm: vm%ld net tx %llu rx %llu dropped %llu\n", vmid, tx, rx, dropped);
+        }
+        if (vrnd) {
+            unsigned long long bytes, refused;
+
+            virtio_rnd_counts(&bytes, &refused);
+            printf("dm: vm%ld rng bytes %llu refused %llu\n", vmid, bytes, refused);
         }
         if (devices)
             printf("dm: vm%ld stopped, io_req %llu unhandled %llu hsm %llu\n", vmid,
