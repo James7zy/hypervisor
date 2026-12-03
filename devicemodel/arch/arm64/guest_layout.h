@@ -3,7 +3,7 @@
  * device tree the DM builds for them. Every value the hypervisor also
  * defines (board.h, vm_configs[2]) is compared with it by
  * tests/host/stage2_build_test.c; the tree with guest/qemu_virt.dts by
- * tests/host/guest_fdt_compare.py. */
+ * tests/host/guest_fdt_compare.py, derived from the Service VM's DTB. */
 #ifndef DM_GUEST_LAYOUT_H
 #define DM_GUEST_LAYOUT_H
 
@@ -46,10 +46,15 @@ struct guest_dt {
      * GUEST_VIRTIO_BASE + i * GUEST_VIRTIO_STRIDE on SPI GUEST_VIRTIO_SPI + i
      * (the DM's line table, whose base is GUEST_VIRTIO_GSI). */
     uint64_t virtio_slots;
+    /* DM-014/ARM: the Service VM's own tree (/sys/firmware/fdt); psci,
+     * cpus, timer and the GIC come from it, nothing else does. */
+    const void *host;
+    size_t host_len;
 };
 
 /* Write the guest's flattened device tree into buf; its size, or 0 if
- * it does not fit (nothing usable is left in buf then). */
+ * it does not fit or the host tree is malformed or lacks a node the guest
+ * takes (nothing usable is left in buf then). */
 size_t guest_fdt_build(void *buf, size_t cap, const struct guest_dt *dt);
 
 #endif

@@ -71,6 +71,16 @@ flowchart LR
 就是槽 i），每一位出一个 `virtio_mmio@<0x0B00_0000 + i × 0x200>` 节点，`interrupts = <0 (65 + i) 1>`、`dma-coherent`，
 与 VM1 的 DTS 节点逐行相同（`guest_fdt_compare.py --virtio`）。gsi → SPI 的换算只在 arm64 的布局与 `fdt.c` 里。
 
+## DM-014/ARM 修订（2026-12-03）
+
+规则 2、3 改为：psci、cpus、timer 与 GIC 从 Service VM 自己的设备树（`/sys/firmware/fdt`）派生，其余宿主节点一律不进 guest
+（白名单）。取来的只有 PSCI 的 `compatible`、第一个 CPU 的 `compatible`、timer 的 `compatible` / `interrupts` / `always-on`、
+GIC 的节点名；PSCI 的 `method` 固定为 `hvc`（ADR-0017），vCPU 节点、GIC 的 `compatible` / `reg` / `phandle` 仍由布局生成。
+宿主树先核对：GICv3、3 格中断、GICD / GICR 等于布局，不符就不建树、VM 不启动。`fdt.c` 加一个带边界检查的只读遍历器
+（约 150 行），仍不引入 libfdt；规则 3 的 `ponytail:` 改为“要原地编辑设备树时再评估 libfdt”。不再有静态模板后备。
+`guest_fdt_compare.py` 增加 `--host`，对 QEMU 原始 `virt` 树（`tests/host/qemu_virt_host.dts`）检查派生与裁剪。见
+[DM-014/ARM spec](../superpowers/specs/2026-12-03-dm014-arm-guest-fdt-design.md)。
+
 ## 设计模式
 
 - 选用：**Builder**——`begin / prop* / end` 分步构造、最后写 `FDT_END` 与头部，`guest_fdt_build` 是唯一的 Director。

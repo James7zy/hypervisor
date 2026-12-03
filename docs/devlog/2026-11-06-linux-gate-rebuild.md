@@ -101,6 +101,12 @@ initramfs 起两个真实 VM，验证 2×2-on-2 共享拓扑下 vtimer、跨 VM 
    > **2026-12-03 修订（H-244）**：`guest/hsm/hsm.c` 改了（arm64 线上号段 `0x86`、加载前查 SMCCC 1.1 通道与 Call UID），内核没变。
    > 按上面 HSM-007/AMD 的办法只换 initramfs 根目录的 `hsm.ko`，**只更新第 2 行 sha256**。旧 `hsm.ko` 在新 hypervisor 上拒绝加载（VERSION 调用回 NOT_SUPPORTED）。
 
+   > **2026-12-03 修订（H-224）**：DM 从 Service VM 的 `/sys/firmware/fdt` 派生 VM2 的设备树，`hyper-dm` 变了，内核没变。
+   > 按上面 DM-002/AMD 的办法只换 initramfs 根目录的 `/hyper-dm`，**只更新第 2 行 sha256**。镜像先打在 worktree 的
+   > `build/gate/initramfs.cpio.gz`（`make test-linux LINUX_INITRD=$PWD/build/gate/initramfs.cpio.gz` 验证），合入后才复制到
+   > `/tmp/initramfs.cpio.gz`，避免并行的 gate 读到半途换掉的共享镜像。VM0 的内核要有 `CONFIG_OF_EARLY_FLATTREE` 与 `CONFIG_SYSFS`
+   > （`/sys/firmware/fdt` 由 `of_fdt_raw_init` 创建），本配置都有。
+
 3. guest DTB + hypervisor ELF：
 
    ```sh

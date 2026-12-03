@@ -4,6 +4,7 @@
 
 usage: guest_fdt_compare.py REF.dtb DM.dtb
        guest_fdt_compare.py --virtio REF1.dtb DM.dtb
+       guest_fdt_compare.py --host HOST.dtb DM.dtb
 
 REF is the DTS built with HV_VM=2. Every top-level node they share must
 decompile to the same text; memory and chosen are what the DM fills in
@@ -13,6 +14,12 @@ the Service VM's alone.
 --virtio (DM-005/ARM): REF1 is the DTS built with HV_VM=1; the DM's
 virtio_mmio nodes (slots 0 and 1) must decompile to the same text as
 VM1's, and be the only ones.
+
+--host (DM-014/ARM): HOST is the raw QEMU virt tree the DM derived DM.dtb
+from. Only the nodes the guest takes from a host (psci, cpus, timer, the
+GIC) and the DM's own are there; what they take is the host's -- PSCI
+compatible, timer properties, the CPU compatible, the GIC's name -- and
+nothing more (no ITS, no cpu-map, no PSCI 0.1 ids, the vGIC's compatible).
 """
 import subprocess
 import sys
@@ -50,9 +57,46 @@ def virtio(ref1, dm_dtb):
     return 0 if ok else 1
 
 
+def host(host_dtb, dm_dtb):
+    h, d = nodes(host_dtb)[1], nodes(dm_dtb)[1]
+    gic = next(n for n, l in h.items() if "\t\tinterrupt-controller;" in l)
+    cpu = h["cpus"][h["cpus"].index("\t\tcpu@0 {") + 1:]
+    compat = lambda lines: [l.strip() for l in lines if l.strip().startswith("compatible =")]
+    want = {
+        "psci": compat(h["psci"]) + ['method = "hvc";'],
+        "timer": sorted(l.strip() for l in h["timer"]),
+        "cpu": compat(cpu)[:1] * 2,
+        gic: ['compatible = "arm,gic-v3";'],
+    }
+    have = {
+        "psci": [l.strip() for l in d.get("psci", [])],
+        "timer": sorted(l.strip() for l in d.get("timer", [])),
+        "cpu": compat(d.get("cpus", [])),
+        gic: compat(d.get(gic, [])),
+    }
+    errors = []
+    names = ["chosen", "memory@40000000", "psci", "cpus", "timer", "pl011@9000000", "apb-clk", gic]
+    if list(d) != names:
+        errors.append(f"nodes: {list(d)}")
+    for n in want:
+        if want[n] != have[n]:
+            errors.append(f"{n}: {have[n]} vs the host's {want[n]}")
+    if [l for l in d.get("cpus", []) + d.get(gic, []) if l.startswith("\t\t") and
+            l.endswith("{") and not l.startswith("\t\tcpu@")] or \
+            ["\t\tcpu@0 {", "\t\tcpu@1 {"] != [l for l in d.get("cpus", []) if l.endswith("{")]:
+        errors.append(f"child nodes: {d.get('cpus')} {d.get(gic)}")
+    for e in errors:
+        print("guest_fdt_compare --host: " + e)
+    print(f"guest_fdt_compare --host {'FAIL' if errors else 'PASS'} ({len(h)} host nodes, "
+          f"{len(d)} guest nodes)")
+    return 1 if errors else 0
+
+
 def main():
     if sys.argv[1] == "--virtio":
         return virtio(sys.argv[2], sys.argv[3])
+    if sys.argv[1] == "--host":
+        return host(sys.argv[2], sys.argv[3])
     ref_root, ref = nodes(sys.argv[1])
     dm_root, dm = nodes(sys.argv[2])
     errors = []
