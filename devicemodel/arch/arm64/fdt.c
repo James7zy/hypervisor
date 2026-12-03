@@ -1,10 +1,11 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
-/* ADR-0039: a write-only flattened device tree builder (version 17) and the
- * ARM guest tree the DM gives a VM it launches -- the nodes
- * guest/qemu_virt.dts gives VM2 (HV_VM=2), with the DM's RAM in the
- * memory node.
- * ponytail: write-only; read or edit a tree (passthrough, a user DTB)
- * -> evaluate libfdt then. */
+/* ADR-0039: a flattened device tree builder (version 17) and the ARM guest
+ * tree the DM gives a VM it launches -- the nodes guest/qemu_virt.dts gives
+ * VM2 (HV_VM=2), with the DM's RAM in the memory node. DM-014/ARM: psci,
+ * cpus, timer and the GIC are taken from the Service VM's own tree, every
+ * other host node is left out; a bounds-checked reader below, no libfdt.
+ * ponytail: the reader only finds nodes and properties; editing a tree in
+ * place (passthrough nodes, a user DTB) -> evaluate libfdt then. */
 #include <stdio.h>
 #include <string.h>
 #include "guest_layout.h"
@@ -13,6 +14,7 @@
 #define FDT_BEGIN_NODE  1U
 #define FDT_END_NODE    2U
 #define FDT_PROP        3U
+#define FDT_NOP         4U
 #define FDT_END         9U
 #define FDT_HDR_SIZE    40U
 #define FDT_STRUCT_OFF  (FDT_HDR_SIZE + 16U)    /* after one empty rsvmap entry */
@@ -27,6 +29,16 @@ struct fdt {
     size_t slen;
     int err;
 };
+
+static uint32_t be32(const uint8_t *p)
+{
+    return (uint32_t)p[0] << 24 | (uint32_t)p[1] << 16 | (uint32_t)p[2] << 8 | p[3];
+}
+
+static uint64_t be64(const uint8_t *p)
+{
+    return (uint64_t)be32(p) << 32 | be32(p + 4);
+}
 
 static void be32_at(uint8_t *p, uint32_t v)
 {
@@ -113,19 +125,226 @@ static void prop_u32(struct fdt *f, const char *name, uint32_t v)
     prop_cells(f, name, &v, 1);
 }
 
+/* DM-014/ARM: the Service VM's tree, read only. Every offset stays inside
+ * the structure block and every name inside its block, so a malformed
+ * tree is refused rather than read past. */
+struct host {
+    const uint8_t *b;
+    size_t soff, send;          /* the structure block */
+    const char *str;
+    size_t slen;                /* the strings block */
+};
+
+static int host_open(struct host *h, const uint8_t *b, size_t len)
+{
+    uint32_t total, so, to, ts, ss;
+
+    if (b == NULL || len < FDT_HDR_SIZE || be32(b) != FDT_MAGIC)
+        return -1;
+    total = be32(b + 4);
+    so = be32(b + 8);
+    to = be32(b + 12);
+    ts = be32(b + 32);
+    ss = be32(b + 36);
+    if (total > len || be32(b + 20) < 17 || (so & 3U) != 0 ||
+        so > total || ss > total - so || to > total || ts > total - to)
+        return -1;
+    *h = (struct host){ .b = b, .soff = so, .send = (size_t)so + ss,
+                        .str = (const char *)b + to, .slen = ts };
+    return 0;
+}
+
+/* The token at *off (NOPs skipped), *off moved past it: a node's name, or
+ * a property's name, value and length. 0 if the tree is malformed there. */
+static uint32_t next(const struct host *h, size_t *off, const char **name,
+                     const uint8_t **val, uint32_t *len)
+{
+    size_t o = *off;
+    uint32_t t;
+
+    do {
+        if (h->send - o < 4)
+            return 0;
+        t = be32(h->b + o);
+        o += 4;
+    } while (t == FDT_NOP);
+    if (t == FDT_BEGIN_NODE) {
+        const uint8_t *z = memchr(h->b + o, 0, h->send - o);
+
+        if (z == NULL)
+            return 0;
+        *name = (const char *)h->b + o;
+        o = ((size_t)(z - h->b) + 4U) & ~(size_t)3U;
+    } else if (t == FDT_PROP) {
+        uint32_t l, no;
+
+        if (h->send - o < 8)
+            return 0;
+        l = be32(h->b + o);
+        no = be32(h->b + o + 4);
+        o += 8;
+        if (no >= h->slen || memchr(h->str + no, 0, h->slen - no) == NULL)
+            return 0;
+        *name = h->str + no;
+        *val = h->b + o;
+        *len = l;
+        o = (o + l + 3U) & ~(size_t)3U;     /* past the block: refused below */
+    } else if (t != FDT_END_NODE && t != FDT_END) {
+        return 0;
+    }
+    if (o > h->send)
+        return 0;
+    *off = o;
+    return t;
+}
+
+/* Property `want` of the node whose body starts at off, or NULL. */
+static const uint8_t *host_prop(const struct host *h, size_t off, const char *want,
+                                uint32_t *len)
+{
+    const char *name;
+    const uint8_t *val;
+
+    while (next(h, &off, &name, &val, len) == FDT_PROP)
+        if (strcmp(name, want) == 0)
+            return val;
+    return NULL;
+}
+
+/* The body of the next child of a node, from *off (first call: the node's
+ * body), and *off past that child; 0 after the last one, or if malformed. */
+static size_t host_child(const struct host *h, size_t *off, const char **name)
+{
+    const char *n;
+    const uint8_t *v;
+    uint32_t l, t;
+    size_t o = *off, body;
+
+    while ((t = next(h, &o, name, &v, &l)) == FDT_PROP)
+        ;
+    if (t != FDT_BEGIN_NODE)
+        return 0;
+    body = o;
+    for (unsigned int depth = 1; depth > 0;) {
+        t = next(h, &o, &n, &v, &l);
+        if (t == FDT_BEGIN_NODE)
+            depth++;
+        else if (t == FDT_END_NODE)
+            depth--;
+        else if (t != FDT_PROP)
+            return 0;
+    }
+    *off = o;
+    return body;
+}
+
+/* Whether string-list property `name` of a node has an entry starting
+ * with pre. */
+static int prop_has(const struct host *h, size_t node, const char *name, const char *pre)
+{
+    uint32_t len;
+    const uint8_t *v = host_prop(h, node, name, &len);
+    size_t n = strlen(pre);
+
+    for (size_t i = 0; v != NULL && i < len;) {
+        const uint8_t *z = memchr(v + i, 0, len - i);
+        size_t end = z != NULL ? (size_t)(z - v) : len;
+
+        if (end - i >= n && memcmp(v + i, pre, n) == 0)
+            return 1;
+        i = end + 1;
+    }
+    return 0;
+}
+
+/* Whether property `name` of a node is the one cell want. */
+static int prop_is(const struct host *h, size_t node, const char *name, uint32_t want)
+{
+    uint32_t len;
+    const uint8_t *v = host_prop(h, node, name, &len);
+
+    return v != NULL && len == 4 && be32(v) == want;
+}
+
+/* The bodies of the host nodes the guest takes. */
+struct from_host {
+    size_t psci, cpu, timer, gic;
+    const char *gic_name;
+};
+
+/* Find them and check they describe what the hypervisor gives a guest:
+ * reg read as two cells (the layout's), PSCI 0.2 or later, timer PPIs and
+ * a GICv3 with three interrupt cells at the layout's GICD / GICR -- the
+ * hypervisor's vGIC; a host tree that disagrees is a misconfiguration. */
+static int host_find(const struct host *h, struct from_host *n)
+{
+    const uint8_t *v;
+    const char *name;
+    uint32_t len, gic_ph;
+    size_t off = h->soff, root, c, cpus = 0;
+
+    *n = (struct from_host){ 0 };
+    if (next(h, &off, &name, &v, &len) != FDT_BEGIN_NODE)
+        return -1;
+    root = off;
+    v = host_prop(h, root, "interrupt-parent", &len);
+    if (v == NULL || len != 4 || !prop_is(h, root, "#address-cells", 2) ||
+        !prop_is(h, root, "#size-cells", 2))
+        return -1;
+    gic_ph = be32(v);
+    for (off = root; (c = host_child(h, &off, &name)) != 0;) {
+        if (prop_has(h, c, "compatible", "arm,psci-")) {
+            n->psci = c;
+        } else if (prop_has(h, c, "compatible", "arm,armv8-timer")) {
+            n->timer = c;
+        } else if (strcmp(name, "cpus") == 0) {
+            cpus = c;
+        } else if (prop_is(h, c, "phandle", gic_ph)) {
+            n->gic = c;
+            n->gic_name = name;
+        }
+    }
+    for (off = cpus; cpus != 0 && n->cpu == 0 && (c = host_child(h, &off, &name)) != 0;)
+        if (prop_has(h, c, "device_type", "cpu") && host_prop(h, c, "compatible", &len) != NULL)
+            n->cpu = c;
+    if (n->psci == 0 || n->cpu == 0 || n->timer == 0 || n->gic == 0)
+        return -1;
+    if (host_prop(h, n->timer, "interrupts", &len) == NULL)
+        return -1;
+    v = host_prop(h, n->gic, "reg", &len);
+    if (!prop_has(h, n->gic, "compatible", "arm,gic-v3") ||
+        !prop_is(h, n->gic, "#interrupt-cells", 3) ||
+        v == NULL || len < 32 || be64(v) != GUEST_GICD_BASE || be64(v + 16) != GUEST_GICR_BASE)
+        return -1;
+    return 0;
+}
+
+/* Copy one property of a host node, if it has it. */
+static void copy(struct fdt *f, const struct host *h, size_t node, const char *name)
+{
+    uint32_t len;
+    const uint8_t *v = host_prop(h, node, name, &len);
+
+    if (v != NULL)
+        prop(f, name, v, len);
+}
+
 #define HI(x) ((uint32_t)((uint64_t)(x) >> 32))
 #define LO(x) ((uint32_t)(x))
 
 size_t guest_fdt_build(void *buf, size_t cap, const struct guest_dt *dt)
 {
     struct fdt f = { .buf = buf, .cap = cap, .off = FDT_STRUCT_OFF };
+    struct host h;
+    struct from_host hn;
     char name[32];
 
     /* RAM must at least reach past the DTB's 2 MB. */
     if (cap < FDT_STRUCT_OFF || dt->ram_size > GUEST_RAM_MAX ||
         dt->ram_size < GUEST_DTB_IPA - GUEST_RAM_BASE + GUEST_DTB_MAX ||
         dt->nr_vcpus == 0 || dt->nr_vcpus > 8 || dt->initrd_end < dt->initrd_start ||
-        (GUEST_VIRTIO_SLOTS < 64 && (dt->virtio_slots >> GUEST_VIRTIO_SLOTS) != 0))
+        (GUEST_VIRTIO_SLOTS < 64 && (dt->virtio_slots >> GUEST_VIRTIO_SLOTS) != 0) ||
+        host_open(&h, dt->host, dt->host_len) != 0 || host_find(&h, &hn) != 0)
         return 0;
     memset(buf, 0, FDT_STRUCT_OFF);      /* header (filled last) + rsvmap terminator */
 
@@ -159,8 +378,10 @@ size_t guest_fdt_build(void *buf, size_t cap, const struct guest_dt *dt)
     }
     end(&f);
 
+    /* The conduit is the hypervisor's: it answers a guest's smc with
+     * NOT_SUPPORTED (ADR-0017), whatever the host's firmware uses. */
     begin(&f, "psci");
-    PROP_STR(&f, "compatible", "arm,psci-1.0\0arm,psci-0.2");
+    copy(&f, &h, hn.psci, "compatible");
     PROP_STR(&f, "method", "hvc");
     end(&f);
 
@@ -171,22 +392,20 @@ size_t guest_fdt_build(void *buf, size_t cap, const struct guest_dt *dt)
         snprintf(name, sizeof(name), "cpu@%x", i);
         begin(&f, name);
         PROP_STR(&f, "device_type", "cpu");
-        PROP_STR(&f, "compatible", "arm,cortex-a72");
+        /* ponytail: the Service VM's first CPU for every vCPU; a big.LITTLE
+         * SoC (RK3588) wants the vCPU's own pCPU -> needs its affinity. */
+        copy(&f, &h, hn.cpu, "compatible");
         prop_u32(&f, "reg", i);             /* VMPIDR_EL2 Aff0 = vCPU index */
         PROP_STR(&f, "enable-method", "psci");
         end(&f);
     }
     end(&f);
 
+    /* The PPIs are the board's: the vtimer is the physical one, injected. */
     begin(&f, "timer");
-    PROP_STR(&f, "compatible", "arm,armv8-timer");
-    {
-        /* PPIs: secure-phys 13, non-secure-phys 14, virt 11, hyp-phys 10. */
-        static const uint32_t irq[12] = { 1, 13, 0xF08, 1, 14, 0xF08,
-                                          1, 11, 0xF08, 1, 10, 0xF08 };
-        prop_cells(&f, "interrupts", irq, 12);
-    }
-    prop(&f, "always-on", NULL, 0);
+    copy(&f, &h, hn.timer, "compatible");
+    copy(&f, &h, hn.timer, "interrupts");
+    copy(&f, &h, hn.timer, "always-on");
     end(&f);
 
     snprintf(name, sizeof(name), "pl011@%llx", (unsigned long long)GUEST_UART_BASE);
@@ -228,9 +447,9 @@ size_t guest_fdt_build(void *buf, size_t cap, const struct guest_dt *dt)
     prop_u32(&f, "phandle", PH_CLK);
     end(&f);
 
-    snprintf(name, sizeof(name), "interrupt-controller@%llx",
-             (unsigned long long)GUEST_GICD_BASE);
-    begin(&f, name);
+    /* The host's GIC node at the layout's address (host_find), as the vGIC
+     * emulates it: v3, no children (ITS), one redistributor per vCPU. */
+    begin(&f, hn.gic_name);
     PROP_STR(&f, "compatible", "arm,gic-v3");
     prop_u32(&f, "#interrupt-cells", 3);
     prop_u32(&f, "#address-cells", 2);
@@ -257,16 +476,16 @@ size_t guest_fdt_build(void *buf, size_t cap, const struct guest_dt *dt)
     if (f.err)
         return 0;
 
-    uint8_t *h = buf;
-    be32_at(h + 0, FDT_MAGIC);
-    be32_at(h + 4, (uint32_t)f.off);                /* totalsize */
-    be32_at(h + 8, FDT_STRUCT_OFF);                 /* off_dt_struct */
-    be32_at(h + 12, (uint32_t)strings_off);         /* off_dt_strings */
-    be32_at(h + 16, FDT_HDR_SIZE);                  /* off_mem_rsvmap */
-    be32_at(h + 20, 17);                            /* version */
-    be32_at(h + 24, 16);                            /* last_comp_version */
-    be32_at(h + 28, 0);                             /* boot_cpuid_phys */
-    be32_at(h + 32, (uint32_t)f.slen);              /* size_dt_strings */
-    be32_at(h + 36, (uint32_t)struct_size);         /* size_dt_struct */
+    uint8_t *hdr = buf;
+    be32_at(hdr + 0, FDT_MAGIC);
+    be32_at(hdr + 4, (uint32_t)f.off);              /* totalsize */
+    be32_at(hdr + 8, FDT_STRUCT_OFF);               /* off_dt_struct */
+    be32_at(hdr + 12, (uint32_t)strings_off);       /* off_dt_strings */
+    be32_at(hdr + 16, FDT_HDR_SIZE);                /* off_mem_rsvmap */
+    be32_at(hdr + 20, 17);                          /* version */
+    be32_at(hdr + 24, 16);                          /* last_comp_version */
+    be32_at(hdr + 28, 0);                           /* boot_cpuid_phys */
+    be32_at(hdr + 32, (uint32_t)f.slen);            /* size_dt_strings */
+    be32_at(hdr + 36, (uint32_t)struct_size);       /* size_dt_struct */
     return f.off;
 }
