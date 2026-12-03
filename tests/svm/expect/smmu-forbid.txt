@@ -1,0 +1,5 @@
+LANDED
+ARRIVED
+never completed
+BUG
+not assigned

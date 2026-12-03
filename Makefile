@@ -165,7 +165,7 @@ SVM_CFLAGS := -ffreestanding -nostdlib -nostartfiles -fno-pic -fno-pie \
               -Wall -Wextra -Werror -O2 -g -Ihypervisor/include
 # Bare-metal SVM test guests: one shared runtime, one binary per case
 # (tests/svm/cases/<case>.c -> $(BUILD_DIR)/svm/svm-<case>.bin).
-SVM_CASES  := basic release sysoff sysoff_peer vtimer wfi vm1 traps psci ctxsw preempt hcall s2fault mmio_isv0 mmio_isv0_mmu mmio_isv0_hold pause_confirm pause_smp pause_timer pause_dual pause_fault ioreq mmio_fwd serror survivor lifecycle
+SVM_CASES  := basic release sysoff sysoff_peer vtimer wfi vm1 traps psci ctxsw preempt hcall s2fault mmio_isv0 mmio_isv0_mmu mmio_isv0_hold pause_confirm pause_smp pause_timer pause_dual pause_fault ioreq mmio_fwd serror survivor lifecycle smmu smmu_unassigned
 SVM_BINS   := $(SVM_CASES:%=$(BUILD_DIR)/svm/svm-%.bin)
 SVM_COMMON := tests/svm/svm_lib.c tests/svm/svm_vectors.S
 
@@ -214,6 +214,9 @@ $(BUILD_DIR)/svm/svm-%.elf: tests/svm/cases/%.c $(SVM_COMMON) tests/svm/svm_lib.
 	@mkdir -p $(dir $@)
 	$(CC) $(SVM_CFLAGS) -Wl,--no-warn-rwx-segments -T tests/svm/svm.lds \
 	      -o $@ $< $(SVM_COMMON)
+
+# HV-028/ARM: VM0's half of the smmu case is smmu.c built again.
+$(BUILD_DIR)/svm/svm-smmu_unassigned.elf: tests/svm/cases/smmu.c
 
 # FP canaries are trustworthy only if the compiler never touches v0-v31
 # (M11 C T3).
@@ -549,6 +552,13 @@ $(BUILD_DIR)/host/amdvi_test: tests/host/amdvi_test.c hypervisor/arch/x86/svm/am
 	@mkdir -p $(dir $@)
 	$(HOST_CC) $(HOST_TEST_CFLAGS) -o $@ tests/host/amdvi_test.c \
 	    hypervisor/arch/x86/svm/amdvi_tbl.c hypervisor/common/mm/pgpool.c
+
+# HV-028/ARM: SMMUv3 stream table entries, queue pointers, events, ID check.
+$(BUILD_DIR)/host/smmuv3_test: tests/host/smmuv3_test.c hypervisor/arch/arm64/iommu/smmuv3_tbl.c \
+    hypervisor/arch/arm64/iommu/smmuv3_tbl.h tests/host/host_test.h
+	@mkdir -p $(dir $@)
+	$(HOST_CC) $(HOST_TEST_CFLAGS) -o $@ tests/host/smmuv3_test.c \
+	    hypervisor/arch/arm64/iommu/smmuv3_tbl.c
 
 HOST_S2_SRCS := tests/host/s2_test.c hypervisor/arch/arm64/mmu/s2_table.c \
     hypervisor/common/mm/pgpool.c
@@ -936,7 +946,7 @@ $(BUILD_DIR)/host/vcpu_stats_test: $(HOST_VCPU_STATS_SRCS) tests/host/host_test.
 
 host-test: $(BUILD_DIR)/host/pause_confirmation_test $(BUILD_DIR)/host/hook_contract_test $(BUILD_DIR)/host/id_filter_test $(BUILD_DIR)/host/data_abort_test $(BUILD_DIR)/host/host_test $(BUILD_DIR)/host/sched_test $(BUILD_DIR)/host/vcpu_state_race_test $(BUILD_DIR)/host/hypercall_test $(BUILD_DIR)/host/s2_test $(BUILD_DIR)/host/stage2_build_linux_test $(BUILD_DIR)/host/stage2_build_svm_test $(BUILD_DIR)/host/insn_decode_test $(BUILD_DIR)/host/io_req_test $(BUILD_DIR)/host/irq_owner_test $(BUILD_DIR)/host/vcpu_stats_test $(BUILD_DIR)/host/virq_test $(BUILD_DIR)/host/ptdev_test $(BUILD_DIR)/host/iommu_test $(BUILD_DIR)/host/dm_test $(BUILD_DIR)/host/mem_test $(BUILD_DIR)/host/virtio_test $(BUILD_DIR)/host/virtio_mmio_test $(BUILD_DIR)/host/vmmapi_test $(BUILD_DIR)/host/virtio_console_test $(BUILD_DIR)/host/pgpool_test $(BUILD_DIR)/host/npt_test $(BUILD_DIR)/host/vm_memmap_test $(BUILD_DIR)/host/vm_lifecycle_test $(BUILD_DIR)/host/guest_fdt_test $(BUILD_DIR)/host/guest-ref-vm2.dtb $(BUILD_DIR)/host/irq_table_test $(BUILD_DIR)/host/acpi_test $(BUILD_DIR)/host/guest-ref-vm1.dtb $(BUILD_DIR)/host/virtio_block_test $(BUILD_DIR)/host/virtio_net_test $(BUILD_DIR)/host/vuart_test $(BUILD_DIR)/host/vuart16550_test $(BUILD_DIR)/host/instr_emul_test $(BUILD_DIR)/host/guest_fetch_test $(BUILD_DIR)/host/hv_timer_test $(BUILD_DIR)/host/lapic_conv_test $(BUILD_DIR)/host/vlapic_test $(BUILD_DIR)/host/vioapic_test $(BUILD_DIR)/host/x86_boot_test $(BUILD_DIR)/host/x86_guest_layout_test $(BUILD_DIR)/host/dm_x86_load_test \
     $(BUILD_DIR)/host/pci_core_test $(BUILD_DIR)/host/pci_conf1_test $(BUILD_DIR)/host/x86_io_fwd_test \
-    $(BUILD_DIR)/host/x86_pci_test $(BUILD_DIR)/host/x86_pci_vdev_test $(BUILD_DIR)/host/x86_ioapic_test $(BUILD_DIR)/host/amdvi_test \
+    $(BUILD_DIR)/host/x86_pci_test $(BUILD_DIR)/host/x86_pci_vdev_test $(BUILD_DIR)/host/x86_ioapic_test $(BUILD_DIR)/host/amdvi_test $(BUILD_DIR)/host/smmuv3_test \
     $(BUILD_DIR)/host/virtio_pci_test $(BUILD_DIR)/host/x86_vmexit_test
 	$(BUILD_DIR)/host/pause_confirmation_test
 	$(BUILD_DIR)/host/data_abort_test
@@ -991,6 +1001,7 @@ host-test: $(BUILD_DIR)/host/pause_confirmation_test $(BUILD_DIR)/host/hook_cont
 	$(BUILD_DIR)/host/x86_pci_vdev_test
 	$(BUILD_DIR)/host/x86_ioapic_test
 	$(BUILD_DIR)/host/amdvi_test
+	$(BUILD_DIR)/host/smmuv3_test
 	$(BUILD_DIR)/host/x86_vmexit_test
 	$(BUILD_DIR)/host/virtio_pci_test
 	$(MAKE) --no-print-directory dm-x86 DM_X86_CC=$(HOST_CC)    # needs static libc; build.sh rebuilds it
@@ -1228,6 +1239,30 @@ test-qemu-release:
 	SVM_FORBID=tests/svm/expect/release-forbid.txt \
 	sh tests/run_svm_test.sh tests/svm/expect/release.txt
 
+# HV-028/ARM: VM1 drives an edu device behind the SMMUv3: a DMA inside its
+# domain arrives, one aimed at its own backing PA is blocked and reported;
+# VM0's edu, whose StreamID nobody was given, is aborted. A second boot
+# offers an SMMU without stage 2: refused, VM1 (its device) never starts.
+# highmem-ecam=off: the ECAM below 4 GB, inside VM1's device windows.
+# dma_mask: edu cuts DMA addresses to 28 bits by default.
+SMMU_BUILD_DIR := build/test-smmu
+SMMU_QEMU_ARGS := -machine iommu=smmuv3,highmem-ecam=off \
+    -device edu,addr=2,dma_mask=0xffffffff -device edu,addr=3,dma_mask=0xffffffff
+test-qemu-smmu:
+	$(MAKE) BUILD_DIR=$(SMMU_BUILD_DIR) HV_GUEST=svm_smmu all svm
+	LINUX_IMAGE= HYPERVISOR_ELF=$(SMMU_BUILD_DIR)/hypervisor.elf \
+	SVM_BIN=$(SMMU_BUILD_DIR)/svm/svm-smmu_unassigned.bin \
+	SVM_BIN2=$(SMMU_BUILD_DIR)/svm/svm-smmu.bin \
+	QEMU_EXTRA_ARGS="$(SMMU_QEMU_ARGS)" SVM_FORBID=tests/svm/expect/smmu-forbid.txt \
+	sh tests/run_svm_test.sh tests/svm/expect/smmu.txt
+	@echo "QEMU 9.1's virt SMMUv3 has stage 1 only: refused, VM1 is not started"
+	LINUX_IMAGE= HYPERVISOR_ELF=$(SMMU_BUILD_DIR)/hypervisor.elf \
+	SVM_BIN=$(SMMU_BUILD_DIR)/svm/svm-smmu_unassigned.bin \
+	SVM_BIN2=$(SMMU_BUILD_DIR)/svm/svm-smmu.bin \
+	QEMU_EXTRA_ARGS="-machine virt-9.1 $(SMMU_QEMU_ARGS)" \
+	SVM_FORBID=tests/svm/expect/smmu-refused-forbid.txt \
+	sh tests/run_svm_test.sh tests/svm/expect/smmu-refused.txt
+
 # XL-003: independent boots, not several fatal accesses in one guest. Probe 3
 # (XL-003/ARM) reads its own device window, then the peer VM's.
 S2BOUNDS_BUILD_DIR := build/test-s2bounds
@@ -1419,7 +1454,7 @@ hsm-clean:
 	rm -f guest/hsm/*.ko guest/hsm/*.mod guest/hsm/*.mod.c \
 	      guest/hsm/.*.cmd guest/hsm/modules.order
 
-test: check-arch-boundary test-x86-stub check-offsets check-offsets-target test-qemu test-qemu-vtimer test-qemu-traps test-qemu-mmio-isv0 test-qemu-mmio-isv0-mmu test-qemu-mmio-isv0-vm1 test-qemu-psci test-qemu-dual test-qemu-shell test-qemu-vspi test-qemu-irqinj test-qemu-ctxsw test-qemu-preempt test-qemu-xvm test-qemu-xvm2 test-qemu-hcall test-qemu-ioreq test-qemu-mmio-fwd test-qemu-pause-confirm test-qemu-pause-confirm-xvm2 test-qemu-hcall-xvm2 test-qemu-lifecycle test-qemu-lifecycle-xvm2 test-qemu-pause-smp test-qemu-pause-timer test-qemu-pause-dual test-qemu-pause-fault test-qemu-s2fault test-qemu-serror test-qemu-s2bounds test-qemu-s2perm test-qemu-release test-qemu-sysoff test-qemu-wfi
+test: check-arch-boundary test-x86-stub check-offsets check-offsets-target test-qemu test-qemu-vtimer test-qemu-traps test-qemu-mmio-isv0 test-qemu-mmio-isv0-mmu test-qemu-mmio-isv0-vm1 test-qemu-psci test-qemu-dual test-qemu-shell test-qemu-vspi test-qemu-irqinj test-qemu-ctxsw test-qemu-preempt test-qemu-xvm test-qemu-xvm2 test-qemu-hcall test-qemu-ioreq test-qemu-mmio-fwd test-qemu-pause-confirm test-qemu-pause-confirm-xvm2 test-qemu-hcall-xvm2 test-qemu-lifecycle test-qemu-lifecycle-xvm2 test-qemu-pause-smp test-qemu-pause-timer test-qemu-pause-dual test-qemu-pause-fault test-qemu-s2fault test-qemu-serror test-qemu-s2bounds test-qemu-s2perm test-qemu-release test-qemu-sysoff test-qemu-wfi test-qemu-smmu
 
 # HV-048: the AMD SVM/NPT feasibility spike (spikes/svm/). Not hypervisor
 # code and not in `test`: builds a standalone program and runs it once on
