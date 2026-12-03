@@ -6,6 +6,12 @@
 >
 > 下面按时间倒序的“修订”块记录各票的增量；§1–§9 的正文已在 XL-013（2026-12-03）对齐到当前代码。
 >
+> **DM-014/ARM 修订（2026-12-03）**：DM 给 VM2 的设备树不再全靠写死：psci、cpus、timer 与 GIC 从 Service VM 的
+> `/sys/firmware/fdt` 派生（PSCI 与 CPU 的 `compatible`、timer 的 PPI、GIC 的节点名），其余宿主节点——`hsm`、宿主的
+> memory / chosen、PCIe、ITS 等——一律不进 guest。宿主 GIC 必须是 GICv3、3 格中断、位置等于 DM 布局，否则 DM 不建树。
+> `chosen`、`memory`、`pl011`、`virtio_mmio` 仍由布局生成。见
+> [spec](../../superpowers/specs/2026-12-03-dm014-arm-guest-fdt-design.md)。
+>
 > **HV-042/ARM-b 修订（2026-12-03）**：DM 驱动的软件电平线在 arm64 上真正按电平工作了。通用层对这类线带 `VIRQ_RAISE_RESAMPLE` 投递，arm64 按 VM 记一张位图，给它们的 LR 置 EOI 位；guest deactivate 会触发维护中断；之后任何一次 `vgic_flush`（维护中断、注入、kick、resume、阻塞前）取走这一位并调 `virq_eoi`，线仍高就再投。直通线（HW=1）不走这条路。见
 > [spec](../../superpowers/specs/2026-12-03-hv042-arm-b-level-resample-design.md)。
 >
@@ -498,7 +504,7 @@ flowchart LR
 | virtio-net 后端 | `devicemodel/hw/virtio_net.c` | `--vnet tap`（与 `--kernel` 一起）：Service VM 的 tap（`IFF_TAP | IFF_NO_PI`）；TX 从第 0 段裁掉 12 字节头，RX 加零头；guest 没有接收缓冲时不读 tap（事件源停用），RX notify 时再启用；无 offload、无 `MRG_RXBUF`（DM-009） |
 | 事件源表 | `devicemodel/core/dm.c` `dm_add_fd` | `dm_run` 的 `ppoll` 除 HSM fd 与 eventfd 外还等至多 4 个设备 fd（ACRN `mevent` 的最小形态，单线程） |
 | 中断线表 | `devicemodel/core/irq.c` | 每 VM 一张，段 97 起 32 条，一线一 virtio-mmio 槽；静态 VM 的固定线 `irq_reserve`，DM 拉起的 VM `irq_alloc`（DM-005） |
-| guest 布局与设备树 | `devicemodel/arch/arm64/guest_layout.h`、`fdt.c` | DM 拉起的 ARM guest 的 IPA 布局；只写的 FDT Builder，节点与 `qemu_virt.dts`（`HV_VM=2`）相同，memory 节点是 DM 给的 RAM；与 `vm_configs[2]`、`board.h`、DTS 的一致性由 host 测试守住（ADR-0039） |
+| guest 布局与设备树 | `devicemodel/arch/arm64/guest_layout.h`、`fdt.c` | DM 拉起的 ARM guest 的 IPA 布局；FDT Builder，psci / cpus / timer / GIC 从 Service VM 的 `/sys/firmware/fdt` 派生（带边界检查的只读遍历器，白名单），其余节点由布局生成，与 `qemu_virt.dts`（`HV_VM=2`）相同，memory 节点是 DM 给的 RAM；与 `vm_configs[2]`、`board.h`、DTS 的一致性由 host 测试守住（ADR-0039，DM-014/ARM） |
 | 主循环 | `devicemodel/core/dm.c`、`main.c` | 单线程取请求、分发、交还；信号停止时先服务完欠着的请求 |
 | 区间表 | `devicemodel/core/mem.c` | ACRN `register_mem`/`emulate_mem`；整段访问落在区间内才分发，否则空总线 |
 | PCI 核心 | `devicemodel/core/pci_core.c`、`hw/hostbridge.c` | ACRN `pci_core.h` 的子集：总线 0 的配置空间读写（头部只读、状态写 1 清除）、内存 BAR 的分配 / 大小探测 / 移动，按命令寄存器的解码位登记进区间表；hostbridge 0x1275:0x1275。尚未链进 `hyper-dm`，由 DM-012/AMD 接上（DM-012/通用） |
