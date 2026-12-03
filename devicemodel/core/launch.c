@@ -67,8 +67,8 @@ int launch_create(struct vmctx *ctx)
     return 0;
 }
 
-/* Pause to quiescence if it ran, destroy, hand the RAM back; rc is the
- * caller's result so far, kept unless it was 0. */
+/* Pause to quiescence if it ran, destroy, zero and hand the RAM back; rc
+ * is the caller's result so far, kept unless it was 0. */
 int launch_stop(struct vmctx *ctx, int ran, int rc)
 {
     unsigned id = ctx->vmid;
@@ -82,6 +82,10 @@ int launch_stop(struct vmctx *ctx, int ran, int rc)
         }
     }
     int drc = vm_destroy(ctx);
+    /* HV-035 (ACRN vm_unsetup_memory): the guest's data must not outlive
+     * it. Only after a destroy: until then the VM may still run on it. */
+    if (drc == 0 && ctx->launched && ctx->ram != NULL)
+        memset(ctx->ram, 0, ctx->ram_size);
     vm_unsetup_memory(ctx);
     if (drc != 0) {
         printf("dm: vm%u destroy: %s (left in place)\n", id, strerror(-drc));
