@@ -161,7 +161,7 @@ SVM_CFLAGS := -ffreestanding -nostdlib -nostartfiles -fno-pic -fno-pie \
               -Wall -Wextra -Werror -O2 -g -Ihypervisor/include
 # Bare-metal SVM test guests: one shared runtime, one binary per case
 # (tests/svm/cases/<case>.c -> $(BUILD_DIR)/svm/svm-<case>.bin).
-SVM_CASES  := basic release sysoff sysoff_peer vtimer wfi vm1 traps psci ctxsw preempt hcall s2fault mmio_isv0 mmio_isv0_mmu mmio_isv0_hold pause_confirm pause_smp pause_timer pause_dual pause_fault ioreq mmio_fwd serror survivor lifecycle
+SVM_CASES  := basic release sysoff sysoff_peer vtimer wfi vm1 traps psci ctxsw preempt hcall s2fault mmio_isv0 mmio_isv0_mmu mmio_isv0_hold pause_confirm pause_smp pause_timer pause_dual pause_fault ioreq mmio_fwd serror survivor lifecycle mmio_pt
 SVM_BINS   := $(SVM_CASES:%=$(BUILD_DIR)/svm/svm-%.bin)
 SVM_COMMON := tests/svm/svm_lib.c tests/svm/svm_vectors.S
 
@@ -173,7 +173,7 @@ HOST_CC    := cc
 	test-qemu-ctxsw test-qemu-preempt test-qemu-hcall test-qemu-ioreq test-qemu-mmio-fwd test-qemu-pause-confirm \
 	test-qemu-pause-confirm-xvm2 test-qemu-hcall-xvm2 test-qemu-lifecycle test-qemu-lifecycle-xvm2 test-qemu-pause-smp \
 	test-qemu-pause-timer test-qemu-pause-dual test-qemu-pause-fault \
-	test-qemu-s2fault test-qemu-serror test-qemu-s2bounds test-qemu-mmio-isv0 \
+	test-qemu-s2fault test-qemu-serror test-qemu-s2bounds test-qemu-mmio-pt test-qemu-mmio-isv0 \
 	test-qemu-mmio-isv0-mmu \
 	test-qemu-mmio-isv0-vm1 \
 	test-linux test-x86-stub test-x86-linux test-x86-dm test guest hsm hsm-clean
@@ -664,7 +664,7 @@ HOST_STAGE2_BUILD_FLAGS := -Ihypervisor/arch/x86/include \
 
 $(BUILD_DIR)/host/stage2_build_linux_test $(BUILD_DIR)/host/stage2_build_svm_test: \
     $(HOST_STAGE2_BUILD_SRCS) hypervisor/arch/arm64/mmu/stage2_build.h \
-    hypervisor/include/vm_config.h hypervisor/arch/arm64/mmu/s2_table.h \
+    hypervisor/include/vm_config.h hypervisor/include/io_req.h hypervisor/arch/arm64/mmu/s2_table.h \
     hypervisor/arch/arm64/board/qemu_virt/board.h tests/host/host_test.h \
     devicemodel/arch/arm64/guest_layout.h
 	@mkdir -p $(dir $@)
@@ -1245,6 +1245,18 @@ test-qemu-s2bounds:
 	    sh tests/run_svm_test.sh tests/svm/expect/s2bounds-$$probe.txt; \
 	done
 
+# HV-027/ARM: VM1 reads and writes QEMU virt's PL061, a device window of its
+# own (board.h); VM0's read of the same page is a Stage-2 fault that parks
+# VM0 (s2bounds probe 4), and VM1 still finishes on the shared pCPU0.
+test-qemu-mmio-pt:
+	$(MAKE) BUILD_DIR=$(S2BOUNDS_BUILD_DIR) HV_GUEST=svm_xvm2 all svm \
+	    $(S2BOUNDS_BUILD_DIR)/svm/svm-s2bounds-4.bin
+	LINUX_IMAGE= HYPERVISOR_ELF=$(S2BOUNDS_BUILD_DIR)/hypervisor.elf \
+	SVM_BIN=$(S2BOUNDS_BUILD_DIR)/svm/svm-s2bounds-4.bin \
+	SVM_BIN2=$(S2BOUNDS_BUILD_DIR)/svm/svm-mmio_pt.bin \
+	SVM_FORBID=tests/svm/expect/s2bounds-forbid.txt \
+	sh tests/run_svm_test.sh tests/svm/expect/mmio_pt.txt
+
 # Code outside hypervisor/arch/ may reach the architecture only via *_arch_*
 # hooks and <arch/xxx.h> (ADR-0015); zero tolerance, no allowlist.
 check-arch-boundary:
@@ -1415,7 +1427,7 @@ hsm-clean:
 	rm -f guest/hsm/*.ko guest/hsm/*.mod guest/hsm/*.mod.c \
 	      guest/hsm/.*.cmd guest/hsm/modules.order
 
-test: check-arch-boundary test-x86-stub check-offsets check-offsets-target test-qemu test-qemu-vtimer test-qemu-traps test-qemu-mmio-isv0 test-qemu-mmio-isv0-mmu test-qemu-mmio-isv0-vm1 test-qemu-psci test-qemu-dual test-qemu-shell test-qemu-vspi test-qemu-irqinj test-qemu-ctxsw test-qemu-preempt test-qemu-xvm test-qemu-xvm2 test-qemu-hcall test-qemu-ioreq test-qemu-mmio-fwd test-qemu-pause-confirm test-qemu-pause-confirm-xvm2 test-qemu-hcall-xvm2 test-qemu-lifecycle test-qemu-lifecycle-xvm2 test-qemu-pause-smp test-qemu-pause-timer test-qemu-pause-dual test-qemu-pause-fault test-qemu-s2fault test-qemu-serror test-qemu-s2bounds test-qemu-s2perm test-qemu-release test-qemu-sysoff test-qemu-wfi
+test: check-arch-boundary test-x86-stub check-offsets check-offsets-target test-qemu test-qemu-vtimer test-qemu-traps test-qemu-mmio-isv0 test-qemu-mmio-isv0-mmu test-qemu-mmio-isv0-vm1 test-qemu-psci test-qemu-dual test-qemu-shell test-qemu-vspi test-qemu-irqinj test-qemu-ctxsw test-qemu-preempt test-qemu-xvm test-qemu-xvm2 test-qemu-hcall test-qemu-ioreq test-qemu-mmio-fwd test-qemu-pause-confirm test-qemu-pause-confirm-xvm2 test-qemu-hcall-xvm2 test-qemu-lifecycle test-qemu-lifecycle-xvm2 test-qemu-pause-smp test-qemu-pause-timer test-qemu-pause-dual test-qemu-pause-fault test-qemu-s2fault test-qemu-serror test-qemu-s2bounds test-qemu-mmio-pt test-qemu-s2perm test-qemu-release test-qemu-sysoff test-qemu-wfi
 
 # HV-048: the AMD SVM/NPT feasibility spike (spikes/svm/). Not hypervisor
 # code and not in `test`: builds a standalone program and runs it once on
