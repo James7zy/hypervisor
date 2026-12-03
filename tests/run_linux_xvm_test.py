@@ -403,13 +403,42 @@ def run(log):
         assert mem is not None and 100 * 1024 <= int(mem.group(1)) <= 128 * 1024, mem
         dt2 = q.command(DT_NODES).split()
         assert dt2 == ["apb-clk", "chosen", "cpus", "interrupt-controller@8000000",
-                       "memory@40000000", "pl011@9000000", "psci", "rtc@9010000", "timer",
-                       "virtio_mmio@b000000", "virtio_mmio@b000200", "virtio_mmio@b000400"], dt2
+                       "memory@40000000", "pcie@3f000000", "pl011@9000000", "psci",
+                       "rtc@9010000", "timer", "virtio_mmio@b000000", "virtio_mmio@b000200",
+                       "virtio_mmio@b000400"], dt2
         print(f"DM-014/ARM: VM2's device tree from the Service VM's: {' '.join(dt2)}; "
               f"hsm only in VM0", flush=True)
-        # DM-015/ARM: the DM's PL031. The gate kernel has no RTC driver
-        # (CONFIG_RTC_CLASS off) and no /dev/mem, so VM2 reaches the registers
-        # through mmio_peek.ko; the AMBA bus itself read the PrimeCell IDs.
+        # DM-012/ARM: the DM's PCI bus 0 behind ECAM. VM2's stock
+        # pci-host-generic enumerated it at boot -- the host bridge alone at
+        # 00:00.0 -- and its config file reaches the DM through ECAM: raw IDs
+        # and class, INTLINE takes a byte, the IDs ignore a write.
+        cfg = "/sys/bus/pci/devices/0000:00:00.0/config"
+        pci = q.command(f"(cd /sys/bus/pci/devices && echo *) && lspci && od -An -tx1 -N16 {cfg} && "
+                        f"printf '\\132' | dd of={cfg} bs=1 seek=60 conv=notrunc 2>/dev/null && "
+                        f"dd if=/dev/zero of={cfg} bs=4 count=1 conv=notrunc 2>/dev/null && "
+                        f"od -An -tx1 -j60 -N1 {cfg} && od -An -tx1 -N4 {cfg}").split()
+        assert pci[:6] == ["0000:00:00.0", "00:00.0", "Class", "0600:", "1275:1275",
+                           "75"] and pci[6:9] == ["12", "75", "12"] and \
+            pci[14:17] == ["00", "00", "06"] and pci[19] == "00" and \
+            pci[21:] == ["5a", "75", "12", "75", "12"], pci
+        # The tree Linux got has the interrupt-map QEMU virt's swizzle gives
+        # (slot s pin p -> SPI 3 + (s + p) % 4, level-high, GIC phandle 1);
+        # nothing parses it before a device with an INTx pin binds a driver.
+        imap = q.command("hexdump -v -e '1/1 \"%02x\"' "
+                         "/proc/device-tree/pcie@3f000000/interrupt-map && echo").strip()
+        assert imap == "".join(f"{c:08x}" for s in range(4) for p in range(4) for c in
+                               (s << 11, 0, 0, p + 1, 1, 0, 0, 0, 3 + (s + p) % 4, 4)), imap
+        pmsg = [l for l in q.command("dmesg | grep -i -E 'pci|ecam'").splitlines() if l]
+        assert any("ECAM at [mem 0x3f000000-0x3f0fffff] for [bus 00]" in l for l in pmsg) and \
+            any("[1275:1275] type 00 class 0x060000" in l for l in pmsg) and \
+            not [l for l in pmsg if re.search(r"(?i)error|fail|invalid|can't|cannot|warn|"
+                                              r"reduced|conflict", l)], pmsg
+        print(f"DM-012/ARM: VM2 pci-host-generic enumerated {pci[1]} {' '.join(pci[2:5])}; "
+              f"ECAM config read/write ok (INTLINE 0x{pci[21]}, IDs read-only); "
+              f"{len(pmsg)} PCI boot lines, none an error", flush=True)
+        # DM-015/ARM: the DM's PL031. The gate kernel has no /dev/mem, so VM2
+        # reaches the registers through mmio_peek.ko; the AMBA bus itself
+        # read the PrimeCell IDs.
         def peek(args):
             out = q.command("echo 1 > /proc/sys/kernel/printk && "
                             f"insmod /mmio_peek.ko {args} && "
@@ -422,6 +451,27 @@ def run(log):
             q.focus(2)
             return now
 
+        # DM-012/ARM: config accesses the DM handles and one it does not: an
+        # empty slot's last function reads all ones inside the window; one
+        # past it (bus 1, outside bus-range) is the DM's empty bus -- one
+        # logged miss, counted below -- and the DM goes on.
+        assert peek("addr=0x3f0ff000") == [0xFFFFFFFF]
+        assert peek("addr=0x3f100000") == [0xFFFFFFFF]
+        # H-282: with RTC_CLASS and RTC_DRV_PL031 VM2 binds the DM's RTC as
+        # rtc0 and RTC_HCTOSYS set its clock from it at boot: both read the
+        # Service VM's time within 2 s.
+        rtc0 = q.command("cat /sys/class/rtc/rtc0/name && ls /dev/rtc0 && hwclock -r -u && "
+                         "dmesg | grep -E 'rtc-pl031|rtc0'").strip()
+        t0 = host_now()
+        since, vm2_now = (int(v) for v in
+                          q.command("cat /sys/class/rtc/rtc0/since_epoch; date +%s").split())
+        t1 = host_now()
+        assert rtc0.startswith("rtc-pl031 9010000.rtc") and "/dev/rtc0" in rtc0 and \
+            "registered as rtc0" in rtc0 and "setting system clock" in rtc0, rtc0
+        assert t0 - 2 <= since <= t1 + 2 and t0 - 2 <= vm2_now <= t1 + 2, (t0, since, vm2_now, t1)
+        print(f"H-282: VM2 rtc0 is rtc-pl031 9010000.rtc, since_epoch {since} and date {vm2_now} "
+              f"within Service VM [{t0}, {t1}]; hwclock: {rtc0.splitlines()[2].strip()}",
+              flush=True)
         # PeriphID0-3 as one word: rtc-pl031 matches 0x00041031 under 0x000fffff.
         amba = q.command("cat /sys/bus/amba/devices/9010000.rtc/id").strip()
         assert amba == "00141031", amba
@@ -535,12 +585,16 @@ def run(log):
         q.focus(0)
         q.command("wait $(cat /tmp/dm2.pid)", timeout=30)
         dm2 = [l for l in q.command("cat /tmp/dm2.log").splitlines() if l.startswith("dm: ")]
+        # DM-012/ARM: the one miss is the bus-1 read above, nothing else.
+        miss = [l for l in dm2 if " unhandled " in l and not l.startswith("dm: vm2 stopped")]
+        assert miss == ["dm: vm2 unhandled read 0x3f100000 size 4"], dm2
+        dm2 = [l for l in dm2 if l not in miss]
         ok = len(dm2) == 10
         con2 = re.fullmatch(r"dm: vm2 hvc0 tx (\d+) rx (\d+)", dm2[6]) if ok else None
         vda2 = re.fullmatch(r"dm: vm2 vda reads (\d+) writes (\d+) flushes (\d+) errors 0",
                             dm2[7]) if ok else None
         net2 = re.fullmatch(r"dm: vm2 net tx (\d+) rx (\d+) dropped (\d+)", dm2[8]) if ok else None
-        st2 = re.fullmatch(r"dm: vm2 stopped, io_req (\d+) unhandled 0 hsm (\d+)",
+        st2 = re.fullmatch(r"dm: vm2 stopped, io_req (\d+) unhandled 1 hsm (\d+)",
                            dm2[9]) if ok else None
         # fsync on ext2 reaches the disk as a FLUSH request.
         # Six pings each way, at least: frames both ways through the DM.
