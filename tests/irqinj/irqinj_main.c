@@ -19,15 +19,15 @@ typedef unsigned long u64;
 #define PSCI_CPU_ON_64 0xC4000003UL
 #define PT_VIRT      45U   /* HV-019/ARM: VM1's line for the passed-through SPI */
 #define PT_PHYS      100U  /* an unwired physical SPI on QEMU virt */
-#define SVM_PTDEV_HVC 0x8700FFFDUL
+#define SVM_PTDEV_HVC 0x8600FFFDUL
 #define SELF_SGI 1U
-/* arm64 wire ids = 0x87000000 | call number (ADR-0034). */
-#define HC_VM_INJECT_IRQ_RETIRED 0x87000400UL
-#define HC_IRQ_OWNER_QUERY 0x87000401UL
-#define HC_VM_IRQLINE      0x87000402UL
+/* arm64 wire ids = 0x86000000 | call number (ADR-0034). */
+#define HC_VM_INJECT_IRQ_RETIRED 0x86000400UL
+#define HC_IRQ_OWNER_QUERY 0x86000401UL
+#define HC_VM_IRQLINE      0x86000402UL
 #define HC_IRQLINE_PULSE   2UL
-#define HC_PTDEV_ASSIGN    0x87000404UL   /* HSM-006 */
-#define HC_PTDEV_RELEASE   0x87000405UL
+#define HC_PTDEV_ASSIGN    0x86000404UL   /* HSM-006 */
+#define HC_PTDEV_RELEASE   0x86000405UL
 
 #define READ(reg) ({ u64 v; __asm__ volatile("mrs %0, " #reg : "=r"(v)); v; })
 #define WRITE(reg, v) __asm__ volatile("msr " #reg ", %0" :: "r"((u64)(v)) : "memory")

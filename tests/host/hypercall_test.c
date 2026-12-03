@@ -185,7 +185,7 @@ void vm_arch_ptdev_unbind(struct vm *m, u32 phys, u32 virt)
 static void test_ids(void)
 {
     /* Shipped call numbers keep their value (E6). XL-010: the generic layer
-     * sees only the number; arm64 puts it on the wire as 0x87000000 | nr. */
+     * sees only the number; arm64 puts it on the wire as 0x86000000 | nr. */
     TEST_ASSERT(HC_GUEST_DONE == 0x0001U);
     TEST_ASSERT(HC_VERSION == 0x0000U);
     TEST_ASSERT(HC_VM_QUERY == 0x0100U);

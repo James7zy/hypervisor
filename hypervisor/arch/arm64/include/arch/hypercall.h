@@ -8,10 +8,25 @@
  * only this port answers. */
 #include <hypercall.h>
 
-/* XL-010 (ADR-0034): an HVC in the SMCCC vendor-specific range carries the
- * call number in its low 16 bits (wire values unchanged since HV-005). */
-#define HVC_VENDOR_BASE 0x87000000U
+/* ADR-0034, H-244: an HVC in the SMCCC Vendor Specific Hypervisor Service
+ * range (fast, SMC32, owner 6) carries the call number in its low 16 bits.
+ * Owner 7 (0x87, the HV-005 .. XL-005 wire) is no longer ours: NOT_SUPPORTED. */
+#define HVC_VENDOR_BASE 0x86000000U
 #define HVC_VENDOR_MASK 0xFFFF0000U
+
+/* General Service Query "Call UID" of that range (DEN 0028, 0xFF01): guests
+ * identify this hypervisor by w0..w3, the UUID a4d543c5-cc61-4cd5-876c-
+ * 3f8376988e3b in KVM's packing (byte 0 in w0 bits 7:0). guest/hsm/hsm.c
+ * holds the same four words. */
+#define SMCCC_VENDOR_HYP_CALL_UID 0x8600FF01U
+/* 0xFF00-0xFFFF of every range are SMCCC General Service Queries, never
+ * hypercalls: module 0xFF of HC_NR is reserved (only test hooks use it). */
+#define SMCCC_VENDOR_HYP_QUERY_MASK 0xFFFFFF00U
+#define SMCCC_VENDOR_HYP_QUERIES    0x8600FF00U
+#define HYPER_UID_W0 0xc543d5a4U
+#define HYPER_UID_W1 0xd54c61ccU
+#define HYPER_UID_W2 0x833f6c87U
+#define HYPER_UID_W3 0x3b8e9876U
 
 #define SMCCC_NOT_SUPPORTED  (~0ULL)
 

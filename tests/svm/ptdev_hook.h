@@ -14,7 +14,7 @@
  */
 #include <board.h>
 
-#define SVM_PTDEV_HVC 0x8700FFFDU
+#define SVM_PTDEV_HVC 0x8600FFFDU
 
 static inline void svm_ptdev_hook(struct arch_regs *regs)
 {

@@ -66,8 +66,20 @@ static void handle_hvc(struct arch_regs *regs)
         return;
     }
 
+    if ((func_id & SMCCC_VENDOR_HYP_QUERY_MASK) == SMCCC_VENDOR_HYP_QUERIES) {
+        if (func_id != SMCCC_VENDOR_HYP_CALL_UID) {
+            regs->x[0] = SMCCC_NOT_SUPPORTED;   /* Call Count, Revision, ... */
+            return;
+        }
+        regs->x[0] = HYPER_UID_W0;
+        regs->x[1] = HYPER_UID_W1;
+        regs->x[2] = HYPER_UID_W2;
+        regs->x[3] = HYPER_UID_W3;
+        return;
+    }
+
     /*
-     * Vendor range (0x8700xxxx): the HV-005 hypercall ABI, call number in
+     * Vendor hypervisor range (0x8600xxxx): the hypercall ABI, call number in
      * the low 16 bits (ADR-0034). The caller is current_vcpu()->owner and
      * nothing in x1..x5 names it (E2: a guest must not be able to claim
      * another's identity). HC_GUEST_DONE stays here, not in the generic

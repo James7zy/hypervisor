@@ -13,7 +13,7 @@
  */
 #include "../svm_lib.h"
 
-#define SVM_SERROR_HVC 0x8700FFFEUL
+#define SVM_SERROR_HVC 0x8600FFFEUL
 
 /* Let the secondaries' online lines finish (see s2fault.c). */
 static void settle(void)
