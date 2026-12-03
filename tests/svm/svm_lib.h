@@ -16,8 +16,8 @@
 #include <hypercall.h>
 
 /* XL-010 (ADR-0034): <hypercall.h> holds bare call numbers; an arm64 guest
- * puts one on the wire as an SMCCC vendor HVC, 0x87000000 | number. */
-#define SVM_HC(nr) (0x87000000UL | (unsigned long)(nr))
+ * puts one on the wire as an SMCCC vendor HVC, 0x86000000 | number. */
+#define SVM_HC(nr) (0x86000000UL | (unsigned long)(nr))
 #define PSCI_VERSION  0x84000000UL
 
 #define SVM_ENTRY __attribute__((section(".text.start")))

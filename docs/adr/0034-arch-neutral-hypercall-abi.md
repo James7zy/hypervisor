@@ -3,6 +3,7 @@
 > **Status:** Accepted（架构师，2026-12-01）。**归属:** XL-010（[H-207](https://linear.app/jamestam/issue/H-207)），
 > 批次 HSM-Core。**前提:** [[0032-multi-arch-targets-and-selection]]、[[0033-generic-virq-core]]。
 > 阻塞 XL-005（ABI v1 冻结）。
+> **修订（2026-12-03，H-244）**：下文的 arm64 线上值 `0x87000000 | nr` 已改为 `0x86000000 | nr`（SMCCC 厂商 hypervisor 段），见文末。
 
 HV↔HSM↔DM 的 ABI 在 v1 冻结（XL-005）之前还带着 ARM 语义：通用头 `include/hypercall.h` 写死了
 SMCCC 的 vendor 基址 `0x87000000`；`HC_VM_INJECT_IRQ` 的参数是“GIC SPI INTID”、只有边沿脉冲；
@@ -114,3 +115,9 @@ flowchart LR
 memtype 经叶子的 PWT / PCD 选 host PAT 的项：**WB → 0，DEVICE → 3（UC，恒 NX），WC → 1**。每个 pCPU 的 SVM 初始化
 整体写入 host PAT：复位值，只把第 1 项由 WT 改成 WC（整写，不依赖加载器留下的值；host 自己的页表只用第 0 项）。叶子的 PAT 位（PTE 第 7 位、2 MB 叶子第 12 位）
 不用。NPT 项选的是 host PAT，guest 的 PAT（VMCB 的 `G_PAT`）只管 guest 自己的页表，两者按 APM 的规则合成（host UC 优先）。
+
+## H-244 修订（2026-12-03）
+
+上文的 arm64 线上值 `0x87000000 | nr` 改为 **`0x86000000 | nr`**（SMCCC 厂商 hypervisor 段，owner 6），陷入解码相应收窄到
+`0x8600xxxx`，`0x87xxxxxx` 回 `SMCCC_NOT_SUPPORTED`。调用号、参数寄存器与返回约定都不变。原因与 Call UID 见
+[ADR-0022 的 H-244 修订](0022-hypercall-abi-vendor-range-table-dispatch.md)。

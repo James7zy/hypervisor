@@ -42,11 +42,12 @@ sequenceDiagram
 | 测试专用（不属于契约，号码保留） | ioctl 4（内核模式 START）、6（IO_PROBE）、9（MEM_CHECK）；`HV_HSM_IO_TEST_IPA`、`*_MAGIC`、`HV_HSM_MEM_IPA`；hypercall `0x0001` | 以后可改可删，不算 major 变更 |
 
 各架构把调用号放到线上的方式（arm64 为 `0x87000000 | nr`，见 ADR-0034）**不属于 v1 契约**，由 arch 自己定，
-可以单独迁移。已知 arm64 的 `0x87` 不合规：它的 owner 号是 7（保留段），厂商 hypervisor 段是 6（`0x86000000`），
+可以单独迁移。已知 arm64 的 `0x87` 不合规：它的 owner 号是 7（不属于 hypervisor，SMCCC 新版把它分给厂商 EL3 monitor），厂商 hypervisor 段是 6（`0x86000000`），
 ADR-0022 称其为“vendor 段”是错的。迁移是安全的：旧 HSM 的 VERSION 调用会得到 NOT_SUPPORTED，于是拒绝加载，
 不会静默错号。迁移连同 PSCI_FEATURES 不报告调用约定版本查询（Linux 因此认为没有 1.1 调用通道）一起记为
 arm64 的调用约定合规缺口（HV-005/ARM-b，[H-244](https://linear.app/jamestam/issue/H-244)），在 RK3588 或任何与其他
-hypervisor 服务共存的场景之前处理。
+hypervisor 服务共存的场景之前处理。**已于 2026-12-03 处理**（线上值 `0x86000000 | nr`、Call UID、PSCI_FEATURES 报告
+SMCCC_VERSION，见 [ADR-0022 的 H-244 修订](0022-hypercall-abi-vendor-range-table-dispatch.md)）；v1 契约不变。
 
 ## 兼容规则
 

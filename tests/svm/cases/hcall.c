@@ -25,7 +25,13 @@
 
 #include <hypercall.h>
 
-#define HC_UNUSED 0x8700FF00UL
+#define HC_UNUSED 0x8600FE00UL
+#define SMCCC_CALL_COUNT 0x8600FF00UL
+/* H-244: the pre-H-244 wire (owner 7) and the vendor range's Call UID. */
+#define HC_OLD_VERSION   0x87000000UL
+#define SMCCC_CALL_UID   0x8600FF01UL
+#define PSCI_FEATURES    0x8400000AUL
+#define SMCCC_VERSION_ID 0x80000000UL
 
 /* One past any vmid these profiles configure: the discovery probe range. */
 #define PROBE_VMS 4
@@ -62,6 +68,18 @@ static unsigned long hvc2(unsigned long id, unsigned long a1, unsigned long *x1)
     __asm__ volatile("hvc #0" : "+r"(r0), "+r"(r1) :: "memory");
     *x1 = r1;
     return r0;
+}
+
+/* Call UID answers in x0..x3 (DEN 0028 general service query). */
+static void hvc_uid(unsigned long w[4])
+{
+    register unsigned long r0 __asm__("x0") = SMCCC_CALL_UID;
+    register unsigned long r1 __asm__("x1") = 0;
+    register unsigned long r2 __asm__("x2") = 0;
+    register unsigned long r3 __asm__("x3") = 0;
+
+    __asm__ volatile("hvc #0" : "+r"(r0), "+r"(r1), "+r"(r2), "+r"(r3) :: "memory");
+    w[0] = r0; w[1] = r1; w[2] = r2; w[3] = r3;
 }
 
 static void put_dec(unsigned long v)
@@ -224,6 +242,20 @@ void SVM_ENTRY _start(void)
     put_sdec(rc);
     svm_puts("\n");
     expect(rc == HC_ENOSYS, "unused rc");
+
+    /* H-244: the old owner-7 wire is gone, the Call UID names this
+     * hypervisor, and PSCI_FEATURES advertises SMCCC_VERSION (SMCCC 1.1). */
+    {
+        unsigned long w[4];
+
+        expect(hvc2(HC_OLD_VERSION, 0UL, &x1) == ~0UL, "old range rc");
+        expect(hvc2(SMCCC_CALL_COUNT, 0UL, &x1) == ~0UL, "query block rc");
+        hvc_uid(w);
+        expect(w[0] == 0xc543d5a4UL && w[1] == 0xd54c61ccUL &&
+               w[2] == 0x833f6c87UL && w[3] == 0x3b8e9876UL, "call uid");
+        expect(hvc2(PSCI_FEATURES, SMCCC_VERSION_ID, &x1) == 0UL,
+               "psci features smccc");
+    }
 
     /*
      * HV-004: pause and resume, the two halves exclusive by role (same image
