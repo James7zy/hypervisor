@@ -109,6 +109,14 @@ struct vm;
 #define HC_PTDEV_ASSIGN  HC_NR(HC_MOD_IRQ, 4)
 #define HC_PTDEV_RELEASE HC_NR(HC_MOD_IRQ, 5)
 #define HC_PTDEV_LEVEL   1ULL
+/* ABI 1.4, Service VM only (ACRN's intr_monitor DELAY_INT): a1 = target
+ * vmid (never the caller), a2 = minimum interval between the target's
+ * interrupt deliveries in microseconds, at most HC_IRQ_THROTTLE_MAX_US; 0 =
+ * off. Throttles the device model's and passthrough lines; held interrupts
+ * are coalesced (an edge once, a level line if still high) and delivered
+ * when the interval ends. Cleared when the target is reset or destroyed. */
+#define HC_VM_IRQ_THROTTLE HC_NR(HC_MOD_IRQ, 6)
+#define HC_IRQ_THROTTLE_MAX_US 1000000ULL
 
 /* QUERY execution confirmation is not a resource-reclamation guarantee. */
 #define HC_VM_QUERY_PAUSED        (1ULL << 32)

@@ -166,6 +166,18 @@ void vcpu_arch_virq_raise(struct vcpu *v, u32 virq, u32 flags)
     injected_intid = virq;
 }
 
+/* HV-036: the throttle's clock and window timer. A 1 MHz counter makes a
+ * microsecond one count; the timer is never fired here (virq_test does). */
+u64 cpu_arch_timer_freq(void) { return 1000000U; }
+u64 cpu_arch_now(void) { return 0; }
+struct percpu percpu[NR_CPUS];
+struct percpu *x86_this_percpu = &percpu[0];
+void hv_timer_add(struct hv_timer *t, u32 pcpu, u64 deadline)
+{
+    (void)t; (void)pcpu; (void)deadline;
+}
+void hv_timer_del(struct hv_timer *t) { (void)t; }
+
 void vm_arch_ptdev_eoi(struct vm *m, u32 phys)
 {
     (void)m; (void)phys;
@@ -204,6 +216,7 @@ static void test_ids(void)
     TEST_ASSERT(HC_VM_INJECT_MSI == 0x0403U);
     TEST_ASSERT(HC_PTDEV_ASSIGN == 0x0404U);
     TEST_ASSERT(HC_PTDEV_RELEASE == 0x0405U);
+    TEST_ASSERT(HC_VM_IRQ_THROTTLE == 0x0406U);
     TEST_ASSERT(HC_NR(HC_MOD_VM, 1) == 0x0101U);
     TEST_ASSERT(HC_EBUSY == -5);
 }
@@ -232,7 +245,7 @@ static void test_version(void)
 
     /* Any VM, no arguments used. */
     TEST_ASSERT(hypercall_dispatch(&vm[1], HC_VERSION, (const u64[]){0, 0, 0, 0, 0}, &ret) == HC_OK);
-    TEST_ASSERT(ret == 0x00010003ULL);   /* major<<16 | minor = 1.3 (port I/O io_reqs) */
+    TEST_ASSERT(ret == 0x00010004ULL);   /* major<<16 | minor = 1.4 (irq throttle) */
 }
 
 static void test_io_req_page(void)
@@ -832,6 +845,43 @@ static void test_irqline(void)
     vm[1].vcpu[1].state = save1;
 }
 
+/* HV-036: only the Service VM throttles, only another VM that exists and is
+ * not EMPTY, only up to one second; the interval lands in the target's virq
+ * table in counter units (here a 1 MHz counter: one per microsecond). */
+static void test_irq_throttle(void)
+{
+    const u64 on[]    = { 1, 500, 0, 0, 0 };
+    const u64 off[]   = { 1, 0, 0, 0, 0 };
+    const u64 max[]   = { 1, HC_IRQ_THROTTLE_MAX_US, 0, 0, 0 };
+    const u64 over[]  = { 1, HC_IRQ_THROTTLE_MAX_US + 1U, 0, 0, 0 };
+    const u64 self[]  = { 0, 500, 0, 0, 0 };
+    const u64 nodev[] = { (u64)NR_VMS, 500, 0, 0, 0 };
+    const u64 wide[]  = { 0x10001ULL, 500, 0, 0, 0 };
+    u64 ret = 0;
+
+    TEST_ASSERT(hypercall_dispatch(&vm[1], HC_VM_IRQ_THROTTLE, (const u64[]){2, 500, 0, 0, 0},
+                                   &ret) == HC_EPERM);
+    TEST_ASSERT(vm[2].virq.thr_period == 0);
+    TEST_ASSERT(hypercall_dispatch(&vm[0], HC_VM_IRQ_THROTTLE, self, &ret) == HC_EINVAL);
+    TEST_ASSERT(hypercall_dispatch(&vm[0], HC_VM_IRQ_THROTTLE, nodev, &ret) == HC_ENODEV);
+    TEST_ASSERT(hypercall_dispatch(&vm[0], HC_VM_IRQ_THROTTLE, wide, &ret) == HC_ENODEV);
+    TEST_ASSERT(hypercall_dispatch(&vm[0], HC_VM_IRQ_THROTTLE, over, &ret) == HC_EINVAL);
+    TEST_ASSERT(vm[0].virq.thr_period == 0 && vm[1].virq.thr_period == 0);
+
+    TEST_ASSERT(hypercall_dispatch(&vm[0], HC_VM_IRQ_THROTTLE, on, &ret) == HC_OK);
+    TEST_ASSERT(vm[1].virq.thr_period == 500);
+    TEST_ASSERT(hypercall_dispatch(&vm[0], HC_VM_IRQ_THROTTLE, max, &ret) == HC_OK);
+    TEST_ASSERT(vm[1].virq.thr_period == HC_IRQ_THROTTLE_MAX_US);
+    TEST_ASSERT(hypercall_dispatch(&vm[0], HC_VM_IRQ_THROTTLE, off, &ret) == HC_OK);
+    TEST_ASSERT(vm[1].virq.thr_period == 0);
+
+    /* An EMPTY slot keeps no throttle for its next guest. */
+    vm[1].lc = VM_LC_EMPTY;
+    TEST_ASSERT(hypercall_dispatch(&vm[0], HC_VM_IRQ_THROTTLE, on, &ret) == HC_EINVAL);
+    TEST_ASSERT(vm[1].virq.thr_period == 0);
+    vm[1].lc = VM_LC_STARTED;
+}
+
 /* HSM-006: the Service VM drives the passthrough table through two calls;
  * the arch hooks are this file's stubs (bind accepts everything). */
 static void test_ptdev(void)
@@ -891,6 +941,7 @@ int main(void)
     test_mem_region_per_page();
     test_irqline();
     test_ptdev();
+    test_irq_throttle();
     test_version();
     test_io_req_page();
     test_io_req_done();

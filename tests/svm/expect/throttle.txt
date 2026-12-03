@@ -1,0 +1,9 @@
+THROTTLE: vm0 self rc=-1
+THROTTLE: vm0 bad vmid rc=-4
+THROTTLE: vm0 range rc=-1
+THROTTLE: vm1 call rc=-2
+THROTTLE: vm1 throttle shortened the stall
+THROTTLE: vm1 throttled storm within bound
+THROTTLE: vm1 held edge delivered at window end
+SVM HVC: done (x1=0x0)
+SVM HVC: done (x1=0x100)

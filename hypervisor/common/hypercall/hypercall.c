@@ -18,8 +18,9 @@
  * major, numbers, argument and return encodings and error codes never
  * change; a new call bumps the minor. */
 #define HC_VERSION_MAJOR 1U
-#define HC_VERSION_MINOR 3U   /* 1.1: peer RAM window (ADR-0036); 1.2: VM lifecycle (ADR-0037);
-                                 1.3: port I/O io_reqs (DM-012/AMD) */
+#define HC_VERSION_MINOR 4U   /* 1.1: peer RAM window (ADR-0036); 1.2: VM lifecycle (ADR-0037);
+                                 1.3: port I/O io_reqs (DM-012/AMD);
+                                 1.4: interrupt injection throttle (HV-036) */
 
 /*
  * Caller classes a table entry can require. Every VM is HC_ROLE_ANY; the
@@ -522,6 +523,29 @@ static s64 hc_ptdev_release(struct vm *caller, const u64 a[5], u64 *ret)
     return rc;
 }
 
+/* HV-036 (Service VM only, ACRN intr_monitor DELAY_INT): rate-limit the
+ * target's interrupt injection. Under the lifecycle lock: a reset or destroy
+ * (which clears the throttle) does not race it, and an EMPTY slot cannot
+ * keep a throttle for its next guest. */
+static s64 hc_vm_irq_throttle(struct vm *caller, const u64 a[5], u64 *ret)
+{
+    struct vm *target;
+    s64 err;
+
+    (void)ret;
+    target = vm_arg_target(caller, a[0], &err);
+    if (target == NULL)
+        return err;
+    if (a[1] > HC_IRQ_THROTTLE_MAX_US)
+        return HC_EINVAL;
+    vm_lc_lock(target);
+    err = target->lc == VM_LC_EMPTY ? HC_EINVAL : HC_OK;
+    if (err == HC_OK)
+        virq_throttle(target, a[1] * cpu_arch_timer_freq() / 1000000U);
+    vm_lc_unlock(target);
+    return err;
+}
+
 /* XL-004: the single source of truth for physical interrupt ownership. */
 static s64 hc_irq_owner_query(struct vm *caller, const u64 a[5], u64 *ret)
 {
@@ -555,6 +579,7 @@ static const struct hypercall hypercalls[] = {
     { HC_VM_IRQLINE,  HC_ROLE_SERVICE, hc_vm_irqline },
     { HC_PTDEV_ASSIGN,  HC_ROLE_SERVICE, hc_ptdev_assign },
     { HC_PTDEV_RELEASE, HC_ROLE_SERVICE, hc_ptdev_release },
+    { HC_VM_IRQ_THROTTLE, HC_ROLE_SERVICE, hc_vm_irq_throttle },
 };
 
 s64 hypercall_dispatch(struct vm *caller, u32 nr, const u64 a[5], u64 *ret)

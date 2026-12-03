@@ -4,6 +4,7 @@
 
 #include <types.h>
 #include <spinlock.h>
+#include <hv_timer.h>
 
 /*
  * HV-042: the generic virq core (ADR-0033). Common code owns each VM's shared
@@ -34,6 +35,14 @@ struct virq_line {
 struct virq_table {
     struct spinlock  lock;
     struct virq_line line[VIRQ_MAX];
+    /* HV-036: injection throttle, set by the Service VM. A delivery from
+     * the DM or a passthrough source opens a window of thr_period counts;
+     * deliveries inside it wait in thr_pend (coalesced, one bit a line)
+     * until thr_timer closes it. Under `lock`. */
+    u64              thr_period;   /* cpu_arch_now() counts; 0 = off */
+    bool             thr_open;     /* a window is running: thr_timer armed */
+    u32              thr_pend[VIRQ_MAX / 32U];
+    struct hv_timer  thr_timer;
 };
 
 /* vcpu_arch_virq_raise flag (HV-042/ARM-b): report this delivery's guest
@@ -58,5 +67,12 @@ int  virq_pulse(struct vm *m, u32 virq, u8 src);
  * passthrough line is lowered and handed to ptdev_eoi instead: only the
  * physical line knows whether the device still asserts. */
 void virq_eoi(struct vm *m, u32 virq);
+/* HV-036: at most one delivery event per `period` counts (0 = off) for the
+ * VM's DM and passthrough lines; held deliveries are coalesced and made when
+ * the window closes. A running window keeps its deadline. */
+void virq_throttle(struct vm *m, u64 period);
+/* HV-036: throttle off and held deliveries dropped (VM create/reset/destroy;
+ * the caller holds the VM's lifecycle lock, so no throttle call races it). */
+void virq_throttle_reset(struct vm *m);
 
 #endif /* HV_VIRQ_H */

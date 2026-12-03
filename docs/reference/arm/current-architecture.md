@@ -6,6 +6,11 @@
 >
 > 下面按时间倒序的“修订”块记录各票的增量；§1–§9 的正文已在 XL-013（2026-12-03）对齐到当前代码。
 >
+> **HV-036 修订（2026-12-03）**：通用 virq 核心加了注入限流。Service VM 用 `HC_VM_IRQ_THROTTLE(vmid, 间隔 µs)`（ABI 1.4）给某个 VM 设一个最小投递间隔：
+> 该 VM 的 DM 线和直通线第一次投递立即进行并开一个窗口，窗口内的投递只在 `virq_table.thr_pend` 里置位，窗口结束时由当前 pCPU 的 `hv_timer`
+> 一次投出（边沿合并，电平线仍拉高才投）。vuart 和 io_req upcall 不受限。VM 的 create / reset / destroy 关掉限流。没有新的 arch 钩子，
+> HSM/DM 还没接这个调用。门禁是 `test-qemu-throttle`。见 [spec](../../superpowers/specs/2026-12-03-hv036-irq-storm-throttle-design.md)。
+>
 > **HV-038 修订（2026-12-03）**：EL2 Stage-1 加固。
 > - **W^X**：镜像所在的 2 MB 改为 4 KB 页。`.text` 只读可执行，`.rodata` 只读，`.data`、`.bss`、栈可读写；除 `.text` 外一律 XN，并置 `SCTLR_EL2.WXN`。
 > - **guest RAM 默认不映射**：原来的 `L1[2]/L1[3]` 恒等块撤掉了。三条访问路径（ISV=0 取指、启动镜像拷贝、`vm_restart` 重写 RAM）改走新的 arch 钩子 `cpu_arch_map_ram/unmap_ram`：每个 pCPU 在 `L1[256+cpu]` 有一个私有窗口，用完立即 unmap，并做 `tlbi vae2is`。

@@ -116,6 +116,10 @@ sequenceDiagram
   表示这次投递的 guest EOI 要报回 `virq_eoi`。arm64 据此按 VM 记位图、给这些 LR 置 EOI 位，并在 `vgic_flush`
   里读回已 deactivate 的槽（arm64 没有单独的 sync 钩子，读回放在 flush 里）；x86 忽略它。见
   [spec](../superpowers/specs/2026-12-03-hv042-arm-b-level-resample-design.md)。
+- **实现说明（2026-12-03，HV-036）**：注入限流放在通用核心，不加 arch 钩子。`virq_table` 加一个每 VM 的窗口（`thr_period`、
+  `thr_pend` 位图、一个 `hv_timer`）：DM 与直通来源的投递在 `virq.lock` 下过闸，窗口内只置位，窗口结束时由定时器回调在锁内取走、
+  放锁后投出（边沿合并成一次，电平线仍拉高才投）。锁序变成 virq → hv_timer 队列锁，回调不持队列锁，仍然不回 virq。
+  见 [HV-036 spec](../superpowers/specs/2026-12-03-hv036-irq-storm-throttle-design.md)。
 - `intid_owner` 管的是物理中断所有权，概念通用，但号段（1024 个 INTID）是 GIC 的；随 XL-010
   改成中性的物理中断号再定上限。
 - `HC_VM_INJECT_IRQ` 的参数从“SPI INTID”改为“virq 号”属于 ABI 变化，归 XL-010 冻结 v1 时处理。
