@@ -407,6 +407,8 @@ static void test_post_launched(void)
     TEST_ASSERT(build(c, PG_POOL_PAGES) == 0);
     TEST_ASSERT(stage2_build_check(root, c));
     TEST_ASSERT(!mapped(c->mem_base) && !mapped(c->mem_base + c->mem_size - S2_PAGE_SIZE));
+    /* DM-015/ARM: the DM's RTC is forwarded: unmapped, and not the vuart's. */
+    TEST_ASSERT(!mapped(GUEST_RTC_BASE) && GUEST_RTC_BASE != c->vuart_base);
     /* The same tables as a static VM's would be missing all of its RAM. */
     struct vm_config as_static = *c;
     as_static.load_order = VM_LOAD_STATIC;

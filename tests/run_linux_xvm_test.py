@@ -403,10 +403,54 @@ def run(log):
         assert mem is not None and 100 * 1024 <= int(mem.group(1)) <= 128 * 1024, mem
         dt2 = q.command(DT_NODES).split()
         assert dt2 == ["apb-clk", "chosen", "cpus", "interrupt-controller@8000000",
-                       "memory@40000000", "pl011@9000000", "psci", "timer",
+                       "memory@40000000", "pl011@9000000", "psci", "rtc@9010000", "timer",
                        "virtio_mmio@b000000", "virtio_mmio@b000200", "virtio_mmio@b000400"], dt2
         print(f"DM-014/ARM: VM2's device tree from the Service VM's: {' '.join(dt2)}; "
               f"hsm only in VM0", flush=True)
+        # DM-015/ARM: the DM's PL031. The gate kernel has no RTC driver
+        # (CONFIG_RTC_CLASS off) and no /dev/mem, so VM2 reaches the registers
+        # through mmio_peek.ko; the AMBA bus itself read the PrimeCell IDs.
+        def peek(args):
+            out = q.command("echo 1 > /proc/sys/kernel/printk && "
+                            f"insmod /mmio_peek.ko {args} && "
+                            "cat /sys/module/mmio_peek/parameters/val && rmmod mmio_peek")
+            return [int(v) for v in out.split()[-1].split(",")]
+
+        def host_now():
+            q.focus(0)
+            now = int(q.command("date +%s").split()[-1])
+            q.focus(2)
+            return now
+
+        # PeriphID0-3 as one word: rtc-pl031 matches 0x00041031 under 0x000fffff.
+        amba = q.command("cat /sys/bus/amba/devices/9010000.rtc/id").strip()
+        assert amba == "00141031", amba
+        ids = peek("addr=0x9010fe0 count=8")
+        assert ids == [0x31, 0x10, 0x14, 0x00, 0x0D, 0xF0, 0x05, 0xB1], ids
+        t0 = host_now()
+        dr = peek("addr=0x9010000")[0]
+        t1 = host_now()
+        assert t0 <= dr <= t1, (t0, dr, t1)
+        # RTCLR moves VM2's clock a million seconds ahead; the Service VM's
+        # stays where it was.
+        lr = dr + 1_000_000
+        peek(f"addr=0x9010008 write=1 val={lr}")
+        dr_mr_lr = peek("addr=0x9010000 count=3")
+        t2 = host_now()
+        assert dr_mr_lr[2] == lr and lr <= dr_mr_lr[0] <= lr + (t2 - t1) + 1 and \
+            t2 - t0 < 120, (t0, t1, t2, lr, dr_mr_lr)
+        # Bad accesses are the guest's problem, not the DM's: a write to the
+        # read-only RTCDR does nothing, no alarm is pending (RTCRIS/RTCMIS),
+        # the write-only RTCICR and a reserved word read 0, and so does a
+        # byte read; none of them is a miss ("unhandled 0" below).
+        peek("addr=0x9010000 write=1 val=0")
+        dr3 = peek("addr=0x9010000")[0]
+        assert lr <= dr3 <= lr + 120, (lr, dr3)
+        assert peek("addr=0x9010014 count=4") == [0, 0, 0, 0]
+        assert peek("addr=0x9010001 size=1") == [0]
+        print(f"DM-015/ARM: VM2 rtc@9010000 amba id {amba}; RTCDR {dr} within Service VM "
+              f"[{t0}, {t1}]; RTCLR {lr} -> RTCDR {dr_mr_lr[0]}, Service VM {t2}; "
+              f"RTCDR write ignored, RIS/MIS/ICR/reserved and a byte read 0", flush=True)
         # Status 1 (ACKNOWLEDGE) only until virtio_console binds: read it first.
         vio = q.command("insmod /virtio.ko && insmod /virtio_ring.ko && insmod /virtio_mmio.ko && "
                         "for d in /sys/bus/virtio/devices/*; do cat $d/device $d/status; done").split()
@@ -482,6 +526,10 @@ def run(log):
                          timeout=60)
         blk2 = " ".join(l for l in blk2.splitlines() if not l.startswith("[")).split()
         assert blk2 == [blk[3], "/mnt/copy"], blk2    # survived the reboot
+        # DM-015/ARM: the RTC keeps VM2's time across its reset, like a
+        # battery-backed one: the DM did not reload it.
+        dr4 = peek("addr=0x9010000")[0]
+        assert lr <= dr4 <= lr + 600, (lr, dr4)
         q.send("poweroff -f\n")
         q.wait(r"^\[hv\] PSCI: VM2 SYSTEM_OFF - stopping all vCPUs\n", 30)
         q.focus(0)
