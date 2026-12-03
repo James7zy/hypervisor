@@ -34,12 +34,14 @@
 #define BOARD_LINUX_DTB_IPA    0x00010000UL   /* boot_params */
 #define BOARD_LINUX2_RAM_PA    0x80000000UL
 #define BOARD_LINUX2_IMAGE_PA  0x81000000UL
-/* shortcut: VM1's Linux on pCPU2/3, not sharing VM0's (arm64's 2x2-on-2).
- * Two Linux VMs alternating on one pCPU crash the host under QEMU TCG
- * (HV-054 L3: the host page walk fails right after #VMEXIT, page tables
- * intact); share again once that is diagnosed. The post-launched VM2 is a
- * Linux VM too, so it gets pCPU4/5 for the same reason (XL-020; arm64
- * puts it on 2/3, its 2x2-on-2 layout). */
+/* shortcut: VM1's Linux on pCPU2/3, not sharing VM0's (arm64's 2x2-on-2),
+ * and the post-launched VM2 on pCPU4/5 (arm64: 2/3). Two Linux VMs on one
+ * pCPU make QEMU 9.2's multi-threaded TCG lose CPU0's SVM state: any
+ * vCPU's FPU-state restore clears IGNNE in CPU0's hflags2 with a plain
+ * read-modify-write, undoing CPU0's #VMEXIT clear of NPT, and the host
+ * triple-faults (H-260, docs/debug/x86-mttcg-ignne-race.md). Fewer VM
+ * switches only make the race rarer. Share again (VM1 {0, 1}, VM2 {2, 3},
+ * the gate's topology lines) once the gate's QEMU carries the fix. */
 #define BOARD_LINUX2_VCPU_PCPU {2, 3}
 #define BOARD_DM_VM_VCPU_PCPU  {4, 5}
 
