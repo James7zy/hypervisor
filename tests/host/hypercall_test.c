@@ -524,9 +524,22 @@ static void test_vm_lifecycle(void)
     TEST_ASSERT(HC_VM_QUERY_LC(ret) == VM_LC_CREATED && !(ret & HC_VM_QUERY_PAUSED));
     TEST_ASSERT(guest->vcpu[0].state == VCPU_OFF && !guest->vcpu[0].launched);
     TEST_ASSERT(n_vcpu_reset == 1);
-    /* A completion for an access the reset dropped finds no waiter. */
+    /* A completion for an access the reset dropped finds no waiter: it is
+     * retired (HV-047), so the consumer stops retrying, and the slot the
+     * consumer completed after the reset freed it is free again. */
+    __atomic_store_n(&io_req_page_get(1)->slot[0].processed, ACRN_IOREQ_STATE_COMPLETE,
+                     __ATOMIC_RELEASE);
     TEST_ASSERT(hypercall_dispatch(service, HC_IO_REQ_DONE, (const u64[]){1, 0, 0, 0, 0}, &ret)
-                == HC_EBUSY);
+                == HC_ENODEV);
+    TEST_ASSERT(io_req_state(&io_req_page_get(1)->slot[0]) == ACRN_IOREQ_STATE_FREE);
+    /* Not completed yet (the consumer took it before the reset): still
+     * nobody's to wait for, but the slot stays the consumer's until then. */
+    __atomic_store_n(&io_req_page_get(1)->slot[0].processed, ACRN_IOREQ_STATE_PROCESSING,
+                     __ATOMIC_RELEASE);
+    TEST_ASSERT(hypercall_dispatch(service, HC_IO_REQ_DONE, (const u64[]){1, 0, 0, 0, 0}, &ret)
+                == HC_ENODEV);
+    TEST_ASSERT(io_req_state(&io_req_page_get(1)->slot[0]) == ACRN_IOREQ_STATE_PROCESSING);
+    io_req_release(&io_req_page_get(1)->slot[0]);
 
     /* Start goes through the scheduler (it queues and kicks). */
     n_start = 0;
