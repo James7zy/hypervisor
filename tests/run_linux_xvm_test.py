@@ -166,6 +166,10 @@ def run(log):
             # exercised under focus (boot-time output would interleave).
             assert re.search(r"^hsm\s", q.command("cat /proc/modules"), re.M), \
                 f"hsm module not loaded in vm{vm}"
+            # H-244: PSCI_FEATURES advertises SMCCC_VERSION, so Linux takes
+            # the 1.1 HVC conduit the HSM now requires before it loads.
+            assert "SMC Calling Convention v1.1" in q.command("dmesg | grep 'SMC Calling'"), \
+                f"vm{vm} did not detect SMCCC 1.1"
             if vm == 0:
                 expected = ("HSM: vm0 version 1.3\n"
                             "HSM: vm0 query self ok\n"
@@ -594,6 +598,11 @@ def run(log):
         table = q.transcript[mark:]
         assert "console input dropped" not in table, table
         print("DM-011: no console input dropped", flush=True)
+        # H-244: every SMCCC call the guests' Linux makes has an answer;
+        # a new boot probe must not fall to the hypervisor's unknown path.
+        unknown = re.findall(r"\[hv\] (?:PSCI: unknown fn|HVC: unknown func_id)=\S+",
+                             q.transcript)
+        assert not unknown, f"unanswered SMCCC calls: {sorted(set(unknown))}"
         print("Linux XVM PASS", flush=True)
     finally:
         q.close()
