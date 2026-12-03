@@ -1,0 +1,3 @@
+[hv] SMC func_id=0xb2000000 denied
+[hv] SMC func_id=0x32000004 denied
+SVM: CHECK FAILED
