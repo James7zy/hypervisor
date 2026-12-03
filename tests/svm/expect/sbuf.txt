@@ -1,0 +1,18 @@
+SBUF: vm0 outside ram rc=-1
+SBUF: vm0 unaligned rc=-1
+SBUF: vm0 bad pcpu rc=-1
+SBUF: vm0 bad id rc=-1
+SBUF: vm0 bad magic rc=-1
+SBUF: vm0 bad ele_size rc=-1
+SBUF: vm0 too big rc=-1
+[hv] sbuf: pCPU0 trace buffer at 0x
+SBUF: vm0 trace entries valid
+SBUF: vm0 ring wrapped
+SBUF: vm0 overwrite counted
+SBUF: vm0 full drops counted
+SBUF: vm0 corrupt tail stopped the producer
+[hv] sbuf: pCPU0 log buffer at 0x
+SBUF: vm0 log entry in ACRN format
+SBUF: vm1 call rc=-2
+SVM HVC: done (x1=0x0)
+SVM HVC: done (x1=0x100)
