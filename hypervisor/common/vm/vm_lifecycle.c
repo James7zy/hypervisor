@@ -9,6 +9,7 @@
 #include <vuart.h>
 #include <virq.h>
 #include <iommu.h>
+#include <ptdev.h>
 
 void vm_lc_lock(struct vm *m)
 {
@@ -128,6 +129,7 @@ int vm_reset(struct vm *m)
         vcpu_arch_reset(&m->vcpu[0], m->config);
         vuart_reset(m);                 /* the rebooted guest starts clean */
         dm_lines_off(m);
+        ptdev_reset_vm(m);              /* HV-048: bindings kept, re-armed */
         (void)vm_resume(m);             /* pause bit only: nothing is queued */
         m->lc = VM_LC_CREATED;
     }
@@ -145,6 +147,7 @@ int vm_destroy(struct vm *m)
         rc = vm_arch_destroy(m);        /* first: on failure nothing changed */
     if (rc == VM_LC_OK) {
         iommu_vm_release(m);            /* its devices stop reaching its RAM */
+        ptdev_release_vm(m);            /* HV-048: and their lines it */
         for (u32 i = 0; i < (u32)VCPUS_PER_VM; i++)
             vcpu_arch_destroy(&m->vcpu[i]);
         vcpus_off(m);
