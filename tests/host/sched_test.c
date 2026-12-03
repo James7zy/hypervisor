@@ -38,6 +38,7 @@ void vcpu_arch_destroy(struct vcpu *v) { (void)v; }
 void vcpu_arch_reset(struct vcpu *v, const struct vm_config *c) { (void)v; (void)c; }
 void vuart_reset(struct vm *m) { (void)m; }
 int virq_release(struct vm *m, u32 virq, u8 src) { (void)m; (void)virq; (void)src; return -1; }
+void virq_throttle_reset(struct vm *m) { (void)m; }
 /* The reset's lifeline notifies the Service VM (none here). */
 int virq_pulse(struct vm *m, u32 virq, u8 src) { (void)m; (void)virq; (void)src; return 0; }
 int printk(const char *fmt, ...) { (void)fmt; return 0; }
