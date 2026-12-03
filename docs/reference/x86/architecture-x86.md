@@ -354,7 +354,7 @@ guest 复位（L3）：命令行带 `reboot=acpi`，Linux 重启时写 0xCF9。`
 
 控制台输入：COM1 的中断没有路由，`uart_rx_irq_enable` 在 pCPU0 上武装一个 10 ms 的 `hv_timer` 轮询它，不论 pCPU0 当时有没有 vCPU 在跑。
 
-两个 Linux VM：x86 profile 把 VM1 放在 pCPU2/3（`BOARD_LINUX2_VCPU_PCPU`）。两个 VM 共用 pCPU 在 QEMU TCG 上会让 host 崩溃，见 [H-260](https://linear.app/jamestam/issue/H-260)。所以 x86 板子有 6 个 pCPU，post-launched 的 VM2 放在 pCPU4/5（`BOARD_DM_VM_VCPU_PCPU`，XL-020），所有 x86 运行都用 `-smp 6`。gate 是 `make test-x86-linux`。它还在两个 VM 里各装一次 `hcver.ko`：内核态 VMMCALL 查询 VM2，VM0（Service VM）得到 0，VM1 得到 `HC_EPERM`（[XL-020 spec](../../superpowers/specs/2026-12-02-xl020-x86-service-vm-design.md)）。
+两个 Linux VM：x86 profile 把 VM1 放在 pCPU2/3（`BOARD_LINUX2_VCPU_PCPU`）。两个 VM 共用 pCPU 在 QEMU 9.2 的多线程 TCG 上会让 host 崩溃，根因在 QEMU（`cpu_clear_ignne` 的竞争，见[调试记录](../../debug/x86-mttcg-ignne-race.md)）；gate 用的 QEMU 带上修复之后再共用。所以 x86 板子有 6 个 pCPU，post-launched 的 VM2 放在 pCPU4/5（`BOARD_DM_VM_VCPU_PCPU`，XL-020），所有 x86 运行都用 `-smp 6`。gate 是 `make test-x86-linux`。它还在两个 VM 里各装一次 `hcver.ko`：内核态 VMMCALL 查询 VM2，VM0（Service VM）得到 0，VM1 得到 `HC_EPERM`（[XL-020 spec](../../superpowers/specs/2026-12-02-xl020-x86-service-vm-design.md)）。
 
 Service VM 的 HSM（HSM-007/AMD）：`guest/hsm` 的 hypercall 封装在 x86 上用 VMMCALL（ADR-0034 的寄存器），其余代码与 arm64 相同。upcall 线是 vIOAPIC 的 GSI 23（`BOARD_HSM_UPCALL_IRQ`）：`vm_arch_create` 把它交给 `x86_boot_build`，Service VM 的 DSDT 里就多一个 `HYPR0001` 设备（ADR-0042 修订），模块从 ACPI 为它创建的 platform 设备取 IRQ。gate 在 VM0 里装 `hsm.ko`，让 VM1 复位，看 `hsm-upcall` 的中断计数增加：`vm_lifeline_post → vm_service_upcall → GSI 23`。当时 x86 还没有 io_req 转发；DM-012/AMD 起，DM 拉起的 VM 的 CF8–CFF 会转发过来（见下文）（[HSM-007/AMD spec](../../superpowers/specs/2026-12-02-hsm007-amd-design.md)）。
 
