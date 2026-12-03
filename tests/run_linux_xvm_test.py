@@ -12,6 +12,8 @@ import time
 
 # DM-008: md5 of the seed file in the VM2 disk image (rebuild devlog).
 VBLK_SEED_MD5 = "f6f70c574735f6a83eba4818a303bc97"
+# The top-level nodes of a VM's device tree, one per line (DM-014/ARM).
+DT_NODES = "for d in /proc/device-tree/*/; do basename $d; done"
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -370,6 +372,10 @@ def run(log):
         # DM-009: the DM's NIC for VM2 sits on tap0, which the DM creates;
         # the Service VM brings it up with its own address.
         q.command("insmod /tun.ko")
+        # DM-014/ARM: the DM derives VM2's tree from this one, which has the
+        # Service VM's hsm node (with VM1's peer-RAM window) -- VM2's must not.
+        dt0 = q.command(DT_NODES).split()
+        assert "hsm" in dt0 and "psci" in dt0, dt0
         q.command("/hyper-dm --vmid 2 --kernel /vm2/Image --ramdisk /vm2/initrd.cpio.gz "
                   "--bootargs 'earlycon=pl011,0x9000000 console=ttyAMA0 nokaslr hv.vm=2' "
                   "--vcon --vblk /vm2/disk.img --vnet tap0 > /tmp/dm2.log 2>&1 & "
@@ -395,6 +401,12 @@ def run(log):
         assert q.command("cat /sys/devices/system/cpu/online").strip() == "0-1"
         mem = re.search(r"^MemTotal:\s+(\d+) kB", q.command("cat /proc/meminfo"), re.M)
         assert mem is not None and 100 * 1024 <= int(mem.group(1)) <= 128 * 1024, mem
+        dt2 = q.command(DT_NODES).split()
+        assert dt2 == ["apb-clk", "chosen", "cpus", "interrupt-controller@8000000",
+                       "memory@40000000", "pl011@9000000", "psci", "timer",
+                       "virtio_mmio@b000000", "virtio_mmio@b000200", "virtio_mmio@b000400"], dt2
+        print(f"DM-014/ARM: VM2's device tree from the Service VM's: {' '.join(dt2)}; "
+              f"hsm only in VM0", flush=True)
         # Status 1 (ACKNOWLEDGE) only until virtio_console binds: read it first.
         vio = q.command("insmod /virtio.ko && insmod /virtio_ring.ko && insmod /virtio_mmio.ko && "
                         "for d in /sys/bus/virtio/devices/*; do cat $d/device $d/status; done").split()
