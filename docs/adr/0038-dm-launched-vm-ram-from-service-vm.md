@@ -69,8 +69,26 @@ Service VM 用户态分配的页提供，经新的 HSM ioctl 固定并登记进�
 - `guest_insn_fetch` 的缺口已关：post-launched VM 的取指窗口换成 Service VM 的分区，与 `HC_VM_MEM_REGION` MAP 的来源边界
   （只能是 Service VM 自己的 RAM）一致。
 
-## 设计模式
+## HV-035 修订：销毁后清零（2026-12-03，[H-186](https://linear.app/jamestam/issue/H-186)）
+- **谁清、何时清**：DM 在 `launch_stop` 里清。`VM_DESTROY` 成功之后、`munmap` 之前，把 DM 拉起的 VM 的 RAM 整块写零。这时
+  hypervisor 已拆掉 Stage-2，HSM 也已解除固定。**在哪清**与 ACRN 相同：DM 的 `vm_unsetup_memory`，hypervisor 的 `shutdown_vm`
+  不清。**何时清**有意不同：ACRN 在 VM 暂停后、destroy 之前清，而且不看 destroy 的结果；我们在 destroy 成功之后清，这时
+  任何 vCPU 和 DMA 都已碰不到这块 RAM。
+- **不清的情况**：destroy 失败（VM 原样留下，可能还在跑）、DM 退出但不销毁 VM（`vm_close`，VM 比 DM 活得久），以及静态 VM
+  的对端窗口（`launched` 为 0）。这三种情况下 VM 还用着这块内存。还有一种：VM 被别人销毁，例如 DM 被 SIGKILL 之后由
+  `hsm_test vmop destroy` 销毁。这时 HSM 解除固定时不清零，页不经清零回到 Service VM。考虑过、没有采用的做法：在 HSM 的
+  `hsm_memseg_release` 里、`unpin_user_pages_dirty_lock` 之前逐页清零。它能覆盖所有销毁路径，也不需要 EL2 映射，但要改
+  GPL 模块里的释放路径，而且与 ACRN 的位置不一致。Service VM 是可信的，Linux 也会把匿名页清零后再交给用户态，所以这一种
+  记为已知缺口。
+- **为什么不放在 hypervisor**：这块 RAM 是 Service VM 的页，销毁后回到 Service VM 手里，而 Service VM 是可信的，下一个 VM 的
+  RAM 也由它分配。hypervisor 清零要在 EL2 映射这些页，与 HV-038（EL2 默认不映射 guest 内存）方向相反。Linux 给用户态的
+  匿名页本来就会清零，DM 这一步是为了不依赖分配器策略（例如以后换成 hugetlb，规则 7）。
+- **reset 不清**：重启的是同一个 guest，DM 随后重新装载镜像；与 ACRN 的复位路径相同。
+- **静态槽位的分区**（hypervisor 划给 VM1 的 `ram_pa`）：销毁后再 create，新的一次仍会看到旧内容；但这块分区只给同一个槽位
+  用，而今天 re-create 的静态 VM 靠的正是留在里面的镜像。清零要与重新装载一起做，归 [H-247](https://linear.app/jamestam/issue/H-247)。
+- 验证：`vmmapi_test` 的 `test_scrub`（memfd 双映射：destroy 成功全为零；destroy 失败、静态 VM 都不变）；Linux gate 的两轮拉起和 `poweroff` 销毁都会执行这条路径。
 
+## 设计模式
 - 选用：一个配置判别量（ACRN `load_order`）；回滚复用 MEM_REGION 已有的全有或全无，加 HSM 的段列表。
 - 放弃：Strategy / 函数指针式的“RAM 提供者”（只有两种情况，`vm_init` 与 `stage2_build` 各一个分支）；Command 式撤销日志。
 
