@@ -6,6 +6,13 @@
 >
 > 下面按时间倒序的“修订”块记录各票的增量；§1–§9 的正文已在 XL-013（2026-12-03）对齐到当前代码。
 >
+> **HV-010 修订（2026-12-03，ADR-0017 修订）**：guest 的 `smc`（EC 0x17）按 SMCCC 功能号路由（`vmexit/smc_route.c`，查表，host 测试覆盖）：
+> PSCI、SMCCC 架构调用、hypervisor 服务交给 hvc 的同一个处理函数 `handle_hvc`，回答与 hvc 相同；Trusted OS / Trusted App 调用只在
+> Service VM 发出且板级声明 `BOARD_SMC_FIRMWARE` 时由 EL2 转给固件（只传 x0–x7，只带回 x0–x3），QEMU 上接住它的是 QEMU 的 PSCI
+> 模型（回 `NOT_SUPPORTED`）；其余回 `NOT_SUPPORTED` 并打印 `denied`。同时修掉 `handle_smc` 不推进 ELR 的 bug（陷入的 smc 的
+> ELR 指向指令本身）。DM 设备树的 psci `method` 仍是 `hvc`。见
+> [spec](../../superpowers/specs/2026-12-03-hv010-arm-smc-routing-design.md)。
+>
 > **DM-015/ARM 修订（2026-12-03）**：DM 拉起的 VM2 有了墙上时钟：DM 在 `0x0901_0000`（QEMU virt 放 PL031 的地方）模拟一个
 > PL031（`devicemodel/hw/pl031.c`，走 DM-010 范围表），设备树多一个 `rtc@9010000`（无 `interrupts`，不做闹钟）。计数器 =
 > Service VM 的 `CLOCK_REALTIME` 秒 + guest 经 RTCLR 写入的 offset；offset 只在这个 DM 进程里，按 VM、跨 guest 重启保留，宿主
@@ -388,6 +395,7 @@ WFI 让出、阻塞、下电、暂停）经 `hv_restore()` 回到本核的 `sche
 | EC | 含义 | 处理 |
 |---|---|---|
 | `0x16` | guest 的 HVC | SMCCC 基础探测（`0x8000000x`）；PSCI（`0x84`/`0xC4`）交给 `psci_handle`，PSCI_FEATURES 报告 SMCCC_VERSION，guest 走 SMCCC 1.1；厂商 hypervisor 段 `0x8600xxxx` 是 hypercall（`hypercall_dispatch`），`0x8600FF01` 回本 hypervisor 的 Call UID（ADR-0022 H-244 修订）；其它返回 `SMCCC_NOT_SUPPORTED` |
+| `0x17` | guest 的 SMC（`HCR_EL2.TSC`） | ELR 加 4，再按 `smc_route` 路由：LOCAL 交给 `handle_hvc`；Service VM 的 TEE 调用（OEN 48–63）在 `BOARD_SMC_FIRMWARE` 板子上转给固件；其余 `SMCCC_NOT_SUPPORTED`（HV-010） |
 | `0x18` | 系统寄存器 trap | `ICC_SGI*` 写入交给 `vgic_sgi_trap`（IPI）；`ICC_PMR/CTLR/RPR` 映射到 `ICH_VMCR_EL2` |
 | `0x24` | lower-EL Data Abort | ARM 先分类/检查地址有效性，仅合格 translation 才调用 MMIO；未处理则报告并 park |
 | `0x20` | lower-EL Instruction Abort | 分类与有效性诊断，不模拟 MMIO，park 当前 vCPU |
