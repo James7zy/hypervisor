@@ -5,6 +5,7 @@
 #include <hv_timer.h>
 #include <cpu.h>
 #include <vm_config.h>
+#include "fake_arch.h"
 #include "host_test.h"
 
 int tests_run;
@@ -12,7 +13,6 @@ int tests_failed;
 struct percpu percpu[NR_CPUS];
 struct percpu *x86_this_percpu = &percpu[0];
 static const struct vm_config config = { .vcpu_pcpu = {0, 0} };
-static struct vcpu *resident;
 static jmp_buf finished;
 static int run_count;
 static int resume_a_count;
@@ -20,7 +20,6 @@ static int resume_a_count;
  * RUN_PREEMPT: the quantum tick unwinds A via hv_restore, so run() simply
  * returns with A still RUNNING and the loop must do the rest. */
 static bool preempt_mode;
-static int tick_arm_count;
 /* H-179: the io-wait abort path leaves the vCPU BLOCKED_IO and unwinds with
  * no save; the switch-away below must put it (hardware is still its own). */
 static bool io_block_mode;
@@ -28,14 +27,9 @@ static int put_blocked_io;
 /* HV-047: VM1 reboots under the loop; no put may save the old hardware. */
 static bool restart_mode;
 
-void cpu_arch_irq_enable(void) {}
-void cpu_arch_irq_disable(void) {}
-static int kick_count;
-void cpu_arch_kick(u32 cpu) { (void)cpu; kick_count++; }
 /* HV-047: the loop polls vm_restart; restart_case reboots VM1 through
  * these lifecycle hooks. */
 static int n_arch_create, n_arch_destroy;
-void cpu_arch_dcache_clean(const void *p, size_t len) { (void)p; (void)len; }
 int vm_arch_create(struct vm *m) { (void)m; n_arch_create++; return 0; }
 int vm_arch_destroy(struct vm *m) { (void)m; n_arch_destroy++; return 0; }
 void iommu_vm_release(struct vm *m) { (void)m; }
@@ -47,35 +41,30 @@ int virq_release(struct vm *m, u32 virq, u8 src) { (void)m; (void)virq; (void)sr
 /* The reset's lifeline notifies the Service VM (none here). */
 int virq_pulse(struct vm *m, u32 virq, u8 src) { (void)m; (void)virq; (void)src; return 0; }
 int printk(const char *fmt, ...) { (void)fmt; return 0; }
-/* The quantum is an hv_timer: with it the only timer, every re-arm
- * programs (HV-050), so programming counts the re-arms. */
-static u64 stub_now;
-u64 cpu_arch_now(void) { return stub_now; }
-u64 cpu_arch_timer_freq(void) { return 1000; }
-void cpu_arch_timer_program(u64 dl) { (void)dl; tick_arm_count++; }
+/* XL-014: the hooks are the shared fake (fake_arch.c), which logs each
+ * call and asserts the contract; these are this test's scenarios on top.
+ * The quantum is an hv_timer: with it the only timer, every re-arm
+ * programs (HV-050), so the log's timer programs count the re-arms. */
+#define kick_count ((int)fake_count(F_KICK, NULL))
+#define tick_arm_count ((int)fake_count(F_TIMER_PROGRAM, NULL))
 static bool idle_expected;
-void cpu_arch_idle(void)
+static void idle(void)
 {
     TEST_ASSERT(idle_expected);  /* A must not be stranded. */
     longjmp(finished, 1);
 }
 
-void vcpu_arch_put(struct vcpu *v)
+/* The fake already checked: only the resident, only RUNNABLE/BLOCKED_IO. */
+static void put(struct vcpu *v)
 {
     enum vcpu_state st = __atomic_load_n(&v->state, __ATOMIC_ACQUIRE);
     TEST_ASSERT(!restart_mode);  /* the rebooted vCPU0 holds nothing yet */
-    TEST_ASSERT(v == resident);  /* Never save B's hardware into A. */
-    /* Real switch-away leaves a RUNNABLE vCPU, or a BLOCKED_IO one whose
-     * block site deliberately did not save (H-179). BLOCKED is already
-     * saved by vcpu_arch_block; OFF is not ours to park on the hardware. */
-    TEST_ASSERT(st == VCPU_RUNNABLE || st == VCPU_BLOCKED_IO);
     if (st == VCPU_BLOCKED_IO)
         put_blocked_io++;
 }
 
 static void switch_in(struct vcpu *v)
 {
-    resident = v;
     if (restart_mode && v == &vm[1].vcpu[0]) {
         /* VM1 resets itself from this pCPU, and A becomes runnable. */
         vm_guest_stop(&vm[1], VM_LIFELINE_GUEST_RESET);
@@ -92,12 +81,8 @@ static void switch_in(struct vcpu *v)
     }
 }
 
-void vcpu_arch_load(struct vcpu *v) { switch_in(v); }
-void vcpu_arch_resume(struct vcpu *v) { switch_in(v); }
-
-void vcpu_arch_run(struct vcpu *v)
+static void run(struct vcpu *v)
 {
-    TEST_ASSERT(v == resident);
     if (restart_mode) {
         TEST_ASSERT(v == &vm[0].vcpu[0]);
         longjmp(finished, 1);
@@ -134,8 +119,8 @@ static void preempt_case(void)
         vm[i].vcpu[0].state = VCPU_RUNNABLE;
         vm[i].vcpu[0].launched = true;
     }
-    resident = NULL;
-    run_count = resume_a_count = tick_arm_count = 0;
+    fake_reset();
+    run_count = resume_a_count = 0;
     percpu[0].cur_vcpu = NULL;
     preempt_mode = true;
     sched_init();
@@ -161,8 +146,8 @@ static void pause_case(void)
         vm[i].vcpu[0].state = VCPU_RUNNABLE;
         vm[i].vcpu[0].launched = true;
     }
-    resident = NULL;
-    run_count = resume_a_count = tick_arm_count = kick_count = 0;
+    fake_reset();
+    run_count = resume_a_count = 0;
     percpu[0].cur_vcpu = NULL;
     preempt_mode = false;
     sched_init();
@@ -179,7 +164,7 @@ static void pause_case(void)
      * would be OFF (the harness models B's entry as a remote SYSTEM_OFF). */
     TEST_ASSERT(run_count == 2);
     TEST_ASSERT(resume_a_count == 1);
-    TEST_ASSERT(resident == &vm[0].vcpu[0]);
+    TEST_ASSERT(fake_resident == &vm[0].vcpu[0]);
     TEST_ASSERT(__atomic_load_n(&vm[1].vcpu[0].state, __ATOMIC_ACQUIRE)
                 == VCPU_RUNNABLE);
     TEST_ASSERT(sched_pick(0) == NULL);   /* dropped, not re-queued */
@@ -200,7 +185,7 @@ static void pause_case(void)
     /* Pause forces the resident out through a kick: nothing else tells that
      * pCPU to look at the flag. */
     __atomic_store_n(&vm[0].vcpu[0].state, VCPU_RUNNING, __ATOMIC_RELEASE);
-    kick_count = 0;
+    fake_clear_log();
     TEST_ASSERT(sched_vm_pause(&vm[0]) == 0);
     TEST_ASSERT(kick_count == 1);
 
@@ -222,7 +207,7 @@ static void start_case(void)
         vm[i].vcpu[0].owner = &vm[i];
     }
     sched_init();
-    kick_count = 0;
+    fake_clear_log();
     TEST_ASSERT(sched_vm_start(&vm[1]) == VM_LC_EINVAL);    /* EMPTY */
     TEST_ASSERT(kick_count == 0 && sched_pick(0) == NULL);
     vm[1].lc = VM_LC_CREATED;
@@ -268,7 +253,7 @@ static void restart_case(void)
     }
     vm[1].vcpu[0].state = VCPU_RUNNABLE;
     vm[1].vcpu[0].launched = true;
-    resident = NULL;
+    fake_reset();
     percpu[0].cur_vcpu = NULL;
     n_arch_create = n_arch_destroy = 0;
     restart_mode = true;
@@ -319,8 +304,8 @@ static void block_io_case(void)
             vm[i].vcpu[j].launched = true;
         }
     }
-    resident = NULL;
-    run_count = resume_a_count = tick_arm_count = kick_count = 0;
+    fake_reset();
+    run_count = resume_a_count = 0;
     put_blocked_io = 0;
     percpu[0].cur_vcpu = NULL;
     io_block_mode = true;
@@ -331,7 +316,7 @@ static void block_io_case(void)
         sched_loop(0);
 
     TEST_ASSERT(put_blocked_io == 1);   /* saved exactly once, on the switch */
-    TEST_ASSERT(resident == &vm[0].vcpu[1]);
+    TEST_ASSERT(fake_resident == &vm[0].vcpu[1]);
     TEST_ASSERT(__atomic_load_n(&vm[0].vcpu[0].state, __ATOMIC_ACQUIRE)
                 == VCPU_BLOCKED_IO);    /* the put did not invent a wake */
     io_block_mode = false;
@@ -347,7 +332,7 @@ static void wake_io_case(void)
     vm[1].vcpu[0].state = VCPU_BLOCKED_IO;
     percpu[0].cur_vcpu = NULL;
     sched_init();
-    kick_count = 0;
+    fake_clear_log();
 
     sched_wake(&vm[1].vcpu[0]);          /* ordinary IRQ wake: no effect */
     TEST_ASSERT(__atomic_load_n(&vm[1].vcpu[0].state, __ATOMIC_ACQUIRE)
@@ -373,15 +358,17 @@ static void wake_io_case(void)
 static void slice_case(void)
 {
     TEST_ASSERT(!sched_slice_take());
-    stub_now = 1000;                      /* every slice armed at 0 + 10 is due */
+    fake_now = 1000;                      /* every slice armed at 0 + 10 is due */
     hv_timer_expire(0);
     TEST_ASSERT(sched_slice_take());
     TEST_ASSERT(!sched_slice_take());
-    stub_now = 0;
+    fake_now = 0;
 }
 
 int main(void)
 {
+    fake_ops = (struct fake_arch_ops){ .load = switch_in, .put = put,
+                                       .run = run, .idle = idle };
     for (volatile int launched = 0; launched <= 1; launched++) {
         for (u32 i = 0; i < NR_VMS; i++) {
             vm[i] = (struct vm){ .id = i, .config = &config };
@@ -389,8 +376,8 @@ int main(void)
             vm[i].vcpu[0].state = VCPU_RUNNABLE;
             vm[i].vcpu[0].launched = (i == 0) || launched;
         }
-        resident = NULL;
-        run_count = resume_a_count = tick_arm_count = 0;
+        fake_reset();
+        run_count = resume_a_count = 0;
         percpu[0].cur_vcpu = NULL;
         sched_init();
         if (!setjmp(finished))
