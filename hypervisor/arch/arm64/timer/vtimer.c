@@ -16,20 +16,10 @@
 #include <vm_config.h>
 #include <percpu.h>
 #include <sched.h>
-
-/* This pCPU's hv_timer queue head (CNTPCT; ~0ULL: empty), as last
- * programmed (ADR-0041). Owned here, never in struct percpu: PERCPU_SIZE
- * and the asm offsets stay untouched. */
-static u64 head_dl[NR_CPUS];
+#include <hv_timer.h>
 
 void vtimer_init(void)
 {
-    /* Boot CPU, once, and must cover every pCPU: BSS zero is NOT "no
-     * deadline" (a zero CVAL fires at once), and secondaries read their
-     * own slot. */
-    for (u32 p = 0; p < (u32)NR_CPUS; p++)
-        head_dl[p] = ~0ULL;
-
     /* CNTVOFF_EL2 is per-vCPU since M11 B2 (vcpu_arch load/resume program
      * it from the shadow); only the EL1 access trap control is global. */
     SYSREG_WRITE(CNTHCTL_EL2, 0x3ULL);   /* EL1PCTEN | EL1PCEN */
@@ -39,81 +29,53 @@ void vtimer_init(void)
 }
 
 /*
- * EL2 background timer (M11 C T4, gate-1 R4). A vCPU that blocks leaves its
- * CNTV live (its own wake source), but once this pCPU switches another vCPU
- * in, the live CNTV is the newcomer's: the sleeper's deadline would never
- * fire. One CNTHP per pCPU stands in for all of them, armed at the EARLIEST
- * deadline (QEMU virt/cortex-a72 is v8.0 — no CNTHV); the hv_timer queue
- * head (the preemption quantum, sched.c) shares it as min(head, earliest).
+ * Blocked vCPUs' wake-ups (ADR-0041 rule 5, HV-051). A vCPU that blocks
+ * leaves its CNTV live (its own wake source), but once this pCPU switches
+ * another vCPU in, the live CNTV is the newcomer's. So the block site also
+ * puts the sleeper's deadline on this pCPU's hv_timer queue, which owns
+ * CNTHP (QEMU virt/cortex-a72 is v8.0 -- no CNTHV). A wake by interrupt
+ * leaves the timer queued: its callback is then a no-op (sched_wake only
+ * moves a BLOCKED vCPU) and the next block re-arms it. A vCPU still
+ * current while blocked gets both its own CNTV PPI and this; harmless.
  *
  * Physical deadline: CNTVCT = CNTPCT - CNTVOFF, so the virtual compare
- * cntv_cval fires at CNTPCT >= cntv_cval + cntvoff. Only timers with
- * ENABLE=1 and IMASK=0 can wake the guest. The shadows read here are
- * written only on this pCPU (block/put run on the affinity pCPU), so the
- * scan needs no lock; a state racing BLOCKED->RUNNABLE remotely costs at
- * most one spurious (no-op) wake.
+ * cntv_cval fires at CNTPCT >= cntv_cval + cntvoff. Only ENABLE=1,
+ * IMASK=0 can wake the guest. Never re-initialised: a timer may be queued.
  */
 #define CNTV_CTL_ENABLE (1ULL << 0)
 #define CNTV_CTL_IMASK  (1ULL << 1)
 
-static bool bg_deadline(const struct vcpu *v, u64 *dl)
-{
-    u32 me = current_vcpu_id();
+static void wake_fire(struct hv_timer *t);
+static struct hv_timer wake[NR_VMS][VCPUS_PER_VM] = {
+    [0 ... NR_VMS - 1] = { [0 ... VCPUS_PER_VM - 1] = {
+        .fn = wake_fire, .pcpu = HV_TIMER_IDLE } },
+};
 
-    if (v == current_vcpu() ||
-        v->owner->config->vcpu_pcpu[v->vcpu_idx] != me ||
-        __atomic_load_n(&v->state, __ATOMIC_ACQUIRE) != VCPU_BLOCKED)
-        return false;
-    if ((v->arch.cntv_ctl & (CNTV_CTL_ENABLE | CNTV_CTL_IMASK)) != CNTV_CTL_ENABLE)
-        return false;
-    /* ponytail: plain u64 add — exact while cntvoff == 0 (every vCPU today).
+static void wake_fire(struct hv_timer *t)
+{
+    u32 k = (u32)(t - &wake[0][0]);
+
+    sched_wake(&vm[k / (u32)VCPUS_PER_VM].vcpu[k % (u32)VCPUS_PER_VM]);
+}
+
+void vtimer_wake_arm(struct vcpu *v)
+{
+    struct hv_timer *t = &wake[v->owner->id][v->vcpu_idx];
+
+    if ((v->arch.cntv_ctl & (CNTV_CTL_ENABLE | CNTV_CTL_IMASK)) != CNTV_CTL_ENABLE) {
+        hv_timer_del(t);
+        return;
+    }
+    /* ponytail: plain u64 add -- exact while cntvoff == 0 (every vCPU today).
      * A nonzero cntvoff with cval near ~0 wraps to an early deadline (a
-     * spurious, self-limiting wake per rearm). Saturate when per-vCPU
-     * offsets become nonzero (migration / save-restore). */
-    *dl = v->arch.cntv_cval + v->arch.cntvoff;
-    return true;
+     * spurious, self-limiting wake). Saturate when per-vCPU offsets become
+     * nonzero (migration / save-restore). */
+    hv_timer_add(t, current_vcpu_id(), v->arch.cntv_cval + v->arch.cntvoff);
 }
 
-void el2_timer_rearm(void)
+void vtimer_wake_del(struct vcpu *v)
 {
-    /* Start from this pCPU's hv_timer head (the quantum): min(background,
-     * head) in one place, so a switch-in rearm cannot wipe the quantum (the
-     * failure mode this function exists to prevent). */
-    u64 earliest = head_dl[current_vcpu_id()];
-    bool any = earliest != ~0ULL;
-
-    for (u32 i = 0; i < (u32)NR_VMS; i++) {
-        for (u32 j = 0; j < (u32)VCPUS_PER_VM; j++) {
-            u64 dl;
-            if (bg_deadline(&vm[i].vcpu[j], &dl)) {
-                any = true;
-                if (dl < earliest)
-                    earliest = dl;
-            }
-        }
-    }
-    if (any) {
-        SYSREG_WRITE(CNTHP_CVAL_EL2, earliest);
-        SYSREG_WRITE(CNTHP_CTL_EL2, 1ULL);      /* ENABLE, unmasked */
-    } else {
-        SYSREG_WRITE(CNTHP_CTL_EL2, 0ULL);
-    }
-    asm volatile("isb");
-}
-
-void vtimer_bg_expire(void)
-{
-    u64 now = SYSREG_READ(CNTPCT_EL0);
-
-    for (u32 i = 0; i < (u32)NR_VMS; i++) {
-        for (u32 j = 0; j < (u32)VCPUS_PER_VM; j++) {
-            struct vcpu *v = &vm[i].vcpu[j];
-            u64 dl;
-            if (bg_deadline(v, &dl) && dl <= now)
-                sched_wake(v);   /* resume restores its expired CNTV: PPI 27 re-raises */
-        }
-    }
-    /* No rearm: hv_timer_expire, next in the handler, programs once. */
+    hv_timer_del(&wake[v->owner->id][v->vcpu_idx]);
 }
 
 u64 cpu_arch_now(void)
@@ -126,10 +88,14 @@ u64 cpu_arch_timer_freq(void)
     return SYSREG_READ(CNTFRQ_EL0);
 }
 
-/* Slice 1 of ADR-0041: the background scan stays, so the queue head is
- * one input of el2_timer_rearm's min(), not CNTHP itself. */
+/* The hv_timer queue's head, or off (~0): CNTHP's only writer. */
 void cpu_arch_timer_program(u64 deadline)
 {
-    head_dl[current_vcpu_id()] = deadline;
-    el2_timer_rearm();
+    if (deadline != ~0ULL) {
+        SYSREG_WRITE(CNTHP_CVAL_EL2, deadline);
+        SYSREG_WRITE(CNTHP_CTL_EL2, 1ULL);      /* ENABLE, unmasked */
+    } else {
+        SYSREG_WRITE(CNTHP_CTL_EL2, 0ULL);
+    }
+    asm volatile("isb");
 }

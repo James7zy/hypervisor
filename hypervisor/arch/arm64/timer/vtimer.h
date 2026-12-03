@@ -2,21 +2,19 @@
 #ifndef HV_VTIMER_H
 #define HV_VTIMER_H
 
+struct vcpu;
+
 /* Configure the EL1 virtual timer for the guest: let EL1 read the physical
  * counter/timer without trapping (CNTHCTL_EL2=0b11) and use a zero virtual
  * offset (CNTVOFF_EL2=0). Must be called before vm_run(). */
 void vtimer_init(void);
 
-/* Program this pCPU's CNTHP to min(background vtimer earliest deadline,
- * hv_timer queue head) — or stop it. THE ONLY writer of CNTHP_CVAL/CTL:
- * hv_timer reaches it through cpu_arch_timer_program, anything else arming
- * a deadline must go through here too, or the other deadline silently
- * disappears. Call on this pCPU after switching a vCPU in. */
-void el2_timer_rearm(void);
-
-/* CNTHP PPI: wake every off-CPU blocked vCPU whose deadline passed. Does
- * not re-arm: hv_timer_expire, called after it, programs. Masked EL2 IRQ
- * context. */
-void vtimer_bg_expire(void);
+/* A blocked vCPU's wake-up (ADR-0041 rule 5): its CNTV deadline as an
+ * hv_timer on this pCPU (its affinity pCPU), whose callback is
+ * sched_wake. Call at the block site, on that pCPU, masked. */
+void vtimer_wake_arm(struct vcpu *v);
+/* Take v's wake-up off its queue, from any pCPU (reset / destroy: the
+ * vCPU is stopped). */
+void vtimer_wake_del(struct vcpu *v);
 
 #endif /* HV_VTIMER_H */
