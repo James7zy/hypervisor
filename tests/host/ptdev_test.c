@@ -9,6 +9,7 @@
 #include <virq.h>
 #include <irq_owner.h>
 #include <vm.h>
+#include <percpu.h>
 #include "host_test.h"
 
 int tests_run;
@@ -36,6 +37,16 @@ void vcpu_arch_virq_raise(struct vcpu *v, u32 virq, u32 flags)
     raised_v = v;
     raised_virq = virq;
 }
+
+/* HV-036: never throttled here (virq_test covers it); link stubs only. */
+u64 cpu_arch_now(void) { return 0; }
+struct percpu percpu[NR_CPUS];
+struct percpu *x86_this_percpu = &percpu[0];
+void hv_timer_add(struct hv_timer *t, u32 pcpu, u64 deadline)
+{
+    (void)t; (void)pcpu; (void)deadline;
+}
+void hv_timer_del(struct hv_timer *t) { (void)t; }
 
 void vm_arch_ptdev_eoi(struct vm *m, u32 phys)
 {
