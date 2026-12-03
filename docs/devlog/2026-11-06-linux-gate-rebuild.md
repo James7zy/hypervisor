@@ -98,6 +98,9 @@ initramfs 起两个真实 VM，验证 2×2-on-2 共享拓扑下 vtimer、跨 VM 
 
    > **2026-12-02 修订（DM-002/AMD）**：DM 的启动代码拆成 core 与 `arch/arm64/` 两半，arm64 行为不变。按上面的办法只换 initramfs 根目录的 `/hyper-dm`（`make dm` 的 `build/dm/hyper-dm`），**只更新第 2 行 sha256**。
 
+   > **2026-12-03 修订（H-244）**：`guest/hsm/hsm.c` 改了（arm64 线上号段 `0x86`、加载前查 SMCCC 1.1 通道与 Call UID），内核没变。
+   > 按上面 HSM-007/AMD 的办法只换 initramfs 根目录的 `hsm.ko`，**只更新第 2 行 sha256**。旧 `hsm.ko` 在新 hypervisor 上拒绝加载（VERSION 调用回 NOT_SUPPORTED）。
+
 3. guest DTB + hypervisor ELF：
 
    ```sh
