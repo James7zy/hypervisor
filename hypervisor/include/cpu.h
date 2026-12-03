@@ -67,4 +67,16 @@ void cpu_arch_dcache_clean(const void *p, size_t len);
 void *cpu_arch_map_ram(uintptr_t pa, size_t len);
 void cpu_arch_unmap_ram(void *va, size_t len);
 
+/* HV-032: a long-lived mapping of guest RAM the hypervisor writes on hot
+ * paths (the Service VM's trace and log buffers): [pa, pa + len) at `slot`,
+ * 4 KB pages, read-write, never executable, at one address every pCPU
+ * sees until unmapped. NULL unless pa is page-aligned, 0 < len <=
+ * CPU_RAM_SLOT_SIZE, slot < CPU_RAM_SLOTS and the slot is free. The caller
+ * makes sure no pCPU still uses a slot it unmaps.
+ * ARM: an L3 table of its own, behind the per-pCPU windows. x86: pa. */
+#define CPU_RAM_SLOTS     16U
+#define CPU_RAM_SLOT_SIZE 0x20000U    /* 128 KB */
+void *cpu_arch_map_ram_slot(u32 slot, uintptr_t pa, size_t len);
+void cpu_arch_unmap_ram_slot(u32 slot);
+
 #endif /* HV_CPU_H */

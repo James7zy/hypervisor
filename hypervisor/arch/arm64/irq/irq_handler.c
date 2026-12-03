@@ -23,6 +23,7 @@
 #include <vtimer.h>
 #include <hv_timer.h>
 #include <ptdev.h>
+#include <trace.h>
 #include "vgic_debug.h"
 #include "vgic_sgi.h"
 
@@ -38,6 +39,8 @@ static inline bool guest_veng1(void)
 void el2_irq_handler(void)
 {
     u32 intid = gic_ack_irq();
+
+    trace_2l(TRACE_VMEXIT_EXTERNAL_INTERRUPT, intid, 0);
 
     if (intid == BOARD_KICK_SGI) {
         /* Cross-core IPI. Priority-drop + deactivate the physical kick first

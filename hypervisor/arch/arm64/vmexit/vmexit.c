@@ -4,6 +4,7 @@
 #include <vm.h>
 #include <percpu.h>
 #include <sched.h>
+#include <trace.h>
 #include <vgic.h>               /* vgic_has_pending (M11 B2) */
 #include <arch/hypercall.h>
 #include "vpsci.h"
@@ -475,6 +476,7 @@ void handle_exit(struct arch_regs *regs, u64 esr)
 
     /* HV-022: every synchronous exit lands here before any park/unwind. */
     v->stats.exits[arm64_exit_reason(ec)]++;
+    trace_2l(TRACE_VM_EXIT, esr, regs->elr_el2);
 
     switch (ec) {
     case EC_WFX:      /* wfi = B1 cooperative yield (wfe untrapped) */
