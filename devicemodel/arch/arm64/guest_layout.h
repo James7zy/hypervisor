@@ -32,6 +32,25 @@ _Static_assert(GUEST_RTC_BASE >= GUEST_UART_BASE + 0x1000ULL &&
 
 #define GUEST_RAM_BASE       0x40000000ULL
 #define GUEST_RAM_MAX        0x08000000ULL   /* the hypervisor's window */
+
+/* DM-012/ARM: the DM's PCI bus 0 where QEMU virt (highmem-ecam off) puts
+ * its own: the 32-bit MMIO window for BARs, then ECAM for bus 0 only (32
+ * slots x 8 functions x 4 KB). No I/O window, no MSI (no vITS). INTx pin p
+ * (0 = INTA) of slot s is SPI GUEST_PCI_SPI + (s + p) % GUEST_PCI_SPIS,
+ * QEMU's swizzle, as the device tree's interrupt-map says. */
+#define GUEST_PCI_MMIO       0x10000000ULL
+#define GUEST_PCI_MMIO_END   0x3F000000ULL
+#define GUEST_PCI_ECAM       0x3F000000ULL
+#define GUEST_PCI_ECAM_SIZE  0x00100000ULL
+#define GUEST_PCI_SPI        3U
+#define GUEST_PCI_SPIS       4U
+_Static_assert(GUEST_PCI_MMIO >= GUEST_VIRTIO_BASE + GUEST_VIRTIO_SLOTS * GUEST_VIRTIO_STRIDE &&
+               GUEST_PCI_MMIO_END <= GUEST_PCI_ECAM &&
+               GUEST_PCI_ECAM + GUEST_PCI_ECAM_SIZE <= GUEST_RAM_BASE,
+               "PCI between the virtio slots and RAM, MMIO below ECAM");
+_Static_assert(GUEST_PCI_SPI > GUEST_UART_SPI && GUEST_PCI_SPI + GUEST_PCI_SPIS <= GUEST_VIRTIO_SPI,
+               "INTx SPIs between the vuart's and the virtio slots'");
+
 /* booting.rst: a 2 MB-aligned base plus text_offset (0 since Linux 5.8). */
 #define GUEST_KERNEL_IPA     GUEST_RAM_BASE
 #define GUEST_DTB_IPA        (GUEST_RAM_BASE + 0x02000000ULL)

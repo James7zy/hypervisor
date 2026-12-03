@@ -125,6 +125,37 @@ initramfs 起两个真实 VM，验证 2×2-on-2 共享拓扑下 vtimer、跨 VM 
    > 之后的票只换 `/hyper-dm` 时，以装好的 `/tmp/initramfs.cpio.gz` 为底，`mmio_peek.ko` 自然保留。下次因别的原因重建
    > Image 时，加 `CONFIG_RTC_CLASS=y`、`CONFIG_RTC_DRV_PL031=y`，gate 改查 `/dev/rtc0` 与 `hwclock`（后续票）。
 
+   > **2026-12-03 修订（H-234，顺带 H-282）**：内核配置加 `CONFIG_PCI=y`、`CONFIG_PCI_HOST_GENERIC=y`（VM2 用 pci-host-generic 枚举 DM 的
+   > ECAM 总线）和 `CONFIG_RTC_CLASS=y`、`CONFIG_RTC_DRV_PL031=y`、`CONFIG_RTC_HCTOSYS=y`（VM2 绑定 DM 的 PL031，`/dev/rtc0`、`hwclock`），
+   > 其余是 `olddefconfig` 的连带项；`VIRTIO_PCI` 不开。Image 约 6.8 MB。**Image 变了，两行 sha256 都更新**；`hsm.ko`、`mmio_peek.ko`
+   > 与全部内核模块按新内核重建 / 重拷，`/vm2/Image` 换成新 Image，`/hyper-dm` 也换了。VM0 / VM1 的树没有 `pci` 节点，行为不变。
+   > 并行的 gate 读着共享的源目录与 `/tmp` 镜像，所以**在源目录的私有副本里构建**，产物先放 worktree，合入后再换装：
+   >
+   > ```sh
+   > cp -a ../linux-6.12.103 ../linux-6.12.103-pci && K=../linux-6.12.103-pci
+   > cp guest/linux-6.12-qemu_virt.config $K/.config
+   > make -C $K ARCH=arm64 CROSS_COMPILE=aarch64-none-linux-gnu- olddefconfig
+   > make -C $K -j"$(nproc)" ARCH=arm64 CROSS_COMPILE=aarch64-none-linux-gnu- Image modules
+   > T=$(mktemp -d) && mkdir "$T/hsm" "$T/peek" "$T/ir" "$T/ir2"
+   > cp guest/hsm/hsm.c guest/hsm/hsm_hc.h guest/hsm/hsm_uapi.h guest/hsm/Makefile "$T/hsm/"
+   > cp guest/mmio_peek/mmio_peek.c guest/mmio_peek/Makefile "$T/peek/"
+   > for m in hsm peek; do make -C $K ARCH=arm64 CROSS_COMPILE=aarch64-none-linux-gnu- M="$T/$m" modules; done
+   > (cd "$T/ir" && zcat /tmp/initramfs.cpio.gz | cpio -id --quiet)
+   > (cd "$T/ir2" && zcat ../ir/vm2/initrd.cpio.gz | cpio -id --quiet)
+   > # 两层里的每个 .ko 换成新的：hsm.ko、mmio_peek.ko 用上面两个；其余取 $K 下的
+   > # drivers/virtio/{virtio,virtio_ring,virtio_mmio}.ko drivers/char/virtio_console.ko
+   > # drivers/net/{tun,virtio_net,net_failover}.ko net/core/failover.ko
+   > # drivers/block/virtio_blk.ko fs/ext2/ext2.ko
+   > cp $K/arch/arm64/boot/Image "$T/ir/vm2/Image"
+   > (cd "$T/ir2" && find . | sort | cpio -o -H newc --quiet | gzip -9n) > "$T/ir/vm2/initrd.cpio.gz"
+   > make dm && cp build/dm/hyper-dm "$T/ir/hyper-dm"
+   > (cd "$T/ir" && find . | sort | cpio -o -H newc --quiet | gzip -9n) > build/gate/initramfs.cpio.gz
+   > make test-linux LINUX_IMAGE=$K/arch/arm64/boot/Image LINUX_INITRD=$PWD/build/gate/initramfs.cpio.gz
+   > ```
+   >
+   > 模块的 vermagic 仍是 `6.12.103-hv+ SMP mod_unload aarch64`。压缩后约 7.1 MB。gate 不再需要 `mmio_peek.ko` 读 RTC 的时间（rtc0 就有），
+   > 它留着做寄存器级与坏访问的检查（DM-015、DM-012/ARM）。
+
 3. guest DTB + hypervisor ELF：
 
    ```sh

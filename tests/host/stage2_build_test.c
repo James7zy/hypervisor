@@ -409,6 +409,9 @@ static void test_post_launched(void)
     TEST_ASSERT(!mapped(c->mem_base) && !mapped(c->mem_base + c->mem_size - S2_PAGE_SIZE));
     /* DM-015/ARM: the DM's RTC is forwarded: unmapped, and not the vuart's. */
     TEST_ASSERT(!mapped(GUEST_RTC_BASE) && GUEST_RTC_BASE != c->vuart_base);
+    /* DM-012/ARM: so are its PCI windows, ECAM and MMIO, end to end. */
+    TEST_ASSERT(!mapped(GUEST_PCI_ECAM) && !mapped(GUEST_PCI_ECAM + GUEST_PCI_ECAM_SIZE - S2_PAGE_SIZE));
+    TEST_ASSERT(!mapped(GUEST_PCI_MMIO) && !mapped(GUEST_PCI_MMIO_END - S2_PAGE_SIZE));
     /* The same tables as a static VM's would be missing all of its RAM. */
     struct vm_config as_static = *c;
     as_static.load_order = VM_LOAD_STATIC;
