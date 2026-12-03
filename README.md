@@ -1,29 +1,36 @@
 # hypervisor
 
 A research Type-1 hypervisor inspired by ACRN (directory layout mirrors ACRN's
-`hypervisor/`), Xvisor and bao. ARM64 (AArch64) is the working architecture;
-x86-64 (AMD SVM / Intel VT-x) is planned.
+`hypervisor/`), Xvisor and bao. ARM64 (AArch64) comes first, AMD SVM second
+and Intel VT-x last (ADR-0032).
 
 | Architecture | Status |
 |---|---|
-| ARM64 (QEMU `virt`) | **runs** two Linux VMs; covered by `make test` |
-| ARM64 (RK3588) | planned (M15 bring-up, M16 passthrough) |
-| x86-64 (AMD/Intel) | boots to long mode on QEMU (`make test-x86`); no vCPU backend yet |
+| ARM64 (QEMU `virt`) | **runs** a Service VM, a static Linux VM and a DM-launched VM2; `make test`, `make test-linux` |
+| ARM64 (RK3588) | planned (real-hardware bring-up) |
+| x86-64 AMD SVM (QEMU TCG) | **runs** two Linux VMs, a Service VM with DM-launched VM2 (virtio-pci) and PCI passthrough behind AMD-Vi; `make test-x86`, `make test-x86-linux`, `make test-x86-dm` |
+| x86-64 Intel VT-x | planned (`X86=vmx`; needs nested KVM) |
 
 ## Status
 
-Two unmodified Linux guests run side by side on QEMU `virt`: per-VM Stage-2
-page table, VMID, vGICv3 and vuart, vCPUs statically pinned 2+2 across four
-pCPUs (no scheduler yet). EL2 owns the physical PL011; `Ctrl-T` opens an EL2
-shell to switch console focus between the two vuarts.
+On QEMU `virt`, Linux guests run side by side: per-VM Stage-2 page table,
+VMID, vGICv3 and vuart, a scheduler with 10 ms time slices on shared pCPUs,
+and runtime VM create / reset / destroy. VM0 is the Service VM: its kernel
+module (HSM, `guest/hsm/`) hands forwarded MMIO to the user-space Device Model
+(`devicemodel/`, `hyper-dm`), which launches VM2 and gives it virtio
+console, block and net. EL2 owns the physical PL011; `Ctrl-T` opens an EL2
+shell to switch console focus between the vuarts.
+
+`hypervisor/dm/` is EL2 code (console arbitration, vuart, EL2 shell), named
+after ACRN's `hypervisor/dm/`; the user-space Device Model is `devicemodel/`.
 
 The generic code reaches the architecture only through `*_arch_*` hooks and
-`<arch/...>` headers, enforced by `make test`; the x86 build is linked on every
-`make test` to prove the generic code builds for a second architecture.
+`<arch/...>` headers, enforced by `make test`, which also builds the x86
+hypervisor on every run.
 
 The roadmap and its execution tracking live only in Linear
-([Hyper project](https://linear.app/jamestam/project/hyper-4cbc13150332)):
-4 capability milestones over a 56-item requirement list. `M0`–`M16` in this repo are
+([Hyper project](https://linear.app/jamestam/project/hyper-4cbc13150332)).
+`M0`–`M16` in this repo are
 historical names, not the plan. Ordering rationale behind them:
 [ADR-0016](docs/adr/0016-acrn-model-roadmap-decisions.md),
 [ADR-0017](docs/adr/0017-el2-hardening-before-scheduler-and-passthrough-milestone.md).
@@ -58,7 +65,6 @@ Constraints that are easy to trip over:
   `guest/linux-6.12-qemu_virt.config` (`olddefconfig`) before building.
 - **Use `make run` / `make test`, not the QEMU script directly** — `board.mk`
   feeds both `CONFIG_NR_CPUS` and QEMU's `-smp`.
-- **Clean after header or flag changes** — the Makefile tracks neither.
 
 ### EL2 shell
 
@@ -82,21 +88,22 @@ aarch64-none-linux-gnu-gdb build/hypervisor.elf -ex 'target remote :1234'
 ## Requirements
 
 - `aarch64-none-linux-gnu-gcc` >= 10 and binutils
-- `x86_64-linux-gnu-gcc` (x86 link check), `qemu-system-aarch64` >= 6.0, `dtc`
+- `x86_64-linux-gnu-gcc`, `qemu-system-aarch64` >= 6.0, `qemu-system-x86_64` (x86 gates), `dtc`
 - Host `cc` (offset checks) and `perl` (arch-boundary check in `make test`)
 
 ## Verification
 
 No CI; verification is local.
 
-1. `make test` — arch-boundary check, x86 build check, offset checks, then
-   QEMU scenarios: `basic`/`vtimer` (single VM), dual-VM + EL2 shell, vSPI
-   RX/IPI/replay. Guests live in `tests/svm/` and `tests/vspi/`.
-2. `make` must build with zero warnings (`-Werror` is on).
-3. Linux SMP boot (`LINUX_IMAGE` [+ `LINUX_INITRD`]): expect `CPU1: Booted
-   secondary processor`, `smp: Brought up 1 node, 2 CPUs`, and `0-1` in
-   `/sys/devices/system/cpu/online`.
-4. `/proc/interrupts`: timer interrupts and increasing IPI counts on both CPUs.
+1. `make host-test` — pure-logic tests compiled with the host `cc`, seconds.
+2. `make test` — 4 static checks (arch boundary, x86 build, offsets) and 31
+   ARM QEMU scenarios with bare-metal test guests (`tests/svm/`, `tests/vspi/`);
+   minutes (ADR-0009).
+3. `make test-linux` — real Linux gate: Service VM, VM1 and DM-launched VM2
+   to a shell, VM1 reboot; needs the out-of-tree images (sha256 checked).
+4. x86: `make test-x86` (test guests, passthrough), `make test-x86-linux`,
+   `make test-x86-dm`.
+5. `make` must build with zero warnings (`-Werror` is on).
 
 ## Documentation
 

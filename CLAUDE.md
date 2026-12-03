@@ -64,14 +64,14 @@ A research Type-1 multi-architecture hypervisor: ARM64 (AArch64) first, on QEMU 
 RK3588. The end goal is full feature parity on ARM64, AMD (SVM/NPT) and Intel (VT-x): Service VM,
 HSM, user-space DM, virtio and passthrough on all three. Priority is ARM64 > AMD > Intel; the Intel
 backend comes last and mostly ports ACRN's `arch/x86` code. RISC-V is out of scope (why and how the
-backend is selected: ADR-0032). Only ARM64 runs
-today; `arch/x86/` is a link-check stub. Inspired by ACRN, Xvisor and bao; the directory layout
+backend is selected: ADR-0032). ARM64 and AMD SVM run
+today (QEMU); the Intel VMX backend is not written yet. Inspired by ACRN, Xvisor and bao; the directory layout
 mirrors ACRN's `hypervisor/`.
 
-**Current state**: two Linux VMs on QEMU `virt`, EL2-owned console and shell; the
-scheduler work (slices A/B1/B2/C/D, 10 ms time-slice preemption on the shared pCPU)
-merged into `dev`, gates green, milestone acceptance still open. The long-term target
-is the full ACRN model (Service VM + userspace Device Model).
+**Current state**: the ACRN model runs on ARM64 and AMD (QEMU): Service VM with HSM,
+user-space DM launching VM2 with virtio, a static Linux VM1 the hypervisor reboots,
+10 ms time-slice scheduler; AMD also has PCI passthrough behind AMD-Vi. Progress and
+what comes next are in Linear, not here.
 
 **The roadmap lives only in Linear**:
 [Hyper project](https://linear.app/jamestam/project/hyper-4cbc13150332) — 8 milestones
@@ -104,7 +104,7 @@ clearly defined units; high cohesion, low coupling. Each milestone gets a spec i
 
 ## 验证
 
-- **硬件验收 gate**：`make test`（4 项静态检查 + 11 个 QEMU 场景，ADR-0009；分钟级）。
+- **硬件验收 gate**：`make test`（4 项静态检查 + 31 个 QEMU 场景，ADR-0009；分钟级）。
   真实 Linux 门禁 `make test-linux`（双 VM 到 shell，前置校验镜像 sha256）是切片关卡②
   与里程碑验收的固定项，不进 `make test` 聚合（ADR-0009 2026-11-07 修订）。
 - **纯逻辑改动**：`make host-test`（host gcc 直接编译同一份源文件，秒级；tests/host/，

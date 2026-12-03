@@ -1,7 +1,10 @@
-# 当前架构 / Current Architecture（M10 基线，调度器已到 M11 片 D）
+# 当前架构 / Current Architecture（ARM64）
 
-> **本文是当前实现的入口。** 描述已经落地并在 QEMU 中验证过的东西：两个 Linux VM，
-> 每个 VM 两个 vCPU，EL2 拥有物理控制台和调试 shell；以及 arch 边界重构（ADR-0015）之后的模块划分。
+> **本文是当前实现的入口。** 描述已经落地并在 QEMU `virt` 上验证过的东西：Service VM（VM0）、静态 Linux VM1、
+> 由用户态 DM 拉起的 VM2，每个 VM 两个 vCPU，带时间片的调度器，EL2 拥有物理控制台和调试 shell；以及 arch 边界
+> 重构（ADR-0015）之后的模块划分。x86 的对应内容见 [x86 架构](../x86/architecture-x86.md)。
+>
+> 下面按时间倒序的“修订”块记录各票的增量；§1–§9 的正文已在 XL-013（2026-12-03）对齐到当前代码。
 >
 > **DM-003 修订（2026-12-02，ADR-0040）**：guest 的关机 / 重启（lifeline）经 HSM 的 eventfd 交给 DM：DM 拉起的 VM2
 > 重启后由 DM 复位、重新装载、再进 shell；关机后 DM 销毁它并退出。HSM 设备 fd 支持 `poll`。
@@ -17,8 +20,8 @@
 >
 > **M11 片 C 修订（2026-11-04）**：Linux 演示拓扑为 2×2-on-2——两个 VM 的 vCPU0 共享 pCPU0、
 > vCPU1 共享 pCPU1（`vcpu_pcpu = {0, 1}`），协作式轮转（WFI 让出），pCPU2/3 空闲（`-smp 4`
-> 保留）。跨 VM 切换保存 EL1 集、vGIC、vtimer 与 FP/SIMD（ADR-0019/0020）。下文 §1–§7 的
-> 1:1 描述是 M10 基线，调度器细节以 ADR-0018/0019 与 M11 spec 为准。
+> 保留）。跨 VM 切换保存 EL1 集、vGIC、vtimer 与 FP/SIMD（ADR-0019/0020）。调度器细节以
+> ADR-0018/0019 与 M11 spec 为准。
 >
 > **M11 片 D 修订（2026-11-07）**：协作轮转之上加了 10 ms 时间片抢占。tick 与背景 vtimer
 > 共用 CNTHP（PPI 26），`el2_timer_rearm()` 是唯一重编程点，取 min(量子到期, 背景最早期限)；
@@ -38,12 +41,9 @@
 > MMIO 交给用户态 `hyper-dm`（§9），DM 有设备区间表、virtio 核心、virtio-mmio 传输层和 virtio-console
 > 后端；Service VM 经对端 RAM 窗口读写 VM1 的内存（ADR-0036），VM1 的 `/dev/hvc0` 由 DM 提供（回环端口）。
 >
-> **不包含：** 完整的 ACRN 模型（动态创建 VM、virtio 后端，见
-> [目标架构](target-architecture.md)）。`arch/x86/` 在 QEMU TCG 上进长模式、起 6 个 pCPU、
-> LAPIC 定时器与 kick（XL-018/019，XL-020 起为 6 个），并经 AMD SVM 跑测试 guest：VMMCALL 进通用 hypercall，两个 VM 在一个 pCPU 上按时间片
-> 轮转（HV-052，`make test-x86`）；vLAPIC / vIOAPIC、PIO 与 16550、两个 SMP Linux VM 到 shell（HV-042/AMD、HV-053、HV-054，
-> `make test-x86-linux`）。x86 的 Service VM 里 HSM 模块已能加载，upcall 是 vIOAPIC GSI 23（HSM-007/AMD）；
-> x86 还没有 io_req 转发与 DM（AMD-DM）。
+> **不包含：** [目标架构](target-architecture.md) 里还没落地的部分：直通（ARM 的 SMMUv3、MMIO 直通）、MSI、
+> vhost / ioeventfd、真机（RK3588）。`arch/x86/` 的 AMD SVM 后端已跑到同一层次（两个 Linux VM、Service VM + DM 拉起的
+> VM2、AMD-Vi 后的 PCI 直通），Intel VMX 后端未写，见 [x86 架构](../x86/architecture-x86.md)。
 >
 > 历史快照 [架构鸟瞰](2026-06-21-architecture-zoom-out.md) 是 M3 时代的单 VM 视图，
 > 不反映现状。设计决定见 [ADR-0014](../../adr/0014-multi-vm-static-partition-el2-console.md)、
@@ -255,8 +255,9 @@ classDiagram
 - **`percpu.cur_vcpu` 必须是 `struct percpu` 的第一个字段，`PERCPU_SIZE` 固定**：arm64 汇编通过
   `TPIDR_EL2` 读到 `&percpu[id]`，再按偏移取当前 vCPU。这是"arch 汇编读通用结构"的契约，
   `_Static_assert` 钉住（ADR-0015"已知语义耦合"表里接受保留）。
-- **静态绑定**：VM *n* 的 vCPU *i* 运行在 pCPU `pcpu_base + i`，`secondary_main` 直接由
-  pCPU id 推出 (VM, vCPU)。M11 引入调度器后这个映射不再是结构性的。
+- **亲和与调度**：每个 vCPU 的 pCPU 由 `vm_config.vcpu_pcpu` 给出，多个 vCPU 可以共用一个 pCPU；
+  每个 pCPU 一条运行队列，`sched_loop` 选下一个 vCPU（`common/sched/sched.c`，ADR-0018/0021）。
+  只有“pCPU0 承载 VM0 的 vCPU0”仍是启动约定，`vm_run` 会检查。
 - **板级数据**：pCPU 数量只有一个来源，`board.mk` 里的 `board-nr-cpus`，同时提供给编译
   （`-DCONFIG_NR_CPUS`）和 QEMU 的 `-smp`；运行期板级数据通过 `include/board_info.h`
   （`board_name`、`board_uart_base`）进入通用代码。
@@ -306,9 +307,10 @@ sequenceDiagram
 
 ## 3. 启动时序
 
-pCPU0 是唯一的启动核；其它核由 PSCI `CPU_ON` 拉起，落在 `secondary_entry`。VM0 的 vCPU0
-跑在 pCPU0；VM1 的 vCPU0 由 hypervisor 自己发物理 `CPU_ON`；每个 VM 的 vCPU1 由 guest 内核
-通过 PSCI 拉起。
+pCPU0 是唯一的启动核。`vm_run` 用物理 PSCI `CPU_ON` 拉起**全部**其它 pCPU，它们落在
+`secondary_entry`，初始化本核后进入各自的 `sched_loop`。启动时 RUNNABLE 的只有各 VM 的 vCPU0
+（post-launched 的 VM2 一个都没有，由 DM 运行期启动）；guest 的 `CPU_ON` 只是把目标 vCPU 置为
+RUNNABLE 并踢它亲和的 pCPU，不再有物理上电。
 
 ```mermaid
 sequenceDiagram
@@ -328,19 +330,19 @@ sequenceDiagram
     V->>V: 每个 VM 做 vm_create（vm_arch_create、vcpu_arch_reset）与 vm_start（ADR-0037）
     V->>V: vm_arch_devices_init 和 vuart_bus_init
     M->>V: vm_run
-    V->>V: 设置 percpu[0]，vcpu_arch_load VM0 vCPU0
+    V->>V: 设置 percpu[0]，检查 pCPU0 承载 VM0 vCPU0
     V->>V: uart_rx_irq_enable
-    V->>S: cpu_arch_power_on VM1 的 pCPU，物理 PSCI CPU_ON
-    S->>S: 初始化本核 GIC 和 timer，vgic_init
-    S->>G: vcpu_arch_load 后进入 VM1 vCPU0
-    V->>G: vcpu_arch_run，进入 VM0 vCPU0
+    V->>S: cpu_arch_power_on 每个 pCPU 1..N-1，物理 PSCI CPU_ON
+    S->>S: 初始化本核 GIC 和 timer，发布 online
+    S->>G: sched_loop：亲和本核且 RUNNABLE 的 vCPU0 进入 guest
+    V->>G: sched_loop(0)：vcpu_arch_load 后进入 VM0 vCPU0
     G->>V: PSCI CPU_ON 请求拉起 vCPU1
-    V->>S: psci_cpu_on_guest，cpu_arch_power_on 目标 pCPU
-    S->>G: 发布 online，进入 vCPU1
+    V->>S: vCPU1 置 RUNNABLE，cpu_arch_kick 它亲和的 pCPU
+    S->>G: sched_loop 选中 vCPU1 进入
 ```
 
-之后绝大多数同步异常在 `el1_sync_handler` 里处理完直接 `eret` 回 guest，不回到 C 的
-`vm_run` 循环；只有 timer IRQ 这一类退出才返回 `vcpu_arch_run` 的调用者。
+之后绝大多数同步异常在 `el1_sync_handler` 里处理完直接 `eret` 回 guest；需要换 vCPU 的退出（时间片到期、
+WFI 让出、阻塞、下电、暂停）经 `hv_restore()` 回到本核的 `sched_loop`。
 
 ## 4. 退出与中断分发
 
@@ -404,9 +406,11 @@ VM 取得焦点时（`vm_console`、退出 shell）先把它攒着的半行原�
 
 ## 6. 跨核电源管理
 
-`PSCI_CPU_OFF`、`SYSTEM_OFF`、`SYSTEM_RESET` 都走 `vpsci.c` 的 `psci_power_down()`：设置
-`vm->off`，用 `gic_kick_pcpu()` 踢同 VM 的其它 pCPU，被踢的核在 `el2_irq_handler` 的 kick
-分支里看到 `off` 后停核。这一段是下面"已知缺陷"的根源。
+- `PSCI_CPU_OFF` 只停当前 vCPU（`VCPU_OFF`），pCPU 回到 `sched_loop` 继续跑别的 vCPU；兄弟 vCPU 的
+  `CPU_ON` 可以再把它拉起。
+- `SYSTEM_OFF` / `SYSTEM_RESET` 停整个 VM：`vm_guest_stop` 把各 vCPU 置 OFF、踢同 VM 的其它 pCPU，并经
+  lifeline 通知 Service VM（ADR-0040）。DM 拉起的 VM 由 DM 复位或销毁；配置了启动窗口的静态 VM1 由
+  hypervisor 自己重建（§2 的 HV-047 修订）。
 
 ## 7. 钩子清单（ADR-0015）
 
@@ -427,14 +431,10 @@ VM 取得焦点时（`vm_console`、退出 shell）先把它攒着的半行原�
   换下（ADR-0021）；协作 WFI 让出仍是常态路径。hypervisor 自身仍 `-mgeneral-regs-only`；
   guest FP/SIMD 由切换路径急切保存（ADR-0020）。已知边界：量子固定、无优先级（只保证
   前向进度，不保证时延）；掩中断构型只在 QEMU 验证（真机 M15）。
-- **`CPU_OFF` 会杀掉整个 VM**：它与 `SYSTEM_OFF` 共用 `psci_power_down()`，设置的是 per-VM 的
-  `vm->off`，没有 per-vCPU 状态。`vm_list` 里显示为 `halted`。M11 会重写这部分状态管理。
-- **`vm_console <n>` 接受已停机的 VM**：焦点切过去后没有任何反应（M10 已知缺口）。
-- **x86 只跑测试 guest。** SVM 的 vCPU 进出、hypercall、HLT 让出与时间片抢占已实现（HV-052）；VM 的建立 / 复位 / 销毁已实现，NPT 取自表页池，
-  静态 VM 的 RAM 在建立时映射（HV-045/AMD），Service VM 可经 `HC_VM_MEM_REGION` 编辑、`HC_VM_GPA2HPA` 查询（HV-046/AMD）；没有虚拟中断，
-  I/O 与 MMIO 退出直接停 vCPU；之后各票陆续补齐，HV-019/AMD 起 x86 已实现全部钩子。
-- **ACRN 模型**落地了静态部分（§9）：动态创建 VM（DM-Core 动态部分）、交互式控制台端口（DM-011）、
-  virtio-blk / net 尚未实现，见 [目标架构](target-architecture.md)。
+- **`vm_console <n>` 接受已停机的 VM**：焦点切过去后不会卡死（H-249 后物理 FIFO 总是读空），但输入被丢弃。
+- **DM 一次只服务一个 VM**：一个 io_req 消费者；DM 被 SIGKILL 后它拉起的 VM 无人处理；两次 lifeline 事件之间会合并。
+- **ARM 没有直通 DMA 隔离与 MMIO 直通**（SMMUv3、HV-027/ARM、HV-028/ARM 在 HV-Extended），也没有 MSI。
+- **真机未验证**：缓存维护（DM 装载、HV-047 的重建）、TLB / VMID 协议，都只在 QEMU 上跑过。
 - **DM 没起来时 VM1 访问转发地址会一直阻塞**：转发的 MMIO 要等 Service VM 交还。DM 崩溃时（H-245）HSM 按
   fd 记录请求属主，`release()` 把死去的 DM 拿着的请求放回队列，同一 VM 的新 DM 附着后接着服务；不自动重启 DM。
 
