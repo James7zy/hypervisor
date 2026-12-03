@@ -77,6 +77,38 @@
 
 `iommu_fault(dev, addr, write)` 是反方向的入口：arch 的故障处理调用它，不能在上面的钩子里调用。AMD-Vi 在 pCPU0 上用 100 Hz 定时器轮询事件日志，在中断上下文里调用它，此时不持任何锁。
 
+## 调用顺序契约（XL-014，[H-214](https://linear.app/jamestam/issue/H-214)）
+
+上表写的是每个钩子单独的语义；下面几条是通用调度路径调用它们的**顺序**，三家后端都可以依赖。
+`make host-test` 的 `hook_contract_test` 在真实的 `sched_loop` 与 `hypercall_dispatch` 上检查这几条（时间片是队列里唯一的定时器，所以第 5 条在测试里表现为每次 run 前一次编程）；
+共享的 fake（`tests/host/fake_arch.c`）对每次调用都断言其中的单次条件，`sched_test` 与 `pause_confirmation_test` 也用这一份 fake。
+
+```mermaid
+sequenceDiagram
+    participant L as sched_loop
+    participant H as arch 钩子
+    L->>H: vcpu_arch_load(A)：自 CPU_ON 后第一次进入
+    L->>H: cpu_arch_timer_program：新的时间片
+    L->>H: vcpu_arch_run(A)
+    Note over L,H: A 让出，B 在等
+    L->>H: vcpu_arch_put(A)：切走（或暂停排除）时
+    L->>H: vcpu_arch_load(B) / vcpu_arch_resume(B)
+    L->>H: cpu_arch_timer_program
+    L->>H: vcpu_arch_run(B)
+    Note over L,H: B 让出，A 再次被选中
+    L->>H: vcpu_arch_put(B)
+    L->>H: vcpu_arch_resume(A)：此后每次切入都是 resume
+```
+
+1. 自 `CPU_ON`（或复位、重建）后第一次进入调 `vcpu_arch_load`；之后每次**切入**（选中的不是上一个 vCPU，包括暂停排除后的重新进入）调 `vcpu_arch_resume`。
+   自身重选（单独让出后又被选中）和 RUNNING 快路径（无状态变化的回卷）既不 load 也不 resume，直接 `vcpu_arch_run`：每次进入都要做的恢复不能放在 resume 里。
+2. `vcpu_arch_put` 在切走时调用，也在暂停排除时调用（`sched_pause_exclude` / 暂停安全点：不切换，只把它存回内存）；自身重选时不调。
+   只 put 当前占着硬件的 vCPU，且它是 RUNNABLE 或 BLOCKED_IO；put 之后这个 vCPU 再运行之前必有一次 load 或 resume。
+3. 已经 BLOCKED 的 vCPU（arch 的 block 路径已保存）不再 put；OFF 的也不 put。
+4. `vcpu_arch_io_complete` 在 vCPU 仍是 BLOCKED_IO、`io_wait.active` 为真时调用，之后才唤醒它（`sched_wake_io`）；钩子负责清 `io_wait.active`。
+5. 每次选中后进入 guest 前都重新武装时间片的 `hv_timer`（`cpu_arch_timer_freq()` 为 0 时不武装）；硬件定时器只在队首变化时经 `cpu_arch_timer_program` 重编程，
+   所以与其他 hv_timer（ARM 的 vtimer 唤醒、AMD 的 vLAPIC 定时器）共存时，并非每次 run 前都调这个钩子。RUNNING 快路径沿用原来的截止时间。
+
 ## 维护规则
 
 - 新钩子：在 `include/cpu.h`、`include/vm.h` 或 `include/iommu.h` 声明，x86 同时给出实现（还没有 AMD 实现时，在 `arch/x86/common` 写一个注明票号的空实现），本表加一行，
