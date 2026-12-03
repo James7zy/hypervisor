@@ -44,8 +44,22 @@ static struct vm_config rcfg;
 static int n_clean;
 static const void *clean_p;
 static size_t clean_len;
-void *cpu_arch_map_ram(uintptr_t pa, size_t len) { (void)len; return (void *)pa; }
-void cpu_arch_unmap_ram(void *va, size_t len) { (void)va; (void)len; }
+/* HV-038: the RAM is reached through the arch's window; open windows. */
+static int map_fail, n_mapped;
+void *cpu_arch_map_ram(uintptr_t pa, size_t len)
+{
+    (void)len;
+    if (map_fail)
+        return NULL;
+    n_mapped++;
+    return (void *)pa;
+}
+void cpu_arch_unmap_ram(void *va, size_t len)
+{
+    (void)va;
+    (void)len;
+    n_mapped--;
+}
 void cpu_arch_dcache_clean(const void *p, size_t len)
 {
     n_clean++;
@@ -404,6 +418,7 @@ int main(void)
         fresh &= part[i] == (i >= 1024 && i < 1024 + sizeof(image) ? 0xB0 : 0);
     TEST_ASSERT(fresh);
     TEST_ASSERT(n_clean == 1 && clean_p == part && clean_len == sizeof(part));
+    TEST_ASSERT(n_mapped == 0);                     /* the window closed */
 
     /* The Service VM's call wins: resumed, destroyed or reset first, the
      * request is dropped and the RAM left alone. */
@@ -433,6 +448,16 @@ int main(void)
     arch_create_fail = 1;
     TEST_ASSERT(vm_restart(m) == VM_LC_ENOMEM && m->lc == VM_LC_EMPTY && !m->restart);
     arch_create_fail = 0;
+
+    /* RAM the arch cannot map: the same, and the RAM is left alone. */
+    TEST_ASSERT(vm_create(m, &rcfg) == VM_LC_OK && vm_start(m) == VM_LC_OK);
+    m->vcpu[0].state = VCPU_RUNNING;
+    vm_guest_stop(m, VM_LIFELINE_GUEST_RESET);
+    memset(part, 0x5A, sizeof(part));
+    map_fail = 1;
+    TEST_ASSERT(vm_restart(m) == VM_LC_EINVAL && m->lc == VM_LC_EMPTY &&
+                !m->restart && part[0] == 0x5A);
+    map_fail = 0;
 
     /* Under the Service VM's own pause (a second-stage edit) the reset only
      * stops it: the pause and what follows stay the Service VM's. */

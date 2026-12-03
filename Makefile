@@ -98,6 +98,10 @@ else ifeq ($(HV_GUEST),svm_serror)
 # HV-041: svm_xvm2 plus the EL2 hook that fakes a guest SError (QEMU has none).
 CFLAGS += -DCONFIG_GUEST_SVM=1 -DCONFIG_NR_VMS=2 -DCONFIG_SVM_XVM2=1 -DCONFIG_SVM_SERROR=1
 CFLAGS += -Itests/svm
+else ifeq ($(HV_GUEST),svm_wx)
+# HV-038: svm plus the EL2 hook that probes EL2's own W^X and guest-RAM map.
+CFLAGS += -DCONFIG_GUEST_SVM=1 -DCONFIG_SVM_WX=1
+CFLAGS += -Itests/svm
 else ifeq ($(HV_GUEST),svm_ptdev)
 # HV-019/ARM: svm_dual plus the test hook that drives the PTDEV table.
 CFLAGS += -DCONFIG_GUEST_SVM=1 -DCONFIG_NR_VMS=2 -DCONFIG_SVM_PTDEV=1
@@ -115,7 +119,7 @@ else ifeq ($(HV_GUEST),linux)
 # ADR-0038: VM2 is post-launched (the device model creates it).
 CFLAGS += -DCONFIG_NR_VMS=3
 else
-$(error HV_GUEST must be 'linux', 'svm', 'svm_dual', 'svm_ctxsw', 'svm_xvm', 'svm_xvm2', 'svm_s2perm', 'svm_serror', 'svm_ptdev', 'svm_x86' or 'svm_x86_pt')
+$(error HV_GUEST must be 'linux', 'svm', 'svm_dual', 'svm_ctxsw', 'svm_xvm', 'svm_xvm2', 'svm_s2perm', 'svm_serror', 'svm_wx', 'svm_ptdev', 'svm_x86' or 'svm_x86_pt')
 endif
 
 ASFLAGS := -g
@@ -173,7 +177,7 @@ HOST_CC    := cc
 	test-qemu-ctxsw test-qemu-preempt test-qemu-hcall test-qemu-ioreq test-qemu-mmio-fwd test-qemu-pause-confirm \
 	test-qemu-pause-confirm-xvm2 test-qemu-hcall-xvm2 test-qemu-lifecycle test-qemu-lifecycle-xvm2 test-qemu-pause-smp \
 	test-qemu-pause-timer test-qemu-pause-dual test-qemu-pause-fault \
-	test-qemu-s2fault test-qemu-serror test-qemu-s2bounds test-qemu-mmio-pt test-qemu-mmio-isv0 \
+	test-qemu-s2fault test-qemu-serror test-qemu-s2bounds test-qemu-wx test-qemu-mmio-pt test-qemu-mmio-isv0 \
 	test-qemu-mmio-isv0-mmu \
 	test-qemu-mmio-isv0-vm1 \
 	test-linux test-x86-stub test-x86-linux test-x86-dm test guest hsm hsm-clean
@@ -545,6 +549,13 @@ $(BUILD_DIR)/host/amdvi_test: tests/host/amdvi_test.c hypervisor/arch/x86/svm/am
 	@mkdir -p $(dir $@)
 	$(HOST_CC) $(HOST_TEST_CFLAGS) -o $@ tests/host/amdvi_test.c \
 	    hypervisor/arch/x86/svm/amdvi_tbl.c hypervisor/common/mm/pgpool.c
+
+# HV-038: EL2 Stage-1 W^X page attributes and RAM window spans.
+$(BUILD_DIR)/host/el2_pt_test: tests/host/el2_pt_test.c hypervisor/arch/arm64/mmu/el2_pt.c \
+    hypervisor/arch/arm64/mmu/el2_pt.h tests/host/host_test.h
+	@mkdir -p $(dir $@)
+	$(HOST_CC) $(HOST_TEST_CFLAGS) -Ihypervisor/arch/arm64/mmu -o $@ \
+	    tests/host/el2_pt_test.c hypervisor/arch/arm64/mmu/el2_pt.c
 
 HOST_S2_SRCS := tests/host/s2_test.c hypervisor/arch/arm64/mmu/s2_table.c \
     hypervisor/common/mm/pgpool.c
@@ -930,7 +941,7 @@ $(BUILD_DIR)/host/vcpu_stats_test: $(HOST_VCPU_STATS_SRCS) tests/host/host_test.
 	@mkdir -p $(dir $@)
 	$(HOST_CC) $(HOST_TEST_CFLAGS) -Ihypervisor/arch/arm64/vmexit -o $@ $(HOST_VCPU_STATS_SRCS)
 
-host-test: $(BUILD_DIR)/host/pause_confirmation_test $(BUILD_DIR)/host/hook_contract_test $(BUILD_DIR)/host/id_filter_test $(BUILD_DIR)/host/data_abort_test $(BUILD_DIR)/host/host_test $(BUILD_DIR)/host/sched_test $(BUILD_DIR)/host/vcpu_state_race_test $(BUILD_DIR)/host/hypercall_test $(BUILD_DIR)/host/s2_test $(BUILD_DIR)/host/stage2_build_linux_test $(BUILD_DIR)/host/stage2_build_svm_test $(BUILD_DIR)/host/insn_decode_test $(BUILD_DIR)/host/io_req_test $(BUILD_DIR)/host/irq_owner_test $(BUILD_DIR)/host/vcpu_stats_test $(BUILD_DIR)/host/virq_test $(BUILD_DIR)/host/ptdev_test $(BUILD_DIR)/host/iommu_test $(BUILD_DIR)/host/dm_test $(BUILD_DIR)/host/mem_test $(BUILD_DIR)/host/virtio_test $(BUILD_DIR)/host/virtio_mmio_test $(BUILD_DIR)/host/vmmapi_test $(BUILD_DIR)/host/virtio_console_test $(BUILD_DIR)/host/pgpool_test $(BUILD_DIR)/host/npt_test $(BUILD_DIR)/host/vm_memmap_test $(BUILD_DIR)/host/vm_lifecycle_test $(BUILD_DIR)/host/guest_fdt_test $(BUILD_DIR)/host/guest-ref-vm2.dtb $(BUILD_DIR)/host/irq_table_test $(BUILD_DIR)/host/acpi_test $(BUILD_DIR)/host/guest-ref-vm1.dtb $(BUILD_DIR)/host/virtio_block_test $(BUILD_DIR)/host/virtio_net_test $(BUILD_DIR)/host/vuart_test $(BUILD_DIR)/host/vuart16550_test $(BUILD_DIR)/host/instr_emul_test $(BUILD_DIR)/host/guest_fetch_test $(BUILD_DIR)/host/hv_timer_test $(BUILD_DIR)/host/lapic_conv_test $(BUILD_DIR)/host/vlapic_test $(BUILD_DIR)/host/vioapic_test $(BUILD_DIR)/host/x86_boot_test $(BUILD_DIR)/host/x86_guest_layout_test $(BUILD_DIR)/host/dm_x86_load_test \
+host-test: $(BUILD_DIR)/host/pause_confirmation_test $(BUILD_DIR)/host/hook_contract_test $(BUILD_DIR)/host/id_filter_test $(BUILD_DIR)/host/data_abort_test $(BUILD_DIR)/host/host_test $(BUILD_DIR)/host/sched_test $(BUILD_DIR)/host/vcpu_state_race_test $(BUILD_DIR)/host/hypercall_test $(BUILD_DIR)/host/s2_test $(BUILD_DIR)/host/el2_pt_test $(BUILD_DIR)/host/stage2_build_linux_test $(BUILD_DIR)/host/stage2_build_svm_test $(BUILD_DIR)/host/insn_decode_test $(BUILD_DIR)/host/io_req_test $(BUILD_DIR)/host/irq_owner_test $(BUILD_DIR)/host/vcpu_stats_test $(BUILD_DIR)/host/virq_test $(BUILD_DIR)/host/ptdev_test $(BUILD_DIR)/host/iommu_test $(BUILD_DIR)/host/dm_test $(BUILD_DIR)/host/mem_test $(BUILD_DIR)/host/virtio_test $(BUILD_DIR)/host/virtio_mmio_test $(BUILD_DIR)/host/vmmapi_test $(BUILD_DIR)/host/virtio_console_test $(BUILD_DIR)/host/pgpool_test $(BUILD_DIR)/host/npt_test $(BUILD_DIR)/host/vm_memmap_test $(BUILD_DIR)/host/vm_lifecycle_test $(BUILD_DIR)/host/guest_fdt_test $(BUILD_DIR)/host/guest-ref-vm2.dtb $(BUILD_DIR)/host/irq_table_test $(BUILD_DIR)/host/acpi_test $(BUILD_DIR)/host/guest-ref-vm1.dtb $(BUILD_DIR)/host/virtio_block_test $(BUILD_DIR)/host/virtio_net_test $(BUILD_DIR)/host/vuart_test $(BUILD_DIR)/host/vuart16550_test $(BUILD_DIR)/host/instr_emul_test $(BUILD_DIR)/host/guest_fetch_test $(BUILD_DIR)/host/hv_timer_test $(BUILD_DIR)/host/lapic_conv_test $(BUILD_DIR)/host/vlapic_test $(BUILD_DIR)/host/vioapic_test $(BUILD_DIR)/host/x86_boot_test $(BUILD_DIR)/host/x86_guest_layout_test $(BUILD_DIR)/host/dm_x86_load_test \
     $(BUILD_DIR)/host/pci_core_test $(BUILD_DIR)/host/pci_conf1_test $(BUILD_DIR)/host/x86_io_fwd_test \
     $(BUILD_DIR)/host/x86_pci_test $(BUILD_DIR)/host/x86_pci_vdev_test $(BUILD_DIR)/host/x86_ioapic_test $(BUILD_DIR)/host/amdvi_test \
     $(BUILD_DIR)/host/virtio_pci_test $(BUILD_DIR)/host/x86_vmexit_test
@@ -943,6 +954,7 @@ host-test: $(BUILD_DIR)/host/pause_confirmation_test $(BUILD_DIR)/host/hook_cont
 	$(BUILD_DIR)/host/vcpu_state_race_test
 	$(BUILD_DIR)/host/hypercall_test
 	$(BUILD_DIR)/host/s2_test
+	$(BUILD_DIR)/host/el2_pt_test
 	$(BUILD_DIR)/host/stage2_build_linux_test
 	$(BUILD_DIR)/host/stage2_build_svm_test
 	$(BUILD_DIR)/host/insn_decode_test
@@ -1037,8 +1049,9 @@ test-qemu-mmio-isv0-mmu: test-svm-build
 	SVM_BIN=$(TEST_BUILD_DIR)/svm/svm-mmio_isv0_mmu.bin \
 	sh tests/run_svm_test.sh tests/svm/expect/mmio_isv0_mmu.txt
 
-# VM1's SVM RAM is at PA 0xC0200000, inside EL2's L1[3] fetch mapping. Run
-# the ISV=0 case as VM1 while VM0 only holds the run open.
+# VM1's SVM RAM is at PA 0xC0200000, a second RAM partition the fetch reads
+# through the EL2 window. Run the ISV=0 case as VM1 while VM0 only holds the
+# run open.
 test-qemu-mmio-isv0-vm1: test-svm-dual-build
 	LINUX_IMAGE= HYPERVISOR_ELF=$(TEST_DUAL_BUILD_DIR)/hypervisor.elf \
 	SVM_BIN=$(TEST_DUAL_BUILD_DIR)/svm/svm-mmio_isv0_hold.bin \
@@ -1223,6 +1236,28 @@ test-qemu-release:
 	SVM_BIN=$(RELEASE_BUILD_DIR)/svm/svm-release.bin \
 	SVM_FORBID=tests/svm/expect/release-forbid.txt \
 	sh tests/run_svm_test.sh tests/svm/expect/release.txt
+
+# HV-038: EL2's W^X and its unmapped guest RAM. Each boot runs the AT
+# checks, then one access that must kill EL2: independent boots, as s2bounds.
+# Pinned ESRs: 0x9600004f data write permission fault (L3), 0x8600000f
+# instruction permission fault (L3), 0x96000006 data translation fault (L2).
+WX_BUILD_DIR := build/test-wx
+WX_BINS := $(addprefix $(WX_BUILD_DIR)/svm/svm-wx-,1.bin 2.bin 3.bin 4.bin)
+
+$(BUILD_DIR)/svm/svm-wx-%.elf: tests/svm/cases/wx.c $(SVM_COMMON) tests/svm/svm_lib.h tests/svm/svm.lds
+	@mkdir -p $(dir $@)
+	$(CC) $(SVM_CFLAGS) -DWX_PROBE=$* -Wl,--no-warn-rwx-segments \
+	    -T tests/svm/svm.lds -o $@ $< $(SVM_COMMON)
+
+test-qemu-wx:
+	$(MAKE) BUILD_DIR=$(WX_BUILD_DIR) HV_GUEST=svm_wx all $(WX_BINS)
+	@set -e; for probe in 1 2 3 4; do \
+	    echo "EL2 W^X probe $$probe (independent QEMU boot)"; \
+	    LINUX_IMAGE= HYPERVISOR_ELF=$(WX_BUILD_DIR)/hypervisor.elf \
+	    SVM_BIN=$(WX_BUILD_DIR)/svm/svm-wx-$$probe.bin \
+	    SVM_FORBID=tests/svm/expect/wx-forbid.txt \
+	    sh tests/run_svm_test.sh tests/svm/expect/wx-$$probe.txt; \
+	done
 
 # XL-003: independent boots, not several fatal accesses in one guest. Probe 3
 # (XL-003/ARM) reads its own device window, then the peer VM's.
@@ -1427,7 +1462,7 @@ hsm-clean:
 	rm -f guest/hsm/*.ko guest/hsm/*.mod guest/hsm/*.mod.c \
 	      guest/hsm/.*.cmd guest/hsm/modules.order
 
-test: check-arch-boundary test-x86-stub check-offsets check-offsets-target test-qemu test-qemu-vtimer test-qemu-traps test-qemu-mmio-isv0 test-qemu-mmio-isv0-mmu test-qemu-mmio-isv0-vm1 test-qemu-psci test-qemu-dual test-qemu-shell test-qemu-vspi test-qemu-irqinj test-qemu-ctxsw test-qemu-preempt test-qemu-xvm test-qemu-xvm2 test-qemu-hcall test-qemu-ioreq test-qemu-mmio-fwd test-qemu-pause-confirm test-qemu-pause-confirm-xvm2 test-qemu-hcall-xvm2 test-qemu-lifecycle test-qemu-lifecycle-xvm2 test-qemu-pause-smp test-qemu-pause-timer test-qemu-pause-dual test-qemu-pause-fault test-qemu-s2fault test-qemu-serror test-qemu-s2bounds test-qemu-mmio-pt test-qemu-s2perm test-qemu-release test-qemu-sysoff test-qemu-wfi
+test: check-arch-boundary test-x86-stub check-offsets check-offsets-target test-qemu test-qemu-vtimer test-qemu-traps test-qemu-mmio-isv0 test-qemu-mmio-isv0-mmu test-qemu-mmio-isv0-vm1 test-qemu-psci test-qemu-dual test-qemu-shell test-qemu-vspi test-qemu-irqinj test-qemu-ctxsw test-qemu-preempt test-qemu-xvm test-qemu-xvm2 test-qemu-hcall test-qemu-ioreq test-qemu-mmio-fwd test-qemu-pause-confirm test-qemu-pause-confirm-xvm2 test-qemu-hcall-xvm2 test-qemu-lifecycle test-qemu-lifecycle-xvm2 test-qemu-pause-smp test-qemu-pause-timer test-qemu-pause-dual test-qemu-pause-fault test-qemu-s2fault test-qemu-serror test-qemu-s2bounds test-qemu-mmio-pt test-qemu-s2perm test-qemu-release test-qemu-sysoff test-qemu-wfi test-qemu-wx
 
 # HV-048: the AMD SVM/NPT feasibility spike (spikes/svm/). Not hypervisor
 # code and not in `test`: builds a standalone program and runs it once on
