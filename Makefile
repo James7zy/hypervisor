@@ -102,6 +102,10 @@ else ifeq ($(HV_GUEST),svm_ptdev)
 # HV-019/ARM: svm_dual plus the test hook that drives the PTDEV table.
 CFLAGS += -DCONFIG_GUEST_SVM=1 -DCONFIG_NR_VMS=2 -DCONFIG_SVM_PTDEV=1
 CFLAGS += -Itests/svm
+else ifeq ($(HV_GUEST),svm_smmu)
+# HV-028/ARM: svm_dual with the SMMUv3 driver and VM1's edu device
+# (QEMU -M virt,iommu=smmuv3; make test-qemu-smmu only).
+CFLAGS += -DCONFIG_GUEST_SVM=1 -DCONFIG_NR_VMS=2 -DCONFIG_ARM_SMMUV3=1 -DCONFIG_SVM_SMMU=1
 else ifeq ($(HV_GUEST),svm_x86)
 # HV-053: svm_xvm2 plus the x86 MMIO test device (make test-x86 only).
 CFLAGS += -DCONFIG_GUEST_SVM=1 -DCONFIG_NR_VMS=2 -DCONFIG_SVM_XVM2=1 -DCONFIG_X86_MMIO_TESTDEV=1
@@ -115,7 +119,7 @@ else ifeq ($(HV_GUEST),linux)
 # ADR-0038: VM2 is post-launched (the device model creates it).
 CFLAGS += -DCONFIG_NR_VMS=3
 else
-$(error HV_GUEST must be 'linux', 'svm', 'svm_dual', 'svm_ctxsw', 'svm_xvm', 'svm_xvm2', 'svm_s2perm', 'svm_serror', 'svm_ptdev', 'svm_x86' or 'svm_x86_pt')
+$(error HV_GUEST must be 'linux', 'svm', 'svm_dual', 'svm_ctxsw', 'svm_xvm', 'svm_xvm2', 'svm_s2perm', 'svm_serror', 'svm_ptdev', 'svm_smmu', 'svm_x86' or 'svm_x86_pt')
 endif
 
 ASFLAGS := -g

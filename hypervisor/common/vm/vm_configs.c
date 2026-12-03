@@ -58,6 +58,9 @@ const struct vm_config vm_configs[NR_VMS] = {
             /* XL-003/ARM: each VM owns one virtio-mmio page (s2bounds 3). */
             .dev_win = { { BOARD_VIRTIO_MMIO_BASE, 0x1000 } },
 #endif
+#ifdef BOARD_SVM_SMMU_UNASSIGNED
+            BOARD_SVM_SMMU_UNASSIGNED,  /* HV-028/ARM: a DMA device it was not given */
+#endif
             VM0_CONSOLE, VM_SERVICE_UPCALL },
 #endif
 #if CONFIG_NR_VMS > 1
@@ -88,6 +91,9 @@ const struct vm_config vm_configs[NR_VMS] = {
             .vcpu_pcpu = {2, 0},
 #else
             .vcpu_pcpu = {2, 3},
+#endif
+#ifdef BOARD_SVM2_SMMU_PT
+            BOARD_SVM2_SMMU_PT,     /* HV-028/ARM: a DMA device behind the SMMU */
 #endif
             VM_VUART_CONFIG },
 #endif
