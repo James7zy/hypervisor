@@ -25,26 +25,45 @@ static int tick_arm_count;
  * no save; the switch-away below must put it (hardware is still its own). */
 static bool io_block_mode;
 static int put_blocked_io;
+/* HV-047: VM1 reboots under the loop; no put may save the old hardware. */
+static bool restart_mode;
 
 void cpu_arch_irq_enable(void) {}
 void cpu_arch_irq_disable(void) {}
 static int kick_count;
 void cpu_arch_kick(u32 cpu) { (void)cpu; kick_count++; }
+/* HV-047: the loop polls vm_restart; restart_case reboots VM1 through
+ * these lifecycle hooks. */
+static int n_arch_create, n_arch_destroy;
+void cpu_arch_dcache_clean(const void *p, size_t len) { (void)p; (void)len; }
+int vm_arch_create(struct vm *m) { (void)m; n_arch_create++; return 0; }
+int vm_arch_destroy(struct vm *m) { (void)m; n_arch_destroy++; return 0; }
+void iommu_vm_release(struct vm *m) { (void)m; }
+void ptdev_release_vm(struct vm *m) { (void)m; }
+void vcpu_arch_destroy(struct vcpu *v) { (void)v; }
+void vcpu_arch_reset(struct vcpu *v, const struct vm_config *c) { (void)v; (void)c; }
+void vuart_reset(struct vm *m) { (void)m; }
+int virq_release(struct vm *m, u32 virq, u8 src) { (void)m; (void)virq; (void)src; return -1; }
+/* The reset's lifeline notifies the Service VM (none here). */
+int virq_pulse(struct vm *m, u32 virq, u8 src) { (void)m; (void)virq; (void)src; return 0; }
+int printk(const char *fmt, ...) { (void)fmt; return 0; }
 /* The quantum is an hv_timer: with it the only timer, every re-arm
  * programs (HV-050), so programming counts the re-arms. */
 static u64 stub_now;
 u64 cpu_arch_now(void) { return stub_now; }
 u64 cpu_arch_timer_freq(void) { return 1000; }
 void cpu_arch_timer_program(u64 dl) { (void)dl; tick_arm_count++; }
+static bool idle_expected;
 void cpu_arch_idle(void)
 {
-    TEST_ASSERT(0);  /* A must not be stranded. */
+    TEST_ASSERT(idle_expected);  /* A must not be stranded. */
     longjmp(finished, 1);
 }
 
 void vcpu_arch_put(struct vcpu *v)
 {
     enum vcpu_state st = __atomic_load_n(&v->state, __ATOMIC_ACQUIRE);
+    TEST_ASSERT(!restart_mode);  /* the rebooted vCPU0 holds nothing yet */
     TEST_ASSERT(v == resident);  /* Never save B's hardware into A. */
     /* Real switch-away leaves a RUNNABLE vCPU, or a BLOCKED_IO one whose
      * block site deliberately did not save (H-179). BLOCKED is already
@@ -57,7 +76,14 @@ void vcpu_arch_put(struct vcpu *v)
 static void switch_in(struct vcpu *v)
 {
     resident = v;
-    if (v == &vm[1].vcpu[0]) {
+    if (restart_mode && v == &vm[1].vcpu[0]) {
+        /* VM1 resets itself from this pCPU, and A becomes runnable. */
+        vm_guest_stop(&vm[1], VM_LIFELINE_GUEST_RESET);
+        vm[0].vcpu[0].state = VCPU_RUNNABLE;
+        sched_enqueue(&vm[0].vcpu[0]);
+    } else if (restart_mode) {
+        TEST_ASSERT(v == &vm[0].vcpu[0]);
+    } else if (v == &vm[1].vcpu[0]) {
         /* Deterministic remote SYSTEM_OFF after hardware load but before
          * sched_loop's LOAD event. This must invalidate the old prev. */
         TEST_ASSERT(vcpu_state_step(&v->state, VCPU_EV_OFF) == 0);
@@ -72,6 +98,10 @@ void vcpu_arch_resume(struct vcpu *v) { switch_in(v); }
 void vcpu_arch_run(struct vcpu *v)
 {
     TEST_ASSERT(v == resident);
+    if (restart_mode) {
+        TEST_ASSERT(v == &vm[0].vcpu[0]);
+        longjmp(finished, 1);
+    }
     if (io_block_mode) {
         if (v == &vm[0].vcpu[1])
             longjmp(finished, 1);   /* B got the hardware after A's put */
@@ -200,6 +230,78 @@ static void start_case(void)
     TEST_ASSERT(vm[1].lc == VM_LC_STARTED && kick_count == 1);
     TEST_ASSERT(vm[1].vcpu[0].state == VCPU_RUNNABLE);
     TEST_ASSERT(sched_pick(0) == &vm[1].vcpu[0]);
+    /* HV-047: a restart waiting on other pCPUs' confirmations keeps the
+     * boot vCPU's pCPU polling instead of asleep. */
+    TEST_ASSERT(sched_idle_may_sleep(0));
+    vm[1].restart = 1;
+    TEST_ASSERT(!sched_idle_may_sleep(0));
+    vm[1].restart = 0;
+}
+
+/* HV-047: VM1 (vCPU0 on this pCPU, with a kept boot image) resets itself
+ * while it is this pCPU's prev. The loop confirms the pause, reboots it
+ * (window restored, the rest zeroed), queues its vCPU0 and forgets prev:
+ * switching to A next must not put the old hardware into the new vCPU0. */
+static void restart_case(void)
+{
+    static u8 ram[64], image[16];
+    static struct vm_config rcfg;
+    static struct vm_config elsewhere;
+
+    rcfg = config;
+    rcfg.ram_pa = (uintptr_t)ram;
+    rcfg.mem_size = sizeof(ram);
+    rcfg.boot_off = 8;
+    rcfg.boot_len = sizeof(image);
+    rcfg.boot_copy_pa = (uintptr_t)image;
+    for (u32 i = 0; i < sizeof(image); i++)
+        image[i] = 0xB0;
+    for (u32 i = 0; i < sizeof(ram); i++)
+        ram[i] = 0x5A;
+    for (u32 i = 0; i < NR_VMS; i++) {
+        vm[i] = (struct vm){ .id = i, .config = i == 1 ? &rcfg : &config,
+                             .lc = VM_LC_STARTED };
+        for (u32 j = 0; j < VCPUS_PER_VM; j++) {
+            vm[i].vcpu[j].owner = &vm[i];
+            vm[i].vcpu[j].vcpu_idx = j;
+        }
+    }
+    vm[1].vcpu[0].state = VCPU_RUNNABLE;
+    vm[1].vcpu[0].launched = true;
+    resident = NULL;
+    percpu[0].cur_vcpu = NULL;
+    n_arch_create = n_arch_destroy = 0;
+    restart_mode = true;
+    sched_init();
+    if (!setjmp(finished))
+        sched_loop(0);
+    restart_mode = false;
+    TEST_ASSERT(n_arch_destroy == 1 && n_arch_create == 1);
+    TEST_ASSERT(vm[1].lc == VM_LC_STARTED && !vm[1].restart && !vm_is_paused(&vm[1]));
+    TEST_ASSERT(vm[1].vcpu[0].state == VCPU_RUNNABLE && !vm[1].vcpu[0].launched);
+    TEST_ASSERT(sched_pick(0) == &vm[1].vcpu[0]);      /* queued behind A */
+    bool fresh = true;
+    for (u32 i = 0; i < sizeof(ram); i++)
+        fresh &= ram[i] == (i >= 8 && i < 8 + sizeof(image) ? 0xB0 : 0);
+    TEST_ASSERT(fresh);
+    /* A VM whose boot vCPU is another pCPU's is not this one's to reboot:
+     * this pCPU neither rebuilds it nor stays awake for it. */
+    elsewhere = rcfg;
+    elsewhere.vcpu_pcpu[0] = elsewhere.vcpu_pcpu[1] = 1;
+    vm[1].config = &elsewhere;
+    vm[1].vcpu[0].state = VCPU_OFF;
+    vm[0].vcpu[0].state = VCPU_OFF;
+    TEST_ASSERT(vm_pause(&vm[1]) == 0);
+    vm[1].restart = vm[1].pause_state;
+    n_arch_destroy = 0;
+    sched_init();
+    TEST_ASSERT(sched_idle_may_sleep(0));
+    idle_expected = true;
+    if (!setjmp(finished))
+        sched_loop(0);
+    idle_expected = false;
+    TEST_ASSERT(n_arch_destroy == 0 && vm[1].restart != 0);
+    vm[1].restart = 0;
 }
 
 /* H-179: a BLOCKED_IO vCPU is saved by the scheduler's switch-away, not by
@@ -303,6 +405,7 @@ int main(void)
     wake_io_case();
     start_case();
     slice_case();
+    restart_case();
     printf("scheduler %s (%d assertions)\n", tests_failed ? "FAIL" : "PASS", tests_run);
     return tests_failed != 0;
 }

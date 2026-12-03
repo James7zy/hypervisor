@@ -130,6 +130,18 @@ class Qemu:
         assert m.group(2) == "0", f"guest command failed: {command!r}: {m.group(1)!r}"
         return m.group(1)
 
+    def reach_shell(self):
+        # Guest TX is byte-interleaved: even two healthy boot banners
+        # can garble one another. A focused command reply proves boot.
+        end = time.monotonic() + 60
+        while True:
+            try:
+                return self.command("cat /proc/cmdline", timeout=5)
+            except TimeoutError:
+                if time.monotonic() >= end:
+                    raise
+                self.send("\n")
+
     def close(self):
         self.proc.terminate()
         try:
@@ -147,17 +159,7 @@ def run(log):
         q.topology()
         for vm in (0, 1):
             q.focus(vm)
-            # Guest TX is byte-interleaved: even two healthy boot banners
-            # can garble one another. A focused command reply proves boot.
-            end = time.monotonic() + 60
-            while True:
-                try:
-                    cmdline = q.command("cat /proc/cmdline", timeout=5)
-                    break
-                except TimeoutError:
-                    if time.monotonic() >= end:
-                        raise
-                    q.send("\n")
+            cmdline = q.reach_shell()
             assert f"hv.vm={vm}" in cmdline.split(), "wrong console focus"
             assert q.command("cat /sys/devices/system/cpu/online").strip() == "0-1"
             # HSM-001: the initramfs loads the module at boot; the ioctl is
@@ -525,6 +527,15 @@ def run(log):
         own = q.command("/hsm_test 1 vmop destroy 0").strip()
         assert own == "HSM: vm1 destroy rc -1", own        # -EPERM
         print("boot/topology/console: PASS", flush=True)
+        # HV-047: no device model manages the static VM1, so the hypervisor
+        # reboots it: its boot image back, as QEMU loaded it, and a shell.
+        t0 = time.monotonic()
+        q.send("reboot -f\n")
+        q.wait(r"^\[hv\] PSCI: VM1 SYSTEM_RESET - stopping all vCPUs\n", 30)
+        q.wait(r"^\[hv\] VM1 rebooted from its boot image \(0\)\n", 30)
+        assert "hv.vm=1" in q.reach_shell().split(), "VM1's shell after the reboot"
+        print(f"HV-047: VM1 reboot -> reloaded by the hypervisor, shell back in "
+              f"{time.monotonic() - t0:.1f} s", flush=True)
         # SYSTEM_OFF cannot return a guest completion marker.
         q.send("poweroff -f\n")
         q.wait(r"^\[hv\] PSCI: VM1 SYSTEM_OFF - stopping all vCPUs\n", 30)
@@ -542,7 +553,7 @@ def run(log):
         life = [l for l in q.command(f"/hsm_test 0 lifecycle 1 {entry}").splitlines()
                 if l.startswith("HSM: ")]
         assert life == [
-            "HSM: vm0 lifeline event 1 seq 1 lc 2",
+            "HSM: vm0 lifeline event 1 seq 2 lc 2",     # HV-047's reset was seq 1
             "HSM: vm0 reset running rc -16",
             "HSM: vm0 start running rc -22",
             "HSM: vm0 destroy self rc -22",
