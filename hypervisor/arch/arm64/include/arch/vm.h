@@ -101,7 +101,10 @@ struct vcpu_arch {
     u64 cntp_cval;
 };
 
-/* Hypervisor callee-saved context, saved by vcpu_arch_run and restored by
+/* The guest entry behind vcpu_arch_run (vm.c sets TWI first, HV-034). */
+void vcpu_arch_run_asm(struct vcpu *v);
+
+/* Hypervisor callee-saved context, saved by vcpu_arch_run_asm and restored by
  * hv_restore (vmexit_asm.S), one slot per pCPU. */
 struct hv_ctx {
     u64 x19, x20, x21, x22, x23, x24, x25, x26, x27, x28, x29;

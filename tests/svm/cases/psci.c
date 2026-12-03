@@ -86,7 +86,9 @@ static void psci_secondary_main(void)
     __asm__ volatile("msr daifclr, #2");
     svm_puts("SVM: vCPU1 blocking\n");
     sec_flag = 3;
-    __asm__ volatile("wfi");          /* BLOCK: alone on pCPU1, nothing pending */
+    /* BLOCK: alone on pCPU1, nothing pending. CPU_SUSPEND, since a wfi
+     * alone on its pCPU is not trapped (HV-034). */
+    (void)svm_hvc4(PSCI_CPU_SUSPEND_32, 0UL, 0UL, 0UL);
     /* Resumed by the SGI wake path; the handler printed and set 4. */
     while (sec_flag != 5)
         ;

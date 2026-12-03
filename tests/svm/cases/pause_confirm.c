@@ -36,6 +36,7 @@
 
 #define PROBE_VMS 4
 #define PSCI_CPU_ON_64 0xC4000003UL
+#define PSCI_CPU_SUSPEND_32 0x84000001UL
 
 #define COUNTER_IPA 0x40300000UL
 #define PHASE_INIT     0UL
@@ -195,7 +196,9 @@ void SVM_ENTRY _start(void)
         }
         __asm__ volatile("msr daifclr, #2");
         for (;;) {
-            __asm__ volatile("wfi");
+            /* BLOCKED between ticks: a wfi alone on its pCPU is not
+             * trapped (HV-034), CPU_SUSPEND still blocks. */
+            (void)svm_hvc4(PSCI_CPU_SUSPEND_32, 0UL, 0UL, 0UL);
             *tgt = *tgt + 1UL;
         }
 #else

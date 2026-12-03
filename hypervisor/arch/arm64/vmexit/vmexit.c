@@ -90,7 +90,9 @@ static void handle_hvc(struct arch_regs *regs)
         u32 nr = func_id & ~HVC_VENDOR_MASK;
 
         if (nr == HC_GUEST_DONE) {
-            printk("[hv] SVM HVC: done (x1=0x%lx)\n", regs->x[1]);
+            /* HV-034: the trapped wfi count shows the idle passthrough. */
+            printk("[hv] SVM HVC: done (x1=0x%lx) wfi exits %u\n", regs->x[1],
+                   (unsigned)current_vcpu()->stats.exits[VCPU_EXIT_WFX]);
             hv_restore();   /* no return */
         }
 
@@ -126,7 +128,11 @@ static void handle_wfx(struct arch_regs *regs, u64 esr)
      *  (2) other vCPUs wait on this queue — cooperative yield (B1 path).
      *  (3) alone — BLOCK: save (vcpu_arch_block, R1) WITHOUT switching and
      *      without requeue; wake paths (sched_wake at the four injection
-     *      entry points) requeue on the arriving interrupt.
+     *      entry points) requeue on the arriving interrupt. HV-034: TWI is
+     *      set only while others are queued and only this pCPU's pick
+     *      dequeues, so no trapped wfi lands here today; CPU_SUSPEND is
+     *      the guest's way to block. Kept as the answer if a dequeue path
+     *      ever empties the queue under a running vCPU.
      * The vtimer stays LIVE across a block (R2): it is the blocked vCPU's
      * own wake source — the PPI fires at EL2, inject_hw targets
      * cur_vcpu == the blocked owner, sched_wake requeues it. */
