@@ -13,7 +13,11 @@ static struct spinlock print_lock = SPINLOCK_INIT;
 /* Raw emit, no locking -- caller must already hold print_lock. */
 static int emit_char_locked(char c)
 {
+#ifdef CONFIG_DEBUG_UART
     uart_putc(c);
+#else
+    (void)c;        /* HV-030 release: the UART is the Service VM's */
+#endif
     return 1;
 }
 

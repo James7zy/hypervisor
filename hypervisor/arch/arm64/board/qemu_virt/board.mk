@@ -1,7 +1,11 @@
 # SPDX-License-Identifier: BSD-3-Clause
 # Device drivers this board's hardware needs (paths relative to hypervisor/).
-board-drivers := \
-    drivers/uart/pl011.o
+# HV-030: the release build has no UART driver, so a stray uart_* call
+# fails to link instead of touching the Service VM's UART.
+board-drivers :=
+ifneq ($(filter -DCONFIG_DEBUG_UART=1,$(CONFIG_DEFS)),)
+board-drivers += drivers/uart/pl011.o
+endif
 
 # Physical core count: the single source for both the build (NR_CPUS) and
 # QEMU's -smp (the Makefile exports it to scripts/run-qemu.sh as HV_NR_CPUS).

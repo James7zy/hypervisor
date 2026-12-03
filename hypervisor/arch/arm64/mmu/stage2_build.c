@@ -63,7 +63,9 @@ static bool ram_config_valid(const struct vm_config *c)
 
 /* XL-003/ARM: every window is page-aligned, inside the device region and
  * clear of the GIC and PL011 2 MB trap windows (their emulation depends on
- * the fault). *bytes = their total size. */
+ * the fault). A VM without a vuart (vuart_base 0, HV-030 release) has no
+ * PL011 trap window: the physical UART may be one of its windows. *bytes =
+ * their total size. */
 static bool dev_config_valid(const struct vm_config *c, u64 *bytes)
 {
     const u64 gic = BOARD_GIC_DIST_BASE & ~(S2_L2_BLOCK - 1);
@@ -78,7 +80,7 @@ static bool dev_config_valid(const struct vm_config *c, u64 *bytes)
         if (((b | n) & (S2_PAGE_SIZE - 1)) != 0 || b >= S2_L1_BLOCK ||
             n > S2_L1_BLOCK - b ||
             (b < gic + S2_L2_BLOCK && gic < b + n) ||
-            (b < uart + S2_L2_BLOCK && uart < b + n))
+            (c->vuart_base != 0U && b < uart + S2_L2_BLOCK && uart < b + n))
             return false;
         /* Overlapping windows would fail mid-build, after some mapping. */
         for (u32 o = 0; o < w; o++)

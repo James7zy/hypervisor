@@ -106,8 +106,11 @@ void ptdev_release_vm(struct vm *m)
  * ponytail: on arm64 a source still asserted fires as soon as it is bound
  * again, lands in spi_pend of a vCPU not yet started, and the first load's
  * vgic_init drops it: the SPI stays active (HC_PTDEV_ASSIGN to a CREATED
- * VM has the same window). Unreachable while static VMs cannot reset and
- * the ARM device model passes nothing through; when either changes, keep
+ * VM has the same window, and so has HV-030's static console SPI, bound
+ * at create before VM0's first load: safe only while that UART's line is
+ * low at reset, as on QEMU virt). Unreachable while static VMs cannot reset
+ * and the ARM device model passes nothing through; when either changes, or
+ * a real board (RK3588) leaves the console line asserted, keep
  * passthrough lines' spi_pend across the first load or resample them when
  * the guest enables the SPI (ADR-0037, HV-048 item 5). x86 is safe:
  * vioapic_reset masks the pin, and the guest's unmask re-arms the host's. */
