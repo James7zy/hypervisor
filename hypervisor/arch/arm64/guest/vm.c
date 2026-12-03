@@ -14,6 +14,7 @@
 #include "../mmu/s2_table.h"
 #include "fp.h"
 #include <vtimer.h>
+#include <ptdev.h>
 #include <vgic.h>
 #include <vgic_v3_mmio.h>
 #include <vgic_sgi.h>
@@ -26,8 +27,23 @@
  * run-time configuration (DM-004). */
 int vm_arch_create(struct vm *m)
 {
+    const u32 *spi = m->config->arch.pt_spi;
+    int rc;
+
     vgic_vm_init(m);
-    return stage2_init(m);
+    rc = stage2_init(m);
+    /* HV-030: static passthrough (the release console UART, VM0's). The
+     * Service VM is never destroyed or reset alone (a reset is the whole
+     * system's), so it is bound once; another VM's goes with its destroy. */
+    for (u32 i = 0; rc == 0 && i < 2U && spi[i] != 0U; i++)
+        if (ptdev_assign(m, spi[i], spi[i], true) != 0) {
+            printk("[hv] VM%u: SPI %u not passed through\n",
+                   (unsigned)m->id, (unsigned)spi[i]);
+            ptdev_release_vm(m);
+            stage2_destroy(m);
+            rc = -1;
+        }
+    return rc;
 }
 
 /* Every table page back to the pool and the VMID's TLB entries gone. The

@@ -11,6 +11,18 @@
 
 /* Every VM's console: the PL011 window and SPI the guest DTS describes. */
 #define VM_VUART_CONFIG .vuart_base = BOARD_UART_BASE, .vuart_irq = BOARD_PL011_IRQ
+/* HV-030: the Service VM's console. In the release build the board hands
+ * it the physical UART instead, and it has no vuart. */
+#ifdef CONFIG_DEBUG_UART
+#define VM0_CONSOLE VM_VUART_CONFIG
+#elif defined(BOARD_RELEASE_CONSOLE)
+#define VM0_CONSOLE BOARD_RELEASE_CONSOLE
+#else
+#error "release build: this board cannot hand the console UART to the Service VM"
+#endif
+#if !defined(CONFIG_DEBUG_UART) && defined(CONFIG_SVM_XVM2)
+#error "release build: VM0's dev_win is the virtio window in this profile"
+#endif
 /* HSM-007/ARM: the Service VM (VM0) is told of a new io_req on this line. */
 #define VM_SERVICE_UPCALL .upcall_irq = BOARD_HSM_UPCALL_IRQ
 
@@ -37,7 +49,7 @@ const struct vm_config vm_configs[NR_VMS] = {
     [0] = { .arch.vmid = 1, .entry = BOARD_SVM_ENTRY, .mem_base = BOARD_SVM_MEM_BASE,
             .ram_pa = BOARD_SVM_MEM_BASE, .mem_size = BOARD_SVM_MEM_SIZE,
             .arch.bootinfo_ipa = 0, .vcpu_pcpu = {0, 0},
-            VM_VUART_CONFIG, VM_SERVICE_UPCALL },
+            VM0_CONSOLE, VM_SERVICE_UPCALL },
 #else
     [0] = { .arch.vmid = 1, .entry = BOARD_SVM_ENTRY, .mem_base = BOARD_SVM_MEM_BASE,
             .ram_pa = BOARD_SVM_MEM_BASE, .mem_size = BOARD_SVM_MEM_SIZE,
@@ -46,7 +58,7 @@ const struct vm_config vm_configs[NR_VMS] = {
             /* XL-003/ARM: each VM owns one virtio-mmio page (s2bounds 3). */
             .dev_win = { { BOARD_VIRTIO_MMIO_BASE, 0x1000 } },
 #endif
-            VM_VUART_CONFIG, VM_SERVICE_UPCALL },
+            VM0_CONSOLE, VM_SERVICE_UPCALL },
 #endif
 #if CONFIG_NR_VMS > 1
     /*
@@ -89,7 +101,7 @@ const struct vm_config vm_configs[NR_VMS] = {
             .mem_base = BOARD_LINUX_RAM_IPA, .ram_pa = BOARD_LINUX_RAM_PA,
             .mem_size = BOARD_SERVICE_RAM_SIZE, .arch.bootinfo_ipa = BOARD_LINUX_DTB_IPA,
             .vcpu_pcpu = {0, 1},
-            VM_VUART_CONFIG, VM_SERVICE_UPCALL,
+            VM0_CONSOLE, VM_SERVICE_UPCALL,
 #if CONFIG_NR_VMS > 1 && defined(BOARD_PEER_RAM_IPA)
             /* XL-017: the device model reads VM1's virtqueues here. Boards
              * without a window (the x86 stub until AMD-DM) declare none. */

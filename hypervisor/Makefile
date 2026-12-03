@@ -20,9 +20,12 @@ hv-objs := \
     common/mm/iommu.o \
     common/vm/vm_memmap.o \
     common/vm/vm_lifecycle.o \
-    dm/vuart.o \
-    dm/console.o \
-    dm/hv_shell.o
+    dm/vuart.o
+
+# HV-030: the release build (no CONFIG_DEBUG_UART) has no console and no shell.
+ifneq ($(filter -DCONFIG_DEBUG_UART=1,$(CONFIG_DEFS)),)
+hv-objs += dm/console.o dm/hv_shell.o
+endif
 
 # One public header directory. Module-private headers must be included with
 # quotes from their own directory, so nothing outside a module (arch/ included)
