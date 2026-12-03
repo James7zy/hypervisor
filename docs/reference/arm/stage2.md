@@ -138,7 +138,9 @@ l1_table[2]  → IPA [0x80000000, 0xC0000000)  ...
 ### entry[0]：只有授权设备窗口（XL-003/ARM，2026-12-01）
 
 `stage2_build()` 只把 `vm_config.dev_win[]` 列出的窗口以 identity Device-nGnRE、RW、XN
-映射；低 1 GB 其余地址都不映射。窗口不能碰下面两个陷入窗口：
+映射；低 1 GB 其余地址都不映射。窗口不能碰 hypervisor 自己服务的地址：GIC 的整个 2 MB 窗口、本 VM
+的 vuart 页、io_req 页；也不能和别的 VM 的窗口重叠（HV-027/ARM，2026-12-03）。PL011 所在 2 MB 块里其余
+地址可以授权，例如 `svm_xvm2` 里 VM1 的 PL061（`0x09030000`）：
 
 | L2 index | IPA 区间（右端不含） | 当前行为 |
 | --- | --- | --- |
@@ -147,7 +149,7 @@ l1_table[2]  → IPA [0x80000000, 0xC0000000)  ...
 | 其它 | 未授权地址 | Service VM：`s2 fault` park；用户 VM：MMIO 转发给 Service VM |
 
 **earlycon 也访问 vuart，不是直通物理 PL011。** hole 覆盖整个 2 MB，而 handler 只接设备窗口，洞中未注册
-地址会走 MMIO 未命中后的 fail-stop。
+且未授权的地址会走 MMIO 未命中后的 fail-stop。
 
 ### entry[1]：guest RAM（Normal WB）
 
