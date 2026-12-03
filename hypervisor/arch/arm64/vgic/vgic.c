@@ -284,10 +284,9 @@ void vgic_inject_spi(struct vcpu *target, u32 intid)
      * and a CPU_OFF'd vCPU's re-ON wipes LRs via vgic_init. */
 }
 
-/* Initial entry (vcpu_arch_load) AND slice-B1 same-pCPU switch re-entry
- * (vcpu_arch_resume; svm_ctxsw profile — no remote shadow publishers there).
- * The runtime protocol with concurrent remote publishers (shadow-vs-live-LR
- * merge on wake) remains slice B2 (spec 8.1/D13). */
+/* Entry (vcpu_arch_load) and switch-in (vcpu_arch_resume). Remote publishers
+ * only enqueue into the pending sets (HV-019/HV-042), so the shadows are
+ * restored as saved and vgic_flush below picks up what arrived meanwhile. */
 void vgic_restore(struct vcpu *vcpu)
 {
     SYSREG_WRITE(ICH_HCR_EL2,  vcpu->arch.ich_hcr_el2);
