@@ -142,6 +142,18 @@ HSM 把四个调用暴露给用户态（H-110，HSM ABI 1.2）：
 HSM 的 DESTROY 在消费者锁之后再取 `mem_lock`（锁序 `consumer.lock` → `mem_lock`），hypercall 成功后才释放该 VM 经
 `SET_MEMSEG` 固定的页；RESET 保留它们（Stage-2 映射也保留）。
 
+## HV-048 修订（2026-12-03）：直通绑定随生命周期处理
+
+规则 7 与 HV-045/ARM 修订第 4 条里“DM 的义务：reset / destroy 前 `PTDEV_RELEASE`”改由 hypervisor 兜底（H-248）。DM 漏做时原来有两个问题：destroy 后再 create，ptdev 表仍绑着这条线，arm64 的 `pt_phys` 却已清零，物理 SPI 被当成软件 LR 注入、永不 deactivate；`PTDEV_ASSIGN` 与 create 并发时写入会丢。
+
+1. **destroy 释放**：`vm_destroy` 在 `iommu_vm_release` 之后调用 `ptdev_release_vm`，逐个静默物理源（`vm_arch_ptdev_unbind`）并放回线和所有权。与 ACRN `shutdown_vm` 释放 ptirq 的做法一致。x86 的 `x86_vm_pt_release` 随之删除；create 失败时 `x86_vm_pt_assign` 自己撤销已做的绑定。
+2. **reset 保留并重新布置**：绑定属于这个 VM 的设备，reset 不拆（ACRN `reset_vm` 也不动 ptirq）。但旧 guest 不会再 EOI，被持有的源会一直屏蔽（x86）或一直 Active（arm64 HW=1，它的 LR 随复位丢了），所以 `vm_reset` 调用 `ptdev_reset_vm`：逐个 unbind、拉低电平线、清掉“等 EOI”状态，再 bind。arch 不再接受的源就释放。
+3. **锁**：`HC_PTDEV_ASSIGN` / `RELEASE` 持目标 VM 的生命周期锁；锁序是生命周期锁 → `ptdev_lock` → arch（IOAPIC / GIC）。EMPTY 槽拒绝 `ASSIGN`：没有配置可路由，也不会有 destroy 来释放它。
+4. **DM 的义务**变为建议：先 `PTDEV_RELEASE` 仍是正确做法（DM 知道设备是否要换 VM）。漏做时，destroy 后再 create 不再卡住；reset 在 x86 上也不再卡住。
+5. **arm64 reset 的已知缺口**：设备在 reset 时仍拉着电平线，重新 bind 后 SPI 立刻到达，被记进还没启动的 vCPU 的 `spi_pend`；这个 vCPU 第一次装载时 `vgic_init` 清掉 `spi_pend`，没有 HW LR 去 deactivate，物理 SPI 就一直 Active。x86 没有这个问题：`vioapic_reset` 屏蔽全部 vRTE，guest 解除屏蔽时经 `virq_eoi` → `ptdev_eoi` 再放开主机引脚。`HC_PTDEV_ASSIGN` 给 CREATED 状态的 arm64 VM 有同样的窗口（本修订之前就有）。现在走不到：静态 VM 不能 reset（H-247），ARM 的 DM 不做直通。触发条件：ARM 的 DM 开始做直通，或静态 VM 支持 reset；届时让 vGIC 首次装载保留直通线的 `spi_pend`，或在 guest 使能 SPI 时重新采样已拉高的直通线（`ptdev_reset_vm` 处有 `ponytail:` 注释）。
+
+验证：host-test（`ptdev_test` 的 reset / destroy 两节、`vm_lifecycle_test` 的调用次数、`hypercall_test` 的 EMPTY 槽），x86 `lifecycle.txt` 里 Service VM 绑定 GSI 21 后 reset、destroy、再 create（失败位 0x80 / 0x100 / 0x200），两个变异（destroy 不释放、reset 改成释放）都让 gate 失败。arm64 没有专门的 QEMU 场景：它的 unbind / bind 与 HV-019/ARM 的释放 / 绑定是同一对钩子。
+
 ## Considered Options
 
 - **槽位 + 三状态 + 暂停字（选中）**：暂停的机制（纪元、每 pCPU 确认）已经过 HV-004 验证，把它并进一个新的
