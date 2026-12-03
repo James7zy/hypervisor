@@ -15,8 +15,12 @@ source "hypervisor/arch/arm64/Kconfig"
 source "hypervisor/arch/x86/Kconfig"
 
 config DEBUG_UART
-    bool "Early UART output"
+    bool "Hypervisor owns the console UART (log, EL2 shell, vuart output)"
     default y
+    help
+      Off is the release build (HV-030): EL2 never touches the physical
+      UART, printk is silent, the EL2 shell is not built, and the board
+      hands the UART and its interrupt to the Service VM.
 
 config VUART_NS16550
     bool "Guest console vUART is a 16550 on the port I/O bus (x86), not a PL011"

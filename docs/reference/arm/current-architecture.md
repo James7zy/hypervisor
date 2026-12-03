@@ -6,6 +6,12 @@
 >
 > 下面按时间倒序的“修订”块记录各票的增量；§1–§9 的正文已在 XL-013（2026-12-03）对齐到当前代码。
 >
+> **HV-030 修订（2026-12-03）**：上面说的“EL2 拥有物理控制台和调试 shell”只对 debug 构建成立。release 构建（`qemu_virt_release_defconfig`，不设
+> `CONFIG_DEBUG_UART`）下 EL2 不碰物理 PL011：不初始化它，不开它的中断，`printk` 不输出，`dm/console.c` 和 `hv_shell.c` 不编译。
+> UART 那一页作为 VM0 的设备窗口直接映射，SPI 33 按 `vm_config_arch.pt_spi[]` 在 `vm_arch_create` 里 HW=1 直通给 VM0。
+> 其他 VM 保留 vuart，但输出被丢掉。§5 的时序只描述 debug 构建。见
+> [spec](../../superpowers/specs/2026-12-03-hv030-release-console-design.md)。
+>
 > **DM-003 修订（2026-12-02，ADR-0040）**：guest 的关机 / 重启（lifeline）经 HSM 的 eventfd 交给 DM：DM 拉起的 VM2
 > 重启后由 DM 复位、重新装载、再进 shell；关机后 DM 销毁它并退出。HSM 设备 fd 支持 `poll`。
 >
@@ -367,7 +373,7 @@ WFI 让出、阻塞、下电、暂停）经 `hv_restore()` 回到本核的 `sche
 
 ## 5. 控制台时序
 
-EL2 独占物理 PL011。guest 的 PL011 窗口在 Stage-2 里是无效项，所以每次访问都会 trap 到
+（debug 构建；release 构建见文首 HV-030 修订。）EL2 独占物理 PL011。guest 的 PL011 窗口在 Stage-2 里是无效项，所以每次访问都会 trap 到
 `vuart`；物理 RX 由 EL2 自己的 IRQ 取走，经 `console_rx_drain()` 仲裁后交给 EL2 shell 或
 当前焦点 VM 的 vuart。
 

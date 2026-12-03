@@ -80,6 +80,7 @@ void gic_init(void)
         mmio_write32(sgi + GICR_ISENABLER0, (1U << maint) | (1U << hyp));
     }
 
+#ifdef CONFIG_DEBUG_UART
     /* 3b. PL011 UART SPI (INTID 33) in the distributor: Group 1 NS, priority
      *     0xA0, routed to CPU0 (Aff=0), enabled. The guest's ttyAMA0 driver is
      *     interrupt-driven; this physical SPI is taken to EL2 (HCR_EL2.IMO) and
@@ -95,6 +96,7 @@ void gic_init(void)
         mmio_write64(dist + GICD_IROUTER + spi * 8U, 0ULL);   /* Aff3.2.1.0 = 0 */
         mmio_write32(dist + GICD_ISENABLER + word * 4U, (1U << bit));
     }
+#endif  /* release (HV-030): the Service VM's passthrough configures it */
 
     /* 4. EL2 physical CPU interface. */
     SYSREG_WRITE(ICC_SRE_EL2, 0xFULL);          /* SRE|DFB|DIB|Enable */

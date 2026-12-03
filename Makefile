@@ -143,6 +143,10 @@ LD_SCRIPT := $(arch-ldscript)
 # Objects also depend on the flags they were built with: -MMD tracks headers
 # only, so a changed CONFIG_*, HV_GUEST or board.mk value (CONFIG_NR_CPUS)
 # would leave stale objects behind. The stamp changes only with the flags.
+# The stamp rule below is the first with a target: without this, a bare
+# `make` would build only the first object.
+.DEFAULT_GOAL := all
+
 ifneq ($(need-config),)
 FLAGS_STAMP := $(OBJ_DIR)/.flags
 flags-now   := $(CC) $(CFLAGS) | $(ASFLAGS)
@@ -157,7 +161,7 @@ SVM_CFLAGS := -ffreestanding -nostdlib -nostartfiles -fno-pic -fno-pie \
               -Wall -Wextra -Werror -O2 -g -Ihypervisor/include
 # Bare-metal SVM test guests: one shared runtime, one binary per case
 # (tests/svm/cases/<case>.c -> $(BUILD_DIR)/svm/svm-<case>.bin).
-SVM_CASES  := basic vtimer vm1 traps psci ctxsw preempt hcall s2fault mmio_isv0 mmio_isv0_mmu mmio_isv0_hold pause_confirm pause_smp pause_timer pause_dual pause_fault ioreq mmio_fwd serror survivor lifecycle
+SVM_CASES  := basic release vtimer vm1 traps psci ctxsw preempt hcall s2fault mmio_isv0 mmio_isv0_mmu mmio_isv0_hold pause_confirm pause_smp pause_timer pause_dual pause_fault ioreq mmio_fwd serror survivor lifecycle
 SVM_BINS   := $(SVM_CASES:%=$(BUILD_DIR)/svm/svm-%.bin)
 SVM_COMMON := tests/svm/svm_lib.c tests/svm/svm_vectors.S
 
@@ -555,7 +559,7 @@ $(BUILD_DIR)/host/vuart_test: tests/host/vuart_test.c hypervisor/dm/vuart.c \
     hypervisor/include/vuart.h hypervisor/include/vm.h tests/host/host_test.h
 	@mkdir -p $(dir $@)
 	$(HOST_CC) $(HOST_TEST_CFLAGS) -Ihypervisor/arch/x86/include -DCONFIG_NR_CPUS=2 \
-	    -DCONFIG_NR_VMS=2 -o $@ tests/host/vuart_test.c hypervisor/dm/vuart.c
+	    -DCONFIG_NR_VMS=2 -DCONFIG_DEBUG_UART=1 -o $@ tests/host/vuart_test.c hypervisor/dm/vuart.c
 
 $(BUILD_DIR)/host/lapic_conv_test: tests/host/lapic_conv_test.c \
     hypervisor/arch/x86/common/x86.h tests/host/host_test.h
@@ -618,7 +622,7 @@ $(BUILD_DIR)/host/vuart16550_test: tests/host/vuart_test.c hypervisor/dm/vuart.c
     hypervisor/include/vuart.h hypervisor/include/vm.h tests/host/host_test.h
 	@mkdir -p $(dir $@)
 	$(HOST_CC) $(HOST_TEST_CFLAGS) -Ihypervisor/arch/x86/include -DCONFIG_NR_CPUS=2 \
-	    -DCONFIG_NR_VMS=2 -DCONFIG_VUART_NS16550 -o $@ tests/host/vuart_test.c hypervisor/dm/vuart.c
+	    -DCONFIG_NR_VMS=2 -DCONFIG_DEBUG_UART=1 -DCONFIG_VUART_NS16550 -o $@ tests/host/vuart_test.c hypervisor/dm/vuart.c
 
 $(BUILD_DIR)/host/vm_lifecycle_test: tests/host/vm_lifecycle_test.c \
     hypervisor/common/vm/vm_lifecycle.c hypervisor/common/mm/pgpool.c \
@@ -655,7 +659,7 @@ HOST_STAGE2_BUILD_SRCS := tests/host/stage2_build_test.c \
     hypervisor/common/vm/vm_configs.c
 HOST_STAGE2_BUILD_FLAGS := -Ihypervisor/arch/x86/include \
     -Ihypervisor/arch/arm64/board/qemu_virt -Ihypervisor/arch/arm64/mmu \
-    -DCONFIG_NR_CPUS=4
+    -DCONFIG_NR_CPUS=4 -DCONFIG_DEBUG_UART=1
 
 $(BUILD_DIR)/host/stage2_build_linux_test $(BUILD_DIR)/host/stage2_build_svm_test: \
     $(HOST_STAGE2_BUILD_SRCS) hypervisor/arch/arm64/mmu/stage2_build.h \
@@ -1193,6 +1197,17 @@ test-qemu-serror:
 	SVM_FORBID=tests/svm/expect/serror-forbid.txt \
 	sh tests/run_svm_test.sh tests/svm/expect/serror.txt
 
+# HV-030: the release build (no CONFIG_DEBUG_UART). VM0 drives the physical
+# PL011 and takes its passed-through SPI; not one hypervisor line may appear.
+RELEASE_BUILD_DIR := build/test-release
+test-qemu-release:
+	$(MAKE) BUILD_DIR=$(RELEASE_BUILD_DIR) HV_GUEST=svm \
+	    CONFIG=hypervisor/arch/arm64/configs/qemu_virt_release_defconfig all svm
+	LINUX_IMAGE= HYPERVISOR_ELF=$(RELEASE_BUILD_DIR)/hypervisor.elf \
+	SVM_BIN=$(RELEASE_BUILD_DIR)/svm/svm-release.bin \
+	SVM_FORBID=tests/svm/expect/release-forbid.txt \
+	sh tests/run_svm_test.sh tests/svm/expect/release.txt
+
 # XL-003: independent boots, not several fatal accesses in one guest. Probe 3
 # (XL-003/ARM) reads its own device window, then the peer VM's.
 S2BOUNDS_BUILD_DIR := build/test-s2bounds
@@ -1384,7 +1399,7 @@ hsm-clean:
 	rm -f guest/hsm/*.ko guest/hsm/*.mod guest/hsm/*.mod.c \
 	      guest/hsm/.*.cmd guest/hsm/modules.order
 
-test: check-arch-boundary test-x86-stub check-offsets check-offsets-target test-qemu test-qemu-vtimer test-qemu-traps test-qemu-mmio-isv0 test-qemu-mmio-isv0-mmu test-qemu-mmio-isv0-vm1 test-qemu-psci test-qemu-dual test-qemu-shell test-qemu-vspi test-qemu-irqinj test-qemu-ctxsw test-qemu-preempt test-qemu-xvm test-qemu-xvm2 test-qemu-hcall test-qemu-ioreq test-qemu-mmio-fwd test-qemu-pause-confirm test-qemu-pause-confirm-xvm2 test-qemu-hcall-xvm2 test-qemu-lifecycle test-qemu-lifecycle-xvm2 test-qemu-pause-smp test-qemu-pause-timer test-qemu-pause-dual test-qemu-pause-fault test-qemu-s2fault test-qemu-serror test-qemu-s2bounds test-qemu-s2perm
+test: check-arch-boundary test-x86-stub check-offsets check-offsets-target test-qemu test-qemu-vtimer test-qemu-traps test-qemu-mmio-isv0 test-qemu-mmio-isv0-mmu test-qemu-mmio-isv0-vm1 test-qemu-psci test-qemu-dual test-qemu-shell test-qemu-vspi test-qemu-irqinj test-qemu-ctxsw test-qemu-preempt test-qemu-xvm test-qemu-xvm2 test-qemu-hcall test-qemu-ioreq test-qemu-mmio-fwd test-qemu-pause-confirm test-qemu-pause-confirm-xvm2 test-qemu-hcall-xvm2 test-qemu-lifecycle test-qemu-lifecycle-xvm2 test-qemu-pause-smp test-qemu-pause-timer test-qemu-pause-dual test-qemu-pause-fault test-qemu-s2fault test-qemu-serror test-qemu-s2bounds test-qemu-s2perm test-qemu-release
 
 # HV-048: the AMD SVM/NPT feasibility spike (spikes/svm/). Not hypervisor
 # code and not in `test`: builds a standalone program and runs it once on

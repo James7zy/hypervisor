@@ -15,5 +15,7 @@ void board_irq_owners_init(void)
     irq_owner_claim(25U, IRQ_OWNER_HYP, 0);            /* vGIC maintenance PPI */
     irq_owner_claim(26U, IRQ_OWNER_HYP, 0);            /* CNTHP */
     irq_owner_claim(BOARD_VTIMER_IRQ, IRQ_OWNER_HYP, 0);
-    irq_owner_claim(BOARD_PL011_IRQ, IRQ_OWNER_HYP, 0);
+#ifdef CONFIG_DEBUG_UART
+    irq_owner_claim(BOARD_PL011_IRQ, IRQ_OWNER_HYP, 0);   /* release: VM0's */
+#endif
 }
