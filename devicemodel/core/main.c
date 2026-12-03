@@ -13,7 +13,9 @@
 #include "virtio_net.h"
 #include "launch.h"
 #include "guest_layout.h"
-#ifndef GUEST_VIRTIO_BASE
+#ifdef GUEST_VIRTIO_BASE
+#include "pl031.h"
+#else
 #include "pci_conf1.h"
 #endif
 
@@ -69,7 +71,7 @@ int main(int argc, char **argv)
     long vmid;
     int rc;
 
-    int test_dev = 0, vcon = 0, hold = 0, launch = 0, pci = 0;
+    int test_dev = 0, vcon = 0, hold = 0, launch = 0, pci = 0, rtc = 0;
     const char *kernel = NULL, *ramdisk = NULL, *bootargs = NULL, *vblk = NULL, *vnet = NULL;
 
     if (argc < 3 || strcmp(argv[1], "--vmid") != 0)
@@ -154,6 +156,16 @@ int main(int argc, char **argv)
          * virtio0-2; x86: PCI slots 1, 2). */
         struct virtio_where w;
 
+#ifdef GUEST_VIRTIO_BASE
+        /* DM-015/ARM: every VM we boot has the RTC its device tree describes. */
+        rc = pl031_init(GUEST_RTC_BASE);
+        if (rc != 0) {
+            fprintf(stderr, "dm: vm%ld rtc: %s\n", vmid, strerror(-rc));
+            vm_close(&ctx);
+            return 1;
+        }
+        rtc = 1;
+#endif
         if (vcon) {
             rc = next_where(&ctx, &w);
             if (rc == 0 && (rc = virtio_console_init(&ctx, &w)) != 0)
@@ -193,7 +205,7 @@ int main(int argc, char **argv)
                 return 1;
             }
         }
-        int devices = vcon || vblk != NULL || vnet != NULL || pci;
+        int devices = vcon || vblk != NULL || vnet != NULL || pci || rtc;
         rc = launch_boot(&ctx, kernel, ramdisk, bootargs, devices ? &st : NULL, &stop_requested);
         if (vcon) {
             unsigned long long tx, rx, dropped;
