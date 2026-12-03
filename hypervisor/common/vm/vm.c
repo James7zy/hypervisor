@@ -87,9 +87,17 @@ void vm_init(void)
          * (arm64: PSCI CPU_ON). */
         /* HV-047: keep the boot image as the loader left it, before the
          * guest runs on it; vm_restart puts it back. */
-        if (cfg->boot_len != 0U)
-            __builtin_memcpy((void *)cfg->boot_copy_pa,
-                             (const void *)(cfg->ram_pa + cfg->boot_off), cfg->boot_len);
+        if (cfg->boot_len != 0U) {
+            const void *img = cpu_arch_map_ram(cfg->ram_pa + cfg->boot_off,
+                                               cfg->boot_len);
+
+            if (img == NULL) {
+                printk("[hv] BUG: vm[%u] boot image not mappable\n", (unsigned)vmi);
+                cpu_arch_halt();
+            }
+            __builtin_memcpy((void *)cfg->boot_copy_pa, img, cfg->boot_len);
+            cpu_arch_unmap_ram((void *)(uintptr_t)img, cfg->boot_len);
+        }
         if (vm_create(m, cfg) != VM_LC_OK) {
             /* Its second-stage tables could not be built (pool exhausted or
              * the equivalence self-check failed): the slot stays EMPTY and

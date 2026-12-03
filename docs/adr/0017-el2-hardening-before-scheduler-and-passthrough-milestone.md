@@ -11,6 +11,10 @@
 > EL2 不切换的特性一律报告为未实现。`MDCR_EL2` 原来只在 pCPU0 上写，现在每个 pCPU 都写，陷入位改为
 > `TDA|TDOSA|TDRA|TPM|TPMCR`（不用 `TDE`，guest 的 `BRK` 留在 guest 内）。见
 > [HV-009 spec](../superpowers/specs/2026-12-03-hv009-trap-reduction-design.md)。
+> **2026-12-03 修订（HV-038）:** 当初推迟的 W^X 已经做了：镜像改为 4 KB 页，text 只读可执行，rodata 只读，
+> 其余可读写，非 text 一律 XN，并置 `SCTLR_EL2.WXN`。EL2 的 Stage-1 也不再默认映射 guest RAM，
+> 访问一律经 `cpu_arch_map_ram/unmap_ram` 的每 pCPU 临时窗口。这取代了 ADR-0029 决定 5 的 `L1[2]/L1[3]` 恒等映射。见
+> [HV-038 spec](../superpowers/specs/2026-12-03-hv038-el2-hardening-design.md)。
 
 arch 边界重构完成后,对照 xvisor、bao 的 ARM64 实现盘点了现有实现的缺口。其中有几项
 **不在 ADR-0016 的路线里**,却是学透 EL2 和在 RK3588 上跑业务都绕不开的(以下都已在
