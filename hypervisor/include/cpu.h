@@ -16,6 +16,10 @@ void cpu_arch_init(void);
 /* Stop this pCPU for good (e.g. halt in a low-power wait loop). */
 void cpu_arch_halt(void) __attribute__((noreturn));
 
+/* HV-033: power the platform off, every VM being off (arm64: firmware PSCI
+ * SYSTEM_OFF). Halts this pCPU if the platform cannot be powered off. */
+void cpu_arch_system_off(void) __attribute__((noreturn));
+
 /* Power on physical CPU `pcpu` at the hypervisor's secondary entry, which
  * then runs secondary_main(pcpu). Returns 0 on success, else an
  * arch-specific firmware status. */
