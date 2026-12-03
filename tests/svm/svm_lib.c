@@ -29,6 +29,14 @@ unsigned long svm_hvc(unsigned long x0, unsigned long x1)
     return r0;
 }
 
+unsigned long svm_smc(unsigned long x0, unsigned long x1)
+{
+    register unsigned long r0 __asm__("x0") = x0;
+    register unsigned long r1 __asm__("x1") = x1;
+    __asm__ volatile("smc #0" : "+r"(r0), "+r"(r1) :: "memory");
+    return r0;
+}
+
 unsigned long svm_hvc4(unsigned long x0, unsigned long x1,
                        unsigned long x2, unsigned long x3)
 {

@@ -32,6 +32,9 @@ unsigned long svm_hvc(unsigned long x0, unsigned long x1);
 unsigned long svm_hvc4(unsigned long x0, unsigned long x1,
                        unsigned long x2, unsigned long x3);
 
+/* SMC #0 with x0/x1, for the smc conduit (HV-010); returns the x0 back. */
+unsigned long svm_smc(unsigned long x0, unsigned long x1);
+
 /* HC_GUEST_DONE with x1 = result; the hypervisor ends the test here. */
 void svm_done(unsigned long result) __attribute__((noreturn));
 

@@ -21,6 +21,7 @@ arch-objs := \
     arch/arm64/vmexit/exit_reason.o \
     arch/arm64/vmexit/id_filter.o \
     arch/arm64/vmexit/vpsci.o \
+    arch/arm64/vmexit/smc_route.o \
     arch/arm64/vgic/vgic.o \
     arch/arm64/vgic/vgic_sgi.o \
     arch/arm64/vgic/vgic_lr_place.o \
