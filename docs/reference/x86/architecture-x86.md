@@ -481,7 +481,7 @@ flowchart TD
 
 ### 8.1 x86 厂商接缝（XL-021）
 
-ADR-0032 规定在编译期用 `X86=svm|vmx` 选一个后端，不设运行期 ops 表。`arch/x86/common` 是厂商中立层：一次 exit 对 guest 意味着什么，都在这里处理，guest 状态只经 `common/vendor.h` 的访问函数读写。后端只负责以下几样：
+ADR-0032 规定在编译期用 `X86=svm|vmx` 选一个后端，不设运行期 ops 表。这个分层与 Xen（`hvm/` + `hvm/svm`、`hvm/vmx`）和 KVM（`kvm/` + `kvm/svm`、`kvm/vmx`）相同，差别只在它们运行期选后端；对照表和放置规则见 [ADR-0032 的 2026-12-03 修订](../../adr/0032-multi-arch-targets-and-selection.md#2026-12-03-修订x86-厂商分层对照-xen-与-kvm)。`arch/x86/common` 是厂商中立层：一次 exit 对 guest 意味着什么，都在这里处理，guest 状态只经 `common/vendor.h` 的访问函数读写。后端只负责以下几样：
 - 控制块（VMCB / VMCS）；
 - 二级页表（NPT / EPT）；
 - 标签（ASID / VPID）；
