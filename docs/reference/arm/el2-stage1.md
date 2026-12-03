@@ -63,12 +63,15 @@ flowchart TB
         R1["L1[1] → L2<br/>L2[0] → L3：镜像 4 KB 页<br/>text RO+X · rodata RO+XN · data/bss/栈 RW+XN<br/>其余（DTB、SVM RAM）无效"]
         RC["boot copy 所在 GB → L2<br/>2 MB 块 · RW · XN（恒等）"]
         RW["L1[256+cpu] → win_l2[cpu]<br/>本 pCPU 的 RAM 窗口<br/>平时全无效，map 时临时填 2 MB 块"]
+        RS["L1[256+NR_CPUS] → slot_l2 → slot_l3<br/>长期槽（HV-032）：16 槽 × 128 KB，4 KB 页 · RW · XN<br/>只映射 Service VM 注册的 sbuf"]
         RX["其余项（含 guest RAM 的 PA）= invalid"]
     end
 ```
 
 - guest RAM 默认**不映射**。EL2 只在三处碰它：ISV=0 取指、启动镜像拷贝、`vm_restart` 重写 RAM。这三处都经
   `cpu_arch_map_ram/unmap_ram` 打开本 pCPU 的窗口，用完就清掉表项并做 `tlbi vae2is`。
+- 例外（HV-032）：Service VM 用 `HC_SETUP_SBUF` 注册的 trace / log 缓冲区经 `cpu_arch_map_ram_slot` 长期映射，
+  所有 pCPU 共用，只映射缓冲区本身的 4 KB 页（不是周围的 2 MB），注销时清表项并对每页做 `tlbi vae2is`。
 - 在窗口之外访问 guest PA，会触发 EL2 自己的 translation fault（`panic_vector`，ESR `0x96000006`）。
   `test-qemu-wx` 探针 4 验证了这一点。
 - `SCTLR_EL2.WXN=1`：可写的页一律不可执行。

@@ -15,6 +15,10 @@
 > 其余可读写，非 text 一律 XN，并置 `SCTLR_EL2.WXN`。EL2 的 Stage-1 也不再默认映射 guest RAM，
 > 访问一律经 `cpu_arch_map_ram/unmap_ram` 的每 pCPU 临时窗口。这取代了 ADR-0029 决定 5 的 `L1[2]/L1[3]` 恒等映射。见
 > [HV-038 spec](../superpowers/specs/2026-12-03-hv038-el2-hardening-design.md)。
+> **2026-12-03 修订（HV-032）:** “默认不映射 guest RAM”有一个例外：Service VM 用 `HC_SETUP_SBUF` 登记的 trace / log 缓冲区，
+> 经新钩子 `cpu_arch_map_ram_slot` 长期映射（`L1[256+NR_CPUS]`，所有 pCPU 共用，只映射缓冲区本身的 4 KB 页，RW、XN），注销时清除并广播 TLBI。
+> 理由：热路径上的探针不能每个事件都借一次窗口、做一次广播 TLBI。见
+> [HV-032 spec](../superpowers/specs/2026-12-03-hv032-sbuf-trace-log-design.md)。
 
 arch 边界重构完成后,对照 xvisor、bao 的 ARM64 实现盘点了现有实现的缺口。其中有几项
 **不在 ADR-0016 的路线里**,却是学透 EL2 和在 RK3588 上跑业务都绕不开的(以下都已在

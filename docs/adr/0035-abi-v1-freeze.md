@@ -79,6 +79,14 @@ SMCCC_VERSION，见 [ADR-0022 的 H-244 修订](0022-hypercall-abi-vendor-range-
 > min(hypervisor minor, 自己的 3) = 1.3，所以两个 Linux gate 的版本期望不变；只有 host 和 SVM hcall 场景改成 1.4。
 > 细节见 [HV-036 spec](../superpowers/specs/2026-12-03-hv036-irq-storm-throttle-design.md)。
 
+> **2026-12-03 修订（HV-032，[H-183](https://linear.app/jamestam/issue/H-183)）：ABI 1.5，trace / log 缓冲区。**
+> 新调用 `HC_SETUP_SBUF`（`0x0302`，只限 Service VM），按规则 1 只加 minor。参数：a1 = pCPU，a2 = 缓冲区 id（0 trace、1 log），
+> a3 = GPA（0 = 注销）；值字是被替换那次登记的统计（`[31:0]` 丢弃数，bit 32 `HC_SBUF_STOPPED`）。新加进契约的共享布局：
+> ACRN 的 `struct shared_buf`（64 字节头、magic `0x5aa57aa71aa13aa3`）、32 字节的 trace 条目、80 字节的 log 条目，都在 `include/sbuf.h` / `trace.h` 里，
+> 由 `_Static_assert` 固定。这个调用**只在 debug 构建里分发**，release 构建返回 `HC_ENOSYS`；规则 1 本来就允许 hypervisor 对不认识的调用返回 ENOSYS，
+> 消费者要按 ENOSYS 判断“没有 trace”。HSM 和 DM 这次不接：HSM 报告 1.3，两个 Linux gate 不变；host 与 SVM hcall 场景改成 1.5。
+> 细节见 [HV-032 spec](../superpowers/specs/2026-12-03-hv032-sbuf-trace-log-design.md)。
+
 ## Considered Options
 
 - **一个版本号覆盖三块契约（选中）**：三块总是一起演进（新调用通常配一个新 ioctl），分开计数只会多出
