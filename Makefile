@@ -498,10 +498,11 @@ HOST_HCALL_SRCS := tests/host/hypercall_test.c hypervisor/common/hypercall/hyper
     hypervisor/common/vm/vm_lifecycle.c
 
 $(BUILD_DIR)/host/hypercall_test: $(HOST_HCALL_SRCS) tests/host/host_test.h \
-    hypervisor/include/hypercall.h hypervisor/include/vm.h hypervisor/include/io_req.h
+    hypervisor/include/hypercall.h hypervisor/include/vm.h hypervisor/include/io_req.h \
+    hypervisor/include/sbuf.h hypervisor/include/trace.h
 	@mkdir -p $(dir $@)
 	$(HOST_CC) $(HOST_TEST_CFLAGS) -Ihypervisor/arch/x86/include \
-	    -DCONFIG_NR_CPUS=1 -DCONFIG_NR_VMS=3 -ffunction-sections -fdata-sections \
+	    -DCONFIG_NR_CPUS=1 -DCONFIG_NR_VMS=3 -DCONFIG_DEBUG_UART=1 -ffunction-sections -fdata-sections \
 	    -Wl,--gc-sections -o $@ $(HOST_HCALL_SRCS)
 
 # DM-012/AMD: x86 port I/O forwarding (arch/x86/common, vendor-neutral).
