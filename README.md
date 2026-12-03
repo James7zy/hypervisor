@@ -104,6 +104,10 @@ No CI; verification is local.
 4. x86: `make test-x86` (test guests, passthrough), `make test-x86-linux`,
    `make test-x86-dm`.
 5. `make` must build with zero warnings (`-Werror` is on).
+6. `make bench` — ARM performance baseline (hypercall, MMIO, vIRQ, io_req,
+   vCPU switch in CNTVCT ticks); not part of `make test`, it fails only if a
+   metric is missing or malformed. Re-run at the end of each batch and compare
+   with docs/reports/2026-12-03-xl016-perf-baseline.md.
 
 ## Documentation
 
