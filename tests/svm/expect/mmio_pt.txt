@@ -1,0 +1,6 @@
+[hv] Hello from EL2
+SVM: s2bounds vm0 reading unauthorized IPA
+[hv] s2 fault: vCPU0 ipa=0x9030000 fsc=0x7 ec=0x24 class=translation vm=0
+SVM: mmio_pt vm1 PL061 id ok
+SVM: mmio_pt vm1 PL061 GPIODIR write/read ok
+SVM HVC: done (x1=0x10001)

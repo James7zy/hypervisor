@@ -4,6 +4,7 @@
 #include <string.h>
 #include <vm_config.h>
 #include <board.h>
+#include <io_req.h>
 #include "stage2_build.h"
 #include "host_test.h"
 #include "guest_layout.h"
@@ -301,6 +302,40 @@ static void test_self_check(void)
     TEST_ASSERT(stage2_build_check(root, c));
 }
 
+/* HV-027/ARM: a passthrough window may share the PL011 2 MB block, but not
+ * the vuart page or an io_req page, and only one VM may own it. */
+static void test_passthrough_window(void)
+{
+    struct vm_config c = vm_configs[0];
+    const struct vm_dev_window bad_win[] = {
+        { BOARD_UART_BASE, 0x1000 },                                 /* vuart */
+        { BOARD_IO_REQ_IPA + (NR_VMS - 1) * IO_REQ_PAGE_SIZE, 0x1000 }, /* io_req */
+    };
+
+    TEST_ASSERT(c.vuart_base == BOARD_UART_BASE);
+    c.dev_win[0] = (struct vm_dev_window){ BOARD_UART_BASE + 0x40000, 0x1000 };
+    c.dev_win[1] = (struct vm_dev_window){ 0, 0 };
+    TEST_ASSERT(build(&c, PG_POOL_PAGES) == 0);
+    TEST_ASSERT(mapped(BOARD_UART_BASE + 0x40000) && !mapped(BOARD_UART_BASE));
+    TEST_ASSERT(stage2_build_check(root, &c));
+    for (unsigned i = 0; i < sizeof(bad_win) / sizeof(bad_win[0]); i++) {
+        c.dev_win[0] = bad_win[i];
+        TEST_ASSERT(build(&c, PG_POOL_PAGES) == S2_EINVAL);
+        TEST_ASSERT(root[0] == 0);
+    }
+#ifdef CONFIG_SVM_XVM2
+    /* VM1 owns the PL061 (board.h); another VM asking for it is refused. */
+    const struct vm_dev_window pl061 = BOARD_SVM2_PT_MMIO;
+    TEST_ASSERT(vm_configs[1].dev_win[1].base == pl061.base &&
+                vm_configs[1].dev_win[1].size == pl061.size);
+    c.dev_win[0] = pl061;
+    TEST_ASSERT(build(&c, PG_POOL_PAGES) == S2_EINVAL);
+    TEST_ASSERT(root[0] == 0);
+    c.arch.vmid = vm_configs[1].arch.vmid;     /* the owner itself may */
+    TEST_ASSERT(build(&c, PG_POOL_PAGES) == 0);
+#endif
+}
+
 /* XL-017: a Service VM may map one peer VM's RAM at a window IPA. */
 static void test_peer_window(void)
 {
@@ -409,6 +444,7 @@ int main(void)
     }
     test_parameters();
     test_self_check();
+    test_passthrough_window();
     test_peer_window();
     test_post_launched();
     printf("stage2_build: %d assertions, %d failed\n", tests_run, tests_failed);
