@@ -115,8 +115,28 @@ struct hsm_consumer {
 static struct hsm_consumer consumer;
 
 #ifdef CONFIG_ARM64
-/* The SMCCC vendor range carries the call number (ADR-0034). */
-#define HSM_HVC(id)  (0x87000000U | (id))
+/* The SMCCC vendor hypervisor range carries the call number (ADR-0034). */
+#define HSM_HVC(id)  (0x86000000U | (id))
+
+/* H-244: that range's Call UID, as hypervisor/arch/arm64/include/arch/
+ * hypercall.h answers it (HYPER_UID_W0..W3). */
+static const u32 hsm_hv_uid[4] = {
+    0xc543d5a4U, 0xd54c61ccU, 0x833f6c87U, 0x3b8e9876U,
+};
+
+/* This hypervisor is underneath: an SMCCC 1.1 HVC conduit, and its Call
+ * UID. Without EL2 the HVC would fault, under another hypervisor the vendor
+ * calls would mean something else. */
+static bool hsm_hv_present(void)
+{
+    struct arm_smccc_res res;
+
+    if (arm_smccc_1_1_get_conduit() != SMCCC_CONDUIT_HVC)
+        return false;
+    arm_smccc_1_1_hvc(0x8600FF01U, &res);
+    return (u32)res.a0 == hsm_hv_uid[0] && (u32)res.a1 == hsm_hv_uid[1] &&
+           (u32)res.a2 == hsm_hv_uid[2] && (u32)res.a3 == hsm_hv_uid[3];
+}
 
 /* Vendor HVC: x0 = return code, x1 = payload. The helper pins r0-r3. */
 static s64 hsm_hvc(u64 id, u64 a1, u64 *ret)
@@ -1195,11 +1215,14 @@ static int __init hsm_init(void)
     u64 ver = 0;
     int rc;
 
-    /* ponytail: no conduit check -- the hypervisor's PSCI_FEATURES does not
-     * advertise SMCCC_VERSION, so Linux reports no SMCCC 1.1 conduit even on
-     * it. Loading the module without EL2 underneath faults on this call;
-     * check arm_smccc_1_1_get_conduit() once PSCI_FEATURES is fixed. On x86
-     * VMMCALL without this hypervisor raises #UD the same way. */
+#ifdef CONFIG_ARM64
+    if (!hsm_hv_present()) {
+        pr_err("hsm: no SMCCC 1.1 HVC conduit to this hypervisor\n");
+        return -ENODEV;
+    }
+#endif
+    /* shortcut: x86 has no presence check -- VMMCALL without this
+     * hypervisor raises #UD; add a CPUID leaf when x86 needs to coexist. */
     /* A different major may have renumbered or re-encoded any call. */
     rc = (int)hsm_hvc(HV_HSM_HC_VERSION, 0, &ver);
     if (rc != 0) {

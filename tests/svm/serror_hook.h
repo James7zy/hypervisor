@@ -9,7 +9,7 @@
  * SError slot of the live vector table, hv_vectors + 0x580. Jumping to the
  * slot, not to its handler, is what tests the vector wiring.
  */
-#define SVM_SERROR_HVC 0x8700FFFEU
+#define SVM_SERROR_HVC 0x8600FFFEU
 
 static inline void svm_serror_hook(void) __attribute__((noreturn));
 static inline void svm_serror_hook(void)
