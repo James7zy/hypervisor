@@ -31,6 +31,28 @@
  * BASE + id * 4 KB. Lives inside the unmapped PL011 2 MB hole and outside the
  * 4 KB vuart window; the rest of the hole stays unmapped. */
 #define BOARD_IO_REQ_IPA      0x09100000UL
+/* HV-028/ARM: the SMMUv3 of `-M virt,iommu=smmuv3`, in front of the PCIe
+ * root complex (StreamID = requester id). Only that machine has it: a build
+ * with CONFIG_ARM_SMMUV3 needs it (an absent SMMU's registers abort). */
+#define BOARD_SMMUV3_BASE      0x09050000UL
+/* The PCIe ECAM below 4 GB (QEMU uses it with highmem-ecam=off) and the
+ * 32-bit BAR window. */
+#define BOARD_PCIE_ECAM        0x3f000000UL
+#define BOARD_PCIE_MMIO        0x10000000UL
+#ifdef CONFIG_SVM_SMMU
+/* HV-028/ARM test profile: VM1 gets the edu device at 00:02.0 -- its ECAM
+ * page raw (the guest sets the BAR itself: no config-space emulation on
+ * arm64 yet, HV-027/ARM) and its 1 MB BAR -- and its DMA through the SMMU.
+ * VM0 gets a second edu at 00:03.0 the same way but not its StreamID: the
+ * SMMU must abort that device's DMA. */
+#define BOARD_SVM2_SMMU_PT \
+    .dev_win = { { BOARD_PCIE_ECAM + (0x10UL << 12), 0x1000 }, { BOARD_PCIE_MMIO, 0x100000 } }, \
+    .arch.pt_sid = { 0x10 }
+#define BOARD_SVM_SMMU_UNASSIGNED \
+    .dev_win = { { BOARD_PCIE_ECAM + (0x18UL << 12), 0x1000 }, \
+                 { BOARD_PCIE_MMIO + 0x100000, 0x100000 } }
+#endif
+
 /* QEMU virt's 32 virtio-mmio transports (0x200 each, 4 pages). XL-003/ARM's
  * survivor profile authorizes one page per VM. */
 #define BOARD_VIRTIO_MMIO_BASE 0x0a000000UL
