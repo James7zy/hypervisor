@@ -127,6 +127,10 @@ struct vgicv3_dist {                /* GICD shadow, 1024 INTIDs */
     u32 icfgr[64];        /* 2 bits/INTID */
     u64 irouter[988];     /* SPIs 32..1019 */
     u16 pt_phys[988];     /* HV-019/ARM: passthrough pINTID per SPI, 0 = none */
+    /* HV-042/ARM-b: software level lines whose guest EOI the virq core
+     * wants (bit n = INTID n; atomic, vgic_lr.h). Per VM, not per vCPU:
+     * a reroute moves the pending bit, the line stays the VM's. */
+    u64 resample[VGIC_SPI_WORDS];
 };
 
 struct vgicv3_redist {              /* one GICR shadow per vCPU */

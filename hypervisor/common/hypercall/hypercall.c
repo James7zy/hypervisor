@@ -436,12 +436,9 @@ static s64 hc_vm_gpa2hpa(struct vm *caller, const u64 a[5], u64 *ret)
  * model -- level low/high or one edge (ACRN set_irqline). The target must
  * have a vCPU on. A line another source owns (the target's console), one
  * the arch cannot route, or the wrong op for the line's trigger is refused.
- * ponytail: on arm64 HIGH acts as a rising edge only -- the vGIC does not
- * yet report a software level line's EOI (virq_eoi), so a line the DM keeps
- * high is not delivered again after the guest's EOI. Wire it before the
- * first DM device that uses level lines (virtio-mmio on arm64 is edge).
- * On x86 (vIOAPIC, HV-042/AMD D) level lines are real -- sampled again at
- * the guest's EOI -- and HIGH means asserted whatever the RTE's polarity. */
+ * Level lines are sampled again at the guest's EOI: arm64 through the
+ * vGIC's EOI maintenance (HV-042/ARM-b), x86 through the vIOAPIC (HV-042/AMD
+ * D), where HIGH means asserted whatever the RTE's polarity. */
 static s64 hc_vm_irqline(struct vm *caller, const u64 a[5], u64 *ret)
 {
     struct vm *target;
