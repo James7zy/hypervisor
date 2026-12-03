@@ -87,6 +87,43 @@ void svm_gic_el1_init(void)
     __asm__ volatile("dsb sy; isb" ::: "memory");
 }
 
+static void put_field(const char *key, unsigned long v)
+{
+    char buf[21];
+    unsigned int i = sizeof(buf) - 1U;
+
+    buf[i] = '\0';
+    do {
+        buf[--i] = (char)('0' + (unsigned int)(v % 10UL));
+        v /= 10UL;
+    } while (v != 0UL);
+    svm_puts(key);
+    svm_puts(&buf[i]);
+}
+
+void svm_perf_report(const char *name, unsigned long *s, unsigned long n)
+{
+    unsigned long f;
+
+    /* Insertion sort: a few thousand samples, once per metric. */
+    for (unsigned long i = 1; i < n; i++) {
+        unsigned long v = s[i], j = i;
+
+        for (; j > 0 && s[j - 1] > v; j--)
+            s[j] = s[j - 1];
+        s[j] = v;
+    }
+    __asm__ volatile("mrs %0, CNTFRQ_EL0" : "=r"(f));
+    svm_puts("PERF ");
+    svm_puts(name);
+    put_field(" n=", n);
+    put_field(" min=", s[0]);
+    put_field(" median=", s[n / 2]);
+    put_field(" p99=", s[(n * 99 + 99) / 100 - 1]);   /* nearest rank */
+    put_field(" freq=", f);
+    svm_puts("\n");
+}
+
 __attribute__((weak)) void svm_irq_handler(void)
 {
     svm_puts("[svm] unexpected IRQ\n");

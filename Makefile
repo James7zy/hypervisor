@@ -169,7 +169,7 @@ SVM_CFLAGS := -ffreestanding -nostdlib -nostartfiles -fno-pic -fno-pie \
               -Wall -Wextra -Werror -O2 -g -Ihypervisor/include
 # Bare-metal SVM test guests: one shared runtime, one binary per case
 # (tests/svm/cases/<case>.c -> $(BUILD_DIR)/svm/svm-<case>.bin).
-SVM_CASES  := basic release sysoff sysoff_peer vtimer wfi vm1 traps psci ctxsw preempt hcall s2fault mmio_isv0 mmio_isv0_mmu mmio_isv0_hold pause_confirm pause_smp pause_timer pause_dual pause_fault ioreq mmio_fwd serror survivor lifecycle mmio_pt smmu smmu_unassigned throttle
+SVM_CASES  := basic release sysoff sysoff_peer vtimer wfi vm1 traps psci ctxsw preempt hcall s2fault mmio_isv0 mmio_isv0_mmu mmio_isv0_hold pause_confirm pause_smp pause_timer pause_dual pause_fault ioreq mmio_fwd serror survivor lifecycle mmio_pt smmu smmu_unassigned throttle bench bench_ctxsw
 SVM_BINS   := $(SVM_CASES:%=$(BUILD_DIR)/svm/svm-%.bin)
 SVM_COMMON := tests/svm/svm_lib.c tests/svm/svm_vectors.S
 
@@ -232,6 +232,8 @@ $(BUILD_DIR)/svm/svm-mmio_isv0_mmu.elf: SVM_CFLAGS += -mgeneral-regs-only
 $(BUILD_DIR)/svm/svm-ioreq.elf: SVM_CFLAGS += -mgeneral-regs-only
 # The HV-023b guest polls the shared page; keep the slot loop off FP/SIMD too.
 $(BUILD_DIR)/svm/svm-mmio_fwd.elf: SVM_CFLAGS += -mgeneral-regs-only
+# XL-016: the sample sort and the slot access stay off FP/SIMD.
+$(BUILD_DIR)/svm/svm-bench.elf $(BUILD_DIR)/svm/svm-bench_ctxsw.elf: SVM_CFLAGS += -mgeneral-regs-only
 
 $(BUILD_DIR)/svm/svm-%.bin: $(BUILD_DIR)/svm/svm-%.elf
 	$(OBJCOPY) -O binary $< $@
@@ -1062,6 +1064,7 @@ host-test: $(BUILD_DIR)/host/pause_confirmation_test $(BUILD_DIR)/host/hook_cont
 	$(BUILD_DIR)/host/virtio_pci_test
 	$(MAKE) --no-print-directory dm-x86 DM_X86_CC=$(HOST_CC)    # needs static libc; build.sh rebuilds it
 	sh tests/check_svm_output_test.sh
+	sh tests/check_perf_output_test.sh
 	sh tests/check_arch_boundary_rule_test.sh
 	python3 -B tests/check_s2perm_output_test.py
 
@@ -1557,6 +1560,25 @@ hsm-clean:
 	      guest/hsm/.*.cmd guest/hsm/modules.order
 
 test: check-arch-boundary test-x86-stub check-offsets check-offsets-target test-qemu test-qemu-vtimer test-qemu-traps test-qemu-mmio-isv0 test-qemu-mmio-isv0-mmu test-qemu-mmio-isv0-vm1 test-qemu-psci test-qemu-dual test-qemu-shell test-qemu-vspi test-qemu-irqinj test-qemu-ctxsw test-qemu-preempt test-qemu-xvm test-qemu-xvm2 test-qemu-hcall test-qemu-ioreq test-qemu-mmio-fwd test-qemu-pause-confirm test-qemu-pause-confirm-xvm2 test-qemu-hcall-xvm2 test-qemu-lifecycle test-qemu-lifecycle-xvm2 test-qemu-pause-smp test-qemu-pause-timer test-qemu-pause-dual test-qemu-pause-fault test-qemu-s2fault test-qemu-serror test-qemu-s2bounds test-qemu-mmio-pt test-qemu-s2perm test-qemu-release test-qemu-sysoff test-qemu-wfi test-qemu-wx test-qemu-smmu test-qemu-throttle
+
+# XL-016: the performance baseline. NOT in `test` (ADR-0009): TCG timing is
+# no pass/fail. The oracle only guards against rot: each metric must print a
+# sane PERF line (tests/check_perf_output.sh); no thresholds. Two boots of
+# 10 s each (the guests never power off: timeout's 124 is the normal end):
+# svm_dual for hcall/mmio/virq/ioreq, svm_ctxsw for the vCPU switch. Logs
+# stay in build/bench/ for the report.
+BENCH_LOG_DIR := build/bench
+.PHONY: bench
+bench: test-svm-dual-build
+	$(MAKE) BUILD_DIR=$(CTXSW_BUILD_DIR) HV_GUEST=svm_ctxsw all svm
+	@mkdir -p $(BENCH_LOG_DIR)
+	LINUX_IMAGE= HYPERVISOR_ELF=$(TEST_DUAL_BUILD_DIR)/hypervisor.elf \
+	SVM_BIN=$(TEST_DUAL_BUILD_DIR)/svm/svm-bench.bin SVM_BIN2=$(TEST_DUAL_BUILD_DIR)/svm/svm-bench.bin \
+	timeout 10 ./scripts/run-qemu.sh </dev/null >$(BENCH_LOG_DIR)/dual.log 2>&1 || [ $$? -eq 124 ]
+	LINUX_IMAGE= HYPERVISOR_ELF=$(CTXSW_BUILD_DIR)/hypervisor.elf SVM_BIN=$(CTXSW_BUILD_DIR)/svm/svm-bench_ctxsw.bin \
+	timeout 10 ./scripts/run-qemu.sh </dev/null >$(BENCH_LOG_DIR)/ctxsw.log 2>&1 || [ $$? -eq 124 ]
+	cat $(BENCH_LOG_DIR)/dual.log $(BENCH_LOG_DIR)/ctxsw.log | \
+	    sh tests/check_perf_output.sh hcall mmio virq ioreq ctxsw
 
 # HV-048: the AMD SVM/NPT feasibility spike (spikes/svm/). Not hypervisor
 # code and not in `test`: builds a standalone program and runs it once on
