@@ -1,9 +1,10 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
 /*
- * SVM case "serror_vm1" (HV-041): VM1's half of the serror scenario. Its
- * vCPU0 shares pCPU0 with the VM0 vCPU0 that takes the SError at ~50 ms.
+ * SVM case "survivor" (HV-041, H-242): VM1's half of the scenarios where
+ * VM0's vCPU0 takes a fatal exception (a Stage-2 fault at once or at
+ * ~50 ms, an SError at ~50 ms) on the pCPU0 that VM1's vCPU0 shares.
  * Printing only at +300 ms is the point: with 10 ms time slices an early
- * banner would appear before the SError and prove nothing about pCPU0
+ * banner would appear before the fault and prove nothing about pCPU0
  * surviving it.
  */
 #include "../svm_lib.h"
@@ -17,6 +18,6 @@ void SVM_ENTRY _start(void)
     do {
         __asm__ volatile("isb\n\tmrs %0, cntvct_el0" : "=r"(now) :: "memory");
     } while (now - start < freq / 10UL * 3UL);   /* 300 ms */
-    svm_puts("SVM: serror vm1 ran after the SError\n");
+    svm_puts("SVM: survivor ran after VM0's fault\n");
     svm_done(svm_hvc(PSCI_VERSION, 0));
 }
