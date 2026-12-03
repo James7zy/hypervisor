@@ -51,6 +51,12 @@ _start:
     mov     x1, #0
     bl      memset
 
+    /* TPIDR_EL2 = &percpu[0] before any C: the EL2 RAM window
+     * (cpu_arch_map_ram) is per pCPU, and vm_init uses it before it
+     * publishes percpu[0] (which writes this same value again). */
+    ldr     x9, =percpu
+    msr     tpidr_el2, x9
+
     /* Install EL2 vector table */
     ldr     x9, =hv_vectors
     msr     vbar_el2, x9
