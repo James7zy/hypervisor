@@ -107,6 +107,24 @@ initramfs 起两个真实 VM，验证 2×2-on-2 共享拓扑下 vtimer、跨 VM 
    > `/tmp/initramfs.cpio.gz`，避免并行的 gate 读到半途换掉的共享镜像。VM0 的内核要有 `CONFIG_OF_EARLY_FLATTREE` 与 `CONFIG_SYSFS`
    > （`/sys/firmware/fdt` 由 `of_fdt_raw_init` 创建），本配置都有。
 
+   > **2026-12-03 修订（H-169）**：DM 给 VM2 加了 PL031（`hyper-dm` 变了），内核没变。gate 内核既没有 RTC 驱动（`RTC_CLASS` 关）
+   > 也没有 `/dev/mem`（`DEVMEM` 关），VM2 读写 RTC 寄存器靠树外模块 `guest/mmio_peek/`，它放进 **VM2 的 initrd**。
+   > 换 `/hyper-dm` 之外再套一层，**只更新第 2 行 sha256**：
+   >
+   > ```sh
+   > T=$(mktemp -d) && mkdir "$T/m" "$T/ir" "$T/ir2"
+   > cp guest/mmio_peek/mmio_peek.c guest/mmio_peek/Makefile "$T/m/"
+   > make -C ../linux-6.12.103 ARCH=arm64 CROSS_COMPILE=aarch64-none-linux-gnu- M="$T/m" modules
+   > (cd "$T/ir" && zcat /tmp/initramfs.cpio.gz | cpio -id --quiet)
+   > (cd "$T/ir2" && zcat ../ir/vm2/initrd.cpio.gz | cpio -id --quiet) && cp "$T/m/mmio_peek.ko" "$T/ir2/"
+   > (cd "$T/ir2" && find . | sort | cpio -o -H newc --quiet | gzip -9n) > "$T/ir/vm2/initrd.cpio.gz"
+   > cp build/dm/hyper-dm "$T/ir/hyper-dm"
+   > (cd "$T/ir" && find . | sort | cpio -o -H newc --quiet | gzip -9n) > build/gate/initramfs.cpio.gz
+   > ```
+   >
+   > 之后的票只换 `/hyper-dm` 时，以装好的 `/tmp/initramfs.cpio.gz` 为底，`mmio_peek.ko` 自然保留。下次因别的原因重建
+   > Image 时，加 `CONFIG_RTC_CLASS=y`、`CONFIG_RTC_DRV_PL031=y`，gate 改查 `/dev/rtc0` 与 `hwclock`（后续票）。
+
 3. guest DTB + hypervisor ELF：
 
    ```sh
