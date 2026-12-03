@@ -3,7 +3,7 @@
  * SVM case "psci" (m11-pre-b): the completed PSCI/SMCCC interface surface,
  * asserted from the guest over the hvc conduit.
  *
- * Flow: SMCCC probe (version + ARCH_FEATURES), then the new PSCI functions'
+ * Flow: the smc conduit (HV-010), SMCCC probe (version + ARCH_FEATURES), then the new PSCI functions'
  * return codes (AFFINITY_INFO both paths, MIGRATE_INFO_TYPE, FEATURES).
  * CPU_SUSPEND(standby) is exercised with the virtual timer pre-armed: the
  * call sleeps at EL2, the timer PPI (INTID 27) wakes it through the existing
@@ -28,6 +28,13 @@
 
 #define SMCCC_VERSION_FN        0x80000000UL
 #define SMCCC_ARCH_FEATURES_FN  0x80000001UL
+
+/* HV-010: one ID of each class the smc route must not answer locally. */
+#define SIP_FN                  0x82000000UL
+#define OEM_FN                  0x83000000UL
+#define TOS_FAST_FN             0xB2000000UL
+#define TOS_YIELD_FN            0x32000004UL   /* OP-TEE CALL_WITH_ARG */
+#define NOT_SUPPORTED           (~0UL)
 
 #define VTIMER_INTID    27U
 #define RET_INVALID_PARAMETERS  (~1UL)   /* -2 */
@@ -145,6 +152,24 @@ static int wait_flag(unsigned long v, unsigned long spins)
 void SVM_ENTRY _start(void)
 {
     unsigned long r, freq;
+
+    /* HV-010: smc reaches the same PSCI / SMCCC handler as hvc. SiP and
+     * OEM are denied ("[hv] ... denied" in the expect file). VM0 is the
+     * Service VM, so its Trusted OS calls are forwarded -- on QEMU to its
+     * PSCI model, which answers NOT_SUPPORTED (no "denied": the forbid
+     * file). */
+    r = svm_smc(PSCI_VERSION, 0);
+    check(r != NOT_SUPPORTED && r == svm_hvc(PSCI_VERSION, 0),
+          "SVM: smc PSCI_VERSION == hvc\n");
+    check(svm_smc(SMCCC_VERSION_FN, 0) == 0x10001UL,
+          "SVM: smc SMCCC version 1.1\n");
+    check(svm_smc(PSCI_FEATURES, PSCI_CPU_SUSPEND_32) == 0,
+          "SVM: smc FEATURES(CPU_SUSPEND) == 0\n");
+    check(svm_smc(SIP_FN, 0) == NOT_SUPPORTED &&
+          svm_smc(OEM_FN, 0) == NOT_SUPPORTED &&
+          svm_smc(TOS_FAST_FN, 0) == NOT_SUPPORTED &&
+          svm_smc(TOS_YIELD_FN, 0) == NOT_SUPPORTED,
+          "SVM: smc SiP/OEM/Trusted OS == NOT_SUPPORTED\n");
 
     check(svm_hvc(SMCCC_VERSION_FN, 0) == 0x10001UL,
           "SVM: SMCCC version 1.1\n");
