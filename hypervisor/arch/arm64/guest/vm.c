@@ -15,10 +15,25 @@
 #include "fp.h"
 #include <vtimer.h>
 #include <ptdev.h>
+#include <sched.h>
+#include <percpu.h>
 #include <vgic.h>
 #include <vgic_v3_mmio.h>
 #include <vgic_sgi.h>
 #include <gic_v3.h>    /* HV-019/ARM: physical SPI configuration */
+
+/* HV-034: alone on its pCPU, the guest's wfi is not trapped -- it idles
+ * on the hardware, woken by the same interrupts (ACRN's idle passthrough,
+ * KVM's single_task_running). With others queued it stays a yield point;
+ * the kick that queues one re-arms the trap (irq_handler.c). */
+void vcpu_arch_run(struct vcpu *v)
+{
+    if (sched_queue_empty(current_vcpu_id()))
+        v->arch.hcr_el2 &= ~HCR_EL2_TWI;
+    else
+        v->arch.hcr_el2 |= HCR_EL2_TWI;
+    vcpu_arch_run_asm(v);
+}
 
 /* HV-045/ARM: a fresh interrupt controller and Stage-2 tables. The VMID
  * stays bound to the slot (vm_configs[].arch.vmid): with static slots one

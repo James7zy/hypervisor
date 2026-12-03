@@ -39,6 +39,7 @@
 
 #define PSCI_CPU_ON_64   0xC4000003UL
 #define PSCI_SYSTEM_OFF  0x84000008UL
+#define PSCI_CPU_SUSPEND_32 0x84000001UL
 
 static volatile unsigned long t_start;   /* this VM's time origin */
 static volatile unsigned long v1_ticks;  /* VM0: bumped by ITS vCPU1 */
@@ -139,11 +140,16 @@ static void secondary_main(void)
      * the EL2 background timer (T4). */
     __asm__ volatile("msr CNTV_CVAL_EL0, %0" :: "r"(t_start + ms(900)));
     __asm__ volatile("msr CNTV_CTL_EL0, %0\n\tisb" :: "r"(1UL));
-    __asm__ volatile("wfi");
+    /* HV-034: CPU_SUSPEND, not wfi -- alone on pCPU1 a wfi is not trapped
+     * (and any interrupt ends it), so it would never be BLOCKED off-CPU. */
+    (void)svm_hvc4(PSCI_CPU_SUSPEND_32, 0UL, 0UL, 0UL);
     for (;;) {
+        unsigned long t = v1_ticks;
+
         __asm__ volatile("msr CNTV_CVAL_EL0, %0" :: "r"(now() + ms(100)));
         __asm__ volatile("msr CNTV_CTL_EL0, %0\n\tisb" :: "r"(1UL));
-        __asm__ volatile("wfi");             /* BLOCKED: own timer wakes it */
+        while (v1_ticks == t)                /* BLOCKED: own timer wakes it */
+            (void)svm_hvc4(PSCI_CPU_SUSPEND_32, 0UL, 0UL, 0UL);
     }
 }
 
