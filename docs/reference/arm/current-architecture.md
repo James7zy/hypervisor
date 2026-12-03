@@ -6,6 +6,9 @@
 >
 > 下面按时间倒序的“修订”块记录各票的增量；§1–§9 的正文已在 XL-013（2026-12-03）对齐到当前代码。
 >
+> **HV-034 修订（2026-12-03）**：idle 直通。`vcpu_arch_run` 变成一个 C 包装（汇编改名为 `vcpu_arch_run_asm`），每次进入 guest 时看本 pCPU 的队列：队列空就清 `HCR_EL2.TWI`，guest 的 WFI 直接在硬件上睡；队列不空就置 TWI，WFI 仍是让出点。kick 的处理分支发现有 vCPU 入队时会把 TWI 置回去。`HCR_EL2_GUEST_BASE` 仍带 TWI。陷入的 WFI 只剩前两种情况（有挂起的虚拟中断、让出）：TWI 只在队列不空时置位，`handle_wfx` 的 BLOCK 分支因此走不到，guest 要阻塞就用 PSCI CPU_SUSPEND。RK3588 的调频走 SCMI，留给 XL-007。见
+> [spec](../../superpowers/specs/2026-12-03-hv034-cpu-idle-design.md)。
+>
 > **HV-033 修订（2026-12-03）**：采用 ACRN 的 S5 规则，最后一个关机的 VM 让平台断电。`vm_guest_stop` 收到 OFF 事件时检查是否所有 VM 都已关机：没有开着的 vCPU，也没有挂着的重启请求。如果是，调用新的 arch 钩子 `cpu_arch_system_off()`，ARM 上就是通过 SMC 发 PSCI SYSTEM_OFF，QEMU 随之退出。S3（SYSTEM_SUSPEND）仍不支持。见
 > [spec](../../superpowers/specs/2026-12-03-hv033-system-power-design.md)。
 >
