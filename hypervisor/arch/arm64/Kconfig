@@ -9,3 +9,12 @@ config BOARD_RK3588
     bool "Rockchip RK3588 (placeholder, M4)"
     depends on ARCH_ARM64
 endchoice
+
+config ARM_SMMUV3
+    bool "The board has an SMMUv3 in front of its PCIe (BOARD_SMMUV3_BASE)"
+    depends on ARCH_ARM64
+    help
+      HV-028/ARM: the hypervisor takes the SMMUv3 at boot, aborts every
+      StreamID and gives a passed-through device's DMA a Stage-2 domain of
+      its VM's RAM. On QEMU only with -M virt,iommu=smmuv3: without it the
+      registers abort. Off: every DMA passthrough is refused.

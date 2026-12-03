@@ -92,3 +92,23 @@ sequenceDiagram
   - `amd-iommu` 默认 `pt=on`，设备 DMA 根本不经过翻译，所以测试要加 `pt=off`；
   - 下一级表项为 0 时只拦截、不记事件，所以 gate 只能验证“被挡住”（内存没被改），验证不到 `IO_PAGE_FAULT` 的上报；
   - 事件里 RW 标志的位置与规范不同。
+
+## 2026-12-03 修订：SMMUv3 落地（HV-028/ARM）
+
+实现在 `arch/arm64/iommu/smmuv3.c`，格式（STE、队列指针、event、ID 寄存器检查）在 `smmuv3_tbl.c`，可在 host 上测。[spec](../superpowers/specs/2026-12-03-hv028-arm-smmuv3-design.md)。
+与上面“三家怎么接”一表不同或补充的地方：
+
+- **怎么找到 SMMU**：不读 IORT / 设备树，而是编译期选项 `CONFIG_ARM_SMMUV3` 加板级常量 `BOARD_SMMUV3_BASE`，与本工程其他板级设备一样静态描述。
+  原因是 QEMU 以 ELF 启动 hypervisor 时不提供设备树：virt 的 DTB 约 1 MB，放不进 RAM 起点到镜像（`0x40080000`）之间的 512 KB，QEMU 就不放了；
+  而 SMMU 不存在时访问它的寄存器会触发外部中止，没法探测。所以打开这个选项的构建，必须跑在有 SMMU 的机器上（QEMU 加 `iommu=smmuv3`）。
+  设备树解析建票时（RK3588 或 UEFI 启动），这里改成从设备树取。
+- **ID 寄存器不满足就不用**：缺 Stage 2、不是 AArch64 小端表、没有 4 KB 粒度、输出不足 40 位、不是一致性访问（否则每次写表都要做缓存维护），
+  或者表和队列的大小 / 位置是固定的，这几种情况都会打印原因，SMMU 原样不动，`iommu_arch_present()` 为 false，所有直通被拒绝。行为与没有 SMMU 时相同。
+- **流表只有 256 项**（总线 0）：StreamID ≥ 256 的设备由 SMMU 自己按 `C_BAD_STREAMID` 终止，仍然是被挡住；`attach` 对它返回 -1。
+  直通根端口后面的设备时，改用两级流表。
+- **调用点**：`vm_arch_create` 按 `vm_config_arch.pt_sid[]` 调 `iommu_assign`，与 x86 的 `pt[].bdf` 对应。失败时先 `iommu_vm_release`，再释放中断直通、销毁 Stage-2，VM 不启动。
+  ARM 没有配置空间模拟（HV-027/ARM），所以测试 profile 直接把设备的 ECAM 页和 BAR 当作设备窗口给 guest。这只是测试用的配置，不是直通的设计。
+- **MSI**：域里只有 RAM，ITS 的门铃不在其中，所以设备发出的 MSI 写应当被 Stage 2 挡住（按规范推断；QEMU 上没有验证，测试用的 edu 不发 MSI）。直通 MSI 时，需要把门铃映射进域，或者做中断重映射。
+- **QEMU 的表现**：9.2 的 virt 默认给 SMMU `stage=nested`，所以有 Stage 2；9.1 及以前的机器类型只有 Stage 1，正好用来验证“拒绝”这条路径。
+  `STE.S2R` = 1 时，Stage-2 的翻译故障会写进 event 队列（地址是 DMA 地址，RnW 位与规范一致），所以 gate 能同时验证“被挡住”和“被上报”，这一点比 AMD-Vi 强。
+  QEMU 只在第一次 DMA 时才读取并缓存 STE，所以漏发 `CMD_CFGI_STE` 在 QEMU 上看不出来。
