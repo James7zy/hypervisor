@@ -21,6 +21,7 @@ SHM = "/dev/shm/hyper-shm"     # DM-016: the Service VM side of VM2's ivshmem
 INPUT_SYSFS = ("cat {i}/name {i}/id/bustype {i}/id/vendor {i}/id/product {i}/id/version "
                "{i}/properties {i}/capabilities/ev {i}/capabilities/key {i}/capabilities/rel "
                "{i}/capabilities/abs {i}/capabilities/led")
+XFERS = "cat /sys/module/i2c_regchip/parameters/xfers"  # DM-021: messages its chips got
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "misc/debug_tools/hyper_trace"))
@@ -453,10 +454,16 @@ def run(log):
         evdev0 = re.search(r"^/dev/input/event\d+$", src, re.M).group(0)
         sys0 = [l for l in q.command(INPUT_SYSFS.format(i=f"/sys/class/input/{evdev0[11:]}/device"))
                 .splitlines() if not l.startswith("[")]
+        # DM-021: the Service VM's i2c-0 is the regchip test adapter (plain
+        # I2C, register chips at 0x50 and 0x51); VM0 sets one register in each.
+        i2c0 = q.command("insmod /i2c-core.ko && insmod /i2c-dev.ko && insmod /i2c_regchip.ko && "
+                         "cat /sys/bus/i2c/devices/i2c-0/name && i2cset -y 0 0x50 0x10 0x5a && "
+                         "i2cset -y 0 0x51 0x00 0x33 && i2cget -y 0 0x51 0x00")
+        assert i2c0.splitlines()[-2:] == ["hyper i2c regchip", "0x33"], i2c0  # after i2c-dev's banner
         q.command("/hyper-dm --vmid 2 --kernel /vm2/Image --ramdisk /vm2/initrd.cpio.gz "
                   "--bootargs 'earlycon=pl011,0x9000000 console=ttyAMA0 nokaslr hv.vm=2' "
                   "--vcon --vblk /vm2/disk.img --vnet tap0 --vrnd "
-                  f"--vinput {evdev0},hyper-vinput-01 --ivshmem hyper-shm,0x100000 "
+                  f"--vinput {evdev0},hyper-vinput-01 --ivshmem hyper-shm,0x100000 --vi2c 0:50 "
                   "> /tmp/dm2.log 2>&1 & echo $! > /tmp/dm2.pid")
         tap = q.command("for i in 1 2 3 4 5; do ip link show tap0 >/dev/null 2>&1 && break; "
                         "sleep 1; done; ip link set tap0 up && ip addr add 10.0.2.1/24 dev tap0 "
@@ -483,7 +490,8 @@ def run(log):
         assert dt2 == ["apb-clk", "chosen", "cpus", "interrupt-controller@8000000",
                        "memory@40000000", "pcie@3f000000", "pl011@9000000", "psci",
                        "rtc@9010000", "timer", "virtio_mmio@b000000", "virtio_mmio@b000200",
-                       "virtio_mmio@b000400", "virtio_mmio@b000600", "virtio_mmio@b000800"], dt2
+                       "virtio_mmio@b000400", "virtio_mmio@b000600", "virtio_mmio@b000800",
+                       "virtio_mmio@b000a00"], dt2
         print(f"DM-014/ARM: VM2's device tree from the Service VM's: {' '.join(dt2)}; "
               f"hsm only in VM0", flush=True)
         # HSM-011: the collector reads every pCPU's trace buffer for 2 s, one
@@ -657,7 +665,7 @@ def run(log):
                         "for d in /sys/bus/virtio/devices/*; do cat $d/device $d/status; done").split()
         assert vio == ["0x0003", "0x00000001", "0x0002", "0x00000001",
                        "0x0001", "0x00000001", "0x0004", "0x00000001",
-                       "0x0012", "0x00000001"], vio
+                       "0x0012", "0x00000001", "0x0022", "0x00000001"], vio
         hvc2 = q.command("insmod /virtio_console.ko && sleep 1 && "
                          "{ stty raw -echo; (sleep 1; echo hvc-echo-ok > /dev/hvc0) & "
                          "timeout 10 head -n1; } < /dev/hvc0").strip()
@@ -751,6 +759,33 @@ def run(log):
               f"arrived in order; a Service VM reader saw {grab[0]} bytes (grabbed); VM2's CAPSL "
               f"reached the source as '{led}'; virtio4 interrupts "
               f"{int(irq6.group(1)) + int(irq6.group(2))}", flush=True)
+        # DM-021: VM2's i2c-0 is the DM's virtio-i2c on line 102 (slot 5),
+        # forwarding the Service VM's i2c-0 with only 0x50 allowed. VM2 reads
+        # the register VM0 set, writes one (SMBus byte data, emulated over
+        # I2C) and three bytes, and reads two back with a combined
+        # write-then-read; VM0 then sees the writes. Every access to 0x51
+        # fails in VM2 and no message reaches VM0's chips.
+        q.focus(2)
+        i2c2 = q.command("insmod /i2c-core.ko && insmod /i2c-dev.ko && insmod /i2c-virtio.ko && "
+                         "cat /sys/bus/i2c/devices/i2c-0/name && i2cget -y 0 0x50 0x10 && "
+                         "i2cset -y 0 0x50 0x11 0xa5 && i2ctransfer -y 0 w3@0x50 0x20 0xc0 0xde && "
+                         "i2ctransfer -y 0 w1@0x50 0x10 r2", timeout=30)
+        assert i2c2.splitlines()[-3:] == ["i2c_virtio at virtio bus 5", "0x5a", "0x5a 0xa5"], i2c2
+        q.focus(0)
+        x0 = q.command(XFERS).split()
+        q.focus(2)
+        deny = q.command("i2cget -y 0 0x51 0x00; echo rc=$?; i2cset -y 0 0x51 0x00 0x77; "
+                         "echo rc=$?; i2ctransfer -y 0 w1@0x51 0x00 r1; echo rc=$?")
+        # busybox's i2ctransfer exits 0 on a short transfer; it says so instead.
+        assert re.findall(r"^rc=(\d+)$", deny, re.M) == ["1", "1", "0"] and \
+            "i2ctransfer: warning: only 0/2 messages sent" in deny, deny
+        irq7 = re.search(r"^\s*\d+:\s+(\d+)\s+(\d+)\s+GICv3\s+102\s+Edge\s+virtio5$",
+                         q.command("cat /proc/interrupts"), re.M)
+        assert irq7 is not None and int(irq7.group(1)) + int(irq7.group(2)) > 0, irq7
+        q.focus(0)
+        vm0 = q.command(f"{XFERS} && i2cget -y 0 0x51 0x00 && i2cget -y 0 0x50 0x11 && "
+                        "i2ctransfer -y 0 w1@0x50 0x20 r2").split()
+        assert vm0 == x0 + ["0x33", "0xa5", "0xc0", "0xde"], (x0, vm0)
         png0 = q.command("ping -c 3 -W 3 10.0.2.2", timeout=40)
         assert re.search(r"3 packets transmitted, 3 packets received", png0), png0
         q.focus(2)
@@ -810,7 +845,7 @@ def run(log):
         miss = [l for l in dm2 if " unhandled " in l and not l.startswith("dm: vm2 stopped")]
         assert miss == ["dm: vm2 unhandled read 0x3f100000 size 4"], dm2
         dm2 = [l for l in dm2 if l not in miss and " BAR2 at " not in l]
-        ok = len(dm2) == 14
+        ok = len(dm2) == 15
         con2 = re.fullmatch(r"dm: vm2 hvc0 tx (\d+) rx (\d+)", dm2[6]) if ok else None
         vda2 = re.fullmatch(r"dm: vm2 vda reads (\d+) writes (\d+) flushes (\d+) errors 0",
                             dm2[7]) if ok else None
@@ -834,12 +869,16 @@ def run(log):
         # DM-016: BAR2 reads 4+4+8(two halves)+4, one after the reboot;
         # writes 4+8(two halves); nothing refused.
         shm2 = dm2[12] == "dm: vm2 ivshmem reads 6 writes 3 refused 0" if ok else None
+        # DM-021: VM2's six requests to 0x50 went through; 0x51 was denied
+        # three times (byte-data read, write, i2ctransfer) and the read halves
+        # of the two write-then-read groups failed without reaching the adapter.
+        i2c3 = dm2[13] == "dm: vm2 i2c ok 6 failed 2 denied 3 refused 0" if ok else None
         st2 = re.fullmatch(r"dm: vm2 stopped, io_req (\d+) unhandled 1 hsm (\d+)",
-                           dm2[13]) if ok else None
+                           dm2[14]) if ok else None
         # fsync on ext2 reaches the disk as a FLUSH request.
         # Six pings each way, at least: frames both ways through the DM.
         assert con2 and vda2 and int(vda2.group(2)) > 0 and int(vda2.group(3)) > 0 and \
-            net2 and int(net2.group(1)) >= 6 and int(net2.group(2)) >= 6 and st2 and shm2 and inp2 and \
+            net2 and int(net2.group(1)) >= 6 and int(net2.group(2)) >= 6 and st2 and shm2 and inp2 and i2c3 and \
             rng2 and int(rng2.group(1)) >= 2 * 4096 and dm2[0] == "dm: vm2 created, 128 MB at 0x40000000" and \
             dm2[1].startswith("dm: vm2 started, kernel ") and \
             dm2[2] == "dm: vm2 reset by the guest" and dm2[3] == dm2[1] and \
@@ -849,7 +888,7 @@ def run(log):
         print(f"DM-002/ARM: VM2 Linux reached its shell, MemTotal {int(mem.group(1)) // 1024} MB, "
               f"CPUs 0-1; {dm2[1][4:]}", flush=True)
         print(f"DM-005/ARM: VM2 hvc0 echo ok on line 97 (slot 0), virtio0 interrupts "
-              f"{int(irq2.group(1)) + int(irq2.group(2))}; {dm2[6][4:]}; {dm2[13][4:]}", flush=True)
+              f"{int(irq2.group(1)) + int(irq2.group(2))}; {dm2[6][4:]}; {dm2[14][4:]}", flush=True)
         print(f"DM-016: after VM2's reboot its reply was still there; {dm2[12][4:]}", flush=True)
         print(f"DM-020: {dm2[11][4:]}", flush=True)
         print("DM-003: VM2 reboot -> DM reset, reloaded, shell and hvc0 back; poweroff -> "
@@ -864,7 +903,11 @@ def run(log):
               f"{dm2[9][4:]}", flush=True)
         print(f"HSM-010: VM2's rng notifies all through the ioeventfd, completions through the "
               f"irqfd -- {dm2[10][4:]}; HSM signalled {sig2[0]}, injected {inj2[0]}; "
-              f"{dm2[13][4:]} (hsm = io_req + {sig2[0]} kernel-handled)", flush=True)
+              f"{dm2[14][4:]} (hsm = io_req + {sig2[0]} kernel-handled)", flush=True)
+        print(f"DM-021: VM2 i2c-0 over virtio-i2c (line 102), virtio5 interrupts "
+              f"{int(irq7.group(1)) + int(irq7.group(2))}: read 0x5a, wrote 0x11 and 0x20-0x21, "
+              f"write-then-read ok, VM0 sees them; 0x51 failed x3 in VM2, VM0's chips got "
+              f"{x0[0]} -> {vm0[0]} messages, 0x51 still 0x33; {dm2[13][4:]}", flush=True)
         # DM-004/common (ADR-0038): the DM launches the post-launched VM2 on
         # 128 MB of its own memory -- the HSM pins and maps it -- and the
         # guest's store into its last 8 bytes shows up in the DM's buffer;
