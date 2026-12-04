@@ -184,7 +184,7 @@ HOST_CC    := cc
 	test-qemu-s2fault test-qemu-serror test-qemu-s2bounds test-qemu-wx test-qemu-mmio-pt test-qemu-mmio-isv0 \
 	test-qemu-mmio-isv0-mmu \
 	test-qemu-mmio-isv0-vm1 test-qemu-throttle test-qemu-sbuf \
-	test-linux test-x86-stub test-x86-linux test-x86-dm test guest hsm hsm-clean
+	test-linux linux-gate-images test-soak test-x86-stub test-x86-linux test-x86-dm test guest hsm hsm-clean
 
 .NOTPARALLEL: test
 
@@ -1092,6 +1092,7 @@ host-test: $(BUILD_DIR)/host/pause_confirmation_test $(BUILD_DIR)/host/hook_cont
 	sh tests/check_perf_output_test.sh
 	sh tests/check_arch_boundary_rule_test.sh
 	python3 -B tests/check_s2perm_output_test.py
+	python3 -B tests/run_linux_soak.py --self-test
 
 TEST_BUILD_DIR := build/test-svm
 
@@ -1643,7 +1644,8 @@ LINUX_GATE_ENV  := HYPERVISOR_ELF=$(LINUX_BUILD_DIR)/hypervisor.elf \
                    GUEST_DTB1=$(LINUX_BUILD_DIR)/guest/guest-vm1.dtb
 LINUX_GATE_HELP := docs/devlog/2026-11-06-linux-gate-rebuild.md
 
-test-linux:
+# The image check and the build, shared by test-linux and test-soak.
+linux-gate-images:
 	@for f in "$(LINUX_IMAGE)" "$(LINUX_INITRD)"; do \
 	    if [ ! -f "$$f" ]; then \
 	        echo "ERROR: $$f not found -- build it per $(LINUX_GATE_HELP)"; \
@@ -1655,10 +1657,25 @@ test-linux:
 	    echo "ERROR: image hash != $(LINUX_GATE_SHA) -- rebuild both images per $(LINUX_GATE_HELP)"; \
 	    exit 1; }
 	$(MAKE) BUILD_DIR=$(LINUX_BUILD_DIR) HV_GUEST=linux all guest
+
+test-linux: linux-gate-images
 	$(LINUX_GATE_ENV) LINUX_IMAGE="$(LINUX_IMAGE)" LINUX_INITRD="$(LINUX_INITRD)" \
 	    python3 tests/run_linux_xvm_test.py --self-test
 	$(LINUX_GATE_ENV) LINUX_IMAGE="$(LINUX_IMAGE)" LINUX_INITRD="$(LINUX_INITRD)" \
 	    python3 tests/run_linux_xvm_test.py
+
+# XL-015: the long-run gate on the same images -- all three VMs loaded for
+# SOAK_SECONDS while VM2's disk and hwrng traffic runs through the DM's
+# io_req path; health rounds every 60 s. NOT in `test` (30 minutes).
+# Console log and summary line in build/soak/.
+SOAK_SECONDS ?= 1800
+SOAK_DIR     := build/soak
+
+test-soak: linux-gate-images
+	@mkdir -p $(SOAK_DIR)
+	python3 -B tests/run_linux_soak.py --self-test
+	$(LINUX_GATE_ENV) LINUX_IMAGE="$(LINUX_IMAGE)" LINUX_INITRD="$(LINUX_INITRD)" \
+	    python3 -B tests/run_linux_soak.py --seconds $(SOAK_SECONDS) --log $(SOAK_DIR)/console.log
 
 # x86 Linux gate (HV-054): two SMP Linux VMs on the x86 Linux profile --
 # console focus, the cross-vCPU IPI wake, and guest reset by port 0xCF9 --
