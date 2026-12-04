@@ -14,7 +14,7 @@
  * itself is built on the vCPU's pinned pCPU by vcpu_arch_load, which runs
  * after every vcpu_arch_reset (the scheduler's launched = false fork).
  *
- * Not here yet: EPT edits (vm_arch_mem_region), VM teardown with VMCLEAR,
+ * Not here yet: VM teardown with VMCLEAR,
  * interrupt injection, MOV CR emulation and VT-d -- see the HV-058 spec.
  */
 #include <types.h>
@@ -37,7 +37,7 @@
 #include "../common/vlapic.h"
 #include "../common/vioapic.h"
 #include "../common/vendor.h"
-#include "../svm/npt.h"
+#include "ept.h"
 #include "vmcs.h"
 #include "vmx_regs.h"
 
@@ -136,6 +136,7 @@ struct vmx_vcpu {
     u32 exit_len;                       /* this exit's instruction length */
     u32 sipi;                           /* SIPI_START | vector: start in real mode */
     bool launched;                      /* VMRESUME, not VMLAUNCH */
+    bool ept_stale;                     /* INVEPT before the next entry */
     struct vmx_msr msr[N_SWAP] __attribute__((aligned(16)));
 };
 #define SIPI_START 0x100U
@@ -300,12 +301,7 @@ _Static_assert(BOARD_IO_REQ_IPA % IO_REQ_PAGE_SIZE == 0U &&
                BOARD_IO_REQ_IPA + NR_VMS * IO_REQ_PAGE_SIZE <= VIOAPIC_GPA,
                "the io_req pages sit between the Service VM's RAM and the vIOAPIC");
 
-/* shortcut: the EPT is built by svm/npt.c, whose entries read as EPT ones
- * -- P / RW / U are R / W / X, PS is PS -- with memory type 0 (UC) in
- * bits 5:3 and NX (EPT: suppress #VE, ignored here) in bit 63. Nested KVM
- * picks the memory type itself, so guests run cached there; on real
- * hardware guest RAM would be UC. H-278 (EPT editing) gives the EPT its
- * own leaf format (WB, X from VM_MEM_X) when it merges the walkers. */
+/* The EPT (svm/npt.c's walker, ept_fmt's leaves, HV-046/Intel). */
 static u64 eptp(const struct vm *m)
 {
     return m->arch.npt_root | (3U << 3) | 6U;   /* 4-level walk, WB tables */
@@ -340,13 +336,15 @@ int vm_arch_create(struct vm *m)
         bool flush = false;
 
         rc = cfg->load_order != VM_LOAD_STATIC ? 0 :
-             npt_map(&ept_pool, root, cfg->mem_base, cfg->ram_pa, cfg->mem_size, NPT_RW, &flush);
+             npt_map(&ept_fmt, &ept_pool, root, cfg->mem_base, cfg->ram_pa, cfg->mem_size,
+                     EPT_W | EPT_X | EPT_WB, &flush);
         for (u32 i = 0; rc == 0 && vm_is_service(m) && i < (u32)NR_VMS; i++) {
             struct io_req_page *page = io_req_page_get(i);
 
             rc = page == NULL ? -1 :
-                 npt_map(&ept_pool, root, (u64)BOARD_IO_REQ_IPA + (u64)i * IO_REQ_PAGE_SIZE,
-                         pa(page), IO_REQ_PAGE_SIZE, NPT_RW, &flush);
+                 npt_map(&ept_fmt, &ept_pool, root,
+                         (u64)BOARD_IO_REQ_IPA + (u64)i * IO_REQ_PAGE_SIZE,
+                         pa(page), IO_REQ_PAGE_SIZE, EPT_W | EPT_WB, &flush);
             if (rc != 0)
                 bad_page = i;
         }
@@ -392,12 +390,41 @@ int vm_arch_destroy(struct vm *m)
     return 0;
 }
 
-/* shortcut: no EPT edits (HSM-004) yet: H-278 adds them with the INVEPT
- * each running vCPU then needs. */
+/* HSM-004 on EPT (HV-046/Intel), svm.c's twin. The target is paused and
+ * quiesced, or CREATED (the hypercall layer checks), so no vCPU of it runs.
+ * INVEPT only reaches this pCPU's caches, so each vCPU does it before its
+ * next entry, on its pinned pCPU -- the only one that ran this EPTP since
+ * its vcpu_arch_load's INVEPT. */
 int vm_arch_mem_region(struct vm *m, u32 op, u64 ipa, u64 pa_, u64 len, u32 prot)
 {
-    (void)m; (void)op; (void)ipa; (void)pa_; (void)len; (void)prot;
-    return VM_MEM_EINVAL;
+    /* UNMAP carries no attributes (prot 0, which has no R). */
+    u64 attr = op == HC_MEM_OP_UNMAP ? 0U : npt_attr_from_prot(&ept_fmt, prot);
+    bool flush = false;
+    int rc;
+
+    /* The APIC pages must keep faulting, or their accesses would reach RAM. */
+    if (attr == NPT_ATTR_INVALID || op > HC_MEM_OP_PROTECT ||
+        (op != HC_MEM_OP_UNMAP && (vlapic_overlaps(ipa, len) || vioapic_overlaps(ipa, len))))
+        return VM_MEM_EINVAL;
+    spin_lock(&ept_lock);
+    u64 *root = (u64 *)(uintptr_t)m->arch.npt_root;
+
+    if (root == NULL)
+        rc = NPT_EINVAL;
+    else if (op == HC_MEM_OP_MAP)
+        rc = npt_map(&ept_fmt, &ept_pool, root, ipa, pa_, len, attr, &flush);
+    else if (op == HC_MEM_OP_UNMAP)
+        rc = npt_unmap(&ept_fmt, &ept_pool, root, ipa, len, &flush);
+    else
+        rc = npt_protect(&ept_fmt, &ept_pool, root, ipa, len, attr, &flush);
+    spin_unlock(&ept_lock);
+    /* Failures too: a split may have happened before an ENOMEM. */
+    if (flush)
+        for (u32 i = 0; i < (u32)VCPUS_PER_VM; i++)
+            vmxv[m->id][i].ept_stale = true;
+    if (rc == 0)
+        return 0;
+    return rc == NPT_ENOMEM ? VM_MEM_EBUSY : VM_MEM_EINVAL;
 }
 
 int vm_arch_gpa2hpa(struct vm *m, u64 gpa, u64 *hpa)
@@ -701,6 +728,10 @@ void vcpu_arch_run(struct vcpu *v)
 {
     struct vmx_vcpu *x = vx(v);
 
+    if (x->ept_stale) {
+        x->ept_stale = false;
+        invept(eptp(v->owner));
+    }
     vmx_regs_flush(&x->r, vmcs_write);
     __asm__ volatile("mov %0, %%cr2" :: "r"(x->cr2));
     int failed = vmx_run(&v->regs, x->launched);

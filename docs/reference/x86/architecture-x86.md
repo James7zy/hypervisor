@@ -557,10 +557,11 @@ classDiagram
         pci_vdev：直通设备的配置空间视图
     }
     class vmx_c["vmx/（Intel，HV-058 基座）"] {
-        VMCS、静态 EPT、VMLAUNCH / VMRESUME
+        VMCS、VMLAUNCH / VMRESUME
+        EPT：svm/npt.c 的 walker + ept.c 的叶子格式，编辑后 INVEPT
         exit reason / qualification 解码
         vmx_regs：寄存器缓存（退出全读、记脏写回）
-        未做：中断注入、EPT 编辑、VPID
+        未做：中断注入、VPID
     }
     vmexit_c ..> vendor_h : 只经访问函数
     vintr_c ..> vendor_h
@@ -610,6 +611,11 @@ SVM 的 VMCB 就是普通内存，所以没有问题。VMX 不能直接用 VMREA
 > VMREAD），setter 记脏，下次进入前写回，所以 RFLAGS 在 put / block 时已经在内存里。VMCS 由 `vcpu_arch_load` 在 vCPU 绑定的 pCPU 上
 > 建；EPT 暂由 `svm/npt.c` 建（表项读成 EPT 是 RWX、UC，shortcut 到 H-278）。`make test-x86 X86=vmx` 在嵌套 KVM 上跑 basic、uart、
 > mmio 三个场景（[HV-058 spec](../../superpowers/specs/2026-12-04-hv058-vmx-base-design.md)）。
+>
+> **2026-12-04 修订（H-278）**：上面的 shortcut 已去掉。`svm/npt.c` 的 walker 按 `struct npt_fmt`（表项格式，数据形式的 Strategy）
+> 参数化，NPT 用 `npt_fmt_svm`，EPT 用 `vmx/ept.c` 的 `ept_fmt`（R 恒置；RAM WB、设备 UC + IPAT、WC）。`vm_arch_mem_region`
+> 与 svm.c 同构；改表后给目标每个 vCPU 记 `ept_stale`，vCPU 下次进入前在绑定的 pCPU 上 INVEPT（单上下文）。`make test-x86 X86=vmx`
+> 加跑 `npt` 场景（[HV-046/Intel spec](../../superpowers/specs/2026-12-04-hv046-intel-design.md)）。
 
 `vcpu_arch_reset` 和 `vcpu_arch_destroy` 末尾要调用 `x86_vcpu_reset` / `x86_vcpu_destroy`。`vm_arch_create` 要在配置检查（vmid、APIC 页重叠、ASID 唯一）之后、建二级页表之前调用 `x86_vm_boot_prepare`。`vcpu_arch_resume` / `put` / `block` 用 `x86_fx_load` / `x86_fx_save`。退出之后，用解码出来的信息调用 `x86_exit_*`。进入 guest 之前，用 `x86_vlapic` 和 `vlapic_flush` 决定注入哪个中断、是否打开中断窗口。
 

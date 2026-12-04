@@ -4,20 +4,22 @@
  * map, split-then-edit unmap / protect, empty-table reclaim -- over the x86
  * four-level format. Levels: 3 = PML4, 2 = PDPT, 1 = PD, 0 = PT. Only 2 MB
  * (PD) and 4 KB (PT) leaves; a 1 GB leaf is never made and never followed.
+ * HV-046/Intel: the EPT is walked here too; a struct npt_fmt (npt.h) says
+ * what a leaf looks like, everything else is shared.
  * ponytail: the twin of arm64's s2_table.c, kept function for function
- * (map_leaf, reclaim_path, split_at, prepare, leaf_cover ...); merge both
- * into one walker with a per-format ops table (ACRN pgtable.c) when Intel
- * EPT arrives or the first fix has to be made in both, whichever is first.
+ * (map_leaf, reclaim_path, split_at, prepare, leaf_cover ...); merge the
+ * two with a per-format ops table (ACRN pgtable.c) when the first fix has
+ * to be made in both.
  */
 #include <vm_mem.h>
 #include "npt.h"
 
-#define E_P       (1ULL << 0)
+#define E_P       (1ULL << 0)                   /* EPT: R, in every entry made here */
 #define E_U       (1ULL << 2)
 #define E_PS      (1ULL << 7)
-#define E_TBL     (E_P | NPT_RW | E_U)          /* nested walks are user accesses */
+/* NPT: nested walks are user accesses. EPT: the same bits are R W X. */
+#define E_TBL     (E_P | NPT_RW | E_U)
 #define E_ADDR    0x000FFFFFFFFFF000ULL
-#define ATTR_BITS (NPT_RW | NPT_PWT | NPT_PCD | NPT_NX)
 #define GPA_LIMIT (1ULL << 48)
 #define HPA_LIMIT (1ULL << 52)
 
@@ -29,23 +31,31 @@ static bool is_table(u64 e, u32 lvl)
     return (e & E_P) != 0U && (lvl == 3U || (e & E_PS) == 0U);
 }
 
-u64 npt_attr_from_prot(u32 prot)
+/* WB UC WC: the host PAT index in PWT / PCD (0, 3, 1). */
+const struct npt_fmt npt_fmt_svm = {
+    .leaf = E_P | E_U, .attrs = NPT_RW | NPT_PWT | NPT_PCD | NPT_NX,
+    .w = NPT_RW, .x = 0, .nx = NPT_NX, .type_mask = NPT_PWT | NPT_PCD,
+    .type = { 0, NPT_PCD | NPT_PWT, NPT_PWT },
+};
+
+u64 npt_attr_from_prot(const struct npt_fmt *f, u32 prot)
 {
-    static const u64 type[3] = { 0, NPT_PCD | NPT_PWT, NPT_PWT };   /* WB UC WC */
     u32 t = (prot & VM_MEM_TYPE_MASK) >> VM_MEM_TYPE_SHIFT;
 
     if ((prot & ~VM_MEM_PROT_MASK) != 0U || (prot & VM_MEM_R) == 0U || t > 2U)
         return NPT_ATTR_INVALID;
     /* Device memory is never executable (as on arm64). */
-    return type[t] | ((prot & VM_MEM_W) != 0U ? NPT_RW : 0U) |
-           ((prot & VM_MEM_X) == 0U || t == 1U ? NPT_NX : 0U);
+    return f->type[t] | ((prot & VM_MEM_W) != 0U ? f->w : 0U) |
+           ((prot & VM_MEM_X) == 0U || t == 1U ? f->nx : f->x);
 }
 
-/* Known bits only, and a PAT index this code programs (0, 1, 3). */
-static bool attr_ok(u64 attr)
+/* Known bits only, and a memory type this code programs. */
+static bool attr_ok(const struct npt_fmt *f, u64 attr)
 {
-    return (attr & ~ATTR_BITS) == 0U &&
-           (attr & (NPT_PCD | NPT_PWT)) != NPT_PCD;
+    u64 t = attr & f->type_mask;
+
+    return (attr & ~f->attrs) == 0U &&
+           (t == f->type[0] || t == f->type[1] || t == f->type[2]);
 }
 
 static bool range_ok(u64 gpa, u64 len)
@@ -75,8 +85,8 @@ static u64 *child(u64 *e, u32 lvl, struct pg_pool *pool, int *rc)
     return t;
 }
 
-static int map_leaf(struct pg_pool *pool, u64 *root, u64 gpa, u64 hpa, u64 size,
-                    u64 attr, bool *flush)
+static int map_leaf(const struct npt_fmt *f, struct pg_pool *pool, u64 *root, u64 gpa,
+                    u64 hpa, u64 size, u64 attr, bool *flush)
 {
     u32 leaf = size == NPT_2M ? 1U : 0U;
     u64 *e = &root[idx(gpa, 3)];
@@ -91,7 +101,7 @@ static int map_leaf(struct pg_pool *pool, u64 *root, u64 gpa, u64 hpa, u64 size,
     }
     if ((*e & E_P) != 0U)
         return NPT_EINVAL;                      /* already mapped */
-    *e = hpa | E_P | E_U | attr | (leaf == 1U ? E_PS : 0U);
+    *e = hpa | f->leaf | attr | (leaf == 1U ? E_PS : 0U);
     *flush = true;
     return 0;
 }
@@ -128,23 +138,23 @@ static void reclaim_path(struct pg_pool *pool, u64 *root, u64 gpa)
     reclaim(pool, root, idx(gpa, 3), 3);
 }
 
-int npt_map(struct pg_pool *pool, u64 *root, u64 gpa, u64 hpa, u64 len,
-            u64 attr, bool *flush)
+int npt_map(const struct npt_fmt *f, struct pg_pool *pool, u64 *root, u64 gpa,
+            u64 hpa, u64 len, u64 attr, bool *flush)
 {
     if (!range_ok(gpa, len) || (hpa & (NPT_PAGE - 1U)) != 0U ||
-        hpa >= HPA_LIMIT || len > HPA_LIMIT - hpa || !attr_ok(attr))
+        hpa >= HPA_LIMIT || len > HPA_LIMIT - hpa || !attr_ok(f, attr))
         return NPT_EINVAL;
 
     u64 start = gpa;
 
     while (len != 0U) {
         u64 size = ((gpa | hpa) & (NPT_2M - 1U)) == 0U && len >= NPT_2M ? NPT_2M : NPT_PAGE;
-        int rc = map_leaf(pool, root, gpa, hpa, size, attr, flush);
+        int rc = map_leaf(f, pool, root, gpa, hpa, size, attr, flush);
 
         if (rc != 0) {
             /* All or nothing: this call's leaves are whole, so no split. */
             if (gpa != start)
-                (void)npt_unmap(pool, root, start, gpa - start, flush);
+                (void)npt_unmap(f, pool, root, start, gpa - start, flush);
             reclaim_path(pool, root, gpa);
             return rc;
         }
@@ -185,7 +195,8 @@ static bool range_mapped(u64 *root, u64 gpa, u64 len)
 
 /* Make addr a leaf boundary: split the 2 MB leaf it falls inside into 512
  * 4 KB leaves with the same translation and attributes. */
-static int split_at(struct pg_pool *pool, u64 *root, u64 addr, bool *flush)
+static int split_at(const struct npt_fmt *f, struct pg_pool *pool, u64 *root, u64 addr,
+                    bool *flush)
 {
     u64 size;
     u64 *e = addr < GPA_LIMIT ? leaf_at(root, addr, &size) : NULL;
@@ -197,7 +208,7 @@ static int split_at(struct pg_pool *pool, u64 *root, u64 addr, bool *flush)
     if (t == NULL)
         return NPT_ENOMEM;
     u64 base = *e & E_ADDR & ~(NPT_2M - 1U);
-    u64 keep = *e & (E_P | E_U | ATTR_BITS);    /* PS goes: bit 7 is PAT in a PTE */
+    u64 keep = *e & (f->leaf | f->attrs);       /* PS goes: bit 7 is PAT in a PTE */
 
     for (u32 i = 0; i < 512U; i++)
         t[i] = keep | (base + i * NPT_PAGE);
@@ -207,14 +218,15 @@ static int split_at(struct pg_pool *pool, u64 *root, u64 addr, bool *flush)
 }
 
 /* Common front of unmap / protect: wholly mapped, then cut at both ends. */
-static int prepare(struct pg_pool *pool, u64 *root, u64 gpa, u64 len, bool *flush)
+static int prepare(const struct npt_fmt *f, struct pg_pool *pool, u64 *root, u64 gpa,
+                   u64 len, bool *flush)
 {
     int rc;
 
     if (!range_mapped(root, gpa, len))
         return NPT_EINVAL;
-    rc = split_at(pool, root, gpa, flush);
-    return rc != 0 ? rc : split_at(pool, root, gpa + len, flush);
+    rc = split_at(f, pool, root, gpa, flush);
+    return rc != 0 ? rc : split_at(f, pool, root, gpa + len, flush);
 }
 
 /* The leaf at gpa, lying wholly inside [gpa, gpa + len). */
@@ -225,13 +237,14 @@ static u64 *leaf_cover(u64 *root, u64 gpa, u64 len, u64 *size)
     return e == NULL || (gpa & (*size - 1U)) != 0U || len < *size ? NULL : e;
 }
 
-int npt_unmap(struct pg_pool *pool, u64 *root, u64 gpa, u64 len, bool *flush)
+int npt_unmap(const struct npt_fmt *f, struct pg_pool *pool, u64 *root, u64 gpa, u64 len,
+              bool *flush)
 {
     int rc;
 
     if (!range_ok(gpa, len))
         return NPT_EINVAL;
-    rc = prepare(pool, root, gpa, len, flush);
+    rc = prepare(f, pool, root, gpa, len, flush);
     if (rc != 0)
         return rc;
     while (len != 0U) {
@@ -249,14 +262,14 @@ int npt_unmap(struct pg_pool *pool, u64 *root, u64 gpa, u64 len, bool *flush)
     return 0;
 }
 
-int npt_protect(struct pg_pool *pool, u64 *root, u64 gpa, u64 len, u64 attr,
-                bool *flush)
+int npt_protect(const struct npt_fmt *f, struct pg_pool *pool, u64 *root, u64 gpa, u64 len,
+                u64 attr, bool *flush)
 {
     int rc;
 
-    if (!range_ok(gpa, len) || !attr_ok(attr))
+    if (!range_ok(gpa, len) || !attr_ok(f, attr))
         return NPT_EINVAL;
-    rc = prepare(pool, root, gpa, len, flush);
+    rc = prepare(f, pool, root, gpa, len, flush);
     if (rc != 0)
         return rc;
     while (len != 0U) {
@@ -265,7 +278,7 @@ int npt_protect(struct pg_pool *pool, u64 *root, u64 gpa, u64 len, u64 attr,
 
         if (e == NULL)
             return NPT_EINVAL;
-        u64 want = (*e & ~ATTR_BITS) | attr;
+        u64 want = (*e & ~f->attrs) | attr;
 
         if (want != *e) {
             *e = want;
