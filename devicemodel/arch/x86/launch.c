@@ -72,8 +72,9 @@ int guest_load(struct vmctx *ctx, const char *kernel, const char *ramdisk,
     int rc;
 
     /* DM-013: a real-time VM has no PCI bus of ours: a static VM's tables
-     * and line. */
-    if (ctx->rtvm) {
+     * and line -- unless it has a passed-through function (HV-037): then
+     * PCI0 and the PCI line, the hypervisor answering configuration space. */
+    if (ctx->rtvm && ctx->pt_dev == 0) {
         bc.pci_mmio_base = bc.pci_mmio_size = 0;
         if (bootargs == NULL)
             bc.cmdline = X86_BOOT_LINUX_CMDLINE;

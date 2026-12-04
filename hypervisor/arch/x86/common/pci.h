@@ -49,7 +49,7 @@ u64  pci_bar_size(u32 lo, u32 hi, bool is64, bool io);
 #define PCI_PT_ENODEV  (-1)   /* no such device */
 #define PCI_PT_ETAKEN  (-2)   /* assigned twice */
 #define PCI_PT_EOVERLAP (-3)  /* a BAR over the VM's RAM or a device window */
-#define PCI_PT_ELATE   (-4)   /* a post-launched VM: its RAM is not known yet */
+#define PCI_PT_ELATE   (-4)   /* a post-launched VM's static table: its RAM is not known yet */
 #define PCI_PT_EUNSET  (-5)   /* a memory BAR the firmware never placed */
 #define PCI_PT_EPAGE   (-6)   /* a memory BAR not whole 4 KB pages */
 #define PCI_PT_EHYP    (-7)   /* the hypervisor's own (pci_pt_hyp) */
@@ -59,7 +59,8 @@ u64  pci_bar_size(u32 lo, u32 hi, bool is64, bool io);
 int  pci_pt_check(const struct vm_config *cfgs, u32 nvms, u32 id,
                   const struct pci_pdev *devs, u32 ndev);
 /* HSM-009: the same checks for `bdf` given to VM `id` at run time, and
- * no static table may name it (PCI_PT_ETAKEN). */
+ * no static table may name it (PCI_PT_ETAKEN). A post-launched VM (HV-037)
+ * is checked against its configured RAM window. */
 int  pci_pt_dyn_check(const struct vm_config *cfgs, u32 nvms, u32 id,
                       const struct pci_pdev *devs, u32 ndev, u16 bdf);
 /* The hypervisor keeps it: a host or ISA bridge (class 06: its console

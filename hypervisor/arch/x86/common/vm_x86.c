@@ -174,22 +174,26 @@ static void quiet(const struct vm *m, const struct pci_pdev *p)
            (unsigned)(p->bdf >> 8), (unsigned)((p->bdf >> 3) & 0x1FU), (unsigned)(p->bdf & 7U));
 }
 
-/* HSM-009 (vm.h): a host function that no static table names, to a static
- * VM that sees configuration space, behind the IOMMU -- the steps
- * x86_vm_pt_assign takes for a static one, in a free slot. The domain is
- * the VM's configured RAM (ADR-0043), which a DM-launched VM does not have;
- * its configuration space is the DM's: refused (EINVAL). */
+/* HSM-009 (vm.h): a host function that no static table names, to a VM
+ * that sees configuration space, behind the IOMMU -- the steps
+ * x86_vm_pt_assign takes for a static one, in a free slot. HV-037: a
+ * DM-launched VM too. Its function sits at its host BDF on the VM's bus,
+ * BARs GPA = HPA, and cfg_port answers for it ahead of the DM, so it keeps
+ * working when the DM is gone (a real-time VM is never forwarded at all);
+ * the DM keeps that slot free. Its domain stays empty (iommu.c). */
 int vm_arch_dev_assign(struct vm *m, u64 dev)
 {
     int rc = dev > 0xFFFFU ? PCI_PT_ENODEV :
              pci_pt_dyn_check(vm_configs, (u32)NR_VMS, m->id, pci_pdevs, pci_n_pdevs, (u16)dev);
+    /* The ports are claimed (vm_arch_devices_init) and the domain known. */
+    bool cfg = m->config->load_order == VM_LOAD_POST_LAUNCHED ||
+               (m->config == &vm_configs[m->id] && pt_capable(m->config));
     const struct pci_pdev *p = NULL;
     u32 k = 0;
 
     if (rc == PCI_PT_ENODEV || rc == PCI_PT_EHYP || rc == PCI_PT_ETAKEN)
         return rc == PCI_PT_ENODEV ? VM_DEV_ENODEV : rc == PCI_PT_EHYP ? VM_DEV_EPERM : VM_DEV_EBUSY;
-    if (rc != 0 || m->config != &vm_configs[m->id] || !pt_capable(m->config) ||
-        !iommu_arch_present())
+    if (rc != 0 || !cfg || !iommu_arch_present())
         return VM_DEV_EINVAL;
     for (u32 i = 0; i < pci_n_pdevs; i++)
         if (pci_pdevs[i].bdf == (u16)dev)
@@ -309,8 +313,9 @@ void vm_arch_ptdev_eoi(struct vm *m, u32 phys)
 }
 
 /* Configuration mechanism one for a VM with passthrough devices or the
- * watchdog: the 0xCF8 latch (dword accesses only) and the 0xCFC-0xCFF data
- * window. Its own functions go through pci_vdev, the watchdog's (DM-017/AMD)
+ * watchdog, and for every DM-launched VM (HV-037: one may be given a
+ * function at run time): the 0xCF8 latch (dword accesses only) and the
+ * 0xCFC-0xCFF data window. Its own functions go through pci_vdev, the watchdog's (DM-017/AMD)
  * through vwdt; anything else fails, which x86_exit_pio turns into the
  * device model's io_req for a VM that has one (DM-012/AMD: its PCI bus),
  * an absent function otherwise. A latch write goes on to the device model
@@ -363,7 +368,8 @@ void vm_arch_devices_init(void)
             pio_bus_register(&vm[i], X86_BOOT_SLEEP_PORT, 2U, sleep_port, &vm[i]) != 0)
             printk("[hv] BUG: VM%u: no room for the I/O APIC or the reset / sleep ports\n", (unsigned)i);
     for (u32 i = 0; i < (u32)NR_VMS; i++)
-        if ((pt_capable(&vm_configs[i]) || vm_configs[i].vwdt_base != 0U) &&
+        if ((pt_capable(&vm_configs[i]) || vm_configs[i].vwdt_base != 0U ||
+             vm_configs[i].load_order == VM_LOAD_POST_LAUNCHED) &&
             pio_bus_register(&vm[i], 0xCF8U, 8U, cfg_port, &vm[i]) != 0)
             printk("[hv] BUG: VM%u: no room for the PCI configuration ports\n", (unsigned)i);
 #ifdef CONFIG_X86_MMIO_TESTDEV
