@@ -4,6 +4,7 @@
 #include <fcntl.h>
 #include <stdlib.h>
 #include <sys/mman.h>
+#include <time.h>
 #include <unistd.h>
 #include "vmmapi.h"
 
@@ -50,15 +51,11 @@ int vm_setup_memory(struct vmctx *ctx)
         /* ADR-0038: private anonymous memory, faulted in up front; the HSM
          * pins it for as long as the VM exists. ponytail: 4 KB pages --
          * hugetlb (and 2 MB block maps) when guest RAM grows. */
-        struct hv_hsm_memseg m = { .vmid = ctx->vmid, .user_vm_pa = ctx->ram_gpa,
-                                   .len = ctx->ram_size };
-
         p = mmap(NULL, ctx->ram_size, PROT_READ | PROT_WRITE,
                  MAP_PRIVATE | MAP_ANONYMOUS | MAP_POPULATE, -1, 0);
         if (p == MAP_FAILED)
             return -errno;
-        m.vma_base = (uintptr_t)p;
-        rc = hsm_ioctl(ctx, HV_HSM_IOCTL_SET_MEMSEG, &m);
+        rc = vm_map_memseg_vma(ctx, ctx->ram_size, ctx->ram_gpa, p);
         if (rc != 0) {
             munmap(p, ctx->ram_size);
             return rc;
@@ -89,6 +86,28 @@ void vm_unsetup_memory(struct vmctx *ctx)
     ctx->ram = NULL;
 }
 
+int vm_map_memseg_vma(struct vmctx *ctx, size_t len, uint64_t gpa, void *vma)
+{
+    struct hv_hsm_memseg m = { .vmid = ctx->vmid, .user_vm_pa = gpa,
+                               .vma_base = (uintptr_t)vma, .len = len };
+
+    return hsm_ioctl(ctx, HV_HSM_IOCTL_SET_MEMSEG, &m);
+}
+
+int vm_unmap_memseg(struct vmctx *ctx, uint64_t gpa, size_t len)
+{
+    struct hv_hsm_memseg m = { .vmid = ctx->vmid, .user_vm_pa = gpa, .len = len };
+
+    return hsm_ioctl(ctx, HV_HSM_IOCTL_UNSET_MEMSEG, &m);
+}
+
+int vm_set_mmio_window(struct vmctx *ctx, uint64_t base, uint64_t size)
+{
+    struct hv_hsm_mmio_window w = { .vmid = ctx->vmid, .base = base, .size = size };
+
+    return hsm_ioctl(ctx, HV_HSM_IOCTL_VM_SET_MMIO_WINDOW, &w);
+}
+
 int vm_create(struct vmctx *ctx)
 {
     return hsm_ioctl(ctx, HV_HSM_IOCTL_VM_CREATE, &ctx->vmid);
@@ -102,6 +121,25 @@ int vm_run(struct vmctx *ctx)
 int vm_pause(struct vmctx *ctx)
 {
     return hsm_ioctl(ctx, HV_HSM_IOCTL_VM_PAUSE, &ctx->vmid);
+}
+
+int vm_resume(struct vmctx *ctx)
+{
+    return hsm_ioctl(ctx, HV_HSM_IOCTL_VM_RESUME, &ctx->vmid);
+}
+
+int vm_pause_quiesced(struct vmctx *ctx)
+{
+    struct timespec ms = { 0, 1000000 };
+    unsigned long long s = 0;
+    int rc = vm_pause(ctx);
+
+    for (int i = 0; rc == 0 && i < 2000; i++) {
+        if (vm_query(ctx, &s) == 0 && (s & HV_HSM_VM_QUERY_QUIESCED))
+            return 0;
+        nanosleep(&ms, NULL);
+    }
+    return rc != 0 ? rc : -ETIMEDOUT;
 }
 
 int vm_reset(struct vmctx *ctx)

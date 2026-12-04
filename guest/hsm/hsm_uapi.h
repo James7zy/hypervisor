@@ -51,11 +51,13 @@ struct hv_hsm_vm_query {
 /* ADR-0038 (ACRN ACRN_IOCTL_SET_MEMSEG): give a post-launched VM its RAM.
  * The HSM pins the caller's [vma_base, vma_base + len) and maps it at the
  * VM's guest-physical user_vm_pa (RWX, write-back); all or nothing. The VM
- * must be CREATED (or paused and quiesced); one region per VM (EBUSY for a
- * second); page-aligned, len <= 1 GB, attr MBZ. The pages stay pinned --
- * even if the caller exits -- until VM_DESTROY of that VM succeeds. The HSM
- * does not tell VM kinds apart: a static VM is accepted too, and keeps the
- * pages until it is destroyed (the window check binds post-launched VMs). */
+ * must be CREATED (or paused and quiesced); page-aligned, len <= 1 GB, attr
+ * MBZ. ABI 1.9: up to 4 regions per VM -- EBUSY for a fifth, or for one
+ * overlapping another's guest-physical range. The pages stay pinned -- even
+ * if the caller exits -- until UNSET_MEMSEG of that region or VM_DESTROY of
+ * that VM succeeds. The HSM does not tell VM kinds apart: a static VM is
+ * accepted too, and keeps the pages until it is destroyed (the window
+ * checks bind post-launched VMs). */
 struct hv_hsm_memseg {
     unsigned int       vmid;
     unsigned int       attr;       /* MBZ */
@@ -64,6 +66,26 @@ struct hv_hsm_memseg {
     unsigned long long len;
 };
 #define HV_HSM_IOCTL_SET_MEMSEG _IOW(HV_HSM_IOCTL_MAGIC, 22, struct hv_hsm_memseg)
+/* ABI 1.9 (ACRN ACRN_IOCTL_UNSET_MEMSEG; ADR-0038 amendment): unmap the
+ * region SET_MEMSEG made at exactly [user_vm_pa, user_vm_pa + len), then
+ * unpin its pages -- only once the unmap succeeded. vma_base and attr MBZ;
+ * the VM must be CREATED or paused and quiesced (EBUSY). EINVAL: no such
+ * region. */
+#define HV_HSM_IOCTL_UNSET_MEMSEG _IOW(HV_HSM_IOCTL_MAGIC, 29, struct hv_hsm_memseg)
+
+/* ABI 1.9 (ADR-0038 amendment): the guest-physical window, besides its RAM
+ * window, where SET_MEMSEG may map for a CREATED post-launched VM -- the
+ * PCI MMIO window its device model gives the guest, for the memory BARs it
+ * backs (ivshmem). Page-aligned; size 0 drops it; its next VM_CREATE drops
+ * it too. EPERM: a static VM; EINVAL: not CREATED, or malformed. */
+struct hv_hsm_mmio_window {
+    unsigned int       vmid;
+    unsigned int       flags;   /* MBZ */
+    unsigned long long base;
+    unsigned long long size;
+};
+#define HV_HSM_IOCTL_VM_SET_MMIO_WINDOW \
+    _IOW(HV_HSM_IOCTL_MAGIC, 30, struct hv_hsm_mmio_window)
 
 /* DM-003 (ADR-0040, ACRN SETUP_VM_EVENT_FD): signal eventfd `fd` whenever
  * VM `vmid` posts a lifeline event (the guest powered off or reset); read

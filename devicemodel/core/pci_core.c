@@ -16,6 +16,7 @@
 
 static struct pci_vdev *pci_slots[PCI_SLOTMAX + 1];
 static uint64_t pci_membase, pci_memlimit;     /* the next free address, the end */
+static uint64_t pci_window;                     /* where the window starts; 0: no bus */
 
 static int memen(const struct pci_vdev *d)
 {
@@ -358,6 +359,22 @@ void init_pci(struct vmctx *ctx, uint64_t membase, uint64_t memlimit)
     }
     pci_membase = membase;
     pci_memlimit = memlimit;
+    pci_window = membase;
+}
+
+void pci_vm_created(struct vmctx *ctx)
+{
+    int rc;
+
+    if (pci_window == 0)
+        return;
+    rc = vm_set_mmio_window(ctx, pci_window, pci_memlimit - pci_window);
+    if (rc != 0)        /* the devices' mappings then fail, and say so */
+        fprintf(stderr, "dm: PCI window 0x%llx-0x%llx: %s\n", (unsigned long long)pci_window,
+                (unsigned long long)pci_memlimit, strerror(-rc));
+    for (int s = 0; s <= PCI_SLOTMAX; s++)
+        if (pci_slots[s] != NULL && pci_slots[s]->dev_ops->vdev_vm_created != NULL)
+            pci_slots[s]->dev_ops->vdev_vm_created(ctx, pci_slots[s]);
 }
 
 int pci_emul_add(struct vmctx *ctx, int slot, struct pci_vdev_ops *ops, char *opts,

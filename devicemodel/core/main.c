@@ -410,11 +410,11 @@ int main(int argc, char **argv)
                    status, refused);
         }
         if (shm != NULL) {
-            unsigned long long rd, wr, refused;
+            unsigned long long maps, unmaps, trapped;
 
-            ivshmem_counts(shm, &rd, &wr, &refused);
-            printf("dm: vm%ld ivshmem reads %llu writes %llu refused %llu\n", vmid, rd, wr,
-                   refused);
+            ivshmem_counts(shm, &maps, &unmaps, &trapped);
+            printf("dm: vm%ld ivshmem maps %llu unmaps %llu trapped %llu\n", vmid, maps, unmaps,
+                   trapped);
         }
         if (vi2c != NULL) {
             unsigned long long ok, failed, denied, refused;
