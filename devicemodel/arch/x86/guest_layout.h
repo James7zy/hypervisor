@@ -28,6 +28,14 @@
 /* PCI0's _PRT (DM-005/AMD): pin p of slot s is GSI base + (s + p) % count. */
 #define GUEST_PCI_GSI        16U
 #define GUEST_PCI_GSIS       4U
+/* DM-017/AMD: slot 30 is the hypervisor's i6300ESB, INTA on its own GSI;
+ * the hypervisor answers its configuration space and BAR (at the hole's
+ * last page) before anything reaches us.
+ * ponytail: our devices take slots from 1 up and never get near 30; the
+ * BARs from GUEST_PCI_MMIO up never near the last page. Refuse the slot and
+ * end the BAR range below the page when a VM can have that many devices. */
+#define GUEST_WDT_SLOT       30U
+#define GUEST_WDT_GSI        20U
 
 /* ponytail: two vCPUs, vm_configs[2].vcpu_pcpu; a runtime value once the
  * VM query or the DM's VM config carries it. */

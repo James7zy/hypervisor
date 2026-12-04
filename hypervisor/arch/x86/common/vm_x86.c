@@ -19,6 +19,7 @@
 #include <iommu.h>
 #include <hypercall.h>
 #include <vm_mem.h>
+#include <vwdt.h>
 #include "../guest/x86_boot.h"
 #ifdef CONFIG_X86_MMIO_TESTDEV
 #include "mmio_testdev.h"
@@ -57,13 +58,20 @@ int x86_vm_boot_prepare(struct vm *m)
         return 0;
     /* shortcut: one command line for every Linux VM; move it into
      * vm_config_arch when two VMs differ. */
-    const struct x86_boot_cfg bc = {
+    struct x86_boot_cfg bc = {
         .ram_size = cfg->mem_size, .bzimage_gpa = X86_BOOT_BZIMAGE_GPA,
         .initrd_gpa = X86_BOOT_INITRD_GPA, .initrd_size = X86_BOOT_INITRD_MAX,
         .ncpus = VCPUS_PER_VM, .tsc_khz = cpu_arch_timer_freq() / 1000U, .vm_id = m->id,
         .upcall_gsi = cfg->upcall_irq,
         .cmdline = X86_BOOT_LINUX_CMDLINE,
     };
+    /* DM-017/AMD: a VM with the watchdog has PCI0 and probes it (cfg_port);
+     * its other slots read as absent. */
+    if (cfg->vwdt_base != 0U) {
+        bc.pci_mmio_base = X86_BOOT_PCI_MMIO;
+        bc.pci_mmio_size = X86_BOOT_PCI_MMIO_END - X86_BOOT_PCI_MMIO;
+        bc.cmdline = X86_BOOT_PCI_CMDLINE;
+    }
     int b = cfg->mem_base != 0U || cfg->entry != X86_BOOT_KERNEL_GPA ||
             cfg->arch.bootinfo_ipa != X86_BOOT_PARAMS_GPA ? -4 :
             x86_boot_build((u8 *)cfg->ram_pa, &bc);
@@ -300,36 +308,47 @@ void vm_arch_ptdev_eoi(struct vm *m, u32 phys)
     x86_ioapic_mask(phys, false);
 }
 
-/* Configuration mechanism one for a VM with passthrough devices: the
- * 0xCF8 latch (dword accesses only) and the 0xCFC-0xCFF data window. Its
- * own functions go through pci_vdev; every other one reads as absent.
- * 0xCF9 stays the reset port, registered before this. */
+/* Configuration mechanism one for a VM with passthrough devices or the
+ * watchdog: the 0xCF8 latch (dword accesses only) and the 0xCFC-0xCFF data
+ * window. Its own functions go through pci_vdev, the watchdog's (DM-017/AMD)
+ * through vwdt; anything else fails, which x86_exit_pio turns into the
+ * device model's io_req for a VM that has one (DM-012/AMD: its PCI bus),
+ * an absent function otherwise. A latch write goes on to the device model
+ * too, so both hold it. 0xCF9 stays the reset port, registered before this. */
 static int cfg_port(struct mmio_access *acc, void *ctx)
 {
     struct vm *m = ctx;
     u32 latch = cf8[m->id], off = (latch & 0xFCU) | (u32)(acc->offset & 3U);
+    /* Bits 30:24 set (AMD's extended-register selector, reserved): absent. */
+    bool on = acc->offset >= 4U && (latch & 0xFF000000U) == 0x80000000U;
+    bool wdt = on && m->config->vwdt_base != 0U && (u16)(latch >> 8) == PCI_BDF(0, X86_BOOT_WDT_SLOT, 0);
     struct pci_vdev *d = NULL;
 
     if (acc->offset == 0U && acc->size == 4U) {
-        if (acc->is_write)
-            cf8[m->id] = (u32)acc->data;
-        else
+        if (!acc->is_write) {
             acc->data = latch;
-        return 0;
+            return 0;
+        }
+        cf8[m->id] = (u32)acc->data;
+        return -1;
     }
-    /* Bits 30:24 set (AMD's extended-register selector, reserved): absent. */
-    for (u32 k = 0; acc->offset >= 4U && (latch & 0xFF000000U) == 0x80000000U && k < X86_PT_MAX; k++)
+    for (u32 k = 0; on && k < X86_PT_MAX; k++)
         if (vdevs[m->id][k].p != NULL && vdevs[m->id][k].p->bdf == (u16)(latch >> 8))
             d = &vdevs[m->id][k];
+    if (d == NULL && !wdt)
+        return -1;
     /* The bus keeps an access inside 0xCFC-0xCFF; pci_vdev also wants it
      * naturally aligned. */
-    if (d == NULL || (off & (acc->size - 1U)) != 0U) {
+    if ((off & (acc->size - 1U)) != 0U) {
         if (!acc->is_write)
             acc->data = ~0ULL;
     } else if (acc->is_write) {
-        pci_vdev_write(d, off, acc->size, (u32)acc->data);
+        if (wdt)
+            vwdt_cfg_write(m, off, acc->size, (u32)acc->data);
+        else
+            pci_vdev_write(d, off, acc->size, (u32)acc->data);
     } else {
-        acc->data = pci_vdev_read(d, off, acc->size);
+        acc->data = wdt ? vwdt_cfg_read(m, off, acc->size) : pci_vdev_read(d, off, acc->size);
     }
     return 0;
 }
@@ -344,7 +363,7 @@ void vm_arch_devices_init(void)
             pio_bus_register(&vm[i], X86_BOOT_SLEEP_PORT, 2U, sleep_port, &vm[i]) != 0)
             printk("[hv] BUG: VM%u: no room for the I/O APIC or the reset / sleep ports\n", (unsigned)i);
     for (u32 i = 0; i < (u32)NR_VMS; i++)
-        if (pt_capable(&vm_configs[i]) &&
+        if ((pt_capable(&vm_configs[i]) || vm_configs[i].vwdt_base != 0U) &&
             pio_bus_register(&vm[i], 0xCF8U, 8U, cfg_port, &vm[i]) != 0)
             printk("[hv] BUG: VM%u: no room for the PCI configuration ports\n", (unsigned)i);
 #ifdef CONFIG_X86_MMIO_TESTDEV

@@ -55,7 +55,8 @@ static int conf1_data_io(struct vmctx *ctx, int vcpu, int in, int port, int byte
  * share a file -- that x86_guest_layout_test compares for every slot and pin. */
 uint32_t pci_intx_gsi(int slot, int pin)
 {
-    return GUEST_PCI_GSI + (uint32_t)(slot + pin) % GUEST_PCI_GSIS;
+    return slot == GUEST_WDT_SLOT ? GUEST_WDT_GSI :
+           GUEST_PCI_GSI + (uint32_t)(slot + pin) % GUEST_PCI_GSIS;
 }
 
 int x86_pci_init(struct vmctx *ctx)

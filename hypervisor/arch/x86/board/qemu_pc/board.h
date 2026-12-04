@@ -50,6 +50,10 @@
  * the gate's topology lines) once the gate's QEMU carries the fix. */
 #define BOARD_LINUX2_VCPU_PCPU {2, 3}
 #define BOARD_DM_VM_VCPU_PCPU  {4, 5}
+/* DM-017/AMD: VM1's and VM2's i6300ESB (dm/vwdt.c): BAR0 in the PCI hole's
+ * last page, INTA on X86_BOOT_WDT_GSI (x86_guest_layout_test checks both). */
+#define BOARD_VWDT_BASE        0xFEBFF000UL
+#define BOARD_VWDT_IRQ         20U
 
 /* XL-022 test profile (svm_x86_pt; QEMU q35, edu at slot 4): VM1 gets
  * the edu device, its INTx on the guest's GSI 16. q35 wires slot 4's
