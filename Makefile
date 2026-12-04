@@ -1793,8 +1793,8 @@ test-soak: linux-gate-images
 # against the two images tests/x86/linux/build.sh builds, pinned like
 # test-linux's (line 1 the bzImage, line 2 the initramfs). NOT in `test`:
 # a fresh checkout has no images.
-X86_LINUX_IMAGE    ?= $(HOME)/Music/virtual/x86-linux-gate/bzImage
-X86_LINUX_INITRD   ?= $(HOME)/Music/virtual/x86-linux-gate/initramfs.cpio.gz
+X86_LINUX_IMAGE    ?= $(HOME)/Music/virtual/hv-artifacts/x86-linux-gate/bzImage
+X86_LINUX_INITRD   ?= $(HOME)/Music/virtual/hv-artifacts/x86-linux-gate/initramfs.cpio.gz
 X86_LINUX_GATE_SHA := tests/x86-linux-gate.sha256
 X86_LINUX_HELP     := tests/x86/linux/build.sh
 

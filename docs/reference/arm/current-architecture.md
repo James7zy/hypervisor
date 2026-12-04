@@ -13,7 +13,7 @@
 > 线号，`ngpio` 是最大允许线 + 1，表外的线一律 `STATUS_ERR`、不碰芯片。中断只做沿：eventq 上每条线挂一个缓冲，line request 的 fd 是 DM
 > 循环的 fd 源（gate 里 4/4），沿到了交还缓冲，没缓冲就锁存。计数退出时打印。arm64 的 gate 里是线 103、`virtio_mmio@b000c00`、`virtio6`；
 > x86 走 virtio-pci（只编过）。gate 内核开 `GPIOLIB=y`、`GPIO_CDEV=y`、`DEBUG_FS=y`、`GPIO_VIRTIO=m`、`GPIO_MOCKUP=m`，**Image 重建**，模块树
-> 合成 `../linux-build-gpio` 一棵，DM-021 的 i2c-boardinfo 补丁撤掉；Service VM 的线源是 gpio-mockup，VM2 侧用 `guest/vgpio/`。见
+> 合成 `../hv-artifacts/linux-build-gpio` 一棵，DM-021 的 i2c-boardinfo 补丁撤掉；Service VM 的线源是 gpio-mockup，VM2 侧用 `guest/vgpio/`。见
 > [spec](../../superpowers/specs/2026-12-04-dm022-virtio-gpio-design.md)。
 >
 > **DM-021 修订（2026-12-04）**：DM 有了 virtio-i2c 后端（`--vi2c BUS:ADDR[:ADDR...]`，与 `--kernel` 一起）。代码 vendor 自 ACRN 的

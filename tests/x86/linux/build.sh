@@ -27,7 +27,7 @@ set -eu
 here=$(cd "$(dirname "$0")" && pwd)
 LINUX_SRC=${LINUX_SRC:-$HOME/Music/virtual/linux-6.12.103}
 BUSYBOX_SRC=${BUSYBOX_SRC:-$HOME/Music/virtual/busybox}
-OUT=${OUT:-$HOME/Music/virtual/x86-linux-gate}
+OUT=${OUT:-$HOME/Music/virtual/hv-artifacts/x86-linux-gate}
 J=${J:-$(nproc)}
 mkdir -p "$OUT"
 
