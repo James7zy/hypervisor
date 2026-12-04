@@ -87,6 +87,13 @@ SMCCC_VERSION，见 [ADR-0022 的 H-244 修订](0022-hypercall-abi-vendor-range-
 > 消费者要按 ENOSYS 判断“没有 trace”。HSM 和 DM 这次不接：HSM 报告 1.3，两个 Linux gate 不变；host 与 SVM hcall 场景改成 1.5。
 > 细节见 [HV-032 spec](../superpowers/specs/2026-12-03-hv032-sbuf-trace-log-design.md)。
 
+> **2026-12-03 修订（HSM-011，[H-191](https://linear.app/jamestam/issue/H-191)）：HSM 接上 1.5，报告的 minor 升到 5。**
+> HSM 现在调用 `HC_SETUP_SBUF`，并以 `/dev/acrn_trace_<pCPU>`、`/dev/acrn_hvlog_<pCPU>`（mmap，布局 `hsm_uapi.h` 的 `struct hv_hsm_sbuf`）交给用户态；
+> 1.4 没有用户态接口，所以 HSM 的 `HV_HSM_ABI_MINOR` 从 3 直接到 5，报告规则不变（min(hypervisor, 5)）。按规则 1 只加 minor：
+> 新设备、新的 uapi 布局，已有 ioctl 不变。release hypervisor 照样报告 1.5，但调用回 ENOSYS、没有设备：用户态判断有没有 trace 看设备是否存在。
+> arm64 Linux gate 的期望改成 1.5；x86 的两个 gate 仍跑钉住的旧 `hsm.ko`（报告 1.3），重建 x86 镜像时一起改。
+> 细节见 [HSM-011 spec](../superpowers/specs/2026-12-03-hsm011-trace-log-collector-design.md)。
+
 ## Considered Options
 
 - **一个版本号覆盖三块契约（选中）**：三块总是一起演进（新调用通常配一个新 ioctl），分开计数只会多出

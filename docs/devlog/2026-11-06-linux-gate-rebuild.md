@@ -179,6 +179,23 @@ initramfs 起两个真实 VM，验证 2×2-on-2 共享拓扑下 vtimer、跨 VM 
    > 单独编两个 `.ko`（`make drivers/char/hw_random/virtio-rng.ko`）不行：单目标的 modpost 不读整树的符号表，报 virtio 符号未定义。
    > 共享源目录的 `.config` 仍是旧的；之后在共享树里编模块的票先把本配置拷进去，或以 `../linux-6.12.103-rng` 为 `make -C` 的树。
 
+   > **2026-12-03 修订（H-191）**：HSM 加了 trace / log 设备（`hsm.c` 改名 `hsm_main.c`，新增 `hsm_trace.c`），VM0 加收集器 `/hyper-trace`。
+   > 内核、VM2 的 initrd 都不变，**只更新第 2 行 sha256**。增量只有两个文件（`hsm.ko` 换新、`/hyper-trace` 新增），以装好的 `/tmp/initramfs.cpio.gz`
+   > （`285aa53c…`）为底；并行的票在这之上再换自己的文件即可：
+   >
+   > ```sh
+   > K=../linux-6.12.103-rng G=build/gate && mkdir -p $G/hsm $G/ir
+   > cp guest/hsm/hsm_main.c guest/hsm/hsm_trace.c guest/hsm/hsm_hc.h guest/hsm/hsm_uapi.h guest/hsm/Makefile $G/hsm/
+   > make -C $K ARCH=arm64 CROSS_COMPILE=aarch64-none-linux-gnu- M=$PWD/$G/hsm modules
+   > make hyper-trace                                    # build/trace/hyper-trace，静态 arm64
+   > (cd $G/ir && zcat /tmp/initramfs.cpio.gz | cpio -id --quiet)
+   > cp $G/hsm/hsm.ko $G/ir/hsm.ko && cp build/trace/hyper-trace $G/ir/hyper-trace
+   > (cd $G/ir && find . | sort | cpio -o -H newc --quiet | gzip -9n) > $G/initramfs.cpio.gz
+   > make test-linux LINUX_INITRD=$PWD/$G/initramfs.cpio.gz
+   > ```
+   >
+   > 模块的源文件从此是两个：以后的配方拷 `hsm_main.c` 和 `hsm_trace.c`（`tests/x86/linux/build.sh` 已改）。压缩后约 7.3 MB。
+
 3. guest DTB + hypervisor ELF：
 
    ```sh
