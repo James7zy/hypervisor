@@ -6,6 +6,15 @@
 >
 > 下面按时间倒序的“修订”块记录各票的增量；§1–§9 的正文已在 XL-013（2026-12-03）对齐到当前代码。
 >
+> **DM-016 修订（2026-12-03）**：DM 有了 VM 间共享内存设备 ivshmem-plain（`hw/ivshmem.c`，`--ivshmem NAME[,SIZE]`，与 `--kernel` 一起）：
+> `1af4:1110`、class `0500`，BAR0 是 256 字节寄存器（IntrMask/IntrStatus/IVPosition 读 0），BAR2 是 64 位的共享内存，后备是 Service VM 的
+> POSIX 共享内存对象 `/dev/shm/NAME`（2 的幂，4 KiB–512 MiB，默认 1 MiB；已存在就打开并核对大小）。两个 arch 共用，放在 bus 0 第一个空槽；
+> arm64 的 gate 里是 ECAM 总线上的 00:01.0。**BAR2 不映射进 VM2**：和其他 BAR 一样陷入，DM 用自己的 mmap 服务每次访问（只接受 1/2/4/8 字节、
+> 对齐、在内存之内）；直接映射要改 ADR-0038 规则 4 与 HSM，拆到 H-284。guest 只能用不带写回的单寄存器 LDR/STR 访问它（ISV=0 的访问会停住
+> vCPU），原子指令无效。PCI 核心新增可选回调 `vdev_baraddr`（bhyve 的 `pe_baraddr`），BAR 进出 MMIO 范围表时调用；并修了一个随第一台多 BAR
+> 设备暴露的问题：BAR 搬动或设备关解码后，之前因重叠而没登记的 BAR 会重试登记（Linux 逐个寄存器搬 BAR，中途会短暂重叠）。`pci_core.c`、
+> `hostbridge.c` 移进两个 arch 共用的源文件表。见 [spec](../../superpowers/specs/2026-12-03-dm016-ivshmem-design.md)。
+>
 > **HSM-011 修订（2026-12-03）**：Service VM 能收集 hypervisor 的 trace / log 了。`hsm.ko` 改成两个源文件（`hsm.c` 改名 `hsm_main.c`，
 > 新增 `hsm_trace.c`）：加载时按 pCPU 探测（到 EINVAL 为止），每 pCPU 各分配一个 128 KB 的 trace 和 log 缓冲区（`alloc_pages_exact`，丢弃模式），
 > 用 `HC_SETUP_SBUF` 登记，并建 mmap 专用、单读者的 `/dev/acrn_trace_<n>`、`/dev/acrn_hvlog_<n>`；卸载时先注销再释放，关机 / 重启时注销。

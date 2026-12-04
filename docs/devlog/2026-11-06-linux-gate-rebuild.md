@@ -196,6 +196,26 @@ initramfs 起两个真实 VM，验证 2×2-on-2 共享拓扑下 vtimer、跨 VM 
    >
    > 模块的源文件从此是两个：以后的配方拷 `hsm_main.c` 和 `hsm_trace.c`（`tests/x86/linux/build.sh` 已改）。压缩后约 7.3 MB。
 
+   > **2026-12-03 修订（H-171）**：DM 加了 ivshmem-plain（`hyper-dm` 变了），VM2 的 initrd 多一个用户态工具 `/resource_peek`（mmap sysfs 的
+   > PCI resource 文件，单条 LDR/STR 读写）。内核与模块都不变，**只更新第 2 行 sha256**。以装好的 `/tmp/initramfs.cpio.gz` 为底（H-191 之后的
+   > `3380f217…`），增量只有这两项，底换了就照原样重跑：
+   >
+   > ```sh
+   > G=build/gate && rm -rf $G/work && mkdir -p $G/work/ir $G/work/ir2
+   > (cd $G/work/ir && zcat /tmp/initramfs.cpio.gz | cpio -id --quiet)
+   > (cd $G/work/ir2 && zcat ../ir/vm2/initrd.cpio.gz | cpio -id --quiet)
+   > aarch64-none-linux-gnu-gcc -static -O2 -s -Wall -Wextra -Werror -o $G/work/ir2/resource_peek \
+   >     guest/resource_peek/resource_peek.c
+   > (cd $G/work/ir2 && find . | sort | cpio -o -H newc --quiet | gzip -9n) > $G/work/ir/vm2/initrd.cpio.gz
+   > make dm && cp build/dm/hyper-dm $G/work/ir/hyper-dm
+   > (cd $G/work/ir && find . | sort | cpio -o -H newc --quiet | gzip -9n) > $G/initramfs.cpio.gz
+   > sed -i "2s/^[0-9a-f]*/$(sha256sum $G/initramfs.cpio.gz | cut -d' ' -f1)/" tests/linux-gate.sha256
+   > make test-linux LINUX_INITRD=$PWD/$G/initramfs.cpio.gz
+   > ```
+   >
+   > 解包没有 `-m`，文件时间是解包时刻，所以每次重建的 sha256 都不同，以第 2 行为准。Service VM 的 `/dev/shm` 由 gate 自己挂 tmpfs
+   > （`init` 不挂），镜像里不需要。
+
 3. guest DTB + hypervisor ELF：
 
    ```sh
