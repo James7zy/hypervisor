@@ -6,6 +6,13 @@
 >
 > 下面按时间倒序的“修订”块记录各票的增量；§1–§9 的正文已在 XL-013（2026-12-03）对齐到当前代码。
 >
+> **DM-017 修订（2026-12-04）**：VM 有了看门狗，由 hypervisor 模拟（`dm/vwdt.c`），不经 DM，实时 VM 也有。前端是 ARM SP805
+> （PrimeCell `0x141805`，Linux `sp805_wdt`），在 `vm_config.vwdt_base`（qemu_virt：VM1、VM2 的 `0x090c0000`，SPI 10），挂在 VM 自己的
+> MMIO 总线上，页不进 Stage-2；后端是 `hv_timer` 上的两级倒计时（按设备树 `apb-clk` 24 MHz）。第一次到 0 拉中断（边沿投递），没清中断
+> 又到 0 且 RESEN 置位就 `vm_guest_stop(GUEST_RESET)`，再自 kick 一次本 pCPU：静态 VM 由 hypervisor 重启（HV-047），DM 拉起的 VM 由
+> DM 复位（DM-003）。create / reset / destroy 调 `vwdt_reset`。DTS（`HV_VM != 0`）与 DM 的树（含实时 VM 的最小树）各有
+> `watchdog@90c0000`。ABI 不变。见 [spec](../../superpowers/specs/2026-12-04-dm017-vwdt-design.md)。
+>
 > **DM-013 修订（2026-12-04）**：实时 VM 不依赖 DM。`hyper-dm --rtvm` 拒绝所有由 DM 模拟的设备选项（`--vcon`、`--vblk`、`--vnet`、
 > `--vrnd`、`--vinput`、`--ivshmem`、`--vi2c`、`--vgpio`），在打开 HSM 之前就退出 1；也不再给它 DM 自带的 PL031 与 PCI 总线（arm64 设备树没有
 > `rtc@9010000`、`pcie@3f000000`；x86 用静态 VM 的表与命令行，没有 PCI0、`pci=off`）。于是 DM 不为它挂 io_req client，只等 guest 的
@@ -268,7 +275,7 @@ flowchart TB
         PCPU["common/percpu.c"]
         HVT["common/timer/hv_timer.c<br/>每 pCPU 截止时间队列"]
         MMIO["common/io/mmio.c<br/>MMIO 总线"]
-        DM["dm/<br/>console vuart hv_shell"]
+        DM["dm/<br/>console vuart vwdt hv_shell"]
         DRV["drivers/uart/pl011.c<br/>物理 UART"]
         LIB["lib/<br/>printk string"]
         INC["include/<br/>公共头文件与钩子原型"]
@@ -306,6 +313,7 @@ flowchart TB
     VGIC -->|gic_kick_pcpu| IRQ
     DM --> DRV
     DM -->|virq_pulse| GUEST
+    DM -->|vwdt 到期：hv_timer_add| HVT
     HEAD --> CPU
     BOARD -.->|board_info 数据| BOOT
     STUB -.->|实现同一组钩子| VMC
@@ -319,7 +327,7 @@ flowchart TB
 | 物理 GIC 与 vGIC 分开 | `irq/gic_v3.c` 不能知道 VM、vCPU 或 vGIC；`vgic/` 只通过 `gic_ppi_set_enable()` 和 `gic_kick_pcpu()` 调用它。不要新建两边共用的 GIC 寄存器头文件：`gic_v3.h` 只放 EL2 写的寄存器，`vgic_v3_mmio.h` 放模拟的 `VGICD_`/`VGICR_` 偏移，两边取的是互不重叠的用途子集 |
 | `irq_handler.c` 只做分发 | ack、判断、注入、EOI；设备逻辑（控制台 RX 仲裁）在 `dm/console.c` |
 | 电源策略属于 PSCI | 下电时踢同 VM 其它 pCPU 是 `vpsci.c` 的事，不是 vGIC 的事 |
-| 设备状态归设备模型 | `struct vuart` 私有于 `dm/vuart.c`，`struct vm` 不嵌入它 |
+| 设备状态归设备模型 | `struct vuart` 私有于 `dm/vuart.c`，`struct vwdt` 私有于 `dm/vwdt.c`，`struct vm` 不嵌入它们 |
 
 ## 2. 对象与所有权
 
@@ -341,6 +349,8 @@ classDiagram
         u8 vcpu_pcpu[VCPUS_PER_VM]
         uintptr_t vuart_base
         u32 vuart_irq
+        uintptr_t vwdt_base
+        u32 vwdt_irq
     }
     class vm_config_arch {
         <<arm64：XL-003/通用>>
