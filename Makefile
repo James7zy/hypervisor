@@ -1618,12 +1618,12 @@ $(X86_SVM_BUILD_DIR)/guest/%.bin: $(X86_SVM_BUILD_DIR)/guest/%.elf
 ifeq ($(X86),vmx)
 # HV-058: Intel VMX under KVM (nested VMX on an Intel host; run it as
 # `sg kvm -c ...` if the login lacks the kvm group). The hypercall is VMCALL
-# (the guests are built with -Dvmmcall=vmcall). Five scenarios: basic
+# (the guests are built with -Dvmmcall=vmcall). Six scenarios: basic
 # (hypercalls, exits, isolation, preemption), uart (port I/O), mmio
-# (decode); HV-046/Intel adds npt (the Service VM edits VM1's EPT) and
+# (decode); HV-046/Intel adds npt (the Service VM edits VM1's EPT),
 # HV-042/Intel irq (injection, the window, TPR shadow; the LAPIC timer,
-# self-IPIs, the vIOAPIC). Not run: lifecycle (VM teardown, H-277),
-# pt / pt-absent (AMD-Vi; no VT-d).
+# self-IPIs, the vIOAPIC) and HV-045/Intel lifecycle (teardown, VPIDs).
+# Not run: pt / pt-absent (AMD-Vi; no VT-d).
 X86_VMX_RUN := X86_TEST_ACCEL=kvm X86_TEST_CPU=host,-hypervisor
 test-x86: $(X86_GUESTS)
 	$(MAKE) ARCH=x86 CROSS_COMPILE=$(X86_CROSS_COMPILE) HV_GUEST=svm_x86 \
@@ -1645,6 +1645,9 @@ test-x86: $(X86_GUESTS)
 	X86_GUEST_LOADERS="$(X86_SVM_BUILD_DIR)/guest/irq.bin@0x1000000 $(X86_SVM_BUILD_DIR)/guest/irq1.bin@0x40200000" \
 	$(X86_VMX_RUN) sh tests/run_x86_test.sh $(X86_SVM_BUILD_DIR)/hypervisor32.elf \
 	    tests/x86/expect/vmx-irq.txt
+	X86_GUEST_LOADERS="$(X86_SVM_BUILD_DIR)/guest/lifecycle.bin@0x1000000 $(X86_SVM_BUILD_DIR)/guest/basic.bin@0x40200000" \
+	$(X86_VMX_RUN) sh tests/run_x86_test.sh $(X86_SVM_BUILD_DIR)/hypervisor32.elf \
+	    tests/x86/expect/vmx-lifecycle.txt
 else
 test-x86: $(X86_GUESTS)
 	$(MAKE) ARCH=x86 CROSS_COMPILE=$(X86_CROSS_COMPILE) HV_GUEST=svm_x86 \
