@@ -41,7 +41,8 @@ int image_check(const uint8_t *hdr, size_t file_len, uint64_t *span);
  * addresses, build its device tree with bootargs and a virtio-mmio node
  * per line taken in ctx->irqs, start it, and run until *stop -- serving
  * io_reqs into *st when there are devices (st must then be given); then
- * pause to quiescence and destroy. 0 when all of it worked. */
+ * pause to quiescence and destroy. 0 when all of it worked. DM-013: a
+ * real-time VM (ctx->rtvm) still running at *stop is left running. */
 struct dm_stats;
 int launch_boot(struct vmctx *ctx, const char *kernel, const char *ramdisk,
                 const char *bootargs, struct dm_stats *st, volatile sig_atomic_t *stop);
