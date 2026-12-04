@@ -11,7 +11,23 @@
  * LDR or STR without writeback. They are written in asm so the compiler
  * can pick neither LDP/STP nor a pre- or post-index form, which would park
  * the vCPU instead. Build: aarch64-none-linux-gnu-gcc -static -O2 -s.
+ * x86_64 (the AMD gate, tests/x86/linux/build.sh): one MOV (8B / 89 /r),
+ * a form the hypervisor's MMIO decoder emulates, rather than whatever
+ * the compiler would pick.
  */
+#if defined(__aarch64__)
+#define LD32 "ldr %w0, [%1]"
+#define LD64 "ldr %0, [%1]"
+#define ST32 "str %w0, [%1]"
+#define ST64 "str %0, [%1]"
+#elif defined(__x86_64__)
+#define LD32 "movl (%1), %k0"
+#define LD64 "movq (%1), %q0"
+#define ST32 "movl %k0, (%1)"
+#define ST64 "movq %q0, (%1)"
+#else
+#error "resource_peek: arm64 or x86_64"
+#endif
 #include <fcntl.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -53,18 +69,18 @@ int main(int argc, char **argv)
     if (argc == 5) {
         v = strtoull(argv[4], NULL, 0);
         if (width == 4)
-            asm volatile("str %w0, [%1]" : : "r"((uint32_t)v), "r"(base + off) : "memory");
+            asm volatile(ST32 : : "r"((uint32_t)v), "r"(base + off) : "memory");
         else
-            asm volatile("str %0, [%1]" : : "r"(v), "r"(base + off) : "memory");
+            asm volatile(ST64 : : "r"(v), "r"(base + off) : "memory");
         return 0;
     }
     if (width == 4) {
         uint32_t w;
 
-        asm volatile("ldr %w0, [%1]" : "=r"(w) : "r"(base + off) : "memory");
+        asm volatile(LD32 : "=r"(w) : "r"(base + off) : "memory");
         v = w;
     } else {
-        asm volatile("ldr %0, [%1]" : "=r"(v) : "r"(base + off) : "memory");
+        asm volatile(LD64 : "=r"(v) : "r"(base + off) : "memory");
     }
     printf("0x%llx\n", (unsigned long long)v);
     return 0;
