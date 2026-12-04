@@ -6,6 +6,28 @@
 >
 > 下面按时间倒序的“修订”块记录各票的增量；§1–§9 的正文已在 XL-013（2026-12-03）对齐到当前代码。
 >
+> **HV-021 修订（2026-12-04）**：DM 拉起的 VM 有了虚拟 ITS 与 LPI（`vgic/vgic_its.c`，只做物理 LPI，没有 GICv4）。ITS 帧在
+> `0x0808_0000`（128 KB，QEMU virt 的位置），挂在 VM 自己的 MMIO 总线上；寄存器只有 CTLR、IIDR、TYPER、CBASER、CWRITER、CREADR、
+> BASER0/1（Device、Collection，平坦表）与 TRANSLATER（guest 自己写被忽略）。Device 表、Collection 表与 ITT 都在 guest 内存里（Xen 的做法），
+> 每次读写是一个 8 字节字，先查对齐、落在本 VM RAM 窗口内、Stage-2 有映射、物理页属于 Service VM 管的那段 RAM（`its_mem`），否则当作
+> 无效项。命令只做 MAPD、MAPC、MAPTI/MAPI、INV、INVALL、SYNC、DISCARD，其余跳过并计数。GICR 加 PLPIS、PROPBASER、PENDBASER、
+> `CTLR.EnableLPIs`；LPI 配置（使能位）在 INV / INVALL / EnableLPIs 时从 guest 的属性表读进缓存，待投递位图 `its.lpi_pend` 与 SPI
+> 共用 `vgic_flush` 的取位路径（固定优先级 `0xA0`）。VM 复位时 `vgic_vm_lpi_reset` 清掉 ITS 与各重分发器的 LPI 状态。
+> MSI 由 DM 发起：`HC_VM_INJECT_MSI(vmid, addr, data, devid)`（`0x0403`，ABI 1.10）/ HSM ioctl 31 `INJECT_MSI` /
+> `vm_inject_msi`；翻译不出的回 `ENODEV`（丢弃并计数），x86 回 `ENOSYS`。DM 的 PCI 核心有了 MSI-X（`pci_emul_add_msixcap`、
+> `pci_generate_msix`，PBA 补发），ivshmem 在 arm64 上成了 ivshmem-doorbell：BAR1 一个 MSI-X 向量，BAR0 `0x0C` 门铃写自己（peer 0）
+> 就发这个向量。DM 的设备树给 GIC 加 `its@8080000` 子节点，`pcie` 加 `msi-map = <0 &its 0 0x100>`（DeviceID = RID）。
+>
+> ```mermaid
+> flowchart LR
+>     G["VM2 门铃写<br/>BAR0 0x0C"] -->|io_req| DM["DM ivshmem<br/>pci_generate_msix"]
+>     DM -->|"ioctl 31 INJECT_MSI"| HSM["HSM"]
+>     HSM -->|"HC 0x0403"| ITS["vITS<br/>DTE → ITE → CTE"]
+>     ITS -->|"LPI 待投递"| VG["vgic_flush → LR"]
+> ```
+>
+> 见 [spec](../../superpowers/specs/2026-12-04-hv021-vits-lpi-design.md)。
+>
 > **DM-017 修订（2026-12-04）**：VM 有了看门狗，由 hypervisor 模拟（`dm/vwdt.c`），不经 DM，实时 VM 也有。前端是 ARM SP805
 > （PrimeCell `0x141805`，Linux `sp805_wdt`），在 `vm_config.vwdt_base`（qemu_virt：VM1、VM2 的 `0x090c0000`，SPI 10），挂在 VM 自己的
 > MMIO 总线上，页不进 Stage-2；后端是 `hv_timer` 上的两级倒计时（按设备树 `apb-clk` 24 MHz）。第一次到 0 拉中断（边沿投递），没清中断
@@ -289,7 +311,7 @@ flowchart TB
         MMU["mmu/stage2.c<br/>stage2_build.c：初始建表与授权自检"]
         EXIT["vmexit/<br/>vmexit.c data_abort.c<br/>vpsci.c vmexit_asm.S"]
         IRQ["irq/<br/>gic_v3.c irq_handler.c"]
-        VGIC["vgic/<br/>vgic.c vgic_sgi.c vgic_v3_mmio.c"]
+        VGIC["vgic/<br/>vgic.c vgic_sgi.c vgic_v3_mmio.c vgic_its.c"]
         TIMER["timer/vtimer.c"]
         BOARD["board/qemu_virt<br/>board.mk board.h linker.lds"]
     end
@@ -380,6 +402,7 @@ classDiagram
         spinlock vgic_lock
         vgicv3_dist vgicd
         vgicv3_redist vgicr[VCPUS_PER_VM]
+        vits its
     }
     class pg_pool {
         <<Stage-2 表页池，256 页>>
