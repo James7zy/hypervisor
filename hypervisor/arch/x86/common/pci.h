@@ -28,6 +28,7 @@ struct pci_bar {
 struct pci_pdev {
     u16 bdf;
     u16 vendor, device;
+    u16 cls;        /* base class << 8 | subclass */
     u8  pin;        /* interrupt pin, 0 = none */
     struct pci_bar bar[6];
 };
@@ -51,11 +52,20 @@ u64  pci_bar_size(u32 lo, u32 hi, bool is64, bool io);
 #define PCI_PT_ELATE   (-4)   /* a post-launched VM: its RAM is not known yet */
 #define PCI_PT_EUNSET  (-5)   /* a memory BAR the firmware never placed */
 #define PCI_PT_EPAGE   (-6)   /* a memory BAR not whole 4 KB pages */
+#define PCI_PT_EHYP    (-7)   /* the hypervisor's own (pci_pt_hyp) */
 /* 0 if VM `id`'s passthrough table can be honoured against devs[]. BARs
  * are checked as mapped GPA = HPA (HV-027): not over the VM's RAM, its
  * device windows or the APIC pages. */
 int  pci_pt_check(const struct vm_config *cfgs, u32 nvms, u32 id,
                   const struct pci_pdev *devs, u32 ndev);
+/* HSM-009: the same checks for `bdf` given to VM `id` at run time, and
+ * no static table may name it (PCI_PT_ETAKEN). */
+int  pci_pt_dyn_check(const struct vm_config *cfgs, u32 nvms, u32 id,
+                      const struct pci_pdev *devs, u32 ndev, u16 bdf);
+/* The hypervisor keeps it: a host or ISA bridge (class 06: its console
+ * UART, timers and interrupt controllers sit behind the ISA bridge) or the
+ * IOMMU itself (0806). */
+bool pci_pt_hyp(const struct pci_pdev *p);
 /* One boot-log entry: the device, its BARs and the VM it goes to. */
 void pci_pt_log(const struct pci_pdev *p, u32 vm_id);
 

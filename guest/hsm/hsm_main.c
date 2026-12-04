@@ -1145,6 +1145,17 @@ static long hsm_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
         return hsm_errno(hsm_hvc5(HV_HSM_HC_PTDEV_ASSIGN, p.vmid, p.phys,
                                   p.virq, p.flags, 0, NULL));
     }
+    case HV_HSM_IOCTL_ASSIGN_DEVICE:
+    case HV_HSM_IOCTL_DEASSIGN_DEVICE: {
+        struct hv_hsm_dev d;
+
+        if (copy_from_user(&d, (void __user *)arg, sizeof(d)))
+            return -EFAULT;
+        if (d.flags != 0)
+            return -EINVAL;
+        return hsm_errno(hsm_hvc5(cmd == HV_HSM_IOCTL_ASSIGN_DEVICE ? HV_HSM_HC_DEV_ASSIGN :
+                                  HV_HSM_HC_DEV_DEASSIGN, d.vmid, d.dev, 0, 0, 0, NULL));
+    }
     case HV_HSM_IOCTL_VM_RAM: {
         struct hv_hsm_vm_ram r;
 

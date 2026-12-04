@@ -66,7 +66,17 @@
 /* HV-027/ARM: QEMU virt's PL061 GPIO (no DMA), a dev_win initializer for
  * VM1 of the svm_xvm2 profile. It shares the PL011 2 MB block with the
  * vuart page and the io_req pages, clear of both. */
-#define BOARD_SVM2_PT_MMIO     { 0x09030000UL, 0x1000 }
+#define BOARD_PL061            { 0x09030000UL, 0x1000 }
+#define BOARD_SVM2_PT_MMIO     BOARD_PL061
+/* HSM-009/ARM: the platform devices the Service VM may give a VM at run
+ * time (HC_DEV_ASSIGN names one by its base): no DMA, clear of the GIC
+ * window, the vuart page and the io_req pages (as dev_config_valid asks
+ * of a dev_win). And what the hypervisor keeps, refused with EPERM: the
+ * console UART, the GIC's 2 MB window (GICD, GICR, ITS), the SMMUv3. */
+#define BOARD_PT_MMIO_DEVS     { BOARD_PL061 }
+#define BOARD_HYP_MMIO         { { BOARD_UART_BASE, 0x1000 }, \
+                                 { BOARD_GIC_DIST_BASE, 0x200000 }, \
+                                 { BOARD_SMMUV3_BASE, 0x20000 } }
 
 /* HSM-004: scratch IPA the Linux gate maps into VM1 to prove dynamic
  * Stage-2 maintenance. Outside the device region (0x00000000-0x3FFFFFFF)

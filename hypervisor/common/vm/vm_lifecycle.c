@@ -136,6 +136,7 @@ int vm_reset(struct vm *m)
         vcpu_arch_reset(&m->vcpu[0], m->config);
         vuart_reset(m);                 /* the rebooted guest starts clean */
         dm_lines_off(m);
+        vm_arch_dev_quiesce(m);         /* HSM-009: devices kept, quiet */
         ptdev_reset_vm(m);              /* HV-048: bindings kept, re-armed */
         (void)vm_resume(m);             /* pause bit only: nothing is queued */
         m->lc = VM_LC_CREATED;
@@ -153,6 +154,7 @@ static int destroy_locked(struct vm *m)
         rc = vm_arch_destroy(m);        /* first: on failure nothing changed */
     if (rc == VM_LC_OK) {
         __atomic_store_n(&m->restart, 0, __ATOMIC_RELEASE);   /* the Service VM's call wins */
+        vm_arch_dev_quiesce(m);         /* HSM-009: its devices stop first */
         iommu_vm_release(m);            /* its devices stop reaching its RAM */
         ptdev_release_vm(m);            /* HV-048: and their lines it */
         for (u32 i = 0; i < (u32)VCPUS_PER_VM; i++)
