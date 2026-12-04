@@ -158,7 +158,8 @@ static void test_conf1(void)
     /* DM-006/AMD: INTx lines rotate over GSI 16-19 by slot and pin, as
      * PCI0's _PRT says (x86_boot_intx_gsi; layout test checks the base). */
     TEST_ASSERT(pci_intx_gsi(0, 0) == 16 && pci_intx_gsi(1, 0) == 17 && pci_intx_gsi(3, 0) == 19 &&
-                pci_intx_gsi(4, 0) == 16 && pci_intx_gsi(1, 3) == 16 && pci_intx_gsi(31, 1) == 16);
+                pci_intx_gsi(4, 0) == 16 && pci_intx_gsi(1, 3) == 16 && pci_intx_gsi(31, 1) == 16 &&
+                pci_intx_gsi(30, 2) == 20);                    /* the hypervisor's watchdog */
 
     /* The DM sets PCI up once; a second init is refused (ports taken). */
     TEST_ASSERT(x86_pci_init(NULL) != 0);

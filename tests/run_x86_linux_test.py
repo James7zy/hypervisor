@@ -21,6 +21,7 @@ PCPUS = 6                   # board.mk: one trace and one log buffer each (HSM-0
 SHM = "/dev/shm/hyper-shm"  # DM-016: the Service VM side of VM2's ivshmem
 IVSHMEM = "/sys/bus/pci/devices/0000:00:04.0"   # after the three virtio-pci slots
 RNG = "/sys/bus/pci/devices/0000:00:03.0"       # DM-019: virtio-rng, INTA on GSI 19
+WDT = "/sys/bus/pci/devices/0000:00:1e.0"       # DM-017/AMD: the hypervisor's i6300ESB
 VIRTIO_PCI_NOTIFY = 0x3000  # virtio_pci.h: the doorbells' offset in BAR4
 # The x86 probes (trace.h): SVM's exit dispatch, the physical interrupt
 # dispatch (x86_irq, as arm64's) and the common hypercall entry.
@@ -171,6 +172,33 @@ def check_vm(q, vm, ver=None):
     return hcv.group(2)
 
 
+def wdt_bound(q):
+    """DM-017/AMD: the hypervisor's i6300ESB at 00:1e.0 (vwdt.c behind
+    vm_x86.c's cfg_port) has Linux's driver and a /dev/watchdog0."""
+    out = cmd(q, f"cat {WDT}/vendor {WDT}/device {WDT}/class {WDT}/resource | busybox head -n 4; "
+                 f"busybox basename \"$(busybox readlink {WDT}/driver)\"; [ -c /dev/watchdog0 ] && echo dev-ok")
+    assert out.split() == ["0x8086", "0x25ab", "0x088000", "0x00000000febff000",
+                           "0x00000000febff00f", "0x0000000000040200", "i6300ESB", "timer", "dev-ok"], out
+
+
+def wdt_expire(q, vm):
+    """DM-017/AMD: kicked every second against a 4 s timeout (2 s a stage)
+    for 8 s, the VM runs on; with the kicks stopped (SIGKILL: no magic
+    close) the hypervisor resets it. Seconds from the kill to the reset."""
+    # Run under its own name: killall matches the command name, and a
+    # "busybox watchdog" daemon is called busybox.
+    cmd(q, "busybox ln -sf busybox /bin/watchdog && watchdog -T 4 -t 1 /dev/watchdog0 && "
+           "busybox sleep 8", 30)
+    assert f"vwdt: VM{vm} timed out" not in q.transcript and \
+        f"hv.vm={vm}" in cmd(q, "cat /proc/cmdline").split()
+    t0 = time.monotonic()
+    q.send("busybox killall -9 watchdog\n")
+    q.wait(rf"\[hv\] vwdt: VM{vm} timed out twice - reset\n", 30)     # may follow the prompt
+    took = time.monotonic() - t0
+    assert 1.0 <= took <= 10.0, took
+    return took
+
+
 def upcall_count(row):
     """The hsm-upcall row of /proc/interrupts (2 CPUs): its total count."""
     assert re.fullmatch(r"\d+:\s+\d+\s+\d+\s+IO-APIC\s+23-edge\s+hsm-upcall", row), row
@@ -231,6 +259,20 @@ def run(log):
                        "HSM: vm0 negative ok\nHSM: vm0 io_req start"), out
         assert cmd(q, "/hsm_test 0 stop").strip() == "HSM: vm0 io_req handled 0"
         up0, _ = upcall_line(q)
+        # DM-017/AMD: the static VM1's watchdog, the hypervisor's PCI
+        # function on VM1's own PCI0: the second stage resets VM1 and the
+        # hypervisor boots it again, as on its own reboot (HV-047).
+        q.focus(1)
+        prompt(q)
+        wdt_bound(q)
+        took = wdt_expire(q, 1)
+        q.wait(r"\[hv\] VM1 rebooted from its boot image \(0\)\n", 30)
+        prompt(q)
+        cmd(q, "busybox dmesg -n 1")
+        assert "hv.vm=1" in cmd(q, "cat /proc/cmdline").split()
+        print(f"DM-017/AMD: static VM1: 'i6300ESB timer' bound to 00:1e.0, /dev/watchdog0; kicked 8 s "
+              f"against 4 s, no reset; kicks stopped -> hypervisor reset in {took:.1f} s, "
+              f"rebooted from its boot image, shell back", flush=True)
         # Linux's reboot writes the FADT's RESET_REG (port 0xCF9): VM1
         # stops, VM0 keeps running. HV-047: the hypervisor puts VM1's
         # staged images back and reboots it to a shell of its own.

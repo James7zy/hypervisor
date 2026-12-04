@@ -1,2 +1,2 @@
-a845bd6de06bf6f32cda445f4566f5df03662b4c9b934c3a75e1d2e14a8d772d  ../hv-artifacts/x86-linux-gate/bzImage
-f582845c6e78d764bb405e2cb5f3b5d0a7488961fa1a73555ba95edbf8dee7f7  ../hv-artifacts/x86-linux-gate/initramfs.cpio.gz
+619cc90ac80d3ca760c1655e60d8d862b025ac0456b52f95774d5b4a36ba9ca2  ../hv-artifacts/x86-linux-gate/bzImage
+a835df630c1399d47f92c5bffbc315f8c9aa6eef20a11d7d9843c0073de89583  ../hv-artifacts/x86-linux-gate/initramfs.cpio.gz
