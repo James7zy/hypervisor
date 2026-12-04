@@ -49,6 +49,14 @@ bool vmx_ept_mmio(u64 qual, u32 idt_info)
            (idt_info & VMX_INTR_VALID) == 0U;
 }
 
+/* Bits 32 INVVPID, 41 single context, 42 all contexts. */
+u32 vmx_invvpid_type(u64 cap)
+{
+    if (((cap >> 32) & 1U) == 0U)
+        return 0;
+    return ((cap >> 41) & 1U) != 0U ? 1U : ((cap >> 42) & 1U) != 0U ? 2U : 0U;
+}
+
 bool vmx_reinject(u32 idt_info)
 {
     u32 t = VMX_INTR_TYPE(idt_info);

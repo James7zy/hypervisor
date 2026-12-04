@@ -7,6 +7,7 @@
 #include <types.h>
 
 /* 16-bit */
+#define VMCS_VPID               0x0000U
 #define VMCS_GUEST_ES_SEL       0x0800U   /* ES CS SS DS FS GS LDTR TR: + 2 each */
 #define VMCS_HOST_ES_SEL        0x0C00U   /* ES CS SS DS FS GS TR: + 2 each */
 /* 64-bit */

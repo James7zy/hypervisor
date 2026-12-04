@@ -151,7 +151,8 @@ static void start_ap(struct vcpu *t, u32 vector)
         return;
     const u8 *pin = t->owner->config->vcpu_pcpu;
 
-    /* The VM's vCPUs share its ASID / VPID (vm_arch_create). */
+    /* SVM: the VM's vCPUs share its ASID (vm_arch_create); VMX's VPIDs are
+     * per vCPU but keep the rule. */
     for (u32 i = 0; i < VCPUS_PER_VM; i++)
         if (i != t->vcpu_idx && pin[i] == pin[t->vcpu_idx]) {
             printk("[hv] %s: VM%u vCPU%u shares pCPU%u with a sibling: no SIPI\n", x86_virt_name,
