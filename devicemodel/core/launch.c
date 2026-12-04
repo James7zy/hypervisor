@@ -64,6 +64,14 @@ int launch_create(struct vmctx *ctx)
     }
     printf("dm: vm%u created, %zu MB at 0x%llx\n", id, ctx->ram_size >> 20,
            (unsigned long long)ctx->ram_gpa);
+    /* HSM-009: before START; destroy hands it back. */
+    if (ctx->pt_dev != 0 && (rc = vm_assign_device(ctx, ctx->pt_dev)) != 0) {
+        printf("dm: vm%u device 0x%llx: %s\n", id, (unsigned long long)ctx->pt_dev,
+               strerror(-rc));
+        return launch_stop(ctx, 0, rc);
+    }
+    if (ctx->pt_dev != 0)
+        printf("dm: vm%u device 0x%llx assigned\n", id, (unsigned long long)ctx->pt_dev);
     return 0;
 }
 

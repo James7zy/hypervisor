@@ -12,18 +12,21 @@
  * VM runs on the RAM this DM gave it and finds the DM's device tree at x0.
  * Writes into out[] the AArch64 code that stores the 4 bytes at [x0] at
  * guest-physical `addr`, then `magic` (8 bytes, aligned) at addr + 8, and
- * spins; returns the number of instruction words (at most 17). It first
+ * spins; returns the number of instruction words (at most 23). It first
  * reads the PL011's UARTIFLS with a post-indexed load (ISV=0), so the
  * hypervisor has to fetch that instruction from the DM-supplied RAM.
+ * HSM-009: with `dev` (an assigned platform device's base, 0 none) it
+ * also stores the 32-bit word at dev + 0xFE0 (AMBA PeripheralID0) at
+ * addr + 4, before the magic.
  */
-#define LAUNCH_STUB_WORDS 17
-size_t launch_stub(uint32_t out[LAUNCH_STUB_WORDS], uint64_t addr, uint64_t magic);
+#define LAUNCH_STUB_WORDS 23
+size_t launch_stub(uint32_t out[LAUNCH_STUB_WORDS], uint64_t addr, uint64_t magic, uint64_t dev);
 
 /* Create ctx->vmid, give it ctx->ram_size bytes at ctx->ram_gpa, put the
  * stub at the kernel entry and our device tree at the DTB address
  * (guest_layout.h), start it, wait (5 s at most) for the magic at the last
- * 8 bytes and check the word before it is the FDT magic, then pause, wait
- * for quiescence and destroy. 0 when all of it worked; one line per step
+ * 8 bytes and check the word before it is the FDT magic (and print the
+ * word ctx->pt_dev answered), then pause, wait for quiescence and destroy. 0 when all of it worked; one line per step
  * on stdout. */
 int launch_test(struct vmctx *ctx);
 

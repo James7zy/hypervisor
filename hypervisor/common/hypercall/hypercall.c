@@ -20,12 +20,13 @@
  * major, numbers, argument and return encodings and error codes never
  * change; a new call bumps the minor. */
 #define HC_VERSION_MAJOR 1U
-#define HC_VERSION_MINOR 6U   /* 1.1: peer RAM window (ADR-0036); 1.2: VM lifecycle (ADR-0037);
+#define HC_VERSION_MINOR 7U   /* 1.1: peer RAM window (ADR-0036); 1.2: VM lifecycle (ADR-0037);
                                  1.3: port I/O io_reqs (DM-012/AMD);
                                  1.4: interrupt injection throttle (HV-036);
                                  1.5: trace and log buffers (HV-032);
                                  1.6: no new call -- the HSM's ioeventfd and
-                                      irqfd ioctls (HSM-010) */
+                                      irqfd ioctls (HSM-010);
+                                 1.7: device assignment (HSM-009) */
 
 /*
  * Caller classes a table entry can require. Every VM is HC_ROLE_ANY; the
@@ -485,10 +486,11 @@ static struct vm *ptdev_target(const u64 a[5], s64 *rc)
     return t;
 }
 
-/* ponytail: no device-level ownership yet: the Service VM may bind any SPI
- * (x86: GSI 16 and up) the hypervisor does not claim, including one wired
- * to another VM's device window.
- * Refuse those once HSM-009 records which VM a device belongs to. */
+/* ponytail: HSM-009 records which VM a device belongs to, not which
+ * interrupt it is wired to (x86 would need the ACPI _PRT): the Service VM
+ * may bind any SPI (x86: GSI 16 and up) the hypervisor does not claim,
+ * including one wired to another VM's device. Refuse those once the board
+ * describes each assignable device's interrupt. */
 static s64 hc_ptdev_assign(struct vm *caller, const u64 a[5], u64 *ret)
 {
     s64 rc;
@@ -551,6 +553,44 @@ static s64 hc_vm_irq_throttle(struct vm *caller, const u64 a[5], u64 *ret)
     return err;
 }
 
+/* HSM-009 (Service VM only, ACRN assign/deassign_pcidev): a device moves
+ * only while its VM has not booted -- CREATED, under the lifecycle lock,
+ * so no create or destroy of the target crosses it. What the device is,
+ * and who owns it, is the arch's (hypercall.h HC_DEV_ASSIGN). */
+static s64 dev_call(struct vm *caller, const u64 a[5], bool assign)
+{
+    struct vm *target;
+    s64 err;
+    int rc;
+
+    target = vm_arg_target(caller, a[0], &err);
+    if (target == NULL)
+        return err;
+    vm_lc_lock(target);
+    rc = target->lc != VM_LC_CREATED ? VM_DEV_EINVAL :
+         assign ? vm_arch_dev_assign(target, a[1]) : vm_arch_dev_deassign(target, a[1]);
+    vm_lc_unlock(target);
+    switch (rc) {
+    case 0:             return HC_OK;
+    case VM_DEV_ENODEV: return HC_ENODEV;
+    case VM_DEV_EPERM:  return HC_EPERM;
+    case VM_DEV_EBUSY:  return HC_EBUSY;
+    default:            return HC_EINVAL;
+    }
+}
+
+static s64 hc_dev_assign(struct vm *caller, const u64 a[5], u64 *ret)
+{
+    (void)ret;
+    return dev_call(caller, a, true);
+}
+
+static s64 hc_dev_deassign(struct vm *caller, const u64 a[5], u64 *ret)
+{
+    (void)ret;
+    return dev_call(caller, a, false);
+}
+
 #ifdef CONFIG_DEBUG_UART
 /* HV-032 (Service VM only, ACRN hcall_setup_sbuf): register, replace or
  * drop (GPA 0) the buffer a pCPU's trace or log goes to. */
@@ -597,6 +637,8 @@ static const struct hypercall hypercalls[] = {
     { HC_PTDEV_ASSIGN,  HC_ROLE_SERVICE, hc_ptdev_assign },
     { HC_PTDEV_RELEASE, HC_ROLE_SERVICE, hc_ptdev_release },
     { HC_VM_IRQ_THROTTLE, HC_ROLE_SERVICE, hc_vm_irq_throttle },
+    { HC_DEV_ASSIGN,    HC_ROLE_SERVICE, hc_dev_assign },
+    { HC_DEV_DEASSIGN,  HC_ROLE_SERVICE, hc_dev_deassign },
 };
 
 s64 hypercall_dispatch(struct vm *caller, u32 nr, const u64 a[5], u64 *ret)
