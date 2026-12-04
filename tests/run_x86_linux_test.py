@@ -435,7 +435,8 @@ def run(log):
         assert re.findall(r"^dm: vm2 affinity .*$", dm, re.M) == ["dm: vm2 affinity 5,4"], dm
         # HSM-011 on x86: VM2's power-off message reached a log buffer with
         # ACRN's prefix, and every reader stopped cleanly on SIGTERM.
-        err = cmd(q, "busybox killall -TERM hyper-trace; busybox sleep 2; cat /tmp/hvlog.err")
+        err = cmd(q, "busybox killall -TERM hyper-trace; while busybox pidof hyper-trace > /dev/null; "
+                     "do busybox sleep 1; done; cat /tmp/hvlog.err")
         logs = re.findall(r"^hyper-trace: acrn_hvlog_(\d+): (\d+) entries, found full \d+ times$",
                           err, re.M)
         assert sorted(int(c) for c, _ in logs) == list(range(PCPUS)), err
@@ -529,16 +530,18 @@ def run(log):
         evdev2 = f"/dev/input/{inp[0]}"
         sys2 = cmd(q, INPUT_SYSFS.format(i=f"/sys/class/input/{inp[0]}/device")).splitlines()
         assert len(sys0) == 11 and sys2 == sys0 and sys2[0] == "hyper vinput", (sys0, sys2)
-        abs2 = cmd(q, f"(busybox timeout 30 /vinput dump {evdev2} 9 > /tmp/ev.txt 2>&1 &) && "
+        abs2 = cmd(q, f"busybox timeout 30 /vinput dump {evdev2} 9 > /tmp/ev.txt 2>&1 & echo $! > /tmp/ev.pid; "
                       "busybox sleep 1 && cat /tmp/ev.txt").strip()
         assert abs2 == "abs -100 1023 4 8 10", abs2
         q.focus(0)
-        grab = cmd(q, f"(busybox timeout 4 cat {evdev0} > /tmp/sos.ev &) && busybox sleep 1 && "
-                      "kill -USR1 $(cat /tmp/vsrc.pid) && busybox sleep 4 && busybox wc -c < /tmp/sos.ev && "
+        grab = cmd(q, f"busybox timeout 4 cat {evdev0} > /tmp/sos.ev & c=$!; busybox sleep 1 && "
+                      "kill -USR1 $(cat /tmp/vsrc.pid) && wait $c; busybox wc -c < /tmp/sos.ev && "
                       "busybox tail -1 /tmp/vsrc.log", 30).split()
+        # wait reports the reader timeout killed (ash: "Terminated").
+        grab = [w for w in grab if w != "Terminated"]
         assert grab == ["0", "sent", "9"], grab
         q.focus(2)
-        ev2 = [l for l in cmd(q, "busybox sleep 1; cat /tmp/ev.txt").splitlines() if l.startswith("ev ")]
+        ev2 = [l for l in cmd(q, "wait $(cat /tmp/ev.pid); cat /tmp/ev.txt").splitlines() if l.startswith("ev ")]
         assert ev2 == [f"ev {t} {c} {v}" for t, c, v in
                        ((1, 30, 1), (0, 0, 0), (1, 30, 0), (0, 0, 0), (2, 0, 5), (2, 1, -3), (0, 0, 0),
                         (3, 0, 512), (0, 0, 0))], ev2
@@ -574,9 +577,9 @@ def run(log):
         # Lines 0 and 2 are off the list: VM2's requests fail.
         q.focus(2)
         g2 = cmd(q, "/vgpio /dev/gpiochip0 info && /vgpio /dev/gpiochip0 in 3 && "
-                    "(/vgpio /dev/gpiochip0 edge 3 30 > /tmp/edge.txt 2>&1 &) && "
-                    "(/vgpio /dev/gpiochip0 out 1 1 30 > /tmp/out.txt 2>&1 &) && "
-                    "busybox sleep 1 && cat /tmp/out.txt").splitlines()
+                    "{ /vgpio /dev/gpiochip0 edge 3 30 > /tmp/edge.txt 2>&1 & echo $! > /tmp/edge.pid; "
+                    "/vgpio /dev/gpiochip0 out 1 1 30 > /tmp/out.txt 2>&1 & echo $! > /tmp/out.pid; "
+                    "busybox sleep 1; } && cat /tmp/out.txt").splitlines()
         assert g2 == ["virtio2 4", "0", "out 1 1"], g2
         q.focus(0)
         g0 = cmd(q, f"cat {MOCK}/1 && busybox grep hyper-dm /sys/kernel/debug/gpio && "
@@ -586,7 +589,8 @@ def run(log):
             g0[1][-2:] == ["out", "hi"] and g0[2][-2:] == ["in", "lo"] and \
             all("hyper-dm" in " ".join(l) for l in g0[1:3]), g0
         q.focus(2)
-        g3 = cmd(q, "busybox sleep 1; cat /tmp/edge.txt; /vgpio /dev/gpiochip0 in 2; echo rc=$?; "
+        g3 = cmd(q, "wait $(cat /tmp/edge.pid); cat /tmp/edge.txt; kill $(cat /tmp/out.pid); "
+                    "wait $(cat /tmp/out.pid); /vgpio /dev/gpiochip0 in 2; echo rc=$?; "
                     "/vgpio /dev/gpiochip0 out 0 1 0; echo rc=$?")
         assert "edge 3 rising value 1" in g3 and re.findall(r"^rc=(\d+)$", g3, re.M) == ["1", "1"], g3
         # Each device's INTA: slot 1-3 on GSI 17-19, each line taken.
@@ -607,7 +611,7 @@ def run(log):
         counts = re.findall(r"^dm: vm2 (?:input|i2c|gpio|stopped)\b.*$", dm, re.M)
         assert counts[:3] == ["dm: vm2 input events 9 status 1 refused 0",
                               "dm: vm2 i2c ok 6 failed 2 denied 3 refused 0",
-                              "dm: vm2 gpio ok 16 failed 0 refused 8 malformed 0 events 1"] and \
+                              "dm: vm2 gpio ok 17 failed 0 refused 8 malformed 0 events 1"] and \
             len(counts) == 4 and re.fullmatch(r"dm: vm2 stopped, io_req (\d+) unhandled 0 hsm \1",
                                               counts[3]), dm
         print(f"DM-020/AMD: VM2 {evdev2} (virtio-pci 00:01.0, GSI 17) is the Service VM's {evdev0} "
@@ -650,7 +654,9 @@ def run(log):
         q.focus(0)
         # HSM-003/AMD: every pick on pCPUs 4-5 since before VM2 existed was
         # VM2's own vCPU of that pCPU, none after a preemption; then fixed.
-        st = cmd(q, "busybox pkill -TERM -f 'hyper-trace 0 /tmp/sched'; busybox sleep 2; cat /tmp/sched.err")
+        st = cmd(q, "busybox pkill -TERM -f 'hyper-trace 0 /tmp/sched'; "
+                    "while busybox pgrep -f 'hyper-trace 0 /tmp/sched' > /dev/null; do busybox sleep 1; done; "
+                    "cat /tmp/sched.err")
         st = sorted(re.findall(r"^hyper-trace: acrn_trace_(\d+): (\d+) entries, found full 0 times$",
                                st, re.M))
         assert [c for c, _ in st] == ["4", "5"], st

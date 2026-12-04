@@ -356,7 +356,7 @@ def run(log):
         probe = q.command("sleep 1; /hsm_test 1 probe").strip()
         assert probe == "HSM: vm1 probe rc -5", probe
         q.focus(0)
-        hdm = q.command("killall -TERM hyper-dm; sleep 2; cat /tmp/hdm.out")
+        hdm = q.command("killall -TERM hyper-dm; while pidof hyper-dm > /dev/null; do sleep 1; done; cat /tmp/hdm.out")
         assert hdm.strip().splitlines() == [
             f"dm: vm1 attached, ABI {ABI}",
             "dm: vm1 unhandled read 0x9010000 size 4",
@@ -371,7 +371,7 @@ def run(log):
         probe = q.command("sleep 1; /hsm_test 1 probe").strip()
         assert probe == "HSM: vm1 probe rc 0", probe
         q.focus(0)
-        hdm = q.command("killall -TERM hyper-dm; sleep 2; cat /tmp/hdm.out")
+        hdm = q.command("killall -TERM hyper-dm; while pidof hyper-dm > /dev/null; do sleep 1; done; cat /tmp/hdm.out")
         assert hdm.strip().splitlines() == [
             f"dm: vm1 attached, ABI {ABI}",
             "dm: vm1 guest RAM mapped, fdt ok",
@@ -402,7 +402,7 @@ def run(log):
             q.read(0.2)
         rc = answer.search(q.transcript, mark).group(1)
         assert rc == "0", q.transcript[mark:][-300:]
-        hdm = q.command("killall -TERM hyper-dm; sleep 2; cat /tmp/hdm.out")
+        hdm = q.command("killall -TERM hyper-dm; while pidof hyper-dm > /dev/null; do sleep 1; done; cat /tmp/hdm.out")
         assert hdm.strip().splitlines() == [
             f"dm: vm1 attached, ABI {ABI}",
             "dm: vm1 guest RAM mapped, fdt ok",
@@ -434,7 +434,7 @@ def run(log):
                         "timeout 10 head -n1; wait $!; } < /dev/hvc0").strip()
         assert hvc == "hvc-echo-ok", hvc
         q.focus(0)
-        hdm = q.command("killall -TERM hyper-dm; sleep 2; cat /tmp/hdm.out")
+        hdm = q.command("killall -TERM hyper-dm; while pidof hyper-dm > /dev/null; do sleep 1; done; cat /tmp/hdm.out")
         lines = hdm.strip().splitlines()
         con = re.fullmatch(r"dm: vm1 hvc0 tx (\d+) rx (\d+)", lines[2]) \
             if len(lines) == 4 else None
@@ -814,17 +814,19 @@ def run(log):
                 .splitlines() if not l.startswith("[")]
         assert len(sys0) == 11 and sys2 == sys0 and sys2[0] == "hyper vinput", (sys0, sys2)
         # A reader in VM2 from before the Service VM device sends anything.
-        abs2 = q.command(f"(timeout 30 /vinput dump {evdev2} 9 > /tmp/ev.txt 2>&1 &) && "
+        abs2 = q.command(f"timeout 30 /vinput dump {evdev2} 9 > /tmp/ev.txt 2>&1 & echo $! > /tmp/ev.pid; "
                          "sleep 1 && cat /tmp/ev.txt").strip()
         assert abs2 == "abs -100 1023 4 8 10", abs2
         q.focus(0)
         # The DM grabbed the evdev: a Service VM reader sees none of it.
-        grab = q.command(f"(timeout 4 cat {evdev0} > /tmp/sos.ev &) && sleep 1 && "
-                         "kill -USR1 $(cat /tmp/vsrc.pid) && sleep 4 && wc -c < /tmp/sos.ev && "
+        grab = q.command(f"timeout 4 cat {evdev0} > /tmp/sos.ev & c=$!; sleep 1 && "
+                         "kill -USR1 $(cat /tmp/vsrc.pid) && wait $c; wc -c < /tmp/sos.ev && "
                          "tail -1 /tmp/vsrc.log").split()
+        # wait reports the reader timeout killed (ash: "Terminated").
+        grab = [w for w in grab if w != "Terminated"]
         assert grab == ["0", "sent", "9"], grab
         q.focus(2)
-        ev2 = [l for l in q.command("sleep 1; cat /tmp/ev.txt").splitlines() if l.startswith("ev ")]
+        ev2 = [l for l in q.command("wait $(cat /tmp/ev.pid); cat /tmp/ev.txt").splitlines() if l.startswith("ev ")]
         want = [f"ev {t} {c} {v}" for t, c, v in
                 ((1, 30, 1), (0, 0, 0), (1, 30, 0), (0, 0, 0), (2, 0, 5), (2, 1, -3), (0, 0, 0),
                  (3, 0, 512), (0, 0, 0))]
@@ -878,9 +880,9 @@ def run(log):
         q.focus(2)
         g2 = q.command("insmod /gpio-virtio.ko && /vgpio /dev/gpiochip0 info && "
                        "/vgpio /dev/gpiochip0 in 3 && "
-                       "(/vgpio /dev/gpiochip0 edge 3 30 > /tmp/edge.txt 2>&1 &) && "
-                       "(/vgpio /dev/gpiochip0 out 1 1 30 > /tmp/out.txt 2>&1 &) && "
-                       "sleep 1 && cat /tmp/out.txt")
+                       "{ /vgpio /dev/gpiochip0 edge 3 30 > /tmp/edge.txt 2>&1 & echo $! > /tmp/edge.pid; "
+                       "/vgpio /dev/gpiochip0 out 1 1 30 > /tmp/out.txt 2>&1 & echo $! > /tmp/out.pid; "
+                       "sleep 1; } && cat /tmp/out.txt")
         assert g2.splitlines()[-3:] == ["virtio6 4", "0", "out 1 1"], g2
         q.focus(0)
         g0 = q.command(f"cat {MOCK}/1 && grep hyper-dm /sys/kernel/debug/gpio && "
@@ -890,7 +892,8 @@ def run(log):
             g0[1][-2:] == ["out", "hi"] and g0[2][-2:] == ["in", "lo"] and \
             all("hyper-dm" in " ".join(l) for l in g0[1:3]), g0
         q.focus(2)
-        g3 = q.command("sleep 1; cat /tmp/edge.txt; /vgpio /dev/gpiochip0 in 2; echo rc=$?; "
+        g3 = q.command("wait $(cat /tmp/edge.pid); cat /tmp/edge.txt; kill $(cat /tmp/out.pid); "
+                       "wait $(cat /tmp/out.pid); /vgpio /dev/gpiochip0 in 2; echo rc=$?; "
                        "/vgpio /dev/gpiochip0 out 0 1 0; echo rc=$?")
         assert "edge 3 rising value 1" in g3 and \
             re.findall(r"^rc=(\d+)$", g3, re.M) == ["1", "1"], g3
@@ -945,7 +948,7 @@ def run(log):
         q.command("kill $(cat /tmp/vsrc.pid)")     # DM-020: the source, after the DM let go
         # HSM-011: VM2's power-off message reached a log buffer with ACRN's
         # prefix, and every reader stopped cleanly on SIGTERM.
-        err = q.command("killall -TERM hyper-trace; sleep 2; cat /tmp/hvlog.err")
+        err = q.command("killall -TERM hyper-trace; while pidof hyper-trace > /dev/null; do sleep 1; done; cat /tmp/hvlog.err")
         logs = re.findall(r"^hyper-trace: acrn_hvlog_(\d+): (\d+) entries, found full \d+ times$",
                           err, re.M)
         assert sorted(int(c) for c, _ in logs) == list(range(PCPUS)), err
@@ -989,11 +992,12 @@ def run(log):
         # three times (byte-data read, write, i2ctransfer) and the read halves
         # of the two write-then-read groups failed without reaching the adapter.
         i2c3 = dm2[13] == "dm: vm2 i2c ok 6 failed 2 denied 3 refused 0" if ok else None
-        # DM-022: VM2's 16 requests on lines 1 and 3 all went through; 8 on
+        # DM-022: VM2's 17 requests on lines 1 and 3 all went through (the last frees
+        # line 1 when its holder is ended); 8 on
         # 0 and 2 were refused (gpiolib reads both directions at probe; each
         # failed request reads the direction, sets it -- or, for out, the
         # value first -- and frees the line); one edge.
-        gpio3 = dm2[14] == "dm: vm2 gpio ok 16 failed 0 refused 8 malformed 0 events 1" \
+        gpio3 = dm2[14] == "dm: vm2 gpio ok 17 failed 0 refused 8 malformed 0 events 1" \
             if ok else None
         st2 = re.fullmatch(r"dm: vm2 stopped, io_req (\d+) unhandled 1 hsm (\d+)",
                            dm2[15]) if ok else None
@@ -1063,7 +1067,8 @@ def run(log):
         # was VM2's own vCPU of that pCPU, and none followed a preemption --
         # no other vCPU switched in, no quantum expired. Its affinity is
         # fixed once it runs (-EINVAL).
-        st = q.command("pkill -TERM -f 'hyper-trace 0 /tmp/sched'; sleep 2; cat /tmp/sched.err")
+        st = q.command("pkill -TERM -f 'hyper-trace 0 /tmp/sched'; while pgrep -f 'hyper-trace 0 /tmp/sched' > /dev/null; "
+                      "do sleep 1; done; cat /tmp/sched.err")
         st = sorted(re.findall(r"^hyper-trace: acrn_trace_(\d+): (\d+) entries, found full 0 times$",
                                st, re.M))
         assert [c for c, _ in st] == ["2", "3"], st
