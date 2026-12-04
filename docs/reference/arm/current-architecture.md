@@ -6,6 +6,14 @@
 >
 > 下面按时间倒序的“修订”块记录各票的增量；§1–§9 的正文已在 XL-013（2026-12-03）对齐到当前代码。
 >
+> **DM-020 修订（2026-12-04）**：DM 有了 virtio-input 后端（`hw/virtio_input.c`，`--vinput EVDEV[,SERIAL]`，与 `--kernel` 一起），把 Service VM 的
+> 一个 evdev 设备转给 VM2。打开时 `EVIOCGVERSION` 验明、`EVIOCGRAB` 独占（Service VM 自己的读者不再收到）；driver 写 select / subsel 时按
+> `EVIOCGNAME/GID/GPROP/GBIT/GABS` 回答一次（serial 来自命令行；不答 EV_REP）；evdev 是 DM 循环的 fd 源，每个事件一个 eventq 缓冲，没缓冲时留住
+> 当前事件、停看 evdev，等 eventq 的 notify——不丢事件；statusq 只把 EV_LED、EV_SND 写回 evdev。两个队列的链逐段校验方向与长度，坏链 used 0、
+> 计 `refused`。通知走 io_req（eventfd 会让 gate 的 DM 用到 5 个 fd 源，超过 4）。arm64 的 gate 里是线 101、`virtio_mmio@b000800`；x86 走
+> virtio-pci（类码 0x098000，只编过）。gate 内核加 `INPUT_EVDEV`、`INPUT_UINPUT`、`VIRTIO_INPUT` 三个模块，Image 不变。见
+> [spec](../../superpowers/specs/2026-12-04-dm020-virtio-input-design.md)。
+>
 > **HSM-010 修订（2026-12-03）**：HSM 有了 ACRN 式的 ioeventfd 与 irqfd（新文件 `guest/hsm/hsm_eventfd.c`，纯规则在
 > `hsm_ioeventfd.h`；ioctl 24 / 25，ABI 1.6，hypervisor 只升版本号）。ioeventfd：io_req 线程把匹配（地址、≤ 长度、可选数据）的 guest MMIO 写
 > 就地完成——signal eventfd、`kernel_handled = 1`、COMPLETE、照常 DONE——不交给 DM。irqfd：eventfd 的唤醒回调每次 signal 用
