@@ -14,6 +14,7 @@
 #include "virtio_net.h"
 #include "virtio_rnd.h"
 #include "virtio_input.h"
+#include "virtio_i2c.h"
 #include "ivshmem.h"
 #include "launch.h"
 #include "guest_layout.h"
@@ -64,7 +65,7 @@ static int usage(void)
     fprintf(stderr, "usage: hyper-dm --vmid N [--test-dev] [--vcon] [--hold] [--launch-test]\n"
                     "       hyper-dm --vmid N --kernel IMAGE [--ramdisk FILE] [--bootargs ARGS] [--vcon]\n"
                     "                [--vblk DISK] [--vnet TAP] [--vrnd] [--vinput EVDEV[,SERIAL]]\n"
-                    "                [--ivshmem NAME[,SIZE]]\n");
+                    "                [--ivshmem NAME[,SIZE]] [--vi2c BUS:ADDR[:ADDR...]]\n");
     return 2;
 }
 
@@ -80,7 +81,7 @@ int main(int argc, char **argv)
 
     int test_dev = 0, vcon = 0, vrnd = 0, hold = 0, launch = 0, pci = 0, rtc = 0;
     const char *kernel = NULL, *ramdisk = NULL, *bootargs = NULL, *vblk = NULL, *vnet = NULL;
-    const char *ivshmem = NULL, *serial = NULL;
+    const char *ivshmem = NULL, *serial = NULL, *vi2c = NULL;
     char *vinput = NULL;
     struct pci_vdev *shm = NULL;
 
@@ -111,12 +112,15 @@ int main(int argc, char **argv)
             ivshmem = argv[++i];    /* DM-016: shared memory with the VM we launch */
         else if (i + 1 < argc && strcmp(argv[i], "--vinput") == 0 && !vinput)
             vinput = argv[++i];     /* DM-020: a Service VM evdev for the VM we launch */
+        else if (i + 1 < argc && strcmp(argv[i], "--vi2c") == 0 && !vi2c)
+            vi2c = argv[++i];       /* DM-021: a Service VM I2C adapter, allow-listed */
         else
             return usage();
     }
     /* Booting is a mode of its own: no devices, no launch test. */
     if ((kernel == NULL && (ramdisk != NULL || bootargs != NULL || vblk != NULL ||
-                            vnet != NULL || vrnd || ivshmem != NULL || vinput != NULL)) ||
+                            vnet != NULL || vrnd || ivshmem != NULL || vinput != NULL ||
+                            vi2c != NULL)) ||
         (kernel != NULL && (launch || test_dev || hold)))
         return usage();
     errno = 0;
@@ -168,8 +172,9 @@ int main(int argc, char **argv)
     }
 #endif
     if (kernel != NULL) {
-        /* In this order: console, disk, NIC, entropy, input (arm64: lines
-         * 97-101 and virtio0-4 when all are given; x86: PCI slots from 1). */
+        /* In this order: console, disk, NIC, entropy, input, I2C (arm64:
+         * lines 97-102 and virtio0-5 when all are given; x86: PCI slots
+         * from 1). */
         struct virtio_where w;
 
 #ifdef GUEST_VIRTIO_BASE
@@ -266,6 +271,27 @@ int main(int argc, char **argv)
                 return 1;
             }
         }
+        if (vi2c != NULL) {
+            uint8_t allow[VIRTIO_I2C_ADDRS];
+            char path[32];
+            int bus, fd = -1;
+
+            rc = virtio_i2c_parse(vi2c, &bus, allow);
+            if (rc == 0) {
+                snprintf(path, sizeof(path), "/dev/i2c-%d", bus);
+                fd = open(path, O_RDWR | O_CLOEXEC);
+                rc = fd < 0 ? -errno : next_where(&ctx, &w);
+            }
+            if (rc == 0)
+                rc = virtio_i2c_init(&ctx, &w, fd, allow);
+            if (rc != 0) {
+                fprintf(stderr, "dm: vm%ld i2c %s: %s\n", vmid, vi2c, strerror(-rc));
+                if (fd >= 0)
+                    close(fd);
+                vm_close(&ctx);
+                return 1;
+            }
+        }
         if (ivshmem != NULL) {
             /* DM-016: the first free PCI slot (x86: after the virtio ones). */
             rc = -EEXIST;
@@ -277,7 +303,8 @@ int main(int argc, char **argv)
                 return 1;
             }
         }
-        int devices = vcon || vblk != NULL || vnet != NULL || vrnd || vinput != NULL || pci || rtc;
+        int devices = vcon || vblk != NULL || vnet != NULL || vrnd || vinput != NULL || vi2c != NULL ||
+                      pci || rtc;
         rc = launch_boot(&ctx, kernel, ramdisk, bootargs, devices ? &st : NULL, &stop_requested);
         if (vcon) {
             unsigned long long tx, rx, dropped;
@@ -327,6 +354,13 @@ int main(int argc, char **argv)
             ivshmem_counts(shm, &rd, &wr, &refused);
             printf("dm: vm%ld ivshmem reads %llu writes %llu refused %llu\n", vmid, rd, wr,
                    refused);
+        }
+        if (vi2c != NULL) {
+            unsigned long long ok, failed, denied, refused;
+
+            virtio_i2c_counts(&ok, &failed, &denied, &refused);
+            printf("dm: vm%ld i2c ok %llu failed %llu denied %llu refused %llu\n", vmid, ok,
+                   failed, denied, refused);
         }
         if (devices)
             printf("dm: vm%ld stopped, io_req %llu unhandled %llu hsm %llu\n", vmid,

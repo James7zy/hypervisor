@@ -30,6 +30,11 @@ Project ACRN
       Copyright (c) 2014 Nahanni Systems Inc. BSD-2-Clause; the full
       license text is kept in the file and must accompany any distributed
       hyper-dm binary.
+  - third_party/acrn/devicemodel/virtio_i2c.c
+      from devicemodel/hw/pci/virtio/virtio_i2c.c at 14d244b99
+      (request handling, adapter checks and option shape; modified, see
+      the file header). Copyright (C) 2019-2022 Intel Corporation.
+      BSD-3-Clause.
 
   Ported (not vendored) ACRN files keep their original copyright headers
   and are listed with the upstream commit they were taken from:
