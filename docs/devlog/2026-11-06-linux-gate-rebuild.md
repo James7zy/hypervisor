@@ -348,6 +348,29 @@ initramfs 起两个真实 VM，验证 2×2-on-2 共享拓扑下 vtimer、跨 VM 
    > `/tmp/initramfs.cpio.gz`，再 `sha256sum -c`。共享源目录的树内构建（`.config`、对象）不动，它不再是模块的来源。
    > **从此编模块的票都用 `$KM M=…`**（`../linux-build-gpio`），`-rng`、`-input`、`-i2c` 三棵私有树作废。压缩后约 8.5 MB。
 
+   > **2026-12-04 修订（H-138）**：hypercall ABI 升到 1.10（`INJECT_MSI`），`hsm.ko`、`/hyper-dm` 变了；VM2 的 initrd 加树外模块
+   > `guest/ivshmem_msix/`（绑定 ivshmem 的 MSI-X 向量，只计数）。内核没变，**两边都只更新第 2 行 sha256**。ARM 以钉住的
+   > `/tmp/initramfs.cpio.gz`（`636abd4a…`）为底：
+   >
+   > ```sh
+   > H=../hv-artifacts/h138 KM="make -C ../hv-artifacts/linux-build-gpio/src O=../hv-artifacts/linux-build-gpio/out LOCALVERSION=+ ARCH=arm64"
+   > mkdir -p $H/hsm $H/mod $H/arm/ir $H/arm/ir2
+   > cp guest/hsm/*.c guest/hsm/*.h guest/hsm/Makefile $H/hsm/ && cp guest/ivshmem_msix/* $H/mod/
+   > $KM M=$H/hsm modules && $KM M=$H/mod modules
+   > (cd $H/arm/ir && zcat /tmp/initramfs.cpio.gz | cpio -id --quiet)
+   > (cd $H/arm/ir2 && zcat ../ir/vm2/initrd.cpio.gz | cpio -id --quiet) && cp $H/mod/ivshmem_msix.ko $H/arm/ir2/
+   > (cd $H/arm/ir2 && find . | sort | cpio -o -H newc --quiet | gzip -9n) > $H/arm/ir/vm2/initrd.cpio.gz
+   > make dm && cp build/dm/hyper-dm $H/arm/ir/hyper-dm && cp $H/hsm/hsm.ko $H/arm/ir/hsm.ko
+   > (cd $H/arm/ir && find . | sort | cpio -o -H newc --quiet | gzip -9n) > $H/arm/initramfs.cpio.gz
+   > make test-linux LINUX_INITRD=$PWD/$H/arm/initramfs.cpio.gz
+   > ```
+   >
+   > x86 的 gate 从 ARM gate 导入 `ABI`，也要新 `hsm.ko`：以钉住的 `../hv-artifacts/x86-linux-gate/initramfs.cpio.gz`（H-292 之后的
+   > `a835df63…`）为底，只换 `lib/hsm.ko`（对着出那个 bzImage 的内核树编：`X=../hv-artifacts/h292/x86-img`，
+   > `make -C $X/linux-src O=$X/linux-build ARCH=x86_64 M=…`，**环境里不能有 arm64 的 `CROSS_COMPILE`**）与
+   > `bin/hyper-dm`（`make dm-x86`），按 `tests/x86/linux/build.sh` 的 `pack` 打包（`touch -d @0`、`--reproducible`），
+   > `make test-x86-linux test-x86-dm X86_LINUX_INITRD=…` 验证。VM2 那层 x86 initrd 不动（它不加载 HSM）。合入后再拷到钉住的路径。
+
 3. guest DTB + hypervisor ELF：
 
    ```sh
