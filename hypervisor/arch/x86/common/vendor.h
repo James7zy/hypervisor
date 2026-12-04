@@ -4,7 +4,7 @@
 
 /*
  * The x86 vendor seam (ADR-0032, XL-021). One backend is linked, chosen at
- * build time (X86=svm today, X86=vmx later): no run-time ops table. The
+ * build time (X86=svm or X86=vmx, HV-058): no run-time ops table. The
  * backend owns its control block (VMCB / VMCS), the second-stage tables
  * (NPT / EPT), the tags (ASID / VPID), the entry (VMRUN / VMLAUNCH) and the
  * exit decoding. Everything an exit means for the guest -- CPUID, MSRs,
@@ -15,9 +15,9 @@
  * The accessors are also called for a vCPU that is not running on this
  * pCPU, from another pCPU: vcpu_arch_io_complete (the Service VM's pCPU),
  * a SIPI (the sender's), an IPI or timer wake (x86_guest_rflags). SVM's
- * VMCB is plain memory; a VMX backend keeps these fields in memory and
- * writes them to the VMCS before entry (ACRN's run_context), and writes
- * RFLAGS back at put / block.
+ * VMCB is plain memory; vmx/ keeps these fields in memory (vmx_regs.h:
+ * read at every exit, written to the VMCS before entry, as ACRN's
+ * run_context), so RFLAGS is there at put / block too.
  *
  * The seam table (each symbol's AMD and Intel side) is in
  * docs/reference/x86/architecture-x86.md.

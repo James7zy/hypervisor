@@ -1,0 +1,11 @@
+[hv] vuart: 16550 port 0x3f8/8 registered
+uart0 hi
+[vm1] uart1 hi
+[hv] VMX IOIO: VM1 port 0x3f8 info=
+string / REP I/O refused, vCPU parked
+uart0 got x
+[hv] VMX HVC: done VM0 (x1=0x0)
+!VMX exit 0x
+![vm0]
+!(x1=0xf1)
+!BUG:

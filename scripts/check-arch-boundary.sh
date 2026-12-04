@@ -122,12 +122,13 @@ fi
 
 # The x86 vendor seam (ADR-0032, XL-021): arch/x86/common reaches a
 # backend's guest state only through common/vendor.h -- never a backend's
-# headers, its control block's fields (VMCB_* / VMCS_*) or the vcpu / vm
-# fields that hold them (->vmcb, ->npt_root, ...).
+# headers, its control block's fields (VMCB_* / VMCS_*), VMX's register
+# cache and accessors (VMX_*, vmcs_read / vmcs_write; HV-058) or the vcpu /
+# vm fields that hold them (->vmcb, ->npt_root, ...).
 for f in $(find "$ROOT/arch/x86/common" -type f \( -name '*.c' -o -name '*.h' \) 2>/dev/null | sort); do
     perl -0777 -pe 's{(/\*.*?\*/)|(//[^\n]*)}{(my $c = $&) =~ s/[^\n]//g; $c}gse' "$f" > "$tmp/src"
     rc=0
-    grep -En -- '#[[:space:]]*include[[:space:]]*[<"][^>"]*(svm|vmx)/|vmcb\.h|vmcs\.h|(^|[^A-Za-z0-9_])(VMCB|VMCS)_[A-Z0-9_]+|(\.|->)(vmcb|vmcs|npt_root|ept_root)([^A-Za-z0-9_]|$)' \
+    grep -En -- '#[[:space:]]*include[[:space:]]*[<"][^>"]*(svm|vmx)/|vmcb\.h|vmcs\.h|(^|[^A-Za-z0-9_])(VMCB|VMCS|VMX)_[A-Z0-9_]+|(^|[^A-Za-z0-9_])vmcs_(read|write)([^A-Za-z0-9_]|$)|(\.|->)(vmcb|vmcs|npt_root|ept_root)([^A-Za-z0-9_]|$)' \
         "$tmp/src" > "$tmp/hits" || rc=$?
     if [ "$rc" -eq 0 ]; then
         sed "s#^#$f: x86-vendor: #" "$tmp/hits" | record "$f" x86-vendor
