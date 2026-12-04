@@ -120,6 +120,15 @@ def self_test():
     print("parser self-test PASS")
 
 
+def vm_lines(q, vm):
+    """HV-022: the shared lines raised at VM vm's two vCPUs (the EL2 shell's
+    stats, LINE column); the caller is at the hv> prompt."""
+    q.send("stats\n")
+    n = sum(int(q.wait(rf"^{vm} {j}((?: \d+){{14}})\n").group(1).split()[11]) for j in (0, 1))
+    q.wait(r"hv> ")
+    return n
+
+
 def vm2_shell(q):
     """Wait for VM2's shell and take the focus; its /proc/cmdline answers."""
     # Its console prints regardless of focus: wait for the shell before
@@ -577,7 +586,7 @@ def run(log):
                        "memory@40000000", "pcie@3f000000", "pl011@9000000", "psci",
                        "rtc@9010000", "timer", "virtio_mmio@b000000", "virtio_mmio@b000200",
                        "virtio_mmio@b000400", "virtio_mmio@b000600", "virtio_mmio@b000800",
-                       "virtio_mmio@b000a00", "virtio_mmio@b000c00"], dt2
+                       "virtio_mmio@b000a00", "virtio_mmio@b000c00", "watchdog@90c0000"], dt2
         print(f"DM-014/ARM: VM2's device tree from the Service VM's: {' '.join(dt2)}; "
               f"hsm only in VM0", flush=True)
         # HSM-011: the collector reads every pCPU's trace buffer for 2 s, one
@@ -1127,7 +1136,8 @@ def run(log):
         vm2_shell(q)
         dt3 = q.command(DT_NODES).split()
         assert dt3 == ["apb-clk", "chosen", "cpus", "interrupt-controller@8000000",
-                       "memory@40000000", "pl011@9000000", "psci", "timer"], dt3
+                       "memory@40000000", "pl011@9000000", "psci", "timer",
+                       "watchdog@90c0000"], dt3
         # No quantum, and an idle vCPU's WFI does not trap: a spin on each
         # vCPU keeps its guest tick, and so its timer exits, going.
         q.command("for c in 1 2; do taskset $c sh -c 'while :; do :; done' & done")
@@ -1151,6 +1161,56 @@ def run(log):
               f"in {', '.join(f'pCPU{c} {n}' for c, n in st)} entries; refusals "
               f"{' '.join(aff[2].split()[3:7])}, {aff[0].split()[-1]} before create, "
               f"{aff[3].split()[-1]} static, {late.split()[-1]} started", flush=True)
+        # DM-017: the real-time VM2 has the hypervisor's SP805 all the same:
+        # Linux's sp805_wdt binds and /dev/watchdog0 appears (the pinned
+        # kernel has no watchdog: core and driver are modules).
+        q.focus(2)
+        q.command("pkill -f 'while :; do :; done'; wait")
+        # (The kernel's own lines -- taint, "registration successful" -- come first.)
+        wd = q.command("insmod /watchdog.ko && insmod /sp805_wdt.ko && [ -c /dev/watchdog0 ] && "
+                       "echo dev-ok && basename $(readlink /sys/bus/amba/devices/90c0000.watchdog/driver)")
+        assert wd.split()[-2:] == ["dev-ok", "sp805-wdt"] and \
+            "sp805-wdt 90c0000.watchdog: registration successful" in wd, wd
+        # RESEN clear: the timeouts only raise the line. A 1M-tick load
+        # (44 ms) runs for a second, from the background while the console
+        # is the EL2 shell's, so VM2 is given no other line meanwhile: its
+        # vCPUs' LINE count goes up by the one rise, RIS and MIS read 1, and
+        # nothing is reset.
+        peek = "insmod /mmio_peek.ko {} && cat /sys/module/mmio_peek/parameters/val && rmmod mmio_peek"
+        q.command(peek.format("addr=0x90c0c00 write=1 val=0x1acce551"))  # WDOGLock: unlock
+        q.command("(sleep 3; " + peek.format("addr=0x90c0000 count=3 write=1 val=0x100000,0,1") +
+                  "; sleep 1; insmod /mmio_peek.ko addr=0x90c0008 count=4 && "
+                  "cat /sys/module/mmio_peek/parameters/val > /tmp/wdt.val && rmmod mmio_peek; " +
+                  peek.format("addr=0x90c0008 count=2 write=1 val=0,1") +
+                  ") > /dev/null 2>&1 & echo $! > /tmp/wdt.pid")
+        q.enter_shell()
+        l0 = vm_lines(q, 2)
+        time.sleep(8)
+        l1 = vm_lines(q, 2)
+        q.focus(2)
+        ctl = [int(v) for v in q.command("wait $(cat /tmp/wdt.pid); cat /tmp/wdt.val").strip().split(",")]
+        assert l1 - l0 == 1 and ctl == [1, 0, 1, 1], (l0, l1, ctl)      # ctrl, -, RIS, MIS
+        assert "vwdt: VM2 timed out" not in q.transcript
+        # Kicked every second against a 4 s timeout (2 s a stage), it runs
+        # on; once the kicks stop (SIGKILL: no magic close), the hypervisor
+        # resets it and its DM, as for the guest's own reboot, starts it again.
+        q.command("watchdog -T 4 -t 1 /dev/watchdog0 && sleep 8")
+        assert "vwdt: VM2 timed out" not in q.transcript and \
+            "hv.vm=2" in q.command("cat /proc/cmdline").split()
+        t0 = time.monotonic()
+        q.send("killall -9 watchdog\n")
+        q.wait(r"\[hv\] vwdt: VM2 timed out twice - reset\n", 30)    # may follow the prompt
+        took = time.monotonic() - t0
+        assert 1.0 <= took <= 10.0, took
+        vm2_shell(q)
+        print(f"DM-017/ARM: real-time VM2: sp805_wdt bound, /dev/watchdog0; RESEN clear: "
+              f"ctrl/RIS/MIS {ctl[0]}/{ctl[2]}/{ctl[3]} after 1 s, VM2 LINE {l0} -> {l1}, no "
+              f"reset; kicked 8 s against 4 s, no reset; kicks stopped -> hypervisor reset "
+              f"in {took:.1f} s, DM restarted it, shell back", flush=True)
+        q.command("for c in 1 2; do taskset $c sh -c 'while :; do :; done' & done")
+        q.focus(0)
+        # The watchdog's run filled pCPUs 2-3's trace buffers: drained before.
+        q.command("/hyper-trace 1 /tmp/drain /dev/acrn_trace_2 /dev/acrn_trace_3 > /dev/null 2>&1")
         # DM-013: its DM stopped (SIGSTOP), VM2 runs on. Over 2 s its pCPUs
         # record its exits -- a pick, if any, still its own vCPU, never
         # preempted -- and in VM2 both vCPUs' timer interrupts count on.
@@ -1175,10 +1235,13 @@ def run(log):
         dm3 = q.command("kill -CONT $(cat /tmp/dm3.pid); kill -TERM $(cat /tmp/dm3.pid); "
                         "wait $(cat /tmp/dm3.pid); echo rc=$?; cat /tmp/dm3.log", timeout=30)
         dm3 = [l for l in dm3.splitlines() if l.startswith(("dm: ", "rc="))]
-        assert len(dm3) == 5 and dm3[:3] == ["rc=0", "dm: vm2 created, 128 MB at 0x40000000",
+        # (DM-017: the watchdog's reset in between, served as the guest's own.)
+        assert len(dm3) == 7 and dm3[:3] == ["rc=0", "dm: vm2 created, 128 MB at 0x40000000",
                                              "dm: vm2 affinity 3,2, real-time"] and \
             dm3[3].startswith("dm: vm2 started, kernel ") and \
-            dm3[4] == "dm: vm2 real-time, left running", dm3
+            dm3[4] == "dm: vm2 reset by the guest" and \
+            dm3[5].startswith("dm: vm2 started, kernel ") and \
+            dm3[6] == "dm: vm2 real-time, left running", dm3
         q.focus(2)
         t2 = timer_counts(q.command("sleep 1; grep arch_timer /proc/interrupts"))
         assert all(b > a for a, b in zip(t1, t2)), (t1, t2)
@@ -1194,7 +1257,7 @@ def run(log):
         print(f"DM-013/ARM: --rtvm with --vblk refused; real-time VM2's tree {' '.join(dt3)}; "
               f"its DM stopped: pCPU2 {got['2']}, pCPU3 {got['3']} trace entries in 2 s, picks "
               f"{sum(pk[2].values())}/{sum(pk[3].values())} its own, none preempted, arch_timer "
-              f"{t0} -> {t1}; SIGTERM: {dm3[4][4:]}, arch_timer -> {t2}; powered off, "
+              f"{t0} -> {t1}; SIGTERM: {dm3[6][4:]}, arch_timer -> {t2}; powered off, "
               f"paused and destroyed by the Service VM", flush=True)
         # DM-004/common (ADR-0038): the DM launches the post-launched VM2 on
         # 128 MB of its own memory -- the HSM pins and maps it -- and the
@@ -1260,6 +1323,20 @@ def run(log):
         own = q.command("/hsm_test 1 dev assign 2 0x9030000").strip()
         assert own == "HSM: vm1 assign 2 0x9030000 rc -1", own   # HSM-009: -EPERM
         print("boot/topology/console: PASS", flush=True)
+        # DM-017: the static VM1's watchdog: kicks stopped, the hypervisor
+        # resets it and, as on its own reboot (HV-047), boots it again.
+        wd = q.command("insmod /watchdog.ko && insmod /sp805_wdt.ko && [ -c /dev/watchdog0 ] && "
+                       "echo dev-ok && watchdog -T 2 -t 1 /dev/watchdog0 && sleep 3")
+        assert wd.split()[-1] == "dev-ok" and "vwdt: VM1 timed out" not in q.transcript, wd
+        t0 = time.monotonic()
+        q.send("killall -9 watchdog\n")
+        q.wait(r"\[hv\] vwdt: VM1 timed out twice - reset\n", 30)    # may follow the prompt
+        took = time.monotonic() - t0
+        q.wait(r"^\[hv\] VM1 rebooted from its boot image \(0\)\n", 30)
+        assert 0.5 <= took <= 10.0 and "hv.vm=1" in q.reach_shell().split(), took
+        print(f"DM-017/ARM: static VM1 kicked 3 s against 2 s, no reset; kicks stopped -> "
+              f"hypervisor reset in {took:.1f} s, rebooted from its boot image, shell back",
+              flush=True)
         # HV-047: no device model manages the static VM1, so the hypervisor
         # reboots it: its boot image back, as QEMU loaded it, and a shell.
         t0 = time.monotonic()
@@ -1286,7 +1363,7 @@ def run(log):
         life = [l for l in q.command(f"/hsm_test 0 lifecycle 1 {entry}").splitlines()
                 if l.startswith("HSM: ")]
         assert life == [
-            "HSM: vm0 lifeline event 1 seq 2 lc 2",     # HV-047's reset was seq 1
+            "HSM: vm0 lifeline event 1 seq 3 lc 2",     # DM-017's reset seq 1, HV-047's seq 2
             "HSM: vm0 reset running rc -16",
             "HSM: vm0 start running rc -22",
             "HSM: vm0 destroy self rc -22",

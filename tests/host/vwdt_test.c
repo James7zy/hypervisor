@@ -1,0 +1,197 @@
+/* SPDX-License-Identifier: BSD-3-Clause */
+/* DM-017: the SP805 virtual watchdog -- its registers, the two-stage
+ * countdown on a faked hv_timer and clock, the interrupt, the reset
+ * through vm_guest_stop, and that a stale expiry does nothing. */
+#include <stdarg.h>
+#include <stdio.h>
+#include <types.h>
+#include <percpu.h>
+#include <vm.h>
+#include <vm_config.h>
+#include <mmio.h>
+#include <virq.h>
+#include <hv_timer.h>
+#include <vwdt.h>
+#include "host_test.h"
+
+int tests_run, tests_failed;
+
+#define WDT_BASE 0x090c0000ULL
+#define FREQ     62500000ULL                /* cpu_arch_now() counts per second */
+#define CLK      24000000ULL                /* WDOGCLK */
+
+struct vm vm[NR_VMS];
+const struct vm_config vm_configs[NR_VMS] = {
+    [1] = { .vwdt_base = WDT_BASE, .vwdt_irq = 42 },
+};
+struct percpu *x86_this_percpu;
+static struct percpu pc;
+
+static u64 now;
+static int pulses, stops, kicks, registered, claims;
+static u32 stop_event;
+static bool vcpus_on = true;
+static struct hv_timer *armed;              /* the vwdt's timer, once seen */
+static mmio_handler_t handler;
+static void *hctx;
+
+u64 cpu_arch_now(void) { return now; }
+u64 cpu_arch_timer_freq(void) { return FREQ; }
+void cpu_arch_kick(u32 pcpu) { (void)pcpu; kicks++; }
+int printk(const char *fmt, ...) { (void)fmt; return 0; }
+bool vm_any_vcpu_on(const struct vm *v) { (void)v; return vcpus_on; }
+
+void hv_timer_add(struct hv_timer *t, u32 pcpu, u64 deadline)
+{
+    armed = t;
+    t->pcpu = pcpu;
+    t->deadline = deadline;
+}
+
+void hv_timer_del(struct hv_timer *t)
+{
+    t->pcpu = HV_TIMER_IDLE;
+}
+
+int virq_claim(struct vm *m, u32 virq, u8 src, bool level)
+{
+    TEST_ASSERT(m == &vm[1] && virq == 42 && src == VIRQ_SRC_HV && !level);
+    claims++;
+    return 0;
+}
+
+int virq_pulse(struct vm *m, u32 virq, u8 src)
+{
+    TEST_ASSERT(m == &vm[1] && virq == 42 && src == VIRQ_SRC_HV);
+    pulses++;
+    return 0;
+}
+
+void vm_guest_stop(struct vm *m, u32 event)
+{
+    TEST_ASSERT(m == &vm[1]);
+    stop_event = event;
+    stops++;
+}
+
+int mmio_bus_register(struct vm *m, u64 base, u64 len, mmio_handler_t h, void *ctx)
+{
+    TEST_ASSERT(m == &vm[1] && base == WDT_BASE && len == 0x1000 && ctx == m);
+    handler = h;
+    hctx = ctx;
+    registered++;
+    return 0;
+}
+
+static u32 rd(u64 off)
+{
+    struct mmio_access a = { .offset = off, .size = 4 };
+
+    TEST_ASSERT(handler(&a, hctx) == 0);
+    return (u32)a.data;
+}
+
+static void wr(u64 off, u32 val)
+{
+    struct mmio_access a = { .offset = off, .size = 4, .is_write = true, .data = val };
+
+    TEST_ASSERT(handler(&a, hctx) == 0);
+}
+
+/* The queue's expiry: off the queue, then the callback, at its deadline. */
+static void fire(void)
+{
+    now = armed->deadline;
+    armed->pcpu = HV_TIMER_IDLE;
+    armed->fn(armed);
+}
+
+int main(void)
+{
+    static const u8 id[8] = { 0x05, 0x18, 0x14, 0x00, 0x0D, 0xF0, 0x05, 0xB1 };
+
+    x86_this_percpu = &pc;
+    for (u32 i = 0; i < NR_VMS; i++) {
+        vm[i].id = i;
+        vm[i].config = &vm_configs[i];
+    }
+    vwdt_init();
+    TEST_ASSERT(registered == 1 && claims == 1);    /* VM1 only: VM0 has none */
+
+    /* The PrimeCell ids Linux's amba bus matches (0x00141805). */
+    for (u32 i = 0; i < 8; i++)
+        TEST_ASSERT(rd(0xFE0 + 4 * i) == id[i]);
+    /* Reset state: load and value all ones, stopped, unlocked. */
+    TEST_ASSERT(rd(0x000) == ~0U && rd(0x004) == ~0U && rd(0x008) == 0 && rd(0xC00) == 0);
+
+    /* A one-second load counts nothing until INTEN, then from the load. */
+    now = 1000;
+    wr(0x000, (u32)CLK - 1);
+    TEST_ASSERT(armed == NULL);
+    wr(0x008, 3);                                    /* INTEN | RESEN */
+    TEST_ASSERT(armed != NULL && armed->deadline == 1000 + FREQ);
+    now = 1000 + FREQ / 2;
+    TEST_ASSERT(rd(0x004) == CLK / 2 - 1);           /* half way down */
+
+    /* Locked, every other write is ignored; the key unlocks. */
+    wr(0xC00, 1);
+    TEST_ASSERT(rd(0xC00) == 1);
+    wr(0x008, 0);
+    TEST_ASSERT(rd(0x008) == 3);
+    wr(0xC00, 0x1ACCE551);
+    TEST_ASSERT(rd(0xC00) == 0);
+
+    /* First zero: interrupt raised, the counter goes round again. */
+    fire();
+    TEST_ASSERT(pulses == 1 && stops == 0 && rd(0x010) == 1 && rd(0x014) == 1);
+    TEST_ASSERT(armed->pcpu != HV_TIMER_IDLE && armed->deadline == now + FREQ);
+    /* An expiry that finds the timer queued again is stale, even once the
+     * new deadline has passed too (it is that one's to count). */
+    armed->fn(armed);
+    TEST_ASSERT(pulses == 1 && stops == 0);
+    now = armed->deadline;
+    armed->fn(armed);
+    TEST_ASSERT(pulses == 1 && stops == 0 && armed->pcpu != HV_TIMER_IDLE);
+
+    /* The kick (WDOGIntClr) clears it and reloads; no line rises. */
+    now += FREQ / 4;
+    wr(0x00C, 1);
+    TEST_ASSERT(rd(0x010) == 0 && armed->deadline == now + FREQ && pulses == 1);
+
+    /* Not kicked: interrupt, then the second zero resets the VM. */
+    fire();
+    TEST_ASSERT(pulses == 2 && stops == 0);
+    fire();
+    TEST_ASSERT(stops == 1 && stop_event == VM_LIFELINE_GUEST_RESET && kicks == 1);
+    TEST_ASSERT(armed->pcpu == HV_TIMER_IDLE && rd(0x008) == 2 && rd(0x004) == 0);
+    armed->fn(armed);                                /* a late duplicate: once only */
+    TEST_ASSERT(stops == 1);
+
+    /* The VM's reset puts it back; RESEN clear only ever interrupts. */
+    vwdt_reset(&vm[1]);
+    TEST_ASSERT(rd(0x008) == 0 && rd(0x010) == 0 && rd(0x000) == ~0U);
+    wr(0x000, 99);
+    wr(0x008, 1);                                    /* INTEN */
+    for (int i = 0; i < 5; i++)
+        fire();
+    TEST_ASSERT(pulses == 3 && stops == 1 && armed->pcpu != HV_TIMER_IDLE);
+
+    /* Disabling stops the counter where it is and masks the interrupt;
+     * enabling again with it still set raises the line. */
+    now += 125;                                      /* 48 WDOGCLK ticks */
+    wr(0x008, 0);
+    TEST_ASSERT(armed->pcpu == HV_TIMER_IDLE && rd(0x004) == 51 && rd(0x014) == 0);
+    armed->fn(armed);                                /* stopped: nothing */
+    TEST_ASSERT(pulses == 3 && stops == 1);
+    wr(0x008, 1);
+    TEST_ASSERT(pulses == 4 && armed->pcpu != HV_TIMER_IDLE && rd(0x014) == 1);
+
+    /* A guest that is off already is not reset or counted. */
+    wr(0x008, 3);
+    vcpus_on = false;
+    fire();
+    TEST_ASSERT(stops == 1 && armed->pcpu == HV_TIMER_IDLE);
+
+    printf("vwdt %s (%d assertions)\n", tests_failed ? "FAIL" : "PASS", tests_run);
+    return tests_failed != 0;
+}

@@ -404,11 +404,14 @@ static void test_post_launched(void)
     TEST_ASSERT(BOARD_GIC_DIST_BASE == GUEST_GICD_BASE &&
                 BOARD_GIC_RDIST_BASE == GUEST_GICR_BASE);
     TEST_ASSERT(BOARD_UART_BASE == GUEST_UART_BASE && BOARD_PL011_IRQ == 32U + GUEST_UART_SPI);
+    /* DM-017: and its watchdog, unmapped, where the DM's tree says. */
+    TEST_ASSERT(c->vwdt_base == GUEST_WDT_BASE && c->vwdt_irq == 32U + GUEST_WDT_SPI);
     TEST_ASSERT(build(c, PG_POOL_PAGES) == 0);
     TEST_ASSERT(stage2_build_check(root, c));
     TEST_ASSERT(!mapped(c->mem_base) && !mapped(c->mem_base + c->mem_size - S2_PAGE_SIZE));
     /* DM-015/ARM: the DM's RTC is forwarded: unmapped, and not the vuart's. */
     TEST_ASSERT(!mapped(GUEST_RTC_BASE) && GUEST_RTC_BASE != c->vuart_base);
+    TEST_ASSERT(!mapped(GUEST_WDT_BASE));
     /* DM-012/ARM: so are its PCI windows, ECAM and MMIO, end to end. */
     TEST_ASSERT(!mapped(GUEST_PCI_ECAM) && !mapped(GUEST_PCI_ECAM + GUEST_PCI_ECAM_SIZE - S2_PAGE_SIZE));
     TEST_ASSERT(!mapped(GUEST_PCI_MMIO) && !mapped(GUEST_PCI_MMIO_END - S2_PAGE_SIZE));
