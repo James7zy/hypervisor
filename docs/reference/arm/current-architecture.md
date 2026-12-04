@@ -6,6 +6,16 @@
 >
 > 下面按时间倒序的“修订”块记录各票的增量；§1–§9 的正文已在 XL-013（2026-12-03）对齐到当前代码。
 >
+> **DM-022 修订（2026-12-04）**：DM 有了 virtio-gpio 后端（`hw/virtio_gpio.c`，`--vgpio CHIP:LINE[,LINE...]`，与 `--kernel` 一起），实现
+> virtio 1.2 §5.20 的标准设备（设备号 41，`requestq` + `eventq`，`VIRTIO_GPIO_F_IRQ`）。ACRN 的 `virtio_gpio.c` 是私有协议（0xFFF7），Linux
+> 的 `gpio-virtio` 不认，所以不 vendor，只取它“DM 在 Service VM 的 gpiochip chardev 上做中介”的角色。DM 打开 `/dev/gpiochipCHIP`，用一个
+> GPIO v2 line request 拿下所有允许的线（输入；被 Service VM 占着就拒绝启动），方向、值、沿都经这个 request；guest 线号就是 Service VM
+> 线号，`ngpio` 是最大允许线 + 1，表外的线一律 `STATUS_ERR`、不碰芯片。中断只做沿：eventq 上每条线挂一个缓冲，line request 的 fd 是 DM
+> 循环的 fd 源（gate 里 4/4），沿到了交还缓冲，没缓冲就锁存。计数退出时打印。arm64 的 gate 里是线 103、`virtio_mmio@b000c00`、`virtio6`；
+> x86 走 virtio-pci（只编过）。gate 内核开 `GPIOLIB=y`、`GPIO_CDEV=y`、`DEBUG_FS=y`、`GPIO_VIRTIO=m`、`GPIO_MOCKUP=m`，**Image 重建**，模块树
+> 合成 `../linux-build-gpio` 一棵，DM-021 的 i2c-boardinfo 补丁撤掉；Service VM 的线源是 gpio-mockup，VM2 侧用 `guest/vgpio/`。见
+> [spec](../../superpowers/specs/2026-12-04-dm022-virtio-gpio-design.md)。
+>
 > **DM-021 修订（2026-12-04）**：DM 有了 virtio-i2c 后端（`--vi2c BUS:ADDR[:ADDR...]`，与 `--kernel` 一起）。代码 vendor 自 ACRN 的
 > `virtio_i2c.c`（`third_party/acrn/devicemodel/virtio_i2c.c`，`NOTICE` 登记 14d244b99），去掉请求线程、ACPI 与多总线：DM 打开 Service VM 的
 > `/dev/i2c-BUS`（必须是 plain I2C；允许的地址被 Service VM 驱动占着就拒绝启动），在 `qnotify` 里对每个请求做一次 `I2C_RDWR`。允许表只收
