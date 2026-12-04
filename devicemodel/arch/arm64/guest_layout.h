@@ -19,6 +19,11 @@
 /* DM-015/ARM: the DM's PL031, where QEMU virt puts its own; no interrupt
  * (no alarm). Past the vuart's page, so Stage-2 forwards it to the DM. */
 #define GUEST_RTC_BASE       0x09010000ULL
+/* DM-017: the hypervisor's SP805 watchdog, every VM the DM launches (a
+ * real-time one too): never forwarded to the DM. Level-high in the tree as
+ * the SP805's WDOGINT; delivered as an edge on each rise. */
+#define GUEST_WDT_BASE       0x090C0000ULL
+#define GUEST_WDT_SPI        10U
 #define GUEST_VIRTIO_BASE    0x0B000000ULL   /* DM's slots, trapped and forwarded */
 #define GUEST_VIRTIO_STRIDE  0x200ULL
 #define GUEST_VIRTIO_SPI     65U             /* slot n -> SPI 65 + n */
@@ -50,6 +55,10 @@ _Static_assert(GUEST_PCI_MMIO >= GUEST_VIRTIO_BASE + GUEST_VIRTIO_SLOTS * GUEST_
                "PCI between the virtio slots and RAM, MMIO below ECAM");
 _Static_assert(GUEST_PCI_SPI > GUEST_UART_SPI && GUEST_PCI_SPI + GUEST_PCI_SPIS <= GUEST_VIRTIO_SPI,
                "INTx SPIs between the vuart's and the virtio slots'");
+_Static_assert(GUEST_WDT_BASE >= GUEST_RTC_BASE + 0x1000ULL &&
+               GUEST_WDT_BASE + 0x1000ULL <= GUEST_VIRTIO_BASE &&
+               GUEST_WDT_SPI >= GUEST_PCI_SPI + GUEST_PCI_SPIS && GUEST_WDT_SPI < GUEST_VIRTIO_SPI,
+               "the watchdog clear of the RTC, the INTx lines and the virtio slots");
 
 /* booting.rst: a 2 MB-aligned base plus text_offset (0 since Linux 5.8). */
 #define GUEST_KERNEL_IPA     GUEST_RAM_BASE

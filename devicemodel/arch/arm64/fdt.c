@@ -424,6 +424,22 @@ size_t guest_fdt_build(void *buf, size_t cap, const struct guest_dt *dt)
     PROP_STR(&f, "clock-names", "uartclk\0apb_pclk");
     end(&f);
 
+    /* DM-017: the hypervisor's watchdog -- a real-time VM's too. */
+    snprintf(name, sizeof(name), "watchdog@%llx", (unsigned long long)GUEST_WDT_BASE);
+    begin(&f, name);
+    PROP_STR(&f, "compatible", "arm,sp805\0arm,primecell");
+    {
+        uint32_t reg[4] = { HI(GUEST_WDT_BASE), LO(GUEST_WDT_BASE), 0, 0x1000 };
+        uint32_t irq[3] = { 0, GUEST_WDT_SPI, 4 };      /* SPI, level-high */
+        uint32_t clk[2] = { PH_CLK, PH_CLK };
+
+        prop_cells(&f, "reg", reg, 4);
+        prop_cells(&f, "interrupts", irq, 3);
+        prop_cells(&f, "clocks", clk, 2);
+    }
+    PROP_STR(&f, "clock-names", "wdog_clk\0apb_pclk");
+    end(&f);
+
     /* DM-013: a real-time VM gets neither (the DM does not serve it). */
     if (!dt->rtvm) {
         /* DM-015/ARM: the DM's RTC; no interrupts property (no alarm). The AMBA

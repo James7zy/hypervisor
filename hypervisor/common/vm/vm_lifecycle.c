@@ -7,6 +7,7 @@
 #include <cpu.h>
 #include <io_req.h>
 #include <vuart.h>
+#include <vwdt.h>
 #include <virq.h>
 #include <iommu.h>
 #include <ptdev.h>
@@ -92,6 +93,7 @@ static int create_locked(struct vm *m, const struct vm_config *cfg)
         return VM_LC_ENOMEM;
     vcpu_arch_reset(&m->vcpu[0], cfg);
     vuart_reset(m);         /* DM-011: nothing typed while EMPTY */
+    vwdt_reset(m);          /* DM-017: nor counted */
     dm_lines_off(m);
     m->lc = VM_LC_CREATED;
     return VM_LC_OK;
@@ -220,6 +222,7 @@ int vm_reset(struct vm *m)
         vcpus_off(m);
         vcpu_arch_reset(&m->vcpu[0], m->config);
         vuart_reset(m);                 /* the rebooted guest starts clean */
+        vwdt_reset(m);
         dm_lines_off(m);
         vm_arch_dev_quiesce(m);         /* HSM-009: devices kept, quiet */
         ptdev_reset_vm(m);              /* HV-048: bindings kept, re-armed */
@@ -246,6 +249,7 @@ static int destroy_locked(struct vm *m)
             vcpu_arch_destroy(&m->vcpu[i]);
         vcpus_off(m);
         vuart_reset(m);                 /* no stale mask to pulse an EMPTY VM */
+        vwdt_reset(m);
         dm_lines_off(m);
         (void)vm_resume(m);
         m->lc = VM_LC_EMPTY;

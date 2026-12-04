@@ -23,6 +23,13 @@
 #if !defined(CONFIG_DEBUG_UART) && defined(CONFIG_SVM_XVM2)
 #error "release build: VM0's dev_win is the virtio window in this profile"
 #endif
+/* DM-017: a watchdog for the guest VMs, where the board has one. Not the
+ * Service VM's: its reset is the whole system's (HV-047). */
+#ifdef BOARD_VWDT_BASE
+#define VM_VWDT_CONFIG .vwdt_base = BOARD_VWDT_BASE, .vwdt_irq = BOARD_VWDT_IRQ
+#else
+#define VM_VWDT_CONFIG
+#endif
 /* HSM-007/ARM: the Service VM (VM0) is told of a new io_req on this line. */
 #define VM_SERVICE_UPCALL .upcall_irq = BOARD_HSM_UPCALL_IRQ
 
@@ -142,7 +149,7 @@ const struct vm_config vm_configs[NR_VMS] = {
             .boot_off = BOARD_LINUX2_BOOT_OFF, .boot_len = BOARD_LINUX2_BOOT_LEN,
             .boot_copy_pa = BOARD_LINUX2_BOOT_COPY_PA,
 #endif
-            VM_VUART_CONFIG },
+            VM_VUART_CONFIG, VM_VWDT_CONFIG },
 #endif
 #if CONFIG_NR_VMS > 2
     /*
@@ -171,7 +178,7 @@ const struct vm_config vm_configs[NR_VMS] = {
 #else
             .vcpu_pcpu = {2, 3},
 #endif
-            VM_VUART_CONFIG },
+            VM_VUART_CONFIG, VM_VWDT_CONFIG },
 #endif
 };
 #endif

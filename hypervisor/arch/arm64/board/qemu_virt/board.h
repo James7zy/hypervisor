@@ -33,6 +33,12 @@
  * hsm node, interrupts=<0 64 1> → 32+64). An SPI no QEMU virt device
  * drives (UART 33, PCIe 35-38, GPIO 39, virtio-mmio 48-79). */
 #define BOARD_HSM_UPCALL_IRQ  96U
+/* DM-017: the emulated SP805 watchdog of VM1 and VM2 (DTS watchdog node,
+ * interrupts=<0 10 4> -> 32+10, level). A page no QEMU virt device uses,
+ * between its secure GPIO (0x090b0000) and the io_req pages; an SPI no
+ * QEMU virt device drives (UART1 40, ACPI GED 41, virtio-mmio from 48). */
+#define BOARD_VWDT_BASE       0x090c0000UL
+#define BOARD_VWDT_IRQ        42U
 
 /* HV-025b: one 4 KB io_req page per VM, exposed to the Service VM only, at
  * BASE + id * 4 KB. Lives inside the unmapped PL011 2 MB hole and outside the
