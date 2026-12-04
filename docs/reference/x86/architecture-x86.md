@@ -394,6 +394,13 @@ AMD-DM 出口门禁 `make test-x86-dm`（HV-056）：VM0 的 DM 拉起 VM2，带
 
 门禁与 `make test-x86-linux` 共用镜像，不并入 `make test`（[HV-056 spec](../../superpowers/specs/2026-12-02-hv056-amd-dm-exit-design.md)）。
 
+> **2026-12-03 修订（H-285）**：`make test-x86-linux` 跟上三张 ARM 票。x86 镜像重建：guest 内核内建 `HW_RANDOM_VIRTIO`，`hsm.ko` 由
+> `hsm_main.c`、`hsm_trace.c`、`hsm_eventfd.c` 编成（ABI 报 1.6），initramfs 带 `/bin/hyper-trace` 和 `/resource_peek`（x86 分支每次访问一条 MOV，
+> 是 `instr_emul.c` 能解码的形式）。VM2 的 DM 多两个设备：slot 3 的 virtio-rng（class 0xff0000，GSI 19）和 slot 4 的 ivshmem-plain
+> （BAR2 陷入、由 DM 服务）。gate 检查 VM2 的 hwrng、VM2 与 Service VM 经 BAR2 的往返，以及 Service VM 在 6 个 pCPU 上收集 trace 与 log。
+> x86 只有两个 trace 探针：SVM 的退出分发（`TRACE_VM_EXIT`）和通用的 hypercall 入口；物理中断表现为退出码 0x60，没有 arm64 的
+> `TRACE_VMEXIT_EXTERNAL_INTERRUPT`（[H-285 spec](../../superpowers/specs/2026-12-03-amd-x86-gate-catchup-design.md)）。
+
 ```mermaid
 sequenceDiagram
     participant Q as QEMU loader
