@@ -91,10 +91,17 @@ def self_test():
     print("x86 parser self-test PASS")
 
 
-def qemu_argv():
+# HV-037 (run_x86_dm_test.py): q35, for AMD-Vi (QEMU's pc has none), with an
+# edu at 0:6.0 for a real-time VM2. q35 puts RAM past 2.75 GB above 4 GB; the
+# board's layout ends below 2.5 GB. pt=off and dma_mask as test-x86's.
+PT_MACHINE = ["-M", "q35", "-m", "2560M", "-device", "amd-iommu,pt=off",
+              "-device", "edu,addr=6,dma_mask=0xffffffff"]
+
+
+def qemu_argv(pt=False):
     argv = ["qemu-system-x86_64", "-accel", "tcg", "-cpu", "qemu64,+svm,+npt,-hypervisor,+xsave",
-            "-m", "3G", "-smp", "6", "-nodefaults", "-no-reboot", "-display", "none",
-            "-serial", "stdio"]
+            "-smp", "6", "-nodefaults", "-no-reboot", "-display", "none",
+            "-serial", "stdio"] + (PT_MACHINE if pt else ["-m", "3G"])
     for vm, (bz, rd) in STAGE.items():
         for f, addr in ((os.environ["X86_LINUX_IMAGE"], bz), (os.environ["X86_LINUX_INITRD"], rd)):
             argv += ["-device", f"loader,file={f},addr={addr:#x},force-raw=on"]

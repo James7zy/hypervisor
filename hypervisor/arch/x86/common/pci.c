@@ -168,7 +168,10 @@ static int pt_one(const struct vm_config *cfgs, u32 nvms, u32 id, u32 k, u16 bdf
         for (u32 j = 0; j < X86_PT_MAX; j++)
             if ((v != id || j != k) && bdf != 0U && cfgs[v].arch.pt[j].bdf == bdf)   /* 0: empty */
                 return PCI_PT_ETAKEN;
-    if (c->load_order != VM_LOAD_STATIC)
+    /* A static table cannot place a post-launched VM's device: its RAM is
+     * not known at boot. A run-time one (HV-037) comes after the DM gave it
+     * RAM, inside the window checked below. */
+    if (c->load_order != VM_LOAD_STATIC && k != X86_PT_MAX)
         return PCI_PT_ELATE;
     for (u32 b = 0; b < 6U; b++) {
         u64 base = p->bar[b].base, size = p->bar[b].size;

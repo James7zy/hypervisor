@@ -168,9 +168,15 @@ static void test_dyn_check(void)
     TEST_ASSERT(pci_pt_dyn_check(cfg, 2, 1, d, 4, NIC) == 0);
     cfg[1].mem_base = 0xFEB00000U;                      /* NIC's BAR over its RAM */
     TEST_ASSERT(pci_pt_dyn_check(cfg, 2, 1, d, 4, NIC) == PCI_PT_EOVERLAP);
+    /* HV-037: a post-launched VM takes one at run time, its BARs kept off
+     * its RAM window; its static table still cannot name one. */
     reset();
-    cfg[1].load_order = VM_LOAD_POST_LAUNCHED;          /* no RAM of its own */
-    TEST_ASSERT(pci_pt_dyn_check(cfg, 2, 1, d, 4, EDU) == PCI_PT_ELATE);
+    cfg[1].load_order = VM_LOAD_POST_LAUNCHED;
+    TEST_ASSERT(pci_pt_dyn_check(cfg, 2, 1, d, 4, NIC) == 0);
+    cfg[1].mem_base = 0xFEB00000U;
+    TEST_ASSERT(pci_pt_dyn_check(cfg, 2, 1, d, 4, NIC) == PCI_PT_EOVERLAP);
+    cfg[1].arch.pt[0] = (struct x86_pt_dev){ EDU, 16, 0 };
+    TEST_ASSERT(pci_pt_check(cfg, 2, 1, d, 4) == PCI_PT_ELATE);
 }
 
 int main(void)

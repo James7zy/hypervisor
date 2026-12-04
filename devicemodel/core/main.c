@@ -68,7 +68,7 @@ static int usage(void)
                     "       hyper-dm --vmid N --kernel IMAGE [--ramdisk FILE] [--bootargs ARGS] [--vcon]\n"
                     "                [--vblk DISK] [--vnet TAP] [--vrnd] [--vinput EVDEV[,SERIAL]]\n"
                     "                [--ivshmem NAME[,SIZE]] [--vi2c BUS:ADDR[:ADDR...]]\n"
-                    "                [--vgpio CHIP:LINE[,LINE...]] [--cpu_affinity PCPU,PCPU... [--rtvm]]\n");
+                    "                [--vgpio CHIP:LINE[,LINE...]] [--cpu_affinity PCPU,PCPU... [--rtvm [--pt DEV]]]\n");
     return 2;
 }
 
@@ -105,7 +105,7 @@ int main(int argc, char **argv)
             launch = 1; /* ADR-0038: launch the VM on our RAM, twice */
         else if (i + 1 < argc && strcmp(argv[i], "--pt") == 0 && ctx.pt_dev == 0 &&
                  (ctx.pt_dev = strtoull(argv[i + 1], &end, 0)) != 0 && *end == '\0')
-            i++;        /* HSM-009: a device the launch test's VM reads */
+            i++;        /* HSM-009: a device the launch test's VM reads; HV-037: a real-time VM's */
         else if (i + 1 < argc && strcmp(argv[i], "--kernel") == 0 && !kernel)
             kernel = argv[++i];     /* DM-002: an arm64 Image or x86 bzImage */
         else if (i + 1 < argc && strcmp(argv[i], "--ramdisk") == 0 && !ramdisk)
@@ -136,7 +136,8 @@ int main(int argc, char **argv)
     if ((kernel == NULL && (ramdisk != NULL || bootargs != NULL || vblk != NULL ||
                             vnet != NULL || vrnd || ivshmem != NULL || vinput != NULL ||
                             vi2c != NULL || vgpio != NULL || affinity != NULL)) ||
-        (kernel != NULL && (launch || test_dev || hold)) || (ctx.pt_dev != 0 && !launch) ||
+        (kernel != NULL && (launch || test_dev || hold)) ||
+        (ctx.pt_dev != 0 && !launch && !(kernel != NULL && rtvm)) ||
         (rtvm && affinity == NULL))
         return usage();
     errno = 0;
@@ -146,8 +147,11 @@ int main(int argc, char **argv)
     /* DM-013: a real-time VM gets nothing this process emulates (ACRN's
      * RTVM: passthrough and the hypervisor's own devices) -- a device of
      * ours puts us on its run-time path, and a stalled DM would stall it.
-     * shortcut: no device option is allowed with --rtvm, as --pt only goes
-     * with --launch-test; allow --pt here once a booted VM takes one. */
+     * HV-037: --pt is the one device it takes; the hypervisor answers for
+     * the function (x86: its configuration space at its host BDF), so it
+     * outlives us. shortcut: only a real-time VM we boot takes --pt -- our
+     * PCI bus would have to keep the function's slot free for any other;
+     * and the arm64 tree does not describe the device. */
     const char *emulated = vcon ? "--vcon" : vblk ? "--vblk" : vnet ? "--vnet" :
                            vrnd ? "--vrnd" : vinput ? "--vinput" : ivshmem ? "--ivshmem" :
                            vi2c ? "--vi2c" : vgpio ? "--vgpio" : NULL;
