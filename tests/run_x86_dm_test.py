@@ -16,7 +16,7 @@ import sys
 import time
 
 sys.dont_write_bytecode = True
-from run_x86_linux_test import Qemu, qemu_argv, cmd, prompt, FORBIDDEN  # noqa: E402
+from run_x86_linux_test import Qemu, qemu_argv, cmd, prompt, wdt_bound, wdt_expire, FORBIDDEN  # noqa: E402
 
 DM = ("hyper-dm --vmid 2 --kernel /guest/bzImage --ramdisk /guest/initramfs.cpio.gz "
       "--vcon --vblk /tmp/vda.img > /tmp/dm2.log 2>&1 & echo $! > /tmp/dm2.pid")
@@ -25,9 +25,10 @@ DM = ("hyper-dm --vmid 2 --kernel /guest/bzImage --ramdisk /guest/initramfs.cpio
 IOMEM = [r"^\s*00001000-0009fbff : System RAM$", r"^0009fc00-000fffff : Reserved$",
          r"^\s*00100000-07ffffff : System RAM$",
          r"^c0000000-febfffff : PCI Bus 0000:00$", r"^\s+c0000000-c0003fff : 0000:00:01\.0$",
-         r"^\s+c0004000-c0007fff : 0000:00:02\.0$", r"^fec00000-fec003ff : IOAPIC 0$"]
+         r"^\s+c0004000-c0007fff : 0000:00:02\.0$", r"^fec00000-fec003ff : IOAPIC 0$",
+         r"^\s+febff000-febff00f : 0000:00:1e\.0$"]     # DM-017/AMD: the hypervisor's
 LSPCI = ["00:00.0 Class 0600: 1275:1275", "00:01.0 Class 0780: 1af4:1043 virtio-pci",
-         "00:02.0 Class 0180: 1af4:1042 virtio-pci"]
+         "00:02.0 Class 0180: 1af4:1042 virtio-pci", "00:1e.0 Class 0880: 8086:25ab i6300ESB timer"]
 
 
 def irq_counts(text):
@@ -54,6 +55,7 @@ def self_test():
             "00100000-07ffffff : System RAM\n  01000000-01ffffff : Kernel code\n"
             "c0000000-febfffff : PCI Bus 0000:00\n  c0000000-c0003fff : 0000:00:01.0\n"
             "    c0000000-c0003fff : virtio-pci-modern\n  c0004000-c0007fff : 0000:00:02.0\n"
+            "  febff000-febff00f : 0000:00:1e.0\n    febff000-febff00f : i6300ESB timer\n"
             "fec00000-fec003ff : IOAPIC 0\n")
     assert iomem_ok(good)
     assert not iomem_ok(good + "08000000-0fffffff : System RAM\n")
@@ -127,6 +129,13 @@ def run(log):
         assert "hv.vm=0" in cmd(q, "cat /proc/cmdline").split()
         q.focus(2)
         prompt(q)
+        # DM-017/AMD: VM2's watchdog is the hypervisor's -- its configuration
+        # space and BAR never reach the DM -- and its reset the guest's own:
+        # the DM resets VM2, loads it again and starts it.
+        wdt_bound(q)
+        t2 = time.monotonic()
+        took = wdt_expire(q, 2)
+        boot_wd = vm2_shell(q, t2, "")
         # reboot: the hypervisor stops VM2 at CF9, the DM resets it, loads it
         # again and starts it; the file is still on the disk.
         t1 = time.monotonic()
@@ -149,11 +158,11 @@ def run(log):
         dm = cmd(q, "p=$(cat /tmp/dm2.pid); wait $p; echo rc=$?; cat /tmp/dm2.log", 30)
         lines = [l for l in dm.splitlines() if l.startswith("dm: ") or l.startswith("rc=")]
         started = [l for l in lines if l.startswith("dm: vm2 started, kernel ")]
-        assert lines[0] == "rc=0" and len(started) == 2 and started[0] == started[1], dm
+        assert lines[0] == "rc=0" and len(started) == 3 and len(set(started)) == 1, dm
         order = [l for l in lines if l in ("dm: vm2 reset by the guest", "dm: vm2 powered off",
                                            "dm: vm2 destroyed")]
-        assert order == ["dm: vm2 reset by the guest", "dm: vm2 powered off",
-                         "dm: vm2 destroyed"], dm
+        assert order == ["dm: vm2 reset by the guest"] * 2 + ["dm: vm2 powered off",
+                                                              "dm: vm2 destroyed"], dm
         con = re.search(r"^dm: vm2 hvc0 tx (\d+) rx (\d+)$", dm, re.M)
         assert con and con.group(1) == con.group(2) == str(2 * len("hvc-echo-ok\n")), dm
         vda = re.search(r"^dm: vm2 vda reads (\d+) writes (\d+) flushes (\d+) errors 0$", dm, re.M)
@@ -168,6 +177,10 @@ def run(log):
         print(f"VM2: INTx pins 17/18 {before[(17, 'virtio0')]}/{before[(18, 'virtio1')]} -> "
               f"{after[(17, 'virtio0')]}/{after[(18, 'virtio1')]}; hvc0 echo; ext2 copy intact "
               f"after remount and reboot; {vda.group(0)[4:]}", flush=True)
+        print(f"DM-017/AMD: VM2: 'i6300ESB timer' bound to the hypervisor's 00:1e.0 (BAR febff000), "
+              f"/dev/watchdog0; kicked 8 s against 4 s, no reset; kicks stopped -> hypervisor "
+              f"reset in {took:.1f} s, DM reset and reloaded it, /init again in {boot_wd:.0f} s",
+              flush=True)
         print(f"VM2: reboot -> DM reset, reloaded, /init again in {boot2:.0f} s; poweroff -> "
               f"destroyed, DM exit 0; {io.group(0)[4:]}", flush=True)
         print("x86 DM PASS", flush=True)
