@@ -25,6 +25,11 @@
 #define MSR_PAT         0x00000277U
 #define MSR_TSC_DEADLINE 0x000006E0U
 #define MSR_APIC_BASE   0x0000001BU
+#define MSR_UCODE_REV   0x0000008BU
+#define MSR_MISC_ENABLE 0x000001A0U
+/* Fast strings on, BTS and PEBS unavailable (KVM's reset value plus the
+ * fast-string bit the CPU has). */
+#define MISC_ENABLE_VAL ((1ULL << 0) | (1ULL << 11) | (1ULL << 12))
 
 /* MCE, MTRR, MCA: their MSRs are not emulated, and Linux treats a #GP on
  * the machine-check ones as fatal ("MCA architectural violation"). */
@@ -47,15 +52,27 @@ void x86_exit_cpuid(struct vcpu *v)
         /* initial APIC ID; one package of VCPUS_PER_VM cores (HTT) */
         b = (b & 0x0000FFFFU) | ((u32)VCPUS_PER_VM << 16) | (v->vcpu_idx << 24);
         d = (d & ~CPUID_NO_MSRS) | (1U << 28);
+        c &= ~(1U << 15);                               /* PDCM: PERF_CAPABILITIES */
     } else if (leaf == 0x80000001U) {
         /* SVM; NodeId (its MSR is not emulated); TOPOEXT (0x8000001E) */
         c &= ~((1U << 2) | (1U << 19) | (1U << 22));
         d &= ~CPUID_NO_MSRS;                            /* AMD mirrors them here */
     } else if (leaf == 0x80000008U) {
         c = (c & ~0xF0FFU) | (VCPUS_PER_VM - 1U);       /* NC: cores - 1 */
+        /* HV-059: AMD's speculation controls (IBPB, IBRS, STIBP, SSBD,
+         * VIRT_SSBD, PSFD) and PPIN, which KVM also offers on Intel: their
+         * MSRs are not emulated and Linux writes PRED_CMD unguarded. */
+        b &= ~0x1383F000U;
     } else if (leaf == 7U && sub == 0U) {
         b &= ~((1U << 5) | (1U << 16) | (1U << 17) | (1U << 21) | (1U << 26) |
                (1U << 27) | (1U << 28) | (1U << 30) | (1U << 31));   /* AVX2, AVX-512 */
+        /* HV-059, what an Intel CPU adds: TSC_ADJUST's MSR; WAITPKG
+         * (TPAUSE / UMWAIT #UD without their VMX control); SPEC_CTRL,
+         * PRED_CMD, FLUSH_CMD, ARCH_ / CORE_CAPABILITIES. Linux reads
+         * these MSRs unguarded when the bit is set, and none is emulated. */
+        b &= ~(1U << 1);
+        c &= ~(1U << 5);
+        d &= ~0xFC000000U;
     } else if (leaf == 6U) {
         a |= 1U << 2;               /* ARAT: the vLAPIC timer runs in every C-state */
     } else if (leaf == 0xBU || leaf == 0x1FU) {
@@ -64,9 +81,10 @@ void x86_exit_cpuid(struct vcpu *v)
         b = sub == 0U ? 1U : sub == 1U ? VCPUS_PER_VM : 0U;
         c = sub < 2U ? sub | ((sub + 1U) << 8) : sub & 0xFFU;
         d = v->vcpu_idx;                                /* x2APIC ID */
-    } else if (leaf == 0xDU || leaf == 0x8000000AU || leaf == 0x80000026U ||
+    } else if (leaf == 0xAU || leaf == 0xDU || leaf == 0x8000000AU || leaf == 0x80000026U ||
                (leaf >> 8) == 0x400000U) {
-        /* XSAVE, SVM, the host's extended topology, no hypervisor signature yet */
+        /* No PMU (its MSRs are not emulated), XSAVE, SVM, the host's
+         * extended topology, no hypervisor signature yet */
         a = b = c = d = 0;
     }
     x86_guest_set_rax(v, a);
@@ -76,8 +94,9 @@ void x86_exit_cpuid(struct vcpu *v)
     x86_guest_skip(v, 2);
 }
 
-/* ponytail: EFER, PAT, the APIC's MSRs and the one other MSR Linux reads
- * unguarded (HV-054; MCE / MTRR are hidden in CPUID instead). Without NRIPS
+/* ponytail: EFER, PAT, the APIC's MSRs and the others Linux reads
+ * unguarded (HV-054 on AMD, HV-059 on Intel; MCE / MTRR, the PMU and the
+ * speculation controls are hidden in CPUID instead). Without NRIPS
  * (TCG) RIP steps assume no prefixes -- HV-053's decoder has no CPUID / MSR
  * opcodes; decode them when a guest prefixes one on a host without NRIPS. */
 void x86_exit_msr(struct vcpu *v, bool wr)
@@ -144,6 +163,10 @@ void x86_exit_msr(struct vcpu *v, bool wr)
         }
     } else if (msr == MSR_K8_INT_PENDING_MSG && !wr) {
         val = 0;                    /* no C1E: Linux reads it on family 0xF */
+    } else if (msr == MSR_UCODE_REV) {
+        val = 0;                    /* HV-059: Intel family 6 writes 0, then reads */
+    } else if (msr == MSR_MISC_ENABLE && !wr) {
+        val = MISC_ENABLE_VAL;      /* HV-059: read unguarded on Intel family 6 */
     } else {
         x86_guest_inject(v, 13, true);
         return;
@@ -283,6 +306,23 @@ static u32 fetch_insn(struct vcpu *v, const struct x86_guest_ctl *c, enum x86_cp
     if (mode != X86_MODE_64)
         gla = (gla + c->cs_base) & 0xFFFFFFFFULL;
     return x86_insn_fetch(&pg, gpa_read, v->owner, gla, buf, X86_INSN_MAX);
+}
+
+/* HV-059: a #UD the backend intercepts (VMX). VMMCALL, AMD's hypercall,
+ * which the x86 guest images use, is the hypercall there too (KVM
+ * emulates it the same way, handle_ud); any other #UD is the guest's. The
+ * backend gives x86_guest_skip VMMCALL's 3 bytes. */
+void x86_exit_ud(struct vcpu *v)
+{
+    static const u8 vmmcall[3] = { 0x0F, 0x01, 0xD9 };
+    struct x86_guest_ctl c;
+    u8 buf[X86_INSN_MAX];
+
+    x86_guest_ctl(v, &c);
+    if (fetch_insn(v, &c, cpu_mode(&c), buf) >= 3U && __builtin_memcmp(buf, vmmcall, 3) == 0)
+        x86_exit_hypercall(v);
+    else
+        x86_guest_inject(v, 6, false);
 }
 
 /* RAX and RSP live in the control block; the emulator wants all sixteen. */
