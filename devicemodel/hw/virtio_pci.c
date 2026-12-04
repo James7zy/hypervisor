@@ -8,8 +8,13 @@
  * both (virtio 1.x 4.1.4.5).
  */
 #include <errno.h>
+#include <stdio.h>
+#include <string.h>
+#include <sys/eventfd.h>
+#include <unistd.h>
 #include <linux/virtio_ids.h>
 #include <linux/virtio_pci.h>
+#include "dm.h"
 #include "virtio_pci.h"
 
 static void pci_notify(struct virtio_base *base, struct virtio_vq_info *vq)
@@ -21,6 +26,100 @@ static void pci_notify(struct virtio_base *base, struct virtio_vq_info *vq)
 }
 
 static const struct virtio_transport pci_transport = { pci_notify };
+
+/* Queue q's doorbell: served once DRIVER_OK is set, on an enabled queue. */
+static void queue_notify(struct virtio_base *b, uint64_t q)
+{
+    if ((b->status & VIRTIO_CONFIG_S_DRIVER_OK) && q < (uint64_t)b->vops->nvq &&
+        b->queues[q].enabled && b->vops->qnotify != NULL)
+        b->vops->qnotify(b, &b->queues[q]);
+}
+
+/* HSM-010/AMD: queue `vq`'s ioeventfd fired -- the guest's doorbell write
+ * was completed in the HSM -- so serve it as that write (virtio_mmio's
+ * mmio_kick). */
+static void pci_kick(void *arg)
+{
+    struct virtio_vq_info *vq = arg;
+    struct virtio_pci_dev *t = vq->base->transport_dev;
+    uint64_t n;
+
+    if (read(t->kick_fd[vq->num], &n, sizeof(n)) != (ssize_t)sizeof(n))
+        return;                 /* nothing pending */
+    t->kicks += n;
+    queue_notify(vq->base, vq->num);
+}
+
+/* HSM-010/AMD: assign (or drop) each queue's ioeventfd on its doorbell in
+ * the BAR at `bar`: NOTIFY + 4q, the 2 bytes of the queue index Linux's
+ * vp_notify writes (iowrite16). 0 or the first error. */
+static int doorbell_fds(struct virtio_pci_dev *t, int assign, uint64_t bar)
+{
+    int rc = 0;
+
+    for (int i = 0; i < t->base->vops->nvq; i++) {
+        struct hv_hsm_ioeventfd a = {
+            .fd = t->kick_fd[i], .len = 2, .data = (uint64_t)i,
+            .addr = bar + VIRTIO_PCI_CAP_NOTIFY + (uint64_t)i * VIRTIO_PCI_NOTIFY_MULT,
+            .flags = HV_HSM_IOEVENTFD_FLAG_DATAMATCH |
+                     (assign ? 0U : HV_HSM_IOEVENTFD_FLAG_DEASSIGN) };
+        int r = vm_ioeventfd(t->base->ctx, &a);
+
+        if (r != 0 && rc == 0)
+            rc = r;
+    }
+    return rc;
+}
+
+/* The BAR left the MMIO table at `address` or entered it there (decoding
+ * switched, or the guest moved it): the doorbells follow. Should the HSM
+ * refuse, the doorbells still work as io_reqs (counted in io_notifies). */
+static void bar_moved(struct vmctx *ctx, struct pci_vdev *pi, int baridx, int enabled,
+                      uint64_t address)
+{
+    struct virtio_pci_dev *t = pi->arg;
+    int rc;
+
+    (void)ctx;
+    if (baridx != VIRTIO_PCI_BAR || !t->eventfds)
+        return;
+    rc = doorbell_fds(t, enabled, address);
+    if (rc != 0)
+        fprintf(stderr, "dm: %s doorbell ioeventfds %s at 0x%llx: %s\n", pi->name,
+                enabled ? "on" : "off", (unsigned long long)address, strerror(-rc));
+}
+
+/* HSM-010/AMD: one ioeventfd per queue (the DM loop waits on it), then a
+ * LEVEL irqfd for the INTx line -- a pulse is refused on a level line --
+ * and the doorbells where the BAR is now. No io_req fallback, as on
+ * virtio-mmio: any failure is the caller's. */
+static int pci_eventfds(struct virtio_pci_dev *t)
+{
+    struct virtio_base *b = t->base;
+    struct pcibar *bar = &t->pi->bar[VIRTIO_PCI_BAR];
+    struct hv_hsm_irqfd q = { .virq = t->pi->lintr.ioapic_irq,
+                              .flags = HV_HSM_IRQFD_FLAG_LEVEL };
+    int rc;
+
+    if (b->ctx->abi_minor < 6U)
+        return -ENOSYS;         /* ADR-0035: the ioctls came with 1.6 */
+    for (int i = 0; i < b->vops->nvq; i++) {
+        t->kick_fd[i] = eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
+        if (t->kick_fd[i] < 0)
+            return -errno;
+        if ((rc = dm_add_fd(t->kick_fd[i], pci_kick, &b->queues[i])) != 0)
+            return rc;
+        dm_enable_fd(t->kick_fd[i], 1);
+    }
+    q.fd = eventfd(0, EFD_CLOEXEC);
+    if (q.fd < 0)
+        return -errno;
+    if ((rc = vm_irqfd(b->ctx, &q)) != 0)
+        return rc;
+    t->pi->lintr.irqfd = q.fd;
+    t->eventfds = 1;
+    return bar->decoded ? doorbell_fds(t, 1, bar->addr) : 0;
+}
 
 static struct virtio_vq_info *sel_vq(struct virtio_pci_dev *t)
 {
@@ -180,9 +279,8 @@ static void bar_write(struct vmctx *ctx, int vcpu, struct pci_vdev *pi, int bari
         break;
     case VIRTIO_PCI_CAP_NOTIFY:
         /* Queue q's doorbell is at 4q, whatever the value written. */
-        if ((b->status & VIRTIO_CONFIG_S_DRIVER_OK) && q < (uint64_t)b->vops->nvq &&
-            b->queues[q].enabled && b->vops->qnotify != NULL)
-            b->vops->qnotify(b, &b->queues[q]);
+        t->io_notifies += t->eventfds;      /* not the ioeventfd's write */
+        queue_notify(b, q);
         break;
     default:
         break;              /* ISR is read-only */
@@ -254,6 +352,7 @@ static struct pci_vdev_ops virtio_pci_ops = {
     .vdev_init = vdev_init,
     .vdev_barread = bar_read,
     .vdev_barwrite = bar_write,
+    .vdev_baraddr = bar_moved,
 };
 
 int virtio_attach(struct virtio_base *base, uint32_t device_id, const struct virtio_where *w)
@@ -274,8 +373,19 @@ int virtio_attach(struct virtio_base *base, uint32_t device_id, const struct vir
         return rc;
     base->transport = &pci_transport;
     base->transport_dev = t;
-    ndevs++;
-    return 0;
+    ndevs++;                /* on the bus: taken even if its eventfds fail */
+    return w->eventfds ? pci_eventfds(t) : 0;
+}
+
+void virtio_pci_eventfd_counts(unsigned long long *io_notifies,
+                               unsigned long long *kicks, unsigned long long *irqfds)
+{
+    *io_notifies = *kicks = *irqfds = 0;
+    for (unsigned int i = 0; i < ndevs; i++) {
+        *io_notifies += devs[i].io_notifies;
+        *kicks += devs[i].kicks;
+        *irqfds += devs[i].pi->lintr.irqfds;
+    }
 }
 
 void virtio_reset_all(void)

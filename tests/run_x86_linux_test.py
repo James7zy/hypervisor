@@ -19,6 +19,8 @@ IPI_RUNS, IPI_MIN, IPI_SECS = 50, 45, 10
 PCPUS = 6                   # board.mk: one trace and one log buffer each (HSM-011)
 SHM = "/dev/shm/hyper-shm"  # DM-016: the Service VM side of VM2's ivshmem
 IVSHMEM = "/sys/bus/pci/devices/0000:00:04.0"   # after the three virtio-pci slots
+RNG = "/sys/bus/pci/devices/0000:00:03.0"       # DM-019: virtio-rng, INTA on GSI 19
+VIRTIO_PCI_NOTIFY = 0x3000  # virtio_pci.h: the doorbells' offset in BAR4
 # The x86 probes (trace.h): SVM's exit dispatch, the physical interrupt
 # dispatch (x86_irq, as arm64's) and the common hypercall entry.
 TRACE_EVENTS = {0x10, 0x10001, 0x10012}
@@ -188,6 +190,20 @@ def run(log):
             [f"acrn_trace_{c}" for c in range(PCPUS)], bufs
         ev = cmd(q, "/hsm_test 0 evfd").strip()
         assert ev == "HSM: vm0 evfd range -22 none -22 set 0 again -16 other -1 drop 0", ev
+        # HSM-010 on x86, as on arm64: the ioeventfd / irqfd refusals on VM 3
+        # (none here either); the tool exits holding seven ioeventfds and a
+        # LEVEL irqfd, and the close drops them.
+        iofd = [l for l in cmd(q, "/hsm_test 0 iofd").splitlines() if l.startswith("HSM: ")]
+        assert iofd == [
+            "HSM: vm0 ioeventfd range -22 len -22 align -22 wide -22 pio -22 notfd -22 set 0 "
+            "dup -17 any -17 fill 7 full -28 other -2 otherfd -2 otherlen -2 drop 0 again -2",
+            "HSM: vm0 irqfd range -22 badfd -9 flags -22 set 0 dup -16 drop 0 again -2",
+        ], iofd
+        gone = cmd(q, "busybox dmesg | busybox grep -cE 'hsm: vm3 ioeventfd 0xb000050/4 data 0x[0-7] "
+                      "signalled 0$'; busybox dmesg | busybox grep -c 'hsm: vm3 irqfd line 100 injected 0$'")
+        assert gone.split()[-2:] == ["8", "2"], gone     # dropped by hand or by the close
+        print("HSM-010/AMD: " + "; ".join(l[len("HSM: vm0 "):] for l in iofd) +
+              "; the close dropped 7 ioeventfds and the irqfd", flush=True)
         # DM-004/AMD: the HSM's default checks (as on arm64) end by starting
         # the io_req consumer on VM1's io_req page, which the Service VM
         # now reaches at BOARD_IO_REQ_IPA; VM1 is static, so none of its
@@ -290,6 +306,10 @@ def run(log):
                      "busybox grep -c .", 30).split()
         assert len(rng) == 4 and re.fullmatch(r"virtio_rng\.\d+", rng[0]) and \
             rng[1:3] == ["4096", "differ"] and int(rng[3]) >= 200, rng
+        # HSM-010/AMD: where VM2 has the rng's BAR4 -- its doorbells.
+        bar4 = cmd(q, f"busybox sed -n 5p {RNG}/resource").split()
+        assert len(bar4) == 3 and int(bar4[0], 16) > 0, bar4
+        doorbell = int(bar4[0], 16) + VIRTIO_PCI_NOTIFY
         # DM-016 on x86: ivshmem-plain -- 1af4:1110, class 0500, BAR0 the
         # 256-byte registers, BAR2 the 1 MiB 64-bit memory -- reached from
         # user space through sysfs; both BARs are trapped to the DM and
@@ -400,9 +420,28 @@ def run(log):
         blk = re.search(r"^dm: vm2 vda reads (\d+) writes (\d+) flushes \d+ errors 0$", dm, re.M)
         assert blk and int(blk.group(1)) > 0 and int(blk.group(2)) > 0, dm
         assert cmd(q, "busybox dd if=/tmp/vda.img bs=1 skip=512 count=7 2>/dev/null; echo").strip() == "WRITEOK"
-        # Only CF8-CFF and the PCI hole are forwarded, and the DM claims all of it.
+        # HSM-010/AMD: every rng doorbell (2 bytes of queue 0 at BAR4 +
+        # 0x3000) was completed in the HSM -- none reached the DM as an
+        # io_req -- and every used buffer raised GSI 19 through the LEVEL
+        # irqfd. The HSM logs each registration it drops: one per memory
+        # decoding toggle of VM2's PCI probe (the doorbells follow the BAR),
+        # the last at VM2's destroy; all at the BAR VM2's sysfs has.
+        kick = re.search(r"^dm: vm2 rng notify io_req 0 ioeventfd (\d+) irqfd (\d+)$", dm, re.M)
+        k2 = cmd(q, "busybox dmesg | busybox grep -E 'hsm: vm2 (ioeventfd|irqfd) '")
+        iofds = re.findall(r"hsm: vm2 ioeventfd (.+) signalled (\d+)$", k2, re.M)
+        sig = sum(int(n) for _, n in iofds)
+        inj = re.findall(r"hsm: vm2 irqfd line 19 injected (\d+)$", k2, re.M)
+        assert kick and iofds and all(w == f"{doorbell:#x}/2 data 0x0" for w, _ in iofds) and \
+            len(inj) == 1 and 0 < int(kick.group(1)) <= sig and \
+            0 < int(inj[0]) <= int(kick.group(2)), (dm, k2)
+        # Only CF8-CFF and the PCI hole are forwarded, and the DM claims all
+        # of it; the HSM's count also has the doorbells it completed itself.
         io = re.search(r"^dm: vm2 stopped, io_req (\d+) unhandled 0 hsm (\d+)$", dm, re.M)
-        assert io and int(io.group(1)) > 0 and io.group(2) == io.group(1), dm
+        assert io and int(io.group(1)) > 0 and int(io.group(2)) == int(io.group(1)) + sig, dm
+        print(f"HSM-010/AMD: VM2's rng doorbells ({doorbell:#x}) all through the ioeventfd, "
+              f"GSI 19 through the LEVEL irqfd -- {kick.group(0)[4:]}; HSM signalled {sig} "
+              f"({len(iofds)} registrations), injected {inj[0]}; {io.group(0)[4:]} "
+              f"(hsm = io_req + {sig} kernel-handled)", flush=True)
         # The DM's own stop: a second VM2 in the slot, SIGINT while it runs.
         cmd(q, "hyper-dm --vmid 2 --kernel /guest/bzImage --ramdisk /guest/initramfs.cpio.gz "
                "> /tmp/dm2.log 2>&1 & echo $! > /tmp/dm2.pid")

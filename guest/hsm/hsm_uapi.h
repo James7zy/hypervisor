@@ -84,8 +84,10 @@ struct hv_hsm_vm_event_fd {
  * registrations of a VM at one address collide (EEXIST) unless both
  * match data and the data differ; DEASSIGN takes the same fields, from
  * the file that registered (ENOENT otherwise). IRQFD: every signal of
- * eventfd `fd` pulses line `virq` of VM `vmid` (SET_IRQLINE's PULSE);
- * EBUSY for an eventfd the VM already has; DEASSIGN by vmid and fd.
+ * eventfd `fd` pulses line `virq` of VM `vmid` (SET_IRQLINE's PULSE) --
+ * with LEVEL raises it (HIGH) instead, for a level line its DM lowers
+ * (SET_IRQLINE LOW); EBUSY for an eventfd the VM already has; DEASSIGN by
+ * vmid and fd.
  * Each kind: 8 per VM (ENOSPC), vmid < 8. A registration goes with its
  * deassign, the close of the file that made it, or the VM's DESTROY --
  * not with RESET. The VM need not exist yet. */
@@ -108,6 +110,7 @@ struct hv_hsm_irqfd {
     unsigned int virq;          /* the VM's line, as SET_IRQLINE's */
 };
 #define HV_HSM_IRQFD_FLAG_DEASSIGN 0x1U
+#define HV_HSM_IRQFD_FLAG_LEVEL    0x2U
 #define HV_HSM_IOCTL_IRQFD _IOW(HV_HSM_IOCTL_MAGIC, 25, struct hv_hsm_irqfd)
 
 #define HV_HSM_IOCTL_IO_REQ_START _IOW(HV_HSM_IOCTL_MAGIC, 4, unsigned int)

@@ -404,6 +404,12 @@ AMD-DM 出口门禁 `make test-x86-dm`（HV-056）：VM0 的 DM 拉起 VM2，带
 > **2026-12-04 修订（H-287）**：x86 补上第三个探针 `TRACE_VMEXIT_EXTERNAL_INTERRUPT`（0x10001），位置与 arm64 的 `el2_irq_handler`
 > 同义：物理中断分发处 `x86_irq`（`common/lapic.c`）的入口，`e` 是向量，`f` 是 0；SVM 的 INTR 退出与空闲 `hlt` 收到的中断都经过它。
 > gate 的事件集合改为正好 `{0x10, 0x10001, 0x10012}`（[H-287 spec](../../superpowers/specs/2026-12-04-amd-svm-intr-trace-design.md)）。
+>
+> **2026-12-04 修订（H-286）**：virtio-pci 接上 HSM-010 的 ioeventfd 与 irqfd（只有 virtio-rnd 打开）。每个队列的 doorbell
+> （BAR4 + 0x3000 + 4q，Linux `vp_notify` 的 2 字节写，DATAMATCH 队列号）登记一个 ioeventfd，经 PCI 核心的 `vdev_baraddr` 钩子跟着 BAR
+> 走——VM2 的 Linux 探测时开关 MEMEN 六次，每次都先注销再登记。INTx 是电平线，hypervisor 拒绝在电平线上 PULSE，所以 irqfd 带新 flag
+> `LEVEL`：signal 发 HIGH，拉低仍是 guest 读 ISR 时 DM 的 `SET_IRQLINE(LOW)`；DM 侧放在 `pci_vdev.lintr.irqfd`，`lintr_drive` 拉高时写它。
+> gate 加了 `hsm_test iofd` 和 `rng notify io_req 0`、HSM 的 signalled / injected 计数（[H-286 spec](../../superpowers/specs/2026-12-04-amd-virtio-pci-eventfd-design.md)）。
 
 ```mermaid
 sequenceDiagram
