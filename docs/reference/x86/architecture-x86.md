@@ -556,17 +556,18 @@ classDiagram
         pci_pt_check：直通表检查
         pci_vdev：直通设备的配置空间视图
     }
-    class vmx_c["vmx/（Intel，未实现）"] {
-        VMCS、EPT、VPID、VMLAUNCH
+    class vmx_c["vmx/（Intel，HV-058 基座）"] {
+        VMCS、静态 EPT、VMLAUNCH / VMRESUME
         exit reason / qualification 解码
-        中断窗口 exiting、TPR shadow
+        vmx_regs：寄存器缓存（退出全读、记脏写回）
+        未做：中断注入、EPT 编辑、VPID
     }
     vmexit_c ..> vendor_h : 只经访问函数
     vintr_c ..> vendor_h
     vm_x86_c ..> vendor_h
     vm_x86_c --> pci_c : 建 VM 时检查直通表；转发配置访问
     svm_c ..|> vendor_h : 实现后端一半
-    vmx_c ..|> vendor_h : 将来实现
+    vmx_c ..|> vendor_h : 实现后端一半
     svm_c --> vmexit_c : 解码后调用 x86_exit_*
     vmx_c --> vmexit_c
 ```
@@ -603,6 +604,12 @@ classDiagram
 - IPI 和定时器唤醒前会读 `x86_guest_rflags`。
 
 SVM 的 VMCB 就是普通内存，所以没有问题。VMX 不能直接用 VMREAD / VMWRITE，因为它们只能访问本 pCPU 当前加载的 VMCS。VMX 后端要像 ACRN `guest/vcpu.c` 的 `run_context` 加 `reg_cached` / `reg_updated` 那样，把这些字段放在内存里，进入 guest 前再写进 VMCS。RFLAGS 要在 put / block 时写回，因为 `x86_irq_wakeable` 依赖它在 BLOCKED 期间保持稳定。
+
+> **2026-12-04 修订（H-276）**：VMX 后端落地（`hypervisor/arch/x86/vmx/`，`X86=vmx`）。`vmx_regs.c` 是上面说的内存副本：14 个字段
+> 在每次退出后全部读入（ACRN 是按需读；这里的读者可能在别的 pCPU 上，面对的又可能是从不 put 的 BLOCKED_IO vCPU，无法判断能否
+> VMREAD），setter 记脏，下次进入前写回，所以 RFLAGS 在 put / block 时已经在内存里。VMCS 由 `vcpu_arch_load` 在 vCPU 绑定的 pCPU 上
+> 建；EPT 暂由 `svm/npt.c` 建（表项读成 EPT 是 RWX、UC，shortcut 到 H-278）。`make test-x86 X86=vmx` 在嵌套 KVM 上跑 basic、uart、
+> mmio 三个场景（[HV-058 spec](../../superpowers/specs/2026-12-04-hv058-vmx-base-design.md)）。
 
 `vcpu_arch_reset` 和 `vcpu_arch_destroy` 末尾要调用 `x86_vcpu_reset` / `x86_vcpu_destroy`。`vm_arch_create` 要在配置检查（vmid、APIC 页重叠、ASID 唯一）之后、建二级页表之前调用 `x86_vm_boot_prepare`。`vcpu_arch_resume` / `put` / `block` 用 `x86_fx_load` / `x86_fx_save`。退出之后，用解码出来的信息调用 `x86_exit_*`。进入 guest 之前，用 `x86_vlapic` 和 `vlapic_flush` 决定注入哪个中断、是否打开中断窗口。
 
