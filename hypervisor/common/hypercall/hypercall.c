@@ -20,10 +20,12 @@
  * major, numbers, argument and return encodings and error codes never
  * change; a new call bumps the minor. */
 #define HC_VERSION_MAJOR 1U
-#define HC_VERSION_MINOR 5U   /* 1.1: peer RAM window (ADR-0036); 1.2: VM lifecycle (ADR-0037);
+#define HC_VERSION_MINOR 6U   /* 1.1: peer RAM window (ADR-0036); 1.2: VM lifecycle (ADR-0037);
                                  1.3: port I/O io_reqs (DM-012/AMD);
                                  1.4: interrupt injection throttle (HV-036);
-                                 1.5: trace and log buffers (HV-032) */
+                                 1.5: trace and log buffers (HV-032);
+                                 1.6: no new call -- the HSM's ioeventfd and
+                                      irqfd ioctls (HSM-010) */
 
 /*
  * Caller classes a table entry can require. Every VM is HC_ROLE_ANY; the

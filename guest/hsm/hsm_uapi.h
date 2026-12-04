@@ -76,6 +76,40 @@ struct hv_hsm_vm_event_fd {
 };
 #define HV_HSM_IOCTL_SETUP_VM_EVENT_FD \
     _IOW(HV_HSM_IOCTL_MAGIC, 23, struct hv_hsm_vm_event_fd)
+/* HSM-010 (ABI 1.6, ACRN ACRN_IOCTL_IOEVENTFD / IRQFD; flag values as
+ * ACRN's). IOEVENTFD: a guest MMIO write of at most `len` bytes at `addr`
+ * of VM `vmid` -- and with DATAMATCH only of value `data` -- is completed
+ * in the HSM, which signals eventfd `fd`; the DM never sees it. len is
+ * 1/2/4/8, addr aligned to it, data fits in it; no port I/O. Two
+ * registrations of a VM at one address collide (EEXIST) unless both
+ * match data and the data differ; DEASSIGN takes the same fields, from
+ * the file that registered (ENOENT otherwise). IRQFD: every signal of
+ * eventfd `fd` pulses line `virq` of VM `vmid` (SET_IRQLINE's PULSE);
+ * EBUSY for an eventfd the VM already has; DEASSIGN by vmid and fd.
+ * Each kind: 8 per VM (ENOSPC), vmid < 8. A registration goes with its
+ * deassign, the close of the file that made it, or the VM's DESTROY --
+ * not with RESET. The VM need not exist yet. */
+struct hv_hsm_ioeventfd {
+    unsigned int       vmid;
+    int                fd;
+    unsigned int       flags;   /* HV_HSM_IOEVENTFD_FLAG_* */
+    unsigned int       len;
+    unsigned long long addr;
+    unsigned long long data;
+};
+#define HV_HSM_IOEVENTFD_FLAG_DATAMATCH 0x2U
+#define HV_HSM_IOEVENTFD_FLAG_DEASSIGN  0x4U
+#define HV_HSM_IOCTL_IOEVENTFD _IOW(HV_HSM_IOCTL_MAGIC, 24, struct hv_hsm_ioeventfd)
+
+struct hv_hsm_irqfd {
+    unsigned int vmid;
+    int          fd;
+    unsigned int flags;         /* HV_HSM_IRQFD_FLAG_* */
+    unsigned int virq;          /* the VM's line, as SET_IRQLINE's */
+};
+#define HV_HSM_IRQFD_FLAG_DEASSIGN 0x1U
+#define HV_HSM_IOCTL_IRQFD _IOW(HV_HSM_IOCTL_MAGIC, 25, struct hv_hsm_irqfd)
+
 #define HV_HSM_IOCTL_IO_REQ_START _IOW(HV_HSM_IOCTL_MAGIC, 4, unsigned int)
 #define HV_HSM_IOCTL_IO_REQ_STOP  _IOR(HV_HSM_IOCTL_MAGIC, 5, unsigned long long)
 #define HV_HSM_IOCTL_IO_PROBE     _IOR(HV_HSM_IOCTL_MAGIC, 6, unsigned int)

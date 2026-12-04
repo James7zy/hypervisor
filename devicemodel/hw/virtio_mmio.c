@@ -1,16 +1,78 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
 /* DM-006/ARM: virtio-mmio v2 transport (see virtio_mmio.h). */
 #include <errno.h>
+#include <sys/eventfd.h>
+#include <unistd.h>
 #include <linux/virtio_mmio.h>
+#include "dm.h"
 #include "mem.h"
 #include "virtio_mmio.h"
 
 static void mmio_notify(struct virtio_base *base, struct virtio_vq_info *vq)
 {
     struct virtio_mmio_dev *t = base->transport_dev;
+    const uint64_t one = 1;
 
     (void)vq;
-    (void)vm_set_gsi_irq(base->ctx, t->irq, HV_HSM_IRQLINE_PULSE);
+    if (t->irq_fd < 0)
+        (void)vm_set_gsi_irq(base->ctx, t->irq, HV_HSM_IRQLINE_PULSE);
+    else if (write(t->irq_fd, &one, sizeof(one)) == (ssize_t)sizeof(one))
+        t->irqfds++;            /* the HSM pulses the line in this write */
+}
+
+static void queue_notify(struct virtio_base *b, uint32_t v)
+{
+    if ((b->status & VIRTIO_CONFIG_S_DRIVER_OK) &&
+        v < (uint32_t)b->vops->nvq && b->queues[v].enabled &&
+        b->vops->qnotify != NULL)
+        b->vops->qnotify(b, &b->queues[v]);
+}
+
+/* HSM-010: queue `vq`'s ioeventfd fired -- the guest's QueueNotify write
+ * was completed in the HSM -- so serve it as that write would have been. */
+static void mmio_kick(void *arg)
+{
+    struct virtio_vq_info *vq = arg;
+    struct virtio_mmio_dev *t = vq->base->transport_dev;
+    uint64_t n;
+
+    if (read(t->kick_fd[vq->num], &n, sizeof(n)) != (ssize_t)sizeof(n))
+        return;                 /* nothing pending */
+    t->kicks += n;
+    queue_notify(vq->base, vq->num);
+}
+
+/* HSM-010: one ioeventfd per queue on QueueNotify, matching the queue
+ * index, and one irqfd for the line. No io_req fallback: any failure is
+ * the caller's (the DM gives up; closing the HSM drops what was made). */
+static int mmio_eventfds(struct virtio_mmio_dev *t)
+{
+    struct virtio_base *b = t->base;
+    struct hv_hsm_irqfd q = { .virq = t->irq };
+    int rc;
+
+    if (b->ctx->abi_minor < 6U)
+        return -ENOSYS;         /* ADR-0035: the ioctls came with 1.6 */
+    for (int i = 0; i < b->vops->nvq; i++) {
+        struct hv_hsm_ioeventfd a = { .flags = HV_HSM_IOEVENTFD_FLAG_DATAMATCH,
+                                      .len = 4, .data = (uint64_t)i,
+                                      .addr = t->ipa + VIRTIO_MMIO_QUEUE_NOTIFY };
+
+        a.fd = t->kick_fd[i] = eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
+        if (a.fd < 0)
+            return -errno;
+        if ((rc = vm_ioeventfd(b->ctx, &a)) != 0 ||
+            (rc = dm_add_fd(a.fd, mmio_kick, &b->queues[i])) != 0)
+            return rc;
+        dm_enable_fd(a.fd, 1);
+    }
+    q.fd = eventfd(0, EFD_CLOEXEC);
+    if (q.fd < 0)
+        return -errno;
+    rc = vm_irqfd(b->ctx, &q);
+    if (rc == 0)
+        t->irq_fd = q.fd;
+    return rc;
 }
 
 static const struct virtio_transport mmio_transport = { mmio_notify };
@@ -95,10 +157,8 @@ static void reg_write(struct virtio_mmio_dev *t, uint64_t off, uint32_t v)
             vq->enabled = 0;
         break;
     case VIRTIO_MMIO_QUEUE_NOTIFY:
-        if ((b->status & VIRTIO_CONFIG_S_DRIVER_OK) &&
-            v < (uint32_t)b->vops->nvq && b->queues[v].enabled &&
-            b->vops->qnotify != NULL)
-            b->vops->qnotify(b, &b->queues[v]);
+        t->io_notifies += t->irq_fd >= 0;   /* not the ioeventfd's write */
+        queue_notify(b, v);
         break;
     case VIRTIO_MMIO_INTERRUPT_ACK:        b->isr &= (uint8_t)~v; break;
     case VIRTIO_MMIO_STATUS: {
@@ -186,7 +246,7 @@ int virtio_mmio_init(struct virtio_mmio_dev *t, struct virtio_base *base,
         ndevs == sizeof(devs) / sizeof(devs[0]))
         return -EINVAL;
     *t = (struct virtio_mmio_dev){ .base = base, .device_id = device_id,
-                                   .ipa = ipa, .irq = irq };
+                                   .ipa = ipa, .irq = irq, .irq_fd = -1 };
     rc = register_mem(&r);
     if (rc != 0)
         return rc;
@@ -208,7 +268,19 @@ int virtio_attach(struct virtio_base *base, uint32_t device_id, const struct vir
     if (npool == sizeof(pool) / sizeof(pool[0]))
         return -EINVAL;
     rc = virtio_mmio_init(&pool[npool], base, device_id, w->ipa, w->irq);
-    if (rc == 0)
-        npool++;
-    return rc;
+    if (rc != 0)
+        return rc;
+    npool++;                /* registered: taken even if its eventfds fail */
+    return w->eventfds ? mmio_eventfds(&pool[npool - 1]) : 0;
+}
+
+void virtio_mmio_eventfd_counts(unsigned long long *io_notifies,
+                                unsigned long long *kicks, unsigned long long *irqfds)
+{
+    *io_notifies = *kicks = *irqfds = 0;
+    for (unsigned int i = 0; i < ndevs; i++) {
+        *io_notifies += devs[i]->io_notifies;
+        *kicks += devs[i]->kicks;
+        *irqfds += devs[i]->irqfds;
+    }
 }

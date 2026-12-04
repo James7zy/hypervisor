@@ -40,6 +40,7 @@
 #define HSM_IO_SLOTS         16U
 #define HSM_IO_OFF_MMIO      64U
 #define HSM_IO_OFF_VALUE     88U
+#define HSM_IO_OFF_KERNEL_HANDLED 132U
 #define HSM_IO_OFF_PROCESSED 136U
 #define HSM_IO_STATE_PENDING    0U
 #define HSM_IO_STATE_COMPLETE   1U
@@ -81,7 +82,8 @@ _Static_assert(__builtin_offsetof(struct hsm_io_slot, reqs.mmio.size) ==
                HSM_IO_OFF_MMIO + 16U, "io_req size offset");
 _Static_assert(__builtin_offsetof(struct hsm_io_slot, reqs.mmio.value) ==
                HSM_IO_OFF_VALUE, "io_req value offset");
-_Static_assert(__builtin_offsetof(struct hsm_io_slot, kernel_handled) == 132U,
+_Static_assert(__builtin_offsetof(struct hsm_io_slot, kernel_handled) ==
+               HSM_IO_OFF_KERNEL_HANDLED,
                "io_req kernel_handled offset");
 
 /* ABI 1.3: the 1.0-1.2 request is the first 32 bytes of today's. */
@@ -368,6 +370,22 @@ static void hsm_event_release(struct file *file)
             eventfd_ctx_put(gone[v]);
 }
 
+/* HSM-010: a write an ioeventfd claims is complete once its eventfd is
+ * signalled (ACRN kernel_handled); its DONE goes out like any other. */
+static bool hsm_io_ioeventfd(struct hsm_consumer *c, unsigned int slot,
+                             void __iomem *base)
+{
+    if (!hsm_ioeventfd_io(c->vmid, readl(base), readl(base + HSM_IO_OFF_MMIO),
+                          readq(base + HSM_IO_OFF_MMIO + 8),
+                          readq(base + HSM_IO_OFF_MMIO + 16),
+                          readq(base + HSM_IO_OFF_VALUE)))
+        return false;
+    writel(1, base + HSM_IO_OFF_KERNEL_HANDLED);
+    writel(HSM_IO_STATE_COMPLETE, base + HSM_IO_OFF_PROCESSED);
+    c->done_pending[slot] = true;
+    return true;
+}
+
 static int hsm_io_thread(void *arg)
 {
     struct hsm_consumer *c = arg;
@@ -409,7 +427,9 @@ static int hsm_io_thread(void *arg)
                        HSM_IO_STATE_PENDING) {
                 writel(HSM_IO_STATE_PROCESSING,
                        base + HSM_IO_OFF_PROCESSED);
-                if (c->user) {
+                if (hsm_io_ioeventfd(c, i, base)) {
+                    progress = true;    /* its DONE goes out next pass */
+                } else if (c->user) {
                     /* DM mode: COMPLETE kicks this thread for the DONE. */
                     set_bit(i, &c->ready);
                     wake_up(&c->dm_wq);
@@ -655,6 +675,7 @@ static int hsm_release(struct inode *inode, struct file *file)
 
     (void)inode;
     hsm_event_release(file);
+    hsm_fds_release(file, -1);          /* HSM-010 */
     mutex_lock(&c->lock);
     if (c->running && c->user) {
         for (u32 i = 0; i < HSM_IO_SLOTS; i++) {
@@ -998,8 +1019,12 @@ static long hsm_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
                  hsm_errno(hsm_hvc(id, vmid, &unused));
             /* ADR-0038: its RAM is the Service VM's again only now that
              * the VM -- and its second stage -- is gone. */
-            if (rc == 0 && cmd == HV_HSM_IOCTL_VM_DESTROY)
+            if (rc == 0 && cmd == HV_HSM_IOCTL_VM_DESTROY) {
                 hsm_memseg_release(vmid);
+                /* HSM-010: its ioeventfds and irqfds, whoever made them
+                 * (a vmid the hypervisor destroyed is small). */
+                hsm_fds_release(NULL, (int)vmid);
+            }
             mutex_unlock(&mem_lock);
             mutex_unlock(&consumer.lock);
             return rc;
@@ -1063,6 +1088,20 @@ static long hsm_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
         if (copy_from_user(&e, (void __user *)arg, sizeof(e)))
             return -EFAULT;
         return hsm_setup_event_fd(&e, file);
+    }
+    case HV_HSM_IOCTL_IOEVENTFD: {
+        struct hv_hsm_ioeventfd a;
+
+        if (copy_from_user(&a, (void __user *)arg, sizeof(a)))
+            return -EFAULT;
+        return hsm_ioeventfd_config(&a, file);
+    }
+    case HV_HSM_IOCTL_IRQFD: {
+        struct hv_hsm_irqfd a;
+
+        if (copy_from_user(&a, (void __user *)arg, sizeof(a)))
+            return -EFAULT;
+        return hsm_irqfd_config(&a, file);
     }
     case HV_HSM_IOCTL_SET_MEMSEG: {
         struct hv_hsm_memseg m;
@@ -1275,6 +1314,7 @@ static void __exit hsm_exit(void)
         free_irq(consumer.irq, &consumer);
     cancel_work_sync(&hsm_event_work);  /* after free_irq: nothing requeues it */
     hsm_event_release(NULL);
+    hsm_fds_release(NULL, -1);          /* empty: every file is closed by now */
 
     mutex_lock(&consumer.lock);
     if (consumer.task != NULL) {

@@ -68,6 +68,11 @@ int vm_query(struct vmctx *ctx, unsigned long long *state);
  * HV_HSM_IRQLINE_LOW / HIGH / PULSE. */
 int vm_set_gsi_irq(struct vmctx *ctx, uint32_t gsi, uint32_t op);
 
+/* HSM-010 (ABI 1.6, ACRN's names): register or (DEASSIGN flag) drop an
+ * ioeventfd / irqfd for ctx's VM; args->vmid is filled in. */
+int vm_ioeventfd(struct vmctx *ctx, struct hv_hsm_ioeventfd *args);
+int vm_irqfd(struct vmctx *ctx, struct hv_hsm_irqfd *args);
+
 /* Host address of guest-physical [gpa, gpa + len) of ctx's VM, or NULL
  * when that range is not mapped into this process (ACRN's name). */
 void *paddr_guest2host(struct vmctx *ctx, uint64_t gpa, size_t len);

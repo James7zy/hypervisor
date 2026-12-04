@@ -94,6 +94,13 @@ SMCCC_VERSION，见 [ADR-0022 的 H-244 修订](0022-hypercall-abi-vendor-range-
 > arm64 Linux gate 的期望改成 1.5；x86 的两个 gate 仍跑钉住的旧 `hsm.ko`（报告 1.3），重建 x86 镜像时一起改。
 > 细节见 [HSM-011 spec](../superpowers/specs/2026-12-03-hsm011-trace-log-collector-design.md)。
 
+> **2026-12-03 修订（HSM-010，[H-190](https://linear.app/jamestam/issue/H-190)）：ABI 1.6，HSM 的 ioeventfd / irqfd ioctl，hypervisor 跟着升号。**
+> 新 ioctl `HV_HSM_IOCTL_IOEVENTFD`（24）、`HV_HSM_IOCTL_IRQFD`（25），按规则 1 加 minor。这是第一次**只有 HSM 有新东西**：HSM 报告
+> min(hypervisor, 自己)，只升 HSM 的话用户态看到的仍是 1.5，规则 1 的“DM 按 minor 判断”就失效了。所以 hypervisor 的 `HC_VERSION` 也升到 1.6，
+> **没有新调用**（与 1.4 只有 hypervisor 有新调用、HSM 不接对称；一个版本号覆盖三块契约，本 ADR 的选择）。DM 要求 minor ≥ 6 才把设备放到
+> eventfd 上。期望跟着改：host、SVM hcall 场景、arm64 Linux gate 改 1.6；x86 的两个 gate 跑钉住的旧 `hsm.ko`，报告仍是 1.3。
+> 细节见 [HSM-010 spec](../superpowers/specs/2026-12-03-hsm010-ioeventfd-irqfd-design.md)。
+
 ## Considered Options
 
 - **一个版本号覆盖三块契约（选中）**：三块总是一起演进（新调用通常配一个新 ioctl），分开计数只会多出
