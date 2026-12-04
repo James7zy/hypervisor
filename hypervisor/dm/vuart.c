@@ -37,18 +37,17 @@
 #include <hv_shell.h> /* shell_active */
 
 /*
- * Buffer depth for the emulated RX ring. The real PL011 hardware FIFO is only
- * 16 bytes deep, but QEMU's pl011 model (hw/char/pl011.c) gates chardev
- * delivery on that FIFO having room (pl011_can_receive: read_count < 16), so
- * a single physical RX IRQ can hand the hypervisor up to a full 16-byte backlog in one
- * drain (console_rx_drain() empties the physical FIFO before the guest ever
- * runs, unlike the old passthrough design where the guest drained
- * incrementally by polling hardware itself). Size this ring
- * with headroom above that worst-case single-IRQ burst so a normal typed
- * command line does not lose bytes before the guest gets scheduled to drain
- * it via DR reads.
+ * Buffer depth for the emulated RX ring. One drain can hand it far more than
+ * a UART FIFO: QEMU refills its 16550 / PL011 FIFO while console_rx_drain()
+ * reads, so a drain takes everything typed since the last one, and x86's
+ * drain is a 10 ms poll that runs late under load (a passing x86 Linux gate
+ * took 124 bytes in one drain, all queued for the focused VM at once). The
+ * ring holds a whole typed line -- the gates' longest is about 700 bytes and
+ * they type nothing more before its reply -- so its depth, not the drain's
+ * timing or the guest's, bounds what is lost. Past it the byte is dropped and
+ * counted (vuart_rx).
  */
-#define VUART_RX_FIFO 256U
+#define VUART_RX_FIFO 4096U
 #define VUART_TX_LINE 128U      /* a background VM's line, NUL included */
 
 struct vuart {
