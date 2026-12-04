@@ -476,7 +476,13 @@ def run(log):
             tail = trace_format.parse(hex_records(q.command(f"tail -c 2048 {f} | od -An -tx1 -v")), c)
             assert size % 32 == 0 and len(head) == len(tail) == 64 and \
                 (size < 4096 or head[-1][0] <= tail[0][0]), (c, size)
-            seen |= {r[2] for r in head + tail}
+            # Which events the whole file holds: the low 32 bits of each
+            # record's header word (od -tx4: two lines per 32-byte record,
+            # the header's low word is the first line's third column).
+            # Sampling only the first and last 64 records missed hypercalls
+            # whenever none fell inside them.
+            ids = q.command(f"od -An -tx4 -v {f} | awk 'NR%2==1{{print $3}}' | sort -u")
+            seen |= {int(w, 16) for w in ids.split() if re.fullmatch(r"[0-9a-f]{8}", w)}
             # Payloads: a hypercall's caller is one of the three VMs, an
             # interrupt is a GIC INTID.
             assert all(r[3] < 3 for r in head + tail if r[2] == 0x10012) and \
