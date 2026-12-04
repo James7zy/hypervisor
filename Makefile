@@ -547,12 +547,16 @@ $(BUILD_DIR)/host/x86_ioapic_test: tests/host/x86_ioapic_test.c \
 	$(HOST_CC) $(HOST_TEST_CFLAGS) -Ihypervisor/arch/x86/include -o $@ tests/host/x86_ioapic_test.c \
 	    hypervisor/arch/x86/common/ioapic.c
 
-# HV-058: the VMX register cache and exit decoding against a fake VMCS.
+# HV-058: the VMX register cache and exit decoding against a fake VMCS;
+# HV-042/Intel: interrupt injection on the vLAPIC model.
 $(BUILD_DIR)/host/x86_vmx_test: tests/host/x86_vmx_test.c hypervisor/arch/x86/vmx/vmx_regs.c \
-    hypervisor/arch/x86/vmx/vmx_regs.h hypervisor/arch/x86/vmx/vmcs.h tests/host/host_test.h
+    hypervisor/arch/x86/vmx/vmx_regs.h hypervisor/arch/x86/vmx/vmcs.h \
+    hypervisor/arch/x86/vmx/vmx_irq.c hypervisor/arch/x86/vmx/vmx_irq.h \
+    hypervisor/arch/x86/common/vlapic.c hypervisor/arch/x86/common/vlapic.h tests/host/host_test.h
 	@mkdir -p $(dir $@)
 	$(HOST_CC) $(HOST_TEST_CFLAGS) -Ihypervisor/arch/x86/include -o $@ tests/host/x86_vmx_test.c \
-	    hypervisor/arch/x86/vmx/vmx_regs.c
+	    hypervisor/arch/x86/vmx/vmx_regs.c hypervisor/arch/x86/vmx/vmx_irq.c \
+	    hypervisor/arch/x86/common/vlapic.c
 
 # HV-027: a passed-through function's configuration space as its VM sees it.
 $(BUILD_DIR)/host/x86_pci_vdev_test: tests/host/x86_pci_vdev_test.c \
@@ -1614,10 +1618,11 @@ $(X86_SVM_BUILD_DIR)/guest/%.bin: $(X86_SVM_BUILD_DIR)/guest/%.elf
 ifeq ($(X86),vmx)
 # HV-058: Intel VMX under KVM (nested VMX on an Intel host; run it as
 # `sg kvm -c ...` if the login lacks the kvm group). The hypercall is VMCALL
-# (the guests are built with -Dvmmcall=vmcall). Three scenarios: basic
-# (hypercalls, exits, isolation, preemption), uart (port I/O) and mmio
-# (decode); HV-046/Intel adds npt (the Service VM edits VM1's EPT). Not run:
-# lifecycle (VM teardown, H-277), irq (interrupt injection, H-279),
+# (the guests are built with -Dvmmcall=vmcall). Five scenarios: basic
+# (hypercalls, exits, isolation, preemption), uart (port I/O), mmio
+# (decode); HV-046/Intel adds npt (the Service VM edits VM1's EPT) and
+# HV-042/Intel irq (injection, the window, TPR shadow; the LAPIC timer,
+# self-IPIs, the vIOAPIC). Not run: lifecycle (VM teardown, H-277),
 # pt / pt-absent (AMD-Vi; no VT-d).
 X86_VMX_RUN := X86_TEST_ACCEL=kvm X86_TEST_CPU=host,-hypervisor
 test-x86: $(X86_GUESTS)
@@ -1637,6 +1642,9 @@ test-x86: $(X86_GUESTS)
 	X86_GUEST_LOADERS="$(X86_SVM_BUILD_DIR)/guest/npt0.bin@0x1000000 $(X86_SVM_BUILD_DIR)/guest/npt1.bin@0x40200000" \
 	$(X86_VMX_RUN) sh tests/run_x86_test.sh $(X86_SVM_BUILD_DIR)/hypervisor32.elf \
 	    tests/x86/expect/vmx-npt.txt
+	X86_GUEST_LOADERS="$(X86_SVM_BUILD_DIR)/guest/irq.bin@0x1000000 $(X86_SVM_BUILD_DIR)/guest/irq1.bin@0x40200000" \
+	$(X86_VMX_RUN) sh tests/run_x86_test.sh $(X86_SVM_BUILD_DIR)/hypervisor32.elf \
+	    tests/x86/expect/vmx-irq.txt
 else
 test-x86: $(X86_GUESTS)
 	$(MAKE) ARCH=x86 CROSS_COMPILE=$(X86_CROSS_COMPILE) HV_GUEST=svm_x86 \
