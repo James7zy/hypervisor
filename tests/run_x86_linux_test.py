@@ -281,6 +281,21 @@ def run(log):
         assert aff == ["HSM: vm0 affinity 5,4=-22", "HSM: vm0 create rc 0",
                        "HSM: vm0 affinity 4,6=-22 4,4rt=-22 1,4=-16 3,4rt=-16 3,4=0:rt0 5,4rt=0:rt1",
                        "HSM: vm0 affinity 4,5=-1", "HSM: vm0 destroy rc 0"], aff
+        # H-284, as on arm64 with this board's PCI hole (0xc0000000 up to
+        # the IOAPIC at 0xfec00000) and VM2's RAM below 128 MB.
+        seg = ["map@0xc0000000=-22", "win@0xc0000000+0x3ec00000=0", "map@0xc0000000=0",
+               "map@0xc0001000=-16", "map@0xfebff000=-22", "map@0xfebfe000=0",
+               "map@0x8000000=-22", "map@0xfec00000=-22", "unmap@0xc0001000=-22",
+               "unmap@0xc0000000=0", "map@0xc0001000=0", "map@0xd0000000=0",
+               "map@0xe0000000=0", "map@0xf0000000=-16"]
+        got = cmd(q, "/hsm_test 0 vmop create 2; /hsm_test 0 memseg 2 " +
+                     " ".join(a.split("=")[0] for a in seg) +
+                     "; /hsm_test 0 memseg 1 win@0xc0000000+0x1000; /hsm_test 0 vmop destroy 2")
+        got = [l for l in got.splitlines() if l.startswith("HSM: ")]
+        assert got == ["HSM: vm0 create rc 0", "HSM: vm0 memseg " + " ".join(seg),
+                       "HSM: vm0 memseg win@0xc0000000+0x1000=-1", "HSM: vm0 destroy rc 0"], got
+        print(f"H-284/AMD: MAP into created VM2 only inside its declared PCI window: {got[1][16:]}",
+              flush=True)
         # VM2 with vCPU0 on pCPU5 and vCPU1 on pCPU4; not real-time: DM-013
         # refuses emulated devices to a real-time VM (its launch is below).
         cmd(q, "hyper-dm --vmid 2 --kernel /guest/bzImage --ramdisk /guest/initramfs.cpio.gz "
@@ -343,8 +358,9 @@ def run(log):
         doorbell = int(bar4[0], 16) + VIRTIO_PCI_NOTIFY
         # DM-016 on x86: ivshmem-plain -- 1af4:1110, class 0500, BAR0 the
         # 256-byte registers, BAR2 the 1 MiB 64-bit memory -- reached from
-        # user space through sysfs; both BARs are trapped to the DM and
-        # resource_peek does one MOV, a form the MMIO decoder emulates.
+        # user space through sysfs; BAR0 is trapped to the DM, BAR2 (H-284)
+        # is the shared memory mapped into VM2. resource_peek does one MOV,
+        # a form the MMIO decoder emulates.
         dev = IVSHMEM
         ids = cmd(q, f"echo 1 > {dev}/enable && cat {dev}/vendor {dev}/device {dev}/class && "
                      f"busybox head -3 {dev}/resource").split()
@@ -367,7 +383,36 @@ def run(log):
         reply = cmd(q, f"busybox od -An -tx4 -j1048572 -N4 {SHM} && "
                        f"busybox od -An -tx8 -j256 -N8 {SHM}").split()
         assert reply == ["c0ffee02", "1122334455667788"], reply
+        # H-284: BAR2 does not trap -- 64 reads add (almost) nothing to the
+        # hsm-upcall count, 64 of the trapped BAR0 at least 48.
+        loop = "i=0; while [ $i -lt 64 ]; do {} > /dev/null; i=$((i+1)); done; echo loop-ok"
+        u0, _ = upcall_line(q)
         q.focus(2)
+        assert cmd(q, loop.format(f"{r2} 4 0x80000")).split()[-1] == "loop-ok"
+        q.focus(0)
+        u1, _ = upcall_line(q)
+        q.focus(2)
+        assert cmd(q, loop.format(f"/resource_peek {dev}/resource0 4 0")).split()[-1] == "loop-ok"
+        q.focus(0)
+        u2, _ = upcall_line(q)
+        assert u1 - u0 < 16 and u2 - u1 >= 48, (u0, u1, u2)
+        # The guest moves BAR2 behind its kernel's back (one 4-byte write of
+        # the low dword; the DM ignores a BAR's bytes): its old place, where
+        # sysfs still maps it, is gone -- all ones, a DM miss. Then back.
+        q.focus(2)
+
+        def bar2_to(addr):
+            b = "".join(f"\\{(addr >> (8 * i)) & 0xFF:03o}" for i in range(4))
+            cmd(q, f"printf '{b}' | busybox dd of={dev}/config bs=4 seek=6 count=1 "
+                   "conv=notrunc 2>/dev/null")
+
+        bar2_to(0xf0000000)
+        gone = cmd(q, f"{r2} 4 0").split()
+        bar2_to(bars[6])
+        assert gone == ["0xffffffff"] and cmd(q, f"{r2} 4 0").split() == ["0x45505948"], gone
+        print(f"H-284/AMD: hsm-upcalls over 64 BAR2 reads +{u1 - u0}, over 64 BAR0 reads "
+              f"+{u2 - u1}; BAR2 moved 0x{bars[6]:x} -> 0xf0000000: its old place read all ones, "
+              "back: HYPE again", flush=True)
         ints = cmd(q, "busybox grep virtio /proc/interrupts")
         for gsi, dev in ((17, "virtio0"), (18, "virtio1"), (19, "virtio2")):
             # Linux's IRQ number is its own; "17-fasteoi" is the IO-APIC pin.
@@ -445,12 +490,14 @@ def run(log):
                         cmd(q, "busybox grep -h 'VM2 power-off' /tmp/hvlog/acrn_hvlog_*"), re.M)
         assert off is not None and int(off.group(2)) in (4, 5), err    # VM2's pCPUs
         print(f"HSM-011/AMD: log {off.group(0)}", flush=True)
-        # DM-019: at least the two reads; DM-016: BAR2 reads 4+4+8 (two
-        # halves)+4, writes 4+8 (two halves), and the DM saw BAR2 where
-        # VM2's sysfs has it.
+        # DM-019: at least the two reads. H-284: no BAR2 access reached the
+        # DM; it followed every decode change and BAR2 is mapped at the end;
+        # the DM saw BAR2 where VM2's sysfs has it.
         rnd = re.search(r"^dm: vm2 rng bytes (\d+) refused 0$", dm, re.M)
         assert rnd and int(rnd.group(1)) >= 2 * 4096, dm
-        assert re.search(r"^dm: vm2 ivshmem reads 5 writes 3 refused 0$", dm, re.M), dm
+        shm = re.search(r"^dm: vm2 ivshmem maps (\d+) unmaps (\d+) trapped 0$", dm, re.M)
+        assert shm and int(shm.group(1)) == int(shm.group(2)) + 1 and int(shm.group(2)) >= 2, dm
+        assert f"dm: vm2 unhandled read 0x{bars[6]:x} size 4" in dm, dm
         moved = re.findall(r"^dm: ivshmem-pci-4 BAR2 at .*$", dm, re.M)
         assert moved and moved[-1] == f"dm: ivshmem-pci-4 BAR2 at 0x{bars[6]:x}", (moved, bars)
         print(f"DM-019/AMD: VM2 hwrng {rng[0]} (virtio-pci 00:03.0, GSI 19), two 4 KiB reads "
@@ -458,7 +505,7 @@ def run(log):
         print(f"DM-016/AMD: VM2 ivshmem 00:04.0 1af4:1110 class 0500, BAR0 256 B, BAR2 1 MiB "
               f"64-bit at 0x{bars[6]:x}; registers 0/0/0, doorbell all ones; read HYPERSHM "
               f"(4 and 8 bytes) and a live LIVE; its 4- and 8-byte replies read back in {SHM}; "
-              "vm2 ivshmem reads 5 writes 3 refused 0", flush=True)
+              f"{shm.group(0)[4:]}", flush=True)
         # The echo went out and came back; the disk saw reads and the write.
         con = re.search(r"^dm: vm2 hvc0 tx (\d+) rx (\d+)$", dm, re.M)
         assert con and int(con.group(1)) >= 12 and con.group(2) == con.group(1), dm
@@ -480,8 +527,9 @@ def run(log):
             len(inj) == 1 and 0 < int(kick.group(1)) <= sig and \
             0 < int(inj[0]) <= int(kick.group(2)), (dm, k2)
         # Only CF8-CFF and the PCI hole are forwarded, and the DM claims all
-        # of it; the HSM's count also has the doorbells it completed itself.
-        io = re.search(r"^dm: vm2 stopped, io_req (\d+) unhandled 0 hsm (\d+)$", dm, re.M)
+        # of it but BAR2's old place, read once while it was moved (H-284);
+        # the HSM's count also has the doorbells it completed itself.
+        io = re.search(r"^dm: vm2 stopped, io_req (\d+) unhandled 1 hsm (\d+)$", dm, re.M)
         assert io and int(io.group(1)) > 0 and int(io.group(2)) == int(io.group(1)) + sig, dm
         print(f"HSM-010/AMD: VM2's rng doorbells ({doorbell:#x}) all through the ioeventfd, "
               f"GSI 19 through the LEVEL irqfd -- {kick.group(0)[4:]}; HSM signalled {sig} "

@@ -666,6 +666,77 @@ static void test_vm_set_affinity(void)
                 !(ret & HC_VM_QUERY_RT));
 }
 
+/* ADR-0038 amendment (ABI 1.9): the PCI MMIO window the device model
+ * declares for a CREATED post-launched VM is the only other place MAP may
+ * target; create drops it. */
+static void test_mmio_window(void)
+{
+    struct vm *service = &vm[0], *vm2 = &vm[2];
+    const u64 rw = (u64)(VM_MEM_R | VM_MEM_W) << 2;
+    const u64 win[5] = { 2, 0x10000000ULL, 0x2F000000ULL, 0, 0 };
+    const u64 bar[5] = { 2, rw, 0x10100000ULL, 0x40000000ULL, 0x100000ULL };
+    u64 ret = 0;
+
+    TEST_ASSERT(HC_VM_SET_MMIO_WINDOW == 0x0108U);
+    mem_region_rc = 0;
+    vm2->lc = VM_LC_EMPTY;
+    TEST_ASSERT(hypercall_dispatch(&vm[1], HC_VM_SET_MMIO_WINDOW, win, &ret) == HC_EPERM);
+    TEST_ASSERT(hypercall_dispatch(service, HC_VM_SET_MMIO_WINDOW,
+                                   (const u64[]){ 1, 0x10000000ULL, 0x1000ULL, 0, 0 }, &ret) == HC_EPERM);
+    TEST_ASSERT(hypercall_dispatch(service, HC_VM_SET_MMIO_WINDOW, win, &ret) == HC_EINVAL);  /* EMPTY */
+    TEST_ASSERT(hypercall_dispatch(service, HC_VM_CREATE, (const u64[]){ 2, 0, 0, 0, 0 }, &ret) == HC_OK);
+    /* Undeclared: a BAR address is outside the RAM window, as before 1.9. */
+    TEST_ASSERT(hypercall_dispatch(service, HC_VM_MEM_REGION, bar, &ret) == HC_EINVAL);
+    /* Malformed: unaligned base or size, a window that wraps. */
+    TEST_ASSERT(hypercall_dispatch(service, HC_VM_SET_MMIO_WINDOW,
+                                   (const u64[]){ 2, 0x10000800ULL, 0x1000ULL, 0, 0 }, &ret) == HC_EINVAL);
+    TEST_ASSERT(hypercall_dispatch(service, HC_VM_SET_MMIO_WINDOW,
+                                   (const u64[]){ 2, 0x10000000ULL, 0x1800ULL, 0, 0 }, &ret) == HC_EINVAL);
+    TEST_ASSERT(hypercall_dispatch(service, HC_VM_SET_MMIO_WINDOW,
+                                   (const u64[]){ 2, 0xFFFFFFFFFFFFF000ULL, 0x2000ULL, 0, 0 }, &ret)
+                == HC_EINVAL);
+    TEST_ASSERT(hypercall_dispatch(service, HC_VM_SET_MMIO_WINDOW, win, &ret) == HC_OK);
+    TEST_ASSERT(vm2->config->mmio_base == 0x10000000ULL && vm2->config->mmio_size == 0x2F000000ULL);
+    /* Inside it: the BAR, the window's last page. Straddling its end, or
+     * outside both windows (the GIC), or between them: refused before the
+     * arch sees anything. RAM stays allowed. */
+    TEST_ASSERT(hypercall_dispatch(service, HC_VM_MEM_REGION, bar, &ret) == HC_OK);
+    TEST_ASSERT(hypercall_dispatch(service, HC_VM_MEM_REGION,
+                                   (const u64[]){ 2, rw, 0x3EFFF000ULL, 0x40000000ULL, 0x1000ULL }, &ret)
+                == HC_OK);
+    mem_log_n = 0;
+    TEST_ASSERT(hypercall_dispatch(service, HC_VM_MEM_REGION,
+                                   (const u64[]){ 2, rw, 0x3EFFF000ULL, 0x40000000ULL, 0x2000ULL }, &ret)
+                == HC_EINVAL);
+    TEST_ASSERT(hypercall_dispatch(service, HC_VM_MEM_REGION,
+                                   (const u64[]){ 2, rw, 0x08000000ULL, 0x40000000ULL, 0x1000ULL }, &ret)
+                == HC_EINVAL);
+    TEST_ASSERT(hypercall_dispatch(service, HC_VM_MEM_REGION,
+                                   (const u64[]){ 2, rw, 0x3F000000ULL, 0x40000000ULL, 0x1000ULL }, &ret)
+                == HC_EINVAL);
+    TEST_ASSERT(mem_log_n == 0);
+    TEST_ASSERT(hypercall_dispatch(service, HC_VM_MEM_REGION,
+                                   (const u64[]){ 2, rw, 0x40000000ULL, 0x40000000ULL, 0x1000ULL }, &ret)
+                == HC_OK);
+    /* Size 0 drops it. */
+    TEST_ASSERT(hypercall_dispatch(service, HC_VM_SET_MMIO_WINDOW,
+                                   (const u64[]){ 2, 0, 0, 0, 0 }, &ret) == HC_OK);
+    TEST_ASSERT(hypercall_dispatch(service, HC_VM_MEM_REGION, bar, &ret) == HC_EINVAL);
+    TEST_ASSERT(hypercall_dispatch(service, HC_VM_SET_MMIO_WINDOW, win, &ret) == HC_OK);
+    /* Started (its start's pCPU checks are test_vm_set_affinity's): the
+     * window is fixed. */
+    vm2->lc = VM_LC_STARTED;
+    TEST_ASSERT(hypercall_dispatch(service, HC_VM_SET_MMIO_WINDOW,
+                                   (const u64[]){ 2, 0, 0, 0, 0 }, &ret) == HC_EINVAL);
+    TEST_ASSERT(vm2->config->mmio_size == 0x2F000000ULL);
+    /* The next create drops it (as the slot's EMPTY after a destroy). */
+    vm2->lc = VM_LC_EMPTY;
+    TEST_ASSERT(hypercall_dispatch(service, HC_VM_CREATE, (const u64[]){ 2, 0, 0, 0, 0 }, &ret) == HC_OK);
+    TEST_ASSERT(vm2->config->mmio_size == 0 &&
+                hypercall_dispatch(service, HC_VM_MEM_REGION, bar, &ret) == HC_EINVAL);
+    vm2->lc = VM_LC_STARTED;
+}
+
 static void test_unknown(void)
 {
     u64 ret = 0;
@@ -1110,6 +1181,7 @@ int main(void)
     test_vm_lifecycle();
     test_post_launched_mem();
     test_vm_set_affinity();
+    test_mmio_window();
     test_unknown();
 
     printf("hypercall %s (%d assertions)\n",
