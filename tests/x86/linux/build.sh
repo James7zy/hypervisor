@@ -8,7 +8,8 @@
 #                          /lib/hcver.ko (XL-020's hypercall privilege probe),
 #                          /lib/hsm.ko and /hsm_test (guest/hsm, HSM-007/AMD),
 #                          /bin/hyper-dm (make dm-x86), /bin/hyper-trace
-#                          (make hyper-trace-x86) and /guest/: the same
+#                          (make hyper-trace-x86), /resource_peek (guest/
+#                          resource_peek, VM2's way into a BAR) and /guest/: the same
 #                          bzImage and the initramfs without /guest, for the
 #                          VM2 the DM boots (DM-002/AMD)
 # The arm64 kernel tree is configured in place, so it builds from a clean
@@ -61,6 +62,7 @@ cp "$b/busybox" "$r/bin/busybox"
 cp "$OUT/hcver/hcver.ko" "$r/lib/hcver.ko"
 cp "$OUT/hsm/hsm.ko" "$r/lib/hsm.ko"
 ${CC:-cc} -static -O2 -s -I"$h" -o "$r/hsm_test" "$h/hsm_test.c"
+${CC:-cc} -static -O2 -s -o "$r/resource_peek" "$here/../../../guest/resource_peek/resource_peek.c"
 make -C "$here/../../.." dm-x86 DM_X86_CC="${CC:-cc}"
 cp "$here/../../../build/dm/hyper-dm-x86" "$r/bin/hyper-dm"
 make -C "$here/../../.." hyper-trace-x86 TRACE_X86_CC="${CC:-cc}"
