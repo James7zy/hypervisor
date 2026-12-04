@@ -413,8 +413,11 @@ int main(int argc, char **argv)
             unsigned long long maps, unmaps, trapped;
 
             ivshmem_counts(shm, &maps, &unmaps, &trapped);
-            printf("dm: vm%ld ivshmem maps %llu unmaps %llu trapped %llu\n", vmid, maps, unmaps,
+            printf("dm: vm%ld ivshmem maps %llu unmaps %llu trapped %llu", vmid, maps, unmaps,
                    trapped);
+            if (shm->msix.capoff != 0)      /* HV-021: the doorbell's MSI-X */
+                printf(" msix sent %llu refused %llu", shm->msix.sent, shm->msix.refused);
+            printf("\n");
         }
         if (vi2c != NULL) {
             unsigned long long ok, failed, denied, refused;

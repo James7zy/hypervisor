@@ -21,6 +21,7 @@
 #include <vgic.h>
 #include <vgic_v3_mmio.h>
 #include <vgic_sgi.h>
+#include <vgic_its.h>
 #include <gic_v3.h>    /* HV-019/ARM: physical SPI configuration */
 
 /* HV-034: alone on its pCPU, the guest's wfi is not trapped -- it idles
@@ -117,6 +118,10 @@ void vcpu_arch_reset(struct vcpu *v, const struct vm_config *cfg)
      */
     v->regs.x[0] = (u64)cfg->arch.bootinfo_ipa;
     vtimer_wake_del(v);     /* the rebooted guest arms its own */
+    /* HV-021: Linux will not use a redistributor that boots with LPIs on
+     * ("Booted with LPIs enabled"): a reboot starts the LPI side afresh. */
+    if (v->vcpu_idx == 0U)
+        vgic_vm_lpi_reset(v->owner);
     /* vtimer shadow reset (M11 B2): host timebase offset, timer disarmed
      * and masked; load programs the live registers from these. */
     v->arch.cntvoff = 0;
@@ -492,6 +497,18 @@ int vm_arch_mem_region(struct vm *m, u32 op, u64 ipa, u64 pa, u64 len,
 int vm_arch_gpa2hpa(struct vm *m, u64 gpa, u64 *pa)
 {
     return stage2_gpa2hpa(m, gpa, pa) == 0 ? 0 : VM_MEM_EINVAL;
+}
+
+/* HV-021: the vITS takes 32-bit EventIDs and DeviceIDs below VITS_DEVIDS. */
+int vm_arch_inject_msi(struct vm *m, u64 addr, u64 data, u64 devid)
+{
+    if (data >> 32 != 0ULL || devid >= VITS_DEVIDS)
+        return VM_MSI_EINVAL;
+    switch (vits_inject_msi(m, addr, (u32)data, (u32)devid)) {
+    case 0:           return 0;
+    case VITS_ENODEV: return VM_MSI_ENODEV;
+    default:          return VM_MSI_EINVAL;
+    }
 }
 
 /* HV-042: shared lines are the SPIs, 32..1019, delivered to the vCPU the

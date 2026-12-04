@@ -10,6 +10,7 @@
 #include "vgic_v3_mmio.h"
 #include "vgic_sgi.h"
 #include "vgic_lr.h"
+#include "vgic_its.h"
 #include <virq.h>         /* HV-042/ARM-b: virq_eoi */
 #include <gic_v3.h>
 #include <arch/sysreg.h>
@@ -64,6 +65,8 @@ void vgic_init(struct vcpu *vcpu)
     vcpu->arch.ich_lr[3] = 0;
     for (u32 i = 0; i < VGIC_SPI_WORDS; i++)
         vcpu->arch.spi_pend[i] = 0;
+    for (u32 i = 0; i < VGIC_LPI_WORDS; i++)
+        vcpu->owner->arch.its.lpi_pend[vcpu->vcpu_idx][i] = 0;
     /* Fresh context: SGIs sent to the dead one are dropped (a racing
      * sender's bit may be lost — same as an SGI to a powered-off PE). */
     vcpu->arch.sgi_pending = 0;
@@ -144,6 +147,45 @@ static bool spi_enabled(struct vcpu *v, u32 intid)
     return vgicv3_irq_enabled(v->owner->id, v->vcpu_idx, intid);
 }
 
+/* HV-021: the pending set INTID `intid` (an SPI or an LPI) lives in. */
+static u64 *pend_word(struct vcpu *v, u32 intid)
+{
+    if (intid >= VGIC_LPI_BASE)
+        return &v->owner->arch.its.lpi_pend[v->vcpu_idx][(intid - VGIC_LPI_BASE) / 64U];
+    return &v->arch.spi_pend[intid / 64U];
+}
+
+/* Under spi_lock: move the deliverable bits of one pending set -- SPIs
+ * guest-enabled, LPIs enabled in the cached configuration -- into want[]
+ * until it is full (then *more). */
+static void take(struct vcpu *v, u64 *pend, u32 words, u32 base, u32 *want, u32 *n,
+                 bool *more)
+{
+    for (u32 w = 0; w < words; w++) {
+        u64 bits = pend[w];
+
+        while (bits != 0ULL) {
+            u32 b = (u32)__builtin_ctzll(bits);
+            u32 intid = base + w * 64U + b;
+
+            bits &= bits - 1ULL;
+            if (base == VGIC_LPI_BASE ? !vits_lpi_enabled(v->owner, intid)
+                                      : !spi_enabled(v, intid))
+                continue;
+            if (*n == VGIC_FLUSH_WANT) {
+                *more = true;
+                return;
+            }
+            pend[w] &= ~(1ULL << b);
+            /* ponytail: LPIs are placed at the one LR priority 0xA0, Linux's
+             * default LPI priority; read [7:2] of lpi_cfg when a guest sets
+             * LPI priorities apart. */
+            want[(*n)++] = VGIC_LR_WANT(intid, base == VGIC_LPI_BASE ? 0U :
+                                        vgicd_spi_phys(v->owner, intid));
+        }
+    }
+}
+
 void vgic_flush(struct vcpu *v)
 {
     u32 want[VGIC_FLUSH_WANT], n = 0;
@@ -170,24 +212,13 @@ void vgic_flush(struct vcpu *v)
     }
     u32 nsgi = n;
 
-    /* SPIs: take the enabled pending ones (the disabled stay, HV-018a). */
+    /* SPIs, then LPIs (HV-021): take the enabled pending ones (the disabled
+     * stay, HV-018a). */
     spin_lock(&v->arch.spi_lock);
-    for (u32 w = 0; w < VGIC_SPI_WORDS; w++) {
-        u64 bits = v->arch.spi_pend[w];
-        while (bits != 0ULL) {
-            u32 b = (u32)__builtin_ctzll(bits);
-            u32 intid = w * 64U + b;
-            bits &= bits - 1ULL;
-            if (!spi_enabled(v, intid))
-                continue;
-            if (n == VGIC_FLUSH_WANT) {
-                more = true;
-                break;
-            }
-            v->arch.spi_pend[w] &= ~(1ULL << b);
-            want[n++] = VGIC_LR_WANT(intid, vgicd_spi_phys(v->owner, intid));
-        }
-    }
+    take(v, v->arch.spi_pend, VGIC_SPI_WORDS, 0U, want, &n, &more);
+    if (vits_present(v->owner))
+        take(v, v->owner->arch.its.lpi_pend[v->vcpu_idx], VGIC_LPI_WORDS,
+             VGIC_LPI_BASE, want, &n, &more);
     spin_unlock(&v->arch.spi_lock);
 
     u64 lr[3] = { SYSREG_READ(ICH_LR1_EL2), SYSREG_READ(ICH_LR2_EL2),
@@ -238,7 +269,7 @@ void vgic_flush(struct vcpu *v)
         for (u32 i = nsgi; i < n; i++)
             if ((placed & (1U << i)) == 0U) {
                 u32 id = want[i] & 0xFFFFU;     /* drop the pINTID half */
-                v->arch.spi_pend[id / 64U] |= 1ULL << (id % 64U);
+                *pend_word(v, id) |= 1ULL << (id % 64U);
             }
         spin_unlock(&v->arch.spi_lock);
     }
@@ -254,6 +285,10 @@ bool vgic_spi_any(struct vcpu *v)
 {
     for (u32 w = 0; w < VGIC_SPI_WORDS; w++)
         if (__atomic_load_n(&v->arch.spi_pend[w], __ATOMIC_RELAXED) != 0ULL)
+            return true;
+    for (u32 w = 0; vits_present(v->owner) && w < VGIC_LPI_WORDS; w++)
+        if (__atomic_load_n(&v->owner->arch.its.lpi_pend[v->vcpu_idx][w],
+                            __ATOMIC_RELAXED) != 0ULL)
             return true;
     return false;
 }
@@ -275,9 +310,11 @@ void vgic_inject_spi(struct vcpu *target, u32 intid)
     bool local = target == current_vcpu();
     u32 pcpu = target->owner->config->vcpu_pcpu[target->vcpu_idx];
 
-    if (intid >= 32U && intid < VGIC_SPI_WORDS * 64U) {
+    if ((intid >= 32U && intid < VGIC_SPI_WORDS * 64U) ||
+        (intid >= VGIC_LPI_BASE && intid < VGIC_LPI_BASE + VGIC_LPI_NR &&
+         vits_present(target->owner))) {
         spin_lock(&target->arch.spi_lock);
-        target->arch.spi_pend[intid / 64U] |= 1ULL << (intid % 64U);
+        *pend_word(target, intid) |= 1ULL << (intid % 64U);
         spin_unlock(&target->arch.spi_lock);
     }
 

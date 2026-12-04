@@ -59,6 +59,13 @@ uint32_t pci_intx_gsi(int slot, int pin)
            GUEST_PCI_GSI + (uint32_t)(slot + pin) % GUEST_PCI_GSIS;
 }
 
+/* HV-021: HC_VM_INJECT_MSI answers ENOSYS on x86 (no vMSI yet), so no
+ * device offers MSI-X; true once the hypervisor delivers them. */
+bool pci_msix_supported(void)
+{
+    return false;
+}
+
 int x86_pci_init(struct vmctx *ctx)
 {
     static const struct inout_port addr = {

@@ -22,6 +22,11 @@ struct arch_regs {
 };
 
 #define VGIC_SPI_WORDS 16U   /* 1024 INTIDs */
+/* HV-021: LPIs of a VM with a vITS -- INTIDs 8192..16383 (GICD_TYPER.IDbits
+ * reports 14 bits there). */
+#define VGIC_LPI_BASE  8192U
+#define VGIC_LPI_NR    8192U
+#define VGIC_LPI_WORDS (VGIC_LPI_NR / 64U)
 
 struct vcpu_arch {
     u64 hcr_el2;             /* vcpu offset 0x110 */
@@ -144,6 +149,26 @@ struct vgicv3_redist {              /* one GICR shadow per vCPU */
     u32 isactiver0;
     u32 ipriorityr[8];    /* 8 regs x 4 INTIDs = 32 */
     u32 icfgr1;           /* PPIs (ICFGR0 = SGIs, RO edge) */
+    u64 pendbaser;        /* HV-021: kept for read-back only */
+};
+
+/* HV-021: the virtual ITS of a post-launched VM (vgic_its.c). Its tables
+ * live in guest memory; only the LPI configuration is cached here. */
+struct vits {
+    struct spinlock lock;           /* everything below; never reset */
+    u32 ctlr;                       /* GITS_CTLR.Enabled */
+    u64 cbaser, cwriter, creadr;
+    u64 baser[2];                   /* Device, Collection */
+    u64 propbaser;                  /* GICR_PROPBASER, CommonLPIAff = 0 */
+    /* Per LPI (INTID - VGIC_LPI_BASE): [7:2] priority, bit 0 enable, as
+     * read at the last INV/INVALL/EnableLPIs; read lock-free by vgic_flush. */
+    u8  lpi_cfg[VGIC_LPI_NR];
+    /* Pending LPIs per vCPU (bit n = INTID VGIC_LPI_BASE + n), under that
+     * vCPU's spi_lock like spi_pend; here, not in struct vcpu_arch, so the
+     * pinned vcpu offsets stay. */
+    u64 lpi_pend[VCPUS_PER_VM][VGIC_LPI_WORDS];
+    u32 dropped;                    /* MSIs the tables did not translate */
+    u32 cmd_err;                    /* commands skipped: unsupported or bad */
 };
 
 struct vm_arch {
@@ -153,6 +178,7 @@ struct vm_arch {
     struct spinlock vgic_lock;
     struct vgicv3_dist vgicd;
     struct vgicv3_redist vgicr[VCPUS_PER_VM];
+    struct vits its;                /* HV-021: post-launched VMs only */
 };
 
 #endif /* !__ASSEMBLER__ */

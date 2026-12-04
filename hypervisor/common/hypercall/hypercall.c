@@ -20,7 +20,7 @@
  * major, numbers, argument and return encodings and error codes never
  * change; a new call bumps the minor. */
 #define HC_VERSION_MAJOR 1U
-#define HC_VERSION_MINOR 9U   /* 1.1: peer RAM window (ADR-0036); 1.2: VM lifecycle (ADR-0037);
+#define HC_VERSION_MINOR 10U  /* 1.1: peer RAM window (ADR-0036); 1.2: VM lifecycle (ADR-0037);
                                  1.3: port I/O io_reqs (DM-012/AMD);
                                  1.4: interrupt injection throttle (HV-036);
                                  1.5: trace and log buffers (HV-032);
@@ -29,7 +29,8 @@
                                  1.7: device assignment (HSM-009);
                                  1.8: vCPU affinity, real-time VMs (HSM-003);
                                  1.9: a post-launched VM's PCI MMIO window
-                                      for MAP (ADR-0038 amendment) */
+                                      for MAP (ADR-0038 amendment);
+                                 1.10: INJECT_MSI dispatched (HV-021) */
 
 /*
  * Caller classes a table entry can require. Every VM is HC_ROLE_ANY; the
@@ -520,6 +521,26 @@ static s64 hc_vm_irqline(struct vm *caller, const u64 a[5], u64 *ret)
     return rc == 0 ? HC_OK : HC_EINVAL;
 }
 
+/* HV-021 (Service VM only): an MSI from one of the target's emulated
+ * devices; the arch translates it (arm64: the vITS). */
+static s64 hc_vm_inject_msi(struct vm *caller, const u64 a[5], u64 *ret)
+{
+    s64 rc;
+    struct vm *target = vm_arg_target(caller, a[0], &rc);
+
+    (void)ret;
+    if (target == NULL)
+        return rc;
+    if (!vm_any_vcpu_on(target))
+        return HC_ENODEV;
+    switch (vm_arch_inject_msi(target, a[1], a[2], a[3])) {
+    case 0:             return HC_OK;
+    case VM_MSI_ENODEV: return HC_ENODEV;
+    case VM_MSI_ENOSYS: return HC_ENOSYS;
+    default:            return HC_EINVAL;
+    }
+}
+
 /* HSM-006 (Service VM only): bind / unbind a passthrough interrupt. The
  * PTDEV table claims both sides and asks the arch to configure the source;
  * any refusal there (taken, not passthrough-able, table full) is EINVAL. */
@@ -686,6 +707,7 @@ static const struct hypercall hypercalls[] = {
 #endif
     { HC_IRQ_OWNER_QUERY, HC_ROLE_SERVICE, hc_irq_owner_query },
     { HC_VM_IRQLINE,  HC_ROLE_SERVICE, hc_vm_irqline },
+    { HC_VM_INJECT_MSI, HC_ROLE_SERVICE, hc_vm_inject_msi },
     { HC_PTDEV_ASSIGN,  HC_ROLE_SERVICE, hc_ptdev_assign },
     { HC_PTDEV_RELEASE, HC_ROLE_SERVICE, hc_ptdev_release },
     { HC_VM_IRQ_THROTTLE, HC_ROLE_SERVICE, hc_vm_irq_throttle },

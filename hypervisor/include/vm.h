@@ -281,6 +281,13 @@ void vm_arch_ptdev_unbind(struct vm *m, u32 phys, u32 virt);
 /* HV-019/common: `m`'s guest has EOI'd its passthrough level line from
  * physical source `phys`: let the source interrupt again. */
 void vm_arch_ptdev_eoi(struct vm *m, u32 phys);
+/* HV-021: an MSI the device model's device `devid` sends `m` -- a write of
+ * `data` to guest-physical `addr`. arm64: through the VM's vITS (devid is
+ * the ITS DeviceID, the PCI BDF). 0, or VM_MSI_*. Any pCPU, no lock held. */
+#define VM_MSI_EINVAL (-1)   /* not an address this VM takes MSIs at */
+#define VM_MSI_ENODEV (-2)   /* the guest's tables do not translate it: dropped */
+#define VM_MSI_ENOSYS (-3)   /* the arch delivers no MSIs */
+int  vm_arch_inject_msi(struct vm *m, u64 addr, u64 data, u64 devid);
 /* HV-023b: consume a completed io_req for a BLOCKED_IO vCPU — write the
  * result into the saved frame (reads only) and advance the guest past the
  * faulting instruction. The completion hypercall calls this before sched_wake_io. */

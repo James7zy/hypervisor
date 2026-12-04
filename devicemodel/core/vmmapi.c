@@ -213,6 +213,15 @@ int vm_set_gsi_irq(struct vmctx *ctx, uint32_t gsi, uint32_t op)
     return hsm_ioctl(ctx, HV_HSM_IOCTL_SET_IRQLINE, &l);
 }
 
+int vm_inject_msi(struct vmctx *ctx, uint64_t addr, uint32_t data, uint32_t devid)
+{
+    struct hv_hsm_msi m = { .vmid = ctx->vmid, .devid = devid, .addr = addr, .data = data };
+
+    if (ctx->abi_minor < 10U)
+        return -ENOSYS;
+    return hsm_ioctl(ctx, HV_HSM_IOCTL_INJECT_MSI, &m);
+}
+
 int vm_ioeventfd(struct vmctx *ctx, struct hv_hsm_ioeventfd *args)
 {
     args->vmid = ctx->vmid;
