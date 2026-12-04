@@ -64,7 +64,7 @@ static int next_where(struct vmctx *ctx, struct virtio_where *w)
 
 static int usage(void)
 {
-    fprintf(stderr, "usage: hyper-dm --vmid N [--test-dev] [--vcon] [--hold] [--launch-test]\n"
+    fprintf(stderr, "usage: hyper-dm --vmid N [--test-dev] [--vcon] [--hold] [--launch-test [--pt DEV]]\n"
                     "       hyper-dm --vmid N --kernel IMAGE [--ramdisk FILE] [--bootargs ARGS] [--vcon]\n"
                     "                [--vblk DISK] [--vnet TAP] [--vrnd] [--vinput EVDEV[,SERIAL]]\n"
                     "                [--ivshmem NAME[,SIZE]] [--vi2c BUS:ADDR[:ADDR...]]\n"
@@ -101,6 +101,9 @@ int main(int argc, char **argv)
             hold = 1;   /* gate hook (H-245): take one request, never answer */
         else if (strcmp(argv[i], "--launch-test") == 0 && !launch)
             launch = 1; /* ADR-0038: launch the VM on our RAM, twice */
+        else if (i + 1 < argc && strcmp(argv[i], "--pt") == 0 && ctx.pt_dev == 0 &&
+                 (ctx.pt_dev = strtoull(argv[i + 1], &end, 0)) != 0 && *end == '\0')
+            i++;        /* HSM-009: a device the launch test's VM reads */
         else if (i + 1 < argc && strcmp(argv[i], "--kernel") == 0 && !kernel)
             kernel = argv[++i];     /* DM-002: an arm64 Image or x86 bzImage */
         else if (i + 1 < argc && strcmp(argv[i], "--ramdisk") == 0 && !ramdisk)
@@ -126,7 +129,7 @@ int main(int argc, char **argv)
     if ((kernel == NULL && (ramdisk != NULL || bootargs != NULL || vblk != NULL ||
                             vnet != NULL || vrnd || ivshmem != NULL || vinput != NULL ||
                             vi2c != NULL || vgpio != NULL)) ||
-        (kernel != NULL && (launch || test_dev || hold)))
+        (kernel != NULL && (launch || test_dev || hold)) || (ctx.pt_dev != 0 && !launch))
         return usage();
     errno = 0;
     vmid = strtol(argv[2], &end, 10);

@@ -188,3 +188,21 @@ void vm_arch_ptdev_unbind(struct vm *m, u32 phys, u32 virt)
 {
     (void)m; (void)phys; (void)virt;
 }
+
+/* HSM-009: no device to give or quiet in the scheduling tests. */
+int vm_arch_dev_assign(struct vm *m, u64 dev)
+{
+    (void)m; (void)dev;
+    return VM_DEV_ENODEV;
+}
+
+int vm_arch_dev_deassign(struct vm *m, u64 dev)
+{
+    (void)m; (void)dev;
+    return VM_DEV_ENODEV;
+}
+
+void vm_arch_dev_quiesce(struct vm *m)
+{
+    (void)m;
+}

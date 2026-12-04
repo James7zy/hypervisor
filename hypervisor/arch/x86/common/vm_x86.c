@@ -113,13 +113,21 @@ static int sleep_port(struct mmio_access *acc, void *ctx)
 }
 
 /* HV-027: each VM's view of its passed-through functions, and its
- * configuration address latch (0xCF8).
- * shortcut: set when the VM is created, not by vm_reset -- a guest reset
- * between a BAR's sizing write and its restore boots to a BAR reading its
- * size mask once. Clear them on reset when a static VM with a device is
- * reset in use (vm_reset has no arch hook for the VM yet). */
+ * configuration address latch (0xCF8). Set when the VM is created; a
+ * device assigned at run time takes a free slot (HSM-009); vm_reset clears
+ * the sizing state (vm_arch_dev_quiesce). */
 static struct pci_vdev vdevs[NR_VMS][X86_PT_MAX];
 static u32 cf8[NR_VMS];
+
+/* A VM sees configuration space (the ports are claimed at boot) only if its
+ * static configuration passes something through. */
+static bool pt_capable(const struct vm_config *c)
+{
+    for (u32 k = 0; k < X86_PT_MAX; k++)
+        if (c->arch.pt[k].bdf != 0U)
+            return true;
+    return false;
+}
 
 /* A device's memory BARs into the VM's NPT, GPA = HPA, uncached; the BARs
  * cannot move (pci_vdev_write), and pci_pt_check kept them off the VM's
@@ -135,6 +143,88 @@ static int map_bars(struct vm *m, const struct pci_pdev *p)
             return -1;
     }
     return 0;
+}
+
+static void unmap_bars(struct vm *m, const struct pci_pdev *p)
+{
+    for (u32 b = 0; b < 6U; b++)
+        if (!p->bar[b].io && p->bar[b].size != 0U)
+            (void)vm_arch_mem_region(m, HC_MEM_OP_UNMAP, p->bar[b].base, 0, p->bar[b].size, 0);
+}
+
+/* Decoding and bus mastering off, INTx disabled: no DMA, no interrupt, no
+ * register the last guest set up answers until the next one turns it on.
+ * shortcut: no function reset -- QEMU q35's edu has no FLR or power
+ * management capability; issue an FLR (PCIe DevCap bit 28) when a device
+ * that has one is passed through. */
+static void quiet(const struct vm *m, const struct pci_pdev *p)
+{
+    u32 cmd = pci_cfg_read(p->bdf, 0x04, 2);
+
+    pci_cfg_write(p->bdf, 0x04, 2, (cmd & ~7U) | 0x400U);
+    printk("[hv] %s: VM%u: PCI %x:%x.%u quiesced\n", x86_virt_name, (unsigned)m->id,
+           (unsigned)(p->bdf >> 8), (unsigned)((p->bdf >> 3) & 0x1FU), (unsigned)(p->bdf & 7U));
+}
+
+/* HSM-009 (vm.h): a host function that no static table names, to a static
+ * VM that sees configuration space, behind the IOMMU -- the steps
+ * x86_vm_pt_assign takes for a static one, in a free slot. The domain is
+ * the VM's configured RAM (ADR-0043), which a DM-launched VM does not have;
+ * its configuration space is the DM's: refused (EINVAL). */
+int vm_arch_dev_assign(struct vm *m, u64 dev)
+{
+    int rc = dev > 0xFFFFU ? PCI_PT_ENODEV :
+             pci_pt_dyn_check(vm_configs, (u32)NR_VMS, m->id, pci_pdevs, pci_n_pdevs, (u16)dev);
+    const struct pci_pdev *p = NULL;
+    u32 k = 0;
+
+    if (rc == PCI_PT_ENODEV || rc == PCI_PT_EHYP || rc == PCI_PT_ETAKEN)
+        return rc == PCI_PT_ENODEV ? VM_DEV_ENODEV : rc == PCI_PT_EHYP ? VM_DEV_EPERM : VM_DEV_EBUSY;
+    if (rc != 0 || m->config != &vm_configs[m->id] || !pt_capable(m->config) ||
+        !iommu_arch_present())
+        return VM_DEV_EINVAL;
+    for (u32 i = 0; i < pci_n_pdevs; i++)
+        if (pci_pdevs[i].bdf == (u16)dev)
+            p = &pci_pdevs[i];
+    while (k < X86_PT_MAX && vdevs[m->id][k].p != NULL)
+        k++;
+    if (k == X86_PT_MAX || iommu_assign(m, (u32)dev) != 0)
+        return VM_DEV_EBUSY;                    /* no slot, or held */
+    if (map_bars(m, p) != 0) {
+        unmap_bars(m, p);
+        (void)iommu_release(m, (u32)dev);
+        return VM_DEV_EBUSY;
+    }
+    vdevs[m->id][k] = (struct pci_vdev){ .p = p };
+    pci_pt_log(p, m->id);
+    return 0;
+}
+
+/* Only a run-time assignment is undone: a static table's device stays. */
+int vm_arch_dev_deassign(struct vm *m, u64 dev)
+{
+    for (u32 k = 0; k < X86_PT_MAX; k++) {
+        const struct pci_pdev *p = vdevs[m->id][k].p;
+
+        if (p == NULL || p->bdf != dev || m->config->arch.pt[k].bdf == dev)
+            continue;
+        quiet(m, p);
+        unmap_bars(m, p);
+        (void)iommu_release(m, (u32)dev);
+        vdevs[m->id][k] = (struct pci_vdev){ 0 };
+        return 0;
+    }
+    return VM_DEV_ENODEV;
+}
+
+void vm_arch_dev_quiesce(struct vm *m)
+{
+    cf8[m->id] = 0;
+    for (u32 k = 0; k < X86_PT_MAX; k++)
+        if (vdevs[m->id][k].p != NULL) {
+            quiet(m, vdevs[m->id][k].p);
+            vdevs[m->id][k].sizing = 0;
+        }
 }
 
 /* A failed create undoes what x86_vm_pt_assign did so far; a destroy is
@@ -254,12 +344,9 @@ void vm_arch_devices_init(void)
             pio_bus_register(&vm[i], X86_BOOT_SLEEP_PORT, 2U, sleep_port, &vm[i]) != 0)
             printk("[hv] BUG: VM%u: no room for the I/O APIC or the reset / sleep ports\n", (unsigned)i);
     for (u32 i = 0; i < (u32)NR_VMS; i++)
-        for (u32 k = 0; k < X86_PT_MAX; k++)
-            if (vm_configs[i].arch.pt[k].bdf != 0U) {
-                if (pio_bus_register(&vm[i], 0xCF8U, 8U, cfg_port, &vm[i]) != 0)
-                    printk("[hv] BUG: VM%u: no room for the PCI configuration ports\n", (unsigned)i);
-                break;
-            }
+        if (pt_capable(&vm_configs[i]) &&
+            pio_bus_register(&vm[i], 0xCF8U, 8U, cfg_port, &vm[i]) != 0)
+            printk("[hv] BUG: VM%u: no room for the PCI configuration ports\n", (unsigned)i);
 #ifdef CONFIG_X86_MMIO_TESTDEV
     x86_mmio_testdev_init();                            /* test-only (HV-053) */
 #endif

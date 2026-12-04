@@ -13,6 +13,7 @@
 #include "../mmu/stage2.h"
 #include "../mmu/s2_table.h"
 #include "fp.h"
+#include "pt_mmio.h"
 #include <vtimer.h>
 #include <ptdev.h>
 #include <sched.h>
@@ -79,6 +80,7 @@ undo:
 int vm_arch_destroy(struct vm *m)
 {
     stage2_destroy(m);
+    pt_mmio_vm_release(m);      /* HSM-009: its run-time devices are free */
     return 0;
 }
 

@@ -122,7 +122,7 @@ int main(void)
      * the GNU assembler emits for the same instructions. */
     {
         uint32_t w[LAUNCH_STUB_WORDS];
-        size_t n = launch_stub(w, 0x47FFFFF0ULL, 0x4B4F4D454D2D4D44ULL);
+        size_t n = launch_stub(w, 0x47FFFFF0ULL, 0x4B4F4D454D2D4D44ULL, 0);
         static const uint32_t as[] = {
             0xD2800684U,    /* movz x4, #0x34 */
             0xF2A12004U,    /* movk x4, #0x900, lsl #16 */
@@ -145,7 +145,25 @@ int main(void)
         for (size_t i = 0; i < n; i++)
             TEST_ASSERT(w[i] == as[i]);
         /* Zero halfwords take no movk: an address of 0x40000000 is two words. */
-        TEST_ASSERT(launch_stub(w, 0x40000000ULL, 1) == 4 + 2 + 1 + 5);
+        TEST_ASSERT(launch_stub(w, 0x40000000ULL, 1, 0) == 4 + 2 + 1 + 5);
+        /* HSM-009: the device's PeripheralID0 at addr + 4, after the FDT
+         * word and before the dsb; 0x9030000 + 0xFE0 is two words. */
+        n = launch_stub(w, 0x47FFFFF0ULL, 0x4B4F4D454D2D4D44ULL, 0x9030000ULL);
+        static const uint32_t dev[] = {
+            0xD281FC06U,    /* movz x6, #0xfe0 */
+            0xF2A12066U,    /* movk x6, #0x903, lsl #16 */
+            0xB94000C5U,    /* ldr  w5, [x6] */
+            0xB9000425U,    /* str  w5, [x1, #4] */
+        };
+        TEST_ASSERT(n == sizeof(as) / sizeof(as[0]) + 4);
+        for (size_t i = 0; i < 11; i++)
+            TEST_ASSERT(w[i] == as[i]);
+        for (size_t i = 0; i < 4; i++)
+            TEST_ASSERT(w[11 + i] == dev[i]);
+        for (size_t i = 11; i < sizeof(as) / sizeof(as[0]); i++)
+            TEST_ASSERT(w[i + 4] == as[i]);
+        TEST_ASSERT(launch_stub(w, 0xFFFFFFFFFFFFFFF0ULL, ~0ULL, 0xFFFFFFFFFFFF0000ULL) ==
+                    LAUNCH_STUB_WORDS);
     }
 
     /* DM-002/ARM: the Image header (booting.rst) against this layout. */

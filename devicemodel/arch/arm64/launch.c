@@ -35,12 +35,12 @@ static size_t load64(uint32_t *out, unsigned rd, uint64_t v)
     return n;
 }
 
-size_t launch_stub(uint32_t out[LAUNCH_STUB_WORDS], uint64_t addr, uint64_t magic)
+size_t launch_stub(uint32_t out[LAUNCH_STUB_WORDS], uint64_t addr, uint64_t magic, uint64_t dev)
 {
     size_t n = 0;
 
     /* Three fixed loads, two 64-bit loads (4 words each at most) and six
-     * fixed words fit the 17-word buffer. */
+     * fixed words fit 17 words; the device read is 4 + 2 more. */
     out[n++] = 0xD2800684U;        /* movz x4, #0x34 */
     out[n++] = 0xF2A12004U;        /* movk x4, #0x900, lsl #16   PL011 UARTIFLS */
     out[n++] = 0xB8404483U;        /* ldr  w3, [x4], #4   ISV=0: the hypervisor
@@ -49,7 +49,12 @@ size_t launch_stub(uint32_t out[LAUNCH_STUB_WORDS], uint64_t addr, uint64_t magi
     n += load64(out + n, 1, addr);
     n += load64(out + n, 0, magic);
     out[n++] = 0xB9000022U;        /* str  w2, [x1] */
-    out[n++] = 0xD5033F9FU;        /* dsb  sy         the word before the magic */
+    if (dev != 0) {
+        n += load64(out + n, 6, dev + 0xFE0U);
+        out[n++] = 0xB94000C5U;    /* ldr  w5, [x6]   HSM-009: the assigned device */
+        out[n++] = 0xB9000425U;    /* str  w5, [x1, #4] */
+    }
+    out[n++] = 0xD5033F9FU;        /* dsb  sy         the words before the magic */
     out[n++] = 0xF9000420U;        /* str  x0, [x1, #8] */
     out[n++] = 0xD5033F9FU;        /* dsb  sy */
     out[n++] = 0x14000000U;        /* b    . */
@@ -94,7 +99,7 @@ int launch_test(struct vmctx *ctx)
     uint32_t code[LAUNCH_STUB_WORDS];
     uint64_t entry = GUEST_KERNEL_IPA;
     uint64_t report = ctx->ram_gpa + ctx->ram_size - 16;   /* FDT word, then magic */
-    size_t n = launch_stub(code, report, MAGIC);
+    size_t n = launch_stub(code, report, MAGIC, ctx->pt_dev);
     struct guest_dt dt = { .ram_size = ctx->ram_size, .nr_vcpus = GUEST_NR_VCPUS };
     unsigned id = ctx->vmid;
     size_t dtb_len;
@@ -132,6 +137,13 @@ int launch_test(struct vmctx *ctx)
             if (memcmp(word, dtb, 4) == 0) {
                 printf("dm: vm%u found our %zu-byte device tree at x0 = 0x%llx\n", id,
                        dtb_len, (unsigned long long)GUEST_DTB_IPA);
+                if (ctx->pt_dev != 0) {
+                    uint32_t id0;
+
+                    memcpy(&id0, word + 4, 4);
+                    printf("dm: vm%u read 0x%x from its device at 0x%llx\n", id, id0,
+                           (unsigned long long)ctx->pt_dev + 0xFE0U);
+                }
             } else {
                 printf("dm: vm%u x0 does not point at our device tree\n", id);
                 rc = -EINVAL;

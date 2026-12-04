@@ -1,4 +1,4 @@
-x86: PCI: 7 devices
+x86: PCI: 8 devices
 x86: AMD-Vi at 0xfed80000 (itself 0:1.0): on, every requester blocked
 x86: PCI 0:4.0 1234:11e8 -> VM1
 x86:   BAR0 mem 0x
@@ -8,8 +8,13 @@ x86:   BAR0 mem 0x
 [hv] pt-dma: unassigned device blocked
 [hv] pt-irq: GSI 20 -> VM1 pin 16 unmasked; released: masked; bound again: ok; arrival: masked
 [hv] SVM HVC: done VM0 (x1=0xffffffff)
-[hv] SVM HVC: done VM1 (x1=0x10000ed)
-[hv] SVM NPF: VM1 gpa=0xfe900000 
+[hv] SVM HVC: done VM1 (x1=0x1000000010000ed)
+[hv] SVM NPF: VM1 gpa=0xfe700000 
+[hv] SVM: VM1: PCI 0:4.0 quiesced
+x86: PCI 0:6.0 1234:11e8 -> VM1
+[hv] SVM: VM1: PCI 0:6.0 quiesced
+[hv] SVM HVC: done VM1 (x1=0x2010000010000ed)
+[hv] SVM NPF: VM1 gpa=0xfe800000 
 !passthrough table refused
 !arch init failed
 !not assigned
