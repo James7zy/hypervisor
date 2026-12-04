@@ -108,6 +108,9 @@ No CI; verification is local.
    vCPU switch in CNTVCT ticks); not part of `make test`, it fails only if a
    metric is missing or malformed. Re-run at the end of each batch and compare
    with docs/reports/2026-12-03-xl016-perf-baseline.md.
+7. `make test-soak` — the three Linux VMs under load for `SOAK_SECONDS` (default
+   1800) with VM2's disk and hwrng I/O through the DM; no panic, stall or lost
+   progress allowed; not part of `make test`. Logs in build/soak/.
 
 ## Documentation
 
