@@ -19,9 +19,11 @@
 
 extern struct pci_vdev_ops pci_ops_ivshmem;
 
-/* BAR2 accesses served; refused ones (misaligned, a bad width, outside
- * the memory -- the first is logged). */
-void ivshmem_counts(const struct pci_vdev *dev, unsigned long long *reads,
-                    unsigned long long *writes, unsigned long long *refused);
+/* H-284: BAR2 is the object itself, mapped into the guest wherever it
+ * decodes BAR2: how many times it was mapped and unmapped, and BAR2
+ * accesses that reached us anyway (a mapping failed: they read all ones
+ * and write nothing -- the first is logged). */
+void ivshmem_counts(const struct pci_vdev *dev, unsigned long long *maps,
+                    unsigned long long *unmaps, unsigned long long *trapped);
 
 #endif /* DM_IVSHMEM_H */

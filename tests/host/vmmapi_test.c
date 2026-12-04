@@ -23,6 +23,11 @@ static uint8_t ram[0x4000];
 static unsigned long last_cmd;
 static int destroy_rc;                          /* what VM_DESTROY answers */
 static struct hv_hsm_vm_affinity last_aff;      /* HSM-003 */
+static struct hv_hsm_memseg last_seg;           /* H-284 */
+static struct hv_hsm_mmio_window last_win;
+
+/* launch_create's PCI step (pci_core.c, not linked): no bus here. */
+void pci_vm_created(struct vmctx *ctx) { (void)ctx; }
 
 int ioctl(int fd, unsigned long cmd, ...)
 {
@@ -36,6 +41,10 @@ int ioctl(int fd, unsigned long cmd, ...)
     last_cmd = cmd;
     if (cmd == HV_HSM_IOCTL_VM_SET_AFFINITY)
         last_aff = *(struct hv_hsm_vm_affinity *)r;
+    if (cmd == HV_HSM_IOCTL_SET_MEMSEG || cmd == HV_HSM_IOCTL_UNSET_MEMSEG)
+        last_seg = *(struct hv_hsm_memseg *)r;
+    if (cmd == HV_HSM_IOCTL_VM_SET_MMIO_WINDOW)
+        last_win = *(struct hv_hsm_mmio_window *)r;
     if (cmd == HV_HSM_IOCTL_IO_REQ_WAIT_V10 || cmd == HV_HSM_IOCTL_IO_REQ_WAIT)
         memset(r, 0, _IOC_SIZE(cmd));           /* a 32-byte one leaves type alone */
     if (cmd == HV_HSM_IOCTL_VM_DESTROY && destroy_rc != 0) {
@@ -119,10 +128,31 @@ static void test_affinity(void)
                 last_aff.pcpus == 0xFF06050403020100ULL && last_aff.flags == 0);
 }
 
+/* H-284 (ABI 1.9): the region calls and the window as the HSM gets them;
+ * an unmap names no buffer. */
+static void test_memseg(void)
+{
+    struct vmctx ctx = { .fd = 3, .vmid = 2 };
+
+    TEST_ASSERT(vm_map_memseg_vma(&ctx, 0x100000, 0x10100000ULL, ram) == 0 &&
+                last_cmd == HV_HSM_IOCTL_SET_MEMSEG && last_seg.vmid == 2 && last_seg.attr == 0 &&
+                last_seg.user_vm_pa == 0x10100000ULL && last_seg.vma_base == (uintptr_t)ram &&
+                last_seg.len == 0x100000);
+    TEST_ASSERT(vm_unmap_memseg(&ctx, 0x10100000ULL, 0x100000) == 0 &&
+                last_cmd == HV_HSM_IOCTL_UNSET_MEMSEG && last_seg.vmid == 2 &&
+                last_seg.user_vm_pa == 0x10100000ULL && last_seg.vma_base == 0 &&
+                last_seg.len == 0x100000 && last_seg.attr == 0);
+    TEST_ASSERT(vm_set_mmio_window(&ctx, 0x10000000ULL, 0x2F000000ULL) == 0 &&
+                last_cmd == HV_HSM_IOCTL_VM_SET_MMIO_WINDOW && last_win.vmid == 2 &&
+                last_win.base == 0x10000000ULL && last_win.size == 0x2F000000ULL &&
+                last_win.flags == 0);
+}
+
 int main(void)
 {
     test_abi_fallback();
     test_affinity();
+    test_memseg();
     test_scrub();
     struct vmctx ctx = { .fd = -1, .vmid = 1 };
 

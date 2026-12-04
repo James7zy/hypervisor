@@ -35,6 +35,12 @@ int vm_set_gsi_irq(struct vmctx *ctx, uint32_t gsi, uint32_t op)
     line.n++; line.gsi = gsi; line.op = op;
     return 0;
 }
+/* H-284: pci_vm_created's window call (vmmapi.c, not linked). */
+int vm_set_mmio_window(struct vmctx *ctx, uint64_t base, uint64_t size)
+{
+    (void)ctx; (void)base; (void)size;
+    return 0;
+}
 
 /* HSM-010/AMD: what the transport registers with the HSM and the DM loop. */
 static struct hv_hsm_ioeventfd iofd[16];

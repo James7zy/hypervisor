@@ -33,7 +33,7 @@ import trace_format  # noqa: E402  (HSM-011: the collector's formatting script)
 PCPUS = 4
 # The hypercall ABI the hypervisor, and so the HSM and the DM, report
 # (ADR-0035); the x86 gate imports it.
-ABI = "1.8"
+ABI = "1.9"
 # HSM-003: a trace file's sched-next records (event 0x20), counted by pCPU,
 # vmid and vCPU word -- od's two lines per record: the header's low word
 # (event id) and high word (pCPU in its top byte), then e and f.
@@ -538,6 +538,25 @@ def run(log):
         assert aff == ["HSM: vm0 affinity 3,2=-22", "HSM: vm0 create rc 0",
                        "HSM: vm0 affinity 2,4=-22 2,2rt=-22 1,2rt=-16 0,3=-16 2,3=0:rt0 3,2rt=0:rt1",
                        "HSM: vm0 affinity 2,3=-1", "HSM: vm0 destroy rc 0"], aff
+        # H-284 (ADR-0038 amendment): besides its RAM window, the DM may map
+        # into a CREATED VM2 only inside the PCI MMIO window it declared --
+        # not before the declaration, not past its end (the ECAM), not over
+        # the GIC -- and not over a region already there; at most 4 regions,
+        # an unmap names one exactly, a static VM has no window (-EPERM).
+        # The destroy releases what is left.
+        seg = ["map@0x10000000=-22", "win@0x10000000+0x2f000000=0", "map@0x10000000=0",
+               "map@0x10001000=-16", "map@0x3efff000=-22", "map@0x3effe000=0",
+               "map@0x8000000=-22", "map@0x3f000000=-22", "unmap@0x10001000=-22",
+               "unmap@0x10000000=0", "map@0x10001000=0", "map@0x20000000=0",
+               "map@0x30000000=0", "map@0x38000000=-16"]
+        got = q.command("/hsm_test 0 vmop create 2; /hsm_test 0 memseg 2 " +
+                        " ".join(a.split("=")[0] for a in seg) +
+                        "; /hsm_test 0 memseg 1 win@0x10000000+0x1000; /hsm_test 0 vmop destroy 2")
+        got = [l for l in got.splitlines() if l.startswith("HSM: ")]
+        assert got == ["HSM: vm0 create rc 0", "HSM: vm0 memseg " + " ".join(seg),
+                       "HSM: vm0 memseg win@0x10000000+0x1000=-1", "HSM: vm0 destroy rc 0"], got
+        print(f"H-284: MAP into created VM2 only inside its declared PCI window: {got[1][16:]}",
+              flush=True)
         # HSM-003: VM2 with vCPU0 on pCPU3 and vCPU1 on pCPU2 (the board's
         # own is 2-3). Not real-time: DM-013 refuses emulated devices to a
         # real-time VM (its own launch is after this one).
@@ -647,7 +666,8 @@ def run(log):
         # DM-016: ivshmem-plain at 00:01.0 -- 1af4:1110, class 0500, BAR0 the
         # 256-byte registers, BAR2 the 1 MiB 64-bit memory -- reached from
         # user space through the sysfs resource files (no guest driver).
-        # Both BARs are trapped to the DM; resource_peek does single LDR/STR.
+        # BAR0 is trapped to the DM; BAR2 (H-284) is the shared memory mapped
+        # into VM2. resource_peek does single LDR/STR.
         dev = "/sys/bus/pci/devices/0000:00:01.0"
         ids = q.command(f"echo 1 > /proc/sys/kernel/printk && echo 1 > {dev}/enable && "
                         f"cat {dev}/vendor {dev}/device {dev}/class && head -3 {dev}/resource").split()
@@ -673,10 +693,30 @@ def run(log):
         assert reply == ["c0ffee02", "1122334455667788"], reply
         # The DM saw the guest put BAR2 where its sysfs says (vdev_baraddr).
         assert moved and moved[-1] == f"dm: ivshmem-pci-1 BAR2 at 0x{bars[6]:x}", (moved, bars)
+
+        # H-284: BAR2 accesses do not trap. Each io_req of VM2 pulses the
+        # Service VM's hsm-upcall line: 64 BAR2 reads add (almost) nothing to
+        # its count, 64 reads of the trapped BAR0 at least 48 (the oracle
+        # works). The DM's "trapped 0" at the end says the same for VM2's life.
+        def upcalls():
+            q.focus(0)
+            row = re.search(r"^\s*\d+:\s+(\d+)\s+(\d+)", q.command("grep hsm-upcall /proc/interrupts"),
+                            re.M)
+            q.focus(2)
+            return int(row.group(1)) + int(row.group(2))
+
+        loop = "i=0; while [ $i -lt 64 ]; do {} > /dev/null; i=$((i+1)); done; echo loop-ok"
+        u0 = upcalls()
+        assert q.command(loop.format(f"{r2} 4 0x80000")).split()[-1] == "loop-ok"
+        u1 = upcalls()
+        assert q.command(loop.format(f"/resource_peek {dev}/resource0 4 0")).split()[-1] == "loop-ok"
+        u2 = upcalls()
+        assert u1 - u0 < 16 and u2 - u1 >= 48, (u0, u1, u2)
         print(f"DM-016: VM2 ivshmem 00:01.0 1af4:1110 class 0500, BAR0 256 B, BAR2 1 MiB 64-bit at "
               f"0x{bars[6]:x} ({len(moved)} decode lines); registers 0/0/0, doorbell all ones; "
               f"read the Service VM's HYPERSHM (4 and 8 bytes) and a live LIVE; "
-              f"its 4- and 8-byte replies read back in {SHM}", flush=True)
+              f"its 4- and 8-byte replies read back in {SHM}; hsm-upcalls over 64 BAR2 reads "
+              f"+{u1 - u0}, over 64 BAR0 reads +{u2 - u1}", flush=True)
         # DM-015/ARM: the DM's PL031. The gate kernel has no /dev/mem, so VM2
         # reaches the registers through mmio_peek.ko; the AMBA bus itself
         # read the PrimeCell IDs.
@@ -698,6 +738,30 @@ def run(log):
         # logged miss, counted below -- and the DM goes on.
         assert peek("addr=0x3f0ff000") == [0xFFFFFFFF]
         assert peek("addr=0x3f100000") == [0xFFFFFFFF]
+        # H-284: the guest moves BAR2 behind its kernel's back (a raw write to
+        # the BAR's low dword): the DM unmaps the old place and maps the new
+        # one. The old place is gone -- its read is a DM miss, all ones --
+        # and the new one is the shared memory both ways. Then back.
+        cfg2 = f"{dev}/config"
+
+        def bar2_to(addr):
+            b = "".join(f"\\{(addr >> (8 * i)) & 0xFF:03o}" for i in range(4))
+            # One 4-byte write (seek 6 blocks = 0x18): the DM ignores a BAR's bytes.
+            q.command(f"printf '{b}' | dd of={cfg2} bs=4 seek=6 count=1 conv=notrunc 2>/dev/null")
+
+        new2 = 0x20000000
+        bar2_to(new2)
+        assert peek(f"addr=0x{bars[6]:x}") == [0xFFFFFFFF]
+        assert peek(f"addr=0x{new2:x}") == [0x45505948]                        # "HYPE"
+        peek(f"addr=0x{new2 + 0x200:x} write=1 val=0x600df00d")
+        q.focus(0)
+        back = q.command(f"od -An -tx4 -j512 -N4 {SHM}").split()
+        q.focus(2)
+        bar2_to(bars[6])
+        assert back == ["600df00d"] and q.command(f"{r2} 4 0x200").split() == ["0x600df00d"], back
+        print(f"H-284: VM2 moved BAR2 0x{bars[6]:x} -> 0x{new2:x} -> back: the old place read "
+              f"all ones (a DM miss), the new one HYPE and took a write the Service VM read",
+              flush=True)
         # H-282: with RTC_CLASS and RTC_DRV_PL031 VM2 binds the DM's RTC as
         # rtc0 and RTC_HCTOSYS set its clock from it at boot: both read the
         # Service VM's time within 2 s.
@@ -960,7 +1024,9 @@ def run(log):
         dm2 = [l for l in q.command("cat /tmp/dm2.log").splitlines() if l.startswith("dm: ")]
         # DM-012/ARM: the one miss is the bus-1 read above, nothing else.
         miss = [l for l in dm2 if " unhandled " in l and not l.startswith("dm: vm2 stopped")]
-        assert miss == ["dm: vm2 unhandled read 0x3f100000 size 4"], dm2
+        # H-284: and the read of BAR2's old place while it was moved.
+        assert miss == ["dm: vm2 unhandled read 0x3f100000 size 4",
+                        f"dm: vm2 unhandled read 0x{bars[6]:x} size 4"], dm2
         # HSM-003: the DM reports what VM2 got, once (its reboot keeps it).
         assert [l for l in dm2 if " affinity " in l] == ["dm: vm2 affinity 3,2"], dm2
         dm2 = [l for l in dm2 if l not in miss and " BAR2 at " not in l and " affinity " not in l]
@@ -985,9 +1051,12 @@ def run(log):
             (dm2, k2)
         # DM-020: the nine events, the one LED, nothing refused.
         inp2 = dm2[11] == "dm: vm2 input events 9 status 1 refused 0" if ok else None
-        # DM-016: BAR2 reads 4+4+8(two halves)+4, one after the reboot;
-        # writes 4+8(two halves); nothing refused.
-        shm2 = dm2[12] == "dm: vm2 ivshmem reads 6 writes 3 refused 0" if ok else None
+        # H-284: no BAR2 access ever reached the DM; it followed every
+        # decode change (boot, the move and back, the reboot) and BAR2 is
+        # mapped at the end.
+        shm2 = re.fullmatch(r"dm: vm2 ivshmem maps (\d+) unmaps (\d+) trapped 0", dm2[12]) \
+            if ok else None
+        shm2 = shm2 and int(shm2.group(1)) == int(shm2.group(2)) + 1 and int(shm2.group(2)) >= 2
         # DM-021: VM2's six requests to 0x50 went through; 0x51 was denied
         # three times (byte-data read, write, i2ctransfer) and the read halves
         # of the two write-then-read groups failed without reaching the adapter.
@@ -999,7 +1068,7 @@ def run(log):
         # value first -- and frees the line); one edge.
         gpio3 = dm2[14] == "dm: vm2 gpio ok 17 failed 0 refused 8 malformed 0 events 1" \
             if ok else None
-        st2 = re.fullmatch(r"dm: vm2 stopped, io_req (\d+) unhandled 1 hsm (\d+)",
+        st2 = re.fullmatch(r"dm: vm2 stopped, io_req (\d+) unhandled 2 hsm (\d+)",
                            dm2[15]) if ok else None
         # fsync on ext2 reaches the disk as a FLUSH request.
         # Six pings each way, at least: frames both ways through the DM.

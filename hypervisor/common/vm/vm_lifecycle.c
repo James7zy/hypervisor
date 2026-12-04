@@ -154,6 +154,22 @@ int vm_set_affinity(struct vm *m, const u8 pcpu[VCPUS_PER_VM], bool rt)
     return rc;
 }
 
+int vm_set_mmio_window(struct vm *m, u64 base, u64 size)
+{
+    int rc;
+
+    if (m->config->load_order != VM_LOAD_POST_LAUNCHED)
+        return VM_LC_EPERM;
+    vm_lc_lock(m);      /* MEM_REGION reads the window under this lock */
+    rc = m->lc != VM_LC_CREATED ? VM_LC_EINVAL : VM_LC_OK;
+    if (rc == VM_LC_OK) {
+        launch_cfg[m->id].mmio_base = (uintptr_t)base;
+        launch_cfg[m->id].mmio_size = (size_t)size;
+    }
+    vm_lc_unlock(m);
+    return rc;
+}
+
 int vm_start(struct vm *m)
 {
     int rc = VM_LC_EINVAL;

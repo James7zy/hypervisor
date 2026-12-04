@@ -19,6 +19,12 @@ int vm_set_gsi_irq(struct vmctx *ctx, uint32_t gsi, uint32_t op)
     (void)ctx; (void)gsi; (void)op;
     return 0;
 }
+/* H-284: pci_vm_created's window call (vmmapi.c, not linked). */
+int vm_set_mmio_window(struct vmctx *ctx, uint64_t base, uint64_t size)
+{
+    (void)ctx; (void)base; (void)size;
+    return 0;
+}
 
 #define CFG(dev, fn, reg) (GUEST_PCI_ECAM + ((uint64_t)(dev) << 15) + ((fn) << 12) + (reg))
 

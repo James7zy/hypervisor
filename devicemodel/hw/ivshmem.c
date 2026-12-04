@@ -8,13 +8,11 @@
  * IVPosition read 0 as in ACRN, the rest of BAR0 all ones, writes to it
  * are dropped.
  *
- * ponytail: BAR2 is trapped, not mapped into the guest -- every guest
- * access is an io_req round trip served from our mapping (an 8-byte one
- * as two 4-byte halves, the core's split), and guest atomics (LDXR/STXR,
- * LSE) on BAR2 do not work across the trap. Mapping it needs a MAP window
- * outside the guest's RAM and several HSM regions per VM (ADR-0038 rule
- * 4; H-284): on a throughput or atomics need, map and unmap in
- * ivshmem_baraddr.
+ * H-284: BAR2 is not trapped -- our mapping of the object is mapped into
+ * the guest (HSM SET_MEMSEG) where the guest decodes BAR2, inside the PCI
+ * window the core declared (ADR-0038 amendment), and follows the BAR when
+ * the guest moves it or turns decoding off. Unlike ACRN's dm-land
+ * ivshmem, which maps once at init and does not follow a move.
  */
 #include <errno.h>
 #include <fcntl.h>
@@ -38,73 +36,93 @@
 #define IVSHMEM_IV_POS     0x08
 
 struct ivshmem {
-    volatile uint8_t *mem;
+    void *mem;
     uint64_t size;
-    unsigned long long reads, writes, refused;
+    uint64_t want;      /* where the guest decodes BAR2; 0: nowhere */
+    uint64_t at;        /* where the VM has it mapped; 0: nowhere */
+    int live;           /* the VM exists (vdev_vm_created) */
+    unsigned long long maps, unmaps, trapped;
 };
 
-/* An access the guest may make to the memory: 1, 2, 4 or 8 bytes,
- * aligned, inside it. The guest is untrusted; the core already keeps an
- * access inside the BAR, this keeps it inside our mapping. */
-static int mem_ok(struct pci_vdev *d, struct ivshmem *s, uint64_t off, int size)
+/* A BAR2 access reached us: its mapping failed (logged then). */
+static void trapped(struct pci_vdev *d, struct ivshmem *s, uint64_t off)
 {
-    if ((size == 1 || size == 2 || size == 4 || size == 8) && off % (uint64_t)size == 0 &&
-        off < s->size && (uint64_t)size <= s->size - off)
-        return 1;
-    if (s->refused++ == 0)
-        fprintf(stderr, "dm: %s refused a %d-byte access at BAR2 + 0x%llx\n", d->name, size,
+    if (s->trapped++ == 0)
+        fprintf(stderr, "dm: %s BAR2 + 0x%llx trapped: not mapped\n", d->name,
                 (unsigned long long)off);
-    return 0;
+}
+
+/* Make the VM's mapping follow BAR2: out where it was, in where the guest
+ * decodes it now. Before the VM exists there is nothing to edit; a
+ * running VM is paused and quiesced around the edit (ADR-0038 rule 4).
+ * ponytail: one VM per DM run -- `at` is not reset by a destroy, so a
+ * second vm_create in this process needs that first. */
+static void bar2_sync(struct vmctx *ctx, struct pci_vdev *d, struct ivshmem *s, int running)
+{
+    int rc = 0;
+
+    if (!s->live || s->at == s->want)
+        return;
+    if (running)
+        rc = vm_pause_quiesced(ctx);
+    if (rc == 0 && s->at != 0 && (rc = vm_unmap_memseg(ctx, s->at, s->size)) == 0) {
+        s->at = 0;
+        s->unmaps++;
+    }
+    if (rc == 0 && s->want != 0 &&
+        (rc = vm_map_memseg_vma(ctx, s->size, s->want, s->mem)) == 0) {
+        s->at = s->want;
+        s->maps++;
+    }
+    if (running)
+        (void)vm_resume(ctx);
+    if (rc != 0)
+        fprintf(stderr, "dm: %s BAR2 0x%llx -> 0x%llx: %s\n", d->name, (unsigned long long)s->at,
+                (unsigned long long)s->want, strerror(-rc));
 }
 
 static uint64_t ivshmem_barread(struct vmctx *ctx, int vcpu, struct pci_vdev *d, int baridx,
                                 uint64_t off, int size)
 {
-    struct ivshmem *s = d->arg;
-    volatile uint8_t *p;
-
-    (void)ctx; (void)vcpu;
+    (void)ctx; (void)vcpu; (void)size;
     if (baridx == IVSHMEM_REG_BAR)
         return off == IVSHMEM_IRQ_MASK || off == IVSHMEM_IRQ_STATUS || off == IVSHMEM_IV_POS ?
                0 : ~0ULL;
-    if (baridx != IVSHMEM_MEM_BAR || !mem_ok(d, s, off, size))
-        return ~0ULL;
-    s->reads++;
-    p = s->mem + off;
-    switch (size) {
-    case 1: return *p;
-    case 2: return *(volatile uint16_t *)p;
-    case 4: return *(volatile uint32_t *)p;
-    default: return *(volatile uint64_t *)p;
-    }
+    if (baridx == IVSHMEM_MEM_BAR)
+        trapped(d, d->arg, off);
+    return ~0ULL;
 }
 
 static void ivshmem_barwrite(struct vmctx *ctx, int vcpu, struct pci_vdev *d, int baridx,
                              uint64_t off, int size, uint64_t value)
 {
-    struct ivshmem *s = d->arg;
-    volatile uint8_t *p;
-
-    (void)ctx; (void)vcpu;
-    if (baridx != IVSHMEM_MEM_BAR || !mem_ok(d, s, off, size))
-        return;
-    s->writes++;
-    p = s->mem + off;
-    switch (size) {
-    case 1: *p = (uint8_t)value; break;
-    case 2: *(volatile uint16_t *)p = (uint16_t)value; break;
-    case 4: *(volatile uint32_t *)p = (uint32_t)value; break;
-    default: *(volatile uint64_t *)p = value; break;
-    }
+    (void)ctx; (void)vcpu; (void)size; (void)value;
+    if (baridx == IVSHMEM_MEM_BAR)
+        trapped(d, d->arg, off);
 }
 
-/* Where the guest put the memory: a log line. H-284 maps it here. */
+/* The guest decodes BAR2 somewhere else, or nowhere: only guest config
+ * writes get here once the VM exists, so it is running. */
 static void ivshmem_baraddr(struct vmctx *ctx, struct pci_vdev *d, int baridx, int enabled,
                             uint64_t address)
 {
-    (void)ctx;
-    if (baridx == IVSHMEM_MEM_BAR && enabled)
+    struct ivshmem *s = d->arg;
+
+    if (baridx != IVSHMEM_MEM_BAR || s == NULL)    /* NULL: a failed init's undo */
+        return;
+    s->want = enabled ? address : 0;
+    bar2_sync(ctx, d, s, 1);
+    if (enabled)
         printf("dm: %s BAR2 at 0x%llx\n", d->name, (unsigned long long)address);
+}
+
+/* CREATED, not yet started: map BAR2 where it decodes, no pause needed. */
+static void ivshmem_vm_created(struct vmctx *ctx, struct pci_vdev *d)
+{
+    struct ivshmem *s = d->arg;
+
+    s->live = 1;
+    bar2_sync(ctx, d, s, 0);
 }
 
 /* "name[,size]" -> /name and the size; 0 or -EINVAL. */
@@ -194,14 +212,14 @@ static int ivshmem_init(struct vmctx *ctx, struct pci_vdev *d, char *opts)
     return rc;
 }
 
-void ivshmem_counts(const struct pci_vdev *dev, unsigned long long *reads,
-                    unsigned long long *writes, unsigned long long *refused)
+void ivshmem_counts(const struct pci_vdev *dev, unsigned long long *maps,
+                    unsigned long long *unmaps, unsigned long long *trapped)
 {
     const struct ivshmem *s = dev->arg;
 
-    *reads = s->reads;
-    *writes = s->writes;
-    *refused = s->refused;
+    *maps = s->maps;
+    *unmaps = s->unmaps;
+    *trapped = s->trapped;
 }
 
 struct pci_vdev_ops pci_ops_ivshmem = {
@@ -210,4 +228,5 @@ struct pci_vdev_ops pci_ops_ivshmem = {
     .vdev_barwrite = ivshmem_barwrite,
     .vdev_barread  = ivshmem_barread,
     .vdev_baraddr  = ivshmem_baraddr,
+    .vdev_vm_created = ivshmem_vm_created,
 };
