@@ -4,15 +4,17 @@
 
 /*
  * x86 part of the vCPU (ADR-0015). AMD SVM is the first real x86 backend
- * (ADR-0032, HV-052); the Intel VMX port comes later. No asm offset
- * macros: svm/svm_run.S indexes struct arch_regs by its fixed layout.
+ * (ADR-0032, HV-052), Intel VMX the second (HV-058). No asm offset
+ * macros: svm/svm_run.S and vmx/vmx_run.S index struct arch_regs by its
+ * fixed layout.
  */
 
 #ifndef __ASSEMBLER__
 #include <types.h>
 
 /* Hardware register-number order: rax rcx rdx rbx rsp rbp rsi rdi r8..r15.
- * RAX and RSP live in the VMCB; their slots here are unused. */
+ * SVM: RAX and RSP live in the VMCB, their slots here are unused. VMX:
+ * RAX is here, RSP is the VMCS's. */
 enum { X86_RAX, X86_RCX, X86_RDX, X86_RBX, X86_RSP, X86_RBP, X86_RSI, X86_RDI,
        X86_R8, X86_R9, X86_R10, X86_R11, X86_R12, X86_R13, X86_R14, X86_R15 };
 
@@ -21,11 +23,12 @@ struct arch_regs {
 };
 
 struct vcpu_arch {
-    u8 *vmcb;                                   /* svm/svm.c's page for it */
+    u8 *vmcb;                                   /* svm/svm.c's page for it (vmx/: unused) */
     u8  fx[512] __attribute__((aligned(16)));   /* FXSAVE image */
 };
 
-/* The NPT root, from the page pool (HV-045/AMD); the ASID is the config's vmid. */
+/* The NPT root, from the page pool (HV-045/AMD); the ASID is the config's
+ * vmid. X86=vmx: the EPT root (HV-058). */
 struct vm_arch {
     u64 npt_root;
 };
