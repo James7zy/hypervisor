@@ -48,6 +48,7 @@ static struct hsm_irqfd {
     struct eventfd_ctx *ctx;    /* NULL: free */
     struct file *file;
     unsigned int vmid, virq;
+    unsigned int op;            /* HV_HSM_IRQLINE_PULSE, or HIGH (LEVEL) */
     u64 injected;               /* written by the wakeup only */
     wait_queue_entry_t wait;
     poll_table pt;
@@ -145,8 +146,10 @@ bool hsm_ioeventfd_io(unsigned int vmid, u32 type, u32 dir, u64 addr, u64 size,
 }
 
 /* Called with the eventfd's wait-queue lock held and interrupts off: one
- * pulse per signal, as ACRN's irqfd injects one MSI. The count is consumed
- * (KVM's way), so it never fills up. */
+ * pulse per signal, as ACRN's irqfd injects one MSI -- or, LEVEL, one
+ * HIGH: the hypervisor refuses a pulse on a level line, and lowering it is
+ * the DM's (x86 INTx: the driver's ISR read). The count is consumed (KVM's
+ * way), so it never fills up. */
 static int hsm_irqfd_wakeup(wait_queue_entry_t *wait, unsigned int mode, int sync,
                             void *key)
 {
@@ -157,8 +160,7 @@ static int hsm_irqfd_wakeup(wait_queue_entry_t *wait, unsigned int mode, int syn
     (void)sync;
     if (key_to_poll(key) & EPOLLIN) {
         eventfd_ctx_do_read(q->ctx, &cnt);
-        if (hsm_hvc5(HV_HSM_HC_VM_IRQLINE, q->vmid, q->virq, HV_HSM_IRQLINE_PULSE,
-                     0, 0, NULL) == 0)
+        if (hsm_hvc5(HV_HSM_HC_VM_IRQLINE, q->vmid, q->virq, q->op, 0, 0, NULL) == 0)
             q->injected++;
     }
     return 0;
@@ -178,7 +180,8 @@ long hsm_irqfd_config(const struct hv_hsm_irqfd *a, struct file *file)
     struct file *ef;
     long rc = 0;
 
-    if (a->vmid >= HSM_FD_VMS || (a->flags & ~HV_HSM_IRQFD_FLAG_DEASSIGN) != 0U)
+    if (a->vmid >= HSM_FD_VMS ||
+        (a->flags & ~(HV_HSM_IRQFD_FLAG_DEASSIGN | HV_HSM_IRQFD_FLAG_LEVEL)) != 0U)
         return -EINVAL;
     ef = eventfd_fget(a->fd);
     if (IS_ERR(ef))
@@ -207,6 +210,8 @@ long hsm_irqfd_config(const struct hv_hsm_irqfd *a, struct file *file)
         slot->file = file;
         slot->vmid = a->vmid;
         slot->virq = a->virq;
+        slot->op = a->flags & HV_HSM_IRQFD_FLAG_LEVEL ? HV_HSM_IRQLINE_HIGH
+                                                      : HV_HSM_IRQLINE_PULSE;
         slot->injected = 0;
         init_waitqueue_func_entry(&slot->wait, hsm_irqfd_wakeup);
         init_poll_funcptr(&slot->pt, hsm_irqfd_poll_func);

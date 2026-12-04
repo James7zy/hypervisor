@@ -324,7 +324,7 @@ static int iofd_cmd(int fd, const char *vm)
     q.fd = -1;
     r[16] = IRQFD(fd);                          /* no such fd */
     q.fd = efd2;
-    q.flags = 2;
+    q.flags = 4;
     r[17] = IRQFD(fd);                          /* unknown flag */
     q.flags = 0;
     r[18] = IRQFD(fd);                          /* registered */
@@ -332,8 +332,8 @@ static int iofd_cmd(int fd, const char *vm)
     q.flags = HV_HSM_IRQFD_FLAG_DEASSIGN;
     r[20] = IRQFD(fd);                          /* dropped */
     r[21] = IRQFD(fd);                          /* again */
-    q.flags = 0;
-    if (IRQFD(fd) != 0)                         /* left for the close */
+    q.flags = HV_HSM_IRQFD_FLAG_LEVEL;
+    if (IRQFD(fd) != 0)                         /* a level one, left for the close */
         return -1;
 #undef IOFD
 #undef IRQFD

@@ -34,6 +34,19 @@ struct virtio_pci_dev {
     uint16_t queue_sel;
     uint64_t drv_features;          /* assembled from both driver windows */
     uint16_t qmax[VIRTIO_PCI_MAX_QUEUES];   /* backend's ring maxima */
+    /* HSM-010/AMD (virtio_where.eventfds): once set, kick_fd[q] is queue
+     * q's ioeventfd -- on its doorbell while the BAR decodes -- and the
+     * line has an irqfd (pi->lintr.irqfd). */
+    int eventfds;
+    int kick_fd[VIRTIO_PCI_MAX_QUEUES];
+    /* Doorbell writes that still came as io_reqs, ioeventfd signals taken
+     * (devices on eventfds only). */
+    unsigned long long io_notifies, kicks;
 };
+
+/* HSM-010/AMD: as virtio_mmio_eventfd_counts, over the devices on
+ * eventfds; irqfds is their lines' irqfd writes. */
+void virtio_pci_eventfd_counts(unsigned long long *io_notifies,
+                               unsigned long long *kicks, unsigned long long *irqfds);
 
 #endif /* DM_VIRTIO_PCI_H */
