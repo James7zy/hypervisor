@@ -52,6 +52,10 @@ struct vm_config {
                               UART (dm/vuart.c); same in every VM (unified
                               guest address map, ADR-0014) */
     u32       vuart_irq;   /* virtual INTID the vuart raises in this VM */
+    /* DM-017: guest-physical base of the emulated SP805 watchdog
+     * (dm/vwdt.c; 0 = none) and the level line it raises. */
+    uintptr_t vwdt_base;
+    u32       vwdt_irq;
     u32       upcall_irq;  /* HSM-007: virq line for io_req upcalls (0 = none) */
     struct vm_dev_window dev_win[VM_MAX_DEV_WIN];   /* authorized devices */
     /* XL-017 (ADR-0036), Service VM only: map the RAM of vm_configs[peer_ram_vm]
