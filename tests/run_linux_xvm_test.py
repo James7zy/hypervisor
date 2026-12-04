@@ -199,14 +199,14 @@ def run(log):
             assert "SMC Calling Convention v1.1" in q.command("dmesg | grep 'SMC Calling'"), \
                 f"vm{vm} did not detect SMCCC 1.1"
             if vm == 0:
-                expected = ("HSM: vm0 version 1.5\n"
+                expected = ("HSM: vm0 version 1.6\n"
                             "HSM: vm0 query self ok\n"
                             "HSM: vm0 query peer ok\n"
                             "HSM: vm0 pause/resume ok\n"
                             "HSM: vm0 negative ok\n"
                             "HSM: vm0 io_req start")
             else:
-                expected = ("HSM: vm1 version 1.5\n"
+                expected = ("HSM: vm1 version 1.6\n"
                             "HSM: vm1 query self ok\n"
                             "HSM: vm1 pause denied\n"
                             "HSM: vm1 negative ok\n"
@@ -297,7 +297,7 @@ def run(log):
         q.focus(0)
         hdm = q.command("killall -TERM hyper-dm; sleep 2; cat /tmp/hdm.out")
         assert hdm.strip().splitlines() == [
-            "dm: vm1 attached, ABI 1.5",
+            "dm: vm1 attached, ABI 1.6",
             "dm: vm1 unhandled read 0x9010000 size 4",
             "dm: vm1 unhandled write 0x9010000 size 4",
             "dm: vm1 stopped, io_req 2 unhandled 2 hsm 2",
@@ -312,7 +312,7 @@ def run(log):
         q.focus(0)
         hdm = q.command("killall -TERM hyper-dm; sleep 2; cat /tmp/hdm.out")
         assert hdm.strip().splitlines() == [
-            "dm: vm1 attached, ABI 1.5",
+            "dm: vm1 attached, ABI 1.6",
             "dm: vm1 guest RAM mapped, fdt ok",
             "dm: vm1 stopped, io_req 2 unhandled 0 hsm 2",
         ], hdm
@@ -327,7 +327,7 @@ def run(log):
         q.send("sleep 1; /hsm_test 1 probe\n")         # answered only after the restart
         q.focus(0)
         held = q.command("sleep 3; cat /tmp/hdm.out").strip().splitlines()
-        assert held[0] == "dm: vm1 attached, ABI 1.5" and len(held) == 3, held
+        assert held[0] == "dm: vm1 attached, ABI 1.6" and len(held) == 3, held
         m = re.fullmatch(r"dm: vm1 holding slot (\d+)", held[2])
         assert m, held
         steal = q.command(f"/hsm_test 0 steal {m.group(1)}").strip()
@@ -343,7 +343,7 @@ def run(log):
         assert rc == "0", q.transcript[mark:][-300:]
         hdm = q.command("killall -TERM hyper-dm; sleep 2; cat /tmp/hdm.out")
         assert hdm.strip().splitlines() == [
-            "dm: vm1 attached, ABI 1.5",
+            "dm: vm1 attached, ABI 1.6",
             "dm: vm1 guest RAM mapped, fdt ok",
             "dm: vm1 stopped, io_req 2 unhandled 0 hsm 2",
         ], hdm
@@ -378,7 +378,7 @@ def run(log):
                          lines[3]) if len(lines) == 4 else None
         # The console's notify and interrupt counts follow the guest's buffer
         # timing, so the totals are no longer fixed: DM and HSM must agree.
-        assert lines[:2] == ["dm: vm1 attached, ABI 1.5",
+        assert lines[:2] == ["dm: vm1 attached, ABI 1.6",
                              "dm: vm1 guest RAM mapped, fdt ok"] and m and con and \
             m.group(1) == m.group(2) and con.group(1) == con.group(2) and \
             int(con.group(1)) == len("hvc-echo-ok\n"), hdm
@@ -397,6 +397,22 @@ def run(log):
         # VM, dropping nothing, a second registration and another file's drop.
         ev = q.command("/hsm_test 0 evfd").strip()
         assert ev == "HSM: vm0 evfd range -22 none -22 set 0 again -16 other -1 drop 0", ev
+        # HSM-010: the ioeventfd / irqfd checks refuse what they must (EINVAL
+        # -22, EEXIST -17, ENOSPC -28, ENOENT -2, EBADF -9, EBUSY -16), on
+        # VM 3, which does not exist; the tool exits holding seven
+        # ioeventfds and an irqfd, and the close drops them (the kernel
+        # logs each, also on this console: keep the tool's lines).
+        iofd = [l for l in q.command("/hsm_test 0 iofd").splitlines() if l.startswith("HSM: ")]
+        assert iofd == [
+            "HSM: vm0 ioeventfd range -22 len -22 align -22 wide -22 pio -22 notfd -22 set 0 "
+            "dup -17 any -17 fill 7 full -28 other -2 otherfd -2 otherlen -2 drop 0 again -2",
+            "HSM: vm0 irqfd range -22 badfd -9 flags -22 set 0 dup -16 drop 0 again -2",
+        ], iofd
+        gone = q.command("dmesg | grep -cE 'hsm: vm3 ioeventfd 0xb000050/4 data 0x[0-7] "
+                         "signalled 0$'; dmesg | grep -c 'hsm: vm3 irqfd line 100 injected 0$'")
+        assert gone.split()[-2:] == ["8", "2"], gone     # dropped by hand or by the close
+        print("HSM-010: " + "; ".join(l[len("HSM: vm0 "):] for l in iofd) +
+              "; the close dropped 7 ioeventfds and the irqfd", flush=True)
         # DM-002/ARM: the DM boots Linux in the post-launched VM2 -- the
         # same Image, a busybox initrd, the device tree the DM builds -- and
         # VM2 reaches its shell with the DM's 128 MB and two CPUs. Its own
@@ -731,17 +747,30 @@ def run(log):
         miss = [l for l in dm2 if " unhandled " in l and not l.startswith("dm: vm2 stopped")]
         assert miss == ["dm: vm2 unhandled read 0x3f100000 size 4"], dm2
         dm2 = [l for l in dm2 if l not in miss and " BAR2 at " not in l]
-        ok = len(dm2) == 12
+        ok = len(dm2) == 13
         con2 = re.fullmatch(r"dm: vm2 hvc0 tx (\d+) rx (\d+)", dm2[6]) if ok else None
         vda2 = re.fullmatch(r"dm: vm2 vda reads (\d+) writes (\d+) flushes (\d+) errors 0",
                             dm2[7]) if ok else None
         net2 = re.fullmatch(r"dm: vm2 net tx (\d+) rx (\d+) dropped (\d+)", dm2[8]) if ok else None
         rng2 = re.fullmatch(r"dm: vm2 rng bytes (\d+) refused 0", dm2[9]) if ok else None
+        # HSM-010: every QueueNotify of the rng (0xb000650, data 0) was
+        # completed in the HSM -- none reached the DM as an io_req -- and
+        # every completion went out through the irqfd. The HSM logged its
+        # side when VM2's destroy dropped them; the requests it completed
+        # itself are in its handled count too.
+        kick2 = re.fullmatch(r"dm: vm2 rng notify io_req 0 ioeventfd (\d+) irqfd (\d+)",
+                             dm2[10]) if ok else None
+        k2 = q.command("dmesg | grep -E 'hsm: vm2 (ioeventfd|irqfd) '")
+        sig2 = re.findall(r"hsm: vm2 ioeventfd 0xb000650/4 data 0x0 signalled (\d+)$", k2, re.M)
+        inj2 = re.findall(r"hsm: vm2 irqfd line 100 injected (\d+)$", k2, re.M)
+        assert kick2 and len(sig2) == 1 and len(inj2) == 1 and \
+            0 < int(kick2.group(1)) <= int(sig2[0]) and 0 < int(inj2[0]) <= int(kick2.group(2)), \
+            (dm2, k2)
         # DM-016: BAR2 reads 4+4+8(two halves)+4, one after the reboot;
         # writes 4+8(two halves); nothing refused.
-        shm2 = dm2[10] == "dm: vm2 ivshmem reads 6 writes 3 refused 0" if ok else None
+        shm2 = dm2[11] == "dm: vm2 ivshmem reads 6 writes 3 refused 0" if ok else None
         st2 = re.fullmatch(r"dm: vm2 stopped, io_req (\d+) unhandled 1 hsm (\d+)",
-                           dm2[11]) if ok else None
+                           dm2[12]) if ok else None
         # fsync on ext2 reaches the disk as a FLUSH request.
         # Six pings each way, at least: frames both ways through the DM.
         assert con2 and vda2 and int(vda2.group(2)) > 0 and int(vda2.group(3)) > 0 and \
@@ -751,12 +780,12 @@ def run(log):
             dm2[2] == "dm: vm2 reset by the guest" and dm2[3] == dm2[1] and \
             dm2[4] == "dm: vm2 powered off" and dm2[5] == "dm: vm2 destroyed" and \
             con2.group(1) == con2.group(2) == str(2 * len("hvc-echo-ok\n")) and \
-            st2.group(1) == st2.group(2), dm2
+            int(st2.group(2)) == int(st2.group(1)) + int(sig2[0]), dm2
         print(f"DM-002/ARM: VM2 Linux reached its shell, MemTotal {int(mem.group(1)) // 1024} MB, "
               f"CPUs 0-1; {dm2[1][4:]}", flush=True)
         print(f"DM-005/ARM: VM2 hvc0 echo ok on line 97 (slot 0), virtio0 interrupts "
-              f"{int(irq2.group(1)) + int(irq2.group(2))}; {dm2[6][4:]}; {dm2[11][4:]}", flush=True)
-        print(f"DM-016: after VM2's reboot its reply was still there; {dm2[10][4:]}", flush=True)
+              f"{int(irq2.group(1)) + int(irq2.group(2))}; {dm2[6][4:]}; {dm2[12][4:]}", flush=True)
+        print(f"DM-016: after VM2's reboot its reply was still there; {dm2[11][4:]}", flush=True)
         print("DM-003: VM2 reboot -> DM reset, reloaded, shell and hvc0 back; poweroff -> "
               "DM destroyed it and exited 0", flush=True)
         print(f"DM-008: VM2 mounted ext2 from virtio-blk (line 98), chroot md5 ok, 2 MB copy "
@@ -767,6 +796,9 @@ def run(log):
         print(f"DM-019: VM2 hwrng {rng[0]} (line 100), two 4 KiB reads differ, {rng[3]} distinct "
               f"byte values, virtio3 interrupts {int(irq5.group(1)) + int(irq5.group(2))}; "
               f"{dm2[9][4:]}", flush=True)
+        print(f"HSM-010: VM2's rng notifies all through the ioeventfd, completions through the "
+              f"irqfd -- {dm2[10][4:]}; HSM signalled {sig2[0]}, injected {inj2[0]}; "
+              f"{dm2[12][4:]} (hsm = io_req + {sig2[0]} kernel-handled)", flush=True)
         # DM-004/common (ADR-0038): the DM launches the post-launched VM2 on
         # 128 MB of its own memory -- the HSM pins and maps it -- and the
         # guest's store into its last 8 bytes shows up in the DM's buffer;
