@@ -67,5 +67,9 @@ bool vmx_ept_mmio(u64 qual, u32 idt_info);
  * at the next entry: external interrupts, NMIs and hardware exceptions?
  * (INTn and software exceptions re-execute with their instruction.) */
 bool vmx_reinject(u32 idt_info);
+/* The INVVPID type a VPID is flushed with, from IA32_VMX_EPT_VPID_CAP:
+ * 1 single context, else 2 all contexts, 0 when there is no INVVPID of
+ * either type (the backend then runs without VPIDs). */
+u32 vmx_invvpid_type(u64 cap);
 
 #endif /* X86_VMX_REGS_H */
