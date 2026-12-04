@@ -30,10 +30,20 @@
 #define X86_BOOT_PCI_GSI     16U
 #define X86_BOOT_PCI_GSIS    4U
 #define X86_BOOT_PCI_SLOTS   32U
+/* DM-017/AMD: the hypervisor's i6300ESB (dm/vwdt.c) is slot 30 of a Linux
+ * VM's PCI0, its INTA on a GSI of its own: the DM drives 16-19 for its
+ * slots, and a line has one injector (virq.h). */
+#define X86_BOOT_WDT_SLOT    30U
+#define X86_BOOT_WDT_GSI     20U
 static inline u32 x86_boot_intx_gsi(u32 slot, u32 pin)
 {
-    return X86_BOOT_PCI_GSI + (slot + pin) % X86_BOOT_PCI_GSIS;
+    return slot == X86_BOOT_WDT_SLOT ? X86_BOOT_WDT_GSI :
+           X86_BOOT_PCI_GSI + (slot + pin) % X86_BOOT_PCI_GSIS;
 }
+/* The PCI hole a Linux VM's PCI0 claims, past RAM up to the I/O APIC (the
+ * DM's GUEST_PCI_MMIO for its VM; the static VMs' since DM-017/AMD). */
+#define X86_BOOT_PCI_MMIO     0xC0000000ULL
+#define X86_BOOT_PCI_MMIO_END 0xFEC00000ULL
 /* Every Linux VM's line, the static ones' and the DM's default.
  * reboot=acpi: on HW-reduced ACPI with CONFIG_EFI Linux would reboot by
  * EFI (absent), then BIOS (real mode into empty RAM); this way it writes

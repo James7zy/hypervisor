@@ -26,3 +26,7 @@ config DEBUG_UART
 config VUART_NS16550
     bool "Guest console vUART is a 16550 on the port I/O bus (x86), not a PL011"
     depends on ARCH_X86
+
+config VWDT_I6300ESB
+    bool "Guest watchdog is an i6300ESB PCI function (x86), not an SP805"
+    depends on ARCH_X86
