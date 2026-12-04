@@ -88,6 +88,23 @@ Service VM 用户态分配的页提供，经新的 HSM ioctl 固定并登记进�
   用，而今天 re-create 的静态 VM 靠的正是留在里面的镜像。清零要与重新装载一起做，归 [H-247](https://linear.app/jamestam/issue/H-247)。
 - 验证：`vmmapi_test` 的 `test_scrub`（memfd 双映射：destroy 成功全为零；destroy 失败、静态 VM 都不变）；Linux gate 的两轮拉起和 `poweroff` 销毁都会执行这条路径。
 
+## H-284 修订：PCI MMIO 窗口与多段（2026-12-04，DM-016b）
+
+规则 4 与规则 5 各改一处，ABI 升到 1.9。见 [spec](../superpowers/specs/2026-12-04-dm016b-ivshmem-share-design.md)。
+
+- **规则 4（目标范围）**：post-launched VM 的 MAP 落在 RAM 窗口 `[mem_base, mem_base + mem_size)` **或** DM 声明的 PCI MMIO 窗口
+  `[mmio_base, mmio_base + mmio_size)` 之内，整段落在其中一个窗口里；两者都不在仍是 EINVAL。**来源检查不变**：每页用调用者自己的
+  Stage-2 翻译，必须在 Service VM 已配置的 RAM 内。
+- **窗口怎么声明**：新 hypercall `HC_VM_SET_MMIO_WINDOW`（`HC_NR(HC_MOD_VM, 8)`；a1 vmid、a2 base、a3 size），HSM ioctl 30
+  `VM_SET_MMIO_WINDOW`。只对 CREATED 的 post-launched VM（静态 VM EPERM，其他状态 EINVAL）；页对齐、不回绕；size 0 撤销。写进
+  create 时取得的配置副本 `launch_cfg`（与 HSM-003 的亲和同处），下一次 create 恢复板级默认值（无窗口）。DM 的 PCI 核心在
+  `launch_create` 里声明自己的 BAR 窗口。考虑过、没有采用：`MEM_REGION` 的空闲 op 值（页表编辑与策略声明的生命周期规则不同）、
+  板级静态字段（布局归 DM，ADR-0039）、给 `SET_MEMSEG` 加 type（hypervisor 仍需知道窗口）。
+- **规则 5（HSM）**：每个 VM 至多 4 段，与已有段 GPA 重叠或满了都回 EBUSY；新增 ioctl 29 `UNSET_MEMSEG`（ACRN 同名）：只接受与某段
+  完全相同的 `(user_vm_pa, len)`，先 UNMAP，**成功后**才解除固定，失败不变。“一个 VM 一段”的 `ponytail` 取消。
+- **与 ACRN 不同**：ACRN 的 MAP 目标只受 EPT 地址宽度限制，`UNSET_MEMSEG` 不解除固定（等 VM 销毁）。
+- **已知缺口**：arm64 真机上 guest 若用 Device 属性映射 BAR2，与 Service VM 的可缓存映射属性不一致（QEMU 看不出）；映射仍固定 RWX。
+
 ## 设计模式
 - 选用：一个配置判别量（ACRN `load_order`）；回滚复用 MEM_REGION 已有的全有或全无，加 HSM 的段列表。
 - 放弃：Strategy / 函数指针式的“RAM 提供者”（只有两种情况，`vm_init` 与 `stage2_build` 各一个分支）；Command 式撤销日志。
