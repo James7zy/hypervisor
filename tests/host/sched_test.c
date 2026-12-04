@@ -26,6 +26,11 @@ static bool io_block_mode;
 static int put_blocked_io;
 /* HV-047: VM1 reboots under the loop; no put may save the old hardware. */
 static bool restart_mode;
+/* HSM-003: a real-time vCPU yields and is picked again, alone. */
+static bool rt_mode;
+/* HSM-003: A's VM is rebuilt pinned to pCPU1 while this pCPU still holds it. */
+static bool moved_mode;
+static struct vm_config moved;
 
 /* HV-047: the loop polls vm_restart; restart_case reboots VM1 through
  * these lifecycle hooks. */
@@ -84,6 +89,22 @@ static void switch_in(struct vcpu *v)
 
 static void run(struct vcpu *v)
 {
+    if (moved_mode) {
+        if (v != &vm[0].vcpu[0])
+            longjmp(finished, 1);           /* B, the only one queued here */
+        moved.vcpu_pcpu[0] = 1;             /* A now runs on pCPU1 */
+        vm[0].vcpu[1].state = VCPU_RUNNABLE;    /* B: its sibling, still here */
+        sched_enqueue(&vm[0].vcpu[1]);
+        sched_preempt_request();            /* a tick unwinds A's old self here */
+        return;
+    }
+    if (rt_mode) {
+        if (++run_count == 2)
+            longjmp(finished, 1);
+        TEST_ASSERT(vcpu_state_step(&v->state, VCPU_EV_YIELD) == 0);
+        sched_yield_cur();
+        return;
+    }
     if (restart_mode) {
         TEST_ASSERT(v == &vm[0].vcpu[0]);
         longjmp(finished, 1);
@@ -354,6 +375,54 @@ static void wake_io_case(void)
     TEST_ASSERT(sched_pick(0) == NULL);
 }
 
+/* HSM-003: a real-time VM's vCPU owns its pCPU and gets no quantum: its
+ * entries arm no EL2 timer, where an ordinary vCPU's arm one each (run). */
+static void rt_case(void)
+{
+    static const struct vm_config rt = { .vcpu_pcpu = {0, 0}, .rt = true };
+
+    for (u32 i = 0; i < NR_VMS; i++) {
+        vm[i] = (struct vm){ .id = i, .config = &rt };
+        vm[i].vcpu[0].owner = &vm[i];
+    }
+    vm[0].vcpu[0].state = VCPU_RUNNABLE;
+    vm[0].vcpu[0].launched = true;
+    fake_reset();
+    run_count = 0;
+    percpu[0].cur_vcpu = NULL;
+    rt_mode = true;
+    sched_init();
+    if (!setjmp(finished))
+        sched_loop(0);
+    TEST_ASSERT(run_count == 2 && tick_arm_count == 0);
+    rt_mode = false;
+}
+
+/* HSM-003: once A is pinned elsewhere, this pCPU forgets it: A, RUNNING
+ * on pCPU1, is neither yielded and queued here, nor saved, nor re-entered;
+ * B runs next. */
+static void moved_case(void)
+{
+    moved = config;
+    for (u32 i = 0; i < NR_VMS; i++) {
+        vm[i] = (struct vm){ .id = i, .config = i == 0 ? &moved : &config };
+        vm[i].vcpu[0].owner = &vm[i];
+    }
+    vm[0].vcpu[1] = (struct vcpu){ .owner = &vm[0], .vcpu_idx = 1 };
+    vm[0].vcpu[0].state = VCPU_RUNNABLE;
+    vm[0].vcpu[0].launched = true;
+    fake_reset();
+    percpu[0].cur_vcpu = NULL;
+    moved_mode = true;
+    sched_init();
+    if (!setjmp(finished))
+        sched_loop(0);
+    moved_mode = false;
+    TEST_ASSERT(vm[0].vcpu[0].state == VCPU_RUNNING);
+    TEST_ASSERT(fake_count(F_PUT, &vm[0].vcpu[0]) == 0 && fake_count(F_RUN, &vm[0].vcpu[0]) == 1);
+    TEST_ASSERT(fake_count(F_RUN, &vm[0].vcpu[1]) == 1 && sched_pick(0) == NULL);
+}
+
 /* The quantum: an expiry past the slice's deadline flags it once, for
  * this pCPU; sched_slice_take clears it. */
 static void slice_case(void)
@@ -393,6 +462,8 @@ int main(void)
     wake_io_case();
     start_case();
     slice_case();
+    rt_case();
+    moved_case();
     restart_case();
     printf("scheduler %s (%d assertions)\n", tests_failed ? "FAIL" : "PASS", tests_run);
     return tests_failed != 0;

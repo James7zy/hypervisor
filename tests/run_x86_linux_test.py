@@ -8,7 +8,8 @@ import sys
 import time
 
 sys.dont_write_bytecode = True          # no __pycache__ in the tree from this import
-from run_linux_xvm_test import INPUT_SYSFS, MOCK, XFERS, Qemu, hex_records, trace_format  # noqa: E402
+from run_linux_xvm_test import (ABI, INPUT_SYSFS, MOCK, SCHED_PICKS, SCHED_PREEMPTED, XFERS,  # noqa: E402
+                                Qemu, hex_records, sched_picks, trace_format)
 
 # Images staged by QEMU's loader at each VM's ram_pa + the builder's GPAs
 # (board.h, x86_boot.h): bzImage at 64 MB, initramfs at 128 MB.
@@ -23,7 +24,7 @@ RNG = "/sys/bus/pci/devices/0000:00:03.0"       # DM-019: virtio-rng, INTA on GS
 VIRTIO_PCI_NOTIFY = 0x3000  # virtio_pci.h: the doorbells' offset in BAR4
 # The x86 probes (trace.h): SVM's exit dispatch, the physical interrupt
 # dispatch (x86_irq, as arm64's) and the common hypercall entry.
-TRACE_EVENTS = {0x10, 0x10001, 0x10012}
+TRACE_EVENTS = {0x10, 0x10001, 0x10012, 0x20}   # HSM-003: and the scheduler's picks
 SVM_EXIT_INTR, SVM_EXIT_NPF = 0x60, 0x400
 
 
@@ -209,7 +210,7 @@ def run(log):
         # now reaches at BOARD_IO_REQ_IPA; VM1 is static, so none of its
         # ports is forwarded (DM-012/AMD forwards a DM-launched VM's).
         out = cmd(q, "/hsm_test 0").strip()
-        assert out == ("HSM: vm0 version 1.6\nHSM: vm0 query self ok\n"
+        assert out == (f"HSM: vm0 version {ABI}\nHSM: vm0 query self ok\n"
                        "HSM: vm0 query peer ok\nHSM: vm0 pause/resume ok\n"
                        "HSM: vm0 negative ok\nHSM: vm0 io_req start"), out
         assert cmd(q, "/hsm_test 0 stop").strip() == "HSM: vm0 io_req handled 0"
@@ -253,9 +254,24 @@ def run(log):
                      f"busybox dd if=/dev/zero of={SHM} bs=4096 count=256 2>/dev/null && "
                      f"printf HYPERSHM | busybox dd of={SHM} conv=notrunc 2>/dev/null && echo shm-ok")
         assert shm.strip() == "shm-ok", shm
+        # HSM-003/AMD, as on arm64 with this board's pCPUs (VM0 0-1, static
+        # VM1 2-3, VM2's own 4-5): refused before VM_CREATE, past the last
+        # pCPU, real-time on one pCPU twice, on the Service VM's, real-time
+        # beside VM1 (beside it is fine otherwise), and for a static VM.
+        aff = cmd(q, "/hsm_test 0 affinity 2 5,4; /hsm_test 0 vmop create 2; "
+                     "/hsm_test 0 affinity 2 4,6 4,4rt 1,4 3,4rt 3,4 5,4rt; "
+                     "/hsm_test 0 affinity 1 4,5; /hsm_test 0 vmop destroy 2").splitlines()
+        aff = [l for l in aff if l.startswith("HSM: ")]     # the create's "SVM: launching" printk
+        assert aff == ["HSM: vm0 affinity 5,4=-22", "HSM: vm0 create rc 0",
+                       "HSM: vm0 affinity 4,6=-22 4,4rt=-22 1,4=-16 3,4rt=-16 3,4=0:rt0 5,4rt=0:rt1",
+                       "HSM: vm0 affinity 4,5=-1", "HSM: vm0 destroy rc 0"], aff
+        # VM2 real-time, vCPU0 on pCPU5 and vCPU1 on pCPU4; a collector holds
+        # their trace buffers until VM2 is up.
+        cmd(q, "busybox mkdir -p /tmp/sched && "
+               "(hyper-trace 0 /tmp/sched /dev/acrn_trace_4 /dev/acrn_trace_5 > /tmp/sched.err 2>&1 &)")
         cmd(q, "hyper-dm --vmid 2 --kernel /guest/bzImage --ramdisk /guest/initramfs.cpio.gz "
                "--vcon --vblk /tmp/vda.img --vrnd --ivshmem hyper-shm,0x100000 "
-               "> /tmp/dm2.log 2>&1 & echo $! > /tmp/dm2.pid")
+               "--cpu_affinity 5,4 --rtvm > /tmp/dm2.log 2>&1 & echo $! > /tmp/dm2.pid")
         q.wait(r"SVM: launching VMID=3 entry=0x1000000\n", 30)    # no ^: after a prompt
         q.wait(r"\[vm2\] x86 guest up: 2 cpu", 120)
         assert re.search(r"\[vm2\] .*Linux version", q.transcript), "no kernel log from VM2"
@@ -343,9 +359,29 @@ def run(log):
             row = re.search(rf"^\s*\d+:\s+(\d+)\s+(\d+)\s+IO-APIC\s+{gsi}-fasteoi\s+{dev}$",
                             ints, re.M)
             assert row and int(row.group(1)) + int(row.group(2)) > 0, ints
+        # HSM-003/AMD: real-time, VM2's pCPUs have no quantum: idle, its
+        # vCPUs would leave the 2 s window below a handful of records. A
+        # spin on each keeps its timer going (the power-off ends them).
+        cmd(q, "for c in 1 2; do (busybox taskset $c sh -c 'while :; do :; done' &); done")
         q.focus(0)
         up3, row = upcall_line(q)
         assert up3 > up2, (up2, row)
+        # HSM-003/AMD: every pick on pCPUs 4-5 since before VM2 existed was
+        # VM2's own vCPU of that pCPU, none after a preemption; then fixed.
+        st = cmd(q, "busybox pkill -TERM -f 'hyper-trace 0 /tmp/sched'; busybox sleep 2; cat /tmp/sched.err")
+        st = sorted(re.findall(r"^hyper-trace: acrn_trace_(\d+): (\d+) entries, found full 0 times$",
+                               st, re.M))
+        assert [c for c, _ in st] == ["4", "5"], st
+        rt = {c: sched_picks(cmd(q, SCHED_PICKS.format(bb="busybox ", f=f"/tmp/sched/acrn_trace_{c}")))
+              for c in (4, 5)}
+        assert set(rt[5]) == {(5, 2, 0)} and set(rt[4]) == {(4, 2, 1)}, rt
+        late = cmd(q, "/hsm_test 0 affinity 2 4,5").strip()
+        assert late == "HSM: vm0 affinity 4,5=-22", late
+        print(f"HSM-003/AMD: real-time VM2 up; picks on pCPU5 only vm2 vCPU0 ({rt[5][(5, 2, 0)]}), "
+              f"on pCPU4 only vm2 vCPU1 ({rt[4][(4, 2, 1)]}), none preempted, in "
+              f"{', '.join(f'pCPU{c} {n}' for c, n in st)} entries; refusals "
+              f"{' '.join(aff[2].split()[3:8])}, {aff[0].split()[-1]} before create, "
+              f"{aff[3].split()[-1]} static, {late.split()[-1]} started", flush=True)
         # HSM-011 on x86: the collector reads every pCPU's trace buffer for
         # 2 s, one reader each, while VM1 and VM2 sit at their shells. The
         # first and last 64 records of each file go through the formatting
@@ -372,6 +408,14 @@ def run(log):
         codes = {e for ev, e in pairs if ev == 0x10}
         assert events == TRACE_EVENTS and SVM_EXIT_INTR in codes and max(codes) <= SVM_EXIT_NPF and \
             all(e < 3 for ev, e in pairs if ev == 0x10012), sorted(pairs)
+        # HSM-003/AMD: the control -- the same count sees pCPU0's VM0 vCPU0
+        # picked there (it halts and wakes); pCPUs 4-5 stay VM2's.
+        pk = {c: sched_picks(cmd(q, SCHED_PICKS.format(bb="busybox ", f=f"/tmp/trace/acrn_trace_{c}")))
+              for c in (0, 4, 5)}
+        assert {(c, e, f & ~SCHED_PREEMPTED) for c, e, f in pk[0]} == {(0, 0, 0)}, pk[0]
+        assert set(pk[5]) <= {(5, 2, 0)} and set(pk[4]) <= {(4, 2, 1)}, pk
+        print("HSM-003/AMD: control pCPU0 in 2 s: " +
+              ", ".join(f"vm{e} vcpu 0x{f:x} x{n}" for (_, e, f), n in sorted(pk[0].items())), flush=True)
         print("HSM-011/AMD: trace " + ", ".join(f"pCPU{c} {n}" for c, n in took) +
               f" entries in 2 s; first/last 64 per pCPU well-formed, monotonic; events "
               f"{' '.join(hex(e) for e in sorted(events))}, exit codes "
@@ -389,6 +433,7 @@ def run(log):
                          r"ramdisk \d+ bytes$", dm, re.M), dm
         assert "dm: vm2 powered off" in dm and "dm: vm2 destroyed" in dm, dm
         assert dm.startswith("rc=0\n"), dm
+        assert re.findall(r"^dm: vm2 affinity .*$", dm, re.M) == ["dm: vm2 affinity 5,4, real-time"], dm
         # HSM-011 on x86: VM2's power-off message reached a log buffer with
         # ACRN's prefix, and every reader stopped cleanly on SIGTERM.
         err = cmd(q, "busybox killall -TERM hyper-trace; busybox sleep 2; cat /tmp/hvlog.err")
