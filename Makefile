@@ -794,7 +794,7 @@ $(BUILD_DIR)/host/virtio_test: $(HOST_VIRTIO_SRCS) tests/host/host_test.h \
 HOST_VIRTIO_MMIO_SRCS := tests/host/virtio_mmio_test.c devicemodel/hw/virtio_mmio.c \
     devicemodel/core/virtio.c devicemodel/core/mem.c third_party/acrn/devicemodel/virtio_vq.c
 
-$(BUILD_DIR)/host/virtio_mmio_test: $(HOST_VIRTIO_MMIO_SRCS) tests/host/host_test.h \
+$(BUILD_DIR)/host/virtio_mmio_test: $(HOST_VIRTIO_MMIO_SRCS) tests/host/host_test.h devicemodel/include/dm.h \
     devicemodel/include/virtio_mmio.h devicemodel/include/virtio.h devicemodel/include/mem.h \
     devicemodel/include/vmmapi.h devicemodel/include/irq.h guest/hsm/hsm_uapi.h
 	@mkdir -p $(dir $@)
@@ -877,7 +877,7 @@ HOST_VTCON_SRCS := tests/host/virtio_console_test.c devicemodel/hw/virtio_consol
     devicemodel/hw/virtio_mmio.c devicemodel/core/virtio.c devicemodel/core/mem.c \
     third_party/acrn/devicemodel/virtio_vq.c
 
-$(BUILD_DIR)/host/virtio_console_test: $(HOST_VTCON_SRCS) tests/host/host_test.h \
+$(BUILD_DIR)/host/virtio_console_test: $(HOST_VTCON_SRCS) tests/host/host_test.h devicemodel/include/dm.h \
     devicemodel/include/virtio_console.h devicemodel/include/virtio_mmio.h \
     devicemodel/include/virtio.h devicemodel/include/mem.h devicemodel/include/vmmapi.h devicemodel/include/irq.h \
     guest/hsm/hsm_uapi.h
@@ -890,7 +890,7 @@ HOST_VTBLK_SRCS := tests/host/virtio_block_test.c devicemodel/hw/virtio_block.c 
     devicemodel/hw/virtio_mmio.c devicemodel/core/virtio.c devicemodel/core/mem.c \
     third_party/acrn/devicemodel/virtio_vq.c
 
-$(BUILD_DIR)/host/virtio_block_test: $(HOST_VTBLK_SRCS) tests/host/host_test.h \
+$(BUILD_DIR)/host/virtio_block_test: $(HOST_VTBLK_SRCS) tests/host/host_test.h devicemodel/include/dm.h \
     devicemodel/include/virtio_block.h devicemodel/include/virtio_mmio.h \
     devicemodel/include/virtio.h devicemodel/include/mem.h devicemodel/include/vmmapi.h \
     devicemodel/include/irq.h guest/hsm/hsm_uapi.h
@@ -924,7 +924,7 @@ HOST_VTRND_SRCS := tests/host/virtio_rnd_test.c third_party/acrn/devicemodel/vir
     devicemodel/hw/virtio_mmio.c devicemodel/core/virtio.c devicemodel/core/mem.c \
     third_party/acrn/devicemodel/virtio_vq.c
 
-$(BUILD_DIR)/host/virtio_rnd_test: $(HOST_VTRND_SRCS) tests/host/host_test.h \
+$(BUILD_DIR)/host/virtio_rnd_test: $(HOST_VTRND_SRCS) tests/host/host_test.h devicemodel/include/dm.h \
     devicemodel/include/virtio_rnd.h devicemodel/include/virtio_mmio.h \
     devicemodel/include/virtio.h devicemodel/include/mem.h devicemodel/include/vmmapi.h \
     devicemodel/include/irq.h guest/hsm/hsm_uapi.h

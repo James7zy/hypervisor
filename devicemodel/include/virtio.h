@@ -79,6 +79,10 @@ struct virtio_where {
     uint64_t ipa;
     uint32_t irq;
     int slot;
+    /* HSM-010: queue notifications complete in the HSM (ioeventfd) and
+     * interrupts go out through an irqfd. virtio-mmio only; virtio-pci
+     * ignores it (ponytail: until the AMD follow-up wires its notify BAR). */
+    int eventfds;
 };
 
 /* Put base, linked up, on this arch's transport as virtio device
