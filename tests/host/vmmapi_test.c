@@ -22,6 +22,7 @@ static uint8_t ram[0x4000];
  * how many bytes the request had (a 1.2 HSM writes only 32). */
 static unsigned long last_cmd;
 static int destroy_rc;                          /* what VM_DESTROY answers */
+static struct hv_hsm_vm_affinity last_aff;      /* HSM-003 */
 
 int ioctl(int fd, unsigned long cmd, ...)
 {
@@ -33,6 +34,8 @@ int ioctl(int fd, unsigned long cmd, ...)
     r = va_arg(ap, struct hv_hsm_io_req *);
     va_end(ap);
     last_cmd = cmd;
+    if (cmd == HV_HSM_IOCTL_VM_SET_AFFINITY)
+        last_aff = *(struct hv_hsm_vm_affinity *)r;
     if (cmd == HV_HSM_IOCTL_IO_REQ_WAIT_V10 || cmd == HV_HSM_IOCTL_IO_REQ_WAIT)
         memset(r, 0, _IOC_SIZE(cmd));           /* a 32-byte one leaves type alone */
     if (cmd == HV_HSM_IOCTL_VM_DESTROY && destroy_rc != 0) {
@@ -96,9 +99,30 @@ static void test_scrub(void)
     destroy_rc = 0;
 }
 
+/* HSM-003: --cpu_affinity's list, one byte per vCPU in order; anything
+ * malformed never reaches the HSM, nor anything to an HSM before 1.8. */
+static void test_affinity(void)
+{
+    struct vmctx ctx = { .fd = 3, .vmid = 2, .abi_minor = 7 };
+    static const char *const bad[] = { "", ",", "3,", ",3", "3,,2", "3 ,2", "-1", "+3",
+                                       "256", "3,2x", "0,1,2,3,4,5,6,7,8" };
+
+    last_cmd = 0;
+    TEST_ASSERT(vm_set_affinity(&ctx, "3,2", 1) == -ENOSYS && last_cmd == 0);
+    ctx.abi_minor = 8;
+    for (unsigned i = 0; i < sizeof(bad) / sizeof(bad[0]); i++)
+        TEST_ASSERT(vm_set_affinity(&ctx, bad[i], 0) == -EINVAL && last_cmd == 0);
+    TEST_ASSERT(vm_set_affinity(&ctx, "3,2", 1) == 0 && last_cmd == HV_HSM_IOCTL_VM_SET_AFFINITY);
+    TEST_ASSERT(last_aff.vmid == 2 && last_aff.nr_vcpus == 2 && last_aff.pcpus == 0x0203 &&
+                last_aff.flags == HV_HSM_AFFINITY_RT && last_aff.pad == 0);
+    TEST_ASSERT(vm_set_affinity(&ctx, "0,1,2,3,4,5,6,255", 0) == 0 && last_aff.nr_vcpus == 8 &&
+                last_aff.pcpus == 0xFF06050403020100ULL && last_aff.flags == 0);
+}
+
 int main(void)
 {
     test_abi_fallback();
+    test_affinity();
     test_scrub();
     struct vmctx ctx = { .fd = -1, .vmid = 1 };
 

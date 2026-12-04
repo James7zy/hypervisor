@@ -505,7 +505,7 @@ $(BUILD_DIR)/host/hypercall_test: $(HOST_HCALL_SRCS) tests/host/host_test.h \
     hypervisor/include/sbuf.h hypervisor/include/trace.h
 	@mkdir -p $(dir $@)
 	$(HOST_CC) $(HOST_TEST_CFLAGS) -Ihypervisor/arch/x86/include \
-	    -DCONFIG_NR_CPUS=1 -DCONFIG_NR_VMS=3 -DCONFIG_DEBUG_UART=1 -ffunction-sections -fdata-sections \
+	    -DCONFIG_NR_CPUS=4 -DCONFIG_NR_VMS=3 -DCONFIG_DEBUG_UART=1 -ffunction-sections -fdata-sections \
 	    -Wl,--gc-sections -o $@ $(HOST_HCALL_SRCS)
 
 # DM-012/AMD: x86 port I/O forwarding (arch/x86/common, vendor-neutral).
@@ -659,8 +659,8 @@ $(BUILD_DIR)/host/vm_lifecycle_test: tests/host/vm_lifecycle_test.c \
     hypervisor/common/io/io_req.c hypervisor/common/vm/vcpu_state.c \
     hypervisor/include/vm.h hypervisor/include/pgpool.h tests/host/host_test.h
 	@mkdir -p $(dir $@)
-	$(HOST_CC) $(HOST_TEST_CFLAGS) -Ihypervisor/arch/x86/include -DCONFIG_NR_CPUS=2 \
-	    -DCONFIG_NR_VMS=2 -o $@ tests/host/vm_lifecycle_test.c \
+	$(HOST_CC) $(HOST_TEST_CFLAGS) -Ihypervisor/arch/x86/include -DCONFIG_NR_CPUS=4 \
+	    -DCONFIG_NR_VMS=4 -o $@ tests/host/vm_lifecycle_test.c \
 	    hypervisor/common/vm/vm_lifecycle.c hypervisor/common/mm/pgpool.c \
 	    hypervisor/common/io/io_req.c hypervisor/common/vm/vcpu_state.c
 

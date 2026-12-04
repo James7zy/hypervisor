@@ -7,6 +7,7 @@
 #include <percpu.h>
 #include <spinlock.h>
 #include <printk.h>
+#include <trace.h>
 
 /* One queue + one lock per pCPU. Static sizing: NR_CPUS queues of
  * SCHED_Q_MAX entries each — trivial next to struct vm. */
@@ -270,6 +271,13 @@ void sched_loop(u32 pcpu)
 
     for (;;) {
         struct vcpu *v;
+        bool preempted = false;
+        /* HSM-003: a VM rebuilt with another affinity -- this pCPU's last
+         * vCPU may now be pinned, and running, elsewhere. What this
+         * hardware holds is its destroyed incarnation: never save, resume
+         * or yield it from here. */
+        if (prev != NULL && prev->owner->config->vcpu_pcpu[prev->vcpu_idx] != pcpu)
+            prev = NULL;
         /* Quantum expired (slice D): the tick's handler only set the flag
          * and unwound via hv_restore, leaving prev RUNNING. Convert it here
          * — the same VCPU_EV_YIELD path a WFI yield takes, so every state
@@ -277,8 +285,10 @@ void sched_loop(u32 pcpu)
          * The pick below then rotates it behind whoever else is waiting. */
         if (sched_preempt_take() && prev != NULL &&
             __atomic_load_n(&prev->state, __ATOMIC_ACQUIRE) == VCPU_RUNNING) {
-            if (vcpu_state_step(&prev->state, VCPU_EV_YIELD) == 0)
+            if (vcpu_state_step(&prev->state, VCPU_EV_YIELD) == 0) {
                 sched_yield_cur();
+                preempted = true;
+            }
         }
         if (sched_pause_safe_point(pcpu, prev))
             prev = NULL;
@@ -380,7 +390,13 @@ void sched_loop(u32 pcpu)
                 prev = NULL;
             continue;
         }
-        slice_arm(pcpu);
+        /* HSM-003: a real-time vCPU owns its pCPU, so nothing waits for
+         * it to yield: no quantum. A quantum a previous resident left
+         * armed preempts it once at most. */
+        if (!v->owner->config->rt)
+            slice_arm(pcpu);
+        trace_2l(TRACE_SCHED_NEXT, v->owner->id,
+                 v->vcpu_idx | (preempted ? TRACE_SCHED_PREEMPTED : 0U));
         vcpu_arch_run(v);
     }
 }

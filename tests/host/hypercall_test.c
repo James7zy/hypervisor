@@ -296,7 +296,7 @@ static void test_version(void)
 
     /* Any VM, no arguments used. */
     TEST_ASSERT(hypercall_dispatch(&vm[1], HC_VERSION, (const u64[]){0, 0, 0, 0, 0}, &ret) == HC_OK);
-    TEST_ASSERT(ret == 0x00010007ULL);   /* major<<16 | minor = 1.7 (device assignment) */
+    TEST_ASSERT(ret == 0x00010008ULL);   /* major<<16 | minor = 1.8 (vCPU affinity) */
 }
 
 static void test_io_req_page(void)
@@ -628,6 +628,42 @@ static void test_vm_lifecycle(void)
     TEST_ASSERT((ret & 0xFFFFULL) == 1 && ((ret >> 17) & 0x7FFFULL) == 1);   /* old fields intact */
 
     TEST_ASSERT(hypercall_dispatch(service, HC_VM_RESUME, g, &ret) == HC_OK);
+}
+
+/* HSM-003 (ABI 1.8): the device model's vCPU affinity -- the argument
+ * checks here; which pCPUs are free is vm_lifecycle_test's. Every VM of
+ * this fixture is on pCPU0, the Service VM's. */
+static void test_vm_set_affinity(void)
+{
+    struct vm *service = &vm[0], *vm2 = &vm[2];
+    u64 ret = 0;
+    const u64 rt[5] = { 2, 0x0201, VCPUS_PER_VM, HC_AFFINITY_RT, 0 };     /* vCPU0 on 1, vCPU1 on 2 */
+
+    vm2->lc = VM_LC_EMPTY;
+    TEST_ASSERT(hypercall_dispatch(&vm[1], HC_VM_SET_AFFINITY, rt, &ret) == HC_EPERM);
+    TEST_ASSERT(hypercall_dispatch(service, HC_VM_SET_AFFINITY,
+                                   (const u64[]){ 1, 0x0201, VCPUS_PER_VM, 0, 0 }, &ret) == HC_EPERM);
+    TEST_ASSERT(hypercall_dispatch(service, HC_VM_SET_AFFINITY,
+                                   (const u64[]){ 0, 0x0201, VCPUS_PER_VM, 0, 0 }, &ret) == HC_EINVAL);
+    TEST_ASSERT(hypercall_dispatch(service, HC_VM_SET_AFFINITY, rt, &ret) == HC_EINVAL);  /* EMPTY */
+    TEST_ASSERT(hypercall_dispatch(service, HC_VM_CREATE, (const u64[]){ 2, 0, 0, 0, 0 }, &ret) == HC_OK);
+    /* Malformed: another vCPU count, an unknown flag, a byte past the count. */
+    TEST_ASSERT(hypercall_dispatch(service, HC_VM_SET_AFFINITY,
+                                   (const u64[]){ 2, 0x0201, VCPUS_PER_VM + 1, 0, 0 }, &ret) == HC_EINVAL);
+    TEST_ASSERT(hypercall_dispatch(service, HC_VM_SET_AFFINITY,
+                                   (const u64[]){ 2, 0x0201, VCPUS_PER_VM, 2, 0 }, &ret) == HC_EINVAL);
+    TEST_ASSERT(hypercall_dispatch(service, HC_VM_SET_AFFINITY,
+                                   (const u64[]){ 2, 0x030201, VCPUS_PER_VM, 0, 0 }, &ret) == HC_EINVAL);
+    TEST_ASSERT(hypercall_dispatch(service, HC_VM_SET_AFFINITY,
+                                   (const u64[]){ 2, 0x0100, VCPUS_PER_VM, 0, 0 }, &ret) == HC_EBUSY);
+    TEST_ASSERT(hypercall_dispatch(service, HC_VM_SET_AFFINITY, rt, &ret) == HC_OK);
+    TEST_ASSERT(vm2->config->vcpu_pcpu[0] == 1 && vm2->config->vcpu_pcpu[1] == 2);
+    TEST_ASSERT(hypercall_dispatch(service, HC_VM_QUERY, (const u64[]){ 2, 0, 0, 0, 0 }, &ret) == HC_OK);
+    TEST_ASSERT((ret & HC_VM_QUERY_RT) && HC_VM_QUERY_LC(ret) == VM_LC_CREATED);
+    TEST_ASSERT(hypercall_dispatch(service, HC_VM_START, (const u64[]){ 2, 0, 0, 0, 0 }, &ret) == HC_OK);
+    TEST_ASSERT(hypercall_dispatch(service, HC_VM_SET_AFFINITY, rt, &ret) == HC_EINVAL);  /* started */
+    TEST_ASSERT(hypercall_dispatch(service, HC_VM_QUERY, (const u64[]){ 1, 0, 0, 0, 0 }, &ret) == HC_OK &&
+                !(ret & HC_VM_QUERY_RT));
 }
 
 static void test_unknown(void)
@@ -1073,6 +1109,7 @@ int main(void)
     test_vm_pause_resume();
     test_vm_lifecycle();
     test_post_launched_mem();
+    test_vm_set_affinity();
     test_unknown();
 
     printf("hypercall %s (%d assertions)\n",

@@ -31,6 +31,16 @@ import trace_format  # noqa: E402  (HSM-011: the collector's formatting script)
 
 # HSM-011: one trace and one log buffer per pCPU (the board's 4).
 PCPUS = 4
+# The hypercall ABI the hypervisor, and so the HSM and the DM, report
+# (ADR-0035); the x86 gate imports it.
+ABI = "1.8"
+# HSM-003: a trace file's sched-next records (event 0x20), counted by pCPU,
+# vmid and vCPU word -- od's two lines per record: the header's low word
+# (event id) and high word (pCPU in its top byte), then e and f.
+# {bb}: "busybox " where the applets are not linked (x86).
+SCHED_PICKS = ("{bb}od -An -tx4 -v {f} | {bb}awk 'NR%2==1{{id=$3;cpu=$4}} "
+               "NR%2==0&&id==\"00000020\"{{print substr(cpu,1,2),$1,$3}}' | {bb}sort | {bb}uniq -c")
+SCHED_PREEMPTED = 0x100     # hypervisor/include/trace.h TRACE_SCHED_PREEMPTED
 
 
 def timer_counts(text):
@@ -45,6 +55,18 @@ def timer_counts(text):
 def hex_records(text):
     # od -An -tx1 output; a hypervisor printk may land between its lines.
     return bytes.fromhex(" ".join(l for l in text.splitlines() if not l.startswith("[hv]")))
+
+
+def sched_picks(text):
+    """SCHED_PICKS' output as {(pCPU, vmid, vCPU word): records}."""
+    out = {}
+    for line in text.splitlines():
+        m = re.fullmatch(r"\s*(\d+) ([0-9a-f]{2}) ([0-9a-f]{8}) ([0-9a-f]{8})", line)
+        if m:
+            out[(int(m[2], 16), int(m[3], 16), int(m[4], 16))] = int(m[1])
+        elif line.strip() and not line.startswith("[hv]"):
+            raise AssertionError(f"not a sched-next count: {line!r}")
+    return out
 
 
 def reply_pattern(token):
@@ -70,8 +92,16 @@ def self_test():
         else:
             raise AssertionError("accepted invalid timer counters")
     rec = lambda tsc, ev, cpu=1, n=2: struct.pack("<QQQQ", tsc, ev | n << 48 | cpu << 56, 0, 0x302)
-    good = rec(5, 0x10) + rec(5, 0x10001) + rec(9, 0x10012)
-    assert [r[2] for r in trace_format.parse(good, 1)] == [0x10, 0x10001, 0x10012]
+    good = rec(5, 0x10) + rec(5, 0x10001) + rec(9, 0x10012) + rec(9, 0x20)
+    assert [r[2] for r in trace_format.parse(good, 1)] == [0x10, 0x10001, 0x10012, 0x20]
+    assert sched_picks("  12 03 00000002 00000100\n[hv] x\n      1 02 00000002 00000001\n") == \
+        {(3, 2, 0x100): 12, (2, 2, 1): 1}
+    try:
+        sched_picks("od: /tmp/sched/acrn_trace_3: No such file or directory")
+    except AssertionError:
+        pass
+    else:
+        raise AssertionError("accepted a failed sched count")
     assert hex_records("00 01\n[hv] x\n02\n") == bytes([0, 1, 2])
     for bad in (good[:-1], rec(5, 0x10) + rec(4, 0x10), rec(1, 0x11), rec(1, 0x10, n=4),
                 rec(1, 0x10, cpu=2)):
@@ -205,14 +235,14 @@ def run(log):
             assert "SMC Calling Convention v1.1" in q.command("dmesg | grep 'SMC Calling'"), \
                 f"vm{vm} did not detect SMCCC 1.1"
             if vm == 0:
-                expected = ("HSM: vm0 version 1.7\n"
+                expected = (f"HSM: vm0 version {ABI}\n"
                             "HSM: vm0 query self ok\n"
                             "HSM: vm0 query peer ok\n"
                             "HSM: vm0 pause/resume ok\n"
                             "HSM: vm0 negative ok\n"
                             "HSM: vm0 io_req start")
             else:
-                expected = ("HSM: vm1 version 1.7\n"
+                expected = (f"HSM: vm1 version {ABI}\n"
                             "HSM: vm1 query self ok\n"
                             "HSM: vm1 pause denied\n"
                             "HSM: vm1 negative ok\n"
@@ -223,6 +253,10 @@ def run(log):
             out = "\n".join(l for l in out.splitlines()
                             if not l.startswith("[hv]"))
             assert out.strip() == expected, out
+            if vm == 1:
+                # HSM-003: only the Service VM places a VM.
+                out = q.command("/hsm_test 1 affinity 2 3,2").strip()
+                assert out == "HSM: vm1 affinity 3,2=-1", out
             # HSM-011: the HSM registered a trace and a log buffer per pCPU
             # in the Service VM; VM1 is refused (EPERM) and has no devices.
             sb = q.command("dmesg | grep -E 'hsm: (trace/log|no hypervisor)'; "
@@ -303,7 +337,7 @@ def run(log):
         q.focus(0)
         hdm = q.command("killall -TERM hyper-dm; sleep 2; cat /tmp/hdm.out")
         assert hdm.strip().splitlines() == [
-            "dm: vm1 attached, ABI 1.7",
+            f"dm: vm1 attached, ABI {ABI}",
             "dm: vm1 unhandled read 0x9010000 size 4",
             "dm: vm1 unhandled write 0x9010000 size 4",
             "dm: vm1 stopped, io_req 2 unhandled 2 hsm 2",
@@ -318,7 +352,7 @@ def run(log):
         q.focus(0)
         hdm = q.command("killall -TERM hyper-dm; sleep 2; cat /tmp/hdm.out")
         assert hdm.strip().splitlines() == [
-            "dm: vm1 attached, ABI 1.7",
+            f"dm: vm1 attached, ABI {ABI}",
             "dm: vm1 guest RAM mapped, fdt ok",
             "dm: vm1 stopped, io_req 2 unhandled 0 hsm 2",
         ], hdm
@@ -333,7 +367,7 @@ def run(log):
         q.send("sleep 1; /hsm_test 1 probe\n")         # answered only after the restart
         q.focus(0)
         held = q.command("sleep 3; cat /tmp/hdm.out").strip().splitlines()
-        assert held[0] == "dm: vm1 attached, ABI 1.7" and len(held) == 3, held
+        assert held[0] == f"dm: vm1 attached, ABI {ABI}" and len(held) == 3, held
         m = re.fullmatch(r"dm: vm1 holding slot (\d+)", held[2])
         assert m, held
         steal = q.command(f"/hsm_test 0 steal {m.group(1)}").strip()
@@ -349,7 +383,7 @@ def run(log):
         assert rc == "0", q.transcript[mark:][-300:]
         hdm = q.command("killall -TERM hyper-dm; sleep 2; cat /tmp/hdm.out")
         assert hdm.strip().splitlines() == [
-            "dm: vm1 attached, ABI 1.7",
+            f"dm: vm1 attached, ABI {ABI}",
             "dm: vm1 guest RAM mapped, fdt ok",
             "dm: vm1 stopped, io_req 2 unhandled 0 hsm 2",
         ], hdm
@@ -384,7 +418,7 @@ def run(log):
                          lines[3]) if len(lines) == 4 else None
         # The console's notify and interrupt counts follow the guest's buffer
         # timing, so the totals are no longer fixed: DM and HSM must agree.
-        assert lines[:2] == ["dm: vm1 attached, ABI 1.7",
+        assert lines[:2] == [f"dm: vm1 attached, ABI {ABI}",
                              "dm: vm1 guest RAM mapped, fdt ok"] and m and con and \
             m.group(1) == m.group(2) and con.group(1) == con.group(2) and \
             int(con.group(1)) == len("hvc-echo-ok\n"), hdm
@@ -467,11 +501,29 @@ def run(log):
                           "mount -t debugfs none /sys/kernel/debug && "
                           f"echo /dev/gpiochip* && ls {MOCK} | wc -l")
         assert gpio0.split()[-2:] == ["/dev/gpiochip0", "8"], gpio0
+        # HSM-003: where a VM the DM launches runs is the DM's to say, and
+        # the hypervisor's to refuse: not before VM_CREATE (-EINVAL), not on
+        # a pCPU that is not there (-EINVAL), real-time with both vCPUs on one
+        # pCPU (-EINVAL), on the Service VM's pCPUs 0-1 (-EBUSY), nor for a
+        # static VM (-EPERM). A refusal changes nothing; the query shows the
+        # accepted real-time flag.
+        aff = q.command("/hsm_test 0 affinity 2 3,2; /hsm_test 0 vmop create 2; "
+                        "/hsm_test 0 affinity 2 2,4 2,2rt 1,2rt 0,3 2,3 3,2rt; "
+                        "/hsm_test 0 affinity 1 2,3; /hsm_test 0 vmop destroy 2")
+        aff = [l for l in aff.splitlines() if not l.startswith("[hv]")]
+        assert aff == ["HSM: vm0 affinity 3,2=-22", "HSM: vm0 create rc 0",
+                       "HSM: vm0 affinity 2,4=-22 2,2rt=-22 1,2rt=-16 0,3=-16 2,3=0:rt0 3,2rt=0:rt1",
+                       "HSM: vm0 affinity 2,3=-1", "HSM: vm0 destroy rc 0"], aff
+        # HSM-003: VM2 real-time, vCPU0 on pCPU3 and vCPU1 on pCPU2 (the
+        # board's own is 2-3). A collector holds those two pCPUs' trace
+        # buffers from before VM_CREATE until VM2 sits at its shell.
+        q.command("mkdir -p /tmp/sched && "
+                  "(/hyper-trace 0 /tmp/sched /dev/acrn_trace_2 /dev/acrn_trace_3 > /tmp/sched.err 2>&1 &)")
         q.command("/hyper-dm --vmid 2 --kernel /vm2/Image --ramdisk /vm2/initrd.cpio.gz "
                   "--bootargs 'earlycon=pl011,0x9000000 console=ttyAMA0 nokaslr hv.vm=2' "
                   "--vcon --vblk /vm2/disk.img --vnet tap0 --vrnd "
                   f"--vinput {evdev0},hyper-vinput-01 --ivshmem hyper-shm,0x100000 --vi2c 0:50 --vgpio 0:1,3 "
-                  "> /tmp/dm2.log 2>&1 & echo $! > /tmp/dm2.pid")
+                  "--cpu_affinity 3,2 --rtvm > /tmp/dm2.log 2>&1 & echo $! > /tmp/dm2.pid")
         tap = q.command("for i in 1 2 3 4 5; do ip link show tap0 >/dev/null 2>&1 && break; "
                         "sleep 1; done; ip link set tap0 up && ip addr add 10.0.2.1/24 dev tap0 "
                         "&& echo tap0-ok || cat /tmp/dm2.log", timeout=20)
@@ -507,7 +559,30 @@ def run(log):
         # and last 64 records of each file go through the formatting script's
         # parser: known TRACE_2L events of the file's pCPU, timestamps never
         # going back; together they hold exits, interrupts and hypercalls.
+        # HSM-003: real-time, VM2's pCPUs have no quantum, and its idle
+        # vCPUs wait in an untrapped WFI: the 2 s window below would find a
+        # handful of records there. A spin on each vCPU keeps its guest
+        # tick, and so its timer exits, going -- and no quantum ends it.
+        q.command("for c in 1 2; do (taskset $c sh -c 'while :; do :; done' &); done")
         q.focus(0)
+        # HSM-003: every pick-and-enter on pCPUs 2-3 since before VM2 existed
+        # was VM2's own vCPU of that pCPU, and none followed a preemption --
+        # no other vCPU switched in, no quantum expired. Its affinity is
+        # fixed once it runs (-EINVAL).
+        st = q.command("pkill -TERM -f 'hyper-trace 0 /tmp/sched'; sleep 2; cat /tmp/sched.err")
+        st = sorted(re.findall(r"^hyper-trace: acrn_trace_(\d+): (\d+) entries, found full 0 times$",
+                               st, re.M))
+        assert [c for c, _ in st] == ["2", "3"], st
+        rt = {c: sched_picks(q.command(SCHED_PICKS.format(bb="", f=f"/tmp/sched/acrn_trace_{c}")))
+              for c in (2, 3)}
+        assert set(rt[3]) == {(3, 2, 0)} and set(rt[2]) == {(2, 2, 1)}, rt
+        late = q.command("/hsm_test 0 affinity 2 2,3").strip()
+        assert late == "HSM: vm0 affinity 2,3=-22", late
+        print(f"HSM-003/ARM: real-time VM2 at its shell; picks on pCPU3 only vm2 vCPU0 "
+              f"({rt[3][(3, 2, 0)]}), on pCPU2 only vm2 vCPU1 ({rt[2][(2, 2, 1)]}), none preempted, "
+              f"in {', '.join(f'pCPU{c} {n}' for c, n in st)} entries; refusals "
+              f"{' '.join(aff[2].split()[3:7])}, {aff[0].split()[-1]} before create, "
+              f"{aff[3].split()[-1]} static, {late.split()[-1]} started", flush=True)
         tr = q.command("mkdir -p /tmp/trace && /hyper-trace 2 /tmp/trace /dev/acrn_trace_* 2>&1",
                        timeout=60)
         took = sorted(re.findall(r"^hyper-trace: acrn_trace_(\d+): (\d+) entries, found full \d+ times$",
@@ -533,10 +608,20 @@ def run(log):
             # interrupt is a GIC INTID.
             assert all(r[3] < 3 for r in head + tail if r[2] == 0x10012) and \
                 all(r[3] < 1020 for r in head + tail if r[2] == 0x10001), (c, head, tail)
-        assert seen == {0x10, 0x10001, 0x10012}, seen
+        assert seen == {0x10, 0x10001, 0x10012, 0x20}, seen
+        # HSM-003: the control -- the same count sees pCPU0's two VMs switch
+        # in there; pCPUs 2-3 still enter only VM2's own.
+        pk = {c: sched_picks(q.command(SCHED_PICKS.format(bb="", f=f"/tmp/trace/acrn_trace_{c}")))
+              for c in (0, 2, 3)}
+        assert {(c, e) for c, e, _ in pk[0]} == {(0, 0), (0, 1)}, pk[0]
+        assert set(pk[3]) <= {(3, 2, 0)} and set(pk[2]) <= {(2, 2, 1)}, pk
+        print(f"HSM-003/ARM: control pCPU0 in 2 s: " +
+              ", ".join(f"vm{e} vcpu 0x{f:x} x{n}" for (_, e, f), n in sorted(pk[0].items())),
+              flush=True)
         print("HSM-011: trace " + ", ".join(f"pCPU{c} {n}" for c, n in took) +
               " entries in 2 s; first/last 64 per pCPU well-formed, monotonic", flush=True)
         q.focus(2)
+        q.command("pkill -f 'while :; do :; done'")
         # DM-012/ARM: the DM's PCI bus 0 behind ECAM. VM2's stock
         # pci-host-generic enumerated it at boot -- the host bridge alone at
         # 00:00.0 -- and its config file reaches the DM through ECAM: raw IDs
@@ -883,7 +968,9 @@ def run(log):
         # DM-012/ARM: the one miss is the bus-1 read above, nothing else.
         miss = [l for l in dm2 if " unhandled " in l and not l.startswith("dm: vm2 stopped")]
         assert miss == ["dm: vm2 unhandled read 0x3f100000 size 4"], dm2
-        dm2 = [l for l in dm2 if l not in miss and " BAR2 at " not in l]
+        # HSM-003: the DM reports what VM2 got, once (its reboot keeps it).
+        assert [l for l in dm2 if " affinity " in l] == ["dm: vm2 affinity 3,2, real-time"], dm2
+        dm2 = [l for l in dm2 if l not in miss and " BAR2 at " not in l and " affinity " not in l]
         ok = len(dm2) == 16
         con2 = re.fullmatch(r"dm: vm2 hvc0 tx (\d+) rx (\d+)", dm2[6]) if ok else None
         vda2 = re.fullmatch(r"dm: vm2 vda reads (\d+) writes (\d+) flushes (\d+) errors 0",

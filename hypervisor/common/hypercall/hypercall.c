@@ -20,13 +20,14 @@
  * major, numbers, argument and return encodings and error codes never
  * change; a new call bumps the minor. */
 #define HC_VERSION_MAJOR 1U
-#define HC_VERSION_MINOR 7U   /* 1.1: peer RAM window (ADR-0036); 1.2: VM lifecycle (ADR-0037);
+#define HC_VERSION_MINOR 8U   /* 1.1: peer RAM window (ADR-0036); 1.2: VM lifecycle (ADR-0037);
                                  1.3: port I/O io_reqs (DM-012/AMD);
                                  1.4: interrupt injection throttle (HV-036);
                                  1.5: trace and log buffers (HV-032);
                                  1.6: no new call -- the HSM's ioeventfd and
                                       irqfd ioctls (HSM-010);
-                                 1.7: device assignment (HSM-009) */
+                                 1.7: device assignment (HSM-009);
+                                 1.8: vCPU affinity, real-time VMs (HSM-003) */
 
 /*
  * Caller classes a table entry can require. Every VM is HC_ROLE_ANY; the
@@ -88,7 +89,8 @@ static s64 hc_version(struct vm *caller, const u64 a[5], u64 *ret)
 
 /*
  * State word: vmid | is-service << 16 | online vCPUs << 17 | paused << 32 | exec_quiesced << 33
- * | lifecycle << 34 | lifeline event << 36 | its sequence << 40 (ABI 1.2).
+ * | lifecycle << 34 | lifeline event << 36 | its sequence << 40 (ABI 1.2)
+ * | real-time << 48 (ABI 1.8).
  * Derived state only: fields are added to this word, never moved.
  */
 static s64 hc_vm_query(struct vm *caller, const u64 a[5], u64 *ret)
@@ -119,7 +121,8 @@ static s64 hc_vm_query(struct vm *caller, const u64 a[5], u64 *ret)
     u32 lifeline = __atomic_load_n(&target->lifeline, __ATOMIC_ACQUIRE);
     *ret |= ((u64)(__atomic_load_n(&target->lc, __ATOMIC_RELAXED) & 0x3U) << 34)
             | ((u64)(lifeline & 0xFU) << 36)
-            | ((u64)((lifeline >> 8) & 0xFFU) << 40);
+            | ((u64)((lifeline >> 8) & 0xFFU) << 40)
+            | (target->config->rt ? HC_VM_QUERY_RT : 0);
     return HC_OK;
 }
 
@@ -188,6 +191,27 @@ static s64 hc_vm_destroy(struct vm *caller, const u64 a[5], u64 *ret)
     if (target == NULL)
         return err;
     return lc_to_hc(vm_destroy(target));
+}
+
+/* HSM-003 (Service VM only, table roles): the device model's vCPU
+ * affinity for a CREATED post-launched VM (hypercall.h). */
+_Static_assert(VCPUS_PER_VM < 8, "a2 holds one byte per vCPU");
+static s64 hc_vm_set_affinity(struct vm *caller, const u64 a[5], u64 *ret)
+{
+    struct vm *target;
+    u8 pcpu[VCPUS_PER_VM];
+    s64 err;
+
+    (void)ret;
+    target = vm_arg_target(caller, a[0], &err);
+    if (target == NULL)
+        return err;
+    if (a[2] != (u64)VCPUS_PER_VM || (a[3] & ~HC_AFFINITY_RT) != 0U ||
+        (a[1] >> (8U * VCPUS_PER_VM)) != 0U)
+        return HC_EINVAL;
+    for (u32 i = 0; i < (u32)VCPUS_PER_VM; i++)
+        pcpu[i] = (u8)(a[1] >> (8U * i));
+    return lc_to_hc(vm_set_affinity(target, pcpu, (a[3] & HC_AFFINITY_RT) != 0U));
 }
 
 /*
@@ -625,6 +649,7 @@ static const struct hypercall hypercalls[] = {
     { HC_VM_START,  HC_ROLE_SERVICE, hc_vm_start  },
     { HC_VM_RESET,  HC_ROLE_SERVICE, hc_vm_reset  },
     { HC_VM_DESTROY, HC_ROLE_SERVICE, hc_vm_destroy },
+    { HC_VM_SET_AFFINITY, HC_ROLE_SERVICE, hc_vm_set_affinity },
     { HC_IO_REQ_PAGE, HC_ROLE_SERVICE, hc_io_req_page },
     { HC_IO_REQ_DONE, HC_ROLE_SERVICE, hc_io_req_done },
     { HC_VM_MEM_REGION, HC_ROLE_SERVICE, hc_vm_mem_region },

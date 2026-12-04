@@ -206,7 +206,7 @@ void SVM_ENTRY _start(void)
     }
     expect(rc == 0L, "version rc");
     expect((x1 >> 16) == 1UL, "version major");
-    expect((x1 & 0xFFFFUL) == 7UL, "version minor");
+    expect((x1 & 0xFFFFUL) == 8UL, "version minor");
 
     /* Own word: vmid | is-service << 16 | online vCPUs << 17. */
     mark(self);

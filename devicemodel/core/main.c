@@ -68,7 +68,7 @@ static int usage(void)
                     "       hyper-dm --vmid N --kernel IMAGE [--ramdisk FILE] [--bootargs ARGS] [--vcon]\n"
                     "                [--vblk DISK] [--vnet TAP] [--vrnd] [--vinput EVDEV[,SERIAL]]\n"
                     "                [--ivshmem NAME[,SIZE]] [--vi2c BUS:ADDR[:ADDR...]]\n"
-                    "                [--vgpio CHIP:LINE[,LINE...]]\n");
+                    "                [--vgpio CHIP:LINE[,LINE...]] [--cpu_affinity PCPU,PCPU... [--rtvm]]\n");
     return 2;
 }
 
@@ -85,6 +85,8 @@ int main(int argc, char **argv)
     int test_dev = 0, vcon = 0, vrnd = 0, hold = 0, launch = 0, pci = 0, rtc = 0;
     const char *kernel = NULL, *ramdisk = NULL, *bootargs = NULL, *vblk = NULL, *vnet = NULL;
     const char *ivshmem = NULL, *serial = NULL, *vi2c = NULL, *vgpio = NULL;
+    const char *affinity = NULL;
+    int rtvm = 0;
     char *vinput = NULL;
     struct pci_vdev *shm = NULL;
 
@@ -122,14 +124,20 @@ int main(int argc, char **argv)
             vi2c = argv[++i];       /* DM-021: a Service VM I2C adapter, allow-listed */
         else if (i + 1 < argc && strcmp(argv[i], "--vgpio") == 0 && !vgpio)
             vgpio = argv[++i];      /* DM-022: Service VM gpiochip lines, allow-listed */
+        else if (i + 1 < argc && strcmp(argv[i], "--cpu_affinity") == 0 && !affinity)
+            affinity = argv[++i];   /* HSM-003: vCPU i on the i-th pCPU listed */
+        else if (strcmp(argv[i], "--rtvm") == 0 && !rtvm)
+            rtvm = 1;               /* HSM-003: and each owns its pCPU */
         else
             return usage();
     }
-    /* Booting is a mode of its own: no devices, no launch test. */
+    /* Booting is a mode of its own: no devices, no launch test. Only a VM
+     * we boot gets an affinity. */
     if ((kernel == NULL && (ramdisk != NULL || bootargs != NULL || vblk != NULL ||
                             vnet != NULL || vrnd || ivshmem != NULL || vinput != NULL ||
-                            vi2c != NULL || vgpio != NULL)) ||
-        (kernel != NULL && (launch || test_dev || hold)) || (ctx.pt_dev != 0 && !launch))
+                            vi2c != NULL || vgpio != NULL || affinity != NULL)) ||
+        (kernel != NULL && (launch || test_dev || hold)) || (ctx.pt_dev != 0 && !launch) ||
+        (rtvm && affinity == NULL))
         return usage();
     errno = 0;
     vmid = strtol(argv[2], &end, 10);
@@ -150,6 +158,8 @@ int main(int argc, char **argv)
         ctx.launched = 1;
         ctx.ram_gpa = GUEST_RAM_BASE;       /* ADR-0039 layout */
         ctx.ram_size = GUEST_RAM_MAX;
+        ctx.cpu_affinity = affinity;
+        ctx.rtvm = rtvm;
     }
 #ifdef GUEST_VIRTIO_BASE
     /* DM-005: the lines our devices may hold, one per virtio-mmio slot. */
