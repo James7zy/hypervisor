@@ -64,7 +64,7 @@ sequenceDiagram
 所以：
 - `board.h` 的 shortcut 保留（VM1 在 pCPU2/3，VM2 在 pCPU4/5），注释改为真正的根因，并写明解除条件：gate 用的 QEMU 带上修复之后，VM1 回到 {0, 1}、VM2 回到 {2, 3}，同时改 gate 的 topology 两行。
 - 换掉系统里的 QEMU（`/usr/local/bin`）、或者向上游报告，都由用户决定。截至 2026-12-03 没有搜到上游的修复。
-- 不共用 pCPU 时竞争仍然存在，只是 VM 切换少、窗口少，所以概率低。gate 以前 6/6 通过，不能说明没有竞争。
+- 不共用 pCPU 时竞争仍然存在，只是 VM 切换少、窗口少，所以概率低。gate 以前 6/6 通过，不能说明没有竞争。H-289 的偶发失败就是它，见下一节。
 
 QEMU 侧的修复（`target/i386/tcg/sysemu/fpu_helper.c`）：
 
@@ -80,6 +80,58 @@ QEMU 侧的修复（`target/i386/tcg/sysemu/fpu_helper.c`）：
 ```
 
 修复之后，CPU0 自己做的读-改-写仍可能盖掉这次清除。后果只是 IGNNE 多保持一会儿（MS-DOS 兼容的 FPU 错误路径），CPU0 的 NPT / GIF 不会再被别的线程改动。
+
+## 不共用 pCPU 时的偶发失败（H-289）
+
+**结论**：同一个竞争。现行钉法（VM0 在 pCPU0/1）下，x86 gate 的三种偶发失败都由 CPU0 的 `hflags2` 被别的线程写回旧值引起。仓库里没有可修的代码，处理仍是 gate 用带修复的 QEMU。
+
+### 现象与被盖掉的位
+
+三种现象只涉及 pCPU0，也就是 QEMU 的 `first_cpu`。被盖掉的位不同，现象就不同：
+
+| 现象 | CPU0 上被撤销的更新 | 结果 |
+|---|---|---|
+| QEMU 以状态 0 退出，hypervisor 没有任何输出（读 pCPU trace 时、VM2 的 ivshmem 步骤） | `#VMEXIT` 清 `HF2_NPT` | host 的页表遍历走 guest 的 NPT，三重故障；`-no-reboot` 下即退出 |
+| `[hv] SVM exit 0x7f: vm=0 vcpu=0 ... vCPU parked`（读 trace 时） | VMRUN 之前的 `clgi` 清 GIF（实测） | VM0 的 vCPU0 三重故障（SHUTDOWN）。RIP 停在 8250 的 `in`/`out` 下一条指令，也就是 hypervisor 模拟完端口 I/O 之后第一次 VMRUN。从 GIF 被撤销到 guest 三重故障的具体路径没有追到 |
+| 切到 VM2 的控制台时等不到 `hv> ` | `stgi` 置 GIF | pCPU0 带着 GIF = 0 进入 `sti; hlt`，再也不会被唤醒。串口接收靠 pCPU0 上的 10 ms 定时器轮询（`uart_16550.c`），所以控制台整个不响应 |
+
+读 trace、打印大量输出的步骤都会让 VM0 的 vCPU0 频繁做串口 I/O 退出，CPU0 的 VMRUN / `#VMEXIT` 次数随之增加，所以失败多落在这些步骤上。
+
+### 复现：放大竞争窗口
+
+原版 `cpu_clear_ignne` 编译成一条不带 `lock` 的 `andl`，窗口只有几个周期。用不放大的检测版 QEMU 跑一次 gate（148 s 通过），一次竞争也没检测到。检测版改成“读、可选自旋、CAS”。CAS 失败时说明 CPU0 在窗口里改过 `hflags2`：打印一行，再照原版的语义把旧值写回去：
+
+```c
+uint32_t old = qatomic_read(&env->hflags2);
+/* 自旋 H289_SPIN_NS 纳秒，放大原版 andl 的读-写窗口 */
+uint32_t seen = qatomic_cmpxchg(&env->hflags2, old, old & ~HF2_IGNNE_MASK);
+if (seen != old) {
+    fprintf(stderr, "H289 race: ... %x -> %x ...\n", seen, old & ~HF2_IGNNE_MASK);
+    qatomic_set(&env->hflags2, old & ~HF2_IGNNE_MASK);   /* 与原版相同的错误写回 */
+}
+```
+
+`make test-x86-linux` 的流程不变，只换 QEMU，3 次都在 65 s 内失败，复现了前两种现象：
+
+| 窗口 | 失败 | 失败前最后一次竞争 |
+|---|---|---|
+| 2 µs | 16 s，QEMU 状态 0 退出，`Triple fault` | `cpu1 clobbers cpu0 hflags2 10b -> 14b`：`#VMEXIT` 刚清掉的 NPT（0x40）被写回。随后 host 在 `0x110052` 取指缺页，`ptw_idx = 7`、`hflags2 = 0x4a`，与 H-260 的现场相同 |
+| 500 ns | 47 s，同上 | 同上，`10b -> 14b` |
+| 500 ns | 65 s，`SVM exit 0x7f: vm=0 vcpu=0 rip=0xffffffff815ba074` | `cpu1 clobbers cpu0 hflags2 0 -> 1`：host 刚 `clgi` 清掉的 GIF 被写回。RIP 是 `io_serial_in` 里 `in` 的下一条，与开发分支上抓到的那次 `io_serial_out` 同形 |
+
+被盖掉的位里也出现过 `1 -> 0`（`stgi` 置的 GIF 被撤销），这正是第三种现象需要的条件；这几次运行里它没有恰好落在 pCPU0 空闲之前。
+
+### 处理
+
+所有 x86 gate 都按 `PATH` 找 `qemu-system-x86_64`。跑 gate 前，把打了上面那行修复的 QEMU 9.2.4 放在 `PATH` 最前面即可。自己编译、没有 `make install` 的 QEMU 找不到 `bios-256k.bin`，需要包一层脚本加 `-L /usr/local/share/qemu`。
+
+修复版只含那一行修复，不带其他调试代码。用它验收（develop `c0a92ee`，现行钉法）：`make test-x86-linux` 连续 5/5 通过，`make test-x86` 9/9，`make test-x86-dm` 通过。
+
+修复版下 `hvc` 回显超时（上面“处理”表中 H-260 共用 pCPU 时的 GATE_31，以及 `make test-x86-dm` 的 GATE_13）在这 6 次运行里没有出现。它和 GIF 被撤销的关系只是推测，没有抓到现场。
+
+没有采用的做法：
+- gate 里遇到失败就重跑：会把真正的回归一起掩盖掉。
+- 不让 pCPU0 跑 vCPU：竞争只改 CPU0，这样能绕开，但要改板级拓扑、改 `-smp` 和 gate 的 topology 行，偏离 arm64 的模型，而根因本来就在 QEMU。
 
 ## 顺带发现：增量构建不跟随板级参数
 
@@ -98,3 +150,5 @@ QEMU 侧的修复（`target/i386/tcg/sysemu/fpu_helper.c`）：
 - host 状态在 `#VMEXIT` 后“凭空”坏掉、内存却完好时，先怀疑模拟器自己的状态。在 QEMU 的页表遍历失败处打印 `ptw_idx` 和 `hflags2`，两次运行就能定位。
 - `thread=single` 能消除、多线程必现的问题，基本可以确定是模拟器内部的线程竞争。下次先跑这一组对照。
 - 加 `-d int` 后不再复现的问题，用环形缓冲记录、出错时再打印，不要全量记日志。
+- 已知竞争、但现场太少：把读和写之间的窗口人为拉长（自旋几百纳秒），同时打印每次撞上的竞争。偶发失败会变成一分钟内必现，失败前最后一行就说明撤销了哪一位（H-289）。
+- 偶发失败只出在 pCPU0 / VM0 的 vCPU0 上，而 QEMU 有 `first_cpu` 专属的代码路径时，先查这些路径。
