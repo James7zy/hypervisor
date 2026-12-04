@@ -8,7 +8,7 @@ import sys
 import time
 
 sys.dont_write_bytecode = True          # no __pycache__ in the tree from this import
-from run_linux_xvm_test import Qemu    # noqa: E402
+from run_linux_xvm_test import Qemu, hex_records, trace_format  # noqa: E402
 
 # Images staged by QEMU's loader at each VM's ram_pa + the builder's GPAs
 # (board.h, x86_boot.h): bzImage at 64 MB, initramfs at 128 MB.
@@ -16,6 +16,20 @@ STAGE = {0: (0x44000000, 0x48000000), 1: (0x84000000, 0x88000000)}
 FORBIDDEN = r"FW_BUG|APIC ID mismatch|failed to report alive|unchecked MSR|ACPI (BIOS )?Error"
 # Linux skips the IPI when CPU1 is awake already (49 of 50 seen), so 90%.
 IPI_RUNS, IPI_MIN, IPI_SECS = 50, 45, 10
+PCPUS = 6                   # board.mk: one trace and one log buffer each (HSM-011)
+SHM = "/dev/shm/hyper-shm"  # DM-016: the Service VM side of VM2's ivshmem
+IVSHMEM = "/sys/bus/pci/devices/0000:00:04.0"   # after the three virtio-pci slots
+# The x86 probes (trace.h): SVM's exit dispatch and the common hypercall
+# entry; a physical interrupt shows as the exit SVM_EXIT_INTR (0x60).
+TRACE_EVENTS = {0x10, 0x10012}
+SVM_EXIT_INTR, SVM_EXIT_NPF = 0x60, 0x400
+
+
+def trace_pairs(text):
+    """{(event, e)} from the awk below: one "event:e" (hex) per line."""
+    pairs = re.findall(r"^([0-9a-f]{12}):([0-9a-f]{16})$", text, re.M)
+    assert pairs, text
+    return {(int(ev, 16), int(e, 16)) for ev, e in pairs}
 
 
 def res_counts(text):
@@ -45,6 +59,15 @@ def self_test():
             pass
         else:
             raise AssertionError("accepted invalid hsm-upcall row")
+    assert trace_pairs("000000000010:0000000000000060\n[hv] x\n000000010012:0000000000000000\n") \
+        == {(0x10, 0x60), (0x10012, 0)}
+    for bad in ("", "10:60\n", "grep x\n"):
+        try:
+            trace_pairs(bad)
+        except AssertionError:
+            pass
+        else:
+            raise AssertionError("accepted invalid trace pairs")
     print("x86 parser self-test PASS")
 
 
@@ -157,6 +180,12 @@ def run(log):
         q.focus(0)
         cmd(q, "busybox insmod /lib/hsm.ko")
         assert re.search(r"^hsm ", cmd(q, "cat /proc/modules"), re.M), "hsm not loaded"
+        # HSM-011 on x86: the HSM registered a trace and a log buffer on
+        # each of the hypervisor's pCPUs (VM0 has two vCPUs; it probes).
+        bufs = cmd(q, f"busybox dmesg | busybox grep -c 'hsm: trace/log buffers on {PCPUS} pCPUs'; "
+                      "busybox ls /dev | busybox grep -E '^acrn_(trace|hvlog)_' | busybox sort").split()
+        assert bufs == ["1"] + [f"acrn_hvlog_{c}" for c in range(PCPUS)] + \
+            [f"acrn_trace_{c}" for c in range(PCPUS)], bufs
         ev = cmd(q, "/hsm_test 0 evfd").strip()
         assert ev == "HSM: vm0 evfd range -22 none -22 set 0 again -16 other -1 drop 0", ev
         # DM-004/AMD: the HSM's default checks (as on arm64) end by starting
@@ -164,7 +193,7 @@ def run(log):
         # now reaches at BOARD_IO_REQ_IPA; VM1 is static, so none of its
         # ports is forwarded (DM-012/AMD forwards a DM-launched VM's).
         out = cmd(q, "/hsm_test 0").strip()
-        assert out == ("HSM: vm0 version 1.3\nHSM: vm0 query self ok\n"
+        assert out == ("HSM: vm0 version 1.6\nHSM: vm0 query self ok\n"
                        "HSM: vm0 query peer ok\nHSM: vm0 pause/resume ok\n"
                        "HSM: vm0 negative ok\nHSM: vm0 io_req start"), out
         assert cmd(q, "/hsm_test 0 stop").strip() == "HSM: vm0 io_req handled 0"
@@ -199,8 +228,18 @@ def run(log):
         # DM-006/AMD: with a virtio-pci console (slot 1) and a 64-sector
         # disk (slot 2) whose first sector starts HYPRDISK.
         cmd(q, "{ printf HYPRDISK; busybox head -c 32760 /dev/zero; } > /tmp/vda.img")
+        # HSM-011: the log collector runs through VM2's life (checked after
+        # its power-off). DM-016: VM2's ivshmem memory is this VM's 1 MiB
+        # /dev/shm/hyper-shm, there before the DM opens it, starting HYPERSHM.
+        cmd(q, "busybox mkdir -p /tmp/hvlog && "
+               "(hyper-trace 0 /tmp/hvlog /dev/acrn_hvlog_* > /tmp/hvlog.err 2>&1 &)")
+        shm = cmd(q, "busybox mkdir -p /dev/shm && busybox mount -t tmpfs shm /dev/shm && "
+                     f"busybox dd if=/dev/zero of={SHM} bs=4096 count=256 2>/dev/null && "
+                     f"printf HYPERSHM | busybox dd of={SHM} conv=notrunc 2>/dev/null && echo shm-ok")
+        assert shm.strip() == "shm-ok", shm
         cmd(q, "hyper-dm --vmid 2 --kernel /guest/bzImage --ramdisk /guest/initramfs.cpio.gz "
-               "--vcon --vblk /tmp/vda.img > /tmp/dm2.log 2>&1 & echo $! > /tmp/dm2.pid")
+               "--vcon --vblk /tmp/vda.img --vrnd --ivshmem hyper-shm,0x100000 "
+               "> /tmp/dm2.log 2>&1 & echo $! > /tmp/dm2.pid")
         q.wait(r"SVM: launching VMID=3 entry=0x1000000\n", 30)    # no ^: after a prompt
         q.wait(r"\[vm2\] x86 guest up: 2 cpu", 120)
         assert re.search(r"\[vm2\] .*Linux version", q.transcript), "no kernel log from VM2"
@@ -224,6 +263,12 @@ def run(log):
             "VM2's virtio disk"
         assert re.search(r"virtio_blk virtio1: \[vda\] 64 512-byte logical blocks", vm2), \
             "VM2's vda"
+        # DM-019 / DM-016 on x86: virtio-rng at slot 3 (QEMU's class
+        # 0xff0000) and ivshmem-plain after it, at slot 4.
+        assert re.search(r"pci 0000:00:03\.0: \[1af4:1044\] type 00 class 0xff0000", vm2), \
+            "VM2's virtio rng"
+        assert re.search(r"pci 0000:00:04\.0: \[1af4:1110\] type 00 class 0x050000", vm2), \
+            "VM2's ivshmem"
         q.focus(2)
         prompt(q)
         # The focused VM's printk is unprefixed and can land mid-line in a
@@ -235,8 +280,45 @@ def run(log):
         disk = cmd(q, "busybox head -c 8 /dev/vda; echo; printf WRITEOK | "
                       "busybox dd of=/dev/vda bs=512 seek=1 conv=fsync 2>/dev/null; echo rc=$?")
         assert disk.split() == ["HYPRDISK", "rc=0"], disk
+        # DM-019 on x86: VM2's hwrng (built in) is the DM's virtio-rng, fed
+        # from the Service VM's /dev/urandom. Two 4 KiB reads: full length,
+        # different, and most of the 256 byte values (a fill has one).
+        rng = cmd(q, "cat /sys/class/misc/hw_random/rng_current && "
+                     "busybox head -c 4096 /dev/hwrng > /tmp/r1 && busybox head -c 4096 /dev/hwrng > /tmp/r2 && "
+                     "busybox wc -c < /tmp/r1 && { busybox cmp -s /tmp/r1 /tmp/r2 && echo same || echo differ; } && "
+                     "busybox od -An -tx1 -v /tmp/r1 | busybox tr -s ' ' '\\n' | busybox sort -u | "
+                     "busybox grep -c .", 30).split()
+        assert len(rng) == 4 and re.fullmatch(r"virtio_rng\.\d+", rng[0]) and \
+            rng[1:3] == ["4096", "differ"] and int(rng[3]) >= 200, rng
+        # DM-016 on x86: ivshmem-plain -- 1af4:1110, class 0500, BAR0 the
+        # 256-byte registers, BAR2 the 1 MiB 64-bit memory -- reached from
+        # user space through sysfs; both BARs are trapped to the DM and
+        # resource_peek does one MOV, a form the MMIO decoder emulates.
+        dev = IVSHMEM
+        ids = cmd(q, f"echo 1 > {dev}/enable && cat {dev}/vendor {dev}/device {dev}/class && "
+                     f"busybox head -3 {dev}/resource").split()
+        bars = [int(v, 16) for v in ids[3:]]
+        assert ids[:3] == ["0x1af4", "0x1110", "0x050000"] and bars[1] - bars[0] + 1 == 0x100 and \
+            bars[3:6] == [0, 0, 0] and bars[7] - bars[6] + 1 == 0x100000 and \
+            bars[8] & 0x00100000, ids                   # IORESOURCE_MEM_64
+        regs = cmd(q, f"for o in 0 4 8 12; do /resource_peek {dev}/resource0 4 $o; done").split()
+        assert regs == ["0x0", "0x0", "0x0", "0xffffffff"], regs
+        r2 = f"/resource_peek {dev}/resource2"
+        seen = cmd(q, f"{r2} 4 0 && {r2} 4 4 && {r2} 8 0").split()
+        assert seen == ["0x45505948", "0x4d485352", "0x4d48535245505948"], seen    # "HYPERSHM"
+        q.focus(0)
+        cmd(q, f"printf LIVE | busybox dd of={SHM} bs=1 seek=524288 conv=notrunc 2>/dev/null")
+        q.focus(2)
+        live = cmd(q, f"{r2} 4 0x80000 && {r2} 4 0xffffc 0xc0ffee02 && "
+                      f"{r2} 8 0x100 0x1122334455667788").split()
+        assert live == ["0x4556494c"], live                                      # "LIVE"
+        q.focus(0)
+        reply = cmd(q, f"busybox od -An -tx4 -j1048572 -N4 {SHM} && "
+                       f"busybox od -An -tx8 -j256 -N8 {SHM}").split()
+        assert reply == ["c0ffee02", "1122334455667788"], reply
+        q.focus(2)
         ints = cmd(q, "busybox grep virtio /proc/interrupts")
-        for gsi, dev in ((17, "virtio0"), (18, "virtio1")):
+        for gsi, dev in ((17, "virtio0"), (18, "virtio1"), (19, "virtio2")):
             # Linux's IRQ number is its own; "17-fasteoi" is the IO-APIC pin.
             row = re.search(rf"^\s*\d+:\s+(\d+)\s+(\d+)\s+IO-APIC\s+{gsi}-fasteoi\s+{dev}$",
                             ints, re.M)
@@ -244,6 +326,36 @@ def run(log):
         q.focus(0)
         up3, row = upcall_line(q)
         assert up3 > up2, (up2, row)
+        # HSM-011 on x86: the collector reads every pCPU's trace buffer for
+        # 2 s, one reader each, while VM1 and VM2 sit at their shells. The
+        # first and last 64 records of each file go through the formatting
+        # script's parser (known events, the file's pCPU, timestamps never
+        # going back); the whole file's distinct (event, e) pairs hold both
+        # x86 events, the physical-interrupt exit among the exit codes.
+        tr = cmd(q, "busybox mkdir -p /tmp/trace && hyper-trace 2 /tmp/trace /dev/acrn_trace_* 2>&1", 60)
+        took = sorted(re.findall(r"^hyper-trace: acrn_trace_(\d+): (\d+) entries, found full \d+ times$",
+                                 tr, re.M), key=lambda t: int(t[0]))
+        assert [int(c) for c, _ in took] == list(range(PCPUS)) and \
+            all(int(n) > 0 for _, n in took), tr
+        pairs = set()
+        for c in range(PCPUS):
+            f = f"/tmp/trace/acrn_trace_{c}"
+            size = int(cmd(q, f"busybox wc -c < {f}").split()[-1])
+            head = trace_format.parse(hex_records(cmd(q, f"busybox od -An -tx1 -v -N 2048 {f}")), c)
+            tail = trace_format.parse(hex_records(cmd(q, f"busybox tail -c 2048 {f} | busybox od -An -tx1 -v")), c)
+            assert size % 32 == 0 and len(head) == len(tail) == 64 and \
+                (size < 4096 or head[-1][0] <= tail[0][0]), (c, size)
+            # od -tx8: two lines per record, (tsc, header) then (e, f).
+            pairs |= trace_pairs(cmd(q, f"busybox od -An -tx8 -v {f} | busybox awk "
+                                        "'NR%2==1{h=$2} NR%2==0{print substr(h,5) \":\" $1}' | busybox sort -u"))
+        events = {ev for ev, _ in pairs}
+        codes = {e for ev, e in pairs if ev == 0x10}
+        assert events == TRACE_EVENTS and SVM_EXIT_INTR in codes and max(codes) <= SVM_EXIT_NPF and \
+            all(e < 3 for ev, e in pairs if ev == 0x10012), sorted(pairs)
+        print("HSM-011/AMD: trace " + ", ".join(f"pCPU{c} {n}" for c, n in took) +
+              f" entries in 2 s; first/last 64 per pCPU well-formed, monotonic; events "
+              f"{' '.join(hex(e) for e in sorted(events))}, exit codes "
+              f"{' '.join(hex(e) for e in sorted(codes))}", flush=True)
         # Its power-off writes SLP_TYP 5 to SLEEP_CONTROL_REG: the hypervisor
         # stops it, the DM sees GUEST_OFF, destroys it and exits 0 -- the
         # shell that started the DM waits for it.
@@ -257,6 +369,31 @@ def run(log):
                          r"ramdisk \d+ bytes$", dm, re.M), dm
         assert "dm: vm2 powered off" in dm and "dm: vm2 destroyed" in dm, dm
         assert dm.startswith("rc=0\n"), dm
+        # HSM-011 on x86: VM2's power-off message reached a log buffer with
+        # ACRN's prefix, and every reader stopped cleanly on SIGTERM.
+        err = cmd(q, "busybox killall -TERM hyper-trace; busybox sleep 2; cat /tmp/hvlog.err")
+        logs = re.findall(r"^hyper-trace: acrn_hvlog_(\d+): (\d+) entries, found full \d+ times$",
+                          err, re.M)
+        assert sorted(int(c) for c, _ in logs) == list(range(PCPUS)), err
+        off = re.search(r"^\[(\d+)us\]\[cpu=(\d+)\]\[sev=5\]\[seq=(\d+)\]:"
+                        r"\[hv\] SVM: VM2 power-off \(S5\) - stopping all vCPUs$",
+                        cmd(q, "busybox grep -h 'VM2 power-off' /tmp/hvlog/acrn_hvlog_*"), re.M)
+        assert off is not None and int(off.group(2)) in (4, 5), err    # VM2's pCPUs
+        print(f"HSM-011/AMD: log {off.group(0)}", flush=True)
+        # DM-019: at least the two reads; DM-016: BAR2 reads 4+4+8 (two
+        # halves)+4, writes 4+8 (two halves), and the DM saw BAR2 where
+        # VM2's sysfs has it.
+        rnd = re.search(r"^dm: vm2 rng bytes (\d+) refused 0$", dm, re.M)
+        assert rnd and int(rnd.group(1)) >= 2 * 4096, dm
+        assert re.search(r"^dm: vm2 ivshmem reads 5 writes 3 refused 0$", dm, re.M), dm
+        moved = re.findall(r"^dm: ivshmem-pci-4 BAR2 at .*$", dm, re.M)
+        assert moved and moved[-1] == f"dm: ivshmem-pci-4 BAR2 at 0x{bars[6]:x}", (moved, bars)
+        print(f"DM-019/AMD: VM2 hwrng {rng[0]} (virtio-pci 00:03.0, GSI 19), two 4 KiB reads "
+              f"differ, {rng[3]} distinct byte values; {rnd.group(0)[4:]}", flush=True)
+        print(f"DM-016/AMD: VM2 ivshmem 00:04.0 1af4:1110 class 0500, BAR0 256 B, BAR2 1 MiB "
+              f"64-bit at 0x{bars[6]:x}; registers 0/0/0, doorbell all ones; read HYPERSHM "
+              f"(4 and 8 bytes) and a live LIVE; its 4- and 8-byte replies read back in {SHM}; "
+              "vm2 ivshmem reads 5 writes 3 refused 0", flush=True)
         # The echo went out and came back; the disk saw reads and the write.
         con = re.search(r"^dm: vm2 hvc0 tx (\d+) rx (\d+)$", dm, re.M)
         assert con and int(con.group(1)) >= 12 and con.group(2) == con.group(1), dm
