@@ -1630,7 +1630,7 @@ DM_CORE_SRCS := devicemodel/core/main.c devicemodel/core/dm.c devicemodel/core/v
     devicemodel/hw/virtio_console.c devicemodel/core/launch.c \
     devicemodel/core/irq.c devicemodel/hw/virtio_block.c devicemodel/hw/virtio_net.c \
     devicemodel/core/inout.c third_party/acrn/devicemodel/virtio_rnd.c \
-    third_party/acrn/devicemodel/virtio_i2c.c \
+    third_party/acrn/devicemodel/virtio_i2c.c devicemodel/hw/virtio_gpio.c \
     devicemodel/core/pci_core.c devicemodel/hw/hostbridge.c devicemodel/hw/ivshmem.c \
     devicemodel/hw/virtio_input.c
 # DM-006/AMD: each arch links one virtio transport (virtio_attach).
@@ -1643,7 +1643,8 @@ DM_HDRS := devicemodel/include/dm.h devicemodel/include/vmmapi.h \
     devicemodel/include/launch.h devicemodel/include/irq.h devicemodel/include/virtio_block.h \
     devicemodel/include/virtio_net.h devicemodel/include/inout.h devicemodel/include/pl031.h \
     devicemodel/include/virtio_rnd.h devicemodel/include/pci_core.h devicemodel/include/ivshmem.h \
-    devicemodel/include/virtio_input.h devicemodel/include/virtio_i2c.h guest/hsm/hsm_uapi.h
+    devicemodel/include/virtio_input.h devicemodel/include/virtio_i2c.h \
+    devicemodel/include/virtio_gpio.h guest/hsm/hsm_uapi.h
 
 .PHONY: dm
 dm: $(DM_SRCS) $(DM_HDRS) devicemodel/arch/arm64/guest_layout.h \
