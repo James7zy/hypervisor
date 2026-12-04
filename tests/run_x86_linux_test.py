@@ -8,7 +8,7 @@ import sys
 import time
 
 sys.dont_write_bytecode = True          # no __pycache__ in the tree from this import
-from run_linux_xvm_test import Qemu, hex_records, trace_format  # noqa: E402
+from run_linux_xvm_test import INPUT_SYSFS, MOCK, XFERS, Qemu, hex_records, trace_format  # noqa: E402
 
 # Images staged by QEMU's loader at each VM's ram_pa + the builder's GPAs
 # (board.h, x86_boot.h): bzImage at 64 MB, initramfs at 128 MB.
@@ -443,16 +443,148 @@ def run(log):
               f"({len(iofds)} registrations), injected {inj[0]}; {io.group(0)[4:]} "
               f"(hsm = io_req + {sig} kernel-handled)", flush=True)
         # The DM's own stop: a second VM2 in the slot, SIGINT while it runs.
+        # DM-020/021/022 on x86 ride on it: the first VM2's console, disk and
+        # rng already hold GSI 17-19 and a line takes one INTx device
+        # (pci_lintr_request), so input, I2C and GPIO get slots 1-3 here.
+        # The Service VM's sources, as on arm64: a uinput device /vinput
+        # creates and drives, the regchip adapter on i2c-0 (chips at 0x50 and
+        # 0x51, one register set in each) and gpio-mockup's 8 lines.
+        src = cmd(q, "(/vinput src 'hyper vinput' > /tmp/vsrc.log 2>&1 & echo $! > /tmp/vsrc.pid) && "
+                     "busybox sleep 1 && cat /tmp/vsrc.log")
+        assert len(re.findall(r"^/dev/input/event\d+$", src, re.M)) == 1, src
+        evdev0 = re.search(r"^/dev/input/event\d+$", src, re.M).group(0)
+        sys0 = cmd(q, INPUT_SYSFS.format(i=f"/sys/class/input/{evdev0[11:]}/device")).splitlines()
+        i2c0 = cmd(q, "busybox insmod /lib/i2c_regchip.ko && cat /sys/bus/i2c/devices/i2c-0/name && "
+                      "busybox i2cset -y 0 0x50 0x10 0x5a && busybox i2cset -y 0 0x51 0x00 0x33 && "
+                      "busybox i2cget -y 0 0x51 0x00").splitlines()
+        assert i2c0 == ["hyper i2c regchip", "0x33"], i2c0
+        gpio0 = cmd(q, "busybox insmod /lib/gpio-mockup.ko gpio_mockup_ranges=-1,8 && "
+                       "busybox mount -t debugfs none /sys/kernel/debug && "
+                       f"echo /dev/gpiochip* && busybox ls {MOCK} | busybox wc -l").split()
+        assert gpio0 == ["/dev/gpiochip0", "8"], gpio0
         cmd(q, "hyper-dm --vmid 2 --kernel /guest/bzImage --ramdisk /guest/initramfs.cpio.gz "
+               f"--vinput {evdev0},hyper-vinput-01 --vi2c 0:50 --vgpio 0:1,3 "
                "> /tmp/dm2.log 2>&1 & echo $! > /tmp/dm2.pid")
-        q.wait(r"\[vm2\] [^\n]*Linux version", 60)     # started: past the loading
+        q.wait(r"\[vm2\] x86 guest up: 2 cpu", 120)
+        # Virtio-pci 1af4:1040 + ID: input (18, ACRN's and QEMU's class
+        # 0x098000) at slot 1, I2C (34) and GPIO (41) with QEMU's 0xff0000.
+        for slot, dev, cls in ((1, 0x1052, 0x098000), (2, 0x1062, 0xff0000), (3, 0x1069, 0xff0000)):
+            assert re.search(rf"^\[vm2\] .*pci 0000:00:0{slot}\.0: \[1af4:{dev:x}\] type 00 class "
+                             rf"{cls:#08x}", q.transcript, re.M), (slot, dev)
+        q.focus(2)
+        prompt(q)
+        cmd(q, "busybox dmesg -n 1")
+        # DM-020/AMD: VM2's input device is the DM's virtio-input on virtio0:
+        # the Service VM device's name, ids, properties and capabilities, the
+        # DM's serial, ABS_X's info; nine events in order while a Service VM
+        # reader sees none (grabbed); VM2's CAPSL reaches the source.
+        vin = "/sys/bus/virtio/devices/virtio0/input/input*"
+        inp = cmd(q, f"busybox ls {vin}/ | busybox grep '^event' && cat {vin}/uniq {vin}/phys").split()
+        assert len(inp) == 3 and re.fullmatch(r"event\d+", inp[0]) and \
+            inp[1:] == ["hyper-vinput-01", "virtio0/input0"], inp
+        evdev2 = f"/dev/input/{inp[0]}"
+        sys2 = cmd(q, INPUT_SYSFS.format(i=f"/sys/class/input/{inp[0]}/device")).splitlines()
+        assert len(sys0) == 11 and sys2 == sys0 and sys2[0] == "hyper vinput", (sys0, sys2)
+        abs2 = cmd(q, f"(busybox timeout 30 /vinput dump {evdev2} 9 > /tmp/ev.txt 2>&1 &) && "
+                      "busybox sleep 1 && cat /tmp/ev.txt").strip()
+        assert abs2 == "abs -100 1023 4 8 10", abs2
+        q.focus(0)
+        grab = cmd(q, f"(busybox timeout 4 cat {evdev0} > /tmp/sos.ev &) && busybox sleep 1 && "
+                      "kill -USR1 $(cat /tmp/vsrc.pid) && busybox sleep 4 && busybox wc -c < /tmp/sos.ev && "
+                      "busybox tail -1 /tmp/vsrc.log", 30).split()
+        assert grab == ["0", "sent", "9"], grab
+        q.focus(2)
+        ev2 = [l for l in cmd(q, "busybox sleep 1; cat /tmp/ev.txt").splitlines() if l.startswith("ev ")]
+        assert ev2 == [f"ev {t} {c} {v}" for t, c, v in
+                       ((1, 30, 1), (0, 0, 0), (1, 30, 0), (0, 0, 0), (2, 0, 5), (2, 1, -3), (0, 0, 0),
+                        (3, 0, 512), (0, 0, 0))], ev2
+        cmd(q, f"/vinput led {evdev2} 1 1")
+        q.focus(0)
+        led = cmd(q, "busybox sleep 1; busybox tail -1 /tmp/vsrc.log").strip()
+        assert led == "led 1 1", led
+        # DM-021/AMD: VM2's i2c-0 is the DM's virtio-i2c on virtio1, with
+        # only 0x50 allowed: it reads the register VM0 set, writes one and
+        # three bytes, reads two back; every access to 0x51 fails in VM2
+        # and no message reaches VM0's chips.
+        q.focus(2)
+        i2c2 = cmd(q, "cat /sys/bus/i2c/devices/i2c-0/name && busybox i2cget -y 0 0x50 0x10 && "
+                      "busybox i2cset -y 0 0x50 0x11 0xa5 && busybox i2ctransfer -y 0 w3@0x50 0x20 0xc0 0xde && "
+                      "busybox i2ctransfer -y 0 w1@0x50 0x10 r2", 30).splitlines()
+        assert i2c2 == ["i2c_virtio at virtio bus 1", "0x5a", "0x5a 0xa5"], i2c2
+        q.focus(0)
+        x0 = cmd(q, XFERS).split()
+        q.focus(2)
+        deny = cmd(q, "busybox i2cget -y 0 0x51 0x00; echo rc=$?; busybox i2cset -y 0 0x51 0x00 0x77; "
+                      "echo rc=$?; busybox i2ctransfer -y 0 w1@0x51 0x00 r1; echo rc=$?")
+        # busybox's i2ctransfer exits 0 on a short transfer; it says so instead.
+        assert re.findall(r"^rc=(\d+)$", deny, re.M) == ["1", "1", "0"] and \
+            "i2ctransfer: warning: only 0/2 messages sent" in deny, deny
+        q.focus(0)
+        vm0 = cmd(q, f"{XFERS} && busybox i2cget -y 0 0x51 0x00 && busybox i2cget -y 0 0x50 0x11 && "
+                     "busybox i2ctransfer -y 0 w1@0x50 0x20 r2").split()
+        assert vm0 == x0 + ["0x33", "0xa5", "0xc0", "0xde"], (x0, vm0)
+        # DM-022/AMD: VM2's gpiochip0 is the DM's virtio-gpio on virtio2,
+        # the Service VM's lines 1 and 3 at their own offsets (4 lines). VM2
+        # reads 3, drives 1 high and waits for an edge on 3; VM0 sees 1
+        # high, both held by the DM, and raises 3; VM2 gets the rising edge.
+        # Lines 0 and 2 are off the list: VM2's requests fail.
+        q.focus(2)
+        g2 = cmd(q, "/vgpio /dev/gpiochip0 info && /vgpio /dev/gpiochip0 in 3 && "
+                    "(/vgpio /dev/gpiochip0 edge 3 30 > /tmp/edge.txt 2>&1 &) && "
+                    "(/vgpio /dev/gpiochip0 out 1 1 30 > /tmp/out.txt 2>&1 &) && "
+                    "busybox sleep 1 && cat /tmp/out.txt").splitlines()
+        assert g2 == ["virtio2 4", "0", "out 1 1"], g2
+        q.focus(0)
+        g0 = cmd(q, f"cat {MOCK}/1 && busybox grep hyper-dm /sys/kernel/debug/gpio && "
+                    f"echo 1 > {MOCK}/3 && busybox grep -c '^ gpio-' /sys/kernel/debug/gpio")
+        g0 = [l.split() for l in g0.splitlines()]
+        assert len(g0) == 4 and g0[0] == ["1"] and g0[3] == ["2"] and \
+            g0[1][-2:] == ["out", "hi"] and g0[2][-2:] == ["in", "lo"] and \
+            all("hyper-dm" in " ".join(l) for l in g0[1:3]), g0
+        q.focus(2)
+        g3 = cmd(q, "busybox sleep 1; cat /tmp/edge.txt; /vgpio /dev/gpiochip0 in 2; echo rc=$?; "
+                    "/vgpio /dev/gpiochip0 out 0 1 0; echo rc=$?")
+        assert "edge 3 rising value 1" in g3 and re.findall(r"^rc=(\d+)$", g3, re.M) == ["1", "1"], g3
+        # Each device's INTA: slot 1-3 on GSI 17-19, each line taken.
+        ints = cmd(q, "busybox grep virtio /proc/interrupts")
+        irqs = []
+        for gsi, dev in ((17, "virtio0"), (18, "virtio1"), (19, "virtio2")):
+            row = re.search(rf"^\s*\d+:\s+(\d+)\s+(\d+)\s+IO-APIC\s+{gsi}-fasteoi\s+{dev}$", ints, re.M)
+            assert row and int(row.group(1)) + int(row.group(2)) > 0, ints
+            irqs.append(int(row.group(1)) + int(row.group(2)))
+        q.focus(0)
         dm = cmd(q, "p=$(cat /tmp/dm2.pid); kill -INT $p; wait $p; echo rc=$?; cat /tmp/dm2.log", 30)
         assert dm.startswith("rc=0\n") and "dm: vm2 started" in dm and "dm: vm2 destroyed" in dm, dm
+        cmd(q, "kill $(cat /tmp/vsrc.pid)")     # the source, after the DM let go
+        # The counts, as on arm64: nine events and one LED; six requests to
+        # 0x50 through, 0x51 denied three times and the read halves of the
+        # two write-then-read groups failed; 16 GPIO requests on lines 1
+        # and 3, 8 refused on 0 and 2, one edge. Nothing refused or lost.
+        counts = re.findall(r"^dm: vm2 (?:input|i2c|gpio|stopped)\b.*$", dm, re.M)
+        assert counts[:3] == ["dm: vm2 input events 9 status 1 refused 0",
+                              "dm: vm2 i2c ok 6 failed 2 denied 3 refused 0",
+                              "dm: vm2 gpio ok 16 failed 0 refused 8 malformed 0 events 1"] and \
+            len(counts) == 4 and re.fullmatch(r"dm: vm2 stopped, io_req (\d+) unhandled 0 hsm \1",
+                                              counts[3]), dm
+        print(f"DM-020/AMD: VM2 {evdev2} (virtio-pci 00:01.0, GSI 17) is the Service VM's {evdev0} "
+              f"'{sys2[0]}' (ids, properties, capabilities equal), serial {inp[1]}, ABS_X {abs2[4:]}; "
+              f"key, rel, abs events arrived in order; a Service VM reader saw {grab[0]} bytes "
+              f"(grabbed); VM2's CAPSL reached the source as '{led}'; virtio0 interrupts {irqs[0]}; "
+              f"{counts[0][4:]}", flush=True)
+        print(f"DM-021/AMD: VM2 i2c-0 over virtio-i2c (virtio-pci 00:02.0, GSI 18), virtio1 "
+              f"interrupts {irqs[1]}: read 0x5a, wrote 0x11 and 0x20-0x21, write-then-read ok, "
+              f"VM0 sees them; 0x51 failed x3 in VM2, VM0's chips got {x0[0]} -> {vm0[0]} "
+              f"messages, 0x51 still 0x33; {counts[1][4:]}", flush=True)
+        print(f"DM-022/AMD: VM2 gpiochip0 over virtio-gpio (virtio-pci 00:03.0, GSI 19), virtio2 "
+              f"interrupts {irqs[2]}: line 1 set out high (VM0 reads 1, held by hyper-dm), line 3 "
+              f"read 0 then VM0's rising edge reached VM2 as an interrupt (value 1); lines 0 and 2 "
+              f"refused in VM2, free in VM0; {counts[2][4:]}", flush=True)
         topology(q, "on")                # VM1 rebooted above; "destroyed" is VM2's real check
         print(f"VM0: the DM booted VM2 to its /init (PCI host bridge over CF8/CFC; "
               f"virtio-pci hvc0 echo and vda read/write, INTx on GSI 17/18; "
               f"io_req {io.group(1)}, upcalls {up2} -> {up3}); "
-              "its power-off ended it; a second one stopped on SIGINT", flush=True)
+              "its power-off ended it; a second one, with input, I2C and GPIO, stopped on SIGINT",
+              flush=True)
         assert not re.search(r"Kernel panic|\[hv\] BUG|parked|EXCEPTION", q.transcript), \
             "failure in log"
         print("x86 Linux PASS", flush=True)

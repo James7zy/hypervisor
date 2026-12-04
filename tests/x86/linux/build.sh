@@ -9,7 +9,9 @@
 #                          /lib/hsm.ko and /hsm_test (guest/hsm, HSM-007/AMD),
 #                          /bin/hyper-dm (make dm-x86), /bin/hyper-trace
 #                          (make hyper-trace-x86), /resource_peek (guest/
-#                          resource_peek, VM2's way into a BAR) and /guest/: the same
+#                          resource_peek, VM2's way into a BAR), the input,
+#                          I2C and GPIO gate's /vinput, /vgpio, /lib/i2c_regchip.ko
+#                          and /lib/gpio-mockup.ko, and /guest/: the same
 #                          bzImage and the initramfs without /guest, for the
 #                          VM2 the DM boots (DM-002/AMD)
 # The arm64 kernel tree is configured in place, so it builds from a clean
@@ -45,6 +47,9 @@ make -C "$OUT/linux-src" O="$k" ARCH=x86_64 M="$OUT/hcver" modules
 h="$here/../../../guest/hsm"
 rm -rf "$OUT/hsm" && mkdir "$OUT/hsm" && cp "$h/hsm_main.c" "$h/hsm_trace.c" "$h/hsm_eventfd.c" "$h/hsm_ioeventfd.h" "$h/hsm_hc.h" "$h/hsm_uapi.h" "$h/Makefile" "$OUT/hsm/"
 make -C "$OUT/linux-src" O="$k" ARCH=x86_64 M="$OUT/hsm" modules
+g="$here/../../../guest"
+rm -rf "$OUT/regchip" && cp -r "$g/i2c_regchip" "$OUT/regchip"
+make -C "$OUT/linux-src" O="$k" ARCH=x86_64 M="$OUT/regchip" modules
 
 b="$OUT/busybox-src"                # the committed tree: the checkout may be configured or CRLF
 if [ ! -d "$b" ]; then
@@ -61,8 +66,10 @@ mkdir -p "$r/bin" "$r/dev" "$r/proc" "$r/sys" "$r/lib" "$r/tmp"
 cp "$b/busybox" "$r/bin/busybox"
 cp "$OUT/hcver/hcver.ko" "$r/lib/hcver.ko"
 cp "$OUT/hsm/hsm.ko" "$r/lib/hsm.ko"
+cp "$OUT/regchip/i2c_regchip.ko" "$k/drivers/gpio/gpio-mockup.ko" "$r/lib/"
 ${CC:-cc} -static -O2 -s -I"$h" -o "$r/hsm_test" "$h/hsm_test.c"
 ${CC:-cc} -static -O2 -s -o "$r/resource_peek" "$here/../../../guest/resource_peek/resource_peek.c"
+for t in vinput vgpio; do ${CC:-cc} -static -O2 -s -Wall -Wextra -Werror -o "$r/$t" "$g/$t/$t.c"; done
 make -C "$here/../../.." dm-x86 DM_X86_CC="${CC:-cc}"
 cp "$here/../../../build/dm/hyper-dm-x86" "$r/bin/hyper-dm"
 make -C "$here/../../.." hyper-trace-x86 TRACE_X86_CC="${CC:-cc}"
