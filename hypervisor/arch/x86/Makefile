@@ -4,13 +4,18 @@
 # plumbing, I/O forwarding). Every hook is implemented (HV-019/AMD emptied
 # stub/hooks.c), so a new hook nobody wrote for x86 fails the link (ADR-0015). `make test-x86` runs
 # the image on QEMU; `make test-x86-stub` builds it as part of `make test`.
-# arch/x86/$(X86) is the virtualization backend (ADR-0032): svm (AMD)
-# today; vmx (Intel) is a later port. A backend provides the first half of
-# common/vendor.h and the vcpu_arch_* / vm_arch_* hooks svm.c defines; the
-# seam table is in docs/reference/x86/architecture-x86.md.
+# arch/x86/$(X86) is the virtualization backend (ADR-0032): svm (AMD) or
+# vmx (Intel, HV-058). A backend provides the first half of common/vendor.h
+# and the vcpu_arch_* / vm_arch_* hooks; the seam table is in
+# docs/reference/x86/architecture-x86.md.
 X86 ?= svm
-ifneq ($(X86),svm)
-$(error X86=$(X86) is not implemented (only svm); a backend provides common/vendor.h's backend half)
+ifeq ($(X86),svm)
+virt-objs := svm.o npt.o svm_run.o amdvi_tbl.o amd_iommu.o
+else ifeq ($(X86),vmx)
+# shortcut: svm/npt.c builds the EPT too (vmx.c says how), until H-278.
+virt-objs := vmx.o vmx_run.o vmx_regs.o ../svm/npt.o
+else
+$(error X86=$(X86) is not a backend (svm or vmx))
 endif
 
 arch-objs := \
@@ -33,11 +38,7 @@ arch-objs := \
     arch/x86/common/pci_vdev.o \
     arch/x86/common/ioapic.o \
     arch/x86/guest/x86_boot.o \
-    arch/x86/$(X86)/svm.o \
-    arch/x86/$(X86)/npt.o \
-    arch/x86/$(X86)/svm_run.o \
-    arch/x86/$(X86)/amdvi_tbl.o \
-    arch/x86/$(X86)/amd_iommu.o \
+    $(addprefix arch/x86/$(X86)/,$(virt-objs)) \
     arch/x86/board/$(BOARD)/board.o
 
 arch-includes := \
