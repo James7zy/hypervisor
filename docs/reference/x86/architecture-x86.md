@@ -410,6 +410,12 @@ AMD-DM 出口门禁 `make test-x86-dm`（HV-056）：VM0 的 DM 拉起 VM2，带
 > 走——VM2 的 Linux 探测时开关 MEMEN 六次，每次都先注销再登记。INTx 是电平线，hypervisor 拒绝在电平线上 PULSE，所以 irqfd 带新 flag
 > `LEVEL`：signal 发 HIGH，拉低仍是 guest 读 ISR 时 DM 的 `SET_IRQLINE(LOW)`；DM 侧放在 `pci_vdev.lintr.irqfd`，`lintr_drive` 拉高时写它。
 > gate 加了 `hsm_test iofd` 和 `rng notify io_req 0`、HSM 的 signalled / injected 计数（[H-286 spec](../../superpowers/specs/2026-12-04-amd-virtio-pci-eventfd-design.md)）。
+>
+> **2026-12-04 修订（H-290）**：virtio-input、virtio-i2c、virtio-gpio 在 x86 上进 gate。镜像重建：guest 内核内建 `INPUT_UINPUT`、
+> `I2C_CHARDEV`、`I2C_VIRTIO`、`GPIOLIB`、`GPIO_CDEV`、`GPIO_VIRTIO`，`GPIO_MOCKUP` 是模块；initramfs 带 `/vinput`、`/vgpio`、
+> `/lib/i2c_regchip.ko`、`/lib/gpio-mockup.ko`。三个设备挂在 gate 的第二个 VM2 上（slot 1–3，GSI 17–19），因为一条 GSI 只给一个 INTx
+> 设备（`pci_lintr_request`），第一个 VM2 的 console、disk、rng 已占 GSI 17–19：x86 VM2 最多 4 个 INTx 设备，共享是已知缺口
+> （[H-290 spec](../../superpowers/specs/2026-12-04-amd-vdev-gate-design.md)）。
 
 ```mermaid
 sequenceDiagram
