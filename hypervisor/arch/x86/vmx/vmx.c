@@ -15,8 +15,9 @@
  * after every vcpu_arch_reset (the scheduler's launched = false fork).
  *
  * Interrupts go in through VM-entry interruption info (vmx_irq.c, the
- * HV-042/Intel spec). Not here yet: VM teardown with VMCLEAR, MOV CR0 /
- * CR4 emulation and VT-d -- see the HV-058 spec.
+ * HV-042/Intel spec). Teardown, reset and the VPIDs: the HV-045/Intel
+ * spec. Not here yet: MOV CR0 / CR4 emulation and VT-d -- see the HV-058
+ * spec.
  */
 #include <types.h>
 #include <cpu.h>
@@ -145,7 +146,16 @@ struct vmx_vcpu {
 };
 #define SIPI_START 0x100U
 
-static page_t vmcs_page[NR_VMS][VCPUS_PER_VM];
+/* One VMCS per vCPU and pCPU: a VMCS is only ever VMPTRLDed on the pCPU
+ * it belongs to, so one left active there by a destroyed incarnation never
+ * needs a VMCLEAR from elsewhere when the VM comes back pinned to other
+ * pCPUs (HSM-003 affinity); vcpu_arch_load VMCLEARs it, on its own pCPU,
+ * whenever the vCPU is pinned there again.
+ * shortcut: NR_VMS * VCPUS_PER_VM * NR_CPUS pages (36 for 3 VMs on
+ * qemu_pc's 6 pCPUs); once that is too much (a many-core board) or vCPUs
+ * migrate, track the pCPU holding each vCPU's VMCS and VMCLEAR it there by
+ * IPI (KVM loaded_vmcs_clear, Xen vmx_clear_vmcs). */
+static page_t vmcs_page[NR_VMS][VCPUS_PER_VM][NR_CPUS];
 static struct vmx_vcpu vmxv[NR_VMS][VCPUS_PER_VM];
 static page_t vmxon_page[NR_CPUS];
 /* TPR shadow: each vCPU's virtual-APIC page; only VTPR (0x80) is used. */
@@ -164,6 +174,7 @@ const char x86_virt_name[] = "VMX";
 static u32 vmx_rev, pin_ctl, proc_ctl, proc2_ctl, exit_ctl, entry_ctl;
 static u64 cr0_fixed0, cr0_fixed1, cr4_fixed0, cr4_fixed1, cr0_mask, cr4_mask;
 static u64 invept_type;
+static u32 invvpid_type;                /* 0: no VPIDs (vmx_invvpid_type) */
 /* EPT pages for every VM, roots included; npt_lock's rules (svm.c). */
 static u64 ept_mem[PG_POOL_PAGES * 512] __attribute__((aligned(PG)));
 static struct pg_pool ept_pool;
@@ -238,6 +249,7 @@ static void caps_init(void)
         cpu_arch_halt();
     }
     invept_type = (ept & EPT_CAP_INVEPT_CTX) != 0U ? 1U : 2U;   /* single context, else all */
+    invvpid_type = vmx_invvpid_type(ept);
     vmx_rev = (u32)basic & 0x7FFFFFFFU;
     pin_ctl = ctl(MSR_VMX_PIN + t, 0, PIN_EXT_INTR | PIN_NMI);
     /* CR8 is the virtual-APIC page's VTPR with TPR shadow (nested KVM has
@@ -249,8 +261,11 @@ static void caps_init(void)
                    PROC_MONITOR | PROC_SECONDARY |
                    (tpr_shadow ? PROC_TPR_SHADOW : PROC_CR8_LOAD | PROC_CR8_STORE));
     /* RDTSCP and INVPCID: CPUID passes them through, and SVM runs them
-     * natively. */
-    proc2_ctl = ctl(MSR_VMX_PROC2, PROC2_RDTSCP | PROC2_INVPCID, PROC2_EPT | PROC2_UNRESTRICTED);
+     * natively. VPIDs (HV-045/Intel) only with an INVVPID to flush them by. */
+    proc2_ctl = ctl(MSR_VMX_PROC2, PROC2_RDTSCP | PROC2_INVPCID | (invvpid_type != 0U ? PROC2_VPID : 0U),
+                    PROC2_EPT | PROC2_UNRESTRICTED);
+    if ((proc2_ctl & PROC2_VPID) == 0U)
+        invvpid_type = 0;
     exit_ctl = ctl(MSR_VMX_EXIT + t, 0, EXIT_HOST_64 | EXIT_SAVE_PAT | EXIT_LOAD_PAT |
                    EXIT_SAVE_EFER | EXIT_LOAD_EFER);
     entry_ctl = ctl(MSR_VMX_ENTRY + t, 0, ENTRY_LOAD_PAT | ENTRY_LOAD_EFER) & ~ENTRY_IA32E;
@@ -272,7 +287,8 @@ static void caps_init(void)
         msr_pass(m);
     for (u32 i = 0; i < N_SWAP; i++)
         msr_pass(swap_msr[i]);
-    printk("x86: VMX on: EPT, unrestricted guest, %s\n", tpr_shadow ? "TPR shadow" : "CR8 exits");
+    printk("x86: VMX on: EPT, unrestricted guest, %s, %s\n", tpr_shadow ? "TPR shadow" : "CR8 exits",
+           invvpid_type != 0U ? "VPID" : "no VPID");
 }
 
 void x86_virt_cpu_init(u32 pcpu)
@@ -318,10 +334,20 @@ static u64 eptp(const struct vm *m)
     return m->arch.npt_root | (3U << 3) | 6U;   /* 4-level walk, WB tables */
 }
 
+/* Each vCPU's VPID, nonzero and unique while the vmids are (ACRN: one per
+ * vCPU, from the VM's slot). Static per slot, as SVM's ASID (ADR-0037):
+ * the old incarnation's translations under it die at the next
+ * vcpu_arch_load on each pCPU -- INVVPID only reaches the pCPU running it,
+ * so destroy, on the Service VM's pCPU, cannot do it. */
+#define VPID_VMIDS (0x10000U / VCPUS_PER_VM)    /* vmid below this: VPID < 2^16 */
+static u16 vpid(const struct vcpu *v)
+{
+    return (u16)(v->owner->config->arch.vmid * VCPUS_PER_VM + v->vcpu_idx);
+}
+
 /* svm.c's vm_arch_create on the EPT: a static VM's RAM; the Service VM's
- * io_req pages; a post-launched VM starts empty. The vmid is the VPID to
- * be (unique, nonzero); VPIDs are not enabled yet, so every VMX transition
- * flushes the guest's linear mappings. */
+ * io_req pages; a post-launched VM starts empty. The vmid gives the VPIDs
+ * (vpid()), so it must be nonzero, in range and unique. */
 int vm_arch_create(struct vm *m)
 {
     const struct vm_config *cfg = m->config;
@@ -329,7 +355,7 @@ int vm_arch_create(struct vm *m)
     int rc = -1;
     u32 bad_page = NR_VMS;
 
-    if (cfg->arch.vmid == 0U ||
+    if (cfg->arch.vmid == 0U || cfg->arch.vmid >= VPID_VMIDS ||
         (cfg->mem_size != 0U && (vlapic_overlaps(cfg->mem_base, cfg->mem_size) ||
                                  vioapic_overlaps(cfg->mem_base, cfg->mem_size))))
         return -1;
@@ -384,9 +410,8 @@ int vm_arch_create(struct vm *m)
 }
 
 /* Every EPT page back to the pool; its stale translations die at the next
- * vcpu_arch_load's INVEPT. ponytail: the VMCSs stay as they are -- one
- * still current on a pCPU must be VMCLEARed there before its vCPU is
- * pinned elsewhere (H-277, VM teardown). */
+ * vcpu_arch_load's INVEPT and INVVPID. The VMCSs stay as they are: one
+ * left active on a pCPU is only used there again (vmcs_page). */
 int vm_arch_destroy(struct vm *m)
 {
     spin_lock(&ept_lock);
@@ -475,6 +500,9 @@ void vcpu_arch_reset(struct vcpu *v, const struct vm_config *cfg)
     struct vmx_regs *r = &x->r;
 
     __builtin_memset(x, 0, sizeof(*x));
+    /* Nothing of the last incarnation's virtual-APIC page (irq_flush
+     * rewrites VTPR before every entry; the rest is unused today). */
+    __builtin_memset(vapic_page[v->owner->id][v->vcpu_idx], 0, PG);
     x->cr0_shadow = 0x31;                               /* PE ET NE */
     r->val[VMX_RIP] = cfg->entry;
     r->val[VMX_RFLAGS] = 0x2;
@@ -488,6 +516,8 @@ void vcpu_arch_reset(struct vcpu *v, const struct vm_config *cfg)
     x86_vcpu_reset(v, cfg);
 }
 
+/* Memory only: the VMCS may be active on its pCPU, so it is not written;
+ * the next vcpu_arch_load VMCLEARs and rebuilds it. */
 void vcpu_arch_destroy(struct vcpu *v)
 {
     __builtin_memset(vx(v), 0, sizeof(struct vmx_vcpu));
@@ -544,14 +574,22 @@ static void invept(u64 ptr)
     __asm__ volatile("invept %0, %1" :: "m"(d), "r"(invept_type) : "cc", "memory");
 }
 
+static void invvpid(u16 id)
+{
+    struct { u64 vpid, addr; } d = { id, 0 };
+
+    __asm__ volatile("invvpid %0, %1" :: "m"(d), "r"((u64)invvpid_type) : "cc", "memory");
+}
+
 /* A fresh VMCS on this pCPU, the vCPU's pinned one (ACRN init_vmcs): the
- * scheduler calls it after every reset. Its stale EPT translations go (the
- * root may be a reused page). */
+ * scheduler calls it after every reset. Its stale translations go: the
+ * EPT root may be a reused page, and the VPID the last incarnation's
+ * (ACRN flushes the VPID at every first launch). */
 void vcpu_arch_load(struct vcpu *v)
 {
     struct vmx_vcpu *x = vx(v);
-    u8 *vmcs = vmcs_page[v->owner->id][v->vcpu_idx];
     u32 pc = current_vcpu_id();
+    u8 *vmcs = vmcs_page[v->owner->id][v->vcpu_idx][pc];
     bool real = (x->sipi & SIPI_START) != 0U;
     u16 rsel = (u16)((x->sipi & 0xFFU) << 8);
 
@@ -610,13 +648,17 @@ void vcpu_arch_load(struct vcpu *v)
     x->r.dirty = VMX_REGS_ALL;                          /* the rest: vmx_regs */
     x->launched = false;
     invept(eptp(v->owner));
+    if (invvpid_type != 0U) {
+        vmcs_write(VMCS_VPID, vpid(v));
+        invvpid(vpid(v));
+    }
     x86_fx_load(v);
 }
 
 void vcpu_arch_resume(struct vcpu *v)
 {
-    u8 *vmcs = vmcs_page[v->owner->id][v->vcpu_idx];
     u32 pc = current_vcpu_id();
+    u8 *vmcs = vmcs_page[v->owner->id][v->vcpu_idx][pc];
 
     if (cur_vmcs[pc] != vmcs) {
         if (VMX_PA_OP("vmptrld", pa(vmcs))) {

@@ -562,7 +562,7 @@ classDiagram
         exit reason / qualification 解码
         vmx_regs：寄存器缓存（退出全读、记脏写回）
         vmx_irq：VM-entry 注入、中断窗口退出、TPR shadow
-        未做：VPID
+        VPID：每 vCPU 一个；VMCS 按（vCPU，pCPU）分页
     }
     vmexit_c ..> vendor_h : 只经访问函数
     vintr_c ..> vendor_h
@@ -632,6 +632,13 @@ SVM 的 VMCB 就是普通内存，所以没有问题。VMX 不能直接用 VMREA
 - ASID 唯一性检查。
 
 后三项与 NPT / EPT 的接口绑在一起。VMX 落地时，如果两份实现确实相同，再抽出一个二级页表接缝（[XL-021 spec](../../superpowers/specs/2026-12-02-xl021-x86-vendor-seam-design.md)）。
+
+> **2026-12-04 修订（H-277）**：不再另抽二级页表接缝。真正相同的部分——表的遍历、拆分、回收——H-278 已经合成一个按 `struct npt_fmt`
+> 参数化的 walker（`svm/npt.c`）；`vm_arch_create` 里剩下的三项各留在后端：APIC 页检查两边相同但只有两行；io_req 页的映射形状相同，
+> 差的是格式、页池和属性（NPT `RW | NX`，EPT `W | WB`）；标签检查形状相同、上界与含义不同（ASID 每 VM 一个、`< n_asids`；
+> VPID 每 vCPU 一个、由 vmid 派生、`vmid < 0x10000 / VCPUS_PER_VM`）。挪进 common 要么让 common 引 `svm/npt.h`（违反 x86-vendor 规则），
+> 要么在 `vendor.h` 加回调，换几行重复不值得。VMX 的 VPID 在每次 `vcpu_arch_load` 时 INVVPID（只作用于本 pCPU）；VMCS 每个（vCPU，pCPU）一页，
+> VM 换绑核重建时不需要到旧 pCPU 上 VMCLEAR（[HV-045/Intel spec](../../superpowers/specs/2026-12-04-hv045-intel-design.md)）。
 
 ---
 

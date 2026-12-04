@@ -1,0 +1,7 @@
+x86: VMX on: EPT, unrestricted guest, TPR shadow, VPID
+[hv] VMX HVC: done VM0 (x1=0x0)
+[hv] VMX HVC: done VM1 (x1=0x3)
+!vCPU parked
+!power-on failed
+!no EPT
+!(x1=0xbad)

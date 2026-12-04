@@ -4,7 +4,8 @@
  * written before entry and kept across a load), the CR fixed bits, and the
  * exit decoding: I/O qualification, EPT violation -> MMIO, re-injection.
  * HV-042/Intel: interrupt injection, the window and the TPR threshold on
- * the real vLAPIC model; MOV CR8 without TPR shadow. */
+ * the real vLAPIC model; MOV CR8 without TPR shadow.
+ * HV-045/Intel: which INVVPID the VPIDs get, if any. */
 #include "host_test.h"
 #include "../../hypervisor/arch/x86/common/vlapic.h"
 #include "../../hypervisor/arch/x86/vmx/vmcs.h"
@@ -200,6 +201,18 @@ static void test_cr8(void)
     TEST_ASSERT(vmx_cr8(0x030, gpr, &r, &l) == VMX_CR8_NOT);
 }
 
+/* IA32_VMX_EPT_VPID_CAP bits 32 INVVPID, 41 single context, 42 all
+ * contexts (nested KVM on this host: 0xf0106334041). */
+static void test_invvpid(void)
+{
+    TEST_ASSERT(vmx_invvpid_type(0xf0106334041ULL) == 1U);
+    TEST_ASSERT(vmx_invvpid_type((1ULL << 32) | (1ULL << 42)) == 2U);
+    /* No INVVPID, or neither type: no VPIDs (they could not be flushed). */
+    TEST_ASSERT(vmx_invvpid_type((1ULL << 41) | (1ULL << 42)) == 0U);
+    TEST_ASSERT(vmx_invvpid_type((1ULL << 32) | (1ULL << 40) | (1ULL << 43)) == 0U);
+    TEST_ASSERT(vmx_invvpid_type(0) == 0U);
+}
+
 int main(void)
 {
     test_cache();
@@ -209,6 +222,7 @@ int main(void)
     test_reinject();
     test_irq_flush();
     test_cr8();
+    test_invvpid();
     printf("x86_vmx %s (%d assertions)\n", tests_failed ? "FAIL" : "PASS", tests_run);
     return tests_failed != 0;
 }
