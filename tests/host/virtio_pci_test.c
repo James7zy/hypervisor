@@ -34,6 +34,44 @@ int vm_set_gsi_irq(struct vmctx *ctx, uint32_t gsi, uint32_t op)
     return 0;
 }
 
+/* HSM-010/AMD: what the transport registers with the HSM and the DM loop. */
+static struct hv_hsm_ioeventfd iofd[16];
+static struct hv_hsm_irqfd last_irqfd;
+static int niofd, irqfds_made, kick_fd = -1, kick_on;
+static void (*kick_cb)(void *);
+static void *kick_arg;
+
+int vm_ioeventfd(struct vmctx *ctx, struct hv_hsm_ioeventfd *a)
+{
+    a->vmid = ctx->vmid;
+    if (niofd < 16)
+        iofd[niofd] = *a;
+    niofd++;
+    return 0;
+}
+
+int vm_irqfd(struct vmctx *ctx, struct hv_hsm_irqfd *a)
+{
+    a->vmid = ctx->vmid;
+    last_irqfd = *a;
+    irqfds_made++;
+    return 0;
+}
+
+int dm_add_fd(int fd, void (*cb)(void *), void *arg)
+{
+    kick_fd = fd;
+    kick_cb = cb;
+    kick_arg = arg;
+    return 0;
+}
+
+void dm_enable_fd(int fd, int on)
+{
+    if (fd == kick_fd)
+        kick_on = on;
+}
+
 static int qnotifies, resets, cfgreads, cfg_off, cfg_size;
 
 static struct { struct virtio_base base; struct virtio_vq_info vq[2]; } dev;
