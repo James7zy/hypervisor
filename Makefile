@@ -23,9 +23,10 @@ CROSS_COMPILE ?= $(CROSS_COMPILE_$(ARCH))
 CONFIG ?= .config
 
 # Goals that only write or remove the config, print help, or build for the
-# host or a guest (host-test, hsm, dm-x86), need neither a
+# host or a guest (host-test, hsm, dm-x86, hyper-trace), need neither a
 # config nor a compiler.
-ifeq ($(filter %_defconfig defconfig clean help menuconfig host-test hsm hsm-clean dm-x86,$(MAKECMDGOALS)),)
+ifeq ($(filter %_defconfig defconfig clean help menuconfig host-test hsm hsm-clean dm-x86 \
+    hyper-trace hyper-trace-x86,$(MAKECMDGOALS)),)
 need-config := y
 
 ifeq ($(wildcard $(CONFIG)),)
@@ -910,6 +911,14 @@ $(BUILD_DIR)/host/virtio_net_test: $(HOST_VTNET_SRCS) tests/host/host_test.h \
 	$(HOST_CC) $(HOST_TEST_CFLAGS) -D_DEFAULT_SOURCE -Idevicemodel/include -Iguest/hsm \
 	    -o $@ $(HOST_VTNET_SRCS)
 
+# HSM-011: the collector's reader against a ring the test writes as the
+# hypervisor would (wrap, full, corrupt head / tail, bad headers).
+$(BUILD_DIR)/host/hyper_trace_test: tests/host/hyper_trace_test.c misc/debug_tools/hyper_trace/sbuf_reader.c \
+    misc/debug_tools/hyper_trace/sbuf_reader.h tests/host/host_test.h guest/hsm/hsm_uapi.h
+	@mkdir -p $(dir $@)
+	$(HOST_CC) $(HOST_TEST_CFLAGS) -Imisc/debug_tools/hyper_trace -Iguest/hsm \
+	    -o $@ tests/host/hyper_trace_test.c misc/debug_tools/hyper_trace/sbuf_reader.c
+
 # DM-019: ACRN's virtio-rnd backend over the virtio-mmio transport.
 HOST_VTRND_SRCS := tests/host/virtio_rnd_test.c third_party/acrn/devicemodel/virtio_rnd.c \
     devicemodel/hw/virtio_mmio.c devicemodel/core/virtio.c devicemodel/core/mem.c \
@@ -1019,7 +1028,7 @@ $(BUILD_DIR)/host/vcpu_stats_test: $(HOST_VCPU_STATS_SRCS) tests/host/host_test.
 	@mkdir -p $(dir $@)
 	$(HOST_CC) $(HOST_TEST_CFLAGS) -Ihypervisor/arch/arm64/vmexit -o $@ $(HOST_VCPU_STATS_SRCS)
 
-host-test: $(BUILD_DIR)/host/pause_confirmation_test $(BUILD_DIR)/host/hook_contract_test $(BUILD_DIR)/host/id_filter_test $(BUILD_DIR)/host/smc_route_test $(BUILD_DIR)/host/data_abort_test $(BUILD_DIR)/host/host_test $(BUILD_DIR)/host/sched_test $(BUILD_DIR)/host/vcpu_state_race_test $(BUILD_DIR)/host/hypercall_test $(BUILD_DIR)/host/sbuf_test $(BUILD_DIR)/host/s2_test $(BUILD_DIR)/host/el2_pt_test $(BUILD_DIR)/host/stage2_build_linux_test $(BUILD_DIR)/host/stage2_build_svm_test $(BUILD_DIR)/host/insn_decode_test $(BUILD_DIR)/host/io_req_test $(BUILD_DIR)/host/irq_owner_test $(BUILD_DIR)/host/vcpu_stats_test $(BUILD_DIR)/host/virq_test $(BUILD_DIR)/host/ptdev_test $(BUILD_DIR)/host/iommu_test $(BUILD_DIR)/host/dm_test $(BUILD_DIR)/host/mem_test $(BUILD_DIR)/host/pl031_test $(BUILD_DIR)/host/pci_ecam_test $(BUILD_DIR)/host/virtio_test $(BUILD_DIR)/host/virtio_mmio_test $(BUILD_DIR)/host/vmmapi_test $(BUILD_DIR)/host/virtio_console_test $(BUILD_DIR)/host/pgpool_test $(BUILD_DIR)/host/npt_test $(BUILD_DIR)/host/vm_memmap_test $(BUILD_DIR)/host/vm_lifecycle_test $(BUILD_DIR)/host/guest_fdt_test $(BUILD_DIR)/host/guest-ref-vm2.dtb $(BUILD_DIR)/host/irq_table_test $(BUILD_DIR)/host/acpi_test $(BUILD_DIR)/host/guest-ref-vm1.dtb $(BUILD_DIR)/host/guest-ref-vm0.dtb $(BUILD_DIR)/host/qemu-virt-host.dtb $(BUILD_DIR)/host/virtio_block_test $(BUILD_DIR)/host/virtio_net_test $(BUILD_DIR)/host/virtio_rnd_test $(BUILD_DIR)/host/vuart_test $(BUILD_DIR)/host/vuart16550_test $(BUILD_DIR)/host/instr_emul_test $(BUILD_DIR)/host/guest_fetch_test $(BUILD_DIR)/host/hv_timer_test $(BUILD_DIR)/host/lapic_conv_test $(BUILD_DIR)/host/vlapic_test $(BUILD_DIR)/host/vioapic_test $(BUILD_DIR)/host/x86_boot_test $(BUILD_DIR)/host/x86_guest_layout_test $(BUILD_DIR)/host/dm_x86_load_test \
+host-test: $(BUILD_DIR)/host/pause_confirmation_test $(BUILD_DIR)/host/hook_contract_test $(BUILD_DIR)/host/id_filter_test $(BUILD_DIR)/host/smc_route_test $(BUILD_DIR)/host/data_abort_test $(BUILD_DIR)/host/host_test $(BUILD_DIR)/host/sched_test $(BUILD_DIR)/host/vcpu_state_race_test $(BUILD_DIR)/host/hypercall_test $(BUILD_DIR)/host/sbuf_test $(BUILD_DIR)/host/s2_test $(BUILD_DIR)/host/el2_pt_test $(BUILD_DIR)/host/stage2_build_linux_test $(BUILD_DIR)/host/stage2_build_svm_test $(BUILD_DIR)/host/insn_decode_test $(BUILD_DIR)/host/io_req_test $(BUILD_DIR)/host/irq_owner_test $(BUILD_DIR)/host/vcpu_stats_test $(BUILD_DIR)/host/virq_test $(BUILD_DIR)/host/ptdev_test $(BUILD_DIR)/host/iommu_test $(BUILD_DIR)/host/dm_test $(BUILD_DIR)/host/mem_test $(BUILD_DIR)/host/pl031_test $(BUILD_DIR)/host/pci_ecam_test $(BUILD_DIR)/host/virtio_test $(BUILD_DIR)/host/virtio_mmio_test $(BUILD_DIR)/host/vmmapi_test $(BUILD_DIR)/host/virtio_console_test $(BUILD_DIR)/host/pgpool_test $(BUILD_DIR)/host/npt_test $(BUILD_DIR)/host/vm_memmap_test $(BUILD_DIR)/host/vm_lifecycle_test $(BUILD_DIR)/host/guest_fdt_test $(BUILD_DIR)/host/guest-ref-vm2.dtb $(BUILD_DIR)/host/irq_table_test $(BUILD_DIR)/host/acpi_test $(BUILD_DIR)/host/guest-ref-vm1.dtb $(BUILD_DIR)/host/guest-ref-vm0.dtb $(BUILD_DIR)/host/qemu-virt-host.dtb $(BUILD_DIR)/host/virtio_block_test $(BUILD_DIR)/host/virtio_net_test $(BUILD_DIR)/host/virtio_rnd_test $(BUILD_DIR)/host/hyper_trace_test $(BUILD_DIR)/host/vuart_test $(BUILD_DIR)/host/vuart16550_test $(BUILD_DIR)/host/instr_emul_test $(BUILD_DIR)/host/guest_fetch_test $(BUILD_DIR)/host/hv_timer_test $(BUILD_DIR)/host/lapic_conv_test $(BUILD_DIR)/host/vlapic_test $(BUILD_DIR)/host/vioapic_test $(BUILD_DIR)/host/x86_boot_test $(BUILD_DIR)/host/x86_guest_layout_test $(BUILD_DIR)/host/dm_x86_load_test \
     $(BUILD_DIR)/host/pci_core_test $(BUILD_DIR)/host/pci_conf1_test $(BUILD_DIR)/host/x86_io_fwd_test \
     $(BUILD_DIR)/host/x86_pci_test $(BUILD_DIR)/host/x86_pci_vdev_test $(BUILD_DIR)/host/x86_ioapic_test $(BUILD_DIR)/host/amdvi_test $(BUILD_DIR)/host/smmuv3_test \
     $(BUILD_DIR)/host/virtio_pci_test $(BUILD_DIR)/host/x86_vmexit_test
@@ -1066,6 +1075,7 @@ host-test: $(BUILD_DIR)/host/pause_confirmation_test $(BUILD_DIR)/host/hook_cont
 	$(BUILD_DIR)/host/virtio_block_test
 	$(BUILD_DIR)/host/virtio_net_test
 	$(BUILD_DIR)/host/virtio_rnd_test
+	$(BUILD_DIR)/host/hyper_trace_test
 	$(BUILD_DIR)/host/vuart_test
 	$(BUILD_DIR)/host/vuart16550_test
 	$(BUILD_DIR)/host/instr_emul_test
@@ -1088,6 +1098,7 @@ host-test: $(BUILD_DIR)/host/pause_confirmation_test $(BUILD_DIR)/host/hook_cont
 	$(BUILD_DIR)/host/x86_vmexit_test
 	$(BUILD_DIR)/host/virtio_pci_test
 	$(MAKE) --no-print-directory dm-x86 DM_X86_CC=$(HOST_CC)    # needs static libc; build.sh rebuilds it
+	$(MAKE) --no-print-directory hyper-trace-x86 TRACE_X86_CC=$(HOST_CC)
 	sh tests/check_svm_output_test.sh
 	sh tests/check_perf_output_test.sh
 	sh tests/check_arch_boundary_rule_test.sh
@@ -1542,6 +1553,24 @@ hsm:
 	$(CROSS_COMPILE_arm64)gcc -static -O2 -s -Iguest/hsm \
 	    -o $(HSM_BUILD_DIR)/hsm_test guest/hsm/hsm_test.c
 	cp guest/hsm/hsm.ko $(HSM_BUILD_DIR)/hsm.ko
+
+# HSM-011: the Service VM's trace/log collector, static like the DM; the
+# x86 one (TRACE_X86_CC: host-test builds it with the host compiler).
+TRACE_BUILD_DIR := build/trace
+TRACE_SRCS := misc/debug_tools/hyper_trace/hyper_trace.c misc/debug_tools/hyper_trace/sbuf_reader.c
+TRACE_DEPS := $(TRACE_SRCS) misc/debug_tools/hyper_trace/sbuf_reader.h guest/hsm/hsm_uapi.h
+TRACE_X86_CC ?= $(CROSS_COMPILE_x86)gcc
+
+.PHONY: hyper-trace hyper-trace-x86
+hyper-trace: $(TRACE_DEPS)
+	@mkdir -p $(TRACE_BUILD_DIR)
+	$(CROSS_COMPILE_arm64)gcc -static -O2 -s -Wall -Wextra -Werror -Iguest/hsm \
+	    -o $(TRACE_BUILD_DIR)/hyper-trace $(TRACE_SRCS)
+
+hyper-trace-x86: $(TRACE_DEPS)
+	@mkdir -p $(TRACE_BUILD_DIR)
+	$(TRACE_X86_CC) -static -O2 -s -Wall -Wextra -Werror -Iguest/hsm \
+	    -o $(TRACE_BUILD_DIR)/hyper-trace-x86 $(TRACE_SRCS)
 
 # DM-001: the userspace device model (Service VM), static, no kernel tree.
 DM_BUILD_DIR := build/dm

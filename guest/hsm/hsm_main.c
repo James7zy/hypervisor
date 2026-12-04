@@ -164,7 +164,7 @@ static s64 hsm_hvc2(u64 id, u64 a1, u64 a2, u64 *ret)
 }
 
 /* Five-argument vendor HVC (HC_VM_MEM_REGION: x1..x5 are the call's args). */
-static s64 hsm_hvc5(u64 id, u64 a1, u64 a2, u64 a3, u64 a4, u64 a5, u64 *ret)
+s64 hsm_hvc5(u64 id, u64 a1, u64 a2, u64 a3, u64 a4, u64 a5, u64 *ret)
 {
     struct arm_smccc_res res;
 
@@ -177,7 +177,7 @@ static s64 hsm_hvc5(u64 id, u64 a1, u64 a2, u64 a3, u64 a4, u64 a5, u64 *ret)
 /* HSM-007/AMD, ADR-0034: RAX = number in, status out; a1..a5 in RDI, RSI,
  * RDX, R10, R8; RDI = the value out. The hypervisor changes no other GPR.
  * shortcut: AMD only (VMMCALL); the Intel backend needs VMCALL here. */
-static s64 hsm_hvc5(u64 id, u64 a1, u64 a2, u64 a3, u64 a4, u64 a5, u64 *ret)
+s64 hsm_hvc5(u64 id, u64 a1, u64 a2, u64 a3, u64 a4, u64 a5, u64 *ret)
 {
     register u64 rdi asm("rdi") = a1;
     register u64 rsi asm("rsi") = a2;
@@ -206,7 +206,7 @@ static s64 hsm_hvc2(u64 id, u64 a1, u64 a2, u64 *ret)
 #error "hsm: no hypercall instruction for this architecture"
 #endif
 
-static int hsm_errno(s64 rc)
+int hsm_errno(s64 rc)
 {
     switch (rc) {
     case 0:
@@ -1257,13 +1257,18 @@ static int __init hsm_init(void)
         pr_warn("hsm: no hyper,hsm upcall line; io_req consumer disabled\n");
     }
     rc = misc_register(&hsm_misc);
-    if (rc != 0 && consumer.irq > 0)
-        free_irq(consumer.irq, &consumer);
-    return rc;
+    if (rc != 0) {
+        if (consumer.irq > 0)
+            free_irq(consumer.irq, &consumer);
+        return rc;
+    }
+    hsm_trace_init();   /* HSM-011: never fails the load */
+    return 0;
 }
 
 static void __exit hsm_exit(void)
 {
+    hsm_trace_exit();
     misc_deregister(&hsm_misc);
     /* First: every exit path below must leave no handler into this code. */
     if (consumer.irq > 0)

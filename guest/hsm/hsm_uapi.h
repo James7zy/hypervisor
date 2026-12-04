@@ -196,6 +196,43 @@ struct hv_hsm_vm_ram {
 #define HV_HSM_IO_READ_MAGIC   0xCAFEF00DU
 #define HV_HSM_IO_WRITE_MAGIC  0xA5A5C3C3U
 
+/* HSM-011 (ABI 1.5): the hypervisor's per-pCPU trace and log buffers. On a
+ * debug hypervisor the module registers one of each per pCPU at load and
+ * exposes it as /dev/acrn_trace_<pCPU> and /dev/acrn_hvlog_<pCPU> (one
+ * opener each); mmap() at offset 0 maps the whole buffer, header first.
+ * Layout: ACRN shared_buf (hypervisor/include/sbuf.h). The hypervisor
+ * writes entries at tail and moves tail; the reader takes them at head and
+ * moves head, nothing else. The module sets no flag: a full buffer drops
+ * the new entry (the hypervisor counts it; the module logs the count when
+ * it unregisters). No devices: a release hypervisor or not the Service VM. */
+struct hv_hsm_sbuf {
+    unsigned long long magic;       /* HV_HSM_SBUF_MAGIC */
+    unsigned int       ele_num;     /* entries; one always stays free */
+    unsigned int       ele_size;    /* HV_HSM_SBUF_TRACE_ELE or _LOG_ELE */
+    unsigned int       head;        /* byte offset past the header: next to read */
+    unsigned int       tail;        /* byte offset past the header: next to write */
+    unsigned int       flags;       /* HV_HSM_SBUF_OVERWRITE_EN | _OVERRUN_CNT_EN */
+    unsigned int       reserved;
+    unsigned int       overrun_cnt;
+    unsigned int       size;        /* ele_num * ele_size */
+    unsigned int       padding[6];
+};
+#define HV_HSM_SBUF_MAGIC          0x5aa57aa71aa13aa3ULL
+#define HV_HSM_SBUF_HEAD           64U
+#define HV_HSM_SBUF_MAX            0x20000U    /* header + ring, the hypervisor's cap */
+#define HV_HSM_SBUF_OVERRUN_CNT_EN (1U << 0)
+#define HV_HSM_SBUF_OVERWRITE_EN   (1U << 1)
+#define HV_HSM_SBUF_TRACE_ELE      32U
+#define HV_HSM_SBUF_LOG_ELE        80U         /* text, the last entry of a message has a NUL */
+
+/* A trace entry (ACRN TRACE_2L): hdr = event id [47:0], payload words in
+ * use [55:48], pCPU [63:56]; tsc is the hypervisor's counter. */
+struct hv_hsm_trace_entry {
+    unsigned long long tsc;
+    unsigned long long hdr;
+    unsigned long long e, f;
+};
+
 /* HC_VM_QUERY word: paused bit (hypercall.h HC_VM_QUERY_PAUSED). */
 #define HV_HSM_VM_QUERY_PAUSED (1ULL << 32)
 #define HV_HSM_VM_QUERY_QUIESCED (1ULL << 33)
