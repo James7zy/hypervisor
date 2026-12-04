@@ -33,7 +33,7 @@ import trace_format  # noqa: E402  (HSM-011: the collector's formatting script)
 PCPUS = 4
 # The hypercall ABI the hypervisor, and so the HSM and the DM, report
 # (ADR-0035); the x86 gate imports it.
-ABI = "1.9"
+ABI = "1.10"
 # HSM-003: a trace file's sched-next records (event 0x20), counted by pCPU,
 # vmid and vCPU word -- od's two lines per record: the header's low word
 # (event id) and high word (pCPU in its top byte), then e and f.
@@ -681,8 +681,9 @@ def run(log):
         ids = q.command(f"echo 1 > /proc/sys/kernel/printk && echo 1 > {dev}/enable && "
                         f"cat {dev}/vendor {dev}/device {dev}/class && head -3 {dev}/resource").split()
         bars = [int(v, 16) for v in ids[3:]]
+        # HV-021: BAR1 is the 4 KiB MSI-X table and PBA (the vITS's doorbell).
         assert ids[:3] == ["0x1af4", "0x1110", "0x050000"] and bars[1] - bars[0] + 1 == 0x100 and \
-            bars[3:6] == [0, 0, 0] and bars[7] - bars[6] + 1 == 0x100000 and \
+            bars[4] - bars[3] + 1 == 0x1000 and bars[7] - bars[6] + 1 == 0x100000 and \
             bars[8] & 0x00100000, ids                   # IORESOURCE_MEM_64
         regs = q.command(f"for o in 0 4 8 12; do /resource_peek {dev}/resource0 4 $o; done").split()
         assert regs == ["0x0", "0x0", "0x0", "0xffffffff"], regs
@@ -747,6 +748,69 @@ def run(log):
         # logged miss, counted below -- and the DM goes on.
         assert peek("addr=0x3f0ff000") == [0xFFFFFFFF]
         assert peek("addr=0x3f100000") == [0xFFFFFFFF]
+        # HV-021: the doorbell's MSI-X vector through the vITS. VM2's GIC
+        # node has the ITS child and the pcie node an msi-map; Linux's ITS
+        # driver takes it, ivshmem_msix.ko takes the one vector -- an LPI
+        # -- and counts it. Each doorbell write (BAR0 0x0C, peer 0 vector 0)
+        # is an io_req to the DM, which sends (DeviceID 0x08, EventID) to
+        # the hypervisor; the vITS translates it through the tables Linux
+        # put in VM2's memory.
+        itsmsg = [l for l in q.command("dmesg | grep -E 'ITS|LPI'").splitlines() if l]
+        assert any("ITS [mem 0x08080000-0x0809ffff]" in l for l in itsmsg) and \
+            not [l for l in itsmsg if re.search(r"(?i)error|fail|bug|corrupt|disabl", l)], itsmsg
+        q.command("echo 1 > /proc/sys/kernel/printk && insmod /ivshmem_msix.ko")
+
+        def msis():
+            row = re.search(r"^\s*\d+:\s+(\d+)\s+(\d+)\s+(\S+)\s.*ivshmem-msix$",
+                            q.command("grep ivshmem-msix /proc/interrupts; true"), re.M)
+            return (int(row.group(1)) + int(row.group(2)), row.group(3)) if row else (None, None)
+
+        def ring(n):
+            loop = (f"i=0; while [ $i -lt {n} ]; do insmod /mmio_peek.ko addr=0x{bars[0] + 0xc:x} "
+                    "write=1 val=0 && rmmod mmio_peek; i=$((i+1)); done; sleep 1; echo ring-ok")
+            assert q.command(loop).split()[-1] == "ring-ok"
+
+        n0, chip = msis()
+        entry = peek(f"addr=0x{bars[3]:x} count=4")      # address, data (EventID), control
+        assert n0 == 0 and "ITS" in chip and entry[:2] == [0x08090040, 0] and \
+            entry[3] == 0, (n0, chip, entry)
+        ring(8)
+        n1 = msis()[0]
+        assert n1 == 8, n1
+        # Negative: an EventID the ITT has no mapping for (Linux maps one of
+        # its two), then one past the ITT -- each dropped by the vITS (the DM
+        # counts it refused), nothing delivered; the real one again works.
+        for bad in (entry[2] + 1, 1000):
+            assert peek(f"addr=0x{bars[3] + 8:x} write=1 val={bad}") == [bad]
+            ring(1)
+        assert peek(f"addr=0x{bars[3] + 8:x} write=1 val={entry[2]}") == [entry[2]]
+        n2 = msis()[0]
+        ring(1)
+        n3 = msis()[0]
+        assert n2 == 8 and n3 == 9, (n2, n3)
+        # Negative: rmmod frees the vector -- Linux sends DISCARD, then MAPD
+        # V=0 -- and turns MSI-X off. Turned back on behind its back (Enable
+        # in the capability at 0x40, the vector unmasked), the doorbell
+        # reaches the vITS and is dropped: the device is unmapped.
+        q.command("rmmod ivshmem_msix")
+        gone = msis()[0]
+        q.command(f"printf '\\200' | dd of={dev}/config bs=1 seek=67 conv=notrunc 2>/dev/null")
+        assert peek(f"addr=0x{bars[3] + 12:x} write=1 val=0") == [0]
+        ring(1)
+        q.command(f"printf '\\000' | dd of={dev}/config bs=1 seek=67 conv=notrunc 2>/dev/null")
+        # Bound again, the new mapping delivers. The sysfs enable from above
+        # is dropped first: with it held, the driver's enable is a no-op and
+        # leaves the power state the unbind set unknown, which MSI-X refuses.
+        q.command(f"echo 0 > {dev}/enable && insmod /ivshmem_msix.ko")
+        ring(1)
+        n4 = msis()[0]
+        assert gone is None and n4 == 1, (gone, n4, q.command("dmesg | tail -20"))
+        msix_sent, msix_refused = 8 + 1 + 1, 3          # the DM's counts, checked at its exit
+        print(f"HV-021: VM2 ITS probed ({len(itsmsg)} ITS/LPI boot lines, none an error); "
+              f"ivshmem-msix on {chip}, MSI-X entry 0x{entry[0]:x}/EventID {entry[2]}; "
+              f"8 doorbells -> 8 LPIs; EventIDs {entry[2] + 1} (unmapped) and 1000 (past the "
+              f"ITT) dropped; after rmmod (DISCARD, MAPD V=0) the re-enabled vector dropped; "
+              f"rebound: 1 doorbell -> 1 LPI", flush=True)
         # H-284: the guest moves BAR2 behind its kernel's back (a raw write to
         # the BAR's low dword): the DM unmaps the old place and maps the new
         # one. The old place is gone -- its read is a DM miss, all ones --
@@ -1014,6 +1078,11 @@ def run(log):
         # DM-016: the shared memory outlives VM2's reset (it is the Service
         # VM's), and the re-enumerated device still reaches it.
         assert q.command(f"echo 1 > {dev}/enable && {r2} 4 0xffffc").split() == ["0xc0ffee02"]
+        # HV-021: the reset cleared the LPI side, so the rebooted kernel
+        # probed the ITS again and did not find LPIs left enabled.
+        its2 = [l for l in q.command("dmesg | grep -E 'ITS|LPI'").splitlines() if l]
+        assert any("ITS [mem 0x08080000-0x0809ffff]" in l for l in its2) and \
+            not [l for l in its2 if re.search(r"(?i)error|fail|bug|corrupt|disabl|enabled", l)], its2
         q.send("poweroff -f\n")
         q.wait(r"^\[hv\] PSCI: VM2 SYSTEM_OFF - stopping all vCPUs\n", 30)
         q.focus(0)
@@ -1063,7 +1132,9 @@ def run(log):
         # H-284: no BAR2 access ever reached the DM; it followed every
         # decode change (boot, the move and back, the reboot) and BAR2 is
         # mapped at the end.
-        shm2 = re.fullmatch(r"dm: vm2 ivshmem maps (\d+) unmaps (\d+) trapped 0", dm2[12]) \
+        # HV-021: the doorbell's MSIs -- delivered, and dropped by the vITS.
+        shm2 = re.fullmatch(r"dm: vm2 ivshmem maps (\d+) unmaps (\d+) trapped 0 "
+                            rf"msix sent {msix_sent} refused {msix_refused}", dm2[12]) \
             if ok else None
         shm2 = shm2 and int(shm2.group(1)) == int(shm2.group(2)) + 1 and int(shm2.group(2)) >= 2
         # DM-021: VM2's six requests to 0x50 went through; 0x51 was denied

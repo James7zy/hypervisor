@@ -20,7 +20,8 @@ VM1's, and be the only ones.
 from. Only the nodes the guest takes from a host (psci, cpus, timer, the
 GIC) and the DM's own are there; what they take is the host's -- PSCI
 compatible, timer properties, the CPU compatible, the GIC's name -- and
-nothing more (no ITS, no cpu-map, no PSCI 0.1 ids, the vGIC's compatible).
+nothing more (no host ITS, no cpu-map, no PSCI 0.1 ids, the vGIC's
+compatible); the GIC's one child is the hypervisor's vITS (HV-021).
 """
 import subprocess
 import sys
@@ -83,7 +84,7 @@ def host(host_dtb, dm_dtb):
         "psci": [l.strip() for l in d.get("psci", [])],
         "timer": sorted(l.strip() for l in d.get("timer", [])),
         "cpu": compat(d.get("cpus", [])),
-        gic: compat(d.get(gic, [])),
+        gic: compat(l for l in d.get(gic, []) if not l.startswith("\t\t\t")),  # not the vITS's
     }
     errors = []
     names = ["chosen", "memory@40000000", "psci", "cpus", "timer", "pl011@9000000",
@@ -94,7 +95,7 @@ def host(host_dtb, dm_dtb):
         if want[n] != have[n]:
             errors.append(f"{n}: {have[n]} vs the host's {want[n]}")
     if [l for l in d.get("cpus", []) + d.get(gic, []) if l.startswith("\t\t") and
-            l.endswith("{") and not l.startswith("\t\tcpu@")] or \
+            l.endswith("{") and not l.startswith("\t\tcpu@") and l != "\t\tits@8080000 {"] or \
             ["\t\tcpu@0 {", "\t\tcpu@1 {"] != [l for l in d.get("cpus", []) if l.endswith("{")]:
         errors.append(f"child nodes: {d.get('cpus')} {d.get(gic)}")
     for e in errors:
@@ -136,7 +137,7 @@ def main():
                         "\t\tclock-names = \"apb_pclk\";"],
         # DM-012/ARM: QEMU virt's pcie node for bus 0 only, ECAM at
         # 0x3f000000 (1 MB), the 32-bit MMIO window below it, no I/O
-        # window and no msi-parent (no vITS).
+        # window; HV-021: bus 0's RIDs to the vITS (phandle 3).
         "pcie@3f000000": ["\t\tcompatible = \"pci-host-ecam-generic\";",
                           "\t\tdevice_type = \"pci\";",
                           "\t\t#address-cells = <0x03>;",
@@ -147,6 +148,7 @@ def main():
                           "\t\tranges = <0x2000000 0x00 0x10000000 0x00 0x10000000 0x00 0x2f000000>;",
                           "\t\tinterrupt-map-mask = <0x1800 0x00 0x00 0x07>;",
                           f"\t\tinterrupt-map = <{pci_map()}>;",
+                          "\t\tmsi-map = <0x00 0x03 0x00 0x100>;",
                           "\t\tdma-coherent;"],
     }
     for n, lines in expect.items():
