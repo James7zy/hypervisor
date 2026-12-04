@@ -131,7 +131,7 @@ static unsigned int drain(void)
 
         if (e->cpu != 0U || e->n_data != 2U || e->tsc < last_tsc ||
             (id != TRACE_VM_EXIT && id != TRACE_VMEXIT_VMCALL &&
-             id != TRACE_VMEXIT_EXTERNAL_INTERRUPT))
+             id != TRACE_VMEXIT_EXTERNAL_INTERRUPT && id != TRACE_SCHED_NEXT))
             bad_entry = 1;
         last_tsc = e->tsc;
         if (id == TRACE_VMEXIT_VMCALL && e->e == 0UL && e->f == HC_VERSION)
