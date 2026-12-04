@@ -143,7 +143,7 @@ if (seen != old) {
 
 ## 未解决
 
-- 单线程 TCG 下 guest 的 `%gs:` 递归缺页，在共用与不共用 pCPU 时都出现。没有追查，所以不知道问题在 QEMU 的轮转调度还是在我们这边。需要时另行立票。
+- 单线程 TCG 下 guest 的 `%gs:` 递归缺页，在共用与不共用 pCPU 时都出现。没有追查，所以不知道问题在 QEMU 的轮转调度还是在我们这边。H-317 在多线程 TCG 下找到了同样现场的根因（QEMU 的 `helper_vmrun` 留下 `exception_index` 残值，遇到 `exit_request` 就把注入的中断再投递一次），推断这里是同一个原因，见 [2026-12-04-x86-vmrun-intr-redeliver.md](2026-12-04-x86-vmrun-intr-redeliver.md)。
 
 ## 教训
 
