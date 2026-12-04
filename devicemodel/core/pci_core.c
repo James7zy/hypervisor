@@ -70,10 +70,11 @@ static int bar_access(struct vmctx *ctx, int vcpu, int dir, uint64_t addr, int s
     return 0;
 }
 
-/* Put memory BAR idx in or out of the MMIO table at its address: 0 or
- * register_mem's error. A BAR the guest moved over another range stays
- * out (and says so); `decoded` keeps the unregister from removing that
- * other range when it has the same base and size. */
+/* Put memory BAR idx in or out of the MMIO table at its address and tell
+ * the device (vdev_baraddr): 0 or register_mem's error. A BAR the guest
+ * moved over another range stays out (and says so); `decoded` keeps the
+ * unregister from removing that other range when it has the same base and
+ * size. */
 static int bar_decode(struct pci_vdev *d, int idx, int on)
 {
     struct pcibar *b = &d->bar[idx];
@@ -85,15 +86,16 @@ static int bar_decode(struct pci_vdev *d, int idx, int on)
     if (!on) {
         (void)unregister_mem(&r);
         b->decoded = false;
-        return 0;
-    }
-    rc = register_mem(&r);
-    if (rc == 0)
+    } else if ((rc = register_mem(&r)) == 0) {
         b->decoded = true;
-    else
+    } else {
         fprintf(stderr, "dm: %s BAR%d at 0x%llx not decoded: %s\n",
                 d->name, idx, (unsigned long long)b->addr, strerror(-rc));
-    return rc;
+        return rc;
+    }
+    if (d->dev_ops->vdev_baraddr != NULL)
+        d->dev_ops->vdev_baraddr(d->vmctx, d, idx, on, b->addr);
+    return 0;
 }
 
 static void bars_decode(struct pci_vdev *d, int on)
@@ -101,6 +103,16 @@ static void bars_decode(struct pci_vdev *d, int on)
     for (int i = 0; i <= PCI_BARMAX; i++)
         if (is_mem(d->bar[i].type))
             (void)bar_decode(d, i, on);
+}
+
+/* DM-016: a range just left the table. A BAR that lost a clash -- Linux
+ * moves BARs one register at a time, so two may overlap for a moment --
+ * decodes now if it no longer overlaps anything. */
+static void bars_retry(void)
+{
+    for (int s = 0; s <= PCI_SLOTMAX; s++)
+        if (pci_slots[s] != NULL && memen(pci_slots[s]))
+            bars_decode(pci_slots[s], 1);
 }
 
 /* The read-only low bits of a memory BAR's first dword. */
@@ -133,9 +145,13 @@ static void bar_write(struct pci_vdev *d, int idx, uint32_t val)
     else
         addr = ((m->addr & ~0xFFFFFFFFULL) | val) & mask;
     if (addr != m->addr) {
+        bool was = m->decoded;
+
         (void)bar_decode(d, lo, 0);
         m->addr = addr;
         (void)bar_decode(d, lo, memen(d));
+        if (was)
+            bars_retry();
     }
     pci_set_cfgdata32(d, PCIR_BAR(idx), b->type == PCIBAR_MEMHI64 ?
                       (uint32_t)(addr >> 32) : ((uint32_t)addr | bar_props(m)));
@@ -247,8 +263,11 @@ static void cfg_write(struct pci_vdev *d, int coff, int bytes, uint32_t val)
             break;
         }
     }
-    if ((cmd ^ pci_get_cfgdata16(d, PCIR_COMMAND)) & PCIM_CMD_MEMEN)
+    if ((cmd ^ pci_get_cfgdata16(d, PCIR_COMMAND)) & PCIM_CMD_MEMEN) {
         bars_decode(d, memen(d));
+        if (!memen(d))
+            bars_retry();
+    }
     if ((cmd ^ pci_get_cfgdata16(d, PCIR_COMMAND)) & PCIM_CMD_INTxDIS)
         lintr_drive(d);
 }
