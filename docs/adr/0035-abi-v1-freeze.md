@@ -101,6 +101,14 @@ SMCCC_VERSION，见 [ADR-0022 的 H-244 修订](0022-hypercall-abi-vendor-range-
 > eventfd 上。期望跟着改：host、SVM hcall 场景、arm64 Linux gate 改 1.6；x86 的两个 gate 跑钉住的旧 `hsm.ko`，报告仍是 1.3。
 > 细节见 [HSM-010 spec](../superpowers/specs/2026-12-03-hsm010-ioeventfd-irqfd-design.md)。
 
+> **2026-12-04 修订（H-286，HSM-010 的 AMD 跟进）：irqfd 的 `LEVEL` flag，不加 minor。**
+> `struct hv_hsm_irqfd` 的 flags 追加 `HV_HSM_IRQFD_FLAG_LEVEL`（`0x2`）：每次 signal 发 `HC_VM_IRQLINE(HIGH)` 而不是 PULSE，拉低仍由 DM 的
+> `SET_IRQLINE(LOW)` 做（x86 的 virtio-pci INTx 是电平线，hypervisor 拒绝在电平线上 PULSE）。按规则 1 的精神这是追加，但**不升 minor**：
+> 所有带 `IRQFD` 的 HSM（1.6 起）都对未知 flag 回 `-EINVAL`，DM 登记时就知道，不会静默错用；DM 不回退、与 HSM 同镜像发布（H-190 的决定）。
+> 升到 1.7 要让 hypervisor 再无调用地升一次号，并改 host、SVM `hcall` 场景与两个 Linux gate 的期望，只把同一个失败提前。
+> 以后的 flag 追加照此：只在旧 HSM 对它**不报错**、会静默按旧语义执行时才加 minor。
+> 细节见 [H-286 spec](../superpowers/specs/2026-12-04-amd-virtio-pci-eventfd-design.md)。
+
 ## Considered Options
 
 - **一个版本号覆盖三块契约（选中）**：三块总是一起演进（新调用通常配一个新 ioctl），分开计数只会多出
