@@ -109,8 +109,9 @@ def run(log):
         # the disk's lines count up while they work.
         before = irq_counts(cmd(q, "cat /proc/interrupts"))
         assert set(before) == {(17, "virtio0"), (18, "virtio1")}, before
+        # wait: reap children before the end marker (run_linux_xvm_test.py).
         hvc = cmd(q, "{ busybox stty raw -echo; (busybox sleep 1; echo hvc-echo-ok > /dev/hvc0) & "
-                     "busybox timeout 10 busybox head -n1; } < /dev/hvc0").strip()
+                     "busybox timeout 10 busybox head -n1; wait $!; } < /dev/hvc0").strip()
         assert hvc == "hvc-echo-ok", hvc
         # ext2 on the disk: write busybox, remount, compare.
         blk = cmd(q, "busybox mkdir -p /mnt && busybox mount -t ext2 /dev/vda /mnt && "
@@ -136,7 +137,7 @@ def run(log):
                      "busybox md5sum /mnt/copy && busybox umount /mnt", 60).split()
         assert md5 == [blk[0], "/mnt/copy"], md5
         hvc = cmd(q, "{ busybox stty raw -echo; (busybox sleep 1; echo hvc-echo-ok > /dev/hvc0) & "
-                     "busybox timeout 10 busybox head -n1; } < /dev/hvc0").strip()
+                     "busybox timeout 10 busybox head -n1; wait $!; } < /dev/hvc0").strip()
         assert hvc == "hvc-echo-ok", hvc
         ints = irq_counts(cmd(q, "cat /proc/interrupts"))
         assert ints.get((17, "virtio0"), 0) > 0 and ints.get((18, "virtio1"), 0) > 0, ints
