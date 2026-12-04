@@ -6,6 +6,14 @@
 >
 > 下面按时间倒序的“修订”块记录各票的增量；§1–§9 的正文已在 XL-013（2026-12-03）对齐到当前代码。
 >
+> **HSM-011 修订（2026-12-03）**：Service VM 能收集 hypervisor 的 trace / log 了。`hsm.ko` 改成两个源文件（`hsm.c` 改名 `hsm_main.c`，
+> 新增 `hsm_trace.c`）：加载时按 pCPU 探测（到 EINVAL 为止），每 pCPU 各分配一个 128 KB 的 trace 和 log 缓冲区（`alloc_pages_exact`，丢弃模式），
+> 用 `HC_SETUP_SBUF` 登记，并建 mmap 专用、单读者的 `/dev/acrn_trace_<n>`、`/dev/acrn_hvlog_<n>`；卸载时先注销再释放，关机 / 重启时注销。
+> release hypervisor（ENOSYS）或非 Service VM（EPERM）只打一行，模块照常加载。HSM 报告的 ABI minor 升到 5。用户态收集器
+> `misc/debug_tools/hyper_trace/`：`hyper-trace` 每个设备一个读者进程，校验每次读到的 head/tail，损坏就停；`trace_format.py` 解析并检查记录。
+> 布局进了 `hsm_uapi.h`（`struct hv_hsm_sbuf`、`hv_hsm_trace_entry`）。arm64 Linux gate 覆盖全链路。见
+> [spec](../../superpowers/specs/2026-12-03-hsm011-trace-log-collector-design.md)。
+>
 > **DM-019 修订（2026-12-03）**：DM 有了 virtio-rnd 后端（`--vrnd`，与 `--kernel` 一起）。代码 vendor 自 ACRN 的 `virtio_rnd.c`
 > （`third_party/acrn/devicemodel/virtio_rnd.c`，`NOTICE` 登记 14d244b99），去掉 rx 线程与 VBS-K，在 `qnotify` 里同步处理：每条链的
 > 设备可写段用一次 `readv` 从 Service VM 的 `/dev/urandom` 填满，used 长度是实际读到的字节；链里有设备只读段就整条拒绝（used 0）。
