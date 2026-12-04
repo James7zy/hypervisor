@@ -143,6 +143,19 @@ int main(int argc, char **argv)
     vmid = strtol(argv[2], &end, 10);
     if (errno != 0 || end == argv[2] || *end != '\0' || vmid < 0 || vmid > 0xFFFF)
         return usage();
+    /* DM-013: a real-time VM gets nothing this process emulates (ACRN's
+     * RTVM: passthrough and the hypervisor's own devices) -- a device of
+     * ours puts us on its run-time path, and a stalled DM would stall it.
+     * shortcut: no device option is allowed with --rtvm, as --pt only goes
+     * with --launch-test; allow --pt here once a booted VM takes one. */
+    const char *emulated = vcon ? "--vcon" : vblk ? "--vblk" : vnet ? "--vnet" :
+                           vrnd ? "--vrnd" : vinput ? "--vinput" : ivshmem ? "--ivshmem" :
+                           vi2c ? "--vi2c" : vgpio ? "--vgpio" : NULL;
+    if (rtvm && emulated != NULL) {
+        fprintf(stderr, "dm: vm%ld real-time: %s refused, the device model would emulate it\n",
+                vmid, emulated);
+        return 1;
+    }
 
     setvbuf(stdout, NULL, _IOLBF, 0);
     sigemptyset(&sa.sa_mask);
@@ -160,6 +173,13 @@ int main(int argc, char **argv)
         ctx.ram_size = GUEST_RAM_MAX;
         ctx.cpu_affinity = affinity;
         ctx.rtvm = rtvm;
+    }
+    /* DM-013: nor the RTC and the PCI bus every other VM we boot gets: no
+     * io_req client at all, only the guest's power events. */
+    if (kernel != NULL && rtvm) {
+        rc = launch_boot(&ctx, kernel, ramdisk, bootargs, NULL, &stop_requested);
+        vm_close(&ctx);
+        return rc != 0;
     }
 #ifdef GUEST_VIRTIO_BASE
     /* DM-005: the lines our devices may hold, one per virtio-mmio slot. */

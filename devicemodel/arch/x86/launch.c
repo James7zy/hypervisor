@@ -71,6 +71,13 @@ int guest_load(struct vmctx *ctx, const char *kernel, const char *ramdisk,
     uint32_t init_size;
     int rc;
 
+    /* DM-013: a real-time VM has no PCI bus of ours: a static VM's tables
+     * and line. */
+    if (ctx->rtvm) {
+        bc.pci_mmio_base = bc.pci_mmio_size = 0;
+        if (bootargs == NULL)
+            bc.cmdline = X86_BOOT_LINUX_CMDLINE;
+    }
     *klen = *rlen = 0;
     /* Staged above the kernel's working area; x86_boot_build copies the
      * protected-mode part to 16 MB, so a reload after a reset starts over. */
