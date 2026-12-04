@@ -4,7 +4,9 @@
  * H-284: BAR2 is the shared memory object (which a peer here maps as the
  * Service VM would) mapped into the VM: the window and the first mapping
  * at creation, then pause / unmap / map / resume as the guest moves BAR2
- * or turns decoding off, and failures that leave it trapped. */
+ * or turns decoding off, and failures that leave it trapped.
+ * HV-021: where the arch takes MSIs, the doorbell's MSI-X -- capability,
+ * table, masking, the PBA, and what goes to the hypervisor. */
 #include <errno.h>
 #include <fcntl.h>
 #include <stdio.h>
@@ -20,6 +22,22 @@ int tests_run;
 int tests_failed;
 
 uint32_t pci_intx_gsi(int slot, int pin) { return (uint32_t)(slot + pin); }
+
+static bool msix_on;
+static int msi_rc, msis;
+static uint64_t msi_addr;
+static uint32_t msi_data, msi_devid;
+
+bool pci_msix_supported(void) { return msix_on; }
+int vm_inject_msi(struct vmctx *ctx, uint64_t addr, uint32_t data, uint32_t devid)
+{
+    (void)ctx;
+    msis++;
+    msi_addr = addr;
+    msi_data = data;
+    msi_devid = devid;
+    return msi_rc;
+}
 int vm_set_gsi_irq(struct vmctx *ctx, uint32_t gsi, uint32_t op)
 {
     (void)ctx; (void)gsi; (void)op;
@@ -254,6 +272,59 @@ static void device(void)
     munmap((void *)peer, 0x100000);
 }
 
+/* HV-021: ivshmem-doorbell's one MSI-X vector in BAR1 (arm64). */
+static void msix(void)
+{
+    struct pci_vdev *d = NULL;
+    uint64_t b0, b1;
+
+    msix_on = true;
+    TEST_ASSERT(add(3, name, &d) == 0);
+    b0 = rd(3, PCIR_BAR(0));
+    b1 = rd(3, PCIR_BAR(1));
+    /* BAR1 4 KiB after BAR0; BAR2 where it was; the capability at 0x40:
+     * one vector, table BAR1 + 0, PBA BAR1 + 0x800, MSI-X off. */
+    TEST_ASSERT(b1 == b0 + 0x1000 && (rd(3, PCIR_BAR(2)) & ~0xFU) == b0 + 0x100000);
+    TEST_ASSERT((rd(3, 0x04) >> 16 & PCIM_STATUS_CAPPRESENT) && rd(3, PCIR_CAP_PTR) == 0x40);
+    TEST_ASSERT(rd(3, 0x40) == 0x11 && rd(3, 0x44) == 1 && rd(3, 0x48) == 0x801);
+    TEST_ASSERT(d->msix.capoff == 0x40 && gread(b1 + 12, 4) == 1);    /* masked */
+
+    /* Off: a doorbell to ourselves sends nothing and is not remembered. */
+    msis = 0;
+    TEST_ASSERT(gwrite(b0 + 0xc, 4, 0) == 0 && msis == 0 && gread(b1 + 0x800, 4) == 0);
+    /* Linux's order: entry, enable, unmask. */
+    gwrite(b1, 4, 0x08090040);
+    gwrite(b1 + 4, 4, 0);
+    gwrite(b1 + 8, 4, 7);
+    TEST_ASSERT(gread(b1, 8) == 0x08090040ULL && gread(b1 + 8, 4) == 7);
+    wr(3, 0x40, 0x8000U << 16);                     /* Enable; the ID bytes are read-only */
+    TEST_ASSERT(d->msix.enabled && rd(3, 0x40) == (0x8000U << 16 | 0x11));
+    gwrite(b0 + 0xc, 4, 0);                          /* masked: pending */
+    TEST_ASSERT(msis == 0 && gread(b1 + 0x800, 4) == 1);
+    gwrite(b1 + 12, 4, 0);                           /* unmask: sent */
+    TEST_ASSERT(msis == 1 && msi_addr == 0x08090040ULL && msi_data == 7 &&
+                msi_devid == 3 << 3 && gread(b1 + 0x800, 4) == 0);
+    gwrite(b0 + 0xc, 4, 0);
+    TEST_ASSERT(msis == 2);
+    /* Another peer, a vector it does not have, a short write: nothing. */
+    gwrite(b0 + 0xc, 4, 1U << 16);
+    gwrite(b0 + 0xc, 4, 1);
+    gwrite(b0 + 0xc, 2, 0);
+    TEST_ASSERT(msis == 2);
+    /* Function Mask holds it; clearing it sends it. */
+    wr(3, 0x40, 0xC000U << 16);
+    gwrite(b0 + 0xc, 4, 0);
+    TEST_ASSERT(msis == 2 && d->msix.pba == 1);
+    wr(3, 0x40, 0x8000U << 16);
+    TEST_ASSERT(msis == 3 && d->msix.pba == 0);
+    /* The hypervisor drops one (its tables do not translate it): counted. */
+    msi_rc = -ENODEV;
+    gwrite(b0 + 0xc, 4, 0);
+    msi_rc = 0;
+    TEST_ASSERT(msis == 4 && d->msix.sent == 3 && d->msix.refused == 1);
+    msix_on = false;
+}
+
 int main(void)
 {
     snprintf(name, sizeof(name), "ivshmem-test-%d", (int)getpid());
@@ -262,6 +333,8 @@ int main(void)
     options();
     init_pci(NULL, GUEST_PCI_MMIO, GUEST_PCI_MMIO_END);
     device();
+    init_pci(NULL, GUEST_PCI_MMIO, GUEST_PCI_MMIO_END);
+    msix();
     shm_unlink(path);
     printf("ivshmem %s (%d assertions)\n", tests_failed ? "FAIL" : "PASS", tests_run);
     return tests_failed != 0;

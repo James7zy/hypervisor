@@ -1,0 +1,312 @@
+/* SPDX-License-Identifier: BSD-3-Clause */
+/* HV-021: the virtual ITS -- registers, the command subset, MSI translation
+ * and its drops, and (R3) that guest-programmed table addresses can never
+ * make it touch memory outside the VM's RAM: every map_ram here is checked
+ * against the one buffer standing in for that RAM. */
+#include <stdio.h>
+#include <string.h>
+#include <types.h>
+#include <vm.h>
+#include <vm_config.h>
+#include <mmio.h>
+#include <board.h>
+#include "vgic_its.h"
+#include "host_test.h"
+
+int tests_run, tests_failed;
+
+#define RAM      0x40000000ULL              /* the VM's RAM window ... */
+#define RAM_SZ   0x100000ULL
+#define MAPPED   0x80000ULL                 /* ... of which Stage-2 maps the first half */
+#define PA       0x880000000ULL             /* where the Service VM's pages are */
+#define FOREIGN  (RAM + 0x7F000ULL)         /* mapped, but to a PA no Service VM page has */
+#define ITS      BOARD_GIC_ITS_BASE
+#define DOORBELL (ITS + GITS_TRANSLATER)
+
+#define DEVT (RAM + 0x10000)
+#define COLT (RAM + 0x11000)
+#define CMDQ (RAM + 0x20000)
+#define PROP (RAM + 0x30000)
+#define ITT  (RAM + 0x40000)
+#define ITT2 (RAM + 0x41000)
+
+struct vm vm[NR_VMS];
+const struct vm_config vm_configs[NR_VMS] = {
+    [0] = { .ram_pa = PA, .mem_size = RAM_SZ },
+};
+static const struct vm_config cfg1 = {
+    .load_order = VM_LOAD_POST_LAUNCHED, .mem_base = RAM, .mem_size = RAM_SZ,
+};
+static u8 ram[RAM_SZ];
+static int maps, bad_maps, refills, injected;
+static u32 inj_vcpu, inj_intid, q;          /* q: the next command slot */
+static mmio_handler_t handler;
+static void *hctx;
+
+/* Stage-2: the first MAPPED bytes, plus FOREIGN to a stranger's page. */
+int vm_arch_gpa2hpa(struct vm *m, u64 gpa, u64 *pa)
+{
+    (void)m;
+    if (gpa >= FOREIGN && gpa < FOREIGN + 0x1000)
+        *pa = 0x100000000ULL + (gpa - FOREIGN);
+    else if (gpa >= RAM && gpa < RAM + MAPPED)
+        *pa = PA + (gpa - RAM);
+    else if (gpa >= 0x10000000ULL && gpa < 0x10001000ULL)   /* a BAR the DM backs */
+        *pa = PA + (gpa - 0x10000000ULL);
+    else
+        return VM_MEM_EINVAL;
+    return 0;
+}
+
+void *cpu_arch_map_ram(uintptr_t pa, size_t len)
+{
+    maps++;
+    if (pa < PA || pa + len > PA + MAPPED) {
+        bad_maps++;
+        return NULL;
+    }
+    return ram + (pa - PA);
+}
+
+void cpu_arch_unmap_ram(void *va, size_t len) { (void)va; (void)len; }
+
+int mmio_bus_register(struct vm *m, u64 base, u64 len, mmio_handler_t h, void *ctx)
+{
+    TEST_ASSERT(m == &vm[1] && base == ITS && len == VITS_SIZE);
+    handler = h;
+    hctx = ctx;
+    return 0;
+}
+
+void vgic_inject_spi(struct vcpu *target, u32 intid)
+{
+    injected++;
+    inj_vcpu = target->vcpu_idx;
+    inj_intid = intid;
+}
+
+void vgic_vm_refill(struct vm *m) { (void)m; refills++; }
+
+static u64 rd(u64 off)
+{
+    struct mmio_access a = { .offset = off, .size = 8 };
+
+    handler(&a, hctx);
+    return a.data;
+}
+
+static void wr(u64 off, u64 v)
+{
+    struct mmio_access a = { .offset = off, .size = 8, .is_write = true, .data = v };
+
+    handler(&a, hctx);
+}
+
+static void wr32(u64 off, u32 v)
+{
+    struct mmio_access a = { .offset = off, .size = 4, .is_write = true, .data = v };
+
+    handler(&a, hctx);
+}
+
+static u64 mem(u64 gpa) { u64 v; memcpy(&v, ram + (gpa - RAM), 8); return v; }
+static void set(u64 gpa, u64 v) { memcpy(ram + (gpa - RAM), &v, 8); }
+
+/* Queue one command and move CWRITER past it. */
+static void cmd(u64 d0, u64 d1, u64 d2)
+{
+    set(CMDQ + q, d0);
+    set(CMDQ + q + 8, d1);
+    set(CMDQ + q + 16, d2);
+    set(CMDQ + q + 24, 0);
+    q = (q + 32) % 0x1000;
+    wr(0x88, q);
+}
+
+#define V (1ULL << 63)
+#define MAPD(dev, bits, itt, v) cmd(0x08 | (u64)(dev) << 32, (bits) - 1, (v) | (itt))
+#define MAPC(icid, cpu, v)      cmd(0x09, 0, (v) | (u64)(cpu) << 16 | (icid))
+#define MAPTI(dev, ev, lpi, ic) cmd(0x0A | (u64)(dev) << 32, (ev) | (u64)(lpi) << 32, (ic))
+#define MAPI(dev, ev, ic)       cmd(0x0B | (u64)(dev) << 32, (ev), (ic))
+#define INV(dev, ev)            cmd(0x0C | (u64)(dev) << 32, (ev), 0)
+#define INVALL(ic)              cmd(0x0D, 0, (ic))
+#define SYNC(cpu)               cmd(0x05, 0, (u64)(cpu) << 16)
+#define DISCARD(dev, ev)        cmd(0x0F | (u64)(dev) << 32, (ev), 0)
+
+static u32 errs(void) { return vm[1].arch.its.cmd_err; }
+
+int main(void)
+{
+    vm[0].config = &vm_configs[0];
+    vm[1].config = &cfg1;
+    for (u32 i = 0; i < (u32)VCPUS_PER_VM; i++)
+        vm[1].vcpu[i] = (struct vcpu){ .owner = &vm[1], .vcpu_idx = i };
+    TEST_ASSERT(!vits_present(&vm[0]) && vits_present(&vm[1]));
+    vits_mmio_init();
+    TEST_ASSERT(handler != NULL && hctx == &vm[1]);
+    vits_vm_init(&vm[1]);
+
+    /* Registers as Linux probes them. */
+    TEST_ASSERT(rd(0x0) == (1ULL << 31 | 0x43BULL << 32));          /* quiescent, off */
+    TEST_ASSERT((rd(0x8) & 1) == 1 && (rd(0x8) >> 4 & 0xF) == 7 &&
+                (rd(0x8) >> 8 & 0x1F) == 15 && (rd(0x8) >> 13 & 0x1F) == 7);
+    TEST_ASSERT(rd(0x100) >> 56 == 1 && rd(0x108) >> 56 == 4 && rd(0x110) == 0);
+    /* BASER: Type and Entry_Size stick, Indirect reads 0, the rest is the
+     * guest's (Linux's "doesn't stick" check: write, read back equal). */
+    wr(0x100, V | 1ULL << 62 | 0x2ULL << 56 | DEVT);
+    TEST_ASSERT(rd(0x100) == (V | 1ULL << 56 | 7ULL << 48 | DEVT));
+    wr(0x108, V | 7ULL << 48 | 4ULL << 56 | COLT);
+    TEST_ASSERT(rd(0x108) == (V | 4ULL << 56 | 7ULL << 48 | COLT));
+    wr(0x80, V | CMDQ);                                              /* one 4K page */
+    TEST_ASSERT(rd(0x80) == (V | CMDQ) && rd(0x90) == 0);
+    wr32(0x0, 1);                                                    /* enable */
+    TEST_ASSERT((rd(0x0) & 1) == 1);
+    /* An enabled ITS keeps its tables. */
+    wr(0x100, V | 0x1234000ULL);
+    TEST_ASSERT((rd(0x100) & 0xFFFFFFFFF000ULL) == DEVT);
+    vits_set_propbaser(&vm[1], PROP | 13);                           /* 14 ID bits */
+    vm[1].arch.vgicr[1].ctlr = 1;                                    /* EnableLPIs on vCPU1 */
+
+    /* The mappings, written into guest memory where the tables say. */
+    MAPD(8, 5, ITT, V);
+    TEST_ASSERT(mem(DEVT + 8 * 8) == (V | ITT | 4));
+    MAPC(0, 1, V);
+    TEST_ASSERT(mem(COLT) == (V | 1));
+    MAPTI(8, 3, 8200, 0);
+    TEST_ASSERT(mem(ITT + 3 * 8) == (V | 8200));
+    TEST_ASSERT(rd(0x90) == q && errs() == 0);                       /* CREADR caught up */
+
+    /* Translation: the LPI goes pending on the collection's vCPU whatever
+     * its configuration; the cached enable follows INV. */
+    TEST_ASSERT(vits_inject_msi(&vm[1], DOORBELL, 3, 8) == 0 && injected == 1 &&
+                inj_vcpu == 1 && inj_intid == 8200);
+    TEST_ASSERT(!vits_lpi_enabled(&vm[1], 8200));
+    ram[PROP - RAM + 8200 - 8192] = 0xA1;
+    TEST_ASSERT(!vits_lpi_enabled(&vm[1], 8200));                    /* cached */
+    INV(8, 3);
+    TEST_ASSERT(vits_lpi_enabled(&vm[1], 8200) && refills >= 1);
+    ram[PROP - RAM + 8201 - 8192] = 0x01;
+    INVALL(0);
+    TEST_ASSERT(vits_lpi_enabled(&vm[1], 8201) && vm[1].arch.its.lpi_cfg[8] == 0xA1);
+
+    /* Drops: counted, ENODEV; a wrong doorbell or a VM with no vITS: EINVAL. */
+    u32 dropped = vm[1].arch.its.dropped;
+    TEST_ASSERT(vits_inject_msi(&vm[1], DOORBELL, 4, 8) == VITS_ENODEV);     /* unmapped event */
+    TEST_ASSERT(vits_inject_msi(&vm[1], DOORBELL, 32, 8) == VITS_ENODEV);    /* past its ITT */
+    TEST_ASSERT(vits_inject_msi(&vm[1], DOORBELL, 3, 9) == VITS_ENODEV);     /* unmapped device */
+    TEST_ASSERT(vits_inject_msi(&vm[1], DOORBELL, 3, 256) == VITS_ENODEV);   /* past Devbits */
+    TEST_ASSERT(vm[1].arch.its.dropped == dropped + 4 && injected == 1);
+    TEST_ASSERT(vits_inject_msi(&vm[1], DOORBELL + 4, 3, 8) == VITS_EINVAL);
+    TEST_ASSERT(vits_inject_msi(&vm[0], DOORBELL, 3, 8) == VITS_EINVAL);
+    /* A redistributor without EnableLPIs takes none. */
+    MAPC(1, 0, V);
+    MAPTI(8, 5, 8202, 1);
+    TEST_ASSERT(vits_inject_msi(&vm[1], DOORBELL, 5, 8) == VITS_ENODEV);
+    vm[1].arch.vgicr[0].ctlr = 1;
+    TEST_ASSERT(vits_inject_msi(&vm[1], DOORBELL, 5, 8) == 0 && inj_vcpu == 0);
+    /* The Collection table is guest memory: an entry rewritten there to a
+     * vCPU the VM does not have is dropped, never indexed. */
+    int before = injected;
+    for (u64 cpu = VCPUS_PER_VM; cpu < 64; cpu++) {
+        set(COLT + 8, V | cpu);
+        TEST_ASSERT(vits_inject_msi(&vm[1], DOORBELL, 5, 8) == VITS_ENODEV && injected == before);
+    }
+    set(COLT + 8, V | 0);
+
+    /* MAPI: the EventID is the LPI. */
+    MAPD(9, 14, ITT2, V);
+    MAPI(9, 8195, 0);
+    TEST_ASSERT(vits_inject_msi(&vm[1], DOORBELL, 8195, 9) == 0 && inj_intid == 8195);
+    MAPI(9, 100, 0);                                                 /* not an LPI */
+    TEST_ASSERT(errs() == 1);
+
+    /* DISCARD: the mapping and its pending state go. */
+    vm[1].arch.its.lpi_pend[1][0] = 1ULL << 8;                       /* 8200 pending */
+    DISCARD(8, 3);
+    TEST_ASSERT(mem(ITT + 3 * 8) == 0 && vm[1].arch.its.lpi_pend[1][0] == 0);
+    TEST_ASSERT(vits_inject_msi(&vm[1], DOORBELL, 3, 8) == VITS_ENODEV);
+    DISCARD(8, 3);                                                   /* nothing there */
+    TEST_ASSERT(errs() == 2);
+    /* MAPD V=0 unmaps the whole device; MAPC V=0 the collection. */
+    MAPD(9, 14, 0, 0);
+    TEST_ASSERT(vits_inject_msi(&vm[1], DOORBELL, 8195, 9) == VITS_ENODEV);
+    MAPC(1, 0, 0);
+    TEST_ASSERT(vits_inject_msi(&vm[1], DOORBELL, 5, 8) == VITS_ENODEV);
+
+    /* Unsupported (MOVI, INT, CLEAR) and malformed commands are skipped,
+     * counted, and the queue goes on. */
+    u32 e0 = errs();
+    cmd(0x01, 0, 0);
+    cmd(0x03, 0, 0);
+    cmd(0x04, 0, 0);
+    MAPC(2, 2, V);                                                   /* no vCPU 2 */
+    MAPD(8, 17, ITT, V);                                             /* > 16 EventID bits */
+    MAPTI(8, 6, 16384, 0);                                           /* past the LPIs */
+    MAPTI(8, 6, 8191, 0);                                            /* below them */
+    SYNC(5);
+    TEST_ASSERT(errs() == e0 + 8 && rd(0x90) == q);
+    SYNC(1);
+    TEST_ASSERT(errs() == e0 + 8);
+
+    /* ---- R3: hostile table addresses never leave the VM's RAM. ---- */
+    TEST_ASSERT(bad_maps == 0);
+    int m0 = maps;
+    /* ITT outside the RAM window, in the window but not mapped, and mapped
+     * to a page that is not the Service VM's: each refused before any map. */
+    e0 = errs();
+    MAPD(10, 5, 0x80000000ULL, V);                                   /* the DTE itself is fine */
+    MAPTI(10, 0, 8200, 0);
+    MAPD(10, 5, RAM + MAPPED + 0x1000, V);
+    MAPTI(10, 0, 8200, 0);
+    MAPD(10, 5, FOREIGN, V);
+    MAPTI(10, 0, 8200, 0);
+    TEST_ASSERT(errs() == e0 + 3 && bad_maps == 0);
+    TEST_ASSERT(vits_inject_msi(&vm[1], DOORBELL, 0, 10) == VITS_ENODEV && bad_maps == 0);
+    /* Device and Collection tables moved outside RAM, to a BAR the DM
+     * backs (mapped by Stage-2, outside the RAM window) and past it. */
+    wr32(0x0, 0);
+    wr(0x100, V | 0x10000000ULL);
+    wr(0x108, V | (RAM + RAM_SZ - 0x1000) | 1);                      /* 2 pages: 2nd past RAM */
+    wr32(0x0, 1);
+    e0 = errs();
+    MAPD(8, 5, ITT, V);
+    MAPC(600, 0, V);                                                 /* in page 2: outside */
+    MAPC(1100, 0, V);                                                /* past Size */
+    TEST_ASSERT(errs() == e0 + 3 && bad_maps == 0);
+    /* Past the table's Size, though inside mapped RAM: refused as well. */
+    wr32(0x0, 0);
+    wr(0x108, V | COLT);                                             /* Size 0: 512 entries */
+    wr32(0x0, 1);
+    e0 = errs();
+    MAPC(600, 0, V);
+    TEST_ASSERT(errs() == e0 + 1 && bad_maps == 0);
+    /* PROPBASER outside: everything reads as disabled. */
+    vits_set_propbaser(&vm[1], 0x7FFFF000ULL | 13);
+    vits_lpis_enabled(&vm[1]);
+    TEST_ASSERT(!vits_lpi_enabled(&vm[1], 8200) && bad_maps == 0);
+    /* PROPBASER IDbits smaller than the LPI: disabled without a read. */
+    vits_set_propbaser(&vm[1], PROP | 12);                           /* 13 bits: < 8192 */
+    vits_lpis_enabled(&vm[1]);
+    TEST_ASSERT(!vits_lpi_enabled(&vm[1], 8201));
+    /* The command queue itself outside RAM; CWRITER past its end. */
+    wr32(0x0, 0);
+    wr(0x80, V | 0x20000000ULL);
+    wr(0x88, 0);                                                     /* as Linux, before enabling */
+    TEST_ASSERT(rd(0x90) == 0);
+    wr32(0x0, 1);
+    e0 = errs();
+    q = 0;
+    wr(0x88, 64);
+    TEST_ASSERT(errs() == e0 + 2 && rd(0x90) == 64 && bad_maps == 0);
+    wr(0x88, 0x2000);                                                /* one page: 0x1000 */
+    TEST_ASSERT(errs() == e0 + 3 && bad_maps == 0);
+    TEST_ASSERT(maps > m0);                                          /* the RAM ones still ran */
+
+    /* GITS_TRANSLATER: a CPU write has no DeviceID; ignored. */
+    injected = 0;
+    wr32(GITS_TRANSLATER, 3);
+    TEST_ASSERT(injected == 0);
+
+    printf("vits %s (%d assertions)\n", tests_failed ? "FAIL" : "PASS", tests_run);
+    return tests_failed != 0;
+}
