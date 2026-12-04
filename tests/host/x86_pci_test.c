@@ -140,10 +140,44 @@ static void test_pt_check(void)
     TEST_ASSERT(check(1) == PCI_PT_ELATE);
 }
 
+/* HSM-009: a run-time assignment takes the same BAR checks, and refuses
+ * an unknown function, the hypervisor's own (host / ISA bridge, IOMMU) and
+ * one any static table names -- the target's own included. */
+static void test_dyn_check(void)
+{
+    struct pci_pdev d[4] = { devs[0], devs[1],
+                             { .bdf = PCI_BDF(0, 1, 0), .cls = 0x0806 },    /* AMD-Vi */
+                             { .bdf = PCI_BDF(0, 31, 0), .cls = 0x0601 } }; /* LPC */
+
+    reset();
+    TEST_ASSERT(pci_pt_dyn_check(cfg, 2, 1, d, 4, EDU) == 0);
+    TEST_ASSERT(pci_pt_dyn_check(cfg, 2, 1, d, 4, PCI_BDF(0, 9, 0)) == PCI_PT_ENODEV);
+    TEST_ASSERT(pci_pt_dyn_check(cfg, 2, 1, d, 4, PCI_BDF(0, 1, 0)) == PCI_PT_EHYP);
+    TEST_ASSERT(pci_pt_dyn_check(cfg, 2, 1, d, 4, PCI_BDF(0, 31, 0)) == PCI_PT_EHYP);
+    d[0].cls = 0x0600;                                  /* a host bridge */
+    TEST_ASSERT(pci_pt_dyn_check(cfg, 2, 1, d, 4, EDU) == PCI_PT_EHYP);
+    d[0].cls = 0x0C05;                                  /* SMBus: a device like any */
+    TEST_ASSERT(pci_pt_dyn_check(cfg, 2, 1, d, 4, EDU) == 0);
+    /* The static check refuses the hypervisor's too. */
+    cfg[1].arch.pt[0] = (struct x86_pt_dev){ PCI_BDF(0, 1, 0), 16, 0 };
+    TEST_ASSERT(pci_pt_check(cfg, 2, 1, d, 4) == PCI_PT_EHYP);
+    reset();
+    cfg[0].arch.pt[0] = (struct x86_pt_dev){ EDU, 16, 0 };
+    TEST_ASSERT(pci_pt_dyn_check(cfg, 2, 1, d, 4, EDU) == PCI_PT_ETAKEN);
+    TEST_ASSERT(pci_pt_dyn_check(cfg, 2, 0, d, 4, EDU) == PCI_PT_ETAKEN);   /* its own too */
+    TEST_ASSERT(pci_pt_dyn_check(cfg, 2, 1, d, 4, NIC) == 0);
+    cfg[1].mem_base = 0xFEB00000U;                      /* NIC's BAR over its RAM */
+    TEST_ASSERT(pci_pt_dyn_check(cfg, 2, 1, d, 4, NIC) == PCI_PT_EOVERLAP);
+    reset();
+    cfg[1].load_order = VM_LOAD_POST_LAUNCHED;          /* no RAM of its own */
+    TEST_ASSERT(pci_pt_dyn_check(cfg, 2, 1, d, 4, EDU) == PCI_PT_ELATE);
+}
+
 int main(void)
 {
     test_bar_size();
     test_pt_check();
+    test_dyn_check();
     printf("x86_pci %s (%d assertions)\n", tests_failed ? "FAIL" : "PASS", tests_run);
     return tests_failed != 0;
 }
