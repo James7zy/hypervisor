@@ -434,7 +434,7 @@ classDiagram
     }
     class vuart {
         spinlock lock
-        u8 rx_buf[256]
+        u8 rx_buf[4096]
         u32 imsc
         u32 ris
     }
