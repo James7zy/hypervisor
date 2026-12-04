@@ -68,6 +68,23 @@
 >
 > 见 [spec](../../superpowers/specs/2026-12-04-hsm003-vcpu-affinity-design.md)。
 >
+> **DM-016b 修订（2026-12-04，H-284）**：ivshmem 的 BAR2 不再陷入，而是把 Service VM 的共享内存页直接映射进 VM2（ABI 1.9）。
+> - hypervisor：post-launched VM 的 MAP 目标可以落在 RAM 窗口或 DM 声明的 PCI MMIO 窗口里（`HC_VM_SET_MMIO_WINDOW`，只在 CREATED 时，
+>   存在 `launch_cfg`，create 时清掉；ADR-0038 修订）。来源检查不变。
+> - HSM：每个 VM 至多 4 段 `SET_MEMSEG`，不许重叠；`UNSET_MEMSEG`（ioctl 29）先 UNMAP，成功后才解除固定；`VM_SET_MMIO_WINDOW`（ioctl 30）。
+> - DM：`launch_create` 在 RAM 之后调用 `pci_vm_created`，声明总线窗口并经新的可选回调 `vdev_vm_created` 通知设备；ivshmem 此时映射 BAR2。
+>   运行中 guest 关解码或挪 BAR2 时，`vdev_baraddr` 里暂停到静默 → 解除旧映射 → 映射新地址 → 恢复。`vm_pause_quiesced` 从 `launch.c`
+>   移到 `vmmapi.c`。停止统计改为 `ivshmem maps / unmaps / trapped`。
+>
+> ```mermaid
+> flowchart LR
+>     DM["DM ivshmem<br/>vdev_baraddr / vdev_vm_created"] -->|"SET / UNSET_MEMSEG<br/>VM_SET_MMIO_WINDOW"| HSM["HSM<br/>memseg[vm][4]"]
+>     HSM -->|"MEM_REGION MAP/UNMAP<br/>HC_VM_SET_MMIO_WINDOW"| HV["hypervisor<br/>RAM 窗口 或 PCI 窗口"]
+>     HV --> S2["VM2 Stage-2 / NPT<br/>BAR2 → /dev/shm 页"]
+> ```
+>
+> 见 [spec](../../superpowers/specs/2026-12-04-dm016b-ivshmem-share-design.md)。
+>
 > **HSM-011 修订（2026-12-03）**：Service VM 能收集 hypervisor 的 trace / log 了。`hsm.ko` 改成两个源文件（`hsm.c` 改名 `hsm_main.c`，
 > 新增 `hsm_trace.c`）：加载时按 pCPU 探测（到 EINVAL 为止），每 pCPU 各分配一个 128 KB 的 trace 和 log 缓冲区（`alloc_pages_exact`，丢弃模式），
 > 用 `HC_SETUP_SBUF` 登记，并建 mmap 专用、单读者的 `/dev/acrn_trace_<n>`、`/dev/acrn_hvlog_<n>`；卸载时先注销再释放，关机 / 重启时注销。
@@ -626,7 +643,7 @@ flowchart LR
 
 | 层 | 文件 | 职责 |
 |---|---|---|
-| vmmapi | `devicemodel/core/vmmapi.c` | HSM ioctl 的唯一调用处（ABI major 检查、ATTACH/WAIT/COMPLETE/STOP、`vm_set_gsi_irq`、`paddr_guest2host`；ADR-0038 起 `vm_create / vm_run / vm_pause / vm_destroy / vm_query` 与 `SET_MEMSEG`（`'H'` 22）） |
+| vmmapi | `devicemodel/core/vmmapi.c` | HSM ioctl 的唯一调用处（ABI major 检查、ATTACH/WAIT/COMPLETE/STOP、`vm_set_gsi_irq`、`paddr_guest2host`；ADR-0038 起 `vm_create / vm_run / vm_pause / vm_destroy / vm_query` 与 `SET_MEMSEG`（`'H'` 22）；H-284 起 `vm_pause_quiesced / vm_resume`、`vm_map_memseg_vma / vm_unmap_memseg`（`'H'` 22/29）与 `vm_set_mmio_window`（`'H'` 30）） |
 | 拉起测试 | `devicemodel/arch/arm64/launch.c` | `--launch-test`：创建 post-launched 的 VM2、给它 128 MB、写最小 guest 与设备树、启动、在自己缓冲区里等魔数并核对 guest 在 `x0` 读到的是 DM 的 DTB、销毁（ADR-0038、ADR-0039） |
 | 启动 Linux | `devicemodel/core/launch.c` `launch_boot`，装载在 `arch/arm64/launch.c` | `--kernel/--ramdisk/--bootargs [--vcon]`：校验 arm64 Image 头、Image → `0x4000_0000`、initrd → `0x4400_0000`、设备树带 bootargs、initrd 范围与每个已分配槽的 `virtio_mmio` 节点，启动 VM2；有设备时紧挨启动前附着为 io_req 消费者、`dm_run` 服务；信号后先撤消费者再暂停静默并销毁（DM-002/ARM、DM-005/ARM） |
 | 生命周期循环 | `devicemodel/core/launch.c`、`dm.c` | create 后登记 eventfd（HSM `SETUP_VM_EVENT_FD`）；`dm_run` / `dm_wait_event` 用 `ppoll` 同时等 HSM fd 与 eventfd，SIGTERM / SIGINT 只在 `ppoll` 里放开；guest 重启 → 撤消费者、暂停静默、`VM_RESET`、设备复位、重新装载、再启动；guest 关机 → 销毁、退出码 0（DM-003，ADR-0040） |
