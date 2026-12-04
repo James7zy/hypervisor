@@ -19,9 +19,9 @@ IPI_RUNS, IPI_MIN, IPI_SECS = 50, 45, 10
 PCPUS = 6                   # board.mk: one trace and one log buffer each (HSM-011)
 SHM = "/dev/shm/hyper-shm"  # DM-016: the Service VM side of VM2's ivshmem
 IVSHMEM = "/sys/bus/pci/devices/0000:00:04.0"   # after the three virtio-pci slots
-# The x86 probes (trace.h): SVM's exit dispatch and the common hypercall
-# entry; a physical interrupt shows as the exit SVM_EXIT_INTR (0x60).
-TRACE_EVENTS = {0x10, 0x10012}
+# The x86 probes (trace.h): SVM's exit dispatch, the physical interrupt
+# dispatch (x86_irq, as arm64's) and the common hypercall entry.
+TRACE_EVENTS = {0x10, 0x10001, 0x10012}
 SVM_EXIT_INTR, SVM_EXIT_NPF = 0x60, 0x400
 
 
@@ -330,7 +330,7 @@ def run(log):
         # 2 s, one reader each, while VM1 and VM2 sit at their shells. The
         # first and last 64 records of each file go through the formatting
         # script's parser (known events, the file's pCPU, timestamps never
-        # going back); the whole file's distinct (event, e) pairs hold both
+        # going back); the whole file's distinct (event, e) pairs hold all three
         # x86 events, the physical-interrupt exit among the exit codes.
         tr = cmd(q, "busybox mkdir -p /tmp/trace && hyper-trace 2 /tmp/trace /dev/acrn_trace_* 2>&1", 60)
         took = sorted(re.findall(r"^hyper-trace: acrn_trace_(\d+): (\d+) entries, found full \d+ times$",
