@@ -299,6 +299,55 @@ initramfs 起两个真实 VM，验证 2×2-on-2 共享拓扑下 vtimer、跨 VM 
    > 两边的 busybox 已有 `i2cget`、`i2cset`、`i2ctransfer`。压缩后约 8.2 MB。i2c-stub 不能当后备：它只有 SMBus，没有 `master_xfer`。
    > 之后在模块树里编模块的票以 `../linux-6.12.103-i2c` 为 `make -C` 的树（`.config` 是当前 guest 配置，`drivers/i2c/Makefile` 有上面那行）。
 
+   > **2026-12-04 修订（H-196）**：DM 加了 virtio-gpio（`hyper-dm` 变了）。内核配置加 `CONFIG_GPIOLIB=y`、`CONFIG_GPIO_CDEV=y`、
+   > `CONFIG_GPIO_VIRTIO=m`、`CONFIG_GPIO_MOCKUP=m`、`CONFIG_DEBUG_FS=y`（gpio-mockup 的拉高 / 拉低在 debugfs），其余是 `olddefconfig`
+   > 的连带项。`GPIOLIB` 是 bool，**Image 变了，两行 sha256 都更新**。这次顺带把 `-rng`、`-input`、`-i2c` 三棵私有模块树合成一棵：
+   > 两层 initramfs 里**每个** `.ko` 和 `/vm2/Image` 都从同一个 `O=` 目录换新，H-195 对 `drivers/i2c/Makefile` 的那行补丁撤掉
+   > （Image 重建后 `i2c-boardinfo.o` 照 kbuild 原意进 vmlinux）。共享源目录有树内构建，不能直接 `O=`；从它的 git HEAD 导出一份
+   > 干净源码，树外构建，`nice -n 19`、`-j4`。干净副本没有 `.git`，`setlocalversion` 不再加 `+`，所以显式 `LOCALVERSION=+`，release
+   > 仍是 `6.12.103-hv+`。以装好的 `/tmp/initramfs.cpio.gz`（H-195 之后的 `773c25f7…`）为底，`hsm.ko`、`/hsm_test`、`/hyper-dm` 取
+   > develop `88dc63d`（含 H-286 的 `hsm_eventfd.c` / `hsm_uapi.h` / `hsm_test.c` 改动）之上的本分支：
+   >
+   > ```sh
+   > B=../linux-build-gpio S=$B/src O=$B/out G=$B/ir
+   > mkdir -p $S $O && git -C ../linux-6.12.103 archive HEAD | tar -x -C $S
+   > cp guest/linux-6.12-qemu_virt.config $O/.config        # 本票的配置
+   > KM="make -C $S O=$O ARCH=arm64 CROSS_COMPILE=aarch64-none-linux-gnu- LOCALVERSION=+"
+   > $KM olddefconfig                                        # 与 guest 配置逐字相同
+   > nice -n 19 $KM -j4 Image modules
+   > cat $O/include/config/kernel.release                    # 6.12.103-hv+
+   > grep -c __i2c_board_list $O/System.map                  # 2：boardinfo 在 vmlinux 里
+   > mkdir -p $B/m/hsm $B/m/peek $B/m/regchip
+   > cp guest/hsm/hsm_main.c guest/hsm/hsm_trace.c guest/hsm/hsm_eventfd.c guest/hsm/hsm_ioeventfd.h \
+   >     guest/hsm/hsm_hc.h guest/hsm/hsm_uapi.h guest/hsm/Makefile $B/m/hsm/
+   > cp guest/mmio_peek/mmio_peek.c guest/mmio_peek/Makefile $B/m/peek/
+   > cp guest/i2c_regchip/i2c_regchip.c guest/i2c_regchip/Makefile $B/m/regchip/
+   > for m in hsm peek regchip; do $KM M=$B/m/$m modules; done
+   > rm -rf $G && mkdir -p $G/ir $G/ir2
+   > (cd $G/ir && zcat /tmp/initramfs.cpio.gz | cpio -id --quiet)
+   > (cd $G/ir2 && zcat ../ir/vm2/initrd.cpio.gz | cpio -id --quiet)
+   > # 两层里每个 .ko 换成新的：hsm / mmio_peek / i2c_regchip 取 $B/m 下的，其余按文件名在 $O 下找（名字唯一）
+   > for k in $G/ir/*.ko $G/ir2/*.ko; do n=$(basename $k); case $n in
+   >     hsm.ko) cp $B/m/hsm/$n $k;; mmio_peek.ko) cp $B/m/peek/$n $k;; i2c_regchip.ko) cp $B/m/regchip/$n $k;;
+   >     *) cp $(find $O -name $n | head -1) $k;; esac; done
+   > aarch64-none-linux-gnu-gcc -static -O2 -s -Iguest/hsm -o $G/ir/hsm_test guest/hsm/hsm_test.c   # H-286 改了它
+   > aarch64-none-linux-gnu-gcc -static -O2 -s -Wall -Wextra -Werror -o $B/vgpio guest/vgpio/vgpio.c
+   > cp $O/drivers/gpio/gpio-mockup.ko $G/ir/
+   > cp $O/drivers/gpio/gpio-virtio.ko $B/vgpio $G/ir2/
+   > for k in $G/ir/*.ko $G/ir2/*.ko; do modinfo -F vermagic $k; done | sort | uniq -c   # 30 × 6.12.103-hv+ SMP mod_unload aarch64
+   > cp $O/arch/arm64/boot/Image $G/ir/vm2/Image
+   > (cd $G/ir2 && find . | sort | cpio -o -H newc --quiet | gzip -9n) > $G/ir/vm2/initrd.cpio.gz
+   > make dm && cp build/dm/hyper-dm $G/ir/hyper-dm
+   > (cd $G/ir && find . | sort | cpio -o -H newc --quiet | gzip -9n) > $B/initramfs.cpio.gz
+   > sed -i "1s/^[0-9a-f]*/$(sha256sum $O/arch/arm64/boot/Image | cut -d' ' -f1)/;2s/^[0-9a-f]*/$(sha256sum $B/initramfs.cpio.gz | cut -d' ' -f1)/" \
+   >     tests/linux-gate.sha256
+   > make test-linux LINUX_IMAGE=$O/arch/arm64/boot/Image LINUX_INITRD=$B/initramfs.cpio.gz
+   > ```
+   >
+   > 合入后把 `$O/arch/arm64/boot/Image` 拷到钉住的 `../linux-6.12.103/arch/arm64/boot/Image`、`$B/initramfs.cpio.gz` 拷到
+   > `/tmp/initramfs.cpio.gz`，再 `sha256sum -c`。共享源目录的树内构建（`.config`、对象）不动，它不再是模块的来源。
+   > **从此编模块的票都用 `$KM M=…`**（`../linux-build-gpio`），`-rng`、`-input`、`-i2c` 三棵私有树作废。压缩后约 8.5 MB。
+
 3. guest DTB + hypervisor ELF：
 
    ```sh
