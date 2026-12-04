@@ -136,6 +136,18 @@ int vm_set_gsi_irq(struct vmctx *ctx, uint32_t gsi, uint32_t op)
     return hsm_ioctl(ctx, HV_HSM_IOCTL_SET_IRQLINE, &l);
 }
 
+int vm_ioeventfd(struct vmctx *ctx, struct hv_hsm_ioeventfd *args)
+{
+    args->vmid = ctx->vmid;
+    return hsm_ioctl(ctx, HV_HSM_IOCTL_IOEVENTFD, args);
+}
+
+int vm_irqfd(struct vmctx *ctx, struct hv_hsm_irqfd *args)
+{
+    args->vmid = ctx->vmid;
+    return hsm_ioctl(ctx, HV_HSM_IOCTL_IRQFD, args);
+}
+
 void *paddr_guest2host(struct vmctx *ctx, uint64_t gpa, size_t len)
 {
     uint64_t off;

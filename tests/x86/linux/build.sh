@@ -42,7 +42,7 @@ cp "$k/arch/x86/boot/bzImage" "$OUT/bzImage"
 rm -rf "$OUT/hcver" && cp -r "$here/hcver" "$OUT/hcver"
 make -C "$OUT/linux-src" O="$k" ARCH=x86_64 M="$OUT/hcver" modules
 h="$here/../../../guest/hsm"
-rm -rf "$OUT/hsm" && mkdir "$OUT/hsm" && cp "$h/hsm_main.c" "$h/hsm_trace.c" "$h/hsm_hc.h" "$h/hsm_uapi.h" "$h/Makefile" "$OUT/hsm/"
+rm -rf "$OUT/hsm" && mkdir "$OUT/hsm" && cp "$h/hsm_main.c" "$h/hsm_trace.c" "$h/hsm_eventfd.c" "$h/hsm_ioeventfd.h" "$h/hsm_hc.h" "$h/hsm_uapi.h" "$h/Makefile" "$OUT/hsm/"
 make -C "$OUT/linux-src" O="$k" ARCH=x86_64 M="$OUT/hsm" modules
 
 b="$OUT/busybox-src"                # the committed tree: the checkout may be configured or CRLF

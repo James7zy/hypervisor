@@ -12,9 +12,10 @@
  * newer minor's ioctls are not in this module (ADR-0035).
  */
 #define HV_HSM_ABI_MAJOR         1U
-#define HV_HSM_ABI_MINOR         5U   /* 1.1: VM_RAM + mmap (ADR-0036); 1.2: VM lifecycle (ADR-0037);
+#define HV_HSM_ABI_MINOR         6U   /* 1.1: VM_RAM + mmap (ADR-0036); 1.2: VM lifecycle (ADR-0037);
                                          1.3: port I/O io_reqs, io_req type (DM-012/AMD);
-                                         1.4: nothing for userspace; 1.5: trace/log devices */
+                                         1.4: nothing for userspace; 1.5: trace/log devices;
+                                         1.6: IOEVENTFD / IRQFD ioctls (HSM-010) */
 #define HV_HSM_HC(nr)            (nr)
 #define HV_HSM_HC_VERSION        HV_HSM_HC(0x0000U)
 #define HV_HSM_HC_VM_QUERY       HV_HSM_HC(0x0100U)
@@ -53,5 +54,17 @@ s64 hsm_hvc5(u64 id, u64 a1, u64 a2, u64 a3, u64 a4, u64 a5, u64 *ret);
 int hsm_errno(s64 rc);
 void hsm_trace_init(void);
 void hsm_trace_exit(void);
+
+/* hsm_eventfd.c (HSM-010): the two ioctls; whether a request is an
+ * ioeventfd's (true: signalled, the caller completes it); and dropping the
+ * registrations `file` made (NULL: anyone's) for VM `vmid` (< 0: all). */
+struct file;
+struct hv_hsm_ioeventfd;
+struct hv_hsm_irqfd;
+long hsm_ioeventfd_config(const struct hv_hsm_ioeventfd *a, struct file *file);
+long hsm_irqfd_config(const struct hv_hsm_irqfd *a, struct file *file);
+bool hsm_ioeventfd_io(unsigned int vmid, u32 type, u32 dir, u64 addr, u64 size,
+                      u64 value);
+void hsm_fds_release(const struct file *file, int vmid);
 
 #endif /* HV_HSM_HC_H */

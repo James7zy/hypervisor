@@ -266,6 +266,89 @@ static int evfd_cmd(int fd, const char *vm)
     return 0;
 }
 
+/* HSM-010: ioeventfd / irqfd refusals, printed as the errno each step got.
+ * VM 3 does not exist, so nothing fires; the HSM keeps no VM object. A
+ * second open of the device stands in for another DM. Exits with seven
+ * ioeventfds and one irqfd registered: closing the file must drop them. */
+static int iofd_cmd(int fd, const char *vm)
+{
+    int efd = eventfd(0, EFD_NONBLOCK), efd2 = eventfd(0, EFD_NONBLOCK);
+    int fd2 = open(HSM_DEV, O_RDONLY);
+    struct hv_hsm_ioeventfd a = { .vmid = 8, .fd = efd, .len = 4, .addr = 0x0b000050,
+                                  .flags = HV_HSM_IOEVENTFD_FLAG_DATAMATCH };
+    struct hv_hsm_irqfd q = { .vmid = 8, .fd = efd2, .virq = 100 };
+    int r[22], fill = 0;
+
+    if (efd < 0 || efd2 < 0 || fd2 < 0)
+        return -1;
+#define IOFD(f) (ioctl(f, HV_HSM_IOCTL_IOEVENTFD, &a) < 0 ? -errno : 0)
+#define IRQFD(f) (ioctl(f, HV_HSM_IOCTL_IRQFD, &q) < 0 ? -errno : 0)
+    r[0] = IOFD(fd);                            /* vmid out of range */
+    a.vmid = 3;
+    a.len = 3;
+    r[1] = IOFD(fd);                            /* length 3 */
+    a.len = 4;
+    a.addr += 2;
+    r[2] = IOFD(fd);                            /* not aligned */
+    a.addr -= 2;
+    a.data = 1ULL << 32;
+    r[3] = IOFD(fd);                            /* data wider than 4 bytes */
+    a.data = 0;
+    a.flags |= 0x1U;
+    r[4] = IOFD(fd);                            /* ACRN's port I/O flag */
+    a.flags = HV_HSM_IOEVENTFD_FLAG_DATAMATCH;
+    a.fd = fd;
+    r[5] = IOFD(fd);                            /* not an eventfd */
+    a.fd = efd;
+    r[6] = IOFD(fd);                            /* registered: data 0 */
+    r[7] = IOFD(fd2);                           /* the same, from another file */
+    a.flags = 0;
+    r[8] = IOFD(fd);                            /* any data at that address */
+    a.flags = HV_HSM_IOEVENTFD_FLAG_DATAMATCH;
+    for (a.data = 1; a.data < 8; a.data++)      /* data 1..7: eight in all */
+        fill += IOFD(fd) == 0;
+    r[9] = IOFD(fd);                            /* a ninth */
+    a.data = 0;
+    a.flags |= HV_HSM_IOEVENTFD_FLAG_DEASSIGN;
+    r[10] = IOFD(fd2);                          /* another file's */
+    a.fd = efd2;
+    r[11] = IOFD(fd);                           /* another eventfd's */
+    a.fd = efd;
+    a.len = 2;
+    r[12] = IOFD(fd);                           /* another length */
+    a.len = 4;
+    r[13] = IOFD(fd);                           /* its own: dropped */
+    r[14] = IOFD(fd);                           /* again */
+    r[15] = IRQFD(fd);                          /* vmid out of range */
+    q.vmid = 3;
+    q.fd = -1;
+    r[16] = IRQFD(fd);                          /* no such fd */
+    q.fd = efd2;
+    q.flags = 2;
+    r[17] = IRQFD(fd);                          /* unknown flag */
+    q.flags = 0;
+    r[18] = IRQFD(fd);                          /* registered */
+    r[19] = IRQFD(fd2);                         /* that eventfd again */
+    q.flags = HV_HSM_IRQFD_FLAG_DEASSIGN;
+    r[20] = IRQFD(fd);                          /* dropped */
+    r[21] = IRQFD(fd);                          /* again */
+    q.flags = 0;
+    if (IRQFD(fd) != 0)                         /* left for the close */
+        return -1;
+#undef IOFD
+#undef IRQFD
+    printf("HSM: vm%s ioeventfd range %d len %d align %d wide %d pio %d notfd %d set %d "
+           "dup %d any %d fill %d full %d other %d otherfd %d otherlen %d drop %d again %d\n",
+           vm, r[0], r[1], r[2], r[3], r[4], r[5], r[6], r[7], r[8], fill, r[9], r[10],
+           r[11], r[12], r[13], r[14]);
+    printf("HSM: vm%s irqfd range %d badfd %d flags %d set %d dup %d drop %d again %d\n",
+           vm, r[15], r[16], r[17], r[18], r[19], r[20], r[21]);
+    close(fd2);
+    close(efd2);
+    close(efd);
+    return 0;
+}
+
 static int ptdev_cmd(int fd)
 {
     struct hv_hsm_ptdev_intr p = { .vmid = 1, .phys = 100, .virq = 46,
@@ -466,6 +549,13 @@ int main(int argc, char **argv)
 
     if (argc > 2 && !strcmp(argv[2], "evfd")) {
         int rc = evfd_cmd(fd, vm);
+
+        close(fd);
+        return rc < 0 ? fail(vm, argv[2]) : 0;
+    }
+
+    if (argc > 2 && !strcmp(argv[2], "iofd")) {
+        int rc = iofd_cmd(fd, vm);
 
         close(fd);
         return rc < 0 ? fail(vm, argv[2]) : 0;

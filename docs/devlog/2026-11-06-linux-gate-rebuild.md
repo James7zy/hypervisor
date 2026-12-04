@@ -216,6 +216,27 @@ initramfs 起两个真实 VM，验证 2×2-on-2 共享拓扑下 vtimer、跨 VM 
    > 解包没有 `-m`，文件时间是解包时刻，所以每次重建的 sha256 都不同，以第 2 行为准。Service VM 的 `/dev/shm` 由 gate 自己挂 tmpfs
    > （`init` 不挂），镜像里不需要。
 
+   > **2026-12-03 修订（H-190）**：HSM 加了 ioeventfd / irqfd（新源文件 `hsm_eventfd.c`、头 `hsm_ioeventfd.h`），`/hsm_test` 加了 `iofd`，
+   > DM 的 virtio-rnd 改走 eventfd（`hyper-dm` 变了）。内核与 VM2 的 initrd 都不变，**只更新第 2 行 sha256**。以装好的
+   > `/tmp/initramfs.cpio.gz`（H-171 之后的 `5ab68917…`）为底，换三个文件：
+   >
+   > ```sh
+   > K=../linux-6.12.103-rng G=build/gate && rm -rf $G/hsm $G/work && mkdir -p $G/hsm $G/work/ir
+   > cp guest/hsm/hsm_main.c guest/hsm/hsm_trace.c guest/hsm/hsm_eventfd.c guest/hsm/hsm_ioeventfd.h \
+   >     guest/hsm/hsm_hc.h guest/hsm/hsm_uapi.h guest/hsm/Makefile $G/hsm/
+   > make -C $K ARCH=arm64 CROSS_COMPILE=aarch64-none-linux-gnu- M=$PWD/$G/hsm modules
+   > make dm
+   > (cd $G/work/ir && zcat /tmp/initramfs.cpio.gz | cpio -id --quiet)
+   > cp $G/hsm/hsm.ko $G/work/ir/hsm.ko && cp build/dm/hyper-dm $G/work/ir/hyper-dm
+   > aarch64-none-linux-gnu-gcc -static -O2 -s -Iguest/hsm -o $G/work/ir/hsm_test guest/hsm/hsm_test.c
+   > (cd $G/work/ir && find . | sort | cpio -o -H newc --quiet | gzip -9n) > $G/initramfs.cpio.gz
+   > sed -i "2s/^[0-9a-f]*/$(sha256sum $G/initramfs.cpio.gz | cut -d' ' -f1)/" tests/linux-gate.sha256
+   > make test-linux LINUX_INITRD=$PWD/$G/initramfs.cpio.gz
+   > ```
+   >
+   > 模块的源文件从此是三个加一个头：以后的配方拷 `hsm_eventfd.c` 和 `hsm_ioeventfd.h`（`tests/x86/linux/build.sh` 已改）。
+   > 版本期望是 1.6（hypervisor 与 HSM 一起升，ADR-0035 的 H-190 修订）。
+
 3. guest DTB + hypervisor ELF：
 
    ```sh
