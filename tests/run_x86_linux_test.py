@@ -320,8 +320,9 @@ def run(log):
         # The focused VM's printk is unprefixed and can land mid-line in a
         # command's output: keep it off VM2's console (dmesg still has it).
         cmd(q, "busybox dmesg -n 1")
+        # wait: reap children before the end marker (run_linux_xvm_test.py).
         hvc = cmd(q, "{ busybox stty raw -echo; (busybox sleep 1; echo hvc-echo-ok > /dev/hvc0) & "
-                     "busybox timeout 10 busybox head -n1; } < /dev/hvc0").strip()
+                     "busybox timeout 10 busybox head -n1; wait $!; } < /dev/hvc0").strip()
         assert hvc == "hvc-echo-ok", hvc
         disk = cmd(q, "busybox head -c 8 /dev/vda; echo; printf WRITEOK | "
                       "busybox dd of=/dev/vda bs=512 seek=1 conv=fsync 2>/dev/null; echo rc=$?")
@@ -643,8 +644,9 @@ def run(log):
         cl = cmd(q, "cat /proc/cmdline").split()
         assert "hv.vm=2" in cl and "pci=off" in cl, cl
         assert cmd(q, "busybox ls /sys/bus/pci/devices 2>/dev/null | busybox wc -l").strip() == "0"
-        # No quantum: a spin on each vCPU keeps its timer exits going.
-        cmd(q, "for c in 1 2; do (busybox taskset $c sh -c 'while :; do :; done' &); done")
+        # No quantum: a spin on each vCPU keeps its timer exits going. Jobs,
+        # not orphans: the pkill below waits for them.
+        cmd(q, "for c in 1 2; do busybox taskset $c sh -c 'while :; do :; done' & done")
         q.focus(0)
         # HSM-003/AMD: every pick on pCPUs 4-5 since before VM2 existed was
         # VM2's own vCPU of that pCPU, none after a preemption; then fixed.
@@ -699,7 +701,7 @@ def run(log):
         assert all(b > a for a, b in zip(t1, t2)), (t1, t2)
         # Its own power-off stops it; nobody manages it now, so the Service
         # VM pauses and destroys it.
-        cmd(q, "busybox pkill -f 'while :; do :; done'")
+        cmd(q, "busybox pkill -f 'while :; do :; done'; wait")
         q.send("busybox poweroff -f\n")
         q.wait(r"\[hv\] SVM: VM2 power-off \(S5\) - stopping all vCPUs\n", 30)
         q.focus(0)

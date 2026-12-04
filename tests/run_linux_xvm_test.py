@@ -426,9 +426,12 @@ def run(log):
         # One fd stays open on hvc0 for the whole exchange: the hvc tty
         # resets its termios on last close (TTY_DRIVER_RESET_TERMIOS), and
         # with tty echo left on the DM's echo port would loop forever.
+        # wait: the shell is PID 1 and takes SIGCHLD without SA_RESTART, so a
+        # child exiting during its end-marker printf loses that line (EINTR).
+        # Reap children first: docs/debug/2026-12-04-guest-shell-sigchld-eintr.md.
         hvc = q.command("insmod /virtio_console.ko && sleep 1 && "
                         "{ stty raw -echo; (sleep 1; echo hvc-echo-ok > /dev/hvc0) & "
-                        "timeout 10 head -n1; } < /dev/hvc0").strip()
+                        "timeout 10 head -n1; wait $!; } < /dev/hvc0").strip()
         assert hvc == "hvc-echo-ok", hvc
         q.focus(0)
         hdm = q.command("killall -TERM hyper-dm; sleep 2; cat /tmp/hdm.out")
@@ -565,8 +568,9 @@ def run(log):
         # parser: known TRACE_2L events of the file's pCPU, timestamps never
         # going back; together they hold exits, interrupts and hypercalls.
         # HSM-003: a spin on each vCPU keeps its guest tick, and so its
-        # timer exits, going through the window.
-        q.command("for c in 1 2; do (taskset $c sh -c 'while :; do :; done' &); done")
+        # timer exits, going through the window. The shell's own jobs, not
+        # orphans: the pkill below waits for them (see the hvc0 echo above).
+        q.command("for c in 1 2; do taskset $c sh -c 'while :; do :; done' & done")
         q.focus(0)
         tr = q.command("mkdir -p /tmp/trace && /hyper-trace 2 /tmp/trace /dev/acrn_trace_* 2>&1",
                        timeout=60)
@@ -607,7 +611,7 @@ def run(log):
         print("HSM-011: trace " + ", ".join(f"pCPU{c} {n}" for c, n in took) +
               " entries in 2 s; first/last 64 per pCPU well-formed, monotonic", flush=True)
         q.focus(2)
-        q.command("pkill -f 'while :; do :; done'")
+        q.command("pkill -f 'while :; do :; done'; wait")
         # DM-012/ARM: the DM's PCI bus 0 behind ECAM. VM2's stock
         # pci-host-generic enumerated it at boot -- the host bridge alone at
         # 00:00.0 -- and its config file reaches the DM through ECAM: raw IDs
@@ -747,7 +751,7 @@ def run(log):
                        "0x0029", "0x00000001"], vio
         hvc2 = q.command("insmod /virtio_console.ko && sleep 1 && "
                          "{ stty raw -echo; (sleep 1; echo hvc-echo-ok > /dev/hvc0) & "
-                         "timeout 10 head -n1; } < /dev/hvc0").strip()
+                         "timeout 10 head -n1; wait $!; } < /dev/hvc0").strip()
         assert hvc2 == "hvc-echo-ok", hvc2
         # /proc/interrupts shows the INTID (SPI 65 + 32), both CPUs' counts.
         irq2 = re.search(r"^\s*\d+:\s+(\d+)\s+(\d+)\s+GICv3\s+97\s+Edge\s+virtio0$",
@@ -919,7 +923,7 @@ def run(log):
         hvc3 = q.command("insmod /virtio.ko && insmod /virtio_ring.ko && insmod /virtio_mmio.ko && "
                          "insmod /virtio_console.ko && sleep 1 && "
                          "{ stty raw -echo; (sleep 1; echo hvc-echo-ok > /dev/hvc0) & "
-                         "timeout 10 head -n1; } < /dev/hvc0").strip()
+                         "timeout 10 head -n1; wait $!; } < /dev/hvc0").strip()
         assert hvc3 == "hvc-echo-ok", hvc3
         blk2 = q.command("echo 1 > /proc/sys/kernel/printk && "
                          "insmod /virtio_blk.ko && insmod /ext2.ko && mkdir -p /mnt && "
@@ -1053,7 +1057,7 @@ def run(log):
                        "memory@40000000", "pl011@9000000", "psci", "timer"], dt3
         # No quantum, and an idle vCPU's WFI does not trap: a spin on each
         # vCPU keeps its guest tick, and so its timer exits, going.
-        q.command("for c in 1 2; do (taskset $c sh -c 'while :; do :; done' &); done")
+        q.command("for c in 1 2; do taskset $c sh -c 'while :; do :; done' & done")
         q.focus(0)
         # HSM-003: every pick-and-enter on pCPUs 2-3 since before VM2 existed
         # was VM2's own vCPU of that pCPU, and none followed a preemption --
@@ -1106,7 +1110,7 @@ def run(log):
         assert all(b > a for a, b in zip(t1, t2)), (t1, t2)
         # Its own power-off stops it; nobody manages it now, so the Service
         # VM pauses and destroys it.
-        q.command("pkill -f 'while :; do :; done'")
+        q.command("pkill -f 'while :; do :; done'; wait")
         q.send("poweroff -f\n")
         q.wait(r"^\[hv\] PSCI: VM2 SYSTEM_OFF - stopping all vCPUs\n", 30)
         q.focus(0)
