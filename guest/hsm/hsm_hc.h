@@ -12,14 +12,15 @@
  * newer minor's ioctls are not in this module (ADR-0035).
  */
 #define HV_HSM_ABI_MAJOR         1U
-#define HV_HSM_ABI_MINOR         9U   /* 1.1: VM_RAM + mmap (ADR-0036); 1.2: VM lifecycle (ADR-0037);
+#define HV_HSM_ABI_MINOR         10U  /* 1.1: VM_RAM + mmap (ADR-0036); 1.2: VM lifecycle (ADR-0037);
                                          1.3: port I/O io_reqs, io_req type (DM-012/AMD);
                                          1.4: nothing for userspace; 1.5: trace/log devices;
                                          1.6: IOEVENTFD / IRQFD ioctls (HSM-010);
                                          1.7: ASSIGN / DEASSIGN_DEVICE (HSM-009);
                                          1.8: VM_SET_AFFINITY, the query's real-time bit (HSM-003);
                                          1.9: UNSET_MEMSEG, several regions per VM,
-                                              VM_SET_MMIO_WINDOW (ADR-0038 amendment) */
+                                              VM_SET_MMIO_WINDOW (ADR-0038 amendment);
+                                         1.10: INJECT_MSI (HV-021) */
 #define HV_HSM_HC(nr)            (nr)
 #define HV_HSM_HC_VERSION        HV_HSM_HC(0x0000U)
 #define HV_HSM_HC_VM_QUERY       HV_HSM_HC(0x0100U)
@@ -39,6 +40,7 @@
 #define HV_HSM_HC_SBUF_STOPPED   (1ULL << 32)
 #define HV_HSM_HC_IRQ_OWNER      HV_HSM_HC(0x0401U)
 #define HV_HSM_HC_VM_IRQLINE     HV_HSM_HC(0x0402U)
+#define HV_HSM_HC_VM_INJECT_MSI  HV_HSM_HC(0x0403U)   /* ABI 1.10 */
 #define HV_HSM_HC_PTDEV_ASSIGN   HV_HSM_HC(0x0404U)
 #define HV_HSM_HC_PTDEV_RELEASE  HV_HSM_HC(0x0405U)
 #define HV_HSM_HC_DEV_ASSIGN     HV_HSM_HC(0x0500U)   /* ABI 1.7 */

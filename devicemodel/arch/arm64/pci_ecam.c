@@ -33,6 +33,12 @@ uint32_t pci_intx_gsi(int slot, int pin)
     return 32U + GUEST_PCI_SPI + (uint32_t)(slot + pin) % GUEST_PCI_SPIS;
 }
 
+/* HV-021: the hypervisor's vITS translates them. */
+bool pci_msix_supported(void)
+{
+    return true;
+}
+
 int arm64_pci_init(struct vmctx *ctx)
 {
     static const struct mem_range ecam = {

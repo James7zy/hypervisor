@@ -238,12 +238,99 @@ int pci_emul_add_capability(struct pci_vdev *dev, uint8_t *capdata, int caplen)
     return 0;
 }
 
+/* HV-021: send what waits in the PBA once nothing masks it. */
+static void msix_replay(struct pci_vdev *d)
+{
+    for (int i = 0; i < d->msix.table_count; i++)
+        if (d->msix.pba & (1U << i))
+            pci_generate_msix(d, i);
+}
+
+void pci_generate_msix(struct pci_vdev *d, int index)
+{
+    int rc;
+
+    if (d->msix.capoff == 0 || !d->msix.enabled || index < 0 || index >= d->msix.table_count)
+        return;
+    if (d->msix.function_mask ||
+        (d->msix.table[index].vector_control & PCIM_MSIX_VCTRL_MASK)) {
+        d->msix.pba |= 1U << index;
+        return;
+    }
+    d->msix.pba &= ~(1U << index);
+    rc = vm_inject_msi(d->vmctx, d->msix.table[index].addr, d->msix.table[index].msg_data,
+                       (uint32_t)d->bus << 8 | (uint32_t)d->slot << 3 | d->func);
+    if (rc == 0)
+        d->msix.sent++;
+    else
+        d->msix.refused++;
+}
+
+/* Table entries are 16 bytes -- address low, high, data, vector control --
+ * taken a dword at a time (bar_access splits 8-byte ones); the PBA is read
+ * only. Anything else reads 0 and writes nothing. */
+uint64_t pci_emul_msix_tread(struct pci_vdev *d, uint64_t off, int size)
+{
+    int i = (int)(off / 16);
+
+    if (size != 4 || (off & 3) != 0)
+        return 0;
+    if (off == PCI_MSIX_PBA_OFFSET)
+        return d->msix.pba;
+    if (i >= d->msix.table_count)
+        return 0;
+    switch (off & 15) {
+    case 0:  return (uint32_t)d->msix.table[i].addr;
+    case 4:  return d->msix.table[i].addr >> 32;
+    case 8:  return d->msix.table[i].msg_data;
+    default: return d->msix.table[i].vector_control;
+    }
+}
+
+void pci_emul_msix_twrite(struct pci_vdev *d, uint64_t off, int size, uint64_t value)
+{
+    int i = (int)(off / 16);
+    uint32_t v = (uint32_t)value;
+
+    if (size != 4 || (off & 3) != 0 || i >= d->msix.table_count)
+        return;
+    switch (off & 15) {
+    case 0:  d->msix.table[i].addr = (d->msix.table[i].addr & ~0xFFFFFFFFULL) | v; break;
+    case 4:  d->msix.table[i].addr = (uint32_t)d->msix.table[i].addr | (uint64_t)v << 32; break;
+    case 8:  d->msix.table[i].msg_data = v; break;
+    default:
+        d->msix.table[i].vector_control = v & PCIM_MSIX_VCTRL_MASK;
+        if (!(v & PCIM_MSIX_VCTRL_MASK) && (d->msix.pba & (1U << i)))
+            pci_generate_msix(d, i);
+        break;
+    }
+}
+
+int pci_emul_add_msixcap(struct pci_vdev *d, int msgnum, int barnum)
+{
+    uint8_t cap[12] = { PCIY_MSIX, 0, (uint8_t)(msgnum - 1), 0,
+                        (uint8_t)barnum, 0, 0, 0,
+                        (uint8_t)(PCI_MSIX_PBA_OFFSET | barnum), PCI_MSIX_PBA_OFFSET >> 8, 0, 0 };
+    int rc;
+
+    if (msgnum < 1 || msgnum > PCI_MSIX_MAX || barnum < 0 || barnum > PCI_BARMAX)
+        return -EINVAL;
+    if ((rc = pci_emul_alloc_bar(d, barnum, PCIBAR_MEM32, 0x1000)) != 0 ||
+        (rc = pci_emul_add_capability(d, cap, sizeof(cap))) != 0)
+        return rc;
+    d->msix.capoff = d->prevcap;
+    d->msix.table_bar = barnum;
+    d->msix.table_count = msgnum;
+    for (int i = 0; i < msgnum; i++)
+        d->msix.table[i].vector_control = PCIM_MSIX_VCTRL_MASK;
+    return 0;
+}
+
 /* The core's own write: BARs as above; in the header only the command
  * register's writable bits, status's write-1-to-clear bits, cache line
  * size, latency timer and interrupt line change; the device-specific
- * area (0x40 up) takes any write past the capability chain.
- * ponytail: the chain is read-only whole -- MSI / MSI-X need their control
- * words writable; carve those out when they come. */
+ * area (0x40 up) takes any write past the capability chain, and of the
+ * chain only MSI-X's Enable and Function Mask (HV-021). */
 static void cfg_write(struct pci_vdev *d, int coff, int bytes, uint32_t val)
 {
     uint16_t cmd = pci_get_cfgdata16(d, PCIR_COMMAND);
@@ -271,6 +358,12 @@ static void cfg_write(struct pci_vdev *d, int coff, int bytes, uint32_t val)
             d->cfgdata[off] = v;
             break;
         default:
+            if (d->msix.capoff != 0 && off == d->msix.capoff + 3) {
+                d->cfgdata[off] = (d->cfgdata[off] & 0x3FU) | (v & 0xC0U);
+                d->msix.enabled = (v & 0x80U) != 0;
+                d->msix.function_mask = (v & 0x40U) != 0;
+                break;
+            }
             if (off >= PCI_CAP_START && off >= d->capend)
                 d->cfgdata[off] = v;
             break;
@@ -283,6 +376,8 @@ static void cfg_write(struct pci_vdev *d, int coff, int bytes, uint32_t val)
     }
     if ((cmd ^ pci_get_cfgdata16(d, PCIR_COMMAND)) & PCIM_CMD_INTxDIS)
         lintr_drive(d);
+    if (d->msix.capoff != 0 && coff <= d->msix.capoff + 3 && coff + bytes > d->msix.capoff + 3)
+        msix_replay(d);
 }
 
 int emulate_pci_cfgrw(struct vmctx *ctx, int vcpu, int in, int bus, int slot, int func,

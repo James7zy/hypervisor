@@ -96,6 +96,11 @@ int vm_query(struct vmctx *ctx, unsigned long long *state);
 /* Drive the VM's interrupt line `gsi` (ACRN's name): op is
  * HV_HSM_IRQLINE_LOW / HIGH / PULSE. */
 int vm_set_gsi_irq(struct vmctx *ctx, uint32_t gsi, uint32_t op);
+/* HV-021 (ABI 1.10, ACRN's name): an MSI -- `data` written to `addr` --
+ * from the VM's device `devid` (arm64: the ITS DeviceID, the PCI BDF). 0,
+ * -ENODEV when the guest's tables do not translate it (dropped), or the
+ * HSM's error. */
+int vm_inject_msi(struct vmctx *ctx, uint64_t addr, uint32_t data, uint32_t devid);
 
 /* HSM-010 (ABI 1.6, ACRN's names): register or (DEASSIGN flag) drop an
  * ioeventfd / irqfd for ctx's VM; args->vmid is filled in. */

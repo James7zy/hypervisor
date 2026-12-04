@@ -87,6 +87,20 @@ struct hv_hsm_mmio_window {
 #define HV_HSM_IOCTL_VM_SET_MMIO_WINDOW \
     _IOW(HV_HSM_IOCTL_MAGIC, 30, struct hv_hsm_mmio_window)
 
+/* ABI 1.10 (HV-021, ACRN ACRN_IOCTL_INJECT_MSI plus a device): an MSI --
+ * `data` written to `addr` -- from VM `vmid`'s emulated device `devid`
+ * (arm64: the ITS DeviceID, the PCI BDF; x86: MBZ). ENODEV: no vCPU on, or
+ * the guest's interrupt translation tables do not take it (dropped);
+ * EINVAL: not the VM's MSI address, or malformed; ENOSYS: the arch has no
+ * MSI delivery (x86). */
+struct hv_hsm_msi {
+    unsigned int       vmid;
+    unsigned int       devid;
+    unsigned long long addr;
+    unsigned long long data;
+};
+#define HV_HSM_IOCTL_INJECT_MSI _IOW(HV_HSM_IOCTL_MAGIC, 31, struct hv_hsm_msi)
+
 /* DM-003 (ADR-0040, ACRN SETUP_VM_EVENT_FD): signal eventfd `fd` whenever
  * VM `vmid` posts a lifeline event (the guest powered off or reset); read
  * which with VM_QUERY. One registration per VM, owned by this file: it
