@@ -7,7 +7,9 @@ import os
 from pathlib import Path
 import re
 import select
+import struct
 import subprocess
+import sys
 import time
 
 # DM-008: md5 of the seed file in the VM2 disk image (rebuild devlog).
@@ -16,6 +18,12 @@ VBLK_SEED_MD5 = "f6f70c574735f6a83eba4818a303bc97"
 DT_NODES = "for d in /proc/device-tree/*/; do basename $d; done"
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "misc/debug_tools/hyper_trace"))
+sys.dont_write_bytecode = True  # no __pycache__ in the source tree
+import trace_format  # noqa: E402  (HSM-011: the collector's formatting script)
+
+# HSM-011: one trace and one log buffer per pCPU (the board's 4).
+PCPUS = 4
 
 
 def timer_counts(text):
@@ -25,6 +33,11 @@ def timer_counts(text):
             if m:
                 return tuple(map(int, m.groups()))
     raise AssertionError(f"missing two-CPU arch_timer row: {text!r}")
+
+
+def hex_records(text):
+    # od -An -tx1 output; a hypervisor printk may land between its lines.
+    return bytes.fromhex(" ".join(l for l in text.splitlines() if not l.startswith("[hv]")))
 
 
 def reply_pattern(token):
@@ -49,6 +62,18 @@ def self_test():
             pass
         else:
             raise AssertionError("accepted invalid timer counters")
+    rec = lambda tsc, ev, cpu=1, n=2: struct.pack("<QQQQ", tsc, ev | n << 48 | cpu << 56, 0, 0x302)
+    good = rec(5, 0x10) + rec(5, 0x10001) + rec(9, 0x10012)
+    assert [r[2] for r in trace_format.parse(good, 1)] == [0x10, 0x10001, 0x10012]
+    assert hex_records("00 01\n[hv] x\n02\n") == bytes([0, 1, 2])
+    for bad in (good[:-1], rec(5, 0x10) + rec(4, 0x10), rec(1, 0x11), rec(1, 0x10, n=4),
+                rec(1, 0x10, cpu=2)):
+        try:
+            trace_format.parse(bad, 1)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError(f"accepted a bad trace record: {bad.hex()}")
     decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
     raw = "up — vm1\r\n".encode()
     assert "".join(decoder.decode(bytes([b])) for b in raw).replace("\r", "") == "up — vm1\n"
@@ -173,14 +198,14 @@ def run(log):
             assert "SMC Calling Convention v1.1" in q.command("dmesg | grep 'SMC Calling'"), \
                 f"vm{vm} did not detect SMCCC 1.1"
             if vm == 0:
-                expected = ("HSM: vm0 version 1.3\n"
+                expected = ("HSM: vm0 version 1.5\n"
                             "HSM: vm0 query self ok\n"
                             "HSM: vm0 query peer ok\n"
                             "HSM: vm0 pause/resume ok\n"
                             "HSM: vm0 negative ok\n"
                             "HSM: vm0 io_req start")
             else:
-                expected = ("HSM: vm1 version 1.3\n"
+                expected = ("HSM: vm1 version 1.5\n"
                             "HSM: vm1 query self ok\n"
                             "HSM: vm1 pause denied\n"
                             "HSM: vm1 negative ok\n"
@@ -191,6 +216,17 @@ def run(log):
             out = "\n".join(l for l in out.splitlines()
                             if not l.startswith("[hv]"))
             assert out.strip() == expected, out
+            # HSM-011: the HSM registered a trace and a log buffer per pCPU
+            # in the Service VM; VM1 is refused (EPERM) and has no devices.
+            sb = q.command("dmesg | grep -E 'hsm: (trace/log|no hypervisor)'; "
+                           "ls /dev | grep -E '^acrn_(trace|hvlog)_' | sort")
+            sb = [l for l in sb.splitlines() if not l.startswith("[hv]")]
+            want = ([f"hsm: trace/log buffers on {PCPUS} pCPUs"] +
+                    [f"acrn_hvlog_{c}" for c in range(PCPUS)] +
+                    [f"acrn_trace_{c}" for c in range(PCPUS)]) if vm == 0 else \
+                ["hsm: no hypervisor trace/log buffers (-1)"]
+            assert len(sb) == len(want) and sb[0].endswith(want[0]) and \
+                sb[1:] == want[1:], sb
         # HSM-004: dynamic Stage-2. VM0 maps its page into VM1 at the
         # scratch IPA; VM1 reads it; VM0 then swaps in a second pattern — the
         # second read through the same IPA is the TLB-invalidation proof.
@@ -260,7 +296,7 @@ def run(log):
         q.focus(0)
         hdm = q.command("killall -TERM hyper-dm; sleep 2; cat /tmp/hdm.out")
         assert hdm.strip().splitlines() == [
-            "dm: vm1 attached, ABI 1.3",
+            "dm: vm1 attached, ABI 1.5",
             "dm: vm1 unhandled read 0x9010000 size 4",
             "dm: vm1 unhandled write 0x9010000 size 4",
             "dm: vm1 stopped, io_req 2 unhandled 2 hsm 2",
@@ -275,7 +311,7 @@ def run(log):
         q.focus(0)
         hdm = q.command("killall -TERM hyper-dm; sleep 2; cat /tmp/hdm.out")
         assert hdm.strip().splitlines() == [
-            "dm: vm1 attached, ABI 1.3",
+            "dm: vm1 attached, ABI 1.5",
             "dm: vm1 guest RAM mapped, fdt ok",
             "dm: vm1 stopped, io_req 2 unhandled 0 hsm 2",
         ], hdm
@@ -290,7 +326,7 @@ def run(log):
         q.send("sleep 1; /hsm_test 1 probe\n")         # answered only after the restart
         q.focus(0)
         held = q.command("sleep 3; cat /tmp/hdm.out").strip().splitlines()
-        assert held[0] == "dm: vm1 attached, ABI 1.3" and len(held) == 3, held
+        assert held[0] == "dm: vm1 attached, ABI 1.5" and len(held) == 3, held
         m = re.fullmatch(r"dm: vm1 holding slot (\d+)", held[2])
         assert m, held
         steal = q.command(f"/hsm_test 0 steal {m.group(1)}").strip()
@@ -306,7 +342,7 @@ def run(log):
         assert rc == "0", q.transcript[mark:][-300:]
         hdm = q.command("killall -TERM hyper-dm; sleep 2; cat /tmp/hdm.out")
         assert hdm.strip().splitlines() == [
-            "dm: vm1 attached, ABI 1.3",
+            "dm: vm1 attached, ABI 1.5",
             "dm: vm1 guest RAM mapped, fdt ok",
             "dm: vm1 stopped, io_req 2 unhandled 0 hsm 2",
         ], hdm
@@ -341,7 +377,7 @@ def run(log):
                          lines[3]) if len(lines) == 4 else None
         # The console's notify and interrupt counts follow the guest's buffer
         # timing, so the totals are no longer fixed: DM and HSM must agree.
-        assert lines[:2] == ["dm: vm1 attached, ABI 1.3",
+        assert lines[:2] == ["dm: vm1 attached, ABI 1.5",
                              "dm: vm1 guest RAM mapped, fdt ok"] and m and con and \
             m.group(1) == m.group(2) and con.group(1) == con.group(2) and \
             int(con.group(1)) == len("hvc-echo-ok\n"), hdm
@@ -372,6 +408,10 @@ def run(log):
         # DM-009: the DM's NIC for VM2 sits on tap0, which the DM creates;
         # the Service VM brings it up with its own address.
         q.command("insmod /tun.ko")
+        # HSM-011: the log collector runs in the background through VM2's
+        # life; its messages are checked after VM2 powers off.
+        q.command("mkdir -p /tmp/hvlog && "
+                  "(/hyper-trace 0 /tmp/hvlog /dev/acrn_hvlog_* > /tmp/hvlog.err 2>&1 &)")
         # DM-014/ARM: the DM derives VM2's tree from this one, which has the
         # Service VM's hsm node (with VM1's peer-RAM window) -- VM2's must not.
         dt0 = q.command(DT_NODES).split()
@@ -408,6 +448,36 @@ def run(log):
                        "virtio_mmio@b000400", "virtio_mmio@b000600"], dt2
         print(f"DM-014/ARM: VM2's device tree from the Service VM's: {' '.join(dt2)}; "
               f"hsm only in VM0", flush=True)
+        # HSM-011: the collector reads every pCPU's trace buffer for 2 s, one
+        # reader each, while VM2 (pCPUs 2-3 have no events until it runs)
+        # sits at its shell, printing nothing between the records. The first
+        # and last 64 records of each file go through the formatting script's
+        # parser: known TRACE_2L events of the file's pCPU, timestamps never
+        # going back; together they hold exits, interrupts and hypercalls.
+        q.focus(0)
+        tr = q.command("mkdir -p /tmp/trace && /hyper-trace 2 /tmp/trace /dev/acrn_trace_* 2>&1",
+                       timeout=60)
+        took = sorted(re.findall(r"^hyper-trace: acrn_trace_(\d+): (\d+) entries, found full \d+ times$",
+                                 tr, re.M))
+        assert [int(c) for c, _ in took] == list(range(PCPUS)) and \
+            all(int(n) > 0 for _, n in took), tr
+        seen = set()
+        for c in range(PCPUS):
+            f = f"/tmp/trace/acrn_trace_{c}"
+            size = int(q.command(f"wc -c < {f}").split()[-1])
+            head = trace_format.parse(hex_records(q.command(f"od -An -tx1 -v -N 2048 {f}")), c)
+            tail = trace_format.parse(hex_records(q.command(f"tail -c 2048 {f} | od -An -tx1 -v")), c)
+            assert size % 32 == 0 and len(head) == len(tail) == 64 and \
+                (size < 4096 or head[-1][0] <= tail[0][0]), (c, size)
+            seen |= {r[2] for r in head + tail}
+            # Payloads: a hypercall's caller is one of the three VMs, an
+            # interrupt is a GIC INTID.
+            assert all(r[3] < 3 for r in head + tail if r[2] == 0x10012) and \
+                all(r[3] < 1020 for r in head + tail if r[2] == 0x10001), (c, head, tail)
+        assert seen == {0x10, 0x10001, 0x10012}, seen
+        print("HSM-011: trace " + ", ".join(f"pCPU{c} {n}" for c, n in took) +
+              " entries in 2 s; first/last 64 per pCPU well-formed, monotonic", flush=True)
+        q.focus(2)
         # DM-012/ARM: the DM's PCI bus 0 behind ECAM. VM2's stock
         # pci-host-generic enumerated it at boot -- the host bridge alone at
         # 00:00.0 -- and its config file reaches the DM through ECAM: raw IDs
@@ -598,6 +668,17 @@ def run(log):
         q.wait(r"^\[hv\] PSCI: VM2 SYSTEM_OFF - stopping all vCPUs\n", 30)
         q.focus(0)
         q.command("wait $(cat /tmp/dm2.pid)", timeout=30)
+        # HSM-011: VM2's power-off message reached a log buffer with ACRN's
+        # prefix, and every reader stopped cleanly on SIGTERM.
+        err = q.command("killall -TERM hyper-trace; sleep 2; cat /tmp/hvlog.err")
+        logs = re.findall(r"^hyper-trace: acrn_hvlog_(\d+): (\d+) entries, found full \d+ times$",
+                          err, re.M)
+        assert sorted(int(c) for c, _ in logs) == list(range(PCPUS)), err
+        hvlog = q.command("grep -h 'PSCI: VM2 SYSTEM_OFF' /tmp/hvlog/acrn_hvlog_*")
+        off = re.search(r"^\[(\d+)us\]\[cpu=(\d+)\]\[sev=5\]\[seq=(\d+)\]:"
+                        r"\[hv\] PSCI: VM2 SYSTEM_OFF - stopping all vCPUs$", hvlog, re.M)
+        assert off is not None and int(off.group(2)) < PCPUS, hvlog
+        print(f"HSM-011: log {off.group(0)}", flush=True)
         dm2 = [l for l in q.command("cat /tmp/dm2.log").splitlines() if l.startswith("dm: ")]
         # DM-012/ARM: the one miss is the bus-1 read above, nothing else.
         miss = [l for l in dm2 if " unhandled " in l and not l.startswith("dm: vm2 stopped")]
@@ -706,6 +787,25 @@ def run(log):
         ], life
         print("HSM-002: VM1 off -> destroy, create, start, destroy via ioctls; "
               "illegal transitions refused", flush=True)
+        # HSM-011: unload unregisters every buffer -- none stopped on a
+        # corrupt ring -- and drops the devices; loading again registers
+        # afresh (nothing left to replace) and the collector reads again.
+        # (The kernel also prints these lines on this console: compare sets.)
+        un = q.command("rmmod hsm && echo DEVICES $(ls /dev | grep -c '^acrn_') && "
+                       "dmesg | grep -E 'hsm: pCPU[0-9]+ (trace|hvlog) '")
+        gone = set(re.findall(r"hsm: pCPU(\d+) (trace|hvlog) unregistered, (\d+) dropped$", un, re.M))
+        assert sorted((int(c), t) for c, t, _ in gone) == \
+            sorted((c, t) for c in range(PCPUS) for t in ("trace", "hvlog")) and \
+            re.search(r"^DEVICES 0$", un, re.M) and \
+            not re.search(r"stopped|failed|replaced", un), un
+        re_in = q.command(f"insmod /hsm.ko && echo LOADS $(dmesg | grep -c 'hsm: trace/log buffers on "
+                          f"{PCPUS} pCPUs') REPLACED $(dmesg | grep -c 'replaced a registration') && "
+                          "mkdir -p /tmp/trace2 && /hyper-trace 1 /tmp/trace2 /dev/acrn_trace_0 2>&1")
+        assert re.search(r"^LOADS 2 REPLACED 0$", re_in, re.M) and \
+            re.search(r"^hyper-trace: acrn_trace_0: [1-9]\d* entries", re_in, re.M), re_in
+        print("HSM-011: unload unregistered " + ", ".join(f"pCPU{c} {t} {n} dropped"
+                                                          for c, t, n in sorted(gone)) +
+              "; reload registered again, collector read pCPU0", flush=True)
         # NO_HZ_IDLE legitimately stops arch_timer on an idle CPU. Pin a timer
         # workload on EACH surviving vCPU before requiring counter progress.
         for cpu in (0, 1):
