@@ -2,6 +2,7 @@
 /* DM-001: vmmapi over the HSM ioctls (see vmmapi.h). */
 #include <errno.h>
 #include <fcntl.h>
+#include <stdlib.h>
 #include <sys/mman.h>
 #include <unistd.h>
 #include "vmmapi.h"
@@ -118,6 +119,30 @@ int vm_setup_event_fd(struct vmctx *ctx, int fd)
 int vm_destroy(struct vmctx *ctx)
 {
     return hsm_ioctl(ctx, HV_HSM_IOCTL_VM_DESTROY, &ctx->vmid);
+}
+
+int vm_set_affinity(struct vmctx *ctx, const char *cpus, int rt)
+{
+    struct hv_hsm_vm_affinity a = { .vmid = ctx->vmid,
+                                    .flags = rt ? HV_HSM_AFFINITY_RT : 0 };
+    const char *p = cpus;
+
+    if (ctx->abi_minor < 8U)
+        return -ENOSYS;
+    do {
+        char *end;
+        unsigned long c;
+
+        if (*p < '0' || *p > '9' || a.nr_vcpus == 8)
+            return -EINVAL;
+        errno = 0;
+        c = strtoul(p, &end, 10);
+        if (errno != 0 || c > 0xFF || (*end != ',' && *end != '\0'))
+            return -EINVAL;
+        a.pcpus |= (unsigned long long)c << (8 * a.nr_vcpus++);
+        p = end;
+    } while (*p++ == ',');
+    return hsm_ioctl(ctx, HV_HSM_IOCTL_VM_SET_AFFINITY, &a);
 }
 
 int vm_query(struct vmctx *ctx, unsigned long long *state)

@@ -12,6 +12,15 @@
 #include <ptdev.h>
 #include <printk.h>
 
+/* HSM-003: a post-launched VM runs on a copy of its slot's static entry,
+ * taken at create, so the device model can set its affinity before it
+ * starts; every reader keeps reading m->config. */
+static struct vm_config launch_cfg[NR_VMS];
+/* Affinity changes and post-launched starts check every VM's pCPUs and
+ * then change one: one at a time, so two VMs cannot both claim a pCPU.
+ * Taken before any VM's lifecycle lock. */
+static struct spinlock affinity_lock = SPINLOCK_INIT;
+
 void vm_lc_lock(struct vm *m)
 {
     spin_lock(&m->lc_lock);
@@ -71,6 +80,10 @@ static int create_locked(struct vm *m, const struct vm_config *cfg)
 {
     if (m->lc != VM_LC_EMPTY)
         return VM_LC_EINVAL;
+    if (cfg->load_order == VM_LOAD_POST_LAUNCHED && cfg != &launch_cfg[m->id]) {
+        launch_cfg[m->id] = *cfg;       /* the board's affinity, not the last DM's */
+        cfg = &launch_cfg[m->id];
+    }
     m->config = cfg;
     vcpus_off(m);
     /* Any arch failure is one answer: its own codes may equal
@@ -92,19 +105,75 @@ int vm_create(struct vm *m, const struct vm_config *cfg)
     return rc;
 }
 
+/*
+ * HSM-003: may m's vCPUs run on pcpu[] (and, rt, own them)? Every other VM
+ * counts -- a static one always (its pinning is the board's, whether it
+ * runs or not), a post-launched one unless EMPTY. The Service VM's pCPUs
+ * and a real-time VM's are nobody else's; a real-time VM shares with
+ * nothing, not even itself. Under affinity_lock.
+ */
+static int affinity_check(const struct vm *m, const u8 pcpu[VCPUS_PER_VM], bool rt)
+{
+    for (u32 i = 0; i < (u32)VCPUS_PER_VM; i++) {
+        if (pcpu[i] >= (u8)NR_CPUS)
+            return VM_LC_EINVAL;
+        for (u32 j = 0; rt && j < i; j++)
+            if (pcpu[j] == pcpu[i])
+                return VM_LC_EINVAL;
+    }
+    for (u32 k = 0; k < (u32)NR_VMS; k++) {
+        const struct vm *o = &vm[k];
+
+        if (o == m || (o->config->load_order == VM_LOAD_POST_LAUNCHED &&
+                       __atomic_load_n(&o->lc, __ATOMIC_ACQUIRE) == VM_LC_EMPTY))
+            continue;
+        for (u32 i = 0; i < (u32)VCPUS_PER_VM; i++)
+            if (vm_has_pcpu(o, pcpu[i]) && (rt || o->config->rt || vm_is_service(o)))
+                return VM_LC_EBUSY;
+    }
+    return VM_LC_OK;
+}
+
+int vm_set_affinity(struct vm *m, const u8 pcpu[VCPUS_PER_VM], bool rt)
+{
+    int rc;
+
+    if (m->config->load_order != VM_LOAD_POST_LAUNCHED)
+        return VM_LC_EPERM;
+    spin_lock(&affinity_lock);
+    vm_lc_lock(m);
+    rc = m->lc != VM_LC_CREATED ? VM_LC_EINVAL : affinity_check(m, pcpu, rt);
+    if (rc == VM_LC_OK) {
+        for (u32 i = 0; i < (u32)VCPUS_PER_VM; i++)
+            launch_cfg[m->id].vcpu_pcpu[i] = pcpu[i];
+        launch_cfg[m->id].rt = rt;
+        ptdev_reset_vm(m);      /* its passthrough lines follow it (HV-048) */
+    }
+    vm_lc_unlock(m);
+    spin_unlock(&affinity_lock);
+    return rc;
+}
+
 int vm_start(struct vm *m)
 {
     int rc = VM_LC_EINVAL;
 
+    spin_lock(&affinity_lock);
     vm_lc_lock(m);
     if (m->lc == VM_LC_CREATED) {
+        /* HSM-003: once more at start -- a VM created since the device
+         * model set this one's affinity runs where the board put it. */
+        rc = m->config->load_order != VM_LOAD_POST_LAUNCHED ? VM_LC_OK :
+             affinity_check(m, m->config->vcpu_pcpu, m->config->rt);
+    }
+    if (rc == VM_LC_OK) {
         /* Init-time authorization, not a vcpu_state_step event: nothing
          * runs this vCPU before it is queued (same as the boot path). */
         m->vcpu[0].state = VCPU_RUNNABLE;
         m->lc = VM_LC_STARTED;
-        rc = VM_LC_OK;
     }
     vm_lc_unlock(m);
+    spin_unlock(&affinity_lock);
     return rc;
 }
 

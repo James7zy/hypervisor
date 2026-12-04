@@ -40,9 +40,9 @@ int x86_vm_boot_prepare(struct vm *m)
 {
     const struct vm_config *cfg = m->config;
     /* XL-022: a VM whose passthrough table cannot be honoured stays down.
-     * The check reads the static table, so m->config must be its entry. */
-    int pt = cfg != &vm_configs[m->id] ? PCI_PT_ENODEV :
-             pci_pt_check(vm_configs, (u32)NR_VMS, m->id, pci_pdevs, pci_n_pdevs);
+     * The check reads the static table: m->config is its entry, or a
+     * post-launched VM's copy of it, the same table (vm_lifecycle.c). */
+    int pt = pci_pt_check(vm_configs, (u32)NR_VMS, m->id, pci_pdevs, pci_n_pdevs);
 
     if (pt != 0) {
         printk("[hv] %s: VM%u: passthrough table refused (%d)\n", x86_virt_name,

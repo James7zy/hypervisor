@@ -35,8 +35,13 @@ struct vm_config {
      * vcpu_pcpu[i]. 1:N is legal data (several vCPUs may name one pCPU);
      * shared EXECUTION arrives with slice B's scheduler — slice A runs the
      * lowest-(vmi,idx) vCPU of a pCPU and leaves the rest pending. Bounds
-     * are validated at boot in vm_init(). */
+     * are validated at boot in vm_init(). HSM-003: a post-launched VM's
+     * comes from the device model (vm_set_affinity) before it starts. */
     u8        vcpu_pcpu[VCPUS_PER_VM];
+    /* HSM-003, post-launched VMs only (vm_set_affinity): real-time -- each
+     * vCPU owns its pCPU (no other vCPU of any VM is affined there) and is
+     * never time-sliced (sched_loop arms no quantum for it). */
+    bool      rt;
     uintptr_t vuart_base;  /* guest-physical base of the emulated console
                               UART (dm/vuart.c); same in every VM (unified
                               guest address map, ADR-0014) */

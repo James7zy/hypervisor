@@ -116,6 +116,16 @@ SMCCC_VERSION，见 [ADR-0022 的 H-244 修订](0022-hypercall-abi-vendor-range-
 > x86 的两个 gate 仍跑钉住的旧 `hsm.ko`（报告 min(7, 6) = 1.6）。H-118 预留了 `HC_MOD_VM` index 7、ioctl 28 与 1.8。
 > 细节见 [HSM-009 spec](../superpowers/specs/2026-12-04-hsm009-ptdev-mgmt-design.md)。
 
+> **2026-12-04 修订（H-118，HSM-003）：1.8，vCPU 亲和与实时 VM。** 按规则 1 追加：
+> - 调用 `HC_VM_SET_AFFINITY`（`0x0107`，只有 Service VM 能调）：`(vmid, 每个 vCPU 一个字节的逻辑 pCPU 号, vCPU 数, flags)`，
+>   flags 只有 `HC_AFFINITY_RT`。
+> - `HC_VM_QUERY` 的返回字加 bit 48 = 实时。
+> - ioctl 28 `HV_HSM_IOCTL_VM_SET_AFFINITY`，`HV_HSM_VM_QUERY_RT()`。
+>
+> 接在上面 1.7 之后。hypervisor（`HC_VERSION_MINOR`）、HSM（`HV_HSM_ABI_MINOR`）各一处，测试期望在 host 测试、SVM `hcall` 场景和 `run_linux_xvm_test.ABI`（x86 gate 也从这里导入）。
+> 旧 DM 不发这个调用，行为不变；新 DM 遇到低于 1.8 的 HSM，`--cpu_affinity` 失败为 `ENOSYS`，不会静默忽略。x86 的两个 gate 换成本票重建的镜像（HSM 来自同一棵树），也报告 1.8。
+> 细节见 [HSM-003 spec](../superpowers/specs/2026-12-04-hsm003-vcpu-affinity-design.md)。
+
 ## Considered Options
 
 - **一个版本号覆盖三块契约（选中）**：三块总是一起演进（新调用通常配一个新 ioctl），分开计数只会多出

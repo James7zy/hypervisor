@@ -42,6 +42,8 @@ struct hv_hsm_vm_query {
 #define HV_HSM_VM_QUERY_LC(s)        (((s) >> 34) & 0x3ULL)
 #define HV_HSM_VM_QUERY_EVENT(s)     (((s) >> 36) & 0xFULL)
 #define HV_HSM_VM_QUERY_EVENT_SEQ(s) (((s) >> 40) & 0xFFULL)
+/* ABI 1.8: the VM is real-time (VM_SET_AFFINITY). */
+#define HV_HSM_VM_QUERY_RT(s)        (((s) >> 48) & 0x1ULL)
 /* Lifeline events (ADR-0037 rule 5): the guest's PSCI SYSTEM_OFF, RESET. */
 #define HV_HSM_LIFELINE_GUEST_OFF   1U
 #define HV_HSM_LIFELINE_GUEST_RESET 2U
@@ -130,6 +132,29 @@ struct hv_hsm_dev {
 };
 #define HV_HSM_IOCTL_ASSIGN_DEVICE   _IOW(HV_HSM_IOCTL_MAGIC, 26, struct hv_hsm_dev)
 #define HV_HSM_IOCTL_DEASSIGN_DEVICE _IOW(HV_HSM_IOCTL_MAGIC, 27, struct hv_hsm_dev)
+
+/* HSM-003 (ABI 1.8, ACRN's cpu_affinity and RTVM): where a CREATED VM the
+ * device model launched runs, before VM_START -- vCPU i on logical pCPU
+ * byte i of `pcpus` (not a firmware CPU id), `nr_vcpus` the VM's vCPU
+ * count, other bytes 0 -- and with HV_HSM_AFFINITY_RT whether it is
+ * real-time: each vCPU then owns its pCPU and is never time-sliced. Its
+ * next VM_CREATE puts back the configured affinity. VM_QUERY reports the
+ * flag (HV_HSM_VM_QUERY_RT). EPERM: not the Service VM, or a VM the
+ * device model did not launch; EINVAL: not CREATED, the caller itself,
+ * a malformed request, a pCPU that does not exist, or real-time with two
+ * vCPUs on one pCPU; EBUSY: a pCPU of the Service VM or of a real-time
+ * VM, or (real-time) one any other VM runs on. VM_START answers EBUSY too
+ * if another VM took one of its pCPUs meanwhile. */
+struct hv_hsm_vm_affinity {
+    unsigned int       vmid;
+    unsigned int       flags;      /* HV_HSM_AFFINITY_* */
+    unsigned int       nr_vcpus;
+    unsigned int       pad;        /* MBZ */
+    unsigned long long pcpus;
+};
+#define HV_HSM_AFFINITY_RT 0x1U
+#define HV_HSM_IOCTL_VM_SET_AFFINITY \
+    _IOW(HV_HSM_IOCTL_MAGIC, 28, struct hv_hsm_vm_affinity)
 
 #define HV_HSM_IOCTL_IO_REQ_START _IOW(HV_HSM_IOCTL_MAGIC, 4, unsigned int)
 #define HV_HSM_IOCTL_IO_REQ_STOP  _IOR(HV_HSM_IOCTL_MAGIC, 5, unsigned long long)

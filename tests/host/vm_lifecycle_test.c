@@ -16,9 +16,13 @@
 int tests_run, tests_failed;
 
 struct vm vm[NR_VMS];
+/* VM0 the Service VM on pCPU0, VM1 static on 0-1; HSM-003: VM2 and VM3
+ * post-launched, both on 2-3 by the board. */
 const struct vm_config vm_configs[NR_VMS] = {
     [0] = { .ram_pa = 0x100000, .mem_size = 0x100000 },   /* HV-047's overlap check */
     [1] = { .vcpu_pcpu = {0, 1} },
+    [2] = { .load_order = VM_LOAD_POST_LAUNCHED, .vcpu_pcpu = {2, 3} },
+    [3] = { .load_order = VM_LOAD_POST_LAUNCHED, .vcpu_pcpu = {2, 3} },
 };
 struct percpu percpu[NR_CPUS];
 struct percpu *x86_this_percpu = &percpu[0];
@@ -256,14 +260,89 @@ static void reset_counts(void)
     arch_destroy_rc = 0;
 }
 
+/* HSM-003: the device model's affinity for post-launched VMs, checked
+ * against every other VM (vm_set_affinity, and again at vm_start). */
+static int set(struct vm *m, u8 p0, u8 p1, bool rt)
+{
+    return vm_set_affinity(m, (const u8[VCPUS_PER_VM]){p0, p1}, rt);
+}
+
+static void affinity_case(void)
+{
+    struct vm *v2 = &vm[2], *v3 = &vm[3];
+
+    for (u32 i = 0; i < NR_VMS; i++) {
+        vm[i].config = &vm_configs[i];
+        vm[i].lc = i < 2 ? VM_LC_STARTED : VM_LC_EMPTY;
+    }
+    /* A static VM's pinning is the board's; an EMPTY slot has no config
+     * of its own to change. */
+    TEST_ASSERT(set(&vm[1], 2, 3, false) == VM_LC_EPERM);
+    TEST_ASSERT(set(v2, 2, 3, false) == VM_LC_EINVAL);
+
+    /* create works on a copy of the board's entry. */
+    TEST_ASSERT(vm_create(v2, &vm_configs[2]) == VM_LC_OK);
+    TEST_ASSERT(v2->config != &vm_configs[2] && v2->config->vcpu_pcpu[0] == 2 &&
+                v2->config->vcpu_pcpu[1] == 3 && !v2->config->rt);
+
+    /* The declaration itself. */
+    TEST_ASSERT(set(v2, 2, NR_CPUS, false) == VM_LC_EINVAL);    /* no such pCPU */
+    TEST_ASSERT(set(v2, 3, 3, true) == VM_LC_EINVAL);           /* real-time shares itself */
+    /* Other VMs: the Service VM's pCPU0 for nobody; VM1's pCPU1 shared
+     * with a non-real-time VM only. Nothing of a refusal sticks. */
+    reset_counts();
+    TEST_ASSERT(set(v2, 0, 2, false) == VM_LC_EBUSY);
+    TEST_ASSERT(set(v2, 3, 0, true) == VM_LC_EBUSY);
+    TEST_ASSERT(set(v2, 1, 2, true) == VM_LC_EBUSY);
+    TEST_ASSERT(v2->config->vcpu_pcpu[0] == 2 && v2->config->vcpu_pcpu[1] == 3 &&
+                !v2->config->rt && n_ptreset == 0);
+    TEST_ASSERT(set(v2, 1, 1, false) == VM_LC_OK);
+    TEST_ASSERT(v2->config->vcpu_pcpu[0] == 1 && v2->config->vcpu_pcpu[1] == 1);
+    TEST_ASSERT(n_ptreset == 1);                    /* its lines re-routed */
+    TEST_ASSERT(vm_configs[2].vcpu_pcpu[0] == 2);   /* the board's untouched */
+
+    /* Real-time on 3-2, swapped: adopted as declared. */
+    TEST_ASSERT(set(v2, 3, 2, true) == VM_LC_OK);
+    TEST_ASSERT(v2->config->vcpu_pcpu[0] == 3 && v2->config->vcpu_pcpu[1] == 2 &&
+                v2->config->rt);
+
+    /* Its pCPUs are nobody else's: VM3 refused there, rt or not -- and at
+     * start too, where VM3's create put back the board's 2-3. */
+    TEST_ASSERT(vm_create(v3, &vm_configs[3]) == VM_LC_OK);
+    TEST_ASSERT(set(v3, 1, 2, false) == VM_LC_EBUSY);
+    TEST_ASSERT(set(v3, 3, 1, false) == VM_LC_EBUSY);
+    TEST_ASSERT(vm_start(v3) == VM_LC_EBUSY && v3->lc == VM_LC_CREATED);
+    /* ...and VM3 created on them first refuses VM2's start as well. */
+    TEST_ASSERT(vm_start(v2) == VM_LC_EBUSY && v2->lc == VM_LC_CREATED);
+    TEST_ASSERT(set(v3, 1, 1, false) == VM_LC_OK && vm_start(v3) == VM_LC_OK);
+    TEST_ASSERT(vm_start(v2) == VM_LC_OK && v2->lc == VM_LC_STARTED);
+
+    /* Started: no change any more (a reset back to CREATED allows one). */
+    TEST_ASSERT(set(v2, 3, 2, true) == VM_LC_EINVAL);
+    TEST_ASSERT(v2->config->vcpu_pcpu[0] == 3 && v2->config->rt);
+
+    /* Destroyed and created again: the board's affinity, not real-time. */
+    pause(v2, true);
+    TEST_ASSERT(vm_destroy(v2) == VM_LC_OK);
+    TEST_ASSERT(vm_create(v2, &vm_configs[2]) == VM_LC_OK);
+    TEST_ASSERT(v2->config->vcpu_pcpu[0] == 2 && v2->config->vcpu_pcpu[1] == 3 &&
+                !v2->config->rt);
+    pause(v2, true);
+    TEST_ASSERT(vm_destroy(v2) == VM_LC_OK);
+    pause(v3, true);
+    TEST_ASSERT(vm_destroy(v3) == VM_LC_OK);
+}
+
 int main(void)
 {
     struct vm *m = &vm[1], *svc = &vm[0];
 
     TEST_ASSERT(pg_pool_init(&pool, mem, 16) == 0);
     io_req_pages_init(NR_VMS);
-    for (u32 i = 0; i < NR_VMS; i++)
+    for (u32 i = 0; i < NR_VMS; i++) {
         vm[i].id = i;
+        vm[i].config = &vm_configs[i];      /* as vm_init leaves every slot */
+    }
 
     /* EMPTY: only create is legal. */
     TEST_ASSERT(m->lc == VM_LC_EMPTY);
@@ -515,6 +594,7 @@ int main(void)
     TEST_ASSERT(!vm_boot_image_ok(&c));
 
     system_off_case();
+    affinity_case();
     printf("vm_lifecycle %s (%d assertions)\n", tests_failed ? "FAIL" : "PASS", tests_run);
     return tests_failed != 0;
 }
