@@ -5,6 +5,7 @@
  * usage: guest_fdt_test VM0.dtb QEMU.dtb OUT.dtb OUT-virtio.dtb OUT-qemu.dtb
  * DM-014/ARM: the tree is derived from a host tree -- VM0.dtb, the
  * Service VM's, and QEMU.dtb, a raw QEMU virt one (qemu_virt_host.dts). */
+#define _GNU_SOURCE             /* memmem */
 #include <stdio.h>
 #include <string.h>
 #include "host_test.h"
@@ -136,6 +137,16 @@ int main(int argc, char **argv)
     TEST_ASSERT(guest_fdt_build(tight, sizeof(tight), &bad) == 0);
 
     save(argv[3], buf, n);
+
+    /* DM-013: a real-time VM's tree has neither the DM's RTC nor its PCI
+     * bus, and nothing else is missing. */
+    bad = dt;
+    bad.rtvm = 1;
+    size_t nr = guest_fdt_build(tight, sizeof(tight), &bad);
+    TEST_ASSERT(nr > 56 && nr < n);
+    TEST_ASSERT(memmem(buf, n, "rtc@9010000", 12) != NULL && memmem(buf, n, "pcie@3f000000", 14) != NULL);
+    TEST_ASSERT(memmem(tight, nr, "rtc@9010000", 12) == NULL && memmem(tight, nr, "pcie@3f000000", 14) == NULL);
+    TEST_ASSERT(memmem(tight, nr, "pl011@9000000", 14) != NULL && memmem(tight, nr, "apb-clk", 8) != NULL);
 
     /* DM-005/ARM: slots 0 and 1 are VM1's two virtio-mmio nodes; every slot
      * fits; a bit past the last slot is refused. */

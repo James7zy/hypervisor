@@ -2,6 +2,7 @@
 /* DM-002/AMD: the DM's x86 loader (devicemodel/arch/x86/launch.c) on a
  * buffer standing in for VM2's RAM -- files read to the layout's places,
  * x86_boot_build run on them, its failures mapped to errnos. */
+#define _GNU_SOURCE             /* memmem */
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -119,6 +120,19 @@ int main(void)
     TEST_ASSERT(load(NULL, "quiet", &klen, &rlen, &span) == 0 && rlen == 0);
     TEST_ASSERT(strncmp(cl, "quiet tsc_early_khz=", 20) == 0);
     TEST_ASSERT(get(GUEST_BOOT_PARAMS + 0x21C, 4) == 0);
+
+    /* DM-013: a real-time VM gets a static VM's tables and line -- no
+     * PCI0, pci=off -- unless --bootargs gives its own. */
+    TEST_ASSERT(load(NULL, NULL, &klen, &rlen, &span) == 0);
+    TEST_ASSERT(memmem((uint8_t *)ctx.ram + X86_BOOT_ACPI_GPA, 0x20000, "PCI0", 4) != NULL);
+    memset((uint8_t *)ctx.ram + X86_BOOT_ACPI_GPA, 0, 0x20000);
+    ctx.rtvm = 1;
+    TEST_ASSERT(load(NULL, NULL, &klen, &rlen, &span) == 0);
+    TEST_ASSERT(memmem((uint8_t *)ctx.ram + X86_BOOT_ACPI_GPA, 0x20000, "PCI0", 4) == NULL);
+    TEST_ASSERT(strcmp(cl, X86_BOOT_LINUX_CMDLINE " tsc_early_khz=2504341 hv.vm=2") == 0);
+    TEST_ASSERT(load(NULL, "quiet", &klen, &rlen, &span) == 0);
+    TEST_ASSERT(strncmp(cl, "quiet tsc_early_khz=", 20) == 0);
+    ctx.rtvm = 0;
 
     /* Failures: missing, too big for its slot, not a bzImage, a working
      * area reaching the initrd, a ramdisk past RAM, a line too long. */

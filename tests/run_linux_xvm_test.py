@@ -41,6 +41,9 @@ ABI = "1.8"
 SCHED_PICKS = ("{bb}od -An -tx4 -v {f} | {bb}awk 'NR%2==1{{id=$3;cpu=$4}} "
                "NR%2==0&&id==\"00000020\"{{print substr(cpu,1,2),$1,$3}}' | {bb}sort | {bb}uniq -c")
 SCHED_PREEMPTED = 0x100     # hypervisor/include/trace.h TRACE_SCHED_PREEMPTED
+VM2_ARGS = "earlycon=pl011,0x9000000 console=ttyAMA0 nokaslr hv.vm=2"     # the DM's --bootargs
+# DM-013: a process's state letter (T: stopped by a signal); {bb} as above.
+PROC_STATE = "{bb}awk '{{print $3}}' /proc/$(cat {pid})/stat"
 
 
 def timer_counts(text):
@@ -115,6 +118,24 @@ def self_test():
     raw = "up — vm1\r\n".encode()
     assert "".join(decoder.decode(bytes([b])) for b in raw).replace("\r", "") == "up — vm1\n"
     print("parser self-test PASS")
+
+
+def vm2_shell(q):
+    """Wait for VM2's shell and take the focus; its /proc/cmdline answers."""
+    # Its console prints regardless of focus: wait for the shell before
+    # typing into a vuart nothing reads yet (H-249).
+    q.wait(r"vm2 interactive shell", 90)
+    q.focus(2)
+    end = time.monotonic() + 30
+    while True:
+        try:
+            cmdline = q.command("cat /proc/cmdline", timeout=5)
+            break
+        except TimeoutError:
+            if time.monotonic() >= end:
+                raise
+            q.send("\n")
+    assert "hv.vm=2" in cmdline.split(), cmdline
 
 
 class Qemu:
@@ -514,34 +535,18 @@ def run(log):
         assert aff == ["HSM: vm0 affinity 3,2=-22", "HSM: vm0 create rc 0",
                        "HSM: vm0 affinity 2,4=-22 2,2rt=-22 1,2rt=-16 0,3=-16 2,3=0:rt0 3,2rt=0:rt1",
                        "HSM: vm0 affinity 2,3=-1", "HSM: vm0 destroy rc 0"], aff
-        # HSM-003: VM2 real-time, vCPU0 on pCPU3 and vCPU1 on pCPU2 (the
-        # board's own is 2-3). A collector holds those two pCPUs' trace
-        # buffers from before VM_CREATE until VM2 sits at its shell.
-        q.command("mkdir -p /tmp/sched && "
-                  "(/hyper-trace 0 /tmp/sched /dev/acrn_trace_2 /dev/acrn_trace_3 > /tmp/sched.err 2>&1 &)")
-        q.command("/hyper-dm --vmid 2 --kernel /vm2/Image --ramdisk /vm2/initrd.cpio.gz "
-                  "--bootargs 'earlycon=pl011,0x9000000 console=ttyAMA0 nokaslr hv.vm=2' "
+        # HSM-003: VM2 with vCPU0 on pCPU3 and vCPU1 on pCPU2 (the board's
+        # own is 2-3). Not real-time: DM-013 refuses emulated devices to a
+        # real-time VM (its own launch is after this one).
+        q.command(f"/hyper-dm --vmid 2 --kernel /vm2/Image --ramdisk /vm2/initrd.cpio.gz --bootargs '{VM2_ARGS}' "
                   "--vcon --vblk /vm2/disk.img --vnet tap0 --vrnd "
                   f"--vinput {evdev0},hyper-vinput-01 --ivshmem hyper-shm,0x100000 --vi2c 0:50 --vgpio 0:1,3 "
-                  "--cpu_affinity 3,2 --rtvm > /tmp/dm2.log 2>&1 & echo $! > /tmp/dm2.pid")
+                  "--cpu_affinity 3,2 > /tmp/dm2.log 2>&1 & echo $! > /tmp/dm2.pid")
         tap = q.command("for i in 1 2 3 4 5; do ip link show tap0 >/dev/null 2>&1 && break; "
                         "sleep 1; done; ip link set tap0 up && ip addr add 10.0.2.1/24 dev tap0 "
                         "&& echo tap0-ok || cat /tmp/dm2.log", timeout=20)
         assert "tap0-ok" in tap, tap
-        # Its console prints regardless of focus: wait for the shell before
-        # typing into a vuart nothing reads yet (H-249).
-        q.wait(r"vm2 interactive shell", 90)
-        q.focus(2)
-        end = time.monotonic() + 30
-        while True:
-            try:
-                cmdline = q.command("cat /proc/cmdline", timeout=5)
-                break
-            except TimeoutError:
-                if time.monotonic() >= end:
-                    raise
-                q.send("\n")
-        assert "hv.vm=2" in cmdline.split(), cmdline
+        vm2_shell(q)
         assert q.command("cat /sys/devices/system/cpu/online").strip() == "0-1"
         mem = re.search(r"^MemTotal:\s+(\d+) kB", q.command("cat /proc/meminfo"), re.M)
         assert mem is not None and 100 * 1024 <= int(mem.group(1)) <= 128 * 1024, mem
@@ -559,30 +564,10 @@ def run(log):
         # and last 64 records of each file go through the formatting script's
         # parser: known TRACE_2L events of the file's pCPU, timestamps never
         # going back; together they hold exits, interrupts and hypercalls.
-        # HSM-003: real-time, VM2's pCPUs have no quantum, and its idle
-        # vCPUs wait in an untrapped WFI: the 2 s window below would find a
-        # handful of records there. A spin on each vCPU keeps its guest
-        # tick, and so its timer exits, going -- and no quantum ends it.
+        # HSM-003: a spin on each vCPU keeps its guest tick, and so its
+        # timer exits, going through the window.
         q.command("for c in 1 2; do (taskset $c sh -c 'while :; do :; done' &); done")
         q.focus(0)
-        # HSM-003: every pick-and-enter on pCPUs 2-3 since before VM2 existed
-        # was VM2's own vCPU of that pCPU, and none followed a preemption --
-        # no other vCPU switched in, no quantum expired. Its affinity is
-        # fixed once it runs (-EINVAL).
-        st = q.command("pkill -TERM -f 'hyper-trace 0 /tmp/sched'; sleep 2; cat /tmp/sched.err")
-        st = sorted(re.findall(r"^hyper-trace: acrn_trace_(\d+): (\d+) entries, found full 0 times$",
-                               st, re.M))
-        assert [c for c, _ in st] == ["2", "3"], st
-        rt = {c: sched_picks(q.command(SCHED_PICKS.format(bb="", f=f"/tmp/sched/acrn_trace_{c}")))
-              for c in (2, 3)}
-        assert set(rt[3]) == {(3, 2, 0)} and set(rt[2]) == {(2, 2, 1)}, rt
-        late = q.command("/hsm_test 0 affinity 2 2,3").strip()
-        assert late == "HSM: vm0 affinity 2,3=-22", late
-        print(f"HSM-003/ARM: real-time VM2 at its shell; picks on pCPU3 only vm2 vCPU0 "
-              f"({rt[3][(3, 2, 0)]}), on pCPU2 only vm2 vCPU1 ({rt[2][(2, 2, 1)]}), none preempted, "
-              f"in {', '.join(f'pCPU{c} {n}' for c, n in st)} entries; refusals "
-              f"{' '.join(aff[2].split()[3:7])}, {aff[0].split()[-1]} before create, "
-              f"{aff[3].split()[-1]} static, {late.split()[-1]} started", flush=True)
         tr = q.command("mkdir -p /tmp/trace && /hyper-trace 2 /tmp/trace /dev/acrn_trace_* 2>&1",
                        timeout=60)
         took = sorted(re.findall(r"^hyper-trace: acrn_trace_(\d+): (\d+) entries, found full \d+ times$",
@@ -609,12 +594,13 @@ def run(log):
             assert all(r[3] < 3 for r in head + tail if r[2] == 0x10012) and \
                 all(r[3] < 1020 for r in head + tail if r[2] == 0x10001), (c, head, tail)
         assert seen == {0x10, 0x10001, 0x10012, 0x20}, seen
-        # HSM-003: the control -- the same count sees pCPU0's two VMs switch
-        # in there; pCPUs 2-3 still enter only VM2's own.
+        # HSM-003: pCPU0's two VMs both switch in there; pCPUs 2-3 enter
+        # only VM2's own vCPU (its quantum may preempt it).
         pk = {c: sched_picks(q.command(SCHED_PICKS.format(bb="", f=f"/tmp/trace/acrn_trace_{c}")))
               for c in (0, 2, 3)}
         assert {(c, e) for c, e, _ in pk[0]} == {(0, 0), (0, 1)}, pk[0]
-        assert set(pk[3]) <= {(3, 2, 0)} and set(pk[2]) <= {(2, 2, 1)}, pk
+        assert {(c, e, f & ~SCHED_PREEMPTED) for c, e, f in pk[3]} == {(3, 2, 0)} and \
+            {(c, e, f & ~SCHED_PREEMPTED) for c, e, f in pk[2]} == {(2, 2, 1)}, pk
         print(f"HSM-003/ARM: control pCPU0 in 2 s: " +
               ", ".join(f"vm{e} vcpu 0x{f:x} x{n}" for (_, e, f), n in sorted(pk[0].items())),
               flush=True)
@@ -969,7 +955,7 @@ def run(log):
         miss = [l for l in dm2 if " unhandled " in l and not l.startswith("dm: vm2 stopped")]
         assert miss == ["dm: vm2 unhandled read 0x3f100000 size 4"], dm2
         # HSM-003: the DM reports what VM2 got, once (its reboot keeps it).
-        assert [l for l in dm2 if " affinity " in l] == ["dm: vm2 affinity 3,2, real-time"], dm2
+        assert [l for l in dm2 if " affinity " in l] == ["dm: vm2 affinity 3,2"], dm2
         dm2 = [l for l in dm2 if l not in miss and " BAR2 at " not in l and " affinity " not in l]
         ok = len(dm2) == 16
         con2 = re.fullmatch(r"dm: vm2 hvc0 tx (\d+) rx (\d+)", dm2[6]) if ok else None
@@ -1046,6 +1032,92 @@ def run(log):
               f"held by hyper-dm), line 3 read 0 then VM0's rising edge reached VM2 as an "
               f"interrupt (value 1); lines 0 and 2 refused in VM2, free in VM0; {dm2[14][4:]}",
               flush=True)
+        # DM-013: a real-time VM gets nothing the DM emulates -- with --rtvm
+        # an emulated device is refused before the DM opens the HSM.
+        ref = q.command("/hyper-dm --vmid 2 --kernel /vm2/Image --vblk /vm2/disk.img "
+                        "--cpu_affinity 3,2 --rtvm; echo rc=$?").splitlines()
+        assert ref == ["dm: vm2 real-time: --vblk refused, the device model would emulate it",
+                       "rc=1"], ref
+        # HSM-003, DM-013: VM2 real-time on pCPUs 3 and 2 with no device of
+        # the DM's -- no RTC, no PCI bus, no io_req client. A collector holds
+        # its pCPUs' trace buffers from before VM_CREATE to its shell; the
+        # first VM2's records left in them are drained before.
+        q.command("mkdir -p /tmp/drain /tmp/sched && /hyper-trace 1 /tmp/drain /dev/acrn_trace_2 "
+                  "/dev/acrn_trace_3 > /dev/null 2>&1; "
+                  "(/hyper-trace 0 /tmp/sched /dev/acrn_trace_2 /dev/acrn_trace_3 > /tmp/sched.err 2>&1 &)")
+        q.command(f"/hyper-dm --vmid 2 --kernel /vm2/Image --ramdisk /vm2/initrd.cpio.gz --bootargs '{VM2_ARGS}' "
+                  "--cpu_affinity 3,2 --rtvm > /tmp/dm3.log 2>&1 & echo $! > /tmp/dm3.pid")
+        vm2_shell(q)
+        dt3 = q.command(DT_NODES).split()
+        assert dt3 == ["apb-clk", "chosen", "cpus", "interrupt-controller@8000000",
+                       "memory@40000000", "pl011@9000000", "psci", "timer"], dt3
+        # No quantum, and an idle vCPU's WFI does not trap: a spin on each
+        # vCPU keeps its guest tick, and so its timer exits, going.
+        q.command("for c in 1 2; do (taskset $c sh -c 'while :; do :; done' &); done")
+        q.focus(0)
+        # HSM-003: every pick-and-enter on pCPUs 2-3 since before VM2 existed
+        # was VM2's own vCPU of that pCPU, and none followed a preemption --
+        # no other vCPU switched in, no quantum expired. Its affinity is
+        # fixed once it runs (-EINVAL).
+        st = q.command("pkill -TERM -f 'hyper-trace 0 /tmp/sched'; sleep 2; cat /tmp/sched.err")
+        st = sorted(re.findall(r"^hyper-trace: acrn_trace_(\d+): (\d+) entries, found full 0 times$",
+                               st, re.M))
+        assert [c for c, _ in st] == ["2", "3"], st
+        rt = {c: sched_picks(q.command(SCHED_PICKS.format(bb="", f=f"/tmp/sched/acrn_trace_{c}")))
+              for c in (2, 3)}
+        assert set(rt[3]) == {(3, 2, 0)} and set(rt[2]) == {(2, 2, 1)}, rt
+        late = q.command("/hsm_test 0 affinity 2 2,3").strip()
+        assert late == "HSM: vm0 affinity 2,3=-22", late
+        print(f"HSM-003/ARM: real-time VM2 at its shell; picks on pCPU3 only vm2 vCPU0 "
+              f"({rt[3][(3, 2, 0)]}), on pCPU2 only vm2 vCPU1 ({rt[2][(2, 2, 1)]}), none preempted, "
+              f"in {', '.join(f'pCPU{c} {n}' for c, n in st)} entries; refusals "
+              f"{' '.join(aff[2].split()[3:7])}, {aff[0].split()[-1]} before create, "
+              f"{aff[3].split()[-1]} static, {late.split()[-1]} started", flush=True)
+        # DM-013: its DM stopped (SIGSTOP), VM2 runs on. Over 2 s its pCPUs
+        # record its exits -- a pick, if any, still its own vCPU, never
+        # preempted -- and in VM2 both vCPUs' timer interrupts count on.
+        q.command("kill -STOP $(cat /tmp/dm3.pid)")
+        assert q.command(PROC_STATE.format(bb="", pid="/tmp/dm3.pid")).strip() == "T"
+        win = q.command("mkdir -p /tmp/rt && /hyper-trace 2 /tmp/rt /dev/acrn_trace_2 /dev/acrn_trace_3 2>&1",
+                        timeout=60)
+        got = dict(re.findall(r"^hyper-trace: acrn_trace_(\d+): (\d+) entries, found full 0 times$",
+                              win, re.M))
+        assert sorted(got) == ["2", "3"] and all(int(n) >= 64 for n in got.values()), win
+        pk = {c: sched_picks(q.command(SCHED_PICKS.format(bb="", f=f"/tmp/rt/acrn_trace_{c}")))
+              for c in (2, 3)}
+        assert set(pk[3]) <= {(3, 2, 0)} and set(pk[2]) <= {(2, 2, 1)}, pk
+        q.focus(2)
+        t0 = timer_counts(q.command("grep arch_timer /proc/interrupts"))
+        t1 = timer_counts(q.command("sleep 2; grep arch_timer /proc/interrupts"))
+        assert all(b > a for a, b in zip(t0, t1)), (t0, t1)
+        q.focus(0)
+        assert q.command(PROC_STATE.format(bb="", pid="/tmp/dm3.pid")).strip() == "T"
+        # DM-013 (ACRN: a DM does not destroy a running RTVM): SIGTERM ends
+        # the DM, not VM2, which needs nothing of it and runs on.
+        dm3 = q.command("kill -CONT $(cat /tmp/dm3.pid); kill -TERM $(cat /tmp/dm3.pid); "
+                        "wait $(cat /tmp/dm3.pid); echo rc=$?; cat /tmp/dm3.log", timeout=30)
+        dm3 = [l for l in dm3.splitlines() if l.startswith(("dm: ", "rc="))]
+        assert len(dm3) == 5 and dm3[:3] == ["rc=0", "dm: vm2 created, 128 MB at 0x40000000",
+                                             "dm: vm2 affinity 3,2, real-time"] and \
+            dm3[3].startswith("dm: vm2 started, kernel ") and \
+            dm3[4] == "dm: vm2 real-time, left running", dm3
+        q.focus(2)
+        t2 = timer_counts(q.command("sleep 1; grep arch_timer /proc/interrupts"))
+        assert all(b > a for a, b in zip(t1, t2)), (t1, t2)
+        # Its own power-off stops it; nobody manages it now, so the Service
+        # VM pauses and destroys it.
+        q.command("pkill -f 'while :; do :; done'")
+        q.send("poweroff -f\n")
+        q.wait(r"^\[hv\] PSCI: VM2 SYSTEM_OFF - stopping all vCPUs\n", 30)
+        q.focus(0)
+        gone = [l for l in q.command("/hsm_test 0 vmop pause 2; sleep 1; /hsm_test 0 vmop destroy 2")
+                .splitlines() if l.startswith("HSM: ")]
+        assert gone == ["HSM: vm0 pause rc 0", "HSM: vm0 destroy rc 0"], gone
+        print(f"DM-013/ARM: --rtvm with --vblk refused; real-time VM2's tree {' '.join(dt3)}; "
+              f"its DM stopped: pCPU2 {got['2']}, pCPU3 {got['3']} trace entries in 2 s, picks "
+              f"{sum(pk[2].values())}/{sum(pk[3].values())} its own, none preempted, arch_timer "
+              f"{t0} -> {t1}; SIGTERM: {dm3[4][4:]}, arch_timer -> {t2}; powered off, "
+              f"paused and destroyed by the Service VM", flush=True)
         # DM-004/common (ADR-0038): the DM launches the post-launched VM2 on
         # 128 MB of its own memory -- the HSM pins and maps it -- and the
         # guest's store into its last 8 bytes shows up in the DM's buffer;
