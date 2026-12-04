@@ -168,7 +168,7 @@ int vm_arch_create(struct vm *m)
         return -1;
     /* A shared ASID would let one VM hit the other's translations. */
     for (u32 i = 0; i < (u32)NR_VMS; i++)
-        if (&vm_configs[i] != cfg && vm_configs[i].arch.vmid == cfg->arch.vmid)
+        if (i != m->id && vm_configs[i].arch.vmid == cfg->arch.vmid)
             return -1;
     if (x86_vm_boot_prepare(m) != 0)
         return -1;

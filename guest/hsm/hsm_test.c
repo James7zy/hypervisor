@@ -459,6 +459,36 @@ static int mem_cmd(int fd, unsigned int self, int argc, char **argv)
     return -EINVAL;
 }
 
+/* HSM-003: one VM_SET_AFFINITY per argument -- "3,2" puts vCPU0 on pCPU3
+ * and vCPU1 on pCPU2, an "rt" suffix asks for real-time -- printed as
+ * "SPEC=rc", and for an accepted one ":rt" and the query's real-time bit. */
+static int affinity_cmd(int fd, const char *vm, unsigned int vmid, int n, char **spec)
+{
+    printf("HSM: vm%s affinity", vm);
+    for (int i = 0; i < n; i++) {
+        struct hv_hsm_vm_affinity a = { .vmid = vmid };
+        unsigned long long st = 0;
+        const char *p = spec[i];
+        char *end;
+        int rc;
+
+        while (*p != '\0' && strcmp(p, "rt") != 0 && a.nr_vcpus < 8) {
+            a.pcpus |= (strtoull(p, &end, 10) & 0xFFULL) << (8 * a.nr_vcpus++);
+            p = *end == ',' ? end + 1 : end;
+        }
+        a.flags = strcmp(p, "rt") == 0 ? HV_HSM_AFFINITY_RT : 0;
+        rc = ioctl(fd, HV_HSM_IOCTL_VM_SET_AFFINITY, &a) < 0 ? -errno : 0;
+        printf(" %s=%d", spec[i], rc);
+        if (rc == 0) {
+            if (query(fd, vmid, 0, &st) < 0)
+                return -1;
+            printf(":rt%llu", HV_HSM_VM_QUERY_RT(st));
+        }
+    }
+    printf("\n");
+    return 0;
+}
+
 int main(int argc, char **argv)
 {
     const char *vm = argc > 1 ? argv[1] : "?";
@@ -524,6 +554,14 @@ int main(int argc, char **argv)
         printf("HSM: vm%s %s %u 0x%llx rc %d\n", vm, argv[3], d.vmid, d.dev, rc);
         close(fd);
         return 0;
+    }
+
+    if (argc > 4 && !strcmp(argv[2], "affinity")) {
+        int rc = affinity_cmd(fd, vm, (unsigned int)strtoul(argv[3], NULL, 0),
+                              argc - 4, argv + 4);
+
+        close(fd);
+        return rc < 0 ? fail(vm, argv[2]) : 0;
     }
 
     /* H-245: complete a slot this fd never took -- the HSM must refuse. */

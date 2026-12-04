@@ -50,6 +50,17 @@ struct vm;
 #define HC_VM_START     HC_NR(HC_MOD_VM, 4)
 #define HC_VM_RESET     HC_NR(HC_MOD_VM, 5)
 #define HC_VM_DESTROY   HC_NR(HC_MOD_VM, 6)
+/* ABI 1.8 (HSM-003), Service VM only: a1 = target vmid, a2 = the pCPU
+ * (logical number) of vCPU i in bits [8i+7:8i], a3 = how many vCPUs a2
+ * describes (the VM's count), a4 = flags (HC_AFFINITY_RT; others MBZ);
+ * a2's bytes past a3 MBZ. The target must be a CREATED post-launched VM;
+ * the next create puts back its board affinity. EPERM: a static VM;
+ * EINVAL: not CREATED, malformed, a pCPU out of range, or real-time with
+ * two vCPUs on one pCPU; EBUSY: a pCPU of the Service VM or of a real-time
+ * VM, or, real-time, one any other VM is affined to. VM_START answers EBUSY
+ * too if another VM took one of its pCPUs since. */
+#define HC_VM_SET_AFFINITY HC_NR(HC_MOD_VM, 7)
+#define HC_AFFINITY_RT     1ULL
 /* Service VM only: a1 = target vmid; returns the guest-physical address of
  * the target's io_req page in the caller's address space (HV-025b). */
 #define HC_IO_REQ_PAGE  HC_NR(HC_MOD_IO, 0)
@@ -153,6 +164,8 @@ struct vm;
 #define HC_VM_QUERY_LC(x)        (((x) >> 34) & 0x3ULL)
 #define HC_VM_QUERY_EVENT(x)     (((x) >> 36) & 0xFULL)
 #define HC_VM_QUERY_EVENT_SEQ(x) (((x) >> 40) & 0xFFULL)
+/* ABI 1.8: the VM is real-time (HC_VM_SET_AFFINITY). */
+#define HC_VM_QUERY_RT           (1ULL << 48)
 
 /* Width of the vmid field in the answers (bits[15:0]). */
 #define HC_VMID_BITS 16

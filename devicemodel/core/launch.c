@@ -51,10 +51,19 @@ static int pause_quiesced(struct vmctx *ctx)
 int launch_create(struct vmctx *ctx)
 {
     unsigned id = ctx->vmid;
+    unsigned long long s = 0;
     int rc;
 
     if ((rc = vm_create(ctx)) != 0) {
         printf("dm: vm%u create: %s\n", id, strerror(-rc));
+        return rc;
+    }
+    /* HSM-003: before anything runs; the query shows what was adopted. */
+    if (ctx->cpu_affinity != NULL &&
+        ((rc = vm_set_affinity(ctx, ctx->cpu_affinity, ctx->rtvm)) != 0 ||
+         (rc = vm_query(ctx, &s)) != 0)) {
+        printf("dm: vm%u affinity %s: %s\n", id, ctx->cpu_affinity, strerror(-rc));
+        (void)vm_destroy(ctx);
         return rc;
     }
     if ((rc = vm_setup_memory(ctx)) != 0) {
@@ -64,6 +73,9 @@ int launch_create(struct vmctx *ctx)
     }
     printf("dm: vm%u created, %zu MB at 0x%llx\n", id, ctx->ram_size >> 20,
            (unsigned long long)ctx->ram_gpa);
+    if (ctx->cpu_affinity != NULL)
+        printf("dm: vm%u affinity %s%s\n", id, ctx->cpu_affinity,
+               HV_HSM_VM_QUERY_RT(s) ? ", real-time" : "");
     /* HSM-009: before START; destroy hands it back. */
     if (ctx->pt_dev != 0 && (rc = vm_assign_device(ctx, ctx->pt_dev)) != 0) {
         printf("dm: vm%u device 0x%llx: %s\n", id, (unsigned long long)ctx->pt_dev,
