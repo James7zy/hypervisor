@@ -266,6 +266,39 @@ initramfs 起两个真实 VM，验证 2×2-on-2 共享拓扑下 vtimer、跨 VM 
    > 压缩后约 8.2 MB（DTS 的 initrd 上界 16 MB）。之后在模块树里编模块的票以 `../linux-6.12.103-input` 为 `make -C` 的树（它的 `.config`
    > 就是当前的 guest 配置）。
 
+   > **2026-12-04 修订（H-195）**：DM 加了 virtio-i2c（`hyper-dm` 变了），VM0 加测试适配器 `i2c_regchip.ko`（`guest/i2c_regchip/`）。
+   > 内核配置加 `CONFIG_I2C=m`、`CONFIG_I2C_CHARDEV=m`、`CONFIG_I2C_VIRTIO=m`。**只编模块，Image 不变，只更新第 2 行 sha256**。
+   > `I2C=m` 时 `I2C_BOARDINFO`（无提示的 bool）是 `y`，`i2c-boardinfo.o` 本该进 vmlinux；钉住的 vmlinux 没有它，`make modules` 的
+   > modpost 报 `__i2c_board_list` 等三个符号 undefined。私有树里改 `drivers/i2c/Makefile` 一行，把它链进 `i2c-core.ko`；下次重建
+   > Image 时撤掉这行。私有树是 `-rng` 的副本（`-rng` 与 `-input` 只读），`.config` 用本仓库的 guest 配置（含 H-194 的输入项，
+   > 所以树里也编出 `evdev.ko` 等；只取 i2c 的三个，它们与只开 I2C 时编出的逐字节相同）。以装好的 `/tmp/initramfs.cpio.gz`
+   > （H-194 之后的 `d904ccb9…`）为底：
+   >
+   > ```sh
+   > cp -a ../linux-6.12.103-rng ../linux-6.12.103-i2c && K=../linux-6.12.103-i2c G=build/gate
+   > cp guest/linux-6.12-qemu_virt.config $K/.config
+   > make -C $K ARCH=arm64 CROSS_COMPILE=aarch64-none-linux-gnu- olddefconfig
+   > sed -i 's/^obj-\$(CONFIG_I2C_BOARDINFO)\t+= i2c-boardinfo.o$/i2c-core-$(CONFIG_I2C_BOARDINFO)\t+= i2c-boardinfo.o/' \
+   >     $K/drivers/i2c/Makefile
+   > make -C $K -j"$(nproc)" ARCH=arm64 CROSS_COMPILE=aarch64-none-linux-gnu- modules
+   > sha256sum $K/arch/arm64/boot/Image                        # 仍是 bd67015b…（vmlinux 未重链）
+   > modinfo -F vermagic $K/drivers/i2c/i2c-core.ko             # 6.12.103-hv+ SMP mod_unload aarch64
+   > mkdir -p $G/regchip && cp guest/i2c_regchip/i2c_regchip.c guest/i2c_regchip/Makefile $G/regchip/
+   > make -C $K ARCH=arm64 CROSS_COMPILE=aarch64-none-linux-gnu- M=$PWD/$G/regchip modules
+   > make dm && rm -rf $G/work && mkdir -p $G/work/ir $G/work/ir2
+   > (cd $G/work/ir && zcat /tmp/initramfs.cpio.gz | cpio -id --quiet)
+   > (cd $G/work/ir2 && zcat ../ir/vm2/initrd.cpio.gz | cpio -id --quiet)
+   > cp $K/drivers/i2c/i2c-core.ko $K/drivers/i2c/i2c-dev.ko $G/regchip/i2c_regchip.ko build/dm/hyper-dm $G/work/ir/
+   > cp $K/drivers/i2c/i2c-core.ko $K/drivers/i2c/i2c-dev.ko $K/drivers/i2c/busses/i2c-virtio.ko $G/work/ir2/
+   > (cd $G/work/ir2 && find . | sort | cpio -o -H newc --quiet | gzip -9n) > $G/work/ir/vm2/initrd.cpio.gz
+   > (cd $G/work/ir && find . | sort | cpio -o -H newc --quiet | gzip -9n) > $G/initramfs.cpio.gz
+   > sed -i "2s/^[0-9a-f]*/$(sha256sum $G/initramfs.cpio.gz | cut -d' ' -f1)/" tests/linux-gate.sha256
+   > make test-linux LINUX_INITRD=$PWD/$G/initramfs.cpio.gz
+   > ```
+   >
+   > 两边的 busybox 已有 `i2cget`、`i2cset`、`i2ctransfer`。压缩后约 8.2 MB。i2c-stub 不能当后备：它只有 SMBus，没有 `master_xfer`。
+   > 之后在模块树里编模块的票以 `../linux-6.12.103-i2c` 为 `make -C` 的树（`.config` 是当前 guest 配置，`drivers/i2c/Makefile` 有上面那行）。
+
 3. guest DTB + hypervisor ELF：
 
    ```sh
