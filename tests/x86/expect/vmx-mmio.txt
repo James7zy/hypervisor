@@ -1,0 +1,11 @@
+[hv] VMX HVC: done VM0 (x1=0x0)
+[hv] VMX HVC: done VM1 (x1=0x0)
+[hv] VMX MMIO: VM0 gpa=0x3f000000
+instruction not emulated, vCPU parked
+[hv] VMX EPT: VM1 gpa=0x3f000000 qual=0x81 
+!VMX exit 0x
+!VMX EPT: VM0
+!VMX MMIO: VM1
+!device failed
+!does not match
+!not readable

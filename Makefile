@@ -547,6 +547,13 @@ $(BUILD_DIR)/host/x86_ioapic_test: tests/host/x86_ioapic_test.c \
 	$(HOST_CC) $(HOST_TEST_CFLAGS) -Ihypervisor/arch/x86/include -o $@ tests/host/x86_ioapic_test.c \
 	    hypervisor/arch/x86/common/ioapic.c
 
+# HV-058: the VMX register cache and exit decoding against a fake VMCS.
+$(BUILD_DIR)/host/x86_vmx_test: tests/host/x86_vmx_test.c hypervisor/arch/x86/vmx/vmx_regs.c \
+    hypervisor/arch/x86/vmx/vmx_regs.h hypervisor/arch/x86/vmx/vmcs.h tests/host/host_test.h
+	@mkdir -p $(dir $@)
+	$(HOST_CC) $(HOST_TEST_CFLAGS) -Ihypervisor/arch/x86/include -o $@ tests/host/x86_vmx_test.c \
+	    hypervisor/arch/x86/vmx/vmx_regs.c
+
 # HV-027: a passed-through function's configuration space as its VM sees it.
 $(BUILD_DIR)/host/x86_pci_vdev_test: tests/host/x86_pci_vdev_test.c \
     hypervisor/arch/x86/common/pci_vdev.c hypervisor/arch/x86/common/pci.h tests/host/host_test.h
@@ -1124,7 +1131,7 @@ $(BUILD_DIR)/host/vcpu_stats_test: $(HOST_VCPU_STATS_SRCS) tests/host/host_test.
 host-test: $(BUILD_DIR)/host/pause_confirmation_test $(BUILD_DIR)/host/hook_contract_test $(BUILD_DIR)/host/id_filter_test $(BUILD_DIR)/host/smc_route_test $(BUILD_DIR)/host/data_abort_test $(BUILD_DIR)/host/host_test $(BUILD_DIR)/host/sched_test $(BUILD_DIR)/host/vcpu_state_race_test $(BUILD_DIR)/host/hypercall_test $(BUILD_DIR)/host/sbuf_test $(BUILD_DIR)/host/s2_test $(BUILD_DIR)/host/el2_pt_test $(BUILD_DIR)/host/stage2_build_linux_test $(BUILD_DIR)/host/stage2_build_svm_test $(BUILD_DIR)/host/insn_decode_test $(BUILD_DIR)/host/io_req_test $(BUILD_DIR)/host/irq_owner_test $(BUILD_DIR)/host/vcpu_stats_test $(BUILD_DIR)/host/virq_test $(BUILD_DIR)/host/ptdev_test $(BUILD_DIR)/host/iommu_test $(BUILD_DIR)/host/pt_mmio_test $(BUILD_DIR)/host/pt_mmio_claim_test $(BUILD_DIR)/host/dm_test $(BUILD_DIR)/host/mem_test $(BUILD_DIR)/host/pl031_test $(BUILD_DIR)/host/pci_ecam_test $(BUILD_DIR)/host/ivshmem_test $(BUILD_DIR)/host/virtio_test $(BUILD_DIR)/host/virtio_mmio_test $(BUILD_DIR)/host/vmmapi_test $(BUILD_DIR)/host/virtio_console_test $(BUILD_DIR)/host/pgpool_test $(BUILD_DIR)/host/npt_test $(BUILD_DIR)/host/vm_memmap_test $(BUILD_DIR)/host/vm_lifecycle_test $(BUILD_DIR)/host/guest_fdt_test $(BUILD_DIR)/host/guest-ref-vm2.dtb $(BUILD_DIR)/host/irq_table_test $(BUILD_DIR)/host/acpi_test $(BUILD_DIR)/host/guest-ref-vm1.dtb $(BUILD_DIR)/host/guest-ref-vm0.dtb $(BUILD_DIR)/host/qemu-virt-host.dtb $(BUILD_DIR)/host/virtio_block_test $(BUILD_DIR)/host/virtio_net_test $(BUILD_DIR)/host/virtio_rnd_test $(BUILD_DIR)/host/virtio_input_test $(BUILD_DIR)/host/virtio_i2c_test $(BUILD_DIR)/host/virtio_gpio_test $(BUILD_DIR)/host/hyper_trace_test $(BUILD_DIR)/host/hsm_ioeventfd_test $(BUILD_DIR)/host/vuart_test $(BUILD_DIR)/host/vuart16550_test $(BUILD_DIR)/host/vwdt_test $(BUILD_DIR)/host/vwdt_esb_test $(BUILD_DIR)/host/vits_test $(BUILD_DIR)/host/instr_emul_test $(BUILD_DIR)/host/guest_fetch_test $(BUILD_DIR)/host/hv_timer_test $(BUILD_DIR)/host/lapic_conv_test $(BUILD_DIR)/host/vlapic_test $(BUILD_DIR)/host/vioapic_test $(BUILD_DIR)/host/x86_boot_test $(BUILD_DIR)/host/x86_guest_layout_test $(BUILD_DIR)/host/dm_x86_load_test \
     $(BUILD_DIR)/host/pci_core_test $(BUILD_DIR)/host/pci_conf1_test $(BUILD_DIR)/host/x86_io_fwd_test \
     $(BUILD_DIR)/host/x86_pci_test $(BUILD_DIR)/host/x86_pci_vdev_test $(BUILD_DIR)/host/x86_ioapic_test $(BUILD_DIR)/host/amdvi_test $(BUILD_DIR)/host/smmuv3_test \
-    $(BUILD_DIR)/host/virtio_pci_test $(BUILD_DIR)/host/x86_vmexit_test
+    $(BUILD_DIR)/host/virtio_pci_test $(BUILD_DIR)/host/x86_vmexit_test $(BUILD_DIR)/host/x86_vmx_test
 	$(BUILD_DIR)/host/pause_confirmation_test
 	$(BUILD_DIR)/host/data_abort_test
 	$(BUILD_DIR)/host/host_test
@@ -1199,6 +1206,7 @@ host-test: $(BUILD_DIR)/host/pause_confirmation_test $(BUILD_DIR)/host/hook_cont
 	$(BUILD_DIR)/host/amdvi_test
 	$(BUILD_DIR)/host/smmuv3_test
 	$(BUILD_DIR)/host/x86_vmexit_test
+	$(BUILD_DIR)/host/x86_vmx_test
 	$(BUILD_DIR)/host/virtio_pci_test
 	$(MAKE) --no-print-directory dm-x86 DM_X86_CC=$(HOST_CC)    # needs static libc; build.sh rebuilds it
 	$(MAKE) --no-print-directory hyper-trace-x86 TRACE_X86_CC=$(HOST_CC)
@@ -1567,7 +1575,9 @@ test-x86-stub:
 # default (Linux) profile is link-only in test-x86-stub and boots Linux in
 # make test-x86-linux.
 .PHONY: test-x86
-X86_SVM_BUILD_DIR := build/test-x86-svm
+# HV-058: `make test-x86 X86=vmx` builds the same profile on the VMX backend
+# into its own directory and boots it under KVM (nested VMX), see below.
+X86_SVM_BUILD_DIR := build/test-x86-$(if $(filter vmx,$(X86)),vmx,svm)
 X86_PT_BUILD_DIR := build/test-x86-pt
 # q35's own functions (host bridge, 1f.0/2/3 multi-function), AMD-Vi, edu
 # at 0:4.0 for VM1, a second edu behind a root port and (HSM-009) a third at
@@ -1585,11 +1595,35 @@ X86_GUESTS := $(addprefix $(X86_SVM_BUILD_DIR)/guest/,basic.bin lifecycle.bin np
 $(X86_SVM_BUILD_DIR)/guest/%.elf: tests/x86/guest/boot.S tests/x86/guest/%.S tests/x86/guest/guest.lds
 	@mkdir -p $(dir $@)
 	$(X86_CROSS_COMPILE)gcc -nostdlib -static -no-pie -Wl,--build-id=none \
+	    $(if $(filter vmx,$(X86)),-Dvmmcall=vmcall) \
 	    -T tests/x86/guest/guest.lds -o $@ tests/x86/guest/boot.S tests/x86/guest/$*.S
 
 $(X86_SVM_BUILD_DIR)/guest/%.bin: $(X86_SVM_BUILD_DIR)/guest/%.elf
 	$(X86_CROSS_COMPILE)objcopy -O binary $< $@
 
+ifeq ($(X86),vmx)
+# HV-058: Intel VMX under KVM (nested VMX on an Intel host; run it as
+# `sg kvm -c ...` if the login lacks the kvm group). The hypercall is VMCALL
+# (the guests are built with -Dvmmcall=vmcall). Three scenarios: basic
+# (hypercalls, exits, isolation, preemption), uart (port I/O) and mmio
+# (decode). Not run: lifecycle (VM teardown, H-277), npt (EPT edits, H-278),
+# irq (interrupt injection, H-279), pt / pt-absent (AMD-Vi; no VT-d).
+X86_VMX_RUN := X86_TEST_ACCEL=kvm X86_TEST_CPU=host,-hypervisor
+test-x86: $(X86_GUESTS)
+	$(MAKE) ARCH=x86 CROSS_COMPILE=$(X86_CROSS_COMPILE) HV_GUEST=svm_x86 \
+	        CONFIG=hypervisor/arch/x86/configs/qemu_pc_defconfig \
+	        BUILD_DIR=$(X86_SVM_BUILD_DIR) all
+	$(X86_CROSS_COMPILE)objcopy -O elf32-i386 $(X86_SVM_BUILD_DIR)/hypervisor.elf $(X86_SVM_BUILD_DIR)/hypervisor32.elf
+	X86_GUEST_LOADERS="$(X86_SVM_BUILD_DIR)/guest/basic.bin@0x1000000 $(X86_SVM_BUILD_DIR)/guest/basic.bin@0x40200000" \
+	$(X86_VMX_RUN) sh tests/run_x86_test.sh $(X86_SVM_BUILD_DIR)/hypervisor32.elf \
+	    tests/x86/expect/boot.txt tests/x86/expect/vmx.txt
+	X86_GUEST_LOADERS="$(X86_SVM_BUILD_DIR)/guest/uart0.bin@0x1000000 $(X86_SVM_BUILD_DIR)/guest/uart1.bin@0x40200000" \
+	X86_TEST_INPUT=x $(X86_VMX_RUN) sh tests/run_x86_test.sh $(X86_SVM_BUILD_DIR)/hypervisor32.elf \
+	    tests/x86/expect/vmx-uart.txt
+	X86_GUEST_LOADERS="$(X86_SVM_BUILD_DIR)/guest/mmio.bin@0x1000000 $(X86_SVM_BUILD_DIR)/guest/mmio1.bin@0x40200000" \
+	$(X86_VMX_RUN) sh tests/run_x86_test.sh $(X86_SVM_BUILD_DIR)/hypervisor32.elf \
+	    tests/x86/expect/vmx-mmio.txt
+else
 test-x86: $(X86_GUESTS)
 	$(MAKE) ARCH=x86 CROSS_COMPILE=$(X86_CROSS_COMPILE) HV_GUEST=svm_x86 \
 	        CONFIG=hypervisor/arch/x86/configs/qemu_pc_defconfig \
@@ -1624,6 +1658,7 @@ test-x86: $(X86_GUESTS)
 	X86_GUEST_LOADERS="$(X86_SVM_BUILD_DIR)/guest/basic.bin@0x1000000 $(X86_SVM_BUILD_DIR)/guest/basic.bin@0x40200000" \
 	sh tests/run_x86_test.sh $(X86_PT_BUILD_DIR)/hypervisor32.elf \
 	    tests/x86/expect/pt-absent.txt
+endif
 
 S2PERM_BUILD_DIR := build/test-s2perm
 S2PERM_BINS := $(addprefix $(S2PERM_BUILD_DIR)/svm/svm-s2perm-,0.bin 1.bin)
