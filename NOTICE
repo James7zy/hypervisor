@@ -71,3 +71,12 @@ Project ACRN
       half) at 14d244b99, after QEMU's docs/specs/ivshmem-spec.rst; the
       implementation (BAR2 served from the DM's mapping) is the
       project's own.
+
+  - devicemodel/hw/virtio_input.c, devicemodel/include/virtio_input.h
+      which EVIOCG* ioctl answers each virtio-input config select, the
+      serial taken from the command line (EVDEV[,SERIAL]), the
+      EVIOCGVERSION check and EVIOCGRAB on open, and leaving EV_MSC out of
+      the status queue, after ACRN's
+      devicemodel/hw/pci/virtio/virtio_input.c at 14d244b99; the
+      implementation (one event per buffer on the DM's loop, descriptor
+      checks, the status allow-list) is the project's own.
