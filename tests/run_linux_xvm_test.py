@@ -189,6 +189,9 @@ class Qemu:
     def send(self, text):
         # Match the existing vSPI transport: stay below the 16-byte guest FIFO.
         data = text.encode()
+        # One drain can queue all of it for the VM before the VM reads any
+        # (x86 polls late under load): stay within its vUART ring (vuart.c).
+        assert len(data) < 4096, len(data)
         for start in range(0, len(data), 4):
             self.proc.stdin.write(data[start:start + 4])
             self.proc.stdin.flush()

@@ -809,7 +809,12 @@ def run(log):
               f"{sum(pk[4].values())}/{sum(pk[5].values())} its own, none preempted, LOC "
               f"{t0} -> {t1}; SIGTERM: {dm3[4][4:]}, LOC -> {t2}; powered off, paused and "
               f"destroyed by the Service VM", flush=True)
+        mark = len(q.transcript)
         topology(q, "on")                # VM1 rebooted above; "destroyed" is VM2's real check
+        # DM-011/AMD: nothing typed into any VM was dropped -- every line the
+        # gate typed fitted its VM's ring, however late the drain ran.
+        assert "console input dropped" not in q.transcript[mark:], q.transcript[mark:]
+        print("DM-011/AMD: no console input dropped", flush=True)
         print(f"VM0: the DM booted VM2 to its /init (PCI host bridge over CF8/CFC; "
               f"virtio-pci hvc0 echo and vda read/write, INTx on GSI 17/18; "
               f"io_req {io.group(1)}, upcalls {up2} -> {up3}); "
