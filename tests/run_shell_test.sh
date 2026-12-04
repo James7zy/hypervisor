@@ -62,10 +62,10 @@ drive_shell() {
     # the HV shell (the bare-metal VM deliberately does not consume it).
     printf 'post_attach_probe\r'
     sleep "${STEP}"
-    # DM-011 / H-249: VM1 never reads its input. 300 more bytes overflow its
-    # 255-byte ring (18 + 300 - 255 = 63 dropped) and the Ctrl-T behind them
+    # DM-011 / H-249: VM1 never reads its input. 4140 more bytes overflow its
+    # 4095-byte ring (18 + 4140 - 4095 = 63 dropped) and the Ctrl-T behind them
     # must still reach the shell -- the old drain stopped reading and froze.
-    printf '%0300d' 0
+    printf '%04140d' 0
     sleep "${STEP}"
     printf '%s' "${ESC}"          # re-enter the shell from VM1
     sleep "${STEP}"
