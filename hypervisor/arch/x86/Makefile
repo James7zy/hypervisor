@@ -12,8 +12,9 @@ X86 ?= svm
 ifeq ($(X86),svm)
 virt-objs := svm.o npt.o svm_run.o amdvi_tbl.o amd_iommu.o
 else ifeq ($(X86),vmx)
-# shortcut: svm/npt.c builds the EPT too (vmx.c says how), until H-278.
-virt-objs := vmx.o vmx_run.o vmx_regs.o ../svm/npt.o
+# svm/npt.c is the walker the NPT and the EPT share (HV-046/Intel); ept.c
+# is the EPT's leaf format.
+virt-objs := vmx.o vmx_run.o vmx_regs.o ept.o ../svm/npt.o
 else
 $(error X86=$(X86) is not a backend (svm or vmx))
 endif

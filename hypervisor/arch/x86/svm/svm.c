@@ -181,8 +181,8 @@ int vm_arch_create(struct vm *m)
         bool flush = false;
 
         rc = cfg->load_order != VM_LOAD_STATIC ? 0 :
-             npt_map(&npt_pool, root, cfg->mem_base, cfg->ram_pa, cfg->mem_size,
-                     NPT_RW, &flush);
+             npt_map(&npt_fmt_svm, &npt_pool, root, cfg->mem_base, cfg->ram_pa,
+                     cfg->mem_size, NPT_RW, &flush);
         /* DM-004/AMD: the Service VM reaches every VM's io_req page at
          * BOARD_IO_REQ_IPA, as on arm64 (stage2.c); HC_IO_REQ_PAGE answers
          * from io_req_base_ipa.
@@ -193,7 +193,8 @@ int vm_arch_create(struct vm *m)
             struct io_req_page *page = io_req_page_get(i);
 
             rc = page == NULL ? -1 :
-                 npt_map(&npt_pool, root, (u64)BOARD_IO_REQ_IPA + (u64)i * IO_REQ_PAGE_SIZE,
+                 npt_map(&npt_fmt_svm, &npt_pool, root,
+                         (u64)BOARD_IO_REQ_IPA + (u64)i * IO_REQ_PAGE_SIZE,
                          pa(page), IO_REQ_PAGE_SIZE, NPT_RW | NPT_NX, &flush);
             if (rc != 0)
                 bad_page = i;
@@ -246,7 +247,7 @@ int vm_arch_destroy(struct vm *m)
 int vm_arch_mem_region(struct vm *m, u32 op, u64 ipa, u64 pa, u64 len, u32 prot)
 {
     /* UNMAP carries no attributes (prot 0, which has no R). */
-    u64 attr = op == HC_MEM_OP_UNMAP ? 0U : npt_attr_from_prot(prot);
+    u64 attr = op == HC_MEM_OP_UNMAP ? 0U : npt_attr_from_prot(&npt_fmt_svm, prot);
     bool flush = false;
     int rc;
 
@@ -260,11 +261,11 @@ int vm_arch_mem_region(struct vm *m, u32 op, u64 ipa, u64 pa, u64 len, u32 prot)
     if (root == NULL)
         rc = NPT_EINVAL;
     else if (op == HC_MEM_OP_MAP)
-        rc = npt_map(&npt_pool, root, ipa, pa, len, attr, &flush);
+        rc = npt_map(&npt_fmt_svm, &npt_pool, root, ipa, pa, len, attr, &flush);
     else if (op == HC_MEM_OP_UNMAP)
-        rc = npt_unmap(&npt_pool, root, ipa, len, &flush);
+        rc = npt_unmap(&npt_fmt_svm, &npt_pool, root, ipa, len, &flush);
     else
-        rc = npt_protect(&npt_pool, root, ipa, len, attr, &flush);
+        rc = npt_protect(&npt_fmt_svm, &npt_pool, root, ipa, len, attr, &flush);
     spin_unlock(&npt_lock);
     /* Failures too: a split may have happened before an ENOMEM. A vCPU
      * never reset has no VMCB (and gets TLB_CONTROL = 1 when it is). */
