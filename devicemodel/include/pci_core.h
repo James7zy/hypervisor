@@ -84,6 +84,13 @@ struct pci_vdev_ops {
                           int baridx, uint64_t offset, int size, uint64_t value);
     uint64_t (*vdev_barread)(struct vmctx *ctx, int vcpu, struct pci_vdev *pi,
                              int baridx, uint64_t offset, int size);
+    /* DM-016 (bhyve's pe_baraddr; ACRN has none): memory BAR baridx went
+     * into the MMIO table at `address` (enabled 1) or out of it (0) --
+     * decoding turned on or off, or the guest moved it (out at the old
+     * address, then in at the new one). After the core's own change; not
+     * called for a move the table refused. Optional. */
+    void (*vdev_baraddr)(struct vmctx *ctx, struct pci_vdev *pi, int baridx,
+                         int enabled, uint64_t address);
 };
 
 struct pci_vdev {

@@ -61,3 +61,13 @@ Project ACRN
       PCI IDs (0x1275:0x1275) are bhyve's. The implementation in
       devicemodel/core/pci_core.c and devicemodel/hw/hostbridge.c is the
       project's own.
+      The optional vdev_baraddr callback follows bhyve's pe_baraddr.
+
+  - devicemodel/hw/ivshmem.c, devicemodel/include/ivshmem.h
+      the device's identity (0x1af4:0x1110, class 0x05, revision 1), its
+      BAR numbers and register offsets, the values the registers read
+      (IntrMask, IntrStatus and IVPosition 0) and the shared-memory
+      open-or-create rule of ACRN's devicemodel/hw/pci/ivshmem.c (dm-land
+      half) at 14d244b99, after QEMU's docs/specs/ivshmem-spec.rst; the
+      implementation (BAR2 served from the DM's mapping) is the
+      project's own.

@@ -1579,17 +1579,19 @@ DM_CORE_SRCS := devicemodel/core/main.c devicemodel/core/dm.c devicemodel/core/v
     third_party/acrn/devicemodel/virtio_vq.c \
     devicemodel/hw/virtio_console.c devicemodel/core/launch.c \
     devicemodel/core/irq.c devicemodel/hw/virtio_block.c devicemodel/hw/virtio_net.c \
-    devicemodel/core/inout.c third_party/acrn/devicemodel/virtio_rnd.c
+    devicemodel/core/inout.c third_party/acrn/devicemodel/virtio_rnd.c \
+    devicemodel/core/pci_core.c devicemodel/hw/hostbridge.c devicemodel/hw/ivshmem.c
 # DM-006/AMD: each arch links one virtio transport (virtio_attach).
 DM_SRCS := $(DM_CORE_SRCS) devicemodel/arch/arm64/launch.c devicemodel/arch/arm64/fdt.c \
     devicemodel/hw/virtio_mmio.c devicemodel/hw/testdev.c devicemodel/hw/pl031.c \
-    devicemodel/arch/arm64/pci_ecam.c devicemodel/core/pci_core.c devicemodel/hw/hostbridge.c
+    devicemodel/arch/arm64/pci_ecam.c
 DM_HDRS := devicemodel/include/dm.h devicemodel/include/vmmapi.h \
     devicemodel/include/mem.h devicemodel/include/virtio.h \
     devicemodel/include/virtio_mmio.h devicemodel/include/virtio_console.h \
     devicemodel/include/launch.h devicemodel/include/irq.h devicemodel/include/virtio_block.h \
     devicemodel/include/virtio_net.h devicemodel/include/inout.h devicemodel/include/pl031.h \
-    devicemodel/include/virtio_rnd.h guest/hsm/hsm_uapi.h
+    devicemodel/include/virtio_rnd.h devicemodel/include/pci_core.h devicemodel/include/ivshmem.h \
+    guest/hsm/hsm_uapi.h
 
 .PHONY: dm
 dm: $(DM_SRCS) $(DM_HDRS) devicemodel/arch/arm64/guest_layout.h \
@@ -1604,8 +1606,7 @@ dm: $(DM_SRCS) $(DM_HDRS) devicemodel/arch/arm64/guest_layout.h \
 # hypervisor/include shadows none of them). DM_X86_CC: tests/x86/linux/build.sh.
 DM_X86_CC ?= $(CROSS_COMPILE_x86)gcc
 DM_X86_SRCS := $(DM_CORE_SRCS) devicemodel/arch/x86/launch.c hypervisor/arch/x86/guest/x86_boot.c \
-    devicemodel/arch/x86/pci_conf1.c devicemodel/core/pci_core.c devicemodel/hw/hostbridge.c \
-    devicemodel/hw/virtio_pci.c
+    devicemodel/arch/x86/pci_conf1.c devicemodel/hw/virtio_pci.c
 
 .PHONY: dm-x86
 dm-x86: $(DM_X86_SRCS) $(DM_HDRS) devicemodel/arch/x86/guest_layout.h \
