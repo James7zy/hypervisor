@@ -79,6 +79,10 @@ bool vlapic_accept_level(struct x86_vlapic *l, u32 vec);
 /* The highest IRR vector above PPR's class, or -1. A software-disabled
  * APIC still delivers what it holds (SDM 10.4.7.2); it accepts nothing. */
 int  vlapic_pending(const struct x86_vlapic *l);
+/* VMX TPR shadow (ACRN vlapic_update_tpr_threshold): the class of the
+ * highest IRR vector when TPR holds it, else 0 -- the guest lowering its
+ * TPR below this class exits so the vector goes in. */
+u32  vlapic_tpr_threshold(const struct x86_vlapic *l);
 /* The CPU takes `vec`: IRR -> ISR. */
 void vlapic_ack(struct x86_vlapic *l, u32 vec);
 u32  vlapic_ppr(const struct x86_vlapic *l);
