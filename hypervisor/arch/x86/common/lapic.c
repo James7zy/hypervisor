@@ -12,6 +12,7 @@
 #include <sched.h>
 #include <ptdev.h>
 #include <hv_timer.h>
+#include <trace.h>
 #include "x86.h"
 #include "ioapic.h"
 
@@ -154,6 +155,7 @@ void x86_irq(u32 vector)
 {
     u32 me = cpu_arch_this_percpu()->cpu_id;
 
+    trace_2l(TRACE_VMEXIT_EXTERNAL_INTERRUPT, vector, 0);   /* as arm64's el2_irq_handler */
     /* Only these IDT gates exist above 31 (cpu.c). */
     if (vector == X86_VEC_SPURIOUS)
         return;                                         /* no EOI for spurious */
