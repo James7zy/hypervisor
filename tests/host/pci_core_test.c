@@ -419,6 +419,71 @@ static void caps(void)
     init_pci(NULL, 0, 0);
 }
 
+/* DM-016: vdev_baraddr follows every decode change of a memory BAR --
+ * out at the old place, then in at the new one -- and skips a move the
+ * MMIO table refused. */
+static struct { int n, idx[8], on[8]; uint64_t addr[8]; } ba;
+
+static void t_baraddr(struct vmctx *ctx, struct pci_vdev *pi, int baridx, int enabled,
+                      uint64_t address)
+{
+    (void)ctx; (void)pi;
+    if (ba.n < 8) {
+        ba.idx[ba.n] = baridx; ba.on[ba.n] = enabled; ba.addr[ba.n] = address;
+    }
+    ba.n++;
+}
+
+static int ba_is(int i, int idx, int on, uint64_t addr)
+{
+    return ba.idx[i] == idx && ba.on[i] == on && ba.addr[i] == addr;
+}
+
+static void baraddr(void)
+{
+    static struct pci_vdev_ops h_ops = {
+        .class_name = "h", .vdev_init = t_init, .vdev_baraddr = t_baraddr,
+    };
+    struct pci_vdev *d = NULL;
+
+    init_pci(NULL, 0xC0000000U, 0xFEC00000U);
+    TEST_ASSERT(pci_emul_add(NULL, 2, &h_ops, NULL, &d) == 0);
+    /* Allocation decodes each BAR at once (BAR0, then BAR0 and BAR2). */
+    TEST_ASSERT(ba.n == 2 && ba_is(0, 0, 1, 0xC0000000U) && ba_is(1, 2, 1, 0xC0004000U));
+    ba.n = 0;
+    wr(2, PCIR_BAR(2), 4, 0xFFFFFFFF);                         /* sizing: no move */
+    wr(2, PCIR_BAR(2), 4, 0xC0004000);
+    TEST_ASSERT(ba.n == 0);
+    wr(2, PCIR_BAR(2), 4, 0xD0000000);
+    TEST_ASSERT(ba.n == 2 && ba_is(0, 2, 0, 0xC0004000U) && ba_is(1, 2, 1, 0xD0000000U));
+    ba.n = 0;
+    wr(2, PCIR_COMMAND, 2, 0);
+    TEST_ASSERT(ba.n == 2 && ba_is(0, 0, 0, 0xC0000000U) && ba_is(1, 2, 0, 0xD0000000U));
+    wr(2, PCIR_BAR(2), 4, 0xE0000000);                         /* moved while off: silent */
+    TEST_ASSERT(ba.n == 2);
+    wr(2, PCIR_COMMAND, 2, PCIM_CMD_MEMEN);
+    TEST_ASSERT(ba.n == 4 && ba_is(2, 0, 1, 0xC0000000U) && ba_is(3, 2, 1, 0xE0000000U));
+    ba.n = 0;
+    wr(2, PCIR_BAR(0), 4, 0xE0000000);                         /* onto BAR2: refused */
+    TEST_ASSERT(ba.n == 1 && ba_is(0, 0, 0, 0xC0000000U) && !d->bar[0].decoded);
+    /* The clash is over once BAR2 moves away: BAR0 decodes where it is
+     * (Linux moves BARs one register at a time, so two overlap for a while). */
+    ba.n = 0;
+    wr(2, PCIR_BAR(2), 4, 0xF0000000);
+    TEST_ASSERT(ba.n == 3 && ba_is(0, 2, 0, 0xE0000000U) && ba_is(1, 2, 1, 0xF0000000U) &&
+                ba_is(2, 0, 1, 0xE0000000U) && d->bar[0].decoded);
+    /* Likewise when the device in the way stops decoding. */
+    struct pci_vdev *e = NULL;
+    TEST_ASSERT(pci_emul_add(NULL, 3, &h_ops, "one", &e) == 0);
+    wr(3, PCIR_BAR(0), 4, 0xF0000000);
+    TEST_ASSERT(!e->bar[0].decoded);
+    ba.n = 0;
+    wr(2, PCIR_COMMAND, 2, 0);
+    TEST_ASSERT(e->bar[0].decoded && ba.n == 3 && ba_is(2, 0, 1, 0xF0000000U));
+    init_pci(NULL, 0, 0);                                      /* a new bus drops them */
+    TEST_ASSERT(ba.n == 4 && ba_is(3, 0, 0, 0xF0000000U));
+}
+
 int main(void)
 {
     init_pci(NULL, 0xC0000000U, 0xFEC00000U);
@@ -427,6 +492,7 @@ int main(void)
     bars();
     window();
     caps();
+    baraddr();
     printf("pci_core %s (%d assertions)\n", tests_failed ? "FAIL" : "PASS", tests_run);
     return tests_failed != 0;
 }
