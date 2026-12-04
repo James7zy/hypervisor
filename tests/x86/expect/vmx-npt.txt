@@ -1,0 +1,6 @@
+[hv] VMX EPT: VM1 gpa=0x1100000 qual=0x18a 
+[hv] VMX HVC: done VM0 (x1=0x0)
+[hv] VMX HVC: done VM1 (x1=0x2)
+!VMX exit 0x
+!(x1=0xf1)
+!no EPT
