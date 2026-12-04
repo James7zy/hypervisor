@@ -50,6 +50,17 @@
 > 设备暴露的问题：BAR 搬动或设备关解码后，之前因重叠而没登记的 BAR 会重试登记（Linux 逐个寄存器搬 BAR，中途会短暂重叠）。`pci_core.c`、
 > `hostbridge.c` 移进两个 arch 共用的源文件表。见 [spec](../../superpowers/specs/2026-12-03-dm016-ivshmem-design.md)。
 >
+> **HSM-003 修订（2026-12-04）**：DM 启动的 VM 可以在 start 之前声明 vCPU 亲和与实时（ABI 1.8，`HC_VM_SET_AFFINITY`、
+> ioctl 28、`hyper-dm --cpu_affinity 3,2 [--rtvm]`）。post-launched VM 在 create 时拿到板级配置的一份可写副本
+> （`vm_lifecycle.c` 的 `launch_cfg`），亲和直接写进 `vcpu_pcpu`，所有读 `m->config` 的地方不变。
+> - 校验（`affinity_check`）：设置时查一次，start 时再查一次，由 `affinity_lock` 串行。
+>   拒绝：超出范围、Service VM 的 pCPU、RT VM 的 pCPU、RT 与任何其他 VM 共用 pCPU、不在 CREATED 状态。
+> - 实时 VM 的 vCPU 各自独占一个 pCPU，`sched_loop` 不为它设 10 ms 量子。仍是同一个调度器，没有 noop 调度器。
+> - `HC_VM_QUERY` bit 48 报告实时。
+> - 新 trace 事件 `TRACE_SCHED_NEXT`（0x20）记录每次挑选并进入 vCPU，两个 Linux gate 用它证明 pCPU 归属和“没有被抢占”。
+>
+> 见 [spec](../../superpowers/specs/2026-12-04-hsm003-vcpu-affinity-design.md)。
+>
 > **HSM-011 修订（2026-12-03）**：Service VM 能收集 hypervisor 的 trace / log 了。`hsm.ko` 改成两个源文件（`hsm.c` 改名 `hsm_main.c`，
 > 新增 `hsm_trace.c`）：加载时按 pCPU 探测（到 EINVAL 为止），每 pCPU 各分配一个 128 KB 的 trace 和 log 缓冲区（`alloc_pages_exact`，丢弃模式），
 > 用 `HC_SETUP_SBUF` 登记，并建 mmap 专用、单读者的 `/dev/acrn_trace_<n>`、`/dev/acrn_hvlog_<n>`；卸载时先注销再释放，关机 / 重启时注销。
@@ -387,6 +398,8 @@ classDiagram
   `_Static_assert` 钉住（ADR-0015"已知语义耦合"表里接受保留）。
 - **亲和与调度**：每个 vCPU 的 pCPU 由 `vm_config.vcpu_pcpu` 给出，多个 vCPU 可以共用一个 pCPU；
   每个 pCPU 一条运行队列，`sched_loop` 选下一个 vCPU（`common/sched/sched.c`，ADR-0018/0021）。
+  post-launched VM 的 `m->config` 是 create 时拷出的副本，DM 在 start 之前可以改其中的亲和与 `rt`（HSM-003）；
+  `rt` 的 vCPU 独占 pCPU，不设量子。
   只有“pCPU0 承载 VM0 的 vCPU0”仍是启动约定，`vm_run` 会检查。
 - **板级数据**：pCPU 数量只有一个来源，`board.mk` 里的 `board-nr-cpus`，同时提供给编译
   （`-DCONFIG_NR_CPUS`）和 QEMU 的 `-smp`；运行期板级数据通过 `include/board_info.h`
