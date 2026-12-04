@@ -16,6 +16,7 @@ import time
 VBLK_SEED_MD5 = "f6f70c574735f6a83eba4818a303bc97"
 # The top-level nodes of a VM's device tree, one per line (DM-014/ARM).
 DT_NODES = "for d in /proc/device-tree/*/; do basename $d; done"
+SHM = "/dev/shm/hyper-shm"     # DM-016: the Service VM side of VM2's ivshmem
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "misc/debug_tools/hyper_trace"))
@@ -416,10 +417,16 @@ def run(log):
         # Service VM's hsm node (with VM1's peer-RAM window) -- VM2's must not.
         dt0 = q.command(DT_NODES).split()
         assert "hsm" in dt0 and "psci" in dt0, dt0
+        # DM-016: VM2's ivshmem memory is this Service VM's /dev/shm/hyper-shm,
+        # 1 MiB, which exists before the DM opens it and starts with a pattern.
+        shm = q.command("mkdir -p /dev/shm && mount -t tmpfs shm /dev/shm && "
+                        f"dd if=/dev/zero of={SHM} bs=4096 count=256 2>/dev/null && "
+                        f"printf HYPERSHM | dd of={SHM} conv=notrunc 2>/dev/null && echo shm-ok")
+        assert "shm-ok" in shm, shm
         q.command("/hyper-dm --vmid 2 --kernel /vm2/Image --ramdisk /vm2/initrd.cpio.gz "
                   "--bootargs 'earlycon=pl011,0x9000000 console=ttyAMA0 nokaslr hv.vm=2' "
-                  "--vcon --vblk /vm2/disk.img --vnet tap0 --vrnd > /tmp/dm2.log 2>&1 & "
-                  "echo $! > /tmp/dm2.pid")
+                  "--vcon --vblk /vm2/disk.img --vnet tap0 --vrnd --ivshmem hyper-shm,0x100000 "
+                  "> /tmp/dm2.log 2>&1 & echo $! > /tmp/dm2.pid")
         tap = q.command("for i in 1 2 3 4 5; do ip link show tap0 >/dev/null 2>&1 && break; "
                         "sleep 1; done; ip link set tap0 up && ip addr add 10.0.2.1/24 dev tap0 "
                         "&& echo tap0-ok || cat /tmp/dm2.log", timeout=20)
@@ -483,10 +490,14 @@ def run(log):
         # 00:00.0 -- and its config file reaches the DM through ECAM: raw IDs
         # and class, INTLINE takes a byte, the IDs ignore a write.
         cfg = "/sys/bus/pci/devices/0000:00:00.0/config"
-        pci = q.command(f"(cd /sys/bus/pci/devices && echo *) && lspci && od -An -tx1 -N16 {cfg} && "
+        pci = q.command(f"(cd /sys/bus/pci/devices && echo *) && lspci | sort && od -An -tx1 -N16 {cfg} && "
                         f"printf '\\132' | dd of={cfg} bs=1 seek=60 conv=notrunc 2>/dev/null && "
                         f"dd if=/dev/zero of={cfg} bs=4 count=1 conv=notrunc 2>/dev/null && "
                         f"od -An -tx1 -j60 -N1 {cfg} && od -An -tx1 -N4 {cfg}").split()
+        # DM-016's ivshmem is the bus's second device (checked below).
+        assert pci[1] == "0000:00:01.0" and \
+            pci[6:10] == ["00:01.0", "Class", "0500:", "1af4:1110"], pci
+        pci = pci[:1] + pci[2:6] + pci[10:]
         assert pci[:6] == ["0000:00:00.0", "00:00.0", "Class", "0600:", "1275:1275",
                            "75"] and pci[6:9] == ["12", "75", "12"] and \
             pci[14:17] == ["00", "00", "06"] and pci[19] == "00" and \
@@ -506,6 +517,39 @@ def run(log):
         print(f"DM-012/ARM: VM2 pci-host-generic enumerated {pci[1]} {' '.join(pci[2:5])}; "
               f"ECAM config read/write ok (INTLINE 0x{pci[21]}, IDs read-only); "
               f"{len(pmsg)} PCI boot lines, none an error", flush=True)
+        # DM-016: ivshmem-plain at 00:01.0 -- 1af4:1110, class 0500, BAR0 the
+        # 256-byte registers, BAR2 the 1 MiB 64-bit memory -- reached from
+        # user space through the sysfs resource files (no guest driver).
+        # Both BARs are trapped to the DM; resource_peek does single LDR/STR.
+        dev = "/sys/bus/pci/devices/0000:00:01.0"
+        ids = q.command(f"echo 1 > /proc/sys/kernel/printk && echo 1 > {dev}/enable && "
+                        f"cat {dev}/vendor {dev}/device {dev}/class && head -3 {dev}/resource").split()
+        bars = [int(v, 16) for v in ids[3:]]
+        assert ids[:3] == ["0x1af4", "0x1110", "0x050000"] and bars[1] - bars[0] + 1 == 0x100 and \
+            bars[3:6] == [0, 0, 0] and bars[7] - bars[6] + 1 == 0x100000 and \
+            bars[8] & 0x00100000, ids                   # IORESOURCE_MEM_64
+        regs = q.command(f"for o in 0 4 8 12; do /resource_peek {dev}/resource0 4 $o; done").split()
+        assert regs == ["0x0", "0x0", "0x0", "0xffffffff"], regs
+        r2 = f"/resource_peek {dev}/resource2"
+        seen = q.command(f"{r2} 4 0 && {r2} 4 4 && {r2} 8 0").split()
+        assert seen == ["0x45505948", "0x4d485352", "0x4d48535245505948"], seen    # "HYPERSHM"
+        q.focus(0)
+        q.command(f"printf LIVE | dd of={SHM} bs=1 seek=524288 conv=notrunc 2>/dev/null")
+        moved = [l for l in q.command("cat /tmp/dm2.log").splitlines() if " BAR2 at " in l]
+        q.focus(2)
+        live = q.command(f"{r2} 4 0x80000 && {r2} 4 0xffffc 0xc0ffee02 && "
+                         f"{r2} 8 0x100 0x1122334455667788").split()
+        assert live == ["0x4556494c"], live                                      # "LIVE"
+        q.focus(0)
+        reply = q.command(f"od -An -tx4 -j1048572 -N4 {SHM} && od -An -tx8 -j256 -N8 {SHM}").split()
+        q.focus(2)
+        assert reply == ["c0ffee02", "1122334455667788"], reply
+        # The DM saw the guest put BAR2 where its sysfs says (vdev_baraddr).
+        assert moved and moved[-1] == f"dm: ivshmem-pci-1 BAR2 at 0x{bars[6]:x}", (moved, bars)
+        print(f"DM-016: VM2 ivshmem 00:01.0 1af4:1110 class 0500, BAR0 256 B, BAR2 1 MiB 64-bit at "
+              f"0x{bars[6]:x} ({len(moved)} decode lines); registers 0/0/0, doorbell all ones; "
+              f"read the Service VM's HYPERSHM (4 and 8 bytes) and a live LIVE; "
+              f"its 4- and 8-byte replies read back in {SHM}", flush=True)
         # DM-015/ARM: the DM's PL031. The gate kernel has no /dev/mem, so VM2
         # reaches the registers through mmio_peek.ko; the AMBA bus itself
         # read the PrimeCell IDs.
@@ -664,6 +708,9 @@ def run(log):
         # battery-backed one: the DM did not reload it.
         dr4 = peek("addr=0x9010000")[0]
         assert lr <= dr4 <= lr + 600, (lr, dr4)
+        # DM-016: the shared memory outlives VM2's reset (it is the Service
+        # VM's), and the re-enumerated device still reaches it.
+        assert q.command(f"echo 1 > {dev}/enable && {r2} 4 0xffffc").split() == ["0xc0ffee02"]
         q.send("poweroff -f\n")
         q.wait(r"^\[hv\] PSCI: VM2 SYSTEM_OFF - stopping all vCPUs\n", 30)
         q.focus(0)
@@ -683,19 +730,22 @@ def run(log):
         # DM-012/ARM: the one miss is the bus-1 read above, nothing else.
         miss = [l for l in dm2 if " unhandled " in l and not l.startswith("dm: vm2 stopped")]
         assert miss == ["dm: vm2 unhandled read 0x3f100000 size 4"], dm2
-        dm2 = [l for l in dm2 if l not in miss]
-        ok = len(dm2) == 11
+        dm2 = [l for l in dm2 if l not in miss and " BAR2 at " not in l]
+        ok = len(dm2) == 12
         con2 = re.fullmatch(r"dm: vm2 hvc0 tx (\d+) rx (\d+)", dm2[6]) if ok else None
         vda2 = re.fullmatch(r"dm: vm2 vda reads (\d+) writes (\d+) flushes (\d+) errors 0",
                             dm2[7]) if ok else None
         net2 = re.fullmatch(r"dm: vm2 net tx (\d+) rx (\d+) dropped (\d+)", dm2[8]) if ok else None
         rng2 = re.fullmatch(r"dm: vm2 rng bytes (\d+) refused 0", dm2[9]) if ok else None
+        # DM-016: BAR2 reads 4+4+8(two halves)+4, one after the reboot;
+        # writes 4+8(two halves); nothing refused.
+        shm2 = dm2[10] == "dm: vm2 ivshmem reads 6 writes 3 refused 0" if ok else None
         st2 = re.fullmatch(r"dm: vm2 stopped, io_req (\d+) unhandled 1 hsm (\d+)",
-                           dm2[10]) if ok else None
+                           dm2[11]) if ok else None
         # fsync on ext2 reaches the disk as a FLUSH request.
         # Six pings each way, at least: frames both ways through the DM.
         assert con2 and vda2 and int(vda2.group(2)) > 0 and int(vda2.group(3)) > 0 and \
-            net2 and int(net2.group(1)) >= 6 and int(net2.group(2)) >= 6 and st2 and \
+            net2 and int(net2.group(1)) >= 6 and int(net2.group(2)) >= 6 and st2 and shm2 and \
             rng2 and int(rng2.group(1)) >= 2 * 4096 and dm2[0] == "dm: vm2 created, 128 MB at 0x40000000" and \
             dm2[1].startswith("dm: vm2 started, kernel ") and \
             dm2[2] == "dm: vm2 reset by the guest" and dm2[3] == dm2[1] and \
@@ -705,7 +755,8 @@ def run(log):
         print(f"DM-002/ARM: VM2 Linux reached its shell, MemTotal {int(mem.group(1)) // 1024} MB, "
               f"CPUs 0-1; {dm2[1][4:]}", flush=True)
         print(f"DM-005/ARM: VM2 hvc0 echo ok on line 97 (slot 0), virtio0 interrupts "
-              f"{int(irq2.group(1)) + int(irq2.group(2))}; {dm2[6][4:]}; {dm2[10][4:]}", flush=True)
+              f"{int(irq2.group(1)) + int(irq2.group(2))}; {dm2[6][4:]}; {dm2[11][4:]}", flush=True)
+        print(f"DM-016: after VM2's reboot its reply was still there; {dm2[10][4:]}", flush=True)
         print("DM-003: VM2 reboot -> DM reset, reloaded, shell and hvc0 back; poweroff -> "
               "DM destroyed it and exited 0", flush=True)
         print(f"DM-008: VM2 mounted ext2 from virtio-blk (line 98), chroot md5 ok, 2 MB copy "
