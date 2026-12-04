@@ -24,6 +24,9 @@ static unsigned long last_cmd;
 static int destroy_rc;                          /* what VM_DESTROY answers */
 static struct hv_hsm_vm_affinity last_aff;      /* HSM-003 */
 
+/* launch_create's PCI step (pci_core.c, not linked): no bus here. */
+void pci_vm_created(struct vmctx *ctx) { (void)ctx; }
+
 int ioctl(int fd, unsigned long cmd, ...)
 {
     va_list ap;

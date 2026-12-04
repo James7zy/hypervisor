@@ -91,6 +91,10 @@ struct pci_vdev_ops {
      * called for a move the table refused. Optional. */
     void (*vdev_baraddr)(struct vmctx *ctx, struct pci_vdev *pi, int baridx,
                          int enabled, uint64_t address);
+    /* H-284: the VM now exists, CREATED with its RAM and the bus's window
+     * declared (pci_vm_created): what needs it -- a BAR mapping -- can
+     * happen now. Optional. */
+    void (*vdev_vm_created)(struct vmctx *ctx, struct pci_vdev *pi);
 };
 
 struct pci_vdev {
@@ -116,6 +120,10 @@ struct pci_vdev {
 
 /* Start an empty bus 0 whose memory BARs come from [membase, memlimit). */
 void init_pci(struct vmctx *ctx, uint64_t membase, uint64_t memlimit);
+/* H-284 (launch_create, after the VM's RAM): declare the bus's window as
+ * the VM's PCI MMIO window (ABI 1.9) and tell each device
+ * (vdev_vm_created). Without a bus, nothing. */
+void pci_vm_created(struct vmctx *ctx);
 /* Put a device made by ops at bus 0 `slot` and run its vdev_init: 0,
  * -EINVAL (bad slot), -EEXIST (slot taken), -ENOMEM, or vdev_init's
  * error. *out (may be NULL) gets the device. */

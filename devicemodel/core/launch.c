@@ -12,6 +12,7 @@
 #include <unistd.h>
 #include "launch.h"
 #include "dm.h"
+#include "pci_core.h"
 #include "virtio.h"
 
 /* [gpa, gpa + len) inside the VM's RAM, without wrapping. */
@@ -27,24 +28,6 @@ double launch_now(void)
 
     clock_gettime(CLOCK_MONOTONIC, &t);
     return (double)t.tv_sec + (double)t.tv_nsec / 1e9;
-}
-
-/* Pause and wait (2 s at most) for the quiesce confirmation. */
-static int pause_quiesced(struct vmctx *ctx)
-{
-    unsigned long long s = 0;
-    int rc = vm_pause(ctx);
-    double end = launch_now() + 2.0;
-
-    if (rc != 0)
-        return rc;
-    while (launch_now() < end) {
-        if (vm_query(ctx, &s) == 0 && (s & HV_HSM_VM_QUERY_QUIESCED))
-            return 0;
-        struct timespec ms = { 0, 1000000 };
-        nanosleep(&ms, NULL);
-    }
-    return -ETIMEDOUT;
 }
 
 /* Create the VM and give it ctx->ram_size bytes at ctx->ram_gpa. */
@@ -71,6 +54,7 @@ int launch_create(struct vmctx *ctx)
         (void)vm_destroy(ctx);
         return rc;
     }
+    pci_vm_created(ctx);    /* H-284: the PCI window, the BARs it maps */
     printf("dm: vm%u created, %zu MB at 0x%llx\n", id, ctx->ram_size >> 20,
            (unsigned long long)ctx->ram_gpa);
     if (ctx->cpu_affinity != NULL)
@@ -94,7 +78,7 @@ int launch_stop(struct vmctx *ctx, int ran, int rc)
     unsigned id = ctx->vmid;
 
     if (ran) {
-        int prc = pause_quiesced(ctx);
+        int prc = vm_pause_quiesced(ctx);
         if (prc != 0) {
             printf("dm: vm%u pause: %s\n", id, strerror(-prc));
             if (rc == 0)
@@ -254,7 +238,7 @@ int launch_boot(struct vmctx *ctx, const char *kernel, const char *ramdisk,
         /* ACRN vm_system_reset: back to CREATED with memory and Stage-2
          * kept (no create, no SET_MEMSEG), our devices reset, reload. */
         printf("dm: vm%u reset by the guest\n", id);
-        if ((rc = pause_quiesced(ctx)) != 0 || (rc = vm_reset(ctx)) != 0) {
+        if ((rc = vm_pause_quiesced(ctx)) != 0 || (rc = vm_reset(ctx)) != 0) {
             printf("dm: vm%u reset: %s\n", id, strerror(-rc));
             break;
         }

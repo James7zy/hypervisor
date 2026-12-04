@@ -20,14 +20,16 @@
  * major, numbers, argument and return encodings and error codes never
  * change; a new call bumps the minor. */
 #define HC_VERSION_MAJOR 1U
-#define HC_VERSION_MINOR 8U   /* 1.1: peer RAM window (ADR-0036); 1.2: VM lifecycle (ADR-0037);
+#define HC_VERSION_MINOR 9U   /* 1.1: peer RAM window (ADR-0036); 1.2: VM lifecycle (ADR-0037);
                                  1.3: port I/O io_reqs (DM-012/AMD);
                                  1.4: interrupt injection throttle (HV-036);
                                  1.5: trace and log buffers (HV-032);
                                  1.6: no new call -- the HSM's ioeventfd and
                                       irqfd ioctls (HSM-010);
                                  1.7: device assignment (HSM-009);
-                                 1.8: vCPU affinity, real-time VMs (HSM-003) */
+                                 1.8: vCPU affinity, real-time VMs (HSM-003);
+                                 1.9: a post-launched VM's PCI MMIO window
+                                      for MAP (ADR-0038 amendment) */
 
 /*
  * Caller classes a table entry can require. Every VM is HC_ROLE_ANY; the
@@ -214,6 +216,22 @@ static s64 hc_vm_set_affinity(struct vm *caller, const u64 a[5], u64 *ret)
     return lc_to_hc(vm_set_affinity(target, pcpu, (a[3] & HC_AFFINITY_RT) != 0U));
 }
 
+/* ADR-0038 amendment (Service VM only, table roles): where MAP may put
+ * memory BARs the device model backs (hypercall.h). */
+static s64 hc_vm_set_mmio_window(struct vm *caller, const u64 a[5], u64 *ret)
+{
+    struct vm *target;
+    s64 err;
+
+    (void)ret;
+    target = vm_arg_target(caller, a[0], &err);
+    if (target == NULL)
+        return err;
+    if (((a[1] | a[2]) & (HC_MEM_PAGE - 1ULL)) != 0U || a[1] + a[2] < a[1])
+        return HC_EINVAL;
+    return lc_to_hc(vm_set_mmio_window(target, a[1], a[2]));
+}
+
 /*
  * Suspend/resume (HV-004 F2/F3). Both are Service-VM-only (table roles) and
  * asynchronous: the answer reports the state transition, not a stopped VM.
@@ -363,6 +381,13 @@ static s64 hc_vm_mem_region(struct vm *caller, const u64 a[5], u64 *ret)
     return rc;
 }
 
+/* [ipa, ipa + len) inside [base, base + size), without wrapping; an
+ * empty window holds nothing. */
+static bool in_window(u64 ipa, u64 len, u64 base, u64 size)
+{
+    return size != 0U && ipa >= base && len <= size && ipa - base <= size - len;
+}
+
 static s64 mem_region_locked(struct vm *caller, struct vm *target,
                              const u64 a[5])
 {
@@ -395,13 +420,14 @@ static s64 mem_region_locked(struct vm *caller, struct vm *target,
          (prot & VM_MEM_TYPE_MASK) > VM_MEM_WC))
         return HC_EINVAL;
 
-    /* ADR-0038: a post-launched VM's RAM goes only inside its RAM window --
-     * not over its device region. Static VMs keep HSM-004's freedom (the
-     * HSM-004 gate maps VM1 outside its RAM). */
+    /* ADR-0038: a post-launched VM's MAP goes only inside its RAM window or
+     * (amendment, ABI 1.9) inside the PCI MMIO window its device model
+     * declared -- never over the rest of its device region. Static VMs keep
+     * HSM-004's freedom (the HSM-004 gate maps VM1 outside its RAM). */
     if (op == HC_MEM_OP_MAP &&
         target->config->load_order == VM_LOAD_POST_LAUNCHED &&
-        (ipa < target->config->mem_base || len > target->config->mem_size ||
-         ipa - target->config->mem_base > target->config->mem_size - len))
+        !in_window(ipa, len, target->config->mem_base, target->config->mem_size) &&
+        !in_window(ipa, len, target->config->mmio_base, target->config->mmio_size))
         return HC_EINVAL;
 
     if (op != HC_MEM_OP_MAP) {
@@ -650,6 +676,7 @@ static const struct hypercall hypercalls[] = {
     { HC_VM_RESET,  HC_ROLE_SERVICE, hc_vm_reset  },
     { HC_VM_DESTROY, HC_ROLE_SERVICE, hc_vm_destroy },
     { HC_VM_SET_AFFINITY, HC_ROLE_SERVICE, hc_vm_set_affinity },
+    { HC_VM_SET_MMIO_WINDOW, HC_ROLE_SERVICE, hc_vm_set_mmio_window },
     { HC_IO_REQ_PAGE, HC_ROLE_SERVICE, hc_io_req_page },
     { HC_IO_REQ_DONE, HC_ROLE_SERVICE, hc_io_req_done },
     { HC_VM_MEM_REGION, HC_ROLE_SERVICE, hc_vm_mem_region },

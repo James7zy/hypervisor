@@ -12,12 +12,14 @@
  * newer minor's ioctls are not in this module (ADR-0035).
  */
 #define HV_HSM_ABI_MAJOR         1U
-#define HV_HSM_ABI_MINOR         8U   /* 1.1: VM_RAM + mmap (ADR-0036); 1.2: VM lifecycle (ADR-0037);
+#define HV_HSM_ABI_MINOR         9U   /* 1.1: VM_RAM + mmap (ADR-0036); 1.2: VM lifecycle (ADR-0037);
                                          1.3: port I/O io_reqs, io_req type (DM-012/AMD);
                                          1.4: nothing for userspace; 1.5: trace/log devices;
                                          1.6: IOEVENTFD / IRQFD ioctls (HSM-010);
                                          1.7: ASSIGN / DEASSIGN_DEVICE (HSM-009);
-                                         1.8: VM_SET_AFFINITY, the query's real-time bit (HSM-003) */
+                                         1.8: VM_SET_AFFINITY, the query's real-time bit (HSM-003);
+                                         1.9: UNSET_MEMSEG, several regions per VM,
+                                              VM_SET_MMIO_WINDOW (ADR-0038 amendment) */
 #define HV_HSM_HC(nr)            (nr)
 #define HV_HSM_HC_VERSION        HV_HSM_HC(0x0000U)
 #define HV_HSM_HC_VM_QUERY       HV_HSM_HC(0x0100U)
@@ -28,6 +30,7 @@
 #define HV_HSM_HC_VM_RESET       HV_HSM_HC(0x0105U)
 #define HV_HSM_HC_VM_DESTROY     HV_HSM_HC(0x0106U)
 #define HV_HSM_HC_VM_SET_AFFINITY HV_HSM_HC(0x0107U)  /* ABI 1.8 */
+#define HV_HSM_HC_VM_SET_MMIO_WINDOW HV_HSM_HC(0x0108U)  /* ABI 1.9 */
 #define HV_HSM_HC_IO_REQ_PAGE    HV_HSM_HC(0x0200U)
 #define HV_HSM_HC_IO_REQ_DONE    HV_HSM_HC(0x0201U)
 #define HV_HSM_HC_VM_MEM_REGION  HV_HSM_HC(0x0300U)

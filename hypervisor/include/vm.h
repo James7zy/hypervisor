@@ -201,6 +201,11 @@ int  vm_start(struct vm *m);
  * pCPU twice; VM_LC_EBUSY: a pCPU of the Service VM or of a real-time VM,
  * or (real-time) one any other VM is affined to. */
 int  vm_set_affinity(struct vm *m, const u8 pcpu[VCPUS_PER_VM], bool rt);
+/* ADR-0038 amendment: the device model's PCI MMIO window for a CREATED
+ * post-launched VM (vm_config.mmio_base / mmio_size; size 0 drops it);
+ * create puts back the board's, none. The caller checked alignment and
+ * wrap. VM_LC_EPERM: not post-launched; VM_LC_EINVAL: not CREATED. */
+int  vm_set_mmio_window(struct vm *m, u64 base, u64 size);
 int  vm_reset(struct vm *m);
 int  vm_destroy(struct vm *m);
 /* For callers that must hold the lifecycle across their own work (the

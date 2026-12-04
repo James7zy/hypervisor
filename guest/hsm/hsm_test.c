@@ -8,6 +8,7 @@
  */
 #include <errno.h>
 #include <fcntl.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -489,6 +490,42 @@ static int affinity_cmd(int fd, const char *vm, unsigned int vmid, int n, char *
     return 0;
 }
 
+/* ADR-0038 amendment (ABI 1.9): one call per argument, printed as
+ * "ARG=rc" -- win@BASE+SIZE sets the VM's PCI MMIO window, map@GPA and
+ * unmap@GPA SET / UNSET an 8 KB region of one buffer at GPA. */
+static int memseg_cmd(int fd, const char *vm, unsigned int vmid, int n, char **arg)
+{
+    void *buf = mmap(NULL, 0x2000, PROT_READ | PROT_WRITE,
+                     MAP_PRIVATE | MAP_ANONYMOUS | MAP_POPULATE, -1, 0);
+
+    if (buf == MAP_FAILED)
+        return -1;
+    printf("HSM: vm%s memseg", vm);
+    for (int i = 0; i < n; i++) {
+        struct hv_hsm_mmio_window w = { .vmid = vmid };
+        struct hv_hsm_memseg m = { .vmid = vmid, .len = 0x2000 };
+        char *p = strchr(arg[i], '@'), *end;
+        int rc;
+
+        if (p == NULL)
+            return -1;
+        if (!strncmp(arg[i], "win@", 4)) {
+            w.base = strtoull(p + 1, &end, 0);
+            w.size = *end == '+' ? strtoull(end + 1, NULL, 0) : 0;
+            rc = ioctl(fd, HV_HSM_IOCTL_VM_SET_MMIO_WINDOW, &w);
+        } else {
+            m.user_vm_pa = strtoull(p + 1, NULL, 0);
+            if (!strncmp(arg[i], "map@", 4))
+                m.vma_base = (unsigned long long)(uintptr_t)buf;
+            rc = ioctl(fd, m.vma_base != 0 ? HV_HSM_IOCTL_SET_MEMSEG :
+                                             HV_HSM_IOCTL_UNSET_MEMSEG, &m);
+        }
+        printf(" %s=%d", arg[i], rc < 0 ? -errno : 0);
+    }
+    printf("\n");
+    return 0;
+}
+
 int main(int argc, char **argv)
 {
     const char *vm = argc > 1 ? argv[1] : "?";
@@ -560,6 +597,14 @@ int main(int argc, char **argv)
     if (argc > 4 && !strcmp(argv[2], "affinity")) {
         int rc = affinity_cmd(fd, vm, (unsigned int)strtoul(argv[3], NULL, 0),
                               argc - 4, argv + 4);
+
+        close(fd);
+        return rc < 0 ? fail(vm, argv[2]) : 0;
+    }
+
+    if (argc > 4 && !strcmp(argv[2], "memseg")) {
+        int rc = memseg_cmd(fd, vm, (unsigned int)strtoul(argv[3], NULL, 0),
+                            argc - 4, argv + 4);
 
         close(fd);
         return rc < 0 ? fail(vm, argv[2]) : 0;
