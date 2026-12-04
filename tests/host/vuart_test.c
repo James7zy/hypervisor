@@ -164,13 +164,25 @@ int main(void)
     TEST_ASSERT(saw("[vm1] x\n"));
     vuart_take_focus(&vm[1]);
 
-    /* Input: 255 bytes fill the ring; more are dropped and counted, and
-     * draw no interrupt; the console is never stopped. */
+    /* Input: a whole typed line lands in one drain before the guest reads
+     * any of it (x86's late 10 ms poll): none of it is lost, in order. */
     access(1, REG_RXIE, true, RXIE_ON);
     pulses = 0;
-    for (int i = 0; i < 300; i++)
+    for (int i = 0; i < 700; i++)               /* the gates' longest line */
+        vuart_rx(&vm[1], (u8)('a' + i % 26));
+    TEST_ASSERT(vuart_rx_dropped(&vm[1]) == 0 && pulses == 700);
+    int order = 1;
+
+    for (int i = 0; i < 700; i++)
+        order &= access(1, 0x000, false, 0) == (u64)('a' + i % 26);
+    TEST_ASSERT(order && RX_EMPTY(access(1, REG_STATUS, false, 0)));
+
+    /* 4095 bytes fill the ring; more are dropped and counted, and draw no
+     * interrupt; the console is never stopped. */
+    pulses = 0;
+    for (int i = 0; i < 4140; i++)
         vuart_rx(&vm[1], 'k');
-    TEST_ASSERT(vuart_rx_dropped(&vm[1]) == 45 && pulses == 255);
+    TEST_ASSERT(vuart_rx_dropped(&vm[1]) == 45 && pulses == 4095);
     TEST_ASSERT(vuart_rx_dropped(&vm[0]) == 0);
     TEST_ASSERT(access(1, 0x000, false, 0) == 'k');  /* the guest reads it */
 
