@@ -107,6 +107,19 @@
         clock-names = "uartclk", "apb_pclk";
     };
 
+#if HV_VM != 0
+    /* DM-017: the hypervisor's SP805 watchdog (dm/vwdt.c, board.h
+     * BOARD_VWDT_*): SPI 10 = INTID 42, WDOGCLK the APB clock. Not the
+     * Service VM's: its reset is the whole system's. */
+    watchdog@90c0000 {
+        compatible = "arm,sp805", "arm,primecell";
+        reg = <0x00000000 0x090c0000 0x00000000 0x00001000>;
+        interrupts = <0 10 4>;
+        clocks = <&apb_clk>, <&apb_clk>;
+        clock-names = "wdog_clk", "apb_pclk";
+    };
+#endif
+
     /* HSM-007/ARM: the hypervisor pulses this line when it publishes an
      * io_req for the Service VM (BOARD_HSM_UPCALL_IRQ = SPI 64 = INTID 96,
      * edge rising). VM1 gets the node too; nothing drives it there. */

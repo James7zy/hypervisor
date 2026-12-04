@@ -77,7 +77,7 @@ static u64 *tables[NR_VMS];
 static u32 ids;                         /* bit i = identifier i in use */
 static u32 vm_id_bit[NR_VMS];           /* the identifier each VM holds */
 static int arch_create_fail, arch_destroy_rc;
-static int n_create, n_destroy, n_vreset, n_vdestroy, n_vuart, n_dmline, n_iommu, n_ptrel, n_ptreset;
+static int n_create, n_destroy, n_vreset, n_vdestroy, n_vuart, n_vwdt, n_dmline, n_iommu, n_ptrel, n_ptreset;
 static int n_throttle;
 
 /* HV-033: the platform power-off, which does not return. */
@@ -219,6 +219,13 @@ void vuart_reset(struct vm *m)
     n_vuart++;
 }
 
+/* DM-017: and its watchdog stops, wherever the vuart is emptied. */
+void vwdt_reset(struct vm *m)
+{
+    (void)m;
+    n_vwdt++;
+}
+
 /* HV-036: the Service VM's throttle goes with the guest. */
 void virq_throttle_reset(struct vm *m)
 {
@@ -253,7 +260,7 @@ static void pause(struct vm *m, bool quiesced)
 
 static void reset_counts(void)
 {
-    n_create = n_destroy = n_vreset = n_vdestroy = n_vuart = n_dmline = n_iommu = 0;
+    n_create = n_destroy = n_vreset = n_vdestroy = n_vuart = n_vwdt = n_dmline = n_iommu = 0;
     n_ptrel = n_ptreset = n_throttle = n_quiesce = 0;
     quiesce_iommu = -1;
     arch_create_fail = 0;
@@ -355,14 +362,14 @@ int main(void)
     arch_create_fail = 1;
     /* One answer for any arch failure: never confused with EINVAL. */
     TEST_ASSERT(vm_create(m, &vm_configs[1]) == VM_LC_ENOMEM);
-    TEST_ASSERT(m->lc == VM_LC_EMPTY && n_vreset == 0 && n_vuart == 0);
+    TEST_ASSERT(m->lc == VM_LC_EMPTY && n_vreset == 0 && n_vuart == 0 && n_vwdt == 0);
 
     /* create: arch create once, every vCPU OFF, vCPU0 reset. */
     reset_counts();
     m->vcpu[1].state = VCPU_RUNNABLE;               /* stale state is cleared */
     TEST_ASSERT(vm_create(m, &vm_configs[1]) == VM_LC_OK);
     TEST_ASSERT(m->lc == VM_LC_CREATED && m->config == &vm_configs[1]);
-    TEST_ASSERT(n_create == 1 && n_vreset == 1 && n_vuart == 1 && n_throttle == 1);
+    TEST_ASSERT(n_create == 1 && n_vreset == 1 && n_vuart == 1 && n_vwdt == 1 && n_throttle == 1);
     for (u32 i = 0; i < VCPUS_PER_VM; i++)
         TEST_ASSERT(m->vcpu[i].state == VCPU_OFF && m->vcpu[i].owner == m &&
                     m->vcpu[i].vcpu_idx == i && !m->vcpu[i].launched);
@@ -398,7 +405,8 @@ int main(void)
     TEST_ASSERT(!m->vcpu[1].io_wait.active);
     TEST_ASSERT(io_req_page_get(1)->slot[1].processed == ACRN_IOREQ_STATE_FREE);
     TEST_ASSERT(m->lc == VM_LC_CREATED && !vm_is_paused(m));
-    TEST_ASSERT(n_vdestroy == VCPUS_PER_VM && n_vreset == 1 && n_create == 0 && n_vuart == 1);
+    TEST_ASSERT(n_vdestroy == VCPUS_PER_VM && n_vreset == 1 && n_create == 0 && n_vuart == 1 &&
+                n_vwdt == 1);
     TEST_ASSERT(n_iommu == 0);         /* a reset keeps its devices */
     TEST_ASSERT(n_quiesce == 1);       /* quiet (HSM-009) */
     TEST_ASSERT(n_ptreset == 1 && n_ptrel == 0);   /* and its bindings, re-armed */
@@ -420,7 +428,7 @@ int main(void)
     reset_counts();
     TEST_ASSERT(vm_destroy(m) == VM_LC_OK);
     TEST_ASSERT(m->lc == VM_LC_EMPTY && n_destroy == 1 && n_vdestroy == VCPUS_PER_VM && n_vuart == 1 &&
-                n_iommu == 1 && n_ptrel == 1 && n_ptreset == 0);
+                n_vwdt == 1 && n_iommu == 1 && n_ptrel == 1 && n_ptreset == 0);
     TEST_ASSERT(n_quiesce == 1 && quiesce_iommu == 0);   /* quiet, then out of the domain */
     TEST_ASSERT(n_dmline == VIRQ_MAX && n_throttle == 1);
     TEST_ASSERT(pg_pool_used(&pool) == 0 && ids == 0);

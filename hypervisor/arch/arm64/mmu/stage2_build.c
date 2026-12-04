@@ -69,9 +69,9 @@ static bool overlaps(u64 b, u64 n, u64 base, u64 size)
 
 /* XL-003/ARM, HV-027/ARM: every window is page-aligned, inside the device
  * region and clear of the addresses the hypervisor itself serves there: the
- * GIC 2 MB trap window, this VM's vuart page (its emulation depends on the
- * fault; vuart_base 0 = none, HV-030 release) and the Service VM's io_req
- * pages (HV-025b, kept out of every VM's windows). A window has one owner:
+ * GIC 2 MB trap window, this VM's vuart and vwdt pages (their emulation
+ * depends on the fault; base 0 = none: HV-030 release, DM-017) and the
+ * Service VM's io_req pages (HV-025b, kept out of every VM's windows). A window has one owner:
  * no other VM's window may overlap it. *bytes = their total size. */
 static bool dev_config_valid(const struct vm_config *c, u64 *bytes)
 {
@@ -87,6 +87,8 @@ static bool dev_config_valid(const struct vm_config *c, u64 *bytes)
             n > S2_L1_BLOCK - b || overlaps(b, n, gic, S2_L2_BLOCK) ||
             (c->vuart_base != 0U &&
              overlaps(b, n, c->vuart_base, S2_PAGE_SIZE)) ||
+            (c->vwdt_base != 0U &&
+             overlaps(b, n, c->vwdt_base, S2_PAGE_SIZE)) ||
             overlaps(b, n, BOARD_IO_REQ_IPA, NR_VMS * IO_REQ_PAGE_SIZE))
             return false;
         /* Overlapping windows would fail mid-build, after some mapping. */
