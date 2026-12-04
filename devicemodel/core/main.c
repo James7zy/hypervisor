@@ -15,6 +15,7 @@
 #include "virtio_rnd.h"
 #include "virtio_input.h"
 #include "virtio_i2c.h"
+#include "virtio_gpio.h"
 #include "ivshmem.h"
 #include "launch.h"
 #include "guest_layout.h"
@@ -66,7 +67,8 @@ static int usage(void)
     fprintf(stderr, "usage: hyper-dm --vmid N [--test-dev] [--vcon] [--hold] [--launch-test]\n"
                     "       hyper-dm --vmid N --kernel IMAGE [--ramdisk FILE] [--bootargs ARGS] [--vcon]\n"
                     "                [--vblk DISK] [--vnet TAP] [--vrnd] [--vinput EVDEV[,SERIAL]]\n"
-                    "                [--ivshmem NAME[,SIZE]] [--vi2c BUS:ADDR[:ADDR...]]\n");
+                    "                [--ivshmem NAME[,SIZE]] [--vi2c BUS:ADDR[:ADDR...]]\n"
+                    "                [--vgpio CHIP:LINE[,LINE...]]\n");
     return 2;
 }
 
@@ -82,7 +84,7 @@ int main(int argc, char **argv)
 
     int test_dev = 0, vcon = 0, vrnd = 0, hold = 0, launch = 0, pci = 0, rtc = 0;
     const char *kernel = NULL, *ramdisk = NULL, *bootargs = NULL, *vblk = NULL, *vnet = NULL;
-    const char *ivshmem = NULL, *serial = NULL, *vi2c = NULL;
+    const char *ivshmem = NULL, *serial = NULL, *vi2c = NULL, *vgpio = NULL;
     char *vinput = NULL;
     struct pci_vdev *shm = NULL;
 
@@ -115,13 +117,15 @@ int main(int argc, char **argv)
             vinput = argv[++i];     /* DM-020: a Service VM evdev for the VM we launch */
         else if (i + 1 < argc && strcmp(argv[i], "--vi2c") == 0 && !vi2c)
             vi2c = argv[++i];       /* DM-021: a Service VM I2C adapter, allow-listed */
+        else if (i + 1 < argc && strcmp(argv[i], "--vgpio") == 0 && !vgpio)
+            vgpio = argv[++i];      /* DM-022: Service VM gpiochip lines, allow-listed */
         else
             return usage();
     }
     /* Booting is a mode of its own: no devices, no launch test. */
     if ((kernel == NULL && (ramdisk != NULL || bootargs != NULL || vblk != NULL ||
                             vnet != NULL || vrnd || ivshmem != NULL || vinput != NULL ||
-                            vi2c != NULL)) ||
+                            vi2c != NULL || vgpio != NULL)) ||
         (kernel != NULL && (launch || test_dev || hold)))
         return usage();
     errno = 0;
@@ -173,9 +177,9 @@ int main(int argc, char **argv)
     }
 #endif
     if (kernel != NULL) {
-        /* In this order: console, disk, NIC, entropy, input, I2C (arm64:
-         * lines 97-102 and virtio0-5 when all are given; x86: PCI slots
-         * from 1). */
+        /* In this order: console, disk, NIC, entropy, input, I2C, GPIO
+         * (arm64: lines 97-103 and virtio0-6 when all are given; x86: PCI
+         * slots from 1). */
         struct virtio_where w;
 
 #ifdef GUEST_VIRTIO_BASE
@@ -293,6 +297,27 @@ int main(int argc, char **argv)
                 return 1;
             }
         }
+        if (vgpio != NULL) {
+            uint8_t allow[VIRTIO_GPIO_LINES];
+            char path[32];
+            int chip, fd = -1;
+
+            rc = virtio_gpio_parse(vgpio, &chip, allow);
+            if (rc == 0) {
+                snprintf(path, sizeof(path), "/dev/gpiochip%d", chip);
+                fd = open(path, O_RDWR | O_CLOEXEC);
+                rc = fd < 0 ? -errno : next_where(&ctx, &w);
+            }
+            if (rc == 0)
+                rc = virtio_gpio_init(&ctx, &w, fd, allow);
+            if (fd >= 0)
+                close(fd);          /* the line request it made stays open */
+            if (rc != 0) {
+                fprintf(stderr, "dm: vm%ld gpio %s: %s\n", vmid, vgpio, strerror(-rc));
+                vm_close(&ctx);
+                return 1;
+            }
+        }
         if (ivshmem != NULL) {
             /* DM-016: the first free PCI slot (x86: after the virtio ones). */
             rc = -EEXIST;
@@ -305,7 +330,7 @@ int main(int argc, char **argv)
             }
         }
         int devices = vcon || vblk != NULL || vnet != NULL || vrnd || vinput != NULL || vi2c != NULL ||
-                      pci || rtc;
+                      vgpio != NULL || pci || rtc;
         rc = launch_boot(&ctx, kernel, ramdisk, bootargs, devices ? &st : NULL, &stop_requested);
         if (vcon) {
             unsigned long long tx, rx, dropped;
@@ -364,6 +389,13 @@ int main(int argc, char **argv)
             virtio_i2c_counts(&ok, &failed, &denied, &refused);
             printf("dm: vm%ld i2c ok %llu failed %llu denied %llu refused %llu\n", vmid, ok,
                    failed, denied, refused);
+        }
+        if (vgpio != NULL) {
+            unsigned long long ok, failed, refused, malformed, events;
+
+            virtio_gpio_counts(&ok, &failed, &refused, &malformed, &events);
+            printf("dm: vm%ld gpio ok %llu failed %llu refused %llu malformed %llu events %llu\n",
+                   vmid, ok, failed, refused, malformed, events);
         }
         if (devices)
             printf("dm: vm%ld stopped, io_req %llu unhandled %llu hsm %llu\n", vmid,
