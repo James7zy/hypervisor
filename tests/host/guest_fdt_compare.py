@@ -87,7 +87,7 @@ def host(host_dtb, dm_dtb):
     }
     errors = []
     names = ["chosen", "memory@40000000", "psci", "cpus", "timer", "pl011@9000000",
-             "rtc@9010000", "pcie@3f000000", "apb-clk", gic]
+             "watchdog@90c0000", "rtc@9010000", "pcie@3f000000", "apb-clk", gic]
     if list(d) != names:
         errors.append(f"nodes: {list(d)}")
     for n in want:

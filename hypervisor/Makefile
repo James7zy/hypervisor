@@ -20,7 +20,8 @@ hv-objs := \
     common/mm/iommu.o \
     common/vm/vm_memmap.o \
     common/vm/vm_lifecycle.o \
-    dm/vuart.o
+    dm/vuart.o \
+    dm/vwdt.o
 
 # HV-030: the release build (no CONFIG_DEBUG_UART) has no console and no shell;
 # HV-032: nor the trace and log buffers.

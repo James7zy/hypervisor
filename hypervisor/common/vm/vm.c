@@ -5,6 +5,7 @@
 #include <percpu.h>
 #include <uart.h>
 #include <vuart.h>
+#include <vwdt.h>
 #include <cpu.h>
 #include <vm_config.h>
 #include <sched.h>
@@ -113,6 +114,7 @@ void vm_init(void)
     /* MMIO devices, once at boot, on every VM's own bus (XL-012). */
     vm_arch_devices_init();
     vuart_bus_init();
+    vwdt_init();
 
     sched_init();   /* queues filled from the authored states (M11 B1) */
 }

@@ -42,6 +42,7 @@ void ptdev_release_vm(struct vm *m) { (void)m; }
 void vcpu_arch_destroy(struct vcpu *v) { (void)v; }
 void vcpu_arch_reset(struct vcpu *v, const struct vm_config *c) { (void)v; (void)c; }
 void vuart_reset(struct vm *m) { (void)m; }
+void vwdt_reset(struct vm *m) { (void)m; }      /* DM-017 */
 int virq_release(struct vm *m, u32 virq, u8 src) { (void)m; (void)virq; (void)src; return -1; }
 void virq_throttle_reset(struct vm *m) { (void)m; }
 /* The reset's lifeline notifies the Service VM (none here). */
