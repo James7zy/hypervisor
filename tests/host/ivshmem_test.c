@@ -1,8 +1,10 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
 /* DM-016: the ivshmem-plain device on the PCI core, on the arm64 bus
- * window -- options and sizes, identity, BAR sizes, BAR0's registers, BAR2
- * served from the shared memory object (which a peer here maps as the
- * Service VM would), the guest's bad accesses, and a BAR2 move. */
+ * window -- options and sizes, identity, BAR sizes, BAR0's registers.
+ * H-284: BAR2 is the shared memory object (which a peer here maps as the
+ * Service VM would) mapped into the VM: the window and the first mapping
+ * at creation, then pause / unmap / map / resume as the guest moves BAR2
+ * or turns decoding off, and failures that leave it trapped. */
 #include <errno.h>
 #include <fcntl.h>
 #include <stdio.h>
@@ -25,6 +27,54 @@ int vm_set_gsi_irq(struct vmctx *ctx, uint32_t gsi, uint32_t op)
 }
 
 static char name[64], path[64], opts[96];
+
+/* H-284: the HSM calls ivshmem and the core make, in order: P pause, R
+ * resume, W window, M map, U unmap (address in hex); the next answers. */
+static char calls[512];
+static int pause_rc, map_rc;
+static void *mapped_vma;
+
+static void call(const char *fmt, unsigned long long a)
+{
+    size_t n = strlen(calls);
+
+    snprintf(calls + n, sizeof(calls) - n, fmt, a);
+}
+int vm_pause_quiesced(struct vmctx *ctx) { (void)ctx; call("P ", 0); return pause_rc; }
+int vm_resume(struct vmctx *ctx) { (void)ctx; call("R ", 0); return 0; }
+int vm_set_mmio_window(struct vmctx *ctx, uint64_t base, uint64_t size)
+{
+    (void)ctx;
+    call("W%llx", base);
+    call("+%llx ", size);
+    return 0;
+}
+int vm_map_memseg_vma(struct vmctx *ctx, size_t len, uint64_t gpa, void *vma)
+{
+    (void)ctx;
+    call("M%llx", gpa);
+    call("+%llx ", len);
+    mapped_vma = vma;
+    return map_rc;
+}
+int vm_unmap_memseg(struct vmctx *ctx, uint64_t gpa, size_t len)
+{
+    (void)ctx;
+    call("U%llx", gpa);
+    call("+%llx ", len);
+    return 0;
+}
+
+/* calls[] is `want`; then empty it. */
+static int called(const char *want)
+{
+    int ok = strcmp(calls, want) == 0;
+
+    if (!ok)
+        printf("calls \"%s\", want \"%s\"\n", calls, want);
+    calls[0] = '\0';
+    return ok;
+}
 
 static uint32_t rd(int slot, int coff)
 {
@@ -87,7 +137,8 @@ static void options(void)
 static void device(void)
 {
     struct pci_vdev *d = NULL, *e = NULL;
-    unsigned long long r, w, bad;
+    unsigned long long maps, unmaps, traps;
+    char o[96];
     volatile uint32_t *peer;
     uint64_t b0, b2;
     int fd;
@@ -125,62 +176,69 @@ static void device(void)
     TEST_ASSERT(gwrite(b0, 4, 0xFFFFFFFF) == 0 && gwrite(b0 + 0xc, 4, 0x10001) == 0);
     TEST_ASSERT(gread(b0, 4) == 0 && gread(b0 + 0x100, 4) == ~0ULL);
 
-    /* BAR2 is the object: the peer's words read through it at every
-     * width, its first and last word included, and the guest's writes land
-     * in the peer's view. */
+    /* Before the VM exists nothing is mapped: BAR2 accesses reach us,
+     * read all ones, write nothing, and are counted. */
     peer[0] = 0x45505948;                       /* "HYPE" */
-    peer[1] = 0x4D485352;
-    peer[0x3FFFF] = 0xCAFEF00D;
-    TEST_ASSERT(gread(b2, 4) == 0x45505948U && gread(b2 + 0xFFFFC, 4) == 0xCAFEF00DU);
-    TEST_ASSERT(gread(b2, 8) == 0x4D48535245505948ULL && gread(b2 + 1, 1) == 0x59 &&
-                gread(b2 + 2, 2) == 0x4550);
-    TEST_ASSERT(gwrite(b2 + 0x80000, 4, 0x12345678) == 0 && peer[0x20000] == 0x12345678U);
-    TEST_ASSERT(gwrite(b2 + 0xFFFF8, 8, 0x1122334455667788ULL) == 0 &&
-                peer[0x3FFFE] == 0x55667788U && peer[0x3FFFF] == 0x11223344U);
-    TEST_ASSERT(gwrite(b2 + 0x80001, 1, 0xAB) == 0 && peer[0x20000] == 0x1234AB78U);
+    TEST_ASSERT(called("") && gread(b2, 4) == 0xFFFFFFFFU && gread(b2, 8) == ~0ULL &&
+                gwrite(b2 + 0x80000, 4, 0x12345678) == 0 && peer[0x20000] == 0);
     TEST_ASSERT(gread(b2 + 0x100000, 4) == ~0ULL);  /* past BAR2: nothing decodes it */
-    ivshmem_counts(d, &r, &w, &bad);
-    TEST_ASSERT(r == 6 && w == 4 && bad == 0);   /* the 8-byte ones as two halves */
+    ivshmem_counts(d, &maps, &unmaps, &traps);
+    TEST_ASSERT(maps == 0 && unmaps == 0 && traps == 4);   /* the 8-byte one as two halves */
 
-    /* The guest is untrusted: a misaligned access, a bad width or one
-     * outside the memory reads all ones and writes nothing. The core keeps
-     * guest accesses inside the BAR; the device checks again. */
-    TEST_ASSERT(gread(b2 + 2, 4) == 0xFFFFFFFFU && gwrite(b2 + 2, 4, 0) == 0 &&
-                peer[0] == 0x45505948U && peer[1] == 0x4D485352U);
-    TEST_ASSERT(gread(b2 + 1, 2) == 0xFFFFU);
-    TEST_ASSERT(pci_ops_ivshmem.vdev_barread(NULL, 0, d, 2, 0x100000, 4) == ~0ULL);
-    TEST_ASSERT(pci_ops_ivshmem.vdev_barread(NULL, 0, d, 2, 0xFFFFE, 4) == ~0ULL);
-    TEST_ASSERT(pci_ops_ivshmem.vdev_barread(NULL, 0, d, 2, ~0ULL - 3, 4) == ~0ULL);
-    TEST_ASSERT(pci_ops_ivshmem.vdev_barread(NULL, 0, d, 2, 0, 3) == ~0ULL);
-    TEST_ASSERT(pci_ops_ivshmem.vdev_barread(NULL, 0, d, 2, 0, 16) == ~0ULL);
-    pci_ops_ivshmem.vdev_barwrite(NULL, 0, d, 2, 0x100000, 4, 0);
-    pci_ops_ivshmem.vdev_barwrite(NULL, 0, d, 2, ~0ULL - 3, 4, 0);
-    pci_ops_ivshmem.vdev_barwrite(NULL, 0, d, 2, 0xFFFFC, 8, 0);
-    TEST_ASSERT(peer[0x3FFFF] == 0x11223344U);
-    ivshmem_counts(d, &r, &w, &bad);
-    TEST_ASSERT(r == 6 && w == 4 && bad == 11);
+    /* The VM is created: the bus's window, then BAR2 where it decodes, no
+     * pause (it has not run). What is mapped is the object itself. */
+    pci_vm_created(NULL);
+    TEST_ASSERT(called("W10000000+2f000000 M10100000+100000 "));
+    TEST_ASSERT(mapped_vma != NULL && ((volatile uint32_t *)mapped_vma)[0] == 0x45505948U);
+    ((volatile uint32_t *)mapped_vma)[0x3FFFF] = 0xCAFEF00D;
+    TEST_ASSERT(peer[0x3FFFF] == 0xCAFEF00DU);
 
     /* Linux's reassignment at boot (pci_std_update_resource): BAR2 to
      * where BAR0 is -- decoding off around the 64-bit write -- then BAR0
-     * away. BAR2 lost the clash at first and decodes once BAR0 leaves. */
+     * away. Decoding off unmaps BAR2 (paused); it lost the clash at first,
+     * and is mapped once BAR0 leaves. */
     wr(1, PCIR_COMMAND, 0);
+    TEST_ASSERT(called("P U10100000+100000 R "));
     wr(1, PCIR_BAR(2), (uint32_t)b0);
     wr(1, PCIR_BAR(3), 0);
     wr(1, PCIR_COMMAND, PCIM_CMD_MEMEN);
-    TEST_ASSERT(!d->bar[2].decoded && gread(b0, 4) == 0);
+    TEST_ASSERT(!d->bar[2].decoded && gread(b0, 4) == 0 && called(""));
     wr(1, PCIR_BAR(0), (uint32_t)b2);
-    TEST_ASSERT(d->bar[2].decoded && gread(b0, 4) == 0x45505948U && gread(b2 + 0xc, 4) == 0xFFFFFFFFU);
+    TEST_ASSERT(d->bar[2].decoded && gread(b2 + 0xc, 4) == 0xFFFFFFFFU &&
+                called("P M10000000+100000 R "));
     b0 = b2;
     b2 = GUEST_PCI_MMIO;
 
-    /* The guest moves BAR2: the memory answers at the new place only. */
+    /* The guest moves BAR2: out at the old place, in at the new, each
+     * paused; the same place again changes nothing. */
     wr(1, PCIR_BAR(2), 0x20000000);
-    TEST_ASSERT(d->bar[2].addr == 0x20000000U && gread(b2, 4) == ~0ULL &&
-                gread(0x20000000, 4) == 0x45505948U && gread(0x200FFFFC, 4) == 0x11223344U);
-    wr(1, PCIR_COMMAND, 0);                     /* decoding off: nowhere */
-    TEST_ASSERT(gread(0x20000000, 4) == ~0ULL && gread(b0, 4) == ~0ULL);
+    TEST_ASSERT(d->bar[2].addr == 0x20000000U &&
+                called("P U10000000+100000 R P M20000000+100000 R "));
+    wr(1, PCIR_BAR(2), 0x20000000);
+    TEST_ASSERT(called(""));
+
+    /* A refused map leaves BAR2 unmapped -- its accesses trap and are
+     * counted -- and the next decode tries again. */
+    map_rc = -EINVAL;
+    wr(1, PCIR_COMMAND, 0);
     wr(1, PCIR_COMMAND, PCIM_CMD_MEMEN);
-    TEST_ASSERT(gread(0x20000000, 4) == 0x45505948U && gread(b0 + 0xc, 4) == 0xFFFFFFFFU);
+    TEST_ASSERT(called("P U20000000+100000 R P M20000000+100000 R "));
+    TEST_ASSERT(gread(0x20000000, 4) == 0xFFFFFFFFU && gwrite(0x20000000, 4, 0) == 0 &&
+                peer[0] == 0x45505948U);
+    map_rc = 0;
+    wr(1, PCIR_COMMAND, 0);
+    TEST_ASSERT(called(""));                     /* nothing mapped, nothing to undo */
+    wr(1, PCIR_COMMAND, PCIM_CMD_MEMEN);
+    TEST_ASSERT(called("P M20000000+100000 R "));
+    /* A VM that does not quiesce is not edited, only resumed. */
+    pause_rc = -ETIMEDOUT;
+    wr(1, PCIR_COMMAND, 0);
+    TEST_ASSERT(called("P R "));
+    pause_rc = 0;
+    wr(1, PCIR_COMMAND, PCIM_CMD_MEMEN);
+    TEST_ASSERT(called(""));                     /* still mapped there */
+    ivshmem_counts(d, &maps, &unmaps, &traps);
+    TEST_ASSERT(maps == 4 && unmaps == 3 && traps == 6);
 
     /* A second device on the same object shares the memory; one asking
      * for another size is refused. */
@@ -188,8 +246,11 @@ static void device(void)
     TEST_ASSERT(pci_emul_add(NULL, 2, &pci_ops_ivshmem, opts, NULL) == -EINVAL);
     snprintf(opts, sizeof(opts), "%s,1048576", name);
     TEST_ASSERT(pci_emul_add(NULL, 2, &pci_ops_ivshmem, opts, &e) == 0);
-    TEST_ASSERT(gwrite(e->bar[2].addr + 0x40, 4, 0x600DF00D) == 0 &&
-                gread(0x20000040, 4) == 0x600DF00DU && peer[0x10] == 0x600DF00DU);
+    pci_vm_created(NULL);
+    snprintf(o, sizeof(o), "W10000000+2f000000 M%llx+100000 ", (unsigned long long)e->bar[2].addr);
+    TEST_ASSERT(called(o));
+    ((volatile uint32_t *)mapped_vma)[0x10] = 0x600DF00D;
+    TEST_ASSERT(peer[0x10] == 0x600DF00DU);
     munmap((void *)peer, 0x100000);
 }
 

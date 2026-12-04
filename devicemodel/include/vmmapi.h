@@ -55,12 +55,25 @@ int vm_setup_memory(struct vmctx *ctx);
 /* Drop this process's view of the RAM; a launched VM keeps it until
  * vm_destroy. */
 void vm_unsetup_memory(struct vmctx *ctx);
+/* ACRN's names (ADR-0038; the unmap and several regions ABI 1.9): map this
+ * process's [vma, vma + len) at the VM's gpa -- pinned until the unmap or
+ * vm_destroy -- or unmap exactly such a region. The VM is CREATED, or
+ * paused and quiesced (-EBUSY otherwise). */
+int vm_map_memseg_vma(struct vmctx *ctx, size_t len, uint64_t gpa, void *vma);
+int vm_unmap_memseg(struct vmctx *ctx, uint64_t gpa, size_t len);
+/* ABI 1.9 (ADR-0038 amendment): the PCI MMIO window the CREATED VM's
+ * memory BARs may be mapped in, besides its RAM. */
+int vm_set_mmio_window(struct vmctx *ctx, uint64_t base, uint64_t size);
 
 /* The VM lifecycle (ACRN's names, ADR-0037): one HSM ioctl each. The
  * policy -- when to call them -- is DM-003's. */
 int vm_create(struct vmctx *ctx);
 int vm_run(struct vmctx *ctx);
 int vm_pause(struct vmctx *ctx);
+int vm_resume(struct vmctx *ctx);
+/* Pause and wait (2 s at most) for the quiesce confirmation: 0, the
+ * pause's error, or -ETIMEDOUT (the pause stays requested). */
+int vm_pause_quiesced(struct vmctx *ctx);
 /* DM-003 (ADR-0040): back to CREATED with memory kept (paused and quiesced
  * first); and an eventfd the HSM signals on the VM's lifeline events
  * (fd -1: drop it). */

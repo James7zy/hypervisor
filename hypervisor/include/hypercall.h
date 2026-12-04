@@ -61,6 +61,12 @@ struct vm;
  * too if another VM took one of its pCPUs since. */
 #define HC_VM_SET_AFFINITY HC_NR(HC_MOD_VM, 7)
 #define HC_AFFINITY_RT     1ULL
+/* ABI 1.9 (ADR-0038 amendment), Service VM only: a1 = target vmid, a2 =
+ * base, a3 = size of the PCI MMIO window MAP may target besides the
+ * target's RAM window (size 0: none). Page-aligned, not wrapping; the
+ * target must be a CREATED post-launched VM, and its next create drops
+ * the window. EPERM: a static VM; EINVAL: not CREATED, or malformed. */
+#define HC_VM_SET_MMIO_WINDOW HC_NR(HC_MOD_VM, 8)
 /* Service VM only: a1 = target vmid; returns the guest-physical address of
  * the target's io_req page in the caller's address space (HV-025b). */
 #define HC_IO_REQ_PAGE  HC_NR(HC_MOD_IO, 0)

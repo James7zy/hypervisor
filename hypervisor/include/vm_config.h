@@ -42,6 +42,12 @@ struct vm_config {
      * vCPU owns its pCPU (no other vCPU of any VM is affined there) and is
      * never time-sliced (sched_loop arms no quantum for it). */
     bool      rt;
+    /* ADR-0038 (2026-12-04 amendment), post-launched VMs only: the second
+     * window MAP may target besides RAM -- the PCI MMIO window the device
+     * model declares (vm_set_mmio_window) before the VM starts, for the
+     * memory BARs it backs (ivshmem). 0 / 0 = none, the board's default. */
+    uintptr_t mmio_base;
+    size_t    mmio_size;
     uintptr_t vuart_base;  /* guest-physical base of the emulated console
                               UART (dm/vuart.c); same in every VM (unified
                               guest address map, ADR-0014) */
