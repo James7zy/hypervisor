@@ -400,6 +400,10 @@ AMD-DM 出口门禁 `make test-x86-dm`（HV-056）：VM0 的 DM 拉起 VM2，带
 > （BAR2 陷入、由 DM 服务）。gate 检查 VM2 的 hwrng、VM2 与 Service VM 经 BAR2 的往返，以及 Service VM 在 6 个 pCPU 上收集 trace 与 log。
 > x86 只有两个 trace 探针：SVM 的退出分发（`TRACE_VM_EXIT`）和通用的 hypercall 入口；物理中断表现为退出码 0x60，没有 arm64 的
 > `TRACE_VMEXIT_EXTERNAL_INTERRUPT`（[H-285 spec](../../superpowers/specs/2026-12-03-amd-x86-gate-catchup-design.md)）。
+>
+> **2026-12-04 修订（H-287）**：x86 补上第三个探针 `TRACE_VMEXIT_EXTERNAL_INTERRUPT`（0x10001），位置与 arm64 的 `el2_irq_handler`
+> 同义：物理中断分发处 `x86_irq`（`common/lapic.c`）的入口，`e` 是向量，`f` 是 0；SVM 的 INTR 退出与空闲 `hlt` 收到的中断都经过它。
+> gate 的事件集合改为正好 `{0x10, 0x10001, 0x10012}`（[H-287 spec](../../superpowers/specs/2026-12-04-amd-svm-intr-trace-design.md)）。
 
 ```mermaid
 sequenceDiagram
