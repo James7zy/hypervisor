@@ -237,6 +237,35 @@ initramfs 起两个真实 VM，验证 2×2-on-2 共享拓扑下 vtimer、跨 VM 
    > 模块的源文件从此是三个加一个头：以后的配方拷 `hsm_eventfd.c` 和 `hsm_ioeventfd.h`（`tests/x86/linux/build.sh` 已改）。
    > 版本期望是 1.6（hypervisor 与 HSM 一起升，ADR-0035 的 H-190 修订）。
 
+   > **2026-12-04 修订（H-194）**：DM 加了 virtio-input（`hyper-dm` 变了）。内核配置加 `CONFIG_INPUT_EVDEV=m`、`CONFIG_INPUT_MISC=y`
+   > （菜单开关，下面只开 `CONFIG_INPUT_UINPUT=m`）、`CONFIG_VIRTIO_INPUT=m`。**只编模块，Image 不变，只更新第 2 行 sha256**：`make modules`
+   > 不重链 vmlinux（`Image` 的时间戳与 `bd67015b…` 都不变），树里没有一个 `.cmd` 依赖 `include/config/{INPUT_EVDEV,INPUT_MISC,INPUT_UINPUT,VIRTIO_INPUT}`。
+   > 模块树是私有副本 `../linux-6.12.103-input`（从 `-rng` 复制，`-rng` 与共享树不动）。Service VM 根目录加 `evdev.ko`、`uinput.ko`、`/vinput`
+   > （`guest/vinput/vinput.c`）并换 `/hyper-dm`；VM2 的 initrd 加 `evdev.ko`、`virtio_input.ko`、`/vinput`。以 H-190 的 initramfs（`0b536d4e…`）为底：
+   >
+   > ```sh
+   > cp -a ../linux-6.12.103-rng ../linux-6.12.103-input && K=../linux-6.12.103-input
+   > cp guest/linux-6.12-qemu_virt.config $K/.config
+   > make -C $K ARCH=arm64 CROSS_COMPILE=aarch64-none-linux-gnu- olddefconfig    # 与 guest 配置逐字相同
+   > make -C $K -j"$(nproc)" ARCH=arm64 CROSS_COMPILE=aarch64-none-linux-gnu- modules
+   > modinfo -F vermagic $K/drivers/virtio/virtio_input.ko                     # 6.12.103-hv+ SMP mod_unload aarch64
+   > grep -rlE 'include/config/(INPUT_EVDEV|INPUT_MISC|INPUT_UINPUT|VIRTIO_INPUT)\b' --include='*.cmd' $K   # 空
+   > G=build/gate && rm -rf $G/work && mkdir -p $G/work/ir $G/work/ir2
+   > (cd $G/work/ir && zcat <H-190 的 initramfs.cpio.gz> | cpio -id --quiet)
+   > (cd $G/work/ir2 && zcat ../ir/vm2/initrd.cpio.gz | cpio -id --quiet)
+   > aarch64-none-linux-gnu-gcc -static -O2 -s -Wall -Wextra -Werror -o $G/work/vinput guest/vinput/vinput.c
+   > cp $K/drivers/input/evdev.ko $K/drivers/virtio/virtio_input.ko $G/work/vinput $G/work/ir2/
+   > (cd $G/work/ir2 && find . | sort | cpio -o -H newc --quiet | gzip -9n) > $G/work/ir/vm2/initrd.cpio.gz
+   > make dm && cp build/dm/hyper-dm $G/work/ir/hyper-dm
+   > cp $K/drivers/input/evdev.ko $K/drivers/input/misc/uinput.ko $G/work/vinput $G/work/ir/
+   > (cd $G/work/ir && find . | sort | cpio -o -H newc --quiet | gzip -9n) > $G/initramfs.cpio.gz
+   > sed -i "2s/^[0-9a-f]*/$(sha256sum $G/initramfs.cpio.gz | cut -d' ' -f1)/" tests/linux-gate.sha256
+   > make test-linux LINUX_INITRD=$PWD/$G/initramfs.cpio.gz
+   > ```
+   >
+   > 压缩后约 8.2 MB（DTS 的 initrd 上界 16 MB）。之后在模块树里编模块的票以 `../linux-6.12.103-input` 为 `make -C` 的树（它的 `.config`
+   > 就是当前的 guest 配置）。
+
 3. guest DTB + hypervisor ELF：
 
    ```sh

@@ -13,6 +13,7 @@
 #include "virtio_block.h"
 #include "virtio_net.h"
 #include "virtio_rnd.h"
+#include "virtio_input.h"
 #include "ivshmem.h"
 #include "launch.h"
 #include "guest_layout.h"
@@ -62,7 +63,8 @@ static int usage(void)
 {
     fprintf(stderr, "usage: hyper-dm --vmid N [--test-dev] [--vcon] [--hold] [--launch-test]\n"
                     "       hyper-dm --vmid N --kernel IMAGE [--ramdisk FILE] [--bootargs ARGS] [--vcon]\n"
-                    "                [--vblk DISK] [--vnet TAP] [--vrnd] [--ivshmem NAME[,SIZE]]\n");
+                    "                [--vblk DISK] [--vnet TAP] [--vrnd] [--vinput EVDEV[,SERIAL]]\n"
+                    "                [--ivshmem NAME[,SIZE]]\n");
     return 2;
 }
 
@@ -78,7 +80,8 @@ int main(int argc, char **argv)
 
     int test_dev = 0, vcon = 0, vrnd = 0, hold = 0, launch = 0, pci = 0, rtc = 0;
     const char *kernel = NULL, *ramdisk = NULL, *bootargs = NULL, *vblk = NULL, *vnet = NULL;
-    const char *ivshmem = NULL;
+    const char *ivshmem = NULL, *serial = NULL;
+    char *vinput = NULL;
     struct pci_vdev *shm = NULL;
 
     if (argc < 3 || strcmp(argv[1], "--vmid") != 0)
@@ -106,12 +109,14 @@ int main(int argc, char **argv)
             vnet = argv[++i];       /* DM-009: a NIC on this tap */
         else if (i + 1 < argc && strcmp(argv[i], "--ivshmem") == 0 && !ivshmem)
             ivshmem = argv[++i];    /* DM-016: shared memory with the VM we launch */
+        else if (i + 1 < argc && strcmp(argv[i], "--vinput") == 0 && !vinput)
+            vinput = argv[++i];     /* DM-020: a Service VM evdev for the VM we launch */
         else
             return usage();
     }
     /* Booting is a mode of its own: no devices, no launch test. */
     if ((kernel == NULL && (ramdisk != NULL || bootargs != NULL || vblk != NULL ||
-                            vnet != NULL || vrnd || ivshmem != NULL)) ||
+                            vnet != NULL || vrnd || ivshmem != NULL || vinput != NULL)) ||
         (kernel != NULL && (launch || test_dev || hold)))
         return usage();
     errno = 0;
@@ -163,8 +168,8 @@ int main(int argc, char **argv)
     }
 #endif
     if (kernel != NULL) {
-        /* In this order: console, disk, NIC, entropy (arm64: lines 97-100
-         * and virtio0-3 when all are given; x86: PCI slots from 1). */
+        /* In this order: console, disk, NIC, entropy, input (arm64: lines
+         * 97-101 and virtio0-4 when all are given; x86: PCI slots from 1). */
         struct virtio_where w;
 
 #ifdef GUEST_VIRTIO_BASE
@@ -241,6 +246,26 @@ int main(int argc, char **argv)
                 return 1;
             }
         }
+        if (vinput != NULL) {
+            char *comma = strchr(vinput, ',');      /* ACRN's EVDEV[,SERIAL] */
+
+            if (comma != NULL) {
+                *comma = '\0';
+                serial = comma + 1;
+            }
+            int fd = virtio_input_open(vinput);
+
+            rc = fd < 0 ? fd : next_where(&ctx, &w);
+            if (rc == 0)
+                rc = virtio_input_init(&ctx, &w, fd, serial);
+            if (rc != 0) {
+                fprintf(stderr, "dm: vm%ld input %s: %s\n", vmid, vinput, strerror(-rc));
+                if (fd >= 0)
+                    close(fd);
+                vm_close(&ctx);
+                return 1;
+            }
+        }
         if (ivshmem != NULL) {
             /* DM-016: the first free PCI slot (x86: after the virtio ones). */
             rc = -EEXIST;
@@ -252,7 +277,7 @@ int main(int argc, char **argv)
                 return 1;
             }
         }
-        int devices = vcon || vblk != NULL || vnet != NULL || vrnd || pci || rtc;
+        int devices = vcon || vblk != NULL || vnet != NULL || vrnd || vinput != NULL || pci || rtc;
         rc = launch_boot(&ctx, kernel, ramdisk, bootargs, devices ? &st : NULL, &stop_requested);
         if (vcon) {
             unsigned long long tx, rx, dropped;
@@ -288,6 +313,13 @@ int main(int argc, char **argv)
             printf("dm: vm%ld rng notify io_req %llu ioeventfd %llu irqfd %llu\n", vmid,
                    io, kicks, irqfds);
 #endif
+        }
+        if (vinput != NULL) {
+            unsigned long long events, status, refused;
+
+            virtio_input_counts(&events, &status, &refused);
+            printf("dm: vm%ld input events %llu status %llu refused %llu\n", vmid, events,
+                   status, refused);
         }
         if (shm != NULL) {
             unsigned long long rd, wr, refused;

@@ -196,6 +196,7 @@ static uint32_t class_of(uint32_t id)
     case VIRTIO_ID_NET:     return 0x020000;    /* Ethernet */
     case VIRTIO_ID_BLOCK:   return 0x018000;    /* mass storage, other */
     case VIRTIO_ID_CONSOLE: return 0x078000;    /* communication, other */
+    case VIRTIO_ID_INPUT:   return 0x098000;    /* input, other (ACRN, QEMU) */
     default:                return 0xFF0000;
     }
 }
