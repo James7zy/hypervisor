@@ -13,6 +13,7 @@
 #include "virtio_block.h"
 #include "virtio_net.h"
 #include "virtio_rnd.h"
+#include "ivshmem.h"
 #include "launch.h"
 #include "guest_layout.h"
 #ifdef GUEST_VIRTIO_BASE
@@ -60,7 +61,7 @@ static int usage(void)
 {
     fprintf(stderr, "usage: hyper-dm --vmid N [--test-dev] [--vcon] [--hold] [--launch-test]\n"
                     "       hyper-dm --vmid N --kernel IMAGE [--ramdisk FILE] [--bootargs ARGS] [--vcon]\n"
-                    "                [--vblk DISK] [--vnet TAP] [--vrnd]\n");
+                    "                [--vblk DISK] [--vnet TAP] [--vrnd] [--ivshmem NAME[,SIZE]]\n");
     return 2;
 }
 
@@ -76,6 +77,8 @@ int main(int argc, char **argv)
 
     int test_dev = 0, vcon = 0, vrnd = 0, hold = 0, launch = 0, pci = 0, rtc = 0;
     const char *kernel = NULL, *ramdisk = NULL, *bootargs = NULL, *vblk = NULL, *vnet = NULL;
+    const char *ivshmem = NULL;
+    struct pci_vdev *shm = NULL;
 
     if (argc < 3 || strcmp(argv[1], "--vmid") != 0)
         return usage();
@@ -100,12 +103,14 @@ int main(int argc, char **argv)
             vblk = argv[++i];       /* DM-008: a disk for the VM we launch */
         else if (i + 1 < argc && strcmp(argv[i], "--vnet") == 0 && !vnet)
             vnet = argv[++i];       /* DM-009: a NIC on this tap */
+        else if (i + 1 < argc && strcmp(argv[i], "--ivshmem") == 0 && !ivshmem)
+            ivshmem = argv[++i];    /* DM-016: shared memory with the VM we launch */
         else
             return usage();
     }
     /* Booting is a mode of its own: no devices, no launch test. */
     if ((kernel == NULL && (ramdisk != NULL || bootargs != NULL || vblk != NULL ||
-                            vnet != NULL || vrnd)) ||
+                            vnet != NULL || vrnd || ivshmem != NULL)) ||
         (kernel != NULL && (launch || test_dev || hold)))
         return usage();
     errno = 0;
@@ -232,6 +237,17 @@ int main(int argc, char **argv)
                 return 1;
             }
         }
+        if (ivshmem != NULL) {
+            /* DM-016: the first free PCI slot (x86: after the virtio ones). */
+            rc = -EEXIST;
+            for (int slot = 1; slot <= PCI_SLOTMAX && rc == -EEXIST; slot++)
+                rc = pci_emul_add(&ctx, slot, &pci_ops_ivshmem, (char *)ivshmem, &shm);
+            if (rc != 0) {
+                fprintf(stderr, "dm: vm%ld ivshmem %s: %s\n", vmid, ivshmem, strerror(-rc));
+                vm_close(&ctx);
+                return 1;
+            }
+        }
         int devices = vcon || vblk != NULL || vnet != NULL || vrnd || pci || rtc;
         rc = launch_boot(&ctx, kernel, ramdisk, bootargs, devices ? &st : NULL, &stop_requested);
         if (vcon) {
@@ -261,6 +277,13 @@ int main(int argc, char **argv)
 
             virtio_rnd_counts(&bytes, &refused);
             printf("dm: vm%ld rng bytes %llu refused %llu\n", vmid, bytes, refused);
+        }
+        if (shm != NULL) {
+            unsigned long long rd, wr, refused;
+
+            ivshmem_counts(shm, &rd, &wr, &refused);
+            printf("dm: vm%ld ivshmem reads %llu writes %llu refused %llu\n", vmid, rd, wr,
+                   refused);
         }
         if (devices)
             printf("dm: vm%ld stopped, io_req %llu unhandled %llu hsm %llu\n", vmid,
