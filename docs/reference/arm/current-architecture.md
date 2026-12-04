@@ -12,6 +12,8 @@
 > 又到 0 且 RESEN 置位就 `vm_guest_stop(GUEST_RESET)`，再自 kick 一次本 pCPU：静态 VM 由 hypervisor 重启（HV-047），DM 拉起的 VM 由
 > DM 复位（DM-003）。create / reset / destroy 调 `vwdt_reset`。DTS（`HV_VM != 0`）与 DM 的树（含实时 VM 的最小树）各有
 > `watchdog@90c0000`。ABI 不变。见 [spec](../../superpowers/specs/2026-12-04-dm017-vwdt-design.md)。
+> DM-017/AMD 起 `dm/vwdt.c` 分成后端（`hv_timer`、到期、复位）与两个前端，按构建二选一：arm64 是 SP805，x86（`CONFIG_VWDT_I6300ESB`）
+> 是 i6300ESB PCI 功能，见 [x86 spec](../../superpowers/specs/2026-12-04-dm017amd-i6300esb-design.md)。ARM 行为不变。
 >
 > **DM-013 修订（2026-12-04）**：实时 VM 不依赖 DM。`hyper-dm --rtvm` 拒绝所有由 DM 模拟的设备选项（`--vcon`、`--vblk`、`--vnet`、
 > `--vrnd`、`--vinput`、`--ivshmem`、`--vi2c`、`--vgpio`），在打开 HSM 之前就退出 1；也不再给它 DM 自带的 PL031 与 PCI 总线（arm64 设备树没有
