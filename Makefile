@@ -1844,7 +1844,8 @@ test-x86-linux:
 
 # HV-056: the AMD-DM exit gate on the same pinned images -- VM0's DM boots
 # VM2 to a shell with a virtio-pci console and ext2 disk, through a reboot
-# and a power-off. Not part of make test (minutes, Linux images). It
+# and a power-off; HV-037: then a real-time VM2 with the host's edu passed
+# through, on q35 with AMD-Vi. Not part of make test (minutes, Linux images). It
 # rebuilds build/test-x86 as test-x86-linux does: run the two in turn.
 test-x86-dm:
 	@for f in "$(X86_LINUX_IMAGE)" "$(X86_LINUX_INITRD)"; do \

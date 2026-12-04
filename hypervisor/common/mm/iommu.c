@@ -11,6 +11,7 @@
 static struct {
     struct vm *vm;      /* NULL: free slot */
     u32 dev;
+    bool attached;      /* false: owned, its DMA still blocked */
 } table[IOMMU_DEV_MAX];
 static struct spinlock iommu_lock = SPINLOCK_INIT;
 
@@ -23,19 +24,23 @@ static u32 held_by(const struct vm *m)
     return n;
 }
 
-/* shortcut: the domain is a static VM's configured RAM window, mapped once
- * when its first device arrives. A post-launched VM is refused: its RAM
- * comes from the Service VM through HC_VM_MEM_REGION (ADR-0038), ram_pa is
- * not its backing. Mirror MEM_REGION into the domain, using the vm_memmap
- * record, when DM-driven passthrough is ticketed. */
+/* The domain is a static VM's configured RAM window, mapped once when its
+ * first device arrives. shortcut: a post-launched VM's RAM comes from the
+ * Service VM page by page through HC_VM_MEM_REGION (ADR-0038), so its
+ * device is owned but never attached: blocked, no DMA at all (its BARs and
+ * configuration space still work, HV-037). Mirror MEM_REGION into the
+ * domain, using the vm_memmap record, when a DM-launched VM's device must
+ * do DMA. */
 int iommu_assign(struct vm *m, u32 dev)
 {
     const struct vm_config *cfg = m->config;
     int slot = -1, rc = -1;
-    bool first;
+    bool first, dm;
 
-    if (!iommu_arch_present() || cfg == NULL || cfg->mem_size == 0U ||
-        cfg->load_order != VM_LOAD_STATIC)
+    if (!iommu_arch_present() || cfg == NULL)
+        return -1;
+    dm = cfg->load_order == VM_LOAD_POST_LAUNCHED;
+    if (!dm && (cfg->mem_size == 0U || cfg->load_order != VM_LOAD_STATIC))
         return -1;
     spin_lock(&iommu_lock);
     for (u32 i = 0; i < IOMMU_DEV_MAX; i++) {
@@ -48,17 +53,18 @@ int iommu_assign(struct vm *m, u32 dev)
         goto out;
     first = held_by(m) == 0U;
     /* Map before attach: the device never sees a half-built domain. */
-    if (first && iommu_arch_map(m, cfg->mem_base, cfg->ram_pa, cfg->mem_size) != 0) {
+    if (!dm && first && iommu_arch_map(m, cfg->mem_base, cfg->ram_pa, cfg->mem_size) != 0) {
         iommu_arch_unmap_all(m);
         goto out;
     }
-    if (iommu_arch_attach(m, dev) != 0) {      /* dev stays blocked */
+    if (!dm && iommu_arch_attach(m, dev) != 0) {      /* dev stays blocked */
         if (first)
             iommu_arch_unmap_all(m);
         goto out;
     }
     table[slot].vm = m;
     table[slot].dev = dev;
+    table[slot].attached = !dm;
     rc = 0;
 out:
     spin_unlock(&iommu_lock);
@@ -70,7 +76,8 @@ static void release_slot(u32 i)
 {
     struct vm *m = table[i].vm;
 
-    iommu_arch_detach(table[i].dev);
+    if (table[i].attached)      /* the arch never checked an unattached id */
+        iommu_arch_detach(table[i].dev);
     table[i].vm = NULL;
     if (held_by(m) == 0U)
         iommu_arch_unmap_all(m);

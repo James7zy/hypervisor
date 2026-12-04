@@ -97,8 +97,8 @@ static void test_refusals(void)
     TEST_ASSERT(iommu_assign(&vm[2], 0x28) == -1);
     TEST_ASSERT(log_is(""));
     cfg[2].mem_size = 0x800000U;
-    /* A post-launched VM's RAM is not ram_pa (ADR-0038): refused. */
-    cfg[2].load_order = VM_LOAD_POST_LAUNCHED;
+    /* An unknown load order: refused. */
+    cfg[2].load_order = 7U;
     TEST_ASSERT(iommu_assign(&vm[2], 0x28) == -1);
     TEST_ASSERT(log_is(""));
     cfg[2].load_order = VM_LOAD_STATIC;
@@ -169,6 +169,35 @@ static void test_vm_release(void)
     TEST_ASSERT(log_is("D:0x30 U2 "));
 }
 
+/* HV-037: a post-launched VM's RAM is not ram_pa (ADR-0038): it owns the
+ * device -- one owner, released like any -- but nothing is mapped or
+ * attached, so the device stays blocked; a static VM's devices beside it
+ * are as before. */
+static void test_post_launched(void)
+{
+    cfg[2].load_order = VM_LOAD_POST_LAUNCHED;
+    cfg[2].mem_size = 0;                                /* RAM is not needed */
+    TEST_ASSERT(iommu_assign(&vm[2], 0x30) == 0);
+    TEST_ASSERT(log_is(""));
+    TEST_ASSERT(iommu_assign(&vm[2], 0x30) == -1);
+    TEST_ASSERT(iommu_assign(&vm[1], 0x30) == -1);
+    TEST_ASSERT(iommu_assign(&vm[1], 0x28) == 0);
+    TEST_ASSERT(log_is("M1 A1:0x28 "));
+    TEST_ASSERT(iommu_assign(&vm[2], 0x38) == 0);
+    TEST_ASSERT(log_is(""));
+    /* Released: never detached (never attached), the empty domain emptied
+     * once with the last one. */
+    TEST_ASSERT(iommu_release(&vm[2], 0x30) == 0);
+    TEST_ASSERT(log_is(""));
+    iommu_vm_release(&vm[2]);
+    TEST_ASSERT(log_is("U2 "));
+    TEST_ASSERT(iommu_assign(&vm[1], 0x30) == 0);       /* free again */
+    iommu_vm_release(&vm[1]);
+    TEST_ASSERT(log_is("A1:0x30 D:0x30 D:0x28 U1 "));      /* table order */
+    cfg[2].load_order = VM_LOAD_STATIC;
+    cfg[2].mem_size = 0x800000U;
+}
+
 static void test_fault(void)
 {
     TEST_ASSERT(iommu_assign(&vm[2], 0x28) == 0);
@@ -213,6 +242,7 @@ int main(void)
     test_refusals();
     test_assign_release();
     test_vm_release();
+    test_post_launched();
     test_fault();
     test_full();
 

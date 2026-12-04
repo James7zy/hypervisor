@@ -29,6 +29,12 @@ IOMEM = [r"^\s*00001000-0009fbff : System RAM$", r"^0009fc00-000fffff : Reserved
          r"^\s+febff000-febff00f : 0000:00:1e\.0$"]     # DM-017/AMD: the hypervisor's
 LSPCI = ["00:00.0 Class 0600: 1275:1275", "00:01.0 Class 0780: 1af4:1043 virtio-pci",
          "00:02.0 Class 0180: 1af4:1042 virtio-pci", "00:1e.0 Class 0880: 8086:25ab i6300ESB timer"]
+# HV-037/AMD: a real-time VM2 given the host's edu (0:6.0, PT_MACHINE): no
+# PCI bus of the DM's; the hypervisor's two functions on its PCI0.
+RT_DM = ("hyper-dm --vmid 2 --kernel /guest/bzImage --ramdisk /guest/initramfs.cpio.gz "
+         "--cpu_affinity 5,4 --rtvm --pt 0x30 > /tmp/dm4.log 2>&1 & echo $! > /tmp/dm4.pid")
+RT_LSPCI = ["00:06.0 Class 00ff: 1234:11e8", "00:1e.0 Class 0880: 8086:25ab i6300ESB timer"]
+EDU = "/sys/bus/pci/devices/0000:00:06.0"
 
 
 def irq_counts(text):
@@ -66,6 +72,15 @@ def self_test():
     print("x86 DM parser self-test PASS")
 
 
+def edu_rw(q, val):
+    """VM2 reads 0:6.0's ID through configuration space, then its BAR0: the
+    identification register and the liveness one (it answers ~val)."""
+    out = cmd(q, f"busybox od -An -tx4 -N4 {EDU}/config; /resource_peek {EDU}/resource0 4 0; "
+                 f"/resource_peek {EDU}/resource0 4 4 {val:#x}; /resource_peek {EDU}/resource0 4 4").split()
+    assert out == ["11e81234", "0x10000ed", f"{~val & 0xffffffff:#x}"], out
+    return out
+
+
 def vm2_shell(q, t0, prefix):
     """Wait for VM2's /init, take the focus, quiet its printk; seconds to /init.
 
@@ -82,7 +97,7 @@ def vm2_shell(q, t0, prefix):
 
 
 def run(log):
-    q = Qemu(log, qemu_argv(), dict(os.environ))
+    q = Qemu(log, qemu_argv(pt=True), dict(os.environ))
     try:
         q.wait(r"^\[hv\] vuart: .* registered\n", 30)
         q.focus(0)
@@ -169,6 +184,49 @@ def run(log):
         assert vda and int(vda.group(2)) > 0 and int(vda.group(3)) > 0, dm
         io = re.search(r"^dm: vm2 stopped, io_req (\d+) unhandled 0 hsm (\d+)$", dm, re.M)
         assert io and io.group(1) == io.group(2), dm
+        # HV-037/AMD: the DM assigns 0:6.0 before the start and exits; the
+        # hypervisor keeps answering the function's configuration space (no
+        # CF8 of a real-time VM is forwarded) and its BAR stays mapped.
+        t3 = time.monotonic()
+        cmd(q, RT_DM)
+        boot_rt = vm2_shell(q, t3, "[vm2] ")
+        # The hypervisor's log of the assignment (pci_pt_log).
+        bar = re.findall(r"x86: PCI 0:6\.0 1234:11e8 -> VM2\nx86:   BAR0 mem (0x[0-9a-f]+) \+0x100000\n",
+                         q.transcript)
+        assert len(bar) == 1, "no assignment logged"
+        bar = bar[0]
+        lspci = sorted(cmd(q, "busybox lspci -k").strip().splitlines())
+        assert lspci == RT_LSPCI, lspci
+        res = cmd(q, f"busybox head -n1 {EDU}/resource").split()
+        assert int(res[0], 16) == int(bar, 16), (res, bar)     # GPA = HPA
+        edu_rw(q, 0x12345678)
+        # Assignment is the Service VM's call alone: VM2's own is refused.
+        own = cmd(q, "busybox insmod /lib/hsm.ko; /hsm_test 2 dev assign 2 0x30").strip()
+        assert own.splitlines()[-1] == "HSM: vm2 assign 2 0x30 rc -1", own
+        q.focus(0)
+        prompt(q)
+        dm4 = cmd(q, "p=$(cat /tmp/dm4.pid); kill $p; wait $p; echo rc=$?; cat /tmp/dm4.log", 30)
+        dm4 = [l for l in dm4.splitlines() if l.startswith("dm: ") or l.startswith("rc=")]
+        assert dm4[0] == "rc=0" and dm4[1].startswith("dm: vm2 created") and \
+            dm4[2:4] == ["dm: vm2 affinity 5,4, real-time", "dm: vm2 device 0x30 assigned"] and \
+            dm4[-1] == "dm: vm2 real-time, left running", dm4
+        q.focus(2)
+        prompt(q)
+        edu_rw(q, 0xa5a55a5a)
+        q.send("busybox poweroff -f\n")
+        q.wait(r"\[hv\] SVM: VM2 power-off \(S5\) - stopping all vCPUs\n", 30)
+        q.focus(0)
+        prompt(q)
+        # The destroy hands 0:6.0 back: a new VM2 is given it again (one
+        # owner: the second call is refused), and gives it back.
+        gone = [l for l in cmd(q, "/hsm_test 0 vmop pause 2; busybox sleep 1; /hsm_test 0 vmop destroy 2; "
+                                  "/hsm_test 0 vmop create 2; /hsm_test 0 dev assign 2 0x30; "
+                                  "/hsm_test 0 dev assign 2 0x30; /hsm_test 0 dev deassign 2 0x30; "
+                                  "/hsm_test 0 vmop destroy 2").splitlines() if l.startswith("HSM: ")]
+        assert gone == ["HSM: vm0 pause rc 0", "HSM: vm0 destroy rc 0", "HSM: vm0 create rc 0",
+                        "HSM: vm0 assign 2 0x30 rc 0", "HSM: vm0 assign 2 0x30 rc -16",
+                        "HSM: vm0 deassign 2 0x30 rc 0", "HSM: vm0 destroy rc 0"], gone
+        assert re.search(r"\[hv\] SVM: VM2: PCI 0:6\.0 quiesced\n", q.transcript), "not quiesced"
         assert not re.search(r"Kernel panic|\[hv\] BUG|parked|EXCEPTION", q.transcript), \
             "failure in log"
         print(f"VM2: /init {boot1:.0f} s after the DM's start (TCG), at "
@@ -183,6 +241,10 @@ def run(log):
               flush=True)
         print(f"VM2: reboot -> DM reset, reloaded, /init again in {boot2:.0f} s; poweroff -> "
               f"destroyed, DM exit 0; {io.group(0)[4:]}", flush=True)
+        print(f"HV-037/AMD: real-time VM2 --pt 0x30: lspci {', '.join(l[:7] for l in RT_LSPCI)} only; "
+              f"0:6.0 config 1234:11e8, BAR0 {bar} (GPA = HPA) ID 0x10000ed and ~x, /init in "
+              f"{boot_rt:.0f} s; its own assign refused (EPERM); DM exit: {dm4[-1][4:]}, config and "
+              f"BAR still answer; destroyed, then assigned again 0 / EBUSY / deassigned 0", flush=True)
         print("x86 DM PASS", flush=True)
     finally:
         q.close()
