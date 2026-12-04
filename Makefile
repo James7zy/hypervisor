@@ -23,9 +23,10 @@ CROSS_COMPILE ?= $(CROSS_COMPILE_$(ARCH))
 CONFIG ?= .config
 
 # Goals that only write or remove the config, print help, or build for the
-# host or a guest (host-test, hsm, dm-x86), need neither a
+# host or a guest (host-test, hsm, dm-x86, hyper-trace), need neither a
 # config nor a compiler.
-ifeq ($(filter %_defconfig defconfig clean help menuconfig host-test hsm hsm-clean dm-x86,$(MAKECMDGOALS)),)
+ifeq ($(filter %_defconfig defconfig clean help menuconfig host-test hsm hsm-clean dm-x86 \
+    hyper-trace hyper-trace-x86,$(MAKECMDGOALS)),)
 need-config := y
 
 ifeq ($(wildcard $(CONFIG)),)
@@ -1088,6 +1089,7 @@ host-test: $(BUILD_DIR)/host/pause_confirmation_test $(BUILD_DIR)/host/hook_cont
 	$(BUILD_DIR)/host/x86_vmexit_test
 	$(BUILD_DIR)/host/virtio_pci_test
 	$(MAKE) --no-print-directory dm-x86 DM_X86_CC=$(HOST_CC)    # needs static libc; build.sh rebuilds it
+	$(MAKE) --no-print-directory hyper-trace-x86 TRACE_X86_CC=$(HOST_CC)
 	sh tests/check_svm_output_test.sh
 	sh tests/check_perf_output_test.sh
 	sh tests/check_arch_boundary_rule_test.sh
@@ -1542,6 +1544,24 @@ hsm:
 	$(CROSS_COMPILE_arm64)gcc -static -O2 -s -Iguest/hsm \
 	    -o $(HSM_BUILD_DIR)/hsm_test guest/hsm/hsm_test.c
 	cp guest/hsm/hsm.ko $(HSM_BUILD_DIR)/hsm.ko
+
+# HSM-011: the Service VM's trace/log collector, static like the DM; the
+# x86 one (TRACE_X86_CC: host-test builds it with the host compiler).
+TRACE_BUILD_DIR := build/trace
+TRACE_SRCS := misc/debug_tools/hyper_trace/hyper_trace.c misc/debug_tools/hyper_trace/sbuf_reader.c
+TRACE_DEPS := $(TRACE_SRCS) misc/debug_tools/hyper_trace/sbuf_reader.h guest/hsm/hsm_uapi.h
+TRACE_X86_CC ?= $(CROSS_COMPILE_x86)gcc
+
+.PHONY: hyper-trace hyper-trace-x86
+hyper-trace: $(TRACE_DEPS)
+	@mkdir -p $(TRACE_BUILD_DIR)
+	$(CROSS_COMPILE_arm64)gcc -static -O2 -s -Wall -Wextra -Werror -Iguest/hsm \
+	    -o $(TRACE_BUILD_DIR)/hyper-trace $(TRACE_SRCS)
+
+hyper-trace-x86: $(TRACE_DEPS)
+	@mkdir -p $(TRACE_BUILD_DIR)
+	$(TRACE_X86_CC) -static -O2 -s -Wall -Wextra -Werror -Iguest/hsm \
+	    -o $(TRACE_BUILD_DIR)/hyper-trace-x86 $(TRACE_SRCS)
 
 # DM-001: the userspace device model (Service VM), static, no kernel tree.
 DM_BUILD_DIR := build/dm
