@@ -80,8 +80,8 @@ struct virtio_where {
     uint32_t irq;
     int slot;
     /* HSM-010: queue notifications complete in the HSM (ioeventfd) and
-     * interrupts go out through an irqfd. virtio-mmio only; virtio-pci
-     * ignores it (ponytail: until the AMD follow-up wires its notify BAR). */
+     * interrupts go out through an irqfd (virtio-pci: a LEVEL one for its
+     * INTx line, the doorbells following the BAR). */
     int eventfds;
 };
 

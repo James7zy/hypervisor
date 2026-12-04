@@ -106,6 +106,10 @@ struct pci_vdev {
         bool     asserted;  /* the device's line, before Interrupt Disable */
         bool     driven;    /* what the guest's line is (HIGH sent, no LOW since) */
         uint32_t ioapic_irq;    /* the guest line (GSI) */
+        /* HSM-010/AMD: -1, or an irqfd the HSM registered LEVEL for the
+         * line: HIGH goes out as a write to it (counted), LOW as before. */
+        int      irqfd;
+        unsigned long long irqfds;
     } lintr;
     uint8_t cfgdata[PCI_REGMAX + 1];
 };

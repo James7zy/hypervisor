@@ -23,6 +23,7 @@
 #include "virtio_mmio.h"
 #else
 #include "pci_conf1.h"
+#include "virtio_pci.h"
 #endif
 
 /* DM-007: VM1's second virtio-mmio slot (its device tree carries the node). */
@@ -234,7 +235,7 @@ int main(int argc, char **argv)
 
             rc = fd < 0 ? -errno : next_where(&ctx, &w);
             /* HSM-010: its notifications and interrupts through the HSM's
-             * ioeventfd and irqfd (arm64; virtio-pci does not yet). */
+             * ioeventfd and irqfd. */
             w.eventfds = 1;
             if (rc == 0)
                 rc = virtio_rnd_init(&ctx, &w, fd);
@@ -306,13 +307,15 @@ int main(int argc, char **argv)
 
             virtio_rnd_counts(&bytes, &refused);
             printf("dm: vm%ld rng bytes %llu refused %llu\n", vmid, bytes, refused);
-#ifdef GUEST_VIRTIO_BASE
             unsigned long long io, kicks, irqfds;
 
+#ifdef GUEST_VIRTIO_BASE
             virtio_mmio_eventfd_counts(&io, &kicks, &irqfds);
+#else
+            virtio_pci_eventfd_counts(&io, &kicks, &irqfds);
+#endif
             printf("dm: vm%ld rng notify io_req %llu ioeventfd %llu irqfd %llu\n", vmid,
                    io, kicks, irqfds);
-#endif
         }
         if (vinput != NULL) {
             unsigned long long events, status, refused;

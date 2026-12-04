@@ -10,6 +10,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 #include "mem.h"
 #include "pci_core.h"
 
@@ -162,9 +163,19 @@ static void lintr_drive(struct pci_vdev *d)
 {
     bool on = d->lintr.asserted &&
               (pci_get_cfgdata16(d, PCIR_COMMAND) & PCIM_CMD_INTxDIS) == 0;
+    const uint64_t one = 1;
 
     if (d->lintr.pin == 0 || on == d->lintr.driven)
         return;
+    /* The HSM raises the line in the irqfd write; a refusal there is not
+     * seen here, and the driver's status-0 write (a LOW) resyncs. */
+    if (on && d->lintr.irqfd >= 0) {
+        if (write(d->lintr.irqfd, &one, sizeof(one)) == (ssize_t)sizeof(one)) {
+            d->lintr.irqfds++;
+            d->lintr.driven = on;
+        }
+        return;
+    }
     /* Refused (the guest's vCPUs are all off across a reset): try again
      * at the next change rather than believe the line moved. */
     if (vm_set_gsi_irq(d->vmctx, d->lintr.ioapic_irq,
@@ -201,6 +212,7 @@ int pci_lintr_request(struct pci_vdev *dev)
             return -EBUSY;
     dev->lintr.pin = 1;
     dev->lintr.ioapic_irq = gsi;
+    dev->lintr.irqfd = -1;
     pci_set_cfgdata8(dev, PCIR_INTPIN, 1);
     pci_set_cfgdata8(dev, PCIR_INTLINE, (uint8_t)gsi);
     return 0;
