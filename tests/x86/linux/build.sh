@@ -7,7 +7,8 @@
 #   $OUT/initramfs.cpio.gz static x86_64 busybox, /init starts a shell,
 #                          /lib/hcver.ko (XL-020's hypercall privilege probe),
 #                          /lib/hsm.ko and /hsm_test (guest/hsm, HSM-007/AMD),
-#                          /bin/hyper-dm (make dm-x86) and /guest/: the same
+#                          /bin/hyper-dm (make dm-x86), /bin/hyper-trace
+#                          (make hyper-trace-x86) and /guest/: the same
 #                          bzImage and the initramfs without /guest, for the
 #                          VM2 the DM boots (DM-002/AMD)
 # The arm64 kernel tree is configured in place, so it builds from a clean
@@ -41,7 +42,7 @@ cp "$k/arch/x86/boot/bzImage" "$OUT/bzImage"
 rm -rf "$OUT/hcver" && cp -r "$here/hcver" "$OUT/hcver"
 make -C "$OUT/linux-src" O="$k" ARCH=x86_64 M="$OUT/hcver" modules
 h="$here/../../../guest/hsm"
-rm -rf "$OUT/hsm" && mkdir "$OUT/hsm" && cp "$h/hsm.c" "$h/hsm_hc.h" "$h/hsm_uapi.h" "$h/Makefile" "$OUT/hsm/"
+rm -rf "$OUT/hsm" && mkdir "$OUT/hsm" && cp "$h/hsm_main.c" "$h/hsm_trace.c" "$h/hsm_hc.h" "$h/hsm_uapi.h" "$h/Makefile" "$OUT/hsm/"
 make -C "$OUT/linux-src" O="$k" ARCH=x86_64 M="$OUT/hsm" modules
 
 b="$OUT/busybox-src"                # the committed tree: the checkout may be configured or CRLF
@@ -62,6 +63,8 @@ cp "$OUT/hsm/hsm.ko" "$r/lib/hsm.ko"
 ${CC:-cc} -static -O2 -s -I"$h" -o "$r/hsm_test" "$h/hsm_test.c"
 make -C "$here/../../.." dm-x86 DM_X86_CC="${CC:-cc}"
 cp "$here/../../../build/dm/hyper-dm-x86" "$r/bin/hyper-dm"
+make -C "$here/../../.." hyper-trace-x86 TRACE_X86_CC="${CC:-cc}"
+cp "$here/../../../build/trace/hyper-trace-x86" "$r/bin/hyper-trace"
 for a in sh ls cat echo mount uname nproc; do ln -s busybox "$r/bin/$a"; done
 cat > "$r/init" <<'INIT'
 #!/bin/sh

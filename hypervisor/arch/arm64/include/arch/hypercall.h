@@ -16,7 +16,7 @@
 
 /* General Service Query "Call UID" of that range (DEN 0028, 0xFF01): guests
  * identify this hypervisor by w0..w3, the UUID a4d543c5-cc61-4cd5-876c-
- * 3f8376988e3b in KVM's packing (byte 0 in w0 bits 7:0). guest/hsm/hsm.c
+ * 3f8376988e3b in KVM's packing (byte 0 in w0 bits 7:0). guest/hsm/hsm_main.c
  * holds the same four words. */
 #define SMCCC_VENDOR_HYP_CALL_UID 0x8600FF01U
 /* 0xFF00-0xFFFF of every range are SMCCC General Service Queries, never

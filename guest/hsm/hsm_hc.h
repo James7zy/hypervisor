@@ -6,14 +6,15 @@
  * The module's side of the hypervisor call ABI (hypervisor/include/
  * hypercall.h, ADR-0034). Kernel-internal: userspace sees only the ioctls in
  * hsm_uapi.h. Call numbers are arch-neutral; how they go on the wire is the
- * arch's (hsm.c): arm64 0x86000000 | number in x0, x86 the number in RAX. The module drives ABI
+ * arch's (hsm_main.c): arm64 0x86000000 | number in x0, x86 the number in RAX. The module drives ABI
  * HV_HSM_ABI_MAJOR.HV_HSM_ABI_MINOR: it refuses to load against another
  * major and reports min(hypervisor minor, its own) to userspace, since a
  * newer minor's ioctls are not in this module (ADR-0035).
  */
 #define HV_HSM_ABI_MAJOR         1U
-#define HV_HSM_ABI_MINOR         3U   /* 1.1: VM_RAM + mmap (ADR-0036); 1.2: VM lifecycle (ADR-0037);
-                                         1.3: port I/O io_reqs, io_req type (DM-012/AMD) */
+#define HV_HSM_ABI_MINOR         5U   /* 1.1: VM_RAM + mmap (ADR-0036); 1.2: VM lifecycle (ADR-0037);
+                                         1.3: port I/O io_reqs, io_req type (DM-012/AMD);
+                                         1.4: nothing for userspace; 1.5: trace/log devices */
 #define HV_HSM_HC(nr)            (nr)
 #define HV_HSM_HC_VERSION        HV_HSM_HC(0x0000U)
 #define HV_HSM_HC_VM_QUERY       HV_HSM_HC(0x0100U)
@@ -27,6 +28,8 @@
 #define HV_HSM_HC_IO_REQ_DONE    HV_HSM_HC(0x0201U)
 #define HV_HSM_HC_VM_MEM_REGION  HV_HSM_HC(0x0300U)
 #define HV_HSM_HC_VM_GPA2HPA     HV_HSM_HC(0x0301U)
+#define HV_HSM_HC_SETUP_SBUF     HV_HSM_HC(0x0302U)   /* ABI 1.5, debug builds */
+#define HV_HSM_HC_SBUF_STOPPED   (1ULL << 32)
 #define HV_HSM_HC_IRQ_OWNER      HV_HSM_HC(0x0401U)
 #define HV_HSM_HC_VM_IRQLINE     HV_HSM_HC(0x0402U)
 #define HV_HSM_HC_PTDEV_ASSIGN   HV_HSM_HC(0x0404U)
@@ -43,5 +46,12 @@
 #define HV_HSM_HC_ENOSYS       (-3)
 #define HV_HSM_HC_ENODEV       (-4)
 #define HV_HSM_HC_EBUSY        (-5)
+
+/* hsm_main.c: the call itself (x0/RAX status, the value word in *ret) and
+ * its status as an errno; hsm_trace.c: the trace/log devices. */
+s64 hsm_hvc5(u64 id, u64 a1, u64 a2, u64 a3, u64 a4, u64 a5, u64 *ret);
+int hsm_errno(s64 rc);
+void hsm_trace_init(void);
+void hsm_trace_exit(void);
 
 #endif /* HV_HSM_HC_H */
