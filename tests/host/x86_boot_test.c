@@ -212,7 +212,8 @@ static void acpi_case(void)
     TEST_ASSERT(dsdt + 87 + 54 + 14 + 98 + 1673 <= 0x100000);
 
     /* DM-005/AMD: the routing, written out: INTA-INTD of slot s turn
-     * through GSI 16-19 starting at 16 + s % 4. */
+     * through GSI 16-19 starting at 16 + s % 4; DM-017/AMD: all four of
+     * slot 30, the watchdog's, on GSI 20. */
     static const u8 prt_head[9] = { 0x08, '_', 'P', 'R', 'T', 0x12, 0x43, 0x68, 0x80 };
     const u64 t = dsdt + 87 + 54 + 14 + 98;
     int ok = memcmp(ram + t, prt_head, sizeof(prt_head)) == 0;
@@ -220,12 +221,13 @@ static void acpi_case(void)
     for (u32 s = 0; s < 32; s++)
         for (u32 pin = 0; pin < 4; pin++) {
             const u8 want[13] = { 0x12, 12, 4, 0x0C, 0xFF, 0xFF, (u8)s, 0,
-                                  0x0A, (u8)pin, 0x00, 0x0A, (u8)(16 + (s + pin) % 4) };
+                                  0x0A, (u8)pin, 0x00, 0x0A, (u8)(s == 30 ? 20 : 16 + (s + pin) % 4) };
             ok = ok && memcmp(ram + t + 9 + (s * 4 + pin) * 13, want, 13) == 0;
         }
     TEST_ASSERT(ok);
     TEST_ASSERT(x86_boot_intx_gsi(0, 0) == 16 && x86_boot_intx_gsi(1, 3) == 16 &&
-                x86_boot_intx_gsi(2, 1) == 19 && x86_boot_intx_gsi(31, 0) == 19);
+                x86_boot_intx_gsi(2, 1) == 19 && x86_boot_intx_gsi(31, 0) == 19 &&
+                x86_boot_intx_gsi(30, 0) == 20 && x86_boot_intx_gsi(29, 0) == 17);
 }
 
 /* Each rejected image or layout writes nothing. */

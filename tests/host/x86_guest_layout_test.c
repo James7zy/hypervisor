@@ -46,7 +46,17 @@ static void same_as_hypervisor(void)
     TEST_ASSERT(GUEST_PCI_GSI == X86_BOOT_PCI_GSI && GUEST_PCI_GSIS == X86_BOOT_PCI_GSIS);
     for (u32 s = 0; s < X86_BOOT_PCI_SLOTS; s++)    /* pci_conf1.c's formula, every pin */
         for (u32 p = 0; p < 4U; p++)
-            TEST_ASSERT(GUEST_PCI_GSI + (s + p) % GUEST_PCI_GSIS == x86_boot_intx_gsi(s, p));
+            TEST_ASSERT((s == GUEST_WDT_SLOT ? GUEST_WDT_GSI : GUEST_PCI_GSI + (s + p) % GUEST_PCI_GSIS) ==
+                        x86_boot_intx_gsi(s, p));
+    /* DM-017/AMD: the hypervisor's watchdog, at the same slot and line in
+     * both, on a pin of its own, its BAR the hole's last page. */
+    TEST_ASSERT(GUEST_WDT_SLOT == X86_BOOT_WDT_SLOT && GUEST_WDT_GSI == X86_BOOT_WDT_GSI &&
+                BOARD_VWDT_IRQ == X86_BOOT_WDT_GSI && BOARD_HSM_UPCALL_IRQ != X86_BOOT_WDT_GSI &&
+                (X86_BOOT_WDT_GSI < X86_BOOT_PCI_GSI ||
+                 X86_BOOT_WDT_GSI >= X86_BOOT_PCI_GSI + X86_BOOT_PCI_GSIS) &&
+                X86_BOOT_WDT_GSI < VIOAPIC_PINS && X86_BOOT_WDT_GSI >= 16U);
+    TEST_ASSERT(GUEST_PCI_MMIO == X86_BOOT_PCI_MMIO && GUEST_PCI_MMIO_END == X86_BOOT_PCI_MMIO_END &&
+                BOARD_VWDT_BASE == X86_BOOT_PCI_MMIO_END - 0x1000U);
 }
 
 static void regions(void)
