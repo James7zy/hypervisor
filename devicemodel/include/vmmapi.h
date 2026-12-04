@@ -25,6 +25,10 @@ struct vmctx {
     struct dm_irq_table irqs;   /* DM-005: lines the DM's devices hold */
     unsigned int abi_minor;     /* the HSM's (vm_open): below 3, 32-byte io_reqs */
     uint64_t pt_dev;            /* HSM-009: a device launch_create assigns; 0 none */
+    /* HSM-003: --cpu_affinity / --rtvm for a VM this DM launches (NULL:
+     * where the hypervisor's configuration puts it). */
+    const char *cpu_affinity;
+    int rtvm;
 };
 
 /* Open the HSM and check the ABI major (ADR-0035); *ver gets major.minor. */
@@ -67,6 +71,11 @@ int vm_destroy(struct vmctx *ctx);
  * must be created and not started. */
 int vm_assign_device(struct vmctx *ctx, uint64_t dev);
 int vm_deassign_device(struct vmctx *ctx, uint64_t dev);
+/* HSM-003 (ABI 1.8; ACRN's --cpu_affinity, --rtvm): run the CREATED VM's
+ * vCPU i on the i-th logical pCPU of `cpus` ("3,2": vCPU0 on pCPU3, vCPU1
+ * on pCPU2), real-time if rt. -EINVAL for a malformed list, -ENOSYS for an
+ * HSM before 1.8; the hypervisor checks the rest. */
+int vm_set_affinity(struct vmctx *ctx, const char *cpus, int rt);
 /* The HC_VM_QUERY word of ctx's VM. */
 int vm_query(struct vmctx *ctx, unsigned long long *state);
 

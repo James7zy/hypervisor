@@ -191,8 +191,16 @@ void vm_pause_query(const struct vm *v, bool *paused, bool *quiesced);
 
 int  vm_create(struct vm *m, const struct vm_config *cfg);
 /* vCPU0 becomes RUNNABLE. At boot sched_init queues it; a run-time start
- * also queues it and kicks its pCPU (the hypercall does). */
+ * also queues it and kicks its pCPU (the hypercall does). A post-launched
+ * VM whose pCPUs another VM took since its affinity was set: VM_LC_EBUSY. */
 int  vm_start(struct vm *m);
+/* HSM-003: the device model's affinity for a CREATED post-launched VM --
+ * vCPU i on pCPU pcpu[i] -- and whether it is real-time (vm_config.rt);
+ * create puts back the board's. VM_LC_EPERM: not post-launched;
+ * VM_LC_EINVAL: not CREATED, a pCPU out of range, or real-time naming one
+ * pCPU twice; VM_LC_EBUSY: a pCPU of the Service VM or of a real-time VM,
+ * or (real-time) one any other VM is affined to. */
+int  vm_set_affinity(struct vm *m, const u8 pcpu[VCPUS_PER_VM], bool rt);
 int  vm_reset(struct vm *m);
 int  vm_destroy(struct vm *m);
 /* For callers that must hold the lifecycle across their own work (the

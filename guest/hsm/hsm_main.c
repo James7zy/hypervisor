@@ -1031,6 +1031,16 @@ static long hsm_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
         }
         return hsm_errno(hsm_hvc(id, vmid, &unused));
     }
+    case HV_HSM_IOCTL_VM_SET_AFFINITY: {
+        struct hv_hsm_vm_affinity a;
+
+        if (copy_from_user(&a, (void __user *)arg, sizeof(a)))
+            return -EFAULT;
+        if (a.pad != 0)
+            return -EINVAL;
+        return hsm_errno(hsm_hvc5(HV_HSM_HC_VM_SET_AFFINITY, a.vmid, a.pcpus,
+                                  a.nr_vcpus, a.flags, 0, NULL));
+    }
     case HV_HSM_IOCTL_IO_REQ_START: {
         unsigned int vmid;
 
