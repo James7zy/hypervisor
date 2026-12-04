@@ -13,7 +13,9 @@
  * emulate_pci_cfgrw.
  * DM-006/AMD added capabilities and INTx (ACRN pci_emul_add_capability,
  * pci_lintr_*), for virtio-pci.
- * ponytail: bus 0, function 0, no MSI / MSI-X, no INTx sharing, no I/O
+ * HV-021 added MSI-X (ACRN pci_emul_add_msixcap, pci_generate_msix), for
+ * ivshmem's doorbell on arm64.
+ * ponytail: bus 0, function 0, no MSI, no INTx sharing, no I/O
  * BARs (PCI0 has no I/O window, DM-014/AMD) -- each comes with the first
  * device that needs it.
  */
@@ -49,6 +51,15 @@
 #define PCIM_STATUS_INTxSTATE 0x0008
 #define PCIM_STATUS_CAPPRESENT 0x0010
 #define PCIY_VENDOR           0x09     /* vendor-specific capability */
+#define PCIY_MSIX             0x11
+#define PCIM_MSIXCTRL_MSIX_ENABLE    0x8000
+#define PCIM_MSIXCTRL_FUNCTION_MASK  0x4000
+#define PCIM_MSIX_VCTRL_MASK         0x1
+/* HV-021: vectors a device's MSI-X table may have here.
+ * ponytail: a fixed table; size it from msgnum with the first device that
+ * wants more than 8 vectors. */
+#define PCI_MSIX_MAX          8
+#define PCI_MSIX_PBA_OFFSET   0x800    /* in the table's BAR, after 8 x 16 B */
 #define PCIM_HDRTYPE_NORMAL   0x00
 #define PCIM_BAR_MEM_64       0x04
 #define PCIC_BRIDGE           0x06
@@ -115,6 +126,21 @@ struct pci_vdev {
         int      irqfd;
         unsigned long long irqfds;
     } lintr;
+    /* HV-021 (ACRN struct msix, reduced): the table at offset 0 of BAR
+     * table_bar, the PBA at PCI_MSIX_PBA_OFFSET; capoff 0: no MSI-X. */
+    struct {
+        int      capoff;
+        int      table_bar;
+        int      table_count;
+        bool     enabled, function_mask;
+        struct {
+            uint64_t addr;
+            uint32_t msg_data;
+            uint32_t vector_control;
+        } table[PCI_MSIX_MAX];
+        uint32_t pba;
+        unsigned long long sent, refused;   /* the hypervisor took / dropped */
+    } msix;
     uint8_t cfgdata[PCI_REGMAX + 1];
 };
 
@@ -160,6 +186,22 @@ void pci_lintr_deassert(struct pci_vdev *dev);
 /* The arch's INTx routing: the guest line of `pin` (0 = INTA) of `slot`,
  * as its firmware tables describe it (x86: PCI0's _PRT). */
 uint32_t pci_intx_gsi(int slot, int pin);
+
+/* HV-021: MSI-X, as ACRN's. add_msixcap: msgnum vectors (1..PCI_MSIX_MAX,
+ * all masked, MSI-X off) in a 4 KB memory BAR barnum the device routes
+ * its BAR accesses to pci_emul_msix_tread / twrite for; 0, -EINVAL, or
+ * pci_emul_alloc_bar's / pci_emul_add_capability's error. generate:
+ * send vector `index` if MSI-X is on and it is unmasked, else note it
+ * pending in the PBA (sent when unmasked). The message goes to the
+ * hypervisor with the device's BDF (vm_inject_msi); counted in msix.sent,
+ * or msix.refused when the hypervisor drops it. */
+int  pci_emul_add_msixcap(struct pci_vdev *dev, int msgnum, int barnum);
+uint64_t pci_emul_msix_tread(struct pci_vdev *dev, uint64_t offset, int size);
+void pci_emul_msix_twrite(struct pci_vdev *dev, uint64_t offset, int size, uint64_t value);
+void pci_generate_msix(struct pci_vdev *dev, int index);
+/* The arch's: whether the hypervisor delivers this VM's MSIs (arm64: the
+ * vITS; x86: not yet). */
+bool pci_msix_supported(void);
 
 /* DM-012/common: the host bridge (ACRN hostbridge.c), for slot 0. */
 extern struct pci_vdev_ops pci_ops_hostbridge;

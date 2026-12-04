@@ -21,6 +21,7 @@
 
 #define PH_GIC  1U
 #define PH_CLK  2U
+#define PH_ITS  3U
 
 struct fdt {
     uint8_t *buf;
@@ -459,7 +460,7 @@ size_t guest_fdt_build(void *buf, size_t cap, const struct guest_dt *dt)
         /* DM-012/ARM: the DM's PCI bus 0, as QEMU virt describes its own --
          * ECAM, the 32-bit MMIO window, INTx through the GIC by the layout's
          * swizzle (16 entries: the mask keeps slot bits 1:0 and the pin). No
-         * I/O window; no msi-parent: MSI needs a vITS. */
+         * I/O window. HV-021: MSIs through the vITS, DeviceID = RID. */
         snprintf(name, sizeof(name), "pcie@%llx", (unsigned long long)GUEST_PCI_ECAM);
         begin(&f, name);
         PROP_STR(&f, "compatible", "pci-host-ecam-generic");
@@ -491,6 +492,11 @@ size_t guest_fdt_build(void *buf, size_t cap, const struct guest_dt *dt)
             prop_cells(&f, "ranges", rng, 7);
             prop_cells(&f, "interrupt-map-mask", mask, 4);
             prop(&f, "interrupt-map", map, sizeof(map));
+            {
+                uint32_t msi[4] = { 0, PH_ITS, 0, 0x100 };      /* bus 0's RIDs */
+
+                prop_cells(&f, "msi-map", msi, 4);
+            }
         }
         prop(&f, "dma-coherent", NULL, 0);
         end(&f);
@@ -521,7 +527,8 @@ size_t guest_fdt_build(void *buf, size_t cap, const struct guest_dt *dt)
     end(&f);
 
     /* The host's GIC node at the layout's address (host_find), as the vGIC
-     * emulates it: v3, no children (ITS), one redistributor per vCPU. */
+     * emulates it: v3, one redistributor per vCPU; with the PCI bus, the
+     * hypervisor's vITS as its child (HV-021). */
     begin(&f, hn.gic_name);
     PROP_STR(&f, "compatible", "arm,gic-v3");
     prop_u32(&f, "#interrupt-cells", 3);
@@ -537,6 +544,19 @@ size_t guest_fdt_build(void *buf, size_t cap, const struct guest_dt *dt)
         prop_cells(&f, "reg", reg, 8);
     }
     prop_u32(&f, "phandle", PH_GIC);
+    if (!dt->rtvm) {
+        uint32_t reg[4] = { HI(GUEST_ITS_BASE), LO(GUEST_ITS_BASE),
+                            HI(GUEST_ITS_SIZE), LO(GUEST_ITS_SIZE) };
+
+        snprintf(name, sizeof(name), "its@%llx", (unsigned long long)GUEST_ITS_BASE);
+        begin(&f, name);
+        PROP_STR(&f, "compatible", "arm,gic-v3-its");
+        prop(&f, "msi-controller", NULL, 0);
+        prop_u32(&f, "#msi-cells", 1);
+        prop_cells(&f, "reg", reg, 4);
+        prop_u32(&f, "phandle", PH_ITS);
+        end(&f);
+    }
     end(&f);
 
     end(&f);                                /* root */

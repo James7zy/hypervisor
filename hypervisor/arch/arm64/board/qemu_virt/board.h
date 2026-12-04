@@ -21,6 +21,7 @@
 /* M2.5: physical GICv3 + virtual timer. See qemu/hw/arm/virt.c. */
 #define BOARD_GIC_DIST_BASE   0x08000000UL   /* GICD                  */
 #define BOARD_GIC_RDIST_BASE  0x080A0000UL   /* GICR CPU0 RD_base     */
+#define BOARD_GIC_ITS_BASE    0x08080000UL   /* ITS: the vITS frame (HV-021) */
 #define BOARD_VTIMER_IRQ      27U            /* EL1 virtual timer PPI */
 #define BOARD_VGIC_MAINT_IRQ  25U            /* GIC virtual-interface maintenance PPI */
 #define BOARD_HYP_TIMER_IRQ   26U            /* EL2 physical timer (CNTHP) PPI */

@@ -1209,6 +1209,14 @@ static long hsm_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
         return hsm_errno(hsm_hvc5(HV_HSM_HC_VM_IRQLINE, r.vmid, r.virq, r.op,
                                   0, 0, NULL));
     }
+    case HV_HSM_IOCTL_INJECT_MSI: {
+        struct hv_hsm_msi m;
+
+        if (copy_from_user(&m, (void __user *)arg, sizeof(m)))
+            return -EFAULT;
+        return hsm_errno(hsm_hvc5(HV_HSM_HC_VM_INJECT_MSI, m.vmid, m.addr, m.data,
+                                  m.devid, 0, NULL));
+    }
     case HV_HSM_IOCTL_SET_PTDEV_INTR:
     case HV_HSM_IOCTL_RESET_PTDEV_INTR: {
         struct hv_hsm_ptdev_intr p;

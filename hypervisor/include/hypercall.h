@@ -126,8 +126,12 @@ struct vm;
 #define HC_IRQLINE_LOW   0ULL
 #define HC_IRQLINE_HIGH  1ULL
 #define HC_IRQLINE_PULSE 2ULL
-/* Reserved for a1 = vmid, a2 = address, a3 = data (ACRN inject_msi); not
- * dispatched until an arch delivers MSIs, so it answers HC_ENOSYS. */
+/* ABI 1.10 (HV-021), Service VM only (ACRN inject_msi): a1 = target vmid
+ * (never the caller), a2 = the MSI's address, a3 = its data, a4 = the
+ * sending device -- arm64 the ITS DeviceID, the PCI BDF (bus << 8 | dev <<
+ * 3 | fn). arm64: a2 must be the target's GITS_TRANSLATER and a3 the
+ * EventID; ENODEV: no vCPU on, or the guest's ITS tables do not translate
+ * it (dropped, counted); EINVAL: anything else malformed. x86: HC_ENOSYS. */
 #define HC_VM_INJECT_MSI HC_NR(HC_MOD_IRQ, 3)
 /* HSM-006, Service VM only (ACRN set/reset_ptdev_intr_info). ASSIGN: a1 =
  * target vmid, a2 = physical interrupt number, a3 = the target's virq, a4 =

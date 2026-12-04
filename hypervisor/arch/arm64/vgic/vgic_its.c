@@ -1,0 +1,380 @@
+/* SPDX-License-Identifier: BSD-3-Clause */
+/*
+ * HV-021: virtual ITS for the VMs the device model launches (spec
+ * docs/superpowers/specs/2026-12-04-hv021-vits-lpi-design.md). After Xen's
+ * vgic-v3-its.c: the guest's Device table (BASER0), Collection table
+ * (BASER1) and ITTs are its own memory, read and written here an 8-byte
+ * entry at a time:
+ *   Device entry (DeviceID):   [63] valid, [51:8] ITT address, [4:0] EventID bits - 1
+ *   Collection entry (ICID):   [63] valid, [15:0] vCPU (PTA = 0: RDbase is it)
+ *   ITT entry (EventID):       [63] valid, [47:32] ICID, [31:0] LPI INTID
+ * Commands MAPD, MAPC, MAPTI, MAPI, INV, INVALL, SYNC and DISCARD are done
+ * synchronously when CWRITER moves; any other, or one whose tables do not
+ * check out, is skipped and counted (cmd_err) -- no stall. The LPI
+ * configuration (priority, enable) is cached per VM at INV / INVALL /
+ * EnableLPIs, as hardware may; pending LPIs join the vGIC's pending sets.
+ */
+#include <types.h>
+#include <vm.h>
+#include <vm_config.h>
+#include <cpu.h>
+#include <spinlock.h>
+#include <mmio.h>
+#include <board.h>
+#include <vgic.h>
+#include "vgic_its.h"
+#include "vgic_v3_mmio.h"
+
+#define GITS_CTLR     0x0000U
+#define GITS_TYPER    0x0008U
+#define GITS_CBASER   0x0080U
+#define GITS_CWRITER  0x0088U
+#define GITS_CREADR   0x0090U
+#define GITS_BASER0   0x0100U
+#define GITS_BASER1   0x0108U
+#define GITS_PIDR2    0xFFE8U
+
+#define GITS_CTLR_ENABLED   1U
+#define GITS_CTLR_QUIESCENT (1ULL << 31)
+/* Physical; ITT entry 8 bytes; 16 EventID bits; Devbits as VITS_DEVIDS;
+ * PTA = 0, HCC = 0, CIL = 0 (16-bit ICIDs, the Collection table in memory). */
+#define GITS_TYPER_VAL (1ULL | (7ULL << 4) | (15ULL << 8) | (7ULL << 13))
+#define VITS_EVENT_BITS 16U
+
+#define VALID          (1ULL << 63)
+#define ADDR_51_12     0x000FFFFFFFFFF000ULL
+#define ADDR_51_8      0x000FFFFFFFFFFF00ULL
+#define BASER_TYPE_DEV  (1ULL << 56)
+#define BASER_TYPE_COLL (4ULL << 56)
+#define BASER_ESZ8      (7ULL << 48)
+#define BASER_RO        ((7ULL << 56) | (0x1FULL << 48))
+#define BASER_INDIRECT  (1ULL << 62)
+
+#define CMD_SYNC    0x05U
+#define CMD_MAPD    0x08U
+#define CMD_MAPC    0x09U
+#define CMD_MAPTI   0x0AU
+#define CMD_MAPI    0x0BU
+#define CMD_INV     0x0CU
+#define CMD_INVALL  0x0DU
+#define CMD_DISCARD 0x0FU
+
+bool vits_present(const struct vm *m)
+{
+    return m->config != NULL && m->config->load_order == VM_LOAD_POST_LAUNCHED;
+}
+
+/* The one way to guest memory: the 8-byte word at `gpa`, read or written.
+ * It must be aligned (so it never crosses a page), inside the VM's RAM
+ * window, mapped by its Stage-2 -- and backed, as every post-launched VM's
+ * RAM is, by Service VM pages (data_abort.c's guest_insn_fetch, the bound
+ * HC_VM_MEM_REGION MAP puts on the pages it accepts). Anything else -- a
+ * BAR the DM backs, a device, another VM's RAM -- is refused. */
+static bool its_mem(struct vm *m, u64 gpa, u64 *val, bool write)
+{
+    const struct vm_config *c = m->config, *src = &vm_configs[0];
+    u64 pa;
+    u64 *p;
+
+    if ((gpa & 7ULL) != 0ULL || gpa < c->mem_base || gpa - c->mem_base >= c->mem_size ||
+        vm_arch_gpa2hpa(m, gpa, &pa) != 0 ||
+        pa < src->ram_pa || pa - src->ram_pa >= src->mem_size ||
+        (p = cpu_arch_map_ram((uintptr_t)pa, 8U)) == NULL)
+        return false;
+    if (write)
+        __atomic_store_n(p, *val, __ATOMIC_RELAXED);
+    else
+        *val = __atomic_load_n(p, __ATOMIC_RELAXED);
+    cpu_arch_unmap_ram(p, 8U);
+    return true;
+}
+
+/* Page size and guest address of a GITS_BASER<n> table. */
+static u64 baser_psz(u64 b)
+{
+    u64 f = (b >> 8) & 3ULL;
+
+    return f == 0ULL ? 0x1000ULL : f == 1ULL ? 0x4000ULL : 0x10000ULL;
+}
+
+/* Entry `idx` (8 bytes) of a valid flat table, inside its Size pages. */
+static bool table_entry(u64 b, u64 idx, u64 *gpa)
+{
+    u64 psz = baser_psz(b);
+    u64 base = b & 0x0000FFFFFFFFF000ULL & ~(psz - 1ULL);
+
+    if (psz == 0x10000ULL)
+        base |= ((b >> 12) & 0xFULL) << 48;          /* PA[51:48] */
+    if ((b & VALID) == 0ULL || idx >= ((b & 0xFFULL) + 1ULL) * psz / 8ULL)
+        return false;
+    *gpa = base + idx * 8ULL;
+    return true;
+}
+
+static bool lpi_ok(u64 intid)
+{
+    return intid >= VGIC_LPI_BASE && intid < VGIC_LPI_BASE + VGIC_LPI_NR;
+}
+
+/* The ITT entry of (devid, event): its address, and whether the device is
+ * mapped and the EventID inside its ITT. */
+static bool ite_addr(struct vm *m, u32 devid, u32 event, u64 *gpa)
+{
+    u64 a, dte;
+
+    if (devid >= VITS_DEVIDS || !table_entry(m->arch.its.baser[0], devid, &a) ||
+        !its_mem(m, a, &dte, false) || (dte & VALID) == 0ULL ||
+        (u64)event >= (2ULL << (dte & 0x1FULL)))
+        return false;
+    *gpa = (dte & ADDR_51_8) + (u64)event * 8ULL;
+    return true;
+}
+
+static bool ite_read(struct vm *m, u32 devid, u32 event, u64 *ite, u64 *gpa)
+{
+    return ite_addr(m, devid, event, gpa) && its_mem(m, *gpa, ite, false) &&
+           (*ite & VALID) != 0ULL;
+}
+
+/* Read the configuration bytes of the LPIs [first, first + n) (8-aligned
+ * group) from the PROPBASER table into the cache; outside its IDbits or
+ * unreadable they read as disabled. */
+static void cfg_load(struct vm *m, u32 first, u32 n)
+{
+    struct vits *its = &m->arch.its;
+    u64 pb = __atomic_load_n(&its->propbaser, __ATOMIC_RELAXED);
+    u64 ids = 1ULL << ((pb & 0x1FULL) + 1ULL);
+
+    for (u32 i = first & ~7U; i < first + n; i += 8U) {
+        u64 w = 0;
+
+        if ((u64)VGIC_LPI_BASE + i >= ids ||
+            !its_mem(m, (pb & ADDR_51_12) + i, &w, false))
+            w = 0;
+        for (u32 b = 0; b < 8U && i + b < VGIC_LPI_NR; b++)
+            __atomic_store_n(&its->lpi_cfg[i + b], (u8)(w >> (8U * b)), __ATOMIC_RELAXED);
+    }
+}
+
+/* Drop LPI `intid`'s pending state on every vCPU (DISCARD). */
+static void lpi_unpend(struct vm *m, u32 intid)
+{
+    u32 n = intid - VGIC_LPI_BASE;
+
+    for (u32 i = 0; i < (u32)VCPUS_PER_VM; i++) {
+        spin_lock(&m->vcpu[i].arch.spi_lock);
+        m->arch.its.lpi_pend[i][n / 64U] &= ~(1ULL << (n % 64U));
+        spin_unlock(&m->vcpu[i].arch.spi_lock);
+    }
+}
+
+/* One command (four doublewords); false if skipped. *refill: an LPI may
+ * have become deliverable. */
+static bool its_cmd(struct vm *m, const u64 c[4], bool *refill)
+{
+    struct vits *its = &m->arch.its;
+    u32 op = (u32)(c[0] & 0xFFULL), devid = (u32)(c[0] >> 32), event = (u32)c[1];
+    u32 icid = (u32)(c[2] & 0xFFFFULL);
+    u64 a, e;
+
+    switch (op) {
+    case CMD_MAPD:
+        if (devid >= VITS_DEVIDS || !table_entry(its->baser[0], devid, &a) ||
+            (c[1] & 0x1FULL) >= VITS_EVENT_BITS)
+            return false;
+        e = (c[2] & VALID) != 0ULL ? VALID | (c[2] & ADDR_51_8) | (c[1] & 0x1FULL) : 0ULL;
+        return its_mem(m, a, &e, true);
+    case CMD_MAPC: {
+        u64 rd = (c[2] >> 16) & 0xFFFFFFFFFULL;      /* RDbase [51:16] */
+
+        if (!table_entry(its->baser[1], icid, &a) ||
+            ((c[2] & VALID) != 0ULL && rd >= (u64)VCPUS_PER_VM))
+            return false;
+        e = (c[2] & VALID) != 0ULL ? VALID | rd : 0ULL;
+        return its_mem(m, a, &e, true);
+    }
+    case CMD_MAPTI:
+    case CMD_MAPI: {
+        u64 lpi = op == CMD_MAPI ? event : c[1] >> 32;
+
+        if (!lpi_ok(lpi) || !table_entry(its->baser[1], icid, &e) ||
+            !ite_addr(m, devid, event, &a))
+            return false;
+        e = VALID | ((u64)icid << 32) | lpi;
+        return its_mem(m, a, &e, true);
+    }
+    case CMD_INV:
+        if (!ite_read(m, devid, event, &e, &a) || !lpi_ok((u32)e))
+            return false;
+        cfg_load(m, (u32)e - VGIC_LPI_BASE, 1U);
+        *refill = true;
+        return true;
+    case CMD_INVALL:
+        if (!table_entry(its->baser[1], icid, &a))
+            return false;
+        cfg_load(m, 0U, VGIC_LPI_NR);
+        *refill = true;
+        return true;
+    case CMD_SYNC:
+        return ((c[2] >> 16) & 0xFFFFFFFFFULL) < (u64)VCPUS_PER_VM;
+    case CMD_DISCARD:
+        if (!ite_read(m, devid, event, &e, &a))
+            return false;
+        if (lpi_ok((u32)e))
+            lpi_unpend(m, (u32)e);
+        e = 0ULL;
+        return its_mem(m, a, &e, true);
+    default:
+        return false;
+    }
+}
+
+/* Run the queue from CREADR to CWRITER (ITS enabled, CBASER valid). */
+static void its_process(struct vm *m, bool *refill)
+{
+    struct vits *its = &m->arch.its;
+    u64 q = its->cbaser, size = ((q & 0xFFULL) + 1ULL) * 0x1000ULL;
+
+    if ((its->ctlr & GITS_CTLR_ENABLED) == 0U || (q & VALID) == 0ULL)
+        return;
+    if (its->cwriter >= size || its->creadr >= size) {   /* past the queue */
+        its->cmd_err++;
+        its->creadr = its->cwriter;
+        return;
+    }
+    while (its->creadr != its->cwriter) {
+        u64 c[4];
+        bool ok = true;
+
+        for (u32 i = 0; i < 4U && ok; i++)
+            ok = its_mem(m, (q & ADDR_51_12) + its->creadr + 8ULL * i, &c[i], false);
+        if (!ok || !its_cmd(m, c, refill))
+            its->cmd_err++;
+        its->creadr = (its->creadr + 32ULL) % size;
+    }
+}
+
+static u64 its_read(struct vits *its, u64 off)
+{
+    switch (off) {
+    case GITS_CTLR:    return (its->ctlr & GITS_CTLR_ENABLED) | GITS_CTLR_QUIESCENT |
+                              (0x43BULL << 32);          /* GITS_IIDR: ARM */
+    case GITS_TYPER:   return GITS_TYPER_VAL;
+    case GITS_CBASER:  return its->cbaser;
+    case GITS_CWRITER: return its->cwriter;
+    case GITS_CREADR:  return its->creadr;
+    case GITS_BASER0:  return its->baser[0];
+    case GITS_BASER1:  return its->baser[1];
+    case GITS_PIDR2:   return 0x30ULL;                   /* ArchRev 3 */
+    default:           return 0ULL;
+    }
+}
+
+/* Every register is handled as the 64-bit word at its 8-aligned offset:
+ * a 32-bit access is one half of it (CTLR | IIDR << 32 share one). */
+static int vits_mmio(struct mmio_access *acc, void *ctx)
+{
+    struct vm *m = ctx;                 /* the bus is the VM's own */
+    struct vits *its = &m->arch.its;
+    u64 off = acc->offset & ~7ULL, sh = (acc->offset & 4ULL) * 8ULL;
+    bool refill = false;
+
+    spin_lock(&its->lock);
+    u64 old = its_read(its, off);
+    if (!acc->is_write) {
+        acc->data = acc->size == 8U ? old : (u32)(old >> sh);
+    } else {
+        u64 v = acc->size == 8U ? acc->data :
+                (old & ~(0xFFFFFFFFULL << sh)) | ((acc->data & 0xFFFFFFFFULL) << sh);
+        bool off_now = (its->ctlr & GITS_CTLR_ENABLED) == 0U;
+
+        if (off == GITS_CTLR) {
+            its->ctlr = (u32)(v & GITS_CTLR_ENABLED);
+            its_process(m, &refill);
+        } else if (off == GITS_CBASER && off_now) {
+            its->cbaser = v;
+            its->creadr = 0;                   /* IHI0069: CBASER resets CREADR */
+        } else if (off == GITS_CWRITER) {
+            its->cwriter = v & 0xFFFE0ULL;     /* Offset [19:5] */
+            its_process(m, &refill);
+        } else if ((off == GITS_BASER0 || off == GITS_BASER1) && off_now) {
+            its->baser[off == GITS_BASER1] = (v & ~(BASER_RO | BASER_INDIRECT)) |
+                                              (old & BASER_RO);
+        }
+        /* Else WI: read-only, GITS_TRANSLATER (a CPU write carries no
+         * DeviceID), or a table moved under an enabled ITS. */
+    }
+    spin_unlock(&its->lock);
+    if (refill)
+        vgic_vm_refill(m);
+    return 0;
+}
+
+void vits_mmio_init(void)
+{
+    for (u32 i = 0; i < (u32)NR_VMS; i++)
+        if (vits_present(&vm[i]))
+            (void)mmio_bus_register(&vm[i], BOARD_GIC_ITS_BASE, VITS_SIZE, vits_mmio, &vm[i]);
+}
+
+void vits_vm_init(struct vm *m)
+{
+    struct vits *its = &m->arch.its;
+
+    its->ctlr = 0;
+    its->cbaser = its->cwriter = its->creadr = 0;
+    its->baser[0] = BASER_TYPE_DEV | BASER_ESZ8;
+    its->baser[1] = BASER_TYPE_COLL | BASER_ESZ8;
+    its->propbaser = 0;
+    __builtin_memset(its->lpi_cfg, 0, sizeof(its->lpi_cfg));
+    __builtin_memset(its->lpi_pend, 0, sizeof(its->lpi_pend));
+    its->dropped = its->cmd_err = 0;
+}
+
+u64 vits_propbaser(struct vm *m)
+{
+    return __atomic_load_n(&m->arch.its.propbaser, __ATOMIC_RELAXED);
+}
+
+void vits_set_propbaser(struct vm *m, u64 val)
+{
+    __atomic_store_n(&m->arch.its.propbaser, val, __ATOMIC_RELAXED);
+}
+
+void vits_lpis_enabled(struct vm *m)
+{
+    spin_lock(&m->arch.its.lock);
+    cfg_load(m, 0U, VGIC_LPI_NR);
+    spin_unlock(&m->arch.its.lock);
+    vgic_vm_refill(m);
+}
+
+bool vits_lpi_enabled(struct vm *m, u32 intid)
+{
+    return (__atomic_load_n(&m->arch.its.lpi_cfg[intid - VGIC_LPI_BASE],
+                            __ATOMIC_RELAXED) & 1U) != 0U;
+}
+
+int vits_inject_msi(struct vm *m, u64 addr, u32 data, u32 devid)
+{
+    struct vits *its = &m->arch.its;
+    u64 ite = 0, coll = 0, a;
+    bool ok;
+
+    if (!vits_present(m) || addr != BOARD_GIC_ITS_BASE + GITS_TRANSLATER)
+        return VITS_EINVAL;
+    spin_lock(&its->lock);
+    ok = (its->ctlr & GITS_CTLR_ENABLED) != 0U && ite_read(m, devid, data, &ite, &a) &&
+         lpi_ok((u32)ite) &&
+         table_entry(its->baser[1], (ite >> 32) & 0xFFFFULL, &a) &&
+         its_mem(m, a, &coll, false) && (coll & VALID) != 0ULL &&
+         (coll & ~VALID) < (u64)VCPUS_PER_VM &&
+         (__atomic_load_n(&m->arch.vgicr[coll & ~VALID].ctlr, __ATOMIC_RELAXED) & 1U) != 0U;
+    if (!ok)
+        its->dropped++;
+    spin_unlock(&its->lock);
+    if (!ok)
+        return VITS_ENODEV;
+    vgic_inject_spi(&m->vcpu[coll & ~VALID], (u32)ite);
+    return 0;
+}
