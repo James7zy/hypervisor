@@ -118,6 +118,25 @@ static void test_mmio_fwd(void)
     TEST_ASSERT(!x86_mmio_forward(v, &ld) && v->state == VCPU_RUNNING && !v->io_wait.active);
 }
 
+/* DM-013: a real-time VM has no device model at run time -- a port or an
+ * MMIO access stays here, as a static VM's does. */
+static void test_rt(void)
+{
+    struct vcpu *v = &vms[1].vcpu[0];
+    struct mmio_access out = { .addr = 0xCF8, .size = 4, .is_write = true, .data = 0x80000000 };
+    int up = upcalls;
+
+    io_req_pages_init(2);
+    cfg[1].rt = true;
+    v->state = VCPU_RUNNING;
+    v->io_wait.active = false;
+    TEST_ASSERT(!x86_io_forwards(v) && !x86_pio_forward(v, &out) && !x86_mmio_forward(v, &out));
+    TEST_ASSERT(io_req_state(&io_req_page_get(1)->slot[0]) == ACRN_IOREQ_STATE_FREE &&
+                v->state == VCPU_RUNNING && !v->io_wait.active && upcalls == up);
+    cfg[1].rt = false;
+    TEST_ASSERT(x86_io_forwards(v));
+}
+
 static void test_in_rax(void)
 {
     u64 rax = 0x1122334455667788ULL;
@@ -131,6 +150,7 @@ int main(void)
 {
     test_forward();
     test_mmio_fwd();
+    test_rt();
     test_in_rax();
     printf("x86_io_fwd %s (%d assertions)\n", tests_failed ? "FAIL" : "PASS", tests_run);
     return tests_failed != 0;

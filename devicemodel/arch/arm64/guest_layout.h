@@ -70,6 +70,8 @@ struct guest_dt {
      * GUEST_VIRTIO_BASE + i * GUEST_VIRTIO_STRIDE on SPI GUEST_VIRTIO_SPI + i
      * (the DM's line table, whose base is GUEST_VIRTIO_GSI). */
     uint64_t virtio_slots;
+    /* DM-013: a real-time VM -- no node for the DM's RTC or PCI bus. */
+    int rtvm;
     /* DM-014/ARM: the Service VM's own tree (/sys/firmware/fdt); psci,
      * cpus, timer and the GIC come from it, nothing else does. */
     const void *host;

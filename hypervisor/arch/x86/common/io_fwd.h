@@ -16,7 +16,7 @@
 #include <mmio.h>
 #include <vm.h>
 
-/* Does v's VM have a device model (VM_LOAD_POST_LAUNCHED)? */
+/* Does v's VM have a device model (VM_LOAD_POST_LAUNCHED, not real-time)? */
 bool x86_io_forwards(const struct vcpu *v);
 /* Publish acc for v's device model and block v on it: true. false: no
  * device model, a port it does not take (only CF8-CFF), no io_req page, a

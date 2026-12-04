@@ -6,6 +6,13 @@
 >
 > 下面按时间倒序的“修订”块记录各票的增量；§1–§9 的正文已在 XL-013（2026-12-03）对齐到当前代码。
 >
+> **DM-013 修订（2026-12-04）**：实时 VM 不依赖 DM。`hyper-dm --rtvm` 拒绝所有由 DM 模拟的设备选项（`--vcon`、`--vblk`、`--vnet`、
+> `--vrnd`、`--vinput`、`--ivshmem`、`--vi2c`、`--vgpio`），在打开 HSM 之前就退出 1；也不再给它 DM 自带的 PL031 与 PCI 总线（arm64 设备树没有
+> `rtc@9010000`、`pcie@3f000000`；x86 用静态 VM 的表与命令行，没有 PCI0、`pci=off`）。于是 DM 不为它挂 io_req client，只等 guest 的
+> 电源事件；x86 的 `x86_io_forwards` 对实时 VM 返回 false。DM 停住（SIGSTOP）时 VM2 照常运行；DM 收到 SIGTERM / SIGINT 时不销毁仍在运行的
+> 实时 VM（ACRN 同样不让 DM 销毁运行中的 RTVM），打印 `dm: vm2 real-time, left running` 后退出，VM 的 RAM 仍由 HSM 钉住；guest 自己关机后由
+> Service VM 暂停并销毁。见 [spec](../../superpowers/specs/2026-12-04-dm013-rtvm-dm-design.md)。
+>
 > **DM-022 修订（2026-12-04）**：DM 有了 virtio-gpio 后端（`hw/virtio_gpio.c`，`--vgpio CHIP:LINE[,LINE...]`，与 `--kernel` 一起），实现
 > virtio 1.2 §5.20 的标准设备（设备号 41，`requestq` + `eventq`，`VIRTIO_GPIO_F_IRQ`）。ACRN 的 `virtio_gpio.c` 是私有协议（0xFFF7），Linux
 > 的 `gpio-virtio` 不认，所以不 vendor，只取它“DM 在 Service VM 的 gpiochip chardev 上做中介”的角色。DM 打开 `/dev/gpiochipCHIP`，用一个
