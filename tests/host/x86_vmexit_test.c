@@ -3,9 +3,12 @@
  * the seam needs nothing of SVM's. Checks the exits' guest-visible
  * effects through vendor.h only: CPUID edits, the EFER / PAT checks and
  * #GP, the APIC base MSR, the hypercall's CPL check and ABI, port I/O on an
- * empty bus, and each exit's instruction length. */
+ * empty bus, and each exit's instruction length. HV-059: what an Intel
+ * Linux needs -- the MSRs it reads unguarded, the CPUID bits whose MSRs
+ * are not emulated -- and VMMCALL behind an intercepted #UD. */
 #include <stdio.h>
 #include <string.h>
+#include <sys/mman.h>
 #include "host_test.h"
 #include <percpu.h>
 #include <hypercall.h>
@@ -77,7 +80,17 @@ static u64 pio_seen;
 int pio_bus_dispatch(struct vm *m, struct mmio_access *acc) { (void)m; pio_seen = acc->data; return -1; }
 int mmio_bus_dispatch(struct vm *m, struct mmio_access *acc) { (void)m; (void)acc; return -1; }
 bool mmio_bus_has(struct vm *m, u64 addr) { (void)m; (void)addr; return false; }
-int vm_arch_gpa2hpa(struct vm *m, u64 gpa, u64 *pa) { (void)m; (void)gpa; (void)pa; return -1; }
+/* Guest RAM for x86_exit_ud: 8 KB at an address below 4 GB (vmexit.c reads
+ * through the host identity map), when a test sets it. */
+static u8 *guest_ram;
+int vm_arch_gpa2hpa(struct vm *m, u64 gpa, u64 *pa)
+{
+    (void)m;
+    if (guest_ram == NULL || gpa >= 0x2000U)
+        return -1;
+    *pa = (u64)(uintptr_t)guest_ram + gpa;
+    return 0;
+}
 struct x86_vlapic *x86_vlapic(const struct vcpu *v) { (void)v; return &lapic; }
 bool x86_irq_wakeable(struct vcpu *v) { (void)v; return false; }
 void x86_apic_result(struct vcpu *v, int rc) { (void)v; (void)rc; }
@@ -153,6 +166,21 @@ static void test_msr(void)
     v = fresh();
     msr(v, 0xC0011000U, false, 0);
     TEST_ASSERT(g.injected && g.inj_vec == 13 && g.skipped == 0);
+
+    /* HV-059: Intel family 6 writes UCODE_REV, then reads it; reads
+     * MISC_ENABLE (fast strings, no BTS / PEBS), whose writes stay #GP. */
+    v = fresh();
+    msr(v, 0x8BU, true, 0);
+    TEST_ASSERT(!g.injected && g.skipped == 2);
+    v = fresh();
+    msr(v, 0x8BU, false, 0);
+    TEST_ASSERT(!g.injected && g.rax == 0 && v->regs.gpr[X86_RDX] == 0);
+    v = fresh();
+    msr(v, 0x1A0U, false, 0);
+    TEST_ASSERT(!g.injected && g.rax == 0x1801U && v->regs.gpr[X86_RDX] == 0);
+    v = fresh();
+    msr(v, 0x1A0U, true, 0x1801U);
+    TEST_ASSERT(g.injected && g.inj_vec == 13 && g.skipped == 0);
 }
 
 static void test_cpuid(void)
@@ -170,6 +198,65 @@ static void test_cpuid(void)
     x86_exit_cpuid(v);
     TEST_ASSERT(g.rax == 0 && v->regs.gpr[X86_RBX] == 0 && v->regs.gpr[X86_RCX] == 0 &&
                 v->regs.gpr[X86_RDX] == 0);
+    /* HV-059: no PMU (leaf 0xA empty, no PDCM); leaf 7: no TSC_ADJUST,
+     * WAITPKG or speculation-control MSRs; leaf 0x80000008: none of AMD's.
+     * The leaves are this host's, so on any CPU the bits must be clear. */
+    v = fresh();
+    g.rax = 0xA;
+    x86_exit_cpuid(v);
+    TEST_ASSERT(g.rax == 0 && v->regs.gpr[X86_RBX] == 0 && v->regs.gpr[X86_RCX] == 0 &&
+                v->regs.gpr[X86_RDX] == 0);
+    v = fresh();
+    g.rax = 1;
+    x86_exit_cpuid(v);
+    TEST_ASSERT((v->regs.gpr[X86_RCX] & (1U << 15)) == 0U);
+    v = fresh();
+    g.rax = 7, v->regs.gpr[X86_RCX] = 0;
+    x86_exit_cpuid(v);
+    TEST_ASSERT((v->regs.gpr[X86_RBX] & 2U) == 0U && (v->regs.gpr[X86_RCX] & 0x20U) == 0U &&
+                (v->regs.gpr[X86_RDX] & 0xFC000000U) == 0U);
+    v = fresh();
+    g.rax = 0x80000008U;
+    x86_exit_cpuid(v);
+    TEST_ASSERT((v->regs.gpr[X86_RBX] & 0x1383F000U) == 0U);
+}
+
+/* HV-059: an intercepted #UD. VMMCALL at RIP is the hypercall (3 bytes);
+ * VMCALL, UD2 or an unreadable RIP go back to the guest as #UD. */
+static void test_ud(void)
+{
+    static const u8 vmmcall[] = { 0x0F, 0x01, 0xD9 }, vmcall[] = { 0x0F, 0x01, 0xC1 },
+                    ud2[] = { 0x0F, 0x0B };
+    struct vcpu *v;
+
+    guest_ram = mmap((void *)0x20000000UL, 0x2000, PROT_READ | PROT_WRITE,
+                     MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, -1, 0);
+    TEST_ASSERT(guest_ram == (u8 *)0x20000000UL);
+    if (guest_ram != (u8 *)0x20000000UL) {
+        guest_ram = NULL;
+        return;
+    }
+    v = fresh();                                    /* paging off, RIP 0x1000 */
+    memcpy(guest_ram + 0x1000, vmmcall, sizeof(vmmcall));
+    g.rax = 0x42;
+    x86_exit_ud(v);
+    TEST_ASSERT(!g.injected && hc_nr == 0x42 && g.skipped == 3 && g.rip == 0x1003);
+    v = fresh();
+    memcpy(guest_ram + 0x1000, vmcall, sizeof(vmcall));
+    x86_exit_ud(v);
+    TEST_ASSERT(g.injected && g.inj_vec == 6 && !g.inj_err && hc_nr == 0 && g.rip == 0x1000);
+    v = fresh();
+    memcpy(guest_ram + 0x1000, ud2, sizeof(ud2));
+    x86_exit_ud(v);
+    TEST_ASSERT(g.injected && g.inj_vec == 6 && hc_nr == 0 && g.skipped == 0);
+    /* Two bytes of VMMCALL before the end of RAM: not readable, #UD. */
+    v = fresh();
+    g.rip = 0x1FFE;
+    memcpy(guest_ram + 0x1FFE, vmmcall, 2);
+    x86_exit_ud(v);
+    TEST_ASSERT(g.injected && g.inj_vec == 6 && hc_nr == 0);
+    munmap(guest_ram, 0x2000);
+    guest_ram = NULL;
 }
 
 static void test_hypercall(void)
@@ -217,6 +304,7 @@ int main(void)
     test_cpuid();
     test_hypercall();
     test_pio_hlt();
+    test_ud();
     printf("x86_vmexit %s (%d assertions)\n", tests_failed ? "FAIL" : "PASS", tests_run);
     return tests_failed != 0;
 }
