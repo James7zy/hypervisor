@@ -26,7 +26,8 @@ struct vmctx {
     unsigned int abi_minor;     /* the HSM's (vm_open): below 3, 32-byte io_reqs */
     uint64_t pt_dev;            /* HSM-009: a device launch_create assigns; 0 none */
     /* HSM-003: --cpu_affinity / --rtvm for a VM this DM launches (NULL:
-     * where the hypervisor's configuration puts it). */
+     * where the hypervisor's configuration puts it). DM-013: a real-time
+     * VM has no device of ours, not even the RTC or the PCI bus. */
     const char *cpu_affinity;
     int rtvm;
 };

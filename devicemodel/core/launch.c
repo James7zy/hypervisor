@@ -175,7 +175,7 @@ int launch_boot(struct vmctx *ctx, const char *kernel, const char *ramdisk,
     unsigned id = ctx->vmid;
     size_t klen, rlen;
     uint64_t span = 0;
-    int ran = 0, rc, evfd;
+    int ran = 0, left = 0, rc, evfd;
 
     if ((rc = guest_check(ctx, st != NULL)) != 0)
         return rc;
@@ -231,6 +231,7 @@ int launch_boot(struct vmctx *ctx, const char *kernel, const char *ramdisk,
                 if (st != NULL)
                     detach(ctx, st);    /* once more */
             }
+            left = rc == 0 && ctx->rtvm;    /* a signal, the guest still running */
             break;
         }
         rc = 0;
@@ -263,6 +264,15 @@ int launch_boot(struct vmctx *ctx, const char *kernel, const char *ramdisk,
     if (evfd >= 0) {
         (void)vm_setup_event_fd(ctx, -1);
         close(evfd);
+    }
+    if (left) {
+        /* DM-013 (ACRN: a DM does not destroy a running RTVM): the VM needs
+         * nothing of ours, so it outlives us. Its RAM stays pinned by the
+         * HSM, unzeroed -- it runs on it -- until its own power-off and a
+         * Service VM's pause and destroy. */
+        vm_unsetup_memory(ctx);
+        printf("dm: vm%u real-time, left running\n", id);
+        return 0;
     }
     return launch_stop(ctx, ran, rc);
 }

@@ -534,6 +534,7 @@ int main(int argc, char **argv)
         static const struct { const char *name; unsigned long cmd; } ops[] = {
             { "create", HV_HSM_IOCTL_VM_CREATE }, { "start", HV_HSM_IOCTL_VM_START },
             { "reset", HV_HSM_IOCTL_VM_RESET }, { "destroy", HV_HSM_IOCTL_VM_DESTROY },
+            { "pause", HV_HSM_IOCTL_VM_PAUSE },     /* DM-013: a VM its DM left */
         };
         for (unsigned i = 0; i < sizeof(ops) / sizeof(ops[0]); i++)
             if (!strcmp(argv[3], ops[i].name))

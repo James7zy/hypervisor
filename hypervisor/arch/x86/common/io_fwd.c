@@ -18,9 +18,12 @@ static u8 pio_pend[NR_VMS][VCPUS_PER_VM];
 #define PIO_FWD_BASE 0xCF8U
 #define PIO_FWD_END  0xD00U
 
+/* DM-013: a real-time VM has no device model at run time, so its ports and
+ * MMIO stay empty like a static VM's -- never a wait on a DM that does not
+ * serve it (a --bootargs without pci=off still probes CF8). */
 bool x86_io_forwards(const struct vcpu *v)
 {
-    return v->owner->config->load_order == VM_LOAD_POST_LAUNCHED;
+    return v->owner->config->load_order == VM_LOAD_POST_LAUNCHED && !v->owner->config->rt;
 }
 
 /* Block v on a published slot and raise the upcall; undo on a lost race. */

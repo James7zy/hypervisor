@@ -193,7 +193,8 @@ int guest_load(struct vmctx *ctx, const char *kernel, const char *ramdisk,
                const char *bootargs, size_t *klen, size_t *rlen, uint64_t *span)
 {
     struct guest_dt dt = { .ram_size = ctx->ram_size, .nr_vcpus = GUEST_NR_VCPUS,
-                           .bootargs = bootargs, .virtio_slots = ctx->irqs.used };
+                           .bootargs = bootargs, .virtio_slots = ctx->irqs.used,
+                           .rtvm = ctx->rtvm };
     unsigned id = ctx->vmid;
     int rc;
 
