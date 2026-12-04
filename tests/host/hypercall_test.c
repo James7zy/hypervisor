@@ -56,6 +56,25 @@ static void author_vms(void)
 int sched_vm_pause(struct vm *v) { return vm_pause(v); }
 int sched_vm_resume(struct vm *v) { return vm_resume(v); }
 
+/* HSM-009: the arch's device hooks answer what the case sets and record
+ * what the generic layer passed; quiesce counts vm_reset's calls. */
+static int dev_rc;
+static struct vm *dev_vm;
+static u64 dev_id;
+static bool dev_assigned;
+static unsigned n_dev_calls, n_quiesce;
+int vm_arch_dev_assign(struct vm *m, u64 dev)
+{
+    n_dev_calls++; dev_vm = m; dev_id = dev; dev_assigned = true;
+    return dev_rc;
+}
+int vm_arch_dev_deassign(struct vm *m, u64 dev)
+{
+    n_dev_calls++; dev_vm = m; dev_id = dev; dev_assigned = false;
+    return dev_rc;
+}
+void vm_arch_dev_quiesce(struct vm *m) { (void)m; n_quiesce++; }
+
 /* HV-045 lifecycle: the arch hooks, and the scheduler's start (its queue
  * and kick are sched_test's). */
 static unsigned n_vcpu_reset, n_start;
@@ -248,6 +267,7 @@ static void test_ids(void)
     TEST_ASSERT(HC_PTDEV_ASSIGN == 0x0404U);
     TEST_ASSERT(HC_PTDEV_RELEASE == 0x0405U);
     TEST_ASSERT(HC_VM_IRQ_THROTTLE == 0x0406U);
+    TEST_ASSERT(HC_MOD_DEV == 5 && HC_DEV_ASSIGN == 0x0500U && HC_DEV_DEASSIGN == 0x0501U);
     TEST_ASSERT(HC_NR(HC_MOD_VM, 1) == 0x0101U);
     TEST_ASSERT(HC_EBUSY == -5);
 }
@@ -276,7 +296,7 @@ static void test_version(void)
 
     /* Any VM, no arguments used. */
     TEST_ASSERT(hypercall_dispatch(&vm[1], HC_VERSION, (const u64[]){0, 0, 0, 0, 0}, &ret) == HC_OK);
-    TEST_ASSERT(ret == 0x00010006ULL);   /* major<<16 | minor = 1.6 (HSM ioeventfd / irqfd) */
+    TEST_ASSERT(ret == 0x00010007ULL);   /* major<<16 | minor = 1.7 (device assignment) */
 }
 
 static void test_io_req_page(void)
@@ -568,6 +588,7 @@ static void test_vm_lifecycle(void)
     TEST_ASSERT(HC_VM_QUERY_LC(ret) == VM_LC_CREATED && !(ret & HC_VM_QUERY_PAUSED));
     TEST_ASSERT(guest->vcpu[0].state == VCPU_OFF && !guest->vcpu[0].launched);
     TEST_ASSERT(n_vcpu_reset == 1);
+    TEST_ASSERT(n_quiesce == 1);    /* HSM-009: its devices quieted, kept */
     /* A completion for an access the reset dropped finds no waiter: it is
      * retired (HV-047), so the consumer stops retrying, and the slot the
      * consumer completed after the reset freed it is free again. */
@@ -992,6 +1013,47 @@ static void test_ptdev(void)
     vm[1].lc = VM_LC_STARTED;
 }
 
+/* HSM-009: Service VM only, never on itself, only a CREATED target; the
+ * arch's answer comes back as the matching HC_* code. */
+static void test_dev(void)
+{
+    const u64 a[5] = { 1, 0x09030000ULL, 0, 0, 0 };
+    u64 ret = 0;
+    u32 lc = vm[1].lc;
+
+    n_dev_calls = 0;
+    TEST_ASSERT(hypercall_dispatch(&vm[1], HC_DEV_ASSIGN, a, &ret) == HC_EPERM);
+    TEST_ASSERT(hypercall_dispatch(&vm[1], HC_DEV_DEASSIGN, a, &ret) == HC_EPERM);
+    TEST_ASSERT(hypercall_dispatch(&vm[0], HC_DEV_ASSIGN, (const u64[]){0, 1, 0, 0, 0}, &ret)
+                == HC_EINVAL);
+    TEST_ASSERT(hypercall_dispatch(&vm[0], HC_DEV_ASSIGN, (const u64[]){(u64)NR_VMS, 1, 0, 0, 0},
+                                   &ret) == HC_ENODEV);
+    TEST_ASSERT(hypercall_dispatch(&vm[0], HC_DEV_ASSIGN, (const u64[]){0x10001ULL, 1, 0, 0, 0},
+                                   &ret) == HC_ENODEV);
+    for (u32 st = VM_LC_EMPTY; st <= VM_LC_STARTED; st += 2) {   /* EMPTY, STARTED */
+        vm[1].lc = st;
+        TEST_ASSERT(hypercall_dispatch(&vm[0], HC_DEV_ASSIGN, a, &ret) == HC_EINVAL);
+        TEST_ASSERT(hypercall_dispatch(&vm[0], HC_DEV_DEASSIGN, a, &ret) == HC_EINVAL);
+    }
+    TEST_ASSERT(n_dev_calls == 0);                  /* the arch never asked */
+
+    vm[1].lc = VM_LC_CREATED;
+    dev_rc = 0;
+    TEST_ASSERT(hypercall_dispatch(&vm[0], HC_DEV_ASSIGN, a, &ret) == HC_OK);
+    TEST_ASSERT(n_dev_calls == 1 && dev_vm == &vm[1] && dev_id == 0x09030000ULL && dev_assigned);
+    TEST_ASSERT(hypercall_dispatch(&vm[0], HC_DEV_DEASSIGN, a, &ret) == HC_OK);
+    TEST_ASSERT(n_dev_calls == 2 && !dev_assigned);
+    const int codes[] = { VM_DEV_ENODEV, VM_DEV_EPERM, VM_DEV_EBUSY, VM_DEV_EINVAL };
+    const s64 want[] = { HC_ENODEV, HC_EPERM, HC_EBUSY, HC_EINVAL };
+    for (u32 i = 0; i < 4; i++) {
+        dev_rc = codes[i];
+        TEST_ASSERT(hypercall_dispatch(&vm[0], HC_DEV_ASSIGN, a, &ret) == want[i]);
+        TEST_ASSERT(hypercall_dispatch(&vm[0], HC_DEV_DEASSIGN, a, &ret) == want[i]);
+    }
+    dev_rc = 0;
+    vm[1].lc = lc;
+}
+
 int main(void)
 {
     test_ids();
@@ -1001,6 +1063,7 @@ int main(void)
     test_mem_region_per_page();
     test_irqline();
     test_ptdev();
+    test_dev();
     test_irq_throttle();
     test_setup_sbuf();
     test_version();

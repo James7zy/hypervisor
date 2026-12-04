@@ -205,14 +205,14 @@ def run(log):
             assert "SMC Calling Convention v1.1" in q.command("dmesg | grep 'SMC Calling'"), \
                 f"vm{vm} did not detect SMCCC 1.1"
             if vm == 0:
-                expected = ("HSM: vm0 version 1.6\n"
+                expected = ("HSM: vm0 version 1.7\n"
                             "HSM: vm0 query self ok\n"
                             "HSM: vm0 query peer ok\n"
                             "HSM: vm0 pause/resume ok\n"
                             "HSM: vm0 negative ok\n"
                             "HSM: vm0 io_req start")
             else:
-                expected = ("HSM: vm1 version 1.6\n"
+                expected = ("HSM: vm1 version 1.7\n"
                             "HSM: vm1 query self ok\n"
                             "HSM: vm1 pause denied\n"
                             "HSM: vm1 negative ok\n"
@@ -303,7 +303,7 @@ def run(log):
         q.focus(0)
         hdm = q.command("killall -TERM hyper-dm; sleep 2; cat /tmp/hdm.out")
         assert hdm.strip().splitlines() == [
-            "dm: vm1 attached, ABI 1.6",
+            "dm: vm1 attached, ABI 1.7",
             "dm: vm1 unhandled read 0x9010000 size 4",
             "dm: vm1 unhandled write 0x9010000 size 4",
             "dm: vm1 stopped, io_req 2 unhandled 2 hsm 2",
@@ -318,7 +318,7 @@ def run(log):
         q.focus(0)
         hdm = q.command("killall -TERM hyper-dm; sleep 2; cat /tmp/hdm.out")
         assert hdm.strip().splitlines() == [
-            "dm: vm1 attached, ABI 1.6",
+            "dm: vm1 attached, ABI 1.7",
             "dm: vm1 guest RAM mapped, fdt ok",
             "dm: vm1 stopped, io_req 2 unhandled 0 hsm 2",
         ], hdm
@@ -333,7 +333,7 @@ def run(log):
         q.send("sleep 1; /hsm_test 1 probe\n")         # answered only after the restart
         q.focus(0)
         held = q.command("sleep 3; cat /tmp/hdm.out").strip().splitlines()
-        assert held[0] == "dm: vm1 attached, ABI 1.6" and len(held) == 3, held
+        assert held[0] == "dm: vm1 attached, ABI 1.7" and len(held) == 3, held
         m = re.fullmatch(r"dm: vm1 holding slot (\d+)", held[2])
         assert m, held
         steal = q.command(f"/hsm_test 0 steal {m.group(1)}").strip()
@@ -349,7 +349,7 @@ def run(log):
         assert rc == "0", q.transcript[mark:][-300:]
         hdm = q.command("killall -TERM hyper-dm; sleep 2; cat /tmp/hdm.out")
         assert hdm.strip().splitlines() == [
-            "dm: vm1 attached, ABI 1.6",
+            "dm: vm1 attached, ABI 1.7",
             "dm: vm1 guest RAM mapped, fdt ok",
             "dm: vm1 stopped, io_req 2 unhandled 0 hsm 2",
         ], hdm
@@ -384,7 +384,7 @@ def run(log):
                          lines[3]) if len(lines) == 4 else None
         # The console's notify and interrupt counts follow the guest's buffer
         # timing, so the totals are no longer fixed: DM and HSM must agree.
-        assert lines[:2] == ["dm: vm1 attached, ABI 1.6",
+        assert lines[:2] == ["dm: vm1 attached, ABI 1.7",
                              "dm: vm1 guest RAM mapped, fdt ok"] and m and con and \
             m.group(1) == m.group(2) and con.group(1) == con.group(2) and \
             int(con.group(1)) == len("hvc-echo-ok\n"), hdm
@@ -966,18 +966,51 @@ def run(log):
         # DM-004/ARM (ADR-0039): the guest reads the first word at x0 and
         # it is the device tree the DM built for its RAM.
         # (Each create also logs the hypervisor's launch line.)
+        # HSM-009/ARM: each round also gives VM2 the PL061 (no static VM has
+        # it in this profile) before it starts; the guest reads its AMBA
+        # PeripheralID0 (0x61) through its own Stage-2 -- so destroy took
+        # the device back, or the second round's assign would be refused.
         t0 = time.monotonic()
-        dm2 = [l for l in q.command("/hyper-dm --vmid 2 --launch-test", timeout=120).splitlines()
+        dm2 = [l for l in q.command("/hyper-dm --vmid 2 --launch-test --pt 0x9030000",
+                                    timeout=120).splitlines()
                if l.startswith("dm: ")]
         took = time.monotonic() - t0           # ADR-0038 rule 7: the 4 KB map cost
         rounds = ["dm: vm2 created, 128 MB at 0x40000000",
+                  "dm: vm2 device 0x9030000 assigned",
                   "dm: vm2 wrote its last 8 bytes into our memory",
                   r"dm: vm2 found our \d+-byte device tree at x0 = 0x42000000",
+                  "dm: vm2 read 0x61 from its device at 0x9030fe0",
                   "dm: vm2 destroyed"]
         want = rounds + rounds + ["dm: vm2 launch test passed twice"]
         assert len(dm2) == len(want) and all(re.fullmatch(w, l) for w, l in zip(want, dm2)), dm2
         print(f"DM-004/common: {dm2[-1]} ({took:.1f} s for two 128 MB rounds)", flush=True)
-        print(f"DM-004/ARM: {dm2[2]}", flush=True)
+        print(f"DM-004/ARM: {dm2[3]}", flush=True)
+        print(f"HSM-009/ARM: {dm2[1]}, {dm2[4]}; destroyed and assigned again", flush=True)
+        # HSM-009: the refusals, each with its exact errno; then assign,
+        # deassign, assign, and destroy takes it back (VM1 runs, VM2 is
+        # EMPTY until the create here).
+        steps = [("dev assign 2 0x9030000", "assign 2 0x9030000 rc -22"),   # EMPTY
+                 ("dev assign 1 0x9030000", "assign 1 0x9030000 rc -22"),   # STARTED
+                 ("dev assign 0 0x9030000", "assign 0 0x9030000 rc -22"),   # itself
+                 ("dev assign 9 0x9030000", "assign 9 0x9030000 rc -19"),   # no VM
+                 ("vmop create 2", "create rc 0"),
+                 ("dev assign 2 0x9000000", "assign 2 0x9000000 rc -1"),    # console UART
+                 ("dev assign 2 0x8000000", "assign 2 0x8000000 rc -1"),    # GICD
+                 ("dev assign 2 0x9050000", "assign 2 0x9050000 rc -1"),    # SMMUv3
+                 ("dev assign 2 0x9040000", "assign 2 0x9040000 rc -19"),   # not listed
+                 ("dev deassign 2 0x9030000", "deassign 2 0x9030000 rc -19"),
+                 ("dev assign 2 0x9030000", "assign 2 0x9030000 rc 0"),
+                 ("dev assign 2 0x9030000", "assign 2 0x9030000 rc -16"),
+                 ("dev deassign 2 0x9030000", "deassign 2 0x9030000 rc 0"),
+                 ("dev assign 2 0x9030000", "assign 2 0x9030000 rc 0"),
+                 ("vmop destroy 2", "destroy rc 0"),
+                 ("vmop create 2", "create rc 0"),
+                 ("dev assign 2 0x9030000", "assign 2 0x9030000 rc 0"),     # reclaimed
+                 ("vmop destroy 2", "destroy rc 0")]
+        dev = [l for l in q.command("; ".join(f"/hsm_test 0 {c}" for c, _ in steps),
+                                    timeout=60).splitlines() if l.startswith("HSM: ")]
+        assert dev == [f"HSM: vm0 {w}" for _, w in steps], dev
+        print(f"HSM-009/ARM: {len(steps)} assign/deassign/lifecycle steps, refusals exact", flush=True)
         # HSM-007/ARM: the requests woke the consumer through the io_req
         # upcall line, not a poll -- its interrupt count is at least 2.
         irqs = q.command("grep hsm-upcall /proc/interrupts")
@@ -987,6 +1020,8 @@ def run(log):
         # HSM-002: the lifecycle is the Service VM's alone.
         own = q.command("/hsm_test 1 vmop destroy 0").strip()
         assert own == "HSM: vm1 destroy rc -1", own        # -EPERM
+        own = q.command("/hsm_test 1 dev assign 2 0x9030000").strip()
+        assert own == "HSM: vm1 assign 2 0x9030000 rc -1", own   # HSM-009: -EPERM
         print("boot/topology/console: PASS", flush=True)
         # HV-047: no device model manages the static VM1, so the hypervisor
         # reboots it: its boot image back, as QEMU loaded it, and a shell.

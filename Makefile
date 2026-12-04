@@ -1069,6 +1069,16 @@ $(BUILD_DIR)/host/iommu_test: tests/host/iommu_test.c hypervisor/common/mm/iommu
 	$(HOST_CC) $(HOST_TEST_CFLAGS) -Ihypervisor/arch/x86/include \
 	    -DCONFIG_NR_CPUS=1 -DCONFIG_NR_VMS=3 -o $@ tests/host/iommu_test.c hypervisor/common/mm/iommu.c
 
+# HSM-009/ARM: run-time assignment of the board's platform devices; the
+# _claim variant has the PL061 in a static device window.
+$(BUILD_DIR)/host/pt_mmio_test $(BUILD_DIR)/host/pt_mmio_claim_test: tests/host/pt_mmio_test.c \
+    hypervisor/arch/arm64/guest/pt_mmio.c hypervisor/arch/arm64/guest/pt_mmio.h \
+    hypervisor/arch/arm64/board/qemu_virt/board.h hypervisor/include/vm.h tests/host/host_test.h
+	@mkdir -p $(dir $@)
+	$(HOST_CC) $(HOST_TEST_CFLAGS) -Ihypervisor/arch/x86/include -Ihypervisor/arch/arm64/board/qemu_virt \
+	    -DCONFIG_NR_CPUS=1 -DCONFIG_NR_VMS=3 $(if $(findstring _claim,$@),-DPT_CLAIM=1) \
+	    -o $@ tests/host/pt_mmio_test.c hypervisor/arch/arm64/guest/pt_mmio.c
+
 $(BUILD_DIR)/host/id_filter_test: $(HOST_ID_FILTER_SRCS) tests/host/host_test.h \
     hypervisor/arch/arm64/vmexit/id_filter.h
 	@mkdir -p $(dir $@)
@@ -1087,7 +1097,7 @@ $(BUILD_DIR)/host/vcpu_stats_test: $(HOST_VCPU_STATS_SRCS) tests/host/host_test.
 	@mkdir -p $(dir $@)
 	$(HOST_CC) $(HOST_TEST_CFLAGS) -Ihypervisor/arch/arm64/vmexit -o $@ $(HOST_VCPU_STATS_SRCS)
 
-host-test: $(BUILD_DIR)/host/pause_confirmation_test $(BUILD_DIR)/host/hook_contract_test $(BUILD_DIR)/host/id_filter_test $(BUILD_DIR)/host/smc_route_test $(BUILD_DIR)/host/data_abort_test $(BUILD_DIR)/host/host_test $(BUILD_DIR)/host/sched_test $(BUILD_DIR)/host/vcpu_state_race_test $(BUILD_DIR)/host/hypercall_test $(BUILD_DIR)/host/sbuf_test $(BUILD_DIR)/host/s2_test $(BUILD_DIR)/host/el2_pt_test $(BUILD_DIR)/host/stage2_build_linux_test $(BUILD_DIR)/host/stage2_build_svm_test $(BUILD_DIR)/host/insn_decode_test $(BUILD_DIR)/host/io_req_test $(BUILD_DIR)/host/irq_owner_test $(BUILD_DIR)/host/vcpu_stats_test $(BUILD_DIR)/host/virq_test $(BUILD_DIR)/host/ptdev_test $(BUILD_DIR)/host/iommu_test $(BUILD_DIR)/host/dm_test $(BUILD_DIR)/host/mem_test $(BUILD_DIR)/host/pl031_test $(BUILD_DIR)/host/pci_ecam_test $(BUILD_DIR)/host/ivshmem_test $(BUILD_DIR)/host/virtio_test $(BUILD_DIR)/host/virtio_mmio_test $(BUILD_DIR)/host/vmmapi_test $(BUILD_DIR)/host/virtio_console_test $(BUILD_DIR)/host/pgpool_test $(BUILD_DIR)/host/npt_test $(BUILD_DIR)/host/vm_memmap_test $(BUILD_DIR)/host/vm_lifecycle_test $(BUILD_DIR)/host/guest_fdt_test $(BUILD_DIR)/host/guest-ref-vm2.dtb $(BUILD_DIR)/host/irq_table_test $(BUILD_DIR)/host/acpi_test $(BUILD_DIR)/host/guest-ref-vm1.dtb $(BUILD_DIR)/host/guest-ref-vm0.dtb $(BUILD_DIR)/host/qemu-virt-host.dtb $(BUILD_DIR)/host/virtio_block_test $(BUILD_DIR)/host/virtio_net_test $(BUILD_DIR)/host/virtio_rnd_test $(BUILD_DIR)/host/virtio_input_test $(BUILD_DIR)/host/virtio_i2c_test $(BUILD_DIR)/host/virtio_gpio_test $(BUILD_DIR)/host/hyper_trace_test $(BUILD_DIR)/host/hsm_ioeventfd_test $(BUILD_DIR)/host/vuart_test $(BUILD_DIR)/host/vuart16550_test $(BUILD_DIR)/host/instr_emul_test $(BUILD_DIR)/host/guest_fetch_test $(BUILD_DIR)/host/hv_timer_test $(BUILD_DIR)/host/lapic_conv_test $(BUILD_DIR)/host/vlapic_test $(BUILD_DIR)/host/vioapic_test $(BUILD_DIR)/host/x86_boot_test $(BUILD_DIR)/host/x86_guest_layout_test $(BUILD_DIR)/host/dm_x86_load_test \
+host-test: $(BUILD_DIR)/host/pause_confirmation_test $(BUILD_DIR)/host/hook_contract_test $(BUILD_DIR)/host/id_filter_test $(BUILD_DIR)/host/smc_route_test $(BUILD_DIR)/host/data_abort_test $(BUILD_DIR)/host/host_test $(BUILD_DIR)/host/sched_test $(BUILD_DIR)/host/vcpu_state_race_test $(BUILD_DIR)/host/hypercall_test $(BUILD_DIR)/host/sbuf_test $(BUILD_DIR)/host/s2_test $(BUILD_DIR)/host/el2_pt_test $(BUILD_DIR)/host/stage2_build_linux_test $(BUILD_DIR)/host/stage2_build_svm_test $(BUILD_DIR)/host/insn_decode_test $(BUILD_DIR)/host/io_req_test $(BUILD_DIR)/host/irq_owner_test $(BUILD_DIR)/host/vcpu_stats_test $(BUILD_DIR)/host/virq_test $(BUILD_DIR)/host/ptdev_test $(BUILD_DIR)/host/iommu_test $(BUILD_DIR)/host/pt_mmio_test $(BUILD_DIR)/host/pt_mmio_claim_test $(BUILD_DIR)/host/dm_test $(BUILD_DIR)/host/mem_test $(BUILD_DIR)/host/pl031_test $(BUILD_DIR)/host/pci_ecam_test $(BUILD_DIR)/host/ivshmem_test $(BUILD_DIR)/host/virtio_test $(BUILD_DIR)/host/virtio_mmio_test $(BUILD_DIR)/host/vmmapi_test $(BUILD_DIR)/host/virtio_console_test $(BUILD_DIR)/host/pgpool_test $(BUILD_DIR)/host/npt_test $(BUILD_DIR)/host/vm_memmap_test $(BUILD_DIR)/host/vm_lifecycle_test $(BUILD_DIR)/host/guest_fdt_test $(BUILD_DIR)/host/guest-ref-vm2.dtb $(BUILD_DIR)/host/irq_table_test $(BUILD_DIR)/host/acpi_test $(BUILD_DIR)/host/guest-ref-vm1.dtb $(BUILD_DIR)/host/guest-ref-vm0.dtb $(BUILD_DIR)/host/qemu-virt-host.dtb $(BUILD_DIR)/host/virtio_block_test $(BUILD_DIR)/host/virtio_net_test $(BUILD_DIR)/host/virtio_rnd_test $(BUILD_DIR)/host/virtio_input_test $(BUILD_DIR)/host/virtio_i2c_test $(BUILD_DIR)/host/virtio_gpio_test $(BUILD_DIR)/host/hyper_trace_test $(BUILD_DIR)/host/hsm_ioeventfd_test $(BUILD_DIR)/host/vuart_test $(BUILD_DIR)/host/vuart16550_test $(BUILD_DIR)/host/instr_emul_test $(BUILD_DIR)/host/guest_fetch_test $(BUILD_DIR)/host/hv_timer_test $(BUILD_DIR)/host/lapic_conv_test $(BUILD_DIR)/host/vlapic_test $(BUILD_DIR)/host/vioapic_test $(BUILD_DIR)/host/x86_boot_test $(BUILD_DIR)/host/x86_guest_layout_test $(BUILD_DIR)/host/dm_x86_load_test \
     $(BUILD_DIR)/host/pci_core_test $(BUILD_DIR)/host/pci_conf1_test $(BUILD_DIR)/host/x86_io_fwd_test \
     $(BUILD_DIR)/host/x86_pci_test $(BUILD_DIR)/host/x86_pci_vdev_test $(BUILD_DIR)/host/x86_ioapic_test $(BUILD_DIR)/host/amdvi_test $(BUILD_DIR)/host/smmuv3_test \
     $(BUILD_DIR)/host/virtio_pci_test $(BUILD_DIR)/host/x86_vmexit_test
@@ -1112,6 +1122,8 @@ host-test: $(BUILD_DIR)/host/pause_confirmation_test $(BUILD_DIR)/host/hook_cont
 	$(BUILD_DIR)/host/virq_test
 	$(BUILD_DIR)/host/ptdev_test
 	$(BUILD_DIR)/host/iommu_test
+	$(BUILD_DIR)/host/pt_mmio_test
+	$(BUILD_DIR)/host/pt_mmio_claim_test
 	$(BUILD_DIR)/host/dm_test
 	$(BUILD_DIR)/host/mem_test
 	$(BUILD_DIR)/host/pl031_test
@@ -1531,13 +1543,15 @@ test-x86-stub:
 X86_SVM_BUILD_DIR := build/test-x86-svm
 X86_PT_BUILD_DIR := build/test-x86-pt
 # q35's own functions (host bridge, 1f.0/2/3 multi-function), AMD-Vi, edu
-# at 0:4.0 for VM1 and a second edu behind a root port: 7 devices scanned.
+# at 0:4.0 for VM1, a second edu behind a root port and (HSM-009) a third at
+# 0:6.0 that pt0 assigns to VM1 at run time: 8 devices scanned.
 # pt=off: QEMU 9.2's amd-iommu defaults to pt=on, which leaves every
 # device's DMA untranslated whatever the device table says.
 # dma_mask: edu cuts DMA addresses to 28 bits by default; VM1's pt1 aims a
 # DMA at its own backing address above 1 GB (HV-057).
 X86_PT_DEVICES := -device amd-iommu,pt=off -device edu,addr=4,dma_mask=0xffffffff \
-    -device pcie-root-port,id=rp0,addr=5 -device edu,bus=rp0
+    -device pcie-root-port,id=rp0,addr=5 -device edu,bus=rp0 \
+    -device edu,addr=6,dma_mask=0xffffffff
 X86_GUESTS := $(addprefix $(X86_SVM_BUILD_DIR)/guest/,basic.bin lifecycle.bin npt0.bin npt1.bin uart0.bin uart1.bin mmio.bin mmio1.bin irq.bin irq1.bin pt0.bin pt1.bin)
 .SECONDARY: $(X86_GUESTS:.bin=.elf)
 
@@ -1577,7 +1591,7 @@ test-x86: $(X86_GUESTS)
 	        BUILD_DIR=$(X86_PT_BUILD_DIR) all
 	$(X86_CROSS_COMPILE)objcopy -O elf32-i386 $(X86_PT_BUILD_DIR)/hypervisor.elf $(X86_PT_BUILD_DIR)/hypervisor32.elf
 	X86_GUEST_LOADERS="$(X86_SVM_BUILD_DIR)/guest/pt0.bin@0x1000000 $(X86_SVM_BUILD_DIR)/guest/pt1.bin@0x40200000" \
-	X86_TEST_MACHINE=q35 X86_TEST_DEVICES="$(X86_PT_DEVICES)" \
+	X86_TEST_MACHINE=q35 X86_TEST_DEVICES="$(X86_PT_DEVICES)" X86_TEST_SECS=20 \
 	sh tests/run_x86_test.sh $(X86_PT_BUILD_DIR)/hypervisor32.elf \
 	    tests/x86/expect/pt.txt
 	X86_GUEST_LOADERS="$(X86_SVM_BUILD_DIR)/guest/basic.bin@0x1000000 $(X86_SVM_BUILD_DIR)/guest/basic.bin@0x40200000" \

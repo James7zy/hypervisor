@@ -157,6 +157,16 @@ int vm_arch_destroy(struct vm *m)
     return 0;
 }
 
+/* HSM-009: its devices quieted on reset and destroy -- before the IOMMU
+ * lets them go (quiesce_iommu: n_iommu when it ran). */
+static int n_quiesce, quiesce_iommu = -1;
+void vm_arch_dev_quiesce(struct vm *m)
+{
+    (void)m;
+    n_quiesce++;
+    quiesce_iommu = n_iommu;
+}
+
 /* HV-028/common: a destroyed VM's devices stop reaching its RAM. */
 void iommu_vm_release(struct vm *m)
 {
@@ -240,7 +250,8 @@ static void pause(struct vm *m, bool quiesced)
 static void reset_counts(void)
 {
     n_create = n_destroy = n_vreset = n_vdestroy = n_vuart = n_dmline = n_iommu = 0;
-    n_ptrel = n_ptreset = n_throttle = 0;
+    n_ptrel = n_ptreset = n_throttle = n_quiesce = 0;
+    quiesce_iommu = -1;
     arch_create_fail = 0;
     arch_destroy_rc = 0;
 }
@@ -310,6 +321,7 @@ int main(void)
     TEST_ASSERT(m->lc == VM_LC_CREATED && !vm_is_paused(m));
     TEST_ASSERT(n_vdestroy == VCPUS_PER_VM && n_vreset == 1 && n_create == 0 && n_vuart == 1);
     TEST_ASSERT(n_iommu == 0);         /* a reset keeps its devices */
+    TEST_ASSERT(n_quiesce == 1);       /* quiet (HSM-009) */
     TEST_ASSERT(n_ptreset == 1 && n_ptrel == 0);   /* and its bindings, re-armed */
     TEST_ASSERT(n_dmline == VIRQ_MAX);      /* a DM level line high at reset drops */
     TEST_ASSERT(n_throttle == 1);           /* the rebooted guest is unthrottled */
@@ -323,13 +335,14 @@ int main(void)
     arch_destroy_rc = VM_LC_ENOSYS;
     TEST_ASSERT(vm_destroy(m) == VM_LC_ENOSYS);
     TEST_ASSERT(m->lc == VM_LC_CREATED && n_vdestroy == 0 && tables[1] != NULL && n_vuart == 0 &&
-                n_iommu == 0 && n_ptrel == 0);
+                n_iommu == 0 && n_ptrel == 0 && n_quiesce == 0);
 
     /* destroy from CREATED: arch destroy and every vCPU, slot EMPTY. */
     reset_counts();
     TEST_ASSERT(vm_destroy(m) == VM_LC_OK);
     TEST_ASSERT(m->lc == VM_LC_EMPTY && n_destroy == 1 && n_vdestroy == VCPUS_PER_VM && n_vuart == 1 &&
                 n_iommu == 1 && n_ptrel == 1 && n_ptreset == 0);
+    TEST_ASSERT(n_quiesce == 1 && quiesce_iommu == 0);   /* quiet, then out of the domain */
     TEST_ASSERT(n_dmline == VIRQ_MAX && n_throttle == 1);
     TEST_ASSERT(pg_pool_used(&pool) == 0 && ids == 0);
 

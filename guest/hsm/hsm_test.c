@@ -513,6 +513,19 @@ int main(int argc, char **argv)
         return 0;
     }
 
+    /* HSM-009: one ASSIGN / DEASSIGN_DEVICE, its result as -errno. */
+    if (argc > 5 && !strcmp(argv[2], "dev")) {
+        struct hv_hsm_dev d = { .vmid = (unsigned int)strtoul(argv[4], NULL, 0),
+                                .dev = strtoull(argv[5], NULL, 0) };
+        unsigned long cmd = !strcmp(argv[3], "assign") ? HV_HSM_IOCTL_ASSIGN_DEVICE :
+                            HV_HSM_IOCTL_DEASSIGN_DEVICE;
+        int rc = ioctl(fd, cmd, &d) < 0 ? -errno : 0;
+
+        printf("HSM: vm%s %s %u 0x%llx rc %d\n", vm, argv[3], d.vmid, d.dev, rc);
+        close(fd);
+        return 0;
+    }
+
     /* H-245: complete a slot this fd never took -- the HSM must refuse. */
     if (argc > 3 && !strcmp(argv[2], "steal")) {
         struct hv_hsm_io_req r = { .slot = (unsigned int)strtoul(argv[3], NULL, 0) };
