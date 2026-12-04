@@ -127,6 +127,23 @@ struct vm;
  * when the interval ends. Cleared when the target is reset or destroyed. */
 #define HC_VM_IRQ_THROTTLE HC_NR(HC_MOD_IRQ, 6)
 #define HC_IRQ_THROTTLE_MAX_US 1000000ULL
+/* ABI 1.7, Service VM only (HSM-009, ACRN assign/deassign_pcidev and
+ * _mmiodev): a1 = target vmid (never the caller), a2 = the device -- arm64
+ * the physical MMIO base of a platform device the board lists, x86 the PCI
+ * BDF (segment 0). The target must be CREATED: a device arrives before the
+ * guest boots, never under a running one. ASSIGN maps its registers into
+ * the target (GPA = HPA) and, if it can DMA, puts it in the target's IOMMU
+ * domain; DEASSIGN undoes that. Interrupts stay HC_PTDEV_*'s. DESTROY
+ * takes every device back, RESET keeps them and quiesces each where the
+ * arch can (x86: decoding and bus mastering off). ENODEV: no such VM or
+ * device (DEASSIGN: the target does not hold it); EPERM: the hypervisor's
+ * own (console UART, interrupt controller, IOMMU, host and ISA bridges);
+ * EBUSY: a VM holds it (by configuration or assignment), or no room;
+ * EINVAL: the target is the caller or not CREATED, or cannot take it (x86:
+ * a DM-launched VM, no IOMMU, or a BAR that does not fit). */
+#define HC_MOD_DEV       5
+#define HC_DEV_ASSIGN    HC_NR(HC_MOD_DEV, 0)
+#define HC_DEV_DEASSIGN  HC_NR(HC_MOD_DEV, 1)
 
 /* QUERY execution confirmation is not a resource-reclamation guarantee. */
 #define HC_VM_QUERY_PAUSED        (1ULL << 32)

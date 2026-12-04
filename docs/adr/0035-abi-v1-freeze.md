@@ -109,6 +109,13 @@ SMCCC_VERSION，见 [ADR-0022 的 H-244 修订](0022-hypercall-abi-vendor-range-
 > 以后的 flag 追加照此：只在旧 HSM 对它**不报错**、会静默按旧语义执行时才加 minor。
 > 细节见 [H-286 spec](../superpowers/specs/2026-12-04-amd-virtio-pci-eventfd-design.md)。
 
+> **2026-12-04 修订（HSM-009，[H-151](https://linear.app/jamestam/issue/H-151)）：ABI 1.7，运行期设备分配。**
+> 新调用 `HC_DEV_ASSIGN` / `HC_DEV_DEASSIGN`（新模块 `HC_MOD_DEV 5`，`0x0500` / `0x0501`，只限 Service VM），新 ioctl
+> `HV_HSM_IOCTL_ASSIGN_DEVICE`（26）、`DEASSIGN_DEVICE`（27），uapi `struct hv_hsm_dev`（vmid、MBZ flags、64 位设备 id：arm64 的 MMIO 基址、
+> x86 的 BDF）。hypervisor 与 HSM 同时升到 1.7，按规则 1 只加 minor。期望跟着改：host、SVM `hcall` 场景、arm64 Linux gate 改 1.7；
+> x86 的两个 gate 仍跑钉住的旧 `hsm.ko`（报告 min(7, 6) = 1.6）。H-118 预留了 `HC_MOD_VM` index 7、ioctl 28 与 1.8。
+> 细节见 [HSM-009 spec](../superpowers/specs/2026-12-04-hsm009-ptdev-mgmt-design.md)。
+
 ## Considered Options
 
 - **一个版本号覆盖三块契约（选中）**：三块总是一起演进（新调用通常配一个新 ioctl），分开计数只会多出

@@ -113,6 +113,24 @@ struct hv_hsm_irqfd {
 #define HV_HSM_IRQFD_FLAG_LEVEL    0x2U
 #define HV_HSM_IOCTL_IRQFD _IOW(HV_HSM_IOCTL_MAGIC, 25, struct hv_hsm_irqfd)
 
+/* HSM-009 (ABI 1.7, ACRN ASSIGN_PCIDEV / ASSIGN_MMIODEV): give device `dev`
+ * to VM `vmid`, or take it back -- arm64: the physical MMIO base of a
+ * platform device the board lists; x86: the PCI BDF (bus << 8 | dev << 3 |
+ * fn). The VM must be CREATED (before START); its registers appear at the
+ * same guest-physical address. Interrupts are SET_PTDEV_INTR's; VM_DESTROY
+ * takes every device back. EPERM: not the Service VM, or the hypervisor's
+ * own device; ENODEV: no such VM or device (deassign: the VM does not hold
+ * it); EBUSY: a VM holds it (static configuration or assignment), or no
+ * room; EINVAL: flags not 0, the caller itself, not CREATED, or the VM
+ * cannot take it (x86: a DM-launched VM). */
+struct hv_hsm_dev {
+    unsigned int       vmid;
+    unsigned int       flags;   /* MBZ */
+    unsigned long long dev;
+};
+#define HV_HSM_IOCTL_ASSIGN_DEVICE   _IOW(HV_HSM_IOCTL_MAGIC, 26, struct hv_hsm_dev)
+#define HV_HSM_IOCTL_DEASSIGN_DEVICE _IOW(HV_HSM_IOCTL_MAGIC, 27, struct hv_hsm_dev)
+
 #define HV_HSM_IOCTL_IO_REQ_START _IOW(HV_HSM_IOCTL_MAGIC, 4, unsigned int)
 #define HV_HSM_IOCTL_IO_REQ_STOP  _IOR(HV_HSM_IOCTL_MAGIC, 5, unsigned long long)
 #define HV_HSM_IOCTL_IO_PROBE     _IOR(HV_HSM_IOCTL_MAGIC, 6, unsigned int)

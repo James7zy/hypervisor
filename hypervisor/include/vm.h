@@ -280,6 +280,20 @@ void vcpu_arch_io_complete(struct vcpu *v, u64 value);
 int vm_arch_mem_region(struct vm *m, u32 op, u64 ipa, u64 pa, u64 len,
                        u32 prot);   /* VM_MEM_* (<vm_mem.h>); 0 for UNMAP */
 int vm_arch_gpa2hpa(struct vm *m, u64 gpa, u64 *pa);
+/* HSM-009: give device `dev` (HC_DEV_ASSIGN says what it names per arch)
+ * to `m`, or take it back; under m->lc_lock with m CREATED. The generic
+ * hypercall layer maps these codes onto HC_*. */
+#define VM_DEV_ENODEV (-1)   /* no such device; deassign: m does not hold it */
+#define VM_DEV_EPERM  (-2)   /* the hypervisor's own */
+#define VM_DEV_EBUSY  (-3)   /* a VM holds it, or no room */
+#define VM_DEV_EINVAL (-4)   /* m cannot take it */
+int  vm_arch_dev_assign(struct vm *m, u64 dev);
+int  vm_arch_dev_deassign(struct vm *m, u64 dev);
+/* Every device m holds back to a quiet state -- reset, where the arch can
+ * -- so nothing the last guest started reaches the next: vm_reset (the
+ * devices stay m's) and vm_destroy (then given up), lifecycle lock held,
+ * no vCPU of m running. */
+void vm_arch_dev_quiesce(struct vm *m);
 /* Enter the guest on this pCPU; returns on an exit that needs the caller. */
 void vcpu_arch_run(struct vcpu *v);
 /* Save `v`'s arch state as it leaves this pCPU in a real switch (interrupt

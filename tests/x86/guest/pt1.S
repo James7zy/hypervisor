@@ -29,9 +29,18 @@
  * the liveness check after mapping 3-4 GB uncached and reading edu's
  * identification register (0x010000ed) through BAR0 too. The BAR is in VM1's NPT, so neither is an
  * exit: the hypervisor has no edu model, and an unmapped GPA would park the
- * vCPU ("SVM NPF"). HC_GUEST_DONE(fail << 32 | identification), so
- * success reads x1=0x10000ed. Last, a read just past the 1 MB BAR, which
- * must park the vCPU: only the BAR is mapped.
+ * vCPU ("SVM NPF").
+ * HSM-009: pt0 (the Service VM) destroys, creates and starts VM1 again with
+ * the edu at 0:6.0 assigned at run time, so this runs twice (the RAM is
+ * kept: `run` counts). When 0:6.0 answers as an edu (seen), it is driven
+ * like 0:4.0, without interrupts:
+ *   0x1000 its identification register through its BAR0 reads 0x010000ed,
+ *          and an 8-byte DMA round trip within VM1's RAM works
+ *   0x2000 its DMA to VM1's own backing HPA is blocked
+ * HC_GUEST_DONE(run << 56 | seen << 48 | fail << 32 | identification), so
+ * success reads x1=0x1000000010000ed, then 0x2010000010000ed. Last, a read
+ * just past the highest BAR, which must park the vCPU: only the BARs are
+ * mapped.
  */
 #define BASE  0x1000000
 #define PDPT  (BASE + 0x11000)
@@ -41,6 +50,7 @@
 #define IOAPIC 0xFEC00000
 #define HC_GUEST_DONE 1
 #define EDU   0x80002000                /* enable | 0:4.0 */
+#define EDU2  0x80003000                /* enable | 0:6.0, HSM-009 */
 #define WORDS (BASE + 0x16000)          /* DMA source, copy, blocked target */
 #define HPA_OF(gpa) ((gpa) - BASE + 0x40200000)   /* board.h BOARD_SVM2_RAM_PA */
 #define HB    0x80000000                /* 0:0.0 */
@@ -82,8 +92,8 @@
 .endm
 
 /* One 8-byte edu DMA (RBX = BAR0): source, destination, command (bit 1:
- * edu -> memory); fail with 0x400 if it does not finish in ~1 s. */
-.macro DMA src, dst, cmd
+ * edu -> memory); fail with `bit` if it does not finish in ~1 s. */
+.macro DMA src, dst, cmd, bit=0x400
     movq $\src, 0x80(%rbx)
     movq $\dst, 0x88(%rbx)
     movq $8, 0x90(%rbx)
@@ -100,7 +110,7 @@
     orq  %rax, %rdx
     cmpq %rsi, %rdx
     jb   1b
-    orl  $0x400, %r12d
+    orl  $\bit, %r12d
 2:
 .endm
 
@@ -117,6 +127,8 @@
     .global main
 main:
     xorl %r12d, %r12d
+    movl $0, nint                       /* a second run keeps the RAM */
+    incl run
 
     CFGRD EDU, 0x00
     WANT 0x11E81234, 0x01
@@ -138,6 +150,9 @@ main:
 
     CFGRD EDU, 0x10
     movl %eax, %ebx                     /* BAR0 */
+    movl %eax, %r9d
+    andl $0xFFFFFFF0, %r9d
+    addl $0x100000, %r9d                /* just past it */
     movl $0xFFFFFFFF, %ecx
     CFGWR EDU, 0x10
     CFGRD EDU, 0x10
@@ -212,6 +227,42 @@ main:
     je   1f
     orl  $0x800, %r12d
 1:
+    /* HSM-009: 0:6.0, if it is ours this run. */
+    xorl %ebp, %ebp
+    CFGRD EDU2, 0x00
+    cmpl $0x11E81234, %eax
+    jne  3f
+    movl $1, %ebp
+    pushq %rbx
+    CFGRD EDU2, 0x10
+    andl $0xFFFFFFF0, %eax
+    movl %eax, %ebx
+    leal 0x100000(%rax), %eax
+    cmpl %eax, %r9d
+    jae  1f
+    movl %eax, %r9d                     /* the highest BAR's end */
+1:  movl $0x0406, %ecx                  /* Memory, Bus Master; INTx disabled */
+    CFGWR EDU2, 0x04
+    movl (%rbx), %eax
+    WANT 0x010000ED, 0x1000
+    movabsq $0x3274702d616d6432, %rax   /* "2dma-pt2" */
+    movq %rax, WORDS + 0x20
+    movq $0, WORDS + 0x28
+    movabsq $0x5A5A5A5A5A5A5A5A, %rax
+    movq %rax, WORDS + 0x30
+    DMA (WORDS + 0x20), 0x40000, 0, 0x1000
+    DMA 0x40000, (WORDS + 0x28), 2, 0x1000
+    movq WORDS + 0x28, %rax
+    cmpq WORDS + 0x20, %rax
+    je   1f
+    orl  $0x1000, %r12d
+1:  DMA 0x40000, HPA_OF(WORDS + 0x30), 2, 0x2000
+    movabsq $0x5A5A5A5A5A5A5A5A, %rax
+    cmpq %rax, WORDS + 0x30
+    je   1f
+    orl  $0x2000, %r12d
+1:  popq %rbx
+3:
     movq $h_int, %rax
     movl $0x50, %ecx
     call gate
@@ -238,9 +289,15 @@ main:
     movq %r12, %rdi
     shlq $32, %rdi
     orq  %r13, %rdi
+    movq %rbp, %rax
+    shlq $48, %rax
+    orq  %rax, %rdi
+    movq run, %rax
+    shlq $56, %rax
+    orq  %rax, %rdi
     movl $HC_GUEST_DONE, %eax
     vmmcall
-    movl 0x100000(%rbx), %eax           /* past the BAR: parked */
+    movl (%r9), %eax                    /* past the BARs: parked */
 1:  hlt
     jmp  1b
 
@@ -275,6 +332,9 @@ gate:
     .align 8
 nint:
     .long 0
+    .align 8
+run:
+    .quad 0
     .align 8
 idt_desc:
     .word 256 * 16 - 1

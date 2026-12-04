@@ -12,10 +12,11 @@
  * newer minor's ioctls are not in this module (ADR-0035).
  */
 #define HV_HSM_ABI_MAJOR         1U
-#define HV_HSM_ABI_MINOR         6U   /* 1.1: VM_RAM + mmap (ADR-0036); 1.2: VM lifecycle (ADR-0037);
+#define HV_HSM_ABI_MINOR         7U   /* 1.1: VM_RAM + mmap (ADR-0036); 1.2: VM lifecycle (ADR-0037);
                                          1.3: port I/O io_reqs, io_req type (DM-012/AMD);
                                          1.4: nothing for userspace; 1.5: trace/log devices;
-                                         1.6: IOEVENTFD / IRQFD ioctls (HSM-010) */
+                                         1.6: IOEVENTFD / IRQFD ioctls (HSM-010);
+                                         1.7: ASSIGN / DEASSIGN_DEVICE (HSM-009) */
 #define HV_HSM_HC(nr)            (nr)
 #define HV_HSM_HC_VERSION        HV_HSM_HC(0x0000U)
 #define HV_HSM_HC_VM_QUERY       HV_HSM_HC(0x0100U)
@@ -35,6 +36,8 @@
 #define HV_HSM_HC_VM_IRQLINE     HV_HSM_HC(0x0402U)
 #define HV_HSM_HC_PTDEV_ASSIGN   HV_HSM_HC(0x0404U)
 #define HV_HSM_HC_PTDEV_RELEASE  HV_HSM_HC(0x0405U)
+#define HV_HSM_HC_DEV_ASSIGN     HV_HSM_HC(0x0500U)   /* ABI 1.7 */
+#define HV_HSM_HC_DEV_DEASSIGN   HV_HSM_HC(0x0501U)
 
 /* HC_VM_MEM_REGION a2 attribute bits (ADR-0034): R/W/X, memtype WB = 0. */
 #define HV_HSM_HC_MEM_R        (1U << 2)

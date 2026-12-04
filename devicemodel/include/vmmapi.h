@@ -24,6 +24,7 @@ struct vmctx {
     int launched;
     struct dm_irq_table irqs;   /* DM-005: lines the DM's devices hold */
     unsigned int abi_minor;     /* the HSM's (vm_open): below 3, 32-byte io_reqs */
+    uint64_t pt_dev;            /* HSM-009: a device launch_create assigns; 0 none */
 };
 
 /* Open the HSM and check the ABI major (ADR-0035); *ver gets major.minor. */
@@ -61,6 +62,11 @@ int vm_pause(struct vmctx *ctx);
 int vm_reset(struct vmctx *ctx);
 int vm_setup_event_fd(struct vmctx *ctx, int fd);
 int vm_destroy(struct vmctx *ctx);
+/* HSM-009 (ABI 1.7, ACRN assign_pcidev / assign_mmiodev): give ctx's VM
+ * device `dev` (arm64 its MMIO base, x86 its BDF), or take it back; the VM
+ * must be created and not started. */
+int vm_assign_device(struct vmctx *ctx, uint64_t dev);
+int vm_deassign_device(struct vmctx *ctx, uint64_t dev);
 /* The HC_VM_QUERY word of ctx's VM. */
 int vm_query(struct vmctx *ctx, unsigned long long *state);
 

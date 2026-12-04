@@ -124,6 +124,7 @@ static void scan_bus(u32 bus, u32 depth)
 
                 *p = (struct pci_pdev){ .bdf = bdf, .vendor = (u16)id,
                                         .device = (u16)(id >> 16),
+                                        .cls = (u16)(pci_cfg_read(bdf, 0x08, 4) >> 16),
                                         .pin = (u8)pci_cfg_read(bdf, 0x3D, 1) };
                 if (!host)
                     pci_cfg_write(bdf, 0x04, 2, cmd & ~3U);
@@ -142,63 +143,86 @@ static bool overlaps(u64 a, u64 alen, u64 b, u64 blen)
     return alen != 0U && blen != 0U && a < b + blen && b < a + alen;
 }
 
+bool pci_pt_hyp(const struct pci_pdev *p)
+{
+    return (p->cls >> 8) == 0x06U || p->cls == 0x0806U;
+}
+
+/* Can `bdf` go to VM `id`? Slot `k` of its static table names it, or
+ * X86_PT_MAX for a run-time assignment (HSM-009): then no static table at
+ * all may name it -- a configured device is not moved at run time. */
+static int pt_one(const struct vm_config *cfgs, u32 nvms, u32 id, u32 k, u16 bdf,
+                  const struct pci_pdev *devs, u32 ndev)
+{
+    const struct vm_config *c = &cfgs[id];
+    const struct pci_pdev *p = NULL;
+
+    for (u32 i = 0; i < ndev; i++)
+        if (devs[i].bdf == bdf)
+            p = &devs[i];
+    if (p == NULL)
+        return PCI_PT_ENODEV;
+    if (pci_pt_hyp(p))
+        return PCI_PT_EHYP;
+    for (u32 v = 0; v < nvms; v++)
+        for (u32 j = 0; j < X86_PT_MAX; j++)
+            if ((v != id || j != k) && bdf != 0U && cfgs[v].arch.pt[j].bdf == bdf)   /* 0: empty */
+                return PCI_PT_ETAKEN;
+    if (c->load_order != VM_LOAD_STATIC)
+        return PCI_PT_ELATE;
+    for (u32 b = 0; b < 6U; b++) {
+        u64 base = p->bar[b].base, size = p->bar[b].size;
+
+        if (p->bar[b].io || size == 0U)
+            continue;
+        /* Never placed by the firmware: mapped GPA = HPA it would be
+         * host memory from 0. */
+        if (base == 0U)
+            return PCI_PT_EUNSET;
+        /* shortcut: the NPT maps whole pages, and another device's
+         * registers may share a partial one: refused. Map it after
+         * checking the page's other occupants when a board needs such
+         * a device. */
+        if (((base | size) & 0xFFFU) != 0U)
+            return PCI_PT_EPAGE;
+        if (overlaps(base, size, c->mem_base, c->mem_size) ||
+            vlapic_overlaps(base, size) || vioapic_overlaps(base, size))
+            return PCI_PT_EOVERLAP;
+        for (u32 w = 0; w < VM_MAX_DEV_WIN; w++)
+            if (overlaps(base, size, c->dev_win[w].base, c->dev_win[w].size))
+                return PCI_PT_EOVERLAP;
+        /* The HPA side (HV-027 maps it as is): no static VM's backing
+         * RAM, no other function's registers. */
+        for (u32 v = 0; v < nvms; v++)
+            if (cfgs[v].load_order == VM_LOAD_STATIC &&
+                overlaps(base, size, cfgs[v].ram_pa, cfgs[v].mem_size))
+                return PCI_PT_EOVERLAP;
+        for (u32 i = 0; i < ndev; i++)
+            for (u32 o = 0; o < 6U; o++)
+                if (&devs[i] != p && !devs[i].bar[o].io &&
+                    overlaps(base, size, devs[i].bar[o].base, devs[i].bar[o].size))
+                    return PCI_PT_EOVERLAP;
+    }
+    return 0;
+}
+
 int pci_pt_check(const struct vm_config *cfgs, u32 nvms, u32 id,
                  const struct pci_pdev *devs, u32 ndev)
 {
-    const struct vm_config *c = &cfgs[id];
-
     for (u32 k = 0; k < X86_PT_MAX; k++) {
-        u16 bdf = c->arch.pt[k].bdf;
-        const struct pci_pdev *p = NULL;
+        int rc = cfgs[id].arch.pt[k].bdf == 0U ? 0 :
+                 pt_one(cfgs, nvms, id, k, cfgs[id].arch.pt[k].bdf, devs, ndev);
 
-        if (bdf == 0U)
-            continue;
-        if (c->load_order != VM_LOAD_STATIC)
-            return PCI_PT_ELATE;
-        for (u32 i = 0; i < ndev; i++)
-            if (devs[i].bdf == bdf)
-                p = &devs[i];
-        if (p == NULL)
-            return PCI_PT_ENODEV;
-        for (u32 v = 0; v < nvms; v++)
-            for (u32 j = 0; j < X86_PT_MAX; j++)
-                if ((v != id || j != k) && cfgs[v].arch.pt[j].bdf == bdf)
-                    return PCI_PT_ETAKEN;
-        for (u32 b = 0; b < 6U; b++) {
-            u64 base = p->bar[b].base, size = p->bar[b].size;
-
-            if (p->bar[b].io || size == 0U)
-                continue;
-            /* Never placed by the firmware: mapped GPA = HPA it would be
-             * host memory from 0. */
-            if (base == 0U)
-                return PCI_PT_EUNSET;
-            /* shortcut: the NPT maps whole pages, and another device's
-             * registers may share a partial one: refused. Map it after
-             * checking the page's other occupants when a board needs such
-             * a device. */
-            if (((base | size) & 0xFFFU) != 0U)
-                return PCI_PT_EPAGE;
-            if (overlaps(base, size, c->mem_base, c->mem_size) ||
-                vlapic_overlaps(base, size) || vioapic_overlaps(base, size))
-                return PCI_PT_EOVERLAP;
-            for (u32 w = 0; w < VM_MAX_DEV_WIN; w++)
-                if (overlaps(base, size, c->dev_win[w].base, c->dev_win[w].size))
-                    return PCI_PT_EOVERLAP;
-            /* The HPA side (HV-027 maps it as is): no static VM's backing
-             * RAM, no other function's registers. */
-            for (u32 v = 0; v < nvms; v++)
-                if (cfgs[v].load_order == VM_LOAD_STATIC &&
-                    overlaps(base, size, cfgs[v].ram_pa, cfgs[v].mem_size))
-                    return PCI_PT_EOVERLAP;
-            for (u32 i = 0; i < ndev; i++)
-                for (u32 o = 0; o < 6U; o++)
-                    if (&devs[i] != p && !devs[i].bar[o].io &&
-                        overlaps(base, size, devs[i].bar[o].base, devs[i].bar[o].size))
-                        return PCI_PT_EOVERLAP;
-        }
+        if (rc != 0)
+            return rc;
     }
     return 0;
+}
+
+int pci_pt_dyn_check(const struct vm_config *cfgs, u32 nvms, u32 id,
+                     const struct pci_pdev *devs, u32 ndev, u16 bdf)
+{
+    return pt_one(cfgs, nvms, id, X86_PT_MAX, bdf, devs, ndev);
 }
 
 void pci_scan(void)
