@@ -34,6 +34,10 @@
  *        unmask); level RTE5 0x63 raised while masked arrives on unmask,
  *        again after the first EOI (still high), and not after the second
  *        handler lowers the line before its EOI; remote IRR is then clear
+ *   0x400 CR8 (HV-042/Intel: TPR shadow, or CR8 exits without it): CR8 5
+ *        holds a SELF_IPI 0x45 with IF = 1, reads back 5 and as TPR 0x50;
+ *        CR8 0 lets it in -- at once on VMX (the TPR-below-threshold or
+ *        CR8 exit), at the next exit on SVM (V_TPR, svm.c's ponytail)
  * then HC_GUEST_DONE(fail << 8).
  */
 #define BASE    0x1000000
@@ -411,6 +415,40 @@ main:
     IOR  0x1A
     movl %eax, tmp
     CHECK tmp, 0x8063, 0x200                /* remote IRR clear */
+
+    /* 0x400 (x2APIC mode since 0x100) */
+    movl nlog, %r13d
+    movl $5, %eax
+    movq %rax, %cr8
+    movl $0x45, %eax
+    movl $0x83F, %ecx                       /* SELF_IPI */
+    xorl %edx, %edx
+    wrmsr
+    nop
+    cmpl nlog, %r13d
+    je   1f
+    orl  $0x400, %r12d
+1:  movq %cr8, %rax
+    movl %eax, tmp
+    CHECK tmp, 5, 0x400
+    movl $0x808, %ecx
+    rdmsr
+    movl %eax, tmp
+    CHECK tmp, 0x50, 0x400
+    xorl %eax, %eax
+    movq %rax, %cr8
+#ifndef vmmcall                             /* VMX builds define it (VMCALL) */
+    movl $0x808, %ecx                       /* SVM: an exit to see V_TPR */
+    rdmsr
+#endif
+    nop
+    incl %r13d
+    cmpl nlog, %r13d
+    je   1f
+    orl  $0x400, %r12d
+1:  movl vlog - 4(, %r13, 4), %eax
+    movl %eax, tmp
+    CHECK tmp, 0x45, 0x400
 
     movl %r12d, %edi
     shll $8, %edi

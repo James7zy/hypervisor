@@ -176,6 +176,14 @@ int vlapic_pending(const struct x86_vlapic *l)
     return v;
 }
 
+u32 vlapic_tpr_threshold(const struct x86_vlapic *l)
+{
+    int v = highest(l->irr, true);
+    u32 irr = v < 0 ? 0U : (u32)v >> 4, tpr = (l->tpr >> 4) & 0xFU;
+
+    return irr > tpr ? 0U : irr;
+}
+
 void vlapic_ack(struct x86_vlapic *l, u32 vec)
 {
     __atomic_fetch_and(&l->irr[vec >> 5], ~(1U << (vec & 31)), __ATOMIC_ACQ_REL);
