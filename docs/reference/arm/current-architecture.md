@@ -6,6 +6,15 @@
 >
 > 下面按时间倒序的“修订”块记录各票的增量；§1–§9 的正文已在 XL-013（2026-12-03）对齐到当前代码。
 >
+> **HSM-010 修订（2026-12-03）**：HSM 有了 ACRN 式的 ioeventfd 与 irqfd（新文件 `guest/hsm/hsm_eventfd.c`，纯规则在
+> `hsm_ioeventfd.h`；ioctl 24 / 25，ABI 1.6，hypervisor 只升版本号）。ioeventfd：io_req 线程把匹配（地址、≤ 长度、可选数据）的 guest MMIO 写
+> 就地完成——signal eventfd、`kernel_handled = 1`、COMPLETE、照常 DONE——不交给 DM。irqfd：eventfd 的唤醒回调每次 signal 用
+> `HC_VM_IRQLINE(PULSE)` 打一次该 VM 的线（通用 virq 路径，不写死 SPI）。每 VM 每种 8 个静态槽，归登记它的 file；deassign、file 关闭、
+> VM 的 DESTROY（不是 RESET）释放，释放时 dmesg 打计数。两张表一把 `fd_lock`：线程在锁内 signal，释放在锁内 put；irqfd 先摘等待队列再 put。
+> DM 的 virtio-mmio 传输按 `virtio_where.eventfds` 给设备登记每队列一个 QueueNotify ioeventfd（DATAMATCH 队列号，进 `dm_run` 的 fd 源）
+> 和一个线的 irqfd；目前只有 virtio-rnd 开（virtio-pci 忽略，AMD 后续）。见
+> [spec](../../superpowers/specs/2026-12-03-hsm010-ioeventfd-irqfd-design.md)。
+>
 > **DM-016 修订（2026-12-03）**：DM 有了 VM 间共享内存设备 ivshmem-plain（`hw/ivshmem.c`，`--ivshmem NAME[,SIZE]`，与 `--kernel` 一起）：
 > `1af4:1110`、class `0500`，BAR0 是 256 字节寄存器（IntrMask/IntrStatus/IVPosition 读 0），BAR2 是 64 位的共享内存，后备是 Service VM 的
 > POSIX 共享内存对象 `/dev/shm/NAME`（2 的幂，4 KiB–512 MiB，默认 1 MiB；已存在就打开并核对大小）。两个 arch 共用，放在 bus 0 第一个空槽；
