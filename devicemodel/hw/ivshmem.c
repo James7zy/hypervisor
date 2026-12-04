@@ -3,10 +3,15 @@
  * DM-016: ivshmem-plain (QEMU docs/specs/ivshmem-spec.rst), the dm-land
  * half of ACRN's devicemodel/hw/pci/ivshmem.c: 1af4:1110, class 0500,
  * BAR0 the 256-byte register block, BAR2 (64-bit) the shared memory -- a
- * POSIX shared memory object any Service VM process can map too. No
- * doorbell, interrupts or MSI-X (no BAR1): IntrMask, IntrStatus and
- * IVPosition read 0 as in ACRN, the rest of BAR0 all ones, writes to it
- * are dropped.
+ * POSIX shared memory object any Service VM process can map too.
+ * IntrMask, IntrStatus and IVPosition read 0 as in ACRN, the rest of BAR0
+ * all ones, writes to it are dropped -- but for HV-021's doorbell: where
+ * the arch delivers MSIs (pci_msix_supported, arm64's vITS) the device is
+ * ivshmem-doorbell with one MSI-X vector in BAR1, and a Doorbell write
+ * (BAR0 0x0C: peer << 16 | vector) naming this peer, IVPosition 0, sends
+ * that vector -- a loopback, the only peer there is.
+ * ponytail: one peer; ringing another VM needs the peers' doorbells
+ * (ACRN's ivshmem-server or its hv-land doorbell) -- the next ivshmem user.
  *
  * H-284: BAR2 is not trapped -- our mapping of the object is mapped into
  * the guest (HSM SET_MEMSEG) where the guest decodes BAR2, inside the PCI
@@ -29,11 +34,13 @@
 #define IVSHMEM_CLASS      0x05     /* memory controller; subclass 0, RAM */
 #define IVSHMEM_REV        0x01
 #define IVSHMEM_REG_BAR    0
+#define IVSHMEM_MSIX_BAR   1
 #define IVSHMEM_MEM_BAR    2
 #define IVSHMEM_REG_SIZE   0x100
 #define IVSHMEM_IRQ_MASK   0x00
 #define IVSHMEM_IRQ_STATUS 0x04
 #define IVSHMEM_IV_POS     0x08
+#define IVSHMEM_DOORBELL   0x0C
 
 struct ivshmem {
     void *mem;
@@ -88,6 +95,8 @@ static uint64_t ivshmem_barread(struct vmctx *ctx, int vcpu, struct pci_vdev *d,
     if (baridx == IVSHMEM_REG_BAR)
         return off == IVSHMEM_IRQ_MASK || off == IVSHMEM_IRQ_STATUS || off == IVSHMEM_IV_POS ?
                0 : ~0ULL;
+    if (baridx == IVSHMEM_MSIX_BAR)
+        return pci_emul_msix_tread(d, off, size);
     if (baridx == IVSHMEM_MEM_BAR)
         trapped(d, d->arg, off);
     return ~0ULL;
@@ -96,8 +105,12 @@ static uint64_t ivshmem_barread(struct vmctx *ctx, int vcpu, struct pci_vdev *d,
 static void ivshmem_barwrite(struct vmctx *ctx, int vcpu, struct pci_vdev *d, int baridx,
                              uint64_t off, int size, uint64_t value)
 {
-    (void)ctx; (void)vcpu; (void)size; (void)value;
-    if (baridx == IVSHMEM_MEM_BAR)
+    (void)ctx; (void)vcpu;
+    if (baridx == IVSHMEM_REG_BAR && off == IVSHMEM_DOORBELL && size == 4 && (value >> 16) == 0)
+        pci_generate_msix(d, (int)(value & 0xFFFF));
+    else if (baridx == IVSHMEM_MSIX_BAR)
+        pci_emul_msix_twrite(d, off, size, value);
+    else if (baridx == IVSHMEM_MEM_BAR)
         trapped(d, d->arg, off);
 }
 
@@ -204,6 +217,7 @@ static int ivshmem_init(struct vmctx *ctx, struct pci_vdev *d, char *opts)
     pci_set_cfgdata8(d, PCIR_CLASS, IVSHMEM_CLASS);
     /* The BARs first: one that does not fit leaves no object behind. */
     if ((rc = pci_emul_alloc_bar(d, IVSHMEM_REG_BAR, PCIBAR_MEM32, IVSHMEM_REG_SIZE)) != 0 ||
+        (pci_msix_supported() && (rc = pci_emul_add_msixcap(d, 1, IVSHMEM_MSIX_BAR)) != 0) ||
         (rc = pci_emul_alloc_bar(d, IVSHMEM_MEM_BAR, PCIBAR_MEM64, size)) != 0 ||
         (rc = shm_attach(s, path, size)) != 0) {
         free(s);

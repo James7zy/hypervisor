@@ -164,6 +164,19 @@ int vm_arch_gpa2hpa(struct vm *m, u64 gpa, u64 *pa)
     return 0;
 }
 
+/* HV-021: INJECT_MSI's arch half, recording what it got. */
+static u64 msi_args[3];
+static int msi_rc;
+
+int vm_arch_inject_msi(struct vm *m, u64 addr, u64 data, u64 devid)
+{
+    (void)m;
+    msi_args[0] = addr;
+    msi_args[1] = data;
+    msi_args[2] = devid;
+    return msi_rc;
+}
+
 /* HV-039: hypercall.c logs a failed MEM_REGION rollback. */
 int printk(const char *fmt, ...)
 {
@@ -297,7 +310,7 @@ static void test_version(void)
 
     /* Any VM, no arguments used. */
     TEST_ASSERT(hypercall_dispatch(&vm[1], HC_VERSION, (const u64[]){0, 0, 0, 0, 0}, &ret) == HC_OK);
-    TEST_ASSERT(ret == 0x00010009ULL);   /* major<<16 | minor = 1.9 (MMIO window) */
+    TEST_ASSERT(ret == 0x0001000AULL);   /* major<<16 | minor = 1.10 (INJECT_MSI) */
 }
 
 static void test_io_req_page(void)
@@ -964,7 +977,30 @@ static void test_irqline(void)
     enum vcpu_state save1 = vm[1].vcpu[1].state;
 
     TEST_ASSERT(hypercall_dispatch(&vm[0], 0x0400U, pulse, &ret) == HC_ENOSYS);
-    TEST_ASSERT(hypercall_dispatch(&vm[0], HC_VM_INJECT_MSI, zero, &ret) == HC_ENOSYS);
+    /* HV-021 (ABI 1.10): INJECT_MSI, Service VM only, never to itself;
+     * the arch's answers map one to one. */
+    TEST_ASSERT(hypercall_dispatch(&vm[0], HC_VM_INJECT_MSI, zero, &ret) == HC_EINVAL);
+    {
+        const u64 msi[] = { 1, 0x08090040ULL, 7, 0x08, 0 };
+        const u64 msi_nodev[] = { (u64)NR_VMS, 0x08090040ULL, 7, 0x08, 0 };
+
+        TEST_ASSERT(hypercall_dispatch(&vm[1], HC_VM_INJECT_MSI, msi, &ret) == HC_EPERM);
+        TEST_ASSERT(hypercall_dispatch(&vm[0], HC_VM_INJECT_MSI, msi_nodev, &ret) == HC_ENODEV);
+        msi_rc = 0;
+        TEST_ASSERT(hypercall_dispatch(&vm[0], HC_VM_INJECT_MSI, msi, &ret) == HC_OK &&
+                    msi_args[0] == 0x08090040ULL && msi_args[1] == 7 && msi_args[2] == 8);
+        msi_rc = VM_MSI_ENODEV;
+        TEST_ASSERT(hypercall_dispatch(&vm[0], HC_VM_INJECT_MSI, msi, &ret) == HC_ENODEV);
+        msi_rc = VM_MSI_EINVAL;
+        TEST_ASSERT(hypercall_dispatch(&vm[0], HC_VM_INJECT_MSI, msi, &ret) == HC_EINVAL);
+        msi_rc = VM_MSI_ENOSYS;
+        TEST_ASSERT(hypercall_dispatch(&vm[0], HC_VM_INJECT_MSI, msi, &ret) == HC_ENOSYS);
+        vm[1].vcpu[0].state = VCPU_OFF;
+        vm[1].vcpu[1].state = VCPU_OFF;
+        TEST_ASSERT(hypercall_dispatch(&vm[0], HC_VM_INJECT_MSI, msi, &ret) == HC_ENODEV);
+        vm[1].vcpu[0].state = save0;
+        vm[1].vcpu[1].state = save1;
+    }
 
     injected_intid = 0;
     TEST_ASSERT(hypercall_dispatch(&vm[0], HC_VM_IRQLINE, pulse, &ret) == HC_OK);

@@ -21,6 +21,7 @@
 #include "vgic_debug.h"
 #include <vgic.h>        /* vgic_flush, vgic_spi_any (HV-018a, HV-042) */
 #include "vgic_sgi.h"
+#include "vgic_its.h"
 
 /* GICD/GICR shadows and their lock live in struct vm_arch (<arch/vm.h>). */
 
@@ -29,9 +30,13 @@
  *   CPUNumber[7:5]     = 0    -> 1 cpu (ncpu-1)
  *   IDbits[23:19]      = 9    -> 10-bit INTID space
  *   A3V[24] = 1, No1N[25] = 1
+ * HV-021: a VM with a vITS has LPIs (LPIS[17]) and 14 ID bits, so INTIDs
+ * up to 16383 (VGIC_LPI_BASE + VGIC_LPI_NR).
  */
-static u32 vgicd_typer(void)
+static u32 vgicd_typer(const struct vm *m)
 {
+    if (vits_present(m))
+        return 31U | (13U << 19) | (1U << 17) | (1U << 24) | (1U << 25);
     return 31U | (0U << 5) | (9U << 19) | (1U << 24) | (1U << 25);
 }
 
@@ -41,7 +46,7 @@ static u32 reg_index(u64 off, u32 base)
     return (u32)((off - base) / 4U);
 }
 
-static u32 vgicd_read(struct vgicv3_dist *d, u64 off, u8 size)
+static u32 vgicd_read(const struct vm *m, struct vgicv3_dist *d, u64 off, u8 size)
 {
     /* IROUTER is 64-bit; Linux may also read it as two 32-bit halves. */
     if (off >= VGICD_IROUTER_BASE && off <= VGICD_IROUTER_END) {
@@ -55,7 +60,7 @@ static u32 vgicd_read(struct vgicv3_dist *d, u64 off, u8 size)
 
     switch (off) {
     case VGICD_CTLR:  return d->ctlr | VGICD_CTLR_ARE_NS; /* ARE_NS RA1 */
-    case VGICD_TYPER: return vgicd_typer();
+    case VGICD_TYPER: return vgicd_typer(m);
     case VGICD_IIDR:  return 0x0000043BU;                       /* ARM */
     case VGICD_PIDR2: return VGIC_PIDR2_GICV3;
     default: break;
@@ -91,6 +96,7 @@ struct vgic_post {
     struct vcpu *drain;      /* re-drain this vCPU's pending SGIs */
     bool spi_enabled;        /* refill every vCPU holding a pending SPI */
     u32  reroute;            /* HV-042/ARM: this SPI's IROUTER changed (0: none) */
+    bool lpis_enabled;       /* HV-021: a GICR_CTLR set EnableLPIs */
 };
 
 static void vgic_post_flush(struct vcpu *v)
@@ -102,6 +108,18 @@ static void vgic_post_flush(struct vcpu *v)
     else if (pcpu != current_vcpu_id())
         gic_kick_pcpu(pcpu);
     /* Same pCPU but not current: its next resume flushes it. */
+}
+
+void vgic_vm_refill(struct vm *m)
+{
+    for (u32 i = 0; i < VCPUS_PER_VM; i++) {
+        struct vcpu *v = &m->vcpu[i];
+
+        /* No kick to an OFF vCPU's pCPU (see vgic_inject_spi). */
+        if (vgic_spi_any(v) &&
+            __atomic_load_n(&v->state, __ATOMIC_ACQUIRE) != VCPU_OFF)
+            vgic_post_flush(v);
+    }
 }
 
 static void vgic_post_run(struct vgic_post *p)
@@ -132,14 +150,9 @@ static void vgic_post_run(struct vgic_post *p)
         }
     }
     if (p->spi_enabled)
-        for (u32 i = 0; i < VCPUS_PER_VM; i++) {
-            struct vcpu *v = &p->m->vcpu[i];
-
-            /* No kick to an OFF vCPU's pCPU (see vgic_inject_spi). */
-            if (vgic_spi_any(v) &&
-                __atomic_load_n(&v->state, __ATOMIC_ACQUIRE) != VCPU_OFF)
-                vgic_post_flush(v);
-        }
+        vgic_vm_refill(p->m);
+    if (p->lpis_enabled)
+        vits_lpis_enabled(p->m);
 }
 
 /* HV-042/ARM: the vCPU SPI `intid` (32..1019) is routed to. VMPIDR_EL2.Aff0
@@ -282,7 +295,7 @@ static int vgicd_mmio_handler(struct mmio_access *acc, void *ctx)
     if (acc->is_write)
         vgicd_write(d, acc->offset, (u32)acc->data, acc->size, m, &post);
     else
-        acc->data = vgicd_read(d, acc->offset, acc->size);
+        acc->data = vgicd_read(m, d, acc->offset, acc->size);
 out:
     spin_unlock(&m->arch.vgic_lock);
     vgic_post_run(&post);
@@ -297,10 +310,26 @@ void vgic_vm_init(struct vm *m)
     struct vm_arch *a = &m->arch;
 
     a->vgicd = (struct vgicv3_dist){ 0 };
+    vits_vm_init(m);
     for (u32 i = 0; i < (u32)VCPUS_PER_VM; i++)
         a->vgicr[i] = (struct vgicv3_redist){
             .waker = VGICR_WAKER_PROCESSOR_SLEEP | VGICR_WAKER_CHILDREN_ASLEEP,
         };
+}
+
+void vgic_vm_lpi_reset(struct vm *m)
+{
+    if (!vits_present(m))
+        return;
+    spin_lock(&m->arch.vgic_lock);
+    for (u32 i = 0; i < (u32)VCPUS_PER_VM; i++) {
+        m->arch.vgicr[i].ctlr &= ~1U;
+        m->arch.vgicr[i].pendbaser = 0;
+    }
+    spin_unlock(&m->arch.vgic_lock);
+    spin_lock(&m->arch.its.lock);       /* against the DM's MSIs */
+    vits_vm_init(m);
+    spin_unlock(&m->arch.its.lock);
 }
 
 /* GICR_TYPER for redistributor `cpu` (M3.5: one per vCPU, Aff0 = cpu):
@@ -308,16 +337,24 @@ void vgic_vm_init(struct vm *m)
  *   Processor_Number [23:8]  = cpu
  *   Last (bit 4)             = 1 only on the final redistributor in the range
  */
-static u64 vgicr_typer(u32 cpu)
+static u64 vgicr_typer(const struct vm *m, u32 cpu)
 {
-    u64 t = ((u64)cpu << 32) | ((u64)cpu << 8);
+    /* HV-021: PLPIS (bit 0) with a vITS; CommonLPIAff = 0, one PROPBASER. */
+    u64 t = ((u64)cpu << 32) | ((u64)cpu << 8) | (vits_present(m) ? 1ULL : 0ULL);
     if (cpu == (u32)(VCPUS_PER_VM - 1))
         t |= (1ULL << 4);   /* Last */
     return t;
 }
 
-static u64 vgicr_read_rd(struct vgicv3_redist *r, u32 cpu, u64 off, u8 size)
+static u64 vgicr_read_rd(struct vm *m, struct vgicv3_redist *r, u32 cpu, u64 off,
+                         u8 size)
 {
+    /* HV-021: the 64-bit LPI table registers, whole or by halves. */
+    if (vits_present(m) && off >= VGICR_PROPBASER && off < VGICR_PENDBASER + 8U) {
+        u64 v = off < VGICR_PENDBASER ? vits_propbaser(m) : r->pendbaser;
+
+        return size == 8U ? v : (u32)(v >> ((off & 4U) * 8U));
+    }
     switch (off) {
     case VGICR_CTLR:    return r->ctlr;
     case VGICR_IIDR:    return 0x0000043BU;
@@ -325,9 +362,9 @@ static u64 vgicr_read_rd(struct vgicv3_redist *r, u32 cpu, u64 off, u8 size)
      * read MUST return the full value (Linux's gic_populate_rdist matches the
      * cpu's MPIDR affinity against the high word; truncating to 32 bits drops
      * it and a secondary with Aff0 != 0 fails to find its redistributor). */
-    case VGICR_TYPER:   return (size == 8U) ? vgicr_typer(cpu)
-                                            : (vgicr_typer(cpu) & 0xFFFFFFFFULL);
-    case VGICR_TYPER + 4: return (vgicr_typer(cpu) >> 32);  /* high half (32-bit) */
+    case VGICR_TYPER:   return (size == 8U) ? vgicr_typer(m, cpu)
+                                            : (vgicr_typer(m, cpu) & 0xFFFFFFFFULL);
+    case VGICR_TYPER + 4: return (vgicr_typer(m, cpu) >> 32);  /* high half (32-bit) */
     case VGICR_STATUSR: return 0U;
     case VGICR_WAKER:   return r->waker;
     case VGICR_PIDR2:   return VGIC_PIDR2_GICV3;
@@ -335,11 +372,26 @@ static u64 vgicr_read_rd(struct vgicv3_redist *r, u32 cpu, u64 off, u8 size)
     }
 }
 
-static void vgicr_write_rd(struct vgicv3_redist *r, u64 off, u32 val)
+static void vgicr_write_rd(struct vm *m, struct vgicv3_redist *r, u64 off, u64 val,
+                           u8 size, struct vgic_post *post)
 {
+    if (vits_present(m) && off >= VGICR_PROPBASER && off < VGICR_PENDBASER + 8U) {
+        u64 old = off < VGICR_PENDBASER ? vits_propbaser(m) : r->pendbaser;
+        u64 sh = (off & 4U) * 8U;
+        u64 v = size == 8U ? val : (old & ~(0xFFFFFFFFULL << sh)) | ((val & 0xFFFFFFFFULL) << sh);
+
+        if (off < VGICR_PENDBASER)
+            vits_set_propbaser(m, v);
+        else
+            r->pendbaser = v & ~(1ULL << 62);    /* PTZ is write-only */
+        return;
+    }
     switch (off) {
     case VGICR_CTLR:
-        r->ctlr = val;
+        /* HV-021: EnableLPIs 0 -> 1 reads the configuration table. */
+        if (vits_present(m) && (val & 1U) != 0U && (r->ctlr & 1U) == 0U)
+            post->lpis_enabled = true;
+        r->ctlr = (u32)(vits_present(m) ? val & 1U : val);
         break;
     case VGICR_WAKER:
         /* Handshake: guest clears ProcessorSleep, then polls ChildrenAsleep
@@ -437,7 +489,7 @@ static int vgicr_mmio_handler(struct mmio_access *acc, void *ctx)
     bool sgi = (foff >= VGICR_SGI_OFFSET);
     u64  off = sgi ? (foff - VGICR_SGI_OFFSET) : foff;
 
-    struct vgic_post post = { 0 };
+    struct vgic_post post = { .m = m };
 
     spin_lock(&m->arch.vgic_lock);
     if (acc->is_write) {
@@ -445,10 +497,10 @@ static int vgicr_mmio_handler(struct mmio_access *acc, void *ctx)
             vgicr_write_sgi(m->config->vcpu_pcpu[cpu], r, off,
                             (u32)acc->data, m, cpu, &post);
         else
-            vgicr_write_rd(r, off, (u32)acc->data);
+            vgicr_write_rd(m, r, off, acc->data, acc->size, &post);
     } else {
         acc->data = sgi ? vgicr_read_sgi(r, off)
-                        : vgicr_read_rd(r, cpu, off, acc->size);
+                        : vgicr_read_rd(m, r, cpu, off, acc->size);
     }
     spin_unlock(&m->arch.vgic_lock);
     vgic_post_run(&post);
@@ -466,6 +518,7 @@ void vgicv3_mmio_init(void)
         rr |= mmio_bus_register(&vm[i], BOARD_GIC_RDIST_BASE, VGICR_SIZE,
                                 vgicr_mmio_handler, NULL);
     }
+    vits_mmio_init();
     if (rd != 0 || rr != 0)
         printk("[hv] vGICv3: bus full, registration failed (d=%d r=%d)\n",
                rd, rr);

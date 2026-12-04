@@ -27,6 +27,7 @@ arch-objs := \
     arch/arm64/vgic/vgic_sgi.o \
     arch/arm64/vgic/vgic_lr_place.o \
     arch/arm64/vgic/vgic_v3_mmio.o \
+    arch/arm64/vgic/vgic_its.o \
     arch/arm64/irq/gic_v3.o \
     arch/arm64/irq/irq_handler.o \
     arch/arm64/irq/irq_handler_asm.o \

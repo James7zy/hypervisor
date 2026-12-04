@@ -177,5 +177,16 @@
          */
         reg = <0x00000000 0x08000000 0x00000000 0x00010000>,
               <0x00000000 0x080a0000 0x00000000 0x00040000>;  /* GICR: 2 RDs (M3.5) */
+#if HV_VM == 2
+        /* HV-021: the hypervisor's vITS, for the PCI bus the DM gives VM2
+         * (its tree is the DM's; this is the reference it is compared to). */
+        its@8080000 {
+            compatible = "arm,gic-v3-its";
+            msi-controller;
+            #msi-cells = <1>;
+            reg = <0x00000000 0x08080000 0x00000000 0x00020000>;
+            phandle = <3>;
+        };
+#endif
     };
 };

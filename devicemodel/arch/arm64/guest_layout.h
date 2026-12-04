@@ -14,6 +14,11 @@
 #define GUEST_GICD_SIZE      0x00010000ULL
 #define GUEST_GICR_BASE      0x080A0000ULL
 #define GUEST_GICR_STRIDE    0x00020000ULL   /* RD + SGI frame per vCPU */
+/* HV-021: the hypervisor's vITS (board.h BOARD_GIC_ITS_BASE), QEMU virt's
+ * ITS address; MSIs of the PCI bus go through it (msi-map: DeviceID =
+ * the requester ID). */
+#define GUEST_ITS_BASE       0x08080000ULL
+#define GUEST_ITS_SIZE       0x00020000ULL
 #define GUEST_UART_BASE      0x09000000ULL   /* hypervisor vuart (PL011) */
 #define GUEST_UART_SPI       1U
 /* DM-015/ARM: the DM's PL031, where QEMU virt puts its own; no interrupt
@@ -40,7 +45,8 @@ _Static_assert(GUEST_RTC_BASE >= GUEST_UART_BASE + 0x1000ULL &&
 
 /* DM-012/ARM: the DM's PCI bus 0 where QEMU virt (highmem-ecam off) puts
  * its own: the 32-bit MMIO window for BARs, then ECAM for bus 0 only (32
- * slots x 8 functions x 4 KB). No I/O window, no MSI (no vITS). INTx pin p
+ * slots x 8 functions x 4 KB). No I/O window; MSI through the vITS
+ * (HV-021). INTx pin p
  * (0 = INTA) of slot s is SPI GUEST_PCI_SPI + (s + p) % GUEST_PCI_SPIS,
  * QEMU's swizzle, as the device tree's interrupt-map says. */
 #define GUEST_PCI_MMIO       0x10000000ULL

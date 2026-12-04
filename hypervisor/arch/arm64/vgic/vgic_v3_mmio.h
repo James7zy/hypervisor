@@ -48,6 +48,8 @@ struct vm;
 #define VGICR_TYPER     0x0008U   /* 64-bit; 0x000C is its high half */
 #define VGICR_STATUSR   0x0010U
 #define VGICR_WAKER     0x0014U
+#define VGICR_PROPBASER 0x0070U   /* HV-021, 64-bit */
+#define VGICR_PENDBASER 0x0078U   /* HV-021, 64-bit */
 #define VGICR_PIDR2     0xFFE8U
 
 /* GICR_WAKER bits. Reset = ProcessorSleep | ChildrenAsleep = 0x6. */
@@ -80,6 +82,13 @@ void vgic_vm_init(struct vm *m);
  * of the shadow enable/group bits: advisory (a stale read costs at most one
  * extra delivery; pending state is kept, so nothing is lost). */
 bool vgicv3_irq_enabled(u32 vmid, u32 vcpu, u32 intid);
+/* Get every vCPU of `m` holding a pending SPI or LPI to place it (after
+ * an enable). No lock held. */
+void vgic_vm_refill(struct vm *m);
+/* HV-021: a reset VM's LPI side -- the vITS and every redistributor's
+ * EnableLPIs and PENDBASER -- back to its reset state; the rest of the
+ * distributor keeps what it had (as before). All vCPUs off. */
+void vgic_vm_lpi_reset(struct vm *m);
 /* HV-042/ARM: index of the vCPU SPI `intid` (32..1019) is routed to, from
  * the guest's GICD_IROUTER. */
 u32 vgicd_spi_target(struct vm *m, u32 intid);

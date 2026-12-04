@@ -14,6 +14,11 @@
 int tests_run;
 int tests_failed;
 
+int vm_inject_msi(struct vmctx *ctx, uint64_t addr, uint32_t data, uint32_t devid)
+{
+    (void)ctx; (void)addr; (void)data; (void)devid;
+    return -ENOSYS;
+}
 int vm_set_gsi_irq(struct vmctx *ctx, uint32_t gsi, uint32_t op)
 {
     (void)ctx; (void)gsi; (void)op;

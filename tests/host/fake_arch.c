@@ -162,6 +162,12 @@ int vm_arch_gpa2hpa(struct vm *m, u64 gpa, u64 *pa)
     return VM_MEM_EINVAL;
 }
 
+int vm_arch_inject_msi(struct vm *m, u64 addr, u64 data, u64 devid)
+{
+    (void)m; (void)addr; (void)data; (void)devid;
+    return VM_MSI_ENOSYS;
+}
+
 struct vcpu *vm_arch_virq_route(struct vm *m, u32 virq)
 {
     (void)m; (void)virq;

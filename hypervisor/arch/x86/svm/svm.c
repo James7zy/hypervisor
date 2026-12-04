@@ -289,6 +289,13 @@ int vm_arch_gpa2hpa(struct vm *m, u64 gpa, u64 *pa)
     return rc == 0 ? 0 : VM_MEM_EINVAL;
 }
 
+/* HV-021 is arm64's; a DM-launched x86 VM has no MSI delivery yet. */
+int vm_arch_inject_msi(struct vm *m, u64 addr, u64 data, u64 devid)
+{
+    (void)m; (void)addr; (void)data; (void)devid;
+    return VM_MSI_ENOSYS;
+}
+
 static void seg(u8 *vb, u32 off, u16 sel, u16 attr, u32 limit, u64 base)
 {
     V16(vb, off) = sel;
