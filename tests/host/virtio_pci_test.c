@@ -4,7 +4,9 @@
  * notify structures driven through the MMIO table as forwarded guest
  * accesses arrive. Guest memory, the line and INTx routing are faked. */
 #include <errno.h>
+#include <fcntl.h>
 #include <stdio.h>
+#include <unistd.h>
 #include <linux/virtio_ids.h>
 #include <linux/virtio_pci.h>
 #include "host_test.h"
@@ -72,6 +74,15 @@ void dm_enable_fd(int fd, int on)
         kick_on = on;
 }
 
+/* The count an eventfd holds (0: none), read empty without blocking. */
+static uint64_t take(int fd)
+{
+    uint64_t n = 0;
+
+    (void)fcntl(fd, F_SETFL, O_NONBLOCK);
+    return read(fd, &n, sizeof(n)) == (ssize_t)sizeof(n) ? n : 0;
+}
+
 static int qnotifies, resets, cfgreads, cfg_off, cfg_size;
 
 static struct { struct virtio_base base; struct virtio_vq_info vq[2]; } dev;
@@ -95,13 +106,19 @@ static struct virtio_ops ops = { .name = "vptest", .nvq = 2, .cfgsize = 8, .rese
 
 #define SLOT 1
 static uint64_t bar;
+static int cslot = SLOT;        /* the device cfg() and the BAR helpers reach */
 
 static uint32_t cfg(int coff, int bytes)
 {
     uint32_t v = 0;
 
-    emulate_pci_cfgrw(NULL, 0, 1, 0, SLOT, 0, coff, bytes, &v);
+    emulate_pci_cfgrw(NULL, 0, 1, 0, cslot, 0, coff, bytes, &v);
     return v;
+}
+
+static void cfg_wr(int coff, int bytes, uint32_t v)
+{
+    emulate_pci_cfgrw(NULL, 0, 0, 0, cslot, 0, coff, bytes, &v);
 }
 
 static uint64_t rd(uint64_t off, int size)
@@ -262,6 +279,118 @@ static void notify_isr_device(void)
     TEST_ASSERT(resets == 2 && rd(C(Q_SELECT), 2) == 0);
 }
 
+/* An ioeventfd call as the transport made it: queue 0's doorbell, 2 bytes
+ * of value 0, at `addr`, assigned or dropped. */
+static int doorbell(int i, uint64_t addr, int assign)
+{
+    return i < niofd && iofd[i].vmid == 2 && iofd[i].fd == kick_fd && iofd[i].len == 2 &&
+           iofd[i].data == 0 && iofd[i].addr == addr &&
+           iofd[i].flags == (HV_HSM_IOEVENTFD_FLAG_DATAMATCH |
+                             (assign ? 0U : HV_HSM_IOEVENTFD_FLAG_DEASSIGN));
+}
+
+/* HSM-010/AMD: a device on eventfds -- its doorbell completes in the HSM
+ * (an ioeventfd that follows the BAR) and its INTx goes HIGH through a
+ * LEVEL irqfd; the ISR read still lowers it through SET_IRQLINE. */
+static void eventfds(void)
+{
+    static struct vmctx ectx = { .fd = -1, .vmid = 2, .abi_minor = 5 };
+    static struct { struct virtio_base base; struct virtio_vq_info vq[1]; } edev[2];
+    static struct virtio_ops eops = { .name = "vpefd", .nvq = 1, .qnotify = b_qnotify };
+    struct virtio_where ew = { .slot = 2, .eventfds = 1 };
+    const uint64_t one = 1, v1 = 1ULL << VIRTIO_F_VERSION_1;
+    unsigned long long io, kicks, irqs;
+    int q0, n0;
+
+    for (int i = 0; i < 2; i++) {
+        virtio_linkup(&edev[i].base, &eops, NULL, &ectx, edev[i].vq);
+        edev[i].base.device_caps = v1;
+        edev[i].vq[0].qsize = 8;
+    }
+    /* Below ABI 1.6: refused, nothing registered (the slot stays taken). */
+    TEST_ASSERT(virtio_attach(&edev[0].base, VIRTIO_ID_RNG, &ew) == -ENOSYS);
+    TEST_ASSERT(niofd == 0 && irqfds_made == 0 && kick_fd < 0);
+    ectx.abi_minor = 6;
+    ew.slot = 3;
+    TEST_ASSERT(virtio_attach(&edev[1].base, VIRTIO_ID_RNG, &ew) == 0);
+    cslot = 3;
+    bar = (cfg(PCIR_BAR(4), 4) & ~0xFULL) | (uint64_t)cfg(PCIR_BAR(5), 4) << 32;
+    /* The line's irqfd, LEVEL; queue 0's doorbell where the BAR is; the
+     * DM loop watches the kick. */
+    TEST_ASSERT(irqfds_made == 1 && last_irqfd.vmid == 2 && last_irqfd.virq == 19 &&
+                last_irqfd.flags == HV_HSM_IRQFD_FLAG_LEVEL && last_irqfd.fd >= 0);
+    TEST_ASSERT(niofd == 1 && doorbell(0, bar + VIRTIO_PCI_CAP_NOTIFY, 1));
+    TEST_ASSERT(kick_fd >= 0 && kick_cb != NULL && kick_arg == &edev[1].vq[0] && kick_on == 1);
+
+    /* Before DRIVER_OK a kick is taken and dropped. */
+    TEST_ASSERT(write(kick_fd, &one, sizeof(one)) == (ssize_t)sizeof(one));
+    q0 = qnotifies;
+    kick_cb(kick_arg);
+    TEST_ASSERT(qnotifies == q0 && take(kick_fd) == 0);
+    kick_cb(kick_arg);                              /* nothing pending */
+    TEST_ASSERT(qnotifies == q0);
+    wr(C(STATUS), 1, VIRTIO_CONFIG_S_ACKNOWLEDGE | VIRTIO_CONFIG_S_DRIVER);
+    wr(C(GF), 4, 0);
+    wr(C(GFSELECT), 4, 1);
+    wr(C(GF), 4, 1);
+    wr(C(STATUS), 1, VIRTIO_CONFIG_S_ACKNOWLEDGE | VIRTIO_CONFIG_S_DRIVER |
+                     VIRTIO_CONFIG_S_FEATURES_OK);
+    wr(C(Q_DESCLO), 4, 0x1000);
+    wr(C(Q_AVAILLO), 4, 0x2000);
+    wr(C(Q_USEDLO), 4, 0x3000);
+    wr(C(Q_ENABLE), 2, 1);
+    wr(C(STATUS), 1, rd(C(STATUS), 1) | VIRTIO_CONFIG_S_DRIVER_OK);
+    TEST_ASSERT(edev[1].vq[0].enabled && (rd(C(STATUS), 1) & VIRTIO_CONFIG_S_DRIVER_OK));
+
+    /* Two signals, one qnotify; the used buffer raises the line through
+     * the irqfd, not SET_IRQLINE; a second one before the ISR read does
+     * nothing more. */
+    n0 = line.n;
+    TEST_ASSERT(write(kick_fd, &one, sizeof(one)) == (ssize_t)sizeof(one));
+    TEST_ASSERT(write(kick_fd, &one, sizeof(one)) == (ssize_t)sizeof(one));
+    kick_cb(kick_arg);
+    TEST_ASSERT(qnotifies == q0 + 1 && take(last_irqfd.fd) == 1 && line.n == n0);
+    TEST_ASSERT(cfg(PCIR_STATUS, 2) & PCIM_STATUS_INTxSTATE);
+    TEST_ASSERT(write(kick_fd, &one, sizeof(one)) == (ssize_t)sizeof(one));
+    kick_cb(kick_arg);
+    TEST_ASSERT(qnotifies == q0 + 2 && take(last_irqfd.fd) == 0 && line.n == n0);
+    /* The ISR read lowers it as before. */
+    TEST_ASSERT(rd(VIRTIO_PCI_CAP_ISR, 1) == VIRTIO_ISR_QUEUE);
+    TEST_ASSERT(line.n == n0 + 1 && line.gsi == 19 && line.op == HV_HSM_IRQLINE_LOW);
+    /* A doorbell that still came as an io_req works and is counted. */
+    wr(VIRTIO_PCI_CAP_NOTIFY, 2, 0);
+    TEST_ASSERT(qnotifies == q0 + 3 && take(last_irqfd.fd) == 1);
+    (void)rd(VIRTIO_PCI_CAP_ISR, 1);
+
+    /* The guest moves the BAR: dropped at the old address, then assigned
+     * at the new one; the doorbell works there. */
+    cfg_wr(PCIR_BAR(4), 4, 0xD0000000U);
+    TEST_ASSERT(niofd == 3 && doorbell(1, bar + VIRTIO_PCI_CAP_NOTIFY, 0) &&
+                doorbell(2, 0xD0000000ULL + VIRTIO_PCI_CAP_NOTIFY, 1));
+    bar = 0xD0000000ULL;
+    TEST_ASSERT(rd(C(Q_ENABLE), 2) == 1);
+    /* Decoding off drops them, on puts them back. */
+    cfg_wr(PCIR_COMMAND, 2, cfg(PCIR_COMMAND, 2) & ~PCIM_CMD_MEMEN);
+    TEST_ASSERT(niofd == 4 && doorbell(3, bar + VIRTIO_PCI_CAP_NOTIFY, 0));
+    cfg_wr(PCIR_COMMAND, 2, cfg(PCIR_COMMAND, 2) | PCIM_CMD_MEMEN);
+    TEST_ASSERT(niofd == 5 && doorbell(4, bar + VIRTIO_PCI_CAP_NOTIFY, 1));
+    /* Writing the same address again moves nothing. */
+    cfg_wr(PCIR_BAR(4), 4, 0xD0000000U);
+    TEST_ASSERT(niofd == 5);
+
+    /* A reset keeps the registrations; a kick after it is dropped. */
+    wr(C(STATUS), 1, 0);
+    TEST_ASSERT(niofd == 5 && !edev[1].vq[0].enabled);
+    TEST_ASSERT(write(kick_fd, &one, sizeof(one)) == (ssize_t)sizeof(one));
+    kick_cb(kick_arg);
+    TEST_ASSERT(qnotifies == q0 + 3);
+
+    /* One doorbell as an io_req; 1 + 2 + 1 + 1 signals taken, dropped
+     * ones too; two irqfd writes. */
+    virtio_pci_eventfd_counts(&io, &kicks, &irqs);
+    TEST_ASSERT(io == 1 && kicks == 5 && irqs == 2);
+}
+
 int main(void)
 {
     struct virtio_ops big = ops;
@@ -295,6 +424,7 @@ int main(void)
     config_space();
     common_cfg();
     notify_isr_device();
+    eventfds();
     printf("virtio_pci %s (%d assertions)\n", tests_failed ? "FAIL" : "PASS", tests_run);
     return tests_failed != 0;
 }
