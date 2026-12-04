@@ -561,7 +561,8 @@ classDiagram
         EPT：svm/npt.c 的 walker + ept.c 的叶子格式，编辑后 INVEPT
         exit reason / qualification 解码
         vmx_regs：寄存器缓存（退出全读、记脏写回）
-        未做：中断注入、VPID
+        vmx_irq：VM-entry 注入、中断窗口退出、TPR shadow
+        未做：VPID
     }
     vmexit_c ..> vendor_h : 只经访问函数
     vintr_c ..> vendor_h
@@ -616,6 +617,11 @@ SVM 的 VMCB 就是普通内存，所以没有问题。VMX 不能直接用 VMREA
 > 参数化，NPT 用 `npt_fmt_svm`，EPT 用 `vmx/ept.c` 的 `ept_fmt`（R 恒置；RAM WB、设备 UC + IPAT、WC）。`vm_arch_mem_region`
 > 与 svm.c 同构；改表后给目标每个 vCPU 记 `ept_stale`，vCPU 下次进入前在绑定的 pCPU 上 INVEPT（单上下文）。`make test-x86 X86=vmx`
 > 加跑 `npt` 场景（[HV-046/Intel spec](../../superpowers/specs/2026-12-04-hv046-intel-design.md)）。
+>
+> **2026-12-04 修订（H-279）**：VMX 的中断注入落地。`vmx/vmx_irq.c` 用同一个 `vlapic_flush` 把中断写进 VM-entry interruption
+> info，guest 不能接收时打开中断窗口退出；有 TPR shadow 时 CR8 落在 virtual-APIC 页的 VTPR，进入前写入 `l->tpr` 与 TPR 阈值
+> （`vlapic_tpr_threshold`），退出后读回；没有就拦 CR8 并模拟。外部中断退出仍是 `sti; nop; cli`。接缝表不变
+> （[HV-042/Intel spec](../../superpowers/specs/2026-12-04-hv042-intel-design.md)）。
 
 `vcpu_arch_reset` 和 `vcpu_arch_destroy` 末尾要调用 `x86_vcpu_reset` / `x86_vcpu_destroy`。`vm_arch_create` 要在配置检查（vmid、APIC 页重叠、ASID 唯一）之后、建二级页表之前调用 `x86_vm_boot_prepare`。`vcpu_arch_resume` / `put` / `block` 用 `x86_fx_load` / `x86_fx_save`。退出之后，用解码出来的信息调用 `x86_exit_*`。进入 guest 之前，用 `x86_vlapic` 和 `vlapic_flush` 决定注入哪个中断、是否打开中断窗口。
 

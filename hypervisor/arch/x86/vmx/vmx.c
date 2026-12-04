@@ -14,8 +14,9 @@
  * itself is built on the vCPU's pinned pCPU by vcpu_arch_load, which runs
  * after every vcpu_arch_reset (the scheduler's launched = false fork).
  *
- * Not here yet: VM teardown with VMCLEAR,
- * interrupt injection, MOV CR emulation and VT-d -- see the HV-058 spec.
+ * Interrupts go in through VM-entry interruption info (vmx_irq.c, the
+ * HV-042/Intel spec). Not here yet: VM teardown with VMCLEAR, MOV CR0 /
+ * CR4 emulation and VT-d -- see the HV-058 spec.
  */
 #include <types.h>
 #include <cpu.h>
@@ -40,6 +41,7 @@
 #include "ept.h"
 #include "vmcs.h"
 #include "vmx_regs.h"
+#include "vmx_irq.h"
 
 #define MSR_FEATURE_CONTROL 0x03AU
 #define MSR_SYSENTER_CS     0x174U
@@ -70,6 +72,7 @@
 
 #define PIN_EXT_INTR        (1U << 0)
 #define PIN_NMI             (1U << 3)
+#define PROC_INTR_WINDOW    (1U << 2)
 #define PROC_HLT            (1U << 7)
 #define PROC_MWAIT          (1U << 10)
 #define PROC_CR8_LOAD       (1U << 19)
@@ -135,6 +138,7 @@ struct vmx_vcpu {
     u64 cr2;                            /* VMX does not switch CR2 */
     u32 exit_len;                       /* this exit's instruction length */
     u32 sipi;                           /* SIPI_START | vector: start in real mode */
+    u32 proc, thr;                      /* this VMCS's primary controls, TPR threshold */
     bool launched;                      /* VMRESUME, not VMLAUNCH */
     bool ept_stale;                     /* INVEPT before the next entry */
     struct vmx_msr msr[N_SWAP] __attribute__((aligned(16)));
@@ -144,6 +148,9 @@ struct vmx_vcpu {
 static page_t vmcs_page[NR_VMS][VCPUS_PER_VM];
 static struct vmx_vcpu vmxv[NR_VMS][VCPUS_PER_VM];
 static page_t vmxon_page[NR_CPUS];
+/* TPR shadow: each vCPU's virtual-APIC page; only VTPR (0x80) is used. */
+static page_t vapic_page[NR_VMS][VCPUS_PER_VM];
+static bool tpr_shadow;
 static u8 *cur_vmcs[NR_CPUS];           /* VMPTRLD only on a change */
 static u8 msr_bitmap[PG] __attribute__((aligned(PG)));
 /* shortcut: one zeroed TSS behind HOST TR selector 0x18, which has no GDT
@@ -165,6 +172,7 @@ static struct spinlock ept_lock;
 
 static inline u64 pa(const void *p) { return (u64)(uintptr_t)p; }
 static struct vmx_vcpu *vx(const struct vcpu *v) { return &vmxv[v->owner->id][v->vcpu_idx]; }
+static u32 *vtpr(const struct vcpu *v) { return (u32 *)&vapic_page[v->owner->id][v->vcpu_idx][0x80]; }
 
 /* VMXON / VMCLEAR / VMPTRLD on a physical address; true on VMfail. */
 #define VMX_PA_OP(insn, p) ({ u64 a_ = (p); u8 f_; \
@@ -232,11 +240,14 @@ static void caps_init(void)
     invept_type = (ept & EPT_CAP_INVEPT_CTX) != 0U ? 1U : 2U;   /* single context, else all */
     vmx_rev = (u32)basic & 0x7FFFFFFFU;
     pin_ctl = ctl(MSR_VMX_PIN + t, 0, PIN_EXT_INTR | PIN_NMI);
-    /* CR8 loads and stores exit: with no TPR shadow they would reach the
+    /* CR8 is the virtual-APIC page's VTPR with TPR shadow (nested KVM has
+     * it); without, CR8 loads and stores exit, else they would reach the
      * host's TPR. Every port exits (HV-053 emulates); CR3 and INVLPG do
      * not (the TRUE_ MSRs let them be clear). */
-    proc_ctl = ctl(MSR_VMX_PROC + t, 0, PROC_HLT | PROC_MWAIT | PROC_CR8_LOAD | PROC_CR8_STORE |
-                   PROC_UNCOND_IO | PROC_MSR_BITMAP | PROC_MONITOR | PROC_SECONDARY);
+    tpr_shadow = ((proc >> 32) & PROC_TPR_SHADOW) != 0U;
+    proc_ctl = ctl(MSR_VMX_PROC + t, 0, PROC_HLT | PROC_MWAIT | PROC_UNCOND_IO | PROC_MSR_BITMAP |
+                   PROC_MONITOR | PROC_SECONDARY |
+                   (tpr_shadow ? PROC_TPR_SHADOW : PROC_CR8_LOAD | PROC_CR8_STORE));
     /* RDTSCP and INVPCID: CPUID passes them through, and SVM runs them
      * natively. */
     proc2_ctl = ctl(MSR_VMX_PROC2, PROC2_RDTSCP | PROC2_INVPCID, PROC2_EPT | PROC2_UNRESTRICTED);
@@ -261,7 +272,7 @@ static void caps_init(void)
         msr_pass(m);
     for (u32 i = 0; i < N_SWAP; i++)
         msr_pass(swap_msr[i]);
-    printk("x86: VMX on: EPT, unrestricted guest\n");
+    printk("x86: VMX on: EPT, unrestricted guest, %s\n", tpr_shadow ? "TPR shadow" : "CR8 exits");
 }
 
 void x86_virt_cpu_init(u32 pcpu)
@@ -552,7 +563,12 @@ void vcpu_arch_load(struct vcpu *v)
     cur_vmcs[pc] = vmcs;
     host_state();
     vmcs_write(VMCS_PIN_CTLS, pin_ctl);
-    vmcs_write(VMCS_PROC_CTLS, proc_ctl);
+    vmcs_write(VMCS_PROC_CTLS, x->proc = proc_ctl);
+    x->thr = 0;
+    if (tpr_shadow) {
+        vmcs_write(VMCS_VIRTUAL_APIC, pa(vapic_page[v->owner->id][v->vcpu_idx]));
+        vmcs_write(VMCS_TPR_THRESHOLD, 0);
+    }
     vmcs_write(VMCS_PROC_CTLS2, proc2_ctl);
     vmcs_write(VMCS_EXIT_CTLS, exit_ctl);
     vmcs_write(VMCS_ENTRY_CTLS, entry_ctl);     /* IA32E 0: the guest starts without LMA */
@@ -720,9 +736,26 @@ static void do_io(struct vcpu *v, struct vmx_vcpu *x, u64 qual)
     x86_exit_pio(v, &acc);
 }
 
-/* shortcut: nothing is injected but exceptions -- no vLAPIC flush, no
- * interrupt window, no TPR shadow (H-279); the test guests run with IF = 0.
- * MOV CR (CR0.NE / CR4.VMXE against their shadows, CR8) parks the vCPU
+/* Before entry (svm.c's irq_flush): the vLAPIC's interrupt, the interrupt
+ * window, and with TPR shadow the guest's TPR in VTPR with the threshold
+ * below which lowering it exits. The threshold never exceeds VTPR's class,
+ * as entry requires. */
+static void irq_flush(struct vcpu *v, struct vmx_vcpu *x)
+{
+    struct x86_vlapic *l = x86_vlapic(v);
+    u32 thr;
+    u32 proc = proc_ctl | (vmx_irq_flush(&x->r, l, &thr) ? PROC_INTR_WINDOW : 0U);
+
+    if (proc != x->proc)
+        vmcs_write(VMCS_PROC_CTLS, x->proc = proc);
+    if (tpr_shadow) {
+        *vtpr(v) = l->tpr;
+        if (thr != x->thr)
+            vmcs_write(VMCS_TPR_THRESHOLD, x->thr = thr);
+    }
+}
+
+/* MOV CR0 / CR4 (CR0.NE / CR4.VMXE against their shadows) parks the vCPU
  * until H-280's Linux needs it emulated. */
 void vcpu_arch_run(struct vcpu *v)
 {
@@ -732,6 +765,7 @@ void vcpu_arch_run(struct vcpu *v)
         x->ept_stale = false;
         invept(eptp(v->owner));
     }
+    irq_flush(v, x);
     vmx_regs_flush(&x->r, vmcs_write);
     __asm__ volatile("mov %0, %%cr2" :: "r"(x->cr2));
     int failed = vmx_run(&v->regs, x->launched);
@@ -747,6 +781,8 @@ void vcpu_arch_run(struct vcpu *v)
     x->launched = true;
     vmx_regs_load(&x->r, vmcs_read);
     x->exit_len = (u32)vmcs_read(VMCS_EXIT_INSTR_LEN);
+    if (tpr_shadow)                                     /* MOV to CR8 wrote VTPR */
+        x86_vlapic(v)->tpr = *vtpr(v);
 
     u32 reason = (u32)vmcs_read(VMCS_EXIT_REASON);
     u64 qual = vmcs_read(VMCS_EXIT_QUAL);
@@ -771,6 +807,22 @@ void vcpu_arch_run(struct vcpu *v)
         /* The physical interrupt is still pending (no ack on exit). */
         __asm__ volatile("sti; nop; cli" ::: "memory");
         break;
+    case VMX_EXIT_INTR_WINDOW:
+    case VMX_EXIT_TPR_BELOW:
+        /* The guest can take it now: irq_flush injects at the next entry. */
+        break;
+    case VMX_EXIT_MOV_CR: {
+        int rc = vmx_cr8(qual, v->regs.gpr, &x->r, x86_vlapic(v));
+
+        ex[rc == VMX_CR8_NOT ? VCPU_EXIT_OTHER : VCPU_EXIT_SYS]++;
+        if (rc == VMX_CR8_DONE)
+            x86_guest_skip(v, 0);
+        else if (rc == VMX_CR8_GP)
+            inject(x, 13, true);                        /* #GP(0) */
+        else
+            park(v, reason, qual);
+        break;
+    }
     case VMX_EXIT_EXC_NMI: {
         u32 info = (u32)vmcs_read(VMCS_EXIT_INTR_INFO);
 
@@ -829,7 +881,7 @@ void vcpu_arch_run(struct vcpu *v)
         (void)vcpu_state_step(&v->state, VCPU_EV_OFF);
         break;
     }
-    default:                                            /* triple fault, MOV CR, ... */
+    default:                                            /* triple fault, ... */
         ex[VCPU_EXIT_OTHER]++;
         park(v, reason, qual);
         break;

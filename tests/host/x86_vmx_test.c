@@ -2,10 +2,14 @@
 /* HV-058: the VMX backend's pure half against a fake VMCS -- the register
  * cache's write-back rules (ACRN run_context: read at exit, dirty fields
  * written before entry and kept across a load), the CR fixed bits, and the
- * exit decoding: I/O qualification, EPT violation -> MMIO, re-injection. */
+ * exit decoding: I/O qualification, EPT violation -> MMIO, re-injection.
+ * HV-042/Intel: interrupt injection, the window and the TPR threshold on
+ * the real vLAPIC model; MOV CR8 without TPR shadow. */
 #include "host_test.h"
+#include "../../hypervisor/arch/x86/common/vlapic.h"
 #include "../../hypervisor/arch/x86/vmx/vmcs.h"
 #include "../../hypervisor/arch/x86/vmx/vmx_regs.h"
+#include "../../hypervisor/arch/x86/vmx/vmx_irq.h"
 
 int tests_run;
 int tests_failed;
@@ -116,6 +120,86 @@ static void test_reinject(void)
     TEST_ASSERT(!vmx_reinject(0x00000B0EU));            /* not valid */
 }
 
+static void test_irq_flush(void)
+{
+    struct x86_vlapic l;
+    struct vmx_regs r = { .dirty = 0 };
+    u32 thr = 99;
+
+    vlapic_reset(&l, 0, 0);
+    l.svr = 0x1FF;
+    r.val[VMX_RFLAGS] = 0x202;
+    /* Nothing pending: no event, no window, threshold 0. */
+    TEST_ASSERT(!vmx_irq_flush(&r, &l, &thr) && thr == 0 && r.dirty == 0);
+
+    /* IF = 1, no shadow: 0x45 goes in as an external interrupt, acked. */
+    TEST_ASSERT(vlapic_accept(&l, 0x45));
+    TEST_ASSERT(!vmx_irq_flush(&r, &l, &thr));
+    TEST_ASSERT(r.val[VMX_ENTRY_INTR] == (0x45U | VMX_INTR_VALID) &&
+                (r.dirty & (1U << VMX_ENTRY_INTR)) != 0U && l.isr[2] == 0x20U && thr == 0);
+    l.isr[2] = 0;
+
+    /* The slot is taken (that injection, an exception): the window opens. */
+    TEST_ASSERT(vlapic_accept(&l, 0x41));
+    TEST_ASSERT(vmx_irq_flush(&r, &l, &thr) && r.val[VMX_ENTRY_INTR] == (0x45U | VMX_INTR_VALID));
+    /* IF = 0, or an STI / MOV SS shadow: the window, nothing injected. */
+    r.val[VMX_ENTRY_INTR] = 0;
+    r.val[VMX_RFLAGS] = 0x2;
+    TEST_ASSERT(vmx_irq_flush(&r, &l, &thr) && r.val[VMX_ENTRY_INTR] == 0);
+    r.val[VMX_RFLAGS] = 0x202;
+    r.val[VMX_INTR_STATE] = 1;
+    TEST_ASSERT(vmx_irq_flush(&r, &l, &thr) && r.val[VMX_ENTRY_INTR] == 0);
+    r.val[VMX_INTR_STATE] = 2;
+    TEST_ASSERT(vmx_irq_flush(&r, &l, &thr) && r.val[VMX_ENTRY_INTR] == 0);
+    r.val[VMX_INTR_STATE] = 0;
+
+    /* TPR 0x50 holds 0x41: no window, threshold its class 4 (never above
+     * TPR's: VM entry checks it); TPR 0x40 still holds it (same class). */
+    l.tpr = 0x50;
+    TEST_ASSERT(!vmx_irq_flush(&r, &l, &thr) && thr == 4 && r.val[VMX_ENTRY_INTR] == 0);
+    l.tpr = 0x40;
+    TEST_ASSERT(!vmx_irq_flush(&r, &l, &thr) && thr == 4 && r.val[VMX_ENTRY_INTR] == 0);
+    /* TPR 0x30: it goes in, threshold back to 0. */
+    l.tpr = 0x30;
+    TEST_ASSERT(!vmx_irq_flush(&r, &l, &thr) && thr == 0 &&
+                r.val[VMX_ENTRY_INTR] == (0x41U | VMX_INTR_VALID));
+    /* In service, 0x42 waits for the EOI (an exit), not for TPR. */
+    r.val[VMX_ENTRY_INTR] = 0;
+    TEST_ASSERT(vlapic_accept(&l, 0x42));
+    TEST_ASSERT(!vmx_irq_flush(&r, &l, &thr) && thr == 0 && r.val[VMX_ENTRY_INTR] == 0);
+    /* ... unless TPR holds it too. */
+    l.tpr = 0x40;
+    TEST_ASSERT(!vmx_irq_flush(&r, &l, &thr) && thr == 4);
+}
+
+static void test_cr8(void)
+{
+    struct x86_vlapic l;
+    struct vmx_regs r = { .dirty = 0 };
+    u64 gpr[16] = { 0 };
+
+    vlapic_reset(&l, 0, 0);
+    /* MOV CR8, RAX (qual: CR 8, type 0, GPR 0) = 5: TPR 0x50. */
+    gpr[0] = 5;
+    TEST_ASSERT(vmx_cr8(0x008, gpr, &r, &l) == VMX_CR8_DONE && l.tpr == 0x50);
+    /* MOV R9, CR8 (type 1, GPR 9). */
+    gpr[9] = ~0ULL;
+    TEST_ASSERT(vmx_cr8(0x918, gpr, &r, &l) == VMX_CR8_DONE && gpr[9] == 5);
+    /* RSP is the VMCS's: MOV RSP, CR8 marks it dirty; MOV CR8, RSP. */
+    TEST_ASSERT(vmx_cr8(0x418, gpr, &r, &l) == VMX_CR8_DONE && r.val[VMX_RSP] == 5 &&
+                (r.dirty & (1U << VMX_RSP)) != 0U);
+    r.val[VMX_RSP] = 0xF;
+    TEST_ASSERT(vmx_cr8(0x408, gpr, &r, &l) == VMX_CR8_DONE && l.tpr == 0xF0);
+    /* Reserved bits 63:4: #GP, TPR unchanged. */
+    gpr[3] = 0x10;
+    TEST_ASSERT(vmx_cr8(0x308, gpr, &r, &l) == VMX_CR8_GP && l.tpr == 0xF0);
+    /* MOV CR0 / CR4, CLTS, LMSW: not CR8. */
+    TEST_ASSERT(vmx_cr8(0x000, gpr, &r, &l) == VMX_CR8_NOT);
+    TEST_ASSERT(vmx_cr8(0x004, gpr, &r, &l) == VMX_CR8_NOT);
+    TEST_ASSERT(vmx_cr8(0x020, gpr, &r, &l) == VMX_CR8_NOT);
+    TEST_ASSERT(vmx_cr8(0x030, gpr, &r, &l) == VMX_CR8_NOT);
+}
+
 int main(void)
 {
     test_cache();
@@ -123,6 +207,8 @@ int main(void)
     test_io();
     test_ept();
     test_reinject();
+    test_irq_flush();
+    test_cr8();
     printf("x86_vmx %s (%d assertions)\n", tests_failed ? "FAIL" : "PASS", tests_run);
     return tests_failed != 0;
 }

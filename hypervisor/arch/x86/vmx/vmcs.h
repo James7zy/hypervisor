@@ -13,6 +13,7 @@
 #define VMCS_MSR_BITMAP         0x2004U
 #define VMCS_EXIT_MSR_STORE     0x2006U
 #define VMCS_ENTRY_MSR_LOAD     0x200AU
+#define VMCS_VIRTUAL_APIC       0x2012U   /* TPR shadow: the virtual-APIC page */
 #define VMCS_EPTP               0x201AU
 #define VMCS_GUEST_PHYS_ADDR    0x2400U
 #define VMCS_LINK_PTR           0x2800U
@@ -33,6 +34,7 @@
 #define VMCS_ENTRY_MSR_LOAD_CNT 0x4014U
 #define VMCS_ENTRY_INTR_INFO    0x4016U
 #define VMCS_ENTRY_EXC_ERR      0x4018U
+#define VMCS_TPR_THRESHOLD      0x401CU
 #define VMCS_PROC_CTLS2         0x401EU
 #define VMCS_INSTR_ERROR        0x4400U
 #define VMCS_EXIT_REASON        0x4402U
@@ -83,17 +85,20 @@
 #define VMX_EXIT_EXC_NMI        0U
 #define VMX_EXIT_EXT_INTR       1U
 #define VMX_EXIT_TRIPLE_FAULT   2U
+#define VMX_EXIT_INTR_WINDOW    7U
 #define VMX_EXIT_CPUID          10U
 #define VMX_EXIT_HLT            12U
 #define VMX_EXIT_INVD           13U
 #define VMX_EXIT_VMCALL         18U
 #define VMX_EXIT_VMCLEAR        19U       /* 19..27: VMCLEAR .. VMXON */
 #define VMX_EXIT_VMXON          27U
+#define VMX_EXIT_MOV_CR         28U
 #define VMX_EXIT_IO             30U
 #define VMX_EXIT_RDMSR          31U
 #define VMX_EXIT_WRMSR          32U
 #define VMX_EXIT_MWAIT          36U
 #define VMX_EXIT_MONITOR        39U
+#define VMX_EXIT_TPR_BELOW      43U
 #define VMX_EXIT_EPT_VIOLATION  48U
 #define VMX_EXIT_INVEPT         50U
 #define VMX_EXIT_INVVPID        53U
