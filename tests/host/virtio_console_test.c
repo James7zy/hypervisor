@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
 /* DM-007: the virtio-console backend (single port, echo) driven through the
  * virtio-mmio registers like a guest driver: fake guest memory, fake line. */
+#include <errno.h>
 #include <string.h>
 #include <linux/virtio_mmio.h>
 #include "host_test.h"
@@ -28,6 +29,30 @@ int vm_set_gsi_irq(struct vmctx *ctx, uint32_t gsi, uint32_t op)
     (void)ctx; (void)gsi; (void)op;
     pulses++;
     return 0;
+}
+
+/* HSM-010: the transport's eventfd path, which this backend does not take. */
+int vm_ioeventfd(struct vmctx *ctx, struct hv_hsm_ioeventfd *a)
+{
+    (void)ctx; (void)a;
+    return -ENOSYS;
+}
+
+int vm_irqfd(struct vmctx *ctx, struct hv_hsm_irqfd *a)
+{
+    (void)ctx; (void)a;
+    return -ENOSYS;
+}
+
+int dm_add_fd(int fd, void (*cb)(void *), void *arg)
+{
+    (void)fd; (void)cb; (void)arg;
+    return -ENOSPC;
+}
+
+void dm_enable_fd(int fd, int on)
+{
+    (void)fd; (void)on;
 }
 
 #define IPA 0x0b000200ULL

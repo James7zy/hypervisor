@@ -19,6 +19,7 @@
 #ifdef GUEST_VIRTIO_BASE
 #include "pl031.h"
 #include "pci_ecam.h"
+#include "virtio_mmio.h"
 #else
 #include "pci_conf1.h"
 #endif
@@ -227,6 +228,9 @@ int main(int argc, char **argv)
             int fd = open("/dev/urandom", O_RDONLY | O_CLOEXEC);
 
             rc = fd < 0 ? -errno : next_where(&ctx, &w);
+            /* HSM-010: its notifications and interrupts through the HSM's
+             * ioeventfd and irqfd (arm64; virtio-pci does not yet). */
+            w.eventfds = 1;
             if (rc == 0)
                 rc = virtio_rnd_init(&ctx, &w, fd);
             if (rc != 0) {
@@ -277,6 +281,13 @@ int main(int argc, char **argv)
 
             virtio_rnd_counts(&bytes, &refused);
             printf("dm: vm%ld rng bytes %llu refused %llu\n", vmid, bytes, refused);
+#ifdef GUEST_VIRTIO_BASE
+            unsigned long long io, kicks, irqfds;
+
+            virtio_mmio_eventfd_counts(&io, &kicks, &irqfds);
+            printf("dm: vm%ld rng notify io_req %llu ioeventfd %llu irqfd %llu\n", vmid,
+                   io, kicks, irqfds);
+#endif
         }
         if (shm != NULL) {
             unsigned long long rd, wr, refused;

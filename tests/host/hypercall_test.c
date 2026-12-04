@@ -276,7 +276,7 @@ static void test_version(void)
 
     /* Any VM, no arguments used. */
     TEST_ASSERT(hypercall_dispatch(&vm[1], HC_VERSION, (const u64[]){0, 0, 0, 0, 0}, &ret) == HC_OK);
-    TEST_ASSERT(ret == 0x00010005ULL);   /* major<<16 | minor = 1.5 (trace and log buffers) */
+    TEST_ASSERT(ret == 0x00010006ULL);   /* major<<16 | minor = 1.6 (HSM ioeventfd / irqfd) */
 }
 
 static void test_io_req_page(void)

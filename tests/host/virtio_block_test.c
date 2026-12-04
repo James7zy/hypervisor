@@ -36,6 +36,30 @@ int vm_set_gsi_irq(struct vmctx *ctx, uint32_t gsi, uint32_t op)
     return 0;
 }
 
+/* HSM-010: the transport's eventfd path, which this backend does not take. */
+int vm_ioeventfd(struct vmctx *ctx, struct hv_hsm_ioeventfd *a)
+{
+    (void)ctx; (void)a;
+    return -ENOSYS;
+}
+
+int vm_irqfd(struct vmctx *ctx, struct hv_hsm_irqfd *a)
+{
+    (void)ctx; (void)a;
+    return -ENOSYS;
+}
+
+int dm_add_fd(int fd, void (*cb)(void *), void *arg)
+{
+    (void)fd; (void)cb; (void)arg;
+    return -ENOSPC;
+}
+
+void dm_enable_fd(int fd, int on)
+{
+    (void)fd; (void)on;
+}
+
 #define IPA 0x0b000200ULL
 #define QS  8U
 #define DESC(i) (((struct vring_desc *)gmem)[i])

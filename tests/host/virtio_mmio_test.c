@@ -3,7 +3,9 @@
  * range table exactly as forwarded guest accesses arrive. Guest memory and
  * the interrupt line are faked by this file. */
 #include <errno.h>
+#include <fcntl.h>
 #include <string.h>
+#include <unistd.h>
 #include <linux/virtio_mmio.h>
 #include "host_test.h"
 #include "mem.h"
@@ -34,6 +36,52 @@ int vm_set_gsi_irq(struct vmctx *ctx, uint32_t gsi, uint32_t op)
     last_gsi = gsi;
     last_op = op;
     return 0;
+}
+
+/* HSM-010: what the transport registers with the HSM and the DM loop. */
+static struct hv_hsm_ioeventfd last_iofd;
+static struct hv_hsm_irqfd last_irqfd;
+static int iofds_made, irqfds_made, kick_fd = -1, kick_on;
+static void (*kick_cb)(void *);
+static void *kick_arg;
+
+int vm_ioeventfd(struct vmctx *ctx, struct hv_hsm_ioeventfd *a)
+{
+    a->vmid = ctx->vmid;
+    last_iofd = *a;
+    iofds_made++;
+    return 0;
+}
+
+int vm_irqfd(struct vmctx *ctx, struct hv_hsm_irqfd *a)
+{
+    a->vmid = ctx->vmid;
+    last_irqfd = *a;
+    irqfds_made++;
+    return 0;
+}
+
+int dm_add_fd(int fd, void (*cb)(void *), void *arg)
+{
+    kick_fd = fd;
+    kick_cb = cb;
+    kick_arg = arg;
+    return 0;
+}
+
+void dm_enable_fd(int fd, int on)
+{
+    if (fd == kick_fd)
+        kick_on = on;
+}
+
+/* The count an eventfd holds (0: none), read empty without blocking. */
+static uint64_t take(int fd)
+{
+    uint64_t n = 0;
+
+    (void)fcntl(fd, F_SETFL, O_NONBLOCK);
+    return read(fd, &n, sizeof(n)) == (ssize_t)sizeof(n) ? n : 0;
 }
 
 #define IPA 0x0b000000ULL
@@ -225,12 +273,74 @@ int main(void)
     WR(VIRTIO_MMIO_QUEUE_NUM, 4);
     virtio_reset_all();
     TEST_ASSERT(resets == 3 && RD(VIRTIO_MMIO_STATUS) == 0 && dev.vq[0].qsize == 8);
+    /* HSM-010: a device on eventfds. Below ABI 1.6 the HSM has no such
+     * ioctls: refused, and nothing is registered with it. */
+    static struct vmctx ectx = { .fd = -1, .vmid = 2, .abi_minor = 5 };
+    static struct { struct virtio_base base; struct virtio_vq_info vq[1]; } edev[2];
+    struct virtio_where ew = { .ipa = IPA + 0x2000, .irq = IRQ + 1, .slot = -1,
+                               .eventfds = 1 };
+    const uint64_t one = 1;
+    int q0 = qnotifies, p0 = pulses;
+    unsigned long long io, kicks, irqs;
+
+    for (int i = 0; i < 2; i++) {
+        virtio_linkup(&edev[i].base, &ops, NULL, &ectx, edev[i].vq);
+        edev[i].base.device_caps = v1;
+        edev[i].vq[0].qsize = 8;
+    }
+    TEST_ASSERT(virtio_attach(&edev[0].base, 4, &ew) == -ENOSYS);
+    TEST_ASSERT(iofds_made == 0 && irqfds_made == 0);
+    ectx.abi_minor = 6;
+    ew.ipa = IPA + 0x3000;
+    TEST_ASSERT(virtio_attach(&edev[1].base, 4, &ew) == 0);
+    /* QueueNotify of queue 0, 4 bytes; the line; the DM loop watches it. */
+    TEST_ASSERT(iofds_made == 1 && last_iofd.vmid == 2 && last_iofd.fd >= 0 &&
+                last_iofd.addr == ew.ipa + VIRTIO_MMIO_QUEUE_NOTIFY &&
+                last_iofd.len == 4 && last_iofd.data == 0 &&
+                last_iofd.flags == HV_HSM_IOEVENTFD_FLAG_DATAMATCH);
+    TEST_ASSERT(irqfds_made == 1 && last_irqfd.virq == IRQ + 1 && last_irqfd.fd >= 0 &&
+                last_irqfd.flags == 0);
+    TEST_ASSERT(kick_fd == last_iofd.fd && kick_cb != NULL && kick_on == 1);
+    /* Up to DRIVER_OK with queue 0 at 0x1000. */
+    const uint64_t eb = ew.ipa - IPA;
+    WR(eb + VIRTIO_MMIO_STATUS, VIRTIO_CONFIG_S_ACKNOWLEDGE | VIRTIO_CONFIG_S_DRIVER);
+    WR(eb + VIRTIO_MMIO_DRIVER_FEATURES_SEL, 1);
+    WR(eb + VIRTIO_MMIO_DRIVER_FEATURES, 1);
+    WR(eb + VIRTIO_MMIO_STATUS, VIRTIO_CONFIG_S_ACKNOWLEDGE | VIRTIO_CONFIG_S_DRIVER |
+                                VIRTIO_CONFIG_S_FEATURES_OK);
+    WR(eb + VIRTIO_MMIO_QUEUE_NUM, 4);
+    WR(eb + VIRTIO_MMIO_QUEUE_DESC_LOW, 0x1000);
+    WR(eb + VIRTIO_MMIO_QUEUE_AVAIL_LOW, 0x1100);
+    WR(eb + VIRTIO_MMIO_QUEUE_USED_LOW, 0x1200);
+    WR(eb + VIRTIO_MMIO_QUEUE_READY, 1);
+    /* A kick before DRIVER_OK is taken and dropped, as the register write. */
+    TEST_ASSERT(write(kick_fd, &one, sizeof(one)) == (ssize_t)sizeof(one));
+    kick_cb(kick_arg);
+    TEST_ASSERT(qnotifies == q0 && take(kick_fd) == 0);
+    WR(eb + VIRTIO_MMIO_STATUS, VIRTIO_CONFIG_S_ACKNOWLEDGE | VIRTIO_CONFIG_S_DRIVER |
+                                VIRTIO_CONFIG_S_FEATURES_OK | VIRTIO_CONFIG_S_DRIVER_OK);
+    /* Nothing pending: no notify. Two signals: one notify of queue 0, and
+     * its completion goes out as one irqfd signal, not SET_IRQLINE. */
+    kick_cb(kick_arg);
+    TEST_ASSERT(qnotifies == q0);
+    TEST_ASSERT(write(kick_fd, &one, sizeof(one)) == (ssize_t)sizeof(one));
+    TEST_ASSERT(write(kick_fd, &one, sizeof(one)) == (ssize_t)sizeof(one));
+    kick_cb(kick_arg);
+    TEST_ASSERT(qnotifies == q0 + 1 && take(last_irqfd.fd) == 1 && pulses == p0);
+    /* A QueueNotify the HSM did not take (an unmatched value would be one)
+     * still arrives as an io_req and is counted as such. */
+    WR(eb + VIRTIO_MMIO_QUEUE_NOTIFY, 0);
+    TEST_ASSERT(qnotifies == q0 + 2 && take(last_irqfd.fd) == 1 && pulses == p0);
+    virtio_mmio_eventfd_counts(&io, &kicks, &irqs);
+    TEST_ASSERT(io == 1 && kicks == 3 && irqs == 2);
+
     /* The registry holds 32 devices; the 33rd is refused. */
     static struct virtio_ops small = { .name = "small", .nvq = 1 };
     static struct { struct virtio_base base; struct virtio_vq_info vq[1]; } sdev;
     static struct virtio_mmio_dev more[32];
     virtio_linkup(&sdev.base, &small, NULL, NULL, sdev.vq);
-    for (unsigned int i = 0; i < 31; i++)
+    /* Three so far: dev and the two above. */
+    for (unsigned int i = 0; i < 29; i++)
         TEST_ASSERT(virtio_mmio_init(&more[i], &sdev.base, 9,
                                      IPA + 0x10000 + i * 0x1000, IRQ) == 0);
     TEST_ASSERT(virtio_mmio_init(&more[31], &sdev.base, 9,

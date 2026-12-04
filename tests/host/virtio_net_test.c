@@ -37,6 +37,19 @@ int vm_set_gsi_irq(struct vmctx *ctx, uint32_t gsi, uint32_t op)
     return 0;
 }
 
+/* HSM-010: the transport's eventfd path, which this backend does not take. */
+int vm_ioeventfd(struct vmctx *ctx, struct hv_hsm_ioeventfd *a)
+{
+    (void)ctx; (void)a;
+    return -ENOSYS;
+}
+
+int vm_irqfd(struct vmctx *ctx, struct hv_hsm_irqfd *a)
+{
+    (void)ctx; (void)a;
+    return -ENOSYS;
+}
+
 /* The DM's event-source table, as the backend sees it. */
 static void (*tap_cb)(void *);
 static int tap_fd = -1, tap_on = -1;
