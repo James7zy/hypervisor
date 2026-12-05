@@ -1566,7 +1566,7 @@ check-arch-boundary:
 # defaults, so a missing hook fails the link. `make test`
 # only builds it (the default Linux profile); `make test-x86` below boots
 # the svm_xvm2 profile.
-# HV-059: `make test-x86-linux X86=vmx` builds the Linux profile on the VMX
+# HV-059: `make test-x86-linux X86=vmx` (and test-x86-dm) builds the Linux profile on the VMX
 # backend, in its own directory (the objects differ).
 X86_BUILD_DIR := build/test-x86$(if $(filter vmx,$(X86)),-vmx-linux)
 # Not the exported CROSS_COMPILE: that one is for the main ARCH.
@@ -1881,9 +1881,9 @@ test-soak: linux-gate-images
 # console focus, the cross-vCPU IPI wake, and guest reset by port 0xCF9 --
 # against the two images tests/x86/linux/build.sh builds, pinned like
 # test-linux's (line 1 the bzImage, line 2 the initramfs). NOT in `test`:
-# a fresh checkout has no images. HV-059: X86=vmx boots the same images on
-# the VMX backend under KVM (run it as `sg kvm -c ...` if the login lacks
-# the kvm group) and checks only the two static VMs (--vmx: no HSM, no DM).
+# a fresh checkout has no images. HV-059/HV-060: X86=vmx boots the same
+# images on the VMX backend under KVM (run it as `sg kvm -c ...` if the
+# login lacks the kvm group), the same flow and checks (--vmx).
 X86_LINUX_IMAGE    ?= $(HOME)/Music/virtual/hv-artifacts/x86-linux-gate/bzImage
 X86_LINUX_INITRD   ?= $(HOME)/Music/virtual/hv-artifacts/x86-linux-gate/initramfs.cpio.gz
 X86_LINUX_GATE_SHA := tests/x86-linux-gate.sha256
@@ -1911,6 +1911,7 @@ test-x86-linux:
 # and a power-off; HV-037: then a real-time VM2 with the host's edu passed
 # through, on q35 with AMD-Vi. Not part of make test (minutes, Linux images). It
 # rebuilds build/test-x86 as test-x86-linux does: run the two in turn.
+# HV-060: X86=vmx runs it on the VMX backend under KVM, without HV-037 (no VT-d).
 test-x86-dm:
 	@for f in "$(X86_LINUX_IMAGE)" "$(X86_LINUX_INITRD)"; do \
 	    if [ ! -f "$$f" ]; then \
@@ -1926,7 +1927,7 @@ test-x86-dm:
 	$(X86_CROSS_COMPILE)objcopy -O elf32-i386 $(X86_BUILD_DIR)/hypervisor.elf $(X86_BUILD_DIR)/hypervisor32.elf
 	python3 tests/run_x86_dm_test.py --self-test
 	X86_HV_ELF=$(X86_BUILD_DIR)/hypervisor32.elf X86_LINUX_IMAGE="$(X86_LINUX_IMAGE)" \
-	X86_LINUX_INITRD="$(X86_LINUX_INITRD)" python3 tests/run_x86_dm_test.py
+	X86_LINUX_INITRD="$(X86_LINUX_INITRD)" python3 tests/run_x86_dm_test.py $(if $(filter vmx,$(X86)),--vmx)
 
 run: $(ELF) $(GUEST_DTB) $(GUEST_DTB1)
 	./scripts/run-qemu.sh

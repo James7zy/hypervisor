@@ -8,6 +8,10 @@ The checks: two CPUs, /proc/iomem against the DM-004/AMD layout, lspci,
 INTx counts growing on IO-APIC pins 16-19, ext2 data surviving a reboot,
 the DM's reset-and-reload, its destroy on power-off, and console focus
 moving between VM0 and VM2. It reports VM2's boot time under TCG.
+
+--vmx (HV-060): the VMX backend under KVM (nested VMX) on QEMU's pc, the
+same checks up to the power-off; the real-time VM2 with the edu passed
+through (HV-037) needs an IOMMU, and the VMX backend has no VT-d yet.
 """
 import argparse
 import os
@@ -96,8 +100,9 @@ def vm2_shell(q, t0, prefix):
     return secs
 
 
-def run(log):
-    q = Qemu(log, qemu_argv(pt=True), dict(os.environ))
+def run(log, vmx=False):
+    name = "VMX" if vmx else "SVM"
+    q = Qemu(log, qemu_argv(pt=not vmx, vmx=vmx), dict(os.environ))
     try:
         q.wait(r"^\[hv\] vuart: .* registered\n", 30)
         q.focus(0)
@@ -110,7 +115,7 @@ def run(log):
         assert out.strip() == "rc=0", out
         t0 = time.monotonic()
         cmd(q, DM)
-        q.wait(r"SVM: launching VMID=3 entry=0x1000000\n", 30)
+        q.wait(rf"{name}: launching VMID=3 entry=0x1000000\n", 30)
         boot1 = vm2_shell(q, t0, "[vm2] ")
         # Two CPUs; the DM-004/AMD layout; the bus as the DM built it.
         assert cmd(q, "cat /sys/devices/system/cpu/online").strip() == "0-1"
@@ -155,7 +160,7 @@ def run(log):
         # again and starts it; the file is still on the disk.
         t1 = time.monotonic()
         q.send("busybox reboot -f\n")
-        q.wait(r"\[hv\] SVM: VM2 reset \(port 0xcf9\) - stopping all vCPUs\n", 30)
+        q.wait(rf"\[hv\] {name}: VM2 reset \(port 0xcf9\) - stopping all vCPUs\n", 30)
         boot2 = vm2_shell(q, t1, "")
         md5 = cmd(q, "busybox mkdir -p /mnt && busybox mount -t ext2 /dev/vda /mnt && "
                      "busybox md5sum /mnt/copy && busybox umount /mnt", 60).split()
@@ -167,7 +172,7 @@ def run(log):
         assert ints.get((17, "virtio0"), 0) > 0 and ints.get((18, "virtio1"), 0) > 0, ints
         # poweroff: the DM destroys VM2 and exits 0.
         q.send("busybox poweroff -f\n")
-        q.wait(r"\[hv\] SVM: VM2 power-off \(S5\) - stopping all vCPUs\n", 30)
+        q.wait(rf"\[hv\] {name}: VM2 power-off \(S5\) - stopping all vCPUs\n", 30)
         q.focus(0)
         prompt(q)
         dm = cmd(q, "p=$(cat /tmp/dm2.pid); wait $p; echo rc=$?; cat /tmp/dm2.log", 30)
@@ -184,6 +189,25 @@ def run(log):
         assert vda and int(vda.group(2)) > 0 and int(vda.group(3)) > 0, dm
         io = re.search(r"^dm: vm2 stopped, io_req (\d+) unhandled 0 hsm (\d+)$", dm, re.M)
         assert io and io.group(1) == io.group(2), dm
+        print(f"VM2: /init {boot1:.0f} s after the DM's start ({'KVM' if vmx else 'TCG'}), at "
+              f"{float(init.group(1)):.1f} s on its clock; 2 CPUs; /proc/iomem as DM-004/AMD; "
+              f"lspci host bridge + virtio console, disk", flush=True)
+        print(f"VM2: INTx pins 17/18 {before[(17, 'virtio0')]}/{before[(18, 'virtio1')]} -> "
+              f"{after[(17, 'virtio0')]}/{after[(18, 'virtio1')]}; hvc0 echo; ext2 copy intact "
+              f"after remount and reboot; {vda.group(0)[4:]}", flush=True)
+        print(f"DM-017/AMD: VM2: 'i6300ESB timer' bound to the hypervisor's 00:1e.0 (BAR febff000), "
+              f"/dev/watchdog0; kicked 8 s against 4 s, no reset; kicks stopped -> hypervisor "
+              f"reset in {took:.1f} s, DM reset and reloaded it, /init again in {boot_wd:.0f} s",
+              flush=True)
+        print(f"VM2: reboot -> DM reset, reloaded, /init again in {boot2:.0f} s; poweroff -> "
+              f"destroyed, DM exit 0; {io.group(0)[4:]}", flush=True)
+        # ponytail: VMX stops here until its backend has VT-d (iommu_arch_present is
+        # false); the VT-d slice runs HV-037 below on q35 with intel-iommu.
+        if vmx:
+            assert not re.search(r"Kernel panic|\[hv\] BUG|parked|EXCEPTION", q.transcript), \
+                "failure in log"
+            print("x86 DM PASS (VMX; HV-037 needs VT-d)", flush=True)
+            return
         # HV-037/AMD: the DM assigns 0:6.0 before the start and exits; the
         # hypervisor keeps answering the function's configuration space (no
         # CF8 of a real-time VM is forwarded) and its BAR stays mapped.
@@ -214,7 +238,7 @@ def run(log):
         prompt(q)
         edu_rw(q, 0xa5a55a5a)
         q.send("busybox poweroff -f\n")
-        q.wait(r"\[hv\] SVM: VM2 power-off \(S5\) - stopping all vCPUs\n", 30)
+        q.wait(rf"\[hv\] {name}: VM2 power-off \(S5\) - stopping all vCPUs\n", 30)
         q.focus(0)
         prompt(q)
         # The destroy hands 0:6.0 back: a new VM2 is given it again (one
@@ -226,21 +250,9 @@ def run(log):
         assert gone == ["HSM: vm0 pause rc 0", "HSM: vm0 destroy rc 0", "HSM: vm0 create rc 0",
                         "HSM: vm0 assign 2 0x30 rc 0", "HSM: vm0 assign 2 0x30 rc -16",
                         "HSM: vm0 deassign 2 0x30 rc 0", "HSM: vm0 destroy rc 0"], gone
-        assert re.search(r"\[hv\] SVM: VM2: PCI 0:6\.0 quiesced\n", q.transcript), "not quiesced"
+        assert re.search(rf"\[hv\] {name}: VM2: PCI 0:6\.0 quiesced\n", q.transcript), "not quiesced"
         assert not re.search(r"Kernel panic|\[hv\] BUG|parked|EXCEPTION", q.transcript), \
             "failure in log"
-        print(f"VM2: /init {boot1:.0f} s after the DM's start (TCG), at "
-              f"{float(init.group(1)):.1f} s on its clock; 2 CPUs; /proc/iomem as DM-004/AMD; "
-              f"lspci host bridge + virtio console, disk", flush=True)
-        print(f"VM2: INTx pins 17/18 {before[(17, 'virtio0')]}/{before[(18, 'virtio1')]} -> "
-              f"{after[(17, 'virtio0')]}/{after[(18, 'virtio1')]}; hvc0 echo; ext2 copy intact "
-              f"after remount and reboot; {vda.group(0)[4:]}", flush=True)
-        print(f"DM-017/AMD: VM2: 'i6300ESB timer' bound to the hypervisor's 00:1e.0 (BAR febff000), "
-              f"/dev/watchdog0; kicked 8 s against 4 s, no reset; kicks stopped -> hypervisor "
-              f"reset in {took:.1f} s, DM reset and reloaded it, /init again in {boot_wd:.0f} s",
-              flush=True)
-        print(f"VM2: reboot -> DM reset, reloaded, /init again in {boot2:.0f} s; poweroff -> "
-              f"destroyed, DM exit 0; {io.group(0)[4:]}", flush=True)
         print(f"HV-037/AMD: real-time VM2 --pt 0x30: lspci {', '.join(l[:7] for l in RT_LSPCI)} only; "
               f"0:6.0 config 1234:11e8, BAR0 {bar} (GPA = HPA) ID 0x10000ed and ~x, /init in "
               f"{boot_rt:.0f} s; its own assign refused (EPERM); DM exit: {dm4[-1][4:]}, config and "
@@ -253,9 +265,10 @@ def run(log):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--self-test", action="store_true")
+    parser.add_argument("--vmx", action="store_true")
     parser.add_argument("--log", default="build/x86-dm-gate.log")
     args = parser.parse_args()
     if args.self_test:
         self_test()
     else:
-        run(args.log)
+        run(args.log, args.vmx)
