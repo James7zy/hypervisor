@@ -1,0 +1,6 @@
+[hv] Hello from EL2
+SVM: launching VMID=
+SVM: cpu reports RAS
+[hv] EC=0x18 unhandled sysreg cpu0 S3_0_C5_C3_0 rd
+SVM: ERRIDR_EL1 reads 0
+SVM HVC: done (x1=0x0)
