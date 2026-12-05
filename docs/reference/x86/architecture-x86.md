@@ -591,7 +591,9 @@ classDiagram
 | `x86_guest_sipi` | AP 收到 SIPI：实模式，CS = vector << 8 | 写 VMCB 段寄存器、CR0、RIP | `guest/vcpu.c` `set_vcpu_startup_entry` |
 
 后端还提供 IOMMU（HV-028/AMD，ADR-0043）：
-- `x86_iommu_init`：`cpu.c` 在 `pci_scan` 之后调用一次。AMD 是 `svm/amd_iommu.c`（AMD-Vi），Intel 是 `vmx/vtd.c`（VT-d，legacy 模式，二级页表用 `svm/npt.c` 的 walker 加 `vtd_fmt`，队列失效；还没有中断重映射，见 [HV-028/Intel spec](../../superpowers/specs/2026-12-04-hv028-intel-design.md)）；
+- `x86_iommu_init`：`cpu.c` 在 `pci_scan` 之后调用一次。AMD 是 `svm/amd_iommu.c`（AMD-Vi），Intel 是 `vmx/vtd.c`（VT-d，legacy 模式，二级页表用 `svm/npt.c` 的 walker 加 `vtd_fmt`，队列失效，见 [HV-028/Intel spec](../../superpowers/specs/2026-12-04-hv028-intel-design.md)；中断重映射开启、兼容格式中断被挡，见 [HV-028/Intel-IR spec](../../superpowers/specs/2026-12-04-hv028-intel-ir-design.md)）；
+- `x86_iommu_rte(pin, rte)`：`ioapic.c` 路由一个引脚时调用，返回引脚该写入的 RTE。AMD 原样返回（I/O APIC 的中断不经重映射）；
+  VT-d 用这个 RTE 写引脚的 IRTE（handle = 引脚号，只接受 I/O APIC 的源 ID），返回可重映射格式的 RTE；
 - 5 个 `iommu_arch_*` 钩子；
 - `vm_arch_create` 最后调用 common 的 `x86_vm_pt_assign`，按直通表逐个 `iommu_assign`，失败就销毁这个 VM。
 
@@ -638,6 +640,10 @@ SVM 的 VMCB 就是普通内存，所以没有问题。VMX 不能直接用 VMREA
 > **2026-12-04 修订（HV-028/Intel）**：VMX 有了 VT-d 后端（`vmx/vtd.c`）。`make test-x86 X86=vmx` 加跑 `vmx-pt` / `vmx-pt-absent`；
 > `make test-x86-dm X86=vmx` 改在 q35 + `intel-iommu` 上跑，包括 HV-037 的实时 VM2 直通
 > （[HV-028/Intel spec](../../superpowers/specs/2026-12-04-hv028-intel-design.md)）。
+
+> **2026-12-04 修订（HV-028/Intel-IR）**：VT-d 开启中断重映射，接缝加 `x86_iommu_rte`（上面 IOMMU 一节）。直通设备的 MSI 一律被挡并记 fault；
+> `vmx-pt` 与 `make test-x86-dm X86=vmx` 的 QEMU 改用 `intremap=on` 加 `kernel-irqchip=split`
+> （[HV-028/Intel-IR spec](../../superpowers/specs/2026-12-04-hv028-intel-ir-design.md)）。
 
 `vcpu_arch_reset` 和 `vcpu_arch_destroy` 末尾要调用 `x86_vcpu_reset` / `x86_vcpu_destroy`。`vm_arch_create` 要在配置检查（vmid、APIC 页重叠、ASID 唯一）之后、建二级页表之前调用 `x86_vm_boot_prepare`。`vcpu_arch_resume` / `put` / `block` 用 `x86_fx_load` / `x86_fx_save`。退出之后，用解码出来的信息调用 `x86_exit_*`。进入 guest 之前，用 `x86_vlapic` 和 `vlapic_flush` 决定注入哪个中断、是否打开中断窗口。
 

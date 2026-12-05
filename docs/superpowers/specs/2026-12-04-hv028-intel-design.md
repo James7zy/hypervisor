@@ -86,6 +86,9 @@ ADR-0043 要求“分给 VM 的设备不能发 MSI”。AMD-Vi 用 DTE 的 IV = 
 **guest 可以让自己的设备向任意 pCPU 发任意中断（包括 NMI）**。代码里有 `shortcut:` 注释，ADR-0043 加了修订说明。
 gate 的 edu 不发 MSI，看不到这一条。在不可信 guest 拿到直通设备的 VT-d 主机上运行之前必须先做 IR。
 
+**2026-12-04 修订**：已由 [HV-028/Intel-IR](2026-12-04-hv028-intel-ir-design.md) 关闭（IR 开启、CFI 清零、直通设备的 MSI 被挡并上报）；
+本 spec 里 `intremap=off` 的 gate 参数随之改为 `intremap=on` 加 `kernel-irqchip=split`。
+
 ### D8 GoF 检查
 
 - 复用：**Bridge**（ADR-0043 的编译期钩子，`iommu.c` 管归属与顺序，`vtd.c` 管表）；**Strategy**（数据形式，`struct npt_fmt`）——
@@ -244,7 +247,7 @@ gpa=0xfe700000`（最高 BAR 之外停 vCPU）；`done VM0 (x1=0xffffffff)`（pt
 
 ## 已知缺口
 
-- **MSI 不受限（D7）**：没有中断重映射，guest 拥有的设备可以发任意中断。
+- ~~**MSI 不受限（D7）**：没有中断重映射，guest 拥有的设备可以发任意中断。~~ 已由 HV-028/Intel-IR 关闭。
 - 只支持一个 DRHD、一跳 scope 路径、4 级表、2 MB 叶子、QI；不满足的单元整体不启用（fail-closed）。典型客户端平台有核显单元
   + INCLUDE_PCI_ALL 单元两个 DRHD，在这里不能直通。
 - 没有 SNP（ECAP.SC）：设备的 no-snoop DMA 对 guest 不一致，不影响隔离。

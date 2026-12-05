@@ -90,6 +90,12 @@ void x86_vcpu_destroy(struct vcpu *v);
  * blocked, once, on the boot pCPU after pci_scan; no IOMMU leaves
  * iommu_arch_present() false. */
 void x86_iommu_init(void);
+/* ioapic.c: what pin `pin` of the I/O APIC holds for the redirection entry
+ * `rte` (compatibility format). AMD-Vi: `rte` (the I/O APIC's requests are
+ * not remapped). VT-d with interrupt remapping: the pin's IRTE is written
+ * from `rte` and the remappable-format entry returned. Boot pCPU or VM
+ * creation, not in an interrupt handler (it may wait for the IOMMU). */
+u64 x86_iommu_rte(u32 pin, u64 rte);
 /* vm_x86.c: give the VM the devices of its passthrough table (iommu_assign);
  * vm_arch_create calls it last, once the VM exists, and destroys the VM if
  * it fails. */
