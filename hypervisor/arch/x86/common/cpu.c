@@ -30,6 +30,10 @@ extern const u64 x86_irq_vectors[3];      /* timer, kick, spurious (entry.S) */
 extern const u64 x86_gsi_vectors[IOAPIC_PINS_MAX];
 void x86_exception(struct x86_frame *f);
 
+#ifdef CONFIG_X86_WX_TEST
+#include "wx_test.h"
+#endif
+
 static u64 idt[2 * 256] __attribute__((aligned(16)));
 static volatile int ud_selftest;
 
@@ -80,6 +84,7 @@ void x86_percpu_bind(u32 pcpu)
 
 void cpu_arch_init(void)
 {
+    x86_mmu_init();                       /* HV-038/x86: before any AP starts */
     x86_percpu_bind(0);                   /* the IRQ path reads it from here on */
     /* Mask both 8259s: the BIOS leaves them on vectors 0x08-0x0F, which
      * would alias #DF..#PF the first time interrupts are enabled. The
@@ -106,6 +111,9 @@ void cpu_arch_init(void)
     pci_scan();                           /* XL-022: before any VM is created */
     printk("x86: PCI: %u devices\n", (unsigned)pci_n_pdevs);
     x86_iommu_init();
+#ifdef CONFIG_X86_WX_TEST
+    x86_wx_test();                        /* test-only (HV-038/x86) */
+#endif
 }
 
 void x86_exception(struct x86_frame *f)
@@ -116,6 +124,10 @@ void x86_exception(struct x86_frame *f)
         x86_irq((u32)f->vector);
         return;
     }
+#ifdef CONFIG_X86_WX_TEST
+    if (wx_fault(f))
+        return;
+#endif
     if (f->vector == X86_VEC_UD && ud_selftest) {
         ud_selftest = 0;
         f->rip += 2U;                       /* UD2 is 0F 0B */
@@ -139,34 +151,6 @@ void cpu_arch_halt(void)
 void cpu_arch_system_off(void)
 {
     cpu_arch_halt();
-}
-
-/* shortcut: x86 maps all RAM identity at its ring 0 (no NX/SMEP/SMAP
- * hardening yet); give it a window like arm64's with that sub-ticket. */
-void *cpu_arch_map_ram(uintptr_t pa, size_t len)
-{
-    (void)len;
-    return (void *)pa;
-}
-
-void cpu_arch_unmap_ram(void *va, size_t len)
-{
-    (void)va;
-    (void)len;
-}
-
-/* HV-032: the same identity map (see cpu_arch_map_ram's shortcut). */
-void *cpu_arch_map_ram_slot(u32 slot, uintptr_t pa, size_t len)
-{
-    if (slot >= CPU_RAM_SLOTS || len == 0U || len > CPU_RAM_SLOT_SIZE ||
-        (pa & 0xFFFU) != 0U)
-        return NULL;
-    return (void *)pa;
-}
-
-void cpu_arch_unmap_ram_slot(u32 slot)
-{
-    (void)slot;
 }
 
 /* Caches are coherent with every access the guest can make. */
