@@ -31,10 +31,15 @@ void amdvi_pt_teardown(struct pg_pool *pool, u64 *root);
 int  amdvi_pt_lookup(const u64 *root, u64 iova, u64 *pa);
 
 /* A requester that may do no DMA: valid, translated, Mode 0, no read or
- * write permission (Linux clear_dte_entry). Its interrupts pass untouched
- * (IV = 0): on real boards the I/O APIC and HPET signal through their own
- * requester ids, which stay blocked for DMA. */
+ * write permission (Linux clear_dte_entry). Every requester starts so, and
+ * its interrupts pass untouched (IV = 0): on real boards the I/O APIC and
+ * HPET signal through their own requester ids, which stay blocked for DMA,
+ * and so do the devices no VM was ever given. */
 void amdvi_dte_blocked(u64 dte[4]);
+/* A requester taken back from a VM (iommu_arch_detach): blocked as above,
+ * and its MSIs target-aborted as when attached (IV = 1, IntCtl = 00b) --
+ * the guest may have left it programmed to aim one at any pCPU. */
+void amdvi_dte_released(u64 dte[4]);
 /* A requester translated through `root` (AMDVI_LEVELS) in domain `domid`.
  * Its MSIs are target-aborted (IV = 1, IntCtl = 00b, no pass bits): a
  * guest could otherwise aim one at any pCPU, an NMI or an unhandled vector

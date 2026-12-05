@@ -116,3 +116,12 @@ sequenceDiagram
 - **QEMU 的表现**：9.2 的 virt 默认给 SMMU `stage=nested`，所以有 Stage 2；9.1 及以前的机器类型只有 Stage 1，正好用来验证“拒绝”这条路径。
   `STE.S2R` = 1 时，Stage-2 的翻译故障会写进 event 队列（地址是 DMA 地址，RnW 位与规范一致），所以 gate 能同时验证“被挡住”和“被上报”，这一点比 AMD-Vi 强。
   QEMU 只在第一次 DMA 时才读取并缓存 STE，所以漏发 `CMD_CFGI_STE` 在 QEMU 上看不出来。
+
+## 2026-12-05 修订：AMD-Vi 释放的设备照样挡 MSI（ADR-0044 关卡②条件①）
+
+- `iommu_arch_detach` 写 `amdvi_dte_released()`：DMA 照“三家怎么接”表里的 `detach` 挡住，另置 `IV` = 1、`IntCtl` = 00b，与 attach 一致，
+  四个 qword 全写，失效命令不变。启动时的默认表项仍是 `IV` = 0：I/O APIC、HPET、IOMMU 自己和从没分给 VM 的设备，中断照常送达。
+  上表 AMD-Vi 一格的“detach / 默认”因此不再相同。旧代码其实没有漏（detach 只写 qword 0、1，attach 的 `IV` = 1 留在 qword 2），
+  只是碰巧；ADR-0044 的 /AMD 在 qword 2 放 IRT 指针后就不成立了（[调试记录](../debug/2026-12-05-amdvi-detach-iv.md)）。
+- 更正上文“QEMU 只有在 `intremap=on` 时才会检查 IV”：`pt=off` 时 QEMU 对设备的每个 MSI 都读 DTE，`IV` = 1 即丢弃。
+  pt 场景据此验证“被释放的设备发不出 MSI”。

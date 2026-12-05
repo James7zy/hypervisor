@@ -17,7 +17,8 @@
  *      HV-028/AMD spec; its VT-d records a fault);
  *   4. VM1 gives the device back: a write to the GPA of step 2 is blocked
  *      even though steps 1-2 left translations in QEMU's IOTLB (detach
- *      flushes them); then VM1 gets the device again;
+ *      flushes them), and so is the MSI its guest may have left programmed
+ *      (pt_dma_msi); then VM1 gets the device again;
  *   5. the unassigned edu writes to 32 MB: blocked by its default entry.
  * Every word touched is restored. edu (QEMU hw/misc/edu.c): DMA source
  * 0x80, destination 0x88, count 0x90, command 0x98 (bit 0 run, bit 1 edu ->
@@ -48,6 +49,31 @@ static bool pt_dma(const struct pci_pdev *p, u64 src, u64 dst, bool to_mem)
         if (cpu_arch_now() > end)
             return false;
     return true;
+}
+
+/* Whether edu's MSI (capability at 0x40, 64-bit, Bus Master on), as a
+ * guest could program it, reaches this pCPU: vector X86_VEC_KICK to APIC
+ * ID 0 with interrupts off, so a delivered one waits in the LAPIC's IRR
+ * (edu raises it synchronously, under the BAR write). Remappable format,
+ * handle 0x40, which has no IRTE: QEMU's VT-d delivers the compatibility
+ * format whatever CFI says (HV-028/Intel-IR spec). AMD-Vi with IV = 0 would
+ * pass it on as compatibility format: APIC ID 0. */
+static bool pt_dma_msi(const struct pci_pdev *p)
+{
+    volatile u8 *bar = (volatile u8 *)(uintptr_t)p->bar[0].base;
+    u16 ctl = (u16)pci_cfg_read(p->bdf, 0x42, 2);
+    bool hit;
+
+    pci_cfg_write(p->bdf, 0x44, 4, 0xFEE00010U | (0x40U << 5));
+    pci_cfg_write(p->bdf, 0x48, 4, 0);
+    pci_cfg_write(p->bdf, 0x4C, 2, X86_VEC_KICK);
+    pci_cfg_write(p->bdf, 0x42, 2, ctl | 1U);                   /* MSI Enable */
+    *(volatile u32 *)(bar + 0x60) = 1;                          /* raise */
+    hit = (*(volatile u32 *)(uintptr_t)(0xFEE00200U + X86_VEC_KICK / 32U * 0x10U) &
+           (1U << (X86_VEC_KICK % 32U))) != 0U;                 /* IRR */
+    *(volatile u32 *)(bar + 0x64) = 1;                          /* ack while MSI: no INTx */
+    pci_cfg_write(p->bdf, 0x42, 2, ctl);
+    return hit;
 }
 
 /* Memory decoding and bus mastering on; the old command word back. */
@@ -81,7 +107,7 @@ static void x86_pt_dma_test(void)
     volatile u64 *alias = (volatile u64 *)(uintptr_t)gpa;          /* VM0's RAM */
     volatile u64 *outside = (volatile u64 *)(uintptr_t)PT_DMA_OUTSIDE;
     u64 save[3] = { mine[0], mine[1], *outside }, alias1 = alias[1];
-    bool ok, back, after, rel_ok, again, other_ok = false, other_blocked = false;
+    bool ok, back, after, msi, rel_ok, again, other_ok = false, other_blocked = false;
 
     for (u32 i = 0; i < pci_n_pdevs; i++) {
         if (pci_pdevs[i].bdf == c->arch.pt[0].bdf)
@@ -111,11 +137,12 @@ static void x86_pt_dma_test(void)
     rel_ok = iommu_release(&vm[1], p->bdf) == 0;
     back = pt_dma(p, PT_DMA_BUF, gpa + 8U, true);
     after = mine[1] == 0U;
+    msi = pt_dma_msi(p);
     again = iommu_assign(&vm[1], p->bdf) == 0;
     vm_lc_unlock(&vm[1]);
-    printk("[hv] pt-dma: released %s, its write %s; assigned again %s\n",
+    printk("[hv] pt-dma: released %s, its write %s, its MSI %s; assigned again %s\n",
            rel_ok && back ? "ok" : "FAILED", after ? "blocked" : "WRITTEN",
-           again ? "ok" : "FAILED");
+           msi ? "DELIVERED" : "blocked", again ? "ok" : "FAILED");
 
     if (other != NULL) {
         u16 br = pt_dma_bridge((u32)(other->bdf >> 8));

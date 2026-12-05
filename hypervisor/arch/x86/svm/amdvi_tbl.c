@@ -111,6 +111,12 @@ void amdvi_dte_blocked(u64 dte[4])
     dte[1] = dte[2] = dte[3] = 0;
 }
 
+void amdvi_dte_released(u64 dte[4])
+{
+    amdvi_dte_blocked(dte);
+    dte[2] = DTE_IV;                            /* IntTabLen 0, IntCtl 00b: abort */
+}
+
 void amdvi_dte_attach(u64 dte[4], const u64 *root, u16 domid)
 {
     dte[0] = DTE_V | DTE_TV | ((u64)AMDVI_LEVELS << 9) |
