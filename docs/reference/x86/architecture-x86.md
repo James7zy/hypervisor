@@ -275,6 +275,21 @@ flowchart TD
 > 实现。当前通用代码经 `vm_arch_create()` / `vcpu_arch_load()` 进入 ARM Stage-2，
 > 不直接调用 `stage2_*`；本仓库没有通用 `stage2_map()` API。移植成本尚未实证。
 
+### 4.1 hypervisor 自己的页表（HV-038/x86）
+
+`head.S` 的 4 GB 恒等映射（可读写执行）只用到 BSP 进 C。`cpu_arch_init` 第一行的 `x86_mmu_init`
+（`arch/x86/common/mmu.c`）另建一套表再切 `CR3`，SVM 与 VMX 共用：
+
+| 区间 | 权限 |
+| --- | --- |
+| 镜像（4 KB 页） | `.text` 与 AP 蹦床页只读可执行；`.rodata`、低 1 MB 只读 NX；`.data`、`.bss`（栈、各种池）读写 NX |
+| 4 GB 内其余 2 MB 页 | 读写 NX |
+| 每个静态 VM 的 RAM | 不映射；只能经 `cpu_arch_map_ram` 的 per-pCPU 窗口（256 GB 起）或 `cpu_arch_map_ram_slot`（512 GB + pa） |
+
+`EFER.NXE` 必需（没有就停机），`CR0.WP` 总是开，`CR4.SMEP/SMAP` 按 CPUID 开。AP 蹦床在进长模式时
+置 `LME | NXE`，`CR3` 取自蹦床副本里的 `x86_tramp_cr3`。设计与取舍见
+[HV-038/x86 spec](../../superpowers/specs/2026-12-05-hv038-x86-design.md)。
+
 ---
 
 ## 5. 中断虚拟化：vGICv3 vs vLAPIC + APICv

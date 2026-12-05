@@ -62,8 +62,8 @@ void cpu_arch_dcache_clean(const void *p, size_t len);
 /* Reach RAM outside the hypervisor's own image -- a guest's -- for one
  * access: map [pa, pa + len), use the returned pointer, unmap it with the
  * same len before the next map on this pCPU. NULL: not mappable now.
- * ARM (HV-038): EL2 maps no guest RAM by default; this is the pCPU's
- * private window, at most 1 GB. x86: RAM is identity-mapped, pa itself. */
+ * EL2 / ring 0 maps no guest RAM by default (HV-038); this is the pCPU's
+ * private window, at most 1 GB, read-write, never executable. */
 void *cpu_arch_map_ram(uintptr_t pa, size_t len);
 void cpu_arch_unmap_ram(void *va, size_t len);
 
@@ -73,7 +73,8 @@ void cpu_arch_unmap_ram(void *va, size_t len);
  * sees until unmapped. NULL unless pa is page-aligned, 0 < len <=
  * CPU_RAM_SLOT_SIZE, slot < CPU_RAM_SLOTS and the slot is free. The caller
  * makes sure no pCPU still uses a slot it unmaps.
- * ARM: an L3 table of its own, behind the per-pCPU windows. x86: pa. */
+ * ARM: an L3 table of its own, behind the per-pCPU windows. x86: at
+ * 512 GB + pa (mmu.c), and also NULL if a page is another slot's. */
 #define CPU_RAM_SLOTS     16U
 #define CPU_RAM_SLOT_SIZE 0x20000U    /* 128 KB */
 void *cpu_arch_map_ram_slot(u32 slot, uintptr_t pa, size_t len);

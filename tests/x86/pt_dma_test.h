@@ -20,7 +20,8 @@
  *      flushes them), and so is the MSI its guest may have left programmed
  *      (pt_dma_msi); then VM1 gets the device again;
  *   5. the unassigned edu writes to 32 MB: blocked by its default entry.
- * Every word touched is restored. edu (QEMU hw/misc/edu.c): DMA source
+ * Every word touched is restored, each through this pCPU's RAM window
+ * (HV-038/x86: guest RAM is not mapped otherwise). edu (QEMU hw/misc/edu.c): DMA source
  * 0x80, destination 0x88, count 0x90, command 0x98 (bit 0 run, bit 1 edu ->
  * memory); its buffer is at 0x40000; the unassigned edu masks addresses
  * to 28 bits (VM1's runs with 32, for pt1), so every address here is
@@ -76,6 +77,27 @@ static bool pt_dma_msi(const struct pci_pdev *p)
     return hit;
 }
 
+/* One word of host memory at pa through the window; ~0 if unmappable. */
+static u64 pt_rd(u64 pa)
+{
+    const volatile u64 *p = cpu_arch_map_ram((uintptr_t)pa, 8U);
+    u64 v = p != NULL ? *p : ~0ULL;
+
+    if (p != NULL)
+        cpu_arch_unmap_ram((void *)(uintptr_t)p, 8U);
+    return v;
+}
+
+static void pt_wr(u64 pa, u64 v)
+{
+    volatile u64 *p = cpu_arch_map_ram((uintptr_t)pa, 8U);
+
+    if (p != NULL) {
+        *p = v;
+        cpu_arch_unmap_ram((void *)(uintptr_t)p, 8U);
+    }
+}
+
 /* Memory decoding and bus mastering on; the old command word back. */
 static u16 pt_dma_master(u16 bdf)
 {
@@ -103,10 +125,10 @@ static void x86_pt_dma_test(void)
     const struct vm_config *c = &vm_configs[1];
     const struct pci_pdev *p = NULL, *other = NULL;
     u64 gpa = c->mem_base + c->mem_size - 0x1000U;
-    volatile u64 *mine = (volatile u64 *)(uintptr_t)(c->ram_pa + c->mem_size - 0x1000U);
-    volatile u64 *alias = (volatile u64 *)(uintptr_t)gpa;          /* VM0's RAM */
-    volatile u64 *outside = (volatile u64 *)(uintptr_t)PT_DMA_OUTSIDE;
-    u64 save[3] = { mine[0], mine[1], *outside }, alias1 = alias[1];
+    u64 mine = c->ram_pa + c->mem_size - 0x1000U;
+    u64 alias = gpa;                                                /* VM0's RAM */
+    u64 save[3] = { pt_rd(mine), pt_rd(mine + 8U), pt_rd(PT_DMA_OUTSIDE) };
+    u64 alias1 = pt_rd(alias + 8U);
     bool ok, back, after, msi, rel_ok, again, other_ok = false, other_blocked = false;
 
     for (u32 i = 0; i < pci_n_pdevs; i++) {
@@ -121,22 +143,22 @@ static void x86_pt_dma_test(void)
     }
     u16 cmd = pt_dma_master(p->bdf);
 
-    mine[0] = 0x316d642d7470ULL;                                    /* "pt-dm1" */
-    mine[1] = 0;
-    *outside = PT_DMA_MARK;
+    pt_wr(mine, 0x316d642d7470ULL);                                 /* "pt-dm1" */
+    pt_wr(mine + 8U, 0);
+    pt_wr(PT_DMA_OUTSIDE, PT_DMA_MARK);
     ok = pt_dma(p, gpa, PT_DMA_BUF, false) && pt_dma(p, PT_DMA_BUF, gpa + 8U, true) &&
          pt_dma(p, PT_DMA_BUF, PT_DMA_OUTSIDE, true);
     printk("[hv] pt-dma: %s; VM1 RAM %s; VM0 RAM %s; outside %s\n",
            ok ? "3 DMAs done" : "a DMA timed out",
-           mine[1] == mine[0] ? "written" : "NOT written",
-           alias[1] == alias1 ? "untouched" : "WRITTEN",
-           *outside == PT_DMA_MARK ? "blocked" : "WRITTEN");
+           pt_rd(mine + 8U) == pt_rd(mine) ? "written" : "NOT written",
+           pt_rd(alias + 8U) == alias1 ? "untouched" : "WRITTEN",
+           pt_rd(PT_DMA_OUTSIDE) == PT_DMA_MARK ? "blocked" : "WRITTEN");
 
-    mine[1] = 0;
+    pt_wr(mine + 8U, 0);
     vm_lc_lock(&vm[1]);
     rel_ok = iommu_release(&vm[1], p->bdf) == 0;
     back = pt_dma(p, PT_DMA_BUF, gpa + 8U, true);
-    after = mine[1] == 0U;
+    after = pt_rd(mine + 8U) == 0U;
     msi = pt_dma_msi(p);
     again = iommu_assign(&vm[1], p->bdf) == 0;
     vm_lc_unlock(&vm[1]);
@@ -150,7 +172,7 @@ static void x86_pt_dma_test(void)
         u16 ocmd = pt_dma_master(other->bdf);
 
         other_ok = pt_dma(other, PT_DMA_BUF, PT_DMA_OUTSIDE, true);
-        other_blocked = *outside == PT_DMA_MARK;
+        other_blocked = pt_rd(PT_DMA_OUTSIDE) == PT_DMA_MARK;
         pci_cfg_write(other->bdf, 0x04, 2, ocmd);
         if (br != 0U)
             pci_cfg_write(br, 0x04, 2, brcmd);
@@ -160,9 +182,9 @@ static void x86_pt_dma_test(void)
            other_blocked ? "blocked" : "WRITTEN");
 
     pci_cfg_write(p->bdf, 0x04, 2, cmd);
-    mine[0] = save[0];
-    mine[1] = save[1];
-    *outside = save[2];
+    pt_wr(mine, save[0]);
+    pt_wr(mine + 8U, save[1]);
+    pt_wr(PT_DMA_OUTSIDE, save[2]);
 }
 
 /* HV-019/AMD: VM1's edu INTx (host GSI 20 -> its pin 16) is routed to

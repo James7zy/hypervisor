@@ -23,6 +23,8 @@ arch-objs := \
     arch/x86/common/head.o \
     arch/x86/common/entry.o \
     arch/x86/common/cpu.o \
+    arch/x86/common/mmu.o \
+    arch/x86/common/x86_pt.o \
     arch/x86/common/uart_16550.o \
     arch/x86/common/acpi.o \
     arch/x86/common/lapic.o \
