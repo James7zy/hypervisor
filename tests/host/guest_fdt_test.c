@@ -151,7 +151,8 @@ int main(int argc, char **argv)
 
     /* HV-037/ARM: one given a PCI function has the bus node back -- the
      * hypervisor's: the INTx map (pt INTx: 00:02.0's INTA is SPI 5, INTID
-     * 37, as on the host), no MSI -- and claims the BARs as placed. */
+     * 37, as on the host), (HV-061/ARM) the msi-map to the hypervisor's
+     * vITS, no dma-coherent -- and claims the BARs as placed. */
     static uint8_t pt[sizeof(buf)];
     static const uint8_t key[16] = { 0, 0, 0x10, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1 };
     static const uint8_t spi[12] = { 0, 0, 0, 0, 0, 0, 0, 5, 0, 0, 0, 4 };
@@ -162,7 +163,9 @@ int main(int argc, char **argv)
     TEST_ASSERT(memmem(pt, np, "pcie@3f000000", 14) != NULL && memmem(pt, np, "rtc@9010000", 12) == NULL);
     TEST_ASSERT(memmem(pt, np, "linux,pci-probe-only", 21) != NULL &&
                 memmem(pt, np, "interrupt-map", 14) != NULL && memmem(pt, np, "#interrupt-cells", 17) != NULL &&
-                memmem(pt, np, "msi-map", 8) == NULL);
+                memmem(pt, np, "msi-map", 8) != NULL && memmem(pt, np, "its@8080000", 12) != NULL &&
+                memmem(pt, np, "dma-coherent", 13) == NULL);
+    TEST_ASSERT(memmem(tight, nr, "its@8080000", 12) == NULL && memmem(tight, nr, "msi-map", 8) == NULL);
     TEST_ASSERT(edu != NULL && memcmp(edu + 28, spi, sizeof(spi)) == 0);
     TEST_ASSERT(memmem(buf, n, "interrupt-map", 14) != NULL && memmem(buf, n, "msi-map", 8) != NULL);
     bad.rtvm = 0;

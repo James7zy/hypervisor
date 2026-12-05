@@ -16,6 +16,8 @@
  *      hypervisor reports the fault (the gate expects its line).
  *   3. VM0's function through VM1's window: its BAR moved onto VM1's and
  *      its decoding turned off -- both writes must be dropped.
+ *   HV-061/ARM: VM1, a static VM given a PCI function, has a vITS (its
+ *   MSIs' translator): the ITS frame answers as one.
  * VM0 runs smmu_unassigned: a second edu at 00:03.0 whose StreamID nobody
  * was given, driven raw (its ECAM page and BAR are device windows). VM0's
  * RAM is identity-mapped, so an untranslated copy would arrive in its own
@@ -38,6 +40,7 @@
 #define SRC       0x40300000UL                      /* inside VM1's 2 MB */
 #define DST       0x40301000UL
 #define DST_OUT   0x40302000UL
+#define ITS       0x08080000UL                      /* the vITS frame */
 
 static unsigned int r32(unsigned long a) { return *(volatile unsigned int *)a; }
 static void w32(unsigned long a, unsigned int v) { *(volatile unsigned int *)a = v; }
@@ -108,6 +111,10 @@ void SVM_ENTRY _start(void)
     }
     svm_puts("[svm] smmu: config space through the hypervisor: edu, BAR0 placed and sized, "
              "not moved; others all ones\n");
+    if ((r32(ITS + 0xFFE8) & 0xF0U) == 0x30U && (r32(ITS + 0x8) & 1U) != 0U)  /* PIDR2, TYPER */
+        svm_puts("[svm] smmu: vITS present\n");
+    else
+        svm_puts("[svm] smmu: vITS MISSING\n");
 #endif
     w32(ECAM + 0x04, 0x6U);                         /* memory space, bus master */
     w32(BAR + 0x04, 0x12345678U);                   /* edu's liveness register: ~x */

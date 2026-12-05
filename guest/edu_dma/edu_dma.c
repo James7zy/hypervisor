@@ -16,6 +16,13 @@
  *   edu_dma: own RAM copy ok
  *   edu_dma: outside 0x41000000 blocked
  *   edu_dma: 4 interrupts
+ *
+ * HV-061/ARM: msi=1 takes the interrupt as an MSI instead of INTx, and
+ * forge=<doorbell> then has the device write EventID 1 -- a vector it does
+ * not have -- to that MSI doorbell by DMA, with no interrupt of its own.
+ * Without outside= there is no outside read (two interrupts, no fault):
+ *
+ *   edu_dma: forged EventID 1 at 0x8090040: 2 interrupts
  */
 #include <linux/atomic.h>
 #include <linux/completion.h>
@@ -40,6 +47,10 @@
 
 static unsigned long outside;
 module_param(outside, ulong, 0444);
+static bool msi;
+module_param(msi, bool, 0444);
+static unsigned long forge;
+module_param(forge, ulong, 0444);
 
 static void __iomem *regs;
 static DECLARE_COMPLETION(done);
@@ -57,18 +68,20 @@ static irqreturn_t edu_irq(int irq, void *dev)
 	return IRQ_HANDLED;
 }
 
-/* One transfer; waits for its interrupt, then (whether or not it came) for
- * the device to finish, so a lost interrupt is counted, not a lost copy. */
-static void xfer(u64 src, u64 dst, u32 cmd)
+/* One transfer; waits for its interrupt (if it asks for one), then
+ * (whether or not it came) for the device to finish, so a lost interrupt
+ * is counted, not a lost copy. */
+static void xfer(u64 src, u64 dst, u32 len, u32 cmd)
 {
 	int i;
 
 	reinit_completion(&done);
 	writeq(src, regs + EDU_DMA_SRC);
 	writeq(dst, regs + EDU_DMA_DST);
-	writeq(LEN, regs + EDU_DMA_CNT);
-	writeq(cmd | EDU_CMD_START | EDU_CMD_IRQ, regs + EDU_DMA_CMD);
-	wait_for_completion_timeout(&done, HZ);
+	writeq(len, regs + EDU_DMA_CNT);
+	writeq(cmd | EDU_CMD_START, regs + EDU_DMA_CMD);
+	if (cmd & EDU_CMD_IRQ)
+		wait_for_completion_timeout(&done, HZ);
 	for (i = 0; i < 100 && (readq(regs + EDU_DMA_CMD) & EDU_CMD_START); i++)
 		msleep(10);
 }
@@ -77,7 +90,7 @@ static int edu_probe(struct pci_dev *pdev, const struct pci_device_id *id)
 {
 	dma_addr_t da, db;
 	u8 *a, *b;
-	int rc, i, zero = 0;
+	int rc, i, irq, zero = 0;
 
 	rc = pcim_enable_device(pdev);
 	if (rc == 0)
@@ -90,26 +103,42 @@ static int edu_probe(struct pci_dev *pdev, const struct pci_device_id *id)
 		return -ENODEV;
 	}
 	pci_set_master(pdev);
-	rc = devm_request_irq(&pdev->dev, pdev->irq, edu_irq, IRQF_SHARED, "edu_dma", pdev);
-	pr_info("edu_dma: %s irq %d%s\n", pci_name(pdev), pdev->irq, rc ? " not requested" : "");
+	irq = pdev->irq;
+	if (msi) {
+		rc = pci_alloc_irq_vectors(pdev, 1, 1, PCI_IRQ_MSI);
+		irq = rc < 0 ? rc : pci_irq_vector(pdev, 0);
+	}
+	rc = irq < 0 ? irq : devm_request_irq(&pdev->dev, irq, edu_irq, IRQF_SHARED, "edu_dma", pdev);
+	pr_info("edu_dma: %s irq %d%s\n", pci_name(pdev), irq, rc ? " not requested" : "");
 
 	for (i = 0; i < LEN; i++)
 		a[i] = (u8)(i * 7 + 1);		/* never zero */
 	memset(b, 0xFF, LEN);
-	xfer(da, EDU_BUF, 0);
-	xfer(EDU_BUF, db, EDU_CMD_TO_RAM);
+	xfer(da, EDU_BUF, LEN, EDU_CMD_IRQ);
+	xfer(EDU_BUF, db, LEN, EDU_CMD_TO_RAM | EDU_CMD_IRQ);
 	pr_info("edu_dma: own RAM copy %s\n", memcmp(a, b, LEN) ? "BAD" : "ok");
 
-	memset(b, 0xFF, LEN);
-	xfer(outside, EDU_BUF, 0);
-	xfer(EDU_BUF, db, EDU_CMD_TO_RAM);
-	for (i = 0; i < LEN; i++)
-		zero += b[i] == 0;
-	if (zero == LEN)
-		pr_info("edu_dma: outside 0x%lx blocked\n", outside);
-	else
-		pr_info("edu_dma: outside 0x%lx READ %16ph\n", outside, b);
+	if (outside) {
+		memset(b, 0xFF, LEN);
+		xfer(outside, EDU_BUF, LEN, EDU_CMD_IRQ);
+		xfer(EDU_BUF, db, LEN, EDU_CMD_TO_RAM | EDU_CMD_IRQ);
+		for (i = 0; i < LEN; i++)
+			zero += b[i] == 0;
+		if (zero == LEN)
+			pr_info("edu_dma: outside 0x%lx blocked\n", outside);
+		else
+			pr_info("edu_dma: outside 0x%lx READ %16ph\n", outside, b);
+	}
 	pr_info("edu_dma: %d interrupts\n", atomic_read(&irqs));
+
+	if (forge) {
+		*(__le32 *)a = cpu_to_le32(1);		/* EventID 1: edu has vector 0 only */
+		xfer(da, EDU_BUF, 4, 0);
+		xfer(EDU_BUF, forge, 4, EDU_CMD_TO_RAM);
+		msleep(100);
+		pr_info("edu_dma: forged EventID 1 at 0x%lx: %d interrupts\n", forge,
+			atomic_read(&irqs));
+	}
 	return 0;
 }
 

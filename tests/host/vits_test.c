@@ -37,6 +37,16 @@ const struct vm_config vm_configs[NR_VMS] = {
 static const struct vm_config cfg1 = {
     .load_order = VM_LOAD_POST_LAUNCHED, .mem_base = RAM, .mem_size = RAM_SZ,
 };
+/* HV-061/ARM: static VMs, with and without a PCI function. Their RAM is
+ * their own (ram_pa), here from PA + 0x18000: CMDQ and ITT inside it, DEVT
+ * and COLT -- Service VM pages to the fake Stage-2 -- outside. */
+static const struct vm_config cfg_static = {
+    .load_order = VM_LOAD_STATIC, .mem_base = RAM, .mem_size = RAM_SZ, .ram_pa = PA + 0x18000ULL,
+    .arch.pt_bdf = { 0x10 },
+};
+static const struct vm_config cfg_static_nopt = {
+    .load_order = VM_LOAD_STATIC, .mem_base = RAM, .mem_size = RAM_SZ, .ram_pa = PA + 0x18000ULL,
+};
 static u8 ram[RAM_SZ];
 static int maps, bad_maps, refills, injected;
 static u32 inj_vcpu, inj_intid, q;          /* q: the next command slot */
@@ -306,6 +316,28 @@ int main(void)
     injected = 0;
     wr32(GITS_TRANSLATER, 3);
     TEST_ASSERT(injected == 0);
+
+    /* HV-061/ARM: a static VM given a PCI function has a vITS, one without
+     * none; its tables must be in its own RAM, not merely in a Service VM
+     * page. */
+    struct vm plain = { .config = &cfg_static_nopt };
+    TEST_ASSERT(!vits_present(&plain));
+    vm[1].config = &cfg_static;
+    TEST_ASSERT(vits_present(&vm[1]));
+    vits_vm_init(&vm[1]);
+    wr(0x80, V | CMDQ);
+    wr(0x100, V | DEVT);                                             /* outside its RAM */
+    q = 0;
+    wr32(0x0, 1);
+    set(DEVT + 8 * 8, 0);                                            /* the earlier MAPD's */
+    e0 = errs();
+    MAPD(8, 5, ITT, V);
+    TEST_ASSERT(errs() == e0 + 1 && mem(DEVT + 8 * 8) == 0 && bad_maps == 0);
+    wr32(0x0, 0);
+    wr(0x100, V | (RAM + 0x50000));                                  /* inside */
+    wr32(0x0, 1);
+    MAPD(8, 5, ITT, V);
+    TEST_ASSERT(errs() == e0 + 1 && mem(RAM + 0x50000 + 8 * 8) == (V | ITT | 4));
 
     printf("vits %s (%d assertions)\n", tests_failed ? "FAIL" : "PASS", tests_run);
     return tests_failed != 0;
