@@ -88,6 +88,8 @@ transcript 里与陷入有关的 `[hv]` 行（三次 Linux 启动合计）：
   - MPAM（`MPAM2_EL2`）；
   - RAS 错误记录与错误注入（`HCR_EL2.TERR`）。
 
+  其中 trace（`TTA`）、AMU（`TAM`）、RAS 错误记录（`TERR`）三项已在 2026-12-05 置位，陷入后读作 0、写丢弃，见 `2026-12-05-hv038-arm-reg-trap-design.md`。
+
   `ID_AA64DFR1_EL1` 也原样转发。这些特性在 `cortex-a72` 上都不存在，对应的陷入位是 RES0，QEMU 上无从验证；RK3588（A76）至少有 RAS 和 SPE。真机 bring-up（XL-007）时按 CPU 实际实现的特性逐项打开陷入，归 HV-038（EL2 自身加固）一起做。
 - **AArch32 的 ID 寄存器**（`ID_DFR0_EL1` 等）原样转发：guest 的 EL1 只能是 AArch64，只有 32 位 EL0 会读到它们。
 - **动态 WFE 让出**：见第 1 节。

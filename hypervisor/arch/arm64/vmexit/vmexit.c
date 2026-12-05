@@ -258,6 +258,9 @@ static void handle_smc(struct arch_regs *regs)
  * Direction[0] (0 = write). Op0=2 is the debug group, trapped by
  * MDCR_EL2.TDA/TDOSA (MDCR_EL2_INIT): it shares CRn=0 with the ID group, so the
  * ID branch must check Op0 (HV-009: MDSCR_EL1 read back ID_ISAR2_EL1).
+ * Trace (Op0=2 Op1=1, CPTR_EL2.TTA), AMU (Op1=3 CRn=13, CPTR_EL2.TAM) and
+ * ERR* records (CRn=5, HCR_EL2.TERR) reach the default branch: read-as-zero,
+ * write-ignored, logged -- none is switched per VM.
  */
 static void handle_sysreg_trap(struct arch_regs *regs, u64 esr)
 {
