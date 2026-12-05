@@ -1333,6 +1333,86 @@ def run(log):
               f"{sum(pk[2].values())}/{sum(pk[3].values())} its own, none preempted, arch_timer "
               f"{t0} -> {t1}; SIGTERM: {dm3[6][4:]}, arch_timer -> {t2}; powered off, "
               f"paused and destroyed by the Service VM", flush=True)
+        # HV-037/ARM: the hypervisor scanned the PCIe bus and placed the
+        # edu's BAR; the Service VM has no PCI at all -- no node in its tree,
+        # nothing in its Stage-2 -- so nothing of the function it gives away.
+        hv = re.search(r"^\[hv\] PCI: (\d+) devices, BARs placed from 0x10000000$", q.transcript, re.M)
+        assert hv is not None and int(hv.group(1)) >= 3, "no PCIe scan"
+        svm = q.command("ls /sys/bus/pci/devices | wc -l; ls /proc/device-tree | grep pcie | wc -l").split()
+        assert svm == ["0", "0"], svm
+        # The DM passes 00:02.0 to a real-time VM2 (HC_DEV_ASSIGN at
+        # CREATED): its BAR GPA = HPA, its configuration space the
+        # hypervisor's pci_vdev behind the trapped ECAM.
+        mark = len(q.transcript)
+        q.command(f"/hyper-dm --vmid 2 --kernel /vm2/Image --ramdisk /vm2/initrd.cpio.gz --bootargs '{VM2_ARGS}' "
+                  "--cpu_affinity 3,2 --rtvm --pt 0x10 > /tmp/dm4.log 2>&1 & echo $! > /tmp/dm4.pid")
+        vm2_shell(q)
+        log = re.search(r"^\[hv\]   BAR0 mem (0x[0-9a-f]+) \+0x100000$", q.transcript[mark:], re.M)
+        assert log is not None and re.search(r"^\[hv\] PCI 0:2\.0 1234:11e8 -> VM2$",
+                                             q.transcript[mark:], re.M), "no assign lines"
+        bar0 = int(log.group(1), 16)
+        dt4 = q.command(DT_NODES + "; [ -f /proc/device-tree/chosen/linux,pci-probe-only ] && echo probe-only").split()
+        assert dt4 == sorted(dt3 + ["pcie@3f000000"]) + ["probe-only"], dt4
+        dev = "/sys/bus/pci/devices/0000:00:02.0"
+        cfg = f"{dev}/config"
+        r0 = f"/resource_peek {dev}/resource0"
+        ids = q.command(f"(cd /sys/bus/pci/devices && echo *) && cat {dev}/vendor {dev}/device && head -1 {dev}/resource && "
+                        f"od -An -tx4 -N4 {cfg} && printf '\\000\\000\\000\\040' | "
+                        f"dd of={cfg} bs=1 seek=16 conv=notrunc 2>/dev/null && od -An -tx4 -j16 -N4 {cfg}").split()
+        assert ids[:3] == ["0000:00:02.0", "0x1234", "0x11e8"] and int(ids[3], 16) == bar0 and \
+            int(ids[4], 16) == bar0 + 0xfffff and ids[6] == "11e81234" and int(ids[7], 16) == bar0, ids
+        # probe-only: Linux claimed the BAR where the hypervisor put it and
+        # assigned nothing of its own (the BAR cannot move).
+        pmsg = [l for l in q.command("dmesg | grep -E 'pci|PCI'").splitlines() if "0000:00:02.0" in l]
+        assert any(f"BAR 0 [mem 0x{bar0:08x}-0x{bar0 + 0xfffff:08x}]" in l for l in pmsg) and \
+            not [l for l in pmsg if re.search(r"(?i)assigned|error|fail|can't|conflict", l)], pmsg
+        # (The kernel's "enabling device" line lands in the reply.)
+        regs = re.findall(r"^0x[0-9a-f]+$", q.command(f"echo 1 > {dev}/enable && {r0} 4 0 && "
+                                                     f"{r0} 4 4 0x12345678 && {r0} 4 4"), re.M)
+        assert regs == ["0x10000ed", "0xedcba987"], regs
+        # Every other BDF reads all ones: the host bridge, and the
+        # virtio-net QEMU has at 00:01.0.
+        peek = "insmod /mmio_peek.ko addr={} && cat /sys/module/mmio_peek/parameters/val && rmmod mmio_peek"
+        empty = re.findall(r"^\d+$", q.command(peek.format("0x3f000000") + " && " +
+                                                peek.format("0x3f008000")), re.M)
+        assert empty == ["4294967295", "4294967295"], empty
+        # The DM gone (SIGTERM), the function still answers.
+        q.focus(0)
+        dm4 = q.command("kill -TERM $(cat /tmp/dm4.pid); wait $(cat /tmp/dm4.pid); echo rc=$?; cat /tmp/dm4.log",
+                        timeout=30)
+        dm4 = [l for l in dm4.splitlines() if l.startswith(("dm: ", "rc="))]
+        assert dm4[0] == "rc=0" and "dm: vm2 device 0x10 assigned" in dm4 and \
+            dm4[-1] == "dm: vm2 real-time, left running", dm4
+        q.focus(2)
+        late = q.command(f"od -An -tx4 -N4 {cfg} && {r0} 4 4 0x0f0f0f0f && {r0} 4 4").split()
+        assert late == ["11e81234", "0xf0f0f0f0"], late
+        # Powered off and destroyed by the Service VM: the function is
+        # quiesced and given back -- assigned again, once; the hypervisor's
+        # host bridge and an empty slot refused; deassigned and assigned.
+        q.send("poweroff -f\n")
+        q.wait(r"^\[hv\] PSCI: VM2 SYSTEM_OFF - stopping all vCPUs\n", 30)
+        q.focus(0)
+        mark = len(q.transcript)
+        steps = [("vmop pause 2", "pause rc 0"),
+                 ("vmop destroy 2", "destroy rc 0"),
+                 ("vmop create 2", "create rc 0"),
+                 ("dev assign 2 0x10", "assign 2 0x10 rc 0"),        # reclaimed
+                 ("dev assign 2 0x10", "assign 2 0x10 rc -16"),
+                 ("dev assign 2 0x0", "assign 2 0x0 rc -1"),         # host bridge
+                 ("dev assign 2 0x18", "assign 2 0x18 rc -19"),      # no function
+                 ("dev deassign 2 0x10", "deassign 2 0x10 rc 0"),
+                 ("dev assign 2 0x10", "assign 2 0x10 rc 0"),
+                 ("vmop destroy 2", "destroy rc 0")]
+        got = [l for l in q.command("; ".join(f"/hsm_test 0 {c}" for c, _ in steps), timeout=60).splitlines()
+               if l.startswith("HSM: ")]
+        assert got == [f"HSM: vm0 {w}" for _, w in steps], got
+        quiet = re.findall(r"^\[hv\] VM2: PCI 0:2\.0 quiesced$", q.transcript[mark:], re.M)
+        assert len(quiet) == 3, q.transcript[mark:]
+        print(f"HV-037/ARM: Service VM without PCI; real-time VM2 --pt 0x10: tree + pcie@3f000000, "
+              f"probe-only; 00:02.0 1234:11e8 alone, BAR0 0x{bar0:x} (GPA = HPA, cannot move), ID "
+              f"{regs[0]} and ~x; 00:00.0, 00:01.0 all ones; DM exit: "
+              f"{dm4[-1][4:]}, config and BAR still answer; destroyed: quiesced x{len(quiet)}, "
+              f"{len(steps)} assign/deassign/lifecycle steps exact", flush=True)
         # DM-004/common (ADR-0038): the DM launches the post-launched VM2 on
         # 128 MB of its own memory -- the HSM pins and maps it -- and the
         # guest's store into its last 8 bytes shows up in the DM's buffer;
@@ -1396,6 +1476,8 @@ def run(log):
         assert own == "HSM: vm1 destroy rc -1", own        # -EPERM
         own = q.command("/hsm_test 1 dev assign 2 0x9030000").strip()
         assert own == "HSM: vm1 assign 2 0x9030000 rc -1", own   # HSM-009: -EPERM
+        own = q.command("/hsm_test 1 dev assign 2 0x10").strip()
+        assert own == "HSM: vm1 assign 2 0x10 rc -1", own        # HV-037/ARM: -EPERM
         print("boot/topology/console: PASS", flush=True)
         # DM-017: the static VM1's watchdog: kicks stopped, the hypervisor
         # resets it and, as on its own reboot (HV-047), boots it again.
@@ -1453,6 +1535,27 @@ def run(log):
         ], life
         print("HSM-002: VM1 off -> destroy, create, start, destroy via ioctls; "
               "illegal transitions refused", flush=True)
+        # HV-037/ARM: a static VM given the function at run time gets a
+        # domain of its RAM and the StreamID attached; its destroy detaches
+        # it (aborted again) and frees the domain -- so VM2 can take it.
+        mark = len(q.transcript)
+        steps = [("vmop create 1", "create rc 0"),
+                 ("dev assign 1 0x10", "assign 1 0x10 rc 0"),
+                 ("dev assign 2 0x10", "assign 2 0x10 rc -22"),     # EMPTY
+                 ("vmop destroy 1", "destroy rc 0"),
+                 ("vmop create 2", "create rc 0"),
+                 ("dev assign 2 0x10", "assign 2 0x10 rc 0"),
+                 ("vmop destroy 2", "destroy rc 0")]
+        got = [l for l in q.command("; ".join(f"/hsm_test 0 {c}" for c, _ in steps), timeout=60).splitlines()
+               if l.startswith("HSM: ")]
+        assert got == [f"HSM: vm0 {w}" for _, w in steps], got
+        tail = q.transcript[mark:]
+        assert re.search(r"^\[hv\] PCI 0:2\.0 1234:11e8 -> VM1$", tail, re.M) and \
+            re.search(r"^\[hv\] VM1: PCI 0:2\.0 quiesced\n(?:.*\n)*?\[hv\] SMMUv3: StreamID 0x10 detached, "
+                      r"aborted again$", tail, re.M) and \
+            re.search(r"^\[hv\] PCI 0:2\.0 1234:11e8 -> VM2$", tail, re.M), tail
+        print("HV-037/ARM: static VM1 given 00:02.0 at run time (SMMU domain, attached); destroy: "
+              "quiesced, StreamID detached and aborted, domain freed; VM2 took it after", flush=True)
         # HSM-011: unload unregisters every buffer -- none stopped on a
         # corrupt ring -- and drops the devices; loading again registers
         # afresh (nothing left to replace) and the collector reads again.

@@ -123,8 +123,14 @@ CFLAGS += -Itests/x86
 else ifeq ($(HV_GUEST),linux)
 # ADR-0038: VM2 is post-launched (the device model creates it).
 CFLAGS += -DCONFIG_NR_VMS=3
+else ifeq ($(HV_GUEST),linux_smmu)
+# HV-037/ARM: linux plus the SMMUv3 and the PCIe scan (make test-linux:
+# QEMU -M virt,iommu=smmuv3,highmem-ecam=off, LINUX_QEMU_ARGS). Half the
+# SMMU table pool keeps the image inside EL2's 2 MB (linker.lds); one
+# domain of 2 MB blocks takes a few pages.
+CFLAGS += -DCONFIG_NR_VMS=3 -DCONFIG_ARM_SMMUV3=1 -DCONFIG_IOMMU_POOL_PAGES=16
 else
-$(error HV_GUEST must be 'linux', 'svm', 'svm_dual', 'svm_ctxsw', 'svm_xvm', 'svm_xvm2', 'svm_s2perm', 'svm_serror', 'svm_wx', 'svm_ptdev', 'svm_smmu', 'svm_x86' or 'svm_x86_pt')
+$(error HV_GUEST must be 'linux', 'linux_smmu', 'svm', 'svm_dual', 'svm_ctxsw', 'svm_xvm', 'svm_xvm2', 'svm_s2perm', 'svm_serror', 'svm_wx', 'svm_ptdev', 'svm_smmu', 'svm_x86' or 'svm_x86_pt')
 endif
 
 ASFLAGS := -g
@@ -568,7 +574,8 @@ $(BUILD_DIR)/host/pci_vdev_test: tests/host/pci_vdev_test.c \
 	    hypervisor/common/pci/pci_vdev.c
 
 # HV-037/ARM: bus-0 enumeration and BAR placement over a fake ECAM, the
-# create-time checks and the trapped ECAM window (arch/arm64/guest/pt_pci.c).
+# create-time checks and the trapped ECAM window (arch/arm64/guest/pt_pci.c);
+# the run-time assignment to VM2, the DM-launched VM's slot.
 HOST_PT_PCI_SRCS := tests/host/pt_pci_test.c hypervisor/arch/arm64/guest/pt_pci.c \
     hypervisor/common/pci/pci.c hypervisor/common/pci/pci_vdev.c
 
@@ -578,7 +585,7 @@ $(BUILD_DIR)/host/pt_pci_test: $(HOST_PT_PCI_SRCS) hypervisor/arch/arm64/guest/p
 	@mkdir -p $(dir $@)
 	$(HOST_CC) $(HOST_TEST_CFLAGS) -Itests/host -Ihypervisor/arch/arm64/board/qemu_virt \
 	    -Ihypervisor/arch/arm64/include -Ihypervisor/arch/x86/include \
-	    -DCONFIG_NR_CPUS=1 -DCONFIG_NR_VMS=2 -o $@ $(HOST_PT_PCI_SRCS)
+	    -DCONFIG_NR_CPUS=1 -DCONFIG_NR_VMS=3 -o $@ $(HOST_PT_PCI_SRCS)
 
 # HV-028/AMD: AMD-Vi I/O page table, device table entries, IVRS, events.
 $(BUILD_DIR)/host/amdvi_test: tests/host/amdvi_test.c hypervisor/arch/x86/svm/amdvi_tbl.c \
@@ -1141,6 +1148,7 @@ $(BUILD_DIR)/host/iommu_test: tests/host/iommu_test.c hypervisor/common/mm/iommu
 # _claim variant has the PL061 in a static device window.
 $(BUILD_DIR)/host/pt_mmio_test $(BUILD_DIR)/host/pt_mmio_claim_test: tests/host/pt_mmio_test.c \
     hypervisor/arch/arm64/guest/pt_mmio.c hypervisor/arch/arm64/guest/pt_mmio.h \
+    hypervisor/arch/arm64/guest/pt_pci.h \
     hypervisor/arch/arm64/board/qemu_virt/board.h hypervisor/include/vm.h tests/host/host_test.h
 	@mkdir -p $(dir $@)
 	$(HOST_CC) $(HOST_TEST_CFLAGS) -Ihypervisor/arch/x86/include -Ihypervisor/arch/arm64/board/qemu_virt \
@@ -1892,9 +1900,13 @@ LINUX_IMAGE     ?= $(HOME)/Music/virtual/linux-6.12.103/arch/arm64/boot/Image
 LINUX_INITRD    ?= /tmp/initramfs.cpio.gz
 LINUX_GATE_SHA  := tests/linux-gate.sha256
 LINUX_BUILD_DIR ?= build/test-linux
+# HV-037/ARM: the SMMUv3 and the low ECAM the linux_smmu build needs, and
+# the edu function at 00:02.0 the DM passes to its real-time VM2.
+LINUX_QEMU_ARGS := -machine iommu=smmuv3,highmem-ecam=off -device edu,addr=2
 LINUX_GATE_ENV  := HYPERVISOR_ELF=$(LINUX_BUILD_DIR)/hypervisor.elf \
                    GUEST_DTB=$(LINUX_BUILD_DIR)/guest/guest.dtb \
-                   GUEST_DTB1=$(LINUX_BUILD_DIR)/guest/guest-vm1.dtb
+                   GUEST_DTB1=$(LINUX_BUILD_DIR)/guest/guest-vm1.dtb \
+                   QEMU_EXTRA_ARGS="$(LINUX_QEMU_ARGS)"
 LINUX_GATE_HELP := docs/devlog/2026-11-06-linux-gate-rebuild.md
 
 # The image check and the build, shared by test-linux and test-soak.
@@ -1909,7 +1921,7 @@ linux-gate-images:
 	    $(LINUX_GATE_SHA) | sha256sum -c - || { \
 	    echo "ERROR: image hash != $(LINUX_GATE_SHA) -- rebuild both images per $(LINUX_GATE_HELP)"; \
 	    exit 1; }
-	$(MAKE) BUILD_DIR=$(LINUX_BUILD_DIR) HV_GUEST=linux all guest
+	$(MAKE) BUILD_DIR=$(LINUX_BUILD_DIR) HV_GUEST=linux_smmu all guest
 
 test-linux: linux-gate-images
 	$(LINUX_GATE_ENV) LINUX_IMAGE="$(LINUX_IMAGE)" LINUX_INITRD="$(LINUX_INITRD)" \

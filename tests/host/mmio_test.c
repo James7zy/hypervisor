@@ -78,6 +78,13 @@ void test_mmio(void)
     for (int i = 1; i < 8; i++)
         TEST_ASSERT(mmio_bus_register(&vb, 0x2000 + 0x100 * i, 0x100, capture_handler, &cb) == 0);
     TEST_ASSERT(mmio_bus_register(&vb, 0x9000, 0x100, capture_handler, &cb) == -1);
+    /* HV-037/ARM: a region goes by its base; the rest still answer and
+     * its slot takes a new one. */
+    TEST_ASSERT(mmio_bus_unregister(&vb, 0x1080) == -1 && mmio_bus_unregister(&vb, 0x1000) == 0);
+    TEST_ASSERT(!mmio_bus_has(&vb, 0x1080) && mmio_bus_unregister(&vb, 0x1000) == -1);
+    TEST_ASSERT(mmio_bus_has(&vb, 0x2100) && mmio_bus_has(&vb, 0x2700));
+    TEST_ASSERT(mmio_bus_register(&vb, 0x9000, 0x100, capture_handler, &cb) == 0 &&
+                mmio_bus_has(&vb, 0x9000));
 
     /* HV-053: the port I/O bus is the same table, apart from the MMIO
      * one: a port reaches only its PIO region, an address only MMIO. */
