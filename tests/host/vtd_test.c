@@ -1,0 +1,168 @@
+/* SPDX-License-Identifier: BSD-3-Clause */
+/* HV-028/Intel: VT-d formats -- the second-level table (npt.c's walker in
+ * vtd_fmt: leaf and table bits, 2 MB / 4 KB leaves), the context entry,
+ * DMAR parsing and fault record decoding. */
+#include <string.h>
+#include "host_test.h"
+#include "../../hypervisor/arch/x86/vmx/vtd_tbl.h"
+
+int tests_run;
+int tests_failed;
+
+#define ADDR 0x000FFFFFFFFFF000ULL
+
+static u64 mem[16][512] __attribute__((aligned(4096)));
+static struct pg_pool pool;
+
+static const u64 *down(u64 e) { return (const u64 *)(uintptr_t)(e & ADDR); }
+
+static void test_sl(void)
+{
+    u64 *root, pa = 0;
+    bool fl = false;
+
+    TEST_ASSERT(pg_pool_init(&pool, mem, 16) == 0);
+    root = pg_pool_alloc(&pool);
+
+    /* A static VM's RAM: 2 MB at GPA 16 MB -> 0x40200000, one 2 MB leaf. */
+    TEST_ASSERT(npt_map(&vtd_fmt, &pool, root, 0x1000000U, 0x40200000U, 0x200000U,
+                        VTD_SL_W, &fl) == 0 && fl);
+    TEST_ASSERT(npt_lookup(root, 0x11FF008U, &pa) == 0 && pa == 0x403FF008U);
+    TEST_ASSERT(npt_lookup(root, 0x2000000U, &pa) == NPT_EINVAL);
+    /* Table entries R W (X, ignored in legacy mode); the leaf R W PS. */
+    TEST_ASSERT((root[0] & ~ADDR) == 7U);
+    TEST_ASSERT((down(root[0])[0] & ~ADDR) == 7U);
+    TEST_ASSERT(down(down(root[0])[0])[8] == (0x40200000U | 0x80U | 3U));
+
+    /* 4 KB leaves where the addresses are not 2 MB aligned: R W, no PS. */
+    TEST_ASSERT(npt_map(&vtd_fmt, &pool, root, 0x3001000U, 0x5000U, 0x1000U, VTD_SL_W, &fl) == 0);
+    TEST_ASSERT(down(down(down(root[0])[0])[24])[1] == (0x5000U | 3U));
+    /* Read-only is a leaf with R alone. */
+    TEST_ASSERT(npt_map(&vtd_fmt, &pool, root, 0x3002000U, 0x6000U, 0x1000U, 0, &fl) == 0);
+    TEST_ASSERT(down(down(down(root[0])[0])[24])[2] == (0x6000U | 1U));
+    /* An attribute VT-d has no use for (EPT's X): refused. */
+    TEST_ASSERT(npt_map(&vtd_fmt, &pool, root, 0x3003000U, 0x7000U, 0x1000U, 1ULL << 2, &fl) ==
+                NPT_EINVAL);
+
+    npt_teardown(&pool, root);
+    TEST_ASSERT(pg_pool_used(&pool) == 1U);
+}
+
+static void test_ctx(void)
+{
+    static u64 root[512] __attribute__((aligned(4096)));
+    u64 ce[2] = { ~0ULL, ~0ULL };
+
+    vtd_ctx_attach(ce, root, 2);
+    TEST_ASSERT(ce[0] == ((u64)(uintptr_t)root | 1U));     /* P, TT 0, the root */
+    TEST_ASSERT(ce[1] == ((2U << 8) | 2U));                /* DID 2, AW 48-bit */
+    vtd_ctx_attach(ce, (const u64 *)(uintptr_t)((uintptr_t)root | 0xFFFU), 0xFFFF);
+    TEST_ASSERT(ce[0] == ((u64)(uintptr_t)root | 1U));     /* low bits are not the pointer's */
+    TEST_ASSERT(ce[1] == (0xFFFF00U | 2U));
+}
+
+static u8 dmar[160];
+
+static void put16(u8 *p, u16 v) { p[0] = (u8)v; p[1] = (u8)(v >> 8); }
+static void put64(u8 *p, u64 v) { for (u32 i = 0; i < 8U; i++) p[i] = (u8)(v >> (8 * i)); }
+
+/* QEMU 9.2's q35 shape: one DRHD (no INCLUDE_PCI_ALL; scopes: the I/O
+ * APIC, 0:4.0, root port 0:5.0's hierarchy, 0:1f.3), then an RMRR. */
+static void build(u8 flags, u16 seg)
+{
+    static const u8 sc[] = {
+        3, 8, 0, 0, 0, 0xFF, 0, 0,  1, 8, 0, 0, 0, 0, 4, 0,
+        2, 8, 0, 0, 0, 0, 5, 0,     1, 8, 0, 0, 0, 0, 0x1F, 3,
+    };
+
+    memset(dmar, 0, sizeof(dmar));
+    memcpy(dmar, "DMAR", 4);
+    dmar[36] = 47;                                          /* HAW - 1 */
+    put16(dmar + 48, 0); put16(dmar + 50, 16 + sizeof(sc)); dmar[52] = flags;
+    put16(dmar + 54, seg); put64(dmar + 56, 0xFED90000U);
+    memcpy(dmar + 64, sc, sizeof(sc));
+    put16(dmar + 96, 1); put16(dmar + 98, 32);              /* RMRR */
+    put16(dmar + 4, 48 + 48 + 32);
+}
+
+/* Root port 0:5.0 bridges buses 1-2; 0:4.0, an endpoint, has BAR bytes
+ * where a bridge has its bus numbers (3, 3). */
+static u32 cfg(u16 bdf, u32 off, u32 size)
+{
+    (void)size;
+    if (bdf == 0x28U)
+        return off == 0x19U ? 1U : off == 0x1AU ? 2U : 0U;
+    return bdf == 0x20U && (off == 0x19U || off == 0x1AU) ? 3U : 0U;
+}
+
+static void test_dmar(void)
+{
+    struct vtd_drhd d;
+
+    build(0, 0);
+    TEST_ASSERT(vtd_dmar_parse(dmar, &d) == 0 && d.base == 0xFED90000U && !d.all && d.n == 3U);
+    TEST_ASSERT(d.s[0].type == 1U && d.s[0].bdf == 0x20U);
+    TEST_ASSERT(d.s[1].type == 2U && d.s[1].bdf == 0x28U);
+    TEST_ASSERT(d.s[2].bdf == 0xFBU);
+    /* Covered: the function, the bridge, every bus below it; not: 0:6.0,
+     * bus 3, the scope's function on another bus. */
+    TEST_ASSERT(vtd_drhd_covers(&d, 0x20U, cfg) && vtd_drhd_covers(&d, 0x28U, cfg));
+    TEST_ASSERT(vtd_drhd_covers(&d, 0x100U, cfg) && vtd_drhd_covers(&d, 0x2FFU, cfg));
+    TEST_ASSERT(!vtd_drhd_covers(&d, 0x30U, cfg) && !vtd_drhd_covers(&d, 0x300U, cfg));
+    TEST_ASSERT(!vtd_drhd_covers(&d, 0x320U, cfg));
+    d.s[2].type = 2U;                                       /* a bridge with no buses yet */
+    TEST_ASSERT(!vtd_drhd_covers(&d, 0x30U, cfg));
+    build(1, 0);                                            /* INCLUDE_PCI_ALL */
+    TEST_ASSERT(vtd_dmar_parse(dmar, &d) == 0 && d.all && vtd_drhd_covers(&d, 0x300U, cfg));
+    build(0, 1);                                            /* segment 1 */
+    TEST_ASSERT(vtd_dmar_parse(dmar, &d) == -1);
+    build(0, 0);
+    put16(dmar + 96, 0);                                    /* a second DRHD */
+    put16(dmar + 98, 16); put16(dmar + 4, 48 + 48 + 16); put64(dmar + 104, 0xFED91000U);
+    TEST_ASSERT(vtd_dmar_parse(dmar, &d) == -1);
+    build(0, 0);
+    put16(dmar + 50, 2);                                    /* shorter than its header */
+    TEST_ASSERT(vtd_dmar_parse(dmar, &d) == -1);
+    build(0, 0);
+    put16(dmar + 98, 200);                                  /* past the table */
+    TEST_ASSERT(vtd_dmar_parse(dmar, &d) == -1);
+    build(0, 0);
+    memmove(dmar + 98, dmar + 96, 32);                      /* 0:1f.3 -> a two-hop path */
+    dmar[89] = 10; dmar[96] = dmar[97] = 0;
+    put16(dmar + 50, 16 + 34); put16(dmar + 4, 48 + 50 + 32);
+    TEST_ASSERT(vtd_dmar_parse(dmar, &d) == -1);
+    build(0, 0);
+    dmar[73] = 40;                                          /* a scope past its DRHD */
+    TEST_ASSERT(vtd_dmar_parse(dmar, &d) == -1);
+    build(0, 0);
+    put64(dmar + 56, 0);                                    /* base 0 */
+    TEST_ASSERT(vtd_dmar_parse(dmar, &d) == -1);
+    build(0, 0);
+    memmove(dmar + 48, dmar + 96, 32);                      /* an RMRR, no DRHD */
+    put16(dmar + 4, 48 + 32);
+    TEST_ASSERT(vtd_dmar_parse(dmar, &d) == -1);
+}
+
+static void test_fault(void)
+{
+    /* QEMU's record of 00:04.0 writing 32 MB with no translation
+     * (reason 6, a not-present second-level entry): T clear. */
+    struct vtd_fault f;
+
+    vtd_fault_decode(0x2000000U, (1ULL << 63) | (6ULL << 32) | 0x20U, &f);
+    TEST_ASSERT(f.f && f.write && f.reason == 6U && f.sid == 0x20U && f.addr == 0x2000000U);
+    vtd_fault_decode(0x2000123U, (1ULL << 63) | (1ULL << 62) | (2ULL << 32) | 0x100U, &f);
+    TEST_ASSERT(f.f && !f.write && f.reason == 2U && f.sid == 0x100U && f.addr == 0x2000000U);
+    vtd_fault_decode(0, 0, &f);
+    TEST_ASSERT(!f.f);
+}
+
+int main(void)
+{
+    test_sl();
+    test_ctx();
+    test_dmar();
+    test_fault();
+    printf("vtd %s (%d assertions)\n", tests_failed ? "FAIL" : "PASS", tests_run);
+    return tests_failed != 0;
+}
