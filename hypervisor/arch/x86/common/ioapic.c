@@ -4,6 +4,7 @@
  * read back mid-change from another pCPU. */
 #include <spinlock.h>
 #include "ioapic.h"
+#include "vendor.h"
 
 #define RTE_MASKED  (1ULL << 16)
 #define RTE_LEVEL   (1ULL << 15)
@@ -57,11 +58,15 @@ void x86_ioapic_init(u64 pa, u32 gsi_base)
 int x86_ioapic_route(u32 gsi, u8 apic_id)
 {
     int pin = pin_of(gsi);
+    u64 e;
 
     if (pin < 0)
         return -1;
+    /* Through the IOMMU first (VT-d: the pin's IRTE, then the remappable
+     * entry); a mask or unmask later flips bit 16 of either format. */
+    e = x86_iommu_rte((u32)pin, x86_ioapic_rte((u32)pin, apic_id, false));
     spin_lock(&lock);
-    rte[pin] = x86_ioapic_rte((u32)pin, apic_id, false);
+    rte[pin] = e;
     put((u32)pin);
     spin_unlock(&lock);
     return 0;
