@@ -1678,10 +1678,12 @@ X86_WX_BUILD := $(MAKE) ARCH=x86 CROSS_COMPILE=$(X86_CROSS_COMPILE) HV_GUEST=svm
 # at 0:4.0 for VM1, a second edu behind a root port and (HSM-009) a third at
 # 0:6.0 that pt0 assigns to VM1 at run time: 8 devices scanned.
 # pt=off: QEMU 9.2's amd-iommu defaults to pt=on, which leaves every
-# device's DMA untranslated whatever the device table says.
+# device's DMA untranslated whatever the device table says. intremap=on
+# (HV-061): without it QEMU drops every MSI of a device whose DTE has IV = 1
+# instead of remapping it through the device's table.
 # dma_mask: edu cuts DMA addresses to 28 bits by default; VM1's pt1 aims a
 # DMA at its own backing address above 1 GB (HV-057).
-X86_PT_DEVICES := -device amd-iommu,pt=off -device edu,addr=4,dma_mask=0xffffffff \
+X86_PT_DEVICES := -device amd-iommu,pt=off,intremap=on -device edu,addr=4,dma_mask=0xffffffff \
     -device pcie-root-port,id=rp0,addr=5 -device edu,bus=rp0 \
     -device edu,addr=6,dma_mask=0xffffffff
 X86_GUESTS := $(addprefix $(X86_SVM_BUILD_DIR)/guest/,basic.bin lifecycle.bin npt0.bin npt1.bin uart0.bin uart1.bin mmio.bin mmio1.bin irq.bin irq1.bin pt0.bin pt1.bin sysoff.bin)

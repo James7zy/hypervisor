@@ -436,6 +436,50 @@ static void startup_case(void)
     TEST_ASSERT(!vlapic_startup_hits(&p, 0, 1) && vlapic_startup_hits(&p, 1, 1));
 }
 
+/* HV-061 (ADR-0044): an MSI decoded as an IPI, and the vCPU a remapped
+ * one is aimed at. */
+static void msi_case(void)
+{
+    struct x86_vlapic l[3];
+    struct vlapic_ipi ipi;
+
+    /* Physical, fixed: dest bits 19:12, vector 7:0; trigger and level bits
+     * ignored (edge). */
+    TEST_ASSERT(vlapic_msi(0xFEE01000ULL, 0xC051U, &ipi));
+    TEST_ASSERT(ipi.vector == 0x51 && ipi.mode == 0 && ipi.dest == 1 && !ipi.logical &&
+                ipi.shorthand == 0 && !ipi.x2apic && !ipi.level);
+    /* Logical (bit 2), lowest priority, RH (bit 3) ignored. */
+    TEST_ASSERT(vlapic_msi(0xFEE0300CULL, 0x0160U, &ipi));
+    TEST_ASSERT(ipi.vector == 0x60 && ipi.mode == 1 && ipi.dest == 3 && ipi.logical);
+    TEST_ASSERT(vlapic_msi(0xFEEFF000ULL, 0x40U, &ipi) && ipi.dest == 0xFF);
+    /* Not the interrupt range, the upper half set, or a mode the vLAPIC
+     * does not deliver (SMI 2, NMI 4, INIT 5, ExtINT 7): refused. */
+    TEST_ASSERT(!vlapic_msi(0xFED00000ULL, 0x40U, &ipi));
+    TEST_ASSERT(!vlapic_msi(0xFEF00000ULL, 0x40U, &ipi));
+    TEST_ASSERT(!vlapic_msi(0x1FEE00000ULL, 0x40U, &ipi));
+    TEST_ASSERT(!vlapic_msi(0xFEE00000ULL, 0x240U, &ipi));
+    TEST_ASSERT(!vlapic_msi(0xFEE00000ULL, 0x440U, &ipi));
+    TEST_ASSERT(!vlapic_msi(0xFEE00000ULL, 0x540U, &ipi));
+    TEST_ASSERT(!vlapic_msi(0xFEE00000ULL, 0x740U, &ipi));
+
+    /* Targets: IDs 0, 1, 2; flat logical IDs 1, 2, 4. */
+    for (u32 i = 0; i < 3U; i++) {
+        vlapic_reset(&l[i], i, 0);
+        wr(&l[i], 0x0D0, (1U << i) << 24);
+    }
+    TEST_ASSERT(vlapic_msi(0xFEE02000ULL, 0x40U, &ipi));
+    TEST_ASSERT(vlapic_msi_target(&ipi, l, 7U, 3U) == 2);       /* the one it names */
+    TEST_ASSERT(vlapic_msi_target(&ipi, l, 3U, 3U) == -1);      /* that vCPU is off */
+    TEST_ASSERT(vlapic_msi(0xFEE05000ULL, 0x40U, &ipi));
+    TEST_ASSERT(vlapic_msi_target(&ipi, l, 7U, 3U) == -1);      /* no such ID */
+    TEST_ASSERT(vlapic_msi(0xFEE06004ULL, 0x40U, &ipi));        /* logical 1 and 2 */
+    TEST_ASSERT(vlapic_msi_target(&ipi, l, 7U, 3U) == 0);       /* several: vCPU0's pCPU */
+    TEST_ASSERT(vlapic_msi_target(&ipi, l, 5U, 3U) == 2);       /* vCPU1 off: only 2 */
+    TEST_ASSERT(vlapic_msi(0xFEEFF000ULL, 0x40U, &ipi));        /* broadcast */
+    TEST_ASSERT(vlapic_msi_target(&ipi, l, 6U, 3U) == 0);
+    TEST_ASSERT(vlapic_msi_target(&ipi, l, 0U, 3U) == -1);
+}
+
 int main(void)
 {
     reset_case();
@@ -448,6 +492,7 @@ int main(void)
     timer_case();
     tmr_case();
     startup_case();
+    msi_case();
     printf("vlapic %s (%d assertions)\n", tests_failed ? "FAIL" : "PASS", tests_run);
     return tests_failed != 0;
 }

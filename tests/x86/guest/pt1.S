@@ -37,6 +37,12 @@
  *        IRTE's source check, so a forged handle 20 would be delivered:
  *        the hypervisor's boot self-test sends that one from edu itself
  *        (pt_dma_test.h)
+ *   0x8000 (HV-061, AMD-Vi builds only) edu's MSI, programmed by VM1 to
+ *        vector 0x51 at APIC ID 0 and enabled, arrives once on 0x51 (the
+ *        hypervisor remaps it through edu's interrupt remapping table);
+ *        moved to 0x52 while enabled -- only the table entry changes, not
+ *        the device -- it arrives once on 0x52; no INTx meanwhile. Off
+ *        again afterwards
  * the liveness check after mapping 3-4 GB uncached and reading edu's
  * identification register (0x010000ed) through BAR0 too. The BAR is in VM1's NPT, so neither is an
  * exit: the hypervisor has no edu model, and an unmapped GPA would park the
@@ -86,13 +92,13 @@
 .endm
 
 /* Wait (TSC-bounded, ~1 s on TCG) until `n` interrupts have arrived. */
-.macro WAITN n
+.macro WAITN n, var=nint
     rdtsc
     shlq $32, %rdx
     orq  %rax, %rdx
     movq %rdx, %rsi
     addq $2000000000, %rsi
-1:  cmpl $\n, nint
+1:  cmpl $\n, \var
     jae  2f
     rdtsc
     shlq $32, %rdx
@@ -140,6 +146,8 @@
 main:
     xorl %r12d, %r12d
     movl $0, nint                       /* a second run keeps the RAM */
+    movl $0, nmsi1
+    movl $0, nmsi2
     incl run
 
     CFGRD EDU, 0x00
@@ -308,6 +316,44 @@ main:
     je   1f
     orl  $0x4000, %r12d
 1:
+#else
+    movq $h_msi1, %rax
+    movl $0x51, %ecx
+    call gate
+    movq $h_msi2, %rax
+    movl $0x52, %ecx
+    call gate
+    movl $0xFEE00000, %ecx              /* APIC ID 0, physical */
+    CFGWR EDU, 0x44
+    xorl %ecx, %ecx
+    CFGWR EDU, 0x48
+    movl $0x51, %ecx                    /* fixed, vector 0x51 */
+    CFGWR EDU, 0x4C
+    CFGRD EDU, 0x40
+    movl %eax, %ecx
+    orl  $0x10000, %ecx                 /* MSI Enable */
+    CFGWR EDU, 0x40
+    sti
+    movl $1, 0x60(%rbx)                 /* edu: raise */
+    WAITN 1, nmsi1
+    movl $0x52, %ecx                    /* rebound while enabled */
+    CFGWR EDU, 0x4C
+    movl $1, 0x60(%rbx)
+    WAITN 1, nmsi2
+    WAITN 2, nmsi2                      /* a second must not come */
+    cli
+    CFGRD EDU, 0x40
+    movl %eax, %ecx
+    andl $0xFFFEFFFF, %ecx              /* MSI off */
+    CFGWR EDU, 0x40
+    cmpl $1, nmsi1
+    jne  1f
+    cmpl $1, nmsi2
+    jne  1f
+    cmpl $2, nint
+    je   2f
+1:  orl  $0x8000, %r12d
+2:
 #endif
 
     movq %r12, %rdi
@@ -335,6 +381,25 @@ h_int:
     popq %rax
     iretq
 
+/* edu's MSI on 0x51, then 0x52: ack it (no level to drop), count, EOI. */
+h_msi1:
+    pushq %rax
+    movl 0x24(%rbx), %eax
+    movl %eax, 0x64(%rbx)
+    incl nmsi1
+    movl $0, 0xB0(%r14)
+    popq %rax
+    iretq
+
+h_msi2:
+    pushq %rax
+    movl 0x24(%rbx), %eax
+    movl %eax, 0x64(%rbx)
+    incl nmsi2
+    movl $0, 0xB0(%r14)
+    popq %rax
+    iretq
+
 /* IDT gate `ecx` -> handler `rax` (64-bit interrupt gate, selector 0x08). */
 gate:
     shll $4, %ecx
@@ -355,6 +420,10 @@ gate:
     .data
     .align 8
 nint:
+    .long 0
+nmsi1:
+    .long 0
+nmsi2:
     .long 0
     .align 8
 run:
