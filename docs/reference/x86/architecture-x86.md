@@ -485,6 +485,8 @@ flowchart TD
 > 后端；guest 的端口 I/O 经 SVM IOIO 退出分发到每个 VM 的 PIO 总线（`common/io/mmio.c`，ADR-0006 HV-053 修订）。
 > HV-053 片 B：设备 GPA 上的 NPF 经取指（`arch/x86/common/guest_fetch.c`，guest 四级页表）与解码
 > （`arch/x86/common/instr_emul.c`，移植 ACRN，只留 MOV / MOVZX / MOVSX / STOS）后分发到 MMIO 总线。
+> HV-024/x86：补上 ACRN 的 SUB、CMP、AND、OR、TEST、Group 1、BT、XCHG 与 MOVS，含 RFLAGS；读-改-写先读后写，
+> MOVS 的另一侧是 guest RAM（[spec](../../superpowers/specs/2026-12-05-hv024-x86-instr-emul-design.md)）。
 
 ---
 
@@ -598,6 +600,8 @@ classDiagram
 | `x86_guest_skip` | 跳过刚退出的指令 | NRIPS 时取 NRIP，否则加 `len` | `guest/vcpu.c` 从 `VMX_EXIT_INSTR_LEN` 取长度，忽略 `len` |
 | `x86_guest_rax` / `set_rax`、`x86_guest_rsp` / `set_rsp` | RAX、RSP 不在 `v->regs` 里 | VMCB RAX / RSP | RAX 在 GPR 帧里（`guest/vcpu.c` `vcpu_get_gpreg`）；RSP 是 VMCS `GUEST_RSP`（`vcpu_get_rsp`） |
 | `x86_guest_rflags` | IF 判断、指令模拟；未复位的 vCPU 返回 0 | VMCB RFLAGS | `guest/vcpu.c` `vcpu_get_rflags` |
+| `x86_guest_set_rflags` | 模拟指令（CMP、TEST、BT 等）写回状态标志 | VMCB RFLAGS | `guest/vcpu.c` `vcpu_set_rflags`（VMCS `GUEST_RFLAGS`） |
+| `x86_gpa2hpa` | 第二阶段转换，写只经可写叶子（MOVS 的 RAM 侧） | `npt_lock` 下 `npt_lookup_access(&npt_fmt_svm, ...)` | `ept_lock` 下 `npt_lookup_access(&ept_fmt, ...)`；ACRN 的 `gpa2hpa` 不查权限，MOVS 目的只查 guest 页表 |
 | `x86_guest_cpl` | hypercall 只允许 CPL 0 | VMCB CPL | VMCS SS 访问权限的 DPL（`guest/guest_memory.c` 的取法；ACRN 的 hypercall 检查 `common/hypercall.c` `is_hypercall_from_ring0` 用 CS 选择子的 RPL） |
 | `x86_guest_ctl` | CR0/3/4、guest 视角的 EFER、CS base、CS.L/D | VMCB 各字段；EFER 去掉 SVME；CS 属性是压缩格式 | `guest/virtual_cr.c` `vcpu_get_cr0/4`，`guest/vcpu.c` `vcpu_get_efer`；CS 取 VMCS 的 base 与访问权限 |
 | `x86_guest_set_efer` | 写入已检查过的 EFER | 保留 CPU 的 LMA，强制 SVME | `guest/vcpu.c` `vcpu_set_efer`；LMA 跟随 VM-entry 的 IA-32e 控制位（`guest/virtual_cr.c`） |
