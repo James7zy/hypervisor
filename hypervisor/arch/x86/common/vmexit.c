@@ -13,6 +13,7 @@
 #include <vcpu_state.h>
 #include <hypercall.h>
 #include <mmio.h>
+#include <vm_config.h>
 #include "x86.h"
 #include "instr_emul.h"
 #include "guest_fetch.h"
@@ -262,8 +263,9 @@ void x86_exit_pio(struct vcpu *v, struct mmio_access *acc)
  */
 struct mmio_pending {
     struct x86_insn insn;
-    u64 gpa;
-    bool is_write, repeat;
+    u64 gpa, ram_gpa;           /* ram_gpa: MOVS's guest-RAM operand */
+    u8 size;
+    bool is_write, movs, repeat;
 };
 static struct mmio_pending mmio_pend[NR_VMS][VCPUS_PER_VM];
 
@@ -341,6 +343,75 @@ static void gpr_out(struct vcpu *v)
     x86_guest_set_rsp(v, v->regs.gpr[X86_RSP]);
 }
 
+/* An emulation run on a copy becomes the guest's. */
+static void gpr_commit(struct vcpu *v, const u64 g[16], u64 rflags)
+{
+    __builtin_memcpy(v->regs.gpr, g, sizeof(v->regs.gpr));
+    gpr_out(v);
+    x86_guest_set_rflags(v, rflags);
+}
+
+/* HV-024/x86: MOVS's guest-RAM operand, n bytes at gpa. The second stage
+ * must allow the access -- a page the Service VM write-protected
+ * (HC_MEM_OP_PROTECT) is not written for the guest; real hardware would
+ * raise an NPF / EPT violation, here the vCPU is parked like every other
+ * failure. And it is the VM's own RAM only -- a post-launched VM's lies in
+ * the Service VM's partition, the pages the DM gave it -- never a device
+ * window or hypervisor page its second stage also maps (arm64's
+ * guest_insn_fetch, same bound). */
+static bool ram_hpa(struct vcpu *v, u64 gpa, u32 n, bool write, u64 *hpa)
+{
+    const struct vm_config *cfg = v->owner->config;
+
+    if (cfg->load_order == VM_LOAD_POST_LAUNCHED)
+        cfg = &vm_configs[0];
+    return x86_gpa2hpa(v->owner, gpa, write, hpa) == 0 && *hpa >= cfg->ram_pa &&
+           cfg->mem_size >= n && *hpa - cfg->ram_pa <= cfg->mem_size - n;
+}
+
+static bool ram_copy(struct vcpu *v, u64 gpa, u64 *val, u32 n, bool to_guest)
+{
+    u64 hpa;
+    u8 *p;
+
+    if (!ram_hpa(v, gpa, n, to_guest, &hpa) || (p = cpu_arch_map_ram((uintptr_t)hpa, n)) == NULL)
+        return false;
+    if (to_guest) {
+        __builtin_memcpy(p, val, n);                    /* little-endian */
+    } else {
+        *val = 0U;
+        __builtin_memcpy(val, p, n);
+    }
+    cpu_arch_unmap_ram(p, n);
+    return true;
+}
+
+/* MOVS's RAM operand at gla: through the guest's page tables with the
+ * access's own permission (the CPU has not checked the destination yet,
+ * it faulted on the source), then the second stage and the RAM bound.
+ * ponytail: an operand across a 4 KB page is refused (the vCPU is
+ * parked); split the copy when a guest moves unaligned elements. */
+static bool movs_ram(struct vcpu *v, const struct x86_guest_ctl *c, u64 gla, u32 n,
+                     bool write, u64 *gpa)
+{
+    const struct x86_paging pg = { c->cr0, c->cr3, c->cr4, c->efer };
+    u64 hpa;
+
+    return (gla & 0xFFFU) + n <= 0x1000U &&
+           x86_gla2gpa(&pg, gpa_read, v->owner, gla, write, x86_guest_cpl(v) == 3U, gpa) &&
+           ram_hpa(v, *gpa, n, write, &hpa);
+}
+
+/* The vLAPIC's or the MMIO bus's access, at once: 0, or -1. */
+static int mmio_local(struct vcpu *v, struct mmio_access *acc)
+{
+    if (vlapic_overlaps(acc->addr, 1)) {
+        x86_apic_access(v, acc);
+        return 0;
+    }
+    return mmio_bus_dispatch(v->owner, acc);
+}
+
 /* ponytail: every failure stops the vCPU where ACRN injects #PF / #UD, and
  * RIP + length does not wrap in 16 / 32-bit code; do them when HV-054's
  * Linux meets one ("SVM MMIO: ..." lines). */
@@ -352,18 +423,22 @@ static void mmio_park(struct vcpu *v, const char *why)
     (void)vcpu_state_step(&v->state, VCPU_EV_OFF);
 }
 
-/* A load's value into its register, then past the instruction -- unless a
- * REP STOS has more to store, which then runs (and faults) again. */
+/* A load's value into its register (MOVS: into guest RAM), then past the
+ * instruction -- unless a REP string instruction has more to do, which
+ * then runs (and faults) again. Nothing changes if it fails. */
 static int mmio_finish(struct vcpu *v, u64 value)
 {
     struct mmio_pending *p = &mmio_pend[v->owner->id][v->vcpu_idx];
 
     if (!p->is_write) {
+        u64 g[16], rflags = x86_guest_rflags(v);
+
         gpr_in(v);
-        if (x86_insn_emulate(&p->insn, v->regs.gpr, x86_guest_rflags(v), &value,
-                             &p->repeat) != 0)
+        __builtin_memcpy(g, v->regs.gpr, sizeof(g));
+        if (x86_insn_emulate(&p->insn, g, &rflags, &value, &p->repeat) != 0 ||
+            (p->movs && !ram_copy(v, p->ram_gpa, &value, p->size, true)))
             return -1;
-        gpr_out(v);
+        gpr_commit(v, g, rflags);
     }
     if (!p->repeat)
         x86_guest_set_rip(v, x86_guest_rip(v) + p->insn.len);
@@ -371,7 +446,9 @@ static int mmio_finish(struct vcpu *v, u64 value)
 }
 
 /* A device model's answer (HC_IO_REQ_DONE, on the Service VM's pCPU): the
- * arm64 shape. Nothing can fail here -- the decode was checked at the exit.
+ * arm64 shape. Nothing can fail here -- the decode was checked and the
+ * load tried at the exit; were MOVS's RAM page gone since, the RIP stays
+ * and the guest runs the instruction again.
  * A port wait (DM-012/AMD) or an MMIO one (DM-006/AMD). */
 void vcpu_arch_io_complete(struct vcpu *v, u64 value)
 {
@@ -388,6 +465,13 @@ void vcpu_arch_io_complete(struct vcpu *v, u64 value)
     v->io_wait.active = false;
 }
 
+/*
+ * HV-024/x86: emulate between the operand's read and its write. A load
+ * (MOV, CMP, TEST, BT ...) reads the device, then runs; a store runs, then
+ * writes; a read-modify-write (OR / AND to memory, XCHG) does both, the
+ * write only after the read. MOVS reads or writes guest RAM on the other
+ * side: the fault says which.
+ */
 void x86_exit_mmio(struct vcpu *v, u64 gpa, bool fault_write)
 {
     struct mmio_pending *p = &mmio_pend[v->owner->id][v->vcpu_idx];
@@ -400,7 +484,8 @@ void x86_exit_mmio(struct vcpu *v, u64 gpa, bool fault_write)
     u8 buf[X86_INSN_MAX];
     u32 n = fetch_insn(v, &c, mode, buf);
     struct mmio_access acc = { .addr = gpa };
-    u64 g[16];
+    u64 g[16], rflags = x86_guest_rflags(v), ram_gla = 0U, val;
+    bool reads, local;
 
     if (n == 0U) {
         mmio_park(v, "instruction not readable");
@@ -412,49 +497,72 @@ void x86_exit_mmio(struct vcpu *v, u64 gpa, bool fault_write)
         mmio_park(v, "instruction not emulated");
         return;
     }
-    p->is_write = x86_insn_writes(&p->insn);
+    gpr_in(v);
+    __builtin_memcpy(g, v->regs.gpr, sizeof(g));
+    p->movs = x86_insn_movs_ram(&p->insn, g, fault_write, &ram_gla);
+    reads = p->movs ? !fault_write : x86_insn_reads(&p->insn);
+    p->is_write = p->movs ? fault_write : x86_insn_writes(&p->insn);
+    p->size = (u8)size;
     p->repeat = false;
-    /* Another vCPU may have rewritten the code since the fault. */
-    if (p->is_write != fault_write) {
+    /* Another vCPU may have rewritten the code since the fault. A
+     * read-modify-write may fault on either half. */
+    if (p->is_write != fault_write && !(reads && p->is_write)) {
         mmio_park(v, "instruction does not match the fault");
         return;
     }
-    acc.size = (u8)size;
-    acc.is_write = p->is_write;
-    /* A store is emulated on a copy: the registers (STOS: RDI, RCX) change
-     * only once the device has taken it. */
-    if (p->is_write) {
-        gpr_in(v);
-        __builtin_memcpy(g, v->regs.gpr, sizeof(g));
-        if (x86_insn_emulate(&p->insn, g, x86_guest_rflags(v), &acc.data, &p->repeat) != 0) {
-            mmio_park(v, "store not emulated");
+    if (p->movs && !movs_ram(v, &c, ram_gla, p->size, !fault_write, &p->ram_gpa)) {
+        mmio_park(v, "MOVS operand not guest RAM");
+        return;
+    }
+    acc.size = p->size;
+    local = vlapic_overlaps(gpa, 1) || mmio_bus_has(v->owner, gpa);
+    /* ponytail: a device model answers one access per round trip, so a
+     * read-modify-write to its device is refused; chain the write onto the
+     * read's completion when a DM-emulated device sees one. */
+    if (!local && reads && p->is_write) {
+        mmio_park(v, "read-modify-write not forwarded");
+        return;
+    }
+    if (local && reads) {
+        if (mmio_local(v, &acc) != 0) {
+            mmio_park(v, "device failed");
             return;
         }
+    } else if (p->movs && p->is_write && !ram_copy(v, p->ram_gpa, &acc.data, p->size, false)) {
+        mmio_park(v, "MOVS operand not guest RAM");
+        return;
     }
-    if (vlapic_overlaps(gpa, 1)) {
-        x86_apic_access(v, &acc);
-    } else if (!mmio_bus_has(v->owner, gpa)) {
-        /* DM-006/AMD: the device model's. A store's register effects
-         * (STOS: RDI, RCX) land before the vCPU can block -- a failed
-         * forward parks it anyway; the RIP move and a load's result come
-         * with the answer (vcpu_arch_io_complete). */
+    /* A store is emulated on a copy: the registers (STOS, MOVS: RDI, RCX)
+     * change only once the device has taken it. A load for the device
+     * model is tried on the copy, so its completion cannot fail. */
+    val = acc.data;
+    if ((p->is_write || !local) &&
+        x86_insn_emulate(&p->insn, g, &rflags, &val, &p->repeat) != 0) {
+        mmio_park(v, "instruction not emulated");
+        return;
+    }
+    if (!local) {
+        /* DM-006/AMD: the device model's. A store's register effects land
+         * before the vCPU can block -- a failed forward parks it anyway;
+         * the RIP move and a load's result come with the answer
+         * (vcpu_arch_io_complete). */
         if (p->is_write) {
-            __builtin_memcpy(v->regs.gpr, g, sizeof(g));
-            gpr_out(v);
+            acc.data = val;
+            gpr_commit(v, g, rflags);
         }
-        /* ponytail: a load is not trial-emulated before it goes out; every
-         * load the decoder accepts emulates today, so mmio_finish cannot
-         * fail at completion. Check here when the decoder gains one that can. */
+        acc.is_write = p->is_write;
         if (!x86_mmio_forward(v, &acc))
             mmio_park(v, "not forwarded");
         return;
-    } else if (mmio_bus_dispatch(v->owner, &acc) != 0) {
-        mmio_park(v, "device failed");
-        return;
     }
     if (p->is_write) {
-        __builtin_memcpy(v->regs.gpr, g, sizeof(g));
-        gpr_out(v);
+        acc.data = val;
+        acc.is_write = true;
+        if (mmio_local(v, &acc) != 0) {
+            mmio_park(v, "device failed");
+            return;
+        }
+        gpr_commit(v, g, rflags);
     }
     if (mmio_finish(v, acc.data) != 0)
         mmio_park(v, "load not emulated");

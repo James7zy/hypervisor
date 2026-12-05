@@ -52,6 +52,7 @@ struct x86_insn {
     u8  opsize, addrsize;
     u8  rex_present, rex_w, rex_r, rex_x, rex_b;
     u8  rep;                    /* F3 or F2 */
+    u8  seg;                    /* the segment override prefix, 0 if none */
     u8  opsize_override, addrsize_override;
     u8  mod, reg, rm;           /* ModRM, REX bits merged */
     u8  ss, index, base;        /* SIB, REX bits merged */
@@ -65,13 +66,25 @@ struct x86_insn {
  * code segment's D bit (default 32-bit operands outside 64-bit mode). */
 int  x86_insn_decode(struct x86_insn *insn, const u8 *bytes, u32 n,
                      enum x86_cpu_mode mode, bool cs_d);
-/* The instruction stores to memory (else it loads). */
+/* The instruction reads its memory operand: a load, CMP / TEST / BT, or
+ * the read half of a read-modify-write (OR / AND to memory, XCHG). */
+bool x86_insn_reads(const struct x86_insn *insn);
+/* The instruction stores to its memory operand: a store, or the write half
+ * of a read-modify-write. MOVS is neither: see x86_insn_movs_ram. */
 bool x86_insn_writes(const struct x86_insn *insn);
+/* MOVS: one operand is the MMIO the fault hit, the other guest RAM. Its
+ * linear address: the source (RSI) when the MMIO operand is the
+ * destination (mmio_write), else the destination (RDI). False for any
+ * other instruction. */
+bool x86_insn_movs_ram(const struct x86_insn *insn, const u64 gpr[16], bool mmio_write,
+                       u64 *gla);
 /* Run a decoded instruction on gpr[] (hardware numbering: rax rcx rdx rbx
- * rsp rbp rsi rdi r8..r15). A store sets *val, the value to write, before
- * the access; a load takes *val, the value read, after it. *repeat is set
- * when a REP string instruction must run again (RIP stays). 0, or -1. */
-int  x86_insn_emulate(const struct x86_insn *insn, u64 gpr[16], u64 rflags,
+ * rsp rbp rsi rdi r8..r15) and the status flags in *rflags, between the
+ * operand's read and its write: *val is the value read (MOVS: the source
+ * operand) and becomes the value to write (MOVS: the destination's).
+ * *repeat is set when a REP string instruction must run again (RIP stays).
+ * 0, or -1. */
+int  x86_insn_emulate(const struct x86_insn *insn, u64 gpr[16], u64 *rflags,
                       u64 *val, bool *repeat);
 
 #endif /* X86_INSTR_EMUL_H */

@@ -16,6 +16,18 @@
  *   0x400 SIB, disp8 / disp32, no-base disp32, REX.X / REX.B registers
  *   0x800 load widths as the device saw them (its LAST register), and a
  *         negative disp8 and a negative REX.W imm32 (sign extension)
+ * HV-024/x86, each with its status flags (CF PF AF ZF SF OF; AF is
+ * undefined after AND / OR / TEST) set to the opposite beforehand:
+ *   0x01000 SUB r, r/m (2B): borrow, and a 64-bit signed overflow
+ *   0x02000 CMP r/m, r (39), r, r/m (3B), r/m8, imm8 (80 /7) and
+ *           r/m16, imm8 (66 83 /7); the device sees a read, no write
+ *   0x04000 AND r, r/m (23) and r/m, imm32 (81 /4): the result written back
+ *   0x08000 OR r/m64, r (09), r/m8, imm8 (80 /1), r/m16, imm8 (66 83 /1)
+ *   0x10000 TEST r/m, r (85) and r/m8, r8 (84): no write
+ *   0x20000 BT r/m, imm8 (0F BA /4): the bit into CF, set and clear
+ *   0x40000 XCHG r/m64, r64 (87) and r/m8, %ah (86)
+ *   0x80000 MOVSQ guest RAM -> device, MOVSL device -> RAM with DF set,
+ *           REP MOVSB device -> RAM: data, RSI, RDI, RCX
  * then HC_GUEST_DONE(fail << 8) and the end: "mmio" (VM0) does an ADD to
  * the device, which the hypervisor does not emulate; "mmio1" (VM1) points a
  * page directory entry at a page table inside the device and touches it --
@@ -24,12 +36,32 @@
  */
 #define BASE 0x1000000
 #define D 0x3F000000
+#define BUF (BASE + 0x100000)                   /* guest RAM for MOVS */
 #define HC_GUEST_DONE 1
 
 /* Fail with `bit` unless `reg` == the 64-bit `want`. */
 .macro CHECK reg, want, bit
     movabsq $\want, %r15
     cmpq %r15, \reg
+    je   1f
+    orl  $\bit, %r12d
+1:
+.endm
+
+/* Set the status flags to `f`, the rest of RFLAGS as it is. */
+.macro SETF f
+    pushfq
+    andq $~0x8D5, (%rsp)
+    orq  $\f, (%rsp)
+    popfq
+.endm
+
+/* Fail with `bit` unless the status flags in `mask` are `want`. */
+.macro FLAGS want, mask, bit
+    pushfq
+    popq %r15
+    andl $\mask, %r15d
+    cmpl $\want, %r15d
     je   1f
     orl  $\bit, %r12d
 1:
@@ -147,6 +179,136 @@ main:
     leaq 0x40(%rbx), %r11
     movq -0x10(%r11), %rcx
     CHECK %rcx, 0xFFFFFFFFFFFFFFFE, 0x800
+
+    /* SUB: 5 - 7 borrows; (1 << 63) - 1 overflows */
+    movl $7, 0x80(%rbx)
+    movl $5, %ecx
+    SETF 0
+    subl 0x80(%rbx), %ecx
+    FLAGS 0x091, 0x8D5, 0x01000                 /* CF AF SF */
+    CHECK %rcx, 0xFFFFFFFE, 0x01000
+    movq $1, 0x88(%rbx)
+    movabsq $0x8000000000000000, %rdx
+    SETF 0x8D5
+    subq 0x88(%rbx), %rdx
+    FLAGS 0x814, 0x8D5, 0x01000                 /* OF AF PF */
+    CHECK %rdx, 0x7FFFFFFFFFFFFFFF, 0x01000
+
+    /* CMP: both operand orders, a byte and a 16-bit immediate */
+    movl $0x80000000, 0x90(%rbx)
+    movl $1, %ecx
+    SETF 0
+    cmpl %ecx, 0x90(%rbx)
+    FLAGS 0x814, 0x8D5, 0x02000                 /* OF AF PF */
+    SETF 0
+    cmpl 0x90(%rbx), %ecx
+    FLAGS 0x881, 0x8D5, 0x02000                 /* OF SF CF */
+    movzbl 0x100(%rbx), %ecx
+    CHECK %rcx, 0x04, 0x02000                   /* a 4-byte read, no write */
+    SETF 0x8D5
+    cmpb $0x80, 0x93(%rbx)
+    FLAGS 0x044, 0x8D5, 0x02000                 /* ZF PF */
+    SETF 0
+    cmpw $-1, 0x90(%rbx)
+    FLAGS 0x011, 0x8D5, 0x02000                 /* AF CF */
+    movl 0x90(%rbx), %ecx
+    CHECK %rcx, 0x80000000, 0x02000
+
+    /* AND: into a register, and to the device with an immediate */
+    movl $0xF0F0F0F0, 0xA0(%rbx)
+    movl $0x0FF00FF0, %edx
+    SETF 0x8D5
+    andl 0xA0(%rbx), %edx
+    FLAGS 0x004, 0x8C5, 0x04000                 /* PF */
+    CHECK %rdx, 0x00F000F0, 0x04000
+    SETF 0
+    andl $0x80000001, 0xA0(%rbx)
+    FLAGS 0x084, 0x8C5, 0x04000                 /* SF PF */
+    movl 0xA0(%rbx), %ecx
+    CHECK %rcx, 0x80000000, 0x04000
+
+    /* OR to the device: a register, imm8 to a byte, imm8 to a word */
+    movq $0, 0xB0(%rbx)
+    movabsq $0x8000000000000000, %rcx
+    SETF 0x8D5
+    orq  %rcx, 0xB0(%rbx)
+    FLAGS 0x084, 0x8C5, 0x08000                 /* SF PF */
+    SETF 0x8D5
+    orb  $1, 0xB0(%rbx)
+    FLAGS 0x000, 0x8C5, 0x08000
+    movw $0x8000, 0xB2(%rbx)
+    SETF 0
+    orw  $-2, 0xB2(%rbx)
+    FLAGS 0x080, 0x8C5, 0x08000                 /* SF */
+    movq 0xB0(%rbx), %rcx
+    CHECK %rcx, 0x80000000FFFE0001, 0x08000
+
+    /* TEST: flags only */
+    movl $0x00FF0000, 0xC0(%rbx)
+    movl $0x10000, %ecx
+    SETF 0x8D5
+    testl %ecx, 0xC0(%rbx)
+    FLAGS 0x004, 0x8C5, 0x10000                 /* PF */
+    movb $0x0F, %dl
+    SETF 0
+    testb %dl, 0xC0(%rbx)
+    FLAGS 0x044, 0x8C5, 0x10000                 /* ZF PF */
+    movzbl 0x100(%rbx), %ecx
+    CHECK %rcx, 0x01, 0x10000                   /* a 1-byte read, no write */
+    movl 0xC0(%rbx), %ecx
+    CHECK %rcx, 0x00FF0000, 0x10000
+
+    /* BT: bit 31 set, bit 1 clear; the other flags left */
+    movl $0x80000001, 0xC8(%rbx)
+    SETF 0
+    btl  $31, 0xC8(%rbx)
+    FLAGS 0x001, 0x8D5, 0x20000
+    SETF 0x8D5
+    btl  $1, 0xC8(%rbx)
+    FLAGS 0x8D4, 0x8D5, 0x20000
+
+    /* XCHG */
+    movabsq $0x0123456789ABCDEF, %rax
+    movq %rax, 0xD0(%rbx)
+    movabsq $0xAABBCCDDEEFF0011, %rcx
+    xchgq %rcx, 0xD0(%rbx)
+    CHECK %rcx, 0x0123456789ABCDEF, 0x40000
+    movq 0xD0(%rbx), %rdx
+    CHECK %rdx, 0xAABBCCDDEEFF0011, 0x40000
+    movl $0x5500, %eax
+    xchgb %ah, 0xD0(%rbx)
+    CHECK %rax, 0x1100, 0x40000
+    movq 0xD0(%rbx), %rdx
+    CHECK %rdx, 0xAABBCCDDEEFF0055, 0x40000
+
+    /* MOVS: RAM -> device, device -> RAM backwards, REP device -> RAM */
+    movabsq $0x0102030405060708, %rax
+    movq %rax, BUF
+    movl $BUF, %esi
+    movl $D + 0xE0, %edi
+    movsq
+    CHECK %rsi, BUF + 8, 0x80000
+    CHECK %rdi, D + 0xE8, 0x80000
+    movq 0xE0(%rbx), %rcx
+    CHECK %rcx, 0x0102030405060708, 0x80000
+    movl $D + 0xE4, %esi
+    movl $BUF + 0x14, %edi
+    std
+    movsl
+    cld
+    CHECK %rsi, D + 0xE0, 0x80000
+    CHECK %rdi, BUF + 0x10, 0x80000
+    movl BUF + 0x14, %ecx
+    CHECK %rcx, 0x01020304, 0x80000
+    movl $D + 0xE0, %esi
+    movl $BUF + 0x20, %edi
+    movl $4, %ecx
+    rep movsb
+    CHECK %rcx, 0, 0x80000
+    CHECK %rsi, D + 0xE4, 0x80000
+    CHECK %rdi, BUF + 0x24, 0x80000
+    movl BUF + 0x20, %edx
+    CHECK %rdx, 0x05060708, 0x80000
 
     movl %r12d, %edi
     shll $8, %edi
