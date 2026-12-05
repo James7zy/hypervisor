@@ -1,0 +1,335 @@
+/* SPDX-License-Identifier: BSD-3-Clause */
+/*
+ * HV-037/ARM host test: bus-0 enumeration and BAR placement (common
+ * pci.c) over a fake ECAM, then arch/arm64/guest/pt_pci.c's create-time
+ * checks and the VM's trapped ECAM window, over fake IOMMU, Stage-2 and
+ * MMIO bus hooks.
+ */
+#include <string.h>
+#include <board.h>
+#include <iommu.h>
+#include <mmio.h>
+#include <pci.h>
+#include <vm.h>
+#include <vm_config.h>
+#include <vm_mem.h>
+#include "host_test.h"
+#include "../../hypervisor/arch/arm64/guest/pt_pci.h"
+
+int tests_run;
+int tests_failed;
+
+int printk(const char *fmt, ...) { (void)fmt; return 0; }
+
+/* ---- the fake bus ---------------------------------------------------- */
+
+struct fn {
+    u16 bdf;
+    u8  cs[256];
+    u64 size[6];        /* a 64-bit BAR's size sits in its low slot */
+};
+
+static struct fn fns[16];
+static u32 nfns;
+static u32 cfg_writes;
+
+static void put32(u8 *cs, u32 off, u32 v) { memcpy(cs + off, &v, 4); }
+static u32 get32(const u8 *cs, u32 off) { u32 v; memcpy(&v, cs + off, 4); return v; }
+
+static struct fn *add(u16 bdf, u32 id, u32 cls, u8 hdr)
+{
+    struct fn *f = &fns[nfns++];
+
+    memset(f, 0, sizeof(*f));
+    f->bdf = bdf;
+    put32(f->cs, 0x00, id);
+    put32(f->cs, 0x08, cls << 16);
+    f->cs[0x0E] = hdr;
+    return f;
+}
+
+/* BAR i: `flags` its type bits (1 io, 0x4 64-bit, 0x8 prefetchable). */
+static void bar(struct fn *f, u32 i, u64 size, u32 flags)
+{
+    f->size[i] = size;
+    put32(f->cs, 0x10U + 4U * i, flags);
+}
+
+static struct fn *lookup(u16 bdf)
+{
+    for (u32 i = 0; i < nfns; i++)
+        if (fns[i].bdf == bdf)
+            return &fns[i];
+    /* 00:07.0 is single-function, but its function 1 decodes too. */
+    return bdf == PCI_BDF(0, 7, 1) ? lookup(PCI_BDF(0, 7, 0)) : NULL;
+}
+
+u32 pci_cfg_read(u16 bdf, u32 off, u32 size)
+{
+    const struct fn *f = lookup(bdf);
+    u32 v = 0xFFFFFFFFU;
+
+    if (f != NULL)
+        memcpy(&v, f->cs + off, size);
+    return size == 4U ? v : v & ((1U << (8U * size)) - 1U);
+}
+
+/* A BAR keeps the address bits its size decodes and its type bits. */
+void pci_cfg_write(u16 bdf, u32 off, u32 size, u32 val)
+{
+    struct fn *f = lookup(bdf);
+    u32 i = (off - 0x10U) / 4U;
+
+    cfg_writes++;
+    if (f == NULL || off >= 0x100U)
+        return;
+    if (off >= 0x10U && off < 0x28U && size == 4U) {
+        u32 type = get32(f->cs, off) & 0xFU;
+        bool hi = i > 0U && f->size[i] == 0U && (get32(f->cs, off - 4U) & 0x7U) == 0x4U;
+        u64 mask = hi ? ~(f->size[i - 1U] - 1U) >> 32 : ~(f->size[i] - 1U);
+
+        if (hi)
+            put32(f->cs, off, val & (u32)mask);
+        else if (f->size[i] == 0U)
+            put32(f->cs, off, 0);
+        else
+            put32(f->cs, off, (val & (u32)mask & ((type & 1U) ? ~3U : ~0xFU)) | type);
+        return;
+    }
+    memcpy(f->cs + off, &val, size);
+}
+
+static void board(void)
+{
+    struct fn *f;
+
+    nfns = 0;
+    add(PCI_BDF(0, 0, 0), 0x00081B36U, 0x0600U, 0);         /* gpex host bridge */
+    f = add(PCI_BDF(0, 1, 0), 0x10001AF4U, 0x0200U, 0x80);   /* multi-function */
+    bar(f, 0, 0x20, 1);                                      /* io: never placed */
+    bar(f, 1, 0x1000, 0);
+    bar(f, 4, 0x4000, 0xC);                                  /* 64-bit prefetchable */
+    put32(f->cs, 0x24, 0x12);                                /* its upper half: junk */
+    f = add(PCI_BDF(0, 1, 2), 0x0001ABCDU, 0x0601U, 0);      /* an ISA bridge */
+    bar(f, 0, 0x2000, 0);
+    f = add(PCI_BDF(0, 2, 0), 0x11E81234U, 0x00FFU, 0);      /* edu */
+    bar(f, 0, 0x100000, 0);
+    f->cs[0x06] = 0x10;                                      /* capabilities */
+    f->cs[0x34] = 0x40;
+    put32(f->cs, 0x40, 0x00000005U);                         /* MSI, last */
+    f = add(PCI_BDF(0, 3, 0), 0x11E81234U, 0x00FFU, 0);
+    bar(f, 0, 0x100000, 0);
+    f = add(PCI_BDF(0, 4, 0), 0x00011B36U, 0x0604U, 1);      /* a bridge to bus 1 */
+    f->cs[0x19] = 1;
+    f = add(PCI_BDF(1, 0, 0), 0x11E81234U, 0x00FFU, 0);
+    bar(f, 0, 0x100000, 0);
+    f = add(PCI_BDF(0, 5, 0), 0x0005ABCDU, 0x0880U, 0);
+    bar(f, 0, 0x100, 0);                                     /* under a page */
+    bar(f, 1, 0x100, 0);
+    f = add(PCI_BDF(0, 6, 0), 0x0006ABCDU, 0x0880U, 0);
+    bar(f, 0, 0x40000000, 0);                                /* 1 GB: no room */
+    f = add(PCI_BDF(0, 7, 0), 0x0007ABCDU, 0x0880U, 0);
+    bar(f, 0, 0x1000, 0);
+}
+
+static const struct pci_pdev *pdev(u16 bdf)
+{
+    for (u32 i = 0; i < pci_n_pdevs; i++)
+        if (pci_pdevs[i].bdf == bdf)
+            return &pci_pdevs[i];
+    return NULL;
+}
+
+static u32 reg(u16 bdf, u32 off) { return get32(lookup(bdf)->cs, off); }
+
+static void test_scan(void)
+{
+    board();
+    pt_pci_init();
+    /* Every function but the bridge; 00:01.1 is absent, 00:07.1 is not a
+     * second function. */
+    TEST_ASSERT(pci_n_pdevs == 9U);
+    TEST_ASSERT(pdev(PCI_BDF(0, 4, 0)) == NULL && pdev(PCI_BDF(0, 7, 1)) == NULL);
+    TEST_ASSERT(pdev(PCI_BDF(1, 0, 0)) != NULL && pdev(PCI_BDF(0, 1, 2)) != NULL);
+    TEST_ASSERT(pdev(0x10)->vendor == 0x1234U && pdev(0x10)->device == 0x11E8U &&
+                pdev(0x10)->cls == 0x00FFU);
+    TEST_ASSERT(pdev(0x08)->bar[0].io && pdev(0x08)->bar[0].size == 0x20U);
+    TEST_ASSERT(pdev(0x08)->bar[4].is64 && pdev(0x08)->bar[4].size == 0x4000U);
+}
+
+/* Largest first from BOARD_PCIE_MMIO, each on its own pages; bus 1, I/O
+ * and what does not fit stay 0; decoding stays off. */
+static void test_place(void)
+{
+    const u64 w = BOARD_PCIE_MMIO;
+
+    TEST_ASSERT(pdev(0x30)->bar[0].base == 0U);                     /* 1 GB */
+    TEST_ASSERT(pdev(0x10)->bar[0].base == w && reg(0x10, 0x10) == (u32)w);
+    TEST_ASSERT(pdev(0x18)->bar[0].base == w + 0x100000U);
+    TEST_ASSERT(pdev(0x08)->bar[4].base == w + 0x200000U);
+    TEST_ASSERT(reg(0x08, 0x20) == (u32)(w + 0x200000U) + 0xCU && reg(0x08, 0x24) == 0U);
+    TEST_ASSERT(pdev(0x0A)->bar[0].base == w + 0x204000U);           /* 8 KB */
+    TEST_ASSERT(pdev(0x08)->bar[1].base == w + 0x206000U);           /* 4 KB, ties by BDF */
+    TEST_ASSERT(pdev(0x38)->bar[0].base == w + 0x207000U);
+    TEST_ASSERT(pdev(0x28)->bar[0].base == w + 0x208000U);           /* 256 B, a page */
+    TEST_ASSERT(pdev(0x28)->bar[1].base == w + 0x209000U);           /* ... each */
+    TEST_ASSERT(pdev(0x08)->bar[0].base == 0U);                      /* io */
+    TEST_ASSERT(pdev(0x100)->bar[0].base == 0U && reg(0x100, 0x10) == 0U);
+    for (u32 i = 0; i < nfns; i++)
+        TEST_ASSERT((fns[i].cs[0x04] & 3U) == 0U);
+}
+
+/* Across 4 GB: a 64-bit BAR may go above it, a 32-bit one may not. */
+static void test_place_4g(void)
+{
+    pci_place_bars(0xFFE00000ULL, 0x400000ULL);
+    TEST_ASSERT(pdev(0x10)->bar[0].base == 0xFFE00000ULL);
+    TEST_ASSERT(pdev(0x18)->bar[0].base == 0xFFF00000ULL);
+    TEST_ASSERT(pdev(0x08)->bar[4].base == 0x100000000ULL && reg(0x08, 0x24) == 1U);
+    TEST_ASSERT(pdev(0x0A)->bar[0].base == 0U && pdev(0x08)->bar[1].base == 0U);
+    /* Back to the board's window for the rest. */
+    pci_place_bars(BOARD_PCIE_MMIO, BOARD_PCIE_MMIO_SIZE);
+    TEST_ASSERT(pdev(0x10)->bar[0].base == BOARD_PCIE_MMIO);
+}
+
+/* ---- the VM side ----------------------------------------------------- */
+
+struct vm vm[NR_VMS];
+/* VM0 has 00:07.0's ECAM page and 00:03.0's BAR as device windows; VM1
+ * is given 00:02.0. */
+const struct vm_config vm_configs[NR_VMS] = {
+    [0] = { .dev_win = { { BOARD_PCIE_ECAM + (0x38UL << 12), 0x1000 },
+                         { BOARD_PCIE_MMIO + 0x100000UL, 0x100000 } } },
+    [1] = { .arch.pt_bdf = { 0x10 } },
+};
+static struct vm_config cfg;
+
+static int iommu_rc, map_rc;
+static u32 iommu_dev, maps;
+static u64 map_ipa, map_pa, map_len;
+static u32 map_prot;
+
+int iommu_assign(struct vm *m, u32 dev)
+{
+    (void)m;
+    iommu_dev = dev;
+    return iommu_rc;
+}
+
+int vm_arch_mem_region(struct vm *m, u32 op, u64 ipa, u64 pa, u64 len, u32 prot)
+{
+    (void)m; (void)op;
+    maps++;
+    map_ipa = ipa; map_pa = pa; map_len = len; map_prot = prot;
+    return map_rc;
+}
+
+static u32 nregs;
+static u64 reg_base, reg_len;
+static mmio_handler_t ecam;
+static void *reg_ctx;
+
+int mmio_bus_register(struct vm *m, u64 base, u64 len, mmio_handler_t h, void *ctx)
+{
+    (void)m;
+    nregs++;
+    reg_base = base; reg_len = len; ecam = h; reg_ctx = ctx;
+    return 0;
+}
+
+static int assign(u32 a, u32 b)
+{
+    cfg.arch.pt_bdf[0] = a;
+    cfg.arch.pt_bdf[1] = b;
+    iommu_dev = 0;
+    maps = 0;
+    return pt_pci_vm_assign(&vm[1]);
+}
+
+static void test_assign(void)
+{
+    vm[1].id = 1;
+    vm[1].config = &cfg;
+    TEST_ASSERT(assign(0x10, 0) == 0 && iommu_dev == 0x10U && maps == 1U);
+    TEST_ASSERT(map_ipa == BOARD_PCIE_MMIO && map_pa == BOARD_PCIE_MMIO &&
+                map_len == 0x100000U && map_prot == (VM_MEM_R | VM_MEM_W | VM_MEM_DEVICE));
+    TEST_ASSERT(assign(0x10, 0x08) == 0 && maps == 3U);              /* io BAR not mapped */
+    /* Refused before the IOMMU or the Stage-2 is touched. */
+    TEST_ASSERT(assign(0x48, 0) == -1 && iommu_dev == 0U);           /* no such function */
+    TEST_ASSERT(assign(0x0A, 0) == -1 && iommu_dev == 0U);           /* the hypervisor's */
+    TEST_ASSERT(assign(0x38, 0) == -1 && iommu_dev == 0U);           /* ECAM page raw in VM0 */
+    TEST_ASSERT(assign(0x18, 0) == -1 && iommu_dev == 0U);           /* BAR raw in VM0 */
+    TEST_ASSERT(assign(0x28, 0) == -1 && iommu_dev == 0U);           /* under a page */
+    TEST_ASSERT(assign(0x30, 0) == -1 && iommu_dev == 0U);           /* never placed */
+    TEST_ASSERT(assign(0x100, 0) == -1 && iommu_dev == 0U);          /* behind a bridge */
+    TEST_ASSERT(assign(0x10, 0x30) == -1 && maps == 1U);             /* the second one */
+    iommu_rc = -1;
+    TEST_ASSERT(assign(0x10, 0) == -1 && iommu_dev == 0x10U && maps == 0U);
+    iommu_rc = 0;
+    map_rc = -1;
+    TEST_ASSERT(assign(0x10, 0) == -1);
+    map_rc = 0;
+    TEST_ASSERT(assign(0x10, 0) == 0);
+}
+
+static u64 rd(void *ctx, u64 off, u8 size)
+{
+    struct mmio_access a = { .addr = BOARD_PCIE_ECAM + off, .offset = off, .size = size };
+
+    TEST_ASSERT(ecam(&a, ctx) == 0);
+    return a.data;
+}
+
+static void wr(void *ctx, u64 off, u8 size, u64 val)
+{
+    struct mmio_access a = { .addr = BOARD_PCIE_ECAM + off, .offset = off, .size = size,
+                             .is_write = true, .data = val };
+
+    TEST_ASSERT(ecam(&a, ctx) == 0);
+}
+
+static void test_ecam(void)
+{
+    const u64 own = 0x10UL << 12, other = 0x18UL << 12;
+    u32 n;
+
+    vm[0].id = 0;
+    pt_pci_devices_init();
+    TEST_ASSERT(nregs == 1U && reg_ctx == &vm[1] && reg_base == BOARD_PCIE_ECAM &&
+                reg_len == BOARD_PCIE_ECAM_SIZE);
+    /* Its own function. */
+    TEST_ASSERT(rd(&vm[1], own, 4) == 0x11E81234U && rd(&vm[1], own + 2, 2) == 0x11E8U);
+    wr(&vm[1], own + 0x10, 4, 0xFFFFFFFFU);
+    TEST_ASSERT(rd(&vm[1], own + 0x10, 4) == 0xFFF00000U);
+    wr(&vm[1], own + 0x10, 4, BOARD_PCIE_MMIO + 0x100000UL);        /* onto VM0's BAR */
+    TEST_ASSERT(rd(&vm[1], own + 0x10, 4) == BOARD_PCIE_MMIO && reg(0x10, 0x10) == BOARD_PCIE_MMIO);
+    wr(&vm[1], own + 0x04, 2, 0x6);
+    TEST_ASSERT((reg(0x10, 0x04) & 0xFFFFU) == 0x6U);
+    /* Not its own, or not what pci_vdev answers: all ones, nothing written. */
+    n = cfg_writes;
+    TEST_ASSERT(rd(&vm[1], other, 4) == 0xFFFFFFFFU && rd(&vm[1], other, 1) == 0xFFU &&
+                rd(&vm[1], other + 2, 2) == 0xFFFFU);
+    wr(&vm[1], other + 0x10, 4, BOARD_PCIE_MMIO);                    /* VM0's BAR onto VM1's */
+    wr(&vm[1], other + 0x04, 2, 0);
+    TEST_ASSERT(rd(&vm[1], 0, 4) == 0xFFFFFFFFU);                    /* the host bridge */
+    TEST_ASSERT(rd(&vm[1], (0x100UL << 12), 4) == 0xFFFFFFFFU);      /* bus 1 */
+    TEST_ASSERT(rd(&vm[1], own + 0x100, 4) == 0xFFFFFFFFU);          /* extended space */
+    wr(&vm[1], own + 0x140, 4, 0);
+    TEST_ASSERT(rd(&vm[1], own, 8) == ~0ULL);                        /* 8 bytes */
+    wr(&vm[1], own + 0x10, 8, 0);
+    TEST_ASSERT(rd(&vm[1], own + 2, 4) == 0xFFFFFFFFU);              /* unaligned */
+    wr(&vm[1], own + 0x06, 4, 0);
+    TEST_ASSERT(rd(&vm[0], own, 4) == 0xFFFFFFFFU);                  /* another VM's view */
+    TEST_ASSERT(cfg_writes == n && reg(0x18, 0x10) == BOARD_PCIE_MMIO + 0x100000UL);
+}
+
+int main(void)
+{
+    test_scan();
+    test_place();
+    test_place_4g();
+    test_assign();
+    test_ecam();
+    printf("pt_pci %s (%d assertions)\n", tests_failed ? "FAIL" : "PASS", tests_run);
+    return tests_failed != 0;
+}
