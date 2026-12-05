@@ -134,8 +134,15 @@ sequenceDiagram
   所以伪造的 MSI 至多送到本 VM 已绑定的向量。NMI / INIT / ExtINT / LINT 的 pass 位仍为 0。
 - 释放规则不变：detach 写 `IV` = 1、`IntCtl` = 00b、没有表，再 `INVALIDATE_DEVTAB_ENTRY` + `INVALIDATE_INTERRUPT_TABLE`，之后把表清零归还。
 - 命令环多了一个使用者（`ptdev_lock` 下的 `x86_iommu_msi`），`amd_iommu.c` 加一把叶子锁；锁序 `iommu_lock` → 叶子、`ptdev_lock` → 叶子。
-- VT-d 不变（`x86_iommu_msi` 是拒绝的桩，直通 MSI 仍被挡），由 /Intel 子票改。QEMU 上能验证与不能验证的见
+- VT-d 不变（`x86_iommu_msi` 是拒绝的桩，直通 MSI 仍被挡），由 /Intel 子票改（见下一节）。QEMU 上能验证与不能验证的见
   [调试记录](../debug/2026-12-05-amdvi-msi-remap.md) 与 [spec](../superpowers/specs/2026-12-05-hv061-amd-design.md)。
+
+## 2026-12-05 修订：VT-d 的 MSI 经重映射送达（ADR-0044 /Intel）
+
+- 上文 VT-d 一段的“IRT 里只有 I/O APIC 引脚的 IRTE”改为：引脚 0–23 照旧；guest 打开一个 MSI 向量时，hypervisor 为它的槽 k 写 IRTE 24 + k
+  （`SVT` = 01、`SID` = 设备 BDF、主机向量与目标 pCPU 由 hypervisor 定），解绑时 P = 0 并失效。“已接上设备的 MSI 被挡”因此变为
+  “**只能经 hypervisor 填的、校验本设备 BDF 的 IRTE 送达本 VM**”；别的句柄（引脚的、空的、越过 87 的）照旧被挡并记 fault。CFI 仍为 0。
+- 详见 [/Intel spec](../superpowers/specs/2026-12-05-hv061-intel-design.md)。
 
 ## 2026-12-05 修订：DM 拉起的 VM 的域跟着 Stage-2 走
 

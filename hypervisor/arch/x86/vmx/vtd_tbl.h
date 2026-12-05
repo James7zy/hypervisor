@@ -33,6 +33,12 @@ void vtd_ctx_attach(u64 ce[2], const u64 *root, u16 did);
  * remappable-format entry naming handle `idx`. The entry keeps its
  * vector (the I/O APIC matches EOIs on it), trigger, polarity and mask. */
 u64 vtd_ir_ioapic(u64 irte[2], u64 rte, u16 idx, u16 sid);
+/* HV-061 (ADR-0044): a passed-through function's MSI -- IRTE `irte`
+ * delivering host `vector` (fixed, edge) to the xAPIC `apic_id`
+ * (physical), accepted only from requester `sid` -- and the
+ * remappable-format address the function must send (handle `idx` in
+ * 19:5 and bit 2, SHV = 0: its data is 0). */
+u64 vtd_ir_msi(u64 irte[2], u32 apic_id, u32 vector, u16 idx, u16 sid);
 
 /* The one remapping unit of a DMAR: its registers and the PCI functions
  * it translates -- all of segment 0 (INCLUDE_PCI_ALL), or its device

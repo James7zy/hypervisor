@@ -37,12 +37,12 @@
  *        IRTE's source check, so a forged handle 20 would be delivered:
  *        the hypervisor's boot self-test sends that one from edu itself
  *        (pt_dma_test.h)
- *   0x8000 (HV-061, AMD-Vi builds only) edu's MSI, programmed by VM1 to
- *        vector 0x51 at APIC ID 0 and enabled, arrives once on 0x51 (the
- *        hypervisor remaps it through edu's interrupt remapping table);
- *        moved to 0x52 while enabled -- only the table entry changes, not
- *        the device -- it arrives once on 0x52; no INTx meanwhile. Off
- *        again afterwards
+ *   0x8000 (HV-061) edu's MSI, programmed by VM1 to vector 0x51 at
+ *        APIC ID 0 and enabled, arrives once on 0x51 (the hypervisor
+ *        remaps it through edu's AMD-Vi interrupt table, or VT-d's IRTE
+ *        24 + k checked against edu's BDF); moved to 0x52 while enabled
+ *        -- only the remapping entry changes, not the device -- it arrives
+ *        once on 0x52; no INTx meanwhile. Off again afterwards
  * the liveness check after mapping 3-4 GB uncached and reading edu's
  * identification register (0x010000ed) through BAR0 too. The BAR is in VM1's NPT, so neither is an
  * exit: the hypervisor has no edu model, and an unmapped GPA would park the
@@ -316,7 +316,7 @@ main:
     je   1f
     orl  $0x4000, %r12d
 1:
-#else
+#endif
     movq $h_msi1, %rax
     movl $0x51, %ecx
     call gate
@@ -354,7 +354,6 @@ main:
     je   2f
 1:  orl  $0x8000, %r12d
 2:
-#endif
 
     movq %r12, %rdi
     shlq $32, %rdi

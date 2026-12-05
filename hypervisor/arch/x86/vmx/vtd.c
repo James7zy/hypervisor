@@ -23,13 +23,14 @@
  * interrupts blocked (CFI = 0). A device's MSI -- a DMA write to
  * 0xFEExxxxx -- is not translated by the second-level table; it is an
  * interrupt request, and with remapping on it needs a present IRTE whose
- * source id is its own. The only IRTEs are the I/O APIC's (handle = pin,
- * written by x86_iommu_rte when ioapic.c routes a pin), each checked
- * against the I/O APIC's source id: any MSI of a passed-through device is
- * blocked and recorded as a fault, as AMD-Vi aborts it (DTE IV = 1,
- * IntCtl = 00b). The queue is shared by the hooks (under iommu.c's table
- * lock) and x86_iommu_rte (under ptdev_lock): qi_lock, a leaf, serializes
- * them.
+ * source id is its own. Handles 0-23 are the I/O APIC's pins (written by
+ * x86_iommu_rte when ioapic.c routes a pin), each checked against the I/O
+ * APIC's source id. HV-061 (ADR-0044): handle 24 + k is MSI binding slot
+ * k, present only while bound (x86_iommu_msi), checked against its
+ * device's BDF; any other MSI of a passed-through device is blocked and
+ * recorded as a fault, as AMD-Vi aborts it. The queue is shared by the
+ * hooks (under iommu.c's table lock) and x86_iommu_rte / x86_iommu_msi
+ * (under ptdev_lock): qi_lock, a leaf, serializes them.
  */
 #include <types.h>
 #include <spinlock.h>
@@ -43,6 +44,8 @@
 #include "../common/acpi.h"
 #include "../common/vendor.h"
 #include "../common/pci.h"
+#include "../common/x86.h"
+#include "../common/ioapic.h"
 #include "vtd_tbl.h"
 
 #define R_CAP    0x08U
@@ -82,6 +85,9 @@
 #define D_IEC_GLOBAL  0x4ULL
 #define IRT_N         256U              /* IRTA.S = 7: 2^(S + 1) entries, one page */
 #define IRT_S         7U
+#define IRT_MSI       IOAPIC_PINS_MAX   /* handle of MSI slot 0 */
+
+_Static_assert(IRT_MSI + X86_MSI_VECS <= IRT_N, "an IRTE per MSI binding slot");
 
 /* As amd_iommu.c's: a post-launched VM's scattered 4 KB pages. */
 #ifndef CONFIG_IOMMU_POOL_PAGES
@@ -175,7 +181,8 @@ static void inval_all(void)
     spin_unlock(&qi_lock);
 }
 
-/* Forget every cached IRTE (global: a pin is routed at VM creation only). */
+/* Forget every cached IRTE (global: a pin is routed at VM creation, an MSI
+ * bound when a guest programs it; neither is hot). */
 static void inval_iec(void)
 {
     spin_lock(&qi_lock);
@@ -342,18 +349,45 @@ void x86_iommu_init(void)
     }
 }
 
-/* HV-061 (ADR-0044): no MSI IRTE yet (24 + k, SVT / SID = bdf, is the
- * Intel follow-up): every passed-through MSI is refused and stays masked,
- * so a device's MSI still meets no IRTE, as before. */
+/* HV-061 (ADR-0044): slot k's IRTE (handle 24 + k) accepts only `bdf`'s
+ * requests, and only once the function is attached (its context entry
+ * present), as AMD-Vi finds an attached device's table in its DTE. A
+ * rebind rewrites the low half alone (vector, destination), one 64-bit
+ * store: the high half (SID, SVT) is the slot's for as long as it is
+ * bound. The message never changes: its handle is k's. */
 int x86_iommu_msi(u16 bdf, u32 idx, u32 k, u32 apic_id, u32 vector, u64 *addr, u32 *data)
 {
-    (void)bdf; (void)idx; (void)k; (void)apic_id; (void)vector; (void)addr; (void)data;
-    return -1;
+    u32 h = IRT_MSI + k;
+    u64 e[2], a;
+    int rc = -1;
+
+    (void)idx;
+    if (on && (k < X86_MSI_VECS) && ((ctx_tbl[bdf >> 8][bdf & 0xFFU][0] & 1U) != 0U)) {    /* context P */
+        a = vtd_ir_msi(e, apic_id, vector, (u16)h, bdf);
+        irt[h][1] = e[1];
+        __asm__ volatile("" ::: "memory");
+        __atomic_store_n(&irt[h][0], e[0], __ATOMIC_RELAXED);  /* P (and the new vector, destination) last */
+        flush(irt[h], 16U);
+        inval_iec();
+        *addr = a;
+        *data = 0U;
+        rc = 0;
+    }
+    return rc;
 }
 
 void x86_iommu_msi_clear(u16 bdf, u32 idx, u32 k)
 {
-    (void)bdf; (void)idx; (void)k;
+    u32 h = IRT_MSI + k;
+
+    (void)bdf; (void)idx;
+    if (on && (k < X86_MSI_VECS)) {
+        __atomic_store_n(&irt[h][0], 0ULL, __ATOMIC_RELAXED);   /* P = 0 first: blocked */
+        __asm__ volatile("" ::: "memory");
+        irt[h][1] = 0U;
+        flush(irt[h], 16U);
+        inval_iec();
+    }
 }
 
 u64 x86_iommu_rte(u32 pin, u64 rte)

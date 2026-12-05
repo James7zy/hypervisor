@@ -45,10 +45,10 @@ EDU_DMA = "busybox insmod /lib/edu_dma.ko outside=0x41000000; busybox dmesg | bu
           "busybox grep edu_dma /proc/interrupts"
 EDU_DMA_OK = ["edu_dma: 0000:00:06.0 irq {}", "edu_dma: own RAM copy ok",
               "edu_dma: outside 0x41000000 blocked", "edu_dma: 4 interrupts"]
-# HV-061 (AMD-Vi): the same driver again once the DM has exited, on edu's
-# MSI: the hypervisor emulates the capability and remaps the message
-# through edu's interrupt table, with no DM. VT-d remaps no MSI yet: there
-# the vector stays masked, so the step is SVM only.
+# HV-061: the same driver again once the DM has exited, on edu's MSI: the
+# hypervisor emulates the capability and remaps the message, with no DM
+# (AMD-Vi: through edu's interrupt table; VT-d: an IRTE checked against
+# edu's BDF).
 EDU_MSI = "busybox rmmod edu_dma; busybox dmesg -c > /dev/null; " \
           "busybox insmod /lib/edu_dma.ko outside=0x41000000 msi=1; " \
           "busybox dmesg | busybox grep edu_dma:; busybox grep edu_dma /proc/interrupts"
@@ -280,10 +280,9 @@ def run(log, vmx=False):
         q.focus(2)
         prompt(q)
         edu_rw(q, 0xa5a55a5a)
-        if not vmx:
-            msi_lines, msi_n = edu_msi(cmd(q, EDU_MSI, 30))
-            assert msi_n == 4 and msi_lines[1:] == EDU_DMA_OK[1:] and \
-                re.fullmatch(r"edu_dma: 0000:00:06\.0 irq \d+", msi_lines[0]), (msi_lines, msi_n)
+        msi_lines, msi_n = edu_msi(cmd(q, EDU_MSI, 30))
+        assert msi_n == 4 and msi_lines[1:] == EDU_DMA_OK[1:] and \
+            re.fullmatch(r"edu_dma: 0000:00:06\.0 irq \d+", msi_lines[0]), (msi_lines, msi_n)
         q.send("busybox poweroff -f\n")
         q.wait(rf"\[hv\] {name}: VM2 power-off \(S5\) - stopping all vCPUs\n", 30)
         q.focus(0)
@@ -305,9 +304,9 @@ def run(log, vmx=False):
               f"{boot_rt:.0f} s; edu DMA through its RAM ok, 0x41000000 blocked{' (VT-d fault)' if vmx else ''}, 4 INTx "
               f"on host GSI 22 -> GSI 18; its own assign refused (EPERM); DM exit: {dm4[-1][4:]}, config and "
               f"BAR still answer; destroyed, then assigned again 0 / EBUSY / deassigned 0", flush=True)
-        if not vmx:
-            print("HV-061/AMD: after the DM's exit, edu_dma msi=1 in VM2: 4 MSIs on its PCI-MSI row "
-                  "(remapped through edu's AMD-Vi interrupt table), DMA as before", flush=True)
+        via = "a VT-d IRTE checked against 0:6.0" if vmx else "edu's AMD-Vi interrupt table"
+        print(f"HV-061: after the DM's exit, edu_dma msi=1 in VM2: 4 MSIs on its PCI-MSI row "
+              f"(remapped through {via}), DMA as before", flush=True)
         print("x86 DM PASS", flush=True)
     finally:
         q.close()
