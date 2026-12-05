@@ -148,10 +148,12 @@ int main(int argc, char **argv)
      * RTVM: passthrough and the hypervisor's own devices) -- a device of
      * ours puts us on its run-time path, and a stalled DM would stall it.
      * HV-037: --pt is the one device it takes; the hypervisor answers for
-     * the function (x86: its configuration space at its host BDF), so it
-     * outlives us. shortcut: only a real-time VM we boot takes --pt -- our
-     * PCI bus would have to keep the function's slot free for any other;
-     * and the arm64 tree does not describe the device. */
+     * the function (its configuration space at its host BDF: x86 ports,
+     * arm64 a trapped ECAM the tree describes), so it outlives us.
+     * shortcut: only a real-time VM we boot takes --pt -- our PCI bus would
+     * have to keep the function's slot free for any other (on arm64 the
+     * hypervisor's ECAM window would hide our bus); and the arm64 tree
+     * describes a PCI function only, not a platform device. */
     const char *emulated = vcon ? "--vcon" : vblk ? "--vblk" : vnet ? "--vnet" :
                            vrnd ? "--vrnd" : vinput ? "--vinput" : ivshmem ? "--ivshmem" :
                            vi2c ? "--vi2c" : vgpio ? "--vgpio" : NULL;
