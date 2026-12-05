@@ -22,6 +22,11 @@
 #define MAIR_ATTR_NORMAL_WB   0xFFULL
 #define MAIR_EL2_VALUE        (MAIR_ATTR_DEV_nGnRE | (MAIR_ATTR_NORMAL_WB << 8))
 
+/* EL2 reaches device registers below this address only (L1[0], one GB,
+ * Device-nGnRE): pt_pci.c holds the PCIe BAR window to it, as the
+ * hypervisor's own BAR accesses (pci_bar_read32 / write32) need. */
+#define EL2_DEV_END           0x40000000ULL
+
 /* Build the shared identity-map L1 table. Boot CPU only, once, before any
  * CPU calls el2_mmu_enable(). */
 void el2_mmu_init(void);

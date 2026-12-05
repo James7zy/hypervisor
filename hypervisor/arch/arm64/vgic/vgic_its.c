@@ -59,20 +59,24 @@
 #define CMD_INVALL  0x0DU
 #define CMD_DISCARD 0x0FU
 
+/* HV-061/ARM: and a static VM given a PCI function, for its MSIs. */
 bool vits_present(const struct vm *m)
 {
-    return m->config != NULL && m->config->load_order == VM_LOAD_POST_LAUNCHED;
+    return m->config != NULL && (m->config->load_order == VM_LOAD_POST_LAUNCHED ||
+                                 m->config->arch.pt_bdf[0] != 0U);
 }
 
 /* The one way to guest memory: the 8-byte word at `gpa`, read or written.
  * It must be aligned (so it never crosses a page), inside the VM's RAM
  * window, mapped by its Stage-2 -- and backed, as every post-launched VM's
  * RAM is, by Service VM pages (data_abort.c's guest_insn_fetch, the bound
- * HC_VM_MEM_REGION MAP puts on the pages it accepts). Anything else -- a
- * BAR the DM backs, a device, another VM's RAM -- is refused. */
+ * HC_VM_MEM_REGION MAP puts on the pages it accepts), or by a static VM's
+ * own RAM. Anything else -- a BAR the DM backs, a device, another VM's
+ * RAM -- is refused. */
 static bool its_mem(struct vm *m, u64 gpa, u64 *val, bool write)
 {
-    const struct vm_config *c = m->config, *src = &vm_configs[0];
+    const struct vm_config *c = m->config;
+    const struct vm_config *src = c->load_order == VM_LOAD_POST_LAUNCHED ? &vm_configs[0] : c;
     u64 pa;
     u64 *p;
 
@@ -355,6 +359,16 @@ bool vits_lpi_enabled(struct vm *m, u32 intid)
                             __ATOMIC_RELAXED) & 1U) != 0U;
 }
 
+/* HV-061/ARM (ADR-0044 condition 2): also called from el2_irq_handler for
+ * a passed-through function's LPI. Safe there: its->lock and s2_op_lock
+ * (vm_arch_gpa2hpa) are only ever held with EL2 interrupts masked -- trap
+ * handlers; the scheduler's idle window, the one place EL2 takes an
+ * interrupt, holds no lock (spinlock.h, cpu.h) -- so the handler never
+ * spins on a lock its own pCPU holds; and the pCPU's RAM window
+ * (cpu_arch_map_ram) is mapped and unmapped inside one masked access, so
+ * it is free here (were it not, its_mem refuses: dropped, counted). A VM
+ * destroyed meanwhile is safe as for the device model's MSIs: the walk is
+ * under s2_op_lock, which sees its tables gone. */
 int vits_inject_msi(struct vm *m, u64 addr, u32 data, u32 devid)
 {
     struct vits *its = &m->arch.its;

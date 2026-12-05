@@ -19,6 +19,7 @@
 #include <arch/sysreg.h>
 #include <vgic.h>
 #include <gic_v3.h>
+#include <gic_its.h>
 #include <console.h>
 #include <vtimer.h>
 #include <hv_timer.h>
@@ -185,6 +186,14 @@ void el2_irq_handler(void)
         gic_priority_drop(intid);
         gic_deactivate(intid);
 #endif  /* release (HV-030): SPI 33 is the Service VM's, via ptdev */
+    } else if (intid >= ITS_LPI_BASE) {
+        /* HV-061/ARM (ADR-0044): a passed-through function's MSI, LPI
+         * 8192 + slot k (gic_its.c), injected as the guest's message
+         * through its vITS right here (safe in this context: see
+         * vits_inject_msi). An LPI has no active state: priority drop
+         * only. Not bound any more (a release raced it): dropped. */
+        (void)ptdev_msi_irq(intid - ITS_LPI_BASE);
+        gic_priority_drop(intid);
     } else if (ptdev_irq(intid)) {
         /* HV-019/ARM: a passed-through SPI, now pending on its virq line.
          * Priority-drop only: it stays Active until the guest deactivates

@@ -94,6 +94,20 @@ def edu_dma(text):
     return lines, (int(row.group(3)), int(row.group(1)) + int(row.group(2))) if row else None
 
 
+# HV-061/ARM: the same function's MSI, then EventID 1 -- which nothing
+# maps -- written to the ITS doorbell by the device's own DMA.
+EDU_FORGE = "0x8090040"            # BOARD_GIC_ITS_BASE + GITS_TRANSLATER
+EDU_MSI_OK = ["edu_dma: 0000:00:02.0 irq {}", "edu_dma: own RAM copy ok", "edu_dma: 2 interrupts",
+              f"edu_dma: forged EventID 1 at {EDU_FORGE}: 2 interrupts"]
+
+
+def edu_msi(text):
+    """(edu_dma's lines, chip and total of its MSI row in /proc/interrupts)."""
+    lines = [l for l in re.findall(r"(edu_dma: .*\S)\s*$", text, re.M) if "taints kernel" not in l]
+    row = re.search(r"^\s*\d+:\s+(\d+)\s+(\d+)\s+(\S*MSI\S*)\s+\d+\s+Edge\s+edu_dma$", text, re.M)
+    return list(dict.fromkeys(lines)), (row.group(3), int(row.group(1)) + int(row.group(2))) if row else None
+
+
 def self_test():
     dma = ("[    9.0] edu_dma: loading out-of-tree module taints kernel.\n"
            "[    9.1] edu_dma: 0000:00:02.0 irq 14\n[    9.3] edu_dma: own RAM copy ok\n"
@@ -102,6 +116,11 @@ def self_test():
     assert edu_dma(dma) == ([l.format(14) for l in EDU_DMA_OK], (37, 4))
     assert edu_dma(dma + dma)[0] == [l.format(14) for l in EDU_DMA_OK]
     assert edu_dma(dma.replace("Level", "Edge"))[1] is None
+    msi = ("[    9.1] edu_dma: 0000:00:02.0 irq 15\n[    9.3] edu_dma: own RAM copy ok\n"
+           f"[    9.5] edu_dma: 2 interrupts\n[    9.7] {EDU_MSI_OK[3]}\n"
+           " 15:          0          2  ITS-PCI-MSI-0000:00:02.0   0 Edge      edu_dma\n")
+    assert edu_msi(msi) == ([l.format(15) for l in EDU_MSI_OK], ("ITS-PCI-MSI-0000:00:02.0", 2))
+    assert edu_msi(dma)[1] is None and edu_dma(msi)[1] is None
     p = reply_pattern("GATE_1")
     echo = "# printf '\\n%s_BEGIN\\n' GATE_1; echo alive; printf '%s_END:%d\\n' GATE_1 0\n"
     assert p.search(echo) is None
@@ -1400,8 +1419,27 @@ def run(log):
         empty = re.findall(r"^\d+$", q.command(peek.format("0x3f000000") + " && " +
                                                 peek.format("0x3f008000")), re.M)
         assert empty == ["4294967295", "4294967295"], empty
+        # HV-061/ARM: pt DMA and MSI -- the pcie node's msi-map to the vITS;
+        # the hypervisor binds the vector (physical ITS: DeviceID 0x10,
+        # EventID 0 -> LPI 8192 + slot) and injects each LPI as VM2's own
+        # message, so the row is an ITS one. Then the device's DMA writes
+        # EventID 1, which no ITT maps, to the doorbell: the SMMU lets it
+        # through (the page is in the domain) and the ITS drops it (no third
+        # interrupt). MSI first: the function's first probe (VM2 Linux leaves
+        # a reprobed function without a PM capability in power state
+        # "unknown", which MSI refuses), and with no outside read, so any
+        # SMMU fault -- the hypervisor prints only its first eight -- shows.
+        mark_msi = len(q.transcript)
+        mlines, mrow = edu_msi(q.command(f"insmod /edu_dma.ko msi=1 forge={EDU_FORGE}; dmesg | grep edu_dma:; "
+                                         "grep edu_dma /proc/interrupts", timeout=30))
+        assert mrow is not None and mrow[0].startswith("ITS") and mrow[1] == 2 and len(mlines) == 4 and \
+            mlines[1:] == EDU_MSI_OK[1:] and re.fullmatch(EDU_MSI_OK[0].format(r"\d+"), mlines[0]), (mlines, mrow)
+        assert "[hv] IOMMU: DMA blocked" not in q.transcript[mark_msi:], "the doorbell write faulted"
+        print(f"HV-061/ARM: VM2 edu MSI through the physical ITS and its vITS: {mrow[1]} on {mrow[0]}; "
+              f"DMA of EventID 1 to the doorbell {EDU_FORGE}: no SMMU fault, not delivered", flush=True)
         # pt DMA and INTx (VM2 Linux numbers the IRQ its own way; the row has the INTID).
-        lines, row = edu_dma(q.command("insmod /edu_dma.ko outside=0x80080000; dmesg | grep edu_dma:; "
+        lines, row = edu_dma(q.command("rmmod edu_dma; dmesg -c > /dev/null; "
+                                       "insmod /edu_dma.ko outside=0x80080000; dmesg | grep edu_dma:; "
                                        "grep edu_dma /proc/interrupts", timeout=30))
         assert row == (37, 4) and len(lines) == 4 and lines[1:] == EDU_DMA_OK[1:] and \
             re.fullmatch(EDU_DMA_OK[0].format(r"\d+"), lines[0]), (lines, row)

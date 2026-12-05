@@ -13,6 +13,7 @@
 #include <percpu.h>
 #include <printk.h>
 #include <vm_config.h>
+#include <board.h>
 #include "el2_mmu.h"
 #include "el2_pt.h"
 
@@ -86,6 +87,18 @@ static u64 *l2_for(u64 pa)
     return (*e & 3U) == S1_TABLE ? (u64 *)(uintptr_t)(*e & S1_OA_MASK) : NULL;
 }
 
+/* The hypervisor's own RAM outside the image: identity, read-write, XN,
+ * the 2 MB block at `pa`, which nothing else may hold. */
+static void map_block(u64 pa, const char *what)
+{
+    u64 *l2 = l2_for(pa);
+    u32 i = (u32)(pa >> EL2_BLOCK_SHIFT) & 511U;
+
+    if (l2 == NULL || l2[i] != 0U)
+        el2_mmu_bug(what);
+    l2[i] = pa | S1_BLOCK | S1_NORMAL | S1_XN;
+}
+
 void el2_mmu_init(void)
 {
     const struct el2_image img = {
@@ -100,8 +113,10 @@ void el2_mmu_init(void)
     /*
      * L1[0]: 0x00000000-0x3FFFFFFF, Device-nGnRE, non-executable, identity.
      * Covers GICD/GICR, the PL011 and any other MMIO page EL2 programs
-     * (an SMMU's registers included): EL2's device map stays one block.
+     * (an SMMU's registers and the PCIe BARs included, EL2_DEV_END): EL2's
+     * device map stays one block.
      */
+    _Static_assert(EL2_DEV_END == 1ULL << 30, "EL2's device map is L1[0]");
     l1_table[0] = 0x00000000ULL | S1_BLOCK | S1_ATTRIDX(0) | S1_AF |
                   S1_SH_OSH | S1_AP_RES1 | S1_XN;
 
@@ -128,14 +143,12 @@ void el2_mmu_init(void)
             ((c->boot_copy_pa | c->boot_len) & (EL2_BLOCK - 1U)) != 0U)
             el2_mmu_bug("boot copy not 2 MB aligned");
         for (u64 pa = c->boot_copy_pa; pa - c->boot_copy_pa < c->boot_len;
-             pa += EL2_BLOCK) {
-            u32 i = (u32)(pa >> EL2_BLOCK_SHIFT) & 511U;
-
-            if ((l2 = l2_for(pa)) == NULL || l2[i] != 0U)
-                el2_mmu_bug("boot copy");
-            l2[i] = pa | S1_BLOCK | S1_NORMAL | S1_XN;
-        }
+             pa += EL2_BLOCK)
+            map_block(pa, "boot copy");
     }
+#ifdef CONFIG_ARM_SMMUV3
+    map_block(BOARD_GIC_ITS_MEM_PA, "ITS tables");  /* HV-061/ARM: irq/gic_its.c */
+#endif
 
     /*
      * HV-038: no guest RAM by default. EL2 reaches it only through its own

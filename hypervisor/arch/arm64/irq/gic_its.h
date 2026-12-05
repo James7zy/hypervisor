@@ -1,0 +1,76 @@
+/* SPDX-License-Identifier: BSD-3-Clause */
+#ifndef HV_GIC_ITS_H
+#define HV_GIC_ITS_H
+
+/*
+ * HV-061/ARM (ADR-0044): the physical GICv3 ITS (IHI0069 chapter 5) as the
+ * arm64 MSI remapping table of passed-through PCI functions. MSI slot k is
+ * LPI ITS_LPI_BASE + k; the device writes EventID = its vector index to the
+ * ITS doorbell, the ITS knows the DeviceID (= BDF) from the bus, and the
+ * device's ITT -- filled only here -- maps the event to that LPI on the
+ * collection of the pCPU that runs the VM's vCPU0. gic_its_tbl.c holds the
+ * encodings (host-tested), gic_its.c the EL2 driver.
+ */
+#include <types.h>
+
+#define ITS_LPI_BASE    8192U
+#define ITS_ID_BITS     14U         /* INTIDs below 16384: PROPBASER.IDbits = 13 */
+#define ITS_PROP_SIZE   ((1U << ITS_ID_BITS) - ITS_LPI_BASE)   /* 8 KB, a byte per LPI */
+#define ITS_PEND_SIZE   ((1U << ITS_ID_BITS) / 8U)             /* 2 KB, a bit per INTID */
+#define ITS_EVENT_BITS  5U          /* EventID = vector index, < PCI_VMSIX_MAX */
+#define ITS_DEVS        256U        /* DeviceID = BDF on bus 0, as the vITS */
+#define ITS_ITT_SIZE    512U        /* 2^5 events x the largest (16-byte) ITT entry */
+#define ITS_TABLE_MAX   0x10000U    /* a Device or Collection table: one 64 KB slot */
+#define ITS_BATCH       3U          /* the most commands one bind or unbind sends */
+
+#define GITS_BASER_TYPE(b)  (((b) >> 56) & 7ULL)
+#define GITS_BASER_DEVICE   1ULL
+#define GITS_BASER_COLL     4ULL
+
+/* One ITS command: four little-endian doublewords. */
+struct its_cmd {
+    u64 w[4];
+};
+
+/* The commands (IHI0069 5.3). rd is the RDbase field value (its_rdbase). */
+void its_mapd(struct its_cmd *c, u32 dev, u64 itt, bool valid);
+void its_mapc(struct its_cmd *c, u32 icid, u64 rd);
+void its_mapti(struct its_cmd *c, u32 dev, u32 ev, u32 lpi, u32 icid);
+void its_discard(struct its_cmd *c, u32 dev, u32 ev);
+void its_sync(struct its_cmd *c, u64 rd);
+
+/* NULL if GICD_TYPER and GITS_TYPER have what the driver needs for
+ * `ncpus` pCPUs, else why not (the ITS is then left alone). */
+const char *its_unusable(u32 gicd_typer, u64 gits_typer, u32 ncpus);
+/* The RDbase a command names for the redistributor at `gicr_pa`: its
+ * address (GITS_TYPER.PTA) or its processor number (GICR_TYPER). */
+u64 its_rdbase(u64 gits_typer, u64 gicr_typer, u64 gicr_pa);
+/* The GITS_BASER<n> value for a flat table of `n` entries at `pa` (aligned
+ * to a 64 KB slot) with page size code `psz` (0 4 KB, 1 16 KB, 2 64 KB),
+ * from the register's current value `cur` (its Type and Entry_Size);
+ * 0 if the table outgrows the slot. Inner shareable, write-back. */
+u64 its_baser(u64 cur, u32 psz, u64 pa, u32 n);
+
+/* What binding event `ev` of device `dev` to `lpi` on collection `icid`
+ * sends, into c[ITS_BATCH]: MAPD with `itt` first if the device has no
+ * mapped event yet, MAPTI, then SYNC to `rd`. Unbinding: DISCARD, MAPD
+ * invalid after the device's last event, SYNC. *n_ev counts the device's
+ * mapped events; returns the number of commands. */
+u32 its_bind_cmds(struct its_cmd *c, u8 *n_ev, u32 dev, u32 ev, u32 lpi, u32 icid,
+                  u64 itt, u64 rd);
+u32 its_unbind_cmds(struct its_cmd *c, u8 *n_ev, u32 dev, u32 ev, u64 rd);
+
+/* The EL2 driver (gic_its.c, CONFIG_ARM_SMMUV3 builds): set up the ITS
+ * and its tables, then this pCPU's redistributor (boot CPU, once); each
+ * secondary's own redistributor and collection. */
+void gic_its_init(void);
+void gic_its_cpu_init(u32 cpu);
+/* Map EventID `ev` of DeviceID `dev` to LPI ITS_LPI_BASE + `k` on pCPU
+ * `cpu`'s collection (-1: the ITS is off, an argument out of range, or that
+ * pCPU's redistributor not up); a slot already mapped stays as it is.
+ * Unmap slot `k`. Whether the ITS is in use. */
+int gic_its_map(u16 dev, u32 ev, u32 k, u32 cpu);
+void gic_its_unmap(u32 k);
+bool gic_its_on(void);
+
+#endif /* HV_GIC_ITS_H */
