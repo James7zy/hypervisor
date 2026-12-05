@@ -292,13 +292,18 @@ int npt_protect(const struct npt_fmt *f, struct pg_pool *pool, u64 *root, u64 gp
 
 int npt_lookup(const u64 *root, u64 gpa, u64 *hpa)
 {
+    return npt_lookup_access(NULL, root, gpa, false, hpa);
+}
+
+int npt_lookup_access(const struct npt_fmt *f, const u64 *root, u64 gpa, bool write, u64 *hpa)
+{
     u64 size;
     const u64 *e;
 
     if (root == NULL || hpa == NULL || gpa >= GPA_LIMIT)
         return NPT_EINVAL;
     e = leaf_at((u64 *)(uintptr_t)root, gpa, &size);
-    if (e == NULL)
+    if (e == NULL || (write && (*e & f->w) == 0U))
         return NPT_EINVAL;
     *hpa = (*e & E_ADDR & ~(size - 1U)) | (gpa & (size - 1U));
     return 0;

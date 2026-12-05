@@ -290,6 +290,17 @@ int vm_arch_gpa2hpa(struct vm *m, u64 gpa, u64 *pa)
     return rc == 0 ? 0 : VM_MEM_EINVAL;
 }
 
+int x86_gpa2hpa(struct vm *m, u64 gpa, bool write, u64 *hpa)
+{
+    int rc;
+
+    spin_lock(&npt_lock);
+    rc = npt_lookup_access(&npt_fmt_svm, (const u64 *)(uintptr_t)m->arch.npt_root, gpa, write,
+                           hpa);
+    spin_unlock(&npt_lock);
+    return rc == 0 ? 0 : -1;
+}
+
 /* HV-021 is arm64's; a DM-launched x86 VM has no MSI delivery yet. */
 int vm_arch_inject_msi(struct vm *m, u64 addr, u64 data, u64 devid)
 {
@@ -418,6 +429,8 @@ u64 x86_guest_rflags(struct vcpu *v)
 {
     return v->arch.vmcb != NULL ? V64(v->arch.vmcb, VMCB_RFLAGS) : 0U;
 }
+
+void x86_guest_set_rflags(struct vcpu *v, u64 val) { V64(v->arch.vmcb, VMCB_RFLAGS) = val; }
 
 /* The guest's EFER hides SVME, which VMRUN needs on. CS attributes are
  * packed: L is bit 9, D bit 10. */

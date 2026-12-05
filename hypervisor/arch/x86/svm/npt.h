@@ -63,6 +63,11 @@ int  npt_protect(const struct npt_fmt *f, struct pg_pool *pool, u64 *root, u64 g
                  u64 len, u64 attr, bool *flush);
 /* Software walk: 0 and the host address (offset included), or NPT_EINVAL. */
 int  npt_lookup(const u64 *root, u64 gpa, u64 *hpa);
+/* npt_lookup, but a write only through a leaf with f's w bit: what the
+ * guest could do itself (HV-024/x86: MOVS's guest-RAM side). Reads need
+ * no check -- every leaf is readable (npt_attr_from_prot requires R). */
+int  npt_lookup_access(const struct npt_fmt *f, const u64 *root, u64 gpa, bool write,
+                       u64 *hpa);
 /* Every table below `root` back to `pool`; the root page is the caller's. */
 void npt_teardown(struct pg_pool *pool, u64 *root);
 

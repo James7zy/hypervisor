@@ -45,6 +45,12 @@ u64  x86_guest_rsp(struct vcpu *v);
 void x86_guest_set_rsp(struct vcpu *v, u64 val);
 /* 0 for a vCPU never reset (no control block yet). */
 u64  x86_guest_rflags(struct vcpu *v);
+/* HV-024/x86: an emulated instruction's status flags. */
+void x86_guest_set_rflags(struct vcpu *v, u64 val);
+/* HV-024/x86: gpa through the VM's second stage (NPT / EPT), for a write
+ * only if the leaf is writable -- an access the hypervisor makes for the
+ * guest (MOVS's RAM side) gets no more than the guest's own. 0, or -1. */
+int  x86_gpa2hpa(struct vm *m, u64 gpa, bool write, u64 *hpa);
 u32  x86_guest_cpl(struct vcpu *v);
 
 /* What instruction fetch and decode need. `efer` is the guest's view. */

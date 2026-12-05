@@ -475,6 +475,16 @@ int vm_arch_gpa2hpa(struct vm *m, u64 gpa, u64 *hpa)
     return rc == 0 ? 0 : VM_MEM_EINVAL;
 }
 
+int x86_gpa2hpa(struct vm *m, u64 gpa, bool write, u64 *hpa)
+{
+    int rc;
+
+    spin_lock(&ept_lock);
+    rc = npt_lookup_access(&ept_fmt, (const u64 *)(uintptr_t)m->arch.npt_root, gpa, write, hpa);
+    spin_unlock(&ept_lock);
+    return rc == 0 ? 0 : -1;
+}
+
 int vm_arch_inject_msi(struct vm *m, u64 addr, u64 data, u64 devid)
 {
     (void)m; (void)addr; (void)data; (void)devid;
@@ -705,6 +715,7 @@ u64  x86_guest_pat(struct vcpu *v)                { return vx(v)->r.val[VMX_PAT]
 void x86_guest_set_pat(struct vcpu *v, u64 pat)   { vmx_reg_set(&vx(v)->r, VMX_PAT, pat); }
 /* 0 for a vCPU never reset: vmxv is zeroed. */
 u64  x86_guest_rflags(struct vcpu *v)             { return vx(v)->r.val[VMX_RFLAGS]; }
+void x86_guest_set_rflags(struct vcpu *v, u64 val) { vmx_reg_set(&vx(v)->r, VMX_RFLAGS, val); }
 
 void x86_guest_inject(struct vcpu *v, u32 vector, bool errcode)
 {

@@ -30,31 +30,57 @@
 /*
  * Ported from ACRN hypervisor/arch/x86/guest/instr_emul.c at 14d244b99
  * (HV-053; see NOTICE). Modified: the decoder reads a byte buffer the
- * caller fetched, registers are a gpr[16] array, the opcode tables keep
- * only MOV, MOVZX / MOVSX and STOS, the GVA checks are gone (the NPF
- * comes after the hardware's own), C6 / C7 take only /0, REP only on STOS,
- * and 16-bit ModRM addressing is refused. Decode and emulate bodies follow
- * ACRN.
- * ponytail: SUB, CMP, AND, OR, TEST, Group 1, BT, XCHG and MOVS are not
- * ported (decode fails, the vCPU is parked); port them from the same file
- * when a guest driver uses one on MMIO (a "not emulated" line in HV-054).
+ * caller fetched, registers are a gpr[16] array, the GVA checks are gone
+ * (the NPF comes after the hardware's own; MOVS's RAM side is the
+ * caller's), C6 / C7 take only /0, REP only on STOS and MOVS, and 16-bit
+ * ModRM addressing is refused. Decode and emulate bodies follow ACRN, with
+ * these differences (HV-024/x86): the status flags are the SDM's formulas,
+ * not a SUB run on the host (getcc); Group 1 and Group 8 are checked at
+ * decode; 80, 84, 86 are byte operations (ACRN reads 80 / 84's register
+ * at the full width) and 08 / 86 / 87 are emulated (ACRN: no emulate body
+ * for 08, XCHG only for split-lock); SUB, CMP, AND, OR and TEST share one
+ * body (emulate_alu) and STOS and MOVS another (emulate_string). LOCK is
+ * accepted and ignored: an emulated read-modify-write is not atomic
+ * against another vCPU's access to the same register.
+ * ponytail: ADD / ADC / SBB / SUB / XOR in Group 1, the byte and reversed
+ * forms ACRN's table lacks (0A, 0B, 20-22, 28-2A, 38, 3A), BT r and BTS /
+ * BTR / BTC are not decoded (the vCPU is parked); add them here when a
+ * guest's "instruction not emulated" line names one.
  */
 #include "instr_emul.h"
 
 /* gpr[] index: the hardware register numbers ModRM / SIB use. */
 #define REG_RAX 0U
 #define REG_RCX 1U
+#define REG_RSI 6U
 #define REG_RDI 7U
 
+/* RFLAGS */
+#define PSL_C   0x00000001U     /* carry */
+#define PSL_PF  0x00000004U     /* parity */
+#define PSL_AF  0x00000010U     /* BCD carry */
+#define PSL_Z   0x00000040U     /* zero */
+#define PSL_N   0x00000080U     /* sign */
 #define PSL_D   0x00000400U     /* string instruction direction bit */
+#define PSL_V   0x00000800U     /* overflow */
+#define RFLAGS_STATUS_BITS (PSL_C | PSL_PF | PSL_AF | PSL_Z | PSL_N | PSL_V)
 
 /* struct x86_insn.op_type */
 #define VIE_OP_TYPE_NONE     0U
 #define VIE_OP_TYPE_MOV      1U
 #define VIE_OP_TYPE_MOVSX    2U
 #define VIE_OP_TYPE_MOVZX    3U
+#define VIE_OP_TYPE_AND      4U
+#define VIE_OP_TYPE_OR       5U
+#define VIE_OP_TYPE_SUB      6U
 #define VIE_OP_TYPE_TWO_BYTE 7U
+#define VIE_OP_TYPE_CMP      9U
+#define VIE_OP_TYPE_MOVS     11U
+#define VIE_OP_TYPE_GROUP1   12U    /* decode turns it into OR, AND or CMP */
 #define VIE_OP_TYPE_STOS     13U
+#define VIE_OP_TYPE_BITTEST  14U
+#define VIE_OP_TYPE_TEST     15U
+#define VIE_OP_TYPE_XCHG     16U
 
 /* struct x86_insn.op_flags */
 #define VIE_OP_F_IMM         (1U << 0U)  /* 16/32-bit immediate operand */
@@ -74,17 +100,33 @@ struct vie_op {
 static const struct vie_op two_byte_opcodes[256] = {
     [0xB6] = { .op_type = VIE_OP_TYPE_MOVZX, .op_flags = VIE_OP_F_BYTE_OP },
     [0xB7] = { .op_type = VIE_OP_TYPE_MOVZX, .op_flags = VIE_OP_F_WORD_OP },
+    [0xBA] = { .op_type = VIE_OP_TYPE_BITTEST, .op_flags = VIE_OP_F_IMM8 },   /* Group 8 */
     [0xBE] = { .op_type = VIE_OP_TYPE_MOVSX, .op_flags = VIE_OP_F_BYTE_OP },
 };
 
 static const struct vie_op one_byte_opcodes[256] = {
+    [0x08] = { .op_type = VIE_OP_TYPE_OR, .op_flags = VIE_OP_F_BYTE_OP },
+    [0x09] = { .op_type = VIE_OP_TYPE_OR },
     [0x0F] = { .op_type = VIE_OP_TYPE_TWO_BYTE },
+    [0x23] = { .op_type = VIE_OP_TYPE_AND },
+    [0x2B] = { .op_type = VIE_OP_TYPE_SUB },
+    [0x39] = { .op_type = VIE_OP_TYPE_CMP },
+    [0x3B] = { .op_type = VIE_OP_TYPE_CMP },
+    [0x80] = { .op_type = VIE_OP_TYPE_GROUP1, .op_flags = VIE_OP_F_IMM8 | VIE_OP_F_BYTE_OP },
+    [0x81] = { .op_type = VIE_OP_TYPE_GROUP1, .op_flags = VIE_OP_F_IMM },
+    [0x83] = { .op_type = VIE_OP_TYPE_GROUP1, .op_flags = VIE_OP_F_IMM8 },
+    [0x84] = { .op_type = VIE_OP_TYPE_TEST, .op_flags = VIE_OP_F_BYTE_OP },
+    [0x85] = { .op_type = VIE_OP_TYPE_TEST },
+    [0x86] = { .op_type = VIE_OP_TYPE_XCHG, .op_flags = VIE_OP_F_BYTE_OP },
+    [0x87] = { .op_type = VIE_OP_TYPE_XCHG },
     [0x88] = { .op_type = VIE_OP_TYPE_MOV, .op_flags = VIE_OP_F_BYTE_OP },
     [0x89] = { .op_type = VIE_OP_TYPE_MOV },
     [0x8A] = { .op_type = VIE_OP_TYPE_MOV, .op_flags = VIE_OP_F_BYTE_OP },
     [0x8B] = { .op_type = VIE_OP_TYPE_MOV },
     [0xA1] = { .op_type = VIE_OP_TYPE_MOV, .op_flags = VIE_OP_F_MOFFSET | VIE_OP_F_NO_MODRM },
     [0xA3] = { .op_type = VIE_OP_TYPE_MOV, .op_flags = VIE_OP_F_MOFFSET | VIE_OP_F_NO_MODRM },
+    [0xA4] = { .op_type = VIE_OP_TYPE_MOVS, .op_flags = VIE_OP_F_NO_MODRM | VIE_OP_F_BYTE_OP },
+    [0xA5] = { .op_type = VIE_OP_TYPE_MOVS, .op_flags = VIE_OP_F_NO_MODRM },
     [0xAA] = { .op_type = VIE_OP_TYPE_STOS, .op_flags = VIE_OP_F_NO_MODRM | VIE_OP_F_BYTE_OP },
     [0xAB] = { .op_type = VIE_OP_TYPE_STOS, .op_flags = VIE_OP_F_NO_MODRM },
     /* XXX Group 11 extended opcode - not just MOV */
@@ -102,12 +144,27 @@ static const struct vie_op one_byte_opcodes[256] = {
 #define VIE_RM_SIB    4U
 #define VIE_RM_DISP32 5U
 
+/* Group 1 (80 / 81 / 83) by ModRM:reg: the ones ACRN emulates. */
+static const u8 group1_op[8] = {
+    [1] = VIE_OP_TYPE_OR, [4] = VIE_OP_TYPE_AND, [7] = VIE_OP_TYPE_CMP,
+};
+
 static const u64 size2mask[9] = {
     [1] = (1UL << 8U) - 1UL,
     [2] = (1UL << 16U) - 1UL,
     [4] = (1UL << 32U) - 1UL,
     [8] = ~0UL,
 };
+
+/* The memory operand's byte size */
+static u8 vie_opsize(const struct x86_insn *vie)
+{
+    if ((vie->op_flags & VIE_OP_F_BYTE_OP) != 0U)
+        return 1U;
+    if ((vie->op_flags & VIE_OP_F_WORD_OP) != 0U)
+        return 2U;
+    return vie->opsize;
+}
 
 /* ── decode ─────────────────────────────────────────────────────────── */
 
@@ -172,7 +229,9 @@ static int decode_prefixes(const struct vie_buf *in, struct x86_insn *vie,
             vie->addrsize_override = 1U;
         else if (x == 0xF3U || x == 0xF2U)
             vie->rep = 1U;
-        else if (!segment_override(x))
+        else if (segment_override(x))
+            vie->seg = x;
+        else if (x != 0xF0U)                            /* LOCK: ignored */
             break;
         vie_advance(vie);
     }
@@ -242,9 +301,17 @@ static int decode_modrm(const struct vie_buf *in, struct x86_insn *vie, enum x86
      * there has to be a memory access involved to cause it. */
     if (vie->mod == VIE_MOD_DIRECT)
         return -1;
-    /* C6 / C7 are Group 11: only /0 is MOV. */
+    /* C6 / C7 are Group 11: only /0 is MOV. 0F BA is Group 8: only /4 is
+     * BT. Group 1 becomes the operation its /reg names. */
     if ((vie->opcode == 0xC6U || vie->opcode == 0xC7U) && vie->reg != 0U)
         return -1;
+    if (vie->op_type == VIE_OP_TYPE_BITTEST && vie->reg != 4U)
+        return -1;
+    if (vie->op_type == VIE_OP_TYPE_GROUP1) {
+        vie->op_type = group1_op[vie->reg];
+        if (vie->op_type == VIE_OP_TYPE_NONE)
+            return -1;
+    }
 
     /*
      * Table 2-5: Special Cases of REX Encodings
@@ -362,15 +429,30 @@ int x86_insn_decode(struct x86_insn *vie, const u8 *bytes, u32 n,
         decode_displacement(&in, vie) != 0 || decode_immediate(&in, vie) != 0 ||
         decode_moffset(&in, vie) != 0)
         return -1;
-    /* A REP prefix means something only on STOS. */
-    if (vie->rep != 0U && vie->op_type != VIE_OP_TYPE_STOS)
+    /* A REP prefix means something only on STOS and MOVS. */
+    if (vie->rep != 0U && vie->op_type != VIE_OP_TYPE_STOS && vie->op_type != VIE_OP_TYPE_MOVS)
         return -1;
-    /* The memory operand's byte size */
-    if ((vie->op_flags & VIE_OP_F_BYTE_OP) != 0U)
-        return 1;
-    if ((vie->op_flags & VIE_OP_F_WORD_OP) != 0U)
-        return 2;
-    return vie->opsize;
+    /* MOVS's RAM side is DS:RSI or ES:RDI: their bases are 0 only in
+     * 64-bit mode and without an FS / GS override.
+     * ponytail: refused elsewhere (no segment bases here); take them from
+     * the backend when a 32-bit guest copies to or from MMIO. */
+    if (vie->op_type == VIE_OP_TYPE_MOVS &&
+        (mode != X86_MODE_64 || vie->seg == 0x64U || vie->seg == 0x65U))
+        return -1;
+    return vie_opsize(vie);
+}
+
+bool x86_insn_reads(const struct x86_insn *vie)
+{
+    switch (vie->op_type) {
+    case VIE_OP_TYPE_MOV:
+        return !x86_insn_writes(vie);
+    case VIE_OP_TYPE_STOS:
+    case VIE_OP_TYPE_MOVS:
+        return false;
+    default:
+        return true;    /* MOVZX MOVSX SUB CMP TEST BT AND OR XCHG */
+    }
 }
 
 bool x86_insn_writes(const struct x86_insn *vie)
@@ -380,10 +462,24 @@ bool x86_insn_writes(const struct x86_insn *vie)
         return vie->opcode == 0x88U || vie->opcode == 0x89U || vie->opcode == 0xA3U ||
                vie->opcode == 0xC6U || vie->opcode == 0xC7U;
     case VIE_OP_TYPE_STOS:
+    case VIE_OP_TYPE_OR:
+    case VIE_OP_TYPE_XCHG:
         return true;
+    case VIE_OP_TYPE_AND:
+        return vie->opcode != 0x23U;                    /* 23: into the register */
     default:
-        return false;                                   /* MOVZX / MOVSX load */
+        return false;   /* MOVZX MOVSX SUB CMP TEST BT: loads; MOVS: the caller's */
     }
+}
+
+bool x86_insn_movs_ram(const struct x86_insn *vie, const u64 gpr[16], bool mmio_write,
+                       u64 *gla)
+{
+    if (vie->op_type != VIE_OP_TYPE_MOVS)
+        return false;
+    /* 64-bit mode, DS / ES (decode): the segment base is 0 */
+    *gla = gpr[mmio_write ? REG_RSI : REG_RDI] & size2mask[vie->addrsize];
+    return true;
 }
 
 /* ── emulate ────────────────────────────────────────────────────────── */
@@ -492,24 +588,147 @@ static int emulate_movx(u64 gpr[16], const struct x86_insn *vie, const u64 *val)
     return 0;
 }
 
-static int emulate_stos(u64 gpr[16], const struct x86_insn *vie, u64 rflags,
-                        u64 *val, bool *repeat)
+/* The ModRM:reg operand at `size` bytes, %ah..%bh included. */
+static u64 vie_read_reg(const u64 gpr[16], const struct x86_insn *vie, u8 size)
+{
+    return size == 1U ? vie_read_bytereg(gpr, vie) : gpr[vie->reg] & size2mask[size];
+}
+
+static void vie_write_reg(u64 gpr[16], const struct x86_insn *vie, u64 val, u8 size)
+{
+    if (size == 1U)
+        vie_write_bytereg(gpr, vie, (u8)val);
+    else
+        vie_update_register(gpr, vie->reg, val, size);
+}
+
+/* The status flags (CF PF AF ZF SF OF) of x - y at `size` bytes, as SUB
+ * sets them. ACRN runs the SUB on the host (getcc, pushfq); these are the
+ * SDM's definitions, so the host test can hold them against the CPU. */
+static u64 getcc(u8 size, u64 x_in, u64 y_in)
+{
+    u64 mask = size2mask[size], sign = (mask >> 1U) + 1U;
+    u64 x = x_in & mask, y = y_in & mask, r = (x - y) & mask;
+    u64 f = 0U;
+    u8 p = (u8)r;
+
+    p ^= (u8)(p >> 4U);
+    p ^= (u8)(p >> 2U);
+    p ^= (u8)(p >> 1U);
+    if (x < y)
+        f |= PSL_C;                                     /* borrow */
+    if ((p & 1U) == 0U)
+        f |= PSL_PF;                                    /* even ones in the low byte */
+    if (((x ^ y ^ r) & 0x10U) != 0U)
+        f |= PSL_AF;                                    /* borrow out of bit 3 */
+    if (r == 0U)
+        f |= PSL_Z;
+    if ((r & sign) != 0U)
+        f |= PSL_N;
+    if (((x ^ y) & (x ^ r) & sign) != 0U)
+        f |= PSL_V;                                     /* signs differ, result took y's */
+    return f;
+}
+
+/* The status bits in `psl` from rflags2, the rest of them cleared. */
+static void vie_update_rflags(u64 *rflags, u64 rflags2, u64 psl)
+{
+    *rflags = (*rflags & ~(u64)RFLAGS_STATUS_BITS) | (rflags2 & psl);
+}
+
+/*
+ * SUB, CMP, AND, OR and TEST, Group 1 included. ACRN has one function per
+ * operation (emulate_sub ... emulate_test); they differ only in the
+ * operator, the operand order and where the result goes:
+ *   2B sub r, r/m      3B cmp r, r/m      23 and r, r/m     (register first)
+ *   39 cmp r/m, r      08 / 09 or r/m, r  84 / 85 test r/m, r
+ *   80 / 81 / 83 /1 or, /4 and, /7 cmp r/m, imm (imm8 sign-extended for 83)
+ * SUB / CMP set all six flags; AND / OR / TEST clear OF and CF and set SF,
+ * ZF, PF by the result (AF is undefined: cleared, as ACRN does).
+ */
+static int emulate_alu(u64 gpr[16], const struct x86_insn *vie, u64 *rflags, u64 *val)
+{
+    u8 size = vie_opsize(vie);
+    u64 mask = size2mask[size];
+    bool imm = vie->opcode == 0x80U || vie->opcode == 0x81U || vie->opcode == 0x83U;
+    bool reg_first = vie->opcode == 0x2BU || vie->opcode == 0x3BU || vie->opcode == 0x23U;
+    u64 mem = *val & mask;
+    u64 other = imm ? (u64)vie->immediate & mask : vie_read_reg(gpr, vie, size);
+    u64 x = reg_first ? other : mem, y = reg_first ? mem : other, result;
+
+    switch (vie->op_type) {
+    case VIE_OP_TYPE_SUB:
+    case VIE_OP_TYPE_CMP:
+        result = (x - y) & mask;
+        vie_update_rflags(rflags, getcc(size, x, y), RFLAGS_STATUS_BITS);
+        break;
+    case VIE_OP_TYPE_AND:
+    case VIE_OP_TYPE_TEST:
+        result = x & y;
+        vie_update_rflags(rflags, getcc(size, result, 0U), PSL_PF | PSL_Z | PSL_N);
+        break;
+    default:                                            /* OR */
+        result = x | y;
+        vie_update_rflags(rflags, getcc(size, result, 0U), PSL_PF | PSL_Z | PSL_N);
+        break;
+    }
+    if (vie->op_type == VIE_OP_TYPE_SUB || (vie->op_type == VIE_OP_TYPE_AND && reg_first))
+        vie_update_register(gpr, vie->reg, result, size);   /* 2B / 23: never a byte op */
+    else if (x86_insn_writes(vie))
+        *val = result;
+    return 0;
+}
+
+/* 0F BA /4: bt r/m16|32|64, imm8 -- the bit into CF; the other flags are
+ * left (ZF is unaffected, the rest undefined). */
+static int emulate_bittest(const struct x86_insn *vie, u64 *rflags, const u64 *val)
+{
+    /* Intel SDM, Vol 2, Table 3-2: the offset is taken modulo the width */
+    u64 bitoff = (u64)vie->immediate & ((u64)vie->opsize * 8U - 1U);
+
+    if (((*val >> bitoff) & 1U) != 0U)
+        *rflags |= PSL_C;
+    else
+        *rflags &= ~(u64)PSL_C;
+    return 0;
+}
+
+/* 86 / 87: xchg r/m, r -- the memory's old value into the register. */
+static int emulate_xchg(u64 gpr[16], const struct x86_insn *vie, u64 *val)
+{
+    u8 size = vie_opsize(vie);
+    u64 old = *val & size2mask[size];
+
+    *val = vie_read_reg(gpr, vie, size);
+    vie_write_reg(gpr, vie, old, size);
+    return 0;
+}
+
+/*
+ * STOS (AA / AB) stores RAX at ES:RDI; MOVS (A4 / A5) moves DS:RSI to
+ * ES:RDI, *val carrying the element from the caller's read to its write.
+ * Each steps its index registers by the element size, down when DF is
+ * set. REP runs one element per exit: RCX counts down and *repeat keeps
+ * RIP on the instruction until it reaches 0 (ACRN: vcpu_retain_rip).
+ */
+static int emulate_string(u64 gpr[16], const struct x86_insn *vie, u64 rflags,
+                          u64 *val, bool *repeat)
 {
     /* update the Memory Operand byte size if necessary */
-    u8 opsize = (vie->op_flags & VIE_OP_F_BYTE_OP) != 0U ? 1U : vie->opsize;
+    u8 opsize = vie_opsize(vie);
     u64 mask = size2mask[vie->addrsize];
+    u64 step = (rflags & PSL_D) != 0U ? (u64)0U - opsize : (u64)opsize;
 
     /* The count register is %rcx, %ecx or %cx depending on the address
      * size of the instruction. */
     if (vie->rep != 0U && (gpr[REG_RCX] & mask) == 0U) {
         *val = 0U;
-        return -1;      /* nothing to store: no access can have faulted */
+        return -1;      /* nothing to move: no access can have faulted */
     }
-    *val = gpr[REG_RAX] & size2mask[opsize];
-    u64 rdi = gpr[REG_RDI];
-
-    rdi = (rflags & PSL_D) != 0U ? rdi - opsize : rdi + opsize;
-    vie_update_register(gpr, REG_RDI, rdi, vie->addrsize);
+    *val = (vie->op_type == VIE_OP_TYPE_STOS ? gpr[REG_RAX] : *val) & size2mask[opsize];
+    vie_update_register(gpr, REG_RDI, gpr[REG_RDI] + step, vie->addrsize);
+    if (vie->op_type == VIE_OP_TYPE_MOVS)
+        vie_update_register(gpr, REG_RSI, gpr[REG_RSI] + step, vie->addrsize);
     if (vie->rep != 0U) {
         u64 rcx = gpr[REG_RCX] - 1U;
 
@@ -520,7 +739,7 @@ static int emulate_stos(u64 gpr[16], const struct x86_insn *vie, u64 rflags,
     return 0;
 }
 
-int x86_insn_emulate(const struct x86_insn *vie, u64 gpr[16], u64 rflags,
+int x86_insn_emulate(const struct x86_insn *vie, u64 gpr[16], u64 *rflags,
                      u64 *val, bool *repeat)
 {
     *repeat = false;
@@ -531,7 +750,18 @@ int x86_insn_emulate(const struct x86_insn *vie, u64 gpr[16], u64 rflags,
     case VIE_OP_TYPE_MOVZX:
         return emulate_movx(gpr, vie, val);
     case VIE_OP_TYPE_STOS:
-        return emulate_stos(gpr, vie, rflags, val, repeat);
+    case VIE_OP_TYPE_MOVS:
+        return emulate_string(gpr, vie, *rflags, val, repeat);
+    case VIE_OP_TYPE_SUB:
+    case VIE_OP_TYPE_CMP:
+    case VIE_OP_TYPE_AND:
+    case VIE_OP_TYPE_OR:
+    case VIE_OP_TYPE_TEST:
+        return emulate_alu(gpr, vie, rflags, val);
+    case VIE_OP_TYPE_BITTEST:
+        return emulate_bittest(vie, rflags, val);
+    case VIE_OP_TYPE_XCHG:
+        return emulate_xchg(gpr, vie, val);
     default:
         return -1;
     }
