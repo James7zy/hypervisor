@@ -4,7 +4,7 @@ x86: PCI 0:4.0 1234:11e8 -> VM1
 x86:   BAR0 mem 0x
  +0x100000
 [hv] pt-dma: 3 DMAs done; VM1 RAM written; VM0 RAM untouched; outside blocked
-[hv] pt-dma: released ok, its write blocked; assigned again ok
+[hv] pt-dma: released ok, its write blocked, its MSI blocked; assigned again ok
 [hv] pt-dma: unassigned device blocked
 [hv] pt-irq: GSI 20 -> VM1 pin 16 unmasked; released: masked; bound again: ok; arrival: masked
 [hv] IOMMU: DMA blocked: dev 0x20 (VM1) write 0x2000000
