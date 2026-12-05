@@ -415,6 +415,12 @@ static void test_post_launched(void)
     /* DM-012/ARM: so are its PCI windows, ECAM and MMIO, end to end. */
     TEST_ASSERT(!mapped(GUEST_PCI_ECAM) && !mapped(GUEST_PCI_ECAM + GUEST_PCI_ECAM_SIZE - S2_PAGE_SIZE));
     TEST_ASSERT(!mapped(GUEST_PCI_MMIO) && !mapped(GUEST_PCI_MMIO_END - S2_PAGE_SIZE));
+    /* HV-037/ARM: a real-time VM's passed-through function is the board's,
+     * GPA = HPA: the tree's ECAM is where the hypervisor traps it and its
+     * window covers where the hypervisor placed the BARs. */
+    TEST_ASSERT(GUEST_PCI_ECAM == BOARD_PCIE_ECAM && GUEST_PCI_ECAM_SIZE <= BOARD_PCIE_ECAM_SIZE &&
+                GUEST_PCI_MMIO == BOARD_PCIE_MMIO &&
+                GUEST_PCI_MMIO_END >= BOARD_PCIE_MMIO + BOARD_PCIE_MMIO_SIZE);
     /* The same tables as a static VM's would be missing all of its RAM. */
     struct vm_config as_static = *c;
     as_static.load_order = VM_LOAD_STATIC;

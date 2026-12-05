@@ -147,6 +147,20 @@ int main(int argc, char **argv)
     TEST_ASSERT(memmem(buf, n, "rtc@9010000", 12) != NULL && memmem(buf, n, "pcie@3f000000", 14) != NULL);
     TEST_ASSERT(memmem(tight, nr, "rtc@9010000", 12) == NULL && memmem(tight, nr, "pcie@3f000000", 14) == NULL);
     TEST_ASSERT(memmem(tight, nr, "pl011@9000000", 14) != NULL && memmem(tight, nr, "apb-clk", 8) != NULL);
+    TEST_ASSERT(memmem(buf, n, "linux,pci-probe-only", 21) == NULL);
+
+    /* HV-037/ARM: one given a PCI function has the bus node back -- the
+     * hypervisor's: no INTx map, no MSI -- and claims the BARs as placed. */
+    static uint8_t pt[sizeof(buf)];
+    bad.pt_pci = 1;
+    size_t np = guest_fdt_build(pt, sizeof(pt), &bad);
+    TEST_ASSERT(np > nr && np < n);
+    TEST_ASSERT(memmem(pt, np, "pcie@3f000000", 14) != NULL && memmem(pt, np, "rtc@9010000", 12) == NULL);
+    TEST_ASSERT(memmem(pt, np, "linux,pci-probe-only", 21) != NULL &&
+                memmem(pt, np, "interrupt-map", 14) == NULL && memmem(pt, np, "msi-map", 8) == NULL);
+    TEST_ASSERT(memmem(buf, n, "interrupt-map", 14) != NULL && memmem(buf, n, "msi-map", 8) != NULL);
+    bad.rtvm = 0;
+    TEST_ASSERT(guest_fdt_build(pt, sizeof(pt), &bad) == n && memcmp(pt, buf, n) == 0);
 
     /* DM-005/ARM: slots 0 and 1 are VM1's two virtio-mmio nodes; every slot
      * fits; a bit past the last slot is refused. */
