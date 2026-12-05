@@ -102,6 +102,16 @@ void x86_iommu_init(void);
  * from `rte` and the remappable-format entry returned. Boot pCPU or VM
  * creation, not in an interrupt handler (it may wait for the IOMMU). */
 u64 x86_iommu_rte(u32 pin, u64 rte);
+/* HV-061 (ADR-0044): remap MSI vector `idx` of passed-through function
+ * `bdf`, binding slot k, to host `vector` on the pCPU with LAPIC ID
+ * `apic_id` (fixed, physical), and give the message the device must send
+ * (*addr, *data; the same for every call with this bdf and idx). Again
+ * for a bound slot: only the entry changes. -1 (nothing written) if the
+ * IOMMU remaps no MSI of `bdf`: not attached, or VT-d (its MSI IRTEs are
+ * not written yet). clear empties the entry. Both invalidate before they
+ * return: under ptdev_lock, never in an interrupt handler. */
+int  x86_iommu_msi(u16 bdf, u32 idx, u32 k, u32 apic_id, u32 vector, u64 *addr, u32 *data);
+void x86_iommu_msi_clear(u16 bdf, u32 idx, u32 k);
 /* vm_x86.c: give the VM the devices of its passthrough table (iommu_assign);
  * vm_arch_create calls it last, once the VM exists, and destroys the VM if
  * it fails. */

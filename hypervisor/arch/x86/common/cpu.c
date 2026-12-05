@@ -29,6 +29,10 @@ _Static_assert(sizeof(struct x86_frame) == 22U * 8U,
 extern const u64 x86_vectors[32];
 extern const u64 x86_irq_vectors[3];      /* timer, kick, spurious (entry.S) */
 extern const u64 x86_gsi_vectors[IOAPIC_PINS_MAX];
+extern const u64 x86_msi_vectors[X86_MSI_VECS];
+
+_Static_assert(X86_VEC_GSI + IOAPIC_PINS_MAX <= X86_VEC_MSI &&
+               X86_VEC_MSI + X86_MSI_VECS <= X86_VEC_KICK, "the MSI gates overlap no other");
 void x86_exception(struct x86_frame *f);
 
 #ifdef CONFIG_X86_WX_TEST
@@ -66,6 +70,8 @@ static void idt_init(void)
     set_gate(X86_VEC_SPURIOUS, x86_irq_vectors[2]);
     for (u32 p = 0; p < IOAPIC_PINS_MAX; p++)
         set_gate(X86_VEC_GSI + p, x86_gsi_vectors[p]);
+    for (u32 k = 0; k < X86_MSI_VECS; k++)
+        set_gate(X86_VEC_MSI + k, x86_msi_vectors[k]);
     x86_idt_load();
 }
 

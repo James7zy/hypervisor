@@ -485,12 +485,6 @@ int x86_gpa2hpa(struct vm *m, u64 gpa, bool write, u64 *hpa)
     return rc == 0 ? 0 : -1;
 }
 
-int vm_arch_inject_msi(struct vm *m, u64 addr, u64 data, u64 devid)
-{
-    (void)m; (void)addr; (void)data; (void)devid;
-    return VM_MSI_ENOSYS;
-}
-
 /* 32-bit flat protected mode, paging off (svm.c's reset state; ACRN
  * init_vcpu_protect_mode_regs). The VMCS is written by vcpu_arch_load. */
 void vcpu_arch_reset(struct vcpu *v, const struct vm_config *cfg)

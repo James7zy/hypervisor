@@ -290,19 +290,25 @@ void vm_arch_ptdev_eoi(struct vm *m, u32 phys)
     x86_ioapic_mask(phys, false);
 }
 
-/* HV-061 (ADR-0044): no MSI is remapped yet on either vendor, so every
- * message is refused and its vector stays masked (the device's MSI off):
- * as before, no MSI of a passed-through device reaches a guest. */
+/* HV-061 (ADR-0044): slot k is host vector X86_VEC_MSI + k on the pCPU of
+ * the message's destination vCPU (x86_msi_pcpu), through the vendor's
+ * remapping entry; x86_irq hands it to ptdev_msi_irq, which injects the
+ * guest's message as it then stands. A message the vLAPICs would not take
+ * is refused (its vector stays masked), and so is every one on VT-d until
+ * it writes MSI IRTEs. */
 int vm_arch_msi_bind(struct vm *m, u16 bdf, u32 idx, u32 k, u64 addr, u32 data,
                      u64 *paddr, u32 *pdata)
 {
-    (void)m; (void)bdf; (void)idx; (void)k; (void)addr; (void)data; (void)paddr; (void)pdata;
-    return -1;
+    int pcpu = x86_msi_pcpu(m, addr, data);
+
+    if (pcpu < 0 || k >= X86_MSI_VECS)
+        return -1;
+    return x86_iommu_msi(bdf, idx, k, x86_apic_id[pcpu], X86_VEC_MSI + k, paddr, pdata);
 }
 
 void vm_arch_msi_unbind(u16 bdf, u32 idx, u32 k)
 {
-    (void)bdf; (void)idx; (void)k;
+    x86_iommu_msi_clear(bdf, idx, k);
 }
 
 /* x86 MSIs are interrupt requests (0xFEExxxxx), remapped, never DMA. */

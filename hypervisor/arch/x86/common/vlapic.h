@@ -57,6 +57,17 @@ int  vlapic_msr(struct x86_vlapic *l, u32 msr, bool wr, u64 *val, u64 now);
 u64  vlapic_apic_base(const struct x86_vlapic *l);
 int  vlapic_set_apic_base(struct x86_vlapic *l, u64 val);
 struct vlapic_ipi vlapic_icr(const struct x86_vlapic *l);
+/* HV-061 (ADR-0044): an MSI -- a write of `data` to `addr` (SDM 10.11):
+ * false unless addr is 0xFEExxxxx (upper half 0) and the delivery mode
+ * fixed or lowest priority; else `ipi` is the message as an IPI from no
+ * vCPU, always edge (PCI MSIs are; the trigger bit is ignored, as Linux
+ * never sets it). 8-bit destination, physical or logical (addr bit 2). */
+bool vlapic_msi(u64 addr, u32 data, struct vlapic_ipi *ipi);
+/* The vCPU a remapped MSI is aimed at, among the `n` vLAPICs `l` of a VM
+ * whose bit is set in `on`: the one it hits, 0 when it hits several
+ * (logical, lowest priority, broadcast: the slot's pCPU is then vCPU0's),
+ * -1 when it hits none. */
+int  vlapic_msi_target(const struct vlapic_ipi *ipi, const struct x86_vlapic *l, u32 on, u32 n);
 /* Whether `dst` is a destination of `ipi`, sent by `src` (SDM 10.6.2). */
 bool vlapic_ipi_hits(const struct vlapic_ipi *ipi, const struct x86_vlapic *src,
                      const struct x86_vlapic *dst);

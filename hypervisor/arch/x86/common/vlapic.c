@@ -324,6 +324,31 @@ struct vlapic_ipi vlapic_icr(const struct x86_vlapic *l)
     };
 }
 
+bool vlapic_msi(u64 addr, u32 data, struct vlapic_ipi *ipi)
+{
+    u32 mode = (data >> 8) & 7U;
+
+    if ((addr >> 20) != 0xFEEU || mode > 1U)
+        return false;
+    *ipi = (struct vlapic_ipi){
+        .vector = data & 0xFFU, .mode = mode, .shorthand = 0, .dest = ((u32)addr >> 12) & 0xFFU,
+        .logical = (addr & 4U) != 0U, .x2apic = false, .level = false,
+    };
+    return true;
+}
+
+int vlapic_msi_target(const struct vlapic_ipi *ipi, const struct x86_vlapic *l, u32 on, u32 n)
+{
+    int t = -1;
+
+    for (u32 i = 0; i < n; i++) {
+        if (((on >> i) & 1U) == 0U || !vlapic_ipi_hits(ipi, NULL, &l[i]))
+            continue;
+        t = t < 0 ? (int)i : 0;
+    }
+    return t;
+}
+
 bool vlapic_startup_hits(const struct vlapic_ipi *ipi, u32 src_idx, u32 idx)
 {
     switch (ipi->shorthand) {

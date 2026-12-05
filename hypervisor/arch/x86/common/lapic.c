@@ -16,6 +16,8 @@
 #include "x86.h"
 #include "ioapic.h"
 
+_Static_assert(X86_MSI_VECS == PTDEV_MSI_MAX, "one host vector per MSI binding slot");
+
 #define LAPIC_BASE     0xFEE00000UL
 #define LAPIC_ID       0x020U
 #define LAPIC_TPR      0x080U
@@ -169,6 +171,13 @@ void x86_irq(u32 vector)
             x86_ioapic_mask((u32)gsi, true);
             (void)ptdev_irq((u32)gsi);
         }
+        lw(LAPIC_EOI, 0);
+        return;
+    }
+    /* HV-061: an MSI is an edge, so its EOI comes now, not at the guest's.
+     * A slot released meanwhile (false) drops it, as ADR-0044 says. */
+    if (vector >= X86_VEC_MSI && vector < X86_VEC_MSI + X86_MSI_VECS) {
+        (void)ptdev_msi_irq(vector - X86_VEC_MSI);
         lw(LAPIC_EOI, 0);
         return;
     }

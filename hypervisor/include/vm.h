@@ -283,7 +283,9 @@ void vm_arch_ptdev_unbind(struct vm *m, u32 phys, u32 virt);
 void vm_arch_ptdev_eoi(struct vm *m, u32 phys);
 /* HV-021: an MSI the device model's device `devid` sends `m` -- a write of
  * `data` to guest-physical `addr`. arm64: through the VM's vITS (devid is
- * the ITS DeviceID, the PCI BDF). 0, or VM_MSI_*. Any pCPU, no lock held. */
+ * the ITS DeviceID, the PCI BDF); x86 (HV-061): to the vCPUs the message
+ * names, devid unused. 0, or VM_MSI_*. Any pCPU, no lock held; also from a
+ * passed-through MSI's interrupt handler (ptdev_msi_irq). */
 #define VM_MSI_EINVAL (-1)   /* not an address this VM takes MSIs at */
 #define VM_MSI_ENODEV (-2)   /* the guest's tables do not translate it: dropped */
 #define VM_MSI_ENOSYS (-3)   /* the arch delivers no MSIs */
