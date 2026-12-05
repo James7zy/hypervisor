@@ -531,7 +531,7 @@ classDiagram
         x86_vcpu_reset / x86_vcpu_destroy / x86_vm_boot_prepare
     }
     class vmexit_c["common/vmexit.c"] {
-        CPUID、MSR、hypercall、HLT
+        CPUID、MSR、hypercall（含 #UD 里的 VMMCALL）、HLT
         端口 I/O、MMIO 解码与完成
         vcpu_arch_io_complete
     }
@@ -622,6 +622,13 @@ SVM 的 VMCB 就是普通内存，所以没有问题。VMX 不能直接用 VMREA
 > info，guest 不能接收时打开中断窗口退出；有 TPR shadow 时 CR8 落在 virtual-APIC 页的 VTPR，进入前写入 `l->tpr` 与 TPR 阈值
 > （`vlapic_tpr_threshold`），退出后读回；没有就拦 CR8 并模拟。外部中断退出仍是 `sti; nop; cli`。接缝表不变
 > （[HV-042/Intel spec](../../superpowers/specs/2026-12-04-hv042-intel-design.md)）。
+>
+> **2026-12-04 修订（H-280）**：VMX 上两个静态 Linux VM 到 shell（`make test-x86-linux X86=vmx`，嵌套 KVM，只跑静态部分）。
+> common 多一个出口 `x86_exit_ud`：VMX 拦 #UD，guest 的 VMMCALL（镜像里的 hypercall 指令）按 hypercall 处理，其他 #UD 注回；
+> 故障类退出没有指令长度，后端给 VMMCALL 的 3 字节。MOV 到 CR0 / CR4 的固定位改为模拟（`vmx_regs.c` 的 `vmx_mov_cr`，含
+> EFER.LMA 与 IA-32e 控制位）。`x86_exit_cpuid` / `x86_exit_msr` 补上 Intel Linux 不加保护碰的 MSR：藏推测执行控制、PMU、
+> TSC_ADJUST、WAITPKG，模拟 `UCODE_REV` 与 `MISC_ENABLE` 读；VMX 自动切换 `TSC_AUX`
+> （[HV-059 spec](../../superpowers/specs/2026-12-04-hv059-design.md)）。
 
 `vcpu_arch_reset` 和 `vcpu_arch_destroy` 末尾要调用 `x86_vcpu_reset` / `x86_vcpu_destroy`。`vm_arch_create` 要在配置检查（vmid、APIC 页重叠、ASID 唯一）之后、建二级页表之前调用 `x86_vm_boot_prepare`。`vcpu_arch_resume` / `put` / `block` 用 `x86_fx_load` / `x86_fx_save`。退出之后，用解码出来的信息调用 `x86_exit_*`。进入 guest 之前，用 `x86_vlapic` 和 `vlapic_flush` 决定注入哪个中断、是否打开中断窗口。
 
