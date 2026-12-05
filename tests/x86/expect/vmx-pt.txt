@@ -11,6 +11,7 @@ x86:   BAR0 mem 0x
 [hv] IOMMU: DMA blocked: dev 0x20 (VM1) write 0x40216000
 [hv] VT-d: interrupt blocked: dev 0x20 handle 0x14 reason 0x26
 [hv] VT-d: interrupt blocked: dev 0x20 handle 0x80 reason 0x22
+[hv] VT-d: interrupt blocked: dev 0xffff handle 0x80 reason 0x22
 [hv] VMX HVC: done VM0 (x1=0xffffffff)
 [hv] VMX HVC: done VM1 (x1=0x1000000010000ed)
 [hv] VMX EPT: VM1 gpa=0xfe700000 

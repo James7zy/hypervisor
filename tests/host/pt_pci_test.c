@@ -14,6 +14,7 @@
 #include <vm_config.h>
 #include <vm_mem.h>
 #include <hypercall.h>
+#include <ptdev.h>
 #include "host_test.h"
 #include "../../hypervisor/arch/arm64/guest/pt_pci.h"
 
@@ -111,6 +112,12 @@ static void board(void)
     bar(f, 1, 0x1000, 0);
     bar(f, 4, 0x4000, 0xC);                                  /* 64-bit prefetchable */
     put32(f->cs, 0x24, 0x12);                                /* its upper half: junk */
+    f->cs[0x06] = 0x10;                                      /* HV-061: */
+    f->cs[0x34] = 0x40;
+    put32(f->cs, 0x40, 0x00025011U);                         /* MSI-X, 3 vectors */
+    put32(f->cs, 0x44, 0x00000004U);                         /* table: BAR4 + 0 */
+    put32(f->cs, 0x48, 0x00000804U);                         /* PBA: BAR4 + 0x800 */
+    put32(f->cs, 0x50, 0x00800005U);                         /* MSI, 64-bit, last */
     f = add(PCI_BDF(0, 1, 2), 0x0001ABCDU, 0x0601U, 0);      /* an ISA bridge */
     bar(f, 0, 0x2000, 0);
     f = add(PCI_BDF(0, 2, 0), 0x11E81234U, 0x00FFU, 0);      /* edu */
@@ -120,6 +127,12 @@ static void board(void)
     put32(f->cs, 0x40, 0x00000005U);                         /* MSI, last */
     f = add(PCI_BDF(0, 3, 0), 0x11E81234U, 0x00FFU, 0);
     bar(f, 0, 0x100000, 0);
+    f->cs[0x06] = 0x10;
+    f->cs[0x34] = 0x40;
+    put32(f->cs, 0x40, 0x00005011U);                         /* MSI-X, 1 vector */
+    put32(f->cs, 0x44, 0x00100000U);                         /* past BAR0's end */
+    put32(f->cs, 0x50, 0x00000011U);                         /* a second one */
+    put32(f->cs, 0x54, 0x00000001U);                         /* in BAR1: none */
     f = add(PCI_BDF(0, 4, 0), 0x00011B36U, 0x0604U, 1);      /* a bridge to bus 1 */
     f->cs[0x19] = 1;
     f = add(PCI_BDF(1, 0, 0), 0x11E81234U, 0x00FFU, 0);
@@ -156,6 +169,13 @@ static void test_scan(void)
                 pdev(0x10)->cls == 0x00FFU);
     TEST_ASSERT(pdev(0x08)->bar[0].io && pdev(0x08)->bar[0].size == 0x20U);
     TEST_ASSERT(pdev(0x08)->bar[4].is64 && pdev(0x08)->bar[4].size == 0x4000U);
+    /* HV-061: MSI and MSI-X as found; an MSI-X structure outside an
+     * implemented memory BAR leaves the function without MSI-X. */
+    TEST_ASSERT(pdev(0x08)->msix == 0x40U && pdev(0x08)->msix_n == 3U &&
+                pdev(0x08)->msix_tbl == 0x4U && pdev(0x08)->msix_pba == 0x804U);
+    TEST_ASSERT(pdev(0x08)->msi == 0x50U && pdev(0x08)->msi_ctl == 0x0080U);
+    TEST_ASSERT(pdev(0x10)->msi == 0x40U && pdev(0x10)->msix == 0U);
+    TEST_ASSERT(pdev(0x18)->msix == 0U && pdev(0x18)->msi == 0U && pdev(0x30)->msix == 0U);
 }
 
 /* Largest first from BOARD_PCIE_MMIO, each on its own pages; bus 1, I/O
@@ -243,15 +263,21 @@ int vm_arch_mem_region(struct vm *m, u32 op, u64 ipa, u64 pa, u64 len, u32 prot)
     return map_rc;
 }
 
-/* Each VM's bus: whether it has the ECAM window. */
-static u32 nregs, nunregs;
+/* Each VM's bus: whether it has the ECAM window; HV-061: the MSI-X
+ * pages registered anywhere else, counted. */
+static u32 nregs, nunregs, ntraps;
 static bool win[NR_VMS];
-static u64 reg_base, reg_len;
+static u64 reg_base, reg_len, trap_base, trap_len;
 static mmio_handler_t ecam;
 static void *reg_ctx;
 
 int mmio_bus_register(struct vm *m, u64 base, u64 len, mmio_handler_t h, void *ctx)
 {
+    if (base != BOARD_PCIE_ECAM) {
+        ntraps++;
+        trap_base = base; trap_len = len;
+        return 0;
+    }
     nregs++;
     win[m->id] = true;
     reg_base = base; reg_len = len; ecam = h; reg_ctx = ctx;
@@ -260,11 +286,35 @@ int mmio_bus_register(struct vm *m, u64 base, u64 len, mmio_handler_t h, void *c
 
 int mmio_bus_unregister(struct vm *m, u64 base)
 {
+    if (base != BOARD_PCIE_ECAM && ntraps != 0U) {
+        ntraps--;
+        return 0;
+    }
     if (!win[m->id] || base != BOARD_PCIE_ECAM)
         return -1;
     nunregs++;
     win[m->id] = false;
     return 0;
+}
+
+/* HV-061: the MSI binding table; nothing is bound here. */
+static u32 msi_released;
+
+int ptdev_msi_set(struct vm *m, u16 bdf, u32 idx, u64 addr, u32 data, u64 *paddr, u32 *pdata)
+{
+    (void)m; (void)bdf; (void)idx; (void)addr; (void)data; (void)paddr; (void)pdata;
+    return -1;
+}
+
+void ptdev_msi_clear(struct vm *m, u16 bdf, u32 idx)
+{
+    (void)m; (void)bdf; (void)idx;
+}
+
+void ptdev_msi_release_dev(struct vm *m, u16 bdf)
+{
+    (void)m;
+    msi_released = bdf;
 }
 
 bool mmio_bus_has(struct vm *m, u64 addr)
@@ -383,8 +433,12 @@ static void test_runtime(void)
     TEST_ASSERT(pt_pci_dev_assign(m, 0x08) == VM_DEV_EINVAL);        /* no SMMU */
     iommu_on = true;
     TEST_ASSERT(iommu_dev == 0U && maps == 0U && !win[2]);
-    /* Taken: the SMMU's owner record, both memory BARs, the window. */
+    /* Taken: the SMMU's owner record, both memory BARs (BAR4 but for its
+     * MSI-X page, which is trapped), the window. */
     TEST_ASSERT(pt_pci_dev_assign(m, 0x08) == 0 && iommu_dev == 0x08U && maps == 2U);
+    TEST_ASSERT(map_ipa == pdev(0x08)->bar[4].base + 0x1000U && map_len == 0x3000U);
+    TEST_ASSERT(ntraps == 1U && trap_base == pdev(0x08)->bar[4].base && trap_len == 0x1000U);
+    TEST_ASSERT(rd(m, virtio_ecam + 0x42, 2) == 0x0002U);
     TEST_ASSERT(win[2] && reg_ctx == m && reg_base == BOARD_PCIE_ECAM &&
                 reg_len == BOARD_PCIE_ECAM_SIZE);
     TEST_ASSERT(rd(m, virtio_ecam, 4) == 0x10001AF4U && rd(m, 0x10UL << 12, 4) == 0xFFFFFFFFU);
@@ -395,14 +449,17 @@ static void test_runtime(void)
     /* Quiesced: no decoding, no mastering, INTx off, no sizing pending. */
     wr(m, virtio_ecam + 0x04, 2, 0x6);
     wr(m, virtio_ecam + 0x14, 4, 0xFFFFFFFFU);
+    wr(m, virtio_ecam + 0x42, 2, 0x8000);                           /* MSI-X on */
+    TEST_ASSERT(reg(0x08, 0x40) >> 16 == 0x8002U);
     pt_pci_vm_quiesce(m);
     TEST_ASSERT((reg(0x08, 0x04) & 0x407U) == 0x400U);
+    TEST_ASSERT(reg(0x08, 0x40) >> 16 == 0x4002U && msi_released == 0x08U);   /* off, masked */
     TEST_ASSERT(rd(m, virtio_ecam + 0x14, 4) == (u32)(BOARD_PCIE_MMIO + 0x206000U));
     /* Deassign: only what it holds; quiet, unmapped, released, no window. */
     TEST_ASSERT(pt_pci_dev_deassign(m, 0x10) == VM_DEV_ENODEV && unmaps == 0U);
     wr(m, virtio_ecam + 0x04, 2, 0x6);
     TEST_ASSERT(pt_pci_dev_deassign(m, 0x08) == 0 && unmaps == 2U && released == 0x08U);
-    TEST_ASSERT((reg(0x08, 0x04) & 0x407U) == 0x400U && !win[2]);
+    TEST_ASSERT((reg(0x08, 0x04) & 0x407U) == 0x400U && !win[2] && ntraps == 0U);
     TEST_ASSERT(pt_pci_dev_deassign(m, 0x08) == VM_DEV_ENODEV);
     /* A BAR the Stage-2 refuses: unmapped, released, no window left. */
     map_rc = -1;
@@ -414,6 +471,8 @@ static void test_runtime(void)
     TEST_ASSERT(pt_pci_dev_assign(m, 0x08) == 0 && win[2]);
     pt_pci_vm_release(m);
     TEST_ASSERT(!win[2]);
+    /* Its MSI-X page stays on the bus until the next create drops it. */
+    TEST_ASSERT(ntraps == 1U && pt_pci_vm_assign(m) == 0 && ntraps == 0U);
     pt_pci_vm_release(&vm[1]);
     TEST_ASSERT(win[1]);
     /* VM1's static function is not deassigned at run time. */

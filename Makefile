@@ -574,11 +574,14 @@ $(BUILD_DIR)/host/x86_vmx_test: tests/host/x86_vmx_test.c hypervisor/arch/x86/vm
 	    hypervisor/arch/x86/vmx/vmx_regs.c hypervisor/arch/x86/vmx/vmx_irq.c \
 	    hypervisor/arch/x86/common/vlapic.c
 
-# HV-027: a passed-through function's configuration space as its VM sees it.
+# HV-027: a passed-through function's configuration space as its VM sees it;
+# HV-061: its MSI / MSI-X shadow and the trapped MSI-X table.
 $(BUILD_DIR)/host/pci_vdev_test: tests/host/pci_vdev_test.c \
-    hypervisor/common/pci/pci_vdev.c hypervisor/include/pci.h tests/host/host_test.h
+    hypervisor/common/pci/pci_vdev.c hypervisor/include/pci.h hypervisor/include/ptdev.h \
+    hypervisor/include/mmio.h tests/host/host_test.h
 	@mkdir -p $(dir $@)
-	$(HOST_CC) $(HOST_TEST_CFLAGS) -o $@ tests/host/pci_vdev_test.c \
+	$(HOST_CC) $(HOST_TEST_CFLAGS) -Ihypervisor/arch/x86/include \
+	    -DCONFIG_NR_CPUS=1 -DCONFIG_NR_VMS=2 -o $@ tests/host/pci_vdev_test.c \
 	    hypervisor/common/pci/pci_vdev.c
 
 # HV-037/ARM: bus-0 enumeration and BAR placement over a fake ECAM, the
@@ -593,6 +596,7 @@ $(BUILD_DIR)/host/pt_pci_test: $(HOST_PT_PCI_SRCS) hypervisor/arch/arm64/guest/p
 	@mkdir -p $(dir $@)
 	$(HOST_CC) $(HOST_TEST_CFLAGS) -Itests/host -Ihypervisor/arch/arm64/board/qemu_virt \
 	    -Ihypervisor/arch/arm64/include -Ihypervisor/arch/x86/include \
+	    -include hypervisor/arch/x86/include/arch/spinlock.h \
 	    -DCONFIG_NR_CPUS=1 -DCONFIG_NR_VMS=3 -o $@ $(HOST_PT_PCI_SRCS)
 
 # HV-028/AMD: AMD-Vi I/O page table, device table entries, IVRS, events.

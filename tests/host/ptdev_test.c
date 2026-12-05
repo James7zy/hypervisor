@@ -75,6 +75,47 @@ void vm_arch_ptdev_unbind(struct vm *m, u32 phys, u32 virt)
     unbind_phys = phys;
 }
 
+/* HV-061: the arch's MSI remapping, recording; it hands back a message
+ * that names the slot, as each backend's does. */
+static u32 mbind_n, mbind_k, munbind_n, munbind_k;
+static u64 mbind_addr;
+static bool mrefuse;
+
+int vm_arch_msi_bind(struct vm *m, u16 bdf, u32 idx, u32 k, u64 addr, u32 data,
+                     u64 *paddr, u32 *pdata)
+{
+    (void)m; (void)bdf; (void)idx; (void)data;
+    mbind_n++;
+    mbind_k = k;
+    mbind_addr = addr;
+    if (mrefuse)
+        return -1;
+    *paddr = 0xFEE00000U;
+    *pdata = 0x48U + k;
+    return 0;
+}
+
+void vm_arch_msi_unbind(u16 bdf, u32 idx, u32 k)
+{
+    (void)bdf; (void)idx;
+    munbind_n++;
+    munbind_k = k;
+}
+
+static u32 inj_n;
+static struct vm *inj_vm;
+static u64 inj_addr, inj_data, inj_devid;
+
+int vm_arch_inject_msi(struct vm *m, u64 addr, u64 data, u64 devid)
+{
+    inj_n++;
+    inj_vm = m;
+    inj_addr = addr;
+    inj_data = data;
+    inj_devid = devid;
+    return 0;
+}
+
 bool vm_is_service(const struct vm *v)
 {
     return v->id == 0U;
@@ -279,6 +320,77 @@ static void test_vm_teardown(void)
     TEST_ASSERT(ptdev_assign(m, 104, 40, true) == 0);
 }
 
+/* HV-061 (ADR-0044): the MSI bindings. */
+static void test_msi(void)
+{
+    struct vm *m = &vm[1];
+    u64 pa = 0;
+    u32 pd = 0;
+
+    /* A first binding: a free slot, the arch's message for the device. */
+    TEST_ASSERT(ptdev_msi_set(m, 0x20, 0, 0xFEE01000U, 0x41, &pa, &pd) == 1);
+    TEST_ASSERT(mbind_n == 1 && mbind_k == 0 && pa == 0xFEE00000U && pd == 0x48U);
+    /* The guest moves it: the same slot, the device left alone. */
+    TEST_ASSERT(ptdev_msi_set(m, 0x20, 0, 0xFEE02000U, 0x42, &pa, &pd) == 0);
+    TEST_ASSERT(mbind_n == 2 && mbind_k == 0 && mbind_addr == 0xFEE02000U);
+    /* Another vector, another VM's function: other slots. */
+    TEST_ASSERT(ptdev_msi_set(m, 0x20, 1, 0xFEE01000U, 0x43, &pa, &pd) == 1 && mbind_k == 1);
+    TEST_ASSERT(ptdev_msi_set(&vm[2], 0x20, 0, 0xFEE01000U, 0x44, &pa, &pd) == 1 && mbind_k == 2);
+    /* Arrival: the guest's latest message, to the binding's VM, outside
+     * the lock; the DeviceID is the BDF. */
+    TEST_ASSERT(ptdev_msi_irq(0));
+    TEST_ASSERT(inj_n == 1 && inj_vm == m && inj_addr == 0xFEE02000U && inj_data == 0x42U &&
+                inj_devid == 0x20U);
+    TEST_ASSERT(ptdev_msi_irq(2) && inj_vm == &vm[2]);
+    TEST_ASSERT(!ptdev_msi_irq(3) && !ptdev_msi_irq(PTDEV_MSI_MAX) && inj_n == 2);
+
+    /* Refused when new: nothing is left, nothing to unbind. */
+    mrefuse = true;
+    munbind_n = 0;
+    TEST_ASSERT(ptdev_msi_set(m, 0x28, 0, 0x1000U, 0, &pa, &pd) == -1);
+    TEST_ASSERT(munbind_n == 0 && mbind_k == 3);
+    /* Refused on a rebind: the old message is not kept either. */
+    TEST_ASSERT(ptdev_msi_set(m, 0x20, 1, 0x1000U, 0, &pa, &pd) == -1);
+    TEST_ASSERT(munbind_n == 1 && munbind_k == 1 && !ptdev_msi_irq(1));
+    mrefuse = false;
+    TEST_ASSERT(ptdev_msi_set(m, 0x20, 1, 0xFEE01000U, 0x43, &pa, &pd) == 1 && mbind_k == 1);
+
+    /* Disabled: that vector only. */
+    munbind_n = 0;
+    ptdev_msi_clear(m, 0x20, 1);
+    TEST_ASSERT(munbind_n == 1 && munbind_k == 1 && !ptdev_msi_irq(1) && ptdev_msi_irq(0));
+    ptdev_msi_clear(m, 0x20, 1);
+    TEST_ASSERT(munbind_n == 1);
+
+    /* Full: 64 slots in all, the next refused before the arch is asked. */
+    u32 n = 0;
+
+    while (ptdev_msi_set(&vm[2], 0x30, n, 0xFEE00000U, n, &pa, &pd) == 1)
+        n++;
+    TEST_ASSERT(n == PTDEV_MSI_MAX - 2U);           /* VM1's 0x20.0, VM2's 0x20.0 */
+    mbind_n = 0;
+    TEST_ASSERT(ptdev_msi_set(&vm[2], 0x30, n, 0xFEE00000U, n, &pa, &pd) == -1 && mbind_n == 0);
+    /* An existing binding still rebinds in a full table. */
+    TEST_ASSERT(ptdev_msi_set(&vm[2], 0x30, 0, 0xFEE03000U, 0, &pa, &pd) == 0);
+
+    /* Deassign: every vector of that function of that VM, no other. */
+    munbind_n = 0;
+    ptdev_msi_release_dev(&vm[2], 0x30);
+    TEST_ASSERT(munbind_n == n && ptdev_msi_irq(0) && ptdev_msi_irq(2));
+    TEST_ASSERT(ptdev_msi_set(&vm[2], 0x30, 0, 0xFEE00000U, 0, &pa, &pd) == 1 && mbind_k == 1);
+
+    /* Reset and destroy: all of the VM's MSI bindings, INTx as before. */
+    munbind_n = 0;
+    ptdev_reset_vm(m);
+    TEST_ASSERT(munbind_n == 1 && !ptdev_msi_irq(0) && ptdev_msi_irq(2));
+    TEST_ASSERT(ptdev_msi_set(m, 0x20, 0, 0xFEE01000U, 0x41, &pa, &pd) == 1);
+    munbind_n = 0;
+    ptdev_release_vm(&vm[2]);
+    TEST_ASSERT(munbind_n == 2 && !ptdev_msi_irq(1) && !ptdev_msi_irq(2));
+    TEST_ASSERT(ptdev_msi_irq(mbind_k));            /* VM1's is untouched */
+    ptdev_release_vm(m);
+}
+
 int main(void)
 {
     setup();
@@ -289,6 +401,7 @@ int main(void)
     test_release();
     test_full();
     test_vm_teardown();
+    test_msi();
 
     printf("ptdev %s (%d assertions)\n", tests_failed ? "FAIL" : "PASS", tests_run);
     return tests_failed != 0;

@@ -19,7 +19,9 @@
  *      even though steps 1-2 left translations in QEMU's IOTLB (detach
  *      flushes them), and so is the MSI its guest may have left programmed
  *      (pt_dma_msi); then VM1 gets the device again;
- *   5. the unassigned edu writes to 32 MB: blocked by its default entry.
+ *   5. the unassigned edu writes to 32 MB: blocked by its default entry;
+ *   6. (VT-d) VM1's edu sends two remappable-format MSIs from its own
+ *      requester id, which no guest can program any more (pt_dma_msi_sid).
  * Every word touched is restored, each through this pCPU's RAM window
  * (HV-038/x86: guest RAM is not mapped otherwise). edu (QEMU hw/misc/edu.c): DMA source
  * 0x80, destination 0x88, count 0x90, command 0x98 (bit 0 run, bit 1 edu ->
@@ -32,6 +34,8 @@
 #include <iommu.h>
 #include <vm.h>
 #include <vm_config.h>
+#include <hv_timer.h>
+#include <spinlock.h>
 
 #define PT_DMA_BUF     0x40000ULL
 #define PT_DMA_OUTSIDE 0x2000000ULL
@@ -75,6 +79,46 @@ static bool pt_dma_msi(const struct pci_pdev *p)
     *(volatile u32 *)(bar + 0x64) = 1;                          /* ack while MSI: no INTx */
     pci_cfg_write(p->bdf, 0x42, 2, ctl);
     return hit;
+}
+
+/* The VT-d fault poll (vtd.c's fault_drain, 100 Hz on pCPU0) run by hand:
+ * at boot interrupts are off, so its timer has not fired. QEMU's unit has
+ * one fault record: a fault raised while it is full is lost. */
+static void pt_dma_drain(void)
+{
+    u64 end = cpu_arch_now() + 2U * (cpu_arch_timer_freq() / 100U);
+
+    while (cpu_arch_now() < end)
+        cpu_arch_relax();
+    hv_timer_expire(current_vcpu_id());
+}
+
+/* HV-061: the guest's writes to edu's MSI capability stop at the
+ * hypervisor's shadow (pci_vdev), so only the hypervisor can still make edu
+ * send a message of its choosing: remappable format, from edu's own
+ * requester id. Handle 20 is the IRTE of edu's I/O APIC pin, whose source
+ * check (SVT / SID) refuses edu: reason 0x26; handle 0x80 has no IRTE:
+ * 0x22. Each fault is drained before the next. VT-d only: AMD-Vi aborts an
+ * attached device's MSIs (IV = 1, IntCtl = 00b) and logs nothing. */
+static void pt_dma_msi_sid(const struct pci_pdev *p)
+{
+    static const u32 handle[2] = { 20U, 0x80U };
+    volatile u8 *bar = (volatile u8 *)(uintptr_t)p->bar[0].base;
+    u16 ctl = (u16)pci_cfg_read(p->bdf, 0x42, 2);
+
+    if (x86_virt_name[0] != 'V')
+        return;
+    pt_dma_drain();                             /* steps 3-5's faults */
+    for (u32 i = 0; i < 2U; i++) {
+        pci_cfg_write(p->bdf, 0x44, 4, 0xFEE00010U | (handle[i] << 5));
+        pci_cfg_write(p->bdf, 0x48, 4, 0);
+        pci_cfg_write(p->bdf, 0x4C, 2, 0);                      /* no subhandle */
+        pci_cfg_write(p->bdf, 0x42, 2, ctl | 1U);               /* MSI Enable */
+        *(volatile u32 *)(bar + 0x60) = 1;                      /* raise */
+        *(volatile u32 *)(bar + 0x64) = 1;                      /* ack while MSI: no INTx */
+        pci_cfg_write(p->bdf, 0x42, 2, ctl);                    /* off, as VM1 gets it */
+        pt_dma_drain();
+    }
 }
 
 /* One word of host memory at pa through the window; ~0 if unmappable. */
@@ -181,6 +225,7 @@ static void x86_pt_dma_test(void)
            other == NULL ? "absent" : !other_ok ? "timed out" :
            other_blocked ? "blocked" : "WRITTEN");
 
+    pt_dma_msi_sid(p);
     pci_cfg_write(p->bdf, 0x04, 2, cmd);
     pt_wr(mine, save[0]);
     pt_wr(mine + 8U, save[1]);

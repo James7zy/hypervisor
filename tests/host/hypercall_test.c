@@ -246,6 +246,19 @@ void vm_arch_ptdev_unbind(struct vm *m, u32 phys, u32 virt)
     (void)m; (void)phys; (void)virt;
 }
 
+/* HV-061: no MSI is remapped here. */
+int vm_arch_msi_bind(struct vm *m, u16 bdf, u32 idx, u32 k, u64 addr, u32 data,
+                     u64 *paddr, u32 *pdata)
+{
+    (void)m; (void)bdf; (void)idx; (void)k; (void)addr; (void)data; (void)paddr; (void)pdata;
+    return -1;
+}
+
+void vm_arch_msi_unbind(u16 bdf, u32 idx, u32 k)
+{
+    (void)bdf; (void)idx; (void)k;
+}
+
 /* HV-032 (built as a debug build): the buffer registration's body is
  * sbuf_test's; here only what dispatch adds -- role, arguments, answer --
  * and the hypercall trace event. */

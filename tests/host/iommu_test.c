@@ -55,6 +55,9 @@ int vm_arch_gpa2hpa(struct vm *m, u64 gpa, u64 *pa)
     return 0;
 }
 
+static bool window;                     /* HV-061: the arch has an MSI page */
+static u64 fail_gpa = ~0ULL;            /* a map at this GPA fails */
+
 static void note(const char *fmt, ...)
 {
     va_list ap;
@@ -73,7 +76,14 @@ int iommu_arch_map(struct vm *m, u64 gpa, u64 pa, u64 len)
     map_gpa = gpa; map_pa = pa; map_len = len;
     if (nmaps < 8U)
         maps[nmaps++] = (struct run){ gpa, pa, len };
-    return fail_map;
+    return gpa == fail_gpa ? -1 : fail_map;
+}
+
+bool iommu_arch_msi_window(u64 *iova, u64 *pa)
+{
+    *iova = 0x8090000U;
+    *pa = 0x8080000U;
+    return window;
 }
 
 int iommu_arch_unmap(struct vm *m, u64 gpa, u64 len)
@@ -364,6 +374,34 @@ static void test_fault(void)
     log_[0] = '\0';
 }
 
+/* HV-061 (ADR-0044): an arch whose MSIs go through the domain (arm64's ITS
+ * doorbell) gets that page with the RAM, before the attach; if it cannot
+ * be mapped, the device is refused and the domain emptied. */
+static void test_msi_window(void)
+{
+    window = true;
+    TEST_ASSERT(iommu_assign(&vm[1], 0x28) == 0);
+    TEST_ASSERT(log_is("M1 M1 A1:0x28 "));
+    TEST_ASSERT(map_gpa == 0x8090000U && map_pa == 0x8080000U && map_len == 0x1000U);
+    TEST_ASSERT(iommu_assign(&vm[1], 0x30) == 0);           /* the domain has it */
+    TEST_ASSERT(log_is("A1:0x30 "));
+    iommu_vm_release(&vm[1]);
+    log_[0] = '\0';
+    fail_gpa = 0x8090000U;
+    TEST_ASSERT(iommu_assign(&vm[1], 0x28) == -1);
+    TEST_ASSERT(log_is("M1 M1 U1 "));
+    fail_gpa = ~0ULL;
+    /* A post-launched VM's domain gets it too, after its RAM. */
+    post_launched(true);
+    map_gpa = 0;
+    TEST_ASSERT(iommu_assign(&vm[2], 0x40) == 0);
+    TEST_ASSERT(map_gpa == 0x8090000U && map_len == 0x1000U);
+    iommu_vm_release(&vm[2]);
+    log_[0] = '\0';
+    post_launched(false);
+    window = false;
+}
+
 static void test_full(void)
 {
     u32 n = 0;
@@ -392,6 +430,7 @@ int main(void)
     test_mirror_on_attach();
     test_mem_region();
     test_fault();
+    test_msi_window();
     test_full();
 
     printf("iommu %s (%d assertions)\n", tests_failed ? "FAIL" : "PASS", tests_run);
