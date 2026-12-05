@@ -11,12 +11,14 @@
 | --- | --- |
 | `arm/` | **ARM64 / EL2** — 本仓库的实现基座。所有子系统精读与操作配方。 |
 | `x86/` | **x86-64 / VT-x** — 对照文档。用于读 `../acrn-hypervisor` 时映射概念,不是移植计划。 |
+| `acrn/` | Project ACRN 的 C 编码指南原文与文档许可证。 |
 | 根目录 | 与体系结构无关的通用资料(如 Mermaid 避坑清单)。 |
 
 ---
 
 ## 通用(根目录)
 
+- [ACRN C 编码指南](acrn/c_coding_guidelines.rst) — 原样收录自 [Project ACRN `37b1c13`](https://github.com/projectacrn/acrn-hypervisor/blob/37b1c13f95696ddf543d6d77e4aed5641692672e/doc/developer-guides/c_coding_guidelines.rst)，遵循[上游文档许可证 CC BY 4.0](acrn/LICENSE)。适用范围见 [CLAUDE.md](../../CLAUDE.md#c-编码规范)。
 - [commit-conventions.md](commit-conventions.md) — **提交信息规范**:`[领域][专项] 组件: 摘要`
   标题 + 可选的多领域标签块 + 正文，不写尾部标签。格式定义在
   [scripts/commit-message/commit-message.md](../../scripts/commit-message/commit-message.md),
