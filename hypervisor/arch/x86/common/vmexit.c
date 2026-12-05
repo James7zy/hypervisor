@@ -267,24 +267,27 @@ struct mmio_pending {
 };
 static struct mmio_pending mmio_pend[NR_VMS][VCPUS_PER_VM];
 
-#define HOST_MAPPED (1ULL << 32)                        /* head.S identity-maps 4 GB */
+#define HOST_RAM_TOP (1ULL << 32)
 
 bool x86_mmio_claims(struct vcpu *v, u64 gpa)
 {
     return vlapic_overlaps(gpa, 1) || mmio_bus_has(v->owner, gpa) || x86_io_forwards(v);
 }
 
-/* Guest RAM through the host identity map, one page at most.
+/* Guest RAM through this pCPU's window (HV-038/x86), one page at most.
  * ponytail: guest code and page tables are taken to be RAM below 4 GB (all
  * a static VM has); bound the read by the region's type when a device model
  * maps device memory or RAM above 4 GB into a guest. */
 static bool gpa_read(void *ctx, u64 gpa, void *dst, u32 n)
 {
     u64 hpa;
+    const void *p;
 
-    if (vm_arch_gpa2hpa(ctx, gpa, &hpa) != 0 || hpa + n > HOST_MAPPED)
+    if (vm_arch_gpa2hpa(ctx, gpa, &hpa) != 0 || hpa + n > HOST_RAM_TOP ||
+        (p = cpu_arch_map_ram((uintptr_t)hpa, n)) == NULL)
         return false;
-    __builtin_memcpy(dst, (const void *)(uintptr_t)hpa, n);
+    __builtin_memcpy(dst, p, n);
+    cpu_arch_unmap_ram((void *)(uintptr_t)p, n);
     return true;
 }
 

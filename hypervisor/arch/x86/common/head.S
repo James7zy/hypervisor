@@ -3,6 +3,8 @@
  * x86 boot entry (XL-018): Multiboot 1 (QEMU -kernel), 32-bit protected mode
  * -> long mode with the first 4 GB identity-mapped in 2 MB pages (covers the
  * LAPIC / IOAPIC MMIO for XL-019), then hypervisor_main(Multiboot info).
+ * That map is read-write-executable; mmu.c replaces it first thing
+ * (HV-038/x86) and the APs never see it.
  * The image is linked as 64-bit ELF and converted to elf32-i386 for QEMU's
  * Multiboot loader (HV-048).
  */
@@ -86,11 +88,13 @@ long_entry:
     jmp  3b
 
 /*
- * Secondary pCPUs (XL-019). cpu_arch_power_on copies x86_tramp_start ..
- * x86_tramp_end to TRAMP_BASE and sends INIT-SIPI-SIPI; the AP starts in
- * real mode there. Every address inside the copy is TRAMP_BASE + offset.
- * It enters long mode directly -- PE and PG set together with EFER.LME on,
- * then a far jump to the 64-bit CS -- using the BSP's page tables and GDT.
+ * Secondary pCPUs (XL-019). x86_mmu_init copies x86_tramp_start ..
+ * x86_tramp_end to TRAMP_BASE once, with the hypervisor's PML4 in
+ * x86_tramp_cr3 (HV-038/x86); cpu_arch_power_on sends INIT-SIPI-SIPI and
+ * the AP starts in real mode there. Every address inside the copy is
+ * TRAMP_BASE + offset. It enters long mode directly -- PE and PG set
+ * together with EFER.LME and NXE on (the tables use NX), then a far jump
+ * to the 64-bit CS -- using the BSP's page tables and GDT.
  * ponytail: real mode -> long mode in one step works on QEMU TCG, but the
  * APM / SDM describe it from protected mode; retest on real AMD hardware
  * and add a PE-only step first if it does not hold there.
@@ -110,11 +114,11 @@ x86_tramp_start:
     movl %cr4, %eax
     orl  $(1 << 5), %eax                /* PAE */
     movl %eax, %cr4
-    movl $pml4, %eax
+    movl T(x86_tramp_cr3), %eax
     movl %eax, %cr3
-    movl $0xC0000080, %ecx              /* EFER.LME */
+    movl $0xC0000080, %ecx              /* EFER.LME | NXE */
     rdmsr
-    orl  $(1 << 8), %eax
+    orl  $((1 << 8) | (1 << 11)), %eax
     wrmsr
     movl $0x80000031, %eax              /* PG | NE | ET | PE; clears CD / NW */
     movl %eax, %cr0
@@ -123,6 +127,9 @@ x86_tramp_start:
 tramp_gdt_desc:
     .word gdt_end - x86_gdt - 1
     .long x86_gdt
+    .global x86_tramp_cr3
+x86_tramp_cr3:
+    .long 0                             /* the copy's: mmu.c writes hv_pml4 */
 x86_tramp_end:
 
     .code64

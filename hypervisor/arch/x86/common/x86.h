@@ -8,6 +8,7 @@
 #define X86_VEC_TIMER     0x20U
 #define X86_VEC_KICK      0xF0U
 #define X86_VEC_SPURIOUS  0xFFU
+#define X86_TRAMP_BASE    0x8000UL       /* the AP trampoline's page: head.S's TRAMP_BASE */
 
 #define EFER_SCE  (1ULL << 0)
 #define EFER_LME  (1ULL << 8)
@@ -90,6 +91,10 @@ void x86_irq(u32 vector);
 /* smp.c */
 void smp_init(void);                     /* BSP: ACPI discovery, pCPU numbering */
 void x86_secondary_main(u32 id);         /* AP entry from head.S */
+
+/* mmu.c (HV-038/x86) */
+void x86_mmu_init(void);                 /* BSP, first thing: W^X, guest RAM unmapped */
+void x86_mmu_cpu_init(void);             /* every pCPU: EFER.NXE, CR0.WP, CR4.SMEP/SMAP */
 
 /* cpu.c */
 void x86_idt_load(void);

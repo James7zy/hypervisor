@@ -14,12 +14,10 @@
 #include "ioapic.h"
 #include "x86.h"
 
-#define TRAMP_BASE     0x8000UL         /* must match head.S */
 #define AP_STACK_SIZE  16384U
 #define ICR_INIT       0x00004500U      /* INIT, level assert */
 #define ICR_SIPI       0x00004600U      /* STARTUP | vector (page number) */
 
-extern const u8 x86_tramp_start[], x86_tramp_end[];
 /* Read by x86_ap_entry64 (head.S): one AP comes up at a time. */
 volatile u64 x86_ap_stack;
 volatile u32 x86_ap_id;
@@ -53,17 +51,13 @@ s64 cpu_arch_power_on(u32 pcpu)
     if (bringup_stopped)
         return -2;                      /* an earlier AP is late: same failure */
 
-    u8 *t = (u8 *)TRAMP_BASE;
-
-    for (u32 i = 0; i < (u32)(x86_tramp_end - x86_tramp_start); i++)
-        t[i] = x86_tramp_start[i];
-    x86_ap_id = pcpu;
+    x86_ap_id = pcpu;                   /* mmu.c put the trampoline there */
     x86_ap_stack = (u64)(uintptr_t)&ap_stacks[pcpu - 1U][AP_STACK_SIZE];
 
     lapic_ipi(x86_apic_id[pcpu], ICR_INIT);
     pit_wait_us(10000);
     for (u32 i = 0; i < 2U; i++) {
-        lapic_ipi(x86_apic_id[pcpu], ICR_SIPI | (u32)(TRAMP_BASE >> 12));
+        lapic_ipi(x86_apic_id[pcpu], ICR_SIPI | (u32)(X86_TRAMP_BASE >> 12));
         pit_wait_us(200);
     }
     for (u32 ms = 0; !__atomic_load_n(&percpu[pcpu].online, __ATOMIC_ACQUIRE); ms++) {
@@ -90,6 +84,7 @@ s64 cpu_arch_power_on(u32 pcpu)
 
 void x86_secondary_main(u32 id)
 {
+    x86_mmu_cpu_init();
     x86_percpu_bind(id);
     x86_idt_load();
     lapic_enable();
