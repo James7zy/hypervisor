@@ -1,6 +1,6 @@
 # 直通设备的 MSI / MSI-X：hypervisor 模拟 vMSI，每个向量一个重映射槽，按 guest 的消息注入
 
-> **Status:** Accepted（2026-12-05，架构师关卡②通过，附两个条件：① 释放设备时 AMD-Vi DTE 回到 `IV` = 0 是今天就有的隔离缺口，不等 /AMD，另建 fix 票先修；② /ARM 第一小时确认 `vits_inject_msi` 能在物理中断上下文调用，不能就改成每 pCPU 队列在退出路径注入，不在中断上下文读 guest 内存）。**归属:** MSI 直通（父票待建），子票 /通用、/ARM、/AMD、/Intel，见文末。
+> **Status:** Accepted（2026-12-05，架构师关卡②通过，附两个条件：① 释放设备时 AMD-Vi DTE 的中断设置要显式写成 `IV` = 1、`IntCtl` = 00b，不等 /AMD 先修（修复时查明：旧 detach 只改写第 0、1 个四字，第 2 个四字里 attach 写的 `IV` = 1 碰巧留着，所以当时没有真缺口；/AMD 改写第 2 个四字后才会暴露，见 docs/debug/2026-12-05-amdvi-detach-iv.md）；② /ARM 第一小时确认 `vits_inject_msi` 能在物理中断上下文调用，不能就改成每 pCPU 队列在退出路径注入，不在中断上下文读 guest 内存）。**归属:** MSI 直通（父票待建），子票 /通用、/ARM、/AMD、/Intel，见文末。
 > **前提:** [[0015-arch-boundary-core-vs-arch]]（编译期钩子）、[[0032-multi-arch-targets-and-selection]]（三架构、编译期选择）、
 > [[0033-generic-virq-core]]（通用层管“线”）、[[0043-arch-iommu-dma-isolation]]（设备归属与 IOMMU 域）、
 > [[0012-physical-gicv3-ownership]]（物理 GIC 归 hypervisor）、[[0035-abi-v1-freeze]]（minor 追加规则）。
@@ -190,7 +190,7 @@ MSI Enable 0 → 1：`ptdev_msi_set`；成功则写物理地址 / 数据，再�
 | 设备里的消息 | 地址 0xFEE00000，数据 = 向量号（IRT 下标） | 地址 0xFEE00000 \| handle[14:0] << 5 \| IF \| handle[15] << 2，SHV = 0，数据 0 | 地址 = 门铃 IOVA（本 VM 的 vITS `GITS_TRANSLATER` 的 GPA），数据 = 向量号 |
 | 失效 | `INVALIDATE_INTERRUPT_TABLE(BDF)` + `COMPLETION_WAIT` | IEC（已有，全局）+ wait | `SYNC`；改目标用 `MOVI` |
 | 伪造（设备 DMA 写中断地址） | 只能索引本设备的 IRT，`RemapEn` = 0 或越过 `IntTabLen` 被目标中止 | SID 不符被挡（0x26，已有），P = 0 被挡（0x22） | DeviceID 由硬件给，只能命中本设备 ITT 里的事件；未映射的被 ITS 丢弃 |
-| 改动已有行为 | 已接上的 DTE 改为 `IntCtl` = 10b + 本设备 IRT（全零即全挡，“未绑定就挡住”不变）；**detach 对 PCI 请求方写 `IV` = 1、`IntCtl` = 00b**（今天 detach 回到 `IV` = 0，被释放的设备的 MSI 不经重映射，只靠 quiesce 清掉的 Bus Master 挡着） | 不变：IR 与 CFI = 0 照旧 | 域内容从“只有 RAM”变为“RAM + 一页门铃”，由新钩子 `iommu_arch_msi_window` 交给 `iommu.c` 在第一个设备时映射；静态 VM 有 `pt_bdf` 时也给 vITS |
+| 改动已有行为 | 已接上的 DTE 改为 `IntCtl` = 10b + 本设备 IRT（全零即全挡，“未绑定就挡住”不变）；**detach 对 PCI 请求方写 `IV` = 1、`IntCtl` = 00b**（2026-12-05 已先行落地：`amdvi_dte_released` 写全部四个四字；此前 `IV` = 1 只是碰巧留在第 2 个四字里） | 不变：IR 与 CFI = 0 照旧 | 域内容从“只有 RAM”变为“RAM + 一页门铃”，由新钩子 `iommu_arch_msi_window` 交给 `iommu.c` 在第一个设备时映射；静态 VM 有 `pt_bdf` 时也给 vITS |
 
 - x86 两家共用的部分落在厂商中立的 `vm_x86.c` / `vintr.c`：`vm_arch_msi_bind` 解码 guest 消息、选目标 pCPU，经 `vendor.h` 新接缝
   `x86_iommu_msi` / `x86_iommu_msi_clear` 写本厂商的表（与 `x86_iommu_rte` 同一形状）；IDT 加 `X86_VEC_MSI` 起的 64 个门，`x86_irq`
