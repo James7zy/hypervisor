@@ -3,7 +3,7 @@
  * HSM-009/ARM: platform devices given to a VM at run time (vm.h
  * vm_arch_dev_*). A device is named by its MMIO base and must be one the
  * board lists (BOARD_PT_MMIO_DEVS, no DMA: a DMA master needs its
- * StreamID in the SMMU, which only the static pt_sid path does). Its owner
+ * StreamID in the SMMU, which only the static pt_bdf path does). Its owner
  * is either a VM's static configuration (dev_win, HV-027/ARM) -- then it is
  * never assigned at run time -- or the record below. Its page goes into
  * the owner's Stage-2 GPA = HPA, Device-nGnRE, XN, as a dev_win does.

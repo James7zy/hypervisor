@@ -53,7 +53,7 @@ int x86_vm_boot_prepare(struct vm *m)
     for (u32 k = 0; k < X86_PT_MAX; k++)
         for (u32 i = 0; i < pci_n_pdevs; i++)
             if (cfg->arch.pt[k].bdf != 0U && pci_pdevs[i].bdf == cfg->arch.pt[k].bdf)
-                pci_pt_log(&pci_pdevs[i], m->id);
+                pci_pt_log("x86:", &pci_pdevs[i], m->id);
     if (cfg->load_order != VM_LOAD_STATIC || cfg->arch.bootinfo_ipa == 0U)
         return 0;
     /* shortcut: one command line for every Linux VM; move it into
@@ -208,7 +208,7 @@ int vm_arch_dev_assign(struct vm *m, u64 dev)
         return VM_DEV_EBUSY;
     }
     vdevs[m->id][k] = (struct pci_vdev){ .p = p };
-    pci_pt_log(p, m->id);
+    pci_pt_log("x86:", p, m->id);
     return 0;
 }
 

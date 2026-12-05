@@ -16,5 +16,7 @@ config ARM_SMMUV3
     help
       HV-028/ARM: the hypervisor takes the SMMUv3 at boot, aborts every
       StreamID and gives a passed-through device's DMA a Stage-2 domain of
-      its VM's RAM. On QEMU only with -M virt,iommu=smmuv3: without it the
+      its VM's RAM. HV-037/ARM: it also scans the PCIe bus 0 through the
+      ECAM below 4 GB (BOARD_PCIE_ECAM) and places its BARs. On QEMU only
+      with -M virt,iommu=smmuv3,highmem-ecam=off: without them the
       registers abort. Off: every DMA passthrough is refused.
