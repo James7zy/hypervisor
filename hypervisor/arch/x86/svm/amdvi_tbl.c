@@ -132,6 +132,10 @@ int amdvi_pt_lookup(const u64 *root, u64 iova, u64 *pa)
 #define DTE_V    (1ULL << 0)
 #define DTE_TV   (1ULL << 1)
 #define DTE_IV   (1ULL << 0)               /* in quadword 2 */
+#define DTE_INTTABLEN (11ULL << 1)         /* 2^11 = AMDVI_IRT_N entries */
+#define DTE_IRT_ADDR  0x000FFFFFFFFFFFC0ULL /* IntTableRootPtr, bits 51:6 */
+#define DTE_INTCTL    (3ULL << 60)
+#define DTE_INTCTL_REMAP (2ULL << 60)
 
 void amdvi_dte_blocked(u64 dte[4])
 {
@@ -145,13 +149,26 @@ void amdvi_dte_released(u64 dte[4])
     dte[2] = DTE_IV;                            /* IntTabLen 0, IntCtl 00b: abort */
 }
 
-void amdvi_dte_attach(u64 dte[4], const u64 *root, u16 domid)
+void amdvi_dte_attach(u64 dte[4], const u64 *root, u16 domid, const u32 *irt)
 {
     dte[0] = DTE_V | DTE_TV | ((u64)AMDVI_LEVELS << 9) |
              ((u64)(uintptr_t)root & E_ADDR) | E_IR | E_IW;
     dte[1] = domid;
-    dte[2] = DTE_IV;                            /* IntTabLen 0, IntCtl 00b: abort */
+    dte[2] = DTE_IV | DTE_INTTABLEN | ((u64)(uintptr_t)irt & DTE_IRT_ADDR) | DTE_INTCTL_REMAP;
     dte[3] = 0;
+}
+
+u32 *amdvi_dte_irt(const u64 dte[4])
+{
+    return (dte[2] & (DTE_INTCTL | DTE_IV)) == (DTE_INTCTL_REMAP | DTE_IV) ?
+           (u32 *)(uintptr_t)(dte[2] & DTE_IRT_ADDR) : NULL;
+}
+
+#define IRTE_REMAP_EN 1U                    /* IntType 000b fixed, DM 0 physical */
+
+u32 amdvi_irte(u32 apic_id, u32 vector)
+{
+    return IRTE_REMAP_EN | (apic_id & 0xFFU) << 8 | (vector & 0xFFU) << 16;
 }
 
 static u16 rd16(const u8 *p) { return (u16)(p[0] | p[1] << 8); }

@@ -6,6 +6,10 @@
 #include <types.h>
 
 #define X86_VEC_TIMER     0x20U
+/* HV-061 (ADR-0044): MSI binding slot k arrives on X86_VEC_MSI + k, k <
+ * X86_MSI_VECS = PTDEV_MSI_MAX: past the I/O APIC pins' 0x30-0x47. */
+#define X86_VEC_MSI       0x48U
+#define X86_MSI_VECS      64U
 #define X86_VEC_KICK      0xF0U
 #define X86_VEC_SPURIOUS  0xFFU
 #define X86_TRAMP_BASE    0x8000UL       /* the AP trampoline's page: head.S's TRAMP_BASE */

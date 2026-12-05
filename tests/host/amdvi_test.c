@@ -103,19 +103,51 @@ static void test_pt(void)
 static void test_dte(void)
 {
     static u64 root[512] __attribute__((aligned(4096)));
+    static u32 irt[AMDVI_IRT_N] __attribute__((aligned(128)));
     u64 d[4] = { ~0ULL, ~0ULL, ~0ULL, ~0ULL };
 
     amdvi_dte_blocked(d);
     TEST_ASSERT(d[0] == 3U && d[1] == 0U && d[2] == 0U && d[3] == 0U);
-    amdvi_dte_attach(d, root, 2);
+    TEST_ASSERT(amdvi_dte_irt(d) == NULL);                /* IV = 0: no table */
+    amdvi_dte_attach(d, root, 2, irt);
     TEST_ASSERT((d[0] & 3U) == 3U);                       /* V, TV */
     TEST_ASSERT(((d[0] >> 9) & 7U) == 4U);                /* Mode 4 */
     TEST_ASSERT((d[0] & 0x000FFFFFFFFFF000ULL) == (u64)(uintptr_t)root);
     TEST_ASSERT((d[0] >> 61) == 3U);                      /* IR, IW */
-    TEST_ASSERT(d[1] == 2U && d[2] == 1U && d[3] == 0U);  /* MSIs aborted */
+    TEST_ASSERT(d[1] == 2U && d[3] == 0U);
+    /* HV-061: MSIs remapped through irt -- IV, IntTabLen 11 (2048
+     * entries), the table's address in 51:6, IntCtl 10b; no pass bits
+     * (NMI, INIT, ExtINT, LINT0 / 1 aborted). */
+    TEST_ASSERT((d[2] & 1U) == 1U);
+    TEST_ASSERT(((d[2] >> 1) & 0xFU) == 11U && (1U << 11) == AMDVI_IRT_N);
+    TEST_ASSERT((d[2] & 0x000FFFFFFFFFFFC0ULL) == (u64)(uintptr_t)irt);
+    TEST_ASSERT(((d[2] >> 60) & 3U) == 2U);
+    TEST_ASSERT((d[2] & (0x7ULL << 56 | 0x3ULL << 62)) == 0U);
+    TEST_ASSERT(d[2] == (1U | 11U << 1 | (u64)(uintptr_t)irt | 2ULL << 60));
+    TEST_ASSERT(amdvi_dte_irt(d) == irt);
+    d[2] = (d[2] & ~(3ULL << 60)) | 1ULL << 60;           /* IntCtl 01b (pass): not a table */
+    TEST_ASSERT(amdvi_dte_irt(d) == NULL);
+    d[2] &= ~(3ULL << 60);                                /* 00b (abort) */
+    TEST_ASSERT(amdvi_dte_irt(d) == NULL);
+    d[2] = ((u64)(uintptr_t)irt | 2ULL << 60);            /* IV = 0: the IOMMU ignores it */
+    TEST_ASSERT(amdvi_dte_irt(d) == NULL);
+    amdvi_dte_attach(d, root, 2, irt);
     amdvi_dte_released(d);                                /* detach, over the attached entry */
     TEST_ASSERT(d[0] == 3U && d[1] == 0U && d[3] == 0U);  /* V, TV; Mode 0, no IR / IW */
-    TEST_ASSERT(d[2] == 1U);                              /* IV, IntCtl 00b: MSIs still aborted */
+    TEST_ASSERT(d[2] == 1U);                              /* IV, IntCtl 00b, no table: aborted */
+    TEST_ASSERT(amdvi_dte_irt(d) == NULL);
+}
+
+/* HV-061: a 32-bit IRTE (GAEn = 0): RemapEn 0, IntType 4:2 fixed, DM 6
+ * physical, GuestMode 7 clear, Destination 15:8, Vector 23:16. */
+static void test_irte(void)
+{
+    TEST_ASSERT(amdvi_irte(0, 0x48) == 0x00480001U);
+    TEST_ASSERT(amdvi_irte(3, 0x87) == 0x00870301U);
+    TEST_ASSERT(amdvi_irte(0xFF, 0xFF) == 0x00FFFF01U);
+    TEST_ASSERT((amdvi_irte(0x1FF, 0x1FF) & 0xFF0000FEU) == 0U);    /* nothing else set */
+    TEST_ASSERT(amdvi_irte(0x1FF, 0) == 0x0000FF01U);                /* each field kept to its bits */
+    TEST_ASSERT(amdvi_irte(0, 0x1FF) == 0x00FF0001U);
 }
 
 static u8 ivrs[128];
@@ -175,6 +207,7 @@ int main(void)
 {
     test_pt();
     test_dte();
+    test_irte();
     test_ivrs();
     test_event();
     printf("amdvi %s (%d assertions)\n", tests_failed ? "FAIL" : "PASS", tests_run);

@@ -6,6 +6,10 @@
 >
 > 下面按时间倒序的“修订”块记录各票的增量；§1–§9 的正文已在 XL-013（2026-12-03）对齐到当前代码。
 >
+> **MSI 直通/AMD 修订（2026-12-05，[ADR-0044](../../adr/0044-msi-passthrough.md)）**：只动 x86 与通用的版本号（ABI 1.11，x86 的
+> `HC_VM_INJECT_MSI` 可用）；ARM 一侧不动。x86 一侧见 [x86 架构](../x86/architecture-x86.md) 与
+> [spec](../../superpowers/specs/2026-12-05-hv061-amd-design.md)。
+>
 > **MSI 直通/ARM 修订（2026-12-05，[ADR-0044](../../adr/0044-msi-passthrough.md)）**：`CONFIG_ARM_SMMUV3` 构建里 EL2 驱动物理 GICv3 ITS
 > （`irq/gic_its.c`，纯编码在 `gic_its_tbl.c`）：表在镜像外的板级 2 MB 块 `BOARD_GIC_ITS_MEM_PA`（`el2_mmu.c` 恒等映射），每 pCPU 一个
 > collection 与 `EnableLPIs`（`gic_its_cpu_init`）。它不认识 VM：`guest/vm.c` 的 `vm_arch_msi_bind` 核对 guest 的消息是 vITS 门铃后调

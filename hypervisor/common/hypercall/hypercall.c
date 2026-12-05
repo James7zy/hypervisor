@@ -21,7 +21,7 @@
  * major, numbers, argument and return encodings and error codes never
  * change; a new call bumps the minor. */
 #define HC_VERSION_MAJOR 1U
-#define HC_VERSION_MINOR 10U  /* 1.1: peer RAM window (ADR-0036); 1.2: VM lifecycle (ADR-0037);
+#define HC_VERSION_MINOR 11U  /* 1.1: peer RAM window (ADR-0036); 1.2: VM lifecycle (ADR-0037);
                                  1.3: port I/O io_reqs (DM-012/AMD);
                                  1.4: interrupt injection throttle (HV-036);
                                  1.5: trace and log buffers (HV-032);
@@ -31,7 +31,9 @@
                                  1.8: vCPU affinity, real-time VMs (HSM-003);
                                  1.9: a post-launched VM's PCI MMIO window
                                       for MAP (ADR-0038 amendment);
-                                 1.10: INJECT_MSI dispatched (HV-021) */
+                                 1.10: INJECT_MSI dispatched (HV-021);
+                                 1.11: no new call -- INJECT_MSI delivers on
+                                       x86 too (HV-061) */
 
 /*
  * Caller classes a table entry can require. Every VM is HC_ROLE_ANY; the

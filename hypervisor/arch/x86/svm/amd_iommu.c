@@ -7,12 +7,17 @@
  * the table did not cover would be read from whatever memory follows, and
  * an entry with V = 0 is not translated at all. Each VM with a device has
  * one domain: a v1 I/O page table from this file's own pool, domain id =
- * VM id + 1 (0 is the blocked entries'). Commands are issued only from the
- * hooks, which iommu.c serializes under its table lock, and each batch ends
- * with a COMPLETION_WAIT, so the 256-entry ring never fills (at most 255
- * entries outstanding: a full ring would read as empty).
+ * VM id + 1 (0 is the blocked entries'). Each attached requester also has
+ * an interrupt remapping table of its own (HV-061, ADR-0044), named by its
+ * DTE: the guest's MSIs reach it only through entries x86_iommu_msi fills.
+ * Commands come from the hooks (under iommu.c's table lock) and from
+ * x86_iommu_msi (under ptdev_lock); `lock`, a leaf, serializes them and
+ * the tables' hand-out. Each batch ends with a COMPLETION_WAIT, so the
+ * 256-entry ring never fills (at most 255 entries outstanding: a full ring
+ * would read as empty).
  */
 #include <types.h>
+#include <spinlock.h>
 #include <printk.h>
 #include <iommu.h>
 #include <vm.h>
@@ -48,6 +53,7 @@
 #define CMD_INV_DEVTAB_ENTRY (2ULL << 60)
 #define CMD_INV_IOMMU_PAGES  (3ULL << 60)
 #define CMD_INV_IOMMU_ALL    (8ULL << 60)
+#define CMD_INV_INT_TABLE    (5ULL << 60)
 #define EFR_IA               (1ULL << 6)   /* INVALIDATE_IOMMU_ALL supported */
 #define INV_ALL_PAGES        (0x7FFFFFFFFFFFF000ULL | 3U)   /* S, PDE: every page */
 
@@ -64,6 +70,11 @@ static volatile u64 cw_sem;
 static u64 pool_mem[CONFIG_IOMMU_POOL_PAGES][512] __attribute__((aligned(4096)));
 static struct pg_pool pool;
 static u64 *roots[NR_VMS];
+/* One per attached requester (iommu.c holds at most IOMMU_DEV_MAX), all
+ * zero while free: a table is emptied before it is handed out again. */
+static u32 irt[IOMMU_DEV_MAX][AMDVI_IRT_N] __attribute__((aligned(128)));
+static bool irt_used[IOMMU_DEV_MAX];
+static struct spinlock lock = SPINLOCK_INIT;
 static volatile u8 *mmio;
 static u16 self_devid;
 static bool on;
@@ -102,10 +113,14 @@ static void sync(void)
     }
 }
 
+/* Under `lock` (or at boot). A changed DTE may also have dropped or
+ * replaced its interrupt table: the IOMMU forgets that table's entries. */
 static void inval(u16 dev, bool with_dte, u16 dom)
 {
-    if (with_dte)
+    if (with_dte) {
         cmd(CMD_INV_DEVTAB_ENTRY | dev, 0);
+        cmd(CMD_INV_INT_TABLE | dev, 0);
+    }
     cmd(CMD_INV_IOMMU_PAGES | (u64)dom << 32, INV_ALL_PAGES);
     sync();
 }
@@ -143,9 +158,10 @@ static void evt_drain(struct hv_timer *t)
     hv_timer_add(t, current_vcpu_id(), cpu_arch_now() + cpu_arch_timer_freq() / 100U);
 }
 
-/* The I/O APIC's interrupts pass: no interrupt remapping, and its DTE,
+/* The I/O APIC's interrupts pass: they are not remapped, and its DTE,
  * like every requester never given to a VM, keeps IV = 0 (amdvi_tbl.h).
- * Only a VM's devices, attached or released, have IV = 1. */
+ * Only a VM's devices, attached (remapped) or released (aborted), have
+ * IV = 1. */
 u64 x86_iommu_rte(u32 pin, u64 rte)
 {
     (void)pin;
@@ -218,7 +234,9 @@ int iommu_arch_map(struct vm *m, u64 gpa, u64 hpa, u64 len)
     rc = amdvi_pt_map(&pool, *r, gpa, hpa, len);
     /* A device may be attached (MEM_REGION), and an IOMMU with NpCache
      * may have cached the entries this filled in as not present. */
+    spin_lock(&lock);
     inval(0, false, domid(m));
+    spin_unlock(&lock);
     return rc == 0 ? 0 : -1;
 }
 
@@ -227,7 +245,9 @@ int iommu_arch_unmap(struct vm *m, u64 gpa, u64 len)
     u64 *r = roots[m->id];
     int rc = r != NULL ? amdvi_pt_unmap(r, gpa, len) : -1;
 
+    spin_lock(&lock);
     inval(0, false, domid(m));              /* the leaves cleared before a failure too */
+    spin_unlock(&lock);
     return rc == 0 ? 0 : -1;
 }
 
@@ -237,7 +257,9 @@ void iommu_arch_unmap_all(struct vm *m)
 
     if (r == NULL)
         return;
+    spin_lock(&lock);
     inval(0, false, domid(m));
+    spin_unlock(&lock);
     amdvi_pt_teardown(&pool, r);
     pg_pool_free(&pool, r);
     roots[m->id] = NULL;
@@ -246,18 +268,28 @@ void iommu_arch_unmap_all(struct vm *m)
 int iommu_arch_attach(struct vm *m, u32 dev)
 {
     u64 **r = &roots[m->id], e[4];
+    u32 t = 0;
 
     /* The IOMMU's own function is never a guest's. */
     if (!on || dev > 0xFFFFU || dev == self_devid ||
         (*r == NULL && (*r = pg_pool_alloc(&pool)) == NULL))
         return -1;
-    amdvi_dte_attach(e, *r, domid(m));
+    spin_lock(&lock);
+    while (t < IOMMU_DEV_MAX && irt_used[t])
+        t++;
+    if (t == IOMMU_DEV_MAX) {
+        spin_unlock(&lock);
+        return -1;
+    }
+    irt_used[t] = true;
+    amdvi_dte_attach(e, *r, domid(m), irt[t]);      /* every entry 0: its MSIs abort */
     devtab[dev][3] = e[3];
     devtab[dev][2] = e[2];
     devtab[dev][1] = e[1];
     __asm__ volatile("" ::: "memory");
     devtab[dev][0] = e[0];                  /* translation switches on here */
     inval((u16)dev, true, domid(m));
+    spin_unlock(&lock);
     return 0;
 }
 
@@ -266,11 +298,62 @@ void iommu_arch_detach(u32 dev)
     u16 old = (u16)devtab[dev][1];
     u64 e[4];
 
+    spin_lock(&lock);
+    u32 *t = amdvi_dte_irt(devtab[dev]);
+
     amdvi_dte_released(e);
     devtab[dev][0] = e[0];                  /* permissions off first */
     __asm__ volatile("" ::: "memory");
     devtab[dev][1] = e[1];
-    devtab[dev][2] = e[2];                  /* its MSIs stay aborted */
+    devtab[dev][2] = e[2];                  /* its MSIs aborted, no table */
     devtab[dev][3] = e[3];
     inval((u16)dev, true, old);             /* its cached translations too */
+    /* No longer walked: empty it for the next requester. */
+    if (t != NULL) {
+        __builtin_memset(t, 0, sizeof(irt[0]));
+        irt_used[(u32)(t - irt[0]) / AMDVI_IRT_N] = false;
+    }
+    spin_unlock(&lock);
+}
+
+/* The entry is a single 32-bit store: the IOMMU reads it whole, old or new
+ * (ADR-0044). The device's message is the table index; data bits 10:8,
+ * its delivery mode, stay 000b (fixed). */
+int x86_iommu_msi(u16 bdf, u32 idx, u32 k, u32 apic_id, u32 vector, u64 *addr, u32 *data)
+{
+    u32 *t = NULL;
+
+    (void)k;
+    if (!on || idx > 0xFFU)
+        return -1;
+    spin_lock(&lock);
+    t = amdvi_dte_irt(devtab[bdf]);
+    if (t != NULL) {
+        __atomic_store_n(&t[idx], amdvi_irte(apic_id, vector), __ATOMIC_RELAXED);
+        cmd(CMD_INV_INT_TABLE | bdf, 0);
+        sync();
+    }
+    spin_unlock(&lock);
+    if (t == NULL)
+        return -1;
+    *addr = 0xFEE00000ULL;
+    *data = idx;
+    return 0;
+}
+
+void x86_iommu_msi_clear(u16 bdf, u32 idx, u32 k)
+{
+    u32 *t = NULL;
+
+    (void)k;
+    if (!on || idx > 0xFFU)
+        return;
+    spin_lock(&lock);
+    t = amdvi_dte_irt(devtab[bdf]);
+    if (t != NULL) {
+        __atomic_store_n(&t[idx], 0U, __ATOMIC_RELAXED);
+        cmd(CMD_INV_INT_TABLE | bdf, 0);
+        sync();
+    }
+    spin_unlock(&lock);
 }

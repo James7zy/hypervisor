@@ -4,8 +4,8 @@
 
 /*
  * HV-028/AMD (ADR-0043): the AMD-Vi formats -- a domain's v1 I/O page
- * table, the 256-bit device table entry, the IVRS table and an event log
- * entry. Pure C over memory (the hypervisor is identity-mapped, so a table
+ * table, the 256-bit device table entry, an interrupt remapping table
+ * entry (HV-061), the IVRS table and an event log entry. Pure C over memory (the hypervisor is identity-mapped, so a table
  * pointer is its physical address); the registers and commands are in
  * amd_iommu.c.
  */
@@ -43,14 +43,29 @@ int  amdvi_pt_lookup(const u64 *root, u64 iova, u64 *pa);
  * and so do the devices no VM was ever given. */
 void amdvi_dte_blocked(u64 dte[4]);
 /* A requester taken back from a VM (iommu_arch_detach): blocked as above,
- * and its MSIs target-aborted as when attached (IV = 1, IntCtl = 00b) --
- * the guest may have left it programmed to aim one at any pCPU. */
+ * and its MSIs target-aborted (IV = 1, IntCtl = 00b, no table) -- the
+ * guest may have left it programmed to aim one at any pCPU. */
 void amdvi_dte_released(u64 dte[4]);
-/* A requester translated through `root` (AMDVI_LEVELS) in domain `domid`.
- * Its MSIs are target-aborted (IV = 1, IntCtl = 00b, no pass bits): a
- * guest could otherwise aim one at any pCPU, an NMI or an unhandled vector
- * halting the host. Passing MSIs through needs interrupt remapping. */
-void amdvi_dte_attach(u64 dte[4], const u64 *root, u16 domid);
+/* HV-061 (ADR-0044): a device's interrupt remapping table. The IOMMU
+ * indexes it with the message's data bits 10:0, so it has all 2048 entries
+ * (IntTabLen 1011b): every index a device can send lands in its own table,
+ * also on an IOMMU that does not check IntTabLen (QEMU 9.2 does not). An
+ * entry left 0 (RemapEn = 0) target-aborts the message. 8 KB, 128-byte
+ * aligned (Linux DTE_INTTAB_ALIGNMENT). */
+#define AMDVI_IRT_N 2048U
+
+/* A requester translated through `root` (AMDVI_LEVELS) in domain `domid`,
+ * its MSIs remapped through `irt` (IV = 1, IntCtl = 10b): only an entry
+ * the hypervisor filled passes, so a guest cannot aim one at any pCPU or
+ * vector of its choosing. No pass bits: its NMI, INIT, ExtINT and LINT
+ * messages are aborted. */
+void amdvi_dte_attach(u64 dte[4], const u64 *root, u16 domid, const u32 *irt);
+/* The interrupt remapping table a DTE remaps through, or NULL (IntCtl is
+ * not 10b: blocked, released, or never attached). */
+u32 *amdvi_dte_irt(const u64 dte[4]);
+/* A 32-bit IRTE (no guest virtual APIC, GAEn = 0): RemapEn, fixed,
+ * physical destination `apic_id`, `vector`. */
+u32  amdvi_irte(u32 apic_id, u32 vector);
 
 /* The IOMMU an IVRS describes: its register base and its own requester id. */
 struct amdvi_ivhd {

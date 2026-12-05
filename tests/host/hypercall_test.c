@@ -340,7 +340,7 @@ static void test_version(void)
 
     /* Any VM, no arguments used. */
     TEST_ASSERT(hypercall_dispatch(&vm[1], HC_VERSION, (const u64[]){0, 0, 0, 0, 0}, &ret) == HC_OK);
-    TEST_ASSERT(ret == 0x0001000AULL);   /* major<<16 | minor = 1.10 (INJECT_MSI) */
+    TEST_ASSERT(ret == 0x0001000BULL);   /* major<<16 | minor = 1.11 (INJECT_MSI on x86) */
 }
 
 static void test_io_req_page(void)

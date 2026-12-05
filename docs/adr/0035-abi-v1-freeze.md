@@ -126,6 +126,11 @@ SMCCC_VERSION，见 [ADR-0022 的 H-244 修订](0022-hypercall-abi-vendor-range-
 > 旧 DM 不发这个调用，行为不变；新 DM 遇到低于 1.8 的 HSM，`--cpu_affinity` 失败为 `ENOSYS`，不会静默忽略。x86 的两个 gate 换成本票重建的镜像（HSM 来自同一棵树），也报告 1.8。
 > 细节见 [HSM-003 spec](../superpowers/specs/2026-12-04-hsm003-vcpu-affinity-design.md)。
 
+> **2026-12-05 修订（MSI 直通/AMD，ADR-0044）：ABI 1.11，没有新调用。** `HC_VM_INJECT_MSI`（1.10）在 x86 上从 `ENOSYS` 变成可用
+> （MSI 解码成 vLAPIC 投递），按规则 1 加 minor。只升 hypervisor（与 1.4 同一做法）：HSM 不接，报告 min(hypervisor, 10) = 1.10，
+> 两个 Linux gate 的期望不变；host 测试与 SVM `hcall` 场景改 1.11。DM 不改（x86 的 `pci_msix_supported()` 仍为 false）。
+> 细节见 [spec](../superpowers/specs/2026-12-05-hv061-amd-design.md)。
+
 ## Considered Options
 
 - **一个版本号覆盖三块契约（选中）**：三块总是一起演进（新调用通常配一个新 ioctl），分开计数只会多出

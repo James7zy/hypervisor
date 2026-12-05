@@ -21,7 +21,9 @@
  *      (pt_dma_msi); then VM1 gets the device again;
  *   5. the unassigned edu writes to 32 MB: blocked by its default entry;
  *   6. (VT-d) VM1's edu sends two remappable-format MSIs from its own
- *      requester id, which no guest can program any more (pt_dma_msi_sid).
+ *      requester id, which no guest can program any more (pt_dma_msi_sid);
+ *      (AMD-Vi, HV-061) it sends one through an entry of its remapping
+ *      table that nothing filled (pt_dma_msi_irt).
  * Every word touched is restored, each through this pCPU's RAM window
  * (HV-038/x86: guest RAM is not mapped otherwise). edu (QEMU hw/misc/edu.c): DMA source
  * 0x80, destination 0x88, count 0x90, command 0x98 (bit 0 run, bit 1 edu ->
@@ -119,6 +121,24 @@ static void pt_dma_msi_sid(const struct pci_pdev *p)
         pci_cfg_write(p->bdf, 0x42, 2, ctl);                    /* off, as VM1 gets it */
         pt_dma_drain();
     }
+}
+
+/* HV-061: attached, VM1's edu remaps its MSIs through its own interrupt
+ * table, whose entries only the hypervisor fills (none yet: VM1 has not
+ * run). Its message as a guest-controlled device could send it -- data
+ * 0xF0, index 0xF0 of that table -- is target-aborted; IV = 0 would
+ * deliver it as vector X86_VEC_KICK to APIC ID 0 (so would IntCtl 01b on
+ * hardware; QEMU 9.2's pass path sends vector 0 instead). A guest
+ * cannot forge it by DMA on QEMU: 9.2's edu DMA carries no requester id,
+ * so its interrupt write is the I/O APIC's (devid 0xa0, IV = 0) and is
+ * passed -- a model limit, see docs/debug/2026-12-05-amdvi-msi-remap.md.
+ * AMD-Vi only: VT-d's is pt_dma_msi_sid. */
+static void pt_dma_msi_irt(const struct pci_pdev *p)
+{
+    if (x86_virt_name[0] != 'S')
+        return;
+    printk("[hv] pt-msi: attached, its MSI to an empty remapping entry %s\n",
+           pt_dma_msi(p) ? "DELIVERED" : "blocked");
 }
 
 /* One word of host memory at pa through the window; ~0 if unmappable. */
@@ -226,6 +246,7 @@ static void x86_pt_dma_test(void)
            other_blocked ? "blocked" : "WRITTEN");
 
     pt_dma_msi_sid(p);
+    pt_dma_msi_irt(p);
     pci_cfg_write(p->bdf, 0x04, 2, cmd);
     pt_wr(mine, save[0]);
     pt_wr(mine + 8U, save[1]);

@@ -342,6 +342,20 @@ void x86_iommu_init(void)
     }
 }
 
+/* HV-061 (ADR-0044): no MSI IRTE yet (24 + k, SVT / SID = bdf, is the
+ * Intel follow-up): every passed-through MSI is refused and stays masked,
+ * so a device's MSI still meets no IRTE, as before. */
+int x86_iommu_msi(u16 bdf, u32 idx, u32 k, u32 apic_id, u32 vector, u64 *addr, u32 *data)
+{
+    (void)bdf; (void)idx; (void)k; (void)apic_id; (void)vector; (void)addr; (void)data;
+    return -1;
+}
+
+void x86_iommu_msi_clear(u16 bdf, u32 idx, u32 k)
+{
+    (void)bdf; (void)idx; (void)k;
+}
+
 u64 x86_iommu_rte(u32 pin, u64 rte)
 {
     u64 e[2], out = rte;

@@ -231,6 +231,36 @@ static void send_ipi(struct vcpu *v)
     deliver_ipi(v->owner, src, &ipi);
 }
 
+/* HV-061 (ADR-0044): an MSI -- the device model's (HC_VM_INJECT_MSI) or a
+ * passed-through function's (ptdev_msi_irq, in its interrupt handler) --
+ * goes to the vCPUs it names as an IPI from no vCPU would. `devid` means
+ * nothing on x86: the message names its targets itself. */
+int vm_arch_inject_msi(struct vm *m, u64 addr, u64 data, u64 devid)
+{
+    struct vlapic_ipi ipi;
+
+    (void)devid;
+    if (data > 0xFFFFFFFFU || !vlapic_msi(addr, (u32)data, &ipi))
+        return VM_MSI_EINVAL;
+    deliver_ipi(m, NULL, &ipi);
+    return 0;
+}
+
+int x86_msi_pcpu(struct vm *m, u64 addr, u32 data)
+{
+    struct vlapic_ipi ipi;
+    u32 on = 0;
+    int t = -1;
+
+    /* As deliver_ipi: a vCPU that is OFF takes no interrupt. */
+    for (u32 i = 0; i < VCPUS_PER_VM; i++)
+        if (__atomic_load_n(&m->vcpu[i].state, __ATOMIC_ACQUIRE) != VCPU_OFF)
+            on |= 1U << i;
+    if (vlapic_msi(addr, data, &ipi))
+        t = vlapic_msi_target(&ipi, vlapic[m->id], on, VCPUS_PER_VM);
+    return t < 0 ? -1 : (int)m->config->vcpu_pcpu[t];
+}
+
 /* ADR-0033 on x86: the shared lines are the I/O APIC's pins. The vCPU is
  * only the core's handle on the VM: vcpu_arch_virq_raise reads the
  * targets from the RTE (a logical one may name several). */
