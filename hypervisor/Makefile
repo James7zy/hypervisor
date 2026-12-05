@@ -18,6 +18,8 @@ hv-objs := \
     common/irq/ptdev.o \
     common/mm/pgpool.o \
     common/mm/iommu.o \
+    common/pci/pci.o \
+    common/pci/pci_vdev.o \
     common/vm/vm_memmap.o \
     common/vm/vm_lifecycle.o \
     dm/vuart.o \

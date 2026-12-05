@@ -10,6 +10,7 @@
 #include <vgic.h>               /* vgic_probe (M11 B2) */
 #include "../mmu/el2_mmu.h"
 #include "../iommu/smmuv3_tbl.h"
+#include "../guest/pt_pci.h"
 
 /* secondary_entry (head.S): EL2 PA a secondary core is powered on at. */
 extern char secondary_entry[];
@@ -45,6 +46,7 @@ void cpu_arch_init(void)
     vgic_probe();   /* ICH_VTR: validate the LR-count contract (M11 B2 T6) */
     vtimer_init();
 #ifdef CONFIG_ARM_SMMUV3
+    pt_pci_init();          /* HV-037/ARM: the PCIe bus 0, its BARs placed */
     smmuv3_init();          /* HV-028/ARM: after the timer (it polls events) */
 #endif
 }

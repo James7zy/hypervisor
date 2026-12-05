@@ -104,7 +104,7 @@ const struct vm_config vm_configs[NR_VMS] = {
             .vcpu_pcpu = {2, 3},
 #endif
 #ifdef BOARD_SVM2_SMMU_PT
-            BOARD_SVM2_SMMU_PT,     /* HV-028/ARM: a DMA device behind the SMMU */
+            BOARD_SVM2_SMMU_PT,     /* HV-028/ARM, HV-037/ARM: a PCI function behind the SMMU */
 #endif
             VM_VUART_CONFIG },
 #endif

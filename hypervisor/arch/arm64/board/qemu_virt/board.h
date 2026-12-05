@@ -49,19 +49,22 @@
  * root complex (StreamID = requester id). Only that machine has it: a build
  * with CONFIG_ARM_SMMUV3 needs it (an absent SMMU's registers abort). */
 #define BOARD_SMMUV3_BASE      0x09050000UL
-/* The PCIe ECAM below 4 GB (QEMU uses it with highmem-ecam=off) and the
- * 32-bit BAR window. */
+/* The PCIe ECAM below 4 GB (QEMU uses it with highmem-ecam=off; 16 buses)
+ * and the 32-bit BAR window (virt.c VIRT_PCIE_ECAM, VIRT_PCIE_MMIO). No
+ * firmware sets up the bus: the hypervisor places the BARs (HV-037/ARM).
+ * Only that machine has the low ECAM: the CONFIG_ARM_SMMUV3 build, the one
+ * that scans it, needs it (an absent ECAM aborts, like an absent SMMU). */
 #define BOARD_PCIE_ECAM        0x3f000000UL
+#define BOARD_PCIE_ECAM_SIZE   0x01000000UL
 #define BOARD_PCIE_MMIO        0x10000000UL
+#define BOARD_PCIE_MMIO_SIZE   0x2eff0000UL
 #ifdef CONFIG_SVM_SMMU
-/* HV-028/ARM test profile: VM1 gets the edu device at 00:02.0 -- its ECAM
- * page raw (the guest sets the BAR itself: no config-space emulation on
- * arm64 yet, HV-027/ARM) and its 1 MB BAR -- and its DMA through the SMMU.
- * VM0 gets a second edu at 00:03.0 the same way but not its StreamID: the
- * SMMU must abort that device's DMA. */
-#define BOARD_SVM2_SMMU_PT \
-    .dev_win = { { BOARD_PCIE_ECAM + (0x10UL << 12), 0x1000 }, { BOARD_PCIE_MMIO, 0x100000 } }, \
-    .arch.pt_sid = { 0x10 }
+/* HV-028/ARM, HV-037/ARM test profile: VM1 is given the edu device at
+ * 00:02.0 -- its configuration space through the trapped ECAM, its BAR
+ * GPA = HPA, its DMA through the SMMU. VM0 gets a second edu at 00:03.0
+ * raw -- its ECAM page and BAR window as device windows -- but no
+ * StreamID: a DMA master no VM was given, which the SMMU must abort. */
+#define BOARD_SVM2_SMMU_PT     .arch.pt_bdf = { 0x10 }
 #define BOARD_SVM_SMMU_UNASSIGNED \
     .dev_win = { { BOARD_PCIE_ECAM + (0x18UL << 12), 0x1000 }, \
                  { BOARD_PCIE_MMIO + 0x100000, 0x100000 } }

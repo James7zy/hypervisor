@@ -3,3 +3,7 @@ ARRIVED
 never completed
 BUG
 not assigned
+WRONG
+CHANGED
+refused
+not reachable
