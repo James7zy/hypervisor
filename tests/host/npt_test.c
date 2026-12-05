@@ -96,6 +96,14 @@ int main(void)
     TEST_ASSERT(tbl(pd(GB1)[0])[4] == ((HPA + 4 * PG) | LEAF));
     TEST_ASSERT(tbl(pd(GB1)[0])[511] == ((HPA + 511 * PG) | LEAF));
     TEST_ASSERT(look(GB1 + 5 * PG + 8) == HPA + 5 * PG + 8);
+    /* HV-024/x86: a write goes through a writable leaf only */
+    u64 wh = 0;
+    TEST_ASSERT(npt_lookup_access(&npt_fmt_svm, root, GB1 + 5 * PG + 8, false, &wh) == 0 &&
+                wh == HPA + 5 * PG + 8);
+    TEST_ASSERT(npt_lookup_access(&npt_fmt_svm, root, GB1 + 5 * PG, true, &wh) == NPT_EINVAL);
+    TEST_ASSERT(npt_lookup_access(&npt_fmt_svm, root, GB1 + 4 * PG, true, &wh) == 0 &&
+                wh == HPA + 4 * PG);
+    TEST_ASSERT(npt_lookup_access(&npt_fmt_svm, root, GB1 + MB2 + 8, true, &wh) == 0);  /* 2 MB */
     /* The same attributes again change nothing. */
     f = false;
     TEST_ASSERT(npt_protect(&npt_fmt_svm, &p, root, GB1 + 5 * PG, PG, NX, &f) == 0 && !f);

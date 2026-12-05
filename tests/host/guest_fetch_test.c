@@ -1,7 +1,8 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
 /* HV-053: reading guest instruction bytes through the guest's page tables
  * -- paging off, 1 GB / 2 MB / 4 KB leaves, a fetch across pages that are
- * not contiguous, a fetch cut short, and the paging modes refused. */
+ * not contiguous, a fetch cut short, and the paging modes refused.
+ * HV-024/x86: x86_gla2gpa's permission check (MOVS's RAM operand). */
 #include <string.h>
 #include "../../hypervisor/arch/x86/common/guest_fetch.h"
 #include "host_test.h"
@@ -107,6 +108,27 @@ int main(void)
     TEST_ASSERT(x86_insn_fetch(&la57, rd, NULL, 0x20100, buf, 15) == 0);
     /* max bounds the count. */
     TEST_ASSERT(x86_insn_fetch(&off, rd, NULL, 0x10000, buf, 0) == 0);
+
+    /* Permissions: every level must have U for a user access, RW for a
+     * user write or one under CR0.WP; a fetch checks neither. */
+    struct x86_paging wp = lm;
+    u64 gpa = 0;
+    wp.cr0 |= 1ULL << 16;
+    pte(PML4, 0, PDPT | TBL);
+    pte(PT, 0x20, 0x20000 | 0x1);                       /* P only */
+    TEST_ASSERT(x86_gla2gpa(&wp, rd, NULL, 0x20100, false, false, &gpa) && gpa == 0x20100);
+    TEST_ASSERT(!x86_gla2gpa(&wp, rd, NULL, 0x20100, true, false, &gpa));
+    TEST_ASSERT(x86_gla2gpa(&lm, rd, NULL, 0x20100, true, false, &gpa));   /* WP clear */
+    TEST_ASSERT(!x86_gla2gpa(&lm, rd, NULL, 0x20100, true, true, &gpa));
+    TEST_ASSERT(!x86_gla2gpa(&lm, rd, NULL, 0x20100, false, true, &gpa));
+    pte(PT, 0x20, 0x20000 | 0x5);                       /* P U */
+    TEST_ASSERT(x86_gla2gpa(&lm, rd, NULL, 0x20100, false, true, &gpa));
+    TEST_ASSERT(!x86_gla2gpa(&lm, rd, NULL, 0x20100, true, true, &gpa));
+    pte(PD, 0, PT | 0x3);                               /* an upper level without U */
+    TEST_ASSERT(!x86_gla2gpa(&lm, rd, NULL, 0x20100, false, true, &gpa));
+    TEST_ASSERT(x86_insn_fetch(&wp, rd, NULL, 0x20100, buf, 1) == 1);
+    /* Not canonical: bits 63:48 must copy bit 47 */
+    TEST_ASSERT(!x86_gla2gpa(&lm, rd, NULL, 0x0001000000020100ULL, false, false, &gpa));
 
     printf("guest_fetch %s (%d assertions)\n", tests_failed ? "FAIL" : "PASS", tests_run);
     return tests_failed != 0;

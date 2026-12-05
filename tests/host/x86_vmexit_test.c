@@ -5,7 +5,9 @@
  * #GP, the APIC base MSR, the hypercall's CPL check and ABI, port I/O on an
  * empty bus, and each exit's instruction length. HV-059: what an Intel
  * Linux needs -- the MSRs it reads unguarded, the CPUID bits whose MSRs
- * are not emulated -- and VMMCALL behind an intercepted #UD. */
+ * are not emulated -- and VMMCALL behind an intercepted #UD. HV-024/x86:
+ * MMIO's access sequence -- a read-modify-write reads, then writes; a CMP
+ * only reads; MOVS's RAM side and its bounds; RFLAGS written back. */
 #include <stdio.h>
 #include <string.h>
 #include <sys/mman.h>
@@ -24,8 +26,9 @@ int tests_failed;
 
 /* ---- the fake backend: plain fields, no control block ---- */
 static struct {
-    u64 rip, rax, rsp, rflags, pat, efer, cr0;
+    u64 rip, rax, rsp, rflags, pat, efer, cr0, cr3;
     u32 cpl, skipped, inj_vec;
+    bool cs_l;
     bool inj_err, injected;
 } g;
 
@@ -38,6 +41,7 @@ void x86_guest_set_rax(struct vcpu *v, u64 val)   { (void)v; g.rax = val; }
 u64  x86_guest_rsp(struct vcpu *v)                { (void)v; return g.rsp; }
 void x86_guest_set_rsp(struct vcpu *v, u64 val)   { (void)v; g.rsp = val; }
 u64  x86_guest_rflags(struct vcpu *v)             { (void)v; return g.rflags; }
+void x86_guest_set_rflags(struct vcpu *v, u64 val) { (void)v; g.rflags = val; }
 u32  x86_guest_cpl(struct vcpu *v)                { (void)v; return g.cpl; }
 u64  x86_guest_pat(struct vcpu *v)                { (void)v; return g.pat; }
 void x86_guest_set_pat(struct vcpu *v, u64 pat)   { (void)v; g.pat = pat; }
@@ -52,7 +56,7 @@ void x86_guest_ctl(struct vcpu *v, struct x86_guest_ctl *c)
 {
     (void)v;
     memset(c, 0, sizeof(*c));
-    c->cr0 = g.cr0, c->efer = g.efer;
+    c->cr0 = g.cr0, c->efer = g.efer, c->cr3 = g.cr3, c->cs_l = g.cs_l;
 }
 
 /* ---- the rest of the hypervisor, as far as vmexit.c reaches ---- */
@@ -78,8 +82,27 @@ s64 hypercall_dispatch(struct vm *caller, u32 nr, const u64 a[5], u64 *ret)
 }
 static u64 pio_seen;
 int pio_bus_dispatch(struct vm *m, struct mmio_access *acc) { (void)m; pio_seen = acc->data; return -1; }
-int mmio_bus_dispatch(struct vm *m, struct mmio_access *acc) { (void)m; (void)acc; return -1; }
-bool mmio_bus_has(struct vm *m, u64 addr) { (void)m; (void)addr; return false; }
+/* HV-024/x86: a 16-byte device at DEV, each access logged. */
+#define DEV 0x3F000000ULL
+static u8 dev[16];
+static struct { bool w; u8 size; u64 data; } dev_log[4];
+static u32 dev_n;
+int mmio_bus_dispatch(struct vm *m, struct mmio_access *acc)
+{
+    (void)m;
+    if (acc->addr < DEV || acc->addr + acc->size > DEV + sizeof(dev) || dev_n == 4U)
+        return -1;
+    if (acc->is_write) {
+        memcpy(dev + (acc->addr - DEV), &acc->data, acc->size);
+    } else {
+        acc->data = 0;
+        memcpy(&acc->data, dev + (acc->addr - DEV), acc->size);
+    }
+    dev_log[dev_n].w = acc->is_write, dev_log[dev_n].size = acc->size;
+    dev_log[dev_n++].data = acc->data;
+    return 0;
+}
+bool mmio_bus_has(struct vm *m, u64 addr) { (void)m; return addr >= DEV && addr < DEV + sizeof(dev); }
 /* Guest RAM for x86_exit_ud: 8 KB at an address below 4 GB (vmexit.c
  * bounds reads by it), when a test sets it. The window is identity here;
  * ram_maps counts the ones left open (HV-038/x86: each read closes its own). */
@@ -95,6 +118,16 @@ int vm_arch_gpa2hpa(struct vm *m, u64 gpa, u64 *pa)
     *pa = (u64)(uintptr_t)guest_ram + gpa;
     return 0;
 }
+/* HV-024/x86: the second stage, with one write-protected page (ro_page)
+ * from the ro_from-th lookup on (0: always). */
+static u64 ro_page = ~0ULL;
+static u32 s2_calls, ro_from;
+int x86_gpa2hpa(struct vm *m, u64 gpa, bool write, u64 *hpa)
+{
+    if (write && (gpa & ~0xFFFULL) == ro_page && s2_calls++ >= ro_from)
+        return -1;
+    return vm_arch_gpa2hpa(m, gpa, hpa);
+}
 struct x86_vlapic *x86_vlapic(const struct vcpu *v) { (void)v; return &lapic; }
 bool x86_irq_wakeable(struct vcpu *v) { (void)v; return false; }
 void x86_apic_result(struct vcpu *v, int rc) { (void)v; (void)rc; }
@@ -102,6 +135,7 @@ void x86_lapic_timer_sync(struct vcpu *v) { (void)v; }
 void x86_apic_access(struct vcpu *v, struct mmio_access *a) { (void)v; (void)a; }
 
 static struct vm_config cfg = { .load_order = VM_LOAD_STATIC };
+const struct vm_config vm_configs[NR_VMS];
 static struct vm vm0 = { .id = 0, .config = &cfg };
 
 static struct vcpu *fresh(void)
@@ -264,6 +298,150 @@ static void test_ud(void)
     guest_ram = NULL;
 }
 
+/*
+ * HV-024/x86: the MMIO exit's access sequence. 64-bit mode over 4-level
+ * paging in the 8 KB of guest RAM: PML4 at 0, PDPT at 0x1000 with a 1 GB
+ * page at gla 0 (P RW U) and a read-only one at gla 1 GB, code at 0x1800,
+ * data at 0x1C00.
+ */
+#define CODE 0x1800U
+#define DATA 0x1C00U
+
+static u64 rd64(const u8 *p)
+{
+    u64 x;
+
+    memcpy(&x, p, 8);
+    return x;
+}
+
+static struct vcpu *mmio_vcpu(const u8 *insn, u32 n)
+{
+    struct vcpu *v = fresh();
+    u64 e;
+
+    memset(guest_ram, 0, 0x2000);
+    e = 0x1007, memcpy(guest_ram, &e, 8);
+    e = 0x87, memcpy(guest_ram + 0x1000, &e, 8);
+    e = 0x40000085ULL & ~0x40000000ULL, memcpy(guest_ram + 0x1008, &e, 8);
+    memcpy(guest_ram + CODE, insn, n);
+    g.cr0 = 0x80010001ULL, g.efer = EFER_LMA | EFER_LME, g.cr3 = 0, g.cs_l = true;
+    g.rip = CODE;
+    g.rflags = 0x402;                                   /* DF: kept */
+    memset(dev, 0, sizeof(dev));
+    dev_n = 0;
+    ro_page = ~0ULL, s2_calls = 0, ro_from = 0;
+    cfg.ram_pa = 0x20000000UL, cfg.mem_size = 0x2000;
+    return v;
+}
+
+static void test_mmio_exit(void)
+{
+    static const u8 orl[] = { 0x83, 0x08, 0x10 },       /* orl $0x10, (%rax) */
+                    cmpl[] = { 0x39, 0x08 },             /* cmpl %ecx, (%rax) */
+                    movsq[] = { 0x48, 0xA5 };
+    struct vcpu *v;
+    u64 x;
+
+    guest_ram = mmap((void *)0x20000000UL, 0x2000, PROT_READ | PROT_WRITE,
+                     MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, -1, 0);
+    TEST_ASSERT(guest_ram == (u8 *)0x20000000UL);
+    if (guest_ram != (u8 *)0x20000000UL) {
+        guest_ram = NULL;
+        return;
+    }
+    /* OR to memory: read, then write the result; flags from it (0x11: PF);
+     * either fault direction */
+    for (u32 w = 0; w < 2; w++) {
+        v = mmio_vcpu(orl, sizeof(orl));
+        dev[0] = 0x01, g.rax = DEV;
+        x86_exit_mmio(v, DEV, w != 0);
+        TEST_ASSERT(dev_n == 2 && !dev_log[0].w && dev_log[1].w && dev_log[1].size == 4 &&
+                    dev_log[1].data == 0x11 && dev[0] == 0x11);
+        TEST_ASSERT(g.rip == CODE + 3 && g.rflags == (0x402 | 0x4) && v->state == VCPU_RUNNING);
+    }
+    /* CMP reads only: 1 - 2 sets CF, AF, SF; a write fault does not match */
+    v = mmio_vcpu(cmpl, sizeof(cmpl));
+    dev[0] = 1, g.rax = DEV, v->regs.gpr[X86_RCX] = 2;
+    x86_exit_mmio(v, DEV, false);
+    TEST_ASSERT(dev_n == 1 && !dev_log[0].w && g.rip == CODE + 2);
+    TEST_ASSERT(g.rflags == (0x402 | 0x1 | 0x10 | 0x80 | 0x4));
+    v = mmio_vcpu(cmpl, sizeof(cmpl));
+    x86_exit_mmio(v, DEV, true);
+    TEST_ASSERT(dev_n == 0 && g.rip == CODE && v->state != VCPU_RUNNING);
+
+    /* MOVS to MMIO: the source from guest RAM; DF steps RSI / RDI down */
+    v = mmio_vcpu(movsq, sizeof(movsq));
+    x = 0x0102030405060708ULL, memcpy(guest_ram + DATA, &x, 8);
+    v->regs.gpr[X86_RSI] = DATA, v->regs.gpr[X86_RDI] = DEV;
+    x86_exit_mmio(v, DEV, true);
+    TEST_ASSERT(dev_n == 1 && dev_log[0].w && dev_log[0].data == x && g.rip == CODE + 2);
+    TEST_ASSERT(v->regs.gpr[X86_RSI] == DATA - 8 && v->regs.gpr[X86_RDI] == DEV - 8);
+    /* MOVS from MMIO: into guest RAM */
+    v = mmio_vcpu(movsq, sizeof(movsq));
+    g.rflags = 0x2;
+    memcpy(dev, &x, 8);
+    v->regs.gpr[X86_RSI] = DEV, v->regs.gpr[X86_RDI] = DATA;
+    x86_exit_mmio(v, DEV, false);
+    TEST_ASSERT(dev_n == 1 && !dev_log[0].w && memcmp(guest_ram + DATA, &x, 8) == 0);
+    TEST_ASSERT(v->regs.gpr[X86_RSI] == DEV + 8 && v->regs.gpr[X86_RDI] == DATA + 8);
+    /* ... not through a read-only page (CR0.WP), nor outside the VM's
+     * RAM: parked, no access */
+    v = mmio_vcpu(movsq, sizeof(movsq));
+    v->regs.gpr[X86_RSI] = DEV, v->regs.gpr[X86_RDI] = 0x40000000ULL + DATA;
+    x86_exit_mmio(v, DEV, false);
+    TEST_ASSERT(dev_n == 0 && v->state != VCPU_RUNNING && g.rip == CODE);
+    v = mmio_vcpu(movsq, sizeof(movsq));
+    v->regs.gpr[X86_RSI] = DEV, v->regs.gpr[X86_RDI] = DATA;
+    cfg.mem_size = DATA;
+    x86_exit_mmio(v, DEV, false);
+    TEST_ASSERT(dev_n == 0 && v->state != VCPU_RUNNING);
+    /* ... nor into a page the second stage write-protects (the Service
+     * VM's HC_MEM_OP_PROTECT) -- RAM unchanged; reading from it is fine */
+    v = mmio_vcpu(movsq, sizeof(movsq));
+    memcpy(dev, &x, 8);
+    v->regs.gpr[X86_RSI] = DEV, v->regs.gpr[X86_RDI] = DATA;
+    ro_page = DATA & ~0xFFFULL;
+    x86_exit_mmio(v, DEV, false);
+    TEST_ASSERT(dev_n == 0 && v->state != VCPU_RUNNING && g.rip == CODE);
+    TEST_ASSERT(rd64(guest_ram + DATA) == 0);
+    v = mmio_vcpu(movsq, sizeof(movsq));
+    ro_page = DATA & ~0xFFFULL;
+    memcpy(guest_ram + DATA, &x, 8);
+    v->regs.gpr[X86_RSI] = DATA, v->regs.gpr[X86_RDI] = DEV;
+    x86_exit_mmio(v, DEV, true);
+    TEST_ASSERT(dev_n == 1 && dev_log[0].data == x && v->state == VCPU_RUNNING);
+    /* ... and checked again at the write: protected after the exit's check,
+     * nothing lands -- RAM, RSI / RDI and RIP as they were */
+    v = mmio_vcpu(movsq, sizeof(movsq));
+    memcpy(dev, &x, 8);
+    v->regs.gpr[X86_RSI] = DEV, v->regs.gpr[X86_RDI] = DATA;
+    ro_page = DATA & ~0xFFFULL, ro_from = 1;
+    x86_exit_mmio(v, DEV, false);
+    TEST_ASSERT(dev_n == 1 && v->state != VCPU_RUNNING && g.rip == CODE);
+    TEST_ASSERT(rd64(guest_ram + DATA) == 0 && v->regs.gpr[X86_RDI] == DATA);
+    /* a supervisor write to the read-only page with CR0.WP clear is fine */
+    v = mmio_vcpu(movsq, sizeof(movsq));
+    g.cr0 &= ~0x10000ULL;
+    v->regs.gpr[X86_RSI] = DEV, v->regs.gpr[X86_RDI] = 0x40000000ULL + DATA;
+    x86_exit_mmio(v, DEV, false);
+    TEST_ASSERT(dev_n == 1 && v->state == VCPU_RUNNING);
+
+    /* A device model's device: one access per round trip, so no
+     * read-modify-write */
+    v = mmio_vcpu(orl, sizeof(orl));
+    cfg.load_order = VM_LOAD_POST_LAUNCHED;
+    g.rax = DEV + 0x100000, g.rflags = 0x402 | 0x8D5;
+    x86_exit_mmio(v, DEV + 0x100000, false);
+    TEST_ASSERT(v->state != VCPU_RUNNING && !v->io_wait.active && g.rip == CODE);
+    TEST_ASSERT(g.rflags == (0x402 | 0x8D5));          /* not run either */
+    cfg.load_order = VM_LOAD_STATIC;
+
+    TEST_ASSERT(ram_maps == 0);
+    munmap(guest_ram, 0x2000);
+    guest_ram = NULL;
+}
+
 static void test_hypercall(void)
 {
     struct vcpu *v = fresh();
@@ -310,6 +488,7 @@ int main(void)
     test_hypercall();
     test_pio_hlt();
     test_ud();
+    test_mmio_exit();
     printf("x86_vmexit %s (%d assertions)\n", tests_failed ? "FAIL" : "PASS", tests_run);
     return tests_failed != 0;
 }

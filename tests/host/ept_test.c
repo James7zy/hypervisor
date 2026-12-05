@@ -105,6 +105,13 @@ int main(void)
     TEST_ASSERT(tbl(pd(MB2)[1])[4] == ((HPA + 4 * PG) | RWX));
     TEST_ASSERT(tbl(pd(MB2)[1])[511] == ((HPA + 511 * PG) | RWX));
     TEST_ASSERT(look(MB2 + 5 * PG + 8) == HPA + 5 * PG + 8);
+    /* HV-024/x86: a write goes through a writable leaf only */
+    u64 h = 0;
+    TEST_ASSERT(npt_lookup_access(&ept_fmt, root, MB2 + 5 * PG + 8, false, &h) == 0 &&
+                h == HPA + 5 * PG + 8);
+    TEST_ASSERT(npt_lookup_access(&ept_fmt, root, MB2 + 5 * PG, true, &h) == NPT_EINVAL);
+    TEST_ASSERT(npt_lookup_access(&ept_fmt, root, MB2 + 4 * PG, true, &h) == 0 &&
+                h == HPA + 4 * PG);
     f = false;
     TEST_ASSERT(protect(MB2 + 5 * PG, PG, 0x30, &f) == 0 && !f);
     /* ... then device: UC, IPAT, no X. */
