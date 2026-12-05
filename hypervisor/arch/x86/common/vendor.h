@@ -69,6 +69,7 @@ void x86_guest_sipi(struct vcpu *v, u32 vector);
 void x86_exit_cpuid(struct vcpu *v);
 void x86_exit_msr(struct vcpu *v, bool wr);
 void x86_exit_hypercall(struct vcpu *v);                /* VMMCALL / VMCALL */
+void x86_exit_ud(struct vcpu *v);                       /* an intercepted #UD (VMX) */
 void x86_exit_hlt(struct vcpu *v);
 /* A port access, RIP already past it; string and REP forms are refused by
  * the backend before this. */

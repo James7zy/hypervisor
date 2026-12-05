@@ -56,6 +56,22 @@ static inline u64 vmx_cr_fixed(u64 view, u64 fixed0, u64 fixed1, u64 relax)
     return ((view | (fixed0 & ~relax)) & (fixed1 | relax));
 }
 
+/* MOV to CR0 / CR4 (HV-059): it exits when the guest writes a host-owned
+ * bit (vmx.c's cr0_mask / cr4_mask: CR0.NE, CR4.VMXE, the bits outside
+ * fixed1) unlike its shadow. The guest's value becomes the shadow, the
+ * VMCS gets it with the fixed bits; EFER.LMA follows CR0.PG under
+ * EFER.LME as the CPU's own MOV would (ACRN vcpu_set_cr0 / vcpu_set_cr4,
+ * KVM kvm_set_cr0 / kvm_set_cr4). `gpr`: the GPR frame (RSP is r's). */
+struct vmx_cr_caps {
+    u64 cr0_fixed0, cr0_fixed1, cr4_fixed0, cr4_fixed1;
+};
+#define VMX_CR_DONE 0           /* emulated: skip the instruction */
+#define VMX_CR_GP   1           /* the CPU would #GP(0) */
+#define VMX_CR_NOT  (-1)        /* not a MOV to CR0 / CR4 */
+#define VMX_CR_PG   2           /* done, and CR0.PG changed: flush the VPID */
+int vmx_mov_cr(u64 qual, const u64 *gpr, struct vmx_regs *r, const struct vmx_cr_caps *k,
+               u64 *cr0_shadow, u64 *cr4_shadow);
+
 /* An I/O instruction exit's qualification -> the port access; false for a
  * string or REP form (refused, as on SVM) or a size it cannot have. */
 bool vmx_io_decode(u64 qual, struct mmio_access *acc);

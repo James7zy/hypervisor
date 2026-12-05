@@ -16,8 +16,8 @@
  *
  * Interrupts go in through VM-entry interruption info (vmx_irq.c, the
  * HV-042/Intel spec). Teardown, reset and the VPIDs: the HV-045/Intel
- * spec. Not here yet: MOV CR0 / CR4 emulation and VT-d -- see the HV-058
- * spec.
+ * spec. MOV to CR0 / CR4 on a host-owned bit: vmx_mov_cr (HV-059). Not
+ * here yet: VT-d -- see the HV-058 spec.
  */
 #include <types.h>
 #include <cpu.h>
@@ -112,7 +112,7 @@
 /* #DB and #AC: a guest can make their delivery loop forever inside the CPU
  * with no exit (CVE-2015-8104, CVE-2015-5307); intercept and inject them
  * ourselves, as svm.c and KVM do. */
-#define EXC_BITMAP ((1U << 1) | (1U << 17))
+#define EXC_BITMAP ((1U << 1) | (1U << 17) | (1U << 6))     /* HV-059: and #UD, x86_exit_ud */
 #define RFLAGS_IF  (1ULL << 9)
 /* Shared with svm.c's reset state: 32-bit flat protected mode. */
 #define AR_CODE32  0xC09BU
@@ -126,10 +126,11 @@ int vmx_run(struct arch_regs *regs, u32 launched);
 extern char vmx_exit[];
 
 /* The MSRs VMX entry / exit do not switch but the guest may use directly
- * (SYSCALL and SWAPGS state; the host uses none of them): the CPU stores
+ * (SYSCALL and SWAPGS state; HV-059: TSC_AUX, which RDTSCP and RDPID read
+ * and Linux writes unguarded; the host uses none of them): the CPU stores
  * the guest's values at exit and loads them at entry, from the same list. */
 static const u32 swap_msr[] = { 0xC0000081U, 0xC0000082U, 0xC0000083U, 0xC0000084U,
-                                0xC0000102U };
+                                0xC0000102U, 0xC0000103U };
 #define N_SWAP (sizeof(swap_msr) / sizeof(swap_msr[0]))
 struct vmx_msr { u32 index, rsvd; u64 val; };
 
@@ -173,6 +174,7 @@ static u8 host_tss[104] __attribute__((aligned(16)));
 const char x86_virt_name[] = "VMX";
 static u32 vmx_rev, pin_ctl, proc_ctl, proc2_ctl, exit_ctl, entry_ctl;
 static u64 cr0_fixed0, cr0_fixed1, cr4_fixed0, cr4_fixed1, cr0_mask, cr4_mask;
+static struct vmx_cr_caps cr_caps;      /* the four fixed MSRs, for vmx_mov_cr */
 static u64 invept_type;
 static u32 invvpid_type;                /* 0: no VPIDs (vmx_invvpid_type) */
 /* EPT pages for every VM, roots included; npt_lock's rules (svm.c). */
@@ -273,6 +275,7 @@ static void caps_init(void)
     cr0_fixed1 = x86_rdmsr(MSR_VMX_CR0_FIXED1);
     cr4_fixed0 = x86_rdmsr(MSR_VMX_CR4_FIXED0);
     cr4_fixed1 = x86_rdmsr(MSR_VMX_CR4_FIXED1);
+    cr_caps = (struct vmx_cr_caps){ cr0_fixed0, cr0_fixed1, cr4_fixed0, cr4_fixed1 };
     /* Host-owned: the bits VMX fixes (CR0.NE, CR4.VMXE), the guest sees
      * its own value through the shadow. Unrestricted guest frees PE / PG. */
     cr0_mask = (cr0_fixed0 & ~(CR0_PE | CR0_PG)) | ~cr0_fixed1;
@@ -797,8 +800,27 @@ static void irq_flush(struct vcpu *v, struct vmx_vcpu *x)
     }
 }
 
-/* MOV CR0 / CR4 (CR0.NE / CR4.VMXE against their shadows) parks the vCPU
- * until H-280's Linux needs it emulated. */
+_Static_assert(VMX_CR_DONE == VMX_CR8_DONE && VMX_CR_GP == VMX_CR8_GP && VMX_CR_NOT == VMX_CR8_NOT,
+               "one set of MOV CR results");
+
+/* MOV to CR0 / CR4 (vmx_mov_cr): the shadows, IA-32e mode guest and the
+ * VPID's flush follow on this pCPU's VMCS. */
+static int mov_cr(struct vcpu *v, struct vmx_vcpu *x, u64 qual)
+{
+    int rc = vmx_mov_cr(qual, v->regs.gpr, &x->r, &cr_caps, &x->cr0_shadow, &x->cr4_shadow);
+
+    if (rc != VMX_CR_DONE && rc != VMX_CR_PG)
+        return rc;
+    vmcs_write(VMCS_CR0_SHADOW, x->cr0_shadow);
+    vmcs_write(VMCS_CR4_SHADOW, x->cr4_shadow);
+    /* Entry checks IA-32e mode guest against EFER.LMA. */
+    vmcs_write(VMCS_ENTRY_CTLS, entry_ctl | ((x->r.val[VMX_EFER] & EFER_LMA) != 0U ? ENTRY_IA32E : 0U));
+    /* The CPU's own MOV to CR0 flushes the TLB when PG changes. */
+    if (rc == VMX_CR_PG && invvpid_type != 0U)
+        invvpid(vpid(v));
+    return VMX_CR_DONE;
+}
+
 void vcpu_arch_run(struct vcpu *v)
 {
     struct vmx_vcpu *x = vx(v);
@@ -856,10 +878,12 @@ void vcpu_arch_run(struct vcpu *v)
     case VMX_EXIT_MOV_CR: {
         int rc = vmx_cr8(qual, v->regs.gpr, &x->r, x86_vlapic(v));
 
-        ex[rc == VMX_CR8_NOT ? VCPU_EXIT_OTHER : VCPU_EXIT_SYS]++;
-        if (rc == VMX_CR8_DONE)
+        if (rc == VMX_CR8_NOT)
+            rc = mov_cr(v, x, qual);
+        ex[rc == VMX_CR_NOT ? VCPU_EXIT_OTHER : VCPU_EXIT_SYS]++;
+        if (rc == VMX_CR_DONE)
             x86_guest_skip(v, 0);
-        else if (rc == VMX_CR8_GP)
+        else if (rc == VMX_CR_GP)
             inject(x, 13, true);                        /* #GP(0) */
         else
             park(v, reason, qual);
@@ -871,6 +895,10 @@ void vcpu_arch_run(struct vcpu *v)
         if (VMX_INTR_TYPE(info) == VMX_INTR_NMI) {
             /* The host's: x86_exception reports it and halts (as on SVM). */
             __asm__ volatile("int $2");
+        } else if ((info & 0xFFU) == 6U) {
+            ex[VCPU_EXIT_OTHER]++;
+            x->exit_len = 3;                            /* a fault has none; VMMCALL's */
+            x86_exit_ud(v);
         } else if ((info & 0xFFU) == 1U || (info & 0xFFU) == 17U) {
             ex[VCPU_EXIT_OTHER]++;
             inject(x, info & 0xFFU, (info & 0xFFU) == 17U);   /* #AC: error code 0 */
