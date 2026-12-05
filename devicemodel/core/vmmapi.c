@@ -206,6 +206,13 @@ int vm_deassign_device(struct vmctx *ctx, uint64_t dev)
     return hsm_ioctl(ctx, HV_HSM_IOCTL_DEASSIGN_DEVICE, &d);
 }
 
+int vm_set_ptdev_intr(struct vmctx *ctx, uint32_t phys, uint32_t virq, uint32_t flags)
+{
+    struct hv_hsm_ptdev_intr p = { .vmid = ctx->vmid, .phys = phys, .virq = virq, .flags = flags };
+
+    return hsm_ioctl(ctx, HV_HSM_IOCTL_SET_PTDEV_INTR, &p);
+}
+
 int vm_set_gsi_irq(struct vmctx *ctx, uint32_t gsi, uint32_t op)
 {
     struct hv_hsm_irqline l = { .vmid = ctx->vmid, .virq = gsi, .op = op };

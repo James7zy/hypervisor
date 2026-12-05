@@ -444,6 +444,12 @@ int iommu_arch_map(struct vm *m, u64 gpa, u64 pa, u64 len)
     return -1;
 }
 
+int iommu_arch_unmap(struct vm *m, u64 gpa, u64 len)
+{
+    (void)m; (void)gpa; (void)len;
+    return -1;
+}
+
 void iommu_arch_unmap_all(struct vm *m)
 {
     (void)m;

@@ -44,6 +44,9 @@ static void same_as_hypervisor(void)
                  BOARD_HSM_UPCALL_IRQ >= X86_BOOT_PCI_GSI + X86_BOOT_PCI_GSIS));
     /* DM-006/AMD: the DM's pci_intx_gsi rotates the same lines. */
     TEST_ASSERT(GUEST_PCI_GSI == X86_BOOT_PCI_GSI && GUEST_PCI_GSIS == X86_BOOT_PCI_GSIS);
+    /* pt INTx: the DM's copy of q35's wiring is the board's. */
+    for (u32 s = 0; s < HOST_PCI_INTX_SLOTS; s++)
+        TEST_ASSERT(HOST_PCI_INTX_GSI + s % 4U == BOARD_PCI_INTX_GSI(s, 0U));
     for (u32 s = 0; s < X86_BOOT_PCI_SLOTS; s++)    /* pci_conf1.c's formula, every pin */
         for (u32 p = 0; p < 4U; p++)
             TEST_ASSERT((s == GUEST_WDT_SLOT ? GUEST_WDT_GSI : GUEST_PCI_GSI + (s + p) % GUEST_PCI_GSIS) ==

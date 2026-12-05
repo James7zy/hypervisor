@@ -11,6 +11,19 @@
 #include "guest_layout.h"
 #include "x86_boot.h"
 
+/* pt INTx: INTA of a bus-0 slot, host GSI by q35's wiring, guest GSI by
+ * PCI0's _PRT (x86_boot.c). */
+int guest_pt_intx(uint64_t bdf, uint32_t *host, uint32_t *virq)
+{
+    uint32_t slot = (uint32_t)(bdf >> 3) & 0x1FU;
+
+    if ((bdf >> 8) != 0U || slot >= HOST_PCI_INTX_SLOTS)
+        return -EINVAL;
+    *host = HOST_PCI_INTX_GSI + slot % 4U;
+    *virq = GUEST_PCI_GSI + slot % GUEST_PCI_GSIS;
+    return 0;
+}
+
 int launch_test(struct vmctx *ctx)
 {
     printf("dm: vm%u launch test: an arm64 guest (ADR-0038)\n", ctx->vmid);

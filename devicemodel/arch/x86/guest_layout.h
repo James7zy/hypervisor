@@ -36,6 +36,12 @@
  * end the BAR range below the page when a VM can have that many devices. */
 #define GUEST_WDT_SLOT       30U
 #define GUEST_WDT_GSI        20U
+/* pt INTx: the host's own wiring, which the DM cannot read (the Service VM
+ * runs pci=off, its DSDT is the hypervisor's): q35 routes INTA of slot s
+ * below 25 to PIRQ E-H, the I/O APIC's GSI 20 + s % 4 (QEMU lpc_ich9.c).
+ * The board's BOARD_PCI_INTX_GSI, which x86_guest_layout_test compares. */
+#define HOST_PCI_INTX_GSI    20U
+#define HOST_PCI_INTX_SLOTS  25U
 
 /* ponytail: two vCPUs, vm_configs[2].vcpu_pcpu; a runtime value once the
  * VM query or the DM's VM config carries it. */

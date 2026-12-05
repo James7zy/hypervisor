@@ -32,8 +32,28 @@ int printk(const char *fmt, ...)
 /* The fake backend: a call log ("M1 A1:0x28 D:0x28 U1 ...") and knobs. */
 static char log_[512];
 static bool present = true;
-static int fail_map, fail_attach;
+static int fail_map, fail_attach, fail_unmap;
 static u64 map_gpa, map_pa, map_len;
+/* Every map call since the last log_is, for the runs a mirror makes. */
+struct run { u64 gpa, pa, len; };
+static struct run maps[8];
+static u32 nmaps;
+
+/* VM2's fake second stage: one entry per page of the window of setup()
+ * plus one page past it (pa 0: not mapped). */
+#define PG 0x1000U
+#define S2_PAGES (0x800000U / PG + 1U)
+static u64 s2[S2_PAGES];
+
+int vm_arch_gpa2hpa(struct vm *m, u64 gpa, u64 *pa)
+{
+    u64 i = (gpa - m->config->mem_base) / PG;
+
+    if (m->id != 2U || gpa < m->config->mem_base || i >= S2_PAGES || s2[i] == 0U)
+        return -1;
+    *pa = s2[i] + gpa % PG;
+    return 0;
+}
 
 static void note(const char *fmt, ...)
 {
@@ -51,7 +71,15 @@ int iommu_arch_map(struct vm *m, u64 gpa, u64 pa, u64 len)
 {
     note("M%u ", (unsigned)m->id);
     map_gpa = gpa; map_pa = pa; map_len = len;
+    if (nmaps < 8U)
+        maps[nmaps++] = (struct run){ gpa, pa, len };
     return fail_map;
+}
+
+int iommu_arch_unmap(struct vm *m, u64 gpa, u64 len)
+{
+    note("X%u:0x%lx+0x%lx ", (unsigned)m->id, (unsigned long)gpa, (unsigned long)len);
+    return fail_unmap;
 }
 
 void iommu_arch_unmap_all(struct vm *m) { note("U%u ", (unsigned)m->id); }
@@ -71,6 +99,7 @@ static bool log_is(const char *want)
     if (!ok)
         printf("  log \"%s\", want \"%s\"\n", log_, want);
     log_[0] = '\0';
+    nmaps = 0;
     return ok;
 }
 
@@ -169,33 +198,150 @@ static void test_vm_release(void)
     TEST_ASSERT(log_is("D:0x30 U2 "));
 }
 
-/* HV-037: a post-launched VM's RAM is not ram_pa (ADR-0038): it owns the
- * device -- one owner, released like any -- but nothing is mapped or
- * attached, so the device stays blocked; a static VM's devices beside it
- * are as before. */
+static bool map_is(u32 i, u64 gpa, u64 pa, u64 len)
+{
+    bool ok = i < nmaps && maps[i].gpa == gpa && maps[i].pa == pa && maps[i].len == len;
+
+    if (!ok)
+        printf("  map %u: 0x%lx -> 0x%lx +0x%lx\n", (unsigned)i, (unsigned long)maps[i].gpa,
+               (unsigned long)maps[i].pa, (unsigned long)maps[i].len);
+    return ok;
+}
+
+/* VM2 post-launched: its RAM is whatever its second stage maps in its
+ * window (ADR-0038), not ram_pa. */
+static void post_launched(bool on)
+{
+    cfg[2].load_order = on ? VM_LOAD_POST_LAUNCHED : VM_LOAD_STATIC;
+    memset(s2, 0, sizeof(s2));
+}
+
+/* HV-037: one owner per device, released like any; a post-launched VM's
+ * devices are attached too (pt DMA), to an empty domain while it has no
+ * RAM; a static VM's beside it as before. */
 static void test_post_launched(void)
 {
-    cfg[2].load_order = VM_LOAD_POST_LAUNCHED;
-    cfg[2].mem_size = 0;                                /* RAM is not needed */
+    post_launched(true);
     TEST_ASSERT(iommu_assign(&vm[2], 0x30) == 0);
-    TEST_ASSERT(log_is(""));
+    TEST_ASSERT(log_is("A2:0x30 "));                        /* nothing to map yet */
     TEST_ASSERT(iommu_assign(&vm[2], 0x30) == -1);
     TEST_ASSERT(iommu_assign(&vm[1], 0x30) == -1);
     TEST_ASSERT(iommu_assign(&vm[1], 0x28) == 0);
     TEST_ASSERT(log_is("M1 A1:0x28 "));
     TEST_ASSERT(iommu_assign(&vm[2], 0x38) == 0);
-    TEST_ASSERT(log_is(""));
-    /* Released: never detached (never attached), the empty domain emptied
-     * once with the last one. */
+    TEST_ASSERT(log_is("A2:0x38 "));                        /* the domain is there */
     TEST_ASSERT(iommu_release(&vm[2], 0x30) == 0);
-    TEST_ASSERT(log_is(""));
+    TEST_ASSERT(log_is("D:0x30 "));
     iommu_vm_release(&vm[2]);
-    TEST_ASSERT(log_is("U2 "));
-    TEST_ASSERT(iommu_assign(&vm[1], 0x30) == 0);       /* free again */
+    TEST_ASSERT(log_is("D:0x38 U2 "));
+    TEST_ASSERT(iommu_assign(&vm[1], 0x30) == 0);           /* free again */
     iommu_vm_release(&vm[1]);
     TEST_ASSERT(log_is("A1:0x30 D:0x30 D:0x28 U1 "));      /* table order */
-    cfg[2].load_order = VM_LOAD_STATIC;
-    cfg[2].mem_size = 0x800000U;
+    post_launched(false);
+}
+
+/* The first device of a VM that already has RAM: the domain gets what the
+ * second stage maps in the window, one map per run contiguous in both
+ * spaces; holes and the page past the window are left out. */
+static void test_mirror_on_attach(void)
+{
+    u64 b = cfg[2].mem_base;
+
+    post_launched(true);
+    s2[0] = 0x90000000U; s2[1] = 0x90001000U;               /* one run */
+    s2[3] = 0x95000000U; s2[4] = 0x94000000U;               /* contiguous in GPA only */
+    s2[S2_PAGES - 2U] = 0x96000000U;                        /* the window's last page */
+    s2[S2_PAGES - 1U] = 0x97000000U;                        /* past it */
+    TEST_ASSERT(iommu_assign(&vm[2], 0x30) == 0);
+    TEST_ASSERT(nmaps == 4U && map_is(0, b, 0x90000000U, 0x2000U) &&
+                map_is(1, b + 0x3000U, 0x95000000U, PG) && map_is(2, b + 0x4000U, 0x94000000U, PG) &&
+                map_is(3, b + 0x7FF000U, 0x96000000U, PG));
+    TEST_ASSERT(log_is("M2 M2 M2 M2 A2:0x30 "));
+    iommu_vm_release(&vm[2]);
+    TEST_ASSERT(log_is("D:0x30 U2 "));
+    /* A run the arch cannot map: the half-built domain emptied, not owned. */
+    fail_map = -1;
+    TEST_ASSERT(iommu_assign(&vm[2], 0x30) == -1);
+    TEST_ASSERT(log_is("M2 U2 "));
+    fail_map = 0;
+    TEST_ASSERT(iommu_release(&vm[2], 0x30) == -1);
+    post_launched(false);
+}
+
+/* HC_VM_MEM_REGION after the device: the domain follows the second stage
+ * inside the RAM window, for a post-launched VM with a device attached
+ * only; one it cannot follow blocks the VM's devices. */
+static void test_mem_region(void)
+{
+    u64 b = cfg[2].mem_base;
+
+    post_launched(true);
+    /* No device: nothing to follow. */
+    s2[16] = 0x91000000U;
+    iommu_vm_map(&vm[2], b + 0x10000U, PG);
+    iommu_vm_unmap(&vm[2], b + 0x10000U, PG);
+    TEST_ASSERT(log_is(""));
+    TEST_ASSERT(iommu_assign(&vm[2], 0x30) == 0);
+    TEST_ASSERT(log_is("M2 A2:0x30 "));
+    /* Mapped: the new pages, as runs. */
+    s2[17] = 0x91001000U; s2[18] = 0x93000000U;
+    iommu_vm_map(&vm[2], b + 0x11000U, 0x2000U);
+    TEST_ASSERT(nmaps == 2U && map_is(0, b + 0x11000U, 0x91001000U, PG) &&
+                map_is(1, b + 0x12000U, 0x93000000U, PG));
+    TEST_ASSERT(log_is("M2 M2 "));
+    /* Clipped to the window: the page past it is not RAM. */
+    iommu_vm_map(&vm[2], b + 0x7FF000U, 0x2000U);
+    TEST_ASSERT(log_is(""));                                /* last page unmapped in s2 */
+    s2[S2_PAGES - 2U] = 0x96000000U;
+    s2[S2_PAGES - 1U] = 0x97000000U;
+    iommu_vm_map(&vm[2], b + 0x7FF000U, 0x2000U);
+    TEST_ASSERT(nmaps == 1U && map_is(0, b + 0x7FF000U, 0x96000000U, PG));
+    TEST_ASSERT(log_is("M2 "));
+    iommu_vm_map(&vm[2], b - PG, PG);                       /* below the window */
+    iommu_vm_unmap(&vm[2], b + 0x800000U, 0x10000U);        /* past it */
+    TEST_ASSERT(log_is(""));
+    /* Unmapped: before the hypercall returns, clipped too. */
+    iommu_vm_unmap(&vm[2], b + 0x10000U, 0x3000U);
+    TEST_ASSERT(log_is("X2:0x3010000+0x3000 "));
+    iommu_vm_unmap(&vm[2], b + 0x7FF000U, 0x2000U);
+    TEST_ASSERT(log_is("X2:0x37ff000+0x1000 "));
+    /* A static VM's domain is its configured RAM: MEM_REGION leaves it. */
+    TEST_ASSERT(iommu_assign(&vm[1], 0x28) == 0);
+    log_[0] = '\0';
+    iommu_vm_map(&vm[1], cfg[1].mem_base, PG);
+    iommu_vm_unmap(&vm[1], cfg[1].mem_base, PG);
+    TEST_ASSERT(log_is(""));
+    iommu_vm_release(&vm[1]);
+    log_[0] = '\0';
+    /* An unmap the arch cannot do: the devices detached, then the domain
+     * emptied -- still VM2's, no longer followed, released without a
+     * second detach. */
+    TEST_ASSERT(iommu_assign(&vm[2], 0x38) == 0);
+    TEST_ASSERT(log_is("A2:0x38 "));
+    fail_unmap = -1;
+    iommu_vm_unmap(&vm[2], b + 0x11000U, PG);
+    fail_unmap = 0;
+    TEST_ASSERT(log_is("X2:0x3011000+0x1000 D:0x30 D:0x38 U2 "));
+    TEST_ASSERT(strstr(out, "VM2: domain cannot follow its RAM, its devices are blocked") != NULL);
+    iommu_vm_map(&vm[2], b + 0x11000U, PG);
+    iommu_vm_unmap(&vm[2], b + 0x11000U, PG);
+    TEST_ASSERT(log_is(""));
+    TEST_ASSERT(iommu_assign(&vm[1], 0x30) == -1);          /* still VM2's */
+    /* A new device: a fresh domain from the second stage. */
+    s2[17] = 0; s2[18] = 0;
+    TEST_ASSERT(iommu_assign(&vm[2], 0x40) == 0);
+    TEST_ASSERT(nmaps == 2U && map_is(0, b + 0x10000U, 0x91000000U, PG) &&
+                map_is(1, b + 0x7FF000U, 0x96000000U, PG));
+    TEST_ASSERT(log_is("M2 M2 A2:0x40 "));
+    /* A map the arch cannot do: blocked the same way. */
+    s2[20] = 0x92000000U;
+    fail_map = -1;
+    iommu_vm_map(&vm[2], b + 0x14000U, PG);
+    fail_map = 0;
+    TEST_ASSERT(log_is("M2 D:0x40 U2 "));
+    iommu_vm_release(&vm[2]);
+    TEST_ASSERT(log_is(""));                    /* block_all detached and emptied it all */
+    post_launched(false);
 }
 
 static void test_fault(void)
@@ -243,6 +389,8 @@ int main(void)
     test_assign_release();
     test_vm_release();
     test_post_launched();
+    test_mirror_on_attach();
+    test_mem_region();
     test_fault();
     test_full();
 

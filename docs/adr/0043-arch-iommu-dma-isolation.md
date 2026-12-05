@@ -125,3 +125,18 @@ sequenceDiagram
   只是碰巧；ADR-0044 的 /AMD 在 qword 2 放 IRT 指针后就不成立了（[调试记录](../debug/2026-12-05-amdvi-detach-iv.md)）。
 - 更正上文“QEMU 只有在 `intremap=on` 时才会检查 IV”：`pt=off` 时 QEMU 对设备的每个 MSI 都读 DTE，`IV` = 1 即丢弃。
   pt 场景据此验证“被释放的设备发不出 MSI”。
+
+## 2026-12-05 修订：DM 拉起的 VM 的域跟着 Stage-2 走
+
+[spec](../superpowers/specs/2026-12-05-hv037c-pt-dma-intx-design.md)。取代 HV-037 的 D4 `shortcut:`（post-launched VM 的设备只记归属、DMA 挡住）。
+
+- **填域**：post-launched VM 的第一个设备 attach 前，`iommu_assign` 按 Stage-2（`vm_arch_gpa2hpa`）把 RAM 窗口里已有的页逐段映射进域；
+  静态 VM 不变（配置的一段 RAM）。窗口里还没有 RAM 时 attach 一个空域（后端在 attach 时建表）。
+- **跟进**：`HC_VM_MEM_REGION` 的 MAP / UNMAP 成功后、hypercall 返回前，`iommu_vm_map` / `iommu_vm_unmap` 改域（有设备接着时）。
+  UNMAP 在返回 Service VM 之前已从域里撤掉并失效，加上 destroy 在返回前 `iommu_vm_release`、HSM 返回后才放 pin（ADR-0038），
+  页回到 Service VM 或别的 VM 时任何设备都 DMA 不到它。PROTECT 不镜像（`shortcut:`，`hypercall.c`）。
+- **新钩子** `iommu_arch_unmap(m, gpa, len)`：整页、不拆块，失败 -1。`iommu_arch_map` 在设备已接上时由后端失效缓存。
+- **降级**：域的 map / unmap 失败时 VM 的设备全部 detach（挡住）、域清空、归属保留、打一行日志；MEM_REGION 本身照常成功
+  （Stage-2 已变，挡住设备是安全的一边）。
+- **锁序**：`vm_lc_lock` → `iommu_lock` → arch 的 Stage-2 锁（叶子）。
+- 与 ACRN 的差异：ACRN VT-d 把 EPT 直接当二级页表，不需要镜像；本工程三家各自建表（见上文），所以镜像。

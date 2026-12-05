@@ -418,6 +418,8 @@ static void test_post_launched(void)
     /* HV-037/ARM: a real-time VM's passed-through function is the board's,
      * GPA = HPA: the tree's ECAM is where the hypervisor traps it and its
      * window covers where the hypervisor placed the BARs. */
+    /* pt INTx: the guest's swizzle is the host's, SPI for SPI. */
+    TEST_ASSERT(32U + GUEST_PCI_SPI == BOARD_PCIE_INTX_SPI && GUEST_PCI_SPIS == 4U);
     TEST_ASSERT(GUEST_PCI_ECAM == BOARD_PCIE_ECAM && GUEST_PCI_ECAM_SIZE <= BOARD_PCIE_ECAM_SIZE &&
                 GUEST_PCI_MMIO == BOARD_PCIE_MMIO &&
                 GUEST_PCI_MMIO_END >= BOARD_PCIE_MMIO + BOARD_PCIE_MMIO_SIZE);

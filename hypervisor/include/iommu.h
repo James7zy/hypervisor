@@ -16,11 +16,12 @@ struct vm;
 #define IOMMU_DEV_MAX 8U
 
 /* Give `dev` to `m`: the first device of `m` fills its domain with `m`'s
- * configured RAM, then `dev` is attached. A post-launched `m` only owns
- * `dev`, which stays blocked (no DMA; iommu.c's shortcut). -1 with nothing
- * changed if there is no IOMMU (no bounce buffers: a DMA-capable device is
- * not passed through without one), `dev` is taken, `m` is neither a static
- * VM with RAM nor post-launched, the table is full, or the arch fails.
+ * RAM -- a static VM's configured window, a post-launched VM's pages as
+ * its second stage maps them inside its RAM window (none yet: an empty
+ * domain) -- then `dev` is attached. -1 with nothing changed if there is
+ * no IOMMU (no bounce buffers: a DMA-capable device is not passed through
+ * without one), `dev` is taken, `m` is neither a static VM with RAM nor
+ * post-launched, the table is full, or the arch fails.
  * The caller holds vm_lc_lock(m) and `m` is not EMPTY, or is inside its
  * vm_arch_create (lock order: lifecycle, then this table). */
 int  iommu_assign(struct vm *m, u32 dev);
@@ -30,6 +31,15 @@ int  iommu_release(struct vm *m, u32 dev);
 /* Every device of `m` back to blocked, its domain emptied: vm_destroy,
  * before the VM's RAM can be given to anyone else. */
 void iommu_vm_release(struct vm *m);
+/* HC_VM_MEM_REGION just mapped (iommu_vm_map) or unmapped (iommu_vm_unmap)
+ * [gpa, gpa + len) of `m`'s second stage, under vm_lc_lock(m). A
+ * post-launched `m` with a device attached has its domain follow, inside
+ * its RAM window: on return from unmap no device reaches those pages, so
+ * the Service VM may take them back. If the domain cannot follow (no table
+ * page, a block to split), every device of `m` is blocked instead -- still
+ * `m`'s -- and a line says so. */
+void iommu_vm_map(struct vm *m, u64 gpa, u64 len);
+void iommu_vm_unmap(struct vm *m, u64 gpa, u64 len);
 /* The arch saw a DMA its tables refused. Not from inside an iommu_arch_*
  * hook (they run under the table lock). */
 void iommu_fault(u32 dev, u64 addr, bool write);
@@ -38,18 +48,24 @@ void iommu_fault(u32 dev, u64 addr, bool write);
  * Arch hooks (ADR-0015 Bridge, no weak defaults; arch-hook-contract.md).
  * All but iommu_arch_present run under the table lock, never in an
  * interrupt handler. A domain is per VM: it starts empty and the arch
- * creates its tables on the first map.
+ * creates its tables on the first map or attach.
  */
 /* An IOMMU is enabled and every requester not attached is blocked (an
  * enabled IOMMU's untranslated default -- AMD-Vi DTE V = 0, SMMUv3 bypass,
  * VT-d translation off -- would let it reach all memory). */
 bool iommu_arch_present(void);
-/* Map [gpa, gpa + len) -> pa read/write in `m`'s domain (page aligned). */
+/* Map [gpa, gpa + len) -> pa read/write in `m`'s domain (page aligned,
+ * none of it mapped). A device may be attached: what the IOMMU cached of
+ * the range is invalidated. On failure part of it may be mapped. */
 int  iommu_arch_map(struct vm *m, u64 gpa, u64 pa, u64 len);
+/* Unmap [gpa, gpa + len) of `m`'s domain (page aligned, all of it mapped);
+ * no device reaches it on return. -1 if the arch could not (a block to
+ * split, no table page): then part of it may still be mapped. */
+int  iommu_arch_unmap(struct vm *m, u64 gpa, u64 len);
 /* Empty `m`'s domain and free its tables (no device is attached). */
 void iommu_arch_unmap_all(struct vm *m);
-/* Point `dev` at `m`'s domain; it took effect on return. On failure `dev`
- * is still blocked. */
+/* Point `dev` at `m`'s domain (an empty one if `m` has none yet); it took
+ * effect on return. On failure `dev` is still blocked. */
 int  iommu_arch_attach(struct vm *m, u32 dev);
 /* `dev` blocked again; it took effect on return. */
 void iommu_arch_detach(u32 dev);

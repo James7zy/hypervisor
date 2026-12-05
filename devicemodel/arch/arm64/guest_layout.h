@@ -55,6 +55,10 @@ _Static_assert(GUEST_RTC_BASE >= GUEST_UART_BASE + 0x1000ULL &&
 #define GUEST_PCI_ECAM_SIZE  0x00100000ULL
 #define GUEST_PCI_SPI        3U
 #define GUEST_PCI_SPIS       4U
+/* pt INTx: the host's wiring is the same swizzle from the same SPI (QEMU
+ * virt's interrupt-map; the board's BOARD_PCIE_INTX_SPI, which
+ * stage2_build_test compares), so a passed-through function's INTx is the
+ * same SPI in the guest as on the host. */
 _Static_assert(GUEST_PCI_MMIO >= GUEST_VIRTIO_BASE + GUEST_VIRTIO_SLOTS * GUEST_VIRTIO_STRIDE &&
                GUEST_PCI_MMIO_END <= GUEST_PCI_ECAM &&
                GUEST_PCI_ECAM + GUEST_PCI_ECAM_SIZE <= GUEST_RAM_BASE,
@@ -91,7 +95,7 @@ struct guest_dt {
      * bus node all the same, the hypervisor's -- its ECAM trap answers
      * only for that function, its BARs sit GPA = HPA in the MMIO window,
      * where the hypervisor placed them (so the guest only claims them:
-     * linux,pci-probe-only); no INTx, no MSI. */
+     * linux,pci-probe-only); INTx by the same interrupt-map, no MSI. */
     int pt_pci;
     /* DM-014/ARM: the Service VM's own tree (/sys/firmware/fdt); psci,
      * cpus, timer and the GIC come from it, nothing else does. */

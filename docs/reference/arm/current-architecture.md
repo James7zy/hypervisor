@@ -6,13 +6,21 @@
 >
 > 下面按时间倒序的“修订”块记录各票的增量；§1–§9 的正文已在 XL-013（2026-12-03）对齐到当前代码。
 >
+> **直通 DMA 与 INTx 修订（2026-12-05）**：DM 拉起的 VM 的 PCI 功能可以 DMA 了。`iommu_assign` 对 post-launched VM 在 attach 前
+> 按 Stage-2（`vm_arch_gpa2hpa`）把 RAM 窗口里已有的页逐段映射进 SMMU 域；`hypercall.c` 在 `HC_VM_MEM_REGION` 的 MAP / UNMAP 成功后、
+> 返回前调 `iommu_vm_map` / `iommu_vm_unmap` 跟进（新钩子 `iommu_arch_unmap`，SMMU 改表后 `CMD_TLBI_S12_VMALL`）；跟不上时 VM 的设备
+> 全部被挡住并打一行日志。`linux_smmu` 的两个表池改为 CPU 192 / SMMU 80 页（VM2 128 MB 的 4 KB 页），镜像仍在 2 MB 内。DM 对
+> `--pt BDF` 在 assign 之后用 `SET_PTDEV_INTR` 绑 INTA（`guest_pt_intx`：QEMU virt 的 swizzle，host INTID = guest INTID，
+> `BOARD_PCIE_INTX_SPI`），实时 VM2 的 `pcie` 节点因此也有 `interrupt-map`（仍无 `msi-map`）。见
+> [DMA 与 INTx spec](../../superpowers/specs/2026-12-05-hv037c-pt-dma-intx-design.md)。
+>
 > **HV-037/ARM 修订二（2026-12-05，Linux gate 与 `--rtvm --pt`）**：`make test-linux` 改用新 profile `linux_smmu`（`linux` +
-> `CONFIG_ARM_SMMUV3`，SMMU 表池减半以留在 EL2 的 2 MB 内），QEMU 加 `iommu=smmuv3,highmem-ecam=off` 与 `edu,addr=2`。Service VM 没有
+> `CONFIG_ARM_SMMUV3`，SMMU 表池减半以留在 EL2 的 2 MB 内；后改为两池拆分，见上一条），QEMU 加 `iommu=smmuv3,highmem-ecam=off` 与 `edu,addr=2`。Service VM 没有
 > PCI：设备树没有 `pcie` 节点，Stage-2 里没有 ECAM 和 BAR 窗口。arm64 的 `vm_arch_dev_assign` 把 ≤ `0xFFFF` 的 id 当 PCI BDF 交给
 > `pt_pci_dev_assign`：与静态 `pt_bdf` 同一套 `pt_check` 和 `take`（`iommu_assign` → BAR GPA = HPA → `vdevs` 槽），再给该 VM 的 MMIO 总线
 > 注册 ECAM 窗口；最后一个功能 deassign 或 VM destroy 时用新的 `mmio_bus_unregister` 撤掉（否则下一个非实时 VM2 的 DM PCI 总线被盖住）。
-> `vm_arch_dev_quiesce` 对 PCI 功能关命令寄存器。DM 对 `--rtvm --pt BDF` 在 VM2 的树里给一个没有 INTx / MSI 的 `pcie@3f000000`，并在
-> `/chosen` 放 `linux,pci-probe-only`（BAR 是 hypervisor 放好且不能动的）。DM 拉起的 VM 的功能只记归属，DMA 被 SMMU 挡住。见
+> `vm_arch_dev_quiesce` 对 PCI 功能关命令寄存器。DM 对 `--rtvm --pt BDF` 在 VM2 的树里给一个没有 INTx（后来有了，见上一条）/ MSI 的 `pcie@3f000000`，并在
+> `/chosen` 放 `linux,pci-probe-only`（BAR 是 hypervisor 放好且不能动的）。DM 拉起的 VM 的功能只记归属，DMA 被 SMMU 挡住（后来跟着 Stage-2 进域，见上一条）。见
 > [spec](../../superpowers/specs/2026-12-05-hv037-arm-pci-linux-design.md)。
 >
 > **HV-037/ARM 修订（2026-12-05）**：arm64 有了 hypervisor 侧的 PCI，做法与 x86 相同。架构中立的部分（枚举 `pci_scan`、

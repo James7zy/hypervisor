@@ -58,6 +58,10 @@
 #define BOARD_PCIE_ECAM_SIZE   0x01000000UL
 #define BOARD_PCIE_MMIO        0x10000000UL
 #define BOARD_PCIE_MMIO_SIZE   0x2eff0000UL
+/* Its INTx: pin p (0 = INTA) of slot s is INTID BOARD_PCIE_INTX_SPI +
+ * (s + p) % 4, level (virt.c create_pcie_irq_map); the DM's guest_pt_intx
+ * binds the same (stage2_build_test). */
+#define BOARD_PCIE_INTX_SPI    35U
 #ifdef CONFIG_SVM_SMMU
 /* HV-028/ARM, HV-037/ARM test profile: VM1 is given the edu device at
  * 00:02.0 -- its configuration space through the trapped ECAM, its BAR

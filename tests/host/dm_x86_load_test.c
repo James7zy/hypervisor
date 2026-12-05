@@ -143,6 +143,17 @@ int main(void)
     TEST_ASSERT(strcmp(cl, X86_BOOT_PCI_CMDLINE " tsc_early_khz=2504341 hv.vm=2") == 0);
     ctx.pt_dev = 0;
     ctx.rtvm = 0;
+    /* pt INTx: 0:6.0's INTA is host GSI 22 (q35), its guest's 18 (_PRT);
+     * 0:4.0's the static profile's 20 / 16; none past slot 24 or bus 0. */
+    {
+        uint32_t h = 0, v = 0;
+
+        TEST_ASSERT(guest_pt_intx(0x30, &h, &v) == 0 && h == 22U && v == 18U);
+        TEST_ASSERT(guest_pt_intx(0x20, &h, &v) == 0 && h == 20U && v == 16U);
+        TEST_ASSERT(guest_pt_intx(0x37, &h, &v) == 0 && h == 22U && v == 18U);   /* function 7 */
+        TEST_ASSERT(guest_pt_intx(25U << 3, &h, &v) == -EINVAL);
+        TEST_ASSERT(guest_pt_intx(0x130, &h, &v) == -EINVAL);
+    }
 
     /* Failures: missing, too big for its slot, not a bzImage, a working
      * area reaching the initrd, a ramdisk past RAM, a line too long. */

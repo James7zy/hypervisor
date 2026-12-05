@@ -130,10 +130,13 @@ else ifeq ($(HV_GUEST),linux)
 CFLAGS += -DCONFIG_NR_VMS=3
 else ifeq ($(HV_GUEST),linux_smmu)
 # HV-037/ARM: linux plus the SMMUv3 and the PCIe scan (make test-linux:
-# QEMU -M virt,iommu=smmuv3,highmem-ecam=off, LINUX_QEMU_ARGS). Half the
-# SMMU table pool keeps the image inside EL2's 2 MB (linker.lds); one
-# domain of 2 MB blocks takes a few pages.
-CFLAGS += -DCONFIG_NR_VMS=3 -DCONFIG_ARM_SMMUV3=1 -DCONFIG_IOMMU_POOL_PAGES=16
+# QEMU -M virt,iommu=smmuv3,highmem-ecam=off, LINUX_QEMU_ARGS). The image
+# must stay inside EL2's 2 MB (linker.lds), so the two table pools split
+# what fits: the SMMU's mirrors VM2's 128 MB of scattered 4 KB pages (64
+# leaf tables and the levels above), the CPU's keeps 192 for the three
+# VMs' Stage-2 (the same VM2 pages, the rest 2 MB blocks).
+CFLAGS += -DCONFIG_NR_VMS=3 -DCONFIG_ARM_SMMUV3=1 -DCONFIG_IOMMU_POOL_PAGES=80 \
+          -DCONFIG_PGTABLE_POOL_PAGES=192
 else
 $(error HV_GUEST must be 'linux', 'linux_smmu', 'svm', 'svm_dual', 'svm_ctxsw', 'svm_xvm', 'svm_xvm2', 'svm_s2perm', 'svm_serror', 'svm_wx', 'svm_ptdev', 'svm_smmu', 'svm_x86', 'svm_x86_pt' or 'svm_x86_wx')
 endif
@@ -1933,8 +1936,9 @@ LINUX_INITRD    ?= /tmp/initramfs.cpio.gz
 LINUX_GATE_SHA  := tests/linux-gate.sha256
 LINUX_BUILD_DIR ?= build/test-linux
 # HV-037/ARM: the SMMUv3 and the low ECAM the linux_smmu build needs, and
-# the edu function at 00:02.0 the DM passes to its real-time VM2.
-LINUX_QEMU_ARGS := -machine iommu=smmuv3,highmem-ecam=off -device edu,addr=2
+# the edu function at 00:02.0 the DM passes to its real-time VM2 (its DMA
+# reaches VM2's RAM at 1 GB: not cut to edu's default 28 bits).
+LINUX_QEMU_ARGS := -machine iommu=smmuv3,highmem-ecam=off -device edu,addr=2,dma_mask=0xffffffff
 LINUX_GATE_ENV  := HYPERVISOR_ELF=$(LINUX_BUILD_DIR)/hypervisor.elf \
                    GUEST_DTB=$(LINUX_BUILD_DIR)/guest/guest.dtb \
                    GUEST_DTB1=$(LINUX_BUILD_DIR)/guest/guest-vm1.dtb \
