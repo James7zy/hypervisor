@@ -30,6 +30,14 @@ struct pci_pdev {
     u16 cls;        /* base class << 8 | subclass */
     u8  pin;        /* interrupt pin, 0 = none */
     struct pci_bar bar[6];
+    /* HV-061 (ADR-0044): what the scan found of the MSI and MSI-X
+     * capabilities; offset 0 = none. An MSI-X table or PBA that does not
+     * lie inside an implemented memory BAR is not recorded (msix = 0). */
+    u8  msi, msix;
+    u16 msi_ctl;    /* MSI Message Control: 64-bit (bit 7), per-vector mask (bit 8) */
+    u16 msix_n;     /* MSI-X Table Size, entries */
+    u32 msix_tbl;   /* Table Offset | BIR, as the capability holds it */
+    u32 msix_pba;   /* PBA Offset | BIR */
 };
 
 extern struct pci_pdev pci_pdevs[PCI_PDEV_MAX];
@@ -39,6 +47,13 @@ extern u32 pci_n_pdevs;
  * naturally aligned (the caller checks). */
 u32  pci_cfg_read(u16 bdf, u32 off, u32 size);
 void pci_cfg_write(u16 bdf, u32 off, u32 size, u32 val);
+/* HV-061: a dword of a memory BAR, at host-physical `pa` (an MSI-X table
+ * or PBA). shortcut: through the hypervisor's identity map -- x86's first
+ * 4 GB, arm64 EL2's first GB, where pci_place_bars puts every BAR; above
+ * 4 GB a read is 0 and a write dropped. Map the page when a device with
+ * its MSI-X table in a high BAR is passed through. */
+u32  pci_bar_read32(u64 pa);
+void pci_bar_write32(u64 pa, u32 val);
 /* Walk bus 0 and the buses behind its bridges into pci_pdevs. Boot pCPU,
  * before any VM is created. */
 void pci_scan(void);
@@ -76,17 +91,60 @@ void pci_pt_log(const char *who, const struct pci_pdev *p, u32 vm_id);
  * expansion ROM BAR (0: no ROM). Writes reach the command register's
  * Memory Space, Bus Master and INTx Disable bits, and the capabilities
  * (0x40 and up) except the PCIe Device Control bits that reach beyond
- * the function (an MSI the guest enables is aborted by the IOMMU,
- * ADR-0043). BARs never move (mapped GPA = HPA when the VM is created):
- * turning Memory Space on writes them back, after a reset the guest
- * started. The rest of the header is dropped. `off` is naturally aligned for
- * `size` (1, 2 or 4) within one dword.
+ * the function. BARs never move (mapped GPA = HPA when the function is
+ * given): turning Memory Space on writes them back, after a reset the
+ * guest started. The rest of the header is dropped. `off` is naturally
+ * aligned for `size` (1, 2 or 4) within one dword.
+ *
+ * HV-061 (ADR-0044): the MSI and MSI-X fields are the guest's own (a
+ * shadow), never the device's: MSI Message Control (Enable only; Multiple
+ * Message Capable and Enable read 0), Address and Data; MSI-X Message
+ * Control's Enable and Function Mask (written to the device too; Table
+ * Size reads at most PCI_VMSIX_MAX), and the MSI-X table, whose pages
+ * (and the PBA's) are not mapped but trapped (pci_vdev_assign). The
+ * device holds the hypervisor's message, written when a vector is first
+ * bound (ptdev_msi_set); a vector the arch refuses stays masked (MSI: off).
+ * MSI's Mask and Pending and the PBA read the device.
  */
+/* ponytail: 32 MSI-X vectors per function (Linux's NVMe and virtio
+ * drivers ask for what Table Size reads); allocate per vector, or raise
+ * it, for a bigger device. */
+#define PCI_VMSIX_MAX 32U
+
+struct vm;
+
+struct pci_vmsix {
+    u64 addr;
+    u32 data;
+    u32 ctl;        /* Vector Control: bit 0 Mask */
+};
+
 struct pci_vdev {
     const struct pci_pdev *p;
-    u8 sizing;      /* bit i: BAR i was last written all ones */
+    struct vm *m;   /* the VM it is passed through to */
+    u8  sizing;     /* bit i: BAR i was last written all ones */
+    u16 msi_ctl;    /* guest's MSI Message Control: bit 0 Enable */
+    u16 msi_data;
+    u64 msi_addr;
+    u16 msix_ctl;   /* guest's MSI-X Message Control: bits 15 Enable, 14 Function Mask */
+    struct pci_vmsix msix[PCI_VMSIX_MAX];
 };
 u32  pci_vdev_read(const struct pci_vdev *v, u32 off, u32 size);
 void pci_vdev_write(struct pci_vdev *v, u32 off, u32 size, u32 val);
+/* Give `p` to `m` in slot `v`: its memory BARs into m's second stage,
+ * GPA = HPA, but for the pages of its MSI-X table and PBA, which go on
+ * m's MMIO bus (trapped, pci_vdev.c's msix_mmio); the shadow starts as after reset.
+ * -1, with nothing left mapped or registered, if either refuses. m is not
+ * running. */
+int  pci_vdev_assign(struct pci_vdev *v, struct vm *m, const struct pci_pdev *p);
+/* Undo pci_vdev_assign; the slot is empty after. */
+void pci_vdev_release(struct pci_vdev *v);
+/* The same for a slot the last destroy left (its mappings went with the
+ * tables): only its trapped pages leave m's bus. An empty slot: nothing. */
+void pci_vdev_drop(struct pci_vdev *v);
+/* No decoding, bus mastering, INTx, MSI or MSI-X (Function Mask on), every
+ * MSI binding of the function released (ptdev), the shadow as after
+ * reset: vm_reset, vm_destroy, deassign. */
+void pci_vdev_quiesce(struct pci_vdev *v);
 
 #endif

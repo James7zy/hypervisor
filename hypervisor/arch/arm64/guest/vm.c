@@ -429,6 +429,28 @@ void vm_arch_ptdev_unbind(struct vm *m, u32 phys, u32 virt)
     gic_spi_clear_active(phys);
 }
 
+/* HV-061 (ADR-0044): no physical ITS driver yet, so every MSI message is
+ * refused and its vector stays masked (the device's MSI off), and the
+ * SMMU domains hold no doorbell: no MSI of a passed-through function
+ * reaches a guest. */
+int vm_arch_msi_bind(struct vm *m, u16 bdf, u32 idx, u32 k, u64 addr, u32 data,
+                     u64 *paddr, u32 *pdata)
+{
+    (void)m; (void)bdf; (void)idx; (void)k; (void)addr; (void)data; (void)paddr; (void)pdata;
+    return -1;
+}
+
+void vm_arch_msi_unbind(u16 bdf, u32 idx, u32 k)
+{
+    (void)bdf; (void)idx; (void)k;
+}
+
+bool iommu_arch_msi_window(u64 *iova, u64 *pa)
+{
+    (void)iova; (void)pa;
+    return false;
+}
+
 #ifndef CONFIG_ARM_SMMUV3
 /* HV-028/common: no SMMUv3 on this board (iommu/smmuv3.c when
  * CONFIG_ARM_SMMUV3), so iommu_assign refuses every device and the other

@@ -88,6 +88,7 @@ int iommu_assign(struct vm *m, u32 dev)
     const struct vm_config *cfg = m->config;
     int slot = -1, rc = -1;
     bool fresh, dm;
+    u64 iova, pa;
 
     if (!iommu_arch_present() || cfg == NULL)
         return -1;
@@ -105,8 +106,9 @@ int iommu_assign(struct vm *m, u32 dev)
         goto out;
     fresh = !attached(m);
     /* Map before attach: the device never sees a half-built domain. */
-    if (fresh && (dm ? mirror(m, cfg->mem_base, cfg->mem_base + cfg->mem_size) :
-                       iommu_arch_map(m, cfg->mem_base, cfg->ram_pa, cfg->mem_size)) != 0) {
+    if (fresh && ((dm ? mirror(m, cfg->mem_base, cfg->mem_base + cfg->mem_size) :
+                        iommu_arch_map(m, cfg->mem_base, cfg->ram_pa, cfg->mem_size)) != 0 ||
+                  (iommu_arch_msi_window(&iova, &pa) && iommu_arch_map(m, iova, pa, 0x1000U) != 0))) {
         iommu_arch_unmap_all(m);
         goto out;
     }

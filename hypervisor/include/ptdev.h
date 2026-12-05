@@ -36,4 +36,34 @@ bool ptdev_irq(u32 phys);
 /* virq_eoi of a passthrough level line: release the physical source. */
 void ptdev_eoi(struct vm *m, u32 virt);
 
+/*
+ * HV-061 (ADR-0044): the MSI half. A binding ties vector `idx` (0 for MSI)
+ * of passed-through function `bdf` of `m` to the message its guest wrote,
+ * through slot k, which is also the arch's physical handle (x86 host
+ * vector X86_VEC_MSI + k, VT-d IRTE 24 + k, arm64 LPI 8192 + k: no
+ * allocator of its own). Same lock as the INTx half; ptdev_release_vm and
+ * ptdev_reset_vm drop both. Lock order: lifecycle, ptdev, the arch's leaf
+ * lock (vm_arch_msi_bind).
+ */
+/* ponytail: 64 slots, linear scan, for the whole system -- also x86's host
+ * vectors 0x48-0x87. Index by (VM, BDF) and widen the vector range when a
+ * board passes through more MSI vectors than that. */
+#define PTDEV_MSI_MAX 64U
+
+/* Bind (m, bdf, idx) to the guest message (addr, data): its slot, or a free
+ * one. 1: a new slot -- *paddr / *pdata is the message the device must
+ * send, written before the vector is unmasked; 0: the existing slot now
+ * follows the new message, the device keeps the one it has; -1: refused
+ * (table full, or the arch cannot deliver the message): no binding is
+ * left for (m, bdf, idx), the vector stays masked. */
+int  ptdev_msi_set(struct vm *m, u16 bdf, u32 idx, u64 addr, u32 data, u64 *paddr, u32 *pdata);
+/* The guest disabled the vector (after the device stopped sending it). */
+void ptdev_msi_clear(struct vm *m, u16 bdf, u32 idx);
+/* Every vector of `bdf` (quiesce, deassign). */
+void ptdev_msi_release_dev(struct vm *m, u16 bdf);
+/* Physical slot k arrived (arch dispatch, interrupt context): inject the
+ * guest's message, outside the lock. False if k is not bound (a release
+ * raced it): dropped. */
+bool ptdev_msi_irq(u32 k);
+
 #endif /* HV_PTDEV_H */

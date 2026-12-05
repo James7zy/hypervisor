@@ -1,7 +1,14 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
 /* HV-027: a passed-through function's configuration space as its VM sees
- * it (see <pci.h>). Every arch: x86's 0xCFC window, arm64's ECAM trap. */
+ * it (see <pci.h>). Every arch: x86's 0xCFC window, arm64's ECAM trap.
+ * HV-061: its MSI / MSI-X shadow and the trapped MSI-X table (ADR-0044). */
 #include <pci.h>
+#include <mmio.h>
+#include <ptdev.h>
+#include <spinlock.h>
+#include <vm.h>
+#include <vm_mem.h>
+#include <hypercall.h>
 
 #define CMD_PASS 0x0406U        /* Memory Space, Bus Master, INTx Disable */
 #define CMD_MEM  0x0002U
@@ -15,6 +22,19 @@
 #define BAR_END  0x28U
 #define ROM      0x30U
 #define CAPS     0x40U
+#define MSI_EN   0x0001U
+#define MSI_MME  0x0070U
+#define MSI_RO   0x0180U        /* 64-bit, per-vector masking: the device's */
+#define MSIX_EN  0x8000U
+#define MSIX_FM  0x4000U
+#define VEC_MASK 0x1U
+#define PAGE     0x1000ULL
+
+/* One for every function: a guest's configuration and MSI-X table writes
+ * are serialized, so the shadow, the bindings and the device agree, and
+ * the BAR is never touched once another vCPU has turned decoding off.
+ * Lock order: this, ptdev_lock, the arch's. */
+static struct spinlock vdev_lock = SPINLOCK_INIT;
 
 /* What BAR i reads while being sized: the mask hardware answers. */
 static u32 bar_mask(const struct pci_pdev *p, u32 i, u32 phys)
@@ -69,9 +89,122 @@ static bool sizing(const struct pci_vdev *v, u32 dw)
     return dw >= BAR0 && dw < BAR_END && (v->sizing & (1U << ((dw - BAR0) / 4U))) != 0U;
 }
 
+/* A dword `old` with the `size` bytes at `off` replaced by `val`. */
+static u32 merge(u32 old, u32 off, u32 size, u32 val)
+{
+    u32 sh = 8U * (off & 3U), m = (size == 4U ? ~0U : (1U << (8U * size)) - 1U) << sh;
+
+    return (old & ~m) | ((val << sh) & m);
+}
+
+/* MSI Data's offset in the capability (after Upper Address if 64-bit). */
+static u32 msi_data_off(const struct pci_pdev *p)
+{
+    return (p->msi_ctl & 0x80U) != 0U ? 0x0CU : 0x08U;
+}
+
+/* A dword the MSI shadow answers for: control, address (upper), data.
+ * Mask and Pending (per-vector masking) are the device's. */
+static bool msi_dw(const struct pci_pdev *p, u32 dw)
+{
+    return p->msi != 0U && dw >= p->msi && dw <= p->msi + msi_data_off(p);
+}
+
+static u32 msi_read(const struct pci_vdev *v, u32 dw)
+{
+    const struct pci_pdev *p = v->p;
+    u32 r = dw - p->msi;
+
+    if (r == 0U)            /* Multiple Message Capable / Enable read 0 */
+        return (pci_cfg_read(p->bdf, dw, 4) & 0xFFFFU) |
+               ((u32)((p->msi_ctl & MSI_RO) | v->msi_ctl) << 16);
+    if (r == 4U)
+        return (u32)v->msi_addr;
+    if (r == msi_data_off(p))
+        return v->msi_data;
+    return (u32)(v->msi_addr >> 32);
+}
+
+/* The device follows the guest's MSI: enabled, the vector is bound and,
+ * the first time, the device gets the hypervisor's message and is
+ * enabled; a later rebind leaves the device alone (its message never
+ * changes), so a function without per-vector masking has no half-old,
+ * half-new window. Refused or disabled, the device's MSI is off. */
+static void msi_sync(struct pci_vdev *v, bool was)
+{
+    const struct pci_pdev *p = v->p;
+    u32 c = p->msi + 2U, ctl = pci_cfg_read(p->bdf, c, 2), pd = 0;
+    u64 pa = 0;
+    int rc;
+
+    if ((v->msi_ctl & MSI_EN) == 0U) {
+        if (was) {
+            pci_cfg_write(p->bdf, c, 2, ctl & ~MSI_EN);
+            ptdev_msi_clear(v->m, p->bdf, 0);
+        }
+        return;
+    }
+    rc = ptdev_msi_set(v->m, p->bdf, 0, v->msi_addr, v->msi_data, &pa, &pd);
+    if (rc < 0) {
+        pci_cfg_write(p->bdf, c, 2, ctl & ~MSI_EN);
+    } else if (rc == 1) {
+        pci_cfg_write(p->bdf, p->msi + 4U, 4, (u32)pa);
+        if ((p->msi_ctl & 0x80U) != 0U)
+            pci_cfg_write(p->bdf, p->msi + 8U, 4, (u32)(pa >> 32));
+        pci_cfg_write(p->bdf, p->msi + msi_data_off(p), 2, pd);
+        pci_cfg_write(p->bdf, c, 2, (ctl & ~MSI_MME) | MSI_EN);    /* one vector */
+    }
+}
+
+static void msi_write(struct pci_vdev *v, u32 dw, u32 off, u32 size, u32 val)
+{
+    const struct pci_pdev *p = v->p;
+    u32 r = dw - p->msi, d = merge(msi_read(v, dw), off, size, val);
+    bool was = (v->msi_ctl & MSI_EN) != 0U;
+
+    if (r == 0U)
+        v->msi_ctl = (u16)((d >> 16) & MSI_EN);       /* MME: one vector only */
+    else if (r == 4U)
+        v->msi_addr = (v->msi_addr & ~0xFFFFFFFFULL) | (d & ~3U);
+    else if (r == msi_data_off(p))
+        v->msi_data = (u16)d;
+    else
+        v->msi_addr = (v->msi_addr & 0xFFFFFFFFULL) | ((u64)d << 32);
+    msi_sync(v, was);
+}
+
+/* The vectors the guest sees: Table Size, capped. */
+static u32 vmsix_n(const struct pci_pdev *p)
+{
+    return p->msix_n < PCI_VMSIX_MAX ? p->msix_n : PCI_VMSIX_MAX;
+}
+
+static u32 msix_read(const struct pci_vdev *v)
+{
+    return (pci_cfg_read(v->p->bdf, v->p->msix, 4) & 0xFFFFU) |
+           ((u32)v->msix_ctl | (vmsix_n(v->p) - 1U)) << 16;
+}
+
+/* Enable and Function Mask: the guest's, and the device's too. */
+static void msix_write(struct pci_vdev *v, u32 off, u32 size, u32 val)
+{
+    u32 c = v->p->msix + 2U, d = merge(msix_read(v), off, size, val);
+
+    v->msix_ctl = (u16)((d >> 16) & (MSIX_EN | MSIX_FM));
+    pci_cfg_write(v->p->bdf, c, 2,
+                  (pci_cfg_read(v->p->bdf, c, 2) & ~(MSIX_EN | MSIX_FM)) | v->msix_ctl);
+}
+
 u32 pci_vdev_read(const struct pci_vdev *v, u32 off, u32 size)
 {
-    u32 dw = off & 0xFCU, d = dw == ROM ? 0U : pci_cfg_read(v->p->bdf, dw, 4);
+    u32 dw = off & 0xFCU, d;
+
+    if (msi_dw(v->p, dw))
+        d = msi_read(v, dw);
+    else if (v->p->msix != 0U && dw == v->p->msix)
+        d = msix_read(v);
+    else
+        d = dw == ROM ? 0U : pci_cfg_read(v->p->bdf, dw, 4);
 
     if (sizing(v, dw))
         d = bar_mask(v->p, (dw - BAR0) / 4U, d);
@@ -83,7 +216,12 @@ void pci_vdev_write(struct pci_vdev *v, u32 off, u32 size, u32 val)
 {
     u32 dw = off & 0xFCU, sh = 8U * (off & 3U);
 
-    if (dw >= CAPS) {
+    spin_lock(&vdev_lock);
+    if (msi_dw(v->p, dw)) {
+        msi_write(v, dw, off, size, val);
+    } else if (v->p->msix != 0U && dw == v->p->msix) {
+        msix_write(v, off, size, val);
+    } else if (dw >= CAPS) {
         u32 c = pcie_cap(v->p->bdf);
 
         if (c != 0U && dw == c + 0x08U)
@@ -105,4 +243,256 @@ void pci_vdev_write(struct pci_vdev *v, u32 off, u32 size, u32 val)
 
         v->sizing = val == 0xFFFFFFFFU ? (u8)(v->sizing | bit) : (u8)(v->sizing & ~bit);
     }
+    spin_unlock(&vdev_lock);
+}
+
+/* ---- HV-061: the MSI-X table and PBA pages, trapped ---- */
+
+/* Host-physical address of an "offset | BIR" dword of the capability. */
+static u64 bar_pa(const struct pci_pdev *p, u32 ob)
+{
+    return p->bar[ob & 7U].base + (ob & ~7U);
+}
+
+static u64 pba_len(const struct pci_pdev *p)
+{
+    return 8ULL * ((p->msix_n + 63U) / 64U);
+}
+
+/* The function decodes its memory BARs. The hypervisor touches the table
+ * only then: with decoding off the access would be lost, or abort (arm64
+ * EL2). */
+static bool decodes(const struct pci_pdev *p)
+{
+    return (pci_cfg_read(p->bdf, 0x04, 2) & CMD_MEM) != 0U;
+}
+
+static void vec_mask(u64 vec, bool mask)
+{
+    u32 c = pci_bar_read32(vec + 12U);     /* the reserved bits are kept */
+
+    pci_bar_write32(vec + 12U, (c & ~VEC_MASK) | (mask ? VEC_MASK : 0U));
+}
+
+/* The device follows guest vector i (ADR-0044 decision 3): unmasked, it is
+ * bound -- the device gets the hypervisor's message the first time --
+ * then unmasked; refused, it stays masked. Just masked, the device's
+ * vector is masked and the binding kept (no remapping entry churn);
+ * masked all along, nothing. */
+static void msix_sync(struct pci_vdev *v, u32 i, bool was_on)
+{
+    const struct pci_pdev *p = v->p;
+    const struct pci_vmsix *e = &v->msix[i];
+    u64 vec = bar_pa(p, p->msix_tbl) + 16ULL * i, pa = 0;
+    u32 pd = 0;
+    int rc;
+
+    if ((e->ctl & VEC_MASK) != 0U) {
+        if (was_on)
+            vec_mask(vec, true);
+        return;
+    }
+    rc = ptdev_msi_set(v->m, p->bdf, i, e->addr, e->data, &pa, &pd);
+    if (rc == 1) {
+        pci_bar_write32(vec, (u32)pa);
+        pci_bar_write32(vec + 4U, (u32)(pa >> 32));
+        pci_bar_write32(vec + 8U, pd);
+    }
+    vec_mask(vec, rc < 0);
+}
+
+/* One dword of the table pages at host-physical `a`: a table entry's
+ * shadow, the PBA's device value (read only); anything else in the pages
+ * reads all ones, its write is dropped. */
+static u32 msix_dword(struct pci_vdev *v, u64 a, bool wr, u32 val)
+{
+    const struct pci_pdev *p = v->p;
+    u64 tbl = bar_pa(p, p->msix_tbl), pba = bar_pa(p, p->msix_pba);
+
+    if (a >= tbl && a < tbl + 16ULL * vmsix_n(p)) {
+        struct pci_vmsix *e = &v->msix[(a - tbl) / 16U];
+        u32 w = (u32)((a - tbl) % 16U) / 4U;
+        bool was_on = (e->ctl & VEC_MASK) == 0U;
+
+        if (!wr)
+            return w == 0U ? (u32)e->addr : w == 1U ? (u32)(e->addr >> 32) :
+                   w == 2U ? e->data : e->ctl;
+        if (w == 0U)
+            e->addr = (e->addr & ~0xFFFFFFFFULL) | (val & ~3U);
+        else if (w == 1U)
+            e->addr = (e->addr & 0xFFFFFFFFULL) | ((u64)val << 32);
+        else if (w == 2U)
+            e->data = val;
+        else
+            e->ctl = val & VEC_MASK;
+        msix_sync(v, (u32)((a - tbl) / 16U), was_on);
+        return 0;
+    }
+    if (!wr && a >= pba && a < pba + pba_len(p))
+        return pci_bar_read32(a);
+    return wr ? 0U : ~0U;
+}
+
+/* The MSI-X table and PBA pages on the VM's MMIO bus (ACRN's
+ * vmsix_handle_table_mmio_access): 4- or 8-byte aligned accesses, low
+ * dword first. Others, and every access while the function does not
+ * decode (as hardware would drop it), read all ones and write nothing. */
+static int msix_mmio(struct mmio_access *acc, void *ctx)
+{
+    struct pci_vdev *v = ctx;
+    u64 d = 0;
+
+    if (!acc->is_write)
+        acc->data = acc->size >= 8U ? ~0ULL : (1ULL << (8U * acc->size)) - 1U;
+    if ((acc->size != 4U && acc->size != 8U) || (acc->addr & (acc->size - 1U)) != 0U)
+        return 0;
+    spin_lock(&vdev_lock);
+    if (decodes(v->p)) {
+        for (u32 h = 0; h < acc->size / 4U; h++)
+            d |= (u64)msix_dword(v, acc->addr + 4U * h, acc->is_write,
+                                 (u32)(acc->data >> (32U * h))) << (32U * h);
+        if (!acc->is_write)
+            acc->data = d;
+    }
+    spin_unlock(&vdev_lock);
+    return 0;
+}
+
+struct range {
+    u64 lo, hi;
+};
+
+static struct range pages(u64 off, u64 len)
+{
+    return (struct range){ off & ~(PAGE - 1U), (off + len + PAGE - 1U) & ~(PAGE - 1U) };
+}
+
+/* The pages of BAR b holding the MSI-X table or PBA, as offsets into the
+ * BAR: at most two, sorted, disjoint. The PCI specification keeps every
+ * other register out of them, so trapping whole pages loses nothing. */
+static u32 holes(const struct pci_pdev *p, u32 b, struct range h[2])
+{
+    u32 n = 0;
+
+    if (p->msix == 0U)
+        return 0;
+    if ((p->msix_tbl & 7U) == b)
+        h[n++] = pages(p->msix_tbl & ~7U, 16ULL * p->msix_n);
+    if ((p->msix_pba & 7U) == b)
+        h[n++] = pages(p->msix_pba & ~7U, pba_len(p));
+    if (n == 2U && h[1].lo < h[0].lo) {
+        struct range t = h[0];
+
+        h[0] = h[1];
+        h[1] = t;
+    }
+    if (n == 2U && h[1].lo <= h[0].hi) {
+        h[0].hi = h[1].hi > h[0].hi ? h[1].hi : h[0].hi;
+        n = 1U;
+    }
+    return n;
+}
+
+/* Memory BAR b of `p` into (or out of) m's second stage, GPA = HPA, but
+ * for its MSI-X pages. */
+static int bar_op(struct vm *m, const struct pci_pdev *p, u32 b, bool map)
+{
+    struct range h[3];
+    u32 n = holes(p, b, h);
+    u64 at = 0, base = p->bar[b].base;
+    int rc = 0;
+
+    h[n] = (struct range){ p->bar[b].size, p->bar[b].size };
+    for (u32 i = 0; i <= n && rc == 0; i++) {
+        if (h[i].lo > at && map)
+            rc = vm_arch_mem_region(m, (u32)HC_MEM_OP_MAP, base + at, base + at, h[i].lo - at,
+                                    VM_MEM_R | VM_MEM_W | VM_MEM_DEVICE);
+        else if (h[i].lo > at)
+            (void)vm_arch_mem_region(m, (u32)HC_MEM_OP_UNMAP, base + at, 0, h[i].lo - at, 0);
+        at = h[i].hi;
+    }
+    return rc;
+}
+
+/* The MSI-X pages onto (or off) m's MMIO bus. */
+static int traps(struct pci_vdev *v, bool on)
+{
+    int rc = 0;
+
+    for (u32 b = 0; b < 6U; b++) {
+        struct range h[2];
+        u32 n = holes(v->p, b, h);
+
+        for (u32 i = 0; i < n; i++) {
+            u64 at = v->p->bar[b].base + h[i].lo;
+
+            if (on && rc == 0)
+                rc = mmio_bus_register(v->m, at, h[i].hi - h[i].lo, msix_mmio, v);
+            else if (!on)
+                (void)mmio_bus_unregister(v->m, at);
+        }
+    }
+    return rc;
+}
+
+/* As after reset: MSI and MSI-X off, every vector masked. */
+static void shadow_reset(struct pci_vdev *v)
+{
+    v->sizing = 0;
+    v->msi_ctl = 0;
+    v->msi_data = 0;
+    v->msi_addr = 0;
+    v->msix_ctl = 0;
+    for (u32 i = 0; i < PCI_VMSIX_MAX; i++)
+        v->msix[i] = (struct pci_vmsix){ .ctl = VEC_MASK };
+}
+
+int pci_vdev_assign(struct pci_vdev *v, struct vm *m, const struct pci_pdev *p)
+{
+    int rc = 0;
+
+    *v = (struct pci_vdev){ .p = p, .m = m };
+    shadow_reset(v);
+    for (u32 b = 0; b < 6U && rc == 0; b++)
+        if (!p->bar[b].io && p->bar[b].size != 0U)
+            rc = bar_op(m, p, b, true);
+    if (rc == 0)
+        rc = traps(v, true);
+    if (rc != 0)
+        pci_vdev_release(v);
+    return rc != 0 ? -1 : 0;
+}
+
+void pci_vdev_release(struct pci_vdev *v)
+{
+    for (u32 b = 0; b < 6U; b++)
+        if (!v->p->bar[b].io && v->p->bar[b].size != 0U)
+            (void)bar_op(v->m, v->p, b, false);
+    pci_vdev_drop(v);
+}
+
+void pci_vdev_drop(struct pci_vdev *v)
+{
+    if (v->p != NULL)
+        (void)traps(v, false);
+    *v = (struct pci_vdev){ 0 };
+}
+
+/* ADR-0044's order: the device stops (vectors the guest left unmasked,
+ * decoding, bus mastering, MSI / MSI-X) before its bindings go. */
+void pci_vdev_quiesce(struct pci_vdev *v)
+{
+    const struct pci_pdev *p = v->p;
+
+    for (u32 i = 0; p->msix != 0U && i < vmsix_n(p); i++)
+        if ((v->msix[i].ctl & VEC_MASK) == 0U && decodes(p))
+            vec_mask(bar_pa(p, p->msix_tbl) + 16ULL * i, true);
+    pci_cfg_write(p->bdf, 0x04, 2, (pci_cfg_read(p->bdf, 0x04, 2) & ~7U) | 0x400U);
+    if (p->msi != 0U)
+        pci_cfg_write(p->bdf, p->msi + 2U, 2, pci_cfg_read(p->bdf, p->msi + 2U, 2) & ~MSI_EN);
+    if (p->msix != 0U)
+        pci_cfg_write(p->bdf, p->msix + 2U, 2,
+                      (pci_cfg_read(p->bdf, p->msix + 2U, 2) & ~MSIX_EN) | MSIX_FM);
+    ptdev_msi_release_dev(v->m, p->bdf);
+    shadow_reset(v);
 }
