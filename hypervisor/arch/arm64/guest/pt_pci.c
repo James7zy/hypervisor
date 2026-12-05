@@ -82,8 +82,50 @@ void pt_pci_init(void)
            (unsigned long)BOARD_PCIE_MMIO);
 }
 
-/* DMA isolation first (ADR-0043), then the BARs, then the configuration
- * space. A function some other VM holds is refused by iommu_assign. */
+/* The scan's record of `bdf`, or NULL. */
+static const struct pci_pdev *pdev_of(u32 bdf)
+{
+    for (u32 i = 0; i < pci_n_pdevs; i++)
+        if (pci_pdevs[i].bdf == bdf)
+            return &pci_pdevs[i];
+    return NULL;
+}
+
+static void unmap_bars(struct vm *m, const struct pci_pdev *p)
+{
+    for (u32 b = 0; b < 6U; b++)
+        if (!p->bar[b].io && p->bar[b].size != 0U)
+            (void)vm_arch_mem_region(m, (u32)HC_MEM_OP_UNMAP, p->bar[b].base, 0,
+                                     p->bar[b].size, 0);
+}
+
+/* `p` (pt_check passed) into slot k of `m`: DMA isolation first
+ * (ADR-0043), then the BARs, then the configuration space. A function
+ * some other VM holds is refused by iommu_assign, the one owner record.
+ * VM_DEV_EBUSY, with what was done undone, if the SMMU or the Stage-2
+ * refused. */
+static int take(struct vm *m, u32 k, const struct pci_pdev *p)
+{
+    if (iommu_assign(m, p->bdf) != 0) {
+        printk("[hv] VM%u: PCI 0x%x not assigned (no SMMU, or the SMMU refused)\n",
+               (unsigned)m->id, (unsigned)p->bdf);
+        return VM_DEV_EBUSY;
+    }
+    for (u32 b = 0; b < 6U; b++)
+        if (!p->bar[b].io && p->bar[b].size != 0U &&
+            vm_arch_mem_region(m, (u32)HC_MEM_OP_MAP, p->bar[b].base, p->bar[b].base,
+                               p->bar[b].size, VM_MEM_R | VM_MEM_W | VM_MEM_DEVICE) != 0) {
+            printk("[hv] VM%u: PCI 0x%x: its BARs not mapped\n", (unsigned)m->id,
+                   (unsigned)p->bdf);
+            unmap_bars(m, p);
+            (void)iommu_release(m, p->bdf);
+            return VM_DEV_EBUSY;
+        }
+    vdevs[m->id][k] = (struct pci_vdev){ .p = p };
+    pci_pt_log("[hv]", p, m->id);
+    return 0;
+}
+
 int pt_pci_vm_assign(struct vm *m)
 {
     const u32 *bdf = m->config->arch.pt_bdf;
@@ -91,32 +133,15 @@ int pt_pci_vm_assign(struct vm *m)
     for (u32 k = 0; k < PT_MAX; k++)
         vdevs[m->id][k] = (struct pci_vdev){ 0 };
     for (u32 k = 0; k < PT_MAX && bdf[k] != 0U; k++) {
-        const struct pci_pdev *p = NULL;
-        int rc;
+        const struct pci_pdev *p = pdev_of(bdf[k]);
+        int rc = p == NULL ? PCI_PT_ENODEV : pt_check(p);
 
-        for (u32 i = 0; i < pci_n_pdevs; i++)
-            if (pci_pdevs[i].bdf == bdf[k])
-                p = &pci_pdevs[i];
-        rc = p == NULL ? PCI_PT_ENODEV : pt_check(p);
         if (rc != 0) {
             printk("[hv] VM%u: PCI 0x%x refused (%d)\n", (unsigned)m->id, (unsigned)bdf[k], rc);
             return -1;
         }
-        if (iommu_assign(m, bdf[k]) != 0) {
-            printk("[hv] VM%u: PCI 0x%x not assigned (no SMMU, or the SMMU refused)\n",
-                   (unsigned)m->id, (unsigned)bdf[k]);
+        if (take(m, k, p) != 0)
             return -1;
-        }
-        for (u32 b = 0; b < 6U; b++)
-            if (!p->bar[b].io && p->bar[b].size != 0U &&
-                vm_arch_mem_region(m, (u32)HC_MEM_OP_MAP, p->bar[b].base, p->bar[b].base,
-                                   p->bar[b].size, VM_MEM_R | VM_MEM_W | VM_MEM_DEVICE) != 0) {
-                printk("[hv] VM%u: PCI 0x%x: its BARs not mapped\n", (unsigned)m->id,
-                       (unsigned)bdf[k]);
-                return -1;
-            }
-        vdevs[m->id][k].p = p;
-        pci_pt_log("[hv]", p, m->id);
     }
     return 0;
 }
@@ -152,4 +177,106 @@ void pt_pci_devices_init(void)
             mmio_bus_register(&vm[i], BOARD_PCIE_ECAM, BOARD_PCIE_ECAM_SIZE, ecam_access,
                               &vm[i]) != 0)
             printk("[hv] BUG: VM%u: no room for the PCI ECAM window\n", (unsigned)i);
+}
+
+/* HV-037/ARM: run-time assignment (vm.h vm_arch_dev_*, HSM-009), above
+ * all for a VM the DM launches. The function joins m the way a static one
+ * does (pt_check, take), in a free slot; m's ECAM window comes with its
+ * first function and, unless m's static configuration has one
+ * (pt_pci_devices_init), goes with its last: the ECAM of a DM-launched VM
+ * that holds none is its DM's PCI bus again (DM-012). m is CREATED, so
+ * none of its vCPUs walks the bus or the slots meanwhile. */
+static void drop_window(struct vm *m)
+{
+    if (vm_configs[m->id].arch.pt_bdf[0] == 0U)
+        (void)mmio_bus_unregister(m, BOARD_PCIE_ECAM);
+}
+
+static bool holds_any(const struct vm *m)
+{
+    for (u32 k = 0; k < PT_MAX; k++)
+        if (vdevs[m->id][k].p != NULL)
+            return true;
+    return false;
+}
+
+/* Some VM's static configuration names `bdf`: never handed out at run
+ * time (its VM takes it at every create). */
+static bool configured(u32 bdf)
+{
+    for (u32 v = 0; v < (u32)NR_VMS; v++)
+        for (u32 k = 0; k < PT_MAX; k++)
+            if (vm_configs[v].arch.pt_bdf[k] == bdf)
+                return true;
+    return false;
+}
+
+int pt_pci_dev_assign(struct vm *m, u32 bdf)
+{
+    const struct pci_pdev *p = pdev_of(bdf);
+    int rc = p == NULL ? PCI_PT_ENODEV : pt_check(p);
+    u32 k = 0;
+
+    if (rc == PCI_PT_ENODEV || rc == PCI_PT_EHYP)
+        return rc == PCI_PT_ENODEV ? VM_DEV_ENODEV : VM_DEV_EPERM;
+    if (rc == PCI_PT_EOVERLAP || configured(bdf))
+        return VM_DEV_EBUSY;            /* a VM's static configuration has it */
+    if (rc != 0 || !iommu_arch_present())
+        return VM_DEV_EINVAL;           /* a BAR it cannot map; no SMMU */
+    while (k < PT_MAX && vdevs[m->id][k].p != NULL)
+        k++;
+    if (k == PT_MAX)
+        return VM_DEV_EBUSY;
+    if (!mmio_bus_has(m, BOARD_PCIE_ECAM) &&
+        mmio_bus_register(m, BOARD_PCIE_ECAM, BOARD_PCIE_ECAM_SIZE, ecam_access, m) != 0)
+        return VM_DEV_EBUSY;
+    rc = take(m, k, p);
+    if (rc != 0 && !holds_any(m))
+        drop_window(m);
+    return rc;
+}
+
+/* The command register as x86's quiet(): no I/O, memory or bus master,
+ * INTx disabled; the sizing state goes too. */
+static void quiet(const struct vm *m, struct pci_vdev *d)
+{
+    u16 bdf = d->p->bdf;
+
+    pci_cfg_write(bdf, 0x04, 2, (pci_cfg_read(bdf, 0x04, 2) & ~7U) | 0x400U);
+    d->sizing = 0;
+    printk("[hv] VM%u: PCI %x:%x.%u quiesced\n", (unsigned)m->id, (unsigned)(bdf >> 8),
+           (unsigned)((bdf >> 3) & 0x1FU), (unsigned)(bdf & 7U));
+}
+
+/* Only a run-time function: a static one is the configuration's. */
+int pt_pci_dev_deassign(struct vm *m, u32 bdf)
+{
+    for (u32 k = 0; k < PT_MAX; k++) {
+        struct pci_vdev *d = &vdevs[m->id][k];
+
+        if (d->p == NULL || d->p->bdf != bdf || m->config->arch.pt_bdf[k] == bdf)
+            continue;
+        quiet(m, d);
+        unmap_bars(m, d->p);
+        (void)iommu_release(m, bdf);
+        *d = (struct pci_vdev){ 0 };
+        if (!holds_any(m))
+            drop_window(m);
+        return 0;
+    }
+    return VM_DEV_ENODEV;
+}
+
+void pt_pci_vm_quiesce(struct vm *m)
+{
+    for (u32 k = 0; k < PT_MAX; k++)
+        if (vdevs[m->id][k].p != NULL)
+            quiet(m, &vdevs[m->id][k]);
+}
+
+/* vm_arch_destroy: the slots stay for vm_arch_dev_quiesce, which runs
+ * next; the next create clears them (pt_pci_vm_assign). */
+void pt_pci_vm_release(struct vm *m)
+{
+    drop_window(m);
 }

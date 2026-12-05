@@ -264,4 +264,5 @@ void iommu_arch_detach(u32 dev)
     strtab[dev][0] = e[0];                  /* Config abort: the rest is ignored */
     cmd(CMD_CFGI_STE | (u64)dev << 32, 1);
     sync();
+    printk("[hv] SMMUv3: StreamID 0x%x detached, aborted again\n", (unsigned)dev);
 }

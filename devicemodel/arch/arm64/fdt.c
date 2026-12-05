@@ -367,6 +367,8 @@ size_t guest_fdt_build(void *buf, size_t cap, const struct guest_dt *dt)
         prop_cells(&f, "linux,initrd-start", s, 2);
         prop_cells(&f, "linux,initrd-end", e, 2);
     }
+    if (dt->rtvm && dt->pt_pci)
+        prop_u32(&f, "linux,pci-probe-only", 1);
     end(&f);
 
     snprintf(name, sizeof(name), "memory@%llx", (unsigned long long)GUEST_RAM_BASE);
@@ -456,18 +458,23 @@ size_t guest_fdt_build(void *buf, size_t cap, const struct guest_dt *dt)
         prop_u32(&f, "clocks", PH_CLK);
         PROP_STR(&f, "clock-names", "apb_pclk");
         end(&f);
+    }
 
-        /* DM-012/ARM: the DM's PCI bus 0, as QEMU virt describes its own --
-         * ECAM, the 32-bit MMIO window, INTx through the GIC by the layout's
-         * swizzle (16 entries: the mask keeps slot bits 1:0 and the pin). No
-         * I/O window. HV-021: MSIs through the vITS, DeviceID = RID. */
+    /* DM-012/ARM: the DM's PCI bus 0, as QEMU virt describes its own --
+     * ECAM, the 32-bit MMIO window, INTx through the GIC by the layout's
+     * swizzle (16 entries: the mask keeps slot bits 1:0 and the pin). No
+     * I/O window. HV-021: MSIs through the vITS, DeviceID = RID. HV-037/ARM:
+     * a real-time VM's with its passed-through function is the
+     * hypervisor's: the same ECAM and window, no INTx or MSI. */
+    if (!dt->rtvm || dt->pt_pci) {
         snprintf(name, sizeof(name), "pcie@%llx", (unsigned long long)GUEST_PCI_ECAM);
         begin(&f, name);
         PROP_STR(&f, "compatible", "pci-host-ecam-generic");
         PROP_STR(&f, "device_type", "pci");
         prop_u32(&f, "#address-cells", 3);
         prop_u32(&f, "#size-cells", 2);
-        prop_u32(&f, "#interrupt-cells", 1);
+        if (!dt->rtvm)
+            prop_u32(&f, "#interrupt-cells", 1);
         {
             uint64_t msz = GUEST_PCI_MMIO_END - GUEST_PCI_MMIO;
             uint32_t bus[2] = { 0, 0 };
@@ -490,15 +497,15 @@ size_t guest_fdt_build(void *buf, size_t cap, const struct guest_dt *dt)
             prop_cells(&f, "bus-range", bus, 2);
             prop_cells(&f, "reg", reg, 4);
             prop_cells(&f, "ranges", rng, 7);
-            prop_cells(&f, "interrupt-map-mask", mask, 4);
-            prop(&f, "interrupt-map", map, sizeof(map));
-            {
+            if (!dt->rtvm) {
                 uint32_t msi[4] = { 0, PH_ITS, 0, 0x100 };      /* bus 0's RIDs */
 
+                prop_cells(&f, "interrupt-map-mask", mask, 4);
+                prop(&f, "interrupt-map", map, sizeof(map));
                 prop_cells(&f, "msi-map", msi, 4);
+                prop(&f, "dma-coherent", NULL, 0);
             }
         }
-        prop(&f, "dma-coherent", NULL, 0);
         end(&f);
     }
 

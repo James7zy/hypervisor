@@ -43,7 +43,9 @@ typedef int (*mmio_handler_t)(struct mmio_access *acc, void *ctx);
  * devices -- or different devices at the same address. A handful of regions
  * each: the interrupt-controller windows (arm64: GICD, GICR), the vuart,
  * a virtio-mmio frame or two. Populated at boot for every slot and kept
- * across destroy/create (the device set is the slot's).
+ * across destroy/create (the device set is the slot's) -- but for the ECAM
+ * window of a PCI function given at run time (HV-037/ARM), which comes and
+ * goes with the function while the VM is not running.
  */
 #define MMIO_MAX_REGIONS 8
 
@@ -68,6 +70,10 @@ struct vm;
  */
 int mmio_bus_register(struct vm *m, u64 base, u64 len, mmio_handler_t handler,
                       void *ctx);
+
+/* Remove the region of m's bus that starts at `base`: 0, or -1 if there
+ * is none. Only while none of m's vCPUs runs (dispatch takes no lock). */
+int mmio_bus_unregister(struct vm *m, u64 base);
 
 /*
  * Route a decoded access of `m` (acc->addr/size/is_write/data set) to the
