@@ -630,6 +630,11 @@ SVM 的 VMCB 就是普通内存，所以没有问题。VMX 不能直接用 VMREA
 > TSC_ADJUST、WAITPKG，模拟 `UCODE_REV` 与 `MISC_ENABLE` 读；VMX 自动切换 `TSC_AUX`
 > （[HV-059 spec](../../superpowers/specs/2026-12-04-hv059-design.md)）。
 
+> **2026-12-04 修订（H-318）**：VMX 上跑完整的 x86 Linux 流程（Service VM 的 HSM、DM 拉起的 VM2、trace / log 缓冲、看门狗与重启），
+> hypervisor 不改。`make test-x86-linux X86=vmx` 不再只跑静态部分；`make test-x86-dm X86=vmx` 在 pc 上跑到 VM2 关机（HV-037 直通
+> 等 VT-d）。trace 断言的退出码按后端各一张表（SVM 的 EXITCODE、VMX 的基本退出原因）
+> （[HV-060 spec](../../superpowers/specs/2026-12-04-hv060-design.md)）。
+
 `vcpu_arch_reset` 和 `vcpu_arch_destroy` 末尾要调用 `x86_vcpu_reset` / `x86_vcpu_destroy`。`vm_arch_create` 要在配置检查（vmid、APIC 页重叠、ASID 唯一）之后、建二级页表之前调用 `x86_vm_boot_prepare`。`vcpu_arch_resume` / `put` / `block` 用 `x86_fx_load` / `x86_fx_save`。退出之后，用解码出来的信息调用 `x86_exit_*`。进入 guest 之前，用 `x86_vlapic` 和 `vlapic_flush` 决定注入哪个中断、是否打开中断窗口。
 
 留在后端、VMX 会写一份对应实现的部分：
