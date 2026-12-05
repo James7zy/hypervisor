@@ -1,0 +1,6 @@
+x86: VT-d: none (no DMAR), no DMA passthrough
+VM1: passthrough table refused (-1)
+!x86: PCI 0:4.0
+!VMX: launching VMID=2
+!VMX HVC: done VM1
+!pt-dma: 3 DMAs

@@ -32,7 +32,6 @@
 #include <spinlock.h>
 #include <mmio.h>
 #include <io_req.h>
-#include <iommu.h>
 #include <trace.h>
 #include <board.h>
 #include "../common/x86.h"
@@ -481,19 +480,6 @@ int vm_arch_inject_msi(struct vm *m, u64 addr, u64 data, u64 devid)
     (void)m; (void)addr; (void)data; (void)devid;
     return VM_MSI_ENOSYS;
 }
-
-/* No VT-d yet: no IOMMU, so a VM with a passthrough table does not start
- * (x86_vm_pt_assign), as on an AMD host without IVRS. */
-void x86_iommu_init(void) { printk("x86: VT-d: not supported, no DMA passthrough\n"); }
-bool iommu_arch_present(void) { return false; }
-int  iommu_arch_map(struct vm *m, u64 gpa, u64 hpa, u64 len)
-{
-    (void)m; (void)gpa; (void)hpa; (void)len;
-    return -1;
-}
-void iommu_arch_unmap_all(struct vm *m) { (void)m; }
-int  iommu_arch_attach(struct vm *m, u32 dev) { (void)m; (void)dev; return -1; }
-void iommu_arch_detach(u32 dev) { (void)dev; }
 
 /* 32-bit flat protected mode, paging off (svm.c's reset state; ACRN
  * init_vcpu_protect_mode_regs). The VMCS is written by vcpu_arch_load. */

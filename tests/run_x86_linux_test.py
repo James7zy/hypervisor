@@ -122,14 +122,17 @@ def self_test():
 # board's layout ends below 2.5 GB. pt=off and dma_mask as test-x86's.
 PT_MACHINE = ["-M", "q35", "-m", "2560M", "-device", "amd-iommu,pt=off",
               "-device", "edu,addr=6,dma_mask=0xffffffff"]
+VTD = "intel-iommu,aw-bits=48,intremap=off"
 
 
 def qemu_argv(pt=False, vmx=False):
     cpu = ["-accel", "kvm", "-cpu", "host,-hypervisor"] if vmx else \
         ["-accel", "tcg", "-cpu", "qemu64,+svm,+npt,-hypervisor,+xsave"]
+    # HV-028/Intel: VMX's IOMMU is VT-d (test-x86's vmx-pt options).
+    pt_machine = [VTD if a == "amd-iommu,pt=off" else a for a in PT_MACHINE] if vmx else PT_MACHINE
     argv = ["qemu-system-x86_64"] + cpu + [
             "-smp", "6", "-nodefaults", "-no-reboot", "-display", "none",
-            "-serial", "stdio"] + (PT_MACHINE if pt else ["-m", "3G"])
+            "-serial", "stdio"] + (pt_machine if pt else ["-m", "3G"])
     for vm, (bz, rd) in STAGE.items():
         for f, addr in ((os.environ["X86_LINUX_IMAGE"], bz), (os.environ["X86_LINUX_INITRD"], rd)):
             argv += ["-device", f"loader,file={f},addr={addr:#x},force-raw=on"]
