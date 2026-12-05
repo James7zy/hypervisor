@@ -294,8 +294,7 @@ void vm_arch_ptdev_eoi(struct vm *m, u32 phys)
  * the message's destination vCPU (x86_msi_pcpu), through the vendor's
  * remapping entry; x86_irq hands it to ptdev_msi_irq, which injects the
  * guest's message as it then stands. A message the vLAPICs would not take
- * is refused (its vector stays masked), and so is every one on VT-d until
- * it writes MSI IRTEs. */
+ * is refused (its vector stays masked). */
 int vm_arch_msi_bind(struct vm *m, u16 bdf, u32 idx, u32 k, u64 addr, u32 data,
                      u64 *paddr, u32 *pdata)
 {

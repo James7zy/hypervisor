@@ -36,6 +36,15 @@ u64 vtd_ir_ioapic(u64 irte[2], u64 rte, u16 idx, u16 sid)
            ((u64)(idx >> 15) << 11);
 }
 
+#define MSI_IR_BASE 0xFEE00010ULL         /* bit 4: remappable format */
+
+u64 vtd_ir_msi(u64 irte[2], u32 apic_id, u32 vector, u16 idx, u16 sid)
+{
+    /* the IRTE of a fixed, physical, edge, active-high, unmasked RTE */
+    (void)vtd_ir_ioapic(irte, (u64)(vector & 0xFFU) | ((u64)(apic_id & 0xFFU) << 56), idx, sid);
+    return MSI_IR_BASE | ((u64)(idx & 0x7FFFU) << 5) | ((u64)(idx >> 15) << 2);
+}
+
 static u16 rd16(const u8 *p) { return (u16)((u32)p[0] | ((u32)p[1] << 8)); }
 static u32 rd32(const u8 *p) { return (u32)rd16(p) | ((u32)rd16(p + 2) << 16); }
 static u64 rd64(const u8 *p) { return (u64)rd32(p) | ((u64)rd32(p + 4) << 32); }
