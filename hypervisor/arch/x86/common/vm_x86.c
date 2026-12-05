@@ -31,7 +31,7 @@
 _Static_assert(X86_BOOT_GSI_MAX == VIOAPIC_PINS, "the DSDT's GSIs are the vIOAPIC's pins");
 
 /* A Linux VM (HV-054): lay out its boot from the images QEMU's loader
- * staged in its RAM (identity-mapped, so ram_pa is a host pointer).
+ * staged in its RAM, through this pCPU's window (HV-038/x86).
  * shortcut: vm_reset does not rebuild, and a VM re-created after
  * hc_vm_destroy rebuilds from RAM its last run wrote (bounded, it only
  * spoils its own boot). A static Linux VM that resets itself (port 0xCF9)
@@ -72,10 +72,16 @@ int x86_vm_boot_prepare(struct vm *m)
         bc.pci_mmio_size = X86_BOOT_PCI_MMIO_END - X86_BOOT_PCI_MMIO;
         bc.cmdline = X86_BOOT_PCI_CMDLINE;
     }
-    int b = cfg->mem_base != 0U || cfg->entry != X86_BOOT_KERNEL_GPA ||
-            cfg->arch.bootinfo_ipa != X86_BOOT_PARAMS_GPA ? -4 :
-            x86_boot_build((u8 *)cfg->ram_pa, &bc);
+    int b = -4;
 
+    if (cfg->mem_base == 0U && cfg->entry == X86_BOOT_KERNEL_GPA &&
+        cfg->arch.bootinfo_ipa == X86_BOOT_PARAMS_GPA) {
+        u8 *ram = cpu_arch_map_ram(cfg->ram_pa, cfg->mem_size);
+
+        b = ram == NULL ? -5 : x86_boot_build(ram, &bc);
+        if (ram != NULL)
+            cpu_arch_unmap_ram(ram, cfg->mem_size);
+    }
     if (b != 0) {
         printk("[hv] %s: VM%u: no Linux to boot (%d)\n", x86_virt_name, (unsigned)m->id, b);
         return -1;

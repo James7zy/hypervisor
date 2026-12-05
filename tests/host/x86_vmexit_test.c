@@ -80,9 +80,13 @@ static u64 pio_seen;
 int pio_bus_dispatch(struct vm *m, struct mmio_access *acc) { (void)m; pio_seen = acc->data; return -1; }
 int mmio_bus_dispatch(struct vm *m, struct mmio_access *acc) { (void)m; (void)acc; return -1; }
 bool mmio_bus_has(struct vm *m, u64 addr) { (void)m; (void)addr; return false; }
-/* Guest RAM for x86_exit_ud: 8 KB at an address below 4 GB (vmexit.c reads
- * through the host identity map), when a test sets it. */
+/* Guest RAM for x86_exit_ud: 8 KB at an address below 4 GB (vmexit.c
+ * bounds reads by it), when a test sets it. The window is identity here;
+ * ram_maps counts the ones left open (HV-038/x86: each read closes its own). */
 static u8 *guest_ram;
+static int ram_maps;
+void *cpu_arch_map_ram(uintptr_t pa, size_t len) { (void)len; ram_maps++; return (void *)pa; }
+void cpu_arch_unmap_ram(void *va, size_t len) { (void)va; (void)len; ram_maps--; }
 int vm_arch_gpa2hpa(struct vm *m, u64 gpa, u64 *pa)
 {
     (void)m;
@@ -255,6 +259,7 @@ static void test_ud(void)
     memcpy(guest_ram + 0x1FFE, vmmcall, 2);
     x86_exit_ud(v);
     TEST_ASSERT(g.injected && g.inj_vec == 6 && hc_nr == 0);
+    TEST_ASSERT(ram_maps == 0);
     munmap(guest_ram, 0x2000);
     guest_ram = NULL;
 }
