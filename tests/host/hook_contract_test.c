@@ -49,6 +49,8 @@ int vm_arch_destroy(struct vm *m) { (void)m; return VM_LC_ENOSYS; }
 void vcpu_arch_destroy(struct vcpu *v) { (void)v; }
 void vcpu_arch_reset(struct vcpu *v, const struct vm_config *c) { (void)v; (void)c; }
 void iommu_vm_release(struct vm *m) { (void)m; }
+void iommu_vm_map(struct vm *m, u64 gpa, u64 len) { (void)m; (void)gpa; (void)len; }
+void iommu_vm_unmap(struct vm *m, u64 gpa, u64 len) { (void)m; (void)gpa; (void)len; }
 void vuart_reset(struct vm *m) { (void)m; }
 void vwdt_reset(struct vm *m) { (void)m; }      /* DM-017 */
 void board_irq_owners_init(void) {}

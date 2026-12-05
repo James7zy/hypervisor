@@ -25,6 +25,8 @@ static int destroy_rc;                          /* what VM_DESTROY answers */
 static struct hv_hsm_vm_affinity last_aff;      /* HSM-003 */
 static struct hv_hsm_memseg last_seg;           /* H-284 */
 static struct hv_hsm_mmio_window last_win;
+static struct hv_hsm_ptdev_intr last_intr;      /* pt INTx */
+static int intr_calls, intr_rc;
 
 /* launch_create's PCI step (pci_core.c, not linked): no bus here. */
 void pci_vm_created(struct vmctx *ctx) { (void)ctx; }
@@ -45,6 +47,14 @@ int ioctl(int fd, unsigned long cmd, ...)
         last_seg = *(struct hv_hsm_memseg *)r;
     if (cmd == HV_HSM_IOCTL_VM_SET_MMIO_WINDOW)
         last_win = *(struct hv_hsm_mmio_window *)r;
+    if (cmd == HV_HSM_IOCTL_SET_PTDEV_INTR) {
+        last_intr = *(struct hv_hsm_ptdev_intr *)r;
+        intr_calls++;
+        if (intr_rc != 0) {
+            errno = -intr_rc;
+            return -1;
+        }
+    }
     if (cmd == HV_HSM_IOCTL_IO_REQ_WAIT_V10 || cmd == HV_HSM_IOCTL_IO_REQ_WAIT)
         memset(r, 0, _IOC_SIZE(cmd));           /* a 32-byte one leaves type alone */
     if (cmd == HV_HSM_IOCTL_VM_DESTROY && destroy_rc != 0) {
@@ -148,11 +158,39 @@ static void test_memseg(void)
                 last_win.flags == 0);
 }
 
+/* pt INTx: a launched VM given a PCI function (a BDF) has its INTA bound
+ * before the start -- host SPI = guest SPI (arm64) -- and a refused
+ * binding destroys the VM; a platform device (an MMIO base) gets none. */
+static void test_pt_intx(void)
+{
+    struct vmctx ctx = { .fd = 3, .vmid = 2, .launched = 1, .ram_size = 0x4000,
+                         .ram_gpa = 0x40000000ULL, .pt_dev = 0x10 };
+    uint32_t h = 0, v = 0;
+
+    TEST_ASSERT(guest_pt_intx(0x10, &h, &v) == 0 && h == 37U && v == 37U);
+    TEST_ASSERT(guest_pt_intx(0x08, &h, &v) == 0 && h == 36U && v == 36U);
+    TEST_ASSERT(guest_pt_intx(0x110, &h, &v) == -EINVAL);
+    intr_calls = 0;
+    TEST_ASSERT(launch_create(&ctx) == 0 && intr_calls == 1 &&
+                last_intr.vmid == 2 && last_intr.phys == 37 && last_intr.virq == 37 &&
+                last_intr.flags == HV_HSM_PTDEV_LEVEL);
+    TEST_ASSERT(launch_stop(&ctx, 0, 0) == 0 && ctx.ram == NULL);
+    intr_rc = -EBUSY;
+    TEST_ASSERT(launch_create(&ctx) == -EBUSY && last_cmd == HV_HSM_IOCTL_VM_DESTROY &&
+                ctx.ram == NULL);
+    intr_rc = 0;
+    intr_calls = 0;
+    ctx.pt_dev = 0x09030000ULL;
+    TEST_ASSERT(launch_create(&ctx) == 0 && intr_calls == 0);
+    TEST_ASSERT(launch_stop(&ctx, 0, 0) == 0);
+}
+
 int main(void)
 {
     test_abi_fallback();
     test_affinity();
     test_memseg();
+    test_pt_intx();
     test_scrub();
     struct vmctx ctx = { .fd = -1, .vmid = 1 };
 

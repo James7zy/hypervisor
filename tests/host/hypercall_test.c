@@ -81,6 +81,23 @@ static unsigned n_vcpu_reset, n_start;
 int vm_arch_create(struct vm *m) { (void)m; return 0; }
 int vm_arch_destroy(struct vm *m) { (void)m; return VM_LC_ENOSYS; }
 void iommu_vm_release(struct vm *m) { (void)m; }
+/* pt DMA: what MEM_REGION asked the IOMMU to follow, the last call. */
+static char iommu_call;         /* 'm', 'u'; 0 none */
+static u64 iommu_ipa, iommu_len;
+void iommu_vm_map(struct vm *m, u64 gpa, u64 len)
+{
+    (void)m;
+    iommu_call = 'm';
+    iommu_ipa = gpa;
+    iommu_len = len;
+}
+void iommu_vm_unmap(struct vm *m, u64 gpa, u64 len)
+{
+    (void)m;
+    iommu_call = 'u';
+    iommu_ipa = gpa;
+    iommu_len = len;
+}
 void vcpu_arch_destroy(struct vcpu *v) { (void)v; }
 void vuart_reset(struct vm *m) { (void)m; }     /* DM-011 */
 void vwdt_reset(struct vm *m) { (void)m; }      /* DM-017 */
@@ -861,6 +878,41 @@ static void test_mem_region(void)
  * caller does not own fails the whole op and the mapped prefix is undone. */
 #define PG 0x1000ULL   /* the ABI's 4 KB granule */
 
+/* pt DMA: the IOMMU domain follows a MEM_REGION that changed the second
+ * stage -- the whole range once it is mapped, an unmap before the caller
+ * may hand the pages on -- and nothing else: not a refused or rolled-back
+ * MAP, a failed UNMAP, or a PROTECT. */
+static void test_mem_region_iommu(void)
+{
+    const u64 map[] = { 1, HC_MEM_OP_MAP | HC_MEM_RW, 0x50000000ULL, 0x40000000ULL, 3 * 0x1000ULL };
+    const u64 unmap[] = { 1, HC_MEM_OP_UNMAP, 0x50001000ULL, 0, 0x2000ULL };
+    const u64 ro[] = { 1, HC_MEM_OP_PROTECT | HC_MEM_R, 0x50000000ULL, 0, 0x1000ULL };
+    u64 ret = 0;
+
+    vm[1].pause_state = 1;
+    vm[1].pause_ack[0] = 1;
+    mem_region_rc = 0;
+    iommu_call = 0;
+    TEST_ASSERT(hypercall_dispatch(&vm[0], HC_VM_MEM_REGION, map, &ret) == HC_OK);
+    TEST_ASSERT(iommu_call == 'm' && iommu_ipa == 0x50000000ULL && iommu_len == 0x3000ULL);
+    iommu_call = 0;
+    TEST_ASSERT(hypercall_dispatch(&vm[0], HC_VM_MEM_REGION, unmap, &ret) == HC_OK);
+    TEST_ASSERT(iommu_call == 'u' && iommu_ipa == 0x50001000ULL && iommu_len == 0x2000ULL);
+    iommu_call = 0;
+    mem_region_rc = VM_MEM_EINVAL;
+    TEST_ASSERT(hypercall_dispatch(&vm[0], HC_VM_MEM_REGION, unmap, &ret) == HC_EINVAL);
+    TEST_ASSERT(hypercall_dispatch(&vm[0], HC_VM_MEM_REGION, map, &ret) == HC_EINVAL);
+    mem_region_rc = 0;
+    mem_fail_call = 2;                  /* page 1 fails: page 0 rolled back */
+    mem_log_n = 0;
+    TEST_ASSERT(hypercall_dispatch(&vm[0], HC_VM_MEM_REGION, map, &ret) == HC_EBUSY);
+    mem_fail_call = 0;
+    TEST_ASSERT(hypercall_dispatch(&vm[0], HC_VM_MEM_REGION, ro, &ret) == HC_OK);
+    TEST_ASSERT(iommu_call == 0);
+    vm[1].pause_state = 0;
+    vm[1].pause_ack[0] = 0;
+}
+
 static void test_mem_region_per_page(void)
 {
     u64 ret = 0;
@@ -1204,6 +1256,7 @@ int main(void)
     author_vms();
     test_derived_state();
     test_mem_region();
+    test_mem_region_iommu();
     test_mem_region_per_page();
     test_irqline();
     test_ptdev();

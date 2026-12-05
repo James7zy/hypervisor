@@ -77,7 +77,31 @@ def reply_pattern(token):
     return re.compile(r"^" + token + r"_BEGIN\n(.*?)^" + token + r"_END:(\d+)\n", re.M | re.S)
 
 
+# pt DMA and INTx: VM2's edu copies through its own RAM and is refused the
+# Service VM's kernel (BOARD_LINUX_IMAGE_PA), each of its 4 transfers
+# raising INTA -- SPI 5 (INTID 37) on the host and, by the DM's
+# interrupt-map, in VM2.
+EDU_DMA_OK = ["edu_dma: 0000:00:02.0 irq {}", "edu_dma: own RAM copy ok",
+              "edu_dma: outside 0x80080000 blocked", "edu_dma: 4 interrupts"]
+
+
+def edu_dma(text):
+    """(edu_dma's lines, GIC INTID and total of its /proc/interrupts row);
+    the console echoes printk, so each line once."""
+    lines = [l for l in re.findall(r"(edu_dma: .*\S)\s*$", text, re.M) if "taints kernel" not in l]
+    lines = list(dict.fromkeys(lines))
+    row = re.search(r"^\s*\d+:\s+(\d+)\s+(\d+)\s+GICv3\s+(\d+)\s+Level\s+edu_dma$", text, re.M)
+    return lines, (int(row.group(3)), int(row.group(1)) + int(row.group(2))) if row else None
+
+
 def self_test():
+    dma = ("[    9.0] edu_dma: loading out-of-tree module taints kernel.\n"
+           "[    9.1] edu_dma: 0000:00:02.0 irq 14\n[    9.3] edu_dma: own RAM copy ok\n"
+           "[    9.5] edu_dma: outside 0x80080000 blocked\n[    9.5] edu_dma: 4 interrupts\n"
+           " 14:          3          1     GICv3  37 Level     edu_dma\n")
+    assert edu_dma(dma) == ([l.format(14) for l in EDU_DMA_OK], (37, 4))
+    assert edu_dma(dma + dma)[0] == [l.format(14) for l in EDU_DMA_OK]
+    assert edu_dma(dma.replace("Level", "Edge"))[1] is None
     p = reply_pattern("GATE_1")
     echo = "# printf '\\n%s_BEGIN\\n' GATE_1; echo alive; printf '%s_END:%d\\n' GATE_1 0\n"
     assert p.search(echo) is None
@@ -1376,12 +1400,20 @@ def run(log):
         empty = re.findall(r"^\d+$", q.command(peek.format("0x3f000000") + " && " +
                                                 peek.format("0x3f008000")), re.M)
         assert empty == ["4294967295", "4294967295"], empty
+        # pt DMA and INTx (VM2 Linux numbers the IRQ its own way; the row has the INTID).
+        lines, row = edu_dma(q.command("insmod /edu_dma.ko outside=0x80080000; dmesg | grep edu_dma:; "
+                                       "grep edu_dma /proc/interrupts", timeout=30))
+        assert row == (37, 4) and len(lines) == 4 and lines[1:] == EDU_DMA_OK[1:] and \
+            re.fullmatch(EDU_DMA_OK[0].format(r"\d+"), lines[0]), (lines, row)
+        assert re.search(r"^\[hv\] IOMMU: DMA blocked: dev 0x10 \(VM2\) read 0x80080000 ", q.transcript[mark:],
+                         re.M), "outside read not reported"
         # The DM gone (SIGTERM), the function still answers.
         q.focus(0)
         dm4 = q.command("kill -TERM $(cat /tmp/dm4.pid); wait $(cat /tmp/dm4.pid); echo rc=$?; cat /tmp/dm4.log",
                         timeout=30)
         dm4 = [l for l in dm4.splitlines() if l.startswith(("dm: ", "rc="))]
         assert dm4[0] == "rc=0" and "dm: vm2 device 0x10 assigned" in dm4 and \
+            "dm: vm2 device 0x10 INTx 37 -> line 37: bound" in dm4 and \
             dm4[-1] == "dm: vm2 real-time, left running", dm4
         q.focus(2)
         late = q.command(f"od -An -tx4 -N4 {cfg} && {r0} 4 4 0x0f0f0f0f && {r0} 4 4").split()
@@ -1410,7 +1442,8 @@ def run(log):
         assert len(quiet) == 3, q.transcript[mark:]
         print(f"HV-037/ARM: Service VM without PCI; real-time VM2 --pt 0x10: tree + pcie@3f000000, "
               f"probe-only; 00:02.0 1234:11e8 alone, BAR0 0x{bar0:x} (GPA = HPA, cannot move), ID "
-              f"{regs[0]} and ~x; 00:00.0, 00:01.0 all ones; DM exit: "
+              f"{regs[0]} and ~x; 00:00.0, 00:01.0 all ones; edu DMA through its RAM ok, "
+              f"0x80080000 blocked (SMMU fault), 4 INTx on INTID 37; DM exit: "
               f"{dm4[-1][4:]}, config and BAR still answer; destroyed: quiesced x{len(quiet)}, "
               f"{len(steps)} assign/deassign/lifecycle steps exact", flush=True)
         # DM-004/common (ADR-0038): the DM launches the post-launched VM2 on

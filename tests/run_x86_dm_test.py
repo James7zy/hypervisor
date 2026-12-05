@@ -38,6 +38,20 @@ RT_DM = ("hyper-dm --vmid 2 --kernel /guest/bzImage --ramdisk /guest/initramfs.c
          "--cpu_affinity 5,4 --rtvm --pt 0x30 > /tmp/dm4.log 2>&1 & echo $! > /tmp/dm4.pid")
 RT_LSPCI = ["00:06.0 Class 00ff: 1234:11e8", "00:1e.0 Class 0880: 8086:25ab i6300ESB timer"]
 EDU = "/sys/bus/pci/devices/0000:00:06.0"
+# pt DMA and INTx: VM2's edu copies through its own RAM and is refused the
+# Service VM's kernel (BOARD_LINUX_IMAGE_PA), each of its 4 transfers
+# raising INTA -- host GSI 22 (q35, slot 6), VM2's GSI 18 (its _PRT).
+EDU_DMA = "busybox insmod /lib/edu_dma.ko outside=0x41000000; busybox dmesg | busybox grep edu_dma:; " \
+          "busybox grep edu_dma /proc/interrupts"
+EDU_DMA_OK = ["edu_dma: 0000:00:06.0 irq {}", "edu_dma: own RAM copy ok",
+              "edu_dma: outside 0x41000000 blocked", "edu_dma: 4 interrupts"]
+
+
+def edu_dma(text):
+    """(edu_dma's lines, IO-APIC pin and total of its /proc/interrupts row)."""
+    lines = [l for l in re.findall(r"(edu_dma: .*\S)\s*$", text, re.M) if "taints kernel" not in l]
+    row = re.search(r"^\s*\d+:\s+(\d+)\s+(\d+)\s+IO-APIC\s+(\d+)-fasteoi\s+edu_dma$", text, re.M)
+    return lines, (int(row.group(3)), int(row.group(1)) + int(row.group(2))) if row else None
 
 
 def irq_counts(text):
@@ -72,6 +86,12 @@ def self_test():
     assert not iomem_ok(good.replace("0009fc00-000fffff : Reserved", "0009fc00-000fffff : System RAM"))
     assert not iomem_ok(good.replace("  c0004000-c0007fff : 0000:00:02.0\n", ""))
     assert irq_counts(" 25: 1 0 IO-APIC 20-fasteoi virtio0\n 26: 1 0 0 IO-APIC 17-fasteoi virtio1\n") == {}
+    dma = ("[    9.0] edu_dma: loading out-of-tree module taints kernel.\n"
+           "[    9.1] edu_dma: 0000:00:06.0 irq 26\n[    9.3] edu_dma: own RAM copy ok\n"
+           "[    9.5] edu_dma: outside 0x41000000 blocked\n[    9.5] edu_dma: 4 interrupts\n"
+           " 11:          3          1   IO-APIC  18-fasteoi   edu_dma\n")
+    assert edu_dma(dma) == ([l.format(26) for l in EDU_DMA_OK], (18, 4))
+    assert edu_dma(dma.replace("18-fasteoi", "18-edge"))[1] is None
     print("x86 DM parser self-test PASS")
 
 
@@ -216,6 +236,14 @@ def run(log, vmx=False):
         res = cmd(q, f"busybox head -n1 {EDU}/resource").split()
         assert int(res[0], 16) == int(bar, 16), (res, bar)     # GPA = HPA
         edu_rw(q, 0x12345678)
+        lines, row = edu_dma(cmd(q, EDU_DMA, 30))
+        # (Linux numbers the IRQ its own way; the row has the IO-APIC pin.)
+        assert row == (18, 4) and len(lines) == 4 and lines[1:] == EDU_DMA_OK[1:] and \
+            re.fullmatch(EDU_DMA_OK[0].format(r"\d+"), lines[0]), (lines, row)
+        # VT-d records the fault; QEMU's AMD-Vi blocks a walk that meets an
+        # empty entry without logging it (ADR-0043), so there only the zeros.
+        assert not vmx or re.search(r"\[hv\] IOMMU: DMA blocked: dev 0x30 \(VM2\) read 0x41000000 ",
+                                    q.transcript), "outside read not reported"
         # Assignment is the Service VM's call alone: VM2's own is refused.
         own = cmd(q, "busybox insmod /lib/hsm.ko; /hsm_test 2 dev assign 2 0x30").strip()
         assert own.splitlines()[-1] == "HSM: vm2 assign 2 0x30 rc -1", own
@@ -224,7 +252,8 @@ def run(log, vmx=False):
         dm4 = cmd(q, "p=$(cat /tmp/dm4.pid); kill $p; wait $p; echo rc=$?; cat /tmp/dm4.log", 30)
         dm4 = [l for l in dm4.splitlines() if l.startswith("dm: ") or l.startswith("rc=")]
         assert dm4[0] == "rc=0" and dm4[1].startswith("dm: vm2 created") and \
-            dm4[2:4] == ["dm: vm2 affinity 5,4, real-time", "dm: vm2 device 0x30 assigned"] and \
+            dm4[2:5] == ["dm: vm2 affinity 5,4, real-time", "dm: vm2 device 0x30 assigned",
+                         "dm: vm2 device 0x30 INTx 22 -> line 18: bound"] and \
             dm4[-1] == "dm: vm2 real-time, left running", dm4
         q.focus(2)
         prompt(q)
@@ -247,7 +276,8 @@ def run(log, vmx=False):
             "failure in log"
         print(f"HV-037/AMD: real-time VM2 --pt 0x30: lspci {', '.join(l[:7] for l in RT_LSPCI)} only; "
               f"0:6.0 config 1234:11e8, BAR0 {bar} (GPA = HPA) ID 0x10000ed and ~x, /init in "
-              f"{boot_rt:.0f} s; its own assign refused (EPERM); DM exit: {dm4[-1][4:]}, config and "
+              f"{boot_rt:.0f} s; edu DMA through its RAM ok, 0x41000000 blocked{' (VT-d fault)' if vmx else ''}, 4 INTx "
+              f"on host GSI 22 -> GSI 18; its own assign refused (EPERM); DM exit: {dm4[-1][4:]}, config and "
               f"BAR still answer; destroyed, then assigned again 0 / EBUSY / deassigned 0", flush=True)
         print("x86 DM PASS", flush=True)
     finally:
