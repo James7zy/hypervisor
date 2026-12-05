@@ -6,6 +6,21 @@
 >
 > 下面按时间倒序的“修订”块记录各票的增量；§1–§9 的正文已在 XL-013（2026-12-03）对齐到当前代码。
 >
+> **HV-037/ARM 修订（2026-12-05）**：arm64 有了 hypervisor 侧的 PCI，做法与 x86 相同。架构中立的部分（枚举 `pci_scan`、
+> 配置空间模拟 `pci_vdev`）从 `arch/x86/common/` 搬到 `common/pci/`，头文件是 `include/pci.h`。新写的 `pci_place_bars` 也放在这里：
+> 没有固件，hypervisor 把总线 0 的内存 BAR 按从大到小放进 `BOARD_PCIE_MMIO`，每个至少独占一页。arm64 的配置访问是 `guest/pci_ecam.c`，
+> 直接读写 ECAM，不加锁。只有 `CONFIG_ARM_SMMUV3` 构建在启动时扫描：那台机器要用 `iommu=smmuv3,highmem-ecam=off` 启动。
+> `vm_config_arch.pt_sid[]` 改名 `pt_bdf[]`，`vm_arch_create` 对其中每个功能调 `pt_pci_vm_assign`（`guest/pt_pci.c`），依次做：
+> - 检查：不是 hypervisor 自己的功能；它的 ECAM 页和 BAR 不在任何 VM 的 `dev_win` 下；BAR 已放置且是整页；
+> - `iommu_assign`；
+> - 把 BAR 按 GPA = HPA 映射进 Stage-2；
+> - 占一个 `vdevs` 槽。
+>
+> 有 `pt_bdf` 的 VM 在自己的 MMIO 总线上注册 ECAM 的 16 MB 窗口（`ecam_access`）。本 VM 的功能交给 `pci_vdev`，其余访问读全 1、写丢弃：
+> 别的 BDF、0x100 以上、8 字节或不对齐的访问。smmu 场景的 VM1 改走这条路，VM0 仍原样拿着 `00:03.0`，作为 SMMU 的反向判据。
+> 链接脚本的 `.bss` 改按对齐排序，否则 `svm_smmu` 镜像会压到 SVM 的 RAM。没有 quiesce，也不支持运行期 assign。见
+> [spec](../../superpowers/specs/2026-12-05-hv037-arm-pci-design.md)。
+>
 > **HV-021 修订（2026-12-04）**：DM 拉起的 VM 有了虚拟 ITS 与 LPI（`vgic/vgic_its.c`，只做物理 LPI，没有 GICv4）。ITS 帧在
 > `0x0808_0000`（128 KB，QEMU virt 的位置），挂在 VM 自己的 MMIO 总线上；寄存器只有 CTLR、IIDR、TYPER、CBASER、CWRITER、CREADR、
 > BASER0/1（Device、Collection，平坦表）与 TRANSLATER（guest 自己写被忽略）。Device 表、Collection 表与 ITT 都在 guest 内存里（Xen 的做法），
@@ -299,6 +314,7 @@ flowchart TB
         PCPU["common/percpu.c"]
         HVT["common/timer/hv_timer.c<br/>每 pCPU 截止时间队列"]
         MMIO["common/io/mmio.c<br/>MMIO 总线"]
+        PCI["common/pci/<br/>pci.c 枚举与 BAR 放置<br/>pci_vdev.c 配置空间"]
         DM["dm/<br/>console vuart vwdt hv_shell"]
         DRV["drivers/uart/pl011.c<br/>物理 UART"]
         LIB["lib/<br/>printk string"]
@@ -308,6 +324,7 @@ flowchart TB
         HEAD["boot/<br/>head.S vectors.S"]
         CPU["cpu/<br/>cpu.c secondary.c psci.c"]
         GUEST["guest/vm.c<br/>vm_arch_* vcpu_arch_*"]
+        PTPCI["guest/pt_pci.c pci_ecam.c<br/>PCI 直通与 ECAM 陷入"]
         MMU["mmu/stage2.c<br/>stage2_build.c：初始建表与授权自检"]
         EXIT["vmexit/<br/>vmexit.c data_abort.c<br/>vpsci.c vmexit_asm.S"]
         IRQ["irq/<br/>gic_v3.c irq_handler.c"]
@@ -327,6 +344,9 @@ flowchart TB
     VMC --> PCPU
     GUEST --> MMU
     GUEST --> VGIC
+    GUEST --> PTPCI
+    PTPCI --> PCI
+    PTPCI -->|ecam_access| MMIO
     CPU --> IRQ
     CPU --> TIMER
     EXIT -->|mmio_bus_dispatch(出错 VM 的总线)| MMIO
@@ -636,7 +656,7 @@ VM 取得焦点时（`vm_console`、退出 shell）先把它攒着的半行原�
   前向进度，不保证时延）；掩中断构型只在 QEMU 验证（真机 M15）。
 - **`vm_console <n>` 接受已停机的 VM**：焦点切过去后不会卡死（H-249 后物理 FIFO 总是读空），但输入被丢弃。
 - **DM 一次只服务一个 VM**：一个 io_req 消费者；DM 被 SIGKILL 后它拉起的 VM 无人处理；两次 lifeline 事件之间会合并。
-- **ARM 有静态配置的无 DMA 设备 MMIO 直通**（HV-027/ARM，`dev_win`），以及 Service VM 在 CREATED 时运行期分配的（HSM-009，`HC_DEV_ASSIGN`，只限 board 的 `BOARD_PT_MMIO_DEVS`，今天是 PL061；destroy 收回，reset 保留，没有设备复位）；**DMA 隔离只在 `CONFIG_ARM_SMMUV3` 构建里有**（HV-028/ARM，只在 QEMU 的测试 profile 里用过）；PCI 配置空间模拟（HV-037 只在 x86 做了，ARM 见其 spec 的已知缺口；DM-012/ARM 是 DM 侧的）与 MSI 都还没有。
+- **ARM 有静态配置的无 DMA 设备 MMIO 直通**（HV-027/ARM，`dev_win`），以及 Service VM 在 CREATED 时运行期分配的（HSM-009，`HC_DEV_ASSIGN`，只限 board 的 `BOARD_PT_MMIO_DEVS`，今天是 PL061；destroy 收回，reset 保留，没有设备复位）；**DMA 隔离与 hypervisor 侧 PCI 只在 `CONFIG_ARM_SMMUV3` 构建里有**（HV-028/ARM、HV-037/ARM，只在 QEMU 的测试 profile 里用过：静态 `pt_bdf`、总线 0、BAR 由 hypervisor 放置；没有 quiesce、运行期 assign、DM 拉起的 VM 的 `--pt`）；MSI 还没有。
 - **真机未验证**：缓存维护（DM 装载、HV-047 的重建）、TLB / VMID 协议，都只在 QEMU 上跑过。
 - **DM 没起来时 VM1 访问转发地址会一直阻塞**：转发的 MMIO 要等 Service VM 交还。DM 崩溃时（H-245）HSM 按
   fd 记录请求属主，`release()` 把死去的 DM 拿着的请求放回队列，同一 VM 的新 DM 附着后接着服务；不自动重启 DM。
