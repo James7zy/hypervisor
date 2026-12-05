@@ -87,6 +87,12 @@ struct guest_dt {
     uint64_t virtio_slots;
     /* DM-013: a real-time VM -- no node for the DM's RTC or PCI bus. */
     int rtvm;
+    /* HV-037/ARM: a real-time VM given a PCI function (--pt BDF): a PCI
+     * bus node all the same, the hypervisor's -- its ECAM trap answers
+     * only for that function, its BARs sit GPA = HPA in the MMIO window,
+     * where the hypervisor placed them (so the guest only claims them:
+     * linux,pci-probe-only); no INTx, no MSI. */
+    int pt_pci;
     /* DM-014/ARM: the Service VM's own tree (/sys/firmware/fdt); psci,
      * cpus, timer and the GIC come from it, nothing else does. */
     const void *host;

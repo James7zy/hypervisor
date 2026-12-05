@@ -79,6 +79,7 @@ int vm_arch_destroy(struct vm *m)
 {
     stage2_destroy(m);
     pt_mmio_vm_release(m);      /* HSM-009: its run-time devices are free */
+    pt_pci_vm_release(m);       /* HV-037/ARM: and its run-time ECAM window */
     return 0;
 }
 

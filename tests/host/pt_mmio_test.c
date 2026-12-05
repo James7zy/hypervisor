@@ -36,6 +36,13 @@ int vm_arch_mem_region(struct vm *m, u32 op, u64 ipa, u64 pa, u64 len, u32 prot)
 
 #define PL061 0x09030000ULL
 
+/* HV-037/ARM: ids up to 0xFFFF are PCI functions (pt_pci.c's). */
+static u32 pci_calls, pci_bdf;
+static struct vm *pci_vm;
+int pt_pci_dev_assign(struct vm *m, u32 bdf) { pci_calls++; pci_vm = m; pci_bdf = bdf; return 7; }
+int pt_pci_dev_deassign(struct vm *m, u32 bdf) { pci_calls += 0x100; pci_vm = m; pci_bdf = bdf; return 8; }
+void pt_pci_vm_quiesce(struct vm *m) { pci_calls += 0x10000; pci_vm = m; }
+
 int main(void)
 {
     struct vm *a = &vm[1], *b = &vm[2];
@@ -47,7 +54,13 @@ int main(void)
     TEST_ASSERT(vm_arch_dev_assign(a, BOARD_SMMUV3_BASE) == VM_DEV_EPERM);
     TEST_ASSERT(vm_arch_dev_assign(a, 0x09040000ULL) == VM_DEV_ENODEV);
     TEST_ASSERT(vm_arch_dev_assign(a, PL061 + 0x1000) == VM_DEV_ENODEV);   /* not its base */
-    TEST_ASSERT(s2_calls == 0);
+    TEST_ASSERT(s2_calls == 0 && pci_calls == 0);
+    /* A BDF goes to pt_pci.c, its answer back as it is; 64 KB does not. */
+    TEST_ASSERT(vm_arch_dev_assign(a, 0xFFFF) == 7 && pci_vm == a && pci_bdf == 0xFFFFU);
+    TEST_ASSERT(vm_arch_dev_deassign(b, 0x10) == 8 && pci_vm == b && pci_bdf == 0x10U);
+    TEST_ASSERT(vm_arch_dev_assign(a, 0x10000) == VM_DEV_ENODEV && pci_calls == 0x101U);
+    vm_arch_dev_quiesce(b);
+    TEST_ASSERT(pci_calls == 0x10101U && pci_vm == b && s2_calls == 0);
 #ifdef PT_CLAIM
     TEST_ASSERT(vm_arch_dev_assign(a, PL061) == VM_DEV_EBUSY);
     TEST_ASSERT(vm_arch_dev_assign(b, PL061) == VM_DEV_EBUSY);
@@ -86,7 +99,7 @@ int main(void)
     pt_mmio_vm_release(b);
     TEST_ASSERT(s2_calls == n);
     TEST_ASSERT(vm_arch_dev_assign(a, PL061) == 0);
-    vm_arch_dev_quiesce(a);                         /* nothing to do, nothing done */
+    vm_arch_dev_quiesce(a);                         /* nothing to do for the PL061 */
     TEST_ASSERT(s2_calls == n + 1 && vm_arch_dev_assign(b, PL061) == VM_DEV_EBUSY);
     printf("pt_mmio %s (%d assertions)\n", tests_failed ? "FAIL" : "PASS", tests_run);
 #endif
