@@ -11,6 +11,7 @@
 #include "pci.h"
 #include "vendor.h"
 #include "ioapic.h"
+#include "acpi.h"
 
 /* Built by entry.S, lowest address first. */
 struct x86_frame {
@@ -82,6 +83,28 @@ void x86_percpu_bind(u32 pcpu)
     x86_set_this_percpu(&percpu[pcpu]);
 }
 
+/* HV-062: the platform's S5 registers, read once at boot (the tables are
+ * the firmware's, outside every VM); s5_why says why not if they are not
+ * usable, and cpu_arch_system_off then only halts. */
+static struct acpi_s5 s5;
+static const char *s5_why = "not probed";
+
+static void s5_init(void)
+{
+    const u8 *fadt = acpi_find("FACP");
+    u64 dsdt = 0;
+
+    s5_why = fadt == NULL ? "no FADT" : acpi_fadt_pm1(fadt, &s5, &dsdt);
+    if (s5_why == NULL)
+        s5_why = acpi_dsdt_s5((const u8 *)(uintptr_t)dsdt, &s5);
+    if (s5_why == NULL)
+        printk("x86: ACPI S5: PM1a_CNT 0x%x SLP_TYP %u, PM1b_CNT 0x%x SLP_TYP %u\n",
+               (unsigned)s5.pm1a_cnt, (unsigned)s5.slp_typ_a,
+               (unsigned)s5.pm1b_cnt, (unsigned)s5.slp_typ_b);
+    else
+        printk("x86: ACPI S5: none (%s): system off halts\n", s5_why);
+}
+
 void cpu_arch_init(void)
 {
     x86_mmu_init();                       /* HV-038/x86: before any AP starts */
@@ -111,6 +134,7 @@ void cpu_arch_init(void)
     pci_scan();                           /* XL-022: before any VM is created */
     printk("x86: PCI: %u devices\n", (unsigned)pci_n_pdevs);
     x86_iommu_init();
+    s5_init();
 #ifdef CONFIG_X86_WX_TEST
     x86_wx_test();                        /* test-only (HV-038/x86) */
 #endif
@@ -146,10 +170,35 @@ void cpu_arch_halt(void)
         __asm__ volatile("cli; hlt");
 }
 
-/* shortcut: no ACPI S5 yet (PM1a_CNT and \_S5 from the FADT): the other
- * pCPUs are idle, this one halts; do it with the AMD/Intel Extended batch. */
+#define PM1_SLP_TYP_SHIFT  10U
+#define PM1_SLP_TYP_MASK   (7U << PM1_SLP_TYP_SHIFT)
+#define PM1_SLP_EN         (1U << 13)
+
+/* Keeps the register's other bits, as ACPI asks (Linux does the same). */
+static void pm1_sleep(u16 port, u8 typ)
+{
+    u32 v = (u32)inw(port) & ~(PM1_SLP_TYP_MASK | PM1_SLP_EN);
+
+    outw(port, (u16)(v | ((u32)typ << PM1_SLP_TYP_SHIFT) | PM1_SLP_EN));
+}
+
+/* HV-062 (ACRN's shutdown_system): every VM is off, so the other pCPUs are
+ * idle; S5 through PM1a (and PM1b), and if the machine is still on 100 ms
+ * later, or there is no usable S5, this pCPU halts as before.
+ * shortcut: no ACPI_ENABLE through SMI_CMD first: QEMU and firmware that
+ * traps SLP_EN in SMM power off either way; add it if a board halts here. */
 void cpu_arch_system_off(void)
 {
+    if (s5_why == NULL) {
+        pm1_sleep(s5.pm1a_cnt, s5.slp_typ_a);
+        if (s5.pm1b_cnt != 0U)
+            pm1_sleep(s5.pm1b_cnt, s5.slp_typ_b);
+        for (u64 t = cpu_arch_now() + cpu_arch_timer_freq() / 10U; cpu_arch_now() < t; ) {
+            __asm__ volatile("pause");
+        }
+        s5_why = "still on after the S5 write";
+    }
+    printk("x86: system off: %s - halting\n", s5_why);
     cpu_arch_halt();
 }
 
