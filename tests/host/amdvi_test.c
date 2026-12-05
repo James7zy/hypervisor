@@ -91,6 +91,9 @@ static void test_dte(void)
     TEST_ASSERT((d[0] & 0x000FFFFFFFFFF000ULL) == (u64)(uintptr_t)root);
     TEST_ASSERT((d[0] >> 61) == 3U);                      /* IR, IW */
     TEST_ASSERT(d[1] == 2U && d[2] == 1U && d[3] == 0U);  /* MSIs aborted */
+    amdvi_dte_released(d);                                /* detach, over the attached entry */
+    TEST_ASSERT(d[0] == 3U && d[1] == 0U && d[3] == 0U);  /* V, TV; Mode 0, no IR / IW */
+    TEST_ASSERT(d[2] == 1U);                              /* IV, IntCtl 00b: MSIs still aborted */
 }
 
 static u8 ivrs[128];

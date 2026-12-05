@@ -141,8 +141,9 @@ static void evt_drain(struct hv_timer *t)
     hv_timer_add(t, current_vcpu_id(), cpu_arch_now() + cpu_arch_timer_freq() / 100U);
 }
 
-/* The I/O APIC's interrupts pass (no interrupt remapping; a blocked DTE
- * keeps IV = 0, amdvi_tbl.h). */
+/* The I/O APIC's interrupts pass: no interrupt remapping, and its DTE,
+ * like every requester never given to a VM, keeps IV = 0 (amdvi_tbl.h).
+ * Only a VM's devices, attached or released, have IV = 1. */
 u64 x86_iommu_rte(u32 pin, u64 rte)
 {
     (void)pin;
@@ -249,9 +250,11 @@ void iommu_arch_detach(u32 dev)
     u16 old = (u16)devtab[dev][1];
     u64 e[4];
 
-    amdvi_dte_blocked(e);
+    amdvi_dte_released(e);
     devtab[dev][0] = e[0];                  /* permissions off first */
     __asm__ volatile("" ::: "memory");
     devtab[dev][1] = e[1];
+    devtab[dev][2] = e[2];                  /* its MSIs stay aborted */
+    devtab[dev][3] = e[3];
     inval((u16)dev, true, old);             /* its cached translations too */
 }
