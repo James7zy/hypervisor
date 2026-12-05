@@ -64,3 +64,53 @@ bool vmx_reinject(u32 idt_info)
     return (idt_info & VMX_INTR_VALID) != 0U &&
            (t == VMX_INTR_EXT || t == VMX_INTR_NMI || t == VMX_INTR_HW_EXC);
 }
+
+#define CR0_PE   (1ULL << 0)
+#define CR0_NW   (1ULL << 29)
+#define CR0_CD   (1ULL << 30)
+#define CR0_PG   (1ULL << 31)
+#define CR4_PAE  (1ULL << 5)
+#define CR4_VMXE (1ULL << 13)
+#define EFER_LME (1ULL << 8)
+#define EFER_LMA (1ULL << 10)
+#define CS_AR_L  (1U << 13)
+
+/* Qualification: 3:0 the CR, 5:4 the access (0: MOV to), 11:8 the GPR. */
+int vmx_mov_cr(u64 qual, const u64 *gpr, struct vmx_regs *r, const struct vmx_cr_caps *k,
+               u64 *cr0_shadow, u64 *cr4_shadow)
+{
+    u32 n = (u32)(qual >> 8) & 0xFU, cr = (u32)qual & 0xFU;
+    u64 val = n == 4U ? r->val[VMX_RSP] : gpr[n];
+    u64 efer = r->val[VMX_EFER];
+
+    if ((qual & 0x30U) != 0U || (cr != 0U && cr != 4U))
+        return VMX_CR_NOT;
+    if (cr == 4U) {
+        /* No nested VMX (CPUID hides it); outside fixed1: reserved. */
+        if ((val & CR4_VMXE) != 0U || (val & ~k->cr4_fixed1) != 0U ||
+            ((efer & EFER_LMA) != 0U && (val & CR4_PAE) == 0U))
+            return VMX_CR_GP;
+        *cr4_shadow = val;
+        vmx_reg_set(r, VMX_CR4, vmx_cr_fixed(val, k->cr4_fixed0, k->cr4_fixed1, 0));
+        return VMX_CR_DONE;
+    }
+    u64 old = r->val[VMX_CR0];             /* PE / PG: the guest's own */
+
+    if ((val >> 32) != 0U || ((val & CR0_NW) != 0U && (val & CR0_CD) == 0U) ||
+        ((val & CR0_PG) != 0U && (val & CR0_PE) == 0U))
+        return VMX_CR_GP;
+    if ((old & CR0_PG) == 0U && (val & CR0_PG) != 0U && (efer & EFER_LME) != 0U) {
+        if ((r->val[VMX_CR4] & CR4_PAE) == 0U)
+            return VMX_CR_GP;
+        efer |= EFER_LMA;
+    } else if ((old & CR0_PG) != 0U && (val & CR0_PG) == 0U && (efer & EFER_LMA) != 0U) {
+        if ((r->val[VMX_CS_AR] & CS_AR_L) != 0U)    /* paging off in 64-bit mode */
+            return VMX_CR_GP;
+        efer &= ~EFER_LMA;
+    }
+    if (efer != r->val[VMX_EFER])
+        vmx_reg_set(r, VMX_EFER, efer);
+    *cr0_shadow = val;
+    vmx_reg_set(r, VMX_CR0, vmx_cr_fixed(val, k->cr0_fixed0, k->cr0_fixed1, CR0_PE | CR0_PG));
+    return ((old ^ val) & CR0_PG) != 0U ? VMX_CR_PG : VMX_CR_DONE;
+}

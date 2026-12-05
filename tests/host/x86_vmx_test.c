@@ -5,7 +5,8 @@
  * exit decoding: I/O qualification, EPT violation -> MMIO, re-injection.
  * HV-042/Intel: interrupt injection, the window and the TPR threshold on
  * the real vLAPIC model; MOV CR8 without TPR shadow.
- * HV-045/Intel: which INVVPID the VPIDs get, if any. */
+ * HV-045/Intel: which INVVPID the VPIDs get, if any.
+ * HV-059: MOV to CR0 / CR4 on a host-owned bit, EFER.LMA with CR0.PG. */
 #include "host_test.h"
 #include "../../hypervisor/arch/x86/common/vlapic.h"
 #include "../../hypervisor/arch/x86/vmx/vmcs.h"
@@ -213,6 +214,70 @@ static void test_invvpid(void)
     TEST_ASSERT(vmx_invvpid_type(0) == 0U);
 }
 
+/* This host's fixed MSRs (the HV-058 spec): CR0 PE NE PG, CR4 VMXE. */
+static const struct vmx_cr_caps caps = { 0x80000021ULL, 0xFFFFFFFFULL, 0x2000ULL, 0x772FFFULL };
+
+static void test_mov_cr(void)
+{
+    struct vmx_regs r = { .dirty = 0 };
+    u64 gpr[16] = { 0 }, cr0 = 0x10, cr4 = 0;
+
+    /* Linux's AP trampoline after a SIPI: real mode (shadow ET, NE clear),
+     * CR4.PAE and EFER.LME set, then MOV CR0, EAX = CR0_STATE: paging on,
+     * long mode active (LMA), NE now in the guest's view too. */
+    r.val[VMX_CR0] = vmx_cr_fixed(cr0, caps.cr0_fixed0, caps.cr0_fixed1, 0x80000001ULL);
+    r.val[VMX_CR4] = 0x2020;
+    r.val[VMX_EFER] = 0x100;
+    gpr[0] = 0x80050033;
+    TEST_ASSERT(vmx_mov_cr(0x000, gpr, &r, &caps, &cr0, &cr4) == VMX_CR_PG && cr0 == 0x80050033 &&
+                r.val[VMX_CR0] == 0x80050033 && r.val[VMX_EFER] == 0x500 &&
+                r.dirty == ((1U << VMX_CR0) | (1U << VMX_EFER)));
+    /* NE cleared by the guest: shadow only, the VMCS keeps it; no PG change. */
+    r.dirty = 0;
+    gpr[2] = 0x80050013;
+    TEST_ASSERT(vmx_mov_cr(0x200, gpr, &r, &caps, &cr0, &cr4) == VMX_CR_DONE && cr0 == 0x80050013 &&
+                r.val[VMX_CR0] == 0x80050033 && r.dirty == (1U << VMX_CR0));
+    /* Paging off in 64-bit mode (CS.L): #GP; in compatibility mode: LMA off. */
+    r.val[VMX_CS_AR] = 0xA09B;
+    gpr[1] = 0x11;
+    TEST_ASSERT(vmx_mov_cr(0x100, gpr, &r, &caps, &cr0, &cr4) == VMX_CR_GP && cr0 == 0x80050013);
+    r.val[VMX_CS_AR] = 0xC09B;
+    TEST_ASSERT(vmx_mov_cr(0x100, gpr, &r, &caps, &cr0, &cr4) == VMX_CR_PG && cr0 == 0x11 &&
+                r.val[VMX_CR0] == 0x31 && r.val[VMX_EFER] == 0x100);
+    /* PG with LME but without PAE; PG without PE; NW without CD; 63:32. */
+    r.val[VMX_CR4] = 0x2000;
+    gpr[1] = 0x80000011;
+    TEST_ASSERT(vmx_mov_cr(0x100, gpr, &r, &caps, &cr0, &cr4) == VMX_CR_GP && cr0 == 0x11);
+    gpr[1] = 0x80000010;
+    TEST_ASSERT(vmx_mov_cr(0x100, gpr, &r, &caps, &cr0, &cr4) == VMX_CR_GP);
+    gpr[1] = 0x20000011;
+    TEST_ASSERT(vmx_mov_cr(0x100, gpr, &r, &caps, &cr0, &cr4) == VMX_CR_GP);
+    gpr[1] = 0x100000011ULL;
+    TEST_ASSERT(vmx_mov_cr(0x100, gpr, &r, &caps, &cr0, &cr4) == VMX_CR_GP && cr0 == 0x11);
+    /* Without LME paging comes on in 32-bit mode: no LMA. */
+    r.val[VMX_EFER] = 0;
+    gpr[1] = 0x80000011;
+    TEST_ASSERT(vmx_mov_cr(0x100, gpr, &r, &caps, &cr0, &cr4) == VMX_CR_PG && r.val[VMX_EFER] == 0);
+    /* CR4 from RSP (the VMCS's): VMXE stays the host's in the VMCS. */
+    r.val[VMX_RSP] = 0x6F0;
+    TEST_ASSERT(vmx_mov_cr(0x404, gpr, &r, &caps, &cr0, &cr4) == VMX_CR_DONE && cr4 == 0x6F0 &&
+                r.val[VMX_CR4] == 0x26F0);
+    /* VMXE (no nested VMX), LA57 (outside fixed1), PAE off under LMA: #GP. */
+    gpr[5] = 0x2020;
+    TEST_ASSERT(vmx_mov_cr(0x504, gpr, &r, &caps, &cr0, &cr4) == VMX_CR_GP && cr4 == 0x6F0);
+    gpr[5] = 0x1020;
+    TEST_ASSERT(vmx_mov_cr(0x504, gpr, &r, &caps, &cr0, &cr4) == VMX_CR_GP);
+    r.val[VMX_EFER] = 0x500;
+    gpr[5] = 0x6D0;
+    TEST_ASSERT(vmx_mov_cr(0x504, gpr, &r, &caps, &cr0, &cr4) == VMX_CR_GP && cr4 == 0x6F0);
+    /* MOV to CR3 / CR8, MOV from CR0, CLTS, LMSW: not this. */
+    TEST_ASSERT(vmx_mov_cr(0x003, gpr, &r, &caps, &cr0, &cr4) == VMX_CR_NOT);
+    TEST_ASSERT(vmx_mov_cr(0x008, gpr, &r, &caps, &cr0, &cr4) == VMX_CR_NOT);
+    TEST_ASSERT(vmx_mov_cr(0x010, gpr, &r, &caps, &cr0, &cr4) == VMX_CR_NOT);
+    TEST_ASSERT(vmx_mov_cr(0x020, gpr, &r, &caps, &cr0, &cr4) == VMX_CR_NOT);
+    TEST_ASSERT(vmx_mov_cr(0x030, gpr, &r, &caps, &cr0, &cr4) == VMX_CR_NOT);
+}
+
 int main(void)
 {
     test_cache();
@@ -223,6 +288,7 @@ int main(void)
     test_irq_flush();
     test_cr8();
     test_invvpid();
+    test_mov_cr();
     printf("x86_vmx %s (%d assertions)\n", tests_failed ? "FAIL" : "PASS", tests_run);
     return tests_failed != 0;
 }

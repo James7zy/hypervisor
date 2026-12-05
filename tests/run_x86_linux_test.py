@@ -1,6 +1,10 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: BSD-3-Clause
-"""x86 Linux gate (HV-054): two SMP Linux VMs, console focus, IPI wake, guest reset."""
+"""x86 Linux gate (HV-054): two SMP Linux VMs, console focus, IPI wake, guest reset.
+
+--vmx (HV-059): the VMX backend under KVM (nested VMX), the static part only
+-- both VMs to a shell with the checks above, VM1's watchdog and reboot. The
+Service VM's HSM and the DM-launched VM2 are the Intel-DM batch's."""
 import argparse
 import os
 import re
@@ -14,6 +18,7 @@ from run_linux_xvm_test import (ABI, INPUT_SYSFS, MOCK, PROC_STATE, SCHED_PICKS,
 # Images staged by QEMU's loader at each VM's ram_pa + the builder's GPAs
 # (board.h, x86_boot.h): bzImage at 64 MB, initramfs at 128 MB.
 STAGE = {0: (0x44000000, 0x48000000), 1: (0x84000000, 0x88000000)}
+FAILED = r"Kernel panic|\[hv\] BUG|parked|EXCEPTION"
 FORBIDDEN = r"FW_BUG|APIC ID mismatch|failed to report alive|unchecked MSR|ACPI (BIOS )?Error"
 # Linux skips the IPI when CPU1 is awake already (49 of 50 seen), so 90%.
 IPI_RUNS, IPI_MIN, IPI_SECS = 50, 45, 10
@@ -98,8 +103,10 @@ PT_MACHINE = ["-M", "q35", "-m", "2560M", "-device", "amd-iommu,pt=off",
               "-device", "edu,addr=6,dma_mask=0xffffffff"]
 
 
-def qemu_argv(pt=False):
-    argv = ["qemu-system-x86_64", "-accel", "tcg", "-cpu", "qemu64,+svm,+npt,-hypervisor,+xsave",
+def qemu_argv(pt=False, vmx=False):
+    cpu = ["-accel", "kvm", "-cpu", "host,-hypervisor"] if vmx else \
+        ["-accel", "tcg", "-cpu", "qemu64,+svm,+npt,-hypervisor,+xsave"]
+    argv = ["qemu-system-x86_64"] + cpu + [
             "-smp", "6", "-nodefaults", "-no-reboot", "-display", "none",
             "-serial", "stdio"] + (PT_MACHINE if pt else ["-m", "3G"])
     for vm, (bz, rd) in STAGE.items():
@@ -218,8 +225,51 @@ def upcall_line(q):
     return upcall_count(row), row
 
 
-def run(log):
-    q = Qemu(log, qemu_argv(), dict(os.environ))
+def hsm_checks(q):
+    """The Service VM's HSM (svm only, see --vmx); its upcall count."""
+    # HSM-007/AMD: the Service VM's HSM loads (HC_VERSION's major
+    # matches), finds its upcall line in the DSDT (the event fd needs
+    # it) and queries through VMMCALL.
+    q.focus(0)
+    cmd(q, "busybox insmod /lib/hsm.ko")
+    assert re.search(r"^hsm ", cmd(q, "cat /proc/modules"), re.M), "hsm not loaded"
+    # HSM-011 on x86: the HSM registered a trace and a log buffer on
+    # each of the hypervisor's pCPUs (VM0 has two vCPUs; it probes).
+    bufs = cmd(q, f"busybox dmesg | busybox grep -c 'hsm: trace/log buffers on {PCPUS} pCPUs'; "
+                  "busybox ls /dev | busybox grep -E '^acrn_(trace|hvlog)_' | busybox sort").split()
+    assert bufs == ["1"] + [f"acrn_hvlog_{c}" for c in range(PCPUS)] + \
+        [f"acrn_trace_{c}" for c in range(PCPUS)], bufs
+    ev = cmd(q, "/hsm_test 0 evfd").strip()
+    assert ev == "HSM: vm0 evfd range -22 none -22 set 0 again -16 other -1 drop 0", ev
+    # HSM-010 on x86, as on arm64: the ioeventfd / irqfd refusals on VM 3
+    # (none here either); the tool exits holding seven ioeventfds and a
+    # LEVEL irqfd, and the close drops them.
+    iofd = [l for l in cmd(q, "/hsm_test 0 iofd").splitlines() if l.startswith("HSM: ")]
+    assert iofd == [
+        "HSM: vm0 ioeventfd range -22 len -22 align -22 wide -22 pio -22 notfd -22 set 0 "
+        "dup -17 any -17 fill 7 full -28 other -2 otherfd -2 otherlen -2 drop 0 again -2",
+        "HSM: vm0 irqfd range -22 badfd -9 flags -22 set 0 dup -16 drop 0 again -2",
+    ], iofd
+    gone = cmd(q, "busybox dmesg | busybox grep -cE 'hsm: vm3 ioeventfd 0xb000050/4 data 0x[0-7] "
+                  "signalled 0$'; busybox dmesg | busybox grep -c 'hsm: vm3 irqfd line 100 injected 0$'")
+    assert gone.split()[-2:] == ["8", "2"], gone     # dropped by hand or by the close
+    print("HSM-010/AMD: " + "; ".join(l[len("HSM: vm0 "):] for l in iofd) +
+          "; the close dropped 7 ioeventfds and the irqfd", flush=True)
+    # DM-004/AMD: the HSM's default checks (as on arm64) end by starting
+    # the io_req consumer on VM1's io_req page, which the Service VM
+    # now reaches at BOARD_IO_REQ_IPA; VM1 is static, so none of its
+    # ports is forwarded (DM-012/AMD forwards a DM-launched VM's).
+    out = cmd(q, "/hsm_test 0").strip()
+    assert out == (f"HSM: vm0 version {ABI}\nHSM: vm0 query self ok\n"
+                   "HSM: vm0 query peer ok\nHSM: vm0 pause/resume ok\n"
+                   "HSM: vm0 negative ok\nHSM: vm0 io_req start"), out
+    assert cmd(q, "/hsm_test 0 stop").strip() == "HSM: vm0 io_req handled 0"
+    return upcall_line(q)[0]
+
+
+def run(log, vmx=False):
+    name = "VMX" if vmx else "SVM"
+    q = Qemu(log, qemu_argv(vmx=vmx), dict(os.environ))
     try:
         q.wait(r"^\[hv\] vuart: .* registered\n", 30)
         topology(q, "on")
@@ -227,45 +277,8 @@ def run(log):
         check_vm(q, 1, ver)              # the same ABI version word in both
         for vm in (0, 1):
             # No ^: a hypervisor line can land inside a guest's line.
-            assert re.search(rf"\[hv\] SVM: VM{vm} SIPI vCPU1 at 0x", q.transcript), vm
-        # HSM-007/AMD: the Service VM's HSM loads (HC_VERSION's major
-        # matches), finds its upcall line in the DSDT (the event fd needs
-        # it) and queries through VMMCALL.
-        q.focus(0)
-        cmd(q, "busybox insmod /lib/hsm.ko")
-        assert re.search(r"^hsm ", cmd(q, "cat /proc/modules"), re.M), "hsm not loaded"
-        # HSM-011 on x86: the HSM registered a trace and a log buffer on
-        # each of the hypervisor's pCPUs (VM0 has two vCPUs; it probes).
-        bufs = cmd(q, f"busybox dmesg | busybox grep -c 'hsm: trace/log buffers on {PCPUS} pCPUs'; "
-                      "busybox ls /dev | busybox grep -E '^acrn_(trace|hvlog)_' | busybox sort").split()
-        assert bufs == ["1"] + [f"acrn_hvlog_{c}" for c in range(PCPUS)] + \
-            [f"acrn_trace_{c}" for c in range(PCPUS)], bufs
-        ev = cmd(q, "/hsm_test 0 evfd").strip()
-        assert ev == "HSM: vm0 evfd range -22 none -22 set 0 again -16 other -1 drop 0", ev
-        # HSM-010 on x86, as on arm64: the ioeventfd / irqfd refusals on VM 3
-        # (none here either); the tool exits holding seven ioeventfds and a
-        # LEVEL irqfd, and the close drops them.
-        iofd = [l for l in cmd(q, "/hsm_test 0 iofd").splitlines() if l.startswith("HSM: ")]
-        assert iofd == [
-            "HSM: vm0 ioeventfd range -22 len -22 align -22 wide -22 pio -22 notfd -22 set 0 "
-            "dup -17 any -17 fill 7 full -28 other -2 otherfd -2 otherlen -2 drop 0 again -2",
-            "HSM: vm0 irqfd range -22 badfd -9 flags -22 set 0 dup -16 drop 0 again -2",
-        ], iofd
-        gone = cmd(q, "busybox dmesg | busybox grep -cE 'hsm: vm3 ioeventfd 0xb000050/4 data 0x[0-7] "
-                      "signalled 0$'; busybox dmesg | busybox grep -c 'hsm: vm3 irqfd line 100 injected 0$'")
-        assert gone.split()[-2:] == ["8", "2"], gone     # dropped by hand or by the close
-        print("HSM-010/AMD: " + "; ".join(l[len("HSM: vm0 "):] for l in iofd) +
-              "; the close dropped 7 ioeventfds and the irqfd", flush=True)
-        # DM-004/AMD: the HSM's default checks (as on arm64) end by starting
-        # the io_req consumer on VM1's io_req page, which the Service VM
-        # now reaches at BOARD_IO_REQ_IPA; VM1 is static, so none of its
-        # ports is forwarded (DM-012/AMD forwards a DM-launched VM's).
-        out = cmd(q, "/hsm_test 0").strip()
-        assert out == (f"HSM: vm0 version {ABI}\nHSM: vm0 query self ok\n"
-                       "HSM: vm0 query peer ok\nHSM: vm0 pause/resume ok\n"
-                       "HSM: vm0 negative ok\nHSM: vm0 io_req start"), out
-        assert cmd(q, "/hsm_test 0 stop").strip() == "HSM: vm0 io_req handled 0"
-        up0, _ = upcall_line(q)
+            assert re.search(rf"\[hv\] {name}: VM{vm} SIPI vCPU1 at 0x", q.transcript), vm
+        up0 = None if vmx else hsm_checks(q)
         # DM-017/AMD: the static VM1's watchdog, the hypervisor's PCI
         # function on VM1's own PCI0: the second stage resets VM1 and the
         # hypervisor boots it again, as on its own reboot (HV-047).
@@ -286,7 +299,7 @@ def run(log):
         q.focus(1)
         t0 = time.monotonic()
         q.send("busybox reboot -f\n")
-        q.wait(r"\[hv\] SVM: VM1 reset \(port 0xcf9\) - stopping all vCPUs\n", 30)
+        q.wait(rf"\[hv\] {name}: VM1 reset \(port 0xcf9\) - stopping all vCPUs\n", 30)
         q.wait(r"\[hv\] VM1 rebooted from its boot image \(0\)\n", 30)
         prompt(q)
         cmd(q, "busybox dmesg -n 1")     # as check_vm: no kernel lines in replies
@@ -298,6 +311,10 @@ def run(log):
         topology(q, "on")
         q.focus(0)
         assert "hv.vm=0" in cmd(q, "cat /proc/cmdline").split()
+        if vmx:
+            assert not re.search(FAILED, q.transcript), "failure in log"
+            print("x86 Linux PASS (VMX: the two static VMs)", flush=True)
+            return
         # VM1's reset posted a lifeline event: an edge on VM0's GSI 23.
         up1, row = upcall_line(q)
         assert up1 > up0, (up0, row)
@@ -827,8 +844,7 @@ def run(log):
               f"io_req {io.group(1)}, upcalls {up2} -> {up3}); "
               "its power-off ended it; a second one, with input, I2C and GPIO, stopped on SIGINT",
               flush=True)
-        assert not re.search(r"Kernel panic|\[hv\] BUG|parked|EXCEPTION", q.transcript), \
-            "failure in log"
+        assert not re.search(FAILED, q.transcript), "failure in log"
         print("x86 Linux PASS", flush=True)
     finally:
         q.close()
@@ -837,9 +853,10 @@ def run(log):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--self-test", action="store_true")
+    parser.add_argument("--vmx", action="store_true")
     parser.add_argument("--log", default="build/x86-linux-gate.log")
     args = parser.parse_args()
     if args.self_test:
         self_test()
     else:
-        run(args.log)
+        run(args.log, args.vmx)
