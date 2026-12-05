@@ -141,6 +141,14 @@ static void evt_drain(struct hv_timer *t)
     hv_timer_add(t, current_vcpu_id(), cpu_arch_now() + cpu_arch_timer_freq() / 100U);
 }
 
+/* The I/O APIC's interrupts pass (no interrupt remapping; a blocked DTE
+ * keeps IV = 0, amdvi_tbl.h). */
+u64 x86_iommu_rte(u32 pin, u64 rte)
+{
+    (void)pin;
+    return rte;
+}
+
 void x86_iommu_init(void)
 {
     const u8 *ivrs = acpi_find("IVRS");

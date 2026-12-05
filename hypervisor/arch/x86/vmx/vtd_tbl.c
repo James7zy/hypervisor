@@ -19,6 +19,23 @@ void vtd_ctx_attach(u64 ce[2], const u64 *root, u16 did)
     ce[1] = CE_AW48 | ((u64)did << 8);
 }
 
+#define IRTE_P      (1ULL << 0)
+#define IRTE_SVT_SID (1ULL << 18)           /* hi: verify the full source id */
+#define RTE_KEEP    0x1A0FFULL              /* mask 16, trigger 15, polarity 13, vector 7:0 */
+#define RTE_REMAP   (1ULL << 48)            /* interrupt format: remappable */
+
+u64 vtd_ir_ioapic(u64 irte[2], u64 rte, u16 idx, u16 sid)
+{
+    irte[0] = IRTE_P | (((rte >> 11) & 1U) << 2) |     /* DM */
+              (((rte >> 15) & 1U) << 4) |              /* TM */
+              (((rte >> 8) & 7U) << 5) |               /* DLM */
+              ((rte & 0xFFU) << 16) |                  /* vector */
+              (((rte >> 56) & 0xFFU) << 40);           /* xAPIC DST: bits 15:8 of the field */
+    irte[1] = (u64)sid | IRTE_SVT_SID;
+    return (rte & RTE_KEEP) | RTE_REMAP | ((u64)(idx & 0x7FFFU) << 49) |
+           ((u64)(idx >> 15) << 11);
+}
+
 static u16 rd16(const u8 *p) { return (u16)((u32)p[0] | ((u32)p[1] << 8)); }
 static u32 rd32(const u8 *p) { return (u32)rd16(p) | ((u32)rd16(p + 2) << 16); }
 static u64 rd64(const u8 *p) { return (u64)rd32(p) | ((u64)rd32(p + 4) << 32); }
@@ -30,8 +47,12 @@ static u64 rd64(const u8 *p) { return (u64)rd32(p) | ((u64)rd32(p + 4) << 32); }
 #define SCOPE_HDR       6U      /* type, length, flags, reserved, enumeration id, start bus */
 #define SCOPE_PCI_DEV   1U
 #define SCOPE_PCI_SUB   2U
+#define SCOPE_IOAPIC    3U
 #define PCI_SEC_BUS     0x19U
 #define PCI_SUB_BUS     0x1AU
+
+/* A one-hop scope's requester: its start bus, device and function. */
+static u16 bdf_of(const u8 *e) { return (u16)(((u32)e[5] << 8) | ((e[6] & 0x1FU) << 3) | (e[7] & 7U)); }
 
 /* The DRHD's device scope [off, end) into d->s; 0, or -1 if malformed. */
 static int scopes(const u8 *drhd, u32 off, u32 end, struct vtd_drhd *d)
@@ -44,19 +65,25 @@ static int scopes(const u8 *drhd, u32 off, u32 end, struct vtd_drhd *d)
 
         if ((elen < SCOPE_HDR) || (elen > (end - off))) {
             rc = -1;
-        } else if ((e[0] == SCOPE_PCI_DEV) || (e[0] == SCOPE_PCI_SUB)) {
+        } else if ((e[0] == SCOPE_PCI_DEV) || (e[0] == SCOPE_PCI_SUB) || (e[0] == SCOPE_IOAPIC)) {
             /* shortcut: one-hop paths (a function on its start bus), as
              * QEMU writes them; resolve longer ones through the bridges'
              * bus numbers when a board's DMAR has them. */
-            if ((elen != (SCOPE_HDR + 2U)) || (d->n == VTD_SCOPE_MAX)) {
+            if (elen != (SCOPE_HDR + 2U)) {
+                rc = -1;
+            } else if (e[0] == SCOPE_IOAPIC) {
+                d->ioapic_sid = bdf_of(e);
+                d->n_ioapic++;
+            } else if (d->n == VTD_SCOPE_MAX) {
                 rc = -1;
             } else {
                 d->s[d->n].type = e[0];
-                d->s[d->n].bdf = (u16)(((u32)e[5] << 8) | ((e[6] & 0x1FU) << 3) | (e[7] & 7U));
+                d->s[d->n].bdf = bdf_of(e);
                 d->n++;
             }
         } else {
-            /* I/O APIC, HPET, ACPI namespace: not a DMA requester's scope */
+            /* HPET, ACPI namespace: no DMA the hypervisor gives a guest,
+             * no interrupt it takes */
         }
         off += elen;
     }
@@ -83,6 +110,7 @@ int vtd_dmar_parse(const u8 *dmar, struct vtd_drhd *out)
                 out->base = rd64(s + 8);
                 out->all = (s[4] & DRHD_PCI_ALL) != 0U;
                 out->n = 0U;
+                out->n_ioapic = 0U;
                 rc = scopes(s, DRHD_LEN, slen, out);
                 found = true;
             }
@@ -121,4 +149,6 @@ void vtd_fault_decode(u64 lo, u64 hi, struct vtd_fault *out)
     out->reason = (u8)(hi >> 32);
     out->sid    = (u16)hi;
     out->addr   = lo & ~0xFFFULL;
+    out->intr   = (out->reason & 0xF0U) == 0x20U;
+    out->index  = (u16)(lo >> 48);          /* FI 63:48 of an interrupt fault */
 }

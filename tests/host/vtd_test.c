@@ -1,7 +1,8 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
 /* HV-028/Intel: VT-d formats -- the second-level table (npt.c's walker in
  * vtd_fmt: leaf and table bits, 2 MB / 4 KB leaves), the context entry,
- * DMAR parsing and fault record decoding. */
+ * the I/O APIC's interrupt remapping entries, DMAR parsing and fault
+ * record decoding. */
 #include <string.h>
 #include "host_test.h"
 #include "../../hypervisor/arch/x86/vmx/vtd_tbl.h"
@@ -61,6 +62,28 @@ static void test_ctx(void)
     TEST_ASSERT(ce[1] == (0xFFFF00U | 2U));
 }
 
+static void test_ir(void)
+{
+    u64 e[2] = { ~0ULL, ~0ULL };
+
+    /* ioapic.c's route of GSI 20 to APIC ID 3 (vector 0x44, fixed,
+     * physical, level, active low, unmasked) from QEMU's I/O APIC
+     * (0xff:0.0): IRTE P, TM level, vector, DST 3 in bits 15:8 of the
+     * field; hi: the source id, SVT 01. The entry: vector, polarity,
+     * trigger kept, the destination dropped, format 1, handle 20. */
+    TEST_ASSERT(vtd_ir_ioapic(e, 0x44ULL | 0xA000U | (3ULL << 56), 20, 0xFF00U) ==
+                (0x44ULL | 0xA000U | (1ULL << 48) | (20ULL << 49)));
+    TEST_ASSERT(e[0] == (1U | (1U << 4) | (0x44ULL << 16) | (3ULL << 40)));
+    TEST_ASSERT(e[1] == (0xFF00U | (1ULL << 18)));
+    /* Masked stays masked; delivery mode (NMI, 100b) and logical
+     * destination move to the IRTE, not the entry; handle bit 15 is the
+     * entry's bit 11. */
+    TEST_ASSERT(vtd_ir_ioapic(e, 0x10000ULL | 0x400U | 0x800U | 0x30U | (0xFFULL << 56), 0x8001U, 0x10U) ==
+                (0x10000ULL | 0x30U | (1ULL << 48) | (1ULL << 49) | (1ULL << 11)));
+    TEST_ASSERT(e[0] == (1U | (1U << 2) | (4U << 5) | (0x30ULL << 16) | (0xFFULL << 40)));
+    TEST_ASSERT(e[1] == (0x10U | (1ULL << 18)));
+}
+
 static u8 dmar[160];
 
 static void put16(u8 *p, u16 v) { p[0] = (u8)v; p[1] = (u8)(v >> 8); }
@@ -101,6 +124,7 @@ static void test_dmar(void)
 
     build(0, 0);
     TEST_ASSERT(vtd_dmar_parse(dmar, &d) == 0 && d.base == 0xFED90000U && !d.all && d.n == 3U);
+    TEST_ASSERT(d.n_ioapic == 1U && d.ioapic_sid == 0xFF00U);       /* bus 0xff, 0.0 */
     TEST_ASSERT(d.s[0].type == 1U && d.s[0].bdf == 0x20U);
     TEST_ASSERT(d.s[1].type == 2U && d.s[1].bdf == 0x28U);
     TEST_ASSERT(d.s[2].bdf == 0xFBU);
@@ -112,6 +136,13 @@ static void test_dmar(void)
     TEST_ASSERT(!vtd_drhd_covers(&d, 0x320U, cfg));
     d.s[2].type = 2U;                                       /* a bridge with no buses yet */
     TEST_ASSERT(!vtd_drhd_covers(&d, 0x30U, cfg));
+    build(0, 0);
+    dmar[64] = 4;                                           /* the I/O APIC scope is an HPET's */
+    TEST_ASSERT(vtd_dmar_parse(dmar, &d) == 0 && d.n_ioapic == 0U && d.n == 3U);
+    build(0, 0);
+    dmar[72] = 3;                                           /* 0:4.0's scope an I/O APIC's too */
+    TEST_ASSERT(vtd_dmar_parse(dmar, &d) == 0 && d.n_ioapic == 2U && d.ioapic_sid == 0x20U &&
+                d.n == 2U);
     build(1, 0);                                            /* INCLUDE_PCI_ALL */
     TEST_ASSERT(vtd_dmar_parse(dmar, &d) == 0 && d.all && vtd_drhd_covers(&d, 0x300U, cfg));
     build(0, 1);                                            /* segment 1 */
@@ -130,6 +161,8 @@ static void test_dmar(void)
     memmove(dmar + 98, dmar + 96, 32);                      /* 0:1f.3 -> a two-hop path */
     dmar[89] = 10; dmar[96] = dmar[97] = 0;
     put16(dmar + 50, 16 + 34); put16(dmar + 4, 48 + 50 + 32);
+    TEST_ASSERT(vtd_dmar_parse(dmar, &d) == -1);
+    dmar[88] = 3;                                           /* a two-hop I/O APIC path too */
     TEST_ASSERT(vtd_dmar_parse(dmar, &d) == -1);
     build(0, 0);
     dmar[73] = 40;                                          /* a scope past its DRHD */
@@ -153,6 +186,16 @@ static void test_fault(void)
     TEST_ASSERT(f.f && f.write && f.reason == 6U && f.sid == 0x20U && f.addr == 0x2000000U);
     vtd_fault_decode(0x2000123U, (1ULL << 63) | (1ULL << 62) | (2ULL << 32) | 0x100U, &f);
     TEST_ASSERT(f.f && !f.write && f.reason == 2U && f.sid == 0x100U && f.addr == 0x2000000U);
+    TEST_ASSERT(!f.intr);
+    /* An MSI of 00:04.0 on handle 0x80, whose IRTE is not present
+     * (reason 0x22): the handle in FI 63:48. Then a source id mismatch
+     * (0x26), and reason 0x30 (scalable mode), not an interrupt's. */
+    vtd_fault_decode(0x80ULL << 48, (1ULL << 63) | (0x22ULL << 32) | 0x20U, &f);
+    TEST_ASSERT(f.f && f.intr && f.reason == 0x22U && f.sid == 0x20U && f.index == 0x80U);
+    vtd_fault_decode(20ULL << 48, (1ULL << 63) | (0x26ULL << 32) | 0x20U, &f);
+    TEST_ASSERT(f.intr && f.index == 20U);
+    vtd_fault_decode(0, (1ULL << 63) | (0x30ULL << 32), &f);
+    TEST_ASSERT(!f.intr);
     vtd_fault_decode(0, 0, &f);
     TEST_ASSERT(!f.f);
 }
@@ -161,6 +204,7 @@ int main(void)
 {
     test_sl();
     test_ctx();
+    test_ir();
     test_dmar();
     test_fault();
     printf("vtd %s (%d assertions)\n", tests_failed ? "FAIL" : "PASS", tests_run);

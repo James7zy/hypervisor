@@ -542,9 +542,11 @@ $(BUILD_DIR)/host/x86_pci_test: tests/host/x86_pci_test.c hypervisor/arch/x86/co
 
 # HV-019/AMD: the host I/O APIC driver against a fake register window.
 $(BUILD_DIR)/host/x86_ioapic_test: tests/host/x86_ioapic_test.c \
-    hypervisor/arch/x86/common/ioapic.c hypervisor/arch/x86/common/ioapic.h tests/host/host_test.h
+    hypervisor/arch/x86/common/ioapic.c hypervisor/arch/x86/common/ioapic.h \
+    hypervisor/arch/x86/common/vendor.h tests/host/host_test.h
 	@mkdir -p $(dir $@)
-	$(HOST_CC) $(HOST_TEST_CFLAGS) -Ihypervisor/arch/x86/include -o $@ tests/host/x86_ioapic_test.c \
+	$(HOST_CC) $(HOST_TEST_CFLAGS) -Ihypervisor/arch/x86/include \
+	    -DCONFIG_NR_CPUS=1 -DCONFIG_NR_VMS=2 -o $@ tests/host/x86_ioapic_test.c \
 	    hypervisor/arch/x86/common/ioapic.c
 
 # HV-058: the VMX register cache and exit decoding against a fake VMCS;
@@ -573,7 +575,7 @@ $(BUILD_DIR)/host/amdvi_test: tests/host/amdvi_test.c hypervisor/arch/x86/svm/am
 	    hypervisor/arch/x86/svm/amdvi_tbl.c hypervisor/common/mm/pgpool.c
 
 # HV-028/Intel: VT-d second-level table (npt.c in vtd_fmt), context entry,
-# DMAR and its device scope, fault records.
+# interrupt remapping entries, DMAR and its device scope, fault records.
 $(BUILD_DIR)/host/vtd_test: tests/host/vtd_test.c hypervisor/arch/x86/vmx/vtd_tbl.c \
     hypervisor/arch/x86/vmx/vtd_tbl.h hypervisor/arch/x86/svm/npt.c hypervisor/arch/x86/svm/npt.h \
     hypervisor/common/mm/pgpool.c tests/host/host_test.h
@@ -1638,11 +1640,12 @@ ifeq ($(X86),vmx)
 # HV-028/Intel runs the svm_x86_pt profile on VT-d: vmx-pt (q35, the edu
 # devices of X86_PT_DEVICES behind intel-iommu) and vmx-pt-absent (pc).
 # aw-bits=48: vtd.c builds 4-level tables only (QEMU's default is 39 bits,
-# 3 levels). intremap=off: no interrupt remapping (vtd.c), and with it on
-# QEMU needs kernel-irqchip=split under KVM. No caching-mode: no VFIO.
+# 3 levels). intremap=on: vtd.c refuses a unit without interrupt remapping
+# (HV-028/Intel-IR), and QEMU then needs kernel-irqchip=split under KVM
+# (its I/O APIC in user space, behind the IOMMU). No caching-mode: no VFIO.
 X86_VMX_RUN := X86_TEST_ACCEL=kvm X86_TEST_CPU=host,-hypervisor
 X86_VTD_BUILD_DIR := build/test-x86-vmx-pt
-X86_VTD_DEVICES := -device intel-iommu,aw-bits=48,intremap=off \
+X86_VTD_DEVICES := -device intel-iommu,aw-bits=48,intremap=on \
     -device edu,addr=4,dma_mask=0xffffffff -device pcie-root-port,id=rp0,addr=5 \
     -device edu,bus=rp0 -device edu,addr=6,dma_mask=0xffffffff
 test-x86: $(X86_GUESTS)
@@ -1673,7 +1676,7 @@ test-x86: $(X86_GUESTS)
 	        BUILD_DIR=$(X86_VTD_BUILD_DIR) all
 	$(X86_CROSS_COMPILE)objcopy -O elf32-i386 $(X86_VTD_BUILD_DIR)/hypervisor.elf $(X86_VTD_BUILD_DIR)/hypervisor32.elf
 	X86_GUEST_LOADERS="$(X86_SVM_BUILD_DIR)/guest/pt0.bin@0x1000000 $(X86_SVM_BUILD_DIR)/guest/pt1.bin@0x40200000" \
-	X86_TEST_MACHINE=q35 X86_TEST_DEVICES="$(X86_VTD_DEVICES)" X86_TEST_SECS=20 \
+	X86_TEST_MACHINE=q35,kernel-irqchip=split X86_TEST_DEVICES="$(X86_VTD_DEVICES)" X86_TEST_SECS=20 \
 	$(X86_VMX_RUN) sh tests/run_x86_test.sh $(X86_VTD_BUILD_DIR)/hypervisor32.elf \
 	    tests/x86/expect/vmx-pt.txt
 	X86_GUEST_LOADERS="$(X86_SVM_BUILD_DIR)/guest/basic.bin@0x1000000 $(X86_SVM_BUILD_DIR)/guest/basic.bin@0x40200000" \
@@ -1941,7 +1944,7 @@ test-x86-linux:
 # through, on q35 with AMD-Vi. Not part of make test (minutes, Linux images). It
 # rebuilds build/test-x86 as test-x86-linux does: run the two in turn.
 # HV-060: X86=vmx runs it on the VMX backend under KVM; HV-028/Intel: on q35
-# with intel-iommu (VT-d) for HV-037.
+# with intel-iommu (VT-d, interrupt remapping: split irqchip) for HV-037.
 test-x86-dm:
 	@for f in "$(X86_LINUX_IMAGE)" "$(X86_LINUX_INITRD)"; do \
 	    if [ ! -f "$$f" ]; then \
