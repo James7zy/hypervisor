@@ -1,0 +1,7 @@
+x86: ACPI S5: PM1a_CNT 0x604 SLP_TYP 0, PM1b_CNT 0x0 SLP_TYP 0
+sysoff: powering off
+VM0 power-off (S5) - stopping all vCPUs
+VM1 power-off (S5) - stopping all vCPUs
+[hv] platform: every VM is off - system off
+!x86: system off:
+!sysoff: still on

@@ -1641,7 +1641,9 @@ test-x86-stub:
 # HV-046/AMD runs "npt0" as the Service VM editing the NPT of VM1 ("npt1")
 # against npt.txt. XL-022 boots the svm_x86_pt profile twice: on q35 with an
 # edu device that VM1 ("pt1", HV-027) gets and VM0 ("pt0", HV-057) must
-# not see (pt.txt), and on pc without it (pt-absent.txt). The
+# not see (pt.txt), and on pc without it (pt-absent.txt). HV-062 boots
+# "sysoff" in both VMs on q35: the second power-off turns the platform off
+# through ACPI S5 and QEMU must exit by itself (sysoff.txt). The
 # default (Linux) profile is link-only in test-x86-stub and boots Linux in
 # make test-x86-linux.
 .PHONY: test-x86
@@ -1664,7 +1666,7 @@ X86_WX_BUILD := $(MAKE) ARCH=x86 CROSS_COMPILE=$(X86_CROSS_COMPILE) HV_GUEST=svm
 X86_PT_DEVICES := -device amd-iommu,pt=off -device edu,addr=4,dma_mask=0xffffffff \
     -device pcie-root-port,id=rp0,addr=5 -device edu,bus=rp0 \
     -device edu,addr=6,dma_mask=0xffffffff
-X86_GUESTS := $(addprefix $(X86_SVM_BUILD_DIR)/guest/,basic.bin lifecycle.bin npt0.bin npt1.bin uart0.bin uart1.bin mmio.bin mmio1.bin irq.bin irq1.bin pt0.bin pt1.bin)
+X86_GUESTS := $(addprefix $(X86_SVM_BUILD_DIR)/guest/,basic.bin lifecycle.bin npt0.bin npt1.bin uart0.bin uart1.bin mmio.bin mmio1.bin irq.bin irq1.bin pt0.bin pt1.bin sysoff.bin)
 .SECONDARY: $(X86_GUESTS:.bin=.elf)
 
 $(X86_SVM_BUILD_DIR)/guest/%.elf: tests/x86/guest/boot.S tests/x86/guest/%.S tests/x86/guest/guest.lds
@@ -1732,6 +1734,9 @@ test-x86: $(X86_GUESTS)
 	$(X86_WX_BUILD)
 	X86_GUEST_LOADERS="$(X86_SVM_BUILD_DIR)/guest/basic.bin@0x1000000 $(X86_SVM_BUILD_DIR)/guest/basic.bin@0x40200000" \
 	$(X86_VMX_RUN) sh tests/run_x86_test.sh $(X86_WX_BUILD_DIR)/hypervisor32.elf tests/x86/expect/wx.txt
+	X86_GUEST_LOADERS="$(X86_SVM_BUILD_DIR)/guest/sysoff.bin@0x1000000 $(X86_SVM_BUILD_DIR)/guest/sysoff.bin@0x40200000" \
+	X86_TEST_MACHINE=q35 X86_TEST_EXPECT_EXIT=1 \
+	$(X86_VMX_RUN) sh tests/run_x86_test.sh $(X86_SVM_BUILD_DIR)/hypervisor32.elf tests/x86/expect/sysoff.txt
 else
 test-x86: $(X86_GUESTS)
 	$(MAKE) ARCH=x86 CROSS_COMPILE=$(X86_CROSS_COMPILE) HV_GUEST=svm_x86 \
@@ -1770,6 +1775,9 @@ test-x86: $(X86_GUESTS)
 	$(X86_WX_BUILD)
 	X86_GUEST_LOADERS="$(X86_SVM_BUILD_DIR)/guest/basic.bin@0x1000000 $(X86_SVM_BUILD_DIR)/guest/basic.bin@0x40200000" \
 	sh tests/run_x86_test.sh $(X86_WX_BUILD_DIR)/hypervisor32.elf tests/x86/expect/wx.txt
+	X86_GUEST_LOADERS="$(X86_SVM_BUILD_DIR)/guest/sysoff.bin@0x1000000 $(X86_SVM_BUILD_DIR)/guest/sysoff.bin@0x40200000" \
+	X86_TEST_MACHINE=q35 X86_TEST_EXPECT_EXIT=1 \
+	sh tests/run_x86_test.sh $(X86_SVM_BUILD_DIR)/hypervisor32.elf tests/x86/expect/sysoff.txt
 endif
 
 S2PERM_BUILD_DIR := build/test-s2perm

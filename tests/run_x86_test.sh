@@ -6,7 +6,8 @@
 # "EXCEPTION" report. X86_GUEST_LOADERS="file@addr ..." loads raw guest
 # images (QEMU's loader device). The hypervisor does not exit by itself, so
 # QEMU runs until the timeout; -no-reboot turns a triple fault into an early
-# exit. The CPU model drops the hypervisor bit and adds XSAVE, so the
+# exit. X86_TEST_EXPECT_EXIT=1 (HV-062) instead requires QEMU to exit by
+# itself, rc 0, before the timeout: the platform's ACPI S5 power-off. The CPU model drops the hypervisor bit and adds XSAVE, so the
 # guest can tell the hypervisor's CPUID edits from QEMU's defaults, and
 # SMEP / SMAP, which the hypervisor turns on for itself (HV-038/x86).
 # X86_TEST_ACCEL and X86_TEST_CPU replace TCG and that CPU model (HV-058:
@@ -42,6 +43,7 @@ if [ -n "${X86_TEST_INPUT:-}" ]; then
 else
     out=$(run)
 fi
+qrc=$?
 printf '%s\n' "$out"
 rc=0
 if printf '%s\n' "$out" | grep -q 'EXCEPTION'; then
@@ -61,4 +63,13 @@ for expect in "$@"; do
     done < "$expect"
     [ "$fail" -eq 0 ] && echo "x86 test: PASS $(basename "$expect")" || { echo "x86 test: FAIL $(basename "$expect")"; rc=1; }
 done
+if [ "${X86_TEST_EXPECT_EXIT:-0}" = 1 ]; then
+    if [ "$qrc" -eq 124 ]; then
+        echo "x86 test: FAIL QEMU still running after ${secs}s (no power-off)"; rc=1
+    elif [ "$qrc" -ne 0 ]; then
+        echo "x86 test: FAIL QEMU exited with rc=$qrc, not a power-off"; rc=1
+    else
+        echo "x86 test: QEMU exited by itself (rc 0)"
+    fi
+fi
 exit "$rc"
