@@ -150,6 +150,8 @@ def cmd(q, command, timeout=20):
     # A hypervisor printk, or a whole line of the VM without focus
     # ("[vmN] ..."), can land between the command's lines.
     out = q.command(command, timeout)
+    # The launch printk has no "[hv] " prefix and can split a VM line.
+    out = re.sub(r"(SVM|VMX): launching VMID=\d+ entry=0x[0-9a-f]+\n", "", out)
     return "\n".join(l for l in out.splitlines() if not re.match(r"\[(hv|vm\d+)\] ", l))
 
 
@@ -360,7 +362,7 @@ def run(log, vmx=False):
         aff = cmd(q, "/hsm_test 0 affinity 2 5,4; /hsm_test 0 vmop create 2; "
                      "/hsm_test 0 affinity 2 4,6 4,4rt 1,4 3,4rt 3,4 5,4rt; "
                      "/hsm_test 0 affinity 1 4,5; /hsm_test 0 vmop destroy 2").splitlines()
-        aff = [l for l in aff if l.startswith("HSM: ")]     # the create's "<backend>: launching" printk
+        aff = [l for l in aff if l.startswith("HSM: ")]
         assert aff == ["HSM: vm0 affinity 5,4=-22", "HSM: vm0 create rc 0",
                        "HSM: vm0 affinity 4,6=-22 4,4rt=-22 1,4=-16 3,4rt=-16 3,4=0:rt0 5,4rt=0:rt1",
                        "HSM: vm0 affinity 4,5=-1", "HSM: vm0 destroy rc 0"], aff
