@@ -13,20 +13,26 @@
  * VM id + 1 (0 is reserved under caching mode). Invalidation is queued
  * (ACRN does the same; register-based invalidation is optional on recent
  * units and absent in scalable mode): every hook ends with a global
- * context-cache and IOTLB invalidation and a wait descriptor, issued only
- * from the hooks, which iommu.c serializes under its table lock, so the
- * 256-entry queue never fills. Table writes are flushed from the caches
+ * context-cache and IOTLB invalidation and a wait descriptor; each batch
+ * waits for its own completion under qi_lock (below), so the 256-entry
+ * queue never fills. Table writes are flushed from the caches
  * (clflush) whatever ECAP.C says: QEMU and many client units do not snoop
  * their page walks.
  *
- * shortcut: no interrupt remapping (not in this slice). An attached
- * device's MSI -- a DMA write to 0xFEExxxxx -- is not translated by the
- * second-level table, so a guest owning a device can send any interrupt
- * (an NMI included) to any pCPU; AMD-Vi aborts it (DTE IV = 1). Enable
- * interrupt remapping with no valid IRTE for guest-owned requesters
- * before a VT-d host runs an untrusted guest with a passed-through device.
+ * HV-028/Intel-IR: interrupt remapping is on, compatibility-format
+ * interrupts blocked (CFI = 0). A device's MSI -- a DMA write to
+ * 0xFEExxxxx -- is not translated by the second-level table; it is an
+ * interrupt request, and with remapping on it needs a present IRTE whose
+ * source id is its own. The only IRTEs are the I/O APIC's (handle = pin,
+ * written by x86_iommu_rte when ioapic.c routes a pin), each checked
+ * against the I/O APIC's source id: any MSI of a passed-through device is
+ * blocked and recorded as a fault, as AMD-Vi aborts it (DTE IV = 1,
+ * IntCtl = 00b). The queue is shared by the hooks (under iommu.c's table
+ * lock) and x86_iommu_rte (under ptdev_lock): qi_lock, a leaf, serializes
+ * them.
  */
 #include <types.h>
+#include <spinlock.h>
 #include <printk.h>
 #include <iommu.h>
 #include <vm.h>
@@ -48,11 +54,14 @@
 #define R_FECTL  0x38U
 #define R_IQT    0x88U
 #define R_IQA    0x90U
+#define R_IRTA   0xB8U
 
 #define G_TE     (1U << 31)     /* GCMD / GSTS: translation */
 #define G_SRTP   (1U << 30)     /* GCMD: set root table pointer; GSTS: done */
 #define G_QIE    (1U << 26)     /* queued invalidation */
 #define G_IRE    (1U << 25)     /* interrupt remapping */
+#define G_SIRTP  (1U << 24)     /* GCMD: set interrupt remapping table pointer; GSTS: done */
+#define G_CFI    (1U << 23)     /* compatibility-format interrupts pass through */
 #define FS_PFO   (1U << 0)
 #define FS_PPF   (1U << 1)
 #define FS_ERR   0x71U          /* PFO, IQE, ICE, ITE: write 1 to clear */
@@ -62,6 +71,7 @@
 #define CAP_SAGAW_4LVL (1ULL << 10)     /* 48-bit, 4-level tables */
 #define CAP_SLLPS_2M   (1ULL << 34)
 #define ECAP_QI        (1ULL << 1)
+#define ECAP_IR        (1ULL << 3)
 
 #define SPIN_MAX      100000000U
 #define REG_LIMIT     (0x100000000ULL - 0x1000U)    /* a 4 KB register page below 4 GB */
@@ -69,6 +79,9 @@
 #define D_CC_GLOBAL   (0x1ULL | (1ULL << 4))
 #define D_IOTLB_GLOBAL (0x2ULL | (1ULL << 4) | (1ULL << 6) | (1ULL << 7))  /* DW, DR: drain */
 #define D_WAIT_SW     (0x5ULL | (1ULL << 5))
+#define D_IEC_GLOBAL  0x4ULL
+#define IRT_N         256U              /* IRTA.S = 7: 2^(S + 1) entries, one page */
+#define IRT_S         7U
 
 #ifndef CONFIG_IOMMU_POOL_PAGES
 #define CONFIG_IOMMU_POOL_PAGES 32U
@@ -77,7 +90,10 @@
 static u64 root_tbl[256][2] __attribute__((aligned(4096)));
 static u64 ctx_tbl[256][256][2] __attribute__((aligned(4096)));     /* 1 MB: every bus */
 static u64 queue[QUEUE / 8U] __attribute__((aligned(4096)));
+static u64 irt[IRT_N][2] __attribute__((aligned(4096)));
 static volatile u32 qi_stat;
+static struct spinlock qi_lock = SPINLOCK_INIT;
+static u16 ioapic_sid;
 static u64 pool_mem[CONFIG_IOMMU_POOL_PAGES][512] __attribute__((aligned(4096)));
 static struct pg_pool pool;
 static u64 *roots[NR_VMS];
@@ -134,18 +150,36 @@ static void qi(u64 lo, u64 hi)
     wr64(R_IQT, qi_tail);
 }
 
-/* Forget every cached context entry and translation, and wait until the
- * unit has (and has drained the DMA it translated with them). Global: the
- * hooks run at VM creation and destruction only. */
-static void inval_all(void)
+/* End a batch with a wait descriptor and spin until the unit has done
+ * it. The caller holds qi_lock. */
+static void qi_wait(void)
 {
-    qi(D_CC_GLOBAL, 0U);
-    qi(D_IOTLB_GLOBAL, 0U);
     qi_stat = 0U;
     qi(D_WAIT_SW | (1ULL << 32), pa(&qi_stat));
     for (u32 n = 0U; qi_stat == 0U; n++) {
         spin(n, "an invalidation wait");
     }
+}
+
+/* Forget every cached context entry and translation, and wait until the
+ * unit has (and has drained the DMA it translated with them). Global: the
+ * hooks run at VM creation and destruction only. */
+static void inval_all(void)
+{
+    spin_lock(&qi_lock);
+    qi(D_CC_GLOBAL, 0U);
+    qi(D_IOTLB_GLOBAL, 0U);
+    qi_wait();
+    spin_unlock(&qi_lock);
+}
+
+/* Forget every cached IRTE (global: a pin is routed at VM creation only). */
+static void inval_iec(void)
+{
+    spin_lock(&qi_lock);
+    qi(D_IEC_GLOBAL, 0U);
+    qi_wait();
+    spin_unlock(&qi_lock);
 }
 
 /*
@@ -157,6 +191,7 @@ static void inval_all(void)
 static void fault_drain(struct hv_timer *t)
 {
     static bool ovf_told;
+    static u32 ir_faults;
     u32 fs = rd32(R_FSTS);
 
     for (u32 n = 0U; ((fs & FS_PPF) != 0U) && (n < nfr) && (((fs >> 8) & 0xFFU) < nfr); n++) {
@@ -165,8 +200,16 @@ static void fault_drain(struct hv_timer *t)
 
         vtd_fault_decode(rd64(r), rd64(r + 8U), &f);
         wr32(r + 12U, 1U << 31);            /* F: write 1 to clear */
-        if (f.f) {
+        if (f.f && f.intr) {
+            ir_faults++;                    /* throttled as iommu_fault is */
+            if ((ir_faults <= 8U) || ((ir_faults % 1024U) == 0U)) {
+                printk("[hv] VT-d: interrupt blocked: dev 0x%x handle 0x%x reason 0x%x (fault %u)\n",
+                       (unsigned)f.sid, (unsigned)f.index, (unsigned)f.reason, (unsigned)ir_faults);
+            }
+        } else if (f.f) {
             iommu_fault(f.sid, f.addr, f.write);
+        } else {
+            /* the record was cleared under us: nothing to report */
         }
         fs = rd32(R_FSTS);
     }
@@ -203,9 +246,12 @@ static bool unit_ok(const u8 *dmar, struct vtd_drhd *d)
 
     if (dmar == NULL) {
         printk("x86: VT-d: none (no DMAR), no DMA passthrough\n");
-    } else if ((vtd_dmar_parse(dmar, d) != 0) || (d->base >= REG_LIMIT)) {
-        /* The identity map ends at 4 GB: registers above it are unreachable. */
-        printk("[hv] VT-d: DMAR not usable (one DRHD, segment 0, below 4 GB), no DMA passthrough\n");
+    } else if ((vtd_dmar_parse(dmar, d) != 0) || (d->base >= REG_LIMIT) || (d->n_ioapic != 1U)) {
+        /* The identity map ends at 4 GB: registers above it are unreachable.
+         * shortcut: one I/O APIC in the scope, taken to be ioapic.c's (the
+         * MADT's first); match the scope's enumeration id to the MADT's
+         * I/O APIC id when a board has more. */
+        printk("[hv] VT-d: DMAR not usable (one DRHD, segment 0, below 4 GB, one I/O APIC), no DMA passthrough\n");
     } else if ((u = uncovered(d)) < pci_n_pdevs) {
         printk("[hv] VT-d: PCI %x:%x.%u is outside the DRHD's scope, no DMA passthrough\n",
                (unsigned)(pci_pdevs[u].bdf >> 8), (unsigned)((pci_pdevs[u].bdf >> 3) & 0x1FU),
@@ -215,30 +261,35 @@ static bool unit_ok(const u8 *dmar, struct vtd_drhd *d)
         cap = rd64(R_CAP);
         ecap = rd64(R_ECAP);
         /* shortcut: ACRN's floor (48-bit tables, 2 MB pages, queued
-         * invalidation) and no write-buffer flushing (CAP.RWBF, chipsets
-         * before 2010): such a unit is refused. */
+         * invalidation, interrupt remapping) and no write-buffer flushing
+         * (CAP.RWBF, chipsets before 2010): such a unit is refused. */
         ok = ((cap & (CAP_SAGAW_4LVL | CAP_SLLPS_2M)) == (CAP_SAGAW_4LVL | CAP_SLLPS_2M)) &&
-             ((cap & CAP_RWBF) == 0U) && ((ecap & ECAP_QI) != 0U);
+             ((cap & CAP_RWBF) == 0U) && ((ecap & (ECAP_QI | ECAP_IR)) == (ECAP_QI | ECAP_IR));
         if (!ok) {
-            printk("[hv] VT-d: unit at 0x%lx not usable (cap 0x%lx ecap 0x%lx: needs 4-level, 2 MB pages, queued invalidation), no DMA passthrough\n",
+            printk("[hv] VT-d: unit at 0x%lx not usable (cap 0x%lx ecap 0x%lx: needs 4-level, 2 MB pages, queued invalidation, interrupt remapping), no DMA passthrough\n",
                    (unsigned long)d->base, (unsigned long)cap, (unsigned long)ecap);
         }
         fro = (u32)((cap >> 24) & 0x3FFU) * 16U;
         nfr = (u32)((cap >> 40) & 0xFFU) + 1U;
+        ioapic_sid = d->ioapic_sid;
     }
     return ok;
 }
 
-/* Every requester blocked, then translation on. */
+/* Every requester blocked, every interrupt handle empty, then interrupt
+ * remapping and translation on. */
 static void enable(void)
 {
     /* Firmware may have left translation, the queue or interrupt
      * remapping on: everything off before the tables change. The shadow
-     * starts from GSTS without its one-shot bits (ACRN's 0x96FFFFFF). */
+     * starts from GSTS without its one-shot bits (ACRN's 0x96FFFFFF).
+     * CFI stays off: once IRE is on, a compatibility-format interrupt --
+     * what a guest would program its device's MSI with -- is blocked. */
     gcmd = rd32(R_GSTS) & 0x96FFFFFFU;
     gcmd_set(G_TE, false);
     gcmd_set(G_QIE, false);
     gcmd_set(G_IRE, false);
+    gcmd_set(G_CFI, false);
     for (u32 b = 0U; b < 256U; b++) {
         root_tbl[b][0] = pa(ctx_tbl[b]) | 1U;
     }
@@ -258,6 +309,16 @@ static void enable(void)
     /* Firmware may have left translations cached: forget them before
      * anything relies on the tables. */
     inval_all();
+    /* ioapic.c masked every pin before this (smp_init): no interrupt the
+     * hypervisor relies on is in flight while remapping comes on. */
+    flush(irt, sizeof(irt));
+    wr64(R_IRTA, pa(irt) | IRT_S);          /* EIME = 0: xAPIC destinations */
+    wr32(R_GCMD, gcmd | G_SIRTP);
+    for (u32 n = 0U; (rd32(R_GSTS) & G_SIRTP) == 0U; n++) {
+        spin(n, "the interrupt remapping table pointer");
+    }
+    inval_iec();
+    gcmd_set(G_IRE, true);
     gcmd_set(G_TE, true);
 }
 
@@ -274,8 +335,24 @@ void x86_iommu_init(void)
             hv_timer_add(&fault_poll, current_vcpu_id(),
                          cpu_arch_now() + (cpu_arch_timer_freq() / 100U));
         }
-        printk("x86: VT-d at 0x%lx: on, every requester blocked\n", (unsigned long)d.base);
+        printk("x86: VT-d at 0x%lx: on, every requester blocked, interrupt remapping on\n",
+               (unsigned long)d.base);
     }
+}
+
+u64 x86_iommu_rte(u32 pin, u64 rte)
+{
+    u64 e[2], out = rte;
+
+    if (on && (pin < IRT_N)) {
+        out = vtd_ir_ioapic(e, rte, (u16)pin, ioapic_sid);
+        irt[pin][1] = e[1];
+        __asm__ volatile("" ::: "memory");
+        irt[pin][0] = e[0];                 /* P (and the new vector, destination) last */
+        flush(irt[pin], 16U);
+        inval_iec();
+    }
+    return out;
 }
 
 bool iommu_arch_present(void)

@@ -5,7 +5,8 @@
 /*
  * HV-028/Intel (ADR-0043): the VT-d formats -- the second-level page table
  * (svm/npt.c's walker with vtd_fmt), the legacy-mode context entry, the
- * ACPI DMAR table and a fault recording register. Pure C over memory (the
+ * interrupt remapping table entry, the ACPI DMAR table and a fault
+ * recording register. Pure C over memory (the
  * hypervisor is identity-mapped); the registers and the invalidation
  * queue are in vtd.c. VT-d spec rev. 4.1, chapter 9.
  */
@@ -24,20 +25,33 @@ extern const struct npt_fmt vtd_fmt;
  * `did`. A blocked requester's entry is all zero (P = 0: every DMA faults). */
 void vtd_ctx_attach(u64 ce[2], const u64 *root, u16 did);
 
+/* Interrupt remapping (VT-d 4.1 section 5.1.5.1, 9.10): the I/O APIC
+ * redirection entry `rte` in compatibility format (vector, delivery mode,
+ * destination mode, trigger, polarity, mask, xAPIC destination in 63:56)
+ * becomes IRTE `irte` -- the same interrupt, accepted only from requester
+ * `sid` (SVT = 01, SQ = 00: all 16 bits compared) -- and the returned
+ * remappable-format entry naming handle `idx`. The entry keeps its
+ * vector (the I/O APIC matches EOIs on it), trigger, polarity and mask. */
+u64 vtd_ir_ioapic(u64 irte[2], u64 rte, u16 idx, u16 sid);
+
 /* The one remapping unit of a DMAR: its registers and the PCI functions
  * it translates -- all of segment 0 (INCLUDE_PCI_ALL), or its device
  * scope: a function (type 1) or a bridge and every bus below it (type 2),
- * each named by bus and device / function. I/O APIC, HPET and ACPI scopes
- * are not kept (no interrupt remapping). */
+ * each named by bus and device / function -- and its I/O APICs (type 3):
+ * how many, and the last one's source id (what an IRTE checks its
+ * interrupts against). HPET and ACPI scopes are not kept (the hypervisor
+ * takes no interrupt from them). */
 #define VTD_SCOPE_MAX 32U
 struct vtd_drhd {
     u64  base;
     bool all;
     u32  n;
     struct { u8 type; u16 bdf; } s[VTD_SCOPE_MAX];
+    u32  n_ioapic;
+    u16  ioapic_sid;
 };
 /* 0 and the one DRHD; -1 if there is none, a structure is malformed, a
- * PCI scope's path has more than one hop or there are more than
+ * PCI or I/O APIC scope's path has more than one hop or there are more than
  * VTD_SCOPE_MAX of them, the segment is not 0, or there is a second DRHD
  * (one unit only). The caller checked the table's signature and checksum
  * (acpi_find). */
@@ -53,6 +67,8 @@ struct vtd_fault {
     u8   reason;
     u16  sid;           /* the requester's BDF */
     u64  addr;          /* the faulting page */
+    bool intr;          /* an interrupt remapping fault (reasons 0x20-0x2F) */
+    u16  index;         /* its interrupt handle */
 };
 void vtd_fault_decode(u64 lo, u64 hi, struct vtd_fault *out);
 
