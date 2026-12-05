@@ -82,6 +82,21 @@ static void test_ir(void)
                 (0x10000ULL | 0x30U | (1ULL << 48) | (1ULL << 49) | (1ULL << 11)));
     TEST_ASSERT(e[0] == (1U | (1U << 2) | (4U << 5) | (0x30ULL << 16) | (0xFFULL << 40)));
     TEST_ASSERT(e[1] == (0x10U | (1ULL << 18)));
+
+    /* HV-061: slot 3's MSI (handle 27) from edu at 0:4.0 to host vector
+     * 0x4B on APIC ID 2: IRTE P, fixed, physical, edge, DST in 15:8 of the
+     * field; hi: SID 0x20, SVT 01. Its address: 0xFEE, format bit 4,
+     * handle in 19:5, SHV 0. */
+    TEST_ASSERT(vtd_ir_msi(e, 2U, 0x4BU, 27U, 0x20U) == (0xFEE00010ULL | (27ULL << 5)));
+    TEST_ASSERT(e[0] == (1U | (0x4BULL << 16) | (2ULL << 40)));
+    TEST_ASSERT(e[1] == (0x20U | (1ULL << 18)));
+    /* A 16-bit handle: bits 14:0 in 19:5, bit 15 in bit 2; out-of-range
+     * vector and APIC ID bits do not leak into other fields. */
+    TEST_ASSERT(vtd_ir_msi(e, 0x1FFU, 0x1FFU, 0xFFFFU, 0xFFFFU) ==
+                (0xFEE00010ULL | (0x7FFFULL << 5) | (1ULL << 2)));
+    TEST_ASSERT(e[0] == (1U | (0xFFULL << 16) | (0xFFULL << 40)));
+    TEST_ASSERT(e[1] == (0xFFFFU | (1ULL << 18)));
+    TEST_ASSERT(vtd_ir_msi(e, 0U, 0x48U, 0x8000U, 0U) == (0xFEE00010ULL | (1ULL << 2)));
 }
 
 static u8 dmar[160];

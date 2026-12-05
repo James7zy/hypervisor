@@ -62,7 +62,8 @@ static bool pt_dma(const struct pci_pdev *p, u64 src, u64 dst, bool to_mem)
  * guest could program it, reaches this pCPU: vector X86_VEC_KICK to APIC
  * ID 0 with interrupts off, so a delivered one waits in the LAPIC's IRR
  * (edu raises it synchronously, under the BAR write). Remappable format,
- * handle 0x40, which has no IRTE: QEMU's VT-d delivers the compatibility
+ * handle 0x40, MSI slot 40's IRTE, empty (nothing is bound before the
+ * guests run; HV-061): QEMU's VT-d delivers the compatibility
  * format whatever CFI says (HV-028/Intel-IR spec). AMD-Vi with IV = 0 would
  * pass it on as compatibility format: APIC ID 0. */
 static bool pt_dma_msi(const struct pci_pdev *p)
