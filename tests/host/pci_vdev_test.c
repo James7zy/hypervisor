@@ -5,7 +5,7 @@
  * fake device. */
 #include <string.h>
 #include "host_test.h"
-#include "../../hypervisor/arch/x86/common/pci.h"
+#include <pci.h>
 
 int tests_run;
 int tests_failed;
@@ -174,6 +174,6 @@ int main(void)
     test_restore();
     test_pcie();
     test_rest();
-    printf("x86_pci_vdev %s (%d assertions)\n", tests_failed ? "FAIL" : "PASS", tests_run);
+    printf("pci_vdev %s (%d assertions)\n", tests_failed ? "FAIL" : "PASS", tests_run);
     return tests_failed != 0;
 }

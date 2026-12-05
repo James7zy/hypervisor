@@ -534,11 +534,11 @@ $(BUILD_DIR)/host/x86_vmexit_test: $(HOST_X86_VMEXIT_SRCS) tests/host/host_test.
 # XL-022: host PCI BAR sizing and passthrough table checks (vendor-neutral).
 $(BUILD_DIR)/host/x86_pci_test: tests/host/x86_pci_test.c hypervisor/arch/x86/common/pci.c \
     hypervisor/arch/x86/common/pci.h hypervisor/arch/x86/include/arch/vm_config.h \
-    tests/host/host_test.h
+    hypervisor/common/pci/pci.c hypervisor/include/pci.h tests/host/host_test.h
 	@mkdir -p $(dir $@)
 	$(HOST_CC) $(HOST_TEST_CFLAGS) -Ihypervisor/arch/x86/include \
 	    -DCONFIG_NR_CPUS=1 -DCONFIG_NR_VMS=2 -o $@ tests/host/x86_pci_test.c \
-	    hypervisor/arch/x86/common/pci.c
+	    hypervisor/arch/x86/common/pci.c hypervisor/common/pci/pci.c
 
 # HV-019/AMD: the host I/O APIC driver against a fake register window.
 $(BUILD_DIR)/host/x86_ioapic_test: tests/host/x86_ioapic_test.c \
@@ -561,11 +561,24 @@ $(BUILD_DIR)/host/x86_vmx_test: tests/host/x86_vmx_test.c hypervisor/arch/x86/vm
 	    hypervisor/arch/x86/common/vlapic.c
 
 # HV-027: a passed-through function's configuration space as its VM sees it.
-$(BUILD_DIR)/host/x86_pci_vdev_test: tests/host/x86_pci_vdev_test.c \
-    hypervisor/arch/x86/common/pci_vdev.c hypervisor/arch/x86/common/pci.h tests/host/host_test.h
+$(BUILD_DIR)/host/pci_vdev_test: tests/host/pci_vdev_test.c \
+    hypervisor/common/pci/pci_vdev.c hypervisor/include/pci.h tests/host/host_test.h
 	@mkdir -p $(dir $@)
-	$(HOST_CC) $(HOST_TEST_CFLAGS) -o $@ tests/host/x86_pci_vdev_test.c \
-	    hypervisor/arch/x86/common/pci_vdev.c
+	$(HOST_CC) $(HOST_TEST_CFLAGS) -o $@ tests/host/pci_vdev_test.c \
+	    hypervisor/common/pci/pci_vdev.c
+
+# HV-037/ARM: bus-0 enumeration and BAR placement over a fake ECAM, the
+# create-time checks and the trapped ECAM window (arch/arm64/guest/pt_pci.c).
+HOST_PT_PCI_SRCS := tests/host/pt_pci_test.c hypervisor/arch/arm64/guest/pt_pci.c \
+    hypervisor/common/pci/pci.c hypervisor/common/pci/pci_vdev.c
+
+$(BUILD_DIR)/host/pt_pci_test: $(HOST_PT_PCI_SRCS) hypervisor/arch/arm64/guest/pt_pci.h \
+    hypervisor/include/pci.h hypervisor/arch/arm64/include/arch/vm_config.h \
+    hypervisor/arch/arm64/board/qemu_virt/board.h tests/host/host_test.h
+	@mkdir -p $(dir $@)
+	$(HOST_CC) $(HOST_TEST_CFLAGS) -Itests/host -Ihypervisor/arch/arm64/board/qemu_virt \
+	    -Ihypervisor/arch/arm64/include -Ihypervisor/arch/x86/include \
+	    -DCONFIG_NR_CPUS=1 -DCONFIG_NR_VMS=2 -o $@ $(HOST_PT_PCI_SRCS)
 
 # HV-028/AMD: AMD-Vi I/O page table, device table entries, IVRS, events.
 $(BUILD_DIR)/host/amdvi_test: tests/host/amdvi_test.c hypervisor/arch/x86/svm/amdvi_tbl.c \
@@ -1154,7 +1167,7 @@ $(BUILD_DIR)/host/vcpu_stats_test: $(HOST_VCPU_STATS_SRCS) tests/host/host_test.
 
 host-test: $(BUILD_DIR)/host/pause_confirmation_test $(BUILD_DIR)/host/hook_contract_test $(BUILD_DIR)/host/id_filter_test $(BUILD_DIR)/host/smc_route_test $(BUILD_DIR)/host/data_abort_test $(BUILD_DIR)/host/host_test $(BUILD_DIR)/host/sched_test $(BUILD_DIR)/host/vcpu_state_race_test $(BUILD_DIR)/host/hypercall_test $(BUILD_DIR)/host/sbuf_test $(BUILD_DIR)/host/s2_test $(BUILD_DIR)/host/el2_pt_test $(BUILD_DIR)/host/stage2_build_linux_test $(BUILD_DIR)/host/stage2_build_svm_test $(BUILD_DIR)/host/insn_decode_test $(BUILD_DIR)/host/io_req_test $(BUILD_DIR)/host/irq_owner_test $(BUILD_DIR)/host/vcpu_stats_test $(BUILD_DIR)/host/virq_test $(BUILD_DIR)/host/ptdev_test $(BUILD_DIR)/host/iommu_test $(BUILD_DIR)/host/pt_mmio_test $(BUILD_DIR)/host/pt_mmio_claim_test $(BUILD_DIR)/host/dm_test $(BUILD_DIR)/host/mem_test $(BUILD_DIR)/host/pl031_test $(BUILD_DIR)/host/pci_ecam_test $(BUILD_DIR)/host/ivshmem_test $(BUILD_DIR)/host/virtio_test $(BUILD_DIR)/host/virtio_mmio_test $(BUILD_DIR)/host/vmmapi_test $(BUILD_DIR)/host/virtio_console_test $(BUILD_DIR)/host/pgpool_test $(BUILD_DIR)/host/npt_test $(BUILD_DIR)/host/ept_test $(BUILD_DIR)/host/vm_memmap_test $(BUILD_DIR)/host/vm_lifecycle_test $(BUILD_DIR)/host/guest_fdt_test $(BUILD_DIR)/host/guest-ref-vm2.dtb $(BUILD_DIR)/host/irq_table_test $(BUILD_DIR)/host/acpi_test $(BUILD_DIR)/host/guest-ref-vm1.dtb $(BUILD_DIR)/host/guest-ref-vm0.dtb $(BUILD_DIR)/host/qemu-virt-host.dtb $(BUILD_DIR)/host/virtio_block_test $(BUILD_DIR)/host/virtio_net_test $(BUILD_DIR)/host/virtio_rnd_test $(BUILD_DIR)/host/virtio_input_test $(BUILD_DIR)/host/virtio_i2c_test $(BUILD_DIR)/host/virtio_gpio_test $(BUILD_DIR)/host/hyper_trace_test $(BUILD_DIR)/host/hsm_ioeventfd_test $(BUILD_DIR)/host/vuart_test $(BUILD_DIR)/host/vuart16550_test $(BUILD_DIR)/host/vwdt_test $(BUILD_DIR)/host/vwdt_esb_test $(BUILD_DIR)/host/vits_test $(BUILD_DIR)/host/instr_emul_test $(BUILD_DIR)/host/guest_fetch_test $(BUILD_DIR)/host/hv_timer_test $(BUILD_DIR)/host/lapic_conv_test $(BUILD_DIR)/host/vlapic_test $(BUILD_DIR)/host/vioapic_test $(BUILD_DIR)/host/x86_boot_test $(BUILD_DIR)/host/x86_guest_layout_test $(BUILD_DIR)/host/dm_x86_load_test \
     $(BUILD_DIR)/host/pci_core_test $(BUILD_DIR)/host/pci_conf1_test $(BUILD_DIR)/host/x86_io_fwd_test \
-    $(BUILD_DIR)/host/x86_pci_test $(BUILD_DIR)/host/x86_pci_vdev_test $(BUILD_DIR)/host/x86_ioapic_test $(BUILD_DIR)/host/amdvi_test $(BUILD_DIR)/host/vtd_test $(BUILD_DIR)/host/smmuv3_test \
+    $(BUILD_DIR)/host/x86_pci_test $(BUILD_DIR)/host/pci_vdev_test $(BUILD_DIR)/host/pt_pci_test $(BUILD_DIR)/host/x86_ioapic_test $(BUILD_DIR)/host/amdvi_test $(BUILD_DIR)/host/vtd_test $(BUILD_DIR)/host/smmuv3_test \
     $(BUILD_DIR)/host/virtio_pci_test $(BUILD_DIR)/host/x86_vmexit_test $(BUILD_DIR)/host/x86_vmx_test
 	$(BUILD_DIR)/host/pause_confirmation_test
 	$(BUILD_DIR)/host/data_abort_test
@@ -1226,7 +1239,8 @@ host-test: $(BUILD_DIR)/host/pause_confirmation_test $(BUILD_DIR)/host/hook_cont
 	$(BUILD_DIR)/host/pci_conf1_test
 	$(BUILD_DIR)/host/x86_io_fwd_test
 	$(BUILD_DIR)/host/x86_pci_test
-	$(BUILD_DIR)/host/x86_pci_vdev_test
+	$(BUILD_DIR)/host/pci_vdev_test
+	$(BUILD_DIR)/host/pt_pci_test
 	$(BUILD_DIR)/host/x86_ioapic_test
 	$(BUILD_DIR)/host/amdvi_test
 	$(BUILD_DIR)/host/vtd_test

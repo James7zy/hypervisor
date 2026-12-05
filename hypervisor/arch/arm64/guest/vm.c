@@ -14,6 +14,7 @@
 #include "../mmu/s2_table.h"
 #include "fp.h"
 #include "pt_mmio.h"
+#include "pt_pci.h"
 #include <vtimer.h>
 #include <ptdev.h>
 #include <sched.h>
@@ -60,14 +61,10 @@ int vm_arch_create(struct vm *m)
                    (unsigned)m->id, (unsigned)a->pt_spi[i]);
             goto undo;
         }
-    /* HV-028/ARM: its DMA requesters, each refused without an SMMU (no
-     * bounce buffers); vm_destroy releases them (iommu_vm_release). */
-    for (u32 i = 0; i < 2U && a->pt_sid[i] != 0U; i++)
-        if (iommu_assign(m, a->pt_sid[i]) != 0) {
-            printk("[hv] VM%u: StreamID 0x%x not assigned (no SMMU, or the SMMU refused)\n",
-                   (unsigned)m->id, (unsigned)a->pt_sid[i]);
-            goto undo;
-        }
+    /* HV-028/ARM, HV-037/ARM: its PCI functions, each refused without an
+     * SMMU (no bounce buffers); vm_destroy releases them (iommu_vm_release). */
+    if (pt_pci_vm_assign(m) != 0)
+        goto undo;
     return 0;
 undo:
     iommu_vm_release(m);
@@ -106,6 +103,7 @@ void vcpu_arch_destroy(struct vcpu *v)
 void vm_arch_devices_init(void)
 {
     vgicv3_mmio_init();
+    pt_pci_devices_init();      /* HV-037/ARM: the trapped ECAM windows */
 }
 
 void vcpu_arch_reset(struct vcpu *v, const struct vm_config *cfg)

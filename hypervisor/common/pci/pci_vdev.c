@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
 /* HV-027: a passed-through function's configuration space as its VM sees
- * it (see pci.h). x86 common: AMD and Intel alike. */
-#include "pci.h"
+ * it (see <pci.h>). Every arch: x86's 0xCFC window, arm64's ECAM trap. */
+#include <pci.h>
 
 #define CMD_PASS 0x0406U        /* Memory Space, Bus Master, INTx Disable */
 #define CMD_MEM  0x0002U

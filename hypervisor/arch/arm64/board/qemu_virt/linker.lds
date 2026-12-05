@@ -29,9 +29,12 @@ SECTIONS
         *(.data*)
     }
 
+    /* Largest alignment first: the page- and table-aligned arrays (Stage-2
+     * and SMMU pools, the stream table) no longer leave a padding gap
+     * after each object, which the SVM profiles' 1.5 MB cannot spare. */
     .bss : ALIGN(16) {
         __bss_start = .;
-        *(.bss*)
+        *(SORT_BY_ALIGNMENT(.bss*))
         *(COMMON)
         . = ALIGN(16);
         __bss_end = .;

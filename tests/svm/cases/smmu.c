@@ -1,27 +1,37 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
 /*
- * SVM case "smmu" (HV-028/ARM): VM1 drives QEMU's edu device, whose DMA
- * goes through the SMMUv3 with VM1's domain (IPA 0x40200000 + 2 MB ->
- * PA 0xC0200000). The board profile maps the device's ECAM page and its
- * 1 MB BAR window into VM1; the guest sets the BAR and bus mastering itself.
+ * SVM case "smmu" (HV-028/ARM, HV-037/ARM): VM1 drives QEMU's edu device,
+ * whose DMA goes through the SMMUv3 with VM1's domain (IPA 0x40200000 +
+ * 2 MB -> PA 0xC0200000). VM1 is given the function: its configuration
+ * space answers through the hypervisor's trapped ECAM, and its BAR, which
+ * the hypervisor placed, is mapped GPA = HPA.
  *
+ *   0. configuration space: edu's ID, BAR0 where the hypervisor put it,
+ *      its size mask; a write moving it onto VM0's BAR is dropped; the
+ *      host bridge, VM0's function, the extended space read all ones.
  *   1. inside the domain: RAM -> edu buffer -> RAM; the copy must arrive.
  *   2. outside: aim the copy at PA_OF(dst), dst's own backing address.
  *      Untranslated (SMMU bypass, or no SMMU) it would land in dst; through
  *      the domain that IOVA is unmapped, so dst stays untouched and the
  *      hypervisor reports the fault (the gate expects its line).
+ *   3. VM0's function through VM1's window: its BAR moved onto VM1's and
+ *      its decoding turned off -- both writes must be dropped.
  * VM0 runs smmu_unassigned: a second edu at 00:03.0 whose StreamID nobody
- * was given. VM0's RAM is identity-mapped, so an untranslated copy would
- * arrive in its own RAM; the aborting default STE must stop it.
+ * was given, driven raw (its ECAM page and BAR are device windows). VM0's
+ * RAM is identity-mapped, so an untranslated copy would arrive in its own
+ * RAM; the aborting default STE must stop it. A second later it checks
+ * that step 3 left its function alone.
  */
 #include "../svm_lib.h"
 
+#define ECAM_BASE 0x3f000000UL
+#define OTHER     (ECAM_BASE + (0x18UL << 12))      /* 00:03.0, VM0's */
 #ifdef SMMU_UNASSIGNED
-#define ECAM      (0x3f000000UL + (0x18UL << 12))   /* 00:03.0 */
+#define ECAM      OTHER
 #define BAR       0x10100000UL
 #else
-#define ECAM      (0x3f000000UL + (0x10UL << 12))   /* 00:02.0 */
-#define BAR       0x10000000UL
+#define ECAM      (ECAM_BASE + (0x10UL << 12))      /* 00:02.0 */
+#define BAR       0x10000000UL                      /* the hypervisor placed it */
 #endif
 #define PA_OF(a)  ((a) - 0x40200000UL + 0xC0200000UL)
 #define EDU_BUF   0x40000UL                         /* the device's own buffer */
@@ -58,15 +68,50 @@ static int dma(unsigned long src, unsigned long dst, unsigned long cmd)
     return -1;
 }
 
+#ifndef SMMU_UNASSIGNED
+/* Step 0; 0 if all holds, else the number of the first check that did not. */
+static int config_space(void)
+{
+    if (r32(ECAM + 0x10) != BAR)
+        return 1;
+    w32(ECAM + 0x10, 0xffffffffU);
+    if (r32(ECAM + 0x10) != 0xfff00000U)
+        return 2;
+    w32(ECAM + 0x10, (unsigned int)(BAR + 0x100000UL));
+    if (r32(ECAM + 0x10) != BAR)
+        return 3;
+    if (r32(ECAM_BASE) != 0xffffffffU || r32(OTHER) != 0xffffffffU)
+        return 4;
+    if (r32(ECAM + 0x100) != 0xffffffffU || r64(ECAM) != ~0UL)
+        return 5;
+    return 0;
+}
+#endif
+
 void SVM_ENTRY _start(void)
 {
     if (r32(ECAM) != 0x11e81234U) {
         svm_puts("[svm] smmu: no edu device\n");
         svm_done(1);
     }
-    w32(ECAM + 0x10, (unsigned int)BAR);            /* BAR0 */
+#ifdef SMMU_UNASSIGNED
+    w32(ECAM + 0x10, (unsigned int)BAR);            /* BAR0, raw */
+#else
+    int c = config_space();
+
+    if (c != 0) {
+        char msg[] = "[svm] smmu: config space WRONG at check 0\n";
+
+        msg[sizeof(msg) - 3U] = (char)('0' + c);
+        svm_puts(msg);
+        svm_done(1);
+    }
+    svm_puts("[svm] smmu: config space through the hypervisor: edu, BAR0 placed and sized, "
+             "not moved; others all ones\n");
+#endif
     w32(ECAM + 0x04, 0x6U);                         /* memory space, bus master */
-    if (r32(BAR) != 0x010000edU) {
+    w32(BAR + 0x04, 0x12345678U);                   /* edu's liveness register: ~x */
+    if (r32(BAR) != 0x010000edU || r32(BAR + 0x04) != 0xedcba987U) {
         svm_puts("[svm] smmu: edu BAR not reachable\n");
         svm_done(1);
     }
@@ -85,6 +130,10 @@ void SVM_ENTRY _start(void)
         svm_puts("[svm] smmu: VM0's unassigned device: DMA aborted\n");
     else
         svm_puts("[svm] smmu: VM0's unassigned device: DMA ARRIVED\n");
+    if (r32(ECAM + 0x10) == BAR && (r32(ECAM + 0x04) & 0x6U) == 0x6U)
+        svm_puts("[svm] smmu: VM0's function untouched by VM1's writes\n");
+    else
+        svm_puts("[svm] smmu: VM0's function CHANGED by VM1's writes\n");
     svm_done(0);
 #endif
     if (dma(SRC, EDU_BUF, 0) != 0 || dma(EDU_BUF, DST, 2) != 0)
@@ -100,6 +149,8 @@ void SVM_ENTRY _start(void)
         svm_puts("[svm] smmu: DMA to its own backing PA blocked\n");
     else
         svm_puts("[svm] smmu: DMA to its own backing PA LANDED\n");
+    w32(OTHER + 0x10, (unsigned int)BAR);           /* step 3: dropped */
+    w32(OTHER + 0x04, 0);
     wait_ms(100);           /* the hypervisor polls the event queue at 100 Hz */
     svm_done(0);
 }
