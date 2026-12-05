@@ -1,0 +1,25 @@
+x86: PCI: 7 devices
+x86: VT-d at 0xfed90000: on, every requester blocked
+x86: PCI 0:4.0 1234:11e8 -> VM1
+x86:   BAR0 mem 0x
+ +0x100000
+[hv] pt-dma: 3 DMAs done; VM1 RAM written; VM0 RAM untouched; outside blocked
+[hv] pt-dma: released ok, its write blocked; assigned again ok
+[hv] pt-dma: unassigned device blocked
+[hv] pt-irq: GSI 20 -> VM1 pin 16 unmasked; released: masked; bound again: ok; arrival: masked
+[hv] IOMMU: DMA blocked: dev 0x20 (VM1) write 0x2000000
+[hv] IOMMU: DMA blocked: dev 0x20 (VM1) write 0x40216000
+[hv] VMX HVC: done VM0 (x1=0xffffffff)
+[hv] VMX HVC: done VM1 (x1=0x1000000010000ed)
+[hv] VMX EPT: VM1 gpa=0xfe700000 
+[hv] VMX: VM1: PCI 0:4.0 quiesced
+x86: PCI 0:6.0 1234:11e8 -> VM1
+[hv] VMX: VM1: PCI 0:6.0 quiesced
+[hv] VMX HVC: done VM1 (x1=0x2010000010000ed)
+[hv] VMX EPT: VM1 gpa=0xfe800000 
+!passthrough table refused
+!arch init failed
+!not assigned
+!not mapped
+!not bound
+!BUG

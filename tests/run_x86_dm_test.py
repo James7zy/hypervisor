@@ -9,9 +9,8 @@ INTx counts growing on IO-APIC pins 16-19, ext2 data surviving a reboot,
 the DM's reset-and-reload, its destroy on power-off, and console focus
 moving between VM0 and VM2. It reports VM2's boot time under TCG.
 
---vmx (HV-060): the VMX backend under KVM (nested VMX) on QEMU's pc, the
-same checks up to the power-off; the real-time VM2 with the edu passed
-through (HV-037) needs an IOMMU, and the VMX backend has no VT-d yet.
+--vmx (HV-060): the VMX backend under KVM (nested VMX), the same checks;
+HV-028/Intel: on q35 with intel-iommu instead of AMD-Vi.
 """
 import argparse
 import os
@@ -102,7 +101,7 @@ def vm2_shell(q, t0, prefix):
 
 def run(log, vmx=False):
     name = "VMX" if vmx else "SVM"
-    q = Qemu(log, qemu_argv(pt=not vmx, vmx=vmx), dict(os.environ))
+    q = Qemu(log, qemu_argv(pt=True, vmx=vmx), dict(os.environ))
     try:
         q.wait(r"^\[hv\] vuart: .* registered\n", 30)
         q.focus(0)
@@ -201,13 +200,6 @@ def run(log, vmx=False):
               flush=True)
         print(f"VM2: reboot -> DM reset, reloaded, /init again in {boot2:.0f} s; poweroff -> "
               f"destroyed, DM exit 0; {io.group(0)[4:]}", flush=True)
-        # ponytail: VMX stops here until its backend has VT-d (iommu_arch_present is
-        # false); the VT-d slice runs HV-037 below on q35 with intel-iommu.
-        if vmx:
-            assert not re.search(r"Kernel panic|\[hv\] BUG|parked|EXCEPTION", q.transcript), \
-                "failure in log"
-            print("x86 DM PASS (VMX; HV-037 needs VT-d)", flush=True)
-            return
         # HV-037/AMD: the DM assigns 0:6.0 before the start and exits; the
         # hypervisor keeps answering the function's configuration space (no
         # CF8 of a real-time VM is forwarded) and its BAR stays mapped.
