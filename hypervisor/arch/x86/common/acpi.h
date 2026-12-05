@@ -31,4 +31,21 @@ const u8 *acpi_root_find(const u8 *root, u32 entry_size, const char sig[4]);
  * through the XSDT or RSDT; NULL if absent. */
 const u8 *acpi_find(const char sig[4]);
 
+/* HV-062: what powers the platform off (S5): SLP_TYPx | SLP_EN into each
+ * PM1x control port. pm1b_cnt is 0 if the platform has no PM1b block. */
+struct acpi_s5 {
+    u16 pm1a_cnt;
+    u16 pm1b_cnt;
+    u8 slp_typ_a;
+    u8 slp_typ_b;
+};
+/* The PM1a / PM1b control ports and the DSDT's address from a FADT: the
+ * 32-bit fields, or the X_ ones where those are 0 (I/O space only). NULL
+ * on success, else why not; *out is only written on success. */
+const char *acpi_fadt_pm1(const u8 *fadt, struct acpi_s5 *out, u64 *dsdt);
+/* SLP_TYPa / SLP_TYPb from the DSDT's Name (_S5, Package () { a, b, ... })
+ * (ZeroOp, OneOp or BytePrefix integers, at most 7). NULL on success, else
+ * why not; *out's slp_typ fields are only written on success. */
+const char *acpi_dsdt_s5(const u8 *dsdt, struct acpi_s5 *out);
+
 #endif /* X86_ACPI_H */

@@ -44,7 +44,7 @@ QEMU virt 的内置 PSCI 不实现 SYSTEM_SUSPEND，门禁无法验证任何一�
 ### 不做
 
 - **S3**：见上。
-- **x86 的 ACPI S5**：要从 FADT 取 PM1a_CNT 和 `\_S5` 的 SLP_TYP，随 AMD/Intel 的 Extended 批次做。在那之前 x86 的 `cpu_arch_system_off` 只让本 pCPU 停机，其他 pCPU 已经空闲，和现在的行为一样。
+- **x86 的 ACPI S5**：要从 FADT 取 PM1a_CNT 和 `\_S5` 的 SLP_TYP，随 AMD/Intel 的 Extended 批次做。在那之前 x86 的 `cpu_arch_system_off` 只让本 pCPU 停机，其他 pCPU 已经空闲，和现在的行为一样。（2026-12-05 已由 [HV-062](2026-12-05-hv062-x86-s5-design.md) 补上。）
 - **Service VM 重启触发平台重启**：这属于 SYSTEM_RESET，不在本票范围内。
 - **Service VM 关机时还有 VM 处于暂停或 BLOCKED_IO**：这些 VM 算作开着，所以平台会一直不断电，直到它们关机。ACRN 的 `is_poweroff_vm` 也是这样处理的。与 ACRN 的一处不同：已经创建但还没启动（CREATED）的 VM 没有开着的 vCPU，这里算作关机；ACRN 认为它没有关机。
 - **重启失败**：`vm_restart` 失败后，那个 VM 的 vCPU 全部是 OFF，`restart` 也清零了，但没有人再做一次检查。如果此时其他 VM 都已关机，平台会空转，不会断电。这和改动前一样，`shortcut:` 注释写了这一条。

@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
 /*
- * ACPI discovery (XL-019): just enough to find the CPUs and the IOAPIC.
+ * ACPI discovery (XL-019): just enough to find the CPUs and the IOAPIC,
+ * and (HV-062) the PM1 control ports and \_S5 values that power it off.
  * Memory is identity-mapped, so table addresses are used directly.
  */
 #include "acpi.h"
@@ -130,4 +131,142 @@ const u8 *acpi_find(const char sig[4])
             return t;
     }
     return acpi_root_find((const u8 *)(uintptr_t)rd32(rsdp + 16), 4, sig);
+}
+
+/* FADT offsets (ACPI 6.5 table 5.9); a GAS is space, width, bit offset,
+ * access size, then the 64-bit address. */
+#define FADT_DSDT        40U
+#define FADT_PM1A_CNT    64U
+#define FADT_PM1B_CNT    68U
+#define FADT_X_DSDT      140U
+#define FADT_X_PM1A_CNT  172U
+#define FADT_X_PM1B_CNT  184U
+#define GAS_LEN          12U
+#define GAS_ADDR         4U
+#define GAS_SYSTEM_IO    1U
+#define IO_PORT_MAX      0xFFFFU
+
+/* A PM1 control block's port: the 32-bit field, else the X_ GAS if the
+ * FADT is long enough for it. 0 if absent, > IO_PORT_MAX if not a port. */
+static u64 pm1_port(const u8 *fadt, u32 len, u32 off32, u32 offx)
+{
+    u64 a = rd32(fadt + off32);
+
+    if (a == 0U && len >= offx + GAS_LEN) {
+        a = rd64(fadt + offx + GAS_ADDR);
+        if (fadt[offx] != GAS_SYSTEM_IO && a != 0U)
+            a = IO_PORT_MAX + 1U;
+    }
+    return a;
+}
+
+const char *acpi_fadt_pm1(const u8 *fadt, struct acpi_s5 *out, u64 *dsdt)
+{
+    const char *why = NULL;
+
+    if (!sdt_ok(fadt, "FACP") || rd32(fadt + 4) < FADT_PM1B_CNT + 4U) {
+        why = "FADT malformed";
+    } else {
+        u32 len = rd32(fadt + 4);
+        u64 a = pm1_port(fadt, len, FADT_PM1A_CNT, FADT_X_PM1A_CNT);
+        u64 b = pm1_port(fadt, len, FADT_PM1B_CNT, FADT_X_PM1B_CNT);
+
+        *dsdt = rd32(fadt + FADT_DSDT);
+        if (*dsdt == 0U && len >= FADT_X_DSDT + 8U)
+            *dsdt = rd64(fadt + FADT_X_DSDT);
+        if (a == 0U) {
+            why = "no PM1a_CNT_BLK (HW-reduced ACPI?)";
+        } else if (a > IO_PORT_MAX || b > IO_PORT_MAX) {
+            why = "a PM1 control block is not an I/O port";
+        } else if (*dsdt == 0U) {
+            why = "no DSDT";
+        } else {
+            out->pm1a_cnt = (u16)a;
+            out->pm1b_cnt = (u16)b;
+        }
+    }
+    return why;
+}
+
+#define AML_NAME_OP      0x08U
+#define AML_ROOT_CHAR    0x5CU          /* '\' */
+#define AML_PACKAGE_OP   0x12U
+#define AML_ZERO_OP      0x00U
+#define AML_ONE_OP       0x01U
+#define AML_BYTE_PREFIX  0x0AU
+#define SLP_TYP_MAX      7U             /* a 3-bit PM1 field */
+
+/* The integer at aml[*i] (before end): ZeroOp, OneOp or BytePrefix and a
+ * byte; *i moves past it. Above SLP_TYP_MAX if it is anything else. */
+static u32 aml_slp_typ(const u8 *aml, u32 *i, u32 end)
+{
+    u32 v = SLP_TYP_MAX + 1U;
+
+    if (*i < end && (aml[*i] == AML_ZERO_OP || aml[*i] == AML_ONE_OP)) {
+        v = aml[*i];
+        *i += 1U;
+    } else if (*i + 1U < end && aml[*i] == AML_BYTE_PREFIX) {
+        v = aml[*i + 1U];
+        *i += 2U;
+    }
+    return v;
+}
+
+/* Package () { a, b, ... } at aml[p]: PackageOp, PkgLength (1-4 bytes,
+ * counting itself), NumElements >= 2, then SLP_TYPa and SLP_TYPb, all
+ * inside the package and the table. */
+static const char *s5_package(const u8 *aml, u32 p, u32 len, struct acpi_s5 *out)
+{
+    const char *why = "\\_S5 is not Package () { SLP_TYPa, SLP_TYPb, ... }";
+
+    if (p + 1U < len && aml[p] == AML_PACKAGE_OP) {
+        u32 lead = aml[p + 1U], extra = lead >> 6;
+        u32 plen = extra == 0U ? (lead & 0x3FU) : (lead & 0x0FU);
+        u32 i = p + 2U + extra;                     /* NumElements */
+
+        for (u32 k = 0U; k < extra && p + 2U + k < len; k++) {
+            plen |= (u32)aml[p + 2U + k] << (4U + 8U * k);
+        }
+        if (plen <= len - (p + 1U) && i < p + 1U + plen && aml[i] >= 2U) {
+            u32 end = p + 1U + plen;
+            u32 a, b;
+
+            i++;
+            a = aml_slp_typ(aml, &i, end);
+            b = aml_slp_typ(aml, &i, end);
+            if (a <= SLP_TYP_MAX && b <= SLP_TYP_MAX) {
+                out->slp_typ_a = (u8)a;
+                out->slp_typ_b = (u8)b;
+                why = NULL;
+            }
+        }
+    }
+    return why;
+}
+
+/* shortcut: the first Name (_S5, ...) anywhere in the DSDT, by a byte scan,
+ * not an AML parse: one inside an If, or a Method _S5, is not seen as such
+ * (fails safe or, inside an If, takes the first branch). Fine on QEMU and
+ * the iasl output of today's boards; parse AML if a board needs more. */
+const char *acpi_dsdt_s5(const u8 *dsdt, struct acpi_s5 *out)
+{
+    const char *why = "no \\_S5 in the DSDT";
+    bool found = false;
+
+    if (!sdt_ok(dsdt, "DSDT")) {
+        why = "DSDT malformed";
+    } else {
+        u32 len = rd32(dsdt + 4);
+
+        for (u32 i = SDT_HDR_LEN + 1U; !found && i + 4U <= len; i++) {
+            if (sig_is(dsdt + i, "_S5_", 4)) {
+                /* NameOp, then the name, with or without the root prefix. */
+                u32 op = dsdt[i - 1U] == AML_ROOT_CHAR ? i - 2U : i - 1U;
+
+                found = op >= SDT_HDR_LEN && dsdt[op] == AML_NAME_OP;
+                why = found ? s5_package(dsdt, i + 4U, len, out) : "\\_S5 is not a Name ()";
+            }
+        }
+    }
+    return why;
 }
