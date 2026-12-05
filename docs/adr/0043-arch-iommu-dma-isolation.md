@@ -126,6 +126,17 @@ sequenceDiagram
 - 更正上文“QEMU 只有在 `intremap=on` 时才会检查 IV”：`pt=off` 时 QEMU 对设备的每个 MSI 都读 DTE，`IV` = 1 即丢弃。
   pt 场景据此验证“被释放的设备发不出 MSI”。
 
+## 2026-12-05 修订：AMD-Vi 的 MSI 经重映射送达（ADR-0044 /AMD）
+
+- 上文“分给 VM 的设备不能发 MSI”在 AMD-Vi 上改为“**只能经 hypervisor 填的重映射项送达本 VM**”。attach 的 DTE 从 `IV` = 1、`IntCtl` = 00b
+  改为 `IV` = 1、`IntCtl` = 10b、指向本设备的中断重映射表（2048 项，`IntTabLen` = 1011b，覆盖 `data[10:0]` 的全部下标）。表初始全零，
+  任何消息都被目标中止，直到 guest 打开 MSI、hypervisor 为那一个向量写 IRTE（主机向量、目标 pCPU 由 hypervisor 定）。设备只能索引自己的表，
+  所以伪造的 MSI 至多送到本 VM 已绑定的向量。NMI / INIT / ExtINT / LINT 的 pass 位仍为 0。
+- 释放规则不变：detach 写 `IV` = 1、`IntCtl` = 00b、没有表，再 `INVALIDATE_DEVTAB_ENTRY` + `INVALIDATE_INTERRUPT_TABLE`，之后把表清零归还。
+- 命令环多了一个使用者（`ptdev_lock` 下的 `x86_iommu_msi`），`amd_iommu.c` 加一把叶子锁；锁序 `iommu_lock` → 叶子、`ptdev_lock` → 叶子。
+- VT-d 不变（`x86_iommu_msi` 是拒绝的桩，直通 MSI 仍被挡），由 /Intel 子票改。QEMU 上能验证与不能验证的见
+  [调试记录](../debug/2026-12-05-amdvi-msi-remap.md) 与 [spec](../superpowers/specs/2026-12-05-hv061-amd-design.md)。
+
 ## 2026-12-05 修订：DM 拉起的 VM 的域跟着 Stage-2 走
 
 [spec](../superpowers/specs/2026-12-05-hv037c-pt-dma-intx-design.md)。取代 HV-037 的 D4 `shortcut:`（post-launched VM 的设备只记归属、DMA 挡住）。

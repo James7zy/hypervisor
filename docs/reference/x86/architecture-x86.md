@@ -613,6 +613,9 @@ classDiagram
 - `x86_iommu_init`：`cpu.c` 在 `pci_scan` 之后调用一次。AMD 是 `svm/amd_iommu.c`（AMD-Vi），Intel 是 `vmx/vtd.c`（VT-d，legacy 模式，二级页表用 `svm/npt.c` 的 walker 加 `vtd_fmt`，队列失效，见 [HV-028/Intel spec](../../superpowers/specs/2026-12-04-hv028-intel-design.md)；中断重映射开启、兼容格式中断被挡，见 [HV-028/Intel-IR spec](../../superpowers/specs/2026-12-04-hv028-intel-ir-design.md)）；
 - `x86_iommu_rte(pin, rte)`：`ioapic.c` 路由一个引脚时调用，返回引脚该写入的 RTE。AMD 原样返回（I/O APIC 的中断不经重映射）；
   VT-d 用这个 RTE 写引脚的 IRTE（handle = 引脚号，只接受 I/O APIC 的源 ID），返回可重映射格式的 RTE；
+- `x86_iommu_msi(bdf, idx, k, apic_id, vector, *addr, *data)` / `x86_iommu_msi_clear(bdf, idx, k)`（HV-061，ADR-0044）：`vm_x86.c` 的
+  `vm_arch_msi_bind / unbind` 调用，在 `ptdev_lock` 下。AMD 写设备自己 IRT 的第 idx 项（主机向量 `X86_VEC_MSI + k`、目标 pCPU 的 APIC ID），
+  设备的消息是 0xFEE00000 / idx；VT-d 暂为拒绝的桩（返回 -1，MSI 保持物理屏蔽），见 [/AMD spec](../../superpowers/specs/2026-12-05-hv061-amd-design.md)；
 - 5 个 `iommu_arch_*` 钩子；
 - `vm_arch_create` 最后调用 common 的 `x86_vm_pt_assign`，按直通表逐个 `iommu_assign`，失败就销毁这个 VM。
 
@@ -663,6 +666,12 @@ SVM 的 VMCB 就是普通内存，所以没有问题。VMX 不能直接用 VMREA
 > **2026-12-04 修订（HV-028/Intel-IR）**：VT-d 开启中断重映射，接缝加 `x86_iommu_rte`（上面 IOMMU 一节）。直通设备的 MSI 一律被挡并记 fault；
 > `vmx-pt` 与 `make test-x86-dm X86=vmx` 的 QEMU 改用 `intremap=on` 加 `kernel-irqchip=split`
 > （[HV-028/Intel-IR spec](../../superpowers/specs/2026-12-04-hv028-intel-ir-design.md)）。
+
+> **2026-12-05 修订（MSI 直通/AMD，ADR-0044）**：直通设备的 MSI 经 hypervisor 填的重映射项送进 guest。接缝加 `x86_iommu_msi` /
+> `x86_iommu_msi_clear`（上面 IOMMU 一节）；`vm_arch_inject_msi` 从两个后端的 `ENOSYS` 桩搬到厂商中立的 `vintr.c`（MSI 解码成
+> `vlapic_ipi` 交给 `deliver_ipi`，`HC_VM_INJECT_MSI` 在 x86 上可用，ABI 1.11）；IDT 加 0x48–0x87 共 64 个 MSI 门，`x86_irq` 分派到
+> `ptdev_msi_irq`。AMD-Vi 每个接上的设备一张 2048 项的 IRT（DTE `IntCtl` = 10b）。`pt` 场景与 `test-x86-dm` 的 QEMU 加 `intremap=on`
+> （[spec](../../superpowers/specs/2026-12-05-hv061-amd-design.md)）。
 
 `vcpu_arch_reset` 和 `vcpu_arch_destroy` 末尾要调用 `x86_vcpu_reset` / `x86_vcpu_destroy`。`vm_arch_create` 要在配置检查（vmid、APIC 页重叠、ASID 唯一）之后、建二级页表之前调用 `x86_vm_boot_prepare`。`vcpu_arch_resume` / `put` / `block` 用 `x86_fx_load` / `x86_fx_save`。退出之后，用解码出来的信息调用 `x86_exit_*`。进入 guest 之前，用 `x86_vlapic` 和 `vlapic_flush` 决定注入哪个中断、是否打开中断窗口。
 
