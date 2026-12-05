@@ -13,6 +13,7 @@
 #include <vm.h>
 #include <vm_config.h>
 #include <vm_mem.h>
+#include <hypercall.h>
 #include "host_test.h"
 #include "../../hypervisor/arch/arm64/guest/pt_pci.h"
 
@@ -205,7 +206,8 @@ const struct vm_config vm_configs[NR_VMS] = {
 static struct vm_config cfg;
 
 static int iommu_rc, map_rc;
-static u32 iommu_dev, maps;
+static bool iommu_on = true;
+static u32 iommu_dev, maps, unmaps, released;
 static u64 map_ipa, map_pa, map_len;
 static u32 map_prot;
 
@@ -216,25 +218,58 @@ int iommu_assign(struct vm *m, u32 dev)
     return iommu_rc;
 }
 
+int iommu_release(struct vm *m, u32 dev)
+{
+    (void)m;
+    released = dev;
+    return 0;
+}
+
+bool iommu_arch_present(void)
+{
+    return iommu_on;
+}
+
+/* A failing MAP fails each time; UNMAP always works. */
 int vm_arch_mem_region(struct vm *m, u32 op, u64 ipa, u64 pa, u64 len, u32 prot)
 {
-    (void)m; (void)op;
+    (void)m;
+    if (op == HC_MEM_OP_UNMAP) {
+        unmaps++;
+        return 0;
+    }
     maps++;
     map_ipa = ipa; map_pa = pa; map_len = len; map_prot = prot;
     return map_rc;
 }
 
-static u32 nregs;
+/* Each VM's bus: whether it has the ECAM window. */
+static u32 nregs, nunregs;
+static bool win[NR_VMS];
 static u64 reg_base, reg_len;
 static mmio_handler_t ecam;
 static void *reg_ctx;
 
 int mmio_bus_register(struct vm *m, u64 base, u64 len, mmio_handler_t h, void *ctx)
 {
-    (void)m;
     nregs++;
+    win[m->id] = true;
     reg_base = base; reg_len = len; ecam = h; reg_ctx = ctx;
     return 0;
+}
+
+int mmio_bus_unregister(struct vm *m, u64 base)
+{
+    if (!win[m->id] || base != BOARD_PCIE_ECAM)
+        return -1;
+    nunregs++;
+    win[m->id] = false;
+    return 0;
+}
+
+bool mmio_bus_has(struct vm *m, u64 addr)
+{
+    return win[m->id] && addr >= BOARD_PCIE_ECAM && addr < BOARD_PCIE_ECAM + BOARD_PCIE_ECAM_SIZE;
 }
 
 static int assign(u32 a, u32 b)
@@ -323,6 +358,68 @@ static void test_ecam(void)
     TEST_ASSERT(cfg_writes == n && reg(0x18, 0x10) == BOARD_PCIE_MMIO + 0x100000UL);
 }
 
+/* HV-037/ARM: run-time assignment, to VM2 (no static configuration, as
+ * a DM-launched VM). */
+static void test_runtime(void)
+{
+    static struct vm_config cfg2;
+    struct vm *m = &vm[2];
+    const u32 virtio_ecam = 0x08U << 12;
+
+    m->id = 2;
+    m->config = &cfg2;
+    iommu_dev = 0;
+    maps = unmaps = 0;
+    /* pt_check's answers, then a VM's static configuration: refused before
+     * the IOMMU, the Stage-2 or the bus are touched. */
+    TEST_ASSERT(pt_pci_dev_assign(m, 0x48) == VM_DEV_ENODEV);
+    TEST_ASSERT(pt_pci_dev_assign(m, 0x0A) == VM_DEV_EPERM);         /* the hypervisor's */
+    TEST_ASSERT(pt_pci_dev_assign(m, 0x38) == VM_DEV_EBUSY);         /* ECAM page raw in VM0 */
+    TEST_ASSERT(pt_pci_dev_assign(m, 0x18) == VM_DEV_EBUSY);         /* BAR raw in VM0 */
+    TEST_ASSERT(pt_pci_dev_assign(m, 0x10) == VM_DEV_EBUSY);         /* VM1's pt_bdf */
+    TEST_ASSERT(pt_pci_dev_assign(m, 0x28) == VM_DEV_EINVAL);        /* under a page */
+    TEST_ASSERT(pt_pci_dev_assign(m, 0x100) == VM_DEV_EINVAL);       /* never placed */
+    iommu_on = false;
+    TEST_ASSERT(pt_pci_dev_assign(m, 0x08) == VM_DEV_EINVAL);        /* no SMMU */
+    iommu_on = true;
+    TEST_ASSERT(iommu_dev == 0U && maps == 0U && !win[2]);
+    /* Taken: the SMMU's owner record, both memory BARs, the window. */
+    TEST_ASSERT(pt_pci_dev_assign(m, 0x08) == 0 && iommu_dev == 0x08U && maps == 2U);
+    TEST_ASSERT(win[2] && reg_ctx == m && reg_base == BOARD_PCIE_ECAM &&
+                reg_len == BOARD_PCIE_ECAM_SIZE);
+    TEST_ASSERT(rd(m, virtio_ecam, 4) == 0x10001AF4U && rd(m, 0x10UL << 12, 4) == 0xFFFFFFFFU);
+    /* Held by someone (the SMMU says): no slot taken, the window stays. */
+    iommu_rc = -1;
+    TEST_ASSERT(pt_pci_dev_assign(m, 0x08) == VM_DEV_EBUSY && win[2] && maps == 2U);
+    iommu_rc = 0;
+    /* Quiesced: no decoding, no mastering, INTx off, no sizing pending. */
+    wr(m, virtio_ecam + 0x04, 2, 0x6);
+    wr(m, virtio_ecam + 0x14, 4, 0xFFFFFFFFU);
+    pt_pci_vm_quiesce(m);
+    TEST_ASSERT((reg(0x08, 0x04) & 0x407U) == 0x400U);
+    TEST_ASSERT(rd(m, virtio_ecam + 0x14, 4) == (u32)(BOARD_PCIE_MMIO + 0x206000U));
+    /* Deassign: only what it holds; quiet, unmapped, released, no window. */
+    TEST_ASSERT(pt_pci_dev_deassign(m, 0x10) == VM_DEV_ENODEV && unmaps == 0U);
+    wr(m, virtio_ecam + 0x04, 2, 0x6);
+    TEST_ASSERT(pt_pci_dev_deassign(m, 0x08) == 0 && unmaps == 2U && released == 0x08U);
+    TEST_ASSERT((reg(0x08, 0x04) & 0x407U) == 0x400U && !win[2]);
+    TEST_ASSERT(pt_pci_dev_deassign(m, 0x08) == VM_DEV_ENODEV);
+    /* A BAR the Stage-2 refuses: unmapped, released, no window left. */
+    map_rc = -1;
+    released = 0;
+    TEST_ASSERT(pt_pci_dev_assign(m, 0x08) == VM_DEV_EBUSY && released == 0x08U &&
+                unmaps == 4U && !win[2]);
+    map_rc = 0;
+    /* Destroy: the run-time window goes; a static one (VM1's) stays. */
+    TEST_ASSERT(pt_pci_dev_assign(m, 0x08) == 0 && win[2]);
+    pt_pci_vm_release(m);
+    TEST_ASSERT(!win[2]);
+    pt_pci_vm_release(&vm[1]);
+    TEST_ASSERT(win[1]);
+    /* VM1's static function is not deassigned at run time. */
+    TEST_ASSERT(assign(0x10, 0) == 0 && pt_pci_dev_deassign(&vm[1], 0x10) == VM_DEV_ENODEV);
+}
+
 int main(void)
 {
     test_scan();
@@ -330,6 +427,7 @@ int main(void)
     test_place_4g();
     test_assign();
     test_ecam();
+    test_runtime();
     printf("pt_pci %s (%d assertions)\n", tests_failed ? "FAIL" : "PASS", tests_run);
     return tests_failed != 0;
 }

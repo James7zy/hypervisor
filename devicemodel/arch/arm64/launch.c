@@ -194,7 +194,9 @@ int guest_load(struct vmctx *ctx, const char *kernel, const char *ramdisk,
 {
     struct guest_dt dt = { .ram_size = ctx->ram_size, .nr_vcpus = GUEST_NR_VCPUS,
                            .bootargs = bootargs, .virtio_slots = ctx->irqs.used,
-                           .rtvm = ctx->rtvm };
+                           .rtvm = ctx->rtvm,
+                           /* HV-037/ARM: up to 0xFFFF a BDF (the hypervisor's rule) */
+                           .pt_pci = ctx->pt_dev != 0 && ctx->pt_dev <= 0xFFFFU };
     unsigned id = ctx->vmid;
     int rc;
 

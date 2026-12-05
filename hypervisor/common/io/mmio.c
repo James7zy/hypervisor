@@ -49,6 +49,18 @@ int mmio_bus_register(struct vm *m, u64 base, u64 len, mmio_handler_t handler,
     return bus_register(&m->mmio, base, len, handler, ctx);
 }
 
+int mmio_bus_unregister(struct vm *m, u64 base)
+{
+    struct mmio_bus *b = &m->mmio;
+
+    for (u32 i = 0; i < b->count; i++)
+        if (b->regions[i].base == base) {
+            b->regions[i] = b->regions[--b->count];
+            return 0;
+        }
+    return -1;
+}
+
 int mmio_bus_dispatch(struct vm *m, struct mmio_access *acc)
 {
     return bus_dispatch(&m->mmio, acc);
