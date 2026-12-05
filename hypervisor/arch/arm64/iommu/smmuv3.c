@@ -214,17 +214,36 @@ bool iommu_arch_present(void)
     return on;
 }
 
+/* Invalidate what the SMMU cached of `m`'s domain once its table changed. */
+static void tlbi(const struct vm *m, bool flush)
+{
+    if (flush) {
+        cmd(CMD_TLBI_S12_VMALL | (u64)vmid(m) << 32, 0);
+        sync();
+    }
+}
+
 int iommu_arch_map(struct vm *m, u64 gpa, u64 pa, u64 len)
 {
     u64 **r = &roots[m->id];
-    bool flush;
+    bool flush = false;
+    int rc;
 
     if (!on || (*r == NULL && (*r = pg_pool_alloc(&pool)) == NULL))
         return -1;
-    /* No TLBI: no device is attached to the domain yet (iommu.c maps
-     * before it attaches), and unmap_all left nothing cached. */
-    return s2_map(*r, &pool, gpa, pa, len, S2_ATTR_NORMAL_WB | S2_PROT_RW | S2_XN,
-                  &flush) == 0 ? 0 : -1;
+    rc = s2_map(*r, &pool, gpa, pa, len, S2_ATTR_NORMAL_WB | S2_PROT_RW | S2_XN, &flush);
+    tlbi(m, flush);             /* a device may be attached (MEM_REGION) */
+    return rc == 0 ? 0 : -1;
+}
+
+int iommu_arch_unmap(struct vm *m, u64 gpa, u64 len)
+{
+    u64 *r = roots[m->id];
+    bool flush = false;
+    int rc = r != NULL ? s2_unmap(r, &pool, gpa, len, &flush) : -1;
+
+    tlbi(m, flush);             /* a split may have changed it, even on failure */
+    return rc == 0 ? 0 : -1;
 }
 
 void iommu_arch_unmap_all(struct vm *m)
@@ -242,11 +261,11 @@ void iommu_arch_unmap_all(struct vm *m)
 
 int iommu_arch_attach(struct vm *m, u32 dev)
 {
-    u64 *r = roots[m->id], e[8];
+    u64 **r = &roots[m->id], e[8];
 
-    if (!on || r == NULL || dev >= NSTE)
+    if (!on || dev >= NSTE || (*r == NULL && (*r = pg_pool_alloc(&pool)) == NULL))
         return -1;
-    smmu_ste_s2(e, r, vmid(m));
+    smmu_ste_s2(e, *r, vmid(m));
     for (u32 i = 1; i < 8U; i++)            /* ignored while Config is abort */
         strtab[dev][i] = e[i];
     publish();

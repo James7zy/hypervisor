@@ -4,9 +4,10 @@
  * an entry's NextLevel field (bits 9-11) names the level of the table it
  * points to, and 0 marks a leaf -- at level 1 a 4 KB page, at level 2 a
  * 2 MB page. Levels here count from 1 (4 KB) to AMDVI_LEVELS (the root).
- * A domain is only ever filled and emptied whole (ADR-0043: map once per
- * VM, unmap_all), so there is no unmap, split or protect: those live in
- * npt.c's editor, whose format differs (NextLevel, IR / IW at 61 / 62).
+ * A static VM's domain is filled and emptied whole (ADR-0043); a
+ * post-launched VM's follows HC_VM_MEM_REGION page runs, so there is an
+ * unmap, but no split or protect: those live in npt.c's editor, whose
+ * format differs (NextLevel, IR / IW at 61 / 62).
  */
 #include "amdvi_tbl.h"
 
@@ -60,6 +61,33 @@ int amdvi_pt_map(struct pg_pool *pool, u64 *root, u64 iova, u64 pa, u64 len)
         if (rc != 0)
             return rc;
         done += sz;
+    }
+    return 0;
+}
+
+int amdvi_pt_unmap(u64 *root, u64 iova, u64 len)
+{
+    if (((iova | len) & (AMDVI_PAGE - 1U)) != 0U || len == 0U || iova >= IOVA_LIMIT ||
+        len > IOVA_LIMIT - iova)
+        return AMDVI_EINVAL;
+
+    u64 done = 0;
+
+    while (done < len) {
+        u64 a = iova + done, *e = &root[idx(a, AMDVI_LEVELS)], span;
+        u32 lvl = AMDVI_LEVELS;
+
+        while (lvl > 1U && is_table(*e)) {
+            e = &tbl(*e)[idx(a, lvl - 1U)];
+            lvl--;
+        }
+        span = 1ULL << (12U + 9U * (lvl - 1U));     /* what this entry covers */
+        if ((*e & E_PR) != 0U) {                    /* a leaf */
+            if (a % span != 0U || len - done < span)
+                return AMDVI_EINVAL;                /* part of a 2 MB leaf: no split */
+            *e = 0;
+        }
+        done += span - a % span;                    /* an absent entry: its span is unmapped */
     }
     return 0;
 }

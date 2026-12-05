@@ -35,6 +35,7 @@ int launch_create(struct vmctx *ctx)
 {
     unsigned id = ctx->vmid;
     unsigned long long s = 0;
+    uint32_t host = 0, virq = 0;
     int rc;
 
     if ((rc = vm_create(ctx)) != 0) {
@@ -68,6 +69,17 @@ int launch_create(struct vmctx *ctx)
     }
     if (ctx->pt_dev != 0)
         printf("dm: vm%u device 0x%llx assigned\n", id, (unsigned long long)ctx->pt_dev);
+    /* A PCI function's INTx (an arm64 platform device's lines are the
+     * caller's), bound before START; destroy unbinds it. */
+    if (ctx->pt_dev != 0 && ctx->pt_dev <= 0xFFFFU) {
+        rc = guest_pt_intx(ctx->pt_dev, &host, &virq);
+        if (rc == 0)
+            rc = vm_set_ptdev_intr(ctx, host, virq, HV_HSM_PTDEV_LEVEL);
+        printf("dm: vm%u device 0x%llx INTx %u -> line %u: %s\n", id,
+               (unsigned long long)ctx->pt_dev, host, virq, rc == 0 ? "bound" : strerror(-rc));
+        if (rc != 0)
+            return launch_stop(ctx, 0, rc);
+    }
     return 0;
 }
 

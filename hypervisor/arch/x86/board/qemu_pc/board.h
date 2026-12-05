@@ -55,11 +55,15 @@
 #define BOARD_VWDT_BASE        0xFEBFF000UL
 #define BOARD_VWDT_IRQ         20U
 
+/* q35's PCI INTx wiring, the only machine with an IOMMU here: pin p (0 =
+ * INTA) of bus-0 slot s below 25 goes to PIRQ (s + p) % 4 + 4 (QEMU
+ * lpc_ich9.c), I/O APIC GSI 16 + PIRQ. The DM's HOST_PCI_INTX_GSI is the
+ * same (x86_guest_layout_test). */
+#define BOARD_PCI_INTX_GSI(s, p) (20U + ((s) + (p)) % 4U)
 /* XL-022 test profile (svm_x86_pt; QEMU q35, edu at slot 4): VM1 gets
- * the edu device, its INTx on the guest's GSI 16. q35 wires slot 4's
- * INTA to PIRQE (QEMU lpc_ich9.c: (slot + pin) % 4 + 4), host GSI 20. */
+ * the edu device, its INTx on the guest's GSI 16, host GSI 20. */
 #ifdef CONFIG_X86_PT_TEST
-#define BOARD_SVM2_PT          { { 0x20U, 16U, 20U } }
+#define BOARD_SVM2_PT          { { 0x20U, 16U, BOARD_PCI_INTX_GSI(4U, 0U) } }
 #endif
 
 #endif /* BOARD_X86_QEMU_PC_H */

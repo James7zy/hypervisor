@@ -59,6 +59,13 @@ extern const char *launch_cmdline_path;    /* "/proc/cmdline"; the host test's f
  * *klen, *rlen the file sizes, *span what the kernel occupies running; one
  * line per failure. */
 int guest_check(const struct vmctx *ctx, int serving);
+/* pt INTx: the host interrupt the board wires INTA of PCI function `bdf`
+ * to, and the guest line the guest's tables route it to (x86 GSIs, arm64
+ * INTIDs); -EINVAL when the layout has none for it.
+ * shortcut: INTA -- the Service VM cannot read the function's Interrupt
+ * Pin (the hypervisor owns its configuration space); have HC_DEV_ASSIGN
+ * report the pin when a passed-through function uses INTB-INTD. */
+int guest_pt_intx(uint64_t bdf, uint32_t *host, uint32_t *virq);
 int guest_load(struct vmctx *ctx, const char *kernel, const char *ramdisk,
                const char *bootargs, size_t *klen, size_t *rlen, uint64_t *span);
 

@@ -51,8 +51,10 @@
 #define EFR_IA               (1ULL << 6)   /* INVALIDATE_IOMMU_ALL supported */
 #define INV_ALL_PAGES        (0x7FFFFFFFFFFFF000ULL | 3U)   /* S, PDE: every page */
 
+/* A post-launched VM's 128 MB in scattered 4 KB pages takes one leaf table
+ * per 2 MB: 64, plus the levels above and a static VM's domain. */
 #ifndef CONFIG_IOMMU_POOL_PAGES
-#define CONFIG_IOMMU_POOL_PAGES 32
+#define CONFIG_IOMMU_POOL_PAGES 96
 #endif
 
 static u64 devtab[65536][4] __attribute__((aligned(4096)));     /* 2 MB */
@@ -209,11 +211,24 @@ int iommu_arch_map(struct vm *m, u64 gpa, u64 hpa, u64 len)
 {
     u64 **r = &roots[m->id];
 
+    int rc;
+
     if (!on || (*r == NULL && (*r = pg_pool_alloc(&pool)) == NULL))
         return -1;
-    /* No invalidation: no device is attached to the domain yet (iommu.c
-     * maps before it attaches), and unmap_all left nothing cached. */
-    return amdvi_pt_map(&pool, *r, gpa, hpa, len) == 0 ? 0 : -1;
+    rc = amdvi_pt_map(&pool, *r, gpa, hpa, len);
+    /* A device may be attached (MEM_REGION), and an IOMMU with NpCache
+     * may have cached the entries this filled in as not present. */
+    inval(0, false, domid(m));
+    return rc == 0 ? 0 : -1;
+}
+
+int iommu_arch_unmap(struct vm *m, u64 gpa, u64 len)
+{
+    u64 *r = roots[m->id];
+    int rc = r != NULL ? amdvi_pt_unmap(r, gpa, len) : -1;
+
+    inval(0, false, domid(m));              /* the leaves cleared before a failure too */
+    return rc == 0 ? 0 : -1;
 }
 
 void iommu_arch_unmap_all(struct vm *m)
@@ -230,12 +245,13 @@ void iommu_arch_unmap_all(struct vm *m)
 
 int iommu_arch_attach(struct vm *m, u32 dev)
 {
-    u64 *r = roots[m->id], e[4];
+    u64 **r = &roots[m->id], e[4];
 
     /* The IOMMU's own function is never a guest's. */
-    if (!on || r == NULL || dev > 0xFFFFU || dev == self_devid)
+    if (!on || dev > 0xFFFFU || dev == self_devid ||
+        (*r == NULL && (*r = pg_pool_alloc(&pool)) == NULL))
         return -1;
-    amdvi_dte_attach(e, r, domid(m));
+    amdvi_dte_attach(e, *r, domid(m));
     devtab[dev][3] = e[3];
     devtab[dev][2] = e[2];
     devtab[dev][1] = e[1];

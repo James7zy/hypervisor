@@ -85,6 +85,9 @@ int vm_destroy(struct vmctx *ctx);
  * must be created and not started. */
 int vm_assign_device(struct vmctx *ctx, uint64_t dev);
 int vm_deassign_device(struct vmctx *ctx, uint64_t dev);
+/* HSM-006 (ACRN vm_set_ptdev_intx_info): physical interrupt `phys` drives
+ * ctx's VM line `virq`; flags HV_HSM_PTDEV_LEVEL. VM_DESTROY unbinds it. */
+int vm_set_ptdev_intr(struct vmctx *ctx, uint32_t phys, uint32_t virq, uint32_t flags);
 /* HSM-003 (ABI 1.8; ACRN's --cpu_affinity, --rtvm): run the CREATED VM's
  * vCPU i on the i-th logical pCPU of `cpus` ("3,2": vCPU0 on pCPU3, vCPU1
  * on pCPU2), real-time if rt. -EINVAL for a malformed list, -ENOSYS for an

@@ -465,7 +465,9 @@ size_t guest_fdt_build(void *buf, size_t cap, const struct guest_dt *dt)
      * swizzle (16 entries: the mask keeps slot bits 1:0 and the pin). No
      * I/O window. HV-021: MSIs through the vITS, DeviceID = RID. HV-037/ARM:
      * a real-time VM's with its passed-through function is the
-     * hypervisor's: the same ECAM and window, no INTx or MSI. */
+     * hypervisor's: the same ECAM, window and INTx swizzle -- the host's,
+     * so the function's INTx is the SPI the DM binds (guest_pt_intx) --
+     * no MSI. */
     if (!dt->rtvm || dt->pt_pci) {
         snprintf(name, sizeof(name), "pcie@%llx", (unsigned long long)GUEST_PCI_ECAM);
         begin(&f, name);
@@ -473,8 +475,7 @@ size_t guest_fdt_build(void *buf, size_t cap, const struct guest_dt *dt)
         PROP_STR(&f, "device_type", "pci");
         prop_u32(&f, "#address-cells", 3);
         prop_u32(&f, "#size-cells", 2);
-        if (!dt->rtvm)
-            prop_u32(&f, "#interrupt-cells", 1);
+        prop_u32(&f, "#interrupt-cells", 1);
         {
             uint64_t msz = GUEST_PCI_MMIO_END - GUEST_PCI_MMIO;
             uint32_t bus[2] = { 0, 0 };
@@ -497,11 +498,11 @@ size_t guest_fdt_build(void *buf, size_t cap, const struct guest_dt *dt)
             prop_cells(&f, "bus-range", bus, 2);
             prop_cells(&f, "reg", reg, 4);
             prop_cells(&f, "ranges", rng, 7);
+            prop_cells(&f, "interrupt-map-mask", mask, 4);
+            prop(&f, "interrupt-map", map, sizeof(map));
             if (!dt->rtvm) {
                 uint32_t msi[4] = { 0, PH_ITS, 0, 0x100 };      /* bus 0's RIDs */
 
-                prop_cells(&f, "interrupt-map-mask", mask, 4);
-                prop(&f, "interrupt-map", map, sizeof(map));
                 prop_cells(&f, "msi-map", msi, 4);
                 prop(&f, "dma-coherent", NULL, 0);
             }

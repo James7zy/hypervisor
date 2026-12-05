@@ -83,8 +83,9 @@
 #define IRT_N         256U              /* IRTA.S = 7: 2^(S + 1) entries, one page */
 #define IRT_S         7U
 
+/* As amd_iommu.c's: a post-launched VM's scattered 4 KB pages. */
 #ifndef CONFIG_IOMMU_POOL_PAGES
-#define CONFIG_IOMMU_POOL_PAGES 32U
+#define CONFIG_IOMMU_POOL_PAGES 96U
 #endif
 
 static u64 root_tbl[256][2] __attribute__((aligned(4096)));
@@ -163,7 +164,8 @@ static void qi_wait(void)
 
 /* Forget every cached context entry and translation, and wait until the
  * unit has (and has drained the DMA it translated with them). Global: the
- * hooks run at VM creation and destruction only. */
+ * hooks run at assignment, destruction and a post-launched VM's
+ * MEM_REGION, none of them hot. */
 static void inval_all(void)
 {
     spin_lock(&qi_lock);
@@ -369,13 +371,30 @@ int iommu_arch_map(struct vm *m, u64 gpa, u64 hpa, u64 len)
     if (on && (*r == NULL)) {
         *r = pg_pool_alloc(&pool);
     }
-    /* No invalidation: no device is attached to the domain yet (iommu.c
-     * maps before it attaches), and unmap_all left nothing cached. */
     if (on && (*r != NULL) &&
         (npt_map(&vtd_fmt, &pool, *r, gpa, hpa, len, VTD_SL_W, &changed) == 0)) {
         rc = 0;
     }
     flush(pool_mem, sizeof(pool_mem));
+    /* A device may be attached (MEM_REGION), and a unit in caching mode
+     * may have cached the entries this filled in as not present. */
+    if (on) {
+        inval_all();
+    }
+    return rc;
+}
+
+int iommu_arch_unmap(struct vm *m, u64 gpa, u64 len)
+{
+    u64 *r = roots[m->id];
+    bool changed = false;
+    int rc = -1;
+
+    if ((r != NULL) && (npt_unmap(&vtd_fmt, &pool, r, gpa, len, &changed) == 0)) {
+        rc = 0;
+    }
+    flush(pool_mem, sizeof(pool_mem));
+    inval_all();                            /* a split may have changed it, even on failure */
     return rc;
 }
 
@@ -396,6 +415,13 @@ int iommu_arch_attach(struct vm *m, u32 dev)
     u64 *r = roots[m->id], e[2], *ce;
     int rc = -1;
 
+    if (on && (r == NULL)) {
+        r = pg_pool_alloc(&pool);           /* an empty domain: no RAM mapped yet */
+        roots[m->id] = r;
+        if (r != NULL) {
+            flush(r, 4096U);                /* zeroed in the cache, maybe not in memory */
+        }
+    }
     if (on && (r != NULL) && (dev <= 0xFFFFU)) {
         ce = ctx_tbl[dev >> 8][dev & 0xFFU];
         vtd_ctx_attach(e, r, domid(m));

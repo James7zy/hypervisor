@@ -9,6 +9,7 @@
 #include <io_req.h>
 #include <irq_owner.h>
 #include <ptdev.h>
+#include <iommu.h>
 #include <hypercall.h>
 #include <printk.h>
 #include <vm_config.h>
@@ -433,6 +434,13 @@ static s64 mem_region_locked(struct vm *caller, struct vm *target,
 
     if (op != HC_MEM_OP_MAP) {
         rc = vm_arch_mem_region(target, (u32)op, ipa, 0, len, prot);
+        /* Before we return: the caller may hand the pages to someone else
+         * then, and a device of the target must not reach them any more.
+         * shortcut: PROTECT leaves the domain read/write -- DMA may write a
+         * page the vCPUs cannot, still the target's own; follow it when a
+         * device model write-protects guest RAM. */
+        if (rc == 0 && op == HC_MEM_OP_UNMAP)
+            iommu_vm_unmap(target, ipa, len);
         return rc == 0 ? HC_OK : (rc == VM_MEM_EBUSY ? HC_EBUSY : HC_EINVAL);
     }
 
@@ -467,6 +475,7 @@ static s64 mem_region_locked(struct vm *caller, struct vm *target,
                    (unsigned long)off);
         return rc == VM_MEM_EBUSY ? HC_EBUSY : HC_EINVAL;
     }
+    iommu_vm_map(target, ipa, len);     /* after: the whole range is mapped */
     return HC_OK;
 }
 

@@ -11,31 +11,83 @@
 static struct {
     struct vm *vm;      /* NULL: free slot */
     u32 dev;
-    bool attached;      /* false: owned, its DMA still blocked */
+    bool attached;      /* false: owned, its DMA blocked (block_all) */
 } table[IOMMU_DEV_MAX];
 static struct spinlock iommu_lock = SPINLOCK_INIT;
 
-static u32 held_by(const struct vm *m)
-{
-    u32 n = 0;
+#define IOMMU_PAGE 0x1000ULL
 
-    for (u32 i = 0; i < IOMMU_DEV_MAX; i++)
-        n += table[i].vm == m;
+/* A device of `m` is attached: its domain exists and is kept in step. */
+static bool attached(const struct vm *m)
+{
+    bool any = false;
+
+    for (u32 i = 0; i < IOMMU_DEV_MAX; i++) {
+        any = any || (table[i].vm == m && table[i].attached);
+    }
+    return any;
+}
+
+/* The next run of `m`'s second stage at or after *gpa, below end: its start
+ * in *gpa, its physical start in *pa, its length (0: none). A run is
+ * contiguous in both address spaces. */
+static u64 next_run(struct vm *m, u64 *gpa, u64 end, u64 *pa)
+{
+    u64 n = 0;
+    u64 p = 0;
+
+    while (*gpa < end && vm_arch_gpa2hpa(m, *gpa, pa) != 0) {
+        *gpa += IOMMU_PAGE;
+    }
+    while (*gpa + n < end && vm_arch_gpa2hpa(m, *gpa + n, &p) == 0 && p == *pa + n) {
+        n += IOMMU_PAGE;
+    }
     return n;
 }
 
-/* The domain is a static VM's configured RAM window, mapped once when its
- * first device arrives. shortcut: a post-launched VM's RAM comes from the
- * Service VM page by page through HC_VM_MEM_REGION (ADR-0038), so its
- * device is owned but never attached: blocked, no DMA at all (its BARs and
- * configuration space still work, HV-037). Mirror MEM_REGION into the
- * domain, using the vm_memmap record, when a DM-launched VM's device must
- * do DMA. */
+/* What `m`'s second stage maps of [gpa, end) into its domain, run by run.
+ * On failure part of it may be mapped: the caller empties the domain. */
+static int mirror(struct vm *m, u64 gpa, u64 end)
+{
+    u64 pa = 0;
+    u64 n = next_run(m, &gpa, end, &pa);
+    int rc = 0;
+
+    while (rc == 0 && n != 0U) {
+        rc = iommu_arch_map(m, gpa, pa, n);
+        gpa += n;
+        n = next_run(m, &gpa, end, &pa);
+    }
+    return rc;
+}
+
+/* `m`'s domain could not follow its second stage: every device of `m`
+ * blocked again (detached first: none reaches a page while it is still
+ * mapped), still `m`'s, the domain emptied. Released as usual later. */
+static void block_all(struct vm *m)
+{
+    for (u32 i = 0; i < IOMMU_DEV_MAX; i++) {
+        if (table[i].vm == m && table[i].attached) {
+            iommu_arch_detach(table[i].dev);
+            table[i].attached = false;
+        }
+    }
+    iommu_arch_unmap_all(m);
+    printk("[hv] IOMMU: VM%u: domain cannot follow its RAM, its devices are blocked\n",
+           (unsigned)m->id);
+}
+
+/* The domain is the VM's RAM, mapped when its first device arrives (and
+ * again after block_all): a static VM's configured window (mem_base ->
+ * ram_pa), a post-launched VM's pages as its second stage maps them inside
+ * its RAM window -- the Service VM gave them page by page through
+ * HC_VM_MEM_REGION (ADR-0038), which iommu_vm_map / iommu_vm_unmap mirror
+ * from then on. */
 int iommu_assign(struct vm *m, u32 dev)
 {
     const struct vm_config *cfg = m->config;
     int slot = -1, rc = -1;
-    bool first, dm;
+    bool fresh, dm;
 
     if (!iommu_arch_present() || cfg == NULL)
         return -1;
@@ -51,24 +103,65 @@ int iommu_assign(struct vm *m, u32 dev)
     }
     if (slot < 0)
         goto out;
-    first = held_by(m) == 0U;
+    fresh = !attached(m);
     /* Map before attach: the device never sees a half-built domain. */
-    if (!dm && first && iommu_arch_map(m, cfg->mem_base, cfg->ram_pa, cfg->mem_size) != 0) {
+    if (fresh && (dm ? mirror(m, cfg->mem_base, cfg->mem_base + cfg->mem_size) :
+                       iommu_arch_map(m, cfg->mem_base, cfg->ram_pa, cfg->mem_size)) != 0) {
         iommu_arch_unmap_all(m);
         goto out;
     }
-    if (!dm && iommu_arch_attach(m, dev) != 0) {      /* dev stays blocked */
-        if (first)
+    if (iommu_arch_attach(m, dev) != 0) {      /* dev stays blocked */
+        if (fresh)
             iommu_arch_unmap_all(m);
         goto out;
     }
     table[slot].vm = m;
     table[slot].dev = dev;
-    table[slot].attached = !dm;
+    table[slot].attached = true;
     rc = 0;
 out:
     spin_unlock(&iommu_lock);
     return rc;
+}
+
+/* [gpa, gpa + len) clipped to a post-launched `m`'s RAM window: false if
+ * nothing of it is there, or `m` is static (its domain is its configured
+ * RAM, not its second stage). */
+static bool in_ram(const struct vm *m, u64 *gpa, u64 *end, u64 len)
+{
+    const struct vm_config *cfg = m->config;
+    u64 lo = cfg->mem_base, hi = cfg->mem_base + cfg->mem_size;
+
+    *end = *gpa + len;
+    if (*gpa < lo)
+        *gpa = lo;
+    if (*end > hi)
+        *end = hi;
+    return cfg->load_order == VM_LOAD_POST_LAUNCHED && *gpa < *end;
+}
+
+void iommu_vm_map(struct vm *m, u64 gpa, u64 len)
+{
+    u64 end;
+
+    if (!in_ram(m, &gpa, &end, len))
+        return;
+    spin_lock(&iommu_lock);
+    if (attached(m) && mirror(m, gpa, end) != 0)
+        block_all(m);
+    spin_unlock(&iommu_lock);
+}
+
+void iommu_vm_unmap(struct vm *m, u64 gpa, u64 len)
+{
+    u64 end;
+
+    if (!in_ram(m, &gpa, &end, len))
+        return;
+    spin_lock(&iommu_lock);
+    if (attached(m) && iommu_arch_unmap(m, gpa, end - gpa) != 0)
+        block_all(m);
+    spin_unlock(&iommu_lock);
 }
 
 /* Detach before unmap: a device in flight never reaches a freed table. */
@@ -76,11 +169,13 @@ static void release_slot(u32 i)
 {
     struct vm *m = table[i].vm;
 
-    if (table[i].attached)      /* the arch never checked an unattached id */
-        iommu_arch_detach(table[i].dev);
     table[i].vm = NULL;
-    if (held_by(m) == 0U)
-        iommu_arch_unmap_all(m);
+    /* A blocked one was detached, and its domain emptied, by block_all. */
+    if (table[i].attached) {
+        iommu_arch_detach(table[i].dev);
+        if (!attached(m))       /* the domain's last user is gone */
+            iommu_arch_unmap_all(m);
+    }
 }
 
 int iommu_release(struct vm *m, u32 dev)
