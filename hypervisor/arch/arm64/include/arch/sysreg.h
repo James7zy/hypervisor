@@ -13,6 +13,7 @@
 #define HCR_EL2_TID3 (1ULL << 18)
 #define HCR_EL2_TSC  (1ULL << 19)
 #define HCR_EL2_RW   (1ULL << 31)
+#define HCR_EL2_TERR (1ULL << 36)
 
 /* Non-VHE host idle routes physical IRQs before the first guest entry. */
 #define HCR_EL2_HOST_BASE (HCR_EL2_RW | HCR_EL2_FMO | HCR_EL2_IMO | HCR_EL2_AMO)
@@ -34,6 +35,15 @@ _Static_assert(HCR_EL2_GUEST_BASE == 0x800c2039ULL, "guest HCR baseline");
 #define MDCR_EL2_TDRA  (1ULL << 11)
 #define MDCR_EL2_TRAPS (MDCR_EL2_TPMCR | MDCR_EL2_TPM | MDCR_EL2_TDA | \
                         MDCR_EL2_TDOSA | MDCR_EL2_TDRA)
+
+/* CPTR_EL2, E2H=0: the RES1 bits [13:12] and [9:0], plus TTA (system-register
+ * trace) and TAM (activity monitors): neither is switched per VM, so a guest
+ * access traps to handle_sysreg_trap's read-as-zero / write-ignore default.
+ * TFP and TCPAC clear: guest FP/SIMD runs untrapped (eager save/restore). */
+#define CPTR_EL2_TTA  (1ULL << 20)
+#define CPTR_EL2_TAM  (1ULL << 30)
+#define CPTR_EL2_INIT (0x33FFULL | CPTR_EL2_TTA | CPTR_EL2_TAM)
+_Static_assert(CPTR_EL2_INIT == 0x401033FFULL, "CPTR_EL2 traps trace and AMU");
 
 #define SYSREG_READ(reg) ({                              \
     u64 __v;                                             \
