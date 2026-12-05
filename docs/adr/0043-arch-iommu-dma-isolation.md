@@ -140,3 +140,13 @@ sequenceDiagram
   （Stage-2 已变，挡住设备是安全的一边）。
 - **锁序**：`vm_lc_lock` → `iommu_lock` → arch 的 Stage-2 锁（叶子）。
 - 与 ACRN 的差异：ACRN VT-d 把 EPT 直接当二级页表，不需要镜像；本工程三家各自建表（见上文），所以镜像。
+
+## 2026-12-05 修订：SMMU 域里有了一页 ITS 门铃（MSI 直通/ARM）
+
+[spec](../superpowers/specs/2026-12-05-hv061-arm-design.md)，依据 [ADR-0044](0044-msi-passthrough.md)。
+
+- 物理 ITS 可用时（`CONFIG_ARM_SMMUV3` 构建、ID 寄存器与表属性都满足），`iommu_arch_msi_window` 返回 ITS 的 `GITS_TRANSLATER` 页
+  （IOVA = PA = `0x08090000`，vITS 帧的 GPA 就是物理 ITS 的 PA）；`iommu.c` 在 VM 的第一个设备接入时把它映射进域，`smmuv3.c` 对这一页
+  用 Device-nGnRE。上文的“设备不能发 MSI”在 arm64 上变成：设备只能往这一页写，且只能命中 hypervisor 为它的 DeviceID 填的 ITT 项。
+- 物理 ITS 不可用时窗口不存在，域仍然只有 RAM，MSI 绑定一律被拒绝（fail-closed，与 SMMU 不可用时相同）。
+- 去掉门铃映射的变异：设备的 MSI 写在 SMMU 上得到 `F_TRANSLATION`（地址是门铃 IOVA），由 `iommu_fault` 打印并挡住。
