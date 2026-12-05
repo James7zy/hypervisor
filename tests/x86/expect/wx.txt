@@ -1,0 +1,18 @@
+x86: W^X page tables, guest RAM unmapped: NX WP SMEP SMAP
+[hv] wx: write .text: #PF 0x3
+[hv] wx: write .rodata: #PF 0x3
+[hv] wx: run .rodata: #PF 0x11
+[hv] wx: run .data: #PF 0x11
+[hv] wx: run the stack: #PF 0x11
+[hv] wx: read VM0 RAM: #PF 0x0
+[hv] wx: run free RAM: #PF 0x11
+[hv] wx: run the window: #PF 0x11
+[hv] wx: read the window after unmap: #PF 0x0
+[hv] wx: run a slot: #PF 0x11
+[hv] wx: read a slot after unmap: #PF 0x0
+[hv] wx probe: PASS (0x0)
+[hv] pCPU5 online
+HVC: done VM1 (x1=0x3)
+!vCPU parked
+!SURVIVED
+!wx probe: FAIL
