@@ -288,6 +288,19 @@ void vm_arch_ptdev_eoi(struct vm *m, u32 phys);
 #define VM_MSI_ENODEV (-2)   /* the guest's tables do not translate it: dropped */
 #define VM_MSI_ENOSYS (-3)   /* the arch delivers no MSIs */
 int  vm_arch_inject_msi(struct vm *m, u64 addr, u64 data, u64 devid);
+/* HV-061 (ADR-0044): MSI slot k (ptdev.h: the arch's physical handle)
+ * delivers to `m` as the guest's message (addr, data) from vector `idx`
+ * of passed-through function `bdf`: check the message can be delivered,
+ * then write the remapping entry k (target: the pCPU of the destination
+ * vCPU) and give the message the device must send (*paddr, *pdata; the
+ * same for the life of the binding). Called again for a bound slot when
+ * the guest's message changes: only the entry changes. -1 if the message
+ * cannot be delivered or the arch remaps no MSIs; nothing is left in
+ * entry k. unbind clears entry k (invalidated on return). Under
+ * ptdev_lock, any pCPU, never in an interrupt handler. */
+int  vm_arch_msi_bind(struct vm *m, u16 bdf, u32 idx, u32 k, u64 addr, u32 data,
+                      u64 *paddr, u32 *pdata);
+void vm_arch_msi_unbind(u16 bdf, u32 idx, u32 k);
 /* HV-023b: consume a completed io_req for a BLOCKED_IO vCPU — write the
  * result into the saved frame (reads only) and advance the guest past the
  * faulting instruction. The completion hypercall calls this before sched_wake_io. */

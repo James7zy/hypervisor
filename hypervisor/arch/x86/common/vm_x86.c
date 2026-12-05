@@ -143,39 +143,17 @@ static bool pt_capable(const struct vm_config *c)
     return false;
 }
 
-/* A device's memory BARs into the VM's NPT, GPA = HPA, uncached; the BARs
- * cannot move (pci_vdev_write), and pci_pt_check kept them off the VM's
- * RAM, device windows and APIC pages. Torn down with the NPT. */
-static int map_bars(struct vm *m, const struct pci_pdev *p)
-{
-    for (u32 b = 0; b < 6U; b++) {
-        const struct pci_bar *r = &p->bar[b];
-
-        if (!r->io && r->size != 0U &&
-            vm_arch_mem_region(m, HC_MEM_OP_MAP, r->base, r->base, r->size,
-                               VM_MEM_R | VM_MEM_W | VM_MEM_DEVICE) != 0)
-            return -1;
-    }
-    return 0;
-}
-
-static void unmap_bars(struct vm *m, const struct pci_pdev *p)
-{
-    for (u32 b = 0; b < 6U; b++)
-        if (!p->bar[b].io && p->bar[b].size != 0U)
-            (void)vm_arch_mem_region(m, HC_MEM_OP_UNMAP, p->bar[b].base, 0, p->bar[b].size, 0);
-}
-
-/* Decoding and bus mastering off, INTx disabled: no DMA, no interrupt, no
- * register the last guest set up answers until the next one turns it on.
+/* Decoding and bus mastering off, INTx disabled, MSI / MSI-X off and their
+ * bindings gone (pci_vdev_quiesce): no DMA, no interrupt, no register the
+ * last guest set up answers until the next one turns it on.
  * shortcut: no function reset -- QEMU q35's edu has no FLR or power
  * management capability; issue an FLR (PCIe DevCap bit 28) when a device
  * that has one is passed through. */
-static void quiet(const struct vm *m, const struct pci_pdev *p)
+static void quiet(const struct vm *m, struct pci_vdev *d)
 {
-    u32 cmd = pci_cfg_read(p->bdf, 0x04, 2);
+    const struct pci_pdev *p = d->p;
 
-    pci_cfg_write(p->bdf, 0x04, 2, (cmd & ~7U) | 0x400U);
+    pci_vdev_quiesce(d);
     printk("[hv] %s: VM%u: PCI %x:%x.%u quiesced\n", x86_virt_name, (unsigned)m->id,
            (unsigned)(p->bdf >> 8), (unsigned)((p->bdf >> 3) & 0x1FU), (unsigned)(p->bdf & 7U));
 }
@@ -208,12 +186,10 @@ int vm_arch_dev_assign(struct vm *m, u64 dev)
         k++;
     if (k == X86_PT_MAX || iommu_assign(m, (u32)dev) != 0)
         return VM_DEV_EBUSY;                    /* no slot, or held */
-    if (map_bars(m, p) != 0) {
-        unmap_bars(m, p);
+    if (pci_vdev_assign(&vdevs[m->id][k], m, p) != 0) {
         (void)iommu_release(m, (u32)dev);
         return VM_DEV_EBUSY;
     }
-    vdevs[m->id][k] = (struct pci_vdev){ .p = p };
     pci_pt_log("x86:", p, m->id);
     return 0;
 }
@@ -222,14 +198,13 @@ int vm_arch_dev_assign(struct vm *m, u64 dev)
 int vm_arch_dev_deassign(struct vm *m, u64 dev)
 {
     for (u32 k = 0; k < X86_PT_MAX; k++) {
-        const struct pci_pdev *p = vdevs[m->id][k].p;
+        struct pci_vdev *d = &vdevs[m->id][k];
 
-        if (p == NULL || p->bdf != dev || m->config->arch.pt[k].bdf == dev)
+        if (d->p == NULL || d->p->bdf != dev || m->config->arch.pt[k].bdf == dev)
             continue;
-        quiet(m, p);
-        unmap_bars(m, p);
+        quiet(m, d);
+        pci_vdev_release(d);
         (void)iommu_release(m, (u32)dev);
-        vdevs[m->id][k] = (struct pci_vdev){ 0 };
         return 0;
     }
     return VM_DEV_ENODEV;
@@ -239,10 +214,8 @@ void vm_arch_dev_quiesce(struct vm *m)
 {
     cf8[m->id] = 0;
     for (u32 k = 0; k < X86_PT_MAX; k++)
-        if (vdevs[m->id][k].p != NULL) {
-            quiet(m, vdevs[m->id][k].p);
-            vdevs[m->id][k].sizing = 0;
-        }
+        if (vdevs[m->id][k].p != NULL)
+            quiet(m, &vdevs[m->id][k]);
 }
 
 /* A failed create undoes what x86_vm_pt_assign did so far; a destroy is
@@ -265,7 +238,7 @@ int x86_vm_pt_assign(struct vm *m)
         u16 bdf = cfg->arch.pt[k].bdf;
         const struct pci_pdev *p = NULL;
 
-        vdevs[m->id][k] = (struct pci_vdev){ 0 };
+        pci_vdev_drop(&vdevs[m->id][k]);        /* what the last destroy left */
         if (bdf == 0U)
             continue;
         for (u32 i = 0; i < pci_n_pdevs; i++)
@@ -277,7 +250,7 @@ int x86_vm_pt_assign(struct vm *m)
             pt_undo(m);
             return -1;
         }
-        if (p == NULL || map_bars(m, p) != 0) {
+        if (p == NULL || pci_vdev_assign(&vdevs[m->id][k], m, p) != 0) {
             printk("[hv] %s: VM%u: device 0x%x: its BARs not mapped\n", x86_virt_name,
                    (unsigned)m->id, (unsigned)bdf);
             pt_undo(m);
@@ -291,7 +264,6 @@ int x86_vm_pt_assign(struct vm *m)
             pt_undo(m);
             return -1;
         }
-        vdevs[m->id][k].p = p;
     }
     return 0;
 }
@@ -316,6 +288,28 @@ void vm_arch_ptdev_eoi(struct vm *m, u32 phys)
 {
     (void)m;
     x86_ioapic_mask(phys, false);
+}
+
+/* HV-061 (ADR-0044): no MSI is remapped yet on either vendor, so every
+ * message is refused and its vector stays masked (the device's MSI off):
+ * as before, no MSI of a passed-through device reaches a guest. */
+int vm_arch_msi_bind(struct vm *m, u16 bdf, u32 idx, u32 k, u64 addr, u32 data,
+                     u64 *paddr, u32 *pdata)
+{
+    (void)m; (void)bdf; (void)idx; (void)k; (void)addr; (void)data; (void)paddr; (void)pdata;
+    return -1;
+}
+
+void vm_arch_msi_unbind(u16 bdf, u32 idx, u32 k)
+{
+    (void)bdf; (void)idx; (void)k;
+}
+
+/* x86 MSIs are interrupt requests (0xFEExxxxx), remapped, never DMA. */
+bool iommu_arch_msi_window(u64 *iova, u64 *pa)
+{
+    (void)iova; (void)pa;
+    return false;
 }
 
 /* Configuration mechanism one for a VM with passthrough devices or the

@@ -2,10 +2,16 @@
 /* HV-027: a passed-through function's configuration space as its VM sees
  * it -- BAR sizing and immobility, the command register mask, the
  * dropped header writes and the capabilities passed through -- against a
- * fake device. */
+ * fake device. HV-061: the MSI / MSI-X shadow, the trapped MSI-X table,
+ * the BAR mapping around it and the quiesce, against a fake BAR, second
+ * stage, MMIO bus and binding table (ptdev). */
 #include <string.h>
 #include "host_test.h"
 #include <pci.h>
+#include <mmio.h>
+#include <ptdev.h>
+#include <vm.h>
+#include <hypercall.h>
 
 int tests_run;
 int tests_failed;
@@ -30,6 +36,117 @@ void pci_cfg_write(u16 bdf, u32 off, u32 size, u32 val)
 }
 
 static void put32(u32 off, u32 v) { memcpy(cs + off, &v, 4); }
+static u32 get32(u32 off) { u32 v; memcpy(&v, cs + off, 4); return v; }
+
+/* HV-061: BAR0 of the MSI-X function, 64 KB at BAR_PA. */
+#define BAR_PA 0xFE800000ULL
+static u8 bar[0x10000];
+static u32 bar_bad;                     /* accesses outside it */
+
+u32 pci_bar_read32(u64 pa)
+{
+    u32 v = 0;
+
+    if (pa < BAR_PA || pa + 4U > BAR_PA + sizeof(bar))
+        bar_bad++;
+    else
+        memcpy(&v, bar + (pa - BAR_PA), 4);
+    return v;
+}
+
+void pci_bar_write32(u64 pa, u32 val)
+{
+    if (pa < BAR_PA || pa + 4U > BAR_PA + sizeof(bar))
+        bar_bad++;
+    else
+        memcpy(bar + (pa - BAR_PA), &val, 4);
+}
+
+static u32 bar32(u32 off) { u32 v; memcpy(&v, bar + off, 4); return v; }
+static void bar_put(u32 off, u32 v) { memcpy(bar + off, &v, 4); }
+
+/* A log of the second stage, the bus and the binding table, in order. */
+static char log_[512];
+
+static void note(const char *fmt, unsigned long long a, unsigned long long b)
+{
+    size_t n = strlen(log_);
+
+    snprintf(log_ + n, sizeof(log_) - n, fmt, a, b);
+}
+
+static bool log_is(const char *want)
+{
+    bool ok = strcmp(log_, want) == 0;
+
+    if (!ok)
+        printf("  log \"%s\", want \"%s\"\n", log_, want);
+    log_[0] = '\0';
+    return ok;
+}
+
+static int map_fail, reg_fail;
+static mmio_handler_t trap;
+static void *trap_ctx;
+
+int vm_arch_mem_region(struct vm *m, u32 op, u64 ipa, u64 pa, u64 len, u32 prot)
+{
+    (void)m; (void)prot;
+    if (op == HC_MEM_OP_MAP && ipa != pa)
+        note("BAD%llx%llx ", ipa, pa);
+    note(op == HC_MEM_OP_MAP ? "M%llx+%llx " : "U%llx+%llx ", ipa - BAR_PA, len);
+    return op == HC_MEM_OP_MAP ? map_fail : 0;
+}
+
+int mmio_bus_register(struct vm *m, u64 base, u64 len, mmio_handler_t h, void *ctx)
+{
+    (void)m;
+    note("R%llx+%llx ", base - BAR_PA, len);
+    trap = h;
+    trap_ctx = ctx;
+    return reg_fail;
+}
+
+int mmio_bus_unregister(struct vm *m, u64 base)
+{
+    (void)m;
+    note("X%llx ", base - BAR_PA, 0);
+    return 0;
+}
+
+/* The binding table: what pci_vdev asked, and the device's state then. */
+static int set_rc = 1;
+static u32 set_n, set_idx, clear_n, released_n;
+static u64 set_addr;
+static u32 set_data, hw_at_clear, cmd_at_release, msi_at_release, msix_at_release;
+
+int ptdev_msi_set(struct vm *m, u16 bdf, u32 idx, u64 addr, u32 data, u64 *paddr, u32 *pdata)
+{
+    (void)m; (void)bdf;
+    set_n++;
+    set_idx = idx;
+    set_addr = addr;
+    set_data = data;
+    *paddr = 0x1FEE00000ULL + idx;           /* bits above 32 reach the device */
+    *pdata = 0x48U + idx;
+    return set_rc;
+}
+
+void ptdev_msi_clear(struct vm *m, u16 bdf, u32 idx)
+{
+    (void)m; (void)bdf; (void)idx;
+    clear_n++;
+    hw_at_clear = get32(0x40) >> 16;
+}
+
+void ptdev_msi_release_dev(struct vm *m, u16 bdf)
+{
+    (void)m; (void)bdf;
+    released_n++;
+    cmd_at_release = get32(0x04) & 0xFFFFU;
+    msi_at_release = get32(0x40) >> 16;
+    msix_at_release = get32(0x50) >> 16;
+}
 
 /* edu-like: BAR0 32-bit 1 MB, BAR1 io 32 B, BAR2/3 a 64-bit prefetchable
  * 8 GB, a ROM BAR the firmware left set, a capability at 0x40. */
@@ -55,7 +172,7 @@ static void reset(void)
 
 static void test_bars(void)
 {
-    struct pci_vdev v = { &dev, 0 };
+    struct pci_vdev v = { .p = &dev };
 
     reset();
     TEST_ASSERT(pci_vdev_read(&v, 0x00, 4) == 0x11E81234U);
@@ -86,7 +203,7 @@ static void test_bars(void)
 
 static void test_cmd(void)
 {
-    struct pci_vdev v = { &dev, 0 };
+    struct pci_vdev v = { .p = &dev };
 
     reset();
     /* Every command bit and every status bit: only Memory, Bus Master and
@@ -108,7 +225,7 @@ static void test_cmd(void)
  * back before decoding starts; already on, nothing is rewritten. */
 static void test_restore(void)
 {
-    struct pci_vdev v = { &dev, 0 };
+    struct pci_vdev v = { .p = &dev };
 
     reset();
     put32(0x04, 0x00100000U);
@@ -132,7 +249,7 @@ static void test_restore(void)
  * Device Control (Initiate FLR here) goes through. */
 static void test_pcie(void)
 {
-    struct pci_vdev v = { &dev, 0 };
+    struct pci_vdev v = { .p = &dev };
 
     reset();
     put32(0x34, 0x40U);
@@ -148,14 +265,15 @@ static void test_pcie(void)
     TEST_ASSERT(pci_vdev_read(&v, 0x58, 2) == 0x0020U);
     pci_vdev_write(&v, 0x78, 1, 0x00U);
     TEST_ASSERT(pci_vdev_read(&v, 0x78, 1) == 0x20U);
-    /* MSI's control at 0x42 is not Device Control: written as is. */
+    /* A capability at 0x42 that is not Device Control (and not an MSI the
+     * scan recorded): written as is. */
     pci_vdev_write(&v, 0x42, 2, 0x0081U);
     TEST_ASSERT(pci_vdev_read(&v, 0x40, 4) == 0x00815005U);
 }
 
 static void test_rest(void)
 {
-    struct pci_vdev v = { &dev, 0 };
+    struct pci_vdev v = { .p = &dev };
 
     reset();
     /* The rest of the header is dropped: interrupt line, latency, BIST. */
@@ -167,6 +285,258 @@ static void test_rest(void)
     TEST_ASSERT(writes == 1U && pci_vdev_read(&v, 0x40, 4) == 0x00815005U);
 }
 
+/* MSI at 0x40 (64-bit, 8 vectors capable), MSI-X at 0x50 (64 vectors,
+ * table in BAR0 at 0x2000, PBA at 0x3000). */
+static const struct pci_pdev mdev = {
+    .bdf = 0x20,
+    .bar = { { BAR_PA, 0x10000U, false, false } },
+    .msi = 0x40, .msi_ctl = 0x0086U,
+    .msix = 0x50, .msix_n = 64, .msix_tbl = 0x2000U, .msix_pba = 0x3000U,
+};
+
+static void mreset(void)
+{
+    reset();
+    put32(0x34, 0x40U);
+    put32(0x40, 0x00A65005U);           /* MSI, next 0x50; firmware left MME 2 */
+    put32(0x44, 0xAAAAAAA0U);           /* what firmware left */
+    put32(0x50, 0x003F0011U);           /* MSI-X, Table Size 64 */
+    put32(0x54, 0x2000U);
+    put32(0x58, 0x3000U);
+    memset(bar, 0, sizeof(bar));
+    for (u32 i = 0; i < 64U; i++)
+        bar_put(0x2000U + 16U * i + 12U, 0x00010001U);   /* masked; a reserved bit */
+    bar_put(0x3000, 0x5U);              /* pending: vectors 0 and 2 */
+    log_[0] = '\0';
+    set_rc = 1;
+    set_n = clear_n = released_n = bar_bad = 0;
+    writes = 0;
+}
+
+static void test_msi(void)
+{
+    struct pci_vdev v = { .p = &mdev };
+
+    mreset();
+    v.msix[0].ctl = 1;
+    /* Control: Multiple Message Capable reads 0, 64-bit is the device's. */
+    TEST_ASSERT(pci_vdev_read(&v, 0x40, 4) == 0x00805005U);
+    TEST_ASSERT(pci_vdev_read(&v, 0x42, 2) == 0x0080U && pci_vdev_read(&v, 0x41, 1) == 0x50U);
+    /* Address and data are the guest's: nothing reaches the device. */
+    pci_vdev_write(&v, 0x44, 4, 0xFEE01003U);
+    pci_vdev_write(&v, 0x48, 4, 0x1U);
+    pci_vdev_write(&v, 0x4C, 2, 0x4041U);
+    TEST_ASSERT(writes == 0U && get32(0x44) == 0xAAAAAAA0U);
+    TEST_ASSERT(pci_vdev_read(&v, 0x44, 4) == 0xFEE01000U && pci_vdev_read(&v, 0x48, 4) == 1U);
+    TEST_ASSERT(pci_vdev_read(&v, 0x4C, 4) == 0x4041U && pci_vdev_read(&v, 0x4D, 1) == 0x40U);
+    TEST_ASSERT(set_n == 0U);
+    /* Enable, asking for 4 vectors: bound once; the device gets the
+     * hypervisor's message and one vector. */
+    pci_vdev_write(&v, 0x42, 2, 0x0021U);
+    TEST_ASSERT(set_n == 1U && set_idx == 0U && set_addr == 0x1FEE01000ULL && set_data == 0x4041U);
+    TEST_ASSERT(get32(0x44) == 0xFEE00000U && get32(0x48) == 1U && (get32(0x4C) & 0xFFFFU) == 0x48U);
+    TEST_ASSERT(get32(0x40) >> 16 == 0x0087U);                      /* Enable, MME 0 */
+    TEST_ASSERT(pci_vdev_read(&v, 0x42, 2) == 0x0081U);             /* MME reads 0 */
+    /* The guest moves it: rebound, the device left alone. */
+    set_rc = 0;
+    writes = 0;
+    pci_vdev_write(&v, 0x4C, 2, 0x4042U);
+    TEST_ASSERT(set_n == 2U && set_data == 0x4042U && writes == 0U);
+    /* A message the arch refuses: the device's MSI goes off, the guest
+     * still reads its own; a good one later turns it on again. */
+    set_rc = -1;
+    pci_vdev_write(&v, 0x44, 4, 0x1000U);
+    TEST_ASSERT(get32(0x40) >> 16 == 0x0086U && pci_vdev_read(&v, 0x42, 2) == 0x0081U);
+    set_rc = 1;
+    pci_vdev_write(&v, 0x44, 4, 0xFEE02000U);
+    TEST_ASSERT(get32(0x40) >> 16 == 0x0087U);
+    /* Disable: the device's MSI off before the binding goes. */
+    pci_vdev_write(&v, 0x42, 1, 0x00U);
+    TEST_ASSERT(clear_n == 1U && (hw_at_clear & 1U) == 0U && get32(0x40) >> 16 == 0x0086U);
+    pci_vdev_write(&v, 0x44, 4, 0xFEE03000U);
+    TEST_ASSERT(set_n == 4U && clear_n == 1U);                      /* off: shadow only */
+    /* Refused when enabled: the device stays off, its message untouched. */
+    set_rc = -1;
+    put32(0x44, 0xAAAAAAA0U);
+    pci_vdev_write(&v, 0x40, 4, 0x00015005U);
+    TEST_ASSERT(get32(0x40) >> 16 == 0x0086U && get32(0x44) == 0xAAAAAAA0U);
+}
+
+/* 32-bit MSI with per-vector masking: data at 0x48; Mask (0x4C) and
+ * Pending (0x50) are the device's. */
+static void test_msi_pvm(void)
+{
+    static const struct pci_pdev pdev = { .bdf = 0x20, .msi = 0x40, .msi_ctl = 0x0100U };
+    struct pci_vdev v = { .p = &pdev };
+
+    reset();
+    put32(0x40, 0x01000005U);
+    put32(0x50, 0x2U);
+    pci_vdev_write(&v, 0x48, 2, 0x4041U);
+    pci_vdev_write(&v, 0x4C, 4, 0x1U);
+    TEST_ASSERT(pci_vdev_read(&v, 0x48, 4) == 0x4041U && get32(0x48) == 0U);
+    TEST_ASSERT(get32(0x4C) == 1U && pci_vdev_read(&v, 0x4C, 4) == 1U);
+    TEST_ASSERT(pci_vdev_read(&v, 0x50, 4) == 2U && pci_vdev_read(&v, 0x42, 2) == 0x0100U);
+}
+
+/* A trapped access at BAR offset `off`. */
+static u64 mm(struct pci_vdev *v, u32 off, u8 size, bool wr, u64 data)
+{
+    struct mmio_access a = { .addr = BAR_PA + off, .size = size, .is_write = wr, .data = data };
+
+    TEST_ASSERT(trap(&a, v) == 0);
+    return a.data;
+}
+
+static void test_msix_map(void)
+{
+    struct pci_vdev v;
+    struct pci_pdev two = mdev;
+    struct vm m;
+
+    mreset();
+    /* Table and PBA in neighbouring pages: one hole, mapped around it,
+     * one trapped region; the shadow starts masked. */
+    TEST_ASSERT(pci_vdev_assign(&v, &m, &mdev) == 0);
+    TEST_ASSERT(log_is("M0+2000 M4000+c000 R2000+2000 "));
+    TEST_ASSERT(v.p == &mdev && v.m == &m && trap_ctx == &v && v.msix[31].ctl == 1U);
+    pci_vdev_release(&v);
+    TEST_ASSERT(log_is("U0+2000 U4000+c000 X2000 ") && v.p == NULL);
+    /* PBA first and apart: two holes, three ranges, two regions. */
+    two.msix_tbl = 0x8000U;
+    two.msix_pba = 0x1000U;
+    TEST_ASSERT(pci_vdev_assign(&v, &m, &two) == 0);
+    TEST_ASSERT(log_is("M0+1000 M2000+6000 M9000+7000 R1000+1000 R8000+1000 "));
+    pci_vdev_drop(&v);
+    TEST_ASSERT(log_is("X1000 X8000 ") && v.p == NULL);
+    pci_vdev_drop(&v);                                  /* empty: nothing */
+    TEST_ASSERT(log_is(""));
+    /* The PBA in another BAR: a hole in each. */
+    two.bar[2] = (struct pci_bar){ BAR_PA + 0x10000U, 0x1000U, false, false };
+    two.msix_tbl = 0x0U;
+    two.msix_pba = 0x2U;
+    TEST_ASSERT(pci_vdev_assign(&v, &m, &two) == 0);
+    TEST_ASSERT(log_is("M1000+f000 R0+1000 R10000+1000 "));
+    pci_vdev_drop(&v);
+    log_[0] = '\0';
+    /* The second stage refuses: what was mapped is unmapped, nothing is
+     * registered; the bus refuses: the same, the regions unregistered. */
+    map_fail = -1;
+    TEST_ASSERT(pci_vdev_assign(&v, &m, &mdev) == -1 && v.p == NULL);
+    TEST_ASSERT(log_is("M0+2000 U0+2000 U4000+c000 X2000 "));
+    map_fail = 0;
+    reg_fail = -1;
+    TEST_ASSERT(pci_vdev_assign(&v, &m, &mdev) == -1 && v.p == NULL);
+    TEST_ASSERT(log_is("M0+2000 M4000+c000 R2000+2000 U0+2000 U4000+c000 X2000 "));
+    reg_fail = 0;
+}
+
+static void test_msix(void)
+{
+    struct pci_vdev v;
+    struct vm m;
+
+    mreset();
+    TEST_ASSERT(pci_vdev_assign(&v, &m, &mdev) == 0);
+    log_[0] = '\0';
+    put32(0x04, 0x0006U);                               /* decoding */
+    /* Control: Table Size reads 32; Enable and Function Mask reach the
+     * device too; the BIR dwords are the device's. */
+    TEST_ASSERT(pci_vdev_read(&v, 0x52, 2) == 0x001FU && pci_vdev_read(&v, 0x54, 4) == 0x2000U);
+    pci_vdev_write(&v, 0x53, 1, 0xC0U);
+    TEST_ASSERT(pci_vdev_read(&v, 0x52, 2) == 0xC01FU && get32(0x50) >> 16 == 0xC03FU);
+    pci_vdev_write(&v, 0x50, 4, 0x80000000U);
+    TEST_ASSERT(pci_vdev_read(&v, 0x50, 4) == 0x801F0011U && get32(0x50) >> 16 == 0x803FU);
+    /* Entry 0: address and data are the guest's; the device's untouched. */
+    mm(&v, 0x2000, 4, true, 0xFEE01003U);
+    mm(&v, 0x2004, 4, true, 0x1U);
+    mm(&v, 0x2008, 4, true, 0x41U);
+    TEST_ASSERT(mm(&v, 0x2000, 8, false, 0) == 0x1FEE01000ULL && mm(&v, 0x2008, 4, false, 0) == 0x41U);
+    TEST_ASSERT(mm(&v, 0x200C, 4, false, 0) == 1U && bar32(0x2000) == 0U && set_n == 0U);
+    /* Unmasked: bound, the hypervisor's message written, then unmasked
+     * (the reserved bit kept). */
+    mm(&v, 0x200C, 4, true, 0x0U);
+    TEST_ASSERT(set_n == 1U && set_idx == 0U && set_addr == 0x1FEE01000ULL && set_data == 0x41U);
+    TEST_ASSERT(bar32(0x2000) == 0xFEE00000U && bar32(0x2004) == 1U && bar32(0x2008) == 0x48U);
+    TEST_ASSERT(bar32(0x200C) == 0x00010000U);
+    /* Masked: the device's vector masked, the binding kept. */
+    mm(&v, 0x200C, 4, true, 0x1U);
+    TEST_ASSERT(bar32(0x200C) == 0x00010001U && set_n == 1U && clear_n == 0U);
+    /* Moved while masked, then unmasked: the same slot follows; the
+     * device's message is not rewritten. */
+    set_rc = 0;
+    bar_put(0x2000, 0x12345678U);
+    mm(&v, 0x2008, 8, true, 0x42U);                     /* data, and unmask */
+    TEST_ASSERT(set_n == 2U && set_data == 0x42U && bar32(0x2000) == 0x12345678U);
+    TEST_ASSERT(bar32(0x200C) == 0x00010000U);
+    /* Moved while unmasked (undefined, Linux does not): rebound too. */
+    mm(&v, 0x2000, 4, true, 0xFEE02000U);
+    TEST_ASSERT(set_n == 3U && set_addr == 0x1FEE02000ULL && bar32(0x200C) == 0x00010000U);
+    /* A message the arch refuses: the vector stays masked. */
+    set_rc = -1;
+    mm(&v, 0x201C, 4, true, 0x0U);
+    TEST_ASSERT(set_n == 4U && set_idx == 1U && bar32(0x201C) == 0x00010001U);
+    TEST_ASSERT(mm(&v, 0x201C, 4, false, 0) == 0U);     /* the guest's view */
+    /* A refused rebind of a live vector masks it. */
+    mm(&v, 0x2000, 4, true, 0x1000U);
+    TEST_ASSERT(bar32(0x200C) == 0x00010001U);
+    set_rc = 1;
+    /* Past the 32 the guest sees, outside the table, or a bad access:
+     * all ones, nothing written. */
+    TEST_ASSERT(mm(&v, 0x2200, 4, false, 0) == 0xFFFFFFFFU);
+    mm(&v, 0x220C, 4, true, 0);
+    TEST_ASSERT(mm(&v, 0x2F00, 8, false, 0) == ~0ULL && mm(&v, 0x2002, 2, false, 0) == 0xFFFFU);
+    mm(&v, 0x2008, 2, true, 0x99U);
+    mm(&v, 0x2004, 8, true, 0x99U);
+    TEST_ASSERT(set_n == 5U && mm(&v, 0x2008, 4, false, 0) == 0x42U);
+    /* The PBA reads the device; written, nothing. */
+    TEST_ASSERT(mm(&v, 0x3000, 8, false, 0) == 0x5U && mm(&v, 0x3008, 4, false, 0) == ~0U);
+    mm(&v, 0x3000, 4, true, 0);
+    TEST_ASSERT(bar32(0x3000) == 0x5U);
+    /* Decoding off: as the device would, every access is lost. */
+    put32(0x04, 0x0004U);
+    TEST_ASSERT(mm(&v, 0x2008, 4, false, 0) == ~0U);
+    mm(&v, 0x203C, 4, true, 0);
+    TEST_ASSERT(set_n == 5U && mm(&v, 0x203C, 4, false, 0) == ~0U && bar_bad == 0U);
+    put32(0x04, 0x0006U);
+    TEST_ASSERT(mm(&v, 0x203C, 4, false, 0) == 1U);
+    pci_vdev_drop(&v);
+}
+
+/* vm_reset / vm_destroy / deassign: the device stops before its bindings
+ * go, and the guest sees a function after reset. */
+static void test_quiesce(void)
+{
+    struct pci_vdev v;
+    struct vm m;
+
+    mreset();
+    TEST_ASSERT(pci_vdev_assign(&v, &m, &mdev) == 0);
+    put32(0x04, 0x0007U);
+    pci_vdev_write(&v, 0x44, 4, 0xFEE01000U);
+    pci_vdev_write(&v, 0x42, 2, 0x0001U);
+    pci_vdev_write(&v, 0x52, 2, 0x8000U);
+    mm(&v, 0x200C, 4, true, 0x0U);
+    mm(&v, 0x2010, 4, true, 0x1234U);
+    pci_vdev_write(&v, 0x10, 4, 0xFFFFFFFFU);
+    TEST_ASSERT(bar32(0x200C) == 0x00010000U && get32(0x40) >> 16 == 0x0087U);
+    pci_vdev_quiesce(&v);
+    TEST_ASSERT(bar32(0x200C) == 0x00010001U);
+    TEST_ASSERT(released_n == 1U && cmd_at_release == 0x0400U && msi_at_release == 0x0086U &&
+                msix_at_release == 0x403FU);
+    TEST_ASSERT((get32(0x40) >> 16 & 1U) == 0U && get32(0x50) >> 16 == 0x403FU);
+    TEST_ASSERT(pci_vdev_read(&v, 0x42, 2) == 0x0080U && pci_vdev_read(&v, 0x44, 4) == 0U);
+    TEST_ASSERT(pci_vdev_read(&v, 0x52, 2) == 0x001FU && v.msix[0].ctl == 1U && v.msix[1].addr == 0U);
+    TEST_ASSERT(v.sizing == 0U && v.p == &mdev && v.m == &m);
+    /* Decoding already off: the table is not touched. */
+    put32(0x04, 0x0006U);
+    mm(&v, 0x200C, 4, true, 0x0U);
+    put32(0x04, 0x0000U);
+    pci_vdev_quiesce(&v);
+    TEST_ASSERT(bar32(0x200C) == 0x00010000U && bar_bad == 0U);
+    pci_vdev_drop(&v);
+}
+
 int main(void)
 {
     test_bars();
@@ -174,6 +544,11 @@ int main(void)
     test_restore();
     test_pcie();
     test_rest();
+    test_msi();
+    test_msi_pvm();
+    test_msix_map();
+    test_msix();
+    test_quiesce();
     printf("pci_vdev %s (%d assertions)\n", tests_failed ? "FAIL" : "PASS", tests_run);
     return tests_failed != 0;
 }

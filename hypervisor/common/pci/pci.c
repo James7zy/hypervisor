@@ -48,6 +48,37 @@ static u32 probe_bar(struct pci_pdev *p, u32 i)
     return is64 ? i + 2U : i + 1U;
 }
 
+/* HV-061: the capabilities pci_vdev shadows. An MSI-X table or PBA must
+ * lie inside an implemented memory BAR, or the function keeps no MSI-X. */
+static bool msix_fits(const struct pci_pdev *p, u32 ob, u64 len)
+{
+    const struct pci_bar *b = &p->bar[ob & 7U];
+
+    return (ob & 7U) < 6U && !b->io && b->size != 0U && (ob & ~7U) + len <= b->size;
+}
+
+static void scan_caps(struct pci_pdev *p)
+{
+    u32 c = (pci_cfg_read(p->bdf, 0x06, 2) & 0x10U) != 0U ? pci_cfg_read(p->bdf, 0x34, 1) & 0xFCU : 0U;
+
+    for (u32 n = 0; c >= 0x40U && n < 48U; n++) {
+        u32 id = pci_cfg_read(p->bdf, c, 1);
+
+        if (id == 0x05U && p->msi == 0U) {
+            p->msi = (u8)c;
+            p->msi_ctl = (u16)pci_cfg_read(p->bdf, c + 2U, 2);
+        } else if (id == 0x11U && p->msix == 0U) {
+            p->msix_n = (u16)((pci_cfg_read(p->bdf, c + 2U, 2) & 0x7FFU) + 1U);
+            p->msix_tbl = pci_cfg_read(p->bdf, c + 4U, 4);
+            p->msix_pba = pci_cfg_read(p->bdf, c + 8U, 4);
+            if (msix_fits(p, p->msix_tbl, 16ULL * p->msix_n) &&
+                msix_fits(p, p->msix_pba, 8ULL * ((p->msix_n + 63U) / 64U)))
+                p->msix = (u8)c;
+        }
+        c = pci_cfg_read(p->bdf, c + 1U, 1) & 0xFCU;
+    }
+}
+
 static void scan_bus(u32 bus, u32 depth)
 {
     for (u32 d = 0; d < 32U; d++)
@@ -86,6 +117,7 @@ static void scan_bus(u32 bus, u32 depth)
                     pci_cfg_write(bdf, 0x04, 2, cmd & ~3U);
                 for (u32 i = 0; i < 6U; )
                     i = probe_bar(p, i);
+                scan_caps(p);
                 if (!host)
                     pci_cfg_write(bdf, 0x04, 2, cmd);
             }
@@ -144,6 +176,17 @@ void pci_place_bars(u64 base, u64 size)
         if (r->is64)
             pci_cfg_write(bdf, 0x14U + 4U * bi, 4, (u32)(at >> 32));
     }
+}
+
+u32 pci_bar_read32(u64 pa)
+{
+    return (pa >> 32) == 0U ? *(volatile u32 *)(uintptr_t)pa : 0U;
+}
+
+void pci_bar_write32(u64 pa, u32 val)
+{
+    if ((pa >> 32) == 0U)
+        *(volatile u32 *)(uintptr_t)pa = val;
 }
 
 bool pci_pt_hyp(const struct pci_pdev *p)

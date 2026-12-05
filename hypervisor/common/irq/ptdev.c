@@ -20,6 +20,16 @@ struct ptdev {
 static struct ptdev table[PTDEV_MAX];
 static struct spinlock ptdev_lock = SPINLOCK_INIT;
 
+/* HV-061: the MSI bindings; the index is the slot k. */
+struct ptdev_msi {
+    struct vm *vm;      /* NULL: free slot */
+    u16  bdf;           /* also the guest's DeviceID (arm64: guest BDF = host BDF) */
+    u32  idx;
+    u64  addr;
+    u32  data;
+};
+static struct ptdev_msi msi[PTDEV_MSI_MAX];
+
 static struct ptdev *find_phys(u32 phys)
 {
     for (u32 i = 0; i < PTDEV_MAX; i++)
@@ -91,12 +101,28 @@ int ptdev_release(struct vm *m, u32 phys)
     return rc;
 }
 
+/* Under ptdev_lock: slot k back to free, its remapping entry cleared. */
+static void msi_drop(u32 k)
+{
+    vm_arch_msi_unbind(msi[k].bdf, msi[k].idx, k);
+    msi[k] = (struct ptdev_msi){ 0 };
+}
+
+/* Every MSI binding of `m` (of `bdf` only, unless `all`). */
+static void msi_drop_vm(const struct vm *m, bool all, u16 bdf)
+{
+    for (u32 k = 0; k < PTDEV_MSI_MAX; k++)
+        if (msi[k].vm == m && (all || msi[k].bdf == bdf))
+            msi_drop(k);
+}
+
 void ptdev_release_vm(struct vm *m)
 {
     spin_lock(&ptdev_lock);
     for (u32 i = 0; i < PTDEV_MAX; i++)
         if (table[i].vm == m)
             drop(&table[i], false);
+    msi_drop_vm(m, true, 0);
     spin_unlock(&ptdev_lock);
 }
 
@@ -129,6 +155,9 @@ void ptdev_reset_vm(struct vm *m)
         if (vm_arch_ptdev_bind(m, p->phys, p->virt, p->level) != 0)
             drop(p, true);
     }
+    /* HV-061: the next guest starts with MSI off (the shadows were reset,
+     * vm_arch_dev_quiesce): nothing of the old bindings is kept. */
+    msi_drop_vm(m, true, 0);
     spin_unlock(&ptdev_lock);
 }
 
@@ -177,4 +206,66 @@ void ptdev_eoi(struct vm *m, u32 virt)
     if (held)
         vm_arch_ptdev_eoi(m, phys);
     spin_unlock(&ptdev_lock);
+}
+
+int ptdev_msi_set(struct vm *m, u16 bdf, u32 idx, u64 addr, u32 data, u64 *paddr, u32 *pdata)
+{
+    u32 k = PTDEV_MSI_MAX, free_k = PTDEV_MSI_MAX;
+    int rc = -1;
+
+    spin_lock(&ptdev_lock);
+    for (u32 i = 0; i < PTDEV_MSI_MAX; i++) {
+        if (msi[i].vm == m && msi[i].bdf == bdf && msi[i].idx == idx)
+            k = i;
+        else if (msi[i].vm == NULL && free_k == PTDEV_MSI_MAX)
+            free_k = i;
+    }
+    bool fresh = k == PTDEV_MSI_MAX;
+
+    if (fresh)
+        k = free_k;
+    if (k < PTDEV_MSI_MAX) {
+        if (vm_arch_msi_bind(m, bdf, idx, k, addr, data, paddr, pdata) == 0) {
+            msi[k] = (struct ptdev_msi){ m, bdf, idx, addr, data };
+            rc = fresh ? 1 : 0;
+        } else if (!fresh) {
+            msi_drop(k);    /* the old message is not what the guest wants now */
+        }
+    }
+    spin_unlock(&ptdev_lock);
+    return rc;
+}
+
+void ptdev_msi_clear(struct vm *m, u16 bdf, u32 idx)
+{
+    spin_lock(&ptdev_lock);
+    for (u32 k = 0; k < PTDEV_MSI_MAX; k++)
+        if (msi[k].vm == m && msi[k].bdf == bdf && msi[k].idx == idx)
+            msi_drop(k);
+    spin_unlock(&ptdev_lock);
+}
+
+void ptdev_msi_release_dev(struct vm *m, u16 bdf)
+{
+    spin_lock(&ptdev_lock);
+    msi_drop_vm(m, false, bdf);
+    spin_unlock(&ptdev_lock);
+}
+
+/* Edge: nothing waits for the guest's EOI, so no ptdev_eoi half. A message
+ * copied just before a rebind is delivered once more, as one already in
+ * flight in the hardware would be. */
+bool ptdev_msi_irq(u32 k)
+{
+    struct ptdev_msi e = { 0 };
+
+    if (k >= PTDEV_MSI_MAX)
+        return false;
+    spin_lock(&ptdev_lock);
+    e = msi[k];
+    spin_unlock(&ptdev_lock);
+    if (e.vm == NULL)
+        return false;
+    (void)vm_arch_inject_msi(e.vm, e.addr, e.data, e.bdf);  /* refused: the guest's own tables */
+    return true;
 }

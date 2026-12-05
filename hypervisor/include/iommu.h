@@ -18,10 +18,11 @@ struct vm;
 /* Give `dev` to `m`: the first device of `m` fills its domain with `m`'s
  * RAM -- a static VM's configured window, a post-launched VM's pages as
  * its second stage maps them inside its RAM window (none yet: an empty
- * domain) -- then `dev` is attached. -1 with nothing changed if there is
- * no IOMMU (no bounce buffers: a DMA-capable device is not passed through
- * without one), `dev` is taken, `m` is neither a static VM with RAM nor
- * post-launched, the table is full, or the arch fails.
+ * domain) -- and the arch's MSI window, then `dev` is attached. -1 with
+ * nothing changed if there is no IOMMU (no bounce buffers: a DMA-capable
+ * device is not passed through without one), `dev` is taken, `m` is
+ * neither a static VM with RAM nor post-launched, the table is full, or
+ * the arch fails.
  * The caller holds vm_lc_lock(m) and `m` is not EMPTY, or is inside its
  * vm_arch_create (lock order: lifecycle, then this table). */
 int  iommu_assign(struct vm *m, u32 dev);
@@ -69,5 +70,10 @@ void iommu_arch_unmap_all(struct vm *m);
 int  iommu_arch_attach(struct vm *m, u32 dev);
 /* `dev` blocked again; it took effect on return. */
 void iommu_arch_detach(u32 dev);
+/* HV-061 (ADR-0044): the page a device's MSI writes must reach through
+ * its domain (arm64: the ITS doorbell, at IOVA *iova -> *pa, page
+ * aligned), mapped with the RAM for a VM's first device; false if MSIs
+ * do not go through the DMA tables (x86: the interrupt remapping table). */
+bool iommu_arch_msi_window(u64 *iova, u64 *pa);
 
 #endif /* HV_IOMMU_H */

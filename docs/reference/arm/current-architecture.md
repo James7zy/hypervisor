@@ -6,6 +6,14 @@
 >
 > 下面按时间倒序的“修订”块记录各票的增量；§1–§9 的正文已在 XL-013（2026-12-03）对齐到当前代码。
 >
+> **MSI 直通/通用 修订（2026-12-05，[ADR-0044](../../adr/0044-msi-passthrough.md)）**：`pci_scan` 记下 MSI / MSI-X capability；
+> `pci_vdev` 的 MSI 控制 / 地址 / 数据与 MSI-X 控制字、表项改为 guest 自己的影子（Multiple Message Capable 读 0，Table Size 最多 32），
+> 设备里只放 hypervisor 的消息。MSI-X 表与 PBA 所在的页不进 Stage-2 / NPT / EPT，挂在 VM 的 MMIO 总线上陷入。BAR 映射、表页注册、
+> 静默合成通用的 `pci_vdev_assign / release / drop / quiesce`，arm64 `pt_pci.c` 与 x86 `vm_x86.c` 都改用它们。`ptdev.c` 有了第二张表：
+> 64 个 MSI 槽，键 (VM, BDF, 向量)，槽号就是各家的物理句柄；reset / destroy / deassign 清掉。新钩子 `vm_arch_msi_bind / unbind`、
+> `iommu_arch_msi_window` 三家都是拒绝的桩：guest 打开 MSI 得到的是物理上关着 / 屏蔽的向量，仍然没有 MSI 能到 guest。见
+> [spec](../../superpowers/specs/2026-12-05-hv061-common-design.md)。
+>
 > **直通 DMA 与 INTx 修订（2026-12-05）**：DM 拉起的 VM 的 PCI 功能可以 DMA 了。`iommu_assign` 对 post-launched VM 在 attach 前
 > 按 Stage-2（`vm_arch_gpa2hpa`）把 RAM 窗口里已有的页逐段映射进 SMMU 域；`hypercall.c` 在 `HC_VM_MEM_REGION` 的 MAP / UNMAP 成功后、
 > 返回前调 `iommu_vm_map` / `iommu_vm_unmap` 跟进（新钩子 `iommu_arch_unmap`，SMMU 改表后 `CMD_TLBI_S12_VMALL`）；跟不上时 VM 的设备
@@ -659,7 +667,7 @@ VM 取得焦点时（`vm_console`、退出 shell）先把它攒着的半行原�
 | `include/cpu.h` | `cpu_arch_init` `cpu_arch_halt` `cpu_arch_system_off` `cpu_arch_power_on` `cpu_arch_idle` `cpu_arch_kick` `cpu_arch_irq_enable` `cpu_arch_irq_disable` `cpu_arch_now` `cpu_arch_timer_freq` `cpu_arch_timer_program` |
 | `include/percpu.h` | `cpu_arch_this_percpu` `cpu_arch_set_this_percpu`（内联，在 `<arch/percpu.h>`） |
 | `include/spinlock.h` | `atomic_arch_fetch_inc_u32` `cpu_arch_relax`（内联，在 `<arch/spinlock.h>`） |
-| `include/vm.h` | `vm_arch_create` `vm_arch_destroy` `vcpu_arch_destroy` `vm_arch_devices_init` `vcpu_arch_reset` `vcpu_arch_load` `vcpu_arch_run` `vm_arch_virq_route` `vcpu_arch_virq_raise` `vm_arch_ptdev_bind` `vm_arch_ptdev_unbind` `vm_arch_ptdev_eoi` `vcpu_arch_put` `vcpu_arch_block` `vcpu_arch_resume` `vcpu_arch_io_complete` `vm_arch_mem_region` `vm_arch_gpa2hpa` `vm_arch_dev_assign` `vm_arch_dev_deassign` `vm_arch_dev_quiesce` |
+| `include/vm.h` | `vm_arch_create` `vm_arch_destroy` `vcpu_arch_destroy` `vm_arch_devices_init` `vcpu_arch_reset` `vcpu_arch_load` `vcpu_arch_run` `vm_arch_virq_route` `vcpu_arch_virq_raise` `vm_arch_ptdev_bind` `vm_arch_ptdev_unbind` `vm_arch_ptdev_eoi` `vm_arch_msi_bind` `vm_arch_msi_unbind` `vcpu_arch_put` `vcpu_arch_block` `vcpu_arch_resume` `vcpu_arch_io_complete` `vm_arch_mem_region` `vm_arch_gpa2hpa` `vm_arch_dev_assign` `vm_arch_dev_deassign` `vm_arch_dev_quiesce` |
 
 没有 weak 默认实现：缺钩子在链接时就失败，`make test-x86-stub` 就是靠这一点做第二道
 检查的。新增钩子时要同时给出 x86 实现，并在 [arch 钩子契约表](../arch-hook-contract.md) 里加一行

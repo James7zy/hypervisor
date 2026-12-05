@@ -26,14 +26,17 @@
  *        twice on vIOAPIC pin 16 (level, low, vector 0x50) -- the second
  *        only because the guest's EOI unmasked the host pin -- and not
  *        a third time: the handler acks edu before its EOI
- *   0x4000 (HV-028/Intel-IR, VT-d builds only) edu's MSI, enabled by the
- *        guest and raised twice, never arrives: once on handle 20 -- the
- *        IRTE of edu's own I/O APIC pin, which only the I/O APIC may use
- *        -- and once on handle 0x80, which has no IRTE. Both are
- *        remappable-format requests: QEMU 9.2 delivers a compatibility-
- *        format MSI whatever GCMD.CFI says (hardware blocks it, CFI = 0).
- *        The hypervisor reports each as a fault; one would arrive as
- *        vector 0x30 + 20, injected here as pin 16 again
+ *   0x4000 (HV-028/Intel-IR, VT-d builds only) an MSI forged by edu's DMA
+ *        -- a 4-byte write to the interrupt address range, remappable
+ *        format (QEMU 9.2 delivers a compatibility-format MSI whatever
+ *        GCMD.CFI says; hardware blocks it, CFI = 0), handle 0x80, which
+ *        has no IRTE -- never arrives; the hypervisor reports the fault.
+ *        Forged because the guest's writes to edu's MSI capability stop
+ *        at the hypervisor (HV-061, ADR-0044). QEMU gives a DMA write no
+ *        requester id (the fault shows dev 0xffff) and then skips the
+ *        IRTE's source check, so a forged handle 20 would be delivered:
+ *        the hypervisor's boot self-test sends that one from edu itself
+ *        (pt_dma_test.h)
  * the liveness check after mapping 3-4 GB uncached and reading edu's
  * identification register (0x010000ed) through BAR0 too. The BAR is in VM1's NPT, so neither is an
  * exit: the hypervisor has no edu model, and an unmapped GPA would park the
@@ -99,12 +102,13 @@
 2:
 .endm
 
-/* One 8-byte edu DMA (RBX = BAR0): source, destination, command (bit 1:
- * edu -> memory); fail with `bit` if it does not finish in ~1 s. */
-.macro DMA src, dst, cmd, bit=0x400
+/* One `len`-byte edu DMA (RBX = BAR0): source, destination, command (bit
+ * 1: edu -> memory); fail with `bit` if it does not finish in ~1 s. */
+.macro DMA src, dst, cmd, bit=0x400, len=8
     movq $\src, 0x80(%rbx)
-    movq $\dst, 0x88(%rbx)
-    movq $8, 0x90(%rbx)
+    movl $\dst, %eax                    /* zero-extended: 0xFEE... too */
+    movq %rax, 0x88(%rbx)
+    movq $\len, 0x90(%rbx)
     movq $(1 | \cmd), 0x98(%rbx)
     rdtsc
     shlq $32, %rdx
@@ -294,31 +298,12 @@ main:
     orl  $0x200, %r12d
 1:
 #ifdef VTD
-    CFGRD EDU, 0x40                     /* edu's only capability: MSI, 64-bit */
-    movl %eax, %r10d
-    cmpb $0x05, %al
-    je   1f
-    orl  $0x4000, %r12d
-1:  movl $(0xFEE00010 | (20 << 5)), %ecx    /* remappable format, handle 20 */
-    CFGWR EDU, 0x44
-    xorl %ecx, %ecx
-    CFGWR EDU, 0x48
-    CFGWR EDU, 0x4C                     /* data: no subhandle */
-    movl %r10d, %ecx
-    orl  $0x10000, %ecx                 /* MSI Enable */
-    CFGWR EDU, 0x40
+    movq $0, WORDS + 0x40               /* data 0: no subhandle */
+    DMA (WORDS + 0x40), 0x40010, 0, 0x4000
     sti
-    movl $1, 0x60(%rbx)                 /* edu: raise, as an MSI now */
+    DMA 0x40010, (0xFEE00010 | (0x80 << 5)), 2, 0x4000, 4   /* remappable, handle 0x80 */
     WAITN 3                             /* must not come; the fault poll runs */
-    movl $1, 0x64(%rbx)
-    movl $(0xFEE00010 | (0x80 << 5)), %ecx    /* handle 0x80 */
-    CFGWR EDU, 0x44
-    movl $1, 0x60(%rbx)
-    WAITN 3
     cli
-    movl $1, 0x64(%rbx)
-    movl %r10d, %ecx                    /* MSI off: the next run's INTx */
-    CFGWR EDU, 0x40
     cmpl $2, nint
     je   1f
     orl  $0x4000, %r12d

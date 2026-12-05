@@ -15,8 +15,6 @@
 #include <pci.h>
 #include <vm.h>
 #include <vm_config.h>
-#include <vm_mem.h>
-#include <hypercall.h>
 #include "pt_pci.h"
 
 #define PT_MAX 2U       /* vm_config_arch.pt_bdf[] */
@@ -91,19 +89,11 @@ static const struct pci_pdev *pdev_of(u32 bdf)
     return NULL;
 }
 
-static void unmap_bars(struct vm *m, const struct pci_pdev *p)
-{
-    for (u32 b = 0; b < 6U; b++)
-        if (!p->bar[b].io && p->bar[b].size != 0U)
-            (void)vm_arch_mem_region(m, (u32)HC_MEM_OP_UNMAP, p->bar[b].base, 0,
-                                     p->bar[b].size, 0);
-}
-
 /* `p` (pt_check passed) into slot k of `m`: DMA isolation first
- * (ADR-0043), then the BARs, then the configuration space. A function
- * some other VM holds is refused by iommu_assign, the one owner record.
- * VM_DEV_EBUSY, with what was done undone, if the SMMU or the Stage-2
- * refused. */
+ * (ADR-0043), then the BARs and the MSI-X table trap (pci_vdev_assign),
+ * then the configuration space. A function some other VM holds is
+ * refused by iommu_assign, the one owner record. VM_DEV_EBUSY, with what
+ * was done undone, if the SMMU, the Stage-2 or the MMIO bus refused. */
 static int take(struct vm *m, u32 k, const struct pci_pdev *p)
 {
     if (iommu_assign(m, p->bdf) != 0) {
@@ -111,17 +101,12 @@ static int take(struct vm *m, u32 k, const struct pci_pdev *p)
                (unsigned)m->id, (unsigned)p->bdf);
         return VM_DEV_EBUSY;
     }
-    for (u32 b = 0; b < 6U; b++)
-        if (!p->bar[b].io && p->bar[b].size != 0U &&
-            vm_arch_mem_region(m, (u32)HC_MEM_OP_MAP, p->bar[b].base, p->bar[b].base,
-                               p->bar[b].size, VM_MEM_R | VM_MEM_W | VM_MEM_DEVICE) != 0) {
-            printk("[hv] VM%u: PCI 0x%x: its BARs not mapped\n", (unsigned)m->id,
-                   (unsigned)p->bdf);
-            unmap_bars(m, p);
-            (void)iommu_release(m, p->bdf);
-            return VM_DEV_EBUSY;
-        }
-    vdevs[m->id][k] = (struct pci_vdev){ .p = p };
+    if (pci_vdev_assign(&vdevs[m->id][k], m, p) != 0) {
+        printk("[hv] VM%u: PCI 0x%x: its BARs not mapped\n", (unsigned)m->id,
+               (unsigned)p->bdf);
+        (void)iommu_release(m, p->bdf);
+        return VM_DEV_EBUSY;
+    }
     pci_pt_log("[hv]", p, m->id);
     return 0;
 }
@@ -131,7 +116,7 @@ int pt_pci_vm_assign(struct vm *m)
     const u32 *bdf = m->config->arch.pt_bdf;
 
     for (u32 k = 0; k < PT_MAX; k++)
-        vdevs[m->id][k] = (struct pci_vdev){ 0 };
+        pci_vdev_drop(&vdevs[m->id][k]);        /* what the last destroy left */
     for (u32 k = 0; k < PT_MAX && bdf[k] != 0U; k++) {
         const struct pci_pdev *p = pdev_of(bdf[k]);
         int rc = p == NULL ? PCI_PT_ENODEV : pt_check(p);
@@ -236,14 +221,13 @@ int pt_pci_dev_assign(struct vm *m, u32 bdf)
     return rc;
 }
 
-/* The command register as x86's quiet(): no I/O, memory or bus master,
- * INTx disabled; the sizing state goes too. */
+/* pci_vdev_quiesce, as x86's quiet(): no I/O, memory or bus master, INTx
+ * disabled, MSI / MSI-X off and their bindings gone, the shadow reset. */
 static void quiet(const struct vm *m, struct pci_vdev *d)
 {
     u16 bdf = d->p->bdf;
 
-    pci_cfg_write(bdf, 0x04, 2, (pci_cfg_read(bdf, 0x04, 2) & ~7U) | 0x400U);
-    d->sizing = 0;
+    pci_vdev_quiesce(d);
     printk("[hv] VM%u: PCI %x:%x.%u quiesced\n", (unsigned)m->id, (unsigned)(bdf >> 8),
            (unsigned)((bdf >> 3) & 0x1FU), (unsigned)(bdf & 7U));
 }
@@ -257,9 +241,8 @@ int pt_pci_dev_deassign(struct vm *m, u32 bdf)
         if (d->p == NULL || d->p->bdf != bdf || m->config->arch.pt_bdf[k] == bdf)
             continue;
         quiet(m, d);
-        unmap_bars(m, d->p);
+        pci_vdev_release(d);
         (void)iommu_release(m, bdf);
-        *d = (struct pci_vdev){ 0 };
         if (!holds_any(m))
             drop_window(m);
         return 0;
