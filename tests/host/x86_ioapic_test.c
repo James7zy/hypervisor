@@ -2,12 +2,24 @@
 /* HV-019/AMD: the host I/O APIC driver against a fake register window --
  * the redirection entry's encoding, every pin masked at init, a route
  * unmasked, the mask on arrival and the unmask on the guest's EOI keeping
- * the route, and the GSI <-> vector mapping. */
+ * the route, and the GSI <-> vector mapping. HV-028/Intel-IR: a route is
+ * what the IOMMU backend makes of the entry (x86_iommu_rte). */
 #include "host_test.h"
 #include "../../hypervisor/arch/x86/common/ioapic.h"
 
 int tests_run;
 int tests_failed;
+
+/* The backend's hook: VT-d-like when `remap` (format bit 48, the pin as
+ * the handle, and bit 11 -- handle bit 15 -- set so the low half shows
+ * whose entry it is), AMD-Vi's identity otherwise. */
+static bool remap;
+static u32 rte_calls;
+u64 x86_iommu_rte(u32 pin, u64 rte)
+{
+    rte_calls++;
+    return remap ? ((rte & 0x1A0FFULL) | (1ULL << 48) | ((u64)pin << 49) | 0x800U) : rte;
+}
 
 /* IOREGSEL at [0], IOWIN at [4]: the fake keeps the last write to each. */
 static u32 win[8] __attribute__((aligned(16)));
@@ -45,6 +57,18 @@ static void test_route(void)
     x86_ioapic_mask(20, false);
     TEST_ASSERT(!x86_ioapic_masked(20) && win[0] == 0x10U + 40U && win[4] == 0xA044U);
     TEST_ASSERT(x86_ioapic_masked(21));                                     /* its neighbour untouched */
+
+    /* VT-d: the route goes through the IOMMU once and the pin holds its
+     * entry; a mask or unmask flips bit 16 of it without asking again. */
+    remap = true;
+    rte_calls = 0U;
+    TEST_ASSERT(x86_ioapic_route(20, 3) == 0 && rte_calls == 1U);
+    TEST_ASSERT(win[0] == 0x10U + 40U && win[4] == 0xA844U);
+    x86_ioapic_mask(20, true);
+    TEST_ASSERT(x86_ioapic_masked(20) && win[4] == 0x1A844U);
+    x86_ioapic_mask(20, false);
+    TEST_ASSERT(!x86_ioapic_masked(20) && win[4] == 0xA844U && rte_calls == 1U);
+    remap = false;
 
     TEST_ASSERT(x86_ioapic_gsi(0x44) == 20 && x86_ioapic_gsi(0x30) == 0);
     TEST_ASSERT(x86_ioapic_gsi(0x48) == -1 && x86_ioapic_gsi(0x2F) == -1 && x86_ioapic_gsi(0xF0) == -1);
