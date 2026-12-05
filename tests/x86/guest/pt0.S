@@ -16,6 +16,7 @@
  *   0x40 ASSIGN to itself (VM0): not EINVAL
  *   0x80 ASSIGN to VM 7 (none): not ENODEV
  *   0x100 ASSIGN 0:1.0 (AMD-Vi) / 0x200 0:1f.0 (LPC, COM1): not EPERM
+ *         (VTD, built for X86=vmx: 0:1.0 is absent, not ENODEV)
  *   0x400 ASSIGN 0:9.0 (absent): not ENODEV
  *   0x800 DEASSIGN 0:6.0 (VM1 does not hold it): not ENODEV
  *   0x1000 ASSIGN 0:6.0 failed / 0x2000 twice: not EBUSY
@@ -83,7 +84,11 @@ main:
     DEV  HC_DEV_DEASSIGN, 1, 0x20, -4, 0x20
     DEV  HC_DEV_ASSIGN, 0, EDU2, -1, 0x40
     DEV  HC_DEV_ASSIGN, 7, EDU2, -4, 0x80
+#ifdef VTD
+    DEV  HC_DEV_ASSIGN, 1, 0x08, -4, 0x100      /* VT-d is no PCI function: 0:1.0 absent */
+#else
     DEV  HC_DEV_ASSIGN, 1, 0x08, -2, 0x100
+#endif
     DEV  HC_DEV_ASSIGN, 1, 0xF8, -2, 0x200
     DEV  HC_DEV_ASSIGN, 1, 0x48, -4, 0x400
     DEV  HC_DEV_DEASSIGN, 1, EDU2, -4, 0x800

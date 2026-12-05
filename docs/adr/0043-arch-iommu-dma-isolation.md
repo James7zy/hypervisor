@@ -85,6 +85,9 @@ sequenceDiagram
   hypervisor 没有处理的向量，都会让整台主机停机。所以已接上的 DTE 设 IV = 1、IntCtl = 00b、各 pass 位为 0：这个设备的 MSI 一律被目标中止。
   被挡住的 DTE 保持 IV = 0：真机上 I/O APIC 和 HPET 的中断经由它们自己的请求方 ID 送达，不能被挡掉。本批只直通 INTx（HV-019/AMD，
   经 I/O APIC），所以不受影响。要直通 MSI，必须先做中断重映射（不在本批范围）。QEMU 只有在 `intremap=on` 时才会检查 IV，所以 gate 验证不到这一条。
+  **VT-d 做不到（2026-12-04 修订，[HV-028/Intel spec](../superpowers/specs/2026-12-04-hv028-intel-design.md) D7）**：VT-d 上对 0xFEExxxxx 的写不经
+  二级页表，只有中断重映射能拦住，而 IR 不在 HV-028/Intel 范围。所以 VT-d 后端目前**不满足**这一条，是已知缺口（`vtd.c` 的 `shortcut:`）；
+  VT-d 主机给不可信 guest 直通设备之前必须先做 IR。
 - **别名**：传统 PCI 桥（以及 PCIe 转 PCI 桥）后面的设备，DMA 用的是桥的请求方 ID。只要别名 ID 没有分给任何 VM，这样的设备 DMA 会被挡住，
   功能上失败，但隔离不会被破坏。只有当同一个传统桥后面的两个设备分给不同 VM 时，它们才会共用一个域。本批不检查这种情况：测试平台只有 PCIe
   root port，没有传统桥。真机上开始直通桥后设备之前，需要在 XL-022 的扫描里记录父桥。

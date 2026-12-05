@@ -375,7 +375,7 @@ x86 guest 的 ACPI（DM-014/AMD）：`x86_boot_build` 给每个 Linux VM 的 DSD
 - 看门狗（DM-017/AMD）：有 `vwdt_base` 的 VM（VM1、VM2）也注册 `cfg_port`。00:1e.0 是 hypervisor 模拟的 i6300ESB（`dm/vwdt.c` 的 x86 前端：配置头、0x60/0x68、BAR0 在 `0xFEBFF000`，INTA 经 `_PRT` 到独立的 GSI 20），其他 BDF 返回失败：`x86_exit_pio` 先把它转发给 DM（VM2 的 PCI 总线），没有 DM 时读全 1；CF8 锁存记下后也照样转发。静态 VM1 因此有 PCI0 并去掉 `pci=off`。第二级超时走 `vm_guest_stop(GUEST_RESET)`：VM1 由 hypervisor 重启，VM2 由 DM 复位。实时 VM2 仍是 `pci=off`，没有看门狗（[DM-017/AMD spec](../../superpowers/specs/2026-12-04-dm017amd-i6300esb-design.md)）。
 - 设备的 INTx（HV-019/AMD）：主机 I/O APIC 由 `common/ioapic.c` 驱动，启动时屏蔽全部引脚，向量 0x30–0x47 对应引脚 0–23。直通表的 `host_gsi` 经通用的 `ptdev_assign` 绑定到 guest 的 vIOAPIC 引脚 `gsi`：RTE 编成电平、低有效，投给 VM 的 vCPU0 所在 pCPU。中断到达时 `lapic.c` 先屏蔽引脚再 EOI LAPIC，`ptdev_irq` 拉高 guest 的线；guest EOI 这条线时 `virq_eoi` 拉低它，`vm_arch_ptdev_eoi` 解除屏蔽，设备仍在请求就再来一次（ACRN 的做法）（[HV-019/AMD spec](../../superpowers/specs/2026-12-02-hv019-amd-ioapic-design.md)）。
 - 运行期分配（HSM-009）：Service VM 用 `HC_DEV_ASSIGN(vm, BDF)` 把一个没有静态表点名的设备交给 CREATED 的静态 VM（它要有静态直通表，才有配置端口和以配置 RAM 为域的 IOMMU）。检查与静态相同（`pci_pt_dyn_check`，另拒 class 06xx 桥与 0806 IOMMU），然后 `iommu_assign`（requester 表就是归属记录）、BAR 进 NPT、占 `vdevs` 的空槽。reset 只静默（命令寄存器关解码与总线主控），destroy 静默后经 `iommu_vm_release` 收回；中断仍走 `HC_PTDEV_ASSIGN`（[HSM-009 spec](../../superpowers/specs/2026-12-04-hsm009-ptdev-mgmt-design.md)）。
-- 实时 VM 的直通（HV-037）：`HC_DEV_ASSIGN` 也收 DM 拉起的 VM（每个 post-launched 槽位都注册 `cfg_port`）。功能在 VM 总线的主机 BDF 上，BAR 按 GPA = HPA 进 NPT，配置空间由 `pci_vdev` 应答，所以 DM 退出后照常可用；实时 VM 的其他 BDF 读全 1，非实时 VM 的照旧转发给 DM。`iommu_assign` 对这类 VM 只记归属、不建域：设备 DMA 被挡住（`MEM_REGION` 未镜像进域）。DM 的 `--kernel --rtvm --pt BDF` 给实时 VM2 PCI0 与带 PCI 的命令行；`make test-x86-dm` 因此跑在 q35 + AMD-Vi + edu（0:6.0）上（[HV-037 spec](../../superpowers/specs/2026-12-04-hv037-rt-pci-cfg-design.md)）。
+- 实时 VM 的直通（HV-037）：`HC_DEV_ASSIGN` 也收 DM 拉起的 VM（每个 post-launched 槽位都注册 `cfg_port`）。功能在 VM 总线的主机 BDF 上，BAR 按 GPA = HPA 进 NPT，配置空间由 `pci_vdev` 应答，所以 DM 退出后照常可用；实时 VM 的其他 BDF 读全 1，非实时 VM 的照旧转发给 DM。`iommu_assign` 对这类 VM 只记归属、不建域：设备 DMA 被挡住（`MEM_REGION` 未镜像进域）。DM 的 `--kernel --rtvm --pt BDF` 给实时 VM2 PCI0 与带 PCI 的命令行；`make test-x86-dm` 因此跑在 q35 + AMD-Vi（VMX：`intel-iommu`）+ edu（0:6.0）上（[HV-037 spec](../../superpowers/specs/2026-12-04-hv037-rt-pci-cfg-design.md)）。
 
 virtio-pci（DM-006/AMD）：DM 拉起的 VM 访问一个不在本地总线上、也不属于 vLAPIC 的 GPA 时，`io_fwd.c` 的 `x86_mmio_forward` 把它作为 `ACRN_IOREQ_TYPE_MMIO` 的 io_req 转发给 DM。它和端口转发共用同一套阻塞与撤回逻辑。XL-021 之后，`svm.c` 只判断 NPF 的错误码；归属判断（`x86_mmio_claims`）、解码、store 对寄存器的副作用和完成都在 `common/vmexit.c`。
 
@@ -591,7 +591,7 @@ classDiagram
 | `x86_guest_sipi` | AP 收到 SIPI：实模式，CS = vector << 8 | 写 VMCB 段寄存器、CR0、RIP | `guest/vcpu.c` `set_vcpu_startup_entry` |
 
 后端还提供 IOMMU（HV-028/AMD，ADR-0043）：
-- `x86_iommu_init`：`cpu.c` 在 `pci_scan` 之后调用一次。AMD 是 `svm/amd_iommu.c`（AMD-Vi），Intel 移植 ACRN `vtd.c`（VT-d）；
+- `x86_iommu_init`：`cpu.c` 在 `pci_scan` 之后调用一次。AMD 是 `svm/amd_iommu.c`（AMD-Vi），Intel 是 `vmx/vtd.c`（VT-d，legacy 模式，二级页表用 `svm/npt.c` 的 walker 加 `vtd_fmt`，队列失效；还没有中断重映射，见 [HV-028/Intel spec](../../superpowers/specs/2026-12-04-hv028-intel-design.md)）；
 - 5 个 `iommu_arch_*` 钩子；
 - `vm_arch_create` 最后调用 common 的 `x86_vm_pt_assign`，按直通表逐个 `iommu_assign`，失败就销毁这个 VM。
 
@@ -634,6 +634,10 @@ SVM 的 VMCB 就是普通内存，所以没有问题。VMX 不能直接用 VMREA
 > hypervisor 不改。`make test-x86-linux X86=vmx` 不再只跑静态部分；`make test-x86-dm X86=vmx` 在 pc 上跑到 VM2 关机（HV-037 直通
 > 等 VT-d）。trace 断言的退出码按后端各一张表（SVM 的 EXITCODE、VMX 的基本退出原因）
 > （[HV-060 spec](../../superpowers/specs/2026-12-04-hv060-design.md)）。
+
+> **2026-12-04 修订（HV-028/Intel）**：VMX 有了 VT-d 后端（`vmx/vtd.c`）。`make test-x86 X86=vmx` 加跑 `vmx-pt` / `vmx-pt-absent`；
+> `make test-x86-dm X86=vmx` 改在 q35 + `intel-iommu` 上跑，包括 HV-037 的实时 VM2 直通
+> （[HV-028/Intel spec](../../superpowers/specs/2026-12-04-hv028-intel-design.md)）。
 
 `vcpu_arch_reset` 和 `vcpu_arch_destroy` 末尾要调用 `x86_vcpu_reset` / `x86_vcpu_destroy`。`vm_arch_create` 要在配置检查（vmid、APIC 页重叠、ASID 唯一）之后、建二级页表之前调用 `x86_vm_boot_prepare`。`vcpu_arch_resume` / `put` / `block` 用 `x86_fx_load` / `x86_fx_save`。退出之后，用解码出来的信息调用 `x86_exit_*`。进入 guest 之前，用 `x86_vlapic` 和 `vlapic_flush` 决定注入哪个中断、是否打开中断窗口。
 

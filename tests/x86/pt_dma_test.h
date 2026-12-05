@@ -4,7 +4,8 @@
 
 /*
  * HV-028/AMD self-test, svm_x86_pt profile only (QEMU q35 + amd-iommu,pt=off
- * + edu at 00:04.0 for VM1 + a second edu behind a root port): the
+ * -- HV-028/Intel: or intel-iommu -- + edu at 00:04.0 for VM1 + a second
+ * edu behind a root port): the
  * hypervisor drives the devices before any guest runs, with guest-physical
  * DMA addresses as a VM1 driver would.
  *   1. VM1's edu reads 8 bytes from VM1's last RAM page (GPA) into its
@@ -12,8 +13,8 @@
  *      through VM1's domain to VM1's RAM -- untranslated, the GPA would be
  *      VM0's RAM;
  *   3. it writes them to GPA 32 MB, outside VM1's window: blocked, the host
- *      word there unchanged (QEMU logs no event for it, see the HV-028/AMD
- *      spec);
+ *      word there unchanged (QEMU's AMD-Vi logs no event for it, see the
+ *      HV-028/AMD spec; its VT-d records a fault);
  *   4. VM1 gives the device back: a write to the GPA of step 2 is blocked
  *      even though steps 1-2 left translations in QEMU's IOTLB (detach
  *      flushes them); then VM1 gets the device again;

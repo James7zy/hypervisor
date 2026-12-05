@@ -13,8 +13,8 @@ ifeq ($(X86),svm)
 virt-objs := svm.o npt.o svm_run.o amdvi_tbl.o amd_iommu.o
 else ifeq ($(X86),vmx)
 # svm/npt.c is the walker the NPT and the EPT share (HV-046/Intel); ept.c
-# is the EPT's leaf format.
-virt-objs := vmx.o vmx_run.o vmx_regs.o vmx_irq.o ept.o ../svm/npt.o
+# is the EPT's leaf format; vtd.c the VT-d backend, its tables npt.c's too.
+virt-objs := vmx.o vmx_run.o vmx_regs.o vmx_irq.o ept.o ../svm/npt.o vtd_tbl.o vtd.o
 else
 $(error X86=$(X86) is not a backend (svm or vmx))
 endif

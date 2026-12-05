@@ -572,6 +572,15 @@ $(BUILD_DIR)/host/amdvi_test: tests/host/amdvi_test.c hypervisor/arch/x86/svm/am
 	$(HOST_CC) $(HOST_TEST_CFLAGS) -o $@ tests/host/amdvi_test.c \
 	    hypervisor/arch/x86/svm/amdvi_tbl.c hypervisor/common/mm/pgpool.c
 
+# HV-028/Intel: VT-d second-level table (npt.c in vtd_fmt), context entry,
+# DMAR and its device scope, fault records.
+$(BUILD_DIR)/host/vtd_test: tests/host/vtd_test.c hypervisor/arch/x86/vmx/vtd_tbl.c \
+    hypervisor/arch/x86/vmx/vtd_tbl.h hypervisor/arch/x86/svm/npt.c hypervisor/arch/x86/svm/npt.h \
+    hypervisor/common/mm/pgpool.c tests/host/host_test.h
+	@mkdir -p $(dir $@)
+	$(HOST_CC) $(HOST_TEST_CFLAGS) -o $@ tests/host/vtd_test.c \
+	    hypervisor/arch/x86/vmx/vtd_tbl.c hypervisor/arch/x86/svm/npt.c hypervisor/common/mm/pgpool.c
+
 # HV-028/ARM: SMMUv3 stream table entries, queue pointers, events, ID check.
 $(BUILD_DIR)/host/smmuv3_test: tests/host/smmuv3_test.c hypervisor/arch/arm64/iommu/smmuv3_tbl.c \
     hypervisor/arch/arm64/iommu/smmuv3_tbl.h tests/host/host_test.h
@@ -1143,7 +1152,7 @@ $(BUILD_DIR)/host/vcpu_stats_test: $(HOST_VCPU_STATS_SRCS) tests/host/host_test.
 
 host-test: $(BUILD_DIR)/host/pause_confirmation_test $(BUILD_DIR)/host/hook_contract_test $(BUILD_DIR)/host/id_filter_test $(BUILD_DIR)/host/smc_route_test $(BUILD_DIR)/host/data_abort_test $(BUILD_DIR)/host/host_test $(BUILD_DIR)/host/sched_test $(BUILD_DIR)/host/vcpu_state_race_test $(BUILD_DIR)/host/hypercall_test $(BUILD_DIR)/host/sbuf_test $(BUILD_DIR)/host/s2_test $(BUILD_DIR)/host/el2_pt_test $(BUILD_DIR)/host/stage2_build_linux_test $(BUILD_DIR)/host/stage2_build_svm_test $(BUILD_DIR)/host/insn_decode_test $(BUILD_DIR)/host/io_req_test $(BUILD_DIR)/host/irq_owner_test $(BUILD_DIR)/host/vcpu_stats_test $(BUILD_DIR)/host/virq_test $(BUILD_DIR)/host/ptdev_test $(BUILD_DIR)/host/iommu_test $(BUILD_DIR)/host/pt_mmio_test $(BUILD_DIR)/host/pt_mmio_claim_test $(BUILD_DIR)/host/dm_test $(BUILD_DIR)/host/mem_test $(BUILD_DIR)/host/pl031_test $(BUILD_DIR)/host/pci_ecam_test $(BUILD_DIR)/host/ivshmem_test $(BUILD_DIR)/host/virtio_test $(BUILD_DIR)/host/virtio_mmio_test $(BUILD_DIR)/host/vmmapi_test $(BUILD_DIR)/host/virtio_console_test $(BUILD_DIR)/host/pgpool_test $(BUILD_DIR)/host/npt_test $(BUILD_DIR)/host/ept_test $(BUILD_DIR)/host/vm_memmap_test $(BUILD_DIR)/host/vm_lifecycle_test $(BUILD_DIR)/host/guest_fdt_test $(BUILD_DIR)/host/guest-ref-vm2.dtb $(BUILD_DIR)/host/irq_table_test $(BUILD_DIR)/host/acpi_test $(BUILD_DIR)/host/guest-ref-vm1.dtb $(BUILD_DIR)/host/guest-ref-vm0.dtb $(BUILD_DIR)/host/qemu-virt-host.dtb $(BUILD_DIR)/host/virtio_block_test $(BUILD_DIR)/host/virtio_net_test $(BUILD_DIR)/host/virtio_rnd_test $(BUILD_DIR)/host/virtio_input_test $(BUILD_DIR)/host/virtio_i2c_test $(BUILD_DIR)/host/virtio_gpio_test $(BUILD_DIR)/host/hyper_trace_test $(BUILD_DIR)/host/hsm_ioeventfd_test $(BUILD_DIR)/host/vuart_test $(BUILD_DIR)/host/vuart16550_test $(BUILD_DIR)/host/vwdt_test $(BUILD_DIR)/host/vwdt_esb_test $(BUILD_DIR)/host/vits_test $(BUILD_DIR)/host/instr_emul_test $(BUILD_DIR)/host/guest_fetch_test $(BUILD_DIR)/host/hv_timer_test $(BUILD_DIR)/host/lapic_conv_test $(BUILD_DIR)/host/vlapic_test $(BUILD_DIR)/host/vioapic_test $(BUILD_DIR)/host/x86_boot_test $(BUILD_DIR)/host/x86_guest_layout_test $(BUILD_DIR)/host/dm_x86_load_test \
     $(BUILD_DIR)/host/pci_core_test $(BUILD_DIR)/host/pci_conf1_test $(BUILD_DIR)/host/x86_io_fwd_test \
-    $(BUILD_DIR)/host/x86_pci_test $(BUILD_DIR)/host/x86_pci_vdev_test $(BUILD_DIR)/host/x86_ioapic_test $(BUILD_DIR)/host/amdvi_test $(BUILD_DIR)/host/smmuv3_test \
+    $(BUILD_DIR)/host/x86_pci_test $(BUILD_DIR)/host/x86_pci_vdev_test $(BUILD_DIR)/host/x86_ioapic_test $(BUILD_DIR)/host/amdvi_test $(BUILD_DIR)/host/vtd_test $(BUILD_DIR)/host/smmuv3_test \
     $(BUILD_DIR)/host/virtio_pci_test $(BUILD_DIR)/host/x86_vmexit_test $(BUILD_DIR)/host/x86_vmx_test
 	$(BUILD_DIR)/host/pause_confirmation_test
 	$(BUILD_DIR)/host/data_abort_test
@@ -1218,6 +1227,7 @@ host-test: $(BUILD_DIR)/host/pause_confirmation_test $(BUILD_DIR)/host/hook_cont
 	$(BUILD_DIR)/host/x86_pci_vdev_test
 	$(BUILD_DIR)/host/x86_ioapic_test
 	$(BUILD_DIR)/host/amdvi_test
+	$(BUILD_DIR)/host/vtd_test
 	$(BUILD_DIR)/host/smmuv3_test
 	$(BUILD_DIR)/host/x86_vmexit_test
 	$(BUILD_DIR)/host/x86_vmx_test
@@ -1611,7 +1621,7 @@ X86_GUESTS := $(addprefix $(X86_SVM_BUILD_DIR)/guest/,basic.bin lifecycle.bin np
 $(X86_SVM_BUILD_DIR)/guest/%.elf: tests/x86/guest/boot.S tests/x86/guest/%.S tests/x86/guest/guest.lds
 	@mkdir -p $(dir $@)
 	$(X86_CROSS_COMPILE)gcc -nostdlib -static -no-pie -Wl,--build-id=none \
-	    $(if $(filter vmx,$(X86)),-Dvmmcall=vmcall) \
+	    $(if $(filter vmx,$(X86)),-Dvmmcall=vmcall -DVTD) \
 	    -T tests/x86/guest/guest.lds -o $@ tests/x86/guest/boot.S tests/x86/guest/$*.S
 
 $(X86_SVM_BUILD_DIR)/guest/%.bin: $(X86_SVM_BUILD_DIR)/guest/%.elf
@@ -1625,8 +1635,16 @@ ifeq ($(X86),vmx)
 # (decode); HV-046/Intel adds npt (the Service VM edits VM1's EPT),
 # HV-042/Intel irq (injection, the window, TPR shadow; the LAPIC timer,
 # self-IPIs, the vIOAPIC) and HV-045/Intel lifecycle (teardown, VPIDs).
-# Not run: pt / pt-absent (AMD-Vi; no VT-d).
+# HV-028/Intel runs the svm_x86_pt profile on VT-d: vmx-pt (q35, the edu
+# devices of X86_PT_DEVICES behind intel-iommu) and vmx-pt-absent (pc).
+# aw-bits=48: vtd.c builds 4-level tables only (QEMU's default is 39 bits,
+# 3 levels). intremap=off: no interrupt remapping (vtd.c), and with it on
+# QEMU needs kernel-irqchip=split under KVM. No caching-mode: no VFIO.
 X86_VMX_RUN := X86_TEST_ACCEL=kvm X86_TEST_CPU=host,-hypervisor
+X86_VTD_BUILD_DIR := build/test-x86-vmx-pt
+X86_VTD_DEVICES := -device intel-iommu,aw-bits=48,intremap=off \
+    -device edu,addr=4,dma_mask=0xffffffff -device pcie-root-port,id=rp0,addr=5 \
+    -device edu,bus=rp0 -device edu,addr=6,dma_mask=0xffffffff
 test-x86: $(X86_GUESTS)
 	$(MAKE) ARCH=x86 CROSS_COMPILE=$(X86_CROSS_COMPILE) HV_GUEST=svm_x86 \
 	        CONFIG=hypervisor/arch/x86/configs/qemu_pc_defconfig \
@@ -1650,6 +1668,17 @@ test-x86: $(X86_GUESTS)
 	X86_GUEST_LOADERS="$(X86_SVM_BUILD_DIR)/guest/lifecycle.bin@0x1000000 $(X86_SVM_BUILD_DIR)/guest/basic.bin@0x40200000" \
 	$(X86_VMX_RUN) sh tests/run_x86_test.sh $(X86_SVM_BUILD_DIR)/hypervisor32.elf \
 	    tests/x86/expect/vmx-lifecycle.txt
+	$(MAKE) ARCH=x86 CROSS_COMPILE=$(X86_CROSS_COMPILE) HV_GUEST=svm_x86_pt \
+	        CONFIG=hypervisor/arch/x86/configs/qemu_pc_defconfig \
+	        BUILD_DIR=$(X86_VTD_BUILD_DIR) all
+	$(X86_CROSS_COMPILE)objcopy -O elf32-i386 $(X86_VTD_BUILD_DIR)/hypervisor.elf $(X86_VTD_BUILD_DIR)/hypervisor32.elf
+	X86_GUEST_LOADERS="$(X86_SVM_BUILD_DIR)/guest/pt0.bin@0x1000000 $(X86_SVM_BUILD_DIR)/guest/pt1.bin@0x40200000" \
+	X86_TEST_MACHINE=q35 X86_TEST_DEVICES="$(X86_VTD_DEVICES)" X86_TEST_SECS=20 \
+	$(X86_VMX_RUN) sh tests/run_x86_test.sh $(X86_VTD_BUILD_DIR)/hypervisor32.elf \
+	    tests/x86/expect/vmx-pt.txt
+	X86_GUEST_LOADERS="$(X86_SVM_BUILD_DIR)/guest/basic.bin@0x1000000 $(X86_SVM_BUILD_DIR)/guest/basic.bin@0x40200000" \
+	$(X86_VMX_RUN) sh tests/run_x86_test.sh $(X86_VTD_BUILD_DIR)/hypervisor32.elf \
+	    tests/x86/expect/vmx-pt-absent.txt
 else
 test-x86: $(X86_GUESTS)
 	$(MAKE) ARCH=x86 CROSS_COMPILE=$(X86_CROSS_COMPILE) HV_GUEST=svm_x86 \
@@ -1911,7 +1940,8 @@ test-x86-linux:
 # and a power-off; HV-037: then a real-time VM2 with the host's edu passed
 # through, on q35 with AMD-Vi. Not part of make test (minutes, Linux images). It
 # rebuilds build/test-x86 as test-x86-linux does: run the two in turn.
-# HV-060: X86=vmx runs it on the VMX backend under KVM, without HV-037 (no VT-d).
+# HV-060: X86=vmx runs it on the VMX backend under KVM; HV-028/Intel: on q35
+# with intel-iommu (VT-d) for HV-037.
 test-x86-dm:
 	@for f in "$(X86_LINUX_IMAGE)" "$(X86_LINUX_INITRD)"; do \
 	    if [ ! -f "$$f" ]; then \
