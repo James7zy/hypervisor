@@ -32,6 +32,10 @@ Architecture docs must use Mermaid: sequence, class and module-relationship diag
 - 有已知限制的临时简化，用 `ponytail:` 注释写明适用上限和重新设计的触发条件，避免“以后再说”没有边界。
 - 回复结尾用一两行说明未做或未验证的部分，以及用户需要知道的风险；未实际运行的检查不能写成已通过。
 
+## C 编码规范
+
+本工程自有 C 源码与头文件以 [ACRN C 编码指南](docs/reference/acrn/c_coding_guidelines.rst) 为基线。编写和评审时对新增、修改的代码应用相关规则，不为达标重排无关旧代码。若某条规则与硬件语义、既有 ABI 或已接受的 ADR 冲突，保留正确行为，并在评审中注明规则编号和原因。
+
 ## 架构师职责：优先检查设计模式
 
 架构师在 spec、ADR、接口与模块设计时，先对照《设计模式：可复用面向对象软件的基础》
