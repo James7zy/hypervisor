@@ -16,6 +16,7 @@
 #include <vm.h>
 #include <vm_config.h>
 #include "pt_pci.h"
+#include "../mmu/el2_mmu.h"
 
 #define PT_MAX 2U       /* vm_config_arch.pt_bdf[] */
 _Static_assert(sizeof(((struct vm_config_arch *)0)->pt_bdf) == PT_MAX * sizeof(u32),
@@ -27,6 +28,14 @@ _Static_assert(BOARD_PCIE_MMIO >= BOARD_IO_REQ_IPA + NR_VMS * IO_REQ_PAGE_SIZE &
                BOARD_PCIE_MMIO + BOARD_PCIE_MMIO_SIZE <= BOARD_PCIE_ECAM &&
                BOARD_PCIE_ECAM + BOARD_PCIE_ECAM_SIZE <= BOARD_LINUX_RAM_IPA,
                "the PCIe windows overlap what the hypervisor or a VM's RAM uses");
+/* HV-061/ARM: the hypervisor reaches a function's MSI-X table through its
+ * own identity map (pci_bar_read32 / write32), whose device part ends at
+ * EL2_DEV_END; a BAR above it would be an EL2 data abort on a guest's
+ * table access. pci_place_bars keeps every BAR in this window, and they
+ * never move: a board with its window higher (RK3588's at 0xF0000000)
+ * fails here until EL2 maps that window Device-nGnRE. */
+_Static_assert(BOARD_PCIE_MMIO + BOARD_PCIE_MMIO_SIZE <= EL2_DEV_END,
+               "EL2 cannot reach the PCIe BAR window");
 
 /* Each VM's view of its functions; set by vm_arch_create. */
 static struct pci_vdev vdevs[NR_VMS][PT_MAX];

@@ -21,6 +21,7 @@
 #include <sched.h>
 #include <arch/sysreg.h>
 #include <gic_v3.h>
+#include <gic_its.h>
 #include <vgic.h>
 #include "../mmu/el2_mmu.h"
 
@@ -97,6 +98,9 @@ void secondary_main(u32 id)
     SYSREG_WRITE(ICC_CTLR_EL1,
                  SYSREG_READ(ICC_CTLR_EL1) | ICC_CTLR_EL1_EOIMODE);
     asm volatile("isb");
+#ifdef CONFIG_ARM_SMMUV3
+    gic_its_cpu_init(id);   /* HV-061/ARM: LPIs from the ITS (passthrough MSIs) */
+#endif
 
     /* 5. Virtual timer: same host timebase as CPU0 (CNTVOFF_EL2 = 0), let the
      *    guest read CNTPCT / use the physical timer regs without trapping. */

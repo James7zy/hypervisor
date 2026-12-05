@@ -144,6 +144,9 @@
 #define BOARD_LINUX2_BOOT_OFF     0x00000000UL
 #define BOARD_LINUX2_BOOT_LEN     0x05000000UL
 #define BOARD_LINUX2_BOOT_COPY_PA 0xD0000000UL
+/* HV-061/ARM: the physical ITS's tables (irq/gic_its.c), hypervisor memory
+ * no VM maps, after the boot copy: one 2 MB block EL2 identity-maps. */
+#define BOARD_GIC_ITS_MEM_PA      0xD5000000UL
 /* XL-017 (ADR-0036): where VM0 (Service VM) sees VM1's RAM. Above VM0's own
  * RAM and the 1 GB device region, inside the 39-bit IPA space. The Service
  * VM's device tree (guest/qemu_virt.dts, hsm node) repeats it. */

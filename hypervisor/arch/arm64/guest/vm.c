@@ -24,6 +24,8 @@
 #include <vgic_sgi.h>
 #include <vgic_its.h>
 #include <gic_v3.h>    /* HV-019/ARM: physical SPI configuration */
+#include <gic_its.h>   /* HV-061/ARM: passthrough MSIs */
+#include <board.h>
 
 /* HV-034: alone on its pCPU, the guest's wfi is not trapped -- it idles
  * on the hardware, woken by the same interrupts (ACRN's idle passthrough,
@@ -429,10 +431,49 @@ void vm_arch_ptdev_unbind(struct vm *m, u32 phys, u32 virt)
     gic_spi_clear_active(phys);
 }
 
-/* HV-061 (ADR-0044): no physical ITS driver yet, so every MSI message is
- * refused and its vector stays masked (the device's MSI off), and the
- * SMMU domains hold no doorbell: no MSI of a passed-through function
- * reaches a guest. */
+#ifdef CONFIG_ARM_SMMUV3
+/* HV-061/ARM (ADR-0044): the guest's message must be its vITS's doorbell;
+ * the device sends EventID `idx` there through the physical ITS
+ * (irq/gic_its.c), whose doorbell has the same address -- the vITS frame's
+ * GPA is the ITS's PA -- and which the SMMU domain maps at that IOVA
+ * (iommu_arch_msi_window). The guest's EventID (data) is translated at
+ * each delivery by vits_inject_msi.
+ * shortcut: the LPI targets the pCPU of the VM's vCPU0, whatever vCPU the
+ * guest's collection names (vgic_inject_spi kicks that one); retarget with
+ * MOVI when the guest's affinity should move the physical interrupt. */
+_Static_assert(ITS_DEVS == VITS_DEVIDS, "the same DeviceIDs as the vITS");
+
+int vm_arch_msi_bind(struct vm *m, u16 bdf, u32 idx, u32 k, u64 addr, u32 data,
+                     u64 *paddr, u32 *pdata)
+{
+    (void)data;
+    if (!vits_present(m) || addr != BOARD_GIC_ITS_BASE + GITS_TRANSLATER ||
+        gic_its_map(bdf, idx, k, m->config->vcpu_pcpu[0]) != 0)
+        return -1;
+    *paddr = addr;
+    *pdata = idx;
+    return 0;
+}
+
+void vm_arch_msi_unbind(u16 bdf, u32 idx, u32 k)
+{
+    (void)bdf; (void)idx;
+    gic_its_unmap(k);
+}
+
+bool iommu_arch_msi_window(u64 *iova, u64 *pa)
+{
+    if (!gic_its_on())
+        return false;
+    *iova = BOARD_GIC_ITS_BASE + (GITS_TRANSLATER & ~0xFFFULL);
+    *pa = *iova;
+    return true;
+}
+#else
+/* HV-061 (ADR-0044): without an SMMU nothing is passed through, and the
+ * physical ITS driver (irq/gic_its.c) is built only with one: every MSI
+ * message is refused and its vector stays masked (the device's MSI off),
+ * and no domain holds a doorbell. */
 int vm_arch_msi_bind(struct vm *m, u16 bdf, u32 idx, u32 k, u64 addr, u32 data,
                      u64 *paddr, u32 *pdata)
 {
@@ -451,7 +492,6 @@ bool iommu_arch_msi_window(u64 *iova, u64 *pa)
     return false;
 }
 
-#ifndef CONFIG_ARM_SMMUV3
 /* HV-028/common: no SMMUv3 on this board (iommu/smmuv3.c when
  * CONFIG_ARM_SMMUV3), so iommu_assign refuses every device and the other
  * hooks are never reached. */

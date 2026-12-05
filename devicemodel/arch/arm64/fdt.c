@@ -467,7 +467,7 @@ size_t guest_fdt_build(void *buf, size_t cap, const struct guest_dt *dt)
      * a real-time VM's with its passed-through function is the
      * hypervisor's: the same ECAM, window and INTx swizzle -- the host's,
      * so the function's INTx is the SPI the DM binds (guest_pt_intx) --
-     * no MSI. */
+     * and (HV-061/ARM) its MSIs through the same vITS, the hypervisor's. */
     if (!dt->rtvm || dt->pt_pci) {
         snprintf(name, sizeof(name), "pcie@%llx", (unsigned long long)GUEST_PCI_ECAM);
         begin(&f, name);
@@ -500,12 +500,13 @@ size_t guest_fdt_build(void *buf, size_t cap, const struct guest_dt *dt)
             prop_cells(&f, "ranges", rng, 7);
             prop_cells(&f, "interrupt-map-mask", mask, 4);
             prop(&f, "interrupt-map", map, sizeof(map));
-            if (!dt->rtvm) {
+            if (!dt->rtvm || dt->pt_pci) {
                 uint32_t msi[4] = { 0, PH_ITS, 0, 0x100 };      /* bus 0's RIDs */
 
                 prop_cells(&f, "msi-map", msi, 4);
-                prop(&f, "dma-coherent", NULL, 0);
             }
+            if (!dt->rtvm)
+                prop(&f, "dma-coherent", NULL, 0);
         }
         end(&f);
     }
@@ -552,7 +553,7 @@ size_t guest_fdt_build(void *buf, size_t cap, const struct guest_dt *dt)
         prop_cells(&f, "reg", reg, 8);
     }
     prop_u32(&f, "phandle", PH_GIC);
-    if (!dt->rtvm) {
+    if (!dt->rtvm || dt->pt_pci) {
         uint32_t reg[4] = { HI(GUEST_ITS_BASE), LO(GUEST_ITS_BASE),
                             HI(GUEST_ITS_SIZE), LO(GUEST_ITS_SIZE) };
 

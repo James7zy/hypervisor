@@ -227,11 +227,16 @@ int iommu_arch_map(struct vm *m, u64 gpa, u64 pa, u64 len)
 {
     u64 **r = &roots[m->id];
     bool flush = false;
+    u64 wi, wp;
+    /* HV-061/ARM: the ITS doorbell is a register, not RAM (Linux maps its
+     * MSI page IOMMU_MMIO too). */
+    u32 attr = iommu_arch_msi_window(&wi, &wp) && pa == wp ? S2_ATTR_DEVICE_nGnRE
+                                                           : S2_ATTR_NORMAL_WB;
     int rc;
 
     if (!on || (*r == NULL && (*r = pg_pool_alloc(&pool)) == NULL))
         return -1;
-    rc = s2_map(*r, &pool, gpa, pa, len, S2_ATTR_NORMAL_WB | S2_PROT_RW | S2_XN, &flush);
+    rc = s2_map(*r, &pool, gpa, pa, len, attr | S2_PROT_RW | S2_XN, &flush);
     tlbi(m, flush);             /* a device may be attached (MEM_REGION) */
     return rc == 0 ? 0 : -1;
 }

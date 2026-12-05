@@ -49,9 +49,10 @@ u32  pci_cfg_read(u16 bdf, u32 off, u32 size);
 void pci_cfg_write(u16 bdf, u32 off, u32 size, u32 val);
 /* HV-061: a dword of a memory BAR, at host-physical `pa` (an MSI-X table
  * or PBA). shortcut: through the hypervisor's identity map -- x86's first
- * 4 GB, arm64 EL2's first GB, where pci_place_bars puts every BAR; above
- * 4 GB a read is 0 and a write dropped. Map the page when a device with
- * its MSI-X table in a high BAR is passed through. */
+ * 4 GB, arm64 EL2's first GB, where pci_place_bars puts every BAR (arm64's
+ * window is held below it at build time, pt_pci.c); above 4 GB a read is
+ * 0 and a write dropped. Map the page when a device with its MSI-X table
+ * in a high BAR is passed through. */
 u32  pci_bar_read32(u64 pa);
 void pci_bar_write32(u64 pa, u32 val);
 /* Walk bus 0 and the buses behind its bridges into pci_pdevs. Boot pCPU,

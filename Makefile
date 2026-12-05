@@ -109,8 +109,11 @@ CFLAGS += -DCONFIG_GUEST_SVM=1 -DCONFIG_NR_VMS=2 -DCONFIG_SVM_PTDEV=1
 CFLAGS += -Itests/svm
 else ifeq ($(HV_GUEST),svm_smmu)
 # HV-028/ARM: svm_dual with the SMMUv3 driver and VM1's edu device
-# (QEMU -M virt,iommu=smmuv3; make test-qemu-smmu only).
+# (QEMU -M virt,iommu=smmuv3; make test-qemu-smmu only). HV-061/ARM: VM1's
+# domain (2 MB of RAM, the ITS doorbell page) needs a handful of table
+# pages; 16 keep the image, now with the ITS driver, inside its 1.5 MB.
 CFLAGS += -DCONFIG_GUEST_SVM=1 -DCONFIG_NR_VMS=2 -DCONFIG_ARM_SMMUV3=1 -DCONFIG_SVM_SMMU=1
+CFLAGS += -DCONFIG_IOMMU_POOL_PAGES=16
 else ifeq ($(HV_GUEST),svm_x86)
 # HV-053: svm_xvm2 plus the x86 MMIO test device (make test-x86 only).
 CFLAGS += -DCONFIG_GUEST_SVM=1 -DCONFIG_NR_VMS=2 -DCONFIG_SVM_XVM2=1 -DCONFIG_X86_MMIO_TESTDEV=1

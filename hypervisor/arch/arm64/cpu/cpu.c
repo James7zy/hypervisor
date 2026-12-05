@@ -6,6 +6,7 @@
 #include <printk.h>
 #include <board_info.h>
 #include <gic_v3.h>
+#include <gic_its.h>
 #include <vtimer.h>
 #include <vgic.h>               /* vgic_probe (M11 B2) */
 #include "../mmu/el2_mmu.h"
@@ -48,6 +49,7 @@ void cpu_arch_init(void)
 #ifdef CONFIG_ARM_SMMUV3
     pt_pci_init();          /* HV-037/ARM: the PCIe bus 0, its BARs placed */
     smmuv3_init();          /* HV-028/ARM: after the timer (it polls events) */
+    gic_its_init();         /* HV-061/ARM: passthrough MSIs; before the secondaries */
 #endif
 }
 
