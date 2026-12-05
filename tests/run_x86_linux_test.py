@@ -2,9 +2,9 @@
 # SPDX-License-Identifier: BSD-3-Clause
 """x86 Linux gate (HV-054): two SMP Linux VMs, console focus, IPI wake, guest reset.
 
---vmx (HV-059): the VMX backend under KVM (nested VMX), the static part only
--- both VMs to a shell with the checks above, VM1's watchdog and reboot. The
-Service VM's HSM and the DM-launched VM2 are the Intel-DM batch's."""
+--vmx (HV-059, HV-060): the VMX backend under KVM (nested VMX), the same
+flow and checks; only the hypervisor's log prefix and the exit codes in
+the trace differ (EXITS)."""
 import argparse
 import os
 import re
@@ -28,10 +28,26 @@ IVSHMEM = "/sys/bus/pci/devices/0000:00:04.0"   # after the three virtio-pci slo
 RNG = "/sys/bus/pci/devices/0000:00:03.0"       # DM-019: virtio-rng, INTA on GSI 19
 WDT = "/sys/bus/pci/devices/0000:00:1e.0"       # DM-017/AMD: the hypervisor's i6300ESB
 VIRTIO_PCI_NOTIFY = 0x3000  # virtio_pci.h: the doorbells' offset in BAR4
-# The x86 probes (trace.h): SVM's exit dispatch, the physical interrupt
-# dispatch (x86_irq, as arm64's) and the common hypercall entry.
+# The x86 probes (trace.h): the backend's exit dispatch, the physical
+# interrupt dispatch (x86_irq, as arm64's) and the common hypercall entry.
 TRACE_EVENTS = {0x10, 0x10001, 0x10012, 0x20}   # HSM-003: and the scheduler's picks
-SVM_EXIT_INTR, SVM_EXIT_NPF = 0x60, 0x400
+# Per backend: the physical-interrupt exit, and every exit code its dispatch
+# handles (svm.c, vmx.c; anything else parks the vCPU). SVM: the VMCB's
+# EXITCODE (vmcb.h); VMX: the basic exit reason, with bit 31 (entry
+# failure) and the other flag bits clear (vmcs.h).
+EXITS = {
+    "SVM": (0x60, {0x40 + 1, 0x40 + 17, 0x60, 0x61, 0x64, 0x72, 0x76, 0x78, 0x7a, 0x7b, 0x7c,
+                   0x80, 0x81, 0x82, 0x83, 0x84, 0x85, 0x86, 0x8a, 0x8b, 0x8d, 0x400}),
+    "VMX": (1, {0, 1, 7, 10, 12, 13, 18, *range(19, 28), 28, 30, 31, 32, 36, 39, 43, 48, 50, 53,
+                55, 59}),
+}
+
+
+def exits_ok(backend, codes):
+    """The trace's exit codes: the physical-interrupt exit among them, and
+    none the backend's dispatch does not handle."""
+    intr, handled = EXITS[backend]
+    return intr in codes and codes <= handled
 
 
 def trace_pairs(text):
@@ -93,6 +109,11 @@ def self_test():
             pass
         else:
             raise AssertionError("accepted invalid trace pairs")
+    assert exits_ok("SVM", {0x60, 0x78, 0x7b, 0x400}) and exits_ok("VMX", {0, 1, 7, 12, 30, 48})
+    for backend, codes in (("SVM", {0x78, 0x400}), ("SVM", {0x60, 0x7f}), ("SVM", {0x60, 0x401}),
+                           ("VMX", {12, 48}), ("VMX", {1, 2}), ("VMX", {1, 0x80000021}),
+                           ("VMX", {0x60, 1}), ("SVM", {1, 0x60})):
+        assert not exits_ok(backend, codes), (backend, codes)
     print("x86 parser self-test PASS")
 
 
@@ -226,7 +247,7 @@ def upcall_line(q):
 
 
 def hsm_checks(q):
-    """The Service VM's HSM (svm only, see --vmx); its upcall count."""
+    """The Service VM's HSM; its upcall count."""
     # HSM-007/AMD: the Service VM's HSM loads (HC_VERSION's major
     # matches), finds its upcall line in the DSDT (the event fd needs
     # it) and queries through VMMCALL.
@@ -278,7 +299,7 @@ def run(log, vmx=False):
         for vm in (0, 1):
             # No ^: a hypervisor line can land inside a guest's line.
             assert re.search(rf"\[hv\] {name}: VM{vm} SIPI vCPU1 at 0x", q.transcript), vm
-        up0 = None if vmx else hsm_checks(q)
+        up0 = hsm_checks(q)
         # DM-017/AMD: the static VM1's watchdog, the hypervisor's PCI
         # function on VM1's own PCI0: the second stage resets VM1 and the
         # hypervisor boots it again, as on its own reboot (HV-047).
@@ -311,10 +332,6 @@ def run(log, vmx=False):
         topology(q, "on")
         q.focus(0)
         assert "hv.vm=0" in cmd(q, "cat /proc/cmdline").split()
-        if vmx:
-            assert not re.search(FAILED, q.transcript), "failure in log"
-            print("x86 Linux PASS (VMX: the two static VMs)", flush=True)
-            return
         # VM1's reset posted a lifeline event: an edge on VM0's GSI 23.
         up1, row = upcall_line(q)
         assert up1 > up0, (up0, row)
@@ -343,7 +360,7 @@ def run(log, vmx=False):
         aff = cmd(q, "/hsm_test 0 affinity 2 5,4; /hsm_test 0 vmop create 2; "
                      "/hsm_test 0 affinity 2 4,6 4,4rt 1,4 3,4rt 3,4 5,4rt; "
                      "/hsm_test 0 affinity 1 4,5; /hsm_test 0 vmop destroy 2").splitlines()
-        aff = [l for l in aff if l.startswith("HSM: ")]     # the create's "SVM: launching" printk
+        aff = [l for l in aff if l.startswith("HSM: ")]     # the create's "<backend>: launching" printk
         assert aff == ["HSM: vm0 affinity 5,4=-22", "HSM: vm0 create rc 0",
                        "HSM: vm0 affinity 4,6=-22 4,4rt=-22 1,4=-16 3,4rt=-16 3,4=0:rt0 5,4rt=0:rt1",
                        "HSM: vm0 affinity 4,5=-1", "HSM: vm0 destroy rc 0"], aff
@@ -367,7 +384,7 @@ def run(log, vmx=False):
         cmd(q, "hyper-dm --vmid 2 --kernel /guest/bzImage --ramdisk /guest/initramfs.cpio.gz "
                "--vcon --vblk /tmp/vda.img --vrnd --ivshmem hyper-shm,0x100000 "
                "--cpu_affinity 5,4 > /tmp/dm2.log 2>&1 & echo $! > /tmp/dm2.pid")
-        q.wait(r"SVM: launching VMID=3 entry=0x1000000\n", 30)    # no ^: after a prompt
+        q.wait(rf"{name}: launching VMID=3 entry=0x1000000\n", 30)    # no ^: after a prompt
         q.wait(r"\[vm2\] x86 guest up: 2 cpu", 120)
         assert re.search(r"\[vm2\] .*Linux version", q.transcript), "no kernel log from VM2"
         # DM-014/AMD: VM2's tables (PCI0, _S5, the sleep registers) parse.
@@ -515,7 +532,7 @@ def run(log, vmx=False):
                                         "'NR%2==1{h=$2} NR%2==0{print substr(h,5) \":\" $1}' | busybox sort -u"))
         events = {ev for ev, _ in pairs}
         codes = {e for ev, e in pairs if ev == 0x10}
-        assert events == TRACE_EVENTS and SVM_EXIT_INTR in codes and max(codes) <= SVM_EXIT_NPF and \
+        assert events == TRACE_EVENTS and exits_ok(name, codes) and \
             all(e < 3 for ev, e in pairs if ev == 0x10012), sorted(pairs)
         # HSM-003/AMD: pCPU0's VM0 vCPU0 is picked there (it halts and
         # wakes); pCPUs 4-5 enter only VM2's own vCPU, preempted or not.
@@ -536,7 +553,7 @@ def run(log, vmx=False):
         q.focus(2)
         prompt(q)
         q.send("busybox poweroff -f\n")
-        q.wait(r"\[hv\] SVM: VM2 power-off \(S5\) - stopping all vCPUs\n", 30)
+        q.wait(rf"\[hv\] {name}: VM2 power-off \(S5\) - stopping all vCPUs\n", 30)
         q.focus(0)
         dm = cmd(q, "p=$(cat /tmp/dm2.pid); wait $p; echo rc=$?; cat /tmp/dm2.log", 30)
         assert re.search(r"^dm: vm2 started, kernel \d+ bytes \(\d+ in memory\), "
@@ -552,7 +569,7 @@ def run(log, vmx=False):
                           err, re.M)
         assert sorted(int(c) for c, _ in logs) == list(range(PCPUS)), err
         off = re.search(r"^\[(\d+)us\]\[cpu=(\d+)\]\[sev=5\]\[seq=(\d+)\]:"
-                        r"\[hv\] SVM: VM2 power-off \(S5\) - stopping all vCPUs$",
+                        rf"\[hv\] {name}: VM2 power-off \(S5\) - stopping all vCPUs$",
                         cmd(q, "busybox grep -h 'VM2 power-off' /tmp/hvlog/acrn_hvlog_*"), re.M)
         assert off is not None and int(off.group(2)) in (4, 5), err    # VM2's pCPUs
         print(f"HSM-011/AMD: log {off.group(0)}", flush=True)
@@ -823,7 +840,7 @@ def run(log, vmx=False):
         # VM pauses and destroys it.
         cmd(q, "busybox pkill -f 'while :; do :; done'; wait")
         q.send("busybox poweroff -f\n")
-        q.wait(r"\[hv\] SVM: VM2 power-off \(S5\) - stopping all vCPUs\n", 30)
+        q.wait(rf"\[hv\] {name}: VM2 power-off \(S5\) - stopping all vCPUs\n", 30)
         q.focus(0)
         gone = [l for l in cmd(q, "/hsm_test 0 vmop pause 2; busybox sleep 1; /hsm_test 0 vmop destroy 2")
                 .splitlines() if l.startswith("HSM: ")]
@@ -845,7 +862,7 @@ def run(log, vmx=False):
               "its power-off ended it; a second one, with input, I2C and GPIO, stopped on SIGINT",
               flush=True)
         assert not re.search(FAILED, q.transcript), "failure in log"
-        print("x86 Linux PASS", flush=True)
+        print(f"x86 Linux PASS ({name})", flush=True)
     finally:
         q.close()
 
