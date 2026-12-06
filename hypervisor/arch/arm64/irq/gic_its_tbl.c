@@ -5,6 +5,7 @@
 
 #define VALID       (1ULL << 63)
 #define ADDR_51_8   0x000FFFFFFFFFFF00ULL
+#define CMD_MOVI    0x01ULL
 #define CMD_SYNC    0x05ULL
 #define CMD_MAPD    0x08ULL
 #define CMD_MAPC    0x09ULL
@@ -30,6 +31,11 @@ void its_mapti(struct its_cmd *c, u32 dev, u32 ev, u32 lpi, u32 icid)
 {
     *c = (struct its_cmd){ { CMD_MAPTI | (u64)dev << 32, ev | (u64)lpi << 32,
                              icid & 0xFFFFU, 0ULL } };
+}
+
+void its_movi(struct its_cmd *c, u32 dev, u32 ev, u32 icid)
+{
+    *c = (struct its_cmd){ { CMD_MOVI | (u64)dev << 32, ev, icid & 0xFFFFU, 0ULL } };
 }
 
 void its_discard(struct its_cmd *c, u32 dev, u32 ev)
@@ -101,4 +107,11 @@ u32 its_unbind_cmds(struct its_cmd *c, u8 *n_ev, u32 dev, u32 ev, u64 rd)
         its_mapd(&c[n++], dev, 0ULL, false);
     its_sync(&c[n++], rd);
     return n;
+}
+
+u32 its_move_cmds(struct its_cmd *c, u32 dev, u32 ev, u32 icid, u64 rd_old)
+{
+    its_movi(&c[0], dev, ev, icid);
+    its_sync(&c[1], rd_old);
+    return 2U;
 }

@@ -8,7 +8,8 @@
  * LPI ITS_LPI_BASE + k; the device writes EventID = its vector index to the
  * ITS doorbell, the ITS knows the DeviceID (= BDF) from the bus, and the
  * device's ITT -- filled only here -- maps the event to that LPI on the
- * collection of the pCPU that runs the VM's vCPU0. gic_its_tbl.c holds the
+ * collection of the pCPU that runs the vCPU the guest's vITS sends it to
+ * (HV-061/ARM-b; vCPU0 while it sends it nowhere). gic_its_tbl.c holds the
  * encodings (host-tested), gic_its.c the EL2 driver.
  */
 #include <types.h>
@@ -36,6 +37,7 @@ struct its_cmd {
 void its_mapd(struct its_cmd *c, u32 dev, u64 itt, bool valid);
 void its_mapc(struct its_cmd *c, u32 icid, u64 rd);
 void its_mapti(struct its_cmd *c, u32 dev, u32 ev, u32 lpi, u32 icid);
+void its_movi(struct its_cmd *c, u32 dev, u32 ev, u32 icid);
 void its_discard(struct its_cmd *c, u32 dev, u32 ev);
 void its_sync(struct its_cmd *c, u64 rd);
 
@@ -59,6 +61,10 @@ u64 its_baser(u64 cur, u32 psz, u64 pa, u32 n);
 u32 its_bind_cmds(struct its_cmd *c, u8 *n_ev, u32 dev, u32 ev, u32 lpi, u32 icid,
                   u64 itt, u64 rd);
 u32 its_unbind_cmds(struct its_cmd *c, u8 *n_ev, u32 dev, u32 ev, u64 rd);
+/* HV-061/ARM-b: moving a mapped event to collection `icid`: MOVI, then
+ * SYNC to the redistributor it left (`rd_old`), as Linux's its_send_movi
+ * does -- the move is complete once that one has let go of it. Returns 2. */
+u32 its_move_cmds(struct its_cmd *c, u32 dev, u32 ev, u32 icid, u64 rd_old);
 
 /* The EL2 driver (gic_its.c, CONFIG_ARM_SMMUV3 builds): set up the ITS
  * and its tables, then this pCPU's redistributor (boot CPU, once); each
@@ -67,8 +73,9 @@ void gic_its_init(void);
 void gic_its_cpu_init(u32 cpu);
 /* Map EventID `ev` of DeviceID `dev` to LPI ITS_LPI_BASE + `k` on pCPU
  * `cpu`'s collection (-1: the ITS is off, an argument out of range, or that
- * pCPU's redistributor not up); a slot already mapped stays as it is.
- * Unmap slot `k`. Whether the ITS is in use. */
+ * pCPU's redistributor not up); a slot already mapped moves to `cpu` (MOVI)
+ * if that pCPU takes LPIs, else stays, and is never refused. Unmap slot
+ * `k`. Whether the ITS is in use. */
 int gic_its_map(u16 dev, u32 ev, u32 k, u32 cpu);
 void gic_its_unmap(u32 k);
 bool gic_its_on(void);

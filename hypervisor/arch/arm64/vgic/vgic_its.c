@@ -8,8 +8,8 @@
  *   Device entry (DeviceID):   [63] valid, [51:8] ITT address, [4:0] EventID bits - 1
  *   Collection entry (ICID):   [63] valid, [15:0] vCPU (PTA = 0: RDbase is it)
  *   ITT entry (EventID):       [63] valid, [47:32] ICID, [31:0] LPI INTID
- * Commands MAPD, MAPC, MAPTI, MAPI, INV, INVALL, SYNC and DISCARD are done
- * synchronously when CWRITER moves; any other, or one whose tables do not
+ * Commands MAPD, MAPC, MAPTI, MAPI, MOVI, INV, INVALL, SYNC and DISCARD are
+ * done synchronously when CWRITER moves; any other, or one whose tables do not
  * check out, is skipped and counted (cmd_err) -- no stall. The LPI
  * configuration (priority, enable) is cached per VM at INV / INVALL /
  * EnableLPIs, as hardware may; pending LPIs join the vGIC's pending sets.
@@ -22,6 +22,7 @@
 #include <mmio.h>
 #include <board.h>
 #include <vgic.h>
+#include <ptdev.h>
 #include "vgic_its.h"
 #include "vgic_v3_mmio.h"
 
@@ -50,6 +51,7 @@
 #define BASER_RO        ((7ULL << 56) | (0x1FULL << 48))
 #define BASER_INDIRECT  (1ULL << 62)
 
+#define CMD_MOVI    0x01U
 #define CMD_SYNC    0x05U
 #define CMD_MAPD    0x08U
 #define CMD_MAPC    0x09U
@@ -140,6 +142,25 @@ static bool ite_read(struct vm *m, u32 devid, u32 event, u64 *ite, u64 *gpa)
            (*ite & VALID) != 0ULL;
 }
 
+/* The vCPU collection `icid` is mapped to, if it is mapped to one. */
+static bool coll_vcpu(struct vm *m, u64 icid, u32 *vcpu)
+{
+    u64 a, e = 0;
+
+    if (!table_entry(m->arch.its.baser[1], icid, &a) || !its_mem(m, a, &e, false) ||
+        (e & VALID) == 0ULL || (e & ~VALID) >= (u64)VCPUS_PER_VM)
+        return false;
+    *vcpu = (u32)(e & ~VALID);
+    return true;
+}
+
+/* The LPI and vCPU a mapped (devid, event) translates to. */
+static bool ite_vcpu(struct vm *m, u32 devid, u32 event, u64 *ite, u64 *gpa, u32 *vcpu)
+{
+    return ite_read(m, devid, event, ite, gpa) && lpi_ok((u32)*ite) &&
+           coll_vcpu(m, (*ite >> 32) & 0xFFFFULL, vcpu);
+}
+
 /* Read the configuration bytes of the LPIs [first, first + n) (8-aligned
  * group) from the PROPBASER table into the cache; outside its IDbits or
  * unreadable they read as disabled. */
@@ -172,13 +193,34 @@ static void lpi_unpend(struct vm *m, u32 intid)
     }
 }
 
+/* MOVI: LPI `intid` pending on vCPU `from` is pending on `to` instead
+ * (IHI0069 5.3.17); one already in a list register stays there, as one
+ * already delivered. */
+static void lpi_move(struct vm *m, u32 intid, u32 from, u32 to)
+{
+    u32 n = intid - VGIC_LPI_BASE;
+    u64 bit = 1ULL << (n % 64U);
+    bool was;
+
+    spin_lock(&m->vcpu[from].arch.spi_lock);
+    was = (m->arch.its.lpi_pend[from][n / 64U] & bit) != 0ULL;
+    m->arch.its.lpi_pend[from][n / 64U] &= ~bit;
+    spin_unlock(&m->vcpu[from].arch.spi_lock);
+    if (was) {
+        spin_lock(&m->vcpu[to].arch.spi_lock);
+        m->arch.its.lpi_pend[to][n / 64U] |= bit;
+        spin_unlock(&m->vcpu[to].arch.spi_lock);
+    }
+}
+
 /* One command (four doublewords); false if skipped. *refill: an LPI may
- * have become deliverable. */
-static bool its_cmd(struct vm *m, const u64 c[4], bool *refill)
+ * have become deliverable; *moved: an event may now go to another vCPU. */
+static bool its_cmd(struct vm *m, const u64 c[4], bool *refill, bool *moved)
 {
     struct vits *its = &m->arch.its;
     u32 op = (u32)(c[0] & 0xFFULL), devid = (u32)(c[0] >> 32), event = (u32)c[1];
     u32 icid = (u32)(c[2] & 0xFFFFULL);
+    u32 from, to;
     u64 a, e;
 
     switch (op) {
@@ -195,6 +237,7 @@ static bool its_cmd(struct vm *m, const u64 c[4], bool *refill)
             ((c[2] & VALID) != 0ULL && rd >= (u64)VCPUS_PER_VM))
             return false;
         e = (c[2] & VALID) != 0ULL ? VALID | rd : 0ULL;
+        *moved = true;
         return its_mem(m, a, &e, true);
     }
     case CMD_MAPTI:
@@ -205,8 +248,20 @@ static bool its_cmd(struct vm *m, const u64 c[4], bool *refill)
             !ite_addr(m, devid, event, &a))
             return false;
         e = VALID | ((u64)icid << 32) | lpi;
+        *moved = true;
         return its_mem(m, a, &e, true);
     }
+    case CMD_MOVI:
+        /* As KVM: the event and both collections must be mapped. */
+        if (!ite_vcpu(m, devid, event, &e, &a, &from) || !coll_vcpu(m, icid, &to))
+            return false;
+        e = (e & ~(0xFFFFULL << 32)) | ((u64)icid << 32);
+        if (!its_mem(m, a, &e, true))
+            return false;
+        lpi_move(m, (u32)e, from, to);
+        *moved = true;
+        *refill = true;
+        return true;
     case CMD_INV:
         if (!ite_read(m, devid, event, &e, &a) || !lpi_ok((u32)e))
             return false;
@@ -234,7 +289,7 @@ static bool its_cmd(struct vm *m, const u64 c[4], bool *refill)
 }
 
 /* Run the queue from CREADR to CWRITER (ITS enabled, CBASER valid). */
-static void its_process(struct vm *m, bool *refill)
+static void its_process(struct vm *m, bool *refill, bool *moved)
 {
     struct vits *its = &m->arch.its;
     u64 q = its->cbaser, size = ((q & 0xFFULL) + 1ULL) * 0x1000ULL;
@@ -252,7 +307,7 @@ static void its_process(struct vm *m, bool *refill)
 
         for (u32 i = 0; i < 4U && ok; i++)
             ok = its_mem(m, (q & ADDR_51_12) + its->creadr + 8ULL * i, &c[i], false);
-        if (!ok || !its_cmd(m, c, refill))
+        if (!ok || !its_cmd(m, c, refill, moved))
             its->cmd_err++;
         its->creadr = (its->creadr + 32ULL) % size;
     }
@@ -281,7 +336,7 @@ static int vits_mmio(struct mmio_access *acc, void *ctx)
     struct vm *m = ctx;                 /* the bus is the VM's own */
     struct vits *its = &m->arch.its;
     u64 off = acc->offset & ~7ULL, sh = (acc->offset & 4ULL) * 8ULL;
-    bool refill = false;
+    bool refill = false, moved = false;
 
     spin_lock(&its->lock);
     u64 old = its_read(its, off);
@@ -294,13 +349,13 @@ static int vits_mmio(struct mmio_access *acc, void *ctx)
 
         if (off == GITS_CTLR) {
             its->ctlr = (u32)(v & GITS_CTLR_ENABLED);
-            its_process(m, &refill);
+            its_process(m, &refill, &moved);
         } else if (off == GITS_CBASER && off_now) {
             its->cbaser = v;
             its->creadr = 0;                   /* IHI0069: CBASER resets CREADR */
         } else if (off == GITS_CWRITER) {
             its->cwriter = v & 0xFFFE0ULL;     /* Offset [19:5] */
-            its_process(m, &refill);
+            its_process(m, &refill, &moved);
         } else if ((off == GITS_BASER0 || off == GITS_BASER1) && off_now) {
             its->baser[off == GITS_BASER1] = (v & ~(BASER_RO | BASER_INDIRECT)) |
                                               (old & BASER_RO);
@@ -309,6 +364,11 @@ static int vits_mmio(struct mmio_access *acc, void *ctx)
          * DeviceID), or a table moved under an enabled ITS. */
     }
     spin_unlock(&its->lock);
+    /* HV-061/ARM-b: passed-through MSIs follow, physically. Outside its
+     * lock: the bind under ptdev_lock reads these tables (vits_msi_vcpu),
+     * so the order is ptdev_lock, then this lock, never the reverse. */
+    if (moved)
+        ptdev_msi_retarget(m);
     if (refill)
         vgic_vm_refill(m);
     return 0;
@@ -372,23 +432,34 @@ bool vits_lpi_enabled(struct vm *m, u32 intid)
 int vits_inject_msi(struct vm *m, u64 addr, u32 data, u32 devid)
 {
     struct vits *its = &m->arch.its;
-    u64 ite = 0, coll = 0, a;
+    u64 ite = 0, a;
+    u32 v = 0;
     bool ok;
 
     if (!vits_present(m) || addr != BOARD_GIC_ITS_BASE + GITS_TRANSLATER)
         return VITS_EINVAL;
     spin_lock(&its->lock);
-    ok = (its->ctlr & GITS_CTLR_ENABLED) != 0U && ite_read(m, devid, data, &ite, &a) &&
-         lpi_ok((u32)ite) &&
-         table_entry(its->baser[1], (ite >> 32) & 0xFFFFULL, &a) &&
-         its_mem(m, a, &coll, false) && (coll & VALID) != 0ULL &&
-         (coll & ~VALID) < (u64)VCPUS_PER_VM &&
-         (__atomic_load_n(&m->arch.vgicr[coll & ~VALID].ctlr, __ATOMIC_RELAXED) & 1U) != 0U;
+    ok = (its->ctlr & GITS_CTLR_ENABLED) != 0U && ite_vcpu(m, devid, data, &ite, &a, &v) &&
+         (__atomic_load_n(&m->arch.vgicr[v].ctlr, __ATOMIC_RELAXED) & 1U) != 0U;
     if (!ok)
         its->dropped++;
     spin_unlock(&its->lock);
     if (!ok)
         return VITS_ENODEV;
-    vgic_inject_spi(&m->vcpu[coll & ~VALID], (u32)ite);
+    vgic_inject_spi(&m->vcpu[v], (u32)ite);
     return 0;
+}
+
+/* HV-061/ARM-b: under ptdev_lock (vm_arch_msi_bind), never in an interrupt
+ * handler; not counted as a drop. */
+u32 vits_msi_vcpu(struct vm *m, u32 devid, u32 event)
+{
+    u64 ite = 0, a;
+    u32 v = 0;
+
+    spin_lock(&m->arch.its.lock);
+    if (!ite_vcpu(m, devid, event, &ite, &a, &v))
+        v = 0;
+    spin_unlock(&m->arch.its.lock);
+    return v;
 }

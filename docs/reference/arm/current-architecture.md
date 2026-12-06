@@ -13,10 +13,16 @@
 > **MSI 直通/ARM 修订（2026-12-05，[ADR-0044](../../adr/0044-msi-passthrough.md)）**：`CONFIG_ARM_SMMUV3` 构建里 EL2 驱动物理 GICv3 ITS
 > （`irq/gic_its.c`，纯编码在 `gic_its_tbl.c`）：表在镜像外的板级 2 MB 块 `BOARD_GIC_ITS_MEM_PA`（`el2_mmu.c` 恒等映射），每 pCPU 一个
 > collection 与 `EnableLPIs`（`gic_its_cpu_init`）。它不认识 VM：`guest/vm.c` 的 `vm_arch_msi_bind` 核对 guest 的消息是 vITS 门铃后调
-> `gic_its_map(BDF, 向量, k, vCPU0 的 pCPU)`（`MAPD` / `MAPTI` / `SYNC`），设备写 EventID = 向量号到门铃；`iommu_arch_msi_window` 把门铃页
+> `gic_its_map(BDF, 向量, k, 目标 pCPU)`（`MAPD` / `MAPTI` / `SYNC`），设备写 EventID = 向量号到门铃；`iommu_arch_msi_window` 把门铃页
 > 放进 SMMU 域。LPI 8192 + k 到达时 `el2_irq_handler` 直接 `ptdev_msi_irq(k)` → `vits_inject_msi`（中断上下文可调，见 spec D5），只做
 > priority drop。有 `pt_bdf` 的静态 VM 也有 vITS；DM 给 `--rtvm --pt` 的 VM2 加 ITS 节点与 `msi-map`。`pt_pci.c` 编译期断言 BAR 窗口在
 > EL2 的 1 GB 设备映射里（`EL2_DEV_END`）。见 [spec](../../superpowers/specs/2026-12-05-hv061-arm-design.md)。
+>
+> **MSI 直通/ARM-b 修订（2026-12-06）**：目标 pCPU 是 guest 的 vITS 把 (BDF, guest 的 EventID) 翻译到的 vCPU 所在 pCPU
+> （`vits_msi_vcpu`，翻译不出取 vCPU0），LPI 在那里到达，`vits_inject_msi` 本地注入、不 kick。vITS 补上 `MOVI`（待投递位随之挪）；
+> `MOVI` / `MAPC` / `MAPTI` 之后 `vits_mmio` 在 vITS 锁外调 `ptdev_msi_retarget`，对本 VM 每个 MSI 槽用原消息重调 `vm_arch_msi_bind`，
+> `gic_its_map` 对在用的槽发 `MOVI` + `SYNC`（旧 RDbase）。锁序 `ptdev_lock → vITS 锁 → 物理 ITS 锁`。见
+> [spec](../../superpowers/specs/2026-12-06-hv061-arm-b-lpi-target.md)。
 >
 > **MSI 直通/通用 修订（2026-12-05，[ADR-0044](../../adr/0044-msi-passthrough.md)）**：`pci_scan` 记下 MSI / MSI-X capability；
 > `pci_vdev` 的 MSI 控制 / 地址 / 数据与 MSI-X 控制字、表项改为 guest 自己的影子（Multiple Message Capable 读 0，Table Size 最多 32），
@@ -62,7 +68,7 @@
 > `0x0808_0000`（128 KB，QEMU virt 的位置），挂在 VM 自己的 MMIO 总线上；寄存器只有 CTLR、IIDR、TYPER、CBASER、CWRITER、CREADR、
 > BASER0/1（Device、Collection，平坦表）与 TRANSLATER（guest 自己写被忽略）。Device 表、Collection 表与 ITT 都在 guest 内存里（Xen 的做法），
 > 每次读写是一个 8 字节字，先查对齐、落在本 VM RAM 窗口内、Stage-2 有映射、物理页属于 Service VM 管的那段 RAM（`its_mem`），否则当作
-> 无效项。命令只做 MAPD、MAPC、MAPTI/MAPI、INV、INVALL、SYNC、DISCARD，其余跳过并计数。GICR 加 PLPIS、PROPBASER、PENDBASER、
+> 无效项。命令只做 MAPD、MAPC、MAPTI/MAPI、INV、INVALL、SYNC、DISCARD（/ARM-b 加 MOVI），其余跳过并计数。GICR 加 PLPIS、PROPBASER、PENDBASER、
 > `CTLR.EnableLPIs`；LPI 配置（使能位）在 INV / INVALL / EnableLPIs 时从 guest 的属性表读进缓存，待投递位图 `its.lpi_pend` 与 SPI
 > 共用 `vgic_flush` 的取位路径（固定优先级 `0xA0`）。VM 复位时 `vgic_vm_lpi_reset` 清掉 ITS 与各重分发器的 LPI 状态。
 > MSI 由 DM 发起：`HC_VM_INJECT_MSI(vmid, addr, data, devid)`（`0x0403`，ABI 1.10）/ HSM ioctl 31 `INJECT_MSI` /

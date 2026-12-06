@@ -101,6 +101,31 @@ EDU_MSI_OK = ["edu_dma: 0000:00:02.0 irq {}", "edu_dma: own RAM copy ok", "edu_d
               f"edu_dma: forged EventID 1 at {EDU_FORGE}: 2 interrupts"]
 
 
+# HV-061/ARM-b: the physical interrupts a trace file holds that are LPIs
+# (event 0x10001, e >= 8192) -- od's two lines per record as SCHED_PICKS.
+TRACE_LPIS = ("od -An -tx4 -v {f} | awk 'NR%2==1{{id=$3}} NR%2==0&&id==\"00010001\"&&"
+              "$1>=\"00002000\"&&$1<\"00004000\"{{print $1}}' | sort | uniq -c")
+
+
+def trace_lpis(text):
+    """TRACE_LPIS' output as {INTID: records}."""
+    out = {}
+    for line in text.splitlines():
+        m = re.fullmatch(r"\s*(\d+) ([0-9a-f]{8})", line)
+        if m:
+            out[int(m[2], 16)] = int(m[1])
+        elif line.strip() and not line.startswith("[hv]"):
+            raise AssertionError(f"not an LPI count: {line!r}")
+    return out
+
+
+def irq_cpus(text):
+    """The two per-CPU counts of edu_dma's /proc/interrupts row."""
+    m = re.search(r"^\s*\d+:\s+(\d+)\s+(\d+)\s+\S*MSI\S*\s+\d+\s+Edge\s+edu_dma$", text, re.M)
+    assert m is not None, text
+    return int(m[1]), int(m[2])
+
+
 def edu_msi(text):
     """(edu_dma's lines, chip and total of its MSI row in /proc/interrupts)."""
     lines = [l for l in re.findall(r"(edu_dma: .*\S)\s*$", text, re.M) if "taints kernel" not in l]
@@ -157,6 +182,14 @@ def self_test():
     assert msix_check(mx.replace("ITS-PCI-MSIX", "ITS-PCI-MSI"))[1] == {}
     assert not msix_rows_ok({**rows, 3: 0}) and not msix_rows_ok({k: rows[k] for k in range(4)})
     assert msix_check(mx.replace("PBA 0x4", "PBA 0x0"))[0] != ok
+    assert trace_lpis("      3 00002000\n[hv] x\n      1 00002001\n") == {8192: 3, 8193: 1}
+    assert trace_lpis("") == {} and irq_cpus(msi) == (0, 2)
+    try:
+        trace_lpis("od: /tmp/lt/acrn_trace_2: No such file or directory")
+    except AssertionError:
+        pass
+    else:
+        raise AssertionError("accepted a failed LPI count")
     p = reply_pattern("GATE_1")
     echo = "# printf '\\n%s_BEGIN\\n' GATE_1; echo alive; printf '%s_END:%d\\n' GATE_1 0\n"
     assert p.search(echo) is None
@@ -1473,6 +1506,36 @@ def run(log):
         assert "[hv] IOMMU: DMA blocked" not in q.transcript[mark_msi:], "the doorbell write faulted"
         print(f"HV-061/ARM: VM2 edu MSI through the physical ITS and its vITS: {mrow[1]} on {mrow[0]}; "
               f"DMA of EventID 1 to the doorbell {EDU_FORGE}: no SMMU fault, not delivered", flush=True)
+        # HV-061/ARM-b: the guest moves the MSI to vCPU0, then to vCPU1
+        # (smp_affinity: Linux sends its vITS a MOVI each time it changes);
+        # edu raises three MSIs on each (a write to its 0x60 register). The
+        # hypervisor's trace of pCPUs 2-3 -- VM2's vCPU1 and vCPU0 (--cpu_affinity
+        # 3,2) -- drained first, then read across the moves, shows where the
+        # physical LPI arrived: three on each pCPU, so the physical ITS
+        # followed the guest both ways and the vITS injected locally (an LPI
+        # still on the old pCPU would be six on one, the other kicked).
+        irq = re.fullmatch(EDU_MSI_OK[0].format(r"(\d+)"), mlines[0]).group(1)
+        q.focus(0)
+        lpi_trace = "/dev/acrn_trace_2 /dev/acrn_trace_3"
+        q.command(f"mkdir -p /tmp/lt0 /tmp/lt && /hyper-trace 1 /tmp/lt0 {lpi_trace} 2>/dev/null")
+        q.command(f"/hyper-trace 0 /tmp/lt {lpi_trace} 2>/dev/null & echo $! > /tmp/lt.pid")
+        q.focus(2)
+        raise_msi = f"{r0} 4 0x60 1"
+        cpus0 = irq_cpus(q.command("grep edu_dma /proc/interrupts"))
+        cpus1 = irq_cpus(q.command(
+            f"echo 1 > /proc/irq/{irq}/smp_affinity && {raise_msi} && {raise_msi} && {raise_msi} && "
+            f"echo 2 > /proc/irq/{irq}/smp_affinity && {raise_msi} && {raise_msi} && {raise_msi} && "
+            f"sleep 1 && grep edu_dma /proc/interrupts"))
+        q.focus(0)
+        q.command("pkill -TERM hyper-trace; wait $(cat /tmp/lt.pid); "
+                  "while pidof hyper-trace >/dev/null; do sleep 1; done")
+        lpis = {c: trace_lpis(q.command(TRACE_LPIS.format(f=f"/tmp/lt/acrn_trace_{c}"))) for c in (2, 3)}
+        assert (cpus1[0] - cpus0[0], cpus1[1] - cpus0[1]) == (3, 3), (cpus0, cpus1)
+        assert len(lpis[2]) == 1 and lpis[2] == lpis[3] and list(lpis[2].values()) == [3], lpis
+        print(f"HV-061/ARM-b: VM2 moved edu's MSI (IRQ {irq}) to vCPU0, then vCPU1: guest CPU0/CPU1 "
+              f"+{cpus1[0] - cpus0[0]}/+{cpus1[1] - cpus0[1]}; physical LPI {next(iter(lpis[3]))} on "
+              f"pCPU3 x{lpis[3][next(iter(lpis[3]))]}, pCPU2 x{lpis[2][next(iter(lpis[2]))]}", flush=True)
+        q.focus(2)
         # pt DMA and INTx (VM2 Linux numbers the IRQ its own way; the row has the INTID).
         lines, row = edu_dma(q.command("rmmod edu_dma; dmesg -c > /dev/null; "
                                        "insmod /edu_dma.ko outside=0x80080000; dmesg | grep edu_dma:; "

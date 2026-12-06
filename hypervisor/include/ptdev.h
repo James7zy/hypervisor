@@ -61,6 +61,11 @@ int  ptdev_msi_set(struct vm *m, u16 bdf, u32 idx, u64 addr, u32 data, u64 *padd
 void ptdev_msi_clear(struct vm *m, u16 bdf, u32 idx);
 /* Every vector of `bdf` (quiesce, deassign). */
 void ptdev_msi_release_dev(struct vm *m, u16 bdf);
+/* HV-061/ARM-b: where `m`'s guest sends its MSIs may have changed (arm64:
+ * a vITS command, its lock released): bind each of its vectors again with
+ * its message, for the arch to move the physical interrupt. Not in an
+ * interrupt handler. */
+void ptdev_msi_retarget(struct vm *m);
 /* Physical slot k arrived (arch dispatch, interrupt context): inject the
  * guest's message, outside the lock. False if k is not bound (a release
  * raced it): dropped. */

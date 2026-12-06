@@ -97,6 +97,23 @@ void vgic_inject_spi(struct vcpu *target, u32 intid)
 
 void vgic_vm_refill(struct vm *m) { (void)m; refills++; }
 
+/* HV-061/ARM-b: what the bind would see when a command moved an event --
+ * asked only with the vITS lock free (else the bind would deadlock). */
+static int retargets, retarget_locked;
+static u32 rt_dev, rt_ev, rt_vcpu;
+
+void ptdev_msi_retarget(struct vm *m)
+{
+    struct spinlock *l = &m->arch.its.lock;
+
+    TEST_ASSERT(m == &vm[1]);
+    retargets++;
+    if (l->owner != l->next)
+        retarget_locked++;
+    else
+        rt_vcpu = vits_msi_vcpu(m, rt_dev, rt_ev);
+}
+
 static u64 rd(u64 off)
 {
     struct mmio_access a = { .offset = off, .size = 8 };
@@ -142,6 +159,7 @@ static void cmd(u64 d0, u64 d1, u64 d2)
 #define INVALL(ic)              cmd(0x0D, 0, (ic))
 #define SYNC(cpu)               cmd(0x05, 0, (u64)(cpu) << 16)
 #define DISCARD(dev, ev)        cmd(0x0F | (u64)(dev) << 32, (ev), 0)
+#define MOVI(dev, ev, ic)       cmd(0x01 | (u64)(dev) << 32, (ev), (ic))
 
 static u32 errs(void) { return vm[1].arch.its.cmd_err; }
 
@@ -237,14 +255,63 @@ int main(void)
     TEST_ASSERT(vits_inject_msi(&vm[1], DOORBELL, 3, 8) == VITS_ENODEV);
     DISCARD(8, 3);                                                   /* nothing there */
     TEST_ASSERT(errs() == 2);
+
+    /* HV-061/ARM-b: MOVI. Event 5 of device 8 (LPI 8202, bit 10) is on
+     * collection 1 (vCPU0); collection 0 is vCPU1. The ITE takes the new
+     * ICID, a pending LPI moves with it, and the passed-through MSIs are
+     * retargeted after the lock is dropped, seeing the new vCPU. */
+    TEST_ASSERT(vits_msi_vcpu(&vm[1], 8, 5) == 0);
+    TEST_ASSERT(vits_msi_vcpu(&vm[1], 8, 3) == 0 && vits_msi_vcpu(&vm[1], 9, 5) == 0 &&
+                vits_msi_vcpu(&vm[1], 300, 5) == 0);                 /* nowhere: vCPU0 */
+    int r0 = retargets;
+    rt_dev = 8;
+    rt_ev = 5;
+    vm[1].arch.its.lpi_pend[0][0] = 1ULL << 10;
+    MOVI(8, 5, 0);
+    TEST_ASSERT(errs() == 2 && mem(ITT + 5 * 8) == (V | 8202));
+    TEST_ASSERT(vm[1].arch.its.lpi_pend[0][0] == 0 && vm[1].arch.its.lpi_pend[1][0] == 1ULL << 10);
+    TEST_ASSERT(retargets == r0 + 1 && retarget_locked == 0 && rt_vcpu == 1);
+    TEST_ASSERT(vits_msi_vcpu(&vm[1], 8, 5) == 1);
+    TEST_ASSERT(vits_inject_msi(&vm[1], DOORBELL, 5, 8) == 0 && inj_vcpu == 1 && inj_intid == 8202);
+    /* Not pending: nothing pends on the new vCPU. */
+    vm[1].arch.its.lpi_pend[1][0] = 0;
+    MOVI(8, 5, 1);
+    TEST_ASSERT(mem(ITT + 5 * 8) == (V | 1ULL << 32 | 8202) && rt_vcpu == 0 &&
+                vm[1].arch.its.lpi_pend[0][0] == 0 && vm[1].arch.its.lpi_pend[1][0] == 0);
+    /* Refused, ITE kept, nothing retargeted: an unmapped event, an unmapped
+     * new collection, an unmapped old one. */
+    MAPC(2, 0, 0);
+    r0 = retargets;
+    MOVI(8, 4, 0);
+    MOVI(8, 5, 2);
+    TEST_ASSERT(errs() == 4 && mem(ITT + 5 * 8) == (V | 1ULL << 32 | 8202) && retargets == r0);
+    MAPC(1, 0, 0);
+    r0 = retargets;
+    MOVI(8, 5, 0);
+    TEST_ASSERT(errs() == 5 && mem(ITT + 5 * 8) == (V | 1ULL << 32 | 8202) && retargets == r0);
+    /* MAPC and MAPTI retarget too: a collection remapped, an event mapped
+     * again; INV, INVALL, SYNC and DISCARD do not. */
+    MAPC(1, 1, V);
+    TEST_ASSERT(retargets == r0 + 1 && rt_vcpu == 1);
+    MAPTI(8, 5, 8202, 0);
+    TEST_ASSERT(retargets == r0 + 2 && rt_vcpu == 1);
+    INV(8, 5);
+    INVALL(0);
+    SYNC(0);
+    MAPTI(8, 6, 8203, 0);
+    DISCARD(8, 6);
+    TEST_ASSERT(retargets == r0 + 3 && errs() == 5);
+    MAPC(1, 0, V);
+    MAPTI(8, 5, 8202, 1);
+    TEST_ASSERT(vits_msi_vcpu(&vm[1], 8, 5) == 0 && retargets == r0 + 5);
     /* MAPD V=0 unmaps the whole device; MAPC V=0 the collection. */
     MAPD(9, 14, 0, 0);
     TEST_ASSERT(vits_inject_msi(&vm[1], DOORBELL, 8195, 9) == VITS_ENODEV);
     MAPC(1, 0, 0);
     TEST_ASSERT(vits_inject_msi(&vm[1], DOORBELL, 5, 8) == VITS_ENODEV);
 
-    /* Unsupported (MOVI, INT, CLEAR) and malformed commands are skipped,
-     * counted, and the queue goes on. */
+    /* Unsupported (INT, CLEAR), malformed commands and a MOVI of nothing
+     * are skipped, counted, and the queue goes on. */
     u32 e0 = errs();
     cmd(0x01, 0, 0);
     cmd(0x03, 0, 0);

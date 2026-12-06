@@ -296,7 +296,9 @@ int  vm_arch_inject_msi(struct vm *m, u64 addr, u64 data, u64 devid);
  * then write the remapping entry k (target: the pCPU of the destination
  * vCPU) and give the message the device must send (*paddr, *pdata; the
  * same for the life of the binding). Called again for a bound slot when
- * the guest's message changes: only the entry changes. -1 if the message
+ * the guest's message changes: only the entry changes -- and with the same
+ * message when the guest's routing of it may have (ptdev_msi_retarget,
+ * HV-061/ARM-b: arm64 moves the target). -1 if the message
  * cannot be delivered or the arch remaps no MSIs; nothing is left in
  * entry k. unbind clears entry k (invalidated on return). Under
  * ptdev_lock, any pCPU, never in an interrupt handler. */

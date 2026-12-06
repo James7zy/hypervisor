@@ -296,7 +296,11 @@ x86 MSI 解码成 `vlapic_ipi`。每个新检查做一次变异（CLAUDE.md、ag
 - 新不变量：**设备里的物理消息只在绑定第一次建立时写入，之后只有重映射项变化**；**`vm_arch_msi_bind` 失败时向量保持物理屏蔽 / 物理 MSI 关**；
   **释放顺序：quiesce（Bus Master、Enable 关）→ 解绑（重映射项清除并失效）→ `iommu_release`**。host 测试覆盖前两条，第三条由 lifecycle 测试覆盖。
 - 已知限制（`ponytail:` / `shortcut:` 注释写明上限）：全系统 64 个 MSI 槽、每设备 32 个 MSI-X 向量、单消息 MSI、物理目标不随 guest 的亲和性
-  移动（逻辑目标取 vCPU0 的 pCPU）、arm64 的 LPI 目标固定为 VM 的 vCPU0 所在 pCPU（vITS 翻译到别的 vCPU 时再 kick）。
+  移动（逻辑目标取 vCPU0 的 pCPU）、~~arm64 的 LPI 目标固定为 VM 的 vCPU0 所在 pCPU（vITS 翻译到别的 vCPU 时再 kick）~~。
+  **修订（2026-12-06，/ARM-b）**：arm64 的 LPI 目标改为 guest 的 vITS 把该事件翻译到的 vCPU 所在 pCPU（翻译不出时 vCPU0）；vITS 补上
+  `MOVI`，`MOVI` / `MAPC` / `MAPTI` 之后在 vITS 锁外经 `ptdev_msi_retarget` 重绑，物理 ITS 发 `MOVI` + `SYNC`。锁序加一条
+  `ptdev_lock → vITS 锁`。x86 的“物理目标不随 guest 亲和性移动”不变。见
+  [/ARM-b spec](../superpowers/specs/2026-12-06-hv061-arm-b-lpi-target.md)。
 - **MSI 不受 `HC_VM_IRQ_THROTTLE` 节流**（HV-036 只管线）。中断风暴打在目的 vCPU 自己的 pCPU 上；共享 pCPU 的板子上要把节流扩到 MSI
   （窗口内置物理屏蔽），作为后续缺口记在父票。
 - 不做：posted interrupt（VT-d PI、AMD AVIC / GA 模式 IRTE）、GICv4 直接注入、x2APIC（IRTE 目标 > 255）、多消息 MSI、SR-IOV、

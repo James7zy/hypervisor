@@ -77,17 +77,21 @@ void vm_arch_ptdev_unbind(struct vm *m, u32 phys, u32 virt)
 
 /* HV-061: the arch's MSI remapping, recording; it hands back a message
  * that names the slot, as each backend's does. */
-static u32 mbind_n, mbind_k, munbind_n, munbind_k;
+static u32 mbind_n, mbind_k, munbind_n, munbind_k, mbind_data, mbind_idx;
 static u64 mbind_addr;
+static struct vm *mbind_vm;
 static bool mrefuse;
 
 int vm_arch_msi_bind(struct vm *m, u16 bdf, u32 idx, u32 k, u64 addr, u32 data,
                      u64 *paddr, u32 *pdata)
 {
-    (void)m; (void)bdf; (void)idx; (void)data;
+    (void)bdf;
     mbind_n++;
     mbind_k = k;
     mbind_addr = addr;
+    mbind_vm = m;
+    mbind_idx = idx;
+    mbind_data = data;
     if (mrefuse)
         return -1;
     *paddr = 0xFEE00000U;
@@ -361,6 +365,25 @@ static void test_msi(void)
     TEST_ASSERT(munbind_n == 1 && munbind_k == 1 && !ptdev_msi_irq(1) && ptdev_msi_irq(0));
     ptdev_msi_clear(m, 0x20, 1);
     TEST_ASSERT(munbind_n == 1);
+
+    /* HV-061/ARM-b: retarget binds each live vector of that VM again, with
+     * the guest's latest message and its own slot -- not the one cleared
+     * just before, not another VM's -- and frees and unbinds nothing; a
+     * refusal there (none is expected) leaves the binding as it was. */
+    mbind_n = 0;
+    ptdev_msi_retarget(m);
+    TEST_ASSERT(mbind_n == 1 && mbind_vm == m && mbind_k == 0 && mbind_idx == 0 &&
+                mbind_addr == 0xFEE02000U && mbind_data == 0x42U && munbind_n == 1);
+    mbind_n = 0;
+    ptdev_msi_retarget(&vm[2]);
+    TEST_ASSERT(mbind_n == 1 && mbind_vm == &vm[2] && mbind_k == 2 && mbind_data == 0x44U);
+    mrefuse = true;
+    ptdev_msi_retarget(m);
+    mrefuse = false;
+    TEST_ASSERT(munbind_n == 1 && ptdev_msi_irq(0) && inj_data == 0x42U);
+    mbind_n = 0;
+    ptdev_msi_retarget(&vm[0]);
+    TEST_ASSERT(mbind_n == 0);
 
     /* Full: 64 slots in all, the next refused before the arch is asked. */
     u32 n = 0;
