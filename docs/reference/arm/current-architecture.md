@@ -663,6 +663,10 @@ sequenceDiagram
 输出在各自的 `tx_lock` 下攒成整行（128 字节），以 `[vmN] ` 开头整行 `printk`，不再与别的 VM 逐字节交错；
 VM 取得焦点时（`vm_console`、退出 shell）先把它攒着的半行原样吐出。VM create / reset / destroy 时清空
 它的 vUART（环、中断状态、半行）。锁序：`lc_lock` → vUART 锁；`tx_lock` → `print_lock`。
+整行的 `printk`（hypervisor 自己的行和 `[vmN] ` 行）不会落进焦点 VM 或 shell 回显的半行中间：`print.c`
+记着控制台当前未结束的一行（256 字节），整行 `printk` 先换行再输出，被切断的半行在它的源接着输出时
+原样重写一遍；焦点 VM 复位时丢掉这一行，不把旧 guest 的半行写到新 guest 前面（2026-12-05）。guest 关掉 RX 中断（16550 的 IER.ERBFI、PL011 的 IMSC）期间到达的字节
+不发中断；重新打开时若环里有字节，补发一次，和电平触发的真实 UART 一致。
 
 ## 6. 跨核电源管理
 
