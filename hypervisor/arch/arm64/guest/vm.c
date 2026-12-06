@@ -438,17 +438,17 @@ void vm_arch_ptdev_unbind(struct vm *m, u32 phys, u32 virt)
  * GPA is the ITS's PA -- and which the SMMU domain maps at that IOVA
  * (iommu_arch_msi_window). The guest's EventID (data) is translated at
  * each delivery by vits_inject_msi.
- * shortcut: the LPI targets the pCPU of the VM's vCPU0, whatever vCPU the
- * guest's collection names (vgic_inject_spi kicks that one); retarget with
- * MOVI when the guest's affinity should move the physical interrupt. */
+ * HV-061/ARM-b: the LPI targets the pCPU of the vCPU the guest's vITS
+ * sends (bdf, data) to -- vCPU0 while it sends it nowhere -- so the vITS
+ * injects locally, no kick. ptdev_msi_retarget calls this again when a
+ * vITS command moves it; gic_its_map then sends a MOVI. */
 _Static_assert(ITS_DEVS == VITS_DEVIDS, "the same DeviceIDs as the vITS");
 
 int vm_arch_msi_bind(struct vm *m, u16 bdf, u32 idx, u32 k, u64 addr, u32 data,
                      u64 *paddr, u32 *pdata)
 {
-    (void)data;
     if (!vits_present(m) || addr != BOARD_GIC_ITS_BASE + GITS_TRANSLATER ||
-        gic_its_map(bdf, idx, k, m->config->vcpu_pcpu[0]) != 0)
+        gic_its_map(bdf, idx, k, m->config->vcpu_pcpu[vits_msi_vcpu(m, bdf, data)]) != 0)
         return -1;
     *paddr = addr;
     *pdata = idx;

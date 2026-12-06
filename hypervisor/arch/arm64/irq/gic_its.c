@@ -13,10 +13,10 @@
  * per pCPU. Every table register must read back as written (inner
  * shareable, write-back): an ITS that is not coherent with the CPUs, or
  * wants indirect tables, is left alone and MSIs stay refused, as for an
- * unusable SMMU. Commands come from bind / unbind (under ptdev_lock, never
- * in an interrupt handler) and each pCPU's bring-up, under its_lock; each
- * batch ends with a SYNC that is waited for, so the 128-entry queue never
- * fills.
+ * unusable SMMU. Commands come from bind / unbind / retarget (under
+ * ptdev_lock, never in an interrupt handler) and each pCPU's bring-up,
+ * under its_lock; each batch ends with a SYNC that is waited for, so the
+ * 128-entry queue never fills.
  */
 #include <types.h>
 #include <board.h>
@@ -235,20 +235,30 @@ void gic_its_cpu_init(u32 cpu)
     __atomic_store_n(&cpu_ready[cpu], true, __ATOMIC_RELEASE);
 }
 
-/* Under ptdev_lock (ptdev_msi_set / clear, never in an interrupt handler). */
+/* Under ptdev_lock (ptdev_msi_set / clear / retarget, never in an
+ * interrupt handler). HV-061/ARM-b: a slot in use follows `cpu` with a
+ * MOVI -- the guest moved the interrupt; to a pCPU whose redistributor
+ * takes no LPIs it stays where it is (the vITS still kicks the vCPU). */
 int gic_its_map(u16 dev, u32 ev, u32 k, u32 cpu)
 {
-    if (!on || k >= PTDEV_MSI_MAX || dev >= ITS_DEVS || ev >= (1U << ITS_EVENT_BITS) ||
-        cpu >= (u32)NR_CPUS || !__atomic_load_n(&cpu_ready[cpu], __ATOMIC_ACQUIRE))
-        return -1;
-    if (!slot[k].used) {
-        struct its_cmd c[ITS_BATCH];
-        u32 n = its_bind_cmds(c, &n_ev[dev], dev, ev, ITS_LPI_BASE + k, cpu,
-                              pa_of(t->itt[dev]), rdbase[cpu]);
+    struct its_cmd c[ITS_BATCH];
+    bool ready = cpu < (u32)NR_CPUS && __atomic_load_n(&cpu_ready[cpu], __ATOMIC_ACQUIRE);
+    struct its_slot *s = &slot[k % PTDEV_MSI_MAX];
 
-        its_send(c, n);
-        slot[k] = (struct its_slot){ true, (u8)ev, (u8)cpu, dev };
+    if (!on || k >= PTDEV_MSI_MAX || dev >= ITS_DEVS || ev >= (1U << ITS_EVENT_BITS))
+        return -1;
+    if (s->used) {
+        if (ready && cpu != s->cpu) {
+            its_send(c, its_move_cmds(c, s->dev, s->ev, cpu, rdbase[s->cpu]));
+            s->cpu = (u8)cpu;
+        }
+        return 0;
     }
+    if (!ready)
+        return -1;
+    its_send(c, its_bind_cmds(c, &n_ev[dev], dev, ev, ITS_LPI_BASE + k, cpu,
+                              pa_of(t->itt[dev]), rdbase[cpu]));
+    *s = (struct its_slot){ true, (u8)ev, (u8)cpu, dev };
     return 0;
 }
 

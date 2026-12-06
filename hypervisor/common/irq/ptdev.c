@@ -252,6 +252,23 @@ void ptdev_msi_release_dev(struct vm *m, u16 bdf)
     spin_unlock(&ptdev_lock);
 }
 
+/* HV-061/ARM-b: the same bind with the same message, so the arch moves the
+ * physical target (a slot in use is never refused: see vm_arch_msi_bind).
+ * Under the lock, so it sees only live slots: an unbind before it is not
+ * re-mapped, a rebind after it finds the moved target. */
+void ptdev_msi_retarget(struct vm *m)
+{
+    u64 pa;
+    u32 pd;
+
+    spin_lock(&ptdev_lock);
+    for (u32 k = 0; k < PTDEV_MSI_MAX; k++)
+        if (msi[k].vm == m)
+            (void)vm_arch_msi_bind(m, msi[k].bdf, msi[k].idx, k, msi[k].addr, msi[k].data,
+                                   &pa, &pd);
+    spin_unlock(&ptdev_lock);
+}
+
 /* Edge: nothing waits for the guest's EOI, so no ptdev_eoi half. A message
  * copied just before a rebind is delivered once more, as one already in
  * flight in the hardware would be. */

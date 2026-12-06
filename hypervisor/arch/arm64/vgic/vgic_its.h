@@ -38,5 +38,9 @@ bool vits_lpi_enabled(struct vm *m, u32 intid);
  * translate it through the guest's tables and make the LPI pending on the
  * collection's vCPU. 0, VITS_EINVAL or VITS_ENODEV. No lock held. */
 int  vits_inject_msi(struct vm *m, u64 addr, u32 data, u32 devid);
+/* HV-061/ARM-b: the vCPU the tables send (devid, event) to now, 0 if they
+ * send it nowhere -- where a passed-through MSI's physical LPI should go.
+ * A command that may change it calls ptdev_msi_retarget, outside the lock. */
+u32  vits_msi_vcpu(struct vm *m, u32 devid, u32 event);
 
 #endif /* HV_VGIC_ITS_H */
