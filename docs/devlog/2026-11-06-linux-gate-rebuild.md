@@ -371,6 +371,11 @@ initramfs 起两个真实 VM，验证 2×2-on-2 共享拓扑下 vtimer、跨 VM 
    > `bin/hyper-dm`（`make dm-x86`），按 `tests/x86/linux/build.sh` 的 `pack` 打包（`touch -d @0`、`--reproducible`），
    > `make test-x86-linux test-x86-dm X86_LINUX_INITRD=…` 验证。VM2 那层 x86 initrd 不动（它不加载 HSM）。合入后再拷到钉住的路径。
 
+   > **2026-12-06 修订（MSI-X 端到端）**：两边 VM2 那层 initrd 加树外模块 `guest/e1000e_msix/`（ARM 放 `/e1000e_msix.ko`，x86 放
+   > `/lib/e1000e_msix.ko`，x86 外层 `/lib` 也放一份）。内核、DM、HSM 都没变，**两边都只更新第 2 行 sha256**。做法同上：ARM 用
+   > `$KM M=…` 编、解开钉住的 `/tmp/initramfs.cpio.gz` 与其中的 `vm2/initrd.cpio.gz`、放入模块、按原样打包；x86 对着
+   > `../hv-artifacts/x86-linux-gate/linux-build` 编、按 `pack` 打包。完整脚本见 [spec](../superpowers/specs/2026-12-06-hv061d-msix-e2e.md) 的“镜像”。
+
 3. guest DTB + hypervisor ELF：
 
    ```sh
