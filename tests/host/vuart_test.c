@@ -43,6 +43,12 @@ void console_putc(char c)
     out[outlen++] = c;
 }
 
+static int drops;               /* console_line_drop calls */
+void console_line_drop(void)
+{
+    drops++;
+}
+
 int printk(const char *fmt, ...)
 {
     va_list ap;
@@ -186,10 +192,19 @@ int main(void)
     TEST_ASSERT(vuart_rx_dropped(&vm[0]) == 0);
     TEST_ASSERT(access(1, 0x000, false, 0) == 'k');  /* the guest reads it */
 
-    /* create / reset / destroy empty it: no input, no mask, no part line. */
+    /* create / reset / destroy empty it: no input, no mask, no part line;
+     * the focused VM's reset also drops the console's kept line (print.c),
+     * a background VM's does not, nor any with the shell in front. */
     puts_vm(0, "half");                              /* VM0 is not the focus */
+    drops = 0;
     vuart_reset(&vm[1]);
+    TEST_ASSERT(drops == 1);
     vuart_reset(&vm[0]);
+    TEST_ASSERT(drops == 1);
+    shell_active = true;
+    vuart_reset(&vm[1]);
+    shell_active = false;
+    TEST_ASSERT(drops == 1);
     TEST_ASSERT(RX_EMPTY(access(1, REG_STATUS, false, 0)));
     TEST_ASSERT(access(1, REG_RXIE, false, 0) == 0);
 #ifndef CONFIG_VUART_NS16550
@@ -198,6 +213,17 @@ int main(void)
     pulses = 0;
     vuart_rx(&vm[1], 'z');
     TEST_ASSERT(pulses == 0);                        /* masked again */
+    /* Unmasked with a byte waiting (Linux's 8250 console write clears IER
+     * and puts it back): the line rises for it, once. */
+    access(1, REG_RXIE, true, RXIE_ON);
+    TEST_ASSERT(pulses == 1);
+    access(1, REG_RXIE, true, RXIE_ON);
+    TEST_ASSERT(pulses == 1);                        /* already on */
+    TEST_ASSERT(access(1, 0x000, false, 0) == 'z');
+    access(1, REG_RXIE, true, 0);
+    access(1, REG_RXIE, true, RXIE_ON);
+    TEST_ASSERT(pulses == 1);                        /* nothing waiting */
+    access(1, REG_RXIE, true, 0);
     outlen = 0;
     console_focus = 0;
     vuart_take_focus(&vm[0]);

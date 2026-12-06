@@ -413,11 +413,65 @@ static void test_early(void)
     on_pcpu(0);
 }
 
+/* A printk of one whole line never lands inside the line another source
+ * left open (the focused VM's raw bytes, the shell's echo): it gets a line
+ * of its own, and the open line is written out again as it goes on. */
+static void puts_raw(const char *s)
+{
+    while (*s != '\0')
+        console_putc(*s++);
+}
+
+static void test_lines(void)
+{
+    char want[400];
+
+    con_n = 0;
+    puts_raw("GATE_44_EN");
+    printk("VMX: launching VMID=%u\n", 3U);
+    printk("[vm2] %s\n", "up");                      /* already at column 0 */
+    TEST_ASSERT(strcmp(con, "GATE_44_EN\nVMX: launching VMID=3\n[vm2] up\n") == 0);
+    puts_raw("D:0\r\n");
+    TEST_ASSERT(strcmp(con, "GATE_44_EN\nVMX: launching VMID=3\n[vm2] up\n"
+                            "GATE_44_END:0\r\n") == 0);
+
+    /* At column 0 a line just goes out. The shell's "\b \b", Enter and
+     * prompt continue the open line; its echo comes back after a cut. */
+    con_n = 0;
+    printk("[hv] x\n");
+    puts_raw("a");
+    printk("\b \b");
+    printk("\nhv> ");
+    printk("[vm1] y\n");
+    puts_raw("l\n");
+    TEST_ASSERT(strcmp(con, "[hv] x\na\b \b\nhv> \n[vm1] y\nhv> l\n") == 0);
+
+    /* The focused VM is reset while its prompt is cut: the new guest's
+     * first bytes do not bring the old prompt back. */
+    con_n = 0;
+    puts_raw("~ # ");
+    printk("[hv] vwdt: VM1 timed out twice - reset\n");
+    console_line_drop();
+    puts_raw("early\n");
+    TEST_ASSERT(strcmp(con, "~ # \n[hv] vwdt: VM1 timed out twice - reset\nearly\n") == 0);
+
+    /* Longer than the kept line: cut, and its tail goes on alone. */
+    con_n = 0;
+    memset(want, 'x', 300);
+    want[300] = '\0';
+    puts_raw(want);
+    printk("[hv] z\n");
+    puts_raw("t\n");
+    strcpy(want + 300, "\n[hv] z\nt\n");
+    TEST_ASSERT(strcmp(con, want) == 0);
+}
+
 int main(void)
 {
     svm_cfg.mem_base = (u64)(uintptr_t)ram;
     svm_cfg.mem_size = sizeof(ram);
     test_early();
+    test_lines();
     test_put();
     test_setup();
     test_trace();

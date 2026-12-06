@@ -114,6 +114,8 @@ def self_test():
                            ("VMX", {12, 48}), ("VMX", {1, 2}), ("VMX", {1, 0x80000021}),
                            ("VMX", {0x60, 1}), ("SVM", {1, 0x60})):
         assert not exits_ok(backend, codes), (backend, codes)
+    assert guest_lines("shm-o\nVMX: launching VMID=3 entry=0x1000000\n[vm2] up\nshm-ok\n") == "shm-ok"
+    assert guest_lines("a\n[hv] x\nb\n\n[vm1] y\nc\n") == "a\nb\n\nc"
     print("x86 parser self-test PASS")
 
 
@@ -152,13 +154,32 @@ def topology(q, vm1):
     q.wait(r"hv> ")
 
 
+# A hypervisor line: "[hv] ...", a VM without focus ("[vmN] ..."), or the
+# launch printk, which has no "[hv] " prefix.
+HV_LINE = r"(?:\[(?:hv|vm\d+)\] |(?:SVM|VMX): launching VMID=)"
+
+
+def guest_lines(out):
+    """A reply without hypervisor lines. One can land between the reply's
+    lines, also in the middle of one: the hypervisor then ends the cut
+    part, puts its own line and writes the cut part out again (print.c);
+    the part is dropped here."""
+    out = re.sub(rf"^(.+)\n((?:{HV_LINE}.*\n)+)(?=\1)", r"\2", out, flags=re.M)
+    return "\n".join(l for l in out.splitlines() if not re.match(HV_LINE, l))
+
+
 def cmd(q, command, timeout=20):
-    # A hypervisor printk, or a whole line of the VM without focus
-    # ("[vmN] ..."), can land between the command's lines.
-    out = q.command(command, timeout)
-    # The launch printk has no "[hv] " prefix and can split a VM line.
-    out = re.sub(r"(SVM|VMX): launching VMID=\d+ entry=0x[0-9a-f]+\n", "", out)
-    return "\n".join(l for l in out.splitlines() if not re.match(r"\[(hv|vm\d+)\] ", l))
+    return guest_lines(q.command(command, timeout))
+
+
+def dm_launch(q, name, command):
+    """Start the DM in the background and see VM2 launched: its printk can
+    come before the command's end marker, inside the reply cmd() takes."""
+    mark = len(q.transcript)
+    cmd(q, command)
+    launch = rf"{name}: launching VMID=3 entry=0x1000000\n"
+    if not re.search(launch, q.transcript[mark:]):
+        q.wait(launch, 30)
 
 
 def prompt(q):
@@ -389,10 +410,9 @@ def run(log, vmx=False):
               flush=True)
         # VM2 with vCPU0 on pCPU5 and vCPU1 on pCPU4; not real-time: DM-013
         # refuses emulated devices to a real-time VM (its launch is below).
-        cmd(q, "hyper-dm --vmid 2 --kernel /guest/bzImage --ramdisk /guest/initramfs.cpio.gz "
-               "--vcon --vblk /tmp/vda.img --vrnd --ivshmem hyper-shm,0x100000 "
-               "--cpu_affinity 5,4 > /tmp/dm2.log 2>&1 & echo $! > /tmp/dm2.pid")
-        q.wait(rf"{name}: launching VMID=3 entry=0x1000000\n", 30)    # no ^: after a prompt
+        dm_launch(q, name, "hyper-dm --vmid 2 --kernel /guest/bzImage --ramdisk /guest/initramfs.cpio.gz "
+                           "--vcon --vblk /tmp/vda.img --vrnd --ivshmem hyper-shm,0x100000 "
+                           "--cpu_affinity 5,4 > /tmp/dm2.log 2>&1 & echo $! > /tmp/dm2.pid")
         q.wait(r"\[vm2\] x86 guest up: 2 cpu", 120)
         assert re.search(r"\[vm2\] .*Linux version", q.transcript), "no kernel log from VM2"
         # DM-014/AMD: VM2's tables (PCI0, _S5, the sleep registers) parse.
