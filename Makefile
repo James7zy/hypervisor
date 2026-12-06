@@ -1954,8 +1954,10 @@ LINUX_GATE_SHA  := tests/linux-gate.sha256
 LINUX_BUILD_DIR ?= build/test-linux
 # HV-037/ARM: the SMMUv3 and the low ECAM the linux_smmu build needs, and
 # the edu function at 00:02.0 the DM passes to its real-time VM2 (its DMA
-# reaches VM2's RAM at 1 GB: not cut to edu's default 28 bits).
-LINUX_QEMU_ARGS := -machine iommu=smmuv3,highmem-ecam=off -device edu,addr=2,dma_mask=0xffffffff
+# reaches VM2's RAM at 1 GB: not cut to edu's default 28 bits); HV-061: the
+# e1000e at 00:04.0 whose MSI-X vectors another real-time VM2 takes.
+LINUX_QEMU_ARGS := -machine iommu=smmuv3,highmem-ecam=off -device edu,addr=2,dma_mask=0xffffffff \
+                   -device e1000e,addr=4,romfile=
 LINUX_GATE_ENV  := HYPERVISOR_ELF=$(LINUX_BUILD_DIR)/hypervisor.elf \
                    GUEST_DTB=$(LINUX_BUILD_DIR)/guest/guest.dtb \
                    GUEST_DTB1=$(LINUX_BUILD_DIR)/guest/guest-vm1.dtb \

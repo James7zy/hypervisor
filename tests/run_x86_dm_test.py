@@ -20,6 +20,7 @@ import time
 
 sys.dont_write_bytecode = True
 from run_x86_linux_test import Qemu, qemu_argv, cmd, dm_launch, prompt, wdt_bound, wdt_expire, FORBIDDEN  # noqa: E402
+from run_linux_xvm_test import MSIX_CMD, MSIX_OK, msix_check, msix_rows_ok  # noqa: E402
 
 DM = ("hyper-dm --vmid 2 --kernel /guest/bzImage --ramdisk /guest/initramfs.cpio.gz "
       "--vcon --vblk /tmp/vda.img > /tmp/dm2.log 2>&1 & echo $! > /tmp/dm2.pid")
@@ -37,6 +38,8 @@ LSPCI = ["00:00.0 Class 0600: 1275:1275", "00:01.0 Class 0780: 1af4:1043 virtio-
 RT_DM = ("hyper-dm --vmid 2 --kernel /guest/bzImage --ramdisk /guest/initramfs.cpio.gz "
          "--cpu_affinity 5,4 --rtvm --pt 0x30 > /tmp/dm4.log 2>&1 & echo $! > /tmp/dm4.pid")
 RT_LSPCI = ["00:06.0 Class 00ff: 1234:11e8", "00:1e.0 Class 0880: 8086:25ab i6300ESB timer"]
+# HV-061/MSI-X: another real-time VM2, given the e1000e (0:7.0).
+RT_DM_MSIX = RT_DM.replace("--pt 0x30", "--pt 0x38").replace("dm4", "dm5")
 EDU = "/sys/bus/pci/devices/0000:00:06.0"
 # pt DMA and INTx: VM2's edu copies through its own RAM and is refused the
 # Service VM's kernel (BOARD_LINUX_IMAGE_PA), each of its 4 transfers
@@ -296,6 +299,30 @@ def run(log, vmx=False):
                         "HSM: vm0 assign 2 0x30 rc 0", "HSM: vm0 assign 2 0x30 rc -16",
                         "HSM: vm0 deassign 2 0x30 rc 0", "HSM: vm0 destroy rc 0"], gone
         assert re.search(rf"\[hv\] {name}: VM2: PCI 0:6\.0 quiesced\n", q.transcript), "not quiesced"
+        # HV-061/MSI-X: e1000e_msix.ko once the DM has exited -- 5 vectors,
+        # each on its own (AMD-Vi: 5 entries of the e1000e's interrupt table;
+        # VT-d: 5 IRTEs checked against 0:7.0), vector 2 masked (pending in
+        # the device's PBA) and unmasked.
+        t4 = time.monotonic()
+        cmd(q, RT_DM_MSIX)
+        boot_mx = vm2_shell(q, t4, "[vm2] ")
+        assert re.search(r"x86: PCI 0:7\.0 8086:10d3 -> VM2\n", q.transcript), "no e1000e assignment logged"
+        q.focus(0)
+        prompt(q)
+        dm5 = cmd(q, "p=$(cat /tmp/dm5.pid); kill $p; wait $p; echo rc=$?; cat /tmp/dm5.log", 30)
+        assert "rc=0" in dm5.splitlines() and "dm: vm2 real-time, left running" in dm5, dm5
+        q.focus(2)
+        prompt(q)
+        mlines, mrows, mchips = msix_check(cmd(q, MSIX_CMD.format(bb="busybox ", ko="/lib/e1000e_msix.ko"), 30))
+        assert mlines == [l.format("0000:00:07.0") for l in MSIX_OK] and msix_rows_ok(mrows) and \
+            mchips == ["PCI-MSIX-0000:00:07.0"], (mlines, mrows, mchips)
+        q.send("busybox poweroff -f\n")
+        q.wait(rf"\[hv\] {name}: VM2 power-off \(S5\) - stopping all vCPUs\n", 30)
+        q.focus(0)
+        prompt(q)
+        gone = [l for l in cmd(q, "/hsm_test 0 vmop pause 2; busybox sleep 1; /hsm_test 0 vmop destroy 2")
+                .splitlines() if l.startswith("HSM: ")]
+        assert gone == ["HSM: vm0 pause rc 0", "HSM: vm0 destroy rc 0"], gone
         assert not re.search(r"Kernel panic|\[hv\] BUG|parked|EXCEPTION", q.transcript), \
             "failure in log"
         print(f"HV-037/AMD: real-time VM2 --pt 0x30: lspci {', '.join(l[:7] for l in RT_LSPCI)} only; "
@@ -306,6 +333,10 @@ def run(log, vmx=False):
         via = "a VT-d IRTE checked against 0:6.0" if vmx else "edu's AMD-Vi interrupt table"
         print(f"HV-061: after the DM's exit, edu_dma msi=1 in VM2: 4 MSIs on its PCI-MSI row "
               f"(remapped through {via}), DMA as before", flush=True)
+        print(f"HV-061/MSI-X: real-time VM2 --pt 0x38 (e1000e), /init in {boot_mx:.0f} s, DM exited: 5 MSI-X "
+              f"vectors each on its own ({mchips[0]}, rows {mrows}, remapped through "
+              f"{'5 VT-d IRTEs' if vmx else 'its AMD-Vi interrupt table'}); vector 2 masked: not delivered, "
+              f"PBA 0x4; unmasked: delivered once, PBA 0x0", flush=True)
         print("x86 DM PASS", flush=True)
     finally:
         q.close()

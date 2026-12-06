@@ -123,8 +123,9 @@ def self_test():
 # edu at 0:6.0 for a real-time VM2. q35 puts RAM past 2.75 GB above 4 GB; the
 # board's layout ends below 2.5 GB. pt=off, intremap=on and dma_mask as
 # test-x86's.
+# HV-061/MSI-X: and an e1000e at 0:7.0 for its MSI-X vectors (no option ROM).
 PT_MACHINE = ["-M", "q35", "-m", "2560M", "-device", "amd-iommu,pt=off,intremap=on",
-              "-device", "edu,addr=6,dma_mask=0xffffffff"]
+              "-device", "edu,addr=6,dma_mask=0xffffffff", "-device", "e1000e,addr=7,romfile="]
 # HV-028/Intel-IR: intremap=on needs QEMU's I/O APIC in user space under KVM.
 VTD = {"q35": "q35,kernel-irqchip=split",
        "amd-iommu,pt=off,intremap=on": "intel-iommu,aw-bits=48,intremap=on"}

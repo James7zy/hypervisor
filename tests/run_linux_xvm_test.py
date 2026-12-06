@@ -108,6 +108,31 @@ def edu_msi(text):
     return list(dict.fromkeys(lines)), (row.group(3), int(row.group(1)) + int(row.group(2))) if row else None
 
 
+# HV-061/MSI-X (ADR-0044's MSI-X row): e1000e_msix.ko in a VM2 given QEMU's
+# e1000e raises each of its 5 MSI-X vectors (one or two messages each: the
+# device's throttling timer sends it again), then vector 2 masked (the
+# device keeps it pending: PBA bit 2) and unmasked (it arrives once, the
+# bit clears). Shared with the x86 DM gate; {} is the function's name.
+MSIX_OK = ["e1000e_msix: {} 5 vectors", "e1000e_msix: each of 5 vectors delivered, on its own",
+           "e1000e_msix: vector 2 masked: not delivered, PBA 0x4",
+           "e1000e_msix: vector 2 unmasked: delivered once, PBA 0x0"]
+MSIX_CMD = "{bb}insmod {ko}; {bb}dmesg | {bb}grep e1000e_msix:; {bb}grep e1000e_msix /proc/interrupts"
+
+
+def msix_check(text):
+    """(e1000e_msix's lines, {index: total} of its MSI-X rows, their chips).
+    Its rows are right when they are indices 0-4, none at 0: msix_rows_ok."""
+    lines = [l for l in re.findall(r"(e1000e_msix: .*\S)\s*$", text, re.M) if "taints kernel" not in l]
+    rows = re.findall(r"^\s*\d+:\s+(\d+)\s+(\d+)\s+(\S*MSIX\S*)\s+(\d+)(?:-edge|\s+Edge)\s+e1000e_msix$",
+                      text, re.M)
+    return (list(dict.fromkeys(lines)), {int(r[3]): int(r[0]) + int(r[1]) for r in rows},
+            sorted({r[2] for r in rows}))
+
+
+def msix_rows_ok(rows):
+    return sorted(rows) == list(range(5)) and min(rows.values()) >= 1
+
+
 def self_test():
     dma = ("[    9.0] edu_dma: loading out-of-tree module taints kernel.\n"
            "[    9.1] edu_dma: 0000:00:02.0 irq 14\n[    9.3] edu_dma: own RAM copy ok\n"
@@ -121,6 +146,17 @@ def self_test():
            " 15:          0          2  ITS-PCI-MSI-0000:00:02.0   0 Edge      edu_dma\n")
     assert edu_msi(msi) == ([l.format(15) for l in EDU_MSI_OK], ("ITS-PCI-MSI-0000:00:02.0", 2))
     assert edu_msi(dma)[1] is None and edu_dma(msi)[1] is None
+    ok = [l.format("0000:00:04.0") for l in MSIX_OK]
+    rows = {0: 2, 1: 1, 2: 3, 3: 2, 4: 2}
+    mx = "".join(f"[    9.{i}] {l}\n" for i, l in enumerate(ok)) + \
+        "".join(f" {20 + i}:          0          {n}  ITS-PCI-MSIX-0000:00:04.0   {i} Edge      e1000e_msix\n"
+                for i, n in rows.items())
+    assert msix_check(mx + ok[1] + "\n") == (ok, rows, ["ITS-PCI-MSIX-0000:00:04.0"]) and msix_rows_ok(rows)
+    x86 = mx.replace("ITS-PCI-MSIX-0000:00:04.0   2 Edge", "PCI-MSIX-0000:00:04.0    2-edge")
+    assert msix_check(x86)[1:] == (rows, ["ITS-PCI-MSIX-0000:00:04.0", "PCI-MSIX-0000:00:04.0"])
+    assert msix_check(mx.replace("ITS-PCI-MSIX", "ITS-PCI-MSI"))[1] == {}
+    assert not msix_rows_ok({**rows, 3: 0}) and not msix_rows_ok({k: rows[k] for k in range(4)})
+    assert msix_check(mx.replace("PBA 0x4", "PBA 0x0"))[0] != ok
     p = reply_pattern("GATE_1")
     echo = "# printf '\\n%s_BEGIN\\n' GATE_1; echo alive; printf '%s_END:%d\\n' GATE_1 0\n"
     assert p.search(echo) is None
@@ -1484,6 +1520,34 @@ def run(log):
               f"0x80080000 blocked (SMMU fault), 4 INTx on INTID 37; DM exit: "
               f"{dm4[-1][4:]}, config and BAR still answer; destroyed: quiesced x{len(quiet)}, "
               f"{len(steps)} assign/deassign/lifecycle steps exact", flush=True)
+        # HV-061/MSI-X: end to end. A real-time VM2 is given QEMU's e1000e
+        # (00:04.0); its DM exits, then e1000e_msix.ko raises each of the
+        # 5 vectors (the table trapped, each vector bound -- physical ITS
+        # EventID i -- and its message the hypervisor's), masks vector 2
+        # (the device's mask bit: it keeps the message pending, the PBA
+        # read through the trap shows it) and unmasks it.
+        mark = len(q.transcript)
+        q.command(f"/hyper-dm --vmid 2 --kernel /vm2/Image --ramdisk /vm2/initrd.cpio.gz --bootargs '{VM2_ARGS}' "
+                  "--cpu_affinity 3,2 --rtvm --pt 0x20 > /tmp/dm5.log 2>&1 & echo $! > /tmp/dm5.pid")
+        vm2_shell(q)
+        assert re.search(r"^\[hv\] PCI 0:4\.0 8086:10d3 -> VM2$", q.transcript[mark:], re.M), "no assign line"
+        q.focus(0)
+        dm5 = q.command("kill -TERM $(cat /tmp/dm5.pid); wait $(cat /tmp/dm5.pid); echo rc=$?; cat /tmp/dm5.log",
+                        timeout=30)
+        assert "rc=0" in dm5.splitlines() and "dm: vm2 real-time, left running" in dm5, dm5
+        q.focus(2)
+        mlines, mrows, mchips = msix_check(q.command(MSIX_CMD.format(bb="", ko="/e1000e_msix.ko"), timeout=30))
+        assert mlines == [l.format("0000:00:04.0") for l in MSIX_OK] and msix_rows_ok(mrows) and \
+            mchips == ["ITS-PCI-MSIX-0000:00:04.0"], (mlines, mrows, mchips)
+        q.send("poweroff -f\n")
+        q.wait(r"^\[hv\] PSCI: VM2 SYSTEM_OFF - stopping all vCPUs\n", 30)
+        q.focus(0)
+        got = [l for l in q.command("/hsm_test 0 vmop pause 2; /hsm_test 0 vmop destroy 2", timeout=30).splitlines()
+               if l.startswith("HSM: ")]
+        assert got == ["HSM: vm0 pause rc 0", "HSM: vm0 destroy rc 0"], got
+        print(f"HV-061/MSI-X ARM: real-time VM2 --pt 0x20 (e1000e), DM exited: 5 MSI-X vectors each on its own "
+              f"({mchips[0]}, rows {mrows}); vector 2 masked: not delivered, PBA 0x4; unmasked: delivered once, "
+              f"PBA 0x0", flush=True)
         # DM-004/common (ADR-0038): the DM launches the post-launched VM2 on
         # 128 MB of its own memory -- the HSM pins and maps it -- and the
         # guest's store into its last 8 bytes shows up in the DM's buffer;
