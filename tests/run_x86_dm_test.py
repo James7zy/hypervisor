@@ -19,7 +19,7 @@ import sys
 import time
 
 sys.dont_write_bytecode = True
-from run_x86_linux_test import Qemu, qemu_argv, cmd, prompt, wdt_bound, wdt_expire, FORBIDDEN  # noqa: E402
+from run_x86_linux_test import Qemu, qemu_argv, cmd, dm_launch, prompt, wdt_bound, wdt_expire, FORBIDDEN  # noqa: E402
 
 DM = ("hyper-dm --vmid 2 --kernel /guest/bzImage --ramdisk /guest/initramfs.cpio.gz "
       "--vcon --vblk /tmp/vda.img > /tmp/dm2.log 2>&1 & echo $! > /tmp/dm2.pid")
@@ -155,8 +155,7 @@ def run(log, vmx=False):
                      "busybox mke2fs -F /tmp/vda.img >/dev/null 2>&1; echo rc=$?")
         assert out.strip() == "rc=0", out
         t0 = time.monotonic()
-        cmd(q, DM)
-        q.wait(rf"{name}: launching VMID=3 entry=0x1000000\n", 30)
+        dm_launch(q, name, DM)
         boot1 = vm2_shell(q, t0, "[vm2] ")
         # Two CPUs; the DM-004/AMD layout; the bus as the DM built it.
         assert cmd(q, "cat /sys/devices/system/cpu/online").strip() == "0-1"

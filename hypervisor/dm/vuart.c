@@ -161,10 +161,15 @@ static u32 vuart_read(struct vuart *u, u64 off)
     }
 }
 
-static void vuart_write(struct vuart *u, u64 off, u32 val)
+/* True if the write unmasked RX with bytes waiting: the line must rise. */
+static bool vuart_write(struct vuart *u, u64 off, u32 val)
 {
+    bool rx_on = false;
+
     switch (off) {
     case VUART_IMSC:
+        rx_on = (u->imsc & VUART_RIS_RX_MASK) == 0U && (val & VUART_RIS_RX_MASK) != 0U &&
+                !vuart_rx_empty(u);
         u->imsc = val;
         break;
     case VUART_ICR:
@@ -178,6 +183,7 @@ static void vuart_write(struct vuart *u, u64 off, u32 val)
     default:
         break;   /* WI, incl. DMACR */
     }
+    return rx_on;
 }
 #endif
 
@@ -213,10 +219,9 @@ static void vuart_tx_emit(const struct vm *m, struct vuart *u)
 
 /* The focused VM's bytes go straight out (interactive); the others are
  * gathered into whole lines with a "[vmN] " prefix. A full buffer ends its
- * line early, so a later hv line still starts at column 0.
- * ponytail: a background line can still land inside the focused VM's (or
- * the hv> prompt's) unfinished line; make it wait for the foreground's
- * newline if that ever matters. */
+ * line early, so a later hv line still starts at column 0. A whole line
+ * that comes while the focused VM's line is unfinished goes on a line of
+ * its own, and that line is written out again (print.c). */
 static void vuart_tx(const struct vm *m, struct vuart *u, char c)
 {
     spin_lock(&u->tx_lock);
@@ -245,12 +250,16 @@ static int vuart_mmio_handler(struct mmio_access *acc, void *ctx)
         vuart_tx(m, u, (char)(u8)acc->data);
         return 0;
     }
+    bool pulse = false;
+
     spin_lock(&u->lock);
     if (acc->is_write)
-        vuart_write(u, acc->offset, (u32)acc->data);
+        pulse = vuart_write(u, acc->offset, (u32)acc->data);
     else
         acc->data = vuart_read(u, acc->offset);
     spin_unlock(&u->lock);
+    if (pulse)
+        (void)virq_pulse(m, m->config->vuart_irq, VIRQ_SRC_VUART);
 
     return 0;
 }
@@ -313,10 +322,12 @@ static bool ns_thr_empty(struct vuart *u)
     return rise;
 }
 
-/* True if the write turned ETBEI on: THR empty is then pending. */
+/* True if the write turned ETBEI on (THR empty is then pending), or ERBFI
+ * on with received bytes waiting: the line rises as a 16550's would. */
 static bool ns_write(struct vuart *u, u64 off, u8 val)
 {
     bool dlab = (u->lcr & NS_DLAB) != 0U;
+    bool pulse = false;
 
     switch (off) {
     case 0: u->dll = val; break;                    /* THR is handled by the caller */
@@ -326,10 +337,13 @@ static bool ns_write(struct vuart *u, u64 off, u8 val)
         } else {
             bool on = (u->ier & 0x02U) == 0U && (val & 0x02U) != 0U;
 
+            /* Linux's console write clears IER and puts it back: a byte
+             * that came in between rang no bell (vuart_rx), so ring now. */
+            pulse = (u->ier & 0x01U) == 0U && (val & 0x01U) != 0U && !vuart_rx_empty(u);
             u->ier = val & 0x0FU;
             if (on) {
                 u->thri = false;
-                return ns_thr_empty(u);
+                pulse = ns_thr_empty(u) || pulse;
             }
         }
         break;
@@ -343,7 +357,7 @@ static bool ns_write(struct vuart *u, u64 off, u8 val)
     case 7: u->scr = val; break;
     default: break;                                 /* LSR, MSR: read-only */
     }
-    return false;
+    return pulse;
 }
 
 static int vuart_pio_handler(struct mmio_access *acc, void *ctx)
@@ -396,6 +410,11 @@ void vuart_reset(struct vm *m)
 
     spin_lock(&u->tx_lock);
     u->tx_len = 0;
+#ifdef CONFIG_DEBUG_UART
+    if (vuart_focused(m)) {
+        console_line_drop();    /* its half line is the old guest's */
+    }
+#endif
     spin_unlock(&u->tx_lock);
     spin_lock(&u->lock);
     u->rx_head = u->rx_tail = 0;
@@ -471,7 +490,8 @@ void vuart_rx(struct vm *m, u8 ch)
     u->ris |= VUART_RIS_RX_MASK;
     bool notify = vuart_rx_irq_on(u);
     spin_unlock(&u->lock);
-    /* Mask decision linearizes at the snapshot; no retroactive unmask delivery. */
+    /* Masked now: the unmask raises the line for what is waiting (ns_write,
+     * vuart_write), as the level-triggered UARTs this models do. */
     if (notify)
         (void)virq_pulse(m, m->config->vuart_irq, VIRQ_SRC_VUART);
 }

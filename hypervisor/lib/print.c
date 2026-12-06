@@ -24,10 +24,82 @@ static u32 log_len, log_seq;
 static bool log_capture, log_quiet;
 #endif
 
+#ifdef CONFIG_DEBUG_UART
+/*
+ * The console's open line: what went out since its last newline, so a
+ * whole hypervisor line (a printk of one line, "[vmN] ..." included) never
+ * lands inside another source's unfinished line -- the focused VM's raw
+ * bytes, the shell's echo. Such a printk starts a new line and leaves this
+ * one cut; the next byte that continues it first writes it out again, so
+ * both lines reach the console whole. All under print_lock.
+ * ponytail: a line longer than line_buf is not written again -- its tail
+ * goes on alone after the cut; grow line_buf if a gate ever needs more.
+ */
+static char line_buf[256];
+static u32 line_len;
+static bool line_long, line_cut, line_whole;
+
+static void line_track(char c)
+{
+    if (line_cut) {
+        line_cut = false;
+        for (u32 i = 0U; i < line_len; i++) {
+            uart_putc(line_buf[i]);
+        }
+    }
+    if (c == '\n') {
+        line_len = 0U;
+        line_long = false;
+    } else if (line_len < sizeof(line_buf)) {
+        line_buf[line_len++] = c;
+    } else {
+        line_long = true;
+    }
+}
+
+/* fmt prints one whole line of its own: not "\n..." (it ends the open
+ * line: the shell's Enter) and not unterminated (the prompt, "\b \b"). */
+static bool line_whole_fmt(const char *fmt)
+{
+    u32 n = 0U;
+
+    while (fmt[n] != '\0') {
+        n++;
+    }
+    return n != 0U && fmt[0] != '\n' && fmt[n - 1U] == '\n';
+}
+
+/* Before a whole line: end the open one, keeping it to write out again. */
+static void line_cut_open(void)
+{
+    if (!line_cut && (line_len != 0U || line_long)) {
+        uart_putc('\n');
+        line_cut = !line_long;
+        if (line_long) {
+            line_len = 0U;
+            line_long = false;
+        }
+    }
+}
+#endif
+
+#ifdef CONFIG_DEBUG_UART
+void console_line_drop(void)
+{
+    spin_lock(&print_lock);
+    line_len = 0U;
+    line_long = false;
+    line_cut = false;
+    spin_unlock(&print_lock);
+}
+#endif
+
 /* Raw emit, no locking -- caller must already hold print_lock. */
 static int emit_char_locked(char c)
 {
 #ifdef CONFIG_DEBUG_UART
+    if (!line_whole)
+        line_track(c);
     uart_putc(c);
 #else
     (void)c;        /* HV-030 release: the UART is the Service VM's */
@@ -180,9 +252,13 @@ static int vprintk_level(u32 level, const char *fmt, va_list ap)
                      (unsigned)current_vcpu_id(), (unsigned)level, ++log_seq);
         log_quiet = false;
     }
+    line_whole = line_whole_fmt(fmt);
+    if (line_whole)
+        line_cut_open();
 #endif
     n = vprint_locked(fmt, ap);
 #ifdef CONFIG_DEBUG_UART
+    line_whole = false;
     if (log_capture) {
         if (log_len != 0U && log_line[log_len - 1U] == '\n')
             log_len--;
