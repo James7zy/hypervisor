@@ -40,6 +40,12 @@ static void test_cmds(void)
 
     its_sync(&c, 2);
     TEST_ASSERT(OP(c) == 0x05 && c.w[0] >> 8 == 0 && c.w[2] == 2ULL << 16 && c.w[1] == 0);
+
+    /* HV-061/ARM-b: MOVI -- DeviceID [63:32], EventID [31:0] of the second
+     * word, ICID [15:0] of the third. */
+    its_movi(&c, 0xFF, 31, 0x12345);
+    TEST_ASSERT(OP(c) == 0x01 && DEV(c) == 0xFF && c.w[0] >> 8 == 0xFFULL << 24 &&
+                c.w[1] == 31 && c.w[2] == 0x2345 && c.w[3] == 0);
 }
 
 /* QEMU virt's: LPIs, 16 ID bits; ITS physical, 12-byte ITT entries, 16
@@ -121,6 +127,12 @@ static void test_bind(void)
     TEST_ASSERT(its_unbind_cmds(c, &n, 0x10, 1, 2) == 3 && n == 0);
     TEST_ASSERT(OP(c[0]) == 0x0F && c[0].w[1] == 1 && OP(c[1]) == 0x08 && DEV(c[1]) == 0x10 &&
                 (c[1].w[2] & V) == 0 && OP(c[2]) == 0x05);
+    /* HV-061/ARM-b: a move is MOVI to the new collection, then SYNC to the
+     * redistributor the event left (PTA: its address). */
+    TEST_ASSERT(its_move_cmds(c, 0x10, 3, 2, 0x080C0000ULL >> 16) == 2);
+    TEST_ASSERT(OP(c[0]) == 0x01 && DEV(c[0]) == 0x10 && c[0].w[1] == 3 && c[0].w[2] == 2);
+    TEST_ASSERT(OP(c[1]) == 0x05 && c[1].w[2] == 0x080C0000ULL);
+    TEST_ASSERT(2U <= ITS_BATCH);
 }
 
 int main(void)
