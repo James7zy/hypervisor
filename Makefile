@@ -1554,6 +1554,11 @@ test-qemu-release:
 # VM0's edu, whose StreamID nobody was given, is aborted. A second boot
 # offers an SMMU without stage 2: refused, VM1 (its device) never starts.
 # highmem-ecam=off: the ECAM below 4 GB, inside VM1's device windows.
+# The SMMU's stages depend on the QEMU: virt in 9.2 forces nested (stage 2
+# included), 8.2 (Ubuntu 24.04, the CI) defaults to stage 1 but takes the
+# arm-smmuv3.stage global. For the stage-1-only boot, 9.2 needs virt-9.1 and
+# 8.2 has no such machine: its default virt already is stage 1.
+SMMU_S1_MACHINE := $(shell qemu-system-aarch64 -M help 2>/dev/null | grep -q '^virt-9\.1 ' && echo '-machine virt-9.1')
 # dma_mask: edu cuts DMA addresses to 28 bits by default.
 SMMU_BUILD_DIR := build/test-smmu
 SMMU_QEMU_ARGS := -machine iommu=smmuv3,highmem-ecam=off \
@@ -1563,13 +1568,13 @@ test-qemu-smmu:
 	LINUX_IMAGE= HYPERVISOR_ELF=$(SMMU_BUILD_DIR)/hypervisor.elf \
 	SVM_BIN=$(SMMU_BUILD_DIR)/svm/svm-smmu_unassigned.bin \
 	SVM_BIN2=$(SMMU_BUILD_DIR)/svm/svm-smmu.bin \
-	QEMU_EXTRA_ARGS="$(SMMU_QEMU_ARGS)" SVM_FORBID=tests/svm/expect/smmu-forbid.txt \
+	QEMU_EXTRA_ARGS="-global arm-smmuv3.stage=2 $(SMMU_QEMU_ARGS)" SVM_FORBID=tests/svm/expect/smmu-forbid.txt \
 	sh tests/run_svm_test.sh tests/svm/expect/smmu.txt
-	@echo "QEMU 9.1's virt SMMUv3 has stage 1 only: refused, VM1 is not started"
+	@echo "an SMMUv3 with stage 1 only: refused, VM1 is not started"
 	LINUX_IMAGE= HYPERVISOR_ELF=$(SMMU_BUILD_DIR)/hypervisor.elf \
 	SVM_BIN=$(SMMU_BUILD_DIR)/svm/svm-smmu_unassigned.bin \
 	SVM_BIN2=$(SMMU_BUILD_DIR)/svm/svm-smmu.bin \
-	QEMU_EXTRA_ARGS="-machine virt-9.1 $(SMMU_QEMU_ARGS)" \
+	QEMU_EXTRA_ARGS="$(SMMU_S1_MACHINE) $(SMMU_QEMU_ARGS)" \
 	SVM_FORBID=tests/svm/expect/smmu-refused-forbid.txt \
 	sh tests/run_svm_test.sh tests/svm/expect/smmu-refused.txt
 
