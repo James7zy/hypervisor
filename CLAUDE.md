@@ -76,24 +76,27 @@ mirrors ACRN's `hypervisor/`.
 user-space DM launching VM2 with virtio, a static Linux VM1 the hypervisor reboots,
 10 ms time-slice scheduler; PCI passthrough behind SMMUv3 / AMD-Vi / VT-d with MSI
 remapping on all three. Progress and
-what comes next are in Linear, not here.
+what comes next are in GitHub, not here.
 
-**The roadmap lives only in Linear**:
-[Hyper project](https://linear.app/jamestam/project/hyper-4cbc13150332) — 8 milestones
+**The roadmap lives only in GitHub**: the issues of the private repo
+[James7zy/hyper-roadmap](https://github.com/James7zy/hyper-roadmap) and its `Hyper` Project board — 8 milestones
 aligned with the ACRN HLD chapters. Execution order comes from the `Batch` labels (HV-Core,
-HSM-Core, DM-Core, …), written once as an order line in the project description. Work that
+HSM-Core, DM-Core, …), written once as an order line in that repo's README. Work that
 differs per architecture lives on sub-issues (`HV-042/通用`, `HV-042/ARM`, later `/AMD`,
 `/Intel`) under an umbrella parent issue. Do not restate or re-plan
-the roadmap in this repo; track progress there, not here.
+the roadmap in this repo; track progress there, not here. It moved from Linear on
+2026-12-08 (user direction); Linear is read-only history, and an `H-nnn` in older docs
+maps to a GitHub issue through that repo's `linear-map.md`.
 
-**Each unit of work ends with a Linear sync** (user direction, 2026-11-07): after a slice,
+**Each unit of work ends with a GitHub sync** (user direction, 2026-11-07): after a slice,
 a merge or a daily report, update the affected issue's state and post the evidence
-(commit hashes, gate results, report links) as a comment. If Linear cannot be reached,
+(commit hashes, gate results, report links) as a comment
+(`gh issue comment|close -R James7zy/hyper-roadmap`, Status on the board). If GitHub cannot be reached,
 say so in the report — never skip silently.
 
 **Decisions are the agent's** (user direction, 2026-11-08): every call is delegated,
 including issue closure, scope and priority. Decide, then record it where the next reader
-looks (spec, ADR, report, Linear comment). Delegation is not a licence to drift: the
+looks (spec, ADR, report, issue comment). Delegation is not a licence to drift: the
 time-box and scope-lock rules above still bind, and a decision that widens scope is only
 valid if written down as one.
 
@@ -115,11 +118,11 @@ clearly defined units; high cohesion, low coupling. Each milestone gets a spec i
 - **纯逻辑改动**：`make host-test`（host gcc 直接编译同一份源文件，秒级；tests/host/，
   ADR-0009 2026-10-30 修订）。不并入 `make test`，gate 语义不变。
 
-切片开工、独立验收与 Linear 交接按[loop设计](docs/loop/README.md)执行。
+切片开工、独立验收与 GitHub issue 交接按[loop设计](docs/loop/README.md)执行。
 
 ## 提交信息（commit）
 1、commit 只允许出现英文。
-2、不允许出现linear的里程碑，特性标识。
+2、不允许出现路线图（hyper-roadmap issue）的里程碑、特性标识。
 3、一个特性开发（一个切片 / 一个 issue）内，doc 类提交至多 1 个、test 类提交至多 1 个；
    中间产生的 doc/test 修正须在合入前 squash 进对应提交，不新增同类提交。细则见
    [commit-conventions.md](docs/reference/commit-conventions.md) 的「提交粒度」。
