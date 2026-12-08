@@ -2,7 +2,7 @@
 
 完整规则在
 [scripts/commit-message/commit-message.md](../../scripts/commit-message/commit-message.md)，
-本文件只记录与 git 历史、Linear 相关的补充约定。
+本文件只记录与 git 历史、路线图 issue 相关的补充约定。
 
 ## 标题
 
@@ -18,8 +18,8 @@
 **不写验证/追踪类尾部标签。** `Test:` / `Bug:` / `Fixed:` / `Change-Id:` /
 `Reviewed-on:` / `Reviewed-by:` 一律不写；`Co-Authored-By:` 归属行可以保留。
 
-验证证据不进 git 历史，进 Linear：切片结束那一条评论写清跑了什么、结果如何、报告在哪
-（见 `CLAUDE.md` §验证、§Each unit of work ends with a Linear sync）。没实际跑的检查
+验证证据不进 git 历史，进 GitHub issue 评论：切片结束那一条评论写清跑了什么、结果如何、报告在哪
+（见 `CLAUDE.md` §验证、§Each unit of work ends with a GitHub sync）。没实际跑的检查
 不能写成"已通过"，这条约束不随 `Test:` 标签一起消失。
 
 ## 提交粒度

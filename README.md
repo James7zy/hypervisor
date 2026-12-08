@@ -28,8 +28,8 @@ The generic code reaches the architecture only through `*_arch_*` hooks and
 `<arch/...>` headers, enforced by `make test`, which also builds the x86
 hypervisor on every run.
 
-The roadmap and its execution tracking live only in Linear
-([Hyper project](https://linear.app/jamestam/project/hyper-4cbc13150332)).
+The roadmap and its execution tracking live only in GitHub
+([James7zy/hyper-roadmap](https://github.com/James7zy/hyper-roadmap), private; moved from Linear on 2026-12-08).
 `M0`–`M16` in this repo are
 historical names, not the plan. Ordering rationale behind them:
 [ADR-0016](docs/adr/0016-acrn-model-roadmap-decisions.md),
