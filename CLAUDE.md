@@ -68,13 +68,14 @@ A research Type-1 multi-architecture hypervisor: ARM64 (AArch64) first, on QEMU 
 RK3588. The end goal is full feature parity on ARM64, AMD (SVM/NPT) and Intel (VT-x): Service VM,
 HSM, user-space DM, virtio and passthrough on all three. Priority is ARM64 > AMD > Intel; the Intel
 backend comes last and mostly ports ACRN's `arch/x86` code. RISC-V is out of scope (why and how the
-backend is selected: ADR-0032). ARM64 and AMD SVM run
-today (QEMU); the Intel VMX backend is not written yet. Inspired by ACRN, Xvisor and bao; the directory layout
+backend is selected: ADR-0032). ARM64, AMD SVM and Intel VMX run
+today (QEMU; VMX under nested KVM). Inspired by ACRN, Xvisor and bao; the directory layout
 mirrors ACRN's `hypervisor/`.
 
-**Current state**: the ACRN model runs on ARM64 and AMD (QEMU): Service VM with HSM,
+**Current state**: the ACRN model runs on ARM64, AMD and Intel (QEMU): Service VM with HSM,
 user-space DM launching VM2 with virtio, a static Linux VM1 the hypervisor reboots,
-10 ms time-slice scheduler; AMD also has PCI passthrough behind AMD-Vi. Progress and
+10 ms time-slice scheduler; PCI passthrough behind SMMUv3 / AMD-Vi / VT-d with MSI
+remapping on all three. Progress and
 what comes next are in Linear, not here.
 
 **The roadmap lives only in Linear**:
