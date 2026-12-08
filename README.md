@@ -9,7 +9,7 @@ and Intel VT-x last (ADR-0032).
 | ARM64 (QEMU `virt`) | **runs** a Service VM, a static Linux VM and a DM-launched VM2; `make test`, `make test-linux` |
 | ARM64 (RK3588) | planned (real-hardware bring-up) |
 | x86-64 AMD SVM (QEMU TCG) | **runs** two Linux VMs, a Service VM with DM-launched VM2 (virtio-pci) and PCI passthrough behind AMD-Vi; `make test-x86`, `make test-x86-linux`, `make test-x86-dm` |
-| x86-64 Intel VT-x | planned (`X86=vmx`; needs nested KVM) |
+| x86-64 Intel VT-x (QEMU + nested KVM) | **runs** the same as AMD, PCI passthrough behind VT-d; `X86=vmx` on `make test-x86`, `make test-x86-linux`, `make test-x86-dm` |
 
 ## Status
 

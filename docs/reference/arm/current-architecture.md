@@ -297,7 +297,7 @@
 >
 > **不包含：** [目标架构](target-architecture.md) 里还没落地的部分：直通（ARM 的 MMIO 直通；SMMUv3 见 HV-028/ARM 修订）、MSI、
 > vhost / ioeventfd、真机（RK3588）。`arch/x86/` 的 AMD SVM 后端已跑到同一层次（两个 Linux VM、Service VM + DM 拉起的
-> VM2、AMD-Vi 后的 PCI 直通），Intel VMX 后端未写，见 [x86 架构](../x86/architecture-x86.md)。
+> VM2、AMD-Vi 后的 PCI 直通），Intel VMX 后端在嵌套 KVM 上也已跑到同一层次（VT-d 后的 PCI 直通），见 [x86 架构](../x86/architecture-x86.md)。
 >
 > 历史快照 [架构鸟瞰](2026-06-21-architecture-zoom-out.md) 是 M3 时代的单 VM 视图，
 > 不反映现状。设计决定见 [ADR-0014](../../adr/0014-multi-vm-static-partition-el2-console.md)、
