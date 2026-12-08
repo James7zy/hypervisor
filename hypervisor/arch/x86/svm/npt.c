@@ -6,10 +6,12 @@
  * (PD) and 4 KB (PT) leaves; a 1 GB leaf is never made and never followed.
  * HV-046/Intel: the EPT is walked here too; a struct npt_fmt (npt.h) says
  * what a leaf looks like, everything else is shared.
- * ponytail: the twin of arm64's s2_table.c, kept function for function
- * (map_leaf, reclaim_path, split_at, prepare, leaf_cover ...); merge the
- * two with a per-format ops table (ACRN pgtable.c) when the first fix has
- * to be made in both.
+ * The twin of arm64's s2_table.c, kept function for function (map_leaf,
+ * reclaim_path, split_at, prepare, leaf_cover ...), and deliberately not
+ * merged with it: descriptor formats are ISA encodings that stay in arch/
+ * (ADR-0015), and the level count, leaf sizes and leaf encoding differ, so
+ * a shared walker would need a hook table instead of npt_fmt's data. A fix
+ * to the shared algorithm goes into both files.
  */
 #include <vm_mem.h>
 #include "npt.h"
