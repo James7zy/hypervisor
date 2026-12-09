@@ -219,8 +219,11 @@
 > [spec](../../superpowers/specs/2026-12-09-arm-optee-filter.md)。
 > 2a 片：Service VM 创建时以客户端 0 发 `VM_CREATED` 登记（[spec](../../superpowers/specs/2026-12-09-arm-optee-vm-register.md)）。
 > 2b 片：`CALL_WITH_ARG` / `RETURN_FROM_RPC` 经影子页转发——参数结构拷进 hypervisor 的页，NONCONTIG 页表逐页译成 PA 且必须是该 VM
-> 的可写 Normal-WB RAM（`s2_lookup_ram`）；`RPC_ALLOC` 本地回分配失败，只有外部中断 RPC 交回 guest
-> （[spec](../../superpowers/specs/2026-12-09-arm-optee-call-with-arg.md)）。
+> 的可写 Normal-WB RAM（`s2_lookup_ram`）（[spec](../../superpowers/specs/2026-12-09-arm-optee-call-with-arg.md)）。
+> 2c 片：OP-TEE 的 RPC 交给 guest（它是 supplicant）——`RPC_ALLOC` 给 OP-TEE 的是代表 guest 页的影子页（按 VM + cookie 记），
+> `RPC_CMD` 前后在影子与 guest 页之间拷贝，回程只取结果字段，`SHM_ALLOC` 交出的缓冲区照 2b 逐页翻译；影子页（含 2b 的）在第一次
+> std 调用时从 Stage-2 表页池取（`stage2_page_take`），没有 OP-TEE 客户端时一页不占
+> （[spec](../../superpowers/specs/2026-12-09-arm-optee-rpc-shm.md)）。
 >
 > **HV-036 修订（2026-12-03）**：通用 virq 核心加了注入限流。Service VM 用 `HC_VM_IRQ_THROTTLE(vmid, 间隔 µs)`（ABI 1.4）给某个 VM 设一个最小投递间隔：
 > 该 VM 的 DM 线和直通线第一次投递立即进行并开一个窗口，窗口内的投递只在 `virq_table.thr_pend` 里置位，窗口结束时由当前 pCPU 的 `hv_timer`
