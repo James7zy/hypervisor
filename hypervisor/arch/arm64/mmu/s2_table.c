@@ -24,7 +24,7 @@
 
 #define PAGE_SHIFT   12
 #define TABLE_ENTRIES 512U
-#define IPA_LIMIT    (1ULL << 39)           /* VTCR_EL2.T0SZ=25 */
+#define IPA_LIMIT    S2_IPA_LIMIT
 
 /* Per-selector (MemAttr[3:0], SH[1:0]) from DDI0487's stage-2 attribute
  * table: 0xF = Normal WB RW-allocate, 0x1 = Device-nGnRE, 0x5 = Normal
@@ -443,6 +443,75 @@ int s2_lookup(const u64 *root, u64 ipa, u64 *pa)
         return S2_EINVAL;
     *pa = (e & D_OA_MASK) | (ipa & (S2_PAGE_SIZE - 1ULL));
     return 0;
+}
+
+/* One pending run of physically contiguous Normal-WB leaves. */
+struct s2_run {
+    u64 pa, len;
+    s2_walk_fn fn;
+    void *arg;
+};
+
+static void s2_run_add(struct s2_run *r, u64 e, u64 size, u64 off, u64 len)
+{
+    u64 pa = (e & D_OA_MASK & ~(size - 1ULL)) + off;
+
+    if (((e >> 2) & 0xFULL) != s2_attr_bits[S2_ATTR_NORMAL_WB].memattr)
+        return;                             /* Device, NC: never cleaned */
+    if (r->len != 0U && r->pa + r->len == pa) {
+        r->len += len;
+        return;
+    }
+    if (r->len != 0U)
+        r->fn(r->pa, r->len, r->arg);
+    r->pa = pa;
+    r->len = len;
+}
+
+u64 s2_walk_wb(const u64 *root, u64 ipa, u64 len, s2_walk_fn fn, void *arg)
+{
+    struct s2_run r = { 0, 0, fn, arg };
+    u64 end = ipa + len;
+
+    if (root == NULL || len == 0U || ((ipa | len) & (S2_L2_BLOCK - 1ULL)) != 0U ||
+        end > IPA_LIMIT || end < ipa)
+        return IPA_LIMIT;
+    for (u64 a = ipa; a < end; ) {
+        u64 e1 = root[(a >> 30) & (TABLE_ENTRIES - 1U)];
+        u64 slot_end = (a | (S2_L1_BLOCK - 1ULL)) + 1ULL;
+        u64 stop = slot_end < end ? slot_end : end;
+
+        if ((e1 & D_VALID) == 0U) {
+            a = stop;
+            continue;
+        }
+        if ((e1 & 3ULL) != D_TABLE) {       /* 1 GB block: the part in range */
+            s2_run_add(&r, e1, S2_L1_BLOCK, a & (S2_L1_BLOCK - 1ULL), stop - a);
+            a = stop;
+            continue;
+        }
+        const u64 *l2 = (const u64 *)(uintptr_t)(e1 & D_OA_MASK);
+        for (; a < stop; a += S2_L2_BLOCK) {
+            u64 e2 = l2[(a >> 21) & (TABLE_ENTRIES - 1U)];
+
+            if ((e2 & D_VALID) == 0U)
+                continue;
+            if ((e2 & 3ULL) != D_TABLE) {
+                s2_run_add(&r, e2, S2_L2_BLOCK, 0, S2_L2_BLOCK);
+                continue;
+            }
+            const u64 *l3 = (const u64 *)(uintptr_t)(e2 & D_OA_MASK);
+            for (u32 k = 0; k < TABLE_ENTRIES; k++)
+                if ((l3[k] & D_VALID) != 0U)
+                    s2_run_add(&r, l3[k], S2_PAGE_SIZE, 0, S2_PAGE_SIZE);
+        }
+    }
+    if (r.len != 0U)
+        fn(r.pa, r.len, arg);
+    /* An unmapped 1 GB slot at the end: nothing more until the next slot. */
+    if ((root[((end - 1U) >> 30) & (TABLE_ENTRIES - 1U)] & D_VALID) == 0U)
+        return ((end - 1U) | (S2_L1_BLOCK - 1ULL)) + 1U;
+    return end;
 }
 
 void s2_teardown(u64 *root, struct pg_pool *p)

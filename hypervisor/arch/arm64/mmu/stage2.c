@@ -5,6 +5,7 @@
 #include <printk.h>
 #include <vm_config.h>   /* struct vm_config (vmid / ram_pa) */
 #include <io_req.h>      /* the shared page registry */
+#include <cpu.h>       /* cpu_arch_map_ram, cpu_arch_dcache_clean */
 #include "s2_table.h"
 #include "el2_mmu.h"     /* MAIR_EL2 slot layout (EL2's own stage 1) */
 #include "stage2.h"
@@ -285,4 +286,41 @@ int stage2_gpa2hpa(struct vm *m, u64 gpa, u64 *pa)
         rc = s2_lookup(m->arch.s2_root, gpa, pa);
     spin_unlock(&s2_op_lock);
     return rc;
+}
+
+/* One Normal-WB run (at most 2 MB, see stage2_clean_ram), cleaned +
+ * invalidated to PoC through this pCPU's RAM window. */
+static void flush_run(u64 pa, u64 len, void *arg)
+{
+    u64 *done = arg;
+    void *va = cpu_arch_map_ram((uintptr_t)pa, (size_t)len);
+
+    if (va == NULL) {
+        printk("[hv] stage2: clean 0x%lx +0x%lx: no RAM window\n",
+               (unsigned long)pa, (unsigned long)len);
+        return;
+    }
+    cpu_arch_dcache_clean(va, (size_t)len);
+    cpu_arch_unmap_ram(va, (size_t)len);
+    *done += len;
+}
+
+u64 stage2_clean_ram(struct vm *m)
+{
+    u64 done = 0;
+
+    /* The table lock is shared by every VM (MSI injection and DM memory
+     * ops take it too), so it is held for one 2 MB of IPA at a time, never
+     * for the whole VM.
+     * ponytail: the trapping vCPU still runs the whole clean without
+     * yielding (about 1 s per 256 MB on TCG), stalling only its own pCPU;
+     * split it across returns to the guest once a latency-bound VM shares
+     * a pCPU with a guest that uses set/way. */
+    for (u64 ipa = 0; ipa < S2_IPA_LIMIT; ) {
+        spin_lock(&s2_op_lock);
+        ipa = m->arch.s2_root == NULL ? S2_IPA_LIMIT :
+              s2_walk_wb(m->arch.s2_root, ipa, S2_L2_BLOCK, flush_run, &done);
+        spin_unlock(&s2_op_lock);
+    }
+    return done;
 }

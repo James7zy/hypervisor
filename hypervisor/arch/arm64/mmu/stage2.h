@@ -21,4 +21,8 @@ void stage2_activate(const struct vcpu *vcpu);
 int stage2_region_op(struct vm *m, u32 op, u64 ipa, u64 pa, u64 len, u32 attr);
 int stage2_gpa2hpa(struct vm *m, u64 gpa, u64 *pa);
 
+/* Clean + invalidate to PoC every Normal-WB page the VM maps (guest set/way
+ * maintenance). Returns the bytes cleaned. */
+u64 stage2_clean_ram(struct vm *m);
+
 #endif /* ARCH_STAGE2_H */

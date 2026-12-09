@@ -28,6 +28,7 @@
 #define S2_PAGE_SIZE    0x1000ULL
 #define S2_L2_BLOCK     0x200000ULL
 #define S2_L1_BLOCK     0x40000000ULL
+#define S2_IPA_LIMIT    (1ULL << 39)        /* VTCR_EL2.T0SZ=25 */
 
 
 /*
@@ -91,5 +92,18 @@ int s2_lookup(const u64 *root, u64 ipa, u64 *pa);
  * below it to `p`; `root` itself is left all-zero and stays the caller's.
  * The caller invalidates the VMID's TLB entries afterwards. */
 void s2_teardown(u64 *root, struct pg_pool *p);
+
+/*
+ * Call fn(pa, len, arg) for every Normal-WB leaf mapping [ipa, ipa+len), in
+ * IPA order, physically contiguous neighbours merged into one call (a block
+ * reports only its part in range). ipa and len are 2 MB aligned; anything
+ * else, or a range past the IPA space, visits nothing. Device and
+ * Non-cacheable leaves are skipped: cleaning them through a Normal mapping
+ * would invite speculative reads of device memory. Returns the next IPA
+ * worth walking: ipa+len, or the end of the 1 GB slot when that slot is
+ * unmapped; S2_IPA_LIMIT for a bad range.
+ */
+typedef void (*s2_walk_fn)(u64 pa, u64 len, void *arg);
+u64 s2_walk_wb(const u64 *root, u64 ipa, u64 len, s2_walk_fn fn, void *arg);
 
 #endif /* HV_S2_TABLE_H */

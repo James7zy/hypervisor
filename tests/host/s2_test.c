@@ -530,6 +530,87 @@ static void teardown_case(void)
     TEST_ASSERT(pg_pool_used(&pool) == 0);
 }
 
+/* s2_walk_wb: Normal-WB leaves only, in IPA order, contiguous PA merged. */
+static u64 walk_got[8][2];
+static u32 walk_n;
+
+static void walk_rec(u64 pa, u64 len, void *arg)
+{
+    TEST_ASSERT(arg == (void *)&walk_n);
+    if (walk_n < 8U) {
+        walk_got[walk_n][0] = pa;
+        walk_got[walk_n][1] = len;
+    }
+    walk_n++;
+}
+
+static void walk_case(void)
+{
+    bool flush = false;
+
+    reset();
+    walk_n = 0;
+    s2_walk_wb(root, 0, S2_IPA_LIMIT, walk_rec, &walk_n);
+    TEST_ASSERT(walk_n == 0);                       /* empty: no call */
+
+    /* 2 MB block + 4 pages right after it in PA: one run. */
+    TEST_ASSERT(s2_map(root, &pool, BLOCK_1G, 0x80000000ULL, BLOCK_2M,
+                       S2_ATTR_NORMAL_WB | S2_PROT_RW, &flush) == 0);
+    TEST_ASSERT(s2_map(root, &pool, BLOCK_1G + BLOCK_2M, 0x80200000ULL,
+                       4 * PAGE_4K, S2_ATTR_NORMAL_WB | S2_PROT_RO, &flush) == 0);
+    /* Device and NC pages: skipped. */
+    TEST_ASSERT(s2_map(root, &pool, BLOCK_1G + 2 * BLOCK_2M, 0x9000000ULL, PAGE_4K,
+                       S2_ATTR_DEVICE_nGnRE | S2_PROT_RW | S2_XN, &flush) == 0);
+    TEST_ASSERT(s2_map(root, &pool, BLOCK_1G + 3 * BLOCK_2M, 0x90000000ULL, PAGE_4K,
+                       S2_ATTR_NORMAL_NC | S2_PROT_RW, &flush) == 0);
+    /* A page elsewhere in PA, then a 1 GB block. */
+    TEST_ASSERT(s2_map(root, &pool, 2 * BLOCK_1G, 0x88000000ULL, PAGE_4K,
+                       S2_ATTR_NORMAL_WB | S2_PROT_RW, &flush) == 0);
+    TEST_ASSERT(s2_map(root, &pool, 4 * BLOCK_1G, 4 * BLOCK_1G, BLOCK_1G,
+                       S2_ATTR_NORMAL_WB | S2_PROT_RW, &flush) == 0);
+
+    s2_walk_wb(root, 0, S2_IPA_LIMIT, walk_rec, &walk_n);
+    TEST_ASSERT(walk_n == 3);
+    TEST_ASSERT(walk_got[0][0] == 0x80000000ULL && walk_got[0][1] == BLOCK_2M + 4 * PAGE_4K);
+    TEST_ASSERT(walk_got[1][0] == 0x88000000ULL && walk_got[1][1] == PAGE_4K);
+    TEST_ASSERT(walk_got[2][0] == 4 * BLOCK_1G && walk_got[2][1] == BLOCK_1G);
+
+    /* A 2 MB window: only what it maps; a 1 GB block reports its part. */
+    walk_n = 0;
+    s2_walk_wb(root, BLOCK_1G + BLOCK_2M, BLOCK_2M, walk_rec, &walk_n);
+    TEST_ASSERT(walk_n == 1);
+    TEST_ASSERT(walk_got[0][0] == 0x80200000ULL && walk_got[0][1] == 4 * PAGE_4K);
+    walk_n = 0;
+    s2_walk_wb(root, 4 * BLOCK_1G + 3 * BLOCK_2M, BLOCK_2M, walk_rec, &walk_n);
+    TEST_ASSERT(walk_n == 1);
+    TEST_ASSERT(walk_got[0][0] == 4 * BLOCK_1G + 3 * BLOCK_2M && walk_got[0][1] == BLOCK_2M);
+    /* Walking every 2 MB covers the same bytes as one walk. */
+    u64 total = 0;
+    for (u64 a = 0; a < 8 * BLOCK_1G; a += BLOCK_2M) {
+        walk_n = 0;
+        s2_walk_wb(root, a, BLOCK_2M, walk_rec, &walk_n);
+        for (u32 i = 0; i < walk_n && i < 8U; i++)
+            total += walk_got[i][1];
+    }
+    TEST_ASSERT(total == BLOCK_2M + 4 * PAGE_4K + PAGE_4K + BLOCK_1G);
+    /* The next IPA: past the window, or past an unmapped 1 GB slot. */
+    TEST_ASSERT(s2_walk_wb(root, BLOCK_1G, BLOCK_2M, walk_rec, &walk_n) == BLOCK_1G + BLOCK_2M);
+    TEST_ASSERT(s2_walk_wb(root, 0, BLOCK_2M, walk_rec, &walk_n) == BLOCK_1G);
+    TEST_ASSERT(s2_walk_wb(root, 5 * BLOCK_1G + BLOCK_2M, BLOCK_2M, walk_rec, &walk_n) == 6 * BLOCK_1G);
+    u32 steps = 0;
+    for (u64 a = 0; a < S2_IPA_LIMIT; steps++)
+        a = s2_walk_wb(root, a, BLOCK_2M, walk_rec, &walk_n);
+    TEST_ASSERT(steps == 3 * 512U + (512U - 3U));   /* 3 mapped slots by 2 MB */
+    /* Unaligned or out-of-range: nothing, and the walk ends. */
+    walk_n = 0;
+    TEST_ASSERT(s2_walk_wb(root, BLOCK_1G + PAGE_4K, BLOCK_2M, walk_rec, &walk_n) == S2_IPA_LIMIT);
+    s2_walk_wb(root, BLOCK_1G, PAGE_4K, walk_rec, &walk_n);
+    s2_walk_wb(root, S2_IPA_LIMIT - BLOCK_2M, 2 * BLOCK_2M, walk_rec, &walk_n);
+    s2_walk_wb(NULL, 0, BLOCK_2M, walk_rec, &walk_n);
+    TEST_ASSERT(walk_n == 0);
+    s2_teardown(root, &pool);
+}
+
 int main(void)
 {
     teardown_case();
@@ -546,6 +627,7 @@ int main(void)
     arg_case();
     lookup_case();
     prot_case();
+    walk_case();
 
     printf("s2 table %s (%d assertions)\n",
            tests_failed ? "FAIL" : "PASS", tests_run);
