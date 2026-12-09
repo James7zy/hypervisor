@@ -3,6 +3,7 @@ arm64: SMMUv3 at 0x9050000: on, Stage 2, every StreamID aborted
 arm64: GIC ITS at 0x8080000: on, LPIs 8192-8255 for passthrough MSIs
 [hv] PCI 1:0.0 1234:11e8 -> VM1
 [hv]   BAR0 mem 0x10200000 +0x100000
+[hv]   seen by VM1 at 0:2.0
 [vm1] [svm] smmu: config space through the hypervisor: edu, BAR0 placed and sized, not moved; others all ones
 [vm1] [svm] smmu: vITS present
 [vm1] [svm] smmu: DMA inside the domain arrived

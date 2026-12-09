@@ -1584,20 +1584,24 @@ def run(log):
               f"{dm4[-1][4:]}, config and BAR still answer; destroyed: quiesced x{len(quiet)}, "
               f"{len(steps)} assign/deassign/lifecycle steps exact", flush=True)
         # HV-061/MSI-X: end to end. A real-time VM2 is given QEMU's e1000e
-        # (00:04.0); its DM exits, then e1000e_msix.ko raises each of the
+        # -- HV-064/ARM-b: behind a PCIe root port, host 01:00.0 (StreamID and
+        # ITS DeviceID 0x100), seen by VM2 at the port's 00:04.0 -- its DM
+        # exits, then e1000e_msix.ko raises each of the
         # 5 vectors (the table trapped, each vector bound -- physical ITS
         # EventID i -- and its message the hypervisor's), masks vector 2
         # (the device's mask bit: it keeps the message pending, the PBA
         # read through the trap shows it) and unmasks it.
         mark = len(q.transcript)
         q.command(f"/hyper-dm --vmid 2 --kernel /vm2/Image --ramdisk /vm2/initrd.cpio.gz --bootargs '{VM2_ARGS}' "
-                  "--cpu_affinity 3,2 --rtvm --pt 0x20 > /tmp/dm5.log 2>&1 & echo $! > /tmp/dm5.pid")
+                  "--cpu_affinity 3,2 --rtvm --pt 0x100 > /tmp/dm5.log 2>&1 & echo $! > /tmp/dm5.pid")
         vm2_shell(q)
-        assert re.search(r"^\[hv\] PCI 0:4\.0 8086:10d3 -> VM2$", q.transcript[mark:], re.M), "no assign line"
+        assert re.search(r"^\[hv\] PCI 1:0\.0 8086:10d3 -> VM2\n(?:.*\n)*?\[hv\]   seen by VM2 at 0:4\.0$",
+                         q.transcript[mark:], re.M), "no assign line"
         q.focus(0)
         dm5 = q.command("kill -TERM $(cat /tmp/dm5.pid); wait $(cat /tmp/dm5.pid); echo rc=$?; cat /tmp/dm5.log",
                         timeout=30)
-        assert "rc=0" in dm5.splitlines() and "dm: vm2 real-time, left running" in dm5, dm5
+        assert "rc=0" in dm5.splitlines() and "dm: vm2 real-time, left running" in dm5 and \
+            "dm: vm2 device 0x100 INTx: none, MSI only" in dm5, dm5
         q.focus(2)
         mlines, mrows, mchips = msix_check(q.command(MSIX_CMD.format(bb="", ko="/e1000e_msix.ko"), timeout=30))
         assert mlines == [l.format("0000:00:04.0") for l in MSIX_OK] and msix_rows_ok(mrows) and \
@@ -1608,7 +1612,8 @@ def run(log):
         got = [l for l in q.command("/hsm_test 0 vmop pause 2; /hsm_test 0 vmop destroy 2", timeout=30).splitlines()
                if l.startswith("HSM: ")]
         assert got == ["HSM: vm0 pause rc 0", "HSM: vm0 destroy rc 0"], got
-        print(f"HV-061/MSI-X ARM: real-time VM2 --pt 0x20 (e1000e), DM exited: 5 MSI-X vectors each on its own "
+        print(f"HV-061/MSI-X ARM, HV-064/ARM-b: real-time VM2 --pt 0x100 (e1000e behind a root port, "
+              f"seen at 00:04.0), DM exited: 5 MSI-X vectors each on its own "
               f"({mchips[0]}, rows {mrows}); vector 2 masked: not delivered, PBA 0x4; unmasked: delivered once, "
               f"PBA 0x0", flush=True)
         # DM-004/common (ADR-0038): the DM launches the post-launched VM2 on

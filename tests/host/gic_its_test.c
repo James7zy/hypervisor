@@ -56,6 +56,10 @@ static void test_cmds(void)
 static void test_unusable(void)
 {
     TEST_ASSERT(its_unusable(GICD_OK, GITS_OK, 4) == NULL);
+    /* HV-064/ARM-b: Devbits + 1 DeviceID bits, at most 16. */
+    TEST_ASSERT(its_dev_bits(GITS_OK) == 16U);
+    TEST_ASSERT(its_dev_bits((GITS_OK & ~(0x1FULL << 13)) | 7ULL << 13) == 8U);
+    TEST_ASSERT(its_dev_bits((GITS_OK & ~(0x1FULL << 13)) | 31ULL << 13) == 16U);
     TEST_ASSERT(its_unusable(GICD_OK & ~(1U << 17), GITS_OK, 4) != NULL);          /* no LPIs */
     TEST_ASSERT(its_unusable((1U << 17) | (12U << 19), GITS_OK, 4) != NULL);       /* 13 ID bits */
     TEST_ASSERT(its_unusable((1U << 17) | (13U << 19), GITS_OK, 4) == NULL);       /* 14: enough */
@@ -85,23 +89,28 @@ static void test_baser(void)
     u64 b;
 
     /* 256 devices x 8 bytes: one page of each size. */
-    b = its_baser(dev, 0, 0xD5040000ULL, ITS_DEVS);
+    b = its_baser(dev, 0, 0xD5040000ULL, 256U, ITS_TABLE_MAX);
     TEST_ASSERT(b == (V | attr | dev | 0xD5040000ULL));                  /* Size 0: one page */
-    b = its_baser(dev, 2, 0xD5040000ULL, ITS_DEVS);
+    b = its_baser(dev, 2, 0xD5040000ULL, 256U, ITS_TABLE_MAX);
     TEST_ASSERT(b == (V | attr | dev | 2ULL << 8 | 0xD5040000ULL));
     TEST_ASSERT(GITS_BASER_TYPE(b) == GITS_BASER_DEVICE && (b & 1ULL << 62) == 0);  /* flat */
-    TEST_ASSERT(GITS_BASER_TYPE(its_baser(coll, 1, 0xD5050000ULL, 4)) == GITS_BASER_COLL);
+    TEST_ASSERT(GITS_BASER_TYPE(its_baser(coll, 1, 0xD5050000ULL, 4, ITS_TABLE_MAX)) == GITS_BASER_COLL);
     /* 32-byte entries: two 4 KB pages, one 16 KB page. */
-    b = its_baser(1ULL << 56 | 31ULL << 48, 0, 0xD5040000ULL, ITS_DEVS);
+    b = its_baser(1ULL << 56 | 31ULL << 48, 0, 0xD5040000ULL, 256U, ITS_TABLE_MAX);
     TEST_ASSERT((b & 0xFF) == 1 && (b & 0xFFFFFFFFF000ULL) == 0xD5040000ULL);
-    TEST_ASSERT((its_baser(1ULL << 56 | 31ULL << 48, 1, 0xD5040000ULL, ITS_DEVS) & 0xFF) == 0);
+    TEST_ASSERT((its_baser(1ULL << 56 | 31ULL << 48, 1, 0xD5040000ULL, 256U, ITS_TABLE_MAX) & 0xFF) == 0);
     /* Writable bits the register held are not carried over; past the
      * 64 KB slot, or a page size code beyond 64 KB, is refused. */
-    TEST_ASSERT(its_baser(dev | 0x123ULL | 1ULL << 62, 0, 0xD5040000ULL, ITS_DEVS) ==
+    TEST_ASSERT(its_baser(dev | 0x123ULL | 1ULL << 62, 0, 0xD5040000ULL, 256U, ITS_TABLE_MAX) ==
                 (V | attr | dev | 0xD5040000ULL));
-    TEST_ASSERT(its_baser(dev, 0, 0xD5040000ULL, 0x2001) == 0);           /* 64 KB + 8 */
-    TEST_ASSERT(its_baser(dev, 0, 0xD5040000ULL, 0x2000) != 0);
-    TEST_ASSERT(its_baser(dev, 3, 0xD5040000ULL, ITS_DEVS) == 0);
+    TEST_ASSERT(its_baser(dev, 0, 0xD5040000ULL, 0x2001, ITS_TABLE_MAX) == 0);           /* 64 KB + 8 */
+    TEST_ASSERT(its_baser(dev, 0, 0xD5040000ULL, 0x2000, ITS_TABLE_MAX) != 0);
+    TEST_ASSERT(its_baser(dev, 3, 0xD5040000ULL, 256U, ITS_TABLE_MAX) == 0);
+    /* HV-064/ARM-b: the Device table's own slot holds 2^16 8-byte entries,
+     * not 2^16 16-byte ones (the driver then tries 15 bits). */
+    TEST_ASSERT(its_baser(dev, 0, 0xD5040000ULL, 1U << 16, ITS_DEV_TABLE_MAX) != 0);
+    TEST_ASSERT(its_baser(1ULL << 56 | 15ULL << 48, 0, 0xD5040000ULL, 1U << 16, ITS_DEV_TABLE_MAX) == 0);
+    TEST_ASSERT(its_baser(1ULL << 56 | 15ULL << 48, 0, 0xD5040000ULL, 1U << 15, ITS_DEV_TABLE_MAX) != 0);
     /* The LPI tables cover INTIDs below 16384. */
     TEST_ASSERT(ITS_PROP_SIZE == 8192U && ITS_PEND_SIZE == 2048U && ITS_ITT_SIZE >= 32U * 16U);
 }
@@ -135,6 +144,25 @@ static void test_bind(void)
     TEST_ASSERT(2U <= ITS_BATCH);
 }
 
+/* HV-064/ARM-b: a device keeps its ITT; a new one takes the first free;
+ * the last event gone, another device reuses it; a full pool is refused. */
+static void test_itt_pick(void)
+{
+    struct its_itt pool[3] = { 0 };
+
+    TEST_ASSERT(its_itt_pick(pool, 3, 0x100) == 0);
+    pool[0] = (struct its_itt){ 0x100, 1 };
+    TEST_ASSERT(its_itt_pick(pool, 3, 0x100) == 0);
+    TEST_ASSERT(its_itt_pick(pool, 3, 0x10) == 1);
+    pool[1] = (struct its_itt){ 0x10, 2 };
+    pool[0].n_ev = 0;                                       /* 0x100 unbound */
+    TEST_ASSERT(its_itt_pick(pool, 3, 0x100) == 0 && its_itt_pick(pool, 3, 0x20) == 0);
+    TEST_ASSERT(its_itt_pick(pool, 3, 0x10) == 1);
+    pool[0] = (struct its_itt){ 0x20, 1 };
+    pool[2] = (struct its_itt){ 0x30, 1 };
+    TEST_ASSERT(its_itt_pick(pool, 3, 0x40) == 3 && its_itt_pick(pool, 3, 0x30) == 2);
+}
+
 int main(void)
 {
     test_cmds();
@@ -142,6 +170,7 @@ int main(void)
     test_rdbase();
     test_baser();
     test_bind();
+    test_itt_pick();
     printf("gic_its %s (%d assertions)\n", tests_failed ? "FAIL" : "PASS", tests_run);
     return tests_failed != 0;
 }

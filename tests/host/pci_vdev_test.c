@@ -172,7 +172,7 @@ static void reset(void)
 
 static void test_bars(void)
 {
-    struct pci_vdev v = { .p = &dev };
+    struct pci_vdev v = { .p = &dev, .vbdf = 0x20 };
 
     reset();
     TEST_ASSERT(pci_vdev_read(&v, 0x00, 4) == 0x11E81234U);
@@ -203,7 +203,7 @@ static void test_bars(void)
 
 static void test_cmd(void)
 {
-    struct pci_vdev v = { .p = &dev };
+    struct pci_vdev v = { .p = &dev, .vbdf = 0x20 };
 
     reset();
     /* Every command bit and every status bit: only Memory, Bus Master and
@@ -219,13 +219,17 @@ static void test_cmd(void)
     writes = 0;
     pci_vdev_write(&v, 0x06, 2, 0xFFFFU);
     TEST_ASSERT(writes == 0U && pci_vdev_read(&v, 0x06, 2) == 0x0210U);
+    /* HV-064/ARM-b: seen away from its host BDF, INTx Disable stays set. */
+    v.vbdf = 0x40;
+    pci_vdev_write(&v, 0x04, 2, 0x0006U);
+    TEST_ASSERT(pci_vdev_read(&v, 0x04, 2) == 0x0407U);              /* I/O Space is the host's */
 }
 
 /* A reset the guest started cleared the BARs: Memory Space on puts them
  * back before decoding starts; already on, nothing is rewritten. */
 static void test_restore(void)
 {
-    struct pci_vdev v = { .p = &dev };
+    struct pci_vdev v = { .p = &dev, .vbdf = 0x20 };
 
     reset();
     put32(0x04, 0x00100000U);
@@ -249,7 +253,7 @@ static void test_restore(void)
  * Device Control (Initiate FLR here) goes through. */
 static void test_pcie(void)
 {
-    struct pci_vdev v = { .p = &dev };
+    struct pci_vdev v = { .p = &dev, .vbdf = 0x20 };
 
     reset();
     put32(0x34, 0x40U);
@@ -273,7 +277,7 @@ static void test_pcie(void)
 
 static void test_rest(void)
 {
-    struct pci_vdev v = { .p = &dev };
+    struct pci_vdev v = { .p = &dev, .vbdf = 0x20 };
 
     reset();
     /* The rest of the header is dropped: interrupt line, latency, BIST. */
@@ -315,7 +319,7 @@ static void mreset(void)
 
 static void test_msi(void)
 {
-    struct pci_vdev v = { .p = &mdev };
+    struct pci_vdev v = { .p = &mdev, .vbdf = 0x20 };
 
     mreset();
     v.msix[0].ctl = 1;
@@ -367,7 +371,7 @@ static void test_msi(void)
 static void test_msi_pvm(void)
 {
     static const struct pci_pdev pdev = { .bdf = 0x20, .msi = 0x40, .msi_ctl = 0x0100U };
-    struct pci_vdev v = { .p = &pdev };
+    struct pci_vdev v = { .p = &pdev, .vbdf = 0x20 };
 
     reset();
     put32(0x40, 0x01000005U);

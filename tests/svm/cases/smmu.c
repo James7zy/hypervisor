@@ -29,14 +29,14 @@
 
 #define ECAM_BASE 0x3f000000UL
 #define OTHER     (ECAM_BASE + (0x18UL << 12))      /* 00:03.0, VM0's */
+/* 00:02.0 -- HV-064/ARM-b: behind the root port too, VM1 sees its edu
+ * there, at the port's slot (host 01:00.0, StreamID 0x100). */
+#define VM1_ECAM  (ECAM_BASE + (0x10UL << 12))
 #ifdef SMMU_BRIDGE
-/* HV-064: VM1's edu behind a PCIe root port at 00:02.0, so 01:00.0 (StreamID
- * 0x100), its BAR in the port's window, after bus 0's BARs. */
-#define VM1_ECAM  (ECAM_BASE + (0x100UL << 12))
+/* HV-064: its BAR in the port's window, after bus 0's BARs. */
 #define VM1_BAR   0x10200000UL
 #define VM0_BAR   0x10000000UL
 #else
-#define VM1_ECAM  (ECAM_BASE + (0x10UL << 12))      /* 00:02.0 */
 #define VM1_BAR   0x10000000UL                      /* the hypervisor placed it */
 #define VM0_BAR   0x10100000UL
 #endif
@@ -99,6 +99,8 @@ static int config_space(void)
         return 4;
     if (r32(ECAM + 0x100) != 0xffffffffU || r64(ECAM) != ~0UL)
         return 5;
+    if (r32(ECAM_BASE + (0x100UL << 12)) != 0xffffffffU)
+        return 6;                                   /* host 01:00.0: not its view */
     return 0;
 }
 #endif

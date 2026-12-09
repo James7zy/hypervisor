@@ -169,7 +169,7 @@ static void test_pt_intx(void)
 
     TEST_ASSERT(guest_pt_intx(0x10, &h, &v) == 0 && h == 37U && v == 37U);
     TEST_ASSERT(guest_pt_intx(0x08, &h, &v) == 0 && h == 36U && v == 36U);
-    TEST_ASSERT(guest_pt_intx(0x110, &h, &v) == -EINVAL);
+    TEST_ASSERT(guest_pt_intx(0x110, &h, &v) == -ENOENT);       /* behind a root port: MSI only */
     intr_calls = 0;
     TEST_ASSERT(launch_create(&ctx) == 0 && intr_calls == 1 &&
                 last_intr.vmid == 2 && last_intr.phys == 37 && last_intr.virq == 37 &&
