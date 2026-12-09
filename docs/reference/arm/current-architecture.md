@@ -214,9 +214,13 @@
 >
 > **OP-TEE 调用过滤（HV-010/ARM-b 第 1 片，2026-12-09）**：转发不再原样：FORWARD 之后先过 `vmexit/optee_med.c` 的白名单（照 Xen）。
 > 只转发不带内存的 OP-TEE 调用（UID、版本、OS UUID / 版本、SHM 缓存开关），x1–x7 清零；`GET_SHM_CONFIG` 本地回 `ENOTAVAIL`；
-> `EXCHANGE_CAPABILITIES` 双向过滤；其余（`CALL_WITH_ARG`、RPC 返回、`VM_CREATED` 等、Trusted App、其他 Trusted OS）在 EL2 拒绝并打印
-> `[hv] optee: VM<n> call 0x... refused`（封顶 64 行）。带内存调用的翻译是下一片。见
+> `EXCHANGE_CAPABILITIES` 双向过滤；其余（`CALL_WITH_REGD_ARG` / `CALL_WITH_RPC_ARG`、`VM_CREATED` 等、Trusted App、其他 Trusted OS）
+> 在 EL2 拒绝并打印 `[hv] optee: VM<n> call 0x... refused`（封顶 64 行）。见
 > [spec](../../superpowers/specs/2026-12-09-arm-optee-filter.md)。
+> 2a 片：Service VM 创建时以客户端 0 发 `VM_CREATED` 登记（[spec](../../superpowers/specs/2026-12-09-arm-optee-vm-register.md)）。
+> 2b 片：`CALL_WITH_ARG` / `RETURN_FROM_RPC` 经影子页转发——参数结构拷进 hypervisor 的页，NONCONTIG 页表逐页译成 PA 且必须是该 VM
+> 的可写 Normal-WB RAM（`s2_lookup_ram`）；`RPC_ALLOC` 本地回分配失败，只有外部中断 RPC 交回 guest
+> （[spec](../../superpowers/specs/2026-12-09-arm-optee-call-with-arg.md)）。
 >
 > **HV-036 修订（2026-12-03）**：通用 virq 核心加了注入限流。Service VM 用 `HC_VM_IRQ_THROTTLE(vmid, 间隔 µs)`（ABI 1.4）给某个 VM 设一个最小投递间隔：
 > 该 VM 的 DM 线和直通线第一次投递立即进行并开一个窗口，窗口内的投递只在 `virq_table.thr_pend` 里置位，窗口结束时由当前 pCPU 的 `hv_timer`
