@@ -256,7 +256,9 @@ static int optee_copy(u32 vm_id, u64 ipa, void *buf, u32 len, bool to_vm)
     return 0;
 }
 
-static const struct optee_port optee_port = { smc_forward, optee_ram_pa, optee_copy };
+static const struct optee_port optee_port = {
+    smc_forward, optee_ram_pa, optee_copy, stage2_page_take
+};
 
 /* EC=0x17, trapped smc (HCR_EL2.TSC). A trapped smc reports ELR AT the
  * instruction (unlike hvc), so step past it first -- before the local leg,

@@ -309,6 +309,18 @@ int stage2_gpa2hpa(struct vm *m, u64 gpa, u64 *pa)
     return rc;
 }
 
+u64 *stage2_page_take(void)
+{
+    u64 *pg;
+
+    if (!s2_pool_ready)
+        return NULL;
+    spin_lock(&s2_op_lock);
+    pg = pg_pool_alloc(&s2_pool);
+    spin_unlock(&s2_op_lock);
+    return pg;
+}
+
 int stage2_ram_gpa2hpa(struct vm *m, u64 gpa, u64 *pa)
 {
     int rc = S2_EINVAL;

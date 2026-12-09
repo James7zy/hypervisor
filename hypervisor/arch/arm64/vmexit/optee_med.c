@@ -10,13 +10,12 @@
  * through with their argument registers cleared. CALL_WITH_ARG is copied
  * into a shadow page of the hypervisor's, each guest address in it turned
  * into the PA of the VM's own RAM; OP-TEE only ever sees the shadow, so
- * the guest cannot change what was checked. Every other ID -- the other
- * memory-carrying calls, the hypervisor-only VM_CREATED / VM_DESTROYED and
- * BOOT_SECONDARY, other Trusted OSes and Trusted Apps, SMC64 forms -- is
- * refused.
- * shortcut: OP-TEE's RPC memory requests are answered "no memory" here, so
- * only pseudo and embedded TAs work, none loaded from the REE file system;
- * translating RPC_ALLOC / RPC_CMD is the next slice.
+ * the guest cannot change what was checked. OP-TEE's RPCs go to the guest
+ * the same way: the page it asks for RPC arguments is a shadow of the
+ * guest's page, copied out before and back after each RPC_CMD. Every other
+ * ID -- the other memory-carrying calls, the hypervisor-only VM_CREATED /
+ * VM_DESTROYED and BOOT_SECONDARY, other Trusted OSes and Trusted Apps,
+ * SMC64 forms -- is refused.
  */
 #define OPTEE_FAST(n)             (0xB2000000U | (n))
 #define OPTEE_CALLS_UID           0xBF00FF01U
@@ -36,7 +35,12 @@
 #define OPTEE_RETURN_EBADADDR     0x4U
 #define OPTEE_UNKNOWN_FUNCTION    0xFFFFFFFFU
 #define OPTEE_RPC_PREFIX          0xFFFF0000U
+#define OPTEE_RPC_ALLOC           0xFFFF0000U
+#define OPTEE_RPC_FREE            0xFFFF0002U
 #define OPTEE_RPC_FOREIGN_INTR    0xFFFF0004U
+#define OPTEE_RPC_CMD             0xFFFF0005U
+#define OPTEE_RPC_CMD_SHM_ALLOC   6U
+#define TEE_ERROR_OUT_OF_MEMORY   0xFFFF000CU
 
 /* struct optee_msg_arg (OP-TEE core/include/optee_msg.h): a 32-byte header,
  * num_params at byte 28, then 32-byte params { attr, a, b, c }; a temporary
@@ -49,7 +53,11 @@
 #define MSG_ATTR_META             (1ULL << 8)
 #define MSG_ATTR_NONCONTIG        (1ULL << 9)
 #define MSG_ATTR_CACHE            (7ULL << 16)
+#define MSG_TYPE_VALUE_OUTPUT     0x2ULL
+#define MSG_TYPE_VALUE_INOUT      0x3ULL
+#define MSG_TYPE_RMEM_INPUT       0x5ULL
 #define MSG_TYPE_TMEM_INPUT       0x9ULL
+#define MSG_TYPE_TMEM_OUTPUT      0xAULL
 #define MSG_TYPE_TMEM_INOUT       0xBULL
 /* a NONCONTIG page list: 511 page addresses, then the next list page's */
 #define MSG_LIST_PAGES            (MSG_PAGE / 8U - 1U)
@@ -61,16 +69,17 @@ struct msg_param {
 /* An in-flight CALL_WITH_ARG and its shadow: the argument page and one
  * page list. More calls than OP-TEE has threads could only wait, and a
  * guest told ETHREAD_LIMIT waits the same way.
- * shortcut: OPTEE_CALLS shadows in the image (it must end below the Service
- * VM's RAM), one NONCONTIG param each, of at most 511 pages (2 MB); take the
- * pages from a pool when OP-TEE runs more threads, chain list pages when a
- * larger buffer is registered. */
+ * shortcut: one NONCONTIG param each, of at most 511 pages (2 MB), and the
+ * same for an SHM_ALLOC buffer (a TA over 2 MB fails to load); chain list
+ * pages when a larger buffer is needed. */
 enum { CALL_FREE, CALL_RUNNING, CALL_SUSPENDED };
 
 struct optee_call {
     u32 state;
     u32 vm_id;
     u32 thread;          /* OP-TEE's thread, while SUSPENDED */
+    u32 rpc;             /* the RPC the guest is answering, while SUSPENDED */
+    u64 rpc_a;           /* its a1:a2: a size, or a cookie */
     u32 arg_len;
     u32 list_param;      /* 1 + index of the NONCONTIG param, 0 if none */
     u64 arg_ipa;
@@ -78,9 +87,47 @@ struct optee_call {
 };
 
 static struct optee_call calls[OPTEE_CALLS];
-/* EL2 maps its image 1:1, so these pages' addresses are what OP-TEE reads. */
-static u8 shadow[OPTEE_CALLS][2][MSG_PAGE] __attribute__((aligned(MSG_PAGE)));
+/* Each call's two shadow pages, and below each RPC argument page: taken at
+ * the first std call, so none without OP-TEE's clients. Their addresses are
+ * what OP-TEE reads. */
+static u8 *shadow[OPTEE_CALLS][2];
 static struct spinlock calls_lock = SPINLOCK_INIT;
+
+/* The pages OP-TEE took for RPC arguments (RPC_ALLOC), each the shadow of
+ * a guest page and named by the guest's cookie. A thread keeps its page
+ * until RPC_FREE or DISABLE_SHM_CACHE, so one per OP-TEE thread. */
+struct rpc_arg {
+    bool used;
+    u32 vm_id;
+    u64 cookie;
+    u64 ipa;
+};
+
+static struct rpc_arg rpc_args[OPTEE_CALLS];
+static u8 *rpc_shadow[OPTEE_CALLS];
+static bool shadows_ready;
+
+static bool take(u8 **pg, const struct optee_port *p)
+{
+    if (*pg == NULL)
+        *pg = (u8 *)p->page();
+    return *pg != NULL;
+}
+
+/* Every shadow page, taken once; a short pool leaves the rest for the next
+ * call to take. Lock order: calls_lock, then the pool's (s2_op_lock). */
+static bool shadows_take(const struct optee_port *p)
+{
+    bool ok = true;
+
+    spin_lock(&calls_lock);
+    for (u32 i = 0; i < OPTEE_CALLS && !shadows_ready && ok; i++)
+        ok = take(&shadow[i][0], p) && take(&shadow[i][1], p) && take(&rpc_shadow[i], p);
+    if (ok)
+        shadows_ready = true;
+    spin_unlock(&calls_lock);
+    return ok;
+}
 
 /* OP-TEE's client IDs: 0 is the hypervisor (HYP_CLNT_ID), so a VM is its
  * id + 1 (Xen's precedent). A guest never chooses its own. */
@@ -135,6 +182,61 @@ static void call_set(struct optee_call *c, u32 state)
     spin_unlock(&calls_lock);
 }
 
+static u64 pair(u64 hi, u64 lo)
+{
+    return ((u64)(u32)hi << 32) | (u32)lo;
+}
+
+/* vm_id's RPC argument page named `cookie`: its index, or OPTEE_CALLS.
+ * Under calls_lock. */
+static u32 rpc_index(u32 vm_id, u64 cookie)
+{
+    u32 i;
+
+    for (i = 0; i < OPTEE_CALLS; i++) {
+        if (rpc_args[i].used && rpc_args[i].vm_id == vm_id && rpc_args[i].cookie == cookie)
+            break;
+    }
+    return i;
+}
+
+static u32 rpc_find(u32 vm_id, u64 cookie)
+{
+    u32 i;
+
+    spin_lock(&calls_lock);
+    i = rpc_index(vm_id, cookie);
+    spin_unlock(&calls_lock);
+    return i;
+}
+
+/* A free page for vm_id's `cookie`, unless 0 (no page to OP-TEE) or in use. */
+static u32 rpc_add(u32 vm_id, u64 cookie, u64 ipa)
+{
+    u32 i = OPTEE_CALLS;
+
+    spin_lock(&calls_lock);
+    if (cookie != 0U && rpc_index(vm_id, cookie) == OPTEE_CALLS) {
+        for (i = 0; i < OPTEE_CALLS && rpc_args[i].used; i++) {
+        }
+        if (i < OPTEE_CALLS)
+            rpc_args[i] = (struct rpc_arg){ true, vm_id, cookie, ipa };
+    }
+    spin_unlock(&calls_lock);
+    return i;
+}
+
+static void rpc_drop(u32 vm_id, u64 cookie)
+{
+    u32 i;
+
+    spin_lock(&calls_lock);
+    i = rpc_index(vm_id, cookie);
+    if (i < OPTEE_CALLS)
+        rpc_args[i].used = false;
+    spin_unlock(&calls_lock);
+}
+
 /* The NONCONTIG list of param q, turned into PAs in `list`. */
 static bool xlate_list(struct optee_call *c, struct msg_param *q, u64 *list,
                        const struct optee_port *p)
@@ -154,14 +256,13 @@ static bool xlate_list(struct optee_call *c, struct msg_param *q, u64 *list,
             return false;
     }
     list[MSG_LIST_PAGES] = 0;                       /* no next list page */
-    c->guest_buf_ptr = q->a;
     q->a = (u64)(uintptr_t)list | off;
     return true;
 }
 
 /* The guest's argument at c->arg_ipa into sh[0], its addresses translated
  * (sh[1] the page list); false leaves nothing to forward. */
-static bool xlate_arg(struct optee_call *c, u8 (*sh)[MSG_PAGE], const struct optee_port *p)
+static bool xlate_arg(struct optee_call *c, u8 *const *sh, const struct optee_port *p)
 {
     const u32 off = (u32)(c->arg_ipa & (MSG_PAGE - 1U));
     u32 n;
@@ -190,6 +291,7 @@ static bool xlate_arg(struct optee_call *c, u8 (*sh)[MSG_PAGE], const struct opt
                 return false;
             continue;
         }
+        c->guest_buf_ptr = q->a;
         if (!tmem || c->list_param != 0U || !xlate_list(c, q, (u64 *)sh[1], p))
             return false;
         c->list_param = i + 1U;
@@ -197,14 +299,114 @@ static bool xlate_arg(struct optee_call *c, u8 (*sh)[MSG_PAGE], const struct opt
     return true;
 }
 
+/* RPC_CMD out: OP-TEE's argument in page i, as it wrote it, to the guest's
+ * page. A TMEM's buf_ptr would be a PA: OP-TEE gives none to a guest that
+ * has no reserved SHM, so one there is not passed on. */
+static bool rpc_out(u32 vm_id, u32 i, const struct optee_port *p)
+{
+    u8 *a = rpc_shadow[i];
+    const u32 n = ((const u32 *)a)[7];
+
+    if (n > MSG_MAX_PARAMS)
+        return false;
+    for (u32 k = 0; k < n; k++) {
+        const struct msg_param *q = (const struct msg_param *)(a + MSG_HDR + k * MSG_PARAM);
+        const u64 type = q->attr & MSG_ATTR_TYPE;
+
+        if (type >= MSG_TYPE_TMEM_INPUT && type <= MSG_TYPE_TMEM_INOUT && q->a != 0U)
+            return false;
+    }
+    return p->copy(vm_id, rpc_args[i].ipa, a, MSG_HDR + n * MSG_PARAM, true) == 0;
+}
+
+/* SHM_ALLOC's answer g, the guest's buffer, into q as OP-TEE takes it: a
+ * page list translated into c's list page (OP-TEE copies it before it
+ * returns; it copied the call's own at entry), or one page. */
+static bool shm_alloc(struct optee_call *c, struct msg_param *q, struct msg_param *g,
+                      const struct optee_port *p)
+{
+    if (g->attr == (MSG_TYPE_TMEM_OUTPUT | MSG_ATTR_NONCONTIG)) {
+        if (!xlate_list(c, g, (u64 *)shadow[c - calls][1], p))
+            return false;
+    } else if (g->attr != MSG_TYPE_TMEM_OUTPUT || (g->a & (MSG_PAGE - 1U)) != 0U ||
+               g->b > MSG_PAGE || p->ram_pa(c->vm_id, g->a, &g->a) != 0) {
+        return false;
+    }
+    *q = *g;
+    return true;
+}
+
+/* RPC_CMD back: from the guest's page only its answer -- ret, ret_origin,
+ * the outputs of the params OP-TEE typed; SHM_ALLOC's buffer translated.
+ * OP-TEE's count, types and buffers stay. ret is written last: until then
+ * it is OP-TEE's preset TEE_ERROR_GENERIC, so a failed copy fails the RPC. */
+static void rpc_in(struct optee_call *c, const struct optee_port *p)
+{
+    const u32 i = rpc_find(c->vm_id, c->rpc_a);
+    u32 *h;
+    u32 gh[8];
+    u32 n;
+
+    if (i == OPTEE_CALLS)
+        return;                         /* not reached: only OP-TEE frees */
+    h = (u32 *)rpc_shadow[i];
+    n = h[7] <= MSG_MAX_PARAMS ? h[7] : 0U;
+    if (p->copy(c->vm_id, rpc_args[i].ipa, gh, MSG_HDR, false) != 0)
+        return;
+    for (u32 k = 0; k < n; k++) {
+        struct msg_param *q = (struct msg_param *)(rpc_shadow[i] + MSG_HDR + k * MSG_PARAM);
+        const u64 type = q->attr & MSG_ATTR_TYPE;
+        struct msg_param g;
+
+        if (p->copy(c->vm_id, rpc_args[i].ipa + MSG_HDR + k * MSG_PARAM, &g, MSG_PARAM,
+                    false) != 0)
+            return;
+        if (h[0] == OPTEE_RPC_CMD_SHM_ALLOC && k == 0U) {
+            if (gh[5] == 0U && !shm_alloc(c, q, &g, p)) {
+                h[5] = TEE_ERROR_OUT_OF_MEMORY;
+                return;
+            }
+        } else if (type == MSG_TYPE_VALUE_OUTPUT || type == MSG_TYPE_VALUE_INOUT) {
+            q->a = g.a;
+            q->b = g.b;
+            q->c = g.c;
+        } else if (type >= MSG_TYPE_RMEM_INPUT && type <= MSG_TYPE_TMEM_INOUT) {
+            q->b = g.b;                 /* size; RMEM's and TMEM's alike */
+        }
+    }
+    h[5] = gh[5];
+    h[6] = gh[6];
+}
+
+/* RPC_ALLOC back: the guest's page (x1:x2) for its cookie (x4:x5) becomes
+ * a shadow page; refused, OP-TEE gets PA 1 and cookie 0. */
+static void rpc_alloc_done(struct optee_call *c, const u64 *x, u64 *y,
+                           const struct optee_port *p)
+{
+    const u64 ipa = pair(x[1], x[2]);
+    const u64 cookie = pair(x[4], x[5]);
+    u64 pa;
+    u32 i;
+
+    y[2] = 1;                           /* see run() */
+    if ((ipa & (MSG_PAGE - 1U)) != 0U || p->ram_pa(c->vm_id, ipa, &pa) != 0)
+        return;
+    i = rpc_add(c->vm_id, cookie, ipa);
+    if (i == OPTEE_CALLS)
+        return;
+    y[1] = (u64)(uintptr_t)rpc_shadow[i] >> 32;
+    y[2] = (u64)(uintptr_t)rpc_shadow[i] & 0xFFFFFFFFULL;
+    y[4] = cookie >> 32;
+    y[5] = cookie & 0xFFFFFFFFULL;
+}
+
 /* Forward y (a std call of c's) until OP-TEE finishes it or hands the
- * guest an interrupt; y[0..3] is then the guest's answer.
- * shortcut: the RPCs answered here are not counted -- OP-TEE, trusted,
- * ends them (a failed allocation, a free); bound the loop once RPC memory
- * is translated and the guest takes part. */
+ * guest an RPC; y[0..3] is then the guest's answer. The RPCs answered here
+ * (unknown, an allocation over a page, a command not passed on) fail, and
+ * OP-TEE, trusted, ends the call on them. */
 static void run(u64 *y, struct optee_call *c, const struct optee_port *p)
 {
-    u8 (*sh)[MSG_PAGE] = shadow[c - calls];
+    u8 *const *sh = shadow[c - calls];
 
     for (;;) {
         u32 r;
@@ -213,19 +415,31 @@ static void run(u64 *y, struct optee_call *c, const struct optee_port *p)
         r = (u32)y[0];
         if (r != OPTEE_UNKNOWN_FUNCTION && (r & OPTEE_RPC_PREFIX) == OPTEE_RPC_PREFIX) {
             const u64 thread = y[3];
+            const u64 a = pair(y[1], y[2]);
+            u32 i = OPTEE_CALLS;
 
-            if (r == OPTEE_RPC_FOREIGN_INTR) {      /* the guest resumes it */
-                c->thread = (u32)thread;
-                call_set(c, CALL_SUSPENDED);
-                return;
+            if (r == OPTEE_RPC_CMD) {
+                i = rpc_find(c->vm_id, a);
+                if (i < OPTEE_CALLS && !rpc_out(c->vm_id, i, p))
+                    i = OPTEE_CALLS;
             }
-            /* No RPC memory (see top): the rest resume, an allocation with
-             * PA 1 -- unaligned, so OP-TEE refuses it before mapping
-             * anything, where PA 0 would be mapped if it is NS DRAM. */
+            if (r == OPTEE_RPC_FOREIGN_INTR || r == OPTEE_RPC_FREE || i < OPTEE_CALLS ||
+                (r == OPTEE_RPC_ALLOC && y[1] <= MSG_PAGE)) {
+                if (r == OPTEE_RPC_FREE)
+                    rpc_drop(c->vm_id, a);  /* OP-TEE is done with it */
+                c->thread = (u32)thread;
+                c->rpc = r;
+                c->rpc_a = r == OPTEE_RPC_ALLOC ? y[1] : a;
+                call_set(c, CALL_SUSPENDED);
+                return;                     /* the guest answers and resumes */
+            }
+            /* An allocation fails with PA 1 -- unaligned, so OP-TEE refuses
+             * it before mapping anything, where PA 0 would be mapped if it
+             * is NS DRAM. */
             for (u32 i = 1; i < 8U; i++)
                 y[i] = 0;
             y[0] = OPTEE_RETURN_FROM_RPC;
-            y[2] = (r == OPTEE_RPC_PREFIX) ? 1U : 0U;   /* RPC_ALLOC */
+            y[2] = (r == OPTEE_RPC_ALLOC) ? 1U : 0U;
             y[3] = thread;
             continue;
         }
@@ -252,14 +466,25 @@ static void std_call(u64 *x, u32 vm_id, const struct optee_port *p)
     u64 y[8] = { 0 };
     struct optee_call *c;
 
+    if (!shadows_take(p)) {
+        x[0] = OPTEE_RETURN_ENOTAVAIL;
+        x[1] = 0;
+        x[2] = 0;
+        x[3] = 0;
+        return;
+    }
     if ((u32)x[0] == OPTEE_RETURN_FROM_RPC) {
         c = call_take(CALL_SUSPENDED, vm_id, (u32)x[3]);
         if (c == NULL) {
             x[0] = OPTEE_RETURN_ERESUME;
             return;
         }
-        y[0] = OPTEE_RETURN_FROM_RPC;  /* OP-TEE reads only a3 after an interrupt */
+        y[0] = OPTEE_RETURN_FROM_RPC;  /* a3, and the guest's answer as checked */
         y[3] = c->thread;
+        if (c->rpc == OPTEE_RPC_ALLOC)
+            rpc_alloc_done(c, x, y, p);
+        else if (c->rpc == OPTEE_RPC_CMD)
+            rpc_in(c, p);
     } else {
         c = call_take(CALL_FREE, vm_id, 0);
         if (c == NULL) {
@@ -306,8 +531,12 @@ bool optee_mediate(u64 *x, u32 vm_id, const struct optee_port *port)
     case OPTEE_GET_OS_UUID:
     case OPTEE_GET_OS_REVISION:
     case OPTEE_ENABLE_SHM_CACHE:
+        forward(x, vm_id, fwd, false);
+        return true;
     case OPTEE_DISABLE_SHM_CACHE:
         forward(x, vm_id, fwd, false);
+        if ((u32)x[0] == OPTEE_RETURN_OK)
+            rpc_drop(vm_id, pair(x[1], x[2]));  /* a thread let its page go */
         return true;
     case OPTEE_GET_SHM_CONFIG:
         /* the reserved SHM is a physical range no VM has mapped */

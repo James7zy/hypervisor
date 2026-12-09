@@ -14,17 +14,21 @@ typedef void (*optee_fwd_fn)(u64 *x, u16 client);
 /* The EL2 conduit (vmexit.c). */
 void smc_forward(u64 *x, u16 client);
 
-/* CALL_WITH_ARGs in flight at once: OP-TEE's QEMU build runs 2 threads. */
+/* CALL_WITH_ARGs in flight at once, and RPC argument pages (one per
+ * thread): OP-TEE's QEMU build runs 2 threads. */
 #define OPTEE_CALLS               2U
 
-/* What the mediator needs from the hypervisor: the conduit, and the VM's
- * RAM -- each refuses (non-zero) anything but the VM's read-write RAM. */
+/* What the mediator needs from the hypervisor: the conduit, the VM's RAM
+ * -- each refuses (non-zero) anything but the VM's read-write RAM -- and
+ * pages for its shadows. */
 struct optee_port {
     optee_fwd_fn fwd;
     /* PA of the page at page-aligned `ipa` */
     int (*ram_pa)(u32 vm_id, u64 ipa, u64 *pa);
     /* copy len bytes, within one page, from (to_vm false) or to ipa */
     int (*copy)(u32 vm_id, u64 ipa, void *buf, u32 len, bool to_vm);
+    /* a zeroed page whose address is its PA, kept for good; NULL if none */
+    u64 *(*page)(void);
 };
 
 /* A Trusted OS call that smc_route() would forward (x = the guest's x0-x7).

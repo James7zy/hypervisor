@@ -22,6 +22,9 @@ int stage2_region_op(struct vm *m, u32 op, u64 ipa, u64 pa, u64 len, u32 attr);
 int stage2_gpa2hpa(struct vm *m, u64 gpa, u64 *pa);
 /* stage2_gpa2hpa limited to the VM's read-write RAM (s2_lookup_ram). */
 int stage2_ram_gpa2hpa(struct vm *m, u64 gpa, u64 *pa);
+/* A zeroed page of the table pool for EL2's own use, never given back
+ * (EL2 maps its image 1:1, so its address is its PA); NULL if none. */
+u64 *stage2_page_take(void);
 
 /* Clean + invalidate to PoC every Normal-WB page the VM maps (guest set/way
  * maintenance). Returns the bytes cleaned. */
