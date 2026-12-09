@@ -11,6 +11,7 @@
 #include <hypercall.h>
 
 #define CMD_PASS 0x0406U        /* Memory Space, Bus Master, INTx Disable */
+#define CMD_INTX_DIS 0x0400U
 #define CMD_MEM  0x0002U
 #define CAP_PCIE 0x10U
 /* Device Control bits that reach beyond the function (VFIO keeps them too):
@@ -140,11 +141,11 @@ static void msi_sync(struct pci_vdev *v, bool was)
     if ((v->msi_ctl & MSI_EN) == 0U) {
         if (was) {
             pci_cfg_write(p->bdf, c, 2, ctl & ~MSI_EN);
-            ptdev_msi_clear(v->m, p->bdf, 0);
+            ptdev_msi_clear(v->m, v->vbdf, 0);
         }
         return;
     }
-    rc = ptdev_msi_set(v->m, p->bdf, 0, v->msi_addr, v->msi_data, &pa, &pd);
+    rc = ptdev_msi_set(v->m, v->vbdf, 0, v->msi_addr, v->msi_data, &pa, &pd);
     if (rc < 0) {
         pci_cfg_write(p->bdf, c, 2, ctl & ~MSI_EN);
     } else if (rc == 1) {
@@ -235,6 +236,11 @@ void pci_vdev_write(struct pci_vdev *v, u32 off, u32 size, u32 val)
         u32 cmd = pci_cfg_read(v->p->bdf, 0x04, 2), want = (cmd & ~m) | ((val << sh) & m);
         u32 out = (cmd & ~CMD_PASS) | (want & CMD_PASS);
 
+        /* HV-064/ARM-b: one seen away from its host BDF has no INTx line
+         * bound; its port's line may be another VM's. */
+        if (v->vbdf != v->p->bdf)
+            out |= CMD_INTX_DIS;
+
         if ((out & CMD_MEM) != 0U && (cmd & CMD_MEM) == 0U)
             restore_bars(v->p);
         pci_cfg_write(v->p->bdf, 0x04, 2, out);
@@ -292,7 +298,7 @@ static void msix_sync(struct pci_vdev *v, u32 i, bool was_on)
             vec_mask(vec, true);
         return;
     }
-    rc = ptdev_msi_set(v->m, p->bdf, i, e->addr, e->data, &pa, &pd);
+    rc = ptdev_msi_set(v->m, v->vbdf, i, e->addr, e->data, &pa, &pd);
     if (rc == 1) {
         pci_bar_write32(vec, (u32)pa);
         pci_bar_write32(vec + 4U, (u32)(pa >> 32));
@@ -451,7 +457,7 @@ int pci_vdev_assign(struct pci_vdev *v, struct vm *m, const struct pci_pdev *p)
 {
     int rc = 0;
 
-    *v = (struct pci_vdev){ .p = p, .m = m };
+    *v = (struct pci_vdev){ .p = p, .m = m, .vbdf = p->bdf };
     shadow_reset(v);
     for (u32 b = 0; b < 6U && rc == 0; b++)
         if (!p->bar[b].io && p->bar[b].size != 0U)
@@ -493,6 +499,6 @@ void pci_vdev_quiesce(struct pci_vdev *v)
     if (p->msix != 0U)
         pci_cfg_write(p->bdf, p->msix + 2U, 2,
                       (pci_cfg_read(p->bdf, p->msix + 2U, 2) & ~MSIX_EN) | MSIX_FM);
-    ptdev_msi_release_dev(v->m, p->bdf);
+    ptdev_msi_release_dev(v->m, v->vbdf);
     shadow_reset(v);
 }

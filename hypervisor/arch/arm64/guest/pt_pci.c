@@ -1,7 +1,8 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
 /*
  * HV-037/ARM: PCI functions passed through to a VM on arm64, the way x86
- * does it (vm_x86.c): the function sits at its host BDF on the VM's bus,
+ * does it (vm_x86.c): the function sits at its host BDF on the VM's bus
+ * (HV-064/ARM-b: one behind a root port, at the port's slot on bus 0),
  * its DMA goes through the SMMU (StreamID = BDF), its memory BARs are
  * mapped GPA = HPA, and its configuration space is <pci.h>'s pci_vdev
  * behind the VM's trapped ECAM window. The hypervisor placed the BARs
@@ -100,6 +101,25 @@ static const struct pci_pdev *pdev_of(u32 bdf)
     return NULL;
 }
 
+/*
+ * HV-064/ARM-b: the BDF a VM sees `p` at. On bus 0, its own; right behind a
+ * root port (pt_check allows nothing deeper), bus 0 at the port's slot, its
+ * own function: the slot is free in every VM's view (bridges are never
+ * passed through), and the pin the guest swizzles there is the line the
+ * host's port raises. The VM needs no bridge to find it (Linux scans bus 0
+ * of the tree's ECAM), and its DeviceID stays below 256, the vITS's range.
+ * The SMMU and the physical ITS keep the host BDF.
+ */
+static u16 guest_bdf(const struct pci_pdev *p)
+{
+    u32 bus = p->bdf >> 8;
+
+    for (u32 i = 0; bus != 0U && i < pci_n_pdevs; i++)
+        if (pci_pdevs[i].sec == bus)
+            return (u16)((pci_pdevs[i].bdf & 0xF8U) | (p->bdf & 7U));
+    return p->bdf;
+}
+
 /* `p` (pt_check passed) into slot k of `m`: DMA isolation first
  * (ADR-0043), then the BARs and the MSI-X table trap (pci_vdev_assign),
  * then the configuration space. A function some other VM holds is
@@ -107,6 +127,16 @@ static const struct pci_pdev *pdev_of(u32 bdf)
  * was done undone, if the SMMU, the Stage-2 or the MMIO bus refused. */
 static int take(struct vm *m, u32 k, const struct pci_pdev *p)
 {
+    u16 vbdf = guest_bdf(p);
+
+    /* Two root ports in one slot (functions of one device), or a port and
+     * a bus-0 function sharing it, give the same view: one per VM. */
+    for (u32 i = 0; i < PT_MAX; i++)
+        if (i != k && vdevs[m->id][i].p != NULL && vdevs[m->id][i].vbdf == vbdf) {
+            printk("[hv] VM%u: PCI 0x%x not assigned: VM%u sees 0x%x there\n", (unsigned)m->id,
+                   (unsigned)p->bdf, (unsigned)m->id, (unsigned)vdevs[m->id][i].p->bdf);
+            return VM_DEV_EBUSY;
+        }
     if (iommu_assign(m, p->bdf) != 0) {
         printk("[hv] VM%u: PCI 0x%x not assigned (no SMMU, or the SMMU refused)\n",
                (unsigned)m->id, (unsigned)p->bdf);
@@ -118,7 +148,11 @@ static int take(struct vm *m, u32 k, const struct pci_pdev *p)
         (void)iommu_release(m, p->bdf);
         return VM_DEV_EBUSY;
     }
+    vdevs[m->id][k].vbdf = vbdf;                    /* m is not running yet */
     pci_pt_log("[hv]", p, m->id);
+    if (vdevs[m->id][k].vbdf != p->bdf)
+        printk("[hv]   seen by VM%u at 0:%x.%u\n", (unsigned)m->id,
+               (unsigned)((vdevs[m->id][k].vbdf >> 3) & 0x1FU), (unsigned)(vdevs[m->id][k].vbdf & 7U));
     return 0;
 }
 
@@ -142,8 +176,8 @@ int pt_pci_vm_assign(struct vm *m)
     return 0;
 }
 
-/* A VM's ECAM window (ACRN's vpci_mmio_cfg_access): its own functions
- * through pci_vdev. Every other BDF, the extended space (0x100 and up),
+/* A VM's ECAM window (ACRN's vpci_mmio_cfg_access): its own functions,
+ * at the BDF it sees them at (guest_bdf), through pci_vdev. Every other BDF, the extended space (0x100 and up),
  * an 8-byte or unaligned access reads all ones and its write is dropped,
  * as an empty slot or a function without extended space answers. */
 static int ecam_access(struct mmio_access *acc, void *ctx)
@@ -153,7 +187,7 @@ static int ecam_access(struct mmio_access *acc, void *ctx)
     struct pci_vdev *d = NULL;
 
     for (u32 k = 0; k < PT_MAX; k++)
-        if (vdevs[m->id][k].p != NULL && vdevs[m->id][k].p->bdf == (u16)(acc->offset >> 12))
+        if (vdevs[m->id][k].p != NULL && vdevs[m->id][k].vbdf == (u16)(acc->offset >> 12))
             d = &vdevs[m->id][k];
     if (d == NULL || off >= 0x100U || size > 4U || (off & (size - 1U)) != 0U) {
         if (!acc->is_write)
@@ -259,6 +293,14 @@ int pt_pci_dev_deassign(struct vm *m, u32 bdf)
         return 0;
     }
     return VM_DEV_ENODEV;
+}
+
+int pt_pci_host_bdf(const struct vm *m, u16 vbdf)
+{
+    for (u32 k = 0; k < PT_MAX; k++)
+        if (vdevs[m->id][k].p != NULL && vdevs[m->id][k].vbdf == vbdf)
+            return vdevs[m->id][k].p->bdf;
+    return -1;
 }
 
 void pt_pci_vm_quiesce(struct vm *m)

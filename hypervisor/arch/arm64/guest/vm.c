@@ -442,13 +442,15 @@ void vm_arch_ptdev_unbind(struct vm *m, u32 phys, u32 virt)
  * sends (bdf, data) to -- vCPU0 while it sends it nowhere -- so the vITS
  * injects locally, no kick. ptdev_msi_retarget calls this again when a
  * vITS command moves it; gic_its_map then sends a MOVI. */
-_Static_assert(ITS_DEVS == VITS_DEVIDS, "the same DeviceIDs as the vITS");
-
+/* HV-064/ARM-b: `bdf` is the BDF the guest sees, its vITS's DeviceID; the
+ * physical ITS knows the function by its host BDF (pt_pci_host_bdf). */
 int vm_arch_msi_bind(struct vm *m, u16 bdf, u32 idx, u32 k, u64 addr, u32 data,
                      u64 *paddr, u32 *pdata)
 {
-    if (!vits_present(m) || addr != BOARD_GIC_ITS_BASE + GITS_TRANSLATER ||
-        gic_its_map(bdf, idx, k, m->config->vcpu_pcpu[vits_msi_vcpu(m, bdf, data)]) != 0)
+    int host = pt_pci_host_bdf(m, bdf);
+
+    if (!vits_present(m) || addr != BOARD_GIC_ITS_BASE + GITS_TRANSLATER || host < 0 ||
+        gic_its_map((u16)host, idx, k, m->config->vcpu_pcpu[vits_msi_vcpu(m, bdf, data)]) != 0)
         return -1;
     *paddr = addr;
     *pdata = idx;

@@ -137,6 +137,10 @@ struct pci_vmsix {
 struct pci_vdev {
     const struct pci_pdev *p;
     struct vm *m;   /* the VM it is passed through to */
+    /* HV-064/ARM-b: the BDF its VM sees it at and names it by (the MSI
+     * bindings' and the vITS's DeviceID): its host BDF, unless the arch
+     * moves it after pci_vdev_assign (arm64: one behind a root port). */
+    u16 vbdf;
     u8  sizing;     /* bit i: BAR i was last written all ones */
     u16 msi_ctl;    /* guest's MSI Message Control: bit 0 Enable */
     u16 msi_data;
