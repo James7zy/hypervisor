@@ -6,6 +6,7 @@
 #include <board.h>
 #include <io_req.h>
 #include "stage2_build.h"
+#include "fw_carveout.h"
 #include "host_test.h"
 #include "guest_layout.h"
 
@@ -448,10 +449,100 @@ static void test_post_launched(void)
 #endif
 }
 
+/* firmware-reserved memory (BOARD_FW_CARVEOUT) never reaches a
+ * Stage-2. The SVM pair: VM0 is the Service VM, VM1 a static VM; the
+ * carveout profile makes VM1's RAM and the secure UART page firmware's. */
+static void test_carveout(void)
+{
+#ifdef CONFIG_GUEST_SVM
+    const u64 ram = BOARD_SVM2_RAM_PA, end = ram + BOARD_SVM_MEM_SIZE;
+    const u64 uart = 0x09040000ULL;
+    static const u64 zero[512];
+    struct vm_config c = vm_configs[0];
+    u32 w = 0;
+
+    /* The Service VM's window onto VM1's RAM: allowed, unless that RAM
+     * is firmware's -- VM1 being left OFF would not unmap it. */
+    c.peer_ram_vm = 1;
+    c.peer_ram_ipa = 0x100000000ULL;
+#ifndef CONFIG_SVM_CARVEOUT
+    TEST_ASSERT(build(&c, PG_POOL_PAGES) == 0);
+    TEST_ASSERT(stage2_build_check(root, &c));
+    TEST_ASSERT(!fw_carveout_hit(ram, end - ram));
+    (void)uart;
+    (void)zero;
+    (void)w;
+#else
+    TEST_ASSERT(build(&c, PG_POOL_PAGES) != 0);
+
+    TEST_ASSERT(!fw_carveout_hit(ram - S2_PAGE_SIZE, S2_PAGE_SIZE));
+    TEST_ASSERT(fw_carveout_hit(ram - S2_PAGE_SIZE, 2 * S2_PAGE_SIZE));
+    TEST_ASSERT(fw_carveout_hit(end - S2_PAGE_SIZE, S2_PAGE_SIZE));
+    TEST_ASSERT(!fw_carveout_hit(end, S2_PAGE_SIZE));
+    TEST_ASSERT(!fw_carveout_hit(ram, 0));
+    TEST_ASSERT(fw_carveout_hit(uart, S2_PAGE_SIZE));
+    TEST_ASSERT(!fw_carveout_hit(uart + S2_PAGE_SIZE, S2_PAGE_SIZE));
+
+    /* VM0 is clear; VM1's RAM is firmware's: refused before any mapping,
+     * and the self-check refuses it too. */
+    TEST_ASSERT(build(&vm_configs[0], PG_POOL_PAGES) == 0);
+    TEST_ASSERT(stage2_build_check(root, &vm_configs[0]));
+    TEST_ASSERT(build(&vm_configs[1], PG_POOL_PAGES) == S2_EINVAL);
+    TEST_ASSERT(memcmp(root, zero, sizeof(zero)) == 0);
+    /* The same tables built by hand, leaf for leaf what stage2_build would
+     * write: only the carveout makes the self-check refuse them. */
+    {
+        const struct vm_config *v1 = &vm_configs[1];
+        struct pg_pool pool;
+        bool flush = false;
+        int rc = 0;
+
+        memset(root, 0, sizeof(root));
+        TEST_ASSERT(pg_pool_init(&pool, pages, PG_POOL_PAGES) == 0);
+        for (u32 i = 0; i < VM_MAX_DEV_WIN && rc == 0; i++)
+            if (v1->dev_win[i].size != 0)
+                rc = s2_map(root, &pool, v1->dev_win[i].base, v1->dev_win[i].base,
+                            v1->dev_win[i].size,
+                            S2_ATTR_DEVICE_nGnRE | S2_PROT_RW | S2_XN, &flush);
+        if (rc == 0)
+            rc = s2_map(root, &pool, v1->mem_base, v1->ram_pa, v1->mem_size,
+                        S2_ATTR_NORMAL_WB | S2_PROT_RW, &flush);
+        TEST_ASSERT(rc == 0);
+        TEST_ASSERT(!stage2_build_check(root, v1));
+    }
+
+    /* A post-launched VM has no static RAM: its ram_pa is not mapped. */
+    c = vm_configs[1];
+    c.load_order = VM_LOAD_POST_LAUNCHED;
+    TEST_ASSERT(build(&c, PG_POOL_PAGES) == 0);
+
+    /* A device window (GPA = HPA) on the secure UART is refused; the page
+     * after it is not. */
+    c = vm_configs[0];
+    while (w < VM_MAX_DEV_WIN && c.dev_win[w].size != 0)
+        w++;
+    TEST_ASSERT(w < VM_MAX_DEV_WIN);
+    if (w < VM_MAX_DEV_WIN) {
+        c.dev_win[w].base = uart;
+        c.dev_win[w].size = S2_PAGE_SIZE;
+        TEST_ASSERT(build(&c, PG_POOL_PAGES) == S2_EINVAL);
+        c.dev_win[w].base = uart + S2_PAGE_SIZE;
+        TEST_ASSERT(build(&c, PG_POOL_PAGES) == 0);
+        TEST_ASSERT(stage2_build_check(root, &c));
+    }
+#endif
+#endif
+}
+
 int main(void)
 {
     struct pg_pool pool;
 
+#ifdef CONFIG_SVM_CARVEOUT
+    test_carveout();
+    printf("stage2_build: %d assertions, %d failed\n", tests_run, tests_failed);
+    return tests_failed ? 1 : 0;
+#endif
     for (u32 i = 0; i < NR_VMS; i++) {
         memset(root, 0, sizeof(root));
         TEST_ASSERT(pg_pool_init(&pool, pages, PG_POOL_PAGES) == 0);
@@ -463,6 +554,7 @@ int main(void)
     test_passthrough_window();
     test_peer_window();
     test_post_launched();
+    test_carveout();
     printf("stage2_build: %d assertions, %d failed\n", tests_run, tests_failed);
     return tests_failed ? 1 : 0;
 }

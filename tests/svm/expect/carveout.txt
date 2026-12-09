@@ -1,0 +1,3 @@
+[hv] stage2: VMID 2 maps firmware-reserved memory
+[hv] BUG: VM1 arch init failed; VM left OFF
+SVM HVC: done (x1=0x10001)
