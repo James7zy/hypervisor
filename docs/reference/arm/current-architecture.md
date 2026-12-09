@@ -324,6 +324,14 @@ IPA 的访问被拒绝，且同 pCPU VM1 继续完成；host 另编译真实 Lin
 HSM/DM 布局协议仍未解决。见 [ADR-0026](../../adr/0026-initial-stage2-ram-authorization.md)
 及[独立验收](../../reports/2026-11-08-xl003-ram-bounds-verification.md)。
 
+## 固件保留内存（HV-014，2026-12-09）
+
+板级 `BOARD_FW_CARVEOUT` 列出固件自留的物理区间（TF-A BL31、TEE；真机上是主机 DT `/reserved-memory`
+的 no-map 区），任何 VM 的 Stage-2 都不能指向它：`stage2_build` 与自检拒绝碰到它的静态 RAM、设备窗口和
+Service VM 的 peer 窗口（该 VM 留在 OFF，其他 VM 照常；被拒的若是 Service VM 的 peer，Service VM 也被拒），`stage2_region_op(MAP)` 在运行时兜底拒绝。
+qemu_virt 没有 EL3 固件，列表为空；`make test-qemu-carveout` 用测试配置验证。见
+[spec](../../superpowers/specs/2026-12-09-arm-fw-carveout.md)。
+
 ## Abort 分类与启动前权限（HV-012，2026-11-09）
 
 ARM abort 入口共享单次 ESR/FAR/HPFAR/ELR 快照。合格的 Data translation fault
