@@ -178,11 +178,12 @@ int image_check(const uint8_t *hdr, size_t file_len, uint64_t *span)
 }
 
 /* pt INTx: INTA of a bus-0 slot, the same SPI on the host and in the
- * guest's interrupt-map (fdt.c); INTIDs. */
+ * guest's interrupt-map (fdt.c); INTIDs. One behind a root port has none
+ * (its BDF says nothing of the port's slot). */
 int guest_pt_intx(uint64_t bdf, uint32_t *host, uint32_t *virq)
 {
     if ((bdf >> 8) != 0U)
-        return -EINVAL;
+        return -ENOENT;
     *host = 32U + GUEST_PCI_SPI + (uint32_t)((bdf >> 3) & 0x1FU) % GUEST_PCI_SPIS;
     *virq = *host;
     return 0;

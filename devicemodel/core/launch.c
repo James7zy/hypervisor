@@ -73,6 +73,10 @@ int launch_create(struct vmctx *ctx)
      * caller's), bound before START; destroy unbinds it. */
     if (ctx->pt_dev != 0 && ctx->pt_dev <= 0xFFFFU) {
         rc = guest_pt_intx(ctx->pt_dev, &host, &virq);
+        if (rc == -ENOENT) {
+            printf("dm: vm%u device 0x%llx INTx: none, MSI only\n", id, (unsigned long long)ctx->pt_dev);
+            return 0;
+        }
         if (rc == 0)
             rc = vm_set_ptdev_intr(ctx, host, virq, HV_HSM_PTDEV_LEVEL);
         printf("dm: vm%u device 0x%llx INTx %u -> line %u: %s\n", id,
