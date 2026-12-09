@@ -1,0 +1,5 @@
+[hv] stage2: FEAT_S2FWB, guest RAM forced write-back
+SVM: fwb: MMU on, asking EL2
+[hv] fwb probe: device 0xff nc 0xff wb 0xff
+[hv] fwb probe: re-protected rc 0 wb 0xff
+SVM HVC: done (x1=0x10001)

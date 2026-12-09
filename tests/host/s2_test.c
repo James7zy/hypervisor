@@ -25,6 +25,7 @@ int tests_failed;
 #define DESC_DEV      (0x1ULL << 2)     /* Device-nGnRE                */
 #define DESC_NORM     (0xFULL << 2)     /* Normal WB, RW-allocate      */
 #define DESC_NC       (0x5ULL << 2)     /* Normal Non-cacheable        */
+#define DESC_FWB_WB   (0x6ULL << 2)     /* FEAT_S2FWB: force write-back */
 #define DESC_S2AP_RW  (0x3ULL << 6)
 #define DESC_S2AP_RO  (0x1ULL << 6)
 #define DESC_SH_OSH   (0x2ULL << 8)
@@ -611,6 +612,37 @@ static void walk_case(void)
     s2_teardown(root, &pool);
 }
 
+/* S2_FWB changes Normal WB to the FEAT_S2FWB "force write-back" MemAttr
+ * and nothing else; protect keeps it; the set/way walk skips such leaves
+ * (forced WB needs no clean); an unknown neighbouring bit stays refused. */
+static void fwb_case(void)
+{
+    bool flush = false;
+
+    reset();
+    walk_n = 0;
+    TEST_ASSERT(s2_map(root, &pool, BLOCK_1G, 0x80000000ULL, BLOCK_1G,
+                       S2_ATTR_NORMAL_WB | S2_PROT_RW | S2_FWB, &flush) == 0);
+    TEST_ASSERT(root[1] == (0x80000000ULL | DESC_BLOCK | DESC_FWB_WB |
+                            DESC_S2AP_RW | DESC_SH_ISH | DESC_AF));
+    TEST_ASSERT(s2_map(root, &pool, 2 * BLOCK_1G, 0x0ULL, BLOCK_1G,
+                       S2_ATTR_DEVICE_nGnRE | S2_PROT_RW | S2_XN | S2_FWB, &flush) == 0);
+    TEST_ASSERT(root[2] == (DESC_BLOCK | DESC_DEV | DESC_S2AP_RW | DESC_SH_OSH |
+                            DESC_AF | DESC_XN));
+    TEST_ASSERT(s2_map(root, &pool, 3 * BLOCK_1G, 0xC0000000ULL, BLOCK_1G,
+                       S2_ATTR_NORMAL_NC | S2_PROT_RW | S2_FWB, &flush) == 0);
+    TEST_ASSERT(root[3] == (0xC0000000ULL | DESC_BLOCK | DESC_NC |
+                            DESC_S2AP_RW | DESC_SH_ISH | DESC_AF));
+    TEST_ASSERT(s2_protect(root, &pool, BLOCK_1G, BLOCK_1G,
+                           S2_ATTR_NORMAL_WB | S2_PROT_RO | S2_FWB, &flush) == 0);
+    TEST_ASSERT(root[1] == (0x80000000ULL | DESC_BLOCK | DESC_FWB_WB |
+                            DESC_S2AP_RO | DESC_SH_ISH | DESC_AF));
+    s2_walk_wb(root, 0, S2_IPA_LIMIT, walk_rec, &walk_n);
+    TEST_ASSERT(walk_n == 0);
+    TEST_ASSERT(s2_map(root, &pool, 4 * BLOCK_1G, 0x0ULL, BLOCK_1G,
+                       S2_ATTR_NORMAL_WB | S2_PROT_RW | (S2_FWB << 1), &flush) != 0);
+}
+
 int main(void)
 {
     teardown_case();
@@ -628,6 +660,7 @@ int main(void)
     lookup_case();
     prot_case();
     walk_case();
+    fwb_case();
 
     printf("s2 table %s (%d assertions)\n",
            tests_failed ? "FAIL" : "PASS", tests_run);

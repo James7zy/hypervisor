@@ -85,17 +85,20 @@ static u64 check_leaves(const u64 *table, unsigned level, u64 base,
                                   (3ULL << 6) | (2ULL << 8) | (1ULL << 10) |
                                   (1ULL << 54)));
         } else if (in_peer(c, ipa, span)) {
+            const u64 wb = stage2_fwb_attr != 0U ? 6ULL : 15ULL;
             /* the peer's RAM, linear, Normal WB, RW, never executable. */
             const struct vm_config *p = peer_of(c);
             TEST_ASSERT(pa == p->ram_pa + ipa - c->peer_ram_ipa);
-            TEST_ASSERT(attrs == ((level == 3 ? 3ULL : 1ULL) | (15ULL << 2) |
+            TEST_ASSERT(attrs == ((level == 3 ? 3ULL : 1ULL) | (wb << 2) |
                                   (3ULL << 6) | (3ULL << 8) | (1ULL << 10) |
                                   (1ULL << 54)));
             peer_bytes += span;
         } else {
+            const u64 wb = stage2_fwb_attr != 0U ? 6ULL : 15ULL;
+
             TEST_ASSERT(ipa >= c->mem_base && ipa + span <= c->mem_base + c->mem_size);
             TEST_ASSERT(pa == c->ram_pa + ipa - c->mem_base);
-            TEST_ASSERT(attrs == ((level == 3 ? 3ULL : 1ULL) | (15ULL << 2) |
+            TEST_ASSERT(attrs == ((level == 3 ? 3ULL : 1ULL) | (wb << 2) |
                                   (3ULL << 6) | (3ULL << 8) | (1ULL << 10)));
             if (profile) {
                 TEST_ASSERT(pa + span <= 0x40080000ULL || pa >= BOARD_SVM_MEM_BASE);
@@ -534,6 +537,30 @@ static void test_carveout(void)
 #endif
 }
 
+/* FEAT_S2FWB: every configuration builds in the FWB format (RAM and
+ * peer leaves force write-back, the oracle above asks for MemAttr 0b0110),
+ * and the self-check refuses the other format's tables. */
+static void test_fwb(void)
+{
+    struct pg_pool pool;
+
+    for (u32 i = 0; i < NR_VMS; i++) {
+        stage2_fwb_attr = 0;
+        memset(root, 0, sizeof(root));
+        TEST_ASSERT(pg_pool_init(&pool, pages, PG_POOL_PAGES) == 0);
+        TEST_ASSERT(stage2_build(root, &pool, &vm_configs[i]) == 0);
+        stage2_fwb_attr = S2_FWB;
+        /* a static VM's RAM: tables of the plain format fail the check */
+        TEST_ASSERT(stage2_build_check(root, &vm_configs[i]) ==
+                    (vm_configs[i].load_order != VM_LOAD_STATIC));
+        memset(root, 0, sizeof(root));
+        TEST_ASSERT(pg_pool_init(&pool, pages, PG_POOL_PAGES) == 0);
+        TEST_ASSERT(stage2_build(root, &pool, &vm_configs[i]) == 0);
+        check_ram(&vm_configs[i], true);
+    }
+    stage2_fwb_attr = 0;
+}
+
 int main(void)
 {
     struct pg_pool pool;
@@ -555,6 +582,7 @@ int main(void)
     test_peer_window();
     test_post_launched();
     test_carveout();
+    test_fwb();
     printf("stage2_build: %d assertions, %d failed\n", tests_run, tests_failed);
     return tests_failed ? 1 : 0;
 }

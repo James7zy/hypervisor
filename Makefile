@@ -107,6 +107,10 @@ else ifeq ($(HV_GUEST),svm_wx)
 # svm plus the EL2 hook that probes EL2's own W^X and guest-RAM map.
 CFLAGS += -DCONFIG_GUEST_SVM=1 -DCONFIG_SVM_WX=1
 CFLAGS += -Itests/svm
+else ifeq ($(HV_GUEST),svm_fwb)
+# svm plus the EL2 hook that reads a guest page's combined memory type.
+CFLAGS += -DCONFIG_GUEST_SVM=1 -DCONFIG_SVM_FWB=1
+CFLAGS += -Itests/svm
 else ifeq ($(HV_GUEST),svm_ptdev)
 # svm_dual plus the test hook that drives the PTDEV table.
 CFLAGS += -DCONFIG_GUEST_SVM=1 -DCONFIG_NR_VMS=2 -DCONFIG_SVM_PTDEV=1
@@ -147,7 +151,7 @@ else ifeq ($(HV_GUEST),linux_smmu)
 CFLAGS += -DCONFIG_NR_VMS=3 -DCONFIG_ARM_SMMUV3=1 -DCONFIG_IOMMU_POOL_PAGES=80 \
           -DCONFIG_PGTABLE_POOL_PAGES=192
 else
-$(error HV_GUEST must be 'linux', 'linux_smmu', 'svm', 'svm_dual', 'svm_ctxsw', 'svm_xvm', 'svm_xvm2', 'svm_s2perm', 'svm_carveout', 'svm_serror', 'svm_wx', 'svm_ptdev', 'svm_smmu', 'svm_x86', 'svm_x86_pt' or 'svm_x86_wx')
+$(error HV_GUEST must be 'linux', 'linux_smmu', 'svm', 'svm_dual', 'svm_ctxsw', 'svm_xvm', 'svm_xvm2', 'svm_s2perm', 'svm_carveout', 'svm_serror', 'svm_wx', 'svm_fwb', 'svm_ptdev', 'svm_smmu', 'svm_x86', 'svm_x86_pt' or 'svm_x86_wx')
 endif
 
 ASFLAGS := -g
@@ -205,7 +209,7 @@ HOST_CC    := cc
 	test-qemu-ctxsw test-qemu-preempt test-qemu-hcall test-qemu-ioreq test-qemu-mmio-fwd test-qemu-pause-confirm \
 	test-qemu-pause-confirm-xvm2 test-qemu-hcall-xvm2 test-qemu-lifecycle test-qemu-lifecycle-xvm2 test-qemu-pause-smp \
 	test-qemu-pause-timer test-qemu-pause-dual test-qemu-pause-fault \
-	test-qemu-s2fault test-qemu-serror test-qemu-s2bounds test-qemu-carveout test-qemu-wx test-qemu-mmio-pt test-qemu-mmio-isv0 \
+	test-qemu-s2fault test-qemu-serror test-qemu-s2bounds test-qemu-fwb test-qemu-carveout test-qemu-wx test-qemu-mmio-pt test-qemu-mmio-isv0 \
 	test-qemu-mmio-isv0-mmu \
 	test-qemu-mmio-isv0-vm1 test-qemu-throttle test-qemu-sbuf \
 	test-linux linux-gate-images test-soak test-x86-stub test-x86-linux test-x86-dm test guest hsm hsm-clean
@@ -249,7 +253,7 @@ SVM_CFLAGS += $(if $(SMMU_BRIDGE),-DSMMU_BRIDGE=1)
 
 # FP canaries are trustworthy only if the compiler never touches v0-v31
 # (M11 C T3).
-$(BUILD_DIR)/svm/svm-ctxsw.elf $(BUILD_DIR)/svm/svm-s2perm_survivor.elf: SVM_CFLAGS += -mgeneral-regs-only
+$(BUILD_DIR)/svm/svm-ctxsw.elf $(BUILD_DIR)/svm/svm-s2perm_survivor.elf $(BUILD_DIR)/svm/svm-fwb.elf: SVM_CFLAGS += -mgeneral-regs-only
 # The guest never enables FP, so forbid the compiler from vectorizing its
 # Stage-1 table init into q0/d0 accesses.
 $(BUILD_DIR)/svm/svm-mmio_isv0_mmu.elf $(BUILD_DIR)/svm/svm-setway.elf: SVM_CFLAGS += -mgeneral-regs-only
@@ -1649,6 +1653,20 @@ test-qemu-wx:
 	    sh tests/run_svm_test.sh tests/svm/expect/wx-$$probe.txt; \
 	done
 
+# FEAT_S2FWB: the same guest on -cpu max (FWB: the Stage-2 forces
+# write-back, so the guest's Device and NC aliases of its RAM read 0xff)
+# and on the default cortex-a72 (no FWB: they keep stage 1's type).
+FWB_BUILD_DIR := build/test-fwb
+test-qemu-fwb:
+	$(MAKE) BUILD_DIR=$(FWB_BUILD_DIR) HV_GUEST=svm_fwb all $(FWB_BUILD_DIR)/svm/svm-fwb.bin
+	QEMU_EXTRA_ARGS="-cpu max,sve=off,sme=off" LINUX_IMAGE= HYPERVISOR_ELF=$(FWB_BUILD_DIR)/hypervisor.elf \
+	SVM_BIN=$(FWB_BUILD_DIR)/svm/svm-fwb.bin \
+	sh tests/run_svm_test.sh tests/svm/expect/fwb.txt
+	LINUX_IMAGE= HYPERVISOR_ELF=$(FWB_BUILD_DIR)/hypervisor.elf \
+	SVM_BIN=$(FWB_BUILD_DIR)/svm/svm-fwb.bin \
+	SVM_FORBID=tests/svm/expect/fwb-off-forbid.txt \
+	sh tests/run_svm_test.sh tests/svm/expect/fwb-off.txt
+
 # independent boots, not several fatal accesses in one guest. Probe 3
 # reads its own device window, then the peer VM's.
 S2BOUNDS_BUILD_DIR := build/test-s2bounds
@@ -1961,7 +1979,7 @@ hsm-clean:
 	rm -f guest/hsm/*.ko guest/hsm/*.mod guest/hsm/*.mod.c \
 	      guest/hsm/.*.cmd guest/hsm/modules.order
 
-test: check-arch-boundary test-x86-stub check-offsets check-offsets-target test-qemu test-qemu-vtimer test-qemu-traps test-qemu-setway test-qemu-regtrap test-qemu-mmio-isv0 test-qemu-mmio-isv0-mmu test-qemu-mmio-isv0-vm1 test-qemu-psci test-qemu-dual test-qemu-shell test-qemu-vspi test-qemu-irqinj test-qemu-ctxsw test-qemu-preempt test-qemu-xvm test-qemu-xvm2 test-qemu-hcall test-qemu-ioreq test-qemu-mmio-fwd test-qemu-pause-confirm test-qemu-pause-confirm-xvm2 test-qemu-hcall-xvm2 test-qemu-lifecycle test-qemu-lifecycle-xvm2 test-qemu-pause-smp test-qemu-pause-timer test-qemu-pause-dual test-qemu-pause-fault test-qemu-s2fault test-qemu-serror test-qemu-s2bounds test-qemu-carveout test-qemu-mmio-pt test-qemu-s2perm test-qemu-release test-qemu-sysoff test-qemu-wfi test-qemu-wx test-qemu-smmu test-qemu-throttle test-qemu-sbuf
+test: check-arch-boundary test-x86-stub check-offsets check-offsets-target test-qemu test-qemu-vtimer test-qemu-traps test-qemu-setway test-qemu-regtrap test-qemu-mmio-isv0 test-qemu-mmio-isv0-mmu test-qemu-mmio-isv0-vm1 test-qemu-psci test-qemu-dual test-qemu-shell test-qemu-vspi test-qemu-irqinj test-qemu-ctxsw test-qemu-preempt test-qemu-xvm test-qemu-xvm2 test-qemu-hcall test-qemu-ioreq test-qemu-mmio-fwd test-qemu-pause-confirm test-qemu-pause-confirm-xvm2 test-qemu-hcall-xvm2 test-qemu-lifecycle test-qemu-lifecycle-xvm2 test-qemu-pause-smp test-qemu-pause-timer test-qemu-pause-dual test-qemu-pause-fault test-qemu-s2fault test-qemu-serror test-qemu-s2bounds test-qemu-carveout test-qemu-fwb test-qemu-mmio-pt test-qemu-s2perm test-qemu-release test-qemu-sysoff test-qemu-wfi test-qemu-wx test-qemu-smmu test-qemu-throttle test-qemu-sbuf
 
 # the performance baseline. NOT in `test` (ADR-0009): TCG timing is
 # no pass/fail. The oracle only guards against rot: each metric must print a

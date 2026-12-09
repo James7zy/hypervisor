@@ -26,6 +26,9 @@
 #ifdef CONFIG_SVM_WX
 #include "wx_hook.h"
 #endif
+#ifdef CONFIG_SVM_FWB
+#include "fwb_hook.h"
+#endif
 
 /*
  * ESR_EL2 Exception Class values (ARM DDI0487, ESR_ELx.EC field; names and
@@ -50,6 +53,12 @@ static void handle_hvc(struct arch_regs *regs)
 #ifdef CONFIG_SVM_WX
     if (func_id == SVM_WX_HVC) {
         svm_wx_hook(regs);      /* test-only: EL2 W^X probes */
+        return;
+    }
+#endif
+#ifdef CONFIG_SVM_FWB
+    if (func_id == SVM_FWB_HVC) {
+        svm_fwb_hook(regs);     /* test-only: combined memory type */
         return;
     }
 #endif

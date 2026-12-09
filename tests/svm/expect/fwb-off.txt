@@ -1,0 +1,4 @@
+SVM: fwb: MMU on, asking EL2
+[hv] fwb probe: device 0x0 nc 0x44 wb 0xff
+[hv] fwb probe: re-protected rc 0 wb 0xff
+SVM HVC: done (x1=0x10001)

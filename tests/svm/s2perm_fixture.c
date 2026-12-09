@@ -44,7 +44,8 @@ static bool check_leaves(const u64 *table, u32 level, u64 base,
                 (vm->id == 0 && level != 3))
                 return false;
             expected = (c->ram_pa + ipa - c->mem_base) | (level == 3 ? 3 : 1) |
-                       (15ULL << 2) | (3ULL << 6) | (3ULL << 8) | (1ULL << 10);
+                       ((stage2_fwb_attr != 0U ? 6ULL : 15ULL) << 2) |
+                       (3ULL << 6) | (3ULL << 8) | (1ULL << 10);
             if (vm->id == 0 && ipa == RO_IPA)
                 expected &= ~(1ULL << 7);
             if (vm->id == 0 && ipa == XN_IPA)
@@ -70,15 +71,16 @@ int svm_s2perm_fixture(u64 *root, struct pg_pool *pool, const struct vm *vm)
             return S2_EINVAL;
         for (u64 offset = 0; offset < c->mem_size; offset += S2_PAGE_SIZE) {
             if (s2_map(root, pool, c->mem_base + offset, c->ram_pa + offset,
-                       S2_PAGE_SIZE, S2_ATTR_NORMAL_WB | S2_PROT_RW, &flush))
+                       S2_PAGE_SIZE, S2_ATTR_NORMAL_WB | S2_PROT_RW | stage2_fwb_attr, &flush))
                 return S2_EINVAL;
         }
         if (!stage2_build_check(root, c))
             return S2_EINVAL;
         if (s2_protect(root, pool, RO_IPA, S2_PAGE_SIZE,
-                       S2_ATTR_NORMAL_WB | S2_PROT_RO, &flush) ||
+                       S2_ATTR_NORMAL_WB | S2_PROT_RO | stage2_fwb_attr, &flush) ||
             s2_protect(root, pool, XN_IPA, S2_PAGE_SIZE,
-                       S2_ATTR_NORMAL_WB | S2_PROT_RW | S2_XN, &flush))
+                       S2_ATTR_NORMAL_WB | S2_PROT_RW | S2_XN | stage2_fwb_attr,
+                       &flush))
             return S2_EINVAL;
     }
     u64 win = 0;
