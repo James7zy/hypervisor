@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
 /*
- * HV-037/ARM host test: bus-0 enumeration and BAR placement (common
- * pci.c) over a fake ECAM, then arch/arm64/guest/pt_pci.c's create-time
+ * HV-037/ARM host test: enumeration and BAR placement (common pci.c; HV-064:
+ * bridges numbered, windows around their buses) over a fake ECAM, then arch/arm64/guest/pt_pci.c's create-time
  * checks and the VM's trapped ECAM window, over fake IOMMU, Stage-2 and
  * MMIO bus hooks.
  */
@@ -85,7 +85,8 @@ void pci_cfg_write(u16 bdf, u32 off, u32 size, u32 val)
     cfg_writes++;
     if (f == NULL || off >= 0x100U)
         return;
-    if (off >= 0x10U && off < 0x28U && size == 4U) {
+    /* A bridge (header type 1) has two BARs; 0x18 up are its buses and windows. */
+    if (off >= 0x10U && off < ((f->cs[0x0E] & 0x7FU) == 1U ? 0x18U : 0x28U) && size == 4U) {
         u32 type = get32(f->cs, off) & 0xFU;
         bool hi = i > 0U && f->size[i] == 0U && (get32(f->cs, off - 4U) & 0x7U) == 0x4U;
         u64 mask = hi ? ~(f->size[i - 1U] - 1U) >> 32 : ~(f->size[i] - 1U);
@@ -134,9 +135,19 @@ static void board(void)
     put32(f->cs, 0x50, 0x00000011U);                         /* a second one */
     put32(f->cs, 0x54, 0x00000001U);                         /* in BAR1: none */
     f = add(PCI_BDF(0, 4, 0), 0x00011B36U, 0x0604U, 1);      /* a bridge to bus 1 */
-    f->cs[0x19] = 1;
+    f->cs[0x19] = 1;                                         /* numbered by firmware */
+    f->cs[0x1A] = 1;
     f = add(PCI_BDF(1, 0, 0), 0x11E81234U, 0x00FFU, 0);
     bar(f, 0, 0x100000, 0);
+    /* HV-064: a PCIe Root Port no firmware numbered, with its own (MSI-X)
+     * BAR; 00:04.0 above is a PCI-to-PCI bridge (no PCIe capability). */
+    f = add(PCI_BDF(0, 8, 0), 0x000C1B36U, 0x0604U, 1);
+    bar(f, 0, 0x1000, 0);
+    f->cs[0x06] = 0x10;
+    f->cs[0x34] = 0x40;
+    put32(f->cs, 0x40, 0x00420010U);                         /* PCIe, Root Port, last */
+    f = add(PCI_BDF(2, 0, 0), 0x0002ABCDU, 0x0880U, 0);
+    bar(f, 0, 0x2000, 0);
     f = add(PCI_BDF(0, 5, 0), 0x0005ABCDU, 0x0880U, 0);
     bar(f, 0, 0x100, 0);                                     /* under a page */
     bar(f, 1, 0x100, 0);
@@ -158,13 +169,26 @@ static u32 reg(u16 bdf, u32 off) { return get32(lookup(bdf)->cs, off); }
 
 static void test_scan(void)
 {
+    /* Firmware's scan (x86): an unnumbered bridge is neither numbered nor walked. */
+    board();
+    pci_scan(false);
+    TEST_ASSERT(pci_n_pdevs == 11U && pdev(PCI_BDF(2, 0, 0)) == NULL &&
+                reg(0x40, 0x18) == 0U && pdev(PCI_BDF(1, 0, 0)) != NULL);
     board();
     pt_pci_init();
-    /* Every function but the bridge; 00:01.1 is absent, 00:07.1 is not a
-     * second function. */
-    TEST_ASSERT(pci_n_pdevs == 9U);
-    TEST_ASSERT(pdev(PCI_BDF(0, 4, 0)) == NULL && pdev(PCI_BDF(0, 7, 1)) == NULL);
+    /* Every function, bridges included (HV-064); 00:01.1 is absent, 00:07.1
+     * is not a second function. */
+    TEST_ASSERT(pci_n_pdevs == 12U);
+    TEST_ASSERT(pdev(PCI_BDF(0, 7, 1)) == NULL);
     TEST_ASSERT(pdev(PCI_BDF(1, 0, 0)) != NULL && pdev(PCI_BDF(0, 1, 2)) != NULL);
+    /* The firmware's numbers kept; the unnumbered bridge takes the next
+     * bus, primary 0, subordinate closed on its subtree. */
+    TEST_ASSERT(pdev(0x20)->sec == 1U && pdev(0x20)->sub == 1U && reg(0x20, 0x18) == 0x00010100U);
+    TEST_ASSERT(pdev(0x40)->sec == 2U && pdev(0x40)->sub == 2U &&
+                (reg(0x40, 0x18) & 0xFFFFFFU) == 0x020200U);
+    TEST_ASSERT(pdev(PCI_BDF(2, 0, 0)) != NULL && pdev(0x40)->bar[0].size == 0x1000U &&
+                pdev(0x40)->bar[1].size == 0U && pdev(0x10)->sec == 0U);
+    TEST_ASSERT(pdev(0x40)->root_port && !pdev(0x20)->root_port && !pdev(0x10)->root_port);
     TEST_ASSERT(pdev(0x10)->vendor == 0x1234U && pdev(0x10)->device == 0x11E8U &&
                 pdev(0x10)->cls == 0x00FFU);
     TEST_ASSERT(pdev(0x08)->bar[0].io && pdev(0x08)->bar[0].size == 0x20U);
@@ -178,8 +202,9 @@ static void test_scan(void)
     TEST_ASSERT(pdev(0x18)->msix == 0U && pdev(0x18)->msi == 0U && pdev(0x30)->msix == 0U);
 }
 
-/* Largest first from BOARD_PCIE_MMIO, each on its own pages; bus 1, I/O
- * and what does not fit stay 0; decoding stays off. */
+/* Largest first from BOARD_PCIE_MMIO, each on its own pages; I/O and what
+ * does not fit stay 0; a function's decoding stays off. HV-064: then each
+ * bridge's subtree in a 1 MB-aligned window, the bridge forwarding. */
 static void test_place(void)
 {
     const u64 w = BOARD_PCIE_MMIO;
@@ -192,12 +217,20 @@ static void test_place(void)
     TEST_ASSERT(pdev(0x0A)->bar[0].base == w + 0x204000U);           /* 8 KB */
     TEST_ASSERT(pdev(0x08)->bar[1].base == w + 0x206000U);           /* 4 KB, ties by BDF */
     TEST_ASSERT(pdev(0x38)->bar[0].base == w + 0x207000U);
-    TEST_ASSERT(pdev(0x28)->bar[0].base == w + 0x208000U);           /* 256 B, a page */
-    TEST_ASSERT(pdev(0x28)->bar[1].base == w + 0x209000U);           /* ... each */
+    TEST_ASSERT(pdev(0x40)->bar[0].base == w + 0x208000U);           /* the root port's */
+    TEST_ASSERT(pdev(0x28)->bar[0].base == w + 0x209000U);           /* 256 B, a page */
+    TEST_ASSERT(pdev(0x28)->bar[1].base == w + 0x20A000U);           /* ... each */
     TEST_ASSERT(pdev(0x08)->bar[0].base == 0U);                      /* io */
-    TEST_ASSERT(pdev(0x100)->bar[0].base == 0U && reg(0x100, 0x10) == 0U);
+    /* Bus 1 from the next MB, bus 2 from the one after; memory window
+     * base / limit as address bits 31:20 (a 1 MB window: equal halves),
+     * prefetchable and I/O windows closed. */
+    TEST_ASSERT(pdev(0x100)->bar[0].base == w + 0x300000U && reg(0x100, 0x10) == (u32)w + 0x300000U);
+    TEST_ASSERT(reg(0x20, 0x20) == ((u32)(w + 0x300000U) >> 16) * 0x10001U);
+    TEST_ASSERT(pdev(0x200)->bar[0].base == w + 0x400000U);
+    TEST_ASSERT(reg(0x40, 0x20) == ((u32)(w + 0x400000U) >> 16) * 0x10001U);
+    TEST_ASSERT(reg(0x40, 0x24) == 0x0000FFF0U && (reg(0x40, 0x1C) & 0xFFFFU) == 0x00F0U);
     for (u32 i = 0; i < nfns; i++)
-        TEST_ASSERT((fns[i].cs[0x04] & 3U) == 0U);
+        TEST_ASSERT((fns[i].cs[0x04] & 7U) == ((fns[i].cs[0x0E] & 0x7FU) == 1U ? 6U : 0U));
 }
 
 /* Across 4 GB: a 64-bit BAR may go above it, a 32-bit one may not. */
@@ -208,6 +241,8 @@ static void test_place_4g(void)
     TEST_ASSERT(pdev(0x18)->bar[0].base == 0xFFF00000ULL);
     TEST_ASSERT(pdev(0x08)->bar[4].base == 0x100000000ULL && reg(0x08, 0x24) == 1U);
     TEST_ASSERT(pdev(0x0A)->bar[0].base == 0U && pdev(0x08)->bar[1].base == 0U);
+    /* Behind a bridge, 32-bit only: past 4 GB, nothing fits; window closed. */
+    TEST_ASSERT(pdev(0x100)->bar[0].base == 0U && reg(0x20, 0x20) == 0x0000FFF0U);
     /* Back to the board's window for the rest. */
     pci_place_bars(BOARD_PCIE_MMIO, BOARD_PCIE_MMIO_SIZE);
     TEST_ASSERT(pdev(0x10)->bar[0].base == BOARD_PCIE_MMIO);
@@ -346,7 +381,15 @@ static void test_assign(void)
     TEST_ASSERT(assign(0x18, 0) == -1 && iommu_dev == 0U);           /* BAR raw in VM0 */
     TEST_ASSERT(assign(0x28, 0) == -1 && iommu_dev == 0U);           /* under a page */
     TEST_ASSERT(assign(0x30, 0) == -1 && iommu_dev == 0U);           /* never placed */
-    TEST_ASSERT(assign(0x100, 0) == -1 && iommu_dev == 0U);          /* behind a bridge */
+    TEST_ASSERT(assign(0x20, 0) == -1 && iommu_dev == 0U);           /* a bridge */
+    /* HV-064: behind a PCI-to-PCI bridge (its DMA aliased): refused; right
+     * behind a forwarding root port: given; not once the port stops forwarding. */
+    TEST_ASSERT(assign(0x100, 0) == -1 && iommu_dev == 0U);
+    TEST_ASSERT(assign(0x200, 0) == 0 && iommu_dev == 0x200U);
+    iommu_dev = 0;
+    lookup(0x40)->cs[0x04] = 0;
+    TEST_ASSERT(assign(0x200, 0) == -1 && iommu_dev == 0U);
+    lookup(0x40)->cs[0x04] = 6;
     TEST_ASSERT(assign(0x10, 0x30) == -1 && maps == 1U);             /* the second one */
     iommu_rc = -1;
     TEST_ASSERT(assign(0x10, 0) == -1 && iommu_dev == 0x10U && maps == 0U);
@@ -428,7 +471,9 @@ static void test_runtime(void)
     TEST_ASSERT(pt_pci_dev_assign(m, 0x18) == VM_DEV_EBUSY);         /* BAR raw in VM0 */
     TEST_ASSERT(pt_pci_dev_assign(m, 0x10) == VM_DEV_EBUSY);         /* VM1's pt_bdf */
     TEST_ASSERT(pt_pci_dev_assign(m, 0x28) == VM_DEV_EINVAL);        /* under a page */
-    TEST_ASSERT(pt_pci_dev_assign(m, 0x100) == VM_DEV_EINVAL);       /* never placed */
+    TEST_ASSERT(pt_pci_dev_assign(m, 0x30) == VM_DEV_EINVAL);        /* never placed */
+    TEST_ASSERT(pt_pci_dev_assign(m, 0x40) == VM_DEV_EPERM);         /* a bridge */
+    TEST_ASSERT(pt_pci_dev_assign(m, 0x100) == VM_DEV_EINVAL);       /* behind a PCI bridge */
     iommu_on = false;
     TEST_ASSERT(pt_pci_dev_assign(m, 0x08) == VM_DEV_EINVAL);        /* no SMMU */
     iommu_on = true;

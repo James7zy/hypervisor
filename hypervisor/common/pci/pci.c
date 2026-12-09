@@ -25,13 +25,14 @@ u64 pci_bar_size(u32 lo, u32 hi, bool is64, bool io)
 }
 
 /* Decoding off while the BAR holds all ones, so the probe never claims
- * someone else's addresses. Returns the next BAR index. */
-static u32 probe_bar(struct pci_pdev *p, u32 i)
+ * someone else's addresses. `n`: the header's BAR count (6, a bridge 2).
+ * Returns the next BAR index. */
+static u32 probe_bar(struct pci_pdev *p, u32 i, u32 n)
 {
     u32 off = 0x10U + 4U * i;
     u32 lo = pci_cfg_read(p->bdf, off, 4), hi = 0, lo_m, hi_m = 0;
-    /* A 64-bit BAR in slot 5 is malformed: size it as 32-bit. */
-    bool io = (lo & 1U) != 0U, is64 = !io && ((lo >> 1) & 3U) == 2U && i < 5U;
+    /* A 64-bit BAR in the last slot is malformed: size it as 32-bit. */
+    bool io = (lo & 1U) != 0U, is64 = !io && ((lo >> 1) & 3U) == 2U && i + 1U < n;
 
     pci_cfg_write(p->bdf, off, 4, ~0U);
     lo_m = pci_cfg_read(p->bdf, off, 4);
@@ -67,6 +68,8 @@ static void scan_caps(struct pci_pdev *p)
         if (id == 0x05U && p->msi == 0U) {
             p->msi = (u8)c;
             p->msi_ctl = (u16)pci_cfg_read(p->bdf, c + 2U, 2);
+        } else if (id == 0x10U) {
+            p->root_port = ((pci_cfg_read(p->bdf, c + 2U, 2) >> 4) & 0xFU) == 4U;
         } else if (id == 0x11U && p->msix == 0U) {
             p->msix_n = (u16)((pci_cfg_read(p->bdf, c + 2U, 2) & 0x7FFU) + 1U);
             p->msix_tbl = pci_cfg_read(p->bdf, c + 4U, 4);
@@ -76,6 +79,79 @@ static void scan_caps(struct pci_pdev *p)
                 p->msix = (u8)c;
         }
         c = pci_cfg_read(p->bdf, c + 1U, 1) & 0xFCU;
+    }
+}
+
+static u32 last_bus;    /* HV-064: the highest bus number seen or given */
+static bool numbering;  /* pci_scan's `number` */
+
+static void scan_bus(u32 bus, u32 depth);
+
+/* A type 0 or type 1 (bridge) function into pci_pdevs; NULL if full. */
+static struct pci_pdev *record(u16 bdf, u32 id, u32 type)
+{
+    struct pci_pdev *p;
+    u16 cmd = (u16)pci_cfg_read(bdf, 0x04, 2);
+    /* A host bridge keeps decoding (Linux mmio_always_on). */
+    bool host = (pci_cfg_read(bdf, 0x08, 4) >> 16) == 0x0600U;
+
+    if (pci_n_pdevs == PCI_PDEV_MAX) {
+        if (!full)
+            printk("PCI: table full, %x:%x.%u and later not recorded\n",
+                   (unsigned)(bdf >> 8), (unsigned)((bdf >> 3) & 0x1FU), (unsigned)(bdf & 7U));
+        full = true;
+        return NULL;
+    }
+    p = &pci_pdevs[pci_n_pdevs++];
+    *p = (struct pci_pdev){ .bdf = bdf, .vendor = (u16)id, .device = (u16)(id >> 16),
+                            .cls = (u16)(pci_cfg_read(bdf, 0x08, 4) >> 16),
+                            .pin = (u8)pci_cfg_read(bdf, 0x3D, 1) };
+    if (!host)
+        pci_cfg_write(bdf, 0x04, 2, cmd & ~3U);
+    for (u32 i = 0, n = type == 1U ? 2U : 6U; i < n; )
+        i = probe_bar(p, i, n);
+    scan_caps(p);
+    if (!host)
+        pci_cfg_write(bdf, 0x04, 2, cmd);
+    return p;
+}
+
+/*
+ * HV-064: the buses behind a bridge. One no firmware numbered (secondary
+ * not above its own bus: arm64 virt) takes the next number, and its
+ * subordinate closes on the last bus found behind it, as Linux's second
+ * pci_scan_bridge pass. shortcut: numbers follow the buses seen so far, so
+ * a board mixing numbered and unnumbered bridges could collide; renumber
+ * the whole tree when one does.
+ */
+static void scan_bridge(u16 bdf, u32 bus, u32 depth, struct pci_pdev *p)
+{
+    u32 sec = pci_cfg_read(bdf, 0x19, 1), sub = pci_cfg_read(bdf, 0x1A, 1);
+    bool ours = sec <= bus;
+
+    if (ours && !numbering)
+        return;                     /* firmware left it off */
+    if (ours) {
+        if (last_bus >= 0xFFU)
+            return;                 /* no bus number left */
+        sec = ++last_bus;
+        pci_cfg_write(bdf, 0x18, 1, bus);
+        pci_cfg_write(bdf, 0x19, 1, sec);
+        pci_cfg_write(bdf, 0x1A, 1, 0xFFU);
+    } else {
+        u32 top = sub > sec ? sub : sec;
+
+        if (top > last_bus)
+            last_bus = top;
+    }
+    scan_bus(sec, depth + 1U);
+    if (ours) {
+        sub = last_bus;
+        pci_cfg_write(bdf, 0x1A, 1, sub);
+    }
+    if (p != NULL) {
+        p->sec = (u8)sec;
+        p->sub = (u8)sub;
     }
 }
 
@@ -93,52 +169,34 @@ static void scan_bus(u32 bus, u32 depth)
                 continue;
             }
             hdr = (u8)pci_cfg_read(bdf, 0x0E, 1);
-            if ((hdr & 0x7FU) == 1U && depth < 8U) {
-                u32 sec = pci_cfg_read(bdf, 0x19, 1);
+            if ((hdr & 0x7FU) <= 1U) {
+                struct pci_pdev *p = record(bdf, id, hdr & 0x7FU);
 
-                if (sec > bus)
-                    scan_bus(sec, depth + 1U);
-            } else if ((hdr & 0x7FU) == 0U && pci_n_pdevs == PCI_PDEV_MAX) {
-                if (!full)
-                    printk("PCI: table full, %x:%x.%u and later not recorded\n",
-                           bus, d, f);
-                full = true;
-            } else if ((hdr & 0x7FU) == 0U) {
-                struct pci_pdev *p = &pci_pdevs[pci_n_pdevs++];
-                u16 cmd = (u16)pci_cfg_read(bdf, 0x04, 2);
-                /* A host bridge keeps decoding (Linux mmio_always_on). */
-                bool host = (pci_cfg_read(bdf, 0x08, 4) >> 16) == 0x0600U;
-
-                *p = (struct pci_pdev){ .bdf = bdf, .vendor = (u16)id,
-                                        .device = (u16)(id >> 16),
-                                        .cls = (u16)(pci_cfg_read(bdf, 0x08, 4) >> 16),
-                                        .pin = (u8)pci_cfg_read(bdf, 0x3D, 1) };
-                if (!host)
-                    pci_cfg_write(bdf, 0x04, 2, cmd & ~3U);
-                for (u32 i = 0; i < 6U; )
-                    i = probe_bar(p, i);
-                scan_caps(p);
-                if (!host)
-                    pci_cfg_write(bdf, 0x04, 2, cmd);
+                if ((hdr & 0x7FU) == 1U && depth < 8U)
+                    scan_bridge(bdf, bus, depth, p);
             }
             if (f == 0U && !(hdr & 0x80U))
                 break;              /* single-function device */
         }
 }
 
-void pci_scan(void)
+void pci_scan(bool number)
 {
     pci_n_pdevs = 0;
+    last_bus = 0;
+    numbering = number;
     scan_bus(0, 0);
 }
 
-/* shortcut: bus 0 only -- a BAR behind a bridge needs the bridge's
- * window programmed too; place them when a board has bridges. */
-void pci_place_bars(u64 base, u64 size)
-{
-    u64 next = base, end = base + size;
-    u8 done[PCI_PDEV_MAX] = { 0 };
+struct place {
+    u64 next, end;
+    u8  done[PCI_PDEV_MAX];
+};
 
+/* Bus `bus`'s own memory BARs, largest first (ties: the first scanned).
+ * Behind a bridge, below 4 GB: its memory window is 32-bit. */
+static void place_bus_bars(struct place *s, u32 bus)
+{
     for (;;) {
         struct pci_bar *r = NULL;
         u32 di = 0, bi = 0;
@@ -147,8 +205,8 @@ void pci_place_bars(u64 base, u64 size)
             for (u32 b = 0; b < 6U; b++) {
                 const struct pci_bar *c = &pci_pdevs[i].bar[b];
 
-                if ((pci_pdevs[i].bdf >> 8) == 0U && !c->io && c->size != 0U &&
-                    (done[i] & (1U << b)) == 0U && (r == NULL || c->size > r->size)) {
+                if ((u32)(pci_pdevs[i].bdf >> 8) == bus && !c->io && c->size != 0U &&
+                    (s->done[i] & (1U << b)) == 0U && (r == NULL || c->size > r->size)) {
                     r = &pci_pdevs[i].bar[b];
                     di = i;
                     bi = b;
@@ -156,14 +214,14 @@ void pci_place_bars(u64 base, u64 size)
             }
         if (r == NULL)
             return;
-        done[di] = (u8)(done[di] | (1U << bi));
+        s->done[di] = (u8)(s->done[di] | (1U << bi));
 
         u64 align = r->size < 0x1000U ? 0x1000U : r->size;
-        u64 at = (next + align - 1U) & ~(align - 1U);
+        u64 at = (s->next + align - 1U) & ~(align - 1U);
         u16 bdf = pci_pdevs[di].bdf;
 
-        if (at < next || at > end || r->size > end - at ||
-            (!r->is64 && at + r->size > 0x100000000ULL)) {
+        if (at < s->next || at > s->end || r->size > s->end - at ||
+            ((!r->is64 || bus != 0U) && at + r->size > 0x100000000ULL)) {
             printk("PCI: %x:%x.%u BAR%u (0x%lx) does not fit, left unset\n",
                    (unsigned)(bdf >> 8), (unsigned)((bdf >> 3) & 0x1FU), (unsigned)(bdf & 7U),
                    (unsigned)bi, (unsigned long)r->size);
@@ -171,11 +229,69 @@ void pci_place_bars(u64 base, u64 size)
             continue;
         }
         r->base = at;
-        next = at + align;
+        s->next = at + align;
         pci_cfg_write(bdf, 0x10U + 4U * bi, 4, (u32)at);    /* the type bits are read-only */
         if (r->is64)
             pci_cfg_write(bdf, 0x14U + 4U * bi, 4, (u32)(at >> 32));
     }
+}
+
+#define WIN_ALIGN 0x100000ULL   /* a bridge's memory window: 1 MB units */
+
+static u64 win_up(u64 a)
+{
+    u64 r = (a + WIN_ALIGN - 1U) & ~(WIN_ALIGN - 1U);
+
+    return r < a ? ~(WIN_ALIGN - 1U) : r;
+}
+
+/* Bridge `p`'s windows: memory [lo, hi) (closed if empty or not below
+ * 4 GB), prefetchable and I/O closed (base above limit); then forwarding
+ * on, unless its own BARs did not fit. */
+static void bridge_windows(const struct pci_pdev *p, u64 lo, u64 hi)
+{
+    bool open = hi > lo && hi <= 0x100000000ULL, placed = true;
+    u16 cmd = (u16)pci_cfg_read(p->bdf, 0x04, 2);
+    /* Memory Base / Limit: address bits 31:20 in bits 15:4 of each half. */
+    u32 mem = open ? (((u32)(lo >> 16) & 0xFFF0U) | (((u32)((hi - 1U) >> 16) & 0xFFF0U) << 16))
+                   : 0x0000FFF0U;
+
+    pci_cfg_write(p->bdf, 0x20, 4, mem);
+    pci_cfg_write(p->bdf, 0x24, 4, 0x0000FFF0U);
+    pci_cfg_write(p->bdf, 0x28, 4, 0);
+    pci_cfg_write(p->bdf, 0x2C, 4, 0);
+    pci_cfg_write(p->bdf, 0x1C, 2, 0x00F0U);
+    pci_cfg_write(p->bdf, 0x30, 4, 0);
+    for (u32 b = 0; b < 2U; b++)
+        placed = placed && (p->bar[b].io || p->bar[b].size == 0U || p->bar[b].base != 0U);
+    if (open && placed)
+        pci_cfg_write(p->bdf, 0x04, 2, cmd | 6U);   /* Memory Space, Bus Master */
+    else if (open)
+        printk("PCI: bridge %x:%x.%u: its own BAR unset, not forwarding\n",
+               (unsigned)(p->bdf >> 8), (unsigned)((p->bdf >> 3) & 0x1FU), (unsigned)(p->bdf & 7U));
+}
+
+static void place_bus(struct place *s, u32 bus, u32 depth)
+{
+    place_bus_bars(s, bus);
+    for (u32 i = 0; i < pci_n_pdevs && depth < 8U; i++) {
+        const struct pci_pdev *p = &pci_pdevs[i];
+        u64 lo;
+
+        if ((u32)(p->bdf >> 8) != bus || p->sec <= bus)
+            continue;               /* not a bridge on this bus */
+        lo = s->next = win_up(s->next);
+        place_bus(s, p->sec, depth + 1U);
+        s->next = win_up(s->next);
+        bridge_windows(p, lo, s->next);
+    }
+}
+
+void pci_place_bars(u64 base, u64 size)
+{
+    struct place s = { .next = base, .end = base + size };
+
+    place_bus(&s, 0, 0);
 }
 
 u32 pci_bar_read32(u64 pa)
@@ -187,6 +303,22 @@ void pci_bar_write32(u64 pa, u32 val)
 {
     if ((pa >> 32) == 0U)
         *(volatile u32 *)(uintptr_t)pa = val;
+}
+
+bool pci_pt_upstream_ok(const struct pci_pdev *p)
+{
+    u32 bus = p->bdf >> 8;
+
+    if (bus == 0U)
+        return true;
+    for (u32 i = 0; i < pci_n_pdevs; i++) {
+        const struct pci_pdev *b = &pci_pdevs[i];
+
+        if (b->sec == bus && b->sec != 0U)
+            return (b->bdf >> 8) == 0U && b->root_port &&
+                   (pci_cfg_read(b->bdf, 0x04, 2) & 2U) != 0U;
+    }
+    return false;
 }
 
 bool pci_pt_hyp(const struct pci_pdev *p)

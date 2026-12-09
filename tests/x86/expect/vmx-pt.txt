@@ -1,4 +1,4 @@
-x86: PCI: 7 devices
+x86: PCI: 8 devices
 x86: VT-d at 0xfed90000: on, every requester blocked, interrupt remapping on
 x86: PCI 0:4.0 1234:11e8 -> VM1
 x86:   BAR0 mem 0x

@@ -1,4 +1,4 @@
-x86: PCI: 8 devices
+x86: PCI: 9 devices
 x86: AMD-Vi at 0xfed80000 (itself 0:1.0): on, every requester blocked
 x86: PCI 0:4.0 1234:11e8 -> VM1
 x86:   BAR0 mem 0x

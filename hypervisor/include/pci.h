@@ -29,6 +29,10 @@ struct pci_pdev {
     u16 vendor, device;
     u16 cls;        /* base class << 8 | subclass */
     u8  pin;        /* interrupt pin, 0 = none */
+    /* HV-064: a bridge (class 06, never passed through) is recorded too,
+     * with its secondary and subordinate bus; 0 for any other function. */
+    u8  sec, sub;
+    bool root_port; /* a PCIe Root Port (PCIe capability, Device/Port Type 4) */
     struct pci_bar bar[6];
     /* HV-061 (ADR-0044): what the scan found of the MSI and MSI-X
      * capabilities; offset 0 = none. An MSI-X table or PBA that does not
@@ -55,14 +59,18 @@ void pci_cfg_write(u16 bdf, u32 off, u32 size, u32 val);
  * in a high BAR is passed through. */
 u32  pci_bar_read32(u64 pa);
 void pci_bar_write32(u64 pa, u32 val);
-/* Walk bus 0 and the buses behind its bridges into pci_pdevs. Boot pCPU,
- * before any VM is created. */
-void pci_scan(void);
-/* HV-037/ARM, for a board no firmware set up: give bus 0's memory BARs
+/* Walk bus 0 and the buses behind its bridges into pci_pdevs. `number`
+ * (HV-064, a board no firmware set up): give an unnumbered bridge its
+ * buses; else such a bridge is not walked (x86: firmware numbers them).
+ * Boot pCPU, before any VM is created. */
+void pci_scan(bool number);
+/* HV-037/ARM, for a board no firmware set up: give the memory BARs
  * addresses in [base, base + size) (32-bit BARs below 4 GB), largest
  * first, each aligned to its size and to a page, so no two BARs share a
- * page. One that does not fit keeps base 0 (PCI_PT_EUNSET). Decoding stays
- * off. After pci_scan. */
+ * page. One that does not fit keeps base 0 (PCI_PT_EUNSET). HV-064: bus
+ * by bus from bus 0; each bridge gets a 1 MB-aligned memory window around
+ * its subtree (below 4 GB), and its Memory Space and Bus Master on.
+ * A function's decoding stays off. After pci_scan. */
 void pci_place_bars(u64 base, u64 size);
 
 /* A BAR's size from the value read back after writing all ones (lo, and hi
@@ -76,10 +84,16 @@ u64  pci_bar_size(u32 lo, u32 hi, bool is64, bool io);
 #define PCI_PT_EUNSET  (-5)   /* a memory BAR never placed */
 #define PCI_PT_EPAGE   (-6)   /* a memory BAR not whole 4 KB pages */
 #define PCI_PT_EHYP    (-7)   /* the hypervisor's own (pci_pt_hyp) */
+#define PCI_PT_ETOPO   (-8)   /* behind a bridge other than a forwarding root port */
 /* The hypervisor keeps it: a host or ISA bridge (class 06: on x86 its
  * console UART, timers and interrupt controllers sit behind the ISA
  * bridge) or the IOMMU itself (0806). */
 bool pci_pt_hyp(const struct pci_pdev *p);
+/* HV-064: `p` is on bus 0, or right behind a PCIe Root Port on bus 0 that
+ * forwards (Memory Space on). Behind a PCIe-to-PCI bridge its DMA would
+ * carry the bridge's alias requester ID, and behind a switch without ACS
+ * it could reach a peer's BAR past the IOMMU: neither is passed through. */
+bool pci_pt_upstream_ok(const struct pci_pdev *p);
 /* One boot-log entry, each line prefixed with `who`: the device, its BARs
  * and the VM it goes to. */
 void pci_pt_log(const char *who, const struct pci_pdev *p, u32 vm_id);

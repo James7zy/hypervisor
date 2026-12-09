@@ -61,6 +61,8 @@ static int pt_check(const struct pci_pdev *p)
 {
     if (pci_pt_hyp(p))
         return PCI_PT_EHYP;
+    if (!pci_pt_upstream_ok(p))
+        return PCI_PT_ETOPO;
     if (windowed(BOARD_PCIE_ECAM + ((u64)p->bdf << 12), 0x1000U))
         return PCI_PT_EOVERLAP;
     for (u32 b = 0; b < 6U; b++) {
@@ -83,7 +85,7 @@ static int pt_check(const struct pci_pdev *p)
 
 void pt_pci_init(void)
 {
-    pci_scan();
+    pci_scan(true);                     /* no firmware: the hypervisor numbers the buses */
     pci_place_bars(BOARD_PCIE_MMIO, BOARD_PCIE_MMIO_SIZE);
     printk("[hv] PCI: %u devices, BARs placed from 0x%lx\n", (unsigned)pci_n_pdevs,
            (unsigned long)BOARD_PCIE_MMIO);
