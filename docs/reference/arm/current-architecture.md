@@ -618,7 +618,7 @@ WFI 让出、阻塞、下电、暂停）经 `hv_restore()` 回到本核的 `sche
 |---|---|---|
 | `0x16` | guest 的 HVC | SMCCC 基础探测（`0x8000000x`）；PSCI（`0x84`/`0xC4`）交给 `psci_handle`，PSCI_FEATURES 报告 SMCCC_VERSION，guest 走 SMCCC 1.1；厂商 hypervisor 段 `0x8600xxxx` 是 hypercall（`hypercall_dispatch`），`0x8600FF01` 回本 hypervisor 的 Call UID（ADR-0022 H-244 修订）；其它返回 `SMCCC_NOT_SUPPORTED` |
 | `0x17` | guest 的 SMC（`HCR_EL2.TSC`） | ELR 加 4，再按 `smc_route` 路由：LOCAL 交给 `handle_hvc`；Service VM 的 TEE 调用（OEN 48–63）在 `BOARD_SMC_FIRMWARE` 板子上转给固件；其余 `SMCCC_NOT_SUPPORTED`（HV-010） |
-| `0x18` | 系统寄存器 trap | `ICC_SGI*` 写入交给 `vgic_sgi_trap`（IPI）；`ICC_PMR/CTLR/RPR` 映射到 `ICH_VMCR_EL2`；ID 组（`TID3`）经 `id_reg_filter` 转发；其余（调试、PMU、`CPTR_EL2.TTA/TAM` 陷入的 trace 与 AMU、`HCR_EL2.TERR` 陷入的 ERR* 记录）读作 0、写丢弃、打印日志（HV-009、HV-038 寄存器陷入） |
+| `0x18` | 系统寄存器 trap | set/way 指令（`HCR_EL2.TSW`：DC ISW/CSW/CISW）改为整 VM clean 到 PoC 并对该 vCPU 打开 `HCR_EL2.TVM`；`TVM` 陷入的 EL1 MMU 控制寄存器写直接写回硬件，`SCTLR_EL1` 的 cache 开关再 clean 一次、cache 打开即关 TVM（`setway.c`）；`ICC_SGI*` 写入交给 `vgic_sgi_trap`（IPI）；`ICC_PMR/CTLR/RPR` 映射到 `ICH_VMCR_EL2`；ID 组（`TID3`）经 `id_reg_filter` 转发；其余（调试、PMU、`CPTR_EL2.TTA/TAM` 陷入的 trace 与 AMU、`HCR_EL2.TERR` 陷入的 ERR* 记录）读作 0、写丢弃、打印日志（HV-009、HV-038 寄存器陷入） |
 | `0x24` | lower-EL Data Abort | ARM 先分类/检查地址有效性，仅合格 translation 才调用 MMIO；未处理则报告并 park |
 | `0x20` | lower-EL Instruction Abort | 分类与有效性诊断，不模拟 MMIO，park 当前 vCPU |
 | 其它 | 未预期 | 打印并 park 当前 vCPU（ADR-0007） |

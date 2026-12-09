@@ -112,7 +112,7 @@ clearly defined units; high cohesion, low coupling. Each milestone gets a spec i
 
 ## 验证
 
-- **硬件验收 gate**：`make test`（4 项静态检查 + 40 个 QEMU 场景，ADR-0009；分钟级）。
+- **硬件验收 gate**：`make test`（4 项静态检查 + 41 个 QEMU 场景，ADR-0009；分钟级）。
   真实 Linux 门禁 `make test-linux`（双 VM 到 shell，前置校验镜像 sha256）是切片关卡②
   与里程碑验收的固定项，不进 `make test` 聚合（ADR-0009 2026-11-07 修订）。
 - **纯逻辑改动**：`make host-test`（host gcc 直接编译同一份源文件，秒级；tests/host/，
@@ -123,6 +123,7 @@ clearly defined units; high cohesion, low coupling. Each milestone gets a spec i
 ## 提交信息（commit）
 1、commit 只允许出现英文。
 2、不允许出现路线图（Jira issue）的里程碑、特性标识。
+   代码（源文件、测试、脚本、Makefile）与分支名同样不写需求编号（2026-12-09 用户指示）；需求编号只出现在 docs/ 与 Jira。
 3、一个特性开发（一个切片 / 一个 issue）内，doc 类提交至多 1 个、test 类提交至多 1 个；
    中间产生的 doc/test 修正须在合入前 squash 进对应提交，不新增同类提交。细则见
    [commit-conventions.md](docs/reference/commit-conventions.md) 的「提交粒度」。
