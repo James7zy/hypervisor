@@ -71,5 +71,20 @@ static inline bool cpu_has_s2fwb(void)
 {
     return ((SYSREG_READ(S3_0_C0_C7_2) >> 40) & 0xFULL) != 0ULL;
 }
+/* HCRX_EL2 exists with FEAT_HCX, ID_AA64MMFR1_EL1.HCX[43:40] (both by
+ * encoding: the names need an armv8.7 assembler). Its reset value is
+ * UNKNOWN, so every pCPU writes it in full. MSCEn lets EL1 and EL0 run the
+ * FEAT_MOPS memcpy/memset instructions the ID filter reports: clear, they
+ * are UNDEFINED and a guest libc that picked them by HWCAP dies of SIGILL.
+ * Every other bit stays 0: its feature is hidden or absent, or 0 is the
+ * no-trap value (FEAT_NMI, FEAT_CMOW on -cpu max).
+ * ponytail: MCE2 stays 0, so a MOPS option-mismatch exception would go to
+ * the guest's EL1; it cannot happen while vCPUs never change pCPU. Once
+ * they can migrate, set MCE2 and handle EC 0x27 at EL2 as KVM does. */
+#define HCRX_EL2_MSCEN (1ULL << 11)
+#define HCRX_EL2_INIT() do {                                    \
+    if (((SYSREG_READ(S3_0_C0_C7_1) >> 40) & 0xFULL) != 0ULL)   \
+        SYSREG_WRITE(S3_4_C1_C2_2, HCRX_EL2_MSCEN);             \
+} while (0)
 
 #endif /* HV_ARCH_SYSREG_H */

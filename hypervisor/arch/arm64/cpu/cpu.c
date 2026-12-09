@@ -35,6 +35,7 @@ void cpu_arch_init(void)
      * and the ID filter reports the PMU absent. Every pCPU (secondary.c).
      */
     MDCR_EL2_INIT();
+    HCRX_EL2_INIT();        /* FEAT_MOPS for guests, every pCPU (sysreg.h) */
 
     /* CPTR_EL2 (M11 C T3): full defined value, never read-modify-write —
      * the reset value is architecturally UNKNOWN (bits: sysreg.h). */

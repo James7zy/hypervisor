@@ -59,6 +59,7 @@ void secondary_main(u32 id)
     el2_mmu_enable();
     SYSREG_WRITE(CPTR_EL2, CPTR_EL2_INIT); /* as cpu_arch_init */
     MDCR_EL2_INIT();                     /* as cpu_arch_init */
+    HCRX_EL2_INIT();                     /* as cpu_arch_init */
 
     const unsigned long rd  = BOARD_GIC_RDIST_BASE + (unsigned long)id * GICR_STRIDE;
     const unsigned long sgi = rd + GICR_SGI_OFFSET;
