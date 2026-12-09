@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
 /*
- * x86 test guest "basic" (HV-052). One image for both VMs of the
+ * x86 test guest "basic". One image for both VMs of the
  * svm_xvm2 profile (both vCPU0s on pCPU0), after boot.S has entered long
  * mode. With R12 collecting failure bits (never cleared,
  * so a failure in any round reaches the last payload):
@@ -90,7 +90,7 @@ main:
     EXPECT 6, 0x200, clgi
     EXPECT 6, 0x200, stgi
     /* XSETBV is not probed: with CR4.OSXSAVE clear it #UDs anyway, and a
-     * guest setting OSXSAVE gets VMEXIT_INVALID on QEMU (spec, HV-052). */
+     * guest setting OSXSAVE gets VMEXIT_INVALID on QEMU (spec). */
     EXPECT 6, 0x400, invd
     /* MSRs: unknown, EFER.SVME, EFER.LME off with paging on, PAT type 2. */
     movl $0x1234, %ecx

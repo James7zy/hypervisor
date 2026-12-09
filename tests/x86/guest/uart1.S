@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
 /*
- * x86 test guest "uart1" (HV-053): VM1 of the uart scenario, not the
+ * x86 test guest "uart1": VM1 of the uart scenario, not the
  * console's focus, so its line comes out whole behind "[vm1] ". Then an
  * OUTSB, which the hypervisor refuses by stopping this vCPU; if it comes
  * back, HC_GUEST_DONE(0xF1).

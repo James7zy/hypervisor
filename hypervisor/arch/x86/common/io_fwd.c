@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
-/* DM-012/AMD, DM-006/AMD: port and MMIO accesses to the device model, the
+/* port and MMIO accesses to the device model, the
  * arm64 mmio_forward shape (data_abort_mmio.c). See io_fwd.h. */
 #include <io_req.h>
 #include <vcpu_state.h>
@@ -18,7 +18,7 @@ static u8 pio_pend[NR_VMS][VCPUS_PER_VM];
 #define PIO_FWD_BASE 0xCF8U
 #define PIO_FWD_END  0xD00U
 
-/* DM-013: a real-time VM has no device model at run time, so its ports and
+/* a real-time VM has no device model at run time, so its ports and
  * MMIO stay empty like a static VM's -- never a wait on a DM that does not
  * serve it (a --bootargs without pci=off still probes CF8). */
 bool x86_io_forwards(const struct vcpu *v)
@@ -40,7 +40,7 @@ static bool block_on(struct vcpu *v, struct acrn_io_request *slot, bool is_write
         io_req_release(slot);
         return false;
     }
-    v->stats.mmio++;    /* HV-022: a forwarded access counts as I/O handled */
+    v->stats.mmio++;    /* a forwarded access counts as I/O handled */
     vm_service_upcall();
     return true;
 }

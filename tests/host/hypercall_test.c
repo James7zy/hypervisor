@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
 /*
- * HV-005 host test: generic hypercall dispatch and the derived per-VM state it
+ * Host test: generic hypercall dispatch and the derived per-VM state it
  * shares with the EL2 shell's vm_list. Linked against the real hypercall.c and
  * vm.c with no hardware: a caller is a struct vm pointer, which is the point --
  * a guest cannot name itself in an argument register (E2).
@@ -20,7 +20,7 @@ int tests_run;
 int tests_failed;
 
 /* Three VMs: 0 is the Service VM (E3), 1 and 2 are ordinary guests. The
- * Service VM's RAM bounds what MEM_REGION may hand on (XL-003/ARM). VM2 is
+ * Service VM's RAM bounds what MEM_REGION may hand on. VM2 is
  * post-launched (ADR-0038): its RAM goes only inside a 1 MB window. */
 const struct vm_config vm_configs[NR_VMS] = {
     [0] = { .mem_base = 0x40000000ULL, .mem_size = 0x10000000ULL },
@@ -44,7 +44,7 @@ static void author_vms(void)
          * guest's own PSCI CPU_ON. */
         vm[i].vcpu[0].state = VCPU_RUNNABLE;
     }
-    /* HV-025b: the Service VM owns the page registry base. */
+    /* the Service VM owns the page registry base. */
     io_req_pages_init(NR_VMS);
     vm[0].io_req_base_ipa = 0x09100000ULL;
 }
@@ -56,7 +56,7 @@ static void author_vms(void)
 int sched_vm_pause(struct vm *v) { return vm_pause(v); }
 int sched_vm_resume(struct vm *v) { return vm_resume(v); }
 
-/* HSM-009: the arch's device hooks answer what the case sets and record
+/* the arch's device hooks answer what the case sets and record
  * what the generic layer passed; quiesce counts vm_reset's calls. */
 static int dev_rc;
 static struct vm *dev_vm;
@@ -75,7 +75,7 @@ int vm_arch_dev_deassign(struct vm *m, u64 dev)
 }
 void vm_arch_dev_quiesce(struct vm *m) { (void)m; n_quiesce++; }
 
-/* HV-045 lifecycle: the arch hooks, and the scheduler's start (its queue
+/* VM lifecycle: the arch hooks, and the scheduler's start (its queue
  * and kick are sched_test's). */
 static unsigned n_vcpu_reset, n_start;
 int vm_arch_create(struct vm *m) { (void)m; return 0; }
@@ -99,8 +99,8 @@ void iommu_vm_unmap(struct vm *m, u64 gpa, u64 len)
     iommu_len = len;
 }
 void vcpu_arch_destroy(struct vcpu *v) { (void)v; }
-void vuart_reset(struct vm *m) { (void)m; }     /* DM-011 */
-void vwdt_reset(struct vm *m) { (void)m; }      /* DM-017 */
+void vuart_reset(struct vm *m) { (void)m; }
+void vwdt_reset(struct vm *m) { (void)m; }
 void vcpu_arch_reset(struct vcpu *v, const struct vm_config *cfg)
 {
     (void)v;
@@ -113,7 +113,7 @@ int sched_vm_start(struct vm *v)
     return vm_start(v);
 }
 
-/* HV-023b: the arch completion hook and the IO wake are arch/sched symbols.
+/* the arch completion hook and the IO wake are arch/sched symbols.
  * This binary has no hardware; record the calls instead. */
 static struct vcpu *completed_vcpu;
 static u64 completed_value;
@@ -131,12 +131,12 @@ void sched_wake_io(struct vcpu *v)
     woken_vcpu = v;
 }
 
-/* HSM-004: the arch Stage-2 hooks. Record what the generic layer asked for
+/* the arch Stage-2 hooks. Record what the generic layer asked for
  * and let the case choose the outcome; the real translation lives in arch. */
 static int mem_region_rc;
 static u32 mem_region_op;
 static u64 mem_region_ipa, mem_region_pa, mem_region_len;
-/* HV-039: every arch call in order, so a case can see per-page maps and the
+/* every arch call in order, so a case can see per-page maps and the
  * rollback, not just the last call. */
 #define MEM_LOG_MAX 8
 static struct { u32 op; u64 ipa, pa, len; } mem_log[MEM_LOG_MAX];
@@ -166,7 +166,7 @@ int vm_arch_mem_region(struct vm *m, u32 op, u64 ipa, u64 pa, u64 len,
     return mem_region_rc;
 }
 
-/* HV-039: GPAs at or past caller_ram_end are unmapped in the caller; with
+/* GPAs at or past caller_ram_end are unmapped in the caller; with
  * gpa_scatter the caller's pages sit at descending PAs (non-contiguous). */
 static u64 caller_ram_end = ~0ULL;
 static bool gpa_scatter;
@@ -181,7 +181,7 @@ int vm_arch_gpa2hpa(struct vm *m, u64 gpa, u64 *pa)
     return 0;
 }
 
-/* HV-021: INJECT_MSI's arch half, recording what it got. */
+/* INJECT_MSI's arch half, recording what it got. */
 static u64 msi_args[3];
 static int msi_rc;
 
@@ -194,14 +194,14 @@ int vm_arch_inject_msi(struct vm *m, u64 addr, u64 data, u64 devid)
     return msi_rc;
 }
 
-/* HV-039: hypercall.c logs a failed MEM_REGION rollback. */
+/* hypercall.c logs a failed MEM_REGION rollback. */
 int printk(const char *fmt, ...)
 {
     (void)fmt;
     return 0;
 }
 
-/* HSM-005 / HV-042: mirror arm64's shared-line range and record the
+/* mirror arm64's shared-line range and record the
  * delivery the virq core asks for. */
 static u32 injected_intid;
 
@@ -218,7 +218,7 @@ void vcpu_arch_virq_raise(struct vcpu *v, u32 virq, u32 flags)
     injected_intid = virq;
 }
 
-/* HV-036: the throttle's clock and window timer. A 1 MHz counter makes a
+/* the throttle's clock and window timer. A 1 MHz counter makes a
  * microsecond one count; the timer is never fired here (virq_test does). */
 u64 cpu_arch_timer_freq(void) { return 1000000U; }
 u64 cpu_arch_now(void) { return 0; }
@@ -246,7 +246,7 @@ void vm_arch_ptdev_unbind(struct vm *m, u32 phys, u32 virt)
     (void)m; (void)phys; (void)virt;
 }
 
-/* HV-061: no MSI is remapped here. */
+/* no MSI is remapped here. */
 int vm_arch_msi_bind(struct vm *m, u16 bdf, u32 idx, u32 k, u64 addr, u32 data,
                      u64 *paddr, u32 *pdata)
 {
@@ -259,7 +259,7 @@ void vm_arch_msi_unbind(u16 bdf, u32 idx, u32 k)
     (void)bdf; (void)idx; (void)k;
 }
 
-/* HV-032 (built as a debug build): the buffer registration's body is
+/* Trace buffers (built as a debug build): the buffer registration's body is
  * sbuf_test's; here only what dispatch adds -- role, arguments, answer --
  * and the hypercall trace event. */
 static struct vm *sbuf_vm;
@@ -289,7 +289,7 @@ void trace_2l(u32 evid, u64 e, u64 f)
 
 static void test_ids(void)
 {
-    /* Shipped call numbers keep their value (E6). XL-010: the generic layer
+    /* Shipped call numbers keep their value (E6). The generic layer
      * sees only the number; arm64 puts it on the wire as 0x86000000 | nr. */
     TEST_ASSERT(HC_GUEST_DONE == 0x0001U);
     TEST_ASSERT(HC_VERSION == 0x0000U);
@@ -632,9 +632,9 @@ static void test_vm_lifecycle(void)
     TEST_ASSERT(HC_VM_QUERY_LC(ret) == VM_LC_CREATED && !(ret & HC_VM_QUERY_PAUSED));
     TEST_ASSERT(guest->vcpu[0].state == VCPU_OFF && !guest->vcpu[0].launched);
     TEST_ASSERT(n_vcpu_reset == 1);
-    TEST_ASSERT(n_quiesce == 1);    /* HSM-009: its devices quieted, kept */
+    TEST_ASSERT(n_quiesce == 1);    /* its devices quieted, kept */
     /* A completion for an access the reset dropped finds no waiter: it is
-     * retired (HV-047), so the consumer stops retrying, and the slot the
+     * retired, so the consumer stops retrying, and the slot the
      * consumer completed after the reset freed it is free again. */
     __atomic_store_n(&io_req_page_get(1)->slot[0].processed, ACRN_IOREQ_STATE_COMPLETE,
                      __ATOMIC_RELEASE);
@@ -674,7 +674,7 @@ static void test_vm_lifecycle(void)
     TEST_ASSERT(hypercall_dispatch(service, HC_VM_RESUME, g, &ret) == HC_OK);
 }
 
-/* HSM-003 (ABI 1.8): the device model's vCPU affinity -- the argument
+/* ABI 1.8: the device model's vCPU affinity -- the argument
  * checks here; which pCPUs are free is vm_lifecycle_test's. Every VM of
  * this fixture is on pCPU0, the Service VM's. */
 static void test_vm_set_affinity(void)
@@ -792,7 +792,7 @@ static void test_unknown(void)
     TEST_ASSERT(hypercall_dispatch(&vm[0], HC_GUEST_DONE, (const u64[]){0, 0, 0, 0, 0}, &ret) == HC_ENOSYS);
 }
 
-/* HSM-004: only the Service VM edits another VM's Stage-2, only while that
+/* only the Service VM edits another VM's Stage-2, only while that
  * VM is paused AND quiesced, and MAP takes a GPA in the caller's space. */
 #define HC_MEM_RW (HC_MEM_R | HC_MEM_W)
 
@@ -838,7 +838,7 @@ static void test_mem_region(void)
     /* Self-target is refused: a running caller cannot edit its own tables. */
     TEST_ASSERT(hypercall_dispatch(&vm[0], HC_VM_MEM_REGION, self, &ret) == HC_EINVAL);
 
-    /* Unknown op; XL-010 attributes (ADR-0034): MAP and PROTECT carry
+    /* Unknown op; attributes (ADR-0034): MAP and PROTECT carry
      * R/W/X + memtype and must have R; UNMAP carries none; memtype 3 and
      * bits above the field are refused. The arch sees a2 >> 2. */
     {
@@ -887,7 +887,7 @@ static void test_mem_region(void)
     vm[1].pause_ack[0] = 0;
 }
 
-/* HV-039: MAP translates EVERY page with the caller's Stage-2; a page the
+/* MAP translates EVERY page with the caller's Stage-2; a page the
  * caller does not own fails the whole op and the mapped prefix is undone. */
 #define PG 0x1000ULL   /* the ABI's 4 KB granule */
 
@@ -1000,7 +1000,7 @@ static void test_mem_region_per_page(void)
 
     /* Mapped in the caller is not enough: its io_req window (EL2's pages), a
      * device window and a range running past its configured RAM are not the
-     * caller's to give, so none reaches the arch (XL-003/ARM). */
+     * caller's to give, so none reaches the arch. */
     {
         const u64 inside[] = { 1, HC_MEM_OP_MAP | HC_MEM_RW, 0x50000000ULL,
                                0x09100000ULL + PG, PG };
@@ -1022,7 +1022,7 @@ static void test_mem_region_per_page(void)
     vm[1].pause_ack[0] = 0;
 }
 
-/* XL-010: HC_VM_IRQLINE drives a virq line (low / high / pulse); only the
+/* HC_VM_IRQLINE drives a virq line (low / high / pulse); only the
  * Service VM, only into a VM that is on, only a line the arch can route.
  * The retired INJECT_IRQ number and the reserved MSI one answer ENOSYS. */
 static void test_irqline(void)
@@ -1042,7 +1042,7 @@ static void test_irqline(void)
     enum vcpu_state save1 = vm[1].vcpu[1].state;
 
     TEST_ASSERT(hypercall_dispatch(&vm[0], 0x0400U, pulse, &ret) == HC_ENOSYS);
-    /* HV-021 (ABI 1.10): INJECT_MSI, Service VM only, never to itself;
+    /* ABI 1.10: INJECT_MSI, Service VM only, never to itself;
      * the arch's answers map one to one. */
     TEST_ASSERT(hypercall_dispatch(&vm[0], HC_VM_INJECT_MSI, zero, &ret) == HC_EINVAL);
     {
@@ -1075,7 +1075,7 @@ static void test_irqline(void)
     TEST_ASSERT(hypercall_dispatch(&vm[0], HC_VM_IRQLINE, over, &ret) == HC_EINVAL);
     TEST_ASSERT(hypercall_dispatch(&vm[0], HC_VM_IRQLINE, nodev, &ret) == HC_ENODEV);
     TEST_ASSERT(hypercall_dispatch(&vm[0], HC_VM_IRQLINE, badop, &ret) == HC_EINVAL);
-    /* HV-042: a 64-bit line number is not truncated into a valid one. */
+    /* a 64-bit line number is not truncated into a valid one. */
     {
         const u64 wide[] = { 1, 0x100000028ULL, HC_IRQLINE_PULSE, 0, 0 };
         injected_intid = 0;
@@ -1106,7 +1106,7 @@ static void test_irqline(void)
     vm[1].vcpu[1].state = save1;
 }
 
-/* HV-036: only the Service VM throttles, only another VM that exists and is
+/* only the Service VM throttles, only another VM that exists and is
  * not EMPTY, only up to one second; the interval lands in the target's virq
  * table in counter units (here a 1 MHz counter: one per microsecond). */
 static void test_setup_sbuf(void)
@@ -1172,7 +1172,7 @@ static void test_irq_throttle(void)
     vm[1].lc = VM_LC_STARTED;
 }
 
-/* HSM-006: the Service VM drives the passthrough table through two calls;
+/* the Service VM drives the passthrough table through two calls;
  * the arch hooks are this file's stubs (bind accepts everything). */
 static void test_ptdev(void)
 {
@@ -1214,7 +1214,7 @@ static void test_ptdev(void)
     TEST_ASSERT(hypercall_dispatch(&vm[0], HC_PTDEV_RELEASE, rel, &ret) == HC_OK);
     TEST_ASSERT(irq_owner_query(100) == IRQ_OWNER_UNASSIGNED);
     TEST_ASSERT(hypercall_dispatch(&vm[0], HC_PTDEV_RELEASE, rel, &ret) == HC_EINVAL);
-    /* HV-048: an EMPTY slot has no configuration to route to, and no
+    /* an EMPTY slot has no configuration to route to, and no
      * destroy would ever release the binding. */
     vm[1].lc = VM_LC_EMPTY;
     TEST_ASSERT(hypercall_dispatch(&vm[0], HC_PTDEV_ASSIGN, as, &ret) == HC_EINVAL);
@@ -1222,7 +1222,7 @@ static void test_ptdev(void)
     vm[1].lc = VM_LC_STARTED;
 }
 
-/* HSM-009: Service VM only, never on itself, only a CREATED target; the
+/* Service VM only, never on itself, only a CREATED target; the
  * arch's answer comes back as the matching HC_* code. */
 static void test_dev(void)
 {

@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
 /*
- * The exits, once the backend has decoded them (XL-021; ACRN
+ * The exits, once the backend has decoded them (ACRN
  * arch/x86/guest/vmexit.c, vmsr.c, vcpuid.c, io_emul.c): CPUID, MSRs, the
  * hypercall, HLT, port I/O and MMIO. Vendor-neutral: guest state only
  * through vendor.h's accessors.
@@ -47,7 +47,7 @@ void x86_exit_cpuid(struct vcpu *v)
     x86_cpuid(leaf, sub, &a, &b, &c, &d);
     if (leaf == 1U) {
         c |= 1U << 31;                                  /* hypervisor present */
-        /* MONITOR, VMX, XSAVE, OSXSAVE, AVX: not offered (HV-052). */
+        /* MONITOR, VMX, XSAVE, OSXSAVE, AVX: not offered. */
         c &= ~((1U << 3) | (1U << 5) | (1U << 26) | (1U << 27) | (1U << 28));
         c |= (1U << 21) | (1U << 24);                   /* x2APIC, TSC-deadline: the vLAPIC's */
         /* initial APIC ID; one package of VCPUS_PER_VM cores (HTT) */
@@ -60,14 +60,14 @@ void x86_exit_cpuid(struct vcpu *v)
         d &= ~CPUID_NO_MSRS;                            /* AMD mirrors them here */
     } else if (leaf == 0x80000008U) {
         c = (c & ~0xF0FFU) | (VCPUS_PER_VM - 1U);       /* NC: cores - 1 */
-        /* HV-059: AMD's speculation controls (IBPB, IBRS, STIBP, SSBD,
+        /* AMD's speculation controls (IBPB, IBRS, STIBP, SSBD,
          * VIRT_SSBD, PSFD) and PPIN, which KVM also offers on Intel: their
          * MSRs are not emulated and Linux writes PRED_CMD unguarded. */
         b &= ~0x1383F000U;
     } else if (leaf == 7U && sub == 0U) {
         b &= ~((1U << 5) | (1U << 16) | (1U << 17) | (1U << 21) | (1U << 26) |
                (1U << 27) | (1U << 28) | (1U << 30) | (1U << 31));   /* AVX2, AVX-512 */
-        /* HV-059, what an Intel CPU adds: TSC_ADJUST's MSR; WAITPKG
+        /* What an Intel CPU adds: TSC_ADJUST's MSR; WAITPKG
          * (TPAUSE / UMWAIT #UD without their VMX control); SPEC_CTRL,
          * PRED_CMD, FLUSH_CMD, ARCH_ / CORE_CAPABILITIES. Linux reads
          * these MSRs unguarded when the bit is set, and none is emulated. */
@@ -96,9 +96,9 @@ void x86_exit_cpuid(struct vcpu *v)
 }
 
 /* ponytail: EFER, PAT, the APIC's MSRs and the others Linux reads
- * unguarded (HV-054 on AMD, HV-059 on Intel; MCE / MTRR, the PMU and the
+ * unguarded (MCE / MTRR, the PMU and the
  * speculation controls are hidden in CPUID instead). Without NRIPS
- * (TCG) RIP steps assume no prefixes -- HV-053's decoder has no CPUID / MSR
+ * (TCG) RIP steps assume no prefixes -- the MMIO decoder has no CPUID / MSR
  * opcodes; decode them when a guest prefixes one on a host without NRIPS. */
 void x86_exit_msr(struct vcpu *v, bool wr)
 {
@@ -165,9 +165,9 @@ void x86_exit_msr(struct vcpu *v, bool wr)
     } else if (msr == MSR_K8_INT_PENDING_MSG && !wr) {
         val = 0;                    /* no C1E: Linux reads it on family 0xF */
     } else if (msr == MSR_UCODE_REV) {
-        val = 0;                    /* HV-059: Intel family 6 writes 0, then reads */
+        val = 0;                    /* Intel family 6 writes 0, then reads */
     } else if (msr == MSR_MISC_ENABLE && !wr) {
-        val = MISC_ENABLE_VAL;      /* HV-059: read unguarded on Intel family 6 */
+        val = MISC_ENABLE_VAL;      /* read unguarded on Intel family 6 */
     } else {
         x86_guest_inject(v, 13, true);
         return;
@@ -231,10 +231,10 @@ void x86_exit_hlt(struct vcpu *v)
 }
 
 /*
- * Port I/O (HV-053). A port nobody claims, or whose handler fails, acts as
+ * Port I/O. A port nobody claims, or whose handler fails, acts as
  * an empty ISA bus: reads all ones, writes dropped (ACRN's pio_default_read
  * / write). A 4-byte IN zero-extends into RAX in every mode: 64-bit mode
- * requires it, elsewhere bits 63:32 are not visible. DM-012/AMD: a
+ * requires it, elsewhere bits 63:32 are not visible. A
  * DM-launched VM's unclaimed port goes to its device model instead
  * (io_fwd.c); a static VM has none, so its ports stay empty.
  */
@@ -254,7 +254,7 @@ void x86_exit_pio(struct vcpu *v, struct mmio_access *acc)
 }
 
 /*
- * MMIO (HV-053): a not-present stage-2 fault on a GPA this VM's vLAPIC,
+ * MMIO: a not-present stage-2 fault on a GPA this VM's vLAPIC,
  * MMIO bus or device model claims. TCG has no DecodeAssists, so the
  * instruction is read through the guest's own page tables and decoded
  * (instr_emul.c). One pending access per vCPU, finished by mmio_finish --
@@ -276,7 +276,7 @@ bool x86_mmio_claims(struct vcpu *v, u64 gpa)
     return vlapic_overlaps(gpa, 1) || mmio_bus_has(v->owner, gpa) || x86_io_forwards(v);
 }
 
-/* Guest RAM through this pCPU's window (HV-038/x86), one page at most.
+/* Guest RAM through this pCPU's window, one page at most.
  * ponytail: guest code and page tables are taken to be RAM below 4 GB (all
  * a static VM has); bound the read by the region's type when a device model
  * maps device memory or RAM above 4 GB into a guest. */
@@ -313,7 +313,7 @@ static u32 fetch_insn(struct vcpu *v, const struct x86_guest_ctl *c, enum x86_cp
     return x86_insn_fetch(&pg, gpa_read, v->owner, gla, buf, X86_INSN_MAX);
 }
 
-/* HV-059: a #UD the backend intercepts (VMX). VMMCALL, AMD's hypercall,
+/* a #UD the backend intercepts (VMX). VMMCALL, AMD's hypercall,
  * which the x86 guest images use, is the hypercall there too (KVM
  * emulates it the same way, handle_ud); any other #UD is the guest's. The
  * backend gives x86_guest_skip VMMCALL's 3 bytes. */
@@ -351,7 +351,7 @@ static void gpr_commit(struct vcpu *v, const u64 g[16], u64 rflags)
     x86_guest_set_rflags(v, rflags);
 }
 
-/* HV-024/x86: MOVS's guest-RAM operand, n bytes at gpa. The second stage
+/* MOVS's guest-RAM operand, n bytes at gpa. The second stage
  * must allow the access -- a page the Service VM write-protected
  * (HC_MEM_OP_PROTECT) is not written for the guest; real hardware would
  * raise an NPF / EPT violation, here the vCPU is parked like every other
@@ -413,7 +413,7 @@ static int mmio_local(struct vcpu *v, struct mmio_access *acc)
 }
 
 /* ponytail: every failure stops the vCPU where ACRN injects #PF / #UD, and
- * RIP + length does not wrap in 16 / 32-bit code; do them when HV-054's
+ * RIP + length does not wrap in 16 / 32-bit code; do them when the guest
  * Linux meets one ("SVM MMIO: ..." lines). */
 static void mmio_park(struct vcpu *v, const char *why)
 {
@@ -449,7 +449,7 @@ static int mmio_finish(struct vcpu *v, u64 value)
  * arm64 shape. Nothing can fail here -- the decode was checked and the
  * load tried at the exit; were MOVS's RAM page gone since, the RIP stays
  * and the guest runs the instruction again.
- * A port wait (DM-012/AMD) or an MMIO one (DM-006/AMD). */
+ * A port wait or an MMIO one. */
 void vcpu_arch_io_complete(struct vcpu *v, u64 value)
 {
     u32 size;
@@ -466,7 +466,7 @@ void vcpu_arch_io_complete(struct vcpu *v, u64 value)
 }
 
 /*
- * HV-024/x86: emulate between the operand's read and its write. A load
+ * emulate between the operand's read and its write. A load
  * (MOV, CMP, TEST, BT ...) reads the device, then runs; a store runs, then
  * writes; a read-modify-write (OR / AND to memory, XCHG) does both, the
  * write only after the read. MOVS reads or writes guest RAM on the other
@@ -542,7 +542,7 @@ void x86_exit_mmio(struct vcpu *v, u64 gpa, bool fault_write)
         return;
     }
     if (!local) {
-        /* DM-006/AMD: the device model's. A store's register effects land
+        /* the device model's. A store's register effects land
          * before the vCPU can block -- a failed forward parks it anyway;
          * the RIP move and a load's result come with the answer
          * (vcpu_arch_io_complete). */

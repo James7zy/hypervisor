@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
-/* HV-048 spike: is QEMU TCG's AMD SVM + NPT enough to develop the AMD
+/* AMD SVM spike: is QEMU TCG's AMD SVM + NPT enough to develop the AMD
  * backend on an Intel machine? Probe the features, enable SVM, run a 64-bit
  * guest whose RAM is a non-identity nested mapping, take its VMMCALLs and
  * one nested page fault, and check what landed where. Not hypervisor code:
@@ -141,7 +141,7 @@ void spike_main(void)
 {
     u32 a, b, c, d;
 
-    puts("SPIKE: HV-048 AMD SVM/NPT on this QEMU\n");
+    puts("SPIKE: AMD SVM/NPT on this QEMU\n");
     cpuid(0x80000001, &a, &b, &c, &d);
     kv("  cpuid 8000_0001 ecx = ", c);
     check(c & (1U << 2), "SVM present (8000_0001 ECX bit 2)");
@@ -254,7 +254,7 @@ void spike_main(void)
         if (code == 0x81) {                                 /* VMEXIT_VMMCALL */
             nums += V64(0x5F8);                             /* the guest's RAX */
             calls++;
-            /* HV-042's AMD path: inject vector 0x20 with EVENTINJ (valid,
+            /* The AMD injection path: inject vector 0x20 with EVENTINJ (valid,
              * type 0 = external interrupt) on the next VMRUN. */
             if (calls == 3)
                 V64(0xA8) = (1ULL << 31) | IRQ_VEC;

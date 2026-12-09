@@ -3,7 +3,7 @@
 #define X86_IO_FWD_H
 
 /*
- * DM-012/AMD, DM-006/AMD: a DM-launched VM's accesses that no hypervisor
+ * a DM-launched VM's accesses that no hypervisor
  * device claims go to its device model as io_reqs -- ports (ABI 1.3) and
  * MMIO. Vendor-neutral (ADR-0032): the backend decodes its exit (SVM
  * EXITINFO, VMX exit qualification) into a struct mmio_access and calls a

@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
 /*
- * x86 test guest "npt0" (HV-046/AMD): VM0, the Service VM, edits the NPT
+ * x86 test guest "npt0": VM0, the Service VM, edits the NPT
  * of VM1 ("npt1") through HC_VM_MEM_REGION and checks it with
  * HC_VM_GPA2HPA. VM1's RAM is GPA 16 MB -> HPA 0x40200000, one 2 MB
  * page; P and F are 4 KB pages inside it, so each edit splits it. With

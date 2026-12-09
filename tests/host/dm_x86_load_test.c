@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
-/* DM-002/AMD: the DM's x86 loader (devicemodel/arch/x86/launch.c) on a
+/* the DM's x86 loader (devicemodel/arch/x86/launch.c) on a
  * buffer standing in for VM2's RAM -- files read to the layout's places,
  * x86_boot_build run on them, its failures mapped to errnos. */
 #define _GNU_SOURCE             /* memmem */
@@ -118,13 +118,13 @@ int main(void)
     TEST_ASSERT(get(GUEST_BOOT_PARAMS + 0x228, 4) == GUEST_CMDLINE);
     TEST_ASSERT(strcmp(cl, X86_BOOT_PCI_CMDLINE " tsc_early_khz=2504341 hv.vm=2") == 0);
     TEST_ASSERT(strstr(cl, " reboot=acpi ") != NULL);
-    TEST_ASSERT(strstr(cl, "pci=off") == NULL);     /* DM-012/AMD: PCI behind CF8 / CFC */
+    TEST_ASSERT(strstr(cl, "pci=off") == NULL);     /* PCI behind CF8 / CFC */
     /* --bootargs replaces the line; no ramdisk: none in boot_params. */
     TEST_ASSERT(load(NULL, "quiet", &klen, &rlen, &span) == 0 && rlen == 0);
     TEST_ASSERT(strncmp(cl, "quiet tsc_early_khz=", 20) == 0);
     TEST_ASSERT(get(GUEST_BOOT_PARAMS + 0x21C, 4) == 0);
 
-    /* DM-013: a real-time VM gets a static VM's tables and line -- no
+    /* a real-time VM gets a static VM's tables and line -- no
      * PCI0, pci=off -- unless --bootargs gives its own. */
     TEST_ASSERT(load(NULL, NULL, &klen, &rlen, &span) == 0);
     TEST_ASSERT(memmem((uint8_t *)ctx.ram + X86_BOOT_ACPI_GPA, 0x20000, "PCI0", 4) != NULL);
@@ -135,7 +135,7 @@ int main(void)
     TEST_ASSERT(strcmp(cl, X86_BOOT_LINUX_CMDLINE " tsc_early_khz=2504341 hv.vm=2") == 0);
     TEST_ASSERT(load(NULL, "quiet", &klen, &rlen, &span) == 0);
     TEST_ASSERT(strncmp(cl, "quiet tsc_early_khz=", 20) == 0);
-    /* HV-037: with a passed-through function, PCI0 and the PCI line. */
+    /* with a passed-through function, PCI0 and the PCI line. */
     memset((uint8_t *)ctx.ram + X86_BOOT_ACPI_GPA, 0, 0x20000);
     ctx.pt_dev = 0x30;
     TEST_ASSERT(load(NULL, NULL, &klen, &rlen, &span) == 0);

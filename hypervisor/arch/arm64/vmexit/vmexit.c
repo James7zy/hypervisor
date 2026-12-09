@@ -42,17 +42,17 @@ static void handle_hvc(struct arch_regs *regs)
 
 #ifdef CONFIG_SVM_SERROR
     if (func_id == SVM_SERROR_HVC)
-        svm_serror_hook();   /* test-only: fake a guest SError (HV-041) */
+        svm_serror_hook();   /* test-only: fake a guest SError */
 #endif
 #ifdef CONFIG_SVM_WX
     if (func_id == SVM_WX_HVC) {
-        svm_wx_hook(regs);      /* test-only: EL2 W^X probes (HV-038) */
+        svm_wx_hook(regs);      /* test-only: EL2 W^X probes */
         return;
     }
 #endif
 #ifdef CONFIG_SVM_PTDEV
     if (func_id == SVM_PTDEV_HVC) {
-        svm_ptdev_hook(regs);   /* test-only: PTDEV driver (HV-019/ARM) */
+        svm_ptdev_hook(regs);   /* test-only: PTDEV driver */
         return;
     }
 #endif
@@ -102,7 +102,7 @@ static void handle_hvc(struct arch_regs *regs)
         u32 nr = func_id & ~HVC_VENDOR_MASK;
 
         if (nr == HC_GUEST_DONE) {
-            /* HV-034: the trapped wfi count shows the idle passthrough. */
+            /* the trapped wfi count shows the idle passthrough. */
             printk("[hv] SVM HVC: done (x1=0x%lx) wfi exits %u\n", regs->x[1],
                    (unsigned)current_vcpu()->stats.exits[VCPU_EXIT_WFX]);
             hv_restore();   /* no return */
@@ -123,7 +123,7 @@ static void handle_hvc(struct arch_regs *regs)
 }
 
 /* EC=0x01, trapped wfi (HCR_EL2.TWI): the M11-B1 cooperative yield point
- * (see the body). TWE is clear (HV-009): a wfe never traps here; the
+ * (see the body). TWE is clear: a wfe never traps here; the
  * WFE leg below only steps over one should it ever arrive. Unlike HVC/SMC, a
  * trapped instruction exception reports ELR AT the instruction, so
  * advancing past it is required -- without it the guest re-executes the
@@ -140,7 +140,7 @@ static void handle_wfx(struct arch_regs *regs, u64 esr)
      *  (2) other vCPUs wait on this queue — cooperative yield (B1 path).
      *  (3) alone — BLOCK: save (vcpu_arch_block, R1) WITHOUT switching and
      *      without requeue; wake paths (sched_wake at the four injection
-     *      entry points) requeue on the arriving interrupt. HV-034: TWI is
+     *      entry points) requeue on the arriving interrupt. TWI is
      *      set only while others are queued and only this pCPU's pick
      *      dequeues, so no trapped wfi lands here today; CPU_SUSPEND is
      *      the guest's way to block. Kept as the answer if a dequeue path
@@ -182,7 +182,7 @@ static void handle_wfx(struct arch_regs *regs, u64 esr)
 }
 
 /*
- * HV-010 forward leg: re-issue the guest's call from EL2 to the firmware.
+ * SMC forward leg: re-issue the guest's call from EL2 to the firmware.
  * w0 goes out as the routed 32-bit ID; x1-x7 as the guest set them except
  * w7[15:0], the SMCCC Client ID: the hypervisor writes the caller's (0 is
  * the hypervisor's own, hence VM id + 1, Xen's precedent) -- a guest must
@@ -218,7 +218,7 @@ static void smc_forward(struct arch_regs *regs, u32 vm_id)
 
 /* EC=0x17, trapped smc (HCR_EL2.TSC). A trapped smc reports ELR AT the
  * instruction (unlike hvc), so step past it first -- before the local leg,
- * whose HC_GUEST_DONE never returns. The route (smc_route.c, HV-010):
+ * whose HC_GUEST_DONE never returns. The route (smc_route.c):
  * what hvc answers is answered the same; TEE calls go to the firmware only
  * from the Service VM (ADR-0017 2026-12-03 revision); everything else is
  * NOT_SUPPORTED, as before. */
@@ -257,7 +257,7 @@ static void handle_smc(struct arch_regs *regs)
  * ISS layout: Op0[21:20] Op2[19:17] Op1[16:14] CRn[13:10] Rt[9:5] CRm[4:1]
  * Direction[0] (0 = write). Op0=2 is the debug group, trapped by
  * MDCR_EL2.TDA/TDOSA (MDCR_EL2_INIT): it shares CRn=0 with the ID group, so the
- * ID branch must check Op0 (HV-009: MDSCR_EL1 read back ID_ISAR2_EL1).
+ * ID branch must check Op0 (MDSCR_EL1 read back ID_ISAR2_EL1).
  * Trace (Op0=2 Op1=1, CPTR_EL2.TTA), AMU (Op1=3 CRn=13, CPTR_EL2.TAM) and
  * ERR* records (CRn=5, HCR_EL2.TERR) reach the default branch: read-as-zero,
  * write-ignored, logged -- none is switched per VM.
@@ -277,7 +277,7 @@ static void handle_sysreg_trap(struct arch_regs *regs, u64 esr)
     /*
      * TID3 ID group (op0=3, op1=0, CRn=0): read the physical register and
      * forward it through id_reg_filter, which reports the features EL2 does
-     * not switch as absent (HV-009). One exception: MPIDR_EL1 must return the VIRTUAL
+     * not switch as absent. One exception: MPIDR_EL1 must return the VIRTUAL
      * cpu id -- an untrapped EL1 read returns VMPIDR_EL2 (set by
      * vcpu_arch_load), and forwarding the physical MPIDR would break VM1's
      * SMP boot (its pCPUs are Aff0=2/3, its DTB says 0/1). TID2's
@@ -360,7 +360,7 @@ static void handle_sysreg_trap(struct arch_regs *regs, u64 esr)
                        (unsigned)crm, (unsigned)op2);
                 break;
             }
-            /* Features EL2 does not switch read as absent (HV-009 table;
+            /* Features EL2 does not switch read as absent (ID filter table;
              * PAuth there since M11 C T6). */
             v = id_reg_filter((u32)enc, v);
             if (rt != 31U)
@@ -435,7 +435,7 @@ static void handle_sysreg_trap(struct arch_regs *regs, u64 esr)
 }
 
 /*
- * Stop ONLY the current vCPU (HV-011 G5 / HV-012). The pCPU unwinds to its run
+ * Stop ONLY the current vCPU. The pCPU unwinds to its run
  * loop and keeps scheduling other vCPUs — a guest that faults must never take
  * the pCPU, and with it any co-resident VM, down. Same state-machine edge as
  * PSCI CPU_OFF (vpsci.c), so a later CPU_ON can revive this vCPU.
@@ -451,12 +451,12 @@ static void park_current_vcpu(void)
     hv_restore();   /* unwind to this pCPU's run loop; never erets back */
 }
 
-/* HV-041: a lower-EL SError or AArch32 entry (vectors.S). Same rule as an
+/* a lower-EL SError or AArch32 entry (vectors.S). Same rule as an
  * unknown EC: the guest loses its own vCPU, the pCPU keeps scheduling.
  * ponytail: blames whichever vCPU is current. EL2 never unmasks PSTATE.A,
  * so an SError pending across a switch (or raised by EL2 itself) lands on
  * the NEXT guest's eret. QEMU raises none; fix on real RAS hardware (dsb +
- * brief A-unmask at exit, or esb) with XL-007. */
+ * brief A-unmask at exit, or esb). */
 void handle_lower_park(u64 esr, u64 elr) __attribute__((noreturn));
 void handle_lower_park(u64 esr, u64 elr)
 {
@@ -477,7 +477,7 @@ void handle_exit(struct arch_regs *regs, u64 esr)
     u32 ec = (u32)(esr >> 26) & 0x3FU;
     struct vcpu *v = current_vcpu();
 
-    /* HV-022: every synchronous exit lands here before any park/unwind. */
+    /* every synchronous exit lands here before any park/unwind. */
     v->stats.exits[arm64_exit_reason(ec)]++;
     trace_2l(TRACE_VM_EXIT, esr, regs->elr_el2);
 
@@ -488,7 +488,7 @@ void handle_exit(struct arch_regs *regs, u64 esr)
     case EC_HVC64:
         handle_hvc(regs);
         return;
-    case EC_SMC64:    /* routed by function ID (HV-010) */
+    case EC_SMC64:    /* routed by function ID */
         handle_smc(regs);
         return;
     case EC_SYS64:    /* see handle_sysreg_trap */

@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
 /*
- * Intel EPT (HV-046/Intel): svm/npt.c's walker with ept_fmt's leaves --
+ * Intel EPT: svm/npt.c's walker with ept_fmt's leaves --
  * entry format, memory type, split, protect, rollback -- the shape of
  * npt_test.c, which covers the walker's range rules. Entry bits are
  * spelled out (SDM vol. 3C, EPT: R 0, W 1, X 2, memory type 5:3, ignore
@@ -105,7 +105,7 @@ int main(void)
     TEST_ASSERT(tbl(pd(MB2)[1])[4] == ((HPA + 4 * PG) | RWX));
     TEST_ASSERT(tbl(pd(MB2)[1])[511] == ((HPA + 511 * PG) | RWX));
     TEST_ASSERT(look(MB2 + 5 * PG + 8) == HPA + 5 * PG + 8);
-    /* HV-024/x86: a write goes through a writable leaf only */
+    /* a write goes through a writable leaf only */
     u64 h = 0;
     TEST_ASSERT(npt_lookup_access(&ept_fmt, root, MB2 + 5 * PG + 8, false, &h) == 0 &&
                 h == HPA + 5 * PG + 8);

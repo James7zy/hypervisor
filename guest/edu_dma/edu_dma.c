@@ -17,7 +17,7 @@
  *   edu_dma: outside 0x41000000 blocked
  *   edu_dma: 4 interrupts
  *
- * HV-061/ARM: msi=1 takes the interrupt as an MSI instead of INTx, and
+ * msi=1 takes the interrupt as an MSI instead of INTx, and
  * forge=<doorbell> then has the device write EventID 1 -- a vector it does
  * not have -- to that MSI doorbell by DMA, with no interrupt of its own.
  * Without outside= there is no outside read (two interrupts, no fault):

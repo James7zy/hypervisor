@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
-/* DM-009: virtio-net backend (virtio 1.x 5.1) on a tap: VERSION_1, MAC,
+/* virtio-net backend (virtio 1.x 5.1) on a tap: VERSION_1, MAC,
  * STATUS; no offloads, no mergeable buffers, no control queue. The 12-byte
  * virtio_net_hdr_v1 is stripped on TX and a zero one prepended on RX here,
  * so the tap carries plain Ethernet frames (no IFF_VNET_HDR). */

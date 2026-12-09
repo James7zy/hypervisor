@@ -3,9 +3,9 @@
 #define X86_GUEST_FETCH_H
 
 /*
- * Read a guest's instruction bytes by its linear address (HV-053): TCG has
+ * Read a guest's instruction bytes by its linear address: TCG has
  * no DecodeAssists, so MMIO decode walks the guest's own page tables.
- * HV-024/x86: MOVS's guest-RAM operand is translated here too. Pure C
+ * MOVS's guest-RAM operand is translated here too. Pure C
  * over a guest-physical read callback; the host test drives it.
  */
 #include <types.h>

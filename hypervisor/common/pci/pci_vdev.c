@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
-/* HV-027: a passed-through function's configuration space as its VM sees
+/* a passed-through function's configuration space as its VM sees
  * it (see <pci.h>). Every arch: x86's 0xCFC window, arm64's ECAM trap.
- * HV-061: its MSI / MSI-X shadow and the trapped MSI-X table (ADR-0044). */
+ * its MSI / MSI-X shadow and the trapped MSI-X table (ADR-0044). */
 #include <pci.h>
 #include <mmio.h>
 #include <ptdev.h>
@@ -236,7 +236,7 @@ void pci_vdev_write(struct pci_vdev *v, u32 off, u32 size, u32 val)
         u32 cmd = pci_cfg_read(v->p->bdf, 0x04, 2), want = (cmd & ~m) | ((val << sh) & m);
         u32 out = (cmd & ~CMD_PASS) | (want & CMD_PASS);
 
-        /* HV-064/ARM-b: one seen away from its host BDF has no INTx line
+        /* one seen away from its host BDF has no INTx line
          * bound; its port's line may be another VM's. */
         if (v->vbdf != v->p->bdf)
             out |= CMD_INTX_DIS;
@@ -252,7 +252,7 @@ void pci_vdev_write(struct pci_vdev *v, u32 off, u32 size, u32 val)
     spin_unlock(&vdev_lock);
 }
 
-/* ---- HV-061: the MSI-X table and PBA pages, trapped ---- */
+/* ---- the MSI-X table and PBA pages, trapped ---- */
 
 /* Host-physical address of an "offset | BIR" dword of the capability. */
 static u64 bar_pa(const struct pci_pdev *p, u32 ob)

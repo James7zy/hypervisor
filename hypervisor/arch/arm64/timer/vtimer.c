@@ -29,7 +29,7 @@ void vtimer_init(void)
 }
 
 /*
- * Blocked vCPUs' wake-ups (ADR-0041 rule 5, HV-051). A vCPU that blocks
+ * Blocked vCPUs' wake-ups (ADR-0041 rule 5). A vCPU that blocks
  * leaves its CNTV live (its own wake source), but once this pCPU switches
  * another vCPU in, the live CNTV is the newcomer's. So the block site also
  * puts the sleeper's deadline on this pCPU's hv_timer queue, which owns

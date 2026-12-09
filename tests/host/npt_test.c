@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
 /*
- * SVM nested page tables (HV-045/AMD, HV-046/AMD): build, edit, split,
+ * SVM nested page tables: build, edit, split,
  * rollback, lookup, teardown -- the shape of s2_test.c. Entry bits are
  * spelled out (AMD APM vol. 2, 5.3 long-mode paging: P 0, RW 1, U 2, PWT 3,
  * PCD 4, PS 7, NX 63) rather than taken from the implementation.
@@ -96,7 +96,7 @@ int main(void)
     TEST_ASSERT(tbl(pd(GB1)[0])[4] == ((HPA + 4 * PG) | LEAF));
     TEST_ASSERT(tbl(pd(GB1)[0])[511] == ((HPA + 511 * PG) | LEAF));
     TEST_ASSERT(look(GB1 + 5 * PG + 8) == HPA + 5 * PG + 8);
-    /* HV-024/x86: a write goes through a writable leaf only */
+    /* a write goes through a writable leaf only */
     u64 wh = 0;
     TEST_ASSERT(npt_lookup_access(&npt_fmt_svm, root, GB1 + 5 * PG + 8, false, &wh) == 0 &&
                 wh == HPA + 5 * PG + 8);

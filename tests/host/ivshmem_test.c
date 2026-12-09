@@ -1,11 +1,11 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
-/* DM-016: the ivshmem-plain device on the PCI core, on the arm64 bus
+/* the ivshmem-plain device on the PCI core, on the arm64 bus
  * window -- options and sizes, identity, BAR sizes, BAR0's registers.
- * H-284: BAR2 is the shared memory object (which a peer here maps as the
+ * BAR2 is the shared memory object (which a peer here maps as the
  * Service VM would) mapped into the VM: the window and the first mapping
  * at creation, then pause / unmap / map / resume as the guest moves BAR2
  * or turns decoding off, and failures that leave it trapped.
- * HV-021: where the arch takes MSIs, the doorbell's MSI-X -- capability,
+ * where the arch takes MSIs, the doorbell's MSI-X -- capability,
  * table, masking, the PBA, and what goes to the hypervisor. */
 #include <errno.h>
 #include <fcntl.h>
@@ -46,7 +46,7 @@ int vm_set_gsi_irq(struct vmctx *ctx, uint32_t gsi, uint32_t op)
 
 static char name[64], path[64], opts[96];
 
-/* H-284: the HSM calls ivshmem and the core make, in order: P pause, R
+/* the HSM calls ivshmem and the core make, in order: P pause, R
  * resume, W window, M map, U unmap (address in hex); the next answers. */
 static char calls[512];
 static int pause_rc, map_rc;
@@ -272,7 +272,7 @@ static void device(void)
     munmap((void *)peer, 0x100000);
 }
 
-/* HV-021: ivshmem-doorbell's one MSI-X vector in BAR1 (arm64). */
+/* ivshmem-doorbell's one MSI-X vector in BAR1 (arm64). */
 static void msix(void)
 {
     struct pci_vdev *d = NULL;

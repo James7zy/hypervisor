@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
 /*
- * int vmx_run(struct arch_regs *regs, u32 launched) (HV-058; ACRN
+ * int vmx_run(struct arch_regs *regs, u32 launched) (ACRN
  * guest/vmx_asm.S without its IBRS / RSB handling): one guest entry on
  * the current VMCS. The 16 GPRs come from and go back to `regs` (rax,
  * rcx, rdx, rbx, rsp, rbp, rsi, rdi, r8..r15; the RSP slot is unused, RSP

@@ -17,9 +17,9 @@ static struct mmio_access captured;
 static struct mmio_access log_acc[4];
 static u64 handler_data = 0xabcdef;
 
-/* HV-023b: the forwarding path needs a vCPU. Host tests construct one
+/* the forwarding path needs a vCPU. Host tests construct one
  * instead of relying on current_vcpu(), and supply the blocking primitives. */
-/* HSM-007/ARM: the Service VM's upcall line, as the board config gives it. */
+/* the Service VM's upcall line, as the board config gives it. */
 const struct vm_config vm_configs[NR_VMS] = { [0] = { .upcall_irq = 96 } };
 static struct vcpu tvcpu;
 static int put_calls;
@@ -36,7 +36,7 @@ void hv_restore(void)
     longjmp(io_blocked, 1);
 }
 
-/* HSM-007/ARM: the real vm_service_upcall (vm.c) pulses through the virq
+/* the real vm_service_upcall (vm.c) pulses through the virq
  * core; count the pulses it sends on the Service VM's upcall line. */
 static int upcalls;
 
@@ -66,7 +66,7 @@ static int call_abort_guest(struct arch_regs *regs,
     return mmio_handle_data_abort(&tvcpu, regs, fault);
 }
 
-/* HV-023a: the test supplies the instruction fetch the arch file provides on
+/* the test supplies the instruction fetch the arch file provides on
  * target, so the whole ISV=0 path (decode, address check, bus, writeback) is
  * exercised on the host. */
 static u32 fetched_insn;
@@ -345,7 +345,7 @@ static void test_isv0_success(void)
     for (unsigned i = 0; i < sizeof(icases) / sizeof(icases[0]); i++)
         run_icase(&icases[i]);
 
-    /* XL-012: the decoded access goes to the FAULTING VM's bus. The spy is
+    /* the decoded access goes to the FAULTING VM's bus. The spy is
      * VM0's only; the same instruction from VM1 finds no device there and
      * fails closed (the decode path never forwards). */
     const struct icase *c = &icases[0];
@@ -454,7 +454,7 @@ static void test_forwarding(void)
     upcalls = 0;
 
     /* Guest, no region: publish, BLOCK_IO, unwind. The save belongs to the
-     * scheduler's switch-away (H-179: a put here masked CNTV and could be
+     * scheduler's switch-away (a put here masked CNTV and could be
      * re-entered without a resume). */
     tvcpu = (struct vcpu){ .owner = &vm[1], .state = VCPU_RUNNING };
     if (!setjmp(io_blocked)) {
@@ -466,8 +466,8 @@ static void test_forwarding(void)
     TEST_ASSERT(tvcpu.io_wait.rt == 3);
     TEST_ASSERT(!tvcpu.io_wait.is_write);
     TEST_ASSERT(put_calls == 0);
-    TEST_ASSERT(tvcpu.stats.mmio == 1);   /* HV-022: forwarded MMIO counted */
-    TEST_ASSERT(upcalls == 1);            /* HSM-007/ARM: Service VM told */
+    TEST_ASSERT(tvcpu.stats.mmio == 1);   /* forwarded MMIO counted */
+    TEST_ASSERT(upcalls == 1);            /* Service VM told */
     slot = &page->slot[0];
     TEST_ASSERT(io_req_state(slot) == ACRN_IOREQ_STATE_PENDING);
     TEST_ASSERT(slot->reqs.mmio.address == 0x09010000ULL);
@@ -519,7 +519,7 @@ int main(void)
     TEST_ASSERT(calls == 1 && captured.addr == 0x1080);
     TEST_ASSERT(captured.size == 4 && !captured.is_write);
     TEST_ASSERT(regs.x[3] == 0xabcdef && regs.elr_el2 == fault.elr + 4);
-    /* XL-012：同一地址从 VM1 触发，走的是 VM1 自己的总线——spy 只在 VM0 上，
+    /* 同一地址从 VM1 触发，走的是 VM1 自己的总线——spy 只在 VM0 上，
      * 不能被调到（RUNNABLE 让转发失败关闭，不阻塞）。 */
     calls = 0;
     tvcpu = (struct vcpu){ .owner = &vm[1], .state = VCPU_RUNNABLE };

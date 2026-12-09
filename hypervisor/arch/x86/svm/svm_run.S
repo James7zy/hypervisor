@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
 /*
- * svm_run(vmcb_pa, regs, host_save_pa) (HV-052): one guest entry. VMRUN
+ * svm_run(vmcb_pa, regs, host_save_pa): one guest entry. VMRUN
  * swaps only RAX/RSP/RIP and the VMCB save area; the other 14 GPRs come
  * from and go back to `regs` (struct arch_regs: rax, rcx, rdx, rbx, rsp,
  * rbp, rsi, rdi, r8..r15), and FS/GS/TR/LDTR/KernelGsBase/STAR/SYSENTER

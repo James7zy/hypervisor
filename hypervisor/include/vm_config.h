@@ -4,11 +4,11 @@
 
 #include <types.h>
 #include <vm.h>       /* NR_VMS */
-#include <arch/vm_config.h>   /* struct vm_config_arch (XL-003/common) */
+#include <arch/vm_config.h>   /* struct vm_config_arch */
 
-/* XL-003/ARM: a device window identity-mapped into one VM's second stage
+/* a device window identity-mapped into one VM's second stage
  * (4 KB granular; size 0 = unused slot). Every other device address faults.
- * shortcut: two fixed slots cover the first passthrough device (HV-027);
+ * shortcut: two fixed slots cover the first passthrough device;
  * switch to a pointer + count when a VM needs more. */
 #define VM_MAX_DEV_WIN 2U
 struct vm_dev_window {
@@ -35,10 +35,10 @@ struct vm_config {
      * vcpu_pcpu[i]. 1:N is legal data (several vCPUs may name one pCPU);
      * shared EXECUTION arrives with slice B's scheduler — slice A runs the
      * lowest-(vmi,idx) vCPU of a pCPU and leaves the rest pending. Bounds
-     * are validated at boot in vm_init(). HSM-003: a post-launched VM's
+     * are validated at boot in vm_init(). A post-launched VM's
      * comes from the device model (vm_set_affinity) before it starts. */
     u8        vcpu_pcpu[VCPUS_PER_VM];
-    /* HSM-003, post-launched VMs only (vm_set_affinity): real-time -- each
+    /* Post-launched VMs only (vm_set_affinity): real-time -- each
      * vCPU owns its pCPU (no other vCPU of any VM is affined there) and is
      * never time-sliced (sched_loop arms no quantum for it). */
     bool      rt;
@@ -52,24 +52,24 @@ struct vm_config {
                               UART (dm/vuart.c); same in every VM (unified
                               guest address map, ADR-0014) */
     u32       vuart_irq;   /* virtual INTID the vuart raises in this VM */
-    /* DM-017: guest-physical base of the emulated SP805 watchdog
+    /* guest-physical base of the emulated SP805 watchdog
      * (dm/vwdt.c; 0 = none) and the level line it raises. */
     uintptr_t vwdt_base;
     u32       vwdt_irq;
-    u32       upcall_irq;  /* HSM-007: virq line for io_req upcalls (0 = none) */
+    u32       upcall_irq;  /* virq line for io_req upcalls (0 = none) */
     struct vm_dev_window dev_win[VM_MAX_DEV_WIN];   /* authorized devices */
-    /* XL-017 (ADR-0036), Service VM only: map the RAM of vm_configs[peer_ram_vm]
+    /* ADR-0036, Service VM only: map the RAM of vm_configs[peer_ram_vm]
      * at IPA peer_ram_ipa (Normal WB, RW, XN). 0 = no peer window. */
     u32       peer_ram_vm;
     uintptr_t peer_ram_ipa;
-    /* HV-047, static VMs only: [ram_pa + boot_off, + boot_len) holds its
+    /* Static VMs only: [ram_pa + boot_off, + boot_len) holds its
      * boot image as the loader left it; vm_init keeps a copy at
      * boot_copy_pa, memory no VM maps, and a guest reset reloads it
      * (vm_restart). boot_len 0: a reset only stops the VM. */
     uintptr_t boot_off;
     size_t    boot_len;
     uintptr_t boot_copy_pa;
-    /* XL-003/common: what only the arch reads -- arm64: Stage-2 VMID and the
+    /* what only the arch reads -- arm64: Stage-2 VMID and the
      * device tree address; x86 (AMD-Core): ASID and boot parameters. */
     struct vm_config_arch arch;
 };
@@ -81,7 +81,7 @@ struct vm_config {
  */
 extern const struct vm_config vm_configs[NR_VMS];
 
-/* XL-004: the board config's initial physical-INTID claims (EL2-owned). */
+/* the board config's initial physical-INTID claims (EL2-owned). */
 void board_irq_owners_init(void);
 
 #endif /* HV_VM_CONFIG_H */

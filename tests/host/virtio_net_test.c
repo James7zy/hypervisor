@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
-/* DM-009: the virtio-net backend through the virtio-mmio registers, with a
+/* the virtio-net backend through the virtio-mmio registers, with a
  * SOCK_SEQPACKET socket pair standing in for the tap (frame boundaries
  * kept) and the DM's event-source calls recorded. */
 #include <errno.h>
@@ -37,7 +37,7 @@ int vm_set_gsi_irq(struct vmctx *ctx, uint32_t gsi, uint32_t op)
     return 0;
 }
 
-/* HSM-010: the transport's eventfd path, which this backend does not take. */
+/* the transport's eventfd path, which this backend does not take. */
 int vm_ioeventfd(struct vmctx *ctx, struct hv_hsm_ioeventfd *a)
 {
     (void)ctx; (void)a;

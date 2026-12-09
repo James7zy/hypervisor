@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
-/* HV-042/AMD slice B1: the vLAPIC register model (arch/x86/common/vlapic.c). */
+/* The vLAPIC register model (arch/x86/common/vlapic.c). */
 #include "../../hypervisor/arch/x86/common/vlapic.h"
 #include "host_test.h"
 
@@ -409,7 +409,7 @@ static void tmr_case(void)
     TEST_ASSERT(vlapic_msr(&l, 0x80B, true, &v, 0) == 0);
 }
 
-/* INIT / SIPI targets by vCPU index (HV-054 L2). */
+/* INIT / SIPI targets by vCPU index. */
 static void startup_case(void)
 {
     struct vlapic_ipi p = { .vector = 0x9A, .mode = 6, .dest = 1 };
@@ -436,7 +436,7 @@ static void startup_case(void)
     TEST_ASSERT(!vlapic_startup_hits(&p, 0, 1) && vlapic_startup_hits(&p, 1, 1));
 }
 
-/* HV-061 (ADR-0044): an MSI decoded as an IPI, and the vCPU a remapped
+/* ADR-0044: an MSI decoded as an IPI, and the vCPU a remapped
  * one is aimed at. */
 static void msi_case(void)
 {

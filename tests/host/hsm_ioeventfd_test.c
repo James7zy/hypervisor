@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
-/* HSM-010: the HSM's ioeventfd rules (guest/hsm/hsm_ioeventfd.h) -- which
+/* the HSM's ioeventfd rules (guest/hsm/hsm_ioeventfd.h) -- which
  * registrations are valid, which collide, which guest writes match. */
 #include <errno.h>
 #include <stdbool.h>

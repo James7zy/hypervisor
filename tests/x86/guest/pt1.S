@@ -1,8 +1,8 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
 /*
- * x86 test guest "pt1" (HV-027/AMD), VM1 of the svm_x86_pt profile, which
+ * x86 test guest "pt1", VM1 of the svm_x86_pt profile, which
  * gets QEMU's edu device at 0:4.0. Through configuration mechanism one it
- * checks what HV-027 promises, R12 collecting failure bits:
+ * checks what passthrough promises, R12 collecting failure bits:
  *   0x01 0:4.0 reads edu's vendor / device (1234:11e8)
  *   0x02 0:0.0, not VM1's, reads all ones
  *   0x04 BAR0 written all ones reads its 1 MB size mask, then its base again
@@ -14,7 +14,7 @@
  *        what was written
  *   0x80 a word at 0xCFE and a byte at 0xCFD read their lanes of the ID
  *   0x100 with the latch's enable bit clear, 0:4.0 reads all ones
- *   0x400 (HV-057) edu DMA, driven by VM1 with guest-physical addresses,
+ *   0x400 edu DMA, driven by VM1 with guest-physical addresses,
  *        copies 8 bytes of its RAM into edu's buffer and back to another
  *        word of its RAM (both through its AMD-Vi domain)
  *   0x800 a DMA write to GPA 0x40216010 -- VM1's own backing HPA for that
@@ -22,22 +22,22 @@
  *        would overwrite the sentinel in the very word the guest checks
  *        (QEMU runs edu with dma_mask=0xffffffff: its default 28 bits
  *        would cut the address)
- *   0x200 (HV-019/AMD) edu's INTx, raised through BAR0 twice, arrives
+ *   0x200 edu's INTx, raised through BAR0 twice, arrives
  *        twice on vIOAPIC pin 16 (level, low, vector 0x50) -- the second
  *        only because the guest's EOI unmasked the host pin -- and not
  *        a third time: the handler acks edu before its EOI
- *   0x4000 (HV-028/Intel-IR, VT-d builds only) an MSI forged by edu's DMA
+ *   0x4000 (VT-d builds only) an MSI forged by edu's DMA
  *        -- a 4-byte write to the interrupt address range, remappable
  *        format (QEMU 9.2 delivers a compatibility-format MSI whatever
  *        GCMD.CFI says; hardware blocks it, CFI = 0), handle 0x80, which
  *        has no IRTE -- never arrives; the hypervisor reports the fault.
  *        Forged because the guest's writes to edu's MSI capability stop
- *        at the hypervisor (HV-061, ADR-0044). QEMU gives a DMA write no
+ *        at the hypervisor (ADR-0044). QEMU gives a DMA write no
  *        requester id (the fault shows dev 0xffff) and then skips the
  *        IRTE's source check, so a forged handle 20 would be delivered:
  *        the hypervisor's boot self-test sends that one from edu itself
  *        (pt_dma_test.h)
- *   0x8000 (HV-061) edu's MSI, programmed by VM1 to vector 0x51 at
+ *   0x8000 edu's MSI, programmed by VM1 to vector 0x51 at
  *        APIC ID 0 and enabled, arrives once on 0x51 (the hypervisor
  *        remaps it through edu's AMD-Vi interrupt table, or VT-d's IRTE
  *        24 + k checked against edu's BDF); moved to 0x52 while enabled
@@ -47,7 +47,7 @@
  * identification register (0x010000ed) through BAR0 too. The BAR is in VM1's NPT, so neither is an
  * exit: the hypervisor has no edu model, and an unmapped GPA would park the
  * vCPU ("SVM NPF").
- * HSM-009: pt0 (the Service VM) destroys, creates and starts VM1 again with
+ * pt0 (the Service VM) destroys, creates and starts VM1 again with
  * the edu at 0:6.0 assigned at run time, so this runs twice (the RAM is
  * kept: `run` counts). When 0:6.0 answers as an edu (seen), it is driven
  * like 0:4.0, without interrupts:
@@ -67,7 +67,7 @@
 #define IOAPIC 0xFEC00000
 #define HC_GUEST_DONE 1
 #define EDU   0x80002000                /* enable | 0:4.0 */
-#define EDU2  0x80003000                /* enable | 0:6.0, HSM-009 */
+#define EDU2  0x80003000                /* enable | 0:6.0, assigned */
 #define WORDS (BASE + 0x16000)          /* DMA source, copy, blocked target */
 #define HPA_OF(gpa) ((gpa) - BASE + 0x40200000)   /* board.h BOARD_SVM2_RAM_PA */
 #define HB    0x80000000                /* 0:0.0 */
@@ -247,7 +247,7 @@ main:
     je   1f
     orl  $0x800, %r12d
 1:
-    /* HSM-009: 0:6.0, if it is ours this run. */
+    /* 0:6.0, if it is ours this run. */
     xorl %ebp, %ebp
     CFGRD EDU2, 0x00
     cmpl $0x11E81234, %eax

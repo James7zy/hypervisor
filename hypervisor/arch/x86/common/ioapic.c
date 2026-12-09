@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
-/* HV-019/AMD: the host's I/O APIC (see ioapic.h). Each pin's entry is kept
+/* the host's I/O APIC (see ioapic.h). Each pin's entry is kept
  * here too, so a mask or unmask rewrites what the pin holds, never a value
  * read back mid-change from another pCPU. */
 #include <spinlock.h>

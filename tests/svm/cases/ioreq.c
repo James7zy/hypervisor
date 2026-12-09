@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
 /*
- * SVM case "ioreq" (HV-025b): the Service VM sees every VM's io_req shared
+ * SVM case "ioreq": the Service VM sees every VM's io_req shared
  * page at the GPA returned by HC_IO_REQ_PAGE; a plain guest is refused.
  *
  * The hypervisor initializes every page to all-FREE before the guest starts,

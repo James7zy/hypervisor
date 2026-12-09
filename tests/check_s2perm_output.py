@@ -39,7 +39,7 @@ def check(text, probe):
                          (esr & (1 << 8) or ((esr >> 6) & 1) != int(fields["wnr"]))):
         return False
     marker = "SVM: s2perm " + ("RO" if probe == 0 else "XN") + " read ok"
-    # DM-011: a VM without the console's focus prints "[vmN] " lines.
+    # a VM without the console's focus prints "[vmN] " lines.
     if not re.search(r"^(?:\[vm[0-9]+\] )?" + re.escape(marker) + r"\r?$", text[:fault.start()], re.M):
         return False
     if any(marker in text for marker in ("STORE SURVIVED", "XN ENTERED", "XN RETURNED")):

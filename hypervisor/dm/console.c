@@ -21,7 +21,7 @@ u32 console_focus = 0;
 void console_rx_drain(void)
 {
     /*
-     * Drain everything the physical FIFO holds (DM-011 / H-249). The old
+     * Drain everything the physical FIFO holds. The old
      * per-consumer room check stopped the loop when the focused VM's ring
      * was full, so with focus on a VM that never reads its input (EMPTY,
      * powered off, a test guest) the Ctrl-T behind those bytes could never

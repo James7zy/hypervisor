@@ -43,7 +43,7 @@ drive_shell() {
     sleep "${STEP}"
     printf 'help\r'               # every command listed
     sleep "${STEP}"
-    printf 'stats\r'              # per-vCPU exit/IRQ counters (HV-022)
+    printf 'stats\r'              # per-vCPU exit/IRQ counters
     sleep "${STEP}"
     printf 'bogus\r'              # unknown command
     sleep "${STEP}"
@@ -62,7 +62,7 @@ drive_shell() {
     # the HV shell (the bare-metal VM deliberately does not consume it).
     printf 'post_attach_probe\r'
     sleep "${STEP}"
-    # DM-011 / H-249: VM1 never reads its input. 4140 more bytes overflow its
+    # VM1 never reads its input. 4140 more bytes overflow its
     # 4095-byte ring (18 + 4140 - 4095 = 63 dropped) and the Ctrl-T behind them
     # must still reach the shell -- the old drain stopped reading and froze.
     printf '%04140d' 0
@@ -117,7 +117,7 @@ check "vm_list	list VMs, their pCPUs, state and console focus"
 check "vm_console	vm_console <n> - attach console input to VM n"
 check "stats	per-vCPU exit/IRQ counters"
 
-# HV-022: the stats table header is fixed; the values vary with the run.
+# the stats table header is fixed; the values vary with the run.
 check "VM VCPU WFX HVC SMC SYS DABT IABT OTHER SERR MMIO IRQH IRQS LINE MAINT KICK"
 
 # Error paths.
@@ -130,9 +130,9 @@ check "[hv] console: VM1"
 check_absent "post_attach_probe"
 # Ctrl-T re-entered the shell, and the second vm_list shows VM1 focused.
 check "   1    2-3  on      *"
-# DM-011: past a full ring, VM1's input was dropped and counted, not stalled.
+# past a full ring, VM1's input was dropped and counted, not stalled.
 check "  VM1 console input dropped: 63"
-# DM-011: VM1 printed while VM0 had the focus: whole lines, "[vm1] " first.
+# VM1 printed while VM0 had the focus: whole lines, "[vm1] " first.
 check "[vm1] SVM: hello from VM1"
 
 # The escape key is consumed by the drain loop, never echoed and never

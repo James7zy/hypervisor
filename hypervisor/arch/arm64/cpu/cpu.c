@@ -29,7 +29,7 @@ void cpu_arch_init(void)
     el2_mmu_enable();
 
     /*
-     * MDCR_EL2 (ADR-0017, HV-009): guest PMU and debug-register accesses
+     * MDCR_EL2 (ADR-0017): guest PMU and debug-register accesses
      * trap to EL2. No virtual debug or PMU support yet: they land in
      * handle_sysreg_trap's default (logged, read-as-zero, writes dropped),
      * and the ID filter reports the PMU absent. Every pCPU (secondary.c).
@@ -47,9 +47,9 @@ void cpu_arch_init(void)
     vgic_probe();   /* ICH_VTR: validate the LR-count contract (M11 B2 T6) */
     vtimer_init();
 #ifdef CONFIG_ARM_SMMUV3
-    pt_pci_init();          /* HV-037/ARM: the PCIe bus 0, its BARs placed */
-    smmuv3_init();          /* HV-028/ARM: after the timer (it polls events) */
-    gic_its_init();         /* HV-061/ARM: passthrough MSIs; before the secondaries */
+    pt_pci_init();          /* the PCIe bus 0, its BARs placed */
+    smmuv3_init();          /* after the timer (it polls events) */
+    gic_its_init();         /* passthrough MSIs; before the secondaries */
 #endif
 }
 

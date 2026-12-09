@@ -3,7 +3,7 @@
 #define HV_HSM_UAPI_H
 
 /*
- * HSM-001/002: the userspace <-> acrn_hsm ioctl contract. Included by the
+ * the userspace <-> acrn_hsm ioctl contract. Included by the
  * guest kernel module and by the userspace test/DM, so it must stay free of
  * kernel and hypervisor headers; the includer supplies _IO* (linux/ioctl.h
  * or sys/ioctl.h).
@@ -20,7 +20,7 @@ struct hv_hsm_vm_query {
 #define HV_HSM_IOCTL_VM_QUERY  _IOWR(HV_HSM_IOCTL_MAGIC, 1, struct hv_hsm_vm_query)
 #define HV_HSM_IOCTL_VM_PAUSE  _IOW(HV_HSM_IOCTL_MAGIC, 2, unsigned int)
 #define HV_HSM_IOCTL_VM_RESUME _IOW(HV_HSM_IOCTL_MAGIC, 3, unsigned int)
-/* HSM-002 (ABI 1.2, ADR-0037): the VM lifecycle, argument = vmid. CREATE
+/* ABI 1.2, ADR-0037: the VM lifecycle, argument = vmid. CREATE
  * rebuilds an EMPTY slot from its static configuration (entry and boot
  * registers come from it; there is no vCPU/register ioctl); START runs a
  * CREATED VM; RESET (paused and quiesced) returns it to CREATED; DESTROY
@@ -87,7 +87,7 @@ struct hv_hsm_mmio_window {
 #define HV_HSM_IOCTL_VM_SET_MMIO_WINDOW \
     _IOW(HV_HSM_IOCTL_MAGIC, 30, struct hv_hsm_mmio_window)
 
-/* ABI 1.10 (HV-021, ACRN ACRN_IOCTL_INJECT_MSI plus a device): an MSI --
+/* ABI 1.10 (ACRN ACRN_IOCTL_INJECT_MSI plus a device): an MSI --
  * `data` written to `addr` -- from VM `vmid`'s emulated device `devid`
  * (arm64: the ITS DeviceID, the PCI BDF; x86: MBZ). ENODEV: no vCPU on, or
  * the guest's interrupt translation tables do not take it (dropped);
@@ -101,7 +101,7 @@ struct hv_hsm_msi {
 };
 #define HV_HSM_IOCTL_INJECT_MSI _IOW(HV_HSM_IOCTL_MAGIC, 31, struct hv_hsm_msi)
 
-/* DM-003 (ADR-0040, ACRN SETUP_VM_EVENT_FD): signal eventfd `fd` whenever
+/* ADR-0040, ACRN SETUP_VM_EVENT_FD: signal eventfd `fd` whenever
  * VM `vmid` posts a lifeline event (the guest powered off or reset); read
  * which with VM_QUERY. One registration per VM, owned by this file: it
  * goes when the file is closed, or with fd = -1 from the same file.
@@ -114,7 +114,7 @@ struct hv_hsm_vm_event_fd {
 };
 #define HV_HSM_IOCTL_SETUP_VM_EVENT_FD \
     _IOW(HV_HSM_IOCTL_MAGIC, 23, struct hv_hsm_vm_event_fd)
-/* HSM-010 (ABI 1.6, ACRN ACRN_IOCTL_IOEVENTFD / IRQFD; flag values as
+/* ABI 1.6, ACRN ACRN_IOCTL_IOEVENTFD / IRQFD (flag values as
  * ACRN's). IOEVENTFD: a guest MMIO write of at most `len` bytes at `addr`
  * of VM `vmid` -- and with DATAMATCH only of value `data` -- is completed
  * in the HSM, which signals eventfd `fd`; the DM never sees it. len is
@@ -151,7 +151,7 @@ struct hv_hsm_irqfd {
 #define HV_HSM_IRQFD_FLAG_LEVEL    0x2U
 #define HV_HSM_IOCTL_IRQFD _IOW(HV_HSM_IOCTL_MAGIC, 25, struct hv_hsm_irqfd)
 
-/* HSM-009 (ABI 1.7, ACRN ASSIGN_PCIDEV / ASSIGN_MMIODEV): give device `dev`
+/* ABI 1.7, ACRN ASSIGN_PCIDEV / ASSIGN_MMIODEV: give device `dev`
  * to VM `vmid`, or take it back -- arm64: the physical MMIO base of a
  * platform device the board lists; x86: the PCI BDF (bus << 8 | dev << 3 |
  * fn). The VM must be CREATED (before START); its registers appear at the
@@ -169,7 +169,7 @@ struct hv_hsm_dev {
 #define HV_HSM_IOCTL_ASSIGN_DEVICE   _IOW(HV_HSM_IOCTL_MAGIC, 26, struct hv_hsm_dev)
 #define HV_HSM_IOCTL_DEASSIGN_DEVICE _IOW(HV_HSM_IOCTL_MAGIC, 27, struct hv_hsm_dev)
 
-/* HSM-003 (ABI 1.8, ACRN's cpu_affinity and RTVM): where a CREATED VM the
+/* ABI 1.8, ACRN's cpu_affinity and RTVM: where a CREATED VM the
  * device model launched runs, before VM_START -- vCPU i on logical pCPU
  * byte i of `pcpus` (not a firmware CPU id), `nr_vcpus` the VM's vCPU
  * count, other bytes 0 -- and with HV_HSM_AFFINITY_RT whether it is
@@ -196,7 +196,7 @@ struct hv_hsm_vm_affinity {
 #define HV_HSM_IOCTL_IO_REQ_STOP  _IOR(HV_HSM_IOCTL_MAGIC, 5, unsigned long long)
 #define HV_HSM_IOCTL_IO_PROBE     _IOR(HV_HSM_IOCTL_MAGIC, 6, unsigned int)
 
-/* HSM-007/common: the userspace device model's side of io_req (ACRN ioreq
+/* the userspace device model's side of io_req (ACRN ioreq
  * client). ATTACH starts the consumer for `vmid` in DM mode; WAIT blocks
  * until a request is ready and hands it out (ENODEV once stopped); COMPLETE
  * returns it, with `value` for a read. STOP (above) refuses with EBUSY while
@@ -207,7 +207,7 @@ struct hv_hsm_io_req {
     unsigned long long addr;    /* a guest-physical address, or a port */
     unsigned long long size;
     unsigned long long value;
-    /* ABI 1.3 (DM-012/AMD): appended, so WAIT / COMPLETE grew. */
+    /* ABI 1.3: appended, so WAIT / COMPLETE grew. */
     unsigned int       type;    /* HV_HSM_IO_TYPE_* */
     unsigned int       reserved;
 };
@@ -227,7 +227,7 @@ struct hv_hsm_io_req {
 #define HV_HSM_IOCTL_IO_REQ_COMPLETE_V10 \
     _IOC(_IOC_WRITE, HV_HSM_IOCTL_MAGIC, 14, HV_HSM_IO_REQ_SIZE_V10)
 
-/* HSM-004: dynamic second-stage mapping maintenance. MEM_REGION maps/unmaps one 4 KB page
+/* dynamic second-stage mapping maintenance. MEM_REGION maps/unmaps one 4 KB page
  * the module owns (MAP fills it with `pattern` first); the hypervisor
  * translates the module's page to a PA, so userspace never handles one. */
 struct hv_hsm_mem_region {
@@ -255,7 +255,7 @@ struct hv_hsm_mem_check {
 };
 #define HV_HSM_IOCTL_MEM_CHECK _IOWR(HV_HSM_IOCTL_MAGIC, 9, struct hv_hsm_mem_check)
 
-/* XL-010: drive virq line `virq` of `vmid` (the target's line number; the
+/* drive virq line `virq` of `vmid` (the target's line number; the
  * hypervisor maps it to its interrupt controller) -- ACRN set_irqline.
  * Replaces the 0.4 INJECT_IRQ, which took a platform interrupt number. */
 struct hv_hsm_irqline {
@@ -269,7 +269,7 @@ struct hv_hsm_irqline {
 #define HV_HSM_IRQLINE_PULSE 2U
 #define HV_HSM_IOCTL_SET_IRQLINE _IOW(HV_HSM_IOCTL_MAGIC, 10, struct hv_hsm_irqline)
 
-/* XL-004: who owns a physical interrupt (0 = unassigned, 1 = hypervisor,
+/* who owns a physical interrupt (0 = unassigned, 1 = hypervisor,
  * 2 = Service, 3 = user VM with `vmid` valid). */
 struct hv_hsm_irq_owner {
     unsigned int       irq;
@@ -279,7 +279,7 @@ struct hv_hsm_irq_owner {
 };
 #define HV_HSM_IOCTL_IRQ_OWNER _IOWR(HV_HSM_IOCTL_MAGIC, 11, struct hv_hsm_irq_owner)
 
-/* HSM-006: bind (SET) / unbind (RESET, flags and virq ignored) a physical
+/* bind (SET) / unbind (RESET, flags and virq ignored) a physical
  * interrupt to line `virq` of VM `vmid` (ACRN set/reset_ptdev_intr_info). */
 struct hv_hsm_ptdev_intr {
     unsigned int vmid;
@@ -291,7 +291,7 @@ struct hv_hsm_ptdev_intr {
 #define HV_HSM_IOCTL_SET_PTDEV_INTR   _IOW(HV_HSM_IOCTL_MAGIC, 15, struct hv_hsm_ptdev_intr)
 #define HV_HSM_IOCTL_RESET_PTDEV_INTR _IOW(HV_HSM_IOCTL_MAGIC, 16, struct hv_hsm_ptdev_intr)
 
-/* XL-017 (ABI 1.1, ADR-0036): the RAM of VM `vmid` that this Service VM can
+/* ABI 1.1, ADR-0036: the RAM of VM `vmid` that this Service VM can
  * map -- its guest-physical base and length. ENODEV when there is none.
  * mmap() on the device then maps it: file offset = gpa - base. */
 struct hv_hsm_vm_ram {
@@ -307,12 +307,12 @@ struct hv_hsm_vm_ram {
 /* Test-only: gate scratch address in the target VM (board.h). */
 #define HV_HSM_MEM_IPA          0x50000000ULL
 
-/* HSM-007a test device (test-only): fixed guest address and magic values. */
+/* I/O request test device (test-only): fixed guest address and magic values. */
 #define HV_HSM_IO_TEST_IPA     0x09010000ULL
 #define HV_HSM_IO_READ_MAGIC   0xCAFEF00DU
 #define HV_HSM_IO_WRITE_MAGIC  0xA5A5C3C3U
 
-/* HSM-011 (ABI 1.5): the hypervisor's per-pCPU trace and log buffers. On a
+/* ABI 1.5: the hypervisor's per-pCPU trace and log buffers. On a
  * debug hypervisor the module registers one of each per pCPU at load and
  * exposes it as /dev/acrn_trace_<pCPU> and /dev/acrn_hvlog_<pCPU> (one
  * opener each); mmap() at offset 0 maps the whole buffer, header first.

@@ -1,10 +1,10 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
-/* HSM-005 guest-observable regression: the Service VM injects virtual SPIs
- * into VM1 through HC_VM_IRQLINE (XL-010; the 0.4 INJECT_IRQ is retired);
+/* Guest-observable regression: the Service VM injects virtual SPIs
+ * into VM1 through HC_VM_IRQLINE (the 0.4 INJECT_IRQ is retired);
  * VM1 enables them and counts the handler.
- * HV-042/ARM: VM1 also starts its vCPU1 and routes 43/44 there through
+ * VM1 also starts its vCPU1 and routes 43/44 there through
  * GICD_IROUTER; VM0 never starts its secondary.
- * HV-042/ARM-b: VM0 holds VM1's line 46 high, then low: a level line is
+ * VM0 holds VM1's line 46 high, then low: a level line is
  * delivered again after each guest EOI while high, and stops once low. */
 typedef unsigned int u32;
 typedef unsigned long u64;
@@ -15,15 +15,15 @@ typedef unsigned long u64;
 #define SGI_FRAME 0x10000UL
 #define INJ_INTID 40U
 #define INJ_INTID_B 41U
-#define INJ_INTID_C 42U   /* HV-042/ARM: one more than the old depth-2 queue */
+#define INJ_INTID_C 42U   /* one more than the old depth-2 queue */
 #define CPU1_INTID   43U   /* routed to vCPU1 before it is injected */
 #define MOVED_INTID  44U   /* injected towards vCPU0, then rerouted to vCPU1 */
 #define PSCI_CPU_ON_64 0xC4000003UL
-#define PT_VIRT      45U   /* HV-019/ARM: VM1's line for the passed-through SPI */
+#define PT_VIRT      45U   /* VM1's line for the passed-through SPI */
 #define PT_PHYS      100U  /* an unwired physical SPI on QEMU virt */
 #define SVM_PTDEV_HVC 0x8600FFFDUL
 #define SELF_SGI 1U
-#define LVL_INTID    46U   /* HV-042/ARM-b: a DM-driven level line */
+#define LVL_INTID    46U   /* a DM-driven level line */
 /* arm64 wire ids = 0x86000000 | call number (ADR-0034). */
 #define HC_VM_INJECT_IRQ_RETIRED 0x86000400UL
 #define HC_IRQ_OWNER_QUERY 0x86000401UL
@@ -31,7 +31,7 @@ typedef unsigned long u64;
 #define HC_IRQLINE_LOW     0UL
 #define HC_IRQLINE_HIGH    1UL
 #define HC_IRQLINE_PULSE   2UL
-#define HC_PTDEV_ASSIGN    0x86000404UL   /* HSM-006 */
+#define HC_PTDEV_ASSIGN    0x86000404UL
 #define HC_PTDEV_RELEASE   0x86000405UL
 
 #define READ(reg) ({ u64 v; __asm__ volatile("mrs %0, " #reg : "=r"(v)); v; })
@@ -98,7 +98,7 @@ void irqinj_irq_handler(void)
     if (id == LVL_INTID) {
         lvl_n++;                   /* EOI below; the line may still be high */
     } else if (id == PT_VIRT) {
-        /* HV-019/ARM: the physical SPI, hardware-linked. Report where it
+        /* the physical SPI, hardware-linked. Report where it
          * landed; after the second one, send the line to vCPU0. The EOI
          * below deactivates it, which must free the physical SPI. */
         u32 n = ++pt_n;
@@ -187,7 +187,7 @@ static long pt_op(u64 op, u64 phys, u64 virt)
     return (long)x0;
 }
 
-/* HSM-006: the real passthrough calls (VM1, level); the test hook keeps
+/* the real passthrough calls (VM1, level); the test hook keeps
  * only the physical trigger and state read-back. */
 static long pt_assign(u64 phys, u64 virt)
 {
@@ -226,7 +226,7 @@ static u64 hvc3(u64 id, u64 a1, u64 a2, u64 a3)
     return x0;
 }
 
-/* XL-010: a pulse on virq line `virq` of `vmid`. */
+/* a pulse on virq line `virq` of `vmid`. */
 static u64 inject(u64 vmid, u64 virq)
 {
     return hvc3(HC_VM_IRQLINE, vmid, virq, HC_IRQLINE_PULSE);
@@ -256,7 +256,7 @@ void irqinj_main(void)
     marker("inject ok");
     delay_ms(100);
 
-    /* XL-010: the retired INJECT_IRQ number answers HC_ENOSYS (-3). */
+    /* the retired INJECT_IRQ number answers HC_ENOSYS (-3). */
     if (hvc3(HC_VM_INJECT_IRQ_RETIRED, 1, 40, 0) != (u64)-3)
         irqinj_fail("FAIL retired call accepted");
     marker("retired call rejected");
@@ -266,13 +266,13 @@ void irqinj_main(void)
         irqinj_fail("FAIL sgi accepted");
     marker("sgi rejected");
 
-    /* HV-042: 33 is VM1's console line, owned by the vuart: the Service VM
+    /* 33 is VM1's console line, owned by the vuart: the Service VM
      * may not inject into another source's line. */
     if (inject(1, 33) != (u64)-1)
         irqinj_fail("FAIL console line accepted");
     marker("console line rejected");
 
-    /* XL-004: 33 is EL2's console SPI, 40 is unassigned, 1024 is invalid. */
+    /* 33 is EL2's console SPI, 40 is unassigned, 1024 is invalid. */
     u64 w = 0;
 
     if (query_owner(33, &w) != 0 || w != 1ULL)
@@ -285,7 +285,7 @@ void irqinj_main(void)
         irqinj_fail("FAIL owner range");
     marker("owner range rejected");
 
-    /* HV-019/ARM: pass physical SPI 100 through to VM1's line 45 (VM1
+    /* pass physical SPI 100 through to VM1's line 45 (VM1
      * routed it to vCPU1). Four physical interrupts: two on vCPU1, one on
      * vCPU0 after VM1 reroutes, none after the release. */
     wait_char();                       /* 'p': VM1 has enabled line 45 */
@@ -319,7 +319,7 @@ void irqinj_main(void)
         irqinj_fail("FAIL pt ppi accepted");
     marker("pt ppi rejected");
 
-    /* HV-042/ARM-b: hold VM1's level line high for 100 ms, then drop it. */
+    /* hold VM1's level line high for 100 ms, then drop it. */
     if (hvc3(HC_VM_IRQLINE, 1, LVL_INTID, HC_IRQLINE_HIGH) != 0)
         irqinj_fail("FAIL level high");
     delay_ms(100);
@@ -330,7 +330,7 @@ void irqinj_main(void)
     delay_ms(600);
     marker("level driven");
 #else
-    /* HV-018a: group + priority are set, but ISENABLER is deliberately left
+    /* group + priority are set, but ISENABLER is deliberately left
      * clear: an injected SPI must stay pending, not fire. */
     w32(GICD + 0x084, (1U << (INJ_INTID - 32U)) |
                       (1U << (INJ_INTID_B - 32U)) |
@@ -340,7 +340,7 @@ void irqinj_main(void)
                       (1U << (PT_VIRT - 32U)) |
                       (1U << (LVL_INTID - 32U)));          /* IGROUPR1 */
     w32(GICD + 0x400U + INJ_INTID, 0xA0);                 /* priority */
-    /* HV-042/ARM: vCPU1 up, and 43 routed to it (Aff0 = 1) before VM0
+    /* vCPU1 up, and 43 routed to it (Aff0 = 1) before VM0
      * injects; 44 keeps the reset route (vCPU0) until 'e'. */
     if (cpu_on(1, (u64)irqinj_secondary) != 0)
         irqinj_fail("FAIL cpu_on");
@@ -354,7 +354,7 @@ void irqinj_main(void)
     wait_char();                       /* 'e': enable now */
     if (got != 0 || bad != 0)
         irqinj_fail("FAIL delivered while disabled");
-    /* HV-042/ARM: hold everything pending at once -- three SPIs plus a
+    /* hold everything pending at once -- three SPIs plus a
      * self-SGI is one more than the three list registers they share -- then
      * unmask and expect every one of them. */
     __asm__ volatile("msr daifset, #2; isb" ::: "memory");
@@ -398,7 +398,7 @@ void irqinj_main(void)
     decimal(got1);
     puts("\n");
 
-    /* HV-042/ARM-b: an edge would arrive once; a level line held high keeps
+    /* an edge would arrive once; a level line held high keeps
      * coming back after each EOI. Once VM0 drops it, no more for 200 ms. */
     while (lvl_n < 3U) { }
     marker("level resampled");

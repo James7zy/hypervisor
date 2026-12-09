@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
-/* DM-017: the SP805 virtual watchdog -- its registers, the two-stage
+/* the SP805 virtual watchdog -- its registers, the two-stage
  * countdown on a faked hv_timer and clock, the interrupt, the reset
  * through vm_guest_stop, and that a stale expiry does nothing. */
 #include <stdarg.h>

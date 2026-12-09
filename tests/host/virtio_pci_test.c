@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
-/* DM-006/AMD: the virtio-pci modern transport -- identity and capability
+/* the virtio-pci modern transport -- identity and capability
  * chain in configuration space, then the BAR's common / ISR / device /
  * notify structures driven through the MMIO table as forwarded guest
  * accesses arrive. Guest memory, the line and INTx routing are faked. */
@@ -40,14 +40,14 @@ int vm_set_gsi_irq(struct vmctx *ctx, uint32_t gsi, uint32_t op)
     line.n++; line.gsi = gsi; line.op = op;
     return 0;
 }
-/* H-284: pci_vm_created's window call (vmmapi.c, not linked). */
+/* pci_vm_created's window call (vmmapi.c, not linked). */
 int vm_set_mmio_window(struct vmctx *ctx, uint64_t base, uint64_t size)
 {
     (void)ctx; (void)base; (void)size;
     return 0;
 }
 
-/* HSM-010/AMD: what the transport registers with the HSM and the DM loop. */
+/* what the transport registers with the HSM and the DM loop. */
 static struct hv_hsm_ioeventfd iofd[16];
 static struct hv_hsm_irqfd last_irqfd;
 static int niofd, irqfds_made, kick_fd = -1, kick_on;
@@ -284,7 +284,7 @@ static void notify_isr_device(void)
     TEST_ASSERT(rd(C(Q_SIZE), 2) == 8 && !dev.vq[0].enabled && line.op == HV_HSM_IRQLINE_LOW);
     TEST_ASSERT(rd(VIRTIO_PCI_CAP_ISR, 1) == 0);
 
-    /* DM-003: a guest reset resets every attached device the same way. */
+    /* a guest reset resets every attached device the same way. */
     wr(C(Q_SELECT), 2, 1);
     virtio_reset_all();
     TEST_ASSERT(resets == 2 && rd(C(Q_SELECT), 2) == 0);
@@ -300,7 +300,7 @@ static int doorbell(int i, uint64_t addr, int assign)
                              (assign ? 0U : HV_HSM_IOEVENTFD_FLAG_DEASSIGN));
 }
 
-/* HSM-010/AMD: a device on eventfds -- its doorbell completes in the HSM
+/* a device on eventfds -- its doorbell completes in the HSM
  * (an ioeventfd that follows the BAR) and its INTx goes HIGH through a
  * LEVEL irqfd; the ISR read still lowers it through SET_IRQLINE. */
 static void eventfds(void)

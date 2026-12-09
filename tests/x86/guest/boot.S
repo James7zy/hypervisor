@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
 /*
- * Shared start of the x86 test guests (HV-045/AMD): entered in 32-bit flat
+ * Shared start of the x86 test guests: entered in 32-bit flat
  * protected mode at GPA 16 MB (the hypervisor's reset state), it clears
  * four pages (PML4, PDPT, PD and the IDT page), identity-maps the first
  * 1 GB with 2 MB pages (U set: basic.S runs ring 3 there) and enters long

@@ -4,7 +4,7 @@
 
 #include <vcpu_stats.h>
 
-/* ESR_EL2.EC -> generic exit reason (HV-043). */
+/* ESR_EL2.EC -> generic exit reason. */
 enum vcpu_exit_reason arm64_exit_reason(u32 ec);
 
 #endif

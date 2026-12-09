@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
 /*
- * SVM case "mmio_isv0" (HV-023a): exercise the ISV=0 MMIO path end to end.
+ * SVM case "mmio_isv0": exercise the ISV=0 MMIO path end to end.
  *
  * The vuart window is unmapped in Stage-2, so every access below faults to
  * EL2 with ESR_EL2.ISS.ISV=0 (writeback single-register forms and pair forms).

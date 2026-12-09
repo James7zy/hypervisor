@@ -8,7 +8,7 @@
  * LAPIC entries only (no x2APIC type 9, no address override type 5; the
  * LAPIC base is the fixed 0xFEE00000): fine on QEMU and today's AMD boards
  * below 255 CPUs; revisit with x2APIC.
- * What XL-019 needs from the MADT. ids[] holds the enabled LAPIC IDs in
+ * What the boot needs from the MADT. ids[] holds the enabled LAPIC IDs in
  * MADT order, at most `max` of them; n_enabled counts all enabled ones. */
 struct acpi_madt_info {
     u32 n_ids;
@@ -31,7 +31,7 @@ const u8 *acpi_root_find(const u8 *root, u32 entry_size, const char sig[4]);
  * through the XSDT or RSDT; NULL if absent. */
 const u8 *acpi_find(const char sig[4]);
 
-/* HV-062: what powers the platform off (S5): SLP_TYPx | SLP_EN into each
+/* what powers the platform off (S5): SLP_TYPx | SLP_EN into each
  * PM1x control port. pm1b_cnt is 0 if the platform has no PM1b block. */
 struct acpi_s5 {
     u16 pm1a_cnt;

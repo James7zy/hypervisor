@@ -1,12 +1,12 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
-/* HV-058: the VMX backend's pure half against a fake VMCS -- the register
+/* the VMX backend's pure half against a fake VMCS -- the register
  * cache's write-back rules (ACRN run_context: read at exit, dirty fields
  * written before entry and kept across a load), the CR fixed bits, and the
  * exit decoding: I/O qualification, EPT violation -> MMIO, re-injection.
- * HV-042/Intel: interrupt injection, the window and the TPR threshold on
+ * interrupt injection, the window and the TPR threshold on
  * the real vLAPIC model; MOV CR8 without TPR shadow.
- * HV-045/Intel: which INVVPID the VPIDs get, if any.
- * HV-059: MOV to CR0 / CR4 on a host-owned bit, EFER.LMA with CR0.PG. */
+ * which INVVPID the VPIDs get, if any.
+ * MOV to CR0 / CR4 on a host-owned bit, EFER.LMA with CR0.PG. */
 #include "host_test.h"
 #include "../../hypervisor/arch/x86/common/vlapic.h"
 #include "../../hypervisor/arch/x86/vmx/vmcs.h"
@@ -214,7 +214,7 @@ static void test_invvpid(void)
     TEST_ASSERT(vmx_invvpid_type(0) == 0U);
 }
 
-/* This host's fixed MSRs (the HV-058 spec): CR0 PE NE PG, CR4 VMXE. */
+/* This host's fixed MSRs (the VMX spec): CR0 PE NE PG, CR4 VMXE. */
 static const struct vmx_cr_caps caps = { 0x80000021ULL, 0xFFFFFFFFULL, 0x2000ULL, 0x772FFFULL };
 
 static void test_mov_cr(void)

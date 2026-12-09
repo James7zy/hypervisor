@@ -1,8 +1,8 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
-/* HV-053: reading guest instruction bytes through the guest's page tables
+/* reading guest instruction bytes through the guest's page tables
  * -- paging off, 1 GB / 2 MB / 4 KB leaves, a fetch across pages that are
  * not contiguous, a fetch cut short, and the paging modes refused.
- * HV-024/x86: x86_gla2gpa's permission check (MOVS's RAM operand). */
+ * x86_gla2gpa's permission check (MOVS's RAM operand). */
 #include <string.h>
 #include "../../hypervisor/arch/x86/common/guest_fetch.h"
 #include "host_test.h"

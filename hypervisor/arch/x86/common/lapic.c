@@ -1,8 +1,8 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
 /*
- * Physical local APIC (XL-019): xAPIC MMIO, EOI, IPIs, the one-shot timer
- * behind hv_timer (cpu_arch_now / timer_freq / timer_program, HV-042/AMD
- * slice A), and the cpu_arch_* hooks built on them.
+ * Physical local APIC: xAPIC MMIO, EOI, IPIs, the one-shot timer
+ * behind hv_timer (cpu_arch_now / timer_freq / timer_program),
+ * and the cpu_arch_* hooks built on them.
  * ponytail: xAPIC only -- add x2APIC for > 255 CPUs or with AVIC.
  */
 #include <types.h>
@@ -174,7 +174,7 @@ void x86_irq(u32 vector)
         lw(LAPIC_EOI, 0);
         return;
     }
-    /* HV-061: an MSI is an edge, so its EOI comes now, not at the guest's.
+    /* an MSI is an edge, so its EOI comes now, not at the guest's.
      * A slot released meanwhile (false) drops it, as ADR-0044 says. */
     if (vector >= X86_VEC_MSI && vector < X86_VEC_MSI + X86_MSI_VECS) {
         (void)ptdev_msi_irq(vector - X86_VEC_MSI);
@@ -210,7 +210,7 @@ u64 cpu_arch_timer_freq(void)
     return lapic_counts_per_ms == 0U ? 0U : tsc_per_ms * 1000U;
 }
 
-/* One-shot LAPIC mode: TCG has no TSC-deadline (HV-048). The LAPIC counts
+/* One-shot LAPIC mode: TCG has no TSC-deadline. The LAPIC counts
  * at its own rate, so convert (lapic_tsc_to_count). */
 void cpu_arch_timer_program(u64 deadline)
 {

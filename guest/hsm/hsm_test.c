@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /*
- * hsm_test — HSM-001/002 userspace smoke test, run by the Linux gate under
+ * hsm_test — HSM userspace smoke test, run by the Linux gate under
  * console focus: version, VM query, pause/resume (VM0 only), and the negative
  * paths (flags MBZ, unknown vmid, repeated pause/resume, pause self, role
  * denial). Prints a fixed block the gate matches exactly; any failure exits
@@ -50,7 +50,7 @@ static int resume_vm(int fd, unsigned int vmid)
     return ioctl(fd, HV_HSM_IOCTL_VM_RESUME, &vmid);
 }
 
-/* HSM-002: one lifecycle ioctl, its result as -errno. */
+/* one lifecycle ioctl, its result as -errno. */
 static int vm_op(int fd, unsigned long cmd, unsigned int vmid)
 {
     return ioctl(fd, cmd, &vmid) < 0 ? -errno : 0;
@@ -76,10 +76,10 @@ static int pause_quiesced(int fd, unsigned int vmid)
 }
 
 /*
- * HSM-002: drive VM `t`'s lifecycle as a device model would after its guest
+ * drive VM `t`'s lifecycle as a device model would after its guest
  * powered off (the lifeline event). `entry` is its static entry IPA: before
  * START the boot code there is replaced by a branch-to-self through the
- * peer RAM window, so the restarted VM runs harmless code -- the way DM-002
+ * peer RAM window, so the restarted VM runs harmless code -- the way the DM
  * will load a real image. One fixed line per step.
  */
 static int lifecycle_cmd(int fd, unsigned int t, unsigned long long entry)
@@ -131,7 +131,7 @@ static int lifecycle_cmd(int fd, unsigned int t, unsigned long long entry)
 
     /* b . (0x14000000) at the entry, through a shared non-exec mapping of
      * the target's RAM. ponytail: no cache maintenance -- QEMU does not
-     * model caches; DM-002 cleans the D-cache to PoC and invalidates the
+     * model caches; the DM cleans the D-cache to PoC and invalidates the
      * I-cache before START on real hardware. */
     if (ioctl(fd, HV_HSM_IOCTL_VM_RAM, &r) < 0 || entry < r.gpa ||
         entry - r.gpa >= r.size)
@@ -161,13 +161,13 @@ static int lifecycle_cmd(int fd, unsigned int t, unsigned long long entry)
     return 0;
 }
 
-/* HSM-004 subcommands. VM0 owns the control plane (pause/region/resume) and
+/* Memory-region subcommands. VM0 owns the control plane (pause/region/resume) and
  * VM1 only reads the mapped page, so the read-back proves the target's TLB
  * sees the new mapping. */
-/* XL-010: SET_IRQLINE pulses VM1's line 45 (unclaimed, Linux never
+/* SET_IRQLINE pulses VM1's line 45 (unclaimed, Linux never
  * enables it); its console line 33 belongs to the vuart and a bad op is
  * refused; IRQ_OWNER reports EL2 as the owner of physical 33. */
-/* HSM-007/common: be the userspace device model for VM1's test device --
+/* be the userspace device model for VM1's test device --
  * wait for a request, emulate it, complete it -- n times, then stop. */
 static int dm_cmd(int fd, unsigned long n)
 {
@@ -203,7 +203,7 @@ static int dm_cmd(int fd, unsigned long n)
     return 0;
 }
 
-/* HSM-007/common: n probes (one read + one write each, both forwarded to
+/* n probes (one read + one write each, both forwarded to
  * the Service VM's DM); report wall time per request -- an upper bound on
  * the io_req round trip (it includes ioremap/iounmap and the ioctl). */
 static int rtt_cmd(int fd, unsigned long n)
@@ -234,10 +234,10 @@ static long owner_of(int fd, unsigned int irq)
     return (long)(o.owner | o.vmid << 8);
 }
 
-/* HSM-006: bind physical SPI 100 to VM1's line 46 (level) and unbind it;
+/* bind physical SPI 100 to VM1's line 46 (level) and unbind it;
  * a second bind, a PPI (23) and a second unbind are refused. The owner
  * table is read back after each step (3 = user VM, vmid 1). */
-/* DM-003 (ADR-0040): the event-fd registration's refusals, printed as the
+/* ADR-0040: the event-fd registration's refusals, printed as the
  * errno each step got. A second open of the device stands in for another
  * DM. VM1 (a static VM) is only registered, never driven. */
 static int evfd_cmd(int fd, const char *vm)
@@ -267,7 +267,7 @@ static int evfd_cmd(int fd, const char *vm)
     return 0;
 }
 
-/* HSM-010: ioeventfd / irqfd refusals, printed as the errno each step got.
+/* ioeventfd / irqfd refusals, printed as the errno each step got.
  * VM 3 does not exist, so nothing fires; the HSM keeps no VM object. A
  * second open of the device stands in for another DM. Exits with seven
  * ioeventfds and one irqfd registered: closing the file must drop them. */
@@ -460,7 +460,7 @@ static int mem_cmd(int fd, unsigned int self, int argc, char **argv)
     return -EINVAL;
 }
 
-/* HSM-003: one VM_SET_AFFINITY per argument -- "3,2" puts vCPU0 on pCPU3
+/* one VM_SET_AFFINITY per argument -- "3,2" puts vCPU0 on pCPU3
  * and vCPU1 on pCPU2, an "rt" suffix asks for real-time -- printed as
  * "SPEC=rc", and for an accepted one ":rt" and the query's real-time bit. */
 static int affinity_cmd(int fd, const char *vm, unsigned int vmid, int n, char **spec)
@@ -559,7 +559,7 @@ int main(int argc, char **argv)
         return rc < 0 ? fail(vm, argv[2]) : 0;
     }
 
-    /* HSM-002: the whole lifecycle on a powered-off VM, and a single call. */
+    /* the whole lifecycle on a powered-off VM, and a single call. */
     if (argc > 4 && !strcmp(argv[2], "lifecycle")) {
         int rc = lifecycle_cmd(fd, (unsigned int)strtoul(argv[3], NULL, 0),
                                strtoull(argv[4], NULL, 0));
@@ -571,7 +571,7 @@ int main(int argc, char **argv)
         static const struct { const char *name; unsigned long cmd; } ops[] = {
             { "create", HV_HSM_IOCTL_VM_CREATE }, { "start", HV_HSM_IOCTL_VM_START },
             { "reset", HV_HSM_IOCTL_VM_RESET }, { "destroy", HV_HSM_IOCTL_VM_DESTROY },
-            { "pause", HV_HSM_IOCTL_VM_PAUSE },     /* DM-013: a VM its DM left */
+            { "pause", HV_HSM_IOCTL_VM_PAUSE },     /* a VM its DM left */
         };
         for (unsigned i = 0; i < sizeof(ops) / sizeof(ops[0]); i++)
             if (!strcmp(argv[3], ops[i].name))
@@ -581,7 +581,7 @@ int main(int argc, char **argv)
         return 0;
     }
 
-    /* HSM-009: one ASSIGN / DEASSIGN_DEVICE, its result as -errno. */
+    /* one ASSIGN / DEASSIGN_DEVICE, its result as -errno. */
     if (argc > 5 && !strcmp(argv[2], "dev")) {
         struct hv_hsm_dev d = { .vmid = (unsigned int)strtoul(argv[4], NULL, 0),
                                 .dev = strtoull(argv[5], NULL, 0) };
@@ -610,7 +610,7 @@ int main(int argc, char **argv)
         return rc < 0 ? fail(vm, argv[2]) : 0;
     }
 
-    /* H-245: complete a slot this fd never took -- the HSM must refuse. */
+    /* complete a slot this fd never took -- the HSM must refuse. */
     if (argc > 3 && !strcmp(argv[2], "steal")) {
         struct hv_hsm_io_req r = { .slot = (unsigned int)strtoul(argv[3], NULL, 0) };
         int rc = ioctl(fd, HV_HSM_IOCTL_IO_REQ_COMPLETE, &r) < 0 ? -errno : 0;
@@ -620,7 +620,7 @@ int main(int argc, char **argv)
         return 0;
     }
 
-    /* DM-001: one probe (a read and a write) against whatever DM is
+    /* one probe (a read and a write) against whatever DM is
      * attached; report the ioctl result, -EIO when the read value is not
      * the test magic (the real DM has no device there yet). */
     if (argc > 2 && !strcmp(argv[2], "probe")) {
@@ -632,7 +632,7 @@ int main(int argc, char **argv)
         return 0;
     }
 
-    /* XL-017: the peer RAM window the HSM can map (Service VM only). */
+    /* the peer RAM window the HSM can map (Service VM only). */
     if (argc > 2 && !strcmp(argv[2], "vmram")) {
         struct hv_hsm_vm_ram r = { .vmid = 1 };
 
@@ -672,7 +672,7 @@ int main(int argc, char **argv)
         return rc < 0 ? fail(vm, argv[2]) : 0;
     }
 
-    /* HSM-004 subcommands run one step and return. */
+    /* Memory-region subcommands run one step and return. */
     if (argc > 2) {
         int rc = mem_cmd(fd, self, argc, argv);
 
@@ -767,7 +767,7 @@ int main(int argc, char **argv)
         close(fd);
         return fail(vm, "pause nodev");
     }
-    /* HSM-001 coverage kept: an unknown command must be rejected. */
+    /* Module smoke coverage kept: an unknown command must be rejected. */
     errno = 0;
     if (ioctl(fd, _IO(HV_HSM_IOCTL_MAGIC, 0x7f), 0) >= 0 || errno != ENOTTY) {
         close(fd);

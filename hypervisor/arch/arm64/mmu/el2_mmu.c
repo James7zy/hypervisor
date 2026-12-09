@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
 /*
  * EL2 Stage-1 MMU: identity map, MMU + D/I caches on (SCTLR_EL2.M=1,
- * C=1, I=1); W^X and no guest RAM by default since HV-038
+ * C=1, I=1); W^X and no guest RAM by default
  * (docs/superpowers/specs/2026-12-03-hv038-el2-hardening-design.md). See
  * docs/superpowers/specs/2026-10-22-m11-pre-a-el2-hardening-design.md for
  * the full design and the register values' provenance (cross-checked
@@ -49,7 +49,7 @@
 #define EL2_WIN_VA(cpu) ((u64)(EL2_WIN_L1 + (cpu)) << 30)
 _Static_assert(EL2_WIN_L1 + NR_CPUS <= 512U, "windows overflow the L1 table");
 
-/* Long-lived RAM slots (cpu_arch_map_ram_slot, HV-032): the L1 slot after
+/* Long-lived RAM slots (cpu_arch_map_ram_slot): the L1 slot after
  * the windows, one L2 table, one L3 table holding every slot's pages. */
 #define EL2_SLOT_L1     (EL2_WIN_L1 + NR_CPUS)
 #define EL2_SLOT_PAGES  (CPU_RAM_SLOT_SIZE / EL2_PAGE)
@@ -121,7 +121,7 @@ void el2_mmu_init(void)
                   S1_SH_OSH | S1_AP_RES1 | S1_XN;
 
     /*
-     * HV-038: the image, identity, page by page (el2_pt.c: text RX, rodata
+     * the image, identity, page by page (el2_pt.c: text RX, rodata
      * R, the rest RW, only text executable). Nothing else in its GB is
      * mapped: not the DTB QEMU put below it, not the guest RAM above it.
      */
@@ -133,7 +133,7 @@ void el2_mmu_init(void)
         l3_image[i] = el2_pt_image_page(base + (u64)i * EL2_PAGE, &img);
 
     /*
-     * HV-047's boot copies are the hypervisor's own memory, outside every
+     * The static VMs' boot copies are the hypervisor's own memory, outside every
      * VM's RAM (vm_boot_image_ok): identity, read-write, XN, 2 MB blocks.
      */
     for (u32 v = 0; v < (u32)NR_VMS; v++) {
@@ -147,11 +147,11 @@ void el2_mmu_init(void)
             map_block(pa, "boot copy");
     }
 #ifdef CONFIG_ARM_SMMUV3
-    map_block(BOARD_GIC_ITS_MEM_PA, "ITS tables");  /* HV-061/ARM: irq/gic_its.c */
+    map_block(BOARD_GIC_ITS_MEM_PA, "ITS tables");  /* irq/gic_its.c */
 #endif
 
     /*
-     * HV-038: no guest RAM by default. EL2 reaches it only through its own
+     * no guest RAM by default. EL2 reaches it only through its own
      * pCPU's window, mapped for one access and unmapped after it.
      */
     for (u32 cpu = 0; cpu < (u32)NR_CPUS; cpu++)
@@ -204,7 +204,7 @@ void cpu_arch_unmap_ram(void *va, size_t len)
 }
 
 /*
- * HV-032: map [pa, pa + len) at slot `slot` of the shared L3 table, Normal
+ * map [pa, pa + len) at slot `slot` of the shared L3 table, Normal
  * WB, read-write, XN, in 4 KB pages: only the buffer, not the 2 MB around
  * it. Every pCPU walks the same tables, so the mapping is theirs too.
  */

@@ -6,14 +6,14 @@
 # "EXCEPTION" report. X86_GUEST_LOADERS="file@addr ..." loads raw guest
 # images (QEMU's loader device). The hypervisor does not exit by itself, so
 # QEMU runs until the timeout; -no-reboot turns a triple fault into an early
-# exit. X86_TEST_EXPECT_EXIT=1 (HV-062) instead requires QEMU to exit by
+# exit. X86_TEST_EXPECT_EXIT=1 instead requires QEMU to exit by
 # itself, rc 0, before the timeout: the platform's ACPI S5 power-off. The CPU model drops the hypervisor bit and adds XSAVE, so the
 # guest can tell the hypervisor's CPUID edits from QEMU's defaults, and
-# SMEP / SMAP, which the hypervisor turns on for itself (HV-038/x86).
-# X86_TEST_ACCEL and X86_TEST_CPU replace TCG and that CPU model (HV-058:
-# kvm and host,-hypervisor for the VMX backend on nested KVM).
+# SMEP / SMAP, which the hypervisor turns on for itself.
+# X86_TEST_ACCEL and X86_TEST_CPU replace TCG and that CPU model
+# (kvm and host,-hypervisor for the VMX backend on nested KVM).
 # X86_TEST_MEM overrides the 2G of RAM; X86_TEST_MACHINE the machine (pc) and
-# X86_TEST_DEVICES adds -device options (XL-022: q35 with AMD-Vi and edu). X86_TEST_INPUT, if set, is typed on the serial console once a second from
+# X86_TEST_DEVICES adds -device options (q35 with AMD-Vi and edu). X86_TEST_INPUT, if set, is typed on the serial console once a second from
 # 1 s on: a byte that arrives before the hypervisor's UART init is cleared by
 # it, so a slow host still gets a later copy.
 set -u

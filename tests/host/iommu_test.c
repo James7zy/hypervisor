@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
 /*
- * HV-028/common host test: the DMA requester table (iommu.c) over a fake
+ * Host test: the DMA requester table (iommu.c) over a fake
  * arch backend that logs every hook call in order, so a wrong order (attach
  * before map, unmap before detach), a leaked domain or a half-done failure
  * cannot pass on return codes alone.
@@ -55,7 +55,7 @@ int vm_arch_gpa2hpa(struct vm *m, u64 gpa, u64 *pa)
     return 0;
 }
 
-static bool window;                     /* HV-061: the arch has an MSI page */
+static bool window;                     /* the arch has an MSI page */
 static u64 fail_gpa = ~0ULL;            /* a map at this GPA fails */
 
 static void note(const char *fmt, ...)
@@ -226,7 +226,7 @@ static void post_launched(bool on)
     memset(s2, 0, sizeof(s2));
 }
 
-/* HV-037: one owner per device, released like any; a post-launched VM's
+/* one owner per device, released like any; a post-launched VM's
  * devices are attached too (pt DMA), to an empty domain while it has no
  * RAM; a static VM's beside it as before. */
 static void test_post_launched(void)
@@ -374,7 +374,7 @@ static void test_fault(void)
     log_[0] = '\0';
 }
 
-/* HV-061 (ADR-0044): an arch whose MSIs go through the domain (arm64's ITS
+/* ADR-0044: an arch whose MSIs go through the domain (arm64's ITS
  * doorbell) gets that page with the RAM, before the attach; if it cannot
  * be mapped, the device is refused and the domain emptied. */
 static void test_msi_window(void)

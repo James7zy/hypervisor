@@ -12,7 +12,7 @@
 int tests_run;
 int tests_failed;
 
-/* HV-039: hypercall.c logs a failed MEM_REGION rollback. */
+/* hypercall.c logs a failed MEM_REGION rollback. */
 int printk(const char *fmt, ...)
 {
     (void)fmt;
@@ -63,7 +63,7 @@ static void pause_target(void)
     TEST_ASSERT(vm_is_paused(&vm[1]));
 }
 
-/* XL-014: the scheduling hooks are the shared fake (fake_arch.c), which
+/* the scheduling hooks are the shared fake (fake_arch.c), which
  * logs each call and asserts the contract; these are this test's ops. */
 static void irq_enable(void)
 {
@@ -114,7 +114,7 @@ static void load(struct vcpu *v)
     }
 }
 
-/* HV-045 lifecycle hypercalls are in the table; this binary drives only
+/* The lifecycle hypercalls are in the table; this binary drives only
  * pause/resume, so their arch side and the static slots are inert. */
 const struct vm_config vm_configs[NR_VMS];
 int vm_arch_create(struct vm *m) { (void)m; return -1; }
@@ -123,8 +123,8 @@ void iommu_vm_release(struct vm *m) { (void)m; }
 void iommu_vm_map(struct vm *m, u64 gpa, u64 len) { (void)m; (void)gpa; (void)len; }
 void iommu_vm_unmap(struct vm *m, u64 gpa, u64 len) { (void)m; (void)gpa; (void)len; }
 void vcpu_arch_destroy(struct vcpu *v) { (void)v; }
-void vuart_reset(struct vm *m) { (void)m; }     /* DM-011 */
-void vwdt_reset(struct vm *m) { (void)m; }      /* DM-017 */
+void vuart_reset(struct vm *m) { (void)m; }
+void vwdt_reset(struct vm *m) { (void)m; }
 void vcpu_arch_reset(struct vcpu *v, const struct vm_config *cfg) { (void)v; (void)cfg; }
 
 static void run(struct vcpu *v)
@@ -202,7 +202,7 @@ static void running_entry_case(bool in_load)
 
 /* ADR-0037: every resident shape is saved before this pCPU acks. The
  * pause's own kick usually lands as a preemption, which leaves the
- * resident RUNNABLE before the safe point; BLOCKED_IO (H-179) was never
+ * resident RUNNABLE before the safe point; BLOCKED_IO was never
  * saved at its block site. */
 static void pause_then_preempt(struct vcpu *v)
 {
@@ -576,7 +576,7 @@ static void idle_windows_case(void)
     }
 }
 
-/* HV-042/AMD A: the quantum is per pCPU -- a vCPU entered on pCPU1 arms
+/* The quantum is per pCPU -- a vCPU entered on pCPU1 arms
  * pCPU1's slice, and its expiry flags pCPU1 only. */
 static void slice_per_pcpu_case(void)
 {
@@ -625,7 +625,7 @@ int main(void)
     return tests_failed != 0;
 }
 
-/* XL-004: these binaries drive the scheduler/pause paths, not the INTID
+/* these binaries drive the scheduler/pause paths, not the INTID
  * table; the board config's initial claims are irrelevant here. */
 void board_irq_owners_init(void)
 {

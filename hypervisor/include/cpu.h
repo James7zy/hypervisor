@@ -16,7 +16,7 @@ void cpu_arch_init(void);
 /* Stop this pCPU for good (e.g. halt in a low-power wait loop). */
 void cpu_arch_halt(void) __attribute__((noreturn));
 
-/* HV-033: power the platform off, every VM being off (arm64: firmware PSCI
+/* power the platform off, every VM being off (arm64: firmware PSCI
  * SYSTEM_OFF). Halts this pCPU if the platform cannot be powered off. */
 void cpu_arch_system_off(void) __attribute__((noreturn));
 
@@ -47,7 +47,7 @@ void cpu_arch_kick(u32 pcpu);
  * it). Only common/timer/hv_timer.c calls program; on ARM the queue also
  * carries blocked vCPUs' wake-ups (ADR-0041 rule 5).
  * ARM: CNTPCT / CNTFRQ / CNTHP. x86: TSC / its PIT-calibrated frequency
- * / the LAPIC one-shot timer (HV-042/AMD slice A). The timer interrupt
+ * / the LAPIC one-shot timer. The timer interrupt
  * calls hv_timer_expire, then sched_slice_take. */
 u64 cpu_arch_now(void);
 u64 cpu_arch_timer_freq(void);
@@ -62,12 +62,12 @@ void cpu_arch_dcache_clean(const void *p, size_t len);
 /* Reach RAM outside the hypervisor's own image -- a guest's -- for one
  * access: map [pa, pa + len), use the returned pointer, unmap it with the
  * same len before the next map on this pCPU. NULL: not mappable now.
- * EL2 / ring 0 maps no guest RAM by default (HV-038); this is the pCPU's
+ * EL2 / ring 0 maps no guest RAM by default; this is the pCPU's
  * private window, at most 1 GB, read-write, never executable. */
 void *cpu_arch_map_ram(uintptr_t pa, size_t len);
 void cpu_arch_unmap_ram(void *va, size_t len);
 
-/* HV-032: a long-lived mapping of guest RAM the hypervisor writes on hot
+/* a long-lived mapping of guest RAM the hypervisor writes on hot
  * paths (the Service VM's trace and log buffers): [pa, pa + len) at `slot`,
  * 4 KB pages, read-write, never executable, at one address every pCPU
  * sees until unmapped. NULL unless pa is page-aligned, 0 < len <=

@@ -23,7 +23,7 @@ struct dm_stats {
 #define DM_MISS_LOG_MAX 16U
 int dm_emulate_mmio(struct vmctx *ctx, struct hv_hsm_io_req *req);
 
-/* DM-010/DM-006: the test devices (--test-dev): the HSM test address and a
+/* the test devices (--test-dev): the HSM test address and a
  * virtio-mmio device for VM1. */
 int testdev_init(struct vmctx *ctx);
 
@@ -36,7 +36,7 @@ int testdev_init(struct vmctx *ctx);
  * while it waits (ppoll), so a signal that sets *stop is never missed. */
 int dm_run(struct vmctx *ctx, struct dm_stats *st, volatile sig_atomic_t *stop, int evfd);
 
-/* DM-009: another fd dm_run waits on (at most 4): when it is readable,
+/* another fd dm_run waits on (at most 4): when it is readable,
  * cb(arg) runs on the loop's thread. It starts disabled. -ENOSPC when full. */
 int dm_add_fd(int fd, void (*cb)(void *arg), void *arg);
 void dm_enable_fd(int fd, int on);

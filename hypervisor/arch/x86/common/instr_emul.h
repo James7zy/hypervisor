@@ -30,7 +30,7 @@
 #define X86_INSTR_EMUL_H
 
 /*
- * x86 instruction decode and emulation for MMIO exits (HV-053), ported from
+ * x86 instruction decode and emulation for MMIO exits, ported from
  * ACRN's instr_emul (itself FreeBSD bhyve's); struct x86_insn keeps the
  * decode fields of ACRN's include/arch/x86/asm/guest/instr_emul.h at
  * 14d244b99, see NOTICE. Pure C over a register file,

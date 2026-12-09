@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
-/* DM-006/ARM: the virtio-mmio v2 transport, driven through the DM's MMIO
+/* the virtio-mmio v2 transport, driven through the DM's MMIO
  * range table exactly as forwarded guest accesses arrive. Guest memory and
  * the interrupt line are faked by this file. */
 #include <errno.h>
@@ -38,7 +38,7 @@ int vm_set_gsi_irq(struct vmctx *ctx, uint32_t gsi, uint32_t op)
     return 0;
 }
 
-/* HSM-010: what the transport registers with the HSM and the DM loop. */
+/* what the transport registers with the HSM and the DM loop. */
 static struct hv_hsm_ioeventfd last_iofd;
 static struct hv_hsm_irqfd last_irqfd;
 static int iofds_made, irqfds_made, kick_fd = -1, kick_on;
@@ -266,14 +266,14 @@ int main(void)
     WR(VIRTIO_MMIO_STATUS, 0x100);
     TEST_ASSERT(resets == 2 && dev.vq[0].qsize == 8);
 
-    /* DM-003: a guest reset the guest did not write -- every registered
+    /* a guest reset the guest did not write -- every registered
      * device goes back to status 0, its queues to their maximum size. */
     WR(VIRTIO_MMIO_STATUS, 1);
     WR(VIRTIO_MMIO_QUEUE_SEL, 0);
     WR(VIRTIO_MMIO_QUEUE_NUM, 4);
     virtio_reset_all();
     TEST_ASSERT(resets == 3 && RD(VIRTIO_MMIO_STATUS) == 0 && dev.vq[0].qsize == 8);
-    /* HSM-010: a device on eventfds. Below ABI 1.6 the HSM has no such
+    /* a device on eventfds. Below ABI 1.6 the HSM has no such
      * ioctls: refused, and nothing is registered with it. */
     static struct vmctx ectx = { .fd = -1, .vmid = 2, .abi_minor = 5 };
     static struct { struct virtio_base base; struct virtio_vq_info vq[1]; } edev[2];

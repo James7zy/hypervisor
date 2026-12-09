@@ -1,9 +1,9 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
 /*
- * AMD SVM backend (HV-052): per-pCPU enable, the NPT (npt.c), the ASIDs,
+ * AMD SVM backend: per-pCPU enable, the NPT (npt.c), the ASIDs,
  * the VMCB, the vcpu_arch_* run hooks and exit decoding. Every exit returns
  * to sched_loop; a vCPU still RUNNING is re-entered by its fast path. What
- * an exit means for the guest is arch/x86/common's (XL-021): this file
+ * an exit means for the guest is arch/x86/common's: this file
  * decodes it and provides common/vendor.h's guest-state accessors.
  */
 #include <types.h>
@@ -67,7 +67,7 @@ const char x86_virt_name[] = "SVM";
 static page_t hsave[NR_CPUS], host_save[NR_CPUS];
 static u8 msrpm[2 * PG] __attribute__((aligned(PG)));
 static u8 iopm[3 * PG] __attribute__((aligned(PG)));
-/* NPT pages for every VM (HV-045/AMD), roots included. One lock for the
+/* NPT pages for every VM, roots included. One lock for the
  * shared pool, every table edit and every root read or write: create,
  * destroy, region edits and gpa2hpa may run on any pCPU. */
 static u64 npt_mem[PG_POOL_PAGES * 512] __attribute__((aligned(PG)));
@@ -132,7 +132,7 @@ void x86_virt_cpu_init(u32 pcpu)
     for (u32 m = 0x174U; m <= 0x176U; m++)
         msr_pass(m);
     for (u32 i = 0; i < sizeof(iopm); i++)
-        iopm[i] = 0xFF;                 /* every port exits (HV-053 emulates) */
+        iopm[i] = 0xFF;                 /* every port exits (and is emulated) */
     printk("x86: SVM on: NPT, %u ASIDs, NRIPS %u\n", (unsigned)n_asids, (unsigned)nrips);
 }
 
@@ -146,8 +146,8 @@ _Static_assert(BOARD_IO_REQ_IPA % IO_REQ_PAGE_SIZE == 0U &&
  * failure leaves nothing taken.
  * ponytail: ram_pa is trusted (not checked against RAM / e820); everything
  * beyond RAM is mapped later through vm_arch_mem_region.
- * ponytail: the ASID is the slot's vmid (ADR-0037, HV-045/AMD), unique
- * among the static vm_configs (a run-time configuration, DM-004, must be
+ * ponytail: the ASID is the slot's vmid (ADR-0037), unique
+ * among the static vm_configs (a run-time configuration must be
  * checked too) and never recycled. Reusing it for a rebuilt VM is safe because its vCPUs are not
  * launched again without vcpu_arch_load flushing every ASID on their pinned
  * pCPU; an ASID allocator with generations is needed once VMs outnumber
@@ -183,7 +183,7 @@ int vm_arch_create(struct vm *m)
         rc = cfg->load_order != VM_LOAD_STATIC ? 0 :
              npt_map(&npt_fmt_svm, &npt_pool, root, cfg->mem_base, cfg->ram_pa,
                      cfg->mem_size, NPT_RW, &flush);
-        /* DM-004/AMD: the Service VM reaches every VM's io_req page at
+        /* the Service VM reaches every VM's io_req page at
          * BOARD_IO_REQ_IPA, as on arm64 (stage2.c); HC_IO_REQ_PAGE answers
          * from io_req_base_ipa.
          * ponytail: WB only on the NPT side -- the guest maps it UC-, since
@@ -216,7 +216,7 @@ int vm_arch_create(struct vm *m)
         printk("[hv] SVM: VM%u: no nested page table\n", (unsigned)m->id);
         return rc;
     }
-    if (x86_vm_pt_assign(m) != 0) {         /* HV-028/AMD: its devices, last */
+    if (x86_vm_pt_assign(m) != 0) {         /* its devices, last */
         (void)vm_arch_destroy(m);
         return -1;
     }
@@ -241,7 +241,7 @@ int vm_arch_destroy(struct vm *m)
     return 0;
 }
 
-/* HSM-004 on NPT (HV-046/AMD). The target is paused and quiesced, or
+/* Memory-region edits on NPT. The target is paused and quiesced, or
  * CREATED (the hypercall layer checks), so no vCPU of it runs: a changed translation
  * only needs each vCPU's next VMRUN -- on its pinned pCPU -- to flush. */
 int vm_arch_mem_region(struct vm *m, u32 op, u64 ipa, u64 pa, u64 len, u32 prot)
@@ -310,7 +310,7 @@ static void seg(u8 *vb, u32 off, u16 sel, u16 attr, u32 limit, u64 base)
 }
 
 /* 32-bit flat protected mode, paging off: the Linux x86 32-bit boot
- * protocol's entry state (HV-054 keeps it). */
+ * protocol's entry state (the Linux boot keeps it). */
 void vcpu_arch_reset(struct vcpu *v, const struct vm_config *cfg)
 {
     u8 *vb = vmcb[v->owner->id][v->vcpu_idx];
@@ -490,7 +490,7 @@ static void irq_flush(struct vcpu *v, u8 *vb)
 }
 
 /*
- * Port I/O (HV-053). EXITINFO1: TYPE (bit 0, 1 = IN), STR (2), REP (3),
+ * Port I/O. EXITINFO1: TYPE (bit 0, 1 = IN), STR (2), REP (3),
  * SZ8 / SZ16 / SZ32 (4-6), port (16-31); EXITINFO2 is the next RIP (a
  * single-step #DB is lost, as with skip()). The access itself is
  * x86_exit_pio's.
@@ -603,7 +603,7 @@ void vcpu_arch_run(struct vcpu *v)
         break;
     case SVM_EXIT_NPF:
         ex[VCPU_EXIT_DABT]++;
-        /* HV-053: a device's GPA is never mapped, so it faults not-present. */
+        /* a device's GPA is never mapped, so it faults not-present. */
         /* Not while delivering an event: RIP is then the interrupted
          * instruction, not the access (a stack or IDT on a device GPA). */
         if ((V64(vb, VMCB_EXITINFO1) & (PF_P | PF_ID | PF_FINAL)) == PF_FINAL &&

@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
 /*
- * HV-024: AArch64 load/store decoder for stage-2 Data Aborts with
+ * AArch64 load/store decoder for stage-2 Data Aborts with
  * ESR_EL2.ISS.ISV=0. Pure logic: no arch headers, no asm; the host test
  * compiles this same file.
  *

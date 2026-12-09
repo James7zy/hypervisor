@@ -17,7 +17,7 @@ enum vcpu_state {
     VCPU_RUNNABLE,      /* pickable */
     VCPU_RUNNING,       /* loaded on a pCPU (or in its exit path) */
     VCPU_BLOCKED,       /* CPU_SUSPEND retention (in-place wake, slice A) */
-    VCPU_BLOCKED_IO,    /* HV-023b: waiting for an io_req completion; only
+    VCPU_BLOCKED_IO,    /* waiting for an io_req completion; only
                            HC_IO_REQ_DONE wakes it (an IRQ must not) */
 };
 

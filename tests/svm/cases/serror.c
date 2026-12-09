@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
 /*
- * SVM case "serror" (HV-041): a guest's SError must stop that vCPU only,
+ * SVM case "serror": a guest's SError must stop that vCPU only,
  * never the pCPU. QEMU models no physical SError, so the svm_serror profile's
  * EL2 hook (tests/svm/serror_hook.h) turns the test HVC below into a jump to
  * the real lower-EL SError vector slot with ESR_EL2 = SError.

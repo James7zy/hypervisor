@@ -5,7 +5,7 @@
 #include <types.h>
 
 /*
- * HV-022 / H-167: lightweight per-vCPU diagnostic counters. Sampling only:
+ * lightweight per-vCPU diagnostic counters. Sampling only:
  * the owner pCPU increments, the EL2 shell reads from any pCPU with relaxed
  * loads; the values are not a consistent snapshot. No behavior depends on
  * them.
@@ -18,7 +18,7 @@ enum vcpu_exit_reason {
     VCPU_EXIT_DABT,
     VCPU_EXIT_IABT,
     VCPU_EXIT_OTHER,
-    VCPU_EXIT_SERROR,    /* asynchronous abort from the guest (HV-041) */
+    VCPU_EXIT_SERROR,    /* asynchronous abort from the guest */
     VCPU_EXIT_COUNT
 };
 

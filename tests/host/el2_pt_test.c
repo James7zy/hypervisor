@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
 /*
- * EL2 Stage-1 descriptor arithmetic (HV-038): the image's W^X page
+ * EL2 Stage-1 descriptor arithmetic: the image's W^X page
  * attributes and the span of a per-pCPU RAM window (arch/arm64/mmu/el2_pt.c).
  */
 #include <el2_pt.h>

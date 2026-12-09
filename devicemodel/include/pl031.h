@@ -2,7 +2,7 @@
 #ifndef DM_PL031_H
 #define DM_PL031_H
 
-/* DM-015/ARM: the wallclock of the VM the DM boots -- an ARM PL031 RTC
+/* the wallclock of the VM the DM boots -- an ARM PL031 RTC
  * (DDI 0224) whose counter is the Service VM's CLOCK_REALTIME seconds plus
  * an offset the guest sets through RTCLR. The offset lives in this DM
  * process, so it is per VM and the Service VM's clock is never written.

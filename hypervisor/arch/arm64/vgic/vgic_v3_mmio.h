@@ -48,8 +48,8 @@ struct vm;
 #define VGICR_TYPER     0x0008U   /* 64-bit; 0x000C is its high half */
 #define VGICR_STATUSR   0x0010U
 #define VGICR_WAKER     0x0014U
-#define VGICR_PROPBASER 0x0070U   /* HV-021, 64-bit */
-#define VGICR_PENDBASER 0x0078U   /* HV-021, 64-bit */
+#define VGICR_PROPBASER 0x0070U   /* 64-bit */
+#define VGICR_PENDBASER 0x0078U   /* 64-bit */
 #define VGICR_PIDR2     0xFFE8U
 
 /* GICR_WAKER bits. Reset = ProcessorSleep | ChildrenAsleep = 0x6. */
@@ -75,24 +75,24 @@ struct vm;
 /* Register the GICD + GICR(cpu0) frames on the M3.1 MMIO bus. Call once during
  * vm_init, before the guest runs. */
 void vgicv3_mmio_init(void);
-/* HV-045/ARM: reset `m`'s distributor and redistributor shadows. */
+/* reset `m`'s distributor and redistributor shadows. */
 void vgic_vm_init(struct vm *m);
 
-/* HV-018a: may `intid` be delivered to (vmid, vcpu) right now? Relaxed reads
+/* may `intid` be delivered to (vmid, vcpu) right now? Relaxed reads
  * of the shadow enable/group bits: advisory (a stale read costs at most one
  * extra delivery; pending state is kept, so nothing is lost). */
 bool vgicv3_irq_enabled(u32 vmid, u32 vcpu, u32 intid);
 /* Get every vCPU of `m` holding a pending SPI or LPI to place it (after
  * an enable). No lock held. */
 void vgic_vm_refill(struct vm *m);
-/* HV-021: a reset VM's LPI side -- the vITS and every redistributor's
+/* a reset VM's LPI side -- the vITS and every redistributor's
  * EnableLPIs and PENDBASER -- back to its reset state; the rest of the
  * distributor keeps what it had (as before). All vCPUs off. */
 void vgic_vm_lpi_reset(struct vm *m);
-/* HV-042/ARM: index of the vCPU SPI `intid` (32..1019) is routed to, from
+/* index of the vCPU SPI `intid` (32..1019) is routed to, from
  * the guest's GICD_IROUTER. */
 u32 vgicd_spi_target(struct vm *m, u32 intid);
-/* HV-019/ARM: the physical SPI passed through to SPI `intid` (32..1019) of
+/* the physical SPI passed through to SPI `intid` (32..1019) of
  * `m`, 0 if none. Set by the PTDEV bind hook; read lock-free by vgic_flush. */
 u32  vgicd_spi_phys(struct vm *m, u32 intid);
 void vgicd_spi_set_phys(struct vm *m, u32 intid, u32 phys);

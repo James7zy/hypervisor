@@ -3,7 +3,7 @@
 #define X86_IOAPIC_H
 
 /*
- * HV-019/AMD: the host's I/O APIC, the first one in the MADT (AMD and
+ * the host's I/O APIC, the first one in the MADT (AMD and
  * Intel alike). The hypervisor is its only writer: every pin starts
  * masked, and a pin is routed only for a passed-through PCI INTx -- level,
  * active low, fixed delivery to one pCPU, vector X86_VEC_GSI + pin.

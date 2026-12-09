@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: BSD-3-Clause
-"""External progress oracle for HC_VM_QUERY bit33 (HV-004 T3).
+"""External progress oracle for HC_VM_QUERY bit33.
 
 Boots the svm_dual profile with a QMP socket and reads the target's and the
 Service's counters through physical memory:

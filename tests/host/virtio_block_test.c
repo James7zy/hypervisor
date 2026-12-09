@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
-/* DM-008: the virtio-blk backend driven through the virtio-mmio registers
+/* the virtio-blk backend driven through the virtio-mmio registers
  * like a guest driver: fake guest memory, a temporary file as the disk. */
 #include <errno.h>
 #include <stdio.h>
@@ -36,7 +36,7 @@ int vm_set_gsi_irq(struct vmctx *ctx, uint32_t gsi, uint32_t op)
     return 0;
 }
 
-/* HSM-010: the transport's eventfd path, which this backend does not take. */
+/* the transport's eventfd path, which this backend does not take. */
 int vm_ioeventfd(struct vmctx *ctx, struct hv_hsm_ioeventfd *a)
 {
     (void)ctx; (void)a;

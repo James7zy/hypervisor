@@ -7,7 +7,7 @@
 #include <hv_timer.h>
 
 /*
- * HV-042: the generic virq core (ADR-0033). Common code owns each VM's shared
+ * the generic virq core (ADR-0033). Common code owns each VM's shared
  * external interrupt lines -- who may drive a line, whether it is level or
  * edge, whether it is asserted -- and asks the arch where a line goes. The
  * interrupt controller's own state (pending, priority, enable) stays in the
@@ -35,7 +35,7 @@ struct virq_line {
 struct virq_table {
     struct spinlock  lock;
     struct virq_line line[VIRQ_MAX];
-    /* HV-036: injection throttle, set by the Service VM. A delivery from
+    /* injection throttle, set by the Service VM. A delivery from
      * the DM or a passthrough source opens a window of thr_period counts;
      * deliveries inside it wait in thr_pend (coalesced, one bit a line)
      * until thr_timer closes it. Under `lock`. */
@@ -45,7 +45,7 @@ struct virq_table {
     struct hv_timer  thr_timer;
 };
 
-/* vcpu_arch_virq_raise flag (HV-042/ARM-b): report this delivery's guest
+/* vcpu_arch_virq_raise flag: report this delivery's guest
  * EOI through virq_eoi. Set for software level lines only: an edge needs no
  * resample, a passthrough line's physical link reports itself. */
 #define VIRQ_RAISE_RESAMPLE 1U
@@ -53,7 +53,7 @@ struct virq_table {
 void virq_init(struct vm *m);
 /* Claim `virq` for `src`; -1 if out of range or another source holds it. */
 int  virq_claim(struct vm *m, u32 virq, u8 src, bool level);
-/* HV-019/common: give up `virq` (lowered, unclaimed); -1 unless `src` owns it. */
+/* give up `virq` (lowered, unclaimed); -1 unless `src` owns it. */
 int  virq_release(struct vm *m, u32 virq, u8 src);
 /* Drive a level line; low -> high delivers once. An unclaimed line is first
  * claimed, as a level line, by `src` (never PTDEV). -1 on a bad line/source
@@ -67,11 +67,11 @@ int  virq_pulse(struct vm *m, u32 virq, u8 src);
  * passthrough line is lowered and handed to ptdev_eoi instead: only the
  * physical line knows whether the device still asserts. */
 void virq_eoi(struct vm *m, u32 virq);
-/* HV-036: at most one delivery event per `period` counts (0 = off) for the
+/* at most one delivery event per `period` counts (0 = off) for the
  * VM's DM and passthrough lines; held deliveries are coalesced and made when
  * the window closes. A running window keeps its deadline. */
 void virq_throttle(struct vm *m, u64 period);
-/* HV-036: throttle off and held deliveries dropped (VM create/reset/destroy;
+/* throttle off and held deliveries dropped (VM create/reset/destroy;
  * the caller holds the VM's lifecycle lock, so no throttle call races it). */
 void virq_throttle_reset(struct vm *m);
 

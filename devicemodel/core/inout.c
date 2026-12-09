@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
-/* DM-012/AMD: the port I/O table (ACRN inout.c interface, mem.c's shape). */
+/* the port I/O table (ACRN inout.c interface, mem.c's shape). */
 #include <errno.h>
 #include "inout.h"
 

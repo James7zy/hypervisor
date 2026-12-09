@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
 /* Built twice: PL011 front end, and with -DCONFIG_VUART_NS16550 the 16550
- * one (HV-053) over the same backend.
- * DM-011: the vUART's console multiplexing -- input never stalls (a
+ * one over the same backend.
+ * the vUART's console multiplexing -- input never stalls (a
  * full ring drops and counts), output of a VM without the console's focus
  * comes out in whole "[vmN] " lines, a VM taking the focus gets its part
  * line out first, and create/reset/destroy empty it. */
@@ -230,7 +230,7 @@ int main(void)
     TEST_ASSERT(outlen == 0);                        /* "half" is gone */
 
 #ifdef CONFIG_VUART_NS16550
-    /* The 16550 registers (HV-053), VM0 the focus. */
+    /* The 16550 registers, VM0 the focus. */
     TEST_ASSERT(regbase == UART_BASE);
     TEST_ASSERT(access(0, 5, false, 0) == 0x60);     /* LSR: THRE TEMT, no DR */
     access(0, 7, true, 0xA5);
@@ -265,7 +265,7 @@ int main(void)
     TEST_ASSERT(access(0, 5, false, 0) == 0x61);     /* DR */
     TEST_ASSERT(access(0, 0, false, 0) == 'r');
     access(0, 2, true, 0x03);                        /* FCR: clear RX */
-    /* THR empty is one-shot (HV-054), as Linux's THRE test probes it: set
+    /* THR empty is one-shot, as Linux's THRE test probes it: set
      * when ETBEI turns on and after each THR write, cleared by its IIR
      * read; the line pulses only as it sets with ETBEI on. */
     access(0, 1, true, 0x00);

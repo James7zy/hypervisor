@@ -17,7 +17,7 @@ void abort_snapshot_read(struct abort_snapshot *fault, u64 esr, u64 elr)
 /*
  * Translate a guest VA with the guest's EL1&0 regime (TTBR0/TTBR1/TCR_EL1 plus
  * the VM's Stage-2) and read the instruction through this pCPU's EL2 RAM
- * window (HV-038: EL2 maps no guest RAM otherwise). PAR_EL1 belongs to EL1
+ * window (EL2 maps no guest RAM otherwise). PAR_EL1 belongs to EL1
  * state: save and restore it around the AT, like Xen's gva_to_ma_par().
  */
 bool guest_insn_fetch(u64 va, u32 *insn)

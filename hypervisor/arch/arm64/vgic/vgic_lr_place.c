@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
 /*
- * List-register placement shared by virtual SGIs and SPIs (HV-042/ARM,
- * ADR-0033; generalizes the M11 C T2 SGI placement). Pure -- no sysregs --
+ * List-register placement shared by virtual SGIs and SPIs
+ * (ADR-0033; generalizes the M11 C T2 SGI placement). Pure -- no sysregs --
  * so tests/host covers it. For each wanted vINTID, in delivery order:
  *   - already in a slot (pending and/or active): OR in Pending -- edges
  *     coalesce, and one vINTID must never sit in two LRs. Matched by vINTID
@@ -9,7 +9,7 @@
  *     (it stays Active until the guest's deactivate), and unbind
  *     deactivates it, so a HW want never meets a SW or active HW slot;
  *   - else a free slot (State == 0): inject (Group 1, 0xA0; software, or
- *     HW=1 + pINTID for a passthrough SPI -- HV-019/ARM);
+ *     HW=1 + pINTID for a passthrough SPI);
  *   - else: leave it to the caller.
  * While anything is left (or the caller holds more), the occupied slots
  * carry EOI: the guest's deactivate raises the maintenance PPI, whose flush

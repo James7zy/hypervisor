@@ -5,7 +5,7 @@
 #include <types.h>
 
 /*
- * HV-024: decode an AArch64 load/store instruction that reported a stage-2
+ * decode an AArch64 load/store instruction that reported a stage-2
  * Data Abort with ESR_EL2.ISS.ISV=0 (writeback single-register forms and
  * LDP/STP). The fault IPA comes from the abort snapshot and is authoritative;
  * this descriptor only supplies what the ESR syndrome cannot.

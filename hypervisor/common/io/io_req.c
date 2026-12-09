@@ -14,7 +14,7 @@ void io_req_page_init(struct io_req_page *page)
 }
 
 /*
- * HV-025b: the fixed page registry. 4 KB aligned because Stage-2 maps it at
+ * the fixed page registry. 4 KB aligned because Stage-2 maps it at
  * page granularity; the linker raises .bss alignment for the symbol.
  */
 static struct io_req_page io_req_pages[IO_REQ_MAX_PAGES]

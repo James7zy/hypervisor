@@ -37,7 +37,7 @@ void hv_timer_add(struct hv_timer *t, u32 pcpu, u64 deadline);
  * first (VM reset / destroy run on a quiesced vCPU). Quiescing stops the
  * vCPU, not its pCPU's timer interrupt: a user whose callback changes its
  * own state holds its own lock across the callback and across del plus
- * teardown (ADR-0041 HV-042/AMD C amendment). */
+ * teardown (ADR-0041 amendment). */
 void hv_timer_del(struct hv_timer *t);
 /* pcpu's timer interrupt (the caller's own pCPU): run every timer due by
  * now, earliest first, each with the queue lock released, then program the

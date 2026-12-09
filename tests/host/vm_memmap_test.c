@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
-/* HV-046/common: the per-VM registry of mapped guest-physical ranges. */
+/* the per-VM registry of mapped guest-physical ranges. */
 #include <string.h>
 #include <vm_memmap.h>
 #include "host_test.h"

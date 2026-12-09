@@ -9,19 +9,19 @@ usage: guest_fdt_compare.py REF.dtb DM.dtb
 REF is the DTS built with HV_VM=2. Every top-level node they share must
 decompile to the same text; memory and chosen are what the DM fills in
 at runtime (checked here against guest_fdt_test's inputs), the rtc and
-the PCI host bridge are the DM's own devices (DM-015/ARM, DM-012/ARM,
-checked here), and hsm is the Service VM's alone.
+the PCI host bridge are the DM's own devices
+(checked here), and hsm is the Service VM's alone.
 
---virtio (DM-005/ARM): REF1 is the DTS built with HV_VM=1; the DM's
+--virtio: REF1 is the DTS built with HV_VM=1; the DM's
 virtio_mmio nodes (slots 0 and 1) must decompile to the same text as
 VM1's, and be the only ones.
 
---host (DM-014/ARM): HOST is the raw QEMU virt tree the DM derived DM.dtb
+--host: HOST is the raw QEMU virt tree the DM derived DM.dtb
 from. Only the nodes the guest takes from a host (psci, cpus, timer, the
 GIC) and the DM's own are there; what they take is the host's -- PSCI
 compatible, timer properties, the CPU compatible, the GIC's name -- and
 nothing more (no host ITS, no cpu-map, no PSCI 0.1 ids, the vGIC's
-compatible); the GIC's one child is the hypervisor's vITS (HV-021).
+compatible); the GIC's one child is the hypervisor's vITS.
 """
 import subprocess
 import sys
@@ -135,9 +135,9 @@ def main():
                         "\t\treg = <0x00 0x9010000 0x00 0x1000>;",
                         "\t\tclocks = <0x02>;",
                         "\t\tclock-names = \"apb_pclk\";"],
-        # DM-012/ARM: QEMU virt's pcie node for bus 0 only, ECAM at
+        # QEMU virt's pcie node for bus 0 only, ECAM at
         # 0x3f000000 (1 MB), the 32-bit MMIO window below it, no I/O
-        # window; HV-021: bus 0's RIDs to the vITS (phandle 3).
+        # window; bus 0's RIDs to the vITS (phandle 3).
         "pcie@3f000000": ["\t\tcompatible = \"pci-host-ecam-generic\";",
                           "\t\tdevice_type = \"pci\";",
                           "\t\t#address-cells = <0x03>;",

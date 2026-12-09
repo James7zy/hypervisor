@@ -29,12 +29,12 @@
  */
 /*
  * Ported from ACRN hypervisor/arch/x86/guest/instr_emul.c at 14d244b99
- * (HV-053; see NOTICE). Modified: the decoder reads a byte buffer the
+ * (see NOTICE). Modified: the decoder reads a byte buffer the
  * caller fetched, registers are a gpr[16] array, the GVA checks are gone
  * (the NPF comes after the hardware's own; MOVS's RAM side is the
  * caller's), C6 / C7 take only /0, REP only on STOS and MOVS, and 16-bit
  * ModRM addressing is refused. Decode and emulate bodies follow ACRN, with
- * these differences (HV-024/x86): the status flags are the SDM's formulas,
+ * these differences: the status flags are the SDM's formulas,
  * not a SUB run on the host (getcc); Group 1 and Group 8 are checked at
  * decode; 80, 84, 86 are byte operations (ACRN reads 80 / 84's register
  * at the full width) and 08 / 86 / 87 are emulated (ACRN: no emulate body

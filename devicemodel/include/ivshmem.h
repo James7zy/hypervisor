@@ -2,7 +2,7 @@
 #ifndef DM_IVSHMEM_H
 #define DM_IVSHMEM_H
 
-/* DM-016: inter-VM shared memory, an ivshmem-plain PCI device (ACRN's
+/* inter-VM shared memory, an ivshmem-plain PCI device (ACRN's
  * pci_ops_ivshmem, dm-land only): put it on the bus with
  * pci_emul_add(ctx, slot, &pci_ops_ivshmem, "name[,size]", &dev). `name`
  * is a POSIX shared memory object (/dev/shm/name; no '/'), opened if it
@@ -19,7 +19,7 @@
 
 extern struct pci_vdev_ops pci_ops_ivshmem;
 
-/* H-284: BAR2 is the object itself, mapped into the guest wherever it
+/* BAR2 is the object itself, mapped into the guest wherever it
  * decodes BAR2: how many times it was mapped and unmapped, and BAR2
  * accesses that reached us anyway (a mapping failed: they read all ones
  * and write nothing -- the first is logged). */

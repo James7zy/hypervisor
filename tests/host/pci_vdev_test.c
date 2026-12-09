@@ -1,8 +1,8 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
-/* HV-027: a passed-through function's configuration space as its VM sees
+/* a passed-through function's configuration space as its VM sees
  * it -- BAR sizing and immobility, the command register mask, the
  * dropped header writes and the capabilities passed through -- against a
- * fake device. HV-061: the MSI / MSI-X shadow, the trapped MSI-X table,
+ * fake device. The MSI / MSI-X shadow, the trapped MSI-X table,
  * the BAR mapping around it and the quiesce, against a fake BAR, second
  * stage, MMIO bus and binding table (ptdev). */
 #include <string.h>
@@ -38,7 +38,7 @@ void pci_cfg_write(u16 bdf, u32 off, u32 size, u32 val)
 static void put32(u32 off, u32 v) { memcpy(cs + off, &v, 4); }
 static u32 get32(u32 off) { u32 v; memcpy(&v, cs + off, 4); return v; }
 
-/* HV-061: BAR0 of the MSI-X function, 64 KB at BAR_PA. */
+/* BAR0 of the MSI-X function, 64 KB at BAR_PA. */
 #define BAR_PA 0xFE800000ULL
 static u8 bar[0x10000];
 static u32 bar_bad;                     /* accesses outside it */
@@ -219,7 +219,7 @@ static void test_cmd(void)
     writes = 0;
     pci_vdev_write(&v, 0x06, 2, 0xFFFFU);
     TEST_ASSERT(writes == 0U && pci_vdev_read(&v, 0x06, 2) == 0x0210U);
-    /* HV-064/ARM-b: seen away from its host BDF, INTx Disable stays set. */
+    /* seen away from its host BDF, INTx Disable stays set. */
     v.vbdf = 0x40;
     pci_vdev_write(&v, 0x04, 2, 0x0006U);
     TEST_ASSERT(pci_vdev_read(&v, 0x04, 2) == 0x0407U);              /* I/O Space is the host's */

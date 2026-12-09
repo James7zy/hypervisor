@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
 /*
- * SVM case "release" (HV-030): in the release build the physical PL011 is
+ * SVM case "release": in the release build the physical PL011 is
  * the Service VM's. This guest (VM0) writes it directly -- its page is a
  * Stage-2 device window, not the vuart trap -- and takes its interrupt,
  * SPI 33, passed through HW=1: the TX interrupt (IMSC.TXIM) fires once the

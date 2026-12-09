@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
-/* HV-050: the per-pCPU deadline queues (ADR-0041) -- order, re-arming,
+/* the per-pCPU deadline queues (ADR-0041) -- order, re-arming,
  * reprogramming only on a head change, del of another pCPU's queue,
  * expiry and callbacks that add or delete timers. Single-threaded: the
  * locking of a del racing the owner is reviewed, not tested here. */

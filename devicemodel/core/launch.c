@@ -42,7 +42,7 @@ int launch_create(struct vmctx *ctx)
         printf("dm: vm%u create: %s\n", id, strerror(-rc));
         return rc;
     }
-    /* HSM-003: before anything runs; the query shows what was adopted. */
+    /* before anything runs; the query shows what was adopted. */
     if (ctx->cpu_affinity != NULL &&
         ((rc = vm_set_affinity(ctx, ctx->cpu_affinity, ctx->rtvm)) != 0 ||
          (rc = vm_query(ctx, &s)) != 0)) {
@@ -55,13 +55,13 @@ int launch_create(struct vmctx *ctx)
         (void)vm_destroy(ctx);
         return rc;
     }
-    pci_vm_created(ctx);    /* H-284: the PCI window, the BARs it maps */
+    pci_vm_created(ctx);    /* the PCI window, the BARs it maps */
     printf("dm: vm%u created, %zu MB at 0x%llx\n", id, ctx->ram_size >> 20,
            (unsigned long long)ctx->ram_gpa);
     if (ctx->cpu_affinity != NULL)
         printf("dm: vm%u affinity %s%s\n", id, ctx->cpu_affinity,
                HV_HSM_VM_QUERY_RT(s) ? ", real-time" : "");
-    /* HSM-009: before START; destroy hands it back. */
+    /* before START; destroy hands it back. */
     if (ctx->pt_dev != 0 && (rc = vm_assign_device(ctx, ctx->pt_dev)) != 0) {
         printf("dm: vm%u device 0x%llx: %s\n", id, (unsigned long long)ctx->pt_dev,
                strerror(-rc));
@@ -102,7 +102,7 @@ int launch_stop(struct vmctx *ctx, int ran, int rc)
         }
     }
     int drc = vm_destroy(ctx);
-    /* HV-035 (ACRN vm_unsetup_memory): the guest's data must not outlive
+    /* As ACRN's vm_unsetup_memory: the guest's data must not outlive
      * it. Only after a destroy: until then the VM may still run on it. */
     if (drc == 0 && ctx->launched && ctx->ram != NULL)
         memset(ctx->ram, 0, ctx->ram_size);
@@ -181,7 +181,7 @@ int launch_boot(struct vmctx *ctx, const char *kernel, const char *ramdisk,
         return rc;
     if ((rc = launch_create(ctx)) != 0)
         return rc;
-    /* DM-003 (ADR-0040): the guest's power-off and reset reach us here;
+    /* ADR-0040: the guest's power-off and reset reach us here;
      * registered before the first start, so no event predates it. */
     evfd = eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
     if (evfd < 0 || (rc = vm_setup_event_fd(ctx, evfd)) != 0) {
@@ -266,7 +266,7 @@ int launch_boot(struct vmctx *ctx, const char *kernel, const char *ramdisk,
         close(evfd);
     }
     if (left) {
-        /* DM-013 (ACRN: a DM does not destroy a running RTVM): the VM needs
+        /* As in ACRN, a DM does not destroy a running RTVM: the VM needs
          * nothing of ours, so it outlives us. Its RAM stays pinned by the
          * HSM, unzeroed -- it runs on it -- until its own power-off and a
          * Service VM's pause and destroy. */

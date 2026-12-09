@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
 /*
- * SVM case "throttle" (HV-036): the Service VM rate-limits another VM's
+ * SVM case "throttle": the Service VM rate-limits another VM's
  * interrupt injection with HC_VM_IRQ_THROTTLE.
  *
  * ONE binary for both VMs of svm_dual (as hcall): HC_VM_QUERY of vmid 0

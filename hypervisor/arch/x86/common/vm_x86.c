@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
 /*
- * A VM's x86 platform (XL-021): a static Linux VM's boot layout, the reset
+ * A VM's x86 platform: a static Linux VM's boot layout, the reset
  * and sleep ports, and the devices each VM gets on its buses.
  */
 #include <types.h>
@@ -30,17 +30,17 @@
 
 _Static_assert(X86_BOOT_GSI_MAX == VIOAPIC_PINS, "the DSDT's GSIs are the vIOAPIC's pins");
 
-/* A Linux VM (HV-054): lay out its boot from the images QEMU's loader
- * staged in its RAM, through this pCPU's window (HV-038/x86).
+/* A Linux VM: lay out its boot from the images QEMU's loader
+ * staged in its RAM, through this pCPU's window.
  * shortcut: vm_reset does not rebuild, and a VM re-created after
  * hc_vm_destroy rebuilds from RAM its last run wrote (bounded, it only
  * spoils its own boot). A static Linux VM that resets itself (port 0xCF9)
- * is rebooted by vm_restart, which puts the images back first (HV-047);
+ * is rebooted by vm_restart, which puts the images back first;
  * a DM-launched VM is reloaded by its device model. */
 int x86_vm_boot_prepare(struct vm *m)
 {
     const struct vm_config *cfg = m->config;
-    /* XL-022: a VM whose passthrough table cannot be honoured stays down.
+    /* a VM whose passthrough table cannot be honoured stays down.
      * The check reads the static table: m->config is its entry, or a
      * post-launched VM's copy of it, the same table (vm_lifecycle.c). */
     int pt = pci_pt_check(vm_configs, (u32)NR_VMS, m->id, pci_pdevs, pci_n_pdevs);
@@ -65,7 +65,7 @@ int x86_vm_boot_prepare(struct vm *m)
         .upcall_gsi = cfg->upcall_irq,
         .cmdline = X86_BOOT_LINUX_CMDLINE,
     };
-    /* DM-017/AMD: a VM with the watchdog has PCI0 and probes it (cfg_port);
+    /* a VM with the watchdog has PCI0 and probes it (cfg_port);
      * its other slots read as absent. */
     if (cfg->vwdt_base != 0U) {
         bc.pci_mmio_base = X86_BOOT_PCI_MMIO;
@@ -107,7 +107,7 @@ static int reset_port(struct mmio_access *acc, void *ctx)
     return 0;
 }
 
-/* The sleep control register (the FADT's SLEEP_CONTROL_REG, DM-014/AMD):
+/* The sleep control register (the FADT's SLEEP_CONTROL_REG):
  * SLP_EN (bit 5) with SLP_TYP 5, the DSDT's \_S5, powers the VM off as
  * PSCI SYSTEM_OFF does on arm64. The status register next to it reads 0;
  * other writes are dropped. */
@@ -126,9 +126,9 @@ static int sleep_port(struct mmio_access *acc, void *ctx)
     return 0;
 }
 
-/* HV-027: each VM's view of its passed-through functions, and its
+/* each VM's view of its passed-through functions, and its
  * configuration address latch (0xCF8). Set when the VM is created; a
- * device assigned at run time takes a free slot (HSM-009); vm_reset clears
+ * device assigned at run time takes a free slot; vm_reset clears
  * the sizing state (vm_arch_dev_quiesce). */
 static struct pci_vdev vdevs[NR_VMS][X86_PT_MAX];
 static u32 cf8[NR_VMS];
@@ -158,9 +158,9 @@ static void quiet(const struct vm *m, struct pci_vdev *d)
            (unsigned)(p->bdf >> 8), (unsigned)((p->bdf >> 3) & 0x1FU), (unsigned)(p->bdf & 7U));
 }
 
-/* HSM-009 (vm.h): a host function that no static table names, to a VM
+/* vm.h: a host function that no static table names, to a VM
  * that sees configuration space, behind the IOMMU -- the steps
- * x86_vm_pt_assign takes for a static one, in a free slot. HV-037: a
+ * x86_vm_pt_assign takes for a static one, in a free slot. A
  * DM-launched VM too. Its function sits at its host BDF on the VM's bus,
  * BARs GPA = HPA, and cfg_port answers for it ahead of the DM, so it keeps
  * working when the DM is gone (a real-time VM is never forwarded at all);
@@ -268,7 +268,7 @@ int x86_vm_pt_assign(struct vm *m)
     return 0;
 }
 
-/* HV-019/AMD: a passed-through PCI INTx -- level, active low -- goes to
+/* a passed-through PCI INTx -- level, active low -- goes to
  * the pCPU of the VM's vCPU0; edge sources are not offered, nor the ISA
  * GSIs 0-15 (edge, active high: COM1's among them). Masked from its
  * arrival (lapic.c) until the guest EOIs the line. */
@@ -290,7 +290,7 @@ void vm_arch_ptdev_eoi(struct vm *m, u32 phys)
     x86_ioapic_mask(phys, false);
 }
 
-/* HV-061 (ADR-0044): slot k is host vector X86_VEC_MSI + k on the pCPU of
+/* ADR-0044: slot k is host vector X86_VEC_MSI + k on the pCPU of
  * the message's destination vCPU (x86_msi_pcpu), through the vendor's
  * remapping entry; x86_irq hands it to ptdev_msi_irq, which injects the
  * guest's message as it then stands. A message the vLAPICs would not take
@@ -318,11 +318,11 @@ bool iommu_arch_msi_window(u64 *iova, u64 *pa)
 }
 
 /* Configuration mechanism one for a VM with passthrough devices or the
- * watchdog, and for every DM-launched VM (HV-037: one may be given a
+ * watchdog, and for every DM-launched VM (one may be given a
  * function at run time): the 0xCF8 latch (dword accesses only) and the
- * 0xCFC-0xCFF data window. Its own functions go through pci_vdev, the watchdog's (DM-017/AMD)
+ * 0xCFC-0xCFF data window. Its own functions go through pci_vdev, the watchdog's
  * through vwdt; anything else fails, which x86_exit_pio turns into the
- * device model's io_req for a VM that has one (DM-012/AMD: its PCI bus),
+ * device model's io_req for a VM that has one (its PCI bus),
  * an absent function otherwise. A latch write goes on to the device model
  * too, so both hold it. 0xCF9 stays the reset port, registered before this. */
 static int cfg_port(struct mmio_access *acc, void *ctx)
@@ -378,10 +378,10 @@ void vm_arch_devices_init(void)
             pio_bus_register(&vm[i], 0xCF8U, 8U, cfg_port, &vm[i]) != 0)
             printk("[hv] BUG: VM%u: no room for the PCI configuration ports\n", (unsigned)i);
 #ifdef CONFIG_X86_MMIO_TESTDEV
-    x86_mmio_testdev_init();                            /* test-only (HV-053) */
+    x86_mmio_testdev_init();                            /* test-only */
 #endif
 #ifdef CONFIG_X86_PT_TEST
-    x86_pt_dma_test();                                  /* test-only (HV-028/AMD) */
-    x86_pt_irq_test();                                  /* test-only (HV-019/AMD) */
+    x86_pt_dma_test();                                  /* test-only */
+    x86_pt_irq_test();                                  /* test-only */
 #endif
 }

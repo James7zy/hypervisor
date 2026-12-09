@@ -16,7 +16,7 @@ EVENTS = {
     0x10: "vmexit reason 0x{e:x} pc 0x{f:x}",
     0x10001: "external interrupt {e}",
     0x10012: "hypercall vm{e} 0x{f:04x}",
-    # HSM-003: f = vCPU index | 0x100 when the vCPU before was preempted.
+    # f = vCPU index | 0x100 when the vCPU before was preempted.
     0x20: "sched next vm{e} vcpu 0x{f:x}",
 }
 

@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
 /*
- * DM-022: virtio GPIO controller (virtio 1.2 5.20) forwarding allow-listed
+ * virtio GPIO controller (virtio 1.2 5.20) forwarding allow-listed
  * lines of one Service VM gpiochip. The role follows ACRN's
  * devicemodel/hw/pci/virtio/virtio_gpio.c (a mediator on the Service VM's
  * gpiochip character device, lines the Service VM kernel uses refused);

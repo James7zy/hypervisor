@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
-/* XL-017: paddr_guest2host bounds. Guest-controlled (gpa, len) pairs from
+/* paddr_guest2host bounds. Guest-controlled (gpa, len) pairs from
  * virtqueues must never resolve outside the mapped guest RAM. */
 #define _GNU_SOURCE                     /* memfd_create */
 #include <errno.h>
@@ -18,12 +18,12 @@ int tests_failed;
 
 static uint8_t ram[0x4000];
 
-/* DM-012/AMD: the HSM, faked at the ioctl call -- what was asked for and
+/* the HSM, faked at the ioctl call -- what was asked for and
  * how many bytes the request had (a 1.2 HSM writes only 32). */
 static unsigned long last_cmd;
 static int destroy_rc;                          /* what VM_DESTROY answers */
-static struct hv_hsm_vm_affinity last_aff;      /* HSM-003 */
-static struct hv_hsm_memseg last_seg;           /* H-284 */
+static struct hv_hsm_vm_affinity last_aff;
+static struct hv_hsm_memseg last_seg;
 static struct hv_hsm_mmio_window last_win;
 static struct hv_hsm_ptdev_intr last_intr;      /* pt INTx */
 static int intr_calls, intr_rc;
@@ -86,7 +86,7 @@ static void test_abi_fallback(void)
                 _IOC_NR(HV_HSM_IOCTL_IO_REQ_WAIT_V10) == _IOC_NR(HV_HSM_IOCTL_IO_REQ_WAIT));
 }
 
-/* HV-035: a launched VM's RAM is zeroed once the VM is destroyed, before
+/* a launched VM's RAM is zeroed once the VM is destroyed, before
  * the DM lets it go; never while the VM may still run on it, nor a static
  * VM's peer window (launched 0). The RAM is a
  * memfd mapped twice, so the test still sees it after launch_stop unmaps
@@ -118,7 +118,7 @@ static void test_scrub(void)
     destroy_rc = 0;
 }
 
-/* HSM-003: --cpu_affinity's list, one byte per vCPU in order; anything
+/* --cpu_affinity's list, one byte per vCPU in order; anything
  * malformed never reaches the HSM, nor anything to an HSM before 1.8. */
 static void test_affinity(void)
 {
@@ -138,7 +138,7 @@ static void test_affinity(void)
                 last_aff.pcpus == 0xFF06050403020100ULL && last_aff.flags == 0);
 }
 
-/* H-284 (ABI 1.9): the region calls and the window as the HSM gets them;
+/* ABI 1.9: the region calls and the window as the HSM gets them;
  * an unmap names no buffer. */
 static void test_memseg(void)
 {
@@ -238,7 +238,7 @@ int main(void)
             TEST_ASSERT(w[i] == as[i]);
         /* Zero halfwords take no movk: an address of 0x40000000 is two words. */
         TEST_ASSERT(launch_stub(w, 0x40000000ULL, 1, 0) == 4 + 2 + 1 + 5);
-        /* HSM-009: the device's PeripheralID0 at addr + 4, after the FDT
+        /* the device's PeripheralID0 at addr + 4, after the FDT
          * word and before the dsb; 0x9030000 + 0xFE0 is two words. */
         n = launch_stub(w, 0x47FFFFF0ULL, 0x4B4F4D454D2D4D44ULL, 0x9030000ULL);
         static const uint32_t dev[] = {
@@ -258,7 +258,7 @@ int main(void)
                     LAUNCH_STUB_WORDS);
     }
 
-    /* DM-002/ARM: the Image header (booting.rst) against this layout. */
+    /* the Image header (booting.rst) against this layout. */
     {
         uint8_t h[IMAGE_HDR_SIZE] = { 0 };
         uint64_t span = 0, v;

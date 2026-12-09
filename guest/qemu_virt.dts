@@ -108,7 +108,7 @@
     };
 
 #if HV_VM != 0
-    /* DM-017: the hypervisor's SP805 watchdog (dm/vwdt.c, board.h
+    /* the hypervisor's SP805 watchdog (dm/vwdt.c, board.h
      * BOARD_VWDT_*): SPI 10 = INTID 42, WDOGCLK the APB clock. Not the
      * Service VM's: its reset is the whole system's. */
     watchdog@90c0000 {
@@ -120,14 +120,14 @@
     };
 #endif
 
-    /* HSM-007/ARM: the hypervisor pulses this line when it publishes an
+    /* the hypervisor pulses this line when it publishes an
      * io_req for the Service VM (BOARD_HSM_UPCALL_IRQ = SPI 64 = INTID 96,
      * edge rising). VM1 gets the node too; nothing drives it there. */
     hsm {
         compatible = "hyper,hsm";
         interrupts = <0 64 1>;
 #if HV_VM == 0
-        /* XL-017 (ADR-0036): VM1's RAM -- guest base 0x40000000, 256 MB --
+        /* ADR-0036: VM1's RAM -- guest base 0x40000000, 256 MB --
          * is mapped into this Service VM at IPA 0x1_0000_0000
          * (board.h BOARD_PEER_RAM_IPA). <vmid  gpa(2)  ipa(2)  size(2)>. */
         hyper,peer-ram = <1  0x0 0x40000000  0x1 0x00000000  0x0 0x10000000>;
@@ -135,7 +135,7 @@
     };
 
 #if HV_VM == 1
-    /* DM-006/ARM: virtio-mmio device served by the Service VM's device model
+    /* virtio-mmio device served by the Service VM's device model
      * (hyper-dm --test-dev). Unmapped in VM1's Stage-2, so every access is
      * forwarded; line 97 = SPI 65, edge rising. VM1 only: the Service VM's
      * own forwarded accesses fail closed. */
@@ -146,7 +146,7 @@
         dma-coherent;
     };
 
-    /* DM-007: the device model's virtio-console (hyper-dm --vcon), the next
+    /* the device model's virtio-console (hyper-dm --vcon), the next
      * 0x200 slot, line 98 = SPI 66. */
     virtio_mmio@b000200 {
         compatible = "virtio,mmio";
@@ -178,7 +178,7 @@
         reg = <0x00000000 0x08000000 0x00000000 0x00010000>,
               <0x00000000 0x080a0000 0x00000000 0x00040000>;  /* GICR: 2 RDs (M3.5) */
 #if HV_VM == 2
-        /* HV-021: the hypervisor's vITS, for the PCI bus the DM gives VM2
+        /* the hypervisor's vITS, for the PCI bus the DM gives VM2
          * (its tree is the DM's; this is the reference it is compared to). */
         its@8080000 {
             compatible = "arm,gic-v3-its";

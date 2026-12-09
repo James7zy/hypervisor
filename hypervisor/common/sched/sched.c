@@ -197,7 +197,7 @@ static bool sched_pause_safe_point(u32 pcpu, struct vcpu *prev)
             } else if (ps == VCPU_RUNNABLE || ps == VCPU_BLOCKED_IO) {
                 /* Still on the hardware: left RUNNABLE by the kick's own
                  * preemption (or a tick/yield) before this point, or
-                 * BLOCKED_IO, whose block site does not save (H-179).
+                 * BLOCKED_IO, whose block site does not save.
                  * BLOCKED was saved by vcpu_arch_block, and its live timer
                  * is its wake source, so it stays. */
                 vcpu_arch_put(prev);
@@ -211,7 +211,7 @@ static bool sched_pause_safe_point(u32 pcpu, struct vcpu *prev)
     return saved;
 }
 
-/* HV-047: the restarts vm_guest_stop asked of this pCPU, the boot vCPU's. */
+/* the restarts vm_guest_stop asked of this pCPU, the boot vCPU's. */
 static bool restart_pending(u32 pcpu)
 {
     for (u32 i = 0; i < NR_VMS; i++)
@@ -272,7 +272,7 @@ void sched_loop(u32 pcpu)
     for (;;) {
         struct vcpu *v;
         bool preempted = false;
-        /* HSM-003: a VM rebuilt with another affinity -- this pCPU's last
+        /* a VM rebuilt with another affinity -- this pCPU's last
          * vCPU may now be pinned, and running, elsewhere. What this
          * hardware holds is its destroyed incarnation: never save, resume
          * or yield it from here. */
@@ -339,7 +339,7 @@ void sched_loop(u32 pcpu)
 
         if (v != prev) {
             /* Save on the real switch-away. BLOCKED_IO is included: its
-             * block site no longer puts (H-179) — a put there masked CNTV
+             * block site no longer puts — a put there masked CNTV
              * while the vCPU could still be re-entered by the self-re-pick
              * branch without a resume, leaving the guest's timer masked
              * forever. Here the hardware is still prev's, and every update
@@ -390,7 +390,7 @@ void sched_loop(u32 pcpu)
                 prev = NULL;
             continue;
         }
-        /* HSM-003: a real-time vCPU owns its pCPU, so nothing waits for
+        /* a real-time vCPU owns its pCPU, so nothing waits for
          * it to yield: no quantum. A quantum a previous resident left
          * armed preempts it once at most. */
         if (!v->owner->config->rt)
@@ -414,7 +414,7 @@ void sched_wake(struct vcpu *v)
     cpu_arch_kick(v->owner->config->vcpu_pcpu[v->vcpu_idx]);
 }
 
-/* HV-023b: release an IO wait. Only BLOCKED_IO; an ordinary interrupt wake
+/* release an IO wait. Only BLOCKED_IO; an ordinary interrupt wake
  * must not move it (and this must not move a suspend block). */
 void sched_wake_io(struct vcpu *v)
 {

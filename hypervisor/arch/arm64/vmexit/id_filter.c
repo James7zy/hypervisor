@@ -2,7 +2,7 @@
 #include "id_filter.h"
 
 /*
- * HV-009: what the guest must see as absent. A feature whose state EL2 does
+ * what the guest must see as absent. A feature whose state EL2 does
  * not save, switch or emulate would either trap to read-as-zero on every
  * access (PMU: MDCR_EL2.TPM) or leak across VMs (trace, SPE, TRBE, BRBE,
  * MPAM, AMU, MTE); SVE and SME trap through CPTR_EL2.TZ/TSM with no handler;

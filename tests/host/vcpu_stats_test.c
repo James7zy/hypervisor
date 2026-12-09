@@ -1,12 +1,12 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
 /*
- * HV-022 / H-167 host test: the per-vCPU statistics contract. The counters
+ * Host test: the per-vCPU statistics contract. The counters
  * and the shell header are generic; the ESR_EL2.EC -> reason table is the
- * arm64 backend's (HV-043), compiled here from its asm-free arch file.
+ * arm64 backend's, compiled here from its asm-free arch file.
  */
 #include <string.h>
 #include <vcpu_stats.h>
-#include "exit_reason.h"   /* arch/arm64: ESR_EL2.EC -> reason (HV-043) */
+#include "exit_reason.h"   /* arch/arm64: ESR_EL2.EC -> reason */
 #include "host_test.h"
 
 int tests_run;
@@ -21,7 +21,7 @@ static void test_reasons(void)
     TEST_ASSERT(VCPU_EXIT_DABT == 4);
     TEST_ASSERT(VCPU_EXIT_IABT == 5);
     TEST_ASSERT(VCPU_EXIT_OTHER == 6);
-    TEST_ASSERT(VCPU_EXIT_COUNT == 8);   /* HV-041 added SERROR */
+    TEST_ASSERT(VCPU_EXIT_COUNT == 8);   /* SERROR included */
 
     /* ESR_EL2.EC values (ARM DDI0487). */
     TEST_ASSERT(arm64_exit_reason(0x01) == VCPU_EXIT_WFX);
@@ -30,7 +30,7 @@ static void test_reasons(void)
     TEST_ASSERT(arm64_exit_reason(0x18) == VCPU_EXIT_SYS);
     TEST_ASSERT(arm64_exit_reason(0x20) == VCPU_EXIT_IABT);
     TEST_ASSERT(arm64_exit_reason(0x24) == VCPU_EXIT_DABT);
-    TEST_ASSERT(arm64_exit_reason(0x2f) == VCPU_EXIT_SERROR);   /* HV-041 */
+    TEST_ASSERT(arm64_exit_reason(0x2f) == VCPU_EXIT_SERROR);
     TEST_ASSERT(arm64_exit_reason(0x00) == VCPU_EXIT_OTHER);
     TEST_ASSERT(arm64_exit_reason(0x3f) == VCPU_EXIT_OTHER);
 }

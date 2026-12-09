@@ -3,8 +3,8 @@
 #define X86_PT_DMA_TEST_H
 
 /*
- * HV-028/AMD self-test, svm_x86_pt profile only (QEMU q35 + amd-iommu,pt=off
- * -- HV-028/Intel: or intel-iommu -- + edu at 00:04.0 for VM1 + a second
+ * IOMMU self-test, svm_x86_pt profile only (QEMU q35 + amd-iommu,pt=off
+ * -- or intel-iommu -- + edu at 00:04.0 for VM1 + a second
  * edu behind a root port): the
  * hypervisor drives the devices before any guest runs, with guest-physical
  * DMA addresses as a VM1 driver would.
@@ -14,7 +14,7 @@
  *      VM0's RAM;
  *   3. it writes them to GPA 32 MB, outside VM1's window: blocked, the host
  *      word there unchanged (QEMU's AMD-Vi logs no event for it, see the
- *      HV-028/AMD spec; its VT-d records a fault);
+ *      AMD-Vi spec; its VT-d records a fault);
  *   4. VM1 gives the device back: a write to the GPA of step 2 is blocked
  *      even though steps 1-2 left translations in QEMU's IOTLB (detach
  *      flushes them), and so is the MSI its guest may have left programmed
@@ -22,10 +22,10 @@
  *   5. the unassigned edu writes to 32 MB: blocked by its default entry;
  *   6. (VT-d) VM1's edu sends two remappable-format MSIs from its own
  *      requester id, which no guest can program any more (pt_dma_msi_sid);
- *      (AMD-Vi, HV-061) it sends one through an entry of its remapping
+ *      (AMD-Vi) it sends one through an entry of its remapping
  *      table that nothing filled (pt_dma_msi_irt).
  * Every word touched is restored, each through this pCPU's RAM window
- * (HV-038/x86: guest RAM is not mapped otherwise). edu (QEMU hw/misc/edu.c): DMA source
+ * (guest RAM is not mapped otherwise). edu (QEMU hw/misc/edu.c): DMA source
  * 0x80, destination 0x88, count 0x90, command 0x98 (bit 0 run, bit 1 edu ->
  * memory); its buffer is at 0x40000; the unassigned edu masks addresses
  * to 28 bits (VM1's runs with 32, for pt1), so every address here is
@@ -63,8 +63,8 @@ static bool pt_dma(const struct pci_pdev *p, u64 src, u64 dst, bool to_mem)
  * ID 0 with interrupts off, so a delivered one waits in the LAPIC's IRR
  * (edu raises it synchronously, under the BAR write). Remappable format,
  * handle 0x40, MSI slot 40's IRTE, empty (nothing is bound before the
- * guests run; HV-061): QEMU's VT-d delivers the compatibility
- * format whatever CFI says (HV-028/Intel-IR spec). AMD-Vi with IV = 0 would
+ * guests run): QEMU's VT-d delivers the compatibility
+ * format whatever CFI says (VT-d interrupt remapping spec). AMD-Vi with IV = 0 would
  * pass it on as compatibility format: APIC ID 0. */
 static bool pt_dma_msi(const struct pci_pdev *p)
 {
@@ -96,7 +96,7 @@ static void pt_dma_drain(void)
     hv_timer_expire(current_vcpu_id());
 }
 
-/* HV-061: the guest's writes to edu's MSI capability stop at the
+/* the guest's writes to edu's MSI capability stop at the
  * hypervisor's shadow (pci_vdev), so only the hypervisor can still make edu
  * send a message of its choosing: remappable format, from edu's own
  * requester id. Handle 20 is the IRTE of edu's I/O APIC pin, whose source
@@ -124,7 +124,7 @@ static void pt_dma_msi_sid(const struct pci_pdev *p)
     }
 }
 
-/* HV-061: attached, VM1's edu remaps its MSIs through its own interrupt
+/* attached, VM1's edu remaps its MSIs through its own interrupt
  * table, whose entries only the hypervisor fills (none yet: VM1 has not
  * run). Its message as a guest-controlled device could send it -- data
  * 0xF0, index 0xF0 of that table -- is target-aborted; IV = 0 would
@@ -254,7 +254,7 @@ static void x86_pt_dma_test(void)
     pt_wr(PT_DMA_OUTSIDE, save[2]);
 }
 
-/* HV-019/AMD: VM1's edu INTx (host GSI 20 -> its pin 16) is routed to
+/* VM1's edu INTx (host GSI 20 -> its pin 16) is routed to
  * the host I/O APIC unmasked; released, the host pin is masked; then it is
  * bound again for the guest (pt1). Last, the arrival path itself (q35's
  * GSI base is 0) must leave the pin masked: the guest's line is then high

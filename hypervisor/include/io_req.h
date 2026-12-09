@@ -5,7 +5,7 @@
 #include <types.h>
 
 /*
- * HV-025a: the guest-visible io_req shared-page layout, mirroring ACRN's
+ * the guest-visible io_req shared-page layout, mirroring ACRN's
  * acrn_io_request contract (ADR-0024) minus PIO/PCI. The offsets are ABI:
  * once a Service VM consumer exists they cannot move, so they are pinned by
  * static assertions here and in the host test.
@@ -17,7 +17,7 @@
  */
 #define ACRN_IO_REQUEST_MAX 16U
 
-/* HV-025b: the fixed registry of guest-visible pages. NR_VMS <= this bound;
+/* the fixed registry of guest-visible pages. NR_VMS <= this bound;
  * the pages live in hypervisor BSS and the Service VM's second-stage
  * mapping maps them. */
 #define IO_REQ_MAX_PAGES 8U
@@ -28,7 +28,7 @@
 #define ACRN_IOREQ_STATE_PROCESSING 2U
 #define ACRN_IOREQ_STATE_FREE       3U
 
-/* XL-012: ACRN's numbering. MMIO is produced; port I/O since DM-012/AMD
+/* ACRN's numbering. MMIO is produced; port I/O too
  * (ABI 1.3: a DM-launched x86 VM's unclaimed ports). PCI configuration
  * requests are reserved, not implemented. */
 #define ACRN_IOREQ_TYPE_PORTIO      0U
@@ -45,7 +45,7 @@ struct acrn_mmio_request {
     u64 value;          /* read result, or write source */
 };
 
-/* DM-012/AMD: ACRN's acrn_pio_request -- the MMIO layout with a port and
+/* ACRN's acrn_pio_request -- the MMIO layout with a port and
  * a 32-bit value at the same offsets. */
 struct acrn_pio_request {
     u32 direction;      /* ACRN_IOREQ_DIR_READ / WRITE */
@@ -119,7 +119,7 @@ struct acrn_io_request *io_req_publish(struct io_req_page *page, u32 vcpu_idx,
                                        const struct acrn_mmio_request *req,
                                        u32 completion_polling);
 
-/* DM-012/AMD: the same for a port I/O request (type PORTIO). */
+/* the same for a port I/O request (type PORTIO). */
 struct acrn_io_request *io_req_publish_pio(struct io_req_page *page, u32 vcpu_idx,
                                            const struct acrn_pio_request *req);
 

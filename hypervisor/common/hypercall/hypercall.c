@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
 /*
- * HV-005: hypercall dispatch. One table, one permission model, generic only
+ * hypercall dispatch. One table, one permission model, generic only
  * (no arch header) so the host tests build it and a second arch reuses it.
  */
 #include <types.h>
@@ -22,18 +22,18 @@
  * change; a new call bumps the minor. */
 #define HC_VERSION_MAJOR 1U
 #define HC_VERSION_MINOR 11U  /* 1.1: peer RAM window (ADR-0036); 1.2: VM lifecycle (ADR-0037);
-                                 1.3: port I/O io_reqs (DM-012/AMD);
-                                 1.4: interrupt injection throttle (HV-036);
-                                 1.5: trace and log buffers (HV-032);
+                                 1.3: port I/O io_reqs;
+                                 1.4: interrupt injection throttle;
+                                 1.5: trace and log buffers;
                                  1.6: no new call -- the HSM's ioeventfd and
-                                      irqfd ioctls (HSM-010);
-                                 1.7: device assignment (HSM-009);
-                                 1.8: vCPU affinity, real-time VMs (HSM-003);
+                                      irqfd ioctls;
+                                 1.7: device assignment;
+                                 1.8: vCPU affinity, real-time VMs;
                                  1.9: a post-launched VM's PCI MMIO window
                                       for MAP (ADR-0038 amendment);
-                                 1.10: INJECT_MSI dispatched (HV-021);
+                                 1.10: INJECT_MSI dispatched;
                                  1.11: no new call -- INJECT_MSI delivers on
-                                       x86 too (HV-061) */
+                                       x86 too */
 
 /*
  * Caller classes a table entry can require. Every VM is HC_ROLE_ANY; the
@@ -148,7 +148,7 @@ static s64 lc_to_hc(int rc)
  * Lifecycle (ADR-0037, ABI 1.2). Service VM only (table roles), never on the
  * caller itself (vm_arg_target). CREATE takes the slot's static
  * configuration. ponytail: a configuration supplied at run time (by the
- * device model) is DM-004's; until then a slot can only be rebuilt as it
+ * device model) is not supported yet; until then a slot can only be rebuilt as it
  * was configured, and its boot registers come from that configuration.
  */
 static s64 hc_vm_create(struct vm *caller, const u64 a[5], u64 *ret)
@@ -199,7 +199,7 @@ static s64 hc_vm_destroy(struct vm *caller, const u64 a[5], u64 *ret)
     return lc_to_hc(vm_destroy(target));
 }
 
-/* HSM-003 (Service VM only, table roles): the device model's vCPU
+/* Service VM only (table roles): the device model's vCPU
  * affinity for a CREATED post-launched VM (hypercall.h). */
 _Static_assert(VCPUS_PER_VM < 8, "a2 holds one byte per vCPU");
 static s64 hc_vm_set_affinity(struct vm *caller, const u64 a[5], u64 *ret)
@@ -237,7 +237,7 @@ static s64 hc_vm_set_mmio_window(struct vm *caller, const u64 a[5], u64 *ret)
 }
 
 /*
- * Suspend/resume (HV-004 F2/F3). Both are Service-VM-only (table roles) and
+ * Suspend/resume. Both are Service-VM-only (table roles) and
  * asynchronous: the answer reports the state transition, not a stopped VM.
  * EBUSY also covers CAS contention and exhausted pause epochs.
  */
@@ -279,7 +279,7 @@ static s64 hc_vm_resume(struct vm *caller, const u64 a[5], u64 *ret)
 }
 
 /*
- * HV-025b: where is `target`'s io_req page in the caller's address space? The
+ * where is `target`'s io_req page in the caller's address space? The
  * page is hypervisor memory mapped only into the Service VM's Stage-2, so the
  * answer is meaningful only to the Service VM (the table role enforces that).
  */
@@ -300,7 +300,7 @@ static s64 hc_io_req_page(struct vm *caller, const u64 a[5], u64 *ret)
 }
 
 /*
- * HV-023b: the Service VM completed a forwarded request. Check the slot and
+ * the Service VM completed a forwarded request. Check the slot and
  * the target's wait state, consume the result into the saved frame, release
  * the slot and wake the vCPU. EBUSY is the documented retry: the request is
  * published before the target's BLOCK_IO CAS commits.
@@ -333,7 +333,7 @@ static s64 hc_io_req_done(struct vm *caller, const u64 a[5], u64 *ret)
     vm_lc_lock(target);
     enum vcpu_state st = __atomic_load_n(&v->state, __ATOMIC_ACQUIRE);
 
-    /* HV-047: no waiter, and not between publishing and blocking (that
+    /* no waiter, and not between publishing and blocking (that
      * window runs RUNNING): the vCPU was reset or rebooted under the
      * request. Retire it instead of an EBUSY the consumer would retry
      * forever. State first: BLOCKED_IO's acquire orders `active`. */
@@ -356,7 +356,7 @@ static s64 hc_io_req_done(struct vm *caller, const u64 a[5], u64 *ret)
 }
 
 /*
- * HSM-004 (Service VM only, table role): change a user VM's Stage-2. The
+ * Service VM only (table role): change a user VM's Stage-2. The
  * target must be stopped between its vCPUs' accesses — paused — so the
  * table edit and the one-PE flush are race-free. `ro` only affects PROTECT.
  */
@@ -427,7 +427,7 @@ static s64 mem_region_locked(struct vm *caller, struct vm *target,
     /* ADR-0038: a post-launched VM's MAP goes only inside its RAM window or
      * (amendment, ABI 1.9) inside the PCI MMIO window its device model
      * declared -- never over the rest of its device region. Static VMs keep
-     * HSM-004's freedom (the HSM-004 gate maps VM1 outside its RAM). */
+     * their freedom (the memory-region gate maps VM1 outside its RAM). */
     if (op == HC_MEM_OP_MAP &&
         target->config->load_order == VM_LOAD_POST_LAUNCHED &&
         !in_window(ipa, len, target->config->mem_base, target->config->mem_size) &&
@@ -446,7 +446,7 @@ static s64 mem_region_locked(struct vm *caller, struct vm *target,
         return rc == 0 ? HC_OK : (rc == VM_MEM_EBUSY ? HC_EBUSY : HC_EINVAL);
     }
 
-    /* MAP: a4 is a GPA in the CALLER's address space. HV-039: EVERY page is
+    /* MAP: a4 is a GPA in the CALLER's address space. EVERY page is
      * translated with the caller's own Stage-2 -- a mapping there is what
      * makes the page the caller's to give -- so one page per arch call; the
      * PAs need not be contiguous. Alignment is checked here because the arch
@@ -456,7 +456,7 @@ static s64 mem_region_locked(struct vm *caller, struct vm *target,
         return HC_EINVAL;
     /* Only the caller's configured RAM is its to give. Its Stage-2 also maps
      * EL2's io_req pages (another VM could read and forge a third VM's
-     * requests) and its authorized device windows (XL-003/ARM). The ISV=0
+     * requests) and its authorized device windows. The ISV=0
      * instruction fetch for post-launched VMs relies on this bound
      * (guest_insn_fetch, data_abort.c); change both together. */
     if (a[3] < caller->config->mem_base ||
@@ -481,7 +481,7 @@ static s64 mem_region_locked(struct vm *caller, struct vm *target,
     return HC_OK;
 }
 
-/* HSM-004: read-only Stage-2 walk; safe while the target runs: the arch
+/* read-only Stage-2 walk; safe while the target runs: the arch
  * walks under its table lock, which every table change -- region edits,
  * destroy -- also holds. */
 static s64 hc_vm_gpa2hpa(struct vm *caller, const u64 a[5], u64 *ret)
@@ -501,13 +501,13 @@ static s64 hc_vm_gpa2hpa(struct vm *caller, const u64 a[5], u64 *ret)
     return HC_OK;
 }
 
-/* XL-010 (Service VM only): drive a virq line of another VM as the device
+/* Service VM only: drive a virq line of another VM as the device
  * model -- level low/high or one edge (ACRN set_irqline). The target must
  * have a vCPU on. A line another source owns (the target's console), one
  * the arch cannot route, or the wrong op for the line's trigger is refused.
  * Level lines are sampled again at the guest's EOI: arm64 through the
- * vGIC's EOI maintenance (HV-042/ARM-b), x86 through the vIOAPIC (HV-042/AMD
- * D), where HIGH means asserted whatever the RTE's polarity. */
+ * vGIC's EOI maintenance, x86 through the vIOAPIC,
+ * where HIGH means asserted whatever the RTE's polarity. */
 static s64 hc_vm_irqline(struct vm *caller, const u64 a[5], u64 *ret)
 {
     struct vm *target;
@@ -532,7 +532,7 @@ static s64 hc_vm_irqline(struct vm *caller, const u64 a[5], u64 *ret)
     return rc == 0 ? HC_OK : HC_EINVAL;
 }
 
-/* HV-021 (Service VM only): an MSI from one of the target's emulated
+/* Service VM only: an MSI from one of the target's emulated
  * devices; the arch translates it (arm64: the vITS). */
 static s64 hc_vm_inject_msi(struct vm *caller, const u64 a[5], u64 *ret)
 {
@@ -552,7 +552,7 @@ static s64 hc_vm_inject_msi(struct vm *caller, const u64 a[5], u64 *ret)
     }
 }
 
-/* HSM-006 (Service VM only): bind / unbind a passthrough interrupt. The
+/* Service VM only: bind / unbind a passthrough interrupt. The
  * PTDEV table claims both sides and asks the arch to configure the source;
  * any refusal there (taken, not passthrough-able, table full) is EINVAL. */
 static struct vm *ptdev_target(const u64 a[5], s64 *rc)
@@ -568,7 +568,7 @@ static struct vm *ptdev_target(const u64 a[5], s64 *rc)
     return t;
 }
 
-/* ponytail: HSM-009 records which VM a device belongs to, not which
+/* ponytail: device assignment records which VM a device belongs to, not which
  * interrupt it is wired to (x86 would need the ACPI _PRT): the Service VM
  * may bind any SPI (x86: GSI 16 and up) the hypervisor does not claim,
  * including one wired to another VM's device. Refuse those once the board
@@ -584,7 +584,7 @@ static s64 hc_ptdev_assign(struct vm *caller, const u64 a[5], u64 *ret)
         return rc;
     if (a[2] >= VIRQ_MAX || (a[3] & ~HC_PTDEV_LEVEL) != 0U)
         return HC_EINVAL;
-    /* HV-048: under the target's lifecycle lock, so a binding cannot land
+    /* under the target's lifecycle lock, so a binding cannot land
      * in a VM that a destroy or reset is tearing down, nor in an EMPTY slot
      * (no configuration to route to; destroy would never release it). */
     vm_lc_lock(t);
@@ -612,7 +612,7 @@ static s64 hc_ptdev_release(struct vm *caller, const u64 a[5], u64 *ret)
     return rc;
 }
 
-/* HV-036 (Service VM only, ACRN intr_monitor DELAY_INT): rate-limit the
+/* Service VM only (ACRN intr_monitor DELAY_INT): rate-limit the
  * target's interrupt injection. Under the lifecycle lock: a reset or destroy
  * (which clears the throttle) does not race it, and an EMPTY slot cannot
  * keep a throttle for its next guest. */
@@ -635,7 +635,7 @@ static s64 hc_vm_irq_throttle(struct vm *caller, const u64 a[5], u64 *ret)
     return err;
 }
 
-/* HSM-009 (Service VM only, ACRN assign/deassign_pcidev): a device moves
+/* Service VM only (ACRN assign/deassign_pcidev): a device moves
  * only while its VM has not booted -- CREATED, under the lifecycle lock,
  * so no create or destroy of the target crosses it. What the device is,
  * and who owns it, is the arch's (hypercall.h HC_DEV_ASSIGN). */
@@ -674,7 +674,7 @@ static s64 hc_dev_deassign(struct vm *caller, const u64 a[5], u64 *ret)
 }
 
 #ifdef CONFIG_DEBUG_UART
-/* HV-032 (Service VM only, ACRN hcall_setup_sbuf): register, replace or
+/* Service VM only (ACRN hcall_setup_sbuf): register, replace or
  * drop (GPA 0) the buffer a pCPU's trace or log goes to. */
 static s64 hc_setup_sbuf(struct vm *caller, const u64 a[5], u64 *ret)
 {
@@ -682,7 +682,7 @@ static s64 hc_setup_sbuf(struct vm *caller, const u64 a[5], u64 *ret)
 }
 #endif
 
-/* XL-004: the single source of truth for physical interrupt ownership. */
+/* the single source of truth for physical interrupt ownership. */
 static s64 hc_irq_owner_query(struct vm *caller, const u64 a[5], u64 *ret)
 {
     u64 word;

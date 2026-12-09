@@ -140,7 +140,7 @@ static void secondary_main(void)
      * the EL2 background timer (T4). */
     __asm__ volatile("msr CNTV_CVAL_EL0, %0" :: "r"(t_start + ms(900)));
     __asm__ volatile("msr CNTV_CTL_EL0, %0\n\tisb" :: "r"(1UL));
-    /* HV-034: CPU_SUSPEND, not wfi -- alone on pCPU1 a wfi is not trapped
+    /* CPU_SUSPEND, not wfi -- alone on pCPU1 a wfi is not trapped
      * (and any interrupt ends it), so it would never be BLOCKED off-CPU. */
     (void)svm_hvc4(PSCI_CPU_SUSPEND_32, 0UL, 0UL, 0UL);
     for (;;) {

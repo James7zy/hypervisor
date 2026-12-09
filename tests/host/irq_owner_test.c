@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
-/* XL-004: the physical interrupt ownership table. */
+/* the physical interrupt ownership table. */
 #include <irq_owner.h>
 #include "host_test.h"
 
@@ -30,7 +30,7 @@ int main(void)
     TEST_ASSERT(irq_owner_query(40) == (IRQ_OWNER_USER_VM | (1ULL << 8)));
     TEST_ASSERT(irq_owner_query(39) == IRQ_OWNER_UNASSIGNED);
 
-    /* HV-019/common: release frees only the exact claim it names. */
+    /* release frees only the exact claim it names. */
     TEST_ASSERT(irq_owner_release(40, IRQ_OWNER_USER_VM, 2) == -1);
     TEST_ASSERT(irq_owner_release(40, IRQ_OWNER_SERVICE, 1) == -1);
     TEST_ASSERT(irq_owner_release(39, IRQ_OWNER_UNASSIGNED, 0) == -1);

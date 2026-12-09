@@ -1,12 +1,12 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
 /*
- * x86 boot entry (XL-018): Multiboot 1 (QEMU -kernel), 32-bit protected mode
+ * x86 boot entry: Multiboot 1 (QEMU -kernel), 32-bit protected mode
  * -> long mode with the first 4 GB identity-mapped in 2 MB pages (covers the
- * LAPIC / IOAPIC MMIO for XL-019), then hypervisor_main(Multiboot info).
+ * LAPIC / IOAPIC MMIO), then hypervisor_main(Multiboot info).
  * That map is read-write-executable; mmu.c replaces it first thing
- * (HV-038/x86) and the APs never see it.
+ * and the APs never see it.
  * The image is linked as 64-bit ELF and converted to elf32-i386 for QEMU's
- * Multiboot loader (HV-048).
+ * Multiboot loader.
  */
 #define MB_MAGIC 0x1BADB002
 #define MB_FLAGS 0x00000000             /* no video mode, no module alignment */
@@ -88,9 +88,9 @@ long_entry:
     jmp  3b
 
 /*
- * Secondary pCPUs (XL-019). x86_mmu_init copies x86_tramp_start ..
+ * Secondary pCPUs. x86_mmu_init copies x86_tramp_start ..
  * x86_tramp_end to TRAMP_BASE once, with the hypervisor's PML4 in
- * x86_tramp_cr3 (HV-038/x86); cpu_arch_power_on sends INIT-SIPI-SIPI and
+ * x86_tramp_cr3; cpu_arch_power_on sends INIT-SIPI-SIPI and
  * the AP starts in real mode there. Every address inside the copy is
  * TRAMP_BASE + offset. It enters long mode directly -- PE and PG set
  * together with EFER.LME and NXE on (the tables use NX), then a far jump

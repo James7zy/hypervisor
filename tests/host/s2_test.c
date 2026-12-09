@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
 /*
- * Stage-2 table pool + map/unmap/protect (HV-011 T1). Everything the guest
+ * Stage-2 table pool + map/unmap/protect. Everything the guest
  * sees about a Stage-2 mapping is a descriptor in memory, so the whole API is
  * asserted here; the arch side only adds registers and TLB maintenance
  * (arch/arm64/mmu/stage2.c).
@@ -227,7 +227,7 @@ static void protect_page_case(void)
     }
 }
 
-/* HV-046/ARM: unmap/protect inside a block split it; map onto a mapped
+/* unmap/protect inside a block split it; map onto a mapped
  * address is still refused. */
 #define NORM_RW (DESC_NORM | DESC_S2AP_RW | DESC_SH_ISH | DESC_AF)
 static bool maps(u64 ipa, u64 pa)
@@ -311,7 +311,7 @@ static void split_case(void)
     TEST_ASSERT(pg_pool_used(&small) == 1 && flush);
 }
 
-/* HV-046/ARM: a failed map leaves nothing behind, table pages included. */
+/* a failed map leaves nothing behind, table pages included. */
 static void map_rollback_case(void)
 {
     struct pg_pool small;
@@ -401,7 +401,7 @@ static void arg_case(void)
     TEST_ASSERT(s2_map(root, &pool, 0x7FFFF00000ULL, 0, BLOCK_2M,
                        S2_ATTR_NORMAL_WB, &flush) == S2_EINVAL);
     /* The attribute selector indexes a three-entry table (WB, Device,
-     * Normal-NC since XL-010): 0b11 would read past it. */
+     * Normal-NC): 0b11 would read past it. */
     TEST_ASSERT(s2_map(root, &pool, 0, 0, PAGE_4K, 0x3U | S2_PROT_RW,
                        &flush) == S2_EINVAL);
     TEST_ASSERT(s2_map(root, &pool, 0, 0, PAGE_4K, S2_ATTR_NORMAL_WB | 0x20U,
@@ -450,7 +450,7 @@ static void lookup_case(void)
     TEST_ASSERT(s2_lookup(root, 0, NULL) == S2_EINVAL);
 }
 
-/* XL-010 (ADR-0034): the arch-neutral protection word -> stage-2 attr.
+/* ADR-0034: the arch-neutral protection word -> stage-2 attr.
  * R is mandatory; a missing X sets XN; Device is never executable; WC is
  * Normal Non-cacheable. */
 static void prot_case(void)
@@ -499,7 +499,7 @@ static void prot_case(void)
                           DESC_AF | DESC_XN | BLOCK_2M));
 }
 
-/* HV-045/ARM: teardown returns every table page under the root -- L2 and
+/* teardown returns every table page under the root -- L2 and
  * L3 tables in several L1 slots, blocks and pages mixed -- and leaves the
  * root empty, so a hundred build/teardown cycles never drain the pool. */
 static void teardown_case(void)

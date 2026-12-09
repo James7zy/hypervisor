@@ -44,7 +44,7 @@ gic-terms  (^|[^A-Za-z0-9])(ESR|esr|INTID|intid|SPI|spi|SMCCC|smccc)(_|s?[^A-Za-
 # Permanent exemptions: the static VM configuration table IS board config
 # (ADR-0008), so it may read BOARD_* constants.
 # Temporary gic-terms exemptions must each name the ticket that removes them;
-# XL-010 removed the last ones (ADR-0034). Do not add one without a ticket. A
+# The last ones are gone (ADR-0034). Do not add one without a ticket. A
 # future SPI *bus* driver outside arch/ would trip this rule too: exempt it
 # here then.
 exempt() {
@@ -120,10 +120,10 @@ if [ -n "${CC:-}" ]; then
     done
 fi
 
-# The x86 vendor seam (ADR-0032, XL-021): arch/x86/common reaches a
+# The x86 vendor seam (ADR-0032): arch/x86/common reaches a
 # backend's guest state only through common/vendor.h -- never a backend's
 # headers, its control block's fields (VMCB_* / VMCS_*), VMX's register
-# cache and accessors (VMX_*, vmcs_read / vmcs_write; HV-058) or the vcpu /
+# cache and accessors (VMX_*, vmcs_read / vmcs_write) or the vcpu /
 # vm fields that hold them (->vmcb, ->npt_root, ...).
 for f in $(find "$ROOT/arch/x86/common" -type f \( -name '*.c' -o -name '*.h' \) 2>/dev/null | sort); do
     perl -0777 -pe 's{(/\*.*?\*/)|(//[^\n]*)}{(my $c = $&) =~ s/[^\n]//g; $c}gse' "$f" > "$tmp/src"

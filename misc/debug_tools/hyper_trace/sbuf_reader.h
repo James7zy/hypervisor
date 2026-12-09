@@ -3,7 +3,7 @@
 #define HYPER_TRACE_SBUF_READER_H
 
 /*
- * HSM-011: the reader's side of the hypervisor's shared buffer (ACRN
+ * the reader's side of the hypervisor's shared buffer (ACRN
  * misc/debug_tools/acrn_trace/sbuf.c), against a buffer it does not trust:
  * the geometry is checked once and kept, head and tail on every take. The
  * reader owns head, the hypervisor tail.

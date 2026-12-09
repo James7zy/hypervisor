@@ -22,11 +22,11 @@ struct vmctx {
     /* ADR-0038: the DM launched this VM and supplies its RAM -- set before
      * vm_setup_memory, with ram_gpa / ram_size the RAM to give it. */
     int launched;
-    struct dm_irq_table irqs;   /* DM-005: lines the DM's devices hold */
+    struct dm_irq_table irqs;   /* lines the DM's devices hold */
     unsigned int abi_minor;     /* the HSM's (vm_open): below 3, 32-byte io_reqs */
-    uint64_t pt_dev;            /* HSM-009: a device launch_create assigns; 0 none */
-    /* HSM-003: --cpu_affinity / --rtvm for a VM this DM launches (NULL:
-     * where the hypervisor's configuration puts it). DM-013: a real-time
+    uint64_t pt_dev;            /* a device launch_create assigns; 0 none */
+    /* --cpu_affinity / --rtvm for a VM this DM launches (NULL:
+     * where the hypervisor's configuration puts it). A real-time
      * VM has no device of ours, not even the RTC or the PCI bus. */
     const char *cpu_affinity;
     int rtvm;
@@ -66,7 +66,7 @@ int vm_unmap_memseg(struct vmctx *ctx, uint64_t gpa, size_t len);
 int vm_set_mmio_window(struct vmctx *ctx, uint64_t base, uint64_t size);
 
 /* The VM lifecycle (ACRN's names, ADR-0037): one HSM ioctl each. The
- * policy -- when to call them -- is DM-003's. */
+ * policy -- when to call them -- is the launcher's. */
 int vm_create(struct vmctx *ctx);
 int vm_run(struct vmctx *ctx);
 int vm_pause(struct vmctx *ctx);
@@ -74,21 +74,21 @@ int vm_resume(struct vmctx *ctx);
 /* Pause and wait (2 s at most) for the quiesce confirmation: 0, the
  * pause's error, or -ETIMEDOUT (the pause stays requested). */
 int vm_pause_quiesced(struct vmctx *ctx);
-/* DM-003 (ADR-0040): back to CREATED with memory kept (paused and quiesced
+/* ADR-0040: back to CREATED with memory kept (paused and quiesced
  * first); and an eventfd the HSM signals on the VM's lifeline events
  * (fd -1: drop it). */
 int vm_reset(struct vmctx *ctx);
 int vm_setup_event_fd(struct vmctx *ctx, int fd);
 int vm_destroy(struct vmctx *ctx);
-/* HSM-009 (ABI 1.7, ACRN assign_pcidev / assign_mmiodev): give ctx's VM
+/* ABI 1.7, ACRN assign_pcidev / assign_mmiodev: give ctx's VM
  * device `dev` (arm64 its MMIO base, x86 its BDF), or take it back; the VM
  * must be created and not started. */
 int vm_assign_device(struct vmctx *ctx, uint64_t dev);
 int vm_deassign_device(struct vmctx *ctx, uint64_t dev);
-/* HSM-006 (ACRN vm_set_ptdev_intx_info): physical interrupt `phys` drives
+/* ACRN vm_set_ptdev_intx_info: physical interrupt `phys` drives
  * ctx's VM line `virq`; flags HV_HSM_PTDEV_LEVEL. VM_DESTROY unbinds it. */
 int vm_set_ptdev_intr(struct vmctx *ctx, uint32_t phys, uint32_t virq, uint32_t flags);
-/* HSM-003 (ABI 1.8; ACRN's --cpu_affinity, --rtvm): run the CREATED VM's
+/* ABI 1.8; ACRN's --cpu_affinity, --rtvm: run the CREATED VM's
  * vCPU i on the i-th logical pCPU of `cpus` ("3,2": vCPU0 on pCPU3, vCPU1
  * on pCPU2), real-time if rt. -EINVAL for a malformed list, -ENOSYS for an
  * HSM before 1.8; the hypervisor checks the rest. */
@@ -99,13 +99,13 @@ int vm_query(struct vmctx *ctx, unsigned long long *state);
 /* Drive the VM's interrupt line `gsi` (ACRN's name): op is
  * HV_HSM_IRQLINE_LOW / HIGH / PULSE. */
 int vm_set_gsi_irq(struct vmctx *ctx, uint32_t gsi, uint32_t op);
-/* HV-021 (ABI 1.10, ACRN's name): an MSI -- `data` written to `addr` --
+/* ABI 1.10, ACRN's name: an MSI -- `data` written to `addr` --
  * from the VM's device `devid` (arm64: the ITS DeviceID, the PCI BDF). 0,
  * -ENODEV when the guest's tables do not translate it (dropped), or the
  * HSM's error. */
 int vm_inject_msi(struct vmctx *ctx, uint64_t addr, uint32_t data, uint32_t devid);
 
-/* HSM-010 (ABI 1.6, ACRN's names): register or (DEASSIGN flag) drop an
+/* ABI 1.6, ACRN's names: register or (DEASSIGN flag) drop an
  * ioeventfd / irqfd for ctx's VM; args->vmid is filled in. */
 int vm_ioeventfd(struct vmctx *ctx, struct hv_hsm_ioeventfd *args);
 int vm_irqfd(struct vmctx *ctx, struct hv_hsm_irqfd *args);

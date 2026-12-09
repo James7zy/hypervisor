@@ -6,9 +6,9 @@
 
 #ifdef CONFIG_ARCH_X86
 /*
- * XL-019: GS base points at this pCPU's slot, which holds &percpu[id]
+ * GS base points at this pCPU's slot, which holds &percpu[id]
  * (arch/x86/common/cpu.c). VMRUN / VMLOAD replace GS: the SVM run path
- * (HV-052) must restore the host's with VMSAVE / VMLOAD.
+ * must restore the host's with VMSAVE / VMLOAD.
  */
 static inline struct percpu *cpu_arch_this_percpu(void)
 {

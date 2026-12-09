@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
-/* DM-001: the device model's main loop (ACRN vm_loop, one thread). */
+/* the device model's main loop (ACRN vm_loop, one thread). */
 #define _GNU_SOURCE             /* ppoll */
 #include <errno.h>
 #include <poll.h>
@@ -29,7 +29,7 @@ int dm_emulate_mmio(struct vmctx *ctx, struct hv_hsm_io_req *req)
     return -1;
 }
 
-/* DM-009: other things the loop waits on -- a device's host-side fd (a
+/* other things the loop waits on -- a device's host-side fd (a
  * tap), with the callback that drains it (ACRN mevent, minus its thread).
  * A source starts disabled; its device turns it on and off. */
 #define DM_FD_SOURCES 4

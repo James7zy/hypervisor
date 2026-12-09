@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
-/* DM-015/ARM: the PL031 register model at fixed host times, then the
+/* the PL031 register model at fixed host times, then the
  * device through the DM's MMIO range table as forwarded accesses arrive. */
 #include <errno.h>
 #include <time.h>

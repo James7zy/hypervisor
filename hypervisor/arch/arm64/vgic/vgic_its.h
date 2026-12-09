@@ -3,7 +3,7 @@
 #define HV_VGIC_ITS_H
 
 /*
- * HV-021: the virtual ITS (GICv3 ITS, IHI0069) of a post-launched VM --
+ * the virtual ITS (GICv3 ITS, IHI0069) of a post-launched VM --
  * physical LPIs only, no GICv4. The guest's Device, Collection and ITT
  * tables live in its own memory; every access to them is one 8-byte word
  * inside the VM's RAM window (vgic_its.c: its_mem).
@@ -38,7 +38,7 @@ bool vits_lpi_enabled(struct vm *m, u32 intid);
  * translate it through the guest's tables and make the LPI pending on the
  * collection's vCPU. 0, VITS_EINVAL or VITS_ENODEV. No lock held. */
 int  vits_inject_msi(struct vm *m, u64 addr, u32 data, u32 devid);
-/* HV-061/ARM-b: the vCPU the tables send (devid, event) to now, 0 if they
+/* the vCPU the tables send (devid, event) to now, 0 if they
  * send it nowhere -- where a passed-through MSI's physical LPI should go.
  * A command that may change it calls ptdev_msi_retarget, outside the lock. */
 u32  vits_msi_vcpu(struct vm *m, u32 devid, u32 event);

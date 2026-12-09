@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
 /*
- * HV-021: virtual ITS for the VMs the device model launches (spec
+ * virtual ITS for the VMs the device model launches (spec
  * docs/superpowers/specs/2026-12-04-hv021-vits-lpi-design.md). After Xen's
  * vgic-v3-its.c: the guest's Device table (BASER0), Collection table
  * (BASER1) and ITTs are its own memory, read and written here an 8-byte
@@ -61,7 +61,7 @@
 #define CMD_INVALL  0x0DU
 #define CMD_DISCARD 0x0FU
 
-/* HV-061/ARM: and a static VM given a PCI function, for its MSIs. */
+/* and a static VM given a PCI function, for its MSIs. */
 bool vits_present(const struct vm *m)
 {
     return m->config != NULL && (m->config->load_order == VM_LOAD_POST_LAUNCHED ||
@@ -364,7 +364,7 @@ static int vits_mmio(struct mmio_access *acc, void *ctx)
          * DeviceID), or a table moved under an enabled ITS. */
     }
     spin_unlock(&its->lock);
-    /* HV-061/ARM-b: passed-through MSIs follow, physically. Outside its
+    /* passed-through MSIs follow, physically. Outside its
      * lock: the bind under ptdev_lock reads these tables (vits_msi_vcpu),
      * so the order is ptdev_lock, then this lock, never the reverse. */
     if (moved)
@@ -419,7 +419,7 @@ bool vits_lpi_enabled(struct vm *m, u32 intid)
                             __ATOMIC_RELAXED) & 1U) != 0U;
 }
 
-/* HV-061/ARM (ADR-0044 condition 2): also called from el2_irq_handler for
+/* ADR-0044 condition 2: also called from el2_irq_handler for
  * a passed-through function's LPI. Safe there: its->lock and s2_op_lock
  * (vm_arch_gpa2hpa) are only ever held with EL2 interrupts masked -- trap
  * handlers; the scheduler's idle window, the one place EL2 takes an
@@ -450,7 +450,7 @@ int vits_inject_msi(struct vm *m, u64 addr, u32 data, u32 devid)
     return 0;
 }
 
-/* HV-061/ARM-b: under ptdev_lock (vm_arch_msi_bind), never in an interrupt
+/* under ptdev_lock (vm_arch_msi_bind), never in an interrupt
  * handler; not counted as a drop. */
 u32 vits_msi_vcpu(struct vm *m, u32 devid, u32 event)
 {

@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
 /*
- * SVM case "mmio_fwd" (HV-023b): VM0 acts as the Service VM and completes
+ * SVM case "mmio_fwd": VM0 acts as the Service VM and completes
  * VM1's forwarded MMIO requests; VM1 performs a read and a write to an
  * unregistered IPA and must be blocked until HC_IO_REQ_DONE releases it.
  *

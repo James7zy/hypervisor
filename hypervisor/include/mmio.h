@@ -34,17 +34,17 @@ struct mmio_access {
  * Device handler. Receives the decoded access and the ctx registered with the
  * region. Returns 0 on success, non-zero to signal an unhandled/failed access
  * (which the trap path treats like "no handler": on the MMIO bus diagnostic +
- * park, on the PIO bus all ones / dropped, HV-053).
+ * park, on the PIO bus all ones / dropped).
  */
 typedef int (*mmio_handler_t)(struct mmio_access *acc, void *ctx);
 
 /*
- * XL-012: one bus per VM (struct vm.mmio), so two VMs can have different
+ * one bus per VM (struct vm.mmio), so two VMs can have different
  * devices -- or different devices at the same address. A handful of regions
  * each: the interrupt-controller windows (arm64: GICD, GICR), the vuart,
  * a virtio-mmio frame or two. Populated at boot for every slot and kept
  * across destroy/create (the device set is the slot's) -- but for the ECAM
- * window of a PCI function given at run time (HV-037/ARM), which comes and
+ * window of a PCI function given at run time, which comes and
  * goes with the function while the VM is not running.
  */
 #define MMIO_MAX_REGIONS 8
@@ -83,13 +83,13 @@ int mmio_bus_unregister(struct vm *m, u64 base);
  */
 int mmio_bus_dispatch(struct vm *m, struct mmio_access *acc);
 
-/* HV-053: the same for port I/O (x86 IN / OUT): acc->addr is the port,
+/* the same for port I/O (x86 IN / OUT): acc->addr is the port,
  * regions are port ranges on m's PIO bus. */
 int pio_bus_register(struct vm *m, u64 port, u64 len, mmio_handler_t handler,
                      void *ctx);
 int pio_bus_dispatch(struct vm *m, struct mmio_access *acc);
 
-/* True when a region of m's bus covers `addr`. HV-023b uses this to tell
+/* True when a region of m's bus covers `addr`. MMIO forwarding uses this to tell
  * "no handler at all" (forward to the Service VM) from "the handler failed"
  * (fail closed). */
 bool mmio_bus_has(struct vm *m, u64 addr);

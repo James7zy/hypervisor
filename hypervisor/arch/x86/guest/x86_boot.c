@@ -78,7 +78,7 @@ static const u8 dsdt_aml[] = {
 };
 
 /*
- * HSM-007/AMD: the Service VM's HSM device, a second \_SB scope after COM1.
+ * the Service VM's HSM device, a second \_SB scope after COM1.
  * The hsm module finds it by _HID and takes its IRQ (iasl 2023 output):
  *   Scope (\_SB) { Device (HSM0) {
  *       Name (_HID, "HYPR0001")  Name (_UID, Zero)
@@ -97,7 +97,7 @@ static const u8 hsm_aml[] = {
 #define HSM_AML_GSI 48U
 
 /*
- * DM-014/AMD: S5 for every Linux VM, so poweroff writes the FADT's
+ * S5 for every Linux VM, so poweroff writes the FADT's
  * SLEEP_CONTROL_REG instead of halting (iasl 2023 output):
  *   Name (\_S5, Package (0x04) { 0x05, 0x05, Zero, Zero })
  */
@@ -106,7 +106,7 @@ static const u8 s5_aml[] = {
 };
 
 /*
- * DM-014/AMD: the PCI host bridge of a VM with a PCI window, a third \_SB
+ * the PCI host bridge of a VM with a PCI window, a third \_SB
  * scope (iasl 2023 output):
  *   Scope (\_SB) { Device (PCI0) {
  *       Name (_HID, EisaId ("PNP0A03"))  Name (_UID, Zero)  Name (_BBN, Zero)
@@ -138,7 +138,7 @@ static const u8 pci_aml[] = {
 #define PCI_AML_SCOPE_LEN 1U
 #define PCI_AML_DEV_LEN   9U
 
-/* DM-005/AMD: Name (_PRT, Package () { Package () { slot << 16 | 0xFFFF,
+/* Name (_PRT, Package () { Package () { slot << 16 | 0xFFFF,
  * pin, Zero, GSI }, ... }), every slot and pin, x86_boot_intx_gsi's line.
  * Longhand AML (a byte prefix even for 0 and 1) keeps each entry 13 bytes. */
 #define PRT_ENTRY 13U

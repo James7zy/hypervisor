@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
 /*
- * SVM case "wx" (HV-038): EL2's own W^X and its unmapped guest RAM, probed
+ * SVM case "wx": EL2's own W^X and its unmapped guest RAM, probed
  * by the svm_wx profile's EL2 hook (tests/svm/wx_hook.h). Every boot runs
  * the non-fatal translation checks, then one access that must fault EL2:
  * WX_PROBE 1 writes text, 2 runs .data, 3 runs the stack, 4 reads this

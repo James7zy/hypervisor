@@ -8,9 +8,9 @@
  * only this port answers. */
 #include <hypercall.h>
 
-/* ADR-0034, H-244: an HVC in the SMCCC Vendor Specific Hypervisor Service
+/* ADR-0034, an HVC in the SMCCC Vendor Specific Hypervisor Service
  * range (fast, SMC32, owner 6) carries the call number in its low 16 bits.
- * Owner 7 (0x87, the HV-005 .. XL-005 wire) is no longer ours: NOT_SUPPORTED. */
+ * Owner 7 (0x87, the old wire) is no longer ours: NOT_SUPPORTED. */
 #define HVC_VENDOR_BASE 0x86000000U
 #define HVC_VENDOR_MASK 0xFFFF0000U
 

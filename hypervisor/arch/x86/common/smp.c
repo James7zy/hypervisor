@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
 /*
- * Secondary pCPU bring-up (XL-019): ACPI MADT discovery, then INIT-SIPI-SIPI
+ * Secondary pCPU bring-up: ACPI MADT discovery, then INIT-SIPI-SIPI
  * to a 16-bit trampoline that enters long mode directly (head.S), one AP at
  * a time.
  */

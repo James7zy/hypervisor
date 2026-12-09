@@ -5,7 +5,7 @@
  * Profile svm_ctxsw: both vCPUs of VM0 sit on pCPU0. vCPU0 CPU_ONs vCPU1 and
  * then spins waiting for its flag; neither side executes WFI, so no
  * cooperative yield can ever bring vCPU1 onto the pCPU. Only the EL2 10 ms
- * tick can take the pCPU away from vCPU0 — the H-174 shared-pCPU starvation
+ * tick can take the pCPU away from vCPU0 — the shared-pCPU starvation
  * shape (ADR-0019), with caches and console left out.
  *
  * Timeline: vCPU0 spins -> tick #1 takes the pCPU -> vCPU1 spins, prints its

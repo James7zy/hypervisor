@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
-/* HV-046/common: the page-table page pool shared by every arch's tables. */
+/* the page-table page pool shared by every arch's tables. */
 #include <string.h>
 #include <pgpool.h>
 #include "host_test.h"

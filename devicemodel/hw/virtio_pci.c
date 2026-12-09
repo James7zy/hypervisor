@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
 /*
- * DM-006/AMD: the virtio-pci modern transport (see virtio_pci.h), after
+ * the virtio-pci modern transport (see virtio_pci.h), after
  * ACRN devicemodel hw/pci/virtio/virtio.c (virtio_set_modern_bar,
  * virtio_common_cfg_read/write, virtio_isr_cfg_read, virtio_notify_cfg_write)
  * on our transport-neutral core. The interrupt is INTA as a level: a used
@@ -35,7 +35,7 @@ static void queue_notify(struct virtio_base *b, uint64_t q)
         b->vops->qnotify(b, &b->queues[q]);
 }
 
-/* HSM-010/AMD: queue `vq`'s ioeventfd fired -- the guest's doorbell write
+/* queue `vq`'s ioeventfd fired -- the guest's doorbell write
  * was completed in the HSM -- so serve it as that write (virtio_mmio's
  * mmio_kick). */
 static void pci_kick(void *arg)
@@ -50,7 +50,7 @@ static void pci_kick(void *arg)
     queue_notify(vq->base, vq->num);
 }
 
-/* HSM-010/AMD: assign (or drop) each queue's ioeventfd on its doorbell in
+/* assign (or drop) each queue's ioeventfd on its doorbell in
  * the BAR at `bar`: NOTIFY + 4q, the 2 bytes of the queue index Linux's
  * vp_notify writes (iowrite16). 0 or the first error. */
 static int doorbell_fds(struct virtio_pci_dev *t, int assign, uint64_t bar)
@@ -89,7 +89,7 @@ static void bar_moved(struct vmctx *ctx, struct pci_vdev *pi, int baridx, int en
                 enabled ? "on" : "off", (unsigned long long)address, strerror(-rc));
 }
 
-/* HSM-010/AMD: one ioeventfd per queue (the DM loop waits on it), then a
+/* one ioeventfd per queue (the DM loop waits on it), then a
  * LEVEL irqfd for the INTx line -- a pulse is refused on a level line --
  * and the doorbells where the BAR is now. No io_req fallback, as on
  * virtio-mmio: any failure is the caller's. */

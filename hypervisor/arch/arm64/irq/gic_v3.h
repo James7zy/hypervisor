@@ -68,7 +68,7 @@ void gic_ppi_set_active(u32 cpu, u32 intid, bool active);
  * then does with the kick is decided entirely in el2_irq_handler. */
 void gic_kick_pcpu(u32 cpu);
 
-/* HV-019/ARM: a passed-through SPI. config: Group 1 NS, priority 0xA0,
+/* a passed-through SPI. config: Group 1 NS, priority 0xA0,
  * level or edge, routed to `pcpu`, enabled. route: retarget only.
  * disable: stop it reaching any PE, complete when it returns (RWP).
  * clear_active: deactivate it at the distributor, from any PE. */

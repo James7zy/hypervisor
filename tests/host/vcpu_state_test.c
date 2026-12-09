@@ -29,7 +29,7 @@ void test_vcpu_state(void)
     check_edge(VCPU_BLOCKED_IO, VCPU_EV_OFF, VCPU_OFF);
     check_edge(VCPU_ON_PENDING, VCPU_EV_OFF, VCPU_OFF); /* SYSTEM_OFF sweep */
 
-    /* HV-023b: an ordinary wake must not release an IO wait, and WAKE_IO must
+    /* an ordinary wake must not release an IO wait, and WAKE_IO must
      * not release a suspend block. */
     enum vcpu_state blocked_io = VCPU_BLOCKED_IO;
     TEST_ASSERT(vcpu_state_step(&blocked_io, VCPU_EV_WAKE) == -1);

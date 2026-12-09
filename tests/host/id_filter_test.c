@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
 /*
- * HV-009 host test: the ID-register hide table (arch/arm64, asm-free). Each
+ * Host test: the ID-register hide table (arch/arm64, asm-free). Each
  * hidden field reads 0 whatever the hardware reports, every other bit of the
  * register survives, and registers outside the table pass through unchanged.
  */

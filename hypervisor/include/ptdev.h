@@ -5,9 +5,9 @@
 #include <types.h>
 
 /*
- * HV-019/common: the passthrough interrupt table (ACRN ptirq, INTx half).
+ * the passthrough interrupt table (ACRN ptirq, INTx half).
  * A binding ties one physical interrupt source to one virq line of one VM:
- * the physical side is claimed in the owner table (XL-004), the virq side in
+ * the physical side is claimed in the owner table, the virq side in
  * the virq core as VIRQ_SRC_PTDEV. Arch-neutral; host-testable.
  */
 
@@ -22,9 +22,9 @@ int  ptdev_assign(struct vm *m, u32 phys, u32 virt, bool level);
 /* Undo `m`'s binding of `phys`; -1 if `m` holds none. The arch quiesces the
  * source (vm_arch_ptdev_unbind); an active one is not released. */
 int  ptdev_release(struct vm *m, u32 phys);
-/* HV-048: release every binding `m` holds (vm_destroy, a failed create). */
+/* release every binding `m` holds (vm_destroy, a failed create). */
 void ptdev_release_vm(struct vm *m);
-/* HV-048: vm_reset keeps `m`'s bindings for its next guest, but not their
+/* vm_reset keeps `m`'s bindings for its next guest, but not their
  * state: each source is quiesced and set up again (unbind, then bind), its
  * line lowered, nothing held for an EOI the old guest will never send. One
  * the arch no longer accepts is released. Lock order: lifecycle, then
@@ -37,9 +37,9 @@ bool ptdev_irq(u32 phys);
 void ptdev_eoi(struct vm *m, u32 virt);
 
 /*
- * HV-061 (ADR-0044): the MSI half. A binding ties vector `idx` (0 for MSI)
+ * ADR-0044: the MSI half. A binding ties vector `idx` (0 for MSI)
  * of passed-through function `bdf` of `m` -- the BDF its guest sees,
- * pci_vdev's vbdf (HV-064/ARM-b; the host's own on x86) -- to the message its guest wrote,
+ * pci_vdev's vbdf (the host's own on x86) -- to the message its guest wrote,
  * through slot k, which is also the arch's physical handle (x86 host
  * vector X86_VEC_MSI + k, VT-d IRTE 24 + k, arm64 LPI 8192 + k: no
  * allocator of its own). Same lock as the INTx half; ptdev_release_vm and
@@ -62,7 +62,7 @@ int  ptdev_msi_set(struct vm *m, u16 bdf, u32 idx, u64 addr, u32 data, u64 *padd
 void ptdev_msi_clear(struct vm *m, u16 bdf, u32 idx);
 /* Every vector of `bdf` (quiesce, deassign). */
 void ptdev_msi_release_dev(struct vm *m, u16 bdf);
-/* HV-061/ARM-b: where `m`'s guest sends its MSIs may have changed (arm64:
+/* where `m`'s guest sends its MSIs may have changed (arm64:
  * a vITS command, its lock released): bind each of its vectors again with
  * its message, for the arch to move the physical interrupt. Not in an
  * interrupt handler. */

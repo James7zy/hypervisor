@@ -3,7 +3,7 @@
  * tree itself is written out for guest_fdt_compare.py to check against
  * guest/qemu_virt.dts with dtc.
  * usage: guest_fdt_test VM0.dtb QEMU.dtb OUT.dtb OUT-virtio.dtb OUT-qemu.dtb
- * DM-014/ARM: the tree is derived from a host tree -- VM0.dtb, the
+ * the tree is derived from a host tree -- VM0.dtb, the
  * Service VM's, and QEMU.dtb, a raw QEMU virt one (qemu_virt_host.dts). */
 #define _GNU_SOURCE             /* memmem */
 #include <stdio.h>
@@ -138,7 +138,7 @@ int main(int argc, char **argv)
 
     save(argv[3], buf, n);
 
-    /* DM-013: a real-time VM's tree has neither the DM's RTC nor its PCI
+    /* a real-time VM's tree has neither the DM's RTC nor its PCI
      * bus, and nothing else is missing. */
     bad = dt;
     bad.rtvm = 1;
@@ -149,9 +149,9 @@ int main(int argc, char **argv)
     TEST_ASSERT(memmem(tight, nr, "pl011@9000000", 14) != NULL && memmem(tight, nr, "apb-clk", 8) != NULL);
     TEST_ASSERT(memmem(buf, n, "linux,pci-probe-only", 21) == NULL);
 
-    /* HV-037/ARM: one given a PCI function has the bus node back -- the
+    /* one given a PCI function has the bus node back -- the
      * hypervisor's: the INTx map (pt INTx: 00:02.0's INTA is SPI 5, INTID
-     * 37, as on the host), (HV-061/ARM) the msi-map to the hypervisor's
+     * 37, as on the host), the msi-map to the hypervisor's
      * vITS, no dma-coherent -- and claims the BARs as placed. */
     static uint8_t pt[sizeof(buf)];
     static const uint8_t key[16] = { 0, 0, 0x10, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1 };
@@ -171,7 +171,7 @@ int main(int argc, char **argv)
     bad.rtvm = 0;
     TEST_ASSERT(guest_fdt_build(pt, sizeof(pt), &bad) == n && memcmp(pt, buf, n) == 0);
 
-    /* DM-005/ARM: slots 0 and 1 are VM1's two virtio-mmio nodes; every slot
+    /* slots 0 and 1 are VM1's two virtio-mmio nodes; every slot
      * fits; a bit past the last slot is refused. */
     bad = dt;
     bad.virtio_slots = (1ULL << GUEST_VIRTIO_SLOTS) - 1;
@@ -183,7 +183,7 @@ int main(int argc, char **argv)
     TEST_ASSERT(nv > n);
     save(argv[4], tight, nv);
 
-    /* DM-014/ARM: the guest's tree is itself a host tree that gives the
+    /* the guest's tree is itself a host tree that gives the
      * same tree back; QEMU's own tree works too (compare.py --host). */
     bad = dt;
     bad.host = buf;

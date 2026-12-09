@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
 /*
- * 16550 console (XL-018): the uart.h interface over port I/O. Lives under
+ * 16550 console: the uart.h interface over port I/O. Lives under
  * arch/x86 because IN / OUT are x86 instructions (ADR-0015); the base is a
  * port number (COM1 = 0x3F8).
  */

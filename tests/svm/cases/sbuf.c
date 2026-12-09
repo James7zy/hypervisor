@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
 /*
- * SVM case "sbuf" (HV-032): the Service VM registers trace and log buffers
- * with HC_SETUP_SBUF and consumes them, the test stand-in for HSM-011's
+ * SVM case "sbuf": the Service VM registers trace and log buffers
+ * with HC_SETUP_SBUF and consumes them, the test stand-in for the HSM's
  * collector.
  *
  * ONE binary for both VMs of svm_dual (as hcall): HC_VM_QUERY of vmid 0

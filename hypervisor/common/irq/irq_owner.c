@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
-/* XL-004: the physical interrupt ownership table (see irq_owner.h). */
+/* the physical interrupt ownership table (see irq_owner.h). */
 #include <types.h>
 #include <irq_owner.h>
 

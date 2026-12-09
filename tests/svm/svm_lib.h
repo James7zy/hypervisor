@@ -15,7 +15,7 @@
 
 #include <hypercall.h>
 
-/* XL-010 (ADR-0034): <hypercall.h> holds bare call numbers; an arm64 guest
+/* ADR-0034: <hypercall.h> holds bare call numbers; an arm64 guest
  * puts one on the wire as an SMCCC vendor HVC, 0x86000000 | number. */
 #define SVM_HC(nr) (0x86000000UL | (unsigned long)(nr))
 #define PSCI_VERSION  0x84000000UL
@@ -32,7 +32,7 @@ unsigned long svm_hvc(unsigned long x0, unsigned long x1);
 unsigned long svm_hvc4(unsigned long x0, unsigned long x1,
                        unsigned long x2, unsigned long x3);
 
-/* SMC #0 with x0/x1, for the smc conduit (HV-010); returns the x0 back. */
+/* SMC #0 with x0/x1, for the smc conduit; returns the x0 back. */
 unsigned long svm_smc(unsigned long x0, unsigned long x1);
 
 /* HC_GUEST_DONE with x1 = result; the hypervisor ends the test here. */
@@ -42,7 +42,7 @@ void svm_done(unsigned long result) __attribute__((noreturn));
  * Group-1 IRQs. PSTATE.I stays masked; the case unmasks when ready. */
 void svm_gic_el1_init(void);
 
-/* XL-016: sort the n CNTVCT-tick samples in place and print one line
+/* sort the n CNTVCT-tick samples in place and print one line
  * "PERF <name> n=<n> min=<t> median=<t> p99=<t> freq=<CNTFRQ>" for
  * tests/check_perf_output.sh. */
 void svm_perf_report(const char *name, unsigned long *s, unsigned long n);

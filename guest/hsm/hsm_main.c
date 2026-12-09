@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /*
- * HSM-001/002: acrn_hsm-style character device. The DM reaches EL2 only
+ * acrn_hsm-style character device. The DM reaches EL2 only
  * through this module; it exposes the ABI version and the static-model VM
  * lifecycle (query/pause/resume) as ioctls over vendor hypercalls.
  */
@@ -99,16 +99,16 @@ struct hsm_consumer {
     struct task_struct *task;
     u64 handled;
     bool done_pending[HSM_IO_SLOTS];/* COMPLETE written, DONE not acked */
-    /* HSM-007/ARM: the hypervisor's io_req upcall wakes the consumer. */
+    /* the hypervisor's io_req upcall wakes the consumer. */
     int irq;                        /* 0: no upcall line in the DT */
     bool kick;                      /* set by the upcall, cleared per scan */
     wait_queue_head_t wq;
-    /* HSM-007/common: DM mode -- the thread hands requests to userspace. */
+    /* DM mode -- the thread hands requests to userspace. */
     bool user;
     unsigned long ready;            /* PROCESSING, not yet handed out */
     unsigned long in_dm;            /* handed out, COMPLETE not yet seen */
     wait_queue_head_t dm_wq;        /* IO_REQ_WAIT sleepers */
-    /* H-245: the attached DM's fd (NULL once it closed: detached, the next
+    /* the attached DM's fd (NULL once it closed: detached, the next
      * ATTACH of this VM adopts the consumer) and which fd took each slot. */
     struct file *dm_file;
     struct file *owner[HSM_IO_SLOTS];
@@ -120,7 +120,7 @@ static struct hsm_consumer consumer;
 /* The SMCCC vendor hypervisor range carries the call number (ADR-0034). */
 #define HSM_HVC(id)  (0x86000000U | (id))
 
-/* H-244: that range's Call UID, as hypervisor/arch/arm64/include/arch/
+/* that range's Call UID, as hypervisor/arch/arm64/include/arch/
  * hypercall.h answers it (HYPER_UID_W0..W3). */
 static const u32 hsm_hv_uid[4] = {
     0xc543d5a4U, 0xd54c61ccU, 0x833f6c87U, 0x3b8e9876U,
@@ -176,7 +176,7 @@ s64 hsm_hvc5(u64 id, u64 a1, u64 a2, u64 a3, u64 a4, u64 a5, u64 *ret)
     return (s64)res.a0;
 }
 #elif defined(CONFIG_X86_64)
-/* HSM-007/AMD, ADR-0034: RAX = number in, status out; a1..a5 in RDI, RSI,
+/* ADR-0034: RAX = number in, status out; a1..a5 in RDI, RSI,
  * RDX, R10, R8; RDI = the value out. The hypervisor changes no other GPR.
  * shortcut: AMD only (VMMCALL); the Intel backend needs VMCALL here. */
 s64 hsm_hvc5(u64 id, u64 a1, u64 a2, u64 a3, u64 a4, u64 a5, u64 *ret)
@@ -256,7 +256,7 @@ static void hsm_io_handle(struct hsm_consumer *c, unsigned int slot)
     c->done_pending[slot] = true;
 }
 
-/* DM-003 (ADR-0040): lifeline events go to a DM's eventfd. The upcall that
+/* ADR-0040: lifeline events go to a DM's eventfd. The upcall that
  * announces them is the io_req one; the ISR only schedules the work, which
  * queries every registered VM and signals those whose sequence moved. */
 #define HSM_EVENT_VMS 8U
@@ -370,7 +370,7 @@ static void hsm_event_release(struct file *file)
             eventfd_ctx_put(gone[v]);
 }
 
-/* HSM-010: a write an ioeventfd claims is complete once its eventfd is
+/* a write an ioeventfd claims is complete once its eventfd is
  * signalled (ACRN kernel_handled); its DONE goes out like any other. */
 static bool hsm_io_ioeventfd(struct hsm_consumer *c, unsigned int slot,
                              void __iomem *base)
@@ -459,7 +459,7 @@ static long hsm_io_req_start(unsigned int vmid, bool user, struct file *file)
     if (mutex_lock_interruptible(&consumer.lock))
         return -ERESTARTSYS;
     if (consumer.running) {
-        /* H-245: a DM that died left the consumer running, detached, with
+        /* a DM that died left the consumer running, detached, with
          * its requests back in `ready`; a new DM of the same VM takes over
          * and serves them. */
         if (user && consumer.user && consumer.dm_file == NULL &&
@@ -472,7 +472,7 @@ static long hsm_io_req_start(unsigned int vmid, bool user, struct file *file)
         return -EBUSY;
     }
     /* Interrupt-driven only: without the upcall line nothing would wake the
-     * consumer (HSM-007; no polling fallback). */
+     * consumer (no polling fallback). */
     if (consumer.irq <= 0) {
         mutex_unlock(&consumer.lock);
         return -ENODEV;
@@ -519,7 +519,7 @@ static bool hsm_io_outstanding(void)
 {
     /* Read in the order slots move (ready -> in_dm -> done_pending, each set
      * before the previous is cleared), so a slot in transit is seen once.
-     * release() also moves in_dm -> ready (H-245); every caller of this
+     * release() also moves in_dm -> ready; every caller of this
      * holds the consumer lock, which release() takes too. */
     if (READ_ONCE(consumer.ready) != 0UL)
         return true;
@@ -571,8 +571,8 @@ static long hsm_io_req_stop(u64 *handled)
     return 0;
 }
 
-/* HSM-007/common: hand the lowest ready request to the DM -- only to the
- * attached DM's fd, which then owns the slot (H-245). */
+/* hand the lowest ready request to the DM -- only to the
+ * attached DM's fd, which then owns the slot. */
 static long hsm_io_req_wait(struct hv_hsm_io_req *r, struct file *file)
 {
     struct hsm_consumer *c = &consumer;
@@ -626,11 +626,11 @@ static long hsm_io_req_wait(struct hv_hsm_io_req *r, struct file *file)
     return 0;
 }
 
-/* HSM-007/common: the DM's result. Under the consumer lock: two COMPLETEs of
+/* the DM's result. Under the consumer lock: two COMPLETEs of
  * one slot, or a COMPLETE racing STOP's unmap, are serialized -- the second
  * finds the slot no longer in_dm. COMPLETE + done_pending before the slot
  * leaves in_dm, so STOP always sees it owed; the thread sends the DONE.
- * Only the fd that took the slot may complete it (H-245). */
+ * Only the fd that took the slot may complete it. */
 static long hsm_io_req_complete(const struct hv_hsm_io_req *r,
                                 struct file *file)
 {
@@ -664,7 +664,7 @@ static long hsm_io_req_complete(const struct hv_hsm_io_req *r,
     return 0;
 }
 
-/* H-245: an fd is gone (closed, or its process died). Every request it
+/* an fd is gone (closed, or its process died). Every request it
  * held goes back to `ready`, and if it was the attached DM's the consumer
  * stays running, detached, until a new DM of this VM attaches -- the
  * blocked vCPUs wait instead of being stranded. Under the consumer lock,
@@ -675,7 +675,7 @@ static int hsm_release(struct inode *inode, struct file *file)
 
     (void)inode;
     hsm_event_release(file);
-    hsm_fds_release(file, -1);          /* HSM-010 */
+    hsm_fds_release(file, -1);
     mutex_lock(&c->lock);
     if (c->running && c->user) {
         for (u32 i = 0; i < HSM_IO_SLOTS; i++) {
@@ -709,7 +709,7 @@ static long hsm_io_probe(u32 *out)
     return 0;
 }
 
-/* ── HSM-004: one module-owned page mapped into a target VM ───────────── */
+/* ── one module-owned page mapped into a target VM ───────────── */
 
 static void *mem_page;
 
@@ -962,7 +962,7 @@ static long hsm_mem_check(struct hv_hsm_mem_check *c)
     return c->got == c->expect ? 0 : -EIO;
 }
 
-/* XL-017 (ADR-0036): a peer VM's RAM, mapped by the hypervisor into this
+/* ADR-0036: a peer VM's RAM, mapped by the hypervisor into this
  * Service VM at `ipa`. From the hsm node's "hyper,peer-ram" property
  * (<vmid gpa ipa size>, 64-bit values as two cells); size 0 = none. */
 static struct {
@@ -1048,7 +1048,7 @@ static long hsm_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
     case HV_HSM_IOCTL_VM_DESTROY: {
         unsigned int vmid;
         u64 unused = 0;
-        /* One hypercall each, same argument; HSM-002 keeps no VM object --
+        /* One hypercall each, same argument; the HSM keeps no VM object --
          * the hypervisor's lifecycle state is the only one (ADR-0037). */
         u64 id = cmd == HV_HSM_IOCTL_VM_PAUSE   ? HV_HSM_HC_VM_PAUSE   :
                  cmd == HV_HSM_IOCTL_VM_RESUME  ? HV_HSM_HC_VM_RESUME  :
@@ -1076,7 +1076,7 @@ static long hsm_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
              * the VM -- and its second stage -- is gone. */
             if (rc == 0 && cmd == HV_HSM_IOCTL_VM_DESTROY) {
                 hsm_memseg_release(vmid);
-                /* HSM-010: its ioeventfds and irqfds, whoever made them
+                /* its ioeventfds and irqfds, whoever made them
                  * (a vmid the hypervisor destroyed is small). */
                 hsm_fds_release(NULL, (int)vmid);
             }
@@ -1295,7 +1295,7 @@ static long hsm_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
     }
 }
 
-/* DM-003 (ADR-0040): readable when IO_REQ_WAIT would not block -- a request
+/* ADR-0040: readable when IO_REQ_WAIT would not block -- a request
  * is ready, or the consumer is gone (WAIT then answers ENODEV) -- so a DM
  * can wait on this and its event fd together. */
 static __poll_t hsm_poll(struct file *file, poll_table *wait)
@@ -1324,7 +1324,7 @@ static struct miscdevice hsm_misc = {
     .mode  = 0600,
 };
 
-/* HSM-007/AMD: on x86 the upcall line is the DSDT's HYPR0001 device's IRQ
+/* on x86 the upcall line is the DSDT's HYPR0001 device's IRQ
  * (ADR-0042); ACPI made a platform device for it, which owns the mapping. */
 static int hsm_acpi_irq(void)
 {
@@ -1396,7 +1396,7 @@ static int __init hsm_init(void)
             free_irq(consumer.irq, &consumer);
         return rc;
     }
-    hsm_trace_init();   /* HSM-011: never fails the load */
+    hsm_trace_init();   /* never fails the load */
     return 0;
 }
 

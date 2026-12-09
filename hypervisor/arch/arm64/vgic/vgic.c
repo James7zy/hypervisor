@@ -11,7 +11,7 @@
 #include "vgic_sgi.h"
 #include "vgic_lr.h"
 #include "vgic_its.h"
-#include <virq.h>         /* HV-042/ARM-b: virq_eoi */
+#include <virq.h>         /* virq_eoi */
 #include <gic_v3.h>
 #include <arch/sysreg.h>
 #include <board.h>
@@ -131,13 +131,13 @@ bool vgic_has_pending(struct vcpu *vcpu)
     return false;
 }
 
-/* HV-042/ARM (ADR-0033): fill LR1..LR3 from this vCPU's pending SGIs and
+/* ADR-0033: fill LR1..LR3 from this vCPU's pending SGIs and
  * SPIs, lowest INTID first at the one shared priority (the GIC's own
  * tie-break). Each source is taken out of its set under its own lock and the
  * unplaced remainder put back -- sgi_lock and spi_lock never nest, and a
  * bit set by a publisher in between simply stays pending for the next flush.
  * Only this pCPU writes its live LRs, so placement itself needs no lock.
- * Never does MMIO; safe in the maintenance and kick handlers. HV-042/ARM-b:
+ * Never does MMIO; safe in the maintenance and kick handlers.
  * must be called with no lock held -- completed level lines go to virq_eoi
  * (virq.lock), whose re-delivery may kick a pCPU and nest one flush. */
 #define VGIC_FLUSH_WANT 8U   /* > the 3 LRs: beyond it, `more` keeps EOI armed */
@@ -147,7 +147,7 @@ static bool spi_enabled(struct vcpu *v, u32 intid)
     return vgicv3_irq_enabled(v->owner->id, v->vcpu_idx, intid);
 }
 
-/* HV-021: the pending set INTID `intid` (an SPI or an LPI) lives in. */
+/* the pending set INTID `intid` (an SPI or an LPI) lives in. */
 static u64 *pend_word(struct vcpu *v, u32 intid)
 {
     if (intid >= VGIC_LPI_BASE)
@@ -194,7 +194,7 @@ void vgic_flush(struct vcpu *v)
     if (v == NULL || v != current_vcpu())
         return;                       /* live LRs live on their own pCPU */
 
-    /* SGIs: only guest-enabled ones are taken and presented (HV-018a). */
+    /* SGIs: only guest-enabled ones are taken and presented. */
     u16 en = 0, sgi_keep = 0;
     for (u32 i = 0; i < 16U; i++)
         if (spi_enabled(v, i))
@@ -212,8 +212,8 @@ void vgic_flush(struct vcpu *v)
     }
     u32 nsgi = n;
 
-    /* SPIs, then LPIs (HV-021): take the enabled pending ones (the disabled
-     * stay, HV-018a). */
+    /* SPIs, then LPIs: take the enabled pending ones (the disabled
+     * stay). */
     spin_lock(&v->arch.spi_lock);
     take(v, v->arch.spi_pend, VGIC_SPI_WORDS, 0U, want, &n, &more);
     if (vits_present(v->owner))
@@ -223,7 +223,7 @@ void vgic_flush(struct vcpu *v)
 
     u64 lr[3] = { SYSREG_READ(ICH_LR1_EL2), SYSREG_READ(ICH_LR2_EL2),
                   SYSREG_READ(ICH_LR3_EL2) };
-    /* HV-042/ARM-b: completed level lines, taken before placement reuses
+    /* completed level lines, taken before placement reuses
      * their slots; reported to the virq core at the end, outside locks. */
     u64 *rs = v->owner->arch.vgicd.resample;
     u32 done[3];
@@ -234,7 +234,7 @@ void vgic_flush(struct vcpu *v)
     bool hw = false;
     for (u32 i = 0; i < 3U; i++)
         hw = hw || ((lr[i] & ICH_LR_HW) != 0ULL && (lr[i] >> 62) != 0ULL);
-    /* HV-019/ARM: a HW slot cannot carry EOI, so with leftovers and a HW
+    /* a HW slot cannot carry EOI, so with leftovers and a HW
      * slot also ask for the underflow maintenance (<= 1 LR valid); all-SW
      * tables refill on EOI alone. Leftovers mean all three slots are full,
      * so UIE never fires on an idle table. */
@@ -335,7 +335,7 @@ void vgic_inject_spi(struct vcpu *target, u32 intid)
 }
 
 /* Entry (vcpu_arch_load) and switch-in (vcpu_arch_resume). Remote publishers
- * only enqueue into the pending sets (HV-019/HV-042), so the shadows are
+ * only enqueue into the pending sets, so the shadows are
  * restored as saved and vgic_flush below picks up what arrived meanwhile. */
 void vgic_restore(struct vcpu *vcpu)
 {
@@ -359,7 +359,7 @@ void vgic_restore(struct vcpu *vcpu)
     gic_ppi_set_active(current_vcpu_id(), BOARD_VTIMER_IRQ,
                        vcpu->arch.timer_ppi_active);
     /* LR1..LR3: publishers only touch the pending sets, never these
-     * shadows (HV-019/HV-042), so the shadow is the guest's last view. */
+     * shadows, so the shadow is the guest's last view. */
     SYSREG_WRITE(ICH_LR1_EL2,  vcpu->arch.ich_lr[1]);
     SYSREG_WRITE(ICH_LR2_EL2,  vcpu->arch.ich_lr[2]);
     SYSREG_WRITE(ICH_LR3_EL2,  vcpu->arch.ich_lr[3]);
@@ -368,7 +368,7 @@ void vgic_restore(struct vcpu *vcpu)
     asm volatile("isb");
 }
 
-/* Called by vcpu_arch_put/block on switch-away or block. HV-019 removed the
+/* Called by vcpu_arch_put/block on switch-away or block. There is no
  * publisher-wins merge: a remote publisher only enqueues into this vCPU's
  * waiting set (memory, under spi_lock), never into LR1's shadow, so the live
  * register is simply the last state the guest saw and is read unconditionally.
@@ -393,7 +393,7 @@ void vgic_save(struct vcpu *vcpu)
     vcpu->arch.timer_ppi_active =
         gic_ppi_get_active(current_vcpu_id(), BOARD_VTIMER_IRQ);
     /* LR1..LR3: the pending sets are separate memory, so the live registers
-     * are simply the last state this vCPU's guest saw (HV-019/HV-042). */
+     * are simply the last state this vCPU's guest saw. */
     vcpu->arch.ich_lr[1] = SYSREG_READ(ICH_LR1_EL2);
     vcpu->arch.ich_lr[2] = SYSREG_READ(ICH_LR2_EL2);
     vcpu->arch.ich_lr[3] = SYSREG_READ(ICH_LR3_EL2);

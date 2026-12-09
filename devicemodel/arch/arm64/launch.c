@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
 /* The arm64 side of launching (ADR-0038): the minimal guest of
- * DM-004/common's acceptance, and (DM-002/ARM) an ARM64 Linux Image booted
+ * the launch acceptance, and an ARM64 Linux Image booted
  * per Documentation/arm64/booting.rst with our device tree at x0. */
 #include <errno.h>
 #include <fcntl.h>
@@ -51,7 +51,7 @@ size_t launch_stub(uint32_t out[LAUNCH_STUB_WORDS], uint64_t addr, uint64_t magi
     out[n++] = 0xB9000022U;        /* str  w2, [x1] */
     if (dev != 0) {
         n += load64(out + n, 6, dev + 0xFE0U);
-        out[n++] = 0xB94000C5U;    /* ldr  w5, [x6]   HSM-009: the assigned device */
+        out[n++] = 0xB94000C5U;    /* ldr  w5, [x6]   the assigned device */
         out[n++] = 0xB9000425U;    /* str  w5, [x1, #4] */
     }
     out[n++] = 0xD5033F9FU;        /* dsb  sy         the words before the magic */
@@ -61,7 +61,7 @@ size_t launch_stub(uint32_t out[LAUNCH_STUB_WORDS], uint64_t addr, uint64_t magi
     return n;
 }
 
-/* DM-014/ARM: the Service VM's own tree, which the guest's is derived from. */
+/* the Service VM's own tree, which the guest's is derived from. */
 static uint8_t host_dtb[GUEST_DTB_MAX];
 
 /* Build the guest's device tree at the DTB address from the Service VM's;
@@ -114,7 +114,7 @@ int launch_test(struct vmctx *ctx)
     /* ponytail: QEMU does not model caches; on real hardware clean the
      * D-cache to PoC for the code and the DTB and invalidate the I-cache
      * here, and invalidate the report line before polling it: the guest
-     * writes it with its MMU off (DM-002/ARM). */
+     * writes it with its MMU off. */
     memcpy((uint8_t *)ctx->ram + (entry - ctx->ram_gpa), code, n * sizeof(code[0]));
     uint8_t *dtb = (uint8_t *)ctx->ram + (GUEST_DTB_IPA - ctx->ram_gpa);
     dtb_len = guest_dtb(ctx, &dt);
@@ -192,7 +192,7 @@ int guest_pt_intx(uint64_t bdf, uint32_t *host, uint32_t *virq)
 int guest_check(const struct vmctx *ctx, int serving)
 {
     /* The line table's bits are the device tree's slots only from this
-     * base (DM-005/ARM); devices need someone to serve them. */
+     * base; devices need someone to serve them. */
     if (ctx->ram_gpa != GUEST_RAM_BASE || ctx->ram_size <= GUEST_INITRD_IPA - GUEST_RAM_BASE ||
         (ctx->irqs.used != 0 && (ctx->irqs.base != GUEST_VIRTIO_GSI || !serving)))
         return -EINVAL;
@@ -207,7 +207,7 @@ int guest_load(struct vmctx *ctx, const char *kernel, const char *ramdisk,
     struct guest_dt dt = { .ram_size = ctx->ram_size, .nr_vcpus = GUEST_NR_VCPUS,
                            .bootargs = bootargs, .virtio_slots = ctx->irqs.used,
                            .rtvm = ctx->rtvm,
-                           /* HV-037/ARM: up to 0xFFFF a BDF (the hypervisor's rule) */
+                           /* up to 0xFFFF a BDF (the hypervisor's rule) */
                            .pt_pci = ctx->pt_dev != 0 && ctx->pt_dev <= 0xFFFFU };
     unsigned id = ctx->vmid;
     int rc;

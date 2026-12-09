@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
-/* DM-010: the MMIO range table (see mem.h). */
+/* the MMIO range table (see mem.h). */
 #include <errno.h>
 #include <stddef.h>
 #include "mem.h"

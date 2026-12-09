@@ -5,7 +5,7 @@
 #include <types.h>
 
 /*
- * HV-028/common (ADR-0043): DMA isolation for passed-through devices. A
+ * ADR-0043: DMA isolation for passed-through devices. A
  * device is either assigned to one VM -- its DMA reaches that VM's RAM and
  * nothing else -- or blocked. `dev` is the arch's requester id: the PCI
  * BDF on x86 (segment 0), the StreamID on arm64. Arch-neutral; host-testable.
@@ -70,7 +70,7 @@ void iommu_arch_unmap_all(struct vm *m);
 int  iommu_arch_attach(struct vm *m, u32 dev);
 /* `dev` blocked again; it took effect on return. */
 void iommu_arch_detach(u32 dev);
-/* HV-061 (ADR-0044): the page a device's MSI writes must reach through
+/* ADR-0044: the page a device's MSI writes must reach through
  * its domain (arm64: the ITS doorbell, at IOVA *iova -> *pa, page
  * aligned), mapped with the RAM for a VM's first device; false if MSIs
  * do not go through the DMA tables (x86: the interrupt remapping table). */

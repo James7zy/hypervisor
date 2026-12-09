@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
-/* DM-005/common: the DM's interrupt-line table. */
+/* the DM's interrupt-line table. */
 #include <errno.h>
 #include <stdio.h>
 #include "host_test.h"

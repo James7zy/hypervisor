@@ -3,7 +3,7 @@
 #define X86_PT_H
 
 /*
- * The hypervisor's own page-table arithmetic (HV-038/x86): no control
+ * The hypervisor's own page-table arithmetic: no control
  * registers, so the host tests compile it as is (tests/host/x86_pt_test.c);
  * mmu.c writes what it computes. 4-level paging, ring 0 only.
  */

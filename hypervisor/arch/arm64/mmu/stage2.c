@@ -4,7 +4,7 @@
 #include <board.h>
 #include <printk.h>
 #include <vm_config.h>   /* struct vm_config (vmid / ram_pa) */
-#include <io_req.h>      /* HV-025b: the shared page registry */
+#include <io_req.h>      /* the shared page registry */
 #include "s2_table.h"
 #include "el2_mmu.h"     /* MAIR_EL2 slot layout (EL2's own stage 1) */
 #include "stage2.h"
@@ -29,15 +29,15 @@
 #define VTCR_EL2_VALUE \
     (VTCR_RES1 | VTCR_T0SZ | VTCR_SL0 | VTCR_IRGN0 | VTCR_ORGN0 | VTCR_SH0 | VTCR_TG0 | VTCR_PS)
 
-/* 4 KB table pages (HV-011 G1); each VM's L1 root is one of them too
- * (HV-045/ARM), so destroy returns it. VTTBR_EL2[11:0] are reserved, so
+/* 4 KB table pages; each VM's L1 root is one of them too,
+ * so destroy returns it. VTTBR_EL2[11:0] are reserved, so
  * pages must be 4 KB-aligned. */
 static u64 s2_pool_mem[PG_POOL_PAGES * 512] __attribute__((aligned(4096)));
 static struct pg_pool s2_pool;
 static bool s2_pool_ready;
 
 /* One lock for all VMs: the table pool is shared, so two pCPUs mapping into
- * different VMs still allocate from the same bitmap. Since HV-045 a VM may
+ * different VMs still allocate from the same bitmap. A VM may
  * also be built or torn down at run time, so build and teardown hold it. */
 static struct spinlock s2_op_lock;
 
@@ -91,7 +91,7 @@ int stage2_init(struct vm *m)
     u64 vttbr = ((u64)m->config->arch.vmid << 48) | (u64)(uintptr_t)root;
     for (u32 i = 0; i < VCPUS_PER_VM; i++)
         m->vcpu[i].arch.vttbr_el2 = vttbr;
-    /* This VM's VMID, not the caller's (HV-045/ARM): at run time create
+    /* This VM's VMID, not the caller's: at run time create
      * runs on the Service VM's PE, and the slot's VMID may still be cached
      * from a destroyed incarnation. */
     stage2_flush_vmid(vttbr);
@@ -121,7 +121,7 @@ static int stage2_build_locked(struct vm *m, u64 *root)
 #endif
 
     /*
-     * HV-025b: the Service VM's Stage-2 exposes every VM's io_req page in the
+     * the Service VM's Stage-2 exposes every VM's io_req page in the
      * PL011 2 MB hole. Map after the fixture's check_table/check_leaves so the
      * existing device-layout equivalence check still sees the original shape.
      */
@@ -167,7 +167,7 @@ void stage2_activate(const struct vcpu *vcpu)
 }
 
 
-/* ── HSM-004: dynamic per-VM Stage-2 maintenance ───────────────────────── */
+/* ── dynamic per-VM Stage-2 maintenance ───────────────────────── */
 
 /* Invalidate the target VM's translations from THIS PE. vmalls12e1is is
  * VMID-scoped, so VTTBR_EL2 must name it for the duration; the caller's
@@ -256,7 +256,7 @@ int stage2_region_op(struct vm *m, u32 op, u64 ipa, u64 pa, u64 len, u32 attr)
     return rc;
 }
 
-/* HV-045/ARM: every table page of `m`, root included, back to the pool,
+/* every table page of `m`, root included, back to the pool,
  * then its VMID's translations invalidated -- before the pages can be
  * handed out again (the lock is held throughout), and before the VMID runs
  * again, since it stays bound to the slot. */

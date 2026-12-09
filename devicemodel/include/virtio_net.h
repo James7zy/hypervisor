@@ -2,7 +2,7 @@
 #ifndef DM_VIRTIO_NET_H
 #define DM_VIRTIO_NET_H
 
-/* DM-009: a virtio-net device whose other end is a tap (virtio 1.x 5.1):
+/* a virtio-net device whose other end is a tap (virtio 1.x 5.1):
  * no offloads, no mergeable buffers, one RX and one TX queue. */
 #include <stdint.h>
 #include "virtio.h"

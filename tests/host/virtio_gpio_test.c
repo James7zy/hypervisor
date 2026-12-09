@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
-/* DM-022: the virtio-gpio backend driven through the virtio-mmio registers
+/* the virtio-gpio backend driven through the virtio-mmio registers
  * like a guest driver. The gpiochip is a fake behind ioctl
  * (-Wl,--wrap=ioctl); its line request is a pipe, so edge events are
  * written into it and every config, value and line that reaches the chip

@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
-/* XL-019: the x86 MADT parser and root-table walk; HV-062: the FADT's PM1
+/* the x86 MADT parser and root-table walk; the FADT's PM1
  * control ports and the DSDT's \_S5. */
 #include <stdio.h>
 #include <string.h>

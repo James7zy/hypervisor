@@ -1,8 +1,8 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
 /*
- * x86 test guest "npt1" (HV-046/AMD): VM1 of the npt scenario, edited by
+ * x86 test guest "npt1": VM1 of the npt scenario, edited by
  * "npt0" (VM0, the Service VM). A counter in its own RAM tells the boots
- * apart (reset does not clear memory, HV-035).
+ * apart (reset does not clear memory).
  * First boot: wait, yielding with HLT, until page F reads MAGIC -- VM0
  * swaps its own page in for F only after making P read-only -- then write
  * P. That must stop this vCPU with an NPF; if it does not, report 0xF1.

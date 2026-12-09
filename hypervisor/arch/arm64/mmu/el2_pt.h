@@ -3,7 +3,7 @@
 #define HV_ARCH_ARM64_EL2_PT_H
 
 /*
- * EL2 Stage-1 descriptor arithmetic (HV-038): no system registers, so the
+ * EL2 Stage-1 descriptor arithmetic: no system registers, so the
  * host tests compile it as is (tests/host/el2_pt_test.c); el2_mmu.c writes
  * what it computes. VMSAv8-64, EL2 regime (one privilege level).
  */

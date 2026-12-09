@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
-/* HSM-011: the collector's reader (misc/debug_tools/hyper_trace/sbuf_reader.c)
+/* the collector's reader (misc/debug_tools/hyper_trace/sbuf_reader.c)
  * against a ring this test fills as the hypervisor does in drop mode
  * (hypervisor/debug/sbuf.c sbuf_put): entry, then tail; full drops. */
 #include <string.h>

@@ -2,7 +2,7 @@
 #include "smc_route.h"
 
 /*
- * HV-010: the SMC routing table, by Owning Entity Number (fid bits[29:24],
+ * the SMC routing table, by Owning Entity Number (fid bits[29:24],
  * DEN 0028). What the hypervisor itself answers over hvc is answered the
  * same over smc. Only Trusted Application / Trusted OS calls ever reach
  * EL3: PSCI and the rest of Standard Secure (FF-A, TRNG, SDEI) stay local,

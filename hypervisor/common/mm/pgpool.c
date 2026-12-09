@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
-/* HV-046/common: page-table page pool (see pgpool.h). Moved from the arm64
+/* page-table page pool (see pgpool.h). Moved from the arm64
  * Stage-2 code, where it was already arch-neutral. */
 #include <pgpool.h>
 

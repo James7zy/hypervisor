@@ -3,7 +3,7 @@
 #define HV_HSM_IOEVENTFD_H
 
 /*
- * HSM-010: the pure part of ioeventfd (ACRN drivers/virt/acrn/ioeventfd.c):
+ * the pure part of ioeventfd (ACRN drivers/virt/acrn/ioeventfd.c):
  * which registrations are valid, which collide, which guest write matches.
  * Kernel-free so the host test compiles it as it is: the includer supplies
  * bool, EINVAL and hsm_uapi.h.

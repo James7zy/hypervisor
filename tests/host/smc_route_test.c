@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
 /*
- * HV-010 host test: the SMC routing decision, function ID x VM x board.
+ * Host test: the SMC routing decision, function ID x VM x board.
  * Local is what the hvc conduit answers; only Trusted App / Trusted OS calls
  * from a VM allowed to, on a board whose smc reaches firmware, are
  * forwarded; everything else

@@ -6,7 +6,7 @@
 #include <types.h>
 
 #define X86_VEC_TIMER     0x20U
-/* HV-061 (ADR-0044): MSI binding slot k arrives on X86_VEC_MSI + k, k <
+/* ADR-0044: MSI binding slot k arrives on X86_VEC_MSI + k, k <
  * X86_MSI_VECS = PTDEV_MSI_MAX: past the I/O APIC pins' 0x30-0x47. */
 #define X86_VEC_MSI       0x48U
 #define X86_MSI_VECS      64U
@@ -96,7 +96,7 @@ void x86_irq(u32 vector);
 void smp_init(void);                     /* BSP: ACPI discovery, pCPU numbering */
 void x86_secondary_main(u32 id);         /* AP entry from head.S */
 
-/* mmu.c (HV-038/x86) */
+/* mmu.c */
 void x86_mmu_init(void);                 /* BSP, first thing: W^X, guest RAM unmapped */
 void x86_mmu_cpu_init(void);             /* every pCPU: EFER.NXE, CR0.WP, CR4.SMEP/SMAP */
 

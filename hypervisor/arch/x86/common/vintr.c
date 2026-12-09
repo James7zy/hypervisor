@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
 /*
- * A VM's interrupt plumbing (XL-021; ACRN arch/x86/guest/vlapic.c's
+ * A VM's interrupt plumbing (ACRN arch/x86/guest/vlapic.c's
  * delivery side, vioapic.c, virq.c): each vCPU's vLAPIC and LAPIC timer,
  * each VM's I/O APIC, IPIs and SIPI, and the virq core's hooks. The models
  * themselves are vlapic.c and vioapic.c (host-tested); injection at entry
@@ -24,7 +24,7 @@
 #include "vendor.h"
 
 static struct x86_vlapic vlapic[NR_VMS][VCPUS_PER_VM];
-/* One I/O APIC per VM (HV-042/AMD D); the lock guards its RTEs against
+/* One I/O APIC per VM; the lock guards its RTEs against
  * raises from any pCPU and the guest's own accesses. Taken only with host
  * interrupts masked (exits, interrupt context), and never across a virq
  * call or a wake / kick. */
@@ -135,11 +135,11 @@ static void lapic_timer_fire(struct hv_timer *t)
 }
 
 /*
- * SIPI (HV-054 L2): an OFF vCPU is waiting for one; it starts in real mode
+ * SIPI: an OFF vCPU is waiting for one; it starts in real mode
  * at vector << 12, the shape of arm64's PSCI CPU_ON -- author its state,
  * publish ON_PENDING, queue, kick. A vCPU that is not OFF ignores it (Linux
  * sends two). A sender that sees OFF skips its vLAPIC (deliver_ipi), so the
- * reset races none of them; the window left is in the HV-054 spec (L2, 3).
+ * reset races none of them; the window left is in the x86 Linux boot spec (L2, 3).
  * shortcut: with VCPUS_PER_VM = 2 the only sender is the sibling, so two
  * SIPIs never author one target at once; a third vCPU needs a claim.
  */
@@ -180,7 +180,7 @@ static void start_ap(struct vcpu *t, u32 vector)
  * any other state passes the flush before it next enters. No kick
  * otherwise: the pCPU may be running another VM. ponytail: dest is decoded
  * in the sender's mode and matched against each target's own ID / LDR /
- * DFR; mixed xAPIC / x2APIC VMs only arise during AP start (HV-054).
+ * DFR; mixed xAPIC / x2APIC VMs only arise during AP start.
  * ponytail: lowest priority goes to the first hit that accepts, not by
  * arbitration (SDM 10.6.2.4), broadcasts included; arbitrate when a guest
  * spreads device or IPI load by it (MSI with AMD-DM). INIT and SIPI come
@@ -231,7 +231,7 @@ static void send_ipi(struct vcpu *v)
     deliver_ipi(v->owner, src, &ipi);
 }
 
-/* HV-061 (ADR-0044): an MSI -- the device model's (HC_VM_INJECT_MSI) or a
+/* ADR-0044: an MSI -- the device model's (HC_VM_INJECT_MSI) or a
  * passed-through function's (ptdev_msi_irq, in its interrupt handler) --
  * goes to the vCPUs it names as an IPI from no vCPU would. `devid` means
  * nothing on x86: the message names its targets itself. */
@@ -307,7 +307,7 @@ void x86_apic_access(struct vcpu *v, struct mmio_access *a)
 /* An RTE left level and unmasked with remote IRR clear takes its line now
  * if it is high: virq_eoi samples it again (outside the lock). For a
  * passthrough line virq_eoi lowers it and releases the physical source
- * instead (vm_arch_ptdev_eoi unmasks the host pin, HV-019/AMD): if the
+ * instead (vm_arch_ptdev_eoi unmasks the host pin): if the
  * device still asserts, the pin fires again and raises the line. */
 int x86_ioapic_mmio(struct mmio_access *a, void *ctx)
 {

@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
 /*
- * HV-019/common host test: the passthrough interrupt table (ptdev.c) on top
+ * Host test: the passthrough interrupt table (ptdev.c) on top
  * of the real virq core and ownership table. The arch hooks record every
  * raise and every physical release, so a wrong target, a duplicate delivery
  * or a missed release cannot pass on return codes alone.
@@ -38,7 +38,7 @@ void vcpu_arch_virq_raise(struct vcpu *v, u32 virq, u32 flags)
     raised_virq = virq;
 }
 
-/* HV-036: never throttled here (virq_test covers it); link stubs only. */
+/* never throttled here (virq_test covers it); link stubs only. */
 u64 cpu_arch_now(void) { return 0; }
 struct percpu percpu[NR_CPUS];
 struct percpu *x86_this_percpu = &percpu[0];
@@ -55,7 +55,7 @@ void vm_arch_ptdev_eoi(struct vm *m, u32 phys)
     hw_eoi_phys = phys;
 }
 
-/* HV-019/ARM: the arch configures (or refuses) the physical source. */
+/* the arch configures (or refuses) the physical source. */
 static u32 bind_n, unbind_n, unbind_phys;
 static u32 refuse_phys = 999U;  /* e.g. not a source this arch can pass through */
 
@@ -75,7 +75,7 @@ void vm_arch_ptdev_unbind(struct vm *m, u32 phys, u32 virt)
     unbind_phys = phys;
 }
 
-/* HV-061: the arch's MSI remapping, recording; it hands back a message
+/* the arch's MSI remapping, recording; it hands back a message
  * that names the slot, as each backend's does. */
 static u32 mbind_n, mbind_k, munbind_n, munbind_k, mbind_data, mbind_idx;
 static u64 mbind_addr;
@@ -153,7 +153,7 @@ static void test_assign_rejects(void)
     TEST_ASSERT(virq_pulse(m, 45, VIRQ_SRC_DM) == 0);
     TEST_ASSERT(ptdev_assign(m, 100, 45, true) != 0);
     TEST_ASSERT(irq_owner_query(100) == IRQ_OWNER_UNASSIGNED);
-    /* HV-019/ARM: the arch refuses the source: both claims rolled back. */
+    /* the arch refuses the source: both claims rolled back. */
     TEST_ASSERT(ptdev_assign(m, 999, 46, true) != 0);
     TEST_ASSERT(irq_owner_query(999) == IRQ_OWNER_UNASSIGNED);
     TEST_ASSERT(virq_claim(m, 46, VIRQ_SRC_DM, false) == 0);
@@ -234,7 +234,7 @@ static void test_release(void)
      * source would storm (ACRN masks the pin on removal). */
     TEST_ASSERT(ptdev_release(m, 100) == 0);
     TEST_ASSERT(hw_eoi_n == 0);
-    /* ...the arch quiesces it instead (HV-019/ARM). */
+    /* ...the arch quiesces it instead. */
     TEST_ASSERT(unbind_n == 1 && unbind_phys == 100);
     TEST_ASSERT(irq_owner_query(100) == IRQ_OWNER_UNASSIGNED);
     raised_n = 0;
@@ -271,7 +271,7 @@ static void test_full(void)
     TEST_ASSERT(ptdev_assign(m, 300, 300, false) == 0);
 }
 
-/* HV-048: what vm_reset and vm_destroy do with a VM's bindings. Before:
+/* what vm_reset and vm_destroy do with a VM's bindings. Before:
  * 101 (VM0); 104 -> 40 level (VM1); 300..313 edge (VM2): all 16 slots. */
 static void test_vm_teardown(void)
 {
@@ -324,7 +324,7 @@ static void test_vm_teardown(void)
     TEST_ASSERT(ptdev_assign(m, 104, 40, true) == 0);
 }
 
-/* HV-061 (ADR-0044): the MSI bindings. */
+/* ADR-0044: the MSI bindings. */
 static void test_msi(void)
 {
     struct vm *m = &vm[1];
@@ -366,7 +366,7 @@ static void test_msi(void)
     ptdev_msi_clear(m, 0x20, 1);
     TEST_ASSERT(munbind_n == 1);
 
-    /* HV-061/ARM-b: retarget binds each live vector of that VM again, with
+    /* retarget binds each live vector of that VM again, with
      * the guest's latest message and its own slot -- not the one cleared
      * just before, not another VM's -- and frees and unbinds nothing; a
      * refusal there (none is expected) leaves the binding as it was. */

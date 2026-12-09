@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
 /*
- * HV-037/ARM: <pci.h>'s configuration access on arm64, through the board's
+ * <pci.h>'s configuration access on arm64, through the board's
  * ECAM (EL2 maps it Device-nGnRE in its 1 GB device block, el2_mmu.c). One
  * single-copy-atomic load or store per access, so no lock: unlike x86's
  * 0xCF8/0xCFC there is no address latch to share.

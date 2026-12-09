@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
-/* DM-001: the device model's main loop against a scripted vmmapi. Each WAIT
+/* the device model's main loop against a scripted vmmapi. Each WAIT
  * takes the next script step: a request, or an error the real HSM returns
  * (-EINTR on a signal, -ENODEV once stopped). STOP answers from its own
  * script; COMPLETE can be made to fail. */
@@ -94,7 +94,7 @@ static void add_req(unsigned int dir, unsigned long long addr,
                                         .type = HV_HSM_IO_TYPE_MMIO } };
 }
 
-/* DM-012/AMD (ABI 1.3): the same as a port request. */
+/* ABI 1.3: the same as a port request. */
 static void add_pio(unsigned int dir, unsigned long long port, unsigned long long size)
 {
     add_req(dir, port, size, 0);
@@ -156,7 +156,7 @@ int main(void)
     TEST_ASSERT(done[5].value == 0xA5A5C3C3ULL);   /* write returned as given */
     TEST_ASSERT(done[5].slot == script[5].req.slot && done[5].addr == 0x9010004ULL);
 
-    /* DM-010: a registered device answers before the empty bus does; an
+    /* a registered device answers before the empty bus does; an
      * access outside it still misses. */
     struct mem_range dev = { .name = "t", .flags = MEM_F_RW, .handler = answer42,
                              .base = 0x9010000ULL, .size = 4 };
@@ -171,7 +171,7 @@ int main(void)
     TEST_ASSERT(done[0].value == 42 && done[1].value == 0xFFFFFFFFULL);
     TEST_ASSERT(unregister_mem(&dev) == 0);
 
-    /* DM-012/AMD: a port request goes to the port table only -- an MMIO
+    /* a port request goes to the port table only -- an MMIO
      * range at the same number does not answer it, nor a port range an
      * MMIO request, nor either table a type it does not know; a missed
      * read is all ones at its width. */
@@ -253,7 +253,7 @@ int main(void)
     stop_rc[0] = -EINVAL;
     TEST_ASSERT(dm_run(&ctx, &st, &stop, -1) == -EINVAL);
 
-    /* DM-003 (ADR-0040): a lifeline event on the eventfd ends the loop like a
+    /* ADR-0040: a lifeline event on the eventfd ends the loop like a
      * stop -- the request that came with it is served first, the consumer
      * stopped -- and reports DM_VM_EVENT; the HSM's count adds up across
      * attaches instead of being overwritten. */
@@ -280,7 +280,7 @@ int main(void)
     close(efd);
     close(ctx.fd);
 
-    /* DM-009: an event source (a tap's fd) is polled with the rest: when it
+    /* an event source (a tap's fd) is polled with the rest: when it
      * is readable its callback runs; disabled, it is left alone. */
     {
         int pfd[2];

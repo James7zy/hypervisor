@@ -3,8 +3,8 @@
 #define X86_VENDOR_H
 
 /*
- * The x86 vendor seam (ADR-0032, XL-021). One backend is linked, chosen at
- * build time (X86=svm or X86=vmx, HV-058): no run-time ops table. The
+ * The x86 vendor seam (ADR-0032). One backend is linked, chosen at
+ * build time (X86=svm or X86=vmx): no run-time ops table. The
  * backend owns its control block (VMCB / VMCS), the second-stage tables
  * (NPT / EPT), the tags (ASID / VPID), the entry (VMRUN / VMLAUNCH) and the
  * exit decoding. Everything an exit means for the guest -- CPUID, MSRs,
@@ -45,9 +45,9 @@ u64  x86_guest_rsp(struct vcpu *v);
 void x86_guest_set_rsp(struct vcpu *v, u64 val);
 /* 0 for a vCPU never reset (no control block yet). */
 u64  x86_guest_rflags(struct vcpu *v);
-/* HV-024/x86: an emulated instruction's status flags. */
+/* an emulated instruction's status flags. */
 void x86_guest_set_rflags(struct vcpu *v, u64 val);
-/* HV-024/x86: gpa through the VM's second stage (NPT / EPT), for a write
+/* gpa through the VM's second stage (NPT / EPT), for a write
  * only if the leaf is writable -- an access the hypervisor makes for the
  * guest (MOVS's RAM side) gets no more than the guest's own. 0, or -1. */
 int  x86_gpa2hpa(struct vm *m, u64 gpa, bool write, u64 *hpa);
@@ -102,7 +102,7 @@ void x86_iommu_init(void);
  * from `rte` and the remappable-format entry returned. Boot pCPU or VM
  * creation, not in an interrupt handler (it may wait for the IOMMU). */
 u64 x86_iommu_rte(u32 pin, u64 rte);
-/* HV-061 (ADR-0044): remap MSI vector `idx` of passed-through function
+/* ADR-0044: remap MSI vector `idx` of passed-through function
  * `bdf`, binding slot k, to host `vector` on the pCPU with LAPIC ID
  * `apic_id` (fixed, physical), and give the message the device must send
  * (*addr, *data; the same for every call with this bdf and idx). Again

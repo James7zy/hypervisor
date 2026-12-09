@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
 /*
- * The hypervisor's own page tables (HV-038/x86,
- * docs/superpowers/specs/2026-12-05-hv038-x86-design.md). head.S boots on
+ * The hypervisor's own page tables
+ * (docs/superpowers/specs/2026-12-05-hv038-x86-design.md). head.S boots on
  * a 4 GB identity map that is read-write-executable; x86_mmu_init replaces
  * it before any other pCPU starts: the image W^X in 4 KB pages, the rest of
  * the 4 GB read-write and NX, every static VM's RAM not mapped. The
@@ -209,7 +209,7 @@ static u64 *slot_pte(u64 pa)
 }
 
 /*
- * HV-032: [pa, pa + len) at SLOT_VA(pa), read-write, NX, 4 KB pages, seen
+ * [pa, pa + len) at SLOT_VA(pa), read-write, NX, 4 KB pages, seen
  * by every pCPU. NULL as the contract says, and also if a page is already
  * another slot's or the page-table pool is used up.
  * shortcut: the pool is never refilled -- once slots have covered

@@ -3,7 +3,7 @@
 #define X86_VMX_REGS_H
 
 /*
- * The VMX register cache and exit decoding (HV-058): pure C, host-tested.
+ * The VMX register cache and exit decoding: pure C, host-tested.
  *
  * common/vendor.h's accessors run for vCPUs that are not on this pCPU's
  * current VMCS -- vcpu_arch_io_complete on the Service VM's pCPU for a
@@ -56,7 +56,7 @@ static inline u64 vmx_cr_fixed(u64 view, u64 fixed0, u64 fixed1, u64 relax)
     return ((view | (fixed0 & ~relax)) & (fixed1 | relax));
 }
 
-/* MOV to CR0 / CR4 (HV-059): it exits when the guest writes a host-owned
+/* MOV to CR0 / CR4: it exits when the guest writes a host-owned
  * bit (vmx.c's cr0_mask / cr4_mask: CR0.NE, CR4.VMXE, the bits outside
  * fixed1) unlike its shadow. The guest's value becomes the shadow, the
  * VMCS gets it with the fixed bits; EFER.LMA follows CR0.PG under

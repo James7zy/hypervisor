@@ -3,9 +3,9 @@
 #define HV_PCI_H
 
 /*
- * The host's PCI functions as the hypervisor found them at boot (XL-022),
- * and a passed-through function's configuration space as its VM sees it
- * (HV-027). Arch-neutral since HV-037/ARM: the arch supplies the
+ * The host's PCI functions as the hypervisor found them at boot,
+ * and a passed-through function's configuration space as its VM sees it.
+ * Arch-neutral: the arch supplies the
  * configuration access (x86: ports 0xCF8/0xCFC; arm64: the ECAM) and the
  * trap that brings a VM's access here.
  */
@@ -29,12 +29,12 @@ struct pci_pdev {
     u16 vendor, device;
     u16 cls;        /* base class << 8 | subclass */
     u8  pin;        /* interrupt pin, 0 = none */
-    /* HV-064: a bridge (class 06, never passed through) is recorded too,
+    /* a bridge (class 06, never passed through) is recorded too,
      * with its secondary and subordinate bus; 0 for any other function. */
     u8  sec, sub;
     bool root_port; /* a PCIe Root Port (PCIe capability, Device/Port Type 4) */
     struct pci_bar bar[6];
-    /* HV-061 (ADR-0044): what the scan found of the MSI and MSI-X
+    /* ADR-0044: what the scan found of the MSI and MSI-X
      * capabilities; offset 0 = none. An MSI-X table or PBA that does not
      * lie inside an implemented memory BAR is not recorded (msix = 0). */
     u8  msi, msix;
@@ -51,7 +51,7 @@ extern u32 pci_n_pdevs;
  * naturally aligned (the caller checks). */
 u32  pci_cfg_read(u16 bdf, u32 off, u32 size);
 void pci_cfg_write(u16 bdf, u32 off, u32 size, u32 val);
-/* HV-061: a dword of a memory BAR, at host-physical `pa` (an MSI-X table
+/* a dword of a memory BAR, at host-physical `pa` (an MSI-X table
  * or PBA). shortcut: through the hypervisor's identity map -- x86's first
  * 4 GB, arm64 EL2's first GB, where pci_place_bars puts every BAR (arm64's
  * window is held below it at build time, pt_pci.c); above 4 GB a read is
@@ -60,14 +60,14 @@ void pci_cfg_write(u16 bdf, u32 off, u32 size, u32 val);
 u32  pci_bar_read32(u64 pa);
 void pci_bar_write32(u64 pa, u32 val);
 /* Walk bus 0 and the buses behind its bridges into pci_pdevs. `number`
- * (HV-064, a board no firmware set up): give an unnumbered bridge its
+ * (a board no firmware set up): give an unnumbered bridge its
  * buses; else such a bridge is not walked (x86: firmware numbers them).
  * Boot pCPU, before any VM is created. */
 void pci_scan(bool number);
-/* HV-037/ARM, for a board no firmware set up: give the memory BARs
+/* For a board no firmware set up: give the memory BARs
  * addresses in [base, base + size) (32-bit BARs below 4 GB), largest
  * first, each aligned to its size and to a page, so no two BARs share a
- * page. One that does not fit keeps base 0 (PCI_PT_EUNSET). HV-064: bus
+ * page. One that does not fit keeps base 0 (PCI_PT_EUNSET). Bus
  * by bus from bus 0; each bridge gets a 1 MB-aligned memory window around
  * its subtree (below 4 GB), and its Memory Space and Bus Master on.
  * A function's decoding stays off. After pci_scan. */
@@ -89,7 +89,7 @@ u64  pci_bar_size(u32 lo, u32 hi, bool is64, bool io);
  * console UART, timers and interrupt controllers sit behind the ISA
  * bridge) or the IOMMU itself (0806). */
 bool pci_pt_hyp(const struct pci_pdev *p);
-/* HV-064: `p` is on bus 0, or right behind a PCIe Root Port on bus 0 that
+/* `p` is on bus 0, or right behind a PCIe Root Port on bus 0 that
  * forwards (Memory Space on). Behind a PCIe-to-PCI bridge its DMA would
  * carry the bridge's alias requester ID, and behind a switch without ACS
  * it could reach a peer's BAR past the IOMMU: neither is passed through. */
@@ -99,7 +99,7 @@ bool pci_pt_upstream_ok(const struct pci_pdev *p);
 void pci_pt_log(const char *who, const struct pci_pdev *p, u32 vm_id);
 
 /*
- * HV-027 (pci_vdev.c): what the VM a function is passed through to sees of
+ * pci_vdev.c: what the VM a function is passed through to sees of
  * its configuration space, offsets below 0x100, at the function's own BDF.
  * Reads come from the device, except a BAR being sized (the guest wrote
  * all ones: it reads the size mask, as hardware answers) and the
@@ -111,7 +111,7 @@ void pci_pt_log(const char *who, const struct pci_pdev *p, u32 vm_id);
  * guest started. The rest of the header is dropped. `off` is naturally
  * aligned for `size` (1, 2 or 4) within one dword.
  *
- * HV-061 (ADR-0044): the MSI and MSI-X fields are the guest's own (a
+ * ADR-0044: the MSI and MSI-X fields are the guest's own (a
  * shadow), never the device's: MSI Message Control (Enable only; Multiple
  * Message Capable and Enable read 0), Address and Data; MSI-X Message
  * Control's Enable and Function Mask (written to the device too; Table
@@ -137,7 +137,7 @@ struct pci_vmsix {
 struct pci_vdev {
     const struct pci_pdev *p;
     struct vm *m;   /* the VM it is passed through to */
-    /* HV-064/ARM-b: the BDF its VM sees it at and names it by (the MSI
+    /* the BDF its VM sees it at and names it by (the MSI
      * bindings' and the vITS's DeviceID): its host BDF, unless the arch
      * moves it after pci_vdev_assign (arm64: one behind a root port). */
     u16 vbdf;

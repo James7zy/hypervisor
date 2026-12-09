@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
-/* DM-005/common: the DM's interrupt-line table (irq.h). */
+/* the DM's interrupt-line table (irq.h). */
 #include <errno.h>
 #include "irq.h"
 

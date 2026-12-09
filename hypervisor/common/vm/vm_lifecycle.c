@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
-/* HV-045/common (ADR-0037): VM lifecycle state machine (see vm.h). */
+/* ADR-0037: VM lifecycle state machine (see vm.h). */
 #include <vm.h>
 #include <vm_config.h>
 #include <vcpu_state.h>
@@ -13,7 +13,7 @@
 #include <ptdev.h>
 #include <printk.h>
 
-/* HSM-003: a post-launched VM runs on a copy of its slot's static entry,
+/* a post-launched VM runs on a copy of its slot's static entry,
  * taken at create, so the device model can set its affinity before it
  * starts; every reader keeps reading m->config. */
 static struct vm_config launch_cfg[NR_VMS];
@@ -64,9 +64,9 @@ static void vcpus_off(struct vm *m)
     }
 }
 
-/* DM-006/AMD: the device model's lines go with the guest. A level line
+/* the device model's lines go with the guest. A level line
  * left high -- the guest reset, or the DM died, before lowering it -- would
- * fire again at every EOI of the next guest on this slot. HV-036: so does
+ * fire again at every EOI of the next guest on this slot. So does
  * the Service VM's throttle and what it held: the next guest starts
  * unthrottled. */
 static void dm_lines_off(struct vm *m)
@@ -92,8 +92,8 @@ static int create_locked(struct vm *m, const struct vm_config *cfg)
     if (vm_arch_create(m) != 0)
         return VM_LC_ENOMEM;
     vcpu_arch_reset(&m->vcpu[0], cfg);
-    vuart_reset(m);         /* DM-011: nothing typed while EMPTY */
-    vwdt_reset(m);          /* DM-017: nor counted */
+    vuart_reset(m);         /* nothing typed while EMPTY */
+    vwdt_reset(m);          /* nor counted */
     dm_lines_off(m);
     m->lc = VM_LC_CREATED;
     return VM_LC_OK;
@@ -108,7 +108,7 @@ int vm_create(struct vm *m, const struct vm_config *cfg)
 }
 
 /*
- * HSM-003: may m's vCPUs run on pcpu[] (and, rt, own them)? Every other VM
+ * may m's vCPUs run on pcpu[] (and, rt, own them)? Every other VM
  * counts -- a static one always (its pinning is the board's, whether it
  * runs or not), a post-launched one unless EMPTY. The Service VM's pCPUs
  * and a real-time VM's are nobody else's; a real-time VM shares with
@@ -149,7 +149,7 @@ int vm_set_affinity(struct vm *m, const u8 pcpu[VCPUS_PER_VM], bool rt)
         for (u32 i = 0; i < (u32)VCPUS_PER_VM; i++)
             launch_cfg[m->id].vcpu_pcpu[i] = pcpu[i];
         launch_cfg[m->id].rt = rt;
-        ptdev_reset_vm(m);      /* its passthrough lines follow it (HV-048) */
+        ptdev_reset_vm(m);      /* its passthrough lines follow it */
     }
     vm_lc_unlock(m);
     spin_unlock(&affinity_lock);
@@ -179,7 +179,7 @@ int vm_start(struct vm *m)
     spin_lock(&affinity_lock);
     vm_lc_lock(m);
     if (m->lc == VM_LC_CREATED) {
-        /* HSM-003: once more at start -- a VM created since the device
+        /* once more at start -- a VM created since the device
          * model set this one's affinity runs where the board put it. */
         rc = m->config->load_order != VM_LOAD_POST_LAUNCHED ? VM_LC_OK :
              affinity_check(m, m->config->vcpu_pcpu, m->config->rt);
@@ -224,8 +224,8 @@ int vm_reset(struct vm *m)
         vuart_reset(m);                 /* the rebooted guest starts clean */
         vwdt_reset(m);
         dm_lines_off(m);
-        vm_arch_dev_quiesce(m);         /* HSM-009: devices kept, quiet */
-        ptdev_reset_vm(m);              /* HV-048: bindings kept, re-armed */
+        vm_arch_dev_quiesce(m);         /* devices kept, quiet */
+        ptdev_reset_vm(m);              /* bindings kept, re-armed */
         (void)vm_resume(m);             /* pause bit only: nothing is queued */
         m->lc = VM_LC_CREATED;
     }
@@ -242,9 +242,9 @@ static int destroy_locked(struct vm *m)
         rc = vm_arch_destroy(m);        /* first: on failure nothing changed */
     if (rc == VM_LC_OK) {
         __atomic_store_n(&m->restart, 0, __ATOMIC_RELEASE);   /* the Service VM's call wins */
-        vm_arch_dev_quiesce(m);         /* HSM-009: its devices stop first */
+        vm_arch_dev_quiesce(m);         /* its devices stop first */
         iommu_vm_release(m);            /* its devices stop reaching its RAM */
-        ptdev_release_vm(m);            /* HV-048: and their lines it */
+        ptdev_release_vm(m);            /* and their lines it */
         for (u32 i = 0; i < (u32)VCPUS_PER_VM; i++)
             vcpu_arch_destroy(&m->vcpu[i]);
         vcpus_off(m);
@@ -307,7 +307,7 @@ int vm_restart(struct vm *m)
         u8 *ram = cpu_arch_map_ram(cfg->ram_pa, cfg->mem_size);
         size_t end = cfg->boot_off + cfg->boot_len;
 
-        /* Nothing of the last boot survives (H-186's static half): the
+        /* Nothing of the last boot survives (the static half): the
          * window is overwritten, the rest zeroed.
          * shortcut: done in one go with IRQs masked (about 1 s for 256 MB
          * on TCG), stalling this pCPU's other vCPUs; split it into chunks
@@ -374,7 +374,7 @@ void vm_guest_stop(struct vm *m, u32 event)
         if (vcpu_state_stop(&m->vcpu[idx].state) == VCPU_RUNNING && pcpu != here)
             cpu_arch_kick(pcpu);   /* orders the OFF store before the IPI */
     }
-    /* HV-047: a static VM that kept its boot image is rebooted by the
+    /* a static VM that kept its boot image is rebooted by the
      * hypervisor. Paused, so each of its pCPUs confirms at its safe point
      * (the kick wakes an idle one); vCPU0's pCPU then runs vm_restart. Not
      * under a pause the Service VM holds (a second-stage edit): its resume
@@ -398,7 +398,7 @@ void vm_guest_stop(struct vm *m, u32 event)
     }
     vm_lifeline_post(m, event);   /* the Service VM still sees the reset */
 
-    /* HV-033 (ACRN's shutdown_vm -> shutdown_system): the last VM to power
+    /* ACRN's shutdown_vm -> shutdown_system: the last VM to power
      * off powers the platform off, whichever it is. */
     if (event == VM_LIFELINE_GUEST_OFF && vm_all_off()) {
         printk("[hv] platform: every VM is off - system off\n");

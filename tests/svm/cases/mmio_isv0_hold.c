@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
 /*
- * SVM case "mmio_isv0_hold" (HV-023a): VM0's role in the dual-VM check.
+ * SVM case "mmio_isv0_hold": VM0's role in the dual-VM check.
  *
  * It does no MMIO itself; it only keeps VM0 alive so VM1 (whose SVM RAM sits
  * at PA 0xC0200000, a second RAM partition) can run the ISV=0 case.

@@ -24,7 +24,7 @@ int printk(const char *fmt, ...)
 
 #define OA_MASK 0x0000fffffffff000ULL
 
-/* XL-003/ARM: the window of `c` that holds [ipa, ipa + span), if any. */
+/* the window of `c` that holds [ipa, ipa + span), if any. */
 static bool in_window(const struct vm_config *c, u64 ipa, u64 span)
 {
     for (unsigned w = 0; w < VM_MAX_DEV_WIN; w++)
@@ -42,7 +42,7 @@ static u64 window_bytes(const struct vm_config *c)
     return n;
 }
 
-/* XL-017: the configured peer RAM window of `c`, or NULL. */
+/* the configured peer RAM window of `c`, or NULL. */
 static const struct vm_config *peer_of(const struct vm_config *c)
 {
     return c->peer_ram_vm ? &vm_configs[c->peer_ram_vm] : NULL;
@@ -76,7 +76,7 @@ static u64 check_leaves(const u64 *table, unsigned level, u64 base,
         u64 pa = d & OA_MASK;
         u64 attrs = d & ~OA_MASK;
         if (ipa < S2_L1_BLOCK) {
-            /* XL-003/ARM: only the VM's own windows, identity, Device. */
+            /* only the VM's own windows, identity, Device. */
             *dev_bytes += span;
             TEST_ASSERT(in_window(c, ipa, span));
             TEST_ASSERT(pa == ipa);
@@ -84,7 +84,7 @@ static u64 check_leaves(const u64 *table, unsigned level, u64 base,
                                   (3ULL << 6) | (2ULL << 8) | (1ULL << 10) |
                                   (1ULL << 54)));
         } else if (in_peer(c, ipa, span)) {
-            /* XL-017: the peer's RAM, linear, Normal WB, RW, never executable. */
+            /* the peer's RAM, linear, Normal WB, RW, never executable. */
             const struct vm_config *p = peer_of(c);
             TEST_ASSERT(pa == p->ram_pa + ipa - c->peer_ram_ipa);
             TEST_ASSERT(attrs == ((level == 3 ? 3ULL : 1ULL) | (15ULL << 2) |
@@ -199,7 +199,7 @@ static void test_parameters(void)
     c.dev_win[0] = (struct vm_dev_window){ 0x0a000000, 0x1000 };
     TEST_ASSERT(build(&c, 1) == S2_ENOMEM);
 
-    /* XL-003/ARM: a bad window rejects the whole build before any mapping. */
+    /* a bad window rejects the whole build before any mapping. */
     {
         const struct vm_dev_window bad_win[] = {
             { 0x0a000800, 0x1000 },                       /* unaligned base */
@@ -215,7 +215,7 @@ static void test_parameters(void)
             TEST_ASSERT(build(&c, PG_POOL_PAGES) == S2_EINVAL);
             TEST_ASSERT(root[0] == 0);
         }
-        /* HV-030: a VM without a vuart has no UART trap window, so the
+        /* a VM without a vuart has no UART trap window, so the
          * physical UART page is an ordinary device window. */
         c = good;
         c.dev_win[0] = (struct vm_dev_window){ BOARD_UART_BASE, 0x1000 };
@@ -266,7 +266,7 @@ static void test_self_check(void)
     struct vm_config win = vm_configs[0];
     const struct vm_config *c = &win;
     win.peer_ram_vm = 0;    /* the planted leaves below use root[4] */
-    /* XL-003/ARM: one 2 MB window, so the planted leaves below are blocks. */
+    /* one 2 MB window, so the planted leaves below are blocks. */
     win.dev_win[0] = (struct vm_dev_window){ 0x10000000, S2_L2_BLOCK };
     win.dev_win[1] = (struct vm_dev_window){ 0, 0 };
     TEST_ASSERT(build(c, PG_POOL_PAGES) == 0);
@@ -302,7 +302,7 @@ static void test_self_check(void)
     TEST_ASSERT(stage2_build_check(root, c));
 }
 
-/* HV-027/ARM: a passthrough window may share the PL011 2 MB block, but not
+/* a passthrough window may share the PL011 2 MB block, but not
  * the vuart page or an io_req page, and only one VM may own it. */
 static void test_passthrough_window(void)
 {
@@ -336,7 +336,7 @@ static void test_passthrough_window(void)
 #endif
 }
 
-/* XL-017: a Service VM may map one peer VM's RAM at a window IPA. */
+/* a Service VM may map one peer VM's RAM at a window IPA. */
 static void test_peer_window(void)
 {
 #if !defined(CONFIG_GUEST_SVM)  /* the Linux pair: 2 MB-block RAM, peer window */
@@ -404,18 +404,18 @@ static void test_post_launched(void)
     TEST_ASSERT(BOARD_GIC_DIST_BASE == GUEST_GICD_BASE &&
                 BOARD_GIC_RDIST_BASE == GUEST_GICR_BASE);
     TEST_ASSERT(BOARD_UART_BASE == GUEST_UART_BASE && BOARD_PL011_IRQ == 32U + GUEST_UART_SPI);
-    /* DM-017: and its watchdog, unmapped, where the DM's tree says. */
+    /* and its watchdog, unmapped, where the DM's tree says. */
     TEST_ASSERT(c->vwdt_base == GUEST_WDT_BASE && c->vwdt_irq == 32U + GUEST_WDT_SPI);
     TEST_ASSERT(build(c, PG_POOL_PAGES) == 0);
     TEST_ASSERT(stage2_build_check(root, c));
     TEST_ASSERT(!mapped(c->mem_base) && !mapped(c->mem_base + c->mem_size - S2_PAGE_SIZE));
-    /* DM-015/ARM: the DM's RTC is forwarded: unmapped, and not the vuart's. */
+    /* the DM's RTC is forwarded: unmapped, and not the vuart's. */
     TEST_ASSERT(!mapped(GUEST_RTC_BASE) && GUEST_RTC_BASE != c->vuart_base);
     TEST_ASSERT(!mapped(GUEST_WDT_BASE));
-    /* DM-012/ARM: so are its PCI windows, ECAM and MMIO, end to end. */
+    /* so are its PCI windows, ECAM and MMIO, end to end. */
     TEST_ASSERT(!mapped(GUEST_PCI_ECAM) && !mapped(GUEST_PCI_ECAM + GUEST_PCI_ECAM_SIZE - S2_PAGE_SIZE));
     TEST_ASSERT(!mapped(GUEST_PCI_MMIO) && !mapped(GUEST_PCI_MMIO_END - S2_PAGE_SIZE));
-    /* HV-037/ARM: a real-time VM's passed-through function is the board's,
+    /* a real-time VM's passed-through function is the board's,
      * GPA = HPA: the tree's ECAM is where the hypervisor traps it and its
      * window covers where the hypervisor placed the BARs. */
     /* pt INTx: the guest's swizzle is the host's, SPI for SPI. */

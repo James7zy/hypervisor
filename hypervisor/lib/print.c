@@ -16,7 +16,7 @@
 static struct spinlock print_lock = SPINLOCK_INIT;
 
 #ifdef CONFIG_DEBUG_UART
-/* HV-032: a message at or above LOG_MEM_LEVEL, as this pCPU's log buffer
+/* a message at or above LOG_MEM_LEVEL, as this pCPU's log buffer
  * gets it -- ACRN's "[<us>us][cpu=<n>][sev=<level>][seq=<n>]:" prefix,
  * then the text without its newline. All under print_lock. */
 static char log_line[4U * SBUF_LOG_ELE];
@@ -102,7 +102,7 @@ static int emit_char_locked(char c)
         line_track(c);
     uart_putc(c);
 #else
-    (void)c;        /* HV-030 release: the UART is the Service VM's */
+    (void)c;        /* release build: the UART is the Service VM's */
 #endif
     return 1;
 }
@@ -238,7 +238,7 @@ static int vprintk_level(u32 level, const char *fmt, va_list ap)
 
     spin_lock(&print_lock);
 #ifndef CONFIG_DEBUG_UART
-    (void)level;                /* HV-030 release: no log buffer either */
+    (void)level;                /* release build: no log buffer either */
 #else
     log_capture = level <= LOG_MEM_LEVEL && sbuf_log_on();
     if (log_capture) {

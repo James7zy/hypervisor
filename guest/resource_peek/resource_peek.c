@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
 /*
- * resource_peek: the Linux gate's user-space way into a PCI BAR (DM-016).
+ * resource_peek: the Linux gate's user-space way into a PCI BAR.
  * It maps a sysfs resource file and reads or writes one aligned word:
  *
  *   resource_peek /sys/bus/pci/devices/0000:00:01.0/resource2 4 0x10

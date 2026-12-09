@@ -23,11 +23,11 @@
 #include <vgic_v3_mmio.h>
 #include <vgic_sgi.h>
 #include <vgic_its.h>
-#include <gic_v3.h>    /* HV-019/ARM: physical SPI configuration */
-#include <gic_its.h>   /* HV-061/ARM: passthrough MSIs */
+#include <gic_v3.h>    /* physical SPI configuration */
+#include <gic_its.h>   /* passthrough MSIs */
 #include <board.h>
 
-/* HV-034: alone on its pCPU, the guest's wfi is not trapped -- it idles
+/* alone on its pCPU, the guest's wfi is not trapped -- it idles
  * on the hardware, woken by the same interrupts (ACRN's idle passthrough,
  * KVM's single_task_running). With others queued it stays a yield point;
  * the kick that queues one re-arms the trap (irq_handler.c). */
@@ -40,11 +40,11 @@ void vcpu_arch_run(struct vcpu *v)
     vcpu_arch_run_asm(v);
 }
 
-/* HV-045/ARM: a fresh interrupt controller and Stage-2 tables. The VMID
+/* a fresh interrupt controller and Stage-2 tables. The VMID
  * stays bound to the slot (vm_configs[].arch.vmid): with static slots one
  * VMID per slot cannot leak, and destroy invalidates its translations.
  * ponytail: a VMID allocator once VMs outnumber static slots or come with a
- * run-time configuration (DM-004). */
+ * run-time configuration. */
 int vm_arch_create(struct vm *m)
 {
     const struct vm_config_arch *a = &m->config->arch;
@@ -54,7 +54,7 @@ int vm_arch_create(struct vm *m)
     rc = stage2_init(m);
     if (rc != 0)
         return rc;
-    /* HV-030: static passthrough (the release console UART, VM0's). The
+    /* static passthrough (the release console UART, VM0's). The
      * Service VM is never destroyed or reset alone (a reset is the whole
      * system's), so it is bound once; another VM's goes with its destroy. */
     for (u32 i = 0; i < 2U && a->pt_spi[i] != 0U; i++)
@@ -63,7 +63,7 @@ int vm_arch_create(struct vm *m)
                    (unsigned)m->id, (unsigned)a->pt_spi[i]);
             goto undo;
         }
-    /* HV-028/ARM, HV-037/ARM: its PCI functions, each refused without an
+    /* its PCI functions, each refused without an
      * SMMU (no bounce buffers); vm_destroy releases them (iommu_vm_release). */
     if (pt_pci_vm_assign(m) != 0)
         goto undo;
@@ -80,8 +80,8 @@ undo:
 int vm_arch_destroy(struct vm *m)
 {
     stage2_destroy(m);
-    pt_mmio_vm_release(m);      /* HSM-009: its run-time devices are free */
-    pt_pci_vm_release(m);       /* HV-037/ARM: and its run-time ECAM window */
+    pt_mmio_vm_release(m);      /* its run-time devices are free */
+    pt_pci_vm_release(m);       /* and its run-time ECAM window */
     return 0;
 }
 
@@ -106,7 +106,7 @@ void vcpu_arch_destroy(struct vcpu *v)
 void vm_arch_devices_init(void)
 {
     vgicv3_mmio_init();
-    pt_pci_devices_init();      /* HV-037/ARM: the trapped ECAM windows */
+    pt_pci_devices_init();      /* the trapped ECAM windows */
 }
 
 void vcpu_arch_reset(struct vcpu *v, const struct vm_config *cfg)
@@ -119,7 +119,7 @@ void vcpu_arch_reset(struct vcpu *v, const struct vm_config *cfg)
      */
     v->regs.x[0] = (u64)cfg->arch.bootinfo_ipa;
     vtimer_wake_del(v);     /* the rebooted guest arms its own */
-    /* HV-021: Linux will not use a redistributor that boots with LPIs on
+    /* Linux will not use a redistributor that boots with LPIs on
      * ("Booted with LPIs enabled"): a reboot starts the LPI side afresh. */
     if (v->vcpu_idx == 0U)
         vgic_vm_lpi_reset(v->owner);
@@ -128,7 +128,7 @@ void vcpu_arch_reset(struct vcpu *v, const struct vm_config *cfg)
     v->arch.cntvoff = 0;
     v->arch.cntv_ctl = (1ULL << 1);   /* IMASK */
     v->arch.cntv_cval = 0;
-    v->arch.cntp_ctl = 0;             /* HV-040: EL1 physical timer off */
+    v->arch.cntp_ctl = 0;             /* EL1 physical timer off */
     v->arch.cntp_cval = 0;
     v->regs.x[1] = 0;
     v->regs.x[2] = 0;
@@ -145,15 +145,15 @@ void vcpu_arch_reset(struct vcpu *v, const struct vm_config *cfg)
      * HCR_EL2: VM(0)|FMO(3)|IMO(4)|AMO(5)|TWI(13)|TID3(18)|TSC(19)|
      * RW(31) set; HCD(29) clear (allow HVC). RW=1: EL1 executes in AArch64
      * state. TWI: trap guest wfi, the B1 cooperative yield point. TWE stays
-     * clear (HV-009): wfe waits in the guest, and a physical IRQ (routed to
+     * clear: wfe waits in the guest, and a physical IRQ (routed to
      * EL2 by IMO) still wakes it for the slice, a kick or a device.
      * ponytail: no directed yield on a spinning wfe; set TWE only while
      * other vCPUs queue on this pCPU, and yield on it, once real hardware
      * shows lock-holder spinning (QEMU 9.2.4 never traps wfe).
      * TID3: trap ID-group reads (MIDR/MPIDR/ID_AA64*) -- the handler
      * forwards the physical value minus the features EL2 does not switch
-     * (id_filter.c, HV-009).
-     * TSC: trap guest smc -- routed by function ID (smc_route.c, HV-010),
+     * (id_filter.c).
+     * TSC: trap guest smc -- routed by function ID (smc_route.c),
      * never straight to EL3 (ADR-0017). Live on QEMU too: virt's PSCI
      * conduit is smc, so QEMU keeps TSC writable without EL3.
      */
@@ -166,7 +166,7 @@ void vcpu_arch_reset(struct vcpu *v, const struct vm_config *cfg)
 
     vgic_init(v);
 
-    /* The launch line reads arch-only config (XL-003/common); vm_init calls
+    /* The launch line reads arch-only config; vm_init calls
      * this once per VM, for vCPU0. SVM expect files match its prefix. */
 #ifdef CONFIG_GUEST_SVM
     printk("SVM: launching VMID=%u entry=0x%lx ram_pa=0x%lx\n",
@@ -181,7 +181,7 @@ void vcpu_arch_reset(struct vcpu *v, const struct vm_config *cfg)
 
 static void el1_restore(struct vcpu *v);
 
-/* HV-040: CNTHCTL_EL2.EL1PCEN gives the guest CNTP_* untrapped, so they
+/* CNTHCTL_EL2.EL1PCEN gives the guest CNTP_* untrapped, so they
  * are vCPU state. No IMASK at put: EL2 never enables PPI 30, so an expired
  * deadline interrupts no one, and the next load/resume overwrites both. */
 static void cntp_save(struct vcpu *v)
@@ -232,7 +232,7 @@ void vcpu_arch_load(struct vcpu *v)
     el1_restore(v);                    /* ends with isb */
     __builtin_memset(&v->arch.fp, 0, sizeof(v->arch.fp));
     fp_restore(&v->arch.fp);           /* fresh FP file, not the last resident's */
-    /* Stage 1 AND stage 2 (HV-045/ARM): a slot's VMID outlives the VM, and
+    /* Stage 1 AND stage 2: a slot's VMID outlives the VM, and
      * this pCPU may have walked the previous incarnation's tables (a stale
      * VTTBR left live at EL2 while idle) -- a recreated VM must not see
      * those entries. */
@@ -249,7 +249,7 @@ void vcpu_arch_load(struct vcpu *v)
     SYSREG_WRITE(CNTVOFF_EL2, v->arch.cntvoff);
     SYSREG_WRITE(CNTV_CVAL_EL0, v->arch.cntv_cval);
     SYSREG_WRITE(CNTV_CTL_EL0, v->arch.cntv_ctl);
-    /* HV-040: nor the last resident's EL1 physical timer. */
+    /* nor the last resident's EL1 physical timer. */
     v->arch.cntp_ctl  = 0;
     v->arch.cntp_cval = 0;
     cntp_restore(v);
@@ -334,7 +334,7 @@ void vcpu_arch_put(struct vcpu *v)
  * ADR-0041 rule 5). */
 void vcpu_arch_block(struct vcpu *v)
 {
-    /* HV-042/ARM-b: report a level line the guest completed just before
+    /* report a level line the guest completed just before
      * blocking, while its LRs are still live -- a sibling's restore would
      * bury the completion in our shadow, and a line still high would never
      * wake us. The re-delivery's sched_wake undoes the block. */
@@ -383,11 +383,11 @@ void vcpu_arch_resume(struct vcpu *v)
     vgic_restore(v);          /* also flushes SGIs/SPIs sent while off-CPU */
 }
 
-/* HV-042 (ADR-0033): the virq core's raise is the SPI path (pending set,
+/* ADR-0033: the virq core's raise is the SPI path (pending set,
  * remote kick, flush on the owning pCPU). */
 void vcpu_arch_virq_raise(struct vcpu *v, u32 virq, u32 flags)
 {
-    /* HV-042/ARM-b: before the pending bit, so the flush that places the
+    /* before the pending bit, so the flush that places the
      * line (after spi_lock) already sees it and arms EOI. */
     if ((flags & VIRQ_RAISE_RESAMPLE) != 0U && virq < VGIC_SPI_WORDS * 64U)
         __atomic_fetch_or(&v->owner->arch.vgicd.resample[virq / 64U],
@@ -396,7 +396,7 @@ void vcpu_arch_virq_raise(struct vcpu *v, u32 virq, u32 flags)
     vgic_inject_spi(v, virq);
 }
 
-/* HV-019/common: nothing to release. Passthrough lines use the HW=1 link,
+/* nothing to release. Passthrough lines use the HW=1 link,
  * so the guest's deactivation already freed the physical SPI, and the vGIC
  * never reports their EOI; this matters on a controller that masks the
  * source until EOI (x86 IOAPIC). */
@@ -406,7 +406,7 @@ void vm_arch_ptdev_eoi(struct vm *m, u32 phys)
     (void)phys;
 }
 
-/* HV-019/ARM: SPIs only (an SGI/PPI is per-PE state the guest cannot own).
+/* SPIs only (an SGI/PPI is per-PE state the guest cannot own).
  * Remember virt -> phys for the HW=1 list register, then configure the
  * physical SPI to reach the pCPU of the vCPU the line routes to. */
 int vm_arch_ptdev_bind(struct vm *m, u32 phys, u32 virt, bool level)
@@ -432,17 +432,17 @@ void vm_arch_ptdev_unbind(struct vm *m, u32 phys, u32 virt)
 }
 
 #ifdef CONFIG_ARM_SMMUV3
-/* HV-061/ARM (ADR-0044): the guest's message must be its vITS's doorbell;
+/* ADR-0044: the guest's message must be its vITS's doorbell;
  * the device sends EventID `idx` there through the physical ITS
  * (irq/gic_its.c), whose doorbell has the same address -- the vITS frame's
  * GPA is the ITS's PA -- and which the SMMU domain maps at that IOVA
  * (iommu_arch_msi_window). The guest's EventID (data) is translated at
  * each delivery by vits_inject_msi.
- * HV-061/ARM-b: the LPI targets the pCPU of the vCPU the guest's vITS
+ * the LPI targets the pCPU of the vCPU the guest's vITS
  * sends (bdf, data) to -- vCPU0 while it sends it nowhere -- so the vITS
  * injects locally, no kick. ptdev_msi_retarget calls this again when a
  * vITS command moves it; gic_its_map then sends a MOVI. */
-/* HV-064/ARM-b: `bdf` is the BDF the guest sees, its vITS's DeviceID; the
+/* `bdf` is the BDF the guest sees, its vITS's DeviceID; the
  * physical ITS knows the function by its host BDF (pt_pci_host_bdf). */
 int vm_arch_msi_bind(struct vm *m, u16 bdf, u32 idx, u32 k, u64 addr, u32 data,
                      u64 *paddr, u32 *pdata)
@@ -472,7 +472,7 @@ bool iommu_arch_msi_window(u64 *iova, u64 *pa)
     return true;
 }
 #else
-/* HV-061 (ADR-0044): without an SMMU nothing is passed through, and the
+/* ADR-0044: without an SMMU nothing is passed through, and the
  * physical ITS driver (irq/gic_its.c) is built only with one: every MSI
  * message is refused and its vector stays masked (the device's MSI off),
  * and no domain holds a doorbell. */
@@ -494,7 +494,7 @@ bool iommu_arch_msi_window(u64 *iova, u64 *pa)
     return false;
 }
 
-/* HV-028/common: no SMMUv3 on this board (iommu/smmuv3.c when
+/* no SMMUv3 on this board (iommu/smmuv3.c when
  * CONFIG_ARM_SMMUV3), so iommu_assign refuses every device and the other
  * hooks are never reached. */
 bool iommu_arch_present(void)
@@ -531,7 +531,7 @@ void iommu_arch_detach(u32 dev)
 }
 #endif
 
-/* HV-023b: consume a completed io_req. The vCPU is BLOCKED_IO, so its saved
+/* consume a completed io_req. The vCPU is BLOCKED_IO, so its saved
  * frame is the one eret will use after sched_wake_io re-queues it. */
 void vcpu_arch_io_complete(struct vcpu *v, u64 value)
 {
@@ -543,7 +543,7 @@ void vcpu_arch_io_complete(struct vcpu *v, u64 value)
     v->io_wait.active = false;
 }
 
-/* HSM-004: the generic hypercall layer's Stage-2 hooks. */
+/* the generic hypercall layer's Stage-2 hooks. */
 int vm_arch_mem_region(struct vm *m, u32 op, u64 ipa, u64 pa, u64 len,
                        u32 prot)
 {
@@ -573,7 +573,7 @@ int vm_arch_gpa2hpa(struct vm *m, u64 gpa, u64 *pa)
     return stage2_gpa2hpa(m, gpa, pa) == 0 ? 0 : VM_MEM_EINVAL;
 }
 
-/* HV-021: the vITS takes 32-bit EventIDs and DeviceIDs below VITS_DEVIDS. */
+/* the vITS takes 32-bit EventIDs and DeviceIDs below VITS_DEVIDS. */
 int vm_arch_inject_msi(struct vm *m, u64 addr, u64 data, u64 devid)
 {
     if (data >> 32 != 0ULL || devid >= VITS_DEVIDS)
@@ -585,8 +585,8 @@ int vm_arch_inject_msi(struct vm *m, u64 addr, u64 data, u64 devid)
     }
 }
 
-/* HV-042: shared lines are the SPIs, 32..1019, delivered to the vCPU the
- * guest's GICD_IROUTER names (HV-042/ARM). */
+/* shared lines are the SPIs, 32..1019, delivered to the vCPU the
+ * guest's GICD_IROUTER names. */
 struct vcpu *vm_arch_virq_route(struct vm *m, u32 virq)
 {
     if (m == NULL || virq < 32U || virq > 1019U)

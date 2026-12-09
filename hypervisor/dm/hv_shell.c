@@ -152,7 +152,7 @@ static void cmd_vm_list(const char *arg)
         bool focused = (i == console_focus);
         bool any_on = vm_any_vcpu_on(m);
         /* A paused VM is still "on" (its vCPUs hold their state); the flag is
-         * what says it is not being scheduled (HV-004 F6). */
+         * what says it is not being scheduled. */
         bool paused = vm_is_paused(m);
         const char *state = paused ? "paused" : any_on ? "on" : "halted";
         bool short_state = any_on && !paused;   /* "on" vs the 6-char words */
@@ -168,7 +168,7 @@ static void cmd_vm_list(const char *arg)
                state,
                focused ? (short_state ? "      *" : "  *") : "");
     }
-    /* DM-011: console input a VM had no room for, after the table (a row
+    /* console input a VM had no room for, after the table (a row
      * must end at its state or marker). */
     for (u32 i = 0U; i < (u32)NR_VMS; i++) {
         u64 d = vuart_rx_dropped(&vm[i]);
@@ -197,7 +197,7 @@ static void cmd_vm_console(const char *arg)
 }
 
 /*
- * HV-022 / H-167: per-vCPU diagnostic counters. Sampling only: each field has
+ * per-vCPU diagnostic counters. Sampling only: each field has
  * one writer pCPU, this reader may be another; relaxed loads keep the values
  * single-copy-atomic but not mutually consistent. One printk per line keeps
  * the header contiguous under the console lock.

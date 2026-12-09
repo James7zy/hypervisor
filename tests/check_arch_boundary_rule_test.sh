@@ -18,7 +18,7 @@ if CC= CPPFLAGS= ARCH_BOUNDARY_ROOT="$tmp/hypervisor" \
     exit 1
 fi
 
-# HV-043: GIC and syndrome vocabulary stays in arch/ (ADR-0032).
+# GIC and syndrome vocabulary stays in arch/ (ADR-0032).
 for leak in 'unsigned int x = ESR_EC_MASK;' 'unsigned int intid = 33;' \
             'struct spi_q *q;' 'unsigned int y = INTID_MAX;' 'u64 esr;' \
             'unsigned int z = HC_INTID_X;' 'unsigned int nr_spis;' \
@@ -32,7 +32,7 @@ for leak in 'unsigned int x = ESR_EC_MASK;' 'unsigned int intid = 33;' \
     fi
 done
 
-# XL-021: arch/x86/common reaches a backend only through vendor.h.
+# arch/x86/common reaches a backend only through vendor.h.
 mkdir -p "$tmp/hypervisor/arch/x86/common"
 printf 'unsigned int clean = 1;\n' > "$tmp/hypervisor/common/leak.c"
 for leak in '#include "../svm/vmcb.h"' '#include <vmx/vmcs.h>' 'u64 r = V64(vb, VMCB_RIP);' \

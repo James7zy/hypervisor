@@ -3,7 +3,7 @@
 #define SVM_SERROR_HOOK_H
 
 /*
- * HV-041 test hook, svm_serror profile only. QEMU TCG raises no physical
+ * SError test hook, svm_serror profile only. QEMU TCG raises no physical
  * SError, so this re-enters EL2 exactly as one would arrive: ESR_EL2 holds an
  * SError syndrome (EC 0x2F, IL) and control goes to the lower-EL AArch64
  * SError slot of the live vector table, hv_vectors + 0x580. Jumping to the

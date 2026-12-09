@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
-/* XL-022, HV-037/ARM: host PCI enumeration and BAR placement (see <pci.h>);
+/* host PCI enumeration and BAR placement (see <pci.h>);
  * the configuration access is the arch's. */
 #include <types.h>
 #include <printk.h>
@@ -49,7 +49,7 @@ static u32 probe_bar(struct pci_pdev *p, u32 i, u32 n)
     return is64 ? i + 2U : i + 1U;
 }
 
-/* HV-061: the capabilities pci_vdev shadows. An MSI-X table or PBA must
+/* the capabilities pci_vdev shadows. An MSI-X table or PBA must
  * lie inside an implemented memory BAR, or the function keeps no MSI-X. */
 static bool msix_fits(const struct pci_pdev *p, u32 ob, u64 len)
 {
@@ -82,7 +82,7 @@ static void scan_caps(struct pci_pdev *p)
     }
 }
 
-static u32 last_bus;    /* HV-064: the highest bus number seen or given */
+static u32 last_bus;    /* the highest bus number seen or given */
 static bool numbering;  /* pci_scan's `number` */
 
 static void scan_bus(u32 bus, u32 depth);
@@ -117,7 +117,7 @@ static struct pci_pdev *record(u16 bdf, u32 id, u32 type)
 }
 
 /*
- * HV-064: the buses behind a bridge. One no firmware numbered (secondary
+ * the buses behind a bridge. One no firmware numbered (secondary
  * not above its own bus: arm64 virt) takes the next number, and its
  * subordinate closes on the last bus found behind it, as Linux's second
  * pci_scan_bridge pass. shortcut: numbers follow the buses seen so far, so

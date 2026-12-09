@@ -1,16 +1,16 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: BSD-3-Clause
-"""AMD-DM exit gate (HV-056): the x86 Service VM's DM boots VM2 to a shell.
+"""AMD-DM exit gate: the x86 Service VM's DM boots VM2 to a shell.
 
 VM0's hyper-dm creates VM2 through the HSM, loads the bzImage, gives it a
 virtio-pci console and an ext2 disk, and handles its reboot and power-off.
-The checks: two CPUs, /proc/iomem against the DM-004/AMD layout, lspci,
+The checks: two CPUs, /proc/iomem against the DM's x86 layout, lspci,
 INTx counts growing on IO-APIC pins 16-19, ext2 data surviving a reboot,
 the DM's reset-and-reload, its destroy on power-off, and console focus
 moving between VM0 and VM2. It reports VM2's boot time under TCG.
 
---vmx (HV-060): the VMX backend under KVM (nested VMX), the same checks;
-HV-028/Intel: on q35 with intel-iommu instead of AMD-Vi.
+--vmx: the VMX backend under KVM (nested VMX), the same checks;
+on q35 with intel-iommu instead of AMD-Vi.
 """
 import argparse
 import os
@@ -24,21 +24,21 @@ from run_linux_xvm_test import MSIX_CMD, MSIX_OK, msix_check, msix_rows_ok  # no
 
 DM = ("hyper-dm --vmid 2 --kernel /guest/bzImage --ramdisk /guest/initramfs.cpio.gz "
       "--vcon --vblk /tmp/vda.img > /tmp/dm2.log 2>&1 & echo $! > /tmp/dm2.pid")
-# DM-004/AMD: RAM to 128 MB in two e820 ranges, the PCI hole up to the
+# RAM to 128 MB in two e820 ranges, the PCI hole up to the
 # vIOAPIC, the console's BAR first in it, the disk's next (one 16 KB BAR4 each).
 IOMEM = [r"^\s*00001000-0009fbff : System RAM$", r"^0009fc00-000fffff : Reserved$",
          r"^\s*00100000-07ffffff : System RAM$",
          r"^c0000000-febfffff : PCI Bus 0000:00$", r"^\s+c0000000-c0003fff : 0000:00:01\.0$",
          r"^\s+c0004000-c0007fff : 0000:00:02\.0$", r"^fec00000-fec003ff : IOAPIC 0$",
-         r"^\s+febff000-febff00f : 0000:00:1e\.0$"]     # DM-017/AMD: the hypervisor's
+         r"^\s+febff000-febff00f : 0000:00:1e\.0$"]     # the hypervisor's
 LSPCI = ["00:00.0 Class 0600: 1275:1275", "00:01.0 Class 0780: 1af4:1043 virtio-pci",
          "00:02.0 Class 0180: 1af4:1042 virtio-pci", "00:1e.0 Class 0880: 8086:25ab i6300ESB timer"]
-# HV-037/AMD: a real-time VM2 given the host's edu (0:6.0, PT_MACHINE): no
+# a real-time VM2 given the host's edu (0:6.0, PT_MACHINE): no
 # PCI bus of the DM's; the hypervisor's two functions on its PCI0.
 RT_DM = ("hyper-dm --vmid 2 --kernel /guest/bzImage --ramdisk /guest/initramfs.cpio.gz "
          "--cpu_affinity 5,4 --rtvm --pt 0x30 > /tmp/dm4.log 2>&1 & echo $! > /tmp/dm4.pid")
 RT_LSPCI = ["00:06.0 Class 00ff: 1234:11e8", "00:1e.0 Class 0880: 8086:25ab i6300ESB timer"]
-# HV-061/MSI-X: another real-time VM2, given the e1000e (0:7.0).
+# MSI-X: another real-time VM2, given the e1000e (0:7.0).
 RT_DM_MSIX = RT_DM.replace("--pt 0x30", "--pt 0x38").replace("dm4", "dm5")
 EDU = "/sys/bus/pci/devices/0000:00:06.0"
 # pt DMA and INTx: VM2's edu copies through its own RAM and is refused the
@@ -48,7 +48,7 @@ EDU_DMA = "busybox insmod /lib/edu_dma.ko outside=0x41000000; busybox dmesg | bu
           "busybox grep edu_dma /proc/interrupts"
 EDU_DMA_OK = ["edu_dma: 0000:00:06.0 irq {}", "edu_dma: own RAM copy ok",
               "edu_dma: outside 0x41000000 blocked", "edu_dma: 4 interrupts"]
-# HV-061: the same driver again once the DM has exited, on edu's MSI: the
+# the same driver again once the DM has exited, on edu's MSI: the
 # hypervisor emulates the capability and remaps the message, with no DM
 # (AMD-Vi: through edu's interrupt table; VT-d: an IRTE checked against
 # edu's BDF).
@@ -160,7 +160,7 @@ def run(log, vmx=False):
         t0 = time.monotonic()
         dm_launch(q, name, DM)
         boot1 = vm2_shell(q, t0, "[vm2] ")
-        # Two CPUs; the DM-004/AMD layout; the bus as the DM built it.
+        # Two CPUs; the DM's x86 layout; the bus as the DM built it.
         assert cmd(q, "cat /sys/devices/system/cpu/online").strip() == "0-1"
         iomem = cmd(q, "cat /proc/iomem")
         assert iomem_ok(iomem), iomem
@@ -170,7 +170,7 @@ def run(log, vmx=False):
         assert bad == "", bad
         init = re.search(r"\[\s*([\d.]+)\] Run /init", cmd(q, "busybox dmesg | busybox grep 'Run /init'"))
         assert init, "no 'Run /init' in VM2's dmesg"
-        # INTx at run time (DM-005/AMD's deferred check): the console's and
+        # INTx at run time (the deferred check): the console's and
         # the disk's lines count up while they work.
         before = irq_counts(cmd(q, "cat /proc/interrupts"))
         assert set(before) == {(17, "virtio0"), (18, "virtio1")}, before
@@ -192,7 +192,7 @@ def run(log, vmx=False):
         assert "hv.vm=0" in cmd(q, "cat /proc/cmdline").split()
         q.focus(2)
         prompt(q)
-        # DM-017/AMD: VM2's watchdog is the hypervisor's -- its configuration
+        # VM2's watchdog is the hypervisor's -- its configuration
         # space and BAR never reach the DM -- and its reset the guest's own:
         # the DM resets VM2, loads it again and starts it.
         wdt_bound(q)
@@ -233,18 +233,18 @@ def run(log, vmx=False):
         io = re.search(r"^dm: vm2 stopped, io_req (\d+) unhandled 0 hsm (\d+)$", dm, re.M)
         assert io and io.group(1) == io.group(2), dm
         print(f"VM2: /init {boot1:.0f} s after the DM's start ({'KVM' if vmx else 'TCG'}), at "
-              f"{float(init.group(1)):.1f} s on its clock; 2 CPUs; /proc/iomem as DM-004/AMD; "
+              f"{float(init.group(1)):.1f} s on its clock; 2 CPUs; /proc/iomem as the DM's layout; "
               f"lspci host bridge + virtio console, disk", flush=True)
         print(f"VM2: INTx pins 17/18 {before[(17, 'virtio0')]}/{before[(18, 'virtio1')]} -> "
               f"{after[(17, 'virtio0')]}/{after[(18, 'virtio1')]}; hvc0 echo; ext2 copy intact "
               f"after remount and reboot; {vda.group(0)[4:]}", flush=True)
-        print(f"DM-017/AMD: VM2: 'i6300ESB timer' bound to the hypervisor's 00:1e.0 (BAR febff000), "
+        print(f"VM2: 'i6300ESB timer' bound to the hypervisor's 00:1e.0 (BAR febff000), "
               f"/dev/watchdog0; kicked 8 s against 4 s, no reset; kicks stopped -> hypervisor "
               f"reset in {took:.1f} s, DM reset and reloaded it, /init again in {boot_wd:.0f} s",
               flush=True)
         print(f"VM2: reboot -> DM reset, reloaded, /init again in {boot2:.0f} s; poweroff -> "
               f"destroyed, DM exit 0; {io.group(0)[4:]}", flush=True)
-        # HV-037/AMD: the DM assigns 0:6.0 before the start and exits; the
+        # the DM assigns 0:6.0 before the start and exits; the
         # hypervisor keeps answering the function's configuration space (no
         # CF8 of a real-time VM is forwarded) and its BAR stays mapped.
         t3 = time.monotonic()
@@ -299,7 +299,7 @@ def run(log, vmx=False):
                         "HSM: vm0 assign 2 0x30 rc 0", "HSM: vm0 assign 2 0x30 rc -16",
                         "HSM: vm0 deassign 2 0x30 rc 0", "HSM: vm0 destroy rc 0"], gone
         assert re.search(rf"\[hv\] {name}: VM2: PCI 0:6\.0 quiesced\n", q.transcript), "not quiesced"
-        # HV-061/MSI-X: e1000e_msix.ko once the DM has exited -- 5 vectors,
+        # MSI-X: e1000e_msix.ko once the DM has exited -- 5 vectors,
         # each on its own (AMD-Vi: 5 entries of the e1000e's interrupt table;
         # VT-d: 5 IRTEs checked against 0:7.0), vector 2 masked (pending in
         # the device's PBA) and unmasked.
@@ -325,15 +325,15 @@ def run(log, vmx=False):
         assert gone == ["HSM: vm0 pause rc 0", "HSM: vm0 destroy rc 0"], gone
         assert not re.search(r"Kernel panic|\[hv\] BUG|parked|EXCEPTION", q.transcript), \
             "failure in log"
-        print(f"HV-037/AMD: real-time VM2 --pt 0x30: lspci {', '.join(l[:7] for l in RT_LSPCI)} only; "
+        print(f"real-time VM2 --pt 0x30: lspci {', '.join(l[:7] for l in RT_LSPCI)} only; "
               f"0:6.0 config 1234:11e8, BAR0 {bar} (GPA = HPA) ID 0x10000ed and ~x, /init in "
               f"{boot_rt:.0f} s; edu DMA through its RAM ok, 0x41000000 blocked{' (VT-d fault)' if vmx else ''}, 4 INTx "
               f"on host GSI 22 -> GSI 18; its own assign refused (EPERM); DM exit: {dm4[-1][4:]}, config and "
               f"BAR still answer; destroyed, then assigned again 0 / EBUSY / deassigned 0", flush=True)
         via = "a VT-d IRTE checked against 0:6.0" if vmx else "edu's AMD-Vi interrupt table"
-        print(f"HV-061: after the DM's exit, edu_dma msi=1 in VM2: 4 MSIs on its PCI-MSI row "
+        print(f"after the DM's exit, edu_dma msi=1 in VM2: 4 MSIs on its PCI-MSI row "
               f"(remapped through {via}), DMA as before", flush=True)
-        print(f"HV-061/MSI-X: real-time VM2 --pt 0x38 (e1000e), /init in {boot_mx:.0f} s, DM exited: 5 MSI-X "
+        print(f"MSI-X: real-time VM2 --pt 0x38 (e1000e), /init in {boot_mx:.0f} s, DM exited: 5 MSI-X "
               f"vectors each on its own ({mchips[0]}, rows {mrows}, remapped through "
               f"{'5 VT-d IRTEs' if vmx else 'its AMD-Vi interrupt table'}); vector 2 masked: not delivered, "
               f"PBA 0x4; unmasked: delivered once, PBA 0x0", flush=True)

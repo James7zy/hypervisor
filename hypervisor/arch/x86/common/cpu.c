@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
 /*
- * x86 CPU bring-up (XL-018): the IDT for exceptions 0-31 and the boot
+ * x86 CPU bring-up: the IDT for exceptions 0-31 and the boot
  * self-test that proves the exception path both reports and returns.
  */
 #include <types.h>
@@ -89,7 +89,7 @@ void x86_percpu_bind(u32 pcpu)
     x86_set_this_percpu(&percpu[pcpu]);
 }
 
-/* HV-062: the platform's S5 registers, read once at boot (the tables are
+/* the platform's S5 registers, read once at boot (the tables are
  * the firmware's, outside every VM); s5_why says why not if they are not
  * usable, and cpu_arch_system_off then only halts. */
 static struct acpi_s5 s5;
@@ -113,11 +113,11 @@ static void s5_init(void)
 
 void cpu_arch_init(void)
 {
-    x86_mmu_init();                       /* HV-038/x86: before any AP starts */
+    x86_mmu_init();                       /* before any AP starts */
     x86_percpu_bind(0);                   /* the IRQ path reads it from here on */
     /* Mask both 8259s: the BIOS leaves them on vectors 0x08-0x0F, which
      * would alias #DF..#PF the first time interrupts are enabled. The
-     * LAPIC replaces them (XL-019); smp_init masks every I/O APIC pin. */
+     * LAPIC replaces them; smp_init masks every I/O APIC pin. */
     outb(0x21, 0xFF);
     outb(0xA1, 0xFF);
     idt_init();
@@ -137,12 +137,12 @@ void cpu_arch_init(void)
     lapic_timer_selftest();
     smp_init();
     x86_virt_cpu_init(0);
-    pci_scan(false);                      /* XL-022: before any VM is created; firmware numbered the buses */
+    pci_scan(false);                      /* before any VM is created; firmware numbered the buses */
     printk("x86: PCI: %u devices\n", (unsigned)pci_n_pdevs);
     x86_iommu_init();
     s5_init();
 #ifdef CONFIG_X86_WX_TEST
-    x86_wx_test();                        /* test-only (HV-038/x86) */
+    x86_wx_test();                        /* test-only */
 #endif
 }
 
@@ -188,7 +188,7 @@ static void pm1_sleep(u16 port, u8 typ)
     outw(port, (u16)(v | ((u32)typ << PM1_SLP_TYP_SHIFT) | PM1_SLP_EN));
 }
 
-/* HV-062 (ACRN's shutdown_system): every VM is off, so the other pCPUs are
+/* ACRN's shutdown_system: every VM is off, so the other pCPUs are
  * idle; S5 through PM1a (and PM1b), and if the machine is still on 100 ms
  * later, or there is no usable S5, this pCPU halts as before.
  * shortcut: no ACPI_ENABLE through SMI_CMD first: QEMU and firmware that

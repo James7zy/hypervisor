@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
 /*
- * hyper-trace -- HSM-011: collect the hypervisor's trace and log buffers
+ * hyper-trace -- collect the hypervisor's trace and log buffers
  * (ACRN acrntrace + acrnlog). Usage: hyper-trace SECONDS DIR DEVICE...
  *
  * One reader process per device (/dev/acrn_trace_<pCPU>,

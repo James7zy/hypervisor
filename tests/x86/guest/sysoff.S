@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
 /*
- * x86 test guest "sysoff" (HV-062), in both VMs: powers its VM off through
+ * x86 test guest "sysoff", in both VMs: powers its VM off through
  * the sleep control register (SLP_TYP 5 | SLP_EN, as Linux's poweroff
  * does). The second VM off powers the platform off: the hypervisor's S5
  * write, and QEMU exits. Nothing after the write may run.

@@ -3,7 +3,7 @@
 #define X86_WX_TEST_H
 
 /*
- * HV-038/x86 self-test, svm_x86_wx profile only: the hypervisor probes its
+ * W^X self-test, svm_x86_wx profile only: the hypervisor probes its
  * own page tables at the end of cpu_arch_init, before any VM exists. Each
  * access that must fault is armed with a fixup (wx_access), so a #PF comes
  * back here with its error code instead of halting: one boot runs them all.

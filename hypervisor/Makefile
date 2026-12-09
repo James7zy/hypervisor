@@ -25,8 +25,8 @@ hv-objs := \
     dm/vuart.o \
     dm/vwdt.o
 
-# HV-030: the release build (no CONFIG_DEBUG_UART) has no console and no shell;
-# HV-032: nor the trace and log buffers.
+# the release build (no CONFIG_DEBUG_UART) has no console and no shell;
+# nor the trace and log buffers.
 ifneq ($(filter -DCONFIG_DEBUG_UART=1,$(CONFIG_DEFS)),)
 hv-objs += dm/console.o dm/hv_shell.o debug/sbuf.o
 endif

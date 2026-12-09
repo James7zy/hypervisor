@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
 /*
- * HV-032: the Service VM's per-pCPU trace and log buffers (ACRN debug/
+ * the Service VM's per-pCPU trace and log buffers (ACRN debug/
  * sbuf.c, trace.c, logmsg.c), debug builds only. Design:
  * docs/superpowers/specs/2026-12-03-hv032-sbuf-trace-log-design.md.
  *

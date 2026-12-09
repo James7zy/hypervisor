@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
-/* HV-054 L1: the x86 Linux boot builder (arch/x86/guest/x86_boot.c). */
+/* The x86 Linux boot builder (arch/x86/guest/x86_boot.c). */
 #include <stdlib.h>
 #include <string.h>
 #include "../../hypervisor/arch/x86/guest/x86_boot.h"
@@ -116,7 +116,7 @@ static void acpi_case(void)
     TEST_ASSERT(rd(fadt + 112, 4) & (1U << 10));                 /* RESET_REG_SUP */
     TEST_ASSERT(ram[fadt + 116] == 1 && ram[fadt + 117] == 8 && ram[fadt + 119] == 1 &&
                 rd(fadt + 120, 8) == 0xCF9 && ram[fadt + 128] == 6);
-    /* DM-014/AMD: SLEEP_CONTROL_REG and SLEEP_STATUS_REG, SystemIO bytes. */
+    /* SLEEP_CONTROL_REG and SLEEP_STATUS_REG, SystemIO bytes. */
     TEST_ASSERT(ram[fadt + 244] == 1 && ram[fadt + 245] == 8 && ram[fadt + 247] == 1 &&
                 rd(fadt + 248, 8) == X86_BOOT_SLEEP_PORT);
     TEST_ASSERT(ram[fadt + 256] == 1 && ram[fadt + 257] == 8 && ram[fadt + 259] == 1 &&
@@ -165,7 +165,7 @@ static void acpi_case(void)
                 sum0(dsdt, 87 + 14));
     TEST_ASSERT(madt + rd(madt + 4, 4) <= dsdt);
 
-    /* HSM-007/AMD: an upcall GSI appends the HSM device after COM1, its GSI
+    /* an upcall GSI appends the HSM device after COM1, its GSI
      * patched in (5, not the template's 23: a wrong offset must show). */
     static const u8 hsm[54] = {
         0x10, 0x35, '_', 'S', 'B', '_', 0x5B, 0x82, 0x2E, 'H', 'S', 'M', '0',
@@ -184,9 +184,9 @@ static void acpi_case(void)
     TEST_ASSERT(memcmp(ram + dsdt + 87 - sizeof(crs), crs, sizeof(crs)) == 0);   /* COM1 intact */
     TEST_ASSERT(memcmp(ram + dsdt + 87 + 54, s5, sizeof(s5)) == 0);
 
-    /* DM-014/AMD: a PCI window appends PCI0 last: bus 0-255, CF8-CFF, and
+    /* a PCI window appends PCI0 last: bus 0-255, CF8-CFF, and
      * the window (here [0xD000_0000, 0xE000_0000), not the template's: a
-     * wrong offset must show). DM-005/AMD: then its _PRT, inside the
+     * wrong offset must show). Then its _PRT, inside the
      * Device: both package lengths grow by its 1673 bytes. */
     static const u8 pci[98] = {
         0x10, 0x4A, 0x6E, '_', 'S', 'B', '_', 0x5B, 0x82, 0x42, 0x6E, 'P', 'C', 'I', '0',
@@ -211,8 +211,8 @@ static void acpi_case(void)
     TEST_ASSERT(memcmp(ram + dsdt + 87 + 54 + 14, pci, sizeof(pci)) == 0);
     TEST_ASSERT(dsdt + 87 + 54 + 14 + 98 + 1673 <= 0x100000);
 
-    /* DM-005/AMD: the routing, written out: INTA-INTD of slot s turn
-     * through GSI 16-19 starting at 16 + s % 4; DM-017/AMD: all four of
+    /* the routing, written out: INTA-INTD of slot s turn
+     * through GSI 16-19 starting at 16 + s % 4; all four of
      * slot 30, the watchdog's, on GSI 20. */
     static const u8 prt_head[9] = { 0x08, '_', 'P', 'R', 'T', 0x12, 0x43, 0x68, 0x80 };
     const u64 t = dsdt + 87 + 54 + 14 + 98;
@@ -247,7 +247,7 @@ static void reject_case(void)
     stage(); wr(BZ + 0x206, 0x020B, 2); reject(-1, &c);                 /* protocol 2.11 */
     stage(); wr(BZ + 0x211, 0x00, 1); reject(-1, &c);                   /* loads low */
     stage(); wr(BZ + 0x201, 0x90, 1); reject(-2, &c);                   /* header past 0x290 */
-    /* DM-014/AMD: a PCI window over RAM, over the I/O APIC, past 4 GB, or
+    /* a PCI window over RAM, over the I/O APIC, past 4 GB, or
      * wrapping; from the end of RAM right up to the I/O APIC fits. */
     c.pci_mmio_base = c.ram_size - 0x1000; c.pci_mmio_size = 0x2000;
     stage(); reject(-2, &c);

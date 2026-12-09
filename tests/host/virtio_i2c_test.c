@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
-/* DM-021: ACRN's virtio-i2c backend driven through the virtio-mmio
+/* ACRN's virtio-i2c backend driven through the virtio-mmio
  * registers like a guest driver. The adapter is a fake behind ioctl
  * (-Wl,--wrap=ioctl): every message that reaches it is recorded, so what
  * the allow-list and the chain checks let through is known exactly. */
@@ -37,7 +37,7 @@ int vm_set_gsi_irq(struct vmctx *ctx, uint32_t gsi, uint32_t op)
     return 0;
 }
 
-/* HSM-010: the transport's eventfd path, which this backend does not take. */
+/* the transport's eventfd path, which this backend does not take. */
 int vm_ioeventfd(struct vmctx *ctx, struct hv_hsm_ioeventfd *a)
 {
     (void)ctx; (void)a;

@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
-/* HV-028/common: who owns which DMA requester (see iommu.h, ADR-0043). */
+/* who owns which DMA requester (see iommu.h, ADR-0043). */
 #include <iommu.h>
 #include <spinlock.h>
 #include <printk.h>

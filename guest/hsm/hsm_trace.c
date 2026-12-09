@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /*
- * HSM-011: the Service VM's side of the hypervisor's trace and log buffers
+ * the Service VM's side of the hypervisor's trace and log buffers
  * (ACRN acrn_trace.c / acrn_hvlog.c). At load, for each pCPU and type, one
  * buffer from this VM's RAM is registered with HC_SETUP_SBUF and exposed as
  * an mmap-only misc device; the reader in userspace moves head. Design:

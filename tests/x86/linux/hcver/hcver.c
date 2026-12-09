@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /*
- * XL-020: the Service VM's privilege, end to end on x86. Two VMMCALLs from
+ * the Service VM's privilege, end to end on x86. Two VMMCALLs from
  * the guest kernel (the hypervisor refuses CPL 3): HC_VERSION, open to every
  * VM, and HC_VM_QUERY of VM2, which only the Service VM may ask about
  * another VM. ADR-0034: RAX = number in, status out; RDI = a1 in, value out.
- * A test tool, not part of the HSM (HSM-007/AMD wraps the same instruction).
+ * A test tool, not part of the HSM (which wraps the same instruction).
  * shortcut: the hsm module now covers VM0's half; this stays as the only
  * non-Service witness of HC_EPERM -- drop it once a gate checks EPERM from
  * a VM other than the Service VM some other way.

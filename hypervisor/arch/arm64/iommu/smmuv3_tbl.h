@@ -3,7 +3,7 @@
 #define ARM64_IOMMU_SMMUV3_TBL_H
 
 /*
- * HV-028/ARM (ADR-0043): the SMMUv3 formats (ARM IHI 0070) -- the 64-byte
+ * ADR-0043: the SMMUv3 formats (ARM IHI 0070) -- the 64-byte
  * stream table entry, the queue pointers, an event record and what the ID
  * registers must offer. Pure C over memory; the registers and commands are
  * in smmuv3.c. A domain's Stage-2 table is the CPU's format, built with
@@ -41,7 +41,7 @@ void smmu_event_decode(const u64 ev[4], struct smmu_event *out);
  * `addr` was refused by the domain's tables. */
 bool smmu_event_is_dma_fault(u8 type);
 
-/* HV-064: a two-level stream table. An L2 table is 2^SMMU_SPLIT STEs, one
+/* a two-level stream table. An L2 table is 2^SMMU_SPLIT STEs, one
  * 4 KB page (a table pool page); the L1 descriptor pointing at it covers
  * those StreamIDs. StreamIDs (= BDF) of up to 16 bits. */
 #define SMMU_SPLIT      6U

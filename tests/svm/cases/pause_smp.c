@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
 /*
- * SVM case "pause_smp" (HV-004 T3 scenario 3): two Service vCPUs with the
+ * SVM case "pause_smp" (scenario 3): two Service vCPUs with the
  * pause/query/resume path on the shared-core profile.
  *
  * Run on svm_xvm2, where both VMs share pCPU0/1. Service vCPU0 brings up its

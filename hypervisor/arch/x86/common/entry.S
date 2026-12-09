@@ -1,8 +1,8 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
 /*
- * Exception and interrupt entry (XL-018/019): one stub per vector -- 0-31,
+ * Exception and interrupt entry: one stub per vector -- 0-31,
  * plus the LAPIC timer, kick and spurious vectors, one per I/O APIC pin
- * (0x30-0x47, HV-019/AMD) and one per MSI slot (0x48-0x87, HV-061) --
+ * (0x30-0x47) and one per MSI slot (0x48-0x87) --
  * makes the frame
  * uniform -- error code (0 if the CPU pushed none), vector, then all GPRs --
  * and calls x86_exception(frame). The layout is struct x86_frame in cpu.c.
@@ -51,7 +51,7 @@ x86_vec_\n:
     VEC 29, 1
     VEC 30, 1
     VEC 31, 0
-    VEC 0x20, 0                         /* LAPIC timer (XL-019) */
+    VEC 0x20, 0                         /* LAPIC timer */
     VEC 0xF0, 0                         /* kick IPI */
     VEC 0xFF, 0                         /* LAPIC spurious */
     .irp n, 0x30,0x31,0x32,0x33,0x34,0x35,0x36,0x37,0x38,0x39,0x3A,0x3B,0x3C,0x3D,0x3E,0x3F,0x40,0x41,0x42,0x43,0x44,0x45,0x46,0x47

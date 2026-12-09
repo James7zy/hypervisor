@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
 /*
- * SVM case "s2fault" (HV-011/HV-012 T3): a guest's own Stage-2 fault must stop
+ * SVM case "s2fault": a guest's own Stage-2 fault must stop
  * that vCPU only, never the pCPU.
  *
  * VM0's vCPU0 reads IPA 0x80000000 — one 1 GB L1 block past the RAM window, so
@@ -10,7 +10,7 @@
  * The scenario runs on the 2x2-on-2 profile (CONFIG_SVM_XVM2): VM1's vCPU0 is
  * affined to the SAME pCPU0 as VM0's vCPU0. VM1 runs the "survivor" case,
  * which prints only at +300 ms, so its line can only appear if the pCPU kept
- * running and picked the other VM after VM0 was parked (H-242: an immediate
+ * running and picked the other VM after VM0 was parked (an immediate
  * banner would print before the fault). With the old cpu_arch_halt() the pCPU
  * dies here and the survivor never prints.
  *

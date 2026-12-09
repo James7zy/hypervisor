@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
 /*
- * HV-042/ARM: list-register placement shared by SGIs and SPIs. Pure, so the
+ * list-register placement shared by SGIs and SPIs. Pure, so the
  * host covers every rule the live LRs depend on.
  */
 #include <vgic_lr.h>
@@ -83,7 +83,7 @@ void test_vgic_lr_place(void)
         TEST_ASSERT(lr[0] == 0 && lr[1] == 0 && lr[2] == 0);
     }
 
-    /* HV-019/ARM: a passthrough SPI (want = vINTID | pINTID << 16) goes in
+    /* a passthrough SPI (want = vINTID | pINTID << 16) goes in
      * hardware-linked: HW=1 and pINTID, so the guest's deactivate releases
      * the physical SPI. Its EOI bit is pINTID bit 9 -- never set, even with
      * leftovers; the software slots still carry EOI. */
@@ -117,7 +117,7 @@ void test_vgic_lr_place(void)
         TEST_ASSERT(((lr[0] >> ICH_LR_PINTID_SHIFT) & 0x1FFFU) == 100U);
     }
 
-    /* HV-042/ARM-b: a software level line (46) in the resample set. After
+    /* a software level line (46) in the resample set. After
      * placement its slot carries EOI even with nothing left over; an edge
      * line's (40) and a HW slot's do not. */
     {

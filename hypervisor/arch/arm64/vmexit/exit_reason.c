@@ -2,7 +2,7 @@
 #include "exit_reason.h"
 
 /*
- * HV-043: ESR_EL2.EC (ARM DDI0487 D17.2.37) -> the generic exit reason. The
+ * ESR_EL2.EC (ARM DDI0487 D17.2.37) -> the generic exit reason. The
  * syndrome is arm64's; common code only counts the reason. Asm-free, so the
  * host test compiles this file directly.
  */

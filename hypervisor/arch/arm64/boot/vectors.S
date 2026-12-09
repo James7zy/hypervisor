@@ -23,7 +23,7 @@ hv_vectors:
     VECTOR_ENTRY el2_irq_entry
     VECTOR_ENTRY panic_vector
     VECTOR_ENTRY panic_vector
-    /* Lower EL, AArch64. HV-041: an SError (HCR_EL2.AMO routes it here) is
+    /* Lower EL, AArch64. An SError (HCR_EL2.AMO routes it here) is
      * the guest's own to die of -- park its vCPU, not the pCPU. FIQ stays a
      * panic: Group 0 is EL2's to configure, no guest can raise one. */
     VECTOR_ENTRY el1_sync_handler
@@ -52,7 +52,7 @@ panic_vector:
 1:  wfi
     b       1b
 
-/* HV-041: no frame save -- the vCPU is parked, and CPU_ON rebuilds it. */
+/* no frame save -- the vCPU is parked, and CPU_ON rebuilds it. */
     .globl lower_el_park_entry
 lower_el_park_entry:
     mrs     x0, esr_el2

@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
-/* HV-061/ARM: the physical ITS's encodings -- each command's fields read
+/* the physical ITS's encodings -- each command's fields read
  * back the way QEMU's arm_gicv3_its.c extracts them (IHI0069 5.3), the
  * table register values and their sizes, the ID-register refusals, and
  * the MAPD bookkeeping of bind and unbind. */
@@ -41,7 +41,7 @@ static void test_cmds(void)
     its_sync(&c, 2);
     TEST_ASSERT(OP(c) == 0x05 && c.w[0] >> 8 == 0 && c.w[2] == 2ULL << 16 && c.w[1] == 0);
 
-    /* HV-061/ARM-b: MOVI -- DeviceID [63:32], EventID [31:0] of the second
+    /* MOVI -- DeviceID [63:32], EventID [31:0] of the second
      * word, ICID [15:0] of the third. */
     its_movi(&c, 0xFF, 31, 0x12345);
     TEST_ASSERT(OP(c) == 0x01 && DEV(c) == 0xFF && c.w[0] >> 8 == 0xFFULL << 24 &&
@@ -56,7 +56,7 @@ static void test_cmds(void)
 static void test_unusable(void)
 {
     TEST_ASSERT(its_unusable(GICD_OK, GITS_OK, 4) == NULL);
-    /* HV-064/ARM-b: Devbits + 1 DeviceID bits, at most 16. */
+    /* Devbits + 1 DeviceID bits, at most 16. */
     TEST_ASSERT(its_dev_bits(GITS_OK) == 16U);
     TEST_ASSERT(its_dev_bits((GITS_OK & ~(0x1FULL << 13)) | 7ULL << 13) == 8U);
     TEST_ASSERT(its_dev_bits((GITS_OK & ~(0x1FULL << 13)) | 31ULL << 13) == 16U);
@@ -106,7 +106,7 @@ static void test_baser(void)
     TEST_ASSERT(its_baser(dev, 0, 0xD5040000ULL, 0x2001, ITS_TABLE_MAX) == 0);           /* 64 KB + 8 */
     TEST_ASSERT(its_baser(dev, 0, 0xD5040000ULL, 0x2000, ITS_TABLE_MAX) != 0);
     TEST_ASSERT(its_baser(dev, 3, 0xD5040000ULL, 256U, ITS_TABLE_MAX) == 0);
-    /* HV-064/ARM-b: the Device table's own slot holds 2^16 8-byte entries,
+    /* the Device table's own slot holds 2^16 8-byte entries,
      * not 2^16 16-byte ones (the driver then tries 15 bits). */
     TEST_ASSERT(its_baser(dev, 0, 0xD5040000ULL, 1U << 16, ITS_DEV_TABLE_MAX) != 0);
     TEST_ASSERT(its_baser(1ULL << 56 | 15ULL << 48, 0, 0xD5040000ULL, 1U << 16, ITS_DEV_TABLE_MAX) == 0);
@@ -136,7 +136,7 @@ static void test_bind(void)
     TEST_ASSERT(its_unbind_cmds(c, &n, 0x10, 1, 2) == 3 && n == 0);
     TEST_ASSERT(OP(c[0]) == 0x0F && c[0].w[1] == 1 && OP(c[1]) == 0x08 && DEV(c[1]) == 0x10 &&
                 (c[1].w[2] & V) == 0 && OP(c[2]) == 0x05);
-    /* HV-061/ARM-b: a move is MOVI to the new collection, then SYNC to the
+    /* a move is MOVI to the new collection, then SYNC to the
      * redistributor the event left (PTA: its address). */
     TEST_ASSERT(its_move_cmds(c, 0x10, 3, 2, 0x080C0000ULL >> 16) == 2);
     TEST_ASSERT(OP(c[0]) == 0x01 && DEV(c[0]) == 0x10 && c[0].w[1] == 3 && c[0].w[2] == 2);
@@ -144,7 +144,7 @@ static void test_bind(void)
     TEST_ASSERT(2U <= ITS_BATCH);
 }
 
-/* HV-064/ARM-b: a device keeps its ITT; a new one takes the first free;
+/* a device keeps its ITT; a new one takes the first free;
  * the last event gone, another device reuses it; a full pool is refused. */
 static void test_itt_pick(void)
 {

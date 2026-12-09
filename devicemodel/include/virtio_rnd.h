@@ -2,7 +2,7 @@
 #ifndef DM_VIRTIO_RND_H
 #define DM_VIRTIO_RND_H
 
-/* DM-019: the virtio entropy device (virtio 1.x 5.4), ACRN's virtio_rnd
+/* the virtio entropy device (virtio 1.x 5.4), ACRN's virtio_rnd
  * (third_party/acrn/devicemodel/virtio_rnd.c): one request queue whose
  * device-writable buffers are filled from an entropy source. */
 #include "virtio.h"

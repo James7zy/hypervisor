@@ -3,7 +3,7 @@
 #define X86_VMX_EPT_H
 
 /*
- * Intel EPT (HV-046/Intel, ACRN guest/ept.c): the leaf format for
+ * Intel EPT (ACRN guest/ept.c): the leaf format for
  * svm/npt.c's walker, which builds, edits, splits and rolls back the EPT
  * exactly as it does the NPT. SDM vol. 3C, "EPT Translation Mechanism":
  * R 0, W 1, X 2, memory type 5:3, ignore PAT 6, PS 7.

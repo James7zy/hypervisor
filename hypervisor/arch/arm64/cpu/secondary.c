@@ -58,7 +58,7 @@ void secondary_main(u32 id)
      * per-PE MAIR/TCR/TTBR0/SCTLR before touching any MMIO. */
     el2_mmu_enable();
     SYSREG_WRITE(CPTR_EL2, CPTR_EL2_INIT); /* as cpu_arch_init */
-    MDCR_EL2_INIT();                     /* as cpu_arch_init (HV-009) */
+    MDCR_EL2_INIT();                     /* as cpu_arch_init */
 
     const unsigned long rd  = BOARD_GIC_RDIST_BASE + (unsigned long)id * GICR_STRIDE;
     const unsigned long sgi = rd + GICR_SGI_OFFSET;
@@ -99,7 +99,7 @@ void secondary_main(u32 id)
                  SYSREG_READ(ICC_CTLR_EL1) | ICC_CTLR_EL1_EOIMODE);
     asm volatile("isb");
 #ifdef CONFIG_ARM_SMMUV3
-    gic_its_cpu_init(id);   /* HV-061/ARM: LPIs from the ITS (passthrough MSIs) */
+    gic_its_cpu_init(id);   /* LPIs from the ITS (passthrough MSIs) */
 #endif
 
     /* 5. Virtual timer: same host timebase as CPU0 (CNTVOFF_EL2 = 0), let the

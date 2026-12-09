@@ -4,7 +4,7 @@
 
 #include <types.h>
 
-/* Where a guest's trapped smc goes (HV-010). */
+/* Where a guest's trapped smc goes. */
 enum smc_route {
     SMC_DENY = 0,  /* answer SMCCC_NOT_SUPPORTED */
     SMC_LOCAL,     /* the hvc conduit's handler: SMCCC, PSCI, hypercalls */

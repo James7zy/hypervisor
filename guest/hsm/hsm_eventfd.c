@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /*
- * HSM-010: ioeventfd and irqfd (ACRN drivers/virt/acrn/ioeventfd.c and
+ * ioeventfd and irqfd (ACRN drivers/virt/acrn/ioeventfd.c and
  * irqfd.c). An ioeventfd completes a matching guest write in the kernel
  * and signals its eventfd: the io_req never reaches the DM. An irqfd turns
  * each signal of its eventfd into a pulse on a line of the VM through

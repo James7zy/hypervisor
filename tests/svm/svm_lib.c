@@ -72,7 +72,7 @@ void svm_gic_el1_init(void)
     __asm__ volatile("msr ICC_IGRPEN1_EL1, %0" :: "r"(1UL));
     __asm__ volatile("isb");
 
-    /* HV-018a: the vGIC now honours the guest's enable/group bits, so a
+    /* the vGIC now honours the guest's enable/group bits, so a
      * fixture must program them like a real GIC driver: distributor Group-1
      * enable, this vCPU's redistributor awake, SGIs group-1 and enabled. */
     *(volatile unsigned int *)0x08000000UL = 1U;          /* GICD_CTLR */

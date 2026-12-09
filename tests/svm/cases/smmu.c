@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
 /*
- * SVM case "smmu" (HV-028/ARM, HV-037/ARM): VM1 drives QEMU's edu device,
+ * SVM case "smmu": VM1 drives QEMU's edu device,
  * whose DMA goes through the SMMUv3 with VM1's domain (IPA 0x40200000 +
  * 2 MB -> PA 0xC0200000). VM1 is given the function: its configuration
  * space answers through the hypervisor's trapped ECAM, and its BAR, which
@@ -16,9 +16,9 @@
  *      hypervisor reports the fault (the gate expects its line).
  *   3. VM0's function through VM1's window: its BAR moved onto VM1's and
  *      its decoding turned off -- both writes must be dropped.
- *   HV-061/ARM: VM1, a static VM given a PCI function, has a vITS (its
+ *   VM1, a static VM given a PCI function, has a vITS (its
  *   MSIs' translator): the ITS frame answers as one.
- * HV-064 (SMMU_BRIDGE): the same with VM1's edu behind a PCIe root port.
+ * SMMU_BRIDGE: the same with VM1's edu behind a PCIe root port.
  * VM0 runs smmu_unassigned: a second edu at 00:03.0 whose StreamID nobody
  * was given, driven raw (its ECAM page and BAR are device windows). VM0's
  * RAM is identity-mapped, so an untranslated copy would arrive in its own
@@ -29,11 +29,11 @@
 
 #define ECAM_BASE 0x3f000000UL
 #define OTHER     (ECAM_BASE + (0x18UL << 12))      /* 00:03.0, VM0's */
-/* 00:02.0 -- HV-064/ARM-b: behind the root port too, VM1 sees its edu
+/* 00:02.0 -- behind the root port too, VM1 sees its edu
  * there, at the port's slot (host 01:00.0, StreamID 0x100). */
 #define VM1_ECAM  (ECAM_BASE + (0x10UL << 12))
 #ifdef SMMU_BRIDGE
-/* HV-064: its BAR in the port's window, after bus 0's BARs. */
+/* its BAR in the port's window, after bus 0's BARs. */
 #define VM1_BAR   0x10200000UL
 #define VM0_BAR   0x10000000UL
 #else

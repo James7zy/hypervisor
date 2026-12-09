@@ -3,13 +3,13 @@
 #define HV_GIC_ITS_H
 
 /*
- * HV-061/ARM (ADR-0044): the physical GICv3 ITS (IHI0069 chapter 5) as the
+ * ADR-0044: the physical GICv3 ITS (IHI0069 chapter 5) as the
  * arm64 MSI remapping table of passed-through PCI functions. MSI slot k is
  * LPI ITS_LPI_BASE + k; the device writes EventID = its vector index to the
  * ITS doorbell, the ITS knows the DeviceID (= host BDF) from the bus, and the
  * device's ITT -- filled only here -- maps the event to that LPI on the
  * collection of the pCPU that runs the vCPU the guest's vITS sends it to
- * (HV-061/ARM-b; vCPU0 while it sends it nowhere). gic_its_tbl.c holds the
+ * (vCPU0 while it sends it nowhere). gic_its_tbl.c holds the
  * encodings (host-tested), gic_its.c the EL2 driver.
  */
 #include <types.h>
@@ -19,7 +19,7 @@
 #define ITS_PROP_SIZE   ((1U << ITS_ID_BITS) - ITS_LPI_BASE)   /* 8 KB, a byte per LPI */
 #define ITS_PEND_SIZE   ((1U << ITS_ID_BITS) / 8U)             /* 2 KB, a bit per INTID */
 #define ITS_EVENT_BITS  5U          /* EventID = vector index, < PCI_VMSIX_MAX */
-/* HV-064/ARM-b: DeviceIDs of up to 16 bits (a host BDF on any bus), as
+/* DeviceIDs of up to 16 bits (a host BDF on any bus), as
  * many as GITS_TYPER.Devbits and the Device table's slot allow, at least
  * bus 0's 256. An ITT only for a device with a bound event, from a pool:
  * each holds at least one of the PTDEV_MSI_MAX slots. */
@@ -60,7 +60,7 @@ u64 its_rdbase(u64 gits_typer, u64 gicr_typer, u64 gicr_pa);
  * 0 if the table outgrows its slot of `max` bytes. Inner shareable,
  * write-back. */
 u64 its_baser(u64 cur, u32 psz, u64 pa, u32 n, u32 max);
-/* HV-064/ARM-b: the DeviceID bits to use: GITS_TYPER.Devbits + 1, at most
+/* the DeviceID bits to use: GITS_TYPER.Devbits + 1, at most
  * ITS_DEV_BITS. */
 u32 its_dev_bits(u64 gits_typer);
 
@@ -72,12 +72,12 @@ u32 its_dev_bits(u64 gits_typer);
 u32 its_bind_cmds(struct its_cmd *c, u8 *n_ev, u32 dev, u32 ev, u32 lpi, u32 icid,
                   u64 itt, u64 rd);
 u32 its_unbind_cmds(struct its_cmd *c, u8 *n_ev, u32 dev, u32 ev, u64 rd);
-/* HV-061/ARM-b: moving a mapped event to collection `icid`: MOVI, then
+/* moving a mapped event to collection `icid`: MOVI, then
  * SYNC to the redistributor it left (`rd_old`), as Linux's its_send_movi
  * does -- the move is complete once that one has let go of it. Returns 2. */
 u32 its_move_cmds(struct its_cmd *c, u32 dev, u32 ev, u32 icid, u64 rd_old);
 
-/* HV-064/ARM-b: an ITT of the pool, the DeviceID it serves and how many
+/* an ITT of the pool, the DeviceID it serves and how many
  * of its events are mapped (free at 0). its_itt_pick: the one `dev`
  * holds, else the first free one, else n. */
 struct its_itt {

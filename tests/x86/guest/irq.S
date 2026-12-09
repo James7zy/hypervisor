@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
 /*
- * x86 test guest "irq" (HV-042/AMD slice B1), VM0. It first spins on the
+ * x86 test guest "irq", VM0. It first spins on the
  * TSC past a 10 ms quantum (4 x 10^8 cycles: ~100-200 ms at the host TSC
  * rate TCG passes through; a quantum switches only with VM1 queued), so
  * VM1 ("irq1") has run and parked its vCPU: this one is then alone on
@@ -34,7 +34,7 @@
  *        unmask); level RTE5 0x63 raised while masked arrives on unmask,
  *        again after the first EOI (still high), and not after the second
  *        handler lowers the line before its EOI; remote IRR is then clear
- *   0x400 CR8 (HV-042/Intel: TPR shadow, or CR8 exits without it): CR8 5
+ *   0x400 CR8 (TPR shadow, or CR8 exits without it): CR8 5
  *        holds a SELF_IPI 0x45 with IF = 1, reads back 5 and as TPR 0x50;
  *        CR8 0 lets it in -- at once on VMX (the TPR-below-threshold or
  *        CR8 exit), at the next exit on SVM (V_TPR, svm.c's ponytail)

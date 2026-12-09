@@ -20,7 +20,7 @@
 void SVM_ENTRY _start(void)
 {
     svm_puts("SVM: hello from VM1\n");
-    /* HV-010: not the Service VM -- a Trusted OS smc is denied, not
+    /* not the Service VM -- a Trusted OS smc is denied, not
      * forwarded (the "[hv] ... denied" line in dual.txt). */
     if (svm_smc(0xB2000000UL, 0) == ~0UL)
         svm_puts("SVM: VM1 smc Trusted OS == NOT_SUPPORTED\n");

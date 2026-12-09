@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
-/* HV-042: the generic virq core (see virq.h, ADR-0033). */
+/* the generic virq core (see virq.h, ADR-0033). */
 #include <virq.h>
 #include <vm.h>
 #include <ptdev.h>
@@ -20,7 +20,7 @@ void virq_init(struct vm *m)
     m->virq.thr_timer = HV_TIMER_INIT(throttle_end);
 }
 
-/* HV-036, under virq.lock: may a delivery on `virq` (owned by `owner`) go
+/* Under virq.lock: may a delivery on `virq` (owned by `owner`) go
  * now? No: it is held in thr_pend for the window's end. The Service VM's
  * device model and passthrough sources are throttled; the vuart and the
  * io_req upcall are the hypervisor's own and never are. */
@@ -82,7 +82,7 @@ int virq_set_level(struct vm *m, u32 virq, u8 src, bool high)
         return -1;
     spin_lock(&m->virq.lock);
     struct virq_line *l = &m->virq.line[virq];
-    /* XL-010: the first level driver claims an unclaimed line as a level
+    /* the first level driver claims an unclaimed line as a level
      * line, as the first pulser claims an edge one (never PTDEV), and keeps
      * it for the VM's life (the ponytail note at virq_pulse). */
     if (l->owner == VIRQ_SRC_NONE && src != VIRQ_SRC_PTDEV)
@@ -128,7 +128,7 @@ int virq_pulse(struct vm *m, u32 virq, u8 src)
     /* PTDEV lines are claimed only by ptdev_assign: a pulse racing a
      * release must not take the freed line back with no binding behind it.
      * ponytail: a pulser keeps its line for the VM's life (no un-claim for
-     * the DM); add one with a VM reset path (HV-027) or DM line release. */
+     * the DM); add one with a VM reset path or DM line release. */
     if (l->owner == VIRQ_SRC_NONE && src != VIRQ_SRC_PTDEV)
         *l = (struct virq_line){ src, 0, 0 };
     ok = !l->level && l->owner == src;
@@ -182,7 +182,7 @@ void virq_throttle_reset(struct vm *m)
     hv_timer_del(&t->thr_timer);
 }
 
-/* HV-036: the window closes. Deliver what it held -- an edge once however
+/* the window closes. Deliver what it held -- an edge once however
  * many arrived, a level line only if still asserted, a released line not at
  * all -- and, if it held anything, open the next window: that delivery is
  * its first. Outside virq.lock, as every delivery (lock order above). */

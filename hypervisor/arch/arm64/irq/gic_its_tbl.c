@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
-/* HV-061/ARM: the physical ITS's command and register encodings (see
+/* the physical ITS's command and register encodings (see
  * gic_its.h); no MMIO, so the host tests build it as is. */
 #include "gic_its.h"
 

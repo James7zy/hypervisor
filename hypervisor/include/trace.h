@@ -3,7 +3,7 @@
 #define HV_TRACE_H
 
 /*
- * HV-032: trace events into this pCPU's SBUF_TRACE buffer, in ACRN's
+ * trace events into this pCPU's SBUF_TRACE buffer, in ACRN's
  * format (debug/trace.c): ids from ACRN's trace.h, one 32-byte entry per
  * event, timestamped with cpu_arch_now(). Nothing is written while the
  * Service VM has registered no buffer; release builds compile it out.
@@ -13,7 +13,7 @@
 #define TRACE_VM_EXIT                    0x10U     /* e = exit reason, f = guest pc */
 #define TRACE_VMEXIT_EXTERNAL_INTERRUPT  0x10001U  /* e = physical interrupt */
 #define TRACE_VMEXIT_VMCALL              0x10012U  /* e = vmid, f = call number */
-/* HSM-003: sched_loop enters a vCPU it picked (switch-in or self re-pick):
+/* sched_loop enters a vCPU it picked (switch-in or self re-pick):
  * e = vmid, f = vCPU index | TRACE_SCHED_PREEMPTED when the vCPU before it
  * was preempted while running (its quantum, or a pause to confirm). ACRN's
  * id; ACRN's payload is the two vCPUs' names (TRACE_16STR), not this. */

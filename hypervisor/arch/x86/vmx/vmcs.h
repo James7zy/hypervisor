@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
-/* VMCS field encodings, exit reasons and control bits HV-058 uses (Intel
+/* VMCS field encodings, exit reasons and control bits the backend uses (Intel
  * SDM vol. 3 appendix B and C; ACRN include/arch/x86/asm/vmx.h). */
 #ifndef X86_VMX_VMCS_H
 #define X86_VMX_VMCS_H

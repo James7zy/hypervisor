@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
 /*
- * SVM case "sysoff_peer" (HV-033), VM1 of the svm_dual profile: outlives
+ * SVM case "sysoff_peer", VM1 of the svm_dual profile: outlives
  * VM0's power-off by 300 ms, says so, then powers off as the last VM --
  * which powers the platform off (QEMU exits).
  */

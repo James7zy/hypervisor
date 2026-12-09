@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
-/* DM-012/common: the PCI core -- configuration reads and writes (read-only
+/* the PCI core -- configuration reads and writes (read-only
  * and write-1-to-clear bits), BAR sizing, allocation and decoding through
  * the MMIO table, and the host bridge's identity. */
 #include <errno.h>
@@ -12,7 +12,7 @@
 int tests_run;
 int tests_failed;
 
-/* DM-006/AMD: the arch's INTx routing (x86's rotation) and the line. */
+/* the arch's INTx routing (x86's rotation) and the line. */
 uint32_t pci_intx_gsi(int slot, int pin) { return 16U + (uint32_t)(slot + pin) % 4U; }
 
 static struct { int n, rc; uint32_t gsi, op; } line;
@@ -28,7 +28,7 @@ int vm_set_gsi_irq(struct vmctx *ctx, uint32_t gsi, uint32_t op)
     line.n++; line.gsi = gsi; line.op = op;
     return line.rc;
 }
-/* H-284: pci_vm_created's window call (vmmapi.c, not linked). */
+/* pci_vm_created's window call (vmmapi.c, not linked). */
 int vm_set_mmio_window(struct vmctx *ctx, uint64_t base, uint64_t size)
 {
     (void)ctx; (void)base; (void)size;
@@ -357,7 +357,7 @@ static void window(void)
     init_pci(NULL, 0, 0);
 }
 
-/* DM-006/AMD: the capability chain -- linked from 0x34 then from each
+/* the capability chain -- linked from 0x34 then from each
  * header, dword aligned, read-only; and INTx as a level line. */
 static void caps(void)
 {
@@ -430,7 +430,7 @@ static void caps(void)
     init_pci(NULL, 0, 0);
 }
 
-/* DM-016: vdev_baraddr follows every decode change of a memory BAR --
+/* vdev_baraddr follows every decode change of a memory BAR --
  * out at the old place, then in at the new one -- and skips a move the
  * MMIO table refused. */
 static struct { int n, idx[8], on[8]; uint64_t addr[8]; } ba;

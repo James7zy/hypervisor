@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
-/* DM-001: vmmapi over the HSM ioctls (see vmmapi.h). */
+/* vmmapi over the HSM ioctls (see vmmapi.h). */
 #include <errno.h>
 #include <fcntl.h>
 #include <stdlib.h>

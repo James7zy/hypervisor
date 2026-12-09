@@ -3,7 +3,7 @@
 #define HV_PGPOOL_H
 
 /*
- * HV-046/common: the 4 KB page pool every arch's second-stage tables draw
+ * the 4 KB page pool every arch's second-stage tables draw
  * from (arm64 Stage-2 and AMD NPT today; Intel EPT later). A bitmap over
  * memory the arch provides: pages come back zeroed, exhaustion is NULL.
  */

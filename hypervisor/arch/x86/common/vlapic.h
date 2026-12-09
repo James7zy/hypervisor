@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
 /*
- * Virtual local APIC register model (HV-042/AMD slices B1, C, B2): the
+ * Virtual local APIC register model: the
  * xAPIC register page and x2APIC MSRs of one vCPU, priority (TPR / PPR /
  * ISR / IRR), the timer, and ICR decoding and destination matching. No hardware access: svm.c owns injection,
  * and the host tests compile this file directly. After ACRN vlapic.c and
@@ -57,7 +57,7 @@ int  vlapic_msr(struct x86_vlapic *l, u32 msr, bool wr, u64 *val, u64 now);
 u64  vlapic_apic_base(const struct x86_vlapic *l);
 int  vlapic_set_apic_base(struct x86_vlapic *l, u64 val);
 struct vlapic_ipi vlapic_icr(const struct x86_vlapic *l);
-/* HV-061 (ADR-0044): an MSI -- a write of `data` to `addr` (SDM 10.11):
+/* ADR-0044: an MSI -- a write of `data` to `addr` (SDM 10.11):
  * false unless addr is 0xFEExxxxx (upper half 0) and the delivery mode
  * fixed or lowest priority; else `ipi` is the message as an IPI from no
  * vCPU, always edge (PCI MSIs are; the trigger bit is ignored, as Linux
@@ -71,8 +71,8 @@ int  vlapic_msi_target(const struct vlapic_ipi *ipi, const struct x86_vlapic *l,
 /* Whether `dst` is a destination of `ipi`, sent by `src` (SDM 10.6.2). */
 bool vlapic_ipi_hits(const struct vlapic_ipi *ipi, const struct x86_vlapic *src,
                      const struct x86_vlapic *dst);
-/* Whether INIT / SIPI `ipi` from vCPU `src_idx` targets vCPU `idx` (HV-054
- * L2). By index, not by the target's APIC ID register: an AP that never ran
+/* Whether INIT / SIPI `ipi` from vCPU `src_idx` targets vCPU `idx`.
+ * By index, not by the target's APIC ID register: an AP that never ran
  * has a vLAPIC that was never reset. Its LDR is 0 until then, so a logical
  * destination never names it. */
 bool vlapic_startup_hits(const struct vlapic_ipi *ipi, u32 src_idx, u32 idx);

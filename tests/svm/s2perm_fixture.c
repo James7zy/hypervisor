@@ -29,7 +29,7 @@ static bool check_leaves(const u64 *table, u32 level, u64 base,
         }
         u64 expected;
         if (ipa < S2_L1_BLOCK) {
-            /* XL-003/ARM: a device leaf only inside the VM's own window. */
+            /* a device leaf only inside the VM's own window. */
             bool inside = false;
             for (u32 w = 0; w < VM_MAX_DEV_WIN; w++)
                 inside |= c->dev_win[w].size && ipa >= c->dev_win[w].base &&

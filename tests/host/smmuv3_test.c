@@ -1,8 +1,8 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
-/* HV-028/ARM: SMMUv3 formats -- the stream table entries read back field by
+/* SMMUv3 formats -- the stream table entries read back field by
  * field the way QEMU's smmuv3-internal.h extracts them (32-bit words), the
  * queue pointer arithmetic across the wrap, event decoding and the ID
- * register check; HV-064: the two-level table's L1 descriptor. */
+ * register check; the two-level table's L1 descriptor. */
 #include "host_test.h"
 #include "../../hypervisor/arch/arm64/iommu/smmuv3_tbl.h"
 
@@ -41,7 +41,7 @@ static void test_ste(void)
     TEST_ASSERT(field(ste, 1, 27, 5) == 0U && field(ste, 2, 27, 1) == 0U);  /* S1CDMAX, S1STALLD */
 }
 
-/* HV-064: an L1 descriptor as QEMU's smmu_find_ste reads it -- Span in
+/* an L1 descriptor as QEMU's smmu_find_ste reads it -- Span in
  * bits 4:0 (2^(Span - 1) STEs), L2Ptr in 51:6. */
 static void test_l1(void)
 {
@@ -96,7 +96,7 @@ static void test_idr(void)
     TEST_ASSERT(smmu_idr_unusable(idr0, idr1, idr5) == NULL);
     TEST_ASSERT(smmu_idr_unusable(idr0 & ~1U, idr1, idr5) != NULL);         /* stage 1 only */
     TEST_ASSERT(smmu_idr_unusable(idr0 & ~(3U << 27), idr1, idr5) != NULL); /* linear only */
-    /* HV-064: the StreamID bits the stream table covers. */
+    /* the StreamID bits the stream table covers. */
     TEST_ASSERT(smmu_sid_bits(idr1) == 16U);
     TEST_ASSERT(smmu_sid_bits((idr1 & ~0x3FU) | 32U) == 16U);
     TEST_ASSERT(smmu_sid_bits((idr1 & ~0x3FU) | 8U) == 8U);

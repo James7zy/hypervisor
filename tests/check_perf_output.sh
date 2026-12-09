@@ -1,6 +1,6 @@
 #!/bin/sh
 # SPDX-License-Identifier: BSD-3-Clause
-# make bench oracle (XL-016): every named metric must have a line
+# make bench oracle: every named metric must have a line
 #   PERF <name> n=<n> min=<t> median=<t> p99=<t> freq=<hz>
 # with n >= 1000, 0 < min <= median <= p99 and freq > 0. No thresholds:
 # TCG timing is for comparison, not pass/fail. Prints ticks and ns.

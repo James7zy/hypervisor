@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
-/* DM-005/common: which of the DM's interrupt lines are taken (ACRN
+/* which of the DM's interrupt lines are taken (ACRN
  * pci_irq_reserve / pirq_alloc_pin, without INTx sharing: virtio-mmio
  * lines are not shared). A line number is the HSM SET_IRQLINE virq, the
  * target VM's own line (ADR-0034); the arch's layout gives the range, and

@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
 /*
- * SVM case "sysoff" (HV-033), VM0 of the svm_dual profile: the Service VM
+ * SVM case "sysoff", VM0 of the svm_dual profile: the Service VM
  * powers off first. VM1 (sysoff_peer.c) is still on, so the platform must
  * stay up until VM1 powers off too.
  */

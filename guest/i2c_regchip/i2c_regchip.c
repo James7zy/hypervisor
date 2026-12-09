@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /*
- * i2c_regchip: the Linux gate's I2C adapter in the Service VM (DM-021). The
+ * i2c_regchip: the Linux gate's I2C adapter in the Service VM. The
  * gate kernel has no I2C controller, and the in-tree test adapter i2c-stub
  * is SMBus-only (no master_xfer): the DM's virtio-i2c, like ACRN's, needs a
  * plain-I2C adapter because it forwards I2C_RDWR messages. This one has a

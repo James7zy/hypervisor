@@ -1,9 +1,9 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
 /*
- * HV-053: the x86 MMIO instruction decoder and emulator, bhyve / ACRN style:
+ * the x86 MMIO instruction decoder and emulator, bhyve / ACRN style:
  * feed encodings, check length, width, direction and fields, then run the
  * emulation on a register file and check what it stores or loads.
- * HV-024/x86: SUB, CMP, AND, OR, TEST, Group 1, BT, XCHG, MOVS (and STOS)
+ * SUB, CMP, AND, OR, TEST, Group 1, BT, XCHG, MOVS (and STOS)
  * are held against the host CPU itself: the same bytes run on plain memory
  * (run_insn) and through the emulator, over operand tables with the carry,
  * overflow, zero and sign edges at every size; registers, memory and the

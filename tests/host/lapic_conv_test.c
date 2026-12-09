@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
-/* HV-042/AMD slice A: TSC delta -> LAPIC initial count (x86.h), with
+/* TSC delta -> LAPIC initial count (x86.h), with
  * TCG-like rates (TSC 3 GHz, LAPIC 62.7 MHz at divide 16). */
 #include "../../hypervisor/arch/x86/common/x86.h"
 #include "host_test.h"

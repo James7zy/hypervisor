@@ -3,7 +3,7 @@
 #define DM_INOUT_H
 
 /*
- * DM-012/AMD: the port I/O table, the MMIO table's (mem.h) twin for port
+ * the port I/O table, the MMIO table's (mem.h) twin for port
  * requests (ABI 1.3) -- ACRN devicemodel inout.h: the same names, struct
  * inout_port field order and handler signature (ADR-0024). A range table
  * like mem.c, not ACRN's per-port array: a handful of ranges.

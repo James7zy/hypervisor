@@ -8,13 +8,13 @@
  *  2. wfi -- HCR.TWI traps it (QEMU: target/arm/tcg/op_helper.c
  *     check_wfx_trap reports ELR AT the instruction); the handler advances
  *     past it as a no-op. Reaching the next print proves the return path.
- *  3. wfe -- not trapped since HV-009 (TWE clear); it returns in place.
- *  4. HV-009 ID filter: ID_AA64DFR0_EL1.PMUVer reads 0 (cortex-a72 has
+ *  3. wfe -- not trapped (TWE clear); it returns in place.
+ *  4. ID filter: ID_AA64DFR0_EL1.PMUVer reads 0 (cortex-a72 has
  *     PMUv3, so only the hide table makes it 0), and MDSCR_EL1 -- a debug
  *     register (Op0=2) trapped by MDCR_EL2.TDA, sharing CRn=0 with the ID
  *     group -- reads 0, not the ID_ISAR2_EL1 value the old decode forwarded.
  *
- * HCR.TSC/handle_smc is covered by the "psci" case (HV-010).
+ * HCR.TSC/handle_smc is covered by the "psci" case.
  */
 #include "../svm_lib.h"
 
@@ -51,7 +51,7 @@ void SVM_ENTRY _start(void)
 {
     svm_puts(midr_impl_ok() ? "SVM: TID3 MIDR forwarded (impl=0x41)\n"
                             : "SVM: TID3 MIDR BAD\n");
-    /* HV-034: alone on its pCPU, a bare wfi is not trapped -- it sleeps on
+    /* alone on its pCPU, a bare wfi is not trapped -- it sleeps on
      * the hardware until an interrupt. Arm the virtual timer as the wake
      * source, then sleep. */
     {

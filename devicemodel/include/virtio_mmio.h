@@ -2,8 +2,8 @@
 #ifndef DM_VIRTIO_MMIO_H
 #define DM_VIRTIO_MMIO_H
 
-/* DM-006/ARM: the virtio-mmio v2 transport (virtio 1.x 4.2.2, modern only,
- * ADR-0011). One instance per device; its registers are a DM-010 range. */
+/* the virtio-mmio v2 transport (virtio 1.x 4.2.2, modern only,
+ * ADR-0011). One instance per device; its registers are an MMIO range. */
 #include <stdint.h>
 #include "virtio.h"
 
@@ -26,7 +26,7 @@ struct virtio_mmio_dev {
     uint32_t dev_feat_sel, drv_feat_sel, queue_sel;
     uint64_t drv_features;          /* assembled from both driver windows */
     uint16_t qmax[VIRTIO_MMIO_MAX_QUEUES];  /* backend's ring maxima */
-    /* HSM-010 (virtio_where.eventfds): -1, or the irqfd of `irq`; then
+    /* virtio_where.eventfds: -1, or the irqfd of `irq`; then
      * kick_fd[q] is queue q's ioeventfd, which the DM loop waits on. */
     int irq_fd;
     int kick_fd[VIRTIO_MMIO_MAX_QUEUES];
@@ -39,7 +39,7 @@ struct virtio_mmio_dev {
  * register the window. 0, or a register_mem() error (nothing changed). */
 int virtio_mmio_init(struct virtio_mmio_dev *t, struct virtio_base *base,
                      uint32_t device_id, uint64_t ipa, uint32_t irq);
-/* HSM-010: the three counts above, summed over the devices on eventfds. */
+/* the three counts above, summed over the devices on eventfds. */
 void virtio_mmio_eventfd_counts(unsigned long long *io_notifies,
                                 unsigned long long *kicks, unsigned long long *irqfds);
 

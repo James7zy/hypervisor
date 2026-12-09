@@ -2,8 +2,8 @@
 #ifndef DM_VIRTIO_CONSOLE_H
 #define DM_VIRTIO_CONSOLE_H
 
-/* DM-007: a single-port virtio-console whose port echoes: bytes the guest
- * transmits come back as its input. Real pty/socket ports belong to DM-011. */
+/* a single-port virtio-console whose port echoes: bytes the guest
+ * transmits come back as its input. Real pty/socket ports are not supported. */
 #include <stdint.h>
 #include "virtio.h"
 

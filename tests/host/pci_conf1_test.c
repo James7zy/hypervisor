@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
-/* DM-012/AMD: the port I/O table (ranges, directions, widths) and PCI
+/* the port I/O table (ranges, directions, widths) and PCI
  * configuration mechanism #1 in front of the PCI core -- Linux's probe
  * (pci_check_type1 / pci_sanity_check) and 1/2/4-byte data-port access. */
 #include <errno.h>
@@ -22,7 +22,7 @@ int vm_set_gsi_irq(struct vmctx *ctx, uint32_t gsi, uint32_t op)
     (void)ctx; (void)gsi; (void)op;
     return 0;
 }
-/* H-284: pci_vm_created's window call (vmmapi.c, not linked). */
+/* pci_vm_created's window call (vmmapi.c, not linked). */
 int vm_set_mmio_window(struct vmctx *ctx, uint64_t base, uint64_t size)
 {
     (void)ctx; (void)base; (void)size;
@@ -160,7 +160,7 @@ static void test_conf1(void)
     out(0xCF8, 4, CF8(0, 0, 0, 0x08));
     TEST_ASSERT((in(0xCFC, 4) >> 16) == 0x0600);
 
-    /* DM-006/AMD: INTx lines rotate over GSI 16-19 by slot and pin, as
+    /* INTx lines rotate over GSI 16-19 by slot and pin, as
      * PCI0's _PRT says (x86_boot_intx_gsi; layout test checks the base). */
     TEST_ASSERT(pci_intx_gsi(0, 0) == 16 && pci_intx_gsi(1, 0) == 17 && pci_intx_gsi(3, 0) == 19 &&
                 pci_intx_gsi(4, 0) == 16 && pci_intx_gsi(1, 3) == 16 && pci_intx_gsi(31, 1) == 16 &&

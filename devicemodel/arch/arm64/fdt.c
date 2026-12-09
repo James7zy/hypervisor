@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
 /* ADR-0039: a flattened device tree builder (version 17) and the ARM guest
  * tree the DM gives a VM it launches -- the nodes guest/qemu_virt.dts gives
- * VM2 (HV_VM=2), with the DM's RAM in the memory node. DM-014/ARM: psci,
+ * VM2 (HV_VM=2), with the DM's RAM in the memory node. The psci,
  * cpus, timer and the GIC are taken from the Service VM's own tree, every
  * other host node is left out; a bounds-checked reader below, no libfdt.
  * ponytail: the reader only finds nodes and properties; editing a tree in
@@ -126,7 +126,7 @@ static void prop_u32(struct fdt *f, const char *name, uint32_t v)
     prop_cells(f, name, &v, 1);
 }
 
-/* DM-014/ARM: the Service VM's tree, read only. Every offset stays inside
+/* the Service VM's tree, read only. Every offset stays inside
  * the structure block and every name inside its block, so a malformed
  * tree is refused rather than read past. */
 struct host {
@@ -382,7 +382,7 @@ size_t guest_fdt_build(void *buf, size_t cap, const struct guest_dt *dt)
     end(&f);
 
     /* The conduit is the hypervisor's, whatever the host's firmware uses.
-     * PSCI over smc would get the same answers (HV-010), but hvc names the
+     * PSCI over smc would get the same answers, but hvc names the
      * hypervisor as the callee; a User VM's smc never reaches firmware. */
     begin(&f, "psci");
     copy(&f, &h, hn.psci, "compatible");
@@ -427,7 +427,7 @@ size_t guest_fdt_build(void *buf, size_t cap, const struct guest_dt *dt)
     PROP_STR(&f, "clock-names", "uartclk\0apb_pclk");
     end(&f);
 
-    /* DM-017: the hypervisor's watchdog -- a real-time VM's too. */
+    /* the hypervisor's watchdog -- a real-time VM's too. */
     snprintf(name, sizeof(name), "watchdog@%llx", (unsigned long long)GUEST_WDT_BASE);
     begin(&f, name);
     PROP_STR(&f, "compatible", "arm,sp805\0arm,primecell");
@@ -443,9 +443,9 @@ size_t guest_fdt_build(void *buf, size_t cap, const struct guest_dt *dt)
     PROP_STR(&f, "clock-names", "wdog_clk\0apb_pclk");
     end(&f);
 
-    /* DM-013: a real-time VM gets neither (the DM does not serve it). */
+    /* a real-time VM gets neither (the DM does not serve it). */
     if (!dt->rtvm) {
-        /* DM-015/ARM: the DM's RTC; no interrupts property (no alarm). The AMBA
+        /* the DM's RTC; no interrupts property (no alarm). The AMBA
          * bus reads its PrimeCell IDs, with apb_pclk enabled. */
         snprintf(name, sizeof(name), "rtc@%llx", (unsigned long long)GUEST_RTC_BASE);
         begin(&f, name);
@@ -460,14 +460,14 @@ size_t guest_fdt_build(void *buf, size_t cap, const struct guest_dt *dt)
         end(&f);
     }
 
-    /* DM-012/ARM: the DM's PCI bus 0, as QEMU virt describes its own --
+    /* the DM's PCI bus 0, as QEMU virt describes its own --
      * ECAM, the 32-bit MMIO window, INTx through the GIC by the layout's
      * swizzle (16 entries: the mask keeps slot bits 1:0 and the pin). No
-     * I/O window. HV-021: MSIs through the vITS, DeviceID = RID. HV-037/ARM:
+     * I/O window. MSIs through the vITS, DeviceID = RID.
      * a real-time VM's with its passed-through function is the
      * hypervisor's: the same ECAM, window and INTx swizzle -- the host's,
      * so the function's INTx is the SPI the DM binds (guest_pt_intx) --
-     * and (HV-061/ARM) its MSIs through the same vITS, the hypervisor's. */
+     * and its MSIs through the same vITS, the hypervisor's. */
     if (!dt->rtvm || dt->pt_pci) {
         snprintf(name, sizeof(name), "pcie@%llx", (unsigned long long)GUEST_PCI_ECAM);
         begin(&f, name);
@@ -511,7 +511,7 @@ size_t guest_fdt_build(void *buf, size_t cap, const struct guest_dt *dt)
         end(&f);
     }
 
-    /* DM-005/ARM: the gsi -> SPI mapping lives here, in the arm64 layout. */
+    /* the gsi -> SPI mapping lives here, in the arm64 layout. */
     for (unsigned int i = 0; i < GUEST_VIRTIO_SLOTS; i++) {
         uint64_t ipa = GUEST_VIRTIO_BASE + i * GUEST_VIRTIO_STRIDE;
         uint32_t reg[4] = { HI(ipa), LO(ipa), 0, (uint32_t)GUEST_VIRTIO_STRIDE };
@@ -537,7 +537,7 @@ size_t guest_fdt_build(void *buf, size_t cap, const struct guest_dt *dt)
 
     /* The host's GIC node at the layout's address (host_find), as the vGIC
      * emulates it: v3, one redistributor per vCPU; with the PCI bus, the
-     * hypervisor's vITS as its child (HV-021). */
+     * hypervisor's vITS as its child. */
     begin(&f, hn.gic_name);
     PROP_STR(&f, "compatible", "arm,gic-v3");
     prop_u32(&f, "#interrupt-cells", 3);

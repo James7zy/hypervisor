@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
 /*
- * SVM case "hcall" (HV-005): the hypercall ABI seen from the guest side.
+ * SVM case "hcall": the hypercall ABI seen from the guest side.
  *
  * ONE binary is loaded for both VMs of the svm_dual profile (SVM_BIN and
  * SVM_BIN2 point at the same .bin), so nothing here may be baked in per VM:
@@ -11,7 +11,7 @@
  * Asserted per VM: HC_VERSION answers the current ABI version; the self query reports
  * vmid/service/online as that VM's own; querying the other VM succeeds for
  * the Service VM and is refused with HC_EPERM for the guest; an unused id in
- * the vendor range answers HC_ENOSYS. HV-004 adds the pause/resume pair: the
+ * the vendor range answers HC_ENOSYS. Then the pause/resume pair: the
  * guest is refused HC_VM_PAUSE, the Service VM pauses it (query bit 32 = 1),
  * resumes it, and reports the repeated resume as HC_EBUSY -- while the guest
  * watches its own counter and has to see a >1 s hole where the freeze was.
@@ -27,7 +27,7 @@
 
 #define HC_UNUSED 0x8600FE00UL
 #define SMCCC_CALL_COUNT 0x8600FF00UL
-/* H-244: the pre-H-244 wire (owner 7) and the vendor range's Call UID. */
+/* the old wire (owner 7) and the vendor range's Call UID. */
 #define HC_OLD_VERSION   0x87000000UL
 #define SMCCC_CALL_UID   0x8600FF01UL
 #define PSCI_FEATURES    0x8400000AUL
@@ -122,7 +122,7 @@ static void expect(int ok, const char *what)
     svm_puts("\n");
 }
 
-/* bit 32 of the query word: the target is paused (HV-004 F5). */
+/* bit 32 of the query word: the target is paused. */
 static unsigned long paused_bit(unsigned long x1)
 {
     return (x1 & HC_VM_QUERY_PAUSED) != 0;
@@ -243,7 +243,7 @@ void SVM_ENTRY _start(void)
     svm_puts("\n");
     expect(rc == HC_ENOSYS, "unused rc");
 
-    /* H-244: the old owner-7 wire is gone, the Call UID names this
+    /* the old owner-7 wire is gone, the Call UID names this
      * hypervisor, and PSCI_FEATURES advertises SMCCC_VERSION (SMCCC 1.1). */
     {
         unsigned long w[4];
@@ -258,7 +258,7 @@ void SVM_ENTRY _start(void)
     }
 
     /*
-     * HV-004: pause and resume, the two halves exclusive by role (same image
+     * pause and resume, the two halves exclusive by role (same image
      * on both VMs). The guest asks first and must be refused -- before the
      * Service VM's freeze can hide the answer -- then watches its own time
      * base while the Service VM freezes it for 2 s. Both timelines are fixed

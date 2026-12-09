@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
-/* DM-004/AMD: the x86 guest's GPA layout for VMs the DM launches, the
+/* the x86 guest's GPA layout for VMs the DM launches, the
  * counterpart of arch/arm64/guest_layout.h. The low fixed places follow
  * ADR-0042 (hypervisor/arch/x86/guest/x86_boot.h); every value the
  * hypervisor also defines is compared with it by
@@ -21,14 +21,14 @@
 #define GUEST_BZIMAGE_MAX    0x02000000ULL
 #define GUEST_INITRD         0x06000000ULL   /* 96 MB, up to the end of RAM */
 #define GUEST_INITRD_MAX     (GUEST_RAM_MAX - GUEST_INITRD)
-/* virtio-pci BARs (DM-006/AMD), up to the hypervisor's vIOAPIC; e820
+/* virtio-pci BARs, up to the hypervisor's vIOAPIC; e820
  * leaves it out, as it does everything past RAM. */
 #define GUEST_PCI_MMIO       0xC0000000ULL
 #define GUEST_PCI_MMIO_END   0xFEC00000ULL
-/* PCI0's _PRT (DM-005/AMD): pin p of slot s is GSI base + (s + p) % count. */
+/* PCI0's _PRT: pin p of slot s is GSI base + (s + p) % count. */
 #define GUEST_PCI_GSI        16U
 #define GUEST_PCI_GSIS       4U
-/* DM-017/AMD: slot 30 is the hypervisor's i6300ESB, INTA on its own GSI;
+/* slot 30 is the hypervisor's i6300ESB, INTA on its own GSI;
  * the hypervisor answers its configuration space and BAR (at the hole's
  * last page) before anything reaches us.
  * ponytail: our devices take slots from 1 up and never get near 30; the

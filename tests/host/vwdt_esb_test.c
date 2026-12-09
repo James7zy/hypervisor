@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
-/* DM-017/AMD: the i6300ESB front end of the virtual watchdog -- its
+/* the i6300ESB front end of the virtual watchdog -- its
  * configuration header and registers, the 0x80/0x86 unlock, the lock bit,
  * the two preloads counted as two stages, the stage-1 interrupt, the reset
  * and the timeout flag across it -- on a faked hv_timer and clock (the

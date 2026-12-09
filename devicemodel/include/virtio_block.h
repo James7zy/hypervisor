@@ -2,7 +2,7 @@
 #ifndef DM_VIRTIO_BLOCK_H
 #define DM_VIRTIO_BLOCK_H
 
-/* DM-008: a virtio-blk device backed by a regular file (virtio 1.x 5.2),
+/* a virtio-blk device backed by a regular file (virtio 1.x 5.2),
  * one queue, synchronous I/O in the DM's one thread. */
 #include <stdint.h>
 #include "virtio.h"

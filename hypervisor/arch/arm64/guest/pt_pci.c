@@ -1,8 +1,8 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
 /*
- * HV-037/ARM: PCI functions passed through to a VM on arm64, the way x86
+ * PCI functions passed through to a VM on arm64, the way x86
  * does it (vm_x86.c): the function sits at its host BDF on the VM's bus
- * (HV-064/ARM-b: one behind a root port, at the port's slot on bus 0),
+ * (one behind a root port, at the port's slot on bus 0),
  * its DMA goes through the SMMU (StreamID = BDF), its memory BARs are
  * mapped GPA = HPA, and its configuration space is <pci.h>'s pci_vdev
  * behind the VM's trapped ECAM window. The hypervisor placed the BARs
@@ -29,7 +29,7 @@ _Static_assert(BOARD_PCIE_MMIO >= BOARD_IO_REQ_IPA + NR_VMS * IO_REQ_PAGE_SIZE &
                BOARD_PCIE_MMIO + BOARD_PCIE_MMIO_SIZE <= BOARD_PCIE_ECAM &&
                BOARD_PCIE_ECAM + BOARD_PCIE_ECAM_SIZE <= BOARD_LINUX_RAM_IPA,
                "the PCIe windows overlap what the hypervisor or a VM's RAM uses");
-/* HV-061/ARM: the hypervisor reaches a function's MSI-X table through its
+/* the hypervisor reaches a function's MSI-X table through its
  * own identity map (pci_bar_read32 / write32), whose device part ends at
  * EL2_DEV_END; a BAR above it would be an EL2 data abort on a guest's
  * table access. pci_place_bars keeps every BAR in this window, and they
@@ -102,7 +102,7 @@ static const struct pci_pdev *pdev_of(u32 bdf)
 }
 
 /*
- * HV-064/ARM-b: the BDF a VM sees `p` at. On bus 0, its own; right behind a
+ * the BDF a VM sees `p` at. On bus 0, its own; right behind a
  * root port (pt_check allows nothing deeper), bus 0 at the port's slot, its
  * own function: the slot is free in every VM's view (bridges are never
  * passed through), and the pin the guest swizzles there is the line the
@@ -209,12 +209,12 @@ void pt_pci_devices_init(void)
             printk("[hv] BUG: VM%u: no room for the PCI ECAM window\n", (unsigned)i);
 }
 
-/* HV-037/ARM: run-time assignment (vm.h vm_arch_dev_*, HSM-009), above
+/* run-time assignment (vm.h vm_arch_dev_*), above
  * all for a VM the DM launches. The function joins m the way a static one
  * does (pt_check, take), in a free slot; m's ECAM window comes with its
  * first function and, unless m's static configuration has one
  * (pt_pci_devices_init), goes with its last: the ECAM of a DM-launched VM
- * that holds none is its DM's PCI bus again (DM-012). m is CREATED, so
+ * that holds none is its DM's PCI bus again. m is CREATED, so
  * none of its vCPUs walks the bus or the slots meanwhile. */
 static void drop_window(struct vm *m)
 {

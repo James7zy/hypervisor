@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
-/* DM-007: virtio-console backend (virtio 1.x 5.3), one port, echo. Not the
+/* virtio-console backend (virtio 1.x 5.3), one port, echo. Not the
  * ACRN backend: that one needs ACRN's mevent loop, multiport control queue
- * and tty backends, none of which this DM has yet (spec: DM-007). */
+ * and tty backends, none of which this DM has yet. */
 #include <string.h>
 #include <linux/virtio_ids.h>
 #include "virtio.h"

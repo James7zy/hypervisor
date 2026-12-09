@@ -1,11 +1,11 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
 /*
- * Intel VMX backend (HV-058), ported from ACRN arch/x86/vmx.c (VMXON),
+ * Intel VMX backend, ported from ACRN arch/x86/vmx.c (VMXON),
  * guest/vmcs.c (init_vmcs), guest/vmexit.c (dispatch), guest/vmx_asm.S
  * (vmx_run.S) and guest/vcpu.c (run_context: vmx_regs.c). The twin of
  * svm/svm.c: per-pCPU enable, the EPT, the VMCS, the vcpu_arch_* run hooks
- * and exit decoding; what an exit means for the guest is arch/x86/common's
- * (XL-021). Every exit returns to sched_loop; a vCPU still RUNNING is
+ * and exit decoding; what an exit means for the guest is arch/x86/common's.
+ * Every exit returns to sched_loop; a vCPU still RUNNING is
  * re-entered by its fast path.
  *
  * A VMCS is only reachable on the pCPU where it is current, so the guest
@@ -15,9 +15,9 @@
  * after every vcpu_arch_reset (the scheduler's launched = false fork).
  *
  * Interrupts go in through VM-entry interruption info (vmx_irq.c, the
- * HV-042/Intel spec). Teardown, reset and the VPIDs: the HV-045/Intel
- * spec. MOV to CR0 / CR4 on a host-owned bit: vmx_mov_cr (HV-059). Not
- * here yet: VT-d -- see the HV-058 spec.
+ * VMX interrupt spec). Teardown, reset and the VPIDs: the VMX
+ * lifecycle spec. MOV to CR0 / CR4 on a host-owned bit: vmx_mov_cr. Not
+ * here yet: VT-d -- see the VMX spec.
  */
 #include <types.h>
 #include <cpu.h>
@@ -111,7 +111,7 @@
 /* #DB and #AC: a guest can make their delivery loop forever inside the CPU
  * with no exit (CVE-2015-8104, CVE-2015-5307); intercept and inject them
  * ourselves, as svm.c and KVM do. */
-#define EXC_BITMAP ((1U << 1) | (1U << 17) | (1U << 6))     /* HV-059: and #UD, x86_exit_ud */
+#define EXC_BITMAP ((1U << 1) | (1U << 17) | (1U << 6))     /* and #UD, x86_exit_ud */
 #define RFLAGS_IF  (1ULL << 9)
 /* Shared with svm.c's reset state: 32-bit flat protected mode. */
 #define AR_CODE32  0xC09BU
@@ -125,7 +125,7 @@ int vmx_run(struct arch_regs *regs, u32 launched);
 extern char vmx_exit[];
 
 /* The MSRs VMX entry / exit do not switch but the guest may use directly
- * (SYSCALL and SWAPGS state; HV-059: TSC_AUX, which RDTSCP and RDPID read
+ * (SYSCALL and SWAPGS state; TSC_AUX, which RDTSCP and RDPID read
  * and Linux writes unguarded; the host uses none of them): the CPU stores
  * the guest's values at exit and loads them at entry, from the same list. */
 static const u32 swap_msr[] = { 0xC0000081U, 0xC0000082U, 0xC0000083U, 0xC0000084U,
@@ -149,7 +149,7 @@ struct vmx_vcpu {
 /* One VMCS per vCPU and pCPU: a VMCS is only ever VMPTRLDed on the pCPU
  * it belongs to, so one left active there by a destroyed incarnation never
  * needs a VMCLEAR from elsewhere when the VM comes back pinned to other
- * pCPUs (HSM-003 affinity); vcpu_arch_load VMCLEARs it, on its own pCPU,
+ * pCPUs (vCPU affinity); vcpu_arch_load VMCLEARs it, on its own pCPU,
  * whenever the vCPU is pinned there again.
  * shortcut: NR_VMS * VCPUS_PER_VM * NR_CPUS pages (36 for 3 VMs on
  * qemu_pc's 6 pCPUs); once that is too much (a many-core board) or vCPUs
@@ -215,7 +215,7 @@ static void msr_pass(u32 msr)
 }
 
 /* The capabilities nested KVM (or the CPU) gives: logged at boot (the
- * HV-058 spec records this host's answer), then the ones the backend
+ * VMX spec records this host's answer), then the ones the backend
  * cannot run without are checked. */
 static void caps_init(void)
 {
@@ -255,14 +255,14 @@ static void caps_init(void)
     pin_ctl = ctl(MSR_VMX_PIN + t, 0, PIN_EXT_INTR | PIN_NMI);
     /* CR8 is the virtual-APIC page's VTPR with TPR shadow (nested KVM has
      * it); without, CR8 loads and stores exit, else they would reach the
-     * host's TPR. Every port exits (HV-053 emulates); CR3 and INVLPG do
+     * host's TPR. Every port exits (and is emulated); CR3 and INVLPG do
      * not (the TRUE_ MSRs let them be clear). */
     tpr_shadow = ((proc >> 32) & PROC_TPR_SHADOW) != 0U;
     proc_ctl = ctl(MSR_VMX_PROC + t, 0, PROC_HLT | PROC_MWAIT | PROC_UNCOND_IO | PROC_MSR_BITMAP |
                    PROC_MONITOR | PROC_SECONDARY |
                    (tpr_shadow ? PROC_TPR_SHADOW : PROC_CR8_LOAD | PROC_CR8_STORE));
     /* RDTSCP and INVPCID: CPUID passes them through, and SVM runs them
-     * natively. VPIDs (HV-045/Intel) only with an INVVPID to flush them by. */
+     * natively. VPIDs only with an INVVPID to flush them by. */
     proc2_ctl = ctl(MSR_VMX_PROC2, PROC2_RDTSCP | PROC2_INVPCID | (invvpid_type != 0U ? PROC2_VPID : 0U),
                     PROC2_EPT | PROC2_UNRESTRICTED);
     if ((proc2_ctl & PROC2_VPID) == 0U)
@@ -330,7 +330,7 @@ _Static_assert(BOARD_IO_REQ_IPA % IO_REQ_PAGE_SIZE == 0U &&
                BOARD_IO_REQ_IPA + NR_VMS * IO_REQ_PAGE_SIZE <= VIOAPIC_GPA,
                "the io_req pages sit between the Service VM's RAM and the vIOAPIC");
 
-/* The EPT (svm/npt.c's walker, ept_fmt's leaves, HV-046/Intel). */
+/* The EPT (svm/npt.c's walker, ept_fmt's leaves). */
 static u64 eptp(const struct vm *m)
 {
     return m->arch.npt_root | (3U << 3) | 6U;   /* 4-level walk, WB tables */
@@ -428,7 +428,7 @@ int vm_arch_destroy(struct vm *m)
     return 0;
 }
 
-/* HSM-004 on EPT (HV-046/Intel), svm.c's twin. The target is paused and
+/* Memory-region edits on EPT, svm.c's twin. The target is paused and
  * quiesced, or CREATED (the hypercall layer checks), so no vCPU of it runs.
  * INVEPT only reaches this pCPU's caches, so each vCPU does it before its
  * next entry, on its pinned pCPU -- the only one that ran this EPTP since
@@ -755,7 +755,7 @@ void x86_guest_sipi(struct vcpu *v, u32 vector)
     x->r.val[VMX_SS_AR] = 0x93;
 }
 
-/* Port I/O (HV-053), from the exit qualification; the access is
+/* Port I/O, from the exit qualification; the access is
  * x86_exit_pio's. */
 static void do_io(struct vcpu *v, struct vmx_vcpu *x, u64 qual)
 {
@@ -930,7 +930,7 @@ void vcpu_arch_run(struct vcpu *v)
         u64 gpa = vmcs_read(VMCS_GUEST_PHYS_ADDR);
 
         ex[VCPU_EXIT_DABT]++;
-        /* HV-053: a device's GPA is never mapped. */
+        /* a device's GPA is never mapped. */
         if (vmx_ept_mmio(qual, idt) && x86_mmio_claims(v, gpa)) {
             x86_exit_mmio(v, gpa, (qual & 2U) != 0U);
             break;

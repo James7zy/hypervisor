@@ -1,19 +1,19 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
 /*
- * x86 test guest "lifecycle" (HV-045/AMD), VM0 -- the Service VM -- of the
+ * x86 test guest "lifecycle", VM0 -- the Service VM -- of the
  * svm_xvm2 profile, with "basic" as VM1 (both vCPU0s on pCPU0). After
  * boot.S, each HLT lets VM1 run up to its own HLT (or at most a time slice
  * of its first round) -- VM1 is always queued then, so HLT yields; with no
- * wake source yet (HV-042/AMD) a HLT on an empty queue would block VM0 for
+ * wake source yet a HLT on an empty queue would block VM0 for
  * good. With R12 collecting failure bits:
  *   0x01 PAUSE(1) failed           0x02 VM1 never reported quiesced
  *   0x04 DESTROY(1) failed         0x08 a CREATE(1) failed
  *   0x10 a cycle's DESTROY failed  0x20 START(1) failed
  *   0x40 RESET(1) failed
  *   0x80 PTDEV_ASSIGN(VM1, host GSI 21 -> pin 17, level) failed
- *   0x100 (HV-048) that binding did not survive RESET(1): assigning it
+ *   0x100 that binding did not survive RESET(1): assigning it
  *        again succeeded
- *   0x200 (HV-048) it survived DESTROY(1): assigning it to the next VM1
+ *   0x200 it survived DESTROY(1): assigning it to the next VM1
  *        failed. Nothing drives GSI 21 on pc; only the binding is checked
  * VM1 is stopped (pause, wait for quiesced), reset, started and run, then
  * stopped and destroyed; 20 times created, started, run, stopped and

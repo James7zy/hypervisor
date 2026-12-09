@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
-/* DM-010: the device model's MMIO range table (ACRN mem.c interface). */
+/* the device model's MMIO range table (ACRN mem.c interface). */
 #include <errno.h>
 #include <string.h>
 #include "host_test.h"

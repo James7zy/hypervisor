@@ -3,7 +3,7 @@
 #define HV_SBUF_H
 
 /*
- * HV-032: the shared buffer (ACRN's acrn_common.h shared_buf, ABI 1.5,
+ * the shared buffer (ACRN's acrn_common.h shared_buf, ABI 1.5,
  * ADR-0035). The Service VM allocates and initialises it in its own RAM
  * and registers it per pCPU and per id with HC_SETUP_SBUF; the hypervisor
  * is the only producer (that pCPU, at tail), the Service VM the only

@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
-/* Interrupt injection on VMX (HV-042/Intel): see vmx_irq.h. */
+/* Interrupt injection on VMX: see vmx_irq.h. */
 #include "../common/vlapic.h"
 #include "vmcs.h"
 #include "vmx_irq.h"

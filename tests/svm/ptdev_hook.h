@@ -3,8 +3,8 @@
 #define SVM_PTDEV_HOOK_H
 
 /*
- * HV-019/ARM test hook, svm_ptdev profile only. Assign/release go through
- * the real HC_PTDEV_* calls (HSM-006); this hook only pends a physical SPI
+ * Passthrough test hook, svm_ptdev profile only. Assign/release go through
+ * the real HC_PTDEV_* calls; this hook only pends a physical SPI
  * through GICD_ISPENDR -- QEMU's GIC clears a software-set pending latch when
  * the SPI is acknowledged, so each write to an unwired SPI is exactly one
  * physical interrupt -- and reads back its distributor state.

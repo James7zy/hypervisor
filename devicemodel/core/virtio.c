@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
-/* DM-006/common: virtio base -- status, features, queue enable (virtio.h).
+/* virtio base -- status, features, queue enable (virtio.h).
  * The split ring itself is in third_party/acrn/devicemodel/virtio_vq.c. */
 #include <stdatomic.h>
 #include <stdio.h>

@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
 /*
- * XL-014: the order in which the generic scheduling path calls the arch
+ * the order in which the generic scheduling path calls the arch
  * hooks, checked on the real sched_loop and hypercall_dispatch against the
  * shared fake's call log (fake_arch.c, which also asserts per call: put only
  * the resident and only RUNNABLE/BLOCKED_IO, run only the RUNNING resident,
@@ -52,7 +52,7 @@ void iommu_vm_release(struct vm *m) { (void)m; }
 void iommu_vm_map(struct vm *m, u64 gpa, u64 len) { (void)m; (void)gpa; (void)len; }
 void iommu_vm_unmap(struct vm *m, u64 gpa, u64 len) { (void)m; (void)gpa; (void)len; }
 void vuart_reset(struct vm *m) { (void)m; }
-void vwdt_reset(struct vm *m) { (void)m; }      /* DM-017 */
+void vwdt_reset(struct vm *m) { (void)m; }
 void board_irq_owners_init(void) {}
 
 /* Each vCPU's first run gives the pCPU up (a WFI yield, or a block the

@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
 /*
- * SVM case "wfi" (HV-034): idle passthrough. This vCPU is alone on its
+ * SVM case "wfi": idle passthrough. This vCPU is alone on its
  * pCPU, so its wfi is not trapped: 20 times it arms the virtual timer for
  * 1 ms and waits in wfi for the (HW-forwarded) interrupt. The hypervisor's
  * completion line reports how many wfi exits it took: 0.

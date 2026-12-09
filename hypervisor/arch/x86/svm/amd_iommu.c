@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
 /*
- * HV-028/AMD (ADR-0043): the AMD-Vi backend of the iommu_arch_* hooks.
+ * ADR-0043: the AMD-Vi backend of the iommu_arch_* hooks.
  *
  * One IOMMU (the IVRS's), PCI segment 0. Its device table has an entry for
  * every 16-bit requester id, each blocked until iommu_arch_attach: an id
@@ -8,7 +8,7 @@
  * an entry with V = 0 is not translated at all. Each VM with a device has
  * one domain: a v1 I/O page table from this file's own pool, domain id =
  * VM id + 1 (0 is the blocked entries'). Each attached requester also has
- * an interrupt remapping table of its own (HV-061, ADR-0044), named by its
+ * an interrupt remapping table of its own (ADR-0044), named by its
  * DTE: the guest's MSIs reach it only through entries x86_iommu_msi fills.
  * Commands come from the hooks (under iommu.c's table lock) and from
  * x86_iommu_msi (under ptdev_lock); `lock`, a leaf, serializes them and

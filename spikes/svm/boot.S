@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
-/* HV-048 spike: Multiboot 1 entry (QEMU -kernel), 32-bit protected mode ->
+/* AMD SVM spike: Multiboot 1 entry (QEMU -kernel), 32-bit protected mode ->
  * long mode with an identity map of the first 1 GB (2 MB pages), then C.
  * Linked as a 64-bit ELF and converted to elf32-i386 for QEMU's loader. */
 #define MB_MAGIC 0x1BADB002

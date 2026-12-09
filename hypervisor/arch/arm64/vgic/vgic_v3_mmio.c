@@ -19,7 +19,7 @@
 #include <mmio.h>                /* struct mmio_access, mmio_handler_t, bus */
 #include "vgic_v3_mmio.h"
 #include "vgic_debug.h"
-#include <vgic.h>        /* vgic_flush, vgic_spi_any (HV-018a, HV-042) */
+#include <vgic.h>        /* vgic_flush, vgic_spi_any */
 #include "vgic_sgi.h"
 #include "vgic_its.h"
 
@@ -30,7 +30,7 @@
  *   CPUNumber[7:5]     = 0    -> 1 cpu (ncpu-1)
  *   IDbits[23:19]      = 9    -> 10-bit INTID space
  *   A3V[24] = 1, No1N[25] = 1
- * HV-021: a VM with a vITS has LPIs (LPIS[17]) and 14 ID bits, so INTIDs
+ * a VM with a vITS has LPIs (LPIS[17]) and 14 ID bits, so INTIDs
  * up to 16383 (VGIC_LPI_BASE + VGIC_LPI_NR).
  */
 static u32 vgicd_typer(const struct vm *m)
@@ -88,15 +88,15 @@ static u32 vgicd_read(const struct vm *m, struct vgicv3_dist *d, u64 off, u8 siz
     return 0U;   /* RAZ */
 }
 
-/* HV-018a: work deferred past the VM's vgic_lock — a kick or an injection must
+/* work deferred past the VM's vgic_lock — a kick or an injection must
  * never run while it is held (spinlock.h rule; also avoids the sgi_lock /
  * mmio_lock ABBA). */
 struct vgic_post {
     struct vm   *m;
     struct vcpu *drain;      /* re-drain this vCPU's pending SGIs */
     bool spi_enabled;        /* refill every vCPU holding a pending SPI */
-    u32  reroute;            /* HV-042/ARM: this SPI's IROUTER changed (0: none) */
-    bool lpis_enabled;       /* HV-021: a GICR_CTLR set EnableLPIs */
+    u32  reroute;            /* this SPI's IROUTER changed (0: none) */
+    bool lpis_enabled;       /* a GICR_CTLR set EnableLPIs */
 };
 
 static void vgic_post_flush(struct vcpu *v)
@@ -155,7 +155,7 @@ static void vgic_post_run(struct vgic_post *p)
         vits_lpis_enabled(p->m);
 }
 
-/* HV-042/ARM: the vCPU SPI `intid` (32..1019) is routed to. VMPIDR_EL2.Aff0
+/* the vCPU SPI `intid` (32..1019) is routed to. VMPIDR_EL2.Aff0
  * is vcpu_idx, so Aff3.Aff2.Aff1 = 0 and Aff0 < VCPUS_PER_VM names one.
  * IRM=1 (any PE) and affinities no vCPU has go to vCPU0: pending state is
  * per vCPU, there is no distributor-level place to hold it. Lock-free: an
@@ -220,7 +220,7 @@ static void vgicd_write(struct vgicv3_dist *d, u64 off, u32 val, u8 size,
         u32 idx = reg_index(off, VGICD_ISENABLER_BASE);
 
         d->enabled[idx] |= val;
-        /* HV-018a/HV-019: anything waiting on a vCPU may now be enabled. */
+        /* anything waiting on a vCPU may now be enabled. */
         post->spi_enabled = true;
         return;
     }
@@ -303,7 +303,7 @@ out:
 }
 
 /* ── GICR cpu0 shadow state (INTIDs 0..31: SGIs 0-15 + PPIs 16-31) ── */
-/* HV-045/ARM: a created VM starts with a reset distributor and
+/* a created VM starts with a reset distributor and
  * redistributors (the lock is left alone). */
 void vgic_vm_init(struct vm *m)
 {
@@ -339,7 +339,7 @@ void vgic_vm_lpi_reset(struct vm *m)
  */
 static u64 vgicr_typer(const struct vm *m, u32 cpu)
 {
-    /* HV-021: PLPIS (bit 0) with a vITS; CommonLPIAff = 0, one PROPBASER. */
+    /* PLPIS (bit 0) with a vITS; CommonLPIAff = 0, one PROPBASER. */
     u64 t = ((u64)cpu << 32) | ((u64)cpu << 8) | (vits_present(m) ? 1ULL : 0ULL);
     if (cpu == (u32)(VCPUS_PER_VM - 1))
         t |= (1ULL << 4);   /* Last */
@@ -349,7 +349,7 @@ static u64 vgicr_typer(const struct vm *m, u32 cpu)
 static u64 vgicr_read_rd(struct vm *m, struct vgicv3_redist *r, u32 cpu, u64 off,
                          u8 size)
 {
-    /* HV-021: the 64-bit LPI table registers, whole or by halves. */
+    /* the 64-bit LPI table registers, whole or by halves. */
     if (vits_present(m) && off >= VGICR_PROPBASER && off < VGICR_PENDBASER + 8U) {
         u64 v = off < VGICR_PENDBASER ? vits_propbaser(m) : r->pendbaser;
 
@@ -388,7 +388,7 @@ static void vgicr_write_rd(struct vm *m, struct vgicv3_redist *r, u64 off, u64 v
     }
     switch (off) {
     case VGICR_CTLR:
-        /* HV-021: EnableLPIs 0 -> 1 reads the configuration table. */
+        /* EnableLPIs 0 -> 1 reads the configuration table. */
         if (vits_present(m) && (val & 1U) != 0U && (r->ctlr & 1U) == 0U)
             post->lpis_enabled = true;
         r->ctlr = (u32)(vits_present(m) ? val & 1U : val);
@@ -452,7 +452,7 @@ static void vgicr_write_sgi(u32 pcpu, struct vgicv3_redist *r, u64 off, u32 val,
     case VGICR_ISPENDR0:   r->ispendr0   |= val; break;
     case VGICR_ICPENDR0:
         r->ispendr0 &= ~val;
-        vgic_sgi_clear_pending(&m->vcpu[cpu], (u16)val);   /* HV-018a */
+        vgic_sgi_clear_pending(&m->vcpu[cpu], (u16)val);
         break;
     case VGICR_ISACTIVER0: r->isactiver0 |= val; break;
     case VGICR_ICACTIVER0: r->isactiver0 &= ~val; break;
@@ -511,7 +511,7 @@ void vgicv3_mmio_init(void)
 {
     int rd = 0, rr = 0;
 
-    /* XL-012: every VM gets the same two windows on its own bus. */
+    /* every VM gets the same two windows on its own bus. */
     for (u32 i = 0; i < (u32)NR_VMS; i++) {
         rd |= mmio_bus_register(&vm[i], BOARD_GIC_DIST_BASE, VGICD_SIZE,
                                 vgicd_mmio_handler, NULL);
@@ -528,7 +528,7 @@ void vgicv3_mmio_init(void)
                (unsigned long)BOARD_GIC_RDIST_BASE, (unsigned long)VGICR_SIZE);
 }
 
-/* HV-018a: can `intid` be delivered to (vmid, vcpu) now? Advisory, lock-free:
+/* can `intid` be delivered to (vmid, vcpu) now? Advisory, lock-free:
  * the shadow words are written under the VM's vgic_lock but an aligned u32 load
  * cannot tear, and a stale answer costs at most one extra delivery (pending
  * state is never dropped by this filter). GICD_CTLR: EnableGrp0 (bit0) or

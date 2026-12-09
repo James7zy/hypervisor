@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
-/* HV-019/common: the passthrough interrupt table (see ptdev.h). */
+/* the passthrough interrupt table (see ptdev.h). */
 #include <ptdev.h>
 #include <virq.h>
 #include <irq_owner.h>
@@ -20,7 +20,7 @@ struct ptdev {
 static struct ptdev table[PTDEV_MAX];
 static struct spinlock ptdev_lock = SPINLOCK_INIT;
 
-/* HV-061: the MSI bindings; the index is the slot k. */
+/* the MSI bindings; the index is the slot k. */
 struct ptdev_msi {
     struct vm *vm;      /* NULL: free slot */
     u16  bdf;           /* also the guest's DeviceID (arm64: guest BDF = host BDF) */
@@ -132,13 +132,13 @@ void ptdev_release_vm(struct vm *m)
  * ponytail: on arm64 a source still asserted fires as soon as it is bound
  * again, lands in spi_pend of a vCPU not yet started, and the first load's
  * vgic_init drops it: the SPI stays active (HC_PTDEV_ASSIGN to a CREATED
- * VM has the same window, and so has HV-030's static console SPI, bound
+ * VM has the same window, and so has the release build's static console SPI, bound
  * at create before VM0's first load: safe only while that UART's line is
  * low at reset, as on QEMU virt). Unreachable while static VMs cannot reset
  * and the ARM device model passes nothing through; when either changes, or
  * a real board (RK3588) leaves the console line asserted, keep
  * passthrough lines' spi_pend across the first load or resample them when
- * the guest enables the SPI (ADR-0037, HV-048 item 5). x86 is safe:
+ * the guest enables the SPI (ADR-0037). x86 is safe:
  * vioapic_reset masks the pin, and the guest's unmask re-arms the host's. */
 void ptdev_reset_vm(struct vm *m)
 {
@@ -155,7 +155,7 @@ void ptdev_reset_vm(struct vm *m)
         if (vm_arch_ptdev_bind(m, p->phys, p->virt, p->level) != 0)
             drop(p, true);
     }
-    /* HV-061: the next guest starts with MSI off (the shadows were reset,
+    /* the next guest starts with MSI off (the shadows were reset,
      * vm_arch_dev_quiesce): nothing of the old bindings is kept. */
     msi_drop_vm(m, true, 0);
     spin_unlock(&ptdev_lock);
@@ -252,7 +252,7 @@ void ptdev_msi_release_dev(struct vm *m, u16 bdf)
     spin_unlock(&ptdev_lock);
 }
 
-/* HV-061/ARM-b: the same bind with the same message, so the arch moves the
+/* the same bind with the same message, so the arch moves the
  * physical target (a slot in use is never refused: see vm_arch_msi_bind).
  * Under the lock, so it sees only live slots: an unbind before it is not
  * re-mapped, a rebind after it finds the moved target. */

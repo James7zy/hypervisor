@@ -1,10 +1,10 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
 /*
- * HSM-009/ARM: platform devices given to a VM at run time (vm.h
+ * platform devices given to a VM at run time (vm.h
  * vm_arch_dev_*). A device is named by its MMIO base and must be one the
  * board lists (BOARD_PT_MMIO_DEVS, no DMA: a DMA master needs its
  * StreamID in the SMMU, which only a PCI function has -- pt_pci.c). Its owner
- * is either a VM's static configuration (dev_win, HV-027/ARM) -- then it is
+ * is either a VM's static configuration (dev_win) -- then it is
  * never assigned at run time -- or the record below. Its page goes into
  * the owner's Stage-2 GPA = HPA, Device-nGnRE, XN, as a dev_win does.
  */
@@ -55,7 +55,7 @@ static bool configured(u32 i)
     return false;
 }
 
-/* HV-037/ARM: an id up to 0xFFFF is a PCI function's BDF (segment 0,
+/* an id up to 0xFFFF is a PCI function's BDF (segment 0,
  * pt_pci.c); every platform device the board lists sits above 64 KB. */
 int vm_arch_dev_assign(struct vm *m, u64 dev)
 {
@@ -98,7 +98,7 @@ int vm_arch_dev_deassign(struct vm *m, u64 dev)
 
 /* A platform device has no reset the hypervisor knows of: what the last
  * guest left in its registers stays (the next owner's driver sets it up).
- * A PCI function's command register is turned off (HV-037/ARM). */
+ * A PCI function's command register is turned off. */
 void vm_arch_dev_quiesce(struct vm *m)
 {
     pt_pci_vm_quiesce(m);

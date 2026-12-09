@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
 /*
- * HV-042/通用 host test: the generic virq core (ADR-0033). The arch hooks are
+ * Host test: the generic virq core (ADR-0033). The arch hooks are
  * stubs that record every raise -- target vCPU and count -- so a delivery to
  * the wrong vCPU or a duplicate delivery cannot pass on return codes alone.
  */
@@ -36,7 +36,7 @@ void vcpu_arch_virq_raise(struct vcpu *v, u32 virq, u32 flags)
     raised_virq = virq;
 }
 
-/* HV-019/common: the PTDEV table's EOI entry, recorded. */
+/* the PTDEV table's EOI entry, recorded. */
 static u32 pt_eoi_n;
 static u32 pt_eoi_virt;
 
@@ -47,7 +47,7 @@ void ptdev_eoi(struct vm *m, u32 virt)
     pt_eoi_virt = virt;
 }
 
-/* HV-036: the throttle's clock and its one window timer, recorded. A case
+/* the throttle's clock and its one window timer, recorded. A case
  * closes the window by calling the timer's callback, as hv_timer_expire
  * would on the arming pCPU. */
 static u64 now;
@@ -111,7 +111,7 @@ static void test_ownership(void)
     struct vm *m = &vm[1];
 
     reset();
-    /* HV-019/common: an unclaimed line is claimed, as an edge line, by the
+    /* an unclaimed line is claimed, as an edge line, by the
      * first source that pulses it; from then on it has a single injector. */
     TEST_ASSERT(virq_pulse(m, 40, VIRQ_SRC_DM) == 0);
     TEST_ASSERT(raised_n == 1 && raised_v == &m->vcpu[0] && raised_virq == 40);
@@ -154,7 +154,7 @@ static void test_route(void)
     TEST_ASSERT(virq_pulse(m, 61, VIRQ_SRC_NONE) != 0);   /* NONE never injects */
     TEST_ASSERT(virq_pulse(m, 61, VIRQ_SRC_PTDEV) != 0);  /* PTDEV claims via assign */
     TEST_ASSERT(virq_claim(m, 61, VIRQ_SRC_DM, false) == 0);
-    /* XL-010: an unclaimed line is claimed as a LEVEL line by the first
+    /* an unclaimed line is claimed as a LEVEL line by the first
      * source that drives its level -- but never by PTDEV (ptdev_assign). */
     TEST_ASSERT(virq_set_level(m, 62, VIRQ_SRC_PTDEV, true) != 0);
     TEST_ASSERT(virq_set_level(m, 62, VIRQ_SRC_NONE, true) != 0);
@@ -211,7 +211,7 @@ static void test_level(void)
     TEST_ASSERT(pt_eoi_n == 0);          /* not a passthrough line */
 }
 
-/* HV-019/common: a passthrough level line is not resampled -- only the
+/* a passthrough level line is not resampled -- only the
  * physical line knows whether the device still asserts. EOI lowers the line
  * and hands it to the PTDEV table, which releases the physical source. */
 static void test_ptdev_eoi(void)
@@ -243,7 +243,7 @@ static void test_ptdev_eoi(void)
     TEST_ASSERT(pt_eoi_n == 1);
 }
 
-/* HV-036: a DM edge storm under a 100-count throttle. The first pulse goes
+/* a DM edge storm under a 100-count throttle. The first pulse goes
  * at once and opens a window; the rest are held and coalesced into one
  * delivery at the window's end, which opens the next window; a window that
  * held nothing closes for good. */
@@ -304,7 +304,7 @@ static void test_throttle_edge(void)
     TEST_ASSERT(raised_n == 12 && armed_t == NULL);
 }
 
-/* HV-036: level lines keep their semantics under the throttle -- a held
+/* level lines keep their semantics under the throttle -- a held
  * rise is delivered only if the line is still high at the window's end, a
  * held resample likewise, with the resample flag for software lines. */
 static void test_throttle_level(void)
@@ -354,7 +354,7 @@ static void test_throttle_level(void)
     TEST_ASSERT(raised_n == 5 && armed_t == NULL);
 }
 
-/* HV-036: reset/destroy drop the throttle and what it held. */
+/* reset/destroy drop the throttle and what it held. */
 static void test_throttle_reset(void)
 {
     struct vm *m = &vm[1];

@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
-/* XL-022: BAR sizing from the all-ones read-back, and the static VMs'
+/* BAR sizing from the all-ones read-back, and the static VMs'
  * passthrough tables checked against the devices found at boot. */
 #include <stdarg.h>
 #include "host_test.h"
@@ -140,7 +140,7 @@ static void test_pt_check(void)
     TEST_ASSERT(check(1) == PCI_PT_ELATE);
 }
 
-/* HSM-009: a run-time assignment takes the same BAR checks, and refuses
+/* a run-time assignment takes the same BAR checks, and refuses
  * an unknown function, the hypervisor's own (host / ISA bridge, IOMMU) and
  * one any static table names -- the target's own included. */
 static void test_dyn_check(void)
@@ -168,7 +168,7 @@ static void test_dyn_check(void)
     TEST_ASSERT(pci_pt_dyn_check(cfg, 2, 1, d, 4, NIC) == 0);
     cfg[1].mem_base = 0xFEB00000U;                      /* NIC's BAR over its RAM */
     TEST_ASSERT(pci_pt_dyn_check(cfg, 2, 1, d, 4, NIC) == PCI_PT_EOVERLAP);
-    /* HV-037: a post-launched VM takes one at run time, its BARs kept off
+    /* a post-launched VM takes one at run time, its BARs kept off
      * its RAM window; its static table still cannot name one. */
     reset();
     cfg[1].load_order = VM_LOAD_POST_LAUNCHED;

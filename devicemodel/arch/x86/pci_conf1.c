@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
 /*
- * DM-012/AMD: PCI configuration mechanism #1 (PCI Local Bus 3.0, 3.2.2.3.2)
+ * PCI configuration mechanism #1 (PCI Local Bus 3.0, 3.2.2.3.2)
  * for the x86 guest, in front of the PCI core. CF8 is a dword-only latch --
  * enable (bit 31), bus, device, function, register (bits 23:2), the
  * reserved bits read 0; a narrower access (Linux's outb to 0xCFB) is
@@ -50,7 +50,7 @@ static int conf1_data_io(struct vmctx *ctx, int vcpu, int in, int port, int byte
                              (int)(conf1_addr & 0xFC) + (port - CONF1_DATA_PORT), bytes, eax);
 }
 
-/* DM-006/AMD: the rotation PCI0's _PRT describes. A copy of
+/* the rotation PCI0's _PRT describes. A copy of
  * x86_boot_intx_gsi -- x86_boot.h's <types.h> and our <stdbool.h> cannot
  * share a file -- that x86_guest_layout_test compares for every slot and pin. */
 uint32_t pci_intx_gsi(int slot, int pin)
@@ -59,7 +59,7 @@ uint32_t pci_intx_gsi(int slot, int pin)
            GUEST_PCI_GSI + (uint32_t)(slot + pin) % GUEST_PCI_GSIS;
 }
 
-/* HV-021: HC_VM_INJECT_MSI answers ENOSYS on x86 (no vMSI yet), so no
+/* HC_VM_INJECT_MSI answers ENOSYS on x86 (no vMSI yet), so no
  * device offers MSI-X; true once the hypervisor delivers them. */
 bool pci_msix_supported(void)
 {

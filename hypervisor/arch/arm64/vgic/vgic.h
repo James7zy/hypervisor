@@ -13,7 +13,7 @@
 #define ICH_HCR_EL2_EN      (1ULL << 0)
 #define ICH_HCR_EL2_UIE     (1ULL << 1)    /* maintenance when <= 1 LR valid */
 #define ICH_HCR_EL2_TC      (1ULL << 10)   /* trap guest ICC_SGI*R_EL1 to EL2 */
-/* EOI maintenance every one deactivation (HV-019): the SPI waiting set and
+/* EOI maintenance every one deactivation: the SPI waiting set and
  * the SGI refill both depend on it; EOICount=0 disables the event. */
 #define ICH_HCR_EL2_EOICOUNT (1ULL << 27)
 
@@ -39,11 +39,11 @@ void vgic_inject_spi(struct vcpu *target, u32 intid);
 /* True if any live ICH_LRx_EL2 on THIS pCPU holds pending state (M11 B2;
  * live-only by design — see vgic.c). */
 bool vgic_has_pending(struct vcpu *vcpu);
-/* HV-042/ARM: fill LR1..LR3 of `vcpu` -- THIS pCPU's cur_vcpu, else a no-op
+/* fill LR1..LR3 of `vcpu` -- THIS pCPU's cur_vcpu, else a no-op
  * -- from its pending SGIs and SPIs (vgic.c). Called on every path that can
  * make something deliverable: injection, kick, maintenance, enable, resume. */
 void vgic_flush(struct vcpu *vcpu);
-/* Any SPI (or LPI, HV-021) pending for `vcpu` (unlocked, relaxed: a wake probe). */
+/* Any SPI (or LPI) pending for `vcpu` (unlocked, relaxed: a wake probe). */
 bool vgic_spi_any(struct vcpu *vcpu);
 /* Drop SPI `intid` from `vcpu`'s pending set (GICD_ICPENDR, or a reroute);
  * true if it was there. */

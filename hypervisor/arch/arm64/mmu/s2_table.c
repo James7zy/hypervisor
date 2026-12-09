@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
 /*
- * Stage-2 table pool and descriptor encoder (HV-011 G1/G2). Pure C, but the
+ * Stage-2 table pool and descriptor encoder. Pure C, but the
  * descriptor format is the ARMv8-A stage-2 one; nothing here reads a register
  * or includes an arch header, so the pool, the walk and the encoding are all
  * host-testable. TLB maintenance belongs to the caller.
@@ -172,7 +172,7 @@ int s2_map(u64 *root, struct pg_pool *p, u64 ipa, u64 pa, u64 len, u32 attr,
         int rc = s2_map_leaf(root, p, ipa, pa, granule, attr, flush);
 
         if (rc != 0) {
-            /* HV-046/ARM: all or nothing. Undo this call's leaves (they are
+            /* all or nothing. Undo this call's leaves (they are
              * exact granules, so no split) and any table page allocated
              * for the failing one that is still empty. */
             if (ipa != start)
@@ -302,7 +302,7 @@ static int s2_split_entry(u64 *entry, u64 size, struct pg_pool *p, bool *flush)
     return 0;
 }
 
-/* HV-046/ARM: make `addr` a leaf boundary by splitting the 1 GB and/or
+/* make `addr` a leaf boundary by splitting the 1 GB and/or
  * 2 MB block it falls inside. Translation never changes, so a failure part
  * way (S2_ENOMEM) leaves a correct, if finer, map. */
 static int s2_split_at(u64 *root, struct pg_pool *p, u64 addr, bool *flush)

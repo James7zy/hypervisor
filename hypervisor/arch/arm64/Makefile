@@ -35,10 +35,10 @@ arch-objs := \
     arch/arm64/irq/irq_handler_asm.o \
     arch/arm64/timer/vtimer.o
 
-# HV-028/ARM: the SMMUv3 driver replaces vm.c's "no IOMMU" hooks.
+# the SMMUv3 driver replaces vm.c's "no IOMMU" hooks.
 ifneq ($(filter -DCONFIG_ARM_SMMUV3=1,$(CFLAGS) $(CONFIG_DEFS)),)
 arch-objs += arch/arm64/iommu/smmuv3.o arch/arm64/iommu/smmuv3_tbl.o
-# HV-061/ARM: and the physical ITS its MSIs go through.
+# and the physical ITS its MSIs go through.
 arch-objs += arch/arm64/irq/gic_its.o arch/arm64/irq/gic_its_tbl.o
 endif
 

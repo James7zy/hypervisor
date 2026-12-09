@@ -3,7 +3,7 @@
 #define DM_MEM_H
 
 /*
- * DM-010: the MMIO range table -- ACRN devicemodel mem.h: same names, same
+ * the MMIO range table -- ACRN devicemodel mem.h: same names, same
  * struct mem_range field order and handler signature, so vendored ACRN
  * device code registers unchanged (ADR-0024). `flags` is kept for those
  * callers and ignored. No fallback table and no MEM_F_IMMUTABLE: no

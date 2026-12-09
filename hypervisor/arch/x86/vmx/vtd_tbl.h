@@ -3,7 +3,7 @@
 #define X86_VMX_VTD_TBL_H
 
 /*
- * HV-028/Intel (ADR-0043): the VT-d formats -- the second-level page table
+ * ADR-0043: the VT-d formats -- the second-level page table
  * (svm/npt.c's walker with vtd_fmt), the legacy-mode context entry, the
  * interrupt remapping table entry, the ACPI DMAR table and a fault
  * recording register. Pure C over memory (the
@@ -33,7 +33,7 @@ void vtd_ctx_attach(u64 ce[2], const u64 *root, u16 did);
  * remappable-format entry naming handle `idx`. The entry keeps its
  * vector (the I/O APIC matches EOIs on it), trigger, polarity and mask. */
 u64 vtd_ir_ioapic(u64 irte[2], u64 rte, u16 idx, u16 sid);
-/* HV-061 (ADR-0044): a passed-through function's MSI -- IRTE `irte`
+/* ADR-0044: a passed-through function's MSI -- IRTE `irte`
  * delivering host `vector` (fixed, edge) to the xAPIC `apic_id`
  * (physical), accepted only from requester `sid` -- and the
  * remappable-format address the function must send (handle `idx` in

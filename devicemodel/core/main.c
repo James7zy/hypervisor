@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
-/* DM-001: hyper-dm -- serve one statically configured VM's io_reqs until
+/* hyper-dm -- serve one statically configured VM's io_reqs until
  * SIGINT/SIGTERM. */
 #include <errno.h>
 #include <fcntl.h>
@@ -28,7 +28,7 @@
 #include "virtio_pci.h"
 #endif
 
-/* DM-007: VM1's second virtio-mmio slot (its device tree carries the node). */
+/* VM1's second virtio-mmio slot (its device tree carries the node). */
 #define VCON_IPA  0x0b000200ULL
 #define VCON_IRQ  98U           /* SPI 66 */
 
@@ -40,7 +40,7 @@ static void on_signal(int sig)
     stop_requested = 1;     /* and the blocking wait returns EINTR */
 }
 
-/* Where the next device of the VM we boot goes. arm64 (DM-005/ARM): the
+/* Where the next device of the VM we boot goes. arm64: the
  * lowest free line, which picks the virtio-mmio slot. x86: the next PCI
  * slot from 1 (0 is the host bridge); its INTx line follows the slot. */
 static int next_where(struct vmctx *ctx, struct virtio_where *w)
@@ -98,36 +98,36 @@ int main(int argc, char **argv)
         else if (strcmp(argv[i], "--vcon") == 0 && !vcon)
             vcon = 1;
         else if (strcmp(argv[i], "--vrnd") == 0 && !vrnd)
-            vrnd = 1;   /* DM-019: an entropy device for the VM we launch */
+            vrnd = 1;   /* an entropy device for the VM we launch */
         else if (strcmp(argv[i], "--hold") == 0 && !hold)
-            hold = 1;   /* gate hook (H-245): take one request, never answer */
+            hold = 1;   /* gate hook: take one request, never answer */
         else if (strcmp(argv[i], "--launch-test") == 0 && !launch)
             launch = 1; /* ADR-0038: launch the VM on our RAM, twice */
         else if (i + 1 < argc && strcmp(argv[i], "--pt") == 0 && ctx.pt_dev == 0 &&
                  (ctx.pt_dev = strtoull(argv[i + 1], &end, 0)) != 0 && *end == '\0')
-            i++;        /* HSM-009: a device the launch test's VM reads; HV-037: a real-time VM's */
+            i++;        /* a device the launch test's VM reads; a real-time VM's */
         else if (i + 1 < argc && strcmp(argv[i], "--kernel") == 0 && !kernel)
-            kernel = argv[++i];     /* DM-002: an arm64 Image or x86 bzImage */
+            kernel = argv[++i];     /* an arm64 Image or x86 bzImage */
         else if (i + 1 < argc && strcmp(argv[i], "--ramdisk") == 0 && !ramdisk)
             ramdisk = argv[++i];
         else if (i + 1 < argc && strcmp(argv[i], "--bootargs") == 0 && !bootargs)
             bootargs = argv[++i];
         else if (i + 1 < argc && strcmp(argv[i], "--vblk") == 0 && !vblk)
-            vblk = argv[++i];       /* DM-008: a disk for the VM we launch */
+            vblk = argv[++i];       /* a disk for the VM we launch */
         else if (i + 1 < argc && strcmp(argv[i], "--vnet") == 0 && !vnet)
-            vnet = argv[++i];       /* DM-009: a NIC on this tap */
+            vnet = argv[++i];       /* a NIC on this tap */
         else if (i + 1 < argc && strcmp(argv[i], "--ivshmem") == 0 && !ivshmem)
-            ivshmem = argv[++i];    /* DM-016: shared memory with the VM we launch */
+            ivshmem = argv[++i];    /* shared memory with the VM we launch */
         else if (i + 1 < argc && strcmp(argv[i], "--vinput") == 0 && !vinput)
-            vinput = argv[++i];     /* DM-020: a Service VM evdev for the VM we launch */
+            vinput = argv[++i];     /* a Service VM evdev for the VM we launch */
         else if (i + 1 < argc && strcmp(argv[i], "--vi2c") == 0 && !vi2c)
-            vi2c = argv[++i];       /* DM-021: a Service VM I2C adapter, allow-listed */
+            vi2c = argv[++i];       /* a Service VM I2C adapter, allow-listed */
         else if (i + 1 < argc && strcmp(argv[i], "--vgpio") == 0 && !vgpio)
-            vgpio = argv[++i];      /* DM-022: Service VM gpiochip lines, allow-listed */
+            vgpio = argv[++i];      /* Service VM gpiochip lines, allow-listed */
         else if (i + 1 < argc && strcmp(argv[i], "--cpu_affinity") == 0 && !affinity)
-            affinity = argv[++i];   /* HSM-003: vCPU i on the i-th pCPU listed */
+            affinity = argv[++i];   /* vCPU i on the i-th pCPU listed */
         else if (strcmp(argv[i], "--rtvm") == 0 && !rtvm)
-            rtvm = 1;               /* HSM-003: and each owns its pCPU */
+            rtvm = 1;               /* and each owns its pCPU */
         else
             return usage();
     }
@@ -144,10 +144,10 @@ int main(int argc, char **argv)
     vmid = strtol(argv[2], &end, 10);
     if (errno != 0 || end == argv[2] || *end != '\0' || vmid < 0 || vmid > 0xFFFF)
         return usage();
-    /* DM-013: a real-time VM gets nothing this process emulates (ACRN's
+    /* a real-time VM gets nothing this process emulates (ACRN's
      * RTVM: passthrough and the hypervisor's own devices) -- a device of
      * ours puts us on its run-time path, and a stalled DM would stall it.
-     * HV-037: --pt is the one device it takes; the hypervisor answers for
+     * --pt is the one device it takes; the hypervisor answers for
      * the function (its configuration space at its host BDF: x86 ports,
      * arm64 a trapped ECAM the tree describes), so it outlives us.
      * shortcut: only a real-time VM we boot takes --pt -- our PCI bus would
@@ -180,7 +180,7 @@ int main(int argc, char **argv)
         ctx.cpu_affinity = affinity;
         ctx.rtvm = rtvm;
     }
-    /* DM-013: nor the RTC and the PCI bus every other VM we boot gets: no
+    /* nor the RTC and the PCI bus every other VM we boot gets: no
      * io_req client at all, only the guest's power events. */
     if (kernel != NULL && rtvm) {
         rc = launch_boot(&ctx, kernel, ramdisk, bootargs, NULL, &stop_requested);
@@ -188,10 +188,10 @@ int main(int argc, char **argv)
         return rc != 0;
     }
 #ifdef GUEST_VIRTIO_BASE
-    /* DM-005: the lines our devices may hold, one per virtio-mmio slot. */
+    /* the lines our devices may hold, one per virtio-mmio slot. */
     (void)irq_table_init(&ctx.irqs, GUEST_VIRTIO_GSI, GUEST_VIRTIO_SLOTS);
 #else
-    /* x86: virtio-pci in the VM we boot (DM-006/AMD); no virtio-net yet,
+    /* x86: virtio-pci in the VM we boot; no virtio-net yet,
      * nor devices for a static VM (its tables have no PCI). */
     if (vnet != NULL || test_dev || (vcon && kernel == NULL)) {
         fprintf(stderr, "dm: vm%ld: %s not on this architecture yet\n", vmid,
@@ -199,7 +199,7 @@ int main(int argc, char **argv)
         vm_close(&ctx);
         return 1;
     }
-    /* DM-012/AMD: the guest reaches PCI through ports, which come to us as
+    /* the guest reaches PCI through ports, which come to us as
      * typed requests from ABI 1.3 on. */
     if (kernel != NULL) {
         if ((ver & 0xFFFFU) < 3U)
@@ -222,7 +222,7 @@ int main(int argc, char **argv)
         struct virtio_where w;
 
 #ifdef GUEST_VIRTIO_BASE
-        /* DM-015/ARM: every VM we boot has the RTC its device tree describes. */
+        /* every VM we boot has the RTC its device tree describes. */
         rc = pl031_init(GUEST_RTC_BASE);
         if (rc != 0) {
             fprintf(stderr, "dm: vm%ld rtc: %s\n", vmid, strerror(-rc));
@@ -230,7 +230,7 @@ int main(int argc, char **argv)
             return 1;
         }
         rtc = 1;
-        /* DM-012/ARM: and the PCI bus 0 behind its ECAM node. */
+        /* and the PCI bus 0 behind its ECAM node. */
         rc = arm64_pci_init(&ctx);
         if (rc != 0) {
             fprintf(stderr, "dm: vm%ld PCI: %s\n", vmid, strerror(-rc));
@@ -282,7 +282,7 @@ int main(int argc, char **argv)
             int fd = open("/dev/urandom", O_RDONLY | O_CLOEXEC);
 
             rc = fd < 0 ? -errno : next_where(&ctx, &w);
-            /* HSM-010: its notifications and interrupts through the HSM's
+            /* its notifications and interrupts through the HSM's
              * ioeventfd and irqfd. */
             w.eventfds = 1;
             if (rc == 0)
@@ -358,7 +358,7 @@ int main(int argc, char **argv)
             }
         }
         if (ivshmem != NULL) {
-            /* DM-016: the first free PCI slot (x86: after the virtio ones). */
+            /* the first free PCI slot (x86: after the virtio ones). */
             rc = -EEXIST;
             for (int slot = 1; slot <= PCI_SLOTMAX && rc == -EEXIST; slot++)
                 rc = pci_emul_add(&ctx, slot, &pci_ops_ivshmem, (char *)ivshmem, &shm);
@@ -421,7 +421,7 @@ int main(int argc, char **argv)
             ivshmem_counts(shm, &maps, &unmaps, &trapped);
             printf("dm: vm%ld ivshmem maps %llu unmaps %llu trapped %llu", vmid, maps, unmaps,
                    trapped);
-            if (shm->msix.capoff != 0)      /* HV-021: the doorbell's MSI-X */
+            if (shm->msix.capoff != 0)      /* the doorbell's MSI-X */
                 printf(" msix sent %llu refused %llu", shm->msix.sent, shm->msix.refused);
             printf("\n");
         }

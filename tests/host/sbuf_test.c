@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
 /*
- * HV-032 host test: the trace and log buffers (hypervisor/debug/sbuf.c) and
+ * Host test: the trace and log buffers (hypervisor/debug/sbuf.c) and
  * the leveled printk that feeds the log (hypervisor/lib/print.c), built as
  * a debug build. Guest RAM is a host array: a GPA is its host address and
  * the arch's mappings hand that address back.

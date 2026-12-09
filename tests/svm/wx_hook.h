@@ -3,7 +3,7 @@
 #define SVM_WX_HOOK_H
 
 /*
- * HV-038 test hook, svm_wx profile only: EL2 probes its own Stage-1.
+ * W^X test hook, svm_wx profile only: EL2 probes its own Stage-1.
  *   x1 = 0: translation checks with AT S1E2R/W, no fault taken -- text not
  *           writable but readable, data writable, the guest's RAM unmapped,
  *           readable through the pCPU's window (x2 = the word the guest

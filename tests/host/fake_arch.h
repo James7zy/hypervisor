@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
-/* XL-014: the shared fake for the hooks the generic scheduling path calls
+/* the shared fake for the hooks the generic scheduling path calls
  * (vcpu_arch_load/resume/put/run/io_complete, cpu_arch_timer_program/now/
  * kick/idle/irq_*). Every call is logged in order, and the per-call contract
  * is asserted on every call (fake_arch.c); a test adds its own behaviour

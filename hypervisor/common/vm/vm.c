@@ -19,7 +19,7 @@ _Static_assert(NR_VMS <= IO_REQ_MAX_PAGES,
 void vm_init(void)
 {
     io_req_pages_init(NR_VMS);
-    board_irq_owners_init();   /* XL-004: the EL2 INTID claims */
+    board_irq_owners_init();   /* the EL2 INTID claims */
 
     for (u32 vmi = 0; vmi < (u32)NR_VMS; vmi++) {
         struct vm *m = &vm[vmi];
@@ -52,13 +52,13 @@ void vm_init(void)
             }
         }
 
-        /* The Service VM's reset is the whole system's (HV-047). */
+        /* The Service VM's reset is the whole system's. */
         if (!vm_boot_image_ok(cfg) || (vmi == 0U && cfg->boot_len != 0U)) {
             printk("[hv] BUG: vm[%u] boot image window or copy overlaps\n", (unsigned)vmi);
             cpu_arch_halt();
         }
 
-        /* HSM-007: the io_req upcall line is the hypervisor's own, so neither
+        /* the io_req upcall line is the hypervisor's own, so neither
          * the device model nor a passthrough binding can take it over. */
         if (cfg->upcall_irq != 0U &&
             virq_claim(m, cfg->upcall_irq, VIRQ_SRC_HV, false) != 0) {
@@ -80,13 +80,13 @@ void vm_init(void)
             continue;
         }
 
-        /* HV-045/common (ADR-0037): every static slot is created and
+        /* ADR-0037: every static slot is created and
          * started. create leaves every vCPU OFF with vcpu[0] reset (and the
          * launch line logged); start authors vcpu[0] RUNNABLE -- init-time,
          * not a vcpu_state_step event -- which sched_init then queues.
          * vcpu[1+]'s regs are authored when the guest powers them on
          * (arm64: PSCI CPU_ON). */
-        /* HV-047: keep the boot image as the loader left it, before the
+        /* keep the boot image as the loader left it, before the
          * guest runs on it; vm_restart puts it back. */
         if (cfg->boot_len != 0U) {
             const void *img = cpu_arch_map_ram(cfg->ram_pa + cfg->boot_off,
@@ -111,7 +111,7 @@ void vm_init(void)
         (void)vm_start(m);
     }
 
-    /* MMIO devices, once at boot, on every VM's own bus (XL-012). */
+    /* MMIO devices, once at boot, on every VM's own bus. */
     vm_arch_devices_init();
     vuart_bus_init();
     vwdt_init();
@@ -149,7 +149,7 @@ bool vm_any_vcpu_on(const struct vm *v)
     return vm_online_vcpus(v) != 0U;
 }
 
-/* HSM-007: tell the Service VM a new io_req is waiting -- one edge on its
+/* tell the Service VM a new io_req is waiting -- one edge on its
  * upcall line (ACRN's upcall vector). */
 void vm_service_upcall(void)
 {
@@ -197,7 +197,7 @@ void vm_run(void)
      * (M5 slice 2).
      */
 #ifdef CONFIG_DEBUG_UART
-    uart_rx_irq_enable();   /* release (HV-030): the Service VM's UART */
+    uart_rx_irq_enable();   /* release: the Service VM's UART */
 #endif
 
     /*

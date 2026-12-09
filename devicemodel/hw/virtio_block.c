@@ -1,11 +1,11 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
-/* DM-008: virtio-blk backend (virtio 1.x 5.2), one queue, a regular file,
+/* virtio-blk backend (virtio 1.x 5.2), one queue, a regular file,
  * synchronous preadv / pwritev / fdatasync. Not ACRN's block_if: its
  * worker threads and completion queue wait for a multi-threaded DM.
  * ponytail: synchronous I/O -- a request's file time is the time its vCPU
  * waits on the io_req; move to a block_if-style worker when throughput or
  * a slow backing store makes that matter. It also means a guest reset
- * (DM-003) never races a request in flight. */
+ * never races a request in flight. */
 #define _GNU_SOURCE             /* preadv, pwritev */
 #include <errno.h>
 #include <fcntl.h>

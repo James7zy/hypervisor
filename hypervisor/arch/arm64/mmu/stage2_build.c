@@ -13,7 +13,7 @@ _Static_assert(((BOARD_GIC_RDIST_BASE + NR_CPUS * 0x20000UL - 1UL) &
                (BOARD_GIC_DIST_BASE & ~(S2_L2_BLOCK - 1UL)),
                "GICR frames spill out of the GIC 2 MB trap window");
 
-/* Identity Device-nGnRE, RW, XN leaf (XL-003/ARM: authorized windows only). */
+/* Identity Device-nGnRE, RW, XN leaf (authorized windows only). */
 #define REF_DEV_LEAF(pa) ((pa) | 0x1ULL | (0x1ULL << 2) | (0x3ULL << 6) | \
                           (0x2ULL << 8) | (1ULL << 10) | (1ULL << 54))
 #define REF_RAM_BLOCK(pa) ((pa) | 0x1ULL | (0xFULL << 2) | (0x3ULL << 6) | \
@@ -23,7 +23,7 @@ _Static_assert(((BOARD_GIC_RDIST_BASE + NR_CPUS * 0x20000UL - 1UL) &
 
 static bool ram_config_valid(const struct vm_config *c);
 
-/* XL-017 (ADR-0036): the peer whose RAM a Service VM maps, or NULL when the
+/* ADR-0036: the peer whose RAM a Service VM maps, or NULL when the
  * config asks for none. *ok = 0 when it asks for one that is not valid. */
 static const struct vm_config *peer_config(const struct vm_config *c, bool *ok)
 {
@@ -67,11 +67,11 @@ static bool overlaps(u64 b, u64 n, u64 base, u64 size)
     return size != 0 && b < base + size && base < b + n;
 }
 
-/* XL-003/ARM, HV-027/ARM: every window is page-aligned, inside the device
+/* every window is page-aligned, inside the device
  * region and clear of the addresses the hypervisor itself serves there: the
  * GIC 2 MB trap window, this VM's vuart and vwdt pages (their emulation
- * depends on the fault; base 0 = none: HV-030 release, DM-017) and the
- * Service VM's io_req pages (HV-025b, kept out of every VM's windows). A window has one owner:
+ * depends on the fault; base 0 = none: release build) and the
+ * Service VM's io_req pages (kept out of every VM's windows). A window has one owner:
  * no other VM's window may overlap it. *bytes = their total size. */
 static bool dev_config_valid(const struct vm_config *c, u64 *bytes)
 {
@@ -188,10 +188,10 @@ int stage2_build(u64 *root, struct pg_pool *pool, const struct vm_config *config
 
     /*
      * Device region (IPA 0-1 GB): only this VM's authorized windows, identity
-     * mapped (XL-003/ARM). Everything else faults: the GICD/GICR and PL011
+     * mapped. Everything else faults: the GICD/GICR and PL011
      * windows into their emulation (ADR-0012, ADR-0014), any other address
      * into the s2-fault park (Service VM) or the MMIO forward to the Service
-     * VM (user VM, HV-023b).
+     * VM (user VM).
      */
     for (u32 w = 0; w < VM_MAX_DEV_WIN && rc == 0; w++)
         if (config->dev_win[w].size != 0)
@@ -205,7 +205,7 @@ int stage2_build(u64 *root, struct pg_pool *pool, const struct vm_config *config
         rc = s2_map(root, pool, config->mem_base, config->ram_pa, config->mem_size,
                     S2_ATTR_NORMAL_WB | S2_PROT_RW, &flush);
 
-    /* XL-017 (ADR-0036): the peer's RAM, never executable here. */
+    /* ADR-0036: the peer's RAM, never executable here. */
     if (rc == 0 && peer != NULL)
         rc = s2_map(root, pool, config->peer_ram_ipa, peer->ram_pa,
                     peer->mem_size, S2_ATTR_NORMAL_WB | S2_PROT_RW | S2_XN,

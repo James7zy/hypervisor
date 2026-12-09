@@ -16,7 +16,7 @@ void x86_lapic_timer_sync(struct vcpu *v);
 void x86_apic_access(struct vcpu *v, struct mmio_access *a);
 /* The VM's I/O APIC page, on its MMIO bus (ctx: the VM). */
 int x86_ioapic_mmio(struct mmio_access *a, void *ctx);
-/* HV-061 (ADR-0044): the pCPU a remapped MSI (addr, data) of m's is aimed
+/* ADR-0044: the pCPU a remapped MSI (addr, data) of m's is aimed
  * at -- its destination vCPU's, vCPU0's when it names several (lowest
  * priority, logical, broadcast) -- or -1 if it is no MSI the vLAPICs take
  * (vlapic_msi) or names no vCPU that is on. Read when it is bound: a

@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
-/* HV-028/Intel: VT-d formats -- the second-level table (npt.c's walker in
+/* VT-d formats -- the second-level table (npt.c's walker in
  * vtd_fmt: leaf and table bits, 2 MB / 4 KB leaves), the context entry,
  * the I/O APIC's interrupt remapping entries, DMAR parsing and fault
  * record decoding. */
@@ -83,7 +83,7 @@ static void test_ir(void)
     TEST_ASSERT(e[0] == (1U | (1U << 2) | (4U << 5) | (0x30ULL << 16) | (0xFFULL << 40)));
     TEST_ASSERT(e[1] == (0x10U | (1ULL << 18)));
 
-    /* HV-061: slot 3's MSI (handle 27) from edu at 0:4.0 to host vector
+    /* slot 3's MSI (handle 27) from edu at 0:4.0 to host vector
      * 0x4B on APIC ID 2: IRTE P, fixed, physical, edge, DST in 15:8 of the
      * field; hi: SID 0x20, SVT 01. Its address: 0xFEE, format bit 4,
      * handle in 19:5, SHV 0. */

@@ -96,37 +96,37 @@ else ifeq ($(HV_GUEST),svm_s2perm)
 CFLAGS += -DCONFIG_GUEST_SVM=1 -DCONFIG_NR_VMS=2 -DCONFIG_SVM_XVM2=1 -DCONFIG_SVM_S2PERM=1
 CFLAGS += -Itests/svm
 else ifeq ($(HV_GUEST),svm_serror)
-# HV-041: svm_xvm2 plus the EL2 hook that fakes a guest SError (QEMU has none).
+# svm_xvm2 plus the EL2 hook that fakes a guest SError (QEMU has none).
 CFLAGS += -DCONFIG_GUEST_SVM=1 -DCONFIG_NR_VMS=2 -DCONFIG_SVM_XVM2=1 -DCONFIG_SVM_SERROR=1
 CFLAGS += -Itests/svm
 else ifeq ($(HV_GUEST),svm_wx)
-# HV-038: svm plus the EL2 hook that probes EL2's own W^X and guest-RAM map.
+# svm plus the EL2 hook that probes EL2's own W^X and guest-RAM map.
 CFLAGS += -DCONFIG_GUEST_SVM=1 -DCONFIG_SVM_WX=1
 CFLAGS += -Itests/svm
 else ifeq ($(HV_GUEST),svm_ptdev)
-# HV-019/ARM: svm_dual plus the test hook that drives the PTDEV table.
+# svm_dual plus the test hook that drives the PTDEV table.
 CFLAGS += -DCONFIG_GUEST_SVM=1 -DCONFIG_NR_VMS=2 -DCONFIG_SVM_PTDEV=1
 CFLAGS += -Itests/svm
 else ifeq ($(HV_GUEST),svm_smmu)
-# HV-028/ARM: svm_dual with the SMMUv3 driver and VM1's edu device
-# (QEMU -M virt,iommu=smmuv3; make test-qemu-smmu only). HV-061/ARM: VM1's
+# svm_dual with the SMMUv3 driver and VM1's edu device
+# (QEMU -M virt,iommu=smmuv3; make test-qemu-smmu only). VM1's
 # domain (2 MB of RAM, the ITS doorbell page) needs a handful of table
 # pages; 16 keep the image, now with the ITS driver, inside its 1.5 MB.
 CFLAGS += -DCONFIG_GUEST_SVM=1 -DCONFIG_NR_VMS=2 -DCONFIG_ARM_SMMUV3=1 -DCONFIG_SVM_SMMU=1
 CFLAGS += -DCONFIG_IOMMU_POOL_PAGES=16
-# HV-064: SMMU_BRIDGE=1, VM1's edu behind a PCIe root port (test-qemu-smmu).
+# SMMU_BRIDGE=1, VM1's edu behind a PCIe root port (test-qemu-smmu).
 CFLAGS += $(if $(SMMU_BRIDGE),-DCONFIG_SVM_SMMU_BRIDGE=1)
 else ifeq ($(HV_GUEST),svm_x86)
-# HV-053: svm_xvm2 plus the x86 MMIO test device (make test-x86 only).
+# svm_xvm2 plus the x86 MMIO test device (make test-x86 only).
 CFLAGS += -DCONFIG_GUEST_SVM=1 -DCONFIG_NR_VMS=2 -DCONFIG_SVM_XVM2=1 -DCONFIG_X86_MMIO_TESTDEV=1
 CFLAGS += -Itests/x86
 else ifeq ($(HV_GUEST),svm_x86_pt)
-# XL-022: svm_x86 plus VM1's passthrough table (QEMU q35 with an edu device).
+# svm_x86 plus VM1's passthrough table (QEMU q35 with an edu device).
 CFLAGS += -DCONFIG_GUEST_SVM=1 -DCONFIG_NR_VMS=2 -DCONFIG_SVM_XVM2=1 -DCONFIG_X86_MMIO_TESTDEV=1
 CFLAGS += -DCONFIG_X86_PT_TEST=1
 CFLAGS += -Itests/x86
 else ifeq ($(HV_GUEST),svm_x86_wx)
-# HV-038/x86: svm_x86 plus the boot probe of the hypervisor's own page tables.
+# svm_x86 plus the boot probe of the hypervisor's own page tables.
 CFLAGS += -DCONFIG_GUEST_SVM=1 -DCONFIG_NR_VMS=2 -DCONFIG_SVM_XVM2=1 -DCONFIG_X86_MMIO_TESTDEV=1
 CFLAGS += -DCONFIG_X86_WX_TEST=1
 CFLAGS += -Itests/x86
@@ -134,7 +134,7 @@ else ifeq ($(HV_GUEST),linux)
 # ADR-0038: VM2 is post-launched (the device model creates it).
 CFLAGS += -DCONFIG_NR_VMS=3
 else ifeq ($(HV_GUEST),linux_smmu)
-# HV-037/ARM: linux plus the SMMUv3 and the PCIe scan (make test-linux:
+# linux plus the SMMUv3 and the PCIe scan (make test-linux:
 # QEMU -M virt,iommu=smmuv3,highmem-ecam=off, LINUX_QEMU_ARGS). The image
 # must stay inside EL2's 2 MB (linker.lds), so the two table pools split
 # what fits: the SMMU's mirrors VM2's 128 MB of scattered 4 KB pages (64
@@ -239,7 +239,7 @@ $(BUILD_DIR)/svm/svm-%.elf: tests/svm/cases/%.c $(SVM_COMMON) tests/svm/svm_lib.
 	$(CC) $(SVM_CFLAGS) -Wl,--no-warn-rwx-segments -T tests/svm/svm.lds \
 	      -o $@ $< $(SVM_COMMON)
 
-# HV-028/ARM: VM0's half of the smmu case is smmu.c built again.
+# VM0's half of the smmu case is smmu.c built again.
 $(BUILD_DIR)/svm/svm-smmu_unassigned.elf: tests/svm/cases/smmu.c
 SVM_CFLAGS += $(if $(SMMU_BRIDGE),-DSMMU_BRIDGE=1)
 
@@ -247,13 +247,13 @@ SVM_CFLAGS += $(if $(SMMU_BRIDGE),-DSMMU_BRIDGE=1)
 # (M11 C T3).
 $(BUILD_DIR)/svm/svm-ctxsw.elf $(BUILD_DIR)/svm/svm-s2perm_survivor.elf: SVM_CFLAGS += -mgeneral-regs-only
 # The guest never enables FP, so forbid the compiler from vectorizing its
-# Stage-1 table init into q0/d0 accesses (H-176).
+# Stage-1 table init into q0/d0 accesses.
 $(BUILD_DIR)/svm/svm-mmio_isv0_mmu.elf: SVM_CFLAGS += -mgeneral-regs-only
 # The guest never enables FP; forbid vectorizing the io_req slot loop.
 $(BUILD_DIR)/svm/svm-ioreq.elf: SVM_CFLAGS += -mgeneral-regs-only
-# The HV-023b guest polls the shared page; keep the slot loop off FP/SIMD too.
+# The MMIO-forwarding guest polls the shared page; keep the slot loop off FP/SIMD too.
 $(BUILD_DIR)/svm/svm-mmio_fwd.elf: SVM_CFLAGS += -mgeneral-regs-only
-# XL-016: the sample sort and the slot access stay off FP/SIMD.
+# the sample sort and the slot access stay off FP/SIMD.
 $(BUILD_DIR)/svm/svm-bench.elf $(BUILD_DIR)/svm/svm-bench_ctxsw.elf: SVM_CFLAGS += -mgeneral-regs-only
 
 $(BUILD_DIR)/svm/svm-%.bin: $(BUILD_DIR)/svm/svm-%.elf
@@ -280,7 +280,7 @@ test-qemu-vspi:
 	SVM_BIN=$(VSPI_BUILD_DIR)/vspi/vspi-vm0.bin \
 	SVM_BIN2=$(VSPI_BUILD_DIR)/vspi/vspi-vm1.bin sh tests/run_vspi_test.sh
 
-# HSM-005 / XL-010: HC_VM_IRQLINE delivers a virtual SPI into a bare-metal guest.
+# HC_VM_IRQLINE delivers a virtual SPI into a bare-metal guest.
 IRQINJ_BUILD_DIR ?= build/test-irqinj
 IRQINJ_BINS := $(IRQINJ_BUILD_DIR)/irqinj/irqinj-vm0.bin \
                $(IRQINJ_BUILD_DIR)/irqinj/irqinj-vm1.bin
@@ -317,7 +317,7 @@ test-qemu-ctxsw:
 
 # M11 slice D preemption gate: the same shared-pCPU profile as ctxsw, but
 # neither vCPU ever yields — WITHOUT the EL2 tick the run times out with
-# vCPU1 unscheduled (H-174 starvation, ADR-0019; controlled red in
+# vCPU1 unscheduled (shared-pCPU starvation, ADR-0019; controlled red in
 # docs/debug/2026-11-07-m11-d-preempt-controlled-red.md).
 PREEMPT_BUILD_DIR := build/test-preempt
 test-qemu-preempt:
@@ -379,7 +379,7 @@ DTC        ?= dtc
 GUEST_DTS  := guest/qemu_virt.dts
 # One DTS, one DTB per VM: they differ in the hv.vm= bootargs token, which
 # the initramfs init turns into a distinct prompt (guest/initramfs-init.sh),
-# and in what `#if HV_VM == 1` adds for VM1 (DM-006/ARM: the virtio-mmio node).
+# and in what `#if HV_VM == 1` adds for VM1 (the virtio-mmio node).
 # Without it both guests render an identical `~ #` on the shared console and
 # there is no way to tell which VM the EL2 shell attached you to.
 GUEST_DTB  := $(BUILD_DIR)/guest/guest.dtb
@@ -466,7 +466,7 @@ $(BUILD_DIR)/host/sched_test: $(HOST_SCHED_SRCS) tests/host/host_test.h tests/ho
 	    -DCONFIG_NR_CPUS=1 -DCONFIG_NR_VMS=2 -ffunction-sections -fdata-sections \
 	    -Wl,--gc-sections -o $@ $(HOST_SCHED_SRCS)
 
-# HV-004 production-path pause confirmation regression.
+# Production-path pause confirmation regression.
 # Link the actual VM query helpers; discard only unused boot/arch dependencies.
 HOST_PAUSE_CONFIRMATION_SRCS := tests/host/pause_confirmation_test.c tests/host/fake_arch.c \
     hypervisor/common/sched/sched.c hypervisor/common/timer/hv_timer.c hypervisor/common/sched/sched_q.c \
@@ -487,7 +487,7 @@ $(BUILD_DIR)/host/pause_confirmation_test: $(HOST_PAUSE_CONFIRMATION_SRCS) \
 	    -include tests/host/pause_interleave.h \
 	    -Wl,--gc-sections -o $@ $(HOST_PAUSE_CONFIRMATION_SRCS)
 
-# XL-014: the hook-call order contract on the real loop, against the
+# the hook-call order contract on the real loop, against the
 # shared fake (tests/host/fake_arch.c) every backend's contract is read from.
 HOST_CONTRACT_SRCS := tests/host/hook_contract_test.c tests/host/fake_arch.c \
     hypervisor/common/sched/sched.c hypervisor/common/timer/hv_timer.c hypervisor/common/sched/sched_q.c \
@@ -528,7 +528,7 @@ $(BUILD_DIR)/host/hypercall_test: $(HOST_HCALL_SRCS) tests/host/host_test.h \
 	    -DCONFIG_NR_CPUS=4 -DCONFIG_NR_VMS=3 -DCONFIG_DEBUG_UART=1 -ffunction-sections -fdata-sections \
 	    -Wl,--gc-sections -o $@ $(HOST_HCALL_SRCS)
 
-# DM-012/AMD: x86 port I/O forwarding (arch/x86/common, vendor-neutral).
+# x86 port I/O forwarding (arch/x86/common, vendor-neutral).
 HOST_X86_IO_FWD_SRCS := tests/host/x86_io_fwd_test.c hypervisor/arch/x86/common/io_fwd.c \
     hypervisor/common/io/io_req.c hypervisor/common/vm/vcpu_state.c
 
@@ -538,7 +538,7 @@ $(BUILD_DIR)/host/x86_io_fwd_test: $(HOST_X86_IO_FWD_SRCS) tests/host/host_test.
 	$(HOST_CC) $(HOST_TEST_CFLAGS) -Ihypervisor/arch/x86/include \
 	    -DCONFIG_NR_CPUS=1 -DCONFIG_NR_VMS=3 -o $@ $(HOST_X86_IO_FWD_SRCS)
 
-# XL-021: the exits' emulation against a fake (non-SVM) backend.
+# the exits' emulation against a fake (non-SVM) backend.
 HOST_X86_VMEXIT_SRCS := tests/host/x86_vmexit_test.c hypervisor/arch/x86/common/vmexit.c \
     hypervisor/arch/x86/common/io_fwd.c hypervisor/arch/x86/common/vlapic.c \
     hypervisor/arch/x86/common/instr_emul.c hypervisor/arch/x86/common/guest_fetch.c \
@@ -551,7 +551,7 @@ $(BUILD_DIR)/host/x86_vmexit_test: $(HOST_X86_VMEXIT_SRCS) tests/host/host_test.
 	$(HOST_CC) $(HOST_TEST_CFLAGS) -Ihypervisor/arch/x86/include \
 	    -DCONFIG_NR_CPUS=1 -DCONFIG_NR_VMS=3 -o $@ $(HOST_X86_VMEXIT_SRCS)
 
-# XL-022: host PCI BAR sizing and passthrough table checks (vendor-neutral).
+# host PCI BAR sizing and passthrough table checks (vendor-neutral).
 $(BUILD_DIR)/host/x86_pci_test: tests/host/x86_pci_test.c hypervisor/arch/x86/common/pci.c \
     hypervisor/arch/x86/common/pci.h hypervisor/arch/x86/include/arch/vm_config.h \
     hypervisor/common/pci/pci.c hypervisor/include/pci.h tests/host/host_test.h
@@ -560,7 +560,7 @@ $(BUILD_DIR)/host/x86_pci_test: tests/host/x86_pci_test.c hypervisor/arch/x86/co
 	    -DCONFIG_NR_CPUS=1 -DCONFIG_NR_VMS=2 -o $@ tests/host/x86_pci_test.c \
 	    hypervisor/arch/x86/common/pci.c hypervisor/common/pci/pci.c
 
-# HV-019/AMD: the host I/O APIC driver against a fake register window.
+# the host I/O APIC driver against a fake register window.
 $(BUILD_DIR)/host/x86_ioapic_test: tests/host/x86_ioapic_test.c \
     hypervisor/arch/x86/common/ioapic.c hypervisor/arch/x86/common/ioapic.h \
     hypervisor/arch/x86/common/vendor.h tests/host/host_test.h
@@ -569,8 +569,8 @@ $(BUILD_DIR)/host/x86_ioapic_test: tests/host/x86_ioapic_test.c \
 	    -DCONFIG_NR_CPUS=1 -DCONFIG_NR_VMS=2 -o $@ tests/host/x86_ioapic_test.c \
 	    hypervisor/arch/x86/common/ioapic.c
 
-# HV-058: the VMX register cache and exit decoding against a fake VMCS;
-# HV-042/Intel: interrupt injection on the vLAPIC model.
+# the VMX register cache and exit decoding against a fake VMCS;
+# interrupt injection on the vLAPIC model.
 $(BUILD_DIR)/host/x86_vmx_test: tests/host/x86_vmx_test.c hypervisor/arch/x86/vmx/vmx_regs.c \
     hypervisor/arch/x86/vmx/vmx_regs.h hypervisor/arch/x86/vmx/vmcs.h \
     hypervisor/arch/x86/vmx/vmx_irq.c hypervisor/arch/x86/vmx/vmx_irq.h \
@@ -580,8 +580,8 @@ $(BUILD_DIR)/host/x86_vmx_test: tests/host/x86_vmx_test.c hypervisor/arch/x86/vm
 	    hypervisor/arch/x86/vmx/vmx_regs.c hypervisor/arch/x86/vmx/vmx_irq.c \
 	    hypervisor/arch/x86/common/vlapic.c
 
-# HV-027: a passed-through function's configuration space as its VM sees it;
-# HV-061: its MSI / MSI-X shadow and the trapped MSI-X table.
+# a passed-through function's configuration space as its VM sees it;
+# its MSI / MSI-X shadow and the trapped MSI-X table.
 $(BUILD_DIR)/host/pci_vdev_test: tests/host/pci_vdev_test.c \
     hypervisor/common/pci/pci_vdev.c hypervisor/include/pci.h hypervisor/include/ptdev.h \
     hypervisor/include/mmio.h tests/host/host_test.h
@@ -590,7 +590,7 @@ $(BUILD_DIR)/host/pci_vdev_test: tests/host/pci_vdev_test.c \
 	    -DCONFIG_NR_CPUS=1 -DCONFIG_NR_VMS=2 -o $@ tests/host/pci_vdev_test.c \
 	    hypervisor/common/pci/pci_vdev.c
 
-# HV-037/ARM: bus-0 enumeration and BAR placement over a fake ECAM, the
+# bus-0 enumeration and BAR placement over a fake ECAM, the
 # create-time checks and the trapped ECAM window (arch/arm64/guest/pt_pci.c);
 # the run-time assignment to VM2, the DM-launched VM's slot.
 HOST_PT_PCI_SRCS := tests/host/pt_pci_test.c hypervisor/arch/arm64/guest/pt_pci.c \
@@ -605,14 +605,14 @@ $(BUILD_DIR)/host/pt_pci_test: $(HOST_PT_PCI_SRCS) hypervisor/arch/arm64/guest/p
 	    -include hypervisor/arch/x86/include/arch/spinlock.h \
 	    -DCONFIG_NR_CPUS=1 -DCONFIG_NR_VMS=3 -o $@ $(HOST_PT_PCI_SRCS)
 
-# HV-028/AMD: AMD-Vi I/O page table, device table entries, IVRS, events.
+# AMD-Vi I/O page table, device table entries, IVRS, events.
 $(BUILD_DIR)/host/amdvi_test: tests/host/amdvi_test.c hypervisor/arch/x86/svm/amdvi_tbl.c \
     hypervisor/arch/x86/svm/amdvi_tbl.h hypervisor/common/mm/pgpool.c tests/host/host_test.h
 	@mkdir -p $(dir $@)
 	$(HOST_CC) $(HOST_TEST_CFLAGS) -o $@ tests/host/amdvi_test.c \
 	    hypervisor/arch/x86/svm/amdvi_tbl.c hypervisor/common/mm/pgpool.c
 
-# HV-028/Intel: VT-d second-level table (npt.c in vtd_fmt), context entry,
+# VT-d second-level table (npt.c in vtd_fmt), context entry,
 # interrupt remapping entries, DMAR and its device scope, fault records.
 $(BUILD_DIR)/host/vtd_test: tests/host/vtd_test.c hypervisor/arch/x86/vmx/vtd_tbl.c \
     hypervisor/arch/x86/vmx/vtd_tbl.h hypervisor/arch/x86/svm/npt.c hypervisor/arch/x86/svm/npt.h \
@@ -621,21 +621,21 @@ $(BUILD_DIR)/host/vtd_test: tests/host/vtd_test.c hypervisor/arch/x86/vmx/vtd_tb
 	$(HOST_CC) $(HOST_TEST_CFLAGS) -o $@ tests/host/vtd_test.c \
 	    hypervisor/arch/x86/vmx/vtd_tbl.c hypervisor/arch/x86/svm/npt.c hypervisor/common/mm/pgpool.c
 
-# HV-028/ARM: SMMUv3 stream table entries, queue pointers, events, ID check.
+# SMMUv3 stream table entries, queue pointers, events, ID check.
 $(BUILD_DIR)/host/smmuv3_test: tests/host/smmuv3_test.c hypervisor/arch/arm64/iommu/smmuv3_tbl.c \
     hypervisor/arch/arm64/iommu/smmuv3_tbl.h tests/host/host_test.h
 	@mkdir -p $(dir $@)
 	$(HOST_CC) $(HOST_TEST_CFLAGS) -o $@ tests/host/smmuv3_test.c \
 	    hypervisor/arch/arm64/iommu/smmuv3_tbl.c
 
-# HV-061/ARM: the physical ITS's commands, table registers, ID check, MAPD bookkeeping.
+# the physical ITS's commands, table registers, ID check, MAPD bookkeeping.
 $(BUILD_DIR)/host/gic_its_test: tests/host/gic_its_test.c hypervisor/arch/arm64/irq/gic_its_tbl.c \
     hypervisor/arch/arm64/irq/gic_its.h tests/host/host_test.h
 	@mkdir -p $(dir $@)
 	$(HOST_CC) $(HOST_TEST_CFLAGS) -o $@ tests/host/gic_its_test.c \
 	    hypervisor/arch/arm64/irq/gic_its_tbl.c
 
-# HV-038: EL2 Stage-1 W^X page attributes and RAM window spans.
+# EL2 Stage-1 W^X page attributes and RAM window spans.
 $(BUILD_DIR)/host/el2_pt_test: tests/host/el2_pt_test.c hypervisor/arch/arm64/mmu/el2_pt.c \
     hypervisor/arch/arm64/mmu/el2_pt.h tests/host/host_test.h
 	@mkdir -p $(dir $@)
@@ -650,15 +650,15 @@ $(BUILD_DIR)/host/s2_test: $(HOST_S2_SRCS) tests/host/host_test.h \
 	@mkdir -p $(dir $@)
 	$(HOST_CC) $(HOST_TEST_CFLAGS) -Ihypervisor/arch/arm64/mmu -o $@ $(HOST_S2_SRCS)
 
-# HV-045/common A: the VM lifecycle state machine, arch hooks faked by the test.
-# DM-011: the vUART's console multiplexing (input drops, background lines).
+# The VM lifecycle state machine, arch hooks faked by the test.
+# the vUART's console multiplexing (input drops, background lines).
 $(BUILD_DIR)/host/vuart_test: tests/host/vuart_test.c hypervisor/dm/vuart.c \
     hypervisor/include/vuart.h hypervisor/include/vm.h tests/host/host_test.h
 	@mkdir -p $(dir $@)
 	$(HOST_CC) $(HOST_TEST_CFLAGS) -Ihypervisor/arch/x86/include -DCONFIG_NR_CPUS=2 \
 	    -DCONFIG_NR_VMS=2 -DCONFIG_DEBUG_UART=1 -o $@ tests/host/vuart_test.c hypervisor/dm/vuart.c
 
-# HV-021: the virtual ITS over a fake guest RAM that records every map.
+# the virtual ITS over a fake guest RAM that records every map.
 $(BUILD_DIR)/host/vits_test: tests/host/vits_test.c hypervisor/arch/arm64/vgic/vgic_its.c \
     hypervisor/arch/arm64/vgic/vgic_its.h hypervisor/arch/arm64/include/arch/vm.h \
     hypervisor/include/vm.h tests/host/host_test.h
@@ -668,14 +668,14 @@ $(BUILD_DIR)/host/vits_test: tests/host/vits_test.c hypervisor/arch/arm64/vgic/v
 	    -include hypervisor/arch/x86/include/arch/spinlock.h -DCONFIG_NR_CPUS=2 \
 	    -DCONFIG_NR_VMS=2 -o $@ tests/host/vits_test.c hypervisor/arch/arm64/vgic/vgic_its.c
 
-# DM-017: the SP805 virtual watchdog over a faked timer queue and clock.
+# the SP805 virtual watchdog over a faked timer queue and clock.
 $(BUILD_DIR)/host/vwdt_test: tests/host/vwdt_test.c hypervisor/dm/vwdt.c \
     hypervisor/include/vwdt.h hypervisor/include/vm.h tests/host/host_test.h
 	@mkdir -p $(dir $@)
 	$(HOST_CC) $(HOST_TEST_CFLAGS) -Ihypervisor/arch/x86/include -DCONFIG_NR_CPUS=2 \
 	    -DCONFIG_NR_VMS=2 -o $@ tests/host/vwdt_test.c hypervisor/dm/vwdt.c
 
-# DM-017/AMD: the same backend behind the i6300ESB front end.
+# the same backend behind the i6300ESB front end.
 $(BUILD_DIR)/host/vwdt_esb_test: tests/host/vwdt_esb_test.c hypervisor/dm/vwdt.c \
     hypervisor/include/vwdt.h hypervisor/include/vm.h tests/host/host_test.h
 	@mkdir -p $(dir $@)
@@ -695,7 +695,7 @@ $(BUILD_DIR)/host/hv_timer_test: tests/host/hv_timer_test.c hypervisor/common/ti
 	$(HOST_CC) $(HOST_TEST_CFLAGS) -Ihypervisor/arch/x86/include -DCONFIG_NR_CPUS=2 \
 	    -o $@ tests/host/hv_timer_test.c hypervisor/common/timer/hv_timer.c
 
-# HV-038/x86: the hypervisor's own W^X page attributes and RAM window spans.
+# the hypervisor's own W^X page attributes and RAM window spans.
 $(BUILD_DIR)/host/x86_pt_test: tests/host/x86_pt_test.c hypervisor/arch/x86/common/x86_pt.c \
     hypervisor/arch/x86/common/x86_pt.h tests/host/host_test.h
 	@mkdir -p $(dir $@)
@@ -730,7 +730,7 @@ $(BUILD_DIR)/host/x86_boot_test: tests/host/x86_boot_test.c \
 	$(HOST_CC) $(HOST_TEST_CFLAGS) -o $@ tests/host/x86_boot_test.c \
 	    hypervisor/arch/x86/guest/x86_boot.c
 
-# DM-004/AMD: the DM's x86 guest layout against the hypervisor's values.
+# the DM's x86 guest layout against the hypervisor's values.
 $(BUILD_DIR)/host/x86_guest_layout_test: tests/host/x86_guest_layout_test.c \
     hypervisor/arch/x86/guest/x86_boot.c hypervisor/arch/x86/guest/x86_boot.h \
     devicemodel/arch/x86/guest_layout.h hypervisor/arch/x86/board/qemu_pc/board.h \
@@ -762,7 +762,7 @@ $(BUILD_DIR)/host/vm_lifecycle_test: tests/host/vm_lifecycle_test.c \
 	    hypervisor/common/vm/vm_lifecycle.c hypervisor/common/mm/pgpool.c \
 	    hypervisor/common/io/io_req.c hypervisor/common/vm/vcpu_state.c
 
-# HV-045/AMD, HV-046/AMD: SVM nested page tables from that pool, and their editing.
+# SVM nested page tables from that pool, and their editing.
 $(BUILD_DIR)/host/npt_test: tests/host/npt_test.c hypervisor/arch/x86/svm/npt.c \
     hypervisor/arch/x86/svm/npt.h hypervisor/common/mm/pgpool.c \
     hypervisor/include/pgpool.h hypervisor/include/vm_mem.h tests/host/host_test.h
@@ -770,7 +770,7 @@ $(BUILD_DIR)/host/npt_test: tests/host/npt_test.c hypervisor/arch/x86/svm/npt.c 
 	$(HOST_CC) $(HOST_TEST_CFLAGS) -Ihypervisor/arch/x86/svm -o $@ tests/host/npt_test.c \
 	    hypervisor/arch/x86/svm/npt.c hypervisor/common/mm/pgpool.c
 
-# HV-046/Intel: the same walker building and editing the EPT.
+# the same walker building and editing the EPT.
 $(BUILD_DIR)/host/ept_test: tests/host/ept_test.c hypervisor/arch/x86/svm/npt.c \
     hypervisor/arch/x86/svm/npt.h hypervisor/arch/x86/vmx/ept.c hypervisor/arch/x86/vmx/ept.h \
     hypervisor/common/mm/pgpool.c hypervisor/include/pgpool.h hypervisor/include/vm_mem.h \
@@ -779,7 +779,7 @@ $(BUILD_DIR)/host/ept_test: tests/host/ept_test.c hypervisor/arch/x86/svm/npt.c 
 	$(HOST_CC) $(HOST_TEST_CFLAGS) -Ihypervisor/arch/x86/vmx -o $@ tests/host/ept_test.c \
 	    hypervisor/arch/x86/svm/npt.c hypervisor/arch/x86/vmx/ept.c hypervisor/common/mm/pgpool.c
 
-# HV-046/common: the shared page-table page pool and the per-VM map registry.
+# the shared page-table page pool and the per-VM map registry.
 $(BUILD_DIR)/host/pgpool_test: tests/host/pgpool_test.c hypervisor/common/mm/pgpool.c \
     hypervisor/include/pgpool.h tests/host/host_test.h
 	@mkdir -p $(dir $@)
@@ -842,7 +842,7 @@ $(BUILD_DIR)/host/irq_owner_test: $(HOST_IRQ_OWNER_SRCS) tests/host/host_test.h 
 	@mkdir -p $(dir $@)
 	$(HOST_CC) $(HOST_TEST_CFLAGS) -Ihypervisor/include -o $@ $(HOST_IRQ_OWNER_SRCS)
 
-# DM-001: the device model's loop on the host, vmmapi scripted by the test.
+# the device model's loop on the host, vmmapi scripted by the test.
 HOST_DM_SRCS := tests/host/dm_test.c devicemodel/core/dm.c devicemodel/core/mem.c \
     devicemodel/core/inout.c
 
@@ -852,7 +852,7 @@ $(BUILD_DIR)/host/dm_test: $(HOST_DM_SRCS) tests/host/host_test.h \
 	@mkdir -p $(dir $@)
 	$(HOST_CC) $(HOST_TEST_CFLAGS) -Idevicemodel/include -Iguest/hsm -o $@ $(HOST_DM_SRCS)
 
-# DM-012/AMD: the port I/O table and CF8 / CFC in front of the PCI core.
+# the port I/O table and CF8 / CFC in front of the PCI core.
 HOST_PCI_CONF1_SRCS := tests/host/pci_conf1_test.c devicemodel/core/inout.c \
     devicemodel/arch/x86/pci_conf1.c devicemodel/core/pci_core.c devicemodel/hw/hostbridge.c \
     devicemodel/core/mem.c
@@ -865,7 +865,7 @@ $(BUILD_DIR)/host/pci_conf1_test: $(HOST_PCI_CONF1_SRCS) tests/host/host_test.h 
 	$(HOST_CC) $(HOST_TEST_CFLAGS) -Idevicemodel/include -Idevicemodel/arch/x86 -Iguest/hsm \
 	    -o $@ $(HOST_PCI_CONF1_SRCS)
 
-# DM-012/common: the PCI core over the MMIO table.
+# the PCI core over the MMIO table.
 HOST_PCI_CORE_SRCS := tests/host/pci_core_test.c devicemodel/core/pci_core.c \
     devicemodel/hw/hostbridge.c devicemodel/core/mem.c
 
@@ -875,7 +875,7 @@ $(BUILD_DIR)/host/pci_core_test: $(HOST_PCI_CORE_SRCS) tests/host/host_test.h \
 	@mkdir -p $(dir $@)
 	$(HOST_CC) $(HOST_TEST_CFLAGS) -Idevicemodel/include -Iguest/hsm -o $@ $(HOST_PCI_CORE_SRCS)
 
-# DM-006/AMD: the virtio-pci transport on the PCI core and the MMIO table.
+# the virtio-pci transport on the PCI core and the MMIO table.
 HOST_VIRTIO_PCI_SRCS := tests/host/virtio_pci_test.c devicemodel/hw/virtio_pci.c \
     devicemodel/core/pci_core.c devicemodel/core/virtio.c devicemodel/core/mem.c \
     third_party/acrn/devicemodel/virtio_vq.c
@@ -887,7 +887,7 @@ $(BUILD_DIR)/host/virtio_pci_test: $(HOST_VIRTIO_PCI_SRCS) tests/host/host_test.
 	$(HOST_CC) $(HOST_TEST_CFLAGS) -D_DEFAULT_SOURCE -Idevicemodel/include -Iguest/hsm \
 	    -o $@ $(HOST_VIRTIO_PCI_SRCS)
 
-# DM-006/common: the virtio core, guest memory faked by the test.
+# the virtio core, guest memory faked by the test.
 HOST_VIRTIO_SRCS := tests/host/virtio_test.c devicemodel/core/virtio.c \
     third_party/acrn/devicemodel/virtio_vq.c
 
@@ -897,7 +897,7 @@ $(BUILD_DIR)/host/virtio_test: $(HOST_VIRTIO_SRCS) tests/host/host_test.h \
 	$(HOST_CC) $(HOST_TEST_CFLAGS) -D_DEFAULT_SOURCE -Idevicemodel/include -Iguest/hsm \
 	    -o $@ $(HOST_VIRTIO_SRCS)
 
-# DM-006/ARM: the virtio-mmio transport over the range table.
+# the virtio-mmio transport over the range table.
 HOST_VIRTIO_MMIO_SRCS := tests/host/virtio_mmio_test.c devicemodel/hw/virtio_mmio.c \
     devicemodel/core/virtio.c devicemodel/core/mem.c third_party/acrn/devicemodel/virtio_vq.c
 
@@ -908,13 +908,13 @@ $(BUILD_DIR)/host/virtio_mmio_test: $(HOST_VIRTIO_MMIO_SRCS) tests/host/host_tes
 	$(HOST_CC) $(HOST_TEST_CFLAGS) -D_DEFAULT_SOURCE -Idevicemodel/include -Iguest/hsm \
 	    -o $@ $(HOST_VIRTIO_MMIO_SRCS)
 
-# XL-017: vmmapi's guest address translation bounds.
+# vmmapi's guest address translation bounds.
 HOST_VMMAPI_SRCS := tests/host/vmmapi_test.c devicemodel/core/vmmapi.c \
     devicemodel/core/launch.c devicemodel/arch/arm64/launch.c devicemodel/arch/arm64/fdt.c \
     devicemodel/core/dm.c devicemodel/core/mem.c devicemodel/core/inout.c devicemodel/hw/virtio_mmio.c devicemodel/core/virtio.c \
     third_party/acrn/devicemodel/virtio_vq.c
 
-# DM-002/AMD: the DM's x86 loader with the hypervisor's boot builder.
+# the DM's x86 loader with the hypervisor's boot builder.
 HOST_DM_X86_LOAD_SRCS := tests/host/dm_x86_load_test.c devicemodel/arch/x86/launch.c \
     hypervisor/arch/x86/guest/x86_boot.c devicemodel/core/launch.c devicemodel/core/vmmapi.c \
     devicemodel/core/dm.c devicemodel/core/mem.c devicemodel/core/inout.c devicemodel/hw/virtio_mmio.c \
@@ -934,7 +934,7 @@ $(BUILD_DIR)/host/vmmapi_test: $(HOST_VMMAPI_SRCS) tests/host/host_test.h \
 	$(HOST_CC) $(HOST_TEST_CFLAGS) -D_DEFAULT_SOURCE -Idevicemodel/include \
 	    -Idevicemodel/arch/arm64 -Iguest/hsm -o $@ $(HOST_VMMAPI_SRCS)
 
-# DM-005/common: the DM's interrupt-line table.
+# the DM's interrupt-line table.
 HOST_IRQ_TABLE_SRCS := tests/host/irq_table_test.c devicemodel/core/irq.c
 
 $(BUILD_DIR)/host/irq_table_test: $(HOST_IRQ_TABLE_SRCS) tests/host/host_test.h \
@@ -943,7 +943,7 @@ $(BUILD_DIR)/host/irq_table_test: $(HOST_IRQ_TABLE_SRCS) tests/host/host_test.h 
 	$(HOST_CC) $(HOST_TEST_CFLAGS) -Idevicemodel/include -Idevicemodel/arch/arm64 \
 	    -o $@ $(HOST_IRQ_TABLE_SRCS)
 
-# XL-019: the x86 ACPI MADT parser and root-table walk.
+# the x86 ACPI MADT parser and root-table walk.
 HOST_ACPI_SRCS := tests/host/acpi_test.c hypervisor/arch/x86/common/acpi.c
 
 $(BUILD_DIR)/host/acpi_test: $(HOST_ACPI_SRCS) tests/host/host_test.h \
@@ -964,7 +964,7 @@ $(BUILD_DIR)/host/guest-ref-vm2.dtb: CPP := cpp
 $(BUILD_DIR)/host/guest-ref-vm2.dtb: $(GUEST_DTS)
 	$(call build_guest_dtb,$@,2)
 
-# DM-014/ARM: the host trees the DM derives the guest's from -- the Service
+# the host trees the DM derives the guest's from -- the Service
 # VM's, and a raw QEMU virt one.
 $(BUILD_DIR)/host/guest-ref-vm0.dtb: CPP := cpp
 $(BUILD_DIR)/host/guest-ref-vm0.dtb: $(GUEST_DTS)
@@ -974,12 +974,12 @@ $(BUILD_DIR)/host/qemu-virt-host.dtb: tests/host/qemu_virt_host.dts
 	@mkdir -p $(dir $@)
 	$(DTC) -q -I dts -O dtb -o $@ $<
 
-# DM-005/ARM: VM1's DTS carries the virtio-mmio nodes the DM's must match.
+# VM1's DTS carries the virtio-mmio nodes the DM's must match.
 $(BUILD_DIR)/host/guest-ref-vm1.dtb: CPP := cpp
 $(BUILD_DIR)/host/guest-ref-vm1.dtb: $(GUEST_DTS)
 	$(call build_guest_dtb,$@,1)
 
-# DM-007: the virtio-console backend over the virtio-mmio transport.
+# the virtio-console backend over the virtio-mmio transport.
 HOST_VTCON_SRCS := tests/host/virtio_console_test.c devicemodel/hw/virtio_console.c \
     devicemodel/hw/virtio_mmio.c devicemodel/core/virtio.c devicemodel/core/mem.c \
     third_party/acrn/devicemodel/virtio_vq.c
@@ -992,7 +992,7 @@ $(BUILD_DIR)/host/virtio_console_test: $(HOST_VTCON_SRCS) tests/host/host_test.h
 	$(HOST_CC) $(HOST_TEST_CFLAGS) -D_DEFAULT_SOURCE -Idevicemodel/include -Iguest/hsm \
 	    -o $@ $(HOST_VTCON_SRCS)
 
-# DM-008: the virtio-blk backend over the virtio-mmio transport.
+# the virtio-blk backend over the virtio-mmio transport.
 HOST_VTBLK_SRCS := tests/host/virtio_block_test.c devicemodel/hw/virtio_block.c \
     devicemodel/hw/virtio_mmio.c devicemodel/core/virtio.c devicemodel/core/mem.c \
     third_party/acrn/devicemodel/virtio_vq.c
@@ -1005,7 +1005,7 @@ $(BUILD_DIR)/host/virtio_block_test: $(HOST_VTBLK_SRCS) tests/host/host_test.h d
 	$(HOST_CC) $(HOST_TEST_CFLAGS) -D_DEFAULT_SOURCE -Idevicemodel/include -Iguest/hsm \
 	    -o $@ $(HOST_VTBLK_SRCS)
 
-# DM-009: the virtio-net backend over the virtio-mmio transport.
+# the virtio-net backend over the virtio-mmio transport.
 HOST_VTNET_SRCS := tests/host/virtio_net_test.c devicemodel/hw/virtio_net.c \
     devicemodel/hw/virtio_mmio.c devicemodel/core/virtio.c devicemodel/core/mem.c \
     third_party/acrn/devicemodel/virtio_vq.c
@@ -1018,7 +1018,7 @@ $(BUILD_DIR)/host/virtio_net_test: $(HOST_VTNET_SRCS) tests/host/host_test.h \
 	$(HOST_CC) $(HOST_TEST_CFLAGS) -D_DEFAULT_SOURCE -Idevicemodel/include -Iguest/hsm \
 	    -o $@ $(HOST_VTNET_SRCS)
 
-# HSM-011: the collector's reader against a ring the test writes as the
+# the collector's reader against a ring the test writes as the
 # hypervisor would (wrap, full, corrupt head / tail, bad headers).
 $(BUILD_DIR)/host/hyper_trace_test: tests/host/hyper_trace_test.c misc/debug_tools/hyper_trace/sbuf_reader.c \
     misc/debug_tools/hyper_trace/sbuf_reader.h tests/host/host_test.h guest/hsm/hsm_uapi.h
@@ -1026,13 +1026,13 @@ $(BUILD_DIR)/host/hyper_trace_test: tests/host/hyper_trace_test.c misc/debug_too
 	$(HOST_CC) $(HOST_TEST_CFLAGS) -Imisc/debug_tools/hyper_trace -Iguest/hsm \
 	    -o $@ tests/host/hyper_trace_test.c misc/debug_tools/hyper_trace/sbuf_reader.c
 
-# HSM-010: the HSM's ioeventfd rules -- valid, colliding, matching.
+# the HSM's ioeventfd rules -- valid, colliding, matching.
 $(BUILD_DIR)/host/hsm_ioeventfd_test: tests/host/hsm_ioeventfd_test.c tests/host/host_test.h \
     guest/hsm/hsm_ioeventfd.h guest/hsm/hsm_uapi.h
 	@mkdir -p $(dir $@)
 	$(HOST_CC) $(HOST_TEST_CFLAGS) -Iguest/hsm -o $@ tests/host/hsm_ioeventfd_test.c
 
-# DM-019: ACRN's virtio-rnd backend over the virtio-mmio transport.
+# ACRN's virtio-rnd backend over the virtio-mmio transport.
 HOST_VTRND_SRCS := tests/host/virtio_rnd_test.c third_party/acrn/devicemodel/virtio_rnd.c \
     devicemodel/hw/virtio_mmio.c devicemodel/core/virtio.c devicemodel/core/mem.c \
     third_party/acrn/devicemodel/virtio_vq.c
@@ -1045,7 +1045,7 @@ $(BUILD_DIR)/host/virtio_rnd_test: $(HOST_VTRND_SRCS) tests/host/host_test.h dev
 	$(HOST_CC) $(HOST_TEST_CFLAGS) -D_DEFAULT_SOURCE -Idevicemodel/include -Iguest/hsm \
 	    -o $@ $(HOST_VTRND_SRCS)
 
-# DM-020: the virtio-input backend over the virtio-mmio transport, its
+# the virtio-input backend over the virtio-mmio transport, its
 # evdev a socket and its EVIOCG* ioctls the test's own ioctl().
 HOST_VTINPUT_SRCS := tests/host/virtio_input_test.c devicemodel/hw/virtio_input.c \
     devicemodel/hw/virtio_mmio.c devicemodel/core/virtio.c devicemodel/core/mem.c \
@@ -1059,7 +1059,7 @@ $(BUILD_DIR)/host/virtio_input_test: $(HOST_VTINPUT_SRCS) tests/host/host_test.h
 	$(HOST_CC) $(HOST_TEST_CFLAGS) -D_DEFAULT_SOURCE -Idevicemodel/include -Iguest/hsm \
 	    -o $@ $(HOST_VTINPUT_SRCS)
 
-# DM-021: ACRN's virtio-i2c backend over the virtio-mmio transport, the
+# ACRN's virtio-i2c backend over the virtio-mmio transport, the
 # adapter a fake behind ioctl (--wrap): what reaches it is known exactly.
 HOST_VTI2C_SRCS := tests/host/virtio_i2c_test.c third_party/acrn/devicemodel/virtio_i2c.c \
     devicemodel/hw/virtio_mmio.c devicemodel/core/virtio.c devicemodel/core/mem.c \
@@ -1073,7 +1073,7 @@ $(BUILD_DIR)/host/virtio_i2c_test: $(HOST_VTI2C_SRCS) tests/host/host_test.h dev
 	$(HOST_CC) $(HOST_TEST_CFLAGS) -D_DEFAULT_SOURCE -Idevicemodel/include -Iguest/hsm \
 	    -Wl,--wrap=ioctl -o $@ $(HOST_VTI2C_SRCS)
 
-# DM-022: the virtio-gpio backend over the virtio-mmio transport, the
+# the virtio-gpio backend over the virtio-mmio transport, the
 # gpiochip a fake behind ioctl (--wrap) whose line request is a pipe.
 HOST_VTGPIO_SRCS := tests/host/virtio_gpio_test.c devicemodel/hw/virtio_gpio.c \
     devicemodel/hw/virtio_mmio.c devicemodel/core/virtio.c devicemodel/core/mem.c \
@@ -1087,7 +1087,7 @@ $(BUILD_DIR)/host/virtio_gpio_test: $(HOST_VTGPIO_SRCS) tests/host/host_test.h d
 	$(HOST_CC) $(HOST_TEST_CFLAGS) -D_DEFAULT_SOURCE -Idevicemodel/include -Iguest/hsm \
 	    -Wl,--wrap=ioctl -o $@ $(HOST_VTGPIO_SRCS)
 
-# DM-010: the MMIO range table.
+# the MMIO range table.
 HOST_MEM_SRCS := tests/host/mem_test.c devicemodel/core/mem.c
 
 $(BUILD_DIR)/host/mem_test: $(HOST_MEM_SRCS) tests/host/host_test.h \
@@ -1095,7 +1095,7 @@ $(BUILD_DIR)/host/mem_test: $(HOST_MEM_SRCS) tests/host/host_test.h \
 	@mkdir -p $(dir $@)
 	$(HOST_CC) $(HOST_TEST_CFLAGS) -Idevicemodel/include -Iguest/hsm -o $@ $(HOST_MEM_SRCS)
 
-# DM-015/ARM: the PL031 RTC over the range table.
+# the PL031 RTC over the range table.
 HOST_PL031_SRCS := tests/host/pl031_test.c devicemodel/hw/pl031.c devicemodel/core/mem.c
 
 $(BUILD_DIR)/host/pl031_test: $(HOST_PL031_SRCS) tests/host/host_test.h \
@@ -1104,7 +1104,7 @@ $(BUILD_DIR)/host/pl031_test: $(HOST_PL031_SRCS) tests/host/host_test.h \
 	@mkdir -p $(dir $@)
 	$(HOST_CC) $(HOST_TEST_CFLAGS) -Idevicemodel/include -Iguest/hsm -o $@ $(HOST_PL031_SRCS)
 
-# DM-012/ARM: the ECAM window in front of the PCI core.
+# the ECAM window in front of the PCI core.
 HOST_PCI_ECAM_SRCS := tests/host/pci_ecam_test.c devicemodel/arch/arm64/pci_ecam.c \
     devicemodel/core/pci_core.c devicemodel/hw/hostbridge.c devicemodel/core/mem.c
 
@@ -1116,7 +1116,7 @@ $(BUILD_DIR)/host/pci_ecam_test: $(HOST_PCI_ECAM_SRCS) tests/host/host_test.h \
 	$(HOST_CC) $(HOST_TEST_CFLAGS) -Idevicemodel/include -Idevicemodel/arch/arm64 -Iguest/hsm \
 	    -o $@ $(HOST_PCI_ECAM_SRCS)
 
-# DM-016: the ivshmem-plain device on the PCI core, arm64 bus window.
+# the ivshmem-plain device on the PCI core, arm64 bus window.
 HOST_IVSHMEM_SRCS := tests/host/ivshmem_test.c devicemodel/hw/ivshmem.c \
     devicemodel/core/pci_core.c devicemodel/core/mem.c
 
@@ -1137,10 +1137,10 @@ $(BUILD_DIR)/host/io_req_test: $(HOST_IO_REQ_SRCS) tests/host/host_test.h \
 HOST_VCPU_STATS_SRCS := tests/host/vcpu_stats_test.c \
     hypervisor/arch/arm64/vmexit/exit_reason.c
 
-# HV-009: the arm64 ID-register hide table, asm-free like exit_reason.c.
+# the arm64 ID-register hide table, asm-free like exit_reason.c.
 HOST_ID_FILTER_SRCS := tests/host/id_filter_test.c hypervisor/arch/arm64/vmexit/id_filter.c
 
-# HV-042/common: the virq core against recording arch stubs (ADR-0033).
+# the virq core against recording arch stubs (ADR-0033).
 HOST_VIRQ_SRCS := tests/host/virq_test.c hypervisor/common/irq/virq.c
 
 $(BUILD_DIR)/host/virq_test: $(HOST_VIRQ_SRCS) tests/host/host_test.h \
@@ -1149,7 +1149,7 @@ $(BUILD_DIR)/host/virq_test: $(HOST_VIRQ_SRCS) tests/host/host_test.h \
 	$(HOST_CC) $(HOST_TEST_CFLAGS) -Ihypervisor/arch/x86/include \
 	    -DCONFIG_NR_CPUS=1 -DCONFIG_NR_VMS=3 -o $@ $(HOST_VIRQ_SRCS)
 
-# HV-032: the trace and log buffers and the leveled printk, as a debug build.
+# the trace and log buffers and the leveled printk, as a debug build.
 HOST_SBUF_SRCS := tests/host/sbuf_test.c hypervisor/debug/sbuf.c hypervisor/lib/print.c
 
 $(BUILD_DIR)/host/sbuf_test: $(HOST_SBUF_SRCS) tests/host/host_test.h \
@@ -1158,7 +1158,7 @@ $(BUILD_DIR)/host/sbuf_test: $(HOST_SBUF_SRCS) tests/host/host_test.h \
 	$(HOST_CC) $(HOST_TEST_CFLAGS) -Ihypervisor/arch/x86/include \
 	    -DCONFIG_NR_CPUS=2 -DCONFIG_NR_VMS=1 -DCONFIG_DEBUG_UART=1 -o $@ $(HOST_SBUF_SRCS)
 
-# HV-019/common: the passthrough table on the real virq core and owner table.
+# the passthrough table on the real virq core and owner table.
 HOST_PTDEV_SRCS := tests/host/ptdev_test.c hypervisor/common/irq/ptdev.c \
     hypervisor/common/irq/virq.c hypervisor/common/irq/irq_owner.c
 
@@ -1169,14 +1169,14 @@ $(BUILD_DIR)/host/ptdev_test: $(HOST_PTDEV_SRCS) tests/host/host_test.h \
 	$(HOST_CC) $(HOST_TEST_CFLAGS) -Ihypervisor/arch/x86/include \
 	    -DCONFIG_NR_CPUS=1 -DCONFIG_NR_VMS=3 -o $@ $(HOST_PTDEV_SRCS)
 
-# HV-028/common: the DMA requester table over a fake IOMMU backend.
+# the DMA requester table over a fake IOMMU backend.
 $(BUILD_DIR)/host/iommu_test: tests/host/iommu_test.c hypervisor/common/mm/iommu.c \
     tests/host/host_test.h hypervisor/include/iommu.h hypervisor/include/vm.h
 	@mkdir -p $(dir $@)
 	$(HOST_CC) $(HOST_TEST_CFLAGS) -Ihypervisor/arch/x86/include \
 	    -DCONFIG_NR_CPUS=1 -DCONFIG_NR_VMS=3 -o $@ tests/host/iommu_test.c hypervisor/common/mm/iommu.c
 
-# HSM-009/ARM: run-time assignment of the board's platform devices; the
+# run-time assignment of the board's platform devices; the
 # _claim variant has the PL061 in a static device window.
 $(BUILD_DIR)/host/pt_mmio_test $(BUILD_DIR)/host/pt_mmio_claim_test: tests/host/pt_mmio_test.c \
     hypervisor/arch/arm64/guest/pt_mmio.c hypervisor/arch/arm64/guest/pt_mmio.h \
@@ -1192,7 +1192,7 @@ $(BUILD_DIR)/host/id_filter_test: $(HOST_ID_FILTER_SRCS) tests/host/host_test.h 
 	@mkdir -p $(dir $@)
 	$(HOST_CC) $(HOST_TEST_CFLAGS) -Ihypervisor/arch/arm64/vmexit -o $@ $(HOST_ID_FILTER_SRCS)
 
-# HV-010: the arm64 SMC routing table, asm-free like id_filter.c.
+# the arm64 SMC routing table, asm-free like id_filter.c.
 $(BUILD_DIR)/host/smc_route_test: tests/host/smc_route_test.c \
     hypervisor/arch/arm64/vmexit/smc_route.c hypervisor/arch/arm64/vmexit/smc_route.h \
     tests/host/host_test.h
@@ -1318,7 +1318,7 @@ test-qemu-vtimer: test-svm-build
 	SVM_BIN=$(TEST_BUILD_DIR)/svm/svm-vtimer.bin \
 	sh tests/run_svm_test.sh tests/svm/expect/vtimer.txt
 
-# HV-034: alone on its pCPU, the guest's wfi is not trapped.
+# alone on its pCPU, the guest's wfi is not trapped.
 test-qemu-wfi: test-svm-build
 	LINUX_IMAGE= HYPERVISOR_ELF=$(TEST_BUILD_DIR)/hypervisor.elf \
 	SVM_BIN=$(TEST_BUILD_DIR)/svm/svm-wfi.bin \
@@ -1329,7 +1329,7 @@ test-qemu-traps: test-svm-build
 	SVM_BIN=$(TEST_BUILD_DIR)/svm/svm-traps.bin \
 	sh tests/run_svm_test.sh tests/svm/expect/traps.txt
 
-# HV-038: TERR traps the ERR* records only where FEAT_RAS exists; cortex-a72
+# TERR traps the ERR* records only where FEAT_RAS exists; cortex-a72
 # has none, so this case runs on cortex-a76 (the later -cpu wins).
 test-qemu-regtrap: test-svm-build
 	LINUX_IMAGE= HYPERVISOR_ELF=$(TEST_BUILD_DIR)/hypervisor.elf \
@@ -1342,7 +1342,7 @@ test-qemu-mmio-isv0: test-svm-build
 	sh tests/run_svm_test.sh tests/svm/expect/mmio_isv0.txt
 
 # Guest Stage-1 MMU on, device access VA != IPA: prove the ISV=0 fetch path
-# with a real hardware MMU (H-176).
+# with a real hardware MMU.
 test-qemu-mmio-isv0-mmu: test-svm-build
 	LINUX_IMAGE= HYPERVISOR_ELF=$(TEST_BUILD_DIR)/hypervisor.elf \
 	SVM_BIN=$(TEST_BUILD_DIR)/svm/svm-mmio_isv0_mmu.bin \
@@ -1362,7 +1362,7 @@ test-qemu-psci: test-svm-build
 	SVM_BIN=$(TEST_BUILD_DIR)/svm/svm-psci.bin SVM_FORBID=tests/svm/expect/psci-forbid.txt \
 	sh tests/run_svm_test.sh tests/svm/expect/psci.txt
 
-# HV-033: the last VM to power off powers the platform off -- VM0 first,
+# the last VM to power off powers the platform off -- VM0 first,
 # then VM1, then QEMU exits by itself.
 test-qemu-sysoff: test-svm-dual-build
 	LINUX_IMAGE= HYPERVISOR_ELF=$(TEST_DUAL_BUILD_DIR)/hypervisor.elf \
@@ -1384,7 +1384,7 @@ test-qemu-shell: test-svm-dual-build
 	SVM_BIN=$(TEST_DUAL_BUILD_DIR)/svm/svm-basic.bin \
 	SVM_BIN2=$(TEST_DUAL_BUILD_DIR)/svm/svm-vm1.bin sh tests/run_shell_test.sh
 
-# HV-005: the hypercall ABI end to end. ONE binary for both VMs -- the guest
+# the hypercall ABI end to end. ONE binary for both VMs -- the guest
 # finds its own vmid from HC_VM_QUERY, so the Service branch and the refused
 # branch both run from the same image.
 test-qemu-hcall: test-svm-dual-build
@@ -1393,7 +1393,7 @@ test-qemu-hcall: test-svm-dual-build
 	SVM_BIN2=$(TEST_DUAL_BUILD_DIR)/svm/svm-hcall.bin \
 	sh tests/run_svm_test.sh tests/svm/expect/hcall.txt
 
-# HV-036: the Service VM throttles VM1's interrupt injection; VM1 counts
+# the Service VM throttles VM1's interrupt injection; VM1 counts
 # a storm with and without it. One binary for both VMs, as hcall.
 test-qemu-throttle: test-svm-dual-build
 	LINUX_IMAGE= HYPERVISOR_ELF=$(TEST_DUAL_BUILD_DIR)/hypervisor.elf \
@@ -1401,7 +1401,7 @@ test-qemu-throttle: test-svm-dual-build
 	SVM_BIN2=$(TEST_DUAL_BUILD_DIR)/svm/svm-throttle.bin \
 	sh tests/run_svm_test.sh tests/svm/expect/throttle.txt
 
-# HV-032: the Service VM registers pCPU0's trace and log buffers and reads
+# the Service VM registers pCPU0's trace and log buffers and reads
 # them back; VM1 is refused. One binary for both VMs, as hcall.
 test-qemu-sbuf: test-svm-dual-build
 	LINUX_IMAGE= HYPERVISOR_ELF=$(TEST_DUAL_BUILD_DIR)/hypervisor.elf \
@@ -1409,7 +1409,7 @@ test-qemu-sbuf: test-svm-dual-build
 	SVM_BIN2=$(TEST_DUAL_BUILD_DIR)/svm/svm-sbuf.bin \
 	sh tests/run_svm_test.sh tests/svm/expect/sbuf.txt
 
-# HV-045 (ADR-0037): the Service VM resets and restarts a running guest; the
+# ADR-0037: the Service VM resets and restarts a running guest; the
 # guest's own SYSTEM_RESET reaches it as a lifeline event. The xvm2 variant
 # shares pCPUs, so the paused guest is saved off a core another VM uses.
 test-qemu-lifecycle: test-svm-dual-build
@@ -1425,21 +1425,21 @@ test-qemu-lifecycle-xvm2:
 	SVM_BIN2=$(PAUSE_CONFIRM_XVM2_BUILD_DIR)/svm/svm-lifecycle.bin \
 	sh tests/run_svm_test.sh tests/svm/expect/lifecycle.txt
 
-# HV-025b: the Service VM sees every VM's io_req page; a guest is refused.
+# the Service VM sees every VM's io_req page; a guest is refused.
 test-qemu-ioreq: test-svm-dual-build
 	HYPERVISOR_ELF=$(TEST_DUAL_BUILD_DIR)/hypervisor.elf \
 	SVM_BIN=$(TEST_DUAL_BUILD_DIR)/svm/svm-ioreq.bin \
 	SVM_BIN2=$(TEST_DUAL_BUILD_DIR)/svm/svm-ioreq.bin \
 	sh tests/run_svm_test.sh tests/svm/expect/ioreq.txt
 
-# HV-023b: VM1's unregistered MMIO is forwarded to VM0, which completes it.
+# VM1's unregistered MMIO is forwarded to VM0, which completes it.
 test-qemu-mmio-fwd: test-svm-dual-build
 	HYPERVISOR_ELF=$(TEST_DUAL_BUILD_DIR)/hypervisor.elf \
 	SVM_BIN=$(TEST_DUAL_BUILD_DIR)/svm/svm-mmio_fwd.bin \
 	SVM_BIN2=$(TEST_DUAL_BUILD_DIR)/svm/svm-mmio_fwd.bin \
 	sh tests/run_svm_test.sh tests/svm/expect/mmio_fwd.txt
 
-# HV-004 T3: external QMP progress oracle. The target's counter must freeze
+# external QMP progress oracle. The target's counter must freeze
 # while the Service keeps advancing -- a whole-machine stop is not a pass.
 test-qemu-pause-confirm: test-svm-dual-build
 	python3 -B tests/run_pause_confirm.py --self-test
@@ -1469,7 +1469,7 @@ test-qemu-hcall-xvm2:
 	SVM_BIN2=$(PAUSE_CONFIRM_XVM2_BUILD_DIR)/svm/svm-hcall.bin \
 	sh tests/run_svm_test.sh tests/svm/expect/hcall.txt
 
-# HV-004 T3 scenario 3: two Service vCPUs (CPU_ON) plus pause/resume/reject
+# Pause scenario 3: two Service vCPUs (CPU_ON) plus pause/resume/reject
 # on the shared-core profile. The deterministic CPU_ON/pause interleavings
 # stay in the host test; this is the functional QEMU smoke test.
 test-qemu-pause-smp:
@@ -1482,7 +1482,7 @@ test-qemu-pause-smp:
 	    sh tests/run_svm_test.sh tests/svm/expect/pause_smp.txt; \
 	done
 
-# HV-004 T3 scenario 2: timer/block/wake target on the shared-core profile.
+# Pause scenario 2: timer/block/wake target on the shared-core profile.
 # A virtual-timer wake must not bypass the pause entry gate.
 test-qemu-pause-timer:
 	$(MAKE) BUILD_DIR=$(PAUSE_CONFIRM_XVM2_BUILD_DIR) HV_GUEST=svm_xvm2 all svm
@@ -1492,7 +1492,7 @@ test-qemu-pause-timer:
 	PAUSE_CONFIRM_LOG_DIR=build/pause-confirm-logs/timer \
 	python3 -B tests/run_pause_confirm.py
 
-# HV-004 T3 scenario 2: two target vCPUs (the target CPU_ONs its secondary);
+# Pause scenario 2: two target vCPUs (the target CPU_ONs its secondary);
 # BOTH counters must freeze during HOLD on the shared-core profile.
 test-qemu-pause-dual:
 	$(MAKE) BUILD_DIR=$(PAUSE_CONFIRM_XVM2_BUILD_DIR) HV_GUEST=svm_xvm2 all svm
@@ -1503,7 +1503,7 @@ test-qemu-pause-dual:
 	SVM_BIN2=$(PAUSE_CONFIRM_XVM2_BUILD_DIR)/svm/svm-pause_dual.bin \
 	python3 -B tests/run_pause_confirm.py
 
-# HV-004 T3 controlled red: a rejected PAUSE must make the oracle fail.
+# Pause controlled red: a rejected PAUSE must make the oracle fail.
 test-qemu-pause-fault:
 	$(MAKE) BUILD_DIR=$(PAUSE_CONFIRM_XVM2_BUILD_DIR) HV_GUEST=svm_xvm2 all svm
 	@set -e; \
@@ -1518,7 +1518,7 @@ test-qemu-pause-fault:
 	    echo "PASS: rejected PAUSE failed the oracle"; \
 	fi
 
-# HV-011/HV-012: a guest's own Stage-2 fault parks that vCPU, not the pCPU.
+# a guest's own Stage-2 fault parks that vCPU, not the pCPU.
 # It runs on the 2x2-on-2 profile because VM1's vCPU0 must share pCPU0 with the
 # faulting VM0 vCPU0 -- that is the only way the log proves the pCPU survived.
 # VM1 runs the "survivor" case: it prints only at +300 ms, after the fault.
@@ -1530,7 +1530,7 @@ test-qemu-s2fault:
 	SVM_BIN2=$(S2FAULT_BUILD_DIR)/svm/svm-survivor.bin \
 	sh tests/run_svm_test.sh tests/svm/expect/s2fault.txt
 
-# HV-041: a guest SError parks its vCPU, not the pCPU. Same shared-pCPU0
+# a guest SError parks its vCPU, not the pCPU. Same shared-pCPU0
 # layout as s2fault; the svm_serror profile adds the EL2 SError hook.
 SERROR_BUILD_DIR := build/test-serror
 test-qemu-serror:
@@ -1541,7 +1541,7 @@ test-qemu-serror:
 	SVM_FORBID=tests/svm/expect/serror-forbid.txt \
 	sh tests/run_svm_test.sh tests/svm/expect/serror.txt
 
-# HV-030: the release build (no CONFIG_DEBUG_UART). VM0 drives the physical
+# the release build (no CONFIG_DEBUG_UART). VM0 drives the physical
 # PL011 and takes its passed-through SPI; not one hypervisor line may appear.
 RELEASE_BUILD_DIR := build/test-release
 test-qemu-release:
@@ -1552,7 +1552,7 @@ test-qemu-release:
 	SVM_FORBID=tests/svm/expect/release-forbid.txt \
 	sh tests/run_svm_test.sh tests/svm/expect/release.txt
 
-# HV-028/ARM: VM1 drives an edu device behind the SMMUv3: a DMA inside its
+# VM1 drives an edu device behind the SMMUv3: a DMA inside its
 # domain arrives, one aimed at its own backing PA is blocked and reported;
 # VM0's edu, whose StreamID nobody was given, is aborted. A second boot
 # offers an SMMU without stage 2: refused, VM1 (its device) never starts.
@@ -1583,7 +1583,7 @@ test-qemu-smmu:
 	QEMU_EXTRA_ARGS="$(SMMU_S1_MACHINE) $(SMMU_QEMU_ARGS)" \
 	SVM_FORBID=tests/svm/expect/smmu-refused-forbid.txt \
 	sh tests/run_svm_test.sh tests/svm/expect/smmu-refused.txt
-	@echo "HV-064: VM1's edu behind a PCIe root port, numbered and windowed by the hypervisor"
+	@echo "VM1's edu behind a PCIe root port, numbered and windowed by the hypervisor"
 	$(MAKE) BUILD_DIR=$(SMMU_BUILD_DIR)-bridge HV_GUEST=svm_smmu SMMU_BRIDGE=1 all svm
 	LINUX_IMAGE= HYPERVISOR_ELF=$(SMMU_BUILD_DIR)-bridge/hypervisor.elf \
 	SVM_BIN=$(SMMU_BUILD_DIR)-bridge/svm/svm-smmu_unassigned.bin \
@@ -1591,7 +1591,7 @@ test-qemu-smmu:
 	QEMU_EXTRA_ARGS="-global arm-smmuv3.stage=2 $(SMMU_BRIDGE_QEMU_ARGS)" SVM_FORBID=tests/svm/expect/smmu-forbid.txt \
 	sh tests/run_svm_test.sh tests/svm/expect/smmu-bridge.txt
 
-# HV-038: EL2's W^X and its unmapped guest RAM. Each boot runs the AT
+# EL2's W^X and its unmapped guest RAM. Each boot runs the AT
 # checks, then one access that must kill EL2: independent boots, as s2bounds.
 # Pinned ESRs: 0x9600004f data write permission fault (L3), 0x8600000f
 # instruction permission fault (L3), 0x96000006 data translation fault (L2).
@@ -1613,8 +1613,8 @@ test-qemu-wx:
 	    sh tests/run_svm_test.sh tests/svm/expect/wx-$$probe.txt; \
 	done
 
-# XL-003: independent boots, not several fatal accesses in one guest. Probe 3
-# (XL-003/ARM) reads its own device window, then the peer VM's.
+# independent boots, not several fatal accesses in one guest. Probe 3
+# reads its own device window, then the peer VM's.
 S2BOUNDS_BUILD_DIR := build/test-s2bounds
 S2BOUNDS_BINS := $(addprefix $(S2BOUNDS_BUILD_DIR)/svm/svm-s2bounds-,0.bin 1.bin 2.bin 3.bin)
 
@@ -1634,7 +1634,7 @@ test-qemu-s2bounds:
 	    sh tests/run_svm_test.sh tests/svm/expect/s2bounds-$$probe.txt; \
 	done
 
-# HV-027/ARM: VM1 reads and writes QEMU virt's PL061, a device window of its
+# VM1 reads and writes QEMU virt's PL061, a device window of its
 # own (board.h); VM0's read of the same page is a Stage-2 fault that parks
 # VM0 (s2bounds probe 4), and VM1 still finishes on the shared pCPU0.
 test-qemu-mmio-pt:
@@ -1652,11 +1652,11 @@ check-arch-boundary:
 	CC="$(CC)" CPPFLAGS="$(filter -D% -I%,$(CFLAGS))" sh scripts/check-arch-boundary.sh
 
 # Second-arch check (ADR-0015): the generic code must compile for x86_64 and
-# link against arch/x86's hooks (all implemented since HV-019/AMD). No weak
+# link against arch/x86's hooks (all of them implemented). No weak
 # defaults, so a missing hook fails the link. `make test`
 # only builds it (the default Linux profile); `make test-x86` below boots
 # the svm_xvm2 profile.
-# HV-059: `make test-x86-linux X86=vmx` (and test-x86-dm) builds the Linux profile on the VMX
+# `make test-x86-linux X86=vmx` (and test-x86-dm) builds the Linux profile on the VMX
 # backend, in its own directory (the objects differ).
 X86_BUILD_DIR := build/test-x86$(if $(filter vmx,$(X86)),-vmx-linux)
 # Not the exported CROSS_COMPILE: that one is for the main ARCH.
@@ -1671,37 +1671,37 @@ test-x86-stub:
 # AMD-Core exit. QEMU's Multiboot loader takes only elf32, hence the objcopy.
 # Two QEMU runs of the svm_xvm2 profile (two VMs' vCPU0 on pCPU0, both
 # guests at GPA 16 MB -- VM0 at HPA 16 MB, VM1 at 0x40200000, board.h):
-# HV-052 runs "basic" in both VMs and checks the platform (boot.txt) and
-# the SVM guests (svm.txt); HV-045/AMD runs "lifecycle" as the Service VM,
+# "basic" runs in both VMs and checks the platform (boot.txt) and
+# the SVM guests (svm.txt); "lifecycle" runs as the Service VM,
 # which destroys and rebuilds VM1 ("basic"), against lifecycle.txt;
-# HV-046/AMD runs "npt0" as the Service VM editing the NPT of VM1 ("npt1")
-# against npt.txt. XL-022 boots the svm_x86_pt profile twice: on q35 with an
-# edu device that VM1 ("pt1", HV-027) gets and VM0 ("pt0", HV-057) must
-# not see (pt.txt), and on pc without it (pt-absent.txt). HV-062 boots
+# "npt0" runs as the Service VM editing the NPT of VM1 ("npt1")
+# against npt.txt. The svm_x86_pt profile boots twice: on q35 with an
+# edu device that VM1 ("pt1") gets and VM0 ("pt0") must
+# not see (pt.txt), and on pc without it (pt-absent.txt). A last run boots
 # "sysoff" in both VMs on q35: the second power-off turns the platform off
 # through ACPI S5 and QEMU must exit by itself (sysoff.txt). The
 # default (Linux) profile is link-only in test-x86-stub and boots Linux in
 # make test-x86-linux.
 .PHONY: test-x86
-# HV-058: `make test-x86 X86=vmx` builds the same profile on the VMX backend
+# `make test-x86 X86=vmx` builds the same profile on the VMX backend
 # into its own directory and boots it under KVM (nested VMX), see below.
 X86_SVM_BUILD_DIR := build/test-x86-$(if $(filter vmx,$(X86)),vmx,svm)
 X86_PT_BUILD_DIR := build/test-x86-pt
-# HV-038/x86: the svm_x86_wx profile on the same backend, its own objects.
+# the svm_x86_wx profile on the same backend, its own objects.
 X86_WX_BUILD_DIR := $(X86_SVM_BUILD_DIR)-wx
 X86_WX_BUILD := $(MAKE) ARCH=x86 CROSS_COMPILE=$(X86_CROSS_COMPILE) HV_GUEST=svm_x86_wx \
 	        CONFIG=hypervisor/arch/x86/configs/qemu_pc_defconfig BUILD_DIR=$(X86_WX_BUILD_DIR) all && \
 	$(X86_CROSS_COMPILE)objcopy -O elf32-i386 $(X86_WX_BUILD_DIR)/hypervisor.elf $(X86_WX_BUILD_DIR)/hypervisor32.elf
 # q35's own functions (host bridge, 1f.0/2/3 multi-function), AMD-Vi, edu
-# at 0:4.0 for VM1, a second edu behind a root port and (HSM-009) a third at
+# at 0:4.0 for VM1, a second edu behind a root port and a third at
 # 0:6.0 that pt0 assigns to VM1 at run time: 9 functions scanned, the root
-# port included (HV-064).
+# port included.
 # pt=off: QEMU 9.2's amd-iommu defaults to pt=on, which leaves every
-# device's DMA untranslated whatever the device table says. intremap=on
-# (HV-061): without it QEMU drops every MSI of a device whose DTE has IV = 1
+# device's DMA untranslated whatever the device table says. intremap=on:
+# without it QEMU drops every MSI of a device whose DTE has IV = 1
 # instead of remapping it through the device's table.
 # dma_mask: edu cuts DMA addresses to 28 bits by default; VM1's pt1 aims a
-# DMA at its own backing address above 1 GB (HV-057).
+# DMA at its own backing address above 1 GB.
 X86_PT_DEVICES := -device amd-iommu,pt=off,intremap=on -device edu,addr=4,dma_mask=0xffffffff \
     -device pcie-root-port,id=rp0,addr=5 -device edu,bus=rp0 \
     -device edu,addr=6,dma_mask=0xffffffff
@@ -1718,18 +1718,18 @@ $(X86_SVM_BUILD_DIR)/guest/%.bin: $(X86_SVM_BUILD_DIR)/guest/%.elf
 	$(X86_CROSS_COMPILE)objcopy -O binary $< $@
 
 ifeq ($(X86),vmx)
-# HV-058: Intel VMX under KVM (nested VMX on an Intel host; run it as
+# Intel VMX under KVM (nested VMX on an Intel host; run it as
 # `sg kvm -c ...` if the login lacks the kvm group). The hypercall is VMCALL
 # (the guests are built with -Dvmmcall=vmcall). Six scenarios: basic
 # (hypercalls, exits, isolation, preemption), uart (port I/O), mmio
-# (decode); HV-046/Intel adds npt (the Service VM edits VM1's EPT),
-# HV-042/Intel irq (injection, the window, TPR shadow; the LAPIC timer,
-# self-IPIs, the vIOAPIC) and HV-045/Intel lifecycle (teardown, VPIDs).
-# HV-028/Intel runs the svm_x86_pt profile on VT-d: vmx-pt (q35, the edu
+# (decode); then npt (the Service VM edits VM1's EPT),
+# irq (injection, the window, TPR shadow; the LAPIC timer,
+# self-IPIs, the vIOAPIC) and lifecycle (teardown, VPIDs).
+# The svm_x86_pt profile runs on VT-d: vmx-pt (q35, the edu
 # devices of X86_PT_DEVICES behind intel-iommu) and vmx-pt-absent (pc).
 # aw-bits=48: vtd.c builds 4-level tables only (QEMU's default is 39 bits,
-# 3 levels). intremap=on: vtd.c refuses a unit without interrupt remapping
-# (HV-028/Intel-IR), and QEMU then needs kernel-irqchip=split under KVM
+# 3 levels). intremap=on: vtd.c refuses a unit without interrupt remapping,
+# and QEMU then needs kernel-irqchip=split under KVM
 # (its I/O APIC in user space, behind the IOMMU). No caching-mode: no VFIO.
 X86_VMX_RUN := X86_TEST_ACCEL=kvm X86_TEST_CPU=host,-hypervisor
 X86_VTD_BUILD_DIR := build/test-x86-vmx-pt
@@ -1837,7 +1837,7 @@ test-qemu-s2perm:
 	    sh tests/run_s2perm_test.sh $$probe $(S2PERM_BUILD_DIR)/s2perm-$$probe.log; \
 	done
 
-# HSM-001: out-of-tree guest module + userspace smoke test. Needs a prepared
+# out-of-tree guest module + userspace smoke test. Needs a prepared
 # kernel tree (HSM_KERNEL_DIR), so it is not part of `make` or `make test`.
 HSM_KERNEL_DIR ?=
 HSM_BUILD_DIR  := build/hsm
@@ -1854,7 +1854,7 @@ hsm:
 	    -o $(HSM_BUILD_DIR)/hsm_test guest/hsm/hsm_test.c
 	cp guest/hsm/hsm.ko $(HSM_BUILD_DIR)/hsm.ko
 
-# HSM-011: the Service VM's trace/log collector, static like the DM; the
+# the Service VM's trace/log collector, static like the DM; the
 # x86 one (TRACE_X86_CC: host-test builds it with the host compiler).
 TRACE_BUILD_DIR := build/trace
 TRACE_SRCS := misc/debug_tools/hyper_trace/hyper_trace.c misc/debug_tools/hyper_trace/sbuf_reader.c
@@ -1872,7 +1872,7 @@ hyper-trace-x86: $(TRACE_DEPS)
 	$(TRACE_X86_CC) -static -O2 -s -Wall -Wextra -Werror -Iguest/hsm \
 	    -o $(TRACE_BUILD_DIR)/hyper-trace-x86 $(TRACE_SRCS)
 
-# DM-001: the userspace device model (Service VM), static, no kernel tree.
+# the userspace device model (Service VM), static, no kernel tree.
 DM_BUILD_DIR := build/dm
 DM_CORE_SRCS := devicemodel/core/main.c devicemodel/core/dm.c devicemodel/core/vmmapi.c \
     devicemodel/core/mem.c devicemodel/core/virtio.c \
@@ -1883,7 +1883,7 @@ DM_CORE_SRCS := devicemodel/core/main.c devicemodel/core/dm.c devicemodel/core/v
     third_party/acrn/devicemodel/virtio_i2c.c devicemodel/hw/virtio_gpio.c \
     devicemodel/core/pci_core.c devicemodel/hw/hostbridge.c devicemodel/hw/ivshmem.c \
     devicemodel/hw/virtio_input.c
-# DM-006/AMD: each arch links one virtio transport (virtio_attach).
+# each arch links one virtio transport (virtio_attach).
 DM_SRCS := $(DM_CORE_SRCS) devicemodel/arch/arm64/launch.c devicemodel/arch/arm64/fdt.c \
     devicemodel/hw/virtio_mmio.c devicemodel/hw/testdev.c devicemodel/hw/pl031.c \
     devicemodel/arch/arm64/pci_ecam.c
@@ -1904,7 +1904,7 @@ dm: $(DM_SRCS) $(DM_HDRS) devicemodel/arch/arm64/guest_layout.h \
 	    -Idevicemodel/include -Idevicemodel/arch/arm64 -Iguest/hsm \
 	    -o $(DM_BUILD_DIR)/hyper-dm $(DM_SRCS)
 
-# DM-002/AMD: the same DM for the x86 Service VM, with the hypervisor's
+# the same DM for the x86 Service VM, with the hypervisor's
 # boot builder compiled as it is (its <types.h> after libc's headers, so
 # hypervisor/include shadows none of them). DM_X86_CC: tests/x86/linux/build.sh.
 DM_X86_CC ?= $(CROSS_COMPILE_x86)gcc
@@ -1927,7 +1927,7 @@ hsm-clean:
 
 test: check-arch-boundary test-x86-stub check-offsets check-offsets-target test-qemu test-qemu-vtimer test-qemu-traps test-qemu-regtrap test-qemu-mmio-isv0 test-qemu-mmio-isv0-mmu test-qemu-mmio-isv0-vm1 test-qemu-psci test-qemu-dual test-qemu-shell test-qemu-vspi test-qemu-irqinj test-qemu-ctxsw test-qemu-preempt test-qemu-xvm test-qemu-xvm2 test-qemu-hcall test-qemu-ioreq test-qemu-mmio-fwd test-qemu-pause-confirm test-qemu-pause-confirm-xvm2 test-qemu-hcall-xvm2 test-qemu-lifecycle test-qemu-lifecycle-xvm2 test-qemu-pause-smp test-qemu-pause-timer test-qemu-pause-dual test-qemu-pause-fault test-qemu-s2fault test-qemu-serror test-qemu-s2bounds test-qemu-mmio-pt test-qemu-s2perm test-qemu-release test-qemu-sysoff test-qemu-wfi test-qemu-wx test-qemu-smmu test-qemu-throttle test-qemu-sbuf
 
-# XL-016: the performance baseline. NOT in `test` (ADR-0009): TCG timing is
+# the performance baseline. NOT in `test` (ADR-0009): TCG timing is
 # no pass/fail. The oracle only guards against rot: each metric must print a
 # sane PERF line (tests/check_perf_output.sh); no thresholds. Two boots of
 # 10 s each (the guests never power off: timeout's 124 is the normal end):
@@ -1946,7 +1946,7 @@ bench: test-svm-dual-build
 	cat $(BENCH_LOG_DIR)/dual.log $(BENCH_LOG_DIR)/ctxsw.log | \
 	    sh tests/check_perf_output.sh hcall mmio virq ioreq ctxsw
 
-# HV-048: the AMD SVM/NPT feasibility spike (spikes/svm/). Not hypervisor
+# the AMD SVM/NPT feasibility spike (spikes/svm/). Not hypervisor
 # code and not in `test`: builds a standalone program and runs it once on
 # QEMU's TCG with SVM + NPT (spikes/svm/run.sh checks the exit code).
 SPIKE_SVM_DIR := build/spike-svm
@@ -1971,10 +1971,10 @@ LINUX_IMAGE     ?= $(HOME)/Music/virtual/linux-6.12.103/arch/arm64/boot/Image
 LINUX_INITRD    ?= /tmp/initramfs.cpio.gz
 LINUX_GATE_SHA  := tests/linux-gate.sha256
 LINUX_BUILD_DIR ?= build/test-linux
-# HV-037/ARM: the SMMUv3 and the low ECAM the linux_smmu build needs, and
+# the SMMUv3 and the low ECAM the linux_smmu build needs, and
 # the edu function at 00:02.0 the DM passes to its real-time VM2 (its DMA
-# reaches VM2's RAM at 1 GB: not cut to edu's default 28 bits); HV-061: the
-# e1000e whose MSI-X vectors another real-time VM2 takes -- HV-064/ARM-b:
+# reaches VM2's RAM at 1 GB: not cut to edu's default 28 bits); the
+# e1000e whose MSI-X vectors another real-time VM2 takes --
 # behind a PCIe root port at 00:04.0, so host 01:00.0, seen by VM2 at 00:04.0.
 LINUX_QEMU_ARGS := -machine iommu=smmuv3,highmem-ecam=off -device edu,addr=2,dma_mask=0xffffffff \
                    -device pcie-root-port,id=rp4,addr=4,chassis=4 -device e1000e,bus=rp4,romfile=
@@ -2004,7 +2004,7 @@ test-linux: linux-gate-images
 	$(LINUX_GATE_ENV) LINUX_IMAGE="$(LINUX_IMAGE)" LINUX_INITRD="$(LINUX_INITRD)" \
 	    python3 tests/run_linux_xvm_test.py
 
-# XL-015: the long-run gate on the same images -- all three VMs loaded for
+# the long-run gate on the same images -- all three VMs loaded for
 # SOAK_SECONDS while VM2's disk and hwrng traffic runs through the DM's
 # io_req path; health rounds every 60 s. NOT in `test` (30 minutes).
 # Console log and summary line in build/soak/.
@@ -2017,11 +2017,11 @@ test-soak: linux-gate-images
 	$(LINUX_GATE_ENV) LINUX_IMAGE="$(LINUX_IMAGE)" LINUX_INITRD="$(LINUX_INITRD)" \
 	    python3 -B tests/run_linux_soak.py --seconds $(SOAK_SECONDS) --log $(SOAK_DIR)/console.log
 
-# x86 Linux gate (HV-054): two SMP Linux VMs on the x86 Linux profile --
+# x86 Linux gate: two SMP Linux VMs on the x86 Linux profile --
 # console focus, the cross-vCPU IPI wake, and guest reset by port 0xCF9 --
 # against the two images tests/x86/linux/build.sh builds, pinned like
 # test-linux's (line 1 the bzImage, line 2 the initramfs). NOT in `test`:
-# a fresh checkout has no images. HV-059/HV-060: X86=vmx boots the same
+# a fresh checkout has no images. X86=vmx boots the same
 # images on the VMX backend under KVM (run it as `sg kvm -c ...` if the
 # login lacks the kvm group), the same flow and checks (--vmx).
 X86_LINUX_IMAGE    ?= $(HOME)/Music/virtual/hv-artifacts/x86-linux-gate/bzImage
@@ -2046,13 +2046,13 @@ test-x86-linux:
 	X86_HV_ELF=$(X86_BUILD_DIR)/hypervisor32.elf X86_LINUX_IMAGE="$(X86_LINUX_IMAGE)" \
 	X86_LINUX_INITRD="$(X86_LINUX_INITRD)" python3 tests/run_x86_linux_test.py $(if $(filter vmx,$(X86)),--vmx)
 
-# HV-056: the AMD-DM exit gate on the same pinned images -- VM0's DM boots
+# the AMD-DM exit gate on the same pinned images -- VM0's DM boots
 # VM2 to a shell with a virtio-pci console and ext2 disk, through a reboot
-# and a power-off; HV-037: then a real-time VM2 with the host's edu passed
+# and a power-off; then a real-time VM2 with the host's edu passed
 # through, on q35 with AMD-Vi. Not part of make test (minutes, Linux images). It
 # rebuilds build/test-x86 as test-x86-linux does: run the two in turn.
-# HV-060: X86=vmx runs it on the VMX backend under KVM; HV-028/Intel: on q35
-# with intel-iommu (VT-d, interrupt remapping: split irqchip) for HV-037.
+# X86=vmx runs it on the VMX backend under KVM; on q35
+# with intel-iommu (VT-d, interrupt remapping: split irqchip) for the passthrough.
 test-x86-dm:
 	@for f in "$(X86_LINUX_IMAGE)" "$(X86_LINUX_INITRD)"; do \
 	    if [ ! -f "$$f" ]; then \

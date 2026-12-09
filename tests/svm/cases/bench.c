@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
 /*
- * SVM case "bench" (XL-016): the performance baseline, measured from the
+ * SVM case "bench": the performance baseline, measured from the
  * guest with CNTVCT; no hypervisor hook. ONE binary for both VMs of
  * svm_dual (as hcall): HC_VM_QUERY of vmid 0 answers only the Service VM.
  *

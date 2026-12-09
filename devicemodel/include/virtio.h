@@ -3,7 +3,7 @@
 #define DM_VIRTIO_H
 
 /*
- * DM-006/common: the transport-neutral virtio core. Names and roles follow
+ * the transport-neutral virtio core. Names and roles follow
  * ACRN devicemodel/include/virtio.h without the PCI parts: a backend fills
  * struct virtio_ops and puts struct virtio_base first in its own struct; a
  * transport (virtio-mmio on ARM, later virtio-pci) fills struct
@@ -40,7 +40,7 @@ struct virtio_ops {
 
 /* Transport operations: how the guest is told a queue has used entries.
  * The transport also owns the rule that queues are used only after
- * DRIVER_OK, and the per-queue maximum size it offers (DM-006/ARM). */
+ * DRIVER_OK, and the per-queue maximum size it offers. */
 struct virtio_transport {
     void (*notify)(struct virtio_base *base, struct virtio_vq_info *vq);
 };
@@ -72,14 +72,14 @@ struct virtio_base {
 
 #define VQ_USED_EVENT_IDX(vq)  ((vq)->avail->ring[(vq)->qsize])
 
-/* DM-006/AMD: where a backend's device goes. Each arch links one transport,
+/* where a backend's device goes. Each arch links one transport,
  * which reads its half: virtio-mmio (arm64) a register window and a line,
  * virtio-pci (x86) a bus-0 slot (the line follows from the slot). */
 struct virtio_where {
     uint64_t ipa;
     uint32_t irq;
     int slot;
-    /* HSM-010: queue notifications complete in the HSM (ioeventfd) and
+    /* queue notifications complete in the HSM (ioeventfd) and
      * interrupts go out through an irqfd (virtio-pci: a LEVEL one for its
      * INTx line, the doorbells following the BAR). */
     int eventfds;
@@ -88,7 +88,7 @@ struct virtio_where {
 /* Put base, linked up, on this arch's transport as virtio device
  * `device_id`: 0 or a negative errno (nothing registered). */
 int virtio_attach(struct virtio_base *base, uint32_t device_id, const struct virtio_where *w);
-/* DM-003 (ADR-0040, ACRN vm_reset_vdevs): every attached device back to
+/* ADR-0040, ACRN vm_reset_vdevs: every attached device back to
  * status 0, as a guest reset leaves them. */
 void virtio_reset_all(void);
 

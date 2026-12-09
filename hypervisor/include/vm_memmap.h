@@ -3,10 +3,10 @@
 #define HV_VM_MEMMAP_H
 
 /*
- * HV-046/common: what one VM has mapped -- guest-physical ranges, their
+ * what one VM has mapped -- guest-physical ranges, their
  * physical backing and attributes -- independent of any arch's table
  * format. Kept sorted by GPA; contiguous ranges (in GPA and PA) with the
- * same attribute are merged. HV-045 keeps it in step with the tables and
+ * same attribute are merged. The VM lifecycle keeps it in step with the tables and
  * uses it to tear a VM down; IOMMU sync reuses it later.
  *
  * ponytail: a fixed table of VM_MEMMAP_MAX ranges with linear scans --

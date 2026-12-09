@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
 /*
- * SVM case "bench_ctxsw" (XL-016): vCPU switch time on a shared pCPU, by
+ * SVM case "bench_ctxsw": vCPU switch time on a shared pCPU, by
  * ping-pong. On svm_ctxsw both vCPUs of VM0 sit on pCPU0; each stamps
  * CNTVCT and executes WFI, which traps and yields (the other vCPU is
  * queued); the other vCPU returns from its own WFI and takes now - stamp:

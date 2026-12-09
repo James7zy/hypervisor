@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
-/* DM-020: virtio-input backend (virtio 1.x 5.8) forwarding one Service VM
+/* virtio-input backend (virtio 1.x 5.8) forwarding one Service VM
  * evdev device. The config answers and the EV_MSC concern follow ACRN's
  * devicemodel/hw/pci/virtio/virtio_input.c; not vendored: ACRN reads the
  * evdev on its mevent thread under a mutex, buffers a packet in a buffer

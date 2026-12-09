@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
-/* DM-014/ARM: a host tree richer than the Service VM's -- QEMU 9.2.4
+/* a host tree richer than the Service VM's -- QEMU 9.2.4
  * `-machine virt,virtualization=on,gic-version=3,dumpdtb=... -cpu cortex-a53
  * -smp 4 -m 4G`, decompiled with `dtc -I dtb -O dts`. cortex-a53 (the board
  * runs a72) so a derived cpu compatible differs from the old hard-coded one. */

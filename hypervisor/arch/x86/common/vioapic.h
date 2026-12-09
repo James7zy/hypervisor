@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
 /*
- * Virtual I/O APIC register model (HV-042/AMD slice D): one per VM, an
+ * Virtual I/O APIC register model: one per VM, an
  * 82093AA (version 0x11, 24 pins, no EOI register: level lines end by
  * the local APIC's EOI broadcast). A pin's RTE turns a line into a
  * vlapic_ipi for svm.c to deliver. No locking and no hardware access:

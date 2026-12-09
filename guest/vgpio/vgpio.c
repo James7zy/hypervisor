@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
 /*
- * vgpio: VM2's end of the Linux gate's virtio-gpio check (DM-022), on the
+ * vgpio: VM2's end of the Linux gate's virtio-gpio check, on the
  * gpiochip character device (v1 uAPI: the cross sysroot's headers are 4.20).
  * The gate kernel has no GPIO_SYSFS (it needs EXPERT) and busybox no gpio
  * applets.

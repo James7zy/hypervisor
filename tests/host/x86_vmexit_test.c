@@ -1,11 +1,11 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
-/* XL-021: arch/x86/common/vmexit.c linked against a second, fake backend --
+/* arch/x86/common/vmexit.c linked against a second, fake backend --
  * the seam needs nothing of SVM's. Checks the exits' guest-visible
  * effects through vendor.h only: CPUID edits, the EFER / PAT checks and
  * #GP, the APIC base MSR, the hypercall's CPL check and ABI, port I/O on an
- * empty bus, and each exit's instruction length. HV-059: what an Intel
+ * empty bus, and each exit's instruction length. What an Intel
  * Linux needs -- the MSRs it reads unguarded, the CPUID bits whose MSRs
- * are not emulated -- and VMMCALL behind an intercepted #UD. HV-024/x86:
+ * are not emulated -- and VMMCALL behind an intercepted #UD.
  * MMIO's access sequence -- a read-modify-write reads, then writes; a CMP
  * only reads; MOVS's RAM side and its bounds; RFLAGS written back. */
 #include <stdio.h>
@@ -82,7 +82,7 @@ s64 hypercall_dispatch(struct vm *caller, u32 nr, const u64 a[5], u64 *ret)
 }
 static u64 pio_seen;
 int pio_bus_dispatch(struct vm *m, struct mmio_access *acc) { (void)m; pio_seen = acc->data; return -1; }
-/* HV-024/x86: a 16-byte device at DEV, each access logged. */
+/* a 16-byte device at DEV, each access logged. */
 #define DEV 0x3F000000ULL
 static u8 dev[16];
 static struct { bool w; u8 size; u64 data; } dev_log[4];
@@ -105,7 +105,7 @@ int mmio_bus_dispatch(struct vm *m, struct mmio_access *acc)
 bool mmio_bus_has(struct vm *m, u64 addr) { (void)m; return addr >= DEV && addr < DEV + sizeof(dev); }
 /* Guest RAM for x86_exit_ud: 8 KB at an address below 4 GB (vmexit.c
  * bounds reads by it), when a test sets it. The window is identity here;
- * ram_maps counts the ones left open (HV-038/x86: each read closes its own). */
+ * ram_maps counts the ones left open (each read closes its own). */
 static u8 *guest_ram;
 static int ram_maps;
 void *cpu_arch_map_ram(uintptr_t pa, size_t len) { (void)len; ram_maps++; return (void *)pa; }
@@ -118,7 +118,7 @@ int vm_arch_gpa2hpa(struct vm *m, u64 gpa, u64 *pa)
     *pa = (u64)(uintptr_t)guest_ram + gpa;
     return 0;
 }
-/* HV-024/x86: the second stage, with one write-protected page (ro_page)
+/* the second stage, with one write-protected page (ro_page)
  * from the ro_from-th lookup on (0: always). */
 static u64 ro_page = ~0ULL;
 static u32 s2_calls, ro_from;
@@ -205,7 +205,7 @@ static void test_msr(void)
     msr(v, 0xC0011000U, false, 0);
     TEST_ASSERT(g.injected && g.inj_vec == 13 && g.skipped == 0);
 
-    /* HV-059: Intel family 6 writes UCODE_REV, then reads it; reads
+    /* Intel family 6 writes UCODE_REV, then reads it; reads
      * MISC_ENABLE (fast strings, no BTS / PEBS), whose writes stay #GP. */
     v = fresh();
     msr(v, 0x8BU, true, 0);
@@ -236,7 +236,7 @@ static void test_cpuid(void)
     x86_exit_cpuid(v);
     TEST_ASSERT(g.rax == 0 && v->regs.gpr[X86_RBX] == 0 && v->regs.gpr[X86_RCX] == 0 &&
                 v->regs.gpr[X86_RDX] == 0);
-    /* HV-059: no PMU (leaf 0xA empty, no PDCM); leaf 7: no TSC_ADJUST,
+    /* no PMU (leaf 0xA empty, no PDCM); leaf 7: no TSC_ADJUST,
      * WAITPKG or speculation-control MSRs; leaf 0x80000008: none of AMD's.
      * The leaves are this host's, so on any CPU the bits must be clear. */
     v = fresh();
@@ -259,7 +259,7 @@ static void test_cpuid(void)
     TEST_ASSERT((v->regs.gpr[X86_RBX] & 0x1383F000U) == 0U);
 }
 
-/* HV-059: an intercepted #UD. VMMCALL at RIP is the hypercall (3 bytes);
+/* an intercepted #UD. VMMCALL at RIP is the hypercall (3 bytes);
  * VMCALL, UD2 or an unreadable RIP go back to the guest as #UD. */
 static void test_ud(void)
 {
@@ -299,7 +299,7 @@ static void test_ud(void)
 }
 
 /*
- * HV-024/x86: the MMIO exit's access sequence. 64-bit mode over 4-level
+ * the MMIO exit's access sequence. 64-bit mode over 4-level
  * paging in the 8 KB of guest RAM: PML4 at 0, PDPT at 0x1000 with a 1 GB
  * page at gla 0 (P RW U) and a read-only one at gla 1 GB, code at 0x1800,
  * data at 0x1C00.

@@ -98,7 +98,7 @@ static bool mmio_dispatch_one(struct vm *m, u64 addr, u8 size, bool is_write,
 }
 
 /*
- * HV-023b: no region covers the IPA. A user VM's request goes to the Service
+ * no region covers the IPA. A user VM's request goes to the Service
  * VM through its io_req page and this vCPU blocks until HC_IO_REQ_DONE.
  * Returns false (caller fails closed) for the Service VM itself, a missing
  * page, a busy slot or a lost state race; on success it unwinds (noreturn).
@@ -135,16 +135,16 @@ static bool mmio_forward(struct vcpu *v, u64 ipa, u8 size, bool is_write,
         return false;
     }
 
-    /* No save here (H-179): the scheduler's switch-away saves a BLOCKED_IO
+    /* No save here: the scheduler's switch-away saves a BLOCKED_IO
      * prev. Putting at the block site masks CNTV on a pCPU that may idle and
      * re-enter this vCPU through the self-re-pick branch, which skips
      * resume — the guest then ran with its timer masked forever. */
-    v->stats.mmio++;   /* HV-022: a forwarded access counts as MMIO handled */
-    /* HSM-007/ARM: the request is published and this vCPU blocked: wake the
+    v->stats.mmio++;   /* a forwarded access counts as MMIO handled */
+    /* the request is published and this vCPU blocked: wake the
      * Service VM's consumer (it retries DONE on EBUSY if it races ahead).
      * ponytail: a Service VM that never enables the line (no HSM loaded)
      * keeps the edge pending, so its WFI cannot block and it spins (the
-     * HV-018a pending-but-disabled gap). Skip the pulse while the line is
+     * pending-but-disabled gap). Skip the pulse while the line is
      * disabled if a Service VM without an HSM ever forwards for long. */
     vm_service_upcall();
     hv_restore();

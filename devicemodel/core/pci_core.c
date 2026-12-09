@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
 /*
- * DM-012/common: PCI configuration space and BARs, after ACRN devicemodel
+ * PCI configuration space and BARs, after ACRN devicemodel
  * hw/pci/core.c (pci_cfgrw, pci_emul_cmdsts_write, update_bar_address,
  * pci_emul_alloc_bar), reduced to what bus 0 with memory BARs needs. One
  * difference: status bits 8 and 11-15 are write-1-to-clear here, where
@@ -107,7 +107,7 @@ static void bars_decode(struct pci_vdev *d, int on)
             (void)bar_decode(d, i, on);
 }
 
-/* DM-016: a range just left the table. A BAR that lost a clash -- Linux
+/* a range just left the table. A BAR that lost a clash -- Linux
  * moves BARs one register at a time, so two may overlap for a moment --
  * decodes now if it no longer overlaps anything. */
 static void bars_retry(void)
@@ -238,7 +238,7 @@ int pci_emul_add_capability(struct pci_vdev *dev, uint8_t *capdata, int caplen)
     return 0;
 }
 
-/* HV-021: send what waits in the PBA once nothing masks it. */
+/* send what waits in the PBA once nothing masks it. */
 static void msix_replay(struct pci_vdev *d)
 {
     for (int i = 0; i < d->msix.table_count; i++)
@@ -330,7 +330,7 @@ int pci_emul_add_msixcap(struct pci_vdev *d, int msgnum, int barnum)
  * register's writable bits, status's write-1-to-clear bits, cache line
  * size, latency timer and interrupt line change; the device-specific
  * area (0x40 up) takes any write past the capability chain, and of the
- * chain only MSI-X's Enable and Function Mask (HV-021). */
+ * chain only MSI-X's Enable and Function Mask. */
 static void cfg_write(struct pci_vdev *d, int coff, int bytes, uint32_t val)
 {
     uint16_t cmd = pci_get_cfgdata16(d, PCIR_COMMAND);

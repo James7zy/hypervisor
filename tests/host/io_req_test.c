@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
 /*
- * HV-025a host test: ACRN-compatible io_req page layout and slot state
+ * Host test: ACRN-compatible io_req page layout and slot state
  * machine. The page is the guest-visible ABI, so offsets are pinned here as
  * well as in the header.
  */
@@ -30,7 +30,7 @@ static void test_abi(void)
     TEST_ASSERT(ACRN_IOREQ_STATE_PROCESSING == 2);
     TEST_ASSERT(ACRN_IOREQ_STATE_FREE == 3);
     TEST_ASSERT(ACRN_IOREQ_TYPE_MMIO == 1);
-    TEST_ASSERT(ACRN_IOREQ_TYPE_PORTIO == 0);     /* XL-012: reserved */
+    TEST_ASSERT(ACRN_IOREQ_TYPE_PORTIO == 0);     /* reserved */
     TEST_ASSERT(ACRN_IOREQ_TYPE_PCICFG == 2);
     TEST_ASSERT(ACRN_IOREQ_DIR_READ == 0);
     TEST_ASSERT(ACRN_IOREQ_DIR_WRITE == 1);
@@ -160,7 +160,7 @@ static void test_page_registry(void)
     TEST_ASSERT(io_req_page_get(IO_REQ_MAX_PAGES) == NULL);
 }
 
-/* DM-012/AMD: a port I/O request -- type PORTIO, the port and width where
+/* a port I/O request -- type PORTIO, the port and width where
  * the DM reads an MMIO request's address and size, the upper half of the
  * 64-bit value word zero (a dirty slot must not leak into it). */
 static void test_pio(void)

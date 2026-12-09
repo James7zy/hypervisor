@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
 /* QEMU pc: loaded by QEMU's Multiboot loader at 1 MB. The Multiboot header
  * must sit in the first 8 KB of the file, so it goes first. Every section
- * starts on a page: mmu.c gives each its own permissions (HV-038/x86). */
+ * starts on a page: mmu.c gives each its own permissions. */
 OUTPUT_FORMAT("elf64-x86-64")
 ENTRY(_start)
 

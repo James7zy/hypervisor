@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
-/* DM-006/ARM: virtio-mmio v2 transport (see virtio_mmio.h). */
+/* virtio-mmio v2 transport (see virtio_mmio.h). */
 #include <errno.h>
 #include <sys/eventfd.h>
 #include <unistd.h>
@@ -28,7 +28,7 @@ static void queue_notify(struct virtio_base *b, uint32_t v)
         b->vops->qnotify(b, &b->queues[v]);
 }
 
-/* HSM-010: queue `vq`'s ioeventfd fired -- the guest's QueueNotify write
+/* queue `vq`'s ioeventfd fired -- the guest's QueueNotify write
  * was completed in the HSM -- so serve it as that write would have been. */
 static void mmio_kick(void *arg)
 {
@@ -42,7 +42,7 @@ static void mmio_kick(void *arg)
     queue_notify(vq->base, vq->num);
 }
 
-/* HSM-010: one ioeventfd per queue on QueueNotify, matching the queue
+/* one ioeventfd per queue on QueueNotify, matching the queue
  * index, and one irqfd for the line. No io_req fallback: any failure is
  * the caller's (the DM gives up; closing the HSM drops what was made). */
 static int mmio_eventfds(struct virtio_mmio_dev *t)
@@ -221,7 +221,7 @@ static int mmio_access(struct vmctx *ctx, int vcpu, int dir, uint64_t addr,
     return 0;
 }
 
-/* DM-003: every registered device, for a reset the guest did not ask for. */
+/* every registered device, for a reset the guest did not ask for. */
 static struct virtio_mmio_dev *devs[32];
 static unsigned int ndevs;
 
@@ -258,7 +258,7 @@ int virtio_mmio_init(struct virtio_mmio_dev *t, struct virtio_base *base,
     return 0;
 }
 
-/* DM-006/AMD: the arm64 DM's transport behind virtio_attach (virtio.h). */
+/* the arm64 DM's transport behind virtio_attach (virtio.h). */
 int virtio_attach(struct virtio_base *base, uint32_t device_id, const struct virtio_where *w)
 {
     static struct virtio_mmio_dev pool[32];

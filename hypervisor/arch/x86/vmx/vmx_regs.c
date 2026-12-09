@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
-/* The VMX register cache and exit decoding (HV-058): see vmx_regs.h. */
+/* The VMX register cache and exit decoding: see vmx_regs.h. */
 #include "vmcs.h"
 #include "vmx_regs.h"
 

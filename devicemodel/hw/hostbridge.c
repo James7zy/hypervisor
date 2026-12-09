@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
-/* DM-012/common: the host bridge at bus 0 slot 0, as ACRN's hostbridge.c
+/* the host bridge at bus 0 slot 0, as ACRN's hostbridge.c
  * describes it (NetApp's IDs, from bhyve), without its PCIe root-port
  * capability: the core has no capability chain, and a root-port capability
  * would only make Linux take the host bridge for a root port. */

@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
-/* XL-014: see fake_arch.h. The asserts here are the hook-call contract of
+/* see fake_arch.h. The asserts here are the hook-call contract of
  * docs/reference/arch-hook-contract.md as the generic loop must honour it,
  * whatever the test drives. */
 #include <stdlib.h>
@@ -68,7 +68,7 @@ void vcpu_arch_resume(struct vcpu *v)
 
 /* Only the resident is saved, and only a vCPU that left the hardware still
  * holding its state: RUNNABLE (switch-away, pause exclusion) or BLOCKED_IO
- * (whose block site does not save, H-179). BLOCKED was saved by the arch's
+ * (whose block site does not save). BLOCKED was saved by the arch's
  * own block path, OFF is not saved at all: put on either is a bug. */
 void vcpu_arch_put(struct vcpu *v)
 {
@@ -112,7 +112,7 @@ void cpu_arch_dcache_clean(const void *p, size_t len) { (void)p; (void)len; }
 void *cpu_arch_map_ram(uintptr_t pa, size_t len) { (void)len; return (void *)pa; }
 void cpu_arch_unmap_ram(void *va, size_t len) { (void)va; (void)len; }
 
-/* HV-033: no case here powers every VM off. */
+/* no case here powers every VM off. */
 void cpu_arch_system_off(void)
 {
     TEST_ASSERT(!"platform powered off");
@@ -195,7 +195,7 @@ void vm_arch_ptdev_unbind(struct vm *m, u32 phys, u32 virt)
     (void)m; (void)phys; (void)virt;
 }
 
-/* HV-061: no MSI is remapped here. */
+/* no MSI is remapped here. */
 int vm_arch_msi_bind(struct vm *m, u16 bdf, u32 idx, u32 k, u64 addr, u32 data,
                      u64 *paddr, u32 *pdata)
 {
@@ -208,7 +208,7 @@ void vm_arch_msi_unbind(u16 bdf, u32 idx, u32 k)
     (void)bdf; (void)idx; (void)k;
 }
 
-/* HSM-009: no device to give or quiet in the scheduling tests. */
+/* no device to give or quiet in the scheduling tests. */
 int vm_arch_dev_assign(struct vm *m, u64 dev)
 {
     (void)m; (void)dev;

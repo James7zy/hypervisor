@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
 /*
- * x86 test guest "mmio" (HV-053 slice B), both VMs: every access below hits
+ * x86 test guest "mmio", both VMs: every access below hits
  * the 256-byte test device at D (tests/x86/mmio_testdev.h), so each is an
  * NPF the hypervisor decodes and emulates. R12 collects failure bits:
  *   0x001 MOV r64 store / load (REX.W 89 / 8B)
@@ -16,7 +16,7 @@
  *   0x400 SIB, disp8 / disp32, no-base disp32, REX.X / REX.B registers
  *   0x800 load widths as the device saw them (its LAST register), and a
  *         negative disp8 and a negative REX.W imm32 (sign extension)
- * HV-024/x86, each with its status flags (CF PF AF ZF SF OF; AF is
+ * Each with its status flags (CF PF AF ZF SF OF; AF is
  * undefined after AND / OR / TEST) set to the opposite beforehand:
  *   0x01000 SUB r, r/m (2B): borrow, and a 64-bit signed overflow
  *   0x02000 CMP r/m, r (39), r, r/m (3B), r/m8, imm8 (80 /7) and

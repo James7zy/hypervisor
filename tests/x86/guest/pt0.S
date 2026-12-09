@@ -1,10 +1,10 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
 /*
- * x86 test guest "pt0" (HV-057), VM0 -- the Service VM -- of the svm_x86_pt
+ * x86 test guest "pt0", VM0 -- the Service VM -- of the svm_x86_pt
  * profile: the edu device at 0:4.0 is VM1's, so through configuration
  * mechanism one VM0 reads all ones for it.
  *
- * HSM-009: then it gives VM1 the third edu (0:6.0, no static table names
+ * then it gives VM1 the third edu (0:6.0, no static table names
  * it) at run time. Both vCPU0s share pCPU0; VM0 polls, and VM1 runs on
  * time slices. R12 collects failure bits:
  *   0x01 VM1 (pt1) never parked after its first run

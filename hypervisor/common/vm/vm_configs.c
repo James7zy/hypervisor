@@ -11,7 +11,7 @@
 
 /* Every VM's console: the PL011 window and SPI the guest DTS describes. */
 #define VM_VUART_CONFIG .vuart_base = BOARD_UART_BASE, .vuart_irq = BOARD_PL011_IRQ
-/* HV-030: the Service VM's console. In the release build the board hands
+/* the Service VM's console. In the release build the board hands
  * it the physical UART instead, and it has no vuart. */
 #ifdef CONFIG_DEBUG_UART
 #define VM0_CONSOLE VM_VUART_CONFIG
@@ -23,14 +23,14 @@
 #if !defined(CONFIG_DEBUG_UART) && defined(CONFIG_SVM_XVM2)
 #error "release build: VM0's dev_win is the virtio window in this profile"
 #endif
-/* DM-017: a watchdog for the guest VMs, where the board has one. Not the
- * Service VM's: its reset is the whole system's (HV-047). */
+/* a watchdog for the guest VMs, where the board has one. Not the
+ * Service VM's: its reset is the whole system's. */
 #ifdef BOARD_VWDT_BASE
 #define VM_VWDT_CONFIG .vwdt_base = BOARD_VWDT_BASE, .vwdt_irq = BOARD_VWDT_IRQ
 #else
 #define VM_VWDT_CONFIG
 #endif
-/* HSM-007/ARM: the Service VM (VM0) is told of a new io_req on this line. */
+/* the Service VM (VM0) is told of a new io_req on this line. */
 #define VM_SERVICE_UPCALL .upcall_irq = BOARD_HSM_UPCALL_IRQ
 
 #ifdef CONFIG_GUEST_SVM
@@ -62,11 +62,11 @@ const struct vm_config vm_configs[NR_VMS] = {
             .ram_pa = BOARD_SVM_MEM_BASE, .mem_size = BOARD_SVM_MEM_SIZE,
             .arch.bootinfo_ipa = 0, .vcpu_pcpu = {0, 1},
 #ifdef CONFIG_SVM_XVM2
-            /* XL-003/ARM: each VM owns one virtio-mmio page (s2bounds 3). */
+            /* each VM owns one virtio-mmio page (s2bounds 3). */
             .dev_win = { { BOARD_VIRTIO_MMIO_BASE, 0x1000 } },
 #endif
 #ifdef BOARD_SVM_SMMU_UNASSIGNED
-            BOARD_SVM_SMMU_UNASSIGNED,  /* HV-028/ARM: a DMA device it was not given */
+            BOARD_SVM_SMMU_UNASSIGNED,  /* a DMA device it was not given */
 #endif
             VM0_CONSOLE, VM_SERVICE_UPCALL },
 #endif
@@ -90,11 +90,11 @@ const struct vm_config vm_configs[NR_VMS] = {
             .vcpu_pcpu = {0, 1},
             .dev_win = { { BOARD_VIRTIO_MMIO_BASE + 0x1000, 0x1000 },
 #ifdef BOARD_SVM2_PT_MMIO
-                         BOARD_SVM2_PT_MMIO,   /* HV-027: VM1's own device */
+                         BOARD_SVM2_PT_MMIO,   /* VM1's own device */
 #endif
                        },
 #ifdef BOARD_SVM2_PT
-            .arch.pt = BOARD_SVM2_PT,       /* XL-022: x86 passthrough profile */
+            .arch.pt = BOARD_SVM2_PT,       /* x86 passthrough profile */
 #endif
 #elif defined(CONFIG_SVM_XVM)
             /* Cross-VM isolation profile (M11 C T5): VM1 vCPU1 shares
@@ -104,7 +104,7 @@ const struct vm_config vm_configs[NR_VMS] = {
             .vcpu_pcpu = {2, 3},
 #endif
 #ifdef BOARD_SVM2_SMMU_PT
-            BOARD_SVM2_SMMU_PT,     /* HV-028/ARM, HV-037/ARM: a PCI function behind the SMMU */
+            BOARD_SVM2_SMMU_PT,     /* a PCI function behind the SMMU */
 #endif
             VM_VUART_CONFIG },
 #endif
@@ -120,7 +120,7 @@ const struct vm_config vm_configs[NR_VMS] = {
             .vcpu_pcpu = {0, 1},
             VM0_CONSOLE, VM_SERVICE_UPCALL,
 #if CONFIG_NR_VMS > 1 && defined(BOARD_PEER_RAM_IPA)
-            /* XL-017: the device model reads VM1's virtqueues here. Boards
+            /* the device model reads VM1's virtqueues here. Boards
              * without a window (the x86 stub until AMD-DM) declare none. */
             .peer_ram_vm = 1, .peer_ram_ipa = BOARD_PEER_RAM_IPA,
 #endif
@@ -145,7 +145,7 @@ const struct vm_config vm_configs[NR_VMS] = {
             .vcpu_pcpu = {0, 1},
 #endif
 #ifdef BOARD_LINUX2_BOOT_LEN
-            /* HV-047: the hypervisor reboots it from its boot image. */
+            /* the hypervisor reboots it from its boot image. */
             .boot_off = BOARD_LINUX2_BOOT_OFF, .boot_len = BOARD_LINUX2_BOOT_LEN,
             .boot_copy_pa = BOARD_LINUX2_BOOT_COPY_PA,
 #endif
@@ -166,9 +166,9 @@ const struct vm_config vm_configs[NR_VMS] = {
      */
     [2] = { .load_order = VM_LOAD_POST_LAUNCHED, .arch.vmid = 3,
 #ifdef BOARD_DM_VM_ENTRY
-            .entry = BOARD_DM_VM_ENTRY,     /* DM-002/AMD: the kernel, not the RAM */
+            .entry = BOARD_DM_VM_ENTRY,     /* the kernel, not the RAM */
 #else
-            /* DM-002/ARM: the RAM start, 2 MB aligned (booting.rst). */
+            /* the RAM start, 2 MB aligned (booting.rst). */
             .entry = BOARD_LINUX_RAM_IPA,
 #endif
             .mem_base = BOARD_LINUX_RAM_IPA, .mem_size = BOARD_DM_VM_RAM_SIZE,

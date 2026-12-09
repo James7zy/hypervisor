@@ -44,14 +44,14 @@ struct vcpu {
                                 a FRESH boot (vcpu_arch_load: interrupt state
                                 blanked, guest CPU state neutralized); true →
                                 resume (saved interrupt state restored only) */
-    /* HV-023b: the forwarded MMIO access this vCPU is waiting on. Only valid
+    /* the forwarded MMIO access this vCPU is waiting on. Only valid
      * while state == VCPU_BLOCKED_IO; the arch completion hook consumes it. */
     struct {
         bool active;
         bool is_write;
         u8   rt;             /* arch handle of the destination register */
     } io_wait;
-    /* HV-022/H-167: diagnostic counters (appended; asm offsets unchanged). */
+    /* diagnostic counters (appended; asm offsets unchanged). */
     struct vcpu_stats stats;
 };
 
@@ -68,27 +68,27 @@ struct vm {
     const struct vm_config *config;
     u64                    pause_state; /* low bit: paused; high 63: epoch */
     u64                    pause_ack[NR_CPUS]; /* only affinity pCPU writes its slot */
-    /* HV-025b: Service VM only — base IPA at which every VM's io_req page is
+    /* Service VM only — base IPA at which every VM's io_req page is
      * visible in the Service VM's address space; 0 elsewhere. */
     u64                    io_req_base_ipa;
-    /* HV-042: this VM's shared interrupt lines (ADR-0033). */
+    /* this VM's shared interrupt lines (ADR-0033). */
     struct virq_table      virq;
-    /* HV-045/common (ADR-0037): lifecycle state (VM_LC_*) and the lock that
+    /* ADR-0037: lifecycle state (VM_LC_*) and the lock that
      * every transition and every edit of the VM's second stage holds. */
     u32                    lc;
     struct spinlock        lc_lock;
     /* Lifeline (ADR-0037): seq << 8 | the last VM_LIFELINE_* the guest
      * itself caused; seq counts every post, so a reader sees a new one. */
     u32                    lifeline;
-    /* HV-047: the guest asked for a reset and the hypervisor reboots it
+    /* the guest asked for a reset and the hypervisor reboots it
      * from its boot image (vm_restart): the pause word that request made
      * (never 0); cleared when done or overruled. */
     u64                    restart;
-    /* XL-012: this VM's MMIO trap-and-emulate bus; HV-053: its port I/O
+    /* this VM's MMIO trap-and-emulate bus; its port I/O
      * bus, the same region table keyed by port (x86 only fills it). */
     struct mmio_bus        mmio;
     struct mmio_bus        pio;
-    /* HV-045/ARM: arch-private per-VM state (<arch/vm.h>), built by
+    /* arch-private per-VM state (<arch/vm.h>), built by
      * vm_arch_create and released by vm_arch_destroy. */
     struct vm_arch         arch;
 };
@@ -121,7 +121,7 @@ bool vm_any_vcpu_on(const struct vm *v);
 u32  vm_online_vcpus(const struct vm *v);
 /* Service VM = VM0: static topology (ADR-0014), not a config field (E3). */
 bool vm_is_service(const struct vm *v);
-/* HSM-007: pulse the Service VM's io_req upcall line, if it has one. */
+/* pulse the Service VM's io_req upcall line, if it has one. */
 void vm_service_upcall(void);
 
 /* Host-only deterministic interleavings; no hook or argument evaluation in
@@ -167,7 +167,7 @@ static inline int vm_resume(struct vm *v)
 void vm_pause_query(const struct vm *v, bool *paused, bool *quiesced);
 
 /*
- * HV-045/common (ADR-0037): the VM lifecycle. A slot is EMPTY, CREATED
+ * ADR-0037: the VM lifecycle. A slot is EMPTY, CREATED
  * (resources built, every vCPU OFF, vCPU0 reset) or STARTED; "paused" is
  * the pause word on a STARTED VM. Each call takes m->lc_lock; reset and
  * destroy of a STARTED VM need it paused and quiesced, and never apply to
@@ -194,7 +194,7 @@ int  vm_create(struct vm *m, const struct vm_config *cfg);
  * also queues it and kicks its pCPU (the hypercall does). A post-launched
  * VM whose pCPUs another VM took since its affinity was set: VM_LC_EBUSY. */
 int  vm_start(struct vm *m);
-/* HSM-003: the device model's affinity for a CREATED post-launched VM --
+/* the device model's affinity for a CREATED post-launched VM --
  * vCPU i on pCPU pcpu[i] -- and whether it is real-time (vm_config.rt);
  * create puts back the board's. VM_LC_EPERM: not post-launched;
  * VM_LC_EINVAL: not CREATED, a pCPU out of range, or real-time naming one
@@ -220,7 +220,7 @@ void vm_lifeline_post(struct vm *m, u32 event);
  * of their guest, then vm_lifeline_post(m, event). From one of m's own
  * vCPUs' exits; the caller leaves its guest afterwards. */
 void vm_guest_stop(struct vm *m, u32 event);
-/* HV-047: once every pCPU of m confirmed its pause, put a VM whose reset
+/* once every pCPU of m confirmed its pause, put a VM whose reset
  * request is pending back to how it booted -- destroy, zero its RAM,
  * restore its boot image, create, start -- and clear the request.
  * VM_LC_OK: restarted, vCPU0 RUNNABLE (the caller queues it); EBUSY: not
@@ -261,7 +261,7 @@ void vcpu_arch_reset(struct vcpu *v, const struct vm_config *cfg);
  * residual guest state survives (the arch documents which; revisit on the
  * first non-Linux guest or real hardware). */
 void vcpu_arch_load(struct vcpu *v);
-/* HV-042 (ADR-0033): a vCPU of `m` that shared line `virq` can reach (on
+/* ADR-0033: a vCPU of `m` that shared line `virq` can reach (on
  * arm64 the one it targets now), or NULL when the number is not a shared
  * line on this arch. The arch may deliver to others per its controller
  * (x86: the I/O APIC's RTE, possibly several vCPUs). */
@@ -273,24 +273,24 @@ struct vcpu *vm_arch_virq_route(struct vm *m, u32 virq);
  * anyway). A passthrough line's physical side is known to the arch from
  * vm_arch_ptdev_bind. */
 void vcpu_arch_virq_raise(struct vcpu *v, u32 virq, u32 flags);
-/* HV-019/ARM: make physical source `phys` deliver to `m`'s line `virt`
+/* make physical source `phys` deliver to `m`'s line `virt`
  * (configure, route to the line's vCPU, enable); -1 if this arch cannot pass
  * it through. unbind quiesces the source. Called under the PTDEV lock. */
 int  vm_arch_ptdev_bind(struct vm *m, u32 phys, u32 virt, bool level);
 void vm_arch_ptdev_unbind(struct vm *m, u32 phys, u32 virt);
-/* HV-019/common: `m`'s guest has EOI'd its passthrough level line from
+/* `m`'s guest has EOI'd its passthrough level line from
  * physical source `phys`: let the source interrupt again. */
 void vm_arch_ptdev_eoi(struct vm *m, u32 phys);
-/* HV-021: an MSI the device model's device `devid` sends `m` -- a write of
+/* an MSI the device model's device `devid` sends `m` -- a write of
  * `data` to guest-physical `addr`. arm64: through the VM's vITS (devid is
- * the ITS DeviceID, the PCI BDF); x86 (HV-061): to the vCPUs the message
+ * the ITS DeviceID, the PCI BDF); x86: to the vCPUs the message
  * names, devid unused. 0, or VM_MSI_*. Any pCPU, no lock held; also from a
  * passed-through MSI's interrupt handler (ptdev_msi_irq). */
 #define VM_MSI_EINVAL (-1)   /* not an address this VM takes MSIs at */
 #define VM_MSI_ENODEV (-2)   /* the guest's tables do not translate it: dropped */
 #define VM_MSI_ENOSYS (-3)   /* the arch delivers no MSIs */
 int  vm_arch_inject_msi(struct vm *m, u64 addr, u64 data, u64 devid);
-/* HV-061 (ADR-0044): MSI slot k (ptdev.h: the arch's physical handle)
+/* ADR-0044: MSI slot k (ptdev.h: the arch's physical handle)
  * delivers to `m` as the guest's message (addr, data) from vector `idx`
  * of passed-through function `bdf`: check the message can be delivered,
  * then write the remapping entry k (target: the pCPU of the destination
@@ -298,18 +298,18 @@ int  vm_arch_inject_msi(struct vm *m, u64 addr, u64 data, u64 devid);
  * same for the life of the binding). Called again for a bound slot when
  * the guest's message changes: only the entry changes -- and with the same
  * message when the guest's routing of it may have (ptdev_msi_retarget,
- * HV-061/ARM-b: arm64 moves the target). -1 if the message
+ * arm64 moves the target). -1 if the message
  * cannot be delivered or the arch remaps no MSIs; nothing is left in
  * entry k. unbind clears entry k (invalidated on return). Under
  * ptdev_lock, any pCPU, never in an interrupt handler. */
 int  vm_arch_msi_bind(struct vm *m, u16 bdf, u32 idx, u32 k, u64 addr, u32 data,
                       u64 *paddr, u32 *pdata);
 void vm_arch_msi_unbind(u16 bdf, u32 idx, u32 k);
-/* HV-023b: consume a completed io_req for a BLOCKED_IO vCPU — write the
+/* consume a completed io_req for a BLOCKED_IO vCPU — write the
  * result into the saved frame (reads only) and advance the guest past the
  * faulting instruction. The completion hypercall calls this before sched_wake_io. */
 void vcpu_arch_io_complete(struct vcpu *v, u64 value);
-/* HSM-004: apply a second-stage region operation to `m` (map/unmap/protect,
+/* apply a second-stage region operation to `m` (map/unmap/protect,
  * 4 KB granular, atomic) or translate a GPA. The generic hypercall layer
  * maps these codes onto HC_EINVAL/HC_EBUSY. */
 #define VM_MEM_EINVAL (-1)
@@ -317,7 +317,7 @@ void vcpu_arch_io_complete(struct vcpu *v, u64 value);
 int vm_arch_mem_region(struct vm *m, u32 op, u64 ipa, u64 pa, u64 len,
                        u32 prot);   /* VM_MEM_* (<vm_mem.h>); 0 for UNMAP */
 int vm_arch_gpa2hpa(struct vm *m, u64 gpa, u64 *pa);
-/* HSM-009: give device `dev` (HC_DEV_ASSIGN says what it names per arch)
+/* give device `dev` (HC_DEV_ASSIGN says what it names per arch)
  * to `m`, or take it back; under m->lc_lock with m CREATED. The generic
  * hypercall layer maps these codes onto HC_*. */
 #define VM_DEV_ENODEV (-1)   /* no such device; deassign: m does not hold it */

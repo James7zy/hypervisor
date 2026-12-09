@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
 /*
- * DM-012/ARM: ECAM (PCIe Base 6.0, 7.2.2) for the arm64 guest, in front of
+ * ECAM (PCIe Base 6.0, 7.2.2) for the arm64 guest, in front of
  * the PCI core: an offset in the window is bus (27:20), device (19:15),
  * function (14:12) and register (11:0). The window holds bus 0 only (the
  * device tree's bus-range); past it is no range of ours. The access policy
@@ -33,7 +33,7 @@ uint32_t pci_intx_gsi(int slot, int pin)
     return 32U + GUEST_PCI_SPI + (uint32_t)(slot + pin) % GUEST_PCI_SPIS;
 }
 
-/* HV-021: the hypervisor's vITS translates them. */
+/* the hypervisor's vITS translates them. */
 bool pci_msix_supported(void)
 {
     return true;

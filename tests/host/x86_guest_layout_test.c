@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
-/* DM-004/AMD: the DM's x86 guest layout (devicemodel/arch/x86/guest_layout.h)
+/* the DM's x86 guest layout (devicemodel/arch/x86/guest_layout.h)
  * against the hypervisor's values, and the e820 x86_boot_build writes for it. */
 #include <stdlib.h>
 #include <string.h>
@@ -37,12 +37,12 @@ static void same_as_hypervisor(void)
     TEST_ASSERT(GUEST_BOOT_PARAMS == BOARD_LINUX_DTB_IPA);        /* VM2's bootinfo (RSI) */
     TEST_ASSERT(GUEST_KERNEL == BOARD_DM_VM_ENTRY);               /* and its RIP */
     TEST_ASSERT(GUEST_NR_VCPUS == sizeof((u8[])BOARD_DM_VM_VCPU_PCPU));
-    /* DM-005/AMD: the PCI INTx lines are vIOAPIC pins of their own: not
+    /* the PCI INTx lines are vIOAPIC pins of their own: not
      * COM1's (4), not the HSM upcall's. */
     TEST_ASSERT(X86_BOOT_PCI_GSI >= 16U && X86_BOOT_PCI_GSI + X86_BOOT_PCI_GSIS <= VIOAPIC_PINS &&
                 (BOARD_HSM_UPCALL_IRQ < X86_BOOT_PCI_GSI ||
                  BOARD_HSM_UPCALL_IRQ >= X86_BOOT_PCI_GSI + X86_BOOT_PCI_GSIS));
-    /* DM-006/AMD: the DM's pci_intx_gsi rotates the same lines. */
+    /* the DM's pci_intx_gsi rotates the same lines. */
     TEST_ASSERT(GUEST_PCI_GSI == X86_BOOT_PCI_GSI && GUEST_PCI_GSIS == X86_BOOT_PCI_GSIS);
     /* pt INTx: the DM's copy of q35's wiring is the board's. */
     for (u32 s = 0; s < HOST_PCI_INTX_SLOTS; s++)
@@ -51,7 +51,7 @@ static void same_as_hypervisor(void)
         for (u32 p = 0; p < 4U; p++)
             TEST_ASSERT((s == GUEST_WDT_SLOT ? GUEST_WDT_GSI : GUEST_PCI_GSI + (s + p) % GUEST_PCI_GSIS) ==
                         x86_boot_intx_gsi(s, p));
-    /* DM-017/AMD: the hypervisor's watchdog, at the same slot and line in
+    /* the hypervisor's watchdog, at the same slot and line in
      * both, on a pin of its own, its BAR the hole's last page. */
     TEST_ASSERT(GUEST_WDT_SLOT == X86_BOOT_WDT_SLOT && GUEST_WDT_GSI == X86_BOOT_WDT_GSI &&
                 BOARD_VWDT_IRQ == X86_BOOT_WDT_GSI && BOARD_HSM_UPCALL_IRQ != X86_BOOT_WDT_GSI &&

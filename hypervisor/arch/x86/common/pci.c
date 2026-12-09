@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
-/* XL-022: configuration mechanism one and the passthrough checks (see
+/* configuration mechanism one and the passthrough checks (see
  * pci.h); the enumeration is common/pci/pci.c. */
 #include <types.h>
 #include <spinlock.h>
@@ -10,7 +10,7 @@
 #include "vioapic.h"
 
 /* shortcut: interrupts stay on and BAR sizing takes the lock per access;
- * fine for the boot scan and for HV-027's exit handlers (interrupts masked,
+ * fine for the boot scan and for the passthrough exit handlers (interrupts masked,
  * one access at a time). An interrupt-context caller needs an irqsave
  * lock, and a run-time BAR probe one held across write-read-restore. */
 static struct spinlock cfg_lock = SPINLOCK_INIT;
@@ -55,7 +55,7 @@ static bool overlaps(u64 a, u64 alen, u64 b, u64 blen)
 }
 
 /* Can `bdf` go to VM `id`? Slot `k` of its static table names it, or
- * X86_PT_MAX for a run-time assignment (HSM-009): then no static table at
+ * X86_PT_MAX for a run-time assignment: then no static table at
  * all may name it -- a configured device is not moved at run time. */
 static int pt_one(const struct vm_config *cfgs, u32 nvms, u32 id, u32 k, u16 bdf,
                   const struct pci_pdev *devs, u32 ndev)
@@ -75,7 +75,7 @@ static int pt_one(const struct vm_config *cfgs, u32 nvms, u32 id, u32 k, u16 bdf
             if ((v != id || j != k) && bdf != 0U && cfgs[v].arch.pt[j].bdf == bdf)   /* 0: empty */
                 return PCI_PT_ETAKEN;
     /* A static table cannot place a post-launched VM's device: its RAM is
-     * not known at boot. A run-time one (HV-037) comes after the DM gave it
+     * not known at boot. A run-time one comes after the DM gave it
      * RAM, inside the window checked below. */
     if (c->load_order != VM_LOAD_STATIC && k != X86_PT_MAX)
         return PCI_PT_ELATE;
@@ -100,7 +100,7 @@ static int pt_one(const struct vm_config *cfgs, u32 nvms, u32 id, u32 k, u16 bdf
         for (u32 w = 0; w < VM_MAX_DEV_WIN; w++)
             if (overlaps(base, size, c->dev_win[w].base, c->dev_win[w].size))
                 return PCI_PT_EOVERLAP;
-        /* The HPA side (HV-027 maps it as is): no static VM's backing
+        /* The HPA side (passthrough maps it as is): no static VM's backing
          * RAM, no other function's registers. */
         for (u32 v = 0; v < nvms; v++)
             if (cfgs[v].load_order == VM_LOAD_STATIC &&

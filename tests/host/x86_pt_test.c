@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
 /*
- * The x86 hypervisor's own page-table arithmetic (HV-038/x86): the W^X
+ * The x86 hypervisor's own page-table arithmetic: the W^X
  * attributes of the image's 4 KB pages and the span of a per-pCPU RAM
  * window (arch/x86/common/x86_pt.c).
  */

@@ -3,7 +3,7 @@
 #define HV_VM_MEM_H
 
 /*
- * XL-010 (ADR-0034): the arch-neutral protection of one guest-physical
+ * ADR-0034: the arch-neutral protection of one guest-physical
  * mapping -- HC_VM_MEM_REGION's a2 >> 2. R is mandatory on MAP/PROTECT; the
  * memory type picks the arch's attribute (stage-2 MemAttr, NPT/EPT PAT).
  */

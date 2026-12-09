@@ -4,7 +4,7 @@
 
 #include "vmmapi.h"
 
-/* DM-012/AMD: the x86 guest's PCI -- bus 0 over the layout's PCI hole, the
+/* the x86 guest's PCI -- bus 0 over the layout's PCI hole, the
  * host bridge at slot 0, configuration mechanism #1 at CF8 / CFC-CFF.
  * 0 or a negative errno. */
 int x86_pci_init(struct vmctx *ctx);

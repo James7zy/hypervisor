@@ -19,7 +19,7 @@
  * coalesced. `more`: the caller holds further wants beyond the list (keeps
  * EOI armed). Rules in vgic_lr_place.c. */
 u32 vgic_lr_place(u64 *lr, u32 nlr, const u32 *want, u32 nwant, bool more);
-/* HV-042/ARM-b: `resample` is a VM's bitmap of software level lines whose
+/* `resample` is a VM's bitmap of software level lines whose
  * guest EOI the virq core wants back (bit n = INTID n, 1024 bits). Their
  * slots carry EOI, so the guest's deactivate raises the maintenance PPI.
  * vgic_lr_completed, before placement: each SW slot the guest deactivated
@@ -30,7 +30,7 @@ u32 vgic_lr_place(u64 *lr, u32 nlr, const u32 *want, u32 nwant, bool more);
 u32  vgic_lr_completed(const u64 *lr, u32 nlr, u64 *resample, u32 *done);
 void vgic_lr_mark_resample(u64 *lr, u32 nlr, const u64 *resample);
 
-/* HV-019/ARM: a wanted entry is vINTID[15:0] | pINTID[31:16]; pINTID 0 is a
+/* a wanted entry is vINTID[15:0] | pINTID[31:16]; pINTID 0 is a
  * software entry, else the slot is hardware-linked to that physical SPI. */
 #define VGIC_LR_WANT(vintid, pintid) ((u32)(vintid) | ((u32)(pintid) << 16))
 

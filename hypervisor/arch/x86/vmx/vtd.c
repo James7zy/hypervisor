@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
 /*
- * HV-028/Intel (ADR-0043): the VT-d backend of the iommu_arch_* hooks,
+ * ADR-0043: the VT-d backend of the iommu_arch_* hooks,
  * after ACRN's arch/x86/vtd.c in legacy (root / context) mode.
  *
  * One remapping unit (the DMAR's one DRHD, segment 0), whose scope holds
@@ -19,13 +19,13 @@
  * (clflush) whatever ECAP.C says: QEMU and many client units do not snoop
  * their page walks.
  *
- * HV-028/Intel-IR: interrupt remapping is on, compatibility-format
+ * interrupt remapping is on, compatibility-format
  * interrupts blocked (CFI = 0). A device's MSI -- a DMA write to
  * 0xFEExxxxx -- is not translated by the second-level table; it is an
  * interrupt request, and with remapping on it needs a present IRTE whose
  * source id is its own. Handles 0-23 are the I/O APIC's pins (written by
  * x86_iommu_rte when ioapic.c routes a pin), each checked against the I/O
- * APIC's source id. HV-061 (ADR-0044): handle 24 + k is MSI binding slot
+ * APIC's source id. ADR-0044: handle 24 + k is MSI binding slot
  * k, present only while bound (x86_iommu_msi), checked against its
  * device's BDF; any other MSI of a passed-through device is blocked and
  * recorded as a fault, as AMD-Vi aborts it. The queue is shared by the
@@ -349,7 +349,7 @@ void x86_iommu_init(void)
     }
 }
 
-/* HV-061 (ADR-0044): slot k's IRTE (handle 24 + k) accepts only `bdf`'s
+/* ADR-0044: slot k's IRTE (handle 24 + k) accepts only `bdf`'s
  * requests, and only once the function is attached (its context entry
  * present), as AMD-Vi finds an attached device's table in its DTE. A
  * rebind rewrites the low half alone (vector, destination), one 64-bit

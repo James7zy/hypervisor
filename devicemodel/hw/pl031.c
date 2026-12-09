@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
-/* DM-015/ARM: PL031 RTC (see pl031.h; register model as xvisor's
+/* PL031 RTC (see pl031.h; register model as xvisor's
  * emulators/rtc/pl031.c, counter from the host clock instead of a timer). */
 #include <time.h>
 #include "mem.h"

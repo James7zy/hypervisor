@@ -12,29 +12,29 @@ import subprocess
 import sys
 import time
 
-# DM-008: md5 of the seed file in the VM2 disk image (rebuild devlog).
+# md5 of the seed file in the VM2 disk image (rebuild devlog).
 VBLK_SEED_MD5 = "f6f70c574735f6a83eba4818a303bc97"
-# The top-level nodes of a VM's device tree, one per line (DM-014/ARM).
+# The top-level nodes of a VM's device tree, one per line.
 DT_NODES = "for d in /proc/device-tree/*/; do basename $d; done"
-SHM = "/dev/shm/hyper-shm"     # DM-016: the Service VM side of VM2's ivshmem
-# DM-020: what the input device looks like in sysfs, in the Service VM and VM2.
+SHM = "/dev/shm/hyper-shm"     # the Service VM side of VM2's ivshmem
+# what the input device looks like in sysfs, in the Service VM and VM2.
 INPUT_SYSFS = ("cat {i}/name {i}/id/bustype {i}/id/vendor {i}/id/product {i}/id/version "
                "{i}/properties {i}/capabilities/ev {i}/capabilities/key {i}/capabilities/rel "
                "{i}/capabilities/abs {i}/capabilities/led")
-XFERS = "cat /sys/module/i2c_regchip/parameters/xfers"  # DM-021: messages its chips got
-MOCK = "/sys/kernel/debug/gpio-mockup/gpiochip0"   # DM-022: VM0's lines, one file each
+XFERS = "cat /sys/module/i2c_regchip/parameters/xfers"  # messages its chips got
+MOCK = "/sys/kernel/debug/gpio-mockup/gpiochip0"   # VM0's lines, one file each
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "misc/debug_tools/hyper_trace"))
 sys.dont_write_bytecode = True  # no __pycache__ in the source tree
-import trace_format  # noqa: E402  (HSM-011: the collector's formatting script)
+import trace_format  # noqa: E402  (the collector's formatting script)
 
-# HSM-011: one trace and one log buffer per pCPU (the board's 4).
+# one trace and one log buffer per pCPU (the board's 4).
 PCPUS = 4
 # The hypercall ABI the hypervisor, and so the HSM and the DM, report
 # (ADR-0035); the x86 gate imports it.
 ABI = "1.10"
-# HSM-003: a trace file's sched-next records (event 0x20), counted by pCPU,
+# a trace file's sched-next records (event 0x20), counted by pCPU,
 # vmid and vCPU word -- od's two lines per record: the header's low word
 # (event id) and high word (pCPU in its top byte), then e and f.
 # {bb}: "busybox " where the applets are not linked (x86).
@@ -42,7 +42,7 @@ SCHED_PICKS = ("{bb}od -An -tx4 -v {f} | {bb}awk 'NR%2==1{{id=$3;cpu=$4}} "
                "NR%2==0&&id==\"00000020\"{{print substr(cpu,1,2),$1,$3}}' | {bb}sort | {bb}uniq -c")
 SCHED_PREEMPTED = 0x100     # hypervisor/include/trace.h TRACE_SCHED_PREEMPTED
 VM2_ARGS = "earlycon=pl011,0x9000000 console=ttyAMA0 nokaslr hv.vm=2"     # the DM's --bootargs
-# DM-013: a process's state letter (T: stopped by a signal); {bb} as above.
+# a process's state letter (T: stopped by a signal); {bb} as above.
 PROC_STATE = "{bb}awk '{{print $3}}' /proc/$(cat {pid})/stat"
 
 
@@ -94,14 +94,14 @@ def edu_dma(text):
     return lines, (int(row.group(3)), int(row.group(1)) + int(row.group(2))) if row else None
 
 
-# HV-061/ARM: the same function's MSI, then EventID 1 -- which nothing
+# the same function's MSI, then EventID 1 -- which nothing
 # maps -- written to the ITS doorbell by the device's own DMA.
 EDU_FORGE = "0x8090040"            # BOARD_GIC_ITS_BASE + GITS_TRANSLATER
 EDU_MSI_OK = ["edu_dma: 0000:00:02.0 irq {}", "edu_dma: own RAM copy ok", "edu_dma: 2 interrupts",
               f"edu_dma: forged EventID 1 at {EDU_FORGE}: 2 interrupts"]
 
 
-# HV-061/ARM-b: the physical interrupts a trace file holds that are LPIs
+# the physical interrupts a trace file holds that are LPIs
 # (event 0x10001, e >= 8192) -- od's two lines per record as SCHED_PICKS.
 TRACE_LPIS = ("od -An -tx4 -v {f} | awk 'NR%2==1{{id=$3}} NR%2==0&&id==\"00010001\"&&"
               "$1>=\"00002000\"&&$1<\"00004000\"{{print $1}}' | sort | uniq -c")
@@ -133,7 +133,7 @@ def edu_msi(text):
     return list(dict.fromkeys(lines)), (row.group(3), int(row.group(1)) + int(row.group(2))) if row else None
 
 
-# HV-061/MSI-X (ADR-0044's MSI-X row): e1000e_msix.ko in a VM2 given QEMU's
+# MSI-X (ADR-0044's MSI-X row): e1000e_msix.ko in a VM2 given QEMU's
 # e1000e raises each of its 5 MSI-X vectors (one or two messages each: the
 # device's throttling timer sends it again), then vector 2 masked (the
 # device keeps it pending: PBA bit 2) and unmasked (it arrives once, the
@@ -233,7 +233,7 @@ def self_test():
 
 
 def vm_lines(q, vm):
-    """HV-022: the shared lines raised at VM vm's two vCPUs (the EL2 shell's
+    """the shared lines raised at VM vm's two vCPUs (the EL2 shell's
     stats, LINE column); the caller is at the hv> prompt."""
     q.send("stats\n")
     n = sum(int(q.wait(rf"^{vm} {j}((?: \d+){{14}})\n").group(1).split()[11]) for j in (0, 1))
@@ -244,7 +244,7 @@ def vm_lines(q, vm):
 def vm2_shell(q):
     """Wait for VM2's shell and take the focus; its /proc/cmdline answers."""
     # Its console prints regardless of focus: wait for the shell before
-    # typing into a vuart nothing reads yet (H-249).
+    # typing into a vuart nothing reads yet.
     q.wait(r"vm2 interactive shell", 90)
     q.focus(2)
     end = time.monotonic() + 30
@@ -371,11 +371,11 @@ def run(log):
             cmdline = q.reach_shell()
             assert f"hv.vm={vm}" in cmdline.split(), "wrong console focus"
             assert q.command("cat /sys/devices/system/cpu/online").strip() == "0-1"
-            # HSM-001: the initramfs loads the module at boot; the ioctl is
+            # the initramfs loads the module at boot; the ioctl is
             # exercised under focus (boot-time output would interleave).
             assert re.search(r"^hsm\s", q.command("cat /proc/modules"), re.M), \
                 f"hsm module not loaded in vm{vm}"
-            # H-244: PSCI_FEATURES advertises SMCCC_VERSION, so Linux takes
+            # PSCI_FEATURES advertises SMCCC_VERSION, so Linux takes
             # the 1.1 HVC conduit the HSM now requires before it loads.
             assert "SMC Calling Convention v1.1" in q.command("dmesg | grep 'SMC Calling'"), \
                 f"vm{vm} did not detect SMCCC 1.1"
@@ -399,10 +399,10 @@ def run(log):
                             if not l.startswith("[hv]"))
             assert out.strip() == expected, out
             if vm == 1:
-                # HSM-003: only the Service VM places a VM.
+                # only the Service VM places a VM.
                 out = q.command("/hsm_test 1 affinity 2 3,2").strip()
                 assert out == "HSM: vm1 affinity 3,2=-1", out
-            # HSM-011: the HSM registered a trace and a log buffer per pCPU
+            # the HSM registered a trace and a log buffer per pCPU
             # in the Service VM; VM1 is refused (EPERM) and has no devices.
             sb = q.command("dmesg | grep -E 'hsm: (trace/log|no hypervisor)'; "
                            "ls /dev | grep -E '^acrn_(trace|hvlog)_' | sort")
@@ -413,7 +413,7 @@ def run(log):
                 ["hsm: no hypervisor trace/log buffers (-1)"]
             assert len(sb) == len(want) and sb[0].endswith(want[0]) and \
                 sb[1:] == want[1:], sb
-        # HSM-004: dynamic Stage-2. VM0 maps its page into VM1 at the
+        # dynamic Stage-2. VM0 maps its page into VM1 at the
         # scratch IPA; VM1 reads it; VM0 then swaps in a second pattern — the
         # second read through the same IPA is the TLB-invalidation proof.
         q.focus(0)
@@ -432,9 +432,9 @@ def run(log):
         q.focus(0)
         assert q.command("/hsm_test 0 mem-teardown").strip() == \
             "HSM: vm0 mem-teardown ok"
-        # XL-010: the arch-neutral interrupt-line ioctl and the owner query.
+        # the arch-neutral interrupt-line ioctl and the owner query.
         assert q.command("/hsm_test 0 irqline").strip() == "HSM: vm0 irqline ok"
-        # HSM-006: passthrough interrupt configuration through the HSM.
+        # passthrough interrupt configuration through the HSM.
         assert q.command("/hsm_test 0 ptdev").strip() == "HSM: vm0 ptdev ok"
 
         # The consumer runs in VM0 while VM1 probes; stop it and check the
@@ -442,7 +442,7 @@ def run(log):
         q.focus(0)
         stop = q.command("/hsm_test 0 stop")
         assert stop.strip() == "HSM: vm0 io_req handled 2", stop
-        # HSM-007/common: the same requests through a userspace device model.
+        # the same requests through a userspace device model.
         # VM0 runs it in the background (16 requests = 8 probes x read+write);
         # VM1 probes and reports the mean round trip (QEMU TCG reference).
         q.command("(/hsm_test 0 dm 16 > /tmp/dm.out 2>&1 &)")
@@ -453,7 +453,7 @@ def run(log):
         q.focus(0)
         dm = q.command("sleep 2; cat /tmp/dm.out").strip()   # STOP retry <= ~1 s
         assert re.fullmatch(r"HSM: vm0 dm handled 16 slots 0x[0-9a-f]+", dm), dm
-        # XL-005: the end-to-end case of ABI v1. Both of VM1's vCPUs (one
+        # the end-to-end case of ABI v1. Both of VM1's vCPUs (one
         # io_req slot each) issue MMIO at once: trap -> io_req -> upcall ->
         # HSM -> userspace DM -> COMPLETE -> DONE -> the vCPU resumes with the
         # DM's read value (rtt fails otherwise). The DM must answer all 32
@@ -469,8 +469,8 @@ def run(log):
         q.focus(0)
         dm = q.command("sleep 2; cat /tmp/e2e.out").strip()
         assert dm == "HSM: vm0 dm handled 32 slots 0x3", dm
-        print("XL-005 e2e: " + dm, flush=True)
-        # DM-001: the real device model process attaches VM1 and serves its
+        print("I/O request e2e: " + dm, flush=True)
+        # the real device model process attaches VM1 and serves its
         # io_reqs. Nothing is registered at the probe address yet, so the
         # read sees an empty bus and VM1's probe reports -EIO -- after it
         # resumed. SIGTERM interrupts the DM's wait; it stops the consumer
@@ -487,8 +487,8 @@ def run(log):
             "dm: vm1 unhandled write 0x9010000 size 4",
             "dm: vm1 stopped, io_req 2 unhandled 2 hsm 2",
         ], hdm
-        print("DM-001: " + hdm.strip().splitlines()[-1], flush=True)
-        # DM-010: with the test device registered at the probe address the
+        print(hdm.strip().splitlines()[-1], flush=True)
+        # with the test device registered at the probe address the
         # request is dispatched to it: VM1 reads the magic and nothing misses.
         q.command("(/hyper-dm --vmid 1 --test-dev > /tmp/hdm.out 2>&1 &)")
         q.focus(1)
@@ -501,14 +501,14 @@ def run(log):
             "dm: vm1 guest RAM mapped, fdt ok",
             "dm: vm1 stopped, io_req 2 unhandled 0 hsm 2",
         ], hdm
-        print("DM-010: " + hdm.strip().splitlines()[-1], flush=True)
-        # H-245: a DM that dies holding a request. The first DM takes VM1's
+        print(hdm.strip().splitlines()[-1], flush=True)
+        # a DM that dies holding a request. The first DM takes VM1's
         # probe and never answers (VM1's vCPU stays blocked); another fd may
         # not complete that slot; kill -9 the DM, and the HSM puts the request
         # back: a new DM of the same VM attaches, serves it, VM1 resumes.
         q.command("(/hyper-dm --vmid 1 --test-dev --hold > /tmp/hdm.out 2>&1 &)")
         q.focus(1)
-        mark = len(q.transcript)        # DM-010 above printed the same answer
+        mark = len(q.transcript)        # the MMIO probe above printed the same answer
         q.send("sleep 1; /hsm_test 1 probe\n")         # answered only after the restart
         q.focus(0)
         held = q.command("sleep 3; cat /tmp/hdm.out").strip().splitlines()
@@ -532,9 +532,9 @@ def run(log):
             "dm: vm1 guest RAM mapped, fdt ok",
             "dm: vm1 stopped, io_req 2 unhandled 0 hsm 2",
         ], hdm
-        print(f"H-245: held slot {m.group(1)}, steal EPERM, "
+        print(f"held slot {m.group(1)}, steal EPERM, "
               "restarted DM served it: " + hdm.strip().splitlines()[-1], flush=True)
-        # DM-006/ARM + DM-007: VM1's two virtio-mmio devices are the DM's
+        # VM1's two virtio-mmio devices are the DM's
         # test device (id 0xffff, no driver claims it) and its console (id 3).
         # The virtio modules load in VM1 once the DM is attached; Linux resets
         # and acknowledges the test device. virtio_console then binds the
@@ -570,9 +570,9 @@ def run(log):
                              "dm: vm1 guest RAM mapped, fdt ok"] and m and con and \
             m.group(1) == m.group(2) and con.group(1) == con.group(2) and \
             int(con.group(1)) == len("hvc-echo-ok\n"), hdm
-        print("DM-006/ARM + DM-007: hvc0 echo ok; " + lines[2] + "; " + lines[3],
+        print("hvc0 echo ok; " + lines[2] + "; " + lines[3],
               flush=True)
-        # XL-017: only the Service VM sees a peer RAM window (VM1's RAM at
+        # only the Service VM sees a peer RAM window (VM1's RAM at
         # its guest base, 256 MB); VM1 asking for one is refused.
         vr = q.command("/hsm_test 0 vmram").strip()
         assert vr == "HSM: vm0 vmram gpa 0x40000000 size 0x10000000", vr
@@ -580,12 +580,12 @@ def run(log):
         vr1 = q.command("/hsm_test 1 vmram").strip()
         assert vr1 == "HSM: vm1 vmram rc -19", vr1
         q.focus(0)
-        print("XL-017: " + vr + "; " + vr1, flush=True)
-        # DM-003 (ADR-0040): the event-fd registration refuses an out-of-range
+        print(vr + "; " + vr1, flush=True)
+        # ADR-0040: the event-fd registration refuses an out-of-range
         # VM, dropping nothing, a second registration and another file's drop.
         ev = q.command("/hsm_test 0 evfd").strip()
         assert ev == "HSM: vm0 evfd range -22 none -22 set 0 again -16 other -1 drop 0", ev
-        # HSM-010: the ioeventfd / irqfd checks refuse what they must (EINVAL
+        # the ioeventfd / irqfd checks refuse what they must (EINVAL
         # -22, EEXIST -17, ENOSPC -28, ENOENT -2, EBADF -9, EBUSY -16), on
         # VM 3, which does not exist; the tool exits holding seven
         # ioeventfds and an irqfd, and the close drops them (the kernel
@@ -599,35 +599,35 @@ def run(log):
         gone = q.command("dmesg | grep -cE 'hsm: vm3 ioeventfd 0xb000050/4 data 0x[0-7] "
                          "signalled 0$'; dmesg | grep -c 'hsm: vm3 irqfd line 100 injected 0$'")
         assert gone.split()[-2:] == ["8", "2"], gone     # dropped by hand or by the close
-        print("HSM-010: " + "; ".join(l[len("HSM: vm0 "):] for l in iofd) +
+        print("ioeventfd: " + "; ".join(l[len("HSM: vm0 "):] for l in iofd) +
               "; the close dropped 7 ioeventfds and the irqfd", flush=True)
-        # DM-002/ARM: the DM boots Linux in the post-launched VM2 -- the
+        # the DM boots Linux in the post-launched VM2 -- the
         # same Image, a busybox initrd, the device tree the DM builds -- and
         # VM2 reaches its shell with the DM's 128 MB and two CPUs. Its own
-        # power-off ends it (DM-003 below); the launch test below then reuses
+        # power-off ends it (checked below); the launch test below then reuses
         # the slot after a real guest's destroy.
-        # DM-005/ARM: the DM also gives VM2 its console on a line from its
+        # the DM also gives VM2 its console on a line from its
         # table (97, slot 0); the device tree it builds carries the node, and
         # VM2's Linux binds it and takes its interrupts. VM1's hvc0 is not
         # driven meanwhile: this DM holds the single io_req consumer.
-        # DM-009: the DM's NIC for VM2 sits on tap0, which the DM creates;
+        # the DM's NIC for VM2 sits on tap0, which the DM creates;
         # the Service VM brings it up with its own address.
         q.command("insmod /tun.ko")
-        # HSM-011: the log collector runs in the background through VM2's
+        # the log collector runs in the background through VM2's
         # life; its messages are checked after VM2 powers off.
         q.command("mkdir -p /tmp/hvlog && "
                   "(/hyper-trace 0 /tmp/hvlog /dev/acrn_hvlog_* > /tmp/hvlog.err 2>&1 &)")
-        # DM-014/ARM: the DM derives VM2's tree from this one, which has the
+        # the DM derives VM2's tree from this one, which has the
         # Service VM's hsm node (with VM1's peer-RAM window) -- VM2's must not.
         dt0 = q.command(DT_NODES).split()
         assert "hsm" in dt0 and "psci" in dt0, dt0
-        # DM-016: VM2's ivshmem memory is this Service VM's /dev/shm/hyper-shm,
+        # VM2's ivshmem memory is this Service VM's /dev/shm/hyper-shm,
         # 1 MiB, which exists before the DM opens it and starts with a pattern.
         shm = q.command("mkdir -p /dev/shm && mount -t tmpfs shm /dev/shm && "
                         f"dd if=/dev/zero of={SHM} bs=4096 count=256 2>/dev/null && "
                         f"printf HYPERSHM | dd of={SHM} conv=notrunc 2>/dev/null && echo shm-ok")
         assert "shm-ok" in shm, shm
-        # DM-020: VM2's input device is a uinput device of the Service VM's,
+        # VM2's input device is a uinput device of the Service VM's,
         # which /vinput creates and drives; the DM opens and grabs its evdev.
         src = q.command("insmod /evdev.ko && insmod /uinput.ko && "
                         "(/vinput src 'hyper vinput' > /tmp/vsrc.log 2>&1 & echo $! > /tmp/vsrc.pid) && "
@@ -637,19 +637,19 @@ def run(log):
         evdev0 = re.search(r"^/dev/input/event\d+$", src, re.M).group(0)
         sys0 = [l for l in q.command(INPUT_SYSFS.format(i=f"/sys/class/input/{evdev0[11:]}/device"))
                 .splitlines() if not l.startswith("[")]
-        # DM-021: the Service VM's i2c-0 is the regchip test adapter (plain
+        # the Service VM's i2c-0 is the regchip test adapter (plain
         # I2C, register chips at 0x50 and 0x51); VM0 sets one register in each.
         i2c0 = q.command("insmod /i2c-core.ko && insmod /i2c-dev.ko && insmod /i2c_regchip.ko && "
                          "cat /sys/bus/i2c/devices/i2c-0/name && i2cset -y 0 0x50 0x10 0x5a && "
                          "i2cset -y 0 0x51 0x00 0x33 && i2cget -y 0 0x51 0x00")
         assert i2c0.splitlines()[-2:] == ["hyper i2c regchip", "0x33"], i2c0  # after i2c-dev's banner
-        # DM-022: the Service VM's gpiochip0 is gpio-mockup's 8 lines (QEMU
+        # the Service VM's gpiochip0 is gpio-mockup's 8 lines (QEMU
         # virt gives VM0 no GPIO); its debugfs reads a line and pulls an input.
         gpio0 = q.command("insmod /gpio-mockup.ko gpio_mockup_ranges=-1,8 && "
                           "mount -t debugfs none /sys/kernel/debug && "
                           f"echo /dev/gpiochip* && ls {MOCK} | wc -l")
         assert gpio0.split()[-2:] == ["/dev/gpiochip0", "8"], gpio0
-        # HSM-003: where a VM the DM launches runs is the DM's to say, and
+        # where a VM the DM launches runs is the DM's to say, and
         # the hypervisor's to refuse: not before VM_CREATE (-EINVAL), not on
         # a pCPU that is not there (-EINVAL), real-time with both vCPUs on one
         # pCPU (-EINVAL), on the Service VM's pCPUs 0-1 (-EBUSY), nor for a
@@ -662,7 +662,7 @@ def run(log):
         assert aff == ["HSM: vm0 affinity 3,2=-22", "HSM: vm0 create rc 0",
                        "HSM: vm0 affinity 2,4=-22 2,2rt=-22 1,2rt=-16 0,3=-16 2,3=0:rt0 3,2rt=0:rt1",
                        "HSM: vm0 affinity 2,3=-1", "HSM: vm0 destroy rc 0"], aff
-        # H-284 (ADR-0038 amendment): besides its RAM window, the DM may map
+        # ADR-0038 amendment: besides its RAM window, the DM may map
         # into a CREATED VM2 only inside the PCI MMIO window it declared --
         # not before the declaration, not past its end (the ECAM), not over
         # the GIC -- and not over a region already there; at most 4 regions,
@@ -679,10 +679,10 @@ def run(log):
         got = [l for l in got.splitlines() if l.startswith("HSM: ")]
         assert got == ["HSM: vm0 create rc 0", "HSM: vm0 memseg " + " ".join(seg),
                        "HSM: vm0 memseg win@0x10000000+0x1000=-1", "HSM: vm0 destroy rc 0"], got
-        print(f"H-284: MAP into created VM2 only inside its declared PCI window: {got[1][16:]}",
+        print(f"MAP into created VM2 only inside its declared PCI window: {got[1][16:]}",
               flush=True)
-        # HSM-003: VM2 with vCPU0 on pCPU3 and vCPU1 on pCPU2 (the board's
-        # own is 2-3). Not real-time: DM-013 refuses emulated devices to a
+        # VM2 with vCPU0 on pCPU3 and vCPU1 on pCPU2 (the board's
+        # own is 2-3). Not real-time: the DM refuses emulated devices to a
         # real-time VM (its own launch is after this one).
         q.command(f"/hyper-dm --vmid 2 --kernel /vm2/Image --ramdisk /vm2/initrd.cpio.gz --bootargs '{VM2_ARGS}' "
                   "--vcon --vblk /vm2/disk.img --vnet tap0 --vrnd "
@@ -702,15 +702,15 @@ def run(log):
                        "rtc@9010000", "timer", "virtio_mmio@b000000", "virtio_mmio@b000200",
                        "virtio_mmio@b000400", "virtio_mmio@b000600", "virtio_mmio@b000800",
                        "virtio_mmio@b000a00", "virtio_mmio@b000c00", "watchdog@90c0000"], dt2
-        print(f"DM-014/ARM: VM2's device tree from the Service VM's: {' '.join(dt2)}; "
+        print(f"VM2's device tree from the Service VM's: {' '.join(dt2)}; "
               f"hsm only in VM0", flush=True)
-        # HSM-011: the collector reads every pCPU's trace buffer for 2 s, one
+        # the collector reads every pCPU's trace buffer for 2 s, one
         # reader each, while VM2 (pCPUs 2-3 have no events until it runs)
         # sits at its shell, printing nothing between the records. The first
         # and last 64 records of each file go through the formatting script's
         # parser: known TRACE_2L events of the file's pCPU, timestamps never
         # going back; together they hold exits, interrupts and hypercalls.
-        # HSM-003: a spin on each vCPU keeps its guest tick, and so its
+        # a spin on each vCPU keeps its guest tick, and so its
         # timer exits, going through the window. The shell's own jobs, not
         # orphans: the pkill below waits for them (see the hvc0 echo above).
         q.command("for c in 1 2; do taskset $c sh -c 'while :; do :; done' & done")
@@ -741,21 +741,21 @@ def run(log):
             assert all(r[3] < 3 for r in head + tail if r[2] == 0x10012) and \
                 all(r[3] < 1020 for r in head + tail if r[2] == 0x10001), (c, head, tail)
         assert seen == {0x10, 0x10001, 0x10012, 0x20}, seen
-        # HSM-003: pCPU0's two VMs both switch in there; pCPUs 2-3 enter
+        # pCPU0's two VMs both switch in there; pCPUs 2-3 enter
         # only VM2's own vCPU (its quantum may preempt it).
         pk = {c: sched_picks(q.command(SCHED_PICKS.format(bb="", f=f"/tmp/trace/acrn_trace_{c}")))
               for c in (0, 2, 3)}
         assert {(c, e) for c, e, _ in pk[0]} == {(0, 0), (0, 1)}, pk[0]
         assert {(c, e, f & ~SCHED_PREEMPTED) for c, e, f in pk[3]} == {(3, 2, 0)} and \
             {(c, e, f & ~SCHED_PREEMPTED) for c, e, f in pk[2]} == {(2, 2, 1)}, pk
-        print(f"HSM-003/ARM: control pCPU0 in 2 s: " +
+        print(f"vCPU affinity: control pCPU0 in 2 s: " +
               ", ".join(f"vm{e} vcpu 0x{f:x} x{n}" for (_, e, f), n in sorted(pk[0].items())),
               flush=True)
-        print("HSM-011: trace " + ", ".join(f"pCPU{c} {n}" for c, n in took) +
+        print("HSM trace " + ", ".join(f"pCPU{c} {n}" for c, n in took) +
               " entries in 2 s; first/last 64 per pCPU well-formed, monotonic", flush=True)
         q.focus(2)
         q.command("pkill -f 'while :; do :; done'; wait")
-        # DM-012/ARM: the DM's PCI bus 0 behind ECAM. VM2's stock
+        # the DM's PCI bus 0 behind ECAM. VM2's stock
         # pci-host-generic enumerated it at boot -- the host bridge alone at
         # 00:00.0 -- and its config file reaches the DM through ECAM: raw IDs
         # and class, INTLINE takes a byte, the IDs ignore a write.
@@ -764,7 +764,7 @@ def run(log):
                         f"printf '\\132' | dd of={cfg} bs=1 seek=60 conv=notrunc 2>/dev/null && "
                         f"dd if=/dev/zero of={cfg} bs=4 count=1 conv=notrunc 2>/dev/null && "
                         f"od -An -tx1 -j60 -N1 {cfg} && od -An -tx1 -N4 {cfg}").split()
-        # DM-016's ivshmem is the bus's second device (checked below).
+        # The ivshmem is the bus's second device (checked below).
         assert pci[1] == "0000:00:01.0" and \
             pci[6:10] == ["00:01.0", "Class", "0500:", "1af4:1110"], pci
         pci = pci[:1] + pci[2:6] + pci[10:]
@@ -784,19 +784,19 @@ def run(log):
             any("[1275:1275] type 00 class 0x060000" in l for l in pmsg) and \
             not [l for l in pmsg if re.search(r"(?i)error|fail|invalid|can't|cannot|warn|"
                                               r"reduced|conflict", l)], pmsg
-        print(f"DM-012/ARM: VM2 pci-host-generic enumerated {pci[1]} {' '.join(pci[2:5])}; "
+        print(f"VM2 pci-host-generic enumerated {pci[1]} {' '.join(pci[2:5])}; "
               f"ECAM config read/write ok (INTLINE 0x{pci[21]}, IDs read-only); "
               f"{len(pmsg)} PCI boot lines, none an error", flush=True)
-        # DM-016: ivshmem-plain at 00:01.0 -- 1af4:1110, class 0500, BAR0 the
+        # ivshmem-plain at 00:01.0 -- 1af4:1110, class 0500, BAR0 the
         # 256-byte registers, BAR2 the 1 MiB 64-bit memory -- reached from
         # user space through the sysfs resource files (no guest driver).
-        # BAR0 is trapped to the DM; BAR2 (H-284) is the shared memory mapped
+        # BAR0 is trapped to the DM; BAR2 is the shared memory mapped
         # into VM2. resource_peek does single LDR/STR.
         dev = "/sys/bus/pci/devices/0000:00:01.0"
         ids = q.command(f"echo 1 > /proc/sys/kernel/printk && echo 1 > {dev}/enable && "
                         f"cat {dev}/vendor {dev}/device {dev}/class && head -3 {dev}/resource").split()
         bars = [int(v, 16) for v in ids[3:]]
-        # HV-021: BAR1 is the 4 KiB MSI-X table and PBA (the vITS's doorbell).
+        # BAR1 is the 4 KiB MSI-X table and PBA (the vITS's doorbell).
         assert ids[:3] == ["0x1af4", "0x1110", "0x050000"] and bars[1] - bars[0] + 1 == 0x100 and \
             bars[4] - bars[3] + 1 == 0x1000 and bars[7] - bars[6] + 1 == 0x100000 and \
             bars[8] & 0x00100000, ids                   # IORESOURCE_MEM_64
@@ -819,7 +819,7 @@ def run(log):
         # The DM saw the guest put BAR2 where its sysfs says (vdev_baraddr).
         assert moved and moved[-1] == f"dm: ivshmem-pci-1 BAR2 at 0x{bars[6]:x}", (moved, bars)
 
-        # H-284: BAR2 accesses do not trap. Each io_req of VM2 pulses the
+        # BAR2 accesses do not trap. Each io_req of VM2 pulses the
         # Service VM's hsm-upcall line: 64 BAR2 reads add (almost) nothing to
         # its count, 64 reads of the trapped BAR0 at least 48 (the oracle
         # works). The DM's "trapped 0" at the end says the same for VM2's life.
@@ -837,12 +837,12 @@ def run(log):
         assert q.command(loop.format(f"/resource_peek {dev}/resource0 4 0")).split()[-1] == "loop-ok"
         u2 = upcalls()
         assert u1 - u0 < 16 and u2 - u1 >= 48, (u0, u1, u2)
-        print(f"DM-016: VM2 ivshmem 00:01.0 1af4:1110 class 0500, BAR0 256 B, BAR2 1 MiB 64-bit at "
+        print(f"VM2 ivshmem 00:01.0 1af4:1110 class 0500, BAR0 256 B, BAR2 1 MiB 64-bit at "
               f"0x{bars[6]:x} ({len(moved)} decode lines); registers 0/0/0, doorbell all ones; "
               f"read the Service VM's HYPERSHM (4 and 8 bytes) and a live LIVE; "
               f"its 4- and 8-byte replies read back in {SHM}; hsm-upcalls over 64 BAR2 reads "
               f"+{u1 - u0}, over 64 BAR0 reads +{u2 - u1}", flush=True)
-        # DM-015/ARM: the DM's PL031. The gate kernel has no /dev/mem, so VM2
+        # the DM's PL031. The gate kernel has no /dev/mem, so VM2
         # reaches the registers through mmio_peek.ko; the AMBA bus itself
         # read the PrimeCell IDs.
         def peek(args):
@@ -857,13 +857,13 @@ def run(log):
             q.focus(2)
             return now
 
-        # DM-012/ARM: config accesses the DM handles and one it does not: an
+        # config accesses the DM handles and one it does not: an
         # empty slot's last function reads all ones inside the window; one
         # past it (bus 1, outside bus-range) is the DM's empty bus -- one
         # logged miss, counted below -- and the DM goes on.
         assert peek("addr=0x3f0ff000") == [0xFFFFFFFF]
         assert peek("addr=0x3f100000") == [0xFFFFFFFF]
-        # HV-021: the doorbell's MSI-X vector through the vITS. VM2's GIC
+        # the doorbell's MSI-X vector through the vITS. VM2's GIC
         # node has the ITS child and the pcie node an msi-map; Linux's ITS
         # driver takes it, ivshmem_msix.ko takes the one vector -- an LPI
         # -- and counts it. Each doorbell write (BAR0 0x0C, peer 0 vector 0)
@@ -921,12 +921,12 @@ def run(log):
         n4 = msis()[0]
         assert gone is None and n4 == 1, (gone, n4, q.command("dmesg | tail -20"))
         msix_sent, msix_refused = 8 + 1 + 1, 3          # the DM's counts, checked at its exit
-        print(f"HV-021: VM2 ITS probed ({len(itsmsg)} ITS/LPI boot lines, none an error); "
+        print(f"VM2 ITS probed ({len(itsmsg)} ITS/LPI boot lines, none an error); "
               f"ivshmem-msix on {chip}, MSI-X entry 0x{entry[0]:x}/EventID {entry[2]}; "
               f"8 doorbells -> 8 LPIs; EventIDs {entry[2] + 1} (unmapped) and 1000 (past the "
               f"ITT) dropped; after rmmod (DISCARD, MAPD V=0) the re-enabled vector dropped; "
               f"rebound: 1 doorbell -> 1 LPI", flush=True)
-        # H-284: the guest moves BAR2 behind its kernel's back (a raw write to
+        # the guest moves BAR2 behind its kernel's back (a raw write to
         # the BAR's low dword): the DM unmaps the old place and maps the new
         # one. The old place is gone -- its read is a DM miss, all ones --
         # and the new one is the shared memory both ways. Then back.
@@ -947,10 +947,10 @@ def run(log):
         q.focus(2)
         bar2_to(bars[6])
         assert back == ["600df00d"] and q.command(f"{r2} 4 0x200").split() == ["0x600df00d"], back
-        print(f"H-284: VM2 moved BAR2 0x{bars[6]:x} -> 0x{new2:x} -> back: the old place read "
+        print(f"VM2 moved BAR2 0x{bars[6]:x} -> 0x{new2:x} -> back: the old place read "
               f"all ones (a DM miss), the new one HYPE and took a write the Service VM read",
               flush=True)
-        # H-282: with RTC_CLASS and RTC_DRV_PL031 VM2 binds the DM's RTC as
+        # with RTC_CLASS and RTC_DRV_PL031 VM2 binds the DM's RTC as
         # rtc0 and RTC_HCTOSYS set its clock from it at boot: both read the
         # Service VM's time within 2 s.
         rtc0 = q.command("cat /sys/class/rtc/rtc0/name && ls /dev/rtc0 && hwclock -r -u && "
@@ -962,7 +962,7 @@ def run(log):
         assert rtc0.startswith("rtc-pl031 9010000.rtc") and "/dev/rtc0" in rtc0 and \
             "registered as rtc0" in rtc0 and "setting system clock" in rtc0, rtc0
         assert t0 - 2 <= since <= t1 + 2 and t0 - 2 <= vm2_now <= t1 + 2, (t0, since, vm2_now, t1)
-        print(f"H-282: VM2 rtc0 is rtc-pl031 9010000.rtc, since_epoch {since} and date {vm2_now} "
+        print(f"VM2 rtc0 is rtc-pl031 9010000.rtc, since_epoch {since} and date {vm2_now} "
               f"within Service VM [{t0}, {t1}]; hwclock: {rtc0.splitlines()[2].strip()}",
               flush=True)
         # PeriphID0-3 as one word: rtc-pl031 matches 0x00041031 under 0x000fffff.
@@ -991,7 +991,7 @@ def run(log):
         assert lr <= dr3 <= lr + 120, (lr, dr3)
         assert peek("addr=0x9010014 count=4") == [0, 0, 0, 0]
         assert peek("addr=0x9010001 size=1") == [0]
-        print(f"DM-015/ARM: VM2 rtc@9010000 amba id {amba}; RTCDR {dr} within Service VM "
+        print(f"VM2 rtc@9010000 amba id {amba}; RTCDR {dr} within Service VM "
               f"[{t0}, {t1}]; RTCLR {lr} -> RTCDR {dr_mr_lr[0]}, Service VM {t2}; "
               f"RTCDR write ignored, RIS/MIS/ICR/reserved and a byte read 0", flush=True)
         # Status 1 (ACKNOWLEDGE) only until virtio_console binds: read it first.
@@ -1009,7 +1009,7 @@ def run(log):
         irq2 = re.search(r"^\s*\d+:\s+(\d+)\s+(\d+)\s+GICv3\s+97\s+Edge\s+virtio0$",
                          q.command("cat /proc/interrupts"), re.M)
         assert irq2 is not None and int(irq2.group(1)) + int(irq2.group(2)) > 0, irq2
-        # DM-008: the DM's disk (slot 1, line 98) carries an ext2 image with
+        # the DM's disk (slot 1, line 98) carries an ext2 image with
         # busybox and a seed file: VM2 mounts it, runs the image's own busybox
         # under chroot (a rootfs), checks the seed against the host's md5,
         # writes ~2 MB, and finds it again after a remount -- and, below,
@@ -1030,7 +1030,7 @@ def run(log):
         irq3 = re.search(r"^\s*\d+:\s+(\d+)\s+(\d+)\s+GICv3\s+98\s+Edge\s+virtio1$",
                          q.command("cat /proc/interrupts"), re.M)
         assert irq3 is not None and int(irq3.group(1)) + int(irq3.group(2)) > 0, irq3
-        # DM-009: VM2's eth0 is the DM's virtio-net on line 99 (slot 2), its
+        # VM2's eth0 is the DM's virtio-net on line 99 (slot 2), its
         # other end the Service VM's tap0: each pings the other.
         png2 = q.command("insmod /failover.ko && insmod /net_failover.ko && insmod /virtio_net.ko && "
                          "ip addr add 10.0.2.2/24 dev eth0 && ip link set eth0 up && "
@@ -1039,7 +1039,7 @@ def run(log):
         irq4 = re.search(r"^\s*\d+:\s+(\d+)\s+(\d+)\s+GICv3\s+99\s+Edge\s+virtio2",
                          q.command("cat /proc/interrupts"), re.M)
         assert irq4 is not None and int(irq4.group(1)) + int(irq4.group(2)) > 0, irq4
-        # DM-019: VM2's hwrng is the DM's virtio-rnd on line 100 (slot 3),
+        # VM2's hwrng is the DM's virtio-rnd on line 100 (slot 3),
         # fed from the Service VM's /dev/urandom. Two 4 KiB reads: full
         # length, different, and most of the 256 byte values (a fill has one).
         rng = q.command("insmod /rng-core.ko && insmod /virtio-rng.ko && "
@@ -1053,7 +1053,7 @@ def run(log):
         irq5 = re.search(r"^\s*\d+:\s+(\d+)\s+(\d+)\s+GICv3\s+100\s+Edge\s+virtio3$",
                          q.command("cat /proc/interrupts"), re.M)
         assert irq5 is not None and int(irq5.group(1)) + int(irq5.group(2)) > 0, irq5
-        # DM-020: VM2's input device is the DM's virtio-input on line 101
+        # VM2's input device is the DM's virtio-input on line 101
         # (slot 4): the Service VM device's name, ids, properties and
         # capabilities, the DM's serial, and ABS_X's info.
         inp = q.command("insmod /evdev.ko && insmod /virtio_input.ko && sleep 1 && "
@@ -1091,12 +1091,12 @@ def run(log):
         q.focus(0)
         led = q.command("sleep 1; tail -1 /tmp/vsrc.log").strip()
         assert led == "led 1 1", led
-        print(f"DM-020: VM2 {evdev2} is the Service VM's {evdev0} '{sys2[0]}' (ids, properties, "
+        print(f"VM2 {evdev2} is the Service VM's {evdev0} '{sys2[0]}' (ids, properties, "
               f"capabilities equal), serial {inp[1]}, ABS_X {abs2[4:]}; key, rel, abs events "
               f"arrived in order; a Service VM reader saw {grab[0]} bytes (grabbed); VM2's CAPSL "
               f"reached the source as '{led}'; virtio4 interrupts "
               f"{int(irq6.group(1)) + int(irq6.group(2))}", flush=True)
-        # DM-021: VM2's i2c-0 is the DM's virtio-i2c on line 102 (slot 5),
+        # VM2's i2c-0 is the DM's virtio-i2c on line 102 (slot 5),
         # forwarding the Service VM's i2c-0 with only 0x50 allowed. VM2 reads
         # the register VM0 set, writes one (SMBus byte data, emulated over
         # I2C) and three bytes, and reads two back with a combined
@@ -1123,7 +1123,7 @@ def run(log):
         vm0 = q.command(f"{XFERS} && i2cget -y 0 0x51 0x00 && i2cget -y 0 0x50 0x11 && "
                         "i2ctransfer -y 0 w1@0x50 0x20 r2").split()
         assert vm0 == x0 + ["0x33", "0xa5", "0xc0", "0xde"], (x0, vm0)
-        # DM-022: VM2's gpiochip0 is the DM's virtio-gpio on line 103 (slot
+        # VM2's gpiochip0 is the DM's virtio-gpio on line 103 (slot
         # 6): the Service VM's lines 1 and 3 at their own offsets, so 4 lines.
         # VM2 reads line 3, drives line 1 high and waits for an edge on 3;
         # VM0 sees line 1 high, both lines held by the DM, and raises 3; VM2
@@ -1158,7 +1158,7 @@ def run(log):
         png0 = q.command("ping -c 3 -W 3 10.0.2.2", timeout=40)
         assert re.search(r"3 packets transmitted, 3 packets received", png0), png0
         q.focus(2)
-        # DM-003 (ADR-0040): the guest reboots -- PSCI SYSTEM_RESET, the DM
+        # ADR-0040: the guest reboots -- PSCI SYSTEM_RESET, the DM
         # gets the lifeline event, resets the VM, reloads it and starts it
         # again -- and its shell and console come back; then it powers off
         # and the DM destroys it and exits by itself (wait: status 0).
@@ -1186,14 +1186,14 @@ def run(log):
                          timeout=60)
         blk2 = " ".join(l for l in blk2.splitlines() if not l.startswith("[")).split()
         assert blk2 == [blk[3], "/mnt/copy"], blk2    # survived the reboot
-        # DM-015/ARM: the RTC keeps VM2's time across its reset, like a
+        # the RTC keeps VM2's time across its reset, like a
         # battery-backed one: the DM did not reload it.
         dr4 = peek("addr=0x9010000")[0]
         assert lr <= dr4 <= lr + 600, (lr, dr4)
-        # DM-016: the shared memory outlives VM2's reset (it is the Service
+        # the shared memory outlives VM2's reset (it is the Service
         # VM's), and the re-enumerated device still reaches it.
         assert q.command(f"echo 1 > {dev}/enable && {r2} 4 0xffffc").split() == ["0xc0ffee02"]
-        # HV-021: the reset cleared the LPI side, so the rebooted kernel
+        # the reset cleared the LPI side, so the rebooted kernel
         # probed the ITS again and did not find LPIs left enabled.
         its2 = [l for l in q.command("dmesg | grep -E 'ITS|LPI'").splitlines() if l]
         assert any("ITS [mem 0x08080000-0x0809ffff]" in l for l in its2) and \
@@ -1202,8 +1202,8 @@ def run(log):
         q.wait(r"^\[hv\] PSCI: VM2 SYSTEM_OFF - stopping all vCPUs\n", 30)
         q.focus(0)
         q.command("wait $(cat /tmp/dm2.pid)", timeout=30)
-        q.command("kill $(cat /tmp/vsrc.pid)")     # DM-020: the source, after the DM let go
-        # HSM-011: VM2's power-off message reached a log buffer with ACRN's
+        q.command("kill $(cat /tmp/vsrc.pid)")     # the source, after the DM let go
+        # VM2's power-off message reached a log buffer with ACRN's
         # prefix, and every reader stopped cleanly on SIGTERM.
         err = q.command("killall -TERM hyper-trace; while pidof hyper-trace > /dev/null; do sleep 1; done; cat /tmp/hvlog.err")
         logs = re.findall(r"^hyper-trace: acrn_hvlog_(\d+): (\d+) entries, found full \d+ times$",
@@ -1213,14 +1213,14 @@ def run(log):
         off = re.search(r"^\[(\d+)us\]\[cpu=(\d+)\]\[sev=5\]\[seq=(\d+)\]:"
                         r"\[hv\] PSCI: VM2 SYSTEM_OFF - stopping all vCPUs$", hvlog, re.M)
         assert off is not None and int(off.group(2)) < PCPUS, hvlog
-        print(f"HSM-011: log {off.group(0)}", flush=True)
+        print(f"HSM log {off.group(0)}", flush=True)
         dm2 = [l for l in q.command("cat /tmp/dm2.log").splitlines() if l.startswith("dm: ")]
-        # DM-012/ARM: the one miss is the bus-1 read above, nothing else.
+        # the one miss is the bus-1 read above, nothing else.
         miss = [l for l in dm2 if " unhandled " in l and not l.startswith("dm: vm2 stopped")]
-        # H-284: and the read of BAR2's old place while it was moved.
+        # and the read of BAR2's old place while it was moved.
         assert miss == ["dm: vm2 unhandled read 0x3f100000 size 4",
                         f"dm: vm2 unhandled read 0x{bars[6]:x} size 4"], dm2
-        # HSM-003: the DM reports what VM2 got, once (its reboot keeps it).
+        # the DM reports what VM2 got, once (its reboot keeps it).
         assert [l for l in dm2 if " affinity " in l] == ["dm: vm2 affinity 3,2"], dm2
         dm2 = [l for l in dm2 if l not in miss and " BAR2 at " not in l and " affinity " not in l]
         ok = len(dm2) == 16
@@ -1229,7 +1229,7 @@ def run(log):
                             dm2[7]) if ok else None
         net2 = re.fullmatch(r"dm: vm2 net tx (\d+) rx (\d+) dropped (\d+)", dm2[8]) if ok else None
         rng2 = re.fullmatch(r"dm: vm2 rng bytes (\d+) refused 0", dm2[9]) if ok else None
-        # HSM-010: every QueueNotify of the rng (0xb000650, data 0) was
+        # every QueueNotify of the rng (0xb000650, data 0) was
         # completed in the HSM -- none reached the DM as an io_req -- and
         # every completion went out through the irqfd. The HSM logged its
         # side when VM2's destroy dropped them; the requests it completed
@@ -1242,21 +1242,21 @@ def run(log):
         assert kick2 and len(sig2) == 1 and len(inj2) == 1 and \
             0 < int(kick2.group(1)) <= int(sig2[0]) and 0 < int(inj2[0]) <= int(kick2.group(2)), \
             (dm2, k2)
-        # DM-020: the nine events, the one LED, nothing refused.
+        # the nine events, the one LED, nothing refused.
         inp2 = dm2[11] == "dm: vm2 input events 9 status 1 refused 0" if ok else None
-        # H-284: no BAR2 access ever reached the DM; it followed every
+        # no BAR2 access ever reached the DM; it followed every
         # decode change (boot, the move and back, the reboot) and BAR2 is
         # mapped at the end.
-        # HV-021: the doorbell's MSIs -- delivered, and dropped by the vITS.
+        # the doorbell's MSIs -- delivered, and dropped by the vITS.
         shm2 = re.fullmatch(r"dm: vm2 ivshmem maps (\d+) unmaps (\d+) trapped 0 "
                             rf"msix sent {msix_sent} refused {msix_refused}", dm2[12]) \
             if ok else None
         shm2 = shm2 and int(shm2.group(1)) == int(shm2.group(2)) + 1 and int(shm2.group(2)) >= 2
-        # DM-021: VM2's six requests to 0x50 went through; 0x51 was denied
+        # VM2's six requests to 0x50 went through; 0x51 was denied
         # three times (byte-data read, write, i2ctransfer) and the read halves
         # of the two write-then-read groups failed without reaching the adapter.
         i2c3 = dm2[13] == "dm: vm2 i2c ok 6 failed 2 denied 3 refused 0" if ok else None
-        # DM-022: VM2's 17 requests on lines 1 and 3 all went through (the last frees
+        # VM2's 17 requests on lines 1 and 3 all went through (the last frees
         # line 1 when its holder is ended); 8 on
         # 0 and 2 were refused (gpiolib reads both directions at probe; each
         # failed request reads the direction, sets it -- or, for out, the
@@ -1276,41 +1276,41 @@ def run(log):
             dm2[4] == "dm: vm2 powered off" and dm2[5] == "dm: vm2 destroyed" and \
             con2.group(1) == con2.group(2) == str(2 * len("hvc-echo-ok\n")) and \
             int(st2.group(2)) == int(st2.group(1)) + int(sig2[0]), dm2
-        print(f"DM-002/ARM: VM2 Linux reached its shell, MemTotal {int(mem.group(1)) // 1024} MB, "
+        print(f"VM2 Linux reached its shell, MemTotal {int(mem.group(1)) // 1024} MB, "
               f"CPUs 0-1; {dm2[1][4:]}", flush=True)
-        print(f"DM-005/ARM: VM2 hvc0 echo ok on line 97 (slot 0), virtio0 interrupts "
+        print(f"VM2 hvc0 echo ok on line 97 (slot 0), virtio0 interrupts "
               f"{int(irq2.group(1)) + int(irq2.group(2))}; {dm2[6][4:]}; {dm2[15][4:]}", flush=True)
-        print(f"DM-016: after VM2's reboot its reply was still there; {dm2[12][4:]}", flush=True)
-        print(f"DM-020: {dm2[11][4:]}", flush=True)
-        print("DM-003: VM2 reboot -> DM reset, reloaded, shell and hvc0 back; poweroff -> "
+        print(f"after VM2's reboot its reply was still there; {dm2[12][4:]}", flush=True)
+        print(f"virtio-input: {dm2[11][4:]}", flush=True)
+        print("VM2 reboot -> DM reset, reloaded, shell and hvc0 back; poweroff -> "
               "DM destroyed it and exited 0", flush=True)
-        print(f"DM-008: VM2 mounted ext2 from virtio-blk (line 98), chroot md5 ok, 2 MB copy "
+        print(f"VM2 mounted ext2 from virtio-blk (line 98), chroot md5 ok, 2 MB copy "
               f"intact after remount and reboot, virtio1 interrupts "
               f"{int(irq3.group(1)) + int(irq3.group(2))}; {dm2[7][4:]}", flush=True)
-        print(f"DM-009: VM2 <-> Service VM ping 3/3 both ways over virtio-net (line 99) and tap0, "
+        print(f"VM2 <-> Service VM ping 3/3 both ways over virtio-net (line 99) and tap0, "
               f"virtio2 interrupts {int(irq4.group(1)) + int(irq4.group(2))}; {dm2[8][4:]}", flush=True)
-        print(f"DM-019: VM2 hwrng {rng[0]} (line 100), two 4 KiB reads differ, {rng[3]} distinct "
+        print(f"VM2 hwrng {rng[0]} (line 100), two 4 KiB reads differ, {rng[3]} distinct "
               f"byte values, virtio3 interrupts {int(irq5.group(1)) + int(irq5.group(2))}; "
               f"{dm2[9][4:]}", flush=True)
-        print(f"HSM-010: VM2's rng notifies all through the ioeventfd, completions through the "
+        print(f"VM2's rng notifies all through the ioeventfd, completions through the "
               f"irqfd -- {dm2[10][4:]}; HSM signalled {sig2[0]}, injected {inj2[0]}; "
               f"{dm2[15][4:]} (hsm = io_req + {sig2[0]} kernel-handled)", flush=True)
-        print(f"DM-021: VM2 i2c-0 over virtio-i2c (line 102), virtio5 interrupts "
+        print(f"VM2 i2c-0 over virtio-i2c (line 102), virtio5 interrupts "
               f"{int(irq7.group(1)) + int(irq7.group(2))}: read 0x5a, wrote 0x11 and 0x20-0x21, "
               f"write-then-read ok, VM0 sees them; 0x51 failed x3 in VM2, VM0's chips got "
               f"{x0[0]} -> {vm0[0]} messages, 0x51 still 0x33; {dm2[13][4:]}", flush=True)
-        print(f"DM-022: VM2 gpiochip0 over virtio-gpio (line 103), virtio6 interrupts "
+        print(f"VM2 gpiochip0 over virtio-gpio (line 103), virtio6 interrupts "
               f"{int(irq8.group(1)) + int(irq8.group(2))}: line 1 set out high (VM0 reads 1, "
               f"held by hyper-dm), line 3 read 0 then VM0's rising edge reached VM2 as an "
               f"interrupt (value 1); lines 0 and 2 refused in VM2, free in VM0; {dm2[14][4:]}",
               flush=True)
-        # DM-013: a real-time VM gets nothing the DM emulates -- with --rtvm
+        # a real-time VM gets nothing the DM emulates -- with --rtvm
         # an emulated device is refused before the DM opens the HSM.
         ref = q.command("/hyper-dm --vmid 2 --kernel /vm2/Image --vblk /vm2/disk.img "
                         "--cpu_affinity 3,2 --rtvm; echo rc=$?").splitlines()
         assert ref == ["dm: vm2 real-time: --vblk refused, the device model would emulate it",
                        "rc=1"], ref
-        # HSM-003, DM-013: VM2 real-time on pCPUs 3 and 2 with no device of
+        # VM2 real-time on pCPUs 3 and 2 with no device of
         # the DM's -- no RTC, no PCI bus, no io_req client. A collector holds
         # its pCPUs' trace buffers from before VM_CREATE to its shell; the
         # first VM2's records left in them are drained before.
@@ -1328,7 +1328,7 @@ def run(log):
         # vCPU keeps its guest tick, and so its timer exits, going.
         q.command("for c in 1 2; do taskset $c sh -c 'while :; do :; done' & done")
         q.focus(0)
-        # HSM-003: every pick-and-enter on pCPUs 2-3 since before VM2 existed
+        # every pick-and-enter on pCPUs 2-3 since before VM2 existed
         # was VM2's own vCPU of that pCPU, and none followed a preemption --
         # no other vCPU switched in, no quantum expired. Its affinity is
         # fixed once it runs (-EINVAL).
@@ -1342,12 +1342,12 @@ def run(log):
         assert set(rt[3]) == {(3, 2, 0)} and set(rt[2]) == {(2, 2, 1)}, rt
         late = q.command("/hsm_test 0 affinity 2 2,3").strip()
         assert late == "HSM: vm0 affinity 2,3=-22", late
-        print(f"HSM-003/ARM: real-time VM2 at its shell; picks on pCPU3 only vm2 vCPU0 "
+        print(f"real-time VM2 at its shell; picks on pCPU3 only vm2 vCPU0 "
               f"({rt[3][(3, 2, 0)]}), on pCPU2 only vm2 vCPU1 ({rt[2][(2, 2, 1)]}), none preempted, "
               f"in {', '.join(f'pCPU{c} {n}' for c, n in st)} entries; refusals "
               f"{' '.join(aff[2].split()[3:7])}, {aff[0].split()[-1]} before create, "
               f"{aff[3].split()[-1]} static, {late.split()[-1]} started", flush=True)
-        # DM-017: the real-time VM2 has the hypervisor's SP805 all the same:
+        # the real-time VM2 has the hypervisor's SP805 all the same:
         # Linux's sp805_wdt binds and /dev/watchdog0 appears (the pinned
         # kernel has no watchdog: core and driver are modules).
         q.focus(2)
@@ -1389,7 +1389,7 @@ def run(log):
         took = time.monotonic() - t0
         assert 1.0 <= took <= 10.0, took
         vm2_shell(q)
-        print(f"DM-017/ARM: real-time VM2: sp805_wdt bound, /dev/watchdog0; RESEN clear: "
+        print(f"real-time VM2: sp805_wdt bound, /dev/watchdog0; RESEN clear: "
               f"ctrl/RIS/MIS {ctl[0]}/{ctl[2]}/{ctl[3]} after 1 s, VM2 LINE {l0} -> {l1}, no "
               f"reset; kicked 8 s against 4 s, no reset; kicks stopped -> hypervisor reset "
               f"in {took:.1f} s, DM restarted it, shell back", flush=True)
@@ -1397,7 +1397,7 @@ def run(log):
         q.focus(0)
         # The watchdog's run filled pCPUs 2-3's trace buffers: drained before.
         q.command("/hyper-trace 1 /tmp/drain /dev/acrn_trace_2 /dev/acrn_trace_3 > /dev/null 2>&1")
-        # DM-013: its DM stopped (SIGSTOP), VM2 runs on. Over 2 s its pCPUs
+        # its DM stopped (SIGSTOP), VM2 runs on. Over 2 s its pCPUs
         # record its exits -- a pick, if any, still its own vCPU, never
         # preempted -- and in VM2 both vCPUs' timer interrupts count on.
         q.command("kill -STOP $(cat /tmp/dm3.pid)")
@@ -1416,12 +1416,12 @@ def run(log):
         assert all(b > a for a, b in zip(t0, t1)), (t0, t1)
         q.focus(0)
         assert q.command(PROC_STATE.format(bb="", pid="/tmp/dm3.pid")).strip() == "T"
-        # DM-013 (ACRN: a DM does not destroy a running RTVM): SIGTERM ends
+        # As in ACRN, a DM does not destroy a running RTVM: SIGTERM ends
         # the DM, not VM2, which needs nothing of it and runs on.
         dm3 = q.command("kill -CONT $(cat /tmp/dm3.pid); kill -TERM $(cat /tmp/dm3.pid); "
                         "wait $(cat /tmp/dm3.pid); echo rc=$?; cat /tmp/dm3.log", timeout=30)
         dm3 = [l for l in dm3.splitlines() if l.startswith(("dm: ", "rc="))]
-        # (DM-017: the watchdog's reset in between, served as the guest's own.)
+        # (the watchdog's reset in between, served as the guest's own.)
         assert len(dm3) == 7 and dm3[:3] == ["rc=0", "dm: vm2 created, 128 MB at 0x40000000",
                                              "dm: vm2 affinity 3,2, real-time"] and \
             dm3[3].startswith("dm: vm2 started, kernel ") and \
@@ -1440,12 +1440,12 @@ def run(log):
         gone = [l for l in q.command("/hsm_test 0 vmop pause 2; sleep 1; /hsm_test 0 vmop destroy 2")
                 .splitlines() if l.startswith("HSM: ")]
         assert gone == ["HSM: vm0 pause rc 0", "HSM: vm0 destroy rc 0"], gone
-        print(f"DM-013/ARM: --rtvm with --vblk refused; real-time VM2's tree {' '.join(dt3)}; "
+        print(f"--rtvm with --vblk refused; real-time VM2's tree {' '.join(dt3)}; "
               f"its DM stopped: pCPU2 {got['2']}, pCPU3 {got['3']} trace entries in 2 s, picks "
               f"{sum(pk[2].values())}/{sum(pk[3].values())} its own, none preempted, arch_timer "
               f"{t0} -> {t1}; SIGTERM: {dm3[6][4:]}, arch_timer -> {t2}; powered off, "
               f"paused and destroyed by the Service VM", flush=True)
-        # HV-037/ARM: the hypervisor scanned the PCIe bus and placed the
+        # the hypervisor scanned the PCIe bus and placed the
         # edu's BAR; the Service VM has no PCI at all -- no node in its tree,
         # nothing in its Stage-2 -- so nothing of the function it gives away.
         hv = re.search(r"^\[hv\] PCI: (\d+) devices, BARs placed from 0x10000000$", q.transcript, re.M)
@@ -1488,7 +1488,7 @@ def run(log):
         empty = re.findall(r"^\d+$", q.command(peek.format("0x3f000000") + " && " +
                                                 peek.format("0x3f008000")), re.M)
         assert empty == ["4294967295", "4294967295"], empty
-        # HV-061/ARM: pt DMA and MSI -- the pcie node's msi-map to the vITS;
+        # pt DMA and MSI -- the pcie node's msi-map to the vITS;
         # the hypervisor binds the vector (physical ITS: DeviceID 0x10,
         # EventID 0 -> LPI 8192 + slot) and injects each LPI as VM2's own
         # message, so the row is an ITS one. Then the device's DMA writes
@@ -1504,9 +1504,9 @@ def run(log):
         assert mrow is not None and mrow[0].startswith("ITS") and mrow[1] == 2 and len(mlines) == 4 and \
             mlines[1:] == EDU_MSI_OK[1:] and re.fullmatch(EDU_MSI_OK[0].format(r"\d+"), mlines[0]), (mlines, mrow)
         assert "[hv] IOMMU: DMA blocked" not in q.transcript[mark_msi:], "the doorbell write faulted"
-        print(f"HV-061/ARM: VM2 edu MSI through the physical ITS and its vITS: {mrow[1]} on {mrow[0]}; "
+        print(f"VM2 edu MSI through the physical ITS and its vITS: {mrow[1]} on {mrow[0]}; "
               f"DMA of EventID 1 to the doorbell {EDU_FORGE}: no SMMU fault, not delivered", flush=True)
-        # HV-061/ARM-b: the guest moves the MSI to vCPU0, then to vCPU1
+        # the guest moves the MSI to vCPU0, then to vCPU1
         # (smp_affinity: Linux sends its vITS a MOVI each time it changes);
         # edu raises three MSIs on each (a write to its 0x60 register). The
         # hypervisor's trace of pCPUs 2-3 -- VM2's vCPU1 and vCPU0 (--cpu_affinity
@@ -1532,7 +1532,7 @@ def run(log):
         lpis = {c: trace_lpis(q.command(TRACE_LPIS.format(f=f"/tmp/lt/acrn_trace_{c}"))) for c in (2, 3)}
         assert (cpus1[0] - cpus0[0], cpus1[1] - cpus0[1]) == (3, 3), (cpus0, cpus1)
         assert len(lpis[2]) == 1 and lpis[2] == lpis[3] and list(lpis[2].values()) == [3], lpis
-        print(f"HV-061/ARM-b: VM2 moved edu's MSI (IRQ {irq}) to vCPU0, then vCPU1: guest CPU0/CPU1 "
+        print(f"VM2 moved edu's MSI (IRQ {irq}) to vCPU0, then vCPU1: guest CPU0/CPU1 "
               f"+{cpus1[0] - cpus0[0]}/+{cpus1[1] - cpus0[1]}; physical LPI {next(iter(lpis[3]))} on "
               f"pCPU3 x{lpis[3][next(iter(lpis[3]))]}, pCPU2 x{lpis[2][next(iter(lpis[2]))]}", flush=True)
         q.focus(2)
@@ -1577,14 +1577,14 @@ def run(log):
         assert got == [f"HSM: vm0 {w}" for _, w in steps], got
         quiet = re.findall(r"^\[hv\] VM2: PCI 0:2\.0 quiesced$", q.transcript[mark:], re.M)
         assert len(quiet) == 3, q.transcript[mark:]
-        print(f"HV-037/ARM: Service VM without PCI; real-time VM2 --pt 0x10: tree + pcie@3f000000, "
+        print(f"Service VM without PCI; real-time VM2 --pt 0x10: tree + pcie@3f000000, "
               f"probe-only; 00:02.0 1234:11e8 alone, BAR0 0x{bar0:x} (GPA = HPA, cannot move), ID "
               f"{regs[0]} and ~x; 00:00.0, 00:01.0 all ones; edu DMA through its RAM ok, "
               f"0x80080000 blocked (SMMU fault), 4 INTx on INTID 37; DM exit: "
               f"{dm4[-1][4:]}, config and BAR still answer; destroyed: quiesced x{len(quiet)}, "
               f"{len(steps)} assign/deassign/lifecycle steps exact", flush=True)
-        # HV-061/MSI-X: end to end. A real-time VM2 is given QEMU's e1000e
-        # -- HV-064/ARM-b: behind a PCIe root port, host 01:00.0 (StreamID and
+        # MSI-X end to end: A real-time VM2 is given QEMU's e1000e
+        # -- behind a PCIe root port, host 01:00.0 (StreamID and
         # ITS DeviceID 0x100), seen by VM2 at the port's 00:04.0 -- its DM
         # exits, then e1000e_msix.ko raises each of the
         # 5 vectors (the table trapped, each vector bound -- physical ITS
@@ -1612,18 +1612,18 @@ def run(log):
         got = [l for l in q.command("/hsm_test 0 vmop pause 2; /hsm_test 0 vmop destroy 2", timeout=30).splitlines()
                if l.startswith("HSM: ")]
         assert got == ["HSM: vm0 pause rc 0", "HSM: vm0 destroy rc 0"], got
-        print(f"HV-061/MSI-X ARM, HV-064/ARM-b: real-time VM2 --pt 0x100 (e1000e behind a root port, "
+        print(f"MSI-X ARM, function behind a root port: real-time VM2 --pt 0x100 (e1000e behind a root port, "
               f"seen at 00:04.0), DM exited: 5 MSI-X vectors each on its own "
               f"({mchips[0]}, rows {mrows}); vector 2 masked: not delivered, PBA 0x4; unmasked: delivered once, "
               f"PBA 0x0", flush=True)
-        # DM-004/common (ADR-0038): the DM launches the post-launched VM2 on
+        # ADR-0038: the DM launches the post-launched VM2 on
         # 128 MB of its own memory -- the HSM pins and maps it -- and the
         # guest's store into its last 8 bytes shows up in the DM's buffer;
         # destroy hands the pages back, so a second round works the same.
-        # DM-004/ARM (ADR-0039): the guest reads the first word at x0 and
+        # ADR-0039: the guest reads the first word at x0 and
         # it is the device tree the DM built for its RAM.
         # (Each create also logs the hypervisor's launch line.)
-        # HSM-009/ARM: each round also gives VM2 the PL061 (no static VM has
+        # each round also gives VM2 the PL061 (no static VM has
         # it in this profile) before it starts; the guest reads its AMBA
         # PeripheralID0 (0x61) through its own Stage-2 -- so destroy took
         # the device back, or the second round's assign would be refused.
@@ -1640,10 +1640,10 @@ def run(log):
                   "dm: vm2 destroyed"]
         want = rounds + rounds + ["dm: vm2 launch test passed twice"]
         assert len(dm2) == len(want) and all(re.fullmatch(w, l) for w, l in zip(want, dm2)), dm2
-        print(f"DM-004/common: {dm2[-1]} ({took:.1f} s for two 128 MB rounds)", flush=True)
-        print(f"DM-004/ARM: {dm2[3]}", flush=True)
-        print(f"HSM-009/ARM: {dm2[1]}, {dm2[4]}; destroyed and assigned again", flush=True)
-        # HSM-009: the refusals, each with its exact errno; then assign,
+        print(f"{dm2[-1]} ({took:.1f} s for two 128 MB rounds)", flush=True)
+        print(f"{dm2[3]}", flush=True)
+        print(f"{dm2[1]}, {dm2[4]}; destroyed and assigned again", flush=True)
+        # the refusals, each with its exact errno; then assign,
         # deassign, assign, and destroy takes it back (VM1 runs, VM2 is
         # EMPTY until the create here).
         steps = [("dev assign 2 0x9030000", "assign 2 0x9030000 rc -22"),   # EMPTY
@@ -1667,23 +1667,23 @@ def run(log):
         dev = [l for l in q.command("; ".join(f"/hsm_test 0 {c}" for c, _ in steps),
                                     timeout=60).splitlines() if l.startswith("HSM: ")]
         assert dev == [f"HSM: vm0 {w}" for _, w in steps], dev
-        print(f"HSM-009/ARM: {len(steps)} assign/deassign/lifecycle steps, refusals exact", flush=True)
-        # HSM-007/ARM: the requests woke the consumer through the io_req
+        print(f"{len(steps)} assign/deassign/lifecycle steps, refusals exact", flush=True)
+        # the requests woke the consumer through the io_req
         # upcall line, not a poll -- its interrupt count is at least 2.
         irqs = q.command("grep hsm-upcall /proc/interrupts")
         m = re.search(r"^\s*\d+:\s+(\d+)\s+(\d+)", irqs, re.M)
         assert m is not None and int(m.group(1)) + int(m.group(2)) >= 2, irqs
         q.focus(1)
-        # HSM-002: the lifecycle is the Service VM's alone.
+        # the lifecycle is the Service VM's alone.
         own = q.command("/hsm_test 1 vmop destroy 0").strip()
         assert own == "HSM: vm1 destroy rc -1", own        # -EPERM
         own = q.command("/hsm_test 1 dev assign 2 0x9030000").strip()
-        assert own == "HSM: vm1 assign 2 0x9030000 rc -1", own   # HSM-009: -EPERM
+        assert own == "HSM: vm1 assign 2 0x9030000 rc -1", own   # -EPERM
         own = q.command("/hsm_test 1 dev assign 2 0x10").strip()
-        assert own == "HSM: vm1 assign 2 0x10 rc -1", own        # HV-037/ARM: -EPERM
+        assert own == "HSM: vm1 assign 2 0x10 rc -1", own        # -EPERM
         print("boot/topology/console: PASS", flush=True)
-        # DM-017: the static VM1's watchdog: kicks stopped, the hypervisor
-        # resets it and, as on its own reboot (HV-047), boots it again.
+        # the static VM1's watchdog: kicks stopped, the hypervisor
+        # resets it and, as on its own reboot, boots it again.
         wd = q.command("insmod /watchdog.ko && insmod /sp805_wdt.ko && [ -c /dev/watchdog0 ] && "
                        "echo dev-ok && watchdog -T 2 -t 1 /dev/watchdog0 && sleep 3")
         assert wd.split()[-1] == "dev-ok" and "vwdt: VM1 timed out" not in q.transcript, wd
@@ -1693,24 +1693,24 @@ def run(log):
         took = time.monotonic() - t0
         q.wait(r"^\[hv\] VM1 rebooted from its boot image \(0\)\n", 30)
         assert 0.5 <= took <= 10.0 and "hv.vm=1" in q.reach_shell().split(), took
-        print(f"DM-017/ARM: static VM1 kicked 3 s against 2 s, no reset; kicks stopped -> "
+        print(f"static VM1 kicked 3 s against 2 s, no reset; kicks stopped -> "
               f"hypervisor reset in {took:.1f} s, rebooted from its boot image, shell back",
               flush=True)
-        # HV-047: no device model manages the static VM1, so the hypervisor
+        # no device model manages the static VM1, so the hypervisor
         # reboots it: its boot image back, as QEMU loaded it, and a shell.
         t0 = time.monotonic()
         q.send("reboot -f\n")
         q.wait(r"^\[hv\] PSCI: VM1 SYSTEM_RESET - stopping all vCPUs\n", 30)
         q.wait(r"^\[hv\] VM1 rebooted from its boot image \(0\)\n", 30)
         assert "hv.vm=1" in q.reach_shell().split(), "VM1's shell after the reboot"
-        print(f"HV-047: VM1 reboot -> reloaded by the hypervisor, shell back in "
+        print(f"VM1 reboot -> reloaded by the hypervisor, shell back in "
               f"{time.monotonic() - t0:.1f} s", flush=True)
         # SYSTEM_OFF cannot return a guest completion marker.
         q.send("poweroff -f\n")
         q.wait(r"^\[hv\] PSCI: VM1 SYSTEM_OFF - stopping all vCPUs\n", 30)
         q.topology(stopped=True)
         q.focus(0)
-        # HSM-002: act on VM1's power-off as a device model would (ADR-0037):
+        # act on VM1's power-off as a device model would (ADR-0037):
         # the lifeline says "off"; pause, destroy, create; a branch-to-self at
         # the static entry stands in for a loaded image; start, then pause and
         # destroy again. Illegal transitions are refused along the way, and
@@ -1722,7 +1722,7 @@ def run(log):
         life = [l for l in q.command(f"/hsm_test 0 lifecycle 1 {entry}").splitlines()
                 if l.startswith("HSM: ")]
         assert life == [
-            "HSM: vm0 lifeline event 1 seq 3 lc 2",     # DM-017's reset seq 1, HV-047's seq 2
+            "HSM: vm0 lifeline event 1 seq 3 lc 2",     # the watchdog's reset seq 1, the reboot's seq 2
             "HSM: vm0 reset running rc -16",
             "HSM: vm0 start running rc -22",
             "HSM: vm0 destroy self rc -22",
@@ -1736,9 +1736,9 @@ def run(log):
             "HSM: vm0 final pause rc 0 quiesced 1",
             "HSM: vm0 final destroy rc 0 lc 0",
         ], life
-        print("HSM-002: VM1 off -> destroy, create, start, destroy via ioctls; "
+        print("VM1 off -> destroy, create, start, destroy via ioctls; "
               "illegal transitions refused", flush=True)
-        # HV-037/ARM: a static VM given the function at run time gets a
+        # a static VM given the function at run time gets a
         # domain of its RAM and the StreamID attached; its destroy detaches
         # it (aborted again) and frees the domain -- so VM2 can take it.
         mark = len(q.transcript)
@@ -1757,9 +1757,9 @@ def run(log):
             re.search(r"^\[hv\] VM1: PCI 0:2\.0 quiesced\n(?:.*\n)*?\[hv\] SMMUv3: StreamID 0x10 detached, "
                       r"aborted again$", tail, re.M) and \
             re.search(r"^\[hv\] PCI 0:2\.0 1234:11e8 -> VM2$", tail, re.M), tail
-        print("HV-037/ARM: static VM1 given 00:02.0 at run time (SMMU domain, attached); destroy: "
+        print("static VM1 given 00:02.0 at run time (SMMU domain, attached); destroy: "
               "quiesced, StreamID detached and aborted, domain freed; VM2 took it after", flush=True)
-        # HSM-011: unload unregisters every buffer -- none stopped on a
+        # unload unregisters every buffer -- none stopped on a
         # corrupt ring -- and drops the devices; loading again registers
         # afresh (nothing left to replace) and the collector reads again.
         # (The kernel also prints these lines on this console: compare sets.)
@@ -1775,7 +1775,7 @@ def run(log):
                           "mkdir -p /tmp/trace2 && /hyper-trace 1 /tmp/trace2 /dev/acrn_trace_0 2>&1")
         assert re.search(r"^LOADS 2 REPLACED 0$", re_in, re.M) and \
             re.search(r"^hyper-trace: acrn_trace_0: [1-9]\d* entries", re_in, re.M), re_in
-        print("HSM-011: unload unregistered " + ", ".join(f"pCPU{c} {t} {n} dropped"
+        print("HSM unload unregistered " + ", ".join(f"pCPU{c} {t} {n} dropped"
                                                           for c, t, n in sorted(gone)) +
               "; reload registered again, collector read pCPU0", flush=True)
         # NO_HZ_IDLE legitimately stops arch_timer on an idle CPU. Pin a timer
@@ -1794,7 +1794,7 @@ def run(log):
         assert 600 * 1024 < mem <= 768 * 1024, mem
         assert not re.search(r"Kernel panic|Internal error:|!VEC|\[hv\] BUG", q.transcript), "panic in log"
         print(f"survivor timers: {before} -> {after}; console: PASS", flush=True)
-        # DM-011: nothing typed into any VM was dropped -- every byte the
+        # nothing typed into any VM was dropped -- every byte the
         # gate sent fitted its VM's ring.
         q.enter_shell()
         q.send("vm_list\n")
@@ -1802,13 +1802,13 @@ def run(log):
         q.wait(r"hv> ")
         table = q.transcript[mark:]
         assert "console input dropped" not in table, table
-        print("DM-011: no console input dropped", flush=True)
-        # H-244: every SMCCC call the guests' Linux makes has an answer;
+        print("no console input dropped", flush=True)
+        # every SMCCC call the guests' Linux makes has an answer;
         # a new boot probe must not fall to the hypervisor's unknown path.
         unknown = re.findall(r"\[hv\] (?:PSCI: unknown fn|HVC: unknown func_id)=\S+",
                              q.transcript)
         assert not unknown, f"unanswered SMCCC calls: {sorted(set(unknown))}"
-        # HV-009: every pCPU traps guest debug-register access (MDCR_EL2):
+        # every pCPU traps guest debug-register access (MDCR_EL2):
         # each Linux CPU's boot-time OSLAR_EL1 write reaches EL2 on its own
         # pCPU. A pCPU missing here lets a guest program the physical
         # breakpoints / PMU, unswitched across VMs.
@@ -1816,7 +1816,7 @@ def run(log):
         trapped = {int(n) for n in re.findall(
             r"\[hv\] EC=0x18 unhandled sysreg cpu(\d+) S2_0_C1_C0_4 wr", q.transcript)}
         assert pcpus <= trapped, f"debug traps missing on pCPU {sorted(pcpus - trapped)}"
-        print(f"HV-009: debug-register traps on pCPU {sorted(trapped)}", flush=True)
+        print(f"debug-register traps on pCPU {sorted(trapped)}", flush=True)
         print("Linux XVM PASS", flush=True)
     finally:
         q.close()

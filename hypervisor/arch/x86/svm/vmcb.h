@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
-/* VMCB layout (AMD APM vol. 2, appendix B): the offsets HV-052 uses. */
+/* VMCB layout (AMD APM vol. 2, appendix B): the offsets the backend uses. */
 #ifndef X86_SVM_VMCB_H
 #define X86_SVM_VMCB_H
 

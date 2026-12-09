@@ -1,12 +1,12 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
 /*
- * SVM case "lifecycle" (HV-045/common slice B, ADR-0037): the Service VM
+ * SVM case "lifecycle" (ADR-0037): the Service VM
  * resets a running guest and starts it again, and the guest's own
  * SYSTEM_RESET reaches the Service VM as a lifeline event.
  *
  * ONE binary for both VMs (svm_dual and svm_xvm2 profiles). The guest tells
  * its boots apart by a counter in its own RAM: reset rewrites the vCPU, not
- * memory (clearing it is HV-035), so the second boot sees the first one's
+ * memory, so the second boot sees the first one's
  * store -- and printing "boot 2" proves the restarted vCPU began at the
  * entry point with fresh registers.
  *
@@ -17,7 +17,7 @@
  *     no vCPU online, no longer paused;
  *   - DESTROY empties the slot (START is then refused), and 300 CREATE/
  *     DESTROY cycles all succeed -- the 256-page table pool would run dry if
- *     a cycle leaked a page (HV-045/ARM); CREATE again;
+ *     a cycle leaked a page; CREATE again;
  *   - START: the guest boots again ("boot 2") and asks for SYSTEM_RESET;
  *   - the query word then carries lifeline event 2 (guest reset) with
  *     sequence 1;
@@ -188,7 +188,7 @@ static void service(void)
     line(0, "after reset online=", (long)((w >> 17) & 0x7FFFUL));
     expect(HC_VM_QUERY_LC(w) == 1UL && !(w & HC_VM_QUERY_PAUSED), "created");
     expect(((w >> 17) & 0x7FFFUL) == 0UL, "no vCPU online");
-    /* HV-045/ARM: destroy empties the slot; create/destroy 300 times. The
+    /* destroy empties the slot; create/destroy 300 times. The
      * table pool has 256 pages, so leaking even one per cycle runs it dry
      * and a create fails. */
     call("destroy rc=", HC_VM_DESTROY, 0L);

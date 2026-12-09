@@ -1,18 +1,18 @@
 # SPDX-License-Identifier: BSD-3-Clause
 # x86 (ADR-0032): arch/x86/common is the vendor-neutral layer (boot, IDT,
 # 16550, ACPI, LAPIC, SMP, the exits' emulation, the vLAPIC / vIOAPIC
-# plumbing, I/O forwarding). Every hook is implemented (HV-019/AMD emptied
+# plumbing, I/O forwarding). Every hook is implemented (none is left in
 # stub/hooks.c), so a new hook nobody wrote for x86 fails the link (ADR-0015). `make test-x86` runs
 # the image on QEMU; `make test-x86-stub` builds it as part of `make test`.
 # arch/x86/$(X86) is the virtualization backend (ADR-0032): svm (AMD) or
-# vmx (Intel, HV-058). A backend provides the first half of common/vendor.h
+# vmx (Intel). A backend provides the first half of common/vendor.h
 # and the vcpu_arch_* / vm_arch_* hooks; the seam table is in
 # docs/reference/x86/architecture-x86.md.
 X86 ?= svm
 ifeq ($(X86),svm)
 virt-objs := svm.o npt.o svm_run.o amdvi_tbl.o amd_iommu.o
 else ifeq ($(X86),vmx)
-# svm/npt.c is the walker the NPT and the EPT share (HV-046/Intel); ept.c
+# svm/npt.c is the walker the NPT and the EPT share; ept.c
 # is the EPT's leaf format; vtd.c the VT-d backend, its tables npt.c's too.
 virt-objs := vmx.o vmx_run.o vmx_regs.o vmx_irq.o ept.o ../svm/npt.o vtd_tbl.o vtd.o
 else

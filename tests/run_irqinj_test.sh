@@ -1,6 +1,6 @@
 #!/bin/sh
 # SPDX-License-Identifier: BSD-3-Clause
-# HSM-005: the Service VM injects a virtual SPI into VM1; VM1 counts it.
+# the Service VM injects a virtual SPI into VM1; VM1 counts it.
 # The two guests share one console, so VM0 waits for a byte from the runner
 # before injecting and delays its own markers: VM1's output lands between them.
 set -eu
@@ -33,7 +33,7 @@ wait_marker() {
     while [ "$i" -lt 600 ]; do
         if grep -q 'IRQINJ .* FAIL' "$log"; then fail 'guest failure'; fi
         kill -0 "$qemu_pid" 2>/dev/null || fail 'QEMU exited early'
-        # DM-011: a VM without the console's focus prints "[vmN] " lines.
+        # a VM without the console's focus prints "[vmN] " lines.
         if tr -d '\r' <"$log" | sed -E 's/^\[vm[0-9]+\] //' | grep -qxF "$wanted"; then return; fi
         i=$((i + 1)); sleep 0.05
     done
@@ -56,7 +56,7 @@ wait_marker 'IRQINJ VM0 console line rejected'
 wait_marker 'IRQINJ VM0 owner 33 el2'
 wait_marker 'IRQINJ VM0 owner 40 free'
 wait_marker 'IRQINJ VM0 owner range rejected'
-# HV-019/ARM: back to VM0's console, then let it drive the passthrough SPI.
+# back to VM0's console, then let it drive the passthrough SPI.
 # (This 'hv> ' wait matches the earlier prompt line at once; the real sync
 # is '[hv] console: VM0' plus the shell reading its bytes in order.)
 printf '\024' >&3
@@ -71,7 +71,7 @@ wait_marker 'IRQINJ VM1 pt cpu0 n=3'
 wait_marker 'IRQINJ VM0 pt rerouted'
 wait_marker 'IRQINJ VM0 pt released'
 wait_marker 'IRQINJ VM0 pt ppi rejected'
-# HV-042/ARM-b: a DM level line is resampled at each guest EOI.
+# a DM level line is resampled at each guest EOI.
 wait_marker 'IRQINJ VM0 level driven'
 wait_marker 'IRQINJ VM1 level resampled'
 wait_marker 'IRQINJ VM1 level quiet'

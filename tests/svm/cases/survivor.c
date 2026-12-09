@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
 /*
- * SVM case "survivor" (HV-041, H-242): VM1's half of the scenarios where
+ * SVM case "survivor": VM1's half of the scenarios where
  * VM0's vCPU0 takes a fatal exception (a Stage-2 fault at once or at
  * ~50 ms, an SError at ~50 ms) on the pCPU0 that VM1's vCPU0 shares.
  * Printing only at +300 ms is the point: with 10 ms time slices an early

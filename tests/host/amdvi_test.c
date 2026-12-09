@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
-/* HV-028/AMD: AMD-Vi formats -- the v1 I/O page table (indexing per level,
+/* AMD-Vi formats -- the v1 I/O page table (indexing per level,
  * 2 MB and 4 KB leaves, teardown back to the pool), the device table
  * entries, IVRS parsing and event decoding. */
 #include <string.h>
@@ -115,7 +115,7 @@ static void test_dte(void)
     TEST_ASSERT((d[0] & 0x000FFFFFFFFFF000ULL) == (u64)(uintptr_t)root);
     TEST_ASSERT((d[0] >> 61) == 3U);                      /* IR, IW */
     TEST_ASSERT(d[1] == 2U && d[3] == 0U);
-    /* HV-061: MSIs remapped through irt -- IV, IntTabLen 11 (2048
+    /* MSIs remapped through irt -- IV, IntTabLen 11 (2048
      * entries), the table's address in 51:6, IntCtl 10b; no pass bits
      * (NMI, INIT, ExtINT, LINT0 / 1 aborted). */
     TEST_ASSERT((d[2] & 1U) == 1U);
@@ -138,7 +138,7 @@ static void test_dte(void)
     TEST_ASSERT(amdvi_dte_irt(d) == NULL);
 }
 
-/* HV-061: a 32-bit IRTE (GAEn = 0): RemapEn 0, IntType 4:2 fixed, DM 6
+/* a 32-bit IRTE (GAEn = 0): RemapEn 0, IntType 4:2 fixed, DM 6
  * physical, GuestMode 7 clear, Destination 15:8, Vector 23:16. */
 static void test_irte(void)
 {

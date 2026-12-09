@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
-/* HV-045/common slice A: the VM lifecycle state machine (ADR-0037) against
+/* The VM lifecycle state machine (ADR-0037) against
  * fake arch hooks that take real resources -- pages from a pg_pool for the
  * "second-stage tables", bits of a bitmap for the "VM identifier" -- so a
  * missing or unpaired hook call shows up as a leak. */
@@ -16,10 +16,10 @@
 int tests_run, tests_failed;
 
 struct vm vm[NR_VMS];
-/* VM0 the Service VM on pCPU0, VM1 static on 0-1; HSM-003: VM2 and VM3
+/* VM0 the Service VM on pCPU0, VM1 static on 0-1; VM2 and VM3
  * post-launched, both on 2-3 by the board. */
 const struct vm_config vm_configs[NR_VMS] = {
-    [0] = { .ram_pa = 0x100000, .mem_size = 0x100000 },   /* HV-047's overlap check */
+    [0] = { .ram_pa = 0x100000, .mem_size = 0x100000 },   /* the boot image overlap check */
     [1] = { .vcpu_pcpu = {0, 1} },
     [2] = { .load_order = VM_LOAD_POST_LAUNCHED, .vcpu_pcpu = {2, 3} },
     [3] = { .load_order = VM_LOAD_POST_LAUNCHED, .vcpu_pcpu = {2, 3} },
@@ -42,13 +42,13 @@ bool vm_has_pcpu(const struct vm *v, u32 pcpu)
     return false;
 }
 
-/* HV-047: a VM's RAM and its kept boot image, and what was cleaned. */
+/* a VM's RAM and its kept boot image, and what was cleaned. */
 static u8 part[4096], image[512];
 static struct vm_config rcfg;
 static int n_clean;
 static const void *clean_p;
 static size_t clean_len;
-/* HV-038: the RAM is reached through the arch's window; open windows. */
+/* the RAM is reached through the arch's window; open windows. */
 static int map_fail, n_mapped;
 void *cpu_arch_map_ram(uintptr_t pa, size_t len)
 {
@@ -80,7 +80,7 @@ static int arch_create_fail, arch_destroy_rc;
 static int n_create, n_destroy, n_vreset, n_vdestroy, n_vuart, n_vwdt, n_dmline, n_iommu, n_ptrel, n_ptreset;
 static int n_throttle;
 
-/* HV-033: the platform power-off, which does not return. */
+/* the platform power-off, which does not return. */
 static int n_sysoff;
 static jmp_buf sysoff_at;
 int printk(const char *fmt, ...) { (void)fmt; return 0; }
@@ -161,7 +161,7 @@ int vm_arch_destroy(struct vm *m)
     return 0;
 }
 
-/* HSM-009: its devices quieted on reset and destroy -- before the IOMMU
+/* its devices quieted on reset and destroy -- before the IOMMU
  * lets them go (quiesce_iommu: n_iommu when it ran). */
 static int n_quiesce, quiesce_iommu = -1;
 void vm_arch_dev_quiesce(struct vm *m)
@@ -171,14 +171,14 @@ void vm_arch_dev_quiesce(struct vm *m)
     quiesce_iommu = n_iommu;
 }
 
-/* HV-028/common: a destroyed VM's devices stop reaching its RAM. */
+/* a destroyed VM's devices stop reaching its RAM. */
 void iommu_vm_release(struct vm *m)
 {
     (void)m;
     n_iommu++;
 }
 
-/* HV-048: passthrough bindings released on destroy, re-armed on reset. */
+/* passthrough bindings released on destroy, re-armed on reset. */
 void ptdev_release_vm(struct vm *m)
 {
     (void)m;
@@ -203,8 +203,8 @@ void vcpu_arch_destroy(struct vcpu *v)
     n_vdestroy++;
 }
 
-/* DM-011: the VM's console state is emptied on create, reset, destroy. */
-/* DM-006/AMD: every line is offered back for the device model. */
+/* the VM's console state is emptied on create, reset, destroy. */
+/* every line is offered back for the device model. */
 int virq_release(struct vm *m, u32 virq, u8 src)
 {
     (void)m;
@@ -219,14 +219,14 @@ void vuart_reset(struct vm *m)
     n_vuart++;
 }
 
-/* DM-017: and its watchdog stops, wherever the vuart is emptied. */
+/* and its watchdog stops, wherever the vuart is emptied. */
 void vwdt_reset(struct vm *m)
 {
     (void)m;
     n_vwdt++;
 }
 
-/* HV-036: the Service VM's throttle goes with the guest. */
+/* the Service VM's throttle goes with the guest. */
 void virq_throttle_reset(struct vm *m)
 {
     (void)m;
@@ -267,7 +267,7 @@ static void reset_counts(void)
     arch_destroy_rc = 0;
 }
 
-/* HSM-003: the device model's affinity for post-launched VMs, checked
+/* the device model's affinity for post-launched VMs, checked
  * against every other VM (vm_set_affinity, and again at vm_start). */
 static int set(struct vm *m, u8 p0, u8 p1, bool rt)
 {
@@ -408,7 +408,7 @@ int main(void)
     TEST_ASSERT(n_vdestroy == VCPUS_PER_VM && n_vreset == 1 && n_create == 0 && n_vuart == 1 &&
                 n_vwdt == 1);
     TEST_ASSERT(n_iommu == 0);         /* a reset keeps its devices */
-    TEST_ASSERT(n_quiesce == 1);       /* quiet (HSM-009) */
+    TEST_ASSERT(n_quiesce == 1);       /* quiet */
     TEST_ASSERT(n_ptreset == 1 && n_ptrel == 0);   /* and its bindings, re-armed */
     TEST_ASSERT(n_dmline == VIRQ_MAX);      /* a DM level line high at reset drops */
     TEST_ASSERT(n_throttle == 1);           /* the rebooted guest is unthrottled */
@@ -490,7 +490,7 @@ int main(void)
     vm_guest_stop(m, VM_LIFELINE_GUEST_OFF);
     TEST_ASSERT(n_kick == 2 && last_kick == 0 && m->lifeline == (4U << 8 | VM_LIFELINE_GUEST_OFF));
 
-    /* HV-047: a VM that keeps its boot image is rebooted from it, by
+    /* a VM that keeps its boot image is rebooted from it, by
      * vCPU0's pCPU (pCPU0) once every pCPU of it confirmed the pause. */
     rcfg = vm_configs[1];
     rcfg.ram_pa = (uintptr_t)part;

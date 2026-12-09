@@ -1,6 +1,6 @@
 #!/bin/sh
 # SPDX-License-Identifier: BSD-3-Clause
-# HV-048: run the SVM/NPT spike once on QEMU's TCG and report the wall time.
+# run the SVM/NPT spike once on QEMU's TCG and report the wall time.
 # A pass is QEMU exit 33 (isa-debug-exit: (0x10 << 1) | 1) AND the
 # "SPIKE: PASS" line: QEMU's own errors exit 1, a failed check exits 3.
 set -u

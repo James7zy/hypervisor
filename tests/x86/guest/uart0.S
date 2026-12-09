@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
 /*
- * x86 test guest "uart0" (HV-053): VM0 of the uart scenario, the console's
+ * x86 test guest "uart0": VM0 of the uart scenario, the console's
  * focus. Through the 16550 at COM1 (port I/O exits, the PIO bus) it prints
  * a line, then checks the port data path, with R12 collecting failure bits:
  *   0x01 SCR does not read back          0x02 inb of an unclaimed port is not

@@ -1,11 +1,11 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
 /*
- * DM-016: ivshmem-plain (QEMU docs/specs/ivshmem-spec.rst), the dm-land
+ * ivshmem-plain (QEMU docs/specs/ivshmem-spec.rst), the dm-land
  * half of ACRN's devicemodel/hw/pci/ivshmem.c: 1af4:1110, class 0500,
  * BAR0 the 256-byte register block, BAR2 (64-bit) the shared memory -- a
  * POSIX shared memory object any Service VM process can map too.
  * IntrMask, IntrStatus and IVPosition read 0 as in ACRN, the rest of BAR0
- * all ones, writes to it are dropped -- but for HV-021's doorbell: where
+ * all ones, writes to it are dropped -- but for the doorbell: where
  * the arch delivers MSIs (pci_msix_supported, arm64's vITS) the device is
  * ivshmem-doorbell with one MSI-X vector in BAR1, and a Doorbell write
  * (BAR0 0x0C: peer << 16 | vector) naming this peer, IVPosition 0, sends
@@ -13,7 +13,7 @@
  * ponytail: one peer; ringing another VM needs the peers' doorbells
  * (ACRN's ivshmem-server or its hv-land doorbell) -- the next ivshmem user.
  *
- * H-284: BAR2 is not trapped -- our mapping of the object is mapped into
+ * BAR2 is not trapped -- our mapping of the object is mapped into
  * the guest (HSM SET_MEMSEG) where the guest decodes BAR2, inside the PCI
  * window the core declared (ADR-0038 amendment), and follows the BAR when
  * the guest moves it or turns decoding off. Unlike ACRN's dm-land

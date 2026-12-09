@@ -6,7 +6,7 @@
 #define BOARD_UART_BASE  0x09000000UL
 #define BOARD_DRAM_BASE  0x40000000UL
 
-/* HV-010: an smc from EL2 reaches firmware, so a guest's TEE call can be
+/* an smc from EL2 reaches firmware, so a guest's TEE call can be
  * forwarded. There is no EL3 here: with virtualization=on QEMU's own PSCI
  * model is the smc conduit (EL2 already uses it for CPU_ON / SYSTEM_OFF)
  * and answers every other ID NOT_SUPPORTED (target/arm/tcg/psci.c). Every
@@ -21,37 +21,37 @@
 /* M2.5: physical GICv3 + virtual timer. See qemu/hw/arm/virt.c. */
 #define BOARD_GIC_DIST_BASE   0x08000000UL   /* GICD                  */
 #define BOARD_GIC_RDIST_BASE  0x080A0000UL   /* GICR CPU0 RD_base     */
-#define BOARD_GIC_ITS_BASE    0x08080000UL   /* ITS: the vITS frame (HV-021) */
+#define BOARD_GIC_ITS_BASE    0x08080000UL   /* ITS: the vITS frame */
 #define BOARD_VTIMER_IRQ      27U            /* EL1 virtual timer PPI */
 #define BOARD_VGIC_MAINT_IRQ  25U            /* GIC virtual-interface maintenance PPI */
 #define BOARD_HYP_TIMER_IRQ   26U            /* EL2 physical timer (CNTHP) PPI */
 #define BOARD_PL011_IRQ       33U            /* PL011 UART SPI (DTS interrupts=<0 1 4> → 32+1) */
-/* HV-030 release: the Service VM's own UART -- its page a Stage-2 device
+/* Release build: the Service VM's own UART -- its page a Stage-2 device
  * window, its SPI passed through (vm_config field initializers). */
 #define BOARD_RELEASE_CONSOLE .dev_win = { { BOARD_UART_BASE, 0x1000 } }, \
                               .arch.pt_spi = { BOARD_PL011_IRQ }
-/* HSM-007/ARM: the io_req upcall the Service VM's HSM listens on (DTS
+/* the io_req upcall the Service VM's HSM listens on (DTS
  * hsm node, interrupts=<0 64 1> → 32+64). An SPI no QEMU virt device
  * drives (UART 33, PCIe 35-38, GPIO 39, virtio-mmio 48-79). */
 #define BOARD_HSM_UPCALL_IRQ  96U
-/* DM-017: the emulated SP805 watchdog of VM1 and VM2 (DTS watchdog node,
+/* the emulated SP805 watchdog of VM1 and VM2 (DTS watchdog node,
  * interrupts=<0 10 4> -> 32+10, level). A page no QEMU virt device uses,
  * between its secure GPIO (0x090b0000) and the io_req pages; an SPI no
  * QEMU virt device drives (UART1 40, ACPI GED 41, virtio-mmio from 48). */
 #define BOARD_VWDT_BASE       0x090c0000UL
 #define BOARD_VWDT_IRQ        42U
 
-/* HV-025b: one 4 KB io_req page per VM, exposed to the Service VM only, at
+/* one 4 KB io_req page per VM, exposed to the Service VM only, at
  * BASE + id * 4 KB. Lives inside the unmapped PL011 2 MB hole and outside the
  * 4 KB vuart window; the rest of the hole stays unmapped. */
 #define BOARD_IO_REQ_IPA      0x09100000UL
-/* HV-028/ARM: the SMMUv3 of `-M virt,iommu=smmuv3`, in front of the PCIe
+/* the SMMUv3 of `-M virt,iommu=smmuv3`, in front of the PCIe
  * root complex (StreamID = requester id). Only that machine has it: a build
  * with CONFIG_ARM_SMMUV3 needs it (an absent SMMU's registers abort). */
 #define BOARD_SMMUV3_BASE      0x09050000UL
 /* The PCIe ECAM below 4 GB (QEMU uses it with highmem-ecam=off; 16 buses)
  * and the 32-bit BAR window (virt.c VIRT_PCIE_ECAM, VIRT_PCIE_MMIO). No
- * firmware sets up the bus: the hypervisor places the BARs (HV-037/ARM).
+ * firmware sets up the bus: the hypervisor places the BARs.
  * Only that machine has the low ECAM: the CONFIG_ARM_SMMUV3 build, the one
  * that scans it, needs it (an absent ECAM aborts, like an absent SMMU). */
 #define BOARD_PCIE_ECAM        0x3f000000UL
@@ -63,13 +63,13 @@
  * binds the same (stage2_build_test). */
 #define BOARD_PCIE_INTX_SPI    35U
 #ifdef CONFIG_SVM_SMMU
-/* HV-028/ARM, HV-037/ARM test profile: VM1 is given the edu device at
+/* SMMU test profile: VM1 is given the edu device at
  * 00:02.0 -- its configuration space through the trapped ECAM, its BAR
  * GPA = HPA, its DMA through the SMMU. VM0 gets a second edu at 00:03.0
  * raw -- its ECAM page and BAR window as device windows -- but no
  * StreamID: a DMA master no VM was given, which the SMMU must abort. */
 #ifdef CONFIG_SVM_SMMU_BRIDGE
-/* HV-064: VM1's edu behind a root port (01:00.0); VM0's edu, the only
+/* VM1's edu behind a root port (01:00.0); VM0's edu, the only
  * 1 MB BAR on bus 0, is placed first. */
 #define BOARD_SVM2_SMMU_PT     .arch.pt_bdf = { 0x100 }
 #define BOARD_SVM_SMMU_VM0_BAR BOARD_PCIE_MMIO
@@ -82,15 +82,15 @@
                  { BOARD_SVM_SMMU_VM0_BAR, 0x100000 } }
 #endif
 
-/* QEMU virt's 32 virtio-mmio transports (0x200 each, 4 pages). XL-003/ARM's
+/* QEMU virt's 32 virtio-mmio transports (0x200 each, 4 pages). The
  * survivor profile authorizes one page per VM. */
 #define BOARD_VIRTIO_MMIO_BASE 0x0a000000UL
-/* HV-027/ARM: QEMU virt's PL061 GPIO (no DMA), a dev_win initializer for
+/* QEMU virt's PL061 GPIO (no DMA), a dev_win initializer for
  * VM1 of the svm_xvm2 profile. It shares the PL011 2 MB block with the
  * vuart page and the io_req pages, clear of both. */
 #define BOARD_PL061            { 0x09030000UL, 0x1000 }
 #define BOARD_SVM2_PT_MMIO     BOARD_PL061
-/* HSM-009/ARM: the platform devices the Service VM may give a VM at run
+/* the platform devices the Service VM may give a VM at run
  * time (HC_DEV_ASSIGN names one by its base): no DMA, clear of the GIC
  * window, the vuart page and the io_req pages (as dev_config_valid asks
  * of a dev_win). And what the hypervisor keeps, refused with EPERM: the
@@ -100,7 +100,7 @@
                                  { BOARD_GIC_DIST_BASE, 0x200000 }, \
                                  { BOARD_SMMUV3_BASE, 0x20000 } }
 
-/* HSM-004: scratch IPA the Linux gate maps into VM1 to prove dynamic
+/* scratch IPA the Linux gate maps into VM1 to prove dynamic
  * Stage-2 maintenance. Outside the device region (0x00000000-0x3FFFFFFF)
  * and the RAM window (0x40000000+). */
 #define BOARD_MEM_SCRATCH_IPA 0x50000000UL
@@ -144,7 +144,7 @@
 #define BOARD_LINUX2_RAM_PA    0xC0000000UL  /* VM1 backing                 */
 #define BOARD_LINUX2_IMAGE_PA  0xC0080000UL  /* RAM_PA + text_offset 0x80000 */
 #define BOARD_LINUX2_DTB_PA    0xC2000000UL  /* RAM_PA + 0x02000000          */
-/* HV-047: VM1's boot image -- Image, DTB, initramfs at +0x4000000
+/* VM1's boot image -- Image, DTB, initramfs at +0x4000000
  * (scripts/run-qemu.sh) -- kept for its reboots in memory no VM maps, past
  * VM1's RAM and identity-mapped by EL2 (el2_mmu.c: 2 MB aligned).
  * shortcut: an initramfs over 16 MB is cut at the window's end; widen
@@ -152,10 +152,10 @@
 #define BOARD_LINUX2_BOOT_OFF     0x00000000UL
 #define BOARD_LINUX2_BOOT_LEN     0x05000000UL
 #define BOARD_LINUX2_BOOT_COPY_PA 0xD0000000UL
-/* HV-061/ARM: the physical ITS's tables (irq/gic_its.c), hypervisor memory
+/* the physical ITS's tables (irq/gic_its.c), hypervisor memory
  * no VM maps, after the boot copy: one 2 MB block EL2 identity-maps. */
 #define BOARD_GIC_ITS_MEM_PA      0xD5000000UL
-/* XL-017 (ADR-0036): where VM0 (Service VM) sees VM1's RAM. Above VM0's own
+/* ADR-0036: where VM0 (Service VM) sees VM1's RAM. Above VM0's own
  * RAM and the 1 GB device region, inside the 39-bit IPA space. The Service
  * VM's device tree (guest/qemu_virt.dts, hsm node) repeats it. */
 #define BOARD_PEER_RAM_IPA     0x100000000UL

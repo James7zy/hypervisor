@@ -3,11 +3,11 @@
 #define HV_S2_TABLE_H
 
 #include <types.h>
-#include <pgpool.h>   /* HV-046: the table pages come from the common pool */
+#include <pgpool.h>   /* the table pages come from the common pool */
 
 /*
  * Stage-2 translation tables: a 4 KB table-page pool plus the map/unmap/
- * protect API (HV-011). Pure descriptor arithmetic — no arch headers, no
+ * protect API. Pure descriptor arithmetic — no arch headers, no
  * registers — so the whole encoding is host-testable. The arch side owns the
  * pool memory, installs the root in VTTBR_EL2 and performs the TLB
  * maintenance requested through *flush.
@@ -47,7 +47,7 @@
 #define S2_PROT_RW    (0x3U << 2)
 #define S2_XN         (0x1U << 4)    /* Device mappings are always XN */
 
-/* XL-010: the stage-2 attr for an arch-neutral VM_MEM_* word (<vm_mem.h>),
+/* the stage-2 attr for an arch-neutral VM_MEM_* word (<vm_mem.h>),
  * or S2_ATTR_INVALID. A missing X sets XN, Device is never executable, WC
  * is Normal Non-cacheable. */
 #define S2_ATTR_INVALID 0xFFFFFFFFU
@@ -58,10 +58,10 @@ u32 s2_attr_from_prot(u32 prot);
  * len must be a multiple of 4 KB; the largest block that fits both alignments
  * is used (1 GB, then 2 MB, then 4 KB pages). Ranges must be unmapped: an
  * existing entry in the way is S2_EINVAL (map never splits a block). All or
- * nothing (HV-046/ARM): on any failure this call's mappings and the table
+ * nothing: on any failure this call's mappings and the table
  * pages it allocated are undone. *flush is set when a descriptor changed.
  *
- * TLBI protocol (ADR-0025, HV-046/ARM): structural edits -- map, unmap,
+ * TLBI protocol (ADR-0025): structural edits -- map, unmap,
  * protect, block splits -- happen only while no vCPU of the VM runs (before
  * boot, or paused for HC_VM_MEM_REGION); when *flush is set the caller does
  * one VMID-wide TLBI before the VM runs again.
@@ -87,7 +87,7 @@ int s2_protect(u64 *root, struct pg_pool *p, u64 ipa, u64 len, u32 attr,
  * S2_EINVAL when the IPA is out of range or not mapped. */
 int s2_lookup(const u64 *root, u64 ipa, u64 *pa);
 
-/* HV-045/ARM: drop every mapping under `root` and return every table page
+/* drop every mapping under `root` and return every table page
  * below it to `p`; `root` itself is left all-zero and stays the caller's.
  * The caller invalidates the VMID's TLB entries afterwards. */
 void s2_teardown(u64 *root, struct pg_pool *p);

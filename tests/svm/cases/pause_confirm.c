@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
 /*
- * SVM case "pause_confirm" (HV-004 T3): external progress oracle for
+ * SVM case "pause_confirm": external progress oracle for
  * HC_VM_QUERY bit33 (EXEC_QUIESCED).
  *
  * One binary for both VMs of the svm_dual profile; the role is discovered
@@ -197,7 +197,7 @@ void SVM_ENTRY _start(void)
         __asm__ volatile("msr daifclr, #2");
         for (;;) {
             /* BLOCKED between ticks: a wfi alone on its pCPU is not
-             * trapped (HV-034), CPU_SUSPEND still blocks. */
+             * trapped, CPU_SUSPEND still blocks. */
             (void)svm_hvc4(PSCI_CPU_SUSPEND_32, 0UL, 0UL, 0UL);
             *tgt = *tgt + 1UL;
         }

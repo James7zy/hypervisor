@@ -3,13 +3,13 @@
 #define X86_SVM_NPT_H
 
 /*
- * Nested page tables from the shared page pool (HV-045/AMD, HV-046/AMD):
+ * Nested page tables from the shared page pool:
  * four levels, 2 MB and 4 KB leaves, the same map / unmap / protect / lookup
  * semantics as arm64's s2_table.h. Pure C: the hypervisor is identity-mapped,
  * so table pointers are their addresses; TLB work is the caller's. Edits
  * happen only while no vCPU of the VM runs; *flush tells the caller a
  * translation changed.
- * HV-046/Intel: Intel's EPT has the same shape -- bit 0 present (EPT: R),
+ * Intel's EPT has the same shape -- bit 0 present (EPT: R),
  * bit 7 PS, table entries 0x7 (EPT: R W X) -- so the walker is shared and
  * a struct npt_fmt (Strategy) holds what differs: npt_fmt_svm here,
  * ept_fmt in vmx/ept.h.
@@ -64,7 +64,7 @@ int  npt_protect(const struct npt_fmt *f, struct pg_pool *pool, u64 *root, u64 g
 /* Software walk: 0 and the host address (offset included), or NPT_EINVAL. */
 int  npt_lookup(const u64 *root, u64 gpa, u64 *hpa);
 /* npt_lookup, but a write only through a leaf with f's w bit: what the
- * guest could do itself (HV-024/x86: MOVS's guest-RAM side). Reads need
+ * guest could do itself (MOVS's guest-RAM side). Reads need
  * no check -- every leaf is readable (npt_attr_from_prot requires R). */
 int  npt_lookup_access(const struct npt_fmt *f, const u64 *root, u64 gpa, bool write,
                        u64 *hpa);

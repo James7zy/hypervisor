@@ -5,7 +5,7 @@
 /* Supports: %s %c %d %u %x %lx %lu %%. No width, precision, floats, or %p. */
 int printk(const char *fmt, ...);
 
-/* HV-032: ACRN's severities (logmsg.h), lower is more severe. Every
+/* ACRN's severities (logmsg.h), lower is more severe. Every
  * message reaches the console; one at or above LOG_MEM_LEVEL also goes to
  * this pCPU's log buffer, when the Service VM registered one (debug
  * builds). printk is LOG_INFO. */

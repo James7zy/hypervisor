@@ -200,7 +200,7 @@ static u64 psci_features(u32 fn)
     case PSCI_SYSTEM_RESET2_32:
     case PSCI_SYSTEM_RESET2_64:
     case PSCI_FEATURES:
-    /* H-244: Linux reads SMCCC_VERSION, and so leaves v1.0 with no 1.1
+    /* Linux reads SMCCC_VERSION, and so leaves v1.0 with no 1.1
      * conduit, only if this says it exists (psci_init_smccc). */
     case SMCCC_VERSION:
         return PSCI_RET_SUCCESS;
@@ -256,7 +256,7 @@ void psci_handle(struct arch_regs *regs)
         regs->x[0] = psci_cpu_on_guest(regs);
         break;
     case TRNG_VERSION:
-        /* H-244: every SMCCC 1.1 Linux probes it at boot; a quiet no. */
+        /* every SMCCC 1.1 Linux probes it at boot; a quiet no. */
         regs->x[0] = PSCI_RET_NOT_SUPPORTED;
         break;
     default:

@@ -3,9 +3,9 @@
 #define X86_SVM_AMDVI_TBL_H
 
 /*
- * HV-028/AMD (ADR-0043): the AMD-Vi formats -- a domain's v1 I/O page
+ * ADR-0043: the AMD-Vi formats -- a domain's v1 I/O page
  * table, the 256-bit device table entry, an interrupt remapping table
- * entry (HV-061), the IVRS table and an event log entry. Pure C over memory (the hypervisor is identity-mapped, so a table
+ * entry, the IVRS table and an event log entry. Pure C over memory (the hypervisor is identity-mapped, so a table
  * pointer is its physical address); the registers and commands are in
  * amd_iommu.c.
  */
@@ -46,7 +46,7 @@ void amdvi_dte_blocked(u64 dte[4]);
  * and its MSIs target-aborted (IV = 1, IntCtl = 00b, no table) -- the
  * guest may have left it programmed to aim one at any pCPU. */
 void amdvi_dte_released(u64 dte[4]);
-/* HV-061 (ADR-0044): a device's interrupt remapping table. The IOMMU
+/* ADR-0044: a device's interrupt remapping table. The IOMMU
  * indexes it with the message's data bits 10:0, so it has all 2048 entries
  * (IntTabLen 1011b): every index a device can send lands in its own table,
  * also on an IOMMU that does not check IntTabLen (QEMU 9.2 does not). An

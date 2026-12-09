@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
 /*
- * ACPI discovery (XL-019): just enough to find the CPUs and the IOAPIC,
- * and (HV-062) the PM1 control ports and \_S5 values that power it off.
+ * ACPI discovery: just enough to find the CPUs and the IOAPIC,
+ * and the PM1 control ports and \_S5 values that power it off.
  * Memory is identity-mapped, so table addresses are used directly.
  */
 #include "acpi.h"

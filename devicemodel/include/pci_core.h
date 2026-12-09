@@ -3,20 +3,20 @@
 #define DM_PCI_CORE_H
 
 /*
- * DM-012/common: the device model's PCI core -- configuration space, BARs
+ * the device model's PCI core -- configuration space, BARs
  * and their MMIO registration, on bus 0. A source-compatible subset of
  * ACRN devicemodel pci_core.h (bhyve's interface): the same names, member
  * names and callback signatures, so ACRN device code written with
  * designated initializers registers unchanged once the members it uses
- * exist (ADR-0024); see the DM-012/common spec for what virtio-pci adds. How the guest reaches
+ * exist (ADR-0024); see the PCI core spec for what virtio-pci adds. How the guest reaches
  * configuration space (CF8/CFC, ECAM) is the arch's: it calls
  * emulate_pci_cfgrw.
- * DM-006/AMD added capabilities and INTx (ACRN pci_emul_add_capability,
+ * Capabilities and INTx were added (ACRN pci_emul_add_capability,
  * pci_lintr_*), for virtio-pci.
- * HV-021 added MSI-X (ACRN pci_emul_add_msixcap, pci_generate_msix), for
+ * MSI-X was added (ACRN pci_emul_add_msixcap, pci_generate_msix), for
  * ivshmem's doorbell on arm64.
  * ponytail: bus 0, function 0, no MSI, no INTx sharing, no I/O
- * BARs (PCI0 has no I/O window, DM-014/AMD) -- each comes with the first
+ * BARs (PCI0 has no I/O window) -- each comes with the first
  * device that needs it.
  */
 #include <stdbool.h>
@@ -55,7 +55,7 @@
 #define PCIM_MSIXCTRL_MSIX_ENABLE    0x8000
 #define PCIM_MSIXCTRL_FUNCTION_MASK  0x4000
 #define PCIM_MSIX_VCTRL_MASK         0x1
-/* HV-021: vectors a device's MSI-X table may have here.
+/* vectors a device's MSI-X table may have here.
  * ponytail: a fixed table; size it from msgnum with the first device that
  * wants more than 8 vectors. */
 #define PCI_MSIX_MAX          8
@@ -95,14 +95,14 @@ struct pci_vdev_ops {
                           int baridx, uint64_t offset, int size, uint64_t value);
     uint64_t (*vdev_barread)(struct vmctx *ctx, int vcpu, struct pci_vdev *pi,
                              int baridx, uint64_t offset, int size);
-    /* DM-016 (bhyve's pe_baraddr; ACRN has none): memory BAR baridx went
+    /* bhyve's pe_baraddr (ACRN has none): memory BAR baridx went
      * into the MMIO table at `address` (enabled 1) or out of it (0) --
      * decoding turned on or off, or the guest moved it (out at the old
      * address, then in at the new one). After the core's own change; not
      * called for a move the table refused. Optional. */
     void (*vdev_baraddr)(struct vmctx *ctx, struct pci_vdev *pi, int baridx,
                          int enabled, uint64_t address);
-    /* H-284: the VM now exists, CREATED with its RAM and the bus's window
+    /* the VM now exists, CREATED with its RAM and the bus's window
      * declared (pci_vm_created): what needs it -- a BAR mapping -- can
      * happen now. Optional. */
     void (*vdev_vm_created)(struct vmctx *ctx, struct pci_vdev *pi);
@@ -121,12 +121,12 @@ struct pci_vdev {
         bool     asserted;  /* the device's line, before Interrupt Disable */
         bool     driven;    /* what the guest's line is (HIGH sent, no LOW since) */
         uint32_t ioapic_irq;    /* the guest line (GSI) */
-        /* HSM-010/AMD: -1, or an irqfd the HSM registered LEVEL for the
+        /* -1, or an irqfd the HSM registered LEVEL for the
          * line: HIGH goes out as a write to it (counted), LOW as before. */
         int      irqfd;
         unsigned long long irqfds;
     } lintr;
-    /* HV-021 (ACRN struct msix, reduced): the table at offset 0 of BAR
+    /* ACRN struct msix, reduced: the table at offset 0 of BAR
      * table_bar, the PBA at PCI_MSIX_PBA_OFFSET; capoff 0: no MSI-X. */
     struct {
         int      capoff;
@@ -146,7 +146,7 @@ struct pci_vdev {
 
 /* Start an empty bus 0 whose memory BARs come from [membase, memlimit). */
 void init_pci(struct vmctx *ctx, uint64_t membase, uint64_t memlimit);
-/* H-284 (launch_create, after the VM's RAM): declare the bus's window as
+/* launch_create, after the VM's RAM: declare the bus's window as
  * the VM's PCI MMIO window (ABI 1.9) and tell each device
  * (vdev_vm_created). Without a bus, nothing. */
 void pci_vm_created(struct vmctx *ctx);
@@ -169,13 +169,13 @@ int pci_emul_alloc_bar(struct pci_vdev *pdi, int idx, enum pcibar_type type, uin
 int emulate_pci_cfgrw(struct vmctx *ctx, int vcpu, int in, int bus, int slot, int func,
                       int coff, int bytes, uint32_t *value);
 
-/* DM-006/AMD: append a capability of caplen bytes (capdata[0] its ID; the
+/* append a capability of caplen bytes (capdata[0] its ID; the
  * next pointer is filled in) at the next dword from 0x40, linking it from
  * PCIR_CAP_PTR or the previous one and setting CAPPRESENT. The chain is
  * read-only to the guest. 0, or -ENOSPC past offset 255. */
 int pci_emul_add_capability(struct pci_vdev *dev, uint8_t *capdata, int caplen);
 
-/* DM-006/AMD: INTx. request: the device uses INTA; its line is the arch's
+/* INTx. request: the device uses INTA; its line is the arch's
  * pci_intx_gsi for the slot, written to INTLINE. 0, or -EBUSY: another
  * device already holds that line (sharing is not supported). assert / deassert drive the line as a level and track the
  * status register's Interrupt Status bit; with the command register's
@@ -187,7 +187,7 @@ void pci_lintr_deassert(struct pci_vdev *dev);
  * as its firmware tables describe it (x86: PCI0's _PRT). */
 uint32_t pci_intx_gsi(int slot, int pin);
 
-/* HV-021: MSI-X, as ACRN's. add_msixcap: msgnum vectors (1..PCI_MSIX_MAX,
+/* MSI-X, as ACRN's. add_msixcap: msgnum vectors (1..PCI_MSIX_MAX,
  * all masked, MSI-X off) in a 4 KB memory BAR barnum the device routes
  * its BAR accesses to pci_emul_msix_tread / twrite for; 0, -EINVAL, or
  * pci_emul_alloc_bar's / pci_emul_add_capability's error. generate:
@@ -203,7 +203,7 @@ void pci_generate_msix(struct pci_vdev *dev, int index);
  * vITS; x86: not yet). */
 bool pci_msix_supported(void);
 
-/* DM-012/common: the host bridge (ACRN hostbridge.c), for slot 0. */
+/* the host bridge (ACRN hostbridge.c), for slot 0. */
 extern struct pci_vdev_ops pci_ops_hostbridge;
 
 static inline void pci_set_cfgdata8(struct pci_vdev *d, int off, uint8_t v)

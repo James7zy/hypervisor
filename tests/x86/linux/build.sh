@@ -1,12 +1,12 @@
 #!/bin/sh
 # SPDX-License-Identifier: BSD-3-Clause
-# HV-054: build the x86 guest images outside the repo (build products, pinned
+# build the x86 guest images outside the repo (build products, pinned
 # by sha256 in tests/x86-linux-gate.sha256 for make test-x86-linux; only the
 # DM goes through the repo's build/dm/):
 #   $OUT/bzImage           x86_64 kernel (x86_64_defconfig + x86-linux.config)
 #   $OUT/initramfs.cpio.gz static x86_64 busybox, /init starts a shell,
-#                          /lib/hcver.ko (XL-020's hypercall privilege probe),
-#                          /lib/hsm.ko and /hsm_test (guest/hsm, HSM-007/AMD),
+#                          /lib/hcver.ko (the hypercall privilege probe),
+#                          /lib/hsm.ko and /hsm_test (guest/hsm),
 #                          /bin/hyper-dm (make dm-x86), /bin/hyper-trace
 #                          (make hyper-trace-x86), /resource_peek (guest/
 #                          resource_peek, VM2's way into a BAR), the input,
@@ -14,7 +14,7 @@
 #                          and /lib/gpio-mockup.ko, the passthrough gate's
 #                          /lib/edu_dma.ko and /lib/e1000e_msix.ko, and /guest/: the same
 #                          bzImage and the initramfs without /guest, for the
-#                          VM2 the DM boots (DM-002/AMD)
+#                          VM2 the DM boots
 # The arm64 kernel tree is configured in place, so it builds from a clean
 # copy under $OUT (Kbuild refuses O= on a configured tree); busybox builds
 # from its committed tree. objtool needs libelf headers on the build host;

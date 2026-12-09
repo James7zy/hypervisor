@@ -4,7 +4,7 @@
 
 /*
  * x86 part of the vCPU (ADR-0015). AMD SVM is the first real x86 backend
- * (ADR-0032, HV-052), Intel VMX the second (HV-058). No asm offset
+ * (ADR-0032), Intel VMX the second. No asm offset
  * macros: svm/svm_run.S and vmx/vmx_run.S index struct arch_regs by its
  * fixed layout.
  */
@@ -27,8 +27,8 @@ struct vcpu_arch {
     u8  fx[512] __attribute__((aligned(16)));   /* FXSAVE image */
 };
 
-/* The NPT root, from the page pool (HV-045/AMD); the ASID is the config's
- * vmid. X86=vmx: the EPT root (HV-058). */
+/* The NPT root, from the page pool; the ASID is the config's
+ * vmid. X86=vmx: the EPT root. */
 struct vm_arch {
     u64 npt_root;
 };

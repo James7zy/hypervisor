@@ -81,9 +81,9 @@ void el2_irq_handler(void)
             hv_restore();          /* noreturn: run loop re-picks */
         }
 
-        cv->stats.kick++;          /* HV-022: this pCPU took a cross-core kick */
+        cv->stats.kick++;          /* this pCPU took a cross-core kick */
 
-        /* HV-034: a vCPU was queued here while cv's wfi went untrapped:
+        /* a vCPU was queued here while cv's wfi went untrapped:
          * trap it again, so cv's next wfi yields now, not at the quantum's
          * end. Live only when cv's guest is what this IRQ interrupted. */
         if ((cv->arch.hcr_el2 & HCR_EL2_TWI) == 0ULL &&
@@ -103,7 +103,7 @@ void el2_irq_handler(void)
 
         /* Fill the current vCPU's LRs from its pending SGIs and SPIs: a
          * remote publisher only set a pending bit and kicked this pCPU,
-         * which alone writes its live LRs (HV-042/ARM). A kick for a queued
+         * which alone writes its live LRs. A kick for a queued
          * sibling, or plain IPI traffic, finds nothing new -- its resume
          * flushes. */
         vgic_flush(cv);
@@ -136,9 +136,9 @@ void el2_irq_handler(void)
             gic_ppi_set_enable(current_vcpu_id(), BOARD_VTIMER_IRQ, false);
         }
     } else if (intid == BOARD_VGIC_MAINT_IRQ) {
-        /* EOI maintenance (M11 C T2, HV-042): the guest deactivated an LR
+        /* EOI maintenance (M11 C T2): the guest deactivated an LR
          * that vgic_flush marked EOI because leftovers were waiting, or
-         * because it is a level line to resample (HV-042/ARM-b).
+         * because it is a level line to resample.
          * Refilling (or zeroing) the free slot removes the level
          * condition, so a full deactivate is storm-free. The live LRs are
          * cur_vcpu's in every context that can take this (masked sched
@@ -146,7 +146,7 @@ void el2_irq_handler(void)
         struct vcpu *cv = current_vcpu();
         if (cv != NULL) {
             cv->stats.maint++;
-            vgic_flush(cv);          /* refill the freed slot (HV-042/ARM) */
+            vgic_flush(cv);          /* refill the freed slot */
         }
         gic_priority_drop(intid);
         gic_deactivate(intid);
@@ -185,9 +185,9 @@ void el2_irq_handler(void)
         console_rx_drain();
         gic_priority_drop(intid);
         gic_deactivate(intid);
-#endif  /* release (HV-030): SPI 33 is the Service VM's, via ptdev */
+#endif  /* release: SPI 33 is the Service VM's, via ptdev */
     } else if (intid >= ITS_LPI_BASE) {
-        /* HV-061/ARM (ADR-0044): a passed-through function's MSI, LPI
+        /* ADR-0044: a passed-through function's MSI, LPI
          * 8192 + slot k (gic_its.c), injected as the guest's message
          * through its vITS right here (safe in this context: see
          * vits_inject_msi). An LPI has no active state: priority drop
@@ -195,7 +195,7 @@ void el2_irq_handler(void)
         (void)ptdev_msi_irq(intid - ITS_LPI_BASE);
         gic_priority_drop(intid);
     } else if (ptdev_irq(intid)) {
-        /* HV-019/ARM: a passed-through SPI, now pending on its virq line.
+        /* a passed-through SPI, now pending on its virq line.
          * Priority-drop only: it stays Active until the guest deactivates
          * the HW=1 list register linked to it (same rule as the vtimer,
          * ADR-0001), so a level source cannot storm meanwhile.

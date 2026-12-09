@@ -23,7 +23,7 @@ struct vcpu;
  * after this much time on the pCPU, so two RUNNING/RUNNABLE vCPUs on one
  * pCPU make progress without either yielding. 10 ms @ 100 Hz: safe on QEMU
  * TCG and real hardware alike. sched_loop arms it as an hv_timer in
- * cpu_arch_timer_freq() counts (HV-042/AMD slice A, ADR-0041 rule 5). */
+ * cpu_arch_timer_freq() counts (ADR-0041 rule 5). */
 #define SCHED_QUANTUM_MS 10
 
 void          sched_init(void);             /* build + fill NR_CPUS queues */
@@ -31,7 +31,7 @@ struct vcpu  *sched_pick(u32 pcpu);         /* rotate out the next; NULL if idle
 void          sched_yield_cur(void);        /* re-enqueue the current vCPU */
 void          sched_enqueue(struct vcpu *v);/* CPU_ON / wake (idempotent) */
 void          sched_wake(struct vcpu *v);  /* BLOCKED only: WAKE + enqueue + kick */
-/* HV-023b: BLOCKED_IO only: WAKE_IO + enqueue + kick. An ordinary interrupt
+/* BLOCKED_IO only: WAKE_IO + enqueue + kick. An ordinary interrupt
  * wake (sched_wake) must never move an IO-waiting vCPU. */
 void          sched_wake_io(struct vcpu *v);
 /* Asynchronous pause requests every affinity CPU's safe point. Resume queues

@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
 /*
- * HV-061/ARM (ADR-0044): the physical GICv3 ITS at BOARD_GIC_ITS_BASE, as
+ * ADR-0044: the physical GICv3 ITS at BOARD_GIC_ITS_BASE, as
  * the remapping table of passed-through functions' MSIs. It knows slots,
  * DeviceIDs, EventIDs and pCPUs, not VMs: guest/vm.c's vm_arch_msi_bind /
  * unbind decide what to map (current-architecture: physical GIC apart from
@@ -185,7 +185,7 @@ static const char *its_setup(void)
         u64 type = GITS_BASER_TYPE(rd64(its_reg(GITS_BASER0 + 8U * n)));
         u32 bits = its_dev_bits(typer);
 
-        /* HV-064/ARM-b: as many DeviceIDs as the slot holds at the ITS's
+        /* as many DeviceIDs as the slot holds at the ITS's
          * entry size, from 16 bits down to bus 0's 8. */
         while (type == GITS_BASER_DEVICE && bits >= ITS_DEV_MIN_BITS &&
                !baser_set(n, pa_of(t->dev), 1U << bits, ITS_DEV_TABLE_MAX))
@@ -249,7 +249,7 @@ void gic_its_cpu_init(u32 cpu)
 }
 
 /* Under ptdev_lock (ptdev_msi_set / clear / retarget, never in an
- * interrupt handler). HV-061/ARM-b: a slot in use follows `cpu` with a
+ * interrupt handler). A slot in use follows `cpu` with a
  * MOVI -- the guest moved the interrupt; to a pCPU whose redistributor
  * takes no LPIs it stays where it is (the vITS still kicks the vCPU). */
 int gic_its_map(u16 dev, u32 ev, u32 k, u32 cpu)

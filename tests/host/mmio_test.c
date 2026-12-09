@@ -3,7 +3,7 @@
 #include <vm.h>
 #include "host_test.h"
 
-/* XL-012: each VM has its own bus; two buses here, independent of vm[]. */
+/* each VM has its own bus; two buses here, independent of vm[]. */
 static struct vm va, vb;
 
 struct capture {
@@ -60,7 +60,7 @@ void test_mmio(void)
         TEST_ASSERT(mmio_bus_register(&va, 0x2000 + 0x100 * i, 0x100, capture_handler, &cap) == 0);
     TEST_ASSERT(mmio_bus_register(&va, 0x8000, 0x100, capture_handler, &cap) == -1);
 
-    /* XL-012: the other VM's bus is untouched by all of the above -- empty,
+    /* the other VM's bus is untouched by all of the above -- empty,
      * with its own eight slots -- and the same address registered on both
      * reaches each VM's own device. */
     struct capture cb = { .ret = 0 };
@@ -78,7 +78,7 @@ void test_mmio(void)
     for (int i = 1; i < 8; i++)
         TEST_ASSERT(mmio_bus_register(&vb, 0x2000 + 0x100 * i, 0x100, capture_handler, &cb) == 0);
     TEST_ASSERT(mmio_bus_register(&vb, 0x9000, 0x100, capture_handler, &cb) == -1);
-    /* HV-037/ARM: a region goes by its base; the rest still answer and
+    /* a region goes by its base; the rest still answer and
      * its slot takes a new one. */
     TEST_ASSERT(mmio_bus_unregister(&vb, 0x1080) == -1 && mmio_bus_unregister(&vb, 0x1000) == 0);
     TEST_ASSERT(!mmio_bus_has(&vb, 0x1080) && mmio_bus_unregister(&vb, 0x1000) == -1);
@@ -86,7 +86,7 @@ void test_mmio(void)
     TEST_ASSERT(mmio_bus_register(&vb, 0x9000, 0x100, capture_handler, &cb) == 0 &&
                 mmio_bus_has(&vb, 0x9000));
 
-    /* HV-053: the port I/O bus is the same table, apart from the MMIO
+    /* the port I/O bus is the same table, apart from the MMIO
      * one: a port reaches only its PIO region, an address only MMIO. */
     struct vm vc = { 0 };
     struct capture cp = { .ret = 0 }, cm = { .ret = 0 };
@@ -105,7 +105,7 @@ void test_mmio(void)
     a.addr = 0x3F8;
     TEST_ASSERT(pio_bus_dispatch(&vc, &a) == -1);    /* handler failure */
 
-    /* HV-053: an access running past the end of its region (x86 allows
+    /* an access running past the end of its region (x86 allows
      * unaligned ones) reaches no handler; one ending at the end does. */
     cp.ret = 0;
     cp.calls = 0;

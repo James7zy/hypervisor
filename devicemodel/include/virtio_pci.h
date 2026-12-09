@@ -3,7 +3,7 @@
 #define DM_VIRTIO_PCI_H
 
 /*
- * DM-006/AMD: the virtio-pci transport, modern only (virtio 1.x 4.1, no
+ * the virtio-pci transport, modern only (virtio 1.x 4.1, no
  * legacy I/O BAR, ADR-0011), INTx only (no MSI-X). One 64-bit memory BAR
  * holds the four structures the vendor capabilities point at -- ACRN
  * virtio.c's modern layout: common, ISR, device and notify configuration,
@@ -34,7 +34,7 @@ struct virtio_pci_dev {
     uint16_t queue_sel;
     uint64_t drv_features;          /* assembled from both driver windows */
     uint16_t qmax[VIRTIO_PCI_MAX_QUEUES];   /* backend's ring maxima */
-    /* HSM-010/AMD (virtio_where.eventfds): once set, kick_fd[q] is queue
+    /* virtio_where.eventfds: once set, kick_fd[q] is queue
      * q's ioeventfd -- on its doorbell while the BAR decodes -- and the
      * line has an irqfd (pi->lintr.irqfd). */
     int eventfds;
@@ -44,7 +44,7 @@ struct virtio_pci_dev {
     unsigned long long io_notifies, kicks;
 };
 
-/* HSM-010/AMD: as virtio_mmio_eventfd_counts, over the devices on
+/* as virtio_mmio_eventfd_counts, over the devices on
  * eventfds; irqfds is their lines' irqfd writes. */
 void virtio_pci_eventfd_counts(unsigned long long *io_notifies,
                                unsigned long long *kicks, unsigned long long *irqfds);

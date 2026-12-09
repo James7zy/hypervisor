@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
-/* HV-021: the virtual ITS -- registers, the command subset, MSI translation
+/* the virtual ITS -- registers, the command subset, MSI translation
  * and its drops, and (R3) that guest-programmed table addresses can never
  * make it touch memory outside the VM's RAM: every map_ram here is checked
  * against the one buffer standing in for that RAM. */
@@ -37,7 +37,7 @@ const struct vm_config vm_configs[NR_VMS] = {
 static const struct vm_config cfg1 = {
     .load_order = VM_LOAD_POST_LAUNCHED, .mem_base = RAM, .mem_size = RAM_SZ,
 };
-/* HV-061/ARM: static VMs, with and without a PCI function. Their RAM is
+/* static VMs, with and without a PCI function. Their RAM is
  * their own (ram_pa), here from PA + 0x18000: CMDQ and ITT inside it, DEVT
  * and COLT -- Service VM pages to the fake Stage-2 -- outside. */
 static const struct vm_config cfg_static = {
@@ -97,7 +97,7 @@ void vgic_inject_spi(struct vcpu *target, u32 intid)
 
 void vgic_vm_refill(struct vm *m) { (void)m; refills++; }
 
-/* HV-061/ARM-b: what the bind would see when a command moved an event --
+/* what the bind would see when a command moved an event --
  * asked only with the vITS lock free (else the bind would deadlock). */
 static int retargets, retarget_locked;
 static u32 rt_dev, rt_ev, rt_vcpu;
@@ -256,7 +256,7 @@ int main(void)
     DISCARD(8, 3);                                                   /* nothing there */
     TEST_ASSERT(errs() == 2);
 
-    /* HV-061/ARM-b: MOVI. Event 5 of device 8 (LPI 8202, bit 10) is on
+    /* MOVI. Event 5 of device 8 (LPI 8202, bit 10) is on
      * collection 1 (vCPU0); collection 0 is vCPU1. The ITE takes the new
      * ICID, a pending LPI moves with it, and the passed-through MSIs are
      * retargeted after the lock is dropped, seeing the new vCPU. */
@@ -384,7 +384,7 @@ int main(void)
     wr32(GITS_TRANSLATER, 3);
     TEST_ASSERT(injected == 0);
 
-    /* HV-061/ARM: a static VM given a PCI function has a vITS, one without
+    /* a static VM given a PCI function has a vITS, one without
      * none; its tables must be in its own RAM, not merely in a Service VM
      * page. */
     struct vm plain = { .config = &cfg_static_nopt };

@@ -2,7 +2,7 @@
 #ifndef DM_VIRTIO_GPIO_H
 #define DM_VIRTIO_GPIO_H
 
-/* DM-022: the virtio GPIO controller (virtio 1.2 5.20): lines of one
+/* the virtio GPIO controller (virtio 1.2 5.20): lines of one
  * Service VM gpiochip forwarded under an allow-list, with edge interrupts
  * on the eventq (devicemodel/hw/virtio_gpio.c). */
 #include <stdint.h>

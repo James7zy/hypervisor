@@ -15,7 +15,7 @@ static inline void cpu_arch_relax(void);               /* spin-wait hint */
  * deliberately small: a ticket lock with the required acquire/release barriers.
  * Protects printk, vuart device state, and the arch's per-VM interrupt-controller
  * emulation state. The second-stage tables change only under the arch's table
- * lock (HSM-004 region edits, HV-045 create/destroy);
+ * lock (memory-region edits, VM create/destroy);
  * per-CPU timer and IPI live registers remain owned by their target CPU.
  * Locks do NOT mask interrupts. Current callers run with hypervisor interrupts
  * masked (boot or exception entry), and must not unmask while holding a lock.

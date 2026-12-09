@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
-/* DM-012/AMD, DM-006/AMD: x86 port and MMIO forwarding (vendor-neutral) --
+/* x86 port and MMIO forwarding (vendor-neutral) --
  * only a DM-launched VM forwards, only CF8-CFF; a busy slot or a lost state race undoes
  * everything; the width comes back once; an IN merges into RAX by width. */
 #include <stdio.h>
@@ -76,7 +76,7 @@ static void test_forward(void)
                 !v->io_wait.is_write && x86_pio_take(v) == 2);
 }
 
-/* DM-006/AMD: MMIO goes out at any GPA, typed MMIO with the full 64-bit
+/* MMIO goes out at any GPA, typed MMIO with the full 64-bit
  * value, and resets a stale port width so its answer is not taken for an IN. */
 static void test_mmio_fwd(void)
 {
@@ -118,7 +118,7 @@ static void test_mmio_fwd(void)
     TEST_ASSERT(!x86_mmio_forward(v, &ld) && v->state == VCPU_RUNNING && !v->io_wait.active);
 }
 
-/* DM-013: a real-time VM has no device model at run time -- a port or an
+/* a real-time VM has no device model at run time -- a port or an
  * MMIO access stays here, as a static VM's does. */
 static void test_rt(void)
 {

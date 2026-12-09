@@ -15,7 +15,7 @@
  * spins; returns the number of instruction words (at most 23). It first
  * reads the PL011's UARTIFLS with a post-indexed load (ISV=0), so the
  * hypervisor has to fetch that instruction from the DM-supplied RAM.
- * HSM-009: with `dev` (an assigned platform device's base, 0 none) it
+ * with `dev` (an assigned platform device's base, 0 none) it
  * also stores the 32-bit word at dev + 0xFE0 (AMBA PeripheralID0) at
  * addr + 4, before the magic.
  */
@@ -30,7 +30,7 @@ size_t launch_stub(uint32_t out[LAUNCH_STUB_WORDS], uint64_t addr, uint64_t magi
  * on stdout. */
 int launch_test(struct vmctx *ctx);
 
-/* arm64 only. DM-002/ARM: an arm64 Image header (Documentation/arm64/booting.rst) that
+/* arm64 only. An arm64 Image header (Documentation/arm64/booting.rst) that
  * fits this layout: magic, little-endian, image_size set, text_offset
  * matching the slot's entry. *span is what it occupies once running
  * (bss included); 0, -EINVAL, or -EFBIG if it would reach the DTB. */
@@ -41,7 +41,7 @@ int image_check(const uint8_t *hdr, size_t file_len, uint64_t *span);
  * addresses, build its device tree with bootargs and a virtio-mmio node
  * per line taken in ctx->irqs, start it, and run until *stop -- serving
  * io_reqs into *st when there are devices (st must then be given); then
- * pause to quiescence and destroy. 0 when all of it worked. DM-013: a
+ * pause to quiescence and destroy. 0 when all of it worked. A
  * real-time VM (ctx->rtvm) still running at *stop is left running. */
 struct dm_stats;
 int launch_boot(struct vmctx *ctx, const char *kernel, const char *ramdisk,
@@ -62,7 +62,7 @@ int guest_check(const struct vmctx *ctx, int serving);
 /* pt INTx: the host interrupt the board wires INTA of PCI function `bdf`
  * to, and the guest line the guest's tables route it to (x86 GSIs, arm64
  * INTIDs); -EINVAL when the layout has none for it; -ENOENT when the
- * function goes without INTx (arm64, HV-064/ARM-b: behind a root port --
+ * function goes without INTx (arm64, behind a root port --
  * the guest sees it elsewhere; MSI only).
  * shortcut: INTA -- the Service VM cannot read the function's Interrupt
  * Pin (the hypervisor owns its configuration space); have HC_DEV_ASSIGN

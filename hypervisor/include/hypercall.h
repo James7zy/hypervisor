@@ -3,11 +3,11 @@
 #define HV_INCLUDE_HYPERCALL_H
 
 /*
- * HV-005: the guest <-> hypervisor call ABI, generic side. The call table
+ * the guest <-> hypervisor call ABI, generic side. The call table
  * lives outside arch/ so it is host-testable and a second architecture only
  * swaps the trap entry around the same dispatch.
  *
- * XL-010 (ADR-0034): the generic layer knows only the call number,
+ * ADR-0034: the generic layer knows only the call number,
  * (module << 8) | index; how a guest encodes it in its trap instruction is
  * the arch's (<arch/hypercall.h>). Numbers are append-only: one that has
  * shipped keeps its value and its meaning, a retired one is never reused.
@@ -50,7 +50,7 @@ struct vm;
 #define HC_VM_START     HC_NR(HC_MOD_VM, 4)
 #define HC_VM_RESET     HC_NR(HC_MOD_VM, 5)
 #define HC_VM_DESTROY   HC_NR(HC_MOD_VM, 6)
-/* ABI 1.8 (HSM-003), Service VM only: a1 = target vmid, a2 = the pCPU
+/* ABI 1.8, Service VM only: a1 = target vmid, a2 = the pCPU
  * (logical number) of vCPU i in bits [8i+7:8i], a3 = how many vCPUs a2
  * describes (the VM's count), a4 = flags (HC_AFFINITY_RT; others MBZ);
  * a2's bytes past a3 MBZ. The target must be a CREATED post-launched VM;
@@ -68,21 +68,21 @@ struct vm;
  * the window. EPERM: a static VM; EINVAL: not CREATED, or malformed. */
 #define HC_VM_SET_MMIO_WINDOW HC_NR(HC_MOD_VM, 8)
 /* Service VM only: a1 = target vmid; returns the guest-physical address of
- * the target's io_req page in the caller's address space (HV-025b). */
+ * the target's io_req page in the caller's address space. */
 #define HC_IO_REQ_PAGE  HC_NR(HC_MOD_IO, 0)
 /* Service VM only: a1 = target vmid, a2 = target vCPU index. The slot must
- * be COMPLETE and the vCPU BLOCKED_IO; consumes the result and wakes it
- * (HV-023b). HC_EBUSY means "not yet" and may be retried. HC_ENODEV
+ * be COMPLETE and the vCPU BLOCKED_IO; consumes the result and wakes it.
+ * HC_EBUSY means "not yet" and may be retried. HC_ENODEV
  * also answers a completion nobody waits for any more -- its vCPU was
- * reset or rebooted under it (HV-047) -- after freeing the slot: drop it. */
+ * reset or rebooted under it -- after freeing the slot: drop it. */
 #define HC_IO_REQ_DONE  HC_NR(HC_MOD_IO, 1)
-/* Service VM only, HSM-004. MEM_REGION: a1 = target vmid, a2 = op[1:0] |
- * R/W/X | memtype (XL-010, ADR-0034; MAP and PROTECT need R, UNMAP takes no
+/* Service VM only. MEM_REGION: a1 = target vmid, a2 = op[1:0] |
+ * R/W/X | memtype (ADR-0034; MAP and PROTECT need R, UNMAP takes no
  * attribute bits), a3 = ipa, a4 = source GPA in the caller's space (MAP),
  * a5 = len. The target
  * must be paused and not the caller; the op is atomic and 4 KB granular, and
- * MAP translates every source page with the caller's second-stage mapping
- * (HV-039). GPA2HPA: a1 = vmid, a2 = gpa; returns the host PA. */
+ * MAP translates every source page with the caller's second-stage mapping.
+ * GPA2HPA: a1 = vmid, a2 = gpa; returns the host PA. */
 #define HC_MOD_MEM      3
 #define HC_VM_MEM_REGION HC_NR(HC_MOD_MEM, 0)
 #define HC_VM_GPA2HPA    HC_NR(HC_MOD_MEM, 1)
@@ -110,7 +110,7 @@ struct vm;
 #define HC_MOD_IRQ       4
 /* HC_NR(HC_MOD_IRQ, 0), the 0.4 pulse-only INJECT_IRQ, is retired (ADR-0034):
  * it answers HC_ENOSYS and the number is never reused. */
-/* XL-004, Service VM only: a1 = physical interrupt number; returns the owner word
+/* Service VM only: a1 = physical interrupt number; returns the owner word
  * (bits[1:0] owner, bits[15:8] vmid). Unassigned is a valid answer, out of
  * range is EINVAL. */
 #define HC_IRQ_OWNER_QUERY HC_NR(HC_MOD_IRQ, 1)
@@ -118,7 +118,7 @@ struct vm;
 #define HC_IRQ_OWNER_HYP        1ULL
 #define HC_IRQ_OWNER_SERVICE    2ULL
 #define HC_IRQ_OWNER_USER_VM    3ULL
-/* XL-010, Service VM only: a1 = target vmid, a2 = virq (the target's line
+/* Service VM only: a1 = target vmid, a2 = virq (the target's line
  * number; which controller input it is, is the arch's), a3 = op. LOW/HIGH
  * drive a level line, PULSE delivers one edge; an unclaimed line is claimed
  * by this first use (ACRN set_irqline). */
@@ -126,14 +126,14 @@ struct vm;
 #define HC_IRQLINE_LOW   0ULL
 #define HC_IRQLINE_HIGH  1ULL
 #define HC_IRQLINE_PULSE 2ULL
-/* ABI 1.10 (HV-021), Service VM only (ACRN inject_msi): a1 = target vmid
+/* ABI 1.10, Service VM only (ACRN inject_msi): a1 = target vmid
  * (never the caller), a2 = the MSI's address, a3 = its data, a4 = the
  * sending device -- arm64 the ITS DeviceID, the PCI BDF (bus << 8 | dev <<
  * 3 | fn). arm64: a2 must be the target's GITS_TRANSLATER and a3 the
  * EventID; ENODEV: no vCPU on, or the guest's ITS tables do not translate
  * it (dropped, counted); EINVAL: anything else malformed. x86: HC_ENOSYS. */
 #define HC_VM_INJECT_MSI HC_NR(HC_MOD_IRQ, 3)
-/* HSM-006, Service VM only (ACRN set/reset_ptdev_intr_info). ASSIGN: a1 =
+/* Service VM only (ACRN set/reset_ptdev_intr_info). ASSIGN: a1 =
  * target vmid, a2 = physical interrupt number, a3 = the target's virq, a4 =
  * flags (bit0 = level; others MBZ). RELEASE: a1 = vmid, a2 = physical
  * number. Which physical numbers can pass through is the arch's call. */
@@ -148,7 +148,7 @@ struct vm;
  * when the interval ends. Cleared when the target is reset or destroyed. */
 #define HC_VM_IRQ_THROTTLE HC_NR(HC_MOD_IRQ, 6)
 #define HC_IRQ_THROTTLE_MAX_US 1000000ULL
-/* ABI 1.7, Service VM only (HSM-009, ACRN assign/deassign_pcidev and
+/* ABI 1.7, Service VM only (ACRN assign/deassign_pcidev and
  * _mmiodev): a1 = target vmid (never the caller), a2 = the device -- arm64
  * the physical MMIO base of a platform device the board lists, x86 the PCI
  * BDF (segment 0). The target must be CREATED: a device arrives before the

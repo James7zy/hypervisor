@@ -2,7 +2,7 @@
 #ifndef DM_VIRTIO_INPUT_H
 #define DM_VIRTIO_INPUT_H
 
-/* DM-020: a virtio-input device (virtio 1.x 5.8) that is one Service VM
+/* a virtio-input device (virtio 1.x 5.8) that is one Service VM
  * evdev device: its config answers come from the evdev's EVIOCG* ioctls,
  * its events go to the event queue, and the driver's status events (LEDs,
  * sounds) are written back to the evdev. */

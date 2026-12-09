@@ -1,8 +1,8 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
-/* HV-019/AMD: the host I/O APIC driver against a fake register window --
+/* the host I/O APIC driver against a fake register window --
  * the redirection entry's encoding, every pin masked at init, a route
  * unmasked, the mask on arrival and the unmask on the guest's EOI keeping
- * the route, and the GSI <-> vector mapping. HV-028/Intel-IR: a route is
+ * the route, and the GSI <-> vector mapping. A route is
  * what the IOMMU backend makes of the entry (x86_iommu_rte). */
 #include "host_test.h"
 #include "../../hypervisor/arch/x86/common/ioapic.h"

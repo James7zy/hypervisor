@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: BSD-3-Clause
 # Device drivers this board's hardware needs (paths relative to hypervisor/).
-# HV-030: the release build has no UART driver, so a stray uart_* call
+# the release build has no UART driver, so a stray uart_* call
 # fails to link instead of touching the Service VM's UART.
 board-drivers :=
 ifneq ($(filter -DCONFIG_DEBUG_UART=1,$(CONFIG_DEFS)),)

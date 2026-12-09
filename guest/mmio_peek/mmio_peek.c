@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /*
- * mmio_peek: the Linux gate's stand-in for /dev/mem (DM-015/ARM). The gate
+ * mmio_peek: the Linux gate's stand-in for /dev/mem. The gate
  * kernel has neither CONFIG_DEVMEM nor a driver for the DM's PL031, so VM2
  * reaches its registers through this module. Each load does `count`
  * accesses of `size` bytes from `addr` and leaves what it read in the `val`

@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
-/* HV-046/common: per-VM map registry (see vm_memmap.h). */
+/* per-VM map registry (see vm_memmap.h). */
 #include <vm_memmap.h>
 
 #define PG_MASK 0xFFFULL

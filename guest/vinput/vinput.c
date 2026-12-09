@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
 /*
- * vinput: the Linux gate's two ends of the DM's virtio-input (DM-020).
+ * vinput: the Linux gate's two ends of the DM's virtio-input.
  *
  *   vinput src NAME         Service VM: create a uinput device -- KEY_A,
  *                           BTN_LEFT, REL_X/Y, ABS_X, LED_NUML/CAPSL,

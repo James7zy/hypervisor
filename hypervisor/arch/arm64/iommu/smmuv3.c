@@ -1,9 +1,9 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
 /*
- * HV-028/ARM (ADR-0043): the SMMUv3 backend of the iommu_arch_* hooks.
+ * ADR-0043: the SMMUv3 backend of the iommu_arch_* hooks.
  *
  * One SMMU, at the board's BOARD_SMMUV3_BASE, Stage 2 only (no context
- * descriptors). HV-064: a two-level stream table over 16-bit StreamIDs
+ * descriptors). A two-level stream table over 16-bit StreamIDs
  * (= BDF, any bus): every L1 descriptor invalid -- the SMMU terminates the
  * StreamIDs under it -- until iommu_arch_attach gives the first of its 64
  * StreamIDs a device; that L2 page (from the pool, kept from then on)
@@ -230,7 +230,7 @@ int iommu_arch_map(struct vm *m, u64 gpa, u64 pa, u64 len)
     u64 **r = &roots[m->id];
     bool flush = false;
     u64 wi, wp;
-    /* HV-061/ARM: the ITS doorbell is a register, not RAM (Linux maps its
+    /* the ITS doorbell is a register, not RAM (Linux maps its
      * MSI page IOMMU_MMIO too). */
     u32 attr = iommu_arch_msi_window(&wi, &wp) && pa == wp ? S2_ATTR_DEVICE_nGnRE
                                                            : S2_ATTR_NORMAL_WB;

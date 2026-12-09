@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
 /*
- * SVM case "mmio_isv0_mmu" (H-176, HV-023a verification gap): run the ISV=0
+ * SVM case "mmio_isv0_mmu" (verification gap): run the ISV=0
  * non-identity fetch path with the guest Stage-1 MMU on.
  *
  * The guest builds a 4 KB-granule Stage-1 table with three 1 GB blocks:

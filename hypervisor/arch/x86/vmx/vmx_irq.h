@@ -3,7 +3,7 @@
 #define X86_VMX_IRQ_H
 
 /*
- * Interrupt injection on VMX (HV-042/Intel; ACRN guest/virq.c
+ * Interrupt injection on VMX (ACRN guest/virq.c
  * acrn_inject_pending_intr and the TPR-shadow part of guest/vlapic.c):
  * pure C over vmx_regs and the vLAPIC model, host-tested. vmx.c writes the
  * VMCS controls these return; the policy is vlapic_flush's, shared with

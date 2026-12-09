@@ -6,7 +6,7 @@
 const char      board_name[]    = "qemu_virt";
 const uintptr_t board_uart_base = BOARD_UART_BASE;
 
-/* XL-004: this board's initial EL2 INTID claims. Keep equal to what
+/* this board's initial EL2 INTID claims. Keep equal to what
  * irq_handler.c dispatches by INTID; a new EL2 INTID must appear here. */
 void board_irq_owners_init(void)
 {

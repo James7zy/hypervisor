@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
 /*
- * HSM-009/ARM host test: run-time assignment of the board's platform
+ * Host test: run-time assignment of the board's platform
  * devices (arch/arm64/guest/pt_mmio.c) over a fake Stage-2 that records
  * the region ops. Built twice: PT_CLAIM gives VM1's configuration the
  * PL061 page as a device window, which takes it out of run-time hands.
@@ -36,7 +36,7 @@ int vm_arch_mem_region(struct vm *m, u32 op, u64 ipa, u64 pa, u64 len, u32 prot)
 
 #define PL061 0x09030000ULL
 
-/* HV-037/ARM: ids up to 0xFFFF are PCI functions (pt_pci.c's). */
+/* ids up to 0xFFFF are PCI functions (pt_pci.c's). */
 static u32 pci_calls, pci_bdf;
 static struct vm *pci_vm;
 int pt_pci_dev_assign(struct vm *m, u32 bdf) { pci_calls++; pci_vm = m; pci_bdf = bdf; return 7; }

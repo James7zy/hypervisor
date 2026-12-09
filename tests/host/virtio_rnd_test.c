@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
-/* DM-019: ACRN's virtio-rnd backend driven through the virtio-mmio
+/* ACRN's virtio-rnd backend driven through the virtio-mmio
  * registers like a guest driver, its entropy source a pipe the test
  * fills: what reaches the guest, and how much, is known exactly. */
 #include <errno.h>
@@ -34,7 +34,7 @@ int vm_set_gsi_irq(struct vmctx *ctx, uint32_t gsi, uint32_t op)
     return 0;
 }
 
-/* HSM-010: the transport's eventfd path, which this backend does not take. */
+/* the transport's eventfd path, which this backend does not take. */
 int vm_ioeventfd(struct vmctx *ctx, struct hv_hsm_ioeventfd *a)
 {
     (void)ctx; (void)a;

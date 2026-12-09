@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
-/* DM-010: the HSM test device (hyper-dm --test-dev). It answers the 4-byte
+/* the HSM test device (hyper-dm --test-dev). It answers the 4-byte
  * test address of the HSM contract -- test-only per ADR-0035 -- so the gate
  * can prove a request reaches a registered device: reads return the test
  * magic, writes are accepted and dropped. */
@@ -18,7 +18,7 @@ static int testdev_access(struct vmctx *ctx, int vcpu, int dir, uint64_t addr,
     return 0;
 }
 
-/* DM-006/ARM: a virtio-mmio device no guest driver claims, at an IPA the
+/* a virtio-mmio device no guest driver claims, at an IPA the
  * user VM's Stage-2 leaves unmapped (so it is forwarded here), on VM1's
  * line 97 (SPI 65). The VM1 device tree carries the matching node. */
 #define VTEST_IPA  0x0b000000ULL
@@ -53,7 +53,7 @@ int testdev_init(struct vmctx *ctx)
 
     if (rc != 0)
         return rc;
-    /* XL-017: prove the window shows VM1's own memory -- its device tree
+    /* prove the window shows VM1's own memory -- its device tree
      * (loaded at guest-physical 0x42000000, board.h BOARD_LINUX_DTB_IPA)
      * starts with the FDT magic, big-endian d0 0d fe ed. */
     const uint8_t *fdt = paddr_guest2host(ctx, 0x42000000ULL, 4);

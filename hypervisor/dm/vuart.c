@@ -2,7 +2,7 @@
 /*
  * The "vuart": per-VM trap-and-emulate console. One backend -- the RX ring,
  * whole-line TX for VMs without the console's focus, focus and reset -- and
- * a register front end per board (HV-053, two compile-time Adapters over the
+ * a register front end per board (two compile-time Adapters over the
  * one backend): PL011 on
  * the MMIO bus (arm64), or, with CONFIG_VUART_NS16550, a 16550 on the port
  * I/O bus (x86, COM1). The PL011 description:
@@ -13,12 +13,12 @@
  * guest access traps here instead of touching hardware.
  * TX: the console's focused VM goes straight to the physical UART via
  * console_putc (serialized with printk under the same lock); every other
- * VM's output is gathered into whole lines printed as "[vmN] line" (DM-011).
+ * VM's output is gathered into whole lines printed as "[vmN] line".
  * RX is filled by the hypervisor's IRQ handler draining the physical FIFO
  * and calling vuart_rx() (console_rx_drain, dm/console.c); a full ring
  * drops and counts the byte instead of stopping the drain.
  *
- * Registered once at boot on every VM's own MMIO bus (XL-012), at that VM's
+ * Registered once at boot on every VM's own MMIO bus, at that VM's
  * vuart_base; the handler resolves the faulting VM per-access via
  * current_vcpu()->owner, matching the arch's
  * interrupt-controller emulation (arm64: vgic_v3_mmio.c). The guest's own
@@ -56,10 +56,10 @@ struct vuart {
     u32 rx_head, rx_tail;        /* head==tail -> empty */
     u32 imsc, ris;               /* interrupt mask / raw status      */
     u32 ibrd, fbrd, lcr_h, cr, ifls;  /* stored, no modelled effect  */
-    u8  ier, lcr, mcr, scr, dll, dlm, fcr; /* 16550 front end (HV-053) */
-    bool thri;                   /* 16550: THR-empty interrupt latched (HV-054) */
-    u64 rx_dropped;              /* DM-011: typed while the ring was full */
-    /* DM-011: output while this VM is not the console's focus, one line at
+    u8  ier, lcr, mcr, scr, dll, dlm, fcr; /* 16550 front end */
+    bool thri;                   /* 16550: THR-empty interrupt latched */
+    u64 rx_dropped;              /* typed while the ring was full */
+    /* output while this VM is not the console's focus, one line at
      * a time. Its own lock: the RX interrupt never waits behind a line.
      * Lock order: tx_lock -> print_lock. */
     struct spinlock tx_lock;
@@ -197,14 +197,14 @@ static bool vuart_rx_irq_on(const struct vuart *u)
 #endif
 }
 
-/* DM-011: the console's focus -- this VM, with the EL2 shell not up. */
+/* the console's focus -- this VM, with the EL2 shell not up. */
 static bool vuart_focused(const struct vm *m)
 {
 #ifdef CONFIG_DEBUG_UART
     return m->id == console_focus && !shell_active;
 #else
     (void)m;
-    return false;   /* HV-030 release: no console; printk drops the line */
+    return false;   /* release build: no console; printk drops the line */
 #endif
 }
 
@@ -265,14 +265,14 @@ static int vuart_mmio_handler(struct mmio_access *acc, void *ctx)
 }
 #else
 /*
- * 16550 front end (HV-053): eight ports from vuart_base. Modelled: RBR / THR,
+ * 16550 front end: eight ports from vuart_base. Modelled: RBR / THR,
  * IER, IIR / FCR (FIFO-enabled bits, FCR bit 1 empties RX), LCR with DLAB over
  * DLL / DLM, MCR, LSR (THR always empty, DR from the RX ring), MSR (carrier,
  * DSR, CTS up), SCR. Any access width is one byte at its offset. Not
  * modelled: loopback (Linux skips the probe for legacy COM ports), FIFO
  * trigger levels, line status errors; the divisor is stored only. IIR:
  * received data before THR empty, FIFO bits from FCR.
- * THR empty is the 16550's one-shot (HV-054): latched when IER.ETBEI turns
+ * THR empty is the 16550's one-shot: latched when IER.ETBEI turns
  * on and after each THR write (TX is instant), cleared by the IIR read that
  * reports it; the line pulses as the latch sets with ETBEI on. Linux's 8250
  * driver transmits from that interrupt, so without it output stalls.
@@ -431,9 +431,9 @@ u64 vuart_rx_dropped(const struct vm *m)
 
 void vuart_bus_init(void)
 {
-    /* HV-042: each VM's console line is the vuart's alone (edge, as the
+    /* each VM's console line is the vuart's alone (edge, as the
      * console has always been delivered). vuart_base 0: the VM has no vuart
-     * (HV-030 release: the Service VM drives the physical UART). */
+     * (release build: the Service VM drives the physical UART). */
     for (u32 i = 0; i < (u32)NR_VMS; i++)
         if (vm[i].config->vuart_base != 0U && virq_claim(&vm[i], vm[i].config->vuart_irq, VIRQ_SRC_VUART,
                        false) != 0)
@@ -443,7 +443,7 @@ void vuart_bus_init(void)
     int r = 0;
 
 #ifdef CONFIG_VUART_NS16550
-    /* HV-053: each VM's 16550 at its configured port, on its PIO bus. */
+    /* each VM's 16550 at its configured port, on its PIO bus. */
     for (u32 i = 0; i < (u32)NR_VMS; i++)
         if (vm[i].config->vuart_base != 0U)
             r |= pio_bus_register(&vm[i], vm[i].config->vuart_base, 8ULL,
@@ -454,7 +454,7 @@ void vuart_bus_init(void)
         printk("[hv] vuart: 16550 port 0x%lx/8 registered\n",
                (unsigned long)vm[0].config->vuart_base);
 #else
-    /* XL-012: each VM's PL011 at its own configured base, on its own bus
+    /* each VM's PL011 at its own configured base, on its own bus
      * (the handler still resolves the VM per access). */
     for (u32 i = 0; i < (u32)NR_VMS; i++)
         if (vm[i].config->vuart_base != 0U)
@@ -478,7 +478,7 @@ void vuart_rx(struct vm *m, u8 ch)
 
     spin_lock(&u->lock);
     if (vuart_rx_full(u)) {
-        /* DM-011 / H-249: a VM that does not read its input (EMPTY, off, a
+        /* a VM that does not read its input (EMPTY, off, a
          * test guest) must not stop the console: drop and count. */
         u->rx_dropped++;
         spin_unlock(&u->lock);

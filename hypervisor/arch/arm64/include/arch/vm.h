@@ -22,7 +22,7 @@ struct arch_regs {
 };
 
 #define VGIC_SPI_WORDS 16U   /* 1024 INTIDs */
-/* HV-021: LPIs of a VM with a vITS -- INTIDs 8192..16383 (GICD_TYPER.IDbits
+/* LPIs of a VM with a vITS -- INTIDs 8192..16383 (GICD_TYPER.IDbits
  * reports 14 bits there). */
 #define VGIC_LPI_BASE  8192U
 #define VGIC_LPI_NR    8192U
@@ -92,7 +92,7 @@ struct vcpu_arch {
      * it silenced the next vCPU's timer until the owner came back — forever
      * if the owner was killed (SYSTEM_OFF of the other VM). */
     bool timer_ppi_active;
-    /* HV-042/ARM: pending SPIs by INTID (bit n = INTID n, under spi_lock).
+    /* pending SPIs by INTID (bit n = INTID n, under spi_lock).
      * A set, not a queue: an edge pending twice coalesces and nothing is
      * ever dropped; vgic_flush moves them into LR1..LR3. */
     u64 spi_pend[VGIC_SPI_WORDS];
@@ -100,13 +100,13 @@ struct vcpu_arch {
      * handler suspended by a switch or killed before its EOI. */
     u64 ich_ap0r[4];
     u64 ich_ap1r[4];
-    /* HV-040: EL1 physical timer shadow — saved at put/block, written at
+    /* EL1 physical timer shadow — saved at put/block, written at
      * resume/load (fresh load zeroes it: disabled). */
     u64 cntp_ctl;
     u64 cntp_cval;
 };
 
-/* The guest entry behind vcpu_arch_run (vm.c sets TWI first, HV-034). */
+/* The guest entry behind vcpu_arch_run (vm.c sets TWI first). */
 void vcpu_arch_run_asm(struct vcpu *v);
 
 /* Hypervisor callee-saved context, saved by vcpu_arch_run_asm and restored by
@@ -119,7 +119,7 @@ struct hv_ctx {
 
 extern void hv_restore(void) __attribute__((noreturn));   /* vmexit_asm.S */
 
-/* HV-045/ARM: per-VM arch state (was [NR_VMS] arrays in stage2.c and
+/* per-VM arch state (was [NR_VMS] arrays in stage2.c and
  * vgic_v3_mmio.c). VCPUS_PER_VM comes from <vm.h>, which defines it before
  * including this header. */
 struct vgicv3_dist {                /* GICD shadow, 1024 INTIDs */
@@ -131,8 +131,8 @@ struct vgicv3_dist {                /* GICD shadow, 1024 INTIDs */
     u32 ipriorityr[256];  /* 1 byte/INTID, packed 4 per word */
     u32 icfgr[64];        /* 2 bits/INTID */
     u64 irouter[988];     /* SPIs 32..1019 */
-    u16 pt_phys[988];     /* HV-019/ARM: passthrough pINTID per SPI, 0 = none */
-    /* HV-042/ARM-b: software level lines whose guest EOI the virq core
+    u16 pt_phys[988];     /* passthrough pINTID per SPI, 0 = none */
+    /* software level lines whose guest EOI the virq core
      * wants (bit n = INTID n; atomic, vgic_lr.h). Per VM, not per vCPU:
      * a reroute moves the pending bit, the line stays the VM's. */
     u64 resample[VGIC_SPI_WORDS];
@@ -149,10 +149,10 @@ struct vgicv3_redist {              /* one GICR shadow per vCPU */
     u32 isactiver0;
     u32 ipriorityr[8];    /* 8 regs x 4 INTIDs = 32 */
     u32 icfgr1;           /* PPIs (ICFGR0 = SGIs, RO edge) */
-    u64 pendbaser;        /* HV-021: kept for read-back only */
+    u64 pendbaser;        /* kept for read-back only */
 };
 
-/* HV-021: the virtual ITS of a post-launched VM (vgic_its.c). Its tables
+/* the virtual ITS of a post-launched VM (vgic_its.c). Its tables
  * live in guest memory; only the LPI configuration is cached here. */
 struct vits {
     struct spinlock lock;           /* everything below; never reset */
@@ -178,7 +178,7 @@ struct vm_arch {
     struct spinlock vgic_lock;
     struct vgicv3_dist vgicd;
     struct vgicv3_redist vgicr[VCPUS_PER_VM];
-    struct vits its;                /* HV-021: post-launched VMs only */
+    struct vits its;                /* post-launched VMs only */
 };
 
 #endif /* !__ASSEMBLER__ */

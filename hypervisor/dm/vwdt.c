@@ -1,20 +1,20 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
 /*
- * DM-017: the per-VM virtual watchdog. Emulated here, not in the device
+ * the per-VM virtual watchdog. Emulated here, not in the device
  * model, so a real-time VM keeps it while its device model is stopped
- * (DM-013) and a kick never leaves the hypervisor.
+ * and a kick never leaves the hypervisor.
  *
  * Backend: a two-stage countdown on the hypervisor's timer queue
  * (hv_timer, ADR-0041). The first time the counter reaches zero it raises
  * the VM's line and counts again; reaching zero a second time before the
  * guest kicks resets the VM if resets are enabled, else it counts on.
  * Reset is the guest's own (vm_guest_stop, as PSCI SYSTEM_RESET): the
- * hypervisor reboots a static VM from its boot image (HV-047), the device
- * model a post-launched one on the lifeline event (DM-003).
+ * hypervisor reboots a static VM from its boot image, the device
+ * model a post-launched one on the lifeline event.
  *
  * Two front ends (Adapters) over that backend, one per build, as the
  * vuart's PL011 / 16550: an ARM SP805 (arm64), or with CONFIG_VWDT_I6300ESB
- * an Intel 6300ESB watchdog PCI function (x86, DM-017/AMD). Each owns its
+ * an Intel 6300ESB watchdog PCI function (x86). Each owns its
  * registers and, at each zero, says what happens (vwdt_expire) and arms
  * the next one (vwdt_arm); the backend owns the timer, the line and the
  * reset.

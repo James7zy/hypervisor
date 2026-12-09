@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
 /*
- * HV-037/ARM host test: enumeration and BAR placement (common pci.c; HV-064:
+ * Host test: enumeration and BAR placement (common pci.c;
  * bridges numbered, windows around their buses) over a fake ECAM, then arch/arm64/guest/pt_pci.c's create-time
  * checks and the VM's trapped ECAM window, over fake IOMMU, Stage-2 and
  * MMIO bus hooks.
@@ -113,7 +113,7 @@ static void board(void)
     bar(f, 1, 0x1000, 0);
     bar(f, 4, 0x4000, 0xC);                                  /* 64-bit prefetchable */
     put32(f->cs, 0x24, 0x12);                                /* its upper half: junk */
-    f->cs[0x06] = 0x10;                                      /* HV-061: */
+    f->cs[0x06] = 0x10;
     f->cs[0x34] = 0x40;
     put32(f->cs, 0x40, 0x00025011U);                         /* MSI-X, 3 vectors */
     put32(f->cs, 0x44, 0x00000004U);                         /* table: BAR4 + 0 */
@@ -139,7 +139,7 @@ static void board(void)
     f->cs[0x1A] = 1;
     f = add(PCI_BDF(1, 0, 0), 0x11E81234U, 0x00FFU, 0);
     bar(f, 0, 0x100000, 0);
-    /* HV-064: a PCIe Root Port no firmware numbered, with its own (MSI-X)
+    /* a PCIe Root Port no firmware numbered, with its own (MSI-X)
      * BAR; 00:04.0 above is a PCI-to-PCI bridge (no PCIe capability). */
     f = add(PCI_BDF(0, 8, 0), 0x000C1B36U, 0x0604U, 0x81);   /* multi-function */
     bar(f, 0, 0x1000, 0);
@@ -148,7 +148,7 @@ static void board(void)
     put32(f->cs, 0x40, 0x00420010U);                         /* PCIe, Root Port, last */
     f = add(PCI_BDF(2, 0, 0), 0x0002ABCDU, 0x0880U, 0);
     bar(f, 0, 0x2000, 0);
-    /* HV-064/ARM-b: a second Root Port in the same slot: what is behind
+    /* a second Root Port in the same slot: what is behind
      * it is seen at 00:08.0 as well. */
     f = add(PCI_BDF(0, 8, 1), 0x000C1B36U, 0x0604U, 1);
     f->cs[0x06] = 0x10;
@@ -184,7 +184,7 @@ static void test_scan(void)
                 reg(0x40, 0x18) == 0U && pdev(PCI_BDF(1, 0, 0)) != NULL);
     board();
     pt_pci_init();
-    /* Every function, bridges included (HV-064); 00:01.1 is absent, 00:07.1
+    /* Every function, bridges included; 00:01.1 is absent, 00:07.1
      * is not a second function. */
     TEST_ASSERT(pci_n_pdevs == 14U && pdev(0x41)->sec == 3U && pdev(0x300) != NULL);
     TEST_ASSERT(pdev(PCI_BDF(0, 7, 1)) == NULL);
@@ -201,7 +201,7 @@ static void test_scan(void)
                 pdev(0x10)->cls == 0x00FFU);
     TEST_ASSERT(pdev(0x08)->bar[0].io && pdev(0x08)->bar[0].size == 0x20U);
     TEST_ASSERT(pdev(0x08)->bar[4].is64 && pdev(0x08)->bar[4].size == 0x4000U);
-    /* HV-061: MSI and MSI-X as found; an MSI-X structure outside an
+    /* MSI and MSI-X as found; an MSI-X structure outside an
      * implemented memory BAR leaves the function without MSI-X. */
     TEST_ASSERT(pdev(0x08)->msix == 0x40U && pdev(0x08)->msix_n == 3U &&
                 pdev(0x08)->msix_tbl == 0x4U && pdev(0x08)->msix_pba == 0x804U);
@@ -211,7 +211,7 @@ static void test_scan(void)
 }
 
 /* Largest first from BOARD_PCIE_MMIO, each on its own pages; I/O and what
- * does not fit stay 0; a function's decoding stays off. HV-064: then each
+ * does not fit stay 0; a function's decoding stays off. Then each
  * bridge's subtree in a 1 MB-aligned window, the bridge forwarding. */
 static void test_place(void)
 {
@@ -306,7 +306,7 @@ int vm_arch_mem_region(struct vm *m, u32 op, u64 ipa, u64 pa, u64 len, u32 prot)
     return map_rc;
 }
 
-/* Each VM's bus: whether it has the ECAM window; HV-061: the MSI-X
+/* Each VM's bus: whether it has the ECAM window; the MSI-X
  * pages registered anywhere else, counted. */
 static u32 nregs, nunregs, ntraps;
 static bool win[NR_VMS];
@@ -340,7 +340,7 @@ int mmio_bus_unregister(struct vm *m, u64 base)
     return 0;
 }
 
-/* HV-061: the MSI binding table; nothing is bound here. */
+/* the MSI binding table; nothing is bound here. */
 static u32 msi_released;
 
 int ptdev_msi_set(struct vm *m, u16 bdf, u32 idx, u64 addr, u32 data, u64 *paddr, u32 *pdata)
@@ -390,7 +390,7 @@ static void test_assign(void)
     TEST_ASSERT(assign(0x28, 0) == -1 && iommu_dev == 0U);           /* under a page */
     TEST_ASSERT(assign(0x30, 0) == -1 && iommu_dev == 0U);           /* never placed */
     TEST_ASSERT(assign(0x20, 0) == -1 && iommu_dev == 0U);           /* a bridge */
-    /* HV-064: behind a PCI-to-PCI bridge (its DMA aliased): refused; right
+    /* behind a PCI-to-PCI bridge (its DMA aliased): refused; right
      * behind a forwarding root port: given; not once the port stops forwarding. */
     TEST_ASSERT(assign(0x100, 0) == -1 && iommu_dev == 0U);
     TEST_ASSERT(assign(0x200, 0) == 0 && iommu_dev == 0x200U);
@@ -457,7 +457,7 @@ static void test_ecam(void)
     wr(&vm[1], own + 0x06, 4, 0);
     TEST_ASSERT(rd(&vm[0], own, 4) == 0xFFFFFFFFU);                  /* another VM's view */
     TEST_ASSERT(cfg_writes == n && reg(0x18, 0x10) == BOARD_PCIE_MMIO + 0x100000UL);
-    /* HV-064/ARM-b: 02:00.0, behind the root port at 00:08.0, is seen at
+    /* 02:00.0, behind the root port at 00:08.0, is seen at
      * 00:08.0 -- not at its host BDF -- and named back to the host BDF. */
     TEST_ASSERT(assign(0x200, 0) == 0);
     TEST_ASSERT(rd(&vm[1], 0x40UL << 12, 4) == 0x0002ABCDU && rd(&vm[1], 0x200UL << 12, 4) == 0xFFFFFFFFU);
@@ -471,7 +471,7 @@ static void test_ecam(void)
     TEST_ASSERT(assign(0x300, 0) == 0 && pt_pci_host_bdf(&vm[1], 0x40) == 0x300);
 }
 
-/* HV-037/ARM: run-time assignment, to VM2 (no static configuration, as
+/* run-time assignment, to VM2 (no static configuration, as
  * a DM-launched VM). */
 static void test_runtime(void)
 {

@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
-/* DM-012/ARM: the ECAM window in front of the PCI core, as forwarded
+/* the ECAM window in front of the PCI core, as forwarded
  * accesses arrive through the DM's MMIO range table -- the offset's
  * device / function / register decode, the window's end, the core's access
  * policy for odd sizes and misalignment, and the INTx swizzle the device
@@ -24,7 +24,7 @@ int vm_set_gsi_irq(struct vmctx *ctx, uint32_t gsi, uint32_t op)
     (void)ctx; (void)gsi; (void)op;
     return 0;
 }
-/* H-284: pci_vm_created's window call (vmmapi.c, not linked). */
+/* pci_vm_created's window call (vmmapi.c, not linked). */
 int vm_set_mmio_window(struct vmctx *ctx, uint64_t base, uint64_t size)
 {
     (void)ctx; (void)base; (void)size;

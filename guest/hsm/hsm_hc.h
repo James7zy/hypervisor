@@ -13,14 +13,14 @@
  */
 #define HV_HSM_ABI_MAJOR         1U
 #define HV_HSM_ABI_MINOR         10U  /* 1.1: VM_RAM + mmap (ADR-0036); 1.2: VM lifecycle (ADR-0037);
-                                         1.3: port I/O io_reqs, io_req type (DM-012/AMD);
+                                         1.3: port I/O io_reqs, io_req type;
                                          1.4: nothing for userspace; 1.5: trace/log devices;
-                                         1.6: IOEVENTFD / IRQFD ioctls (HSM-010);
-                                         1.7: ASSIGN / DEASSIGN_DEVICE (HSM-009);
-                                         1.8: VM_SET_AFFINITY, the query's real-time bit (HSM-003);
+                                         1.6: IOEVENTFD / IRQFD ioctls;
+                                         1.7: ASSIGN / DEASSIGN_DEVICE;
+                                         1.8: VM_SET_AFFINITY, the query's real-time bit;
                                          1.9: UNSET_MEMSEG, several regions per VM,
                                               VM_SET_MMIO_WINDOW (ADR-0038 amendment);
-                                         1.10: INJECT_MSI (HV-021) */
+                                         1.10: INJECT_MSI */
 #define HV_HSM_HC(nr)            (nr)
 #define HV_HSM_HC_VERSION        HV_HSM_HC(0x0000U)
 #define HV_HSM_HC_VM_QUERY       HV_HSM_HC(0x0100U)
@@ -65,7 +65,7 @@ int hsm_errno(s64 rc);
 void hsm_trace_init(void);
 void hsm_trace_exit(void);
 
-/* hsm_eventfd.c (HSM-010): the two ioctls; whether a request is an
+/* hsm_eventfd.c: the two ioctls; whether a request is an
  * ioeventfd's (true: signalled, the caller completes it); and dropping the
  * registrations `file` made (NULL: anyone's) for VM `vmid` (< 0: all). */
 struct file;

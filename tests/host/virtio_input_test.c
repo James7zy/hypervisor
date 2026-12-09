@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
-/* DM-020: the virtio-input backend driven through the virtio-mmio
+/* the virtio-input backend driven through the virtio-mmio
  * registers like a guest driver. Its evdev is one end of a socket pair
  * (the test writes struct input_event into the other and reads the
  * status events back), and its EVIOCG* ioctls reach this file's ioctl(),

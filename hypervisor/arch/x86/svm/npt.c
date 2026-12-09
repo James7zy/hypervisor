@@ -1,10 +1,10 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
 /*
- * NPT editing (HV-046/AMD): arm64's s2_table.c algorithm -- all-or-nothing
+ * NPT editing: arm64's s2_table.c algorithm -- all-or-nothing
  * map, split-then-edit unmap / protect, empty-table reclaim -- over the x86
  * four-level format. Levels: 3 = PML4, 2 = PDPT, 1 = PD, 0 = PT. Only 2 MB
  * (PD) and 4 KB (PT) leaves; a 1 GB leaf is never made and never followed.
- * HV-046/Intel: the EPT is walked here too; a struct npt_fmt (npt.h) says
+ * the EPT is walked here too; a struct npt_fmt (npt.h) says
  * what a leaf looks like, everything else is shared.
  * The twin of arm64's s2_table.c, kept function for function (map_leaf,
  * reclaim_path, split_at, prepare, leaf_cover ...), and deliberately not

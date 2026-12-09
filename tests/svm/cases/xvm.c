@@ -23,10 +23,10 @@
  *   +500  VM0 v1 (pCPU1) sends SGI 5, 6, 7 to VM0 v0 while VM1 v1 is
  *         current on pCPU0: VM1 v1 must take none (T2, per-vCPU pending).
  *   +700  VM1 v1 yields; VM0 v0 resumes: 5, 6 and 7 share LR1..LR3
- *         (HV-042/ARM; the EOI refill is irqinj's to cover). 8
+ *         (the EOI refill is irqinj's to cover). 8
  *         rotation rounds; each side's EL1, FP and the same-IPA memory
  *         word must be its own.
- *   HV-040: each side also stamps its own EL1 physical timer (CNTP_CVAL and
+ *   each side also stamps its own EL1 physical timer (CNTP_CVAL and
  *         CTL; VM0's is armed, unmasked and already expired). VM1 v1's fresh
  *         load must not see VM0's, the rounds must not swap them, and
  *         neither side may take PPI 30.
@@ -138,7 +138,7 @@ static void enable_fp(void)
     __asm__ volatile("msr cpacr_el1, %0\n\tisb" :: "r"(3UL << 20));  /* FPEN=11 */
 }
 
-/* HV-040: CTL bit 2 (ISTATUS) is read-only, UNKNOWN while disabled. */
+/* CTL bit 2 (ISTATUS) is read-only, UNKNOWN while disabled. */
 #define CNTP_CTL_VAL (XVM_ID ? 3UL : 1UL)   /* ENABLE|IMASK / ENABLE, unmasked */
 
 static void cntp_read(unsigned long *ctl, unsigned long *cval)
@@ -191,7 +191,7 @@ static void secondary_main(void)
     busy_until(t_start + ms(500));
     __asm__ volatile("msr ICC_SGI1R_EL1, %0" :: "r"((5UL << 24) | 1UL));
     __asm__ volatile("msr ICC_SGI1R_EL1, %0" :: "r"((6UL << 24) | 1UL));
-    /* Third SGI: all three fit LR1..LR3 since HV-042/ARM; before, 7 was a
+    /* Third SGI: all three fit LR1..LR3 now; before, 7 was a
      * leftover delivered only via the EOI maintenance refill (T2). */
     __asm__ volatile("msr ICC_SGI1R_EL1, %0" :: "r"((7UL << 24) | 1UL));
     __asm__ volatile("isb");

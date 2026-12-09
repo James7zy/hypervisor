@@ -3,7 +3,7 @@
 #define X86_MMIO_TESTDEV_H
 
 /*
- * HV-053 test device, svm_x86 profile only, per VM at GPA 0x3F000000
+ * MMIO test device, svm_x86 profile only, per VM at GPA 0x3F000000
  * (inside the test guests' 1 GB identity map, outside their RAM):
  *   0x000-0x0FF  scratch, little-endian, each access exactly as wide as
  *                decoded -- a wrong store width changes the neighbouring

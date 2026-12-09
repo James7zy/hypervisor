@@ -20,19 +20,19 @@ static int resume_a_count;
  * RUN_PREEMPT: the quantum tick unwinds A via hv_restore, so run() simply
  * returns with A still RUNNING and the loop must do the rest. */
 static bool preempt_mode;
-/* H-179: the io-wait abort path leaves the vCPU BLOCKED_IO and unwinds with
+/* the io-wait abort path leaves the vCPU BLOCKED_IO and unwinds with
  * no save; the switch-away below must put it (hardware is still its own). */
 static bool io_block_mode;
 static int put_blocked_io;
-/* HV-047: VM1 reboots under the loop; no put may save the old hardware. */
+/* VM1 reboots under the loop; no put may save the old hardware. */
 static bool restart_mode;
-/* HSM-003: a real-time vCPU yields and is picked again, alone. */
+/* a real-time vCPU yields and is picked again, alone. */
 static bool rt_mode;
-/* HSM-003: A's VM is rebuilt pinned to pCPU1 while this pCPU still holds it. */
+/* A's VM is rebuilt pinned to pCPU1 while this pCPU still holds it. */
 static bool moved_mode;
 static struct vm_config moved;
 
-/* HV-047: the loop polls vm_restart; restart_case reboots VM1 through
+/* the loop polls vm_restart; restart_case reboots VM1 through
  * these lifecycle hooks. */
 static int n_arch_create, n_arch_destroy;
 int vm_arch_create(struct vm *m) { (void)m; n_arch_create++; return 0; }
@@ -44,16 +44,16 @@ void ptdev_release_vm(struct vm *m) { (void)m; }
 void vcpu_arch_destroy(struct vcpu *v) { (void)v; }
 void vcpu_arch_reset(struct vcpu *v, const struct vm_config *c) { (void)v; (void)c; }
 void vuart_reset(struct vm *m) { (void)m; }
-void vwdt_reset(struct vm *m) { (void)m; }      /* DM-017 */
+void vwdt_reset(struct vm *m) { (void)m; }
 int virq_release(struct vm *m, u32 virq, u8 src) { (void)m; (void)virq; (void)src; return -1; }
 void virq_throttle_reset(struct vm *m) { (void)m; }
 /* The reset's lifeline notifies the Service VM (none here). */
 int virq_pulse(struct vm *m, u32 virq, u8 src) { (void)m; (void)virq; (void)src; return 0; }
 int printk(const char *fmt, ...) { (void)fmt; return 0; }
-/* XL-014: the hooks are the shared fake (fake_arch.c), which logs each
+/* the hooks are the shared fake (fake_arch.c), which logs each
  * call and asserts the contract; these are this test's scenarios on top.
  * The quantum is an hv_timer: with it the only timer, every re-arm
- * programs (HV-050), so the log's timer programs count the re-arms. */
+ * programs, so the log's timer programs count the re-arms. */
 #define kick_count ((int)fake_count(F_KICK, NULL))
 #define tick_arm_count ((int)fake_count(F_TIMER_PROGRAM, NULL))
 static bool idle_expected;
@@ -240,7 +240,7 @@ static void start_case(void)
     TEST_ASSERT(vm[1].lc == VM_LC_STARTED && kick_count == 1);
     TEST_ASSERT(vm[1].vcpu[0].state == VCPU_RUNNABLE);
     TEST_ASSERT(sched_pick(0) == &vm[1].vcpu[0]);
-    /* HV-047: a restart waiting on other pCPUs' confirmations keeps the
+    /* a restart waiting on other pCPUs' confirmations keeps the
      * boot vCPU's pCPU polling instead of asleep. */
     TEST_ASSERT(sched_idle_may_sleep(0));
     vm[1].restart = 1;
@@ -248,7 +248,7 @@ static void start_case(void)
     vm[1].restart = 0;
 }
 
-/* HV-047: VM1 (vCPU0 on this pCPU, with a kept boot image) resets itself
+/* VM1 (vCPU0 on this pCPU, with a kept boot image) resets itself
  * while it is this pCPU's prev. The loop confirms the pause, reboots it
  * (window restored, the rest zeroed), queues its vCPU0 and forgets prev:
  * switching to A next must not put the old hardware into the new vCPU0. */
@@ -314,7 +314,7 @@ static void restart_case(void)
     vm[1].restart = 0;
 }
 
-/* H-179: a BLOCKED_IO vCPU is saved by the scheduler's switch-away, not by
+/* a BLOCKED_IO vCPU is saved by the scheduler's switch-away, not by
  * the block site. If it were put there, a pCPU that idles and re-enters it
  * through the self-re-pick branch would skip resume and run the guest with
  * CNTV masked forever. */
@@ -347,7 +347,7 @@ static void block_io_case(void)
     io_block_mode = false;
 }
 
-/* HV-023b: an IO wait is released only by sched_wake_io. */
+/* an IO wait is released only by sched_wake_io. */
 static void wake_io_case(void)
 {
     for (u32 i = 0; i < NR_VMS; i++)
@@ -378,7 +378,7 @@ static void wake_io_case(void)
     TEST_ASSERT(sched_pick(0) == NULL);
 }
 
-/* HSM-003: a real-time VM's vCPU owns its pCPU and gets no quantum: its
+/* a real-time VM's vCPU owns its pCPU and gets no quantum: its
  * entries arm no EL2 timer, where an ordinary vCPU's arm one each (run). */
 static void rt_case(void)
 {
@@ -401,7 +401,7 @@ static void rt_case(void)
     rt_mode = false;
 }
 
-/* HSM-003: once A is pinned elsewhere, this pCPU forgets it: A, RUNNING
+/* once A is pinned elsewhere, this pCPU forgets it: A, RUNNING
  * on pCPU1, is neither yielded and queued here, nor saved, nor re-entered;
  * B runs next. */
 static void moved_case(void)
@@ -472,7 +472,7 @@ int main(void)
     return tests_failed != 0;
 }
 
-/* XL-004: these binaries drive the scheduler/pause paths, not the INTID
+/* these binaries drive the scheduler/pause paths, not the INTID
  * table; the board config's initial claims are irrelevant here. */
 void board_irq_owners_init(void)
 {

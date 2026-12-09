@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
-/* DM-002/AMD: the x86 side of launching -- a Linux bzImage booted per
+/* the x86 side of launching -- a Linux bzImage booted per
  * Documentation/arch/x86/boot.rst, laid out by the hypervisor's own
  * builder (hypervisor/arch/x86/guest/x86_boot.c, ADR-0042), which the
  * DM compiles as it is. */
@@ -74,9 +74,9 @@ int guest_load(struct vmctx *ctx, const char *kernel, const char *ramdisk,
     struct x86_boot_cfg bc = {
         .ram_size = ctx->ram_size, .bzimage_gpa = GUEST_BZIMAGE, .initrd_gpa = GUEST_INITRD,
         .ncpus = GUEST_NR_VCPUS, .tsc_khz = tsc_khz(), .vm_id = ctx->vmid,
-        /* DM-014/AMD: the DSDT's PCI0 claims the layout's hole. */
+        /* the DSDT's PCI0 claims the layout's hole. */
         .pci_mmio_base = GUEST_PCI_MMIO, .pci_mmio_size = GUEST_PCI_MMIO_END - GUEST_PCI_MMIO,
-        /* The static Linux VMs' line without pci=off (DM-012/AMD: PCI
+        /* The static Linux VMs' line without pci=off (PCI
          * behind CF8 / CFC); --bootargs replaces it whole. */
         .cmdline = bootargs != NULL ? bootargs : X86_BOOT_PCI_CMDLINE,
     };
@@ -84,8 +84,8 @@ int guest_load(struct vmctx *ctx, const char *kernel, const char *ramdisk,
     uint32_t init_size;
     int rc;
 
-    /* DM-013: a real-time VM has no PCI bus of ours: a static VM's tables
-     * and line -- unless it has a passed-through function (HV-037): then
+    /* a real-time VM has no PCI bus of ours: a static VM's tables
+     * and line -- unless it has a passed-through function: then
      * PCI0 and the PCI line, the hypervisor answering configuration space. */
     if (ctx->rtvm && ctx->pt_dev == 0) {
         bc.pci_mmio_base = bc.pci_mmio_size = 0;
@@ -108,7 +108,7 @@ int guest_load(struct vmctx *ctx, const char *kernel, const char *ramdisk,
     }
     bc.initrd_size = *rlen;     /* Linux uses it in place, exactly this long */
     if (bc.tsc_khz == 0) {
-        /* Without a PIT the guest cannot calibrate its TSC (HV-054). */
+        /* Without a PIT the guest cannot calibrate its TSC. */
         printf("dm: vm%u no tsc_early_khz= in %s\n", id, launch_cmdline_path);
         return -ENODEV;
     }
