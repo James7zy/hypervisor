@@ -6,6 +6,9 @@
 #include <board.h>
 #include <io_req.h>
 #include "stage2_build.h"
+#ifdef BOARD_RK3588_H
+#include <gic_v3.h>
+#endif
 #include "fw_carveout.h"
 #include "host_test.h"
 #include "guest_layout.h"
@@ -76,7 +79,7 @@ static u64 check_leaves(const u64 *table, unsigned level, u64 base,
         }
         u64 pa = d & OA_MASK;
         u64 attrs = d & ~OA_MASK;
-        if (ipa < S2_L1_BLOCK) {
+        if (ipa - (u64)BOARD_DEV_BASE < BOARD_DEV_SIZE) {
             /* only the VM's own windows, identity, Device. */
             *dev_bytes += span;
             TEST_ASSERT(in_window(c, ipa, span));
@@ -561,9 +564,68 @@ static void test_fwb(void)
     stage2_fwb_attr = 0;
 }
 
+#ifdef BOARD_RK3588_H
+/* RK3588: the device region is 0xF0000000-0xFFFFFFFF (board.h); below it is
+ * RAM, QEMU virt's first GB included. And its cores are numbered in Aff1. */
+static void test_rk3588(void)
+{
+    struct vm_config c = vm_configs[0];
+    const struct vm_dev_window bad_win[] = {
+        { 0x0a000000, 0x1000 },                       /* QEMU's device space: RAM here */
+        { BOARD_DEV_BASE - 0x1000, 0x2000 },          /* straddles the base */
+        { BOARD_DEV_BASE + BOARD_DEV_SIZE - 0x1000, 0x2000 }, /* past the end */
+        { BOARD_GIC_DIST_BASE + 0x100000, 0x1000 },   /* GIC trap window */
+    };
+
+    TEST_ASSERT(build(&vm_configs[0], PG_POOL_PAGES) == 0);
+    check_ram(&vm_configs[0], true);
+    TEST_ASSERT(!mapped(BOARD_UART_BASE));            /* the vuart traps */
+    for (unsigned i = 0; i < sizeof(bad_win) / sizeof(bad_win[0]); i++) {
+        c = vm_configs[0];
+        c.dev_win[0] = bad_win[i];
+        TEST_ASSERT(build(&c, PG_POOL_PAGES) == S2_EINVAL);
+    }
+    /* First and last page of the region: identity, and the check agrees. */
+    c = vm_configs[0];
+    c.dev_win[0] = (struct vm_dev_window){ BOARD_DEV_BASE, 0x1000 };
+    c.dev_win[1] = (struct vm_dev_window){ BOARD_DEV_BASE + BOARD_DEV_SIZE - 0x1000, 0x1000 };
+    TEST_ASSERT(build(&c, PG_POOL_PAGES) == 0);
+    TEST_ASSERT(mapped(BOARD_DEV_BASE) && mapped(BOARD_DEV_BASE + BOARD_DEV_SIZE - 0x1000));
+    TEST_ASSERT(stage2_build_check(root, &c));
+    /* RAM may not reach into the region; right below it is fine. */
+    c = vm_configs[0];
+    c.mem_base = BOARD_DEV_BASE - S2_L2_BLOCK;
+    c.ram_pa = 0x80000000;
+    c.mem_size = 2 * S2_L2_BLOCK;
+    TEST_ASSERT(build(&c, PG_POOL_PAGES) == S2_EINVAL);
+    c.mem_size = S2_L2_BLOCK;
+    TEST_ASSERT(build(&c, PG_POOL_PAGES) == 0);
+    TEST_ASSERT(stage2_build_check(root, &c));
+
+    /* ICC_SGI1R targets: Aff1 field plus TargetList bit Aff0. */
+    TEST_ASSERT(gic_sgi1r_target(BOARD_PCPU_MPIDR(0)) == 1ULL);
+    TEST_ASSERT(gic_sgi1r_target(BOARD_PCPU_MPIDR(5)) == ((5ULL << 16) | 1ULL));
+    TEST_ASSERT(gic_sgi1r_target(BOARD_PCPU_MPIDR(7) | 0x81000000ULL) == ((7ULL << 16) | 1ULL));
+    TEST_ASSERT(gic_sgi1r_target(3ULL) == (1ULL << 3));          /* QEMU virt's pCPU3 */
+    TEST_ASSERT(gic_sgi1r_target(0x200010300ULL) ==
+                ((3ULL << 16) | (1ULL << 32) | (2ULL << 48) | 1ULL));
+    /* GICD_IROUTER and GICR_TYPER views of the same MPIDR (MT/U dropped). */
+    TEST_ASSERT(gic_irouter_aff(BOARD_PCPU_MPIDR(6) | 0x81000000ULL) == 0x600ULL);
+    TEST_ASSERT(gic_irouter_aff(0x200010300ULL) == 0x200010300ULL);
+    TEST_ASSERT(gic_typer_aff(0x200010300ULL) == 0x02010300ULL);
+    TEST_ASSERT(gic_typer_aff(BOARD_PCPU_MPIDR(3) | 0x81000000ULL) == 0x300ULL);
+    TEST_ASSERT(BOARD_KICK_SGI < 8U);     /* not a conventionally Secure SGI */
+}
+#endif
+
 int main(void)
 {
     struct pg_pool pool;
+#ifdef BOARD_RK3588_H
+    test_rk3588();
+    printf("stage2_build: %d assertions, %d failed\n", tests_run, tests_failed);
+    return tests_failed ? 1 : 0;
+#endif
 
 #ifdef CONFIG_SVM_CARVEOUT
     test_carveout();
