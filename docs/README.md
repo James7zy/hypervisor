@@ -23,12 +23,12 @@
 1. [`README.md`](../README.md) — 项目状态、构建与验证入口。
 2. [`reference/arm/current-architecture.md`](reference/arm/current-architecture.md) —
    **当前实现**：双 VM 静态分区、arch 钩子、对象归属、启动与控制台时序。
-3. [GitHub hyper-roadmap](https://github.com/James7zy/hyper-roadmap)（私有仓库的 issue 与 `Hyper` Project 看板，2026-12-08 从 Linear 迁来）—
-   **唯一的路线图**：8 个里程碑对应 ACRN HLD 章节；执行顺序看 `Batch` 标签（HV-Core、
-   HSM-Core、DM-Core…）和该仓库 README 里唯一的一行“执行顺序”；需要分架构实现的能力用父票 +
+3. [Jira 项目 HV](https://hackers7corsair.atlassian.net/jira/software/projects/HV)（2026-12-09 迁来，Linear 与 GitHub 不再使用）—
+   **唯一的路线图**：8 个里程碑对应 ACRN HLD 章节，是 Epic `HV-1`…`HV-8`；执行顺序看 `Batch` 标签（HV-Core、
+   HSM-Core、DM-Core…）；路线图编号不是 Jira key（路线图 HV-064 = Jira HV-276，按标签 `linear-H-nnn` 查）；需要分架构实现的能力用父票 +
    子票（`HV-042/通用`、`HV-042/ARM`，以后加 `/AMD`、`/Intel`）。仓库里的 `M0`–`M16`
    只是**历史命名**（ADR/spec/devlog 文件名，且经过一次重排：文件名里的 M5 = 现在的 M10），
-   不是计划；当前进度看 GitHub。
+   不是计划；当前进度看 Jira。
 4. [`reference/arm/target-architecture.md`](reference/arm/target-architecture.md) —
    **目标形态**（ACRN 模型）与当前实现的差距。
 5. [`CLAUDE.md`](../CLAUDE.md) — 修改代码时遵守的边界、构建约束和已知缺陷。

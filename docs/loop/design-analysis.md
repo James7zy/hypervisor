@@ -62,13 +62,13 @@
 ```
 CLAUDE.md
 CONTEXT.md
-当前 GitHub Issue
+当前 Jira Issue
 当前 Spec / Plan
 相关 ADR
 上一切片的交接报告
 ```
 
-Git 和 GitHub issue 是长期状态，对话 Context 是临时运行状态。
+Git 和 Jira issue 是长期状态，对话 Context 是临时运行状态。
 
 ## **四、Loop 2：Quality Loop（工程质量闭环）**
 
@@ -93,7 +93,7 @@ Git 和 GitHub issue 是长期状态，对话 Context 是临时运行状态。
 | 并发缺陷   | vCPU 状态竞争              | 建立可重复的并发场景           |
 | 架构违规   | Generic 代码直接访问 ARM 寄存器 | 修复并强化架构检查            |
 | 测试假阳性  | VM 暂停实际是整个系统停顿         | 强化验证方法               |
-| 历史技术债  | 某些寄存器状态未被覆盖            | 记录到 GitHub issue，按优先级执行     |
+| 历史技术债  | 某些寄存器状态未被覆盖            | 记录到 Jira issue，按优先级执行     |
 
 ### **结合你的 Hypervisor 设计，增加主动质量发现**
 
@@ -115,7 +115,7 @@ Git 和 GitHub issue 是长期状态，对话 Context 是临时运行状态。
 
 这些问题不应该全部塞进 Delivery Loop，否则又会造成你之前经历过的里程碑前置任务不断扩张的问题。
 
-Quality Loop 的发现进入 GitHub issue，由架构师判断是否阻塞主线。
+Quality Loop 的发现进入 Jira issue，由架构师判断是否阻塞主线。
 
 ## **五、Loop 3：Evolution Loop（研发系统进化闭环）**
 
@@ -308,7 +308,7 @@ hypervisor/
 
 **建立 Quality Loop**
 
-先在 GitHub issue 中区分功能任务、质量任务和验证缺口，使用已有测试工具执行。
+先在 Jira issue 中区分功能任务、质量任务和验证缺口，使用已有测试工具执行。
 
 3
 

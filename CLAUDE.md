@@ -76,23 +76,23 @@ mirrors ACRN's `hypervisor/`.
 user-space DM launching VM2 with virtio, a static Linux VM1 the hypervisor reboots,
 10 ms time-slice scheduler; PCI passthrough behind SMMUv3 / AMD-Vi / VT-d with MSI
 remapping on all three. Progress and
-what comes next are in GitHub, not here.
+what comes next are in Jira, not here.
 
-**The roadmap lives only in GitHub**: the issues of the private repo
-[James7zy/hyper-roadmap](https://github.com/James7zy/hyper-roadmap) and its `Hyper` Project board — 8 milestones
-aligned with the ACRN HLD chapters. Execution order comes from the `Batch` labels (HV-Core,
-HSM-Core, DM-Core, …), written once as an order line in that repo's README. Work that
-differs per architecture lives on sub-issues (`HV-042/通用`, `HV-042/ARM`, later `/AMD`,
-`/Intel`) under an umbrella parent issue. Do not restate or re-plan
-the roadmap in this repo; track progress there, not here. It moved from Linear on
-2026-12-08 (user direction); Linear is read-only history, and an `H-nnn` in older docs
-maps to a GitHub issue through that repo's `linear-map.md`.
+**The roadmap lives only in Jira**: project [`HV`](https://hackers7corsair.atlassian.net/jira/software/projects/HV) (Hypervisor) — 8 milestones
+aligned with the ACRN HLD chapters are its Epics `HV-1`…`HV-8`. Execution order comes from the
+`Batch` labels (HV-Core, HSM-Core, DM-Core, …). Work that differs per architecture lives on
+sub-issues (`HV-042/通用`, `HV-042/ARM`, later `/AMD`, `/Intel`) under an umbrella parent issue.
+Do not restate or re-plan the roadmap in this repo; track progress there, not here. It moved
+to Jira on 2026-12-09 (user direction); Linear and the GitHub repo `hyper-roadmap` are retired.
+**Roadmap ids are not Jira keys**: an issue's summary starts with its roadmap id and its
+label `linear-H-nnn` carries the old Linear id, so roadmap `HV-064` (Linear `H-372`) is Jira
+`HV-276` — find it with `project = HV AND labels = "linear-H-372"`, and write both
+(`HV-064（Jira HV-276）`) in reports and comments.
 
-**Each unit of work ends with a GitHub sync** (user direction, 2026-11-07): after a slice,
-a merge or a daily report, update the affected issue's state and post the evidence
-(commit hashes, gate results, report links) as a comment
-(`gh issue comment|close -R James7zy/hyper-roadmap`, Status on the board). If GitHub cannot be reached,
-say so in the report — never skip silently.
+**Each unit of work ends with a Jira sync** (user direction, 2026-11-07; Jira since 2026-12-09):
+after a slice, a merge or a daily report, transition the affected issue and post the evidence
+(commit hashes, gate results, report links) as a comment, through the Atlassian MCP tools. If
+Jira cannot be reached, say so in the report — never skip silently.
 
 **Decisions are the agent's** (user direction, 2026-11-08): every call is delegated,
 including issue closure, scope and priority. Decide, then record it where the next reader
@@ -118,11 +118,11 @@ clearly defined units; high cohesion, low coupling. Each milestone gets a spec i
 - **纯逻辑改动**：`make host-test`（host gcc 直接编译同一份源文件，秒级；tests/host/，
   ADR-0009 2026-10-30 修订）。不并入 `make test`，gate 语义不变。
 
-切片开工、独立验收与 GitHub issue 交接按[loop设计](docs/loop/README.md)执行。
+切片开工、独立验收与 Jira issue 交接按[loop设计](docs/loop/README.md)执行。
 
 ## 提交信息（commit）
 1、commit 只允许出现英文。
-2、不允许出现路线图（hyper-roadmap issue）的里程碑、特性标识。
+2、不允许出现路线图（Jira issue）的里程碑、特性标识。
 3、一个特性开发（一个切片 / 一个 issue）内，doc 类提交至多 1 个、test 类提交至多 1 个；
    中间产生的 doc/test 修正须在合入前 squash 进对应提交，不新增同类提交。细则见
    [commit-conventions.md](docs/reference/commit-conventions.md) 的「提交粒度」。

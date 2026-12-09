@@ -18,8 +18,8 @@
 **不写验证/追踪类尾部标签。** `Test:` / `Bug:` / `Fixed:` / `Change-Id:` /
 `Reviewed-on:` / `Reviewed-by:` 一律不写；`Co-Authored-By:` 归属行可以保留。
 
-验证证据不进 git 历史，进 GitHub issue 评论：切片结束那一条评论写清跑了什么、结果如何、报告在哪
-（见 `CLAUDE.md` §验证、§Each unit of work ends with a GitHub sync）。没实际跑的检查
+验证证据不进 git 历史，进 Jira issue 评论：切片结束那一条评论写清跑了什么、结果如何、报告在哪
+（见 `CLAUDE.md` §验证、§Each unit of work ends with a Jira sync）。没实际跑的检查
 不能写成"已通过"，这条约束不随 `Test:` 标签一起消失。
 
 ## 提交粒度
