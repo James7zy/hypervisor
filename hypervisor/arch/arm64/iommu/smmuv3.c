@@ -3,9 +3,11 @@
  * HV-028/ARM (ADR-0043): the SMMUv3 backend of the iommu_arch_* hooks.
  *
  * One SMMU, at the board's BOARD_SMMUV3_BASE, Stage 2 only (no context
- * descriptors). A linear stream table of 2^SMMU_SID_BITS entries, every
- * one aborting until iommu_arch_attach; a StreamID past the table is
- * terminated by the SMMU itself (C_BAD_STREAMID). Each VM with a device has
+ * descriptors). HV-064: a two-level stream table over 16-bit StreamIDs
+ * (= BDF, any bus): every L1 descriptor invalid -- the SMMU terminates the
+ * StreamIDs under it -- until iommu_arch_attach gives the first of its 64
+ * StreamIDs a device; that L2 page (from the pool, kept from then on)
+ * starts with every STE aborting. Each VM with a device has
  * one domain: a Stage-2 table in the CPU's format (s2_table.c) from this
  * file's own pool, S2VMID = VM id + 1 (the SMMU's VMIDs are its own, not
  * VTTBR_EL2's). Commands are issued only from init and the hooks, which
@@ -57,6 +59,7 @@
 #define BASE_RA        (1ULL << 62)
 
 #define CMD_CFGI_STE        0x03ULL
+#define STRTAB_2LVL         (1U << 16)     /* STRTAB_BASE_CFG.FMT */
 #define CMD_CFGI_ALL        0x04ULL
 #define CMD_TLBI_S12_VMALL  0x28ULL
 #define CMD_TLBI_NSNH_ALL   0x30ULL
@@ -66,11 +69,9 @@
 #define CONFIG_IOMMU_POOL_PAGES 32
 #endif
 
-/* shortcut: a linear table for bus 0 only; a device behind a root port
- * (StreamID >= 256) is terminated by the SMMU (C_BAD_STREAMID), so stays
- * blocked. Switch to a two-level table when such a device is passed through. */
-#define NSTE (1U << SMMU_SID_BITS)
-static u64 strtab[NSTE][8] __attribute__((aligned(NSTE * 64U)));      /* 16 KB */
+#define NL1 (1U << (SMMU_SID_MAX - SMMU_SPLIT))
+static u64 l1[NL1] __attribute__((aligned(NL1 * 8U)));                /* 8 KB */
+static u32 sid_bits;
 static u64 cmdq[(1U << SMMU_CMDQ_LOG2) * 2U] __attribute__((aligned(4096)));
 static u64 evtq[(1U << SMMU_EVTQ_LOG2) * 4U] __attribute__((aligned(4096)));
 static u64 pool_mem[CONFIG_IOMMU_POOL_PAGES][512] __attribute__((aligned(4096)));
@@ -177,12 +178,13 @@ void smmuv3_init(void)
         ;
     if (!cr0_set(0))
         goto stuck;
-    for (u32 i = 0; i < NSTE; i++)
-        smmu_ste_abort(strtab[i]);
+    sid_bits = smmu_sid_bits(rd(R_IDR1));
+    for (u32 i = 0; i < NL1; i++)
+        l1[i] = 0;
     wr(R_CR1, CR1_VALUE);
     wr(R_CR2, CR2_VALUE);
-    wr64(R_STRTAB_BASE, phys(strtab) | BASE_RA);
-    wr(R_STRTAB_CFG, SMMU_SID_BITS);        /* FMT linear, LOG2SIZE */
+    wr64(R_STRTAB_BASE, phys(l1) | BASE_RA);
+    wr(R_STRTAB_CFG, STRTAB_2LVL | SMMU_SPLIT << 6 | sid_bits);  /* SPLIT, LOG2SIZE */
     wr64(R_CMDQ_BASE, phys(cmdq) | BASE_RA | SMMU_CMDQ_LOG2);
     wr(R_CMDQ_PROD, 0);
     wr(R_CMDQ_CONS, 0);
@@ -264,17 +266,45 @@ void iommu_arch_unmap_all(struct vm *m)
     roots[m->id] = NULL;
 }
 
+/* `dev`'s STE, NULL if its L1 descriptor is invalid. The L2 page's PA is
+ * its EL2 address (identity map), as the Stage-2 roots'. */
+static u64 *ste_of(u32 dev)
+{
+    u64 d = l1[dev >> SMMU_SPLIT] & 0x000FFFFFFFFFFFC0ULL;
+
+    return d == 0U ? NULL : (u64 *)(uintptr_t)d + (dev & ((1U << SMMU_SPLIT) - 1U)) * 8U;
+}
+
+/* Give `dev`'s L1 descriptor an L2 page, every STE aborting; -1 if the
+ * pool is empty. */
+static int l2_add(u32 dev)
+{
+    u64 *t = pg_pool_alloc(&pool);
+
+    if (t == NULL)
+        return -1;
+    for (u32 i = 0; i < (1U << SMMU_SPLIT); i++)
+        smmu_ste_abort(t + i * 8U);
+    publish();
+    l1[dev >> SMMU_SPLIT] = smmu_l1_desc(t);
+    cmd(CMD_CFGI_ALL, 31);                  /* the invalid descriptor may be cached */
+    sync();
+    return 0;
+}
+
 int iommu_arch_attach(struct vm *m, u32 dev)
 {
-    u64 **r = &roots[m->id], e[8];
+    u64 **r = &roots[m->id], e[8], *ste;
 
-    if (!on || dev >= NSTE || (*r == NULL && (*r = pg_pool_alloc(&pool)) == NULL))
+    if (!on || dev >= (1U << sid_bits) || (*r == NULL && (*r = pg_pool_alloc(&pool)) == NULL) ||
+        (ste_of(dev) == NULL && l2_add(dev) != 0))
         return -1;
+    ste = ste_of(dev);
     smmu_ste_s2(e, *r, vmid(m));
     for (u32 i = 1; i < 8U; i++)            /* ignored while Config is abort */
-        strtab[dev][i] = e[i];
+        ste[i] = e[i];
     publish();
-    strtab[dev][0] = e[0];                  /* translation switches on here */
+    ste[0] = e[0];                          /* translation switches on here */
     cmd(CMD_CFGI_STE | (u64)dev << 32, 1);  /* Leaf */
     sync();
     return 0;
@@ -282,10 +312,12 @@ int iommu_arch_attach(struct vm *m, u32 dev)
 
 void iommu_arch_detach(u32 dev)
 {
-    u64 e[8];
+    u64 e[8], *ste = ste_of(dev);
 
+    if (ste == NULL)
+        return;                             /* never attached */
     smmu_ste_abort(e);
-    strtab[dev][0] = e[0];                  /* Config abort: the rest is ignored */
+    ste[0] = e[0];                          /* Config abort: the rest is ignored */
     cmd(CMD_CFGI_STE | (u64)dev << 32, 1);
     sync();
     printk("[hv] SMMUv3: StreamID 0x%x detached, aborted again\n", (unsigned)dev);

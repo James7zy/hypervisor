@@ -41,14 +41,26 @@ void smmu_event_decode(const u64 ev[4], struct smmu_event *out);
  * `addr` was refused by the domain's tables. */
 bool smmu_event_is_dma_fault(u8 type);
 
-/* The stream table, command and event queue sizes the driver uses. */
-#define SMMU_SID_BITS   8U      /* 256 STEs: bus 0 (see smmuv3.c) */
+/* HV-064: a two-level stream table. An L2 table is 2^SMMU_SPLIT STEs, one
+ * 4 KB page (a table pool page); the L1 descriptor pointing at it covers
+ * those StreamIDs. StreamIDs (= BDF) of up to 16 bits. */
+#define SMMU_SPLIT      6U
+#define SMMU_SID_MAX    16U
+/* The L1 descriptor of the L2 table at `l2` (Span = SMMU_SPLIT + 1); 0 is
+ * an invalid one: the SMMU terminates its StreamIDs (and records an event). */
+u64  smmu_l1_desc(const u64 *l2);
+/* The StreamID bits the table covers: IDR1.SIDSIZE, at most SMMU_SID_MAX. */
+u32  smmu_sid_bits(u32 idr1);
+
+/* The command and event queue sizes the driver uses, and the fewest
+ * StreamID bits it accepts. */
+#define SMMU_SID_BITS   8U      /* bus 0 */
 #define SMMU_CMDQ_LOG2  8U      /* 256 commands of 16 bytes: 4 KB */
 #define SMMU_EVTQ_LOG2  7U      /* 128 events of 32 bytes: 4 KB */
-/* NULL if the ID registers offer what the driver needs -- Stage 2,
- * AArch64 tables, little-endian walks, coherent access, the 4 KB granule,
- * a 40-bit output, room for the tables and queues above -- else what is
- * missing. */
+/* NULL if the ID registers offer what the driver needs -- Stage 2, a
+ * two-level stream table, AArch64 tables, little-endian walks, coherent
+ * access, the 4 KB granule, a 40-bit output, room for the tables and
+ * queues above -- else what is missing. */
 const char *smmu_idr_unusable(u32 idr0, u32 idr1, u32 idr5);
 
 /* smmuv3.c: find and enable the board's SMMUv3, every requester aborted. */

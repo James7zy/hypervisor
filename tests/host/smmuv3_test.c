@@ -2,7 +2,7 @@
 /* HV-028/ARM: SMMUv3 formats -- the stream table entries read back field by
  * field the way QEMU's smmuv3-internal.h extracts them (32-bit words), the
  * queue pointer arithmetic across the wrap, event decoding and the ID
- * register check. */
+ * register check; HV-064: the two-level table's L1 descriptor. */
 #include "host_test.h"
 #include "../../hypervisor/arch/arm64/iommu/smmuv3_tbl.h"
 
@@ -41,6 +41,19 @@ static void test_ste(void)
     TEST_ASSERT(field(ste, 1, 27, 5) == 0U && field(ste, 2, 27, 1) == 0U);  /* S1CDMAX, S1STALLD */
 }
 
+/* HV-064: an L1 descriptor as QEMU's smmu_find_ste reads it -- Span in
+ * bits 4:0 (2^(Span - 1) STEs), L2Ptr in 51:6. */
+static void test_l1(void)
+{
+    static u64 l2[512] __attribute__((aligned(4096)));
+    u64 d = smmu_l1_desc(l2);
+
+    TEST_ASSERT((d & 0x1FU) == SMMU_SPLIT + 1U);
+    TEST_ASSERT((1U << ((d & 0x1FU) - 1U)) * 64U == 4096U);              /* one page of STEs */
+    TEST_ASSERT((d & 0x000FFFFFFFFFFFC0ULL) == (u64)(uintptr_t)l2);
+    TEST_ASSERT((d & ~0x000FFFFFFFFFFFDFULL) == 0U);                     /* RES0 */
+}
+
 static void test_queue(void)
 {
     /* log2 3: index bits 2:0, wrap bit 3. */
@@ -74,13 +87,19 @@ static void test_event(void)
 
 static void test_idr(void)
 {
-    /* QEMU 9.2 virt: S1P, S2P, TTF AArch64, COHACC, TTENDIAN LE; SIDSIZE 16,
-     * EVENTQS = CMDQS = 19; OAS 44 bits, all granules. */
-    u32 idr0 = 3U | (2U << 2) | (1U << 4) | (2U << 21), idr1 = 16U | (19U << 16) | (19U << 21);
-    u32 idr5 = 4U | (7U << 4);
+    /* QEMU 9.2 virt: S1P, S2P, TTF AArch64, COHACC, TTENDIAN LE, two-level
+     * stream table; SIDSIZE 16, EVENTQS = CMDQS = 19; OAS 44 bits, all
+     * granules. */
+    u32 idr0 = 3U | (2U << 2) | (1U << 4) | (2U << 21) | (1U << 27);
+    u32 idr1 = 16U | (19U << 16) | (19U << 21), idr5 = 4U | (7U << 4);
 
     TEST_ASSERT(smmu_idr_unusable(idr0, idr1, idr5) == NULL);
     TEST_ASSERT(smmu_idr_unusable(idr0 & ~1U, idr1, idr5) != NULL);         /* stage 1 only */
+    TEST_ASSERT(smmu_idr_unusable(idr0 & ~(3U << 27), idr1, idr5) != NULL); /* linear only */
+    /* HV-064: the StreamID bits the stream table covers. */
+    TEST_ASSERT(smmu_sid_bits(idr1) == 16U);
+    TEST_ASSERT(smmu_sid_bits((idr1 & ~0x3FU) | 32U) == 16U);
+    TEST_ASSERT(smmu_sid_bits((idr1 & ~0x3FU) | 8U) == 8U);
     TEST_ASSERT(smmu_idr_unusable(idr0 & ~(1U << 4), idr1, idr5) != NULL);  /* not coherent */
     TEST_ASSERT(smmu_idr_unusable(idr0 | (1U << 21), idr1, idr5) != NULL);  /* big-endian */
     TEST_ASSERT(smmu_idr_unusable(idr0 & ~(2U << 2), idr1, idr5) != NULL);  /* AArch32 only */
@@ -95,6 +114,7 @@ static void test_idr(void)
 int main(void)
 {
     test_ste();
+    test_l1();
     test_queue();
     test_event();
     test_idr();
