@@ -51,7 +51,8 @@
 >
 > **HV-037/ARM 修订（2026-12-05）**：arm64 有了 hypervisor 侧的 PCI，做法与 x86 相同。架构中立的部分（枚举 `pci_scan`、
 > 配置空间模拟 `pci_vdev`）从 `arch/x86/common/` 搬到 `common/pci/`，头文件是 `include/pci.h`。新写的 `pci_place_bars` 也放在这里：
-> 没有固件，hypervisor 把总线 0 的内存 BAR 按从大到小放进 `BOARD_PCIE_MMIO`，每个至少独占一页。arm64 的配置访问是 `guest/pci_ecam.c`，
+> 没有固件，hypervisor 给没编号的桥编总线号（HV-064），逐条总线把内存 BAR 按从大到小放进 `BOARD_PCIE_MMIO`，每个至少独占一页；
+> 每个桥开一个 1 MB 对齐、包住其子树的 memory 窗口并打开转发。桥也记在 `pci_pdevs` 里，但不能直通。arm64 的配置访问是 `guest/pci_ecam.c`，
 > 直接读写 ECAM，不加锁。只有 `CONFIG_ARM_SMMUV3` 构建在启动时扫描：那台机器要用 `iommu=smmuv3,highmem-ecam=off` 启动。
 > `vm_config_arch.pt_sid[]` 改名 `pt_bdf[]`，`vm_arch_create` 对其中每个功能调 `pt_pci_vm_assign`（`guest/pt_pci.c`），依次做：
 > - 检查：不是 hypervisor 自己的功能；它的 ECAM 页和 BAR 不在任何 VM 的 `dev_win` 下；BAR 已放置且是整页；
@@ -230,7 +231,7 @@
 > [spec](../../superpowers/specs/2026-12-03-dm015-arm-pl031-vrtc-design.md)。
 >
 > **HV-028/ARM 修订（2026-12-03，ADR-0043）**：ARM 有了 DMA 隔离的后端 SMMUv3（`arch/arm64/iommu/`），但只在 `CONFIG_ARM_SMMUV3` 打开时编进去。
-> 打开后，`cpu_arch_init` 在 vtimer 之后调用 `smmuv3_init`：板级地址 `BOARD_SMMUV3_BASE` 上的 SMMU 只做 Stage 2，256 项线性流表全部 abort，event 队列由 pCPU0 的 100 Hz 定时器轮询，交给 `iommu_fault`。
+> 打开后，`cpu_arch_init` 在 vtimer 之后调用 `smmuv3_init`：板级地址 `BOARD_SMMUV3_BASE` 上的 SMMU 只做 Stage 2，两级流表（SPLIT 6，L1 覆盖 16 位 StreamID，L2 是表池的 4 KB 页，attach 时按需取；没有 L2 的 StreamID 被终止，HV-064），event 队列由 pCPU0 的 100 Hz 定时器轮询，交给 `iommu_fault`。
 > `vm_arch_create` 按 `vm_config_arch.pt_sid[]` 调 `iommu_assign`；拿不到设备的 VM 不启动。
 > 默认构建不打开这个选项，行为不变：`vm.c` 里的 stub 报告“没有 IOMMU”。
 > 门禁是 `test-qemu-smmu`：QEMU 加 `iommu=smmuv3`，两台 edu 设备。ARM 的配置空间模拟（HV-027/ARM）还没有，所以 guest 自己设 BAR。见
@@ -703,7 +704,7 @@ VM 取得焦点时（`vm_console`、退出 shell）先把它攒着的半行原�
   前向进度，不保证时延）；掩中断构型只在 QEMU 验证（真机 M15）。
 - **`vm_console <n>` 接受已停机的 VM**：焦点切过去后不会卡死（H-249 后物理 FIFO 总是读空），但输入被丢弃。
 - **DM 一次只服务一个 VM**：一个 io_req 消费者；DM 被 SIGKILL 后它拉起的 VM 无人处理；两次 lifeline 事件之间会合并。
-- **ARM 有静态配置的无 DMA 设备 MMIO 直通**（HV-027/ARM，`dev_win`），以及 Service VM 在 CREATED 时运行期分配的（HSM-009，`HC_DEV_ASSIGN`，只限 board 的 `BOARD_PT_MMIO_DEVS`，今天是 PL061；destroy 收回，reset 保留，没有设备复位）；**DMA 隔离与 hypervisor 侧 PCI 只在 `CONFIG_ARM_SMMUV3` 构建里有**（HV-028/ARM、HV-037/ARM，只在 QEMU 的测试 profile 里用过：静态 `pt_bdf`、总线 0、BAR 由 hypervisor 放置；Linux gate 用 `linux_smmu` 构建；PCI 功能可在运行期 assign，DM 拉起的实时 VM2 经 `--pt` 拿到它，DMA 仍被挡）；MSI 还没有。
+- **ARM 有静态配置的无 DMA 设备 MMIO 直通**（HV-027/ARM，`dev_win`），以及 Service VM 在 CREATED 时运行期分配的（HSM-009，`HC_DEV_ASSIGN`，只限 board 的 `BOARD_PT_MMIO_DEVS`，今天是 PL061；destroy 收回，reset 保留，没有设备复位）；**DMA 隔离与 hypervisor 侧 PCI 只在 `CONFIG_ARM_SMMUV3` 构建里有**（HV-028/ARM、HV-037/ARM，只在 QEMU 的测试 profile 里用过：静态 `pt_bdf`、总线 0 或桥后（HV-064）、BAR 由 hypervisor 放置；Linux gate 用 `linux_smmu` 构建；PCI 功能可在运行期 assign，DM 拉起的实时 VM2 经 `--pt` 拿到它，DMA 仍被挡）；MSI 还没有。
 - **真机未验证**：缓存维护（DM 装载、HV-047 的重建）、TLB / VMID 协议，都只在 QEMU 上跑过。
 - **DM 没起来时 VM1 访问转发地址会一直阻塞**：转发的 MMIO 要等 Service VM 交还。DM 崩溃时（H-245）HSM 按
   fd 记录请求属主，`release()` 把死去的 DM 拿着的请求放回队列，同一 VM 的新 DM 附着后接着服务；不自动重启 DM。
