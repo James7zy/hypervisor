@@ -47,6 +47,12 @@
 #define S2_PROT_RO    (0x1U << 2)    /* read-only: the write bit stays 0 */
 #define S2_PROT_RW    (0x3U << 2)
 #define S2_XN         (0x1U << 4)    /* Device mappings are always XN */
+/* the FEAT_S2FWB descriptor format (HCR_EL2.FWB set for the
+ * VM): Normal WB is MemAttr 0b0110, "force write-back" -- the combined
+ * type is WB whatever stage 1 says. Device and NC encode the same either
+ * way. Only the CPU's Stage-2 sets it (stage2_fwb_attr); an SMMU's tables
+ * are read without FWB. */
+#define S2_FWB        (0x1U << 5)
 
 /* the stage-2 attr for an arch-neutral VM_MEM_* word (<vm_mem.h>),
  * or S2_ATTR_INVALID. A missing X sets XN, Device is never executable, WC

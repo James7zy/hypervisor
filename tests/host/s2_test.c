@@ -404,7 +404,7 @@ static void arg_case(void)
      * Normal-NC): 0b11 would read past it. */
     TEST_ASSERT(s2_map(root, &pool, 0, 0, PAGE_4K, 0x3U | S2_PROT_RW,
                        &flush) == S2_EINVAL);
-    TEST_ASSERT(s2_map(root, &pool, 0, 0, PAGE_4K, S2_ATTR_NORMAL_WB | 0x20U,
+    TEST_ASSERT(s2_map(root, &pool, 0, 0, PAGE_4K, S2_ATTR_NORMAL_WB | 0x40U,
                        &flush) == S2_EINVAL);
     /* Stage-2 output addresses are 48-bit: a larger pa is a different page
      * once masked, so it must be rejected, not truncated. */

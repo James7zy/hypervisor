@@ -43,7 +43,8 @@ static const struct {
 /* Attribute word validation shared by the mapping calls: the selector indexes
  * s2_attr_bits[] (three entries), so an out-of-range value must fail instead of
  * reading past the array (a silently Device-nGnRnE descriptor otherwise). */
-#define S2_ATTR_VALID_BITS (S2_ATTR_MASK | S2_PROT_MASK | S2_XN)
+#define S2_ATTR_VALID_BITS (S2_ATTR_MASK | S2_PROT_MASK | S2_XN | S2_FWB)
+#define S2_MEMATTR_FWB_WB  0x6U     /* FEAT_S2FWB: force Normal write-back */
 
 static bool s2_attr_ok(u32 attr)
 {
@@ -73,8 +74,10 @@ u32 s2_attr_from_prot(u32 prot)
 static u64 s2_encode(u64 pa, u32 attr)
 {
     u32 sel = attr & S2_ATTR_MASK;
+    u32 memattr = ((attr & S2_FWB) != 0U && sel == S2_ATTR_NORMAL_WB) ?
+                  S2_MEMATTR_FWB_WB : s2_attr_bits[sel].memattr;
     u64 d = (pa & D_OA_MASK) |
-            D_MEMATTR(s2_attr_bits[sel].memattr) |
+            D_MEMATTR(memattr) |
             D_S2AP((attr & S2_PROT_MASK) >> 2) |
             D_SH(s2_attr_bits[sel].sh) |
             D_AF;
@@ -457,7 +460,7 @@ static void s2_run_add(struct s2_run *r, u64 e, u64 size, u64 off, u64 len)
     u64 pa = (e & D_OA_MASK & ~(size - 1ULL)) + off;
 
     if (((e >> 2) & 0xFULL) != s2_attr_bits[S2_ATTR_NORMAL_WB].memattr)
-        return;                             /* Device, NC: never cleaned */
+        return;                             /* Device, NC, FWB WB: never cleaned */
     if (r->len != 0U && r->pa + r->len == pa) {
         r->len += len;
         return;

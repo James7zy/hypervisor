@@ -16,6 +16,7 @@
 #define HCR_EL2_TVM  (1ULL << 26)   /* guest EL1 MMU-control writes trap */
 #define HCR_EL2_RW   (1ULL << 31)
 #define HCR_EL2_TERR (1ULL << 36)
+#define HCR_EL2_FWB  (1ULL << 46)   /* stage 2 forces write-back (S2FWB) */
 
 /* Non-VHE host idle routes physical IRQs before the first guest entry. */
 #define HCR_EL2_HOST_BASE (HCR_EL2_RW | HCR_EL2_FMO | HCR_EL2_IMO | HCR_EL2_AMO)
@@ -60,5 +61,15 @@ _Static_assert(CPTR_EL2_INIT == 0x401033FFULL, "CPTR_EL2 traps trace and AMU");
 
 #define MDCR_EL2_INIT() SYSREG_WRITE(MDCR_EL2, \
     (SYSREG_READ(MDCR_EL2) & MDCR_EL2_HPMN_MASK) | MDCR_EL2_TRAPS)
+
+/* FEAT_S2FWB: ID_AA64MMFR2_EL1.FWB[43:40] (by encoding: the name needs
+ * an armv8.4 assembler). Read once, by stage2_init on the boot pCPU; the
+ * guests' HCR_EL2.FWB follows stage2_fwb_attr, so the two cannot disagree
+ * (a system mixing FWB and non-FWB cores runs without it only if the boot
+ * core lacks it -- as in Linux, FWB is assumed system-wide). */
+static inline bool cpu_has_s2fwb(void)
+{
+    return ((SYSREG_READ(S3_0_C0_C7_2) >> 40) & 0xFULL) != 0ULL;
+}
 
 #endif /* HV_ARCH_SYSREG_H */

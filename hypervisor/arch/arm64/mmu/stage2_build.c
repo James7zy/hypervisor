@@ -17,10 +17,13 @@ _Static_assert(((BOARD_GIC_RDIST_BASE + NR_CPUS * 0x20000UL - 1UL) &
 /* Identity Device-nGnRE, RW, XN leaf (authorized windows only). */
 #define REF_DEV_LEAF(pa) ((pa) | 0x1ULL | (0x1ULL << 2) | (0x3ULL << 6) | \
                           (0x2ULL << 8) | (1ULL << 10) | (1ULL << 54))
-#define REF_RAM_BLOCK(pa) ((pa) | 0x1ULL | (0xFULL << 2) | (0x3ULL << 6) | \
+#define REF_RAM_BLOCK(pa) ((pa) | 0x1ULL | \
+                           ((stage2_fwb_attr != 0U ? 0x6ULL : 0xFULL) << 2) | (0x3ULL << 6) | \
                            (0x3ULL << 8) | (1ULL << 10))
 #define DESC_OA_BITS 0x0000FFFFFFFFF000ULL   /* descriptor bits [47:12] */
 #define S2_DESC_XN   (1ULL << 54)
+
+u32 stage2_fwb_attr;
 
 static bool ram_config_valid(const struct vm_config *c);
 static bool fw_clear(const struct vm_config *c);
@@ -222,13 +225,13 @@ int stage2_build(u64 *root, struct pg_pool *pool, const struct vm_config *config
      * (ADR-0038); its window stays unmapped until then. */
     if (rc == 0 && config->load_order == VM_LOAD_STATIC)
         rc = s2_map(root, pool, config->mem_base, config->ram_pa, config->mem_size,
-                    S2_ATTR_NORMAL_WB | S2_PROT_RW, &flush);
+                    S2_ATTR_NORMAL_WB | S2_PROT_RW | stage2_fwb_attr, &flush);
 
     /* ADR-0036: the peer's RAM, never executable here. */
     if (rc == 0 && peer != NULL)
         rc = s2_map(root, pool, config->peer_ram_ipa, peer->ram_pa,
-                    peer->mem_size, S2_ATTR_NORMAL_WB | S2_PROT_RW | S2_XN,
-                    &flush);
+                    peer->mem_size,
+                    S2_ATTR_NORMAL_WB | S2_PROT_RW | S2_XN | stage2_fwb_attr, &flush);
 
     if (rc == 0 && !stage2_build_check(root, config)) {
         printk("[hv] stage2: RAM bounds check failed\n");

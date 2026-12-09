@@ -12,6 +12,7 @@
 #include <arch/sysreg.h>
 #include "../mmu/stage2.h"
 #include "../mmu/s2_table.h"
+#include "../mmu/stage2_build.h"
 #include "fp.h"
 #include "pt_mmio.h"
 #include "pt_pci.h"
@@ -165,6 +166,10 @@ void vcpu_arch_reset(struct vcpu *v, const struct vm_config *cfg)
      * FEAT_RAS (ID_AA64PFR0_EL1.RAS[31:28]), so set only where it exists. */
     if (((SYSREG_READ(ID_AA64PFR0_EL1) >> 28) & 0xFULL) != 0ULL)
         v->arch.hcr_el2 |= HCR_EL2_TERR;
+    /* FWB: exactly when the Stage-2 descriptors are in the S2FWB format
+     * (stage2_init, which vm_arch_create runs before this). */
+    if (stage2_fwb_attr != 0U)
+        v->arch.hcr_el2 |= HCR_EL2_FWB;
 
     vgic_init(v);
 

@@ -11,6 +11,7 @@
 #include "stage2.h"
 #include "stage2_build.h"
 #include "fw_carveout.h"
+#include <arch/sysreg.h>
 #ifdef CONFIG_SVM_S2PERM
 #include "s2perm_fixture.h"
 #endif
@@ -58,6 +59,15 @@ int stage2_init(struct vm *m)
             return rc;
         }
         s2_pool_ready = true;
+        /* ponytail: FWB makes a guest's Non-cacheable mappings of its RAM
+         * write-back, so a passed-through DMA master that issues
+         * non-cacheable reads must be cache-coherent (KVM's VFIO asks the
+         * same). Turn FWB off for a VM given a non-coherent device, once
+         * an FWB core runs one. */
+        if (cpu_has_s2fwb()) {
+            stage2_fwb_attr = S2_FWB;
+            printk("[hv] stage2: FEAT_S2FWB, guest RAM forced write-back\n");
+        }
     }
 
     /*
@@ -139,7 +149,8 @@ static int stage2_build_locked(struct vm *m, u64 *root)
             rc = s2_map(root, &s2_pool,
                         (u64)BOARD_IO_REQ_IPA + (u64)i * IO_REQ_PAGE_SIZE,
                         (u64)(uintptr_t)page, IO_REQ_PAGE_SIZE,
-                        S2_ATTR_NORMAL_WB | S2_PROT_RW | S2_XN, &flush);
+                        S2_ATTR_NORMAL_WB | S2_PROT_RW | S2_XN | stage2_fwb_attr,
+                        &flush);
             if (rc != 0) {
                 printk("[hv] stage2: io_req page %u map failed (%d)\n",
                        (unsigned)i, (int)rc);
@@ -231,6 +242,8 @@ int stage2_region_op(struct vm *m, u32 op, u64 ipa, u64 pa, u64 len, u32 attr)
         return S2_EINVAL;
     }
 
+    if ((attr & S2_ATTR_MASK) == S2_ATTR_NORMAL_WB)
+        attr |= stage2_fwb_attr;            /* MAP and PROTECT alike */
     spin_lock(&s2_op_lock);
     switch (op) {
     case STAGE2_OP_MAP:
@@ -316,6 +329,12 @@ static void flush_run(u64 pa, u64 len, void *arg)
 u64 stage2_clean_ram(struct vm *m)
 {
     u64 done = 0;
+
+    /* FWB: every RAM leaf is forced write-back, so a guest with its
+     * caches off still sees what EL2 and the caches hold (KVM's stage2
+     * flush is a no-op there too). */
+    if (stage2_fwb_attr != 0U)
+        return 0;
 
     /* The table lock is shared by every VM (MSI injection and DM memory
      * ops take it too), so it is held for one 2 MB of IPA at a time, never
