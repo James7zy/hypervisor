@@ -1,0 +1,5 @@
+SVM: CHECK FAILED
+[hv] optee: VM0 call 0xb2000000 refused
+[hv] optee: VM0 call 0xb2000007 refused
+[hv] optee: VM0 call 0xb2000009 refused
+[hv] SMC func_id=0x

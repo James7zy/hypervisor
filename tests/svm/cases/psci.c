@@ -155,9 +155,10 @@ void SVM_ENTRY _start(void)
 
     /* smc reaches the same PSCI / SMCCC handler as hvc. SiP and
      * OEM are denied ("[hv] ... denied" in the expect file). VM0 is the
-     * Service VM, so its Trusted OS calls are forwarded -- on QEMU to its
-     * PSCI model, which answers NOT_SUPPORTED (no "denied": the forbid
-     * file). */
+     * Service VM, so its Trusted OS calls pass smc_route to the OP-TEE
+     * filter (the tee case): GET_OS_UUID is forwarded to QEMU's PSCI
+     * model, CALL_WITH_ARG refused at EL2 -- NOT_SUPPORTED both ways, and
+     * neither is "denied" by the route (the forbid file). */
     r = svm_smc(PSCI_VERSION, 0);
     check(r != NOT_SUPPORTED && r == svm_hvc(PSCI_VERSION, 0),
           "SVM: smc PSCI_VERSION == hvc\n");

@@ -197,7 +197,7 @@ SVM_CFLAGS := -ffreestanding -nostdlib -nostartfiles -fno-pic -fno-pie \
               -Wall -Wextra -Werror -O2 -g -Ihypervisor/include
 # Bare-metal SVM test guests: one shared runtime, one binary per case
 # (tests/svm/cases/<case>.c -> $(BUILD_DIR)/svm/svm-<case>.bin).
-SVM_CASES  := basic release sysoff sysoff_peer vtimer wfi vm1 traps psci ctxsw preempt hcall s2fault mmio_isv0 mmio_isv0_mmu mmio_isv0_hold pause_confirm pause_smp pause_timer pause_dual pause_fault ioreq mmio_fwd serror survivor lifecycle mmio_pt smmu smmu_unassigned throttle sbuf bench bench_ctxsw regtrap setway mops
+SVM_CASES  := basic release sysoff sysoff_peer vtimer wfi vm1 traps psci ctxsw preempt hcall s2fault mmio_isv0 mmio_isv0_mmu mmio_isv0_hold pause_confirm pause_smp pause_timer pause_dual pause_fault ioreq mmio_fwd serror survivor lifecycle mmio_pt smmu smmu_unassigned throttle sbuf bench bench_ctxsw regtrap setway mops tee
 SVM_BINS   := $(SVM_CASES:%=$(BUILD_DIR)/svm/svm-%.bin)
 SVM_COMMON := tests/svm/svm_lib.c tests/svm/svm_vectors.S
 
@@ -205,7 +205,7 @@ HOST_CC    := cc
 
 .PHONY: all run clean defconfig menuconfig help svm check-offsets host-test check-arch-boundary irqinj \
 	test-svm-build test-svm-dual-build test-qemu test-qemu-vtimer \
-	test-qemu-traps test-qemu-setway test-qemu-regtrap test-qemu-mops test-qemu-psci test-qemu-dual test-qemu-shell \
+	test-qemu-traps test-qemu-setway test-qemu-regtrap test-qemu-mops test-qemu-tee test-qemu-psci test-qemu-dual test-qemu-shell \
 	test-qemu-ctxsw test-qemu-preempt test-qemu-hcall test-qemu-ioreq test-qemu-mmio-fwd test-qemu-pause-confirm \
 	test-qemu-pause-confirm-xvm2 test-qemu-hcall-xvm2 test-qemu-lifecycle test-qemu-lifecycle-xvm2 test-qemu-pause-smp \
 	test-qemu-pause-timer test-qemu-pause-dual test-qemu-pause-fault \
@@ -1211,6 +1211,14 @@ $(BUILD_DIR)/host/smc_route_test: tests/host/smc_route_test.c \
 	$(HOST_CC) $(HOST_TEST_CFLAGS) -Ihypervisor/arch/arm64/vmexit -o $@ \
 	    tests/host/smc_route_test.c hypervisor/arch/arm64/vmexit/smc_route.c
 
+# the OP-TEE call filter, asm-free, behind smc_route's FORWARD.
+$(BUILD_DIR)/host/optee_med_test: tests/host/optee_med_test.c \
+    hypervisor/arch/arm64/vmexit/optee_med.c hypervisor/arch/arm64/vmexit/optee_med.h \
+    tests/host/host_test.h
+	@mkdir -p $(dir $@)
+	$(HOST_CC) $(HOST_TEST_CFLAGS) -Ihypervisor/arch/arm64/vmexit -o $@ \
+	    tests/host/optee_med_test.c hypervisor/arch/arm64/vmexit/optee_med.c
+
 $(BUILD_DIR)/host/setway_test: tests/host/setway_test.c \
     hypervisor/arch/arm64/vmexit/setway.c hypervisor/arch/arm64/vmexit/setway.h \
     tests/host/host_test.h
@@ -1223,7 +1231,7 @@ $(BUILD_DIR)/host/vcpu_stats_test: $(HOST_VCPU_STATS_SRCS) tests/host/host_test.
 	@mkdir -p $(dir $@)
 	$(HOST_CC) $(HOST_TEST_CFLAGS) -Ihypervisor/arch/arm64/vmexit -o $@ $(HOST_VCPU_STATS_SRCS)
 
-host-test: $(BUILD_DIR)/host/pause_confirmation_test $(BUILD_DIR)/host/hook_contract_test $(BUILD_DIR)/host/id_filter_test $(BUILD_DIR)/host/setway_test $(BUILD_DIR)/host/smc_route_test $(BUILD_DIR)/host/data_abort_test $(BUILD_DIR)/host/host_test $(BUILD_DIR)/host/sched_test $(BUILD_DIR)/host/vcpu_state_race_test $(BUILD_DIR)/host/hypercall_test $(BUILD_DIR)/host/sbuf_test $(BUILD_DIR)/host/s2_test $(BUILD_DIR)/host/el2_pt_test $(BUILD_DIR)/host/stage2_build_linux_test $(BUILD_DIR)/host/stage2_build_svm_test $(BUILD_DIR)/host/stage2_build_carveout_test $(BUILD_DIR)/host/insn_decode_test $(BUILD_DIR)/host/io_req_test $(BUILD_DIR)/host/irq_owner_test $(BUILD_DIR)/host/vcpu_stats_test $(BUILD_DIR)/host/virq_test $(BUILD_DIR)/host/ptdev_test $(BUILD_DIR)/host/iommu_test $(BUILD_DIR)/host/pt_mmio_test $(BUILD_DIR)/host/pt_mmio_claim_test $(BUILD_DIR)/host/dm_test $(BUILD_DIR)/host/mem_test $(BUILD_DIR)/host/pl031_test $(BUILD_DIR)/host/pci_ecam_test $(BUILD_DIR)/host/ivshmem_test $(BUILD_DIR)/host/virtio_test $(BUILD_DIR)/host/virtio_mmio_test $(BUILD_DIR)/host/vmmapi_test $(BUILD_DIR)/host/virtio_console_test $(BUILD_DIR)/host/pgpool_test $(BUILD_DIR)/host/npt_test $(BUILD_DIR)/host/ept_test $(BUILD_DIR)/host/vm_memmap_test $(BUILD_DIR)/host/vm_lifecycle_test $(BUILD_DIR)/host/guest_fdt_test $(BUILD_DIR)/host/guest-ref-vm2.dtb $(BUILD_DIR)/host/irq_table_test $(BUILD_DIR)/host/acpi_test $(BUILD_DIR)/host/guest-ref-vm1.dtb $(BUILD_DIR)/host/guest-ref-vm0.dtb $(BUILD_DIR)/host/qemu-virt-host.dtb $(BUILD_DIR)/host/virtio_block_test $(BUILD_DIR)/host/virtio_net_test $(BUILD_DIR)/host/virtio_rnd_test $(BUILD_DIR)/host/virtio_input_test $(BUILD_DIR)/host/virtio_i2c_test $(BUILD_DIR)/host/virtio_gpio_test $(BUILD_DIR)/host/hyper_trace_test $(BUILD_DIR)/host/hsm_ioeventfd_test $(BUILD_DIR)/host/vuart_test $(BUILD_DIR)/host/vuart16550_test $(BUILD_DIR)/host/vwdt_test $(BUILD_DIR)/host/vwdt_esb_test $(BUILD_DIR)/host/vits_test $(BUILD_DIR)/host/instr_emul_test $(BUILD_DIR)/host/guest_fetch_test $(BUILD_DIR)/host/x86_pt_test $(BUILD_DIR)/host/hv_timer_test $(BUILD_DIR)/host/lapic_conv_test $(BUILD_DIR)/host/vlapic_test $(BUILD_DIR)/host/vioapic_test $(BUILD_DIR)/host/x86_boot_test $(BUILD_DIR)/host/x86_guest_layout_test $(BUILD_DIR)/host/dm_x86_load_test \
+host-test: $(BUILD_DIR)/host/pause_confirmation_test $(BUILD_DIR)/host/hook_contract_test $(BUILD_DIR)/host/id_filter_test $(BUILD_DIR)/host/setway_test $(BUILD_DIR)/host/smc_route_test $(BUILD_DIR)/host/optee_med_test $(BUILD_DIR)/host/data_abort_test $(BUILD_DIR)/host/host_test $(BUILD_DIR)/host/sched_test $(BUILD_DIR)/host/vcpu_state_race_test $(BUILD_DIR)/host/hypercall_test $(BUILD_DIR)/host/sbuf_test $(BUILD_DIR)/host/s2_test $(BUILD_DIR)/host/el2_pt_test $(BUILD_DIR)/host/stage2_build_linux_test $(BUILD_DIR)/host/stage2_build_svm_test $(BUILD_DIR)/host/stage2_build_carveout_test $(BUILD_DIR)/host/insn_decode_test $(BUILD_DIR)/host/io_req_test $(BUILD_DIR)/host/irq_owner_test $(BUILD_DIR)/host/vcpu_stats_test $(BUILD_DIR)/host/virq_test $(BUILD_DIR)/host/ptdev_test $(BUILD_DIR)/host/iommu_test $(BUILD_DIR)/host/pt_mmio_test $(BUILD_DIR)/host/pt_mmio_claim_test $(BUILD_DIR)/host/dm_test $(BUILD_DIR)/host/mem_test $(BUILD_DIR)/host/pl031_test $(BUILD_DIR)/host/pci_ecam_test $(BUILD_DIR)/host/ivshmem_test $(BUILD_DIR)/host/virtio_test $(BUILD_DIR)/host/virtio_mmio_test $(BUILD_DIR)/host/vmmapi_test $(BUILD_DIR)/host/virtio_console_test $(BUILD_DIR)/host/pgpool_test $(BUILD_DIR)/host/npt_test $(BUILD_DIR)/host/ept_test $(BUILD_DIR)/host/vm_memmap_test $(BUILD_DIR)/host/vm_lifecycle_test $(BUILD_DIR)/host/guest_fdt_test $(BUILD_DIR)/host/guest-ref-vm2.dtb $(BUILD_DIR)/host/irq_table_test $(BUILD_DIR)/host/acpi_test $(BUILD_DIR)/host/guest-ref-vm1.dtb $(BUILD_DIR)/host/guest-ref-vm0.dtb $(BUILD_DIR)/host/qemu-virt-host.dtb $(BUILD_DIR)/host/virtio_block_test $(BUILD_DIR)/host/virtio_net_test $(BUILD_DIR)/host/virtio_rnd_test $(BUILD_DIR)/host/virtio_input_test $(BUILD_DIR)/host/virtio_i2c_test $(BUILD_DIR)/host/virtio_gpio_test $(BUILD_DIR)/host/hyper_trace_test $(BUILD_DIR)/host/hsm_ioeventfd_test $(BUILD_DIR)/host/vuart_test $(BUILD_DIR)/host/vuart16550_test $(BUILD_DIR)/host/vwdt_test $(BUILD_DIR)/host/vwdt_esb_test $(BUILD_DIR)/host/vits_test $(BUILD_DIR)/host/instr_emul_test $(BUILD_DIR)/host/guest_fetch_test $(BUILD_DIR)/host/x86_pt_test $(BUILD_DIR)/host/hv_timer_test $(BUILD_DIR)/host/lapic_conv_test $(BUILD_DIR)/host/vlapic_test $(BUILD_DIR)/host/vioapic_test $(BUILD_DIR)/host/x86_boot_test $(BUILD_DIR)/host/x86_guest_layout_test $(BUILD_DIR)/host/dm_x86_load_test \
     $(BUILD_DIR)/host/pci_core_test $(BUILD_DIR)/host/pci_conf1_test $(BUILD_DIR)/host/x86_io_fwd_test \
     $(BUILD_DIR)/host/x86_pci_test $(BUILD_DIR)/host/pci_vdev_test $(BUILD_DIR)/host/pt_pci_test $(BUILD_DIR)/host/x86_ioapic_test $(BUILD_DIR)/host/amdvi_test $(BUILD_DIR)/host/vtd_test $(BUILD_DIR)/host/smmuv3_test $(BUILD_DIR)/host/gic_its_test \
     $(BUILD_DIR)/host/virtio_pci_test $(BUILD_DIR)/host/x86_vmexit_test $(BUILD_DIR)/host/x86_vmx_test
@@ -1235,6 +1243,7 @@ host-test: $(BUILD_DIR)/host/pause_confirmation_test $(BUILD_DIR)/host/hook_cont
 	$(BUILD_DIR)/host/id_filter_test
 	$(BUILD_DIR)/host/setway_test
 	$(BUILD_DIR)/host/smc_route_test
+	$(BUILD_DIR)/host/optee_med_test
 	$(BUILD_DIR)/host/vcpu_state_race_test
 	$(BUILD_DIR)/host/hypercall_test
 	$(BUILD_DIR)/host/sbuf_test
@@ -1391,6 +1400,12 @@ test-qemu-mmio-isv0-vm1: test-svm-dual-build
 	SVM_BIN=$(TEST_DUAL_BUILD_DIR)/svm/svm-mmio_isv0_hold.bin \
 	SVM_BIN2=$(TEST_DUAL_BUILD_DIR)/svm/svm-mmio_isv0.bin \
 	sh tests/run_svm_test.sh tests/svm/expect/mmio_isv0_vm1.txt
+
+# the OP-TEE mediator in front of the firmware's smc (optee_med.c).
+test-qemu-tee: test-svm-build
+	LINUX_IMAGE= HYPERVISOR_ELF=$(TEST_BUILD_DIR)/hypervisor.elf \
+	SVM_BIN=$(TEST_BUILD_DIR)/svm/svm-tee.bin SVM_FORBID=tests/svm/expect/tee-forbid.txt \
+	sh tests/run_svm_test.sh tests/svm/expect/tee.txt
 
 test-qemu-psci: test-svm-build
 	LINUX_IMAGE= HYPERVISOR_ELF=$(TEST_BUILD_DIR)/hypervisor.elf \
@@ -1986,7 +2001,7 @@ hsm-clean:
 	rm -f guest/hsm/*.ko guest/hsm/*.mod guest/hsm/*.mod.c \
 	      guest/hsm/.*.cmd guest/hsm/modules.order
 
-test: check-arch-boundary test-x86-stub check-offsets check-offsets-target test-qemu test-qemu-vtimer test-qemu-traps test-qemu-setway test-qemu-regtrap test-qemu-mops test-qemu-mmio-isv0 test-qemu-mmio-isv0-mmu test-qemu-mmio-isv0-vm1 test-qemu-psci test-qemu-dual test-qemu-shell test-qemu-vspi test-qemu-irqinj test-qemu-ctxsw test-qemu-preempt test-qemu-xvm test-qemu-xvm2 test-qemu-hcall test-qemu-ioreq test-qemu-mmio-fwd test-qemu-pause-confirm test-qemu-pause-confirm-xvm2 test-qemu-hcall-xvm2 test-qemu-lifecycle test-qemu-lifecycle-xvm2 test-qemu-pause-smp test-qemu-pause-timer test-qemu-pause-dual test-qemu-pause-fault test-qemu-s2fault test-qemu-serror test-qemu-s2bounds test-qemu-carveout test-qemu-fwb test-qemu-mmio-pt test-qemu-s2perm test-qemu-release test-qemu-sysoff test-qemu-wfi test-qemu-wx test-qemu-smmu test-qemu-throttle test-qemu-sbuf
+test: check-arch-boundary test-x86-stub check-offsets check-offsets-target test-qemu test-qemu-vtimer test-qemu-traps test-qemu-setway test-qemu-regtrap test-qemu-mops test-qemu-tee test-qemu-mmio-isv0 test-qemu-mmio-isv0-mmu test-qemu-mmio-isv0-vm1 test-qemu-psci test-qemu-dual test-qemu-shell test-qemu-vspi test-qemu-irqinj test-qemu-ctxsw test-qemu-preempt test-qemu-xvm test-qemu-xvm2 test-qemu-hcall test-qemu-ioreq test-qemu-mmio-fwd test-qemu-pause-confirm test-qemu-pause-confirm-xvm2 test-qemu-hcall-xvm2 test-qemu-lifecycle test-qemu-lifecycle-xvm2 test-qemu-pause-smp test-qemu-pause-timer test-qemu-pause-dual test-qemu-pause-fault test-qemu-s2fault test-qemu-serror test-qemu-s2bounds test-qemu-carveout test-qemu-fwb test-qemu-mmio-pt test-qemu-s2perm test-qemu-release test-qemu-sysoff test-qemu-wfi test-qemu-wx test-qemu-smmu test-qemu-throttle test-qemu-sbuf
 
 # the performance baseline. NOT in `test` (ADR-0009): TCG timing is
 # no pass/fail. The oracle only guards against rot: each metric must print a

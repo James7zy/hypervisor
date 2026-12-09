@@ -1,0 +1,10 @@
+SVM: tee: GET_SHM_CONFIG == ENOTAVAIL
+SVM: tee: GET_OS_UUID forwarded
+SVM: tee: EXCHANGE_CAPABILITIES forwarded
+[hv] optee: VM0 call 0x32000004 refused
+SVM: tee: CALL_WITH_ARG refused
+[hv] optee: VM0 call 0xb200000d refused
+SVM: tee: VM_CREATED refused
+[hv] optee: VM0 call 0xb0000000 refused
+SVM: tee: Trusted App refused
+SVM HVC: done (x1=0x10001)
