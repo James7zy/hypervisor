@@ -10,6 +10,7 @@
 #include "el2_mmu.h"     /* MAIR_EL2 slot layout (EL2's own stage 1) */
 #include "stage2.h"
 #include "stage2_build.h"
+#include "fw_carveout.h"
 #ifdef CONFIG_SVM_S2PERM
 #include "s2perm_fixture.h"
 #endif
@@ -222,6 +223,13 @@ int stage2_region_op(struct vm *m, u32 op, u64 ipa, u64 pa, u64 len, u32 attr)
     if (op == STAGE2_OP_MAP &&
         ((pa & (S2_PAGE_SIZE - 1ULL)) != 0U || pa + len < pa))
         return S2_EINVAL;
+    /* The map callers' PAs are already some VM's checked RAM or a board
+     * device; this refuses a new path or a board list that slips one. */
+    if (op == STAGE2_OP_MAP && fw_carveout_hit(pa, len)) {
+        printk("[hv] stage2: VM%u map of firmware memory 0x%lx refused\n",
+               (unsigned)m->id, (unsigned long)pa);
+        return S2_EINVAL;
+    }
 
     spin_lock(&s2_op_lock);
     switch (op) {

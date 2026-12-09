@@ -99,6 +99,17 @@
 #define BOARD_HYP_MMIO         { { BOARD_UART_BASE, 0x1000 }, \
                                  { BOARD_GIC_DIST_BASE, 0x200000 }, \
                                  { BOARD_SMMUV3_BASE, 0x20000 } }
+/* Physical memory the firmware keeps (TF-A BL31, a TEE: the host DT's
+ * /reserved-memory no-map regions), never in a VM's Stage-2
+ * (mmu/fw_carveout.h). QEMU virt runs no EL3 firmware: none. The
+ * carveout test profile pretends VM1's RAM and the secure UART page
+ * (virt.c VIRT_SECURE_UART, the secure world's) are firmware's. */
+#ifdef CONFIG_SVM_CARVEOUT
+#define BOARD_FW_CARVEOUT      { { BOARD_SVM2_RAM_PA, BOARD_SVM_MEM_SIZE }, \
+                                 { 0x09040000UL, 0x1000 } }
+#else
+#define BOARD_FW_CARVEOUT      { { 0, 0 } }
+#endif
 
 /* scratch IPA the Linux gate maps into VM1 to prove dynamic
  * Stage-2 maintenance. Outside the device region (0x00000000-0x3FFFFFFF)

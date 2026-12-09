@@ -5,6 +5,7 @@
 #include <vm_config.h>
 #include <percpu.h>
 #include "stage2_build.h"
+#include "fw_carveout.h"
 
 /* The GIC trap window is one 2 MB block: every vCPU's GICR frame (128 KB
  * each) must sit in it, or a device window could reach a real one. */
@@ -22,6 +23,7 @@ _Static_assert(((BOARD_GIC_RDIST_BASE + NR_CPUS * 0x20000UL - 1UL) &
 #define S2_DESC_XN   (1ULL << 54)
 
 static bool ram_config_valid(const struct vm_config *c);
+static bool fw_clear(const struct vm_config *c);
 
 /* ADR-0036: the peer whose RAM a Service VM maps, or NULL when the
  * config asks for none. *ok = 0 when it asks for one that is not valid. */
@@ -41,7 +43,7 @@ static const struct vm_config *peer_config(const struct vm_config *c, bool *ok)
     p = &vm_configs[c->peer_ram_vm];
     /* A post-launched VM has no RAM partition to map (ADR-0038). */
     if (p->arch.vmid == c->arch.vmid || p->load_order != VM_LOAD_STATIC ||
-        !ram_config_valid(p) ||
+        !ram_config_valid(p) || fw_carveout_hit(p->ram_pa, p->mem_size) ||
         (ipa & (S2_PAGE_SIZE - 1)) != 0 || ipa < S2_L1_BLOCK ||
         ipa >= ipa_limit || p->mem_size > ipa_limit - ipa ||
         (ipa < c->mem_base + c->mem_size && c->mem_base < ipa + p->mem_size))
@@ -60,6 +62,18 @@ static bool ram_config_valid(const struct vm_config *c)
            c->mem_base >= S2_L1_BLOCK && c->mem_base < ipa_limit &&
            c->mem_size <= ipa_limit - c->mem_base &&
            c->ram_pa < pa_limit && c->mem_size <= pa_limit - c->ram_pa;
+}
+
+/* nothing `c` maps statically reaches firmware memory: its RAM (a
+ * post-launched VM's comes later, through stage2_region_op) and its device
+ * windows (GPA = HPA). Called after ram_config_valid and dev_config_valid,
+ * so no range wraps. The peer window, the peer's RAM: peer_config. */
+static bool fw_clear(const struct vm_config *c)
+{
+    for (u32 w = 0; w < VM_MAX_DEV_WIN; w++)
+        if (fw_carveout_hit(c->dev_win[w].base, c->dev_win[w].size))
+            return false;
+    return c->load_order != VM_LOAD_STATIC || !fw_carveout_hit(c->ram_pa, c->mem_size);
 }
 
 static bool overlaps(u64 b, u64 n, u64 base, u64 size)
@@ -160,7 +174,7 @@ bool stage2_build_check(const u64 *root, const struct vm_config *config)
     bool peer_ok;
 
     if (!root || !ram_config_valid(config) ||
-        !dev_config_valid(config, &win_bytes))
+        !dev_config_valid(config, &win_bytes) || !fw_clear(config))
         return false;
     peer = peer_config(config, &peer_ok);
     return peer_ok &&
@@ -182,6 +196,11 @@ int stage2_build(u64 *root, struct pg_pool *pool, const struct vm_config *config
 
     if (!ram_config_valid(config) || !dev_config_valid(config, &win_bytes))
         return S2_EINVAL;
+    if (!fw_clear(config)) {
+        printk("[hv] stage2: VMID %u maps firmware-reserved memory\n",
+               (unsigned)config->arch.vmid);
+        return S2_EINVAL;
+    }
     peer = peer_config(config, &peer_ok);
     if (!peer_ok)
         return S2_EINVAL;
