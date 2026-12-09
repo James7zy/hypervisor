@@ -27,8 +27,10 @@ int printk(const char *fmt, ...) { (void)fmt; return 0; }
 
 struct fn {
     u16 bdf;
-    u8  cs[256];
+    u8  cs[4096];
     u64 size[6];        /* a 64-bit BAR's size sits in its low slot */
+    u32 vf_cap;         /* a PF: its SR-IOV capability, VF BARs sized by vf_size */
+    u64 vf_size[6];
 };
 
 static struct fn fns[16];
@@ -76,30 +78,38 @@ u32 pci_cfg_read(u16 bdf, u32 off, u32 size)
     return size == 4U ? v : v & ((1U << (8U * size)) - 1U);
 }
 
-/* A BAR keeps the address bits its size decodes and its type bits. */
+/* BAR i of the array at `reg`, sized by sz[]. */
+static void bar_write(struct fn *f, u32 reg, const u64 *sz, u32 i, u32 val)
+{
+    u32 off = reg + 4U * i, type = get32(f->cs, off) & 0xFU;
+    bool hi = i > 0U && sz[i] == 0U && (get32(f->cs, off - 4U) & 0x7U) == 0x4U;
+    u64 mask = hi ? ~(sz[i - 1U] - 1U) >> 32 : ~(sz[i] - 1U);
+
+    if (hi)
+        put32(f->cs, off, val & (u32)mask);
+    else if (sz[i] == 0U)
+        put32(f->cs, off, 0);
+    else
+        put32(f->cs, off, (val & (u32)mask & ((type & 1U) ? ~3U : ~0xFU)) | type);
+}
+
+/* A BAR keeps the address bits its size decodes and its type bits; so
+ * does a PF's VF BAR. */
 void pci_cfg_write(u16 bdf, u32 off, u32 size, u32 val)
 {
     struct fn *f = lookup(bdf);
-    u32 i = (off - 0x10U) / 4U;
+    u32 vf = f != NULL ? f->vf_cap + 0x24U : 0U;
 
     cfg_writes++;
-    if (f == NULL || off >= 0x100U)
+    if (f == NULL || off >= 0x1000U)
         return;
     /* A bridge (header type 1) has two BARs; 0x18 up are its buses and windows. */
-    if (off >= 0x10U && off < ((f->cs[0x0E] & 0x7FU) == 1U ? 0x18U : 0x28U) && size == 4U) {
-        u32 type = get32(f->cs, off) & 0xFU;
-        bool hi = i > 0U && f->size[i] == 0U && (get32(f->cs, off - 4U) & 0x7U) == 0x4U;
-        u64 mask = hi ? ~(f->size[i - 1U] - 1U) >> 32 : ~(f->size[i] - 1U);
-
-        if (hi)
-            put32(f->cs, off, val & (u32)mask);
-        else if (f->size[i] == 0U)
-            put32(f->cs, off, 0);
-        else
-            put32(f->cs, off, (val & (u32)mask & ((type & 1U) ? ~3U : ~0xFU)) | type);
-        return;
-    }
-    memcpy(f->cs + off, &val, size);
+    if (off >= 0x10U && off < ((f->cs[0x0E] & 0x7FU) == 1U ? 0x18U : 0x28U) && size == 4U)
+        bar_write(f, 0x10U, f->size, (off - 0x10U) / 4U, val);
+    else if (f->vf_cap != 0U && off >= vf && off < vf + 24U && size == 4U)
+        bar_write(f, vf, f->vf_size, (off - vf) / 4U, val);
+    else
+        memcpy(f->cs + off, &val, size);
 }
 
 static void board(void)
@@ -254,6 +264,72 @@ static void test_place_4g(void)
     /* Back to the board's window for the rest. */
     pci_place_bars(BOARD_PCIE_MMIO, BOARD_PCIE_MMIO_SIZE);
     TEST_ASSERT(pdev(0x10)->bar[0].base == BOARD_PCIE_MMIO);
+}
+
+/* A PF with its SR-IOV capability at `cap`: VF MSE and ARI hierarchy set. */
+static struct fn *pf(u16 bdf, u32 cap, u16 total)
+{
+    struct fn *f = add(bdf, 0x10C98086U, 0x0200U, 0);
+
+    f->vf_cap = cap;
+    put32(f->cs, cap, 0x00010010U);                 /* SR-IOV, version 1, last */
+    put32(f->cs, cap + 0x08U, 0x18U);
+    put32(f->cs, cap + 0x0CU, (u32)total << 16 | total);
+    return f;
+}
+
+/* A PF behind a root port (AER, ARI, then SR-IOV, as QEMU's igb); on bus
+ * 0 one with no VFs, one past the table, one whose VFs were left on, a
+ * chain that loops and one that points below 0x100. */
+static void test_sriov(void)
+{
+    const u64 w = BOARD_PCIE_MMIO;
+    struct fn *f;
+
+    nfns = 0;
+    add(PCI_BDF(0, 0, 0), 0x00081B36U, 0x0600U, 0);
+    f = add(PCI_BDF(0, 1, 0), 0x000C1B36U, 0x0604U, 1);       /* root port */
+    f->cs[0x06] = 0x10;
+    f->cs[0x34] = 0x40;
+    put32(f->cs, 0x40, 0x00420010U);
+    f = pf(PCI_BDF(1, 0, 0), 0x160U, 7U);
+    bar(f, 0, 0x20000, 0);
+    bar(f, 3, 0x1000, 0);
+    put32(f->cs, 0x100, 0x15010001U);                         /* AER, next 0x150 */
+    put32(f->cs, 0x150, 0x1601000EU);                         /* ARI, next 0x160 */
+    f->vf_size[0] = 0x4000;                                   /* 64-bit */
+    put32(f->cs, 0x160 + 0x24, 0x4);
+    f->vf_size[3] = 0x4000;
+    pf(PCI_BDF(0, 2, 0), 0x100U, 0U)->vf_size[0] = 0x1000;
+    pf(PCI_BDF(0, 3, 0), 0x100U, 2U)->vf_size[0] = 0x1000;
+    f = add(PCI_BDF(0, 4, 0), 0x0004ABCDU, 0x0880U, 0);
+    put32(f->cs, 0x100, 0xFFFFFFFFU);                         /* no extended space */
+    put32(pf(PCI_BDF(0, 5, 0), 0x100U, 2U)->cs, 0x108, 0x19U);  /* VF Enable on */
+    put32(add(PCI_BDF(0, 6, 0), 0x0006ABCDU, 0x0880U, 0)->cs, 0x100, 0x10010001U);
+    put32(add(PCI_BDF(0, 7, 0), 0x0007ABCDU, 0x0880U, 0)->cs, 0x100, 0x04010001U);
+    pt_pci_init();
+
+    /* Two recorded; every PF's VFs off, the other control bits kept. */
+    TEST_ASSERT(pci_n_sriovs == 2U && pci_sriovs[0].pf == 0x100U && pci_sriovs[0].cap == 0x160U &&
+                pci_sriovs[0].total == 7U && pci_sriovs[1].pf == 0x10U && pci_sriovs[1].total == 0U);
+    TEST_ASSERT(reg(0x100, 0x168) == 0x10U && reg(0x10, 0x108) == 0x10U &&
+                reg(0x18, 0x108) == 0x10U && reg(0x28, 0x108) == 0x10U);
+    TEST_ASSERT(pci_sriovs[0].vf_bar[0].size == 0x4000U && pci_sriovs[0].vf_bar[0].is64 &&
+                pci_sriovs[0].vf_bar[3].size == 0x4000U && pci_sriovs[0].vf_bar[1].size == 0U);
+    /* Behind the port, the PF's BARs first, then the VF BAR0 and BAR3
+     * arrays (7 x 16 KB, ties by slot), each 16 KB-aligned. */
+    TEST_ASSERT(pdev(0x100)->bar[0].base == w && pdev(0x100)->bar[3].base == w + 0x20000U);
+    TEST_ASSERT(pci_sriovs[0].vf_bar[0].base == w + 0x24000U &&
+                reg(0x100, 0x184) == (u32)(w + 0x24000U) + 0x4U && reg(0x100, 0x188) == 0U);
+    TEST_ASSERT(pci_sriovs[0].vf_bar[3].base == w + 0x40000U && reg(0x100, 0x190) == (u32)w + 0x40000U);
+    TEST_ASSERT(reg(0x08, 0x20) == ((u32)w >> 16) * 0x10001U);  /* one 1 MB window */
+    /* No VFs: nothing placed for them. */
+    TEST_ASSERT(pci_sriovs[1].vf_bar[0].size == 0x1000U && pci_sriovs[1].vf_bar[0].base == 0U);
+
+    /* Room for the PF's BARs only: the arrays are left 0, the PF placed. */
+    pci_place_bars(w, 0x28000ULL);
+    TEST_ASSERT(pdev(0x100)->bar[0].base == w && pdev(0x100)->bar[3].base == w + 0x20000U);
+    TEST_ASSERT(pci_sriovs[0].vf_bar[0].base == 0U && pci_sriovs[0].vf_bar[3].base == 0U);
 }
 
 /* ---- the VM side ----------------------------------------------------- */
@@ -552,6 +628,7 @@ int main(void)
     test_assign();
     test_ecam();
     test_runtime();
+    test_sriov();
     printf("pt_pci %s (%d assertions)\n", tests_failed ? "FAIL" : "PASS", tests_run);
     return tests_failed != 0;
 }
