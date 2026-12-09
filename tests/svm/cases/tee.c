@@ -14,6 +14,11 @@
  * ERESUME. A whole session -- register 2 pages, open the device-enumeration
  * pseudo TA, invoke it on the registered memory, close, unregister -- must
  * succeed under OP-TEE; plain QEMU answers its first call NOT_SUPPORTED.
+ * Then, under OP-TEE only, this VM is OP-TEE's supplicant: opening a TA
+ * that does not exist, OP-TEE allocates its RPC page here, looks in secure
+ * storage (none), asks for the TA (LOAD_TA), takes a buffer of ours
+ * (SHM_ALLOC), gets an empty "TA", frees both and fails the open. Each
+ * request must name our pages by our cookies.
  */
 #include "../svm_lib.h"
 
@@ -28,7 +33,10 @@
 #define OPTEE_OS_UUID_0       0x486178e0UL   /* OPTEE_MSG_OS_OPTEE_UUID_0 */
 #define NOT_SUPPORTED         (~0UL)
 #define OPTEE_RETURN_FROM_RPC 0x32000003UL
+#define OPTEE_RPC_ALLOC       0xFFFF0000UL
+#define OPTEE_RPC_FREE        0xFFFF0002UL
 #define OPTEE_RPC_FOREIGN_INTR 0xFFFF0004UL
+#define OPTEE_RPC_CMD         0xFFFF0005UL
 #define OPTEE_ERESUME         3UL
 #define OPTEE_EBADADDR        4UL
 #define UART_PA               0x09000000UL
@@ -48,30 +56,121 @@
 #define SHM_COOKIE            0x5EEDUL
 #define LOGIN_REE_KERNEL      0x80000000UL
 #define TEE_ERROR_SHORT_BUFFER 0xFFFF0010U
+#define TEE_ERROR_NOT_SUPPORTED 0xFFFF000AU
+#define ATTR_TYPE             0xFFUL
+#define RPC_LOAD_TA           0U
+#define RPC_FS                2U
+#define TEE_ERROR_ITEM_NOT_FOUND 0xFFFF0008U
+#define RPC_SHM_ALLOC         6U
+#define RPC_SHM_FREE          7U
+#define RPC_COOKIE            0xA11CUL
+#define TA_COOKIE             0x7AUL
 
 static unsigned char arg[4096] __attribute__((aligned(4096)));
 static unsigned long list[512] __attribute__((aligned(4096)));
 static unsigned char shm[2][4096] __attribute__((aligned(4096)));
 static unsigned long r[4];
+/* the supplicant's: OP-TEE's RPC page, a TA buffer and its page list */
+static unsigned char rpc[4096] __attribute__((aligned(4096)));
+static unsigned long ta_list[512] __attribute__((aligned(4096)));
+static unsigned char ta[2][4096] __attribute__((aligned(4096)));
+static unsigned int seen;               /* 1 << each RPC / command answered */
+static unsigned int odd;                /* a request that was not as expected */
 
-static void smc4(unsigned long x0, unsigned long x1, unsigned long x2, unsigned long x3)
+static void smc6(unsigned long x0, unsigned long x1, unsigned long x2, unsigned long x3,
+                 unsigned long x4, unsigned long x5)
 {
     register unsigned long r0 __asm__("x0") = x0;
     register unsigned long r1 __asm__("x1") = x1;
     register unsigned long r2 __asm__("x2") = x2;
     register unsigned long r3 __asm__("x3") = x3;
+    register unsigned long r4 __asm__("x4") = x4;
+    register unsigned long r5 __asm__("x5") = x5;
 
-    __asm__ volatile("smc #0" : "+r"(r0), "+r"(r1), "+r"(r2), "+r"(r3) :: "memory");
+    __asm__ volatile("smc #0" : "+r"(r0), "+r"(r1), "+r"(r2), "+r"(r3), "+r"(r4), "+r"(r5)
+                     :: "memory");
     r[0] = r0; r[1] = r1; r[2] = r2; r[3] = r3;
 }
 
-/* CALL_WITH_ARG on the argument at a, resumed past foreign interrupts. */
+static void smc4(unsigned long x0, unsigned long x1, unsigned long x2, unsigned long x3)
+{
+    smc6(x0, x1, x2, x3, 0, 0);
+}
+
+static unsigned long *rq(unsigned int i) { return (unsigned long *)(rpc + 32 + 32 * i); }
+
+/* One RPC_CMD on our RPC page, answered as tee-supplicant would. */
+static void supplicant(void)
+{
+    unsigned int *h = (unsigned int *)rpc;
+
+    h[5] = 0;
+    switch (h[0]) {
+    case RPC_LOAD_TA:                   /* uuid; a NULL TMEM asks the size */
+        seen |= 1U << 8;
+        if ((rq(1)[0] & ATTR_TYPE) == ATTR_TMEM_OUTPUT) {
+            odd |= rq(1)[1] != 0U;      /* never a PA */
+        } else {
+            odd |= rq(1)[0] != ATTR_RMEM_OUTPUT || rq(1)[3] != TA_COOKIE ||
+                   rq(1)[2] != sizeof(ta);
+            seen |= 1U << 9;            /* our buffer, by our cookie */
+        }
+        rq(1)[2] = sizeof(ta);
+        break;
+    case RPC_SHM_ALLOC:                 /* type, size, alignment */
+        seen |= 1U << 10;
+        if (rq(0)[2] > sizeof(ta)) {
+            odd |= 1U;
+            h[5] = 0xFFFF000CU;
+            break;
+        }
+        ta_list[0] = (unsigned long)ta[0];
+        ta_list[1] = (unsigned long)ta[1];
+        rq(0)[0] = ATTR_TMEM_OUTPUT | ATTR_NONCONTIG;
+        rq(0)[1] = (unsigned long)ta_list;
+        rq(0)[3] = TA_COOKIE;
+        break;
+    case RPC_FS:                        /* secure storage: no files here */
+        h[5] = TEE_ERROR_ITEM_NOT_FOUND;
+        break;
+    case RPC_SHM_FREE:                  /* type, cookie */
+        seen |= 1U << 11;
+        odd |= rq(0)[2] != TA_COOKIE;
+        break;
+    default:
+        h[5] = TEE_ERROR_NOT_SUPPORTED;
+        break;
+    }
+}
+
+/* CALL_WITH_ARG on the argument at a, its RPCs answered: interrupts
+ * resumed, RPC memory ours, commands by supplicant(). */
 static unsigned long call(unsigned long a)
 {
     smc4(OPTEE_CALL_WITH_ARG, a >> 32, a & 0xFFFFFFFFUL, 0);
-    while (r[0] == OPTEE_RPC_FOREIGN_INTR)
-        smc4(OPTEE_RETURN_FROM_RPC, r[1], r[2], r[3]);
-    return r[0];
+    for (;;) {
+        const unsigned long t = r[3];
+        const unsigned long ck = (r[1] << 32) | (r[2] & 0xFFFFFFFFUL);
+
+        if (r[0] == OPTEE_RPC_FOREIGN_INTR) {
+            smc4(OPTEE_RETURN_FROM_RPC, r[1], r[2], t);
+        } else if (r[0] == OPTEE_RPC_ALLOC) {
+            seen |= 1U << 0;
+            odd |= r[1] > sizeof(rpc);
+            smc6(OPTEE_RETURN_FROM_RPC, (unsigned long)rpc >> 32,
+                 (unsigned long)rpc & 0xFFFFFFFFUL, t, 0, RPC_COOKIE);
+        } else if (r[0] == OPTEE_RPC_FREE) {
+            seen |= 1U << 2;
+            odd |= ck != RPC_COOKIE;
+            smc4(OPTEE_RETURN_FROM_RPC, 0, 0, t);
+        } else if (r[0] == OPTEE_RPC_CMD) {
+            odd |= ck != RPC_COOKIE;
+            supplicant();
+            smc4(OPTEE_RETURN_FROM_RPC, 0, 0, t);
+        } else {
+            return r[0];
+        }
+    }
 }
 
 static unsigned int *hdr(void) { return (unsigned int *)arg; }
@@ -142,6 +241,28 @@ static int session(void)
     return call((unsigned long)arg) == OPTEE_OK && hdr()[5] == 0U;
 }
 
+/* 1 if OP-TEE asked this VM for a TA that does not exist, through every RPC
+ * a TA load takes, and refused the empty one it got. */
+static int load_ta(void)
+{
+    static const unsigned char none[16] = {
+        0x5e, 0xed, 0x00, 0x01, 0x00, 0x00, 0x40, 0x00,
+        0x80, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01,
+    };
+    const unsigned int all = (1U << 0) | (1U << 2) | (1U << 8) | (1U << 9) | (1U << 10) |
+                             (1U << 11);
+
+    seen = 0;
+    odd = 0;
+    msg(MSG_OPEN_SESSION, 0, 2);
+    param(0)[0] = ATTR_VALUE_INPUT | ATTR_META;
+    for (unsigned int i = 0; i < 16U; i++)
+        ((unsigned char *)&param(0)[1])[i] = none[i];
+    param(1)[0] = ATTR_VALUE_INPUT | ATTR_META;
+    param(1)[3] = LOGIN_REE_KERNEL;
+    return call((unsigned long)arg) == OPTEE_OK && hdr()[5] != 0U && seen == all && odd == 0U;
+}
+
 static void check(int cond, const char *what)
 {
     svm_puts(cond ? what : "SVM: CHECK FAILED\n");
@@ -177,8 +298,10 @@ void SVM_ENTRY _start(void)
         const int ses = session();
 
         check(ses != 0, "SVM: tee: session through the shadow\n");
-        if (ses == 1)       /* only under a real OP-TEE (not in tee.txt) */
+        if (ses == 1) {     /* only under a real OP-TEE (not in tee.txt) */
             svm_puts("SVM: tee: OP-TEE session opened, invoked, closed\n");
+            check(load_ta(), "SVM: tee: OP-TEE asked this VM for a TA, by its RPC memory\n");
+        }
     }
     check(svm_smc(OPTEE_VM_CREATED, 0) == NOT_SUPPORTED,
           "SVM: tee: VM_CREATED refused\n");

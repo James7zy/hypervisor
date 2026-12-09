@@ -8,7 +8,9 @@
  * calls go out as client VM id + 1; VM_CREATED as the hypervisor, 0.
  * CALL_WITH_ARG runs against a fake guest RAM and a fake OP-TEE that reads
  * the shadow the way OP-TEE does: what it sees must be the hypervisor's
- * pages and the RAM's PAs, never a guest address.
+ * pages and the RAM's PAs, never a guest address. Its RPCs follow a plan:
+ * the guest answers each, and OP-TEE must see only the shadow of the
+ * guest's RPC page and the outputs OP-TEE asked for.
  */
 #include "optee_med.h"
 #include "host_test.h"
@@ -28,11 +30,16 @@ static u64 fw_answer[4];
 #define PG       4096U
 static u8 gram[G_PAGES][PG] __attribute__((aligned(4096)));
 
+/* VM0 and VM2 both have it (VM1 none); `gone` is a page the guest unmapped.
+ * Like Stage-2, an offset in the page is kept. */
+static u32 gone = G_PAGES;
+
 static int fake_ram_pa(u32 vm_id, u64 ipa, u64 *pa)
 {
-    if (vm_id != 0U || ipa < G_BASE || ipa >= G_BASE + G_PAGES * PG || (ipa & (PG - 1U)))
+    if ((vm_id != 0U && vm_id != 2U) || ipa < G_BASE || ipa >= G_BASE + G_PAGES * PG ||
+        (ipa - G_BASE) / PG == gone)
         return -1;
-    *pa = (u64)(uintptr_t)gram[(ipa - G_BASE) / PG];
+    *pa = (u64)(uintptr_t)gram[(ipa - G_BASE) / PG] + (ipa & (PG - 1U));
     return 0;
 }
 
@@ -59,15 +66,10 @@ static int fake_copy(u32 vm_id, u64 ipa, void *buf, u32 len, bool to_vm)
     return 0;
 }
 
-static bool in_gram(u64 pa)
-{
-    return pa >= (u64)(uintptr_t)gram && pa < (u64)(uintptr_t)gram + sizeof(gram);
-}
-
 /* --- fake OP-TEE. Fast calls answer fw_answer. CALL_WITH_ARG: fw_mode
  * says how; on finishing it writes ret 0, session 0x55, param 0's
  * value.a = 0xAA and every memref's size = 0x123. */
-enum { FW_OK, FW_ALLOC, FW_INTR, FW_UNKNOWN };
+enum { FW_OK, FW_PLAN, FW_INTR, FW_UNKNOWN };
 static u32 fw_mode;
 static u8 fw_arg_copy[PG];          /* the argument as OP-TEE read it */
 static u64 fw_arg_pa;
@@ -95,19 +97,96 @@ static void fw_finish(u64 *x)
     x[0] = 0; x[1] = 0; x[2] = 0; x[3] = 0;
 }
 
+/* FW_PLAN: OP-TEE's RPCs on thread 7, one step per entry. After an
+ * RPC_ALLOC it takes the page and cookie it is given; before each step it
+ * keeps what its RPC page holds (the guest's answer as it reaches OP-TEE). */
+enum { P_ALLOC, P_ALLOC_BIG, P_LOAD_TA, P_SHM_ALLOC, P_VALUES, P_TMEM_PA, P_FREE, P_DONE };
+static u32 fw_plan[8];
+static u32 fw_step;
+static u64 fw_rpc_pa, fw_rpc_cookie, fw_cmd_cookie;
+static u8 fw_rpc_seen[PG];           /* the RPC page at the last step */
+
+static u64 *fq(u32 k) { return (u64 *)(uintptr_t)(fw_rpc_pa + 32U + 32U * k); }
+
+static void fw_rpc(u64 *x, u32 code, u64 a)
+{
+    x[0] = code; x[1] = a >> 32; x[2] = a & 0xFFFFFFFFU; x[3] = 7;
+}
+
+/* An RPC_CMD as get_rpc_arg writes it: zeroed, ret preset GENERIC. */
+static u32 *fw_cmd(u64 *x, u32 cmd, u32 n)
+{
+    u32 *h = (u32 *)(uintptr_t)fw_rpc_pa;
+
+    for (u32 i = 0; i < 32U + 32U * n; i++)
+        ((u8 *)h)[i] = 0;
+    h[0] = cmd; h[5] = 0xFFFF0000U; h[7] = n;
+    fw_rpc(x, 0xFFFF0005U, fw_cmd_cookie ? fw_cmd_cookie : fw_rpc_cookie);
+    return h;
+}
+
+static void fw_planned(u64 *x)
+{
+    const u32 prev = fw_step ? fw_plan[fw_step - 1U] : P_DONE;
+
+    if ((u32)x[0] == 0x32000003U && prev == P_ALLOC) {
+        fw_rpc_pa = (x[1] << 32) | (u32)x[2];
+        fw_rpc_cookie = (x[4] << 32) | (u32)x[5];
+    }
+    if (fw_rpc_pa != 0U && (fw_rpc_pa & (PG - 1U)) == 0U)
+        for (u32 i = 0; i < PG; i++)
+            fw_rpc_seen[i] = ((u8 *)(uintptr_t)fw_rpc_pa)[i];
+    switch (fw_plan[fw_step++]) {
+    case P_ALLOC:
+        x[0] = 0xFFFF0000U; x[1] = 160; x[2] = 0; x[3] = 7;
+        break;
+    case P_ALLOC_BIG:
+        x[0] = 0xFFFF0000U; x[1] = PG + 1U; x[2] = 0; x[3] = 7;
+        break;
+    case P_LOAD_TA: {                   /* uuid in, TA size out */
+        fw_cmd(x, 0, 2);
+        fq(0)[0] = 0x1; fq(0)[1] = 0x1122; fq(0)[2] = 0x3344;
+        fq(1)[0] = 0xA;
+        break;
+    }
+    case P_SHM_ALLOC:                   /* type APPL, size, alignment in */
+        fw_cmd(x, 6, 1);
+        fq(0)[0] = 0x1; fq(0)[1] = 0; fq(0)[2] = 0x2000; fq(0)[3] = 8;
+        break;
+    case P_VALUES:                      /* a value out, a registered memref inout */
+        fw_cmd(x, 9, 2);
+        fq(0)[0] = 0x2;
+        fq(1)[0] = 0x7; fq(1)[1] = 0x10; fq(1)[2] = 0x20; fq(1)[3] = 0x5;
+        break;
+    case P_TMEM_PA:                     /* a PA: never for a guest */
+        fw_cmd(x, 0, 1);
+        fq(0)[0] = 0xA; fq(0)[1] = 0x80000000ULL; fq(0)[2] = 0x10;
+        break;
+    case P_FREE:
+        fw_rpc(x, 0xFFFF0002U, fw_rpc_cookie);
+        break;
+    default:
+        fw_finish(x);
+        break;
+    }
+}
+
 static void fake_fw(u64 *x, u16 client)
 {
     fwd_calls++;
     for (u32 i = 0; i < 8U; i++)
         fwd_seen[i] = x[i];
     fwd_client = client;
+    if (fw_mode == FW_PLAN && ((u32)x[0] == 0x32000004U || (u32)x[0] == 0x32000003U)) {
+        if ((u32)x[0] == 0x32000004U)
+            fw_arg_pa = (x[1] << 32) | x[2];
+        fw_planned(x);
+        return;
+    }
     if ((u32)x[0] == 0x32000004U) {
         fw_arg_pa = (x[1] << 32) | x[2];
         if (fw_mode == FW_UNKNOWN) {
             x[0] = 0xFFFFFFFFU;
-        } else if (fw_mode == FW_ALLOC) {
-            fw_thread_arg[7] = fw_arg_pa;
-            x[0] = 0xFFFF0000U; x[1] = 64; x[2] = 0; x[3] = 7;   /* RPC_ALLOC, thread 7 */
         } else if (fw_mode == FW_INTR) {
             fw_thread_arg[fw_resumes] = fw_arg_pa;
             x[0] = 0xFFFF0004U; x[1] = 0x11; x[2] = 0x22; x[3] = fw_resumes; /* thread */
@@ -125,7 +204,25 @@ static void fake_fw(u64 *x, u16 client)
         x[i] = fw_answer[i];
 }
 
-static const struct optee_port port = { fake_fw, fake_ram_pa, fake_copy };
+/* The shadow pages: from here, counted; `pages_left` makes the pool short. */
+static u8 pool[3U * OPTEE_CALLS][PG] __attribute__((aligned(4096)));
+static u32 pages_taken, pages_left = 3U * OPTEE_CALLS;
+
+static u64 *fake_page(void)
+{
+    if (pages_left == 0U)
+        return NULL;
+    pages_left--;
+    return (u64 *)pool[pages_taken++];
+}
+
+static bool in_pool(u64 pa)
+{
+    return pa >= (u64)(uintptr_t)pool && pa < (u64)(uintptr_t)pool + sizeof(pool) &&
+           (pa & (PG - 1U)) == 0U;
+}
+
+static const struct optee_port port = { fake_fw, fake_ram_pa, fake_copy, fake_page };
 
 /* x0 = fid, x1..x7 = junk a guest might leave. */
 static void load(u64 *x, u32 fid)
@@ -227,7 +324,7 @@ static void std_plain(void)
     fw_mode = FW_OK;
     put_arg(0x100, 3, p);
     TEST_ASSERT(call(0, gipa(0, 0x100), x) == 0U && fwd_calls == 1U && fwd_client == 1U);
-    TEST_ASSERT(!in_gram(fw_arg_pa) && (fw_arg_pa & (PG - 1U)) == 0U); /* the shadow */
+    TEST_ASSERT(in_pool(fw_arg_pa));                                    /* the shadow */
     TEST_ASSERT(fwd_seen[3] == 0U && fwd_seen[4] == 0U && fwd_seen[7] == 0U);
     TEST_ASSERT(((u32 *)fw_arg_copy)[7] == 3U && ((u32 *)fw_arg_copy)[0] == 1U);
     for (u32 i = 0; i < 3U; i++)
@@ -257,7 +354,7 @@ static void std_noncontig(void)
     TEST_ASSERT(call(0, gipa(0, 0), x) == 0U && fwd_calls == 1U);
     const u64 *q = (const u64 *)(fw_arg_copy + 32);
     const u64 *seen = (const u64 *)(uintptr_t)(q[1] & ~(u64)(PG - 1U));
-    TEST_ASSERT((q[1] & (PG - 1U)) == 0x10U && !in_gram((u64)(uintptr_t)seen));
+    TEST_ASSERT((q[1] & (PG - 1U)) == 0x10U && in_pool((u64)(uintptr_t)seen));
     TEST_ASSERT(q[2] == 2 * PG && q[3] == 0xAB);
     TEST_ASSERT(seen[0] == (u64)(uintptr_t)gram[3] && seen[1] == (u64)(uintptr_t)gram[5] &&
                 seen[2] == (u64)(uintptr_t)gram[4] && seen[511] == 0U);
@@ -310,18 +407,269 @@ static void std_refused(void)
       TEST_ASSERT(call(0, gipa(0, 0), x) == 0U && fwd_calls == 1U); }
 }
 
-/* RPC_ALLOC is answered "no memory" here; 0xFFFFFFFF is not an RPC. */
-static void std_rpc(void)
+static void plan(const u32 *steps, u32 n)
+{
+    fw_mode = FW_PLAN;
+    fw_step = 0;
+    fw_rpc_pa = 0;
+    fw_rpc_cookie = 0;
+    fw_cmd_cookie = 0;
+    for (u32 i = 0; i < 8U; i++)
+        fw_plan[i] = i < n ? steps[i] : P_DONE;
+}
+
+/* The guest's answer to RPC_ALLOC: its page and cookie. */
+static u64 alloc_answer(u32 vm_id, u64 ipa, u64 cookie, u64 *x)
+{
+    x[0] = 0x32000003U; x[1] = ipa >> 32; x[2] = ipa & 0xFFFFFFFFU; x[3] = 7;
+    x[4] = cookie >> 32; x[5] = cookie & 0xFFFFFFFFU;
+    fwd_calls = 0;
+    TEST_ASSERT(optee_mediate(x, vm_id, &port));
+    return x[0];
+}
+
+static u32 *gh(u32 page) { return (u32 *)gpage(page); }
+static u64 *gq(u32 page, u32 k) { return (u64 *)(gpage(page) + 32U + 32U * k); }
+static u32 *fh(void) { return (u32 *)fw_rpc_seen; }
+static u64 *fs(u32 k) { return (u64 *)(fw_rpc_seen + 32U + 32U * k); }
+
+/* OP-TEE loading a TA: its RPC page is a shadow of the guest's; each
+ * command reaches the guest as OP-TEE wrote it, and only the outputs OP-TEE
+ * asked for come back; the guest's buffer is translated page by page. */
+static void rpc_load_ta(void)
+{
+    const u32 steps[] = { P_ALLOC, P_LOAD_TA, P_SHM_ALLOC, P_FREE, P_DONE };
+    const u64 ck = 0xC0DE00000001ULL;
+    const u64 bp = gipa(1, 0) | 0x10;           /* the call's own page list */
+    const u64 p[1][4] = { { 0xB | (1ULL << 9), bp, 2 * PG, 0xAB } };
+    u64 *list = (u64 *)gpage(8);
+    u64 x[8];
+
+    ((u64 *)gpage(1))[0] = gipa(3, 0);
+    ((u64 *)gpage(1))[1] = gipa(4, 0);
+    put_arg(0, 1, p);
+    plan(steps, 5);
+    TEST_ASSERT(call(0, gipa(0, 0), x) == 0xFFFF0000U && fwd_calls == 1U);
+    TEST_ASSERT(x[1] == 160U && x[3] == 7U);            /* the guest allocates */
+
+    TEST_ASSERT(alloc_answer(0, gipa(6, 0), ck, x) == 0xFFFF0005U && fwd_calls == 1U);
+    TEST_ASSERT(in_pool(fw_rpc_pa) && fw_rpc_pa != fw_arg_pa);         /* the shadow */
+    TEST_ASSERT(fw_rpc_cookie == ck);                   /* the guest's cookie */
+    TEST_ASSERT(((x[1] << 32) | x[2]) == ck && x[3] == 7U);
+    TEST_ASSERT(gh(6)[0] == 0U && gh(6)[5] == 0xFFFF0000U && gh(6)[7] == 2U);
+    TEST_ASSERT(gq(6, 0)[0] == 1U && gq(6, 0)[1] == 0x1122U && gq(6, 0)[2] == 0x3344U);
+    TEST_ASSERT(gq(6, 1)[0] == 0xAU && gq(6, 1)[1] == 0U);
+
+    /* the answer, and everything a guest might also change */
+    gh(6)[5] = 0; gh(6)[6] = 3; gh(6)[7] = 5; gh(6)[0] = 6;
+    gq(6, 0)[1] = 0xEE;
+    gq(6, 1)[0] = 0x9 | (1ULL << 9); gq(6, 1)[1] = 0xBAD; gq(6, 1)[2] = 0x2000;
+    gq(6, 1)[3] = 0x77;
+    TEST_ASSERT(resume(0, 7, x) == 0xFFFF0005U && fwd_calls == 1U);
+    TEST_ASSERT(fh()[5] == 0U && fh()[6] == 3U && fh()[7] == 2U && fh()[0] == 0U);
+    TEST_ASSERT(fs(0)[0] == 1U && fs(0)[1] == 0x1122U);  /* an input stays */
+    TEST_ASSERT(fs(1)[0] == 0xAU && fs(1)[1] == 0U && fs(1)[2] == 0x2000U && fs(1)[3] == 0U);
+
+    /* SHM_ALLOC: the guest's pages 9 and 10, by a list at page 8 */
+    TEST_ASSERT(gh(6)[0] == 6U && gq(6, 0)[2] == 0x2000U);
+    list[0] = gipa(9, 0); list[1] = gipa(10, 0);
+    gh(6)[5] = 0;
+    gq(6, 0)[0] = 0xA | (1ULL << 9); gq(6, 0)[1] = gipa(8, 0); gq(6, 0)[2] = 0x2000;
+    gq(6, 0)[3] = 0xB0F;
+    TEST_ASSERT(resume(0, 7, x) == 0xFFFF0002U && fwd_calls == 1U);   /* RPC_FREE */
+    TEST_ASSERT(fh()[5] == 0U && fs(0)[0] == (0xA | (1ULL << 9)));
+    TEST_ASSERT(fs(0)[2] == 0x2000U && fs(0)[3] == 0xB0FU);
+    const u64 *seen = (const u64 *)(uintptr_t)fs(0)[1];
+    TEST_ASSERT(in_pool(fs(0)[1]) && seen[0] == (u64)(uintptr_t)gram[9] &&
+                seen[1] == (u64)(uintptr_t)gram[10] && seen[511] == 0U);
+    TEST_ASSERT(((x[1] << 32) | x[2]) == ck);           /* the page it frees */
+    TEST_ASSERT(resume(0, 7, x) == 0U && fwd_calls == 1U);
+    /* the call's own buf_ptr back, not the SHM_ALLOC list's */
+    TEST_ASSERT(((u64 *)(gpage(0) + 32))[1] == bp);
+
+    /* freed: a command naming it is not the guest's any more */
+    const u32 again[] = { P_LOAD_TA, P_DONE };
+    plan(again, 2);
+    fw_rpc_pa = (u64)(uintptr_t)fw_arg_copy;            /* somewhere to write */
+    fw_rpc_cookie = ck;
+    TEST_ASSERT(call(0, gipa(0, 0), x) == 0U && fwd_calls == 2U);   /* resumed here */
+    TEST_ASSERT(fwd_seen[0] == 0x32000003U && fwd_seen[3] == 7U);
+}
+
+/* A guest page cached by OP-TEE (no RPC_FREE): `ck` for vm_id, the call
+ * finished. */
+static void cached(u32 vm_id, u32 page, u64 ck)
+{
+    const u32 steps[] = { P_ALLOC, P_DONE };
+    u64 x[8];
+
+    plan(steps, 2);
+    TEST_ASSERT(call(vm_id, gipa(0, 0), x) == 0xFFFF0000U);
+    TEST_ASSERT(alloc_answer(vm_id, gipa(page, 0), ck, x) == 0U);
+    TEST_ASSERT(in_pool(fw_rpc_pa) && fw_rpc_cookie == ck);
+}
+
+/* The guest's ALLOC answer refused: OP-TEE gets PA 1 and cookie 0, so it
+ * maps nothing and frees nothing. */
+static void alloc_refused(u32 vm_id, u64 ipa, u64 ck)
+{
+    const u32 steps[] = { P_ALLOC, P_DONE };
+    u64 x[8];
+
+    plan(steps, 2);
+    TEST_ASSERT(call(vm_id, gipa(0, 0), x) == 0xFFFF0000U);
+    TEST_ASSERT(alloc_answer(vm_id, ipa, ck, x) == 0U && fwd_calls == 1U);
+    TEST_ASSERT(fw_rpc_pa == 1U && fw_rpc_cookie == 0U);
+}
+
+static void disable_cache(u32 vm_id, u64 ck)
+{
+    u64 x[8];
+
+    load(x, 0xB200000AU);
+    fw_answer[0] = 0; fw_answer[1] = ck >> 32; fw_answer[2] = ck & 0xFFFFFFFFU;
+    fw_answer[3] = 0;
+    TEST_ASSERT(optee_mediate(x, vm_id, &port) && fwd_calls == 1U);
+}
+
+static void rpc_pages(void)
+{
+    const u64 p[1][4] = { { 0x1, 0, 0, 0 } };
+    u64 x[8];
+
+    put_arg(0, 1, p);
+    alloc_refused(0, gipa(6, 8), 0x10);                 /* unaligned */
+    alloc_refused(0, 0x09000000ULL, 0x10);              /* not RAM */
+    alloc_refused(0, gipa(6, 0), 0);                    /* cookie 0 */
+    { const u32 steps[] = { P_ALLOC_BIG, P_DONE };      /* over a page: never asked */
+      plan(steps, 2);
+      TEST_ASSERT(call(0, gipa(0, 0), x) == 0U && fwd_calls == 2U);
+      TEST_ASSERT(fwd_seen[1] == 0U && fwd_seen[2] == 1U && fwd_seen[4] == 0U &&
+                  fwd_seen[5] == 0U); }
+
+    for (u32 i = 0; i < OPTEE_CALLS; i++)               /* every thread caches one */
+        cached(0, 6U + i, 0x100U + i);
+    alloc_refused(0, gipa(12, 0), 0x200);               /* none left */
+    disable_cache(0, 0x100);                            /* one let go */
+    alloc_refused(0, gipa(12, 0), 0x101);               /* 0x101 is still in use */
+    cached(0, 12, 0x200);                               /* the freed page again */
+
+    /* VM2 is not given VM0's page, nor can it let it go */
+    { const u32 steps[] = { P_LOAD_TA, P_DONE };
+      plan(steps, 2);
+      fw_rpc_pa = (u64)(uintptr_t)fw_arg_copy;
+      fw_cmd_cookie = 0x101;
+      TEST_ASSERT(call(2, gipa(0, 0), x) == 0U && fwd_calls == 2U && fwd_client == 3U); }
+    disable_cache(2, 0x101);
+    alloc_refused(0, gipa(13, 0), 0x300);               /* still VM0's */
+
+    disable_cache(0, 0x101);
+    disable_cache(0, 0x200);
+    cached(0, 6, 0x400);
+    disable_cache(0, 0x400);
+}
+
+/* Commands the guest may not see, or answers it may not give. Each runs
+ * ALLOC, a command, then finishes; `answer` is the guest's to the command. */
+static void cmd_case(u32 cmd, void (*answer)(void), u32 want_ret)
+{
+    const u32 steps[] = { P_ALLOC, cmd, P_FREE, P_DONE };
+    u64 x[8];
+
+    plan(steps, 4);
+    TEST_ASSERT(call(0, gipa(0, 0), x) == 0xFFFF0000U);
+    if (answer == NULL) {                               /* not passed on */
+        gh(6)[0] = 0x5A5A5A5AU;
+        TEST_ASSERT(alloc_answer(0, gipa(6, 0), 0x77, x) == 0xFFFF0002U && fwd_calls == 2U);
+        TEST_ASSERT(gh(6)[0] == 0x5A5A5A5AU);           /* the guest saw nothing */
+    } else {
+        TEST_ASSERT(alloc_answer(0, gipa(6, 0), 0x77, x) == 0xFFFF0005U);
+        answer();
+        TEST_ASSERT(resume(0, 7, x) == 0xFFFF0002U);
+    }
+    TEST_ASSERT(fh()[5] == want_ret);
+    gone = G_PAGES;
+    TEST_ASSERT(resume(0, 7, x) == 0U);
+}
+
+static void ans_values(void)
+{
+    gh(6)[5] = 0;
+    gq(6, 0)[0] = 0x1; gq(6, 0)[1] = 0xA1; gq(6, 0)[2] = 0xB2; gq(6, 0)[3] = 0xC3;
+    gq(6, 1)[0] = 0xA; gq(6, 1)[1] = 0xDEAD; gq(6, 1)[2] = 0x8; gq(6, 1)[3] = 0x9;
+}
+
+static void ans_gone(void) { gh(6)[5] = 0; gone = 6; }
+
+static void ans_shm(u64 attr, u64 a, u64 b)
+{
+    gh(6)[5] = 0;
+    gq(6, 0)[0] = attr; gq(6, 0)[1] = a; gq(6, 0)[2] = b; gq(6, 0)[3] = 0x1;
+}
+
+static void ans_shm_page(void) { ans_shm(0xA, gipa(11, 0), PG); }
+static void ans_shm_unaligned(void) { ans_shm(0xA, gipa(11, 8), 16); }
+static void ans_shm_big(void) { ans_shm(0xA, gipa(11, 0), PG + 1U); }
+static void ans_shm_uart(void) { ans_shm(0xA, 0x09000000ULL, 16); }
+static void ans_shm_rmem(void) { ans_shm(0x6, gipa(11, 0), 16); }
+static void ans_shm_list_uart(void)
+{
+    ((u64 *)gpage(8))[0] = 0x09000000ULL;
+    ans_shm(0xA | (1ULL << 9), gipa(8, 0), 16);
+}
+/* a failure: whatever the param says, it stays OP-TEE's */
+static void ans_shm_failed(void) { ans_shm(0xA, gipa(11, 0), PG); gh(6)[5] = 0xFFFF0006U; }
+
+/* OP-TEE's count past the page (never sent so; capped): no output taken */
+static void ans_values_n(void)
+{
+    ans_values();
+    ((u32 *)(uintptr_t)fw_rpc_pa)[7] = 1000;
+}
+
+static void rpc_cmds(void)
+{
+    const u64 p[1][4] = { { 0x1, 0, 0, 0 } };
+
+    put_arg(0, 1, p);
+    cmd_case(P_TMEM_PA, NULL, 0xFFFF0000U);            /* a PA: OP-TEE's GENERIC */
+    gone = 6;                                           /* the guest's page unmapped */
+    { const u32 steps[] = { P_ALLOC, P_LOAD_TA, P_FREE, P_DONE };
+      u64 x[8];
+      plan(steps, 4);
+      gone = G_PAGES;
+      TEST_ASSERT(call(0, gipa(0, 0), x) == 0xFFFF0000U);
+      TEST_ASSERT(alloc_answer(0, gipa(6, 0), 0x77, x) == 0xFFFF0005U);
+      gone = 6;
+      TEST_ASSERT(resume(0, 7, x) == 0xFFFF0002U && fh()[5] == 0xFFFF0000U);  /* in */
+      gone = G_PAGES;
+      TEST_ASSERT(resume(0, 7, x) == 0U); }
+    cmd_case(P_VALUES, ans_values, 0);
+    TEST_ASSERT(fs(0)[0] == 0x2U && fs(0)[1] == 0xA1U && fs(0)[2] == 0xB2U &&
+                fs(0)[3] == 0xC3U);                     /* value out: a, b, c */
+    TEST_ASSERT(fs(1)[0] == 0x7U && fs(1)[1] == 0x10U && fs(1)[2] == 0x8U &&
+                fs(1)[3] == 0x5U);                      /* memref: only the size */
+    cmd_case(P_VALUES, ans_gone, 0xFFFF0000U);
+    cmd_case(P_VALUES, ans_values_n, 0);
+    TEST_ASSERT(fs(0)[1] == 0U && fs(1)[2] == 0x20U);  /* outputs not taken */
+    cmd_case(P_SHM_ALLOC, ans_shm_page, 0);
+    TEST_ASSERT(fs(0)[0] == 0xAU && fs(0)[1] == (u64)(uintptr_t)gram[11] && fs(0)[2] == PG);
+    cmd_case(P_SHM_ALLOC, ans_shm_unaligned, 0xFFFF000CU);
+    cmd_case(P_SHM_ALLOC, ans_shm_big, 0xFFFF000CU);
+    cmd_case(P_SHM_ALLOC, ans_shm_uart, 0xFFFF000CU);
+    cmd_case(P_SHM_ALLOC, ans_shm_rmem, 0xFFFF000CU);
+    cmd_case(P_SHM_ALLOC, ans_shm_list_uart, 0xFFFF000CU);
+    cmd_case(P_SHM_ALLOC, ans_shm_failed, 0xFFFF0006U);
+    TEST_ASSERT(fs(0)[0] == 0x1U && fs(0)[1] == 0U && fs(0)[2] == 0x2000U); /* untouched */
+}
+
+/* 0xFFFFFFFF is not an RPC. */
+static void std_unknown(void)
 {
     const u64 p[1][4] = { { 0x1, 5, 6, 7 } };
     u64 x[8];
 
     put_arg(0, 1, p);
-    fw_mode = FW_ALLOC;
-    TEST_ASSERT(call(0, gipa(0, 0), x) == 0U && fwd_calls == 2U);
-    /* "no memory" as PA 1: unaligned, refused by OP-TEE before any mapping */
-    TEST_ASSERT(fwd_seen[0] == 0x32000003U && fwd_seen[1] == 0U && fwd_seen[2] == 1U &&
-                fwd_seen[3] == 7U && fwd_seen[4] == 0U && fwd_seen[5] == 0U);
     fw_mode = FW_UNKNOWN;
     for (u32 i = 0; i <= OPTEE_CALLS; i++)  /* finished each time: no call is kept */
         TEST_ASSERT(call(0, gipa(0, 0), x) == 0xFFFFFFFFU && fwd_calls == 1U);
@@ -410,10 +758,27 @@ int main(void)
     for (u32 i = 2; i < 8U; i++)
         TEST_ASSERT(fwd_seen[i] == 0U);
 
+    /* the shadow pages: none before a std call; a short pool refuses it,
+     * forwarding nothing, and the next call takes only what is missing */
+    TEST_ASSERT(pages_taken == 0U);
+    pages_left = 2;
+    { const u64 p[1][4] = { { 0x1, 0, 0, 0 } };
+      fw_mode = FW_OK; put_arg(0, 1, p);
+      TEST_ASSERT(call(0, gipa(0, 0), x) == 7U && fwd_calls == 0U);
+      TEST_ASSERT(x[1] == 0U && x[2] == 0U && x[3] == 0U && pages_taken == 2U);
+      TEST_ASSERT(resume(0, 7, x) == 7U && fwd_calls == 0U);
+      pages_left = 100;
+      TEST_ASSERT(call(0, gipa(0, 0), x) == 0U && fwd_calls == 1U);
+      TEST_ASSERT(pages_taken == 3U * OPTEE_CALLS);
+      TEST_ASSERT(call(0, gipa(0, 0), x) == 0U && pages_taken == 3U * OPTEE_CALLS); }
+
     std_plain();
     std_noncontig();
     std_refused();
-    std_rpc();
+    rpc_load_ta();
+    rpc_pages();
+    rpc_cmds();
+    std_unknown();
     std_suspend();
     std_race();
 
