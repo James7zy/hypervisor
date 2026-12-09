@@ -15,6 +15,7 @@
 #include <arch/sysreg.h>
 #include "../mmu/stage2.h"   /* stage2_clean_ram */
 #include "smc_route.h"
+#include "optee_med.h"
 #include <board.h>   /* BOARD_SMC_FIRMWARE */
 #include <vgic_sgi.h>
 #ifdef CONFIG_SVM_SERROR
@@ -195,8 +196,9 @@ static void handle_wfx(struct arch_regs *regs, u64 esr)
 
 /*
  * SMC forward leg: re-issue the guest's call from EL2 to the firmware.
- * w0 goes out as the routed 32-bit ID; x1-x7 as the guest set them except
- * w7[15:0], the SMCCC Client ID: the hypervisor writes the caller's (0 is
+ * w0 goes out as the routed 32-bit ID; x1-x7 as optee_mediate() left them
+ * (only what the call reads), and w7[15:0], the SMCCC Client ID, is the
+ * caller's, written here (0 is
  * the hypervisor's own, hence VM id + 1, Xen's precedent) -- a guest must
  * not claim another's. Only x0-x3 come back (the v1.1 results; the callee
  * preserves x4-x7); the guest's x8+ never leave its frame. x8-x17 are
@@ -204,16 +206,16 @@ static void handle_wfx(struct arch_regs *regs, u64 esr)
  * On QEMU the firmware is QEMU's PSCI model (NOT_SUPPORTED for every TEE
  * ID); what a real TF-A / OP-TEE answers is unverified until RK3588.
  */
-static void smc_forward(struct arch_regs *regs, u32 vm_id)
+static void smc_forward(u64 *x, u32 vm_id)
 {
-    register u64 r0 __asm__("x0") = (u32)regs->x[0];
-    register u64 r1 __asm__("x1") = regs->x[1];
-    register u64 r2 __asm__("x2") = regs->x[2];
-    register u64 r3 __asm__("x3") = regs->x[3];
-    register u64 r4 __asm__("x4") = regs->x[4];
-    register u64 r5 __asm__("x5") = regs->x[5];
-    register u64 r6 __asm__("x6") = regs->x[6];
-    register u64 r7 __asm__("x7") = (regs->x[7] & ~0xFFFFULL) |
+    register u64 r0 __asm__("x0") = (u32)x[0];
+    register u64 r1 __asm__("x1") = x[1];
+    register u64 r2 __asm__("x2") = x[2];
+    register u64 r3 __asm__("x3") = x[3];
+    register u64 r4 __asm__("x4") = x[4];
+    register u64 r5 __asm__("x5") = x[5];
+    register u64 r6 __asm__("x6") = x[6];
+    register u64 r7 __asm__("x7") = (x[7] & ~0xFFFFULL) |
                                     ((vm_id + 1U) & 0xFFFFU);
 
     __asm__ volatile("smc #0"
@@ -222,18 +224,18 @@ static void smc_forward(struct arch_regs *regs, u32 vm_id)
                      :
                      : "x8", "x9", "x10", "x11", "x12", "x13", "x14", "x15",
                        "x16", "x17", "memory");
-    regs->x[0] = r0;
-    regs->x[1] = r1;
-    regs->x[2] = r2;
-    regs->x[3] = r3;
+    x[0] = r0;
+    x[1] = r1;
+    x[2] = r2;
+    x[3] = r3;
 }
 
 /* EC=0x17, trapped smc (HCR_EL2.TSC). A trapped smc reports ELR AT the
  * instruction (unlike hvc), so step past it first -- before the local leg,
  * whose HC_GUEST_DONE never returns. The route (smc_route.c):
  * what hvc answers is answered the same; TEE calls go to the firmware only
- * from the Service VM (ADR-0017 2026-12-03 revision); everything else is
- * NOT_SUPPORTED, as before. */
+ * from the Service VM (ADR-0017 2026-12-03 revision), and only the OP-TEE
+ * calls optee_mediate() lets through; everything else is NOT_SUPPORTED. */
 static void handle_smc(struct arch_regs *regs)
 {
     struct vm *m = current_vcpu()->owner;
@@ -244,7 +246,16 @@ static void handle_smc(struct arch_regs *regs)
         handle_hvc(regs);
         return;
     case SMC_FORWARD:
-        smc_forward(regs, m->id);
+        if (!optee_mediate(regs->x, m->id, smc_forward)) {
+            static u32 refused;    /* guest user space can repeat it: log 64 */
+
+            if (refused == 64U)
+                printk("[hv] optee: further refusals not logged\n");
+            if (refused++ < 64U)
+                printk("[hv] optee: VM%u call 0x%x refused\n", (unsigned)m->id,
+                       (unsigned)(u32)regs->x[0]);
+            regs->x[0] = SMCCC_NOT_SUPPORTED;
+        }
         return;
     default:
         printk("[hv] SMC func_id=0x%x denied, returning NOT_SUPPORTED\n",
