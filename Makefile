@@ -197,7 +197,7 @@ SVM_CFLAGS := -ffreestanding -nostdlib -nostartfiles -fno-pic -fno-pie \
               -Wall -Wextra -Werror -O2 -g -Ihypervisor/include
 # Bare-metal SVM test guests: one shared runtime, one binary per case
 # (tests/svm/cases/<case>.c -> $(BUILD_DIR)/svm/svm-<case>.bin).
-SVM_CASES  := basic release sysoff sysoff_peer vtimer wfi vm1 traps psci ctxsw preempt hcall s2fault mmio_isv0 mmio_isv0_mmu mmio_isv0_hold pause_confirm pause_smp pause_timer pause_dual pause_fault ioreq mmio_fwd serror survivor lifecycle mmio_pt smmu smmu_unassigned throttle sbuf bench bench_ctxsw regtrap setway
+SVM_CASES  := basic release sysoff sysoff_peer vtimer wfi vm1 traps psci ctxsw preempt hcall s2fault mmio_isv0 mmio_isv0_mmu mmio_isv0_hold pause_confirm pause_smp pause_timer pause_dual pause_fault ioreq mmio_fwd serror survivor lifecycle mmio_pt smmu smmu_unassigned throttle sbuf bench bench_ctxsw regtrap setway mops
 SVM_BINS   := $(SVM_CASES:%=$(BUILD_DIR)/svm/svm-%.bin)
 SVM_COMMON := tests/svm/svm_lib.c tests/svm/svm_vectors.S
 
@@ -205,7 +205,7 @@ HOST_CC    := cc
 
 .PHONY: all run clean defconfig menuconfig help svm check-offsets host-test check-arch-boundary irqinj \
 	test-svm-build test-svm-dual-build test-qemu test-qemu-vtimer \
-	test-qemu-traps test-qemu-setway test-qemu-regtrap test-qemu-psci test-qemu-dual test-qemu-shell \
+	test-qemu-traps test-qemu-setway test-qemu-regtrap test-qemu-mops test-qemu-psci test-qemu-dual test-qemu-shell \
 	test-qemu-ctxsw test-qemu-preempt test-qemu-hcall test-qemu-ioreq test-qemu-mmio-fwd test-qemu-pause-confirm \
 	test-qemu-pause-confirm-xvm2 test-qemu-hcall-xvm2 test-qemu-lifecycle test-qemu-lifecycle-xvm2 test-qemu-pause-smp \
 	test-qemu-pause-timer test-qemu-pause-dual test-qemu-pause-fault \
@@ -256,7 +256,7 @@ SVM_CFLAGS += $(if $(SMMU_BRIDGE),-DSMMU_BRIDGE=1)
 $(BUILD_DIR)/svm/svm-ctxsw.elf $(BUILD_DIR)/svm/svm-s2perm_survivor.elf $(BUILD_DIR)/svm/svm-fwb.elf: SVM_CFLAGS += -mgeneral-regs-only
 # The guest never enables FP, so forbid the compiler from vectorizing its
 # Stage-1 table init into q0/d0 accesses.
-$(BUILD_DIR)/svm/svm-mmio_isv0_mmu.elf $(BUILD_DIR)/svm/svm-setway.elf: SVM_CFLAGS += -mgeneral-regs-only
+$(BUILD_DIR)/svm/svm-mmio_isv0_mmu.elf $(BUILD_DIR)/svm/svm-setway.elf $(BUILD_DIR)/svm/svm-mops.elf: SVM_CFLAGS += -mgeneral-regs-only
 # The guest never enables FP; forbid vectorizing the io_req slot loop.
 $(BUILD_DIR)/svm/svm-ioreq.elf: SVM_CFLAGS += -mgeneral-regs-only
 # The MMIO-forwarding guest polls the shared page; keep the slot loop off FP/SIMD too.
@@ -1364,6 +1364,13 @@ test-qemu-regtrap: test-svm-build
 	SVM_BIN=$(TEST_BUILD_DIR)/svm/svm-regtrap.bin QEMU_EXTRA_ARGS="-cpu cortex-a76" \
 	sh tests/run_svm_test.sh tests/svm/expect/regtrap.txt
 
+# FEAT_MOPS needs HCRX_EL2.MSCEn at EL1/EL0; cortex-a72 has neither MOPS
+# nor HCRX, -cpu max has both.
+test-qemu-mops: test-svm-build
+	LINUX_IMAGE= HYPERVISOR_ELF=$(TEST_BUILD_DIR)/hypervisor.elf \
+	SVM_BIN=$(TEST_BUILD_DIR)/svm/svm-mops.bin QEMU_EXTRA_ARGS="-cpu max,sve=off,sme=off" \
+	sh tests/run_svm_test.sh tests/svm/expect/mops.txt
+
 test-qemu-mmio-isv0: test-svm-build
 	LINUX_IMAGE= HYPERVISOR_ELF=$(TEST_BUILD_DIR)/hypervisor.elf \
 	SVM_BIN=$(TEST_BUILD_DIR)/svm/svm-mmio_isv0.bin \
@@ -1979,7 +1986,7 @@ hsm-clean:
 	rm -f guest/hsm/*.ko guest/hsm/*.mod guest/hsm/*.mod.c \
 	      guest/hsm/.*.cmd guest/hsm/modules.order
 
-test: check-arch-boundary test-x86-stub check-offsets check-offsets-target test-qemu test-qemu-vtimer test-qemu-traps test-qemu-setway test-qemu-regtrap test-qemu-mmio-isv0 test-qemu-mmio-isv0-mmu test-qemu-mmio-isv0-vm1 test-qemu-psci test-qemu-dual test-qemu-shell test-qemu-vspi test-qemu-irqinj test-qemu-ctxsw test-qemu-preempt test-qemu-xvm test-qemu-xvm2 test-qemu-hcall test-qemu-ioreq test-qemu-mmio-fwd test-qemu-pause-confirm test-qemu-pause-confirm-xvm2 test-qemu-hcall-xvm2 test-qemu-lifecycle test-qemu-lifecycle-xvm2 test-qemu-pause-smp test-qemu-pause-timer test-qemu-pause-dual test-qemu-pause-fault test-qemu-s2fault test-qemu-serror test-qemu-s2bounds test-qemu-carveout test-qemu-fwb test-qemu-mmio-pt test-qemu-s2perm test-qemu-release test-qemu-sysoff test-qemu-wfi test-qemu-wx test-qemu-smmu test-qemu-throttle test-qemu-sbuf
+test: check-arch-boundary test-x86-stub check-offsets check-offsets-target test-qemu test-qemu-vtimer test-qemu-traps test-qemu-setway test-qemu-regtrap test-qemu-mops test-qemu-mmio-isv0 test-qemu-mmio-isv0-mmu test-qemu-mmio-isv0-vm1 test-qemu-psci test-qemu-dual test-qemu-shell test-qemu-vspi test-qemu-irqinj test-qemu-ctxsw test-qemu-preempt test-qemu-xvm test-qemu-xvm2 test-qemu-hcall test-qemu-ioreq test-qemu-mmio-fwd test-qemu-pause-confirm test-qemu-pause-confirm-xvm2 test-qemu-hcall-xvm2 test-qemu-lifecycle test-qemu-lifecycle-xvm2 test-qemu-pause-smp test-qemu-pause-timer test-qemu-pause-dual test-qemu-pause-fault test-qemu-s2fault test-qemu-serror test-qemu-s2bounds test-qemu-carveout test-qemu-fwb test-qemu-mmio-pt test-qemu-s2perm test-qemu-release test-qemu-sysoff test-qemu-wfi test-qemu-wx test-qemu-smmu test-qemu-throttle test-qemu-sbuf
 
 # the performance baseline. NOT in `test` (ADR-0009): TCG timing is
 # no pass/fail. The oracle only guards against rot: each metric must print a
