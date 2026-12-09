@@ -614,13 +614,14 @@ static void test_rk3588(void)
     TEST_ASSERT(gic_irouter_aff(0x200010300ULL) == 0x200010300ULL);
     TEST_ASSERT(gic_typer_aff(0x200010300ULL) == 0x02010300ULL);
     TEST_ASSERT(gic_typer_aff(BOARD_PCPU_MPIDR(3) | 0x81000000ULL) == 0x300ULL);
-    TEST_ASSERT(BOARD_KICK_SGI < 8U);     /* not a conventionally Secure SGI */
 }
 #endif
 
 int main(void)
 {
     struct pg_pool pool;
+
+    TEST_ASSERT(BOARD_KICK_SGI < 8U);     /* not a conventionally Secure SGI */
 #ifdef BOARD_RK3588_H
     test_rk3588();
     printf("stage2_build: %d assertions, %d failed\n", tests_run, tests_failed);

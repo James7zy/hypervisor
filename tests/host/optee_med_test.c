@@ -4,7 +4,8 @@
  * EL3 and answers with canned registers. Memory-free calls are forwarded
  * with their argument registers cleared; GET_SHM_CONFIG is answered here;
  * capabilities are filtered both ways; every other Trusted App / Trusted
- * OS ID -- swept exhaustively -- never reaches the firmware.
+ * OS ID -- swept exhaustively -- never reaches the firmware. A guest's
+ * calls go out as client VM id + 1; VM_CREATED as the hypervisor, 0.
  */
 #include "optee_med.h"
 #include "host_test.h"
@@ -14,15 +15,15 @@ int tests_failed;
 
 static u32 fwd_calls;
 static u64 fwd_seen[8];
-static u32 fwd_vm;
+static u16 fwd_client;
 static u64 fw_answer[4];
 
-static void fake_fw(u64 *x, u32 vm_id)
+static void fake_fw(u64 *x, u16 client)
 {
     fwd_calls++;
     for (u32 i = 0; i < 8U; i++)
         fwd_seen[i] = x[i];
-    fwd_vm = vm_id;
+    fwd_client = client;
     for (u32 i = 0; i < 4U; i++)
         x[i] = fw_answer[i];
 }
@@ -43,10 +44,10 @@ static void forwarded_clean(u32 fid)
     load(x, fid);
     fw_answer[0] = 0x0; fw_answer[1] = 0xA1; fw_answer[2] = 0xA2; fw_answer[3] = 0xA3;
     TEST_ASSERT(optee_mediate(x, 3, fake_fw));
-    TEST_ASSERT(fwd_calls == 1U && fwd_vm == 3U && fwd_seen[0] == fid);
+    TEST_ASSERT(fwd_calls == 1U && fwd_client == 4U && fwd_seen[0] == fid);
     for (u32 i = 1; i < 8U; i++)
         TEST_ASSERT(fwd_seen[i] == 0U);  /* no guest junk reaches EL3; w7's
-                                            client ID is smc_forward's */
+                                            client ID is the conduit's: VM id + 1 */
     TEST_ASSERT(x[0] == 0U && x[1] == 0xA1U && x[2] == 0xA2U && x[3] == 0xA3U);
 }
 
@@ -101,6 +102,15 @@ int main(void)
     caps(0x0, 0, 0x1, 0x0, 7, 0x0);               /* no dynamic SHM: ENOTAVAIL */
     caps(0x1, 0xFFFFFFFFULL, 0x4, 0x1, 0xFFFFFFFFULL, 0x4); /* failure passes */
     caps(0x1, 0xFFFFFFFFULL, 0x0, 0x1, 0xFFFFFFFFULL, 0x0); /* ...unfiltered */
+
+    /* VM_CREATED goes out as the hypervisor (client 0) naming VM id + 1 */
+    fwd_calls = 0;
+    fw_answer[0] = 7; fw_answer[1] = 0; fw_answer[2] = 0; fw_answer[3] = 0;
+    TEST_ASSERT(optee_vm_created(2, fake_fw) == 7U);
+    TEST_ASSERT(fwd_calls == 1U && fwd_client == 0U && fwd_seen[0] == 0xB200000DU &&
+                fwd_seen[1] == 3U);
+    for (u32 i = 2; i < 8U; i++)
+        TEST_ASSERT(fwd_seen[i] == 0U);
 
     /* named refusals: memory-carrying, hypervisor-only, unknown, SMC64 */
     static const u32 refused[] = {
