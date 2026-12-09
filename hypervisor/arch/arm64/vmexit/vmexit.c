@@ -11,6 +11,9 @@
 #include "data_abort.h"
 #include "exit_reason.h"
 #include "id_filter.h"
+#include "setway.h"
+#include <arch/sysreg.h>
+#include "../mmu/stage2.h"   /* stage2_clean_ram */
 #include "smc_route.h"
 #include <board.h>   /* BOARD_SMC_FIRMWARE */
 #include <vgic_sgi.h>
@@ -242,6 +245,61 @@ static void handle_smc(struct arch_regs *regs)
 }
 
 /*
+ * Guest set/way maintenance (HCR_EL2.TSW) and the EL1 MMU-control writes
+ * trapped while caches are being tracked (HCR_EL2.TVM). A set/way op only
+ * reaches this pCPU's caches, not other PEs' or a system cache, so it is
+ * replaced by a clean + invalidate of the whole VM by VA (setway.h).
+ */
+static void setway_apply(struct vcpu *v, u32 act, const char *why)
+{
+    static u32 logged;     /* a guest can repeat this at will: log 64 */
+
+    if ((act & SW_FLUSH) != 0U) {
+        u64 n = stage2_clean_ram(v->owner);
+
+        if (logged == 64U)
+            printk("[hv] further set/way cleans not logged\n");
+        if (logged++ < 64U)
+            printk("[hv] VM%u vcpu%u: %s: cleaned %lu KB to PoC\n",
+                   (unsigned)v->owner->id, (unsigned)v->vcpu_idx, why,
+                   (unsigned long)(n >> 10));
+    }
+    if ((act & SW_TVM_ON) != 0U)
+        v->arch.hcr_el2 |= HCR_EL2_TVM;
+    if ((act & SW_TVM_OFF) != 0U)
+        v->arch.hcr_el2 &= ~HCR_EL2_TVM;
+    if ((act & (SW_TVM_ON | SW_TVM_OFF)) != 0U)
+        SYSREG_WRITE(HCR_EL2, v->arch.hcr_el2);
+}
+
+/* A TVM-trapped write: the guest's EL1 state is live in the registers. */
+static void tvm_write(struct vcpu *v, u32 enc, u64 val)
+{
+    switch (enc) {
+    case TVM_SCTLR: {
+        u64 old = SYSREG_READ(SCTLR_EL1);
+
+        SYSREG_WRITE(SCTLR_EL1, val);
+        setway_apply(v, setway_on_sctlr(old, val),
+                     (val & 0x5ULL) == 0x5ULL ? "caches on" : "caches off");
+        break;
+    }
+    case TVM_TTBR0:      SYSREG_WRITE(TTBR0_EL1, val);      break;
+    case TVM_TTBR1:      SYSREG_WRITE(TTBR1_EL1, val);      break;
+    case TVM_TCR:        SYSREG_WRITE(TCR_EL1, val);        break;
+    case TVM_AFSR0:      SYSREG_WRITE(AFSR0_EL1, val);      break;
+    case TVM_AFSR1:      SYSREG_WRITE(AFSR1_EL1, val);      break;
+    case TVM_ESR:        SYSREG_WRITE(ESR_EL1, val);        break;
+    case TVM_FAR:        SYSREG_WRITE(FAR_EL1, val);        break;
+    case TVM_MAIR:       SYSREG_WRITE(MAIR_EL1, val);       break;
+    case TVM_AMAIR:      SYSREG_WRITE(AMAIR_EL1, val);      break;
+    case TVM_CONTEXTIDR: SYSREG_WRITE(CONTEXTIDR_EL1, val); break;
+    default:             break;
+    }
+    __asm__ volatile("isb");
+}
+
+/*
  * Trapped GIC CPU-interface sysreg (EC=0x18). QEMU's ICH_HCR_EL2.TC=1 traps a
  * broader set than the architectural SGI generation registers: it also traps
  * the IRQ/FIQ priority group ICC_PMR_EL1, ICC_CTLR_EL1, ICC_RPR_EL1 (QEMU
@@ -273,6 +331,20 @@ static void handle_sysreg_trap(struct arch_regs *regs, u64 esr)
     u32 rt  = (iss >>  5) & 0x1FU;
     bool wr = (iss & 0x1U) == 0U;       /* direction bit 0: 0 = write */
     u64 enc = ((u64)crn << 8) | ((u64)crm << 4) | op2;   /* Op0=3 cases only */
+
+    if (setway_is_dc(op0, op1, crn, crm, op2)) {
+        struct vcpu *v = current_vcpu();
+
+        setway_apply(v, setway_on_dc((v->arch.hcr_el2 & HCR_EL2_TVM) != 0ULL),
+                     "set/way");
+        regs->elr_el2 += 4ULL;
+        return;
+    }
+    if (wr && setway_is_tvm_reg(op0, op1, (u32)enc)) {
+        tvm_write(current_vcpu(), (u32)enc, (rt == 31U) ? 0ULL : regs->x[rt]);
+        regs->elr_el2 += 4ULL;
+        return;
+    }
 
     /*
      * TID3 ID group (op0=3, op1=0, CRn=0): read the physical register and

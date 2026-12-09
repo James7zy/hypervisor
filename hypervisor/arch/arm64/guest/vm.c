@@ -143,7 +143,7 @@ void vcpu_arch_reset(struct vcpu *v, const struct vm_config *cfg)
 
     /*
      * HCR_EL2: VM(0)|FMO(3)|IMO(4)|AMO(5)|TWI(13)|TID3(18)|TSC(19)|
-     * RW(31) set; HCD(29) clear (allow HVC). RW=1: EL1 executes in AArch64
+     * TSW(22)|RW(31) set; HCD(29) clear (allow HVC). RW=1: EL1 executes in AArch64
      * state. TWI: trap guest wfi, the B1 cooperative yield point. TWE stays
      * clear: wfe waits in the guest, and a physical IRQ (routed to
      * EL2 by IMO) still wakes it for the slice, a kick or a device.
@@ -156,6 +156,8 @@ void vcpu_arch_reset(struct vcpu *v, const struct vm_config *cfg)
      * TSC: trap guest smc -- routed by function ID (smc_route.c),
      * never straight to EL3 (ADR-0017). Live on QEMU too: virt's PSCI
      * conduit is smc, so QEMU keeps TSC writable without EL3.
+     * TSW: trap guest set/way ops -- replaced by a clean of the whole VM,
+     * with TVM set per vCPU until its caches come on (vmexit.c, setway.c).
      */
     v->arch.hcr_el2 = HCR_EL2_GUEST_BASE;
     /* TERR: the ERR* error records are global, not per VM, so they trap and

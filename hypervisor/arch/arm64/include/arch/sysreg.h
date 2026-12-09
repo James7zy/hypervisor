@@ -12,6 +12,8 @@
 #define HCR_EL2_TWE  (1ULL << 14)
 #define HCR_EL2_TID3 (1ULL << 18)
 #define HCR_EL2_TSC  (1ULL << 19)
+#define HCR_EL2_TSW  (1ULL << 22)   /* guest DC ISW/CSW/CISW trap */
+#define HCR_EL2_TVM  (1ULL << 26)   /* guest EL1 MMU-control writes trap */
 #define HCR_EL2_RW   (1ULL << 31)
 #define HCR_EL2_TERR (1ULL << 36)
 
@@ -19,9 +21,9 @@
 #define HCR_EL2_HOST_BASE (HCR_EL2_RW | HCR_EL2_FMO | HCR_EL2_IMO | HCR_EL2_AMO)
 /* No TWE: a trapped wfe only stepped over the instruction. */
 #define HCR_EL2_GUEST_BASE (HCR_EL2_HOST_BASE | HCR_EL2_VM | HCR_EL2_TWI | \
-                            HCR_EL2_TID3 | HCR_EL2_TSC)
+                            HCR_EL2_TID3 | HCR_EL2_TSC | HCR_EL2_TSW)
 _Static_assert(HCR_EL2_HOST_BASE == 0x80000038ULL, "host HCR baseline");
-_Static_assert(HCR_EL2_GUEST_BASE == 0x800c2039ULL, "guest HCR baseline");
+_Static_assert(HCR_EL2_GUEST_BASE == 0x804c2039ULL, "guest HCR baseline");
 
 /* MDCR_EL2: trap guest PMU (TPM/TPMCR) and debug-register
  * (TDA/TDOSA/TDRA) access, every pCPU. Not TDE: that would also take the

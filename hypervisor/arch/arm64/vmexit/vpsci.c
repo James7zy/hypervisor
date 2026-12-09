@@ -6,6 +6,7 @@
 #include <percpu.h>
 #include <arch/psci.h>
 #include <arch/hypercall.h>   /* SMCCC_VERSION */
+#include <arch/sysreg.h>   /* HCR_EL2_TVM */
 #include "vpsci.h"
 #include <gic_v3.h>
 #include <cpu.h>
@@ -58,7 +59,8 @@ static u64 psci_cpu_on_guest(struct arch_regs *regs)
     v->regs.x[0]     = ctx_id;
     for (u32 i = 1; i < 31U; i++)
         v->regs.x[i] = 0;
-    v->arch.hcr_el2  = m->vcpu[0].arch.hcr_el2;  /* mirror vCPU0              */
+    /* vCPU0's traps, not its per-vCPU set/way cache tracking */
+    v->arch.hcr_el2  = m->vcpu[0].arch.hcr_el2 & ~HCR_EL2_TVM;
 
     /* Publish the register file BEFORE the state: a target that wakes through
      * any path other than the kick (spurious pending IRQ completing wfi) must

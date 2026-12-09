@@ -23,6 +23,7 @@ arch-objs := \
     arch/arm64/vmexit/insn_decode.o \
     arch/arm64/vmexit/exit_reason.o \
     arch/arm64/vmexit/id_filter.o \
+    arch/arm64/vmexit/setway.o \
     arch/arm64/vmexit/vpsci.o \
     arch/arm64/vmexit/smc_route.o \
     arch/arm64/vgic/vgic.o \

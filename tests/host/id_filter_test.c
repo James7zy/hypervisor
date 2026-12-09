@@ -32,6 +32,8 @@ int main(void)
     /* PAuth (since M11 C T6). */
     hides(ID_ENC(6U, 1U), F(4) | F(8) | F(24) | F(28));
     hides(ID_ENC(6U, 2U), F(8) | F(12));
+    /* ID_AA64MMFR3_EL1: TCRX, SCTLRX, S1PIE, S1POE, AIE. */
+    hides(ID_ENC(7U, 3U), F(0) | F(4) | F(8) | F(16) | F(24));
 
     /* cortex-a72's DFR0 (PMUv3, DebugVer v8): PMUVer reads 0. */
     TEST_ASSERT(id_reg_filter(ID_ENC(5U, 0U), 0x10305106ULL) == 0x10305006ULL);
@@ -39,7 +41,7 @@ int main(void)
     /* Not in the table: MIDR, MPIDR, ISAR0, MMFR0, DFR1, ID_DFR0 (AArch32). */
     for (u32 enc = 0; enc < 0x80U; enc++) {
         if (enc == ID_ENC(4U, 0U) || enc == ID_ENC(4U, 1U) || enc == ID_ENC(5U, 0U) ||
-            enc == ID_ENC(6U, 1U) || enc == ID_ENC(6U, 2U))
+            enc == ID_ENC(6U, 1U) || enc == ID_ENC(6U, 2U) || enc == ID_ENC(7U, 3U))
             continue;
         TEST_ASSERT(id_reg_filter(enc, 0x123456789ABCDEF0ULL) == 0x123456789ABCDEF0ULL);
     }
