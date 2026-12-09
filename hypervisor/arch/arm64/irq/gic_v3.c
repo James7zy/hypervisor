@@ -34,10 +34,12 @@ static inline void mmio_write64(unsigned long addr, u64 val)
     *(volatile u64 *)addr = val;
 }
 
-/* Two assumptions real hardware can break, where QEMU cannot: the GICR at
- * index `cpu` is that PE's (redistributors in core order), and the kick SGI
- * is ours -- with GICD_CTLR.DS = 0, EL3 firmware may keep an SGI Secure,
- * whose IGROUPR bit then reads as zero from here and whose kicks are lost. */
+/* Two assumptions real hardware can break: the GICR at index `cpu` is that
+ * PE's (redistributors in core order), and the kick SGI is ours -- with
+ * GICD_CTLR.DS = 0 (any EL3 firmware), it may keep an SGI Secure and kicks
+ * there are lost. IGROUPR cannot tell: with DS = 0 it is RAZ/WI from the
+ * Non-secure side. A Secure interrupt's enable bit is too, so reading back
+ * the one just set does. */
 void gic_rdist_check(u32 cpu)
 {
     const unsigned long rd = BOARD_GIC_RDIST_BASE + (unsigned long)cpu * 0x20000UL;
@@ -45,10 +47,10 @@ void gic_rdist_check(u32 cpu)
     const u32 kick = BOARD_KICK_SGI;
 
     if (aff != gic_typer_aff(BOARD_PCPU_MPIDR(cpu)) ||
-        (mmio_read32(rd + GICR_SGI_OFFSET + GICR_IGROUPR0) & (1U << kick)) == 0U) {
-        printk("[hv] BUG: pCPU%u GICR affinity 0x%lx, kick SGI %u group %u\n",
+        (mmio_read32(rd + GICR_SGI_OFFSET + GICR_ISENABLER0) & (1U << kick)) == 0U) {
+        printk("[hv] BUG: pCPU%u GICR affinity 0x%lx, kick SGI %u enabled %u\n",
                (unsigned)cpu, (unsigned long)aff, (unsigned)kick,
-               (unsigned)((mmio_read32(rd + GICR_SGI_OFFSET + GICR_IGROUPR0) >> kick) & 1U));
+               (unsigned)((mmio_read32(rd + GICR_SGI_OFFSET + GICR_ISENABLER0) >> kick) & 1U));
         cpu_arch_halt();
     }
 }

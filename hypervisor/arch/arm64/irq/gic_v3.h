@@ -92,8 +92,8 @@ static inline u64 gic_typer_aff(u64 mpidr)
 }
 
 /* Halt unless pCPU `cpu`'s redistributor (BOARD_GIC_RDIST_BASE + cpu * 128 KB)
- * belongs to that PE and the kick SGI there is Non-secure Group 1. Called
- * once the frame is configured, on the PE itself. */
+ * belongs to that PE and the kick SGI there is Non-secure (its enable bit
+ * reads back set). Called once the frame is configured, on the PE itself. */
 void gic_rdist_check(u32 cpu);
 
 /* a passed-through SPI. config: Group 1 NS, priority 0xA0,

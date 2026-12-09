@@ -124,10 +124,11 @@
  * and the RAM window (0x40000000+). */
 #define BOARD_MEM_SCRATCH_IPA 0x50000000UL
 
-/* M3.5: cross-core "kick" SGI used to force a target pCPU into EL2 to drain
- * the shared SGI-pending bitmap (INTID 0..15 are SGIs; pick a high one the
- * guest is unlikely to contend on). */
-#define BOARD_KICK_SGI        15U
+/* Cross-core "kick" SGI that forces a target pCPU into EL2 to drain the
+ * shared SGI-pending bitmap. One in 0-7: under TF-A (QEMU secure=on, as on
+ * real boards) 8-15 are Secure and a kick there is lost -- gic_rdist_check
+ * halts on it. Guests never see it: their SGIs are virtual. */
+#define BOARD_KICK_SGI        7U
 
 /*
  * M3.0: Linux UP guest. Guest RAM is a dedicated PA region that does NOT
