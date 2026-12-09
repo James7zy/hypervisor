@@ -33,7 +33,7 @@
 #define SIP_FN                  0x82000000UL
 #define OEM_FN                  0x83000000UL
 #define TOS_FAST_FN             0xB2000000UL
-#define TOS_YIELD_FN            0x32000004UL   /* OP-TEE CALL_WITH_ARG */
+#define TOS_YIELD_FN            0x32000002UL   /* OP-TEE CALL_WITH_REGD_ARG: refused */
 #define NOT_SUPPORTED           (~0UL)
 
 #define VTIMER_INTID    27U

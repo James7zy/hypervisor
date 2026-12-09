@@ -1,8 +1,11 @@
 SVM: tee: GET_SHM_CONFIG == ENOTAVAIL
 SVM: tee: GET_OS_UUID forwarded
 SVM: tee: EXCHANGE_CAPABILITIES forwarded
-[hv] optee: VM0 call 0x32000004 refused
-SVM: tee: CALL_WITH_ARG refused
+SVM: tee: CALL_WITH_ARG outside RAM: EBADADDR
+SVM: tee: CALL_WITH_ARG across a page: EBADADDR
+SVM: tee: page list naming a device: EBADADDR
+SVM: tee: RETURN_FROM_RPC unknown thread: ERESUME
+SVM: tee: session through the shadow
 [hv] optee: VM0 call 0xb200000d refused
 SVM: tee: VM_CREATED refused
 [hv] optee: VM0 call 0xb0000000 refused

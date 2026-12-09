@@ -451,6 +451,35 @@ static void lookup_case(void)
     TEST_ASSERT(s2_lookup(root, 0, NULL) == S2_EINVAL);
 }
 
+/* s2_lookup_ram: only read-write Normal write-back leaves count as RAM. */
+static void lookup_ram_case(void)
+{
+    static const struct { u32 attr; bool ram; } cases[] = {
+        { S2_ATTR_NORMAL_WB | S2_PROT_RW, true },
+        { S2_ATTR_NORMAL_WB | S2_PROT_RW | S2_FWB, true },
+        { S2_ATTR_NORMAL_WB | S2_PROT_RO, false },
+        { S2_ATTR_DEVICE_nGnRE | S2_PROT_RW, false },
+        { S2_ATTR_NORMAL_NC | S2_PROT_RW, false },
+    };
+    bool flush = false;
+    u64 pa = 0;
+
+    for (u32 i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        reset();
+        TEST_ASSERT(s2_map(root, &pool, 0x80000000ULL, 0xC0000000ULL, PAGE_4K,
+                           cases[i].attr, &flush) == 0);
+        TEST_ASSERT(s2_lookup(root, 0x80000010ULL, &pa) == 0);
+        TEST_ASSERT((s2_lookup_ram(root, 0x80000010ULL, &pa) == 0) == cases[i].ram);
+        if (cases[i].ram)
+            TEST_ASSERT(pa == 0xC0000010ULL);
+    }
+    TEST_ASSERT(s2_lookup_ram(root, 0x80001000ULL, &pa) == S2_EINVAL);  /* unmapped */
+    reset();
+    TEST_ASSERT(s2_map(root, &pool, 0x40000000ULL, 0x80000000ULL, BLOCK_1G,
+                       S2_ATTR_NORMAL_WB | S2_PROT_RW, &flush) == 0);
+    TEST_ASSERT(s2_lookup_ram(root, 0x40000123ULL, &pa) == 0 && pa == 0x80000123ULL);
+}
+
 /* ADR-0034: the arch-neutral protection word -> stage-2 attr.
  * R is mandatory; a missing X sets XN; Device is never executable; WC is
  * Normal Non-cacheable. */
@@ -658,6 +687,7 @@ int main(void)
     exhaustion_case();
     arg_case();
     lookup_case();
+    lookup_ram_case();
     prot_case();
     walk_case();
     fwb_case();
