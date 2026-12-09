@@ -47,8 +47,23 @@ struct pci_pdev {
 extern struct pci_pdev pci_pdevs[PCI_PDEV_MAX];
 extern u32 pci_n_pdevs;
 
-/* The arch's configuration access: offsets below 0x100, size 1, 2 or 4,
- * naturally aligned (the caller checks). */
+/* A PF's SR-IOV capability, as pci_scan found it on a tree it numbers
+ * (arm64); VFs off. pci_place_bars puts VF BAR i's array (vf_bar[i].size
+ * per VF, `total` VFs) on the PF's bus: base is VF 0's, 0 if it did not fit.
+ * shortcut: two PFs; a third is logged and keeps no VFs, raise it for a
+ * board with more. */
+#define PCI_SRIOV_MAX 2U
+struct pci_sriov {
+    u16 pf;         /* the PF's BDF */
+    u16 cap;        /* its SR-IOV extended capability */
+    u16 total;      /* TotalVFs */
+    struct pci_bar vf_bar[6];
+};
+extern struct pci_sriov pci_sriovs[PCI_SRIOV_MAX];
+extern u32 pci_n_sriovs;
+
+/* The arch's configuration access: offsets below 0x100 (arm64's ECAM: up
+ * to 0xFFF), size 1, 2 or 4, naturally aligned (the caller checks). */
 u32  pci_cfg_read(u16 bdf, u32 off, u32 size);
 void pci_cfg_write(u16 bdf, u32 off, u32 size, u32 val);
 /* a dword of a memory BAR, at host-physical `pa` (an MSI-X table

@@ -7,6 +7,8 @@
 
 struct pci_pdev pci_pdevs[PCI_PDEV_MAX];
 u32 pci_n_pdevs;
+struct pci_sriov pci_sriovs[PCI_SRIOV_MAX];
+u32 pci_n_sriovs;
 static bool full;
 
 u64 pci_bar_size(u32 lo, u32 hi, bool is64, bool io)
@@ -24,26 +26,27 @@ u64 pci_bar_size(u32 lo, u32 hi, bool is64, bool io)
     return ~m + 1U;
 }
 
-/* Decoding off while the BAR holds all ones, so the probe never claims
- * someone else's addresses. `n`: the header's BAR count (6, a bridge 2).
+/* BAR i of the array at `reg` (0x10, or a PF's VF BARs), into bar[i].
+ * Decoding off while the BAR holds all ones, so the probe never claims
+ * someone else's addresses. `n`: the array's BAR count (6, a bridge 2).
  * Returns the next BAR index. */
-static u32 probe_bar(struct pci_pdev *p, u32 i, u32 n)
+static u32 probe_bar(u16 bdf, u32 reg, struct pci_bar *bar, u32 i, u32 n)
 {
-    u32 off = 0x10U + 4U * i;
-    u32 lo = pci_cfg_read(p->bdf, off, 4), hi = 0, lo_m, hi_m = 0;
+    u32 off = reg + 4U * i;
+    u32 lo = pci_cfg_read(bdf, off, 4), hi = 0, lo_m, hi_m = 0;
     /* A 64-bit BAR in the last slot is malformed: size it as 32-bit. */
     bool io = (lo & 1U) != 0U, is64 = !io && ((lo >> 1) & 3U) == 2U && i + 1U < n;
 
-    pci_cfg_write(p->bdf, off, 4, ~0U);
-    lo_m = pci_cfg_read(p->bdf, off, 4);
-    pci_cfg_write(p->bdf, off, 4, lo);
+    pci_cfg_write(bdf, off, 4, ~0U);
+    lo_m = pci_cfg_read(bdf, off, 4);
+    pci_cfg_write(bdf, off, 4, lo);
     if (is64) {
-        hi = pci_cfg_read(p->bdf, off + 4U, 4);
-        pci_cfg_write(p->bdf, off + 4U, 4, ~0U);
-        hi_m = pci_cfg_read(p->bdf, off + 4U, 4);
-        pci_cfg_write(p->bdf, off + 4U, 4, hi);
+        hi = pci_cfg_read(bdf, off + 4U, 4);
+        pci_cfg_write(bdf, off + 4U, 4, ~0U);
+        hi_m = pci_cfg_read(bdf, off + 4U, 4);
+        pci_cfg_write(bdf, off + 4U, 4, hi);
     }
-    p->bar[i] = (struct pci_bar){
+    bar[i] = (struct pci_bar){
         .base = io ? (lo & ~3U) : ((u64)hi << 32) | (lo & ~0xFU),
         .size = pci_bar_size(lo_m, hi_m, is64, io), .io = io, .is64 = is64 };
     return is64 ? i + 2U : i + 1U;
@@ -85,6 +88,62 @@ static void scan_caps(struct pci_pdev *p)
 static u32 last_bus;    /* the highest bus number seen or given */
 static bool numbering;  /* pci_scan's `number` */
 
+#define SRIOV_ID      0x10U
+#define SRIOV_CTL     0x08U  /* bit 0 VF Enable, bit 3 VF Memory Space Enable */
+#define SRIOV_TOTAL   0x0EU
+#define SRIOV_VF_BAR  0x24U
+
+/* `bdf`'s extended capability `id`, or 0: at most 48, each past 0xFF. */
+static u32 ext_cap(u16 bdf, u32 id)
+{
+    u32 c = 0x100U;
+
+    for (u32 n = 0; n < 48U && c >= 0x100U; n++) {
+        u32 h = pci_cfg_read(bdf, c, 4);
+
+        if (h == 0U || h == ~0U)
+            return 0;
+        if ((h & 0xFFFFU) == id)
+            return c;
+        c = (h >> 20) & 0xFFCU;
+    }
+    return 0;
+}
+
+/*
+ * `bdf`'s SR-IOV capability, if any, VFs off (their BARs move under them
+ * otherwise), then into pci_sriovs with each VF BAR sized, for
+ * pci_place_bars. Only on a tree the hypervisor numbers (arm64's ECAM):
+ * x86 reaches no extended space through 0xCF8, and its firmware placed
+ * the VF BARs. shortcut: VFs found on (a warm boot) are turned off but
+ * the PF keeps none -- the capability may not be read for 1 s after
+ * (PCIe 9.3.3.3.1) and arm64 has no delay yet; add one when a board
+ * boots that way.
+ */
+static void scan_sriov(u16 bdf)
+{
+    u32 c = ext_cap(bdf, SRIOV_ID), ctl;
+    struct pci_sriov *s;
+
+    if (c == 0U)
+        return;
+    ctl = pci_cfg_read(bdf, c + SRIOV_CTL, 2);
+    pci_cfg_write(bdf, c + SRIOV_CTL, 2, ctl & ~9U);
+    if ((ctl & 1U) != 0U || pci_n_sriovs >= PCI_SRIOV_MAX) {
+        printk("PCI: %x:%x.%u SR-IOV not recorded, %s\n", (unsigned)(bdf >> 8),
+               (unsigned)((bdf >> 3) & 0x1FU), (unsigned)(bdf & 7U),
+               (ctl & 1U) != 0U ? "its VFs were on" : "table full");
+        return;
+    }
+    s = &pci_sriovs[pci_n_sriovs++];
+    *s = (struct pci_sriov){ .pf = bdf, .cap = (u16)c,
+                             .total = (u16)pci_cfg_read(bdf, c + SRIOV_TOTAL, 2) };
+    for (u32 i = 0; i < 6U; )
+        i = probe_bar(bdf, c + SRIOV_VF_BAR, s->vf_bar, i, 6U);
+    printk("PCI: %x:%x.%u SR-IOV, %u VFs\n", (unsigned)(bdf >> 8),
+           (unsigned)((bdf >> 3) & 0x1FU), (unsigned)(bdf & 7U), (unsigned)s->total);
+}
+
 static void scan_bus(u32 bus, u32 depth);
 
 /* A type 0 or type 1 (bridge) function into pci_pdevs; NULL if full. */
@@ -109,8 +168,10 @@ static struct pci_pdev *record(u16 bdf, u32 id, u32 type)
     if (!host)
         pci_cfg_write(bdf, 0x04, 2, cmd & ~3U);
     for (u32 i = 0, n = type == 1U ? 2U : 6U; i < n; )
-        i = probe_bar(p, i, n);
+        i = probe_bar(bdf, 0x10U, p->bar, i, n);
     scan_caps(p);
+    if (numbering && type == 0U)
+        scan_sriov(bdf);
     if (!host)
         pci_cfg_write(bdf, 0x04, 2, cmd);
     return p;
@@ -183,6 +244,7 @@ static void scan_bus(u32 bus, u32 depth)
 void pci_scan(bool number)
 {
     pci_n_pdevs = 0;
+    pci_n_sriovs = 0;
     last_bus = 0;
     numbering = number;
     scan_bus(0, 0);
@@ -190,49 +252,86 @@ void pci_scan(bool number)
 
 struct place {
     u64 next, end;
-    u8  done[PCI_PDEV_MAX];
+    u16 done[PCI_PDEV_MAX];     /* bit b: slot b placed (place_slot) */
 };
 
-/* Bus `bus`'s own memory BARs, largest first (ties: the first scanned).
- * Behind a bridge, below 4 GB: its memory window is 32-bit. */
-static void place_bus_bars(struct place *s, u32 bus)
+/* Slot b of pci_pdevs[i]: its BAR b (0-5) or, for a PF, VF BAR b - 6
+ * (6-11), all its VFs' at once. NULL if there is none to place; else
+ * the bytes it takes, the register it is written to and its alignment
+ * (one BAR's size, at least a page). */
+static struct pci_bar *place_slot(u32 i, u32 b, u64 *len, u32 *reg, u64 *align)
+{
+    const struct pci_pdev *p = &pci_pdevs[i];
+    struct pci_bar *r = NULL;
+    u64 n = 1;
+
+    if (b < 6U) {
+        r = &pci_pdevs[i].bar[b];
+        *reg = 0x10U + 4U * b;
+    } else {
+        for (u32 k = 0; k < pci_n_sriovs; k++)
+            if (pci_sriovs[k].pf == p->bdf) {
+                r = &pci_sriovs[k].vf_bar[b - 6U];
+                *reg = pci_sriovs[k].cap + SRIOV_VF_BAR + 4U * (b - 6U);
+                n = pci_sriovs[k].total;
+            }
+    }
+    if (r == NULL || r->io || r->size == 0U || n == 0U)
+        return NULL;
+    *align = r->size < 0x1000U ? 0x1000U : r->size;
+    *len = *align > ~0ULL / n ? ~0ULL : *align * n;    /* too big: will not fit */
+    return r;
+}
+
+/* Bus `bus`'s own memory BARs (slots 0-5), or its VF BAR arrays (6-11:
+ * after them, so a big array never crowds a device out), largest (BAR
+ * size times VFs) first, ties: the first scanned. Behind a bridge, below
+ * 4 GB: its memory window is 32-bit. */
+static void place_bus_bars(struct place *s, u32 bus, u32 first)
 {
     for (;;) {
         struct pci_bar *r = NULL;
-        u32 di = 0, bi = 0;
+        u32 di = 0, bi = 0, reg = 0;
+        u64 len = 0, align = 0, key = 0;
 
         for (u32 i = 0; i < pci_n_pdevs; i++)
-            for (u32 b = 0; b < 6U; b++) {
-                const struct pci_bar *c = &pci_pdevs[i].bar[b];
+            for (u32 b = first; b < first + 6U; b++) {
+                u64 l, a;
+                u32 o;
+                struct pci_bar *c = place_slot(i, b, &l, &o, &a);
+                u64 k = c == NULL ? 0U : l / a * c->size;
 
-                if ((u32)(pci_pdevs[i].bdf >> 8) == bus && !c->io && c->size != 0U &&
-                    (s->done[i] & (1U << b)) == 0U && (r == NULL || c->size > r->size)) {
-                    r = &pci_pdevs[i].bar[b];
+                if (c != NULL && (u32)(pci_pdevs[i].bdf >> 8) == bus &&
+                    (s->done[i] & (1U << b)) == 0U && (r == NULL || k > key)) {
+                    r = c;
+                    key = k;
                     di = i;
                     bi = b;
+                    len = l;
+                    reg = o;
+                    align = a;
                 }
             }
         if (r == NULL)
             return;
-        s->done[di] = (u8)(s->done[di] | (1U << bi));
+        s->done[di] = (u16)(s->done[di] | (1U << bi));
 
-        u64 align = r->size < 0x1000U ? 0x1000U : r->size;
         u64 at = (s->next + align - 1U) & ~(align - 1U);
         u16 bdf = pci_pdevs[di].bdf;
 
-        if (at < s->next || at > s->end || r->size > s->end - at ||
-            ((!r->is64 || bus != 0U) && at + r->size > 0x100000000ULL)) {
-            printk("PCI: %x:%x.%u BAR%u (0x%lx) does not fit, left unset\n",
+        if (at < s->next || at > s->end || len > s->end - at ||
+            ((!r->is64 || bus != 0U) && at + len > 0x100000000ULL)) {
+            printk("PCI: %x:%x.%u %sBAR%u (0x%lx) does not fit, left unset\n",
                    (unsigned)(bdf >> 8), (unsigned)((bdf >> 3) & 0x1FU), (unsigned)(bdf & 7U),
-                   (unsigned)bi, (unsigned long)r->size);
+                   bi < 6U ? "" : "VF ", (unsigned)(bi % 6U), (unsigned long)len);
             r->base = 0;
             continue;
         }
         r->base = at;
-        s->next = at + align;
-        pci_cfg_write(bdf, 0x10U + 4U * bi, 4, (u32)at);    /* the type bits are read-only */
+        s->next = at + len;
+        pci_cfg_write(bdf, reg, 4, (u32)at);    /* the type bits are read-only */
         if (r->is64)
-            pci_cfg_write(bdf, 0x14U + 4U * bi, 4, (u32)(at >> 32));
+            pci_cfg_write(bdf, reg + 4U, 4, (u32)(at >> 32));
     }
 }
 
@@ -273,7 +372,8 @@ static void bridge_windows(const struct pci_pdev *p, u64 lo, u64 hi)
 
 static void place_bus(struct place *s, u32 bus, u32 depth)
 {
-    place_bus_bars(s, bus);
+    place_bus_bars(s, bus, 0U);
+    place_bus_bars(s, bus, 6U);
     for (u32 i = 0; i < pci_n_pdevs && depth < 8U; i++) {
         const struct pci_pdev *p = &pci_pdevs[i];
         u64 lo;

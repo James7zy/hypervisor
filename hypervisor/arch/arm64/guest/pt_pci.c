@@ -91,6 +91,14 @@ void pt_pci_init(void)
     pci_place_bars(BOARD_PCIE_MMIO, BOARD_PCIE_MMIO_SIZE);
     printk("[hv] PCI: %u devices, BARs placed from 0x%lx\n", (unsigned)pci_n_pdevs,
            (unsigned long)BOARD_PCIE_MMIO);
+    for (u32 k = 0; k < pci_n_sriovs; k++)
+        for (u32 b = 0; b < 6U; b++)
+            if (pci_sriovs[k].vf_bar[b].base != 0U)
+                printk("[hv] PCI: %x:%x.%u VF BAR%u 0x%lx, %u x 0x%lx\n",
+                       (unsigned)(pci_sriovs[k].pf >> 8), (unsigned)((pci_sriovs[k].pf >> 3) & 0x1FU),
+                       (unsigned)(pci_sriovs[k].pf & 7U), (unsigned)b,
+                       (unsigned long)pci_sriovs[k].vf_bar[b].base, (unsigned)pci_sriovs[k].total,
+                       (unsigned long)pci_sriovs[k].vf_bar[b].size);
 }
 
 /* The scan's record of `bdf`, or NULL. */
