@@ -1,0 +1,8 @@
+[hv] Hello from EL2
+SVM: launching VMID=
+SVM: setway first op
+SVM: setway tracked ops
+SVM: setway TVM writes landed
+SVM: setway caches on
+SVM: setway done
+SVM HVC: done (x1=0x0)

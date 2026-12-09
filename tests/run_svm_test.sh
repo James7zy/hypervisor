@@ -4,7 +4,8 @@
 # in QEMU and check that every line of an expect file appears in the output
 # (fixed-string match, order-independent). Optional SVM_FORBID names forbidden markers;
 # SVM_EXPECT_EXIT=1 also requires QEMU to exit by itself (platform power-off);
-# SVM_EXPECT_RE is one extended regex the output must match (a count's range).
+# SVM_EXPECT_RE is one extended regex the output must match (a count's range);
+# SVM_EXPECT_COUNT holds "N:regex" lines, each matched by exactly N lines.
 #
 # Usage: sh tests/run_svm_test.sh tests/svm/expect/<scenario>.txt
 # Called by: make test-qemu / test-qemu-vtimer / test-qemu-dual
@@ -26,6 +27,16 @@ if [ -n "${SVM_EXPECT_RE:-}" ]; then
     printf '%s\n' "${OUTPUT}" | grep -qE -- "${SVM_EXPECT_RE}" ||
         { echo "FAIL: no line matches /${SVM_EXPECT_RE}/"; exit 1; }
     echo "PASS: /${SVM_EXPECT_RE}/"
+fi
+# "N:regex" entries, one per line: exactly N output lines match regex.
+if [ -n "${SVM_EXPECT_COUNT:-}" ]; then
+    printf '%s\n' "${SVM_EXPECT_COUNT}" | while IFS= read -r want; do
+        [ -n "${want}" ] || continue
+        n=$(printf '%s\n' "${OUTPUT}" | grep -cE -- "${want#*:}" || true)
+        [ "${n}" = "${want%%:*}" ] ||
+            { echo "FAIL: ${n} lines match /${want#*:}/, want ${want%%:*}"; exit 1; }
+        echo "PASS: ${n} lines match /${want#*:}/"
+    done
 fi
 if [ "${SVM_EXPECT_EXIT:-0}" = 1 ]; then
     [ "${RC}" -ne 124 ] || { echo "FAIL: QEMU still running after ${TIMEOUT}s (no platform power-off)"; exit 1; }
