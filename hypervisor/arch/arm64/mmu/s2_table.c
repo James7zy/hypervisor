@@ -418,33 +418,58 @@ int s2_protect(u64 *root, struct pg_pool *p, u64 ipa, u64 len, u32 attr,
     return 0;
 }
 
-int s2_lookup(const u64 *root, u64 ipa, u64 *pa)
+/* The leaf descriptor translating `ipa` into *e, and *pa with the offset
+ * folded in. */
+static int s2_leaf(const u64 *root, u64 ipa, u64 *e, u64 *pa)
 {
-    u64 e;
+    u64 d;
 
     if (root == NULL || pa == NULL || ipa >= IPA_LIMIT)
         return S2_EINVAL;
 
-    e = root[(ipa >> 30) & (TABLE_ENTRIES - 1U)];
-    if ((e & D_VALID) == 0U)
+    d = root[(ipa >> 30) & (TABLE_ENTRIES - 1U)];
+    if ((d & D_VALID) == 0U)
         return S2_EINVAL;
-    if ((e & 3ULL) != D_TABLE) {            /* 1 GB block */
-        *pa = (e & D_OA_MASK) | (ipa & (S2_L1_BLOCK - 1ULL));
+    if ((d & 3ULL) != D_TABLE) {            /* 1 GB block */
+        *pa = (d & D_OA_MASK) | (ipa & (S2_L1_BLOCK - 1ULL));
+        *e = d;
         return 0;
     }
 
-    e = ((const u64 *)(uintptr_t)(e & D_OA_MASK))[(ipa >> 21) & (TABLE_ENTRIES - 1U)];
-    if ((e & D_VALID) == 0U)
+    d = ((const u64 *)(uintptr_t)(d & D_OA_MASK))[(ipa >> 21) & (TABLE_ENTRIES - 1U)];
+    if ((d & D_VALID) == 0U)
         return S2_EINVAL;
-    if ((e & 3ULL) != D_TABLE) {            /* 2 MB block */
-        *pa = (e & D_OA_MASK) | (ipa & (S2_L2_BLOCK - 1ULL));
+    if ((d & 3ULL) != D_TABLE) {            /* 2 MB block */
+        *pa = (d & D_OA_MASK) | (ipa & (S2_L2_BLOCK - 1ULL));
+        *e = d;
         return 0;
     }
 
-    e = ((const u64 *)(uintptr_t)(e & D_OA_MASK))[(ipa >> PAGE_SHIFT) & (TABLE_ENTRIES - 1U)];
-    if ((e & D_VALID) == 0U)
+    d = ((const u64 *)(uintptr_t)(d & D_OA_MASK))[(ipa >> PAGE_SHIFT) & (TABLE_ENTRIES - 1U)];
+    if ((d & D_VALID) == 0U)
         return S2_EINVAL;
-    *pa = (e & D_OA_MASK) | (ipa & (S2_PAGE_SIZE - 1ULL));
+    *pa = (d & D_OA_MASK) | (ipa & (S2_PAGE_SIZE - 1ULL));
+    *e = d;
+    return 0;
+}
+
+int s2_lookup(const u64 *root, u64 ipa, u64 *pa)
+{
+    u64 e;
+
+    return s2_leaf(root, ipa, &e, pa);
+}
+
+int s2_lookup_ram(const u64 *root, u64 ipa, u64 *pa)
+{
+    u64 e, memattr;
+
+    if (s2_leaf(root, ipa, &e, pa) != 0)
+        return S2_EINVAL;
+    memattr = (e >> 2) & 0xFULL;
+    if ((memattr != s2_attr_bits[S2_ATTR_NORMAL_WB].memattr &&
+         memattr != S2_MEMATTR_FWB_WB) || (e & D_S2AP(3)) != D_S2AP(3))
+        return S2_EINVAL;
     return 0;
 }
 

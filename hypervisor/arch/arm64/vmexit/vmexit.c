@@ -13,7 +13,8 @@
 #include "id_filter.h"
 #include "setway.h"
 #include <arch/sysreg.h>
-#include "../mmu/stage2.h"   /* stage2_clean_ram */
+#include "../mmu/stage2.h"   /* stage2_clean_ram, stage2_ram_gpa2hpa */
+#include <cpu.h>              /* cpu_arch_map_ram */
 #include "smc_route.h"
 #include "optee_med.h"
 #include <board.h>   /* BOARD_SMC_FIRMWARE */
@@ -228,6 +229,35 @@ void smc_forward(u64 *x, u16 client)
     x[3] = r3;
 }
 
+/* The OP-TEE mediator's view of a VM's RAM: read-write Normal-WB Stage-2
+ * leaves only (stage2_ram_gpa2hpa), reached through this pCPU's window. */
+static int optee_ram_pa(u32 vm_id, u64 ipa, u64 *pa)
+{
+    return vm_id < NR_VMS ? stage2_ram_gpa2hpa(&vm[vm_id], ipa, pa) : -1;
+}
+
+static int optee_copy(u32 vm_id, u64 ipa, void *buf, u32 len, bool to_vm)
+{
+    u8 *b = buf, *ram;
+    u64 pa;
+
+    if (len == 0U || (ipa & 0xFFFULL) + len > 0x1000U || optee_ram_pa(vm_id, ipa, &pa) != 0)
+        return -1;
+    ram = cpu_arch_map_ram((uintptr_t)pa, len);
+    if (ram == NULL)
+        return -1;
+    for (u32 i = 0; i < len; i++) {
+        if (to_vm)
+            ram[i] = b[i];
+        else
+            b[i] = ram[i];
+    }
+    cpu_arch_unmap_ram(ram, len);
+    return 0;
+}
+
+static const struct optee_port optee_port = { smc_forward, optee_ram_pa, optee_copy };
+
 /* EC=0x17, trapped smc (HCR_EL2.TSC). A trapped smc reports ELR AT the
  * instruction (unlike hvc), so step past it first -- before the local leg,
  * whose HC_GUEST_DONE never returns. The route (smc_route.c):
@@ -244,7 +274,7 @@ static void handle_smc(struct arch_regs *regs)
         handle_hvc(regs);
         return;
     case SMC_FORWARD:
-        if (!optee_mediate(regs->x, m->id, smc_forward)) {
+        if (!optee_mediate(regs->x, m->id, &optee_port)) {
             static u32 refused;    /* guest user space can repeat it: log 64 */
 
             if (refused == 64U)

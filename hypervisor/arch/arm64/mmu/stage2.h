@@ -20,6 +20,8 @@ void stage2_activate(const struct vcpu *vcpu);
 #define STAGE2_OP_PROTECT 2U
 int stage2_region_op(struct vm *m, u32 op, u64 ipa, u64 pa, u64 len, u32 attr);
 int stage2_gpa2hpa(struct vm *m, u64 gpa, u64 *pa);
+/* stage2_gpa2hpa limited to the VM's read-write RAM (s2_lookup_ram). */
+int stage2_ram_gpa2hpa(struct vm *m, u64 gpa, u64 *pa);
 
 /* Clean + invalidate to PoC every Normal-WB page the VM maps (guest set/way
  * maintenance). Returns the bytes cleaned. */

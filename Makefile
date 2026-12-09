@@ -270,6 +270,8 @@ $(BUILD_DIR)/svm/svm-mmio_isv0_mmu.elf $(BUILD_DIR)/svm/svm-setway.elf $(BUILD_D
 $(BUILD_DIR)/svm/svm-ioreq.elf: SVM_CFLAGS += -mgeneral-regs-only
 # The MMIO-forwarding guest polls the shared page; keep the slot loop off FP/SIMD too.
 $(BUILD_DIR)/svm/svm-mmio_fwd.elf: SVM_CFLAGS += -mgeneral-regs-only
+# The OP-TEE guest builds its messages in loops; it never enables FP either.
+$(BUILD_DIR)/svm/svm-tee.elf: SVM_CFLAGS += -mgeneral-regs-only
 # the sample sort and the slot access stay off FP/SIMD.
 $(BUILD_DIR)/svm/svm-bench.elf $(BUILD_DIR)/svm/svm-bench_ctxsw.elf: SVM_CFLAGS += -mgeneral-regs-only
 
@@ -1235,10 +1237,11 @@ $(BUILD_DIR)/host/smc_route_test: tests/host/smc_route_test.c \
 # the OP-TEE call filter, asm-free, behind smc_route's FORWARD.
 $(BUILD_DIR)/host/optee_med_test: tests/host/optee_med_test.c \
     hypervisor/arch/arm64/vmexit/optee_med.c hypervisor/arch/arm64/vmexit/optee_med.h \
-    tests/host/host_test.h
+    hypervisor/include/spinlock.h hypervisor/arch/x86/include/arch/spinlock.h tests/host/host_test.h
 	@mkdir -p $(dir $@)
-	$(HOST_CC) $(HOST_TEST_CFLAGS) -Ihypervisor/arch/arm64/vmexit -o $@ \
-	    tests/host/optee_med_test.c hypervisor/arch/arm64/vmexit/optee_med.c
+	$(HOST_CC) $(HOST_TEST_CFLAGS) -Ihypervisor/arch/arm64/vmexit \
+	    -Ihypervisor/arch/x86/include -include hypervisor/arch/x86/include/arch/spinlock.h \
+	    -o $@ tests/host/optee_med_test.c hypervisor/arch/arm64/vmexit/optee_med.c
 
 $(BUILD_DIR)/host/setway_test: tests/host/setway_test.c \
     hypervisor/arch/arm64/vmexit/setway.c hypervisor/arch/arm64/vmexit/setway.h \

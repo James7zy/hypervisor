@@ -309,6 +309,19 @@ int stage2_gpa2hpa(struct vm *m, u64 gpa, u64 *pa)
     return rc;
 }
 
+int stage2_ram_gpa2hpa(struct vm *m, u64 gpa, u64 *pa)
+{
+    int rc = S2_EINVAL;
+
+    if (m == NULL || pa == NULL || !s2_pool_ready)
+        return S2_EINVAL;
+    spin_lock(&s2_op_lock);
+    if (m->arch.s2_root != NULL)
+        rc = s2_lookup_ram(m->arch.s2_root, gpa, pa);
+    spin_unlock(&s2_op_lock);
+    return rc;
+}
+
 /* One Normal-WB run (at most 2 MB, see stage2_clean_ram), cleaned +
  * invalidated to PoC through this pCPU's RAM window. */
 static void flush_run(u64 pa, u64 len, void *arg)
