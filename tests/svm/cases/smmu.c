@@ -18,6 +18,7 @@
  *      its decoding turned off -- both writes must be dropped.
  *   HV-061/ARM: VM1, a static VM given a PCI function, has a vITS (its
  *   MSIs' translator): the ITS frame answers as one.
+ * HV-064 (SMMU_BRIDGE): the same with VM1's edu behind a PCIe root port.
  * VM0 runs smmu_unassigned: a second edu at 00:03.0 whose StreamID nobody
  * was given, driven raw (its ECAM page and BAR are device windows). VM0's
  * RAM is identity-mapped, so an untranslated copy would arrive in its own
@@ -28,12 +29,23 @@
 
 #define ECAM_BASE 0x3f000000UL
 #define OTHER     (ECAM_BASE + (0x18UL << 12))      /* 00:03.0, VM0's */
+#ifdef SMMU_BRIDGE
+/* HV-064: VM1's edu behind a PCIe root port at 00:02.0, so 01:00.0 (StreamID
+ * 0x100), its BAR in the port's window, after bus 0's BARs. */
+#define VM1_ECAM  (ECAM_BASE + (0x100UL << 12))
+#define VM1_BAR   0x10200000UL
+#define VM0_BAR   0x10000000UL
+#else
+#define VM1_ECAM  (ECAM_BASE + (0x10UL << 12))      /* 00:02.0 */
+#define VM1_BAR   0x10000000UL                      /* the hypervisor placed it */
+#define VM0_BAR   0x10100000UL
+#endif
 #ifdef SMMU_UNASSIGNED
 #define ECAM      OTHER
-#define BAR       0x10100000UL
+#define BAR       VM0_BAR
 #else
-#define ECAM      (ECAM_BASE + (0x10UL << 12))      /* 00:02.0 */
-#define BAR       0x10000000UL                      /* the hypervisor placed it */
+#define ECAM      VM1_ECAM
+#define BAR       VM1_BAR
 #endif
 #define PA_OF(a)  ((a) - 0x40200000UL + 0xC0200000UL)
 #define EDU_BUF   0x40000UL                         /* the device's own buffer */

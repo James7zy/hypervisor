@@ -68,10 +68,18 @@
  * GPA = HPA, its DMA through the SMMU. VM0 gets a second edu at 00:03.0
  * raw -- its ECAM page and BAR window as device windows -- but no
  * StreamID: a DMA master no VM was given, which the SMMU must abort. */
+#ifdef CONFIG_SVM_SMMU_BRIDGE
+/* HV-064: VM1's edu behind a root port (01:00.0); VM0's edu, the only
+ * 1 MB BAR on bus 0, is placed first. */
+#define BOARD_SVM2_SMMU_PT     .arch.pt_bdf = { 0x100 }
+#define BOARD_SVM_SMMU_VM0_BAR BOARD_PCIE_MMIO
+#else
 #define BOARD_SVM2_SMMU_PT     .arch.pt_bdf = { 0x10 }
+#define BOARD_SVM_SMMU_VM0_BAR (BOARD_PCIE_MMIO + 0x100000)
+#endif
 #define BOARD_SVM_SMMU_UNASSIGNED \
     .dev_win = { { BOARD_PCIE_ECAM + (0x18UL << 12), 0x1000 }, \
-                 { BOARD_PCIE_MMIO + 0x100000, 0x100000 } }
+                 { BOARD_SVM_SMMU_VM0_BAR, 0x100000 } }
 #endif
 
 /* QEMU virt's 32 virtio-mmio transports (0x200 each, 4 pages). XL-003/ARM's

@@ -1,0 +1,12 @@
+[hv] PCI: 5 devices, BARs placed from 0x10000000
+arm64: SMMUv3 at 0x9050000: on, Stage 2, every StreamID aborted
+arm64: GIC ITS at 0x8080000: on, LPIs 8192-8255 for passthrough MSIs
+[hv] PCI 1:0.0 1234:11e8 -> VM1
+[hv]   BAR0 mem 0x10200000 +0x100000
+[vm1] [svm] smmu: config space through the hypervisor: edu, BAR0 placed and sized, not moved; others all ones
+[vm1] [svm] smmu: vITS present
+[vm1] [svm] smmu: DMA inside the domain arrived
+[vm1] [svm] smmu: DMA to its own backing PA blocked
+[hv] IOMMU: DMA blocked: dev 0x100 (VM1) write 0xc0302000 (fault 1)
+[svm] smmu: VM0's unassigned device: DMA aborted
+[svm] smmu: VM0's function untouched by VM1's writes

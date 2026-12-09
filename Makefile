@@ -114,6 +114,8 @@ else ifeq ($(HV_GUEST),svm_smmu)
 # pages; 16 keep the image, now with the ITS driver, inside its 1.5 MB.
 CFLAGS += -DCONFIG_GUEST_SVM=1 -DCONFIG_NR_VMS=2 -DCONFIG_ARM_SMMUV3=1 -DCONFIG_SVM_SMMU=1
 CFLAGS += -DCONFIG_IOMMU_POOL_PAGES=16
+# HV-064: SMMU_BRIDGE=1, VM1's edu behind a PCIe root port (test-qemu-smmu).
+CFLAGS += $(if $(SMMU_BRIDGE),-DCONFIG_SVM_SMMU_BRIDGE=1)
 else ifeq ($(HV_GUEST),svm_x86)
 # HV-053: svm_xvm2 plus the x86 MMIO test device (make test-x86 only).
 CFLAGS += -DCONFIG_GUEST_SVM=1 -DCONFIG_NR_VMS=2 -DCONFIG_SVM_XVM2=1 -DCONFIG_X86_MMIO_TESTDEV=1
@@ -239,6 +241,7 @@ $(BUILD_DIR)/svm/svm-%.elf: tests/svm/cases/%.c $(SVM_COMMON) tests/svm/svm_lib.
 
 # HV-028/ARM: VM0's half of the smmu case is smmu.c built again.
 $(BUILD_DIR)/svm/svm-smmu_unassigned.elf: tests/svm/cases/smmu.c
+SVM_CFLAGS += $(if $(SMMU_BRIDGE),-DSMMU_BRIDGE=1)
 
 # FP canaries are trustworthy only if the compiler never touches v0-v31
 # (M11 C T3).
@@ -1563,6 +1566,9 @@ SMMU_S1_MACHINE := $(shell qemu-system-aarch64 -M help 2>/dev/null | grep -q '^v
 SMMU_BUILD_DIR := build/test-smmu
 SMMU_QEMU_ARGS := -machine iommu=smmuv3,highmem-ecam=off \
     -device edu,addr=2,dma_mask=0xffffffff -device edu,addr=3,dma_mask=0xffffffff
+SMMU_BRIDGE_QEMU_ARGS := -machine iommu=smmuv3,highmem-ecam=off \
+    -device pcie-root-port,id=rp0,addr=2,chassis=1 -device edu,bus=rp0,dma_mask=0xffffffff \
+    -device edu,addr=3,dma_mask=0xffffffff
 test-qemu-smmu:
 	$(MAKE) BUILD_DIR=$(SMMU_BUILD_DIR) HV_GUEST=svm_smmu all svm
 	LINUX_IMAGE= HYPERVISOR_ELF=$(SMMU_BUILD_DIR)/hypervisor.elf \
@@ -1577,6 +1583,13 @@ test-qemu-smmu:
 	QEMU_EXTRA_ARGS="$(SMMU_S1_MACHINE) $(SMMU_QEMU_ARGS)" \
 	SVM_FORBID=tests/svm/expect/smmu-refused-forbid.txt \
 	sh tests/run_svm_test.sh tests/svm/expect/smmu-refused.txt
+	@echo "HV-064: VM1's edu behind a PCIe root port, numbered and windowed by the hypervisor"
+	$(MAKE) BUILD_DIR=$(SMMU_BUILD_DIR)-bridge HV_GUEST=svm_smmu SMMU_BRIDGE=1 all svm
+	LINUX_IMAGE= HYPERVISOR_ELF=$(SMMU_BUILD_DIR)-bridge/hypervisor.elf \
+	SVM_BIN=$(SMMU_BUILD_DIR)-bridge/svm/svm-smmu_unassigned.bin \
+	SVM_BIN2=$(SMMU_BUILD_DIR)-bridge/svm/svm-smmu.bin \
+	QEMU_EXTRA_ARGS="-global arm-smmuv3.stage=2 $(SMMU_BRIDGE_QEMU_ARGS)" SVM_FORBID=tests/svm/expect/smmu-forbid.txt \
+	sh tests/run_svm_test.sh tests/svm/expect/smmu-bridge.txt
 
 # HV-038: EL2's W^X and its unmapped guest RAM. Each boot runs the AT
 # checks, then one access that must kill EL2: independent boots, as s2bounds.
@@ -1681,7 +1694,8 @@ X86_WX_BUILD := $(MAKE) ARCH=x86 CROSS_COMPILE=$(X86_CROSS_COMPILE) HV_GUEST=svm
 	$(X86_CROSS_COMPILE)objcopy -O elf32-i386 $(X86_WX_BUILD_DIR)/hypervisor.elf $(X86_WX_BUILD_DIR)/hypervisor32.elf
 # q35's own functions (host bridge, 1f.0/2/3 multi-function), AMD-Vi, edu
 # at 0:4.0 for VM1, a second edu behind a root port and (HSM-009) a third at
-# 0:6.0 that pt0 assigns to VM1 at run time: 8 devices scanned.
+# 0:6.0 that pt0 assigns to VM1 at run time: 9 functions scanned, the root
+# port included (HV-064).
 # pt=off: QEMU 9.2's amd-iommu defaults to pt=on, which leaves every
 # device's DMA untranslated whatever the device table says. intremap=on
 # (HV-061): without it QEMU drops every MSI of a device whose DTE has IV = 1
