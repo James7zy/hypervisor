@@ -212,6 +212,12 @@
 > ELR 指向指令本身）。DM 设备树的 psci `method` 仍是 `hvc`。见
 > [spec](../../superpowers/specs/2026-12-03-hv010-arm-smc-routing-design.md)。
 >
+> **OP-TEE 调用过滤（HV-010/ARM-b 第 1 片，2026-12-09）**：转发不再原样：FORWARD 之后先过 `vmexit/optee_med.c` 的白名单（照 Xen）。
+> 只转发不带内存的 OP-TEE 调用（UID、版本、OS UUID / 版本、SHM 缓存开关），x1–x7 清零；`GET_SHM_CONFIG` 本地回 `ENOTAVAIL`；
+> `EXCHANGE_CAPABILITIES` 双向过滤；其余（`CALL_WITH_ARG`、RPC 返回、`VM_CREATED` 等、Trusted App、其他 Trusted OS）在 EL2 拒绝并打印
+> `[hv] optee: VM<n> call 0x... refused`（封顶 64 行）。带内存调用的翻译是下一片。见
+> [spec](../../superpowers/specs/2026-12-09-arm-optee-filter.md)。
+>
 > **HV-036 修订（2026-12-03）**：通用 virq 核心加了注入限流。Service VM 用 `HC_VM_IRQ_THROTTLE(vmid, 间隔 µs)`（ABI 1.4）给某个 VM 设一个最小投递间隔：
 > 该 VM 的 DM 线和直通线第一次投递立即进行并开一个窗口，窗口内的投递只在 `virq_table.thr_pend` 里置位，窗口结束时由当前 pCPU 的 `hv_timer`
 > 一次投出（边沿合并，电平线仍拉高才投）。vuart 和 io_req upcall 不受限。VM 的 create / reset / destroy 关掉限流。没有新的 arch 钩子，
@@ -640,7 +646,7 @@ WFI 让出、阻塞、下电、暂停）经 `hv_restore()` 回到本核的 `sche
 | EC | 含义 | 处理 |
 |---|---|---|
 | `0x16` | guest 的 HVC | SMCCC 基础探测（`0x8000000x`）；PSCI（`0x84`/`0xC4`）交给 `psci_handle`，PSCI_FEATURES 报告 SMCCC_VERSION，guest 走 SMCCC 1.1；厂商 hypervisor 段 `0x8600xxxx` 是 hypercall（`hypercall_dispatch`），`0x8600FF01` 回本 hypervisor 的 Call UID（ADR-0022 H-244 修订）；其它返回 `SMCCC_NOT_SUPPORTED` |
-| `0x17` | guest 的 SMC（`HCR_EL2.TSC`） | ELR 加 4，再按 `smc_route` 路由：LOCAL 交给 `handle_hvc`；Service VM 的 TEE 调用（OEN 48–63）在 `BOARD_SMC_FIRMWARE` 板子上转给固件；其余 `SMCCC_NOT_SUPPORTED`（HV-010） |
+| `0x17` | guest 的 SMC（`HCR_EL2.TSC`） | ELR 加 4，再按 `smc_route` 路由：LOCAL 交给 `handle_hvc`；Service VM 的 TEE 调用（OEN 48–63）在 `BOARD_SMC_FIRMWARE` 板子上经 `optee_mediate` 白名单过滤后转给固件（不在白名单的拒绝）；其余 `SMCCC_NOT_SUPPORTED`（HV-010） |
 | `0x18` | 系统寄存器 trap | set/way 指令（`HCR_EL2.TSW`：DC ISW/CSW/CISW）改为整 VM clean 到 PoC 并对该 vCPU 打开 `HCR_EL2.TVM`；`TVM` 陷入的 EL1 MMU 控制寄存器写直接写回硬件，`SCTLR_EL1` 的 cache 开关再 clean 一次、cache 打开即关 TVM（`setway.c`）；`ICC_SGI*` 写入交给 `vgic_sgi_trap`（IPI）；`ICC_PMR/CTLR/RPR` 映射到 `ICH_VMCR_EL2`；ID 组（`TID3`）经 `id_reg_filter` 转发；其余（调试、PMU、`CPTR_EL2.TTA/TAM` 陷入的 trace 与 AMU、`HCR_EL2.TERR` 陷入的 ERR* 记录）读作 0、写丢弃、打印日志（HV-009、HV-038 寄存器陷入） |
 | `0x24` | lower-EL Data Abort | ARM 先分类/检查地址有效性，仅合格 translation 才调用 MMIO；未处理则报告并 park |
 | `0x20` | lower-EL Instruction Abort | 分类与有效性诊断，不模拟 MMIO，park 当前 vCPU |
