@@ -7,8 +7,8 @@
 
 | commit | 内容 |
 |---|---|
-| `5a06064` | `stage2_build_test` 经 `.arch.vmid` 设置 VMID（重构切片的 RED：旧结构下编译失败） |
-| `aa3eb09` | `<arch/vm_config.h>`（arm64、x86 桩）；`vm_config` 去掉 `vmid` / `bootinfo_ipa`、内嵌 `arch`；`vm_configs.c`、`stage2.c`、`stage2_build.c`、arm64 `guest/vm.c` 改读 `cfg->arch`；启动行移入 arm64 `vcpu_arch_reset`；x86 桩头注释写明 host 测试依赖 |
+| `89c4a27` | `stage2_build_test` 经 `.arch.vmid` 设置 VMID（重构切片的 RED：旧结构下编译失败） |
+| `79886e5` | `<arch/vm_config.h>`（arm64、x86 桩）；`vm_config` 去掉 `vmid` / `bootinfo_ipa`、内嵌 `arch`；`vm_configs.c`、`stage2.c`、`stage2_build.c`、arm64 `guest/vm.c` 改读 `cfg->arch`；启动行移入 arm64 `vcpu_arch_reset`；x86 桩头注释写明 host 测试依赖 |
 
 ## 验证
 
@@ -16,7 +16,7 @@
 - 全量 gate 跑在 `ccfc704`（`build/test-*` 清空后从零构建）：`make host-test` 全绿；`make test` 30 个 ALL PASS + arch boundary PASS，
   唯一 FAIL 是 `test-qemu-pause-fault` 的受控红（预期；9 个 SVM 场景的 `SVM: launching VMID=` 期望行照常匹配）；
   `make test-linux` 连跑 3 次 `Linux XVM PASS`，日志里的启动行不变（`[hv] Linux guest: VMID=1 … dtb=0x42000000`、`VMID=2`）。
-- 最终提交 `aa3eb09` 与 `ccfc704` 只差 x86 桩头的一段注释。
+- 最终提交 `79886e5` 与 `ccfc704` 只差 x86 桩头的一段注释。
 
 ## 关卡②（`REVIEW.md`，按 R3：触及 VTTBR 的 VMID 与对端窗口的身份判断）
 

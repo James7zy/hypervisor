@@ -7,15 +7,15 @@
 
 | commit | 内容 |
 |---|---|
-| `da82b0d` | host `virtio_console_test`（经 virtio-mmio 寄存器驱动：标识与空配置、先发后收 / 先收后发、跨缓冲、方向错误、复位、溢出丢弃）；Linux gate 的 DM-006/ARM + DM-007 步骤（两个设备 ACK、绑定 console、hvc0 读回、计数） |
-| `a9fe233` | `hw/virtio_console.{c,h}`、`--vcon`、停止时的 `hvc0` 计数行；VM1 设备树第二个 `virtio,mmio` 节点；guest 内核 `VIRTIO_CONSOLE=m`；`tests/linux-gate.sha256` 第 1、2 行 |
+| `e883a3f` | host `virtio_console_test`（经 virtio-mmio 寄存器驱动：标识与空配置、先发后收 / 先收后发、跨缓冲、方向错误、复位、溢出丢弃）；Linux gate 的 DM-006/ARM + DM-007 步骤（两个设备 ACK、绑定 console、hvc0 读回、计数） |
+| `d1706f3` | `hw/virtio_console.{c,h}`、`--vcon`、停止时的 `hvc0` 计数行；VM1 设备树第二个 `virtio,mmio` 节点；guest 内核 `VIRTIO_CONSOLE=m`；`tests/linux-gate.sha256` 第 1、2 行 |
 
 ## 验证
 
 - RED（测试提交，旧实现）：`build/host/virtio_console_test` 无法构建（后端源文件不存在）。
 - 首轮 Linux gate（`8d48bba`）：失败（评审在 `/tmp/linux-xvm.log` 里看到 `head: /dev/hvc0: No such file or
   directory`）——gate 命令本身有错，见关卡② B1；2-strike 的第 1 次修复。
-- GREEN（`a9fe233`，`build/test-*` 清空后从零构建）：`make test-linux` 连跑 3 次 `Linux XVM PASS`，三次都是 hvc0 读回
+- GREEN（`d1706f3`，`build/test-*` 清空后从零构建）：`make test-linux` 连跑 3 次 `Linux XVM PASS`，三次都是 hvc0 读回
   `hvc-echo-ok`、`hvc0 tx 12 rx 12`、`io_req 122 unhandled 0 hsm 122`；`make host-test` 全绿（`virtio_console_test` 90 项）；
   `make test` 30 个 ALL PASS + arch boundary PASS，唯一 FAIL 是 `test-qemu-pause-fault` 的受控红（预期）。
 

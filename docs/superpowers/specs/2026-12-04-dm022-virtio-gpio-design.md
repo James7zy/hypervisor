@@ -12,7 +12,7 @@ virtio-pci（`make dm-x86` 编过；x86 的 gate 是后续票）。
 - **后端怎么挂**：与 DM-021 virtio-i2c 相同（`struct virtio_ops` + `virtio_attach`，`next_where` 按顺序发线 / 槽）。gate 里
   console、disk、NIC、熵源、输入、I2C 占线 97–102，下一个是线 103、`virtio_mmio@b000c00`、`virtio6`。
 - **fd 源**：`DM_FD_SOURCES` 是 4。gate 那一轮现用 3 个：tap（virtio-net）、rng 唯一队列的 ioeventfd（virtio-mmio 的 kick）、
-  virtio-input 的 evdev。架构师票面说“4 且已满”，按代码数是 3/4。H-286（develop `88dc63d`）让 x86 的 virtio-pci 也给开了 eventfd 的
+  virtio-input 的 evdev。架构师票面说“4 且已满”，按代码数是 3/4。H-286（develop `f75adb9`）让 x86 的 virtio-pci 也给开了 eventfd 的
   设备每个队列登记一个 kick fd 源，只在 x86 DM 上。
 - **ACRN 的 `virtio_gpio.c`**（`../acrn-hypervisor/devicemodel/hw/pci/virtio/virtio_gpio.c`，eb8bcb06b）：**不是标准 virtio-gpio**。
   设备号是 ACRN 私有的 `VIRTIO_TYPE_GPIO 0xFFF7`，三个队列（请求、IRQ 控制、IRQ 事件），请求格式 `{u8 cmd, u8 offset, u64 data}`，
@@ -186,7 +186,7 @@ sequenceDiagram
 
 ## 结果
 
-最终数据都在 rebase 到 develop `88dc63d`（含 H-286）之后的树上跑，`hsm.ko`、`/hsm_test`、`/hyper-dm` 都按这棵树重编。
+最终数据都在 rebase 到 develop `f75adb9`（含 H-286）之后的树上跑，`hsm.ko`、`/hsm_test`、`/hyper-dm` 都按这棵树重编。
 
 | 检查 | 结果 |
 |---|---|

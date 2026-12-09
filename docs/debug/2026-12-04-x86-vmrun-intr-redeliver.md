@@ -12,7 +12,7 @@ upstream master（2026-12-04）同一处仍未修。
 ## 现象
 
 `make test-x86-linux` 跑到 GATE_68（Service VM 里 `hyper-trace`）时，DM 拉起的 VM2 的 Linux 崩溃，
-gate 超时。12-04 develop 0f38a5e 前后约 3 次里出现 2 次；同一天更早的几次合并都通过。
+gate 超时。12-04 develop 21a0e57 前后约 3 次里出现 2 次；同一天更早的几次合并都通过。
 
 ```
 BUG: ENTRY_TRAMPOLINE stack guard page was hit at ...
@@ -106,7 +106,7 @@ sequenceDiagram
 - `helper_vmrun` 的 INTR 分支：`H317_KICK=N` 时每第 N 次注入后置 `exit_request`，
   `H317_FIX=1` 时清回 -1（即修复）。
 
-gate 流程与 hypervisor 都不变（develop 0f38a5e），只换 QEMU：
+gate 流程与 hypervisor 都不变（develop 21a0e57），只换 QEMU：
 
 | QEMU | 结果 |
 |---|---|
@@ -155,7 +155,7 @@ gate 本来就不用单线程 TCG。
 
 ## 验收
 
-develop 0f38a5e，hypervisor 不改，`PATH` 最前面放 `hv-artifacts/h317/bin-fixed`：
+develop 21a0e57，hypervisor 不改，`PATH` 最前面放 `hv-artifacts/h317/bin-fixed`：
 
 - 放大器打开（`H317_KICK=1`）时修复前 32 s 必崩、修复后整个 gate 通过，这是修复有效的主要证据；
 - `make test-x86-linux` 连续 5/5 通过。多线程下不放大时命中率本来就低（上表），这 5 次只说明修复

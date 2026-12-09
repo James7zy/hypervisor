@@ -1,7 +1,7 @@
 # HV-042/AMD 片 B2：x2APIC、`IA32_APIC_BASE` 与 vCPU 间 IPI —— 设计
 
 > 日期：2026-12-02。Linear [H-257](https://linear.app/jamestam/issue/H-257)（HV-042/AMD 片 B2，批次 AMD-Core）。分片与时间盒见
-> [片 A spec](2026-12-02-hv042amd-a-x86-timer-design.md)：B2 ≤ 0.5 天。前置：片 B1（vLAPIC、注入）、片 C（`7c755ab`，定时器）。
+> [片 A spec](2026-12-02-hv042amd-a-x86-timer-design.md)：B2 ≤ 0.5 天。前置：片 B1（vLAPIC、注入）、片 C（`08af663`，定时器）。
 > B1 [范围决定 8](2026-12-02-hv042amd-b1-vlapic-design.md)（远端收下与唤醒的顺序）在这里落地。风险等级 **R2**：guest 的 ICR 写会改同一 VM
 > 别的 vCPU 的 IRR 并 kick 它的 pCPU；目标只在本 VM 之内。
 

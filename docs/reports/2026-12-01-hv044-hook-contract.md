@@ -8,7 +8,7 @@
 
 | commit | 内容 |
 |---|---|
-| `e47841b` | x86 stub 的 `vmcs_pa` → `vmcb_pa`，注释改为 AMD 优先；`cpu.h` 删掉 “VMX preemption timer” 与 RISC-V 说法；stub 注入钩子参数改中性名 |
+| `e7be156` | x86 stub 的 `vmcs_pa` → `vmcb_pa`，注释改为 AMD 优先；`cpu.h` 删掉 “VMX preemption timer” 与 RISC-V 说法；stub 注入钩子参数改中性名 |
 | docs 提交 | `docs/reference/arch-hook-contract.md`（21 个钩子）；旧 M11 spec 的 5 行表标注“已取代”；ADR-0015 指针更新 |
 
 票面逐项：
@@ -17,7 +17,7 @@
   锁与前置、ARM 实现、AMD SVM 草案、Intel VMX 是否阻断。表格无空格。RISC-V 列删除（ADR-0032）。
 - `arch/x86/include/arch/vm.h`：`vmcs_pa` → `vmcb_pa`，注释“AMD 优先”。
 - `include/cpu.h`：删掉 “VMX preemption timer”，timer 与 kick 写成两家共用的 LAPIC 机制。
-- `include/vm.h` 的钩子注释：ARM 寄存器名已在 HV-043（`17aac67`）改为中性描述，本片核对无残留。
+- `include/vm.h` 的钩子注释：ARM 寄存器名已在 HV-043（`c9878ca`）改为中性描述，本片核对无残留。
 - `make test-x86-stub` 缺交叉工具链时：**核实已显式失败**，无需改动——
   `make test-x86-stub X86_CROSS_COMPILE=nonexistent-` 输出 `'nonexistent-gcc' not found in PATH`，rc=2。
 
@@ -34,9 +34,9 @@
 
 ## 验证
 
-- `make test-x86-stub`：通过（`e47841b`）。
+- `make test-x86-stub`：通过（`e7be156`）。
 - `make check-arch-boundary`：`PASS: arch boundary holds`。
-- 完整 gate（`e47841b`）：`make host-test` 全过；`make test` rc=0、30 组 `ALL PASS`（`pause_fault`
+- 完整 gate（`e7be156`）：`make host-test` 全过；`make test` rc=0、30 组 `ALL PASS`（`pause_fault`
   受控红照旧）；`make test-linux`：`Linux XVM PASS`。
 
 ## 已知缺口

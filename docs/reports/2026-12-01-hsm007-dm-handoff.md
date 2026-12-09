@@ -7,8 +7,8 @@
 
 | commit | 内容 |
 |---|---|
-| `a252233` | `hsm_test 0 dm N`（DM 模式：ATTACH → WAIT → 模拟测试设备 → COMPLETE，最后带重试的 STOP）、`hsm_test 1 rtt N`；Linux gate 后台跑 DM、VM1 测往返 |
-| `5a8b8c2` | HSM：`IO_REQ_ATTACH/WAIT/COMPLETE`；消费者 DM 模式（`ready` / `in_dm` 位图、`dm_wq`）；COMPLETE 在消费者锁下；STOP 与模块退出用 `hsm_io_outstanding()`；`tests/linux-gate.sha256` 第 2 行 |
+| `671495f` | `hsm_test 0 dm N`（DM 模式：ATTACH → WAIT → 模拟测试设备 → COMPLETE，最后带重试的 STOP）、`hsm_test 1 rtt N`；Linux gate 后台跑 DM、VM1 测往返 |
+| `86c24be` | HSM：`IO_REQ_ATTACH/WAIT/COMPLETE`；消费者 DM 模式（`ready` / `in_dm` 位图、`dm_wq`）；COMPLETE 在消费者锁下；STOP 与模块退出用 `hsm_io_outstanding()`；`tests/linux-gate.sha256` 第 2 行 |
 
 ## 验证
 
@@ -17,7 +17,7 @@
 - GREEN：host 与 `make test` 跑在 `9524fc1`（从零构建；评审修复不涉及 hypervisor）：`make host-test` 全绿；
   `make test` 30 个 ALL PASS + arch boundary PASS，唯一 FAIL 是 `test-qemu-pause-fault` 的受控红（预期）。
   `make test-linux` 连跑 3 次 `Linux XVM PASS`，三次用的是**带评审修复的** HSM 镜像（`adf0ef38…`，即最终提交）。
-- 最终提交 `5a8b8c2`（第二轮修复：WAIT 持锁认领）：`make test-linux` 再连跑 3 次 `Linux XVM PASS`
+- 最终提交 `86c24be`（第二轮修复：WAIT 持锁认领）：`make test-linux` 再连跑 3 次 `Linux XVM PASS`
   （往返 409 / 413 / 314 µs）；hypervisor 未变，host 与 `make test` 的结果沿用。
 - **io_req 往返（QEMU TCG 参考值）**：三次分别 468 / 354 / 375 µs 每请求。这是“每请求墙钟时间”，含 VM1 侧
   `ioremap`/`iounmap` 与 ioctl、两次 VM 切换、upcall 与 DONE，属上界；对比 HSM-007/ARM 之前的 1 ms 轮询粒度。

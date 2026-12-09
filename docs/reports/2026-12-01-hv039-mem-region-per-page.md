@@ -9,8 +9,8 @@
 
 | commit | 内容 |
 |---|---|
-| `81578a8` | host 用例：跨 RAM 末尾、PA 不连续、零/半页/未对齐、arch 中途失败、io_req 窗口 |
-| `afff056` | `hc_vm_mem_region()` MAP 逐页翻译 + 回滚；io_req 窗口排除；`HC_MEM_PAGE` |
+| `171dd72` | host 用例：跨 RAM 末尾、PA 不连续、零/半页/未对齐、arch 中途失败、io_req 窗口 |
+| `1c1d164` | `hc_vm_mem_region()` MAP 逐页翻译 + 回滚；io_req 窗口排除；`HC_MEM_PAGE` |
 
 - 修复前：只翻译源区间首页，按 `len` 映射连续 PA。Service VM 让区间跨过自己 RAM 末尾，
   就能把别人的物理页映射给目标 VM。
@@ -21,7 +21,7 @@
 
 - RED：测试提交在旧实现上 `hypercall FAIL`，跨 RAM 末尾的用例返回 `HC_OK`（缺陷复现）。
 - 变异检查：去掉 io_req 窗口判断后，3 条新断言失败；恢复后通过。
-- 最终提交 `afff056` 上：
+- 最终提交 `1c1d164` 上：
   - `make host-test`：全部通过，`hypercall PASS (135 assertions)`。
   - `make test`：28 组 `ALL PASS`，rc=0。
   - `make test-linux`：`Linux XVM PASS`（boot/topology/console PASS）。

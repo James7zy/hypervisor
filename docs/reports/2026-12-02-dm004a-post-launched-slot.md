@@ -8,8 +8,8 @@
 
 | commit | 内容 |
 |---|---|
-| `f9d71e1` | host：`hypercall`（post-launched 映射规则）、`stage2_build`（无 RAM 建表、自检、对端拒绝）；Linux gate（VM2 行、VM0 内存）；`hsm_test` 的不存在 VM 改用 3 |
-| `7ff9ab0` | `load_order`、`vm_init` 跳过、`stage2_build` 不映射 RAM、`MEM_REGION` 规则、VM2 槽位、VM0 768 MB |
+| `6e96fb8` | host：`hypercall`（post-launched 映射规则）、`stage2_build`（无 RAM 建表、自检、对端拒绝）；Linux gate（VM2 行、VM0 内存）；`hsm_test` 的不存在 VM 改用 3 |
+| `c2cc6c2` | `load_order`、`vm_init` 跳过、`stage2_build` 不映射 RAM、`MEM_REGION` 规则、VM2 槽位、VM0 768 MB |
 
 ## 关卡①（设计）
 
@@ -22,7 +22,7 @@ CREATED 规则同时要求 HSM 侧不等静默；post-launched 窗口必须被�
 - 变体：post-launched 也映射 RAM → `stage2_build` 三处失败。审查者的变体：去掉窗口检查、去掉 CREATED 放行、窗口末端
   差一、去掉 EMPTY 规则、去掉对端拒绝、自检期望满 RAM——都被杀死；“`len > mem_size`”与“自检对 post-launched 接受任意
   RAM 字节”两个变体原先存活，已补测试（m1、m2）。
-- GREEN：`make host-test` 通过、`make test` 32 项 ALL PASS（`build/test-*` 清空后从零构建；pause-fault 的“service reported quiescence FAIL”是预期的受控红）、`make test-linux` ×3 全 PASS（含 VM2 行、VM0 内存、HSM-002 各步）——均在 `ad250f4` 上；评审修正（两条 host 测试、一条注释）之后在最终 `7ff9ab0` 上重跑 `make host-test` 通过（`hypercall` 234、`stage2_build` 18412 / 14524 条断言），m2 的变体在新测试下失败。
+- GREEN：`make host-test` 通过、`make test` 32 项 ALL PASS（`build/test-*` 清空后从零构建；pause-fault 的“service reported quiescence FAIL”是预期的受控红）、`make test-linux` ×3 全 PASS（含 VM2 行、VM0 内存、HSM-002 各步）——均在 `ad250f4` 上；评审修正（两条 host 测试、一条注释）之后在最终 `c2cc6c2` 上重跑 `make host-test` 通过（`hypercall` 234、`stage2_build` 18412 / 14524 条断言），m2 的变体在新测试下失败。
 
 ## 关卡②（`REVIEW.md`，R3：Stage-2 建表、自检、MEM_REGION 隔离规则）
 

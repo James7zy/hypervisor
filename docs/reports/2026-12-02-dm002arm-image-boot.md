@@ -10,20 +10,20 @@
 
 | commit | 内容 |
 |---|---|
-| `c7cbdac` | Linux gate：DM 启动 VM2 的 Linux 到 shell、检查 cmdline / CPU / 内存、结束 DM；之后的 launch test 复用槽位；最小 guest 先做 ISV=0 读；host 测试 `image_check` 边界与新指令；initramfs 带 `/vm2/Image` 与 `/vm2/initrd.cpio.gz` |
-| `e9cc272` | hypervisor：post-launched VM 的 ISV=0 取指窗口换成 Service VM 分区 |
-| `a60c174` | DM：`--kernel/--ramdisk/--bootargs`、`image_check`、`load_file`、`launch_boot`；`launch_create / launch_stop` 共用；VM2 入口改为 `0x4000_0000` |
+| `8d3daab` | Linux gate：DM 启动 VM2 的 Linux 到 shell、检查 cmdline / CPU / 内存、结束 DM；之后的 launch test 复用槽位；最小 guest 先做 ISV=0 读；host 测试 `image_check` 边界与新指令；initramfs 带 `/vm2/Image` 与 `/vm2/initrd.cpio.gz` |
+| `781c53a` | hypervisor：post-launched VM 的 ISV=0 取指窗口换成 Service VM 分区 |
+| `da5d6e8` | DM：`--kernel/--ramdisk/--bootargs`、`image_check`、`load_file`、`launch_boot`；`launch_create / launch_stop` 共用；VM2 入口改为 `0x4000_0000` |
 
 ## 验证
 
 - 最小 guest 的 15 条指令与本地 GNU as 输出逐字一致；`image_check` 的 11 个边界（magic、大端、`image_size` 为 0、
   `text_offset` 非 0、刚好放下、bss 或文件越过 DTB、头不全）。
-- 变异：去掉 `e9cc272` 的修复 → VM2 的 Linux 仍进 shell（Linux 不做 ISV=0 的 MMIO），但随后的 launch test 在 UARTIFLS
+- 变异：去掉 `781c53a` 的修复 → VM2 的 Linux 仍进 shell（Linux 不做 ISV=0 的 MMIO），但随后的 launch test 在 UARTIFLS
   的读上停住（`[hv] s2 fault ... ipa=0x9000034`，`dm: vm2 magic not seen`），gate 红。
 - 试跑（关卡①评审之前）：`make test-linux` 1 次 PASS，VM2 第一次就进了 shell。
 - 评审 minor 之前的 `8cd4b49`：`make host-test` 0、`make test` 0（从零构建；pause-fault 的 quiescence FAIL 是预期的受控红）、
   `make test-linux` 3/3，每轮 “DM-002/ARM: VM2 Linux reached its shell, MemTotal 120 MB, CPUs 0-1”，随后同一槽位两轮 launch test 通过。
-- GREEN（最终 `a60c174`）：`make host-test` 0；`make test-linux` 3/3（镜像 sha256 前置校验一致），DM 的退出码经 `wait` 断言为 0。
+- GREEN（最终 `da5d6e8`）：`make host-test` 0；`make test-linux` 3/3（镜像 sha256 前置校验一致），DM 的退出码经 `wait` 断言为 0。
   minor 对 hypervisor 只改注释，未重跑 `make test`。
 
 ## 关卡①（设计评审，R2）
@@ -58,4 +58,4 @@
 
 ## 度量
 
-派发 subagent 2 次（关卡①、关卡②）；打回 0 次；gate 修复 0 次；Linux gate 共 8 次：试跑 1 次、变异 1 次（按预期红）、`8cd4b49` 3 次、`a60c174` 3 次。
+派发 subagent 2 次（关卡①、关卡②）；打回 0 次；gate 修复 0 次；Linux gate 共 8 次：试跑 1 次、变异 1 次（按预期红）、`8cd4b49` 3 次、`da5d6e8` 3 次。

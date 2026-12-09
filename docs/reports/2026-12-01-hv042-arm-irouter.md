@@ -8,13 +8,13 @@
 
 | commit | 内容 |
 |---|---|
-| `ccd448b` | irqinj：VM1 用 PSCI CPU_ON 拉起 vCPU1，43 先路由到 vCPU1 再注入，44 pending 时改路由；vCPU1 必须收到两者（位掩码 = 3），vCPU0 一条都不能收到 |
-| `2f91523` | `vgicd_spi_target` 解 IROUTER；`vm_arch_virq_route` 调它；IROUTER 写搬移 pending；`ISENABLER`/`ICPENDR` 覆盖所有 vCPU；`stats.line` 移到 raise 钩子；vuart 与 vGIC 文件头注释更新 |
+| `f4e5cc1` | irqinj：VM1 用 PSCI CPU_ON 拉起 vCPU1，43 先路由到 vCPU1 再注入，44 pending 时改路由；vCPU1 必须收到两者（位掩码 = 3），vCPU0 一条都不能收到 |
+| `ecce707` | `vgicd_spi_target` 解 IROUTER；`vm_arch_virq_route` 调它；IROUTER 写搬移 pending；`ISENABLER`/`ICPENDR` 覆盖所有 vCPU；`stats.line` 移到 raise 钩子；vuart 与 vGIC 文件头注释更新 |
 
 ## 验证
 
 - RED（测试提交，旧实现）：`IRQINJ VM1 FAIL unexpected intid`（43 打到了 vCPU0）。
-- GREEN（`2f91523`）：`make host-test` 全绿；`make test` 30 个 ALL PASS + arch boundary PASS，唯一 FAIL 是 `test-qemu-pause-fault` 的受控红（预期）；`make test-linux` 连跑 3 次均 `Linux XVM PASS`。
+- GREEN（`ecce707`）：`make host-test` 全绿；`make test` 30 个 ALL PASS + arch boundary PASS，唯一 FAIL 是 `test-qemu-pause-fault` 的受控红（预期）；`make test-linux` 连跑 3 次均 `Linux XVM PASS`。
 
 ## 关卡② 评审
 

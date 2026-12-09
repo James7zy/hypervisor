@@ -8,8 +8,8 @@
 
 | commit | 内容 |
 |---|---|
-| `3126d5f` | host：`vm_lifecycle`、`hypercall`、`sched`、`pause_confirmation` 的生命周期与“确认前保存”用例；SVM 用例 `lifecycle`（双 VM 与共享核两种 profile，进 `make test`）；两个 SVM 用例的在线数加掩码、版本期望 1.2 |
-| `a34207d` | 四个 hypercall 与查询字新位（ABI 1.2）、`sched_vm_start`、lifeline（`vm_lifeline_post`、PSCI 关机 / 重启发布）、复位丢弃待处理 MMIO、`HC_IO_REQ_DONE` 进生命周期锁、暂停确认前保存驻留 vCPU、create 失败统一为 ENOMEM |
+| `b9e97eb` | host：`vm_lifecycle`、`hypercall`、`sched`、`pause_confirmation` 的生命周期与“确认前保存”用例；SVM 用例 `lifecycle`（双 VM 与共享核两种 profile，进 `make test`）；两个 SVM 用例的在线数加掩码、版本期望 1.2 |
+| `95980d8` | 四个 hypercall 与查询字新位（ABI 1.2）、`sched_vm_start`、lifeline（`vm_lifeline_post`、PSCI 关机 / 重启发布）、复位丢弃待处理 MMIO、`HC_IO_REQ_DONE` 进生命周期锁、暂停确认前保存驻留 vCPU、create 失败统一为 ENOMEM |
 
 ## 验证
 
@@ -17,7 +17,7 @@
   “确认前保存”的断言在旧调度器上失败（`put_target == 1`）。
 - 变体检查：去掉 RUNNABLE / BLOCKED_IO 的确认前保存，两个新用例失败；去掉排除时的保存或 `prev = NULL`，原有用例失败。
 - QEMU `test-qemu-lifecycle`：独立运行双 VM 5/5、共享核 3/3。
-- GREEN（`a34207d`，`build/test-*` 清空后从零构建）：`make host-test` 通过（`vm_lifecycle` 348、`hypercall` 223、`scheduler` 83、`pause_confirmation` 386 条断言）；`make test` 32 项 ALL PASS（新增 `test-qemu-lifecycle` 与 `-xvm2`；arch 边界通过；pause-fault 的“service reported quiescence FAIL”是预期的受控红）；`make test-linux` ×3 全 PASS（DM-007 hvc0 回显 tx 12 rx 12、XL-017 窗口行不变）；`make test-x86-stub` 通过。
+- GREEN（`95980d8`，`build/test-*` 清空后从零构建）：`make host-test` 通过（`vm_lifecycle` 348、`hypercall` 223、`scheduler` 83、`pause_confirmation` 386 条断言）；`make test` 32 项 ALL PASS（新增 `test-qemu-lifecycle` 与 `-xvm2`；arch 边界通过；pause-fault 的“service reported quiescence FAIL”是预期的受控红）；`make test-linux` ×3 全 PASS（DM-007 hvc0 回显 tx 12 rx 12、XL-017 窗口行不变）；`make test-x86-stub` 通过。
 
 ## 关卡②（`REVIEW.md`，R3：调度器保存时机、PSCI、ABI、并发）
 

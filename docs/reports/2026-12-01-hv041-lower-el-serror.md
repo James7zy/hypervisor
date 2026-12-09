@@ -9,18 +9,18 @@
 
 | commit | 内容 |
 |---|---|
-| `60d0365` | `svm_serror` profile + EL2 注入钩子；`test-qemu-serror`（VM0 SError，同 pCPU 的 VM1 于 +300 ms 打印）；统计测试与 shell header 检查 |
-| `3dbab4b` | SError / AArch32 槽位 → `lower_el_park_entry` → `handle_lower_park`（计数、打印、park）；`SERR` 统计列 |
+| `dd93b56` | `svm_serror` profile + EL2 注入钩子；`test-qemu-serror`（VM0 SError，同 pCPU 的 VM1 于 +300 ms 打印）；统计测试与 shell header 检查 |
+| `3185e2b` | SError / AArch32 槽位 → `lower_el_park_entry` → `handle_lower_park`（计数、打印、park）；`SERR` 统计列 |
 
 ## 验证
 
-- RED（`60d0365`，旧向量表）：`FAIL: forbidden '!VEC' found`（`!VEC ESR=0xbe000000`），
+- RED（`dd93b56`，旧向量表）：`FAIL: forbidden '!VEC' found`（`!VEC ESR=0xbe000000`），
   VM1 的 +300 ms 行与 done 都缺失：pCPU0 卡死。
 - GREEN：
-  - `3687e6e`（与最终 `3dbab4b` 只差一段注释）：`make host-test` 全过；`make test` rc=0、30 组
+  - `3687e6e`（与最终 `3185e2b` 只差一段注释）：`make host-test` 全过；`make test` rc=0、30 组
     `ALL PASS`（含 `test-qemu-serror` 与 shell 的 `... OTHER SERR MMIO ...` header；
     `pause_fault` 受控红照旧）；`make test-linux`：`Linux XVM PASS`。
-  - `3dbab4b`：`make test-qemu-serror` 复跑 ALL PASS（加注释后的确认）。
+  - `3185e2b`：`make test-qemu-serror` 复跑 ALL PASS（加注释后的确认）。
 - 场景关键行：`[hv] lower-EL exception: vm=0 vcpu=0 pcpu=0 ec=0x2f esr=0xbe000000 ... serror=1: vCPU parked`、
   `SVM: serror vm1 ran after the SError`。
 

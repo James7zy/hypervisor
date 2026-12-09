@@ -1,7 +1,7 @@
 # HV-042/AMD 片 D：vIOAPIC 与 virq 钩子 —— 设计
 
 > 日期：2026-12-02。Linear [H-257](https://linear.app/jamestam/issue/H-257)（HV-042/AMD 片 D，批次 AMD-Core）。分片与时间盒见
-> [片 A spec](2026-12-02-hv042amd-a-x86-timer-design.md)：D ≤ 1 天。前置：B1（注入）、C（定时器）、B2（`0626c7a`，IPI 投递）。
+> [片 A spec](2026-12-02-hv042amd-a-x86-timer-design.md)：D ≤ 1 天。前置：B1（注入）、C（定时器）、B2（`aeec2a7`，IPI 投递）。
 > 模型：[ADR-0033](../../adr/0033-generic-virq-core.md)（线 + 控制器分层；AMD 列：raise 收线号，向量来自 RTE，所以在 D）。
 > 风险等级 **R2**：设备线（vUART、DM 的 `HC_VM_IRQLINE`）跨 pCPU 置 vLAPIC 的 IRR；电平线的 EOI 回调通用核心。
 

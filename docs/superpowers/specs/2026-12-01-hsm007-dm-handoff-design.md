@@ -2,7 +2,7 @@
 
 > **Status:** 设计（关卡①，架构师已批准）。日期 2026-12-01。归属
 > [H-221](https://linear.app/jamestam/issue/H-221)（父票 HSM-007 / H-148），批次 HSM-Core（至 2026-12-21）。
-> 前置：HSM-007/ARM（upcall 中断，`c8e78be`）。
+> 前置：HSM-007/ARM（upcall 中断，`64cf2a8`）。
 
 ## 问题
 

@@ -8,13 +8,13 @@
 
 | commit | 内容 |
 |---|---|
-| `8fc368d` | irqinj：3 条 SPI + 1 个自发 SGI 同时 pending；`vgic_lr_place_test`；偏移 pin（`state` 0x50C、`launched` 0x510）；xvm 注释更新 |
-| `10ec6b3` | `spi_pend` 位图取代 `spi_q`；`vgic_lr_place`（推广自 SGI 放置）；`vgic_flush` 取代四个入口；`spi_q` 与其边界豁免删除 |
+| `754a47e` | irqinj：3 条 SPI + 1 个自发 SGI 同时 pending；`vgic_lr_place_test`；偏移 pin（`state` 0x50C、`launched` 0x510）；xvm 注释更新 |
+| `a7c0c72` | `spi_pend` 位图取代 `spi_q`；`vgic_lr_place`（推广自 SGI 放置）；`vgic_flush` 取代四个入口；`spi_q` 与其边界豁免删除 |
 
 ## 验证
 
 - RED（测试提交，旧实现）：`IRQINJ VM1 got=2 sgi=1 bad=0` → `FAIL no irq after enable`（第三条 SPI 被深度 2 队列丢弃）。
-- GREEN（`10ec6b3`）：`make host-test` 全绿；`make test` 30 个 ALL PASS + arch boundary PASS，唯一 FAIL 是 `test-qemu-pause-fault` 的受控红（预期）；`make test-linux` 连跑 3 次均 `Linux XVM PASS`。
+- GREEN（`a7c0c72`）：`make host-test` 全绿；`make test` 30 个 ALL PASS + arch boundary PASS，唯一 FAIL 是 `test-qemu-pause-fault` 的受控红（预期）；`make test-linux` 连跑 3 次均 `Linux XVM PASS`。
 
 ## 关卡② 评审
 

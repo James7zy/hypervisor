@@ -7,14 +7,14 @@
 
 | commit | 内容 |
 |---|---|
-| `3cb668b` | Linux gate 新步骤（持有请求的 DM 被 `kill -9`，别的 fd 完成被拒，新 DM 接管）；`hsm_test steal`；`hyper-dm --hold` |
-| `fe3d91e` | HSM：`dm_file` / `owner[]`、WAIT 与 COMPLETE 的 EPERM、`release()` 放回队列、未附着消费者的接管；initramfs 校验值 |
+| `a1cc18e` | Linux gate 新步骤（持有请求的 DM 被 `kill -9`，别的 fd 完成被拒，新 DM 接管）；`hsm_test steal`；`hyper-dm --hold` |
+| `5a79f0a` | HSM：`dm_file` / `owner[]`、WAIT 与 COMPLETE 的 EPERM、`release()` 放回队列、未附着消费者的接管；initramfs 校验值 |
 
 ## 验证
 
 - RED（旧模块 + 新测试）：`make test-linux` 失败于 `AssertionError: HSM: vm0 steal rc 0`——旧模块让别的 fd 完成了被持有的槽。
 - 修正前单次 `make test-linux`：通过（“H-245: held slot 0, steal EPERM, restarted DM served it”）。
-- GREEN：`make host-test` 通过、`make test` 32 项 ALL PASS（`build/test-*` 清空后从零构建，pause-fault 的“service reported quiescence FAIL”是预期的受控红；在与 `fe3d91e` 只差 gate 脚本的 `d5a60e9` 上）；`make test-linux` 在最终 `fe3d91e` 上 ×3 全 PASS（“H-245: held slot 1, steal EPERM, restarted DM served it”，DM-007 hvc0 回显 tx 12 rx 12）。
+- GREEN：`make host-test` 通过、`make test` 32 项 ALL PASS（`build/test-*` 清空后从零构建，pause-fault 的“service reported quiescence FAIL”是预期的受控红；在与 `5a79f0a` 只差 gate 脚本的 `d5a60e9` 上）；`make test-linux` 在最终 `5a79f0a` 上 ×3 全 PASS（“H-245: held slot 1, steal EPERM, restarted DM served it”，DM-007 hvc0 回显 tx 12 rx 12）。
 
 ## 门禁里出现过的一次失败
 

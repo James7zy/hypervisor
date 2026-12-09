@@ -13,7 +13,7 @@
 3. **gate 自己吃掉了要等的那一行**（失败 2）：问题在 harness。`hyper-dm ... &` 在后台启动 VM2，
    launch printk 可能早于 VM0 打印结束标记出现，于是被 `cmd()` 的回复匹配一并消费掉（`cmd()` 再从
    输出里删掉它）。之后 `q.wait("VMX: launching VMID=3")` 只看还没消费的输出，等满 30 秒超时。这一处
-   改 harness 就是根因修复：hypervisor 的输出完全正确，是匹配方式错了。这一条是推断：5cfe134
+   改 harness 就是根因修复：hypervisor 的输出完全正确，是匹配方式错了。这一条是推断：4f14435
    那次只留下了 gate 的摘要输出，没有完整串口记录；依据是超时时 VM2 已经起到 shell（launch 行
    早已打印），以及下面统计的 launch 行与结束标记之间的间隔。
 
@@ -21,8 +21,8 @@
 
 | # | 提交 | 失败点 | 日志 |
 | --- | --- | --- | --- |
-| 1 | develop 497515d | 第二次启动的 VM2（带 input、I2C、GPIO）拿到焦点后的第一条命令 `busybox dmesg -n 1` 回显完整，换行没有回显，GATE_106_END 超时；超时前最后的输出是 VM2 内核在约 2.74 s 打印的 `clocksource: Switched to clocksource tsc` | `hv-artifacts/logs/vmx-linux-flake-497515d.log` |
-| 2 | develop 5cfe134 | VM2 的 shell 已经起来，runner 还在等 `VMX: launching VMID=3 entry=0x1000000`，超时 | `hv-artifacts/logs/vmx-linux-flake-5cfe134.log` |
+| 1 | develop e1e0b5f | 第二次启动的 VM2（带 input、I2C、GPIO）拿到焦点后的第一条命令 `busybox dmesg -n 1` 回显完整，换行没有回显，GATE_106_END 超时；超时前最后的输出是 VM2 内核在约 2.74 s 打印的 `clocksource: Switched to clocksource tsc` | `hv-artifacts/logs/vmx-linux-flake-497515d.log` |
+| 2 | develop 4f14435 | VM2 的 shell 已经起来，runner 还在等 `VMX: launching VMID=3 entry=0x1000000`，超时 | `hv-artifacts/logs/vmx-linux-flake-5cfe134.log` |
 | 3 | AMD MSI 分支（合入前） | 控制台上出现 `GATE_44_ENVMX: launching VMID=3 entry=0x1000000` / `D:0`，结束标记不匹配 | `hv-artifacts/h336/logs/r3/x86-linux-gate-vmx-flake.log` 第 1222 行 |
 
 | 4 | intel-msi 分支（合入前） | 控制台上出现 `GATE_44_END:0VMX: launching VMID=3 entry=0x1000000`：launch 行落在 `0` 和 VM0 的 `\r\n` 之间，同 #3 | `hv-artifacts/archive/h337/logs/vmx-linux-try1-transcript.log` 第 1215 行 |
@@ -133,12 +133,12 @@ sequenceDiagram
 | 修复前 VMX Linux gate（develop 8557765） | 10/10 通过（本机这次没有复现完整失败，见上面的行内插入统计） |
 | 第一轮修复后 VMX Linux gate（rebase 前） | 10/10 连续通过；“行内插入”从每次 116–130 处降为 0 |
 | 第一轮修复后 SVM Linux gate | 3/3 通过；同样 0 处行内插入 |
-| 最终修复后（rebase 到 ba8168a） | VMX Linux gate 10/10 连续通过，SVM 3/3 通过；看门狗复位后不再出现被重写的旧提示符 |
+| 最终修复后（rebase 到 840e35c） | VMX Linux gate 10/10 连续通过，SVM 3/3 通过；看门狗复位后不再出现被重写的旧提示符 |
 | 定向复现 | 修复前 VMX、SVM 都卡住；修复后 VMX 40/40、SVM 20/20 |
 | 第一轮修复后的整套 gate | SVM Linux gate 失败 1 次（上面的复位重写问题），其余通过；加上复位时丢弃后重新跑全部 |
 | 主机测试变异 | 去掉 IER 补发、IMSC 补发、切断、重写、复位时丢弃（vuart 侧调用和 print 侧清空）、`guest_lines()` 的半行删除，各自都有用例失败 |
 
-rebase 到 develop ba8168a 之后的整套 gate（host-test、ARM 与 x86 构建、`make test`、`make test-linux`、x86 SVM/VMX 的 test-x86、test-x86-dm、test-x86-linux）结果记在切片交接报告里。
+rebase 到 develop 840e35c 之后的整套 gate（host-test、ARM 与 x86 构建、`make test`、`make test-linux`、x86 SVM/VMX 的 test-x86、test-x86-dm、test-x86-linux）结果记在切片交接报告里。
 
 ## 怎么识别
 

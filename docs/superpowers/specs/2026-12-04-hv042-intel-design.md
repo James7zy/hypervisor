@@ -17,7 +17,7 @@ x2APIC、vIOAPIC）全绿；svm 不回退。移植 ACRN `guest/virq.c`（`acrn_i
 不在范围：NMI 注入、APICv（APIC-access 页、虚拟中断投递、posted interrupt）、VM 复位 / 销毁（H-277）、EPT 编辑（H-278）、
 Linux guest（H-280）。
 
-## 现状（读代码核实，base develop 2a6fa43）
+## 现状（读代码核实，base develop 12b6f5a）
 
 - `x86_guest_inject` 已经写 VM-entry interruption info（硬件异常，带错误码），IDT-vectoring 事件已在退出后重投（H-276）。
 - 没有 `vlapic_flush` 调用、没有中断窗口、没有 TPR shadow；`PROC_CR8_LOAD / STORE` 打开，CR8 访问退出后落到 `default` 停 vCPU。
@@ -159,8 +159,8 @@ classDiagram
 
 ## 结果
 
-所有 QEMU gate 都在 flock 下跑，日志在 `hv-artifacts/h279/logs/`。先在 base 2a6fa43 上跑全量（`g-*.log`），
-H-278 合入 develop 后 rebase 到 a868c9e，再跑冲突涉及的 gate（`r-*.log`）。
+所有 QEMU gate 都在 flock 下跑，日志在 `hv-artifacts/h279/logs/`。先在 base 12b6f5a 上跑全量（`g-*.log`），
+H-278 合入 develop 后 rebase 到 aad206d，再跑冲突涉及的 gate（`r-*.log`）。
 
 | gate | rc | 证据 |
 |---|---|---|
@@ -168,7 +168,7 @@ H-278 合入 develop 后 rebase 到 a868c9e，再跑冲突涉及的 gate（`r-*.
 | `make` / `make dm` / `make -s dm-x86`（rebase 后） | 0 / 0 / 0 | |
 | `sg kvm -c 'make test-x86 X86=vmx'` ×3 连续（rebase 后） | 0 / 0 / 0 | 每次 6 个 PASS：boot、vmx、vmx-uart、vmx-mmio、vmx-npt、vmx-irq；启动行 `TPR shadow`，irq 的 VM0 `x1=0x0` |
 | `make test-x86`（svm，rebase 后） | 0 | 9 个 PASS，irq（含新的 0x400）`x1=0x0` |
-| `make test`（base 2a6fa43） | 0 | `ALL PASS`；唯一的 `service reported quiescence FAIL` 是预期的反例 |
+| `make test`（base 12b6f5a） | 0 | `ALL PASS`；唯一的 `service reported quiescence FAIL` 是预期的反例 |
 | `make test-linux`（base） | 0 | `Linux XVM PASS` |
 | `make test-x86-linux` / `make test-x86-dm`（base） | 0 / 0 | |
 

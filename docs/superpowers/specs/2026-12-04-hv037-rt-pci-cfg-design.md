@@ -191,7 +191,7 @@ classDiagram
 
 ## 结果
 
-在 develop `302d76f`（vUART 4 KB 接收环）之上 rebase 后全部重跑：
+在 develop `18f3bc2`（vUART 4 KB 接收环）之上 rebase 后全部重跑：
 
 | 检查 | 结果 | 关键证据 |
 |---|---|---|

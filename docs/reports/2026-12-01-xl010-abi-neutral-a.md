@@ -8,18 +8,18 @@
 
 | commit | 内容 |
 |---|---|
-| `1f4fd3e` | host：调用号断言、`test_irqline`（低/高/脉冲、首个电平驱动者认领、退役号与 MSI 号 ENOSYS、版本 0.5）、`virq_test` 电平认领、`irq_owner_test` 改名、边界规则加 SMCCC 用例；irqinj 改走 IRQLINE 并检查退役号；`hsm_test irqline` 子命令与 Linux gate 步骤；`tests/linux-gate.sha256` 第 2 行（initramfs 重建） |
-| `51b6ecd` | 通用头只剩 `HC_NR`；arm64 陷入按 `0x8700xxxx` 取调用号；`hc_vm_irqline`、`hc_irq_owner_query`；`virq_set_level` 首次使用认领电平线；`intid_owner` → `irq_owner`；边界脚本删 XL-010 豁免、加 SMCCC；HSM 的调用号移进内部头 `hsm_hc.h`，ioctl 改为 `SET_IRQLINE` / `IRQ_OWNER`；ABI 0.5 |
+| `d836418` | host：调用号断言、`test_irqline`（低/高/脉冲、首个电平驱动者认领、退役号与 MSI 号 ENOSYS、版本 0.5）、`virq_test` 电平认领、`irq_owner_test` 改名、边界规则加 SMCCC 用例；irqinj 改走 IRQLINE 并检查退役号；`hsm_test irqline` 子命令与 Linux gate 步骤；`tests/linux-gate.sha256` 第 2 行（initramfs 重建） |
+| `de9bd55` | 通用头只剩 `HC_NR`；arm64 陷入按 `0x8700xxxx` 取调用号；`hc_vm_irqline`、`hc_irq_owner_query`；`virq_set_level` 首次使用认领电平线；`intid_owner` → `irq_owner`；边界脚本删 XL-010 豁免、加 SMCCC；HSM 的调用号移进内部头 `hsm_hc.h`，ioctl 改为 `SET_IRQLINE` / `IRQ_OWNER`；ABI 0.5 |
 
 ## 验证
 
 - RED（测试提交，旧实现）：irqinj `FAIL inject rc`（IRQLINE 号不存在）；host 构建失败（改名后的模块不存在）。
-- GREEN（`51b6ecd`，`build/test-*` 清空后从零构建）：`make host-test` 全绿；`make test` 30 个 ALL PASS + arch boundary PASS，唯一 FAIL 是 `test-qemu-pause-fault` 的受控红（预期）；`make test-linux` 连跑 3 次均 `Linux XVM PASS`（含新的 `hsm_test 0 irqline`）。
+- GREEN（`de9bd55`，`build/test-*` 清空后从零构建）：`make host-test` 全绿；`make test` 30 个 ALL PASS + arch boundary PASS，唯一 FAIL 是 `test-qemu-pause-fault` 的受控红（预期）；`make test-linux` 连跑 3 次均 `Linux XVM PASS`（含新的 `hsm_test 0 irqline`）。
 - Linux gate 镜像：initramfs 用新 `hsm.ko` / `hsm_test` 重建，sha256 `f062b764…`，旧镜像备份在会话 scratchpad。
 
 ## 关卡②（`REVIEW.md`，风险 R2：HVC 陷入解码、vGIC 注入语义、virq 认领并发）
 
-审查范围 base `7afea24` / head `7d5d473`，结论 changes requested；处理后复跑 gate：
+审查范围 base `5f00dec` / head `7d5d473`，结论 changes requested；处理后复跑 gate：
 
 1. **major M1** arm64 没有任何地方调用 `virq_eoi`，DM 拉高的电平线在 guest EOI 后不会再投递（HIGH 等于上升沿），
    而 DM 得到 `HC_OK`。**架构师裁定：记为已知缺口，不在本片修**——ABI 语义正确，修复全在 arm64 内部，
@@ -41,7 +41,7 @@
 
 5. **增量复审**（树 `7d5d473..25e2b05`，R1，无 blocking/major）：xvm / xvm2 的 guest 构建规则也缺
    `hypercall.h` 依赖。已补（只改 Makefile 前置条件，`make -n` 确认改头后两者重编）。全量 gate 跑在
-   `25e2b05` 的从零构建上；最终提交 `51b6ecd` 与它只差这两行前置条件，产物逐字节相同，不再重跑。
+   `25e2b05` 的从零构建上；最终提交 `de9bd55` 与它只差这两行前置条件，产物逐字节相同，不再重跑。
 
 ## 已知缺口
 

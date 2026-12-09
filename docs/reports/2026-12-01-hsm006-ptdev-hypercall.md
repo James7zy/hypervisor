@@ -7,14 +7,14 @@
 
 | commit | 内容 |
 |---|---|
-| `c16cea7` | host `hypercall_test` 的 `test_ptdev`（角色、参数、回滚、错 VM 释放、Service 自绑）；irqinj 改走正式 hypercall，`ptdev_hook.h` 只留 op 2/3；hcall 场景与 Linux gate 期望 ABI 0.6；`hsm_test 0 ptdev`（每步用 IRQ_OWNER 读回所有权） |
-| `f2a94f4` | `HC_PTDEV_ASSIGN` / `HC_PTDEV_RELEASE`（`0x0404`/`0x0405`，只给 Service VM）、ABI 0.6；HSM `SET/RESET_PTDEV_INTR`；`hc_ptdev_assign` 的 `ponytail:`（设备级归属）；`virq.c` 注释改指向；`tests/linux-gate.sha256` 第 2 行 |
+| `555e171` | host `hypercall_test` 的 `test_ptdev`（角色、参数、回滚、错 VM 释放、Service 自绑）；irqinj 改走正式 hypercall，`ptdev_hook.h` 只留 op 2/3；hcall 场景与 Linux gate 期望 ABI 0.6；`hsm_test 0 ptdev`（每步用 IRQ_OWNER 读回所有权） |
+| `5017a43` | `HC_PTDEV_ASSIGN` / `HC_PTDEV_RELEASE`（`0x0404`/`0x0405`，只给 Service VM）、ABI 0.6；HSM `SET/RESET_PTDEV_INTR`；`hc_ptdev_assign` 的 `ponytail:`（设备级归属）；`virq.c` 注释改指向；`tests/linux-gate.sha256` 第 2 行 |
 
 ## 验证
 
 - RED（测试提交，旧实现）：irqinj 在第一步绑定处失败（`0x87000404` 未知号）。
 - 实现首轮（评审前）：host 全绿、irqinj ALL PASS、x86 桩可链接、Linux gate 单跑通过（ptdev 步骤 ok）。
-- GREEN（最终提交 `f2a94f4`，`build/test-*` 清空后从零构建）：`make host-test` 全绿（`hypercall_test` 187 项）；
+- GREEN（最终提交 `5017a43`，`build/test-*` 清空后从零构建）：`make host-test` 全绿（`hypercall_test` 187 项）；
   `make test` 30 个 ALL PASS + arch boundary PASS，唯一 FAIL 是 `test-qemu-pause-fault` 的受控红（预期）；
   `make test-linux` 连跑 3 次 `Linux XVM PASS`（含 `hsm_test 0 ptdev` 断言与 ABI 0.6；io_req 往返 293 / 383 / 398 µs）。
 - ADR-0034 号码表追加 `0x0404`/`0x0405` 一行。

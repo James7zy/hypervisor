@@ -8,15 +8,15 @@
 
 | commit | 内容 |
 |---|---|
-| `469457f` | host `ptdev_test`（56 项）；`virq_test` 改为“首个脉冲认领”“PTDEV 电平线 EOI 转发”“`virq_release`”；`intid_owner_test` 加精确释放；Makefile 规则与两个测试的钩子桩 |
-| `ee5b11f` | `common/irq/ptdev.c` + `include/ptdev.h`；`intid_owner_release`；`virq_release`；`virq_pulse` 锁内认领（PTDEV 除外）；`virq_eoi` 的 PTDEV 分支；新钩子 `vm_arch_ptdev_eoi`（arm64 空、x86 桩）；gic-terms 豁免（XL-010） |
+| `a2314e0` | host `ptdev_test`（56 项）；`virq_test` 改为“首个脉冲认领”“PTDEV 电平线 EOI 转发”“`virq_release`”；`intid_owner_test` 加精确释放；Makefile 规则与两个测试的钩子桩 |
+| `807db79` | `common/irq/ptdev.c` + `include/ptdev.h`；`intid_owner_release`；`virq_release`；`virq_pulse` 锁内认领（PTDEV 除外）；`virq_eoi` 的 PTDEV 分支；新钩子 `vm_arch_ptdev_eoi`（arm64 空、x86 桩）；gic-terms 豁免（XL-010） |
 
 ## 验证
 
 - RED（测试提交）：只有编译失败（`intid_owner_release` 隐式声明）——新 API 尚不存在。评审指出这种
   RED 只证明“接口不存在”，不证明行为（M6）。行为侧唯一实际看到的红：实现初版中自己的 `virq_test`
   计数断言（多加的一次脉冲）失败，修正测试后转绿。
-- GREEN（`ee5b11f`）：`make host-test` 全绿（`ptdev` 56 项、`virq` 58 项、`intid_owner` 新增精确释放）；`make test` 30 个 ALL PASS + arch boundary PASS，唯一 FAIL 是 `test-qemu-pause-fault` 的受控红（预期）；`make test-linux` 连跑 3 次均 `Linux XVM PASS`（console 改走“首个脉冲认领”后的路径无回归）。
+- GREEN（`807db79`）：`make host-test` 全绿（`ptdev` 56 项、`virq` 58 项、`intid_owner` 新增精确释放）；`make test` 30 个 ALL PASS + arch boundary PASS，唯一 FAIL 是 `test-qemu-pause-fault` 的受控红（预期）；`make test-linux` 连跑 3 次均 `Linux XVM PASS`（console 改走“首个脉冲认领”后的路径无回归）。
 
 ## 关卡② 评审
 

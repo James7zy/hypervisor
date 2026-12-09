@@ -241,7 +241,7 @@ classDiagram
 
 ## 结果
 
-基于 develop 76e4dac，QEMU 都在 flock 下（KVM 的经 `sg kvm`），日志在 `hv-artifacts/h321/`（`gates/` 是整轮 gate，`mut/` 是变异，`logs/`
+基于 develop 3d58237，QEMU 都在 flock 下（KVM 的经 `sg kvm`），日志在 `hv-artifacts/h321/`（`gates/` 是整轮 gate，`mut/` 是变异，`logs/`
 是 host-test 与单场景运行）。
 
 | gate | rc | 证据 |

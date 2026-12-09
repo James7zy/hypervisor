@@ -1,6 +1,6 @@
 # AMD 跟进：x86 的外部中断 trace 事件，与 arm64 对齐
 
-**状态**：实现完成、自测通过，待关卡②（架构师）。分支 `feat/svm-intr-trace`，基于 develop `3a46a53`。
+**状态**：实现完成、自测通过，待关卡②（架构师）。分支 `feat/svm-intr-trace`，基于 develop `0b28fa6`。
 **Linear**：H-287。
 **架构覆盖**：AMD（x86 SVM）。不涉及 arm64 与 Intel/VMX。
 **时间盒**：半天。到期没做完的记成已知缺口。

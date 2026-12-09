@@ -21,7 +21,7 @@ cat: can't open 'rc=0'
    - guest 的 8250 驱动只在端口 startup / shutdown 时写 FCR 清 RX（`serial8250_clear_fifos`），shell 运行期间不会发生。
    - 丢的是 ASCII 字符，busybox lineedit 和 n_tty 不会吞掉它们。
    - SVM 的 IOPM 拦截全部端口，没有哪个 VM 能直接读物理 COM1。
-3. **测量**（临时插桩，没有提交，补丁在 `hv-artifacts/h293/instrumentation.patch`）：记录每次 drain 取到的最大字节数和每个 VM 接收环的最高水位，在 `vm_list` 中打印。在 develop 3f9d060 上跑了一次**通过**的 x86 Linux gate：
+3. **测量**（临时插桩，没有提交，补丁在 `hv-artifacts/h293/instrumentation.patch`）：记录每次 drain 取到的最大字节数和每个 VM 接收环的最高水位，在 `vm_list` 中打印。在 develop 63044c3 上跑了一次**通过**的 x86 Linux gate：
 
    ```
    H293DBG drain max 124 ticks 23443 bytes 25768 hwm 6 53 124

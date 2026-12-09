@@ -222,7 +222,7 @@ classDiagram
 
 ## 结果
 
-全部在本分支（base develop 870e127）上跑，QEMU 都在 flock 下，日志在 `hv-artifacts/h276/logs/`。
+全部在本分支（base develop 3466197）上跑，QEMU 都在 flock 下，日志在 `hv-artifacts/h276/logs/`。
 
 | gate | rc | 证据 |
 |---|---|---|

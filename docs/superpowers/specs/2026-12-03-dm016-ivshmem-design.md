@@ -1,6 +1,6 @@
 # DM-016：VM 间共享内存（ivshmem-plain，BAR2 陷入由 DM 服务）
 
-**状态**：实现完成、自测通过，待关卡②（架构师）。分支已 rebase 到 develop `198cb90`。
+**状态**：实现完成、自测通过，待关卡②（架构师）。分支已 rebase 到 develop `aa5d094`。
 **Linear**：H-171（DM-016）。直接映射 BAR2 拆到 H-284（R3）。
 **架构覆盖**：通用。设备与 PCI 核心的钩子是 arch 无关代码；ARM 在 DM-012/ARM 的 ECAM 总线上过 Linux gate；x86 走 CF8/CFC 总线，
 `make dm-x86` 编过，x86 的 Linux gate 不接（AMD 跟进票）。
@@ -162,7 +162,7 @@ sequenceDiagram
 
 ## 结果
 
-全部在 rebase 到 develop `198cb90`（H-191 合入后）的分支上跑。
+全部在 rebase 到 develop `aa5d094`（H-191 合入后）的分支上跑。
 
 | 检查 | 结果 |
 |---|---|

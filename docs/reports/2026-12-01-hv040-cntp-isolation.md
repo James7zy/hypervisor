@@ -9,17 +9,17 @@
 
 | commit | 内容 |
 |---|---|
-| `4a22df0` | `test-qemu-xvm` 两边戳记各自的 CNTP，fresh-load 零值、轮转后读回、无 PPI 30；偏移 pin 移动 16 字节 |
-| `2871cbd` | `cntp_ctl`/`cntp_cval` 进 vCPU 上下文：put/block 保存，resume 写回，reset/fresh load 清零 |
+| `f6b8e45` | `test-qemu-xvm` 两边戳记各自的 CNTP，fresh-load 零值、轮转后读回、无 PPI 30；偏移 pin 移动 16 字节 |
+| `4c1bd06` | `cntp_ctl`/`cntp_cval` 进 vCPU 上下文：put/block 保存，resume 写回，reset/fresh load 清零 |
 
 票面原写“推断，尚未复现”。本片先复现：两个 VM 共享 pCPU0 时，VM1 首次 load 读到 VM0 的
 CNTP（CTL=1、CVAL=0xA1000005），VM0 轮转回来拿到的是 VM1 写的值。
 
 ## 验证
 
-- RED（`4a22df0`，旧实现）：`FAIL: 'XVM1: fresh-load CNTP zero'`、
+- RED（`f6b8e45`，旧实现）：`FAIL: 'XVM1: fresh-load CNTP zero'`、
   `FAIL: 'XVM0: isolation intact (EL1/FP/memory/CNTP)'`。
-- GREEN（`2871cbd`）：
+- GREEN（`4c1bd06`）：
   - `make test-qemu-xvm`：ALL PASS，含上述两行与 `XVM1: isolation intact (EL1/FP/memory/CNTP)`。
   - `make host-test`：全部通过。
   - `make test`：28 组 `ALL PASS`，rc=0。

@@ -182,7 +182,7 @@ sequenceDiagram
 
 ## 结果
 
-最终数据都在 rebase 到 develop `edb1fde`（含 H-194）之后的树上跑。
+最终数据都在 rebase 到 develop `06b8836`（含 H-194）之后的树上跑。
 
 | 检查 | 结果 |
 |---|---|

@@ -16,13 +16,13 @@ GICv4（H-143）都写明“随 XL-007 在 RK3588 真机验证”或被 H-175 �
 
 | commit | 内容 |
 |---|---|
-| `8d971d4` | `[kernel][feat] pci`：桥编号（仅 arm64）、桥记入 `pci_pdevs`、逐总线放置 BAR 与桥窗口、只直通 Root Port 正下方的设备；host 测试、x86 期望计数 |
-| `9673e38` | `[arch_virt][feat] smmuv3`：两级流表（SPLIT 6，L2 用表池页）；host 测试 |
-| `a9ea457` | `[tests][test] smmu`：`test-qemu-smmu` 第三次启动，VM1 的 edu 挂在 root port 后 |
+| `74a2520` | `[kernel][feat] pci`：桥编号（仅 arm64）、桥记入 `pci_pdevs`、逐总线放置 BAR 与桥窗口、只直通 Root Port 正下方的设备；host 测试、x86 期望计数 |
+| `d59795e` | `[arch_virt][feat] smmuv3`：两级流表（SPLIT 6，L2 用表池页）；host 测试 |
+| `e92f519` | `[tests][test] smmu`：`test-qemu-smmu` 第三次启动，VM1 的 edu 挂在 root port 后 |
 
 ## 验证
 
-全部在 head `a9ea457` 上，逐个串行运行（同一时刻只有一个 QEMU）：
+全部在 head `e92f519` 上，逐个串行运行（同一时刻只有一个 QEMU）：
 
 | gate | 结果 |
 |---|---|
@@ -57,8 +57,8 @@ QEMU 门禁首次即通过。
   总线号可超出 ECAM；窗口可越过板级窗口末端；桥不转发时设备仍可直通。1 条注释。
 - 处理（架构师裁定）：major 与“桥不转发”合并修复为 spec D4（只直通总线 0 或转发中的 Root Port 正下方的设备，
   `PCI_PT_ETOPO`，host 测试覆盖）；x86 编号改为 `pci_scan(bool number)`，x86 行为不变；ECAM 与窗口末端两条记为已知缺口；
-  注释修正。修复 squash 进 `8d971d4`、`9673e38`。
-- 复审（head `a9ea457`）：**approve**，条件是文档提交落地、QEMU 门禁在 `a9ea457` 通过；新 minor 一条（x86 列也要
+  注释修正。修复 squash 进 `74a2520`、`d59795e`。
+- 复审（head `e92f519`）：**approve**，条件是文档提交落地、QEMU 门禁在 `e92f519` 通过；新 minor 一条（x86 列也要
   调用 `pci_pt_upstream_ok`），已写进下面的已知缺口。
 
 ## 已知缺口

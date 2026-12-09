@@ -7,13 +7,13 @@
 
 | commit | 内容 |
 |---|---|
-| `5c33ac1` | shell 场景：VM1 已有 18 字节后再敲 300 字节，Ctrl-T 仍进 shell、`vm_list` 报丢 63、VM1 的 `[vm1] ` 整行；irqinj 与 s2perm 的检查接受前缀；`vuart_test`（丢弃计数、行缓冲与前缀、取得焦点吐出半行、清空）；生命周期测试数 `vuart_reset`；Linux gate 末尾断言无丢弃 |
-| `0af46bd` | hypervisor：vUART 输入不停读、丢弃计数；非焦点 VM 的整行输出与前缀、`tx_lock`；`vuart_take_focus`；create / reset / destroy 清空；`vm_list` 列出丢弃数 |
+| `75535bc` | shell 场景：VM1 已有 18 字节后再敲 300 字节，Ctrl-T 仍进 shell、`vm_list` 报丢 63、VM1 的 `[vm1] ` 整行；irqinj 与 s2perm 的检查接受前缀；`vuart_test`（丢弃计数、行缓冲与前缀、取得焦点吐出半行、清空）；生命周期测试数 `vuart_reset`；Linux gate 末尾断言无丢弃 |
+| `3feb66f` | hypervisor：vUART 输入不停读、丢弃计数；非焦点 VM 的整行输出与前缀、`tx_lock`；`vuart_take_focus`；create / reset / destroy 清空；`vm_list` 列出丢弃数 |
 
 ## 验证
 
 - `make test-qemu-shell`（修正 `%lu` 之后）：ALL PASS，“VM1 console input dropped: 63”、“[vm1] SVM: hello from VM1”。
-- GREEN（最终 `0af46bd`）：`make host-test` 0（`vuart` 177 项）、`make test` 0（从零构建，32 项 ALL PASS；pause-fault 的
+- GREEN（最终 `3feb66f`）：`make host-test` 0（`vuart` 177 项）、`make test` 0（从零构建，32 项 ALL PASS；pause-fault 的
   quiescence FAIL 是预期的受控红；shell、irqinj、s2perm 场景都过了前缀）、`make test-linux` 3/3，每轮末尾 “DM-011: no console input dropped”，
   其余步骤（含 DM-003 重启、DM-009 双向 ping）照旧。
 

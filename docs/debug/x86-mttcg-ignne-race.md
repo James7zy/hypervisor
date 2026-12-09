@@ -125,7 +125,7 @@ if (seen != old) {
 
 所有 x86 gate 都按 `PATH` 找 `qemu-system-x86_64`。跑 gate 前，把打了上面那行修复的 QEMU 9.2.4 放在 `PATH` 最前面即可。自己编译、没有 `make install` 的 QEMU 找不到 `bios-256k.bin`，需要包一层脚本加 `-L /usr/local/share/qemu`。
 
-修复版只含那一行修复，不带其他调试代码。用它验收（develop `c0a92ee`，现行钉法）：`make test-x86-linux` 连续 5/5 通过，`make test-x86` 9/9，`make test-x86-dm` 通过。
+修复版只含那一行修复，不带其他调试代码。用它验收（develop `753272f`，现行钉法）：`make test-x86-linux` 连续 5/5 通过，`make test-x86` 9/9，`make test-x86-dm` 通过。
 
 修复版下 `hvc` 回显超时（上面“处理”表中 H-260 共用 pCPU 时的 GATE_31，以及 `make test-x86-dm` 的 GATE_13）在这 6 次运行里没有出现。它和 GIF 被撤销的关系只是推测，没有抓到现场。
 
@@ -139,7 +139,7 @@ if (seen != old) {
 - `io_req start` 返回 `ENODEV`；
 - VM2 起不来。
 
-原因是 `obj/common/percpu.o` 还是 12-01 编译的。当时 `percpu[]` 只有 4 项，因为 `board.mk` 在 `5f7119e` 把 `CONFIG_NR_CPUS` 从 4 改成 6 时，`-D` 参数的变化不会触发重新编译，pCPU4/5 的 per-CPU 数据就写出了数组。全新构建没有这个问题。它单独立票处理，不放进本票。
+原因是 `obj/common/percpu.o` 还是 12-01 编译的。当时 `percpu[]` 只有 4 项，因为 `board.mk` 在 `3135625` 把 `CONFIG_NR_CPUS` 从 4 改成 6 时，`-D` 参数的变化不会触发重新编译，pCPU4/5 的 per-CPU 数据就写出了数组。全新构建没有这个问题。它单独立票处理，不放进本票。
 
 ## 未解决
 

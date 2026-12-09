@@ -8,14 +8,14 @@
 
 | commit | 内容 |
 |---|---|
-| `f40277b` | Linux gate：VM1 被拒（EPERM）；VM1 poweroff 后经 ioctl 走完整生命周期、非法迁移与“消费者在服务时”被拒；`hsm_test` 的 lifecycle / vmop；版本 1.2 |
-| `f130c85` | 四个 ioctl、ABI 1.2、查询字宏、RESET / DESTROY 的消费者检查；hypervisor 一处注释更正；initramfs 校验值 |
+| `9f45b26` | Linux gate：VM1 被拒（EPERM）；VM1 poweroff 后经 ioctl 走完整生命周期、非法迁移与“消费者在服务时”被拒；`hsm_test` 的 lifecycle / vmop；版本 1.2 |
+| `eedf9f8` | 四个 ioctl、ABI 1.2、查询字宏、RESET / DESTROY 的消费者检查；hypervisor 一处注释更正；initramfs 校验值 |
 
 ## 验证
 
 - 修正前单次 `make test-linux`：通过（“HSM-002: VM1 off -> destroy, create, start, destroy via ioctls”）。
 - 变体：去掉消费者检查的模块 → `make test-linux` 失败，“destroy attached rc 0”（应为 -16），后面的步骤随之错位。
-- GREEN：`make host-test` 通过、`make test` 32 项 ALL PASS（`build/test-*` 清空后从零构建；pause-fault 的“service reported quiescence FAIL”是预期的受控红；在与 `f130c85` 只差 initramfs 校验值的 `e363af8` 上）；`make test-linux` 在最终 `f130c85` 上 ×3 全 PASS（HSM-002、H-245、DM-007 各步）。
+- GREEN：`make host-test` 通过、`make test` 32 项 ALL PASS（`build/test-*` 清空后从零构建；pause-fault 的“service reported quiescence FAIL”是预期的受控红；在与 `eedf9f8` 只差 initramfs 校验值的 `e363af8` 上）；`make test-linux` 在最终 `eedf9f8` 上 ×3 全 PASS（HSM-002、H-245、DM-007 各步）。
 
 ## 门禁里出现过的一次失败
 

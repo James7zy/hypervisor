@@ -9,9 +9,9 @@
 
 | commit | 内容 |
 |---|---|
-| `015fe2c` | host 用例（窗口叶子、非法/重叠窗口、self-check、MEM_REGION 源限定）；s2bounds probe 3；s2perm fixture 按窗口检查 |
-| `05f7a48` | `vm_config.dev_win[]`；`stage2_build()` 只映射授权窗口；窗口校验；GICR 编译期断言 |
-| `d7c56d5` | MEM_REGION 源区间限定在调用者配置的 RAM 内（取代 HV-039 的 io_req 特判） |
+| `98e13b9` | host 用例（窗口叶子、非法/重叠窗口、self-check、MEM_REGION 源限定）；s2bounds probe 3；s2perm fixture 按窗口检查 |
+| `9001dc7` | `vm_config.dev_win[]`；`stage2_build()` 只映射授权窗口；窗口校验；GICR 编译期断言 |
+| `7d6f95c` | MEM_REGION 源区间限定在调用者配置的 RAM 内（取代 HV-039 的 io_req 特判） |
 
 - 修复前：0–1 GiB 设备区（除 GIC、PL011 两个陷入窗口）恒等映射给每个 VM，任一 guest 都能
   直接驱动任一物理设备。
@@ -22,7 +22,7 @@
 
 - RED（测试提交，旧实现）：`stage2_build` host 测试 3096 条断言失败；s2bounds probe 3
   `FAIL: forbidden 'SVM: s2bounds SURVIVED' found`（VM0 读到了 VM1 的窗口）。
-- 最终提交 `d7c56d5` 上：
+- 最终提交 `7d6f95c` 上：
   - `make host-test`：全部通过（hypercall 137、stage2_build Linux 10658 / SVM 14519 条，0 失败）。
   - `make test`：rc=0，29 组 `ALL PASS`。probe 3：`SVM: s2bounds vm0 own device window ok`、
     `[hv] s2 fault: vCPU0 ipa=0xa001000 fsc=0x7 ec=0x24`，VM1 跑完，无 SURVIVED。
@@ -34,7 +34,7 @@
 第一次评审 **BLOCK**，打回 1 次（计入 2-strike 护栏，未触发）：
 
 1. 阻塞：HV-039 把“MEM_REGION 可把调用者的设备页转给别的 VM”留给本片，但本片没有处理。
-   **已修**：源区间限定在调用者配置的 RAM 内（`d7c56d5`），并补用例。
+   **已修**：源区间限定在调用者配置的 RAM 内（`7d6f95c`），并补用例。
 2. 同一 VM 的窗口重叠时会在映射到一半时才失败，与“不装任何映射”不符。**已修**：校验里拒绝。
    跨 VM 独占不做代码校验（配置静态受信），写入 spec「不做」。
 3. GIC 陷入窗口默认 GICR 全在一个 2 MB 块里，旧 WARN 被删后没有守护。**已修**：编译期断言。

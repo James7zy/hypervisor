@@ -8,8 +8,8 @@
 
 | commit | 内容 |
 |---|---|
-| `ae5d0af` | host：`guest_fdt_test`（头部、容量、边界）、`guest_fdt_compare.py`（与 `HV_VM=2` 的 DTS 逐节点比较）、`stage2_build_test` 布局对照、`vmmapi_test` 新指令序列；Linux gate 每轮期望 DTB 在 `x0`；initramfs 校验值 |
-| `3dfd743` | DM：`guest_layout.h`、`fdt.c`（只写 FDT Builder 与 `guest_fdt_build`）、`--launch-test` 写 DTB 并核对；Makefile；`vm_configs[2]` 注释 |
+| `83890f7` | host：`guest_fdt_test`（头部、容量、边界）、`guest_fdt_compare.py`（与 `HV_VM=2` 的 DTS 逐节点比较）、`stage2_build_test` 布局对照、`vmmapi_test` 新指令序列；Linux gate 每轮期望 DTB 在 `x0`；initramfs 校验值 |
+| `c417c7a` | DM：`guest_layout.h`、`fdt.c`（只写 FDT Builder 与 `guest_fdt_build`）、`--launch-test` 写 DTB 并核对；Makefile；`vm_configs[2]` 注释 |
 
 ## 验证
 
@@ -18,7 +18,7 @@
   删 `timer` 节点、改 timer 中断标志、改 `apb-clk` 频率三种，都被抓到。
 - 评审 minor 之前的 `a8b0f94`：`make host-test` 0、`make test` 0（从零构建；pause-fault 的 quiescence FAIL 是预期的受控红）、
   `make test-linux` 3/3，每轮 “dm: vm2 found our 1612-byte device tree at x0 = 0x42000000”。
-- GREEN（最终 `3dfd743`）：`make host-test` 0；`make test-linux` 3/3 PASS（镜像 sha256 前置校验一致），每轮同上。两轮 128 MB 拉起仍是 1.3–1.4 s。评审 minor 只改 DM 与 host 测试，未重跑 `make test`
+- GREEN（最终 `c417c7a`）：`make host-test` 0；`make test-linux` 3/3 PASS（镜像 sha256 前置校验一致），每轮同上。两轮 128 MB 拉起仍是 1.3–1.4 s。评审 minor 只改 DM 与 host 测试，未重跑 `make test`
 
 ## 关卡①（设计评审）
 
@@ -55,4 +55,4 @@
 
 ## 度量
 
-派发 subagent 2 次（关卡①、关卡②）；打回 0 次；gate 修复 0 次；Linux gate 共 6 次（`a8b0f94` 3 次、`3dfd743` 3 次），全部通过。
+派发 subagent 2 次（关卡①、关卡②）；打回 0 次；gate 修复 0 次；Linux gate 共 6 次（`a8b0f94` 3 次、`c417c7a` 3 次），全部通过。

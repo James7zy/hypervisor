@@ -105,7 +105,7 @@ H-318 让 VMX 的 DM gate 在 pc 上跑到 VM2 关机，在 HV-037（实时 VM2 
 本票去掉这个提前返回：`run_x86_linux_test.qemu_argv(pt=True, vmx=True)` 用 q35 + `intel-iommu,aw-bits=48,intremap=off`
 代替 `amd-iommu,pt=off`，其余机器参数（2560M、edu 0:6.0）不变，DM gate 在两个后端上跑同一套检查。
 
-### D9 C 编码规范（ACRN 指南，develop 531839f 起）
+### D9 C 编码规范（ACRN 指南，develop 477fd89 起）
 
 新的 hypervisor 文件 `vtd.c`、`vtd_tbl.c/.h` 按指南写（host 测试 `vtd_test.c` 跟随 `tests/host/` 的现有写法）：循环与分支体一律加花括号（C-ST-02）、除一行访问器外单一 return
 （C-CU-02）、`else if` 链以带注释的 `else` 结束（C-ST-04）、无符号常量带 `U`（C-TY-29）、移位与比较加括号（C-EP-05）、
@@ -214,7 +214,7 @@ classDiagram
 
 ## 结果
 
-最终 HEAD 在 develop 326d32c 之上，QEMU 都在 flock 下，日志在 `hv-artifacts/h319/`（`gates2/` 是最终一轮，`gates/` 是 rebase 前一轮）。
+最终 HEAD 在 develop 7b76ce5 之上，QEMU 都在 flock 下，日志在 `hv-artifacts/h319/`（`gates2/` 是最终一轮，`gates/` 是 rebase 前一轮）。
 
 | gate | rc | 证据 |
 |---|---|---|

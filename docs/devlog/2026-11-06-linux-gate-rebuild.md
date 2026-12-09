@@ -306,7 +306,7 @@ initramfs 起两个真实 VM，验证 2×2-on-2 共享拓扑下 vtimer、跨 VM 
    > （Image 重建后 `i2c-boardinfo.o` 照 kbuild 原意进 vmlinux）。共享源目录有树内构建，不能直接 `O=`；从它的 git HEAD 导出一份
    > 干净源码，树外构建，`nice -n 19`、`-j4`。干净副本没有 `.git`，`setlocalversion` 不再加 `+`，所以显式 `LOCALVERSION=+`，release
    > 仍是 `6.12.103-hv+`。以装好的 `/tmp/initramfs.cpio.gz`（H-195 之后的 `773c25f7…`）为底，`hsm.ko`、`/hsm_test`、`/hyper-dm` 取
-   > develop `88dc63d`（含 H-286 的 `hsm_eventfd.c` / `hsm_uapi.h` / `hsm_test.c` 改动）之上的本分支：
+   > develop `f75adb9`（含 H-286 的 `hsm_eventfd.c` / `hsm_uapi.h` / `hsm_test.c` 改动）之上的本分支：
    >
    > ```sh
    > B=../linux-build-gpio S=$B/src O=$B/out G=$B/ir

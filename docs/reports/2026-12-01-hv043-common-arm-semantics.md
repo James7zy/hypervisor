@@ -9,8 +9,8 @@
 
 | commit | 内容 |
 |---|---|
-| `fb85546` | 边界规则自检加 9 个 gic-terms 反例；统计 host 测试改为编译 arch 下的 EC 表；统计列名 `SPI`→`LINE` |
-| `17aac67` | EC→退出原因表迁到 `arch/arm64/vmexit/exit_reason.c`；`gic-terms` 规则 + 带票号的临时豁免；`vm.h` 钩子注释改为中性描述；统计字段 `spi`→`line`、钩子参数 `intid`→`virq`、板级钩子 `board_intid_owners_init`→`board_irq_owners_init`、`io_wait.rt` 注释改为 arch 句柄 |
+| `d7ae8e7` | 边界规则自检加 9 个 gic-terms 反例；统计 host 测试改为编译 arch 下的 EC 表；统计列名 `SPI`→`LINE` |
+| `c9878ca` | EC→退出原因表迁到 `arch/arm64/vmexit/exit_reason.c`；`gic-terms` 规则 + 带票号的临时豁免；`vm.h` 钩子注释改为中性描述；统计字段 `spi`→`line`、钩子参数 `intid`→`virq`、板级钩子 `board_intid_owners_init`→`board_irq_owners_init`、`io_wait.rt` 注释改为 arch 句柄 |
 
 票面三项：
 
@@ -27,7 +27,7 @@ arch 外的 SPI 总线驱动也会撞上此规则。
 ## 验证
 
 - RED（测试提交，旧脚本）：`FAIL: gic-terms rule missed: unsigned int x = ESR_EC_MASK;`。
-- GREEN（`17aac67`）：
+- GREEN（`c9878ca`）：
   - `make host-test`：全部通过（`vcpu_stats PASS`、`check_arch_boundary_rule PASS`）。
   - `make test`：rc=0，30 组 `ALL PASS`；`PASS: arch boundary holds`；`test-x86-stub` 链接通过；
     shell 的 `... IRQS LINE MAINT KICK` header 通过。`pause_fault` 受控红照旧。

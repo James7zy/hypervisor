@@ -1,7 +1,7 @@
 # HV-042/AMD 片 B1：vLAPIC 寄存器模型、xAPIC MMIO 与中断注入 —— 设计
 
 > 日期：2026-12-02。Linear [H-257](https://linear.app/jamestam/issue/H-257)（HV-042/AMD 片 B1，批次 AMD-Core）。分片与时间盒见
-> [片 A spec](2026-12-02-hv042amd-a-x86-timer-design.md)：B1 ≤ 1 天。前置：片 A（`548bca8`）、HV-053（MMIO 解码）、ADR-0033（AMD 列）。
+> [片 A spec](2026-12-02-hv042amd-a-x86-timer-design.md)：B1 ≤ 1 天。前置：片 A（`3b6800f`）、HV-053（MMIO 解码）、ADR-0033（AMD 列）。
 > 风险等级 **R2**：guest 可控的 MMIO 写进入中断状态；注入错了 guest 会挂死或丢中断，但不越出自己的 VM（向量只投给本 vCPU）。
 
 ## 目标与范围

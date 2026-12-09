@@ -14,10 +14,10 @@
 
 | commit | 内容 |
 |---|---|
-| `cfb456a` | `[kernel][feat] gic`：Device 表 16 位 DeviceID（按 `GITS_TYPER.Devbits`，最少 8 位，独立 512 KB 槽）、64 张 ITT 的池（`its_itt_pick`，复用前清零）；host 测试 |
-| `2879b07` | `[kernel][feat] pci`：`pci_vdev.vbdf`；Root Port 后的设备在 VM 里出现在 `00:<槽位>.<功能号>`；同一 guest BDF 拒绝；MSI 用 guest BDF、arch 换回主机 BDF；强制 INTx Disable；host 测试、SMMU 场景期望 |
-| `a9df368` | `[device_virt][feat] dm`：桥后设备 `guest_pt_intx` 返回 `-ENOENT`，DM 只用 MSI 启动；host 测试 |
-| `d4849c9` | `[tests][test] pci`：Linux gate 的 e1000e 挂到 `pcie-root-port` 后，`--pt 0x100`；新 initramfs 的 sha256 |
+| `5efa5d0` | `[kernel][feat] gic`：Device 表 16 位 DeviceID（按 `GITS_TYPER.Devbits`，最少 8 位，独立 512 KB 槽）、64 张 ITT 的池（`its_itt_pick`，复用前清零）；host 测试 |
+| `8b2670c` | `[kernel][feat] pci`：`pci_vdev.vbdf`；Root Port 后的设备在 VM 里出现在 `00:<槽位>.<功能号>`；同一 guest BDF 拒绝；MSI 用 guest BDF、arch 换回主机 BDF；强制 INTx Disable；host 测试、SMMU 场景期望 |
+| `124883b` | `[device_virt][feat] dm`：桥后设备 `guest_pt_intx` 返回 `-ENOENT`，DM 只用 MSI 启动；host 测试 |
+| `dd5ab91` | `[tests][test] pci`：Linux gate 的 e1000e 挂到 `pcie-root-port` 后，`--pt 0x100`；新 initramfs 的 sha256 |
 | 文档提交 | spec、本报告、devlog、`current-architecture.md`、`arch-hook-contract.md` |
 
 ## 验证

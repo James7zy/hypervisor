@@ -1,6 +1,6 @@
 # XL-016 性能基线：报告
 
-> 日期：2026-12-03。分支 `feat/perf-baseline`（基于 develop `0ac715f`）。
+> 日期：2026-12-03。分支 `feat/perf-baseline`（基于 develop `9d48a8a`）。
 > Linear H-216。设计：[spec](../superpowers/specs/2026-12-03-xl016-perf-baseline-design.md)。
 
 ## 怎么重测

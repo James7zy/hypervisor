@@ -2,7 +2,7 @@
 
 **状态**：实现完成，gate 与变异结果见“结果”，等关卡②（架构师）。约 3.5 小时（含两次 rebase），在时间盒内。
 **Linear**：H-277（HV-045/Intel）；AMD 对应 H-253（[HV-045/AMD spec](2026-12-02-hv045-amd-vm-lifecycle-design.md)），前置 H-276（[HV-058 spec](2026-12-04-hv058-vmx-base-design.md)）。
-基线：develop cefa6ec（含 H-278 的 EPT 编辑与 H-279 的中断注入，[HV-046/Intel spec](2026-12-04-hv046-intel-design.md)）；开工时在 2a6fa43 上，交付前两次 rebase。
+基线：develop 9c3f05c（含 H-278 的 EPT 编辑与 H-279 的中断注入，[HV-046/Intel spec](2026-12-04-hv046-intel-design.md)）；开工时在 12b6f5a 上，交付前两次 rebase。
 **时间盒**：6 小时（2026-12-04 07:40 开工），范围锁定在下面的“目标”；到期即止，剩余列入“已知缺口”。
 **架构覆盖**：Intel（`hypervisor/arch/x86/vmx/`）。AMD 只改 `common/vintr.c` 的一行注释；arm64 不改。
 **ABI**：不变。
@@ -169,7 +169,7 @@ classDiagram
 
 ## 结果
 
-最终提交在 develop cefa6ec 之上；QEMU 都在 flock 下跑，日志在 `hv-artifacts/h277/logs/`（rebase 前的在 `old/`、`rebase1/`）。
+最终提交在 develop 9c3f05c 之上；QEMU 都在 flock 下跑，日志在 `hv-artifacts/h277/logs/`（rebase 前的在 `old/`、`rebase1/`）。
 
 | gate | rc | 证据 |
 |---|---|---|
@@ -194,9 +194,9 @@ rebase 到 H-278 之后 `vmx-npt`（EPT 编辑）在 VPID 打开时也是绿的�
 | 不请求 VPID 控制位（`novpid`） | lifecycle FAIL：`..., no VPID`，expect 行缺失 |
 | VMCS 的 VPID 写 0（`vpid0`） | lifecycle FAIL：`VMLAUNCH failed, error 7`（无效控制字段）——说明 VPID 确实生效 |
 | 去掉 load 里的 INVVPID（`noinvvpid`） | **存活**：嵌套 KVM 上测不出（见已知缺口） |
-| VMCS 不按 pCPU 分页、全用第 0 页（`sharedvmcs`，只在 2a6fa43 上跑过） | **存活**：lifecycle 不换绑核（见“测试”） |
+| VMCS 不按 pCPU 分页、全用第 0 页（`sharedvmcs`，只在 12b6f5a 上跑过） | **存活**：lifecycle 不换绑核（见“测试”） |
 
-novpid、vpid0、noinvvpid 在 2a6fa43 与 cefa6ec 上各跑过一次，结果相同。
+novpid、vpid0、noinvvpid 在 12b6f5a 与 9c3f05c 上各跑过一次，结果相同。
 
 ## 已知缺口
 

@@ -178,7 +178,7 @@ classDiagram
 
 ## 结果
 
-全部在本分支（base develop 2a6fa43）上跑，QEMU 都在 flock 下，日志在 `hv-artifacts/h278/logs/`。
+全部在本分支（base develop 12b6f5a）上跑，QEMU 都在 flock 下，日志在 `hv-artifacts/h278/logs/`。
 
 | gate | rc | 证据 |
 |---|---|---|

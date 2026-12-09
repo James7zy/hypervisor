@@ -8,7 +8,7 @@
 
 | commit | 内容 |
 |---|---|
-| `4858ac1` | host `vm_lifecycle_test`（假钩子取真页与真标识：每个合法 / 非法迁移、arch 失败、Service VM 保护、暂停 / 静默前置、复位后 vCPU 未运行、100 次循环不泄漏）；`hypercall_test` 加“非 STARTED 的 VM 不能暂停 / 恢复 / 改表”；暂停测试的 VM 以 STARTED 起步、CAS 竞争改走调度器 |
+| `693454b` | host `vm_lifecycle_test`（假钩子取真页与真标识：每个合法 / 非法迁移、arch 失败、Service VM 保护、暂停 / 静默前置、复位后 vCPU 未运行、100 次循环不泄漏）；`hypercall_test` 加“非 STARTED 的 VM 不能暂停 / 恢复 / 改表”；暂停测试的 VM 以 STARTED 起步、CAS 竞争改走调度器 |
 | `1800875` | `vm.h` 的 `lc` / `lc_lock` 与 `VM_LC_*` 接口；`common/vm/vm_lifecycle.c`；钩子改名与新增（arm64、x86 桩）；`vm_init` 走 create + start；PAUSE / RESUME / MEM_REGION 在锁内；`spinlock.h` 写明例外 |
 
 ## 验证

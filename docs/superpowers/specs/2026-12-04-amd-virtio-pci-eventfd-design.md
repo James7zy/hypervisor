@@ -1,6 +1,6 @@
 # AMD 跟进：x86 virtio-pci 接上 ioeventfd 与 irqfd
 
-**状态**：实现完成、自测通过，待关卡②（架构师）。分支 `feat/x86-eventfd`，基于 develop `edb1fde`。
+**状态**：实现完成、自测通过，待关卡②（架构师）。分支 `feat/x86-eventfd`，基于 develop `06b8836`。
 **Linear**：H-286（HSM-010 的 AMD 跟进）。
 **架构覆盖**：AMD（x86 SVM）的 DM 传输层与 x86 gate；HSM 的改动与架构无关（arm64 也编过）。不涉及 Intel/VMX。
 **时间盒**：1 天（12-04）。到期没做完的记成已知缺口。

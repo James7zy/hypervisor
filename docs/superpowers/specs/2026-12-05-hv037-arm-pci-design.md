@@ -258,7 +258,7 @@ classDiagram
 
 ## 结果
 
-在 develop `fa855e3` 上全部跑过一遍；rebase 到 `8ea524b`（HV-038 寄存器陷入，只动 arm64）之后重跑了 ARM 的全部 gate，x86 的结果沿用
+在 develop `6b59751` 上全部跑过一遍；rebase 到 `d07cf49`（HV-038 寄存器陷入，只动 arm64）之后重跑了 ARM 的全部 gate，x86 的结果沿用
 （上游没有动 x86 与共用 PCI 代码）。约 1.5 小时完成，在时间盒内。
 
 | 检查 | 结果 | 关键证据 |

@@ -1,6 +1,6 @@
 # AMD 跟进：x86 Linux gate 覆盖 virtio-rnd、ivshmem 与 trace/log 收集器（HSM ABI 1.5 → 1.6）
 
-**状态**：实现完成、自测通过，待关卡②（架构师）。分支已 rebase 到 develop `5f6dac3`（H-190 合入后）。
+**状态**：实现完成、自测通过，待关卡②（架构师）。分支已 rebase 到 develop `026f25c`（H-190 合入后）。
 **Linear**：H-285（DM-019 / DM-016 / HSM-011 的 AMD 跟进）。
 **架构覆盖**：AMD（x86 SVM）。不涉及 Intel/VMX。
 **时间盒**：1 天（12-03）。到期没做完的记成已知缺口。
@@ -84,7 +84,7 @@
 
 ## 结果
 
-最终一轮全部在 rebase 到 develop `5f6dac3` 的分支上、用 rebase 后重建的镜像跑（2026-12-03，TCG，`/dev/kvm` 不可用）。
+最终一轮全部在 rebase 到 develop `026f25c` 的分支上、用 rebase 后重建的镜像跑（2026-12-03，TCG，`/dev/kvm` 不可用）。
 
 | 检查 | 结果 |
 |---|---|

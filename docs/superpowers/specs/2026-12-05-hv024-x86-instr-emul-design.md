@@ -278,8 +278,8 @@ xvisor、bao 只在 ARM 上做 MMIO 模拟（靠 ESR 的 ISV，不解码指令�
 
 ## 结果
 
-关卡② 修复后在 `739f288`（develop `6c8c605` 之上的 test、feat 两个提交）上运行，日志在产物目录 `h330/gate2-fix/`；
-修复前的一轮（develop `021125f`，含 `make test` 与 `make test-linux`）在 `h330/`。修复只改 x86 代码，通用代码未动，
+关卡② 修复后在 `bb7b1b0`（develop `c7bfb03` 之上的 test、feat 两个提交）上运行，日志在产物目录 `h330/gate2-fix/`；
+修复前的一轮（develop `9391e81`，含 `make test` 与 `make test-linux`）在 `h330/`。修复只改 x86 代码，通用代码未动，
 因此本轮不重跑 `make test` / `make test-linux`。
 
 | 门禁 | rc | 关键证据 |

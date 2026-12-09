@@ -4,7 +4,7 @@
 **Linear**：H-118（HSM-003）。
 **架构覆盖**：通用。hypervisor 的校验、配置副本和调度点都在 `common/`，HSM、DM 两个 arch 共用。gate 覆盖 arm64（`make test-linux`）
 和 AMD（`make test-x86-linux`）。
-**ABI**：1.8，接在 H-151 的 1.7（develop `e0a3f41`）之后；hypervisor、HSM 各只有一处 minor，测试期望集中在 `run_linux_xvm_test.ABI`。
+**ABI**：1.8，接在 H-151 的 1.7（develop `85bf9f4`）之后；hypervisor、HSM 各只有一处 minor，测试期望集中在 `run_linux_xvm_test.ABI`。
 **号码**：`HC_VM_SET_AFFINITY = HC_NR(HC_MOD_VM, 7)`，ioctl 28。H-151 的 26/27 和 `HC_MOD_DEV 5` 没有占用。
 **风险**：R2。改了调度循环（RT 不设量子）、VM 生命周期（配置副本，start 时再查一次），ABI 追加一个调用。
 
@@ -171,7 +171,7 @@ classDiagram
 
 ## 结果
 
-先在 develop `50c2b48` 上跑完全部 gate 和变异（TCG，`/dev/kvm` 不可用），用本票镜像。下表是 rebase 到 develop `e0a3f41`（H-151，ABI 1.7）
+先在 develop `ea0588c` 上跑完全部 gate 和变异（TCG，`/dev/kvm` 不可用），用本票镜像。下表是 rebase 到 develop `85bf9f4`（H-151，ABI 1.7）
 之后，用重建的镜像重新跑的结果。
 
 | 检查 | 结果 |

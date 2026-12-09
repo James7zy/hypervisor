@@ -7,14 +7,14 @@
 
 | commit | 内容 |
 |---|---|
-| `66964fb` | host `mem_test`（注册校验、整段命中、跨界 / 未命中、回调参数、失败不写回、地址空间顶端、注销、表满）；`dm_test` 加“注册设备优先于空总线”；Linux gate 的 DM-010 步骤 |
-| `0234a5b` | `mem.{h,c}`（ACRN 接口与字段顺序）、`hw/testdev.c`、`dm_emulate_mmio` 接表与未命中日志限速、`--test-dev`；`hsm.c` 的崩溃恢复注释改指 H-245；`tests/linux-gate.sha256` 第 2 行 |
+| `803ca68` | host `mem_test`（注册校验、整段命中、跨界 / 未命中、回调参数、失败不写回、地址空间顶端、注销、表满）；`dm_test` 加“注册设备优先于空总线”；Linux gate 的 DM-010 步骤 |
+| `2c056e4` | `mem.{h,c}`（ACRN 接口与字段顺序）、`hw/testdev.c`、`dm_emulate_mmio` 接表与未命中日志限速、`--test-dev`；`hsm.c` 的崩溃恢复注释改指 H-245；`tests/linux-gate.sha256` 第 2 行 |
 
 ## 验证
 
 - RED（测试提交，旧实现）：`build/host/mem_test` 无法构建（`devicemodel/core/mem.c` 不存在）。
 - 提交前自查：`mem_test` 33 项、`dm_test` 29 项通过；`make dm`、`make hsm` 通过。
-- GREEN（`0234a5b`，`build/test-*` 清空后从零构建）：`make host-test` 全绿（`mem_test` 33 项、`dm_test` 29 项）；
+- GREEN（`2c056e4`，`build/test-*` 清空后从零构建）：`make host-test` 全绿（`mem_test` 33 项、`dm_test` 29 项）；
   `make test-linux` 连跑 3 次 `Linux XVM PASS`，三次 DM-010 步骤都是 `dm: vm1 stopped, io_req 2 unhandled 0 hsm 2`
   （DM-001、XL-005 步骤同样 3/3）；`make test` 30 个 ALL PASS + arch boundary PASS，唯一 FAIL 是
   `test-qemu-pause-fault` 的受控红（预期）。

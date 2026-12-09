@@ -1,6 +1,6 @@
 # DM-016b：ivshmem BAR2 真共享映射
 
-**状态**：实现完成、自测通过，待关卡②（架构师）。分支 `feat/ivshmem-share`，基于 develop `906f7c6`。
+**状态**：实现完成、自测通过，待关卡②（架构师）。分支 `feat/ivshmem-share`，基于 develop `130da87`。
 **Linear**：H-284（DM-016b）。前置：H-171（DM-016，BAR2 陷入）。
 **架构覆盖**：通用。hypervisor 的窗口检查、HSM、DM 都是 arch 无关代码；ARM（ECAM 总线）与 AMD（CF8/CFC 总线）两个 Linux gate 都验收。
 **时间盒**：约 4 小时（12-04）。

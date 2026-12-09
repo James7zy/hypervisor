@@ -7,8 +7,8 @@
 
 | commit | 内容 |
 |---|---|
-| `9ddd1c5` | host `pgpool_test`（容量、初始化、清零、耗尽、计数、复用、坏释放）、`vm_memmap_test`（增删改查、合并 / 桥接、切分、表满时的合并路径与切分计数）；既有 Stage-2 测试改用新名字 |
-| `a7e455e` | `include/pgpool.h` + `common/mm/pgpool.c`（自 `s2_table.c` 搬出，加计数与重复释放保护，容量可配、默认 256 页）；`include/vm_memmap.h` + `common/vm/vm_memmap.c`；arm64 改名；`hypervisor/Makefile` |
+| `95a0a26` | host `pgpool_test`（容量、初始化、清零、耗尽、计数、复用、坏释放）、`vm_memmap_test`（增删改查、合并 / 桥接、切分、表满时的合并路径与切分计数）；既有 Stage-2 测试改用新名字 |
+| `be5e58c` | `include/pgpool.h` + `common/mm/pgpool.c`（自 `s2_table.c` 搬出，加计数与重复释放保护，容量可配、默认 256 页）；`include/vm_memmap.h` + `common/vm/vm_memmap.c`；arm64 改名；`hypervisor/Makefile` |
 
 ## 验证
 

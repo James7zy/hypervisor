@@ -16,7 +16,7 @@ hypervisor 侧的 ACRN 格式 sbuf 环形缓冲区，以及其上的 trace 事�
 
 ## 现状（`git grep` 核实）
 
-- **没有任何 trace 或 log 缓冲**：`git grep -n "sbuf\|trace_2l" hypervisor` 在 b9ed378 上没有结果，`hypervisor/debug/` 只有 `.gitkeep`。
+- **没有任何 trace 或 log 缓冲**：`git grep -n "sbuf\|trace_2l" hypervisor` 在 4766414 上没有结果，`hypervisor/debug/` 只有 `.gitkeep`。
   HV-022 只有每 vCPU 的计数器（`vcpu_stats.h`），EL2 shell 能看到，Service VM 看不到。
 - **printk**（`lib/print.c`）：一把全局 `print_lock` 保护，逐字符直接写 UART，不分级，也不支持 `%lu`。
 - **release 怎么关调试功能**（HV-030）：没有 `CONFIG_DEBUG_UART` 就是 release。`hypervisor/Makefile` 按这个开关决定编不编 `dm/console.o`、`dm/hv_shell.o`；
@@ -226,7 +226,7 @@ sequenceDiagram
 | release 冒烟 | `build/rel-linux`（`qemu_virt_release_defconfig`、`HV_GUEST=linux`）构建 rc=0；`nm` 里没有 `sbuf*`、`trace_2l`、`log_line`，只剩空操作的 `printk_level`，以及槽钩子和 `slot_l2/slot_l3`；Linux 启动到 `vm0:~ #`，输出里 0 行 `[hv]`。这次冒烟在加 `registered` 守卫之前跑；守卫只在 `debug/sbuf.c` 里，release 不编译这个文件 |
 | feat 提交单独 | `git archive` 导出后 `make host-test` rc=0，arm64 构建 rc=0 |
 
-镜像：`__stack_top` 0x401cb1c0（基线 b9ed378 是 0x401c81c0，多了约 12 KB），离 0x40200000 上限还有约 212 KB。
+镜像：`__stack_top` 0x401cb1c0（基线 4766414 是 0x401c81c0，多了约 12 KB），离 0x40200000 上限还有约 212 KB。
 
 **变异**（每次一处，跑完恢复，`git diff` 确认还原）：host 上 31 个，全部被杀：
 

@@ -7,8 +7,8 @@
 
 | commit | 内容 |
 |---|---|
-| `b1d48e9` | Linux gate：VM0 的 `hsm-upcall` 中断计数 ≥ 2；`data_abort_test`：每次转发恰好一次 upcall 脉冲、发布失败时没有 |
-| `fe96e4e` | `vm_config.upcall_irq` + `BOARD_HSM_UPCALL_IRQ` 96（x86 桩为 0）；`VIRQ_SRC_HV`；`vm_init` 认领；`vm_service_upcall()`；`mmio_forward` 在发布 + 阻塞后调用；DTS `hsm` 节点；HSM `request_irq` + 等待队列（按进度重扫、`smp_store_mb` 清 kick）、无 upcall 线时 START 返回 `-ENODEV`；`tests/linux-gate.sha256` 第 2 行 |
+| `da3a549` | Linux gate：VM0 的 `hsm-upcall` 中断计数 ≥ 2；`data_abort_test`：每次转发恰好一次 upcall 脉冲、发布失败时没有 |
+| `eb7808d` | `vm_config.upcall_irq` + `BOARD_HSM_UPCALL_IRQ` 96（x86 桩为 0）；`VIRQ_SRC_HV`；`vm_init` 认领；`vm_service_upcall()`；`mmio_forward` 在发布 + 阻塞后调用；DTS `hsm` 节点；HSM `request_irq` + 等待队列（按进度重扫、`smp_store_mb` 清 kick）、无 upcall 线时 START 返回 `-ENODEV`；`tests/linux-gate.sha256` 第 2 行 |
 
 ## 验证
 
@@ -21,7 +21,7 @@
 - GREEN（`2c3b85a`，`build/test-*` 清空后从零构建）：`make host-test` 全绿（data_abort 877 项）；`make test`
   30 个 ALL PASS + arch boundary PASS，唯一 FAIL 是 `test-qemu-pause-fault` 的受控红（预期，`mmio_fwd` 通过）；
   `make test-linux` 连跑 3 次 `Linux XVM PASS`——这三次用的已是带 `smp_store_mb` 修复的 HSM 镜像。
-- 最终提交 `fe96e4e` 与 `2c3b85a` 的差别：HSM 的一行屏障（Linux 三次已覆盖）、hypervisor 里一段注释、
+- 最终提交 `eb7808d` 与 `2c3b85a` 的差别：HSM 的一行屏障（Linux 三次已覆盖）、hypervisor 里一段注释、
   sha256 pin；hypervisor 产物相同。
 
 ## 关卡②（`REVIEW.md`，R2：vGIC 注入、中断上下文、并发）

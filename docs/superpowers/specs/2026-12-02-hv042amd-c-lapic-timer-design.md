@@ -1,7 +1,7 @@
 # HV-042/AMD 片 C：vLAPIC 定时器（一次性 / 周期 / TSC-deadline）挂 hv_timer —— 设计
 
 > 日期：2026-12-02。Linear [H-257](https://linear.app/jamestam/issue/H-257)（HV-042/AMD 片 C，批次 AMD-Core）。分片与时间盒见
-> [片 A spec](2026-12-02-hv042amd-a-x86-timer-design.md)：C ≤ 0.5 天。前置：片 A（x86 `hv_timer` 原语）、片 B1（`4c4c30d`，vLAPIC 与注入）、
+> [片 A spec](2026-12-02-hv042amd-a-x86-timer-design.md)：C ≤ 0.5 天。前置：片 A（x86 `hv_timer` 原语）、片 B1（`f7df6e4`，vLAPIC 与注入）、
 > ADR-0041 规则 6（AMD 用法）。风险等级 **R2**：定时器回调在中断上下文里改 vLAPIC 并唤醒 vCPU；错了 guest 丢定时器中断或挂死在 HLT，
 > 不越出自己的 VM。
 

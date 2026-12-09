@@ -356,7 +356,7 @@ xvisor、bao 没有 PCI MSI 直通。Xen（`x86/hvm/vmsi.c`、`drivers/passthrou
 
 ## 结果
 
-最终一轮（r7，2026-12-05，基于 develop 021125f，日志在 artifact 目录 `h334/logs/`）。第一轮（r1）的 `vmx-pt` 失败与处理见 D10。
+最终一轮（r7，2026-12-05，基于 develop 9391e81，日志在 artifact 目录 `h334/logs/`）。第一轮（r1）的 `vmx-pt` 失败与处理见 D10。
 
 | gate | rc | 证据 |
 |---|---|---|

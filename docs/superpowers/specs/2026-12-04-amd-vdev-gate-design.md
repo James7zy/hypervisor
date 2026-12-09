@@ -1,6 +1,6 @@
 # AMD 跟进：x86 Linux gate 覆盖 virtio-input、virtio-i2c 与 virtio-gpio
 
-**状态**：实现完成、自测通过，待关卡②（架构师）。分支 `feat/x86-vdev-gate`，基于 develop `8da96a8`。
+**状态**：实现完成、自测通过，待关卡②（架构师）。分支 `feat/x86-vdev-gate`，基于 develop `ad264e6`。
 **Linear**：H-290（DM-020 / DM-021 / DM-022 的 AMD 跟进）。
 **架构覆盖**：AMD（x86 SVM）。不涉及 Intel/VMX。
 **时间盒**：1 天（12-04）。到期没做完的记成已知缺口。
@@ -94,7 +94,7 @@ sequenceDiagram
 
 ## 结果
 
-全部在 develop `8da96a8` 上的分支、用本票镜像跑（2026-12-04，TCG，`/dev/kvm` 不可用）。
+全部在 develop `ad264e6` 上的分支、用本票镜像跑（2026-12-04，TCG，`/dev/kvm` 不可用）。
 
 | 检查 | 结果 |
 |---|---|

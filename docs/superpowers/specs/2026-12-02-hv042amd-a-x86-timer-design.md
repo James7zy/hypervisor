@@ -1,7 +1,7 @@
 # HV-042/AMD 片 A：x86 的 hv_timer 原语与通用时间片 —— 设计
 
 > 日期：2026-12-02。Linear [H-257](https://linear.app/jamestam/issue/H-257)（HV-042/AMD，批次 AMD-Core）。
-> 前置：HV-050（`e0a0959`，ADR-0041 片①，把 x86 原语与“时间片挪进 `sched.c`”交给本票）、XL-019（物理 LAPIC、PIT 校准）。
+> 前置：HV-050（`1d69f3a`，ADR-0041 片①，把 x86 原语与“时间片挪进 `sched.c`”交给本票）、XL-019（物理 LAPIC、PIT 校准）。
 > 风险等级 **R2**：两个 arch 的抢占时间片路径都动，行为须不变；不碰 guest 可控输入。
 
 ## HV-042/AMD 的分片与时间盒

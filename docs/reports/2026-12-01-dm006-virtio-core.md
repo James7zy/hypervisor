@@ -7,15 +7,15 @@
 
 | commit | 内容 |
 |---|---|
-| `202d2c2` | host `virtio_test`（假 guest 内存）：feature 协商与 FEATURES_OK 之后不可改、复位、队列启用失败（含重新启用失败）、split ring 链、回退、used 环与通知、NO_INTERRUPT、EVENT_IDX 两个方向、间接描述符、越界 / 环过长 / 未映射 / 超长链 / 自环 |
-| `6fa6453` | `virtio.{h,c}`（基座）、`third_party/acrn/devicemodel/virtio_vq.c`（vendor 自 ACRN `14d244b99`，5 处改动见文件头）、`vmmapi` 的 `paddr_guest2host`（暂返回 NULL，H-246）、`NOTICE`、`make dm`、`tests/linux-gate.sha256` 第 2 行 |
+| `42d02be` | host `virtio_test`（假 guest 内存）：feature 协商与 FEATURES_OK 之后不可改、复位、队列启用失败（含重新启用失败）、split ring 链、回退、used 环与通知、NO_INTERRUPT、EVENT_IDX 两个方向、间接描述符、越界 / 环过长 / 未映射 / 超长链 / 自环 |
+| `4b1f646` | `virtio.{h,c}`（基座）、`third_party/acrn/devicemodel/virtio_vq.c`（vendor 自 ACRN `14d244b99`，5 处改动见文件头）、`vmmapi` 的 `paddr_guest2host`（暂返回 NULL，H-246）、`NOTICE`、`make dm`、`tests/linux-gate.sha256` 第 2 行 |
 
 ## 验证
 
 - RED（测试提交，旧实现）：`build/host/virtio_test` 无法构建（`devicemodel/core/virtio.c` 不存在）。
 - 评审前全量 gate（`37b0b34`）：`make host-test` 全绿；`make test-linux` 3/3；`make test` 30 个 ALL PASS +
   arch boundary PASS，唯一 FAIL 是 pause-fault 的受控红。
-- GREEN（`6fa6453`，评审修复后，`build/test-*` 清空后从零构建）：`make host-test` 全绿（`virtio_test` 50 项）；
+- GREEN（`4b1f646`，评审修复后，`build/test-*` 清空后从零构建）：`make host-test` 全绿（`virtio_test` 50 项）；
   `make test-linux` 连跑 3 次 `Linux XVM PASS`（DM-001、DM-010 步骤不变）；`make test` 30 个 ALL PASS +
   arch boundary PASS，唯一 FAIL 是 `test-qemu-pause-fault` 的受控红（预期）。
 - 本片不改 gate 步骤：virtio 代码进了 `hyper-dm`，但在 H-246 之前没有设备使用它；Linux gate 证明它不破坏

@@ -1,7 +1,7 @@
 # HV-053 片 B：x86 MMIO 指令解码与模拟 —— 设计
 
 > 日期：2026-12-02。Linear [H-255](https://linear.app/jamestam/issue/H-255)（HV-053 片 B，批次 AMD-Core）。
-> 前置：片 A（`f607724`，PIO 总线与 16550）、HV-046/AMD（NPT、`npt_lookup`）。时间盒：≤ 1.5 天（H-255 切片评论）。
+> 前置：片 A（`1f1d300`，PIO 总线与 16550）、HV-046/AMD（NPT、`npt_lookup`）。时间盒：≤ 1.5 天（H-255 切片评论）。
 > 风险等级 **R2**：guest 可控的指令字节进入解析器，guest 页表由 guest 写；不改二级页表。总线越界检查（关卡① 1）关乎隔离，
 > 按 R3 的标准审。
 

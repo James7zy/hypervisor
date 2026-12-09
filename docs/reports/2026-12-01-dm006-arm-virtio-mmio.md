@@ -7,8 +7,8 @@
 
 | commit | 内容 |
 |---|---|
-| `e4b8e78` | host `virtio_mmio_test`（经区间表驱动全部寄存器：标识、feature 窗口与协商、队列长度与地址、就绪、DRIVER_OK 前后的通知、中断脉冲 / 状态 / ACK、配置空间转发与越界、SHMLen、宽度规则、复位含 `0x100`）；Linux gate 的 DM-006/ARM 步骤 |
-| `1634efb` | `hw/virtio_mmio.{c,h}`、`virtio_base.transport_dev`、vmmapi `vm_set_gsi_irq`、virtio 测试设备、只给 VM1 的设备树节点（`-DHV_VM`）、guest 内核 `VIRTIO=m` `VIRTIO_MMIO=m`；`tests/linux-gate.sha256` 第 1、2 行 |
+| `46afc0e` | host `virtio_mmio_test`（经区间表驱动全部寄存器：标识、feature 窗口与协商、队列长度与地址、就绪、DRIVER_OK 前后的通知、中断脉冲 / 状态 / ACK、配置空间转发与越界、SHMLen、宽度规则、复位含 `0x100`）；Linux gate 的 DM-006/ARM 步骤 |
+| `61e2438` | `hw/virtio_mmio.{c,h}`、`virtio_base.transport_dev`、vmmapi `vm_set_gsi_irq`、virtio 测试设备、只给 VM1 的设备树节点（`-DHV_VM`）、guest 内核 `VIRTIO=m` `VIRTIO_MMIO=m`；`tests/linux-gate.sha256` 第 1、2 行 |
 
 ## 验证
 
@@ -17,7 +17,7 @@
   `io_req 8 unhandled 0 hsm 8`；`make host-test` 全绿。
 - 交叉编译发现：工具链 sysroot 的 `linux/virtio_mmio.h` 比主机的旧，没有 SHM 寄存器，`virtio_mmio.h` 补了
   两个后备定义。
-- GREEN（`1634efb`，`build/test-*` 清空后从零构建）：`make host-test` 全绿（`virtio_mmio_test` 108 项）；
+- GREEN（`61e2438`，`build/test-*` 清空后从零构建）：`make host-test` 全绿（`virtio_mmio_test` 108 项）；
   `make test-linux` 连跑 3 次 `Linux XVM PASS`，三次都是 `virtio0 0xffff 0x52505948 0x00000001` 与
   `io_req 8 unhandled 0 hsm 8`；`make test` 30 个 ALL PASS + arch boundary PASS，唯一 FAIL 是
   `test-qemu-pause-fault` 的受控红（预期）。
