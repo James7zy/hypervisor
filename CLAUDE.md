@@ -112,7 +112,7 @@ clearly defined units; high cohesion, low coupling. Each milestone gets a spec i
 
 ## 验证
 
-- **硬件验收 gate**：`make test`（4 项静态检查 + 43 个 QEMU 场景，ADR-0009；分钟级）。
+- **硬件验收 gate**：`make test`（4 项静态检查 + 44 个 QEMU 场景，ADR-0009；分钟级）。
   真实 Linux 门禁 `make test-linux`（双 VM 到 shell，前置校验镜像 sha256）是切片关卡②
   与里程碑验收的固定项，不进 `make test` 聚合（ADR-0009 2026-11-07 修订）。
 - **纯逻辑改动**：`make host-test`（host gcc 直接编译同一份源文件，秒级；tests/host/，

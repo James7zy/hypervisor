@@ -332,6 +332,13 @@ Service VM 的 peer 窗口（该 VM 留在 OFF，其他 VM 照常；被拒的若
 qemu_virt 没有 EL3 固件，列表为空；`make test-qemu-carveout` 用测试配置验证。见
 [spec](../../superpowers/specs/2026-12-09-arm-fw-carveout.md)。
 
+## guest 的 FEAT_MOPS（HV-289，2026-12-09）
+
+每个 pCPU 在 EL2 初始化时（`cpu_arch_init` / `secondary_main`，紧跟 `MDCR_EL2_INIT()`），若有 FEAT_HCX，就把 `HCRX_EL2` 完整写成
+`MSCEn`：guest 在 EL1 / EL0 可以执行 ID 过滤器报告的 FEAT_MOPS 指令（memcpy / memset），否则这些指令 UNDEFINED，guest 的 libc 会 SIGILL。
+MCE2 保持 0，前提是 vCPU 不在 pCPU 间迁移。回归：`make test-qemu-mops`（`-cpu max`）。见
+[spec](../../superpowers/specs/2026-12-09-arm-hcrx-mops.md)。
+
 ## Stage-2 强制写回（HV-013，2026-12-09）
 
 核有 FEAT_S2FWB（`ID_AA64MMFR2_EL1.FWB`）时，`stage2_init` 把 `stage2_fwb_attr` 设为 `S2_FWB`：CPU Stage-2 的 Normal WB 叶子
