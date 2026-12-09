@@ -23,9 +23,12 @@
 #define OPTEE_EXCHANGE_CAPS       OPTEE_FAST(9U)
 #define OPTEE_DISABLE_SHM_CACHE   OPTEE_FAST(10U)
 #define OPTEE_ENABLE_SHM_CACHE    OPTEE_FAST(11U)
+#define OPTEE_VM_CREATED          OPTEE_FAST(13U)
 
-#define OPTEE_RETURN_OK           0x0U
-#define OPTEE_RETURN_ENOTAVAIL    0x7U
+/* OP-TEE's client IDs: 0 is the hypervisor (HYP_CLNT_ID), so a VM is its
+ * id + 1 (Xen's precedent). A guest never chooses its own. */
+#define OPTEE_HYP_CLIENT          0U
+#define OPTEE_CLIENT(vm_id)       ((u16)((vm_id) + 1U))
 
 #define OPTEE_NSEC_CAP_UNIPROCESSOR   (1ULL << 0)
 #define OPTEE_SEC_CAP_RESERVED_SHM    (1ULL << 0)
@@ -39,13 +42,21 @@
 
 /* Forward with x1..x7 cleared but `keep_x1`: none of these calls reads
  * them, so nothing the guest leaves there reaches the firmware; the
- * forward writes w7's Client ID itself. */
+ * conduit writes w7's Client ID. */
 static void forward(u64 *x, u32 vm_id, optee_fwd_fn fwd, bool keep_x1)
 {
     for (u32 i = keep_x1 ? 2U : 1U; i < 8U; i++) {
         x[i] = 0;
     }
-    fwd(x, vm_id);
+    fwd(x, OPTEE_CLIENT(vm_id));
+}
+
+u32 optee_vm_created(u32 vm_id, optee_fwd_fn fwd)
+{
+    u64 x[8] = { OPTEE_VM_CREATED, OPTEE_CLIENT(vm_id) };
+
+    fwd(x, OPTEE_HYP_CLIENT);
+    return (u32)x[0];
 }
 
 bool optee_mediate(u64 *x, u32 vm_id, optee_fwd_fn fwd)

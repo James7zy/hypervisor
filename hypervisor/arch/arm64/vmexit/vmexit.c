@@ -198,15 +198,14 @@ static void handle_wfx(struct arch_regs *regs, u64 esr)
  * SMC forward leg: re-issue the guest's call from EL2 to the firmware.
  * w0 goes out as the routed 32-bit ID; x1-x7 as optee_mediate() left them
  * (only what the call reads), and w7[15:0], the SMCCC Client ID, is the
- * caller's, written here (0 is
- * the hypervisor's own, hence VM id + 1, Xen's precedent) -- a guest must
- * not claim another's. Only x0-x3 come back (the v1.1 results; the callee
- * preserves x4-x7); the guest's x8+ never leave its frame. x8-x17 are
+ * caller's, written here from `client` (optee_med.c chooses it) -- a guest
+ * must not claim another's. Only x0-x3 come back (the v1.1 results; the
+ * callee preserves x4-x7); the guest's x8+ never leave its frame. x8-x17 are
  * clobbers for EL2's own sake: SMCCC v1.0 firmware may corrupt them.
- * On QEMU the firmware is QEMU's PSCI model (NOT_SUPPORTED for every TEE
- * ID); what a real TF-A / OP-TEE answers is unverified until RK3588.
+ * On plain QEMU the firmware is QEMU's PSCI model (NOT_SUPPORTED for every
+ * TEE ID); with TF-A + OP-TEE (QEMU secure=on) the calls reach OP-TEE.
  */
-static void smc_forward(u64 *x, u32 vm_id)
+void smc_forward(u64 *x, u16 client)
 {
     register u64 r0 __asm__("x0") = (u32)x[0];
     register u64 r1 __asm__("x1") = x[1];
@@ -215,8 +214,7 @@ static void smc_forward(u64 *x, u32 vm_id)
     register u64 r4 __asm__("x4") = x[4];
     register u64 r5 __asm__("x5") = x[5];
     register u64 r6 __asm__("x6") = x[6];
-    register u64 r7 __asm__("x7") = (x[7] & ~0xFFFFULL) |
-                                    ((vm_id + 1U) & 0xFFFFU);
+    register u64 r7 __asm__("x7") = (x[7] & ~0xFFFFULL) | client;
 
     __asm__ volatile("smc #0"
                      : "+r"(r0), "+r"(r1), "+r"(r2), "+r"(r3),

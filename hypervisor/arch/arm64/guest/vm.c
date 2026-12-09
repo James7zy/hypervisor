@@ -27,6 +27,7 @@
 #include <gic_v3.h>    /* physical SPI configuration */
 #include <gic_its.h>   /* passthrough MSIs */
 #include <board.h>
+#include "../vmexit/optee_med.h"
 
 /* alone on its pCPU, the guest's wfi is not trapped -- it idles
  * on the hardware, woken by the same interrupts (ACRN's idle passthrough,
@@ -68,6 +69,17 @@ int vm_arch_create(struct vm *m)
      * SMMU (no bounce buffers); vm_destroy releases them (iommu_vm_release). */
     if (pt_pci_vm_assign(m) != 0)
         goto undo;
+    /* its Trusted OS calls reach the firmware (smc_route), and an OP-TEE
+     * built for virtualization answers only clients it was told of. The
+     * Service VM is never destroyed alone, so no VM_DESTROYED follows. */
+    if (vm_is_service(m) && BOARD_SMC_FIRMWARE != 0) {
+        u32 rc_tee = optee_vm_created(m->id, smc_forward);
+
+        if (rc_tee == OPTEE_RETURN_OK)
+            printk("[hv] optee: VM%u registered\n", (unsigned)m->id);
+        else if (rc_tee == OPTEE_RETURN_ENOTAVAIL)
+            printk("[hv] optee: no room for VM%u\n", (unsigned)m->id);
+    }
     return 0;
 undo:
     iommu_vm_release(m);
