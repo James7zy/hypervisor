@@ -11,7 +11,8 @@ endif
 # QEMU's -smp (the Makefile exports it to scripts/run-qemu.sh as HV_NR_CPUS).
 board-nr-cpus := 4
 
-# Board facts the generic code needs as compile-time constants (C and asm).
+# Board facts the generic code needs as compile-time constants (C and asm);
+# BOARD_EARLY_UART is the UART head.S writes before C runs.
 # CONFIG_, not BOARD_: generic code reads it, and BOARD_* is arch-private
 # (ADR-0015). It is not a .config option.
-board-cflags := -DCONFIG_NR_CPUS=$(board-nr-cpus)
+board-cflags := -DCONFIG_NR_CPUS=$(board-nr-cpus) -DBOARD_EARLY_UART=0x09000000

@@ -4,6 +4,7 @@
 #include <arch/psci.h>
 #include <cpu.h>
 #include <printk.h>
+#include <board.h>
 #include <board_info.h>
 #include <gic_v3.h>
 #include <gic_its.h>
@@ -22,11 +23,8 @@ void cpu_arch_init(void)
     SYSREG_WRITE(HCR_EL2, HCR_EL2_HOST_BASE);
     __asm__ volatile("isb" ::: "memory");
 
-    /* EL2 Stage-1 MMU, identity map, before anything else touches memory
-     * (M11 prerequisite A slice 1): a page-table mistake must show up here,
-     * immediately, not get mixed up with later state. */
-    el2_mmu_init();
-    el2_mmu_enable();
+    /* The EL2 Stage-1 MMU is already on: head.S turned it on (el2_mmu_boot)
+     * before the first printk. */
 
     /*
      * MDCR_EL2 (ADR-0017): guest PMU and debug-register accesses
@@ -66,11 +64,11 @@ void cpu_arch_system_off(void)
     cpu_arch_halt();        /* the firmware has no SYSTEM_OFF */
 }
 
-/* Physical PSCI CPU_ON; ctx = pCPU id, and the target affinity equals the
- * pCPU id on QEMU virt GICv3 (<16 cores). */
+/* Physical PSCI CPU_ON; ctx = pCPU id, the target its MPIDR (board.h). */
 s64 cpu_arch_power_on(u32 pcpu)
 {
-    return psci_cpu_on((u64)pcpu, (u64)(uintptr_t)secondary_entry, (u64)pcpu);
+    return psci_cpu_on(BOARD_PCPU_MPIDR(pcpu), (u64)(uintptr_t)secondary_entry,
+                       (u64)pcpu);
 }
 
 void cpu_arch_idle(void)

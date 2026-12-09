@@ -25,6 +25,7 @@ _Static_assert(sizeof(((struct vm_config_arch *)0)->pt_bdf) == PT_MAX * sizeof(u
 /* GPA = HPA: the BAR window and the ECAM lie above every page the
  * hypervisor serves (GIC, vuart, vwdt, io_req) and below every VM's RAM,
  * so neither can land on them. Device windows are checked per function. */
+#if BOARD_PCIE_MMIO_SIZE != 0   /* a board with a PCIe BAR window */
 _Static_assert(BOARD_PCIE_MMIO >= BOARD_IO_REQ_IPA + NR_VMS * IO_REQ_PAGE_SIZE &&
                BOARD_PCIE_MMIO + BOARD_PCIE_MMIO_SIZE <= BOARD_PCIE_ECAM &&
                BOARD_PCIE_ECAM + BOARD_PCIE_ECAM_SIZE <= BOARD_LINUX_RAM_IPA,
@@ -33,10 +34,10 @@ _Static_assert(BOARD_PCIE_MMIO >= BOARD_IO_REQ_IPA + NR_VMS * IO_REQ_PAGE_SIZE &
  * own identity map (pci_bar_read32 / write32), whose device part ends at
  * EL2_DEV_END; a BAR above it would be an EL2 data abort on a guest's
  * table access. pci_place_bars keeps every BAR in this window, and they
- * never move: a board with its window higher (RK3588's at 0xF0000000)
- * fails here until EL2 maps that window Device-nGnRE. */
+ * never move. */
 _Static_assert(BOARD_PCIE_MMIO + BOARD_PCIE_MMIO_SIZE <= EL2_DEV_END,
                "EL2 cannot reach the PCIe BAR window");
+#endif
 
 /* Each VM's view of its functions; set by vm_arch_create. */
 static struct pci_vdev vdevs[NR_VMS][PT_MAX];

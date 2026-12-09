@@ -6,6 +6,14 @@
 #define BOARD_UART_BASE  0x09000000UL
 #define BOARD_DRAM_BASE  0x40000000UL
 
+/* The device region, the same IPA in every VM (identity windows only) and
+ * EL2's device map: QEMU virt's first GB. */
+#define BOARD_DEV_BASE   0x00000000UL
+#define BOARD_DEV_SIZE   0x40000000UL
+
+/* MPIDR of pCPU `cpu`: QEMU numbers its cores in Aff0. */
+#define BOARD_PCPU_MPIDR(cpu) ((u64)(cpu))
+
 /* an smc from EL2 reaches firmware, so a guest's TEE call can be
  * forwarded. There is no EL3 here: with virtualization=on QEMU's own PSCI
  * model is the smc conduit (EL2 already uses it for CPU_ON / SYSTEM_OFF)

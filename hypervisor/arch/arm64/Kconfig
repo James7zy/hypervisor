@@ -6,7 +6,7 @@ config BOARD_QEMU_VIRT
     bool "QEMU virt"
     depends on ARCH_ARM64
 config BOARD_RK3588
-    bool "Rockchip RK3588 (placeholder, M4)"
+    bool "Rockchip RK3588 (Firefly ROC-RK3588-RT, 8 GB)"
     depends on ARCH_ARM64
 endchoice
 

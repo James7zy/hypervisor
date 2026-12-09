@@ -27,6 +27,7 @@
 /* SGI/PPI frame sits 64 KiB above RD_base. */
 #define GICR_SGI_OFFSET        0x10000U
 #define GICR_IGROUPR0          0x0080U
+#define GICR_TYPER             0x0008U     /* 64-bit; [63:32] its PE's affinity */
 #define GICR_ISENABLER0        0x0100U
 #define GICR_IPRIORITYR        0x0400U     /* byte-addressable, one byte per INTID */
 
@@ -67,6 +68,33 @@ void gic_ppi_set_active(u32 cpu, u32 intid, bool active);
  * must publish and order that state (dsb ish) BEFORE calling. What the target
  * then does with the kick is decided entirely in el2_irq_handler. */
 void gic_kick_pcpu(u32 cpu);
+
+/* ICC_SGI1R_EL1's target fields for the PE `mpidr` (Arm IHI0069): its
+ * Aff3.Aff2.Aff1 and a TargetList bit for its Aff0, below 16 on every board
+ * here (RS = 0). */
+static inline u64 gic_sgi1r_target(u64 mpidr)
+{
+    return (((mpidr >> 8) & 0xFFULL) << 16) | (((mpidr >> 16) & 0xFFULL) << 32) |
+           (((mpidr >> 32) & 0xFFULL) << 48) | (1ULL << (mpidr & 0xFULL));
+}
+
+/* GICD_IROUTER's target fields for `mpidr`: Aff3 at [39:32], Aff2..Aff0 as
+ * in MPIDR; Interrupt_Routing_Mode (bit 31) and the MT/U bits stay 0. */
+static inline u64 gic_irouter_aff(u64 mpidr)
+{
+    return mpidr & 0xFF00FFFFFFULL;
+}
+
+/* GICR_TYPER[63:32]: Aff3.Aff2.Aff1.Aff0 of the redistributor's PE. */
+static inline u64 gic_typer_aff(u64 mpidr)
+{
+    return (((mpidr >> 32) & 0xFFULL) << 24) | (mpidr & 0xFFFFFFULL);
+}
+
+/* Halt unless pCPU `cpu`'s redistributor (BOARD_GIC_RDIST_BASE + cpu * 128 KB)
+ * belongs to that PE and the kick SGI there is Non-secure Group 1. Called
+ * once the frame is configured, on the PE itself. */
+void gic_rdist_check(u32 cpu);
 
 /* a passed-through SPI. config: Group 1 NS, priority 0xA0,
  * level or edge, routed to `pcpu`, enabled. route: retarget only.

@@ -12,6 +12,7 @@
 #include <printk.h>
 #include <arch/sysreg.h>
 #include <gic_v3.h>
+#include <cpu.h>
 
 static inline void mmio_write32(unsigned long addr, u32 val)
 {
@@ -31,6 +32,25 @@ static inline void mmio_write8(unsigned long addr, u8 val)
 static inline void mmio_write64(unsigned long addr, u64 val)
 {
     *(volatile u64 *)addr = val;
+}
+
+/* Two assumptions real hardware can break, where QEMU cannot: the GICR at
+ * index `cpu` is that PE's (redistributors in core order), and the kick SGI
+ * is ours -- with GICD_CTLR.DS = 0, EL3 firmware may keep an SGI Secure,
+ * whose IGROUPR bit then reads as zero from here and whose kicks are lost. */
+void gic_rdist_check(u32 cpu)
+{
+    const unsigned long rd = BOARD_GIC_RDIST_BASE + (unsigned long)cpu * 0x20000UL;
+    const u64 aff = *(volatile u64 *)(rd + GICR_TYPER) >> 32;
+    const u32 kick = BOARD_KICK_SGI;
+
+    if (aff != gic_typer_aff(BOARD_PCPU_MPIDR(cpu)) ||
+        (mmio_read32(rd + GICR_SGI_OFFSET + GICR_IGROUPR0) & (1U << kick)) == 0U) {
+        printk("[hv] BUG: pCPU%u GICR affinity 0x%lx, kick SGI %u group %u\n",
+               (unsigned)cpu, (unsigned long)aff, (unsigned)kick,
+               (unsigned)((mmio_read32(rd + GICR_SGI_OFFSET + GICR_IGROUPR0) >> kick) & 1U));
+        cpu_arch_halt();
+    }
 }
 
 void gic_init(void)
@@ -65,6 +85,7 @@ void gic_init(void)
                      mmio_read32(sgi + GICR_IGROUPR0) | (1U << kick));
         mmio_write8(sgi + GICR_IPRIORITYR + kick, 0xA0);
         mmio_write32(sgi + GICR_ISENABLER0, (1U << kick));
+        gic_rdist_check(0);
     }
 
     /* 3a'. vGIC maintenance PPI (M11 C T2: SGI LR-slot refill on EOI) and
@@ -126,23 +147,19 @@ void gic_deactivate(u32 intid)
     SYSREG_WRITE(ICC_DIR_EL1, intid);
 }
 
-/* ICC_SGI1R_EL1 fields (Arm IHI0069). Our topology is flat: Aff1=Aff2=Aff3=0,
- * so the TargetList bitmap alone selects the target PE and its bit is Aff0,
- * which equals the pCPU index. */
 #define SGI1R_INTID_SHIFT   24
 
 void gic_kick_pcpu(u32 cpu)
 {
-    u64 sgi = ((u64)BOARD_KICK_SGI << SGI1R_INTID_SHIFT) | (1ULL << cpu);
+    u64 sgi = ((u64)BOARD_KICK_SGI << SGI1R_INTID_SHIFT) |
+              gic_sgi1r_target(BOARD_PCPU_MPIDR(cpu));
     asm volatile("msr ICC_SGI1R_EL1, %0; isb" :: "r"(sgi) : "memory");
 }
 
-/* The pCPU index is Aff0 in our flat topology (see gic_kick_pcpu).
- * ponytail: flat Aff0 only; RK3588's clusters need the real MPIDR affinity
- * here (and in gic_kick_pcpu) at its bring-up. */
 void gic_spi_route(u32 intid, u32 pcpu)
 {
-    mmio_write64(BOARD_GIC_DIST_BASE + GICD_IROUTER + intid * 8U, (u64)pcpu);
+    mmio_write64(BOARD_GIC_DIST_BASE + GICD_IROUTER + intid * 8U,
+                 gic_irouter_aff(BOARD_PCPU_MPIDR(pcpu)));
 }
 
 void gic_spi_disable(u32 intid)

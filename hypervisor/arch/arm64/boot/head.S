@@ -10,9 +10,13 @@
 
 #include <percpu.h>   /* NR_CPUS, PERCPU_SIZE (asm-visible macros) */
 
-    /* Early-panic UART base — only hard-coded board address in M0.
-     * Justified: C is not available yet, cannot use board.h. */
-    .equ EARLY_UART_DR, 0x09000000
+    /* Early-panic UART data register: board.mk's BOARD_EARLY_UART (board.h
+     * is C, not available here). Offset 0 transmits on a PL011 and an 8250. */
+    .equ EARLY_UART_DR, BOARD_EARLY_UART
+
+    /* SCTLR_EL2 at entry: its RES1 bits (non-VHE), MMU, caches and alignment
+     * checks off, little-endian -- whatever a boot loader or PSCI left. */
+    .equ SCTLR_EL2_BOOT, 0x30c50830
 
     /* Per-CPU EL2 stack size for PSCI-woken secondaries (16 KiB, matches the
      * boot stack in linker.lds). */
@@ -21,15 +25,35 @@
     .section .text._start, "ax"
     .globl _start
 _start:
+    /* Linux arm64 Image header (Documentation/arch/arm64/booting.rst), so a
+     * boot loader's booti enters with the MMU and D-cache off and x0 = DTB.
+     * Flags: little-endian, 4 KB pages, anywhere 2 MB aligned + text_offset
+     * -- loaded at the link address, booti leaves it there. An ELF loader
+     * (QEMU -kernel) just runs the branch. */
+    b       image_entry                 /* code0 */
+    .long   0                           /* code1 */
+    .quad   0x80000                     /* text_offset: link address & (2 MB - 1) */
+    .quad   __hv_image_size             /* image_size, bss and stacks included */
+    .quad   0xa                         /* flags */
+    .quad   0, 0, 0                     /* res2..res4 */
+    .ascii  "ARM\x64"                   /* magic */
+    .long   0                           /* res5 */
+image_entry:
+    ldr     x9, =SCTLR_EL2_BOOT
+    msr     sctlr_el2, x9
+    isb
     msr     spsel, #1              /* SP_EL2: current-EL exceptions (M11 B2's
                                      * idle IRQ vector) stack on our own SP;
                                      * an EL2t entry would route them to the
                                      * SP_EL0 panic slot silently */
     /* Defensive: only the boot core should reach _start. Under QEMU PSCI the
      * secondaries are powered OFF and are later started directly at
-     * secondary_entry, not here. Park anything unexpected (Aff0 != 0). */
+     * secondary_entry, not here. Park anything unexpected: any affinity
+     * field (Aff3, Aff2..Aff0) non-zero -- RK3588 numbers its cores in Aff1. */
     mrs     x9, mpidr_el1
-    and     x9, x9, #0xFF
+    mov     x10, #0xffffff
+    movk    x10, #0xff, lsl #32
+    and     x9, x9, x10
     cbnz    x9, boot_core_park
 
     /* Assert CurrentEL == EL2 (bits[3:2] = 0b10, raw value = 0x8) */
@@ -67,6 +91,9 @@ _start:
     dsb     sy
     isb
 
+    /* EL2 MMU and caches on before C takes any lock (el2_mmu.c) */
+    bl      el2_mmu_boot
+
     /* Enter C */
     mov     x0, x19
     bl      hypervisor_main
@@ -103,6 +130,9 @@ boot_core_park:
  */
     .globl secondary_entry
 secondary_entry:
+    ldr     x9, =SCTLR_EL2_BOOT    /* see _start */
+    msr     sctlr_el2, x9
+    isb
     msr     spsel, #1              /* see _start */
     mov     x19, x0                 /* x19 = context_id (cpu index), callee-saved */
 

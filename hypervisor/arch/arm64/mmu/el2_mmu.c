@@ -87,16 +87,24 @@ static u64 *l2_for(u64 pa)
     return (*e & 3U) == S1_TABLE ? (u64 *)(uintptr_t)(*e & S1_OA_MASK) : NULL;
 }
 
-/* The hypervisor's own RAM outside the image: identity, read-write, XN,
- * the 2 MB block at `pa`, which nothing else may hold. */
-static void map_block(u64 pa, const char *what)
+#define S1_DEVICE (S1_ATTRIDX(0) | S1_AF | S1_SH_OSH | S1_AP_RES1 | S1_XN)
+
+/* Identity, read-write, XN, the 2 MB block at `pa`, which nothing else may
+ * hold: the hypervisor's own RAM outside the image (S1_NORMAL) or device
+ * registers (S1_DEVICE). */
+static void map_block_attr(u64 pa, u64 attr, const char *what)
 {
     u64 *l2 = l2_for(pa);
     u32 i = (u32)(pa >> EL2_BLOCK_SHIFT) & 511U;
 
     if (l2 == NULL || l2[i] != 0U)
         el2_mmu_bug(what);
-    l2[i] = pa | S1_BLOCK | S1_NORMAL | S1_XN;
+    l2[i] = pa | S1_BLOCK | attr | S1_XN;
+}
+
+static void map_block(u64 pa, const char *what)
+{
+    map_block_attr(pa, S1_NORMAL, what);
 }
 
 void el2_mmu_init(void)
@@ -111,14 +119,20 @@ void el2_mmu_init(void)
     u64 *l2;
 
     /*
-     * L1[0]: 0x00000000-0x3FFFFFFF, Device-nGnRE, non-executable, identity.
-     * Covers GICD/GICR, the PL011 and any other MMIO page EL2 programs
-     * (an SMMU's registers and the PCIe BARs included, EL2_DEV_END): EL2's
-     * device map stays one block.
+     * The board's device region, Device-nGnRE, non-executable, identity:
+     * GICD/GICR, the console UART and any other MMIO page EL2 programs (an
+     * SMMU's registers and the PCIe BARs included, EL2_DEV_END). One L1
+     * block when it is a whole GB (QEMU virt's first), else 2 MB blocks
+     * sharing their GB's L2 table with whatever RAM EL2 maps there.
      */
-    _Static_assert(EL2_DEV_END == 1ULL << 30, "EL2's device map is L1[0]");
-    l1_table[0] = 0x00000000ULL | S1_BLOCK | S1_ATTRIDX(0) | S1_AF |
-                  S1_SH_OSH | S1_AP_RES1 | S1_XN;
+    _Static_assert(((BOARD_DEV_BASE | BOARD_DEV_SIZE) & (EL2_BLOCK - 1U)) == 0U &&
+                   EL2_DEV_END <= ((u64)EL2_WIN_L1 << 30),
+                   "the device region is 2 MB blocks of the identity map");
+    if ((BOARD_DEV_BASE & ((1ULL << 30) - 1U)) == 0U && BOARD_DEV_SIZE == (1ULL << 30))
+        l1_table[BOARD_DEV_BASE >> 30] = BOARD_DEV_BASE | S1_BLOCK | S1_DEVICE;
+    else
+        for (u64 pa = BOARD_DEV_BASE; pa < EL2_DEV_END; pa += EL2_BLOCK)
+            map_block_attr(pa, S1_DEVICE, "device region");
 
     /*
      * the image, identity, page by page (el2_pt.c: text RX, rodata
@@ -235,6 +249,33 @@ void cpu_arch_unmap_ram_slot(u32 slot)
         __asm__ volatile("tlbi vae2is, %0" ::
                          "r"((EL2_SLOT_VA(slot) + (u64)i * EL2_PAGE) >> 12));
     __asm__ volatile("dsb ish\n\tisb" ::: "memory");
+}
+
+/* Invalidate the data cache over [start, end): lines a boot loader left
+ * there are stale once C=1, for memory written since with the cache off. */
+static void dcache_inval(u64 start, u64 end)
+{
+    u64 ctr;
+
+    __asm__ volatile("mrs %0, ctr_el0" : "=r"(ctr));
+    const u64 line = 4ULL << ((ctr >> 16) & 0xFU);   /* DminLine, in words */
+    for (u64 a = start & ~(line - 1U); a < end; a += line)
+        __asm__ volatile("dc ivac, %0" :: "r"(a) : "memory");
+    __asm__ volatile("dsb sy" ::: "memory");
+}
+
+/*
+ * Boot CPU, from head.S, before any C code takes a lock: exclusives on the
+ * Device-nGnRnE memory every access is with the MMU off are IMPLEMENTATION
+ * DEFINED (a spinning STXR, no output, on hardware). Build the table, drop
+ * stale lines over everything written uncached (data, bss -- the tables
+ * included -- and the stacks), then turn the MMU and caches on.
+ */
+void el2_mmu_boot(void)
+{
+    el2_mmu_init();
+    dcache_inval((u64)(uintptr_t)__data_start, (u64)(uintptr_t)__stack_top);
+    el2_mmu_enable();
 }
 
 void el2_mmu_enable(void)

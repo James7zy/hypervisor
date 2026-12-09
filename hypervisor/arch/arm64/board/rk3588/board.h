@@ -1,0 +1,102 @@
+/* SPDX-License-Identifier: BSD-3-Clause */
+#ifndef BOARD_RK3588_H
+#define BOARD_RK3588_H
+
+/*
+ * Firefly ROC-RK3588-RT, 8 GB. Addresses from the board's own device tree
+ * (rk3588-firefly-roc-rk3588-rt.dtb) unless noted. The vendor U-Boot runs
+ * at EL2 and enters this image with booti (head.S carries the Image header).
+ */
+
+/* UART2, the debug console: Synopsys DW-APB 8250, 32-bit registers 4 bytes
+ * apart, 1500000 8N1 as U-Boot left it (drivers/uart/dw8250.c). */
+#define BOARD_UART_BASE  0xFEB50000UL
+#define BOARD_DRAM_BASE  0x00000000UL
+
+/* Rockchip BL31 v1.51 at EL3, with OP-TEE 3.13 behind its SPD. */
+#define BOARD_SMC_FIRMWARE 1
+
+/* The device region, the same IPA in every VM (identity windows only):
+ * RK3588's peripheral space. Everything below it is DRAM. */
+#define BOARD_DEV_BASE   0xF0000000UL
+#define BOARD_DEV_SIZE   0x10000000UL
+
+/* MPIDR of pCPU `cpu`: cpu@N has reg = N << 8 (Aff1); Aff0 is 0. */
+#define BOARD_PCPU_MPIDR(cpu) ((u64)(cpu) << 8)
+
+/* The test-guest contract (tests/svm/svm.lds), in DRAM no firmware uses. */
+#define BOARD_SVM_ENTRY    0x40200000UL
+#define BOARD_SVM_MEM_BASE 0x40200000UL
+#define BOARD_SVM_MEM_SIZE 0x00200000UL   /* 2 MB */
+
+/* GIC-600: GICD, 8 redistributors of 128 KB, ITS -- one 2 MB block. */
+#define BOARD_GIC_DIST_BASE   0xFE600000UL
+#define BOARD_GIC_RDIST_BASE  0xFE680000UL
+#define BOARD_GIC_ITS_BASE    0xFE640000UL
+#define BOARD_VTIMER_IRQ      27U
+#define BOARD_VGIC_MAINT_IRQ  25U
+#define BOARD_HYP_TIMER_IRQ   26U
+/* UART2's INTID (DT interrupts = <0 0x14d 4> -> 32 + 333). The name is the
+ * vuart's: a guest sees the console at BOARD_UART_BASE as an emulated PL011
+ * on this INTID, as on QEMU. */
+#define BOARD_PL011_IRQ       365U
+#define BOARD_RELEASE_CONSOLE .dev_win = { { BOARD_UART_BASE, 0x1000 } }, \
+                              .arch.pt_spi = { BOARD_PL011_IRQ }
+/* An SPI no device drives (the DT's highest is 468). */
+#define BOARD_HSM_UPCALL_IRQ  480U
+
+/* Guest-only pages: never in a Stage-2, they fault into their emulation.
+ * In 0xFB200000-0xFC000000, where the DT describes no device (the USB
+ * controllers start at 0xFC000000). */
+#define BOARD_IO_REQ_IPA      0xFB300000UL
+
+/* What the Service VM may hand a VM at run time: nothing yet. What EL2 keeps:
+ * the console UART and the GIC's 2 MB window. */
+#define BOARD_PT_MMIO_DEVS     { { 0, 0 } }
+#define BOARD_HYP_MMIO         { { BOARD_UART_BASE, 0x1000 }, \
+                                 { BOARD_GIC_DIST_BASE, 0x200000 } }
+/* Firmware memory no VM may map: what the vendor U-Boot leaves out of its
+ * DRAM banks ("Adding bank: 0x00200000-0x08400000", "0x09400000-0xf0000000"
+ * in its log): BL31 below 2 MB, OP-TEE at 0x8400000 (TEEOS 2 MB + TA 12 MB +
+ * SHM 2 MB). */
+#define BOARD_FW_CARVEOUT      { { 0x00000000UL, 0x00200000UL }, \
+                                 { 0x08400000UL, 0x01000000UL } }
+
+/* An SGI in 0-7: with the GIC's Secure state in use (DS = 0), firmware
+ * conventionally keeps 8-15 Secure (TF-A's RK3588 port takes 14).
+ * gic_rdist_check halts if this one is not ours. */
+#define BOARD_KICK_SGI        7U
+
+/* No PCIe passthrough here yet: an empty ECAM and BAR window. Only the
+ * CONFIG_ARM_SMMUV3 build scans the bus (QEMU virt's generic ECAM); with no
+ * function found, nothing is assigned and pci_ecam.c refuses every offset.
+ * RK3588's DesignWare roots have no ECAM: their passthrough is its own work. */
+#define BOARD_PCIE_ECAM        0x00000000UL
+#define BOARD_PCIE_ECAM_SIZE   0x00000000UL
+#define BOARD_PCIE_MMIO        0x00000000UL
+#define BOARD_PCIE_MMIO_SIZE   0x00000000UL
+
+/*
+ * Linux VMs: the QEMU virt layout, all in DRAM below the device region.
+ * Not run on this board yet (the first board slice runs a test guest).
+ */
+#define BOARD_MEM_SCRATCH_IPA     0x50000000UL
+#define BOARD_LINUX_RAM_IPA       0x40000000UL
+#define BOARD_LINUX_RAM_PA        0x80000000UL
+#define BOARD_LINUX_RAM_SIZE      0x10000000UL
+#define BOARD_SERVICE_RAM_SIZE    0x30000000UL
+#define BOARD_DM_VM_RAM_SIZE      0x08000000UL
+#define BOARD_LINUX_IMAGE_PA      0x80080000UL
+#define BOARD_LINUX_DTB_IPA       0x42000000UL
+#define BOARD_LINUX_DTB_PA        0x82000000UL
+#define BOARD_LINUX2_RAM_PA       0xC0000000UL
+#define BOARD_LINUX2_IMAGE_PA     0xC0080000UL
+#define BOARD_LINUX2_DTB_PA       0xC2000000UL
+#define BOARD_LINUX2_BOOT_OFF     0x00000000UL
+#define BOARD_LINUX2_BOOT_LEN     0x05000000UL
+#define BOARD_LINUX2_BOOT_COPY_PA 0xD0000000UL
+#define BOARD_GIC_ITS_MEM_PA      0xD5000000UL
+#define BOARD_PEER_RAM_IPA        0x100000000UL
+#define BOARD_SVM2_RAM_PA         0xC0200000UL
+
+#endif /* BOARD_RK3588_H */

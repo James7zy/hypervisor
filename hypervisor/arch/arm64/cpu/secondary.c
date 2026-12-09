@@ -92,6 +92,7 @@ void secondary_main(u32 id)
     mmio_write8(sgi + GICR_IPRIORITYR + hyp, 0xA0);
     mmio_write32(sgi + GICR_ISENABLER0,
                  (1U << ppi) | (1U << kick) | (1U << maint) | (1U << hyp));
+    gic_rdist_check(id);
 
     /* 4. CPU interface enable: allow all priorities, Group 1, split EOI. */
     SYSREG_WRITE(ICC_PMR_EL1, 0xFFULL);

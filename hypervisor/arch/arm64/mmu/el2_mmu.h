@@ -2,6 +2,8 @@
 #ifndef HV_ARCH_ARM64_EL2_MMU_H
 #define HV_ARCH_ARM64_EL2_MMU_H
 
+#include <board.h>
+
 /*
  * EL2's own Stage-1 MMU (M11 prerequisite A, slice 1 — see
  * docs/superpowers/specs/2026-10-22-m11-pre-a-el2-hardening-design.md).
@@ -22,14 +24,18 @@
 #define MAIR_ATTR_NORMAL_WB   0xFFULL
 #define MAIR_EL2_VALUE        (MAIR_ATTR_DEV_nGnRE | (MAIR_ATTR_NORMAL_WB << 8))
 
-/* EL2 reaches device registers below this address only (L1[0], one GB,
- * Device-nGnRE): pt_pci.c holds the PCIe BAR window to it, as the
+/* EL2 reaches device registers in the board's device region only
+ * (Device-nGnRE): pt_pci.c holds the PCIe BAR window to it, as the
  * hypervisor's own BAR accesses (pci_bar_read32 / write32) need. */
-#define EL2_DEV_END           0x40000000ULL
+#define EL2_DEV_END           ((u64)BOARD_DEV_BASE + BOARD_DEV_SIZE)
 
 /* Build the shared identity-map L1 table. Boot CPU only, once, before any
  * CPU calls el2_mmu_enable(). */
 void el2_mmu_init(void);
+
+/* el2_mmu_init + el2_mmu_enable on the boot CPU, called from head.S before
+ * C runs anything else (el2_mmu.c says why). */
+void el2_mmu_boot(void);
 
 /* Program this PE's MAIR_EL2/TCR_EL2/TTBR0_EL2/SCTLR_EL2 and turn the MMU
  * on. Every pCPU (boot and PSCI-woken secondary) calls this once, after

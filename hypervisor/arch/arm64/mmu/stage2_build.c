@@ -26,6 +26,20 @@ _Static_assert(((BOARD_GIC_RDIST_BASE + NR_CPUS * 0x20000UL - 1UL) &
 u32 stage2_fwb_attr;
 
 static bool ram_config_valid(const struct vm_config *c);
+
+static bool overlaps(u64 b, u64 n, u64 base, u64 size)
+{
+    return size != 0 && b < base + size && base < b + n;
+}
+
+/* [b, b + n) lies in the board's device region: identity device windows
+ * only, never RAM. b below the base wraps the offset past the size. */
+static bool in_dev_region(u64 b, u64 n)
+{
+    u64 off = b - (u64)BOARD_DEV_BASE;
+
+    return off < BOARD_DEV_SIZE && n <= BOARD_DEV_SIZE - off;
+}
 static bool fw_clear(const struct vm_config *c);
 
 /* ADR-0036: the peer whose RAM a Service VM maps, or NULL when the
@@ -47,8 +61,9 @@ static const struct vm_config *peer_config(const struct vm_config *c, bool *ok)
     /* A post-launched VM has no RAM partition to map (ADR-0038). */
     if (p->arch.vmid == c->arch.vmid || p->load_order != VM_LOAD_STATIC ||
         !ram_config_valid(p) || fw_carveout_hit(p->ram_pa, p->mem_size) ||
-        (ipa & (S2_PAGE_SIZE - 1)) != 0 || ipa < S2_L1_BLOCK ||
+        (ipa & (S2_PAGE_SIZE - 1)) != 0 ||
         ipa >= ipa_limit || p->mem_size > ipa_limit - ipa ||
+        overlaps(ipa, p->mem_size, BOARD_DEV_BASE, BOARD_DEV_SIZE) ||
         (ipa < c->mem_base + c->mem_size && c->mem_base < ipa + p->mem_size))
         return NULL;
     *ok = true;
@@ -62,8 +77,8 @@ static bool ram_config_valid(const struct vm_config *c)
     /* Subtract before adding: endpoints may equal the VTCR address limits. */
     return c && c->mem_size &&
            !((c->mem_base | c->ram_pa | c->mem_size) & (S2_PAGE_SIZE - 1)) &&
-           c->mem_base >= S2_L1_BLOCK && c->mem_base < ipa_limit &&
-           c->mem_size <= ipa_limit - c->mem_base &&
+           c->mem_base < ipa_limit && c->mem_size <= ipa_limit - c->mem_base &&
+           !overlaps(c->mem_base, c->mem_size, BOARD_DEV_BASE, BOARD_DEV_SIZE) &&
            c->ram_pa < pa_limit && c->mem_size <= pa_limit - c->ram_pa;
 }
 
@@ -79,10 +94,6 @@ static bool fw_clear(const struct vm_config *c)
     return c->load_order != VM_LOAD_STATIC || !fw_carveout_hit(c->ram_pa, c->mem_size);
 }
 
-static bool overlaps(u64 b, u64 n, u64 base, u64 size)
-{
-    return size != 0 && b < base + size && base < b + n;
-}
 
 /* every window is page-aligned, inside the device
  * region and clear of the addresses the hypervisor itself serves there: the
@@ -100,8 +111,8 @@ static bool dev_config_valid(const struct vm_config *c, u64 *bytes)
 
         if (n == 0)
             continue;
-        if (((b | n) & (S2_PAGE_SIZE - 1)) != 0 || b >= S2_L1_BLOCK ||
-            n > S2_L1_BLOCK - b || overlaps(b, n, gic, S2_L2_BLOCK) ||
+        if (((b | n) & (S2_PAGE_SIZE - 1)) != 0 || !in_dev_region(b, n) ||
+            overlaps(b, n, gic, S2_L2_BLOCK) ||
             (c->vuart_base != 0U &&
              overlaps(b, n, c->vuart_base, S2_PAGE_SIZE)) ||
             (c->vwdt_base != 0U &&
@@ -148,7 +159,7 @@ static bool check_table(const u64 *table, u32 level, u64 base,
                              level + 1, ipa, c, peer, ram_bytes, dev_bytes,
                              peer_bytes))
                 return false;
-        } else if (ipa < S2_L1_BLOCK) {
+        } else if (in_dev_region(ipa, span)) {
             if (!in_dev_window(c, ipa, span) ||
                 d != (REF_DEV_LEAF(ipa) | (level == 3 ? 2ULL : 0ULL)))
                 return false;
@@ -209,8 +220,8 @@ int stage2_build(u64 *root, struct pg_pool *pool, const struct vm_config *config
         return S2_EINVAL;
 
     /*
-     * Device region (IPA 0-1 GB): only this VM's authorized windows, identity
-     * mapped. Everything else faults: the GICD/GICR and PL011
+     * The board's device region (BOARD_DEV_BASE): only this VM's
+     * authorized windows, identity mapped. Everything else faults: the GICD/GICR and PL011
      * windows into their emulation (ADR-0012, ADR-0014), any other address
      * into the s2-fault park (Service VM) or the MMIO forward to the Service
      * VM (user VM).
