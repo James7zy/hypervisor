@@ -332,6 +332,14 @@ Service VM 的 peer 窗口（该 VM 留在 OFF，其他 VM 照常；被拒的若
 qemu_virt 没有 EL3 固件，列表为空；`make test-qemu-carveout` 用测试配置验证。见
 [spec](../../superpowers/specs/2026-12-09-arm-fw-carveout.md)。
 
+## Stage-2 强制写回（HV-013，2026-12-09）
+
+核有 FEAT_S2FWB（`ID_AA64MMFR2_EL1.FWB`）时，`stage2_init` 把 `stage2_fwb_attr` 设为 `S2_FWB`：CPU Stage-2 的 Normal WB 叶子
+改用 MemAttr `0b0110`（强制写回），guest 的 `HCR_EL2.FWB` 跟随它置位，guest 对自己 RAM 的 Device / NC 映射也按写回访问；
+set/way 陷入不再 clean。SMMU 的表保持旧格式。没有 FWB 的核（QEMU 默认 `cortex-a72`）行为不变；`make test-qemu-fwb` 在
+`-cpu max` 与 `cortex-a72` 上各跑一次。前提：FWB 核上直通的 DMA 设备必须 cache 一致。见
+[spec](../../superpowers/specs/2026-12-09-arm-s2-fwb.md)。
+
 ## Abort 分类与启动前权限（HV-012，2026-11-09）
 
 ARM abort 入口共享单次 ESR/FAR/HPFAR/ELR 快照。合格的 Data translation fault
