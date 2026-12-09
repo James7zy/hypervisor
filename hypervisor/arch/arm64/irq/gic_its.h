@@ -6,7 +6,7 @@
  * HV-061/ARM (ADR-0044): the physical GICv3 ITS (IHI0069 chapter 5) as the
  * arm64 MSI remapping table of passed-through PCI functions. MSI slot k is
  * LPI ITS_LPI_BASE + k; the device writes EventID = its vector index to the
- * ITS doorbell, the ITS knows the DeviceID (= BDF) from the bus, and the
+ * ITS doorbell, the ITS knows the DeviceID (= host BDF) from the bus, and the
  * device's ITT -- filled only here -- maps the event to that LPI on the
  * collection of the pCPU that runs the vCPU the guest's vITS sends it to
  * (HV-061/ARM-b; vCPU0 while it sends it nowhere). gic_its_tbl.c holds the
@@ -19,9 +19,16 @@
 #define ITS_PROP_SIZE   ((1U << ITS_ID_BITS) - ITS_LPI_BASE)   /* 8 KB, a byte per LPI */
 #define ITS_PEND_SIZE   ((1U << ITS_ID_BITS) / 8U)             /* 2 KB, a bit per INTID */
 #define ITS_EVENT_BITS  5U          /* EventID = vector index, < PCI_VMSIX_MAX */
-#define ITS_DEVS        256U        /* DeviceID = BDF on bus 0, as the vITS */
+/* HV-064/ARM-b: DeviceIDs of up to 16 bits (a host BDF on any bus), as
+ * many as GITS_TYPER.Devbits and the Device table's slot allow, at least
+ * bus 0's 256. An ITT only for a device with a bound event, from a pool:
+ * each holds at least one of the PTDEV_MSI_MAX slots. */
+#define ITS_DEV_BITS    16U
+#define ITS_DEV_MIN_BITS 8U
+#define ITS_ITT_MAX     PTDEV_MSI_MAX
 #define ITS_ITT_SIZE    512U        /* 2^5 events x the largest (16-byte) ITT entry */
-#define ITS_TABLE_MAX   0x10000U    /* a Device or Collection table: one 64 KB slot */
+#define ITS_TABLE_MAX   0x10000U    /* the Collection table: one 64 KB slot */
+#define ITS_DEV_TABLE_MAX 0x80000U  /* the Device table: 2^16 8-byte entries */
 #define ITS_BATCH       3U          /* the most commands one bind or unbind sends */
 
 #define GITS_BASER_TYPE(b)  (((b) >> 56) & 7ULL)
@@ -50,8 +57,12 @@ u64 its_rdbase(u64 gits_typer, u64 gicr_typer, u64 gicr_pa);
 /* The GITS_BASER<n> value for a flat table of `n` entries at `pa` (aligned
  * to a 64 KB slot) with page size code `psz` (0 4 KB, 1 16 KB, 2 64 KB),
  * from the register's current value `cur` (its Type and Entry_Size);
- * 0 if the table outgrows the slot. Inner shareable, write-back. */
-u64 its_baser(u64 cur, u32 psz, u64 pa, u32 n);
+ * 0 if the table outgrows its slot of `max` bytes. Inner shareable,
+ * write-back. */
+u64 its_baser(u64 cur, u32 psz, u64 pa, u32 n, u32 max);
+/* HV-064/ARM-b: the DeviceID bits to use: GITS_TYPER.Devbits + 1, at most
+ * ITS_DEV_BITS. */
+u32 its_dev_bits(u64 gits_typer);
 
 /* What binding event `ev` of device `dev` to `lpi` on collection `icid`
  * sends, into c[ITS_BATCH]: MAPD with `itt` first if the device has no
@@ -65,6 +76,15 @@ u32 its_unbind_cmds(struct its_cmd *c, u8 *n_ev, u32 dev, u32 ev, u64 rd);
  * SYNC to the redistributor it left (`rd_old`), as Linux's its_send_movi
  * does -- the move is complete once that one has let go of it. Returns 2. */
 u32 its_move_cmds(struct its_cmd *c, u32 dev, u32 ev, u32 icid, u64 rd_old);
+
+/* HV-064/ARM-b: an ITT of the pool, the DeviceID it serves and how many
+ * of its events are mapped (free at 0). its_itt_pick: the one `dev`
+ * holds, else the first free one, else n. */
+struct its_itt {
+    u16 dev;
+    u8  n_ev;
+};
+u32 its_itt_pick(const struct its_itt *pool, u32 n, u16 dev);
 
 /* The EL2 driver (gic_its.c, CONFIG_ARM_SMMUV3 builds): set up the ITS
  * and its tables, then this pCPU's redistributor (boot CPU, once); each

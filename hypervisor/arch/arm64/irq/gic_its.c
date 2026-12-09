@@ -58,11 +58,11 @@ _Static_assert(PTDEV_MSI_MAX <= ITS_PROP_SIZE, "every slot an LPI below 16384");
 /* Laid out from the 2 MB block's base, 64 KB-aligned members first. */
 struct its_mem {
     u8  pend[NR_CPUS][0x10000];     /* PENDBASER: 64 KB aligned, ITS_PEND_SIZE used */
-    u8  dev[ITS_TABLE_MAX];
+    u8  dev[ITS_DEV_TABLE_MAX];
     u8  coll[ITS_TABLE_MAX];
     u8  prop[ITS_PROP_SIZE];
     struct its_cmd cmdq[CMDQ_SIZE / sizeof(struct its_cmd)];
-    u8  itt[ITS_DEVS][ITS_ITT_SIZE];
+    u8  itt[ITS_ITT_MAX][ITS_ITT_SIZE];
 };
 _Static_assert(sizeof(struct its_mem) <= 0x200000U, "the ITS tables fit their 2 MB block");
 _Static_assert((BOARD_GIC_ITS_MEM_PA & 0x1FFFFFUL) == 0UL, "the block is 2 MB aligned");
@@ -76,16 +76,18 @@ static u32 cwriter;
 static u64 rdbase[NR_CPUS];
 static bool cpu_ready[NR_CPUS];
 
-/* Under ptdev_lock (bind / unbind): what each slot maps, and how many
- * events each DeviceID has mapped (its ITT is valid while > 0). */
+/* Under ptdev_lock (bind / unbind): what each slot maps, and each ITT's
+ * DeviceID and how many of its events are mapped (in use while > 0). */
 struct its_slot {
     bool used;
     u8   ev;
     u8   cpu;
+    u8   itt;
     u16  dev;
 };
 static struct its_slot slot[PTDEV_MSI_MAX];
-static u8 n_ev[ITS_DEVS];
+static struct its_itt itts[ITS_ITT_MAX];
+static u32 dev_ids;     /* DeviceIDs the Device table covers */
 
 static u64  pa_of(const void *p)        { return (u64)(uintptr_t)p; }
 static u32  rd32(unsigned long a)       { return *(volatile u32 *)a; }
@@ -144,13 +146,13 @@ static bool tables_private(void)
 }
 
 /* GITS_BASER<n> for one of our tables: the first page size it keeps. */
-static bool baser_set(u32 n, u64 pa, u32 entries)
+static bool baser_set(u32 n, u64 pa, u32 entries, u32 max)
 {
     unsigned long reg = its_reg(GITS_BASER0 + 8U * n);
     u64 cur = rd64(reg);
 
     for (u32 psz = 0; psz <= 2U; psz++) {
-        u64 v = its_baser(cur, psz, pa, entries);
+        u64 v = its_baser(cur, psz, pa, entries, max);
 
         if (v != 0ULL && took(reg, v))
             return true;
@@ -181,11 +183,21 @@ static const char *its_setup(void)
     wr64(its_reg(GITS_CWRITER), 0ULL);
     for (u32 n = 0; n < 8U; n++) {
         u64 type = GITS_BASER_TYPE(rd64(its_reg(GITS_BASER0 + 8U * n)));
+        u32 bits = its_dev_bits(typer);
 
-        if ((type == GITS_BASER_DEVICE && !baser_set(n, pa_of(t->dev), ITS_DEVS)) ||
-            (type == GITS_BASER_COLL && !baser_set(n, pa_of(t->coll), NR_CPUS)))
+        /* HV-064/ARM-b: as many DeviceIDs as the slot holds at the ITS's
+         * entry size, from 16 bits down to bus 0's 8. */
+        while (type == GITS_BASER_DEVICE && bits >= ITS_DEV_MIN_BITS &&
+               !baser_set(n, pa_of(t->dev), 1U << bits, ITS_DEV_TABLE_MAX))
+            bits--;
+        if ((type == GITS_BASER_DEVICE && bits < ITS_DEV_MIN_BITS) ||
+            (type == GITS_BASER_COLL && !baser_set(n, pa_of(t->coll), NR_CPUS, ITS_TABLE_MAX)))
             return "a table that is not flat and coherent";
+        if (type == GITS_BASER_DEVICE)
+            dev_ids = 1U << bits;
     }
+    if (dev_ids == 0U)
+        return "no Device table";
     __asm__ volatile("dsb sy" ::: "memory");        /* tables before the enable */
     wr32(its_reg(GITS_CTLR), GITS_CTLR_ENABLED);
     return NULL;
@@ -203,6 +215,7 @@ void gic_its_init(void)
     on = true;
     printk("arm64: GIC ITS at 0x%lx: on, LPIs %u-%u for passthrough MSIs\n",
            (unsigned long)BOARD_GIC_ITS_BASE, ITS_LPI_BASE, ITS_LPI_BASE + PTDEV_MSI_MAX - 1U);
+    printk("arm64: GIC ITS: DeviceIDs 0-0x%x\n", (unsigned)(dev_ids - 1U));
     gic_its_cpu_init(0U);
 }
 
@@ -245,7 +258,9 @@ int gic_its_map(u16 dev, u32 ev, u32 k, u32 cpu)
     bool ready = cpu < (u32)NR_CPUS && __atomic_load_n(&cpu_ready[cpu], __ATOMIC_ACQUIRE);
     struct its_slot *s = &slot[k % PTDEV_MSI_MAX];
 
-    if (!on || k >= PTDEV_MSI_MAX || dev >= ITS_DEVS || ev >= (1U << ITS_EVENT_BITS))
+    u32 i;
+
+    if (!on || k >= PTDEV_MSI_MAX || dev >= dev_ids || ev >= (1U << ITS_EVENT_BITS))
         return -1;
     if (s->used) {
         if (ready && cpu != s->cpu) {
@@ -256,9 +271,16 @@ int gic_its_map(u16 dev, u32 ev, u32 k, u32 cpu)
     }
     if (!ready)
         return -1;
-    its_send(c, its_bind_cmds(c, &n_ev[dev], dev, ev, ITS_LPI_BASE + k, cpu,
-                              pa_of(t->itt[dev]), rdbase[cpu]));
-    *s = (struct its_slot){ true, (u8)ev, (u8)cpu, dev };
+    /* The device's ITT, else a free one (one per bound slot: never short). */
+    i = its_itt_pick(itts, ITS_ITT_MAX, dev);
+    if (i == ITS_ITT_MAX)
+        return -1;
+    if (itts[i].n_ev == 0U)     /* another device's before: none of its entries (its_send orders it) */
+        __builtin_memset(t->itt[i], 0, ITS_ITT_SIZE);
+    itts[i].dev = dev;
+    its_send(c, its_bind_cmds(c, &itts[i].n_ev, dev, ev, ITS_LPI_BASE + k, cpu,
+                              pa_of(t->itt[i]), rdbase[cpu]));
+    *s = (struct its_slot){ true, (u8)ev, (u8)cpu, (u8)i, dev };
     return 0;
 }
 
@@ -269,7 +291,7 @@ void gic_its_unmap(u32 k)
 
     if (k >= PTDEV_MSI_MAX || !s->used)
         return;
-    its_send(c, its_unbind_cmds(c, &n_ev[s->dev], s->dev, s->ev, rdbase[s->cpu]));
+    its_send(c, its_unbind_cmds(c, &itts[s->itt].n_ev, s->dev, s->ev, rdbase[s->cpu]));
     *s = (struct its_slot){ 0 };
 }
 

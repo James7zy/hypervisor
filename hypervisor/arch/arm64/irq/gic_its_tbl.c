@@ -63,10 +63,17 @@ const char *its_unusable(u32 gicd_typer, u64 gits_typer, u32 ncpus)
     else if (((gits_typer >> 8) & 0x1FULL) + 1ULL < ITS_EVENT_BITS)
         why = "fewer than 5 EventID bits";
     else if (((gits_typer >> 13) & 0x1FULL) + 1ULL < 8ULL)
-        why = "DeviceIDs do not cover bus 0";
+        why = "DeviceIDs do not cover bus 0";       /* ITS_DEV_MIN_BITS */
     else if ((1ULL << cid_bits) < (u64)ncpus)
         why = "fewer collections than pCPUs";
     return why;
+}
+
+u32 its_dev_bits(u64 gits_typer)
+{
+    u32 b = (u32)((gits_typer >> 13) & 0x1FULL) + 1U;
+
+    return b < ITS_DEV_BITS ? b : ITS_DEV_BITS;
 }
 
 u64 its_rdbase(u64 gits_typer, u64 gicr_typer, u64 gicr_pa)
@@ -74,12 +81,12 @@ u64 its_rdbase(u64 gits_typer, u64 gicr_typer, u64 gicr_pa)
     return ((gits_typer >> 19) & 1ULL) != 0ULL ? gicr_pa >> 16 : (gicr_typer >> 8) & 0xFFFFULL;
 }
 
-u64 its_baser(u64 cur, u32 psz, u64 pa, u32 n)
+u64 its_baser(u64 cur, u32 psz, u64 pa, u32 n, u32 max)
 {
     u64 page = psz == 0U ? 0x1000ULL : psz == 1U ? 0x4000ULL : 0x10000ULL;
     u64 pages = ((u64)n * (((cur >> 48) & 0x1FULL) + 1ULL) + page - 1ULL) / page;
 
-    if (psz > 2U || pages == 0ULL || pages * page > ITS_TABLE_MAX)
+    if (psz > 2U || pages == 0ULL || pages * page > max)
         return 0ULL;
     return VALID | BASER_ATTR | (cur & BASER_RO) | (u64)psz << 8 | pa | (pages - 1ULL);
 }
@@ -107,6 +114,19 @@ u32 its_unbind_cmds(struct its_cmd *c, u8 *n_ev, u32 dev, u32 ev, u64 rd)
         its_mapd(&c[n++], dev, 0ULL, false);
     its_sync(&c[n++], rd);
     return n;
+}
+
+u32 its_itt_pick(const struct its_itt *pool, u32 n, u16 dev)
+{
+    u32 free = n;
+
+    for (u32 i = 0; i < n; i++) {
+        if (pool[i].n_ev != 0U && pool[i].dev == dev)
+            return i;
+        if (pool[i].n_ev == 0U && free == n)
+            free = i;
+    }
+    return free;
 }
 
 u32 its_move_cmds(struct its_cmd *c, u32 dev, u32 ev, u32 icid, u64 rd_old)
