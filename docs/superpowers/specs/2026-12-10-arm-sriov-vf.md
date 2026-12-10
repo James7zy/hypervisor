@@ -22,12 +22,21 @@ VF 的配置空间按 PF 能力合成，同一个 vdev 槽表承载；不新增�
   与 Linux 把 IOV 资源当可选的做法一致）。登记在 `pci_sriovs`（上限 2 个 PF，`shortcut:`）。扫描时 VF 已开（热启动）的 PF
   只关不登记：关 VF Enable 后 1 s 内不能读能力（PCIe 9.3.3.3.1），arm64 还没有延时（`shortcut:`）。
   只在 hypervisor 自己编号的树上做（`pci_scan(true)`，ARM）：x86 的 0xCF8 碰不到扩展空间，且固件已放好 VF BAR。
-- **D2（第 2 片）PF 持有者的视图**：PF 直通给某 VM 时，扩展空间只露出 SR-IOV 一项（0x100 处合成一个指向它的空头部，
-  它自己的 next 读 0）；VF BAR 寄存器读 D1 放好的值（sizing 照常回掩码），写丢弃；System Page Size 只接受 4 KB。
-  每 VF 大小小于 4 KB 的 PF 不给开 VF（几个 VF 共用一页，Stage-2 分不开）。写 SR-IOV Control：打开 VF Enable 时按 NumVFs、Offset、Stride 登记 VF 为 pdev（ID 取 PF 的 Vendor 与 VF Device ID，
-  BAR 取 VF BAR + i × 大小），交给同一 VM（SMMU 按 VF 的 RID），在该 VM 里出现在 PF 的 guest RID + Offset + i × Stride；
-  关掉时先收回。有 VF 在别的 VM 时拒绝关闭或改 NumVFs（写被丢弃）。
-- **D3（第 3 片）转交**：`HC_DEV_ASSIGN` 按 VF 的主机 BDF 把 VF 从 PF 持有者转给目标 VM（持有者视图里该 VF 读全 1，
+- **D2（第 2 片）PF 持有者的视图**（2026-12-10 按实现修订）：PF 直通给某 VM 时，扩展空间只露出 SR-IOV 一项（0x100 处合成
+  一个指向它的空头部，它自己的 next 读 0）；VF BAR 寄存器读 D1 放好的值（sizing 照常回掩码），写丢弃；Function Dependency
+  Link 按 VM 的编号读（Linux 把它当 PF 的 devfn，PF 在 VM 里换了槽位，不改会 `ENODEV`）；System Page Size 只接受 4 KB；
+  NumVFs 只在 VF 关时可写。SR-IOV Control 交给 `pci_sriov_ctl`：只放行 VF Enable 与 VF MSE；ARI Capable Hierarchy 留给
+  hypervisor（它改的是整个设备所有 PF 的 VF RID，与 `DEVCTL2_KEEP` 同类）。打开 VF Enable 前校验 NumVFs ∈ [1, TotalVFs]、
+  First VF Offset 非 0、多于一个 VF 时 Stride 非 0、VF 的 RID 在主机与 VM 两种编号下都不出 PF 所在总线且不与已有功能重号、
+  VF BAR 数组已放且整页（每 VF 小于 4 KB 的不给开）、设备表有空位；再把 VF 记为 pdev（`vf` 字段从预留起就在；首次打开时按
+  TotalVFs 预留一段，`shortcut:`）并把 VF BAR 写回（PF 复位会清掉），不读 VF 配置空间（VF Enable 后 100 ms 内不能读）。
+  `on` 在 VF Enable 写进硬件之后才发布（release），关时先撤；PF 的 FLR 写先关 VF。
+  **VF 在 PF 持有者里是只读桩**，不是它的直通设备：出现在 PF 的 guest RID + Offset + i × Stride，ID 为 PF 的 Vendor 与 VF
+  Device ID，BAR 与 ROM 读 0，扩展空间读全 1，其余读 VF 自己的，写全部丢弃；不建 SMMU 表项、不映射 BAR、不占 vdev 槽。
+  这样 Linux 的 `sriov_enable` 能枚举出 VF（它要读每个 VF 的配置头），而 VF 的 DMA 与 MMIO 仍是关的，等第 3 片转交给别的 VM。
+  原先“交给同一 VM”的写法放弃：每 VM 只有 2 个 vdev 槽（EL2 镜像预算），且 PF 持有者自己用 VF 不是需求。
+  `pt_check` 拒绝 VF（`PCI_PT_EVF`），PF 被静默（VM 复位、销毁、收回）时关掉它的 VF。
+- **D3（第 3 片）转交**：VF 的 BAR 数组映射前同样要过 `windowed()`（别的 VM 的设备窗口）检查；`HC_DEV_ASSIGN` 按 VF 的主机 BDF 把 VF 从 PF 持有者转给目标 VM（持有者视图里该 VF 读全 1，
   ACRN 的做法）；VM 销毁或 deassign 时还给持有者。Linux 门禁加 `igb` 场景：PF 给 VM1，VF 给 VM2，VM2 里 `igbvf` 起链路
   （门禁内核加 `CONFIG_PCI_IOV` / `IGB` / `IGBVF`，按镜像换装流程）。
 
