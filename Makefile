@@ -629,6 +629,16 @@ $(BUILD_DIR)/host/pt_pci_test: $(HOST_PT_PCI_SRCS) hypervisor/arch/arm64/guest/p
 	    -include hypervisor/arch/x86/include/arch/spinlock.h \
 	    -DCONFIG_NR_CPUS=1 -DCONFIG_NR_VMS=3 -o $@ $(HOST_PT_PCI_SRCS)
 
+# the same over a root bus that is not 0 (RK3588's pcie2x1l2).
+$(BUILD_DIR)/host/pt_pci_root_test: $(HOST_PT_PCI_SRCS) hypervisor/arch/arm64/guest/pt_pci.h \
+    hypervisor/include/pci.h hypervisor/arch/arm64/include/arch/vm_config.h \
+    hypervisor/arch/arm64/board/qemu_virt/board.h tests/host/host_test.h
+	@mkdir -p $(dir $@)
+	$(HOST_CC) $(HOST_TEST_CFLAGS) -Itests/host -Ihypervisor/arch/arm64/board/qemu_virt \
+	    -Ihypervisor/arch/arm64/include -Ihypervisor/arch/x86/include \
+	    -include hypervisor/arch/x86/include/arch/spinlock.h \
+	    -DCONFIG_NR_CPUS=1 -DCONFIG_NR_VMS=3 -DCONFIG_PCI_ROOT_BUS=0x40U -o $@ $(HOST_PT_PCI_SRCS)
+
 # AMD-Vi I/O page table, device table entries, IVRS, events.
 $(BUILD_DIR)/host/amdvi_test: tests/host/amdvi_test.c hypervisor/arch/x86/svm/amdvi_tbl.c \
     hypervisor/arch/x86/svm/amdvi_tbl.h hypervisor/common/mm/pgpool.c tests/host/host_test.h
@@ -1278,7 +1288,7 @@ $(BUILD_DIR)/host/vcpu_stats_test: $(HOST_VCPU_STATS_SRCS) tests/host/host_test.
 
 host-test: $(BUILD_DIR)/host/pause_confirmation_test $(BUILD_DIR)/host/hook_contract_test $(BUILD_DIR)/host/id_filter_test $(BUILD_DIR)/host/setway_test $(BUILD_DIR)/host/smc_route_test $(BUILD_DIR)/host/optee_med_test $(BUILD_DIR)/host/data_abort_test $(BUILD_DIR)/host/host_test $(BUILD_DIR)/host/sched_test $(BUILD_DIR)/host/vcpu_state_race_test $(BUILD_DIR)/host/hypercall_test $(BUILD_DIR)/host/sbuf_test $(BUILD_DIR)/host/s2_test $(BUILD_DIR)/host/el2_pt_test $(BUILD_DIR)/host/stage2_build_linux_test $(BUILD_DIR)/host/stage2_build_svm_test $(BUILD_DIR)/host/stage2_build_carveout_test $(BUILD_DIR)/host/stage2_build_rk3588_test $(BUILD_DIR)/host/insn_decode_test $(BUILD_DIR)/host/io_req_test $(BUILD_DIR)/host/irq_owner_test $(BUILD_DIR)/host/vcpu_stats_test $(BUILD_DIR)/host/virq_test $(BUILD_DIR)/host/ptdev_test $(BUILD_DIR)/host/iommu_test $(BUILD_DIR)/host/pt_mmio_test $(BUILD_DIR)/host/pt_mmio_claim_test $(BUILD_DIR)/host/dm_test $(BUILD_DIR)/host/mem_test $(BUILD_DIR)/host/pl031_test $(BUILD_DIR)/host/pci_ecam_test $(BUILD_DIR)/host/ivshmem_test $(BUILD_DIR)/host/virtio_test $(BUILD_DIR)/host/virtio_mmio_test $(BUILD_DIR)/host/vmmapi_test $(BUILD_DIR)/host/virtio_console_test $(BUILD_DIR)/host/pgpool_test $(BUILD_DIR)/host/npt_test $(BUILD_DIR)/host/ept_test $(BUILD_DIR)/host/vm_memmap_test $(BUILD_DIR)/host/vm_lifecycle_test $(BUILD_DIR)/host/guest_fdt_test $(BUILD_DIR)/host/guest-ref-vm2.dtb $(BUILD_DIR)/host/irq_table_test $(BUILD_DIR)/host/acpi_test $(BUILD_DIR)/host/guest-ref-vm1.dtb $(BUILD_DIR)/host/guest-ref-vm0.dtb $(BUILD_DIR)/host/guest-ref-rk3588-vm0.dtb $(BUILD_DIR)/host/board_dtb_qemu_test $(BUILD_DIR)/host/board_dtb_rk3588_test $(BUILD_DIR)/host/qemu-virt-host.dtb $(BUILD_DIR)/host/virtio_block_test $(BUILD_DIR)/host/virtio_net_test $(BUILD_DIR)/host/virtio_rnd_test $(BUILD_DIR)/host/virtio_input_test $(BUILD_DIR)/host/virtio_i2c_test $(BUILD_DIR)/host/virtio_gpio_test $(BUILD_DIR)/host/hyper_trace_test $(BUILD_DIR)/host/hsm_ioeventfd_test $(BUILD_DIR)/host/vuart_test $(BUILD_DIR)/host/vuart16550_test $(BUILD_DIR)/host/vwdt_test $(BUILD_DIR)/host/vwdt_esb_test $(BUILD_DIR)/host/vits_test $(BUILD_DIR)/host/instr_emul_test $(BUILD_DIR)/host/guest_fetch_test $(BUILD_DIR)/host/x86_pt_test $(BUILD_DIR)/host/hv_timer_test $(BUILD_DIR)/host/lapic_conv_test $(BUILD_DIR)/host/vlapic_test $(BUILD_DIR)/host/vioapic_test $(BUILD_DIR)/host/x86_boot_test $(BUILD_DIR)/host/x86_guest_layout_test $(BUILD_DIR)/host/dm_x86_load_test \
     $(BUILD_DIR)/host/pci_core_test $(BUILD_DIR)/host/pci_conf1_test $(BUILD_DIR)/host/x86_io_fwd_test \
-    $(BUILD_DIR)/host/x86_pci_test $(BUILD_DIR)/host/pci_vdev_test $(BUILD_DIR)/host/pt_pci_test $(BUILD_DIR)/host/x86_ioapic_test $(BUILD_DIR)/host/amdvi_test $(BUILD_DIR)/host/vtd_test $(BUILD_DIR)/host/smmuv3_test $(BUILD_DIR)/host/gic_its_test \
+    $(BUILD_DIR)/host/x86_pci_test $(BUILD_DIR)/host/pci_vdev_test $(BUILD_DIR)/host/pt_pci_test $(BUILD_DIR)/host/pt_pci_root_test $(BUILD_DIR)/host/x86_ioapic_test $(BUILD_DIR)/host/amdvi_test $(BUILD_DIR)/host/vtd_test $(BUILD_DIR)/host/smmuv3_test $(BUILD_DIR)/host/gic_its_test \
     $(BUILD_DIR)/host/virtio_pci_test $(BUILD_DIR)/host/x86_vmexit_test $(BUILD_DIR)/host/x86_vmx_test
 	$(BUILD_DIR)/host/pause_confirmation_test
 	$(BUILD_DIR)/host/data_abort_test
@@ -1360,6 +1370,7 @@ host-test: $(BUILD_DIR)/host/pause_confirmation_test $(BUILD_DIR)/host/hook_cont
 	$(BUILD_DIR)/host/x86_pci_test
 	$(BUILD_DIR)/host/pci_vdev_test
 	$(BUILD_DIR)/host/pt_pci_test
+	$(BUILD_DIR)/host/pt_pci_root_test
 	$(BUILD_DIR)/host/x86_ioapic_test
 	$(BUILD_DIR)/host/amdvi_test
 	$(BUILD_DIR)/host/vtd_test

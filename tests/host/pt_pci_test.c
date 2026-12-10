@@ -1017,8 +1017,52 @@ static void test_switch(void)
     bound_vm = NULL;
 }
 
+/* A board whose root bus is not 0 (built with CONFIG_PCI_ROOT_BUS
+ * 0x40, RK3588's pcie2x1l2): the scan starts there and numbers the root
+ * port's secondary 0x41, the RID its msi-map expects; the function below
+ * passes through by its host RID and is seen by its VM at 00:00.0, its
+ * INTx at the root port's slot; one on the root bus itself is seen at
+ * its own slot of bus 0. */
+static void test_root_bus(void)
+{
+    static struct vm_config cfg2;      /* a DM-launched VM's: none */
+    struct fn *f;
+    u32 slot = 9;
+
+    vm[2].id = 2;
+    vm[2].config = &cfg2;
+
+    nfns = 0;
+    pcie(add(PCI_BDF(0x40, 0, 0), 0x35881D87U, 0x0604U, 1), PCI_PORT_ROOT);
+    f = add(PCI_BDF(0x41, 0, 0), 0x812510ECU, 0x0200U, 0);
+    bar(f, 2, 0x10000, 0x4);                                /* 64-bit memory */
+    f->cs[0x3D] = 1;
+    f = add(PCI_BDF(0x40, 1, 0), 0x11E81234U, 0x00FFU, 0);  /* an endpoint on the root bus */
+    bar(f, 0, 0x100000, 0);
+    f = add(PCI_BDF(0x40, 2, 0), 0x11E81234U, 0x00FFU, 0);  /* takes VM0's raw MB */
+    bar(f, 0, 0x100000, 0);
+    pt_pci_init();
+    TEST_ASSERT(pdev(0x4000) != NULL && pdev(0x4008) != NULL);
+    TEST_ASSERT(pdev(0x4000)->sec == 0x41U && pdev(0x4000)->sub == 0x41U);
+    TEST_ASSERT(reg(0x4000, 0x18) == 0x00414140U);          /* primary, secondary, subordinate */
+    TEST_ASSERT(pdev(0x4100) != NULL && pci_pt_upstream_ok(pdev(0x4100)));
+    TEST_ASSERT(pci_intx_route(0x4100, 1, &slot) == 1U && slot == 0U);
+    TEST_ASSERT(pt_pci_vm_assign(&vm[2]) == 0);
+    TEST_ASSERT(pt_pci_dev_assign(&vm[2], 0x4100) == 0 && iommu_dev == 0x4100U);
+    TEST_ASSERT(rd(&vm[2], 0, 4) == 0x812510ECU);
+    TEST_ASSERT(pt_pci_dev_deassign(&vm[2], 0x4100) == 0);
+    TEST_ASSERT(pci_pt_upstream_ok(pdev(0x4008)));
+    TEST_ASSERT(pt_pci_dev_assign(&vm[2], 0x4008) == 0 && iommu_dev == 0x4008U);
+    TEST_ASSERT(rd(&vm[2], 0x08U << 12, 4) == 0x11E81234U);   /* 00:01.0 */
+    TEST_ASSERT(pt_pci_dev_deassign(&vm[2], 0x4008) == 0);
+}
+
 int main(void)
 {
+    if (CONFIG_PCI_ROOT_BUS != 0U) {    /* the cases below build bus 0 */
+        test_root_bus();
+        goto out;
+    }
     test_scan();
     test_place();
     test_place_4g();
@@ -1030,6 +1074,7 @@ int main(void)
     test_vf_lend();
     test_intx();
     test_switch();
+out:
     printf("pt_pci %s (%d assertions)\n", tests_failed ? "FAIL" : "PASS", tests_run);
     return tests_failed != 0;
 }
