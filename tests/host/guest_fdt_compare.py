@@ -18,10 +18,11 @@ VM1's, and be the only ones.
 
 --host: HOST is the raw QEMU virt tree the DM derived DM.dtb
 from. Only the nodes the guest takes from a host (psci, cpus, timer, the
-GIC) and the DM's own are there; what they take is the host's -- PSCI
-compatible, timer properties, the CPU compatible, the GIC's name -- and
-nothing more (no host ITS, no cpu-map, no PSCI 0.1 ids, the vGIC's
-compatible); the GIC's one child is the hypervisor's vITS.
+GIC, the PL011) and the DM's own are there; what they take is the host's --
+PSCI compatible, timer properties, the CPU compatible, the GIC's name --
+and nothing more (no host ITS, no cpu-map, no PSCI 0.1 ids, the vGIC's
+compatible). A raw tree has no hsm node to name the hypervisor's
+watchdog or vITS, so the guest gets neither, and the GIC no child.
 """
 import subprocess
 import sys
@@ -84,18 +85,18 @@ def host(host_dtb, dm_dtb):
         "psci": [l.strip() for l in d.get("psci", [])],
         "timer": sorted(l.strip() for l in d.get("timer", [])),
         "cpu": compat(d.get("cpus", [])),
-        gic: compat(l for l in d.get(gic, []) if not l.startswith("\t\t\t")),  # not the vITS's
+        gic: compat(d.get(gic, [])),
     }
     errors = []
     names = ["chosen", "memory@40000000", "psci", "cpus", "timer", "pl011@9000000",
-             "watchdog@90c0000", "rtc@9010000", "pcie@3f000000", "apb-clk", gic]
+             "rtc@9010000", "pcie@3f000000", "apb-clk", gic]
     if list(d) != names:
         errors.append(f"nodes: {list(d)}")
     for n in want:
         if want[n] != have[n]:
             errors.append(f"{n}: {have[n]} vs the host's {want[n]}")
     if [l for l in d.get("cpus", []) + d.get(gic, []) if l.startswith("\t\t") and
-            l.endswith("{") and not l.startswith("\t\tcpu@") and l != "\t\tits@8080000 {"] or \
+            l.endswith("{") and not l.startswith("\t\tcpu@")] or \
             ["\t\tcpu@0 {", "\t\tcpu@1 {"] != [l for l in d.get("cpus", []) if l.endswith("{")]:
         errors.append(f"child nodes: {d.get('cpus')} {d.get(gic)}")
     for e in errors:

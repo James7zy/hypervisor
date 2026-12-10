@@ -1007,6 +1007,22 @@ $(BUILD_DIR)/host/guest-ref-vm0.dtb: CPP := cpp
 $(BUILD_DIR)/host/guest-ref-vm0.dtb: $(GUEST_DTS)
 	$(call build_guest_dtb,$@,0)
 
+# each board's Service VM tree against its board.h: the DM takes the
+# hypervisor's devices from that tree.
+$(BUILD_DIR)/host/board_dtb_qemu_test $(BUILD_DIR)/host/board_dtb_rk3588_test: \
+    tests/host/board_dtb_test.c tests/host/host_test.h hypervisor/arch/arm64/board/qemu_virt/board.h \
+    hypervisor/arch/arm64/board/rk3588/board.h
+	@mkdir -p $(dir $@)
+	$(HOST_CC) $(HOST_TEST_CFLAGS) \
+	    -include hypervisor/arch/arm64/board/$(if $(findstring rk3588,$@),rk3588,qemu_virt)/board.h \
+	    -o $@ tests/host/board_dtb_test.c
+
+# and the RK3588 Service VM's: the hypervisor's devices are the board's.
+$(BUILD_DIR)/host/guest-ref-rk3588-vm0.dtb: CPP := cpp
+$(BUILD_DIR)/host/guest-ref-rk3588-vm0.dtb: GUEST_DTS := guest/rk3588.dts
+$(BUILD_DIR)/host/guest-ref-rk3588-vm0.dtb: guest/rk3588.dts
+	$(call build_guest_dtb,$@,0)
+
 $(BUILD_DIR)/host/qemu-virt-host.dtb: tests/host/qemu_virt_host.dts
 	@mkdir -p $(dir $@)
 	$(DTC) -q -I dts -O dtb -o $@ $<
@@ -1258,7 +1274,7 @@ $(BUILD_DIR)/host/vcpu_stats_test: $(HOST_VCPU_STATS_SRCS) tests/host/host_test.
 	@mkdir -p $(dir $@)
 	$(HOST_CC) $(HOST_TEST_CFLAGS) -Ihypervisor/arch/arm64/vmexit -o $@ $(HOST_VCPU_STATS_SRCS)
 
-host-test: $(BUILD_DIR)/host/pause_confirmation_test $(BUILD_DIR)/host/hook_contract_test $(BUILD_DIR)/host/id_filter_test $(BUILD_DIR)/host/setway_test $(BUILD_DIR)/host/smc_route_test $(BUILD_DIR)/host/optee_med_test $(BUILD_DIR)/host/data_abort_test $(BUILD_DIR)/host/host_test $(BUILD_DIR)/host/sched_test $(BUILD_DIR)/host/vcpu_state_race_test $(BUILD_DIR)/host/hypercall_test $(BUILD_DIR)/host/sbuf_test $(BUILD_DIR)/host/s2_test $(BUILD_DIR)/host/el2_pt_test $(BUILD_DIR)/host/stage2_build_linux_test $(BUILD_DIR)/host/stage2_build_svm_test $(BUILD_DIR)/host/stage2_build_carveout_test $(BUILD_DIR)/host/stage2_build_rk3588_test $(BUILD_DIR)/host/insn_decode_test $(BUILD_DIR)/host/io_req_test $(BUILD_DIR)/host/irq_owner_test $(BUILD_DIR)/host/vcpu_stats_test $(BUILD_DIR)/host/virq_test $(BUILD_DIR)/host/ptdev_test $(BUILD_DIR)/host/iommu_test $(BUILD_DIR)/host/pt_mmio_test $(BUILD_DIR)/host/pt_mmio_claim_test $(BUILD_DIR)/host/dm_test $(BUILD_DIR)/host/mem_test $(BUILD_DIR)/host/pl031_test $(BUILD_DIR)/host/pci_ecam_test $(BUILD_DIR)/host/ivshmem_test $(BUILD_DIR)/host/virtio_test $(BUILD_DIR)/host/virtio_mmio_test $(BUILD_DIR)/host/vmmapi_test $(BUILD_DIR)/host/virtio_console_test $(BUILD_DIR)/host/pgpool_test $(BUILD_DIR)/host/npt_test $(BUILD_DIR)/host/ept_test $(BUILD_DIR)/host/vm_memmap_test $(BUILD_DIR)/host/vm_lifecycle_test $(BUILD_DIR)/host/guest_fdt_test $(BUILD_DIR)/host/guest-ref-vm2.dtb $(BUILD_DIR)/host/irq_table_test $(BUILD_DIR)/host/acpi_test $(BUILD_DIR)/host/guest-ref-vm1.dtb $(BUILD_DIR)/host/guest-ref-vm0.dtb $(BUILD_DIR)/host/qemu-virt-host.dtb $(BUILD_DIR)/host/virtio_block_test $(BUILD_DIR)/host/virtio_net_test $(BUILD_DIR)/host/virtio_rnd_test $(BUILD_DIR)/host/virtio_input_test $(BUILD_DIR)/host/virtio_i2c_test $(BUILD_DIR)/host/virtio_gpio_test $(BUILD_DIR)/host/hyper_trace_test $(BUILD_DIR)/host/hsm_ioeventfd_test $(BUILD_DIR)/host/vuart_test $(BUILD_DIR)/host/vuart16550_test $(BUILD_DIR)/host/vwdt_test $(BUILD_DIR)/host/vwdt_esb_test $(BUILD_DIR)/host/vits_test $(BUILD_DIR)/host/instr_emul_test $(BUILD_DIR)/host/guest_fetch_test $(BUILD_DIR)/host/x86_pt_test $(BUILD_DIR)/host/hv_timer_test $(BUILD_DIR)/host/lapic_conv_test $(BUILD_DIR)/host/vlapic_test $(BUILD_DIR)/host/vioapic_test $(BUILD_DIR)/host/x86_boot_test $(BUILD_DIR)/host/x86_guest_layout_test $(BUILD_DIR)/host/dm_x86_load_test \
+host-test: $(BUILD_DIR)/host/pause_confirmation_test $(BUILD_DIR)/host/hook_contract_test $(BUILD_DIR)/host/id_filter_test $(BUILD_DIR)/host/setway_test $(BUILD_DIR)/host/smc_route_test $(BUILD_DIR)/host/optee_med_test $(BUILD_DIR)/host/data_abort_test $(BUILD_DIR)/host/host_test $(BUILD_DIR)/host/sched_test $(BUILD_DIR)/host/vcpu_state_race_test $(BUILD_DIR)/host/hypercall_test $(BUILD_DIR)/host/sbuf_test $(BUILD_DIR)/host/s2_test $(BUILD_DIR)/host/el2_pt_test $(BUILD_DIR)/host/stage2_build_linux_test $(BUILD_DIR)/host/stage2_build_svm_test $(BUILD_DIR)/host/stage2_build_carveout_test $(BUILD_DIR)/host/stage2_build_rk3588_test $(BUILD_DIR)/host/insn_decode_test $(BUILD_DIR)/host/io_req_test $(BUILD_DIR)/host/irq_owner_test $(BUILD_DIR)/host/vcpu_stats_test $(BUILD_DIR)/host/virq_test $(BUILD_DIR)/host/ptdev_test $(BUILD_DIR)/host/iommu_test $(BUILD_DIR)/host/pt_mmio_test $(BUILD_DIR)/host/pt_mmio_claim_test $(BUILD_DIR)/host/dm_test $(BUILD_DIR)/host/mem_test $(BUILD_DIR)/host/pl031_test $(BUILD_DIR)/host/pci_ecam_test $(BUILD_DIR)/host/ivshmem_test $(BUILD_DIR)/host/virtio_test $(BUILD_DIR)/host/virtio_mmio_test $(BUILD_DIR)/host/vmmapi_test $(BUILD_DIR)/host/virtio_console_test $(BUILD_DIR)/host/pgpool_test $(BUILD_DIR)/host/npt_test $(BUILD_DIR)/host/ept_test $(BUILD_DIR)/host/vm_memmap_test $(BUILD_DIR)/host/vm_lifecycle_test $(BUILD_DIR)/host/guest_fdt_test $(BUILD_DIR)/host/guest-ref-vm2.dtb $(BUILD_DIR)/host/irq_table_test $(BUILD_DIR)/host/acpi_test $(BUILD_DIR)/host/guest-ref-vm1.dtb $(BUILD_DIR)/host/guest-ref-vm0.dtb $(BUILD_DIR)/host/guest-ref-rk3588-vm0.dtb $(BUILD_DIR)/host/board_dtb_qemu_test $(BUILD_DIR)/host/board_dtb_rk3588_test $(BUILD_DIR)/host/qemu-virt-host.dtb $(BUILD_DIR)/host/virtio_block_test $(BUILD_DIR)/host/virtio_net_test $(BUILD_DIR)/host/virtio_rnd_test $(BUILD_DIR)/host/virtio_input_test $(BUILD_DIR)/host/virtio_i2c_test $(BUILD_DIR)/host/virtio_gpio_test $(BUILD_DIR)/host/hyper_trace_test $(BUILD_DIR)/host/hsm_ioeventfd_test $(BUILD_DIR)/host/vuart_test $(BUILD_DIR)/host/vuart16550_test $(BUILD_DIR)/host/vwdt_test $(BUILD_DIR)/host/vwdt_esb_test $(BUILD_DIR)/host/vits_test $(BUILD_DIR)/host/instr_emul_test $(BUILD_DIR)/host/guest_fetch_test $(BUILD_DIR)/host/x86_pt_test $(BUILD_DIR)/host/hv_timer_test $(BUILD_DIR)/host/lapic_conv_test $(BUILD_DIR)/host/vlapic_test $(BUILD_DIR)/host/vioapic_test $(BUILD_DIR)/host/x86_boot_test $(BUILD_DIR)/host/x86_guest_layout_test $(BUILD_DIR)/host/dm_x86_load_test \
     $(BUILD_DIR)/host/pci_core_test $(BUILD_DIR)/host/pci_conf1_test $(BUILD_DIR)/host/x86_io_fwd_test \
     $(BUILD_DIR)/host/x86_pci_test $(BUILD_DIR)/host/pci_vdev_test $(BUILD_DIR)/host/pt_pci_test $(BUILD_DIR)/host/x86_ioapic_test $(BUILD_DIR)/host/amdvi_test $(BUILD_DIR)/host/vtd_test $(BUILD_DIR)/host/smmuv3_test $(BUILD_DIR)/host/gic_its_test \
     $(BUILD_DIR)/host/virtio_pci_test $(BUILD_DIR)/host/x86_vmexit_test $(BUILD_DIR)/host/x86_vmx_test
@@ -1304,7 +1320,10 @@ host-test: $(BUILD_DIR)/host/pause_confirmation_test $(BUILD_DIR)/host/hook_cont
 	$(BUILD_DIR)/host/vm_memmap_test
 	$(BUILD_DIR)/host/vm_lifecycle_test
 	$(BUILD_DIR)/host/guest_fdt_test $(BUILD_DIR)/host/guest-ref-vm0.dtb $(BUILD_DIR)/host/qemu-virt-host.dtb \
-	    $(BUILD_DIR)/host/guest-dm.dtb $(BUILD_DIR)/host/guest-dm-virtio.dtb $(BUILD_DIR)/host/guest-dm-qemu.dtb
+	    $(BUILD_DIR)/host/guest-dm.dtb $(BUILD_DIR)/host/guest-dm-virtio.dtb $(BUILD_DIR)/host/guest-dm-qemu.dtb \
+	    $(BUILD_DIR)/host/guest-ref-rk3588-vm0.dtb
+	$(BUILD_DIR)/host/board_dtb_qemu_test $(BUILD_DIR)/host/guest-ref-vm0.dtb
+	$(BUILD_DIR)/host/board_dtb_rk3588_test $(BUILD_DIR)/host/guest-ref-rk3588-vm0.dtb
 	python3 tests/host/guest_fdt_compare.py $(BUILD_DIR)/host/guest-ref-vm2.dtb $(BUILD_DIR)/host/guest-dm.dtb
 	python3 tests/host/guest_fdt_compare.py --virtio $(BUILD_DIR)/host/guest-ref-vm1.dtb $(BUILD_DIR)/host/guest-dm-virtio.dtb
 	python3 tests/host/guest_fdt_compare.py --host $(BUILD_DIR)/host/qemu-virt-host.dtb $(BUILD_DIR)/host/guest-dm-qemu.dtb

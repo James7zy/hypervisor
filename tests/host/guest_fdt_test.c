@@ -2,9 +2,10 @@
 /* ADR-0039: the DM's guest device tree. Bounds and header here; the
  * tree itself is written out for guest_fdt_compare.py to check against
  * guest/qemu_virt.dts with dtc.
- * usage: guest_fdt_test VM0.dtb QEMU.dtb OUT.dtb OUT-virtio.dtb OUT-qemu.dtb
+ * usage: guest_fdt_test VM0.dtb QEMU.dtb OUT.dtb OUT-virtio.dtb OUT-qemu.dtb RK.dtb
  * the tree is derived from a host tree -- VM0.dtb, the
- * Service VM's, and QEMU.dtb, a raw QEMU virt one (qemu_virt_host.dts). */
+ * Service VM's, QEMU.dtb, a raw QEMU virt one (qemu_virt_host.dts), and
+ * RK.dtb, the RK3588 Service VM's (guest/rk3588.dts). */
 #define _GNU_SOURCE             /* memmem */
 #include <stdio.h>
 #include <string.h>
@@ -17,7 +18,7 @@ int tests_failed;
 #define PH_GIC_HOST 1U       /* the phandle dtc gives the VM0 DTS's GIC */
 
 static uint8_t buf[0x4000];
-static uint8_t vm0[0x4000], qemu[0x4000], bent[0x4000];
+static uint8_t vm0[0x4000], qemu[0x4000], rk[0x4000], bent[0x4000];
 
 static uint32_t be32(const uint8_t *p)
 {
@@ -90,8 +91,8 @@ static int refused_cell(struct guest_dt *dt, size_t len, const char *name, uint3
 
 int main(int argc, char **argv)
 {
-    if (argc != 6) {
-        fprintf(stderr, "usage: %s VM0.dtb QEMU.dtb OUT.dtb OUT-virtio.dtb OUT-qemu.dtb\n", argv[0]);
+    if (argc != 7) {
+        fprintf(stderr, "usage: %s VM0.dtb QEMU.dtb OUT.dtb OUT-virtio.dtb OUT-qemu.dtb RK.dtb\n", argv[0]);
         return 2;
     }
     size_t vm0_len = load(argv[1], vm0, sizeof(vm0)), qemu_len = load(argv[2], qemu, sizeof(qemu));
@@ -183,17 +184,41 @@ int main(int argc, char **argv)
     TEST_ASSERT(nv > n);
     save(argv[4], tight, nv);
 
-    /* the guest's tree is itself a host tree that gives the
-     * same tree back; QEMU's own tree works too (compare.py --host). */
+    /* the guest's tree is itself a host tree, but without the
+     * Service VM's hsm node: the same tree, less the hypervisor's watchdog
+     * and vITS (and so the msi-map). QEMU's own tree works the same way
+     * (compare.py --host). */
     bad = dt;
     bad.host = buf;
     bad.host_len = n;
-    TEST_ASSERT(guest_fdt_build(tight, sizeof(tight), &bad) == n && memcmp(tight, buf, n) == 0);
+    size_t ng = guest_fdt_build(tight, sizeof(tight), &bad);
+    TEST_ASSERT(ng > 56 && ng < n);
+    TEST_ASSERT(memmem(tight, ng, "pl011@9000000", 14) != NULL && memmem(tight, ng, "watchdog@", 9) == NULL &&
+                memmem(tight, ng, "its@", 4) == NULL && memmem(tight, ng, "msi-map", 8) == NULL);
     bad.host = qemu;
     bad.host_len = qemu_len;
     size_t nq = guest_fdt_build(tight, sizeof(tight), &bad);
     TEST_ASSERT(nq > 0);
     save(argv[5], tight, nq);
+
+    /* The RK3588 Service VM's tree: the vGIC and vuart where the board has
+     * them (GICD 0xfe600000, UART2 on SPI 333), no watchdog or vITS -- the
+     * board's hsm node names neither -- so no msi-map either. */
+    size_t rk_len = load(argv[6], rk, sizeof(rk));
+    static const uint8_t rk_gicd[16] = { 0, 0, 0, 0, 0xfe, 0x60, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0 };
+    static const uint8_t rk_uart_irq[12] = { 0, 0, 0, 0, 0, 0, 0x01, 0x4d, 0, 0, 0, 4 };
+    TEST_ASSERT(rk_len > 0);
+    bad = dt;
+    bad.host = rk;
+    bad.host_len = rk_len;
+    size_t nk = guest_fdt_build(tight, sizeof(tight), &bad);
+    TEST_ASSERT(nk > 56);
+    TEST_ASSERT(memmem(tight, nk, rk_gicd, sizeof(rk_gicd)) != NULL &&
+                memmem(tight, nk, "pl011@feb50000", 15) != NULL &&
+                memmem(tight, nk, "/pl011@feb50000", 16) != NULL &&
+                memmem(tight, nk, rk_uart_irq, sizeof(rk_uart_irq)) != NULL);
+    TEST_ASSERT(memmem(tight, nk, "watchdog@", 9) == NULL && memmem(tight, nk, "its@", 4) == NULL &&
+                memmem(tight, nk, "msi-map", 8) == NULL && memmem(tight, nk, "pcie@3f000000", 14) != NULL);
 
     /* A host tree that is missing, cut short or whose blocks overrun it. */
     bad = dt;
@@ -221,17 +246,29 @@ int main(int argc, char **argv)
 
     /* A host tree without a node the guest takes, or one the hypervisor
      * does not provide that way: no PSCI 0.2+, no armv8 timer, no CPU, no
-     * timer interrupts, a GIC that is not v3, not at the layout's GICD or
-     * GICR, not the interrupt parent, or with four interrupt cells; reg
-     * not in two cells. */
+     * timer interrupts, a GIC that is not v3, not the interrupt parent, or
+     * with four interrupt cells, no PL011; reg not in two cells. A device
+     * of the hypervisor's in a window of the DM's layout or on one of its
+     * lines: the GICD or the GICR on the RTC page, the vuart on the RTC
+     * page or on an INTx line, the watchdog on a virtio line, the vITS
+     * in PCI MMIO. Malformed hsm properties, a zero or wrapping size. */
     static const struct { const char *from, *to; size_t n; } names[] = {
         { "arm,psci-", "arm,psci_", 9 },
         { "arm,armv8-timer", "arm,armv9-timer", 15 },
         { "cpu\0", "cpx\0", 4 },
         { "interrupts\0", "interruptz\0", 11 },
         { "arm,gic-v3", "arm,gic-v2", 10 },
-        { "\0\0\0\0\x08\0\0\0\0\0\0\0\0\x01\0\0", "\0\0\0\0\x08\x01\0\0\0\0\0\0\0\x01\0\0", 16 },
-        { "\0\0\0\0\x08\x0A\0\0\0\0\0\0\0\x04\0\0", "\0\0\0\0\x08\x0C\0\0\0\0\0\0\0\x04\0\0", 16 },
+        { "arm,pl011", "arm,pl012", 9 },
+        { "\0\0\0\0\x08\0\0\0\0\0\0\0\0\x01\0\0", "\0\0\0\0\x09\x01\0\0\0\0\0\0\0\x01\0\0", 16 },
+        { "\0\0\0\0\x08\x0A\0\0\0\0\0\0\0\x04\0\0", "\0\0\0\0\x09\x01\0\0\0\0\0\0\0\x04\0\0", 16 },
+        { "\0\0\0\0\x09\0\0\0\0\0\0\0\0\0\x10\0", "\0\0\0\0\x09\x01\0\0\0\0\0\0\0\0\x10\0", 16 },
+        { "\0\0\0\0\0\0\0\x01\0\0\0\x04", "\0\0\0\0\0\0\0\x03\0\0\0\x04", 12 },
+        { "\0\0\0\0\x09\x0c\0\0\0\0\0\x0a", "\0\0\0\0\x09\x0c\0\0\0\0\0\x41", 12 },
+        { "\0\0\0\0\x09\x0c\0\0\0\0\0\x0a", "\0\0\0\0\0\0\0\0\0\0\0\x0a", 12 },
+        { "\0\0\0\0\x08\x08\0\0", "\0\0\0\0\x10\0\0\0", 8 },
+        /* a GICD of size 0; a vuart whose size wraps past 2^64 */
+        { "\0\0\0\0\x08\0\0\0\0\0\0\0\0\x01\0\0", "\0\0\0\0\x08\0\0\0\0\0\0\0\0\0\0\0", 16 },
+        { "\0\0\0\0\x09\0\0\0\0\0\0\0\0\0\x10\0", "\0\0\0\0\x09\0\0\0\xff\xff\xff\xff\xff\xff\xff\xff", 16 },
     };
     for (size_t i = 0; i < sizeof(names) / sizeof(names[0]); i++) {
         TEST_ASSERT(bend(vm0, vm0_len, names[i].from, names[i].to, names[i].n));
