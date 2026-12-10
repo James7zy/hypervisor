@@ -178,6 +178,13 @@ static void test_assign_release(void)
     TEST_ASSERT(iommu_assign(&vm[2], 0x28) == -1);
     TEST_ASSERT(iommu_assign(&vm[1], 0x28) == -1);
     TEST_ASSERT(log_is(""));
+    /* A group: refused while another VM holds one in it, not for its own. */
+    TEST_ASSERT(iommu_assign_group(&vm[2], 0x40, 0x20, 0x4F) == -1);
+    TEST_ASSERT(log_is(""));
+    TEST_ASSERT(iommu_assign_group(&vm[1], 0x40, 0x20, 0x4F) == 0);
+    TEST_ASSERT(log_is("A1:0x40 "));
+    TEST_ASSERT(iommu_release(&vm[1], 0x40) == 0);
+    TEST_ASSERT(log_is("D:0x40 "));
     /* Only the owner releases. */
     TEST_ASSERT(iommu_release(&vm[2], 0x28) == -1);
     TEST_ASSERT(log_is(""));

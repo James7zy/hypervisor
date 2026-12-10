@@ -1,2 +1,2 @@
 [hv] SMMUv3 at 0x9050000: no stage 2, no DMA passthrough
-[hv] VM1: PCI 0x10 not assigned (no SMMU, or the SMMU refused)
+[hv] VM1: PCI 0x10 not assigned (no SMMU, the SMMU refused, or another VM holds one of 0x10-0x10)

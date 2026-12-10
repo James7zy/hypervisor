@@ -1646,6 +1646,38 @@ def run(log):
         print("INTx behind a root port: real-time VM2 --pt 0x300 (edu behind a root port, seen at 00:07.0), "
               "the hypervisor bound INTID 38; edu DMA through its RAM ok, 0x80080000 blocked, 4 INTx on "
               "INTID 38; e1000e behind its port bound INTID 35 the same way", flush=True)
+        # Behind a switch: rp9 -> upstream port 04:00.0 -> downstream ports
+        # 05:00.0 and 05:01.0 (QEMU's have no ACS: the root port's subtree
+        # is one isolation group), an edu below each. VM2 is given the one
+        # below 05:01.0 (host 07:00.0), seen at that port's 00:01.0; its INTA
+        # reaches the root port as INTB, host line 37, while VM2's
+        # interrupt-map gives slot 1 line 36.
+        mark = len(q.transcript)
+        q.command(f"/hyper-dm --vmid 2 --kernel /vm2/Image --ramdisk /vm2/initrd.cpio.gz --bootargs '{VM2_ARGS}' "
+                  "--cpu_affinity 3,2 --rtvm --pt 0x700 > /tmp/dm8.log 2>&1 & echo $! > /tmp/dm8.pid")
+        vm2_shell(q)
+        assert re.search(r"^\[hv\] PCI 7:0\.0 1234:11e8 -> VM2\n(?:.*\n)*?\[hv\]   seen by VM2 at 0:1\.0$",
+                         q.transcript[mark:], re.M), "no switch assign line"
+        assert re.search(r"^\[hv\] VM2: PCI 7:0\.0 INTx -> line 37 \(VM2's 36\)$", q.transcript[mark:], re.M), \
+            "no swizzled INTx line"
+        q.focus(0)
+        dm8 = q.command("kill -TERM $(cat /tmp/dm8.pid); wait $(cat /tmp/dm8.pid); echo rc=$?; cat /tmp/dm8.log",
+                        timeout=30)
+        assert "rc=0" in dm8.splitlines() and "dm: vm2 device 0x700 INTx: the hypervisor's line, bound" in dm8, dm8
+        q.focus(2)
+        lines, row = edu_dma(q.command("dmesg -c > /dev/null; insmod /edu_dma.ko outside=0x80080000; "
+                                       "dmesg | grep edu_dma:; grep edu_dma /proc/interrupts", timeout=30))
+        assert row == (36, 4) and len(lines) == 4 and lines[1:] == EDU_DMA_OK[1:] and \
+            re.fullmatch(EDU_DMA_OK[0].replace("00:02.0", "00:01.0").format(r"\d+"), lines[0]), (lines, row)
+        q.send("poweroff -f\n")
+        q.wait(r"^\[hv\] PSCI: VM2 SYSTEM_OFF - stopping all vCPUs\n", 30)
+        q.focus(0)
+        got = [l for l in q.command("/hsm_test 0 vmop pause 2; /hsm_test 0 vmop destroy 2", timeout=30).splitlines()
+               if l.startswith("HSM: ")]
+        assert got == ["HSM: vm0 pause rc 0", "HSM: vm0 destroy rc 0"], got
+        print("Behind a switch: real-time VM2 --pt 0x700 (edu below a switch's downstream port 05:01.0, seen at "
+              "00:01.0): host line 37 (INTB at the root port), VM2's 36; edu DMA through its RAM ok, 0x80080000 "
+              "blocked, 4 INTx on VM2's INTID 36", flush=True)
         # SR-IOV hand-off: VM1 holds QEMU's igb PF (host 02:00.0, seen at
         # 00:05.0) and turns two VFs on; the DM lends VF 0 (02:10.0) to a
         # real-time VM2, which sees it at 00:05.0 and drives it with igbvf

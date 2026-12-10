@@ -210,7 +210,7 @@ static void test_scan(void)
                 (reg(0x40, 0x18) & 0xFFFFFFU) == 0x020200U);
     TEST_ASSERT(pdev(PCI_BDF(2, 0, 0)) != NULL && pdev(0x40)->bar[0].size == 0x1000U &&
                 pdev(0x40)->bar[1].size == 0U && pdev(0x10)->sec == 0U);
-    TEST_ASSERT(pdev(0x40)->root_port && !pdev(0x20)->root_port && !pdev(0x10)->root_port);
+    TEST_ASSERT(pdev(0x40)->port == PCI_PORT_ROOT && pdev(0x20)->port == 0U && pdev(0x10)->port == 0U);
     TEST_ASSERT(pdev(0x10)->vendor == 0x1234U && pdev(0x10)->device == 0x11E8U &&
                 pdev(0x10)->cls == 0x00FFU);
     TEST_ASSERT(pdev(0x08)->bar[0].io && pdev(0x08)->bar[0].size == 0x20U);
@@ -376,10 +376,14 @@ static u32 iommu_dev, maps, unmaps, released;
 static u64 map_ipa, map_pa, map_len;
 static u32 map_prot;
 
-int iommu_assign(struct vm *m, u32 dev)
+static u32 grp_lo, grp_hi;
+
+int iommu_assign_group(struct vm *m, u32 dev, u32 lo, u32 hi)
 {
     (void)m;
     iommu_dev = dev;
+    grp_lo = lo;
+    grp_hi = hi;
     return iommu_rc;
 }
 
@@ -916,16 +920,100 @@ static void test_intx(void)
     wr(&vm[2], pf + 0x04, 2, 0x0002);
     TEST_ASSERT((reg(0x100, 0x04) & 0x400U) == 0U);
     released_line = 0;
-    /* an ARI function past 7 behind a port: the swizzle moves its pin */
-    ((struct pci_pdev *)pdev(0x100))->bdf = 0x108;
-    TEST_ASSERT(pt_pci_dev_intx(&vm[2], 0x108) == VM_DEV_ENODEV);
-    ((struct pci_pdev *)pdev(0x108))->bdf = 0x100;
     TEST_ASSERT(pt_pci_dev_deassign(&vm[2], 0x100) == 0 && released_line == 36U);
     /* a bus-0 function: its own slot (VM1's static 00:02.0, INTA) */
     TEST_ASSERT(assign(0x10, 0) == 0);
     lookup(0x10)->cs[0x3D] = 1;
     TEST_ASSERT(pt_pci_dev_intx(&vm[1], 0x10) == 0 && bound_vm == &vm[1] && bound_line == 37U);
     TEST_ASSERT(assign(0, 0) == 0);
+    bound_vm = NULL;
+}
+
+/* `f` a PCIe port of Device/Port Type `type`. */
+static void pcie(struct fn *f, u32 type)
+{
+    f->cs[0x06] = 0x10;
+    f->cs[0x34] = 0x40;
+    put32(f->cs, 0x40, (0x02U | type << 4) << 16 | 0x10U);
+}
+
+/* A switch behind a root port at 00:09.0: upstream port 01:00.0,
+ * downstream ports 02:00.0 (with ACS) and 02:01.0 (without), a function
+ * below each. The ACS one's isolation is turned on; a function passes
+ * through PCIe ports only, each forwarding; while one downstream port
+ * lacks ACS, its group is the root port's subtree; its INTx is swizzled
+ * up to the root port's slot, and its VM's line is its own slot's. */
+static void test_switch(void)
+{
+    struct pci_pdev *dn1;
+    struct fn *f;
+    u32 lo, hi, slot = 0;
+
+    nfns = 0;
+    add(PCI_BDF(0, 0, 0), 0x00081B36U, 0x0600U, 0);
+    pcie(add(PCI_BDF(0, 9, 0), 0x000C1B36U, 0x0604U, 1), PCI_PORT_ROOT);
+    pcie(add(PCI_BDF(1, 0, 0), 0x8232104CU, 0x0604U, 1), PCI_PORT_UP);
+    f = add(PCI_BDF(2, 0, 0), 0x8233104CU, 0x0604U, 1);
+    pcie(f, PCI_PORT_DOWN);
+    put32(f->cs, 0x100, 0x0001000DU);                       /* ACS */
+    put32(f->cs, 0x104, 0x0000005FU);                       /* SV TB RR CR UF DT; control 0 */
+    pcie(add(PCI_BDF(2, 1, 0), 0x8233104CU, 0x0604U, 1), PCI_PORT_DOWN);
+    for (u32 b = 3; b <= 4U; b++) {
+        f = add(PCI_BDF(b, 0, 0), 0x11E81234U, 0x00FFU, 0);
+        bar(f, 0, 0x100000, 0);
+        f->cs[0x3D] = 1;                                    /* INTA */
+    }
+    pt_pci_init();
+    dn1 = (struct pci_pdev *)pdev(0x208);
+    TEST_ASSERT(pdev(0x200)->acs && reg(0x200, 0x104) >> 16 == 0x1DU && !dn1->acs);
+    TEST_ASSERT(pdev(0x200)->sec == 3U && dn1->sec == 4U && pdev(0x48)->sub == 4U);
+    TEST_ASSERT(pci_pt_upstream_ok(pdev(0x300)) && pci_pt_upstream_ok(pdev(0x400)));
+    pci_pt_group(pdev(0x300), &lo, &hi);
+    TEST_ASSERT(lo == 0x100U && hi == 0x4FFU);
+    dn1->acs = true;
+    pci_pt_group(pdev(0x400), &lo, &hi);
+    TEST_ASSERT(lo == 0x400U && hi == 0x400U);
+    pci_pt_group(pdev(0x48), &lo, &hi);                     /* bus 0: alone */
+    TEST_ASSERT(lo == 0x48U && hi == 0x48U);
+    dn1->acs = false;
+    /* INTA below device 1 arrives as INTB; below device 0 as INTA */
+    TEST_ASSERT(pci_intx_route(0x400, 1, &slot) == 2U && slot == 9U);
+    TEST_ASSERT(pci_intx_route(0x300, 4, &slot) == 4U && slot == 9U);
+    TEST_ASSERT(pci_intx_route(0x48, 3, &slot) == 3U && slot == 9U);
+    /* a bridge not forwarding, a downstream port's parent not an
+     * upstream port, a root port off bus 0, a PCIe-to-PCI bridge: refused */
+    lookup(0x100)->cs[0x04] &= (u8)~2U;
+    TEST_ASSERT(!pci_pt_upstream_ok(pdev(0x400)));
+    lookup(0x100)->cs[0x04] |= 2U;
+    for (u32 t = 0; t < 4U; t++) {
+        static const u8 bad[] = { PCI_PORT_DOWN, PCI_PORT_ROOT, 7U, 0U };
+
+        ((struct pci_pdev *)pdev(0x100))->port = bad[t];
+        TEST_ASSERT(!pci_pt_upstream_ok(pdev(0x400)));
+    }
+    ((struct pci_pdev *)pdev(0x100))->port = PCI_PORT_UP;
+    dn1->port = PCI_PORT_UP;                                /* a function right under an upstream port */
+    TEST_ASSERT(!pci_pt_upstream_ok(pdev(0x400)));
+    dn1->port = PCI_PORT_ROOT;                              /* a root port off bus 0 */
+    TEST_ASSERT(!pci_pt_upstream_ok(pdev(0x400)));
+    dn1->port = PCI_PORT_DOWN;
+    pt_pci_vm_release(&vm[2]);                              /* what the earlier cases left */
+    TEST_ASSERT(pt_pci_vm_assign(&vm[2]) == 0);
+    /* 04:00.0's BAR is under VM0's device window: VM0 drives it raw, so
+     * no peer in its group goes anywhere while 02:01.0 lacks ACS. With
+     * ACS, VM2 takes 03:00.0 alone, sees it at 00:00.0; its INTx is line
+     * 36 (slot 9, INTA) on the host, 35 (slot 0) in VM2. */
+    TEST_ASSERT(pt_pci_dev_assign(&vm[2], 0x400) == VM_DEV_EBUSY);
+    iommu_dev = 0;
+    TEST_ASSERT(pt_pci_dev_assign(&vm[2], 0x300) == VM_DEV_EBUSY && iommu_dev == 0U);
+    dn1->acs = true;
+    TEST_ASSERT(pt_pci_dev_assign(&vm[2], 0x300) == 0 && iommu_dev == 0x300U &&
+                grp_lo == 0x300U && grp_hi == 0x300U);
+    TEST_ASSERT(rd(&vm[2], 0, 4) == 0x11E81234U);
+    TEST_ASSERT(pt_pci_dev_intx(&vm[2], 0x300) == 0 && bound_vm == &vm[2] && bound_line == 36U &&
+                bound_virt == 35U);
+    released_line = 0;
+    TEST_ASSERT(pt_pci_dev_deassign(&vm[2], 0x300) == 0 && released_line == 36U);
     bound_vm = NULL;
 }
 
@@ -941,6 +1029,7 @@ int main(void)
     test_sriov_view();
     test_vf_lend();
     test_intx();
+    test_switch();
     printf("pt_pci %s (%d assertions)\n", tests_failed ? "FAIL" : "PASS", tests_run);
     return tests_failed != 0;
 }

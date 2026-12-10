@@ -2106,7 +2106,12 @@ LINUX_BUILD_DIR ?= build/test-linux
 LINUX_QEMU_ARGS := -machine iommu=smmuv3,highmem-ecam=off -device edu,addr=2,dma_mask=0xffffffff \
                    -device pcie-root-port,id=rp4,addr=4,chassis=4 -device e1000e,bus=rp4,romfile= \
                    -device pcie-root-port,id=rp5,addr=5,chassis=5 -device igb,bus=rp5,romfile= \
-                   -device pcie-root-port,id=rp7,addr=7,chassis=7 -device edu,bus=rp7,dma_mask=0xffffffff
+                   -device pcie-root-port,id=rp7,addr=7,chassis=7 -device edu,bus=rp7,dma_mask=0xffffffff \
+                   -device pcie-root-port,id=rp9,addr=9,chassis=9 -device x3130-upstream,id=up9,bus=rp9 \
+                   -device xio3130-downstream,id=dn0,bus=up9,addr=0,chassis=10,slot=0 \
+                   -device edu,bus=dn0,dma_mask=0xffffffff \
+                   -device xio3130-downstream,id=dn1,bus=up9,addr=1,chassis=11,slot=1 \
+                   -device edu,bus=dn1,dma_mask=0xffffffff
 LINUX_GATE_ENV  := HYPERVISOR_ELF=$(LINUX_BUILD_DIR)/hypervisor.elf \
                    GUEST_DTB=$(LINUX_BUILD_DIR)/guest/guest.dtb \
                    GUEST_DTB1=$(LINUX_BUILD_DIR)/guest/guest-vm1.dtb \
