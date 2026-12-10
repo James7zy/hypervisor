@@ -75,6 +75,8 @@
   附本仓库为什么手写 `ldxr/stxr` 而不用 `__atomic_*`(outline atomics)。
 - [arm/vgic-debug-logging.md](arm/vgic-debug-logging.md) — `CONFIG_DEBUG_VGIC` 的开启、
   当前 3 个打印点（GICD/GICR + timer HW 注入）及诊断限制；没有 SPI/SGI 日志点。
+- [arm/rk3588-hardware-inventory.md](arm/rk3588-hardware-inventory.md) — **RK3588 硬件盘点**：
+  哪些主设备经过 SMMU-600 / rk-iommu / 没有 IOMMU，直通白名单；GIC 为 GICv3（ITS 无 vLPI）；板上 CNTHP 抢占已核实。
 
 ## x86-64(`x86/`)— 对照参考
 
