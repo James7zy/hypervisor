@@ -1616,6 +1616,73 @@ def run(log):
               f"seen at 00:04.0), DM exited: 5 MSI-X vectors each on its own "
               f"({mchips[0]}, rows {mrows}); vector 2 masked: not delivered, PBA 0x4; unmasked: delivered once, "
               f"PBA 0x0", flush=True)
+        # SR-IOV hand-off: VM1 holds QEMU's igb PF (host 02:00.0, seen at
+        # 00:05.0) and turns two VFs on; the DM lends VF 0 (02:10.0) to a
+        # real-time VM2, which sees it at 00:05.0 and drives it with igbvf
+        # (link from the PF over the mailbox, MSI-X through the vITS).
+        # Meanwhile VM1 reads the VF as absent and its VF Enable clear
+        # waits (SR-IOV Control at 0x168 keeps VFE); VM2's destroy gives
+        # the VF back, and the clear follows.
+        t0 = time.monotonic()
+        pf, vf = "/sys/bus/pci/devices/0000:00:05.0", "/sys/bus/pci/devices/0000:00:15.0"
+        up = ("n=$(ls {d}/net) && ip link set $n up && i=0; "
+              "while [ \"$(cat /sys/class/net/$n/carrier 2>/dev/null)\" != 1 ] && [ $i -lt 10 ]; do "
+              "sleep 1; i=$((i+1)); done; echo carrier=$(cat /sys/class/net/$n/carrier)")
+        ctl = f"ctl=$(od -An -tx2 -j 0x168 -N2 {pf}/config | tr -d \" \")"
+        q.focus(1)
+        on = q.command("insmod /i2c-core.ko 2>/dev/null; insmod /i2c-algo-bit.ko && insmod /igb.ko && " +
+                       up.format(d=pf) + f" && echo 0 > {pf}/sriov_drivers_autoprobe && "
+                       f"echo 2 > {pf}/sriov_numvfs && echo vfs=$(cat {pf}/sriov_numvfs) "
+                       f"id=$(od -An -tx4 -N4 {vf}/config | tr -d \" \")", timeout=30)
+        assert re.search(r"^carrier=1$", on, re.M) and re.search(r"^vfs=2 id=10ca8086$", on, re.M), on
+        q.focus(0)
+        mark = len(q.transcript)
+        q.command(f"/hyper-dm --vmid 2 --kernel /vm2/Image --ramdisk /vm2/initrd.cpio.gz --bootargs '{VM2_ARGS}' "
+                  "--cpu_affinity 3,2 --rtvm --pt 0x280 > /tmp/dm6.log 2>&1 & echo $! > /tmp/dm6.pid")
+        vm2_shell(q)
+        assert re.search(r"^\[hv\] PCI 2:10\.0 8086:10ca -> VM2\n(?:.*\n)*?\[hv\]   seen by VM2 at 0:5\.0$",
+                         q.transcript[mark:], re.M), "no VF assign line"
+        q.focus(0)
+        dm6 = q.command("kill -TERM $(cat /tmp/dm6.pid); wait $(cat /tmp/dm6.pid); echo rc=$?; cat /tmp/dm6.log",
+                        timeout=30)
+        assert "rc=0" in dm6.splitlines() and "dm: vm2 real-time, left running" in dm6 and \
+            "dm: vm2 device 0x280 INTx: none, MSI only" in dm6, dm6
+        q.focus(2)
+        # igbvf's watchdog raises its rx vector every 2 s once the link is up
+        vf2 = q.command("insmod /igbvf.ko && " + up.format(d="/sys/bus/pci/devices/0000:00:05.0") +
+                        " && sleep 3 && echo $(grep ITS-PCI-MSIX-0000:00:05.0 /proc/interrupts | "
+                        "awk '{n++; s+=$2+$3} END{print \"msix=\" n \" irqs=\" s}')", timeout=30)
+        m = re.search(r"^msix=3 irqs=(\d+)$", vf2, re.M)
+        assert re.search(r"^carrier=1$", vf2, re.M) and m and int(m.group(1)) > 0, vf2
+        q.focus(1)
+        held = q.command(f"echo id=$(od -An -tx4 -N4 {vf}/config | tr -d \" \"); echo 0 > {pf}/sriov_numvfs; "
+                         f"echo vfs=$(cat {pf}/sriov_numvfs) {ctl}", timeout=30)
+        m = re.search(r"^vfs=0 ctl=([0-9a-f]{4})$", held, re.M)
+        assert re.search(r"^id=ffffffff$", held, re.M) and m and int(m.group(1), 16) & 9 == 9, held
+        q.focus(2)
+        # the VF still answers in VM2: its class dword is the device's own
+        # (all ones were it off); its link does not come back: VM1's igb,
+        # its VFs off, answers no VF mailbox
+        still = q.command("echo cls=$(od -An -tx4 -j8 -N4 /sys/bus/pci/devices/0000:00:05.0/config | tr -d \" \")")
+        assert re.search(r"^cls=02000001$", still, re.M), still
+        q.send("poweroff -f\n")
+        q.wait(r"^\[hv\] PSCI: VM2 SYSTEM_OFF - stopping all vCPUs\n", 30)
+        q.focus(0)
+        mark = len(q.transcript)
+        got = [l for l in q.command("/hsm_test 0 vmop pause 2; /hsm_test 0 vmop destroy 2", timeout=30).splitlines()
+               if l.startswith("HSM: ")]
+        assert got == ["HSM: vm0 pause rc 0", "HSM: vm0 destroy rc 0"], got
+        assert re.search(r"^\[hv\] VM2: PCI 2:10\.0 quiesced\n(?:.*\n)*?\[hv\] SMMUv3: StreamID 0x280 "
+                         r"detached, aborted again$", q.transcript[mark:], re.M), q.transcript[mark:]
+        q.focus(1)
+        off = q.command(f"echo {ctl}")
+        m = re.search(r"^ctl=([0-9a-f]{4})$", off, re.M)
+        assert m and int(m.group(1), 16) & 9 == 0, off
+        q.focus(0)
+        print(f"SR-IOV: VM1 holds the igb PF and turns 2 VFs on; DM --rtvm --pt 0x280 lends VF 0 to VM2 "
+              f"(seen at 00:05.0): igbvf link up, its 3 MSI-X vectors delivered through the vITS; meanwhile VM1 reads it all-ones "
+              f"and its VF Enable clear waits; VM2 destroyed: quiesced, StreamID detached, VFs then off "
+              f"({time.monotonic() - t0:.0f} s)", flush=True)
         # ADR-0038: the DM launches the post-launched VM2 on
         # 128 MB of its own memory -- the HSM pins and maps it -- and the
         # guest's store into its last 8 bytes shows up in the DM's buffer;
