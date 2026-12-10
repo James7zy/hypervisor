@@ -131,6 +131,11 @@
          * is mapped into this Service VM at IPA 0x1_0000_0000
          * (board.h BOARD_PEER_RAM_IPA). <vmid  gpa(2)  ipa(2)  size(2)>. */
         hyper,peer-ram = <1  0x0 0x40000000  0x1 0x00000000  0x0 0x10000000>;
+        /* what the hypervisor gives the VMs the DM launches beyond this
+         * VM's own devices, for the trees the DM builds: the SP805 (board.h
+         * BOARD_VWDT_*, <addr(2) spi>) and the vITS (BOARD_GIC_ITS_BASE). */
+        hyper,guest-watchdog = <0x0 0x090c0000 10>;
+        hyper,guest-its = <0x0 0x08080000>;
 #endif
     };
 

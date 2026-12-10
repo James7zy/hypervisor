@@ -2,8 +2,9 @@
 /* ADR-0039: a flattened device tree builder (version 17) and the ARM guest
  * tree the DM gives a VM it launches -- the nodes guest/qemu_virt.dts gives
  * VM2 (HV_VM=2), with the DM's RAM in the memory node. The psci,
- * cpus, timer and the GIC are taken from the Service VM's own tree, every
- * other host node is left out; a bounds-checked reader below, no libfdt.
+ * cpus, timer, the GIC and the vuart are taken from the Service VM's own
+ * tree, the hypervisor's watchdog and vITS from its hsm node; every other
+ * host node is left out; a bounds-checked reader below, no libfdt.
  * ponytail: the reader only finds nodes and properties; editing a tree in
  * place (passthrough nodes, a user DTB) -> evaluate libfdt then. */
 #include <stdio.h>
@@ -269,20 +270,26 @@ static int prop_is(const struct host *h, size_t node, const char *name, uint32_t
 
 /* The bodies of the host nodes the guest takes. */
 struct from_host {
-    size_t psci, cpu, timer, gic;
+    size_t psci, cpu, timer, gic, uart;
     const char *gic_name;
+    /* the hypervisor's devices, the same IPAs in every VM's tree */
+    uint64_t gicd, gicd_size, gicr, uart_base, uart_size;
+    uint64_t wdt_base, its_base;    /* 0: the hypervisor gives none */
+    uint32_t uart_spi, wdt_spi;
 };
 
 /* Find them and check they describe what the hypervisor gives a guest:
- * reg read as two cells (the layout's), PSCI 0.2 or later, timer PPIs and
- * a GICv3 with three interrupt cells at the layout's GICD / GICR -- the
- * hypervisor's vGIC; a host tree that disagrees is a misconfiguration. */
+ * reg read as two cells (the layout's), PSCI 0.2 or later, timer PPIs, a
+ * GICv3 with three interrupt cells (the vGIC) and a PL011 on an SPI (the
+ * vuart); a host tree that disagrees is a misconfiguration. The watchdog
+ * and the vITS are not the Service VM's own devices: its hsm node names
+ * them (hyper,guest-watchdog = <addr(2) spi>, hyper,guest-its = <addr(2)>). */
 static int host_find(const struct host *h, struct from_host *n)
 {
     const uint8_t *v;
     const char *name;
     uint32_t len, gic_ph;
-    size_t off = h->soff, root, c, cpus = 0;
+    size_t off = h->soff, root, c, cpus = 0, hsm = 0;
 
     *n = (struct from_host){ 0 };
     if (next(h, &off, &name, &v, &len) != FDT_BEGIN_NODE)
@@ -303,21 +310,87 @@ static int host_find(const struct host *h, struct from_host *n)
         } else if (prop_is(h, c, "phandle", gic_ph)) {
             n->gic = c;
             n->gic_name = name;
+        } else if (prop_has(h, c, "compatible", "arm,pl011") && n->uart == 0 &&
+                   ((v = host_prop(h, c, "status", &len)) == NULL ||
+                    (len == 5 && memcmp(v, "okay", 5) == 0))) {
+            n->uart = c;                    /* the first enabled one */
+        } else if (prop_has(h, c, "compatible", "hyper,hsm")) {
+            hsm = c;
         }
     }
     for (off = cpus; cpus != 0 && n->cpu == 0 && (c = host_child(h, &off, &name)) != 0;)
         if (prop_has(h, c, "device_type", "cpu") && host_prop(h, c, "compatible", &len) != NULL)
             n->cpu = c;
-    if (n->psci == 0 || n->cpu == 0 || n->timer == 0 || n->gic == 0)
+    if (n->psci == 0 || n->cpu == 0 || n->timer == 0 || n->gic == 0 || n->uart == 0)
         return -1;
     if (host_prop(h, n->timer, "interrupts", &len) == NULL)
         return -1;
     v = host_prop(h, n->gic, "reg", &len);
     if (!prop_has(h, n->gic, "compatible", "arm,gic-v3") ||
-        !prop_is(h, n->gic, "#interrupt-cells", 3) ||
-        v == NULL || len < 32 || be64(v) != GUEST_GICD_BASE || be64(v + 16) != GUEST_GICR_BASE)
+        !prop_is(h, n->gic, "#interrupt-cells", 3) || v == NULL || len < 32)
         return -1;
+    n->gicd = be64(v);
+    n->gicd_size = be64(v + 8);
+    n->gicr = be64(v + 16);
+    if (n->gicd_size == 0)
+        return -1;
+    v = host_prop(h, n->uart, "reg", &len);
+    if (v == NULL || len != 16 || be64(v + 8) == 0)
+        return -1;
+    n->uart_base = be64(v);
+    n->uart_size = be64(v + 8);
+    v = host_prop(h, n->uart, "interrupts", &len);
+    if (v == NULL || len != 12 || be32(v) != 0)     /* an SPI */
+        return -1;
+    n->uart_spi = be32(v + 4);
+    if (hsm != 0 && (v = host_prop(h, hsm, "hyper,guest-watchdog", &len)) != NULL) {
+        if (len != 12 || be64(v) == 0)
+            return -1;
+        n->wdt_base = be64(v);
+        n->wdt_spi = be32(v + 8);
+    }
+    if (hsm != 0 && (v = host_prop(h, hsm, "hyper,guest-its", &len)) != NULL) {
+        if (len != 8 || be64(v) == 0)
+            return -1;
+        n->its_base = be64(v);
+    }
     return 0;
+}
+
+/* A range that wraps past 2^64 overlaps everything. */
+static int overlap(uint64_t a, uint64_t as, uint64_t b, uint64_t bs)
+{
+    if (a + as < a || b + bs < b)
+        return 1;
+    return as != 0 && bs != 0 && a < b + bs && b < a + as;
+}
+
+/* Whether the range sits in RAM or a window the DM serves itself (RTC,
+ * virtio slots, PCI). */
+static int in_dm_window(uint64_t a, uint64_t as, const struct guest_dt *dt)
+{
+    return overlap(a, as, GUEST_RAM_BASE, dt->ram_size) ||
+           overlap(a, as, GUEST_RTC_BASE, 0x1000) ||
+           overlap(a, as, GUEST_VIRTIO_BASE, GUEST_VIRTIO_SLOTS * GUEST_VIRTIO_STRIDE) ||
+           overlap(a, as, GUEST_PCI_MMIO, GUEST_PCI_ECAM + GUEST_PCI_ECAM_SIZE - GUEST_PCI_MMIO);
+}
+
+/* Whether the SPI is one of the DM's lines (INTx, virtio slots). */
+static int dm_spi(uint32_t spi)
+{
+    return overlap(spi, 1, GUEST_PCI_SPI, GUEST_PCI_SPIS) ||
+           overlap(spi, 1, GUEST_VIRTIO_SPI, GUEST_VIRTIO_SLOTS);
+}
+
+/* Whether a hypervisor device the host tree names collides with the DM's
+ * layout -- the layout is the DM's, the rest the board's. */
+static int clashes(const struct from_host *n, const struct guest_dt *dt)
+{
+    return in_dm_window(n->gicd, n->gicd_size, dt) ||
+           in_dm_window(n->gicr, GUEST_GICR_STRIDE * dt->nr_vcpus, dt) ||
+           in_dm_window(n->uart_base, n->uart_size, dt) || dm_spi(n->uart_spi) ||
+           (n->wdt_base != 0 && (in_dm_window(n->wdt_base, 0x1000, dt) || dm_spi(n->wdt_spi))) ||
+           (n->its_base != 0 && in_dm_window(n->its_base, GUEST_ITS_SIZE, dt));
 }
 
 /* Copy one property of a host node, if it has it. */
@@ -345,7 +418,8 @@ size_t guest_fdt_build(void *buf, size_t cap, const struct guest_dt *dt)
         dt->ram_size < GUEST_DTB_IPA - GUEST_RAM_BASE + GUEST_DTB_MAX ||
         dt->nr_vcpus == 0 || dt->nr_vcpus > 8 || dt->initrd_end < dt->initrd_start ||
         (GUEST_VIRTIO_SLOTS < 64 && (dt->virtio_slots >> GUEST_VIRTIO_SLOTS) != 0) ||
-        host_open(&h, dt->host, dt->host_len) != 0 || host_find(&h, &hn) != 0)
+        host_open(&h, dt->host, dt->host_len) != 0 || host_find(&h, &hn) != 0 ||
+        clashes(&hn, dt))
         return 0;
     memset(buf, 0, FDT_STRUCT_OFF);      /* header (filled last) + rsvmap terminator */
 
@@ -359,7 +433,8 @@ size_t guest_fdt_build(void *buf, size_t cap, const struct guest_dt *dt)
     begin(&f, "chosen");
     if (dt->bootargs != NULL)
         prop(&f, "bootargs", dt->bootargs, strlen(dt->bootargs) + 1);
-    PROP_STR(&f, "stdout-path", "/pl011@9000000");
+    snprintf(name, sizeof(name), "/pl011@%llx", (unsigned long long)hn.uart_base);
+    prop(&f, "stdout-path", name, strlen(name) + 1);
     if (dt->initrd_end > dt->initrd_start) {
         uint32_t s[2] = { HI(dt->initrd_start), LO(dt->initrd_start) };
         uint32_t e[2] = { HI(dt->initrd_end), LO(dt->initrd_end) };
@@ -412,36 +487,39 @@ size_t guest_fdt_build(void *buf, size_t cap, const struct guest_dt *dt)
     copy(&f, &h, hn.timer, "always-on");
     end(&f);
 
-    snprintf(name, sizeof(name), "pl011@%llx", (unsigned long long)GUEST_UART_BASE);
+    /* the hypervisor's vuart, where the Service VM's is. */
+    snprintf(name, sizeof(name), "pl011@%llx", (unsigned long long)hn.uart_base);
     begin(&f, name);
     PROP_STR(&f, "compatible", "arm,pl011\0arm,primecell");
     {
-        uint32_t reg[4] = { HI(GUEST_UART_BASE), LO(GUEST_UART_BASE), 0, 0x1000 };
-        uint32_t irq[3] = { 0, GUEST_UART_SPI, 4 };     /* SPI, level-high */
+        uint32_t reg[4] = { HI(hn.uart_base), LO(hn.uart_base), HI(hn.uart_size), LO(hn.uart_size) };
         uint32_t clk[2] = { PH_CLK, PH_CLK };
 
         prop_cells(&f, "reg", reg, 4);
-        prop_cells(&f, "interrupts", irq, 3);
+        copy(&f, &h, hn.uart, "interrupts");
         prop_cells(&f, "clocks", clk, 2);
     }
     PROP_STR(&f, "clock-names", "uartclk\0apb_pclk");
     end(&f);
 
-    /* the hypervisor's watchdog -- a real-time VM's too. */
-    snprintf(name, sizeof(name), "watchdog@%llx", (unsigned long long)GUEST_WDT_BASE);
-    begin(&f, name);
-    PROP_STR(&f, "compatible", "arm,sp805\0arm,primecell");
-    {
-        uint32_t reg[4] = { HI(GUEST_WDT_BASE), LO(GUEST_WDT_BASE), 0, 0x1000 };
-        uint32_t irq[3] = { 0, GUEST_WDT_SPI, 4 };      /* SPI, level-high */
-        uint32_t clk[2] = { PH_CLK, PH_CLK };
+    /* the hypervisor's watchdog, where the board has one -- a real-time
+     * VM's too. */
+    if (hn.wdt_base != 0) {
+        snprintf(name, sizeof(name), "watchdog@%llx", (unsigned long long)hn.wdt_base);
+        begin(&f, name);
+        PROP_STR(&f, "compatible", "arm,sp805\0arm,primecell");
+        {
+            uint32_t reg[4] = { HI(hn.wdt_base), LO(hn.wdt_base), 0, 0x1000 };
+            uint32_t irq[3] = { 0, hn.wdt_spi, 4 };     /* SPI, level-high */
+            uint32_t clk[2] = { PH_CLK, PH_CLK };
 
-        prop_cells(&f, "reg", reg, 4);
-        prop_cells(&f, "interrupts", irq, 3);
-        prop_cells(&f, "clocks", clk, 2);
+            prop_cells(&f, "reg", reg, 4);
+            prop_cells(&f, "interrupts", irq, 3);
+            prop_cells(&f, "clocks", clk, 2);
+        }
+        PROP_STR(&f, "clock-names", "wdog_clk\0apb_pclk");
+        end(&f);
     }
-    PROP_STR(&f, "clock-names", "wdog_clk\0apb_pclk");
-    end(&f);
 
     /* a real-time VM gets neither (the DM does not serve it). */
     if (!dt->rtvm) {
@@ -500,7 +578,7 @@ size_t guest_fdt_build(void *buf, size_t cap, const struct guest_dt *dt)
             prop_cells(&f, "ranges", rng, 7);
             prop_cells(&f, "interrupt-map-mask", mask, 4);
             prop(&f, "interrupt-map", map, sizeof(map));
-            if (!dt->rtvm || dt->pt_pci) {
+            if (hn.its_base != 0) {
                 uint32_t msi[4] = { 0, PH_ITS, 0, 0x100 };      /* bus 0's RIDs */
 
                 prop_cells(&f, "msi-map", msi, 4);
@@ -535,9 +613,9 @@ size_t guest_fdt_build(void *buf, size_t cap, const struct guest_dt *dt)
     prop_u32(&f, "phandle", PH_CLK);
     end(&f);
 
-    /* The host's GIC node at the layout's address (host_find), as the vGIC
-     * emulates it: v3, one redistributor per vCPU; with the PCI bus, the
-     * hypervisor's vITS as its child. */
+    /* The host's GIC node (host_find), as the vGIC emulates it: v3, one
+     * redistributor per vCPU; with the PCI bus, the hypervisor's vITS, if
+     * the board has one, as its child. */
     begin(&f, hn.gic_name);
     PROP_STR(&f, "compatible", "arm,gic-v3");
     prop_u32(&f, "#interrupt-cells", 3);
@@ -547,17 +625,16 @@ size_t guest_fdt_build(void *buf, size_t cap, const struct guest_dt *dt)
     prop(&f, "interrupt-controller", NULL, 0);
     {
         uint64_t rsz = GUEST_GICR_STRIDE * dt->nr_vcpus;
-        uint32_t reg[8] = { HI(GUEST_GICD_BASE), LO(GUEST_GICD_BASE),
-                            HI(GUEST_GICD_SIZE), LO(GUEST_GICD_SIZE),
-                            HI(GUEST_GICR_BASE), LO(GUEST_GICR_BASE), HI(rsz), LO(rsz) };
+        uint32_t reg[8] = { HI(hn.gicd), LO(hn.gicd), HI(hn.gicd_size), LO(hn.gicd_size),
+                            HI(hn.gicr), LO(hn.gicr), HI(rsz), LO(rsz) };
         prop_cells(&f, "reg", reg, 8);
     }
     prop_u32(&f, "phandle", PH_GIC);
-    if (!dt->rtvm || dt->pt_pci) {
-        uint32_t reg[4] = { HI(GUEST_ITS_BASE), LO(GUEST_ITS_BASE),
+    if ((!dt->rtvm || dt->pt_pci) && hn.its_base != 0) {
+        uint32_t reg[4] = { HI(hn.its_base), LO(hn.its_base),
                             HI(GUEST_ITS_SIZE), LO(GUEST_ITS_SIZE) };
 
-        snprintf(name, sizeof(name), "its@%llx", (unsigned long long)GUEST_ITS_BASE);
+        snprintf(name, sizeof(name), "its@%llx", (unsigned long long)hn.its_base);
         begin(&f, name);
         PROP_STR(&f, "compatible", "arm,gic-v3-its");
         prop(&f, "msi-controller", NULL, 0);

@@ -1,34 +1,24 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
 /* ADR-0039: the ARM guest's IPA layout for VMs the DM launches, and the
- * device tree the DM builds for them. Every value the hypervisor also
- * defines (board.h, vm_configs[2]) is compared with it by
- * tests/host/stage2_build_test.c; the tree with guest/qemu_virt.dts by
- * tests/host/guest_fdt_compare.py, derived from the Service VM's DTB. */
+ * device tree the DM builds for them. The hypervisor's devices (vGIC,
+ * vuart, watchdog, vITS) are the board's: the DM reads them from the
+ * Service VM's tree (fdt.c) and refuses one that lands in this layout.
+ * Every value here the hypervisor also defines (vm_configs[2], board.h)
+ * is compared with it by tests/host/stage2_build_test.c; the tree with
+ * guest/qemu_virt.dts by tests/host/guest_fdt_compare.py. */
 #ifndef DM_GUEST_LAYOUT_H
 #define DM_GUEST_LAYOUT_H
 
 #include <stddef.h>
 #include <stdint.h>
 
-#define GUEST_GICD_BASE      0x08000000ULL   /* hypervisor vGIC */
-#define GUEST_GICD_SIZE      0x00010000ULL
-#define GUEST_GICR_BASE      0x080A0000ULL
 #define GUEST_GICR_STRIDE    0x00020000ULL   /* RD + SGI frame per vCPU */
-/* the hypervisor's vITS (board.h BOARD_GIC_ITS_BASE), QEMU virt's
- * ITS address; MSIs of the PCI bus go through it (msi-map: DeviceID =
- * the requester ID). */
-#define GUEST_ITS_BASE       0x08080000ULL
+/* the hypervisor's vITS frames; MSIs of the PCI bus go through it
+ * (msi-map: DeviceID = the requester ID). */
 #define GUEST_ITS_SIZE       0x00020000ULL
-#define GUEST_UART_BASE      0x09000000ULL   /* hypervisor vuart (PL011) */
-#define GUEST_UART_SPI       1U
 /* the DM's PL031, where QEMU virt puts its own; no interrupt
- * (no alarm). Past the vuart's page, so Stage-2 forwards it to the DM. */
+ * (no alarm). Stage-2 forwards it to the DM. */
 #define GUEST_RTC_BASE       0x09010000ULL
-/* the hypervisor's SP805 watchdog, every VM the DM launches (a
- * real-time one too): never forwarded to the DM. Level-high in the tree as
- * the SP805's WDOGINT; delivered as an edge on each rise. */
-#define GUEST_WDT_BASE       0x090C0000ULL
-#define GUEST_WDT_SPI        10U
 #define GUEST_VIRTIO_BASE    0x0B000000ULL   /* DM's slots, trapped and forwarded */
 #define GUEST_VIRTIO_STRIDE  0x200ULL
 #define GUEST_VIRTIO_SPI     65U             /* slot n -> SPI 65 + n */
@@ -37,8 +27,7 @@
 #define GUEST_VIRTIO_GSI     97U
 #define GUEST_VIRTIO_SLOTS   32U
 _Static_assert(GUEST_VIRTIO_GSI == GUEST_VIRTIO_SPI + 32U, "a line is its slot's SPI as an INTID");
-_Static_assert(GUEST_RTC_BASE >= GUEST_UART_BASE + 0x1000ULL &&
-               GUEST_RTC_BASE + 0x1000ULL <= GUEST_VIRTIO_BASE, "the RTC between the vuart and virtio");
+_Static_assert(GUEST_RTC_BASE + 0x1000ULL <= GUEST_VIRTIO_BASE, "the RTC below virtio");
 
 #define GUEST_RAM_BASE       0x40000000ULL
 #define GUEST_RAM_MAX        0x08000000ULL   /* the hypervisor's window */
@@ -63,12 +52,7 @@ _Static_assert(GUEST_PCI_MMIO >= GUEST_VIRTIO_BASE + GUEST_VIRTIO_SLOTS * GUEST_
                GUEST_PCI_MMIO_END <= GUEST_PCI_ECAM &&
                GUEST_PCI_ECAM + GUEST_PCI_ECAM_SIZE <= GUEST_RAM_BASE,
                "PCI between the virtio slots and RAM, MMIO below ECAM");
-_Static_assert(GUEST_PCI_SPI > GUEST_UART_SPI && GUEST_PCI_SPI + GUEST_PCI_SPIS <= GUEST_VIRTIO_SPI,
-               "INTx SPIs between the vuart's and the virtio slots'");
-_Static_assert(GUEST_WDT_BASE >= GUEST_RTC_BASE + 0x1000ULL &&
-               GUEST_WDT_BASE + 0x1000ULL <= GUEST_VIRTIO_BASE &&
-               GUEST_WDT_SPI >= GUEST_PCI_SPI + GUEST_PCI_SPIS && GUEST_WDT_SPI < GUEST_VIRTIO_SPI,
-               "the watchdog clear of the RTC, the INTx lines and the virtio slots");
+_Static_assert(GUEST_PCI_SPI + GUEST_PCI_SPIS <= GUEST_VIRTIO_SPI, "INTx SPIs below the virtio slots'");
 
 /* booting.rst: a 2 MB-aligned base plus text_offset (0 since Linux 5.8). */
 #define GUEST_KERNEL_IPA     GUEST_RAM_BASE

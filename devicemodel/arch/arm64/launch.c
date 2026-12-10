@@ -12,6 +12,40 @@
 
 #define MAGIC 0x4B4F4D454D2D4D44ULL         /* "DM-MEMOK", little-endian */
 
+/* booting.rst: the loader cleans the image to the point of coherency.
+ * The guest starts with its MMU off and reads memory, not the caches (no
+ * FEAT_S2FWB on the Cortex-A76), and a dirty line of ours evicted later
+ * would land on what it wrote meanwhile: clean and invalidate all of its
+ * RAM, then drop stale instructions over the code. EL0 may (Linux sets
+ * SCTLR_EL1.UCI and UCT). Off arm64 (the host tests) there is no guest. */
+static void guest_ram_to_poc(struct vmctx *ctx, size_t code_off, size_t code_len)
+{
+#ifdef __aarch64__
+    uint64_t ctr;
+    uintptr_t a = (uintptr_t)ctx->ram, end = a + ctx->ram_size;
+    size_t line;
+
+    __asm__ volatile("mrs %0, ctr_el0" : "=r"(ctr));
+    line = (size_t)4U << ((ctr >> 16) & 0xFU);     /* DminLine, in words */
+    for (a &= ~(uintptr_t)(line - 1U); a < end; a += line)
+        __asm__ volatile("dc civac, %0" : : "r"(a) : "memory");
+    __asm__ volatile("dsb sy" : : : "memory");
+    __builtin___clear_cache((char *)ctx->ram + code_off, (char *)ctx->ram + code_off + code_len);
+#else
+    (void)ctx, (void)code_off, (void)code_len;
+#endif
+}
+
+/* The line at p from memory: the guest writes it with its MMU off. */
+static void line_from_poc(const void *p)
+{
+#ifdef __aarch64__
+    __asm__ volatile("dc civac, %0\n\tdsb sy" : : "r"(p) : "memory");
+#else
+    (void)p;
+#endif
+}
+
 /* movz / movk Xd, #imm16, lsl #(hw * 16) */
 static uint32_t movz(unsigned rd, unsigned hw, uint16_t imm)
 {
@@ -111,16 +145,14 @@ int launch_test(struct vmctx *ctx)
         return -EINVAL;
     if ((rc = launch_create(ctx)) != 0)
         return rc;
-    /* ponytail: QEMU does not model caches; on real hardware clean the
-     * D-cache to PoC for the code and the DTB and invalidate the I-cache
-     * here, and invalidate the report line before polling it: the guest
-     * writes it with its MMU off. */
     memcpy((uint8_t *)ctx->ram + (entry - ctx->ram_gpa), code, n * sizeof(code[0]));
     uint8_t *dtb = (uint8_t *)ctx->ram + (GUEST_DTB_IPA - ctx->ram_gpa);
     dtb_len = guest_dtb(ctx, &dt);
 
     uint64_t *seen = (uint64_t *)((uint8_t *)ctx->ram + ctx->ram_size - 8);
     const uint8_t *word = (const uint8_t *)seen - 8;
+    if (dtb_len != 0)
+        guest_ram_to_poc(ctx, entry - ctx->ram_gpa, n * sizeof(code[0]));
     if (dtb_len == 0) {
         rc = -EINVAL;
     } else if ((rc = vm_run(ctx)) != 0) {
@@ -130,8 +162,9 @@ int launch_test(struct vmctx *ctx)
 
         ran = 1;
         /* Acquire pairs with the guest's dsb: its word is older. */
-        while (__atomic_load_n(seen, __ATOMIC_ACQUIRE) != MAGIC && launch_now() < end)
-            ;
+        do
+            line_from_poc(seen);
+        while (__atomic_load_n(seen, __ATOMIC_ACQUIRE) != MAGIC && launch_now() < end);
         if (__atomic_load_n(seen, __ATOMIC_ACQUIRE) == MAGIC) {
             printf("dm: vm%u wrote its last 8 bytes into our memory\n", id);
             if (memcmp(word, dtb, 4) == 0) {
@@ -213,8 +246,6 @@ int guest_load(struct vmctx *ctx, const char *kernel, const char *ramdisk,
     int rc;
 
     *klen = *rlen = 0;
-    /* ponytail: QEMU does not model caches; on real hardware clean the
-     * D-cache to PoC over the Image, initrd and DTB before starting. */
     rc = launch_load_file(ctx, kernel, GUEST_KERNEL_IPA, GUEST_DTB_IPA - GUEST_KERNEL_IPA, klen);
     if (rc == 0)
         rc = image_check((const uint8_t *)ctx->ram + (GUEST_KERNEL_IPA - ctx->ram_gpa),
@@ -233,5 +264,8 @@ int guest_load(struct vmctx *ctx, const char *kernel, const char *ramdisk,
         dt.initrd_start = GUEST_INITRD_IPA;
         dt.initrd_end = GUEST_INITRD_IPA + *rlen;
     }
-    return guest_dtb(ctx, &dt) != 0 ? 0 : -EINVAL;
+    if (guest_dtb(ctx, &dt) == 0)
+        return -EINVAL;
+    guest_ram_to_poc(ctx, GUEST_KERNEL_IPA - ctx->ram_gpa, *klen);
+    return 0;
 }
