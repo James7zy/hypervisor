@@ -1022,7 +1022,9 @@ static void test_switch(void)
  * port's secondary 0x41, the RID its msi-map expects; the function below
  * passes through by its host RID and is seen by its VM at 00:00.0, its
  * INTx at the root port's slot; one on the root bus itself is seen at
- * its own slot of bus 0. */
+ * its own slot of bus 0. Built with last bus 0x41 too: a second root
+ * port finds no bus number left and is not walked. An SMMU or ITS must
+ * cover 15 RID bits. */
 static void test_root_bus(void)
 {
     static struct vm_config cfg2;      /* a DM-launched VM's: none */
@@ -1041,8 +1043,11 @@ static void test_root_bus(void)
     bar(f, 0, 0x100000, 0);
     f = add(PCI_BDF(0x40, 2, 0), 0x11E81234U, 0x00FFU, 0);  /* takes VM0's raw MB */
     bar(f, 0, 0x100000, 0);
+    pcie(add(PCI_BDF(0x40, 3, 0), 0x35881D87U, 0x0604U, 1), PCI_PORT_ROOT);
     pt_pci_init();
-    TEST_ASSERT(pdev(0x4000) != NULL && pdev(0x4008) != NULL);
+    TEST_ASSERT(pdev(0x4000) != NULL && pdev(0x4008) != NULL && pdev(0x4018) != NULL);
+    TEST_ASSERT(pdev(0x4018)->sec == 0U && reg(0x4018, 0x18) == 0U);   /* past the last bus */
+    TEST_ASSERT(pci_rid_min_bits() == 15U);
     TEST_ASSERT(pdev(0x4000)->sec == 0x41U && pdev(0x4000)->sub == 0x41U);
     TEST_ASSERT(reg(0x4000, 0x18) == 0x00414140U);          /* primary, secondary, subordinate */
     TEST_ASSERT(pdev(0x4100) != NULL && pci_pt_upstream_ok(pdev(0x4100)));
@@ -1059,6 +1064,7 @@ static void test_root_bus(void)
 
 int main(void)
 {
+    TEST_ASSERT(CONFIG_PCI_ROOT_BUS != 0U || pci_rid_min_bits() == 8U);
     if (CONFIG_PCI_ROOT_BUS != 0U) {    /* the cases below build bus 0 */
         test_root_bus();
         goto out;

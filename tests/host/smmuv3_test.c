@@ -105,7 +105,10 @@ static void test_idr(void)
     TEST_ASSERT(smmu_idr_unusable(idr0 & ~(2U << 2), idr1, idr5) != NULL);  /* AArch32 only */
     TEST_ASSERT(smmu_idr_unusable(idr0, idr1, (idr5 & ~7U) | 1U) != NULL);  /* 36-bit output */
     TEST_ASSERT(smmu_idr_unusable(idr0, idr1, idr5 & ~(1U << 4)) != NULL);  /* no 4 KB */
-    TEST_ASSERT(smmu_idr_unusable(idr0, (idr1 & ~0x3FU) | 7U, idr5) != NULL);
+    /* StreamIDs cover the root bus: 8 bits on bus 0, 15 on bus 0x40. */
+    TEST_ASSERT(SMMU_SID_BITS == (CONFIG_PCI_ROOT_BUS == 0U ? 8U : 15U));
+    TEST_ASSERT(smmu_idr_unusable(idr0, (idr1 & ~0x3FU) | (SMMU_SID_BITS - 1U), idr5) != NULL);
+    TEST_ASSERT(smmu_idr_unusable(idr0, (idr1 & ~0x3FU) | SMMU_SID_BITS, idr5) == NULL);
     TEST_ASSERT(smmu_idr_unusable(idr0, idr1 | (1U << 30), idr5) != NULL);  /* TABLES_PRESET */
     TEST_ASSERT(smmu_idr_unusable(idr0, (idr1 & ~(0x1FU << 21)) | (7U << 21), idr5) != NULL);
     TEST_ASSERT(smmu_idr_unusable(idr0, (idr1 & ~(0x1FU << 16)) | (6U << 16), idr5) != NULL);

@@ -66,8 +66,12 @@ static void test_unusable(void)
     TEST_ASSERT(its_unusable(GICD_OK, GITS_OK & ~1ULL, 4) != NULL);                /* virtual only */
     TEST_ASSERT(its_unusable(GICD_OK, (GITS_OK & ~(0x1FULL << 8)) | 3ULL << 8, 4) != NULL);
     TEST_ASSERT(its_unusable(GICD_OK, (GITS_OK & ~(0x1FULL << 8)) | 4ULL << 8, 4) == NULL);
-    TEST_ASSERT(its_unusable(GICD_OK, (GITS_OK & ~(0x1FULL << 13)) | 6ULL << 13, 4) != NULL);
-    TEST_ASSERT(its_unusable(GICD_OK, (GITS_OK & ~(0x1FULL << 13)) | 7ULL << 13, 4) == NULL);
+    /* DeviceIDs cover the root bus: 8 bits on bus 0, 15 on bus 0x40. */
+    TEST_ASSERT(ITS_DEV_MIN_BITS == (CONFIG_PCI_ROOT_BUS == 0U ? 8U : 15U));
+    TEST_ASSERT(its_unusable(GICD_OK, (GITS_OK & ~(0x1FULL << 13)) |
+                             (u64)(ITS_DEV_MIN_BITS - 2U) << 13, 4) != NULL);
+    TEST_ASSERT(its_unusable(GICD_OK, (GITS_OK & ~(0x1FULL << 13)) |
+                             (u64)(ITS_DEV_MIN_BITS - 1U) << 13, 4) == NULL);
     /* CIL: 2^(CIDbits + 1) collections; without CIL, 16 bits. */
     TEST_ASSERT(its_unusable(GICD_OK, (GITS_OK & ~(0xFULL << 32)) | 1ULL << 32, 4) == NULL);
     TEST_ASSERT(its_unusable(GICD_OK, (GITS_OK & ~(0xFULL << 32)), 4) != NULL);
