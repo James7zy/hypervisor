@@ -376,6 +376,26 @@ initramfs 起两个真实 VM，验证 2×2-on-2 共享拓扑下 vtimer、跨 VM 
    > `$KM M=…` 编、解开钉住的 `/tmp/initramfs.cpio.gz` 与其中的 `vm2/initrd.cpio.gz`、放入模块、按原样打包；x86 对着
    > `../hv-artifacts/x86-linux-gate/linux-build` 编、按 `pack` 打包。完整脚本见 [spec](../superpowers/specs/2026-12-06-hv061d-msix-e2e.md) 的“镜像”。
 
+   > **2026-12-10 修订（SR-IOV 门禁）**：内核配置加 `CONFIG_PCI_IOV=y`、`CONFIG_ETHERNET=y`、`CONFIG_NET_VENDOR_INTEL=y`、
+   > `CONFIG_IGB=m`、`CONFIG_IGBVF=m`，`olddefconfig` 连带 `PCI_ATS=y`、`I2C_ALGOBIT=m` 和其余厂商菜单（只是菜单，不开驱动）。
+   > igb 必须是模块：`IGB=y` 会把 `I2C` 拉成 `y`，门禁要 insmod 的 `i2c-core.ko` 就没了。**Image 变了，两行 sha256 都更新**，
+   > 全部模块对着新树重编，包括 `guest/` 下的树外模块和 SP805 的两个模块（源同 H-172 的 `wdt-mod`，配置里没开 `WATCHDOG`）。
+   > 外层加 `i2c-algo-bit.ko`、`igb.ko`，`vm2/initrd` 加 `igbvf.ko`，`vm2/Image` 换新内核：
+   >
+   > ```sh
+   > A=../hv-artifacts B=$A/linux-build-sriov O=$B/out
+   > KM="make -C $A/linux-build-gpio/src O=$O ARCH=arm64 CROSS_COMPILE=aarch64-none-linux-gnu- LOCALVERSION=+"
+   > mkdir -p $O && cp guest/linux-6.12-qemu_virt.config $O/.config && $KM olddefconfig && $KM -j$(nproc) Image modules
+   > for d in hsm i2c_regchip mmio_peek e1000e_msix edu_dma ivshmem_msix; do mkdir -p $B/m/$d; cp guest/$d/*.c guest/$d/Makefile $B/m/$d/
+   >     $KM M=$B/m/$d modules; done          # hsm 还要 *.h
+   > mkdir -p $B/m/wdt && cp $A/archive/h172/wdt-mod/{Kbuild,*.c,*.h} $B/m/wdt/ && $KM M=$B/m/wdt modules
+   > # 解开钉住的 initramfs 与其中的 vm2/initrd，每个 .ko 按名字换成 $B/m/*/ 或 $O 里的同名新模块，再加上面三个模块
+   > cp $O/arch/arm64/boot/Image $B/ir/vm2/Image   # 两层按原样 find | sort | cpio -o -H newc | gzip -9 打包
+   > ```
+   >
+   > 40 个模块的 vermagic 都是 `6.12.103-hv+ SMP mod_unload aarch64`。压缩后约 8.7 MB。之后编模块用 `$KM M=…`
+   > （`../hv-artifacts/linux-build-sriov/out`），`linux-build-gpio/out` 作废（`src` 仍共用）。
+
 3. guest DTB + hypervisor ELF：
 
    ```sh

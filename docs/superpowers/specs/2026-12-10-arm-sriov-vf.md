@@ -55,6 +55,21 @@ VF 的配置空间按 PF 能力合成，同一个 vdev 槽表承载；不新增�
   规模与风险都超出本片；本片的验收是 host 测试加 QEMU 手工实测（另建内核，门禁镜像不动），门禁只验证新增的 igb 与 VM1 的
   PCI 节点不让既有场景回退。
 
+## 第 4 片
+
+- 范围：`make test-linux` 加 VF 转交场景，把第 3 片的手工实测变成门禁固定项。
+  - 门禁内核在原配置上只加 `PCI_IOV`、`ETHERNET`、`NET_VENDOR_INTEL`、`IGB=m`、`IGBVF=m`（`olddefconfig` 连带 `PCI_ATS`、`I2C_ALGOBIT=m` 和约 70 个只是菜单的 `NET_VENDOR_*=y`，不开别的驱动）。
+    igb 用模块：编进内核会让 `IGB` 把 `I2C` 拉成 `y`，既有场景要 insmod 的 `i2c-core.ko` 就没了。
+  - 换内核即重编全部模块（树内模块与 `guest/` 下的外部模块），重打 initramfs：VM0/VM1 一层加 `i2c-algo-bit.ko`、`igb.ko`，
+    `vm2/initrd` 加 `igbvf.ko`，`vm2/Image` 换成新内核。按换装流程替换并更新 `tests/linux-gate.sha256` 与
+    `guest/linux-6.12-qemu_virt.config`。
+  - 场景放在 e1000e MSI-X 场景之后（VM1 仍持有 PF）：VM1 载入 igb、拉起链路、开 2 个 VF；DM `--rtvm --pt 0x280` 起 VM2，
+    VM2 载入 igbvf、链路 up、3 个 MSI-X 向量经 vITS 有投递；VM1 读 `00:15.0` 全 1、关 `sriov_numvfs` 后 VM2 读 VF 配置 0x08 仍是硬件的类代码、VF 仍开着（链路不再恢复：VM1 的 igb 关了 VF 后不再应答 VF 邮箱，这是 PF 驱动的行为）；
+    VM2 关机、销毁后 hypervisor 打出静默与 StreamID 0x280 解除，VM1 读 PF 的 SR-IOV Control（0x168），VFE 与 VF MSE 已清（补做的关闭）；借出期间读到的还是置位。
+- 不做：RK3588 真机（依赖 HV-292）；板上暂存的镜像随下次上板更新。
+- 设计模式：无新结构，沿用门禁脚本的场景写法。
+- 时间盒：半天；新增门禁时长目标不超过 30 s。
+
 ## 第 3 片
 
 - 范围：D3 的 hypervisor 部分、VM1 持有 PF 的板级与设备树配置、host 测试、QEMU 手工实测。
