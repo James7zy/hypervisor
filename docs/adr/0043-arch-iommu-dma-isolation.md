@@ -71,6 +71,10 @@ sequenceDiagram
   `vm_reset` 不动设备：旧 guest 发起、还在路上的 DMA 可能写进重启后的镜像，影响只在本 VM 内。复位时对设备做 FLR 是已知缺口（见 HV-027/AMD spec）。
 - `iommu_fault` 不在钩子里调用（钩子持表锁）。HV-027/AMD 之后，guest 能编程自己的设备，可以故意让它不停地出故障，所以 `iommu_fault` 只打印前 8 次，之后每 1024 次打印一行并带上总数；否则串口和 `print_lock` 会被占住，拖住所有 pCPU。AMD-Vi 的其他事件也一样处理。
 - **隔离组不检查**：多功能设备的兄弟功能、没有 ACS 的交换机后面的设备之间可以点对点 DMA，不经过 IOMMU。把它们分给不同 VM 会破坏隔离。测试平台没有这种拓扑；真机直通开始之前，要在 XL-022 的扫描里记录拓扑并检查。
+  > **2026-12-10 修订（HV-064（Jira HV-276），ARM）**：arm64 开始检查交换机这一半。扫描打开下行端口的 ACS 隔离位；只要 Root Port
+  > 子树里有一个下行端口没有 ACS，整个子树就是一个组。`iommu_assign_group` 拒绝组里已有别的 VM 的设备，`pt_check` 拒绝组里有被 VM
+  > 直接访问（`dev_win`）的设备。多功能设备的兄弟功能仍不检查。见
+  > [spec](../superpowers/specs/2026-12-10-hv064-arm-switch-pt.md)。
 - 表 8 项、线性扫描，与 `ptdev` 相同的取舍；一块板直通的设备多了再按请求方编号索引。
 - 不启用 ATS / PRI / PASID：设备不自带地址缓存，所以不需要设备侧 IOTLB 失效（AMD-Vi 的 `INVALIDATE_IOTLB_PAGES`）。以后启用 ATS 时，
   `unmap_all` 与 `detach` 要加上它。

@@ -6,6 +6,13 @@
 >
 > 下面按时间倒序的“修订”块记录各票的增量；§1–§9 的正文已在 XL-013（2026-12-03）对齐到当前代码。
 >
+> **交换芯片后直通修订（HV-064，2026-12-10）**：`pci_pt_upstream_ok` 改为逐级往上走，路径上只能是正在转发的 PCIe 端口：
+> 设备挂在 Root Port（总线 0）或下行端口下，下行端口挂在上行端口下。`pci_pdev.root_port` 改为 `port`（Device/Port Type）。
+> 扫描时打开下行端口的 ACS 隔离位（SV / RR / CR / UF），记为 `acs`。只要 Root Port 子树里有一个下行端口没有 ACS，这个功能的
+> 隔离组（`pci_pt_group`）就是整个子树；`iommu_assign_group` 在 IOMMU 归属表的锁内拒绝组里别的 VM 的设备。INTx 由
+> `pci_intx_route` 逐级 swizzle 到总线 0 的槽位定出主机线，VM 线按 vBDF 槽位算，两者可以不同。见
+> [spec](../../superpowers/specs/2026-12-10-hv064-arm-switch-pt.md)。
+>
 > **根端口后 INTx 修订（HV-064，2026-12-10）**：根端口后面的直通功能也能用 INTx 了。DM 的 `guest_pt_intx` 对它回 `-ENOENT`，
 > 改发 `SET_PTDEV_INTR(phys = BDF, virq = 0, LEVEL | PCI)`；hypervisor 的新钩子 `vm_arch_dev_intx` 在 arm64 上走
 > `pt_pci_dev_intx`：读功能的 Interrupt Pin，用 vBDF 的槽位（即端口的槽位）按 `BOARD_PCIE_INTX(s, p)` 定线，再以同号
