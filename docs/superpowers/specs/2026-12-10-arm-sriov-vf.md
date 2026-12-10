@@ -36,11 +36,51 @@ VF 的配置空间按 PF 能力合成，同一个 vdev 槽表承载；不新增�
   这样 Linux 的 `sriov_enable` 能枚举出 VF（它要读每个 VF 的配置头），而 VF 的 DMA 与 MMIO 仍是关的，等第 3 片转交给别的 VM。
   原先“交给同一 VM”的写法放弃：每 VM 只有 2 个 vdev 槽（EL2 镜像预算），且 PF 持有者自己用 VF 不是需求。
   `pt_check` 拒绝 VF（`PCI_PT_EVF`），PF 被静默（VM 复位、销毁、收回）时关掉它的 VF。
-- **D3（第 3 片）转交**：VF 的 BAR 数组映射前同样要过 `windowed()`（别的 VM 的设备窗口）检查；`HC_DEV_ASSIGN` 按 VF 的主机 BDF 把 VF 从 PF 持有者转给目标 VM（持有者视图里该 VF 读全 1，
-  ACRN 的做法）；VM 销毁或 deassign 时还给持有者。Linux 门禁加 `igb` 场景：PF 给 VM1，VF 给 VM2，VM2 里 `igbvf` 起链路
-  （门禁内核加 `CONFIG_PCI_IOV` / `IGB` / `IGBVF`，按镜像换装流程）。
+- **D3（第 3 片）转交**（2026-12-10 按实现修订）：`HC_DEV_ASSIGN` 接受 VF 的主机 BDF，把它从 PF 持有者**借**给目标 VM
+  （`pci_vf_lend`，`pci_sriov.lent` 按 VF 记位，`shortcut:` 前 64 个）。只借开着（VFE 与 VF MSE 都置位）、没借出的 VF，不借给 PF 持有者自己；
+  借出时 hypervisor 才扫 VF 的能力（`pci_scan_caps`；此前只有持有者视图原样读它），然后与 PF 一样过 `pt_check`（BAR 的 `windowed()` 检查）和
+  `take()`（SMMU、BAR 映射、MSI-X 陷入；VF 在目标 VM 里位于其根端口的槽位、自己的功能号；`shortcut:` 功能号非 0 的 VF 在 Linux 里看不到，
+  同槽两个 VF 不能给同一 VM，需要时改放功能 0）。DM 拿到的 VF 记录若在查找与借出之间被持有者关开改写成别的 RID，借出撤回、返回 EBUSY。
+  VF 自己的 Vendor/Device ID 读 FFFFh、BAR 读 0（PCIe 9.3.4.1），所以借出的 VF 在目标 VM 里 ID 与 BAR 读记录里的值；
+  它的 Memory Space Enable 是 PF 的 VF MSE（`decodes()` 据此决定能否碰 MSI-X 表）。
+  借出期间：持有者视图里该 VF 读全 1（ACRN 的做法）；持有者关 VF Enable / VF MSE、对 PF 发 FLR / AF FLR、把 PF 置 D3hot、
+  持有者被静默，都不会把 VF 从目标 VM 手里拿走——VFE、VF MSE 与 PMCSR PowerState 保持硬件值，两个 FLR 位被丢弃。这一点比 ACRN 严（ACRN 照关，目标 VM 的 MMIO 读全 1）：
+  ARM 上访问不存在的设备可能是 SError，一个 VM 不应能这样打倒另一个。持有者借出期间清掉的 VF Enable 记为 `off_due`，
+  最后一个 VF 还回时补做。VF 在 deassign 或目标 VM 销毁时还回（销毁路径在 `pt_pci_vm_release` 里先静默、解除 SMMU，再还）；
+  静态配置里不能写 VF（`PCI_PT_EVF`）。
+  **场景**：`linux_smmu` 构建里 VM1 静态持有 igb PF（`BOARD_LINUX2_PT`，主机 02:00.0，LINUX_QEMU_ARGS 加根端口 00:05.0 与 igb），
+  VM1 的设备树加 PCI 与 vITS 节点（DTS 按 `CONFIG_ARM_SMMUV3`，Makefile 把 `-DCONFIG_*` 传给 DTS 的 cpp）；
+  DM 以 `--rtvm --pt 0x280` 把 VF 0 交给 VM2。
+  **门禁场景拆到第 4 片**（2026-12-10 决定）：门禁内核要加 `PCI_IOV` / `IGB` / `IGBVF` 并按换装流程重编全部模块与 initramfs，
+  规模与风险都超出本片；本片的验收是 host 测试加 QEMU 手工实测（另建内核，门禁镜像不动），门禁只验证新增的 igb 与 VM1 的
+  PCI 节点不让既有场景回退。
 
-## 第 1 片（本片）
+## 第 3 片
+
+- 范围：D3 的 hypervisor 部分、VM1 持有 PF 的板级与设备树配置、host 测试、QEMU 手工实测。
+- 不做：门禁里的 SR-IOV 场景（第 4 片）；持有者被丢弃的 FLR 不重放；借出期间持有者改 NumVFs 仍被丢弃（VF 开着）。
+- 设计模式：沿用 D2 的 Proxy（VF 在目标 VM 里仍是 `pci_vdev`，只在 ID、BAR、解码判定三处按 `vf` 分支）；
+  借出状态放在已有的 `pci_sriov` 记录上，不另建所有者表（SMMU 的 `iommu_assign` 仍是唯一的 DMA 所有者记录）。
+- 时间盒：本片 1 天；第 1、2 片当天完成，三片合计仍在 3 天内，第 4 片另计半天。
+
+```mermaid
+sequenceDiagram
+    participant VM1 as VM1（持有 PF）
+    participant DM as VM0 的 DM
+    participant HV as hypervisor
+    participant VM2 as VM2
+    VM1->>HV: SR-IOV Control 写 VF Enable（pci_sriov_ctl）
+    HV-->>VM1: VF 记录建好，VM1 看到只读桩 00:15.0
+    DM->>HV: HC_DEV_ASSIGN(VM2, 0x280)
+    HV->>HV: pci_vf_lend：VF 开着且未借出，读能力，lent 置位
+    HV->>HV: pt_check + take：SMMU StreamID 0x280、BAR、MSI-X 陷入
+    HV-->>VM1: 00:15.0 读全 1；关 VFE / FLR 不生效（off_due 记下）
+    VM2->>HV: ECAM 读 00:05.0：ID、BAR 取自记录
+    DM->>HV: VM2 销毁（或 deassign）
+    HV->>HV: 静默 VF，解除 SMMU，lent 清位；off_due 则关 VF
+```
+
+## 第 1 片
 
 - 范围：D1 + host 测试 + 启动日志一行（`PCI: b:d.f SR-IOV, N VFs`）。不改 VM 可见的任何东西：PF 直通照旧，VF Enable 保持关。
 - 验收：host-test（放置：PF 与 VF BAR 同在桥窗口内、互不重叠、对齐；非 2 的幂的总长；放不下时置 0 并打印；
