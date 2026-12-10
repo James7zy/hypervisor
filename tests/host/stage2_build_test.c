@@ -424,7 +424,7 @@ static void test_post_launched(void)
      * window covers where the hypervisor placed the BARs. */
     /* pt INTx: the guest's swizzle is the host's, SPI for SPI. */
     TEST_ASSERT(32U + GUEST_PCI_SPI == BOARD_PCIE_INTX_SPI && GUEST_PCI_SPIS == 4U);
-    TEST_ASSERT(GUEST_PCI_ECAM == BOARD_PCIE_ECAM && GUEST_PCI_ECAM_SIZE <= BOARD_PCIE_ECAM_SIZE &&
+    TEST_ASSERT(GUEST_PCI_ECAM == BOARD_VPCI_ECAM && GUEST_PCI_ECAM_SIZE <= BOARD_VPCI_ECAM_SIZE &&
                 GUEST_PCI_MMIO == BOARD_PCIE_MMIO &&
                 GUEST_PCI_MMIO_END >= BOARD_PCIE_MMIO + BOARD_PCIE_MMIO_SIZE);
     /* The same tables as a static VM's would be missing all of its RAM. */
@@ -577,6 +577,12 @@ static void test_rk3588(void)
     TEST_ASSERT(build(&vm_configs[0], PG_POOL_PAGES) == 0);
     check_ram(&vm_configs[0], true);
     TEST_ASSERT(!mapped(BOARD_UART_BASE));            /* the vuart traps */
+    /* a VM given a function sees its ECAM where the DM's layout has one;
+     * the BAR window (GPA = HPA) is outside that layout, the DM names it
+     * from the hsm node (guest_fdt_test). */
+    TEST_ASSERT(GUEST_PCI_ECAM == BOARD_VPCI_ECAM && GUEST_PCI_ECAM_SIZE == BOARD_VPCI_ECAM_SIZE);
+    TEST_ASSERT(BOARD_PCIE_MMIO >= GUEST_RAM_BASE + GUEST_RAM_MAX &&
+                BOARD_PCIE_MMIO + BOARD_PCIE_MMIO_SIZE <= (1ULL << 32));
     for (unsigned i = 0; i < sizeof(bad_win) / sizeof(bad_win[0]); i++) {
         c = vm_configs[0];
         c.dev_win[0] = bad_win[i];

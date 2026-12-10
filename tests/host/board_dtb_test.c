@@ -106,6 +106,13 @@ int main(int argc, char **argv)
     /* a board may leave its vITS out of the guests' trees, never misplace it. */
     v = prop("hsm", "hyper,guest-its", &len);
     TEST_ASSERT(v == NULL || (len == 8 && be64(v) == BOARD_GIC_ITS_BASE));
+    /* the BAR window, which a board without the DM layout's must name. */
+    v = prop("hsm", "hyper,guest-pci-mmio", &len);
+    TEST_ASSERT(v == NULL || (len == 16 && be64(v) == BOARD_PCIE_MMIO &&
+                              be64(v + 8) == BOARD_PCIE_MMIO_SIZE));
+#if BOARD_PCIE_ECAM_SIZE == 0
+    TEST_ASSERT(v != NULL);
+#endif
 
     printf("board_dtb %s (%d assertions)\n", tests_failed ? "FAIL" : "PASS", tests_run);
     return tests_failed != 0;

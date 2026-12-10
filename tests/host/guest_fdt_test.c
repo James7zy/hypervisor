@@ -219,6 +219,39 @@ int main(int argc, char **argv)
                 memmem(tight, nk, rk_uart_irq, sizeof(rk_uart_irq)) != NULL);
     TEST_ASSERT(memmem(tight, nk, "watchdog@", 9) == NULL && memmem(tight, nk, "its@", 4) == NULL &&
                 memmem(tight, nk, "msi-map", 8) == NULL && memmem(tight, nk, "pcie@3f000000", 14) != NULL);
+    /* the DM's own bus keeps its window; a VM given a function gets the
+     * host's BAR window the hsm node names (0xf4200000, 14 MB), GPA = HPA. */
+    static const uint8_t own_win[28] = { 2, 0, 0, 0, 0, 0, 0, 0, 0x10, 0, 0, 0, 0, 0, 0, 0, 0x10, 0, 0, 0,
+                                         0, 0, 0, 0, 0x2f, 0, 0, 0 };
+    static const uint8_t host_win[28] = { 2, 0, 0, 0, 0, 0, 0, 0, 0xf4, 0x20, 0, 0, 0, 0, 0, 0, 0xf4, 0x20, 0, 0,
+                                          0, 0, 0, 0, 0, 0xe0, 0, 0 };
+    TEST_ASSERT(memmem(tight, nk, own_win, sizeof(own_win)) != NULL &&
+                memmem(tight, nk, host_win, sizeof(host_win)) == NULL);
+    bad.rtvm = 1;
+    bad.pt_pci = 1;
+    nk = guest_fdt_build(tight, sizeof(tight), &bad);
+    TEST_ASSERT(nk > 56 && memmem(tight, nk, host_win, sizeof(host_win)) != NULL &&
+                memmem(tight, nk, own_win, sizeof(own_win)) == NULL);
+    /* the QEMU tree names none: the layout's window, which is the host's. */
+    bad.host = vm0;
+    bad.host_len = vm0_len;
+    np = guest_fdt_build(tight, sizeof(tight), &bad);
+    TEST_ASSERT(np > 56 && memmem(tight, np, own_win, sizeof(own_win)) != NULL);
+    /* a window in the DM's RAM, past 4 GB, of size 0 or not in whole
+     * pages is refused. */
+    static const uint8_t rk_win[16] = { 0, 0, 0, 0, 0xf4, 0x20, 0, 0, 0, 0, 0, 0, 0, 0xe0, 0, 0 };
+    static const uint8_t win_bad[4][16] = {
+        { 0, 0, 0, 0, 0x40, 0x20, 0, 0, 0, 0, 0, 0, 0, 0xe0, 0, 0 },
+        { 0, 0, 0, 1, 0xf4, 0x20, 0, 0, 0, 0, 0, 0, 0, 0xe0, 0, 0 },
+        { 0, 0, 0, 0, 0xf4, 0x20, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 },
+        { 0, 0, 0, 0, 0xf4, 0x20, 0x08, 0, 0, 0, 0, 0, 0, 0xe0, 0, 0 },
+    };
+    bad.host = bent;
+    bad.host_len = rk_len;
+    for (size_t i = 0; i < 4; i++) {
+        TEST_ASSERT(bend(rk, rk_len, rk_win, win_bad[i], 16));
+        TEST_ASSERT(guest_fdt_build(tight, sizeof(tight), &bad) == 0);
+    }
 
     /* A host tree that is missing, cut short or whose blocks overrun it. */
     bad = dt;

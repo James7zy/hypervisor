@@ -629,8 +629,9 @@ $(BUILD_DIR)/host/pt_pci_test: $(HOST_PT_PCI_SRCS) hypervisor/arch/arm64/guest/p
 	    -include hypervisor/arch/x86/include/arch/spinlock.h \
 	    -DCONFIG_NR_CPUS=1 -DCONFIG_NR_VMS=3 -o $@ $(HOST_PT_PCI_SRCS)
 
-# the same over a root bus that is not 0 (RK3588's pcie2x1l2), and a
-# last bus that leaves a second root port unnumbered.
+# the same over a root bus that is not 0 (RK3588's pcie2x1l2), a last bus
+# that leaves a second root port unnumbered, and a VM's ECAM apart from
+# the host's (RK3588 has none).
 $(BUILD_DIR)/host/pt_pci_root_test: $(HOST_PT_PCI_SRCS) hypervisor/arch/arm64/guest/pt_pci.h \
     hypervisor/include/pci.h hypervisor/arch/arm64/include/arch/vm_config.h \
     hypervisor/arch/arm64/board/qemu_virt/board.h tests/host/host_test.h
@@ -639,7 +640,7 @@ $(BUILD_DIR)/host/pt_pci_root_test: $(HOST_PT_PCI_SRCS) hypervisor/arch/arm64/gu
 	    -Ihypervisor/arch/arm64/include -Ihypervisor/arch/x86/include \
 	    -include hypervisor/arch/x86/include/arch/spinlock.h \
 	    -DCONFIG_NR_CPUS=1 -DCONFIG_NR_VMS=3 -DCONFIG_PCI_ROOT_BUS=0x40U -DCONFIG_PCI_LAST_BUS=0x41U \
-	    -o $@ $(HOST_PT_PCI_SRCS)
+	    -DBOARD_VPCI_ECAM=0x3F800000UL -DBOARD_VPCI_ECAM_SIZE=0x100000UL -o $@ $(HOST_PT_PCI_SRCS)
 
 # the DesignWare configuration access over a fake DBI and config window.
 $(BUILD_DIR)/host/pci_dwc_test: tests/host/pci_dwc_test.c hypervisor/arch/arm64/guest/pci_dwc.c \

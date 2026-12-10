@@ -422,7 +422,7 @@ static void *reg_ctx;
 
 int mmio_bus_register(struct vm *m, u64 base, u64 len, mmio_handler_t h, void *ctx)
 {
-    if (base != BOARD_PCIE_ECAM) {
+    if (base != BOARD_VPCI_ECAM) {
         ntraps++;
         trap_base = base; trap_len = len;
         return 0;
@@ -435,11 +435,11 @@ int mmio_bus_register(struct vm *m, u64 base, u64 len, mmio_handler_t h, void *c
 
 int mmio_bus_unregister(struct vm *m, u64 base)
 {
-    if (base != BOARD_PCIE_ECAM && ntraps != 0U) {
+    if (base != BOARD_VPCI_ECAM && ntraps != 0U) {
         ntraps--;
         return 0;
     }
-    if (!win[m->id] || base != BOARD_PCIE_ECAM)
+    if (!win[m->id] || base != BOARD_VPCI_ECAM)
         return -1;
     nunregs++;
     win[m->id] = false;
@@ -492,7 +492,7 @@ bool ptdev_bound(const struct vm *m, u32 phys)
 
 bool mmio_bus_has(struct vm *m, u64 addr)
 {
-    return win[m->id] && addr >= BOARD_PCIE_ECAM && addr < BOARD_PCIE_ECAM + BOARD_PCIE_ECAM_SIZE;
+    return win[m->id] && addr >= BOARD_VPCI_ECAM && addr < BOARD_VPCI_ECAM + BOARD_VPCI_ECAM_SIZE;
 }
 
 static int assign(u32 a, u32 b)
@@ -540,7 +540,7 @@ static void test_assign(void)
 
 static u64 rd(void *ctx, u64 off, u8 size)
 {
-    struct mmio_access a = { .addr = BOARD_PCIE_ECAM + off, .offset = off, .size = size };
+    struct mmio_access a = { .addr = BOARD_VPCI_ECAM + off, .offset = off, .size = size };
 
     TEST_ASSERT(ecam(&a, ctx) == 0);
     return a.data;
@@ -548,7 +548,7 @@ static u64 rd(void *ctx, u64 off, u8 size)
 
 static void wr(void *ctx, u64 off, u8 size, u64 val)
 {
-    struct mmio_access a = { .addr = BOARD_PCIE_ECAM + off, .offset = off, .size = size,
+    struct mmio_access a = { .addr = BOARD_VPCI_ECAM + off, .offset = off, .size = size,
                              .is_write = true, .data = val };
 
     TEST_ASSERT(ecam(&a, ctx) == 0);
@@ -561,8 +561,8 @@ static void test_ecam(void)
 
     vm[0].id = 0;
     pt_pci_devices_init();
-    TEST_ASSERT(nregs == 1U && reg_ctx == &vm[1] && reg_base == BOARD_PCIE_ECAM &&
-                reg_len == BOARD_PCIE_ECAM_SIZE);
+    TEST_ASSERT(nregs == 1U && reg_ctx == &vm[1] && reg_base == BOARD_VPCI_ECAM &&
+                reg_len == BOARD_VPCI_ECAM_SIZE);
     /* Its own function. */
     TEST_ASSERT(rd(&vm[1], own, 4) == 0x11E81234U && rd(&vm[1], own + 2, 2) == 0x11E8U);
     wr(&vm[1], own + 0x10, 4, 0xFFFFFFFFU);
@@ -634,8 +634,8 @@ static void test_runtime(void)
     TEST_ASSERT(map_ipa == pdev(0x08)->bar[4].base + 0x1000U && map_len == 0x3000U);
     TEST_ASSERT(ntraps == 1U && trap_base == pdev(0x08)->bar[4].base && trap_len == 0x1000U);
     TEST_ASSERT(rd(m, virtio_ecam + 0x42, 2) == 0x0002U);
-    TEST_ASSERT(win[2] && reg_ctx == m && reg_base == BOARD_PCIE_ECAM &&
-                reg_len == BOARD_PCIE_ECAM_SIZE);
+    TEST_ASSERT(win[2] && reg_ctx == m && reg_base == BOARD_VPCI_ECAM &&
+                reg_len == BOARD_VPCI_ECAM_SIZE);
     TEST_ASSERT(rd(m, virtio_ecam, 4) == 0x10001AF4U && rd(m, 0x10UL << 12, 4) == 0xFFFFFFFFU);
     /* Held by someone (the SMMU says): no slot taken, the window stays. */
     iommu_rc = -1;
@@ -1054,8 +1054,10 @@ static void test_root_bus(void)
     TEST_ASSERT(pci_intx_route(0x4100, 1, &slot) == 1U && slot == 0U);
     TEST_ASSERT(pt_pci_vm_assign(&vm[2]) == 0);
     TEST_ASSERT(pt_pci_dev_assign(&vm[2], 0x4100) == 0 && iommu_dev == 0x4100U);
+    /* the VM's ECAM, not the host's (this build tells them apart). */
+    TEST_ASSERT(win[2] && reg_base == BOARD_VPCI_ECAM && reg_len == BOARD_VPCI_ECAM_SIZE);
     TEST_ASSERT(rd(&vm[2], 0, 4) == 0x812510ECU);
-    TEST_ASSERT(pt_pci_dev_deassign(&vm[2], 0x4100) == 0);
+    TEST_ASSERT(pt_pci_dev_deassign(&vm[2], 0x4100) == 0 && !win[2]);
     TEST_ASSERT(pci_pt_upstream_ok(pdev(0x4008)));
     TEST_ASSERT(pt_pci_dev_assign(&vm[2], 0x4008) == 0 && iommu_dev == 0x4008U);
     TEST_ASSERT(rd(&vm[2], 0x08U << 12, 4) == 0x11E81234U);   /* 00:01.0 */
