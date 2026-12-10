@@ -1601,7 +1601,8 @@ def run(log):
         dm5 = q.command("kill -TERM $(cat /tmp/dm5.pid); wait $(cat /tmp/dm5.pid); echo rc=$?; cat /tmp/dm5.log",
                         timeout=30)
         assert "rc=0" in dm5.splitlines() and "dm: vm2 real-time, left running" in dm5 and \
-            "dm: vm2 device 0x100 INTx: none, MSI only" in dm5, dm5
+            "dm: vm2 device 0x100 INTx: the hypervisor's line, bound" in dm5, dm5
+        assert re.search(r"^\[hv\] VM2: PCI 1:0\.0 INTx -> line 35$", q.transcript[mark:], re.M), "no INTx line"
         q.focus(2)
         mlines, mrows, mchips = msix_check(q.command(MSIX_CMD.format(bb="", ko="/e1000e_msix.ko"), timeout=30))
         assert mlines == [l.format("0000:00:04.0") for l in MSIX_OK] and msix_rows_ok(mrows) and \
@@ -1616,6 +1617,35 @@ def run(log):
               f"seen at 00:04.0), DM exited: 5 MSI-X vectors each on its own "
               f"({mchips[0]}, rows {mrows}); vector 2 masked: not delivered, PBA 0x4; unmasked: delivered once, "
               f"PBA 0x0", flush=True)
+        # INTx behind a root port: VM2 is given the edu behind rp7 (host
+        # 03:00.0, seen at the port's 00:07.0). Its BDF names no line, so
+        # the DM asks the hypervisor, which binds the one the port's slot
+        # wires (INTID 38) -- the line VM2's interrupt-map gives slot 7 --
+        # and stops forcing INTx Disable; edu_dma's 4 transfers raise it.
+        mark = len(q.transcript)
+        q.command(f"/hyper-dm --vmid 2 --kernel /vm2/Image --ramdisk /vm2/initrd.cpio.gz --bootargs '{VM2_ARGS}' "
+                  "--cpu_affinity 3,2 --rtvm --pt 0x300 > /tmp/dm7.log 2>&1 & echo $! > /tmp/dm7.pid")
+        vm2_shell(q)
+        assert re.search(r"^\[hv\] VM2: PCI 3:0\.0 INTx -> line 38$", q.transcript[mark:], re.M), "no INTx line"
+        q.focus(0)
+        dm7 = q.command("kill -TERM $(cat /tmp/dm7.pid); wait $(cat /tmp/dm7.pid); echo rc=$?; cat /tmp/dm7.log",
+                        timeout=30)
+        assert "rc=0" in dm7.splitlines() and "dm: vm2 real-time, left running" in dm7 and \
+            "dm: vm2 device 0x300 INTx: the hypervisor's line, bound" in dm7, dm7
+        q.focus(2)
+        lines, row = edu_dma(q.command("dmesg -c > /dev/null; insmod /edu_dma.ko outside=0x80080000; "
+                                       "dmesg | grep edu_dma:; grep edu_dma /proc/interrupts", timeout=30))
+        assert row == (38, 4) and len(lines) == 4 and lines[1:] == EDU_DMA_OK[1:] and \
+            re.fullmatch(EDU_DMA_OK[0].replace("00:02.0", "00:07.0").format(r"\d+"), lines[0]), (lines, row)
+        q.send("poweroff -f\n")
+        q.wait(r"^\[hv\] PSCI: VM2 SYSTEM_OFF - stopping all vCPUs\n", 30)
+        q.focus(0)
+        got = [l for l in q.command("/hsm_test 0 vmop pause 2; /hsm_test 0 vmop destroy 2", timeout=30).splitlines()
+               if l.startswith("HSM: ")]
+        assert got == ["HSM: vm0 pause rc 0", "HSM: vm0 destroy rc 0"], got
+        print("INTx behind a root port: real-time VM2 --pt 0x300 (edu behind a root port, seen at 00:07.0), "
+              "the hypervisor bound INTID 38; edu DMA through its RAM ok, 0x80080000 blocked, 4 INTx on "
+              "INTID 38; e1000e behind its port bound INTID 35 the same way", flush=True)
         # SR-IOV hand-off: VM1 holds QEMU's igb PF (host 02:00.0, seen at
         # 00:05.0) and turns two VFs on; the DM lends VF 0 (02:10.0) to a
         # real-time VM2, which sees it at 00:05.0 and drives it with igbvf

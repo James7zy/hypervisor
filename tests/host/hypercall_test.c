@@ -73,6 +73,12 @@ int vm_arch_dev_deassign(struct vm *m, u64 dev)
     n_dev_calls++; dev_vm = m; dev_id = dev; dev_assigned = false;
     return dev_rc;
 }
+static unsigned n_intx_calls;
+int vm_arch_dev_intx(struct vm *m, u64 dev)
+{
+    n_intx_calls++; dev_vm = m; dev_id = dev;
+    return dev_rc;
+}
 void vm_arch_dev_quiesce(struct vm *m) { (void)m; n_quiesce++; }
 
 /* VM lifecycle: the arch hooks, and the scheduler's start (its queue
@@ -1198,6 +1204,34 @@ static void test_ptdev(void)
     TEST_ASSERT(hypercall_dispatch(&vm[0], HC_PTDEV_ASSIGN, bigv, &ret) == HC_EINVAL);
     TEST_ASSERT(hypercall_dispatch(&vm[0], HC_PTDEV_ASSIGN, nodev, &ret) == HC_ENODEV);
     TEST_ASSERT(hypercall_dispatch(&vm[0], HC_PTDEV_ASSIGN, widev, &ret) == HC_EINVAL);
+    {   /* PCI: a2 the function, a3 0, level too; the arch picks the lines */
+        const u64 pci[]    = { 1, 0x300, 0, HC_PTDEV_PCI | HC_PTDEV_LEVEL, 0 };
+        const u64 pcivq[]  = { 1, 0x300, 38, HC_PTDEV_PCI | HC_PTDEV_LEVEL, 0 };
+        const u64 pciedg[] = { 1, 0x300, 0, HC_PTDEV_PCI, 0 };
+        const u64 unk[]    = { 1, 101, 47, 4, 0 };
+
+        TEST_ASSERT(hypercall_dispatch(&vm[0], HC_PTDEV_ASSIGN, pcivq, &ret) == HC_EINVAL);
+        TEST_ASSERT(hypercall_dispatch(&vm[0], HC_PTDEV_ASSIGN, pciedg, &ret) == HC_EINVAL);
+        TEST_ASSERT(hypercall_dispatch(&vm[0], HC_PTDEV_ASSIGN, unk, &ret) == HC_EINVAL);
+        TEST_ASSERT(n_intx_calls == 0U);
+        dev_rc = 0;
+        TEST_ASSERT(hypercall_dispatch(&vm[0], HC_PTDEV_ASSIGN, pci, &ret) == HC_OK &&
+                    n_intx_calls == 1U && dev_vm == &vm[1] && dev_id == 0x300U);
+        dev_rc = VM_DEV_ENODEV;
+        TEST_ASSERT(hypercall_dispatch(&vm[0], HC_PTDEV_ASSIGN, pci, &ret) == HC_ENODEV);
+        dev_rc = VM_DEV_EINVAL;
+        TEST_ASSERT(hypercall_dispatch(&vm[0], HC_PTDEV_ASSIGN, pci, &ret) == HC_EINVAL);
+        dev_rc = 0;
+        {   /* a BDF past the lines (bus 4 up) is still a device id */
+            const u64 bus4[] = { 1, 0x400, 0, HC_PTDEV_PCI | HC_PTDEV_LEVEL, 0 };
+            const u64 big[]  = { 1, 0x10000, 0, HC_PTDEV_PCI | HC_PTDEV_LEVEL, 0 };
+
+            TEST_ASSERT(hypercall_dispatch(&vm[0], HC_PTDEV_ASSIGN, bus4, &ret) == HC_OK && dev_id == 0x400U);
+            TEST_ASSERT(hypercall_dispatch(&vm[0], HC_PTDEV_ASSIGN, big, &ret) == HC_EINVAL &&
+                        n_intx_calls == 4U);
+        }
+        TEST_ASSERT(irq_owner_query(100) == IRQ_OWNER_UNASSIGNED);  /* nothing of its own bound */
+    }
 
     TEST_ASSERT(hypercall_dispatch(&vm[0], HC_PTDEV_ASSIGN, as, &ret) == HC_OK);
     TEST_ASSERT(irq_owner_query(100) == (IRQ_OWNER_USER_VM | (1ULL << 8)));

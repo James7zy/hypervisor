@@ -169,7 +169,7 @@ static void test_pt_intx(void)
 
     TEST_ASSERT(guest_pt_intx(0x10, &h, &v) == 0 && h == 37U && v == 37U);
     TEST_ASSERT(guest_pt_intx(0x08, &h, &v) == 0 && h == 36U && v == 36U);
-    TEST_ASSERT(guest_pt_intx(0x110, &h, &v) == -ENOENT);       /* behind a root port: MSI only */
+    TEST_ASSERT(guest_pt_intx(0x110, &h, &v) == -ENOENT);       /* behind a root port */
     intr_calls = 0;
     TEST_ASSERT(launch_create(&ctx) == 0 && intr_calls == 1 &&
                 last_intr.vmid == 2 && last_intr.phys == 37 && last_intr.virq == 37 &&
@@ -178,6 +178,19 @@ static void test_pt_intx(void)
     intr_rc = -EBUSY;
     TEST_ASSERT(launch_create(&ctx) == -EBUSY && last_cmd == HV_HSM_IOCTL_VM_DESTROY &&
                 ctx.ram == NULL);
+    /* behind a root port: the hypervisor's line, asked by the BDF */
+    intr_rc = 0;
+    intr_calls = 0;
+    ctx.pt_dev = 0x300;
+    TEST_ASSERT(launch_create(&ctx) == 0 && intr_calls == 1 && last_intr.phys == 0x300 &&
+                last_intr.virq == 0 && last_intr.flags == (HV_HSM_PTDEV_LEVEL | HV_HSM_PTDEV_PCI));
+    TEST_ASSERT(launch_stop(&ctx, 0, 0) == 0);
+    intr_rc = -ENODEV;                                          /* none (a VF): MSI only */
+    TEST_ASSERT(launch_create(&ctx) == 0 && intr_calls == 2);
+    TEST_ASSERT(launch_stop(&ctx, 0, 0) == 0);
+    intr_rc = -EINVAL;                                          /* refused: MSI only too */
+    TEST_ASSERT(launch_create(&ctx) == 0 && intr_calls == 3);
+    TEST_ASSERT(launch_stop(&ctx, 0, 0) == 0);
     intr_rc = 0;
     intr_calls = 0;
     ctx.pt_dev = 0x09030000ULL;

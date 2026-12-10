@@ -42,6 +42,7 @@ static struct vm *pci_vm;
 int pt_pci_dev_assign(struct vm *m, u32 bdf) { pci_calls++; pci_vm = m; pci_bdf = bdf; return 7; }
 int pt_pci_dev_deassign(struct vm *m, u32 bdf) { pci_calls += 0x100; pci_vm = m; pci_bdf = bdf; return 8; }
 void pt_pci_vm_quiesce(struct vm *m) { pci_calls += 0x10000; pci_vm = m; }
+int pt_pci_dev_intx(struct vm *m, u32 bdf) { pci_calls += 0x1000000; pci_vm = m; pci_bdf = bdf; return 9; }
 
 int main(void)
 {
@@ -59,6 +60,10 @@ int main(void)
     TEST_ASSERT(vm_arch_dev_assign(a, 0xFFFF) == 7 && pci_vm == a && pci_bdf == 0xFFFFU);
     TEST_ASSERT(vm_arch_dev_deassign(b, 0x10) == 8 && pci_vm == b && pci_bdf == 0x10U);
     TEST_ASSERT(vm_arch_dev_assign(a, 0x10000) == VM_DEV_ENODEV && pci_calls == 0x101U);
+    /* INTx: a PCI function's is pt_pci's to bind; a platform device has none to name */
+    TEST_ASSERT(vm_arch_dev_intx(b, 0x300) == 9 && pci_vm == b && pci_bdf == 0x300U);
+    TEST_ASSERT(vm_arch_dev_intx(b, PL061) == VM_DEV_EINVAL && pci_calls == 0x1000101U);
+    pci_calls = 0x101U;
     vm_arch_dev_quiesce(b);
     TEST_ASSERT(pci_calls == 0x10101U && pci_vm == b && s2_calls == 0);
 #ifdef PT_CLAIM

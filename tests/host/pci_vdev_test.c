@@ -140,6 +140,10 @@ int ptdev_msi_set(struct vm *m, u16 bdf, u32 idx, u64 addr, u32 data, u64 *paddr
     return set_rc;
 }
 
+/* the INTx line bound to the function's VM: this one only */
+static u32 bound_line;
+bool ptdev_bound(const struct vm *m, u32 phys) { (void)m; return phys != 0U && phys == bound_line; }
+
 void ptdev_msi_clear(struct vm *m, u16 bdf, u32 idx)
 {
     (void)m; (void)bdf; (void)idx;
@@ -231,6 +235,16 @@ static void test_cmd(void)
     v.vbdf = 0x40;
     pci_vdev_write(&v, 0x04, 2, 0x0006U);
     TEST_ASSERT(pci_vdev_read(&v, 0x04, 2) == 0x0407U);              /* I/O Space is the host's */
+    /* unless its line is its VM's now; given away, forced again */
+    v.intx = 38;
+    pci_vdev_write(&v, 0x04, 2, 0x0006U);
+    TEST_ASSERT(pci_vdev_read(&v, 0x04, 2) == 0x0407U);
+    bound_line = 38;
+    pci_vdev_write(&v, 0x04, 2, 0x0006U);
+    TEST_ASSERT(pci_vdev_read(&v, 0x04, 2) == 0x0007U);
+    bound_line = 0;
+    pci_vdev_write(&v, 0x04, 2, 0x0006U);
+    TEST_ASSERT(pci_vdev_read(&v, 0x04, 2) == 0x0407U);
 }
 
 /* A reset the guest started cleared the BARs: Memory Space on puts them

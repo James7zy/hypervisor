@@ -221,6 +221,12 @@ int vm_arch_dev_deassign(struct vm *m, u64 dev)
     return VM_DEV_ENODEV;
 }
 
+int vm_arch_dev_intx(struct vm *m, u64 dev)
+{
+    (void)m; (void)dev;
+    return VM_DEV_EINVAL;
+}
+
 void vm_arch_dev_quiesce(struct vm *m)
 {
     (void)m;

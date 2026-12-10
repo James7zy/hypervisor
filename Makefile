@@ -2105,7 +2105,8 @@ LINUX_BUILD_DIR ?= build/test-linux
 # 00:05.0: host 02:00.0, its VFs from 02:10.0.
 LINUX_QEMU_ARGS := -machine iommu=smmuv3,highmem-ecam=off -device edu,addr=2,dma_mask=0xffffffff \
                    -device pcie-root-port,id=rp4,addr=4,chassis=4 -device e1000e,bus=rp4,romfile= \
-                   -device pcie-root-port,id=rp5,addr=5,chassis=5 -device igb,bus=rp5,romfile=
+                   -device pcie-root-port,id=rp5,addr=5,chassis=5 -device igb,bus=rp5,romfile= \
+                   -device pcie-root-port,id=rp7,addr=7,chassis=7 -device edu,bus=rp7,dma_mask=0xffffffff
 LINUX_GATE_ENV  := HYPERVISOR_ELF=$(LINUX_BUILD_DIR)/hypervisor.elf \
                    GUEST_DTB=$(LINUX_BUILD_DIR)/guest/guest.dtb \
                    GUEST_DTB1=$(LINUX_BUILD_DIR)/guest/guest-vm1.dtb \

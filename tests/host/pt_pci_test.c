@@ -320,6 +320,7 @@ static void test_sriov(void)
         put32(v->cs, 0x40, 0x00020011U);                      /* MSI-X, 3 vectors, last */
         put32(v->cs, 0x44, 0x00000003U);                      /* table: BAR3 + 0 */
         put32(v->cs, 0x48, 0x00002003U);                      /* PBA: BAR3 + 0x2000 */
+        v->cs[0x3D] = 1;                                      /* would be INTA: a VF has none */
     }
     f->vf_size[0] = 0x4000;                                   /* 64-bit */
     put32(f->cs, 0x160 + 0x24, 0x4);
@@ -459,6 +460,30 @@ void ptdev_msi_release_dev(struct vm *m, u16 bdf)
 {
     (void)m;
     msi_released = bdf;
+}
+
+/* the INTx bindings: the last one asked for, and released. */
+static int ptdev_rc;
+static u32 bound_line, bound_virt, released_line;
+static struct vm *bound_vm;
+static bool bound_level;
+
+int ptdev_assign(struct vm *m, u32 phys, u32 virt, bool level)
+{
+    bound_vm = m; bound_line = phys; bound_virt = virt; bound_level = level;
+    return ptdev_rc;
+}
+
+int ptdev_release(struct vm *m, u32 phys)
+{
+    (void)m;
+    released_line = phys;
+    return 0;
+}
+
+bool ptdev_bound(const struct vm *m, u32 phys)
+{
+    return phys != 0U && m == bound_vm && phys == bound_line && ptdev_rc == 0;
 }
 
 bool mmio_bus_has(struct vm *m, u64 addr)
@@ -805,6 +830,7 @@ static void test_vf_lend(void)
     maps = 0;
     TEST_ASSERT(pt_pci_dev_assign(&vm[1], 0x180) == 0 && iommu_dev == 0x180U && s->lent == 1U);
     TEST_ASSERT(pdev(0x180)->msix == 0x40U && pdev(0x180)->msix_n == 3U && maps == 3U);
+    TEST_ASSERT(pt_pci_dev_intx(&vm[1], 0x180) == VM_DEV_ENODEV && bound_vm == NULL);  /* a VF */
     TEST_ASSERT(rd(&vm[2], vf0, 4) == ~0U && rd(&vm[2], vf1, 4) == 0x10CA8086U);
     /* VM1 sees it at 00:01.0, its root port's slot */
     TEST_ASSERT(rd(&vm[1], pf, 4) == 0x10CA8086U && rd(&vm[1], pf + 0x2C, 1) == 0xA0U);
@@ -862,6 +888,47 @@ static void test_vf_lend(void)
     TEST_ASSERT(pt_pci_dev_deassign(&vm[2], 0x100) == 0 && !s->on);
 }
 
+/* INTx: the line the board wires the function's pin to -- behind a root
+ * port, the port's slot names it -- which its VM sees too; INTx Disable
+ * is no longer forced once it is bound; deassign gives the line back. */
+static void test_intx(void)
+{
+    const u64 pf = 0x08UL << 12;                                    /* VM2 sees 01:00.0 at 00:01.0 */
+
+    TEST_ASSERT(pt_pci_dev_assign(&vm[2], 0x100) == 0);
+    TEST_ASSERT(pt_pci_dev_intx(&vm[1], 0x100) == VM_DEV_EINVAL && bound_vm == NULL);  /* not VM1's */
+    lookup(0x100)->cs[0x3D] = 0;
+    TEST_ASSERT(pt_pci_dev_intx(&vm[2], 0x100) == VM_DEV_ENODEV && bound_vm == NULL);  /* no pin */
+    lookup(0x100)->cs[0x3D] = 5;
+    TEST_ASSERT(pt_pci_dev_intx(&vm[2], 0x100) == VM_DEV_ENODEV && bound_vm == NULL);
+    /* unbound: INTx Disable forced, its port's line may be another VM's */
+    wr(&vm[2], pf + 0x04, 2, 0x0002);
+    TEST_ASSERT((reg(0x100, 0x04) & 0x400U) != 0U);
+    lookup(0x100)->cs[0x3D] = 2;                                    /* INTB */
+    ptdev_rc = -1;
+    TEST_ASSERT(pt_pci_dev_intx(&vm[2], 0x100) == VM_DEV_EINVAL && bound_line == 37U);
+    wr(&vm[2], pf + 0x04, 2, 0x0002);
+    TEST_ASSERT((reg(0x100, 0x04) & 0x400U) != 0U);                 /* refused: still forced */
+    ptdev_rc = 0;
+    lookup(0x100)->cs[0x3D] = 1;                                    /* INTA of port slot 1 */
+    TEST_ASSERT(pt_pci_dev_intx(&vm[2], 0x100) == 0 && bound_vm == &vm[2] && bound_line == 36U &&
+                bound_virt == 36U && bound_level);
+    wr(&vm[2], pf + 0x04, 2, 0x0002);
+    TEST_ASSERT((reg(0x100, 0x04) & 0x400U) == 0U);
+    released_line = 0;
+    /* an ARI function past 7 behind a port: the swizzle moves its pin */
+    ((struct pci_pdev *)pdev(0x100))->bdf = 0x108;
+    TEST_ASSERT(pt_pci_dev_intx(&vm[2], 0x108) == VM_DEV_ENODEV);
+    ((struct pci_pdev *)pdev(0x108))->bdf = 0x100;
+    TEST_ASSERT(pt_pci_dev_deassign(&vm[2], 0x100) == 0 && released_line == 36U);
+    /* a bus-0 function: its own slot (VM1's static 00:02.0, INTA) */
+    TEST_ASSERT(assign(0x10, 0) == 0);
+    lookup(0x10)->cs[0x3D] = 1;
+    TEST_ASSERT(pt_pci_dev_intx(&vm[1], 0x10) == 0 && bound_vm == &vm[1] && bound_line == 37U);
+    TEST_ASSERT(assign(0, 0) == 0);
+    bound_vm = NULL;
+}
+
 int main(void)
 {
     test_scan();
@@ -873,6 +940,7 @@ int main(void)
     test_sriov();
     test_sriov_view();
     test_vf_lend();
+    test_intx();
     printf("pt_pci %s (%d assertions)\n", tests_failed ? "FAIL" : "PASS", tests_run);
     return tests_failed != 0;
 }
