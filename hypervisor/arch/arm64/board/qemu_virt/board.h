@@ -70,6 +70,11 @@
  * (s + p) % 4, level (virt.c create_pcie_irq_map); the DM's guest_pt_intx
  * binds the same (stage2_build_test). */
 #define BOARD_PCIE_INTX_SPI    35U
+#ifdef CONFIG_ARM_SMMUV3
+/* make test-linux (LINUX_QEMU_ARGS): VM1 holds the igb PF behind root
+ * port 00:05.0 (02:00.0); the DM lends its VFs to VM2. */
+#define BOARD_LINUX2_PT        .arch.pt_bdf = { 0x200 }
+#endif
 #ifdef CONFIG_SVM_SMMU
 /* SMMU test profile: VM1 is given the edu device at
  * 00:02.0 -- its configuration space through the trapped ECAM, its BAR

@@ -28,7 +28,8 @@ int  pt_pci_dev_deassign(struct vm *m, u32 bdf);
 int  pt_pci_host_bdf(const struct vm *m, u16 vbdf);
 /* vm_arch_dev_quiesce: each function of `m` stops decoding and mastering. */
 void pt_pci_vm_quiesce(struct vm *m);
-/* vm_arch_destroy: a window registered at run time goes. */
+/* vm_arch_destroy: a window registered at run time goes, and a lent VF
+ * back to its PF's VM. */
 void pt_pci_vm_release(struct vm *m);
 
 #endif

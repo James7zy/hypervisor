@@ -146,7 +146,8 @@ else ifeq ($(HV_GUEST),linux_smmu)
 # QEMU -M virt,iommu=smmuv3,highmem-ecam=off, LINUX_QEMU_ARGS). The image
 # must stay inside EL2's 2 MB (linker.lds), so the two table pools split
 # what fits: the SMMU's mirrors VM2's 128 MB of scattered 4 KB pages (64
-# leaf tables and the levels above), the CPU's keeps 192 for the three
+# leaf tables and the levels above) and VM1's, which holds the igb PF
+# (2 MB blocks: a few tables), the CPU's keeps 192 for the three
 # VMs' Stage-2 (the same VM2 pages, the rest 2 MB blocks).
 CFLAGS += -DCONFIG_NR_VMS=3 -DCONFIG_ARM_SMMUV3=1 -DCONFIG_IOMMU_POOL_PAGES=80 \
           -DCONFIG_PGTABLE_POOL_PAGES=192
@@ -415,7 +416,8 @@ define build_guest_dtb
 	    exit 1; }
 	@mkdir -p $(dir $(1))
 	$(CPP) -nostdinc -undef -x assembler-with-cpp \
-	    -DHV_BOOTARGS='"$(GUEST_BOOTARGS_BASE) hv.vm=$(2)"' -DHV_VM=$(2) $(GUEST_DTS) \
+	    -DHV_BOOTARGS='"$(GUEST_BOOTARGS_BASE) hv.vm=$(2)"' -DHV_VM=$(2) \
+	    $(filter -DCONFIG_%,$(CFLAGS)) $(GUEST_DTS) \
 	    | $(DTC) -I dts -O dtb -o $(1)
 endef
 
@@ -2098,9 +2100,12 @@ LINUX_BUILD_DIR ?= build/test-linux
 # the edu function at 00:02.0 the DM passes to its real-time VM2 (its DMA
 # reaches VM2's RAM at 1 GB: not cut to edu's default 28 bits); the
 # e1000e whose MSI-X vectors another real-time VM2 takes --
-# behind a PCIe root port at 00:04.0, so host 01:00.0, seen by VM2 at 00:04.0.
+# behind a PCIe root port at 00:04.0, so host 01:00.0, seen by VM2 at 00:04.0;
+# and the SR-IOV igb VM1 holds (board.h BOARD_LINUX2_PT), behind the port at
+# 00:05.0: host 02:00.0, its VFs from 02:10.0.
 LINUX_QEMU_ARGS := -machine iommu=smmuv3,highmem-ecam=off -device edu,addr=2,dma_mask=0xffffffff \
-                   -device pcie-root-port,id=rp4,addr=4,chassis=4 -device e1000e,bus=rp4,romfile=
+                   -device pcie-root-port,id=rp4,addr=4,chassis=4 -device e1000e,bus=rp4,romfile= \
+                   -device pcie-root-port,id=rp5,addr=5,chassis=5 -device igb,bus=rp5,romfile=
 LINUX_GATE_ENV  := HYPERVISOR_ELF=$(LINUX_BUILD_DIR)/hypervisor.elf \
                    GUEST_DTB=$(LINUX_BUILD_DIR)/guest/guest.dtb \
                    GUEST_DTB1=$(LINUX_BUILD_DIR)/guest/guest-vm1.dtb \

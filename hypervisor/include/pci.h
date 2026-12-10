@@ -64,6 +64,11 @@ struct pci_sriov {
     bool on;
     u16 num, offset, stride;
     u32 vfs;        /* 0: none recorded yet (index 0 is never a VF) */
+    /* bit i: VF i is another VM's (pci_vf_lend), so the PF's VM cannot
+     * turn the VFs off. shortcut: VFs past 63 are never lent; widen it for
+     * a device with more. */
+    u64 lent;
+    bool off_due;   /* VF Enable cleared while one was lent: off when none is */
 };
 extern struct pci_sriov pci_sriovs[PCI_SRIOV_MAX];
 extern u32 pci_n_sriovs;
@@ -76,6 +81,9 @@ extern u32 pci_n_sriovs;
 #define PCI_SRIOV_PAGE    0x20U /* System Page Size */
 #define PCI_SRIOV_VF_BAR  0x24U
 
+/* `p`'s MSI, MSI-X and PCIe capabilities as the scan records them: a
+ * VF's once it is lent (the scan reads none of a VF's before). */
+void pci_scan_caps(struct pci_pdev *p);
 /* the PF at `bdf`'s record, NULL if it has none. */
 struct pci_sriov *pci_sriov_of(u16 bdf);
 /* A write of SR-IOV Control `want` by the VM that holds the PF and sees
@@ -87,7 +95,10 @@ struct pci_sriov *pci_sriov_of(u16 bdf);
  * number it and is no other function's, and pci_pdevs has room. They are
  * recorded (pci_pdev.vf) and their BARs written back before VF Enable is
  * set, and `on` is published after it; cleared, `on` goes first. Caller
- * holds the vdev lock. */
+ * holds the vdev lock. While a VF is lent, VF Enable and VF Memory Space
+ * Enable keep what the device has; a VF Enable cleared meanwhile takes
+ * effect when the last one comes back. pci_vdev_write keeps the PF's
+ * other resets (FLR, D3hot, AF FLR) from the device as long. */
 void pci_sriov_ctl(struct pci_sriov *s, u16 vbdf, u32 want);
 
 /* The arch's configuration access: offsets below 0x100 (arm64's ECAM: up
@@ -128,7 +139,7 @@ u64  pci_bar_size(u32 lo, u32 hi, bool is64, bool io);
 #define PCI_PT_EPAGE   (-6)   /* a memory BAR not whole 4 KB pages */
 #define PCI_PT_EHYP    (-7)   /* the hypervisor's own (pci_pt_hyp) */
 #define PCI_PT_ETOPO   (-8)   /* behind a bridge other than a forwarding root port */
-#define PCI_PT_EVF     (-9)   /* a VF: it stays its PF's VM's, read-only */
+#define PCI_PT_EVF     (-9)   /* a VF in a static configuration: VFs go only at run time */
 /* The hypervisor keeps it: a host or ISA bridge (class 06: on x86 its
  * console UART, timers and interrupt controllers sit behind the ISA
  * bridge) or the IOMMU itself (0806). */
@@ -216,9 +227,17 @@ int  pci_vdev_assign(struct pci_vdev *v, struct vm *m, const struct pci_pdev *p)
  * reads it -- the PF's Vendor ID and the VF Device ID, BARs and ROM 0, no
  * extended space, the rest the VF's own -- and it takes no write. Linux
  * enumerates them so; they decode nothing and reach no memory in that VM.
+ * A VF lent to another VM reads as absent there (ACRN's).
  */
 const struct pci_pdev *pci_vdev_vf(const struct pci_vdev *v, u16 vbdf);
 u32  pci_vdev_vf_read(const struct pci_pdev *vf, u32 off, u32 size);
+/* VF `vf` lent to another VM (`lend`), or back to its PF's VM. Lending
+ * takes a VF that is on, decoding (VF Memory Space Enable) and not lent,
+ * and records its capabilities
+ * (pci_scan_caps); -1 otherwise. A lent VF passed through reads its
+ * Vendor and Device ID and its BARs from its record (the VF's own read
+ * FFFFh and 0), and decodes while its PF's VF Memory Space Enable is set. */
+int  pci_vf_lend(const struct pci_pdev *vf, bool lend);
 /* Undo pci_vdev_assign; the slot is empty after. */
 void pci_vdev_release(struct pci_vdev *v);
 /* The same for a slot the last destroy left (its mappings went with the

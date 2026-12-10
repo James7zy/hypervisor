@@ -63,8 +63,6 @@ static int pt_check(const struct pci_pdev *p)
 {
     if (pci_pt_hyp(p))
         return PCI_PT_EHYP;
-    if (p->vf != 0U)
-        return PCI_PT_EVF;
     if (!pci_pt_upstream_ok(p))
         return PCI_PT_ETOPO;
     if (windowed(BOARD_PCIE_ECAM + ((u64)p->bdf << 12), 0x1000U))
@@ -121,6 +119,10 @@ static const struct pci_pdev *pdev_of(u32 bdf)
  * host's port raises. The VM needs no bridge to find it (Linux scans bus 0
  * of the tree's ECAM), and its DeviceID stays below 256, the vITS's range.
  * The SMMU and the physical ITS keep the host BDF.
+ * shortcut: a lent VF whose function is not 0 (igb's second, stride 2)
+ * sits where Linux does not look without function 0, and two VFs of one
+ * slot cannot both go to one VM; put a VF at function 0 when a VM needs
+ * one of those.
  */
 static u16 guest_bdf(const struct pci_pdev *p)
 {
@@ -176,7 +178,7 @@ int pt_pci_vm_assign(struct vm *m)
         pci_vdev_drop(&vdevs[m->id][k]);        /* what the last destroy left */
     for (u32 k = 0; k < PT_MAX && bdf[k] != 0U; k++) {
         const struct pci_pdev *p = pdev_of(bdf[k]);
-        int rc = p == NULL ? PCI_PT_ENODEV : pt_check(p);
+        int rc = p == NULL ? PCI_PT_ENODEV : p->vf != 0U ? PCI_PT_EVF : pt_check(p);
 
         if (rc != 0) {
             printk("[hv] VM%u: PCI 0x%x refused (%d)\n", (unsigned)m->id, (unsigned)bdf[k], rc);
@@ -261,14 +263,29 @@ static bool configured(u32 bdf)
     return false;
 }
 
+/* `m` holds the function at host BDF `bdf`. */
+static bool holds(const struct vm *m, u32 bdf)
+{
+    for (u32 k = 0; k < PT_MAX; k++)
+        if (vdevs[m->id][k].p != NULL && vdevs[m->id][k].p->bdf == bdf)
+            return true;
+    return false;
+}
+
+/* A VF goes the same way, lent out of its PF's VM (pci_vf_lend) while it
+ * is on; that VM sees it no more, and gets it back at deassign or when
+ * `m` is destroyed (pt_pci_vm_release). Not to the PF's own VM: its view
+ * has the VF already, read-only. */
 int pt_pci_dev_assign(struct vm *m, u32 bdf)
 {
     const struct pci_pdev *p = pdev_of(bdf);
     int rc = p == NULL ? PCI_PT_ENODEV : pt_check(p);
     u32 k = 0;
 
-    if (rc == PCI_PT_ENODEV || rc == PCI_PT_EHYP || rc == PCI_PT_EVF)
+    if (rc == PCI_PT_ENODEV || rc == PCI_PT_EHYP)
         return rc == PCI_PT_ENODEV ? VM_DEV_ENODEV : VM_DEV_EPERM;
+    if (p->vf != 0U && holds(m, pci_sriovs[p->vf - 1U].pf))
+        return VM_DEV_EPERM;
     if (rc == PCI_PT_EOVERLAP || configured(bdf))
         return VM_DEV_EBUSY;            /* a VM's static configuration has it */
     if (rc != 0 || !iommu_arch_present())
@@ -277,12 +294,21 @@ int pt_pci_dev_assign(struct vm *m, u32 bdf)
         k++;
     if (k == PT_MAX)
         return VM_DEV_EBUSY;
+    if (p->vf != 0U && pci_vf_lend(p, true) != 0)
+        return VM_DEV_EBUSY;            /* off, or lent already */
+    if (p->bdf != bdf) {                /* turned off and on again since pdev_of: */
+        (void)pci_vf_lend(p, false);    /* the record is another RID's now */
+        return VM_DEV_EBUSY;
+    }
     if (!mmio_bus_has(m, BOARD_PCIE_ECAM) &&
         mmio_bus_register(m, BOARD_PCIE_ECAM, BOARD_PCIE_ECAM_SIZE, ecam_access, m) != 0)
-        return VM_DEV_EBUSY;
-    rc = take(m, k, p);
+        rc = VM_DEV_EBUSY;
+    else
+        rc = take(m, k, p);
     if (rc != 0 && !holds_any(m))
         drop_window(m);
+    if (rc != 0 && p->vf != 0U)
+        (void)pci_vf_lend(p, false);
     return rc;
 }
 
@@ -302,12 +328,15 @@ int pt_pci_dev_deassign(struct vm *m, u32 bdf)
 {
     for (u32 k = 0; k < PT_MAX; k++) {
         struct pci_vdev *d = &vdevs[m->id][k];
+        const struct pci_pdev *p = d->p;
 
-        if (d->p == NULL || d->p->bdf != bdf || m->config->arch.pt_bdf[k] == bdf)
+        if (p == NULL || p->bdf != bdf || m->config->arch.pt_bdf[k] == bdf)
             continue;
         quiet(m, d);
         pci_vdev_release(d);
         (void)iommu_release(m, bdf);
+        if (p->vf != 0U)
+            (void)pci_vf_lend(p, false);
         if (!holds_any(m))
             drop_window(m);
         return 0;
@@ -331,8 +360,21 @@ void pt_pci_vm_quiesce(struct vm *m)
 }
 
 /* vm_arch_destroy: the slots stay for vm_arch_dev_quiesce, which runs
- * next; the next create clears them (pt_pci_vm_assign). */
+ * next; the next create clears them (pt_pci_vm_assign). A lent VF goes
+ * back to its PF's VM now, quiet and blocked first; its Stage-2 is gone
+ * already, so only its traps are dropped. */
 void pt_pci_vm_release(struct vm *m)
 {
+    for (u32 k = 0; k < PT_MAX; k++) {
+        struct pci_vdev *d = &vdevs[m->id][k];
+        const struct pci_pdev *p = d->p;
+
+        if (p == NULL || p->vf == 0U)
+            continue;
+        quiet(m, d);
+        (void)iommu_release(m, p->bdf);
+        pci_vdev_drop(d);
+        (void)pci_vf_lend(p, false);
+    }
     drop_window(m);
 }

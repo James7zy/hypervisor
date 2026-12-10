@@ -149,6 +149,9 @@ const struct vm_config vm_configs[NR_VMS] = {
             .boot_off = BOARD_LINUX2_BOOT_OFF, .boot_len = BOARD_LINUX2_BOOT_LEN,
             .boot_copy_pa = BOARD_LINUX2_BOOT_COPY_PA,
 #endif
+#ifdef BOARD_LINUX2_PT
+            BOARD_LINUX2_PT,        /* a PCI function behind the SMMU */
+#endif
             VM_VUART_CONFIG, VM_VWDT_CONFIG },
 #endif
 #if CONFIG_NR_VMS > 2

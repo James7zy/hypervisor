@@ -61,9 +61,13 @@ static bool msix_fits(const struct pci_pdev *p, u32 ob, u64 len)
     return (ob & 7U) < 6U && !b->io && b->size != 0U && (ob & ~7U) + len <= b->size;
 }
 
-static void scan_caps(struct pci_pdev *p)
+void pci_scan_caps(struct pci_pdev *p)
 {
     u32 c = (pci_cfg_read(p->bdf, 0x06, 2) & 0x10U) != 0U ? pci_cfg_read(p->bdf, 0x34, 1) & 0xFCU : 0U;
+
+    p->msi = 0;
+    p->msix = 0;
+    p->root_port = false;
 
     for (u32 n = 0; c >= 0x40U && n < 48U; n++) {
         u32 id = pci_cfg_read(p->bdf, c, 1);
@@ -169,7 +173,7 @@ static struct pci_pdev *record(u16 bdf, u32 id, u32 type)
         pci_cfg_write(bdf, 0x04, 2, cmd & ~3U);
     for (u32 i = 0, n = type == 1U ? 2U : 6U; i < n; )
         i = probe_bar(bdf, 0x10U, p->bar, i, n);
-    scan_caps(p);
+    pci_scan_caps(p);
     if (numbering && type == 0U)
         scan_sriov(bdf);
     if (!host)
@@ -489,6 +493,11 @@ void pci_sriov_ctl(struct pci_sriov *s, u16 vbdf, u32 want)
     /* ARI Capable Hierarchy moves every PF's VF RIDs: the device's, as
      * pci_vdev's DEVCTL2_KEEP */
     want = (want & (PCI_SRIOV_VFE | PCI_SRIOV_MSE)) | (cur & PCI_SRIOV_ARI);
+    /* a VF another VM holds stays there and decoding (pci_vf_lend) */
+    if (s->lent != 0U) {
+        s->off_due = (want & PCI_SRIOV_VFE) == 0U;
+        want |= cur & (PCI_SRIOV_VFE | PCI_SRIOV_MSE);
+    }
     if (start && !vfs_on(s, vbdf)) {
         printk("PCI: %x:%x.%u VFs refused\n", (unsigned)(s->pf >> 8),
                (unsigned)((s->pf >> 3) & 0x1FU), (unsigned)(s->pf & 7U));

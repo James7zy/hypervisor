@@ -43,6 +43,9 @@
          */
         linux,initrd-start = <0x44000000>;
         linux,initrd-end   = <0x45000000>;
+#if HV_VM == 1 && defined(CONFIG_ARM_SMMUV3)
+        linux,pci-probe-only = <1>;     /* the hypervisor placed the BARs */
+#endif
     };
 
     memory@40000000 {
@@ -139,6 +142,24 @@
 #endif
     };
 
+#if HV_VM == 1 && defined(CONFIG_ARM_SMMUV3)
+    /* VM1's PCI function (board.h BOARD_LINUX2_PT), seen on bus 0 at its
+     * root port's slot through the hypervisor's trapped ECAM (pt_pci.c):
+     * BARs GPA = HPA in QEMU virt's 32-bit window, MSIs through the vITS,
+     * no INTx (one behind a root port has none). The DM's tree for a
+     * real-time VM's function is the same. */
+    pcie@3f000000 {
+        compatible = "pci-host-ecam-generic";
+        device_type = "pci";
+        #address-cells = <3>;
+        #size-cells = <2>;
+        bus-range = <0 0>;
+        reg = <0x00000000 0x3f000000 0x00000000 0x00100000>;
+        ranges = <0x02000000 0x0 0x10000000 0x0 0x10000000 0x0 0x2f000000>;
+        msi-map = <0 &its 0 0x100>;
+    };
+#endif
+
 #if HV_VM == 1
     /* virtio-mmio device served by the Service VM's device model
      * (hyper-dm --test-dev). Unmapped in VM1's Stage-2, so every access is
@@ -182,10 +203,11 @@
          */
         reg = <0x00000000 0x08000000 0x00000000 0x00010000>,
               <0x00000000 0x080a0000 0x00000000 0x00040000>;  /* GICR: 2 RDs (M3.5) */
-#if HV_VM == 2
+#if HV_VM == 2 || (HV_VM == 1 && defined(CONFIG_ARM_SMMUV3))
         /* the hypervisor's vITS, for the PCI bus the DM gives VM2
-         * (its tree is the DM's; this is the reference it is compared to). */
-        its@8080000 {
+         * (its tree is the DM's; this is the reference it is compared to)
+         * and for VM1's function (board.h BOARD_LINUX2_PT). */
+        its: its@8080000 {
             compatible = "arm,gic-v3-its";
             msi-controller;
             #msi-cells = <1>;

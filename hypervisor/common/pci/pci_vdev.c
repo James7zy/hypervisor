@@ -13,7 +13,11 @@
 #define CMD_PASS 0x0406U        /* Memory Space, Bus Master, INTx Disable */
 #define CMD_INTX_DIS 0x0400U
 #define CMD_MEM  0x0002U
+#define CAP_PM   0x01U
 #define CAP_PCIE 0x10U
+#define CAP_AF   0x13U
+#define PM_STATE 0x0003U        /* PMCSR PowerState */
+#define AF_FLR   0x0001U        /* AF Control: Initiate FLR */
 /* Device Control bits that reach beyond the function (VFIO keeps them too):
  * Max_Payload_Size above the upstream port's makes malformed TLPs, which
  * may take the host down; Phantom Functions add requester ids. */
@@ -49,13 +53,13 @@ static u32 bar_mask(const struct pci_bar *bar, u32 i, u32 phys)
     return 0;
 }
 
-/* The PCIe capability's offset, 0 if the function has none. */
-static u32 pcie_cap(u16 bdf)
+/* Capability `id`'s offset, 0 if the function has none. */
+static u32 cap_of(u16 bdf, u32 id)
 {
     u32 c = (pci_cfg_read(bdf, 0x06, 2) & 0x10U) != 0U ? pci_cfg_read(bdf, 0x34, 1) & 0xFCU : 0U;
 
     for (u32 n = 0; c >= CAPS && n < 48U; n++) {
-        if (pci_cfg_read(bdf, c, 1) == CAP_PCIE)
+        if (pci_cfg_read(bdf, c, 1) == id)
             return c;
         c = pci_cfg_read(bdf, c + 1U, 1) & 0xFCU;
     }
@@ -83,6 +87,17 @@ static void restore_bars(const struct pci_pdev *p)
         if (p->bar[i].is64)
             pci_cfg_write(p->bdf, BAR0 + 4U * i + 4U, 4, (u32)(p->bar[i].base >> 32));
     }
+}
+
+/* BAR register i of a lent VF: its own read 0 (PCIe 9.3.4.1.11), so its
+ * slice of its PF's VF BAR, with that BAR's type bits. */
+static u32 vf_bar(const struct pci_pdev *p, u32 i)
+{
+    const struct pci_sriov *s = &pci_sriovs[p->vf - 1U];
+
+    if (p->bar[i].size != 0U)
+        return (u32)p->bar[i].base | (pci_cfg_read(s->pf, s->cap + PCI_SRIOV_VF_BAR + 4U * i, 4) & 0xFU);
+    return i > 0U && p->bar[i - 1U].is64 ? (u32)(p->bar[i - 1U].base >> 32) : 0U;
 }
 
 static bool sizing(const struct pci_vdev *v, u32 dw)
@@ -258,7 +273,37 @@ const struct pci_pdev *pci_vdev_vf(const struct pci_vdev *v, u16 vbdf)
         i = d == 0U ? 0U : s->num;
     else
         i = d % s->stride == 0U ? d / s->stride : s->num;
-    return i < s->num ? &pci_pdevs[s->vfs + i] : NULL;
+    if (i >= s->num || (i < 64U && ((__atomic_load_n(&s->lent, __ATOMIC_RELAXED) >> i) & 1U) != 0U))
+        return NULL;
+    return &pci_pdevs[s->vfs + i];
+}
+
+int pci_vf_lend(const struct pci_pdev *vf, bool lend)
+{
+    struct pci_sriov *s = &pci_sriovs[vf->vf - 1U];
+    u32 i = (u32)(vf - &pci_pdevs[s->vfs]);
+    int rc = 0;
+
+    spin_lock(&vdev_lock);              /* against pci_sriov_ctl */
+    if (!lend) {
+        __atomic_fetch_and(&s->lent, i < 64U ? ~(1ULL << i) : ~0ULL, __ATOMIC_RELAXED);
+        if (s->lent == 0U && s->off_due) {
+            s->off_due = false;
+            pci_sriov_ctl(s, 0, 0);     /* as the PF's VM asked meanwhile */
+        }
+    } else if (!__atomic_load_n(&s->on, __ATOMIC_ACQUIRE) || i >= s->num || i >= 64U ||
+               ((s->lent >> i) & 1U) != 0U ||
+               (pci_cfg_read(s->pf, s->cap + PCI_SRIOV_CTL, 2) & PCI_SRIOV_MSE) == 0U) {
+        rc = -1;
+    } else {
+        /* shortcut: its capabilities are read now, taken to be past the
+         * 100 ms after VF Enable (PCIe 9.3.3.3.1); hold a lend back that
+         * long on a board whose root complex errors on an early read. */
+        pci_scan_caps(&pci_pdevs[s->vfs + i]);
+        __atomic_fetch_or(&s->lent, 1ULL << i, __ATOMIC_RELAXED);
+    }
+    spin_unlock(&vdev_lock);
+    return rc;
 }
 
 /* shortcut: the VF's own registers are read whenever the VM asks, also
@@ -291,6 +336,10 @@ u32 pci_vdev_read(const struct pci_vdev *v, u32 off, u32 size)
         d = msi_read(v, dw);
     else if (v->p->msix != 0U && dw == v->p->msix)
         d = msix_read(v);
+    else if (v->p->vf != 0U && dw == 0U)
+        d = v->p->vendor | ((u32)v->p->device << 16);
+    else if (v->p->vf != 0U && dw >= BAR0 && dw < BAR_END)
+        d = vf_bar(v->p, (dw - BAR0) / 4U);
     else
         d = dw == ROM ? 0U : pci_cfg_read(v->p->bdf, dw, 4);
 
@@ -312,20 +361,33 @@ void pci_vdev_write(struct pci_vdev *v, u32 off, u32 size, u32 val)
     } else if (v->p->msix != 0U && dw == v->p->msix) {
         msix_write(v, off, size, val);
     } else if (dw >= CAPS) {
-        u32 c = pcie_cap(v->p->bdf);
+        u32 c = cap_of(v->p->bdf, CAP_PCIE);
+        struct pci_sriov *s = pci_sriov_of(v->p->bdf);
 
         if (c != 0U && dw == c + 0x08U) {
-            struct pci_sriov *s = pci_sriov_of(v->p->bdf);
-
             /* Initiate Function Level Reset takes the VFs away: off first.
-             * shortcut: a D3hot to D0 reset does too, unseen here; the VFs
-             * then read as absent until the VM turns them on again. */
-            if (s != NULL && (merge(0, off, size, val) & 0x8000U) != 0U)
-                pci_sriov_ctl(s, v->vbdf, 0);
+             * shortcut: a D3hot to D0 reset does too, unseen here while
+             * none is lent; the VFs then read as absent until the VM
+             * turns them on again. */
+            if (s != NULL && (merge(0, off, size, val) & 0x8000U) != 0U) {
+                if (s->lent != 0U)      /* it would take a lent VF away: dropped */
+                    val &= ~(0x8000U >> (8U * (off & 3U)));
+                else
+                    pci_sriov_ctl(s, v->vbdf, 0);
+            }
             val = keep_hw(v->p->bdf, off, size, val, DEVCTL_KEEP);
         }
         else if (c != 0U && dw == c + 0x28U)
             val = keep_hw(v->p->bdf, off, size, val, DEVCTL2_KEEP);
+        /* Nor the other PF resets while a VF is lent: D3hot to D0 (with
+         * No_Soft_Reset 0) and the AF FLR. The PF stays in D0; Linux
+         * reads that back and reports the change refused. */
+        if (s != NULL && s->lent != 0U) {
+            if (dw == cap_of(v->p->bdf, CAP_PM) + 4U)
+                val = keep_hw(v->p->bdf, off, size, val, PM_STATE);
+            else if (dw == cap_of(v->p->bdf, CAP_AF) + 4U)
+                val = keep_hw(v->p->bdf, off, size, val, AF_FLR);
+        }
         pci_cfg_write(v->p->bdf, off, size, val);
     } else if (dw == 0x04U && sh < 16U) {
         /* The command bytes written; the status half (RW1C) is dropped. */
@@ -338,8 +400,8 @@ void pci_vdev_write(struct pci_vdev *v, u32 off, u32 size, u32 val)
         if (v->vbdf != v->p->bdf)
             out |= CMD_INTX_DIS;
 
-        if ((out & CMD_MEM) != 0U && (cmd & CMD_MEM) == 0U)
-            restore_bars(v->p);
+        if ((out & CMD_MEM) != 0U && (cmd & CMD_MEM) == 0U && v->p->vf == 0U)
+            restore_bars(v->p);         /* a VF's MEM reads 0, its BARs too */
         pci_cfg_write(v->p->bdf, 0x04, 2, out);
     } else if (dw >= BAR0 && dw < BAR_END && size == 4U) {
         u8 bit = (u8)(1U << ((dw - BAR0) / 4U));
@@ -367,6 +429,10 @@ static u64 pba_len(const struct pci_pdev *p)
  * EL2). */
 static bool decodes(const struct pci_pdev *p)
 {
+    const struct pci_sriov *s = p->vf != 0U ? &pci_sriovs[p->vf - 1U] : NULL;
+
+    if (s != NULL)                      /* a VF's Memory Space Enable is its PF's */
+        return (pci_cfg_read(s->pf, s->cap + PCI_SRIOV_CTL, 2) & PCI_SRIOV_MSE) != 0U;
     return (pci_cfg_read(p->bdf, 0x04, 2) & CMD_MEM) != 0U;
 }
 
