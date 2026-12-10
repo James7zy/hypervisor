@@ -77,8 +77,9 @@
 #define BOARD_PCIE_MMIO_SIZE   0x00000000UL
 
 /*
- * Linux VMs: the QEMU virt layout, all in DRAM below the device region.
- * Not run on this board yet (the first board slice runs a test guest).
+ * Linux VMs: the QEMU virt layout, all in DRAM below the device region
+ * (guest/rk3588.dts). U-Boot loads each VM's Image, DTB and initramfs at
+ * its RAM PA + 0x80000, + 0x2000000 and + 0x4000000.
  */
 #define BOARD_MEM_SCRATCH_IPA     0x50000000UL
 #define BOARD_LINUX_RAM_IPA       0x40000000UL

@@ -395,7 +395,7 @@ test-qemu-xvm2:
 	sh tests/run_svm_test.sh tests/svm/expect/xvm2.txt
 
 DTC        ?= dtc
-GUEST_DTS  := guest/qemu_virt.dts
+GUEST_DTS  := $(or $(board-guest-dts),guest/qemu_virt.dts)
 # One DTS, one DTB per VM: they differ in the hv.vm= bootargs token, which
 # the initramfs init turns into a distinct prompt (guest/initramfs-init.sh),
 # and in what `#if HV_VM == 1` adds for VM1 (the virtio-mmio node).
@@ -407,7 +407,7 @@ GUEST_DTB1 := $(BUILD_DIR)/guest/guest-vm1.dtb
 # The DTS takes its whole bootargs value as one cpp string (dtc will not
 # concatenate adjacent literals), so preprocess before dtc.
 # $(1) = output DTB, $(2) = VM id baked into that VM's hv.vm= token.
-GUEST_BOOTARGS_BASE := earlycon=pl011,0x9000000 console=ttyAMA0 nokaslr
+GUEST_BOOTARGS_BASE := earlycon=pl011,$(or $(board-guest-uart),0x9000000) console=ttyAMA0 nokaslr
 define build_guest_dtb
 	@command -v $(DTC) >/dev/null 2>&1 || { \
 	    echo "ERROR: '$(DTC)' not found. Install it:"; \
@@ -418,6 +418,9 @@ define build_guest_dtb
 	    -DHV_BOOTARGS='"$(GUEST_BOOTARGS_BASE) hv.vm=$(2)"' -DHV_VM=$(2) $(GUEST_DTS) \
 	    | $(DTC) -I dts -O dtb -o $(1)
 endef
+
+# A board switch in the same BUILD_DIR changes the flags, and the DTS choice.
+$(GUEST_DTB) $(GUEST_DTB1): $(FLAGS_STAMP)
 
 $(GUEST_DTB): $(GUEST_DTS)
 	$(call build_guest_dtb,$@,0)

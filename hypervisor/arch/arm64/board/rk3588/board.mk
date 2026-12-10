@@ -8,5 +8,10 @@ endif
 # 4x Cortex-A76 + 4x Cortex-A55; MPIDR numbers them in Aff1 (board.h).
 board-nr-cpus := 8
 
-# BOARD_EARLY_UART: the UART head.S writes before C runs (asm-visible).
-board-cflags := -DCONFIG_NR_CPUS=$(board-nr-cpus) -DBOARD_EARLY_UART=0xfeb50000
+# UART2: head.S writes it before C runs (asm-visible), and the static
+# Linux VMs' earlycon finds the vuart there.
+board-guest-uart := 0xfeb50000
+board-cflags := -DCONFIG_NR_CPUS=$(board-nr-cpus) -DBOARD_EARLY_UART=$(board-guest-uart)
+
+# The static Linux VMs' device tree.
+board-guest-dts  := guest/rk3588.dts

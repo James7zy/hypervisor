@@ -1,0 +1,107 @@
+/* SPDX-License-Identifier: BSD-3-Clause */
+/*
+ * The static Linux VMs' device tree on the ROC-RK3588-RT (board.mk picks it
+ * over qemu_virt.dts). Same guest RAM, DTB and initrd IPAs as QEMU virt
+ * (board.h's Linux layout is the same); the devices are where the board
+ * has them: the vGIC at the GIC-600's addresses, the vuart (an emulated
+ * PL011) at UART2's base and INTID. No virtio or watchdog: this board
+ * defines neither window.
+ *
+ * shortcut: debug-console builds only (CONFIG_DEBUG_UART); without it VM0
+ * gets the real DW 8250 passed through and this PL011 node is wrong. Add an
+ * 8250 node under !CONFIG_DEBUG_UART when a release rk3588 config exists.
+ */
+/dts-v1/;
+
+/ {
+    #address-cells = <2>;
+    #size-cells = <2>;
+    compatible = "linux,dummy-virt";
+    model = "hv-guest-rk3588";
+    interrupt-parent = <&gic>;
+
+    chosen {
+        bootargs = HV_BOOTARGS;
+        stdout-path = "/pl011@feb50000";
+        /* initrd-end is an upper bound; the kernel stops at the cpio TRAILER. */
+        linux,initrd-start = <0x44000000>;
+        linux,initrd-end   = <0x45000000>;
+    };
+
+    memory@40000000 {
+        device_type = "memory";
+#if HV_VM == 0
+        reg = <0x00000000 0x40000000 0x00000000 0x30000000>;   /* BOARD_SERVICE_RAM_SIZE */
+#else
+        reg = <0x00000000 0x40000000 0x00000000 0x10000000>;   /* BOARD_LINUX_RAM_SIZE */
+#endif
+    };
+
+    psci {
+        compatible = "arm,psci-1.0", "arm,psci-0.2";
+        method = "hvc";
+    };
+
+    /* vCPU N has VMPIDR Aff0 = N (guest/vm.c), not the board's Aff1. */
+    cpus {
+        #address-cells = <1>;
+        #size-cells = <0>;
+
+        cpu@0 {
+            device_type = "cpu";
+            compatible = "arm,armv8";
+            reg = <0x0>;
+            enable-method = "psci";
+        };
+
+        cpu@1 {
+            device_type = "cpu";
+            compatible = "arm,armv8";
+            reg = <0x1>;
+            enable-method = "psci";
+        };
+    };
+
+    timer {
+        compatible = "arm,armv8-timer";
+        interrupts = <1 13 0xf08>, <1 14 0xf08>, <1 11 0xf08>, <1 10 0xf08>;
+        always-on;
+    };
+
+    /* BOARD_PL011_IRQ 365 = SPI 333. */
+    pl011: pl011@feb50000 {
+        compatible = "arm,pl011", "arm,primecell";
+        reg = <0x00000000 0xfeb50000 0x00000000 0x00001000>;
+        interrupts = <0 333 4>;
+        clocks = <&apb_clk>, <&apb_clk>;
+        clock-names = "uartclk", "apb_pclk";
+    };
+
+    /* BOARD_HSM_UPCALL_IRQ 480 = SPI 448, edge rising. */
+    hsm {
+        compatible = "hyper,hsm";
+        interrupts = <0 448 1>;
+#if HV_VM == 0
+        /* VM1's RAM at BOARD_PEER_RAM_IPA, as on QEMU virt. */
+        hyper,peer-ram = <1  0x0 0x40000000  0x1 0x00000000  0x0 0x10000000>;
+#endif
+    };
+
+    apb_clk: apb-clk {
+        compatible = "fixed-clock";
+        #clock-cells = <0>;
+        clock-frequency = <24000000>;
+    };
+
+    /* BOARD_GIC_DIST_BASE / BOARD_GIC_RDIST_BASE: two redistributors. */
+    gic: interrupt-controller@fe600000 {
+        compatible = "arm,gic-v3";
+        #interrupt-cells = <3>;
+        #address-cells = <2>;
+        #size-cells = <2>;
+        ranges;
+        interrupt-controller;
+        reg = <0x00000000 0xfe600000 0x00000000 0x00010000>,
+              <0x00000000 0xfe680000 0x00000000 0x00040000>;
+    };
+};
