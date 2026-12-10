@@ -85,6 +85,11 @@ static void block_all(struct vm *m)
  * from then on. */
 int iommu_assign(struct vm *m, u32 dev)
 {
+    return iommu_assign_group(m, dev, dev, dev);
+}
+
+int iommu_assign_group(struct vm *m, u32 dev, u32 lo, u32 hi)
+{
     const struct vm_config *cfg = m->config;
     int slot = -1, rc = -1;
     bool fresh, dm;
@@ -97,7 +102,8 @@ int iommu_assign(struct vm *m, u32 dev)
         return -1;
     spin_lock(&iommu_lock);
     for (u32 i = 0; i < IOMMU_DEV_MAX; i++) {
-        if (table[i].vm != NULL && table[i].dev == dev)
+        if (table[i].vm != NULL && (table[i].dev == dev ||
+                                    (table[i].vm != m && table[i].dev >= lo && table[i].dev <= hi)))
             goto out;
         if (table[i].vm == NULL && slot < 0)
             slot = (int)i;

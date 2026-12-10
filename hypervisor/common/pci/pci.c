@@ -67,7 +67,7 @@ void pci_scan_caps(struct pci_pdev *p)
 
     p->msi = 0;
     p->msix = 0;
-    p->root_port = false;
+    p->port = 0;
 
     for (u32 n = 0; c >= 0x40U && n < 48U; n++) {
         u32 id = pci_cfg_read(p->bdf, c, 1);
@@ -76,7 +76,7 @@ void pci_scan_caps(struct pci_pdev *p)
             p->msi = (u8)c;
             p->msi_ctl = (u16)pci_cfg_read(p->bdf, c + 2U, 2);
         } else if (id == 0x10U) {
-            p->root_port = ((pci_cfg_read(p->bdf, c + 2U, 2) >> 4) & 0xFU) == 4U;
+            p->port = (u8)((pci_cfg_read(p->bdf, c + 2U, 2) >> 4) & 0xFU);
         } else if (id == 0x11U && p->msix == 0U) {
             p->msix_n = (u16)((pci_cfg_read(p->bdf, c + 2U, 2) & 0x7FFU) + 1U);
             p->msix_tbl = pci_cfg_read(p->bdf, c + 4U, 4);
@@ -150,6 +150,21 @@ static void scan_sriov(u16 bdf)
 
 static void scan_bus(u32 bus, u32 depth);
 
+#define ACS_ID      0x0DU
+#define ACS_ISOLATE 0x1DU   /* Source Validation, P2P Request / Completion Redirect, Upstream Forwarding */
+
+/* A downstream port's ACS isolation on, if it has all of it: true if it
+ * reads back on. */
+static bool acs_on(u16 bdf)
+{
+    u32 c = ext_cap(bdf, ACS_ID);
+
+    if (c == 0U || (pci_cfg_read(bdf, c + 4U, 2) & ACS_ISOLATE) != ACS_ISOLATE)
+        return false;
+    pci_cfg_write(bdf, c + 6U, 2, pci_cfg_read(bdf, c + 6U, 2) | ACS_ISOLATE);
+    return (pci_cfg_read(bdf, c + 6U, 2) & ACS_ISOLATE) == ACS_ISOLATE;
+}
+
 /* A type 0 or type 1 (bridge) function into pci_pdevs; NULL if full. */
 static struct pci_pdev *record(u16 bdf, u32 id, u32 type)
 {
@@ -176,6 +191,8 @@ static struct pci_pdev *record(u16 bdf, u32 id, u32 type)
     pci_scan_caps(p);
     if (numbering && type == 0U)
         scan_sriov(bdf);
+    if (numbering && p->port == PCI_PORT_DOWN)
+        p->acs = acs_on(bdf);
     if (!host)
         pci_cfg_write(bdf, 0x04, 2, cmd);
     return p;
@@ -522,20 +539,81 @@ void pci_bar_write32(u64 pa, u32 val)
         *(volatile u32 *)(uintptr_t)pa = val;
 }
 
+/* The bridge whose secondary bus is `bus` (not 0), or NULL. */
+static const struct pci_pdev *bridge_to(u32 bus)
+{
+    for (u32 i = 0; bus != 0U && i < pci_n_pdevs; i++)
+        if (pci_pdevs[i].sec == bus)
+            return &pci_pdevs[i];
+    return NULL;
+}
+
+/* The Root Port `p` is under, or NULL (bus 0, or not through PCIe ports
+ * that forward). A downstream port's parent is its switch's upstream
+ * port; anything else's is a downstream or a root port. */
+static const struct pci_pdev *root_port_of(const struct pci_pdev *p)
+{
+    bool want_up = false;       /* the child is a downstream port */
+
+    for (u32 hop = 0; hop < 16U && (p->bdf >> 8) != 0U; hop++) {
+        const struct pci_pdev *b = bridge_to(p->bdf >> 8);
+
+        if (b == NULL || (pci_cfg_read(b->bdf, 0x04, 2) & 2U) == 0U ||
+            (want_up ? b->port != PCI_PORT_UP : b->port != PCI_PORT_ROOT && b->port != PCI_PORT_DOWN))
+            return NULL;
+        if (b->port == PCI_PORT_ROOT)
+            return (b->bdf >> 8) == 0U ? b : NULL;
+        want_up = b->port == PCI_PORT_DOWN;
+        p = b;
+    }
+    return NULL;
+}
+
 bool pci_pt_upstream_ok(const struct pci_pdev *p)
 {
-    u32 bus = p->bdf >> 8;
+    return (p->bdf >> 8) == 0U || root_port_of(p) != NULL;
+}
 
-    if (bus == 0U)
-        return true;
+void pci_pt_group(const struct pci_pdev *p, u32 *lo, u32 *hi)
+{
+    const struct pci_pdev *r = root_port_of(p);
+
+    *lo = *hi = p->bdf;
+    if (r == NULL)
+        return;
     for (u32 i = 0; i < pci_n_pdevs; i++) {
         const struct pci_pdev *b = &pci_pdevs[i];
+        u32 bus = b->bdf >> 8;
 
-        if (b->sec == bus && b->sec != 0U)
-            return (b->bdf >> 8) == 0U && b->root_port &&
-                   (pci_cfg_read(b->bdf, 0x04, 2) & 2U) != 0U;
+        if (bus >= r->sec && bus <= r->sub && b->port == PCI_PORT_DOWN && !b->acs) {
+            *lo = (u32)r->sec << 8;
+            *hi = (u32)r->sub << 8 | 0xFFU;
+            return;
+        }
     }
-    return false;
+}
+
+u32 pci_intx_route(u16 bdf, u32 pin, u32 *slot)
+{
+    u32 dev = (bdf >> 3) & 0x1FU, p0 = pin - 1U;
+
+    for (u32 hop = 0; hop < 16U && (bdf >> 8) != 0U; hop++) {
+        const struct pci_pdev *b = bridge_to(bdf >> 8);
+
+        if (b == NULL)
+            return 0;
+        /* the bridge's secondary-bus swizzle. shortcut: by the device
+         * number, as QEMU does; under ARI forwarding (never turned on
+         * here) a function past 7 swizzles as device 0 -- VFs, the only
+         * such functions passed through, have no INTx */
+        p0 = (p0 + dev) % 4U;
+        bdf = b->bdf;
+        dev = (bdf >> 3) & 0x1FU;
+    }
+    if ((bdf >> 8) != 0U)
+        return 0;
+    *slot = dev;
+    return p0 + 1U;
 }
 
 bool pci_pt_hyp(const struct pci_pdev *p)

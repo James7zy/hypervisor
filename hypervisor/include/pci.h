@@ -32,7 +32,11 @@ struct pci_pdev {
     /* a bridge (class 06, never passed through) is recorded too,
      * with its secondary and subordinate bus; 0 for any other function. */
     u8  sec, sub;
-    bool root_port; /* a PCIe Root Port (PCIe capability, Device/Port Type 4) */
+    /* its PCIe capability's Device/Port Type: PCI_PORT_*; 0 without one */
+    u8  port;
+    /* a switch's downstream port whose ACS Source Validation, P2P Request
+     * and Completion Redirect and Upstream Forwarding the scan turned on */
+    bool acs;
     u8  vf;         /* a VF: 1 + its PF's pci_sriovs index; 0 for any other */
     struct pci_bar bar[6];
     /* ADR-0044: what the scan found of the MSI and MSI-X
@@ -144,11 +148,24 @@ u64  pci_bar_size(u32 lo, u32 hi, bool is64, bool io);
  * console UART, timers and interrupt controllers sit behind the ISA
  * bridge) or the IOMMU itself (0806). */
 bool pci_pt_hyp(const struct pci_pdev *p);
-/* `p` is on bus 0, or right behind a PCIe Root Port on bus 0 that
- * forwards (Memory Space on). Behind a PCIe-to-PCI bridge its DMA would
- * carry the bridge's alias requester ID, and behind a switch without ACS
- * it could reach a peer's BAR past the IOMMU: neither is passed through. */
+#define PCI_PORT_ROOT 4U    /* Root Port */
+#define PCI_PORT_UP   5U    /* a switch's upstream port */
+#define PCI_PORT_DOWN 6U    /* a switch's downstream port */
+/* `p` is on bus 0, or below a PCIe Root Port on bus 0 through PCIe ports
+ * only -- each switch a downstream port under its upstream port -- every
+ * one forwarding (Memory Space on). Behind a PCIe-to-PCI bridge its DMA
+ * would carry the bridge's alias requester ID: not passed through. */
 bool pci_pt_upstream_ok(const struct pci_pdev *p);
+/* The requester IDs [*lo, *hi] that can reach `p`'s BARs past the IOMMU
+ * (iommu_assign_group): `p` alone on bus 0 or where every switch
+ * downstream port under its Root Port has ACS on (pci_pdev.acs); else the
+ * Root Port's whole subtree. shortcut: coarser than per downstream port;
+ * split it when a board passes a switch's functions to several VMs. */
+void pci_pt_group(const struct pci_pdev *p, u32 *lo, u32 *hi);
+/* The bus-0 slot and pin (1-4, returned) Interrupt Pin `pin` of `bdf`
+ * arrives at, swizzled through each bridge above it; 0 if a bridge on the
+ * way was not recorded. */
+u32  pci_intx_route(u16 bdf, u32 pin, u32 *slot);
 /* One boot-log entry, each line prefixed with `who`: the device, its BARs
  * and the VM it goes to. */
 void pci_pt_log(const char *who, const struct pci_pdev *p, u32 vm_id);

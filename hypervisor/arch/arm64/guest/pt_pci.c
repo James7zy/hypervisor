@@ -2,7 +2,7 @@
 /*
  * PCI functions passed through to a VM on arm64, the way x86
  * does it (vm_x86.c): the function sits at its host BDF on the VM's bus
- * (one behind a root port, at the port's slot on bus 0),
+ * (one behind a bridge, at that bridge's slot on bus 0, guest_bdf),
  * its DMA goes through the SMMU (StreamID = BDF), its memory BARs are
  * mapped GPA = HPA, and its configuration space is <pci.h>'s pci_vdev
  * behind the VM's trapped ECAM window. The hypervisor placed the BARs
@@ -59,13 +59,34 @@ static bool windowed(u64 b, u64 n)
     return false;
 }
 
+/* Some VM reaches `q` raw: its ECAM page or a memory BAR under a window. */
+static bool raw(const struct pci_pdev *q)
+{
+    if (windowed(BOARD_PCIE_ECAM + ((u64)q->bdf << 12), 0x1000U))
+        return true;
+    for (u32 b = 0; b < 6U; b++)
+        if (!q->bar[b].io && q->bar[b].base != 0U && windowed(q->bar[b].base, q->bar[b].size))
+            return true;
+    return false;
+}
+
 /* 0, or why `p` cannot be passed through (PCI_PT_E*). */
 static int pt_check(const struct pci_pdev *p)
 {
+    u32 lo, hi;
+
     if (pci_pt_hyp(p))
         return PCI_PT_EHYP;
     if (!pci_pt_upstream_ok(p))
         return PCI_PT_ETOPO;
+    /* a peer in its isolation group that a VM drives raw (no StreamID
+     * of its own in the SMMU) could reach it past the SMMU. shortcut: a
+     * switch port's own ECAM page under a window would let that VM turn
+     * its ACS off; no board gives one, refuse such a window if one does */
+    pci_pt_group(p, &lo, &hi);
+    for (u32 i = 0; lo != hi && i < pci_n_pdevs; i++)
+        if (&pci_pdevs[i] != p && pci_pdevs[i].bdf >= lo && pci_pdevs[i].bdf <= hi && raw(&pci_pdevs[i]))
+            return PCI_PT_EOVERLAP;
     if (windowed(BOARD_PCIE_ECAM + ((u64)p->bdf << 12), 0x1000U))
         return PCI_PT_EOVERLAP;
     for (u32 b = 0; b < 6U; b++) {
@@ -113,12 +134,13 @@ static const struct pci_pdev *pdev_of(u32 bdf)
 }
 
 /*
- * the BDF a VM sees `p` at. On bus 0, its own; right behind a
- * root port (pt_check allows nothing deeper), bus 0 at the port's slot, its
- * own function: the slot is free in every VM's view (bridges are never
- * passed through), and the pin the guest swizzles there is the line the
- * host's port raises. The VM needs no bridge to find it (Linux scans bus 0
- * of the tree's ECAM), and its DeviceID stays below 256, the vITS's range.
+ * the BDF a VM sees `p` at. On bus 0, its own; behind a bridge,
+ * bus 0 at the slot of the bridge right above it (a root port's, or a
+ * switch's downstream port's device number), its own function: the VM
+ * needs no bridge to find it (Linux scans bus 0 of the tree's ECAM), and
+ * its DeviceID stays below 256, the vITS's range. Two functions of one VM
+ * that land on one slot are refused (take). pt_pci_dev_intx gives the VM
+ * the line its slot names, whichever the host's is.
  * The SMMU and the physical ITS keep the host BDF.
  * shortcut: a lent VF whose function is not 0 (igb's second, stride 2)
  * sits where Linux does not look without function 0, and two VFs of one
@@ -138,23 +160,27 @@ static u16 guest_bdf(const struct pci_pdev *p)
 /* `p` (pt_check passed) into slot k of `m`: DMA isolation first
  * (ADR-0043), then the BARs and the MSI-X table trap (pci_vdev_assign),
  * then the configuration space. A function some other VM holds is
- * refused by iommu_assign, the one owner record. VM_DEV_EBUSY, with what
+ * refused by iommu_assign_group, the one owner record -- so is one while
+ * another VM holds a peer in its isolation group. VM_DEV_EBUSY, with what
  * was done undone, if the SMMU, the Stage-2 or the MMIO bus refused. */
 static int take(struct vm *m, u32 k, const struct pci_pdev *p)
 {
     u16 vbdf = guest_bdf(p);
+    u32 lo, hi;
 
-    /* Two root ports in one slot (functions of one device), or a port and
-     * a bus-0 function sharing it, give the same view: one per VM. */
+    /* Two bridges with one slot number (root ports that are functions of
+     * one device, downstream ports of two switches), or a bridge and a
+     * bus-0 function sharing it, give the same view: one per VM. */
     for (u32 i = 0; i < PT_MAX; i++)
         if (i != k && vdevs[m->id][i].p != NULL && vdevs[m->id][i].vbdf == vbdf) {
             printk("[hv] VM%u: PCI 0x%x not assigned: VM%u sees 0x%x there\n", (unsigned)m->id,
                    (unsigned)p->bdf, (unsigned)m->id, (unsigned)vdevs[m->id][i].p->bdf);
             return VM_DEV_EBUSY;
         }
-    if (iommu_assign(m, p->bdf) != 0) {
-        printk("[hv] VM%u: PCI 0x%x not assigned (no SMMU, or the SMMU refused)\n",
-               (unsigned)m->id, (unsigned)p->bdf);
+    pci_pt_group(p, &lo, &hi);
+    if (iommu_assign_group(m, p->bdf, lo, hi) != 0) {
+        printk("[hv] VM%u: PCI 0x%x not assigned (no SMMU, the SMMU refused, or another VM "
+               "holds one of 0x%x-0x%x)\n", (unsigned)m->id, (unsigned)p->bdf, (unsigned)lo, (unsigned)hi);
         return VM_DEV_EBUSY;
     }
     if (pci_vdev_assign(&vdevs[m->id][k], m, p) != 0) {
@@ -253,13 +279,16 @@ static bool holds_any(const struct vm *m)
     return false;
 }
 
-/* Some VM's static configuration names `bdf`: never handed out at run
- * time (its VM takes it at every create). */
-static bool configured(u32 bdf)
+/* A VM's static configuration has `p`, or a peer in its isolation
+ * group: that VM's next create would be refused. */
+static bool configured(const struct pci_pdev *p)
 {
+    u32 lo, hi;
+
+    pci_pt_group(p, &lo, &hi);
     for (u32 v = 0; v < (u32)NR_VMS; v++)
         for (u32 k = 0; k < PT_MAX; k++)
-            if (vm_configs[v].arch.pt_bdf[k] == bdf)
+            if (vm_configs[v].arch.pt_bdf[k] >= lo && vm_configs[v].arch.pt_bdf[k] <= hi)
                 return true;
     return false;
 }
@@ -287,7 +316,7 @@ int pt_pci_dev_assign(struct vm *m, u32 bdf)
         return rc == PCI_PT_ENODEV ? VM_DEV_ENODEV : VM_DEV_EPERM;
     if (p->vf != 0U && holds(m, pci_sriovs[p->vf - 1U].pf))
         return VM_DEV_EPERM;
-    if (rc == PCI_PT_EOVERLAP || configured(bdf))
+    if (rc == PCI_PT_EOVERLAP || configured(p))
         return VM_DEV_EBUSY;            /* a VM's static configuration has it */
     if (rc != 0 || !iommu_arch_present())
         return VM_DEV_EINVAL;           /* a BAR it cannot map; no SMMU */
@@ -317,26 +346,30 @@ int pt_pci_dev_intx(struct vm *m, u32 bdf)
 {
     for (u32 k = 0; k < PT_MAX; k++) {
         struct pci_vdev *d = &vdevs[m->id][k];
-        u32 pin, line;
+        u32 pin, hpin, slot = 0, line = 0, vline = 0;
 
         if (d->p == NULL || d->p->bdf != bdf)
             continue;
-        /* a VF has none; behind a port only device 0 keeps its pin
-         * through the swizzle (an ARI function past 7 does not) */
-        pin = d->p->vf != 0U || ((bdf >> 8) != 0U && (bdf & 0xF8U) != 0U) ? 0U :
-              pci_cfg_read(d->p->bdf, 0x3D, 1);
-        /* the port's slot, d->vbdf's (guest_bdf), names the line.
+        pin = d->p->vf != 0U ? 0U : pci_cfg_read(d->p->bdf, 0x3D, 1);    /* a VF has none */
+        /* the host's line: the pin swizzled up to its bus-0 slot. m sees
+         * the function on bus 0 at d->vbdf's slot (guest_bdf), the pin as
+         * it is, through an interrupt-map like the board's (the DM's).
          * shortcut: a static VM's bus-0 function on the same line is not
          * seen (its pt_spi may not list it); refuse lines any pt_bdf is
          * wired to once a board puts both on one line. */
-        line = pin >= 1U && pin <= 4U ? BOARD_PCIE_INTX((d->vbdf >> 3) & 0x1FU, pin) : 0U;
-        if (line == 0U)
+        if (pin >= 1U && pin <= 4U && (hpin = pci_intx_route((u16)bdf, pin, &slot)) != 0U) {
+            line = BOARD_PCIE_INTX(slot, hpin);
+            vline = BOARD_PCIE_INTX((d->vbdf >> 3) & 0x1FU, pin);
+        }
+        if (line == 0U || vline == 0U)
             return VM_DEV_ENODEV;
-        if (ptdev_assign(m, line, line, true) != 0)
-            return VM_DEV_EINVAL;       /* the line is another's, or no room */
+        if (ptdev_assign(m, line, vline, true) != 0)
+            return VM_DEV_EINVAL;       /* a line is another's, or no room */
         __atomic_store_n(&d->intx, (u16)line, __ATOMIC_RELEASE);
-        printk("[hv] VM%u: PCI %x:%x.%u INTx -> line %u\n", (unsigned)m->id, (unsigned)(bdf >> 8),
-               (unsigned)((bdf >> 3) & 0x1FU), (unsigned)(bdf & 7U), (unsigned)line);
+        printk(vline == line ? "[hv] VM%u: PCI %x:%x.%u INTx -> line %u\n" :
+               "[hv] VM%u: PCI %x:%x.%u INTx -> line %u (VM%u's %u)\n", (unsigned)m->id,
+               (unsigned)(bdf >> 8), (unsigned)((bdf >> 3) & 0x1FU), (unsigned)(bdf & 7U),
+               (unsigned)line, (unsigned)m->id, (unsigned)vline);
         return 0;
     }
     return VM_DEV_EINVAL;

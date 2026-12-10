@@ -26,6 +26,9 @@ struct vm;
  * The caller holds vm_lc_lock(m) and `m` is not EMPTY, or is inside its
  * vm_arch_create (lock order: lifecycle, then this table). */
 int  iommu_assign(struct vm *m, u32 dev);
+/* iommu_assign, also -1 if another VM holds a device in [lo, hi]: the
+ * ones that could reach `dev` past the IOMMU (its isolation group). */
+int  iommu_assign_group(struct vm *m, u32 dev, u32 lo, u32 hi);
 /* `dev` of `m` back to blocked; the last one empties the domain. -1 if
  * `m` does not hold `dev`. */
 int  iommu_release(struct vm *m, u32 dev);
