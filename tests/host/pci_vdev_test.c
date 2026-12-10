@@ -17,6 +17,7 @@ int tests_run;
 int tests_failed;
 
 static u8 cs[256];              /* the device's configuration space */
+
 static u32 writes;
 
 u32 pci_cfg_read(u16 bdf, u32 off, u32 size)
@@ -37,6 +38,11 @@ void pci_cfg_write(u16 bdf, u32 off, u32 size, u32 val)
 
 static void put32(u32 off, u32 v) { memcpy(cs + off, &v, 4); }
 static u32 get32(u32 off) { u32 v; memcpy(&v, cs + off, 4); return v; }
+
+/* pci.c's SR-IOV records (pt_pci_test covers them): none here. */
+struct pci_pdev pci_pdevs[PCI_PDEV_MAX];
+struct pci_sriov *pci_sriov_of(u16 bdf) { (void)bdf; return NULL; }
+void pci_sriov_ctl(struct pci_sriov *s, u16 vbdf, u32 want) { (void)s; (void)vbdf; (void)want; }
 
 /* BAR0 of the MSI-X function, 64 KB at BAR_PA. */
 #define BAR_PA 0xFE800000ULL

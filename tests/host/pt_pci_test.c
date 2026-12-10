@@ -31,6 +31,7 @@ struct fn {
     u64 size[6];        /* a 64-bit BAR's size sits in its low slot */
     u32 vf_cap;         /* a PF: its SR-IOV capability, VF BARs sized by vf_size */
     u64 vf_size[6];
+    u16 vf_of;          /* a VF: its PF, absent while the PF's VFs are off */
 };
 
 static struct fn fns[16];
@@ -62,8 +63,11 @@ static void bar(struct fn *f, u32 i, u64 size, u32 flags)
 static struct fn *lookup(u16 bdf)
 {
     for (u32 i = 0; i < nfns; i++)
-        if (fns[i].bdf == bdf)
-            return &fns[i];
+        if (fns[i].bdf == bdf) {
+            const struct fn *pf = fns[i].vf_of != 0U ? lookup(fns[i].vf_of) : NULL;
+
+            return pf != NULL && (pf->cs[pf->vf_cap + 8U] & 1U) == 0U ? NULL : &fns[i];
+        }
     /* 00:07.0 is single-function, but its function 1 decodes too. */
     return bdf == PCI_BDF(0, 7, 1) ? lookup(PCI_BDF(0, 7, 0)) : NULL;
 }
@@ -297,6 +301,19 @@ static void test_sriov(void)
     bar(f, 3, 0x1000, 0);
     put32(f->cs, 0x100, 0x15010001U);                         /* AER, next 0x150 */
     put32(f->cs, 0x150, 0x1601000EU);                         /* ARI, next 0x160 */
+    put32(f->cs, 0x160, 0x17010010U);                         /* SR-IOV, next 0x170: junk */
+    put32(f->cs, 0x174, 0x00020080U);                         /* First VF Offset, Stride */
+    put32(f->cs, 0x178, 0x10CA0000U);                         /* VF Device ID */
+    put32(f->cs, 0x180, 1U);                                  /* System Page Size: 4 KB */
+    f->cs[0x06] = 0x10;
+    f->cs[0x34] = 0x40;
+    put32(f->cs, 0x40, 0x00020010U);                          /* PCIe endpoint, last */
+    for (u32 i = 0; i < 2U; i++) {                            /* 01:10.0, 01:10.2 */
+        struct fn *v = add((u16)(0x180U + 2U * i), 0xFFFFFFFFU, 0x0200U, 0);
+
+        v->vf_of = 0x100;
+        v->cs[0x2C] = (u8)(0xA0U + i);                       /* its own */
+    }
     f->vf_size[0] = 0x4000;                                   /* 64-bit */
     put32(f->cs, 0x160 + 0x24, 0x4);
     f->vf_size[3] = 0x4000;
@@ -330,6 +347,7 @@ static void test_sriov(void)
     pci_place_bars(w, 0x28000ULL);
     TEST_ASSERT(pdev(0x100)->bar[0].base == w && pdev(0x100)->bar[3].base == w + 0x20000U);
     TEST_ASSERT(pci_sriovs[0].vf_bar[0].base == 0U && pci_sriovs[0].vf_bar[3].base == 0U);
+    pci_place_bars(BOARD_PCIE_MMIO, BOARD_PCIE_MMIO_SIZE);
 }
 
 /* ---- the VM side ----------------------------------------------------- */
@@ -620,6 +638,147 @@ static void test_runtime(void)
     TEST_ASSERT(assign(0x10, 0) == 0 && pt_pci_dev_deassign(&vm[1], 0x10) == VM_DEV_ENODEV);
 }
 
+/* VM2 holds the PF (seen at 00:01.0): its SR-IOV capability alone in its
+ * extended space; VFs on through it, seen read-only at 00:01.0 + 0x80 +
+ * 2i; refusals; off again, and off when the VM is quiesced. */
+static void test_sriov_view(void)
+{
+    const u64 pf = 0x08UL << 12, vf0 = 0x88UL << 12, vf1 = 0x8AUL << 12;
+    struct pci_sriov *s = &pci_sriovs[0];
+    u32 n, pdevs;
+
+    TEST_ASSERT(pt_pci_dev_assign(&vm[2], 0x100) == 0 && pt_pci_host_bdf(&vm[2], 0x08) == 0x100);
+    TEST_ASSERT(rd(&vm[2], pf + 0x100, 4) == 0x16000000U);          /* -> 0x160 */
+    TEST_ASSERT(rd(&vm[2], pf + 0x160, 4) == 0x00010010U);          /* the last */
+    TEST_ASSERT(rd(&vm[2], pf + 0x150, 4) == ~0U && rd(&vm[2], pf + 0x1A0, 4) == ~0U);
+    TEST_ASSERT(rd(&vm[2], pf + 0x16E, 2) == 7U && rd(&vm[2], pf + 0x17A, 2) == 0x10CAU);
+    put32(lookup(0x100)->cs, 0x170, 0x00010000U);                   /* FDL: function 1 */
+    TEST_ASSERT(rd(&vm[2], pf + 0x172, 1) == 0x09U);                 /* as 00:01.1 */
+    put32(lookup(0x100)->cs, 0x170, 0);
+    TEST_ASSERT(rd(&vm[2], pf + 0x172, 1) == 0x08U && rd(&vm[2], pf + 0x170, 2) == 0U);
+    /* VF BARs: sized as hardware answers, never moved. */
+    wr(&vm[2], pf + 0x184, 4, ~0U);
+    wr(&vm[2], pf + 0x188, 4, ~0U);
+    TEST_ASSERT(rd(&vm[2], pf + 0x184, 4) == 0xFFFFC004U && rd(&vm[2], pf + 0x188, 4) == ~0U);
+    wr(&vm[2], pf + 0x184, 4, 0);
+    wr(&vm[2], pf + 0x188, 4, 0);
+    TEST_ASSERT(rd(&vm[2], pf + 0x184, 4) == (u32)s->vf_bar[0].base + 4U &&
+                reg(0x100, 0x184) == (u32)s->vf_bar[0].base + 4U);
+    wr(&vm[2], pf + 0x180, 4, 2);                                    /* 8 KB pages */
+    TEST_ASSERT(reg(0x100, 0x180) == 1U);
+    n = cfg_writes;
+    wr(&vm[2], pf + 0x140, 4, 0);                                    /* outside it */
+    wr(&vm[2], pf + 0x174, 4, 0);                                    /* read-only */
+    TEST_ASSERT(cfg_writes == n && reg(0x100, 0x174) == 0x00020080U);
+
+    /* Refused: no VFs, more than TotalVFs, an array not placed, VF RIDs
+     * past the PF's bus (host or VM): VF Enable stays clear. */
+    wr(&vm[2], pf + 0x168, 2, 0x19);
+    TEST_ASSERT(reg(0x100, 0x168) == 0x18U && !s->on);
+    wr(&vm[2], pf + 0x170, 2, 8);
+    wr(&vm[2], pf + 0x168, 2, 0x19);
+    TEST_ASSERT(reg(0x100, 0x168) == 0x18U && !s->on);
+    wr(&vm[2], pf + 0x170, 2, 2);
+    s->vf_bar[3].base = 0;
+    wr(&vm[2], pf + 0x168, 2, 0x19);
+    TEST_ASSERT(reg(0x100, 0x168) == 0x18U && !s->on);
+    s->vf_bar[3].base = BOARD_PCIE_MMIO + 0x40000U;
+    pci_sriov_ctl(s, 0xF8, 0x19);                                    /* 0xF8 + 0x82 */
+    TEST_ASSERT(reg(0x100, 0x168) == 0x18U && !s->on);
+    put32(lookup(0x100)->cs, 0x174, 0x000200FFU);                    /* 0x1FF + 2 */
+    wr(&vm[2], pf + 0x168, 2, 0x19);
+    TEST_ASSERT(reg(0x100, 0x168) == 0x18U && !s->on);
+    put32(lookup(0x100)->cs, 0x174, 0x00020080U);
+    put32(lookup(0x100)->cs, 0x174, 0x00020000U);                    /* Offset 0 */
+    wr(&vm[2], pf + 0x168, 2, 0x19);
+    TEST_ASSERT(reg(0x100, 0x168) == 0x18U && !s->on);
+    put32(lookup(0x100)->cs, 0x174, 0x00000080U);                    /* Stride 0, two VFs */
+    wr(&vm[2], pf + 0x168, 2, 0x19);
+    TEST_ASSERT(reg(0x100, 0x168) == 0x18U && !s->on);
+    put32(lookup(0x100)->cs, 0x174, 0x00020080U);
+    s->vf_bar[3].base += 0x800U;                                     /* not whole pages */
+    wr(&vm[2], pf + 0x168, 2, 0x19);
+    TEST_ASSERT(reg(0x100, 0x168) == 0x18U && !s->on);
+    s->vf_bar[3].base -= 0x800U;
+    n = pci_pdevs[1].bdf;
+    pci_pdevs[1].bdf = 0x182;                                        /* VF 1's RID taken */
+    wr(&vm[2], pf + 0x168, 2, 0x19);
+    TEST_ASSERT(reg(0x100, 0x168) == 0x18U && !s->on);
+    pci_pdevs[1].bdf = (u16)n;
+    pdevs = pci_n_pdevs;
+    pci_n_pdevs = PCI_PDEV_MAX - 6U;                                 /* room for six */
+    wr(&vm[2], pf + 0x168, 2, 0x19);
+    TEST_ASSERT(reg(0x100, 0x168) == 0x18U && !s->on && s->vfs == 0U);
+    pci_n_pdevs = pdevs;
+    TEST_ASSERT(rd(&vm[2], vf0, 4) == ~0U);
+
+    /* On (a dword write: the Status half untouched): two VFs recorded
+     * (room for all seven), VF BARs written back, seen read-only. */
+    put32(lookup(0x100)->cs, 0x184, 0x4U);                           /* as a reset leaves them */
+    put32(lookup(0x100)->cs, 0x190, 0);
+    lookup(0x100)->cs[0x16A] = 1;                                    /* VF Migration Status */
+    wr(&vm[2], pf + 0x168, 4, 0xFFFF0019U);
+    TEST_ASSERT(reg(0x100, 0x168) == 0x00010019U && s->on && s->num == 2U && s->offset == 0x80U &&
+                s->stride == 2U && pci_n_pdevs == pdevs + 7U && s->vfs == pdevs);
+    TEST_ASSERT(pci_pdevs[pdevs].bdf == 0x180U && pci_pdevs[pdevs].vendor == 0x8086U &&
+                pci_pdevs[pdevs].device == 0x10CAU && pci_pdevs[pdevs].vf == 1U &&
+                pci_pdevs[pdevs].bar[0].base == s->vf_bar[0].base && pci_pdevs[pdevs].bar[0].is64);
+    TEST_ASSERT(pci_pdevs[pdevs + 1U].bdf == 0x182U &&
+                pci_pdevs[pdevs + 1U].bar[3].base == s->vf_bar[3].base + 0x4000U &&
+                pci_pdevs[pdevs + 2U].bdf == 0xFFFFU && pci_pdevs[pdevs + 2U].vf == 1U);
+    TEST_ASSERT(reg(0x100, 0x184) == (u32)s->vf_bar[0].base + 4U && reg(0x100, 0x190) == (u32)s->vf_bar[3].base);
+    TEST_ASSERT(rd(&vm[2], vf0, 4) == 0x10CA8086U && rd(&vm[2], vf1 + 2, 2) == 0x10CAU);
+    TEST_ASSERT(rd(&vm[2], vf0 + 0x0A, 2) == 0x0200U && rd(&vm[2], vf1 + 0x2C, 1) == 0xA1U);
+    TEST_ASSERT(rd(&vm[2], vf0 + 0x10, 4) == 0U && rd(&vm[2], vf0 + 0x30, 4) == 0U &&
+                rd(&vm[2], vf0 + 0x100, 4) == ~0U);
+    TEST_ASSERT(rd(&vm[2], 0x8CUL << 12, 4) == ~0U && rd(&vm[2], 0x89UL << 12, 4) == ~0U);
+    TEST_ASSERT(rd(&vm[1], vf0, 4) == ~0U);                          /* another VM */
+    n = cfg_writes;
+    wr(&vm[2], vf0 + 0x04, 2, 6);
+    wr(&vm[2], vf0 + 0x10, 4, ~0U);
+    TEST_ASSERT(cfg_writes == n);
+    /* No VF to another VM yet; NumVFs and ARI fixed while on. */
+    TEST_ASSERT(pt_pci_dev_assign(&vm[1], 0x180) == VM_DEV_EPERM);
+    wr(&vm[2], pf + 0x170, 2, 5);
+    wr(&vm[2], pf + 0x170, 4, 5);
+    wr(&vm[2], pf + 0x180, 2, 2);
+    wr(&vm[2], pf + 0x168, 2, 0x09);
+    TEST_ASSERT(reg(0x100, 0x170) == 2U && (reg(0x100, 0x168) & 0xFFFFU) == 0x19U &&
+                reg(0x100, 0x180) == 1U);
+
+    /* Off; ARI stays the device's either way; byte writes (the high
+     * byte reaches nothing); on again into the same records. */
+    lookup(0x100)->cs[0x16A] = 0;
+    wr(&vm[2], pf + 0x168, 2, 0x00);
+    TEST_ASSERT(reg(0x100, 0x168) == 0x10U && !s->on && rd(&vm[2], vf0, 4) == ~0U);
+    lookup(0x100)->cs[0x168] = 0;
+    wr(&vm[2], pf + 0x168, 2, 0x10);
+    TEST_ASSERT(reg(0x100, 0x168) == 0U);
+    lookup(0x100)->cs[0x168] = 0x10;
+    wr(&vm[2], pf + 0x169, 1, 0xFF);
+    TEST_ASSERT(reg(0x100, 0x168) == 0x10U);
+    wr(&vm[2], pf + 0x168, 1, 0x19);
+    TEST_ASSERT(s->on && pci_n_pdevs == pdevs + 7U && rd(&vm[2], vf1, 4) == 0x10CA8086U);
+    /* A Function Level Reset takes them away first. */
+    wr(&vm[2], pf + 0x48, 2, 0x8000);
+    TEST_ASSERT((reg(0x100, 0x168) & 9U) == 0U && !s->on && (reg(0x100, 0x48) & 0x8000U) != 0U);
+    /* One VF, Stride 0: there at the offset only. */
+    put32(lookup(0x100)->cs, 0x174, 0x00000080U);
+    wr(&vm[2], pf + 0x170, 2, 1);
+    wr(&vm[2], pf + 0x168, 2, 0x19);
+    TEST_ASSERT(s->on && s->num == 1U && rd(&vm[2], vf0, 4) == 0x10CA8086U && rd(&vm[2], vf1, 4) == ~0U);
+    wr(&vm[2], pf + 0x168, 2, 0x10);
+    put32(lookup(0x100)->cs, 0x174, 0x00020080U);
+    wr(&vm[2], pf + 0x170, 2, 2);
+    /* Off when VM2 is quiesced, and when the PF is taken back. */
+    wr(&vm[2], pf + 0x168, 2, 0x19);
+    pt_pci_vm_quiesce(&vm[2]);
+    TEST_ASSERT((reg(0x100, 0x168) & 9U) == 0U && !s->on && rd(&vm[2], vf0, 4) == ~0U);
+    wr(&vm[2], pf + 0x168, 2, 0x19);
+    TEST_ASSERT(s->on && pt_pci_dev_deassign(&vm[2], 0x100) == 0);
+    TEST_ASSERT((reg(0x100, 0x168) & 9U) == 0U && !s->on);
+}
+
 int main(void)
 {
     test_scan();
@@ -629,6 +788,7 @@ int main(void)
     test_ecam();
     test_runtime();
     test_sriov();
+    test_sriov_view();
     printf("pt_pci %s (%d assertions)\n", tests_failed ? "FAIL" : "PASS", tests_run);
     return tests_failed != 0;
 }
