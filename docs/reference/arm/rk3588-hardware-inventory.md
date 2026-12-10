@@ -32,6 +32,38 @@ flowchart LR
 PCIe 控制器（板上启用的是 `pcie2x1l0` `fe170000` 与 `pcie2x1l2` `fe190000`）只有 `msi-map`（都指向 ITS0 `fe640000`），没有 `iommu-map`：
 厂商系统里 PCIe 设备的 DMA 不经过 SMMU。`mmu600_php` 对应哪些主设备，DTB 里没有写，要查 TRM。
 
+## PCIe 端点与控制器（厂商 SDK，2026-12-10 核对）
+
+来源：SDK `kernel-6.1` 的 `rk3588s.dtsi` / `rk3588.dtsi` / `rk3588-firefly-roc-rk3588-rt.dts(i)`、`u-boot/configs/rk3588_defconfig`。
+这些是从 DTS 读出的事实，还没有上板核实。
+
+- **板上焊着一个端点**：`pcie2x1l2` 后面的 RTL8125（2.5G 网卡，`FF_PCIE2_1L2`），是 HV-292 的直通对象。
+  `pcie2x1l0` 留给 WiFi/BT 模组（有没有插要看实物）；M.2 槽与 SATA2 复用，默认是 SATA。
+- **`pcie2x1l2` 控制器**：
+
+  | 项 | 值 |
+  |---|---|
+  | APB（client 寄存器，LTSSM 等） | `0xfe190000` +64 KB |
+  | DBI（DWC 端口寄存器、iATU） | `0xa41000000` +4 MB |
+  | 配置空间窗口 | `0xf4000000` +1 MB |
+  | I/O 窗口 | `0xf4100000` +1 MB |
+  | 32 位 MEM 窗口 | `0xf4200000` +14 MB |
+  | 64 位 MEM 窗口 | `0xa00000000` +1 GB |
+  | 总线号 | `0x40`–`0x4f` |
+  | `msi-map` | RID `0x4000` 起 → ITS0 DeviceID `0x4000`，共 `0x1000` 个 |
+  | 中断 | SPI 253 / 252 / 251 / 250 / 249 = sys / pmc / msg / legacy / err；INTA–D 经 legacy 中断控制器（SPI 250 级联） |
+  | 时钟 | `ACLK_PCIE_1L2_{MSTR,SLV,DBI}`、`PCLK_PCIE_1L2`、`CLK_PCIE_AUX4`、`CLK_PCIE1L2_PIPE` |
+  | 复位 | `SRST_PCIE4_POWER_UP`、`SRST_P_PCIE4` |
+  | PHY | `combphy0_ps`（naneng combphy），经 `php_grf` 选路 |
+  | PERST# | GPIO3_D1，高有效 |
+  | 电源域 | `RK3588_PD_PCIE` |
+
+- **U-Boot 不初始化 PCIe**：`rk3588_defconfig` 没有 `CONFIG_PCI`。从 U-Boot 直接进 hypervisor 时，控制器、PHY、时钟都还关着。
+  所以直通前要有人把链路拉起来：要么 hypervisor 自己做 DWC 初始化（时钟门控、复位、combphy、PERST#、LTSSM、iATU），
+  要么交给一个 guest 的 Linux 驱动。前者是 HV-292 的主体工作。
+- **`mmu600_pcie` 的依赖**：DTS 节点里没有 `clocks`、`power-domains`，任何 PCIe 节点也没有 `iommu-map` 指向它。它的时钟、电源域和
+  RID → StreamID 映射仍要查 TRM 或上板核实。在确认之前，仍然不能在 U-Boot 里 `md` 它（见下方“未核实”）。
+
 ## 直通白名单（决定）
 
 - **PCIe 端点**：唯一的候选。要先启用 `mmu600_pcie`，在 guest/host 侧补 `iommu-map`（RID → StreamID），
