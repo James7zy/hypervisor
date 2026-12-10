@@ -64,6 +64,32 @@ PCIe 控制器（板上启用的是 `pcie2x1l0` `fe170000` 与 `pcie2x1l2` `fe19
 - **`mmu600_pcie` 的依赖**：DTS 节点里没有 `clocks`、`power-domains`，任何 PCIe 节点也没有 `iommu-map` 指向它。它的时钟、电源域和
   RID → StreamID 映射仍要查 TRM 或上板核实。在确认之前，仍然不能在 U-Boot 里 `md` 它（见下方“未核实”）。
 
+## 安全启动与安全存储（厂商 SDK，2026-12-10 核对）
+
+来源：SDK 的 `u-boot/configs/rk3588_defconfig`、`u-boot/scripts/fit-core.sh`、`u-boot/Kconfig`、`rkbin/bin/rk35/`、
+`rk3588-firefly-common.dtsi`。没有上板，板上 OTP 的状态未知。
+
+```mermaid
+flowchart LR
+    ROM[BootROM] -- "OTP 里的公钥 hash" --> LDR[DDR init + SPL]
+    LDR -- "SPL_FIT_SIGNATURE" --> ITB["uboot.itb：BL31 + BL32(OP-TEE) + U-Boot"]
+    ITB -- "FIT_SIGNATURE" --> HV["签名 FIT：hypervisor + VM0 Image/initramfs/dtb"]
+```
+
+- **RK3588 没有 TF-A BL2**：TF-A 只提供 BL31。验签的是 SPL（验 `uboot.itb` 里的 BL31、OP-TEE、U-Boot）和 U-Boot
+  （验下一级 FIT）。所以 HV-67 原描述里“BL2 验签 BL33/hypervisor”在这块板上不成立，hypervisor 由 U-Boot 验。
+- **出厂配置不验签**：`rk3588_defconfig` 有 `SPL_FIT_HW_CRYPTO`、`SPL_ROCKCHIP_SECURE_OTP`、`RSA`，但没开
+  `SPL_FIT_SIGNATURE` 和 `FIT_SIGNATURE`。
+- **打开就回不去**：`fit-core.sh --burn-key-hash` 把公钥 hash 烧进 OTP，之后 BootROM 只认这把钥匙签过的 loader。
+  这是不可逆的硬件操作，只能由用户决定。
+- **和现在的上板方式冲突**：`FIT_SIGNATURE` 会选上 `CONSOLE_DISABLE_CLI`，U-Boot 命令行没了，`boot.scr` 加载和
+  `hv-boot*.py` 都不能用。验签版本只能是另一套板级镜像。
+- **决定**：要做时，把 hypervisor 和静态 VM0 的 Image/initramfs/dtb 打进同一个签名 FIT，由 U-Boot 一次验完，
+  hypervisor 不为静态镜像另写验签代码；DM 启动的 VM 的镜像和 guest UEFI Secure Boot 另算。
+- **安全存储**：厂商 OP-TEE 是 `rk3588_bl32_v1.17.bin`。U-Boot 开了 `OPTEE_ALWAYS_USE_SECURITY_PARTITION`，
+  也就是安全存储写在 eMMC 的 security 分区，而不是 RPMB。板上 eMMC 接在 `sdhci`（`0xfe2e0000`，8 bit，HS400），
+  RPMB 是否已配置要上板看。虚拟 RPMB（HV-65）还依赖 OP-TEE 中介层的上板验收（HV-34）。
+
 ## 直通白名单（决定）
 
 - **PCIe 端点**：唯一的候选。要先启用 `mmu600_pcie`，在 guest/host 侧补 `iommu-map`（RID → StreamID），
