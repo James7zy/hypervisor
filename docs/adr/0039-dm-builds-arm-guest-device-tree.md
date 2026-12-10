@@ -81,6 +81,21 @@ GIC 的节点名；PSCI 的 `method` 固定为 `hvc`（ADR-0017），vCPU 节点
 `guest_fdt_compare.py` 增加 `--host`，对 QEMU 原始 `virt` 树（`tests/host/qemu_virt_host.dts`）检查派生与裁剪。见
 [DM-014/ARM spec](../superpowers/specs/2026-12-03-dm014-arm-guest-fdt-design.md)。
 
+## 按板描述修订（2026-12-10）
+
+hypervisor 的设备不再写进布局。DM 按下面的来源取：
+
+- **vGIC、vuart**：从 Service VM 自己的树取。vGIC 取 GIC 节点的 `reg`。vuart 取根下 `arm,pl011` 节点的 `reg` 与 `interrupts`。
+- **vWDT、vITS**：从 Service VM 的 `hyper,hsm` 节点取，属性是 `hyper,guest-watchdog = <addr(2) spi>` 和
+  `hyper,guest-its = <addr(2)>`。Service VM 自己不能有这两个设备，所以与 ADR-0036 的 `hyper,peer-ram` 一样走 hsm 节点。
+  没有这两个属性时，DM 不生成对应节点；没有 vITS 时，PCI 节点也不带 `msi-map`。
+
+“GICD / GICR 等于布局”的核对改为运行期冲突检查：从 host 取来的设备如果落进 RAM、RTC、virtio 槽或 PCI 窗口，
+或者占用了 DM 的 INTx / virtio 中断线，就不建树。
+
+已知缺口“真机上 DM 写入代码与 DTB 后的缓存维护”已关闭。启动前，DM 对 guest 全部 RAM 执行 `dc civac` 到 PoC，
+再对 Image 失效 I-cache。见 [spec](../superpowers/specs/2026-12-10-dm-board-devices.md)。
+
 ## 设计模式
 
 - 选用：**Builder**——`begin / prop* / end` 分步构造、最后写 `FDT_END` 与头部，`guest_fdt_build` 是唯一的 Director。
