@@ -214,6 +214,9 @@ static void scan_bridge(u16 bdf, u32 bus, u32 depth, struct pci_pdev *p)
     if (ours && !numbering)
         return;                     /* firmware left it off */
     if (ours) {
+        /* shortcut: up to bus 0xFF, not the controller's bus-range end
+         * (RK3588 pcie2x1l2: 0x4F, its msi-map's last RIDs); cap it when
+         * a board has a switch behind such a controller */
         if (last_bus >= 0xFFU)
             return;                 /* no bus number left */
         sec = ++last_bus;
@@ -266,9 +269,9 @@ void pci_scan(bool number)
 {
     pci_n_pdevs = 0;
     pci_n_sriovs = 0;
-    last_bus = 0;
+    last_bus = CONFIG_PCI_ROOT_BUS;
     numbering = number;
-    scan_bus(0, 0);
+    scan_bus(CONFIG_PCI_ROOT_BUS, 0);
 }
 
 struct place {
@@ -343,7 +346,7 @@ static void place_bus_bars(struct place *s, u32 bus, u32 first)
         u16 bdf = pci_pdevs[di].bdf;
 
         if (at < s->next || at > s->end || len > s->end - at ||
-            ((!r->is64 || bus != 0U) && at + len > 0x100000000ULL)) {
+            ((!r->is64 || bus != CONFIG_PCI_ROOT_BUS) && at + len > 0x100000000ULL)) {
             printk("PCI: %x:%x.%u %sBAR%u (0x%lx) does not fit, left unset\n",
                    (unsigned)(bdf >> 8), (unsigned)((bdf >> 3) & 0x1FU), (unsigned)(bdf & 7U),
                    bi < 6U ? "" : "VF ", (unsigned)(bi % 6U), (unsigned long)len);
@@ -414,7 +417,7 @@ void pci_place_bars(u64 base, u64 size)
 {
     struct place s = { .next = base, .end = base + size };
 
-    place_bus(&s, 0, 0);
+    place_bus(&s, CONFIG_PCI_ROOT_BUS, 0);
 }
 
 struct pci_sriov *pci_sriov_of(u16 bdf)
@@ -539,30 +542,30 @@ void pci_bar_write32(u64 pa, u32 val)
         *(volatile u32 *)(uintptr_t)pa = val;
 }
 
-/* The bridge whose secondary bus is `bus` (not 0), or NULL. */
+/* The bridge whose secondary bus is `bus` (not the root bus), or NULL. */
 static const struct pci_pdev *bridge_to(u32 bus)
 {
-    for (u32 i = 0; bus != 0U && i < pci_n_pdevs; i++)
+    for (u32 i = 0; bus != CONFIG_PCI_ROOT_BUS && i < pci_n_pdevs; i++)
         if (pci_pdevs[i].sec == bus)
             return &pci_pdevs[i];
     return NULL;
 }
 
-/* The Root Port `p` is under, or NULL (bus 0, or not through PCIe ports
+/* The Root Port `p` is under, or NULL (the root bus, or not through PCIe ports
  * that forward). A downstream port's parent is its switch's upstream
  * port; anything else's is a downstream or a root port. */
 static const struct pci_pdev *root_port_of(const struct pci_pdev *p)
 {
     bool want_up = false;       /* the child is a downstream port */
 
-    for (u32 hop = 0; hop < 16U && (p->bdf >> 8) != 0U; hop++) {
+    for (u32 hop = 0; hop < 16U && (p->bdf >> 8) != CONFIG_PCI_ROOT_BUS; hop++) {
         const struct pci_pdev *b = bridge_to(p->bdf >> 8);
 
         if (b == NULL || (pci_cfg_read(b->bdf, 0x04, 2) & 2U) == 0U ||
             (want_up ? b->port != PCI_PORT_UP : b->port != PCI_PORT_ROOT && b->port != PCI_PORT_DOWN))
             return NULL;
         if (b->port == PCI_PORT_ROOT)
-            return (b->bdf >> 8) == 0U ? b : NULL;
+            return (b->bdf >> 8) == CONFIG_PCI_ROOT_BUS ? b : NULL;
         want_up = b->port == PCI_PORT_DOWN;
         p = b;
     }
@@ -571,7 +574,7 @@ static const struct pci_pdev *root_port_of(const struct pci_pdev *p)
 
 bool pci_pt_upstream_ok(const struct pci_pdev *p)
 {
-    return (p->bdf >> 8) == 0U || root_port_of(p) != NULL;
+    return (p->bdf >> 8) == CONFIG_PCI_ROOT_BUS || root_port_of(p) != NULL;
 }
 
 void pci_pt_group(const struct pci_pdev *p, u32 *lo, u32 *hi)
@@ -597,7 +600,7 @@ u32 pci_intx_route(u16 bdf, u32 pin, u32 *slot)
 {
     u32 dev = (bdf >> 3) & 0x1FU, p0 = pin - 1U;
 
-    for (u32 hop = 0; hop < 16U && (bdf >> 8) != 0U; hop++) {
+    for (u32 hop = 0; hop < 16U && (bdf >> 8) != CONFIG_PCI_ROOT_BUS; hop++) {
         const struct pci_pdev *b = bridge_to(bdf >> 8);
 
         if (b == NULL)
@@ -610,7 +613,7 @@ u32 pci_intx_route(u16 bdf, u32 pin, u32 *slot)
         bdf = b->bdf;
         dev = (bdf >> 3) & 0x1FU;
     }
-    if ((bdf >> 8) != 0U)
+    if ((bdf >> 8) != CONFIG_PCI_ROOT_BUS)
         return 0;
     *slot = dev;
     return p0 + 1U;

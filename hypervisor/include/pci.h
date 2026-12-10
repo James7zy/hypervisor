@@ -12,6 +12,13 @@
 #include <types.h>
 
 #define PCI_BDF(b, d, f)  ((u16)(((b) << 8) | ((d) << 3) | (f)))
+
+/* The bus the scan starts from (board-cflags): 0, or the root bus a
+ * board's controller decodes (RK3588's pcie2x1l2: 0x40, its msi-map's
+ * RIDs). The tree below is numbered up from it. */
+#ifndef CONFIG_PCI_ROOT_BUS
+#define CONFIG_PCI_ROOT_BUS 0U
+#endif
 /* shortcut: a fixed table; devices past it are not recorded (the scan says
  * so once; a VM naming one is refused, ENODEV). Grow it, or allocate, for
  * a board with more. */
@@ -117,7 +124,7 @@ void pci_cfg_write(u16 bdf, u32 off, u32 size, u32 val);
  * in a high BAR is passed through. */
 u32  pci_bar_read32(u64 pa);
 void pci_bar_write32(u64 pa, u32 val);
-/* Walk bus 0 and the buses behind its bridges into pci_pdevs. `number`
+/* Walk the root bus and the buses behind its bridges into pci_pdevs. `number`
  * (a board no firmware set up): give an unnumbered bridge its
  * buses; else such a bridge is not walked (x86: firmware numbers them).
  * Boot pCPU, before any VM is created. */
@@ -126,7 +133,7 @@ void pci_scan(bool number);
  * addresses in [base, base + size) (32-bit BARs below 4 GB), largest
  * first, each aligned to its size and to a page, so no two BARs share a
  * page. One that does not fit keeps base 0 (PCI_PT_EUNSET). Bus
- * by bus from bus 0; each bridge gets a 1 MB-aligned memory window around
+ * by bus from the root bus; each bridge gets a 1 MB-aligned memory window around
  * its subtree (below 4 GB), and its Memory Space and Bus Master on.
  * A function's decoding stays off. After pci_scan. */
 void pci_place_bars(u64 base, u64 size);
@@ -151,18 +158,18 @@ bool pci_pt_hyp(const struct pci_pdev *p);
 #define PCI_PORT_ROOT 4U    /* Root Port */
 #define PCI_PORT_UP   5U    /* a switch's upstream port */
 #define PCI_PORT_DOWN 6U    /* a switch's downstream port */
-/* `p` is on bus 0, or below a PCIe Root Port on bus 0 through PCIe ports
+/* `p` is on the root bus, or below a PCIe Root Port on it through PCIe ports
  * only -- each switch a downstream port under its upstream port -- every
  * one forwarding (Memory Space on). Behind a PCIe-to-PCI bridge its DMA
  * would carry the bridge's alias requester ID: not passed through. */
 bool pci_pt_upstream_ok(const struct pci_pdev *p);
 /* The requester IDs [*lo, *hi] that can reach `p`'s BARs past the IOMMU
- * (iommu_assign_group): `p` alone on bus 0 or where every switch
+ * (iommu_assign_group): `p` alone on the root bus or where every switch
  * downstream port under its Root Port has ACS on (pci_pdev.acs); else the
  * Root Port's whole subtree. shortcut: coarser than per downstream port;
  * split it when a board passes a switch's functions to several VMs. */
 void pci_pt_group(const struct pci_pdev *p, u32 *lo, u32 *hi);
-/* The bus-0 slot and pin (1-4, returned) Interrupt Pin `pin` of `bdf`
+/* The root-bus slot and pin (1-4, returned) Interrupt Pin `pin` of `bdf`
  * arrives at, swizzled through each bridge above it; 0 if a bridge on the
  * way was not recorded. */
 u32  pci_intx_route(u16 bdf, u32 pin, u32 *slot);

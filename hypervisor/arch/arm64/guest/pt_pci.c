@@ -134,8 +134,8 @@ static const struct pci_pdev *pdev_of(u32 bdf)
 }
 
 /*
- * the BDF a VM sees `p` at. On bus 0, its own; behind a bridge,
- * bus 0 at the slot of the bridge right above it (a root port's, or a
+ * the BDF a VM sees `p` at: on bus 0, at its own slot if it is on the
+ * root bus; behind a bridge, at the slot of the bridge right above it (a root port's, or a
  * switch's downstream port's device number), its own function: the VM
  * needs no bridge to find it (Linux scans bus 0 of the tree's ECAM), and
  * its DeviceID stays below 256, the vITS's range. Two functions of one VM
@@ -151,10 +151,10 @@ static u16 guest_bdf(const struct pci_pdev *p)
 {
     u32 bus = p->bdf >> 8;
 
-    for (u32 i = 0; bus != 0U && i < pci_n_pdevs; i++)
+    for (u32 i = 0; bus != CONFIG_PCI_ROOT_BUS && i < pci_n_pdevs; i++)
         if (pci_pdevs[i].sec == bus)
             return (u16)((pci_pdevs[i].bdf & 0xF8U) | (p->bdf & 7U));
-    return p->bdf;
+    return p->bdf & 0xFFU;
 }
 
 /* `p` (pt_check passed) into slot k of `m`: DMA isolation first

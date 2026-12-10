@@ -11,7 +11,9 @@ board-nr-cpus := 8
 # UART2: head.S writes it before C runs (asm-visible), and the static
 # Linux VMs' earlycon finds the vuart there.
 board-guest-uart := 0xfeb50000
-board-cflags := -DCONFIG_NR_CPUS=$(board-nr-cpus) -DBOARD_EARLY_UART=$(board-guest-uart)
+# pcie2x1l2's root bus: its bus-range and msi-map (RID 0x4000 up).
+board-cflags := -DCONFIG_NR_CPUS=$(board-nr-cpus) -DBOARD_EARLY_UART=$(board-guest-uart) \
+                -DCONFIG_PCI_ROOT_BUS=0x40U
 
 # The static Linux VMs' device tree.
 board-guest-dts  := guest/rk3588.dts
