@@ -8,7 +8,6 @@ arch-objs := \
     arch/arm64/guest/vm.o \
     arch/arm64/guest/pt_mmio.o \
     arch/arm64/guest/pt_pci.o \
-    arch/arm64/guest/pci_ecam.o \
     arch/arm64/board/$(BOARD)/board.o \
     arch/arm64/mmu/el2_mmu.o \
     arch/arm64/mmu/el2_pt.o \

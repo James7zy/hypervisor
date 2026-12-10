@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: BSD-3-Clause
 # Firefly ROC-RK3588-RT. Its debug UART (UART2) is a Synopsys DW-APB 8250.
-board-drivers :=
+# its configuration access: pcie2x1l2's DesignWare root, no ECAM.
+board-drivers := arch/arm64/guest/pci_dwc.o
 ifneq ($(filter -DCONFIG_DEBUG_UART=1,$(CONFIG_DEFS)),)
 board-drivers += drivers/uart/dw8250.o
 endif

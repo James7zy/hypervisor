@@ -63,7 +63,11 @@ extern char __text_start[], __rodata_start[], __data_start[], __stack_top[];
 /* One L1 table shared by every pCPU. The image's 2 MB gets 4 KB pages;
  * L2 tables come from a small pool (the image's GB, a boot copy's GB). */
 static u64 l1_table[512] __attribute__((aligned(4096)));
+#ifdef BOARD_PCIE_DBI
+static u64 l2_pool[3][512] __attribute__((aligned(4096)));     /* and the DBI's GB */
+#else
 static u64 l2_pool[2][512] __attribute__((aligned(4096)));
+#endif
 static u32 l2_used;
 static u64 l3_image[512] __attribute__((aligned(4096)));
 static u64 win_l2[NR_CPUS][512] __attribute__((aligned(4096)));
@@ -162,6 +166,15 @@ void el2_mmu_init(void)
     }
 #ifdef CONFIG_ARM_SMMUV3
     map_block(BOARD_GIC_ITS_MEM_PA, "ITS tables");  /* irq/gic_its.c */
+#endif
+#ifdef BOARD_PCIE_DBI
+    /* a DesignWare root's DBI (guest/pci_dwc.c): the root port's header,
+     * and the iATU at +0x300000. Mapping it reads nothing. */
+    _Static_assert((BOARD_PCIE_DBI & (EL2_BLOCK - 1U)) == 0U &&
+                   BOARD_PCIE_DBI + 2U * EL2_BLOCK <= ((u64)EL2_WIN_L1 << 30),
+                   "the DBI is two 2 MB blocks of the identity map");
+    map_block_attr(BOARD_PCIE_DBI, S1_DEVICE, "PCIe DBI");
+    map_block_attr(BOARD_PCIE_DBI + EL2_BLOCK, S1_DEVICE, "PCIe iATU");
 #endif
 
     /*

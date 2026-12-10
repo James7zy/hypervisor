@@ -2,7 +2,8 @@
 # Device drivers this board's hardware needs (paths relative to hypervisor/).
 # the release build has no UART driver, so a stray uart_* call
 # fails to link instead of touching the Service VM's UART.
-board-drivers :=
+# its configuration access: the generic ECAM.
+board-drivers := arch/arm64/guest/pci_ecam.o
 ifneq ($(filter -DCONFIG_DEBUG_UART=1,$(CONFIG_DEFS)),)
 board-drivers += drivers/uart/pl011.o
 endif

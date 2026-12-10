@@ -67,15 +67,18 @@
  * gic_rdist_check halts if this one is not ours. */
 #define BOARD_KICK_SGI        7U
 
-/* No PCIe passthrough here yet: an empty ECAM and BAR window. Only the
- * CONFIG_ARM_SMMUV3 build scans the bus (QEMU virt's generic ECAM); with no
- * function found, nothing is assigned and pci_ecam.c refuses every offset.
- * RK3588's DesignWare roots have no ECAM: their passthrough is its own work. */
+/* No PCIe passthrough here yet: no ECAM (a DesignWare root, pci_dwc.c) and
+ * an empty BAR window. Only the CONFIG_ARM_SMMUV3 build scans the bus; until
+ * the link is up pci_dwc.c finds no function, so nothing is assigned. */
 #define BOARD_PCIE_ECAM        0x00000000UL
 #define BOARD_PCIE_ECAM_SIZE   0x00000000UL
 #define BOARD_PCIE_MMIO        0x00000000UL
 #define BOARD_PCIE_MMIO_SIZE   0x00000000UL
 #define BOARD_PCIE_INTX(s, p)  0U       /* none: no INTx to pass through */
+/* pcie2x1l2 (pci_dwc.c): its DBI (the root port's header, the iATU at
+ * +0x300000; el2_mmu.c maps both) and its config window, in the device region. */
+#define BOARD_PCIE_DBI         0xA41000000UL
+#define BOARD_PCIE_CFG         0xF4000000UL
 
 /*
  * Linux VMs: the QEMU virt layout, all in DRAM below the device region
