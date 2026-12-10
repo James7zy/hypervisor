@@ -59,10 +59,17 @@ static bool windowed(u64 b, u64 n)
     return false;
 }
 
+/* `bdf`'s ECAM page is under some VM's window (a board with no ECAM:
+ * never, its configuration space is not memory a VM can map). */
+static bool ecam_windowed(u16 bdf)
+{
+    return BOARD_PCIE_ECAM_SIZE != 0U && windowed(BOARD_PCIE_ECAM + ((u64)bdf << 12), 0x1000U);
+}
+
 /* Some VM reaches `q` raw: its ECAM page or a memory BAR under a window. */
 static bool raw(const struct pci_pdev *q)
 {
-    if (windowed(BOARD_PCIE_ECAM + ((u64)q->bdf << 12), 0x1000U))
+    if (ecam_windowed(q->bdf))
         return true;
     for (u32 b = 0; b < 6U; b++)
         if (!q->bar[b].io && q->bar[b].base != 0U && windowed(q->bar[b].base, q->bar[b].size))
@@ -87,7 +94,7 @@ static int pt_check(const struct pci_pdev *p)
     for (u32 i = 0; lo != hi && i < pci_n_pdevs; i++)
         if (&pci_pdevs[i] != p && pci_pdevs[i].bdf >= lo && pci_pdevs[i].bdf <= hi && raw(&pci_pdevs[i]))
             return PCI_PT_EOVERLAP;
-    if (windowed(BOARD_PCIE_ECAM + ((u64)p->bdf << 12), 0x1000U))
+    if (ecam_windowed(p->bdf))
         return PCI_PT_EOVERLAP;
     for (u32 b = 0; b < 6U; b++) {
         u64 base = p->bar[b].base, size = p->bar[b].size;

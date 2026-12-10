@@ -19,6 +19,22 @@
 #ifndef CONFIG_PCI_ROOT_BUS
 #define CONFIG_PCI_ROOT_BUS 0U
 #endif
+/* The last bus the scan numbers (board-cflags): the controller's
+ * bus-range end, past which its RIDs leave the msi-map. */
+#ifndef CONFIG_PCI_LAST_BUS
+#define CONFIG_PCI_LAST_BUS 0xFFU
+#endif
+
+/* The fewest RID bits that cover the root bus (8 for bus 0): an SMMU's
+ * StreamIDs or an ITS's DeviceIDs narrower than that cannot be used. */
+static inline u32 pci_rid_min_bits(void)
+{
+    u32 bits = 8U;
+
+    while ((((u32)CONFIG_PCI_ROOT_BUS << 8 | 0xFFU) >> bits) != 0U)
+        bits++;
+    return bits;
+}
 /* shortcut: a fixed table; devices past it are not recorded (the scan says
  * so once; a VM naming one is refused, ENODEV). Grow it, or allocate, for
  * a board with more. */

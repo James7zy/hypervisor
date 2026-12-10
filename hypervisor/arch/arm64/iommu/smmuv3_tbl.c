@@ -90,7 +90,9 @@ const char *smmu_idr_unusable(u32 idr0, u32 idr1, u32 idr5)
     /* A non-coherent SMMU would need cache maintenance on every table write. */
     if ((idr0 & IDR0_COHACC) == 0U)
         return "not coherent";
-    if ((idr1 & IDR1_PRESET) != 0U || IDR1_SIDSIZE(idr1) < SMMU_SID_BITS ||
+    if (IDR1_SIDSIZE(idr1) < SMMU_SID_BITS)
+        return "StreamIDs do not cover the root bus";
+    if ((idr1 & IDR1_PRESET) != 0U ||
         IDR1_CMDQS(idr1) < SMMU_CMDQ_LOG2 || IDR1_EVENTQS(idr1) < SMMU_EVTQ_LOG2)
         return "fixed or too small tables and queues";
     return NULL;

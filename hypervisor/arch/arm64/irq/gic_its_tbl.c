@@ -62,8 +62,8 @@ const char *its_unusable(u32 gicd_typer, u64 gits_typer, u32 ncpus)
         why = "no physical LPIs";
     else if (((gits_typer >> 8) & 0x1FULL) + 1ULL < ITS_EVENT_BITS)
         why = "fewer than 5 EventID bits";
-    else if (((gits_typer >> 13) & 0x1FULL) + 1ULL < 8ULL)
-        why = "DeviceIDs do not cover bus 0";       /* ITS_DEV_MIN_BITS */
+    else if (((gits_typer >> 13) & 0x1FULL) + 1ULL < ITS_DEV_MIN_BITS)
+        why = "DeviceIDs do not cover the root bus";
     else if ((1ULL << cid_bits) < (u64)ncpus)
         why = "fewer collections than pCPUs";
     return why;

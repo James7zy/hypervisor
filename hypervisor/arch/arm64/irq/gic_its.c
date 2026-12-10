@@ -186,7 +186,7 @@ static const char *its_setup(void)
         u32 bits = its_dev_bits(typer);
 
         /* as many DeviceIDs as the slot holds at the ITS's
-         * entry size, from 16 bits down to bus 0's 8. */
+         * entry size, from 16 bits down to the root bus's. */
         while (type == GITS_BASER_DEVICE && bits >= ITS_DEV_MIN_BITS &&
                !baser_set(n, pa_of(t->dev), 1U << bits, ITS_DEV_TABLE_MAX))
             bits--;

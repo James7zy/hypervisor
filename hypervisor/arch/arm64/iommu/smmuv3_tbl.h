@@ -10,6 +10,7 @@
  * s2_table.c.
  */
 #include <types.h>
+#include <pci.h>
 
 /* A requester that may do no DMA: valid, Config = abort (no event). */
 void smmu_ste_abort(u64 ste[8]);
@@ -54,7 +55,7 @@ u32  smmu_sid_bits(u32 idr1);
 
 /* The command and event queue sizes the driver uses, and the fewest
  * StreamID bits it accepts. */
-#define SMMU_SID_BITS   8U      /* bus 0 */
+#define SMMU_SID_BITS   pci_rid_min_bits()      /* the root bus */
 #define SMMU_CMDQ_LOG2  8U      /* 256 commands of 16 bytes: 4 KB */
 #define SMMU_EVTQ_LOG2  7U      /* 128 events of 32 bytes: 4 KB */
 /* NULL if the ID registers offer what the driver needs -- Stage 2, a

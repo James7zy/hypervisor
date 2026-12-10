@@ -5,6 +5,8 @@
 #include <printk.h>
 #include <pci.h>
 
+_Static_assert(CONFIG_PCI_LAST_BUS >= CONFIG_PCI_ROOT_BUS, "last bus below the root bus");
+
 struct pci_pdev pci_pdevs[PCI_PDEV_MAX];
 u32 pci_n_pdevs;
 struct pci_sriov pci_sriovs[PCI_SRIOV_MAX];
@@ -214,10 +216,7 @@ static void scan_bridge(u16 bdf, u32 bus, u32 depth, struct pci_pdev *p)
     if (ours && !numbering)
         return;                     /* firmware left it off */
     if (ours) {
-        /* shortcut: up to bus 0xFF, not the controller's bus-range end
-         * (RK3588 pcie2x1l2: 0x4F, its msi-map's last RIDs); cap it when
-         * a board has a switch behind such a controller */
-        if (last_bus >= 0xFFU)
+        if (last_bus >= CONFIG_PCI_LAST_BUS)
             return;                 /* no bus number left */
         sec = ++last_bus;
         pci_cfg_write(bdf, 0x18, 1, bus);
