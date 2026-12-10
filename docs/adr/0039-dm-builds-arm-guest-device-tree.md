@@ -90,8 +90,12 @@ hypervisor 的设备不再写进布局。DM 按下面的来源取：
   `hyper,guest-its = <addr(2)>`。Service VM 自己不能有这两个设备，所以与 ADR-0036 的 `hyper,peer-ram` 一样走 hsm 节点。
   没有这两个属性时，DM 不生成对应节点；没有 vITS 时，PCI 节点也不带 `msi-map`。
 
+- **直通功能的 BAR 窗口**（2026-12-10 补充）：hsm 节点的可选属性 `hyper,guest-pci-mmio = <addr(2) size(2)>`，是主机的 BAR 窗口
+  （GPA = HPA，必须在 4 GB 以下）。持有直通功能的 VM，PCI 节点的 `ranges` 用这个窗口。没有这个属性时用布局里的窗口：
+  QEMU 上两者相同。RK3588 的窗口在 `0xf4200000`，见 [HV-292 spec](../superpowers/specs/2026-12-10-hv292-rk3588-pcie-pt.md) 的切片 2b。
+
 “GICD / GICR 等于布局”的核对改为运行期冲突检查：从 host 取来的设备如果落进 RAM、RTC、virtio 槽或 PCI 窗口，
-或者占用了 DM 的 INTx / virtio 中断线，就不建树。
+或者占用了 DM 的 INTx / virtio 中断线，就不建树；hsm 节点给出的 BAR 窗口也一样。
 
 已知缺口“真机上 DM 写入代码与 DTB 后的缓存维护”已关闭。启动前，DM 对 guest 全部 RAM 执行 `dc civac` 到 PoC，
 再对 Image 失效 I-cache。见 [spec](../superpowers/specs/2026-12-10-dm-board-devices.md)。
