@@ -65,8 +65,9 @@
 > **HV-037/ARM 修订（2026-12-05）**：arm64 有了 hypervisor 侧的 PCI，做法与 x86 相同。架构中立的部分（枚举 `pci_scan`、
 > 配置空间模拟 `pci_vdev`）从 `arch/x86/common/` 搬到 `common/pci/`，头文件是 `include/pci.h`。新写的 `pci_place_bars` 也放在这里：
 > 没有固件，hypervisor 给没编号的桥编总线号（HV-064），逐条总线把内存 BAR 按从大到小放进 `BOARD_PCIE_MMIO`，每个至少独占一页；
-> 每个桥开一个 1 MB 对齐、包住其子树的 memory 窗口并打开转发。桥也记在 `pci_pdevs` 里，但不能直通。arm64 的配置访问是 `guest/pci_ecam.c`，
-> 直接读写 ECAM，不加锁。只有 `CONFIG_ARM_SMMUV3` 构建在启动时扫描：那台机器要用 `iommu=smmuv3,highmem-ecam=off` 启动。
+> 每个桥开一个 1 MB 对齐、包住其子树的 memory 窗口并打开转发。桥也记在 `pci_pdevs` 里，但不能直通。arm64 的配置访问由板子的 `board.mk` 选：
+> qemu_virt 用 `guest/pci_ecam.c`，直接读写 ECAM，不加锁；rk3588 用 `guest/pci_dwc.c`，根端口读写 DBI，下一级总线经一个固定为 CFG0 的
+> iATU 区域访问，链路拉起（`pci_dwc_start`）之前一律不存在。只有 `CONFIG_ARM_SMMUV3` 构建在启动时扫描：那台机器要用 `iommu=smmuv3,highmem-ecam=off` 启动。
 > `vm_config_arch.pt_sid[]` 改名 `pt_bdf[]`，`vm_arch_create` 对其中每个功能调 `pt_pci_vm_assign`（`guest/pt_pci.c`），依次做：
 > - 检查：不是 hypervisor 自己的功能；它的 ECAM 页和 BAR 不在任何 VM 的 `dev_win` 下；BAR 已放置且是整页；
 > - `iommu_assign`；
