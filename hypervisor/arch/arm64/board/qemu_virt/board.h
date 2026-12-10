@@ -70,6 +70,8 @@
  * (s + p) % 4, level (virt.c create_pcie_irq_map); the DM's guest_pt_intx
  * binds the same (stage2_build_test). */
 #define BOARD_PCIE_INTX_SPI    35U
+/* The line Interrupt Pin `p` (1 = INTA) of bus-0 slot `s` raises. */
+#define BOARD_PCIE_INTX(s, p)  (BOARD_PCIE_INTX_SPI + ((s) + (p) - 1U) % 4U)
 #ifdef CONFIG_ARM_SMMUV3
 /* make test-linux (LINUX_QEMU_ARGS): VM1 holds the igb PF behind root
  * port 00:05.0 (02:00.0); the DM lends its VFs to VM2. */

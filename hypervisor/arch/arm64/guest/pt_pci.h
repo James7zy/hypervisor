@@ -21,6 +21,10 @@ void pt_pci_devices_init(void);
  * vm_arch_dev_*): a PCI function by its BDF, VM_DEV_* codes. */
 int  pt_pci_dev_assign(struct vm *m, u32 bdf);
 int  pt_pci_dev_deassign(struct vm *m, u32 bdf);
+/* vm_arch_dev_intx: the INTx of the function m holds at host `bdf`, bound
+ * to m on the line the board wires it to, which m sees too (its slot is
+ * the port's, its interrupt-map the board's). */
+int  pt_pci_dev_intx(struct vm *m, u32 bdf);
 /* the host BDF of the function `m` sees at `vbdf` (the
  * ITS's DeviceID for the vITS's), or -1 if m holds none there. Under
  * ptdev_lock (vm_arch_msi_bind): the slots only change while m is CREATED,

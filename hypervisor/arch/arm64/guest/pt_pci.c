@@ -14,6 +14,7 @@
 #include <io_req.h>
 #include <mmio.h>
 #include <pci.h>
+#include <ptdev.h>
 #include <vm.h>
 #include <vm_config.h>
 #include "pt_pci.h"
@@ -312,6 +313,35 @@ int pt_pci_dev_assign(struct vm *m, u32 bdf)
     return rc;
 }
 
+int pt_pci_dev_intx(struct vm *m, u32 bdf)
+{
+    for (u32 k = 0; k < PT_MAX; k++) {
+        struct pci_vdev *d = &vdevs[m->id][k];
+        u32 pin, line;
+
+        if (d->p == NULL || d->p->bdf != bdf)
+            continue;
+        /* a VF has none; behind a port only device 0 keeps its pin
+         * through the swizzle (an ARI function past 7 does not) */
+        pin = d->p->vf != 0U || ((bdf >> 8) != 0U && (bdf & 0xF8U) != 0U) ? 0U :
+              pci_cfg_read(d->p->bdf, 0x3D, 1);
+        /* the port's slot, d->vbdf's (guest_bdf), names the line.
+         * shortcut: a static VM's bus-0 function on the same line is not
+         * seen (its pt_spi may not list it); refuse lines any pt_bdf is
+         * wired to once a board puts both on one line. */
+        line = pin >= 1U && pin <= 4U ? BOARD_PCIE_INTX((d->vbdf >> 3) & 0x1FU, pin) : 0U;
+        if (line == 0U)
+            return VM_DEV_ENODEV;
+        if (ptdev_assign(m, line, line, true) != 0)
+            return VM_DEV_EINVAL;       /* the line is another's, or no room */
+        __atomic_store_n(&d->intx, (u16)line, __ATOMIC_RELEASE);
+        printk("[hv] VM%u: PCI %x:%x.%u INTx -> line %u\n", (unsigned)m->id, (unsigned)(bdf >> 8),
+               (unsigned)((bdf >> 3) & 0x1FU), (unsigned)(bdf & 7U), (unsigned)line);
+        return 0;
+    }
+    return VM_DEV_EINVAL;
+}
+
 /* pci_vdev_quiesce, as x86's quiet(): no I/O, memory or bus master, INTx
  * disabled, MSI / MSI-X off and their bindings gone, the shadow reset. */
 static void quiet(const struct vm *m, struct pci_vdev *d)
@@ -333,6 +363,8 @@ int pt_pci_dev_deassign(struct vm *m, u32 bdf)
         if (p == NULL || p->bdf != bdf || m->config->arch.pt_bdf[k] == bdf)
             continue;
         quiet(m, d);
+        if (d->intx != 0U)              /* its line back too */
+            (void)ptdev_release(m, d->intx);
         pci_vdev_release(d);
         (void)iommu_release(m, bdf);
         if (p->vf != 0U)

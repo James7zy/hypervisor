@@ -288,6 +288,10 @@ struct hv_hsm_ptdev_intr {
     unsigned int flags;     /* HV_HSM_PTDEV_* */
 };
 #define HV_HSM_PTDEV_LEVEL 1U
+/* with LEVEL: phys is a PCI function the VM holds (its BDF), virq 0 --
+ * the hypervisor picks both lines (its INTx as the board wires it);
+ * ENODEV: it has none. An older hypervisor: EINVAL. */
+#define HV_HSM_PTDEV_PCI   2U
 #define HV_HSM_IOCTL_SET_PTDEV_INTR   _IOW(HV_HSM_IOCTL_MAGIC, 15, struct hv_hsm_ptdev_intr)
 #define HV_HSM_IOCTL_RESET_PTDEV_INTR _IOW(HV_HSM_IOCTL_MAGIC, 16, struct hv_hsm_ptdev_intr)
 

@@ -73,8 +73,19 @@ int launch_create(struct vmctx *ctx)
      * caller's), bound before START; destroy unbinds it. */
     if (ctx->pt_dev != 0 && ctx->pt_dev <= 0xFFFFU) {
         rc = guest_pt_intx(ctx->pt_dev, &host, &virq);
-        if (rc == -ENOENT) {
-            printf("dm: vm%u device 0x%llx INTx: none, MSI only\n", id, (unsigned long long)ctx->pt_dev);
+        if (rc == -ENOENT) {    /* behind a root port: the hypervisor knows its line */
+            rc = vm_set_ptdev_intr(ctx, (uint32_t)ctx->pt_dev, 0,
+                                   HV_HSM_PTDEV_LEVEL | HV_HSM_PTDEV_PCI);
+            /* refused (an older hypervisor, the line another's): INTx
+             * stays off in the device, MSI works as before */
+            if (rc == 0)
+                printf("dm: vm%u device 0x%llx INTx: the hypervisor's line, bound\n", id,
+                       (unsigned long long)ctx->pt_dev);
+            else if (rc == -ENODEV)
+                printf("dm: vm%u device 0x%llx INTx: none, MSI only\n", id, (unsigned long long)ctx->pt_dev);
+            else
+                printf("dm: vm%u device 0x%llx INTx: refused (%s), MSI only\n", id,
+                       (unsigned long long)ctx->pt_dev, strerror(-rc));
             return 0;
         }
         if (rc == 0)

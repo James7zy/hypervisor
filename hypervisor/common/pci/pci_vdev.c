@@ -395,9 +395,14 @@ void pci_vdev_write(struct pci_vdev *v, u32 off, u32 size, u32 val)
         u32 cmd = pci_cfg_read(v->p->bdf, 0x04, 2), want = (cmd & ~m) | ((val << sh) & m);
         u32 out = (cmd & ~CMD_PASS) | (want & CMD_PASS);
 
-        /* one seen away from its host BDF has no INTx line
-         * bound; its port's line may be another VM's. */
-        if (v->vbdf != v->p->bdf)
+        /* one seen away from its host BDF keeps INTx off unless its line
+         * is m's now (a release may have given it away): else its port's
+         * line may be another VM's. vdev_lock -> ptdev_lock, as MSI.
+         * shortcut: a line released under a running guest is re-forced at
+         * its next command write, not at the release (the Service VM is
+         * trusted with lines already, hc_ptdev_assign); force it there if
+         * a less trusted caller ever releases. */
+        if (v->vbdf != v->p->bdf && !ptdev_bound(v->m, __atomic_load_n(&v->intx, __ATOMIC_ACQUIRE)))
             out |= CMD_INTX_DIS;
 
         if ((out & CMD_MEM) != 0U && (cmd & CMD_MEM) == 0U && v->p->vf == 0U)

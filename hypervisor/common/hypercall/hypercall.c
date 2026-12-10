@@ -555,11 +555,11 @@ static s64 hc_vm_inject_msi(struct vm *caller, const u64 a[5], u64 *ret)
 /* Service VM only: bind / unbind a passthrough interrupt. The
  * PTDEV table claims both sides and asks the arch to configure the source;
  * any refusal there (taken, not passthrough-able, table full) is EINVAL. */
-static struct vm *ptdev_target(const u64 a[5], s64 *rc)
+static struct vm *ptdev_target(const u64 a[5], u64 max, s64 *rc)
 {
     struct vm *t;
 
-    if (a[0] >> HC_VMID_BITS != 0U || a[1] >= (u64)IRQ_OWNER_MAX) {
+    if (a[0] >> HC_VMID_BITS != 0U || a[1] >= max) {
         *rc = HC_EINVAL;
         return NULL;
     }
@@ -576,13 +576,15 @@ static struct vm *ptdev_target(const u64 a[5], s64 *rc)
 static s64 hc_ptdev_assign(struct vm *caller, const u64 a[5], u64 *ret)
 {
     s64 rc;
-    struct vm *t = ptdev_target(a, &rc);
+    /* with PCI, a2 is a device id (HC_DEV_ASSIGN's), not a line */
+    struct vm *t = ptdev_target(a, (a[3] & HC_PTDEV_PCI) != 0U ? 0x10000U : (u64)IRQ_OWNER_MAX, &rc);
 
     (void)caller;
     (void)ret;
     if (t == NULL)
         return rc;
-    if (a[2] >= VIRQ_MAX || (a[3] & ~HC_PTDEV_LEVEL) != 0U)
+    if ((a[3] & ~(HC_PTDEV_LEVEL | HC_PTDEV_PCI)) != 0U ||
+        ((a[3] & HC_PTDEV_PCI) != 0U ? a[2] != 0U || (a[3] & HC_PTDEV_LEVEL) == 0U : a[2] >= VIRQ_MAX))
         return HC_EINVAL;
     /* under the target's lifecycle lock, so a binding cannot land
      * in a VM that a destroy or reset is tearing down, nor in an EMPTY slot
@@ -590,7 +592,11 @@ static s64 hc_ptdev_assign(struct vm *caller, const u64 a[5], u64 *ret)
     vm_lc_lock(t);
     if (t->lc == VM_LC_EMPTY)
         rc = HC_EINVAL;
-    else
+    else if ((a[3] & HC_PTDEV_PCI) != 0U) {
+        int e = vm_arch_dev_intx(t, a[1]);
+
+        rc = e == 0 ? HC_OK : e == VM_DEV_ENODEV ? HC_ENODEV : HC_EINVAL;
+    } else
         rc = ptdev_assign(t, (u32)a[1], (u32)a[2], (a[3] & HC_PTDEV_LEVEL) != 0U) == 0 ?
              HC_OK : HC_EINVAL;
     vm_lc_unlock(t);
@@ -600,7 +606,7 @@ static s64 hc_ptdev_assign(struct vm *caller, const u64 a[5], u64 *ret)
 static s64 hc_ptdev_release(struct vm *caller, const u64 a[5], u64 *ret)
 {
     s64 rc;
-    struct vm *t = ptdev_target(a, &rc);
+    struct vm *t = ptdev_target(a, (u64)IRQ_OWNER_MAX, &rc);
 
     (void)caller;
     (void)ret;

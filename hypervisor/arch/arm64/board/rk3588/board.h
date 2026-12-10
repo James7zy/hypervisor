@@ -75,6 +75,7 @@
 #define BOARD_PCIE_ECAM_SIZE   0x00000000UL
 #define BOARD_PCIE_MMIO        0x00000000UL
 #define BOARD_PCIE_MMIO_SIZE   0x00000000UL
+#define BOARD_PCIE_INTX(s, p)  0U       /* none: no INTx to pass through */
 
 /*
  * Linux VMs: the QEMU virt layout, all in DRAM below the device region

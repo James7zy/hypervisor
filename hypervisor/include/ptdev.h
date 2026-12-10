@@ -22,6 +22,8 @@ int  ptdev_assign(struct vm *m, u32 phys, u32 virt, bool level);
 /* Undo `m`'s binding of `phys`; -1 if `m` holds none. The arch quiesces the
  * source (vm_arch_ptdev_unbind); an active one is not released. */
 int  ptdev_release(struct vm *m, u32 phys);
+/* `phys` is bound to m now (0: never). */
+bool ptdev_bound(const struct vm *m, u32 phys);
 /* release every binding `m` holds (vm_destroy, a failed create). */
 void ptdev_release_vm(struct vm *m);
 /* vm_reset keeps `m`'s bindings for its next guest, but not their

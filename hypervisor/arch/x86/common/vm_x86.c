@@ -194,6 +194,14 @@ int vm_arch_dev_assign(struct vm *m, u64 dev)
     return 0;
 }
 
+/* x86's DM wires INTx itself (its guest_pt_intx). */
+int vm_arch_dev_intx(struct vm *m, u64 dev)
+{
+    (void)m;
+    (void)dev;
+    return VM_DEV_EINVAL;
+}
+
 /* Only a run-time assignment is undone: a static table's device stays. */
 int vm_arch_dev_deassign(struct vm *m, u64 dev)
 {

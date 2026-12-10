@@ -78,6 +78,12 @@ int vm_arch_dev_assign(struct vm *m, u64 dev)
     return err;
 }
 
+/* a platform device's lines are the caller's to name (HC_PTDEV_ASSIGN). */
+int vm_arch_dev_intx(struct vm *m, u64 dev)
+{
+    return dev <= 0xFFFFU ? pt_pci_dev_intx(m, (u32)dev) : VM_DEV_EINVAL;
+}
+
 int vm_arch_dev_deassign(struct vm *m, u64 dev)
 {
     int err = VM_DEV_ENODEV;

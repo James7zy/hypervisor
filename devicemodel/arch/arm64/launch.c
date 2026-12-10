@@ -211,8 +211,9 @@ int image_check(const uint8_t *hdr, size_t file_len, uint64_t *span)
 }
 
 /* pt INTx: INTA of a bus-0 slot, the same SPI on the host and in the
- * guest's interrupt-map (fdt.c); INTIDs. One behind a root port has none
- * (its BDF says nothing of the port's slot). */
+ * guest's interrupt-map (fdt.c); INTIDs. One behind a root port:
+ * -ENOENT, its BDF says nothing of the port's slot (launch.c asks the
+ * hypervisor, HV_HSM_PTDEV_PCI). */
 int guest_pt_intx(uint64_t bdf, uint32_t *host, uint32_t *virq)
 {
     if ((bdf >> 8) != 0U)

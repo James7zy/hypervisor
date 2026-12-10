@@ -101,6 +101,18 @@ int ptdev_release(struct vm *m, u32 phys)
     return rc;
 }
 
+bool ptdev_bound(const struct vm *m, u32 phys)
+{
+    const struct ptdev *p;
+    bool rc;
+
+    spin_lock(&ptdev_lock);
+    p = phys != 0U ? find_phys(phys) : NULL;
+    rc = p != NULL && p->vm == m;
+    spin_unlock(&ptdev_lock);
+    return rc;
+}
+
 /* Under ptdev_lock: slot k back to free, its remapping entry cleared. */
 static void msi_drop(u32 k)
 {

@@ -196,6 +196,7 @@ struct pci_vdev {
      * bindings' and the vITS's DeviceID): its host BDF, unless the arch
      * moves it after pci_vdev_assign (arm64: one behind a root port). */
     u16 vbdf;
+    u16 intx;       /* the line its INTx was bound to (pt_pci_dev_intx), 0: none */
     u8  sizing;     /* bit i: BAR i was last written all ones */
     u8  vf_sizing;  /* the same for a PF's VF BAR i */
     u16 msi_ctl;    /* guest's MSI Message Control: bit 0 Enable */

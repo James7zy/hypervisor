@@ -135,11 +135,16 @@ struct vm;
 #define HC_VM_INJECT_MSI HC_NR(HC_MOD_IRQ, 3)
 /* Service VM only (ACRN set/reset_ptdev_intr_info). ASSIGN: a1 =
  * target vmid, a2 = physical interrupt number, a3 = the target's virq, a4 =
- * flags (bit0 = level; others MBZ). RELEASE: a1 = vmid, a2 = physical
- * number. Which physical numbers can pass through is the arch's call. */
+ * flags (bit0 = level, bit1 = PCI; others MBZ). RELEASE: a1 = vmid, a2 =
+ * physical number. Which physical numbers can pass through is the arch's
+ * call. With PCI (level too), a2 is a PCI function the target holds (its
+ * HC_DEV_ASSIGN id) and a3 is 0: the hypervisor picks both lines -- the
+ * function's INTx as the board wires it, and the line the target sees it
+ * on; ENODEV: the function has no INTx. Where the arch does not, EINVAL. */
 #define HC_PTDEV_ASSIGN  HC_NR(HC_MOD_IRQ, 4)
 #define HC_PTDEV_RELEASE HC_NR(HC_MOD_IRQ, 5)
 #define HC_PTDEV_LEVEL   1ULL
+#define HC_PTDEV_PCI     2ULL
 /* ABI 1.4, Service VM only (ACRN's intr_monitor DELAY_INT): a1 = target
  * vmid (never the caller), a2 = minimum interval between the target's
  * interrupt deliveries in microseconds, at most HC_IRQ_THROTTLE_MAX_US; 0 =

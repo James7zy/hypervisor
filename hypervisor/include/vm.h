@@ -326,6 +326,10 @@ int vm_arch_gpa2hpa(struct vm *m, u64 gpa, u64 *pa);
 #define VM_DEV_EINVAL (-4)   /* m cannot take it */
 int  vm_arch_dev_assign(struct vm *m, u64 dev);
 int  vm_arch_dev_deassign(struct vm *m, u64 dev);
+/* HC_PTDEV_ASSIGN with PCI: bind the INTx of the device `dev` that m holds
+ * to m, both lines the arch's; under m->lc_lock. VM_DEV_ENODEV: it has
+ * none; VM_DEV_EINVAL: m does not hold it, or the arch cannot. */
+int  vm_arch_dev_intx(struct vm *m, u64 dev);
 /* Every device m holds back to a quiet state -- reset, where the arch can
  * -- so nothing the last guest started reaches the next: vm_reset (the
  * devices stay m's) and vm_destroy (then given up), lifecycle lock held,
