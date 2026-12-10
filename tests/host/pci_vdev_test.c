@@ -41,7 +41,9 @@ static u32 get32(u32 off) { u32 v; memcpy(&v, cs + off, 4); return v; }
 
 /* pci.c's SR-IOV records (pt_pci_test covers them): none here. */
 struct pci_pdev pci_pdevs[PCI_PDEV_MAX];
+struct pci_sriov pci_sriovs[PCI_SRIOV_MAX];
 struct pci_sriov *pci_sriov_of(u16 bdf) { (void)bdf; return NULL; }
+void pci_scan_caps(struct pci_pdev *p) { (void)p; }
 void pci_sriov_ctl(struct pci_sriov *s, u16 vbdf, u32 want) { (void)s; (void)vbdf; (void)want; }
 
 /* BAR0 of the MSI-X function, 64 KB at BAR_PA. */

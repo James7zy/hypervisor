@@ -307,12 +307,19 @@ static void test_sriov(void)
     put32(f->cs, 0x180, 1U);                                  /* System Page Size: 4 KB */
     f->cs[0x06] = 0x10;
     f->cs[0x34] = 0x40;
-    put32(f->cs, 0x40, 0x00020010U);                          /* PCIe endpoint, last */
+    put32(f->cs, 0x40, 0x00026010U);                          /* PCIe endpoint, next 0x60 */
+    put32(f->cs, 0x60, 0x00037001U);                          /* PM, next 0x70; PMCSR D0 */
+    put32(f->cs, 0x70, 0x03060013U);                          /* AF: FLR, last */
     for (u32 i = 0; i < 2U; i++) {                            /* 01:10.0, 01:10.2 */
         struct fn *v = add((u16)(0x180U + 2U * i), 0xFFFFFFFFU, 0x0200U, 0);
 
         v->vf_of = 0x100;
         v->cs[0x2C] = (u8)(0xA0U + i);                       /* its own */
+        v->cs[0x06] = 0x10;
+        v->cs[0x34] = 0x40;
+        put32(v->cs, 0x40, 0x00020011U);                      /* MSI-X, 3 vectors, last */
+        put32(v->cs, 0x44, 0x00000003U);                      /* table: BAR3 + 0 */
+        put32(v->cs, 0x48, 0x00002003U);                      /* PBA: BAR3 + 0x2000 */
     }
     f->vf_size[0] = 0x4000;                                   /* 64-bit */
     put32(f->cs, 0x160 + 0x24, 0x4);
@@ -737,8 +744,8 @@ static void test_sriov_view(void)
     wr(&vm[2], vf0 + 0x04, 2, 6);
     wr(&vm[2], vf0 + 0x10, 4, ~0U);
     TEST_ASSERT(cfg_writes == n);
-    /* No VF to another VM yet; NumVFs and ARI fixed while on. */
-    TEST_ASSERT(pt_pci_dev_assign(&vm[1], 0x180) == VM_DEV_EPERM);
+    /* Not to the PF's own VM; NumVFs and ARI fixed while on. */
+    TEST_ASSERT(pt_pci_dev_assign(&vm[2], 0x180) == VM_DEV_EPERM);
     wr(&vm[2], pf + 0x170, 2, 5);
     wr(&vm[2], pf + 0x170, 4, 5);
     wr(&vm[2], pf + 0x180, 2, 2);
@@ -779,6 +786,82 @@ static void test_sriov_view(void)
     TEST_ASSERT((reg(0x100, 0x168) & 9U) == 0U && !s->on);
 }
 
+/* A VF lent to VM1 and back: VM2 (the PF's) sees it no more and cannot
+ * turn the VFs off or reset the PF meanwhile; VM1 reads its ID and BARs
+ * from the record. Back at deassign and at VM1's destroy; never by a
+ * static configuration. */
+static void test_vf_lend(void)
+{
+    const u64 pf = 0x08UL << 12, vf0 = 0x88UL << 12, vf1 = 0x8AUL << 12;
+    struct pci_sriov *s = &pci_sriovs[0];
+
+    TEST_ASSERT(assign(0, 0) == 0);                                  /* VM1 holds nothing */
+    TEST_ASSERT(pt_pci_dev_assign(&vm[1], 0x180) == VM_DEV_EBUSY);   /* VFs off */
+    TEST_ASSERT(pt_pci_dev_assign(&vm[2], 0x100) == 0);
+    wr(&vm[2], pf + 0x168, 2, 0x11);                                 /* VF MSE off */
+    TEST_ASSERT(s->on && pt_pci_dev_assign(&vm[1], 0x180) == VM_DEV_EBUSY && s->lent == 0U);
+    wr(&vm[2], pf + 0x168, 2, 0x19);
+    TEST_ASSERT(s->on && s->num == 2U && s->lent == 0U);
+    maps = 0;
+    TEST_ASSERT(pt_pci_dev_assign(&vm[1], 0x180) == 0 && iommu_dev == 0x180U && s->lent == 1U);
+    TEST_ASSERT(pdev(0x180)->msix == 0x40U && pdev(0x180)->msix_n == 3U && maps == 3U);
+    TEST_ASSERT(rd(&vm[2], vf0, 4) == ~0U && rd(&vm[2], vf1, 4) == 0x10CA8086U);
+    /* VM1 sees it at 00:01.0, its root port's slot */
+    TEST_ASSERT(rd(&vm[1], pf, 4) == 0x10CA8086U && rd(&vm[1], pf + 0x2C, 1) == 0xA0U);
+    TEST_ASSERT(rd(&vm[1], pf + 0x10, 4) == (u32)s->vf_bar[0].base + 4U &&
+                rd(&vm[1], pf + 0x14, 4) == (u32)(s->vf_bar[0].base >> 32) &&
+                rd(&vm[1], pf + 0x1C, 4) == (u32)s->vf_bar[3].base + 0x0U);
+    wr(&vm[1], pf + 0x10, 4, ~0U);
+    TEST_ASSERT(rd(&vm[1], pf + 0x10, 4) == 0xFFFFC004U);
+    wr(&vm[1], pf + 0x10, 4, 0);
+    TEST_ASSERT(pci_vf_lend(pdev(0x180), true) == -1);              /* lent already */
+    /* VM2 keeps the PF, not the say over VF Enable, VF MSE or its reset */
+    put32(lookup(0x100)->cs, 0x48, 0);
+    wr(&vm[2], pf + 0x168, 2, 0x10);
+    TEST_ASSERT((reg(0x100, 0x168) & 9U) == 9U && s->on && s->off_due);
+    wr(&vm[2], pf + 0x168, 2, 0x19);                                 /* on again: kept on */
+    TEST_ASSERT(!s->off_due);
+    wr(&vm[2], pf + 0x168, 2, 0x10);
+    wr(&vm[2], pf + 0x64, 2, 3);                                     /* D3hot */
+    wr(&vm[2], pf + 0x74, 1, 1);                                     /* AF FLR */
+    TEST_ASSERT((reg(0x100, 0x64) & 3U) == 0U && (reg(0x100, 0x74) & 1U) == 0U);
+    wr(&vm[2], pf + 0x48, 2, 0x8000);
+    wr(&vm[2], pf + 0x49, 1, 0x80);
+    TEST_ASSERT((reg(0x100, 0x48) & 0x8000U) == 0U && s->on);
+    pt_pci_vm_quiesce(&vm[2]);
+    TEST_ASSERT((reg(0x100, 0x168) & 9U) == 9U && s->on);
+    /* Back at deassign, and off then, as VM2 asked meanwhile. */
+    TEST_ASSERT(s->off_due && pt_pci_dev_deassign(&vm[1], 0x180) == 0 && released == 0x180U);
+    TEST_ASSERT(s->lent == 0U && !s->off_due && !s->on && (reg(0x100, 0x168) & 9U) == 0U);
+    TEST_ASSERT(pt_pci_dev_assign(&vm[1], 0x180) == VM_DEV_EBUSY);
+    /* Back at destroy: quiet, blocked, its traps gone; VM2 sees it again. */
+    wr(&vm[2], pf + 0x168, 2, 0x19);
+    TEST_ASSERT(pt_pci_dev_assign(&vm[1], 0x182) == 0 && s->lent == 2U);
+    TEST_ASSERT(rd(&vm[1], 0x0AUL << 12, 4) == 0x10CA8086U);         /* at 00:01.2 */
+    msi_released = 0;
+    pt_pci_vm_release(&vm[1]);
+    TEST_ASSERT(s->lent == 0U && released == 0x182U && msi_released == 0x0AU && ntraps == 0U &&
+                rd(&vm[2], vf1, 4) == 0x10CA8086U);
+    /* None lent, the PF's power state is VM2's; a record past NumVFs is not lent. */
+    wr(&vm[2], pf + 0x64, 2, 3);
+    TEST_ASSERT((reg(0x100, 0x64) & 3U) == 3U);
+    wr(&vm[2], pf + 0x64, 2, 0);
+    wr(&vm[2], pf + 0x168, 2, 0x10);
+    wr(&vm[2], pf + 0x170, 2, 1);
+    wr(&vm[2], pf + 0x168, 2, 0x19);
+    TEST_ASSERT(s->on && s->num == 1U && pt_pci_dev_assign(&vm[1], 0x182) == VM_DEV_EBUSY);
+    wr(&vm[2], pf + 0x168, 2, 0x10);
+    wr(&vm[2], pf + 0x170, 2, 2);
+    wr(&vm[2], pf + 0x168, 2, 0x19);
+    /* Refused by the SMMU: not lent. */
+    iommu_rc = -1;
+    TEST_ASSERT(pt_pci_dev_assign(&vm[1], 0x180) == VM_DEV_EBUSY && s->lent == 0U);
+    iommu_rc = 0;
+    /* Nor in a static configuration; VM2 lets the PF go. */
+    TEST_ASSERT(assign(0x180, 0) == -1 && assign(0, 0) == 0);
+    TEST_ASSERT(pt_pci_dev_deassign(&vm[2], 0x100) == 0 && !s->on);
+}
+
 int main(void)
 {
     test_scan();
@@ -789,6 +872,7 @@ int main(void)
     test_runtime();
     test_sriov();
     test_sriov_view();
+    test_vf_lend();
     printf("pt_pci %s (%d assertions)\n", tests_failed ? "FAIL" : "PASS", tests_run);
     return tests_failed != 0;
 }
