@@ -131,6 +131,12 @@ SMCCC_VERSION，见 [ADR-0022 的 H-244 修订](0022-hypercall-abi-vendor-range-
 > 两个 Linux gate 的期望不变；host 测试与 SVM `hcall` 场景改 1.11。DM 不改（x86 的 `pci_msix_supported()` 仍为 false）。
 > 细节见 [spec](../superpowers/specs/2026-12-05-hv061-amd-design.md)。
 
+> **2026-12-10 修订（HV-064（Jira HV-276），ARM）：`HC_PTDEV_ASSIGN` 的 `PCI` flag，不加 minor。** flags 追加 `HC_PTDEV_PCI`
+> （uapi `HV_HSM_PTDEV_PCI`，`0x2`）：a2 是目标持有的 PCI 功能，a3 为 0，必须同时置 `LEVEL`，两条线都由 hypervisor 按板子定；
+> 功能没有 INTx 时回 `ENODEV`。这条照 H-286 的规则处理：旧 hypervisor 对未知 flag 回 `EINVAL`，DM 在绑定时就知道，所以不升号；
+> HSM 原样转发 flags，`hsm.ko` 不改。x86 不支持这个 flag，回 `EINVAL`。
+> 细节见 [spec](../superpowers/specs/2026-12-10-hv064-arm-intx-behind-port.md)。
+
 ## Considered Options
 
 - **一个版本号覆盖三块契约（选中）**：三块总是一起演进（新调用通常配一个新 ioctl），分开计数只会多出

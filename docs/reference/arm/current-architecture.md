@@ -6,6 +6,12 @@
 >
 > 下面按时间倒序的“修订”块记录各票的增量；§1–§9 的正文已在 XL-013（2026-12-03）对齐到当前代码。
 >
+> **根端口后 INTx 修订（HV-064，2026-12-10）**：根端口后面的直通功能也能用 INTx 了。DM 的 `guest_pt_intx` 对它回 `-ENOENT`，
+> 改发 `SET_PTDEV_INTR(phys = BDF, virq = 0, LEVEL | PCI)`；hypervisor 的新钩子 `vm_arch_dev_intx` 在 arm64 上走
+> `pt_pci_dev_intx`：读功能的 Interrupt Pin，用 vBDF 的槽位（即端口的槽位）按 `BOARD_PCIE_INTX(s, p)` 定线，再以同号
+> `ptdev_assign`；之后 `pci_vdev` 不再强制它的 INTx Disable。没有 pin（包括 VF）回 `ENODEV`，DM 仍打出 `MSI only`。
+> ABI 见 ADR-0035 的 2026-12-10 修订，设计见 [spec](../../superpowers/specs/2026-12-10-hv064-arm-intx-behind-port.md)。
+>
 > **MSI 直通/AMD 修订（2026-12-05，[ADR-0044](../../adr/0044-msi-passthrough.md)）**：只动 x86 与通用的版本号（ABI 1.11，x86 的
 > `HC_VM_INJECT_MSI` 可用）；ARM 一侧不动。x86 一侧见 [x86 架构](../x86/architecture-x86.md) 与
 > [spec](../../superpowers/specs/2026-12-05-hv061-amd-design.md)。
