@@ -275,6 +275,7 @@ struct from_host {
     /* the hypervisor's devices, the same IPAs in every VM's tree */
     uint64_t gicd, gicd_size, gicr, uart_base, uart_size;
     uint64_t wdt_base, its_base;    /* 0: the hypervisor gives none */
+    uint64_t pci_mmio, pci_mmio_size; /* 0: the host's BAR window is the layout's */
     uint32_t uart_spi, wdt_spi;
 };
 
@@ -283,7 +284,9 @@ struct from_host {
  * GICv3 with three interrupt cells (the vGIC) and a PL011 on an SPI (the
  * vuart); a host tree that disagrees is a misconfiguration. The watchdog
  * and the vITS are not the Service VM's own devices: its hsm node names
- * them (hyper,guest-watchdog = <addr(2) spi>, hyper,guest-its = <addr(2)>). */
+ * them (hyper,guest-watchdog = <addr(2) spi>, hyper,guest-its = <addr(2)>),
+ * and the host's BAR window where it is not the layout's
+ * (hyper,guest-pci-mmio = <addr(2) size(2)>). */
 static int host_find(const struct host *h, struct from_host *n)
 {
     const uint8_t *v;
@@ -354,6 +357,14 @@ static int host_find(const struct host *h, struct from_host *n)
             return -1;
         n->its_base = be64(v);
     }
+    if (hsm != 0 && (v = host_prop(h, hsm, "hyper,guest-pci-mmio", &len)) != NULL) {
+        /* a 32-bit memory window (ranges' 0x02000000), in whole pages */
+        if (len != 16 || be64(v + 8) == 0 || ((be64(v) | be64(v + 8)) & 0xFFFU) != 0 ||
+            be64(v) + be64(v + 8) > (1ULL << 32) || be64(v) + be64(v + 8) < be64(v))
+            return -1;
+        n->pci_mmio = be64(v);
+        n->pci_mmio_size = be64(v + 8);
+    }
     return 0;
 }
 
@@ -390,7 +401,8 @@ static int clashes(const struct from_host *n, const struct guest_dt *dt)
            in_dm_window(n->gicr, GUEST_GICR_STRIDE * dt->nr_vcpus, dt) ||
            in_dm_window(n->uart_base, n->uart_size, dt) || dm_spi(n->uart_spi) ||
            (n->wdt_base != 0 && (in_dm_window(n->wdt_base, 0x1000, dt) || dm_spi(n->wdt_spi))) ||
-           (n->its_base != 0 && in_dm_window(n->its_base, GUEST_ITS_SIZE, dt));
+           (n->its_base != 0 && in_dm_window(n->its_base, GUEST_ITS_SIZE, dt)) ||
+           (n->pci_mmio_size != 0 && in_dm_window(n->pci_mmio, n->pci_mmio_size, dt));
 }
 
 /* Copy one property of a host node, if it has it. */
@@ -545,7 +557,9 @@ size_t guest_fdt_build(void *buf, size_t cap, const struct guest_dt *dt)
      * a real-time VM's with its passed-through function is the
      * hypervisor's: the same ECAM, window and INTx swizzle -- the host's,
      * so the function's INTx is the SPI the DM binds (guest_pt_intx) --
-     * and its MSIs through the same vITS, the hypervisor's. */
+     * and its MSIs through the same vITS, the hypervisor's. Its window is
+     * where the hypervisor placed the BARs: the host's, GPA = HPA, which
+     * the hsm node names when it is not the layout's (RK3588). */
     if (!dt->rtvm || dt->pt_pci) {
         snprintf(name, sizeof(name), "pcie@%llx", (unsigned long long)GUEST_PCI_ECAM);
         begin(&f, name);
@@ -555,12 +569,14 @@ size_t guest_fdt_build(void *buf, size_t cap, const struct guest_dt *dt)
         prop_u32(&f, "#size-cells", 2);
         prop_u32(&f, "#interrupt-cells", 1);
         {
-            uint64_t msz = GUEST_PCI_MMIO_END - GUEST_PCI_MMIO;
+            int host_win = dt->pt_pci && hn.pci_mmio_size != 0;
+            uint64_t mb = host_win ? hn.pci_mmio : GUEST_PCI_MMIO;
+            uint64_t msz = host_win ? hn.pci_mmio_size : GUEST_PCI_MMIO_END - GUEST_PCI_MMIO;
             uint32_t bus[2] = { 0, 0 };
             uint32_t reg[4] = { HI(GUEST_PCI_ECAM), LO(GUEST_PCI_ECAM), 0,
                                 (uint32_t)GUEST_PCI_ECAM_SIZE };
-            uint32_t rng[7] = { 0x02000000, HI(GUEST_PCI_MMIO), LO(GUEST_PCI_MMIO),  /* 32-bit memory */
-                                HI(GUEST_PCI_MMIO), LO(GUEST_PCI_MMIO), HI(msz), LO(msz) };
+            uint32_t rng[7] = { 0x02000000, HI(mb), LO(mb),                      /* 32-bit memory */
+                                HI(mb), LO(mb), HI(msz), LO(msz) };
             uint32_t mask[4] = { 0x1800, 0, 0, 7 };
             _Static_assert(GUEST_PCI_SPIS == 4, "the mask's two slot bits pick the line");
             uint8_t map[16 * 10 * 4];

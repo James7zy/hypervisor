@@ -23,14 +23,37 @@
 #define PT_MAX 2U       /* vm_config_arch.pt_bdf[] */
 _Static_assert(sizeof(((struct vm_config_arch *)0)->pt_bdf) == PT_MAX * sizeof(u32),
                "pt_bdf[] has PT_MAX entries");
-/* GPA = HPA: the BAR window and the ECAM lie above every page the
- * hypervisor serves (GIC, vuart, vwdt, io_req) and below every VM's RAM,
- * so neither can land on them. Device windows are checked per function. */
+/* GPA = HPA for the BAR window; the VM's ECAM (BOARD_VPCI_ECAM) is
+ * trapped. Neither may land on a VM's RAM -- each VM's starts at
+ * BOARD_LINUX_RAM_IPA, the Service VM's the largest, plus its peer window
+ * -- nor on a page the hypervisor serves (io_req, vuart, GIC, vWDT), nor
+ * on each other. Device windows are checked per function. */
 #if BOARD_PCIE_MMIO_SIZE != 0   /* a board with a PCIe BAR window */
-_Static_assert(BOARD_PCIE_MMIO >= BOARD_IO_REQ_IPA + NR_VMS * IO_REQ_PAGE_SIZE &&
-               BOARD_PCIE_MMIO + BOARD_PCIE_MMIO_SIZE <= BOARD_PCIE_ECAM &&
-               BOARD_PCIE_ECAM + BOARD_PCIE_ECAM_SIZE <= BOARD_LINUX_RAM_IPA,
-               "the PCIe windows overlap what the hypervisor or a VM's RAM uses");
+#define APART(a, as, b, bs) ((u64)(a) + (as) <= (u64)(b) || (u64)(b) + (bs) <= (u64)(a))
+#ifdef BOARD_PEER_RAM_IPA
+#define APART_RAM(a, as) (APART(a, as, BOARD_LINUX_RAM_IPA, BOARD_SERVICE_RAM_SIZE) && \
+                          APART(a, as, BOARD_PEER_RAM_IPA, BOARD_LINUX_RAM_SIZE))
+#else
+#define APART_RAM(a, as) APART(a, as, BOARD_LINUX_RAM_IPA, BOARD_SERVICE_RAM_SIZE)
+#endif
+#ifdef BOARD_VWDT_BASE
+#define APART_VWDT(a, as) APART(a, as, BOARD_VWDT_BASE, 0x1000U)
+#else
+#define APART_VWDT(a, as) true
+#endif
+#define APART_HV(a, as) (APART(a, as, BOARD_IO_REQ_IPA, NR_VMS * IO_REQ_PAGE_SIZE) && \
+                         APART(a, as, BOARD_UART_BASE, 0x1000U) && \
+                         APART(a, as, BOARD_GIC_DIST_BASE, 0x200000U) && APART_VWDT(a, as))
+_Static_assert(BOARD_SERVICE_RAM_SIZE >= BOARD_LINUX_RAM_SIZE &&
+               BOARD_SERVICE_RAM_SIZE >= BOARD_DM_VM_RAM_SIZE, "the Service VM's RAM is the largest");
+_Static_assert(APART_RAM(BOARD_PCIE_MMIO, BOARD_PCIE_MMIO_SIZE) &&
+               APART_RAM(BOARD_VPCI_ECAM, BOARD_VPCI_ECAM_SIZE),
+               "a PCIe window overlaps a VM's RAM");
+_Static_assert(APART_HV(BOARD_PCIE_MMIO, BOARD_PCIE_MMIO_SIZE) &&
+               APART_HV(BOARD_VPCI_ECAM, BOARD_VPCI_ECAM_SIZE),
+               "a PCIe window overlaps a page the hypervisor serves");
+_Static_assert(APART(BOARD_PCIE_MMIO, BOARD_PCIE_MMIO_SIZE, BOARD_VPCI_ECAM, BOARD_VPCI_ECAM_SIZE),
+               "the BAR window overlaps the VMs' ECAM");
 /* the hypervisor reaches a function's MSI-X table through its
  * own identity map (pci_bar_read32 / write32), whose device part ends at
  * EL2_DEV_END; a BAR above it would be an EL2 data abort on a guest's
@@ -260,7 +283,7 @@ void pt_pci_devices_init(void)
 {
     for (u32 i = 0; i < (u32)NR_VMS; i++)
         if (vm_configs[i].arch.pt_bdf[0] != 0U &&
-            mmio_bus_register(&vm[i], BOARD_PCIE_ECAM, BOARD_PCIE_ECAM_SIZE, ecam_access,
+            mmio_bus_register(&vm[i], BOARD_VPCI_ECAM, BOARD_VPCI_ECAM_SIZE, ecam_access,
                               &vm[i]) != 0)
             printk("[hv] BUG: VM%u: no room for the PCI ECAM window\n", (unsigned)i);
 }
@@ -275,7 +298,7 @@ void pt_pci_devices_init(void)
 static void drop_window(struct vm *m)
 {
     if (vm_configs[m->id].arch.pt_bdf[0] == 0U)
-        (void)mmio_bus_unregister(m, BOARD_PCIE_ECAM);
+        (void)mmio_bus_unregister(m, BOARD_VPCI_ECAM);
 }
 
 static bool holds_any(const struct vm *m)
@@ -337,8 +360,8 @@ int pt_pci_dev_assign(struct vm *m, u32 bdf)
         (void)pci_vf_lend(p, false);    /* the record is another RID's now */
         return VM_DEV_EBUSY;
     }
-    if (!mmio_bus_has(m, BOARD_PCIE_ECAM) &&
-        mmio_bus_register(m, BOARD_PCIE_ECAM, BOARD_PCIE_ECAM_SIZE, ecam_access, m) != 0)
+    if (!mmio_bus_has(m, BOARD_VPCI_ECAM) &&
+        mmio_bus_register(m, BOARD_VPCI_ECAM, BOARD_VPCI_ECAM_SIZE, ecam_access, m) != 0)
         rc = VM_DEV_EBUSY;
     else
         rc = take(m, k, p);

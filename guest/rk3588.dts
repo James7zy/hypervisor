@@ -84,6 +84,9 @@
 #if HV_VM == 0
         /* VM1's RAM at BOARD_PEER_RAM_IPA, as on QEMU virt. */
         hyper,peer-ram = <1  0x0 0x40000000  0x1 0x00000000  0x0 0x10000000>;
+        /* the host's BAR window (BOARD_PCIE_MMIO): a passed-through
+         * function's, GPA = HPA, in the tree the DM builds. */
+        hyper,guest-pci-mmio = <0x0 0xf4200000  0x0 0x00e00000>;
 #endif
     };
 

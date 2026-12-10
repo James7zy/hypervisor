@@ -66,6 +66,12 @@
 #define BOARD_PCIE_ECAM_SIZE   0x01000000UL
 #define BOARD_PCIE_MMIO        0x10000000UL
 #define BOARD_PCIE_MMIO_SIZE   0x2eff0000UL
+/* the ECAM a VM with a passed-through function sees (pt_pci.c traps it):
+ * the host's, GPA = HPA. pt_pci_root_test moves it to tell the two apart. */
+#ifndef BOARD_VPCI_ECAM
+#define BOARD_VPCI_ECAM        BOARD_PCIE_ECAM
+#define BOARD_VPCI_ECAM_SIZE   BOARD_PCIE_ECAM_SIZE
+#endif
 /* Its INTx: pin p (0 = INTA) of slot s is INTID BOARD_PCIE_INTX_SPI +
  * (s + p) % 4, level (virt.c create_pcie_irq_map); the DM's guest_pt_intx
  * binds the same (stage2_build_test). */

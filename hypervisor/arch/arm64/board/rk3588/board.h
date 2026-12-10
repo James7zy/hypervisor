@@ -54,7 +54,9 @@
  * the console UART and the GIC's 2 MB window. */
 #define BOARD_PT_MMIO_DEVS     { { 0, 0 } }
 #define BOARD_HYP_MMIO         { { BOARD_UART_BASE, 0x1000 }, \
-                                 { BOARD_GIC_DIST_BASE, 0x200000 } }
+                                 { BOARD_GIC_DIST_BASE, 0x200000 }, \
+                                 { BOARD_PCIE_CFG, 0x100000 }, \
+                                 { BOARD_PCIE_DBI, 0x400000 } }
 /* Firmware memory no VM may map: what the vendor U-Boot leaves out of its
  * DRAM banks ("Adding bank: 0x00200000-0x08400000", "0x09400000-0xf0000000"
  * in its log): BL31 below 2 MB, OP-TEE at 0x8400000 (TEEOS 2 MB + TA 12 MB +
@@ -67,13 +69,18 @@
  * gic_rdist_check halts if this one is not ours. */
 #define BOARD_KICK_SGI        7U
 
-/* No PCIe passthrough here yet: no ECAM (a DesignWare root, pci_dwc.c) and
- * an empty BAR window. Only the CONFIG_ARM_SMMUV3 build scans the bus; until
- * the link is up pci_dwc.c finds no function, so nothing is assigned. */
+/* pcie2x1l2: no ECAM (a DesignWare root, pci_dwc.c); its BAR window is
+ * the DT ranges' 32-bit memory. Only the CONFIG_ARM_SMMUV3 build scans the
+ * bus; until the link is up pci_dwc.c finds no function, so nothing is
+ * assigned. A VM with a passed-through function sees an ECAM where the
+ * DM's layout has its own (GUEST_PCI_ECAM, bus 0 only), and the BAR window
+ * GPA = HPA (the Service VM's hsm node names it to the DM). */
 #define BOARD_PCIE_ECAM        0x00000000UL
 #define BOARD_PCIE_ECAM_SIZE   0x00000000UL
-#define BOARD_PCIE_MMIO        0x00000000UL
-#define BOARD_PCIE_MMIO_SIZE   0x00000000UL
+#define BOARD_PCIE_MMIO        0xF4200000UL
+#define BOARD_PCIE_MMIO_SIZE   0x00E00000UL
+#define BOARD_VPCI_ECAM        0x3F000000UL
+#define BOARD_VPCI_ECAM_SIZE   0x00100000UL
 #define BOARD_PCIE_INTX(s, p)  0U       /* none: no INTx to pass through */
 /* pcie2x1l2 (pci_dwc.c): its DBI (the root port's header, the iATU at
  * +0x300000; el2_mmu.c maps both) and its config window, in the device region. */
