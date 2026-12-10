@@ -33,6 +33,7 @@ struct pci_pdev {
      * with its secondary and subordinate bus; 0 for any other function. */
     u8  sec, sub;
     bool root_port; /* a PCIe Root Port (PCIe capability, Device/Port Type 4) */
+    u8  vf;         /* a VF: 1 + its PF's pci_sriovs index; 0 for any other */
     struct pci_bar bar[6];
     /* ADR-0044: what the scan found of the MSI and MSI-X
      * capabilities; offset 0 = none. An MSI-X table or PBA that does not
@@ -58,9 +59,36 @@ struct pci_sriov {
     u16 cap;        /* its SR-IOV extended capability */
     u16 total;      /* TotalVFs */
     struct pci_bar vf_bar[6];
+    /* while VFs are on (pci_sriov_ctl): NumVFs, First VF Offset and
+     * VF Stride as they were turned on with; VF i is pci_pdevs[vfs + i] */
+    bool on;
+    u16 num, offset, stride;
+    u32 vfs;        /* 0: none recorded yet (index 0 is never a VF) */
 };
 extern struct pci_sriov pci_sriovs[PCI_SRIOV_MAX];
 extern u32 pci_n_sriovs;
+
+#define PCI_SRIOV_CTL     0x08U /* SR-IOV Control */
+#define PCI_SRIOV_VFE     0x01U /* VF Enable */
+#define PCI_SRIOV_MSE     0x08U /* VF Memory Space Enable */
+#define PCI_SRIOV_ARI     0x10U /* ARI Capable Hierarchy */
+#define PCI_SRIOV_NUM     0x10U /* NumVFs */
+#define PCI_SRIOV_PAGE    0x20U /* System Page Size */
+#define PCI_SRIOV_VF_BAR  0x24U
+
+/* the PF at `bdf`'s record, NULL if it has none. */
+struct pci_sriov *pci_sriov_of(u16 bdf);
+/* A write of SR-IOV Control `want` by the VM that holds the PF and sees
+ * it at `vbdf`: VF Enable and VF Memory Space Enable reach the PF; ARI
+ * Capable Hierarchy stays the device's; the rest is dropped. VFs go on
+ * only if NumVFs is 1 to TotalVFs, First VF Offset is not 0, VF Stride
+ * is not 0 for more than one, every VF BAR array was placed in whole
+ * 4 KB pages, every VF's RID stays on the PF's bus as the host and the VM
+ * number it and is no other function's, and pci_pdevs has room. They are
+ * recorded (pci_pdev.vf) and their BARs written back before VF Enable is
+ * set, and `on` is published after it; cleared, `on` goes first. Caller
+ * holds the vdev lock. */
+void pci_sriov_ctl(struct pci_sriov *s, u16 vbdf, u32 want);
 
 /* The arch's configuration access: offsets below 0x100 (arm64's ECAM: up
  * to 0xFFF), size 1, 2 or 4, naturally aligned (the caller checks). */
@@ -100,6 +128,7 @@ u64  pci_bar_size(u32 lo, u32 hi, bool is64, bool io);
 #define PCI_PT_EPAGE   (-6)   /* a memory BAR not whole 4 KB pages */
 #define PCI_PT_EHYP    (-7)   /* the hypervisor's own (pci_pt_hyp) */
 #define PCI_PT_ETOPO   (-8)   /* behind a bridge other than a forwarding root port */
+#define PCI_PT_EVF     (-9)   /* a VF: it stays its PF's VM's, read-only */
 /* The hypervisor keeps it: a host or ISA bridge (class 06: on x86 its
  * console UART, timers and interrupt controllers sit behind the ISA
  * bridge) or the IOMMU itself (0806). */
@@ -157,6 +186,7 @@ struct pci_vdev {
      * moves it after pci_vdev_assign (arm64: one behind a root port). */
     u16 vbdf;
     u8  sizing;     /* bit i: BAR i was last written all ones */
+    u8  vf_sizing;  /* the same for a PF's VF BAR i */
     u16 msi_ctl;    /* guest's MSI Message Control: bit 0 Enable */
     u16 msi_data;
     u64 msi_addr;
@@ -171,6 +201,24 @@ void pci_vdev_write(struct pci_vdev *v, u32 off, u32 size, u32 val);
  * -1, with nothing left mapped or registered, if either refuses. m is not
  * running. */
 int  pci_vdev_assign(struct pci_vdev *v, struct vm *m, const struct pci_pdev *p);
+/*
+ * A PF's extended space (offset 0x100 up, where the arch forwards it:
+ * arm64's ECAM): only its SR-IOV capability, at its place, reached from a
+ * header at 0x100 when it is not there itself, and ending the list. Its
+ * VF BARs read what pci_place_bars wrote (a size mask while being sized)
+ * and are never written; Function Dependency Link reads the PF's devfn
+ * as the VM numbers it; System Page Size takes only 4 KB; NumVFs only
+ * while VFs are off; SR-IOV Control goes to pci_sriov_ctl. Everything
+ * else in the extended space reads all ones and drops writes.
+ *
+ * The VFs that PF has on, as its VM numbers them (its BDF plus First VF
+ * Offset plus i times VF Stride): pci_vdev_vf finds one, pci_vdev_vf_read
+ * reads it -- the PF's Vendor ID and the VF Device ID, BARs and ROM 0, no
+ * extended space, the rest the VF's own -- and it takes no write. Linux
+ * enumerates them so; they decode nothing and reach no memory in that VM.
+ */
+const struct pci_pdev *pci_vdev_vf(const struct pci_vdev *v, u16 vbdf);
+u32  pci_vdev_vf_read(const struct pci_pdev *vf, u32 off, u32 size);
 /* Undo pci_vdev_assign; the slot is empty after. */
 void pci_vdev_release(struct pci_vdev *v);
 /* The same for a slot the last destroy left (its mappings went with the

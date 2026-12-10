@@ -63,6 +63,8 @@ static int pt_check(const struct pci_pdev *p)
 {
     if (pci_pt_hyp(p))
         return PCI_PT_EHYP;
+    if (p->vf != 0U)
+        return PCI_PT_EVF;
     if (!pci_pt_upstream_ok(p))
         return PCI_PT_ETOPO;
     if (windowed(BOARD_PCIE_ECAM + ((u64)p->bdf << 12), 0x1000U))
@@ -104,7 +106,8 @@ void pt_pci_init(void)
 /* The scan's record of `bdf`, or NULL. */
 static const struct pci_pdev *pdev_of(u32 bdf)
 {
-    for (u32 i = 0; i < pci_n_pdevs; i++)
+    /* the count grows when VFs are first recorded (pci_sriov_ctl) */
+    for (u32 i = 0, n = __atomic_load_n(&pci_n_pdevs, __ATOMIC_ACQUIRE); i < n; i++)
         if (pci_pdevs[i].bdf == bdf)
             return &pci_pdevs[i];
     return NULL;
@@ -186,21 +189,29 @@ int pt_pci_vm_assign(struct vm *m)
 }
 
 /* A VM's ECAM window (ACRN's vpci_mmio_cfg_access): its own functions,
- * at the BDF it sees them at (guest_bdf), through pci_vdev. Every other BDF, the extended space (0x100 and up),
- * an 8-byte or unaligned access reads all ones and its write is dropped,
- * as an empty slot or a function without extended space answers. */
+ * at the BDF it sees them at (guest_bdf), through pci_vdev, and the VFs
+ * a PF of them has on, read-only (pci_vdev_vf). Every other BDF, an 8-byte
+ * or unaligned access reads all ones and its write is dropped, as an empty
+ * slot answers. */
 static int ecam_access(struct mmio_access *acc, void *ctx)
 {
     const struct vm *m = ctx;
     u32 off = (u32)acc->offset & 0xFFFU, size = acc->size;
+    u16 at = (u16)(acc->offset >> 12);
     struct pci_vdev *d = NULL;
+    const struct pci_pdev *vf = NULL;
 
     for (u32 k = 0; k < PT_MAX; k++)
-        if (vdevs[m->id][k].p != NULL && vdevs[m->id][k].vbdf == (u16)(acc->offset >> 12))
+        if (vdevs[m->id][k].p != NULL && vdevs[m->id][k].vbdf == at)
             d = &vdevs[m->id][k];
-    if (d == NULL || off >= 0x100U || size > 4U || (off & (size - 1U)) != 0U) {
+    for (u32 k = 0; k < PT_MAX && d == NULL && vf == NULL; k++)
+        vf = pci_vdev_vf(&vdevs[m->id][k], at);
+    if ((d == NULL && vf == NULL) || size > 4U || (off & (size - 1U)) != 0U) {
         if (!acc->is_write)
             acc->data = size >= 8U ? ~0ULL : (1ULL << (8U * size)) - 1U;
+    } else if (vf != NULL) {
+        if (!acc->is_write)
+            acc->data = pci_vdev_vf_read(vf, off, size);
     } else if (acc->is_write) {
         pci_vdev_write(d, off, size, (u32)acc->data);
     } else {
@@ -256,7 +267,7 @@ int pt_pci_dev_assign(struct vm *m, u32 bdf)
     int rc = p == NULL ? PCI_PT_ENODEV : pt_check(p);
     u32 k = 0;
 
-    if (rc == PCI_PT_ENODEV || rc == PCI_PT_EHYP)
+    if (rc == PCI_PT_ENODEV || rc == PCI_PT_EHYP || rc == PCI_PT_EVF)
         return rc == PCI_PT_ENODEV ? VM_DEV_ENODEV : VM_DEV_EPERM;
     if (rc == PCI_PT_EOVERLAP || configured(bdf))
         return VM_DEV_EBUSY;            /* a VM's static configuration has it */

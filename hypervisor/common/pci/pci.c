@@ -89,9 +89,9 @@ static u32 last_bus;    /* the highest bus number seen or given */
 static bool numbering;  /* pci_scan's `number` */
 
 #define SRIOV_ID      0x10U
-#define SRIOV_CTL     0x08U  /* bit 0 VF Enable, bit 3 VF Memory Space Enable */
 #define SRIOV_TOTAL   0x0EU
-#define SRIOV_VF_BAR  0x24U
+#define SRIOV_OFFSET  0x14U  /* First VF Offset; VF Stride at 0x16 */
+#define SRIOV_VF_DEV  0x1AU
 
 /* `bdf`'s extended capability `id`, or 0: at most 48, each past 0xFF. */
 static u32 ext_cap(u16 bdf, u32 id)
@@ -127,19 +127,19 @@ static void scan_sriov(u16 bdf)
 
     if (c == 0U)
         return;
-    ctl = pci_cfg_read(bdf, c + SRIOV_CTL, 2);
-    pci_cfg_write(bdf, c + SRIOV_CTL, 2, ctl & ~9U);
-    if ((ctl & 1U) != 0U || pci_n_sriovs >= PCI_SRIOV_MAX) {
+    ctl = pci_cfg_read(bdf, c + PCI_SRIOV_CTL, 2);
+    pci_cfg_write(bdf, c + PCI_SRIOV_CTL, 2, ctl & ~(PCI_SRIOV_VFE | PCI_SRIOV_MSE));
+    if ((ctl & PCI_SRIOV_VFE) != 0U || pci_n_sriovs >= PCI_SRIOV_MAX) {
         printk("PCI: %x:%x.%u SR-IOV not recorded, %s\n", (unsigned)(bdf >> 8),
                (unsigned)((bdf >> 3) & 0x1FU), (unsigned)(bdf & 7U),
-               (ctl & 1U) != 0U ? "its VFs were on" : "table full");
+               (ctl & PCI_SRIOV_VFE) != 0U ? "its VFs were on" : "table full");
         return;
     }
     s = &pci_sriovs[pci_n_sriovs++];
     *s = (struct pci_sriov){ .pf = bdf, .cap = (u16)c,
                              .total = (u16)pci_cfg_read(bdf, c + SRIOV_TOTAL, 2) };
     for (u32 i = 0; i < 6U; )
-        i = probe_bar(bdf, c + SRIOV_VF_BAR, s->vf_bar, i, 6U);
+        i = probe_bar(bdf, c + PCI_SRIOV_VF_BAR, s->vf_bar, i, 6U);
     printk("PCI: %x:%x.%u SR-IOV, %u VFs\n", (unsigned)(bdf >> 8),
            (unsigned)((bdf >> 3) & 0x1FU), (unsigned)(bdf & 7U), (unsigned)s->total);
 }
@@ -265,14 +265,16 @@ static struct pci_bar *place_slot(u32 i, u32 b, u64 *len, u32 *reg, u64 *align)
     struct pci_bar *r = NULL;
     u64 n = 1;
 
-    if (b < 6U) {
+    if (p->vf != 0U) {
+        return NULL;                    /* its BARs are its PF's VF BARs */
+    } else if (b < 6U) {
         r = &pci_pdevs[i].bar[b];
         *reg = 0x10U + 4U * b;
     } else {
         for (u32 k = 0; k < pci_n_sriovs; k++)
             if (pci_sriovs[k].pf == p->bdf) {
                 r = &pci_sriovs[k].vf_bar[b - 6U];
-                *reg = pci_sriovs[k].cap + SRIOV_VF_BAR + 4U * (b - 6U);
+                *reg = pci_sriovs[k].cap + PCI_SRIOV_VF_BAR + 4U * (b - 6U);
                 n = pci_sriovs[k].total;
             }
     }
@@ -392,6 +394,112 @@ void pci_place_bars(u64 base, u64 size)
     struct place s = { .next = base, .end = base + size };
 
     place_bus(&s, 0, 0);
+}
+
+struct pci_sriov *pci_sriov_of(u16 bdf)
+{
+    for (u32 k = 0; k < pci_n_sriovs; k++)
+        if (pci_sriovs[k].pf == bdf)
+            return &pci_sriovs[k];
+    return NULL;
+}
+
+/* RID `rid` (the PF's, as the host or a VM numbers it) plus `d` stays on
+ * its bus. */
+static bool same_bus(u32 rid, u32 d)
+{
+    return ((rid + d) >> 8) == (rid >> 8);
+}
+
+/*
+ * VFs about to go on, as pci_sriov_ctl says, recorded and their BARs
+ * written back (a PF reset clears them); false if they may not go on.
+ * A record keeps `vf` from its reservation on, so pdev_of, which reads
+ * the table unlocked, never takes one for an ordinary function.
+ * shortcut: TotalVFs records are reserved at the first enable in a table
+ * of PCI_PDEV_MAX, so a NIC with 64 VFs is refused even for two; record
+ * NumVFs, or grow the table, for such a board.
+ */
+static bool vfs_on(struct pci_sriov *s, u16 vbdf)
+{
+    u32 c = s->cap, n = pci_cfg_read(s->pf, c + PCI_SRIOV_NUM, 2), k = (u32)(s - pci_sriovs);
+    u32 off = pci_cfg_read(s->pf, c + SRIOV_OFFSET, 2), st = pci_cfg_read(s->pf, c + SRIOV_OFFSET + 2U, 2);
+    u32 dev = pci_cfg_read(s->pf, c + SRIOV_VF_DEV, 2), last;
+    const struct pci_pdev *pf = NULL;
+
+    for (u32 i = 0; i < pci_n_pdevs && pf == NULL; i++)
+        if (pci_pdevs[i].bdf == s->pf && pci_pdevs[i].vf == 0U)
+            pf = &pci_pdevs[i];
+    /* VF Stride is unused for one VF (PCIe 9.3.3.10) */
+    if (pf == NULL || n == 0U || n > s->total || off == 0U || (n > 1U && st == 0U))
+        return false;
+    last = off + st * (n - 1U);
+    if (!same_bus(s->pf, last) || !same_bus(vbdf, last))
+        return false;
+    for (u32 b = 0; b < 6U; b++) {
+        const struct pci_bar *r = &s->vf_bar[b];
+
+        if (r->size != 0U && (r->io || r->base == 0U || ((r->base | r->size) & 0xFFFU) != 0U))
+            return false;
+    }
+    for (u32 i = 0; i < n; i++)
+        for (u32 j = 0; j < pci_n_pdevs; j++)
+            if (pci_pdevs[j].bdf == s->pf + off + st * i && pci_pdevs[j].vf != k + 1U)
+                return false;   /* a function, or another PF's VF (on or off), has that RID */
+    if (s->vfs == 0U) {
+        if (pci_n_pdevs + s->total > PCI_PDEV_MAX)
+            return false;
+        s->vfs = pci_n_pdevs;
+        for (u32 i = 0; i < s->total; i++)     /* no BDF a function has */
+            pci_pdevs[s->vfs + i] = (struct pci_pdev){ .bdf = 0xFFFFU, .vf = (u8)(k + 1U) };
+        __atomic_store_n(&pci_n_pdevs, pci_n_pdevs + s->total, __ATOMIC_RELEASE);
+    }
+    for (u32 i = 0; i < n; i++) {
+        struct pci_pdev *v = &pci_pdevs[s->vfs + i];
+
+        /* No VF configuration read: none may come for 100 ms after VF
+         * Enable (PCIe 9.3.3.3.1); the class is the PF's. */
+        v->vendor = pf->vendor;
+        v->device = (u16)dev;
+        v->cls = pf->cls;
+        for (u32 b = 0; b < 6U; b++)
+            v->bar[b] = (struct pci_bar){ .base = s->vf_bar[b].size == 0U ? 0U :
+                                                  s->vf_bar[b].base + s->vf_bar[b].size * i,
+                                          .size = s->vf_bar[b].size, .is64 = s->vf_bar[b].is64 };
+        v->bdf = (u16)(s->pf + off + st * i);
+    }
+    for (u32 b = 0; b < 6U; b++)
+        if (s->vf_bar[b].size != 0U) {
+            pci_cfg_write(s->pf, c + PCI_SRIOV_VF_BAR + 4U * b, 4, (u32)s->vf_bar[b].base);
+            if (s->vf_bar[b].is64)
+                pci_cfg_write(s->pf, c + PCI_SRIOV_VF_BAR + 4U * b + 4U, 4,
+                              (u32)(s->vf_bar[b].base >> 32));
+        }
+    s->num = (u16)n;
+    s->offset = (u16)off;
+    s->stride = (u16)st;
+    return true;
+}
+
+void pci_sriov_ctl(struct pci_sriov *s, u16 vbdf, u32 want)
+{
+    u32 a = s->cap + PCI_SRIOV_CTL, cur = pci_cfg_read(s->pf, a, 2);
+    bool start = (want & PCI_SRIOV_VFE) != 0U && (cur & PCI_SRIOV_VFE) == 0U;
+
+    /* ARI Capable Hierarchy moves every PF's VF RIDs: the device's, as
+     * pci_vdev's DEVCTL2_KEEP */
+    want = (want & (PCI_SRIOV_VFE | PCI_SRIOV_MSE)) | (cur & PCI_SRIOV_ARI);
+    if (start && !vfs_on(s, vbdf)) {
+        printk("PCI: %x:%x.%u VFs refused\n", (unsigned)(s->pf >> 8),
+               (unsigned)((s->pf >> 3) & 0x1FU), (unsigned)(s->pf & 7U));
+        want &= ~PCI_SRIOV_VFE;
+        start = false;
+    }
+    if ((want & PCI_SRIOV_VFE) == 0U)
+        __atomic_store_n(&s->on, false, __ATOMIC_RELEASE);  /* not seen, then gone */
+    pci_cfg_write(s->pf, a, 2, want);
+    if (start)
+        __atomic_store_n(&s->on, true, __ATOMIC_RELEASE);   /* there, then seen */
 }
 
 u32 pci_bar_read32(u64 pa)
