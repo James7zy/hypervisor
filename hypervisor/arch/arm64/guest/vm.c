@@ -123,12 +123,17 @@ int vm_arch_destroy(struct vm *m)
 }
 
 /* Nothing of the previous guest survives into the next one: registers, EL1
- * state, FP/SIMD and timers are zeroed. The vGIC list registers, pending
- * SGIs/SPIs and EL1 control state are re-initialized at the next load
- * (never-launched, ADR-0037); vttbr_el2 (the slot's tables) and spi_lock
- * (never reset at run time) are kept. */
+ * state, FP/SIMD, timers and the pending SPIs are zeroed. The vGIC list
+ * registers, pending SGIs and EL1 control state are re-initialized at the
+ * next load (never-launched, ADR-0037); vttbr_el2 (the slot's tables) and
+ * spi_lock (never reset at run time) are kept. */
 void vcpu_arch_destroy(struct vcpu *v)
 {
+    /* Here, not at load: a load after CPU_ON keeps what waited for it. */
+    spin_lock(&v->arch.spi_lock);
+    for (u32 i = 0; i < VGIC_SPI_WORDS; i++)
+        v->arch.spi_pend[i] = 0;
+    spin_unlock(&v->arch.spi_lock);
     vtimer_wake_del(v);     /* stopped vCPU: may sit on its pCPU's queue */
     v->regs = (struct arch_regs){ 0 };
     v->arch.el1 = (struct el1_state){ 0 };
@@ -463,15 +468,17 @@ int vm_arch_ptdev_bind(struct vm *m, u32 phys, u32 virt, bool level)
     return 0;
 }
 
-/* Disable, then deactivate at the distributor. Without the deactivate, an
- * SPI acked but still waiting in spi_pend would be placed as a software
- * LR once pt_phys is cleared, and nothing would ever release it. A HW LR
+/* Disable, then deactivate at the distributor, and drop a copy still
+ * waiting in a pending set: it was acked for the binding that ends here
+ * (and pending sets now survive into the next guest's first load). A HW LR
  * still live in the guest later deactivates an inactive SPI: harmless. */
 void vm_arch_ptdev_unbind(struct vm *m, u32 phys, u32 virt)
 {
     gic_spi_disable(phys);
     vgicd_spi_set_phys(m, virt, 0);
     gic_spi_clear_active(phys);
+    for (u32 i = 0; i < (u32)VCPUS_PER_VM; i++)
+        (void)vgic_spi_clear(&m->vcpu[i], virt);
 }
 
 #ifdef CONFIG_ARM_SMMUV3

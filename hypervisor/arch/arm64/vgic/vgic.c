@@ -65,10 +65,9 @@ void vgic_init(struct vcpu *vcpu)
     vcpu->arch.ich_lr[1] = 0;
     vcpu->arch.ich_lr[2] = 0;
     vcpu->arch.ich_lr[3] = 0;
-    for (u32 i = 0; i < VGIC_SPI_WORDS; i++)
-        vcpu->arch.spi_pend[i] = 0;
-    for (u32 i = 0; i < VGIC_LPI_WORDS; i++)
-        vcpu->owner->arch.its.lpi_pend[vcpu->vcpu_idx][i] = 0;
+    /* The SPI/LPI pending sets are kept: what was routed here while the
+     * vCPU was OFF waits for it, as at a GIC for a PE powered down. A new
+     * guest's start clears them (vcpu_arch_destroy, vgic_vm_lpi_reset). */
     /* Fresh context: SGIs sent to the dead one are dropped (a racing
      * sender's bit may be lost — same as an SGI to a powered-off PE). */
     vcpu->arch.sgi_pending = 0;
@@ -209,6 +208,18 @@ void vgic_flush(struct vcpu *v)
 
     if (v == NULL || v != current_vcpu())
         return;                       /* live LRs live on their own pCPU */
+    /* A pCPU whose vCPU went OFF still names it current: a kick there (the
+     * CPU_ON's own) must not move its pending sets into LRs its load blanks. */
+    enum vcpu_state st = __atomic_load_n(&v->state, __ATOMIC_ACQUIRE);
+    if (st == VCPU_OFF || st == VCPU_ON_PENDING) {
+        /* no refill is owed either: a stale underflow request would keep
+         * the maintenance IRQ firing in this pCPU's idle window */
+        if ((v->arch.ich_hcr_el2 & ICH_HCR_EL2_UIE) != 0ULL) {
+            v->arch.ich_hcr_el2 &= ~ICH_HCR_EL2_UIE;
+            SYSREG_WRITE(ICH_HCR_EL2, v->arch.ich_hcr_el2);
+        }
+        return;
+    }
 
     /* SGIs: only guest-enabled ones are taken and presented. */
     u16 en = 0, sgi_keep = 0;
@@ -338,7 +349,7 @@ u32 vgic_running_prio(void)
 }
 
 /* PSCI CPU_OFF of the current vCPU, before it goes OFF: vgic_init at its
- * next CPU_ON wipes the list registers, so hand their SPIs on now. One still
+ * next CPU_ON blanks the list registers, so hand their SPIs on now. One still
  * pending is sent again to its route target (Linux reroutes a CPU's lines
  * before it goes down; the LR copy stayed behind). One the guest was
  * servicing is deactivated: a passthrough SPI at the distributor, a level
@@ -361,14 +372,19 @@ void vgic_cpu_off(void)
     SYSREG_WRITE(ICH_HCR_EL2, v->arch.ich_hcr_el2);
     for (u32 i = 0; i < nh; i++)
         gic_spi_clear_active(hwact[i]);
-    /* shortcut: an SPI still routed to v itself is put back in v's own LRs
-     * by the local flush and wiped by its next CPU_ON (a passthrough one
-     * stays physically Active until unbind) -- as before this hand-on, and
-     * Linux reroutes first. Hold such SPIs across CPU_OFF when a guest
-     * powers a CPU off with lines still routed to it. */
-    for (u32 i = 0; i < np; i++)
-        vgic_inject_spi(&v->owner->vcpu[vgicd_spi_target(v->owner, pend[i])],
-                        pend[i]);
+    /* One still routed to v itself waits in v's pending set for its next
+     * CPU_ON: no local flush, which would put it back in the LRs. */
+    for (u32 i = 0; i < np; i++) {
+        struct vcpu *t = &v->owner->vcpu[vgicd_spi_target(v->owner, pend[i])];
+
+        if (t != v) {
+            vgic_inject_spi(t, pend[i]);
+            continue;
+        }
+        spin_lock(&v->arch.spi_lock);
+        *pend_word(v, pend[i]) |= 1ULL << (pend[i] % 64U);
+        spin_unlock(&v->arch.spi_lock);
+    }
     for (u32 i = 0; i < nd; i++)
         virq_eoi(v->owner, done[i]);
 }
@@ -421,9 +437,9 @@ void vgic_inject_spi(struct vcpu *target, u32 intid)
     /* OFF target (post-SYSTEM_OFF console focus, M11 slice A): no kick.
      * The pCPU sits in its run loop's OFF-wait with EL2 IRQs masked; a kick
      * would pend forever and make every wfi return immediately — a permanent
-     * busy-spin on a dead VM's keystrokes. The shadow publication above is
-     * terminal-state garbage either way: nothing re-ONs a SYSTEM_OFF'd VM,
-     * and a CPU_OFF'd vCPU's re-ON wipes LRs via vgic_init. */
+     * busy-spin on a dead VM's keystrokes. The pending bit above is
+     * kept: a CPU_OFF'd vCPU takes it at its re-ON, and a SYSTEM_OFF'd VM's
+     * next guest starts with the sets cleared (vcpu_arch_destroy). */
 }
 
 /* Entry (vcpu_arch_load) and switch-in (vcpu_arch_resume). Remote publishers
