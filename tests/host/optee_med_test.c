@@ -204,9 +204,10 @@ static void fake_fw(u64 *x, u16 client)
         x[i] = fw_answer[i];
 }
 
-/* The shadow pages: from here, counted; `pages_left` makes the pool short. */
-static u8 pool[3U * OPTEE_CALLS][PG] __attribute__((aligned(4096)));
-static u32 pages_taken, pages_left = 3U * OPTEE_CALLS;
+/* The shadow pages: from here, counted; `pages_left` makes the pool short.
+ * Each VM (4, CONFIG_NR_VMS) takes its own at its first std call. */
+static u8 pool[3U * 4U * OPTEE_CALLS][PG] __attribute__((aligned(4096)));
+static u32 pages_taken, pages_left = 3U * 4U * OPTEE_CALLS;
 
 static u64 *fake_page(void)
 {
@@ -722,6 +723,63 @@ static void std_race(void)
     TEST_ASSERT(((u64 *)(gpage(0) + 32 + 2 * 32))[1] == 0xDEAD);  /* untouched */
 }
 
+/* Each VM its own slots and shadows: VM0's calls all in flight leave VM2
+ * its own. VM_CREATED goes out once; VM_DESTROYED only for a client, once:
+ * its suspended calls and RPC pages go, its shadows are wiped, VM0's calls
+ * stay; VM2 calls again after. */
+static void clients(void)
+{
+    const u64 p[1][4] = { { 0x2, 0, 0, 0 } };
+    const u32 t0 = 110U, t2 = 110U + OPTEE_CALLS;   /* VM0's threads, VM2's */
+    u64 x[8], pa0, pa2, rpa2;
+
+    fwd_calls = 0;
+    optee_vm_destroyed(2, fake_fw);                         /* not a client */
+    TEST_ASSERT(fwd_calls == 0U);
+    fw_answer[0] = 0;
+    TEST_ASSERT(optee_vm_created(2, fake_fw) == 0U && fwd_calls == 1U);
+    TEST_ASSERT(optee_vm_created(2, fake_fw) == 0U && fwd_calls == 1U);  /* once */
+
+    cached(2, 14, 0x500);                                   /* VM2's RPC page */
+    rpa2 = fw_rpc_pa;
+    ((u8 *)(uintptr_t)rpa2)[0] = 0xA5;                      /* OP-TEE wrote it */
+    alloc_refused(2, gipa(15, 0), 0x500);                   /* in use */
+    put_arg(0, 1, p);
+    fw_mode = FW_INTR;
+    for (fw_resumes = t0; fw_resumes < t2; fw_resumes++)
+        TEST_ASSERT(call(0, gipa(0, 0), x) == 0xFFFF0004U);
+    pa0 = fw_arg_pa;
+    TEST_ASSERT(call(0, gipa(0, 0), x) == 1U && fwd_calls == 0U);   /* VM0's all in flight */
+    for (; fw_resumes < t2 + OPTEE_CALLS; fw_resumes++)
+        TEST_ASSERT(call(2, gipa(0, 0), x) == 0xFFFF0004U);         /* VM2's are its own */
+    pa2 = fw_arg_pa;
+    TEST_ASSERT(in_pool(pa2) && pa2 != pa0 && ((u32 *)(uintptr_t)pa2)[7] == 1U);
+
+    fwd_calls = 0;
+    optee_vm_destroyed(2, fake_fw);
+    TEST_ASSERT(fwd_calls == 1U && fwd_client == 0U && fwd_seen[0] == 0xB200000EU &&
+                fwd_seen[1] == 3U);
+    for (u32 i = 2; i < 8U; i++)
+        TEST_ASSERT(fwd_seen[i] == 0U);
+    TEST_ASSERT(((u32 *)(uintptr_t)pa2)[7] == 0U);                  /* wiped */
+    TEST_ASSERT(((u8 *)(uintptr_t)rpa2)[0] == 0U);                  /* RPC page too */
+    TEST_ASSERT(((u32 *)(uintptr_t)pa0)[7] == 1U);                  /* VM0's kept */
+    for (u32 t = t2; t < t2 + OPTEE_CALLS; t++)
+        TEST_ASSERT(resume(2, t, x) == 3U && fwd_calls == 0U);      /* gone */
+    fwd_calls = 0;
+    optee_vm_destroyed(2, fake_fw);                         /* once */
+    TEST_ASSERT(fwd_calls == 0U);
+    for (u32 t = t0; t < t2; t++)
+        TEST_ASSERT(resume(0, t, x) == 0U && fwd_calls == 1U);      /* VM0's go on */
+    cached(2, 15, 0x500);                                   /* the cookie is free again */
+    fw_mode = FW_OK;
+    TEST_ASSERT(call(2, gipa(0, 0), x) == 0U && fwd_calls == 1U && fwd_client == 3U);
+    /* past CONFIG_NR_VMS: refused, never told to OP-TEE */
+    load(x, 0xB2000000U);
+    TEST_ASSERT(!optee_mediate(x, 4, &port) && fwd_calls == 0U);
+    TEST_ASSERT(optee_vm_created(4, fake_fw) == OPTEE_RETURN_ENOTAVAIL && fwd_calls == 0U);
+}
+
 static bool allowed(u32 fid)
 {
     return fid == 0xBF00FF01U || fid == 0xBF00FF03U || fid == 0xB2000000U ||
@@ -781,6 +839,7 @@ int main(void)
     std_unknown();
     std_suspend();
     std_race();
+    clients();
 
     /* named refusals: memory-carrying, hypervisor-only, unknown, SMC64 */
     static const u32 refused[] = {

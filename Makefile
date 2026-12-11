@@ -1296,7 +1296,7 @@ $(BUILD_DIR)/host/optee_med_test: tests/host/optee_med_test.c \
     hypervisor/arch/arm64/vmexit/optee_med.c hypervisor/arch/arm64/vmexit/optee_med.h \
     hypervisor/include/spinlock.h hypervisor/arch/x86/include/arch/spinlock.h tests/host/host_test.h
 	@mkdir -p $(dir $@)
-	$(HOST_CC) $(HOST_TEST_CFLAGS) -Ihypervisor/arch/arm64/vmexit \
+	$(HOST_CC) $(HOST_TEST_CFLAGS) -Ihypervisor/arch/arm64/vmexit -DCONFIG_NR_VMS=4 \
 	    -Ihypervisor/arch/x86/include -include hypervisor/arch/x86/include/arch/spinlock.h \
 	    -o $@ tests/host/optee_med_test.c hypervisor/arch/arm64/vmexit/optee_med.c
 
