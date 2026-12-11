@@ -127,8 +127,9 @@ int virq_pulse(struct vm *m, u32 virq, u8 src)
     struct virq_line *l = &m->virq.line[virq];
     /* PTDEV lines are claimed only by ptdev_assign: a pulse racing a
      * release must not take the freed line back with no binding behind it.
-     * ponytail: a pulser keeps its line for the VM's life (no un-claim for
-     * the DM); add one with a VM reset path or DM line release. */
+     * A pulser keeps its line until the VM's slot is created, reset or
+     * destroyed again: dm_lines_off then releases the DM's (vm_lifecycle.c);
+     * the vUART's and the hypervisor's are fixed per VM. */
     if (l->owner == VIRQ_SRC_NONE && src != VIRQ_SRC_PTDEV)
         *l = (struct virq_line){ src, 0, 0 };
     ok = !l->level && l->owner == src;
