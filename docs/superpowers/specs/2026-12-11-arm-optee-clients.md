@@ -73,7 +73,7 @@ HV-010/ARM-b（Jira HV-34）。
   去掉擦除、不释放槽、槽退回全局、重复登记、不清 RPC 记录、不清 RPC 影子页，这 6 个变异都会让测试失败（已确认）。
 - **门禁**：`gates.sh` 全套；本机 OP-TEE QEMU 环境的正向检查（`svm-tee`：`[hv] optee: VM0 registered`、没有 `CHECK FAILED`）。
 
-### 第 2 片：TEE 客户端标志与正向验收
+### 第 2 片：TEE 客户端标志与正向验收（已合入）
 
 - **代码**：
   - `vm_config_arch.tee_client`：静态配置里标记的 VM 是 TEE 客户端。Service VM 恒为客户端，不必标。
@@ -93,6 +93,20 @@ HV-010/ARM-b（Jira HV-34）。
 - **验收**：在 OP-TEE QEMU 环境（TF-A + OP-TEE 4.4 NS-virt，`secure=on`）里跑 `tee_clients`，期望文件 `tests/svm/expect/tee_clients.txt` 全部通过，禁止行 `tee_clients-forbid.txt` 都不出现。
   - 变异：去掉 `vm_reset` 里的 `vm_arch_reset`，VM1 第二次启动开不了会话，验收失败（已确认）。
 
+### 第 3 片：两个 Linux VM 同时当客户端跑 xtest
+
+- **范围决定（2026-12-11）**：第 2 片的 SVM 用例里，两个 VM 的调用是先后进行的，中介层还没有被两个 VM 同时调用过。真实 Linux 驱动并发调用也没跑过。所以补这一片，时间盒 0.5 天，只加构建配置，中介层代码不动。
+- **代码**：
+  - 新 profile `HV_GUEST=linux_tee_clients`：在 `linux` 的基础上把 VM1 标为 TEE 客户端。
+  - `guest/qemu_virt.dts` 在 `CONFIG_TEE_CLIENTS` 下给 VM0、VM1 的 guest DTB 加 `firmware/optee` 节点（`linaro,optee-tz`，`method = "smc"`）。
+  - 第 2 片的宏 `CONFIG_SVM_TEE_CLIENTS` 改名为 `CONFIG_TEE_CLIENTS`，两个 profile 共用。
+- **验收**（OP-TEE QEMU 环境；镜像在仓库外，和 2026-12-09 的 xtest 演练相同：带 `CONFIG_OPTEE` 的门禁内核，rootfs 含 tee-supplicant、xtest、TA）：
+  - initramfs 的 `/init` 在 VM0 和 VM1 上都起 tee-supplicant，然后同时跑 `xtest -l 0`。
+  - 两个 VM 的 OP-TEE 驱动都经中介层完成探测，两边的 xtest 运行时间重叠。
+  - 结果两边完全相同，也和单 VM 演练相同：138 个用例 4 个失败（1006、1008、1016、1033），38888 个子项 5 个失败。
+  - 失败原因同单 VM 演练：OP-TEE 按 `CFG_VIRT_GUEST_COUNT=4` 给每个 guest 分的 TA 内存不够（安全日志里是 `sys_map_zi` 失败），外加缺 supplicant 插件。安全日志里没有 RPC 分配失败或共享内存失败。
+  - 结论：两个 VM 同时调用时，中介层按 VM 分开的槽、影子页和 RPC 页互不干扰，结果与单 VM 一致。
+
 ## 不做
 
 - 一个 VM 的调用数超过 OP-TEE 每个分区的线程数：照旧回 `ETHREAD_LIMIT`，由 guest 重试。
@@ -100,3 +114,5 @@ HV-010/ARM-b（Jira HV-34）。
 - 运行时（DM 创建 VM 时）指定 TEE 客户端：目前只能在静态配置里标。
 - 重启时重新登记失败（OP-TEE 内存不够，回 `ENOTAVAIL`）：只在控制台打一行，`vm_reset` 仍返回成功，不报给 DM。guest 之后的 TEE 调用会被 OP-TEE 拒绝，但碰不到别的分区；下一次重启会再试。
 - RK3588 上的验证：板子暂停使用。
+- `linux_tee_clients` 只接好了 qemu_virt：`guest/rk3588.dts` 没有 OP-TEE 节点，在 RK3588 上用这个 profile 时 VM1 是客户端，但它的 Linux 不会去探测 OP-TEE。板子恢复后，上板验收时再补。这个 profile 和 `svm_tee_clients` 一样不进任何门禁构建，只在 OP-TEE QEMU 环境里用。
+- xtest 在 QEMU 上全绿：要以 `CFG_VIRT_GUEST_COUNT=2`（或加大 TZDRAM）重建 OP-TEE，并装 supplicant 插件，都是 OP-TEE 的事，与中介层无关。
