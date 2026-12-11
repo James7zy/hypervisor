@@ -303,18 +303,35 @@ static void vgicd_write(struct vgicv3_dist *d, u64 off, u32 val, u8 size,
         lr_clear(m, NULL, idx * 32U, idx != 0U ? val : 0U, false, post);
         return;
     }
-    /* ICACTIVER deactivates the copies in list registers.
-     * shortcut: ISACTIVER is ignored (no guest makes an interrupt Active
-     * by hand; Linux only does so as a KVM host); place an Active copy if
-     * one does. */
+    /* ICACTIVER deactivates the copies in list registers. ISACTIVER makes
+     * an SPI routed to the writing vCPU Active in its own list.
+     * shortcut: one routed elsewhere, or passed through, is ignored (only
+     * a KVM host sets Active by hand, on its own CPU); act on the target's
+     * list as ICACTIVER does if a guest sets another CPU's. The current
+     * route decides: a copy still listed on the old target after a
+     * reroute gets a second, Active-only one here. */
     if (off >= VGICD_ICACTIVER_BASE && off <= VGICD_ICACTIVER_END) {
         u32 idx = reg_index(off, VGICD_ICACTIVER_BASE);
 
         lr_clear(m, NULL, idx * 32U, idx != 0U ? val : 0U, true, post);
         return;
     }
-    if (off >= VGICD_ISACTIVER_BASE && off <= VGICD_ISACTIVER_END)
+    if (off >= VGICD_ISACTIVER_BASE && off <= VGICD_ISACTIVER_END) {
+        u32 idx = reg_index(off, VGICD_ISACTIVER_BASE);
+        u32 own = 0U;
+        struct vcpu *cur = current_vcpu();
+
+        for (u32 b = 0; idx != 0U && b < 32U; b++) {
+            u32 id = idx * 32U + b;
+
+            if ((val & (1U << b)) != 0U && id < 1020U && vgicd_spi_phys(m, id) == 0U &&
+                &m->vcpu[vgicd_spi_target(m, id)] == cur)
+                own |= 1U << b;
+        }
+        if (own != 0U)
+            vgic_activate(idx * 32U, own);
         return;
+    }
     if (off >= VGICD_IPRIORITYR_BASE && off <= VGICD_IPRIORITYR_END) {
         d->ipriorityr[reg_index(off, VGICD_IPRIORITYR_BASE)] = val; return;
     }
@@ -504,33 +521,37 @@ static void vgicr_write_sgi(u32 pcpu, struct vgicv3_redist *r, u64 off, u32 val,
         if (val & (1U << BOARD_VTIMER_IRQ))
             gic_ppi_set_enable(pcpu, BOARD_VTIMER_IRQ, true);
         {
-            u16 pend = __atomic_load_n(&m->vcpu[cpu].arch.sgi_pending,
+            u32 pend = __atomic_load_n(&m->vcpu[cpu].arch.sgi_pending,
                                        __ATOMIC_RELAXED);
 
-            if ((pend & (u16)val & 0xFFFFU) != 0U)
+            if ((pend & val) != 0U)
                 post->drain = &m->vcpu[cpu];   /* re-drain after unlock */
         }
         break;
     case VGICR_ICENABLER0: r->isenabler0 &= ~val; break;  /* clear */
     case VGICR_ISPENDR0:
-        /* an SGI pends as if sent; shortcut: a PPI's is ignored (its
-         * sources are the vtimer, injected by EL2); queue it when a guest
-         * pends a PPI by hand. */
-        if ((val & 0xFFFFU) != 0U) {
-            vgic_sgi_putback(&m->vcpu[cpu], (u16)val);
+        /* an SGI pends as if sent, a PPI the same way. The vtimer's
+         * is not queued: EL2 places it in LR0 alone, and one vINTID must
+         * never sit in two LRs (shortcut: a hand-pended vtimer PPI is
+         * lost; pend it in LR0 if a guest relies on it). */
+        val &= ~(1U << BOARD_VTIMER_IRQ);
+        if (val != 0U) {
+            vgic_sgi_putback(&m->vcpu[cpu], val);
             /* no kick to an OFF vCPU's parked pCPU (see vgic_inject_spi) */
             if (__atomic_load_n(&m->vcpu[cpu].state, __ATOMIC_ACQUIRE) != VCPU_OFF)
                 post->drain = &m->vcpu[cpu];
         }
         break;
     case VGICR_ICPENDR0:
-        vgic_sgi_clear_pending(&m->vcpu[cpu], (u16)val);
+        vgic_sgi_clear_pending(&m->vcpu[cpu], val);
         lr_clear(m, &m->vcpu[cpu], 0U, val, false, post);
         break;
     case VGICR_ICACTIVER0:
         lr_clear(m, &m->vcpu[cpu], 0U, val, true, post);
         break;
-    case VGICR_ISACTIVER0:     /* ignored, as GICD_ISACTIVER (shortcut there) */
+    case VGICR_ISACTIVER0:     /* its own frame only, as GICD_ISACTIVER */
+        if (&m->vcpu[cpu] == current_vcpu())
+            vgic_activate(0U, val & ~(1U << BOARD_VTIMER_IRQ));
         break;
     case VGICR_ICFGR0:     break;   /* SGIs RO */
     case VGICR_ICFGR1:     r->icfgr1 = val; break;

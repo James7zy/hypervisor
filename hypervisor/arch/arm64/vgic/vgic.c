@@ -221,19 +221,20 @@ void vgic_flush(struct vcpu *v)
         return;
     }
 
-    /* SGIs: only guest-enabled ones are taken and presented. */
-    u16 en = 0, sgi_keep = 0;
-    for (u32 i = 0; i < 16U; i++)
+    /* SGIs and hand-pended PPIs: only guest-enabled ones are taken and
+     * presented. */
+    u32 en = 0, sgi_keep = 0;
+    for (u32 i = 0; i < 32U; i++)
         if (spi_enabled(v, i))
-            en |= (u16)(1U << i);
-    u16 sgi = vgic_sgi_take(v, en);
-    for (u32 i = 0; i < 16U; i++) {
+            en |= 1U << i;
+    u32 sgi = vgic_sgi_take(v, en);
+    for (u32 i = 0; i < 32U; i++) {
         if ((sgi & (1U << i)) == 0U)
             continue;
         if (n < VGIC_FLUSH_WANT) {
             want[n++] = i;
         } else {
-            sgi_keep |= (u16)(1U << i);   /* past the cap: back, EOI stays */
+            sgi_keep |= 1U << i;          /* past the cap: back, EOI stays */
             more = true;
         }
     }
@@ -285,7 +286,7 @@ void vgic_flush(struct vcpu *v)
         if ((placed & (1U << i)) != 0U)
             continue;
         if (i < nsgi)
-            sgi_keep |= (u16)(1U << want[i]);
+            sgi_keep |= 1U << want[i];
         else
             spi_left = true;
     }
@@ -330,6 +331,21 @@ void vgic_deactivate(u32 vintid)
     if ((lr[i] & ICH_LR_HW) != 0ULL)
         gic_deactivate((u32)((lr[i] >> ICH_LR_PINTID_SHIFT) & 0x1FFFULL));
     vgic_flush(current_vcpu());
+}
+
+/* GICD/GICR ISACTIVER on the current vCPU's live LR1..3, under the VM's
+ * vgic_lock: INTIDs base + n (mask bit n) become Active, in the slot
+ * already holding one or else in an empty slot. */
+void vgic_activate(u32 base, u32 mask)
+{
+    u64 lr[3];
+
+    for (u32 j = 0; j < 3U; j++)
+        lr[j] = lr_get(j + 1U);
+    if (vgic_lr_activate(lr, 3U, base, mask) == 0U)
+        return;
+    for (u32 j = 0; j < 3U; j++)
+        lr_set(j + 1U, lr[j]);
 }
 
 /* ICC_RPR_EL1, trapped by TC: the current vCPU's live active priorities

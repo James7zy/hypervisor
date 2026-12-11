@@ -110,6 +110,36 @@ u32 vgic_lr_clear(u64 *lr, u32 nlr, u32 base, u32 mask, u64 st, u32 *hw, u32 *nh
     return changed;
 }
 
+u32 vgic_lr_activate(u64 *lr, u32 nlr, u32 base, u32 mask)
+{
+    u32 act = 0U;
+
+    for (u32 b = 0; b < 32U; b++) {
+        u32 id = base + b;
+        u32 slot = nlr;
+
+        if ((mask & (1U << b)) == 0U)
+            continue;
+        for (u32 i = 0; i < nlr; i++) {
+            if (!lr_free(lr[i]) && (lr[i] & ICH_LR_VINTID_MASK) == id) {
+                slot = i;
+                break;
+            }
+        }
+        for (u32 i = 0; slot == nlr && i < nlr; i++) {
+            if (lr_free(lr[i]) && (lr[i] & ICH_LR_EOI) == 0ULL) {
+                lr[i] = ICH_LR_GROUP1 | ((u64)0xA0 << ICH_LR_PRIO_SHIFT) | id;
+                slot = i;
+            }
+        }
+        if (slot == nlr || (lr[slot] & ICH_LR_HW) != 0ULL)
+            continue;
+        lr[slot] |= ICH_LR_STATE_ACTIVE;
+        act |= 1U << b;
+    }
+    return act;
+}
+
 u32 vgic_ap_running_prio(const u32 *ap, u32 nreg, u32 prebits)
 {
     for (u32 i = 0; i < nreg; i++) {

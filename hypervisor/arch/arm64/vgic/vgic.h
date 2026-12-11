@@ -59,6 +59,7 @@ bool vgic_spi_any(struct vcpu *vcpu);
 bool vgic_spi_clear(struct vcpu *vcpu, u32 intid);
 u32  vgic_spi_state(struct vm *m, u32 idx, bool active);
 u32  vgic_ppi_state(struct vcpu *v, bool active);
+void vgic_activate(u32 base, u32 mask);
 u32  vgic_lr_clear_vcpu(struct vcpu *v, u32 base, u32 mask, bool active, u32 *done,
                         bool *freed);
 /* Boot-time ICH_VTR probe: BUG-halts if the GIC implements < 4 LRs (M11 B2). */

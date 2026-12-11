@@ -71,7 +71,7 @@ void vgic_sgi_trap(u64 sgi1r)
         u32 pcpu = m->config->vcpu_pcpu[idx];
 
         spin_lock(&sgi_lock);
-        t->arch.sgi_pending |= (u16)(1U << vintid);
+        t->arch.sgi_pending |= 1U << vintid;
         spin_unlock(&sgi_lock);
 
         if (t == sender) {
@@ -84,25 +84,25 @@ void vgic_sgi_trap(u64 sgi1r)
     }
 }
 
-u16 vgic_sgi_take(struct vcpu *v, u16 enabled)
+u32 vgic_sgi_take(struct vcpu *v, u32 enabled)
 {
     spin_lock(&sgi_lock);
-    u16 pend = v->arch.sgi_pending & enabled;
-    v->arch.sgi_pending &= (u16)~pend;
+    u32 pend = v->arch.sgi_pending & enabled;
+    v->arch.sgi_pending &= ~pend;
     spin_unlock(&sgi_lock);
     return pend;
 }
 
-void vgic_sgi_putback(struct vcpu *v, u16 bits)
+void vgic_sgi_putback(struct vcpu *v, u32 bits)
 {
     spin_lock(&sgi_lock);
     v->arch.sgi_pending |= bits;
     spin_unlock(&sgi_lock);
 }
 
-void vgic_sgi_clear_pending(struct vcpu *v, u16 mask)
+void vgic_sgi_clear_pending(struct vcpu *v, u32 mask)
 {
     spin_lock(&sgi_lock);
-    v->arch.sgi_pending &= (u16)~mask;
+    v->arch.sgi_pending &= ~mask;
     spin_unlock(&sgi_lock);
 }

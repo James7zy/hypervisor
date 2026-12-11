@@ -71,11 +71,12 @@ struct vcpu_arch {
         u64 par_el1;
         u64 cntkctl_el1;
     } el1;
-    /* Pending virtual SGIs (INTID 0..15 -> bits), per TARGET vCPU (M11 C
-     * T2; was per pCPU, wrong once a pCPU hosts several vCPUs). Written
+    /* Pending virtual SGIs (INTID 0..15 -> bits) and PPIs pended by hand
+     * through GICR_ISPENDR0 (16..31), per TARGET vCPU (M11 C T2; was per
+     * pCPU, wrong once a pCPU hosts several vCPUs). Written
      * cross-core under vgic_sgi.c's sgi_lock; flushed into LR1..LR3 by the
      * pCPU whose cur_vcpu this is (vgic_flush). */
-    u16 sgi_pending;
+    u32 sgi_pending;
     /* Guest FP/SIMD context (M11 C T3, ADR-0020 eager): saved at put AND
      * block, restored at resume/load. Layout bound to fp.S by the pins in
      * check_offsets_target.c (q at 0, fpsr 512, fpcr 520, size 528). */

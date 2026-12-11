@@ -45,6 +45,14 @@ int vgic_lr_deactivate(u64 *lr, u32 nlr, u32 vintid);
  * the slots changed; hw holds nlr entries. */
 u32 vgic_lr_clear(u64 *lr, u32 nlr, u32 base, u32 mask, u64 st, u32 *hw, u32 *nh);
 
+/* ISACTIVER: make each INTID base + n (mask bit n) Active in the slot
+ * already holding it, else in an empty slot (State 0 and no EOI: one with
+ * EOI still owes vgic_lr_completed a report) as a software Group 1 entry
+ * at 0xA0. A hardware-linked slot is left alone (HW slots are never
+ * Active and Pending), as is an INTID with no slot to take. Returns a
+ * bitmask of the n made Active. */
+u32 vgic_lr_activate(u64 *lr, u32 nlr, u32 base, u32 mask);
+
 /* Running priority of a virtual CPU interface: the group priority of the
  * lowest set bit across ap[0..nreg) (each ICH_AP0Rn | ICH_AP1Rn), bit n
  * meaning priority n << (8 - prebits); 0xFF when none is active. */
