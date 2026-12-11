@@ -76,9 +76,9 @@ CPU-interface 寄存器，因此 `handle_sysreg_trap()` 处理：
 
 - `ICC_SGI*R_EL1` 写：交给 `vgic_sgi_trap()`，按所属 VM 路由虚拟 IPI。
 - `ICC_PMR_EL1`：读写 `ICH_VMCR_EL2.VPMR`。
-- `ICC_CTLR_EL1`：模拟 EOImode / CBPR 对应的 VMCR 字段，其余 RAZ/WI。
+- `ICC_CTLR_EL1`：写只模拟 EOImode / CBPR 对应的 VMCR 字段，其余 WI；读另外带上 `ICH_VTR_EL2` 给出的只读字段 PRIbits、IDbits、SEIS、A3V（与 `ICV_CTLR_EL1` 一致）。
 - `ICC_DIR_EL1` 写：交给 `vgic_deactivate()`。guest 在 EOImode=1（`VMCR.VEOIM`）下时，清掉该 vINTID 所在 live LR 的 Active 位；LR 是 HW 链接的，再 deactivate 对应的物理 INTID；然后 `vgic_flush` 补位，代替被 trap 吃掉的 EOI maintenance。EOImode=0 时 EOIR 已经 deactivate，DIR 忽略。
-- `ICC_RPR_EL1`：当前简化为读回 0，不是完整的 running-priority 模型。
+- `ICC_RPR_EL1`：`vgic_running_prio()` 从 live `ICH_AP0Rn/AP1Rn_EL2` 中最低的置位位算出组优先级（位 n 对应优先级 `n << (8 - PREbits)`），没有 active 时读 0xFF。
 
 这里操作 guest 的**虚拟**接口，不能把 guest 写转发到 EL2 的物理 `ICC_*` 接口。
 未识别的 sysreg 会打印诊断并继续（未处理读返回初始值 0），不走未知 EC 的 fail-stop。
