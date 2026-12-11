@@ -1448,7 +1448,7 @@ test-qemu: test-svm-build
 
 test-qemu-vtimer: test-svm-build
 	LINUX_IMAGE= HYPERVISOR_ELF=$(TEST_BUILD_DIR)/hypervisor.elf \
-	SVM_BIN=$(TEST_BUILD_DIR)/svm/svm-vtimer.bin \
+	SVM_BIN=$(TEST_BUILD_DIR)/svm/svm-vtimer.bin SVM_FORBID=tests/svm/expect/vtimer-forbid.txt \
 	sh tests/run_svm_test.sh tests/svm/expect/vtimer.txt
 
 # alone on its pCPU, the guest's wfi is not trapped.

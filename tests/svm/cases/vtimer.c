@@ -7,16 +7,21 @@
  * (INTID 27) fires, is taken at EL2, and is hardware-forwarded back into this
  * guest's vGIC (ICH_LR0.HW=1). svm_irq_handler disarms the timer (dropping
  * the level-sensitive line), priority-drops (EOIR1) and deactivates (DIR) the
- * virtual INTID — releasing the physical INTID via the LR HW linkage. Then
- * HVC HC_GUEST_DONE.
+ * virtual INTID — releasing the physical INTID via the LR HW linkage.
+ *
+ * Then EOImode=1 (ICC_CTLR_EL1): EOIR only drops priority and the trapped
+ * DIR must deactivate. Three more timer IRQs and three self-SGIs each need
+ * the previous one deactivated -- an Active LR or physical PPI blocks the
+ * next. Then HVC HC_GUEST_DONE.
  *
  * Run: SVM_BIN=build/svm/svm-vtimer.bin make run   (HV_GUEST=svm build)
  */
 #include "../svm_lib.h"
 
 #define VTIMER_INTID    27U
+#define SGI_INTID       3U
 
-static volatile int g_fired;
+static volatile unsigned g_timer, g_sgi;
 
 void svm_irq_handler(void)
 {
@@ -26,14 +31,15 @@ void svm_irq_handler(void)
     __asm__ volatile("mrs %0, ICC_IAR1_EL1" : "=r"(iar));
     intid = iar & 0xFFFFFFUL;
 
-    if (intid == VTIMER_INTID)
-        svm_puts("[svm] virtual timer IRQ received (INTID=27)\n");
-    else
-        svm_puts("[svm] virtual timer IRQ received (unexpected INTID)\n");
-
-    /* Disarm the timer so the level-sensitive line de-asserts. */
-    __asm__ volatile("msr CNTV_CTL_EL0, %0" :: "r"(0UL));
-    __asm__ volatile("isb");
+    if (intid == VTIMER_INTID) {
+        if (g_timer == 0U)
+            svm_puts("[svm] virtual timer IRQ received (INTID=27)\n");
+        /* Disarm the timer so the level-sensitive line de-asserts. */
+        __asm__ volatile("msr CNTV_CTL_EL0, %0" :: "r"(0UL));
+        __asm__ volatile("isb");
+    } else if (intid != SGI_INTID) {
+        svm_puts("[svm] unexpected INTID\n");
+    }
 
     /* Priority-drop then deactivate the virtual INTID. EOImode is independent
      * for the virtual interface; DIR releases the forwarded physical INTID. */
@@ -41,7 +47,17 @@ void svm_irq_handler(void)
     __asm__ volatile("msr ICC_DIR_EL1, %0"   :: "r"(iar));
     __asm__ volatile("isb");
 
-    g_fired = 1;
+    if (intid == VTIMER_INTID)
+        g_timer++;
+    else if (intid == SGI_INTID)
+        g_sgi++;
+}
+
+static void arm_timer(unsigned long freq)
+{
+    __asm__ volatile("msr CNTV_TVAL_EL0, %0" :: "r"(freq / 100UL));
+    __asm__ volatile("msr CNTV_CTL_EL0, %0"  :: "r"(1UL));   /* ENABLE, unmasked */
+    __asm__ volatile("isb");
 }
 
 void SVM_ENTRY _start(void)
@@ -55,16 +71,34 @@ void SVM_ENTRY _start(void)
 
     /* Arm the EL1 virtual timer to fire in ~1/100 s. */
     __asm__ volatile("mrs %0, CNTFRQ_EL0" : "=r"(freq));
-    __asm__ volatile("msr CNTV_TVAL_EL0, %0" :: "r"(freq / 100UL));
-    __asm__ volatile("msr CNTV_CTL_EL0, %0"  :: "r"(1UL));   /* ENABLE, unmasked */
-    __asm__ volatile("isb");
+    arm_timer(freq);
     svm_puts("[svm] virtual timer armed\n");
 
     /* Unmask PSTATE.I so the forwarded virtual IRQ is taken. */
     __asm__ volatile("msr daifclr, #2");
 
-    while (!g_fired)
+    while (g_timer == 0U)
         __asm__ volatile("wfi");
+
+    unsigned long ctlr, aff;
+    __asm__ volatile("msr ICC_CTLR_EL1, %0\n\tisb" :: "r"(2UL));  /* EOImode */
+    __asm__ volatile("mrs %0, ICC_CTLR_EL1" : "=r"(ctlr));
+    if ((ctlr & 2UL) == 0UL)
+        svm_puts("[svm] EOImode did not stick\n");
+    for (unsigned k = 2U; k <= 4U; k++) {
+        arm_timer(freq);
+        while (g_timer < k)
+            __asm__ volatile("wfi");
+    }
+    __asm__ volatile("mrs %0, mpidr_el1" : "=r"(aff));
+    for (unsigned k = 1U; k <= 3U; k++) {
+        __asm__ volatile("msr ICC_SGI1R_EL1, %0\n\tisb"
+                         :: "r"(((unsigned long)SGI_INTID << 24) |
+                                (1UL << (aff & 0xFUL))));
+        while (g_sgi < k)
+            __asm__ volatile("wfi");
+    }
+    svm_puts("[svm] EOImode=1: 3 timer and 3 SGI IRQs, each deactivated by DIR\n");
 
     svm_puts("[svm] signalling HVC done\n");
     svm_done(0);

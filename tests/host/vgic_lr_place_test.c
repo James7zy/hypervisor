@@ -152,4 +152,22 @@ void test_vgic_lr_place(void)
         lr[1] &= ~ICH_LR_EOI;
         TEST_ASSERT(vgic_lr_completed(lr, 3, rs, done) == 0 && rs[0] != 0);
     }
+
+    /* ICC_DIR_EL1 under EOImode=1: Active goes, Pending stays, and only
+     * the slot holding that vINTID changes. */
+    {
+        u64 d[4] = { ACTIVE | ICH_LR_HW | (27ULL << ICH_LR_PINTID_SHIFT) | 27U,
+                     ACTIVE | ICH_LR_STATE_PENDING | 3U,
+                     ICH_LR_STATE_PENDING | 40U,
+                     0 };
+        TEST_ASSERT(vgic_lr_deactivate(d, 4, 27) == 0);
+        TEST_ASSERT((d[0] & ST_MASK) == 0 && (d[0] & ICH_LR_HW) && VID(d[0]) == 27);
+        TEST_ASSERT(vgic_lr_deactivate(d, 4, 3) == 1);
+        TEST_ASSERT((d[1] & ST_MASK) == ICH_LR_STATE_PENDING);
+        /* Not active (pending only, already deactivated, or absent): no-op. */
+        TEST_ASSERT(vgic_lr_deactivate(d, 4, 40) == -1 &&
+                    (d[2] & ST_MASK) == ICH_LR_STATE_PENDING);
+        TEST_ASSERT(vgic_lr_deactivate(d, 4, 27) == -1);
+        TEST_ASSERT(vgic_lr_deactivate(d, 4, 0) == -1 && d[3] == 0);
+    }
 }
