@@ -120,8 +120,9 @@ def trace_lpis(text):
 
 
 def irq_cpus(text):
-    """The two per-CPU counts of edu_dma's /proc/interrupts row."""
-    m = re.search(r"^\s*\d+:\s+(\d+)\s+(\d+)\s+\S*MSI\S*\s+\d+\s+Edge\s+edu_dma$", text, re.M)
+    """The two per-CPU counts of edu_dma's /proc/interrupts row (MSI or INTx)."""
+    m = re.search(r"^\s*\d+:\s+(\d+)\s+(\d+)\s+(?:\S*MSI\S*\s+\d+\s+Edge|GICv3\s+\d+\s+Level)\s+edu_dma$",
+                  text, re.M)
     assert m is not None, text
     return int(m[1]), int(m[2])
 
@@ -183,7 +184,7 @@ def self_test():
     assert not msix_rows_ok({**rows, 3: 0}) and not msix_rows_ok({k: rows[k] for k in range(4)})
     assert msix_check(mx.replace("PBA 0x4", "PBA 0x0"))[0] != ok
     assert trace_lpis("      3 00002000\n[hv] x\n      1 00002001\n") == {8192: 3, 8193: 1}
-    assert trace_lpis("") == {} and irq_cpus(msi) == (0, 2)
+    assert trace_lpis("") == {} and irq_cpus(msi) == (0, 2) and irq_cpus(dma) == (3, 1)
     try:
         trace_lpis("od: /tmp/lt/acrn_trace_2: No such file or directory")
     except AssertionError:
@@ -1555,6 +1556,27 @@ def run(log):
         q.focus(2)
         late = q.command(f"od -An -tx4 -N4 {cfg} && {r0} 4 4 0x0f0f0f0f && {r0} 4 4").split()
         assert late == ["11e81234", "0xf0f0f0f0"], late
+        # CPU hotplug under the passthrough INTx: the line taken to CPU1,
+        # CPU1 taken down (Linux moves the line to CPU0, then PSCI CPU_OFF)
+        # and up again (CPU_ON), the line taken back to CPU1. One raise per
+        # phase, a second for the level to be taken and acknowledged.
+        # VM2's vCPU1 is pCPU2 (--cpu_affinity 3,2), which no other VM uses.
+        intx = re.fullmatch(EDU_DMA_OK[0].format(r"(\d+)"), lines[0]).group(1)
+        to_cpu1 = f"echo 2 > /proc/irq/{intx}/smp_affinity"
+        once = f"{r0} 4 0x60 1 && sleep 1 && grep edu_dma /proc/interrupts"
+        online = "/sys/devices/system/cpu/cpu1/online"
+        mark = len(q.transcript)
+        h = [irq_cpus(q.command("grep edu_dma /proc/interrupts")),
+             irq_cpus(q.command(f"{to_cpu1} && {once}")),
+             irq_cpus(q.command(f"echo 0 > {online} && {r0} 4 0x60 1 && sleep 1 && echo 1 > {online} && "
+                                "sleep 1 && grep edu_dma /proc/interrupts", timeout=60)),
+             irq_cpus(q.command(f"{to_cpu1} && {once}"))]
+        deltas = [(b[0] - a[0], b[1] - a[1]) for a, b in zip(h, h[1:])]
+        assert deltas == [(0, 1), (1, 0), (0, 1)], h
+        assert re.search(r"^\[hv\] PSCI: VM2 CPU_OFF - stopping vCPU1 \(pCPU2\)", q.transcript[mark:], re.M) and \
+            re.search(r"^\[hv\] PSCI: CPU_ON vCPU1 -> ON_PENDING \(pCPU2\)", q.transcript[mark:], re.M), q.transcript[mark:]
+        print(f"VM2 CPU1 offline and online under its passthrough INTx (IRQ {intx}): "
+              f"CPU1, CPU0, CPU1 per phase {deltas}", flush=True)
         # Powered off and destroyed by the Service VM: the function is
         # quiesced and given back -- assigned again, once; the hypervisor's
         # host bridge and an empty slot refused; deassigned and assigned.
