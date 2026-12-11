@@ -106,6 +106,8 @@ HV-010/ARM-b（Jira HV-34）。
   - 结果两边完全相同，也和单 VM 演练相同：138 个用例 4 个失败（1006、1008、1016、1033），38888 个子项 5 个失败。
   - 失败原因同单 VM 演练：OP-TEE 按 `CFG_VIRT_GUEST_COUNT=4` 给每个 guest 分的 TA 内存不够（安全日志里是 `sys_map_zi` 失败），外加缺 supplicant 插件。安全日志里没有 RPC 分配失败或共享内存失败。
   - 结论：两个 VM 同时调用时，中介层按 VM 分开的槽、影子页和 RPC 页互不干扰，结果与单 VM 一致。
+  - **复测（2026-12-11）**：OP-TEE 改用 `CFG_VIRT_GUEST_COUNT=2` 重建（其余配置不变），并在 rootfs 装上 supplicant 测试插件（`tee-supplicant --plugin-path`）。hypervisor 用同一份 develop，不改代码。两个 VM 同时跑，都是 138 个用例 0 失败（子项 39024 / 39021 个，0 失败）。这说明上面的 4 个失败全部来自 OP-TEE 的配置。
+  - 本项目的 OP-TEE QEMU 基线从此是这套配置：2 个 guest、带插件。上板验收要以同样的 xtest 全绿为目标，再看厂商 OP-TEE 的 guest 数和 TA 内存。
 
 ## 不做
 
@@ -115,4 +117,3 @@ HV-010/ARM-b（Jira HV-34）。
 - 重启时重新登记失败（OP-TEE 内存不够，回 `ENOTAVAIL`）：只在控制台打一行，`vm_reset` 仍返回成功，不报给 DM。guest 之后的 TEE 调用会被 OP-TEE 拒绝，但碰不到别的分区；下一次重启会再试。
 - RK3588 上的验证：板子暂停使用。
 - `linux_tee_clients` 只接好了 qemu_virt：`guest/rk3588.dts` 没有 OP-TEE 节点，在 RK3588 上用这个 profile 时 VM1 是客户端，但它的 Linux 不会去探测 OP-TEE。板子恢复后，上板验收时再补。这个 profile 和 `svm_tee_clients` 一样不进任何门禁构建，只在 OP-TEE QEMU 环境里用。
-- xtest 在 QEMU 上全绿：要以 `CFG_VIRT_GUEST_COUNT=2`（或加大 TZDRAM）重建 OP-TEE，并装 supplicant 插件，都是 OP-TEE 的事，与中介层无关。
