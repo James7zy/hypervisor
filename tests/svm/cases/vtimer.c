@@ -35,6 +35,8 @@ static volatile unsigned g_timer, g_sgi, g_spi;
 static volatile unsigned g_spi_active;   /* ISACTIVER1 read in the handler */
 static volatile unsigned g_sgi_active;   /* GICR_ISACTIVER0, likewise */
 static volatile unsigned int *g_rd_sgi;  /* this vCPU's GICR SGI frame */
+static volatile unsigned g_icact;        /* handler: ICACTIVER SPI 40 first */
+static volatile unsigned g_act_after;    /* ISACTIVER1 read right after it */
 static volatile unsigned long g_rpr;
 
 void svm_irq_handler(void)
@@ -60,6 +62,11 @@ void svm_irq_handler(void)
     if (intid == SPI_INTID)                 /* taken: Active until deactivated */
         g_spi_active = *(volatile unsigned int *)(GICD + 0x304UL) &
                        (1U << (SPI_INTID - 32U));
+    if (intid == SPI_INTID && g_icact != 0U) {
+        *(volatile unsigned int *)(GICD + 0x384UL) = 1U << (SPI_INTID - 32U);
+        g_act_after = *(volatile unsigned int *)(GICD + 0x304UL) &
+                      (1U << (SPI_INTID - 32U));
+    }
     if (intid == SGI_INTID && g_rd_sgi != 0)
         g_sgi_active = g_rd_sgi[0x300U / 4U] & (1U << SGI_INTID);
 
@@ -186,6 +193,34 @@ void SVM_ENTRY _start(void)
     if (held != 0U && dropped == 0U && g_sgi == seen + 1U && g_sgi_active != 0U &&
         (rd[0x200U / 4U] & sbit) == 0U && (rd[0x300U / 4U] & sbit) == 0U)
         svm_puts("[svm] GICR_ISPENDR0/ISACTIVER0 pend and read SGI 3's live state\n");
+
+    /* IRQs masked, both enabled: ISPENDR puts each in a list register,
+     * where ICPENDR must still reach it -- neither is taken on unmask. */
+    unsigned int sspi = g_spi, ssgi = g_sgi, inlr, gone;
+    __asm__ volatile("msr daifset, #2\n\tisb");
+    gicd_w32(0x204UL, bit);
+    rd[0x200U / 4U] = sbit;
+    inlr = (*(volatile unsigned int *)(GICD + 0x204UL) & bit) != 0U &&
+           (rd[0x200U / 4U] & sbit) != 0U;
+    gicd_w32(0x284UL, bit);
+    rd[0x280U / 4U] = sbit;
+    gone = (*(volatile unsigned int *)(GICD + 0x204UL) & bit) == 0U &&
+           (rd[0x200U / 4U] & sbit) == 0U;
+    __asm__ volatile("msr daifclr, #2\n\tisb");
+    for (volatile unsigned long i = 0; i < 2000000UL; i++)
+        ;                                   /* room for a wrong delivery */
+    if (inlr && gone && g_spi == sspi && g_sgi == ssgi)
+        svm_puts("[svm] ICPENDR clears SPI 40 and SGI 3 from the list registers\n");
+
+    /* ICACTIVER in the handler deactivates the listed copy. */
+    g_icact = 1U;
+    gicd_w32(0x204UL, bit);
+    for (unsigned long spins = 200000000UL; g_spi == sspi && --spins; )
+        ;
+    g_icact = 0U;
+    if (g_spi == sspi + 1U && g_act_after == 0U &&
+        (*(volatile unsigned int *)(GICD + 0x304UL) & bit) == 0U)
+        svm_puts("[svm] ICACTIVER deactivates SPI 40 in its handler\n");
 
     svm_puts("[svm] signalling HVC done\n");
     svm_done(0);

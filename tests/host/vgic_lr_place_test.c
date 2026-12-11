@@ -171,6 +171,29 @@ void test_vgic_lr_place(void)
         TEST_ASSERT(vgic_lr_deactivate(d, 4, 0) == -1 && d[3] == 0);
     }
 
+    /* ICPENDR / ICACTIVER on the list: only the INTIDs in the mask lose
+     * that state; a HW slot left Invalid is emptied and its pINTID reported,
+     * a SW one keeps vINTID and EOI for the completion. */
+    {
+        u64 c[4] = { ICH_LR_STATE_PENDING | ICH_LR_HW | (100ULL << ICH_LR_PINTID_SHIFT) | 45U,
+                     ACTIVE | ICH_LR_STATE_PENDING | ICH_LR_EOI | 40U,
+                     ICH_LR_STATE_PENDING | 41U,
+                     ICH_LR_STATE_PENDING | 3U };
+        u32 hw[4], nh;
+
+        TEST_ASSERT(vgic_lr_clear(c, 4, 32, (1U << 13) | (1U << 8), ICH_LR_STATE_PENDING,
+                                  hw, &nh) == 0x3U);
+        TEST_ASSERT(c[0] == 0 && nh == 1 && hw[0] == 100);
+        TEST_ASSERT((c[1] & ST_MASK) == ACTIVE && (c[1] & ICH_LR_EOI));
+        TEST_ASSERT((c[2] & ST_MASK) == ICH_LR_STATE_PENDING);      /* not in mask */
+        TEST_ASSERT((c[3] & ST_MASK) == ICH_LR_STATE_PENDING);      /* SGI, other word */
+        TEST_ASSERT(vgic_lr_clear(c, 4, 32, 1U << 8, ACTIVE, hw, &nh) == 0x2U && nh == 0);
+        TEST_ASSERT((c[1] & ST_MASK) == 0 && VID(c[1]) == 40 && (c[1] & ICH_LR_EOI));
+        TEST_ASSERT(vgic_lr_clear(c, 4, 0, 1U << 3, ICH_LR_STATE_PENDING, hw, &nh) == 0x8U &&
+                    (c[3] & ST_MASK) == 0);
+        TEST_ASSERT(vgic_lr_clear(c, 4, 32, ~0U, ACTIVE, hw, &nh) == 0);   /* nothing left */
+    }
+
     /* Running priority from the active-priority bits: idle reads 0xFF; the
      * lowest set bit wins, across registers, scaled by the preemption bits. */
     {
