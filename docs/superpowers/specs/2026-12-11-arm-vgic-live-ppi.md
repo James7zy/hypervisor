@@ -41,7 +41,7 @@
 
 ## 不做
 
-- PPI 的 `ISPENDR0` 写忽略（`shortcut:`）。
+- PPI 的 `ISPENDR0` 写忽略（`shortcut:`）。已由 [ISACTIVER/PPI 一片](2026-12-11-arm-vgic-set-writes.md) 补上（vtimer PPI 除外）。
 - `ICPENDR0` 清不掉已经在 LR 里的 SGI（与原来一样），现在读回会如实显示它仍是 pending。已由 [ICPENDR/ICACTIVER 一片](2026-12-11-arm-vgic-lr-clear.md) 补上（`ISACTIVER` 的写仍忽略）。
 - 用例只写本 vCPU 自己的 GICR 帧；写别的 vCPU 的帧（跨 vCPU 的 `drain` 和 `sched_wake`）没有单独的用例。
 - 跨 pCPU 读晚一次退出、`ISACTIVER0`/`ICACTIVER0` 写不作用于 LR，与 GICD 一片相同。`ICACTIVER0` 已由 [ICPENDR/ICACTIVER 一片](2026-12-11-arm-vgic-lr-clear.md) 补上。
