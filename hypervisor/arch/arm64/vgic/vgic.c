@@ -452,6 +452,69 @@ u32 vgic_ppi_state(struct vcpu *v, bool active)
                                               : ICH_LR_STATE_PENDING);
 }
 
+/* GICD/GICR ICPENDR (active false) or ICACTIVER (true) on the copies in
+ * v's list registers LR1..3, under the VM's vgic_lock: the current vCPU's
+ * live ones; one that is no pCPU's current vCPU, its saved ones, each slot
+ * replaced only if unchanged meanwhile. A current vCPU's live list stays
+ * authoritative whatever its state (a blocked one is re-picked without a
+ * restore), so only cur_vcpu tells the saved list is the one it will run.
+ * One switched in between that check and the swap runs the old list: the
+ * clear is lost, yet its deactivate and resample below still happen: one
+ * extra resample, and a passthrough SPI made inactive while its HW copy
+ * is still listed may fire again, the old copy's EOI then deactivating the
+ * new one. A physical SPI a slot no longer holds is deactivated; a software
+ * level line left Invalid goes to done[] (at most 3) for its resample. Returns how many in done[]; *freed tells a slot was emptied.
+ * shortcut: another pCPU's current vCPU keeps its copies (its live list
+ * registers are its pCPU's alone), as the vtimer PPI in LR0 is kept; ask
+ * that pCPU when a guest clears state another CPU is about to take. */
+u32 vgic_lr_clear_vcpu(struct vcpu *v, u32 base, u32 mask, bool active, u32 *done,
+                       bool *freed)
+{
+    u64 st = active ? ICH_LR_STATE_ACTIVE : ICH_LR_STATE_PENDING;
+    u64 lr[3];
+    u32 hw[3];
+    u32 nh = 0U;
+    u32 changed = 0U;
+
+    if (v == current_vcpu()) {
+        for (u32 j = 0; j < 3U; j++)
+            lr[j] = lr_get(j + 1U);
+        changed = vgic_lr_clear(lr, 3U, base, mask, st, hw, &nh);
+        for (u32 j = 0; j < 3U; j++)
+            if ((changed & (1U << j)) != 0U)
+                lr_set(j + 1U, lr[j]);
+    } else if (__atomic_load_n(&percpu[v->owner->config->vcpu_pcpu[v->vcpu_idx]].cur_vcpu,
+                               __ATOMIC_ACQUIRE) != v) {
+        for (u32 j = 0; j < 3U; j++) {
+            u64 old = __atomic_load_n(&v->arch.ich_lr[j + 1U], __ATOMIC_RELAXED);
+            u32 h[1];
+            u32 n1;
+
+            lr[j] = old;
+            if (vgic_lr_clear(&lr[j], 1U, base, mask, st, h, &n1) == 0U ||
+                !__atomic_compare_exchange_n(&v->arch.ich_lr[j + 1U], &old, lr[j], false,
+                                             __ATOMIC_RELAXED, __ATOMIC_RELAXED)) {
+                lr[j] = 0ULL;           /* unchanged, or saved anew: leave it */
+                continue;
+            }
+            changed |= 1U << j;
+            if (n1 != 0U)
+                hw[nh++] = h[0];
+        }
+    } else {
+        return 0U;
+    }
+    for (u32 i = 0; i < nh; i++)
+        gic_spi_clear_active(hw[i]);
+    for (u32 j = 0; j < 3U; j++) {
+        if ((changed & (1U << j)) == 0U)
+            lr[j] = 0ULL;               /* report only the slots changed here */
+        else if ((lr[j] >> 62) == 0ULL)
+            *freed = true;
+    }
+    return vgic_lr_completed(lr, 3U, v->owner->arch.vgicd.resample, done);
+}
+
 bool vgic_spi_any(struct vcpu *v)
 {
     for (u32 w = 0; w < VGIC_SPI_WORDS; w++)

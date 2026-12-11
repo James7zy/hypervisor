@@ -89,6 +89,27 @@ int vgic_lr_deactivate(u64 *lr, u32 nlr, u32 vintid)
     return -1;
 }
 
+u32 vgic_lr_clear(u64 *lr, u32 nlr, u32 base, u32 mask, u64 st, u32 *hw, u32 *nh)
+{
+    u32 changed = 0U;
+
+    *nh = 0U;
+    for (u32 i = 0; i < nlr; i++) {
+        u32 id = (u32)(lr[i] & ICH_LR_VINTID_MASK);
+
+        if ((lr[i] & st) == 0ULL || id < base || id - base >= 32U ||
+            (mask & (1U << (id - base))) == 0U)
+            continue;
+        lr[i] &= ~st;
+        changed |= 1U << i;
+        if (lr_free(lr[i]) && (lr[i] & ICH_LR_HW) != 0ULL) {
+            hw[(*nh)++] = (u32)(lr[i] >> ICH_LR_PINTID_SHIFT) & 0x1FFFU;
+            lr[i] = 0ULL;
+        }
+    }
+    return changed;
+}
+
 u32 vgic_ap_running_prio(const u32 *ap, u32 nreg, u32 prebits)
 {
     for (u32 i = 0; i < nreg; i++) {

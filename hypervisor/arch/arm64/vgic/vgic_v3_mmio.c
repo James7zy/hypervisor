@@ -102,7 +102,25 @@ struct vgic_post {
     u32  pend_base;          /* GICD_ISPENDR: SPIs pend_base + n, for each */
     u32  pend;               /* bit n set, are made pending */
     bool lpis_enabled;       /* a GICR_CTLR set EnableLPIs */
+    bool refill;             /* ICPENDR/ICACTIVER emptied a list register */
+    u32  nd;                 /* level lines they completed, for resample */
+    u32  done[3U * VCPUS_PER_VM];
 };
+
+/* ICPENDR/ICACTIVER on the copies already in list registers: every vCPU
+ * of m for the distributor (one NULL), `one` for its redistributor. */
+static void lr_clear(struct vm *m, struct vcpu *one, u32 base, u32 mask, bool active,
+                     struct vgic_post *post)
+{
+    for (u32 i = 0; i < (u32)VCPUS_PER_VM; i++) {
+        struct vcpu *v = one != NULL ? one : &m->vcpu[i];
+
+        post->nd += vgic_lr_clear_vcpu(v, base, mask, active, &post->done[post->nd],
+                                       &post->refill);
+        if (one != NULL)
+            break;
+    }
+}
 
 static void vgic_post_flush(struct vcpu *v)
 {
@@ -169,7 +187,9 @@ static void vgic_post_run(struct vgic_post *p)
         else
             vgic_inject_spi(&p->m->vcpu[vgicd_spi_target(p->m, id)], id);
     }
-    if (p->spi_enabled)
+    for (u32 i = 0; i < p->nd; i++)
+        virq_eoi(p->m, p->done[i]);
+    if (p->spi_enabled || p->refill)
         vgic_vm_refill(p->m);
     if (p->lpis_enabled)
         vits_lpis_enabled(p->m);
@@ -280,13 +300,20 @@ static void vgicd_write(struct vgicv3_dist *d, u64 off, u32 val, u8 size,
                     gic_spi_clear_active(phys);
             }
         }
+        lr_clear(m, NULL, idx * 32U, idx != 0U ? val : 0U, false, post);
         return;
     }
-    /* shortcut: ISACTIVER/ICACTIVER writes are ignored (Linux writes
-     * ICACTIVER only to clear lines at boot, inactive here: a new guest's
-     * vCPUs start with blank list registers); make them act on the list
-     * registers if a guest sets or clears active at run time. */
-    if (off >= VGICD_ISACTIVER_BASE && off <= VGICD_ICACTIVER_END)
+    /* ICACTIVER deactivates the copies in list registers.
+     * shortcut: ISACTIVER is ignored (no guest makes an interrupt Active
+     * by hand; Linux only does so as a KVM host); place an Active copy if
+     * one does. */
+    if (off >= VGICD_ICACTIVER_BASE && off <= VGICD_ICACTIVER_END) {
+        u32 idx = reg_index(off, VGICD_ICACTIVER_BASE);
+
+        lr_clear(m, NULL, idx * 32U, idx != 0U ? val : 0U, true, post);
+        return;
+    }
+    if (off >= VGICD_ISACTIVER_BASE && off <= VGICD_ISACTIVER_END)
         return;
     if (off >= VGICD_IPRIORITYR_BASE && off <= VGICD_IPRIORITYR_END) {
         d->ipriorityr[reg_index(off, VGICD_IPRIORITYR_BASE)] = val; return;
@@ -498,9 +525,12 @@ static void vgicr_write_sgi(u32 pcpu, struct vgicv3_redist *r, u64 off, u32 val,
         break;
     case VGICR_ICPENDR0:
         vgic_sgi_clear_pending(&m->vcpu[cpu], (u16)val);
+        lr_clear(m, &m->vcpu[cpu], 0U, val, false, post);
+        break;
+    case VGICR_ICACTIVER0:
+        lr_clear(m, &m->vcpu[cpu], 0U, val, true, post);
         break;
     case VGICR_ISACTIVER0:     /* ignored, as GICD_ISACTIVER (shortcut there) */
-    case VGICR_ICACTIVER0:
         break;
     case VGICR_ICFGR0:     break;   /* SGIs RO */
     case VGICR_ICFGR1:     r->icfgr1 = val; break;

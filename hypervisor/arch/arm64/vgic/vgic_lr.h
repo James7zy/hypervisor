@@ -37,6 +37,14 @@ void vgic_lr_mark_resample(u64 *lr, u32 nlr, const u64 *resample);
  * no effect). */
 int vgic_lr_deactivate(u64 *lr, u32 nlr, u32 vintid);
 
+/* GICD/GICR ICPENDR (st = Pending) or ICACTIVER (st = Active): clear st
+ * in each slot whose vINTID is base + n for a bit n set in mask. A slot
+ * left Invalid that was hardware-linked becomes 0 and its pINTID goes to
+ * hw[] (EL2 acked that physical SPI, so it must be deactivated); a
+ * software one keeps its EOI for vgic_lr_completed. Returns a bitmask of
+ * the slots changed; hw holds nlr entries. */
+u32 vgic_lr_clear(u64 *lr, u32 nlr, u32 base, u32 mask, u64 st, u32 *hw, u32 *nh);
+
 /* Running priority of a virtual CPU interface: the group priority of the
  * lowest set bit across ap[0..nreg) (each ICH_AP0Rn | ICH_AP1Rn), bit n
  * meaning priority n << (8 - prebits); 0xFF when none is active. */
