@@ -15,6 +15,7 @@
 #include <vm.h>
 #include <vm_config.h>
 #include <spinlock.h>
+#include <sched.h>               /* sched_wake */
 #include <gic_v3.h>              /* gic_ppi_set_enable (physical PPI rearm) */
 #include <mmio.h>                /* struct mmio_access, mmio_handler_t, bus */
 #include "vgic_v3_mmio.h"
@@ -128,8 +129,10 @@ void vgic_vm_refill(struct vm *m)
 
 static void vgic_post_run(struct vgic_post *p)
 {
-    if (p->drain != NULL)
+    if (p->drain != NULL) {
         vgic_post_flush(p->drain);
+        sched_wake(p->drain);         /* a BLOCKED one not current there */
+    }
     /* A pending SPI follows its new route. One already in the old vCPU's
      * LRs (pending or active) finishes there; if that vCPU CPU_OFFs first,
      * vgic_cpu_off hands it on. */
@@ -440,16 +443,16 @@ static void vgicr_write_rd(struct vm *m, struct vgicv3_redist *r, u64 off, u64 v
     }
 }
 
-static u32 vgicr_read_sgi(struct vgicv3_redist *r, u64 off)
+static u32 vgicr_read_sgi(struct vcpu *v, struct vgicv3_redist *r, u64 off)
 {
     switch (off) {
     case VGICR_IGROUPR0:   return r->igroupr0;
     case VGICR_ISENABLER0: return r->isenabler0;
     case VGICR_ICENABLER0: return r->isenabler0;
-    case VGICR_ISPENDR0:   return r->ispendr0;
-    case VGICR_ICPENDR0:   return r->ispendr0;
-    case VGICR_ISACTIVER0: return r->isactiver0;
-    case VGICR_ICACTIVER0: return r->isactiver0;
+    case VGICR_ISPENDR0:   return vgic_ppi_state(v, false);
+    case VGICR_ICPENDR0:   return vgic_ppi_state(v, false);
+    case VGICR_ISACTIVER0: return vgic_ppi_state(v, true);
+    case VGICR_ICACTIVER0: return vgic_ppi_state(v, true);
     case VGICR_ICFGR0:     return 0xAAAAAAAAU;   /* SGIs edge-triggered, RO */
     case VGICR_ICFGR1:     return r->icfgr1;
     default:
@@ -482,13 +485,23 @@ static void vgicr_write_sgi(u32 pcpu, struct vgicv3_redist *r, u64 off, u32 val,
         }
         break;
     case VGICR_ICENABLER0: r->isenabler0 &= ~val; break;  /* clear */
-    case VGICR_ISPENDR0:   r->ispendr0   |= val; break;
+    case VGICR_ISPENDR0:
+        /* an SGI pends as if sent; shortcut: a PPI's is ignored (its
+         * sources are the vtimer, injected by EL2); queue it when a guest
+         * pends a PPI by hand. */
+        if ((val & 0xFFFFU) != 0U) {
+            vgic_sgi_putback(&m->vcpu[cpu], (u16)val);
+            /* no kick to an OFF vCPU's parked pCPU (see vgic_inject_spi) */
+            if (__atomic_load_n(&m->vcpu[cpu].state, __ATOMIC_ACQUIRE) != VCPU_OFF)
+                post->drain = &m->vcpu[cpu];
+        }
+        break;
     case VGICR_ICPENDR0:
-        r->ispendr0 &= ~val;
         vgic_sgi_clear_pending(&m->vcpu[cpu], (u16)val);
         break;
-    case VGICR_ISACTIVER0: r->isactiver0 |= val; break;
-    case VGICR_ICACTIVER0: r->isactiver0 &= ~val; break;
+    case VGICR_ISACTIVER0:     /* ignored, as GICD_ISACTIVER (shortcut there) */
+    case VGICR_ICACTIVER0:
+        break;
     case VGICR_ICFGR0:     break;   /* SGIs RO */
     case VGICR_ICFGR1:     r->icfgr1 = val; break;
     default:
@@ -532,7 +545,7 @@ static int vgicr_mmio_handler(struct mmio_access *acc, void *ctx)
         else
             vgicr_write_rd(m, r, off, acc->data, acc->size, &post);
     } else {
-        acc->data = sgi ? vgicr_read_sgi(r, off)
+        acc->data = sgi ? vgicr_read_sgi(&m->vcpu[cpu], r, off)
                         : vgicr_read_rd(m, r, cpu, off, acc->size);
     }
     spin_unlock(&m->arch.vgic_lock);

@@ -143,8 +143,6 @@ struct vgicv3_redist {              /* one GICR shadow per vCPU */
     /* SGI frame */
     u32 igroupr0;
     u32 isenabler0;       /* PPI 27 enable lands here */
-    u32 ispendr0;
-    u32 isactiver0;
     u32 ipriorityr[8];    /* 8 regs x 4 INTIDs = 32 */
     u32 icfgr1;           /* PPIs (ICFGR0 = SGIs, RO edge) */
     u64 pendbaser;        /* kept for read-back only */

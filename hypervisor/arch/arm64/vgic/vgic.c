@@ -389,6 +389,23 @@ void vgic_cpu_off(void)
         virq_eoi(v->owner, done[i]);
 }
 
+/* The INTIDs base..base+31 in v's list registers in state `st`: live for
+ * the current vCPU, as last saved for the others. LR0 holds only PPIs. */
+static u32 lr_state_bits(struct vcpu *v, u32 base, u64 st)
+{
+    u32 word = 0U;
+
+    for (u32 j = base < 32U ? 0U : 1U; j < 4U; j++) {
+        u64 lr = v == current_vcpu() ? lr_get(j)
+                 : __atomic_load_n(&v->arch.ich_lr[j], __ATOMIC_RELAXED);
+        u32 id = (u32)(lr & ICH_LR_VINTID_MASK);
+
+        if ((lr & st) != 0ULL && id >= base && id < base + 32U)
+            word |= 1U << (id - base);
+    }
+    return word;
+}
+
 /* GICD_ISPENDR / ISACTIVER word `idx` of VM m (SPIs idx*32..+31), under
  * its vgic_lock: the copies waiting in pending sets, the list registers,
  * and for a passthrough SPI a physical pending EL2 has not yet taken.
@@ -411,14 +428,7 @@ u32 vgic_spi_state(struct vm *m, u32 idx, bool active)
             word |= (u32)(v->arch.spi_pend[base / 64U] >> (base % 64U));
             spin_unlock(&v->arch.spi_lock);
         }
-        for (u32 j = 1; j < 4U; j++) {
-            u64 lr = v == current_vcpu() ? lr_get(j)
-                     : __atomic_load_n(&v->arch.ich_lr[j], __ATOMIC_RELAXED);
-            u32 id = (u32)(lr & ICH_LR_VINTID_MASK);
-
-            if ((lr & st) != 0ULL && id >= base && id < base + 32U)
-                word |= 1U << (id - base);
-        }
+        word |= lr_state_bits(v, base, st);
     }
     if (!active) {
         for (u32 b = 0; b < 32U; b++) {
@@ -429,6 +439,17 @@ u32 vgic_spi_state(struct vm *m, u32 idx, bool active)
         }
     }
     return word;
+}
+
+/* GICR_ISPENDR0 / ISACTIVER0 of vCPU v (its SGIs and PPIs): SGIs still
+ * queued, and its list registers -- the same rules as vgic_spi_state. */
+u32 vgic_ppi_state(struct vcpu *v, bool active)
+{
+    u32 word = active ? 0U
+                      : (u32)__atomic_load_n(&v->arch.sgi_pending, __ATOMIC_RELAXED);
+
+    return word | lr_state_bits(v, 0U, active ? ICH_LR_STATE_ACTIVE
+                                              : ICH_LR_STATE_PENDING);
 }
 
 bool vgic_spi_any(struct vcpu *v)
