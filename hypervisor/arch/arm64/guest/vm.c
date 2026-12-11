@@ -92,6 +92,9 @@ undo:
  * VM is not running (ADR-0037), so nothing walks the tables meanwhile. */
 int vm_arch_destroy(struct vm *m)
 {
+    /* first: OP-TEE lets go of the pages its shadows point at */
+    if (BOARD_SMC_FIRMWARE != 0)
+        optee_vm_destroyed(m->id, smc_forward);     /* nothing unless a client */
     stage2_destroy(m);
     pt_mmio_vm_release(m);      /* its run-time devices are free */
     pt_pci_vm_release(m);       /* and its run-time ECAM window */

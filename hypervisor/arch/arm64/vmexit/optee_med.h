@@ -14,8 +14,8 @@ typedef void (*optee_fwd_fn)(u64 *x, u16 client);
 /* The EL2 conduit (vmexit.c). */
 void smc_forward(u64 *x, u16 client);
 
-/* CALL_WITH_ARGs in flight at once, and RPC argument pages (one per
- * thread): OP-TEE's QEMU build runs 2 threads. */
+/* Per VM: CALL_WITH_ARGs in flight at once, and RPC argument pages (one
+ * per thread): OP-TEE's QEMU build runs 2 threads per guest partition. */
 #define OPTEE_CALLS               2U
 
 /* What the mediator needs from the hypervisor: the conduit, the VM's RAM
@@ -41,5 +41,10 @@ bool optee_mediate(u64 *x, u32 vm_id, const struct optee_port *port);
  * as the hypervisor). Returns its x0: OK when registered; an OP-TEE built
  * without virtualization, or no Trusted OS, answers it as unknown. */
 u32 optee_vm_created(u32 vm_id, optee_fwd_fn fwd);
+
+/* vm_id is going: tell the Trusted OS (OP-TEE VM_DESTROYED, as the
+ * hypervisor) and drop its calls and RPC pages. Nothing for a VM that is
+ * not a client. */
+void optee_vm_destroyed(u32 vm_id, optee_fwd_fn fwd);
 
 #endif

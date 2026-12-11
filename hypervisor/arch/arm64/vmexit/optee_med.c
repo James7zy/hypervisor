@@ -27,6 +27,7 @@
 #define OPTEE_DISABLE_SHM_CACHE   OPTEE_FAST(10U)
 #define OPTEE_ENABLE_SHM_CACHE    OPTEE_FAST(11U)
 #define OPTEE_VM_CREATED          OPTEE_FAST(13U)
+#define OPTEE_VM_DESTROYED        OPTEE_FAST(14U)
 #define OPTEE_RETURN_FROM_RPC     0x32000003U
 #define OPTEE_CALL_WITH_ARG       0x32000004U
 
@@ -86,11 +87,21 @@ struct optee_call {
     u64 guest_buf_ptr;   /* that param's buf_ptr as the guest gave it */
 };
 
-static struct optee_call calls[OPTEE_CALLS];
+/* Every table is per VM: OP-TEE built for virtualization runs its threads
+ * per guest partition (each has its own .data/.bss, threads[] and their
+ * cached RPC argument pages included), so one VM never waits on another's
+ * calls, and a slot or shadow page never passes from one VM to another. */
+#ifndef CONFIG_NR_VMS
+#define CONFIG_NR_VMS 1
+#endif
+#define OPTEE_VMS ((u32)CONFIG_NR_VMS)
+
+static struct optee_call calls[OPTEE_VMS][OPTEE_CALLS];
 /* Each call's two shadow pages, and below each RPC argument page: taken at
- * the first std call, so none without OP-TEE's clients. Their addresses are
+ * the VM's first std call, so none without OP-TEE's clients; kept for good,
+ * and wiped when the VM goes (optee_vm_destroyed). Their addresses are
  * what OP-TEE reads. */
-static u8 *shadow[OPTEE_CALLS][2];
+static u8 *shadow[OPTEE_VMS][OPTEE_CALLS][2];
 static struct spinlock calls_lock = SPINLOCK_INIT;
 
 /* The pages OP-TEE took for RPC arguments (RPC_ALLOC), each the shadow of
@@ -98,14 +109,15 @@ static struct spinlock calls_lock = SPINLOCK_INIT;
  * until RPC_FREE or DISABLE_SHM_CACHE, so one per OP-TEE thread. */
 struct rpc_arg {
     bool used;
-    u32 vm_id;
     u64 cookie;
     u64 ipa;
 };
 
-static struct rpc_arg rpc_args[OPTEE_CALLS];
-static u8 *rpc_shadow[OPTEE_CALLS];
-static bool shadows_ready;
+static struct rpc_arg rpc_args[OPTEE_VMS][OPTEE_CALLS];
+static u8 *rpc_shadow[OPTEE_VMS][OPTEE_CALLS];
+static bool shadows_ready[OPTEE_VMS];
+/* VMs OP-TEE has as clients (VM_CREATED answered OK), until VM_DESTROYED */
+static bool clients[OPTEE_VMS];
 
 static bool take(u8 **pg, const struct optee_port *p)
 {
@@ -114,17 +126,18 @@ static bool take(u8 **pg, const struct optee_port *p)
     return *pg != NULL;
 }
 
-/* Every shadow page, taken once; a short pool leaves the rest for the next
- * call to take. Lock order: calls_lock, then the pool's (s2_op_lock). */
-static bool shadows_take(const struct optee_port *p)
+/* vm_id's shadow pages, taken once; a short pool leaves the rest for the
+ * next call to take. Lock order: calls_lock, then the pool's (s2_op_lock). */
+static bool shadows_take(u32 vm_id, const struct optee_port *p)
 {
     bool ok = true;
 
     spin_lock(&calls_lock);
-    for (u32 i = 0; i < OPTEE_CALLS && !shadows_ready && ok; i++)
-        ok = take(&shadow[i][0], p) && take(&shadow[i][1], p) && take(&rpc_shadow[i], p);
+    for (u32 i = 0; i < OPTEE_CALLS && !shadows_ready[vm_id] && ok; i++)
+        ok = take(&shadow[vm_id][i][0], p) && take(&shadow[vm_id][i][1], p) &&
+             take(&rpc_shadow[vm_id][i], p);
     if (ok)
-        shadows_ready = true;
+        shadows_ready[vm_id] = true;
     spin_unlock(&calls_lock);
     return ok;
 }
@@ -155,7 +168,7 @@ static void forward(u64 *x, u32 vm_id, optee_fwd_fn fwd, bool keep_x1)
     fwd(x, OPTEE_CLIENT(vm_id));
 }
 
-/* A FREE call made RUNNING for vm_id (want == CALL_FREE), or vm_id's call
+/* vm_id's FREE call made RUNNING (want == CALL_FREE), or its call
  * SUSPENDED on OP-TEE thread `thread` made RUNNING again; NULL if none. */
 static struct optee_call *call_take(u32 want, u32 vm_id, u32 thread)
 {
@@ -163,9 +176,9 @@ static struct optee_call *call_take(u32 want, u32 vm_id, u32 thread)
 
     spin_lock(&calls_lock);
     for (u32 i = 0; i < OPTEE_CALLS && c == NULL; i++) {
-        if (calls[i].state == want &&
-            (want == CALL_FREE || (calls[i].vm_id == vm_id && calls[i].thread == thread)))
-            c = &calls[i];
+        if (calls[vm_id][i].state == want &&
+            (want == CALL_FREE || calls[vm_id][i].thread == thread))
+            c = &calls[vm_id][i];
     }
     if (c != NULL) {
         c->state = CALL_RUNNING;
@@ -194,7 +207,7 @@ static u32 rpc_index(u32 vm_id, u64 cookie)
     u32 i;
 
     for (i = 0; i < OPTEE_CALLS; i++) {
-        if (rpc_args[i].used && rpc_args[i].vm_id == vm_id && rpc_args[i].cookie == cookie)
+        if (rpc_args[vm_id][i].used && rpc_args[vm_id][i].cookie == cookie)
             break;
     }
     return i;
@@ -217,10 +230,10 @@ static u32 rpc_add(u32 vm_id, u64 cookie, u64 ipa)
 
     spin_lock(&calls_lock);
     if (cookie != 0U && rpc_index(vm_id, cookie) == OPTEE_CALLS) {
-        for (i = 0; i < OPTEE_CALLS && rpc_args[i].used; i++) {
+        for (i = 0; i < OPTEE_CALLS && rpc_args[vm_id][i].used; i++) {
         }
         if (i < OPTEE_CALLS)
-            rpc_args[i] = (struct rpc_arg){ true, vm_id, cookie, ipa };
+            rpc_args[vm_id][i] = (struct rpc_arg){ true, cookie, ipa };
     }
     spin_unlock(&calls_lock);
     return i;
@@ -233,7 +246,7 @@ static void rpc_drop(u32 vm_id, u64 cookie)
     spin_lock(&calls_lock);
     i = rpc_index(vm_id, cookie);
     if (i < OPTEE_CALLS)
-        rpc_args[i].used = false;
+        rpc_args[vm_id][i].used = false;
     spin_unlock(&calls_lock);
 }
 
@@ -304,7 +317,7 @@ static bool xlate_arg(struct optee_call *c, u8 *const *sh, const struct optee_po
  * has no reserved SHM, so one there is not passed on. */
 static bool rpc_out(u32 vm_id, u32 i, const struct optee_port *p)
 {
-    u8 *a = rpc_shadow[i];
+    u8 *a = rpc_shadow[vm_id][i];
     const u32 n = ((const u32 *)a)[7];
 
     if (n > MSG_MAX_PARAMS)
@@ -316,7 +329,7 @@ static bool rpc_out(u32 vm_id, u32 i, const struct optee_port *p)
         if (type >= MSG_TYPE_TMEM_INPUT && type <= MSG_TYPE_TMEM_INOUT && q->a != 0U)
             return false;
     }
-    return p->copy(vm_id, rpc_args[i].ipa, a, MSG_HDR + n * MSG_PARAM, true) == 0;
+    return p->copy(vm_id, rpc_args[vm_id][i].ipa, a, MSG_HDR + n * MSG_PARAM, true) == 0;
 }
 
 /* SHM_ALLOC's answer g, the guest's buffer, into q as OP-TEE takes it: a
@@ -326,7 +339,7 @@ static bool shm_alloc(struct optee_call *c, struct msg_param *q, struct msg_para
                       const struct optee_port *p)
 {
     if (g->attr == (MSG_TYPE_TMEM_OUTPUT | MSG_ATTR_NONCONTIG)) {
-        if (!xlate_list(c, g, (u64 *)shadow[c - calls][1], p))
+        if (!xlate_list(c, g, (u64 *)shadow[c->vm_id][c - calls[c->vm_id]][1], p))
             return false;
     } else if (g->attr != MSG_TYPE_TMEM_OUTPUT || (g->a & (MSG_PAGE - 1U)) != 0U ||
                g->b > MSG_PAGE || p->ram_pa(c->vm_id, g->a, &g->a) != 0) {
@@ -349,16 +362,16 @@ static void rpc_in(struct optee_call *c, const struct optee_port *p)
 
     if (i == OPTEE_CALLS)
         return;                         /* not reached: only OP-TEE frees */
-    h = (u32 *)rpc_shadow[i];
+    h = (u32 *)rpc_shadow[c->vm_id][i];
     n = h[7] <= MSG_MAX_PARAMS ? h[7] : 0U;
-    if (p->copy(c->vm_id, rpc_args[i].ipa, gh, MSG_HDR, false) != 0)
+    if (p->copy(c->vm_id, rpc_args[c->vm_id][i].ipa, gh, MSG_HDR, false) != 0)
         return;
     for (u32 k = 0; k < n; k++) {
-        struct msg_param *q = (struct msg_param *)(rpc_shadow[i] + MSG_HDR + k * MSG_PARAM);
+        struct msg_param *q = (struct msg_param *)(rpc_shadow[c->vm_id][i] + MSG_HDR + k * MSG_PARAM);
         const u64 type = q->attr & MSG_ATTR_TYPE;
         struct msg_param g;
 
-        if (p->copy(c->vm_id, rpc_args[i].ipa + MSG_HDR + k * MSG_PARAM, &g, MSG_PARAM,
+        if (p->copy(c->vm_id, rpc_args[c->vm_id][i].ipa + MSG_HDR + k * MSG_PARAM, &g, MSG_PARAM,
                     false) != 0)
             return;
         if (h[0] == OPTEE_RPC_CMD_SHM_ALLOC && k == 0U) {
@@ -394,8 +407,8 @@ static void rpc_alloc_done(struct optee_call *c, const u64 *x, u64 *y,
     i = rpc_add(c->vm_id, cookie, ipa);
     if (i == OPTEE_CALLS)
         return;
-    y[1] = (u64)(uintptr_t)rpc_shadow[i] >> 32;
-    y[2] = (u64)(uintptr_t)rpc_shadow[i] & 0xFFFFFFFFULL;
+    y[1] = (u64)(uintptr_t)rpc_shadow[c->vm_id][i] >> 32;
+    y[2] = (u64)(uintptr_t)rpc_shadow[c->vm_id][i] & 0xFFFFFFFFULL;
     y[4] = cookie >> 32;
     y[5] = cookie & 0xFFFFFFFFULL;
 }
@@ -406,7 +419,7 @@ static void rpc_alloc_done(struct optee_call *c, const u64 *x, u64 *y,
  * OP-TEE, trusted, ends the call on them. */
 static void run(u64 *y, struct optee_call *c, const struct optee_port *p)
 {
-    u8 *const *sh = shadow[c - calls];
+    u8 *const *sh = shadow[c->vm_id][c - calls[c->vm_id]];
 
     for (;;) {
         u32 r;
@@ -466,7 +479,7 @@ static void std_call(u64 *x, u32 vm_id, const struct optee_port *p)
     u64 y[8] = { 0 };
     struct optee_call *c;
 
-    if (!shadows_take(p)) {
+    if (!shadows_take(vm_id, p)) {
         x[0] = OPTEE_RETURN_ENOTAVAIL;
         x[1] = 0;
         x[2] = 0;
@@ -492,7 +505,7 @@ static void std_call(u64 *x, u32 vm_id, const struct optee_port *p)
             return;
         }
         c->arg_ipa = ((u64)(u32)x[1] << 32) | (u32)x[2];
-        if (!xlate_arg(c, shadow[c - calls], p)) {
+        if (!xlate_arg(c, shadow[vm_id][c - calls[vm_id]], p)) {
             call_set(c, CALL_FREE);
             x[0] = OPTEE_RETURN_EBADADDR;
             x[1] = 0;
@@ -501,26 +514,65 @@ static void std_call(u64 *x, u32 vm_id, const struct optee_port *p)
             return;
         }
         y[0] = OPTEE_CALL_WITH_ARG;
-        y[1] = (u64)(uintptr_t)shadow[c - calls][0] >> 32;
-        y[2] = (u64)(uintptr_t)shadow[c - calls][0] & 0xFFFFFFFFULL;
+        y[1] = (u64)(uintptr_t)shadow[vm_id][c - calls[vm_id]][0] >> 32;
+        y[2] = (u64)(uintptr_t)shadow[vm_id][c - calls[vm_id]][0] & 0xFFFFFFFFULL;
     }
     run(y, c, p);
     for (u32 i = 0; i < 4U; i++)
         x[i] = y[i];
 }
 
+/* OP-TEE does not check for a client twice: a second VM_CREATED would
+ * build a second partition and leak the first, so a client is told once. */
 u32 optee_vm_created(u32 vm_id, optee_fwd_fn fwd)
 {
     u64 x[8] = { OPTEE_VM_CREATED, OPTEE_CLIENT(vm_id) };
 
+    if (vm_id >= OPTEE_VMS)
+        return OPTEE_RETURN_ENOTAVAIL;
+    /* Unlocked read: create and destroy of one VM run under its vm_lc_lock. */
+    if (clients[vm_id])
+        return OPTEE_RETURN_OK;
     fwd(x, OPTEE_HYP_CLIENT);
+    if ((u32)x[0] == OPTEE_RETURN_OK) {
+        spin_lock(&calls_lock);
+        clients[vm_id] = true;
+        spin_unlock(&calls_lock);
+    }
     return (u32)x[0];
+}
+
+/* OP-TEE frees the client's partition -- its threads, suspended ones too,
+ * and its sessions -- so its calls and RPC pages here go with it, and the
+ * shadows are wiped before another VM with this id takes them. The VM is
+ * not running (ADR-0037): no call of its is in flight. */
+void optee_vm_destroyed(u32 vm_id, optee_fwd_fn fwd)
+{
+    u64 x[8] = { OPTEE_VM_DESTROYED, OPTEE_CLIENT(vm_id) };
+
+    if (vm_id >= OPTEE_VMS || !clients[vm_id])
+        return;
+    fwd(x, OPTEE_HYP_CLIENT);
+    spin_lock(&calls_lock);
+    clients[vm_id] = false;
+    for (u32 i = 0; i < OPTEE_CALLS; i++) {
+        u8 *const pages[3] = { shadow[vm_id][i][0], shadow[vm_id][i][1], rpc_shadow[vm_id][i] };
+
+        calls[vm_id][i].state = CALL_FREE;
+        rpc_args[vm_id][i].used = false;
+        for (u32 k = 0; k < 3U; k++)
+            for (u32 b = 0; pages[k] != NULL && b < MSG_PAGE; b++)
+                pages[k][b] = 0;
+    }
+    spin_unlock(&calls_lock);
 }
 
 bool optee_mediate(u64 *x, u32 vm_id, const struct optee_port *port)
 {
     const optee_fwd_fn fwd = port->fwd;
 
+    if (vm_id >= OPTEE_VMS)
+        return false;
     switch ((u32)x[0]) {
     case OPTEE_CALL_WITH_ARG:
     case OPTEE_RETURN_FROM_RPC:
