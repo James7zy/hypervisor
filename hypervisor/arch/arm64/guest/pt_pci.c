@@ -21,6 +21,7 @@
 #include "../mmu/el2_mmu.h"
 
 #define PT_MAX 2U       /* vm_config_arch.pt_bdf[] */
+_Static_assert(PT_MAX < 32U, "guest_bdf: a free slot for a lent VF");
 _Static_assert(sizeof(((struct vm_config_arch *)0)->pt_bdf) == PT_MAX * sizeof(u32),
                "pt_bdf[] has PT_MAX entries");
 /* GPA = HPA for the BAR window; the VM's ECAM (BOARD_VPCI_ECAM) is
@@ -172,19 +173,40 @@ static const struct pci_pdev *pdev_of(u32 bdf)
  * that land on one slot are refused (take). pt_pci_dev_intx gives the VM
  * the line its slot names, whichever the host's is.
  * The SMMU and the physical ITS keep the host BDF.
- * shortcut: a lent VF whose function is not 0 (igb's second, stride 2)
- * sits where Linux does not look without function 0, and two VFs of one
- * slot cannot both go to one VM; put a VF at function 0 when a VM needs
- * one of those.
+ * A lent VF is seen at function 0 -- Linux looks at no other function
+ * of a slot without it -- of that slot, or of the next one `m` has free,
+ * wrapping at 32 (PT_MAX functions leave one free): a VF has no INTx, so
+ * its slot names nothing else, and two VFs of one slot both fit. A
+ * function assigned later that would be seen where a VF is, is refused
+ * (take); one at another function of its slot is not seen.
+ * shortcut: the VFs of a PF `m` holds do not make a slot taken (two
+ * SR-IOV PFs, and they come and go with VF Enable); the lent VF hides
+ * one of them then; check against the VF range at VF Enable when a board
+ * has two SR-IOV PFs.
  */
-static u16 guest_bdf(const struct pci_pdev *p)
+static u16 guest_bdf(const struct vm *m, const struct pci_pdev *p)
 {
-    u32 bus = p->bdf >> 8;
+    u32 bus = p->bdf >> 8, v = p->bdf & 0xFFU;
 
     for (u32 i = 0; bus != CONFIG_PCI_ROOT_BUS && i < pci_n_pdevs; i++)
-        if (pci_pdevs[i].sec == bus)
-            return (u16)((pci_pdevs[i].bdf & 0xF8U) | (p->bdf & 7U));
-    return p->bdf & 0xFFU;
+        if (pci_pdevs[i].sec == bus) {
+            v = (pci_pdevs[i].bdf & 0xF8U) | (p->bdf & 7U);
+            break;
+        }
+    if (p->vf != 0U) {
+        u32 slot = v >> 3, i = 0;
+
+        while (i < PT_MAX) {
+            if (vdevs[m->id][i].p != NULL && (vdevs[m->id][i].vbdf >> 3) == slot) {
+                slot = (slot + 1U) & 31U;
+                i = 0;
+            } else {
+                i++;
+            }
+        }
+        v = slot << 3;
+    }
+    return (u16)v;
 }
 
 /* `p` (pt_check passed) into slot k of `m`: DMA isolation first
@@ -195,7 +217,7 @@ static u16 guest_bdf(const struct pci_pdev *p)
  * was done undone, if the SMMU, the Stage-2 or the MMIO bus refused. */
 static int take(struct vm *m, u32 k, const struct pci_pdev *p)
 {
-    u16 vbdf = guest_bdf(p);
+    u16 vbdf = guest_bdf(m, p);
     u32 lo, hi;
 
     /* Two bridges with one slot number (root ports that are functions of
