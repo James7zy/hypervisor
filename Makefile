@@ -83,7 +83,7 @@ CFLAGS += -DCONFIG_GUEST_SVM=1 -DCONFIG_NR_VMS=2
 else ifeq ($(HV_GUEST),svm_tee_clients)
 # svm_dual with VM1 a TEE client (vm_configs.c): the OP-TEE two-client
 # check, under TF-A + OP-TEE only (test-svm-tee-clients-build).
-CFLAGS += -DCONFIG_GUEST_SVM=1 -DCONFIG_NR_VMS=2 -DCONFIG_SVM_TEE_CLIENTS=1
+CFLAGS += -DCONFIG_GUEST_SVM=1 -DCONFIG_NR_VMS=2 -DCONFIG_TEE_CLIENTS=1
 else ifeq ($(HV_GUEST),svm_ctxsw)
 # M11 slice A ctxsw detector: shared-affinity data (see vm_configs.c); only
 # make test-qemu-ctxsw builds this profile.
@@ -145,6 +145,10 @@ CFLAGS += -Itests/x86
 else ifeq ($(HV_GUEST),linux)
 # ADR-0038: VM2 is post-launched (the device model creates it).
 CFLAGS += -DCONFIG_NR_VMS=3
+else ifeq ($(HV_GUEST),linux_tee_clients)
+# linux with VM1 a TEE client and an OP-TEE node in VM0's and VM1's guest
+# DTB: both Linux VMs reach OP-TEE, under TF-A + OP-TEE only.
+CFLAGS += -DCONFIG_NR_VMS=3 -DCONFIG_TEE_CLIENTS=1
 else ifeq ($(HV_GUEST),linux_smmu)
 # linux plus the SMMUv3 and the PCIe scan (make test-linux:
 # QEMU -M virt,iommu=smmuv3,highmem-ecam=off, LINUX_QEMU_ARGS). The image
@@ -156,7 +160,7 @@ else ifeq ($(HV_GUEST),linux_smmu)
 CFLAGS += -DCONFIG_NR_VMS=3 -DCONFIG_ARM_SMMUV3=1 -DCONFIG_IOMMU_POOL_PAGES=80 \
           -DCONFIG_PGTABLE_POOL_PAGES=192
 else
-$(error HV_GUEST must be 'linux', 'linux_smmu', 'svm', 'svm_dual', 'svm_tee_clients', 'svm_ctxsw', 'svm_xvm', 'svm_xvm2', 'svm_s2perm', 'svm_carveout', 'svm_serror', 'svm_wx', 'svm_fwb', 'svm_ptdev', 'svm_smmu', 'svm_x86', 'svm_x86_pt' or 'svm_x86_wx')
+$(error HV_GUEST must be 'linux', 'linux_smmu', 'linux_tee_clients', 'svm', 'svm_dual', 'svm_tee_clients', 'svm_ctxsw', 'svm_xvm', 'svm_xvm2', 'svm_s2perm', 'svm_carveout', 'svm_serror', 'svm_wx', 'svm_fwb', 'svm_ptdev', 'svm_smmu', 'svm_x86', 'svm_x86_pt' or 'svm_x86_wx')
 endif
 
 ASFLAGS := -g

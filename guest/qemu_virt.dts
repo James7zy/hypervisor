@@ -60,6 +60,17 @@
 #endif
     };
 
+#if defined(CONFIG_TEE_CLIENTS) && HV_VM <= 1
+    /* the TEE clients' OP-TEE (HV_GUEST=linux_tee_clients): smc reaches
+     * it through the hypervisor's mediator. */
+    firmware {
+        optee {
+            compatible = "linaro,optee-tz";
+            method = "smc";
+        };
+    };
+#endif
+
     psci {
         compatible = "arm,psci-1.0", "arm,psci-0.2";
         method = "hvc";

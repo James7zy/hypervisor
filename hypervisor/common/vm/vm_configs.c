@@ -83,7 +83,7 @@ const struct vm_config vm_configs[NR_VMS] = {
     [1] = { .arch.vmid = 2, .entry = BOARD_SVM_ENTRY, .mem_base = BOARD_SVM_MEM_BASE,
             .ram_pa = BOARD_SVM2_RAM_PA, .mem_size = BOARD_SVM_MEM_SIZE,
             .arch.bootinfo_ipa = 0,
-#ifdef CONFIG_SVM_TEE_CLIENTS
+#ifdef CONFIG_TEE_CLIENTS
             .arch.tee_client = true,    /* tests/svm/cases/tee_clients.c */
 #endif
 #ifdef CONFIG_SVM_XVM2
@@ -154,6 +154,9 @@ const struct vm_config vm_configs[NR_VMS] = {
 #endif
 #ifdef BOARD_LINUX2_PT
             BOARD_LINUX2_PT,        /* a PCI function behind the SMMU */
+#endif
+#ifdef CONFIG_TEE_CLIENTS
+            .arch.tee_client = true,    /* HV_GUEST=linux_tee_clients */
 #endif
             VM_VUART_CONFIG, VM_VWDT_CONFIG },
 #endif
