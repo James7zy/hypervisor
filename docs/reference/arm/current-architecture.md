@@ -727,7 +727,7 @@ VM 取得焦点时（`vm_console`、退出 shell）先把它攒着的半行原�
 
 ## 6. 跨核电源管理
 
-- `PSCI_CPU_OFF` 先由 `vgic_cpu_off` 转交 LR1..LR3 里的 SPI：pending 的重新投给路由目标，Active 的 deactivate（直通的在分发器上，电平线走 resample）。下次 CPU_ON 时 `vgic_init` 会清空 LR，所以必须在这之前转交。之后只停当前 vCPU（`VCPU_OFF`），pCPU 回到 `sched_loop` 继续跑别的 vCPU；兄弟 vCPU 的
+- `PSCI_CPU_OFF` 先由 `vgic_cpu_off` 转交 LR1..LR3 里的 SPI：pending 的重新投给路由目标，Active 的 deactivate（直通的在分发器上，电平线走 resample）。下次 CPU_ON 时 `vgic_init` 会清空 LR，所以必须在这之前转交；仍路由给自己的 SPI 只放回自己的 pending 集合。SPI/LPI pending 集合跨 CPU_OFF/CPU_ON 保留（只在 `vcpu_arch_destroy` 和 LPI 复位时清），vCPU 处于 OFF/ON_PENDING 时 `vgic_flush` 不动它们。之后只停当前 vCPU（`VCPU_OFF`），pCPU 回到 `sched_loop` 继续跑别的 vCPU；兄弟 vCPU 的
   `CPU_ON` 可以再把它拉起。
 - `SYSTEM_OFF` / `SYSTEM_RESET` 停整个 VM：`vm_guest_stop` 把各 vCPU 置 OFF、踢同 VM 的其它 pCPU，并经
   lifeline 通知 Service VM（ADR-0040）。DM 拉起的 VM 由 DM 复位或销毁；配置了启动窗口的静态 VM1 由

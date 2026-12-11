@@ -44,7 +44,7 @@ guest 改 `GICD_IROUTER` 时，已经进了旧 vCPU LR 的 SPI 留在原地完�
 
 ## 不做
 
-- 仍然路由给这个 vCPU 自己的 SPI：本地 flush 会把它放回这个 vCPU 自己的 LR，下次 CPU_ON 时被 `vgic_init` 清掉；如果是直通 SPI，物理上会一直 Active 到 unbind。这和本片之前一样，而 Linux 会先改路由，代码里有 `shortcut:` 注释。真实 GIC 会把它留在分发器上，等有 guest 在中断仍路由给自己时就下线 CPU，再做。
+- 仍然路由给这个 vCPU 自己的 SPI：本地 flush 会把它放回这个 vCPU 自己的 LR，下次 CPU_ON 时被 `vgic_init` 清掉；如果是直通 SPI，物理上会一直 Active 到 unbind。这和本片之前一样，而 Linux 会先改路由，代码里有 `shortcut:` 注释。真实 GIC 会把它留在分发器上，等有 guest 在中断仍路由给自己时就下线 CPU，再做。（已由 [OFF vCPU 的 pending 一片](2026-12-11-arm-vgic-off-pending.md) 补上。）
 - LR 里的 SGI 和 LPI 直接丢弃。LPI 要按 ITS collection 重新找目标，本片不做。
 - LR0（vtimer PPI 和 vCPU 自己的 PPI）不处理：它们属于这个 vCPU，CPU_ON 时本来就重置。
 - 直通 SPI 在旧 pCPU 上被 ack，转交后由目标 pCPU 经 HW 链接 deactivate。这种跨 PE 的 deactivate 在 GIC-600（RK3588）上没有验证（改路由的已有路径也依赖同一假设）。用 `GICD_ICACTIVER` 从任意 PE deactivate 在架构上是允许的。
