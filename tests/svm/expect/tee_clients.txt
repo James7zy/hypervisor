@@ -1,0 +1,16 @@
+[hv] optee: VM0 registered
+[hv] optee: VM1 registered
+TC: vm1 boot 1: session opened, invoked, closed
+TC: vm1 boot 1: OP-TEE asked this VM for a TA
+TC: vm1 boot 1: both threads left in an RPC
+TC: vm1 boot 1: a third call: ETHREAD_LIMIT
+SVM HVC: done (x1=0x100)
+TC: vm0 session while VM1 holds its threads
+TC: vm0 VM1 paused
+TC: vm0 VM1 quiesced
+TC: vm0 VM1 reset
+TC: vm0 VM1 started
+TC: vm1 boot 2: session opened, invoked, closed
+TC: vm0 VM1 destroyed
+TC: vm0 session after VM1 is gone
+SVM HVC: done (x1=0x0)

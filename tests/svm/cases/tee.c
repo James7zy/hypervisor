@@ -268,6 +268,7 @@ static void check(int cond, const char *what)
     svm_puts(cond ? what : "SVM: CHECK FAILED\n");
 }
 
+#ifndef TEE_CLIENTS     /* tee_clients.c has its own */
 void SVM_ENTRY _start(void)
 {
     check(svm_smc(OPTEE_GET_SHM_CONFIG, 0) == OPTEE_ENOTAVAIL,
@@ -309,3 +310,4 @@ void SVM_ENTRY _start(void)
           "SVM: tee: Trusted App refused\n");
     svm_done(svm_hvc(PSCI_VERSION, 0));
 }
+#endif

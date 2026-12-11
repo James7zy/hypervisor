@@ -80,6 +80,10 @@ ifeq ($(HV_GUEST),svm)
 CFLAGS += -DCONFIG_GUEST_SVM=1
 else ifeq ($(HV_GUEST),svm_dual)
 CFLAGS += -DCONFIG_GUEST_SVM=1 -DCONFIG_NR_VMS=2
+else ifeq ($(HV_GUEST),svm_tee_clients)
+# svm_dual with VM1 a TEE client (vm_configs.c): the OP-TEE two-client
+# check, under TF-A + OP-TEE only (test-svm-tee-clients-build).
+CFLAGS += -DCONFIG_GUEST_SVM=1 -DCONFIG_NR_VMS=2 -DCONFIG_SVM_TEE_CLIENTS=1
 else ifeq ($(HV_GUEST),svm_ctxsw)
 # M11 slice A ctxsw detector: shared-affinity data (see vm_configs.c); only
 # make test-qemu-ctxsw builds this profile.
@@ -152,7 +156,7 @@ else ifeq ($(HV_GUEST),linux_smmu)
 CFLAGS += -DCONFIG_NR_VMS=3 -DCONFIG_ARM_SMMUV3=1 -DCONFIG_IOMMU_POOL_PAGES=80 \
           -DCONFIG_PGTABLE_POOL_PAGES=192
 else
-$(error HV_GUEST must be 'linux', 'linux_smmu', 'svm', 'svm_dual', 'svm_ctxsw', 'svm_xvm', 'svm_xvm2', 'svm_s2perm', 'svm_carveout', 'svm_serror', 'svm_wx', 'svm_fwb', 'svm_ptdev', 'svm_smmu', 'svm_x86', 'svm_x86_pt' or 'svm_x86_wx')
+$(error HV_GUEST must be 'linux', 'linux_smmu', 'svm', 'svm_dual', 'svm_tee_clients', 'svm_ctxsw', 'svm_xvm', 'svm_xvm2', 'svm_s2perm', 'svm_carveout', 'svm_serror', 'svm_wx', 'svm_fwb', 'svm_ptdev', 'svm_smmu', 'svm_x86', 'svm_x86_pt' or 'svm_x86_wx')
 endif
 
 ASFLAGS := -g
@@ -198,14 +202,14 @@ SVM_CFLAGS := -ffreestanding -nostdlib -nostartfiles -fno-pic -fno-pie \
               -Wall -Wextra -Werror -O2 -g -Ihypervisor/include
 # Bare-metal SVM test guests: one shared runtime, one binary per case
 # (tests/svm/cases/<case>.c -> $(BUILD_DIR)/svm/svm-<case>.bin).
-SVM_CASES  := basic release sysoff sysoff_peer vtimer wfi vm1 traps psci ctxsw preempt hcall s2fault mmio_isv0 mmio_isv0_mmu mmio_isv0_hold pause_confirm pause_smp pause_timer pause_dual pause_fault ioreq mmio_fwd serror survivor lifecycle mmio_pt smmu smmu_unassigned throttle sbuf bench bench_ctxsw regtrap setway mops tee
+SVM_CASES  := basic release sysoff sysoff_peer vtimer wfi vm1 traps psci ctxsw preempt hcall s2fault mmio_isv0 mmio_isv0_mmu mmio_isv0_hold pause_confirm pause_smp pause_timer pause_dual pause_fault ioreq mmio_fwd serror survivor lifecycle mmio_pt smmu smmu_unassigned throttle sbuf bench bench_ctxsw regtrap setway mops tee tee_clients
 SVM_BINS   := $(SVM_CASES:%=$(BUILD_DIR)/svm/svm-%.bin)
 SVM_COMMON := tests/svm/svm_lib.c tests/svm/svm_vectors.S
 
 HOST_CC    := cc
 
 .PHONY: all run clean defconfig menuconfig help svm check-offsets host-test check-arch-boundary irqinj \
-	test-svm-build test-svm-dual-build test-qemu test-qemu-vtimer \
+	test-svm-build test-svm-dual-build test-svm-tee-clients-build test-qemu test-qemu-vtimer \
 	test-qemu-traps test-qemu-setway test-qemu-regtrap test-qemu-mops test-qemu-tee test-qemu-psci test-qemu-dual test-qemu-shell \
 	test-qemu-ctxsw test-qemu-preempt test-qemu-hcall test-qemu-ioreq test-qemu-mmio-fwd test-qemu-pause-confirm \
 	test-qemu-pause-confirm-xvm2 test-qemu-hcall-xvm2 test-qemu-lifecycle test-qemu-lifecycle-xvm2 test-qemu-pause-smp \
@@ -272,7 +276,8 @@ $(BUILD_DIR)/svm/svm-ioreq.elf: SVM_CFLAGS += -mgeneral-regs-only
 # The MMIO-forwarding guest polls the shared page; keep the slot loop off FP/SIMD too.
 $(BUILD_DIR)/svm/svm-mmio_fwd.elf: SVM_CFLAGS += -mgeneral-regs-only
 # The OP-TEE guest builds its messages in loops; it never enables FP either.
-$(BUILD_DIR)/svm/svm-tee.elf: SVM_CFLAGS += -mgeneral-regs-only
+$(BUILD_DIR)/svm/svm-tee.elf $(BUILD_DIR)/svm/svm-tee_clients.elf: SVM_CFLAGS += -mgeneral-regs-only
+$(BUILD_DIR)/svm/svm-tee_clients.elf: tests/svm/cases/tee.c
 # the sample sort and the slot access stay off FP/SIMD.
 $(BUILD_DIR)/svm/svm-bench.elf $(BUILD_DIR)/svm/svm-bench_ctxsw.elf: SVM_CFLAGS += -mgeneral-regs-only
 
@@ -1426,6 +1431,11 @@ TEST_DUAL_BUILD_DIR := build/test-svm-dual
 
 test-svm-dual-build:
 	$(MAKE) BUILD_DIR=$(TEST_DUAL_BUILD_DIR) HV_GUEST=svm_dual all svm
+
+# two OP-TEE clients (tee_clients.c); run under TF-A + OP-TEE, which the
+# tree does not carry -- not part of make test.
+test-svm-tee-clients-build:
+	$(MAKE) BUILD_DIR=build/test-svm-tee-clients HV_GUEST=svm_tee_clients all svm
 
 test-qemu: test-svm-build
 	LINUX_IMAGE= HYPERVISOR_ELF=$(TEST_BUILD_DIR)/hypervisor.elf \

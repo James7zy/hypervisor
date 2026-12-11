@@ -83,6 +83,9 @@ const struct vm_config vm_configs[NR_VMS] = {
     [1] = { .arch.vmid = 2, .entry = BOARD_SVM_ENTRY, .mem_base = BOARD_SVM_MEM_BASE,
             .ram_pa = BOARD_SVM2_RAM_PA, .mem_size = BOARD_SVM_MEM_SIZE,
             .arch.bootinfo_ipa = 0,
+#ifdef CONFIG_SVM_TEE_CLIENTS
+            .arch.tee_client = true,    /* tests/svm/cases/tee_clients.c */
+#endif
 #ifdef CONFIG_SVM_XVM2
             /* Survivor profile (M11 C): BOTH pCPUs shared 2x2-on-2, VM1 vCPU1
              * on pCPU1 — the pCPU whose sibling survives the SYSTEM_OFF

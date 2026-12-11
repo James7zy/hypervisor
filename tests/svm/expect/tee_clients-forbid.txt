@@ -1,0 +1,4 @@
+SVM: CHECK FAILED
+[hv] optee: no room
+refused
+[hv] SMC func_id=0x
