@@ -389,6 +389,48 @@ void vgic_cpu_off(void)
         virq_eoi(v->owner, done[i]);
 }
 
+/* GICD_ISPENDR / ISACTIVER word `idx` of VM m (SPIs idx*32..+31), under
+ * its vgic_lock: the copies waiting in pending sets, the list registers,
+ * and for a passthrough SPI a physical pending EL2 has not yet taken.
+ * shortcut: a vCPU running on another pCPU is read from the list
+ * registers it last saved, so a read may lag that vCPU by one exit; ask
+ * its pCPU when a guest polls another CPU's state in a tight loop. */
+u32 vgic_spi_state(struct vm *m, u32 idx, bool active)
+{
+    u32 base = idx * 32U;
+    u32 word = 0U;
+    u64 st = active ? ICH_LR_STATE_ACTIVE : ICH_LR_STATE_PENDING;
+
+    if (idx == 0U || base >= VGIC_SPI_WORDS * 64U)
+        return 0U;
+    for (u32 i = 0; i < (u32)VCPUS_PER_VM; i++) {
+        struct vcpu *v = &m->vcpu[i];
+
+        if (!active) {
+            spin_lock(&v->arch.spi_lock);
+            word |= (u32)(v->arch.spi_pend[base / 64U] >> (base % 64U));
+            spin_unlock(&v->arch.spi_lock);
+        }
+        for (u32 j = 1; j < 4U; j++) {
+            u64 lr = v == current_vcpu() ? lr_get(j)
+                     : __atomic_load_n(&v->arch.ich_lr[j], __ATOMIC_RELAXED);
+            u32 id = (u32)(lr & ICH_LR_VINTID_MASK);
+
+            if ((lr & st) != 0ULL && id >= base && id < base + 32U)
+                word |= 1U << (id - base);
+        }
+    }
+    if (!active) {
+        for (u32 b = 0; b < 32U; b++) {
+            u32 phys = base + b < 1020U ? vgicd_spi_phys(m, base + b) : 0U;
+
+            if (phys != 0U && gic_spi_pending(phys))
+                word |= 1U << b;
+        }
+    }
+    return word;
+}
+
 bool vgic_spi_any(struct vcpu *v)
 {
     for (u32 w = 0; w < VGIC_SPI_WORDS; w++)

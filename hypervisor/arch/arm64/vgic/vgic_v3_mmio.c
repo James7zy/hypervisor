@@ -46,7 +46,7 @@ static u32 reg_index(u64 off, u32 base)
     return (u32)((off - base) / 4U);
 }
 
-static u32 vgicd_read(const struct vm *m, struct vgicv3_dist *d, u64 off, u8 size)
+static u32 vgicd_read(struct vm *m, struct vgicv3_dist *d, u64 off, u8 size)
 {
     /* IROUTER is 64-bit; Linux may also read it as two 32-bit halves. */
     if (off >= VGICD_IROUTER_BASE && off <= VGICD_IROUTER_END) {
@@ -72,14 +72,16 @@ static u32 vgicd_read(const struct vm *m, struct vgicv3_dist *d, u64 off, u8 siz
         return d->enabled[reg_index(off, VGICD_ISENABLER_BASE)];
     if (off >= VGICD_ICENABLER_BASE && off <= VGICD_ICENABLER_END)
         return d->enabled[reg_index(off, VGICD_ICENABLER_BASE)];
+    /* Pending and active read the SPIs' state where it lives (word 0,
+     * SGIs and PPIs, is RES0 with ARE). */
     if (off >= VGICD_ISPENDR_BASE && off <= VGICD_ISPENDR_END)
-        return d->ispend[reg_index(off, VGICD_ISPENDR_BASE)];
+        return vgic_spi_state(m, reg_index(off, VGICD_ISPENDR_BASE), false);
     if (off >= VGICD_ICPENDR_BASE && off <= VGICD_ICPENDR_END)
-        return d->ispend[reg_index(off, VGICD_ICPENDR_BASE)];
+        return vgic_spi_state(m, reg_index(off, VGICD_ICPENDR_BASE), false);
     if (off >= VGICD_ISACTIVER_BASE && off <= VGICD_ISACTIVER_END)
-        return d->isactive[reg_index(off, VGICD_ISACTIVER_BASE)];
+        return vgic_spi_state(m, reg_index(off, VGICD_ISACTIVER_BASE), true);
     if (off >= VGICD_ICACTIVER_BASE && off <= VGICD_ICACTIVER_END)
-        return d->isactive[reg_index(off, VGICD_ICACTIVER_BASE)];
+        return vgic_spi_state(m, reg_index(off, VGICD_ICACTIVER_BASE), true);
     if (off >= VGICD_IPRIORITYR_BASE && off <= VGICD_IPRIORITYR_END)
         return d->ipriorityr[reg_index(off, VGICD_IPRIORITYR_BASE)];
     if (off >= VGICD_ICFGR_BASE && off <= VGICD_ICFGR_END)
@@ -245,7 +247,6 @@ static void vgicd_write(struct vgicv3_dist *d, u64 off, u32 val, u8 size,
     if (off >= VGICD_ISPENDR_BASE && off <= VGICD_ISPENDR_END) {
         u32 idx = reg_index(off, VGICD_ISPENDR_BASE);
 
-        d->ispend[idx] |= val;
         if (idx != 0U) {          /* word 0 is SGIs/PPIs: RES0 with ARE */
             post->pend_base = idx * 32U;
             post->pend = val;
@@ -255,7 +256,6 @@ static void vgicd_write(struct vgicv3_dist *d, u64 off, u32 val, u8 size,
     if (off >= VGICD_ICPENDR_BASE && off <= VGICD_ICPENDR_END) {
         u32 idx = reg_index(off, VGICD_ICPENDR_BASE);
 
-        d->ispend[idx] &= ~val;
         /* A pending SPI the guest discarded must leave the pending set too,
          * on whichever vCPU it was routed to. For a passthrough SPI, also
          * at the distributor: drop a pending not yet acknowledged, and
@@ -279,12 +279,12 @@ static void vgicd_write(struct vgicv3_dist *d, u64 off, u32 val, u8 size,
         }
         return;
     }
-    if (off >= VGICD_ISACTIVER_BASE && off <= VGICD_ISACTIVER_END) {
-        d->isactive[reg_index(off, VGICD_ISACTIVER_BASE)] |= val; return;
-    }
-    if (off >= VGICD_ICACTIVER_BASE && off <= VGICD_ICACTIVER_END) {
-        d->isactive[reg_index(off, VGICD_ICACTIVER_BASE)] &= ~val; return;
-    }
+    /* shortcut: ISACTIVER/ICACTIVER writes are ignored (Linux writes
+     * ICACTIVER only to clear lines at boot, inactive here: a new guest's
+     * vCPUs start with blank list registers); make them act on the list
+     * registers if a guest sets or clears active at run time. */
+    if (off >= VGICD_ISACTIVER_BASE && off <= VGICD_ICACTIVER_END)
+        return;
     if (off >= VGICD_IPRIORITYR_BASE && off <= VGICD_IPRIORITYR_END) {
         d->ipriorityr[reg_index(off, VGICD_IPRIORITYR_BASE)] = val; return;
     }

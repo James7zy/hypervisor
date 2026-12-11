@@ -126,8 +126,6 @@ struct vgicv3_dist {                /* GICD shadow, 1024 INTIDs */
     u32 ctlr;
     u32 igroupr[32];
     u32 enabled[32];      /* ISENABLER/ICENABLER */
-    u32 ispend[32];       /* ISPENDR/ICPENDR     */
-    u32 isactive[32];     /* ISACTIVER/ICACTIVER */
     u32 ipriorityr[256];  /* 1 byte/INTID, packed 4 per word */
     u32 icfgr[64];        /* 2 bits/INTID */
     u64 irouter[988];     /* SPIs 32..1019 */

@@ -110,5 +110,6 @@ void gic_spi_disable(u32 intid);
 void gic_spi_clear_active(u32 intid);
 void gic_spi_set_pending(u32 intid);
 void gic_spi_clear_pending(u32 intid);
+bool gic_spi_pending(u32 intid);
 
 #endif /* HV_GIC_V3_H */

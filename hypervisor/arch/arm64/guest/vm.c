@@ -123,9 +123,10 @@ int vm_arch_destroy(struct vm *m)
 }
 
 /* Nothing of the previous guest survives into the next one: registers, EL1
- * state, FP/SIMD, timers and the pending SPIs are zeroed. The vGIC list
- * registers, pending SGIs and EL1 control state are re-initialized at the
- * next load (never-launched, ADR-0037); vttbr_el2 (the slot's tables) and
+ * state, FP/SIMD, timers, the pending SPIs and the saved list registers
+ * are zeroed (GICD pending/active reads see them before the vCPU's next
+ * load). Pending SGIs and EL1 control state are re-initialized at the next
+ * load (never-launched, ADR-0037); vttbr_el2 (the slot's tables) and
  * spi_lock (never reset at run time) are kept. */
 void vcpu_arch_destroy(struct vcpu *v)
 {
@@ -134,6 +135,8 @@ void vcpu_arch_destroy(struct vcpu *v)
     for (u32 i = 0; i < VGIC_SPI_WORDS; i++)
         v->arch.spi_pend[i] = 0;
     spin_unlock(&v->arch.spi_lock);
+    for (u32 i = 0; i < 4U; i++)
+        v->arch.ich_lr[i] = 0;
     vtimer_wake_del(v);     /* stopped vCPU: may sit on its pCPU's queue */
     v->regs = (struct arch_regs){ 0 };
     v->arch.el1 = (struct el1_state){ 0 };
