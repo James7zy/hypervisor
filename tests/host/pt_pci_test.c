@@ -866,11 +866,17 @@ static void test_vf_lend(void)
     TEST_ASSERT(pt_pci_dev_assign(&vm[1], 0x180) == VM_DEV_EBUSY);
     /* Back at destroy: quiet, blocked, its traps gone; VM2 sees it again. */
     wr(&vm[2], pf + 0x168, 2, 0x19);
+    /* VF 1 (function 2) is seen at function 0, where Linux looks: 00:01.0;
+     * VF 0 then goes to the next slot VM1 has free, 00:02.0. */
     TEST_ASSERT(pt_pci_dev_assign(&vm[1], 0x182) == 0 && s->lent == 2U);
-    TEST_ASSERT(rd(&vm[1], 0x0AUL << 12, 4) == 0x10CA8086U);         /* at 00:01.2 */
+    TEST_ASSERT(rd(&vm[1], pf, 4) == 0x10CA8086U && rd(&vm[1], 0x0AUL << 12, 4) == ~0U);
+    TEST_ASSERT(pt_pci_dev_assign(&vm[1], 0x180) == 0 && s->lent == 3U);
+    TEST_ASSERT(rd(&vm[1], 0x10UL << 12, 4) == 0x10CA8086U && pt_pci_host_bdf(&vm[1], 0x10) == 0x180U &&
+                pt_pci_host_bdf(&vm[1], 0x08) == 0x182U);
     msi_released = 0;
+    TEST_ASSERT(pt_pci_dev_deassign(&vm[1], 0x180) == 0 && msi_released == 0x10U && s->lent == 2U);
     pt_pci_vm_release(&vm[1]);
-    TEST_ASSERT(s->lent == 0U && released == 0x182U && msi_released == 0x0AU && ntraps == 0U &&
+    TEST_ASSERT(s->lent == 0U && released == 0x182U && msi_released == 0x08U && ntraps == 0U &&
                 rd(&vm[2], vf1, 4) == 0x10CA8086U);
     /* None lent, the PF's power state is VM2's; a record past NumVFs is not lent. */
     wr(&vm[2], pf + 0x64, 2, 3);

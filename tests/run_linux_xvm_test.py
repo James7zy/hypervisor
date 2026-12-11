@@ -1679,14 +1679,15 @@ def run(log):
               "00:01.0): host line 37 (INTB at the root port), VM2's 36; edu DMA through its RAM ok, 0x80080000 "
               "blocked, 4 INTx on VM2's INTID 36", flush=True)
         # SR-IOV hand-off: VM1 holds QEMU's igb PF (host 02:00.0, seen at
-        # 00:05.0) and turns two VFs on; the DM lends VF 0 (02:10.0) to a
-        # real-time VM2, which sees it at 00:05.0 and drives it with igbvf
+        # 00:05.0) and turns two VFs on; the DM lends VF 1 (02:10.2: function
+        # 2, stride 2) to a real-time VM2, which sees it at function 0,
+        # 00:05.0, where Linux looks, and drives it with igbvf
         # (link from the PF over the mailbox, MSI-X through the vITS).
         # Meanwhile VM1 reads the VF as absent and its VF Enable clear
         # waits (SR-IOV Control at 0x168 keeps VFE); VM2's destroy gives
         # the VF back, and the clear follows.
         t0 = time.monotonic()
-        pf, vf = "/sys/bus/pci/devices/0000:00:05.0", "/sys/bus/pci/devices/0000:00:15.0"
+        pf, vf = "/sys/bus/pci/devices/0000:00:05.0", "/sys/bus/pci/devices/0000:00:15.2"
         up = ("n=$(ls {d}/net) && ip link set $n up && i=0; "
               "while [ \"$(cat /sys/class/net/$n/carrier 2>/dev/null)\" != 1 ] && [ $i -lt 10 ]; do "
               "sleep 1; i=$((i+1)); done; echo carrier=$(cat /sys/class/net/$n/carrier)")
@@ -1700,15 +1701,15 @@ def run(log):
         q.focus(0)
         mark = len(q.transcript)
         q.command(f"/hyper-dm --vmid 2 --kernel /vm2/Image --ramdisk /vm2/initrd.cpio.gz --bootargs '{VM2_ARGS}' "
-                  "--cpu_affinity 3,2 --rtvm --pt 0x280 > /tmp/dm6.log 2>&1 & echo $! > /tmp/dm6.pid")
+                  "--cpu_affinity 3,2 --rtvm --pt 0x282 > /tmp/dm6.log 2>&1 & echo $! > /tmp/dm6.pid")
         vm2_shell(q)
-        assert re.search(r"^\[hv\] PCI 2:10\.0 8086:10ca -> VM2\n(?:.*\n)*?\[hv\]   seen by VM2 at 0:5\.0$",
+        assert re.search(r"^\[hv\] PCI 2:10\.2 8086:10ca -> VM2\n(?:.*\n)*?\[hv\]   seen by VM2 at 0:5\.0$",
                          q.transcript[mark:], re.M), "no VF assign line"
         q.focus(0)
         dm6 = q.command("kill -TERM $(cat /tmp/dm6.pid); wait $(cat /tmp/dm6.pid); echo rc=$?; cat /tmp/dm6.log",
                         timeout=30)
         assert "rc=0" in dm6.splitlines() and "dm: vm2 real-time, left running" in dm6 and \
-            "dm: vm2 device 0x280 INTx: none, MSI only" in dm6, dm6
+            "dm: vm2 device 0x282 INTx: none, MSI only" in dm6, dm6
         q.focus(2)
         # igbvf's watchdog raises its rx vector every 2 s once the link is up
         vf2 = q.command("insmod /igbvf.ko && " + up.format(d="/sys/bus/pci/devices/0000:00:05.0") +
@@ -1734,15 +1735,15 @@ def run(log):
         got = [l for l in q.command("/hsm_test 0 vmop pause 2; /hsm_test 0 vmop destroy 2", timeout=30).splitlines()
                if l.startswith("HSM: ")]
         assert got == ["HSM: vm0 pause rc 0", "HSM: vm0 destroy rc 0"], got
-        assert re.search(r"^\[hv\] VM2: PCI 2:10\.0 quiesced\n(?:.*\n)*?\[hv\] SMMUv3: StreamID 0x280 "
+        assert re.search(r"^\[hv\] VM2: PCI 2:10\.2 quiesced\n(?:.*\n)*?\[hv\] SMMUv3: StreamID 0x282 "
                          r"detached, aborted again$", q.transcript[mark:], re.M), q.transcript[mark:]
         q.focus(1)
         off = q.command(f"echo {ctl}")
         m = re.search(r"^ctl=([0-9a-f]{4})$", off, re.M)
         assert m and int(m.group(1), 16) & 9 == 0, off
         q.focus(0)
-        print(f"SR-IOV: VM1 holds the igb PF and turns 2 VFs on; DM --rtvm --pt 0x280 lends VF 0 to VM2 "
-              f"(seen at 00:05.0): igbvf link up, its 3 MSI-X vectors delivered through the vITS; meanwhile VM1 reads it all-ones "
+        print(f"SR-IOV: VM1 holds the igb PF and turns 2 VFs on; DM --rtvm --pt 0x282 lends VF 1 (function 2) to VM2 "
+              f"(seen at 00:05.0, function 0): igbvf link up, its 3 MSI-X vectors delivered through the vITS; meanwhile VM1 reads it all-ones "
               f"and its VF Enable clear waits; VM2 destroyed: quiesced, StreamID detached, VFs then off "
               f"({time.monotonic() - t0:.0f} s)", flush=True)
         # ADR-0038: the DM launches the post-launched VM2 on
