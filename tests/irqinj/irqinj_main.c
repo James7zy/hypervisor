@@ -79,6 +79,7 @@ static volatile u32 sgis;
 static volatile u32 bad;
 static volatile u32 got1;      /* vCPU1: bit 0 = SPI 43, bit 1 = SPI 44 */
 static volatile u32 pt_n;      /* passthrough deliveries, either vCPU */
+static volatile u32 pt_discard;
 static volatile u32 cpu1_up;
 static volatile u32 lvl_n;     /* level-line deliveries */
 
@@ -112,6 +113,7 @@ void irqinj_irq_handler(void)
             w64(GICD + 0x6000U + PT_VIRT * 8U, 0U);       /* IROUTER -> vCPU0 */
         if (n == 3U)                  /* resend it, as Linux's retrigger */
             w32(GICD + 0x200U + (PT_VIRT / 32U) * 4U, 1U << (PT_VIRT % 32U));
+        pt_discard = n == 4U;
     } else if ((READ(mpidr_el1) & 0xffU) == 1U) {
         if (id == CPU1_INTID || id == MOVED_INTID)
             got1 |= 1U << (id - CPU1_INTID);
@@ -125,6 +127,21 @@ void irqinj_irq_handler(void)
         bad = id;
     }
     WRITE(icc_eoir1_el1, iar);
+    if (pt_discard) {
+        /* With the line disabled, pend it (EL2 acknowledges the physical
+         * SPI and holds the copy), then discard the copy: the physical
+         * must not stay Active, or the pend after re-enabling -- the fifth
+         * delivery -- never comes. */
+        u32 bit = 1U << (PT_VIRT % 32U), off = (PT_VIRT / 32U) * 4U;
+
+        pt_discard = 0;
+        w32(GICD + 0x180U + off, bit);                    /* ICENABLER */
+        w32(GICD + 0x200U + off, bit);                    /* ISPENDR */
+        for (volatile u32 i = 0; i < 100000U; i++) { }    /* EL2 takes it */
+        w32(GICD + 0x280U + off, bit);                    /* ICPENDR */
+        w32(GICD + 0x100U + off, bit);                    /* ISENABLER */
+        w32(GICD + 0x200U + off, bit);                    /* ISPENDR */
+    }
     __asm__ volatile("isb" ::: "memory");
 }
 

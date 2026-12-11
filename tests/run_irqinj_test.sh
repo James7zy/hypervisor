@@ -69,6 +69,7 @@ wait_marker 'IRQINJ VM1 pt cpu1 n=1'
 wait_marker 'IRQINJ VM1 pt cpu1 n=2'
 wait_marker 'IRQINJ VM1 pt cpu0 n=3'
 wait_marker 'IRQINJ VM1 pt cpu0 n=4'     # VM1's GICD_ISPENDR resend
+wait_marker 'IRQINJ VM1 pt cpu0 n=5'     # after a discarded copy (ICPENDR)
 wait_marker 'IRQINJ VM0 pt rerouted'
 wait_marker 'IRQINJ VM0 pt released'
 wait_marker 'IRQINJ VM0 pt ppi rejected'
@@ -76,7 +77,7 @@ wait_marker 'IRQINJ VM0 pt ppi rejected'
 wait_marker 'IRQINJ VM0 level driven'
 wait_marker 'IRQINJ VM1 level resampled'
 wait_marker 'IRQINJ VM1 level quiet'
-if grep -q 'IRQINJ VM1 pt cpu. n=5' "$log"; then fail 'delivered after release'; fi
+if grep -q 'IRQINJ VM1 pt cpu. n=6' "$log"; then fail 'delivered after release'; fi
 
 kill "$qemu_pid" 2>/dev/null || :
 wait "$qemu_pid" 2>/dev/null || :
