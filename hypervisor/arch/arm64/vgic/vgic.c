@@ -102,6 +102,26 @@ void vgic_inject_hw(struct vcpu *vcpu, u32 vintid, u32 pintid, u8 prio)
     SYSREG_WRITE(ICH_LR0_EL2, lr);
 }
 
+static u64 lr_get(u32 i)
+{
+    switch (i) {
+    case 0: return SYSREG_READ(ICH_LR0_EL2);
+    case 1: return SYSREG_READ(ICH_LR1_EL2);
+    case 2: return SYSREG_READ(ICH_LR2_EL2);
+    default: return SYSREG_READ(ICH_LR3_EL2);
+    }
+}
+
+static void lr_set(u32 i, u64 lr)
+{
+    switch (i) {
+    case 0: SYSREG_WRITE(ICH_LR0_EL2, lr); break;
+    case 1: SYSREG_WRITE(ICH_LR1_EL2, lr); break;
+    case 2: SYSREG_WRITE(ICH_LR2_EL2, lr); break;
+    default: SYSREG_WRITE(ICH_LR3_EL2, lr); break;
+    }
+}
+
 /* Live-pending probe for the WFI three-way (M11 B2, gate-1 R3): MUST read
  * the live ICH_LRx_EL2 state bits, never the shadow arrays — HW=1 LRs
  * (the vtimer PPI via LR0, ADR-0001) gain pending state in hardware from
@@ -113,14 +133,8 @@ void vgic_inject_hw(struct vcpu *vcpu, u32 vintid, u32 pintid, u8 prio)
 bool vgic_has_pending(struct vcpu *vcpu)
 {
     (void)vcpu;   /* the live LRs belong to THIS pCPU == the caller's */
-    for (int i = 0; i < 4; i++) {
-        u64 lr;
-        switch (i) {
-        case 0: lr = SYSREG_READ(ICH_LR0_EL2); break;
-        case 1: lr = SYSREG_READ(ICH_LR1_EL2); break;
-        case 2: lr = SYSREG_READ(ICH_LR2_EL2); break;
-        default: lr = SYSREG_READ(ICH_LR3_EL2); break;
-        }
+    for (u32 i = 0; i < 4U; i++) {
+        u64 lr = lr_get(i);
         /* State bits are [63:62]: 01=pending, 10=active, 11=both. Pending
          * only — an active-without-pending LR must NOT wake a wfi (the
          * interrupt is mid-service). Bit 0 is the vINTID's LSB: an odd
@@ -279,6 +293,30 @@ void vgic_flush(struct vcpu *v)
      * finds no completion: this one already rewrote every reported slot. */
     for (u32 i = 0; i < ndone; i++)
         virq_eoi(v->owner, done[i]);
+}
+
+/* ICH_HCR_EL2.TC traps the guest's ICC_DIR_EL1, so do what the virtual CPU
+ * interface would: under VEOIM, clear the vINTID's Active state in its live
+ * LR, release a hardware-linked physical INTID, then refill as the EOI
+ * maintenance does (the trap replaces that event). VEOIM=0: EOIR already
+ * deactivated, and a DIR write is UNPREDICTABLE -- ignored. */
+void vgic_deactivate(u32 vintid)
+{
+    u64 lr[4];
+
+    /* An LPI's EOIR already deactivates it, whatever EOImode is. */
+    if ((SYSREG_READ(ICH_VMCR_EL2) & ICH_VMCR_VEOIM) == 0ULL ||
+        vintid >= VGIC_LPI_BASE)
+        return;
+    for (u32 i = 0; i < 4U; i++)
+        lr[i] = lr_get(i);
+    int i = vgic_lr_deactivate(lr, 4U, vintid);
+    if (i < 0)
+        return;
+    lr_set((u32)i, lr[i]);
+    if ((lr[i] & ICH_LR_HW) != 0ULL)
+        gic_deactivate((u32)((lr[i] >> ICH_LR_PINTID_SHIFT) & 0x1FFFULL));
+    vgic_flush(current_vcpu());
 }
 
 bool vgic_spi_any(struct vcpu *v)

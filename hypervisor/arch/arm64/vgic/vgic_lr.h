@@ -7,6 +7,7 @@
 /* ICH_LR<n>_EL2 fields (GICv3, 64-bit list register). Pure: no struct vcpu,
  * so the host unit test can include it. */
 #define ICH_LR_STATE_PENDING (1ULL << 62)   /* State[63:62] = 0b01 (Pending) */
+#define ICH_LR_STATE_ACTIVE  (1ULL << 63)   /* State[63:62] = 0b10 (Active)  */
 #define ICH_LR_HW            (1ULL << 61)    /* 0 = software injection      */
 #define ICH_LR_GROUP1        (1ULL << 60)    /* Group 1                     */
 #define ICH_LR_PRIO_SHIFT    48              /* Priority[55:48]             */
@@ -29,6 +30,12 @@ u32 vgic_lr_place(u64 *lr, u32 nlr, const u32 *want, u32 nwant, bool more);
  * SW slot whose line is in `resample`. */
 u32  vgic_lr_completed(const u64 *lr, u32 nlr, u64 *resample, u32 *done);
 void vgic_lr_mark_resample(u64 *lr, u32 nlr, const u64 *resample);
+
+/* ICC_DIR_EL1 for a guest in EOImode=1: clear Active in the slot holding
+ * `vintid` (Active -> Invalid, Active+Pending -> Pending). Returns the slot,
+ * or -1 if no slot holds it active (deactivating an inactive interrupt has
+ * no effect). */
+int vgic_lr_deactivate(u64 *lr, u32 nlr, u32 vintid);
 
 /* a wanted entry is vINTID[15:0] | pINTID[31:16]; pINTID 0 is a
  * software entry, else the slot is hardware-linked to that physical SPI. */

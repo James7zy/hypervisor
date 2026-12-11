@@ -77,6 +77,18 @@ u32 vgic_lr_place(u64 *lr, u32 nlr, const u32 *want, u32 nwant, bool more)
     return placed;
 }
 
+int vgic_lr_deactivate(u64 *lr, u32 nlr, u32 vintid)
+{
+    for (u32 i = 0; i < nlr; i++) {
+        if ((lr[i] & ICH_LR_VINTID_MASK) == vintid &&
+            (lr[i] & ICH_LR_STATE_ACTIVE) != 0ULL) {
+            lr[i] &= ~ICH_LR_STATE_ACTIVE;
+            return (int)i;
+        }
+    }
+    return -1;
+}
+
 static bool lr_sw_line(u64 lr, u32 *id)
 {
     *id = (u32)(lr & ICH_LR_VINTID_MASK);

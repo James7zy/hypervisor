@@ -17,6 +17,8 @@
  * the SGI refill both depend on it; EOICount=0 disables the event. */
 #define ICH_HCR_EL2_EOICOUNT (1ULL << 27)
 
+#define ICH_VMCR_VEOIM      (1ULL << 9)    /* guest ICC_CTLR_EL1.EOImode */
+
 #include "vgic_lr.h"   /* ICH_LR_* fields */
 
 /* Pre-entry initialization only; never resets the BSS-zeroed SPI lock. */
@@ -36,6 +38,9 @@ void vgic_inject_hw(struct vcpu *vcpu, u32 vintid, u32 pintid, u8 prio);
  * else kick the target's affinity pCPU, whose kick handler flushes. Return
  * means delivery initiated, not acknowledged; edges coalesce. */
 void vgic_inject_spi(struct vcpu *target, u32 intid);
+
+/* The current vCPU's trapped ICC_DIR_EL1 write (vgic.c). */
+void vgic_deactivate(u32 vintid);
 /* True if any live ICH_LRx_EL2 on THIS pCPU holds pending state (M11 B2;
  * live-only by design — see vgic.c). */
 bool vgic_has_pending(struct vcpu *vcpu);
