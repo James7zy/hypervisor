@@ -77,6 +77,7 @@ CPU-interface 寄存器，因此 `handle_sysreg_trap()` 处理：
 - `ICC_SGI*R_EL1` 写：交给 `vgic_sgi_trap()`，按所属 VM 路由虚拟 IPI。
 - `ICC_PMR_EL1`：读写 `ICH_VMCR_EL2.VPMR`。
 - `ICC_CTLR_EL1`：模拟 EOImode / CBPR 对应的 VMCR 字段，其余 RAZ/WI。
+- `ICC_DIR_EL1` 写：交给 `vgic_deactivate()`。guest 在 EOImode=1（`VMCR.VEOIM`）下时，清掉该 vINTID 所在 live LR 的 Active 位；LR 是 HW 链接的，再 deactivate 对应的物理 INTID；然后 `vgic_flush` 补位，代替被 trap 吃掉的 EOI maintenance。EOImode=0 时 EOIR 已经 deactivate，DIR 忽略。
 - `ICC_RPR_EL1`：当前简化为读回 0，不是完整的 running-priority 模型。
 
 这里操作 guest 的**虚拟**接口，不能把 guest 写转发到 EL2 的物理 `ICC_*` 接口。
