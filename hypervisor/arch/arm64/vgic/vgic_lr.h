@@ -42,6 +42,14 @@ int vgic_lr_deactivate(u64 *lr, u32 nlr, u32 vintid);
  * meaning priority n << (8 - prebits); 0xFF when none is active. */
 u32 vgic_ap_running_prio(const u32 *ap, u32 nreg, u32 prebits);
 
+/* CPU_OFF: empty lr[], whose vCPU is going off (its next CPU_ON wipes the
+ * list). Each SPI (32..1019) still pending goes to pend[] for its route
+ * target; an Active hardware-linked one's pINTID to hwact[] for the
+ * distributor. An Active software slot is left Invalid with its EOI, for
+ * vgic_lr_completed to report a resample; every other slot becomes 0.
+ * SGIs and LPIs are dropped. pend/hwact hold nlr entries each. */
+void vgic_lr_cpu_off(u64 *lr, u32 nlr, u32 *pend, u32 *np, u32 *hwact, u32 *nh);
+
 /* a wanted entry is vINTID[15:0] | pINTID[31:16]; pINTID 0 is a
  * software entry, else the slot is hardware-linked to that physical SPI. */
 #define VGIC_LR_WANT(vintid, pintid) ((u32)(vintid) | ((u32)(pintid) << 16))

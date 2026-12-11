@@ -9,6 +9,7 @@
 #include <arch/sysreg.h>   /* HCR_EL2_TVM */
 #include "vpsci.h"
 #include <gic_v3.h>
+#include <vgic.h>          /* vgic_cpu_off */
 #include <cpu.h>
 #include <sched.h>
 
@@ -99,6 +100,7 @@ static void psci_cpu_off_self(void)
            (unsigned)v->owner->id, (unsigned)v->vcpu_idx,
            (unsigned)current_vcpu_id());
 
+    vgic_cpu_off();
     (void)vcpu_state_step(&v->state, VCPU_EV_OFF);
     __asm__ volatile("dsb ish" ::: "memory");
     hv_restore();   /* unwind to this pCPU's run loop; never erets back */

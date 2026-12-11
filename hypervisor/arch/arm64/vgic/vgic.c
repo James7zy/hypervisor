@@ -337,6 +337,42 @@ u32 vgic_running_prio(void)
     return vgic_ap_running_prio(ap, vgic_apr_count, vgic_prebits);
 }
 
+/* PSCI CPU_OFF of the current vCPU, before it goes OFF: vgic_init at its
+ * next CPU_ON wipes the list registers, so hand their SPIs on now. One still
+ * pending is sent again to its route target (Linux reroutes a CPU's lines
+ * before it goes down; the LR copy stayed behind). One the guest was
+ * servicing is deactivated: a passthrough SPI at the distributor, a level
+ * line through its resample. */
+void vgic_cpu_off(void)
+{
+    struct vcpu *v = current_vcpu();
+    u64 lr[3] = { SYSREG_READ(ICH_LR1_EL2), SYSREG_READ(ICH_LR2_EL2),
+                  SYSREG_READ(ICH_LR3_EL2) };
+    u32 pend[3], hwact[3], done[3], np, nh;
+
+    vgic_lr_cpu_off(lr, 3U, pend, &np, hwact, &nh);
+    u32 nd = vgic_lr_completed(lr, 3U, v->owner->arch.vgicd.resample, done);
+    for (u32 i = 0; i < 3U; i++) {
+        v->arch.ich_lr[i + 1U] = 0;
+        lr_set(i + 1U, 0);
+    }
+    /* No refill is owed any more: drop an underflow request. */
+    v->arch.ich_hcr_el2 &= ~ICH_HCR_EL2_UIE;
+    SYSREG_WRITE(ICH_HCR_EL2, v->arch.ich_hcr_el2);
+    for (u32 i = 0; i < nh; i++)
+        gic_spi_clear_active(hwact[i]);
+    /* shortcut: an SPI still routed to v itself is put back in v's own LRs
+     * by the local flush and wiped by its next CPU_ON (a passthrough one
+     * stays physically Active until unbind) -- as before this hand-on, and
+     * Linux reroutes first. Hold such SPIs across CPU_OFF when a guest
+     * powers a CPU off with lines still routed to it. */
+    for (u32 i = 0; i < np; i++)
+        vgic_inject_spi(&v->owner->vcpu[vgicd_spi_target(v->owner, pend[i])],
+                        pend[i]);
+    for (u32 i = 0; i < nd; i++)
+        virq_eoi(v->owner, done[i]);
+}
+
 bool vgic_spi_any(struct vcpu *v)
 {
     for (u32 w = 0; w < VGIC_SPI_WORDS; w++)

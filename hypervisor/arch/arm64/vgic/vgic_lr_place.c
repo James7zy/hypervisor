@@ -98,6 +98,31 @@ u32 vgic_ap_running_prio(const u32 *ap, u32 nreg, u32 prebits)
     return 0xFFU;
 }
 
+void vgic_lr_cpu_off(u64 *lr, u32 nlr, u32 *pend, u32 *np, u32 *hwact, u32 *nh)
+{
+    *np = 0;
+    *nh = 0;
+    for (u32 i = 0; i < nlr; i++) {
+        u32 id = (u32)(lr[i] & ICH_LR_VINTID_MASK);
+        bool act = (lr[i] & ICH_LR_STATE_ACTIVE) != 0ULL;
+
+        if (lr_free(lr[i]) || id < 32U || id >= 1020U) {
+            lr[i] = 0;
+            continue;
+        }
+        if ((lr[i] & ICH_LR_STATE_PENDING) != 0ULL)
+            pend[(*np)++] = id;
+        if ((lr[i] & ICH_LR_HW) != 0ULL) {
+            if (act)
+                hwact[(*nh)++] = (u32)((lr[i] >> ICH_LR_PINTID_SHIFT) & 0x1FFFULL);
+            lr[i] = 0;
+        } else {
+            lr[i] = act ? (lr[i] & ~(ICH_LR_STATE_PENDING | ICH_LR_STATE_ACTIVE))
+                        : 0ULL;
+        }
+    }
+}
+
 static bool lr_sw_line(u64 lr, u32 *id)
 {
     *id = (u32)(lr & ICH_LR_VINTID_MASK);

@@ -129,12 +129,8 @@ static void vgic_post_run(struct vgic_post *p)
     if (p->drain != NULL)
         vgic_post_flush(p->drain);
     /* A pending SPI follows its new route. One already in the old vCPU's
-     * LRs (pending or active) finishes there.
-     * ponytail: if that vCPU then CPU_OFFs, vgic_init on its next CPU_ON
-     * wipes the LR and the SPI is lost (a level line stays asserted with no
-     * EOI; a passthrough SPI stays Active until unbind). Fine without guest
-     * CPU hotplug; when hotplug or RK3588 bring-up needs it, move pending LR
-     * SPIs back to their route target at CPU_OFF. */
+     * LRs (pending or active) finishes there; if that vCPU CPU_OFFs first,
+     * vgic_cpu_off hands it on. */
     if (p->reroute != 0U) {
         struct vcpu *t = &p->m->vcpu[vgicd_spi_target(p->m, p->reroute)];
         u32 phys = vgicd_spi_phys(p->m, p->reroute);
