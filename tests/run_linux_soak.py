@@ -157,8 +157,9 @@ def run(log, seconds):
             if elapsed >= seconds:
                 break
         mark = watch(q, mark, 0)
-        # The end: VM2 powers off, the DM tears it down and exits 0; its
-        # counters are the io_req total, and every request was answered.
+        # The end: VM2 powers off, the DM tears it down and exits 0; every
+        # request was answered -- the HSM's total is the DM's io_reqs plus
+        # the doorbells the HSM completed itself through ioeventfd.
         q.focus(2)
         q.send("poweroff -f\n")
         q.wait(r"^\[hv\] PSCI: VM2 SYSTEM_OFF - stopping all vCPUs\n", 60)
@@ -168,7 +169,8 @@ def run(log, seconds):
         st = re.search(r"^dm: vm2 stopped, io_req (\d+) unhandled 0 hsm (\d+)$", dm2, re.M)
         vda = re.search(r"^dm: vm2 vda reads (\d+) writes (\d+) flushes (\d+) errors 0$", dm2, re.M)
         rnd = re.search(r"^dm: vm2 rng bytes (\d+) refused 0$", dm2, re.M)
-        assert st and vda and rnd and st.group(1) == st.group(2) and \
+        efd = re.search(r"^dm: vm2 rng notify io_req \d+ ioeventfd (\d+) irqfd \d+$", dm2, re.M)
+        assert st and vda and rnd and efd and int(st.group(1)) + int(efd.group(1)) == int(st.group(2)) and \
             min(int(vda.group(1)), int(vda.group(2)), int(rnd.group(1))) > 0, dm2
         watch(q, mark, 0)
         print(dm2, flush=True)
