@@ -7,7 +7,7 @@
 > [ADR-0032](../adr/0032-multi-arch-targets-and-selection.md)（ARM64 > AMD > Intel，编译期选择，RISC-V 不做）、
 > [ADR-0033](../adr/0033-generic-virq-core.md)（virq 核心）。
 
-通用代码只能经这 47 个钩子进入架构层（HV-032 补登了 HV-038 漏登的 `cpu_arch_map_ram/unmap_ram`；HSM-009 加了 `vm_arch_dev_*` 三个；MSI 直通/通用加了 `vm_arch_msi_bind/unbind` 与 `iommu_arch_msi_window`，并按下面三个头文件里的声明重数了一遍：原来写的 38 漏了之后加的几个）；钩子全集以 x86 的链接为准：
+通用代码只能经这 48 个钩子进入架构层（HV-034 加了 `vm_arch_reset`；HV-032 补登了 HV-038 漏登的 `cpu_arch_map_ram/unmap_ram`；HSM-009 加了 `vm_arch_dev_*` 三个；MSI 直通/通用加了 `vm_arch_msi_bind/unbind` 与 `iommu_arch_msi_window`，并按下面三个头文件里的声明重数了一遍：原来写的 38 漏了之后加的几个）；钩子全集以 x86 的链接为准：
 `hypervisor/arch/x86/common/*.c` 与 `svm/`（`X86=svm`）实现了全部钩子；HV-019/AMD 搬走最后三个之后，`stub/hooks.c` 已删除（没有弱符号默认实现，缺一个就链接失败，
 `make test-x86-stub` 把关）。声明在
 `include/cpu.h`（物理 CPU）、`include/vm.h`（VM/vCPU）与 `include/iommu.h`（DMA 隔离，HV-028/通用 起）。
@@ -70,6 +70,7 @@
 | `vm_arch_gpa2hpa(m, gpa, &pa)` | 只读地翻译目标 VM 的 GPA | `hypercall.c`（`HC_VM_GPA2HPA`、MEM_REGION 逐页翻译）；x86 `common/vmexit.c` 的 MMIO 取指（退出路径，本 VM 自己的 NPT，HV-053） | 目标可在运行（表只在暂停时改） | Stage-2 遍历 | NPT 软件遍历，持表锁 —— **已实现**（HV-046/AMD） | 不阻断（EPT 遍历） |
 | `vm_arch_dev_assign(m, dev)` / `vm_arch_dev_deassign(m, dev)` | HSM-009：把设备 `dev`（arm64：≤ `0xFFFF` 是 PCI BDF，HV-037/ARM，否则平台设备的 MMIO 基址；x86 的 BDF）交给 `m` / 收回运行期给的；返回 `VM_DEV_*`（ENODEV / EPERM 是 hypervisor 自己的 / EBUSY 已有主人 / EINVAL 拿不了） | `hypercall.c` 的 `HC_DEV_ASSIGN/DEASSIGN`，Service VM 的 pCPU | 持目标的 `vm_lc_lock`，目标为 CREATED（未运行）；x86 再取 `iommu_lock`（生命周期锁在前） | `guest/pt_mmio.c`：board 的 `BOARD_PT_MMIO_DEVS` 里按基址找，`BOARD_HYP_MMIO` 回 EPERM，任一 VM 的 `dev_win` 含它回 EBUSY；owner 表（`pt_lock`）+ Stage-2 MAP/UNMAP（GPA = HPA，Device-nGnRE），无 DMA 的设备。HV-037/ARM：BDF 交给 `guest/pt_pci.c` 的 `pt_pci_dev_*`：与静态 `pt_bdf` 同一套 `pt_check`（静态表点名的 EBUSY）、`iommu_assign`、BAR 进 Stage-2、`vdevs` 空槽，并给该 VM 注册 ECAM 窗口（最后一个功能走或 destroy 时撤）；deassign 先静默再拆 BAR 再 `iommu_release` | **已实现**（`common/vm_x86.c`）：`pci_pt_dyn_check`（静态表点名的、class 06xx / 0806 的拒）、`iommu_assign`（归属记录即 requester 表）、BAR 进 NPT、占 `vdevs` 空槽；deassign 先静默再拆 BAR 再 `iommu_release`；收有静态直通表的静态 VM 和 DM 拉起的 VM（后者的域跟着 Stage-2：attach 时遍历，之后 `HC_VM_MEM_REGION` 镜像） | 不阻断（VT-d 域 + EPT；ACRN `hcall_assign_pcidev` / `hcall_deassign_pcidev`） |
 | `vm_arch_dev_quiesce(m)` | `m` 的设备停下：不再 DMA、不再中断，设备本身留给 `m`（reset）或随后被收回（destroy） | `vm_lifecycle.c` 的 `vm_reset`（在 `ptdev_reset_vm` 前）与 `destroy_locked`（在 `iommu_vm_release` 前：先停 DMA 再离开域） | 持 `vm_lc_lock`，VM 已暂停且静默 | 平台设备没有 hypervisor 知道的复位（owner 由 `vm_arch_destroy` 里的 `pt_mmio_vm_release` 清）；PCI 功能（HV-037/ARM）命令寄存器关 I/O / Memory / Bus Master、开 INTx Disable，清 sizing | **已实现**：每个 vdev 的命令寄存器关 I/O / Memory / Bus Master、开 INTx Disable，清 sizing 与 0xCF8 锁存；没有 FLR（q35 edu 没有） | 不阻断（同 AMD，加 FLR） |
+| `vm_arch_reset(m)` | 固件为 `m` 保留的状态回到新开机的样子（RAM、vCPU、设备之外的部分） | `vm_lifecycle.c` 的 `vm_reset`（在 `vm_arch_dev_quiesce` 后、`ptdev_reset_vm` 前）；销毁不调，由 `vm_arch_destroy` 负责 | 持 `vm_lc_lock`，VM 已暂停且静默 | TEE 客户端（Service VM 不会走到这里；配置了 `arch.tee_client` 的 VM）先 `VM_DESTROYED` 再 `VM_CREATED`，OP-TEE 丢掉旧分区（会话、挂起的线程），中介层清槽（HV-034） | **已实现**：空（没有为 guest 保留状态的固件） | 不阻断（同 AMD） |
 
 ## IOMMU 钩子（`include/iommu.h`，[ADR-0043](../adr/0043-arch-iommu-dma-isolation.md)）
 

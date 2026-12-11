@@ -52,10 +52,11 @@ HV-010/ARM-b（Jira HV-34）。
 
 - **不新增结构**：按 VM 分表只是把已有的表加一维；生命周期接口沿用 2a 的 `optee_vm_created` 形式，加一个对称的 `optee_vm_destroyed`。
 - **不采用的模式**：为 TEE 生命周期单独做一个 Observer 或钩子表。目前只有 OP-TEE 一种 TEE，`vm_arch_create` / `vm_arch_destroy` 直接调用就够了。等出现第二种 TEE 时再改。
+- **第 2 片的重启钩子**：`vm_reset` 是 Template Method 的骨架，各 arch 填 `vm_arch_*` 原语；新增的 `vm_arch_reset` 是同一模式里的又一个原语，不另造结构。没有塞进 `vm_arch_dev_quiesce`：那个钩子销毁时也调用，而销毁已经由 `vm_arch_destroy` 发过 `VM_DESTROYED`。
 
 ## 切片
 
-### 第 1 片：按 VM 分槽，销毁时回收（本片）
+### 第 1 片：按 VM 分槽，销毁时回收（已合入）
 
 - **代码**：
   - `optee_med.c` / `.h`：D1、D2、D3。
@@ -69,14 +70,33 @@ HV-010/ARM-b（Jira HV-34）。
   - VM2 之后还能再调用；
   - `vm_id` 越界时拒绝。
 
-  去掉擦除、不释放槽、槽退回全局、重复登记、不清 RPC 记录，这 5 个变异都会让测试失败（已确认）。
+  去掉擦除、不释放槽、槽退回全局、重复登记、不清 RPC 记录、不清 RPC 影子页，这 6 个变异都会让测试失败（已确认）。
 - **门禁**：`gates.sh` 全套；本机 OP-TEE QEMU 环境的正向检查（`svm-tee`：`[hv] optee: VM0 registered`、没有 `CHECK FAILED`）。
 
 ### 第 2 片：TEE 客户端标志与正向验收
 
-- D4 与 ADR-0017 修订；在 OP-TEE QEMU 环境里，第二个 VM 能开会话，销毁后再创建也能用。
+- **代码**：
+  - `vm_config_arch.tee_client`：静态配置里标记的 VM 是 TEE 客户端。Service VM 恒为客户端，不必标。
+  - `vm_tee_client(m)`（`vm.c`）：`smc_route` 的放行条件和 `vm_arch_create` 的登记条件都用它。
+  - 新 arch 钩子 `vm_arch_reset`，只由 `vm_reset` 调用。arm64 对客户端先 `VM_DESTROYED` 再 `VM_CREATED`；x86 为空。
+  - 不重新登记的后果（实测）：上一个 guest 挂起的调用仍占着 OP-TEE 线程和中介层的槽，重启后的 guest 开不了会话。
+  - ADR-0017 修订（2026-12-11）。
+- **测试**：
+  - `vm_lifecycle_test`：重启调 `vm_arch_reset` 一次；被拒绝的重启和销毁不调。
+  - 新 SVM 用例 `tee_clients`（`tee.c` 再编译一次）：profile `svm_tee_clients`，即 `svm_dual` 加 VM1 的标志；目标 `test-svm-tee-clients-build`。仓库里没有 OP-TEE 固件，所以它不进 `make test`。
+  - 用例流程：
+    1. VM1 第一次启动：开会话、加载 TA（VM1 当 supplicant），再让两个调用停在 RPC 里，占满自己的两个线程；第三个调用得到 `ETHREAD_LIMIT`。
+    2. VM0 此时仍能开自己的会话（第 1 片的按 VM 分槽在真 OP-TEE 上成立）。
+    3. VM0 暂停、重启、启动 VM1；VM1 第二次启动能开会话。
+    4. VM0 销毁 VM1（真实路径上的 `VM_DESTROYED`），然后再开一次会话。
+  - `svm_dual` 的 VM1 没有标志，`vm1.c` 仍断言它的 Trusted OS 调用被拒。
+- **验收**：在 OP-TEE QEMU 环境（TF-A + OP-TEE 4.4 NS-virt，`secure=on`）里跑 `tee_clients`，期望文件 `tests/svm/expect/tee_clients.txt` 全部通过，禁止行 `tee_clients-forbid.txt` 都不出现。
+  - 变异：去掉 `vm_reset` 里的 `vm_arch_reset`，VM1 第二次启动开不了会话，验收失败（已确认）。
 
 ## 不做
 
 - 一个 VM 的调用数超过 OP-TEE 每个分区的线程数：照旧回 `ETHREAD_LIMIT`，由 guest 重试。
-- 影子页在 VM 销毁后不还回页池：同一个 VM 号以后还会用到。总量是 `CONFIG_NR_VMS × OPTEE_CALLS × 3` 页。
+- 影子页在 VM 销毁后不还回页池：同一个 VM 号以后还会用到。它们取自 Stage-2 表页池，每个客户端最多 `OPTEE_CALLS × 3` = 6 页，算页池容量时要计入。
+- 运行时（DM 创建 VM 时）指定 TEE 客户端：目前只能在静态配置里标。
+- 重启时重新登记失败（OP-TEE 内存不够，回 `ENOTAVAIL`）：只在控制台打一行，`vm_reset` 仍返回成功，不报给 DM。guest 之后的 TEE 调用会被 OP-TEE 拒绝，但碰不到别的分区；下一次重启会再试。
+- RK3588 上的验证：板子暂停使用。

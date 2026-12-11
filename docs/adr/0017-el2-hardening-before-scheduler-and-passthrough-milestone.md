@@ -27,6 +27,11 @@
 > 经新钩子 `cpu_arch_map_ram_slot` 长期映射（`L1[256+NR_CPUS]`，所有 pCPU 共用，只映射缓冲区本身的 4 KB 页，RW、XN），注销时清除并广播 TLBI。
 > 理由：热路径上的探针不能每个事件都借一次窗口、做一次广播 TLBI。见
 > [HV-032 spec](../superpowers/specs/2026-12-03-hv032-sbuf-trace-log-design.md)。
+> **2026-12-11 修订（HV-034）:** HV-010 修订里“Trusted OS 调用只从 Service VM 发出”放宽为：Service VM，
+> 加上静态配置里标了 `arch.tee_client` 的 VM。这样的 VM 创建时登记为 OP-TEE 客户端（`VM_CREATED`），
+> 被 hypervisor 重启时先 `VM_DESTROYED` 再 `VM_CREATED`（新钩子 `vm_arch_reset`），销毁时 `VM_DESTROYED`。
+> 它的调用照样经 OP-TEE 中介层（按 VM 分槽、影子页）。没标的 User VM 仍回 `NOT_SUPPORTED`。见
+> [OP-TEE 多客户端 spec](../superpowers/specs/2026-12-11-arm-optee-clients.md)。
 
 arch 边界重构完成后,对照 xvisor、bao 的 ARM64 实现盘点了现有实现的缺口。其中有几项
 **不在 ADR-0016 的路线里**,却是学透 EL2 和在 RK3588 上跑业务都绕不开的(以下都已在
