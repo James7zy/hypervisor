@@ -32,6 +32,7 @@
 #define GICD            0x08000000UL
 
 static volatile unsigned g_timer, g_sgi, g_spi;
+static volatile unsigned g_spi_active;   /* ISACTIVER1 read in the handler */
 static volatile unsigned long g_rpr;
 
 void svm_irq_handler(void)
@@ -53,6 +54,10 @@ void svm_irq_handler(void)
     } else if (intid != SGI_INTID && intid != SPI_INTID) {
         svm_puts("[svm] unexpected INTID\n");
     }
+
+    if (intid == SPI_INTID)                 /* taken: Active until deactivated */
+        g_spi_active = *(volatile unsigned int *)(GICD + 0x304UL) &
+                       (1U << (SPI_INTID - 32U));
 
     /* Priority-drop then deactivate the virtual INTID. EOImode is independent
      * for the virtual interface; DIR releases the forwarded physical INTID. */
@@ -136,7 +141,9 @@ void SVM_ENTRY _start(void)
         aff & 0xFFUL;                       /* IROUTER: this vCPU */
     gicd_w32(0x084UL, bit);                 /* IGROUPR1: Group 1 */
     gicd_w32(0x204UL, bit);                 /* ISPENDR1, still disabled */
+    unsigned int held = *(volatile unsigned int *)(GICD + 0x204UL) & bit;
     gicd_w32(0x284UL, bit);                 /* ICPENDR1 cancels it */
+    unsigned int dropped = *(volatile unsigned int *)(GICD + 0x204UL) & bit;
     gicd_w32(0x104UL, bit);                 /* ISENABLER1 */
     (void)*(volatile unsigned int *)(GICD + 0x104UL);  /* one more trap */
     seen = g_spi;
@@ -145,6 +152,12 @@ void SVM_ENTRY _start(void)
         __asm__ volatile("wfi");
     if (seen == 0U && g_spi == 1U)
         svm_puts("[svm] GICD_ISPENDR delivers SPI 40, ICPENDR cancels it\n");
+    /* The reads follow the state: pending while it waits, not after the
+     * cancel; Active in the handler; neither once deactivated. */
+    if (held != 0U && dropped == 0U && g_spi_active != 0U &&
+        (*(volatile unsigned int *)(GICD + 0x204UL) & bit) == 0U &&
+        (*(volatile unsigned int *)(GICD + 0x304UL) & bit) == 0U)
+        svm_puts("[svm] GICD_ISPENDR/ISACTIVER read SPI 40's live state\n");
 
     svm_puts("[svm] signalling HVC done\n");
     svm_done(0);
