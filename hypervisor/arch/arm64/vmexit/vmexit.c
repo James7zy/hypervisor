@@ -532,14 +532,18 @@ static void handle_sysreg_trap(struct arch_regs *regs, u64 esr)
             __asm__ volatile("msr S3_4_C12_C11_7, %0" :: "r"(vmcr));
             __asm__ volatile("isb");
         } else {
-            val = 0;
+            /* Read-only fields as ICV_CTLR_EL1 reports them, from ICH_VTR:
+             * PRIbits, IDbits, SEIS, A3V. */
+            u64 vtr = SYSREG_READ(ICH_VTR_EL2);
+            val = (((vtr >> 29) & 7ULL) << 8) | (((vtr >> 23) & 7ULL) << 11) |
+                  (((vtr >> 22) & 1ULL) << 14) | (((vtr >> 21) & 1ULL) << 15);
             if (vmcr & (1ULL << 9)) val |= (1ULL << 1);
             if (vmcr & (1ULL << 4)) val |= (1ULL << 0);
         }
         break;
     case (12U << 8) | (11U << 4) | 3U:  /* ICC_RPR_EL1 (RO): running priority */
         if (!wr)
-            val = 0;   /* idle priority; good enough for the guest's checks */
+            val = vgic_running_prio();
         break;
     case (12U << 8) | (11U << 4) | 1U:  /* ICC_DIR_EL1 (WO): TC traps it */
         if (wr)

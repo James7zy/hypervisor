@@ -24,6 +24,7 @@
  * using only the first 4 loses nothing correctness-wise, revisit there). */
 static u32 vgic_lr_count;
 static u32 vgic_apr_count;
+static u32 vgic_prebits;
 
 void vgic_probe(void)
 {
@@ -34,6 +35,7 @@ void vgic_probe(void)
         printk("[hv] BUG: unsupported vGIC preemption bits %u\n", prebits);
         cpu_arch_halt();
     }
+    vgic_prebits = prebits;
     vgic_apr_count = 1U << (prebits - 5U);
     vgic_lr_count = (u32)((vtr & 0x1FULL) + 1ULL);
     if (vgic_lr_count < 4U) {
@@ -317,6 +319,22 @@ void vgic_deactivate(u32 vintid)
     if ((lr[i] & ICH_LR_HW) != 0ULL)
         gic_deactivate((u32)((lr[i] >> ICH_LR_PINTID_SHIFT) & 0x1FFFULL));
     vgic_flush(current_vcpu());
+}
+
+/* ICC_RPR_EL1, trapped by TC: the current vCPU's live active priorities
+ * (both groups, as the virtual interface computes it). */
+u32 vgic_running_prio(void)
+{
+    u32 ap[4] = { 0U, 0U, 0U, 0U };
+
+    ap[0] = (u32)(SYSREG_READ(ICH_AP0R0_EL2) | SYSREG_READ(ICH_AP1R0_EL2));
+    if (vgic_apr_count >= 2U)
+        ap[1] = (u32)(SYSREG_READ(ICH_AP0R1_EL2) | SYSREG_READ(ICH_AP1R1_EL2));
+    if (vgic_apr_count == 4U) {
+        ap[2] = (u32)(SYSREG_READ(ICH_AP0R2_EL2) | SYSREG_READ(ICH_AP1R2_EL2));
+        ap[3] = (u32)(SYSREG_READ(ICH_AP0R3_EL2) | SYSREG_READ(ICH_AP1R3_EL2));
+    }
+    return vgic_ap_running_prio(ap, vgic_apr_count, vgic_prebits);
 }
 
 bool vgic_spi_any(struct vcpu *v)

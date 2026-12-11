@@ -41,6 +41,8 @@ void vgic_inject_spi(struct vcpu *target, u32 intid);
 
 /* The current vCPU's trapped ICC_DIR_EL1 write (vgic.c). */
 void vgic_deactivate(u32 vintid);
+/* The current vCPU's trapped ICC_RPR_EL1 read (vgic.c). */
+u32 vgic_running_prio(void);
 /* True if any live ICH_LRx_EL2 on THIS pCPU holds pending state (M11 B2;
  * live-only by design — see vgic.c). */
 bool vgic_has_pending(struct vcpu *vcpu);

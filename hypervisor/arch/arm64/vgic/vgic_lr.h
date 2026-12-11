@@ -37,6 +37,11 @@ void vgic_lr_mark_resample(u64 *lr, u32 nlr, const u64 *resample);
  * no effect). */
 int vgic_lr_deactivate(u64 *lr, u32 nlr, u32 vintid);
 
+/* Running priority of a virtual CPU interface: the group priority of the
+ * lowest set bit across ap[0..nreg) (each ICH_AP0Rn | ICH_AP1Rn), bit n
+ * meaning priority n << (8 - prebits); 0xFF when none is active. */
+u32 vgic_ap_running_prio(const u32 *ap, u32 nreg, u32 prebits);
+
 /* a wanted entry is vINTID[15:0] | pINTID[31:16]; pINTID 0 is a
  * software entry, else the slot is hardware-linked to that physical SPI. */
 #define VGIC_LR_WANT(vintid, pintid) ((u32)(vintid) | ((u32)(pintid) << 16))

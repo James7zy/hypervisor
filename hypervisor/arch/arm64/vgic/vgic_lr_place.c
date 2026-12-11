@@ -89,6 +89,15 @@ int vgic_lr_deactivate(u64 *lr, u32 nlr, u32 vintid)
     return -1;
 }
 
+u32 vgic_ap_running_prio(const u32 *ap, u32 nreg, u32 prebits)
+{
+    for (u32 i = 0; i < nreg; i++) {
+        if (ap[i] != 0U)
+            return (i * 32U + (u32)__builtin_ctz(ap[i])) << (8U - prebits);
+    }
+    return 0xFFU;
+}
+
 static bool lr_sw_line(u64 lr, u32 *id)
 {
     *id = (u32)(lr & ICH_LR_VINTID_MASK);
