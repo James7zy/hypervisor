@@ -80,6 +80,7 @@ int vm_arch_dev_intx(struct vm *m, u64 dev)
     return dev_rc;
 }
 void vm_arch_dev_quiesce(struct vm *m) { (void)m; n_quiesce++; }
+void vm_arch_reset(struct vm *m) { (void)m; }
 
 /* VM lifecycle: the arch hooks, and the scheduler's start (its queue
  * and kick are sched_test's). */

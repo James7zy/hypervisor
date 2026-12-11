@@ -42,6 +42,22 @@ void vcpu_arch_run(struct vcpu *v)
     vcpu_arch_run_asm(v);
 }
 
+bool vm_tee_client(const struct vm *m)
+{
+    return vm_is_service(m) || m->config->arch.tee_client;
+}
+
+/* OP-TEE VM_CREATED for m, and what came of it on the console. */
+static void tee_register(const struct vm *m)
+{
+    u32 rc = optee_vm_created(m->id, smc_forward);
+
+    if (rc == OPTEE_RETURN_OK)
+        printk("[hv] optee: VM%u registered\n", (unsigned)m->id);
+    else if (rc == OPTEE_RETURN_ENOTAVAIL)
+        printk("[hv] optee: no room for VM%u\n", (unsigned)m->id);
+}
+
 /* a fresh interrupt controller and Stage-2 tables. The VMID
  * stays bound to the slot (vm_configs[].arch.vmid): with static slots one
  * VMID per slot cannot leak, and destroy invalidates its translations.
@@ -70,22 +86,27 @@ int vm_arch_create(struct vm *m)
     if (pt_pci_vm_assign(m) != 0)
         goto undo;
     /* its Trusted OS calls reach the firmware (smc_route), and an OP-TEE
-     * built for virtualization answers only clients it was told of. The
-     * Service VM is never destroyed alone, so no VM_DESTROYED follows. */
-    if (vm_is_service(m) && BOARD_SMC_FIRMWARE != 0) {
-        u32 rc_tee = optee_vm_created(m->id, smc_forward);
-
-        if (rc_tee == OPTEE_RETURN_OK)
-            printk("[hv] optee: VM%u registered\n", (unsigned)m->id);
-        else if (rc_tee == OPTEE_RETURN_ENOTAVAIL)
-            printk("[hv] optee: no room for VM%u\n", (unsigned)m->id);
-    }
+     * built for virtualization answers only clients it was told of;
+     * vm_arch_reset and vm_arch_destroy tell it the client went. */
+    if (vm_tee_client(m) && BOARD_SMC_FIRMWARE != 0)
+        tee_register(m);
     return 0;
 undo:
     iommu_vm_release(m);
     ptdev_release_vm(m);
     stage2_destroy(m);
     return -1;
+}
+
+/* A reset guest is a new client: OP-TEE drops the last one's partition --
+ * its sessions and suspended calls -- and the mediator its slots, or the
+ * new guest would find the last one's calls holding every thread. */
+void vm_arch_reset(struct vm *m)
+{
+    if (!vm_tee_client(m) || BOARD_SMC_FIRMWARE == 0)
+        return;
+    optee_vm_destroyed(m->id, smc_forward);
+    tee_register(m);
 }
 
 /* Every table page back to the pool and the VMID's TLB entries gone. The

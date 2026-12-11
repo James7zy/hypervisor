@@ -22,6 +22,10 @@ struct vm_config_arch {
      * (pt_pci.c); 0 ends the list (00:00.0 is the host bridge). arm64's
      * twin of x86 arch.pt[].bdf. */
     u32       pt_bdf[2];
+    /* a client of the Trusted OS besides the Service VM: its Trusted OS
+     * calls reach the firmware through the OP-TEE mediator (optee_med.c),
+     * and OP-TEE is told of it at create, reset and destroy. */
+    bool      tee_client;
 };
 
 #endif /* HV_ARCH_VM_CONFIG_H */

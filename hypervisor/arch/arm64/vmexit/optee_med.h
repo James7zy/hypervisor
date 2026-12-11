@@ -14,6 +14,11 @@ typedef void (*optee_fwd_fn)(u64 *x, u16 client);
 /* The EL2 conduit (vmexit.c). */
 void smc_forward(u64 *x, u16 client);
 
+struct vm;
+/* m's Trusted OS calls go to the firmware: the Service VM, or a VM whose
+ * configuration makes it a client (vm.c). */
+bool vm_tee_client(const struct vm *m);
+
 /* Per VM: CALL_WITH_ARGs in flight at once, and RPC argument pages (one
  * per thread): OP-TEE's QEMU build runs 2 threads per guest partition. */
 #define OPTEE_CALLS               2U

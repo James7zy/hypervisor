@@ -243,6 +243,10 @@ int vm_arch_create(struct vm *m);
  * m->lc_lock with no vCPU of m running. 0, or VM_LC_ENOSYS / another error
  * with nothing changed. */
 int vm_arch_destroy(struct vm *m);
+/* What the arch keeps for m outside its RAM, vCPUs and devices -- the
+ * firmware's state for it -- back to a fresh boot's: vm_reset only (destroy
+ * is vm_arch_destroy's), under m->lc_lock with no vCPU of m running. */
+void vm_arch_reset(struct vm *m);
 /* Drop a vCPU's arch state so it can be reset again (registers, timers,
  * FP; the arch may defer the rest to the vCPU's next fresh load), under
  * m->lc_lock with the vCPU not running. */

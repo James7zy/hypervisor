@@ -225,6 +225,7 @@ int vm_reset(struct vm *m)
         vwdt_reset(m);
         dm_lines_off(m);
         vm_arch_dev_quiesce(m);         /* devices kept, quiet */
+        vm_arch_reset(m);               /* the firmware forgets the last guest */
         ptdev_reset_vm(m);              /* bindings kept, re-armed */
         (void)vm_resume(m);             /* pause bit only: nothing is queued */
         m->lc = VM_LC_CREATED;

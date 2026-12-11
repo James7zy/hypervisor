@@ -264,14 +264,15 @@ static const struct optee_port optee_port = {
  * instruction (unlike hvc), so step past it first -- before the local leg,
  * whose HC_GUEST_DONE never returns. The route (smc_route.c):
  * what hvc answers is answered the same; TEE calls go to the firmware only
- * from the Service VM (ADR-0017 2026-12-03 revision), and only the OP-TEE
- * calls optee_mediate() lets through; everything else is NOT_SUPPORTED. */
+ * from a TEE client -- the Service VM or a VM configured as one (ADR-0017,
+ * 2026-12-11 revision) -- and only the OP-TEE calls optee_mediate() lets
+ * through; everything else is NOT_SUPPORTED. */
 static void handle_smc(struct arch_regs *regs)
 {
     struct vm *m = current_vcpu()->owner;
 
     regs->elr_el2 += 4ULL;
-    switch (smc_route((u32)regs->x[0], vm_is_service(m), BOARD_SMC_FIRMWARE)) {
+    switch (smc_route((u32)regs->x[0], vm_tee_client(m), BOARD_SMC_FIRMWARE)) {
     case SMC_LOCAL:
         handle_hvc(regs);
         return;

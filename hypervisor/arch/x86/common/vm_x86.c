@@ -218,6 +218,12 @@ int vm_arch_dev_deassign(struct vm *m, u64 dev)
     return VM_DEV_ENODEV;
 }
 
+/* No firmware keeps state for a guest here. */
+void vm_arch_reset(struct vm *m)
+{
+    (void)m;
+}
+
 void vm_arch_dev_quiesce(struct vm *m)
 {
     cf8[m->id] = 0;

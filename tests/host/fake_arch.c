@@ -231,3 +231,8 @@ void vm_arch_dev_quiesce(struct vm *m)
 {
     (void)m;
 }
+
+void vm_arch_reset(struct vm *m)
+{
+    (void)m;
+}
