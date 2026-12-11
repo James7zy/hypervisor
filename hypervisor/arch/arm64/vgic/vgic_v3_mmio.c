@@ -96,6 +96,8 @@ struct vgic_post {
     struct vcpu *drain;      /* re-drain this vCPU's pending SGIs */
     bool spi_enabled;        /* refill every vCPU holding a pending SPI */
     u32  reroute;            /* this SPI's IROUTER changed (0: none) */
+    u32  pend_base;          /* GICD_ISPENDR: SPIs pend_base + n, for each */
+    u32  pend;               /* bit n set, are made pending */
     bool lpis_enabled;       /* a GICR_CTLR set EnableLPIs */
 };
 
@@ -148,6 +150,23 @@ static void vgic_post_run(struct vgic_post *p)
             if (v != t && vgic_spi_clear(v, p->reroute))
                 vgic_inject_spi(t, p->reroute);
         }
+    }
+    /* Software-pending SPIs (Linux resends a lost edge this way) go to
+     * their route target like any other SPI; a disabled one waits there.
+     * A passthrough SPI is pended at its physical source instead, so EL2
+     * takes it and links it while Active, as for the device's own edge.
+     * Injected after the lock: an ICPENDR serialised just after may run
+     * first and miss it -- one spurious edge, as for a reroute. */
+    for (u32 b = 0; b < 32U; b++) {
+        u32 id = p->pend_base + b;
+
+        if ((p->pend & (1U << b)) == 0U || id >= 1020U)
+            continue;
+        u32 phys = vgicd_spi_phys(p->m, id);
+        if (phys != 0U)
+            gic_spi_set_pending(phys);
+        else
+            vgic_inject_spi(&p->m->vcpu[vgicd_spi_target(p->m, id)], id);
     }
     if (p->spi_enabled)
         vgic_vm_refill(p->m);
@@ -228,7 +247,14 @@ static void vgicd_write(struct vgicv3_dist *d, u64 off, u32 val, u8 size,
         d->enabled[reg_index(off, VGICD_ICENABLER_BASE)] &= ~val; return;
     }
     if (off >= VGICD_ISPENDR_BASE && off <= VGICD_ISPENDR_END) {
-        d->ispend[reg_index(off, VGICD_ISPENDR_BASE)] |= val; return;
+        u32 idx = reg_index(off, VGICD_ISPENDR_BASE);
+
+        d->ispend[idx] |= val;
+        if (idx != 0U) {          /* word 0 is SGIs/PPIs: RES0 with ARE */
+            post->pend_base = idx * 32U;
+            post->pend = val;
+        }
+        return;
     }
     if (off >= VGICD_ICPENDR_BASE && off <= VGICD_ICPENDR_END) {
         u32 idx = reg_index(off, VGICD_ICPENDR_BASE);
@@ -239,7 +265,8 @@ static void vgicd_write(struct vgicv3_dist *d, u64 off, u32 val, u8 size,
          * ponytail: for a passthrough SPI the physical one, acked by EL2 and
          * left Active, then stays Active (no LR will release it) until
          * unbind. Deactivate it here when a guest driver is seen using
-         * ICPENDR on a passthrough line. */
+         * ICPENDR on a passthrough line. Nor is a physical pending set by
+         * ISPENDR cleared here: that delivery still arrives. */
         for (u32 b = 0; b < 32U; b++)
             if ((val & (1U << b)) != 0U)
                 for (u32 i = 0; i < VCPUS_PER_VM; i++)
