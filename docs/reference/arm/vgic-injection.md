@@ -83,8 +83,9 @@ guest 写的 `GICD_IROUTER`。vCPU 的 `VMPIDR_EL2` 就是 `vcpu_idx`，所以 A
 | `IROUTER[n]` | 其他 vCPU 集合里还没进 LR 的 `n` 取走、投到新目标；已在 LR 的留在原 vCPU 完成（原 vCPU 若先 CPU_OFF，由 `vgic_cpu_off` 转交） |
 | `ISENABLER` | 每个有 pending SPI 且不是 OFF 的 vCPU：本核当前则 flush，否则 kick |
 | `ISPENDR` | SPI 32..1019（不含第 0 字，它在 ARE 下是 RES0）按路由投到目标 vCPU 的集合，与外设来的 SPI 同一条路；未使能的先留在集合里，使能后再送。直通 SPI 改为在物理分发器上置 pending（`gic_spi_set_pending`），由 EL2 照常 ack 后以 HW 链接注入 |
-| `ICPENDR` | 从每个 vCPU 的集合里清除；直通 SPI 还要在物理分发器上清掉未 ack 的 pending，且若集合里确有一份被丢弃的副本（EL2 已 ack），再 deactivate 物理 SPI |
-| `ISACTIVER` / `ICACTIVER` | 忽略（`shortcut:`） |
+| `ICPENDR` | 从每个 vCPU 的集合里清除；直通 SPI 还要在物理分发器上清掉未 ack 的 pending，且若集合里确有一份被丢弃的副本（EL2 已 ack），再 deactivate 物理 SPI；已在 LR 里的副本也清掉 pending（`vgic_lr_clear_vcpu`，见下） |
+| `ICACTIVER` | 清掉 LR 里副本的 active（`vgic_lr_clear_vcpu`） |
+| `ISACTIVER` | 忽略（`shortcut:`） |
 
 读 `ISPENDR`/`ICPENDR` 和 `ISACTIVER`/`ICACTIVER` 时，`vgic_spi_state` 从中断实际所在的位置汇总，不再读 guest 写入的影子：
 
@@ -92,7 +93,9 @@ guest 写的 `GICD_IROUTER`。vCPU 的 `VMPIDR_EL2` 就是 `vcpu_idx`，所以 A
 - active：各 LR 的 active 位；
 - 当前 vCPU 读它的 live LR，其它 vCPU 读它们上次保存的 LR，所以别的 pCPU 上正在运行的 vCPU 可能晚一次退出才反映出来（`shortcut:`）。
 
-GICR SGI 帧的第 0 字（SGI/PPI）同理，由 `vgic_ppi_state` 汇总：pending 是还在排队的 SGI（`sgi_pending`）加 LR0..LR3 的 pending 位，active 是 LR0..LR3 的 active 位。写 `GICR_ISPENDR0` 会像发送一样把 SGI 放进队列：目标 vCPU 不是 OFF 时，经 `drain` 送达；PPI 位忽略（`shortcut:`）。`GICR_ISACTIVER0`/`ICACTIVER0` 的写也忽略。
+GICR SGI 帧的第 0 字（SGI/PPI）同理，由 `vgic_ppi_state` 汇总：pending 是还在排队的 SGI（`sgi_pending`）加 LR0..LR3 的 pending 位，active 是 LR0..LR3 的 active 位。写 `GICR_ISPENDR0` 会像发送一样把 SGI 放进队列：目标 vCPU 不是 OFF 时，经 `drain` 送达；PPI 位忽略（`shortcut:`）。`GICR_ICPENDR0`/`ICACTIVER0` 除了清队列，也清该 vCPU LR 里的副本；`GICR_ISACTIVER0` 的写忽略。
+
+`vgic_lr_clear_vcpu` 持 `vgic_lock` 处理一个 vCPU 的 LR1..LR3：当前 vCPU 改 live LR；不是任何 pCPU 当前 vCPU 的，逐槽 compare-and-swap 保存的 LR；其它 pCPU 的当前 vCPU 不动（`shortcut:`，它即使 BLOCKED，live LR 也仍是它要用的那份）。清空的 HW 槽立刻 deactivate 它的物理 SPI；清空的软件电平线在锁外 `virq_eoi` 重采样，有槽空出时锁外 `vgic_vm_refill`。
 
 ```mermaid
 sequenceDiagram
