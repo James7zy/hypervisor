@@ -51,7 +51,7 @@ void svm_irq_handler(void)
         __asm__ volatile("msr ICC_SGI1R_EL1, %0\n\tisb"
                          :: "r"((5UL << 24) | (1UL << (aff & 0xFFUL))));
         /* The same-priority SGI cannot be acknowledged until this timer
-         * EOIs. Test delivery itself, not the TC-trapped RPR stub. */
+         * EOIs. Test delivery itself, not the running priority. */
         __asm__ volatile("mrs %0, ICC_IAR1_EL1" : "=r"(blocked));
         if ((blocked & 0xFFFFFFUL) == 1023UL)
             irq_roundtrips++;

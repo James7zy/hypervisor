@@ -170,4 +170,18 @@ void test_vgic_lr_place(void)
         TEST_ASSERT(vgic_lr_deactivate(d, 4, 27) == -1);
         TEST_ASSERT(vgic_lr_deactivate(d, 4, 0) == -1 && d[3] == 0);
     }
+
+    /* Running priority from the active-priority bits: idle reads 0xFF; the
+     * lowest set bit wins, across registers, scaled by the preemption bits. */
+    {
+        u32 ap[4] = { 0, 0, 0, 0 };
+        TEST_ASSERT(vgic_ap_running_prio(ap, 1, 5) == 0xFF);
+        ap[0] = 1U << 20;                         /* 0xA0 with 5 bits */
+        TEST_ASSERT(vgic_ap_running_prio(ap, 1, 5) == 0xA0);
+        ap[0] |= 1U << 2;                         /* 0x10 preempted it */
+        TEST_ASSERT(vgic_ap_running_prio(ap, 1, 5) == 0x10);
+        ap[0] = 0;
+        ap[2] = 1U << 1;                          /* bit 65 of 7 bits: 0x82 */
+        TEST_ASSERT(vgic_ap_running_prio(ap, 4, 7) == 0x82);
+    }
 }

@@ -12,7 +12,11 @@
  * Then EOImode=1 (ICC_CTLR_EL1): EOIR only drops priority and the trapped
  * DIR must deactivate. Three more timer IRQs and three self-SGIs each need
  * the previous one deactivated -- an Active LR or physical PPI blocks the
- * next. Then HVC HC_GUEST_DONE.
+ * next.
+ *
+ * Along the way the trapped ICC_RPR_EL1 reads idle (0xFF) outside the
+ * handler and the timer's priority (0xA0) inside it, and ICC_CTLR_EL1
+ * reports the implemented priority bits. Then HVC HC_GUEST_DONE.
  *
  * Run: SVM_BIN=build/svm/svm-vtimer.bin make run   (HV_GUEST=svm build)
  */
@@ -22,6 +26,7 @@
 #define SGI_INTID       3U
 
 static volatile unsigned g_timer, g_sgi;
+static volatile unsigned long g_rpr;
 
 void svm_irq_handler(void)
 {
@@ -30,6 +35,8 @@ void svm_irq_handler(void)
 
     __asm__ volatile("mrs %0, ICC_IAR1_EL1" : "=r"(iar));
     intid = iar & 0xFFFFFFUL;
+    if (intid == VTIMER_INTID && g_timer == 0U)
+        __asm__ volatile("mrs %0, ICC_RPR_EL1" : "=r"(g_rpr));
 
     if (intid == VTIMER_INTID) {
         if (g_timer == 0U)
@@ -69,6 +76,15 @@ void SVM_ENTRY _start(void)
     svm_gic_el1_init();
     svm_puts("[svm] GIC EL1 configured\n");
 
+    unsigned long rpr, ctlr0;
+    __asm__ volatile("mrs %0, ICC_RPR_EL1" : "=r"(rpr));
+    __asm__ volatile("mrs %0, ICC_CTLR_EL1" : "=r"(ctlr0));
+    if (rpr != 0xFFUL)
+        svm_puts("[svm] RPR not idle\n");
+    /* PRIbits[10:8] = implemented bits - 1; this vGIC needs at least 5. */
+    if (((ctlr0 >> 8) & 7UL) >= 4UL)
+        svm_puts("[svm] CTLR reports the priority bits\n");
+
     /* Arm the EL1 virtual timer to fire in ~1/100 s. */
     __asm__ volatile("mrs %0, CNTFRQ_EL0" : "=r"(freq));
     arm_timer(freq);
@@ -79,6 +95,8 @@ void SVM_ENTRY _start(void)
 
     while (g_timer == 0U)
         __asm__ volatile("wfi");
+    if (g_rpr == 0xA0UL)
+        svm_puts("[svm] RPR: 0xA0 in the handler\n");
 
     unsigned long ctlr, aff;
     __asm__ volatile("msr ICC_CTLR_EL1, %0\n\tisb" :: "r"(2UL));  /* EOImode */

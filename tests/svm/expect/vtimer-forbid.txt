@@ -1,3 +1,4 @@
 unhandled sysreg
 [svm] unexpected INTID
 [svm] EOImode did not stick
+[svm] RPR not idle
