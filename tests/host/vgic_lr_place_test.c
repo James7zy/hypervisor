@@ -194,6 +194,25 @@ void test_vgic_lr_place(void)
         TEST_ASSERT(vgic_lr_clear(c, 4, 32, ~0U, ACTIVE, hw, &nh) == 0);   /* nothing left */
     }
 
+    /* ISACTIVER: a listed copy gains Active, else an empty slot takes an
+     * Active-only one; a HW slot, a slot owing a completion and a full
+     * list are left alone. */
+    {
+        u64 a[3] = { ICH_LR_STATE_PENDING | 40U,
+                     ICH_LR_EOI | 46U,                  /* completion owed */
+                     ICH_LR_STATE_PENDING | ICH_LR_HW | (100ULL << ICH_LR_PINTID_SHIFT) | 45U };
+
+        TEST_ASSERT(vgic_lr_activate(a, 3, 32, (1U << 8) | (1U << 13) | (1U << 9)) == (1U << 8));
+        TEST_ASSERT((a[0] & ST_MASK) == (ACTIVE | ICH_LR_STATE_PENDING));
+        TEST_ASSERT(a[1] == (ICH_LR_EOI | 46U));        /* 41 found no slot */
+        TEST_ASSERT((a[2] & ST_MASK) == ICH_LR_STATE_PENDING);
+        a[1] = 0;
+        TEST_ASSERT(vgic_lr_activate(a, 3, 0, 1U << 23) == (1U << 23));
+        TEST_ASSERT((a[1] & ST_MASK) == ACTIVE && VID(a[1]) == 23 &&
+                    (a[1] & (ICH_LR_HW | ICH_LR_EOI)) == 0 && (a[1] & ICH_LR_GROUP1));
+        TEST_ASSERT(vgic_lr_activate(a, 3, 32, 1U << 10) == 0);   /* full list */
+    }
+
     /* Running priority from the active-priority bits: idle reads 0xFF; the
      * lowest set bit wins, across registers, scaled by the preemption bits. */
     {

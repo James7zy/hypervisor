@@ -29,9 +29,10 @@
 #define VTIMER_INTID    27U
 #define SGI_INTID       3U
 #define SPI_INTID       40U
+#define PPI_INTID       23U     /* no source but GICR_ISPENDR0 */
 #define GICD            0x08000000UL
 
-static volatile unsigned g_timer, g_sgi, g_spi;
+static volatile unsigned g_timer, g_sgi, g_spi, g_ppi;
 static volatile unsigned g_spi_active;   /* ISACTIVER1 read in the handler */
 static volatile unsigned g_sgi_active;   /* GICR_ISACTIVER0, likewise */
 static volatile unsigned int *g_rd_sgi;  /* this vCPU's GICR SGI frame */
@@ -55,7 +56,7 @@ void svm_irq_handler(void)
         /* Disarm the timer so the level-sensitive line de-asserts. */
         __asm__ volatile("msr CNTV_CTL_EL0, %0" :: "r"(0UL));
         __asm__ volatile("isb");
-    } else if (intid != SGI_INTID && intid != SPI_INTID) {
+    } else if (intid != SGI_INTID && intid != SPI_INTID && intid != PPI_INTID) {
         svm_puts("[svm] unexpected INTID\n");
     }
 
@@ -82,6 +83,8 @@ void svm_irq_handler(void)
         g_sgi++;
     else if (intid == SPI_INTID)
         g_spi++;
+    else if (intid == PPI_INTID)
+        g_ppi++;
 }
 
 static void gicd_w32(unsigned long off, unsigned int v)
@@ -221,6 +224,35 @@ void SVM_ENTRY _start(void)
     if (g_spi == sspi + 1U && g_act_after == 0U &&
         (*(volatile unsigned int *)(GICD + 0x304UL) & bit) == 0U)
         svm_puts("[svm] ICACTIVER deactivates SPI 40 in its handler\n");
+
+    /* ISACTIVER: SPI 40 made Active by hand reads Active, and a pend
+     * waits behind it until ICACTIVER, then is taken once. */
+    sspi = g_spi;
+    gicd_w32(0x304UL, bit);
+    unsigned int act = *(volatile unsigned int *)(GICD + 0x304UL) & bit;
+    gicd_w32(0x204UL, bit);
+    for (volatile unsigned long i = 0; i < 2000000UL; i++)
+        ;                                   /* room for a wrong delivery */
+    unsigned int waited = g_spi == sspi;
+    gicd_w32(0x384UL, bit);
+    for (unsigned long spins = 200000000UL; g_spi == sspi && --spins; )
+        ;
+    if (act != 0U && waited && g_spi == sspi + 1U &&
+        (*(volatile unsigned int *)(GICD + 0x304UL) & bit) == 0U)
+        svm_puts("[svm] ISACTIVER holds SPI 40 until ICACTIVER\n");
+
+    /* PPI 23 pended by hand: held while disabled, taken once enabled. */
+    unsigned int pbit = 1U << PPI_INTID;
+    rd[0x080U / 4U] |= pbit;                /* IGROUPR0: Group 1 */
+    rd[0x200U / 4U] = pbit;                 /* ISPENDR0, disabled */
+    held = rd[0x200U / 4U] & pbit;
+    rd[0x100U / 4U] = pbit;                 /* ISENABLER0 delivers it */
+    for (unsigned long spins = 200000000UL; g_ppi == 0U && --spins; )
+        ;
+    for (volatile unsigned long i = 0; i < 2000000UL; i++)
+        ;
+    if (held != 0U && g_ppi == 1U && (rd[0x200U / 4U] & pbit) == 0U)
+        svm_puts("[svm] GICR_ISPENDR0 pends PPI 23, taken once enabled\n");
 
     svm_puts("[svm] signalling HVC done\n");
     svm_done(0);

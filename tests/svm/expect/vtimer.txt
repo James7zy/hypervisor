@@ -14,5 +14,7 @@ SVM: launching VMID=
 [svm] GICR_ISPENDR0/ISACTIVER0 pend and read SGI 3's live state
 [svm] ICPENDR clears SPI 40 and SGI 3 from the list registers
 [svm] ICACTIVER deactivates SPI 40 in its handler
+[svm] ISACTIVER holds SPI 40 until ICACTIVER
+[svm] GICR_ISPENDR0 pends PPI 23, taken once enabled
 [svm] signalling HVC done
 SVM HVC: done
