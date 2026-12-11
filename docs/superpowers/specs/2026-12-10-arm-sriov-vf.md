@@ -39,8 +39,7 @@ VF 的配置空间按 PF 能力合成，同一个 vdev 槽表承载；不新增�
 - **D3（第 3 片）转交**（2026-12-10 按实现修订）：`HC_DEV_ASSIGN` 接受 VF 的主机 BDF，把它从 PF 持有者**借**给目标 VM
   （`pci_vf_lend`，`pci_sriov.lent` 按 VF 记位，`shortcut:` 前 64 个）。只借开着（VFE 与 VF MSE 都置位）、没借出的 VF，不借给 PF 持有者自己；
   借出时 hypervisor 才扫 VF 的能力（`pci_scan_caps`；此前只有持有者视图原样读它），然后与 PF 一样过 `pt_check`（BAR 的 `windowed()` 检查）和
-  `take()`（SMMU、BAR 映射、MSI-X 陷入；VF 在目标 VM 里位于其根端口的槽位、自己的功能号；`shortcut:` 功能号非 0 的 VF 在 Linux 里看不到，
-  同槽两个 VF 不能给同一 VM，需要时改放功能 0）。DM 拿到的 VF 记录若在查找与借出之间被持有者关开改写成别的 RID，借出撤回、返回 EBUSY。
+  `take()`（SMMU、BAR 映射、MSI-X 陷入；VF 在目标 VM 里放在功能 0，槽位取其根端口的槽，被占时顺延到该 VM 下一个空槽，见第 5 片）。DM 拿到的 VF 记录若在查找与借出之间被持有者关开改写成别的 RID，借出撤回、返回 EBUSY。
   VF 自己的 Vendor/Device ID 读 FFFFh、BAR 读 0（PCIe 9.3.4.1），所以借出的 VF 在目标 VM 里 ID 与 BAR 读记录里的值；
   它的 Memory Space Enable 是 PF 的 VF MSE（`decodes()` 据此决定能否碰 MSI-X 表）。
   借出期间：持有者视图里该 VF 读全 1（ACRN 的做法）；持有者关 VF Enable / VF MSE、对 PF 发 FLR / AF FLR、把 PF 置 D3hot、
@@ -54,6 +53,25 @@ VF 的配置空间按 PF 能力合成，同一个 vdev 槽表承载；不新增�
   **门禁场景拆到第 4 片**（2026-12-10 决定）：门禁内核要加 `PCI_IOV` / `IGB` / `IGBVF` 并按换装流程重编全部模块与 initramfs，
   规模与风险都超出本片；本片的验收是 host 测试加 QEMU 手工实测（另建内核，门禁镜像不动），门禁只验证新增的 igb 与 VM1 的
   PCI 节点不让既有场景回退。
+
+## 第 5 片：借出的 VF 放在功能 0
+
+- **问题**：借出的 VF 原来在目标 VM 里沿用自己的功能号。igb 的 VF 步长是 2，VF 1 是 02:10.2，目标 VM 在 00:05.2 看到它。
+  Linux 不扫没有功能 0 的槽，所以这个 VF 等于看不见；同槽的两个 VF 也不能借给同一个 VM（第 3 片的 `shortcut:`）。
+- **做法**：`guest_bdf()` 对 VF 返回功能 0：先用其根端口的槽，该 VM 已占用就顺延到下一个空槽，过了槽 31 从槽 0 继续（每个 VM 至多 `PT_MAX` 个功能，`PT_MAX < 32` 有静态断言，总有空槽）。
+  - 换槽没有副作用：VF 没有 INTx（SR-IOV 规定 VF 的 Interrupt Pin 为 0），槽号不决定任何中断线。
+  - MSI 不受影响：vITS 的 DeviceID 就是 VM 看到的 BDF，SMMU 和物理 ITS 仍按主机 RID。
+  - 之后分给同一 VM、并且会落在同一 BDF 的功能，照旧由 `take()` 拒绝。
+- **测试**：
+  - `test_vf_lend`：VF 1 借给 VM1 时出现在 00:01.0，00:01.2 读全 1；再借 VF 0，它顺延到 00:02.0。
+    deassign 和销毁时还回的 vITS DeviceID 分别是 0x10 和 0x08。把“跳过已占槽”去掉，测试会失败（已确认）。
+  - `make test-linux` 的 SR-IOV 场景改为借 VF 1（`--pt 0x282`），日志要出现 `seen by VM2 at 0:5.0`，VM2 的 igbvf 要拉起链路、收到 MSI-X。
+    改动前，同一场景里 VM2 根本看不到这块设备。
+- **不做**：
+  - DM 一次只带一个 `--pt`，所以“同槽两个 VF 借给同一 VM”只有 host 测试覆盖。
+  - 找空槽时不考虑该 VM 持有的 PF 的 VF 占的槽（`shortcut:`）。这种冲突只在板上有两个 SR-IOV PF 时出现；而且 VF 随 VF Enable 出现和消失，借出时检查一次也不够。碰上时，借来的 VF 会遮住其中一个 VF。到有两个 SR-IOV PF 的板子时，改为在 VF Enable 时检查 VF 范围。
+  - 回绕到槽 0 的分支没有 host 测试：假拓扑里没有槽 31 的根端口。
+- **设计模式**：不新增结构，只改 `guest_bdf` 的放置规则。
 
 ## 第 4 片
 
