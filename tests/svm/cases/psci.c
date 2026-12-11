@@ -37,9 +37,12 @@
 #define NOT_SUPPORTED           (~0UL)
 
 #define VTIMER_INTID    27U
+#define OFF_SPI         41U   /* left in vCPU1's LR when it goes off */
+#define GICD            0x08000000UL
 #define RET_INVALID_PARAMETERS  (~1UL)   /* -2 */
 
 static volatile int g_fired;
+static volatile int g_off_spi;
 static volatile unsigned long sec_flag;   /* 1..6 handshake, see vCPU1 stub */
 
 void svm_irq_handler(void)
@@ -48,6 +51,9 @@ void svm_irq_handler(void)
 
     __asm__ volatile("mrs %0, ICC_IAR1_EL1" : "=r"(iar));
     intid = iar & 0xFFFFFFUL;
+
+    if (intid == OFF_SPI)
+        g_off_spi++;
 
     if (intid == 5U) {                 /* B2 T5 wake SGI */
         svm_puts("SVM: vCPU1 took the SGI\n");
@@ -99,6 +105,16 @@ static void psci_secondary_main(void)
     /* Resumed by the SGI wake path; the handler printed and set 4. */
     while (sec_flag != 5)
         ;
+    /* With IRQs masked, make OFF_SPI pending here (it sits in this vCPU's
+     * list register), then route it to vCPU0 as Linux does before taking
+     * a CPU down. CPU_OFF must hand it on; else the next CPU_ON wipes it. */
+    __asm__ volatile("msr daifset, #2; isb");
+    unsigned int bit = 1U << (OFF_SPI - 32U);
+    *(volatile unsigned long *)(GICD + 0x6000UL + 8UL * OFF_SPI) = 1UL;
+    *(volatile unsigned int *)(GICD + 0x084UL) = bit;     /* IGROUPR1 */
+    *(volatile unsigned int *)(GICD + 0x104UL) = bit;     /* ISENABLER1 */
+    *(volatile unsigned int *)(GICD + 0x204UL) = bit;     /* ISPENDR1 */
+    *(volatile unsigned long *)(GICD + 0x6000UL + 8UL * OFF_SPI) = 0UL;
     svm_puts("SVM: vCPU1 CPU_OFF\n");
     sec_flag = 6;
     (void)svm_hvc(PSCI_CPU_OFF, 0);   /* stops this vCPU; no return to us */
@@ -258,6 +274,13 @@ void SVM_ENTRY _start(void)
     check(r == PSCI_AFF_LEVEL_OFF,
           "SVM: AFFINITY_INFO(vCPU1) == OFF after CPU_OFF\n");
     svm_puts("SVM: vCPU0 alive after sibling CPU_OFF\n");
+    __asm__ volatile("msr daifclr, #2");
+    spins = 200000000UL;
+    while (g_off_spi == 0 && --spins)
+        ;
+    for (volatile unsigned long i3 = 0; i3 < 20000000UL; i3++)
+        ;                             /* room for a wrong second delivery */
+    check(g_off_spi == 1, "SVM: SPI left in vCPU1's LR reached vCPU0\n");
 
     /* Re-ON (M11 B2 T8): the OFF'd vCPU comes back — fresh boot (launched
      * false → vcpu_arch_load warm reset), exercising the self-repick
