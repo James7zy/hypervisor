@@ -11,5 +11,6 @@ SVM: launching VMID=
 [svm] EOImode=1: 3 timer and 3 SGI IRQs, each deactivated by DIR
 [svm] GICD_ISPENDR delivers SPI 40, ICPENDR cancels it
 [svm] GICD_ISPENDR/ISACTIVER read SPI 40's live state
+[svm] GICR_ISPENDR0/ISACTIVER0 pend and read SGI 3's live state
 [svm] signalling HVC done
 SVM HVC: done

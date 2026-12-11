@@ -33,6 +33,8 @@
 
 static volatile unsigned g_timer, g_sgi, g_spi;
 static volatile unsigned g_spi_active;   /* ISACTIVER1 read in the handler */
+static volatile unsigned g_sgi_active;   /* GICR_ISACTIVER0, likewise */
+static volatile unsigned int *g_rd_sgi;  /* this vCPU's GICR SGI frame */
 static volatile unsigned long g_rpr;
 
 void svm_irq_handler(void)
@@ -58,6 +60,8 @@ void svm_irq_handler(void)
     if (intid == SPI_INTID)                 /* taken: Active until deactivated */
         g_spi_active = *(volatile unsigned int *)(GICD + 0x304UL) &
                        (1U << (SPI_INTID - 32U));
+    if (intid == SGI_INTID && g_rd_sgi != 0)
+        g_sgi_active = g_rd_sgi[0x300U / 4U] & (1U << SGI_INTID);
 
     /* Priority-drop then deactivate the virtual INTID. EOImode is independent
      * for the virtual interface; DIR releases the forwarded physical INTID. */
@@ -158,6 +162,30 @@ void SVM_ENTRY _start(void)
         (*(volatile unsigned int *)(GICD + 0x204UL) & bit) == 0U &&
         (*(volatile unsigned int *)(GICD + 0x304UL) & bit) == 0U)
         svm_puts("[svm] GICD_ISPENDR/ISACTIVER read SPI 40's live state\n");
+
+    /* The same for SGI 3 at this vCPU's redistributor: GICR_ISPENDR0 pends
+     * it while disabled, ICPENDR0 cancels it, ISPENDR0 then ISENABLER0
+     * delivers it once, Active in the handler, neither afterwards. */
+    volatile unsigned int *rd = (volatile unsigned int *)
+        (0x080A0000UL + (aff & 0xFFUL) * 0x20000UL + 0x10000UL);
+    unsigned int sbit = 1U << SGI_INTID;
+
+    g_rd_sgi = rd;
+    rd[0x180U / 4U] = sbit;                 /* ICENABLER0 */
+    rd[0x200U / 4U] = sbit;                 /* ISPENDR0, disabled */
+    held = rd[0x200U / 4U] & sbit;
+    rd[0x280U / 4U] = sbit;                 /* ICPENDR0 cancels it */
+    dropped = rd[0x200U / 4U] & sbit;
+    seen = g_sgi;
+    rd[0x200U / 4U] = sbit;                 /* ISPENDR0 again */
+    rd[0x100U / 4U] = sbit;                 /* ISENABLER0 delivers it */
+    for (unsigned long spins = 200000000UL; g_sgi == seen && --spins; )
+        ;                                   /* bounded: a lost SGI fails, not hangs */
+    for (volatile unsigned long i = 0; i < 2000000UL; i++)
+        ;                                   /* room for a wrong second one */
+    if (held != 0U && dropped == 0U && g_sgi == seen + 1U && g_sgi_active != 0U &&
+        (rd[0x200U / 4U] & sbit) == 0U && (rd[0x300U / 4U] & sbit) == 0U)
+        svm_puts("[svm] GICR_ISPENDR0/ISACTIVER0 pend and read SGI 3's live state\n");
 
     svm_puts("[svm] signalling HVC done\n");
     svm_done(0);
