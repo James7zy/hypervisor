@@ -38,11 +38,14 @@
 
 #define VTIMER_INTID    27U
 #define OFF_SPI         41U   /* left in vCPU1's LR when it goes off */
+#define SELF_SPI        42U   /* the same, but still routed to vCPU1 */
 #define GICD            0x08000000UL
 #define RET_INVALID_PARAMETERS  (~1UL)   /* -2 */
 
 static volatile int g_fired;
 static volatile int g_off_spi;
+static volatile int g_self_spi;
+static volatile unsigned long g_off_cpu, g_self_cpu;   /* Aff0 that took it */
 static volatile unsigned long sec_flag;   /* 1..6 handshake, see vCPU1 stub */
 
 void svm_irq_handler(void)
@@ -52,8 +55,18 @@ void svm_irq_handler(void)
     __asm__ volatile("mrs %0, ICC_IAR1_EL1" : "=r"(iar));
     intid = iar & 0xFFFFFFUL;
 
-    if (intid == OFF_SPI)
-        g_off_spi++;
+    if (intid == OFF_SPI || intid == SELF_SPI) {
+        unsigned long mpidr;
+
+        __asm__ volatile("mrs %0, mpidr_el1" : "=r"(mpidr));
+        if (intid == OFF_SPI) {
+            g_off_cpu = mpidr & 0xFFUL;
+            g_off_spi++;
+        } else {
+            g_self_cpu = mpidr & 0xFFUL;
+            g_self_spi++;
+        }
+    }
 
     if (intid == 5U) {                 /* B2 T5 wake SGI */
         svm_puts("SVM: vCPU1 took the SGI\n");
@@ -115,6 +128,12 @@ static void psci_secondary_main(void)
     *(volatile unsigned int *)(GICD + 0x104UL) = bit;     /* ISENABLER1 */
     *(volatile unsigned int *)(GICD + 0x204UL) = bit;     /* ISPENDR1 */
     *(volatile unsigned long *)(GICD + 0x6000UL + 8UL * OFF_SPI) = 0UL;
+    /* SELF_SPI stays routed here: CPU_OFF keeps it for the re-ON. */
+    bit = 1U << (SELF_SPI - 32U);
+    *(volatile unsigned long *)(GICD + 0x6000UL + 8UL * SELF_SPI) = 1UL;
+    *(volatile unsigned int *)(GICD + 0x084UL) |= bit;    /* IGROUPR1 */
+    *(volatile unsigned int *)(GICD + 0x104UL) = bit;     /* ISENABLER1 */
+    *(volatile unsigned int *)(GICD + 0x204UL) = bit;     /* ISPENDR1 */
     svm_puts("SVM: vCPU1 CPU_OFF\n");
     sec_flag = 6;
     (void)svm_hvc(PSCI_CPU_OFF, 0);   /* stops this vCPU; no return to us */
@@ -140,6 +159,12 @@ static void reon_main(void) __attribute__((used));
 static void reon_main(void)
 {
     if (0) { reon_done = 1; }   /* silence unused if optimized away */
+    /* OFF_SPI, routed here and made pending while this vCPU was OFF, has
+     * waited for it: taken as soon as the interface is on. */
+    svm_gic_el1_init();
+    __asm__ volatile("msr daifclr, #2");
+    for (unsigned long spins = 200000000UL; (g_off_spi != 2 || g_self_spi != 1) && --spins; )
+        ;
     sec_flag = 9;                     /* SILENT: vCPU0 prints on observing
                                          the flag (interleave precedent) */
     for (;;)
@@ -280,7 +305,11 @@ void SVM_ENTRY _start(void)
         ;
     for (volatile unsigned long i3 = 0; i3 < 20000000UL; i3++)
         ;                             /* room for a wrong second delivery */
-    check(g_off_spi == 1, "SVM: SPI left in vCPU1's LR reached vCPU0\n");
+    check(g_off_spi == 1 && g_off_cpu == 0, "SVM: SPI left in vCPU1's LR reached vCPU0\n");
+
+    /* An SPI routed to the OFF vCPU1 and made pending waits for it. */
+    *(volatile unsigned long *)(GICD + 0x6000UL + 8UL * OFF_SPI) = 1UL;
+    *(volatile unsigned int *)(GICD + 0x204UL) = 1U << (OFF_SPI - 32U);
 
     /* Re-ON (M11 B2 T8): the OFF'd vCPU comes back — fresh boot (launched
      * false → vcpu_arch_load warm reset), exercising the self-repick
@@ -291,6 +320,10 @@ void SVM_ENTRY _start(void)
      * case): vCPU1 sets 9 then parks silently in wfi. */
     check(wait_flag(9, 200000000UL), "SVM: vCPU1 re-on\n");
     check(r == 0, "SVM: CPU_ON(vCPU1) re-ON == SUCCESS\n");
+    check(g_off_spi == 2 && g_off_cpu == 1,
+          "SVM: SPI routed to OFF vCPU1 taken at its re-ON\n");
+    check(g_self_spi == 1 && g_self_cpu == 1,
+          "SVM: SPI kept in vCPU1's LR across CPU_OFF taken at its re-ON\n");
     /* (vCPU1 parks silently — its re-execution is proven by the flag.) */
 
     svm_done(0);
