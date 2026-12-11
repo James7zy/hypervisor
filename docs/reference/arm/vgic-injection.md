@@ -82,6 +82,7 @@ guest 写的 `GICD_IROUTER`。vCPU 的 `VMPIDR_EL2` 就是 `vcpu_idx`，所以 A
 |----------|------|
 | `IROUTER[n]` | 其他 vCPU 集合里还没进 LR 的 `n` 取走、投到新目标；已在 LR 的留在原 vCPU 完成 |
 | `ISENABLER` | 每个有 pending SPI 且不是 OFF 的 vCPU：本核当前则 flush，否则 kick |
+| `ISPENDR` | SPI 32..1019（不含第 0 字，它在 ARE 下是 RES0）按路由投到目标 vCPU 的集合，与外设来的 SPI 同一条路；未使能的先留在集合里，使能后再送。直通 SPI 改为在物理分发器上置 pending（`gic_spi_set_pending`），由 EL2 照常 ack 后以 HW 链接注入 |
 | `ICPENDR` | 从每个 vCPU 的集合里清除 |
 
 ```mermaid
