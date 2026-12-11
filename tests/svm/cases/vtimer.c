@@ -16,7 +16,11 @@
  *
  * Along the way the trapped ICC_RPR_EL1 reads idle (0xFF) outside the
  * handler and the timer's priority (0xA0) inside it, and ICC_CTLR_EL1
- * reports the implemented priority bits. Then HVC HC_GUEST_DONE.
+ * reports the implemented priority bits.
+ *
+ * Last, SPI 40 routed to this vCPU: made pending by GICD_ISPENDR while
+ * disabled and cancelled by GICD_ICPENDR, it must not arrive once enabled;
+ * made pending again, it must. Then HVC HC_GUEST_DONE.
  *
  * Run: SVM_BIN=build/svm/svm-vtimer.bin make run   (HV_GUEST=svm build)
  */
@@ -24,8 +28,10 @@
 
 #define VTIMER_INTID    27U
 #define SGI_INTID       3U
+#define SPI_INTID       40U
+#define GICD            0x08000000UL
 
-static volatile unsigned g_timer, g_sgi;
+static volatile unsigned g_timer, g_sgi, g_spi;
 static volatile unsigned long g_rpr;
 
 void svm_irq_handler(void)
@@ -44,7 +50,7 @@ void svm_irq_handler(void)
         /* Disarm the timer so the level-sensitive line de-asserts. */
         __asm__ volatile("msr CNTV_CTL_EL0, %0" :: "r"(0UL));
         __asm__ volatile("isb");
-    } else if (intid != SGI_INTID) {
+    } else if (intid != SGI_INTID && intid != SPI_INTID) {
         svm_puts("[svm] unexpected INTID\n");
     }
 
@@ -58,6 +64,13 @@ void svm_irq_handler(void)
         g_timer++;
     else if (intid == SGI_INTID)
         g_sgi++;
+    else if (intid == SPI_INTID)
+        g_spi++;
+}
+
+static void gicd_w32(unsigned long off, unsigned int v)
+{
+    *(volatile unsigned int *)(GICD + off) = v;
 }
 
 static void arm_timer(unsigned long freq)
@@ -117,6 +130,21 @@ void SVM_ENTRY _start(void)
             __asm__ volatile("wfi");
     }
     svm_puts("[svm] EOImode=1: 3 timer and 3 SGI IRQs, each deactivated by DIR\n");
+
+    unsigned int bit = 1U << (SPI_INTID - 32U), seen;
+    *(volatile unsigned long *)(GICD + 0x6000UL + 8UL * SPI_INTID) =
+        aff & 0xFFUL;                       /* IROUTER: this vCPU */
+    gicd_w32(0x084UL, bit);                 /* IGROUPR1: Group 1 */
+    gicd_w32(0x204UL, bit);                 /* ISPENDR1, still disabled */
+    gicd_w32(0x284UL, bit);                 /* ICPENDR1 cancels it */
+    gicd_w32(0x104UL, bit);                 /* ISENABLER1 */
+    (void)*(volatile unsigned int *)(GICD + 0x104UL);  /* one more trap */
+    seen = g_spi;
+    gicd_w32(0x204UL, bit);                 /* ISPENDR1, enabled */
+    while (g_spi == seen)
+        __asm__ volatile("wfi");
+    if (seen == 0U && g_spi == 1U)
+        svm_puts("[svm] GICD_ISPENDR delivers SPI 40, ICPENDR cancels it\n");
 
     svm_puts("[svm] signalling HVC done\n");
     svm_done(0);

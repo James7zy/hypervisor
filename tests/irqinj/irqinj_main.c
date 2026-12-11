@@ -110,6 +110,8 @@ void irqinj_irq_handler(void)
         puts("\n");
         if (n == 2U)
             w64(GICD + 0x6000U + PT_VIRT * 8U, 0U);       /* IROUTER -> vCPU0 */
+        if (n == 3U)                  /* resend it, as Linux's retrigger */
+            w32(GICD + 0x200U + (PT_VIRT / 32U) * 4U, 1U << (PT_VIRT % 32U));
     } else if ((READ(mpidr_el1) & 0xffU) == 1U) {
         if (id == CPU1_INTID || id == MOVED_INTID)
             got1 |= 1U << (id - CPU1_INTID);
@@ -287,7 +289,8 @@ void irqinj_main(void)
 
     /* pass physical SPI 100 through to VM1's line 45 (VM1
      * routed it to vCPU1). Four physical interrupts: two on vCPU1, one on
-     * vCPU0 after VM1 reroutes, none after the release. */
+     * vCPU0 after VM1 reroutes, none after the release. VM1 resends the
+     * third through its GICD_ISPENDR, a fourth delivery on vCPU0. */
     wait_char();                       /* 'p': VM1 has enabled line 45 */
     if (pt_assign(PT_PHYS, PT_VIRT) != 0)
         irqinj_fail("FAIL pt assign");
