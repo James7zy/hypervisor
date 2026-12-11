@@ -186,6 +186,12 @@ void gic_spi_set_pending(u32 intid)
                  1U << (intid % 32U));
 }
 
+void gic_spi_clear_pending(u32 intid)
+{
+    mmio_write32(BOARD_GIC_DIST_BASE + GICD_ICPENDR + (intid / 32U) * 4U,
+                 1U << (intid % 32U));
+}
+
 void gic_spi_config(u32 intid, bool level, u32 pcpu)
 {
     const unsigned long dist = BOARD_GIC_DIST_BASE;

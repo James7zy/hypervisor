@@ -14,6 +14,7 @@
 #define GICD_ISENABLER         0x0100U     /* 32 INTIDs per 32-bit word    */
 #define GICD_ICENABLER         0x0180U     /* 32 INTIDs per 32-bit word    */
 #define GICD_ISPENDR           0x0200U     /* 32 INTIDs per 32-bit word    */
+#define GICD_ICPENDR           0x0280U     /* 32 INTIDs per 32-bit word    */
 #define GICD_ICACTIVER         0x0380U     /* 32 INTIDs per 32-bit word    */
 #define GICD_ICFGR             0x0C00U     /* 2 bits per INTID, odd = edge */
 #define GICD_IPRIORITYR        0x0400U     /* byte per INTID               */
@@ -101,11 +102,13 @@ void gic_rdist_check(u32 cpu);
  * level or edge, routed to `pcpu`, enabled. route: retarget only.
  * disable: stop it reaching any PE, complete when it returns (RWP).
  * clear_active: deactivate it at the distributor, from any PE.
- * set_pending: pend it at the distributor, as if the source fired. */
+ * set_pending: pend it at the distributor, as if the source fired.
+ * clear_pending: drop a pending state not yet acknowledged. */
 void gic_spi_config(u32 intid, bool level, u32 pcpu);
 void gic_spi_route(u32 intid, u32 pcpu);
 void gic_spi_disable(u32 intid);
 void gic_spi_clear_active(u32 intid);
 void gic_spi_set_pending(u32 intid);
+void gic_spi_clear_pending(u32 intid);
 
 #endif /* HV_GIC_V3_H */

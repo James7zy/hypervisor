@@ -257,16 +257,26 @@ static void vgicd_write(struct vgicv3_dist *d, u64 off, u32 val, u8 size,
 
         d->ispend[idx] &= ~val;
         /* A pending SPI the guest discarded must leave the pending set too,
-         * on whichever vCPU it was routed to.
-         * ponytail: for a passthrough SPI the physical one, acked by EL2 and
-         * left Active, then stays Active (no LR will release it) until
-         * unbind. Deactivate it here when a guest driver is seen using
-         * ICPENDR on a passthrough line. Nor is a physical pending set by
-         * ISPENDR cleared here: that delivery still arrives. */
-        for (u32 b = 0; b < 32U; b++)
-            if ((val & (1U << b)) != 0U)
-                for (u32 i = 0; i < VCPUS_PER_VM; i++)
-                    (void)vgic_spi_clear(&m->vcpu[i], idx * 32U + b);
+         * on whichever vCPU it was routed to. For a passthrough SPI, also
+         * at the distributor: drop a pending not yet acknowledged, and
+         * deactivate one EL2 acknowledged for that discarded copy -- no
+         * list register will ever release it. One already in a list
+         * register is left to the guest's deactivate. */
+        for (u32 b = 0; b < 32U; b++) {
+            u32 id = idx * 32U + b;
+            bool was = false;
+
+            if ((val & (1U << b)) == 0U)
+                continue;
+            for (u32 i = 0; i < VCPUS_PER_VM; i++)
+                was = vgic_spi_clear(&m->vcpu[i], id) || was;
+            u32 phys = (id >= 32U && id < 1020U) ? vgicd_spi_phys(m, id) : 0U;
+            if (phys != 0U) {
+                gic_spi_clear_pending(phys);
+                if (was)
+                    gic_spi_clear_active(phys);
+            }
+        }
         return;
     }
     if (off >= VGICD_ISACTIVER_BASE && off <= VGICD_ISACTIVER_END) {
