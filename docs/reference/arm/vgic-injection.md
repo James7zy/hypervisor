@@ -92,6 +92,8 @@ guest 写的 `GICD_IROUTER`。vCPU 的 `VMPIDR_EL2` 就是 `vcpu_idx`，所以 A
 - active：各 LR 的 active 位；
 - 当前 vCPU 读它的 live LR，其它 vCPU 读它们上次保存的 LR，所以别的 pCPU 上正在运行的 vCPU 可能晚一次退出才反映出来（`shortcut:`）。
 
+GICR SGI 帧的第 0 字（SGI/PPI）同理，由 `vgic_ppi_state` 汇总：pending 是还在排队的 SGI（`sgi_pending`）加 LR0..LR3 的 pending 位，active 是 LR0..LR3 的 active 位。写 `GICR_ISPENDR0` 会像发送一样把 SGI 放进队列：目标 vCPU 不是 OFF 时，经 `drain` 送达；PPI 位忽略（`shortcut:`）。`GICR_ISACTIVER0`/`ICACTIVER0` 的写也忽略。
+
 ```mermaid
 sequenceDiagram
     participant G as guest vCPU0
