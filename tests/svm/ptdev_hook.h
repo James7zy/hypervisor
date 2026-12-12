@@ -9,8 +9,8 @@
  * the SPI is acknowledged, so each write to an unwired SPI is exactly one
  * physical interrupt -- and reads back its distributor state.
  *   x1 = op (2 pend, 3 state), x2 = vmid, x3 = phys.  x0 <- 0 or -1; for
- *   op 3 the physical state: bit 0 enabled, bit 1 active, bits [15:8]
- *   IROUTER Aff0 (the pCPU).  Service VM only.
+ *   op 3 the physical state: bit 0 enabled, bit 1 active, bit 2 edge
+ *   (GICD_ICFGR), bits [15:8] IROUTER Aff0 (the pCPU).  Service VM only.
  */
 #include <board.h>
 
@@ -41,9 +41,12 @@ static inline void svm_ptdev_hook(struct arch_regs *regs)
                 u32 act = *(volatile u32 *)(BOARD_GIC_DIST_BASE + 0x300UL + w);
                 u64 rt = *(volatile u64 *)(BOARD_GIC_DIST_BASE + 0x6000UL +
                                            phys * 8UL);
+                u32 cfg = *(volatile u32 *)(BOARD_GIC_DIST_BASE + 0xC00UL +
+                                            (phys / 16U) * 4U);
 
                 rc = (long)(((en & bit) != 0U ? 1U : 0U) |
                             ((act & bit) != 0U ? 2U : 0U) |
+                            (((cfg >> ((phys % 16U) * 2U + 1U)) & 1U) << 2) |
                             (u32)((rt & 0xFFU) << 8));
             }
             break;

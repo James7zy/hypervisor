@@ -206,15 +206,15 @@ static long pt_op(u64 op, u64 phys, u64 virt)
     return (long)x0;
 }
 
-/* the real passthrough calls (VM1, level); the test hook keeps
- * only the physical trigger and state read-back. */
-static long pt_assign(u64 phys, u64 virt)
+/* the real passthrough calls (VM1); the test hook keeps only the
+ * physical trigger and state read-back. */
+static long pt_assign(u64 phys, u64 virt, u64 level)
 {
     register u64 x0 __asm__("x0") = HC_PTDEV_ASSIGN;
     register u64 x1 __asm__("x1") = 1;          /* VM1 */
     register u64 x2 __asm__("x2") = phys;
     register u64 x3 __asm__("x3") = virt;
-    register u64 x4 __asm__("x4") = 1;          /* level */
+    register u64 x4 __asm__("x4") = level;
 
     __asm__ volatile("hvc #0" : "+r"(x0), "+r"(x1), "+r"(x2), "+r"(x3),
                      "+r"(x4) :: "memory");
@@ -310,7 +310,7 @@ void irqinj_main(void)
      * the rebind (the sixth delivery). VM1's GICD_ISPENDR resend and its
      * discarded-then-pended copy are deliveries four and five. */
     wait_char();                       /* 'p': VM1 has enabled line 45 */
-    if (pt_assign(PT_PHYS, PT_VIRT) != 0)
+    if (pt_assign(PT_PHYS, PT_VIRT, 1) != 0)
         irqinj_fail("FAIL pt assign");
     /* Physical side: enabled, inactive, routed to VM1 vCPU1's pCPU (3). */
     if (pt_op(3, PT_PHYS, 0) != (1L | (3L << 8)))
@@ -335,20 +335,25 @@ void irqinj_main(void)
         irqinj_fail("FAIL pt pend");
     delay_ms(300);
     marker("pt released");
-    /* Bound again: the pending state just set on the released line is no
-     * one's, so the new binding must not take it; a new one it must. */
-    if (pt_assign(PT_PHYS, PT_VIRT) != 0)
+    /* Bound again, edge-triggered this time: the pending state just set on
+     * the released line is no one's, so the new binding must not take it;
+     * a new edge it must, once, deactivated through the HW link. */
+    if (pt_assign(PT_PHYS, PT_VIRT, 0) != 0)
         irqinj_fail("FAIL pt reassign");
     delay_ms(300);
+    if (pt_op(3, PT_PHYS, 0) != (1L | 4L | (2L << 8)))
+        irqinj_fail("FAIL pt edge config");
     marker("pt reassigned");
     if (pt_op(2, PT_PHYS, 0) != 0)
         irqinj_fail("FAIL pt pend");
     delay_ms(300);
+    if ((pt_op(3, PT_PHYS, 0) & 2L) != 0)
+        irqinj_fail("FAIL pt edge still active");
     if (pt_release(PT_PHYS) != 0)
         irqinj_fail("FAIL pt release");
     marker("pt released again");
     /* Only SPIs pass through: PPI 23 is unclaimed, yet refused. */
-    if (pt_assign(23, PT_VIRT) == 0)
+    if (pt_assign(23, PT_VIRT, 1) == 0)
         irqinj_fail("FAIL pt ppi accepted");
     marker("pt ppi rejected");
 
