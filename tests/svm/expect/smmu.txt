@@ -7,6 +7,8 @@ arm64: GIC ITS at 0x8080000: on, LPIs 8192-8255 for passthrough MSIs
 [vm1] [svm] smmu: vITS present
 [vm1] [svm] smmu: DMA inside the domain arrived
 [vm1] [svm] smmu: DMA to its own backing PA blocked
+[vm1] [svm] smmu: edu MSI through the vITS as LPI 8192
+[vm1] [svm] smmu: LPI 8192 at 0xA0 held by PMR 0x90, its table at 0x80 unread until INV, then taken
 [hv] IOMMU: DMA blocked: dev 0x10 (VM1) write 0xc0302000 (fault 1)
 [svm] smmu: VM0's unassigned device: DMA aborted
 [svm] smmu: VM0's function untouched by VM1's writes

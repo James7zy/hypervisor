@@ -18,6 +18,12 @@
  *      its decoding turned off -- both writes must be dropped.
  *   VM1, a static VM given a PCI function, has a vITS (its
  *   MSIs' translator): the ITS frame answers as one.
+ *   4. the vITS end to end: VM1 builds its LPI tables and ITS tables,
+ *      maps edu's event 0 to LPI 8192 and points edu's MSI at the
+ *      translator; an edu interrupt arrives as that LPI. Then at 0xA0
+ *      under PMR 0x90 it is held, still held after the configuration
+ *      table says 0x80, and taken -- before the mask opens -- once INV
+ *      makes the ITS read it again.
  * SMMU_BRIDGE: the same with VM1's edu behind a PCIe root port.
  * VM0 runs smmu_unassigned: a second edu at 00:03.0 whose StreamID nobody
  * was given, driven raw (its ECAM page and BAR are device windows). VM0's
@@ -84,6 +90,115 @@ static int dma(unsigned long src, unsigned long dst, unsigned long cmd)
 }
 
 #ifndef SMMU_UNASSIGNED
+/* Step 4's memory, in VM1's 2 MB past the DMA buffers. */
+#define GICR      0x080A0000UL                      /* vCPU0's RD frame */
+#define LPI_CFG   0x40340000UL                      /* PROPBASER, 2 pages */
+#define LPI_PEND  0x40350000UL                      /* PENDBASER, 64 KB aligned */
+#define ITS_DEV   0x40360000UL                      /* BASER0, one page */
+#define ITS_COLL  0x40361000UL                      /* BASER1, one page */
+#define ITS_ITT   0x40362000UL
+#define ITS_CMDQ  0x40363000UL                      /* CBASER, one page */
+#define LPI       8192U
+#define DEVID     0x10U                             /* 00:02.0, edu as VM1 sees it */
+#define VALID     (1UL << 63)
+
+static volatile unsigned int g_lpi;
+static unsigned long g_cmd;                         /* CWRITER, bytes */
+
+void svm_irq_handler(void)
+{
+    unsigned long iar;
+
+    __asm__ volatile("mrs %0, ICC_IAR1_EL1" : "=r"(iar));
+    if ((iar & 0xFFFFFFUL) == LPI)
+        g_lpi++;
+    __asm__ volatile("msr ICC_EOIR1_EL1, %0\n\tisb" :: "r"(iar));
+}
+
+/* One ITS command; the vITS runs it when CWRITER moves. */
+static void its_cmd(unsigned long d0, unsigned long d1, unsigned long d2)
+{
+    w64(ITS_CMDQ + g_cmd, d0);
+    w64(ITS_CMDQ + g_cmd + 8, d1);
+    w64(ITS_CMDQ + g_cmd + 16, d2);
+    w64(ITS_CMDQ + g_cmd + 24, 0);
+    g_cmd += 32;
+    __asm__ volatile("dsb sy" ::: "memory");
+    w64(ITS + 0x88, g_cmd);                         /* GITS_CWRITER */
+}
+
+static void set_pmr(unsigned long pmr)
+{
+    __asm__ volatile("msr ICC_PMR_EL1, %0\n\tisb" :: "r"(pmr));
+}
+
+/* Wait up to `ms` for the LPI count to pass `n`. */
+static int lpi_after(unsigned int n, unsigned long ms)
+{
+    for (unsigned long i = 0; i < ms && g_lpi == n; i++)
+        wait_ms(1);
+    return g_lpi != n;
+}
+
+/* Step 4; 0 if all holds, else the number of the first check that did not. */
+static int vits_lpi(void)
+{
+    unsigned int cap = r32(ECAM + 0x34) & 0xFCU, n;
+
+    while (cap != 0U && (r32(ECAM + cap) & 0xFFU) != 0x05U)     /* MSI */
+        cap = (r32(ECAM + cap) >> 8) & 0xFCU;
+    if (cap == 0U)
+        return 1;
+    for (unsigned long a = LPI_CFG; a < LPI_CFG + 0x2000UL; a += 8)
+        w64(a, 0);
+    for (unsigned long a = LPI_PEND; a < LPI_PEND + 0x800UL; a += 8)
+        w64(a, 0);
+    *(volatile unsigned char *)LPI_CFG = 0xA1U;     /* priority 0xA0, enabled */
+    __asm__ volatile("dsb sy" ::: "memory");
+    svm_gic_el1_init();
+    w64(GICR + 0x70, LPI_CFG | 13UL);               /* PROPBASER: 14 ID bits */
+    w64(GICR + 0x78, LPI_PEND);                     /* PENDBASER */
+    w32(GICR, r32(GICR) | 1U);                      /* GICR_CTLR.EnableLPIs */
+    w64(ITS + 0x100, VALID | ITS_DEV);              /* BASER0: Device table */
+    w64(ITS + 0x108, VALID | ITS_COLL);             /* BASER1: Collection table */
+    w64(ITS + 0x80, VALID | ITS_CMDQ);              /* CBASER */
+    w32(ITS, 1U);                                   /* GITS_CTLR.Enabled */
+    its_cmd(0x08UL | ((unsigned long)DEVID << 32), 0, VALID | ITS_ITT);   /* MAPD, 1 bit */
+    its_cmd(0x09UL, 0, VALID);                                          /* MAPC 0 -> vCPU0 */
+    its_cmd(0x0AUL | ((unsigned long)DEVID << 32), (unsigned long)LPI << 32, 0); /* MAPTI */
+    its_cmd(0x05UL, 0, 0);                                              /* SYNC vCPU0 */
+    if (r64(ITS + 0x90) != g_cmd)                   /* GITS_CREADR: all consumed */
+        return 2;
+    w32(ECAM + cap + 4, (unsigned int)(ITS + 0x10040UL));   /* GITS_TRANSLATER */
+    w32(ECAM + cap + 8, 0);
+    w32(ECAM + cap + ((r32(ECAM + cap) & (0x80U << 16)) != 0U ? 0xC : 8), 0);  /* data: event 0 */
+    w32(ECAM + cap, r32(ECAM + cap) | (1U << 16));  /* MSI Enable */
+    __asm__ volatile("msr daifclr, #2\n\tisb");
+
+    n = g_lpi;
+    w32(BAR + 0x60, 1U);                            /* edu: raise its interrupt */
+    if (!lpi_after(n, 200))
+        return 3;
+    w32(BAR + 0x64, 1U);                            /* and acknowledge it */
+
+    set_pmr(0x90UL);
+    n = g_lpi;
+    w32(BAR + 0x60, 1U);
+    if (lpi_after(n, 100))
+        return 4;                                   /* 0xA0 came in under 0x90 */
+    *(volatile unsigned char *)LPI_CFG = 0x81U;     /* priority 0x80, no INV yet */
+    __asm__ volatile("dsb sy" ::: "memory");
+    if (lpi_after(n, 100))
+        return 5;                                   /* the ITS did not cache it */
+    its_cmd(0x0CUL | ((unsigned long)DEVID << 32), 0, 0);   /* INV event 0 */
+    if (!lpi_after(n, 200))
+        return 6;                                   /* still held after INV */
+    set_pmr(0xFFUL);
+    wait_ms(10);
+    w32(BAR + 0x64, 1U);
+    return g_lpi == n + 1U ? 0 : 7;
+}
+
 /* Step 0; 0 if all holds, else the number of the first check that did not. */
 static int config_space(void)
 {
@@ -144,7 +259,7 @@ void SVM_ENTRY _start(void)
 #ifdef SMMU_UNASSIGNED
     int rc = dma(SRC, EDU_BUF, 0) | dma(EDU_BUF, DST, 2);
 
-    wait_ms(1000);          /* print after VM1 (done at ~0.5 s): one console */
+    wait_ms(2000);          /* print after VM1 (done at ~1 s): one console */
     if (rc != 0)
         svm_puts("[svm] smmu: DMA never completed\n");
     else if (r64(DST) == 0UL)
@@ -172,6 +287,19 @@ void SVM_ENTRY _start(void)
         svm_puts("[svm] smmu: DMA to its own backing PA LANDED\n");
     w32(OTHER + 0x10, (unsigned int)BAR);           /* step 3: dropped */
     w32(OTHER + 0x04, 0);
+#ifndef SMMU_UNASSIGNED
+    c = vits_lpi();
+    if (c != 0) {
+        char msg[] = "[svm] smmu: vITS LPI WRONG at check 0\n";
+
+        msg[sizeof(msg) - 3U] = (char)('0' + c);
+        svm_puts(msg);
+    } else {
+        svm_puts("[svm] smmu: edu MSI through the vITS as LPI 8192\n");
+        svm_puts("[svm] smmu: LPI 8192 at 0xA0 held by PMR 0x90, its table at 0x80 "
+                 "unread until INV, then taken\n");
+    }
+#endif
     wait_ms(100);           /* the hypervisor polls the event queue at 100 Hz */
     svm_done(0);
 }

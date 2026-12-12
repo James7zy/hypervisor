@@ -278,6 +278,10 @@ $(BUILD_DIR)/svm/svm-ctxsw.elf $(BUILD_DIR)/svm/svm-s2perm_survivor.elf $(BUILD_
 # Stage-1 table init into q0/d0 accesses.
 $(BUILD_DIR)/svm/svm-mmio_isv0_mmu.elf $(BUILD_DIR)/svm/svm-setway.elf $(BUILD_DIR)/svm/svm-mops.elf: SVM_CFLAGS += -mgeneral-regs-only
 # The guest never enables FP; forbid vectorizing the io_req slot loop.
+# The SMMU case's failure messages are char arrays a literal initialises,
+# which GCC copies through q registers: a failing check hung instead of
+# reporting.
+$(BUILD_DIR)/svm/svm-smmu.elf $(BUILD_DIR)/svm/svm-smmu_unassigned.elf: SVM_CFLAGS += -mgeneral-regs-only
 $(BUILD_DIR)/svm/svm-ioreq.elf: SVM_CFLAGS += -mgeneral-regs-only
 # The MMIO-forwarding guest polls the shared page; keep the slot loop off FP/SIMD too.
 $(BUILD_DIR)/svm/svm-mmio_fwd.elf: SVM_CFLAGS += -mgeneral-regs-only
