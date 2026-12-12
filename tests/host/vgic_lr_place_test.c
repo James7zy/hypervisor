@@ -271,6 +271,24 @@ void test_vgic_lr_place(void)
         TEST_ASSERT(nev == 1 && ev[0] == 82);
     }
 
+    /* Best-N selection: kept in priority order, ties in offer order; full,
+     * a better one pushes the last out, an equal or worse one is turned
+     * away. */
+    {
+        u32 w[3], n = 0;
+        u8 p[3];
+        TEST_ASSERT(vgic_want_keep(w, p, &n, 3, 40, 0xA0) == VGIC_WANT_NONE);
+        TEST_ASSERT(vgic_want_keep(w, p, &n, 3, 41, 0xA0) == VGIC_WANT_NONE);
+        TEST_ASSERT(vgic_want_keep(w, p, &n, 3, 42, 0xC0) == VGIC_WANT_NONE);
+        TEST_ASSERT(n == 3 && w[0] == 40 && w[1] == 41 && w[2] == 42);
+        TEST_ASSERT(vgic_want_keep(w, p, &n, 3, 43, 0xC0) == 43);     /* tie: no */
+        TEST_ASSERT(vgic_want_keep(w, p, &n, 3, 44, 0x80) == 42);
+        TEST_ASSERT(n == 3 && w[0] == 44 && w[1] == 40 && w[2] == 41 && p[0] == 0x80);
+        TEST_ASSERT(vgic_want_keep(w, p, &n, 3, 45, 0xA0) == 45);     /* tie last */
+        TEST_ASSERT(vgic_want_keep(w, p, &n, 3, 46, 0x90) == 41);
+        TEST_ASSERT(w[0] == 44 && w[1] == 46 && w[2] == 40);
+    }
+
     /* ISACTIVER: a listed copy gains Active, else an empty slot takes an
      * Active-only one; a HW slot, a slot owing a completion and a full
      * list are left alone. */

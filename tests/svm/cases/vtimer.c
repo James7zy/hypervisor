@@ -19,7 +19,7 @@
  * ICC_CTLR_EL1 reports the implemented priority bits. Last, SPI 40 and
  * SGI 3 get priorities by byte write and PMR lets only the higher one in,
  * and a high-priority SGI takes a list register held by a lower pending
- * one.
+ * one, and a high-priority SPI is taken over a full flush of lower SGIs.
  *
  * Last, SPI 40 routed to this vCPU: made pending by GICD_ISPENDR while
  * disabled and cancelled by GICD_ICPENDR, it must not arrive once enabled;
@@ -36,7 +36,7 @@
 #define GICD            0x08000000UL
 
 static volatile unsigned g_timer, g_sgi, g_spi, g_ppi;
-static volatile unsigned g_sgin[16];     /* SGIs 4..7, eviction step */
+static volatile unsigned g_sgin[16];     /* SGIs but 3: eviction steps */
 static volatile unsigned g_spi_active;   /* ISACTIVER1 read in the handler */
 static volatile unsigned g_sgi_active;   /* GICR_ISACTIVER0, likewise */
 static volatile unsigned int *g_rd_sgi;  /* this vCPU's GICR SGI frame */
@@ -61,8 +61,7 @@ void svm_irq_handler(void)
         /* Disarm the timer so the level-sensitive line de-asserts. */
         __asm__ volatile("msr CNTV_CTL_EL0, %0" :: "r"(0UL));
         __asm__ volatile("isb");
-    } else if (intid != SGI_INTID && intid != SPI_INTID && intid != PPI_INTID &&
-               (intid < 4U || intid > 7U)) {
+    } else if (intid != SPI_INTID && intid != PPI_INTID && intid >= 16U) {
         svm_puts("[svm] unexpected INTID\n");
     }
 
@@ -93,7 +92,7 @@ void svm_irq_handler(void)
         g_spi++;
     else if (intid == PPI_INTID)
         g_ppi++;
-    else if (intid >= 4U && intid <= 7U)
+    else if (intid < 16U)
         g_sgin[intid]++;
 }
 
@@ -313,6 +312,36 @@ void SVM_ENTRY _start(void)
     if (hi == 1U && g_sgin[7] == 1U && low == 0U &&
         g_sgin[4] == 1U && g_sgin[5] == 1U && g_sgin[6] == 1U)
         svm_puts("[svm] SGI 7 at 0x80 evicts a pending 0xA0 from full LRs under PMR 0x90\n");
+
+    /* Eleven SGIs at 0xA0 under PMR 0x90: three listed, eight queued --
+     * as many as one flush takes. SPI 40 at 0x80 pended after them must
+     * still be taken over them, and get in before the mask opens. */
+    static const unsigned char many[11] = { 0, 1, 2, 8, 9, 10, 11, 12, 13, 14, 15 };
+    unsigned int sbefore = g_spi, got = 0U;
+    __asm__ volatile("msr ICC_PMR_EL1, %0\n\tisb" :: "r"(0x90UL));
+    for (unsigned k = 0U; k < 11U; k++)
+        __asm__ volatile("msr ICC_SGI1R_EL1, %0\n\tisb"
+                         :: "r"(((unsigned long)many[k] << 24) | (1UL << (aff & 0xFUL))));
+    gicd_w32(0x204UL, bit);                 /* ISPENDR1: SPI 40 */
+    for (unsigned long spins = 200000000UL; g_spi == sbefore && --spins; )
+        ;
+    unsigned int spi_in = g_spi == sbefore + 1U;
+    for (unsigned k = 0U; k < 11U; k++)
+        got += g_sgin[many[k]];
+    unsigned int quiet = got == 0U;
+    __asm__ volatile("msr ICC_PMR_EL1, %0\n\tisb" :: "r"(0xFFUL));
+    for (unsigned long spins = 200000000UL; got < 11U && --spins; ) {
+        got = 0U;
+        for (unsigned k = 0U; k < 11U; k++)
+            got += g_sgin[many[k]];
+    }
+    for (volatile unsigned long i = 0; i < 2000000UL; i++)
+        ;                                   /* room for a late duplicate */
+    unsigned int each = 1U;
+    for (unsigned k = 0U; k < 11U; k++)
+        each = each && g_sgin[many[k]] == 1U;
+    if (spi_in && quiet && each)
+        svm_puts("[svm] SPI 40 at 0x80 taken over eight queued 0xA0 SGIs under PMR 0x90\n");
 
     svm_puts("[svm] signalling HVC done\n");
     svm_done(0);
