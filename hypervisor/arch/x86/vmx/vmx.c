@@ -475,6 +475,16 @@ int vm_arch_gpa2hpa(struct vm *m, u64 gpa, u64 *hpa)
     return rc == 0 ? 0 : VM_MEM_EINVAL;
 }
 
+u32 vm_arch_table_pages(u32 *total)
+{
+    /* Lockless sampling: the shell calls this from the console IRQ, and
+     * other pCPUs update the pool under their table lock. */
+    bool ready = __atomic_load_n(&ept_pool_ready, __ATOMIC_RELAXED);
+
+    *total = ready ? ept_pool.npages : 0U;
+    return ready ? __atomic_load_n(&ept_pool.used, __ATOMIC_RELAXED) : 0U;
+}
+
 int x86_gpa2hpa(struct vm *m, u64 gpa, bool write, u64 *hpa)
 {
     int rc;

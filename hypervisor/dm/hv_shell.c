@@ -88,12 +88,14 @@ static void cmd_help(const char *arg);
 static void cmd_vm_list(const char *arg);
 static void cmd_vm_console(const char *arg);
 static void cmd_stats(const char *arg);
+static void cmd_pools(const char *arg);
 
 static const struct hv_shell_cmd hv_shell_cmds[] = {
     { "help",       "list commands",                                cmd_help },
     { "vm_list",    "list VMs, their pCPUs, state and console focus", cmd_vm_list },
     { "vm_console", "vm_console <n> - attach console input to VM n", cmd_vm_console },
     { "stats",      "per-vCPU exit/IRQ counters",                   cmd_stats },
+    { "pools",      "second-stage table pages in use",              cmd_pools },
 };
 
 #define HV_SHELL_NR_CMDS (sizeof(hv_shell_cmds) / sizeof(hv_shell_cmds[0]))
@@ -194,6 +196,17 @@ static void cmd_vm_console(const char *arg)
     console_focus = n;
     printk("[hv] console: VM%u\n", (unsigned)n);
     vuart_take_focus(&vm[n]);       /* after that line: it leaves the shell */
+}
+
+/* How full the table pool every VM's second stage draws from is: a VM's
+ * RAM mapped in 2 MB blocks takes far fewer pages than in 4 KB ones. */
+static void cmd_pools(const char *arg)
+{
+    u32 total = 0U;
+    u32 used = vm_arch_table_pages(&total);
+
+    (void)arg;
+    printk("second-stage tables: %u of %u pages\n", used, total);
 }
 
 /*

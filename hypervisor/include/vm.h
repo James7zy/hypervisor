@@ -321,6 +321,9 @@ void vcpu_arch_io_complete(struct vcpu *v, u64 value);
 int vm_arch_mem_region(struct vm *m, u32 op, u64 ipa, u64 pa, u64 len,
                        u32 prot);   /* VM_MEM_* (<vm_mem.h>); 0 for UNMAP */
 int vm_arch_gpa2hpa(struct vm *m, u64 gpa, u64 *pa);
+/* the second-stage table pages in use, of *total in the pool every VM's
+ * tables draw from: the EL2 shell's view of how full it is. */
+u32 vm_arch_table_pages(u32 *total);
 /* give device `dev` (HC_DEV_ASSIGN says what it names per arch)
  * to `m`, or take it back; under m->lc_lock with m CREATED. The generic
  * hypercall layer maps these codes onto HC_*. */

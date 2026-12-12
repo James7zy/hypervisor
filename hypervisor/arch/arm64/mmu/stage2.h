@@ -20,6 +20,8 @@ void stage2_activate(const struct vcpu *vcpu);
 #define STAGE2_OP_PROTECT 2U
 int stage2_region_op(struct vm *m, u32 op, u64 ipa, u64 pa, u64 len, u32 attr);
 int stage2_gpa2hpa(struct vm *m, u64 gpa, u64 *pa);
+/* Stage-2 table pages in use, of *total in the pool. */
+u32 stage2_pool_pages(u32 *total);
 /* stage2_gpa2hpa limited to the VM's read-write RAM (s2_lookup_ram). */
 int stage2_ram_gpa2hpa(struct vm *m, u64 gpa, u64 *pa);
 /* A zeroed page of the table pool for EL2's own use, never given back

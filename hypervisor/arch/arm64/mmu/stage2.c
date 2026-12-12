@@ -270,6 +270,16 @@ void stage2_destroy(struct vm *m)
     spin_unlock(&s2_op_lock);
 }
 
+u32 stage2_pool_pages(u32 *total)
+{
+    /* Lockless sampling: the shell calls this from the console IRQ, and
+     * other pCPUs update the pool under their table lock. */
+    bool ready = __atomic_load_n(&s2_pool_ready, __ATOMIC_RELAXED);
+
+    *total = ready ? s2_pool.npages : 0U;
+    return ready ? __atomic_load_n(&s2_pool.used, __ATOMIC_RELAXED) : 0U;
+}
+
 /* Under the table lock: destroy (and an unmap reclaiming a table) frees
  * pages this walk would otherwise follow after they are reused. */
 int stage2_gpa2hpa(struct vm *m, u64 gpa, u64 *pa)

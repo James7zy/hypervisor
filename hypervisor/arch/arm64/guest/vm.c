@@ -628,6 +628,11 @@ int vm_arch_gpa2hpa(struct vm *m, u64 gpa, u64 *pa)
     return stage2_gpa2hpa(m, gpa, pa) == 0 ? 0 : VM_MEM_EINVAL;
 }
 
+u32 vm_arch_table_pages(u32 *total)
+{
+    return stage2_pool_pages(total);
+}
+
 /* the vITS takes 32-bit EventIDs and DeviceIDs below VITS_DEVIDS. */
 int vm_arch_inject_msi(struct vm *m, u64 addr, u64 data, u64 devid)
 {
