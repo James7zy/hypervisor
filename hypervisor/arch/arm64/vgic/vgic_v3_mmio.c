@@ -131,6 +131,7 @@ struct vgic_post {
     bool refill;             /* ICPENDR/ICACTIVER emptied a list register */
     u32  nd;                 /* level lines they completed, for resample */
     u32  done[3U * VCPUS_PER_VM];
+    u32  reprio;             /* IPRIORITYR: re-list these vCPUs (bit = idx) */
     u32  lvl_base;           /* ICPENDR: software level lines lvl_base + n, */
     u32  lvl;                /* bit n set, discarded while waiting unlisted */
 };
@@ -222,6 +223,15 @@ static void vgic_post_run(struct vgic_post *p)
             virq_eoi(p->m, p->lvl_base + b);
     if (p->spi_enabled || p->refill)
         vgic_vm_refill(p->m);
+    /* A new priority reaches the copies already listed at the vCPU's next
+     * flush (vgic_flush re-reads it for each pending-only slot). */
+    for (u32 i = 0; i < VCPUS_PER_VM; i++) {
+        struct vcpu *v = &p->m->vcpu[i];
+
+        if ((p->reprio & (1U << i)) != 0U &&
+            __atomic_load_n(&v->state, __ATOMIC_ACQUIRE) != VCPU_OFF)
+            vgic_post_flush(v);
+    }
     if (p->lpis_enabled)
         vits_lpis_enabled(p->m);
 }
@@ -374,8 +384,10 @@ static void vgicd_write(struct vgicv3_dist *d, u64 off, u32 val, u8 size,
         return;
     }
     if (off >= VGICD_IPRIORITYR_BASE && off <= VGICD_IPRIORITYR_END) {
-        if (reg_index(off, VGICD_IPRIORITYR_BASE) >= 8U)             /* SGI/PPI: WI */
+        if (reg_index(off, VGICD_IPRIORITYR_BASE) >= 8U) {           /* SGI/PPI: WI */
             prio_write(&d->ipriorityr[reg_index(off, VGICD_IPRIORITYR_BASE)], off, val, size);
+            post->reprio = (1U << VCPUS_PER_VM) - 1U;
+        }
         return;
     }
     if (off >= VGICD_ICFGR_BASE && off <= VGICD_ICFGR_END) {
@@ -617,9 +629,11 @@ static void vgicr_write_sgi(u32 pcpu, struct vgicv3_redist *r, u64 off, u32 val,
     case VGICR_ICFGR0:     break;   /* SGIs RO */
     case VGICR_ICFGR1:     r->icfgr1 = val; break;
     default:
-        if (off >= VGICR_IPRIORITYR_BASE && off <= VGICR_IPRIORITYR_END)
+        if (off >= VGICR_IPRIORITYR_BASE && off <= VGICR_IPRIORITYR_END) {
             prio_write(&r->ipriorityr[(u32)((off - VGICR_IPRIORITYR_BASE) / 4U)], off, val,
                        size);
+            post->reprio = 1U << cpu;
+        }
         break;   /* else WI */
     }
 }

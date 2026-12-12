@@ -283,6 +283,16 @@ void vgic_flush(struct vcpu *v)
     u64 *rs = v->owner->arch.vgicd.resample;
     u32 done[3];
     u32 ndone = vgic_lr_completed(lr, 3, rs, done);
+    /* A slot the guest has not taken yet carries its interrupt's current
+     * priority: the guest may have changed it since it was listed. An
+     * active one keeps its own (its running priority is the guest's).
+     * shortcut: LR0 (the vtimer PPI) is not refreshed; do it if a guest
+     * reprioritises its timer while it is pending. */
+    for (u32 i = 0; i < 3U; i++) {
+        if ((lr[i] & (ICH_LR_STATE_PENDING | ICH_LR_STATE_ACTIVE)) == ICH_LR_STATE_PENDING)
+            lr[i] = (lr[i] & ~((u64)0xFFU << ICH_LR_PRIO_SHIFT)) |
+                    ((u64)vgic_prio(v, (u32)(lr[i] & ICH_LR_VINTID_MASK)) << ICH_LR_PRIO_SHIFT);
+    }
     u32 ev[3], nev;
     u32 placed = vgic_lr_place(lr, 3, want, prio, n, more, ev, &nev);
     vgic_lr_mark_resample(lr, 3, rs);
