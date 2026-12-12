@@ -41,5 +41,5 @@ MSI 产生，走真实路径（edu → SMMU → 物理 ITS → EL2 → `vits_inj
   打开 `EnableLPIs` 且总发 `INV`，实际碰不到。评为低，不改；需要时改用 `vgic_vm_reprio`（每次 `EnableLPIs` 多一次 kick）。
 - 用例只在 QEMU 上有效：VM1 MMU 关闭，表都是 Device 写入，EL2 经可缓存映射读；真机上 `INV` 的 `cfg_load` 可能读到
   `EnableLPIs` 时缓存下的旧行。移植到 RK3588 前要先处理缓存维护（edu 本来也只在 QEMU 上有）。
-- `MOVI`、`DISCARD`、`INVALL` 的端到端用例不在本片。`INVALL`、`DISCARD` 已由 [INVALL/DISCARD 端到端](2026-12-12-arm-vits-invall-discard-e2e.md) 补上；`MOVI` 仍缺（用例只启动 VM1 的 vCPU0）。
+- `MOVI`、`DISCARD`、`INVALL` 的端到端用例不在本片。`INVALL`、`DISCARD` 已由 [INVALL/DISCARD 端到端](2026-12-12-arm-vits-invall-discard-e2e.md) 补上；`MOVI` 已由 [MOVI 端到端](2026-12-12-arm-vits-movi-e2e.md) 补上。
 - RK3588 未跑（板子暂停）。

@@ -32,7 +32,7 @@ vCPU0。进展记在 epic HV-3。时间盒半天。
 
 ## 不做
 
-- `MOVI` 端到端：要在用例里 `CPU_ON` vCPU1、给它的 GICR 开 `EnableLPIs` 并 `MAPC` collection 1，留待后续。
+- `MOVI` 端到端：要在用例里 `CPU_ON` vCPU1、给它的 GICR 开 `EnableLPIs` 并 `MAPC` collection 1，留待后续。已由 [MOVI 端到端](2026-12-12-arm-vits-movi-e2e.md) 补上。
 - `INVALL` 刷新已列入 LR 的副本（发 `INVALL` 时没有 LPI 在 LR 里；这条由 INV 一片的 host 测试覆盖）。
 - `DISCARD` 撤回已列入 LR 的 LPI（见上）。
 - RK3588 未跑（串口问题见 HV-3 评论）。
