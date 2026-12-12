@@ -1,13 +1,10 @@
 # 目标架构 / Target Architecture（ACRN 模型，M12–M15）
 
-> **这不是当前实现。** 本文画的是路线图终点的形态——Service VM + 用户态 Device Model
-> 的完整 ACRN 模型，对应 M12（Hypercall ABI + VM 生命周期）、M13（HSM 内核驱动 +
-> io_req 环）、M14（Device Model + virtio 后端）、M15（RK3588 移植）。截至 M10，
-> 下面图里的 Device Model、HSM、virtio 后端、SMMU 隔离**都还不存在**。
+> **本文画的是 ACRN 模型的目标形态**——Service VM + 用户态 Device Model，对应 M12（Hypercall ABI + VM 生命周期）、
+> M13（HSM 内核驱动 + io_req 环）、M14（Device Model + virtio 后端）、M15（RK3588 移植）。截至 2026-12-12，图中各元素在
+> ARM64 上大都已落地（QEMU `virt`，部分已上 RK3588），只剩运行时 FDT 解析，见文末「与当前实现的差距」。
 >
- > **当前实现**见 [current-architecture.md](current-architecture.md)：静态分区与
-> 已完成的 arch 边界重构，**不含调度器的验收收口**（对应 Linear `HV-003`）。
-> 路线图见 [Linear Hyper 项目](https://linear.app/jamestam/project/hyper-4cbc13150332)；
+> **当前实现**见 [current-architecture.md](current-architecture.md)。路线图在 Jira 项目 `HV`；
 > 标题里的 `M12–M15` 是历史命名，不是计划。
 >
 > 本文的两张图原先是 `CLAUDE.md` 里的 ASCII 大图，2026-09-14 迁出并改用 Mermaid 重画
@@ -95,8 +92,8 @@ flowchart TD
 - **RTOS VM 不连 DM**：它走直通路径，这也是 SMMU/DMA 隔离最终会落在哪的原因。
 - **图中功能不等于已有目录**：当前 VM 编排在 `common/vm/`，MMIO 总线在
   `common/io/`；ARM exit 解码在 `arch/arm64/vmexit/`，Stage-2 / 中断实现在
-  `arch/arm64/{mmu,irq,vgic}/`。调度器和向 Service VM 转发 exit 的链路尚未实现。
-  当前 EL2 `dm/` 包含 vuart、console 和 hv_shell；未来用户态 DM 不等于这个目录。
+  `arch/arm64/{mmu,irq,vgic}/`；调度器在 `common/sched/`，向 Service VM 转发 exit 走
+  `common/io/io_req.c`。EL2 `dm/` 包含 vuart、console 和 hv_shell；用户态 DM 是 `devicemodel/`，不是这个目录。
 
 ---
 
@@ -158,8 +155,20 @@ flowchart TD
 
 ## 与当前实现的差距
 
-| 图中元素 | 现状（M10） | 计划 |
+2026-12-12 按代码核对（原表停在 M10，各行都写「无」）：
+
+| 图中元素 | 现状 | 依据 |
 | --- | --- | --- |
+| Service VM / 特权域概念 | 已实现：VM0 是 Service VM，可映射静态 User VM 的 RAM、为 DM 拉起的 VM 供内存 | [ADR-0030](../../adr/0030-service-vm-kernel-strategy.md)、[ADR-0036](../../adr/0036-service-vm-maps-static-user-vm-ram.md)、[ADR-0038](../../adr/0038-dm-launched-vm-ram-from-service-vm.md) |
+| Hypercall ABI（区别于 PSCI） | 已实现：厂商区表驱动，arch 中立，ABI v1 冻结；VM 生命周期状态机 | [ADR-0022](../../adr/0022-hypercall-abi-vendor-range-table-dispatch.md)、[ADR-0034](../../adr/0034-arch-neutral-hypercall-abi.md)、[ADR-0035](../../adr/0035-abi-v1-freeze.md)、[ADR-0037](../../adr/0037-vm-lifecycle-state-machine.md) |
+| HSM 内核驱动 + io_req 环 | 已实现：`guest/hsm/`（`hsm.ko`），io_req 页 + ioeventfd/irqfd | [ADR-0024](../../adr/0024-device-model-reuse-acrn-contract.md)、[ADR-0035](../../adr/0035-abi-v1-freeze.md) |
+| Device Model（用户态） | 已实现：`devicemodel/`（`hyper-dm`）拉起 VM2，生成其设备树 | [ADR-0024](../../adr/0024-device-model-reuse-acrn-contract.md)、[ADR-0039](../../adr/0039-dm-builds-arm-guest-device-tree.md) |
+| virtio 前后端 | 已实现：DM 侧 virtio-blk / net / console / input / gpio / rng（mmio 与 pci），另有 ivshmem | [ADR-0011](../../adr/0011-virtio-mmio-v2-modern-only.md) |
+| vCPU 调度器 | 已实现：10 ms 时间片抢占，pause 为调度谓词 | [ADR-0018](../../adr/0018-cooperative-yield-before-preemption.md)、[ADR-0021](../../adr/0021-time-slice-preemption-in-the-run-loop.md)、[ADR-0023](../../adr/0023-vm-pause-is-a-scheduling-predicate.md) |
+| SMMU / DMA 隔离 | 已实现：SMMUv3 Stage-2 域，直通 MSI 经 vITS 重映射 | [ADR-0043](../../adr/0043-arch-iommu-dma-isolation.md)、[ADR-0044](../../adr/0044-msi-passthrough.md) |
+| 运行时 FDT 解析 | **未实现**：仍是编译期板级常量，RK3588 也用 `board/rk3588/board.h` | [ADR-0008](../../adr/0008-static-board-config-vs-fdt.md)、[ADR-0016](../../adr/0016-acrn-model-roadmap-decisions.md) 第 4 条 |
+
+--- | --- | --- |
 | Service VM / 特权域概念 | 无，两个 VM 对等 | M12 |
 | Hypercall ABI（区别于 PSCI） | PSCI over HVC + `HC_GUEST_DONE` 测试钩子，无管理 ABI | M12 |
 | HSM 内核驱动 + io_req 环 | 无 | M13 |
