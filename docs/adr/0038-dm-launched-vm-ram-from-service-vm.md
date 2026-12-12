@@ -135,3 +135,11 @@ Service VM 用户态分配的页提供，经新的 HSM ioctl 固定并登记进�
 - 范围锁：hugetlb、块映射、VM2 的设备树与 Linux 启动、多消费者、DM 重新附着、`guest_insn_fetch`、真机缓存维护都不在本票。
 
 **修订（2026-12-02，XL-020）**：x86 板子把 VM2 放在 pCPU {4,5}（`BOARD_DM_VM_VCPU_PCPU`，板子有 6 个 pCPU），不与 VM1 共用。原因是两个 Linux VM 在一个 pCPU 上交替时 QEMU TCG 上 host 会崩溃（H-260）；修好后回到 {2,3}。arm64 不变。
+
+## 块映射修订（2026-12-12）
+
+规则 7 的「沿用 4 KB 逐页映射」改为：`HC_VM_MEM_REGION` 的 MAP 仍用调用方的 Stage-2 逐页翻译（页是否归调用方，靠的就是这一步），
+但把 PA 连续的一段（至多到下一个 2 MB IPA 边界，持锁有上界）合成一次 arch 调用；arm64 Stage-2 对整段调用一次 `s2_map`。`s2_map` 本身全有或全无，IPA 与 PA 同按 2 MB
+对齐的部分用 2 MB 块。x86 的 NPT/EPT 遍历器原本就这样做。之后对块内一部分的 UNMAP/PROTECT 照旧拆块，拆块要表页，可能
+EBUSY（ENOMEM）。DM 的 RAM 仍是 4 KB 匿名页，物理上多半不连续，所以本修订本身不改变 VM2 的表页用量；hugetlb 由下一片接上。
+见 [spec](../superpowers/specs/2026-12-12-mem-region-runs.md)。
