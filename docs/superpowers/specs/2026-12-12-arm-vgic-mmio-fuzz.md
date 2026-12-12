@@ -39,5 +39,5 @@ vGIC 的 GICD/GICR 窗口是每个 guest 都能直接访问的信任边界。到
   用例仍然 PASS。要抓这类问题，得在 hypervisor 的 VM 结构里加金丝雀，或在双 VM 配置下检查另一个 VM 的状态，留待以后。
 - 用例里的 GICR 窗口大小按 `NR_CPUS` = 4 写死；板子 CPU 数变了要一起改。
 - vITS（GITS 寄存器、命令队列、guest 内存里的表）不在本片：它会按 guest 给的地址读写 guest 内存，要先把表的基址限制在
-  草稿区，否则 guest 会写坏自己。可作为下一片。
+  草稿区，否则 guest 会写坏自己。可作为下一片。已由 [vITS 随机测试](2026-12-12-arm-vits-fuzz.md) 补上。
 - ICC_* 系统寄存器不打：它们由 GIC 的虚拟 CPU 接口直接处理，大多不陷入。
