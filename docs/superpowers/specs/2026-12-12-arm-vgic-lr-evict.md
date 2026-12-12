@@ -36,6 +36,6 @@
 
 - `vgic_flush` 一次最多取 8 个、按 SGI→SPI→LPI 的顺序取（`VGIC_FLUSH_WANT` 的 `shortcut:` 不变）：第 9 个以后的高优先级中断要等下一轮。已由 [按优先级取一片](2026-12-12-arm-vgic-take-by-prio.md) 补上。
 - LR0 固定给 vtimer PPI 27，不参与挤出。
-- guest 改了已在 LR 里的中断的优先级，LR 里那份仍是旧优先级（原有限制）；同一轮里优先级介于新旧之间的中断可能把它挤出，它被放回 pending 集合一次（不丢不重），但要等下一轮 flush 才回来，PMR 屏蔽时可能要等到屏蔽打开。需要时可在合并时刷新只 pending 槽的优先级。
+- guest 改了已在 LR 里的中断的优先级，LR 里那份仍是旧优先级（原有限制）；同一轮里优先级介于新旧之间的中断可能把它挤出，它被放回 pending 集合一次（不丢不重），但要等下一轮 flush 才回来，PMR 屏蔽时可能要等到屏蔽打开。需要时可在合并时刷新只 pending 槽的优先级。已由 [优先级刷新一片](2026-12-12-arm-vgic-reprio.md) 补上。
 - Linux pseudo-NMI 端到端没有验证：门禁内核没开 `CONFIG_ARM64_PSEUDO_NMI`。
 - 已知缺口（原有，本片让它更容易出现）：软件电平线在 pending 集合里时被 `GICD_ICPENDR` 清掉，不会报告重采样，virq 核心里这条线一直是 asserted，设备不先拉低再拉高就不会再来。LR 里的同样情况会报告（`vgic_lr_clear` → completed）。被挤出的电平线也会落到 pending 集合里。修法是 ICPENDR 清 `spi_pend` 里的电平线时也走 `virq_eoi`。已由 [ICPENDR 电平线一片](2026-12-12-arm-vgic-icpendr-level.md) 补上。
