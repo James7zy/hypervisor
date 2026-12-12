@@ -31,4 +31,5 @@ LPI 的优先级来自 guest 内存里的配置表，经 ITS `INV`/`INVALL` 重�
 
 - 没有 LPI 的 QEMU 端到端用例：现有 SVM 用例都不驱动 vITS，要从裸机搭 Device/Collection 表、ITT、配置表和 pending 表，
   再由 VM0 经 `HC_VM_INJECT_MSI` 注入。等有 SVM 侧的 vITS 驱动时再补。
+  已由 [vITS 端到端用例](2026-12-12-arm-vits-lpi-e2e.md) 补上（中断改由 VM1 直通的 edu 自己发 MSI）。
 - Linux 运行时只经 `INV` 改 LPI 的使能位，不改优先级；本片主要面向自写驱动的 guest。
