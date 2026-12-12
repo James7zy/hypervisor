@@ -91,7 +91,7 @@ int mmio_bus_register(struct vm *m, u64 base, u64 len, mmio_handler_t h, void *c
 void vgic_inject_spi(struct vcpu *target, u32 intid)
 {
     injected++;
-    inj_vcpu = target->vcpu_idx;
+    inj_vcpu = (u32)(target - vm[1].vcpu);      /* the index, not a field of what it points at */
     inj_intid = intid;
 }
 
@@ -168,6 +168,135 @@ static void cmd(u64 d0, u64 d1, u64 d2)
 #define MOVI(dev, ev, ic)       cmd(0x01 | (u64)(dev) << 32, (ev), (ic))
 
 static u32 errs(void) { return vm[1].arch.its.cmd_err; }
+
+/*
+ * Random use, run under ASan and UBSan (the Makefile builds this test with
+ * them). Steps: a register access anywhere in the frame; a table base --
+ * mostly where the tables are, else anywhere; enable or CWRITER; a word
+ * scribbled anywhere in the RAM the tables, the queue and the ITTs live
+ * in; a command, mostly one the vITS decodes, with small IDs so mappings
+ * meet, queued at CWRITER; an MSI; PROPBASER or a redistributor's
+ * EnableLPIs; lookups. The vITS reads all of that as untrusted: it must
+ * neither index past its own arrays (UBSan bounds, ASan) nor map outside
+ * the VM's RAM, and what it injects must be an LPI it keeps state for, on
+ * a vCPU the VM has. xorshift, fixed seed: a failure replays.
+ */
+static u64 seed = 0x9E3779B97F4A7C15ULL;
+
+static u64 rnd(void)
+{
+    seed ^= seed << 13;
+    seed ^= seed >> 7;
+    seed ^= seed << 17;
+    return seed;
+}
+
+/* `fixed` seven times in eight, else FOREIGN (mapped, but not to this VM's
+ * RAM), a page anywhere in the low RAM, or anywhere */
+static u64 rnd_gpa(u64 r, u64 fixed)
+{
+    if ((r & 7U) != 0U)
+        return fixed;
+    if ((r & 8U) == 0U)
+        return r & 0xFFFFFFFFF000ULL;
+    return ((r & 0x10U) != 0U) ? FOREIGN : (RAM + (r & 0xFF000ULL));
+}
+
+static void test_fuzz(void)
+{
+    static const u8 ops[] = { 0x01, 0x05, 0x08, 0x09, 0x0A, 0x0B, 0x0C, 0x0D, 0x0F };
+    u32 bad = 0U, msis = 0U;
+    int maps0 = bad_maps, rt0 = retargets;
+
+    vm[1].config = &cfg1;
+    vits_vm_init(&vm[1]);
+    vits_set_propbaser(&vm[1], PROP | 13);
+    injected = 0;
+    for (u32 i = 0; i < 200000U; i++) {
+        u64 r = rnd(), v = rnd();
+
+        switch (r & 15U) {
+        case 0:                                             /* a register, any */
+            if ((r & 16U) != 0U)
+                wr32(((r >> 8) % VITS_SIZE) & ~3ULL, (u32)v);
+            else
+                wr(((r >> 8) % VITS_SIZE) & ~7ULL, v);
+            break;
+        case 1: {                                           /* a table base, 1..4 pages */
+            /* Page_Size [9:8] random one time in eight: 16 KB and 64 KB tables, PA[51:48] */
+            u64 b = (v & 0x7800000000000003ULL) | (((v & 0x70U) != 0U) ? V : 0U) |
+                    (((v & 0x7000U) == 0U) ? (v & 0x300ULL) : 0U);
+
+            switch ((r >> 4) % 3U) {
+            case 0:  wr(0x80, b | rnd_gpa(r >> 8, CMDQ)); break;
+            case 1:  wr(0x100, b | rnd_gpa(r >> 8, DEVT)); break;
+            default: wr(0x108, b | rnd_gpa(r >> 8, COLT)); break;
+            }
+            break;
+        }
+        case 2:                                             /* enable, CWRITER */
+            if ((r & 16U) != 0U)
+                wr32(0x0, (u32)((v & 7U) != 0U));
+            else
+                wr(0x88, v & 0x3FE0ULL);
+            break;
+        case 3:                                             /* the guest scribbles */
+            set(RAM + (((r >> 8) % MAPPED) & ~7ULL), v);
+            break;
+        case 4:                                             /* PROPBASER, EnableLPIs */
+            if ((r & 16U) != 0U)
+                vits_set_propbaser(&vm[1], (v & 0x1FU) | rnd_gpa(r >> 8, PROP));
+            else
+                vm[1].arch.vgicr[(r >> 8) % VCPUS_PER_VM].ctlr = (u32)((v & 3U) != 0U);
+            vits_lpis_enabled(&vm[1]);
+            break;
+        case 5:                                             /* lookups */
+            /* callers pass only LPIs they keep state for */
+            (void)vits_lpi_enabled(&vm[1], 8192U + (u32)v % VGIC_LPI_NR);
+            (void)vits_lpi_prio(&vm[1], 8192U + (u32)(v >> 32) % VGIC_LPI_NR);
+            if (vits_msi_vcpu(&vm[1], (u32)(r >> 8) & 7U, (u32)(v >> 8) & 7U) >=
+                (u32)VCPUS_PER_VM)
+                bad++;
+            (void)rd(((r >> 8) % VITS_SIZE) & ~7ULL);
+            break;
+        case 6:
+        case 7:                                             /* an MSI */
+            if (vits_inject_msi(&vm[1], ((r & 0xF0U) != 0U) ? DOORBELL : (DOORBELL + (r >> 60)),
+                                (u32)(((r & 0x700U) != 0U) ? ((v >> 8) & 7U) : v),
+                                (u32)(((r & 0x3800U) != 0U) ? ((r >> 16) & 7U) : (v >> 32))) == 0)
+                msis++;
+            break;
+        default: {                                          /* a command at CWRITER */
+            u64 op = ((r & 0x70U) != 0U) ? ops[(r >> 8) % sizeof(ops)] : (v & 0xFFU);
+            u64 dev = (r >> 16) & 7U, ev = (v >> 8) & 7U;
+            u64 lpi = 8192U + ((v >> 16) & 0x3FU) + (((v & 0x400000U) != 0U) ? VGIC_LPI_NR - 32U : 0U);
+            u64 icid = (v >> 24) & 1U, rdb = (v >> 26) & 3U;
+            u64 valid = ((v & 0x70000000U) != 0U) ? V : 0U;
+            u64 d1 = (op == 0x08U) ? ((v >> 32) % 7U) : (ev | (lpi << 32));
+            /* MAPD: the device's own ITT (at most 1 KB) seven times in eight */
+            u64 itt = ITT + ((((v >> 40) & 7U) != 0U) ? (dev * 0x400U) : (((v >> 43) & 0x3FU) * 0x100U));
+            u64 d2 = (op == 0x08U) ? itt : (icid | (rdb << 16));
+            u64 w = rd(0x88) & 0x3FE0ULL;
+            u64 qa = (rd(0x80) & 0xFFFFFFFFF000ULL) + w;
+
+            if (qa >= RAM && qa + 32U <= RAM + RAM_SZ) {
+                set(qa, op | (dev << 32));
+                set(qa + 8, d1);
+                set(qa + 16, d2 | valid);
+                set(qa + 24, 0);
+            }
+            wr(0x88, (w + 32U) % (((rd(0x80) & 0xFFU) + 1U) * 0x1000U));
+            break;
+        }
+        }
+        if (injected != 0 && (inj_vcpu >= (u32)VCPUS_PER_VM || inj_intid < 8192U ||
+                              inj_intid >= 8192U + VGIC_LPI_NR))
+            bad++;
+        injected = 0;
+    }
+    TEST_ASSERT(bad == 0U && bad_maps == maps0 && retarget_locked == 0);
+    TEST_ASSERT(msis > 600U && retargets - rt0 > 4000);  /* it reaches the paths */
+}
 
 int main(void)
 {
@@ -415,6 +544,8 @@ int main(void)
     wr32(0x0, 1);
     MAPD(8, 5, ITT, V);
     TEST_ASSERT(errs() == e0 + 1 && mem(RAM + 0x50000 + 8 * 8) == (V | ITT | 4));
+
+    test_fuzz();
 
     printf("vits %s (%d assertions)\n", tests_failed ? "FAIL" : "PASS", tests_run);
     return tests_failed != 0;

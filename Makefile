@@ -734,12 +734,14 @@ $(BUILD_DIR)/host/vuart_test: tests/host/vuart_test.c hypervisor/dm/vuart.c \
 	$(HOST_CC) $(HOST_TEST_CFLAGS) -Ihypervisor/arch/x86/include -DCONFIG_NR_CPUS=2 \
 	    -DCONFIG_NR_VMS=2 -DCONFIG_DEBUG_UART=1 -o $@ tests/host/vuart_test.c hypervisor/dm/vuart.c
 
-# the virtual ITS over a fake guest RAM that records every map.
+# the virtual ITS over a fake guest RAM that records every map; under
+# ASan and UBSan, for its random phase.
 $(BUILD_DIR)/host/vits_test: tests/host/vits_test.c hypervisor/arch/arm64/vgic/vgic_its.c \
     hypervisor/arch/arm64/vgic/vgic_its.h hypervisor/arch/arm64/include/arch/vm.h \
     hypervisor/include/vm.h tests/host/host_test.h
 	@mkdir -p $(dir $@)
-	$(HOST_CC) $(HOST_TEST_CFLAGS) -Itests/host -Ihypervisor/arch/arm64/board/qemu_virt \
+	$(HOST_CC) $(HOST_TEST_CFLAGS) -fsanitize=address,undefined -fno-sanitize-recover=all \
+	    -Itests/host -Ihypervisor/arch/arm64/board/qemu_virt \
 	    -Ihypervisor/arch/arm64/include -Ihypervisor/arch/x86/include \
 	    -include hypervisor/arch/x86/include/arch/spinlock.h -DCONFIG_NR_CPUS=2 \
 	    -DCONFIG_NR_VMS=2 -o $@ tests/host/vits_test.c hypervisor/arch/arm64/vgic/vgic_its.c
