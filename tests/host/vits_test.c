@@ -48,7 +48,7 @@ static const struct vm_config cfg_static_nopt = {
     .load_order = VM_LOAD_STATIC, .mem_base = RAM, .mem_size = RAM_SZ, .ram_pa = PA + 0x18000ULL,
 };
 static u8 ram[RAM_SZ];
-static int maps, bad_maps, refills, injected;
+static int maps, bad_maps, refills, reprios, injected;
 static u32 inj_vcpu, inj_intid, q;          /* q: the next command slot */
 static mmio_handler_t handler;
 static void *hctx;
@@ -96,6 +96,12 @@ void vgic_inject_spi(struct vcpu *target, u32 intid)
 }
 
 void vgic_vm_refill(struct vm *m) { (void)m; refills++; }
+/* every vCPU: an LPI in an LR shows in no pending set */
+void vgic_vm_reprio(struct vm *m, u32 mask)
+{
+    TEST_ASSERT(m == &vm[1] && mask == (1U << VCPUS_PER_VM) - 1U);
+    reprios++;
+}
 
 /* what the bind would see when a command moved an event --
  * asked only with the vITS lock free (else the bind would deadlock). */
@@ -211,11 +217,13 @@ int main(void)
     TEST_ASSERT(!vits_lpi_enabled(&vm[1], 8200));
     ram[PROP - RAM + 8200 - 8192] = 0xA1;
     TEST_ASSERT(!vits_lpi_enabled(&vm[1], 8200));                    /* cached */
+    int r = reprios;
     INV(8, 3);
-    TEST_ASSERT(vits_lpi_enabled(&vm[1], 8200) && refills >= 1);
+    TEST_ASSERT(vits_lpi_enabled(&vm[1], 8200) && reprios == r + 1);
     ram[PROP - RAM + 8201 - 8192] = 0x01;
     INVALL(0);
-    TEST_ASSERT(vits_lpi_enabled(&vm[1], 8201) && vm[1].arch.its.lpi_cfg[8] == 0xA1);
+    TEST_ASSERT(vits_lpi_enabled(&vm[1], 8201) && vm[1].arch.its.lpi_cfg[8] == 0xA1 &&
+                reprios == r + 2);
 
     /* Drops: counted, ENODEV; a wrong doorbell or a VM with no vITS: EINVAL. */
     u32 dropped = vm[1].arch.its.dropped;
@@ -359,8 +367,10 @@ int main(void)
     TEST_ASSERT(errs() == e0 + 1 && bad_maps == 0);
     /* PROPBASER outside: everything reads as disabled. */
     vits_set_propbaser(&vm[1], 0x7FFFF000ULL | 13);
+    int f = refills, rp = reprios;
     vits_lpis_enabled(&vm[1]);
     TEST_ASSERT(!vits_lpi_enabled(&vm[1], 8200) && bad_maps == 0);
+    TEST_ASSERT(refills == f + 1 && reprios == rp);                  /* pending only */
     /* PROPBASER IDbits smaller than the LPI: disabled without a read. */
     vits_set_propbaser(&vm[1], PROP | 12);                           /* 13 bits: < 8192 */
     vits_lpis_enabled(&vm[1]);
