@@ -39,6 +39,17 @@ DM 拉起的 VM（VM2）的 RAM 由 Service VM 里的 DM 分配，HSM 固定后�
   EBUSY；arm64 的设备映射（`pt_mmio.c` 的 `vm_arch_dev_assign`、`pci_vdev.c` 的 BAR 映射）对齐时成为 Device 块，解映射用
   同一范围，不拆块。
 
+## 设计（第 2 片）
+
+- 门禁内核：`HUGETLBFS`，同时开 `ARM64_PSEUDO_NMI`、`MAGIC_SYSRQ`（关 `MAGIC_SYSRQ_SERIAL`），一次换镜像、一次重编模块。
+- `guest/initramfs-init.sh`：VM0 启动时写 `vm.nr_hugepages = 64`（一个 128 MB 的 VM2）。VM0 有 768 MB，预留 128 MB 不影响
+  其余场景；放在启动时是为了赶在内存碎片化之前。
+- DM `vm_setup_memory`：RAM 大小是 2 MB 整数倍时先 `mmap(MAP_HUGETLB)`，失败（预留不够）退回 4 KB 匿名页，用大页时打一行
+  `dm: vmN: RAM in 2 MB pages`。去掉这里的 `ponytail:`。
+- 新 arch 钩子 `vm_arch_table_pages(&total)`：二级页表池的已用页数和池大小（arm64 `s2_pool`、AMD `npt_pool`、Intel
+  `ept_pool`）；EL2 shell 新命令 `pools` 打印它。只读、无锁、近似值，够观察用。
+- 设计模式：钩子沿用现有 arch 钩子表（策略式的编译期绑定），不新增结构。
+
 ## 验证
 
 - host `hypercall_test`：连续 PA 的范围只调一次 arch，PA 是第一页的；后面一页不归调用方时，回滚整段；PA 零散时仍一页一次，
@@ -46,6 +57,9 @@ DM 拉起的 VM（VM2）的 RAM 由 Service VM 里的 DM 分配，HSM 固定后�
   `hypervisor/`，5 条断言 FAIL；去掉 2 MB 截断，跨边界的断言 FAIL。
 - `s2_test` 已覆盖 `s2_map` 的块选取、全有或全无与拆块。
 - 门禁：`make test-linux`（DM 拉起 VM2，映射、解映射、销毁和重来），x86 SVM/VMX（同一通用层）。
+- 第 2 片：test-linux 在 DM 拉起 VM2 前后各读一次 `pools`，断言 VM2 的 RAM 新增表页 < 32（实测 4），DM 日志恰有一行
+  `RAM in 2 MB pages`。反证：去掉 init 里的预留，同一断言 FAIL，VM2 占 68 个表页。`--launch-test` 两轮 128 MB 由 1.9–2.4 s
+  降到 0.8 s。
 
 ## 不做
 

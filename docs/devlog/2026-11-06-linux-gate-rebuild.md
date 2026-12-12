@@ -396,6 +396,12 @@ initramfs 起两个真实 VM，验证 2×2-on-2 共享拓扑下 vtimer、跨 VM 
    > 40 个模块的 vermagic 都是 `6.12.103-hv+ SMP mod_unload aarch64`。压缩后约 8.7 MB。之后编模块用 `$KM M=…`
    > （`../hv-artifacts/linux-build-sriov/out`），`linux-build-gpio/out` 作废（`src` 仍共用）。
 
+   > **2026-12-12 修订（大页）**：内核配置加 `CONFIG_HUGETLBFS=y`（连带 `HUGETLB_PAGE`）、`CONFIG_ARM64_PSEUDO_NMI=y`、
+   > `CONFIG_MAGIC_SYSRQ=y`，并显式关掉 `MAGIC_SYSRQ_SERIAL`（串口 BREAK 不该能触发 sysrq）。树换成
+   > `../hv-artifacts/linux-build-huge/out`，做法与 SR-IOV 修订相同（`scripts/config -e …` 后 `olddefconfig`），40 个模块全部重编，
+   > 不增删模块；外层 `/init` 换成仓库里的 `guest/initramfs-init.sh`（VM0 启动时预留 64 个 2 MB 页），`/hyper-dm` 与 `vm2/Image`
+   > 换新。**两行 sha256 都更新**。依据见 [spec](../superpowers/specs/2026-12-12-mem-region-runs.md) 第 2 片。
+
 3. guest DTB + hypervisor ELF：
 
    ```sh
