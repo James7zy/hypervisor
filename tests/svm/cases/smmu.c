@@ -25,7 +25,9 @@
  *      table says 0x80, and taken -- before the mask opens -- once INV
  *      makes the ITS read it again. The table back at 0xA0, INVALL must
  *      reread it (held again under 0x90). After DISCARD edu's MSI must
- *      be dropped; mapped again with MAPTI, it must arrive.
+ *      be dropped; mapped again with MAPTI, it must arrive. Then VM1's
+ *      vCPU1 comes up (PSCI CPU_ON) with LPIs on; MOVI to its collection
+ *      must deliver edu's next interrupt there, MOVI back to vCPU0.
  * SMMU_BRIDGE: the same with VM1's edu behind a PCIe root port.
  * VM0 runs smmu_unassigned: a second edu at 00:03.0 whose StreamID nobody
  * was given, driven raw (its ECAM page and BAR are device windows). VM0's
@@ -100,11 +102,15 @@ static int dma(unsigned long src, unsigned long dst, unsigned long cmd)
 #define ITS_COLL  0x40361000UL                      /* BASER1, one page */
 #define ITS_ITT   0x40362000UL
 #define ITS_CMDQ  0x40363000UL                      /* CBASER, one page */
+#define LPI_PEND1 0x40370000UL                      /* vCPU1's PENDBASER */
+#define GICR1     (GICR + 0x20000UL)                /* vCPU1's RD frame */
 #define LPI       8192U
 #define DEVID     0x10U                             /* 00:02.0, edu as VM1 sees it */
 #define VALID     (1UL << 63)
 
 static volatile unsigned int g_lpi;
+static volatile unsigned int g_lpi1;                /* of them, taken by vCPU1 */
+static volatile unsigned int g_sec;                 /* vCPU1 is up */
 static unsigned long g_cmd;                         /* CWRITER, bytes */
 
 void svm_irq_handler(void)
@@ -112,8 +118,15 @@ void svm_irq_handler(void)
     unsigned long iar;
 
     __asm__ volatile("mrs %0, ICC_IAR1_EL1" : "=r"(iar));
-    if ((iar & 0xFFFFFFUL) == LPI)
+    if ((iar & 0xFFFFFFUL) == LPI) {
+        unsigned long mpidr;
+
+        __asm__ volatile("mrs %0, mpidr_el1" : "=r"(mpidr));
+        if ((mpidr & 0xFFUL) == 1UL)
+            g_lpi1++;
+        __asm__ volatile("dmb ish" ::: "memory");   /* g_lpi1 seen before g_lpi */
         g_lpi++;
+    }
     __asm__ volatile("msr ICC_EOIR1_EL1, %0\n\tisb" :: "r"(iar));
 }
 
@@ -141,6 +154,33 @@ static int lpi_after(unsigned int n, unsigned long ms)
         wait_ms(1);
     return g_lpi != n;
 }
+
+/* vCPU1: its own LPIs on (the configuration table is the VM's), then idle. */
+static void sec_main(void) __attribute__((used));
+static void sec_main(void)
+{
+    for (unsigned long a = LPI_PEND1; a < LPI_PEND1 + 0x800UL; a += 8)
+        w64(a, 0);
+    svm_gic_el1_init();
+    w64(GICR1 + 0x78, LPI_PEND1);                   /* PENDBASER */
+    w32(GICR1, r32(GICR1) | 1U);                    /* EnableLPIs */
+    __asm__ volatile("msr daifclr, #2\n\tisb");
+    g_sec = 1U;
+    for (;;)
+        __asm__ volatile("wfi");
+}
+
+static unsigned char sec_stack[0x2000] __attribute__((aligned(16), used));
+
+extern char smmu_sec_entry[];
+__asm__(
+    ".global smmu_sec_entry\n"
+    "smmu_sec_entry:\n"
+    "   msr daifset, #0xf\n"
+    "   ldr x0, =sec_stack + 0x2000\n"
+    "   mov sp, x0\n"
+    "   b sec_main\n"
+);
 
 /* Step 4; 0 if all holds, else the number of the first check that did not. */
 static int vits_lpi(void)
@@ -226,7 +266,32 @@ static int vits_lpi(void)
         return 11;                                  /* not back after MAPTI */
     w32(BAR + 0x64, 1U);
     wait_ms(10);
-    return g_lpi == n + 1U ? 0 : 12;
+    if (g_lpi != n + 1U)
+        return 12;
+
+    if (svm_hvc4(0xC4000003UL, 1UL, (unsigned long)smmu_sec_entry, 0UL) != 0UL)
+        return 13;                                  /* PSCI CPU_ON vCPU1 */
+    for (unsigned long i = 0; i < 1000UL && g_sec == 0U; i++)
+        wait_ms(1);
+    if (g_sec == 0U)
+        return 13;
+    its_cmd(0x09UL, 0, VALID | (1UL << 16) | 1UL);  /* MAPC 1 -> vCPU1 */
+    its_cmd(0x01UL | ((unsigned long)DEVID << 32), 0, 1UL);   /* MOVI event 0 -> 1 */
+    its_cmd(0x05UL, 0, 1UL << 16);                  /* SYNC vCPU1 */
+    n = g_lpi;
+    w32(BAR + 0x60, 1U);
+    if (!lpi_after(n, 200) || g_lpi1 != 1U)
+        return 14;                                  /* not taken by vCPU1 */
+    w32(BAR + 0x64, 1U);
+    its_cmd(0x01UL | ((unsigned long)DEVID << 32), 0, 0);     /* MOVI back -> 0 */
+    its_cmd(0x05UL, 0, 0);                          /* SYNC vCPU0 */
+    n = g_lpi;
+    w32(BAR + 0x60, 1U);
+    if (!lpi_after(n, 200) || g_lpi1 != 1U)
+        return 15;                                  /* not back on vCPU0 */
+    w32(BAR + 0x64, 1U);
+    wait_ms(10);
+    return g_lpi == n + 1U ? 0 : 15;
 }
 
 /* Step 0; 0 if all holds, else the number of the first check that did not. */
@@ -330,6 +395,7 @@ void SVM_ENTRY _start(void)
                  "unread until INV, then taken\n");
         svm_puts("[svm] smmu: INVALL rereads the table, DISCARD drops edu's MSI, "
                  "MAPTI brings it back\n");
+        svm_puts("[svm] smmu: MOVI moves edu's LPI to vCPU1 and back\n");
     }
 #endif
     wait_ms(100);           /* the hypervisor polls the event queue at 100 Hz */
