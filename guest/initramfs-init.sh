@@ -42,4 +42,9 @@ else
     echo "HSM: vm${VM} module missing"
 fi
 
+# The Service VM's device model backs the VMs it launches with 2 MB pages
+# when there are enough (vmmapi.c), so the hypervisor maps their RAM in
+# blocks: 64 is one 128 MB VM. Reserved now, before memory fragments.
+[ "$VM" = 0 ] && echo 64 > /proc/sys/vm/nr_hugepages
+
 exec /bin/sh

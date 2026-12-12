@@ -2,11 +2,14 @@
 /* vmmapi over the HSM ioctls (see vmmapi.h). */
 #include <errno.h>
 #include <fcntl.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <sys/mman.h>
 #include <time.h>
 #include <unistd.h>
 #include "vmmapi.h"
+
+#define HUGE_2M 0x200000U   /* a MAP_HUGETLB page (arm64 and x86 default) */
 
 #define HSM_DEV       "/dev/acrn_hsm"
 #define DM_ABI_MAJOR  1U
@@ -49,10 +52,19 @@ int vm_setup_memory(struct vmctx *ctx)
 
     if (ctx->launched) {
         /* ADR-0038: private anonymous memory, faulted in up front; the HSM
-         * pins it for as long as the VM exists. ponytail: 4 KB pages --
-         * hugetlb (and 2 MB block maps) when guest RAM grows. */
-        p = mmap(NULL, ctx->ram_size, PROT_READ | PROT_WRITE,
-                 MAP_PRIVATE | MAP_ANONYMOUS | MAP_POPULATE, -1, 0);
+         * pins it for as long as the VM exists. 2 MB pages when the Service
+         * VM has enough reserved (vm.nr_hugepages): each is one physically
+         * contiguous run, which the hypervisor maps as a block. Otherwise
+         * 4 KB pages, as before. */
+        int flags = MAP_PRIVATE | MAP_ANONYMOUS | MAP_POPULATE;
+
+        p = MAP_FAILED;
+        if (ctx->ram_size % HUGE_2M == 0U)
+            p = mmap(NULL, ctx->ram_size, PROT_READ | PROT_WRITE, flags | MAP_HUGETLB, -1, 0);
+        if (p != MAP_FAILED)
+            printf("dm: vm%u: RAM in 2 MB pages\n", ctx->vmid);
+        else
+            p = mmap(NULL, ctx->ram_size, PROT_READ | PROT_WRITE, flags, -1, 0);
         if (p == MAP_FAILED)
             return -errno;
         rc = vm_map_memseg_vma(ctx, ctx->ram_size, ctx->ram_gpa, p);
