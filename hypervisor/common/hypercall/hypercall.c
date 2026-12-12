@@ -448,9 +448,9 @@ static s64 mem_region_locked(struct vm *caller, struct vm *target,
 
     /* MAP: a4 is a GPA in the CALLER's address space. EVERY page is
      * translated with the caller's own Stage-2 -- a mapping there is what
-     * makes the page the caller's to give -- so one page per arch call; the
-     * PAs need not be contiguous. Alignment is checked here because the arch
-     * only ever sees 4 KB. */
+     * makes the page the caller's to give. The PAs need not be contiguous:
+     * each run of contiguous ones is one arch call, which may then map it
+     * with large leaves. Alignment is checked here: a run is whole pages. */
     if (len == 0U || ((ipa | a[3] | len) & (HC_MEM_PAGE - 1ULL)) != 0U ||
         a[3] + len < a[3])
         return HC_EINVAL;
@@ -462,12 +462,22 @@ static s64 mem_region_locked(struct vm *caller, struct vm *target,
     if (a[3] < caller->config->mem_base ||
         a[3] + len > caller->config->mem_base + caller->config->mem_size)
         return HC_EINVAL;
-    for (u64 off = 0; off < len; off += HC_MEM_PAGE) {
-        rc = vm_arch_gpa2hpa(caller, a[3] + off, &pa) != 0 ? VM_MEM_EINVAL :
-             vm_arch_mem_region(target, (u32)HC_MEM_OP_MAP, ipa + off, pa,
-                                HC_MEM_PAGE, prot);
+    for (u64 off = 0; off < len; ) {
+        u64 run = HC_MEM_PAGE, next = 0;
+
+        rc = vm_arch_gpa2hpa(caller, a[3] + off, &pa) != 0 ? VM_MEM_EINVAL : 0;
+        /* A run also ends at each 2 MB of IPA: one call then holds the
+         * target's table lock for at most one block's worth of entries. */
+        while (rc == 0 && off + run < len && ((ipa + off + run) & (0x200000ULL - 1ULL)) != 0U &&
+               vm_arch_gpa2hpa(caller, a[3] + off + run, &next) == 0 && next == pa + run) {
+            run += HC_MEM_PAGE;
+        }
         if (rc == 0)
+            rc = vm_arch_mem_region(target, (u32)HC_MEM_OP_MAP, ipa + off, pa, run, prot);
+        if (rc == 0) {
+            off += run;
             continue;
+        }
         /* Atomic: undo the prefix this call mapped. */
         if (off != 0U &&
             vm_arch_mem_region(target, (u32)HC_MEM_OP_UNMAP, ipa, 0, off,

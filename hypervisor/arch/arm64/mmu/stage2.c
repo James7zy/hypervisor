@@ -203,23 +203,6 @@ static void stage2_flush_vmid(u64 vttbr)
     __asm__ volatile("msr vttbr_el2, %0\n\tisb" :: "r"(cur) : "memory");
 }
 
-/* Undo a partially applied map: pages from `ipa` up to `end` that this call
- * mapped. Failure here means the tables are inconsistent; report it rather
- * than pretending the operation is atomic. */
-static int stage2_rollback(struct vm *m, u64 ipa, u64 end)
-{
-    bool flush = false;
-
-    if (ipa == end)
-        return 0;
-    if (s2_unmap(m->arch.s2_root, &s2_pool, ipa, end - ipa, &flush) != 0) {
-        printk("[hv] stage2: rollback VM%u 0x%lx..0x%lx failed\n",
-               (unsigned)m->id, (unsigned long)ipa, (unsigned long)end);
-        return S2_ENOMEM;
-    }
-    return 0;
-}
-
 int stage2_region_op(struct vm *m, u32 op, u64 ipa, u64 pa, u64 len, u32 attr)
 {
     bool flush = false;
@@ -247,18 +230,11 @@ int stage2_region_op(struct vm *m, u32 op, u64 ipa, u64 pa, u64 len, u32 attr)
     spin_lock(&s2_op_lock);
     switch (op) {
     case STAGE2_OP_MAP:
-        /* Page granularity: this API must know exactly how far it got for
-         * the rollback. Block mappings stay a build-time optimisation.
-         * ponytail: a 4 KB-per-page dynamic map; switch to block-granular
-         * mapping when a consumer maps regions large enough to care. */
-        for (u64 off = 0; off < len; off += S2_PAGE_SIZE) {
-            rc = s2_map(m->arch.s2_root, &s2_pool, ipa + off, pa + off,
-                        S2_PAGE_SIZE, attr, &flush);
-            if (rc != 0) {
-                (void)stage2_rollback(m, ipa, ipa + off);
-                break;
-            }
-        }
+        /* All or nothing (s2_map undoes its own leaves), and a run whose
+         * IPA and PA share 2 MB alignment gets 2 MB blocks: fewer table
+         * pages and TLB entries. A later UNMAP or PROTECT inside a block
+         * splits it, which may need table pages (S2_ENOMEM). */
+        rc = s2_map(m->arch.s2_root, &s2_pool, ipa, pa, len, attr, &flush);
         break;
     case STAGE2_OP_UNMAP:
         rc = s2_unmap(m->arch.s2_root, &s2_pool, ipa, len, &flush);
