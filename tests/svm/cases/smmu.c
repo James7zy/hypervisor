@@ -23,7 +23,9 @@
  *      translator; an edu interrupt arrives as that LPI. Then at 0xA0
  *      under PMR 0x90 it is held, still held after the configuration
  *      table says 0x80, and taken -- before the mask opens -- once INV
- *      makes the ITS read it again.
+ *      makes the ITS read it again. The table back at 0xA0, INVALL must
+ *      reread it (held again under 0x90). After DISCARD edu's MSI must
+ *      be dropped; mapped again with MAPTI, it must arrive.
  * SMMU_BRIDGE: the same with VM1's edu behind a PCIe root port.
  * VM0 runs smmu_unassigned: a second edu at 00:03.0 whose StreamID nobody
  * was given, driven raw (its ECAM page and BAR are device windows). VM0's
@@ -196,7 +198,35 @@ static int vits_lpi(void)
     set_pmr(0xFFUL);
     wait_ms(10);
     w32(BAR + 0x64, 1U);
-    return g_lpi == n + 1U ? 0 : 7;
+    if (g_lpi != n + 1U)
+        return 7;
+
+    *(volatile unsigned char *)LPI_CFG = 0xA1U;     /* back to 0xA0 */
+    __asm__ volatile("dsb sy" ::: "memory");
+    its_cmd(0x0DUL, 0, 0);                          /* INVALL collection 0 */
+    set_pmr(0x90UL);
+    n = g_lpi;
+    w32(BAR + 0x60, 1U);
+    if (lpi_after(n, 100))
+        return 8;                                   /* INVALL left it at 0x80 */
+    set_pmr(0xFFUL);
+    if (!lpi_after(n, 200))
+        return 9;
+    w32(BAR + 0x64, 1U);
+
+    its_cmd(0x0FUL | ((unsigned long)DEVID << 32), 0, 0);   /* DISCARD event 0 */
+    n = g_lpi;
+    w32(BAR + 0x60, 1U);
+    if (lpi_after(n, 100))
+        return 10;                                  /* still translated */
+    w32(BAR + 0x64, 1U);
+    its_cmd(0x0AUL | ((unsigned long)DEVID << 32), (unsigned long)LPI << 32, 0); /* MAPTI */
+    w32(BAR + 0x60, 1U);
+    if (!lpi_after(n, 200))
+        return 11;                                  /* not back after MAPTI */
+    w32(BAR + 0x64, 1U);
+    wait_ms(10);
+    return g_lpi == n + 1U ? 0 : 12;
 }
 
 /* Step 0; 0 if all holds, else the number of the first check that did not. */
@@ -292,12 +322,14 @@ void SVM_ENTRY _start(void)
     if (c != 0) {
         char msg[] = "[svm] smmu: vITS LPI WRONG at check 0\n";
 
-        msg[sizeof(msg) - 3U] = (char)('0' + c);
+        msg[sizeof(msg) - 3U] = (char)(c < 10 ? '0' + c : 'A' + c - 10);   /* 10 = A */
         svm_puts(msg);
     } else {
         svm_puts("[svm] smmu: edu MSI through the vITS as LPI 8192\n");
         svm_puts("[svm] smmu: LPI 8192 at 0xA0 held by PMR 0x90, its table at 0x80 "
                  "unread until INV, then taken\n");
+        svm_puts("[svm] smmu: INVALL rereads the table, DISCARD drops edu's MSI, "
+                 "MAPTI brings it back\n");
     }
 #endif
     wait_ms(100);           /* the hypervisor polls the event queue at 100 Hz */
