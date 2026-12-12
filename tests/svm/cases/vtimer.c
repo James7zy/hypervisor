@@ -19,7 +19,8 @@
  * ICC_CTLR_EL1 reports the implemented priority bits. Last, SPI 40 and
  * SGI 3 get priorities by byte write and PMR lets only the higher one in,
  * and a high-priority SGI takes a list register held by a lower pending
- * one, and a high-priority SPI is taken over a full flush of lower SGIs.
+ * one, and a high-priority SPI is taken over a full flush of lower SGIs;
+ * a priority raised while listed takes effect at once.
  *
  * Last, SPI 40 routed to this vCPU: made pending by GICD_ISPENDR while
  * disabled and cancelled by GICD_ICPENDR, it must not arrive once enabled;
@@ -342,6 +343,24 @@ void SVM_ENTRY _start(void)
         each = each && g_sgin[many[k]] == 1U;
     if (spi_in && quiet && each)
         svm_puts("[svm] SPI 40 at 0x80 taken over eight queued 0xA0 SGIs under PMR 0x90\n");
+
+    /* SGI 9 at 0xA0 listed and masked by PMR 0x90; raised to 0x80 by a
+     * byte write, it must be taken before the mask opens. */
+    unsigned int s9 = g_sgin[9];
+    __asm__ volatile("msr ICC_PMR_EL1, %0\n\tisb" :: "r"(0x90UL));
+    __asm__ volatile("msr ICC_SGI1R_EL1, %0\n\tisb" :: "r"((9UL << 24) | (1UL << (aff & 0xFUL))));
+    for (volatile unsigned long i = 0; i < 2000000UL; i++)
+        ;
+    unsigned int held9 = g_sgin[9] == s9;
+    rprio[9] = 0x80U;
+    for (unsigned long spins = 200000000UL; g_sgin[9] == s9 && --spins; )
+        ;
+    unsigned int raised = g_sgin[9] == s9 + 1U;
+    __asm__ volatile("msr ICC_PMR_EL1, %0\n\tisb" :: "r"(0xFFUL));
+    for (volatile unsigned long i = 0; i < 2000000UL; i++)
+        ;
+    if (held9 && raised && g_sgin[9] == s9 + 1U)
+        svm_puts("[svm] SGI 9 listed at 0xA0, raised to 0x80, taken under PMR 0x90\n");
 
     svm_puts("[svm] signalling HVC done\n");
     svm_done(0);
