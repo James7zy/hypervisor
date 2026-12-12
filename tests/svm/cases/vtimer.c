@@ -120,6 +120,11 @@ void SVM_ENTRY _start(void)
     /* PRIbits[10:8] = implemented bits - 1; this vGIC needs at least 5. */
     if (((ctlr0 >> 8) & 7UL) >= 4UL)
         svm_puts("[svm] CTLR reports the priority bits\n");
+    /* GICD_CTLR: ARE and DS read as one, and a write of DS=0 keeps it. */
+    unsigned int dctlr = *(volatile unsigned int *)GICD;
+    *(volatile unsigned int *)GICD = dctlr & ~0x40U;
+    if ((dctlr & 0x50U) == 0x50U && (*(volatile unsigned int *)GICD & 0x50U) == 0x50U)
+        svm_puts("[svm] GICD_CTLR: ARE and DS read as one\n");
 
     /* Arm the EL1 virtual timer to fire in ~1/100 s. */
     __asm__ volatile("mrs %0, CNTFRQ_EL0" : "=r"(freq));

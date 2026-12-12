@@ -5,6 +5,7 @@ SVM: launching VMID=
 [svm] EL1 init
 [svm] GIC EL1 configured
 [svm] CTLR reports the priority bits
+[svm] GICD_CTLR: ARE and DS read as one
 [svm] virtual timer armed
 [svm] virtual timer IRQ received (INTID=27)
 [svm] RPR: 0xA0 in the handler

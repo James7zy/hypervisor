@@ -75,7 +75,7 @@ void svm_gic_el1_init(void)
     /* the vGIC now honours the guest's enable/group bits, so a
      * fixture must program them like a real GIC driver: distributor Group-1
      * enable, this vCPU's redistributor awake, SGIs group-1 and enabled. */
-    *(volatile unsigned int *)0x08000000UL = 1U;          /* GICD_CTLR */
+    *(volatile unsigned int *)0x08000000UL = 2U;          /* GICD_CTLR.EnableGrp1 (DS=1) */
     unsigned long mpidr;
     __asm__ volatile("mrs %0, mpidr_el1" : "=r"(mpidr));
     volatile unsigned int *rd =

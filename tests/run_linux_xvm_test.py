@@ -380,6 +380,10 @@ def run(log):
             # the 1.1 HVC conduit the HSM now requires before it loads.
             assert "SMC Calling Convention v1.1" in q.command("dmesg | grep 'SMC Calling'"), \
                 f"vm{vm} did not detect SMCCC 1.1"
+            # one security state: Linux programs priorities unshifted,
+            # in the same view as PMR (what its pseudo-NMI masking needs)
+            assert "GICD_CTRL.DS=1" in q.command("dmesg | grep GICD_CTRL"), \
+                f"vm{vm} saw a secure-aware distributor"
             if vm == 0:
                 expected = (f"HSM: vm0 version {ABI}\n"
                             "HSM: vm0 query self ok\n"
@@ -695,6 +699,8 @@ def run(log):
         assert "tap0-ok" in tap, tap
         vm2_shell(q)
         assert q.command("cat /sys/devices/system/cpu/online").strip() == "0-1"
+        assert "GICD_CTRL.DS=1" in q.command("dmesg | grep GICD_CTRL"), \
+            "vm2 saw a secure-aware distributor"
         mem = re.search(r"^MemTotal:\s+(\d+) kB", q.command("cat /proc/meminfo"), re.M)
         assert mem is not None and 100 * 1024 <= int(mem.group(1)) <= 128 * 1024, mem
         dt2 = q.command(DT_NODES).split()
