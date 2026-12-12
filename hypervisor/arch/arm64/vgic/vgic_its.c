@@ -369,8 +369,11 @@ static int vits_mmio(struct mmio_access *acc, void *ctx)
      * so the order is ptdev_lock, then this lock, never the reverse. */
     if (moved)
         ptdev_msi_retarget(m);
+    /* INV and INVALL may also change the priority of an LPI already
+     * listed, which no pending set shows: flush every vCPU, not only
+     * those with something pending (vgic_vm_refill). */
     if (refill)
-        vgic_vm_refill(m);
+        vgic_vm_reprio(m, (1U << VCPUS_PER_VM) - 1U);
     return 0;
 }
 

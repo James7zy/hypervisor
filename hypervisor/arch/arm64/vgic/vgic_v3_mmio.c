@@ -174,6 +174,17 @@ void vgic_vm_refill(struct vm *m)
     }
 }
 
+void vgic_vm_reprio(struct vm *m, u32 mask)
+{
+    for (u32 i = 0; i < VCPUS_PER_VM; i++) {
+        struct vcpu *v = &m->vcpu[i];
+
+        if ((mask & (1U << i)) != 0U &&
+            __atomic_load_n(&v->state, __ATOMIC_ACQUIRE) != VCPU_OFF)
+            vgic_post_flush(v);
+    }
+}
+
 static void vgic_post_run(struct vgic_post *p)
 {
     if (p->drain != NULL) {
@@ -223,15 +234,7 @@ static void vgic_post_run(struct vgic_post *p)
             virq_eoi(p->m, p->lvl_base + b);
     if (p->spi_enabled || p->refill)
         vgic_vm_refill(p->m);
-    /* A new priority reaches the copies already listed at the vCPU's next
-     * flush (vgic_flush re-reads it for each pending-only slot). */
-    for (u32 i = 0; i < VCPUS_PER_VM; i++) {
-        struct vcpu *v = &p->m->vcpu[i];
-
-        if ((p->reprio & (1U << i)) != 0U &&
-            __atomic_load_n(&v->state, __ATOMIC_ACQUIRE) != VCPU_OFF)
-            vgic_post_flush(v);
-    }
+    vgic_vm_reprio(p->m, p->reprio);
     if (p->lpis_enabled)
         vits_lpis_enabled(p->m);
 }

@@ -86,6 +86,10 @@ bool vgicv3_irq_enabled(u32 vmid, u32 vcpu, u32 intid);
 /* Get every vCPU of `m` holding a pending SPI or LPI to place it (after
  * an enable). No lock held. */
 void vgic_vm_refill(struct vm *m);
+/* Flush every vCPU of `m` in `mask` (bit = vcpu_idx) that is not OFF, so
+ * the copies already in its LRs take the priorities just changed
+ * (vgic_flush re-reads them for each pending-only slot). No lock held. */
+void vgic_vm_reprio(struct vm *m, u32 mask);
 /* a reset VM's virtual GIC back to its reset state: every register the
  * guest programs in the distributor and the redistributors, and the vITS.
  * Passthrough bindings and resample bits are kept. All vCPUs off. */
