@@ -239,6 +239,12 @@ void vgic_lr_cpu_off(u64 *lr, u32 nlr, u32 *pend, u32 *np, u32 *hwact, u32 *nh)
         u32 id = (u32)(lr[i] & ICH_LR_VINTID_MASK);
         bool act = (lr[i] & ICH_LR_STATE_ACTIVE) != 0ULL;
 
+        if (id >= VGIC_LR_LPI_BASE) {            /* no active state, never HW */
+            if ((lr[i] & ICH_LR_STATE_PENDING) != 0ULL)
+                pend[(*np)++] = id;
+            lr[i] = 0;
+            continue;
+        }
         if (lr_free(lr[i]) || id < 32U || id >= 1020U) {
             lr[i] = 0;
             continue;

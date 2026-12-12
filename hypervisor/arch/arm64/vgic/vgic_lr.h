@@ -69,12 +69,18 @@ u32 vgic_lr_activate(u64 *lr, u32 nlr, u32 base, u32 mask, const u8 *prio);
  * meaning priority n << (8 - prebits); 0xFF when none is active. */
 u32 vgic_ap_running_prio(const u32 *ap, u32 nreg, u32 prebits);
 
+/* First LPI INTID: arch/vm.h's VGIC_LPI_BASE, repeated so that this header
+ * stays free of arch/vm.h for the host test. */
+#define VGIC_LR_LPI_BASE 8192U
+
 /* CPU_OFF: empty lr[], whose vCPU is going off (its next CPU_ON wipes the
  * list). Each SPI (32..1019) still pending goes to pend[] for its route
- * target; an Active hardware-linked one's pINTID to hwact[] for the
- * distributor. An Active software slot is left Invalid with its EOI, for
- * vgic_lr_completed to report a resample; every other slot becomes 0.
- * SGIs and LPIs are dropped. pend/hwact hold nlr entries each. */
+ * target, each pending LPI for the vCPU's own pending table (a CPU
+ * interface going down hands it back to its redistributor); an Active
+ * hardware-linked one's pINTID to hwact[] for the distributor. An Active
+ * software slot is left Invalid with its EOI, for vgic_lr_completed to
+ * report a resample; every other slot becomes 0. SGIs are dropped.
+ * pend/hwact hold nlr entries each. */
 void vgic_lr_cpu_off(u64 *lr, u32 nlr, u32 *pend, u32 *np, u32 *hwact, u32 *nh);
 
 /* a wanted entry is vINTID[15:0] | pINTID[31:16]; pINTID 0 is a

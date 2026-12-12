@@ -185,6 +185,8 @@ u8 vgic_prio(struct vcpu *v, u32 intid)
 }
 
 /* the pending set INTID `intid` (an SPI or an LPI) lives in. */
+_Static_assert(VGIC_LR_LPI_BASE == VGIC_LPI_BASE, "vgic_lr.h's LPI base");
+
 static u64 *pend_word(struct vcpu *v, u32 intid)
 {
     if (intid >= VGIC_LPI_BASE)
@@ -441,9 +443,16 @@ void vgic_cpu_off(void)
     for (u32 i = 0; i < nh; i++)
         gic_spi_clear_active(hwact[i]);
     /* One still routed to v itself waits in v's pending set for its next
-     * CPU_ON: no local flush, which would put it back in the LRs. */
+     * CPU_ON: no local flush, which would put it back in the LRs. An LPI
+     * always does: its redistributor's pending table outlives CPU_OFF.
+     * shortcut: one the guest MOVIed elsewhere before CPU_OFF (its LR copy
+     * stayed, as lpi_move leaves listed copies) waits for v's next CPU_ON
+     * too; a guest keeping a CPU off while a passthrough MSI targets it
+     * calls for a per-LPI target kept at MAPTI/MOVI/DISCARD, which would
+     * also let lpi_move recall listed copies. */
     for (u32 i = 0; i < np; i++) {
-        struct vcpu *t = &v->owner->vcpu[vgicd_spi_target(v->owner, pend[i])];
+        struct vcpu *t = pend[i] >= VGIC_LPI_BASE ? v
+                         : &v->owner->vcpu[vgicd_spi_target(v->owner, pend[i])];
 
         if (t != v) {
             vgic_inject_spi(t, pend[i]);
