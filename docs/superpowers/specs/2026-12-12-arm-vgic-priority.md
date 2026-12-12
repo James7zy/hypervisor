@@ -52,6 +52,6 @@
 - `vgic_flush` 一次最多取 8 个，按 SGI、SPI、LPI 的顺序取，排在第 8 个之后的高优先级中断这一轮取不到（`shortcut:`）。
 - guest 改了一个已在 LR 里的中断的优先级，那份副本仍用旧的优先级，直到它离开 LR。
 - 优先级分组（BPR）和抢占嵌套没有单独的用例；虚拟接口自己按 LR 里的优先级处理。
-- Linux 的 pseudo-NMI（`irqchip.gicv3_pseudo_nmi=1`）仍然不能用：虚拟 `GICD_CTLR.DS` 读 0，Linux 按移位编码设优先级和 PMR，而虚拟 CPU 接口不移位，关中断用的 PMR 屏蔽不住 0x80 的普通中断。固定 0xA0 时同样不行，不是回归。修法是像 KVM 一样让 DS 读 1、写忽略，作为下一片。
+- Linux 的 pseudo-NMI（`irqchip.gicv3_pseudo_nmi=1`）仍然不能用：虚拟 `GICD_CTLR.DS` 读 0，Linux 按移位编码设优先级和 PMR，而虚拟 CPU 接口不移位，关中断用的 PMR 屏蔽不住 0x80 的普通中断。固定 0xA0 时同样不行，不是回归。修法是像 KVM 一样让 DS 读 1、写忽略，作为下一片。已由 [DS 一片](2026-12-12-arm-vgic-ds.md) 补上。
 - VM 复位（`vm_reset`）不走 `vgic_vm_init`，重启后的 guest 在自己写之前沿用上一个 guest 的优先级，与使能、分组等其它分发器状态一样。Linux 启动时会重写全部优先级，门禁内核不受影响。
 - `tests/svm/cases/release.c` 原来用不对齐的 32 位写设 SPI 33 的优先级，会改到相邻三个 INTID，现在改成字节写。

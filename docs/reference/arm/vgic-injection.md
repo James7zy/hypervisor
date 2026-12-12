@@ -66,6 +66,8 @@ sw/hw 路径写**当前核**的 LR0，调用方必须保证目标在本核。
 
 LR 里的优先级由 `vgic_prio(v, intid)` 给出：SGI/PPI 取该 vCPU 重分发器的 `IPRIORITYR`，SPI 取分发器的 `IPRIORITYR`，LPI 取缓存的属性表配置字节的 [7:2]，都截到虚拟接口实现的优先级位数（`ICH_VTR_EL2.PRIbits`）。`IPRIORITYR` 可按字节或按字读写；复位值是 0xA0，从不设优先级的 guest 与固定 0xA0 时一样。`vgic_flush` 一次最多取 8 个，按优先级从高到低占槽；LR 都被占用时，新到的高优先级中断等空槽，不会把已在槽里的低优先级中断挤回队列（`shortcut:`）。
 
+虚拟 `GICD_CTLR` 的 ARE 和 DS 都读 1、写忽略（与 KVM 一致）：guest 只看到一个安全状态，所以 Linux 写进分发器的优先级和它用的 PMR 是同一套不移位的值，pseudo-NMI 的屏蔽才成立。Group 0 不模拟，两个使能位都当作 Group 1 的使能（`shortcut:`）。
+
 arch 外的注入都经通用 virq 核心（ADR-0033）：
 `vuart_rx → virq_pulse(vm, vuart_irq, VIRQ_SRC_VUART) → vcpu_arch_virq_raise → vgic_inject_spi`；
 `HC_VM_IRQLINE`（ADR-0034）以 `VIRQ_SRC_DM` 拉低、拉高或脉冲；arm64 上 virq 号就是 SPI 号。
