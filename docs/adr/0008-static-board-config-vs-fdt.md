@@ -72,3 +72,20 @@ flowchart TD
   boards, and the boot firmware genuinely hands over a DTB to honour. When that
   lands it should introduce a superseding ADR and begin actually consuming
   `dtb_phys`.
+
+## RK3588 之后的修订（2026-12-12）
+
+上面「M4（RK3588）会取代本决定」没有发生：RK3588 移植仍用编译期常量，`board/rk3588/board.h` 与 `board/qemu_virt/board.h`
+并列，按 defconfig 选板；`hypervisor_main` 仍丢弃 `dtb_phys`。核对目标架构差距表时
+（[target-architecture.md](../reference/arm/target-architecture.md)）确认运行时 FDT 解析是唯一未实现的元素。
+
+决定：继续不做。理由同原文——两块板各自一个板级目录，每个常量都能在构建时确定，没有任何代码需要运行时发现；
+50 KB 客户镜像（`feature/small-image`）也不希望 EL2 多出一个解析器。
+
+重新考虑的触发条件（任一满足）：
+
+- 同一块板出现 RAM 大小或设备地址不同、又不值得各开一个板级目录的变体；
+- 需要一个二进制跑多块板；
+- 固件交来的 DTB 成了某个设备地址的唯一来源。
+
+到那时另立 ADR 取代本条，`hypervisor_main` 开始使用 `dtb_phys`。
