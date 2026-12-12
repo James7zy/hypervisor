@@ -28,6 +28,9 @@
  *      be dropped; mapped again with MAPTI, it must arrive. Then VM1's
  *      vCPU1 comes up (PSCI CPU_ON) with LPIs on; MOVI to its collection
  *      must deliver edu's next interrupt there, MOVI back to vCPU0.
+ *      Moved to vCPU1 again and held there by its PMR (in its list
+ *      registers), the LPI must survive vCPU1's CPU_OFF and arrive once
+ *      vCPU1 is back on.
  * SMMU_BRIDGE: the same with VM1's edu behind a PCIe root port.
  * VM0 runs smmu_unassigned: a second edu at 00:03.0 whose StreamID nobody
  * was given, driven raw (its ECAM page and BAR are device windows). VM0's
@@ -111,6 +114,7 @@ static int dma(unsigned long src, unsigned long dst, unsigned long cmd)
 static volatile unsigned int g_lpi;
 static volatile unsigned int g_lpi1;                /* of them, taken by vCPU1 */
 static volatile unsigned int g_sec;                 /* vCPU1 is up */
+static volatile unsigned int g_hold;                /* vCPU1's step, vCPU0 sets it */
 static unsigned long g_cmd;                         /* CWRITER, bytes */
 
 void svm_irq_handler(void)
@@ -166,8 +170,14 @@ static void sec_main(void)
     w32(GICR1, r32(GICR1) | 1U);                    /* EnableLPIs */
     __asm__ volatile("msr daifclr, #2\n\tisb");
     g_sec = 1U;
-    for (;;)
-        __asm__ volatile("wfi");
+    for (;;) {
+        if (g_hold == 1U) {
+            set_pmr(0x90UL);
+            g_hold = 2U;
+        } else if (g_hold == 3U) {
+            svm_hvc(0x84000002UL, 0);               /* PSCI CPU_OFF */
+        }
+    }
 }
 
 static unsigned char sec_stack[0x2000] __attribute__((aligned(16), used));
@@ -291,7 +301,33 @@ static int vits_lpi(void)
         return 15;                                  /* not back on vCPU0 */
     w32(BAR + 0x64, 1U);
     wait_ms(10);
-    return g_lpi == n + 1U ? 0 : 15;
+    if (g_lpi != n + 1U)
+        return 15;
+
+    its_cmd(0x01UL | ((unsigned long)DEVID << 32), 0, 1UL);   /* MOVI -> vCPU1 */
+    g_hold = 1U;
+    for (unsigned long i = 0; i < 1000UL && g_hold != 2U; i++)
+        wait_ms(1);
+    n = g_lpi;
+    w32(BAR + 0x60, 1U);
+    wait_ms(50);
+    /* Held, which does not show it is listed rather than waiting in the
+     * pending set: the mutation (the CPU_OFF path dropping LPIs) does. */
+    if (g_hold != 2U || g_lpi != n)
+        return 16;                                  /* not held by vCPU1's PMR */
+    g_hold = 3U;
+    for (unsigned long i = 0; i < 1000UL && svm_hvc4(0xC4000004UL, 1UL, 0, 0) != 1UL; i++)
+        wait_ms(1);
+    if (svm_hvc4(0xC4000004UL, 1UL, 0, 0) != 1UL)   /* AFFINITY_INFO: OFF */
+        return 17;
+    g_hold = 0U;
+    if (svm_hvc4(0xC4000003UL, 1UL, (unsigned long)smmu_sec_entry, 0UL) != 0UL)
+        return 17;
+    if (!lpi_after(n, 1000) || g_lpi1 != 2U)
+        return 18;                                  /* lost at CPU_OFF */
+    w32(BAR + 0x64, 1U);
+    wait_ms(10);
+    return g_lpi == n + 1U ? 0 : 18;
 }
 
 /* Step 0; 0 if all holds, else the number of the first check that did not. */
@@ -396,6 +432,8 @@ void SVM_ENTRY _start(void)
         svm_puts("[svm] smmu: INVALL rereads the table, DISCARD drops edu's MSI, "
                  "MAPTI brings it back\n");
         svm_puts("[svm] smmu: MOVI moves edu's LPI to vCPU1 and back\n");
+        svm_puts("[svm] smmu: an LPI listed on vCPU1 survives its CPU_OFF, "
+                 "taken after CPU_ON\n");
     }
 #endif
     wait_ms(100);           /* the hypervisor polls the event queue at 100 Hz */

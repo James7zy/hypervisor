@@ -324,7 +324,7 @@ void test_vgic_lr_place(void)
 
     /* CPU_OFF: pending SPIs are handed on, an Active HW one's pINTID is
      * released, an Active SW slot keeps its EOI with State 0 (a resample
-     * completion), SGIs are dropped. */
+     * completion), a pending LPI is kept for the vCPU, SGIs are dropped. */
     {
         u64 c[3] = { ICH_LR_STATE_PENDING | ICH_LR_HW |
                          (100ULL << ICH_LR_PINTID_SHIFT) | 45U,
@@ -342,9 +342,14 @@ void test_vgic_lr_place(void)
 
         c[0] = ACTIVE | ICH_LR_HW | (100ULL << ICH_LR_PINTID_SHIFT) | 45U;
         c[1] = ICH_LR_STATE_PENDING | 46U;         /* pending SW: no EOI kept */
-        c[2] = ACTIVE | 9000U;                     /* an LPI: dropped */
+        c[2] = ICH_LR_STATE_PENDING | 9000U;       /* a pending LPI: kept */
         vgic_lr_cpu_off(c, 3, pend, &np, hw, &nh);
-        TEST_ASSERT(nh == 1 && hw[0] == 100 && np == 1 && pend[0] == 46);
+        TEST_ASSERT(nh == 1 && hw[0] == 100 && np == 2 && pend[0] == 46 && pend[1] == 9000);
         TEST_ASSERT(c[0] == 0 && c[1] == 0 && c[2] == 0);
+        c[0] = ICH_LR_EOI | 8192U;                 /* an LPI slot with no state */
+        c[1] = 0;
+        c[2] = ICH_LR_STATE_PENDING | 3U;          /* an SGI: dropped */
+        vgic_lr_cpu_off(c, 3, pend, &np, hw, &nh);
+        TEST_ASSERT(np == 0 && nh == 0 && c[0] == 0 && c[2] == 0);
     }
 }
