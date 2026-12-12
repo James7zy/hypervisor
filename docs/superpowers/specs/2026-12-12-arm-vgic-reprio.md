@@ -28,8 +28,8 @@ GIC 架构上，改写 pending 中断的优先级会立即生效。KVM 每次进
 
 ## 不做
 
-- 只覆盖了 GICR（SGI）的路径；GICD（SPI）走同一个 flush，没有单独的 QEMU 用例。
-- 降低优先级同样生效（被 PMR 重新屏蔽），没有单独测。
+- 只覆盖了 GICR（SGI）的路径；GICD（SPI）走同一个 flush，没有单独的 QEMU 用例。已由 [补用例一片](2026-12-12-arm-vgic-reprio-tests.md) 补上。
+- 降低优先级同样生效（被 PMR 重新屏蔽），没有单独测。已由 [补用例一片](2026-12-12-arm-vgic-reprio-tests.md) 补上。
 - vtimer 所在的 LR0 不刷新。
 - LPI 的优先级经 ITS `INV`/`INVALL` 重新载入后，只有 pending 集合里有东西的 vCPU 会 flush（`vgic_vm_refill`）；只把这个 LPI 列在 LR 里的 vCPU 要等下一次 flush 才换成新优先级。Linux 运行时不改 LPI 优先级。需要时让 `INV`/`INVALL` 对所有非 OFF 的 vCPU flush。已由 [INV 刷新一片](2026-12-12-arm-vits-inv-reprio.md) 补上。
 - 已知缺口（原有，评审记下）：`gic_kick_pcpu` 写 `ICC_SGI1R_EL1` 前没有 `dsb ishst`，被 kick 的 pCPU 在架构上不保证看到之前的存储；所有 kick 路径都是如此，单独修。已由 [kick dsb 一片](2026-12-12-arm-gic-kick-dsb.md) 补上。
