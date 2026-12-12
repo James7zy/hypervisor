@@ -27,5 +27,5 @@
 
 ## 不做
 
-- LPI 的优先级刷新仍没有 QEMU 用例（见 [INV 刷新一片](2026-12-12-arm-vits-inv-reprio.md) 的「不做」）。
+- LPI 的优先级刷新仍没有 QEMU 用例（见 [INV 刷新一片](2026-12-12-arm-vits-inv-reprio.md) 的「不做」）。已由 [vITS 端到端用例](2026-12-12-arm-vits-lpi-e2e.md) 补上。
 - vtimer 所在的 LR0 不刷新，原有 `shortcut:` 不变。

@@ -28,6 +28,18 @@ pending（上面那个竞争的绝大多数情形）也一并清掉。电平线�
   有第 7 次。运行脚本要求第 6 次投递出现在 `pt reassigned` 之后（残留 pending 会在那 300 ms 里送达）。
 - `make test-qemu-irqinj` 通过；去掉清 pending 那一行 → `IRQINJ FAIL: a stale pending reached the next binding`。
 
+## 补充：重新绑定改为边沿触发（2026-12-12）
+
+上面那一步原来仍按电平绑定，边沿配置的直通 SPI 一直没有用例（[ISPENDR 一片](2026-12-11-arm-vgic-ispendr.md)「不做」）。
+现在 irqinj 的第二次绑定改用边沿（`HC_PTDEV_ASSIGN` 的 x4 = 0），一步覆盖两件事：同一条物理线从电平改成边沿，残留 pending
+仍被清掉；边沿的直通 SPI 照常经 HW 链接送达一次、deactivate 后物理侧不再 Active。
+
+- 测试钩子 op 3 的返回值多一位：bit 2 是物理 `GICD_ICFGR` 的边沿位。重新绑定后要求读回「使能、边沿、路由到 pCPU 2」，
+  投递之后要求物理侧不再 Active。
+- `make test-qemu-irqinj` PASS；变异（`gic_spi_config` 不管传入什么都配成电平）→ `IRQINJ VM0 FAIL pt edge config`。
+- QEMU 分不出清 pending 放在改写 ICFGR 之前还是之后：它对电平线的 `ICPENDR` 只清锁存，没被拉高的线两种顺序结果相同。
+  顺序依据的是架构（见上面「决定」），不是测试。
+
 ## 不做
 
 - 清 pending 与使能之间设备真正触发的边沿照常保留；清之前、绑定配置期间到来的边沿会被丢掉（此时线已 disable，
