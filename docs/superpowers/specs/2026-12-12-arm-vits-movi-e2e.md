@@ -15,13 +15,13 @@
 接在第 12 项之后：
 
 - 第 13 项：PSCI `CPU_ON` 启动 vCPU1，入口 `smmu_sec_entry`（自己的栈）。vCPU1 清零自己的 pending 表，执行
-  `svm_gic_el1_init`，写 RD1 的 `PENDBASER`，打开 `EnableLPIs`（配置表是整个 VM 共用的一份），再打开 IRQ，置标志后进入 WFI。
+  `svm_gic_el1_init`，写 RD1 的 `PENDBASER`，打开 `EnableLPIs`（配置表是整个 VM 共用的一份），再打开 IRQ，置标志。
   主核最多等 1 s。
 - 第 14 项：`MAPC`（collection 1 → RD1）、`MOVI`（event 0 → collection 1）、`SYNC` RD1；edu 再发一次，必须由 vCPU1
   收到。中断处理函数用 `MPIDR_EL1.Aff0` 区分两个 vCPU。
 - 第 15 项：`MOVI` 回 collection 0；edu 再发一次，必须回到 vCPU0，且只到一次。
-- vCPU1 单独在 pCPU3，`HCR_EL2.TWI` 未置位，WFI 直通不陷入；由改投到 pCPU3 的物理 LPI（或 kick）唤醒，
-  不经调度器的 BLOCK/wake。
+- vCPU1 原先进入 WFI（单独在 pCPU3，TWI 未置位，WFI 直通）；[CPU_OFF 保留 LPI](2026-12-12-arm-vgic-cpu-off-lpi.md)
+  一片起改为轮询主核写的步骤号。
 - 设计模式：不新增结构，副核入口沿用 `pause_smp` 用例的写法。
 
 ## 验证
