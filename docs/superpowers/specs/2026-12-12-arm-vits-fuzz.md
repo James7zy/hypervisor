@@ -42,6 +42,7 @@
 ## 不做
 
 - 和 vGIC 那一片一样，抓不到 guest 自己内存里的静默写坏，也看不到 vITS 内部计数（`cmd_err`）。命令被接受还是被拒，用例不区分。
+  vITS 自己数组的越界已由 [host 上在 ASan/UBSan 下随机使用](2026-12-12-arm-vits-host-fuzz.md) 补上。
 - 草稿区把大小压小后，表项越界检查（`table_entry` 的页数上界、ITT 的 EventID 上界）即使去掉，写也落在草稿区里，用例分不出来。
   这些由 host 测试 `vits_test` 断言：ITT 的 EventID 上界和 Devbits 上界（MSI 注入路径），以及表的 Size 上界（Size 0 的表上
   MAPC 600 被拒，「Past the table's Size, though inside mapped RAM」）。
