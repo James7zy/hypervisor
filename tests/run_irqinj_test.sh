@@ -72,12 +72,22 @@ wait_marker 'IRQINJ VM1 pt cpu0 n=4'     # VM1's GICD_ISPENDR resend
 wait_marker 'IRQINJ VM1 pt cpu0 n=5'     # after a discarded copy (ICPENDR)
 wait_marker 'IRQINJ VM0 pt rerouted'
 wait_marker 'IRQINJ VM0 pt released'
+wait_marker 'IRQINJ VM0 pt reassigned'
+wait_marker 'IRQINJ VM1 pt cpu0 n=6'
+wait_marker 'IRQINJ VM0 pt released again'
+# n=6 must be the pend after the rebind, not the one left on the released
+# line: that would land in the 300 ms before 'pt reassigned'.
+if [ "$(grep -n 'IRQINJ VM1 pt cpu. n=6' "$log" | head -1 | cut -d: -f1)" -lt \
+     "$(grep -n 'IRQINJ VM0 pt reassigned' "$log" | head -1 | cut -d: -f1)" ]; then
+    # (both markers were waited for above, so neither grep is empty)
+    fail 'a stale pending reached the next binding'
+fi
 wait_marker 'IRQINJ VM0 pt ppi rejected'
 # a DM level line is resampled at each guest EOI.
 wait_marker 'IRQINJ VM0 level driven'
 wait_marker 'IRQINJ VM1 level resampled'
 wait_marker 'IRQINJ VM1 level quiet'
-if grep -q 'IRQINJ VM1 pt cpu. n=6' "$log"; then fail 'delivered after release'; fi
+if grep -q 'IRQINJ VM1 pt cpu. n=7' "$log"; then fail 'extra passthrough delivery'; fi
 
 kill "$qemu_pid" 2>/dev/null || :
 wait "$qemu_pid" 2>/dev/null || :

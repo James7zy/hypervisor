@@ -305,9 +305,10 @@ void irqinj_main(void)
     marker("owner range rejected");
 
     /* pass physical SPI 100 through to VM1's line 45 (VM1
-     * routed it to vCPU1). Four physical interrupts: two on vCPU1, one on
-     * vCPU0 after VM1 reroutes, none after the release. VM1 resends the
-     * third through its GICD_ISPENDR, a fourth delivery on vCPU0. */
+     * routed it to vCPU1). Five physical pends: two delivered on vCPU1,
+     * one on vCPU0 after VM1 reroutes, none after the release, one after
+     * the rebind (the sixth delivery). VM1's GICD_ISPENDR resend and its
+     * discarded-then-pended copy are deliveries four and five. */
     wait_char();                       /* 'p': VM1 has enabled line 45 */
     if (pt_assign(PT_PHYS, PT_VIRT) != 0)
         irqinj_fail("FAIL pt assign");
@@ -334,6 +335,18 @@ void irqinj_main(void)
         irqinj_fail("FAIL pt pend");
     delay_ms(300);
     marker("pt released");
+    /* Bound again: the pending state just set on the released line is no
+     * one's, so the new binding must not take it; a new one it must. */
+    if (pt_assign(PT_PHYS, PT_VIRT) != 0)
+        irqinj_fail("FAIL pt reassign");
+    delay_ms(300);
+    marker("pt reassigned");
+    if (pt_op(2, PT_PHYS, 0) != 0)
+        irqinj_fail("FAIL pt pend");
+    delay_ms(300);
+    if (pt_release(PT_PHYS) != 0)
+        irqinj_fail("FAIL pt release");
+    marker("pt released again");
     /* Only SPIs pass through: PPI 23 is unclaimed, yet refused. */
     if (pt_assign(23, PT_VIRT) == 0)
         irqinj_fail("FAIL pt ppi accepted");
