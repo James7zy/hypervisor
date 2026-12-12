@@ -23,6 +23,7 @@
  *     sequence 1;
  *   - acting on it -- pause, reset, start a guest whose vCPUs are all OFF --
  *     boots it a third time, and its reset request arrives as sequence 2.
+ *     Boot 2 programs its virtual GIC; boot 3 finds it at reset values.
  * The verdict rides in HC_GUEST_DONE: (x1=0x0) for VM0, (x1=0x100) for VM1's
  * first boot. Any mismatch fails the expect file.
  *
@@ -38,6 +39,37 @@ static int fails;
 
 /* Survives a reset (the image is not reloaded): non-zero, so in .data. */
 static volatile unsigned long boots = 0x10UL;
+
+#define GICD        0x08000000UL
+#define GICR_SGI0   (0x080A0000UL + 0x10000UL)   /* vCPU0's SGI frame */
+#define GIC_SPI     50U
+
+/* Boot 2 leaves its mark on the virtual GIC; the reset before boot 3 must
+ * have wiped it: control, a group, two enables, a route, two priorities
+ * and the redistributor's WAKER. */
+static void gic_scribble(void)
+{
+    *(volatile unsigned int *)GICD = 2U;
+    *(volatile unsigned int *)(GICD + 0x084UL) = 1U << (GIC_SPI - 32U);   /* IGROUPR1 */
+    *(volatile unsigned int *)(GICD + 0x104UL) = 1U << (GIC_SPI - 32U);
+    *(volatile unsigned int *)(GICR_SGI0 + 0x100UL) = 1U << 5;            /* ISENABLER0 */
+    *(volatile unsigned int *)(GICR_SGI0 - 0x10000UL + 0x14UL) = 0U;      /* WAKER: awake */
+    *(volatile unsigned char *)(GICD + 0x400UL + GIC_SPI) = 0x40U;
+    *(volatile unsigned long *)(GICD + 0x6000UL + 8UL * GIC_SPI) = 1UL;
+    *(volatile unsigned char *)(GICR_SGI0 + 0x400UL + 5UL) = 0x30U;
+}
+
+static int gic_fresh(void)
+{
+    return (*(volatile unsigned int *)GICD & 3U) == 0U &&
+           (*(volatile unsigned int *)(GICD + 0x084UL) & (1U << (GIC_SPI - 32U))) == 0U &&
+           (*(volatile unsigned int *)(GICR_SGI0 + 0x100UL) & (1U << 5)) == 0U &&
+           (*(volatile unsigned int *)(GICR_SGI0 - 0x10000UL + 0x14UL) & 6U) == 6U &&
+           (*(volatile unsigned int *)(GICD + 0x104UL) & (1U << (GIC_SPI - 32U))) == 0U &&
+           *(volatile unsigned char *)(GICD + 0x400UL + GIC_SPI) == 0xA0U &&
+           *(volatile unsigned long *)(GICD + 0x6000UL + 8UL * GIC_SPI) == 0UL &&
+           *(volatile unsigned char *)(GICR_SGI0 + 0x400UL + 5UL) == 0xA0U;
+}
 
 static unsigned long now(void)
 {
@@ -161,6 +193,10 @@ static void guest(void)
         line(1, "reset peer rc=", (long)hvc2(SVM_HC(HC_VM_RESET), 0UL, &x1));
         svm_done(0x100UL + (unsigned long)fails);   /* parks, still running */
     }
+    if (boots == 0x12UL)
+        gic_scribble();
+    else
+        line(1, "gic fresh ", (long)gic_fresh());
     /* Restarted: ask to be reset; the Service VM hears it on the lifeline. */
     svm_hvc(PSCI_SYSTEM_RESET, 0UL);
     for (;;)

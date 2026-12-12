@@ -25,6 +25,7 @@ LC: vm0 lifeline quiesced=1
 LC: vm0 lifeline reset rc=0
 LC: vm0 lifeline start rc=0
 LC: vm1 boot 3
+LC: vm1 gic fresh 1
 LC: vm0 lifeline seq=2
 LC: vm0 final destroy running rc=-5
 LC: vm0 final pause rc=0
