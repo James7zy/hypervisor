@@ -19,8 +19,10 @@
 #define PSCI_CPU_SUSPEND_32     0x84000001UL
 #define PSCI_CPU_OFF            0x84000002UL
 #define PSCI_AFFINITY_INFO_32   0x84000004UL
+#define PSCI_AFFINITY_INFO_64   0xC4000004UL
 #define PSCI_MIGRATE_INFO_TYPE  0x84000006UL
 #define PSCI_FEATURES           0x8400000AUL
+#define PSCI_CPU_ON_32          0x84000003UL
 #define PSCI_CPU_ON_64          0xC4000003UL
 #define PSCI_STATE_TYPE_POWERDOWN (1UL << 30)
 #define PSCI_RET_ALREADY_ON     (~3UL)   /* -4 */
@@ -154,6 +156,7 @@ __asm__(
 );
 
 static volatile int reon_done;
+static volatile unsigned long reon_ctx __attribute__((used));   /* x0 at re-ON entry */
 
 static void reon_main(void) __attribute__((used));
 static void reon_main(void)
@@ -176,6 +179,8 @@ __asm__(
     ".global reon_entry\n"
     "reon_entry:\n"
     "   msr daifset, #0xf\n"
+    "   ldr x1, =reon_ctx\n"
+    "   str x0, [x1]\n"
     "   ldr x0, =psci_sec_stack + 0x2000\n"   /* reuse lower half of the stack */
     "   mov sp, x0\n"
     "   b reon_main\n"
@@ -224,6 +229,12 @@ void SVM_ENTRY _start(void)
     check(svm_hvc4(PSCI_AFFINITY_INFO_32, 0x100UL, 0UL, 0UL)
               == RET_INVALID_PARAMETERS,
           "SVM: AFFINITY_INFO(aff1!=0) == -2\n");
+    /* SMC32: only W1, W2 are the arguments, whatever the upper halves hold */
+    check(svm_hvc4(PSCI_AFFINITY_INFO_32, 0xFFFFFFFF00000000UL, 0xFFFFFFFF00000000UL, 0UL) == 0,
+          "SVM: AFFINITY_INFO_32 ignores the upper halves\n");
+    /* SMC64 keeps them: Aff1+ set is no vCPU */
+    check(svm_hvc4(PSCI_AFFINITY_INFO_64, 0xFFFFFFFF00000000UL, 0UL, 0UL) == RET_INVALID_PARAMETERS,
+          "SVM: AFFINITY_INFO_64 keeps the upper halves\n");
     check(svm_hvc(PSCI_MIGRATE_INFO_TYPE, 0) == 2,
           "SVM: MIGRATE_INFO_TYPE == 2 (no TOS, MP)\n");
 
@@ -314,12 +325,15 @@ void SVM_ENTRY _start(void)
     /* Re-ON (M11 B2 T8): the OFF'd vCPU comes back — fresh boot (launched
      * false → vcpu_arch_load warm reset), exercising the self-repick
      * fork's !launched arm automatically (previously manual-gate-only). */
-    r = svm_hvc4(PSCI_CPU_ON_64, 1UL,
-                 (unsigned long)reon_entry, 0x5EEDUL);
+    /* by the SMC32 ID, with junk in the upper halves of target, entry and
+     * context id: only W1..W3 count */
+    r = svm_hvc4(PSCI_CPU_ON_32, 0xA5A5A5A500000001UL,
+                 0x5A5A5A5A00000000UL | (unsigned long)reon_entry, 0x1234567800005EEDUL);
     /* Join first, print after (print interleave precedent earlier in this
      * case): vCPU1 sets 9 then parks silently in wfi. */
     check(wait_flag(9, 200000000UL), "SVM: vCPU1 re-on\n");
     check(r == 0, "SVM: CPU_ON(vCPU1) re-ON == SUCCESS\n");
+    check(reon_ctx == 0x5EEDUL, "SVM: CPU_ON_32 ignored the upper halves\n");
     check(g_off_spi == 2 && g_off_cpu == 1,
           "SVM: SPI routed to OFF vCPU1 taken at its re-ON\n");
     check(g_self_spi == 1 && g_self_cpu == 1,

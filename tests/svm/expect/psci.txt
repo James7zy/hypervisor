@@ -11,6 +11,8 @@ SVM: SMCCC ARCH_FEATURES(self) == 0
 SVM: FEATURES(CPU_SUSPEND) == 0
 SVM: AFFINITY_INFO(aff0=0, lvl0) == ON
 SVM: AFFINITY_INFO(aff1!=0) == -2
+SVM: AFFINITY_INFO_32 ignores the upper halves
+SVM: AFFINITY_INFO_64 keeps the upper halves
 SVM: MIGRATE_INFO_TYPE == 2 (no TOS, MP)
 SVM: timer woke the suspended CPU
 SVM: CPU_SUSPEND(standby) slept and woke
@@ -28,6 +30,7 @@ SVM: vCPU1 blocking
 SVM: vCPU1 took the SGI
 SVM: SGI woke blocked vCPU1
 SVM: CPU_ON(vCPU1) re-ON == SUCCESS
+SVM: CPU_ON_32 ignored the upper halves
 SVM: vCPU1 re-on
 SVM: SPI routed to OFF vCPU1 taken at its re-ON
 SVM: SPI kept in vCPU1's LR across CPU_OFF taken at its re-ON
