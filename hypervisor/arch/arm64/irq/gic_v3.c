@@ -155,7 +155,11 @@ void gic_kick_pcpu(u32 cpu)
 {
     u64 sgi = ((u64)BOARD_KICK_SGI << SGI1R_INTID_SHIFT) |
               gic_sgi1r_target(BOARD_PCPU_MPIDR(cpu));
-    asm volatile("msr ICC_SGI1R_EL1, %0; isb" :: "r"(sgi) : "memory");
+    /* A kick asks the target to look at what this CPU just stored (a
+     * pending bit, a priority, a vCPU state). The SGI is a system-register
+     * write: no DMB or store-release orders it after those stores, only a
+     * DSB does (as Linux's gic_ipi_send_mask). */
+    asm volatile("dsb ishst; msr ICC_SGI1R_EL1, %0; isb" :: "r"(sgi) : "memory");
 }
 
 void gic_spi_route(u32 intid, u32 pcpu)
