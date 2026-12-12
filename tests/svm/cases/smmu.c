@@ -330,6 +330,130 @@ static int vits_lpi(void)
     return g_lpi == n + 1U ? 0 : 18;
 }
 
+/*
+ * The vITS under random use: 3000 seeded steps (xorshift, so a failure
+ * replays), IRQs masked. One step in eight each writes CTLR, CBASER or a
+ * BASER; one in eight moves CWRITER anywhere in 4 pages (one in 256 writes
+ * a word anywhere in the frame instead, but never CBASER or a BASER). The
+ * other half queue one random command -- an opcode the vITS decodes, or
+ * one in eight any byte -- and move CWRITER past it. The vITS writes only
+ * into tables it was given, so every table address handed over points
+ * into SCRATCH, which starts zeroed, and every size is small: the guest
+ * must not overwrite itself. CBASER keeps ITS_CMDQ (its size is random, up
+ * to 4 pages): the queue holds step 4's commands, those queued here and
+ * zeros. IDs are drawn from small ranges, half the DeviceIDs edu's, so
+ * mappings meet and MAPTI, MOVI, INV and DISCARD find what they act on.
+ * MAPI never succeeds: its EventID is its LPI, past any ITT kept this
+ * small. Then the vITS is rebuilt as at step 4 and edu's MSI must arrive
+ * on vCPU0 as LPI 8192 again: 0, or 19 if anything of that fails.
+ */
+#define SCRATCH   0x40380000UL                      /* to 0x403A0000 used */
+#define FZ_DEV    SCRATCH                           /* BASER0, up to 4 pages */
+#define FZ_COLL   (SCRATCH + 0x4000UL)              /* BASER1, up to 4 pages */
+#define FZ_ITT    (SCRATCH + 0x10000UL)             /* ITTs, 64 KB */
+#define FZ_STEPS  3000U
+
+static unsigned long g_seed = 0x2545F4914F6CDD1DUL;
+
+static unsigned long rnd(void)
+{
+    g_seed ^= g_seed << 13;
+    g_seed ^= g_seed >> 7;
+    g_seed ^= g_seed << 17;
+    return g_seed;
+}
+
+/* v with its table address PA[51:12] replaced by `base`, 4 KB pages (bits
+ * 9:8 zero), 1..4 of them (Size, bits 7:0) */
+static unsigned long fz_table(unsigned long v, unsigned long base)
+{
+    return (v & ~0x000FFFFFFFFFF3FFUL) | base | (v & 3UL);
+}
+
+static int its_fuzz(void)
+{
+    static const unsigned char ops[] = {
+        0x01, 0x05, 0x08, 0x09, 0x0A, 0x0B, 0x0C, 0x0D, 0x0F,
+    };
+    unsigned int n, n1;
+
+    __asm__ volatile("msr daifset, #2\n\tisb");
+    for (unsigned long a = SCRATCH; a < FZ_ITT + 0x10000UL; a += 8)
+        w64(a, 0);
+    for (unsigned long a = ITS_CMDQ + 0x1000UL; a < ITS_CMDQ + 0x4000UL; a += 8)
+        w64(a, 0);
+    for (unsigned int i = 0; i < FZ_STEPS; i++) {
+        unsigned long r = rnd(), v = rnd();
+
+        switch (r & 7UL) {
+        case 0:
+            w32(ITS, (unsigned int)v & 1U);                         /* CTLR */
+            break;
+        case 1:
+            w64(ITS + 0x80, fz_table(v, ITS_CMDQ));                 /* CBASER */
+            break;
+        case 2:
+            w64(ITS + 0x100 + ((r >> 3) & 8UL), fz_table(v, ((r & 64UL) != 0UL) ? FZ_COLL : FZ_DEV));
+            break;
+        case 3:
+            if ((r & 0x1F0UL) == 0UL) {                             /* anywhere */
+                unsigned long off = ((r >> 9) % 0x20000UL) & ~3UL;
+
+                if (off >= 0x80UL && off < 0x110UL)
+                    off += 0x90UL;                                  /* not CBASER..BASER1 */
+                w32(ITS + off, (unsigned int)v);
+            } else {
+                w64(ITS + 0x88, v & 0x3FE0UL);                      /* CWRITER, 4 pages */
+            }
+            break;
+        default: {
+            unsigned long op = ((r & 0x700UL) == 0UL) ? (v & 0xFFUL) : ops[(r >> 11) % sizeof(ops)];
+            unsigned long dev = ((r & 0x800000UL) != 0UL) ? DEVID : ((r >> 24) & 0xFFFUL);
+            unsigned long ev = (v >> 8) & 0xFUL;
+            unsigned long lpi = 8192UL + ((v >> 20) & 0x7FUL);     /* half past the 64 */
+            unsigned long icid = (v >> 28) & 1UL, rd = (v >> 29) & 3UL;
+            unsigned long valid = ((v >> 40) & 7UL) != 0UL ? VALID : 0UL;
+            /* MAPD: EventID bits 1..10 (an ITT of at most 8 KB), the ITT
+             * 1 KB-aligned at most 55 KB in, so it ends inside FZ_ITT */
+            unsigned long d1 = (op == 0x08UL) ? (((v >> 32) & 15UL) % 10UL)
+                                              : (ev | (lpi << 32));
+            unsigned long d2 = (op == 0x08UL) ? (FZ_ITT + ((v >> 44) & 0x37UL) * 0x400UL)
+                                              : (icid | (rd << 16));
+
+            its_cmd(op | (dev << 32), d1, d2 | valid);
+            g_cmd %= 0x1000UL;                                      /* one page of commands */
+            break;
+        }
+        }
+    }
+
+    w32(ITS, 0);                                    /* rebuilt as at step 4 */
+    for (unsigned long a = ITS_DEV; a < ITS_CMDQ + 0x1000UL; a += 8)
+        w64(a, 0);
+    w64(ITS + 0x100, VALID | ITS_DEV);
+    w64(ITS + 0x108, VALID | ITS_COLL);
+    w64(ITS + 0x80, VALID | ITS_CMDQ);              /* CREADR back to 0 */
+    g_cmd = 0;
+    w64(ITS + 0x88, 0);
+    w32(ITS, 1U);
+    its_cmd(0x08UL | ((unsigned long)DEVID << 32), 0, VALID | ITS_ITT);
+    its_cmd(0x09UL, 0, VALID);
+    its_cmd(0x0AUL | ((unsigned long)DEVID << 32), (unsigned long)LPI << 32, 0);
+    its_cmd(0x05UL, 0, 0);
+    if (r64(ITS + 0x90) != g_cmd)                   /* GITS_CREADR: all consumed */
+        return 19;
+    set_pmr(0xFFUL);
+    __asm__ volatile("msr daifclr, #2\n\tisb");
+    wait_ms(10);                                    /* whatever the steps left */
+    n = g_lpi;
+    n1 = g_lpi1;
+    w32(BAR + 0x60, 1U);
+    if (!lpi_after(n, 200) || g_lpi1 != n1)
+        return 19;                                  /* lost, or not on vCPU0 */
+    w32(BAR + 0x64, 1U);
+    return 0;
+}
+
 /* Step 0; 0 if all holds, else the number of the first check that did not. */
 static int config_space(void)
 {
@@ -434,6 +558,11 @@ void SVM_ENTRY _start(void)
         svm_puts("[svm] smmu: MOVI moves edu's LPI to vCPU1 and back\n");
         svm_puts("[svm] smmu: an LPI listed on vCPU1 survives its CPU_OFF, "
                  "taken after CPU_ON\n");
+        if (its_fuzz() == 0)
+            svm_puts("[svm] smmu: vITS takes 3000 random register writes and commands; "
+                     "rebuilt, edu's MSI arrives again\n");
+        else
+            svm_puts("[svm] smmu: vITS fuzz WRONG at check J\n");
     }
 #endif
     wait_ms(100);           /* the hypervisor polls the event queue at 100 Hz */
