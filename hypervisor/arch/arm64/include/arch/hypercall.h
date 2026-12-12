@@ -29,6 +29,8 @@
 #define HYPER_UID_W3 0x3b8e9876U
 
 #define SMCCC_NOT_SUPPORTED  (~0ULL)
+/* Function ID bit 30: SMC64; clear, an SMC32 call takes W-register arguments */
+#define SMCCC_SMC64          (1U << 30)
 
 /* SMCCC v1.x base functions (ARM DEN 0028 A). Answered in handle_hvc before
  * the PSCI dispatch: their service ranges overlap the 0x80/0xC0 calling

@@ -217,6 +217,16 @@ void psci_handle(struct arch_regs *regs)
 {
     u32 fn = (u32)regs->x[0];
 
+    /* An SMC32 call passes W1..W3: the upper halves are not the caller's
+     * (SMCCC). Every SMC32 PSCI call is narrowed, as KVM does for those
+     * that take arguments: CPU_ON_32's target, entry and context id,
+     * AFFINITY_INFO_32's target and level, SYSTEM_RESET2_32's type. */
+    if ((fn & SMCCC_SMC64) == 0U) {
+        for (u32 i = 1U; i < 4U; i++) {
+            regs->x[i] &= 0xFFFFFFFFULL;
+        }
+    }
+
     switch (fn) {
     case PSCI_VERSION:
         regs->x[0] = PSCI_VERSION_1_1;
