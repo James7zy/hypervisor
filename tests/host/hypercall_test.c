@@ -571,7 +571,7 @@ static void test_post_launched_mem(void)
     TEST_ASSERT(hypercall_dispatch(service, HC_VM_MEM_REGION,
                                    (const u64[]){2, rw, 0x40000000ULL, 0x40000000ULL, 0x2000ULL},
                                    &ret) == HC_OK);
-    TEST_ASSERT(mem_log_n == 2);                     /* one arch call per page */
+    TEST_ASSERT(mem_log_n == 1 && mem_log[0].len == 0x2000ULL);   /* one contiguous run */
     /* The window's last page is fine; one page past it, or below it, or a
      * length that wraps, is not -- and nothing reaches the arch. */
     TEST_ASSERT(hypercall_dispatch(service, HC_VM_MEM_REGION,
@@ -923,9 +923,10 @@ static void test_mem_region_iommu(void)
     TEST_ASSERT(hypercall_dispatch(&vm[0], HC_VM_MEM_REGION, unmap, &ret) == HC_EINVAL);
     TEST_ASSERT(hypercall_dispatch(&vm[0], HC_VM_MEM_REGION, map, &ret) == HC_EINVAL);
     mem_region_rc = 0;
-    mem_fail_call = 2;                  /* page 1 fails: page 0 rolled back */
+    mem_fail_call = 1;                  /* the one run fails: nothing to undo */
     mem_log_n = 0;
     TEST_ASSERT(hypercall_dispatch(&vm[0], HC_VM_MEM_REGION, map, &ret) == HC_EBUSY);
+    TEST_ASSERT(mem_log_n == 1);
     mem_fail_call = 0;
     TEST_ASSERT(hypercall_dispatch(&vm[0], HC_VM_MEM_REGION, ro, &ret) == HC_OK);
     TEST_ASSERT(iommu_call == 0);
@@ -933,7 +934,7 @@ static void test_mem_region_iommu(void)
     vm[1].pause_ack[0] = 0;
 }
 
-static void test_mem_region_per_page(void)
+static void test_mem_region_runs(void)
 {
     u64 ret = 0;
 
@@ -948,14 +949,13 @@ static void test_mem_region_per_page(void)
         caller_ram_end = 0x40002000ULL;
         mem_log_n = 0;
         TEST_ASSERT(hypercall_dispatch(&vm[0], HC_VM_MEM_REGION, cross, &ret) == HC_EINVAL);
-        TEST_ASSERT(mem_log_n == 3);   /* map p0, map p1, rollback */
-        TEST_ASSERT(mem_log[0].op == (u32)HC_MEM_OP_MAP && mem_log[0].len == PG);
-        TEST_ASSERT(mem_log[1].op == (u32)HC_MEM_OP_MAP &&
-                    mem_log[1].ipa == 0x50001000ULL &&
-                    mem_log[1].pa == (0x40001000ULL | 0x80000000ULL));
-        TEST_ASSERT(mem_log[2].op == (u32)HC_MEM_OP_UNMAP &&
-                    mem_log[2].ipa == 0x50000000ULL &&
-                    mem_log[2].len == 2 * PG);
+        TEST_ASSERT(mem_log_n == 2);   /* map p0-p1 (one run), rollback */
+        TEST_ASSERT(mem_log[0].op == (u32)HC_MEM_OP_MAP && mem_log[0].len == 2 * PG &&
+                    mem_log[0].ipa == 0x50000000ULL &&
+                    mem_log[0].pa == (0x40000000ULL | 0x80000000ULL));
+        TEST_ASSERT(mem_log[1].op == (u32)HC_MEM_OP_UNMAP &&
+                    mem_log[1].ipa == 0x50000000ULL &&
+                    mem_log[1].len == 2 * PG);
         caller_ram_end = ~0ULL;
     }
 
@@ -987,11 +987,41 @@ static void test_mem_region_per_page(void)
         TEST_ASSERT(mem_log_n == 0);
     }
 
+    /* Contiguous PAs: the whole range is one arch call, at its first PA. */
+    {
+        const u64 run[] = { 1, HC_MEM_OP_MAP | HC_MEM_RW, 0x50000000ULL,
+                            0x40000000ULL, 3 * PG };
+        mem_log_n = 0;
+        TEST_ASSERT(hypercall_dispatch(&vm[0], HC_VM_MEM_REGION, run, &ret) == HC_OK);
+        TEST_ASSERT(mem_log_n == 1 && mem_log[0].ipa == 0x50000000ULL &&
+                    mem_log[0].pa == (0x40000000ULL | 0x80000000ULL) &&
+                    mem_log[0].len == 3 * PG);
+    }
+
+    /* A run ends at 2 MB of IPA even with contiguous PAs; a failure on the
+     * second run undoes the whole first one. */
+    {
+        const u64 edge[] = { 1, HC_MEM_OP_MAP | HC_MEM_RW, 0x501FF000ULL,
+                             0x40000000ULL, 3 * PG };
+        mem_log_n = 0;
+        TEST_ASSERT(hypercall_dispatch(&vm[0], HC_VM_MEM_REGION, edge, &ret) == HC_OK);
+        TEST_ASSERT(mem_log_n == 2 && mem_log[0].ipa == 0x501FF000ULL && mem_log[0].len == PG &&
+                    mem_log[1].ipa == 0x50200000ULL && mem_log[1].len == 2 * PG &&
+                    mem_log[1].pa == ((0x40000000ULL | 0x80000000ULL) + PG));
+        mem_fail_call = 2;
+        mem_log_n = 0;
+        TEST_ASSERT(hypercall_dispatch(&vm[0], HC_VM_MEM_REGION, edge, &ret) == HC_EBUSY);
+        TEST_ASSERT(mem_log_n == 3 && mem_log[2].op == (u32)HC_MEM_OP_UNMAP &&
+                    mem_log[2].ipa == 0x501FF000ULL && mem_log[2].len == PG);
+        mem_fail_call = 0;
+    }
+
     /* An arch failure mid-range keeps its code and undoes the prefix; one
-     * on the first page has nothing to undo. */
+     * on the first run has nothing to undo. Scattered PAs: one call a page. */
     {
         const u64 two[] = { 1, HC_MEM_OP_MAP | HC_MEM_RW, 0x50000000ULL,
                             0x40000000ULL, 2 * PG };
+        gpa_scatter = true;
         mem_fail_call = 2;
         mem_log_n = 0;
         TEST_ASSERT(hypercall_dispatch(&vm[0], HC_VM_MEM_REGION, two, &ret) == HC_EBUSY);
@@ -1003,6 +1033,7 @@ static void test_mem_region_per_page(void)
         TEST_ASSERT(hypercall_dispatch(&vm[0], HC_VM_MEM_REGION, two, &ret) == HC_EBUSY);
         TEST_ASSERT(mem_log_n == 1);
         mem_fail_call = 0;
+        gpa_scatter = false;
     }
 
     /* Mapped in the caller is not enough: its io_req window (EL2's pages), a
@@ -1305,7 +1336,7 @@ int main(void)
     test_derived_state();
     test_mem_region();
     test_mem_region_iommu();
-    test_mem_region_per_page();
+    test_mem_region_runs();
     test_irqline();
     test_ptdev();
     test_dev();
