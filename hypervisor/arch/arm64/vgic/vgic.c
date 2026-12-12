@@ -279,7 +279,8 @@ void vgic_flush(struct vcpu *v)
     u8 prio[VGIC_FLUSH_WANT];
     for (u32 i = 0; i < n; i++)
         prio[i] = vgic_prio(v, want[i] & 0xFFFFU);
-    u32 placed = vgic_lr_place(lr, 3, want, prio, n, more);
+    u32 ev[3], nev;
+    u32 placed = vgic_lr_place(lr, 3, want, prio, n, more, ev, &nev);
     vgic_lr_mark_resample(lr, 3, rs);
     u32 all = n >= 32U ? ~0U : (1U << n) - 1U;
     bool hw = false;
@@ -289,7 +290,7 @@ void vgic_flush(struct vcpu *v)
      * slot also ask for the underflow maintenance (<= 1 LR valid); all-SW
      * tables refill on EOI alone. Leftovers mean all three slots are full,
      * so UIE never fires on an idle table. */
-    bool uie = hw && (more || placed != all);
+    bool uie = hw && (more || placed != all || nev != 0U);
     u64 hcr = uie ? (v->arch.ich_hcr_el2 | ICH_HCR_EL2_UIE)
                   : (v->arch.ich_hcr_el2 & ~ICH_HCR_EL2_UIE);
     if (hcr != v->arch.ich_hcr_el2) {
@@ -303,13 +304,20 @@ void vgic_flush(struct vcpu *v)
     SYSREG_WRITE(ICH_LR2_EL2, lr[1]);
     SYSREG_WRITE(ICH_LR3_EL2, lr[2]);
 
-    /* Put back what found no slot (n <= VGIC_FLUSH_WANT < 32 bits). */
+    /* Put back what found no slot (n <= VGIC_FLUSH_WANT < 32 bits), and
+     * what a higher priority evicted. */
     bool spi_left = false;
     for (u32 i = 0; i < n; i++) {
         if ((placed & (1U << i)) != 0U)
             continue;
         if (i < nsgi)
             sgi_keep |= 1U << want[i];
+        else
+            spi_left = true;
+    }
+    for (u32 i = 0; i < nev; i++) {
+        if (ev[i] < 32U)
+            sgi_keep |= 1U << ev[i];
         else
             spi_left = true;
     }
@@ -322,6 +330,9 @@ void vgic_flush(struct vcpu *v)
                 u32 id = want[i] & 0xFFFFU;     /* drop the pINTID half */
                 *pend_word(v, id) |= 1ULL << (id % 64U);
             }
+        for (u32 i = 0; i < nev; i++)
+            if (ev[i] >= 32U)
+                *pend_word(v, ev[i]) |= 1ULL << (ev[i] % 64U);
         spin_unlock(&v->arch.spi_lock);
     }
     if (placed != 0U)

@@ -19,8 +19,10 @@
  * the priority of want[j], or prio NULL: all 0xA0) into the list-register
  * images lr[0..nlr); returns a bitmask of the wants placed or coalesced.
  * `more`: the caller holds further wants beyond the list (keeps EOI armed).
- * Rules in vgic_lr_place.c. */
-u32 vgic_lr_place(u64 *lr, u32 nlr, const u32 *want, const u8 *prio, u32 nwant, bool more);
+ * ev[0..*nev) (room for nlr): vINTIDs evicted by higher-priority wants,
+ * which the caller pends again. Rules in vgic_lr_place.c. */
+u32 vgic_lr_place(u64 *lr, u32 nlr, const u32 *want, const u8 *prio, u32 nwant, bool more,
+                  u32 *ev, u32 *nev);
 /* `resample` is a VM's bitmap of software level lines whose
  * guest EOI the virq core wants back (bit n = INTID n, 1024 bits). Their
  * slots carry EOI, so the guest's deactivate raises the maintenance PPI.

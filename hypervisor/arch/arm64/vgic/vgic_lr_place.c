@@ -11,9 +11,12 @@
  *     deactivates it, so a HW want never meets a SW or active HW slot;
  *   - else a free slot (State == 0): inject (Group 1, its priority; software, or
  *     HW=1 + pINTID for a passthrough SPI);
- *   - else: leave it to the caller. shortcut: a slot held by a lower
- *     priority pending entry is not reclaimed for it, so it waits for a
- *     free slot; evict one when a guest needs NMI-like priorities.
+ *   - else a slot whose entry is only pending (the guest has not taken
+ *     it) at a lower priority -- the lowest such: that entry goes to ev[]
+ *     for the caller to pend again, and the want takes its slot. A higher
+ *     priority never waits behind lower ones the guest has not taken yet;
+ *     an active slot is the guest's and stays;
+ *   - else: leave it to the caller.
  * While anything is left (or the caller holds more), the occupied slots
  * carry EOI: the guest's deactivate raises the maintenance PPI, whose flush
  * refills the slot. Not NPIE: NPIE stays asserted while every slot is
@@ -45,11 +48,31 @@ static u8 prio_of(const u8 *prio, u32 j)
     return prio != NULL ? prio[j] : (u8)0xA0;
 }
 
-u32 vgic_lr_place(u64 *lr, u32 nlr, const u32 *want, const u8 *prio, u32 nwant, bool more)
+static u8 lr_prio(u64 lr)
+{
+    return (u8)(lr >> ICH_LR_PRIO_SHIFT);
+}
+
+/* the pending-only slot with the lowest priority below `p`, or nlr. */
+static u32 lr_victim(const u64 *lr, u32 nlr, u8 p)
+{
+    u32 v = nlr;
+
+    for (u32 i = 0; i < nlr; i++) {
+        if ((lr[i] & (3ULL << 62)) == ICH_LR_STATE_PENDING && lr_prio(lr[i]) > p &&
+            (v == nlr || lr_prio(lr[i]) > lr_prio(lr[v])))
+            v = i;
+    }
+    return v;
+}
+
+u32 vgic_lr_place(u64 *lr, u32 nlr, const u32 *want, const u8 *prio, u32 nwant, bool more,
+                  u32 *ev, u32 *nev)
 {
     u32 placed = 0;
     u32 seen = 0;
 
+    *nev = 0;
     for (u32 k = 0; k < nwant; k++) {
         u32 w = nwant;
 
@@ -67,19 +90,39 @@ u32 vgic_lr_place(u64 *lr, u32 nlr, const u32 *want, const u8 *prio, u32 nwant, 
                 break;
             }
         }
-        if (placed & (1U << w))
+        if ((placed & (1U << w)) != 0U)
             continue;
+        u32 slot = nlr;
         for (u32 i = 0; i < nlr; i++) {
             if (lr_free(lr[i])) {
-                lr[i] = lr_encode(want[w], prio_of(prio, w));
-                placed |= 1U << w;
+                slot = i;
+                break;
+            }
+        }
+        /* wants go highest first, so a slot taken here is never a victim
+         * again: at most nlr evictions. */
+        if (slot == nlr) {
+            slot = lr_victim(lr, nlr, prio_of(prio, w));
+            if (slot == nlr)
+                continue;
+            ev[(*nev)++] = (u32)(lr[slot] & ICH_LR_VINTID_MASK);
+        }
+        lr[slot] = lr_encode(want[w], prio_of(prio, w));
+        placed |= 1U << w;
+        /* its own copy, evicted this round (the guest changed its priority
+         * while listed), is listed again: not pended a second time. A
+         * vINTID is evicted at most once a round. */
+        for (u32 j = 0; j < *nev; j++) {
+            if (ev[j] == (want[w] & 0xFFFFU)) {
+                *nev -= 1U;
+                ev[j] = ev[*nev];
                 break;
             }
         }
     }
 
     u32 all = nwant >= 32U ? ~0U : (1U << nwant) - 1U;
-    bool left = more || placed != all;
+    bool left = more || placed != all || *nev != 0U;
 
     for (u32 i = 0; i < nlr; i++) {
         if (lr_free(lr[i]))
