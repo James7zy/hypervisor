@@ -1,0 +1,3 @@
+[svm] vgicfuzz: 20000 accesses survived
+[svm] vgicfuzz: virtual timer still delivered
+[hv] SVM HVC: done (x1=0x5)
