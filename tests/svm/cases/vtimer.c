@@ -15,8 +15,9 @@
  * next.
  *
  * Along the way the trapped ICC_RPR_EL1 reads idle (0xFF) outside the
- * handler and the timer's priority (0xA0) inside it, and ICC_CTLR_EL1
- * reports the implemented priority bits.
+ * handler and the timer's priority (0xA0, the reset value) inside it, and
+ * ICC_CTLR_EL1 reports the implemented priority bits. Last, SPI 40 and
+ * SGI 3 get priorities by byte write and PMR lets only the higher one in.
  *
  * Last, SPI 40 routed to this vCPU: made pending by GICD_ISPENDR while
  * disabled and cancelled by GICD_ICPENDR, it must not arrive once enabled;
@@ -39,6 +40,7 @@ static volatile unsigned int *g_rd_sgi;  /* this vCPU's GICR SGI frame */
 static volatile unsigned g_icact;        /* handler: ICACTIVER SPI 40 first */
 static volatile unsigned g_act_after;    /* ISACTIVER1 read right after it */
 static volatile unsigned long g_rpr;
+static volatile unsigned long g_rpr_spi; /* ICC_RPR_EL1 in SPI 40's handler */
 
 void svm_irq_handler(void)
 {
@@ -60,6 +62,8 @@ void svm_irq_handler(void)
         svm_puts("[svm] unexpected INTID\n");
     }
 
+    if (intid == SPI_INTID)
+        __asm__ volatile("mrs %0, ICC_RPR_EL1" : "=r"(g_rpr_spi));
     if (intid == SPI_INTID)                 /* taken: Active until deactivated */
         g_spi_active = *(volatile unsigned int *)(GICD + 0x304UL) &
                        (1U << (SPI_INTID - 32U));
@@ -253,6 +257,32 @@ void SVM_ENTRY _start(void)
         ;
     if (held != 0U && g_ppi == 1U && (rd[0x200U / 4U] & pbit) == 0U)
         svm_puts("[svm] GICR_ISPENDR0 pends PPI 23, taken once enabled\n");
+
+    /* Priorities by byte: SPI 40 at 0x80, SGI 3 at 0xC0. Under PMR 0xA0
+     * only SPI 40 is taken, at its own running priority; SGI 3 waits for
+     * the mask to open. */
+    volatile unsigned char *dprio = (volatile unsigned char *)(GICD + 0x400UL);
+    volatile unsigned char *rprio = (volatile unsigned char *)rd + 0x400UL;
+    dprio[SPI_INTID] = 0x80U;
+    rprio[SGI_INTID] = 0xC0U;
+    unsigned int bytes = dprio[SPI_INTID] == 0x80U && rprio[SGI_INTID] == 0xC0U &&
+                         ((rd[0x400U / 4U] >> 24) & 0xFFU) == 0xC0U &&
+                         ((rd[0x400U / 4U] >> 16) & 0xFFU) == 0xA0U;   /* SGI 2: reset */
+    sspi = g_spi;
+    ssgi = g_sgi;
+    __asm__ volatile("msr ICC_PMR_EL1, %0\n\tisb" :: "r"(0xA0UL));
+    rd[0x200U / 4U] = sbit;
+    gicd_w32(0x204UL, bit);
+    for (unsigned long spins = 200000000UL; g_spi == sspi && --spins; )
+        ;
+    for (volatile unsigned long i = 0; i < 2000000UL; i++)
+        ;                                   /* room for a wrong SGI */
+    unsigned int masked = g_sgi == ssgi;
+    __asm__ volatile("msr ICC_PMR_EL1, %0\n\tisb" :: "r"(0xFFUL));
+    for (unsigned long spins = 200000000UL; g_sgi == ssgi && --spins; )
+        ;
+    if (bytes && g_spi == sspi + 1U && g_rpr_spi == 0x80UL && masked && g_sgi == ssgi + 1U)
+        svm_puts("[svm] IPRIORITYR: SPI 40 at 0x80 taken under PMR 0xA0, SGI 3 at 0xC0 waits\n");
 
     svm_puts("[svm] signalling HVC done\n");
     svm_done(0);

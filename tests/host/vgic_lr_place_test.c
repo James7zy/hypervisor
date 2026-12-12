@@ -20,7 +20,7 @@ void test_vgic_lr_place(void)
     {
         const u32 want[] = { 1, 40, 41, 42 };
         lr[0] = lr[1] = lr[2] = 0;
-        TEST_ASSERT(vgic_lr_place(lr, 3, want, 4, false) == 0x7);
+        TEST_ASSERT(vgic_lr_place(lr, 3, want, NULL, 4, false) == 0x7);
         TEST_ASSERT(VID(lr[0]) == 1 && VID(lr[1]) == 40 && VID(lr[2]) == 41);
         TEST_ASSERT((lr[0] & ST_MASK) == ICH_LR_STATE_PENDING);
         TEST_ASSERT((lr[0] & ICH_LR_EOI) && (lr[1] & ICH_LR_EOI) &&
@@ -33,7 +33,7 @@ void test_vgic_lr_place(void)
     {
         const u32 want[] = { 42 };
         lr[1] &= ~ST_MASK;
-        TEST_ASSERT(vgic_lr_place(lr, 3, want, 1, false) == 0x1);
+        TEST_ASSERT(vgic_lr_place(lr, 3, want, NULL, 1, false) == 0x1);
         TEST_ASSERT(VID(lr[0]) == 1 && VID(lr[1]) == 42 && VID(lr[2]) == 41);
         TEST_ASSERT(!(lr[0] & ICH_LR_EOI) && !(lr[1] & ICH_LR_EOI) &&
                     !(lr[2] & ICH_LR_EOI));
@@ -42,7 +42,7 @@ void test_vgic_lr_place(void)
     /* Coalesce: an INTID already in a slot takes no second LR. */
     {
         const u32 want[] = { 41 };
-        TEST_ASSERT(vgic_lr_place(lr, 3, want, 1, false) == 0x1);
+        TEST_ASSERT(vgic_lr_place(lr, 3, want, NULL, 1, false) == 0x1);
         TEST_ASSERT(VID(lr[2]) == 41);
     }
 
@@ -50,7 +50,7 @@ void test_vgic_lr_place(void)
     {
         const u32 want[] = { 1 };
         lr[0] = (lr[0] & ~ST_MASK) | ACTIVE;
-        TEST_ASSERT(vgic_lr_place(lr, 3, want, 1, false) == 0x1);
+        TEST_ASSERT(vgic_lr_place(lr, 3, want, NULL, 1, false) == 0x1);
         TEST_ASSERT((lr[0] & ST_MASK) == (ACTIVE | ICH_LR_STATE_PENDING));
     }
 
@@ -59,7 +59,7 @@ void test_vgic_lr_place(void)
         const u32 want[] = { 3 };
         for (int i = 0; i < 3; i++)
             lr[i] = (lr[i] & ~ST_MASK) | ACTIVE;
-        TEST_ASSERT(vgic_lr_place(lr, 3, want, 1, false) == 0);
+        TEST_ASSERT(vgic_lr_place(lr, 3, want, NULL, 1, false) == 0);
         TEST_ASSERT((lr[0] & ICH_LR_EOI) && (lr[1] & ICH_LR_EOI) &&
                     (lr[2] & ICH_LR_EOI));
     }
@@ -69,7 +69,7 @@ void test_vgic_lr_place(void)
     {
         const u32 want[] = { 50 };
         lr[0] = lr[1] = lr[2] = 0;
-        TEST_ASSERT(vgic_lr_place(lr, 3, want, 1, true) == 0x1);
+        TEST_ASSERT(vgic_lr_place(lr, 3, want, NULL, 1, true) == 0x1);
         TEST_ASSERT(lr[0] & ICH_LR_EOI);
         TEST_ASSERT(lr[1] == 0 && lr[2] == 0);
     }
@@ -79,7 +79,7 @@ void test_vgic_lr_place(void)
     {
         lr[0] = ICH_LR_EOI | 5U;
         lr[1] = lr[2] = 0;
-        TEST_ASSERT(vgic_lr_place(lr, 3, NULL, 0, false) == 0);
+        TEST_ASSERT(vgic_lr_place(lr, 3, NULL, NULL, 0, false) == 0);
         TEST_ASSERT(lr[0] == 0 && lr[1] == 0 && lr[2] == 0);
     }
 
@@ -90,7 +90,7 @@ void test_vgic_lr_place(void)
     {
         const u32 want[] = { 1, 45U | (100U << 16), 41, 42 };
         lr[0] = lr[1] = lr[2] = 0;
-        TEST_ASSERT(vgic_lr_place(lr, 3, want, 4, false) == 0x7);
+        TEST_ASSERT(vgic_lr_place(lr, 3, want, NULL, 4, false) == 0x7);
         TEST_ASSERT(VID(lr[1]) == 45 && (lr[1] & ICH_LR_HW));
         TEST_ASSERT(((lr[1] >> ICH_LR_PINTID_SHIFT) & 0x1FFFU) == 100U);
         TEST_ASSERT((lr[1] & ST_MASK) == ICH_LR_STATE_PENDING);
@@ -101,7 +101,7 @@ void test_vgic_lr_place(void)
         /* Nothing left: SW slots drop EOI, the HW slot keeps its pINTID. */
         lr[2] &= ~ST_MASK;
         const u32 rest[] = { 42 };
-        TEST_ASSERT(vgic_lr_place(lr, 3, rest, 1, false) == 0x1);
+        TEST_ASSERT(vgic_lr_place(lr, 3, rest, NULL, 1, false) == 0x1);
         TEST_ASSERT(((lr[1] >> ICH_LR_PINTID_SHIFT) & 0x1FFFU) == 100U);
         TEST_ASSERT(!(lr[0] & ICH_LR_EOI) && !(lr[2] & ICH_LR_EOI));
     }
@@ -112,7 +112,7 @@ void test_vgic_lr_place(void)
         lr[0] = ICH_LR_HW | ICH_LR_GROUP1 | (100ULL << ICH_LR_PINTID_SHIFT) |
                 ACTIVE | 45U;
         lr[1] = lr[2] = 0;
-        TEST_ASSERT(vgic_lr_place(lr, 3, want, 1, false) == 0x1);
+        TEST_ASSERT(vgic_lr_place(lr, 3, want, NULL, 1, false) == 0x1);
         TEST_ASSERT(lr[1] == 0 && lr[2] == 0);
         TEST_ASSERT(((lr[0] >> ICH_LR_PINTID_SHIFT) & 0x1FFFU) == 100U);
     }
@@ -129,7 +129,7 @@ void test_vgic_lr_place(void)
         lr[0] = lr[1] = 0;
         lr[2] = ICH_LR_HW | ICH_LR_GROUP1 | (100ULL << ICH_LR_PINTID_SHIFT) |
                 ACTIVE | 45U;            /* HW slot: never touched */
-        TEST_ASSERT(vgic_lr_place(lr, 3, want, 2, false) == 0x3);
+        TEST_ASSERT(vgic_lr_place(lr, 3, want, NULL, 2, false) == 0x3);
         vgic_lr_mark_resample(lr, 3, rs);
         TEST_ASSERT(VID(lr[0]) == 40 && !(lr[0] & ICH_LR_EOI));
         TEST_ASSERT(VID(lr[1]) == 46 && (lr[1] & ICH_LR_EOI));
@@ -194,6 +194,23 @@ void test_vgic_lr_place(void)
         TEST_ASSERT(vgic_lr_clear(c, 4, 32, ~0U, ACTIVE, hw, &nh) == 0);   /* nothing left */
     }
 
+    /* Priorities: the highest (lowest value) wants take the slots, each
+     * slot carries its want's priority, ties keep delivery order. */
+    {
+        u64 lr[3] = { 0, 0, 0 };
+        u32 want[4] = { 40, 41, 3, 42 };
+        u8 pr[4] = { 0xC0, 0x80, 0xA0, 0x80 };
+        TEST_ASSERT(vgic_lr_place(lr, 3, want, pr, 4, false) == 0xE);
+        TEST_ASSERT(VID(lr[0]) == 41 && VID(lr[1]) == 42 && VID(lr[2]) == 3);
+        TEST_ASSERT(((lr[0] >> ICH_LR_PRIO_SHIFT) & 0xFF) == 0x80 &&
+                    ((lr[2] >> ICH_LR_PRIO_SHIFT) & 0xFF) == 0xA0);
+        TEST_ASSERT((lr[0] & ICH_LR_EOI) && (lr[2] & ICH_LR_EOI));   /* 40 left */
+        u8 ap[32] = { [5] = 0x60 };
+        u64 a[1] = { 0 };
+        TEST_ASSERT(vgic_lr_activate(a, 1, 0, 1U << 5, ap) == (1U << 5) &&
+                    ((a[0] >> ICH_LR_PRIO_SHIFT) & 0xFF) == 0x60);
+    }
+
     /* ISACTIVER: a listed copy gains Active, else an empty slot takes an
      * Active-only one; a HW slot, a slot owing a completion and a full
      * list are left alone. */
@@ -202,15 +219,15 @@ void test_vgic_lr_place(void)
                      ICH_LR_EOI | 46U,                  /* completion owed */
                      ICH_LR_STATE_PENDING | ICH_LR_HW | (100ULL << ICH_LR_PINTID_SHIFT) | 45U };
 
-        TEST_ASSERT(vgic_lr_activate(a, 3, 32, (1U << 8) | (1U << 13) | (1U << 9)) == (1U << 8));
+        TEST_ASSERT(vgic_lr_activate(a, 3, 32, (1U << 8) | (1U << 13) | (1U << 9), NULL) == (1U << 8));
         TEST_ASSERT((a[0] & ST_MASK) == (ACTIVE | ICH_LR_STATE_PENDING));
         TEST_ASSERT(a[1] == (ICH_LR_EOI | 46U));        /* 41 found no slot */
         TEST_ASSERT((a[2] & ST_MASK) == ICH_LR_STATE_PENDING);
         a[1] = 0;
-        TEST_ASSERT(vgic_lr_activate(a, 3, 0, 1U << 23) == (1U << 23));
+        TEST_ASSERT(vgic_lr_activate(a, 3, 0, 1U << 23, NULL) == (1U << 23));
         TEST_ASSERT((a[1] & ST_MASK) == ACTIVE && VID(a[1]) == 23 &&
                     (a[1] & (ICH_LR_HW | ICH_LR_EOI)) == 0 && (a[1] & ICH_LR_GROUP1));
-        TEST_ASSERT(vgic_lr_activate(a, 3, 32, 1U << 10) == 0);   /* full list */
+        TEST_ASSERT(vgic_lr_activate(a, 3, 32, 1U << 10, NULL) == 0);   /* full list */
     }
 
     /* Running priority from the active-priority bits: idle reads 0xFF; the

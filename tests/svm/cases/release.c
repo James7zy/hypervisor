@@ -49,7 +49,7 @@ void SVM_ENTRY _start(void)
     svm_puts("[svm] release: VM0 owns the UART\n");
     svm_gic_el1_init();
     w32(GICD + 0x084UL, 1U << (UART_SPI - 32U));    /* IGROUPR1: Group 1 */
-    w32(GICD + 0x400UL + UART_SPI, 0xA0U);          /* IPRIORITYR */
+    *(volatile unsigned char *)(GICD + 0x400UL + UART_SPI) = 0xA0U;   /* IPRIORITYR */
     w32(GICD + 0x104UL, 1U << (UART_SPI - 32U));    /* ISENABLER1 */
     __asm__ volatile("dsb sy; isb" ::: "memory");
     __asm__ volatile("msr daifclr, #2");
