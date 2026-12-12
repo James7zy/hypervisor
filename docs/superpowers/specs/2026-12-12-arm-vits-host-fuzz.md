@@ -48,6 +48,6 @@
 ## 不做
 
 - vGIC 的 GICD/GICR 处理（`vgic_v3_mmio.c`）在 host 上还没有测试骨架；[MMIO 随机访问](2026-12-12-arm-vgic-mmio-fuzz.md)
-  记下的 GICR 帧号越界那一类仍只能靠金丝雀或骨架来抓，留待以后。
+  记下的 GICR 帧号越界那一类仍只能靠金丝雀或骨架来抓，留待以后。已由 [GICD/GICR 在 host 上随机访问](2026-12-12-arm-vgic-mmio-host-fuzz.md) 补上。
 - 不测并发：host 上单线程，锁只检查「改投时没持锁」。
 - MAPI 的成功路径随机阶段走不到：它的 EventID 就是 LPI 号（≥ 8192），而这里 MAPD 至多 7 位事件号；由定向断言覆盖。
