@@ -34,7 +34,7 @@
 
 ## 不做
 
-- `vgic_flush` 一次最多取 8 个、按 SGI→SPI→LPI 的顺序取（`VGIC_FLUSH_WANT` 的 `shortcut:` 不变）：第 9 个以后的高优先级中断要等下一轮。
+- `vgic_flush` 一次最多取 8 个、按 SGI→SPI→LPI 的顺序取（`VGIC_FLUSH_WANT` 的 `shortcut:` 不变）：第 9 个以后的高优先级中断要等下一轮。已由 [按优先级取一片](2026-12-12-arm-vgic-take-by-prio.md) 补上。
 - LR0 固定给 vtimer PPI 27，不参与挤出。
 - guest 改了已在 LR 里的中断的优先级，LR 里那份仍是旧优先级（原有限制）；同一轮里优先级介于新旧之间的中断可能把它挤出，它被放回 pending 集合一次（不丢不重），但要等下一轮 flush 才回来，PMR 屏蔽时可能要等到屏蔽打开。需要时可在合并时刷新只 pending 槽的优先级。
 - Linux pseudo-NMI 端到端没有验证：门禁内核没开 `CONFIG_ARM64_PSEUDO_NMI`。
