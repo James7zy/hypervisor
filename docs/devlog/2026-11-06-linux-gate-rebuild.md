@@ -402,6 +402,9 @@ initramfs 起两个真实 VM，验证 2×2-on-2 共享拓扑下 vtimer、跨 VM 
    > 不增删模块；外层 `/init` 换成仓库里的 `guest/initramfs-init.sh`（VM0 启动时预留 64 个 2 MB 页），`/hyper-dm` 与 `vm2/Image`
    > 换新。**两行 sha256 都更新**。依据见 [spec](../superpowers/specs/2026-12-12-mem-region-runs.md) 第 2 片。
 
+   > **2026-12-12 修订（pseudo-NMI 检查）**：外层根目录加 `guest/pnmi_test/` 编出的 `pnmi_test.ko`（`$KM M=…` 对着
+   > `linux-build-huge/out`），其余不变，**只更新第 2 行 sha256**。见 [spec](../superpowers/specs/2026-12-12-arm-gate-pseudo-nmi.md)。
+
 3. guest DTB + hypervisor ELF：
 
    ```sh

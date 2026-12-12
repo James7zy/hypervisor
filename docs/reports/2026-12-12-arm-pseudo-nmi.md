@@ -102,5 +102,6 @@ MODULE_LICENSE("GPL");
 
 - 不进 `make test-linux`：需要换门禁内核（开 pseudo-NMI 后所有 Linux 场景都在新内核下重跑）。DS 读 1 和
   vtimer 的 PMR 用例已在门禁里守住它依赖的前提；要长期守住端到端行为，下次换门禁内核时一并打开。
+  已由 [门禁 pseudo-NMI](../superpowers/specs/2026-12-12-arm-gate-pseudo-nmi.md) 补上。
 - 只在 QEMU TCG 上验证；RK3588 上未跑（板子暂停）。
 - 没测 pseudo-NMI 下的 perf NMI、hardlockup 检测器，只测了 backtrace IPI 这一条 NMI 路径。
