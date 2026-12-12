@@ -17,7 +17,9 @@
  * Along the way the trapped ICC_RPR_EL1 reads idle (0xFF) outside the
  * handler and the timer's priority (0xA0, the reset value) inside it, and
  * ICC_CTLR_EL1 reports the implemented priority bits. Last, SPI 40 and
- * SGI 3 get priorities by byte write and PMR lets only the higher one in.
+ * SGI 3 get priorities by byte write and PMR lets only the higher one in,
+ * and a high-priority SGI takes a list register held by a lower pending
+ * one.
  *
  * Last, SPI 40 routed to this vCPU: made pending by GICD_ISPENDR while
  * disabled and cancelled by GICD_ICPENDR, it must not arrive once enabled;
@@ -34,6 +36,7 @@
 #define GICD            0x08000000UL
 
 static volatile unsigned g_timer, g_sgi, g_spi, g_ppi;
+static volatile unsigned g_sgin[16];     /* SGIs 4..7, eviction step */
 static volatile unsigned g_spi_active;   /* ISACTIVER1 read in the handler */
 static volatile unsigned g_sgi_active;   /* GICR_ISACTIVER0, likewise */
 static volatile unsigned int *g_rd_sgi;  /* this vCPU's GICR SGI frame */
@@ -58,7 +61,8 @@ void svm_irq_handler(void)
         /* Disarm the timer so the level-sensitive line de-asserts. */
         __asm__ volatile("msr CNTV_CTL_EL0, %0" :: "r"(0UL));
         __asm__ volatile("isb");
-    } else if (intid != SGI_INTID && intid != SPI_INTID && intid != PPI_INTID) {
+    } else if (intid != SGI_INTID && intid != SPI_INTID && intid != PPI_INTID &&
+               (intid < 4U || intid > 7U)) {
         svm_puts("[svm] unexpected INTID\n");
     }
 
@@ -89,6 +93,8 @@ void svm_irq_handler(void)
         g_spi++;
     else if (intid == PPI_INTID)
         g_ppi++;
+    else if (intid >= 4U && intid <= 7U)
+        g_sgin[intid]++;
 }
 
 static void gicd_w32(unsigned long off, unsigned int v)
@@ -288,6 +294,25 @@ void SVM_ENTRY _start(void)
         ;
     if (bytes && g_spi == sspi + 1U && g_rpr_spi == 0x80UL && masked && g_sgi == ssgi + 1U)
         svm_puts("[svm] IPRIORITYR: SPI 40 at 0x80 taken under PMR 0xA0, SGI 3 at 0xC0 waits\n");
+
+    /* Under PMR 0x90, SGIs 4..6 at 0xA0 fill the three list registers
+     * and wait; SGI 7 at 0x80 must still get in -- one of them makes room
+     * -- and the three follow once the mask opens. */
+    rprio[7] = 0x80U;
+    __asm__ volatile("msr ICC_PMR_EL1, %0\n\tisb" :: "r"(0x90UL));
+    for (unsigned long s = 4UL; s <= 7UL; s++)
+        __asm__ volatile("msr ICC_SGI1R_EL1, %0\n\tisb"
+                         :: "r"((s << 24) | (1UL << (aff & 0xFUL))));
+    for (unsigned long spins = 200000000UL; g_sgin[7] == 0U && --spins; )
+        ;
+    unsigned int hi = g_sgin[7], low = g_sgin[4] + g_sgin[5] + g_sgin[6];
+    __asm__ volatile("msr ICC_PMR_EL1, %0\n\tisb" :: "r"(0xFFUL));
+    for (unsigned long spins = 200000000UL;
+         g_sgin[4] + g_sgin[5] + g_sgin[6] < 3U && --spins; )
+        ;
+    if (hi == 1U && g_sgin[7] == 1U && low == 0U &&
+        g_sgin[4] == 1U && g_sgin[5] == 1U && g_sgin[6] == 1U)
+        svm_puts("[svm] SGI 7 at 0x80 evicts a pending 0xA0 from full LRs under PMR 0x90\n");
 
     svm_puts("[svm] signalling HVC done\n");
     svm_done(0);
