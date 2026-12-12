@@ -131,6 +131,8 @@ struct vgic_post {
     bool refill;             /* ICPENDR/ICACTIVER emptied a list register */
     u32  nd;                 /* level lines they completed, for resample */
     u32  done[3U * VCPUS_PER_VM];
+    u32  lvl_base;           /* ICPENDR: software level lines lvl_base + n, */
+    u32  lvl;                /* bit n set, discarded while waiting unlisted */
 };
 
 /* ICPENDR/ICACTIVER on the copies already in list registers: every vCPU
@@ -215,6 +217,9 @@ static void vgic_post_run(struct vgic_post *p)
     }
     for (u32 i = 0; i < p->nd; i++)
         virq_eoi(p->m, p->done[i]);
+    for (u32 b = 0; b < 32U; b++)
+        if ((p->lvl & (1U << b)) != 0U)
+            virq_eoi(p->m, p->lvl_base + b);
     if (p->spi_enabled || p->refill)
         vgic_vm_refill(p->m);
     if (p->lpis_enabled)
@@ -309,8 +314,10 @@ static void vgicd_write(struct vgicv3_dist *d, u64 off, u32 val, u8 size,
          * on whichever vCPU it was routed to. For a passthrough SPI, also
          * at the distributor: drop a pending not yet acknowledged, and
          * deactivate one EL2 acknowledged for that discarded copy -- no
-         * list register will ever release it. One already in a list
-         * register is left to the guest's deactivate. */
+         * list register will ever release it. A software level line owes
+         * its resample, as from a list register: still high, it is
+         * pending again. One already in a list register is left to the
+         * guest's deactivate. */
         for (u32 b = 0; b < 32U; b++) {
             u32 id = idx * 32U + b;
             bool was = false;
@@ -324,6 +331,14 @@ static void vgicd_write(struct vgicv3_dist *d, u64 off, u32 val, u8 size,
                 gic_spi_clear_pending(phys);
                 if (was)
                     gic_spi_clear_active(phys);
+            } else if (was && id >= 32U) {
+                u64 bit = 1ULL << (id % 64U);
+                u64 old = __atomic_fetch_and(&d->resample[id / 64U], ~bit, __ATOMIC_RELAXED);
+
+                if ((old & bit) != 0ULL) {
+                    post->lvl_base = idx * 32U;
+                    post->lvl |= 1U << b;
+                }
             }
         }
         lr_clear(m, NULL, idx * 32U, idx != 0U ? val : 0U, false, post);
