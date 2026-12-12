@@ -242,6 +242,15 @@ def vm_lines(q, vm):
     return n
 
 
+def table_pages(q):
+    """second-stage table pages in use (the EL2 shell's pools); the
+    caller is at the hv> prompt."""
+    q.send("pools\n")
+    n = int(q.wait(r"^second-stage tables: (\d+) of \d+ pages\n").group(1))
+    q.wait(r"hv> ")
+    return n
+
+
 def vm2_shell(q):
     """Wait for VM2's shell and take the focus; its /proc/cmdline answers."""
     # Its console prints regardless of focus: wait for the shell before
@@ -686,6 +695,9 @@ def run(log):
                        "HSM: vm0 memseg win@0x10000000+0x1000=-1", "HSM: vm0 destroy rc 0"], got
         print(f"MAP into created VM2 only inside its declared PCI window: {got[1][16:]}",
               flush=True)
+        q.enter_shell()
+        pages0 = table_pages(q)
+        q.focus(0)
         # VM2 with vCPU0 on pCPU3 and vCPU1 on pCPU2 (the board's
         # own is 2-3). Not real-time: the DM refuses emulated devices to a
         # real-time VM (its own launch is after this one).
@@ -703,6 +715,13 @@ def run(log):
             "vm2 saw a secure-aware distributor"
         mem = re.search(r"^MemTotal:\s+(\d+) kB", q.command("cat /proc/meminfo"), re.M)
         assert mem is not None and 100 * 1024 <= int(mem.group(1)) <= 128 * 1024, mem
+        # its 128 MB in the Service VM's 2 MB pages, mapped as blocks: a few
+        # table pages, where 4 KB pages take one per 2 MB (64)
+        q.enter_shell()
+        pages = table_pages(q) - pages0
+        q.focus(2)
+        assert 0 < pages < 32, f"VM2's RAM took {pages} second-stage table pages"
+        print(f"VM2's 128 MB RAM in 2 MB blocks: {pages} table pages", flush=True)
         dt2 = q.command(DT_NODES).split()
         assert dt2 == ["apb-clk", "chosen", "cpus", "interrupt-controller@8000000",
                        "memory@40000000", "pcie@3f000000", "pl011@9000000", "psci",
@@ -1229,7 +1248,10 @@ def run(log):
                         f"dm: vm2 unhandled read 0x{bars[6]:x} size 4"], dm2
         # the DM reports what VM2 got, once (its reboot keeps it).
         assert [l for l in dm2 if " affinity " in l] == ["dm: vm2 affinity 3,2"], dm2
-        dm2 = [l for l in dm2 if l not in miss and " BAR2 at " not in l and " affinity " not in l]
+        # its RAM came from the Service VM's 2 MB pages (64 reserved at boot)
+        assert [l for l in dm2 if " RAM in " in l] == ["dm: vm2: RAM in 2 MB pages"], dm2
+        dm2 = [l for l in dm2 if l not in miss and " BAR2 at " not in l and " affinity " not in l
+               and " RAM in " not in l]
         ok = len(dm2) == 16
         con2 = re.fullmatch(r"dm: vm2 hvc0 tx (\d+) rx (\d+)", dm2[6]) if ok else None
         vda2 = re.fullmatch(r"dm: vm2 vda reads (\d+) writes (\d+) flushes (\d+) errors 0",
@@ -1427,7 +1449,7 @@ def run(log):
         # the DM, not VM2, which needs nothing of it and runs on.
         dm3 = q.command("kill -CONT $(cat /tmp/dm3.pid); kill -TERM $(cat /tmp/dm3.pid); "
                         "wait $(cat /tmp/dm3.pid); echo rc=$?; cat /tmp/dm3.log", timeout=30)
-        dm3 = [l for l in dm3.splitlines() if l.startswith(("dm: ", "rc="))]
+        dm3 = [l for l in dm3.splitlines() if l.startswith(("dm: ", "rc=")) and " RAM in " not in l]
         # (the watchdog's reset in between, served as the guest's own.)
         assert len(dm3) == 7 and dm3[:3] == ["rc=0", "dm: vm2 created, 128 MB at 0x40000000",
                                              "dm: vm2 affinity 3,2, real-time"] and \
@@ -1788,8 +1810,8 @@ def run(log):
         t0 = time.monotonic()
         dm2 = [l for l in q.command("/hyper-dm --vmid 2 --launch-test --pt 0x9030000",
                                     timeout=120).splitlines()
-               if l.startswith("dm: ")]
-        took = time.monotonic() - t0           # ADR-0038 rule 7: the 4 KB map cost
+               if l.startswith("dm: ") and " RAM in " not in l]
+        took = time.monotonic() - t0           # the map cost (2 MB pages when free)
         rounds = ["dm: vm2 created, 128 MB at 0x40000000",
                   "dm: vm2 device 0x9030000 assigned",
                   "dm: vm2 wrote its last 8 bytes into our memory",

@@ -45,6 +45,8 @@ drive_shell() {
     sleep "${STEP}"
     printf 'stats\r'              # per-vCPU exit/IRQ counters
     sleep "${STEP}"
+    printf 'pools\r'              # second-stage table pool use
+    sleep "${STEP}"
     printf 'bogus\r'              # unknown command
     sleep "${STEP}"
     printf 'vm_console 9\r'       # out-of-range id names the valid range
@@ -116,6 +118,8 @@ check "help	list commands"
 check "vm_list	list VMs, their pCPUs, state and console focus"
 check "vm_console	vm_console <n> - attach console input to VM n"
 check "stats	per-vCPU exit/IRQ counters"
+check "pools	second-stage table pages in use"
+check "second-stage tables: "
 
 # the stats table header is fixed; the values vary with the run.
 check "VM VCPU WFX HVC SMC SYS DABT IABT OTHER SERR MMIO IRQH IRQS LINE MAINT KICK"
