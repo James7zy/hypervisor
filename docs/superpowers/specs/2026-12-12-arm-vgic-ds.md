@@ -29,6 +29,6 @@
 
 ## 不做
 
-- 门禁内核没有开 `CONFIG_ARM64_PSEUDO_NMI`，pseudo-NMI 本身没有在 Linux 下验证；验证的是它依赖的前提，即 DS=1 和不移位的优先级。
+- 门禁内核没有开 `CONFIG_ARM64_PSEUDO_NMI`，pseudo-NMI 本身没有在 Linux 下验证；验证的是它依赖的前提，即 DS=1 和不移位的优先级。已由 [pseudo-NMI 端到端报告](../../reports/2026-12-12-arm-pseudo-nmi.md) 补上（一次性证据，不进门禁）。
 - Group 0 不模拟：`EnableGrp0` 和 `EnableGrp1` 都当作 Group 1 的使能（`shortcut:`）。
 - VM 复位后沿用上一个 guest 的优先级（见优先级一片），不在本片范围。
