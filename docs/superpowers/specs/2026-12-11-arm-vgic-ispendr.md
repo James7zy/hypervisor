@@ -40,5 +40,5 @@ Linux 会用这个寄存器：`gic_retrigger` → `gic_irq_set_irqchip_state(PEN
 - `GICR_ISPENDR0`（SGI/PPI 的软件 pending）不在本片范围。
 - 直通 SPI 的物理 pending 在 GIC-600（RK3588）上没有验证，要等板子。边沿配置的直通 SPI 也没有用例覆盖（irqinj 的线是电平）。
 - 直通 SPI 的 `ICPENDR` 只清 vCPU 集合，不清物理 pending：先 `ISPENDR` 再 `ICPENDR`，这次投递仍会到达。（已由 [ICPENDR 一片](2026-12-11-arm-vgic-icpendr.md) 补上。）
-- `pt_phys` 在锁外读取：如果 VM 恰好在读和置 pending 之间 release 这条线，pending 会留在已关闭的物理 SPI 上，下一个绑定者会多收一次中断。设备在 unbind 前刚好触发一次边沿，也会造成同样的结果。如需消除，在 `gic_spi_config` 里 disable 之后补一次 `GICD_ICPENDR`。
+- `pt_phys` 在锁外读取：如果 VM 恰好在读和置 pending 之间 release 这条线，pending 会留在已关闭的物理 SPI 上，下一个绑定者会多收一次中断。设备在 unbind 前刚好触发一次边沿，也会造成同样的结果。如需消除，在 `gic_spi_config` 里 disable 之后补一次 `GICD_ICPENDR`。已由 [绑定时清残留 pending](2026-12-12-arm-gic-bind-stale-pending.md) 大部分补上（残留窗口见该 spec「不做」）。
 - CPU_OFF 时留在 LR 里的 SPI 会丢失（见 `vgic_post_run` 里的 ponytail 注释），这是下一项候选。
