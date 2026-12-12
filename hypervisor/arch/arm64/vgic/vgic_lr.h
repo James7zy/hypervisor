@@ -23,6 +23,14 @@
  * which the caller pends again. Rules in vgic_lr_place.c. */
 u32 vgic_lr_place(u64 *lr, u32 nlr, const u32 *want, const u8 *prio, u32 nwant, bool more,
                   u32 *ev, u32 *nev);
+
+#define VGIC_WANT_NONE 0xFFFFFFFFU
+/* Offer want `w` at priority `p` to the list want[0..*n) / prio[], at most
+ * `cap` long and kept best first (lowest value), ties in offer order.
+ * Returns what falls out: `w` itself if it does not make the list, the
+ * list's last entry if `w` pushes it out, VGIC_WANT_NONE if there was
+ * room. */
+u32 vgic_want_keep(u32 *want, u8 *prio, u32 *n, u32 cap, u32 w, u8 p);
 /* `resample` is a VM's bitmap of software level lines whose
  * guest EOI the virq core wants back (bit n = INTID n, 1024 bits). Their
  * slots carry EOI, so the guest's deactivate raises the maintenance PPI.

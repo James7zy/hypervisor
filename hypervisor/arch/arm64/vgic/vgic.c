@@ -148,18 +148,17 @@ bool vgic_has_pending(struct vcpu *vcpu)
     return false;
 }
 
-/* ADR-0033: fill LR1..LR3 from this vCPU's pending SGIs and
- * SPIs, lowest INTID first at the one shared priority (the GIC's own
- * tie-break). Each source is taken out of its set under its own lock and the
+/* ADR-0033: fill LR1..LR3 from this vCPU's pending SGIs, SPIs and
+ * LPIs: the best VGIC_FLUSH_WANT by priority, ties lowest INTID first (the
+ * GIC's own tie-break). Each source is taken out of its set under its own lock and the
  * unplaced remainder put back -- sgi_lock and spi_lock never nest, and a
  * bit set by a publisher in between simply stays pending for the next flush.
  * Only this pCPU writes its live LRs, so placement itself needs no lock.
  * Never does MMIO; safe in the maintenance and kick handlers.
  * must be called with no lock held -- completed level lines go to virq_eoi
  * (virq.lock), whose re-delivery may kick a pCPU and nest one flush. */
-/* > the 3 LRs: beyond it, `more` keeps EOI armed. shortcut: taken SGIs,
- * then SPIs, then LPIs, so a high priority past the 8th waits a round;
- * take by priority if a guest needs strict priority under load. */
+/* > the 3 LRs: the best (highest priority) this many of everything
+ * deliverable are taken; beyond it, `more` keeps EOI armed. */
 #define VGIC_FLUSH_WANT 8U
 
 static bool spi_enabled(struct vcpu *v, u32 intid)
@@ -193,11 +192,12 @@ static u64 *pend_word(struct vcpu *v, u32 intid)
     return &v->arch.spi_pend[intid / 64U];
 }
 
-/* Under spi_lock: move the deliverable bits of one pending set -- SPIs
- * guest-enabled, LPIs enabled in the cached configuration -- into want[]
- * until it is full (then *more). */
-static void take(struct vcpu *v, u64 *pend, u32 words, u32 base, u32 *want, u32 *n,
-                 bool *more)
+/* Under spi_lock: offer the deliverable bits of one pending set -- SPIs
+ * guest-enabled, LPIs enabled in the cached configuration -- to the best
+ * VGIC_FLUSH_WANT in want[]/prio[]. They stay in the set until chosen; an
+ * SGI pushed out goes to *sgi_keep (it was taken from its queue already). */
+static void take(struct vcpu *v, const u64 *pend, u32 words, u32 base, u32 *want, u8 *prio,
+                 u32 *n, bool *more, u32 *sgi_keep)
 {
     for (u32 w = 0; w < words; w++) {
         u64 bits = pend[w];
@@ -210,13 +210,15 @@ static void take(struct vcpu *v, u64 *pend, u32 words, u32 base, u32 *want, u32 
             if (base == VGIC_LPI_BASE ? !vits_lpi_enabled(v->owner, intid)
                                       : !spi_enabled(v, intid))
                 continue;
-            if (*n == VGIC_FLUSH_WANT) {
-                *more = true;
-                return;
-            }
-            pend[w] &= ~(1ULL << b);
-            want[(*n)++] = VGIC_LR_WANT(intid, base == VGIC_LPI_BASE ? 0U :
-                                        vgicd_spi_phys(v->owner, intid));
+            u32 out = vgic_want_keep(want, prio, n, VGIC_FLUSH_WANT,
+                                     VGIC_LR_WANT(intid, base == VGIC_LPI_BASE ? 0U :
+                                                  vgicd_spi_phys(v->owner, intid)),
+                                     vgic_prio(v, intid));
+            if (out == VGIC_WANT_NONE)
+                continue;
+            *more = true;
+            if ((out & 0xFFFFU) < 32U)
+                *sgi_keep |= 1U << out;
         }
     }
 }
@@ -224,6 +226,7 @@ static void take(struct vcpu *v, u64 *pend, u32 words, u32 base, u32 *want, u32 
 void vgic_flush(struct vcpu *v)
 {
     u32 want[VGIC_FLUSH_WANT], n = 0;
+    u8 prio[VGIC_FLUSH_WANT];
     bool more = false;
 
     if (v == NULL || v != current_vcpu())
@@ -251,22 +254,26 @@ void vgic_flush(struct vcpu *v)
     for (u32 i = 0; i < 32U; i++) {
         if ((sgi & (1U << i)) == 0U)
             continue;
-        if (n < VGIC_FLUSH_WANT) {
-            want[n++] = i;
-        } else {
-            sgi_keep |= 1U << i;          /* past the cap: back, EOI stays */
+        u32 out = vgic_want_keep(want, prio, &n, VGIC_FLUSH_WANT, i, vgic_prio(v, i));
+        if (out != VGIC_WANT_NONE) {
+            sgi_keep |= 1U << out;        /* past the cap: back, EOI stays */
             more = true;
         }
     }
-    u32 nsgi = n;
 
-    /* SPIs, then LPIs: take the enabled pending ones (the disabled
-     * stay). */
+    /* SPIs and LPIs compete with them by priority (the disabled stay);
+     * the chosen leave their sets. */
     spin_lock(&v->arch.spi_lock);
-    take(v, v->arch.spi_pend, VGIC_SPI_WORDS, 0U, want, &n, &more);
+    take(v, v->arch.spi_pend, VGIC_SPI_WORDS, 0U, want, prio, &n, &more, &sgi_keep);
     if (vits_present(v->owner))
         take(v, v->owner->arch.its.lpi_pend[v->vcpu_idx], VGIC_LPI_WORDS,
-             VGIC_LPI_BASE, want, &n, &more);
+             VGIC_LPI_BASE, want, prio, &n, &more, &sgi_keep);
+    for (u32 i = 0; i < n; i++) {
+        u32 id = want[i] & 0xFFFFU;
+
+        if (id >= 32U)
+            *pend_word(v, id) &= ~(1ULL << (id % 64U));
+    }
     spin_unlock(&v->arch.spi_lock);
 
     u64 lr[3] = { SYSREG_READ(ICH_LR1_EL2), SYSREG_READ(ICH_LR2_EL2),
@@ -276,9 +283,6 @@ void vgic_flush(struct vcpu *v)
     u64 *rs = v->owner->arch.vgicd.resample;
     u32 done[3];
     u32 ndone = vgic_lr_completed(lr, 3, rs, done);
-    u8 prio[VGIC_FLUSH_WANT];
-    for (u32 i = 0; i < n; i++)
-        prio[i] = vgic_prio(v, want[i] & 0xFFFFU);
     u32 ev[3], nev;
     u32 placed = vgic_lr_place(lr, 3, want, prio, n, more, ev, &nev);
     vgic_lr_mark_resample(lr, 3, rs);
@@ -310,7 +314,7 @@ void vgic_flush(struct vcpu *v)
     for (u32 i = 0; i < n; i++) {
         if ((placed & (1U << i)) != 0U)
             continue;
-        if (i < nsgi)
+        if (want[i] < 32U)
             sgi_keep |= 1U << want[i];
         else
             spi_left = true;
@@ -325,11 +329,12 @@ void vgic_flush(struct vcpu *v)
         vgic_sgi_putback(v, sgi_keep);
     if (spi_left) {
         spin_lock(&v->arch.spi_lock);
-        for (u32 i = nsgi; i < n; i++)
-            if ((placed & (1U << i)) == 0U) {
-                u32 id = want[i] & 0xFFFFU;     /* drop the pINTID half */
+        for (u32 i = 0; i < n; i++) {
+            u32 id = want[i] & 0xFFFFU;         /* drop the pINTID half */
+
+            if ((placed & (1U << i)) == 0U && id >= 32U)
                 *pend_word(v, id) |= 1ULL << (id % 64U);
-            }
+        }
         for (u32 i = 0; i < nev; i++)
             if (ev[i] >= 32U)
                 *pend_word(v, ev[i]) |= 1ULL << (ev[i] % 64U);

@@ -137,6 +137,28 @@ u32 vgic_lr_place(u64 *lr, u32 nlr, const u32 *want, const u8 *prio, u32 nwant, 
     return placed;
 }
 
+u32 vgic_want_keep(u32 *want, u8 *prio, u32 *n, u32 cap, u32 w, u8 p)
+{
+    u32 out = VGIC_WANT_NONE;
+    u32 i = *n;
+
+    if (*n == cap) {
+        if (cap == 0U || p >= prio[cap - 1U])
+            return w;
+        out = want[cap - 1U];
+        i = cap - 1U;
+    } else {
+        *n += 1U;
+    }
+    for (; i > 0U && prio[i - 1U] > p; i--) {
+        want[i] = want[i - 1U];
+        prio[i] = prio[i - 1U];
+    }
+    want[i] = w;
+    prio[i] = p;
+    return out;
+}
+
 int vgic_lr_deactivate(u64 *lr, u32 nlr, u32 vintid)
 {
     for (u32 i = 0; i < nlr; i++) {
