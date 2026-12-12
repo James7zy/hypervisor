@@ -47,6 +47,24 @@ static u32 reg_index(u64 off, u32 base)
     return (u32)((off - base) / 4U);
 }
 
+#define PRIO_RESET 0xA0A0A0A0U
+
+/* IPRIORITYR is byte-accessible: a byte access reads or replaces its own
+ * lane of the word, a word access the whole of it. */
+static u32 prio_read(u32 word, u64 off, u8 size)
+{
+    return size == 1U ? (word >> ((u32)(off & 3U) * 8U)) & 0xFFU : word;
+}
+
+static void prio_write(u32 *word, u64 off, u32 val, u8 size)
+{
+    u32 sh = (u32)(off & 3U) * 8U;
+
+    if (size == 1U)
+        val = (__atomic_load_n(word, __ATOMIC_RELAXED) & ~(0xFFU << sh)) | ((val & 0xFFU) << sh);
+    __atomic_store_n(word, val, __ATOMIC_RELAXED);
+}
+
 static u32 vgicd_read(struct vm *m, struct vgicv3_dist *d, u64 off, u8 size)
 {
     /* IROUTER is 64-bit; Linux may also read it as two 32-bit halves. */
@@ -84,7 +102,8 @@ static u32 vgicd_read(struct vm *m, struct vgicv3_dist *d, u64 off, u8 size)
     if (off >= VGICD_ICACTIVER_BASE && off <= VGICD_ICACTIVER_END)
         return vgic_spi_state(m, reg_index(off, VGICD_ICACTIVER_BASE), true);
     if (off >= VGICD_IPRIORITYR_BASE && off <= VGICD_IPRIORITYR_END)
-        return d->ipriorityr[reg_index(off, VGICD_IPRIORITYR_BASE)];
+        return reg_index(off, VGICD_IPRIORITYR_BASE) < 8U ? 0U :   /* SGI/PPI: RAZ */
+               prio_read(d->ipriorityr[reg_index(off, VGICD_IPRIORITYR_BASE)], off, size);
     if (off >= VGICD_ICFGR_BASE && off <= VGICD_ICFGR_END)
         return d->icfgr[reg_index(off, VGICD_ICFGR_BASE)];
 
@@ -333,7 +352,9 @@ static void vgicd_write(struct vgicv3_dist *d, u64 off, u32 val, u8 size,
         return;
     }
     if (off >= VGICD_IPRIORITYR_BASE && off <= VGICD_IPRIORITYR_END) {
-        d->ipriorityr[reg_index(off, VGICD_IPRIORITYR_BASE)] = val; return;
+        if (reg_index(off, VGICD_IPRIORITYR_BASE) >= 8U)             /* SGI/PPI: WI */
+            prio_write(&d->ipriorityr[reg_index(off, VGICD_IPRIORITYR_BASE)], off, val, size);
+        return;
     }
     if (off >= VGICD_ICFGR_BASE && off <= VGICD_ICFGR_END) {
         d->icfgr[reg_index(off, VGICD_ICFGR_BASE)] = val; return;
@@ -390,11 +411,18 @@ void vgic_vm_init(struct vm *m)
     struct vm_arch *a = &m->arch;
 
     a->vgicd = (struct vgicv3_dist){ 0 };
+    /* priorities reset to 0xA0 (architecturally UNKNOWN): a guest that
+     * never sets one is delivered as before priorities were emulated. */
+    for (u32 i = 8U; i < 256U; i++)        /* words 0..7: RAZ/WI under ARE */
+        a->vgicd.ipriorityr[i] = PRIO_RESET;
     vits_vm_init(m);
-    for (u32 i = 0; i < (u32)VCPUS_PER_VM; i++)
+    for (u32 i = 0; i < (u32)VCPUS_PER_VM; i++) {
         a->vgicr[i] = (struct vgicv3_redist){
             .waker = VGICR_WAKER_PROCESSOR_SLEEP | VGICR_WAKER_CHILDREN_ASLEEP,
         };
+        for (u32 j = 0; j < 8U; j++)
+            a->vgicr[i].ipriorityr[j] = PRIO_RESET;
+    }
 }
 
 void vgic_vm_lpi_reset(struct vm *m)
@@ -487,7 +515,7 @@ static void vgicr_write_rd(struct vm *m, struct vgicv3_redist *r, u64 off, u64 v
     }
 }
 
-static u32 vgicr_read_sgi(struct vcpu *v, struct vgicv3_redist *r, u64 off)
+static u32 vgicr_read_sgi(struct vcpu *v, struct vgicv3_redist *r, u64 off, u8 size)
 {
     switch (off) {
     case VGICR_IGROUPR0:   return r->igroupr0;
@@ -501,12 +529,12 @@ static u32 vgicr_read_sgi(struct vcpu *v, struct vgicv3_redist *r, u64 off)
     case VGICR_ICFGR1:     return r->icfgr1;
     default:
         if (off >= VGICR_IPRIORITYR_BASE && off <= VGICR_IPRIORITYR_END)
-            return r->ipriorityr[(u32)((off - VGICR_IPRIORITYR_BASE) / 4U)];
+            return prio_read(r->ipriorityr[(u32)((off - VGICR_IPRIORITYR_BASE) / 4U)], off, size);
         return 0U;
     }
 }
 
-static void vgicr_write_sgi(u32 pcpu, struct vgicv3_redist *r, u64 off, u32 val,
+static void vgicr_write_sgi(u32 pcpu, struct vgicv3_redist *r, u64 off, u32 val, u8 size,
                             struct vm *m, u32 cpu, struct vgic_post *post)
 {
     switch (off) {
@@ -557,7 +585,8 @@ static void vgicr_write_sgi(u32 pcpu, struct vgicv3_redist *r, u64 off, u32 val,
     case VGICR_ICFGR1:     r->icfgr1 = val; break;
     default:
         if (off >= VGICR_IPRIORITYR_BASE && off <= VGICR_IPRIORITYR_END)
-            r->ipriorityr[(u32)((off - VGICR_IPRIORITYR_BASE) / 4U)] = val;
+            prio_write(&r->ipriorityr[(u32)((off - VGICR_IPRIORITYR_BASE) / 4U)], off, val,
+                       size);
         break;   /* else WI */
     }
 }
@@ -592,11 +621,11 @@ static int vgicr_mmio_handler(struct mmio_access *acc, void *ctx)
     if (acc->is_write) {
         if (sgi)
             vgicr_write_sgi(m->config->vcpu_pcpu[cpu], r, off,
-                            (u32)acc->data, m, cpu, &post);
+                            (u32)acc->data, acc->size, m, cpu, &post);
         else
             vgicr_write_rd(m, r, off, acc->data, acc->size, &post);
     } else {
-        acc->data = sgi ? vgicr_read_sgi(&m->vcpu[cpu], r, off)
+        acc->data = sgi ? vgicr_read_sgi(&m->vcpu[cpu], r, off, acc->size)
                         : vgicr_read_rd(m, r, cpu, off, acc->size);
     }
     spin_unlock(&m->arch.vgic_lock);

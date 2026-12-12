@@ -34,6 +34,8 @@ void vits_set_propbaser(struct vm *m, u64 val);
 void vits_lpis_enabled(struct vm *m);
 /* Cached enable bit of LPI `intid` (VGIC_LPI_BASE..+VGIC_LPI_NR), lock-free. */
 bool vits_lpi_enabled(struct vm *m, u32 intid);
+/* its priority, [7:2] of the same cached configuration byte. */
+u8   vits_lpi_prio(struct vm *m, u32 intid);
 /* An MSI from device `devid` -- a write of `data` (the EventID) to `addr`:
  * translate it through the guest's tables and make the LPI pending on the
  * collection's vCPU. 0, VITS_EINVAL or VITS_ENODEV. No lock held. */

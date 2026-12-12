@@ -15,11 +15,12 @@
 #define ICH_LR_PINTID_SHIFT  32              /* pINTID[44:32] (HW=1)        */
 #define ICH_LR_VINTID_MASK   0xFFFFFFFFULL   /* vINTID[31:0]                */
 
-/* Place `want[0..nwant)` (vINTIDs in delivery order, nwant <= 32) into the
- * list-register images lr[0..nlr); returns a bitmask of the wants placed or
- * coalesced. `more`: the caller holds further wants beyond the list (keeps
- * EOI armed). Rules in vgic_lr_place.c. */
-u32 vgic_lr_place(u64 *lr, u32 nlr, const u32 *want, u32 nwant, bool more);
+/* Place `want[0..nwant)` (vINTIDs in delivery order, nwant <= 32; prio[j]
+ * the priority of want[j], or prio NULL: all 0xA0) into the list-register
+ * images lr[0..nlr); returns a bitmask of the wants placed or coalesced.
+ * `more`: the caller holds further wants beyond the list (keeps EOI armed).
+ * Rules in vgic_lr_place.c. */
+u32 vgic_lr_place(u64 *lr, u32 nlr, const u32 *want, const u8 *prio, u32 nwant, bool more);
 /* `resample` is a VM's bitmap of software level lines whose
  * guest EOI the virq core wants back (bit n = INTID n, 1024 bits). Their
  * slots carry EOI, so the guest's deactivate raises the maintenance PPI.
@@ -48,10 +49,10 @@ u32 vgic_lr_clear(u64 *lr, u32 nlr, u32 base, u32 mask, u64 st, u32 *hw, u32 *nh
 /* ISACTIVER: make each INTID base + n (mask bit n) Active in the slot
  * already holding it, else in an empty slot (State 0 and no EOI: one with
  * EOI still owes vgic_lr_completed a report) as a software Group 1 entry
- * at 0xA0. A hardware-linked slot is left alone (HW slots are never
+ * at prio[n] (prio NULL: 0xA0). A hardware-linked slot is left alone (HW slots are never
  * Active and Pending), as is an INTID with no slot to take. Returns a
  * bitmask of the n made Active. */
-u32 vgic_lr_activate(u64 *lr, u32 nlr, u32 base, u32 mask);
+u32 vgic_lr_activate(u64 *lr, u32 nlr, u32 base, u32 mask, const u8 *prio);
 
 /* Running priority of a virtual CPU interface: the group priority of the
  * lowest set bit across ap[0..nreg) (each ICH_AP0Rn | ICH_AP1Rn), bit n

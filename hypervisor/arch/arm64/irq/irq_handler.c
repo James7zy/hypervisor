@@ -115,7 +115,8 @@ void el2_irq_handler(void)
              * linkage (ADR-0001). This is the steady-state path (always true on
              * cpu0). */
             vgic_dbg("inject HW PPI=%u (timer, ICH_LR0)\n", intid);
-            vgic_inject_hw(current_vcpu(), BOARD_VTIMER_IRQ, BOARD_VTIMER_IRQ, 0xA0);
+            vgic_inject_hw(current_vcpu(), BOARD_VTIMER_IRQ, BOARD_VTIMER_IRQ,
+                           vgic_prio(current_vcpu(), BOARD_VTIMER_IRQ));
             sched_wake(current_vcpu());   /* blocked-idle timer wake (R2) */
             gic_priority_drop(intid);   /* EOIR1 only — leave Active (ADR-0001) */
         } else {
@@ -129,7 +130,8 @@ void el2_irq_handler(void)
              * this cpu's redistributor to stop the storm. The guest's later
              * write to its virtual PPI-27 enable re-enables the physical PPI
              * (vgicr_write_sgi → gic_ppi_set_enable). */
-            vgic_inject_sw(current_vcpu(), BOARD_VTIMER_IRQ, 0xA0);
+            vgic_inject_sw(current_vcpu(), BOARD_VTIMER_IRQ,
+                           vgic_prio(current_vcpu(), BOARD_VTIMER_IRQ));
             sched_wake(current_vcpu());   /* gate-1 R6: 4th entry point */
             gic_priority_drop(intid);
             gic_deactivate(intid);

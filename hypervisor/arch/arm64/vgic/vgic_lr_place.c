@@ -2,15 +2,18 @@
 /*
  * List-register placement shared by virtual SGIs and SPIs
  * (ADR-0033; generalizes the M11 C T2 SGI placement). Pure -- no sysregs --
- * so tests/host covers it. For each wanted vINTID, in delivery order:
+ * so tests/host covers it. For each wanted vINTID, highest priority (lowest
+ * value) first, ties in delivery order:
  *   - already in a slot (pending and/or active): OR in Pending -- edges
  *     coalesce, and one vINTID must never sit in two LRs. Matched by vINTID
  *     alone: a passthrough SPI cannot re-arrive while its HW slot lives
  *     (it stays Active until the guest's deactivate), and unbind
  *     deactivates it, so a HW want never meets a SW or active HW slot;
- *   - else a free slot (State == 0): inject (Group 1, 0xA0; software, or
+ *   - else a free slot (State == 0): inject (Group 1, its priority; software, or
  *     HW=1 + pINTID for a passthrough SPI);
- *   - else: leave it to the caller.
+ *   - else: leave it to the caller. shortcut: a slot held by a lower
+ *     priority pending entry is not reclaimed for it, so it waits for a
+ *     free slot; evict one when a guest needs NMI-like priorities.
  * While anything is left (or the caller holds more), the occupied slots
  * carry EOI: the guest's deactivate raises the maintenance PPI, whose flush
  * refills the slot. Not NPIE: NPIE stays asserted while every slot is
@@ -22,12 +25,12 @@
  */
 #include "vgic_lr.h"
 
-static u64 lr_encode(u32 want)
+static u64 lr_encode(u32 want, u8 prio)
 {
     u64 p = want >> 16;
 
     return ICH_LR_STATE_PENDING | ICH_LR_GROUP1 |
-           ((u64)0xA0 << ICH_LR_PRIO_SHIFT) |
+           ((u64)prio << ICH_LR_PRIO_SHIFT) |
            (p != 0ULL ? ICH_LR_HW | (p << ICH_LR_PINTID_SHIFT) : 0ULL) |
            ((u64)want & 0xFFFFULL);
 }
@@ -37,11 +40,25 @@ static bool lr_free(u64 lr)
     return (lr >> 62) == 0ULL;
 }
 
-u32 vgic_lr_place(u64 *lr, u32 nlr, const u32 *want, u32 nwant, bool more)
+static u8 prio_of(const u8 *prio, u32 j)
+{
+    return prio != NULL ? prio[j] : (u8)0xA0;
+}
+
+u32 vgic_lr_place(u64 *lr, u32 nlr, const u32 *want, const u8 *prio, u32 nwant, bool more)
 {
     u32 placed = 0;
+    u32 seen = 0;
 
-    for (u32 w = 0; w < nwant; w++) {
+    for (u32 k = 0; k < nwant; k++) {
+        u32 w = nwant;
+
+        for (u32 j = 0; j < nwant; j++) {
+            if ((seen & (1U << j)) == 0U &&
+                (w == nwant || prio_of(prio, j) < prio_of(prio, w)))
+                w = j;
+        }
+        seen |= 1U << w;
         for (u32 i = 0; i < nlr; i++) {
             if (!lr_free(lr[i]) &&
                 (lr[i] & ICH_LR_VINTID_MASK) == (want[w] & 0xFFFFU)) {
@@ -54,7 +71,7 @@ u32 vgic_lr_place(u64 *lr, u32 nlr, const u32 *want, u32 nwant, bool more)
             continue;
         for (u32 i = 0; i < nlr; i++) {
             if (lr_free(lr[i])) {
-                lr[i] = lr_encode(want[w]);
+                lr[i] = lr_encode(want[w], prio_of(prio, w));
                 placed |= 1U << w;
                 break;
             }
@@ -110,7 +127,7 @@ u32 vgic_lr_clear(u64 *lr, u32 nlr, u32 base, u32 mask, u64 st, u32 *hw, u32 *nh
     return changed;
 }
 
-u32 vgic_lr_activate(u64 *lr, u32 nlr, u32 base, u32 mask)
+u32 vgic_lr_activate(u64 *lr, u32 nlr, u32 base, u32 mask, const u8 *prio)
 {
     u32 act = 0U;
 
@@ -128,7 +145,7 @@ u32 vgic_lr_activate(u64 *lr, u32 nlr, u32 base, u32 mask)
         }
         for (u32 i = 0; slot == nlr && i < nlr; i++) {
             if (lr_free(lr[i]) && (lr[i] & ICH_LR_EOI) == 0ULL) {
-                lr[i] = ICH_LR_GROUP1 | ((u64)0xA0 << ICH_LR_PRIO_SHIFT) | id;
+                lr[i] = ICH_LR_GROUP1 | ((u64)prio_of(prio, b) << ICH_LR_PRIO_SHIFT) | id;
                 slot = i;
             }
         }

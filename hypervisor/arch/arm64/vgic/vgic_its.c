@@ -413,6 +413,12 @@ void vits_lpis_enabled(struct vm *m)
     vgic_vm_refill(m);
 }
 
+u8 vits_lpi_prio(struct vm *m, u32 intid)
+{
+    return __atomic_load_n(&m->arch.its.lpi_cfg[intid - VGIC_LPI_BASE], __ATOMIC_RELAXED) &
+           0xFCU;
+}
+
 bool vits_lpi_enabled(struct vm *m, u32 intid)
 {
     return (__atomic_load_n(&m->arch.its.lpi_cfg[intid - VGIC_LPI_BASE],

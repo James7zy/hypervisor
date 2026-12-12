@@ -25,6 +25,7 @@
 static u32 vgic_lr_count;
 static u32 vgic_apr_count;
 static u32 vgic_prebits;
+static u8  vgic_prio_mask;   /* the priority bits the virtual interface keeps */
 
 void vgic_probe(void)
 {
@@ -36,6 +37,7 @@ void vgic_probe(void)
         cpu_arch_halt();
     }
     vgic_prebits = prebits;
+    vgic_prio_mask = (u8)(0xFFU << (8U - ((u32)((vtr >> 29) & 7ULL) + 1U)));
     vgic_apr_count = 1U << (prebits - 5U);
     vgic_lr_count = (u32)((vtr & 0x1FULL) + 1ULL);
     if (vgic_lr_count < 4U) {
@@ -155,11 +157,32 @@ bool vgic_has_pending(struct vcpu *vcpu)
  * Never does MMIO; safe in the maintenance and kick handlers.
  * must be called with no lock held -- completed level lines go to virq_eoi
  * (virq.lock), whose re-delivery may kick a pCPU and nest one flush. */
-#define VGIC_FLUSH_WANT 8U   /* > the 3 LRs: beyond it, `more` keeps EOI armed */
+/* > the 3 LRs: beyond it, `more` keeps EOI armed. shortcut: taken SGIs,
+ * then SPIs, then LPIs, so a high priority past the 8th waits a round;
+ * take by priority if a guest needs strict priority under load. */
+#define VGIC_FLUSH_WANT 8U
 
 static bool spi_enabled(struct vcpu *v, u32 intid)
 {
     return vgicv3_irq_enabled(v->owner->id, v->vcpu_idx, intid);
+}
+
+/* the guest's priority for INTID `intid` on v: its redistributor's
+ * IPRIORITYR for an SGI or PPI, the distributor's for an SPI, the cached
+ * LPI configuration for an LPI; cut to the implemented bits. */
+u8 vgic_prio(struct vcpu *v, u32 intid)
+{
+    struct vm *m = v->owner;
+    u32 word;
+
+    if (intid >= VGIC_LPI_BASE)
+        return vits_lpi_prio(m, intid) & vgic_prio_mask;
+    if (intid < 32U)
+        word = __atomic_load_n(&m->arch.vgicr[v->vcpu_idx].ipriorityr[intid / 4U],
+                               __ATOMIC_RELAXED);
+    else
+        word = __atomic_load_n(&m->arch.vgicd.ipriorityr[intid / 4U], __ATOMIC_RELAXED);
+    return (u8)(word >> ((intid % 4U) * 8U)) & vgic_prio_mask;
 }
 
 /* the pending set INTID `intid` (an SPI or an LPI) lives in. */
@@ -192,9 +215,6 @@ static void take(struct vcpu *v, u64 *pend, u32 words, u32 base, u32 *want, u32 
                 return;
             }
             pend[w] &= ~(1ULL << b);
-            /* ponytail: LPIs are placed at the one LR priority 0xA0, Linux's
-             * default LPI priority; read [7:2] of lpi_cfg when a guest sets
-             * LPI priorities apart. */
             want[(*n)++] = VGIC_LR_WANT(intid, base == VGIC_LPI_BASE ? 0U :
                                         vgicd_spi_phys(v->owner, intid));
         }
@@ -256,7 +276,10 @@ void vgic_flush(struct vcpu *v)
     u64 *rs = v->owner->arch.vgicd.resample;
     u32 done[3];
     u32 ndone = vgic_lr_completed(lr, 3, rs, done);
-    u32 placed = vgic_lr_place(lr, 3, want, n, more);
+    u8 prio[VGIC_FLUSH_WANT];
+    for (u32 i = 0; i < n; i++)
+        prio[i] = vgic_prio(v, want[i] & 0xFFFFU);
+    u32 placed = vgic_lr_place(lr, 3, want, prio, n, more);
     vgic_lr_mark_resample(lr, 3, rs);
     u32 all = n >= 32U ? ~0U : (1U << n) - 1U;
     bool hw = false;
@@ -339,10 +362,13 @@ void vgic_deactivate(u32 vintid)
 void vgic_activate(u32 base, u32 mask)
 {
     u64 lr[3];
+    u8 prio[32];
 
+    for (u32 b = 0; b < 32U; b++)
+        prio[b] = vgic_prio(current_vcpu(), base + b);
     for (u32 j = 0; j < 3U; j++)
         lr[j] = lr_get(j + 1U);
-    if (vgic_lr_activate(lr, 3U, base, mask) == 0U)
+    if (vgic_lr_activate(lr, 3U, base, mask, prio) == 0U)
         return;
     for (u32 j = 0; j < 3U; j++)
         lr_set(j + 1U, lr[j]);

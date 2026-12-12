@@ -32,7 +32,7 @@ struct vm;
 #define VGICD_ICACTIVER_BASE    0x0380U
 #define VGICD_ICACTIVER_END     0x03FCU
 #define VGICD_IPRIORITYR_BASE   0x0400U
-#define VGICD_IPRIORITYR_END    0x07FCU
+#define VGICD_IPRIORITYR_END    0x07FFU   /* byte-accessible: last lane */
 #define VGICD_ICFGR_BASE        0x0C00U
 #define VGICD_ICFGR_END         0x0CFCU
 #define VGICD_IROUTER_BASE      0x6100U
@@ -65,7 +65,7 @@ struct vm;
 #define VGICR_ISACTIVER0      0x0300U
 #define VGICR_ICACTIVER0      0x0380U
 #define VGICR_IPRIORITYR_BASE 0x0400U
-#define VGICR_IPRIORITYR_END  0x041CU
+#define VGICR_IPRIORITYR_END  0x041FU     /* byte-accessible: last lane */
 #define VGICR_ICFGR0          0x0C00U
 #define VGICR_ICFGR1          0x0C04U
 
