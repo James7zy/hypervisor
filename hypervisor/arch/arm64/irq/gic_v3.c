@@ -217,6 +217,11 @@ void gic_spi_config(u32 intid, bool level, u32 pcpu)
     mmio_write32(cfg, level ? (mmio_read32(cfg) & ~edge)
                             : (mmio_read32(cfg) | edge));
     gic_spi_route(intid, pcpu);
+    /* A latched pending state from the line's last owner (an edge just
+     * before its release, or its ISPENDR racing the release) is not this
+     * owner's. Cleared under the new trigger mode: an asserted level line
+     * stays pending. */
+    gic_spi_clear_pending(intid);
     mmio_write32(dist + GICD_ISENABLER + word * 4U, 1U << bit);
 }
 
