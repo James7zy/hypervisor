@@ -84,8 +84,8 @@
 > BASER0/1（Device、Collection，平坦表）与 TRANSLATER（guest 自己写被忽略）。Device 表、Collection 表与 ITT 都在 guest 内存里（Xen 的做法），
 > 每次读写是一个 8 字节字，先查对齐、落在本 VM RAM 窗口内、Stage-2 有映射、物理页属于 Service VM 管的那段 RAM（`its_mem`），否则当作
 > 无效项。命令只做 MAPD、MAPC、MAPTI/MAPI、INV、INVALL、SYNC、DISCARD（/ARM-b 加 MOVI），其余跳过并计数。GICR 加 PLPIS、PROPBASER、PENDBASER、
-> `CTLR.EnableLPIs`；LPI 配置（使能位）在 INV / INVALL / EnableLPIs 时从 guest 的属性表读进缓存，待投递位图 `its.lpi_pend` 与 SPI
-> 共用 `vgic_flush` 的取位路径（固定优先级 `0xA0`）。VM 复位时 `vgic_vm_lpi_reset` 清掉 ITS 与各重分发器的 LPI 状态。
+> `CTLR.EnableLPIs`；LPI 配置（使能位和优先级）在 INV / INVALL / EnableLPIs 时从 guest 的属性表读进缓存，待投递位图 `its.lpi_pend` 与 SPI
+> 共用 `vgic_flush` 的取位路径（优先级取属性表配置字节的 [7:2]）。VM 复位时 `vgic_vm_lpi_reset` 清掉 ITS 与各重分发器的 LPI 状态。
 > MSI 由 DM 发起：`HC_VM_INJECT_MSI(vmid, addr, data, devid)`（`0x0403`，ABI 1.10）/ HSM ioctl 31 `INJECT_MSI` /
 > `vm_inject_msi`；翻译不出的回 `ENODEV`（丢弃并计数），x86 回 `ENOSYS`。DM 的 PCI 核心有了 MSI-X（`pci_emul_add_msixcap`、
 > `pci_generate_msix`，PBA 补发），ivshmem 在 arm64 上成了 ivshmem-doorbell：BAR1 一个 MSI-X 向量，BAR0 `0x0C` 门铃写自己（peer 0）

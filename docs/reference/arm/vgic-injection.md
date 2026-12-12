@@ -59,10 +59,12 @@ sequenceDiagram
 | --- | --- | --- | --- |
 | `vgic_inject_sw(v, vintid, prio)` | LR0 | 0 | secondary 启动早期的 timer 回退路径 |
 | `vgic_inject_hw(v, vintid, pintid, prio)` | LR0 | 1 | guest vGIC 已启用后的 timer PPI 27 |
-| `vgic_inject_spi(target, intid)` | LR1–LR3 | 0 | 置 `spi_pend`；本核目标立即 `vgic_flush`，远程目标 kick。固定优先级 0xA0 |
-| `vgic_flush(v)` | LR1–LR3 | 0 | 从 `sgi_pending` 与 `spi_pend` 取已使能的项，用纯函数 `vgic_lr_place` 放进空 LR（已在 LR 的同号只 OR pending）；放不下的放回集合，已占用的 LR 置 EOI，guest deactivate 触发维护 PPI 25 再 flush。只在 `v` 是本核当前 vCPU 时生效 |
+| `vgic_inject_spi(target, intid)` | LR1–LR3 | 0 | 置 `spi_pend`；本核目标立即 `vgic_flush`，远程目标 kick。优先级取 guest 设置的值（`vgic_prio`，见下） |
+| `vgic_flush(v)` | LR1–LR3 | 0 | 从 `sgi_pending` 与 `spi_pend` 取已使能的项，用纯函数 `vgic_lr_place` 按优先级从高到低放进空 LR（已在 LR 的同号只 OR pending）；放不下的放回集合，已占用的 LR 置 EOI，guest deactivate 触发维护 PPI 25 再 flush。只在 `v` 是本核当前 vCPU 时生效 |
 
 sw/hw 路径写**当前核**的 LR0，调用方必须保证目标在本核。
+
+LR 里的优先级由 `vgic_prio(v, intid)` 给出：SGI/PPI 取该 vCPU 重分发器的 `IPRIORITYR`，SPI 取分发器的 `IPRIORITYR`，LPI 取缓存的属性表配置字节的 [7:2]，都截到虚拟接口实现的优先级位数（`ICH_VTR_EL2.PRIbits`）。`IPRIORITYR` 可按字节或按字读写；复位值是 0xA0，从不设优先级的 guest 与固定 0xA0 时一样。`vgic_flush` 一次最多取 8 个，按优先级从高到低占槽；LR 都被占用时，新到的高优先级中断等空槽，不会把已在槽里的低优先级中断挤回队列（`shortcut:`）。
 
 arch 外的注入都经通用 virq 核心（ADR-0033）：
 `vuart_rx → virq_pulse(vm, vuart_irq, VIRQ_SRC_VUART) → vcpu_arch_virq_raise → vgic_inject_spi`；
@@ -117,7 +119,7 @@ sequenceDiagram
 电平触发的 PPI 27 在 guest 处理定时器前可能一直拉高。若 EL2 过早 deactivate，
 它会立即重新 pending，使 guest 得不到处理机会。
 
-稳态路径用 `vgic_inject_hw(..., 27, 27, 0xA0)`，EL2 **只做 priority-drop**，保持
+稳态路径用 `vgic_inject_hw(..., 27, 27, vgic_prio(v, 27))`，EL2 **只做 priority-drop**，保持
 物理 Active。guest 对虚拟 IRQ 的 deactivate 经 LR 的 HW 链接释放物理中断。
 这是 [ADR-0001](../../adr/0001-vtimer-hardware-forwarding.md) 的核心约束。
 
