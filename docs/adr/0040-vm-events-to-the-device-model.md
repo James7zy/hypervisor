@@ -87,7 +87,7 @@ sequenceDiagram
   做法），旧 HSM 返回 `ENOTTY`，DM 当作“收不到事件”并打印一行。
 - 批次出口之后的生命周期验收：DM 拉起 VM2，guest `reboot -f` 后重新进 shell，`poweroff -f` 后 DM 销毁 VM 并以 0 退出。
 - 第一次让 Linux guest 复位后再启动：复位保留的分发器 / 重分发器状态（ADR-0037 规则 7）靠 Linux 的 GIC 初始化清掉
-  使能与 active 位，只有 gate 证明。
+  使能与 active 位，只有 gate 证明。（2026-12-12：ADR-0037 规则 7 已修订，reset 恢复 vGIC 寄存器，不再依赖 guest 的 GIC 初始化。）
 - **已知缺口**：两事件之间的合并（规则 2）；重启无退避（规则 4）；DM 被 SIGKILL 后登记随 fd 释放，事件无人处理（与 H-245 一致，
   恢复办法同 DM-005/ARM 的 devlog）；VM2 的 gate 步骤改为以 `poweroff -f` 结束后，`launch_boot` 的“信号 → 销毁”路径不再有
   gate 覆盖（`dm_run` 的信号路径仍由 VM1 的 DM 步骤覆盖）。

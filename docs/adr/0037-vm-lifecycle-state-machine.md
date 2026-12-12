@@ -67,7 +67,8 @@ stateDiagram-v2
 7. **复位丢弃的与保留的**：丢弃待处理的 SPI / SGI、vCPU 正在等待的 MMIO 访问（等待标记清除、槽位释放）；
    `HC_IO_REQ_DONE` 在生命周期锁内，晚到的完成找不到等待者（`EBUSY`）；HV-045/ARM 起 arm64 的 `vcpu_arch_destroy`
    还清零寄存器（x0–x30 等）、EL1 状态、FP/SIMD 与定时器。保留：内存（DM 拉起的 VM 在 destroy 后由 DM 清零，HV-035，见 ADR-0038）、经 MEM_REGION 做的 Stage-2
-   修改、vGIC 分发器 / 重分发器仿真状态（只有 create 重置它）、virq 线的认领与电平、ptdev 绑定。
+   修改、~~vGIC 分发器 / 重分发器仿真状态（只有 create 重置它）~~、virq 线的认领与电平、ptdev 绑定。
+   **2026-12-12 修订**：现在优先级和路由会影响投递，guest 残留的使能、优先级和路由会让下一个 guest 收到不该收的中断或收不到中断，所以 reset 也恢复 vGIC：guest 可写的分发器 / 重分发器寄存器和 vITS 回到复位值（`vgic_vm_reset`，由 vCPU0 的 `vcpu_arch_reset` 调用，在 `ptdev_reset_vm` 之前）；hypervisor 自己的 `pt_phys`（直通绑定）与 `resample` 位保留。见 [spec](../superpowers/specs/2026-12-12-arm-vgic-reset.md)。
    **DM 的义务**：reset 前排空该 VM 的 io 请求、拉低它驱动的电平线并释放直通（`PTDEV_RELEASE`）；否则晚完成的
    请求会让槽位停在 COMPLETE（下次访问用不了），电平线在重启后不会再有上升沿。
 8. **`vcpu_arch_reset` 在 Service VM 的 pCPU 上执行**（锁内），并打印启动行；它只写 vCPU 结构，不能改调用核的活动
@@ -170,7 +171,7 @@ HSM 的 DESTROY 在消费者锁之后再取 `mem_lock`（锁序 `consumer.lock` 
 3. **执行**：vCPU0 所在的 pCPU 在 `sched_loop` 的安全点之后调 `vm_restart`，全程持生命周期锁：destroy 的主体 → 拷回启动镜像
    → 窗口以外清零 → `cpu_arch_dcache_clean`（guest 关着 MMU 启动）→ create 的主体 → STARTED，vCPU0 RUNNABLE 入队。
    重启的 VM 的 vCPU 若是本 pCPU 的 `prev`，循环把它忘掉（新的 vCPU0 在硬件上什么也没有，不能被 put）。
-   不用 reset：reset 保留 vGIC 仿真状态与 MEM_REGION 改过的第二阶段，x86 的 `boot_params` 也只在 create 里生成。
+   不用 reset：reset 保留 MEM_REGION 改过的第二阶段，x86 的 `boot_params` 也只在 create 里生成（vGIC 仿真状态自 2026-12-12 起 reset 也会恢复，见规则 7 的修订）。
    这个 pCPU 在请求未完成时不进 WFI（别的 pCPU 的确认没有人通知它）。
 4. **Service VM 优先**：执行之前 Service VM 恢复（之后再暂停也算）、reset 或 destroy 了这个 VM，请求作废，内存不动：
    `vm_restart` 要求暂停字仍等于请求记下的那个。Service VM（VM0）不能配置启动镜像，它的 reset 是整个系统的。
