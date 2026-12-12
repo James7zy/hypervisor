@@ -78,10 +78,12 @@ void svm_gic_el1_init(void)
     *(volatile unsigned int *)0x08000000UL = 2U;          /* GICD_CTLR.EnableGrp1 (DS=1) */
     unsigned long mpidr;
     __asm__ volatile("mrs %0, mpidr_el1" : "=r"(mpidr));
-    volatile unsigned int *rd =
-        (volatile unsigned int *)(0x080A0000UL +
-                                  (mpidr & 0xFFUL) * 0x20000UL + 0x10000UL);
-    rd[0x14U / 4U] = 0U;            /* GICR_WAKER: clear ProcessorSleep */
+    volatile unsigned int *rd_base =
+        (volatile unsigned int *)(0x080A0000UL + (mpidr & 0xFFUL) * 0x20000UL);
+    volatile unsigned int *rd = rd_base + 0x10000U / 4U;   /* SGI_base */
+    rd_base[0x14U / 4U] = 0U;       /* GICR_WAKER (RD_base): clear ProcessorSleep */
+    while ((rd_base[0x14U / 4U] & 4U) != 0U)   /* until ChildrenAsleep reads 0 */
+        ;
     rd[0x80U / 4U] = 0xFFFFU;       /* IGROUPR0: SGIs -> Group 1 */
     rd[0x100U / 4U] = 0xFFFFU;      /* ISENABLER0: SGIs 0..15 enabled */
     __asm__ volatile("dsb sy; isb" ::: "memory");
