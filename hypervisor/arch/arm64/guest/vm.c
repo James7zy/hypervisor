@@ -164,10 +164,12 @@ void vcpu_arch_reset(struct vcpu *v, const struct vm_config *cfg)
      */
     v->regs.x[0] = (u64)cfg->arch.bootinfo_ipa;
     vtimer_wake_del(v);     /* the rebooted guest arms its own */
-    /* Linux will not use a redistributor that boots with LPIs on
-     * ("Booted with LPIs enabled"): a reboot starts the LPI side afresh. */
+    /* A reboot starts the virtual GIC afresh: the last guest's enables,
+     * priorities and routes must not reach the next one, and Linux will not
+     * use a redistributor that boots with LPIs on ("Booted with LPIs
+     * enabled"). Before ptdev_reset_vm, whose rebinding follows the routes. */
     if (v->vcpu_idx == 0U)
-        vgic_vm_lpi_reset(v->owner);
+        vgic_vm_reset(v->owner);
     /* vtimer shadow reset (M11 B2): host timebase offset, timer disarmed
      * and masked; load programs the live registers from these. */
     v->arch.cntvoff = 0;

@@ -410,19 +410,24 @@ out:
     return 0;
 }
 
-/* ── GICR cpu0 shadow state (INTIDs 0..31: SGIs 0-15 + PPIs 16-31) ── */
-/* a created VM starts with a reset distributor and
- * redistributors (the lock is left alone). */
-void vgic_vm_init(struct vm *m)
+/* ── reset of the whole virtual GIC (create and VM reset) ── */
+/* every register the guest programs back to its reset value: the
+ * distributor's control, groups, enables, priorities, configuration and
+ * routes, and each redistributor whole. The hypervisor's own state in the
+ * distributor -- passthrough bindings, resample bits -- is kept. */
+static void regs_reset(struct vm_arch *a)
 {
-    struct vm_arch *a = &m->arch;
+    struct vgicv3_dist *d = &a->vgicd;
 
-    a->vgicd = (struct vgicv3_dist){ 0 };
+    d->ctlr = 0U;
+    __builtin_memset(d->igroupr, 0, sizeof(d->igroupr));
+    __builtin_memset(d->enabled, 0, sizeof(d->enabled));
+    __builtin_memset(d->icfgr, 0, sizeof(d->icfgr));
+    __builtin_memset(d->irouter, 0, sizeof(d->irouter));
     /* priorities reset to 0xA0 (architecturally UNKNOWN): a guest that
      * never sets one is delivered as before priorities were emulated. */
-    for (u32 i = 8U; i < 256U; i++)        /* words 0..7: RAZ/WI under ARE */
-        a->vgicd.ipriorityr[i] = PRIO_RESET;
-    vits_vm_init(m);
+    for (u32 i = 0; i < 256U; i++)          /* words 0..7: RAZ/WI under ARE */
+        d->ipriorityr[i] = i < 8U ? 0U : PRIO_RESET;
     for (u32 i = 0; i < (u32)VCPUS_PER_VM; i++) {
         a->vgicr[i] = (struct vgicv3_redist){
             .waker = VGICR_WAKER_PROCESSOR_SLEEP | VGICR_WAKER_CHILDREN_ASLEEP,
@@ -432,16 +437,22 @@ void vgic_vm_init(struct vm *m)
     }
 }
 
-void vgic_vm_lpi_reset(struct vm *m)
+/* a created VM starts with a reset distributor and
+ * redistributors (the lock is left alone). */
+void vgic_vm_init(struct vm *m)
 {
+    m->arch.vgicd = (struct vgicv3_dist){ 0 };
+    regs_reset(&m->arch);
+    vits_vm_init(m);
+}
+
+void vgic_vm_reset(struct vm *m)
+{
+    spin_lock(&m->arch.vgic_lock);
+    regs_reset(&m->arch);
+    spin_unlock(&m->arch.vgic_lock);
     if (!vits_present(m))
         return;
-    spin_lock(&m->arch.vgic_lock);
-    for (u32 i = 0; i < (u32)VCPUS_PER_VM; i++) {
-        m->arch.vgicr[i].ctlr &= ~1U;
-        m->arch.vgicr[i].pendbaser = 0;
-    }
-    spin_unlock(&m->arch.vgic_lock);
     spin_lock(&m->arch.its.lock);       /* against the DM's MSIs */
     vits_vm_init(m);
     spin_unlock(&m->arch.its.lock);

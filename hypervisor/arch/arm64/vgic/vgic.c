@@ -69,7 +69,7 @@ void vgic_init(struct vcpu *vcpu)
     vcpu->arch.ich_lr[3] = 0;
     /* The SPI/LPI pending sets are kept: what was routed here while the
      * vCPU was OFF waits for it, as at a GIC for a PE powered down. A new
-     * guest's start clears them (vcpu_arch_destroy, vgic_vm_lpi_reset). */
+     * guest's start clears them (vcpu_arch_destroy, vgic_vm_reset). */
     /* Fresh context: SGIs sent to the dead one are dropped (a racing
      * sender's bit may be lost — same as an SGI to a powered-off PE). */
     vcpu->arch.sgi_pending = 0;

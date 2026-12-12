@@ -86,10 +86,10 @@ bool vgicv3_irq_enabled(u32 vmid, u32 vcpu, u32 intid);
 /* Get every vCPU of `m` holding a pending SPI or LPI to place it (after
  * an enable). No lock held. */
 void vgic_vm_refill(struct vm *m);
-/* a reset VM's LPI side -- the vITS and every redistributor's
- * EnableLPIs and PENDBASER -- back to its reset state; the rest of the
- * distributor keeps what it had (as before). All vCPUs off. */
-void vgic_vm_lpi_reset(struct vm *m);
+/* a reset VM's virtual GIC back to its reset state: every register the
+ * guest programs in the distributor and the redistributors, and the vITS.
+ * Passthrough bindings and resample bits are kept. All vCPUs off. */
+void vgic_vm_reset(struct vm *m);
 /* index of the vCPU SPI `intid` (32..1019) is routed to, from
  * the guest's GICD_IROUTER. */
 u32 vgicd_spi_target(struct vm *m, u32 intid);
