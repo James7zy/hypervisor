@@ -20,11 +20,12 @@
  * SGI 3 get priorities by byte write and PMR lets only the higher one in,
  * and a high-priority SGI takes a list register held by a lower pending
  * one, and a high-priority SPI is taken over a full flush of lower SGIs;
- * a priority raised while listed takes effect at once.
+ * a priority raised (SGI and SPI) or lowered while listed takes effect
+ * at once. Then HVC HC_GUEST_DONE.
  *
- * Last, SPI 40 routed to this vCPU: made pending by GICD_ISPENDR while
- * disabled and cancelled by GICD_ICPENDR, it must not arrive once enabled;
- * made pending again, it must. Then HVC HC_GUEST_DONE.
+ * Before the priority steps, SPI 40 routed to this vCPU: made pending by
+ * GICD_ISPENDR while disabled and cancelled by GICD_ICPENDR, it must not
+ * arrive once enabled; made pending again, it must.
  *
  * Run: SVM_BIN=build/svm/svm-vtimer.bin make run   (HV_GUEST=svm build)
  */
@@ -361,6 +362,49 @@ void SVM_ENTRY _start(void)
         ;
     if (held9 && raised && g_sgin[9] == s9 + 1U)
         svm_puts("[svm] SGI 9 listed at 0xA0, raised to 0x80, taken under PMR 0x90\n");
+
+    /* The distributor's path: SPI 40 at 0xA0 listed and masked by PMR
+     * 0x90; raised to 0x80 by a GICD byte write, it must be taken before
+     * the mask opens. */
+    unsigned int s40 = g_spi;
+    dprio[SPI_INTID] = 0xA0U;
+    __asm__ volatile("msr ICC_PMR_EL1, %0\n\tisb" :: "r"(0x90UL));
+    gicd_w32(0x204UL, bit);                 /* ISPENDR1: SPI 40 */
+    for (volatile unsigned long i = 0; i < 2000000UL; i++)
+        ;
+    unsigned int held40 = g_spi == s40;
+    dprio[SPI_INTID] = 0x80U;
+    for (unsigned long spins = 200000000UL; g_spi == s40 && --spins; )
+        ;
+    unsigned int raised40 = g_spi == s40 + 1U;
+    __asm__ volatile("msr ICC_PMR_EL1, %0\n\tisb" :: "r"(0xFFUL));
+    for (volatile unsigned long i = 0; i < 2000000UL; i++)
+        ;
+    if (held40 && raised40 && g_spi == s40 + 1U)
+        svm_puts("[svm] SPI 40 listed at 0xA0, raised to 0x80, taken under PMR 0x90\n");
+
+    /* Lowering: SGI 10 listed at 0x80 while PSTATE.I holds it off, then
+     * lowered to 0xA0. Under PMR 0x90 it must now stay out when PSTATE.I
+     * clears, and come in once the mask opens. */
+    unsigned int s10 = g_sgin[10];
+    rprio[10] = 0x80U;
+    __asm__ volatile("msr daifset, #2\n\tisb");
+    __asm__ volatile("msr ICC_SGI1R_EL1, %0\n\tisb" :: "r"((10UL << 24) | (1UL << (aff & 0xFUL))));
+    for (volatile unsigned long i = 0; i < 2000000UL; i++)
+        ;
+    rprio[10] = 0xA0U;
+    __asm__ volatile("msr ICC_PMR_EL1, %0\n\tisb" :: "r"(0x90UL));
+    __asm__ volatile("msr daifclr, #2\n\tisb");
+    for (volatile unsigned long i = 0; i < 2000000UL; i++)
+        ;
+    unsigned int held10 = g_sgin[10] == s10;
+    __asm__ volatile("msr ICC_PMR_EL1, %0\n\tisb" :: "r"(0xFFUL));
+    for (unsigned long spins = 200000000UL; g_sgin[10] == s10 && --spins; )
+        ;
+    for (volatile unsigned long i = 0; i < 2000000UL; i++)
+        ;
+    if (held10 && g_sgin[10] == s10 + 1U)
+        svm_puts("[svm] SGI 10 listed at 0x80, lowered to 0xA0, held by PMR 0x90\n");
 
     svm_puts("[svm] signalling HVC done\n");
     svm_done(0);
