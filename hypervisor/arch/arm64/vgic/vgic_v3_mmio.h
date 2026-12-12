@@ -41,6 +41,7 @@ struct vm;
 
 /* GICD_CTLR.ARE_NS (bit 4) is read-as-one in our affinity-routed model. */
 #define VGICD_CTLR_ARE_NS       (1U << 4)
+#define VGICD_CTLR_DS           (1U << 6)   /* security disabled: RAO/WI */
 
 /* ── GICR RD-frame register offsets ── */
 #define VGICR_CTLR      0x0000U

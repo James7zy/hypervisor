@@ -78,7 +78,14 @@ static u32 vgicd_read(struct vm *m, struct vgicv3_dist *d, u64 off, u8 size)
     }
 
     switch (off) {
-    case VGICD_CTLR:  return d->ctlr | VGICD_CTLR_ARE_NS; /* ARE_NS RA1 */
+    /* ARE RAO; DS RAO, as KVM's and as TYPER.SecurityExtn=0 requires: a
+     * guest sees one security state, so it programs priorities and PMR in
+     * the same (unshifted) view. Under DS=0 Linux shifts the distributor's
+     * priorities but not PMR, and its pseudo-NMI masking fails.
+     * shortcut: either enable bit enables Group 1 (Group 0 is not
+     * modelled; list registers are Group 1); revisit if a guest uses
+     * Group 0 or FIQs. */
+    case VGICD_CTLR:  return d->ctlr | VGICD_CTLR_ARE_NS | VGICD_CTLR_DS;
     case VGICD_TYPER: return vgicd_typer(m);
     case VGICD_IIDR:  return 0x0000043BU;                       /* ARM */
     case VGICD_PIDR2: return VGIC_PIDR2_GICV3;
@@ -265,7 +272,7 @@ static void vgicd_write(struct vgicv3_dist *d, u64 off, u32 val, u8 size,
     }
 
     switch (off) {
-    case VGICD_CTLR:  d->ctlr = val | VGICD_CTLR_ARE_NS; return; /* force ARE_NS */
+    case VGICD_CTLR:  d->ctlr = (val & ~VGICD_CTLR_DS) | VGICD_CTLR_ARE_NS; return;
     case VGICD_TYPER: /* fallthrough */
     case VGICD_IIDR:  /* fallthrough */
     case VGICD_PIDR2: return;   /* RO */
@@ -657,9 +664,10 @@ void vgicv3_mmio_init(void)
 /* can `intid` be delivered to (vmid, vcpu) now? Advisory, lock-free:
  * the shadow words are written under the VM's vgic_lock but an aligned u32 load
  * cannot tear, and a stale answer costs at most one extra delivery (pending
- * state is never dropped by this filter). GICD_CTLR: EnableGrp0 (bit0) or
- * EnableGrp1NS (bit1) counts as "group 1 enabled" — guests write either
- * depending on the security model they assume (Linux/vspi: bit1). */
+ * state is never dropped by this filter). GICD_CTLR (DS=1 layout):
+ * EnableGrp0 (bit0) or EnableGrp1 (bit1) counts as "group 1 enabled" --
+ * a guest assuming the Non-secure layout writes bit0 for Group 1 (Linux
+ * writes both). */
 bool vgicv3_irq_enabled(u32 vmid, u32 vcpu, u32 intid)
 {
     const struct vgicv3_dist *d;
