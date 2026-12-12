@@ -12,6 +12,9 @@
  *   C  a 300 ms throttle, two pulses on 40 and the marker back to back:
  *      the first goes at once, the second and the marker are held and
  *      arrive together ~300 ms later -- coalesced, not lost.
+ * Last, VM0 holds VM1's level line 42 high while VM1 keeps it disabled,
+ * then marks; VM1 discards the pending line with GICD_ICPENDR and enables
+ * it -- a line still high is pending again, so it must arrive.
  * VM1 counts per line and judges. What the storm costs VM1 is not the
  * count it sees -- the vGIC's pending bit coalesces most pulses -- but the
  * kick every pulse sends its pCPU: VM1 measures its longest stall (loop
@@ -28,6 +31,7 @@
 #define GICD        0x08000000UL
 #define STORM_LINE  40U
 #define MARK_LINE   41U
+#define LEVEL_LINE  42U
 #define STORM_MS    200UL
 #define B_PERIOD_US 5000UL
 #define B_BOUND     (STORM_MS * 1000UL / B_PERIOD_US + 2UL)
@@ -110,7 +114,7 @@ static void verdict(int ok, const char *what)
 }
 
 /* VM1's handler: count per line; time the marker and phase C's first 40. */
-static volatile unsigned long n40, n41, t41, c_first;
+static volatile unsigned long n40, n41, t41, c_first, n42;
 
 void svm_irq_handler(void)
 {
@@ -125,6 +129,10 @@ void svm_irq_handler(void)
     } else if (id == MARK_LINE) {
         t41 = now();
         n41++;
+    } else if (id == LEVEL_LINE) {
+        /* still high: disabled, or it is taken again at once */
+        *(volatile unsigned int *)(GICD + 0x184UL) = 1U << (LEVEL_LINE - 32U);
+        n42++;
     }
     __asm__ volatile("msr ICC_EOIR1_EL1, %0\n\tisb" :: "r"(iar) : "memory");
 }
@@ -182,6 +190,9 @@ static void service(void)
     fails += pulse(MARK_LINE) != 0L;
     wait_ms(400);
     fails += throttle(1, 0) != 0L;
+    fails += hvc3(HC_VM_IRQLINE, 1, LEVEL_LINE, HC_IRQLINE_HIGH) != 0L;
+    wait_ms(50);
+    fails += pulse(MARK_LINE) != 0L;
     wait_ms(1500);                      /* VM1 prints and finishes */
     svm_done((unsigned long)fails);
 }
@@ -193,7 +204,8 @@ static void guest(void)
     svm_gic_el1_init();
     __asm__ volatile("msr ICC_CTLR_EL1, %0" :: "r"(0UL));   /* EOI deactivates */
     *(volatile unsigned int *)(GICD + 0x084UL) =             /* IGROUPR1 */
-        (1U << (STORM_LINE - 32U)) | (1U << (MARK_LINE - 32U));
+        (1U << (STORM_LINE - 32U)) | (1U << (MARK_LINE - 32U)) |
+        (1U << (LEVEL_LINE - 32U));
     *(volatile unsigned char *)(GICD + 0x400UL + STORM_LINE) = 0xA0U;
     *(volatile unsigned char *)(GICD + 0x400UL + MARK_LINE) = 0xA0U;
     *(volatile unsigned int *)(GICD + 0x104UL) =             /* ISENABLER1 */
@@ -241,6 +253,18 @@ static void guest(void)
     verdict(b >= 1UL && b <= B_BOUND, "throttled storm within bound");
     verdict(c == 2UL && t41 - c_first >= ms(C_PERIOD_US / 1000UL - 50UL),
             "held edge delivered at window end");
+
+    unsigned int lbit = 1U << (LEVEL_LINE - 32U);
+    if (!marker(4)) {
+        verdict(0, "marker D missing");
+        svm_done(0x100UL | 4UL);
+    }
+    unsigned int held = *(volatile unsigned int *)(GICD + 0x204UL) & lbit;
+    *(volatile unsigned int *)(GICD + 0x284UL) = lbit;        /* ICPENDR1 */
+    *(volatile unsigned int *)(GICD + 0x104UL) = lbit;        /* ISENABLER1 */
+    for (unsigned long until = now() + ms(200); n42 == 0UL && now() < until; )
+        ;
+    verdict(held != 0U && n42 == 1UL, "level line still high pends again after ICPENDR");
     svm_done(0x100UL | (unsigned long)fails);
 }
 
