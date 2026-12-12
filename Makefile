@@ -153,12 +153,14 @@ else ifeq ($(HV_GUEST),linux_smmu)
 # linux plus the SMMUv3 and the PCIe scan (make test-linux:
 # QEMU -M virt,iommu=smmuv3,highmem-ecam=off, LINUX_QEMU_ARGS). The image
 # must stay inside EL2's 2 MB (linker.lds), so the two table pools split
-# what fits: the SMMU's mirrors VM2's 128 MB of scattered 4 KB pages (64
-# leaf tables and the levels above) and VM1's, which holds the igb PF
-# (2 MB blocks: a few tables), the CPU's keeps 192 for the three
-# VMs' Stage-2 (the same VM2 pages, the rest 2 MB blocks).
+# what fits: the SMMU's mirrors VM2's 128 MB (2 MB blocks when the DM got
+# 2 MB pages, else 64 leaf tables of scattered 4 KB ones) and VM1's, which
+# holds the igb PF (2 MB blocks: a few tables), the CPU's keeps 192 for
+# the three VMs' Stage-2. VM0 and VM1 boot with Linux's pseudo-NMI on
+# (GUEST_PSEUDO_NMI, the guest DTBs' bootargs): they mask interrupts with
+# the priority mask, VM2 with PSTATE.I, so the gate runs both.
 CFLAGS += -DCONFIG_NR_VMS=3 -DCONFIG_ARM_SMMUV3=1 -DCONFIG_IOMMU_POOL_PAGES=80 \
-          -DCONFIG_PGTABLE_POOL_PAGES=192
+          -DCONFIG_PGTABLE_POOL_PAGES=192 -DCONFIG_GUEST_PSEUDO_NMI=1
 else
 $(error HV_GUEST must be 'linux', 'linux_smmu', 'linux_tee_clients', 'svm', 'svm_dual', 'svm_tee_clients', 'svm_ctxsw', 'svm_xvm', 'svm_xvm2', 'svm_s2perm', 'svm_carveout', 'svm_serror', 'svm_wx', 'svm_fwb', 'svm_ptdev', 'svm_smmu', 'svm_x86', 'svm_x86_pt' or 'svm_x86_wx')
 endif
@@ -417,7 +419,8 @@ GUEST_DTB1 := $(BUILD_DIR)/guest/guest-vm1.dtb
 # The DTS takes its whole bootargs value as one cpp string (dtc will not
 # concatenate adjacent literals), so preprocess before dtc.
 # $(1) = output DTB, $(2) = VM id baked into that VM's hv.vm= token.
-GUEST_BOOTARGS_BASE := earlycon=pl011,$(or $(board-guest-uart),0x9000000) console=ttyAMA0 nokaslr
+GUEST_BOOTARGS_BASE := $(strip earlycon=pl011,$(or $(board-guest-uart),0x9000000) console=ttyAMA0 nokaslr \
+                       $(if $(filter -DCONFIG_GUEST_PSEUDO_NMI=1,$(CFLAGS)),irqchip.gicv3_pseudo_nmi=1))
 define build_guest_dtb
 	@command -v $(DTC) >/dev/null 2>&1 || { \
 	    echo "ERROR: '$(DTC)' not found. Install it:"; \

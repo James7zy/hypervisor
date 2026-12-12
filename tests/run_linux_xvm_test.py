@@ -160,6 +160,20 @@ def msix_rows_ok(rows):
 
 
 def self_test():
+    nmi = ("[ 5.0] pnmi_test: from cpu0, target cpu1\n[ 5.0] pnmi_test: cpu1 spinning, irqs_disabled=1\n"
+           "[ 5.2] sysrq: Show backtrace of all active CPUs\n[ 5.2] NMI backtrace for cpu 1\n"
+           "[ 5.2] Call trace:\n[ 5.2]  __delay_cycles+0x8/0x18\n[ 5.2]  pnmi_spin+0x40/0x80 [pnmi_test]\n"
+           "[ 7.0] pnmi_test: cpu1 spin done\n")
+    assert pnmi_backtrace(nmi) == (1, True)
+    late = nmi.replace("[ 7.0] pnmi_test: cpu1 spin done\n", "")
+    late = late.replace("[ 5.2] NMI backtrace", "[ 7.0] pnmi_test: cpu1 spin done\n[ 7.1] NMI backtrace")
+    assert pnmi_backtrace(late) == (1, False)
+    assert pnmi_backtrace(nmi.replace("pnmi_spin", "do_idle")) == (1, False)
+    assert pnmi_backtrace("") == (None, False)
+    idle = "for cpu 1 skipped: idling at default_idle_call+0x1c/0x40\n"
+    assert pnmi_backtrace(nmi.replace("for cpu 1\n", idle)) == (1, False)
+    cpu0 = nmi.replace("target cpu1", "target cpu0").replace("cpu 1", "cpu 0").replace("cpu1", "cpu0")
+    assert pnmi_backtrace(cpu0) == (0, True)
     dma = ("[    9.0] edu_dma: loading out-of-tree module taints kernel.\n"
            "[    9.1] edu_dma: 0000:00:02.0 irq 14\n[    9.3] edu_dma: own RAM copy ok\n"
            "[    9.5] edu_dma: outside 0x80080000 blocked\n[    9.5] edu_dma: 4 interrupts\n"
@@ -231,6 +245,19 @@ def self_test():
     raw = "up — vm1\r\n".encode()
     assert "".join(decoder.decode(bytes([b])) for b in raw).replace("\r", "") == "up — vm1\n"
     print("parser self-test PASS")
+
+
+def pnmi_backtrace(log):
+    """pnmi_test's dmesg: (its target CPU, whether that CPU's NMI
+    backtrace -- pnmi_spin in its stack -- came before its "spin done")."""
+    t = re.search(r"pnmi_test: from cpu\d+, target cpu(\d+)$", log, re.M)
+    if t is None:
+        return None, False
+    t = t.group(1)
+    bt = f"NMI backtrace for cpu {t}\n"
+    m = re.search(re.escape(bt) + r"(?:.*\n){0,40}?.*pnmi_spin", log)
+    done = log.find(f"pnmi_test: cpu{t} spin done")
+    return int(t), m is not None and 0 <= m.start() < done
 
 
 def vm_lines(q, vm):
@@ -391,8 +418,20 @@ def run(log):
                 f"vm{vm} did not detect SMCCC 1.1"
             # one security state: Linux programs priorities unshifted,
             # in the same view as PMR (what its pseudo-NMI masking needs)
-            assert "GICD_CTRL.DS=1" in q.command("dmesg | grep GICD_CTRL"), \
+            assert "GICD_CTRL.DS=1" in q.command("dmesg | grep GICD_CTRL; true"), \
                 f"vm{vm} saw a secure-aware distributor"
+            # pseudo-NMI (the gate boots VM0 and VM1 with it): a backtrace
+            # request reaches the other CPU while it spins with interrupts
+            # masked by the priority mask -- only an NMI's priority gets in.
+            assert "Pseudo-NMIs enabled" in q.command("dmesg | grep 'Pseudo-NMIs'; true"), \
+                f"vm{vm} without pseudo-NMI"
+            q.command("insmod /pnmi_test.ko; sleep 4; true", timeout=40)
+            log = q.command("dmesg | sed -n '/pnmi_test: from/,$p'", timeout=30)
+            # a hypervisor printk can land between the dump's lines
+            log = "".join(l for l in log.splitlines(True) if not l.startswith("[hv]"))
+            cpu, inside = pnmi_backtrace(log)
+            assert inside, log
+            print(f"vm{vm}: NMI backtrace of cpu{cpu} inside its masked spin", flush=True)
             if vm == 0:
                 expected = (f"HSM: vm0 version {ABI}\n"
                             "HSM: vm0 query self ok\n"
