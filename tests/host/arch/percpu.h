@@ -9,9 +9,13 @@
  * the arm64 include path, so only arch/percpu.h resolves here; arch/vm.h
  * still comes from arm64.
  */
+/* NULL unless the test defines host_this_percpu (weak: tests that never
+ * ask for a current vCPU need not). */
+extern struct percpu *host_this_percpu __attribute__((weak));
+
 static inline struct percpu *cpu_arch_this_percpu(void)
 {
-    return NULL;
+    return (&host_this_percpu != NULL) ? host_this_percpu : NULL;
 }
 
 static inline void cpu_arch_set_this_percpu(struct percpu *pc)
