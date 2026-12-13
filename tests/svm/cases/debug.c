@@ -14,7 +14,8 @@
  *          watchpoint on wvar fires.
  *   vCPU0: its breakpoint fires again after the switches; vCPU1's
  *          watchpoint does not; locking the OS lock holds the breakpoint
- *          back, unlocking lets it fire; one software step.
+ *          back, unlocking lets it fire; one software step, and one over
+ *          an instruction EL2 emulates (its step lands right after it).
  *
  * Exceptions come to this case's own vector table: the handler counts them
  * per vCPU (MPIDR Aff0), keeps the EC and ELR, and clears MDSCR_EL1.KDE and
@@ -113,6 +114,23 @@ static unsigned long step_once(void)
     return at;
 }
 
+/* The same over an instruction EL2 emulates (ID_AA64PFR0_EL1: TID3 traps
+ * it; MIDR_EL1 would not trap, VPIDR_EL2 answers it):
+ * the step exception must still come right after it, at 1f + 4. */
+static unsigned long step_trapped(void)
+{
+    unsigned long at;
+
+    __asm__ volatile("adr %0, 1f\n\t"
+                     "msr elr_el1, %0\n\t"
+                     "movz x9, #0x1c5\n\tmovk x9, #0x20, lsl #16\n\t"
+                     "msr spsr_el1, x9\n\t"
+                     "eret\n"
+                     "1:\tmrs x10, id_aa64pfr0_el1\n\tnop"
+                     : "=&r"(at) :: "x9", "x10", "memory");
+    return at;
+}
+
 static void vcpu1_main(void) __attribute__((used));
 static void vcpu1_main(void)
 {
@@ -182,6 +200,14 @@ void SVM_ENTRY _start(void)
 
         check(dbg_hits[0] == 4UL && dbg_ec[0] == EC_STEP && dbg_elr[0] == at + 4UL,
               "DEBUG: v0 single step: one instruction\n");
+    }
+    __asm__ volatile("msr daifset, #8\n\tisb");
+    mdscr(MDSCR_ON | 1UL);
+    {
+        unsigned long at = step_trapped();
+
+        check(dbg_hits[0] == 5UL && dbg_ec[0] == EC_STEP && dbg_elr[0] == at + 4UL,
+              "DEBUG: v0 single step over an emulated instruction: one instruction\n");
     }
     svm_done(0);
 }

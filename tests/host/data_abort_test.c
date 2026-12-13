@@ -269,7 +269,7 @@ static void run_icase(const struct icase *c)
 
     memset(&regs, 0, sizeof(regs));
     regs.elr_el2 = fault.elr;
-    regs.spsr_el2 = 0x3c5;   /* EL1h: Rn=31 means SP_EL1 */
+    regs.spsr_el2 = 0x3c5 | SPSR_EL2_SS;   /* EL1h: Rn=31 means SP_EL1; stepped */
     if (c->rn == 31)
         regs.sp_el1 = c->base;
     else
@@ -310,7 +310,7 @@ static void run_icase(const struct icase *c)
         TEST_ASSERT(regs.sp_el1 == c->out_base);
     else
         TEST_ASSERT(regs.x[c->rn] == c->out_base);
-    TEST_ASSERT(regs.elr_el2 == fault.elr + 4);
+    TEST_ASSERT(regs.elr_el2 == fault.elr + 4 && regs.spsr_el2 == 0x3c5ULL);
 }
 
 /* ISV=0 must fail closed: no bus call, no register or ELR change. */
@@ -513,12 +513,15 @@ int main(void)
     rejected(snapshot(0x0f));
 
     struct abort_snapshot fault = snapshot(0x07);
-    struct arch_regs regs = { .elr_el2 = fault.elr };
+    /* SS set (the guest stepping the access): cleared with the step past
+     * it, every other SPSR bit kept. */
+    struct arch_regs regs = { .elr_el2 = fault.elr, .spsr_el2 = 0x3c5ULL | SPSR_EL2_SS };
     calls = 0;
     TEST_ASSERT(call_abort(&regs, &fault) == 0);
     TEST_ASSERT(calls == 1 && captured.addr == 0x1080);
     TEST_ASSERT(captured.size == 4 && !captured.is_write);
     TEST_ASSERT(regs.x[3] == 0xabcdef && regs.elr_el2 == fault.elr + 4);
+    TEST_ASSERT(regs.spsr_el2 == 0x3c5ULL);
     /* 同一地址从 VM1 触发，走的是 VM1 自己的总线——spy 只在 VM0 上，
      * 不能被调到（RUNNABLE 让转发失败关闭，不阻塞）。 */
     calls = 0;
