@@ -579,11 +579,16 @@ u32 vgic_spi_state(struct vm *m, u32 idx, bool active)
 }
 
 /* GICR_ISPENDR0 / ISACTIVER0 of vCPU v (its SGIs and PPIs): SGIs still
- * queued, and its list registers -- the same rules as vgic_spi_state. */
+ * queued, and its list registers -- the same rules as vgic_spi_state --
+ * and a vtimer pended by hand while Active, whose pending the physical PPI
+ * holds (timer_ppi_pend). */
 u32 vgic_ppi_state(struct vcpu *v, bool active)
 {
     u32 word = active ? 0U
                       : (u32)__atomic_load_n(&v->arch.sgi_pending, __ATOMIC_RELAXED);
+
+    if (!active && __atomic_load_n(&v->arch.timer_ppi_pend, __ATOMIC_RELAXED))
+        word |= 1U << BOARD_VTIMER_IRQ;
 
     return word | lr_state_bits(v, 0U, active ? ICH_LR_STATE_ACTIVE
                                               : ICH_LR_STATE_PENDING);
