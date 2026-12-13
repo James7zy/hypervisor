@@ -42,6 +42,8 @@ HV-34 原判“验收在 RK3588 + TF-A + OP-TEE 上”。复核：QEMU `virt,sec
 
 与 Xen 的差异：`CALLS_COUNT` Xen 本地回答，这里拒绝（Linux 驱动不用）；带内存的调用 Xen 已支持，这里留到下一片。
 
+> 线程数（`GET_THREAD_COUNT` `0xB200000F`）后来改为转发并截断，已由 [GET_THREAD_COUNT 转发](2026-12-12-arm-optee-thread-count.md) 补上。
+
 ### 设计模式对照
 
 保护代理（GoF Proxy 的 protection proxy）：中介层与 TEE 同接口，只放行允许的调用；转发动作用回调注入（Strategy 的最小形态），

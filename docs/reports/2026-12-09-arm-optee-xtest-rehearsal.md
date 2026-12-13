@@ -29,7 +29,7 @@ RPC 共享内存、会话与取消）、2xxx socket、4xxx 加密、5xxx/6xxx �
 
 其余安全日志中的 TA panic、用户态 abort、签名长度错误是 xtest 有意构造的负例，测试本身判为通过。
 
-Linux 探测时发的 `GET_THREAD_COUNT`（`0xb200000f`）被中介层拒绝（不在白名单），驱动按默认值继续，无影响；保持拒绝。
+Linux 探测时发的 `GET_THREAD_COUNT`（`0xb200000f`）被中介层拒绝（不在白名单），驱动按默认值继续，无影响；保持拒绝。（2026-12-12 改为转发并截断：拒绝会让 Linux 的 system session 不可用，见 [spec](../superpowers/specs/2026-12-12-arm-optee-thread-count.md)。）
 
 ## 结论与后续
 
