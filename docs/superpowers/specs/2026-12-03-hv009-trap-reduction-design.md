@@ -80,6 +80,7 @@ transcript 里与陷入有关的 `[hv]` 行（三次 Linux 启动合计）：
 
 - **RAS 错误记录**：`HCR_EL2.TERR` 未置位，guest 能直接访问 `ERR*` 记录。隐藏 `ID_AA64PFR0.RAS` 会改变 Linux 的 SError 处理路径，要和 `TERR` 一起在真机上决定（随 XL-007 / HV-038）。
 - **调试寄存器**：陷入、读作 0、写丢弃（见下文关卡② M1），不跨 VM 泄漏；guest 里的硬件断点与单步因此不可用。要支持就得按 vCPU 切换这些寄存器，等有需求再立票。
+  > 已由 [guest 自托管调试](2026-12-12-arm-guest-debug.md) 补上（每个 vCPU 一份影子）。
 - **ID 隐藏只约束守规矩的 guest**：恶意 guest 不看 ID 寄存器，照样可以直接访问下面这些寄存器，而它们现在既不陷入也不切换：
   - 系统寄存器 trace（`CPTR_EL2.TTA`）；
   - AMU（`CPTR_EL2.TAM`）；
