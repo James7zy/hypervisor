@@ -26,8 +26,22 @@ int main(void)
     hides(ID_ENC(4U, 0U), F(32) | F(40) | F(44));
     /* ID_AA64PFR1_EL1: MTE[11:8] MPAM_frac[19:16] SME[27:24]; SSBS stays. */
     hides(ID_ENC(4U, 1U), F(8) | F(16) | F(24));
-    /* ID_AA64DFR0_EL1: everything but DebugVer and the BRP/WRP counts. */
-    hides(ID_ENC(5U, 0U), F(4) | F(8) | F(32) | F(40) | F(44) | F(52));
+    /* ID_AA64DFR0_EL1: everything but DebugVer and the BRP/WRP counts,
+     * those capped at the 6 breakpoints and 4 watchpoints EL2 switches
+     * (BRPs[15:12], WRPs[23:20], CTX_CMPs[31:28], each pairs - 1). */
+    { const u64 counts = F(12) | F(20) | F(28);
+      TEST_ASSERT(id_reg_filter(ID_ENC(5U, 0U), ALL) ==
+                  ((ALL & ~(F(4) | F(8) | F(32) | F(40) | F(44) | F(52) | counts)) |
+                   (5ULL << 12) | (3ULL << 20) | (5ULL << 28)));
+      TEST_ASSERT(id_reg_filter(ID_ENC(5U, 0U), 0) == 0);
+      /* at the cap or below: as the CPU has them */
+      TEST_ASSERT(id_reg_filter(ID_ENC(5U, 0U), 0x50305006ULL) == 0x50305006ULL);
+      TEST_ASSERT(id_reg_filter(ID_ENC(5U, 0U), 0x00001006ULL) == 0x00001006ULL);
+      /* one past: 7 breakpoints, 5 watchpoints, 7 context-aware */
+      TEST_ASSERT(id_reg_filter(ID_ENC(5U, 0U), 0x60406006ULL) == 0x50305006ULL);
+      /* 16 breakpoints, 2 context-aware; 16 watchpoints */
+      TEST_ASSERT(id_reg_filter(ID_ENC(5U, 0U), 0x10F0F006ULL) == 0x10305006ULL);
+    }
     TEST_ASSERT((id_reg_filter(ID_ENC(5U, 0U), 0x0000000000F0F006ULL) & 0xFU) == 6U);
     /* PAuth (since M11 C T6). */
     hides(ID_ENC(6U, 1U), F(4) | F(8) | F(24) | F(28));

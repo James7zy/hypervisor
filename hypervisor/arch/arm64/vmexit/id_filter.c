@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
 #include "id_filter.h"
+#include <arch/vdebug.h>
 
 /*
  * what the guest must see as absent. A feature whose state EL2 does
@@ -31,10 +32,31 @@ static const struct {
     { ID_ENC(7U, 3U), F(0) | F(4) | F(8) | F(16) | F(24) },
 };
 
+/* ID_AA64DFR0_EL1's count field at lsb (pairs - 1), at most max pairs */
+static u64 count_cap(u64 v, u32 lsb, u32 max)
+{
+    if (((v >> lsb) & 0xFULL) < max)
+        return v;
+    return (v & ~F(lsb)) | ((u64)(max - 1U) << lsb);
+}
+
 u64 id_reg_filter(u32 enc, u64 v)
 {
     for (u32 i = 0; i < sizeof(id_hide) / sizeof(id_hide[0]); i++)
         if (id_hide[i].enc == enc)
-            return v & ~id_hide[i].hide;
+            v &= ~id_hide[i].hide;
+    /* only the breakpoint and watchpoint pairs EL2 switches (vdebug);
+     * the context-aware ones are the highest-numbered, so no more of them.
+     * shortcut: a CPU with more than 6 breakpoints or 4 watchpoints (none
+     * of qemu virt's cortex-a72/a76 or RK3588's A76/A55) has its extra
+     * pairs neither switched nor cleared: from an UNKNOWN reset value an
+     * enabled one fires in a guest that cannot see it, and its
+     * context-aware breakpoints lie past the 6. Zero the extra pairs once
+     * per pCPU, or raise VDEBUG_BRPS / WRPS, when such a CPU is a target. */
+    if (enc == ID_ENC(5U, 0U)) {
+        v = count_cap(v, DFR0_BRPS_LSB, VDEBUG_BRPS);
+        v = count_cap(v, DFR0_WRPS_LSB, VDEBUG_WRPS);
+        v = count_cap(v, DFR0_CTX_CMPS_LSB, VDEBUG_BRPS);
+    }
     return v;
 }

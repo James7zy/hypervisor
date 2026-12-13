@@ -1336,9 +1336,10 @@ $(BUILD_DIR)/host/pt_mmio_test $(BUILD_DIR)/host/pt_mmio_claim_test: tests/host/
 	    -o $@ tests/host/pt_mmio_test.c hypervisor/arch/arm64/guest/pt_mmio.c
 
 $(BUILD_DIR)/host/id_filter_test: $(HOST_ID_FILTER_SRCS) tests/host/host_test.h \
-    hypervisor/arch/arm64/vmexit/id_filter.h
+    hypervisor/arch/arm64/vmexit/id_filter.h hypervisor/arch/arm64/include/arch/vdebug.h
 	@mkdir -p $(dir $@)
-	$(HOST_CC) $(HOST_TEST_CFLAGS) -Ihypervisor/arch/arm64/vmexit -o $@ $(HOST_ID_FILTER_SRCS)
+	$(HOST_CC) $(HOST_TEST_CFLAGS) -Ihypervisor/arch/arm64/vmexit -Ihypervisor/arch/arm64/include \
+	    -o $@ $(HOST_ID_FILTER_SRCS)
 
 # the arm64 SMC routing table, asm-free like id_filter.c.
 $(BUILD_DIR)/host/smc_route_test: tests/host/smc_route_test.c \

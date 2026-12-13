@@ -249,6 +249,36 @@ static void cntp_restore(const struct vcpu *v)
     SYSREG_WRITE(CNTP_CTL_EL0, v->arch.cntp_ctl);
 }
 
+/* Debug pair i (the register names are immediates). */
+#define DBG_PAIR(i, kind, val, ctl) do {                    \
+        SYSREG_WRITE(DBG##kind##VR##i##_EL1, val);          \
+        SYSREG_WRITE(DBG##kind##CR##i##_EL1, ctl);          \
+    } while (0)
+
+void vdebug_restore(const struct vdebug *d)
+{
+    u64 dfr0 = SYSREG_READ(ID_AA64DFR0_EL1);
+    u32 nb = vdebug_brps(dfr0), nw = vdebug_wrps(dfr0);
+
+    _Static_assert(VDEBUG_BRPS == 6U && VDEBUG_WRPS == 4U, "one line per pair");
+    DBG_PAIR(0, B, d->bvr[0], d->bcr[0]);      /* every CPU has one of each */
+    if (nb > 1U) DBG_PAIR(1, B, d->bvr[1], d->bcr[1]);
+    if (nb > 2U) DBG_PAIR(2, B, d->bvr[2], d->bcr[2]);
+    if (nb > 3U) DBG_PAIR(3, B, d->bvr[3], d->bcr[3]);
+    if (nb > 4U) DBG_PAIR(4, B, d->bvr[4], d->bcr[4]);
+    if (nb > 5U) DBG_PAIR(5, B, d->bvr[5], d->bcr[5]);
+    DBG_PAIR(0, W, d->wvr[0], d->wcr[0]);
+    if (nw > 1U) DBG_PAIR(1, W, d->wvr[1], d->wcr[1]);
+    if (nw > 2U) DBG_PAIR(2, W, d->wvr[2], d->wcr[2]);
+    if (nw > 3U) DBG_PAIR(3, W, d->wvr[3], d->wcr[3]);
+    /* The physical OS lock (locked from PE reset) would hold back every
+     * guest breakpoint, watchpoint and step; the guest's own lock is
+     * vdebug_mdscr_hw's to apply. */
+    SYSREG_WRITE(OSLAR_EL1, 0ULL);
+    SYSREG_WRITE(MDSCR_EL1, vdebug_mdscr_hw(d));
+    __asm__ volatile("isb");
+}
+
 void vcpu_arch_load(struct vcpu *v)
 {
     /* Blank the per-vCPU virtual interface on every load: every slice-A load
@@ -307,6 +337,9 @@ void vcpu_arch_load(struct vcpu *v)
     v->arch.cntp_cval = 0;
     cntp_restore(v);
     __asm__ volatile("isb");
+    /* nor its breakpoints, watchpoints or step */
+    vdebug_reset(&v->arch.dbg);
+    vdebug_restore(&v->arch.dbg);
 
     vgic_restore(v);   /* also flushes SGIs/SPIs sent while off-CPU */
 }
@@ -432,7 +465,7 @@ void vcpu_arch_resume(struct vcpu *v)
     /* Reprogram the identity: a resumed vCPU must not read the LAST
      * fresh-loaded vCPU's Aff0 (TID3 forwards the live register). */
     SYSREG_WRITE(VMPIDR_EL2, (u64)v->vcpu_idx);
-    __asm__ volatile("isb");
+    vdebug_restore(&v->arch.dbg);   /* ends with isb */
     vgic_restore(v);          /* also flushes SGIs/SPIs sent while off-CPU */
 }
 

@@ -366,7 +366,9 @@ static void tvm_write(struct vcpu *v, u32 enc, u64 val)
  * ISS layout: Op0[21:20] Op2[19:17] Op1[16:14] CRn[13:10] Rt[9:5] CRm[4:1]
  * Direction[0] (0 = write). Op0=2 is the debug group, trapped by
  * MDCR_EL2.TDA/TDOSA (MDCR_EL2_INIT): it shares CRn=0 with the ID group, so the
- * ID branch must check Op0 (MDSCR_EL1 read back ID_ISAR2_EL1).
+ * ID branch must check Op0 (MDSCR_EL1 read back ID_ISAR2_EL1). MDSCR_EL1, the
+ * breakpoint/watchpoint pairs and the OS lock are each vCPU's (arch/vdebug.h);
+ * the other debug registers (DCC, claim tags, MDRAR) take the default branch.
  * Trace (Op0=2 Op1=1, CPTR_EL2.TTA), AMU (Op1=3 CRn=13, CPTR_EL2.TAM) and
  * ERR* records (CRn=5, HCR_EL2.TERR) reach the default branch: read-as-zero,
  * write-ignored, logged -- none is switched per VM.
@@ -395,6 +397,33 @@ static void handle_sysreg_trap(struct arch_regs *regs, u64 esr)
         tvm_write(current_vcpu(), (u32)enc, (rt == 31U) ? 0ULL : regs->x[rt]);
         regs->elr_el2 += 4ULL;
         return;
+    }
+
+    /* Self-hosted debug (Op0=2, Op1=0): the vCPU's shadow, live on write.
+     * One line per pCPU at its first such trap shows MDCR_EL2 traps there.
+     * shortcut: an emulated instruction (elr_el2 += 4) keeps SPSR_EL2.SS,
+     * so a guest stepping over a trapped instruction gets its step
+     * exception one instruction late; clear SS where ELR advances (as
+     * KVM's kvm_incr_pc) once a guest steps over trapped instructions. */
+    if (op0 == 2U && op1 == 0U) {
+        static bool seen[CONFIG_NR_CPUS];
+        struct vcpu *v = current_vcpu();
+        u64 val = (wr && rt != 31U) ? regs->x[rt] : 0ULL;
+        u32 cpu = current_vcpu_id();
+
+        if (cpu < CONFIG_NR_CPUS && !seen[cpu]) {
+            seen[cpu] = true;
+            printk("[hv] vdebug: pCPU%u traps guest debug registers\n", (unsigned)cpu);
+        }
+        if (vdebug_access(&v->arch.dbg, crn, crm, op2, wr, &val,
+                          SYSREG_READ(ID_AA64DFR0_EL1))) {
+            if (wr)
+                vdebug_restore(&v->arch.dbg);
+            else if (rt != 31U)
+                regs->x[rt] = val;
+            regs->elr_el2 += 4ULL;
+            return;
+        }
     }
 
     /*

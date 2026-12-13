@@ -13,6 +13,7 @@
 #ifndef __ASSEMBLER__
 #include <types.h>
 #include <spinlock.h>
+#include <arch/vdebug.h>
 
 struct arch_regs {
     u64 x[31];      /* x0–x30   offset 0x000 */
@@ -105,6 +106,9 @@ struct vcpu_arch {
      * resume/load (fresh load zeroes it: disabled). */
     u64 cntp_ctl;
     u64 cntp_cval;
+    /* Self-hosted debug (arch/vdebug.h): reset at load, written back at
+     * load/resume and by every trapped write. */
+    struct vdebug dbg;
 };
 
 /* The guest entry behind vcpu_arch_run (vm.c sets TWI first). */

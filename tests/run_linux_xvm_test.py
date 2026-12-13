@@ -2046,11 +2046,14 @@ def run(log):
         assert not unknown, f"unanswered SMCCC calls: {sorted(set(unknown))}"
         # every pCPU traps guest debug-register access (MDCR_EL2):
         # each Linux CPU's boot-time OSLAR_EL1 write reaches EL2 on its own
-        # pCPU. A pCPU missing here lets a guest program the physical
-        # breakpoints / PMU, unswitched across VMs.
+        # pCPU, which reports its first such trap. A pCPU missing here lets
+        # a guest program the physical breakpoints / PMU, unswitched across
+        # VMs. The registers the vCPU's debug shadow owns are not unhandled.
         pcpus = {0} | {int(n) for n in re.findall(r"\[hv\] pCPU(\d+) online", q.transcript)}
         trapped = {int(n) for n in re.findall(
-            r"\[hv\] EC=0x18 unhandled sysreg cpu(\d+) S2_0_C1_C0_4 wr", q.transcript)}
+            r"\[hv\] vdebug: pCPU(\d+) traps guest debug registers", q.transcript)}
+        unhandled = re.findall(r"\[hv\] EC=0x18 unhandled sysreg cpu\d+ (S2_0_\S+)", q.transcript)
+        assert not unhandled, f"debug registers left unhandled: {sorted(set(unhandled))}"
         assert pcpus <= trapped, f"debug traps missing on pCPU {sorted(pcpus - trapped)}"
         print(f"debug-register traps on pCPU {sorted(trapped)}", flush=True)
         print("Linux XVM PASS", flush=True)
