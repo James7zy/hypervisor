@@ -8,9 +8,10 @@
  *   Device entry (DeviceID):   [63] valid, [51:8] ITT address, [4:0] EventID bits - 1
  *   Collection entry (ICID):   [63] valid, [15:0] vCPU (PTA = 0: RDbase is it)
  *   ITT entry (EventID):       [63] valid, [47:32] ICID, [31:0] LPI INTID
- * Commands MAPD, MAPC, MAPTI, MAPI, MOVI, INV, INVALL, SYNC and DISCARD are
- * done synchronously when CWRITER moves; any other, or one whose tables do not
- * check out, is skipped and counted (cmd_err) -- no stall. The LPI
+ * Commands MAPD, MAPC, MAPTI, MAPI, MOVI, INT, CLEAR, INV, INVALL, SYNC and
+ * DISCARD are done synchronously when CWRITER moves; any other, or one
+ * whose tables do not check out, is skipped and counted (cmd_err) -- no
+ * stall. The LPI
  * configuration (priority, enable) is cached per VM at INV / INVALL /
  * EnableLPIs, as hardware may; pending LPIs join the vGIC's pending sets.
  */
@@ -23,6 +24,7 @@
 #include <board.h>
 #include <vgic.h>
 #include <ptdev.h>
+#include <sched.h>
 #include "vgic_its.h"
 #include "vgic_v3_mmio.h"
 
@@ -52,6 +54,8 @@
 #define BASER_INDIRECT  (1ULL << 62)
 
 #define CMD_MOVI    0x01U
+#define CMD_INT     0x03U
+#define CMD_CLEAR   0x04U
 #define CMD_SYNC    0x05U
 #define CMD_MAPD    0x08U
 #define CMD_MAPC    0x09U
@@ -214,8 +218,10 @@ static void lpi_move(struct vm *m, u32 intid, u32 from, u32 to)
 }
 
 /* One command (four doublewords); false if skipped. *refill: an LPI may
- * have become deliverable; *moved: an event may now go to another vCPU. */
-static bool its_cmd(struct vm *m, const u64 c[4], bool *refill, bool *moved)
+ * have become deliverable; *moved: an event may now go to another vCPU;
+ * *woken: the vCPUs INT made an LPI pending on, to flush and wake once
+ * the vITS lock is free. */
+static bool its_cmd(struct vm *m, const u64 c[4], bool *refill, bool *moved, u32 *woken)
 {
     struct vits *its = &m->arch.its;
     u32 op = (u32)(c[0] & 0xFFULL), devid = (u32)(c[0] >> 32), event = (u32)c[1];
@@ -262,6 +268,29 @@ static bool its_cmd(struct vm *m, const u64 c[4], bool *refill, bool *moved)
         *moved = true;
         *refill = true;
         return true;
+    case CMD_INT: {
+        /* What an MSI of (devid, event) does (vits_inject_msi; KVM:
+         * vgic_its_trigger_msi); Linux's its_irq_retrigger sends it.
+         * Pending at once, so a CLEAR later in the queue sees it. */
+        u32 n;
+
+        if (!ite_vcpu(m, devid, event, &e, &a, &to) ||
+            (__atomic_load_n(&m->arch.vgicr[to].ctlr, __ATOMIC_RELAXED) & 1U) == 0U)
+            return false;
+        n = (u32)e - VGIC_LPI_BASE;
+        spin_lock(&m->vcpu[to].arch.spi_lock);
+        its->lpi_pend[to][n / 64U] |= 1ULL << (n % 64U);
+        spin_unlock(&m->vcpu[to].arch.spi_lock);
+        *woken |= 1U << to;
+        return true;
+    }
+    case CMD_CLEAR:
+        /* its pending state goes; one already in a list register stays,
+         * as one already delivered */
+        if (!ite_read(m, devid, event, &e, &a) || !lpi_ok((u32)e))
+            return false;
+        lpi_unpend(m, (u32)e);
+        return true;
     case CMD_INV:
         if (!ite_read(m, devid, event, &e, &a) || !lpi_ok((u32)e))
             return false;
@@ -289,7 +318,7 @@ static bool its_cmd(struct vm *m, const u64 c[4], bool *refill, bool *moved)
 }
 
 /* Run the queue from CREADR to CWRITER (ITS enabled, CBASER valid). */
-static void its_process(struct vm *m, bool *refill, bool *moved)
+static void its_process(struct vm *m, bool *refill, bool *moved, u32 *woken)
 {
     struct vits *its = &m->arch.its;
     u64 q = its->cbaser, size = ((q & 0xFFULL) + 1ULL) * 0x1000ULL;
@@ -307,7 +336,7 @@ static void its_process(struct vm *m, bool *refill, bool *moved)
 
         for (u32 i = 0; i < 4U && ok; i++)
             ok = its_mem(m, (q & ADDR_51_12) + its->creadr + 8ULL * i, &c[i], false);
-        if (!ok || !its_cmd(m, c, refill, moved))
+        if (!ok || !its_cmd(m, c, refill, moved, woken))
             its->cmd_err++;
         its->creadr = (its->creadr + 32ULL) % size;
     }
@@ -337,6 +366,7 @@ static int vits_mmio(struct mmio_access *acc, void *ctx)
     struct vits *its = &m->arch.its;
     u64 off = acc->offset & ~7ULL, sh = (acc->offset & 4ULL) * 8ULL;
     bool refill = false, moved = false;
+    u32 woken = 0U;
 
     spin_lock(&its->lock);
     u64 old = its_read(its, off);
@@ -349,13 +379,13 @@ static int vits_mmio(struct mmio_access *acc, void *ctx)
 
         if (off == GITS_CTLR) {
             its->ctlr = (u32)(v & GITS_CTLR_ENABLED);
-            its_process(m, &refill, &moved);
+            its_process(m, &refill, &moved, &woken);
         } else if (off == GITS_CBASER && off_now) {
             its->cbaser = v;
             its->creadr = 0;                   /* IHI0069: CBASER resets CREADR */
         } else if (off == GITS_CWRITER) {
             its->cwriter = v & 0xFFFE0ULL;     /* Offset [19:5] */
-            its_process(m, &refill, &moved);
+            its_process(m, &refill, &moved, &woken);
         } else if ((off == GITS_BASER0 || off == GITS_BASER1) && off_now) {
             its->baser[off == GITS_BASER1] = (v & ~(BASER_RO | BASER_INDIRECT)) |
                                               (old & BASER_RO);
@@ -374,6 +404,13 @@ static int vits_mmio(struct mmio_access *acc, void *ctx)
      * those with something pending (vgic_vm_refill). */
     if (refill)
         vgic_vm_reprio(m, (1U << VCPUS_PER_VM) - 1U);
+    /* INT: list, kick or wake the target, as an MSI does (vgic_inject_spi) */
+    if (woken != 0U) {
+        vgic_vm_reprio(m, woken);
+        for (u32 i = 0; i < (u32)VCPUS_PER_VM; i++)
+            if ((woken & (1U << i)) != 0U)
+                sched_wake(&m->vcpu[i]);
+    }
     return 0;
 }
 
