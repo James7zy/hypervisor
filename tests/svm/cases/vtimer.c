@@ -27,8 +27,10 @@
  * GICR_ISPENDR0 arrives, also while it is Active, and GICR_ICPENDR0
  * takes it back, also once EL2 has listed it from the timer's line. Last,
  * ICC_SGI0R_EL1 and ICC_ASGI1R_EL1 raise Group 0 SGIs only (DS=1): SGI 10,
- * Group 1 here, must come from neither, and from ICC_SGI1R_EL1 once. Then
- * HVC HC_GUEST_DONE.
+ * Group 1 here, must come from neither, and from ICC_SGI1R_EL1 once.
+ * Then an SGI and SPI 40 pended while Group 0, and an SGI pended while the
+ * distributor is off, each arrive straight from the write that makes them
+ * deliverable (IGROUPR0, IGROUPR1, GICD_CTLR). Then HVC HC_GUEST_DONE.
  *
  * Before the priority steps, SPI 40 routed to this vCPU: made pending by
  * GICD_ISPENDR while disabled and cancelled by GICD_ICPENDR, it must not
@@ -563,6 +565,38 @@ void SVM_ENTRY _start(void)
         ;
     if (g0none && g_sgin[10] == g0before + 1U)
         svm_puts("[svm] ICC_SGI0R/ASGI1R raise no Group 1 SGI, ICC_SGI1R does\n");
+
+    /* the write that makes a pending interrupt deliverable delivers it:
+     * nothing else exits to EL2 within the short window after it. */
+    volatile unsigned int *const gctlr = (volatile unsigned int *)GICD;
+    volatile unsigned int *const dgrp1 = (volatile unsigned int *)(GICD + 0x084UL);
+    const unsigned long me = 1UL << (aff & 0xFUL);
+    unsigned int g11 = g_sgin[11], g12 = g_sgin[12], gspi = g_spi, ok = 1U;
+
+    rd[0x080U / 4U] &= ~(1U << 11);         /* IGROUPR0: SGI 11 to Group 0 */
+    __asm__ volatile("msr ICC_SGI1R_EL1, %0\n\tisb" :: "r"((11UL << 24) | me));
+    *dgrp1 &= ~bit;                         /* IGROUPR1: SPI 40 to Group 0 */
+    gicd_w32(0x204UL, bit);                 /* ISPENDR1 */
+    const unsigned int gsave = *gctlr;
+    *gctlr = 0U;                            /* distributor off */
+    __asm__ volatile("msr ICC_SGI1R_EL1, %0\n\tisb" :: "r"((12UL << 24) | me));
+    for (volatile unsigned long i = 0; i < 2000000UL; i++)
+        ;
+    ok &= g_sgin[11] == g11 && g_sgin[12] == g12 && g_spi == gspi;
+    *gctlr = gsave;
+    for (volatile unsigned int i = 0; i < 1000U; i++)
+        ;
+    ok &= g_sgin[12] == g12 + 1U && g_sgin[11] == g11 && g_spi == gspi;
+    rd[0x080U / 4U] |= 1U << 11;
+    for (volatile unsigned int i = 0; i < 1000U; i++)
+        ;
+    ok &= g_sgin[11] == g11 + 1U && g_spi == gspi;
+    *dgrp1 |= bit;
+    for (volatile unsigned int i = 0; i < 1000U; i++)
+        ;
+    ok &= g_spi == gspi + 1U;
+    if (ok)
+        svm_puts("[svm] IGROUPR0, IGROUPR1 and GICD_CTLR writes deliver what they enable\n");
 
     svm_puts("[svm] signalling HVC done\n");
     svm_done(0);
