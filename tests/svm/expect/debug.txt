@@ -1,0 +1,17 @@
+[hv] Hello from EL2
+SVM: launching VMID=
+DEBUG: v0 OS lock locked at reset
+DEBUG: OSLAR unlocks it
+DEBUG: v0 breakpoint taken at target
+DEBUG: CPU_ON(vCPU1) == SUCCESS
+DEBUG: v1 fresh: vCPU0's breakpoint is not live
+DEBUG: v1 starts locked, with none of vCPU0's state
+DEBUG: vCPU0's breakpoint does not reach vCPU1
+DEBUG: v1 watchpoint taken, then the store done
+DEBUG: vCPU1 done
+DEBUG: v0 breakpoint survives the switches
+DEBUG: vCPU1's watchpoint does not reach vCPU0
+DEBUG: OS lock holds the breakpoint back
+DEBUG: unlocked, the breakpoint fires again
+DEBUG: v0 single step: one instruction
+SVM HVC: done (x1=0x0)
