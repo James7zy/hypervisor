@@ -49,6 +49,7 @@
 static volatile int g_fired;
 static volatile int g_off_spi;
 static volatile int g_self_spi;
+static volatile int g_stray_sgi;   /* SGI 6: sent only at a foreign affinity */
 static volatile unsigned long g_off_cpu, g_self_cpu;   /* Aff0 that took it */
 static volatile unsigned long sec_flag;   /* 1..6 handshake, see vCPU1 stub */
 
@@ -71,6 +72,9 @@ void svm_irq_handler(void)
             g_self_spi++;
         }
     }
+
+    if (intid == 6U)
+        g_stray_sgi++;
 
     if (intid == 5U) {                 /* B2 T5 wake SGI */
         svm_puts("SVM: vCPU1 took the SGI\n");
@@ -299,6 +303,15 @@ void SVM_ENTRY _start(void)
         /* let pCPU1 actually reach its blocked idle */
         for (volatile unsigned long i2 = 0; i2 < 50000000UL; i2++)
             ;
+        /* the same list at Aff1=1 and at range 1 names no vCPU of ours:
+         * SGI 6, which nothing else sends, so even a late delivery shows */
+        __asm__ volatile("msr ICC_SGI1R_EL1, %0" :: "r"((6UL << 24) | (1UL << 16) | 0x0002UL));
+        __asm__ volatile("msr ICC_SGI1R_EL1, %0" :: "r"((6UL << 24) | (1UL << 44) | 0x0002UL));
+        __asm__ volatile("isb");
+        for (volatile unsigned long i4 = 0; i4 < 50000000UL; i4++)
+            ;
+        check(sec_flag == 3UL && g_stray_sgi == 0,
+              "SVM: SGI at another affinity left vCPU1 blocked\n");
         __asm__ volatile(
             "msr ICC_SGI1R_EL1, %0"
             :: "r"((5UL << 24) | 0x0002UL));   /* INTID 5, target Aff0 bit 1 */
@@ -326,6 +339,7 @@ void SVM_ENTRY _start(void)
     for (volatile unsigned long i3 = 0; i3 < 20000000UL; i3++)
         ;                             /* room for a wrong second delivery */
     check(g_off_spi == 1 && g_off_cpu == 0, "SVM: SPI left in vCPU1's LR reached vCPU0\n");
+    check(g_stray_sgi == 0, "SVM: no SGI at another affinity was ever taken\n");
 
     /* An SPI routed to the OFF vCPU1 and made pending waits for it. */
     *(volatile unsigned long *)(GICD + 0x6000UL + 8UL * OFF_SPI) = 1UL;

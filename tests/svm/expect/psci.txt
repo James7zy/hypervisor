@@ -28,7 +28,9 @@ SVM: vCPU1 CPU_OFF
 SVM: AFFINITY_INFO(vCPU1) == OFF after CPU_OFF
 SVM: vCPU0 alive after sibling CPU_OFF
 SVM: SPI left in vCPU1's LR reached vCPU0
+SVM: no SGI at another affinity was ever taken
 SVM: vCPU1 blocking
+SVM: SGI at another affinity left vCPU1 blocked
 SVM: vCPU1 took the SGI
 SVM: SGI woke blocked vCPU1
 SVM: CPU_ON(vCPU1) re-ON == SUCCESS
