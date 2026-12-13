@@ -21,7 +21,7 @@ power-down 模型保持，重写是 M11 的事）。
 | `CPU_SUSPEND` (0x84000001/0xC4000001) | **KVM 先例**：虚拟机里电源状态是幻觉——standby 与 power_down 一律在 EL2 `wfi` 睡到有中断，不销毁调用者上下文；power_down 的 entry/context_id **忽略**（调用者上下文原样存活） | 醒后 `SUCCESS` |
 | `AFFINITY_INFO` (0x84000004/0xC4000004) | 只跟踪 vCPU 粒度：`lowest_affinity_level != 0` → `-2`；target Aff0 做 CPU_ON 同款校验（高位须 0、Aff0 < VCPUS_PER_VM），不合法 → `-2`；合法 → 查 `percpu[pcpu].online && !m->off` | ON=0 / OFF=1 |
 | `MIGRATE_INFO_TYPE` (0x84000006) | 无 trusted OS，多核安全 | `2`（TOS not present, MP；内核 `PSCI_0_2_TOS_MP`，bao `PSCI_TOS_NOT_PRESENT_MP` 同值） |
-| `SYSTEM_RESET2` (0x84000012/0xC4000012) | `reset_type > 1` → `-2`（0=warm/1=cold，DEN0022）；合法则与 `SYSTEM_RESET` 同路径（现模型 = VM 级 power-down，M11 重写） | 不返回 |
+| `SYSTEM_RESET2` (0x84000012/0xC4000012) | `reset_type > 1` → `-2`（0=warm/1=cold，DEN0022；1 是误读，PSCI 1.1 只定义 0，已由 [features-reset2](2026-12-12-arm-psci-features-reset2.md) 改成 `reset_type != 0` → `-2`）；合法则与 `SYSTEM_RESET` 同路径（现模型 = VM 级 power-down，M11 重写） | 不返回 |
 | `PSCI_FEATURES` | 追加上述四组（32/64 编码都答 SUCCESS） | SUCCESS / NOT_SUPPORTED |
 | `SMCCC_VERSION` (0x80000000) | 与 PSCI 1.1 配套 | `0x10001`（SMCCC v1.1） |
 | `SMCCC_ARCH_FEATURES` (0x80000001) | 查询自身与 `SMCCC_VERSION` → 0（支持）；其余（TRNG、ARCH_SOC_ID 等）→ NOT_SUPPORTED | 0 / -1 |
