@@ -164,6 +164,9 @@
 > **HSM-003 修订（2026-12-04）**：DM 启动的 VM 可以在 start 之前声明 vCPU 亲和与实时（ABI 1.8，`HC_VM_SET_AFFINITY`、
 > ioctl 28、`hyper-dm --cpu_affinity 3,2 [--rtvm]`）。post-launched VM 在 create 时拿到板级配置的一份可写副本
 > （`vm_lifecycle.c` 的 `launch_cfg`），亲和直接写进 `vcpu_pcpu`，所有读 `m->config` 的地方不变。
+> **每 VM vCPU 数（2026-12-13）**：`vm_config.nr_vcpus` 是 guest 看到的 CPU 数，`VCPUS_PER_VM` 只是槽位容量。
+> 超出数量的槽永远 OFF，guest 看不到对应的重分发器帧、PSCI 目标和 ITS 集合目标；`HC_VM_SET_AFFINITY` 的
+> `a3` 可以给出 1..容量。现有配置都是 2。见 [spec](../../superpowers/specs/2026-12-13-per-vm-vcpu-count.md)。
 > - 校验（`affinity_check`）：设置时查一次，start 时再查一次，由 `affinity_lock` 串行。
 >   拒绝：超出范围、Service VM 的 pCPU、RT VM 的 pCPU、RT 与任何其他 VM 共用 pCPU、不在 CREATED 状态。
 > - 实时 VM 的 vCPU 各自独占一个 pCPU，`sched_loop` 不为它设 10 ms 量子。仍是同一个调度器，没有 noop 调度器。
@@ -485,6 +488,7 @@ classDiagram
         size_t mem_size
         vm_config_arch arch
         u8 vcpu_pcpu[VCPUS_PER_VM]
+        u8 nr_vcpus
         uintptr_t vuart_base
         u32 vuart_irq
         uintptr_t vwdt_base
