@@ -86,10 +86,15 @@ void gic_spi_route(u32 intid, u32 pcpu) { check(intid >= 32U && intid < 1020U &&
 void sched_wake(struct vcpu *v) { wakes++; check(vcpu_ok(v)); }
 void vgic_activate(u32 base, u32 mask) { (void)mask; check(base < 1024U && (base % 32U) == 0U); }
 void vgic_vtimer_set_pending(struct vcpu *v, bool pending) { (void)v; (void)pending; }
-/* the MMIO path only ever unmasks (the guest enabling PPI 27) */
+/* [0] unmasks (ISENABLER0 bit 27), [1] masks (ICENABLER0 bit 27): a mask
+ * only for the writer's own frame, on its own pCPU -- the frame's pCPU may
+ * run another VM's vCPU */
+static u32 vt_masks[2];
 void vgic_vtimer_mask(struct vcpu *v, u32 pcpu, bool mask)
 {
-    check(vcpu_ok(v) && pcpu < (u32)NR_CPUS && !mask);
+    check(vcpu_ok(v) && pcpu < (u32)NR_CPUS &&
+          (!mask || (v == current_vcpu() && pcpu == current_vcpu_id())));
+    vt_masks[mask ? 1 : 0]++;
 }
 /* it writes this pCPU's live list registers: only ever the current vCPU */
 void vgic_flush(struct vcpu *v) { check(v == current_vcpu()); }
@@ -231,6 +236,7 @@ int main(void)
             bad++;
     }
     TEST_ASSERT(bad == 0U && calls > 100000U && kicks > 100U && wakes > 10U);
+    TEST_ASSERT(vt_masks[0] != 0U && vt_masks[1] != 0U);   /* both bit-27 writes reached */
 
     printf("vgic_mmio %s (%d assertions, %u checked calls)\n", tests_failed ? "FAIL" : "PASS",
            tests_run, calls);

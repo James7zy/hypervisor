@@ -33,5 +33,6 @@ SVM: launching VMID=
 [svm] ICC_SGI0R/ASGI1R raise no Group 1 SGI, ICC_SGI1R does
 [svm] IGROUPR0, IGROUPR1 and GICD_CTLR writes deliver what they enable
 [svm] a listed IRQ made undeliverable is retracted, kept pending, and comes once re-enabled
+[svm] a disabled vtimer PPI is held while the timer fires, and comes once enabled
 [svm] signalling HVC done
 SVM HVC: done

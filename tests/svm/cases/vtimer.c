@@ -34,7 +34,9 @@
  * with IRQs masked, SPI 40 disabled by GICD_ICENABLER1 or moved to Group 0,
  * an SGI disabled by GICR_ICENABLER0 or moved to Group 0, one with
  * GICD_CTLR off: each is not taken once IRQs open, still reads pending,
- * and arrives once re-enabled.
+ * and arrives once re-enabled. Last, the vtimer PPI disabled by
+ * GICR_ICENABLER0 does not arrive when the timer fires, and does once
+ * GICR_ISENABLER0 enables it again (the line is still high).
  * Then HVC HC_GUEST_DONE.
  *
  * Before the priority steps, SPI 40 routed to this vCPU: made pending by
@@ -657,6 +659,26 @@ void SVM_ENTRY _start(void)
     }
     if (rok)
         svm_puts("[svm] a listed IRQ made undeliverable is retracted, kept pending, and comes once re-enabled\n");
+
+    unsigned int vt = g_timer, vtok = 1U;
+    unsigned long cntv;
+    rd[0x180U / 4U] = 1U << VTIMER_INTID;   /* GICR_ICENABLER0: PPI 27 off */
+    arm_timer(freq);
+    cntv = 0UL;
+    for (unsigned long spins = 200000000UL;  /* ISTATUS: the timer fired */
+         (cntv & 4UL) == 0UL && g_timer == vt && --spins; )
+        __asm__ volatile("mrs %0, CNTV_CTL_EL0" : "=r"(cntv));
+    for (volatile unsigned long i = 0; i < 2000000UL; i++)
+        ;                                   /* room for a wrong delivery */
+    vtok &= (cntv & 4UL) != 0UL && g_timer == vt;
+    rd[0x100U / 4U] = 1U << VTIMER_INTID;   /* GICR_ISENABLER0: on again */
+    for (unsigned long spins = 200000000UL; g_timer == vt && --spins; )
+        ;
+    for (volatile unsigned long i = 0; i < 2000000UL; i++)
+        ;                                   /* room for a duplicate */
+    vtok &= g_timer == vt + 1U;
+    if (vtok)
+        svm_puts("[svm] a disabled vtimer PPI is held while the timer fires, and comes once enabled\n");
 
     svm_puts("[svm] signalling HVC done\n");
     svm_done(0);
