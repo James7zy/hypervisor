@@ -45,6 +45,7 @@
 | SP_EL0 / TPIDR_EL0 | 保存（片 C T1b 补入） | 保存 | 保存 | 一致；SP_EL0 是 Linux 的 `current`，跨 VM 共享必须保存；ctxsw 已加全值 canary |
 | ELR_EL1 / SPSR_EL1 | 保存（片 C T1b 补入） | 保存 | 保存 | 一致；guest EL1 异常处理中途被切走时的返回现场 |
 | PAR_EL1 | 保存（片 C T1b 补入） | 保存 | 保存 | 一致；AT 指令结果 |
+| CSSELR_EL1 | 保存（2026-12-13 补入） | 未保存（1:1 不切换） | 未保存 | **差异**：本仓 vCPU 共享 pCPU，须切换；原表漏列。TID2 不置位时 guest 可写，决定 CCSIDR_EL1 读哪一级缓存，已由 [CSSELR 切换](../superpowers/specs/2026-12-13-arm-switch-csselr.md) 补上 |
 
 已知缺口三件（AMAIR/PAC/CNTKCTL_EL1）挂 ADR-0019 已知缺口条目，触发条件分别为：
 首个 AMAIR 消费者 / 片 C 共享 Linux / EL2 背景定时器重设计。

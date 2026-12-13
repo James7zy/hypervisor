@@ -135,7 +135,8 @@ flowchart TB
     CNTP 的 guest（Linux 用 CNTV）。
   - RK3588 A76/A55 推测性 AT 勘误（1165522/1530923）：切换路径未做勘误要求的序列。触发 =
     RK3588 bring-up。
-  - `AMAIR_EL1`、`AFSR0/1_EL1`、`CSSELR_EL1` 未保存。触发 = 首个消费者（Linux 的 CSSELR 只在
+  - `AMAIR_EL1`、`AFSR0/1_EL1`、~~`CSSELR_EL1`~~ 未保存（`CSSELR_EL1` 已于 2026-12-13 由
+    [CSSELR 切换](../superpowers/specs/2026-12-13-arm-switch-csselr.md) 补上）。触发 = 首个消费者（Linux 的 CSSELR 只在
     cacheinfo 初始化时写，读 CCSIDR 前现写现用）。
   - `ICC_RPR_EL1` 的 TC trap 仍返回常量 0，不代表真实 running priority。触发 = 首个依赖
     RPR 值作逻辑判断的 guest；本轮 active IRQ 测试直接验证 IAR 投递，不借此 stub 判断 AP。
