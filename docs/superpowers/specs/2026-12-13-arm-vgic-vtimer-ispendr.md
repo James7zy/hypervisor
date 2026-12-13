@@ -24,7 +24,7 @@ GIC 架构要求写 ISPENDR 让中断进入 pending，写 ICPENDR 撤销。Linux
 | 空闲（Invalid） | `vgic_inject_sw` 写一个软件 pending 的 LR0，不碰物理 PPI | 无事可做 |
 | 软件槽（HW=0） | 加上 Pending 位：Active 变成 Active + Pending | 去掉 Pending 位 |
 | HW 槽且只 Active | 用 `gic_ppi_set_pending` 置物理 PPI 27 的 pending（见下） | 清掉物理 PPI 27 的 pending |
-| HW 槽且 pending | 已经 pending，不用做 | 不动（`shortcut:`，见「不做」） |
+| HW 槽且 pending | 已经 pending，不用做 | 不动（`shortcut:`，见「不做」；后来改为置 Invalid 并去激活物理中断） |
 
 HW=1 的 LR 不能同时 Active + Pending，pending 只能留在物理侧。guest 去激活时（EOImode=0 经 HW 链接，EOImode=1 经陷入的 DIR 和 `gic_deactivate`），物理中断变成只 pending，随即再次触发，经原来的 timer 路径（`vgic_inject_hw`）注入。`gic_ppi_set_pending` 照 `gic_ppi_set_active` 带一个布尔参数，置位或清除。
 
@@ -50,7 +50,7 @@ LR0 空闲时不用物理 pending，原因是物理 PPI 的 pending 属于 pCPU�
 
 - 写别的 vCPU 的 GICR 帧：仍然忽略（`shortcut:`），因为它的 LR0 不在这个 pCPU 上。
 - HW 槽 Active 时借用的物理 pending：vCPU 在 guest 去激活之前被换下、CPU_OFF 或 VM 重启，这个 pending 会留给这个 pCPU 上接下来运行的上下文，表现为一次多余的 timer 中断，独占 pCPU 时也会发生（`shortcut:`）。要彻底解决，得在 `vgic_save` 和 `vgic_cpu_off` 里与 active 状态一起保存、清除它。
-- `ICPENDR0` 撤不掉已经列进 LR0 的 HW pending：列进 LR 的中断不随电平线回落，guest 关掉 timer 后再撤销，仍会收到一次 ISTATUS=0 的 timer 中断（`shortcut:`）。原来 `ICPENDR0` 对第 27 位什么都不做，所以不是回归。KVM（`vgic_hw_irq_cpending`）会清掉它并去激活物理中断，这里要做就是把 LR0 置 Invalid 再 `gic_deactivate`，电平仍高时会在 eret 后重新列入。
+- `ICPENDR0` 撤不掉已经列进 LR0 的 HW pending：列进 LR 的中断不随电平线回落，guest 关掉 timer 后再撤销，仍会收到一次 ISTATUS=0 的 timer 中断（`shortcut:`）。原来 `ICPENDR0` 对第 27 位什么都不做，所以不是回归。KVM（`vgic_hw_irq_cpending`）会清掉它并去激活物理中断，这里要做就是把 LR0 置 Invalid 再 `gic_deactivate`，电平仍高时会在 eret 后重新列入。已由 [撤销已列入的 vtimer 一片](2026-12-13-arm-vgic-vtimer-icpendr-hw.md) 补上。
 - HW 槽 Active 时清物理 pending 这一支没有用例，也没有变异；第 3 步走的是软件槽。
 - 借用的物理 pending 在 `GICR_ISPENDR0` 的读回里看不到：`vgic_ppi_state` 只看 LR。KVM 对 HW 中断会读物理状态。
 - 只测了 EOImode=1（DIR 陷入）。EOImode=0 时经 HW 链接去激活物理中断，与 timer 的正常路径相同，没有单独的用例。
