@@ -47,7 +47,7 @@ sequenceDiagram
 
 ## 不做
 
-- 路由到 OFF 的 vCPU：pending 会在它 CPU_ON 时被 `vgic_init` 清掉（Linux 只路由到在线 CPU）。
+- 路由到 OFF 的 vCPU：pending 会在它 CPU_ON 时被 `vgic_init` 清掉（Linux 只路由到在线 CPU）。已由 [OFF pending 一片](2026-12-11-arm-vgic-off-pending.md) 补上：pending 保留到 CPU_ON。
 - 改路由时已在旧 vCPU LR 里的 SPI（pending 或 active）留在原处完成；若旧 vCPU 随后 CPU_OFF，
   下一次 CPU_ON 的 `vgic_init` 会清掉它（电平线会停在 asserted、再也收不到 EOI）。没有 guest CPU
   热插拔时不会发生；代码处有 `ponytail:` 注释，触发条件是热插拔或 RK3588 bring-up。（关卡②评审 I1）
