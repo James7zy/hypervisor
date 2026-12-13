@@ -84,6 +84,9 @@ struct vm {
      * from its boot image (vm_restart): the pause word that request made
      * (never 0); cleared when done or overruled. */
     u64                    restart;
+    /* bytes of RAM vm_restart has still to put back: it does one
+     * time budget per call, the slot EMPTY in between. 0: none. */
+    u64                    scrub_left;
     /* this VM's MMIO trap-and-emulate bus; its port I/O
      * bus, the same region table keyed by port (x86 only fills it). */
     struct mmio_bus        mmio;
@@ -223,9 +226,12 @@ void vm_guest_stop(struct vm *m, u32 event);
 /* once every pCPU of m confirmed its pause, put a VM whose reset
  * request is pending back to how it booted -- destroy, zero its RAM,
  * restore its boot image, create, start -- and clear the request.
+ * The RAM comes back about 2 ms of work per call, so the caller's pCPU
+ * runs its other vCPUs in between.
  * VM_LC_OK: restarted, vCPU0 RUNNABLE (the caller queues it); EBUSY: not
- * confirmed yet; else the request was dropped (the Service VM paused it
- * no longer, reset or destroyed it) or the rebuild failed. */
+ * confirmed yet, or RAM still to put back (call again); else the request
+ * was dropped (the Service VM paused it no longer, reset or destroyed it)
+ * or the rebuild failed. */
 int  vm_restart(struct vm *m);
 /* A boot window inside the VM's own RAM, kept where no static VM's RAM is:
  * vm_init refuses to boot otherwise. */

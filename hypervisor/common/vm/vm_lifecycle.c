@@ -102,7 +102,8 @@ static int create_locked(struct vm *m, const struct vm_config *cfg)
 int vm_create(struct vm *m, const struct vm_config *cfg)
 {
     vm_lc_lock(m);
-    int rc = create_locked(m, cfg);
+    /* EMPTY while vm_restart puts its RAM back: not the Service VM's yet */
+    int rc = m->scrub_left != 0U ? VM_LC_EBUSY : create_locked(m, cfg);
     vm_lc_unlock(m);
     return rc;
 }
@@ -200,8 +201,8 @@ static int teardown_check(struct vm *m)
 {
     if (vm_is_service(m))
         return VM_LC_EPERM;
-    if (m->lc == VM_LC_EMPTY)
-        return VM_LC_EINVAL;
+    if (m->lc == VM_LC_EMPTY)           /* or rebooting: retry, then it is back */
+        return m->scrub_left != 0U ? VM_LC_EBUSY : VM_LC_EINVAL;
     if (m->lc == VM_LC_STARTED && !stopped(m))
         return VM_LC_EBUSY;
     return VM_LC_OK;
@@ -287,12 +288,89 @@ bool vm_boot_image_ok(const struct vm_config *cfg)
     return true;
 }
 
+/* The RAM as it booted, in VM_SCRUB_CHUNK steps: the window copied back
+ * from the kept image, the rest zeroed, cleaned (it boots MMU off). One
+ * call does steps for up to VM_SCRUB_BUDGET_US, then returns to the
+ * scheduler: a step's cost is not fixed -- on TCG a store to a page the
+ * guest ran code from is slow, 2 MB of kernel text took about 1 s. */
+#ifndef VM_SCRUB_CHUNK
+#define VM_SCRUB_CHUNK (64UL << 10)
+#endif
+#define VM_SCRUB_BUDGET_US 2000U
+
+/* [at, at + n) of the RAM; false: it cannot be mapped.
+ * shortcut: a map and unmap (a broadcast TLBI on arm64) per 64 KB step;
+ * map the budget's span once if that shows on hardware. */
+static bool scrub_chunk(const struct vm_config *cfg, u64 at, u64 n)
+{
+    u64 b0 = cfg->boot_off, b1 = cfg->boot_off + cfg->boot_len;
+    u8 *ram = cpu_arch_map_ram(cfg->ram_pa + at, n);
+
+    if (ram == NULL)
+        return false;
+    for (u64 o = at; o < at + n;) {     /* split at the window's edges */
+        u64 e = o < b0 ? b0 : o < b1 ? b1 : at + n;
+
+        if (e > at + n)
+            e = at + n;
+        if (o >= b0 && o < b1)
+            __builtin_memcpy(ram + (o - at),
+                             (const void *)(cfg->boot_copy_pa + (o - b0)), e - o);
+        else
+            __builtin_memset(ram + (o - at), 0, e - o);
+        o = e;
+    }
+    cpu_arch_dcache_clean(ram, n);
+    cpu_arch_unmap_ram(ram, n);
+    return true;
+}
+
+/* Steps for up to the budget (one step when the timer frequency is
+ * unknown, 0); the VM is created before scrub_left drops to 0, so
+ * vm_all_off sees it on throughout. */
+static int scrub_step(struct vm *m)
+{
+    const struct vm_config *cfg = m->config;
+    u64 t0 = cpu_arch_now();
+    u64 budget = cpu_arch_timer_freq() * VM_SCRUB_BUDGET_US / 1000000U;
+    u64 left = m->scrub_left;
+    int rc;
+
+    do {
+        u64 n = left < VM_SCRUB_CHUNK ? left : VM_SCRUB_CHUNK;
+
+        if (!scrub_chunk(cfg, cfg->mem_size - left, n)) {
+            /* unmappable: left off, as a failed create leaves it */
+            __atomic_store_n(&m->scrub_left, 0, __ATOMIC_RELEASE);
+            return VM_LC_EINVAL;
+        }
+        left -= n;
+    } while (left != 0U && cpu_arch_now() - t0 < budget);
+    if (left != 0U) {
+        __atomic_store_n(&m->scrub_left, left, __ATOMIC_RELEASE);
+        return VM_LC_EBUSY;
+    }
+    rc = create_locked(m, cfg);
+    if (rc == VM_LC_OK) {
+        /* as vm_start; before scrub_left drops, for vm_all_off */
+        __atomic_store_n(&m->vcpu[0].state, VCPU_RUNNABLE, __ATOMIC_RELEASE);
+        m->lc = VM_LC_STARTED;
+    }
+    __atomic_store_n(&m->scrub_left, 0, __ATOMIC_RELEASE);
+    return rc;
+}
+
 int vm_restart(struct vm *m)
 {
     const struct vm_config *cfg = m->config;
     int rc;
 
     vm_lc_lock(m);
+    if (m->scrub_left != 0U) {
+        rc = scrub_step(m);
+        vm_lc_unlock(m);
+        return rc;
+    }
     u64 want = __atomic_load_n(&m->restart, __ATOMIC_ACQUIRE);
 
     if (want == 0U) {
@@ -304,29 +382,19 @@ int vm_restart(struct vm *m)
     } else if (!stopped(m)) {
         vm_lc_unlock(m);
         return VM_LC_EBUSY;             /* a pCPU has yet to confirm */
-    } else if ((rc = destroy_locked(m)) == VM_LC_OK) {
-        u8 *ram = cpu_arch_map_ram(cfg->ram_pa, cfg->mem_size);
-        size_t end = cfg->boot_off + cfg->boot_len;
-
+    } else {
         /* Nothing of the last boot survives (the static half): the
-         * window is overwritten, the rest zeroed.
-         * shortcut: done in one go with IRQs masked (about 1 s for 256 MB
-         * on TCG), stalling this pCPU's other vCPUs; split it into chunks
-         * that yield once a latency-bound VM shares the pCPU. */
-        if (ram != NULL) {
-            __builtin_memcpy(ram + cfg->boot_off,
-                             (const void *)cfg->boot_copy_pa, cfg->boot_len);
-            __builtin_memset(ram, 0, cfg->boot_off);
-            __builtin_memset(ram + end, 0, cfg->mem_size - end);
-            cpu_arch_dcache_clean(ram, cfg->mem_size);   /* it boots MMU off */
-            cpu_arch_unmap_ram(ram, cfg->mem_size);
-        }
-        /* Unmappable: left off, as a failed create leaves it. */
-        rc = ram == NULL ? VM_LC_EINVAL : create_locked(m, cfg);
-        if (rc == VM_LC_OK) {
-            m->vcpu[0].state = VCPU_RUNNABLE;        /* as vm_start */
-            m->lc = VM_LC_STARTED;
-        }
+         * window is overwritten, the rest zeroed -- a budget's worth now,
+         * the rest on later calls, each from this pCPU's scheduler loop
+         * with IRQs masked (256 MB at once held it seconds on TCG).
+         * Destroyed first, so its devices are quiet; EMPTY until the RAM
+         * is back. scrub_left is set before destroy clears the request
+         * and cleared after create, so vm_all_off never sees it off. */
+        __atomic_store_n(&m->scrub_left, cfg->mem_size, __ATOMIC_RELEASE);
+        if ((rc = destroy_locked(m)) == VM_LC_OK)
+            rc = scrub_step(m);
+        else
+            __atomic_store_n(&m->scrub_left, 0, __ATOMIC_RELEASE);
     }
     __atomic_store_n(&m->restart, 0, __ATOMIC_RELEASE);
     vm_lc_unlock(m);
@@ -356,7 +424,8 @@ static bool vm_all_off(void)
 {
     __atomic_thread_fence(__ATOMIC_SEQ_CST);
     for (u32 i = 0; i < (u32)NR_VMS; i++) {
-        if (__atomic_load_n(&vm[i].restart, __ATOMIC_ACQUIRE) != 0U)
+        if (__atomic_load_n(&vm[i].restart, __ATOMIC_ACQUIRE) != 0U ||
+            __atomic_load_n(&vm[i].scrub_left, __ATOMIC_ACQUIRE) != 0U)
             return false;
         for (u32 j = 0; j < (u32)VCPUS_PER_VM; j++)
             if (__atomic_load_n(&vm[i].vcpu[j].state, __ATOMIC_ACQUIRE) != VCPU_OFF)

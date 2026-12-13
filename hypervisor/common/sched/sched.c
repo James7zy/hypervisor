@@ -215,7 +215,8 @@ static bool sched_pause_safe_point(u32 pcpu, struct vcpu *prev)
 static bool restart_pending(u32 pcpu)
 {
     for (u32 i = 0; i < NR_VMS; i++)
-        if (__atomic_load_n(&vm[i].restart, __ATOMIC_ACQUIRE) &&
+        if ((__atomic_load_n(&vm[i].restart, __ATOMIC_ACQUIRE) ||
+             __atomic_load_n(&vm[i].scrub_left, __ATOMIC_ACQUIRE)) &&
             vm[i].config->vcpu_pcpu[0] == pcpu)
             return true;
     return false;
@@ -231,7 +232,8 @@ static bool restart_poll(u32 pcpu, const struct vcpu *prev)
         struct vm *m = &vm[i];
         int rc;
 
-        if (!__atomic_load_n(&m->restart, __ATOMIC_ACQUIRE) ||
+        if ((!__atomic_load_n(&m->restart, __ATOMIC_ACQUIRE) &&
+             !__atomic_load_n(&m->scrub_left, __ATOMIC_ACQUIRE)) ||
             m->config->vcpu_pcpu[0] != pcpu || (rc = vm_restart(m)) == VM_LC_EBUSY)
             continue;
         if (rc == VM_LC_OK) {
