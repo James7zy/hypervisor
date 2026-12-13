@@ -30,5 +30,5 @@ guest 在 LR0 是 Active 的 HW 槽时写 `GICR_ISPENDR0` 第 27 位，pending �
 
 ## 不做
 
-- vCPU 被换下（共享 pCPU 的时间片切换），或没有经过自己的 CPU_OFF 就停下（VM 关机、重启，出错后被停驻）之后，这个 pCPU 先恢复的是另一个已启动的 vCPU：锁存仍会泄漏给那个 vCPU（`shortcut:`）。要在 `vgic_save` 里保存、清除锁存，在 `vgic_restore` 里恢复，但读到的 pending 分不清是锁存还是电平。全新加载时，换下的 vCPU 留下的锁存会被丢掉；它本来也会丢失，所以不是回归。
+- vCPU 被换下（共享 pCPU 的时间片切换），或没有经过自己的 CPU_OFF 就停下（VM 关机、重启，出错后被停驻）之后，这个 pCPU 先恢复的是另一个已启动的 vCPU：锁存仍会泄漏给那个 vCPU（`shortcut:`）。要在 `vgic_save` 里保存、清除锁存，在 `vgic_restore` 里恢复，但读到的 pending 分不清是锁存还是电平。全新加载时，换下的 vCPU 留下的锁存会被丢掉；它本来也会丢失，所以不是回归。已由 [随 vCPU 换下、换回一片](2026-12-13-arm-vtimer-pend-switch.md) 补上；那一片改由 `vgic_restore` 按 `timer_ppi_pend` 写物理 pending，本片的两处清除随之删掉。
 - VM 重启这一路没有单独的用例。
