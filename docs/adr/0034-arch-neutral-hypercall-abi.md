@@ -82,7 +82,7 @@ flowchart LR
 - `vm_arch_mem_region` 钩子的 `read_only` 参数改成属性字 `prot`（片 B），契约表同步。HSM 的 MAP 现在显式传
   R/W/X + WB（旧语义“MAP 隐含 RW、可执行”），行为不变。
 - `HC_VM_IRQLINE` 的电平语义使 DM 可以驱动电平线（ADR-0033 的重采样第一次有了软件来源）。
-  **已知缺口（片 A 关卡②，major，记录不修）**：arm64 的 vGIC 还没有在 guest EOI 软件（HW=0）电平线时
+  **已知缺口（片 A 关卡②，major，记录不修；已由 [arm64 电平线重采样一片](../superpowers/specs/2026-12-03-hv042-arm-b-level-resample-design.md) 补上，2026-12-03：guest EOI 软件电平线后经 `virq_eoi` 重采样）**：arm64 的 vGIC 还没有在 guest EOI 软件（HW=0）电平线时
   调 `virq_eoi`，所以 DM 一直拉高的线在 EOI 后不会再次投递，HIGH 在 arm64 上暂时等于“上升沿”。
   ABI 语义不受影响（修复全在 arm64 内部），代码处有 `ponytail:` 注释，后续票跟踪；触发条件是第一个
   使用电平线的 DM 设备（arm64 的 virtio-mmio 是边沿，不触发）。
