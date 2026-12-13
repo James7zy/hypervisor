@@ -131,6 +131,12 @@ deactivate 并屏蔽物理 PPI。屏蔽记在这个 vCPU 上（`timer_ppi_masked
 `vgic_restore` 按切入 vCPU 自己的值写物理 enable（按 pCPU 缓存，状态不变时不写），
 共享 pCPU 的其它 vCPU 不受影响。guest 之后写虚拟 PPI-27 enable 时，
 `vgicr_write_sgi → vgic_vtimer_mask()` 清掉屏蔽、重新启用物理 PPI；fresh load 也清掉。
+guest 写 `GICR_ICENABLER0` 关掉 PPI 27 时用同一个屏蔽：定时器照样触发，线保持拉高，
+等 `ISENABLER0` 解除屏蔽才送达（[spec](../../superpowers/specs/2026-12-13-arm-vtimer-disable.md)）。
+只有写自己的帧才立即屏蔽物理 PPI；写别的 vCPU 的帧只记在那个 vCPU 上，等它下一次切入时由
+`vgic_restore` 套用——那个 pCPU 上此刻可能正跑着别的 VM 的 vCPU。定时器 PPI 到来时，
+handler 先看当前 vCPU 的屏蔽标志：已屏蔽就不送达、重新屏蔽（物理 PPI 被别的 vCPU 的
+`ISENABLER0` 远程打开，或别帧写的屏蔽尚未套用时会这样），线保持拉高。
 
 ## 4. SPI：锁、发布与跨核通知
 
