@@ -196,6 +196,8 @@ static u64 psci_features(u32 fn)
     case PSCI_CPU_OFF:
     case PSCI_CPU_SUSPEND_32:
     case PSCI_CPU_SUSPEND_64:
+    case PSCI_CPU_ON_32:
+    case PSCI_CPU_ON_64:
     case PSCI_AFFINITY_INFO_32:
     case PSCI_AFFINITY_INFO_64:
     case PSCI_MIGRATE_INFO_TYPE:
@@ -257,9 +259,11 @@ void psci_handle(struct arch_regs *regs)
         break;
     case PSCI_SYSTEM_RESET2_32:
     case PSCI_SYSTEM_RESET2_64:
-        /* reset_type: 0 = SYSTEM_WARM_RESET, 1 = SYSTEM_COLD_RESET
-         * (DEN0022 5.13); anything else is INVALID_PARAMETERS. */
-        if (regs->x[1] > 1ULL) {
+        /* reset_type: only 0 = SYSTEM_WARM_RESET is architectural
+         * (PSCI 1.1); 1..0x7FFFFFFF are reserved and we have no vendor
+         * types, so anything else is INVALID_PARAMETERS. reset_type is a
+         * uint32 in both forms, as TF-A and KVM read it. */
+        if ((u32)regs->x[1] != 0U) {
             regs->x[0] = PSCI_RET_INVALID_PARAMETERS;
             break;
         }
