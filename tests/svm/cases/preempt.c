@@ -28,6 +28,12 @@
  * back on vCPU0, the deactivate must bring the pended one, once, and not
  * again after one more switch.
  *
+ * Last, a list register saved by a switch-out: vCPU1 masks IRQs, sends
+ * itself SGI 3 (listed in its LR) and is switched out; vCPU0 reads
+ * vCPU1's GICR_ISPENDR0 (pending, from the saved list), clears it with
+ * GICR_ICPENDR0 (not pending any more), and vCPU1, back and unmasked,
+ * must not take SGI 3.
+ *
  * Run: make test-qemu-preempt   (in the `test` aggregate since slice D)
  */
 #include "../svm_lib.h"
@@ -41,6 +47,7 @@
 #define CANARY(i) ((unsigned long)0xD11E0000UL + (i))
 
 #define VTIMER_INTID 27U
+#define SGI_SAVED    3U
 
 static volatile int v1_ran;
 static volatile int v1_gic;            /* vCPU1's interface is on */
@@ -49,6 +56,10 @@ static volatile int v1_checked;        /* vCPU1 ran after that */
 static volatile int v0_took;           /* vCPU0 took it back */
 static volatile int v1_again;          /* vCPU1 ran once more after that */
 static volatile int g_t0, g_t1;        /* vtimer interrupts per vCPU */
+static volatile int v1_sgi_listed;     /* vCPU1's SGI 3 is in its LR */
+static volatile int v0_cleared;        /* vCPU0 cleared it from afar */
+static volatile int v1_sgi_done;       /* vCPU1 unmasked and waited */
+static volatile int g_s1;              /* SGI 3 taken by vCPU1 */
 
 void svm_irq_handler(void)
 {
@@ -63,6 +74,8 @@ void svm_irq_handler(void)
         else
             g_t1++;
     }
+    if ((iar & 0xFFFFFFUL) == SGI_SAVED)
+        g_s1++;
     if ((iar & 0xFFFFFFUL) != 1023UL) {
         __asm__ volatile("msr ICC_EOIR1_EL1, %0" :: "r"(iar));
         __asm__ volatile("msr ICC_DIR_EL1, %0"   :: "r"(iar));
@@ -91,6 +104,20 @@ static void v1_main(void)
     while (!v0_took)
         __asm__ volatile("yield");
     v1_again = 1;
+
+    volatile unsigned int *rd1 = (volatile unsigned int *)(0x080A0000UL + 0x20000UL + 0x10000UL);
+    __asm__ volatile("msr daifset, #2\n\tisb");
+    __asm__ volatile("msr ICC_SGI1R_EL1, %0\n\tisb"
+                     :: "r"(((unsigned long)SGI_SAVED << 24) | (1UL << 1)));
+    while ((rd1[0x200U / 4U] & (1U << SGI_SAVED)) == 0U)
+        ;                               /* listed for this vCPU */
+    v1_sgi_listed = 1;
+    while (!v0_cleared)
+        __asm__ volatile("yield");      /* masked: the tick switches */
+    __asm__ volatile("msr daifclr, #2\n\tisb");
+    for (unsigned long i = 0; i < V1_SPINS; i++)
+        __asm__ volatile("yield");      /* room for a wrong delivery */
+    v1_sgi_done = 1;
     for (;;)
         __asm__ volatile("yield");
 }
@@ -174,5 +201,17 @@ void SVM_ENTRY _start(void)
     if (v1_checked && v1_again && (iar & 0xFFFFFFUL) == VTIMER_INTID &&
         g_t1 == 0 && took == 1U && g_t0 == 1)
         svm_puts("PREEMPT: a vtimer pended while Active stays with v0 across a switch\n");
+
+    volatile unsigned int *rd1 = (volatile unsigned int *)(0x080A0000UL + 0x20000UL + 0x10000UL);
+    for (spins = V0_SPINS; !v1_sgi_listed && spins-- > 0; )
+        __asm__ volatile("yield");      /* vCPU1 lists SGI 3, then is switched out */
+    unsigned int seen = (rd1[0x200U / 4U] >> SGI_SAVED) & 1U;
+    rd1[0x280U / 4U] = 1U << SGI_SAVED;                 /* ICPENDR0 */
+    unsigned int gone = ((rd1[0x200U / 4U] >> SGI_SAVED) & 1U) == 0U;
+    v0_cleared = 1;
+    for (spins = V0_SPINS; !v1_sgi_done && spins-- > 0; )
+        __asm__ volatile("yield");
+    if (v1_sgi_listed && seen == 1U && gone && v1_sgi_done && g_s1 == 0)
+        svm_puts("PREEMPT: GICR_ICPENDR0 clears an SGI in a switched-out vCPU's saved LR\n");
     svm_done(0);
 }
