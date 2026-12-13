@@ -61,6 +61,7 @@ void secondary_main(u32 id)
     MDCR_EL2_INIT();                     /* as cpu_arch_init */
     VPIDR_EL2_INIT();                    /* as cpu_arch_init */
     HCRX_EL2_INIT();                     /* as cpu_arch_init */
+    FGT_EL2_INIT();                      /* as cpu_arch_init */
 
     const unsigned long rd  = BOARD_GIC_RDIST_BASE + (unsigned long)id * GICR_STRIDE;
     const unsigned long sgi = rd + GICR_SGI_OFFSET;

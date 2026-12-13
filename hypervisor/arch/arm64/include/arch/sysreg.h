@@ -93,4 +93,34 @@ static inline bool cpu_has_s2fwb(void)
         SYSREG_WRITE(S3_4_C1_C2_2, HCRX_EL2_MSCEN);             \
 } while (0)
 
+/* FEAT_FGT, ID_AA64MMFR0_EL1.FGT[59:56] (1: FGT, 2: FGT2; by encoding).
+ * The fine-grained trap registers reset UNKNOWN, and a stray 1 sends a
+ * guest's MIDR/MPIDR read, TLBI or ERET to EL2. Every pCPU writes them 0,
+ * as Linux's __init_el2_fgt(2): no fine-grained trap. Their nXXX bits then
+ * trap -- registers of features EL2 does not switch, most hidden by the ID
+ * filter (SME, S1PIE, S1POE, BRBE, SPE, PMUv3p9). HAFGRTR_EL2 exists only
+ * with AMU, ID_AA64PFR0_EL1.AMU[47:44].
+ * shortcut: GCS, THE, LS64_ACCDATA, S2POE and some FGT2 features stay
+ * visible yet their registers trap to the RAZ/WI default; absent on QEMU
+ * 9.2.4 and RK3588. On a core with them, hide their ID fields. */
+#define FGT_EL2_INIT() do {                                                \
+    const u64 fgt_ = (SYSREG_READ(S3_0_C0_C7_0) >> 56) & 0xFULL;          \
+    if (fgt_ != 0ULL) {                                                   \
+        SYSREG_WRITE(S3_4_C1_C1_4, 0ULL);   /* HFGRTR_EL2 */              \
+        SYSREG_WRITE(S3_4_C1_C1_5, 0ULL);   /* HFGWTR_EL2 */              \
+        SYSREG_WRITE(S3_4_C1_C1_6, 0ULL);   /* HFGITR_EL2 */              \
+        SYSREG_WRITE(S3_4_C3_C1_4, 0ULL);   /* HDFGRTR_EL2 */             \
+        SYSREG_WRITE(S3_4_C3_C1_5, 0ULL);   /* HDFGWTR_EL2 */             \
+        if (((SYSREG_READ(S3_0_C0_C4_0) >> 44) & 0xFULL) != 0ULL)         \
+            SYSREG_WRITE(S3_4_C3_C1_6, 0ULL);   /* HAFGRTR_EL2 */         \
+    }                                                                     \
+    if (fgt_ >= 2ULL) {                                                   \
+        SYSREG_WRITE(S3_4_C3_C1_2, 0ULL);   /* HFGRTR2_EL2 */             \
+        SYSREG_WRITE(S3_4_C3_C1_3, 0ULL);   /* HFGWTR2_EL2 */             \
+        SYSREG_WRITE(S3_4_C3_C1_7, 0ULL);   /* HFGITR2_EL2 */             \
+        SYSREG_WRITE(S3_4_C3_C1_0, 0ULL);   /* HDFGRTR2_EL2 */            \
+        SYSREG_WRITE(S3_4_C3_C1_1, 0ULL);   /* HDFGWTR2_EL2 */            \
+    }                                                                     \
+} while (0)
+
 #endif /* HV_ARCH_SYSREG_H */

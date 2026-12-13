@@ -36,6 +36,7 @@ void cpu_arch_init(void)
     MDCR_EL2_INIT();
     VPIDR_EL2_INIT();
     HCRX_EL2_INIT();        /* FEAT_MOPS for guests, every pCPU (sysreg.h) */
+    FGT_EL2_INIT();         /* no fine-grained trap, every pCPU (sysreg.h) */
 
     /* CPTR_EL2 (M11 C T3): full defined value, never read-modify-write —
      * the reset value is architecturally UNKNOWN (bits: sysreg.h). */
