@@ -343,7 +343,7 @@
 
 生产自检遍历所有有效叶，检查 RAM 覆盖、OA 与属性；设备叶子必须落在本 VM 的授权窗口内
 （XL-003/ARM）。
-QEMU linker 将含 BSS/boot stack 的 HV 末端限制在 SVM backing 起点之前。
+QEMU linker 将含 BSS 与各 pCPU 栈的 HV 末端限制在 SVM backing 起点之前。
 `make test-qemu-s2bounds` 分三次启动验证 HV 镜像 IPA、RAM 授权结束地址、peer backing
 IPA 的访问被拒绝，且同 pCPU VM1 继续完成；host 另编译真实 Linux/SVM 配置检查全部叶。
 

@@ -222,7 +222,8 @@ hypervisor 自身的 PA **不是分配出来的，而是在链接脚本里写死
             .rodata
             .data
             .bss     (__bss_start … __bss_end，head.S 启动时清零)
-            +0x4000  16 KiB 启动栈 → __stack_top   (SP_EL2 设到这里)
+            .stacks  每 pCPU 一槽：4 KiB 保护页 + 12 KiB 栈 → __stack_top
+                     （pCPU0 的槽就是启动栈，SP_EL2 设到槽顶）
 ```
 
 整个 hyp 占用的 PA = `0x40080000` 到 `__stack_top` 的一段**连续区域**，大小由链接时
@@ -236,7 +237,7 @@ hypervisor 直接跑在物理地址上。
 
 | 类别 | 分配方式 | 例子 |
 |------|----------|------|
-| **hyp 自身镜像** | 链接脚本固定基址 + 16 KB boot 栈；secondary 栈静态留在 BSS | `linker.lds`、`boot/head.S` 的 `secondary_stacks` |
+| **hyp 自身镜像** | 链接脚本固定基址；每个 pCPU 一个 12 KB 栈，下方一页保护页（`.stacks` 段） | `linker.lds`、`boot/head.S` 的 `hv_stacks` |
 | **运行时结构体 / 页表** | 静态存储期，编译期确定容量，无运行时分配 | per-VM `l1_table` / `l2_dev`（4 KB 对齐）、`g_vgicd` / `g_vgicr`、`vm[]`、`percpu[]`、`mmio_regions[]` |
 | **guest RAM** | 板级 PA 窗口，经 `vm_configs.c` 填入配置表 | Linux VM0 `0x80000000`、VM1 `0xC0000000`；每 VM 宣告 256 MB，实际映射 1 GB block |
 

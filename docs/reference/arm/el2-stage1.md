@@ -60,7 +60,7 @@ EL2 Stage-1 的 payload 是**属性和权限**，不是地址变换——这正�
 flowchart TB
     subgraph SPACE["EL2 Stage-1 虚拟空间"]
         R0["L1[0] 0x00000000–0x3FFFFFFF<br/>Device-nGnRE · XN · 一个 1 GB 块<br/>GICD/GICR/UART（以及 SMMU）"]
-        R1["L1[1] → L2<br/>L2[0] → L3：镜像 4 KB 页<br/>text RO+X · rodata RO+XN · data/bss/栈 RW+XN<br/>其余（DTB、SVM RAM）无效"]
+        R1["L1[1] → L2<br/>L2[0] → L3：镜像 4 KB 页<br/>text RO+X · rodata RO+XN · data/bss/栈 RW+XN<br/>每个栈下方的保护页、其余（DTB、SVM RAM）无效"]
         RC["boot copy 所在 GB → L2<br/>2 MB 块 · RW · XN（恒等）"]
         RW["L1[256+cpu] → win_l2[cpu]<br/>本 pCPU 的 RAM 窗口<br/>平时全无效，map 时临时填 2 MB 块"]
         RS["L1[256+NR_CPUS] → slot_l2 → slot_l3<br/>长期槽（HV-032）：16 槽 × 128 KB，4 KB 页 · RW · XN<br/>只映射 Service VM 注册的 sbuf"]
@@ -75,6 +75,11 @@ flowchart TB
 - 在窗口之外访问 guest PA，会触发 EL2 自己的 translation fault（`panic_vector`，ESR `0x96000006`）。
   `test-qemu-wx` 探针 4 验证了这一点。
 - `SCTLR_EL2.WXN=1`：可写的页一律不可执行。
+- 每个 pCPU 的 EL2 栈（12 KB，pCPU0 的就是启动栈；Linux 门禁实测最深约 1.3 KB）下方是一页不映射的保护页
+  （`hv_stacks`，每槽 16 KB，链接脚本的 `.stacks` 段，不在 `.bss` 里）。栈溢出写到保护页时 translation fault
+  （ESR `0x96000047`）；`panic_vector` 先把 `sp` 重置到本 pCPU 栈顶再调 C（否则在同一个栈上再次 fault、
+  无声地挂住），并打印 `[hv] EL2 stack overflow: pCPUn`。`test-qemu-wx` 探针 0 检查保护页不可读，探针 5 递归到溢出
+  （[栈保护页一片](../../superpowers/specs/2026-12-13-arm-el2-stack-guard.md)）。
 
 ## 3. 查表机制：下标是输入地址，字段是输出地址
 
