@@ -26,6 +26,11 @@
    > 改名 `pg_pool_*`，加已用计数，容量由 `CONFIG_PGTABLE_POOL_PAGES` 配置、默认 256 页；描述符算术
    > （`s2_map/unmap/protect`）仍在 `arch/arm64/mmu/`。见
    > [HV-046/通用 spec](../superpowers/specs/2026-12-02-hv046-common-pgpool-design.md)。
+   > **2026-12-13 修订**：arm64 的池内存可由板级 `BOARD_S2_POOL_PA` 给出：一块 2 MB 对齐、任何 VM
+   > 都不映射的 RAM，由 `el2_mmu_init` 恒等映射（与 ITS 表同样处理），不再占 EL2 镜像的 BSS。
+   > qemu_virt 用 `0x7FE00000`（VM0 RAM 之下的最后 2 MB），镜像因此缩小 0.75–1 MB，为每 VM 状态的
+   > 增长留出空间；启动时检查该块不与任何 VM 的 RAM 重叠（与 ITS 表同样）。RK3588 的池与 qemu_pc 的 NPT/EPT 池
+   > 仍是镜像内静态数组，池满时再给它们预留块。
 2. **初始映射用新 API 重建，并与旧静态值逐字节自检**：`stage2_init` 末尾比对 RAM 块、设备块、
    两处不映射的洞；不一致就打印 `[hv] stage2: EQUIV FAIL …` 并让该 VM 建表失败。这把
    "重构没改语义"变成可执行断言。

@@ -519,7 +519,7 @@ classDiagram
         vits its
     }
     class pg_pool {
-        <<Stage-2 表页池，256 页>>
+        <<Stage-2 表页池，256 页；qemu_virt 在板级 2 MB 预留块>>
     }
     class vcpu {
         arch_regs regs
