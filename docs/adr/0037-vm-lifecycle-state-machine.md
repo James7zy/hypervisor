@@ -168,11 +168,15 @@ HSM 的 DESTROY 在消费者锁之后再取 `mem_lock`（锁序 `consumer.lock` 
    **对规则 5、规则 8 的例外**：对这类 VM，guest 停下之后的下一步由 hypervisor 决定；`vcpu_arch_reset` 在 VM 自己的 vCPU0
    所在 pCPU 上执行，而不是 Service VM 的 pCPU。DM-003 修订里“静态 VM 仍无人处理”、HV-045/ARM 修订第 5 条的缺口，
    对配置了启动镜像的 VM 由此关闭。
-3. **执行**：vCPU0 所在的 pCPU 在 `sched_loop` 的安全点之后调 `vm_restart`，全程持生命周期锁：destroy 的主体 → 拷回启动镜像
+3. **执行**：vCPU0 所在的 pCPU 在 `sched_loop` 的安全点之后调 `vm_restart`，持生命周期锁（2026-12-13 起分批持锁，见下面的修订）：destroy 的主体 → 拷回启动镜像
    → 窗口以外清零 → `cpu_arch_dcache_clean`（guest 关着 MMU 启动）→ create 的主体 → STARTED，vCPU0 RUNNABLE 入队。
    重启的 VM 的 vCPU 若是本 pCPU 的 `prev`，循环把它忘掉（新的 vCPU0 在硬件上什么也没有，不能被 put）。
    不用 reset：reset 保留 MEM_REGION 改过的第二阶段，x86 的 `boot_params` 也只在 create 里生成（vGIC 仿真状态自 2026-12-12 起 reset 也会恢复，见规则 7 的修订）。
    这个 pCPU 在请求未完成时不进 WFI（别的 pCPU 的确认没有人通知它）。
+   **2026-12-13 修订（分块写回）**：RAM 不再一次写完。destroy 之后每轮调度循环写回约 2 ms 的量，每批各自持锁，批与批之间
+   照常调度同一 pCPU 上的其他 vCPU；最后一块之后才 create。写回期间 VM 是 EMPTY，`scrub_left` 非 0：`create`、
+   `destroy`、`reset` 返回 EBUSY（Service VM 重试，规则 4 的“Service VM 优先”变成作用于重建后的 VM），`vm_all_off`
+   当它开着；其他按状态把关的调用（pause/resume、MEM_REGION、ptdev、irq throttle）照 EMPTY 返回 EINVAL，VM_QUERY 报 EMPTY。见[分块写回](../superpowers/specs/2026-12-13-chunked-reboot-scrub.md)。
 4. **Service VM 优先**：执行之前 Service VM 恢复（之后再暂停也算）、reset 或 destroy 了这个 VM，请求作废，内存不动：
    `vm_restart` 要求暂停字仍等于请求记下的那个。Service VM（VM0）不能配置启动镜像，它的 reset 是整个系统的。
    **io_req**：重启释放这个 VM 的所有槽位（与 reset 相同），但它绕过了 HSM 的“有消费者时拒绝 RESET/DESTROY”。消费者之后

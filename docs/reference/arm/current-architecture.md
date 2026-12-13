@@ -617,9 +617,20 @@ sequenceDiagram
     P1->>P1: 安全点：确认暂停
     P0->>P0: 安全点：确认暂停
     P0->>L: restart_poll → vm_restart（两个 pCPU 都已确认）
-    L->>L: destroy 主体 → 拷回启动窗口 → 窗口以外清零 → cpu_arch_dcache_clean → create 主体 → STARTED
+    L->>L: destroy 主体（EMPTY），scrub_left = 内存大小，做第一块
+    loop 每轮调度循环一批（64 KB 一步，约 2 ms 为止）
+        P0->>P0: 运行本 pCPU 上的其他 vCPU（Service VM 的 vCPU0），最多一个时间片
+        P0->>L: restart_poll → vm_restart → scrub_step：窗口内拷回、窗口外清零、cpu_arch_dcache_clean
+    end
+    L->>L: 最后一块之后 create 主体 → STARTED
     P0->>P0: 入队 vCPU0，忘掉旧的 prev，vcpu_arch_load，从 Image 入口重新启动
 ```
+
+RAM 分块写回（[2026-12-13 分块重写](../../superpowers/specs/2026-12-13-chunked-reboot-scrub.md)）：以前 256 MB 一次写完，
+pCPU0 关着中断停几秒（TCG 上重写内核代码页尤其慢），和它共用 pCPU0 的 Service VM vCPU0 也跟着停。现在每轮调度
+循环只写约 2 ms，中间照常调度。
+写回期间这个 VM 是 EMPTY 且 `scrub_left` 非 0：`create`、`destroy`、`reset` 返回 EBUSY（Service VM 重试，作用在
+重建好的 VM 上），`vm_all_off` 当它还开着。
 
 ## 3. 启动时序
 
