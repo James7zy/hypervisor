@@ -132,7 +132,7 @@ struct vgic_post {
     u32  asked;              /* ... or asked these vCPUs' pCPUs (bit = idx) */
     u32  nd;                 /* level lines they completed, for resample */
     u32  done[3U * VCPUS_PER_VM];
-    u32  reprio;             /* IPRIORITYR, GICD_CTLR on: re-list these vCPUs (bit = idx) */
+    u32  reprio;             /* IPRIORITYR, enable/group/CTLR: re-list these vCPUs (bit = idx) */
     u32  lvl_base;           /* ICPENDR: software level lines lvl_base + n, */
     u32  lvl;                /* bit n set, discarded while waiting unlisted */
 };
@@ -275,6 +275,18 @@ u32 vgicd_spi_target(struct vm *m, u32 intid)
     return (u32)(r & 0xFFU);
 }
 
+/* the vCPUs (bit = idx) SPIs idx * 32 + n, bit n of `bits`, are routed to:
+ * those whose LRs may hold one a disable must retract (vgic_flush). */
+static u32 spi_targets(struct vm *m, u32 idx, u32 bits)
+{
+    u32 t = 0U;
+
+    for (u32 b = 0; idx != 0U && b < 32U; b++)
+        if ((bits & (1U << b)) != 0U && idx * 32U + b < 1020U)
+            t |= 1U << vgicd_spi_target(m, idx * 32U + b);
+    return t;
+}
+
 static void vgicd_write(struct vgicv3_dist *d, u64 off, u32 val, u8 size,
                         struct vm *m, struct vgic_post *post)
 {
@@ -299,8 +311,9 @@ static void vgicd_write(struct vgicv3_dist *d, u64 off, u32 val, u8 size,
 
     switch (off) {
     case VGICD_CTLR:
-        /* turned on: what waited pending is deliverable, re-list everyone */
-        if ((d->ctlr & 0x3U) == 0U && (val & 0x3U) != 0U)
+        /* turned on: what waited pending is deliverable; off: what is
+         * listed is not (vgic_flush retracts it). Re-list everyone. */
+        if (((d->ctlr & 0x3U) == 0U) != ((val & 0x3U) == 0U))
             post->reprio = (1U << VCPUS_PER_VM) - 1U;
         d->ctlr = (val & ~VGICD_CTLR_DS) | VGICD_CTLR_ARE_NS;
         return;
@@ -315,6 +328,7 @@ static void vgicd_write(struct vgicv3_dist *d, u64 off, u32 val, u8 size,
 
         if ((val & ~d->igroupr[idx]) != 0U)
             post->spi_enabled = true;   /* made Group 1: as ISENABLER */
+        post->reprio |= spi_targets(m, idx, d->igroupr[idx] & ~val);
         d->igroupr[idx] = val;
         return;
     }
@@ -327,7 +341,11 @@ static void vgicd_write(struct vgicv3_dist *d, u64 off, u32 val, u8 size,
         return;
     }
     if (off >= VGICD_ICENABLER_BASE && off <= VGICD_ICENABLER_END) {
-        d->enabled[reg_index(off, VGICD_ICENABLER_BASE)] &= ~val; return;
+        u32 idx = reg_index(off, VGICD_ICENABLER_BASE);
+
+        post->reprio |= spi_targets(m, idx, d->enabled[idx] & val);
+        d->enabled[idx] &= ~val;
+        return;
     }
     if (off >= VGICD_ISPENDR_BASE && off <= VGICD_ISPENDR_END) {
         u32 idx = reg_index(off, VGICD_ISPENDR_BASE);
@@ -605,6 +623,8 @@ static void vgicr_write_sgi(u32 pcpu, struct vgicv3_redist *r, u64 off, u32 val,
 {
     switch (off) {
     case VGICR_IGROUPR0: {
+        if ((r->igroupr0 & ~val) != 0U)
+            post->reprio |= 1U << cpu;      /* to Group 0: retract (vgic_flush) */
         /* a pending SGI/PPI made Group 1 is deliverable now, as ISENABLER0:
          * store first, so a sender racing us is seen by one side or the
          * other; no kick to an OFF vCPU's parked pCPU (as ISPENDR0) */
@@ -633,7 +653,11 @@ static void vgicr_write_sgi(u32 pcpu, struct vgicv3_redist *r, u64 off, u32 val,
                 post->drain = &m->vcpu[cpu];   /* re-drain after unlock */
         }
         break;
-    case VGICR_ICENABLER0: r->isenabler0 &= ~val; break;  /* clear */
+    case VGICR_ICENABLER0:
+        if ((r->isenabler0 & val) != 0U)
+            post->reprio |= 1U << cpu;      /* retract a listed copy (vgic_flush) */
+        r->isenabler0 &= ~val;
+        break;
     case VGICR_ISPENDR0:
         /* an SGI pends as if sent, a PPI the same way. The vtimer's
          * is not queued: it lives in LR0 alone, and one vINTID must never

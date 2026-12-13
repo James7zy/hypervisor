@@ -312,6 +312,30 @@ void vgic_flush(struct vcpu *v)
         v->arch.ich_lr[0] = lr0n;
         SYSREG_WRITE(ICH_LR0_EL2, lr0n);
     }
+    /* a pending copy the guest made undeliverable (disabled, Group 0,
+     * distributor off) leaves its slot and waits pending, as a GIC
+     * retracts it. shortcut: software slots only; a HW-linked one stays
+     * (its physical INTID is active), until a passthrough guest masks a
+     * pending line it must not take. */
+    for (u32 i = 0; i < 3U; i++) {
+        const u32 id = (u32)(lr[i] & ICH_LR_VINTID_MASK);
+
+        bool taken = false;   /* deliverable at take(): a racing disable's flush retracts it */
+
+        for (u32 j = 0; j < n; j++)
+            taken = taken || (want[j] & 0xFFFFU) == id;
+        if ((lr[i] & (ICH_LR_STATE_PENDING | ICH_LR_STATE_ACTIVE | ICH_LR_HW)) !=
+                ICH_LR_STATE_PENDING || id >= 1020U || taken || spi_enabled(v, id))
+            continue;
+        lr[i] = 0ULL;
+        if (id < 32U) {
+            sgi_keep |= 1U << id;
+        } else {
+            spin_lock(&v->arch.spi_lock);
+            *pend_word(v, id) |= 1ULL << (id % 64U);
+            spin_unlock(&v->arch.spi_lock);
+        }
+    }
     u32 ev[3], nev;
     u32 placed = vgic_lr_place(lr, 3, want, prio, n, more, ev, &nev);
     vgic_lr_mark_resample(lr, 3, rs);
