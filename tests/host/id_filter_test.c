@@ -52,6 +52,9 @@ int main(void)
     /* PAuth (since M11 C T6); ISAR1 also LS64[63:60]. */
     hides(ID_ENC(6U, 1U), F(4) | F(8) | F(24) | F(28) | F(60));
     hides(ID_ENC(6U, 2U), F(8) | F(12));
+    /* ID_AA64MMFR1_EL1: LO[19:16] (cortex-a76 reports 1). */
+    hides(ID_ENC(7U, 1U), F(16));
+    TEST_ASSERT(id_reg_filter(ID_ENC(7U, 1U), 0x10212122ULL) == 0x10202122ULL);
     /* ID_AA64MMFR3_EL1: TCRX, SCTLRX, S1PIE, S1POE, S2POE[23:20], AIE. */
     hides(ID_ENC(7U, 3U), F(0) | F(4) | F(8) | F(16) | F(20) | F(24));
 
@@ -61,7 +64,8 @@ int main(void)
     /* Not in the table: MIDR, MPIDR, ISAR0, MMFR0, DFR1, ID_DFR0 (AArch32). */
     for (u32 enc = 0; enc < 0x80U; enc++) {
         if (enc == ID_ENC(4U, 0U) || enc == ID_ENC(4U, 1U) || enc == ID_ENC(5U, 0U) ||
-            enc == ID_ENC(6U, 1U) || enc == ID_ENC(6U, 2U) || enc == ID_ENC(7U, 3U))
+            enc == ID_ENC(6U, 1U) || enc == ID_ENC(6U, 2U) || enc == ID_ENC(7U, 1U) ||
+            enc == ID_ENC(7U, 3U))
             continue;
         TEST_ASSERT(id_reg_filter(enc, 0x123456789ABCDEF0ULL) == 0x123456789ABCDEF0ULL);
     }
