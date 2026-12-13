@@ -51,8 +51,8 @@ LR0 空闲时不用物理 pending，原因是物理 PPI 的 pending 属于 pCPU�
 - 写别的 vCPU 的 GICR 帧：仍然忽略（`shortcut:`），因为它的 LR0 不在这个 pCPU 上。
 - HW 槽 Active 时借用的物理 pending：vCPU 在 guest 去激活之前被换下、CPU_OFF 或 VM 重启，这个 pending 会留给这个 pCPU 上接下来运行的上下文，表现为一次多余的 timer 中断，独占 pCPU 时也会发生（`shortcut:`）。要彻底解决，得在 `vgic_save` 和 `vgic_cpu_off` 里与 active 状态一起保存、清除它。CPU_OFF 和全新加载这两处已由 [CPU_OFF / 重启时丢弃一片](2026-12-13-arm-vtimer-pend-reon.md) 补上；全部情况（包括换下）后来由 [随 vCPU 换下、换回一片](2026-12-13-arm-vtimer-pend-switch.md) 统一补上。
 - `ICPENDR0` 撤不掉已经列进 LR0 的 HW pending：列进 LR 的中断不随电平线回落，guest 关掉 timer 后再撤销，仍会收到一次 ISTATUS=0 的 timer 中断（`shortcut:`）。原来 `ICPENDR0` 对第 27 位什么都不做，所以不是回归。KVM（`vgic_hw_irq_cpending`）会清掉它并去激活物理中断，这里要做就是把 LR0 置 Invalid 再 `gic_deactivate`，电平仍高时会在 eret 后重新列入。已由 [撤销已列入的 vtimer 一片](2026-12-13-arm-vgic-vtimer-icpendr-hw.md) 补上。
-- HW 槽 Active 时清物理 pending 这一支没有用例，也没有变异；第 3 步走的是软件槽。
-- 借用的物理 pending 在 `GICR_ISPENDR0` 的读回里看不到：`vgic_ppi_state` 只看 LR。KVM 对 HW 中断会读物理状态。
+- HW 槽 Active 时清物理 pending 这一支没有用例，也没有变异；第 3 步走的是软件槽。已由 [读回一片](2026-12-13-arm-vtimer-pend-readback.md) 补上用例。
+- 借用的物理 pending 在 `GICR_ISPENDR0` 的读回里看不到：`vgic_ppi_state` 只看 LR。KVM 对 HW 中断会读物理状态。已由 [读回一片](2026-12-13-arm-vtimer-pend-readback.md) 补上。
 - 只测了 EOImode=1（DIR 陷入）。EOImode=0 时经 HW 链接去激活物理中断，与 timer 的正常路径相同，没有单独的用例。
 - 软件槽加、去 Pending 位时 LR0 原本不空的情况（guest 关着 VENG1 时注入的软件 timer）没有用例。
 - guest 用 `ICENABLER0` 关掉 PPI 27 之后，手工 pend 的仍会送达。这与 timer 本身的现状一致：物理 PPI 不随虚拟使能关闭。
