@@ -425,10 +425,9 @@ static void handle_sysreg_trap(struct arch_regs *regs, u64 esr)
     /*
      * TID3 ID group (op0=3, op1=0, CRn=0): read the physical register and
      * forward it through id_reg_filter, which reports the features EL2 does
-     * not switch as absent. One exception: MPIDR_EL1 must return the VIRTUAL
-     * cpu id -- an untrapped EL1 read returns VMPIDR_EL2 (set by
-     * vcpu_arch_load), and forwarding the physical MPIDR would break VM1's
-     * SMP boot (its pCPUs are Aff0=2/3, its DTB says 0/1). TID2's
+     * not switch as absent. CRm=0 never comes here: MIDR_EL1 and MPIDR_EL1
+     * read VPIDR_EL2 / VMPIDR_EL2 untrapped, REVIDR_EL1 traps only under
+     * TID1 (clear), so they read zero should it ever change. TID2's
      * CSSELR/CCSIDR/CLIDR/CTR_EL0 are not trapped (TID2 clear) and never
      * reach this branch.
      */
@@ -449,10 +448,6 @@ static void handle_sysreg_trap(struct arch_regs *regs, u64 esr)
             switch (enc) {
             #define FWD_ID(reg, e) case e: \
                 __asm__ volatile("mrs %0, " #reg : "=r"(v)); break;
-            /* CRm=0 */
-            FWD_ID(midr_el1,           (0U << 4) | 0U)
-            FWD_ID(vmpidr_el2,         (0U << 4) | 5U)  /* MPIDR_EL1: virtual */
-            FWD_ID(revidr_el1,         (0U << 4) | 6U)
             /* CRm=1: ID_PFR0/1, ID_DFR0, ID_AFR0, ID_MMFR0-3 */
             FWD_ID(S3_0_C0_C1_0,       (1U << 4) | 0U)
             FWD_ID(S3_0_C0_C1_1,       (1U << 4) | 1U)

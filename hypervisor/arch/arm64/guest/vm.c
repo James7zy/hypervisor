@@ -197,9 +197,10 @@ void vcpu_arch_reset(struct vcpu *v, const struct vm_config *cfg)
      * ponytail: no directed yield on a spinning wfe; set TWE only while
      * other vCPUs queue on this pCPU, and yield on it, once real hardware
      * shows lock-holder spinning (QEMU 9.2.4 never traps wfe).
-     * TID3: trap ID-group reads (MIDR/MPIDR/ID_AA64*) -- the handler
-     * forwards the physical value minus the features EL2 does not switch
-     * (id_filter.c).
+     * TID3: trap ID-group reads (ID_AA64*, the AArch32 ID_* set) -- the
+     * handler forwards the physical value minus the features EL2 does not
+     * switch (id_filter.c). MIDR/MPIDR never trap: VPIDR_EL2 (per pCPU,
+     * VPIDR_EL2_INIT) and VMPIDR_EL2 (per vCPU) answer them.
      * TSC: trap guest smc -- routed by function ID (smc_route.c),
      * never straight to EL3 (ADR-0017). Live on QEMU too: virt's PSCI
      * conduit is smc, so QEMU keeps TSC writable without EL3.
@@ -463,7 +464,7 @@ void vcpu_arch_resume(struct vcpu *v)
     __asm__ volatile("tlbi vmalle1" ::: "memory");
     __asm__ volatile("dsb nsh\n\tisb" ::: "memory");
     /* Reprogram the identity: a resumed vCPU must not read the LAST
-     * fresh-loaded vCPU's Aff0 (TID3 forwards the live register). */
+     * fresh-loaded vCPU's Aff0 (its MPIDR_EL1 reads VMPIDR_EL2 untrapped). */
     SYSREG_WRITE(VMPIDR_EL2, (u64)v->vcpu_idx);
     vdebug_restore(&v->arch.dbg);   /* ends with isb */
     vgic_restore(v);          /* also flushes SGIs/SPIs sent while off-CPU */

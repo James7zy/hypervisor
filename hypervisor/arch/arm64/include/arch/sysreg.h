@@ -62,6 +62,12 @@ _Static_assert(CPTR_EL2_INIT == 0x401033FFULL, "CPTR_EL2 traps trace and AMU");
 #define MDCR_EL2_INIT() SYSREG_WRITE(MDCR_EL2, \
     (SYSREG_READ(MDCR_EL2) & MDCR_EL2_HPMN_MASK) | MDCR_EL2_TRAPS)
 
+/* VPIDR_EL2 is what a guest's MIDR_EL1 read returns (never trapped), and
+ * resets UNKNOWN: each pCPU gives its own MIDR, as Linux's EL2 setup does
+ * (__init_el2_nvhe_idregs); the guest picks its errata workarounds by it.
+ * VMPIDR_EL2 is per vCPU (vcpu_arch_load/resume). */
+#define VPIDR_EL2_INIT() SYSREG_WRITE(VPIDR_EL2, SYSREG_READ(MIDR_EL1))
+
 /* FEAT_S2FWB: ID_AA64MMFR2_EL1.FWB[43:40] (by encoding: the name needs
  * an armv8.4 assembler). Read once, by stage2_init on the boot pCPU; the
  * guests' HCR_EL2.FWB follows stage2_fwb_attr, so the two cannot disagree
