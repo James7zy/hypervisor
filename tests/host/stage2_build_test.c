@@ -399,6 +399,10 @@ static void test_peer_window(void)
  * its peer -- it has no RAM partition to map. */
 static void test_post_launched(void)
 {
+    /* every slot the board configures gives its guest 1..VCPUS_PER_VM vCPUs
+     * (vm_init halts otherwise) */
+    for (u32 v = 0; v < (u32)NR_VMS; v++)
+        TEST_ASSERT(vm_configs[v].nr_vcpus >= 1U && vm_configs[v].nr_vcpus <= VCPUS_PER_VM);
 #if !defined(CONFIG_GUEST_SVM) && CONFIG_NR_VMS > 2
     const struct vm_config *c = &vm_configs[2];
 
@@ -408,7 +412,7 @@ static void test_post_launched(void)
      * tree (guest_fdt_test). */
     TEST_ASSERT(c->mem_base == GUEST_RAM_BASE && c->mem_size == GUEST_RAM_MAX);
     TEST_ASSERT(c->entry == GUEST_KERNEL_IPA && c->arch.bootinfo_ipa == GUEST_DTB_IPA);
-    TEST_ASSERT(VCPUS_PER_VM == GUEST_NR_VCPUS);
+    TEST_ASSERT(c->nr_vcpus == GUEST_NR_VCPUS);   /* the DM's tree describes them */
     TEST_ASSERT(build(c, PG_POOL_PAGES) == 0);
     TEST_ASSERT(stage2_build_check(root, c));
     TEST_ASSERT(!mapped(c->mem_base) && !mapped(c->mem_base + c->mem_size - S2_PAGE_SIZE));

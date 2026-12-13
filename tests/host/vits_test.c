@@ -32,10 +32,11 @@ int tests_run, tests_failed;
 
 struct vm vm[NR_VMS];
 const struct vm_config vm_configs[NR_VMS] = {
-    [0] = { .ram_pa = PA, .mem_size = RAM_SZ },
+    [0] = { .ram_pa = PA, .mem_size = RAM_SZ, .nr_vcpus = 2 },
 };
 static const struct vm_config cfg1 = {
     .load_order = VM_LOAD_POST_LAUNCHED, .mem_base = RAM, .mem_size = RAM_SZ,
+    .nr_vcpus = 2,
 };
 /* static VMs, with and without a PCI function. Their RAM is
  * their own (ram_pa), here from PA + 0x18000: CMDQ and ITT inside it, DEVT
@@ -366,6 +367,22 @@ int main(void)
     /* The mappings, written into guest memory where the tables say. */
     MAPD(8, 5, ITT, V);
     TEST_ASSERT(mem(DEVT + 8 * 8) == (V | ITT | 4));
+    /* a 1-vCPU VM has no redistributor 1 to map a collection to */
+    struct vm_config one = cfg1;
+    one.nr_vcpus = 1;
+    vm[1].config = &one;
+    MAPC(0, 1, V);
+    TEST_ASSERT(mem(COLT) == 0 && errs() == 1);
+    SYNC(1);
+    TEST_ASSERT(errs() == 2);
+    /* nor does an entry the guest wrote into the table itself name one */
+    set(COLT, V | 1);
+    MAPTI(8, 3, 8200, 0);
+    TEST_ASSERT(vits_inject_msi(&vm[1], DOORBELL, 3, 8) == VITS_ENODEV && injected == 0);
+    set(COLT, 0);
+    vm[1].config = &cfg1;
+    vm[1].arch.its.cmd_err = 0;
+    vm[1].arch.its.dropped = 0;
     MAPC(0, 1, V);
     TEST_ASSERT(mem(COLT) == (V | 1));
     MAPTI(8, 3, 8200, 0);

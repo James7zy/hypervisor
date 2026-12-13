@@ -19,8 +19,8 @@ int tests_run, tests_failed;
 
 struct vm vm[NR_VMS];
 static const struct vm_config cfg[NR_VMS] = {
-    [0] = { .vcpu_pcpu = { 0, 1 } },
-    [1] = { .vcpu_pcpu = { 1, 1 } },   /* both vCPUs share pCPU1 */
+    [0] = { .vcpu_pcpu = { 0, 1 }, .nr_vcpus = 2 },
+    [1] = { .vcpu_pcpu = { 1, 1 }, .nr_vcpus = 2 },   /* both vCPUs share pCPU1 */
 };
 struct percpu percpu[NR_CPUS];
 struct percpu *host_this_percpu = &percpu[0];
@@ -220,8 +220,24 @@ static void fuzz(void)
     printf("vgic_sgi fuzz: %u writes delivered, %u named nobody\n", delivered, refused);
 }
 
+/* a 1-vCPU VM: neither a list nor IRM reaches the empty slot 1 */
+static void one_vcpu(void)
+{
+    static const struct vm_config one = { .vcpu_pcpu = { 0, 1 }, .nr_vcpus = 1 };
+
+    reset();
+    vm[0].config = &one;
+    send(0, 0, SGI(3, 0x2));
+    send(0, 0, SGI(4, 0) | IRM);
+    TEST_ASSERT(vm[0].vcpu[1].arch.sgi_pending == 0U && kicks[1] == 0U &&
+                wakes[0][1] == 0U && flushes[0][1] == 0U);
+    send(0, 0, SGI(5, 0x3));                      /* self still reached */
+    TEST_ASSERT(vm[0].vcpu[0].arch.sgi_pending == 1U << 5);
+}
+
 int main(void)
 {
+    one_vcpu();
     directed();
     TEST_ASSERT(bad == 0U);
     fuzz();

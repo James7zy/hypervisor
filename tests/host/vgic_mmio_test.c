@@ -25,8 +25,8 @@ int tests_run, tests_failed;
 
 struct vm vm[NR_VMS];
 static const struct vm_config cfg[NR_VMS] = {
-    [0] = { .vcpu_pcpu = { 0, 1 } },
-    [1] = { .vcpu_pcpu = { 2, 3 } },
+    [0] = { .vcpu_pcpu = { 0, 1 }, .nr_vcpus = 2 },
+    [1] = { .vcpu_pcpu = { 2, 3 }, .nr_vcpus = 2 },
 };
 struct percpu percpu[NR_CPUS];
 struct percpu *host_this_percpu = &percpu[0];
@@ -203,6 +203,18 @@ int main(void)
     TEST_ASSERT(vgicd_spi_target(&vm[1], 35U) == 1U && vgicd_spi_target(&vm[0], 35U) == 0U);
     TEST_ASSERT((access(gicr, VGICR_STRIDE + 0x8U, 8, false, 0) >> 32) == 1U);   /* TYPER Aff0 */
     TEST_ASSERT(access(gicr, 2U * VGICR_STRIDE + 0x8U, 8, false, 0) == 0U);      /* no frame 2 */
+    TEST_ASSERT((access(gicr, VGICR_STRIDE + 0x8U, 8, false, 0) & 0x10U) != 0U); /* Last */
+
+    /* a 1-vCPU VM: one redistributor, the Last; no route to slot 1 */
+    static const struct vm_config one = { .vcpu_pcpu = { 2, 3 }, .nr_vcpus = 1 };
+    vm[1].config = &one;
+    percpu[3].cur_vcpu = &vm[1].vcpu[0];
+    TEST_ASSERT((access(gicr, 0x8U, 8, false, 0) & 0x10U) != 0U);
+    TEST_ASSERT(access(gicr, VGICR_STRIDE + 0x8U, 8, false, 0) == 0U);
+    access(gicd, 0x6100U + 8U * 3U, 8, true, 1U);
+    TEST_ASSERT(vgicd_spi_target(&vm[1], 35U) == 0U);
+    vm[1].config = &cfg[1];
+    percpu[3].cur_vcpu = &vm[1].vcpu[1];
 
     /* passthrough SPIs, so the physical side is reached too */
     vgicd_spi_set_phys(&vm[1], 40U, 72U);

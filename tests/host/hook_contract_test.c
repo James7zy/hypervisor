@@ -33,7 +33,7 @@ int tests_run;
 int tests_failed;
 struct percpu percpu[NR_CPUS];
 struct percpu *x86_this_percpu = &percpu[0];
-static const struct vm_config config = { .vcpu_pcpu = {0, 0} };
+static const struct vm_config config = { .vcpu_pcpu = {0, 0}, .nr_vcpus = 2 };
 static jmp_buf finished;
 static unsigned runs;
 static enum { YIELD, BLOCK } on_first_run;

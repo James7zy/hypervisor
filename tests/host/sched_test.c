@@ -12,7 +12,7 @@ int tests_run;
 int tests_failed;
 struct percpu percpu[NR_CPUS];
 struct percpu *x86_this_percpu = &percpu[0];
-static const struct vm_config config = { .vcpu_pcpu = {0, 0} };
+static const struct vm_config config = { .vcpu_pcpu = {0, 0}, .nr_vcpus = 2 };
 static jmp_buf finished;
 static int run_count;
 static int resume_a_count;
@@ -397,7 +397,7 @@ static void wake_io_case(void)
  * entries arm no EL2 timer, where an ordinary vCPU's arm one each (run). */
 static void rt_case(void)
 {
-    static const struct vm_config rt = { .vcpu_pcpu = {0, 0}, .rt = true };
+    static const struct vm_config rt = { .vcpu_pcpu = {0, 0}, .nr_vcpus = 2, .rt = true };
 
     for (u32 i = 0; i < NR_VMS; i++) {
         vm[i] = (struct vm){ .id = i, .config = &rt };
@@ -453,8 +453,22 @@ static void slice_case(void)
     fake_now = 0;
 }
 
+/* only a VM's own vCPUs place it: slot 1 of a 1-vCPU VM names pCPU0 by
+ * default and must not count */
+static void nr_vcpus_case(void)
+{
+    static const struct vm_config one = { .vcpu_pcpu = {1, 0}, .nr_vcpus = 1 };
+
+    for (u32 i = 0; i < NR_VMS; i++)
+        vm[i] = (struct vm){ .id = i, .config = i == 0 ? &one : &config };
+    TEST_ASSERT(vm_has_pcpu(&vm[0], 1) && !vm_has_pcpu(&vm[0], 0));
+    TEST_ASSERT(vcpu_for_pcpu(1) == &vm[0].vcpu[0]);
+    TEST_ASSERT(vcpu_for_pcpu(0) == &vm[1].vcpu[0]);
+}
+
 int main(void)
 {
+    nr_vcpus_case();
     fake_ops = (struct fake_arch_ops){ .load = switch_in, .put = put,
                                        .run = run, .idle = idle };
     for (volatile int launched = 0; launched <= 1; launched++) {

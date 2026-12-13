@@ -20,7 +20,7 @@ int printk(const char *fmt, ...)
 }
 struct percpu percpu[NR_CPUS];
 struct percpu *x86_this_percpu = &percpu[0];
-static const struct vm_config config = { .vcpu_pcpu = {0, 1} };
+static const struct vm_config config = { .vcpu_pcpu = {0, 1}, .nr_vcpus = 2 };
 static jmp_buf finished;
 static unsigned entries;
 static unsigned kicks[NR_CPUS];
@@ -321,7 +321,7 @@ static void states_and_affinity_case(void)
                     ((st == VCPU_RUNNABLE || st == VCPU_ON_PENDING) ? v : NULL));
     }
     reset();
-    static const struct vm_config shared = { .vcpu_pcpu = {0, 0} };
+    static const struct vm_config shared = { .vcpu_pcpu = {0, 0}, .nr_vcpus = 2 };
     vm[1].config = &shared;
     pause_target();
     TEST_ASSERT(kicks[0] == 1 && kicks[1] == 0);

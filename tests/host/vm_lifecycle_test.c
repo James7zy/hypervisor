@@ -19,10 +19,10 @@ struct vm vm[NR_VMS];
 /* VM0 the Service VM on pCPU0, VM1 static on 0-1; VM2 and VM3
  * post-launched, both on 2-3 by the board. */
 const struct vm_config vm_configs[NR_VMS] = {
-    [0] = { .ram_pa = 0x100000, .mem_size = 0x100000 },   /* the boot image overlap check */
-    [1] = { .vcpu_pcpu = {0, 1} },
-    [2] = { .load_order = VM_LOAD_POST_LAUNCHED, .vcpu_pcpu = {2, 3} },
-    [3] = { .load_order = VM_LOAD_POST_LAUNCHED, .vcpu_pcpu = {2, 3} },
+    [0] = { .ram_pa = 0x100000, .mem_size = 0x100000, .nr_vcpus = 1 },   /* the boot image overlap check */
+    [1] = { .vcpu_pcpu = {0, 1}, .nr_vcpus = 2 },
+    [2] = { .load_order = VM_LOAD_POST_LAUNCHED, .vcpu_pcpu = {2, 3}, .nr_vcpus = 2 },
+    [3] = { .load_order = VM_LOAD_POST_LAUNCHED, .vcpu_pcpu = {2, 3}, .nr_vcpus = 2 },
 };
 struct percpu percpu[NR_CPUS];
 struct percpu *x86_this_percpu = &percpu[0];
@@ -36,7 +36,7 @@ void cpu_arch_kick(u32 pcpu)
 
 bool vm_has_pcpu(const struct vm *v, u32 pcpu)
 {
-    for (u32 i = 0; i < VCPUS_PER_VM; i++)
+    for (u32 i = 0; i < (u32)v->config->nr_vcpus; i++)
         if (v->config->vcpu_pcpu[i] == pcpu)
             return true;
     return false;
@@ -296,7 +296,7 @@ static void reset_counts(void)
  * against every other VM (vm_set_affinity, and again at vm_start). */
 static int set(struct vm *m, u8 p0, u8 p1, bool rt)
 {
-    return vm_set_affinity(m, (const u8[VCPUS_PER_VM]){p0, p1}, rt);
+    return vm_set_affinity(m, (const u8[VCPUS_PER_VM]){p0, p1}, 2U, rt);
 }
 
 static void affinity_case(void)
@@ -316,6 +316,16 @@ static void affinity_case(void)
     TEST_ASSERT(vm_create(v2, &vm_configs[2]) == VM_LC_OK);
     TEST_ASSERT(v2->config != &vm_configs[2] && v2->config->vcpu_pcpu[0] == 2 &&
                 v2->config->vcpu_pcpu[1] == 3 && !v2->config->rt);
+
+    /* A count of its own, 1..VCPUS_PER_VM, until the next create puts
+     * back the board's. */
+    TEST_ASSERT(vm_set_affinity(v2, (const u8[VCPUS_PER_VM]){3}, 0U, false) == VM_LC_EINVAL);
+    TEST_ASSERT(vm_set_affinity(v2, (const u8[VCPUS_PER_VM]){3}, VCPUS_PER_VM + 1U, false) ==
+                VM_LC_EINVAL);
+    TEST_ASSERT(vm_set_affinity(v2, (const u8[VCPUS_PER_VM]){3}, 1U, false) == VM_LC_OK);
+    TEST_ASSERT(v2->config->nr_vcpus == 1 && v2->config->vcpu_pcpu[0] == 3);
+    TEST_ASSERT(vm_destroy(v2) == VM_LC_OK && vm_create(v2, &vm_configs[2]) == VM_LC_OK);
+    TEST_ASSERT(v2->config->nr_vcpus == 2 && v2->config->vcpu_pcpu[0] == 2);
 
     /* The declaration itself. */
     TEST_ASSERT(set(v2, 2, NR_CPUS, false) == VM_LC_EINVAL);    /* no such pCPU */

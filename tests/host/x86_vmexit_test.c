@@ -134,7 +134,7 @@ void x86_apic_result(struct vcpu *v, int rc) { (void)v; (void)rc; }
 void x86_lapic_timer_sync(struct vcpu *v) { (void)v; }
 void x86_apic_access(struct vcpu *v, struct mmio_access *a) { (void)v; (void)a; }
 
-static struct vm_config cfg = { .load_order = VM_LOAD_STATIC };
+static struct vm_config cfg = { .load_order = VM_LOAD_STATIC, .nr_vcpus = 2 };
 const struct vm_config vm_configs[NR_VMS];
 static struct vm vm0 = { .id = 0, .config = &cfg };
 
@@ -230,7 +230,27 @@ static void test_cpuid(void)
     TEST_ASSERT(((u32)v->regs.gpr[X86_RCX] >> 31) == 1U);          /* hypervisor bit */
     TEST_ASSERT(((u32)v->regs.gpr[X86_RCX] & (1U << 5)) == 0U);    /* no VMX */
     TEST_ASSERT(((u32)v->regs.gpr[X86_RBX] >> 24) == 1U);          /* APIC ID = vCPU index */
+    TEST_ASSERT(((u32)v->regs.gpr[X86_RBX] >> 16 & 0xFFU) == 2U);  /* the VM's 2 cores */
     TEST_ASSERT(g.skipped == 2);
+    /* a 1-vCPU VM: one core in leaf 1, 0x80000008 and 0xB, no core ID bits */
+    cfg.nr_vcpus = 1;
+    v = fresh();
+    g.rax = 1;
+    x86_exit_cpuid(v);
+    TEST_ASSERT(((u32)v->regs.gpr[X86_RBX] >> 16 & 0xFFU) == 1U);
+    v = fresh();
+    g.rax = 0x80000008U;
+    x86_exit_cpuid(v);
+    TEST_ASSERT(((u32)v->regs.gpr[X86_RCX] & 0xFFU) == 0U);
+    v = fresh();
+    g.rax = 0xB, v->regs.gpr[X86_RCX] = 1;
+    x86_exit_cpuid(v);
+    TEST_ASSERT(g.rax == 0 && (u32)v->regs.gpr[X86_RBX] == 1U);
+    cfg.nr_vcpus = 2;
+    v = fresh();
+    g.rax = 0xB, v->regs.gpr[X86_RCX] = 1;
+    x86_exit_cpuid(v);
+    TEST_ASSERT(g.rax == 1 && (u32)v->regs.gpr[X86_RBX] == 2U);
     v = fresh();
     g.rax = 0x8000000AU;                                            /* SVM leaf: empty */
     x86_exit_cpuid(v);

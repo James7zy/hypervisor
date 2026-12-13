@@ -24,8 +24,8 @@ int tests_run, tests_failed;
 
 struct vm vm[NR_VMS];
 static const struct vm_config cfg[NR_VMS] = {
-    [0] = { .vcpu_pcpu = { 0, 1 } },
-    [1] = { .vcpu_pcpu = { 2, 3 } },
+    [0] = { .vcpu_pcpu = { 0, 1 }, .nr_vcpus = 2 },
+    [1] = { .vcpu_pcpu = { 2, 3 }, .nr_vcpus = 2 },
 };
 struct percpu percpu[NR_CPUS];
 struct percpu *host_this_percpu = &percpu[0];
@@ -267,8 +267,24 @@ static void fuzz(void)
            ons, pend, answers);
 }
 
+/* A VM with fewer vCPUs than slots: the guest has no CPU at the others,
+ * so they are no PSCI target (slot 1 stays OFF, nothing queued). */
+static void one_vcpu(void)
+{
+    static const struct vm_config one = { .vcpu_pcpu = { 2, 3 }, .nr_vcpus = 1 };
+
+    reset();
+    vm[1].config = &one;
+    vm[1].vcpu[0].state = VCPU_RUNNING;
+    TEST_ASSERT(call(1, 0, PSCI_AFFINITY_INFO_64, 0, 0, 0) == PSCI_AFF_LEVEL_ON);
+    TEST_ASSERT(call(1, 0, PSCI_AFFINITY_INFO_64, 1, 0, 0) == PSCI_RET_INVALID_PARAMETERS);
+    TEST_ASSERT(call(1, 0, PSCI_CPU_ON_64, 1, 0x40080000ULL, 0) == PSCI_RET_INVALID_PARAMETERS);
+    TEST_ASSERT(vm[1].vcpu[1].state == VCPU_OFF && enq[1][1] == 0U && kicks == 0U);
+}
+
 int main(void)
 {
+    one_vcpu();
     directed();
     TEST_ASSERT(bad == 0U);
     fuzz();

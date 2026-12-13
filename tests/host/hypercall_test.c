@@ -23,8 +23,9 @@ int tests_failed;
  * Service VM's RAM bounds what MEM_REGION may hand on. VM2 is
  * post-launched (ADR-0038): its RAM goes only inside a 1 MB window. */
 const struct vm_config vm_configs[NR_VMS] = {
-    [0] = { .mem_base = 0x40000000ULL, .mem_size = 0x10000000ULL },
-    [2] = { .load_order = VM_LOAD_POST_LAUNCHED,
+    [0] = { .mem_base = 0x40000000ULL, .mem_size = 0x10000000ULL, .nr_vcpus = 2 },
+    [1] = { .nr_vcpus = 2 },
+    [2] = { .load_order = VM_LOAD_POST_LAUNCHED, .nr_vcpus = 2,
             .mem_base = 0x40000000ULL, .mem_size = 0x100000ULL },
 };
 
@@ -405,6 +406,14 @@ static void test_io_req_done(void)
     guest->vcpu[0].io_wait.is_write = false;
     guest->vcpu[0].io_wait.rt = 3;
 
+    /* no vCPU 1 in a 1-vCPU VM: its slot is nobody's */
+    struct vm_config one = *guest->config;
+    one.nr_vcpus = 1;
+    guest->config = &one;
+    TEST_ASSERT(hypercall_dispatch(service, HC_IO_REQ_DONE, (const u64[]){1, 1, 0, 0, 0}, &ret)
+                == HC_EINVAL);
+    guest->config = &vm_configs[1];
+
     /* Published but not completed: EBUSY, and the target is untouched. */
     slot = io_req_publish(page, 0, &req, 0);
     TEST_ASSERT(slot != NULL);
@@ -709,6 +718,26 @@ static void test_vm_set_affinity(void)
                                    (const u64[]){ 2, 0x0100, VCPUS_PER_VM, 0, 0 }, &ret) == HC_EBUSY);
     TEST_ASSERT(hypercall_dispatch(service, HC_VM_SET_AFFINITY, rt, &ret) == HC_OK);
     TEST_ASSERT(vm2->config->vcpu_pcpu[0] == 1 && vm2->config->vcpu_pcpu[1] == 2);
+    /* a count of 0 or a byte past a count of 1; then one vCPU, on pCPU1:
+     * slot 1 forgets pCPU2 (the bytes past the count are 0) */
+    TEST_ASSERT(hypercall_dispatch(service, HC_VM_SET_AFFINITY,
+                                   (const u64[]){ 2, 0x01, 0, 0, 0 }, &ret) == HC_EINVAL);
+    TEST_ASSERT(hypercall_dispatch(service, HC_VM_SET_AFFINITY,
+                                   (const u64[]){ 2, 0, 0, 0, 0 }, &ret) == HC_EINVAL);
+    TEST_ASSERT(hypercall_dispatch(service, HC_VM_SET_AFFINITY,
+                                   (const u64[]){ 2, 0x0201, 1, 0, 0 }, &ret) == HC_EINVAL);
+    TEST_ASSERT(hypercall_dispatch(service, HC_VM_SET_AFFINITY,
+                                   (const u64[]){ 2, 0x01, 1, 0, 0 }, &ret) == HC_OK);
+    TEST_ASSERT(vm2->config->nr_vcpus == 1 && vm2->config->vcpu_pcpu[0] == 1 &&
+                vm2->config->vcpu_pcpu[1] == 0);
+    /* only vCPU0's pCPU is checked: the Service VM's pCPU0 in slot 1 is no
+     * clash, nor a real-time pair with vCPU0 -- which is the Service VM's */
+    TEST_ASSERT(hypercall_dispatch(service, HC_VM_SET_AFFINITY,
+                                   (const u64[]){ 2, 0x00, 1, HC_AFFINITY_RT, 0 }, &ret) == HC_EBUSY);
+    TEST_ASSERT(hypercall_dispatch(service, HC_VM_SET_AFFINITY,
+                                   (const u64[]){ 2, 0x01, 1, HC_AFFINITY_RT, 0 }, &ret) == HC_OK);
+    TEST_ASSERT(hypercall_dispatch(service, HC_VM_SET_AFFINITY, rt, &ret) == HC_OK);
+    TEST_ASSERT(vm2->config->nr_vcpus == 2);
     TEST_ASSERT(hypercall_dispatch(service, HC_VM_QUERY, (const u64[]){ 2, 0, 0, 0, 0 }, &ret) == HC_OK);
     TEST_ASSERT((ret & HC_VM_QUERY_RT) && HC_VM_QUERY_LC(ret) == VM_LC_CREATED);
     TEST_ASSERT(hypercall_dispatch(service, HC_VM_START, (const u64[]){ 2, 0, 0, 0, 0 }, &ret) == HC_OK);
