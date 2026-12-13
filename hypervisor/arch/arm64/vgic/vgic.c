@@ -420,10 +420,10 @@ void vgic_activate(u32 base, u32 mask)
  * software one gains or loses Pending. A HW one that is Active cannot also
  * be pending in the list register (the physical PPI holds that state), so
  * the physical PPI's Pending is set or cleared: set, it fires again once
- * the guest deactivates it and comes back through the timer path.
- * shortcut: a HW one still pending is left alone, so it is taken once even
- * if the line has dropped; KVM would drop it and deactivate the physical
- * PPI, do so if a guest unpends a listed timer it has disarmed.
+ * the guest deactivates it and comes back through the timer path. A HW one
+ * still pending is listed, so it no longer follows the line: an unpend
+ * empties LR0 and deactivates the physical PPI, which fires again if the
+ * line is still up (as KVM's vgic_hw_irq_cpending).
  * shortcut: a vCPU switched out, turned off or reset before that
  * deactivate leaves the pended physical PPI to whatever runs next on this
  * pCPU (one spurious timer interrupt); save and clear it with the active
@@ -436,6 +436,11 @@ void vgic_vtimer_set_pending(struct vcpu *v, bool pending)
 
     if (hw && st == ICH_LR_STATE_ACTIVE) {
         gic_ppi_set_pending(current_vcpu_id(), BOARD_VTIMER_IRQ, pending);
+    } else if (hw && st == ICH_LR_STATE_PENDING && !pending) {
+        lr &= ~ICH_LR_STATE_PENDING;
+        v->arch.ich_lr[0] = lr;
+        SYSREG_WRITE(ICH_LR0_EL2, lr);
+        gic_deactivate(BOARD_VTIMER_IRQ);
     } else if (pending && st == 0ULL) {
         vgic_inject_sw(v, BOARD_VTIMER_IRQ, vgic_prio(v, BOARD_VTIMER_IRQ));
     } else if (!hw && st != 0ULL) {
@@ -443,7 +448,7 @@ void vgic_vtimer_set_pending(struct vcpu *v, bool pending)
         v->arch.ich_lr[0] = lr;
         SYSREG_WRITE(ICH_LR0_EL2, lr);
     } else {
-        /* already pending, nothing to clear, or a listed HW one */
+        /* already pending, or nothing to clear */
     }
 }
 
