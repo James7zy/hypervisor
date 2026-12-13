@@ -419,8 +419,8 @@ u32 vgic_running_prio(void)
 }
 
 /* PSCI CPU_OFF of the current vCPU, before it goes OFF: vgic_init at its
- * next CPU_ON blanks the list registers, so hand their SPIs on now. One still
- * pending is sent again to its route target (Linux reroutes a CPU's lines
+ * next CPU_ON blanks the list registers, so hand their SPIs and LPIs on
+ * now. One still pending is sent again to its route target (Linux reroutes a CPU's lines
  * before it goes down; the LR copy stayed behind). One the guest was
  * servicing is deactivated: a passthrough SPI at the distributor, a level
  * line through its resample. */
@@ -444,15 +444,20 @@ void vgic_cpu_off(void)
         gic_spi_clear_active(hwact[i]);
     /* One still routed to v itself waits in v's pending set for its next
      * CPU_ON: no local flush, which would put it back in the LRs. An LPI
-     * always does: its redistributor's pending table outlives CPU_OFF.
-     * shortcut: one the guest MOVIed elsewhere before CPU_OFF (its LR copy
-     * stayed, as lpi_move leaves listed copies) waits for v's next CPU_ON
-     * too; a guest keeping a CPU off while a passthrough MSI targets it
-     * calls for a per-LPI target kept at MAPTI/MOVI/DISCARD, which would
-     * also let lpi_move recall listed copies. */
+     * goes where it was last mapped or moved: Linux MOVIs a CPU's LPIs
+     * away before CPU_OFF, and lpi_move leaves listed copies behind (KVM
+     * moves a pending one to its new target's list). One still mapped to
+     * v, or to nothing, stays: its redistributor's pending table outlives
+     * CPU_OFF. */
     for (u32 i = 0; i < np; i++) {
-        struct vcpu *t = pend[i] >= VGIC_LPI_BASE ? v
-                         : &v->owner->vcpu[vgicd_spi_target(v->owner, pend[i])];
+        u32 to = v->vcpu_idx;
+        struct vcpu *t;
+
+        if (pend[i] < VGIC_LPI_BASE)
+            to = vgicd_spi_target(v->owner, pend[i]);
+        else
+            (void)vits_lpi_vcpu(v->owner, pend[i], &to);
+        t = &v->owner->vcpu[to];
 
         if (t != v) {
             vgic_inject_spi(t, pend[i]);

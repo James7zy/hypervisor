@@ -44,5 +44,9 @@ int  vits_inject_msi(struct vm *m, u64 addr, u32 data, u32 devid);
  * send it nowhere -- where a passed-through MSI's physical LPI should go.
  * A command that may change it calls ptdev_msi_retarget, outside the lock. */
 u32  vits_msi_vcpu(struct vm *m, u32 devid, u32 event);
+/* the vCPU LPI `intid` (one the vITS keeps state for) was last sent to
+ * by MAPTI, MAPI or MOVI; false if none, DISCARDed since, or that vCPU's
+ * redistributor has EnableLPIs off. Takes the vITS lock. */
+bool vits_lpi_vcpu(struct vm *m, u32 intid, u32 *vcpu);
 
 #endif /* HV_VGIC_ITS_H */

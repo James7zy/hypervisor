@@ -160,6 +160,9 @@ struct vits {
     /* Per LPI (INTID - VGIC_LPI_BASE): [7:2] priority, bit 0 enable, as
      * read at the last INV/INVALL/EnableLPIs; read lock-free by vgic_flush. */
     u8  lpi_cfg[VGIC_LPI_NR];
+    /* The vCPU the last MAPTI, MAPI or MOVI sent each LPI to: its bit in
+     * that vCPU's row only, in none after DISCARD or if there was none. */
+    u64 lpi_to[VCPUS_PER_VM][VGIC_LPI_WORDS];
     /* Pending LPIs per vCPU (bit n = INTID VGIC_LPI_BASE + n), under that
      * vCPU's spi_lock like spi_pend; here, not in struct vcpu_arch, so the
      * pinned vcpu offsets stay. */

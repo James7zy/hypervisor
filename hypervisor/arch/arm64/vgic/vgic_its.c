@@ -217,6 +217,19 @@ static void lpi_move(struct vm *m, u32 intid, u32 from, u32 to)
     }
 }
 
+/* LPI `intid` was last sent to vCPU `to` (VCPUS_PER_VM: to none). */
+static void lpi_sent(struct vits *its, u32 intid, u32 to)
+{
+    u32 n = intid - VGIC_LPI_BASE;
+
+    for (u32 i = 0; i < (u32)VCPUS_PER_VM; i++) {
+        if (i == to)
+            its->lpi_to[i][n / 64U] |= 1ULL << (n % 64U);
+        else
+            its->lpi_to[i][n / 64U] &= ~(1ULL << (n % 64U));
+    }
+}
+
 /* One command (four doublewords); false if skipped. *refill: an LPI may
  * have become deliverable; *moved: an event may now go to another vCPU;
  * *woken: the vCPUs INT made an LPI pending on, to flush and wake once
@@ -255,7 +268,10 @@ static bool its_cmd(struct vm *m, const u64 c[4], bool *refill, bool *moved, u32
             return false;
         e = VALID | ((u64)icid << 32) | lpi;
         *moved = true;
-        return its_mem(m, a, &e, true);
+        if (!its_mem(m, a, &e, true))
+            return false;
+        lpi_sent(its, (u32)lpi, coll_vcpu(m, icid, &to) ? to : VCPUS_PER_VM);
+        return true;
     }
     case CMD_MOVI:
         /* As KVM: the event and both collections must be mapped. */
@@ -265,6 +281,7 @@ static bool its_cmd(struct vm *m, const u64 c[4], bool *refill, bool *moved, u32
         if (!its_mem(m, a, &e, true))
             return false;
         lpi_move(m, (u32)e, from, to);
+        lpi_sent(its, (u32)e, to);
         *moved = true;
         *refill = true;
         return true;
@@ -308,8 +325,10 @@ static bool its_cmd(struct vm *m, const u64 c[4], bool *refill, bool *moved, u32
     case CMD_DISCARD:
         if (!ite_read(m, devid, event, &e, &a))
             return false;
-        if (lpi_ok((u32)e))
+        if (lpi_ok((u32)e)) {
             lpi_unpend(m, (u32)e);
+            lpi_sent(its, (u32)e, VCPUS_PER_VM);
+        }
         e = 0ULL;
         return its_mem(m, a, &e, true);
     default:
@@ -432,6 +451,7 @@ void vits_vm_init(struct vm *m)
     its->propbaser = 0;
     __builtin_memset(its->lpi_cfg, 0, sizeof(its->lpi_cfg));
     __builtin_memset(its->lpi_pend, 0, sizeof(its->lpi_pend));
+    __builtin_memset(its->lpi_to, 0, sizeof(its->lpi_to));
     its->dropped = its->cmd_err = 0;
 }
 
@@ -508,4 +528,29 @@ u32 vits_msi_vcpu(struct vm *m, u32 devid, u32 event)
         v = 0;
     spin_unlock(&m->arch.its.lock);
     return v;
+}
+
+/* The vCPU the last MAPTI, MAPI or MOVI of LPI `intid` sent it to, if
+ * its redistributor takes LPIs (EnableLPIs, as an MSI needs).
+ * shortcut: not followed through a MAPC that remaps or unmaps its
+ * collection, a MAPD V=0 without DISCARD, a MAPTI overwriting the ITE
+ * that held it, or ITT entries the guest rewrites in memory (Linux does
+ * none of these to a live LPI: it moves events with MOVI and DISCARDs
+ * before MAPD V=0); the LPI then goes to the vCPU it was last sent to.
+ * Keep a per-LPI ICID and event instead if a guest needs that. */
+bool vits_lpi_vcpu(struct vm *m, u32 intid, u32 *vcpu)
+{
+    struct vits *its = &m->arch.its;
+    u32 n = intid - VGIC_LPI_BASE, i;
+
+    spin_lock(&its->lock);
+    for (i = 0; i < (u32)VCPUS_PER_VM; i++)
+        if ((its->lpi_to[i][n / 64U] & (1ULL << (n % 64U))) != 0ULL)
+            break;
+    spin_unlock(&its->lock);
+    if (i == (u32)VCPUS_PER_VM ||
+        (__atomic_load_n(&m->arch.vgicr[i].ctlr, __ATOMIC_RELAXED) & 1U) == 0U)
+        return false;
+    *vcpu = i;
+    return true;
 }
