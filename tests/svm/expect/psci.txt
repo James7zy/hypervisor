@@ -9,6 +9,8 @@ SVM: smc SiP/OEM/Trusted OS == NOT_SUPPORTED
 SVM: SMCCC version 1.1
 SVM: SMCCC ARCH_FEATURES(self) == 0
 SVM: FEATURES(CPU_SUSPEND) == 0
+SVM: FEATURES(CPU_ON) == 0
+SVM: SYSTEM_RESET2(reserved, vendor) == -2
 SVM: AFFINITY_INFO(aff0=0, lvl0) == ON
 SVM: AFFINITY_INFO(aff1!=0) == -2
 SVM: AFFINITY_INFO_32 ignores the upper halves

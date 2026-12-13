@@ -24,6 +24,8 @@
 #define PSCI_FEATURES           0x8400000AUL
 #define PSCI_CPU_ON_32          0x84000003UL
 #define PSCI_CPU_ON_64          0xC4000003UL
+#define PSCI_SYSTEM_RESET2_32   0x84000012UL
+#define PSCI_SYSTEM_RESET2_64   0xC4000012UL
 #define PSCI_STATE_TYPE_POWERDOWN (1UL << 30)
 #define PSCI_RET_ALREADY_ON     (~3UL)   /* -4 */
 #define PSCI_AFF_LEVEL_OFF      1UL
@@ -224,6 +226,13 @@ void SVM_ENTRY _start(void)
           "SVM: SMCCC ARCH_FEATURES(self) == 0\n");
     check(svm_hvc(PSCI_FEATURES, PSCI_CPU_SUSPEND_32) == 0,
           "SVM: FEATURES(CPU_SUSPEND) == 0\n");
+    check(svm_hvc(PSCI_FEATURES, PSCI_CPU_ON_32) == 0 &&
+          svm_hvc(PSCI_FEATURES, PSCI_CPU_ON_64) == 0,
+          "SVM: FEATURES(CPU_ON) == 0\n");
+    /* reserved and vendor reset types are refused, the VM keeps running */
+    check(svm_hvc(PSCI_SYSTEM_RESET2_64, 1UL) == RET_INVALID_PARAMETERS &&
+          svm_hvc(PSCI_SYSTEM_RESET2_32, 0x80000000UL) == RET_INVALID_PARAMETERS,
+          "SVM: SYSTEM_RESET2(reserved, vendor) == -2\n");
     check(svm_hvc4(PSCI_AFFINITY_INFO_32, 0UL, 0UL, 0UL) == 0,
           "SVM: AFFINITY_INFO(aff0=0, lvl0) == ON\n");
     check(svm_hvc4(PSCI_AFFINITY_INFO_32, 0x100UL, 0UL, 0UL)
