@@ -21,7 +21,9 @@
  * and a high-priority SGI takes a list register held by a lower pending
  * one, and a high-priority SPI is taken over a full flush of lower SGIs;
  * a priority raised (SGI and SPI) or lowered while listed takes effect
- * at once, the vtimer's in LR0 as well. Then HVC HC_GUEST_DONE.
+ * at once, the vtimer's in LR0 as well. Finally, with SPI 40 and SGIs 4 and 5
+ * made Active by hand filling the list registers, the guest's DIR on SPI 40
+ * lets a waiting SGI 6 in at once. Then HVC HC_GUEST_DONE.
  *
  * Before the priority steps, SPI 40 routed to this vCPU: made pending by
  * GICD_ISPENDR while disabled and cancelled by GICD_ICPENDR, it must not
@@ -431,6 +433,32 @@ void SVM_ENTRY _start(void)
         ;                                   /* room for a late duplicate */
     if (heldt && raisedt && g_timer == t0 + 1U)
         svm_puts("[svm] vtimer listed at 0xA0, raised to 0x80, taken under PMR 0x90\n");
+
+    /* SPI 40, SGI 4 and SGI 5 made Active by hand fill the three list
+     * registers; SGI 6 at 0x80 cannot evict an Active one and waits. The
+     * guest's own DIR (EOImode=1) on SPI 40 frees a slot, and SGI 6 must
+     * be listed there at once, not at some later exit. */
+    unsigned int s6 = g_sgin[6], at_once = 0U;
+    rprio[6] = 0x80U;
+    gicd_w32(0x304UL, bit);                 /* ISACTIVER1: SPI 40 */
+    rd[0x300U / 4U] = (1U << 4) | (1U << 5);    /* ISACTIVER0: SGI 4, 5 */
+    __asm__ volatile("msr ICC_SGI1R_EL1, %0\n\tisb" :: "r"((6UL << 24) | (1UL << (aff & 0xFUL))));
+    for (volatile unsigned long i = 0; i < 2000000UL; i++)
+        ;                                   /* room for a wrong delivery */
+    unsigned int queued = g_sgin[6] == s6;
+    __asm__ volatile("msr ICC_DIR_EL1, %0\n\tisb" :: "r"((unsigned long)SPI_INTID));
+    for (volatile unsigned long i = 0; i < 1000UL && at_once == 0U; i++)
+        at_once = g_sgin[6] != s6;          /* well inside a 10 ms tick */
+    __asm__ volatile("msr ICC_DIR_EL1, %0\n\tisb" :: "r"(4UL));
+    __asm__ volatile("msr ICC_DIR_EL1, %0\n\tisb" :: "r"(5UL));
+    for (unsigned long spins = 200000000UL; g_sgin[6] == s6 && --spins; )
+        ;                                   /* a failed run still drains it */
+    for (volatile unsigned long i = 0; i < 2000000UL; i++)
+        ;                                   /* room for a late duplicate */
+    if (queued && at_once && g_sgin[6] == s6 + 1U &&
+        (*(volatile unsigned int *)(GICD + 0x304UL) & bit) == 0U &&
+        (rd[0x300U / 4U] & ((1U << 4) | (1U << 5))) == 0U)
+        svm_puts("[svm] DIR on an Active SPI 40 frees the slot SGI 6 was waiting for\n");
 
     svm_puts("[svm] signalling HVC done\n");
     svm_done(0);
