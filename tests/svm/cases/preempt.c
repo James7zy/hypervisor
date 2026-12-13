@@ -34,6 +34,12 @@
  * GICR_ICPENDR0 (not pending any more), and vCPU1, back and unmasked,
  * must not take SGI 3.
  *
+ * Then a vtimer taken before a vCPU's interface is up: vCPU1 turns its
+ * Group 1 interface off (ICC_IGRPEN1_EL1 = 0, so VENG1 = 0) and lets its
+ * timer fire; EL2 then masks the physical PPI 27 of pCPU0 until vCPU1
+ * enables it again, which it never does. vCPU0, on the same pCPU with
+ * its PPI 27 enabled long ago, must still take its next timer interrupt.
+ *
  * Run: make test-qemu-preempt   (in the `test` aggregate since slice D)
  */
 #include "../svm_lib.h"
@@ -60,6 +66,9 @@ static volatile int v1_sgi_listed;     /* vCPU1's SGI 3 is in its LR */
 static volatile int v0_cleared;        /* vCPU0 cleared it from afar */
 static volatile int v1_sgi_done;       /* vCPU1 unmasked and waited */
 static volatile int g_s1;              /* SGI 3 taken by vCPU1 */
+static volatile int v0_go_mask;        /* vCPU1 may take its timer unready */
+static volatile int v1_masked;         /* it has, and disarmed it */
+static volatile int v1_swpend;         /* EL2 took the interface-off path */
 
 void svm_irq_handler(void)
 {
@@ -118,6 +127,24 @@ static void v1_main(void)
     for (unsigned long i = 0; i < V1_SPINS; i++)
         __asm__ volatile("yield");      /* room for a wrong delivery */
     v1_sgi_done = 1;
+    while (!v0_go_mask)
+        __asm__ volatile("yield");
+    unsigned long freq, tctl, t0, t;
+    __asm__ volatile("msr daifset, #2\n\tmsr ICC_IGRPEN1_EL1, xzr\n\tisb");
+    __asm__ volatile("mrs %0, CNTFRQ_EL0" : "=r"(freq));
+    __asm__ volatile("msr CNTV_TVAL_EL0, %0" :: "r"(freq / 1000UL));
+    __asm__ volatile("msr CNTV_CTL_EL0, %0\n\tisb" :: "r"(1UL));
+    do
+        __asm__ volatile("isb\n\tmrs %0, CNTV_CTL_EL0" : "=r"(tctl));
+    while ((tctl & 4UL) == 0UL);
+    __asm__ volatile("isb\n\tmrs %0, CNTVCT_EL0" : "=r"(t0));
+    do                                  /* 2 ms: EL2 takes the physical PPI */
+        __asm__ volatile("isb\n\tmrs %0, CNTVCT_EL0" : "=r"(t));
+    while (t - t0 < freq / 500UL);
+    __asm__ volatile("msr CNTV_CTL_EL0, %0\n\tisb" :: "r"(0UL));
+    /* the interface-off path pends it by software in LR0: ISPENDR0 shows it */
+    v1_swpend = (rd1[0x200U / 4U] >> VTIMER_INTID) & 1U;
+    v1_masked = 1;
     for (;;)
         __asm__ volatile("yield");
 }
@@ -213,5 +240,19 @@ void SVM_ENTRY _start(void)
         __asm__ volatile("yield");
     if (v1_sgi_listed && seen == 1U && gone && v1_sgi_done && g_s1 == 0)
         svm_puts("PREEMPT: GICR_ICPENDR0 clears an SGI in a switched-out vCPU's saved LR\n");
+
+    v0_go_mask = 1;
+    for (spins = V0_SPINS; !v1_masked && spins-- > 0; )
+        __asm__ volatile("yield");      /* the tick runs vCPU1 */
+    int before = g_t0;
+    unsigned long t0, t;
+    __asm__ volatile("msr CNTV_TVAL_EL0, %0" :: "r"(freq / 1000UL));
+    __asm__ volatile("msr CNTV_CTL_EL0, %0\n\tisb" :: "r"(1UL));
+    __asm__ volatile("isb\n\tmrs %0, CNTVCT_EL0" : "=r"(t0));
+    do                                  /* 200 ms: several quanta */
+        __asm__ volatile("isb\n\tmrs %0, CNTVCT_EL0" : "=r"(t));
+    while (g_t0 == before && t - t0 < freq / 5UL);
+    if (v1_masked && v1_swpend && g_t0 == before + 1)
+        svm_puts("PREEMPT: a vtimer vCPU1 took with its interface off leaves vCPU0's working\n");
     svm_done(0);
 }

@@ -2,4 +2,5 @@ PREEMPT: v1 ran
 PREEMPT: v0 observed v1
 PREEMPT: a vtimer pended while Active stays with v0 across a switch
 PREEMPT: GICR_ICPENDR0 clears an SGI in a switched-out vCPU's saved LR
+PREEMPT: a vtimer vCPU1 took with its interface off leaves vCPU0's working
 SVM HVC: done (x1=0x0)
