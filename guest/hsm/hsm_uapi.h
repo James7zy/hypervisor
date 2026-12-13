@@ -200,7 +200,9 @@ struct hv_hsm_vm_affinity {
  * client). ATTACH starts the consumer for `vmid` in DM mode; WAIT blocks
  * until a request is ready and hands it out (ENODEV once stopped); COMPLETE
  * returns it, with `value` for a read. STOP (above) refuses with EBUSY while
- * a handed-out or ready request is outstanding. */
+ * a handed-out or ready request is outstanding. Each VM has its own consumer:
+ * WAIT, COMPLETE, poll and STOP act on the one this fd attached (one VM per
+ * fd at a time). */
 struct hv_hsm_io_req {
     unsigned int       slot;
     unsigned int       dir;     /* HV_HSM_IO_DIR_* */

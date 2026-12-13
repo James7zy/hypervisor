@@ -100,7 +100,6 @@ struct hsm_consumer {
     u64 handled;
     bool done_pending[HSM_IO_SLOTS];/* COMPLETE written, DONE not acked */
     /* the hypervisor's io_req upcall wakes the consumer. */
-    int irq;                        /* 0: no upcall line in the DT */
     bool kick;                      /* set by the upcall, cleared per scan */
     wait_queue_head_t wq;
     /* DM mode -- the thread hands requests to userspace. */
@@ -114,7 +113,45 @@ struct hsm_consumer {
     struct file *owner[HSM_IO_SLOTS];
 };
 
-static struct hsm_consumer consumer;
+/* One consumer per VM it serves, so each VM's device model runs on its
+ * own; indexed by vmid. The upcall line is one for all of them. */
+#define HSM_IO_VMS 8U
+static struct hsm_consumer consumers[HSM_IO_VMS];
+static int hsm_irq;                 /* 0: no upcall line in the DT */
+static struct miscdevice hsm_misc;
+
+/* The consumer `file` attached (ATTACH keeps it in private_data, which
+ * misc_open set to the misc device), else NULL. */
+static struct hsm_consumer *hsm_fd_consumer(struct file *file)
+{
+    void *p = READ_ONCE(file->private_data);
+
+    return p == (void *)&hsm_misc ? NULL : p;
+}
+
+/* The consumer a call from `file` acts on: the one it attached; for an
+ * fd that attached none, a running one in DM mode (`user`) or not, else
+ * any running one, else an idle one -- with one consumer, the one there is.
+ * shortcut: STOP names no VM, so an fd that attached none (the kernel-mode
+ * START and STOP of hsm_test) stops the lowest-numbered such consumer; give
+ * STOP a vmid if two of those ever run at once. */
+static struct hsm_consumer *hsm_pick(struct file *file, bool user)
+{
+    struct hsm_consumer *c = hsm_fd_consumer(file), *any = NULL;
+
+    if (c != NULL)
+        return c;
+    for (u32 v = 0; v < HSM_IO_VMS; v++) {
+        c = &consumers[v];
+        if (!READ_ONCE(c->running))
+            continue;
+        if (READ_ONCE(c->user) == user)
+            return c;
+        if (any == NULL)
+            any = c;
+    }
+    return any != NULL ? any : &consumers[0];
+}
 
 #ifdef CONFIG_ARM64
 /* The SMCCC vendor hypervisor range carries the call number (ADR-0034). */
@@ -292,10 +329,12 @@ static DECLARE_WORK(hsm_event_work, hsm_event_work_fn);
 
 static irqreturn_t hsm_upcall_isr(int irq, void *dev)
 {
-    struct hsm_consumer *c = dev;
-
-    WRITE_ONCE(c->kick, true);
-    wake_up(&c->wq);
+    (void)dev;
+    /* one line for every VM: each consumer rescans its own page */
+    for (u32 v = 0; v < HSM_IO_VMS; v++) {
+        WRITE_ONCE(consumers[v].kick, true);
+        wake_up(&consumers[v].wq);
+    }
     if (READ_ONCE(vm_events_nr) != 0U)
         schedule_work(&hsm_event_work);   /* no hypercall in the ISR */
     return IRQ_HANDLED;
@@ -309,7 +348,7 @@ static long hsm_setup_event_fd(const struct hv_hsm_vm_event_fd *e, struct file *
 
     if (e->vmid >= HSM_EVENT_VMS)
         return -EINVAL;
-    if (consumer.irq <= 0)
+    if (hsm_irq <= 0)
         return -ENODEV;                 /* interrupt-driven only */
     if (e->fd >= 0) {
         s64 hrc = hsm_hvc2(HV_HSM_HC_VM_QUERY, e->vmid, 0, &s);
@@ -453,121 +492,132 @@ static int hsm_io_thread(void *arg)
 
 static long hsm_io_req_start(unsigned int vmid, bool user, struct file *file)
 {
+    struct hsm_consumer *c, *o = hsm_fd_consumer(file);
     u64 ipa = 0;
     s64 rc;
 
-    if (mutex_lock_interruptible(&consumer.lock))
+    if (vmid >= HSM_IO_VMS)
+        return -ENODEV;
+    c = &consumers[vmid];
+    /* one VM per fd at a time: its WAIT and COMPLETE name no VM */
+    if (user && o != NULL && o != c && READ_ONCE(o->dm_file) == file)
+        return -EBUSY;
+    if (mutex_lock_interruptible(&c->lock))
         return -ERESTARTSYS;
-    if (consumer.running) {
+    if (c->running) {
         /* a DM that died left the consumer running, detached, with
          * its requests back in `ready`; a new DM of the same VM takes over
          * and serves them. */
-        if (user && consumer.user && consumer.dm_file == NULL &&
-            vmid == consumer.vmid) {
-            consumer.dm_file = file;
-            mutex_unlock(&consumer.lock);
+        if (user && c->user && c->dm_file == NULL) {
+            c->dm_file = file;
+            WRITE_ONCE(file->private_data, c);
+            mutex_unlock(&c->lock);
             return 0;
         }
-        mutex_unlock(&consumer.lock);
+        mutex_unlock(&c->lock);
         return -EBUSY;
     }
     /* Interrupt-driven only: without the upcall line nothing would wake the
      * consumer (no polling fallback). */
-    if (consumer.irq <= 0) {
-        mutex_unlock(&consumer.lock);
+    if (hsm_irq <= 0) {
+        mutex_unlock(&c->lock);
         return -ENODEV;
     }
 
     rc = hsm_hvc(HV_HSM_HC_IO_REQ_PAGE, vmid, &ipa);
     if (rc != 0) {
-        mutex_unlock(&consumer.lock);
+        mutex_unlock(&c->lock);
         return hsm_errno(rc);
     }
-    consumer.page = memremap((resource_size_t)ipa, HSM_IO_SLOT_SIZE *
-                             HSM_IO_SLOTS, MEMREMAP_WB);
-    if (consumer.page == NULL) {
-        mutex_unlock(&consumer.lock);
+    c->page = memremap((resource_size_t)ipa, HSM_IO_SLOT_SIZE * HSM_IO_SLOTS,
+                       MEMREMAP_WB);
+    if (c->page == NULL) {
+        mutex_unlock(&c->lock);
         return -ENOMEM;
     }
 
-    consumer.vmid = vmid;
-    consumer.handled = 0;
-    consumer.user = user;
-    consumer.ready = 0;
-    consumer.in_dm = 0;
-    consumer.dm_file = user ? file : NULL;
-    memset(consumer.owner, 0, sizeof(consumer.owner));
-    memset(consumer.done_pending, 0, sizeof(consumer.done_pending));
-    consumer.task = kthread_run(hsm_io_thread, &consumer, "hsm-io-req");
-    if (IS_ERR(consumer.task)) {
-        long err = PTR_ERR(consumer.task);
+    c->vmid = vmid;
+    c->handled = 0;
+    c->user = user;
+    c->ready = 0;
+    c->in_dm = 0;
+    c->dm_file = user ? file : NULL;
+    memset(c->owner, 0, sizeof(c->owner));
+    memset(c->done_pending, 0, sizeof(c->done_pending));
+    c->task = kthread_run(hsm_io_thread, c, "hsm-io-req/%u", vmid);
+    if (IS_ERR(c->task)) {
+        long err = PTR_ERR(c->task);
 
-        consumer.task = NULL;
-        memunmap(consumer.page);
-        consumer.page = NULL;
-        mutex_unlock(&consumer.lock);
+        c->task = NULL;
+        memunmap(c->page);
+        c->page = NULL;
+        mutex_unlock(&c->lock);
         return err;
     }
-    WRITE_ONCE(consumer.running, true);
-    mutex_unlock(&consumer.lock);
+    if (user)
+        WRITE_ONCE(file->private_data, c);
+    WRITE_ONCE(c->running, true);
+    mutex_unlock(&c->lock);
     return 0;
 }
 
 /* A request is still owed to a blocked vCPU: ready, handed to the DM, or
  * completed but not yet acknowledged by the hypervisor. */
-static bool hsm_io_outstanding(void)
+static bool hsm_io_outstanding(struct hsm_consumer *c)
 {
     /* Read in the order slots move (ready -> in_dm -> done_pending, each set
      * before the previous is cleared), so a slot in transit is seen once.
      * release() also moves in_dm -> ready; every caller of this
      * holds the consumer lock, which release() takes too. */
-    if (READ_ONCE(consumer.ready) != 0UL)
+    if (READ_ONCE(c->ready) != 0UL)
         return true;
     smp_rmb();
-    if (READ_ONCE(consumer.in_dm) != 0UL)
+    if (READ_ONCE(c->in_dm) != 0UL)
         return true;
     smp_rmb();
     for (u32 i = 0; i < HSM_IO_SLOTS; i++)
-        if (READ_ONCE(consumer.done_pending[i]))
+        if (READ_ONCE(c->done_pending[i]))
             return true;
     return false;
 }
 
-static long hsm_io_req_stop(u64 *handled)
+static long hsm_io_req_stop(struct file *file, u64 *handled)
 {
-    if (mutex_lock_interruptible(&consumer.lock))
+    struct hsm_consumer *c = hsm_pick(file, false);
+
+    if (mutex_lock_interruptible(&c->lock))
         return -ERESTARTSYS;
-    if (!consumer.running) {
-        mutex_unlock(&consumer.lock);
+    if (!c->running) {
+        mutex_unlock(&c->lock);
         return -EINVAL;
     }
-    if (hsm_io_outstanding()) {
-        mutex_unlock(&consumer.lock);
+    if (hsm_io_outstanding(c)) {
+        mutex_unlock(&c->lock);
         return -EBUSY;   /* a vCPU is still blocked; keep the page */
     }
 
-    if (consumer.task != NULL)
-        kthread_stop(consumer.task);
-    consumer.task = NULL;
+    if (c->task != NULL)
+        kthread_stop(c->task);
+    c->task = NULL;
 
-    if (hsm_io_outstanding()) {
+    if (hsm_io_outstanding(c)) {
         /* A request raced the stop. Nobody else can retire its DONE once
          * the thread is gone, so restart the consumer and keep the page; a
          * later STOP sees a live thread and retries cleanly. */
-        consumer.task = kthread_run(hsm_io_thread, &consumer, "hsm_io");
-        if (IS_ERR(consumer.task))
-            consumer.task = NULL;
-        mutex_unlock(&consumer.lock);
+        c->task = kthread_run(hsm_io_thread, c, "hsm-io-req/%u", c->vmid);
+        if (IS_ERR(c->task))
+            c->task = NULL;
+        mutex_unlock(&c->lock);
         return -EBUSY;
     }
 
-    WRITE_ONCE(consumer.running, false);
-    consumer.dm_file = NULL;            /* non-NULL only while running */
-    wake_up_all(&consumer.dm_wq);       /* WAIT returns ENODEV */
-    memunmap(consumer.page);
-    consumer.page = NULL;
-    *handled = consumer.handled;
-    mutex_unlock(&consumer.lock);
+    WRITE_ONCE(c->running, false);
+    c->dm_file = NULL;                  /* non-NULL only while running */
+    wake_up_all(&c->dm_wq);             /* WAIT returns ENODEV */
+    memunmap(c->page);
+    c->page = NULL;
+    *handled = c->handled;
+    mutex_unlock(&c->lock);
     return 0;
 }
 
@@ -575,7 +625,7 @@ static long hsm_io_req_stop(u64 *handled)
  * attached DM's fd, which then owns the slot. */
 static long hsm_io_req_wait(struct hv_hsm_io_req *r, struct file *file)
 {
-    struct hsm_consumer *c = &consumer;
+    struct hsm_consumer *c = hsm_pick(file, true);
     void __iomem *base;
     unsigned int slot;
     int rc;
@@ -634,7 +684,7 @@ static long hsm_io_req_wait(struct hv_hsm_io_req *r, struct file *file)
 static long hsm_io_req_complete(const struct hv_hsm_io_req *r,
                                 struct file *file)
 {
-    struct hsm_consumer *c = &consumer;
+    struct hsm_consumer *c = hsm_pick(file, true);
     void __iomem *base;
 
     if (r->slot >= HSM_IO_SLOTS)
@@ -671,25 +721,29 @@ static long hsm_io_req_complete(const struct hv_hsm_io_req *r,
  * so STOP's "outstanding" check never sees a slot in transit. */
 static int hsm_release(struct inode *inode, struct file *file)
 {
-    struct hsm_consumer *c = &consumer;
-
     (void)inode;
     hsm_event_release(file);
     hsm_fds_release(file, -1);
-    mutex_lock(&c->lock);
-    if (c->running && c->user) {
-        for (u32 i = 0; i < HSM_IO_SLOTS; i++) {
-            if (c->owner[i] != file || !test_bit(i, &c->in_dm))
-                continue;
-            c->owner[i] = NULL;
-            set_bit(i, &c->ready);
-            smp_mb__before_atomic();
-            clear_bit(i, &c->in_dm);
+    /* every consumer, by pointer: not only the one private_data names,
+     * which two racing ATTACHes on one fd could leave naming the other */
+    for (u32 v = 0; v < HSM_IO_VMS; v++) {
+        struct hsm_consumer *c = &consumers[v];
+
+        mutex_lock(&c->lock);
+        if (c->running && c->user) {
+            for (u32 i = 0; i < HSM_IO_SLOTS; i++) {
+                if (c->owner[i] != file || !test_bit(i, &c->in_dm))
+                    continue;
+                c->owner[i] = NULL;
+                set_bit(i, &c->ready);
+                smp_mb__before_atomic();
+                clear_bit(i, &c->in_dm);
+            }
+            if (c->dm_file == file)
+                c->dm_file = NULL;
         }
-        if (c->dm_file == file)
-            c->dm_file = NULL;
+        mutex_unlock(&c->lock);
     }
-    mutex_unlock(&c->lock);
     return 0;
 }
 
@@ -783,7 +837,7 @@ static long hsm_mem_region(struct hv_hsm_mem_region *r)
  * pages stay pinned until its UNSET_MEMSEG or the VM's DESTROY succeeds --
  * releasing them while its second stage still maps them would hand the
  * Service VM pages another VM can write. mem_lock orders after
- * consumer.lock (DESTROY holds both).
+ * the VM's consumer lock (DESTROY holds both).
  */
 #define HSM_MEMSEG_VMS 8U
 #define HSM_MEMSEGS    4U   /* per VM: RAM, an ivshmem BAR, room to spare */
@@ -1067,10 +1121,12 @@ static long hsm_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
              * incarnation's requests (or never retire its own). Refuse
              * until the device model STOPs it -- under the consumer lock,
              * so no ATTACH slips in between. */
-            if (mutex_lock_interruptible(&consumer.lock))
+            struct hsm_consumer *c = &consumers[vmid < HSM_IO_VMS ? vmid : 0];
+
+            if (mutex_lock_interruptible(&c->lock))
                 return -ERESTARTSYS;
             mutex_lock(&mem_lock);
-            rc = consumer.running && consumer.vmid == vmid ? -EBUSY :
+            rc = vmid < HSM_IO_VMS && c->running ? -EBUSY :
                  hsm_errno(hsm_hvc(id, vmid, &unused));
             /* ADR-0038: its RAM is the Service VM's again only now that
              * the VM -- and its second stage -- is gone. */
@@ -1081,7 +1137,7 @@ static long hsm_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
                 hsm_fds_release(NULL, (int)vmid);
             }
             mutex_unlock(&mem_lock);
-            mutex_unlock(&consumer.lock);
+            mutex_unlock(&c->lock);
             return rc;
         }
         return hsm_errno(hsm_hvc(id, vmid, &unused));
@@ -1132,7 +1188,7 @@ static long hsm_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
     }
     case HV_HSM_IOCTL_IO_REQ_STOP: {
         u64 handled;
-        long rc = hsm_io_req_stop(&handled);
+        long rc = hsm_io_req_stop(file, &handled);
 
         if (rc != 0)
             return rc;
@@ -1300,7 +1356,7 @@ static long hsm_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
  * can wait on this and its event fd together. */
 static __poll_t hsm_poll(struct file *file, poll_table *wait)
 {
-    struct hsm_consumer *c = &consumer;
+    struct hsm_consumer *c = hsm_pick(file, true);
 
     poll_wait(file, &c->dm_wq, wait);
     if (!READ_ONCE(c->running) || READ_ONCE(c->ready) != 0UL)
@@ -1369,31 +1425,33 @@ static int __init hsm_init(void)
         return -EPROTONOSUPPORT;
     }
 
-    mutex_init(&consumer.lock);
-    init_waitqueue_head(&consumer.wq);
-    init_waitqueue_head(&consumer.dm_wq);
+    for (u32 v = 0; v < HSM_IO_VMS; v++) {
+        mutex_init(&consumers[v].lock);
+        init_waitqueue_head(&consumers[v].wq);
+        init_waitqueue_head(&consumers[v].dm_wq);
+    }
     np = of_find_compatible_node(NULL, NULL, "hyper,hsm");
     if (np != NULL) {
-        consumer.irq = irq_of_parse_and_map(np, 0);
+        hsm_irq = irq_of_parse_and_map(np, 0);
         hsm_peer_ram_init(np);
         of_node_put(np);
     } else {
-        consumer.irq = hsm_acpi_irq();
+        hsm_irq = hsm_acpi_irq();
     }
-    if (consumer.irq > 0) {
-        rc = request_irq(consumer.irq, hsm_upcall_isr, 0, "hsm-upcall",
-                         &consumer);
+    if (hsm_irq > 0) {
+        rc = request_irq(hsm_irq, hsm_upcall_isr, 0, "hsm-upcall",
+                         consumers);
         if (rc != 0) {
-            pr_warn("hsm: upcall irq %d: %d\n", consumer.irq, rc);
-            consumer.irq = 0;
+            pr_warn("hsm: upcall irq %d: %d\n", hsm_irq, rc);
+            hsm_irq = 0;
         }
     } else {
         pr_warn("hsm: no hyper,hsm upcall line; io_req consumer disabled\n");
     }
     rc = misc_register(&hsm_misc);
     if (rc != 0) {
-        if (consumer.irq > 0)
-            free_irq(consumer.irq, &consumer);
+        if (hsm_irq > 0)
+            free_irq(hsm_irq, consumers);
         return rc;
     }
     hsm_trace_init();   /* never fails the load */
@@ -1402,43 +1460,53 @@ static int __init hsm_init(void)
 
 static void __exit hsm_exit(void)
 {
+    bool kept = false;
+
     hsm_trace_exit();
     misc_deregister(&hsm_misc);
     /* First: every exit path below must leave no handler into this code. */
-    if (consumer.irq > 0)
-        free_irq(consumer.irq, &consumer);
+    if (hsm_irq > 0)
+        free_irq(hsm_irq, consumers);
     cancel_work_sync(&hsm_event_work);  /* after free_irq: nothing requeues it */
     hsm_event_release(NULL);
     hsm_fds_release(NULL, -1);          /* empty: every file is closed by now */
 
-    mutex_lock(&consumer.lock);
-    if (consumer.task != NULL) {
-        kthread_stop(consumer.task);
-        consumer.task = NULL;
+    for (u32 v = 0; v < HSM_IO_VMS; v++) {
+        struct hsm_consumer *c = &consumers[v];
+
+        mutex_lock(&c->lock);
+        if (c->task != NULL) {
+            kthread_stop(c->task);
+            c->task = NULL;
+        }
+        if (hsm_io_outstanding(c)) {
+            /* Unmapping now would strand a BLOCKED_IO vCPU on a dead page
+             * (a pending DONE, or a request still with the DM). Unload is
+             * refused by the kernel's module refcount in practice; keep the
+             * page (leak) rather than corrupt the target. */
+            pr_warn("hsm: vm%u: unload with an io_req outstanding; page kept\n", v);
+            mutex_unlock(&c->lock);
+            kept = true;
+            continue;
+        }
+        if (c->page != NULL) {
+            memunmap(c->page);
+            c->page = NULL;
+        }
+        c->running = false;
+        mutex_unlock(&c->lock);
     }
-    if (hsm_io_outstanding()) {
-        /* Unmapping now would strand a BLOCKED_IO vCPU on a dead page
-         * (a pending DONE, or a request still with the DM). Unload is
-         * refused by the kernel's module refcount in practice; keep the
-         * page (leak) rather than corrupt the target. */
-        pr_warn("hsm: unload with an io_req outstanding; page kept\n");
-        mutex_unlock(&consumer.lock);
+    if (kept) {
         for (unsigned int v = 0; v < HSM_MEMSEG_VMS; v++)
             if (hsm_memseg_pinned(v) != 0)
                 pr_warn("hsm: vm%u's %lu RAM pages kept pinned\n", v,
                         hsm_memseg_pinned(v));
         return;
     }
-    if (consumer.page != NULL) {
-        memunmap(consumer.page);
-        consumer.page = NULL;
-    }
     if (mem_page != NULL) {
         free_page((unsigned long)mem_page);
         mem_page = NULL;
     }
-    consumer.running = false;
-    mutex_unlock(&consumer.lock);
 
     /* ADR-0038: a VM that still exists may still reach its RAM -- keep
      * those pages pinned (leak) rather than give them back. */
