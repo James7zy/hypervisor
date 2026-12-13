@@ -52,8 +52,13 @@ static struct spinlock sgi_lock = SPINLOCK_INIT;
  *     sched_wake requeues a BLOCKED one (and kicks its pCPU).
  * The kick goes to the target's affinity pCPU unconditionally (as before);
  * if that pCPU's cur_vcpu is someone else its drain is a cheap no-op.
+ * With one security state (DS=1) ICC_SGI0R_EL1 and ICC_ASGI1R_EL1 raise
+ * only the SGIs a target has in Group 0 (IGROUPR0 bit clear); ICC_SGI1R_EL1
+ * raises either group (both as KVM does). Group 0 is never delivered (the
+ * LRs are Group 1): such a pending is listed at the target's next flush
+ * after the guest makes it Group 1 (an IGROUPR0 write does not drain).
  */
-void vgic_sgi_trap(u64 sgi1r)
+void vgic_sgi_trap(u64 sgi1r, bool g1)
 {
     u32 vintid = (u32)((sgi1r >> SGI1R_INTID_SHIFT) & SGI1R_INTID_MASK);
     struct vcpu *sender = current_vcpu();
@@ -76,6 +81,10 @@ void vgic_sgi_trap(u64 sgi1r)
 
         struct vcpu *t = &m->vcpu[idx];
         u32 pcpu = m->config->vcpu_pcpu[idx];
+
+        if (!g1 && (__atomic_load_n(&m->arch.vgicr[idx].igroupr0, __ATOMIC_RELAXED) &
+                    (1U << vintid)) != 0U)
+            continue;
 
         spin_lock(&sgi_lock);
         t->arch.sgi_pending |= 1U << vintid;

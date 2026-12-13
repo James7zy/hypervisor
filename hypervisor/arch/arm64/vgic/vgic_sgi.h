@@ -4,8 +4,9 @@
 
 #include <types.h>
 
-/* Sender pCPU: decode a guest ICC_SGI1R_EL1 write, mark target vCPU bitmaps, kick. */
-void vgic_sgi_trap(u64 sgi1r);
+/* Sender pCPU: decode a guest ICC_SGI1R_EL1 write (g1), or an ICC_SGI0R_EL1
+ * or ICC_ASGI1R_EL1 one (!g1), mark target vCPU bitmaps, kick. */
+void vgic_sgi_trap(u64 sgi1r, bool g1);
 
 struct vcpu;
 /* take `v`'s pending SGI (and hand-pended PPI) bits that are also in `enabled`

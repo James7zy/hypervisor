@@ -525,10 +525,11 @@ static void handle_sysreg_trap(struct arch_regs *regs, u64 esr)
         return;
     }
 
-    /* ICC_SGI*R_EL1: relay as an IPI (write only). */
+    /* ICC_SGI1R_EL1 (op2 5), ICC_ASGI1R_EL1 (6), ICC_SGI0R_EL1 (7): relay as
+     * an IPI (write only); the last two raise Group 0 SGIs only. */
     if (crn == 12U && crm == 11U && (op2 == 5U || op2 == 6U || op2 == 7U)) {
         if (wr)
-            vgic_sgi_trap((rt == 31U) ? 0ULL : regs->x[rt]);
+            vgic_sgi_trap((rt == 31U) ? 0ULL : regs->x[rt], op2 == 5U);
         guest_skip_insn(regs);
         return;
     }
