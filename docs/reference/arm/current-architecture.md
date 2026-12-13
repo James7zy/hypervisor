@@ -752,7 +752,6 @@ VM 取得焦点时（`vm_console`、退出 shell）先把它攒着的半行原�
   换下（ADR-0021）；协作 WFI 让出仍是常态路径。hypervisor 自身仍 `-mgeneral-regs-only`；
   guest FP/SIMD 由切换路径急切保存（ADR-0020）。已知边界：量子固定、无优先级（只保证
   前向进度，不保证时延）；掩中断构型只在 QEMU 验证（真机 M15）。
-- **`vm_console <n>` 接受已停机的 VM**：焦点切过去后不会卡死（H-249 后物理 FIFO 总是读空），但输入被丢弃。
 - **DM 一次只服务一个 VM**：一个 io_req 消费者；DM 被 SIGKILL 后它拉起的 VM 无人处理；两次 lifeline 事件之间会合并。
 - **ARM 有静态配置的无 DMA 设备 MMIO 直通**（HV-027/ARM，`dev_win`），以及 Service VM 在 CREATED 时运行期分配的（HSM-009，`HC_DEV_ASSIGN`，只限 board 的 `BOARD_PT_MMIO_DEVS`，今天是 PL061；destroy 收回，reset 保留，没有设备复位）；**DMA 隔离与 hypervisor 侧 PCI 只在 `CONFIG_ARM_SMMUV3` 构建里有**（HV-028/ARM、HV-037/ARM，只在 QEMU 的测试 profile 里用过：静态 `pt_bdf`、总线 0 或 Root Port 正下方（HV-064；VM 在总线 0、Root Port 的槽位看到它，`pci_vdev.vbdf`，HV-064/ARM-b）、BAR 由 hypervisor 放置；Linux gate 用 `linux_smmu` 构建；PCI 功能可在运行期 assign，DM 拉起的实时 VM2 经 `--pt` 拿到它，DMA 仍被挡）；直通设备的 MSI / MSI-X 经物理 ITS（HV-061，物理 DeviceID 为主机 BDF、最多 16 位，ITT 按绑定从 64 张的池里取；vITS 用 guest BDF）。
 - **真机未验证**：缓存维护（DM 装载、HV-047 的重建）、TLB / VMID 协议，都只在 QEMU 上跑过。
