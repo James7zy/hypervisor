@@ -47,5 +47,5 @@ Linux 的 `synchronize_irq` / `disable_irq` / `free_irq` 经 `irq_get_irqchip_st
 
 - 别的 pCPU 上正在运行的 vCPU：读的是它上次保存的 LR，可能晚一次退出（`shortcut:`）。要精确就得让那个 pCPU 回答，等有 guest 在紧循环里轮询别的 CPU 的状态时再做。
 - `ISACTIVER`/`ICACTIVER` 的写不作用于 LR（`shortcut:`）。已由 [ICPENDR/ICACTIVER 一片](2026-12-11-arm-vgic-lr-clear.md) 补上（`ISACTIVER` 的写仍忽略）。`ISACTIVER` 已由 [ISACTIVER/PPI 一片](2026-12-11-arm-vgic-set-writes.md) 补上（只对写者自己的 vCPU）。
-- 直通 SPI 的物理 pending 只在 EL2 ack 之前的短窗口内可见，用例没有单独覆盖它；读其它 vCPU 保存的 LR、复位后清 LR 也没有单独的用例（复位路径由门禁里 VM2 的复位、重启场景走到）。
+- 直通 SPI 的物理 pending 只在 EL2 ack 之前的短窗口内可见，用例没有单独覆盖它；读其它 vCPU 保存的 LR、复位后清 LR 也没有单独的用例（复位路径由门禁里 VM2 的复位、重启场景走到）。读其它 vCPU 保存的 LR 已由 [保存 LR 清除用例一片](2026-12-13-arm-vgic-saved-lr-clear-test.md) 补上（`preempt` 里 vCPU0 读被换下的 vCPU1 的 `GICR_ISPENDR0`）。
 - GICR 的 `ISPENDR0`/`ISACTIVER0`（SGI/PPI）仍读回 guest 写入的值，是同样的问题，不在本片范围。（已由 [GICR 一片](2026-12-11-arm-vgic-live-ppi.md) 补上。）
