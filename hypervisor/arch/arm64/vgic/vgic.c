@@ -782,12 +782,14 @@ void vgic_inject_spi(struct vcpu *target, u32 intid)
 /* The physical PPI 27 enable each pCPU last gave itself (true: masked), so
  * a switch writes the redistributor only when the incoming vCPU differs.
  * Only its own pCPU writes an entry, with EL2 IRQs masked; another pCPU
- * may only unmask the physical PPI, so false always means enabled (a stale
- * true costs one PPI that the handler masks again). */
+ * may only unmask the physical PPI (a mask from another frame is only
+ * recorded on the vCPU), so false always means enabled (a stale true
+ * costs one PPI that the handler masks again). */
 static bool vtimer_masked[CONFIG_NR_CPUS];
 
 /* v's PPI 27 mask, written through to pCPU `pcpu`: set when v's timer
- * fires with its interface down, cleared when its guest enables PPI 27.
+ * fires with its interface down or its guest disables PPI 27 (both only
+ * with v current on pcpu), cleared when its guest enables PPI 27.
  * shortcut: an enable written to v's frame from another pCPU while v is
  * being switched in there may lose to that switch, leaving the PPI masked
  * for v until v is next switched in (a re-pick after blocking is not one);

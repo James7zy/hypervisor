@@ -656,6 +656,20 @@ static void vgicr_write_sgi(u32 pcpu, struct vgicv3_redist *r, u64 off, u32 val,
     case VGICR_ICENABLER0:
         if ((r->isenabler0 & val) != 0U)
             post->reprio |= 1U << cpu;      /* retract a listed copy (vgic_flush) */
+        /* the vtimer is forwarded from its physical PPI, not the pending
+         * sets: mask that for this vCPU, so a firing timer waits, still
+         * high, until ISENABLER0 unmasks it. One already in LR0 (HW) stays.
+         * Only on its own frame: v's pCPU may be running another vCPU, of
+         * another VM too. Another frame's mask is only recorded: it lands
+         * at that vCPU's next switch-in (vgic_restore) or timer PPI (the
+         * handler holds it then); Linux disables PPI 27 on its own frame. */
+        if ((val & (1U << BOARD_VTIMER_IRQ)) != 0U) {
+            if (&m->vcpu[cpu] == current_vcpu())
+                vgic_vtimer_mask(current_vcpu(), current_vcpu_id(), true);
+            else
+                __atomic_store_n(&m->vcpu[cpu].arch.timer_ppi_masked, true,
+                                 __ATOMIC_RELAXED);
+        }
         r->isenabler0 &= ~val;
         break;
     case VGICR_ISPENDR0:
