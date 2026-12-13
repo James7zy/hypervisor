@@ -13,7 +13,7 @@
 
 原来的做法让 guest 用 `ICC_SGI0R_EL1` 也能发出 Group 1 的 SGI，与硬件不一致。
 
-决定（2026-12-13）：照 KVM：`SGI0R`/`ASGI1R` 只给目标 `IGROUPR0` 对应位为 0（Group 0）的 SGI 置 pending。本 vGIC 不建模 Group 0（LR 都是 Group 1，`vgic_v3_mmio.c` 的 `shortcut:`；Group 0 的 SGI 不算 enabled），所以这样的 pending 不会投递；guest 把它改成 Group 1 之后，在目标的下一次 flush（kick、tick、resume 或 maintenance）时列入。
+决定（2026-12-13）：照 KVM：`SGI0R`/`ASGI1R` 只给目标 `IGROUPR0` 对应位为 0（Group 0）的 SGI 置 pending。本 vGIC 不建模 Group 0（LR 都是 Group 1，`vgic_v3_mmio.c` 的 `shortcut:`；Group 0 的 SGI 不算 enabled），所以这样的 pending 不会投递；guest 把它改成 Group 1 时，那次 `IGROUPR0` 写就投递它（已由 [组与分发器使能的写入即投递](2026-12-13-arm-group-write-drain.md) 补上）。
 
 ## 设计
 
@@ -33,7 +33,7 @@
 ## 不做
 
 - 建模 Group 0（FIQ、`ICC_IAR0`、`ICC_IGRPEN0`）：没有 guest 用。
-- 写 `GICR_IGROUPR0` 把挂起的 SGI 改成 Group 1 时不触发 drain（`ISENABLER0` 会）：静默的 guest 要等下一次 flush 才收到。原来经 `SGI1R`/`ISPENDR0` 就能走到这一缺口，本片多了一条路。需要时照 `ISENABLER0` 加 `post->drain`。
+- ~~写 `GICR_IGROUPR0` 把挂起的 SGI 改成 Group 1 时不触发 drain（`ISENABLER0` 会）~~：已由 [组与分发器使能的写入即投递](2026-12-13-arm-group-write-drain.md) 补上。
 - WFI 阻塞前的复查（`vmexit.c`）看未过滤的 `sgi_pending`，一个不可投递的 Group 0 位会让阻塞立即醒来。这条路径现在走不到（只有队列非空时才置 TWI），未 enable 的 SGI 本来也是这样。
 - AArch32 的 `ICC_SGI*R`：本项目不支持 AArch32 guest。
 - RK3588 未跑。

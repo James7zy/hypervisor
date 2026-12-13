@@ -66,7 +66,7 @@ sw/hw 路径写**当前核**的 LR0，调用方必须保证目标在本核。
 
 LR 里的优先级由 `vgic_prio(v, intid)` 给出：SGI/PPI 取该 vCPU 重分发器的 `IPRIORITYR`，SPI 取分发器的 `IPRIORITYR`，LPI 取缓存的属性表配置字节的 [7:2]，都截到虚拟接口实现的优先级位数（`ICH_VTR_EL2.PRIbits`）。`IPRIORITYR` 可按字节或按字读写；复位值是 0xA0，从不设优先级的 guest 与固定 0xA0 时一样。写 `IPRIORITYR` 后，或 ITS `INV`/`INVALL` 重新载入 LPI 配置、`MOVI` 移动 LPI 后（对全部非 OFF 的 vCPU，[spec](../../superpowers/specs/2026-12-12-arm-vits-inv-reprio.md)），相关 vCPU 做一次 flush（`vgic_vm_reprio`），flush 把还只 pending 的 LR 槽的优先级换成当前值（active 的槽不改）；[spec](../../superpowers/specs/2026-12-12-arm-vgic-reprio.md)。`vgic_flush` 一次最多取 8 个：在所有可投递的 SGI、PPI、SPI、LPI 里取优先级最高的 8 个（同优先级按 SGI→SPI→LPI、编号从小到大；纯函数 `vgic_want_keep`，[spec](../../superpowers/specs/2026-12-12-arm-vgic-take-by-prio.md)），按优先级从高到低占槽；LR 都被占用时，新到的中断挤出优先级比它低、guest 还没取走（只 pending）的槽里优先级最低的那个，被挤出的放回 pending 集合，等 EOI 维护中断（表里有 HW 槽时是下溢维护中断）触发的 flush 再放进来；active 的槽属于 guest 正在处理的中断，不挤（[spec](../../superpowers/specs/2026-12-12-arm-vgic-lr-evict.md)）。
 
-虚拟 `GICD_CTLR` 的 ARE 和 DS 都读 1、写忽略（与 KVM 一致）：guest 只看到一个安全状态，所以 Linux 写进分发器的优先级和它用的 PMR 是同一套不移位的值，pseudo-NMI 的屏蔽才成立（`make test-linux` 让 VM0、VM1 开 pseudo-NMI，检查关中断忙等时 NMI 照样送达）。Group 0 不模拟，两个使能位都当作 Group 1 的使能（`shortcut:`）。
+虚拟 `GICD_CTLR` 的 ARE 和 DS 都读 1、写忽略（与 KVM 一致）：guest 只看到一个安全状态，所以 Linux 写进分发器的优先级和它用的 PMR 是同一套不移位的值，pseudo-NMI 的屏蔽才成立（`make test-linux` 让 VM0、VM1 开 pseudo-NMI，检查关中断忙等时 NMI 照样送达）。Group 0 不模拟，两个使能位都当作 Group 1 的使能（`shortcut:`）。打开 `GICD_CTLR` 的使能位、把 `GICD_IGROUPR`/`GICR_IGROUPR0` 的位改成 Group 1，和 `ISENABLER` 一样，当场投递因此变得可投递的 pending（[spec](../../superpowers/specs/2026-12-13-arm-group-write-drain.md)）。
 
 arch 外的注入都经通用 virq 核心（ADR-0033）：
 `vuart_rx → virq_pulse(vm, vuart_irq, VIRQ_SRC_VUART) → vcpu_arch_virq_raise → vgic_inject_spi`；
