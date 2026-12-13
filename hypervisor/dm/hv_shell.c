@@ -144,7 +144,7 @@ static void cmd_vm_list(const char *arg)
          * shared-affinity table would compress to its own span). */
         u32 first = (u32)m->config->vcpu_pcpu[0];
         u32 last  = first;
-        for (u32 j = 1U; j < (u32)VCPUS_PER_VM; j++) {
+        for (u32 j = 1U; j < (u32)m->config->nr_vcpus; j++) {
             if ((u32)m->config->vcpu_pcpu[j] < first)
                 first = (u32)m->config->vcpu_pcpu[j];
             if ((u32)m->config->vcpu_pcpu[j] > last)
@@ -226,7 +226,7 @@ static void cmd_stats(const char *arg)
 
     printk(VCPU_STATS_HEADER "\n");
     for (u32 i = 0U; i < (u32)NR_VMS; i++) {
-        for (u32 j = 0U; j < (u32)VCPUS_PER_VM; j++) {
+        for (u32 j = 0U; j < (u32)vm[i].config->nr_vcpus; j++) {
             const struct vcpu_stats *s = &vm[i].vcpu[j].stats;
 
             printk("%u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u\n",

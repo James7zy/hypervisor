@@ -267,7 +267,7 @@ static void vgic_post_run(struct vgic_post *p)
 }
 
 /* the vCPU SPI `intid` (32..1019) is routed to. VMPIDR_EL2.Aff0
- * is vcpu_idx, so Aff3.Aff2.Aff1 = 0 and Aff0 < VCPUS_PER_VM names one.
+ * is vcpu_idx, so Aff3.Aff2.Aff1 = 0 and Aff0 < nr_vcpus names one.
  * IRM=1 (any PE) and affinities no vCPU has go to vCPU0: pending state is
  * per vCPU, there is no distributor-level place to hold it. Lock-free: an
  * aligned 64-bit load is single-copy atomic. */
@@ -289,7 +289,7 @@ u32 vgicd_spi_target(struct vm *m, u32 intid)
                             __ATOMIC_RELAXED);
 
     if ((r & (1ULL << 31)) != 0ULL || (r & 0xFF00FFFF00ULL) != 0ULL ||
-        (r & 0xFFU) >= VCPUS_PER_VM)
+        (r & 0xFFU) >= (u64)m->config->nr_vcpus)
         return 0U;
     return (u32)(r & 0xFFU);
 }
@@ -557,7 +557,7 @@ static u64 vgicr_typer(const struct vm *m, u32 cpu)
 {
     /* PLPIS (bit 0) with a vITS; CommonLPIAff = 0, one PROPBASER. */
     u64 t = ((u64)cpu << 32) | ((u64)cpu << 8) | (vits_present(m) ? 1ULL : 0ULL);
-    if (cpu == (u32)(VCPUS_PER_VM - 1))
+    if (cpu == (u32)m->config->nr_vcpus - 1U)
         t |= (1ULL << 4);   /* Last */
     return t;
 }
@@ -749,7 +749,7 @@ static int vgicr_mmio_handler(struct mmio_access *acc, void *ctx)
 
     /* Which redistributor frame (VM-local vCPU index): offset / VGICR_STRIDE. */
     u32 cpu = (u32)(acc->offset / VGICR_STRIDE);
-    if (cpu >= (u32)VCPUS_PER_VM) {
+    if (cpu >= (u32)m->config->nr_vcpus) {
         if (!acc->is_write)
             acc->data = 0;
         return 0;

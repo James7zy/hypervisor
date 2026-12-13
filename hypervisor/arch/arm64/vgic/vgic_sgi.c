@@ -75,7 +75,7 @@ void vgic_sgi_trap(u64 sgi1r, bool g1)
     else
         targets = (u32)(sgi1r & SGI1R_TARGETLIST);
 
-    for (u32 idx = 0; idx < (u32)VCPUS_PER_VM; idx++) {
+    for (u32 idx = 0; idx < (u32)m->config->nr_vcpus; idx++) {
         if (!(targets & (1U << idx)))
             continue;
 

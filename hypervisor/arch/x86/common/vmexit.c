@@ -36,13 +36,17 @@
  * the machine-check ones as fatal ("MCA architectural violation"). */
 #define CPUID_NO_MSRS ((1U << 7) | (1U << 12) | (1U << 14))
 #define MSR_K8_INT_PENDING_MSG 0xC0010055U
-/* APIC ID bits for VCPUS_PER_VM cores: order(VCPUS_PER_VM). */
-#define TOPO_CORE_SHIFT (VCPUS_PER_VM > 1 ? 32U - (u32)__builtin_clz(VCPUS_PER_VM - 1U) : 0U)
+/* APIC ID bits for n cores: order(n). */
+static u32 topo_core_shift(u32 n)
+{
+    return n > 1U ? 32U - (u32)__builtin_clz(n - 1U) : 0U;
+}
 
 void x86_exit_cpuid(struct vcpu *v)
 {
     u32 leaf = (u32)x86_guest_rax(v), sub = (u32)v->regs.gpr[X86_RCX];
     u32 a, b, c, d;
+    u32 n = (u32)v->owner->config->nr_vcpus;
 
     x86_cpuid(leaf, sub, &a, &b, &c, &d);
     if (leaf == 1U) {
@@ -50,8 +54,8 @@ void x86_exit_cpuid(struct vcpu *v)
         /* MONITOR, VMX, XSAVE, OSXSAVE, AVX: not offered. */
         c &= ~((1U << 3) | (1U << 5) | (1U << 26) | (1U << 27) | (1U << 28));
         c |= (1U << 21) | (1U << 24);                   /* x2APIC, TSC-deadline: the vLAPIC's */
-        /* initial APIC ID; one package of VCPUS_PER_VM cores (HTT) */
-        b = (b & 0x0000FFFFU) | ((u32)VCPUS_PER_VM << 16) | (v->vcpu_idx << 24);
+        /* initial APIC ID; one package of n cores (HTT) */
+        b = (b & 0x0000FFFFU) | (n << 16) | (v->vcpu_idx << 24);
         d = (d & ~CPUID_NO_MSRS) | (1U << 28);
         c &= ~(1U << 15);                               /* PDCM: PERF_CAPABILITIES */
     } else if (leaf == 0x80000001U) {
@@ -59,7 +63,7 @@ void x86_exit_cpuid(struct vcpu *v)
         c &= ~((1U << 2) | (1U << 19) | (1U << 22));
         d &= ~CPUID_NO_MSRS;                            /* AMD mirrors them here */
     } else if (leaf == 0x80000008U) {
-        c = (c & ~0xF0FFU) | (VCPUS_PER_VM - 1U);       /* NC: cores - 1 */
+        c = (c & ~0xF0FFU) | (n - 1U);                  /* NC: cores - 1 */
         /* AMD's speculation controls (IBPB, IBRS, STIBP, SSBD,
          * VIRT_SSBD, PSFD) and PPIN, which KVM also offers on Intel: their
          * MSRs are not emulated and Linux writes PRED_CMD unguarded. */
@@ -77,9 +81,9 @@ void x86_exit_cpuid(struct vcpu *v)
     } else if (leaf == 6U) {
         a |= 1U << 2;               /* ARAT: the vLAPIC timer runs in every C-state */
     } else if (leaf == 0xBU || leaf == 0x1FU) {
-        /* Levels: SMT (one thread), then core (VCPUS_PER_VM); then none. */
-        a = sub == 1U ? TOPO_CORE_SHIFT : 0U;
-        b = sub == 0U ? 1U : sub == 1U ? VCPUS_PER_VM : 0U;
+        /* Levels: SMT (one thread), then core (n); then none. */
+        a = sub == 1U ? topo_core_shift(n) : 0U;
+        b = sub == 0U ? 1U : sub == 1U ? n : 0U;
         c = sub < 2U ? sub | ((sub + 1U) << 8) : sub & 0xFFU;
         d = v->vcpu_idx;                                /* x2APIC ID */
     } else if (leaf == 0xAU || leaf == 0xDU || leaf == 0x8000000AU || leaf == 0x80000026U ||

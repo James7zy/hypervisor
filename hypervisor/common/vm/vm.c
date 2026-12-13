@@ -43,6 +43,13 @@ void vm_init(void)
          * Duplicates (vCPUs sharing a pCPU) are legal: slice A runs the
          * lowest-(vmi,idx) one, sharing executes from slice B.
          */
+        if (cfg->nr_vcpus == 0U || cfg->nr_vcpus > (u8)VCPUS_PER_VM) {
+            printk("[hv] BUG: vm[%u].config->nr_vcpus=%u not 1..%u\n",
+                   (unsigned)vmi, (unsigned)cfg->nr_vcpus, (unsigned)VCPUS_PER_VM);
+            cpu_arch_halt();
+        }
+        /* every entry, used or not: some per-vCPU loops index percpu[]
+         * with an OFF slot's too (vgic_lr_clear_vcpu) */
         for (u32 i = 0; i < (u32)VCPUS_PER_VM; i++) {
             if (cfg->vcpu_pcpu[i] >= (u8)NR_CPUS) {
                 printk("[hv] BUG: vm[%u].config->vcpu_pcpu[%u]=%u >= NR_CPUS=%u\n",
@@ -122,7 +129,7 @@ void vm_init(void)
 struct vcpu *vcpu_for_pcpu(u32 pcpu)
 {
     for (u32 vmi = 0; vmi < (u32)NR_VMS; vmi++) {
-        for (u32 i = 0; i < (u32)VCPUS_PER_VM; i++) {
+        for (u32 i = 0; i < (u32)vm[vmi].config->nr_vcpus; i++) {
             if ((u32)vm[vmi].config->vcpu_pcpu[i] == pcpu)
                 return &vm[vmi].vcpu[i];
         }
@@ -221,7 +228,7 @@ void vm_run(void)
 
 bool vm_has_pcpu(const struct vm *v, u32 pcpu)
 {
-    for (u32 i = 0; i < VCPUS_PER_VM; i++)
+    for (u32 i = 0; i < (u32)v->config->nr_vcpus; i++)
         if (v->config->vcpu_pcpu[i] == pcpu)
             return true;
     return false;

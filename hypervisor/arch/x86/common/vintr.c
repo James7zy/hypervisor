@@ -140,8 +140,8 @@ static void lapic_timer_fire(struct hv_timer *t)
  * publish ON_PENDING, queue, kick. A vCPU that is not OFF ignores it (Linux
  * sends two). A sender that sees OFF skips its vLAPIC (deliver_ipi), so the
  * reset races none of them; the window left is in the x86 Linux boot spec (L2, 3).
- * shortcut: with VCPUS_PER_VM = 2 the only sender is the sibling, so two
- * SIPIs never author one target at once; a third vCPU needs a claim.
+ * shortcut: with 2 vCPUs per VM the only sender is the sibling, so two
+ * SIPIs never author one target at once; a VM with nr_vcpus > 2 needs a claim.
  */
 static void start_ap(struct vcpu *t, u32 vector)
 {
@@ -153,7 +153,7 @@ static void start_ap(struct vcpu *t, u32 vector)
 
     /* SVM: the VM's vCPUs share its ASID (vm_arch_create); VMX's VPIDs are
      * per vCPU but keep the rule. */
-    for (u32 i = 0; i < VCPUS_PER_VM; i++)
+    for (u32 i = 0; i < (u32)t->owner->config->nr_vcpus; i++)
         if (i != t->vcpu_idx && pin[i] == pin[t->vcpu_idx]) {
             printk("[hv] %s: VM%u vCPU%u shares pCPU%u with a sibling: no SIPI\n", x86_virt_name,
                    (unsigned)t->owner->id, (unsigned)t->vcpu_idx, (unsigned)pin[i]);
@@ -196,7 +196,7 @@ static void deliver_ipi(struct vm *m, const struct x86_vlapic *src, const struct
         u32 self = (u32)(src - vlapic[m->id]);
 
         if (ipi->mode == 6U)
-            for (u32 i = 0; i < VCPUS_PER_VM; i++)
+            for (u32 i = 0; i < (u32)m->config->nr_vcpus; i++)
                 if (vlapic_startup_hits(ipi, self, i))
                     start_ap(&m->vcpu[i], ipi->vector);
         return;

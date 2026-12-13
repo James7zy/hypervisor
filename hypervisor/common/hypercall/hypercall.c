@@ -212,12 +212,13 @@ static s64 hc_vm_set_affinity(struct vm *caller, const u64 a[5], u64 *ret)
     target = vm_arg_target(caller, a[0], &err);
     if (target == NULL)
         return err;
-    if (a[2] != (u64)VCPUS_PER_VM || (a[3] & ~HC_AFFINITY_RT) != 0U ||
-        (a[1] >> (8U * VCPUS_PER_VM)) != 0U)
+    if (a[2] > (u64)VCPUS_PER_VM || (a[3] & ~HC_AFFINITY_RT) != 0U ||
+        (a[1] >> (8U * a[2])) != 0U)
         return HC_EINVAL;
     for (u32 i = 0; i < (u32)VCPUS_PER_VM; i++)
         pcpu[i] = (u8)(a[1] >> (8U * i));
-    return lc_to_hc(vm_set_affinity(target, pcpu, (a[3] & HC_AFFINITY_RT) != 0U));
+    return lc_to_hc(vm_set_affinity(target, pcpu, (u32)a[2],
+                                    (a[3] & HC_AFFINITY_RT) != 0U));
 }
 
 /* ADR-0038 amendment (Service VM only, table roles): where MAP may put
@@ -319,7 +320,7 @@ static s64 hc_io_req_done(struct vm *caller, const u64 a[5], u64 *ret)
     target = vm_by_id((u32)a[0]);
     if (target == NULL || target == caller)
         return HC_ENODEV;
-    if (a[1] >= (u64)VCPUS_PER_VM)
+    if (a[1] >= (u64)target->config->nr_vcpus)
         return HC_EINVAL;
     page = io_req_page_get(target->id);
     if (page == NULL)

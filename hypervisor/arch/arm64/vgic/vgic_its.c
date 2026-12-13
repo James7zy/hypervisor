@@ -152,7 +152,7 @@ static bool coll_vcpu(struct vm *m, u64 icid, u32 *vcpu)
     u64 a, e = 0;
 
     if (!table_entry(m->arch.its.baser[1], icid, &a) || !its_mem(m, a, &e, false) ||
-        (e & VALID) == 0ULL || (e & ~VALID) >= (u64)VCPUS_PER_VM)
+        (e & VALID) == 0ULL || (e & ~VALID) >= (u64)m->config->nr_vcpus)
         return false;
     *vcpu = (u32)(e & ~VALID);
     return true;
@@ -253,7 +253,7 @@ static bool its_cmd(struct vm *m, const u64 c[4], bool *refill, bool *moved, u32
         u64 rd = (c[2] >> 16) & 0xFFFFFFFFFULL;      /* RDbase [51:16] */
 
         if (!table_entry(its->baser[1], icid, &a) ||
-            ((c[2] & VALID) != 0ULL && rd >= (u64)VCPUS_PER_VM))
+            ((c[2] & VALID) != 0ULL && rd >= (u64)m->config->nr_vcpus))
             return false;
         e = (c[2] & VALID) != 0ULL ? VALID | rd : 0ULL;
         *moved = true;
@@ -321,7 +321,7 @@ static bool its_cmd(struct vm *m, const u64 c[4], bool *refill, bool *moved, u32
         *refill = true;
         return true;
     case CMD_SYNC:
-        return ((c[2] >> 16) & 0xFFFFFFFFFULL) < (u64)VCPUS_PER_VM;
+        return ((c[2] >> 16) & 0xFFFFFFFFFULL) < (u64)m->config->nr_vcpus;
     case CMD_DISCARD:
         if (!ite_read(m, devid, event, &e, &a))
             return false;

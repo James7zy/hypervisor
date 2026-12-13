@@ -17,7 +17,8 @@
 #define CONFIG_NR_VMS 1
 #endif
 #define NR_VMS       CONFIG_NR_VMS
-#define VCPUS_PER_VM 2   /* static 2-vCPU VMs; affinity must fit NR_CPUS
+#define VCPUS_PER_VM 2   /* vCPU slots per VM; how many a VM uses is its
+                            vm_config.nr_vcpus. Affinity must fit NR_CPUS
                             (validated per entry at boot in vm_init — the
                             compile-time NR_VMS*VCPUS_PER_VM assert was
                             replaced by that check, M11 slice A D6) */
@@ -198,12 +199,12 @@ int  vm_create(struct vm *m, const struct vm_config *cfg);
  * VM whose pCPUs another VM took since its affinity was set: VM_LC_EBUSY. */
 int  vm_start(struct vm *m);
 /* the device model's affinity for a CREATED post-launched VM --
- * vCPU i on pCPU pcpu[i] -- and whether it is real-time (vm_config.rt);
- * create puts back the board's. VM_LC_EPERM: not post-launched;
- * VM_LC_EINVAL: not CREATED, a pCPU out of range, or real-time naming one
- * pCPU twice; VM_LC_EBUSY: a pCPU of the Service VM or of a real-time VM,
+ * its n vCPUs (1..VCPUS_PER_VM, its nr_vcpus from now), vCPU i on pCPU
+ * pcpu[i] -- and whether it is real-time (vm_config.rt); create puts back
+ * the board's. VM_LC_EPERM: not post-launched; VM_LC_EINVAL: not CREATED,
+ * n out of range, a pCPU out of range, or real-time naming one pCPU twice; VM_LC_EBUSY: a pCPU of the Service VM or of a real-time VM,
  * or (real-time) one any other VM is affined to. */
-int  vm_set_affinity(struct vm *m, const u8 pcpu[VCPUS_PER_VM], bool rt);
+int  vm_set_affinity(struct vm *m, const u8 pcpu[VCPUS_PER_VM], u32 n, bool rt);
 /* ADR-0038 amendment: the device model's PCI MMIO window for a CREATED
  * post-launched VM (vm_config.mmio_base / mmio_size; size 0 drops it);
  * create puts back the board's, none. The caller checked alignment and

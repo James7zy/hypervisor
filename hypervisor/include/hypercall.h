@@ -52,9 +52,10 @@ struct vm;
 #define HC_VM_DESTROY   HC_NR(HC_MOD_VM, 6)
 /* ABI 1.8, Service VM only: a1 = target vmid, a2 = the pCPU
  * (logical number) of vCPU i in bits [8i+7:8i], a3 = how many vCPUs a2
- * describes (the VM's count), a4 = flags (HC_AFFINITY_RT; others MBZ);
+ * describes, 1..VCPUS_PER_VM, which the VM then has (its board count until
+ * then), a4 = flags (HC_AFFINITY_RT; others MBZ);
  * a2's bytes past a3 MBZ. The target must be a CREATED post-launched VM;
- * the next create puts back its board affinity. EPERM: a static VM;
+ * the next create puts back its board affinity and count. EPERM: a static VM;
  * EINVAL: not CREATED, malformed, a pCPU out of range, or real-time with
  * two vCPUs on one pCPU; EBUSY: a pCPU of the Service VM or of a real-time
  * VM, or, real-time, one any other VM is affined to. VM_START answers EBUSY

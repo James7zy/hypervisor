@@ -55,12 +55,12 @@ const struct vm_config vm_configs[NR_VMS] = {
      */
     [0] = { .arch.vmid = 1, .entry = BOARD_SVM_ENTRY, .mem_base = BOARD_SVM_MEM_BASE,
             .ram_pa = BOARD_SVM_MEM_BASE, .mem_size = BOARD_SVM_MEM_SIZE,
-            .arch.bootinfo_ipa = 0, .vcpu_pcpu = {0, 0},
+            .arch.bootinfo_ipa = 0, .vcpu_pcpu = {0, 0}, .nr_vcpus = 2,
             VM0_CONSOLE, VM_SERVICE_UPCALL },
 #else
     [0] = { .arch.vmid = 1, .entry = BOARD_SVM_ENTRY, .mem_base = BOARD_SVM_MEM_BASE,
             .ram_pa = BOARD_SVM_MEM_BASE, .mem_size = BOARD_SVM_MEM_SIZE,
-            .arch.bootinfo_ipa = 0, .vcpu_pcpu = {0, 1},
+            .arch.bootinfo_ipa = 0, .vcpu_pcpu = {0, 1}, .nr_vcpus = 2,
 #ifdef CONFIG_SVM_XVM2
             /* each VM owns one virtio-mmio page (s2bounds 3). */
             .dev_win = { { BOARD_VIRTIO_MMIO_BASE, 0x1000 } },
@@ -90,7 +90,7 @@ const struct vm_config vm_configs[NR_VMS] = {
             /* Survivor profile (M11 C): BOTH pCPUs shared 2x2-on-2, VM1 vCPU1
              * on pCPU1 — the pCPU whose sibling survives the SYSTEM_OFF
              * (tests/svm/cases/xvm2.c). */
-            .vcpu_pcpu = {0, 1},
+            .vcpu_pcpu = {0, 1}, .nr_vcpus = 2,
             .dev_win = { { BOARD_VIRTIO_MMIO_BASE + 0x1000, 0x1000 },
 #ifdef BOARD_SVM2_PT_MMIO
                          BOARD_SVM2_PT_MMIO,   /* VM1's own device */
@@ -102,9 +102,9 @@ const struct vm_config vm_configs[NR_VMS] = {
 #elif defined(CONFIG_SVM_XVM)
             /* Cross-VM isolation profile (M11 C T5): VM1 vCPU1 shares
              * pCPU0 with VM0 vCPU0 (tests/svm/cases/xvm.c). */
-            .vcpu_pcpu = {2, 0},
+            .vcpu_pcpu = {2, 0}, .nr_vcpus = 2,
 #else
-            .vcpu_pcpu = {2, 3},
+            .vcpu_pcpu = {2, 3}, .nr_vcpus = 2,
 #endif
 #ifdef BOARD_SVM2_SMMU_PT
             BOARD_SVM2_SMMU_PT,     /* a PCI function behind the SMMU */
@@ -120,7 +120,7 @@ const struct vm_config vm_configs[NR_VMS] = {
              * post-launched VMs' RAM out of it. */
             .mem_base = BOARD_LINUX_RAM_IPA, .ram_pa = BOARD_LINUX_RAM_PA,
             .mem_size = BOARD_SERVICE_RAM_SIZE, .arch.bootinfo_ipa = BOARD_LINUX_DTB_IPA,
-            .vcpu_pcpu = {0, 1},
+            .vcpu_pcpu = {0, 1}, .nr_vcpus = 2,
             VM0_CONSOLE, VM_SERVICE_UPCALL,
 #if CONFIG_NR_VMS > 1 && defined(BOARD_PEER_RAM_IPA)
             /* the device model reads VM1's virtqueues here. Boards
@@ -143,9 +143,9 @@ const struct vm_config vm_configs[NR_VMS] = {
              * with VM0; pCPU2/3 belong to the post-launched VM2. A board
              * may place it elsewhere (x86: board.h). */
 #ifdef BOARD_LINUX2_VCPU_PCPU
-            .vcpu_pcpu = BOARD_LINUX2_VCPU_PCPU,
+            .vcpu_pcpu = BOARD_LINUX2_VCPU_PCPU, .nr_vcpus = 2,
 #else
-            .vcpu_pcpu = {0, 1},
+            .vcpu_pcpu = {0, 1}, .nr_vcpus = 2,
 #endif
 #ifdef BOARD_LINUX2_BOOT_LEN
             /* the hypervisor reboots it from its boot image. */
@@ -183,9 +183,9 @@ const struct vm_config vm_configs[NR_VMS] = {
             .mem_base = BOARD_LINUX_RAM_IPA, .mem_size = BOARD_DM_VM_RAM_SIZE,
             .arch.bootinfo_ipa = BOARD_LINUX_DTB_IPA,
 #ifdef BOARD_DM_VM_VCPU_PCPU
-            .vcpu_pcpu = BOARD_DM_VM_VCPU_PCPU,
+            .vcpu_pcpu = BOARD_DM_VM_VCPU_PCPU, .nr_vcpus = 2,
 #else
-            .vcpu_pcpu = {2, 3},
+            .vcpu_pcpu = {2, 3}, .nr_vcpus = 2,
 #endif
             VM_VUART_CONFIG, VM_VWDT_CONFIG },
 #endif

@@ -35,7 +35,7 @@ static u64 psci_cpu_on_guest(struct arch_regs *regs)
 
     /* VMPIDR_EL2 gives vCPU N affinity Aff0=N within its VM. */
     u64 aff = target_aff & 0xFFULL;   /* Aff0 */
-    if ((target_aff & ~0xFFULL) != 0ULL || aff >= (u64)VCPUS_PER_VM)
+    if ((target_aff & ~0xFFULL) != 0ULL || aff >= (u64)m->config->nr_vcpus)
         return PSCI_RET_INVALID_PARAMETERS;
 
     u32 idx  = (u32)aff;                    /* VM-local vCPU index */
@@ -43,7 +43,7 @@ static u64 psci_cpu_on_guest(struct arch_regs *regs)
     /* shortcut: no claim between this read and the CPU_ON step, so two
      * concurrent CPU_ONs of one target could both author it; unreachable
      * with 2 vCPUs per VM (only the sibling can ask). Claim with a CAS
-     * first if VCPUS_PER_VM grows. */
+     * first once a VM has more (vm_config.nr_vcpus > 2). */
     enum vcpu_state st = __atomic_load_n(&v->state, __ATOMIC_ACQUIRE);
     /* an earlier CPU_ON not yet picked is ON_PENDING, not ALREADY_ON
      * (DEN0022 CPU_ON; TF-A answers the same) */
@@ -181,7 +181,7 @@ static u64 psci_affinity_info(struct arch_regs *regs)
         return PSCI_RET_INVALID_PARAMETERS;
 
     u64 aff = target_aff & 0xFFULL;   /* Aff0 */
-    if ((target_aff & ~0xFFULL) != 0ULL || aff >= (u64)VCPUS_PER_VM)
+    if ((target_aff & ~0xFFULL) != 0ULL || aff >= (u64)m->config->nr_vcpus)
         return PSCI_RET_INVALID_PARAMETERS;
 
     switch (__atomic_load_n(&m->vcpu[(u32)aff].state, __ATOMIC_ACQUIRE)) {

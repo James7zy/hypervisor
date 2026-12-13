@@ -38,6 +38,11 @@ struct vm_config {
      * are validated at boot in vm_init(). A post-launched VM's
      * comes from the device model (vm_set_affinity) before it starts. */
     u8        vcpu_pcpu[VCPUS_PER_VM];
+    /* how many vCPUs the guest has (1..VCPUS_PER_VM, checked in vm_init):
+     * vcpu[0 .. nr_vcpus-1], and only their vcpu_pcpu entries count. The
+     * other slots stay OFF and the guest sees no CPU, redistributor or PSCI
+     * target for them. A post-launched VM's comes from vm_set_affinity. */
+    u8        nr_vcpus;
     /* Post-launched VMs only (vm_set_affinity): real-time -- each
      * vCPU owns its pCPU (no other vCPU of any VM is affined there) and is
      * never time-sliced (sched_loop arms no quantum for it). */

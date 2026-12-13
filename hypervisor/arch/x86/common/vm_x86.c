@@ -61,7 +61,7 @@ int x86_vm_boot_prepare(struct vm *m)
     struct x86_boot_cfg bc = {
         .ram_size = cfg->mem_size, .bzimage_gpa = X86_BOOT_BZIMAGE_GPA,
         .initrd_gpa = X86_BOOT_INITRD_GPA, .initrd_size = X86_BOOT_INITRD_MAX,
-        .ncpus = VCPUS_PER_VM, .tsc_khz = cpu_arch_timer_freq() / 1000U, .vm_id = m->id,
+        .ncpus = (u32)m->config->nr_vcpus, .tsc_khz = cpu_arch_timer_freq() / 1000U, .vm_id = m->id,
         .upcall_gsi = cfg->upcall_irq,
         .cmdline = X86_BOOT_LINUX_CMDLINE,
     };
