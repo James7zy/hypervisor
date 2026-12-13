@@ -502,8 +502,33 @@ static void test_forwarding(void)
     TEST_ASSERT(io_req_state(&page->slot[0]) == ACRN_IOREQ_STATE_FREE);
 }
 
+/* An exception into the guest's EL1 (guest_exc_vector / guest_exc_pstate,
+ * used to inject UNDEF): every mode, and the PSTATE bits kept, set and
+ * cleared, against KVM's enter_exception64. */
+static void test_guest_exc(void)
+{
+    const u64 span = 1ULL << 23, dssbs = 1ULL << 44;
+
+    for (u64 m = 0; m < 32ULL; m++) {
+        u64 want = (m == 5ULL) ? 0x200ULL : (m == 4ULL) ? 0x000ULL :
+                   ((m & 0x10ULL) != 0ULL) ? 0x600ULL : 0x400ULL;
+        TEST_ASSERT(guest_exc_vector(0xF00003C0ULL | m) == want);
+    }
+    /* NZCV, DIT, PAN kept; SS, IL, UAO, SSBS, BTYPE, mode, DAIF rebuilt */
+    const u64 all = 0xF1F03FFFULL | (1ULL << 21) | (1ULL << 20) | (1ULL << 23);
+    TEST_ASSERT(guest_exc_pstate(all, span) ==
+                (0xF0000000ULL | (1ULL << 24) | (1ULL << 22) | 0x3C5ULL));
+    /* EL1h, DAIF masked from a bare PSTATE */
+    TEST_ASSERT(guest_exc_pstate(0, span) == 0x3C5ULL);
+    /* SPAN clear sets PAN; DSSBS sets SSBS */
+    TEST_ASSERT(guest_exc_pstate(0, 0) == ((1ULL << 22) | 0x3C5ULL));
+    TEST_ASSERT(guest_exc_pstate(0, span | dssbs) == ((1ULL << 12) | 0x3C5ULL));
+    TEST_ASSERT(guest_exc_pstate(SPSR_EL2_SS | 0x4ULL, span) == 0x3C5ULL);
+}
+
 int main(void)
 {
+    test_guest_exc();
     io_req_pages_init(2);
     vm[0].id = 0;
     vm[0].config = &vm_configs[0];

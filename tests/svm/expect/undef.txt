@@ -1,0 +1,14 @@
+[hv] Hello from EL2
+SVM: launching VMID=
+[hv] EC=0x18 unhandled sysreg cpu0 S3_3_C9_C12_0 rd -> UNDEF
+UNDEF: EL1h read took the SPx sync vector
+UNDEF: ESR_EL1 EC 0 (unknown), IL set, ISS 0
+UNDEF: ELR_EL1 at the mrs
+UNDEF: SPSR_EL1 the PSTATE before (EL1h, Z, I masked, D clear)
+UNDEF: handler runs with DAIF masked
+UNDEF: the destination register is untouched
+[hv] EC=0x18 unhandled sysreg cpu0 S3_3_C9_C12_0 wr -> UNDEF
+UNDEF: EL1t write took the SP0 sync vector
+UNDEF: SPSR_EL1 says EL1t, ELR_EL1 at the msr, ESR_EL1 EC 0
+UNDEF: DBGCLAIMCLR_EL1 reads 0, no exception
+SVM HVC: done (x1=0x0)
