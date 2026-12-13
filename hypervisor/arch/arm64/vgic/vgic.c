@@ -424,10 +424,13 @@ void vgic_activate(u32 base, u32 mask)
  * still pending is listed, so it no longer follows the line: an unpend
  * empties LR0 and deactivates the physical PPI, which fires again if the
  * line is still up (as KVM's vgic_hw_irq_cpending).
- * shortcut: a vCPU switched out, turned off or reset before that
- * deactivate leaves the pended physical PPI to whatever runs next on this
- * pCPU (one spurious timer interrupt); save and clear it with the active
- * state in vgic_save and vgic_cpu_off if a guest relies on that. */
+ * A vCPU that turns itself off before that deactivate drops it
+ * (vgic_cpu_off); a fresh load drops one left by a reset or stop.
+ * shortcut: one switched out, or gone OFF without its own CPU_OFF (a VM
+ * stop or reset, a fault park), whose pCPU next resumes a launched vCPU,
+ * leaves the pended physical PPI to that vCPU (one spurious timer
+ * interrupt); save and clear it with the active state in vgic_save if a
+ * guest relies on that. */
 void vgic_vtimer_set_pending(struct vcpu *v, bool pending)
 {
     u64 lr = SYSREG_READ(ICH_LR0_EL2);
@@ -490,6 +493,10 @@ void vgic_cpu_off(void)
     /* No refill is owed any more: drop an underflow request. */
     v->arch.ich_hcr_el2 &= ~ICH_HCR_EL2_UIE;
     SYSREG_WRITE(ICH_HCR_EL2, v->arch.ich_hcr_el2);
+    /* nor a vtimer pended by hand while Active (vgic_vtimer_set_pending):
+     * the next restore on this pCPU deactivates the physical PPI, and its
+     * pending would fire into whichever vCPU that is. */
+    gic_ppi_set_pending(current_vcpu_id(), BOARD_VTIMER_IRQ, false);
     for (u32 i = 0; i < nh; i++)
         gic_spi_clear_active(hwact[i]);
     /* One still routed to v itself waits in v's pending set for its next

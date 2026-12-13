@@ -333,6 +333,11 @@ void vcpu_arch_load(struct vcpu *v)
     SYSREG_WRITE(CNTVOFF_EL2, v->arch.cntvoff);
     SYSREG_WRITE(CNTV_CVAL_EL0, v->arch.cntv_cval);
     SYSREG_WRITE(CNTV_CTL_EL0, v->arch.cntv_ctl);
+    /* nor a vtimer pending the dead context pended by hand while its timer
+     * was Active (vgic_vtimer_set_pending) and that vgic_cpu_off did not
+     * drop (a VM stop or reset, a fault park): the restore below deactivates the physical
+     * PPI, which would then fire into this fresh boot. */
+    gic_ppi_set_pending(current_vcpu_id(), BOARD_VTIMER_IRQ, false);
     /* nor the last resident's EL1 physical timer. */
     v->arch.cntp_ctl  = 0;
     v->arch.cntp_cval = 0;
