@@ -661,8 +661,7 @@ def run(log):
         # the slot after a real guest's destroy.
         # the DM also gives VM2 its console on a line from its
         # table (97, slot 0); the device tree it builds carries the node, and
-        # VM2's Linux binds it and takes its interrupts. VM1's hvc0 is not
-        # driven meanwhile: this DM holds the single io_req consumer.
+        # VM2's Linux binds it and takes its interrupts.
         # the DM's NIC for VM2 sits on tap0, which the DM creates;
         # the Service VM brings it up with its own address.
         q.command("insmod /tun.ko")
@@ -749,6 +748,18 @@ def run(log):
                         "&& echo tap0-ok || cat /tmp/dm2.log", timeout=20)
         assert "tap0-ok" in tap, tap
         vm2_shell(q)
+        # two device models at once: VM2's stays attached while a
+        # second one, VM0's userspace DM for VM1, serves VM1's probes.
+        q.focus(0)
+        q.command("(/hsm_test 0 dm 16 > /tmp/dm1.out 2>&1 &)")
+        q.focus(1)
+        rtt = q.command("/hsm_test 1 rtt 8").strip()
+        assert re.fullmatch(r"HSM: vm1 io_req rtt \d+ us", rtt), rtt
+        q.focus(0)
+        dm1 = q.command("sleep 2; cat /tmp/dm1.out").strip()
+        assert re.fullmatch(r"HSM: vm0 dm handled 16 slots 0x[0-9a-f]+", dm1), dm1
+        print("VM2's device model and VM1's at once: " + dm1, flush=True)
+        q.focus(2)
         assert q.command("cat /sys/devices/system/cpu/online").strip() == "0-1"
         assert "GICD_CTRL.DS=1" in q.command("dmesg | grep GICD_CTRL"), \
             "vm2 saw a secure-aware distributor"
