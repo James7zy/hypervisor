@@ -1,0 +1,4 @@
+[hv] wx probe: PASS (0x0)
+SVM: wx fatal probe
+[hv] EL2 stack overflow: pCPU0
+!VEC ESR=0x96000047

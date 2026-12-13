@@ -4,7 +4,8 @@
  * by the svm_wx profile's EL2 hook (tests/svm/wx_hook.h). Every boot runs
  * the non-fatal translation checks, then one access that must fault EL2:
  * WX_PROBE 1 writes text, 2 runs .data, 3 runs the stack, 4 reads this
- * guest's RAM outside the window. One fatal probe per boot.
+ * guest's RAM outside the window, 5 overflows EL2's stack. One fatal probe
+ * per boot.
  *
  * Run: make test-qemu-wx   (in the `test` aggregate)
  */
@@ -14,7 +15,7 @@
 #define SVM_RAM    0x40200000UL       /* IPA == PA for the SVM profile */
 
 #ifndef WX_PROBE
-#error WX_PROBE must be 1..4
+#error WX_PROBE must be 1..5
 #endif
 
 void SVM_ENTRY _start(void)

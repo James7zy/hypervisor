@@ -1850,9 +1850,10 @@ test-qemu-carveout:
 # EL2's W^X and its unmapped guest RAM. Each boot runs the AT
 # checks, then one access that must kill EL2: independent boots, as s2bounds.
 # Pinned ESRs: 0x9600004f data write permission fault (L3), 0x8600000f
-# instruction permission fault (L3), 0x96000006 data translation fault (L2).
+# instruction permission fault (L3), 0x96000006 data translation fault (L2),
+# 0x96000047 data write translation fault (L3: a stack's guard page).
 WX_BUILD_DIR := build/test-wx
-WX_BINS := $(addprefix $(WX_BUILD_DIR)/svm/svm-wx-,1.bin 2.bin 3.bin 4.bin)
+WX_BINS := $(addprefix $(WX_BUILD_DIR)/svm/svm-wx-,1.bin 2.bin 3.bin 4.bin 5.bin)
 
 $(BUILD_DIR)/svm/svm-wx-%.elf: tests/svm/cases/wx.c $(SVM_COMMON) tests/svm/svm_lib.h tests/svm/svm.lds
 	@mkdir -p $(dir $@)
@@ -1861,7 +1862,7 @@ $(BUILD_DIR)/svm/svm-wx-%.elf: tests/svm/cases/wx.c $(SVM_COMMON) tests/svm/svm_
 
 test-qemu-wx:
 	$(MAKE) BUILD_DIR=$(WX_BUILD_DIR) HV_GUEST=svm_wx all $(WX_BINS)
-	@set -e; for probe in 1 2 3 4; do \
+	@set -e; for probe in 1 2 3 4 5; do \
 	    echo "EL2 W^X probe $$probe (independent QEMU boot)"; \
 	    LINUX_IMAGE= HYPERVISOR_ELF=$(WX_BUILD_DIR)/hypervisor.elf \
 	    SVM_BIN=$(WX_BUILD_DIR)/svm/svm-wx-$$probe.bin \

@@ -9,18 +9,33 @@
  *           readable through the pCPU's window (x2 = the word the guest
  *           reads at its RAM base) and unmapped again after it, WXN on.
  *           Prints "[hv] wx probe: PASS" or "FAIL (mask)"; x0 <- the mask.
- *   x1 = 1..4: one real access that must kill EL2 (panic_vector's "!VEC"):
- *           write text, run .data, run the stack, read the guest's RAM.
+ *           Also: this pCPU's stack guard page unmapped.
+ *   x1 = 1..5: one real access that must kill EL2 (panic_vector's "!VEC"):
+ *           write text, run .data, run the stack, read the guest's RAM,
+ *           recurse until the stack overflows into its guard page.
  */
 #include <cpu.h>
 #include <vm_config.h>
+#include "../../hypervisor/arch/arm64/mmu/el2_pt.h"   /* EL2_STACK_SLOT */
 
 #define SVM_WX_HVC 0x8600FFFCU
 #define WX_RET     0xd65f03c0U          /* "ret" */
 #define WX_WXN     (1UL << 19)
 
-extern char __text_start[];
+extern char __text_start[], hv_stacks[];
 static u32 wx_data_ret = WX_RET;        /* .data */
+
+/* 256 bytes a frame until the stack runs out; the bound only keeps
+ * -Winfinite-recursion quiet (it is far past the stack's 16 KB). */
+static __attribute__((noinline)) u32 wx_recurse(u32 depth)
+{
+    volatile u8 pad[256];
+
+    pad[0] = (u8)depth;
+    if (depth > (1U << 20))
+        return 0;
+    return wx_recurse(depth + 1U) + pad[0];
+}
 
 /* True if an EL2 read (or write) of va would fault. PAR_EL1 is the
  * guest's: kept across the AT, as guest_insn_fetch does. */
@@ -62,6 +77,8 @@ static inline void svm_wx_hook(struct arch_regs *regs)
             bad |= !wx_faults(w, false) ? 0x20U : 0U;
         }
         bad |= (sctlr & WX_WXN) == 0U ? 0x40U : 0U;
+        bad |= !wx_faults(hv_stacks + (u64)current_vcpu_id() * EL2_STACK_SLOT,
+                          false) ? 0x80U : 0U;
         printk("[hv] wx probe: %s (0x%x)\n", bad != 0U ? "FAIL" : "PASS",
                (unsigned)bad);
         regs->x[0] = bad;
@@ -78,6 +95,9 @@ static inline void svm_wx_hook(struct arch_regs *regs)
         break;
     case 4:
         (void)*(volatile u32 *)cfg->ram_pa;
+        break;
+    case 5:
+        (void)wx_recurse(0);
         break;
     default:
         regs->x[0] = ~0UL;
