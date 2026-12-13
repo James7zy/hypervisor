@@ -28,5 +28,6 @@ SVM: launching VMID=
 [svm] GICR_ISPENDR0 pends the vtimer PPI, taken once
 [svm] vtimer pended again while Active, taken after its deactivate
 [svm] GICR_ICPENDR0 clears a hand-pended vtimer
+[svm] GICR_ICPENDR0 clears a listed vtimer, which fires again after
 [svm] signalling HVC done
 SVM HVC: done

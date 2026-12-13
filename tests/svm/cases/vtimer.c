@@ -25,7 +25,8 @@
  * made Active by hand filling the list registers, the guest's DIR on SPI 40
  * lets a waiting SGI 6 in at once, and the vtimer pended by hand through
  * GICR_ISPENDR0 arrives, also while it is Active, and GICR_ICPENDR0
- * takes it back. Then HVC HC_GUEST_DONE.
+ * takes it back, also once EL2 has listed it from the timer's line. Then
+ * HVC HC_GUEST_DONE.
  *
  * Before the priority steps, SPI 40 routed to this vCPU: made pending by
  * GICD_ISPENDR while disabled and cancelled by GICD_ICPENDR, it must not
@@ -500,6 +501,29 @@ void SVM_ENTRY _start(void)
         ;                                   /* room for a wrong delivery */
     if (tpend != 0U && tgone && g_timer == tp)
         svm_puts("[svm] GICR_ICPENDR0 clears a hand-pended vtimer\n");
+    /* Fired, listed by EL2 and held by PMR, then disarmed and unpended: it
+     * must not arrive, and the timer must still fire once after that. */
+    tp = g_timer;
+    rprio[VTIMER_INTID] = 0xA0U;
+    __asm__ volatile("msr ICC_PMR_EL1, %0\n\tisb" :: "r"(0x90UL));
+    arm_timer(freq);
+    unsigned int tlisted = 0U;
+    for (unsigned long spins = 200000000UL; tlisted == 0U && --spins; )
+        tlisted = rd[0x200U / 4U] & tbit2;  /* EL2 has listed it in LR0 */
+    __asm__ volatile("msr CNTV_CTL_EL0, %0\n\tisb" :: "r"(0UL));
+    rd[0x280U / 4U] = tbit2;
+    unsigned int tdrop = (rd[0x200U / 4U] & tbit2) == 0U;
+    __asm__ volatile("msr ICC_PMR_EL1, %0\n\tisb" :: "r"(0xFFUL));
+    for (volatile unsigned long i = 0; i < 2000000UL; i++)
+        ;                                   /* room for a wrong delivery */
+    unsigned int tnone = g_timer == tp;
+    arm_timer(freq);
+    for (unsigned long spins = 200000000UL; g_timer == tp && --spins; )
+        ;
+    for (volatile unsigned long i = 0; i < 2000000UL; i++)
+        ;                                   /* room for a late duplicate */
+    if (tlisted != 0U && tdrop && tnone && g_timer == tp + 1U)
+        svm_puts("[svm] GICR_ICPENDR0 clears a listed vtimer, which fires again after\n");
 
     svm_puts("[svm] signalling HVC done\n");
     svm_done(0);
