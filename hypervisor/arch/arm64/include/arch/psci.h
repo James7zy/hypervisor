@@ -51,6 +51,7 @@
 #define PSCI_RET_INVALID_PARAMETERS  (~1ULL)        /* -2 */
 #define PSCI_RET_INTERNAL_FAILURE    (~5ULL)        /* -6 */
 #define PSCI_RET_ALREADY_ON          (~3ULL)        /* -4 */
+#define PSCI_RET_ON_PENDING          (~4ULL)        /* -5 */
 
 /* Issue a physical PSCI CPU_ON (smc) to QEMU firmware to power on a secondary
  * pCPU at `entry` (an EL2 PA, since EL2 runs MMU-off) with x0 = ctx_id.

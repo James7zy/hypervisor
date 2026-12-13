@@ -40,7 +40,16 @@ static u64 psci_cpu_on_guest(struct arch_regs *regs)
 
     u32 idx  = (u32)aff;                    /* VM-local vCPU index */
     struct vcpu *v = &m->vcpu[idx];
-    if (__atomic_load_n(&v->state, __ATOMIC_ACQUIRE) != VCPU_OFF)
+    /* shortcut: no claim between this read and the CPU_ON step, so two
+     * concurrent CPU_ONs of one target could both author it; unreachable
+     * with 2 vCPUs per VM (only the sibling can ask). Claim with a CAS
+     * first if VCPUS_PER_VM grows. */
+    enum vcpu_state st = __atomic_load_n(&v->state, __ATOMIC_ACQUIRE);
+    /* an earlier CPU_ON not yet picked is ON_PENDING, not ALREADY_ON
+     * (DEN0022 CPU_ON; TF-A answers the same) */
+    if (st == VCPU_ON_PENDING)
+        return PSCI_RET_ON_PENDING;
+    if (st != VCPU_OFF)
         return PSCI_RET_ALREADY_ON;         /* percpu[].online is now the
                                                physical fact, not this check */
 
