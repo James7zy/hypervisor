@@ -123,7 +123,7 @@ Service VM 用户态分配的页提供，经新的 HSM ioctl 固定并登记进�
 - Linux profile 3 个 VM：io_req 页、vuart、`vm_list` 多一项；pCPU 2–3 第一次有 vCPU（与 `svm_dual` 的 VM1 同样路径）。
 - 被固定的页属于可信的 Service VM；VM2 销毁后它的 Stage-2 拆除（HV-045/ARM），HSM 才解除固定。
 - **已知缺口**（记录，不在本票修）：~~`guest_insn_fetch` 只认槽位分区~~（DM-002/ARM 已修），DM 提供的 RAM 上 ISV=0 的 MMIO 会停住 vCPU（DM-002/ARM
-  修：post-launched 槽位接受 Service VM 分区内的 PA）；io_req 消费者只有一个（DM 不能同时服务 VM1 与 VM2）；DM 重启后拿不回
+  修：post-launched 槽位接受 Service VM 分区内的 PA）；~~io_req 消费者只有一个（DM 不能同时服务 VM1 与 VM2）~~（已由 [每 VM 一个消费者一片](../superpowers/specs/2026-12-13-hsm-per-vm-consumers.md) 补上）；DM 重启后拿不回
   VM 的 RAM；块映射 / hugetlb；逐页 TLBI；真机缓存维护（DM 写入后启动前清 D-cache 到 PoC、作废 I-cache；guest MMU 关闭时的
   写读回前失效）。
 
