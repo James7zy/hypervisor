@@ -47,12 +47,17 @@ static u8 part[4096], image[512];
 static struct vm_config rcfg;
 static int n_clean;
 static const void *clean_p;
-static size_t clean_len;
+static size_t clean_len, clean_total;
 /* the RAM is reached through the arch's window; open windows. */
 static int map_fail, n_mapped;
+/* the clock: each step (one map) costs 1 ms, so a 2 ms budget is two */
+static u64 now_us;
+u64 cpu_arch_now(void) { return now_us; }
+u64 cpu_arch_timer_freq(void) { return 1000000; }
 void *cpu_arch_map_ram(uintptr_t pa, size_t len)
 {
     (void)len;
+    now_us += 1000;
     if (map_fail)
         return NULL;
     n_mapped++;
@@ -66,9 +71,14 @@ void cpu_arch_unmap_ram(void *va, size_t len)
 }
 void cpu_arch_dcache_clean(const void *p, size_t len)
 {
-    n_clean++;
-    clean_p = p;
+    if (n_clean++ == 0 || p == part) {     /* a new reboot starts at 0 */
+        clean_p = p;
+        clean_total = 0;
+    } else {
+        TEST_ASSERT(p == (const u8 *)clean_p + clean_total);   /* in order */
+    }
     clean_len = len;
+    clean_total += len;
 }
 
 static u64 mem[16 * 512] __attribute__((aligned(4096)));
@@ -130,11 +140,18 @@ static void system_off_case(void)
     stop(svc, VM_LIFELINE_GUEST_OFF);
     TEST_ASSERT(n_sysoff == 2);
     u->restart = 0;
+    svc->vcpu[0].state = VCPU_RUNNING;
+    u->scrub_left = 1;                              /* its RAM coming back: on */
+    stop(svc, VM_LIFELINE_GUEST_OFF);
+    TEST_ASSERT(n_sysoff == 2);
+    u->scrub_left = 0;
 }
 
+static u64 create_scrub;     /* scrub_left as create saw it */
 int vm_arch_create(struct vm *m)
 {
     n_create++;
+    create_scrub = m->scrub_left;
     if (arch_create_fail)
         return -1;
     tables[m->id] = pg_pool_alloc(&pool);
@@ -350,6 +367,7 @@ static void affinity_case(void)
 
 int main(void)
 {
+    int rc;
     struct vm *m = &vm[1], *svc = &vm[0];
 
     TEST_ASSERT(pg_pool_init(&pool, mem, 16) == 0);
@@ -527,7 +545,21 @@ int main(void)
     fake_quiesced = true;
     reset_counts();
     n_clean = 0;
-    TEST_ASSERT(vm_restart(m) == VM_LC_OK);
+    clean_total = 0;
+    /* VM_SCRUB_CHUNK is 640 here, two steps a call: the RAM comes back
+     * in four calls, the window [1024, 1536) split across the first two;
+     * in between the slot is EMPTY, not rebuilt, the request word gone. */
+    TEST_ASSERT(vm_restart(m) == VM_LC_EBUSY && m->lc == VM_LC_EMPTY && !m->restart);
+    TEST_ASSERT(m->scrub_left == sizeof(part) - 1280 && n_create == 0);
+    TEST_ASSERT(part[1023] == 0 && part[1024] == 0xB0 && part[1280] == 0x5A);
+    TEST_ASSERT(vm_create(m, &rcfg) == VM_LC_EBUSY);    /* not the Service VM's yet */
+    /* the Service VM's destroy and reset wait for it, then act on the
+     * rebuilt VM: never told "gone" while it comes back */
+    TEST_ASSERT(vm_destroy(m) == VM_LC_EBUSY && vm_reset(m) == VM_LC_EBUSY);
+    TEST_ASSERT(vm_restart(m) == VM_LC_EBUSY && vm_restart(m) == VM_LC_EBUSY);
+    TEST_ASSERT(m->scrub_left == sizeof(part) - 3 * 1280 && n_mapped == 0);
+    TEST_ASSERT(vm_restart(m) == VM_LC_OK && m->scrub_left == 0);
+    TEST_ASSERT(create_scrub != 0);         /* created before it read 0: never off */
     TEST_ASSERT(!m->restart && m->lc == VM_LC_STARTED && !vm_is_paused(m));
     TEST_ASSERT(m->vcpu[0].state == VCPU_RUNNABLE && m->vcpu[1].state == VCPU_OFF);
     TEST_ASSERT(n_destroy == 1 && n_iommu == 1 && n_create == 1 && n_vreset == 1);
@@ -535,7 +567,8 @@ int main(void)
     for (u32 i = 0; i < sizeof(part); i++)
         fresh &= part[i] == (i >= 1024 && i < 1024 + sizeof(image) ? 0xB0 : 0);
     TEST_ASSERT(fresh);
-    TEST_ASSERT(n_clean == 1 && clean_p == part && clean_len == sizeof(part));
+    TEST_ASSERT(n_clean == 7 && clean_p == part && clean_total == sizeof(part) &&
+                clean_len == sizeof(part) - 3 * 1280);   /* the 7th step's 256 */
     TEST_ASSERT(n_mapped == 0);                     /* the window closed */
 
     /* The Service VM's call wins: resumed, destroyed or reset first, the
@@ -564,7 +597,10 @@ int main(void)
     m->vcpu[0].state = VCPU_RUNNING;
     vm_guest_stop(m, VM_LIFELINE_GUEST_RESET);
     arch_create_fail = 1;
-    TEST_ASSERT(vm_restart(m) == VM_LC_ENOMEM && m->lc == VM_LC_EMPTY && !m->restart);
+    while ((rc = vm_restart(m)) == VM_LC_EBUSY)         /* the RAM first */
+        ;
+    TEST_ASSERT(rc == VM_LC_ENOMEM && m->lc == VM_LC_EMPTY && !m->restart &&
+                m->scrub_left == 0);
     arch_create_fail = 0;
 
     /* RAM the arch cannot map: the same, and the RAM is left alone. */
@@ -576,6 +612,18 @@ int main(void)
     TEST_ASSERT(vm_restart(m) == VM_LC_EINVAL && m->lc == VM_LC_EMPTY &&
                 !m->restart && part[0] == 0x5A);
     map_fail = 0;
+    /* ... and when it fails half way: dropped there, the slot left EMPTY
+     * and free for the Service VM to create again. */
+    TEST_ASSERT(vm_create(m, &rcfg) == VM_LC_OK && vm_start(m) == VM_LC_OK);
+    m->vcpu[0].state = VCPU_RUNNING;
+    vm_guest_stop(m, VM_LIFELINE_GUEST_RESET);
+    memset(part, 0x5A, sizeof(part));
+    TEST_ASSERT(vm_restart(m) == VM_LC_EBUSY && m->scrub_left != 0);
+    map_fail = 1;
+    TEST_ASSERT(vm_restart(m) == VM_LC_EINVAL && m->lc == VM_LC_EMPTY &&
+                m->scrub_left == 0 && part[1280] == 0x5A);
+    map_fail = 0;
+    TEST_ASSERT(vm_restart(m) == VM_LC_EINVAL);         /* nothing left asked */
 
     /* Under the Service VM's own pause (a second-stage edit) the reset only
      * stops it: the pause and what follows stay the Service VM's. */

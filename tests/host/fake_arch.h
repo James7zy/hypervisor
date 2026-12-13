@@ -25,6 +25,7 @@ struct fake_call {
 extern struct fake_call fake_log[FAKE_LOG_MAX];
 extern unsigned fake_n;             /* calls logged (the log keeps the first FAKE_LOG_MAX) */
 extern u64 fake_now;                /* cpu_arch_now(); timer_freq is 1000 */
+extern u64 fake_map_ticks;          /* each cpu_arch_map_ram advances fake_now */
 extern struct vcpu *fake_resident;  /* whose state the "hardware" holds */
 
 /* Per-test behaviour, run after the call is logged and checked. NULL: none.

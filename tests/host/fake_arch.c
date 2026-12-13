@@ -109,7 +109,8 @@ u64 cpu_arch_now(void) { return fake_now; }
 u64 cpu_arch_timer_freq(void) { return 1000; }
 void cpu_arch_timer_program(u64 deadline) { (void)deadline; record(F_TIMER_PROGRAM, NULL); }
 void cpu_arch_dcache_clean(const void *p, size_t len) { (void)p; (void)len; }
-void *cpu_arch_map_ram(uintptr_t pa, size_t len) { (void)len; return (void *)pa; }
+u64 fake_map_ticks;
+void *cpu_arch_map_ram(uintptr_t pa, size_t len) { (void)len; fake_now += fake_map_ticks; return (void *)pa; }
 void cpu_arch_unmap_ram(void *va, size_t len) { (void)va; (void)len; }
 
 /* no case here powers every VM off. */

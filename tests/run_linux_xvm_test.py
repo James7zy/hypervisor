@@ -1945,13 +1945,29 @@ def run(log):
               flush=True)
         # no device model manages the static VM1, so the hypervisor
         # reboots it: its boot image back, as QEMU loaded it, and a shell.
+        # Its 256 MB come back in chunks from pCPU0, which the Service
+        # VM's CPU0 shares: a loop there, busy, never misses the CPU
+        # for long (in one go it lost it about 1 s).
+        q.focus(0)
+        q.command("rm -f /tmp/gap /tmp/gap.stop; taskset 1 sh -c 'read a b </proc/uptime; "
+                  "p=${a%.*}${a#*.}; m=0; while [ ! -e /tmp/gap.stop ]; do read a b </proc/uptime; "
+                  "c=${a%.*}${a#*.}; [ $((c - p)) -gt $m ] && m=$((c - p)); p=$c; done; "
+                  "echo $m >/tmp/gap' & true")
+        q.focus(1)
         t0 = time.monotonic()
         q.send("reboot -f\n")
         q.wait(r"^\[hv\] PSCI: VM1 SYSTEM_RESET - stopping all vCPUs\n", 30)
-        q.wait(r"^\[hv\] VM1 rebooted from its boot image \(0\)\n", 30)
+        # its RAM gets about 2 ms of every quantum while CPU0 is busy
+        q.wait(r"^\[hv\] VM1 rebooted from its boot image \(0\)\n", 60)
         assert "hv.vm=1" in q.reach_shell().split(), "VM1's shell after the reboot"
-        print(f"VM1 reboot -> reloaded by the hypervisor, shell back in "
-              f"{time.monotonic() - t0:.1f} s", flush=True)
+        took = time.monotonic() - t0
+        q.focus(0)
+        gap = int(q.command("touch /tmp/gap.stop; while [ ! -s /tmp/gap ]; do sleep 1; done; "
+                            "cat /tmp/gap").split()[-1]) * 10
+        q.focus(1)
+        assert gap < 400, f"the Service VM's CPU0 stalled {gap} ms during VM1's reboot"
+        print(f"VM1 reboot -> reloaded by the hypervisor, shell back in {took:.1f} s; "
+              f"the Service VM's CPU0 waited at most {gap} ms", flush=True)
         # SYSTEM_OFF cannot return a guest completion marker.
         q.send("poweroff -f\n")
         q.wait(r"^\[hv\] PSCI: VM1 SYSTEM_OFF - stopping all vCPUs\n", 30)

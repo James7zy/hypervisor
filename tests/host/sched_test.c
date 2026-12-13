@@ -109,8 +109,14 @@ static void run(struct vcpu *v)
         return;
     }
     if (restart_mode) {
+        /* VM_SCRUB_CHUNK is 8 and each step costs 1 of the budget's 2
+         * ticks: VM1's 64 bytes come back in four loop passes, and A
+         * runs (until a tick) between them. */
         TEST_ASSERT(v == &vm[0].vcpu[0]);
-        longjmp(finished, 1);
+        if (vm[1].scrub_left == 0 || ++run_count > 8)
+            longjmp(finished, 1);           /* done, or stuck: fails below */
+        sched_preempt_request();
+        return;
     }
     if (io_block_mode) {
         if (v == &vm[0].vcpu[1])
@@ -281,15 +287,24 @@ static void restart_case(void)
     fake_reset();
     percpu[0].cur_vcpu = NULL;
     n_arch_create = n_arch_destroy = 0;
+    run_count = 0;
+    fake_map_ticks = 1;
     restart_mode = true;
     sched_init();
     if (!setjmp(finished))
         sched_loop(0);
     restart_mode = false;
+    fake_map_ticks = 0;
+    TEST_ASSERT(run_count == 3);                       /* A ran between chunks */
     TEST_ASSERT(n_arch_destroy == 1 && n_arch_create == 1);
     TEST_ASSERT(vm[1].lc == VM_LC_STARTED && !vm[1].restart && !vm_is_paused(&vm[1]));
     TEST_ASSERT(vm[1].vcpu[0].state == VCPU_RUNNABLE && !vm[1].vcpu[0].launched);
     TEST_ASSERT(sched_pick(0) == &vm[1].vcpu[0]);      /* queued behind A */
+    /* nothing queued, but a reboot's RAM still coming back: poll, no WFI */
+    vm[1].scrub_left = 1;
+    TEST_ASSERT(!vm[1].restart && !sched_idle_may_sleep(0));
+    vm[1].scrub_left = 0;
+    TEST_ASSERT(sched_idle_may_sleep(0));               /* that was the only reason */
     bool fresh = true;
     for (u32 i = 0; i < sizeof(ram); i++)
         fresh &= ram[i] == (i >= 8 && i < 8 + sizeof(image) ? 0xB0 : 0);
