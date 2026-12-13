@@ -195,14 +195,12 @@ flowchart TD
 `dm/console.c` 拥有 RX 仲裁。旧文档里的 EL2 virtio used-buffer 注入路径已经不存在，
 virtio 后端计划在 M14 的用户态 Device Model 实现。
 
-## 6. save / restore 不是现成的调度协议
+## 6. save / restore 与调度
 
-- `vgic_restore()` 由 `vcpu_arch_load()` 在首次进入 guest 前调用；静态绑核期间不会
-  在每次 IRQ / MMIO 后 restore。
-- **`vgic_save()` 当前没有调用方**。它读取 live LR 覆盖 shadow，可能抹掉另一个核
-  刚发布但尚未交付的 SPI；仅加锁也不能解决“live 比 shadow 旧”的状态语义。
-- M11 必须设计完整的离核状态与远程注入协议，并补齐完整 CPU 上下文；不能简单把
-  现有 save/restore 包在时间片循环外就宣称支持调度。
+- **save**：`vgic_save()` 由 `vcpu_arch_put()`（换下）和 `vcpu_arch_block()`（阻塞）调用，把 ICH_HCR/VMCR、APR、LR0..LR3 和物理 PPI 27 的 Active 状态（`timer_ppi_active`）存进 vCPU。阻塞的 vCPU 原地被重选时不经过 restore，live 状态仍是它自己的。
+- **restore**：`vgic_restore()` 由 `vcpu_arch_load()`（全新加载，先 `vgic_init()` 清空）和 `vcpu_arch_resume()`（换回）调用，在 EL2 屏蔽中断时写回上面这些状态，再 `vgic_flush()` 把离核期间到达的中断放进 LR。物理 PPI 27 的 pending 按 `timer_ppi_pend` 写：手工 pend 的 vtimer 放回给它的 vCPU，对别的 vCPU 清掉（[随 vCPU 换下、换回一片](../../superpowers/specs/2026-12-13-arm-vtimer-pend-switch.md)）。
+- **为什么直接读 live LR 不会丢中断**：发布者（`vgic_inject_spi`、SGI、LPI）只写目标 vCPU 的 pending 集合（独立内存，`spi_lock` 下），从不写别的 vCPU 的 LR shadow，所以 live LR1..LR3 就是 guest 最后看到的状态，save 直接读它即可。
+- **远程清除**：`GICD/GICR_IC*` 清别的 vCPU 的 LR 时，`vgic_lr_clear_vcpu()` 对离核 vCPU 逐槽 compare-and-swap 它保存的 LR；另一个 pCPU 上正在运行的 vCPU 的 live LR 不动（`shortcut:`，见函数注释）。
 
 `make test-qemu-vspi` 覆盖 RX、IPI 压力及无关 kick 不重放旧 SPI；完整回归为
 `make test`。调试开关的实际覆盖范围见 [vgic-debug-logging.md](vgic-debug-logging.md)。
