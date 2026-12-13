@@ -122,3 +122,17 @@ memtype 经叶子的 PWT / PCD 选 host PAT 的项：**WB → 0，DEVICE → 3�
 上文的 arm64 线上值 `0x87000000 | nr` 改为 **`0x86000000 | nr`**（SMCCC 厂商 hypervisor 段，owner 6），陷入解码相应收窄到
 `0x8600xxxx`，`0x87xxxxxx` 回 `SMCCC_NOT_SUPPORTED`。调用号、参数寄存器与返回约定都不变。原因与 Call UID 见
 [ADR-0022 的 H-244 修订](0022-hypercall-abi-vendor-range-table-dispatch.md)。
+
+## 已知偏离：SMC32 功能号带 64 位参数（2026-12-12 记录）
+
+arm64 的厂商 hypercall `0x86000000 | nr` 第 30 位为 0，按 SMCCC 是 **SMC32** 调用：参数是 W1..W5，高 32 位应被忽略，
+返回值也只有低 32 位。本 ABI 却把 x1..x5 当 64 位参数读（GPA、长度、属性字），x1 返回 64 位值字，偏离了 SMCCC。
+
+今天不会出问题：两端都是本工程的代码（hypervisor 的分发，HSM 与测试 guest 经 `arm_smccc_1_1_hvc` 调用，不截断），
+AArch64 guest 的高位也照样传过来。会出问题的情形是：AArch32 调用方（只有 32 位寄存器），或者一个按规范截断 SMC32
+参数的中间层（例如 PSCI 分发已经这样截断，见 [psci-smc32-args](../superpowers/specs/2026-12-12-arm-psci-smc32-args.md)；
+厂商段不经过它，所以不受影响）。
+
+决定：记录不修。真正的修法是改用 SMC64 功能号（`0xC6000000 | nr`，KVM 的 pKVM 厂商调用就是这样），这是 ABI 变更，
+要同时改 hypervisor 解码、HSM、DM 与测试 guest，并决定旧号码是否保留一段过渡。触发条件：出现 AArch32 guest，
+或者引入任何按 SMCCC 截断 SMC32 参数的转发层。
