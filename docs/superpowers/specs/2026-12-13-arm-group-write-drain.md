@@ -32,6 +32,6 @@
 
 ## 不做
 
-- 关闭 `GICD_CTLR`、把位改回 Group 0 或 `ICENABLER` 时撤回已列入 LR 的中断：已列入的保持到 guest 处理（`ICENABLER` 原来也是如此）。
+- ~~关闭 `GICD_CTLR`、把位改回 Group 0 或 `ICENABLER` 时撤回已列入 LR 的中断~~：已由 [撤回不可投递的已列入中断](2026-12-13-arm-disable-retracts.md) 补上。
 - 唤醒因 WFI 处于 BLOCKED 的其他 vCPU：`reprio` 与 `spi_enabled` 原来就只 flush、不唤醒；BLOCKED 只在 TWI 置位（队列非空）时出现。
 - RK3588 未跑。
