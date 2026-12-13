@@ -52,6 +52,8 @@ static volatile int g_self_spi;
 static volatile int g_stray_sgi;   /* SGI 6: sent only at a foreign affinity */
 static volatile unsigned long g_off_cpu, g_self_cpu;   /* Aff0 that took it */
 static volatile unsigned long sec_flag;   /* 1..6 handshake, see vCPU1 stub */
+static volatile unsigned long g_t1_ack;   /* vCPU1's hand-acked vtimer INTID */
+static volatile int g_t1_timer;           /* vtimer interrupts vCPU1 took */
 
 void svm_irq_handler(void)
 {
@@ -82,9 +84,15 @@ void svm_irq_handler(void)
     }
 
     if (intid == VTIMER_INTID) {
+        unsigned long mpidr;
+
+        __asm__ volatile("mrs %0, mpidr_el1" : "=r"(mpidr));
+        if ((mpidr & 0xFFUL) == 1UL)
+            g_t1_timer++;
         __asm__ volatile("msr CNTV_CTL_EL0, %0" :: "r"(0UL));
         __asm__ volatile("isb");
-        svm_puts("SVM: timer woke the suspended CPU\n");
+        if ((mpidr & 0xFFUL) != 1UL)
+            svm_puts("SVM: timer woke the suspended CPU\n");
     }
 
     __asm__ volatile("msr ICC_EOIR1_EL1, %0" :: "r"(iar));
@@ -126,10 +134,30 @@ static void psci_secondary_main(void)
     /* Resumed by the SGI wake path; the handler printed and set 4. */
     while (sec_flag != 5)
         ;
+    __asm__ volatile("msr daifset, #2; isb");
+    /* Take the vtimer by hand (IAR with IRQs masked), so LR0 is an Active
+     * HW one, and pend it again through GICR_ISPENDR0: the pending goes to
+     * the physical PPI. Then go OFF without deactivating it: the re-ON must
+     * not inherit that pending as a stray timer interrupt. */
+    volatile unsigned int *rd1 = (volatile unsigned int *)(0x080A0000UL + 0x20000UL + 0x10000UL);
+    unsigned long freq, tctl, iar;
+    rd1[0x100U / 4U] = 1U << VTIMER_INTID;                /* ISENABLER0 */
+    __asm__ volatile("mrs %0, CNTFRQ_EL0" : "=r"(freq));
+    __asm__ volatile("msr CNTV_TVAL_EL0, %0" :: "r"(freq / 1000UL));
+    __asm__ volatile("msr CNTV_CTL_EL0, %0\n\tisb" :: "r"(1UL));
+    do
+        __asm__ volatile("isb\n\tmrs %0, CNTV_CTL_EL0" : "=r"(tctl));
+    while ((tctl & 4UL) == 0UL);
+    for (unsigned long spins = 200000000UL;
+         (rd1[0x200U / 4U] & (1U << VTIMER_INTID)) == 0U && --spins; )
+        ;                                                 /* listed in LR0 */
+    __asm__ volatile("mrs %0, ICC_IAR1_EL1" : "=r"(iar));
+    __asm__ volatile("msr CNTV_CTL_EL0, %0\n\tisb" :: "r"(0UL));
+    rd1[0x200U / 4U] = 1U << VTIMER_INTID;                /* ISPENDR0 */
+    g_t1_ack = iar & 0xFFFFFFUL;
     /* With IRQs masked, make OFF_SPI pending here (it sits in this vCPU's
      * list register), then route it to vCPU0 as Linux does before taking
      * a CPU down. CPU_OFF must hand it on; else the next CPU_ON wipes it. */
-    __asm__ volatile("msr daifset, #2; isb");
     unsigned int bit = 1U << (OFF_SPI - 32U);
     *(volatile unsigned long *)(GICD + 0x6000UL + 8UL * OFF_SPI) = 1UL;
     *(volatile unsigned int *)(GICD + 0x084UL) = bit;     /* IGROUPR1 */
@@ -361,6 +389,10 @@ void SVM_ENTRY _start(void)
           "SVM: SPI routed to OFF vCPU1 taken at its re-ON\n");
     check(g_self_spi == 1 && g_self_cpu == 1,
           "SVM: SPI kept in vCPU1's LR across CPU_OFF taken at its re-ON\n");
+    for (volatile unsigned long i4 = 0; i4 < 20000000UL; i4++)
+        ;                             /* room for a stray timer at vCPU1 */
+    check(g_t1_ack == VTIMER_INTID && g_t1_timer == 0,
+          "SVM: a vtimer pended while Active at CPU_OFF is not taken at the re-ON\n");
     /* (vCPU1 parks silently — its re-execution is proven by the flag.) */
 
     svm_done(0);
