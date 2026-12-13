@@ -7,6 +7,7 @@
 #include <arch/psci.h>
 #include <arch/hypercall.h>   /* SMCCC_VERSION */
 #include <arch/sysreg.h>   /* HCR_EL2_TVM */
+#include <arch/barrier.h>
 #include "vpsci.h"
 #include <gic_v3.h>
 #include <vgic.h>          /* vgic_cpu_off */
@@ -68,7 +69,7 @@ static u64 psci_cpu_on_guest(struct arch_regs *regs)
      * never observe ON_PENDING with the authoring still in flight — the
      * trailing dsb only orders against the kick. The receiver's acquire load
      * completes the pair (gate-2 Important 1). */
-    __asm__ volatile("dmb ish" ::: "memory");
+    dmb_ish();
     (void)vcpu_state_step(&v->state, VCPU_EV_CPU_ON);
     /* Queue AFTER the state publish: the owner loop drops (dequeues and
      * discards) a picked vCPU that is not yet ON_PENDING/RUNNABLE, so
@@ -82,7 +83,7 @@ static u64 psci_cpu_on_guest(struct arch_regs *regs)
     /* State first, then barrier, then kick: the target's pick loop must be
      * able to observe ON_PENDING when the kick interrupt lands (same shape
      * as the old VM-level off-flag protocol). */
-    __asm__ volatile("dsb ish" ::: "memory");
+    dsb_ish();
     cpu_arch_kick(pcpu);
     return PSCI_RET_SUCCESS;
 }
@@ -102,7 +103,7 @@ static void psci_cpu_off_self(void)
 
     vgic_cpu_off();
     (void)vcpu_state_step(&v->state, VCPU_EV_OFF);
-    __asm__ volatile("dsb ish" ::: "memory");
+    dsb_ish();
     hv_restore();   /* unwind to this pCPU's run loop; never erets back */
 }
 
