@@ -39,7 +39,7 @@ _Static_assert(offsetof(struct vcpu, state)              == 0x6BC,          "vcp
 _Static_assert(offsetof(struct vcpu, launched)            == 0x6C0,          "vcpu.launched offset mismatch");
 /* EL1 bulk set (M11 B2 T4): generic-tail adjacency, whole-block pin. */
 _Static_assert(offsetof(struct vcpu, arch.el1)             == 0x170,          "el1 block offset mismatch");
-_Static_assert(sizeof(((struct vcpu *)0)->arch.el1)        == 0x90,           "el1 block size mismatch");
+_Static_assert(sizeof(((struct vcpu *)0)->arch.el1)        == 0x98,           "el1 block size mismatch");
 /* Per-vCPU vtimer shadow (M11 B2) — generic-tail adjacency of vcpu_arch. */
 _Static_assert(offsetof(struct vcpu, arch.cntvoff)         == 0x158,          "cntvoff offset mismatch");
 _Static_assert(offsetof(struct vcpu, arch.cntv_ctl)        == 0x160,          "cntv_ctl offset mismatch");

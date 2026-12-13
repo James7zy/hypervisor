@@ -119,6 +119,9 @@ struct vcpu_arch {
         u64 tpidr_el0;
         u64 par_el1;
         u64 cntkctl_el1;
+        /* guest-writable with HCR_EL2.TID2 clear: selects what CCSIDR_EL1
+         * reads, so a switch between the two must not change it. */
+        u64 csselr_el1;
     } el1;
     /* Pending virtual SGIs (INTID 0..15 -> bits) and PPIs pended by hand
      * through GICR_ISPENDR0 (16..31), per TARGET vCPU (M11 C T2; was per

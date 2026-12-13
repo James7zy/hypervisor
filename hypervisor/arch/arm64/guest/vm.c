@@ -372,6 +372,7 @@ static void el1_save(struct vcpu *v)
     v->arch.el1.tpidr_el0      = SYSREG_READ(TPIDR_EL0);
     v->arch.el1.par_el1        = SYSREG_READ(PAR_EL1);
     v->arch.el1.cntkctl_el1    = SYSREG_READ(CNTKCTL_EL1);
+    v->arch.el1.csselr_el1     = SYSREG_READ(CSSELR_EL1);
 }
 
 static void el1_restore(struct vcpu *v)
@@ -397,6 +398,7 @@ static void el1_restore(struct vcpu *v)
     SYSREG_WRITE(TPIDR_EL0, v->arch.el1.tpidr_el0);
     SYSREG_WRITE(PAR_EL1, v->arch.el1.par_el1);
     SYSREG_WRITE(CNTKCTL_EL1, v->arch.el1.cntkctl_el1);
+    SYSREG_WRITE(CSSELR_EL1, v->arch.el1.csselr_el1);
     SYSREG_WRITE(SCTLR_EL1, v->arch.el1.sctlr_el1);
     __asm__ volatile("isb");
 }
