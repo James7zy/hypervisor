@@ -35,7 +35,7 @@ arch 钩子；HSM 一个 ioctl；DM 的 PCI 核心加 MSI-X，ivshmem 加 doorbe
    `mmio_peek.ko` 写。
 8. **命令子集**：MAPD、MAPC、MAPTI、MAPI、INV、INVALL、SYNC、DISCARD。其余（MOVI、MOVALL、INT、CLEAR 及 GICv4 命令）不支持：
    跳过并计入 `cmd_err`，不 stall 队列（Linux 不会因此卡住）。Linux 只在改 MSI 亲和性时发 MOVI——不改亲和性的 guest 不受影响；
-   改了的，LPI 仍投递到 MAPTI 时的 vCPU（后续缺口）。
+   改了的，LPI 仍投递到 MAPTI 时的 vCPU（后续缺口）。INT 与 CLEAR 已由 [vITS INT/CLEAR](2026-12-12-arm-vits-int-clear.md) 补上。
 9. **LPI 投递复用 vGIC 的 pending 集合与 LR 放置**：每个 vCPU 加一个 8192 位的 `lpi_pend` 集合（与 `spi_pend` 同一把 `spi_lock`），
    `vgic_inject_spi()` 扩展到 LPI 范围，`vgic_flush()` 按缓存的使能位取出，`vgic_lr_place()` 原样放置（vINTID 16 位够 8192..16383）。
    优先级用 LR 放置的固定 0xA0（ponytail：Linux 的 LPI 默认优先级就是 0xA0，见代码注释）。
@@ -161,7 +161,7 @@ classDiagram
 
 ## 后续缺口（不在本片）
 
-- MOVI/MOVALL/INT/CLEAR；命令出错 stall + GITS_CREADR.Stalled。
+- MOVI/MOVALL/INT/CLEAR；命令出错 stall + GITS_CREADR.Stalled。INT 与 CLEAR 已由 [vITS INT/CLEAR](2026-12-12-arm-vits-int-clear.md) 补上。
 - LPI 优先级取自配置表（现固定 0xA0）。
 - pending 表（PENDBASER）不回写 guest 内存；guest 读 pending 表看不到 hypervisor 的 pending 状态。
 - virtio-pci（x86 已有）在 ARM 上与 MSI-X；irqfd 的 MSI 形态。

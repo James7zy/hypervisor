@@ -83,7 +83,7 @@
 > `0x0808_0000`（128 KB，QEMU virt 的位置），挂在 VM 自己的 MMIO 总线上；寄存器只有 CTLR、IIDR、TYPER、CBASER、CWRITER、CREADR、
 > BASER0/1（Device、Collection，平坦表）与 TRANSLATER（guest 自己写被忽略）。Device 表、Collection 表与 ITT 都在 guest 内存里（Xen 的做法），
 > 每次读写是一个 8 字节字，先查对齐、落在本 VM RAM 窗口内、Stage-2 有映射、物理页属于 Service VM 管的那段 RAM（`its_mem`），否则当作
-> 无效项。命令只做 MAPD、MAPC、MAPTI/MAPI、INV、INVALL、SYNC、DISCARD（/ARM-b 加 MOVI），其余跳过并计数。GICR 加 PLPIS、PROPBASER、PENDBASER、
+> 无效项。命令只做 MAPD、MAPC、MAPTI/MAPI、INV、INVALL、SYNC、DISCARD（/ARM-b 加 MOVI，2026-12-12 加 INT、CLEAR），其余跳过并计数。GICR 加 PLPIS、PROPBASER、PENDBASER、
 > `CTLR.EnableLPIs`；LPI 配置（使能位和优先级）在 INV / INVALL / EnableLPIs 时从 guest 的属性表读进缓存，待投递位图 `its.lpi_pend` 与 SPI
 > 共用 `vgic_flush` 的取位路径（优先级取属性表配置字节的 [7:2]）。VM 复位时 `vgic_vm_reset` 把分发器、各重分发器里 guest 可写的寄存器和 vITS 都恢复到复位值（直通绑定和重采样位保留）。
 > MSI 由 DM 发起：`HC_VM_INJECT_MSI(vmid, addr, data, devid)`（`0x0403`，ABI 1.10）/ HSM ioctl 31 `INJECT_MSI` /
