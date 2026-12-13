@@ -58,7 +58,7 @@ _Static_assert(EL2_SLOT_L1 < 512U, "slots overflow the L1 table");
 _Static_assert(CPU_RAM_SLOTS * EL2_SLOT_PAGES <= 512U, "slots overflow one L3 table");
 
 /* Linker script: page-aligned section bounds of the image. */
-extern char __text_start[], __rodata_start[], __data_start[], __stack_top[];
+extern char __text_start[], __rodata_start[], __data_start[], __stack_top[], hv_stacks[];
 
 /* One L1 table shared by every pCPU. The image's 2 MB gets 4 KB pages;
  * L2 tables come from a small pool (the image's GB, a boot copy's GB). */
@@ -111,14 +111,35 @@ static void map_block(u64 pa, const char *what)
     map_block_attr(pa, S1_NORMAL, what);
 }
 
-void el2_mmu_init(void)
+static struct el2_image el2_image(void)
 {
-    const struct el2_image img = {
+    return (struct el2_image){
         .text   = (u64)(uintptr_t)__text_start,
         .rodata = (u64)(uintptr_t)__rodata_start,
         .data   = (u64)(uintptr_t)__data_start,
+        .stacks = (u64)(uintptr_t)hv_stacks,
         .end    = ((u64)(uintptr_t)__stack_top + EL2_PAGE - 1U) & ~(EL2_PAGE - 1U),
     };
+}
+
+#define EC_DABT_CUR 0x25U   /* data abort taken without a change in EL */
+
+/* panic_vector, on this pCPU's stack restarted from its top: EL2's own
+ * fault. Never returns (the vector parks the pCPU). */
+void el2_panic(u64 esr, u64 elr, u64 far, u64 sp)
+{
+    const struct el2_image img = el2_image();
+    int cpu = el2_pt_stack_guard(&img, far);
+
+    /* FAR is only meaningful for an abort; a data abort is the stack push */
+    if (((esr >> 26) & 0x3FU) == EC_DABT_CUR && cpu >= 0)
+        printk("[hv] EL2 stack overflow: pCPU%d FAR=0x%lx SP=0x%lx\n", cpu, far, sp);
+    printk("!VEC ESR=0x%lx ELR=0x%lx\n", esr, elr);
+}
+
+void el2_mmu_init(void)
+{
+    const struct el2_image img = el2_image();
     u64 base = img.text & ~(EL2_BLOCK - 1U);
     u64 *l2;
 
@@ -140,7 +161,8 @@ void el2_mmu_init(void)
 
     /*
      * the image, identity, page by page (el2_pt.c: text RX, rodata
-     * R, the rest RW, only text executable). Nothing else in its GB is
+     * R, the rest RW, only text executable; the stacks' guard pages
+     * unmapped). Nothing else in its GB is
      * mapped: not the DTB QEMU put below it, not the guest RAM above it.
      */
     l2 = l2_for(img.text);

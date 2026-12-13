@@ -1,9 +1,18 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
 #include "el2_pt.h"
 
+int el2_pt_stack_guard(const struct el2_image *img, u64 va)
+{
+    u64 off = va - img->stacks;
+
+    if (va < img->stacks || va >= img->end || off % EL2_STACK_SLOT >= EL2_PAGE)
+        return -1;
+    return (int)(off / EL2_STACK_SLOT);
+}
+
 u64 el2_pt_image_page(u64 pa, const struct el2_image *img)
 {
-    if (pa < img->text || pa >= img->end)
+    if (pa < img->text || pa >= img->end || el2_pt_stack_guard(img, pa) >= 0)
         return 0;
     if (pa < img->rodata)
         return pa | S1_PAGE | S1_NORMAL | S1_RO;

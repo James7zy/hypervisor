@@ -40,11 +40,14 @@ SECTIONS
         __bss_end = .;
     }
 
-    . = ALIGN(16);
-    . += 0x4000;        /* 16 KiB boot stack */
+    /* each pCPU's stack above its unmapped guard page (head.S, el2_mmu.c);
+     * not in .bss: the boot stack is in use while head.S clears that */
+    .stacks (NOLOAD) : ALIGN(4096) {
+        *(.stacks)
+    }
     __stack_top = .;
     __hv_image_size = __stack_top - __text_start;   /* head.S Image header */
-    /* Keep in sync with BOARD_SVM_MEM_BASE: includes BSS and boot stack. */
+    /* Keep in sync with BOARD_SVM_MEM_BASE: includes BSS and the stacks. */
     ASSERT(__stack_top <= 0x40200000, "HV overlaps SVM RAM backing")
     ASSERT(__text_start == 0x40080000, "Image header text_offset 0x80000 needs this link address")
 

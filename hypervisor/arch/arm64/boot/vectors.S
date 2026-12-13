@@ -1,5 +1,7 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
 /* EL2 vector table. EL2's own faults panic; a lower EL's park its vCPU. */
+#include <percpu.h>   /* NR_CPUS, PERCPU_SIZE */
+#include "../mmu/el2_pt.h"   /* EL2_STACK_SLOT */
 
     .macro VECTOR_ENTRY label
     .align 7                    /* each entry is 128 bytes (1 << 7) */
@@ -39,16 +41,28 @@ hv_vectors:
     .section .text
     .globl panic_vector
 panic_vector:
+    /* A fault on a stack's guard page would fault again on the same
+     * stack: restart this pCPU's stack from its top first -- the panic
+     * never returns, so the frames there are dead and no memory is spent
+     * on a separate one. pCPU = (TPIDR_EL2 - percpu) / PERCPU_SIZE, 0 if
+     * that is out of range (TPIDR_EL2 not yet set). */
+    mov     x3, sp
+    mrs     x0, tpidr_el2
+    ldr     x1, =percpu
+    sub     x0, x0, x1
+    mov     x1, #PERCPU_SIZE
+    udiv    x0, x0, x1
+    cmp     x0, #NR_CPUS
+    csel    x0, x0, xzr, lo
+    add     x0, x0, #1
+    mov     x1, #EL2_STACK_SLOT
+    mul     x0, x0, x1
+    ldr     x1, =hv_stacks
+    add     sp, x1, x0
     mrs     x0, esr_el2
     mrs     x1, elr_el2
-    adrp    x2, .Lpanic_fmt
-    add     x2, x2, :lo12:.Lpanic_fmt
-    mov     x3, x0
-    mov     x4, x1
-    mov     x0, x2
-    mov     x1, x3
-    mov     x2, x4
-    bl      printk
+    mrs     x2, far_el2
+    bl      el2_panic
 1:  wfi
     b       1b
 
@@ -58,10 +72,6 @@ lower_el_park_entry:
     mrs     x0, esr_el2
     mrs     x1, elr_el2
     b       handle_lower_park
-
-    .section .rodata
-.Lpanic_fmt:
-    .asciz "!VEC ESR=0x%lx ELR=0x%lx\n"
 
 /* ------------------------------------------------------------------ */
 /*  el2_irq_entry — current-EL (SP_ELx) IRQ                            */

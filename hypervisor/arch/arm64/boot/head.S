@@ -9,6 +9,7 @@
  */
 
 #include <percpu.h>   /* NR_CPUS, PERCPU_SIZE (asm-visible macros) */
+#include "../mmu/el2_pt.h"   /* EL2_STACK_SLOT */
 
     /* Early-panic UART data register: board.mk's BOARD_EARLY_UART (board.h
      * is C, not available here). Offset 0 transmits on a PL011 and an 8250. */
@@ -17,10 +18,6 @@
     /* SCTLR_EL2 at entry: its RES1 bits (non-VHE), MMU, caches and alignment
      * checks off, little-endian -- whatever a boot loader or PSCI left. */
     .equ SCTLR_EL2_BOOT, 0x30c50830
-
-    /* Per-CPU EL2 stack size for PSCI-woken secondaries (16 KiB, matches the
-     * boot stack in linker.lds). */
-    .equ SECONDARY_STACK_SIZE, 0x4000
 
     .section .text._start, "ax"
     .globl _start
@@ -64,8 +61,8 @@ image_entry:
     /* Save DTB pointer across memset */
     mov     x19, x0
 
-    /* Set boot stack */
-    ldr     x9, =__stack_top
+    /* Set boot stack: pCPU0's slot */
+    ldr     x9, =hv_stacks + EL2_STACK_SLOT
     mov     sp, x9
 
     /* Clear BSS: memset(__bss_start, 0, __bss_end - __bss_start) */
@@ -136,11 +133,11 @@ secondary_entry:
     msr     spsel, #1              /* see _start */
     mov     x19, x0                 /* x19 = context_id (cpu index), callee-saved */
 
-    /* Per-CPU EL2 stack: secondary_stacks + (id+1) * SECONDARY_STACK_SIZE
+    /* Per-CPU EL2 stack: hv_stacks + (id+1) * EL2_STACK_SLOT
      * (top of this core's slot; full-descending). */
-    ldr     x9, =secondary_stacks
+    ldr     x9, =hv_stacks
     add     x10, x19, #1
-    mov     x11, #SECONDARY_STACK_SIZE
+    mov     x11, #EL2_STACK_SLOT
     mul     x10, x10, x11
     add     x9, x9, x10
     mov     sp, x9
@@ -170,10 +167,10 @@ secondary_entry:
 3:  wfi
     b       3b
 
-    .section .bss
-    .align 4
-    /* Per-CPU EL2 stacks for secondaries. Slot 0 is unused (CPU0 uses the
-     * boot stack from the linker script); indexing by cpu id keeps the asm
-     * uniform. */
-secondary_stacks:
-    .zero   SECONDARY_STACK_SIZE * NR_CPUS
+    /* Per-CPU EL2 stacks, pCPU0's the boot stack: each slot a guard page
+     * (unmapped by el2_mmu.c) and the stack above it. */
+    .section .stacks, "aw", %nobits
+    .balign 4096
+    .globl hv_stacks
+hv_stacks:
+    .zero   EL2_STACK_SLOT * NR_CPUS

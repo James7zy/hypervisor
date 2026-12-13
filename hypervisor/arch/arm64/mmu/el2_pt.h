@@ -7,6 +7,15 @@
  * host tests compile it as is (tests/host/el2_pt_test.c); el2_mmu.c writes
  * what it computes. VMSAv8-64, EL2 regime (one privilege level).
  */
+
+/* Each pCPU's EL2 stack sits above an unmapped guard page, so running off
+ * its bottom faults instead of writing the next stack down: NR_CPUS slots
+ * from hv_stacks (head.S), pCPU n's top at hv_stacks + (n + 1) * slot.
+ * Plain numbers: head.S and vectors.S use them too. */
+#define EL2_STACK_SIZE  0x3000          /* 12 KB: the Linux gate peaks near 1.3 KB */
+#define EL2_STACK_SLOT  (0x1000 + EL2_STACK_SIZE)   /* guard page, stack */
+
+#ifndef __ASSEMBLER__
 #include <types.h>
 
 #define S1_BLOCK        0x1ULL          /* L1/L2 block */
@@ -31,18 +40,24 @@
 #define EL2_BLOCK       (1ULL << EL2_BLOCK_SHIFT)   /* 2 MB */
 #define EL2_WIN_SIZE    (1ULL << 30)                /* one L2 table */
 
-/* The image's sections, from the linker script; every bound page-aligned. */
+/* The image's sections, from the linker script; every bound page-aligned.
+ * The stack slots run from `stacks` to `end`. */
 struct el2_image {
-    u64 text, rodata, data, end;
+    u64 text, rodata, data, stacks, end;
 };
 
 /* L3 descriptor for the 4 KB page at pa: text read-only and executable,
  * rodata read-only, data/bss/stacks read-write, all but text XN; 0
- * (invalid) outside the image. */
+ * (invalid) outside the image and for the stacks' guard pages. */
 u64 el2_pt_image_page(u64 pa, const struct el2_image *img);
+
+/* The pCPU whose stack's guard page holds va, else -1. */
+int el2_pt_stack_guard(const struct el2_image *img, u64 va);
 
 /* How many 2 MB blocks a window onto [pa, pa + len) needs (in *n); -1 if
  * len is 0 or the span, rounded out to blocks, exceeds one window. */
 int el2_pt_span(u64 pa, u64 len, u32 *n);
+
+#endif /* __ASSEMBLER__ */
 
 #endif /* HV_ARCH_ARM64_EL2_PT_H */

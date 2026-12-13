@@ -33,6 +33,10 @@
  * CPU calls el2_mmu_enable(). */
 void el2_mmu_init(void);
 
+/* panic_vector's C half, on this pCPU's stack restarted from its top:
+ * prints EL2's fault, naming a stack overflow (a guard page hit). */
+void el2_panic(u64 esr, u64 elr, u64 far, u64 sp);
+
 /* el2_mmu_init + el2_mmu_enable on the boot CPU, called from head.S before
  * C runs anything else (el2_mmu.c says why). */
 void el2_mmu_boot(void);
