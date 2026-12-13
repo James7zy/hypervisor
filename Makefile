@@ -1625,7 +1625,8 @@ test-qemu-dual: test-svm-dual-build
 test-qemu-shell: test-svm-dual-build
 	HYPERVISOR_ELF=$(TEST_DUAL_BUILD_DIR)/hypervisor.elf \
 	SVM_BIN=$(TEST_DUAL_BUILD_DIR)/svm/svm-basic.bin \
-	SVM_BIN2=$(TEST_DUAL_BUILD_DIR)/svm/svm-vm1.bin sh tests/run_shell_test.sh
+	SVM_BIN2=$(TEST_DUAL_BUILD_DIR)/svm/svm-vm1.bin \
+	SVM_BIN_OFF=$(TEST_DUAL_BUILD_DIR)/svm/svm-sysoff.bin sh tests/run_shell_test.sh
 
 # the hypercall ABI end to end. ONE binary for both VMs -- the guest
 # finds its own vmid from HC_VM_QUERY, so the Service branch and the refused

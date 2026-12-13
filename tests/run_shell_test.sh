@@ -4,7 +4,7 @@
 # physical console and check every command's output.
 #
 # Called by: make test-qemu-shell (after make all svm, HV_GUEST=svm_dual)
-# Requires: SVM_BIN, SVM_BIN2, HYPERVISOR_ELF set by Makefile,
+# Requires: SVM_BIN, SVM_BIN2, SVM_BIN_OFF, HYPERVISOR_ELF set by Makefile,
 #           qemu-system-aarch64 in PATH.
 #
 # Why the SVM dual profile and not Linux: this needs NR_VMS=2 so vm_list has
@@ -12,6 +12,9 @@
 # guest OS -- the shell runs entirely in EL2. The SVM guests reach their
 # steady state in ~2s versus ~25s for a Linux boot, and print a fixed number
 # of lines, which keeps this test both fast and deterministic.
+#
+# A second, short run has VM1 power itself off, for vm_console's refusal of
+# a halted VM.
 #
 # Unlike the other scenarios (which run </dev/null), this one WRITES to the
 # QEMU serial stdin. run-qemu.sh uses -serial mon:stdio, so bytes on our
@@ -21,6 +24,7 @@ set -eu
 : "${SVM_BIN:?must be set by make test-qemu-shell}"
 : "${SVM_BIN2:?must be set by make test-qemu-shell}"
 : "${HYPERVISOR_ELF:?must be set by make test-qemu-shell}"
+: "${SVM_BIN_OFF:?must be set by make test-qemu-shell}"
 
 # Ctrl-T, the shell toggle (HV_SHELL_ESCAPE_KEY in hypervisor/include/hv_shell.h).
 ESC=$(printf '\024')
@@ -78,6 +82,27 @@ drive_shell() {
 OUTPUT=$(drive_shell | SVM_BIN="${SVM_BIN}" SVM_BIN2="${SVM_BIN2}" \
          HYPERVISOR_ELF="${HYPERVISOR_ELF}" \
          timeout "${TIMEOUT}" ./scripts/run-qemu.sh 2>&1 || true)
+
+# A second, short run: VM1 powers itself off at once (the "sysoff" case;
+# VM0 stays on, so the platform does too). vm_console must refuse the
+# halted VM and leave the focus on VM0. The case was written as VM0, so
+# its own line says "VM0 powering off"; "[hv] PSCI: VM1" is the real one.
+# 10 s of input, with room to spare.
+HALTED_TIMEOUT=15
+drive_halted() {
+    sleep "${BOOT_WAIT}"
+    printf '%s' "${ESC}"
+    sleep "${STEP}"
+    printf 'vm_list\r'
+    sleep "${STEP}"
+    printf 'vm_console 1\r'
+    sleep "${STEP}"
+    printf 'vm_list\r'
+    sleep "${STEP}"
+}
+HALTED=$(drive_halted | SVM_BIN="${SVM_BIN}" SVM_BIN2="${SVM_BIN_OFF}" \
+         HYPERVISOR_ELF="${HYPERVISOR_ELF}" \
+         timeout "${HALTED_TIMEOUT}" ./scripts/run-qemu.sh 2>&1 || true)
 
 FAILURES=0
 check() {
@@ -143,8 +168,23 @@ check "[vm1] SVM: hello from VM1"
 # delivered to a guest (hv_shell.h's contract).
 check_absent "hv> hv> hv>"
 
+# The second run: VM1 halted, vm_console 1 refused, VM0 keeps the focus.
+FIRST="${OUTPUT}"
+OUTPUT="${HALTED}"
+check "   1    2-3  halted"
+check "Error: VM1 is halted."
+check_absent "[hv] console: VM1"
+# Both vm_lists show VM0 focused: the second runs only if the refusal
+# left us in the shell with the focus unchanged.
+if [ "$(echo "${OUTPUT}" | grep -cF "   0    0-1  on      *")" -eq 2 ]; then
+    printf "PASS: VM0 still focused after the refusal\n"
+else
+    printf "FAIL: VM0 not focused in both vm_lists\n"
+    FAILURES=$((FAILURES + 1))
+fi
+
 if [ "${FAILURES}" -gt 0 ]; then
-    printf "\n--- QEMU output ---\n%s\n---\n" "${OUTPUT}"
+    printf "\n--- QEMU output ---\n%s\n--- halted run ---\n%s\n---\n" "${FIRST}" "${HALTED}"
     exit 1
 fi
 
