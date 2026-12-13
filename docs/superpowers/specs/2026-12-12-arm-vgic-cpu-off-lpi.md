@@ -39,6 +39,7 @@ LPI，硬件很可能把未 ack 的那份收回、送到新目标（未对照 IH
 - 下线时不按新 collection 改投：guest 若已 `MOVI` 走，这个 LPI 要等原 vCPU 再上线才送达，可能与硬件不同（见上）。
   触发条件：有 guest 让一个 CPU 长期下线，而直通 MSI 仍可能落在它 LR 里。届时为每个 LPI 记目标（MAPTI/MOVI/DISCARD
   时更新），`lpi_move` 也就能收回已列入的副本。
+  已由 [下线时按 MOVI 后的目标改投 LPI](2026-12-12-arm-vits-lpi-offline.md) 补上（`lpi_move` 收回副本仍未做）。
 - 第 16 项只能说明 LPI 被挡住，分不出它在 LR 里还是在 pending 集合里；走的是 LR 这条路径，由变异（改回 develop → 第 18 项失败）证明。
 - LR 里的 SGI 照旧丢弃（发给 OFF vCPU 的 SGI 在 CPU_ON 时也丢，原设计）。
 - RK3588 未跑。
