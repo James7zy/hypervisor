@@ -46,6 +46,8 @@
 #define EN_SPI          43U   /* pended disabled at blocked vCPU1, then enabled */
 #define CLR_SPI         44U   /* listed at running vCPU1, unpended by vCPU0 */
 #define ACT_SPI         46U   /* acked by running vCPU1, deactivated by vCPU0 */
+#define SYNC_SPI        47U   /* deactivated by running vCPU1 with no exit after */
+#define SYNC_SGI        11U   /* the same, an SGI vCPU1 sends itself */
 #define GICD            0x08000000UL
 #define RET_INVALID_PARAMETERS  (~1UL)   /* -2 */
 
@@ -59,7 +61,8 @@ static volatile unsigned long g_t1_ack;   /* vCPU1's hand-acked vtimer INTID */
 static volatile int g_t1_timer;           /* vtimer interrupts vCPU1 took */
 static volatile int g_clr_taken;          /* CLR_SPI taken by vCPU1 */
 static volatile int g_act_res;            /* ACT_SPI: 1 acked, 2 then inactive */
-static volatile int g_clr_listed;         /* CLR_SPI seen in vCPU1's list */
+static volatile int g_clr_listed;
+static volatile int g_sync_ok;             /* SYNC_SPI and SYNC_SGI both acked */         /* CLR_SPI seen in vCPU1's list */
 
 void svm_irq_handler(void)
 {
@@ -222,6 +225,36 @@ static void psci_secondary_main(void)
     if (g_act_res == 1 && act == 0U)
         g_act_res = 2;
     sec_flag = 23;
+    /* SYNC_SPI and SYNC_SGI acked by hand, their slots saved Active by a
+     * flush (our own GICR_ICENABLER0 write), then deactivated by EOIR with
+     * no exit, one at a time: vCPU0 polls our GICR_ISACTIVER0 after the
+     * SGI, GICD_ISACTIVER after the SPI, while we spin, IRQs masked. */
+    __asm__ volatile("msr daifset, #2\n\tisb");
+    while (sec_flag != 27)
+        ;
+    {
+        volatile unsigned int *rd1 = (volatile unsigned int *)(0x080A0000UL + 0x20000UL + 0x10000UL);
+        unsigned long siar = 1023UL, giar = 1023UL;
+
+        /* the SPI (priority 0xC0) first, then the SGI (0xA0) preempting it */
+        for (unsigned long s = 200000000UL; (siar & 0xFFFFFFUL) != SYNC_SPI && --s; )
+            __asm__ volatile("mrs %0, ICC_IAR1_EL1" : "=r"(siar));
+        __asm__ volatile("msr ICC_SGI1R_EL1, %0\n\tisb" :: "r"(((unsigned long)SYNC_SGI << 24) | 0x2UL));
+        for (unsigned long s = 200000000UL; (giar & 0xFFFFFFUL) != SYNC_SGI && --s; )
+            __asm__ volatile("mrs %0, ICC_IAR1_EL1" : "=r"(giar));
+        g_sync_ok = (siar & 0xFFFFFFUL) == SYNC_SPI && (giar & 0xFFFFFFUL) == SYNC_SGI;
+        rd1[0x180U / 4U] = 1U << 9;             /* ICENABLER0: flushes, saving Active */
+        rd1[0x100U / 4U] = 1U << 9;             /* back on: nothing pending, no flush */
+        __asm__ volatile("msr ICC_EOIR1_EL1, %0\n\tisb" :: "r"(giar));
+        sec_flag = 28;
+        while (sec_flag != 29)
+            ;                                   /* no exit of ours */
+        __asm__ volatile("msr ICC_EOIR1_EL1, %0\n\tisb" :: "r"(siar));
+        sec_flag = 30;
+        while (sec_flag != 31)
+            ;
+    }
+    __asm__ volatile("msr daifclr, #2\n\tisb");
     while (sec_flag != 5)
         ;
     __asm__ volatile("msr daifset, #2; isb");
@@ -545,6 +578,39 @@ void SVM_ENTRY _start(void)
         sec_flag = 22;
         check(wait_flag(23, 200000000UL) && g_act_res == 2,
               "SVM: GICD_ICACTIVER deactivates an SPI acked at a running vCPU1\n");
+
+        /* vCPU1 deactivates SYNC_SPI and SYNC_SGI and does not exit again:
+         * a poll of GICD_ISACTIVER (as Linux's synchronize_irq) and of its
+         * GICR_ISACTIVER0 must see them end. */
+        volatile unsigned int *rd1 = (volatile unsigned int *)(0x080A0000UL + 0x20000UL + 0x10000UL);
+        unsigned int sbit = 1U << (SYNC_SPI - 32U), sact = sbit, gact = 1U << SYNC_SGI;
+        unsigned long frq, t0, now;
+
+        *(volatile unsigned long *)(GICD + 0x6000UL + 8UL * SYNC_SPI) = 1UL;
+        *(volatile unsigned char *)(GICD + 0x400UL + SYNC_SPI) = 0xC0U;  /* IPRIORITYR: below the SGIs (0xA0) */
+        *(volatile unsigned int *)(GICD + 0x084UL) |= sbit;        /* IGROUPR1 */
+        *(volatile unsigned int *)(GICD + 0x104UL) = sbit;         /* ISENABLER1 */
+        *(volatile unsigned int *)(GICD + 0x204UL) = sbit;         /* ISPENDR1 */
+        sec_flag = 27;
+        int sync_seen;
+
+        __asm__ volatile("mrs %0, CNTFRQ_EL0" : "=r"(frq));
+        sync_seen = wait_flag(28, 200000000UL);
+        __asm__ volatile("isb\n\tmrs %0, CNTVCT_EL0" : "=r"(t0));
+        do {
+            gact = rd1[0x300U / 4U] & (1U << SYNC_SGI);                 /* ISACTIVER0 */
+            __asm__ volatile("isb\n\tmrs %0, CNTVCT_EL0" : "=r"(now));
+        } while (gact != 0U && now - t0 < frq / 20UL);
+        sec_flag = 29;
+        sync_seen = wait_flag(30, 200000000UL) && sync_seen;
+        __asm__ volatile("isb\n\tmrs %0, CNTVCT_EL0" : "=r"(t0));
+        do {
+            sact = *(volatile unsigned int *)(GICD + 0x304UL) & sbit;   /* ISACTIVER1 */
+            __asm__ volatile("isb\n\tmrs %0, CNTVCT_EL0" : "=r"(now));
+        } while (sact != 0U && now - t0 < frq / 20UL);
+        sec_flag = 31;
+        check(sync_seen && g_sync_ok && sact == 0U && gact == 0U,
+              "SVM: ISACTIVER sees an SPI and an SGI a running vCPU1 deactivated without an exit\n");
     }
 
     /* Release vCPU1: it CPU_OFFs ITSELF; vCPU0 must survive that. */
