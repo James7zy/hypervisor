@@ -32,7 +32,9 @@
  *      registers), the LPI must survive vCPU1's CPU_OFF and arrive once
  *      vCPU1 is back on. INT must make it pending there with no MSI;
  *      moved back to vCPU0, INT then CLEAR in one CWRITER move must
- *      leave nothing to take.
+ *      leave nothing to take. Last, as Linux takes a CPU down: listed on
+ *      vCPU1, moved to vCPU0 by MOVI, the LPI must reach vCPU0 when
+ *      vCPU1 goes off, vCPU1 staying off.
  * SMMU_BRIDGE: the same with VM1's edu behind a PCIe root port.
  * VM0 runs smmu_unassigned: a second edu at 00:03.0 whose StreamID nobody
  * was given, driven raw (its ECAM page and BAR are device windows). VM0's
@@ -358,7 +360,46 @@ static int vits_lpi(void)
     if (!lpi_after(n, 200) || g_lpi1 != 3U)
         return 22;
     wait_ms(10);
-    return g_lpi == n + 1U ? 0 : 22;
+    if (g_lpi != n + 1U)
+        return 22;
+
+    /* As Linux takes a CPU down: its LPI is moved away (MOVI), then the
+     * CPU goes off. Listed on vCPU1 and held by its PMR, the LPI stays in
+     * vCPU1's list registers across the MOVI; at the CPU_OFF it must go
+     * where it was moved, vCPU0, with vCPU1 left off. */
+    its_cmd(0x01UL | ((unsigned long)DEVID << 32), 0, 1UL);   /* MOVI -> vCPU1 */
+    its_cmd(0x05UL, 0, 1UL << 16);                  /* SYNC vCPU1 */
+    g_hold = 1U;
+    for (unsigned long i = 0; i < 1000UL && g_hold != 2U; i++)
+        wait_ms(1);
+    n = g_lpi;
+    w32(BAR + 0x60, 1U);
+    wait_ms(50);
+    if (g_hold != 2U || g_lpi != n)
+        return 23;                                  /* not held by vCPU1's PMR */
+    its_cmd(0x01UL | ((unsigned long)DEVID << 32), 0, 0);     /* MOVI -> vCPU0 */
+    its_cmd(0x05UL, 0, 0);                          /* SYNC vCPU0 */
+    wait_ms(50);
+    if (g_lpi != n)
+        return 23;                                  /* the listed copy moved */
+    g_hold = 3U;
+    for (unsigned long i = 0; i < 1000UL && svm_hvc4(0xC4000004UL, 1UL, 0, 0) != 1UL; i++)
+        wait_ms(1);
+    if (svm_hvc4(0xC4000004UL, 1UL, 0, 0) != 1UL)   /* AFFINITY_INFO: OFF */
+        return 24;
+    if (!lpi_after(n, 200) || g_lpi1 != 3U)
+        return 25;                                  /* left waiting for vCPU1's CPU_ON */
+    w32(BAR + 0x64, 1U);
+    wait_ms(10);
+    if (g_lpi != n + 1U)
+        return 25;
+    g_hold = 0U;                                    /* vCPU1 back on for the fuzz */
+    g_sec = 0U;
+    if (svm_hvc4(0xC4000003UL, 1UL, (unsigned long)smmu_sec_entry, 0UL) != 0UL)
+        return 25;
+    for (unsigned long i = 0; i < 1000UL && g_sec == 0U; i++)
+        wait_ms(1);
+    return g_sec != 0U ? 0 : 25;
 }
 
 /*
@@ -591,6 +632,8 @@ void SVM_ENTRY _start(void)
                  "taken after CPU_ON\n");
         svm_puts("[svm] smmu: INT pends edu's LPI on vCPU1 with no MSI; "
                  "INT then CLEAR on vCPU0 leaves none\n");
+        svm_puts("[svm] smmu: an LPI listed on vCPU1, moved by MOVI before its CPU_OFF, "
+                 "arrives on vCPU0\n");
         if (its_fuzz() == 0)
             svm_puts("[svm] smmu: vITS takes 3000 random register writes and commands; "
                      "rebuilt, edu's MSI arrives again\n");

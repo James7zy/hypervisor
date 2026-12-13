@@ -226,7 +226,7 @@ static u64 rnd_gpa(u64 r, u64 fixed)
 static void test_fuzz(void)
 {
     static const u8 ops[] = { 0x01, 0x03, 0x04, 0x05, 0x08, 0x09, 0x0A, 0x0B, 0x0C, 0x0D, 0x0F };
-    u32 bad = 0U, msis = 0U;
+    u32 bad = 0U, msis = 0U, sent = 0U;
     int maps0 = bad_maps, rt0 = retargets, w0 = wakes;
 
     vm[1].config = &cfg1;
@@ -278,6 +278,18 @@ static void test_fuzz(void)
             if (vits_msi_vcpu(&vm[1], (u32)(r >> 8) & 7U, (u32)(v >> 8) & 7U) >=
                 (u32)VCPUS_PER_VM)
                 bad++;
+            {
+                /* sent to one vCPU at most, one the VM has */
+                u32 n = (u32)(v >> 16) & 0x3FU, rows = 0U, lv = 99U;   /* the commands' LPIs */
+
+                for (u32 c = 0; c < (u32)VCPUS_PER_VM; c++)
+                    rows += (u32)((vm[1].arch.its.lpi_to[c][n / 64U] >> (n % 64U)) & 1U);
+                if (rows > 1U || (vits_lpi_vcpu(&vm[1], 8192U + n, &lv) ? lv >= (u32)VCPUS_PER_VM
+                                                                         : lv != 99U))
+                    bad++;
+                if (rows != 0U)
+                    sent++;
+            }
             (void)rd(((r >> 8) % VITS_SIZE) & ~7ULL);
             break;
         case 6:
@@ -316,7 +328,7 @@ static void test_fuzz(void)
         injected = 0;
     }
     TEST_ASSERT(bad == 0U && bad_maps == maps0 && retarget_locked == 0 && wake_locked == 0);
-    TEST_ASSERT(msis > 600U && retargets - rt0 > 4000 && wakes - w0 > 200);  /* it reaches the paths */
+    TEST_ASSERT(msis > 600U && retargets - rt0 > 4000 && wakes - w0 > 200 && sent > 100U);  /* it reaches the paths */
 }
 
 int main(void)
@@ -406,10 +418,26 @@ int main(void)
     MAPI(9, 100, 0);                                                 /* not an LPI */
     TEST_ASSERT(errs() == 1);
 
+    /* Where each LPI was last sent: 8200 to vCPU1 (collection 0), 8202 to
+     * vCPU0 (collection 1), 8195 to vCPU1; 100 was refused. */
+    u32 lv = 7U;
+    TEST_ASSERT(vits_lpi_vcpu(&vm[1], 8200, &lv) && lv == 1U);
+    TEST_ASSERT(vits_lpi_vcpu(&vm[1], 8202, &lv) && lv == 0U);
+    TEST_ASSERT(vits_lpi_vcpu(&vm[1], 8195, &lv) && lv == 1U);
+    lv = 7U;
+    TEST_ASSERT(!vits_lpi_vcpu(&vm[1], 8201, &lv) && lv == 7U);      /* never mapped */
+    vm[1].arch.vgicr[1].ctlr = 0;                                    /* no EnableLPIs */
+    TEST_ASSERT(!vits_lpi_vcpu(&vm[1], 8200, &lv) && lv == 7U);
+    vm[1].arch.vgicr[1].ctlr = 1;
+    MAPTI(8, 4, 8201, 7);                                            /* collection 7 unmapped */
+    TEST_ASSERT(mem(ITT + 4 * 8) == (V | 7ULL << 32 | 8201) && !vits_lpi_vcpu(&vm[1], 8201, &lv));
+    DISCARD(8, 4);
+
     /* DISCARD: the mapping and its pending state go. */
     vm[1].arch.its.lpi_pend[1][0] = 1ULL << 8;                       /* 8200 pending */
     DISCARD(8, 3);
     TEST_ASSERT(mem(ITT + 3 * 8) == 0 && vm[1].arch.its.lpi_pend[1][0] == 0);
+    TEST_ASSERT(!vits_lpi_vcpu(&vm[1], 8200, &lv) && lv == 7U);      /* sent nowhere now */
     TEST_ASSERT(vits_inject_msi(&vm[1], DOORBELL, 3, 8) == VITS_ENODEV);
     DISCARD(8, 3);                                                   /* nothing there */
     TEST_ASSERT(errs() == 2);
@@ -430,6 +458,7 @@ int main(void)
     TEST_ASSERT(vm[1].arch.its.lpi_pend[0][0] == 0 && vm[1].arch.its.lpi_pend[1][0] == 1ULL << 10);
     TEST_ASSERT(retargets == r0 + 1 && retarget_locked == 0 && rt_vcpu == 1);
     TEST_ASSERT(vits_msi_vcpu(&vm[1], 8, 5) == 1);
+    TEST_ASSERT(vits_lpi_vcpu(&vm[1], 8202, &lv) && lv == 1U);      /* MOVI sent it on */
     TEST_ASSERT(vits_inject_msi(&vm[1], DOORBELL, 5, 8) == 0 && inj_vcpu == 1 && inj_intid == 8202);
     /* Not pending: nothing pends on the new vCPU. */
     vm[1].arch.its.lpi_pend[1][0] = 0;
@@ -594,7 +623,9 @@ int main(void)
     TEST_ASSERT(!vits_present(&plain));
     vm[1].config = &cfg_static;
     TEST_ASSERT(vits_present(&vm[1]));
+    vm[1].arch.its.lpi_to[0][0] = 1ULL;                              /* the last VM's */
     vits_vm_init(&vm[1]);
+    TEST_ASSERT(!vits_lpi_vcpu(&vm[1], 8192, &lv));                  /* a new VM sent none */
     wr(0x80, V | CMDQ);
     wr(0x100, V | DEVT);                                             /* outside its RAM */
     q = 0;
