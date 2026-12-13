@@ -140,6 +140,7 @@ void vcpu_arch_destroy(struct vcpu *v)
     vtimer_wake_del(v);     /* stopped vCPU: may sit on its pCPU's queue */
     v->regs = (struct arch_regs){ 0 };
     v->arch.el1 = (struct el1_state){ 0 };
+    v->arch.vdisr_el2 = 0;
     v->arch.fp = (struct fp_state){ 0 };
     v->arch.cntvoff = 0;
     v->arch.cntv_ctl = 0;
@@ -318,6 +319,7 @@ void vcpu_arch_load(struct vcpu *v)
      * stage-1 entries live. stage2_activate ends with isb. */
     stage2_activate(v);
     __builtin_memset(&v->arch.el1, 0, sizeof(v->arch.el1));
+    v->arch.vdisr_el2 = 0;             /* no deferred SError of the last resident's */
     el1_restore(v);                    /* ends with isb */
     __builtin_memset(&v->arch.fp, 0, sizeof(v->arch.fp));
     fp_restore(&v->arch.fp);           /* fresh FP file, not the last resident's */
@@ -373,6 +375,8 @@ static void el1_save(struct vcpu *v)
     v->arch.el1.par_el1        = SYSREG_READ(PAR_EL1);
     v->arch.el1.cntkctl_el1    = SYSREG_READ(CNTKCTL_EL1);
     v->arch.el1.csselr_el1     = SYSREG_READ(CSSELR_EL1);
+    if ((v->arch.hcr_el2 & HCR_EL2_TERR) != 0ULL)    /* set iff FEAT_RAS */
+        v->arch.vdisr_el2 = SYSREG_READ(S3_4_C12_C1_1);   /* VDISR_EL2 */
 }
 
 static void el1_restore(struct vcpu *v)
@@ -399,6 +403,8 @@ static void el1_restore(struct vcpu *v)
     SYSREG_WRITE(PAR_EL1, v->arch.el1.par_el1);
     SYSREG_WRITE(CNTKCTL_EL1, v->arch.el1.cntkctl_el1);
     SYSREG_WRITE(CSSELR_EL1, v->arch.el1.csselr_el1);
+    if ((v->arch.hcr_el2 & HCR_EL2_TERR) != 0ULL)
+        SYSREG_WRITE(S3_4_C12_C1_1, v->arch.vdisr_el2);   /* VDISR_EL2 */
     SYSREG_WRITE(SCTLR_EL1, v->arch.el1.sctlr_el1);
     __asm__ volatile("isb");
 }

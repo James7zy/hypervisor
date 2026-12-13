@@ -169,6 +169,10 @@ struct vcpu_arch {
      * resume/load (fresh load zeroes it: disabled). */
     u64 cntp_ctl;
     u64 cntp_cval;
+    /* the guest's DISR_EL1: with FEAT_RAS and HCR_EL2.AMO its accesses
+     * reach VDISR_EL2, per pCPU. Outside el1 so the FP block stays at
+     * 0x210. */
+    u64 vdisr_el2;
     /* Self-hosted debug (arch/vdebug.h): reset at load, written back at
      * load/resume and by every trapped write. */
     struct vdebug dbg;
