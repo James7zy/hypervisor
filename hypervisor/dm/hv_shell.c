@@ -191,11 +191,16 @@ static void cmd_vm_console(const char *arg)
          * NR_VMS so it stays correct under every build profile (the SVM
          * profiles set NR_VMS=1, where this correctly prints "0-0"). */
         printk("Error: invalid VM id (valid: 0-%u).\n", (unsigned)(NR_VMS - 1));
-        return;
+    } else if (!vm_any_vcpu_on(&vm[n]) && !vm_is_paused(&vm[n])) {
+        /* vm_list's "halted": nothing would read the input (ACRN refuses a
+         * powered-off VM too). A paused VM is accepted, as vm_list shows
+         * it paused, not halted. */
+        printk("Error: VM%u is halted.\n", (unsigned)n);
+    } else {
+        console_focus = n;
+        printk("[hv] console: VM%u\n", (unsigned)n);
+        vuart_take_focus(&vm[n]);   /* after that line: it leaves the shell */
     }
-    console_focus = n;
-    printk("[hv] console: VM%u\n", (unsigned)n);
-    vuart_take_focus(&vm[n]);       /* after that line: it leaves the shell */
 }
 
 /* How full the table pool every VM's second stage draws from is: a VM's
