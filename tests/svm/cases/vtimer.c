@@ -23,7 +23,9 @@
  * a priority raised (SGI and SPI) or lowered while listed takes effect
  * at once, the vtimer's in LR0 as well. Finally, with SPI 40 and SGIs 4 and 5
  * made Active by hand filling the list registers, the guest's DIR on SPI 40
- * lets a waiting SGI 6 in at once. Then HVC HC_GUEST_DONE.
+ * lets a waiting SGI 6 in at once, and the vtimer pended by hand through
+ * GICR_ISPENDR0 arrives, also while it is Active, and GICR_ICPENDR0
+ * takes it back. Then HVC HC_GUEST_DONE.
  *
  * Before the priority steps, SPI 40 routed to this vCPU: made pending by
  * GICD_ISPENDR while disabled and cancelled by GICD_ICPENDR, it must not
@@ -48,6 +50,7 @@ static volatile unsigned g_icact;        /* handler: ICACTIVER SPI 40 first */
 static volatile unsigned g_act_after;    /* ISACTIVER1 read right after it */
 static volatile unsigned long g_rpr;
 static volatile unsigned long g_rpr_spi; /* ICC_RPR_EL1 in SPI 40's handler */
+static volatile unsigned g_repend;       /* handler: pend the vtimer again */
 
 void svm_irq_handler(void)
 {
@@ -65,6 +68,10 @@ void svm_irq_handler(void)
         /* Disarm the timer so the level-sensitive line de-asserts. */
         __asm__ volatile("msr CNTV_CTL_EL0, %0" :: "r"(0UL));
         __asm__ volatile("isb");
+        if (g_repend != 0U) {               /* while it is Active */
+            g_repend = 0U;
+            g_rd_sgi[0x200U / 4U] = 1U << VTIMER_INTID;
+        }
     } else if (intid != SPI_INTID && intid != PPI_INTID && intid >= 16U) {
         svm_puts("[svm] unexpected INTID\n");
     }
@@ -459,6 +466,40 @@ void SVM_ENTRY _start(void)
         (*(volatile unsigned int *)(GICD + 0x304UL) & bit) == 0U &&
         (rd[0x300U / 4U] & ((1U << 4) | (1U << 5))) == 0U)
         svm_puts("[svm] DIR on an Active SPI 40 frees the slot SGI 6 was waiting for\n");
+
+    /* The vtimer pended by hand through GICR_ISPENDR0: with LR0 free it
+     * is taken once; pended again in its own handler, while its list
+     * register is Active, it comes back once after the deactivate. */
+    unsigned int tp = g_timer, tbit2 = 1U << VTIMER_INTID;
+    rd[0x200U / 4U] = tbit2;
+    for (unsigned long spins = 200000000UL; g_timer == tp && --spins; )
+        ;
+    for (volatile unsigned long i = 0; i < 2000000UL; i++)
+        ;                                   /* room for a late duplicate */
+    if (g_timer == tp + 1U)
+        svm_puts("[svm] GICR_ISPENDR0 pends the vtimer PPI, taken once\n");
+    tp = g_timer;
+    g_repend = 1U;
+    arm_timer(freq);
+    for (unsigned long spins = 200000000UL; g_timer < tp + 2U && --spins; )
+        ;
+    for (volatile unsigned long i = 0; i < 2000000UL; i++)
+        ;
+    if (g_timer == tp + 2U && g_repend == 0U)
+        svm_puts("[svm] vtimer pended again while Active, taken after its deactivate\n");
+    /* Pended by hand with IRQs masked, then cleared by GICR_ICPENDR0: it
+     * must not arrive once they are unmasked. */
+    tp = g_timer;
+    __asm__ volatile("msr daifset, #2\n\tisb");
+    rd[0x200U / 4U] = tbit2;
+    unsigned int tpend = rd[0x200U / 4U] & tbit2;
+    rd[0x280U / 4U] = tbit2;
+    unsigned int tgone = (rd[0x200U / 4U] & tbit2) == 0U;
+    __asm__ volatile("msr daifclr, #2\n\tisb");
+    for (volatile unsigned long i = 0; i < 2000000UL; i++)
+        ;                                   /* room for a wrong delivery */
+    if (tpend != 0U && tgone && g_timer == tp)
+        svm_puts("[svm] GICR_ICPENDR0 clears a hand-pended vtimer\n");
 
     svm_puts("[svm] signalling HVC done\n");
     svm_done(0);
