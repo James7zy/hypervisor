@@ -375,8 +375,12 @@ void vgic_flush(struct vcpu *v)
 /* ICH_HCR_EL2.TC traps the guest's ICC_DIR_EL1, so do what the virtual CPU
  * interface would: under VEOIM, clear the vINTID's Active state in its live
  * LR, release a hardware-linked physical INTID, then refill as the EOI
- * maintenance does (the trap replaces that event). VEOIM=0: EOIR already
- * deactivated, and a DIR write is UNPREDICTABLE -- ignored. */
+ * maintenance does. A software slot marked EOI also raises that interrupt
+ * once it is Invalid (ICH_EISR_EL2), so the refill only saves its round
+ * trip; a hardware one is never marked, and with leftovers waiting and at
+ * least two LRs still valid (no underflow) only this refill reuses it.
+ * VEOIM=0: EOIR already deactivated, and a DIR write is UNPREDICTABLE --
+ * ignored. */
 void vgic_deactivate(u32 vintid)
 {
     u64 lr[4];
