@@ -126,10 +126,9 @@ static void lr_set(u32 i, u64 lr)
 }
 
 /* Live-pending probe for the WFI three-way (M11 B2, gate-1 R3): MUST read
- * the live ICH_LRx_EL2 state bits, never the shadow arrays — HW=1 LRs
- * (the vtimer PPI via LR0, ADR-0001) gain pending state in hardware from
- * the physical line, and the guest's IAR/EOI/DIR advance LR state with no
- * shadow update; the shadow diverges by design (that is why vgic_save
+ * the live ICH_LRx_EL2 state bits, never the shadow arrays — the guest's
+ * IAR/EOI/DIR advance LR state (the vtimer's HW=1 LR0 too, ADR-0001) with
+ * no shadow update; the shadow diverges by design (that is why vgic_save
  * exists). A stale shadow would read "pending" forever after the guest's
  * first EOI and every wfi would take the resume branch: rotation starves
  * and idle never blocks. */
@@ -225,6 +224,19 @@ static void take(struct vcpu *v, const u64 *pend, u32 words, u32 base, u32 *want
     }
 }
 
+/* A list register the guest has not taken yet carries its interrupt's
+ * current priority: the guest may have changed it since it was listed. An
+ * active one keeps its own (its running priority is the guest's). */
+static u64 lr_reprio(struct vcpu *v, u64 lr)
+{
+    u64 r = lr;
+
+    if ((lr & (ICH_LR_STATE_PENDING | ICH_LR_STATE_ACTIVE)) == ICH_LR_STATE_PENDING)
+        r = (lr & ~((u64)0xFFU << ICH_LR_PRIO_SHIFT)) |
+            ((u64)vgic_prio(v, (u32)(lr & ICH_LR_VINTID_MASK)) << ICH_LR_PRIO_SHIFT);
+    return r;
+}
+
 void vgic_flush(struct vcpu *v)
 {
     u32 want[VGIC_FLUSH_WANT], n = 0;
@@ -285,15 +297,15 @@ void vgic_flush(struct vcpu *v)
     u64 *rs = v->owner->arch.vgicd.resample;
     u32 done[3];
     u32 ndone = vgic_lr_completed(lr, 3, rs, done);
-    /* A slot the guest has not taken yet carries its interrupt's current
-     * priority: the guest may have changed it since it was listed. An
-     * active one keeps its own (its running priority is the guest's).
-     * shortcut: LR0 (the vtimer PPI) is not refreshed; do it if a guest
-     * reprioritises its timer while it is pending. */
-    for (u32 i = 0; i < 3U; i++) {
-        if ((lr[i] & (ICH_LR_STATE_PENDING | ICH_LR_STATE_ACTIVE)) == ICH_LR_STATE_PENDING)
-            lr[i] = (lr[i] & ~((u64)0xFFU << ICH_LR_PRIO_SHIFT)) |
-                    ((u64)vgic_prio(v, (u32)(lr[i] & ICH_LR_VINTID_MASK)) << ICH_LR_PRIO_SHIFT);
+    for (u32 i = 0; i < 3U; i++)
+        lr[i] = lr_reprio(v, lr[i]);
+    /* LR0 too: the vtimer's, listed with the priority it had when the
+     * timer fired. The guest is not running, so its state cannot move. */
+    u64 lr0 = SYSREG_READ(ICH_LR0_EL2);
+    u64 lr0n = lr_reprio(v, lr0);
+    if (lr0n != lr0) {
+        v->arch.ich_lr[0] = lr0n;
+        SYSREG_WRITE(ICH_LR0_EL2, lr0n);
     }
     u32 ev[3], nev;
     u32 placed = vgic_lr_place(lr, 3, want, prio, n, more, ev, &nev);
