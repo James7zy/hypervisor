@@ -74,7 +74,7 @@ HVC 异常的 `ELR_EL2` 已指向下一条指令，**不要再手动 `+4`**。
 `ICH_HCR_EL2.TC` 用于拦截 guest 的 SGI 生成寄存器。QEMU 还会连带 trap 一组
 CPU-interface 寄存器，因此 `handle_sysreg_trap()` 处理：
 
-- `ICC_SGI*R_EL1` 写：交给 `vgic_sgi_trap()`，按所属 VM 路由虚拟 IPI。
+- `ICC_SGI*R_EL1` 写：交给 `vgic_sgi_trap()`，按所属 VM 路由虚拟 IPI。`ICC_SGI1R_EL1` 两组都发；`ICC_SGI0R_EL1`、`ICC_ASGI1R_EL1` 只发目标配成 Group 0 的 SGI（DS=1，与 KVM 一致；Group 0 不投递，见 [spec](../../superpowers/specs/2026-12-13-arm-sgi0r-group0.md)）。
 - `ICC_PMR_EL1`：读写 `ICH_VMCR_EL2.VPMR`。
 - `ICC_CTLR_EL1`：写只模拟 EOImode / CBPR 对应的 VMCR 字段，其余 WI；读另外带上 `ICH_VTR_EL2` 给出的只读字段 PRIbits、IDbits、SEIS、A3V（与 `ICV_CTLR_EL1` 一致）。
 - `ICC_DIR_EL1` 写：交给 `vgic_deactivate()`。guest 在 EOImode=1（`VMCR.VEOIM`）下时，清掉该 vINTID 所在 live LR 的 Active 位；LR 是 HW 链接的，再 deactivate 对应的物理 INTID；然后 `vgic_flush` 补位，代替被 trap 吃掉的 EOI maintenance。EOImode=0 时 EOIR 已经 deactivate，DIR 忽略。
