@@ -1,0 +1,9 @@
+[hv] Hello from EL2
+fgt-dirty: FGT trap registers all ones
+SVM: launching VMID=
+SVM: timer woke
+SVM: wfi slept and woke (idle passthrough)
+SVM: wfe returned in place
+SVM: ID filter hides PMU
+SVM: MDSCR_EL1 is not an ID register
+SVM HVC: done (x1=0x0)
