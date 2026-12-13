@@ -38,6 +38,7 @@ VMPIDR_EL2 已经按 vCPU 在 load/resume 时写，不变。同时更正注释�
 - FEAT_FGT 的细粒度陷入寄存器（HFGRTR/HFGWTR/HFGITR/HDFGRTR/HDFGWTR/HAFGRTR_EL2）复位值同样 UNKNOWN，hypervisor 没有初始化
   （Linux 的 `__init_el2_fgt` 会写）。HFGRTR_EL2 有 MIDR/MPIDR/REVIDR 的陷入位，脏位会让这些读走 TID3 分支、读回 0。
   RK3588 的 A55/A76 没有 FGT，QEMU 复位为 0，所以目前不会触发；留作下一片。
+  > 已由 [FEAT_FGT 陷入寄存器清零](2026-12-12-arm-fgt-init.md) 补上。
 
 - 不虚拟化 MIDR（例如给所有 vCPU 报同一个型号）：guest 应该看到它实际所在核的型号，errata 才对得上。
 - 迁移 vCPU 到另一种核（A55↔A76）时 MIDR 会变；vCPU 目前固定在 pCPU 上，不存在这种情况。
