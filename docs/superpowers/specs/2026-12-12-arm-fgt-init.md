@@ -43,6 +43,7 @@ cpu.c 与 secondary.c 各调用一次，紧跟 `HCRX_EL2_INIT()`。寄存器用 
 - GCS、THE、LS64_ACCDATA、S2POE 以及几项 FGT2 特性（RASv2 的 ERXGSR、PFAR、Debugv8p9、STEP2、SPMU、PoPS）没被 ID filter 隐藏，
   但写 0 后它们的寄存器会陷入默认分支（读 0、写丢弃）。QEMU 9.2.4 和 RK3588 都没有这些特性，Linux 6.12 guest 也不用。
   换到有它们的核之前，在 ID filter 里隐藏对应字段（代码里有 `shortcut:` 注释）。
+  > GCS、THE、PFAR、LS64、S2POE 已由 [ID filter 隐藏](2026-12-12-arm-id-hide-fgt-traps.md) 补上；FGT2 那几项仍在。
 
 - 不按 vCPU 设置细粒度陷入（KVM 用它来隐藏特性、做 NV）：目前没有需要细粒度陷入的特性。
 - FGT2 和 HAFGRTR 的写入在 QEMU 9.2.4 上不会执行（`-cpu max` 没有 FGT2 和 AMU），只有构建和代码审查。
