@@ -607,9 +607,11 @@ static void vgicr_write_sgi(u32 pcpu, struct vgicv3_redist *r, u64 off, u32 val,
     case VGICR_ICENABLER0: r->isenabler0 &= ~val; break;  /* clear */
     case VGICR_ISPENDR0:
         /* an SGI pends as if sent, a PPI the same way. The vtimer's
-         * is not queued: EL2 places it in LR0 alone, and one vINTID must
-         * never sit in two LRs (shortcut: a hand-pended vtimer PPI is
-         * lost; pend it in LR0 if a guest relies on it). */
+         * is not queued: it lives in LR0 alone, and one vINTID must never
+         * sit in two LRs. shortcut: only on its own frame, as ISACTIVER0;
+         * another vCPU's LR0 is not live here. */
+        if ((val & (1U << BOARD_VTIMER_IRQ)) != 0U && &m->vcpu[cpu] == current_vcpu())
+            vgic_vtimer_set_pending(current_vcpu(), true);
         val &= ~(1U << BOARD_VTIMER_IRQ);
         if (val != 0U) {
             vgic_sgi_putback(&m->vcpu[cpu], val);
@@ -619,6 +621,8 @@ static void vgicr_write_sgi(u32 pcpu, struct vgicv3_redist *r, u64 off, u32 val,
         }
         break;
     case VGICR_ICPENDR0:
+        if ((val & (1U << BOARD_VTIMER_IRQ)) != 0U && &m->vcpu[cpu] == current_vcpu())
+            vgic_vtimer_set_pending(current_vcpu(), false);   /* own frame, as ISPENDR0 */
         vgic_sgi_clear_pending(&m->vcpu[cpu], val);
         lr_clear(m, &m->vcpu[cpu], 0U, val, false, post);
         break;

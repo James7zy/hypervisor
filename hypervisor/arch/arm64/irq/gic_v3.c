@@ -246,6 +246,14 @@ bool gic_ppi_get_active(u32 cpu, u32 intid)
             (1U << (intid & 0x1FU))) != 0U;
 }
 
+void gic_ppi_set_pending(u32 cpu, u32 intid, bool pending)
+{
+    mmio_write32(gicr_sgi_frame(cpu) + (pending ? 0x0200U /*ISPENDR0*/
+                                                : 0x0280U /*ICPENDR0*/),
+                 (1U << (intid & 0x1FU)));
+    asm volatile("dsb sy; isb");
+}
+
 void gic_ppi_set_active(u32 cpu, u32 intid, bool active)
 {
     mmio_write32(gicr_sgi_frame(cpu) + (active ? 0x0300U /*ISACTIVER0*/

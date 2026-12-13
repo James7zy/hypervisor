@@ -85,6 +85,7 @@ void gic_spi_set_pending(u32 intid) { check(intid >= 32U && intid < 1020U); }
 void gic_spi_route(u32 intid, u32 pcpu) { check(intid >= 32U && intid < 1020U && pcpu < (u32)NR_CPUS); }
 void sched_wake(struct vcpu *v) { wakes++; check(vcpu_ok(v)); }
 void vgic_activate(u32 base, u32 mask) { (void)mask; check(base < 1024U && (base % 32U) == 0U); }
+void vgic_vtimer_set_pending(struct vcpu *v, bool pending) { (void)v; (void)pending; }
 /* it writes this pCPU's live list registers: only ever the current vCPU */
 void vgic_flush(struct vcpu *v) { check(v == current_vcpu()); }
 void vgic_inject_spi(struct vcpu *t, u32 intid) { check(vcpu_ok(t) && intid >= 32U && intid < 1020U); }
