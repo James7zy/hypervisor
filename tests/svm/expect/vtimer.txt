@@ -23,5 +23,6 @@ SVM: launching VMID=
 [svm] SGI 9 listed at 0xA0, raised to 0x80, taken under PMR 0x90
 [svm] SPI 40 listed at 0xA0, raised to 0x80, taken under PMR 0x90
 [svm] SGI 10 listed at 0x80, lowered to 0xA0, held by PMR 0x90
+[svm] vtimer listed at 0xA0, raised to 0x80, taken under PMR 0x90
 [svm] signalling HVC done
 SVM HVC: done

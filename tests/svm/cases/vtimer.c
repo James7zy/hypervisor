@@ -21,7 +21,7 @@
  * and a high-priority SGI takes a list register held by a lower pending
  * one, and a high-priority SPI is taken over a full flush of lower SGIs;
  * a priority raised (SGI and SPI) or lowered while listed takes effect
- * at once. Then HVC HC_GUEST_DONE.
+ * at once, the vtimer's in LR0 as well. Then HVC HC_GUEST_DONE.
  *
  * Before the priority steps, SPI 40 routed to this vCPU: made pending by
  * GICD_ISPENDR while disabled and cancelled by GICD_ICPENDR, it must not
@@ -405,6 +405,32 @@ void SVM_ENTRY _start(void)
         ;
     if (held10 && g_sgin[10] == s10 + 1U)
         svm_puts("[svm] SGI 10 listed at 0x80, lowered to 0xA0, held by PMR 0x90\n");
+
+    /* The vtimer in LR0: fired at 0xA0 under PMR 0x90, it waits; raised
+     * to 0x80 by a GICR byte write, it must be taken before the mask opens. */
+    unsigned int t0 = g_timer;
+    unsigned long tctl;
+    rprio[VTIMER_INTID] = 0xA0U;
+    __asm__ volatile("msr ICC_PMR_EL1, %0\n\tisb" :: "r"(0x90UL));
+    arm_timer(freq);
+    do                                      /* ISTATUS: the line is up */
+        __asm__ volatile("isb\n\tmrs %0, CNTV_CTL_EL0" : "=r"(tctl));
+    while ((tctl & 4UL) == 0UL);
+    unsigned int tbit = 1U << VTIMER_INTID, listed = 0U;
+    for (unsigned long spins = 200000000UL; listed == 0U && --spins; )
+        listed = rd[0x200U / 4U] & tbit;    /* EL2 has listed it in LR0 */
+    unsigned int heldt = listed != 0U && g_timer == t0;
+    rprio[VTIMER_INTID] = 0x80U;
+    for (unsigned long spins = 200000000UL; g_timer == t0 && --spins; )
+        ;
+    unsigned int raisedt = g_timer == t0 + 1U;
+    __asm__ volatile("msr ICC_PMR_EL1, %0\n\tisb" :: "r"(0xFFUL));
+    for (unsigned long spins = 200000000UL; g_timer == t0 && --spins; )
+        ;                                   /* a failed run still drains it */
+    for (volatile unsigned long i = 0; i < 2000000UL; i++)
+        ;                                   /* room for a late duplicate */
+    if (heldt && raisedt && g_timer == t0 + 1U)
+        svm_puts("[svm] vtimer listed at 0xA0, raised to 0x80, taken under PMR 0x90\n");
 
     svm_puts("[svm] signalling HVC done\n");
     svm_done(0);
