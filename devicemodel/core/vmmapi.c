@@ -192,7 +192,11 @@ int vm_set_affinity(struct vmctx *ctx, const char *cpus, int rt)
         a.pcpus |= (unsigned long long)c << (8 * a.nr_vcpus++);
         p = end;
     } while (*p++ == ',');
-    return hsm_ioctl(ctx, HV_HSM_IOCTL_VM_SET_AFFINITY, &a);
+    int rc = hsm_ioctl(ctx, HV_HSM_IOCTL_VM_SET_AFFINITY, &a);
+
+    if (rc == 0)
+        ctx->nr_vcpus = a.nr_vcpus;
+    return rc;
 }
 
 int vm_query(struct vmctx *ctx, unsigned long long *state)

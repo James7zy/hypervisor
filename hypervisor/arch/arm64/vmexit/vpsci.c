@@ -16,7 +16,7 @@
 
 /*
  * Guest-driven CPU_ON (M3.5 Slice 4; per-vCPU semantics since M11 slice A).
- * The guest's Linux issues PSCI CPU_ON to bring up its vCPU1; that HVC traps
+ * The guest's Linux issues PSCI CPU_ON to bring up each secondary vCPU; that HVC traps
  * here. We map the requested affinity to a vCPU index, author that vCPU's
  * boot state from the guest's args, publish ON_PENDING, and KICK the target
  * pCPU — which is already physically online (the hypervisor brought up every
@@ -40,18 +40,22 @@ static u64 psci_cpu_on_guest(struct arch_regs *regs)
 
     u32 idx  = (u32)aff;                    /* VM-local vCPU index */
     struct vcpu *v = &m->vcpu[idx];
-    /* shortcut: no claim between this read and the CPU_ON step, so two
-     * concurrent CPU_ONs of one target could both author it; unreachable
-     * with 2 vCPUs per VM (only the sibling can ask). Claim with a CAS
-     * first once a VM has more (vm_config.nr_vcpus > 2). */
+    /* Claim the target first: with more than two vCPUs two siblings can
+     * ask at once, and only one may author it. The loser sees a CPU_ON in
+     * flight: ON_PENDING, as if the winner had already published. */
+    u32 unclaimed = 0U;
+    if (!__atomic_compare_exchange_n(&v->on_claim, &unclaimed, 1U, false,
+                                     __ATOMIC_ACQUIRE, __ATOMIC_RELAXED))
+        return PSCI_RET_ON_PENDING;
     enum vcpu_state st = __atomic_load_n(&v->state, __ATOMIC_ACQUIRE);
     /* an earlier CPU_ON not yet picked is ON_PENDING, not ALREADY_ON
      * (DEN0022 CPU_ON; TF-A answers the same) */
-    if (st == VCPU_ON_PENDING)
-        return PSCI_RET_ON_PENDING;
-    if (st != VCPU_OFF)
-        return PSCI_RET_ALREADY_ON;         /* percpu[].online is now the
-                                               physical fact, not this check */
+    if (st != VCPU_OFF) {
+        __atomic_store_n(&v->on_claim, 0U, __ATOMIC_RELEASE);
+        return st == VCPU_ON_PENDING ? PSCI_RET_ON_PENDING
+                                     : PSCI_RET_ALREADY_ON;   /* percpu[].online is
+                                        now the physical fact, not this check */
+    }
 
     /*
      * Author the secondary's arm64 boot state (Documentation/arm64/booting.rst
@@ -80,6 +84,7 @@ static u64 psci_cpu_on_guest(struct arch_regs *regs)
      * completes the pair (gate-2 Important 1). */
     dmb_ish();
     (void)vcpu_state_step(&v->state, VCPU_EV_CPU_ON);
+    __atomic_store_n(&v->on_claim, 0U, __ATOMIC_RELEASE);
     /* Queue AFTER the state publish: the owner loop drops (dequeues and
      * discards) a picked vCPU that is not yet ON_PENDING/RUNNABLE, so
      * enqueued-while-OFF would strand the target. After: the owner either

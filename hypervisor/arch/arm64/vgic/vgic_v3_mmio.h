@@ -11,6 +11,7 @@ struct vm;
 #define VGICD_SIZE        0x00010000ULL   /* 64 KB distributor frame      */
 #define VGICR_STRIDE      0x00020000ULL   /* one redistributor (RD+SGI)   */
 #define VGICR_SIZE        (VGICR_STRIDE * NR_CPUS)  /* all GICR frames     */
+_Static_assert(VCPUS_PER_VM <= NR_CPUS, "a VM's redistributors fit the GICR window");
 #define VGICR_SGI_OFFSET  0x00010000ULL   /* SGI frame within a GICR      */
 
 /* ── GICD register offsets ── */

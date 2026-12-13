@@ -17,7 +17,7 @@
 #define CONFIG_NR_VMS 1
 #endif
 #define NR_VMS       CONFIG_NR_VMS
-#define VCPUS_PER_VM 2   /* vCPU slots per VM; how many a VM uses is its
+#define VCPUS_PER_VM 4   /* vCPU slots per VM; how many a VM uses is its
                             vm_config.nr_vcpus. Affinity must fit NR_CPUS
                             (validated per entry at boot in vm_init — the
                             compile-time NR_VMS*VCPUS_PER_VM assert was
@@ -54,6 +54,9 @@ struct vcpu {
     } io_wait;
     /* diagnostic counters (appended; asm offsets unchanged). */
     struct vcpu_stats stats;
+    /* 1 while a CPU_ON authors this OFF vCPU (vpsci.c): two siblings
+     * asking at once must not both write its registers. */
+    u32 on_claim;
 };
 
 _Static_assert(__builtin_offsetof(struct vcpu, stats) % 4 == 0,

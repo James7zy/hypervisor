@@ -30,6 +30,10 @@ struct vmctx {
      * VM has no device of ours, not even the RTC or the PCI bus. */
     const char *cpu_affinity;
     int rtvm;
+    /* how many vCPUs --cpu_affinity gave the VM (vm_set_affinity);
+     * 0: the configuration's (GUEST_NR_VCPUS). The guest's tree
+     * describes that many. */
+    unsigned int nr_vcpus;
 };
 
 /* Open the HSM and check the ABI major (ADR-0035); *ver gets major.minor. */

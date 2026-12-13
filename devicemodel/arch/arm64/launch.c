@@ -134,7 +134,8 @@ int launch_test(struct vmctx *ctx)
     uint64_t entry = GUEST_KERNEL_IPA;
     uint64_t report = ctx->ram_gpa + ctx->ram_size - 16;   /* FDT word, then magic */
     size_t n = launch_stub(code, report, MAGIC, ctx->pt_dev);
-    struct guest_dt dt = { .ram_size = ctx->ram_size, .nr_vcpus = GUEST_NR_VCPUS };
+    struct guest_dt dt = { .ram_size = ctx->ram_size,
+                           .nr_vcpus = ctx->nr_vcpus != 0U ? ctx->nr_vcpus : GUEST_NR_VCPUS };
     unsigned id = ctx->vmid;
     size_t dtb_len;
     int ran = 0, rc;
@@ -238,7 +239,8 @@ int guest_check(const struct vmctx *ctx, int serving)
 int guest_load(struct vmctx *ctx, const char *kernel, const char *ramdisk,
                const char *bootargs, size_t *klen, size_t *rlen, uint64_t *span)
 {
-    struct guest_dt dt = { .ram_size = ctx->ram_size, .nr_vcpus = GUEST_NR_VCPUS,
+    struct guest_dt dt = { .ram_size = ctx->ram_size,
+                           .nr_vcpus = ctx->nr_vcpus != 0U ? ctx->nr_vcpus : GUEST_NR_VCPUS,
                            .bootargs = bootargs, .virtio_slots = ctx->irqs.used,
                            .rtvm = ctx->rtvm,
                            /* up to 0xFFFF a BDF (the hypervisor's rule) */

@@ -10,7 +10,7 @@
  * per queue); this module stays host-testable (types.h only, opaque vcpu).
  * Round-robin is dequeue + re-enqueue, composed by sched.c.
  */
-#define SCHED_Q_MAX 8   /* per-pCPU capacity; sched.h binds it to the config */
+#define SCHED_Q_MAX 16   /* per-pCPU capacity; sched.h binds it to the config */
 
 struct vcpu;            /* opaque — the queue never dereferences it */
 

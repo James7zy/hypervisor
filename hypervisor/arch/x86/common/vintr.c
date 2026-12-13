@@ -140,15 +140,24 @@ static void lapic_timer_fire(struct hv_timer *t)
  * publish ON_PENDING, queue, kick. A vCPU that is not OFF ignores it (Linux
  * sends two). A sender that sees OFF skips its vLAPIC (deliver_ipi), so the
  * reset races none of them; the window left is in the x86 Linux boot spec (L2, 3).
- * shortcut: with 2 vCPUs per VM the only sender is the sibling, so two
- * SIPIs never author one target at once; a VM with nr_vcpus > 2 needs a claim.
+ * With more than two vCPUs two siblings can start one target at once: the
+ * target is claimed first (vcpu.on_claim, as PSCI CPU_ON), the loser drops
+ * its SIPI.
  */
 static void start_ap(struct vcpu *t, u32 vector)
 {
     /* shortcut: never vCPU0 -- vcpu_arch_reset would reset the VM's I/O
      * APIC with it; a parked BSP restarts only with the VM (vm_reset). */
-    if (t->vcpu_idx == 0U || __atomic_load_n(&t->state, __ATOMIC_ACQUIRE) != VCPU_OFF)
+    u32 unclaimed = 0U;
+
+    if (t->vcpu_idx == 0U ||
+        !__atomic_compare_exchange_n(&t->on_claim, &unclaimed, 1U, false,
+                                     __ATOMIC_ACQUIRE, __ATOMIC_RELAXED))
         return;
+    if (__atomic_load_n(&t->state, __ATOMIC_ACQUIRE) != VCPU_OFF) {
+        __atomic_store_n(&t->on_claim, 0U, __ATOMIC_RELEASE);
+        return;
+    }
     const u8 *pin = t->owner->config->vcpu_pcpu;
 
     /* SVM: the VM's vCPUs share its ASID (vm_arch_create); VMX's VPIDs are
@@ -157,6 +166,7 @@ static void start_ap(struct vcpu *t, u32 vector)
         if (i != t->vcpu_idx && pin[i] == pin[t->vcpu_idx]) {
             printk("[hv] %s: VM%u vCPU%u shares pCPU%u with a sibling: no SIPI\n", x86_virt_name,
                    (unsigned)t->owner->id, (unsigned)t->vcpu_idx, (unsigned)pin[i]);
+            __atomic_store_n(&t->on_claim, 0U, __ATOMIC_RELEASE);
             return;
         }
     vcpu_arch_reset(t, t->owner->config);
@@ -166,6 +176,7 @@ static void start_ap(struct vcpu *t, u32 vector)
     printk("[hv] %s: VM%u SIPI vCPU%u at 0x%x\n", x86_virt_name, (unsigned)t->owner->id,
            (unsigned)t->vcpu_idx, (unsigned)(vector << 12));
     (void)vcpu_state_step(&t->state, VCPU_EV_CPU_ON);   /* a locked op: orders the above */
+    __atomic_store_n(&t->on_claim, 0U, __ATOMIC_RELEASE);
     sched_enqueue(t);
     cpu_arch_kick(t->owner->config->vcpu_pcpu[t->vcpu_idx]);
 }
