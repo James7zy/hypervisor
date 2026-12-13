@@ -38,6 +38,9 @@ static struct spinlock sgi_lock = SPINLOCK_INIT;
 #define SGI1R_INTID_MASK    0xFULL
 #define SGI1R_TARGETLIST    0xFFFFULL          /* bits [15:0] */
 #define SGI1R_IRM           (1ULL << 40)       /* 1 = broadcast to all but self */
+/* Aff1 [23:16], Aff2 [39:32], RS [47:44], Aff3 [55:48] */
+#define SGI1R_AFF_RS        ((0xFFULL << 16) | (0xFFULL << 32) | (0xFULL << 44) | \
+                             (0xFFULL << 48))
 
 /*
  * Trap path (sender pCPU): decode the guest's ICC_SGI1R_EL1 value and mark
@@ -60,6 +63,10 @@ void vgic_sgi_trap(u64 sgi1r)
 
     if (sgi1r & SGI1R_IRM)
         targets = ((1U << VCPUS_PER_VM) - 1U) & ~(1U << self); /* all but self */
+    else if ((sgi1r & SGI1R_AFF_RS) != 0ULL)
+        targets = 0U;   /* our vCPUs are Aff0 = index, Aff3..1 = 0: a list at
+                         * another Aff3..1 names none (as KVM); RS != 0 is
+                         * Aff0 >= 16, none either (RSS reads 0: RS RES0) */
     else
         targets = (u32)(sgi1r & SGI1R_TARGETLIST);
 
