@@ -196,6 +196,39 @@ static void register_shm(void)
     param(0)[3] = SHM_COOKIE;
 }
 
+#ifndef TEE_CLIENTS     /* tee_clients.c uses none of these */
+/* a 600-page buffer over two chained list pages, its pages shm[] again */
+static unsigned long chain[2][512] __attribute__((aligned(4096)));
+#define CHAIN_PAGES           600U
+#define CHAIN_COOKIE          0xC4A1UL
+
+/* REGISTER_SHM of the chained buffer, its second list page `next`. */
+static unsigned long register_chain(unsigned long next)
+{
+    for (unsigned int i = 0; i < CHAIN_PAGES; i++)
+        chain[i / 511U][i % 511U] = (unsigned long)shm[i % 2U];
+    chain[0][511] = next;
+    msg(MSG_REGISTER_SHM, 0, 1);
+    param(0)[0] = ATTR_TMEM_OUTPUT | ATTR_NONCONTIG;
+    param(0)[1] = (unsigned long)chain[0];
+    param(0)[2] = CHAIN_PAGES * 4096UL;
+    param(0)[3] = CHAIN_COOKIE;
+    return call((unsigned long)arg);
+}
+
+/* 1 if OP-TEE took the chained buffer and gave it back. */
+static int chained(void)
+{
+    if (register_chain((unsigned long)chain[1]) != OPTEE_OK || hdr()[5] != 0U ||
+        param(0)[1] != (unsigned long)chain[0])         /* our address, not a PA */
+        return 0;
+    msg(MSG_UNREGISTER_SHM, 0, 1);
+    param(0)[0] = ATTR_RMEM_INPUT;
+    param(0)[3] = CHAIN_COOKIE;
+    return call((unsigned long)arg) == OPTEE_OK && hdr()[5] == 0U;
+}
+#endif
+
 /* 1 if a whole session worked, 2 if there is no Trusted OS, 0 otherwise. */
 static int session(void)
 {
@@ -297,6 +330,8 @@ void SVM_ENTRY _start(void)
     register_shm();
     check(call((unsigned long)arg) == OPTEE_EBADADDR && hdr()[5] == 0xFFFFFFFFU,
           "SVM: tee: page list naming a device: EBADADDR\n");
+    check(register_chain(UART_PA) == OPTEE_EBADADDR && hdr()[5] == 0xFFFFFFFFU,
+          "SVM: tee: second list page naming a device: EBADADDR\n");
     smc4(OPTEE_RETURN_FROM_RPC, 0, 0, 0x1234);
     check(r[0] == OPTEE_ERESUME, "SVM: tee: RETURN_FROM_RPC unknown thread: ERESUME\n");
     {
@@ -306,6 +341,7 @@ void SVM_ENTRY _start(void)
         if (ses == 1) {     /* only under a real OP-TEE (not in tee.txt) */
             svm_puts("SVM: tee: OP-TEE session opened, invoked, closed\n");
             check(load_ta(), "SVM: tee: OP-TEE asked this VM for a TA, by its RPC memory\n");
+            check(chained(), "SVM: tee: a buffer over two chained list pages registered\n");
         }
     }
     check(svm_smc(OPTEE_VM_CREATED, 0) == NOT_SUPPORTED,

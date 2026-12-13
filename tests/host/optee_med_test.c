@@ -206,8 +206,9 @@ static void fake_fw(u64 *x, u16 client)
 
 /* The shadow pages: from here, counted; `pages_left` makes the pool short.
  * Each VM (4, CONFIG_NR_VMS) takes its own at its first std call. */
-static u8 pool[3U * 4U * OPTEE_CALLS][PG] __attribute__((aligned(4096)));
-static u32 pages_taken, pages_left = 3U * 4U * OPTEE_CALLS;
+#define CALL_PAGES (2U + OPTEE_LIST_PAGES)      /* argument, page lists, RPC */
+static u8 pool[CALL_PAGES * 4U * OPTEE_CALLS][PG] __attribute__((aligned(4096)));
+static u32 pages_taken, pages_left = CALL_PAGES * 4U * OPTEE_CALLS;
 
 static u64 *fake_page(void)
 {
@@ -363,6 +364,63 @@ static void std_noncontig(void)
     TEST_ASSERT(((u64 *)(gpage(0) + 32))[2] == 0x123);
 }
 
+/* A buffer past one list page: the guest's chain (list pages in guest
+ * pages 1..4, each one's last entry naming the next, the first's `next`)
+ * becomes a chain of shadow lists, each entry a PA, the last's next 0; a
+ * next list page that is not RAM or not page-aligned is refused. */
+static void chained(u32 pages, u64 next, bool ok)
+{
+    const u32 nl = (pages + 510U) / 511U;
+    const u64 p[1][4] = { { 0xB | (1ULL << 9), gipa(1, 0) | 0x20, (u64)pages * PG - 0x20, 0xCD } };
+    u64 x[8];
+
+    for (u32 i = 0; i < pages; i++)
+        ((u64 *)gpage(1U + i / 511U))[i % 511U] = gipa(5U + i % 4U, 0);
+    for (u32 k = 0; k + 1U < OPTEE_LIST_PAGES; k++)
+        ((u64 *)gpage(1U + k))[511] = k == 0U ? next : gipa(2U + k, 0);
+    fw_mode = FW_OK;
+    put_arg(0, 1, p);
+    if (!ok) {
+        TEST_ASSERT(call(0, gipa(0, 0), x) == 4U && fwd_calls == 0U);
+        return;
+    }
+    TEST_ASSERT(call(0, gipa(0, 0), x) == 0U && fwd_calls == 1U);
+    const u64 *q = (const u64 *)(fw_arg_copy + 32);
+    const u64 *s[OPTEE_LIST_PAGES] = { (const u64 *)(uintptr_t)(q[1] & ~(u64)(PG - 1U)) };
+    TEST_ASSERT((q[1] & (PG - 1U)) == 0x20U);
+    for (u32 k = 0; k < nl; k++) {
+        TEST_ASSERT(in_pool((u64)(uintptr_t)s[k]) && (k == 0U || s[k] != s[k - 1U]));
+        if (!in_pool((u64)(uintptr_t)s[k]))
+            return;                             /* no list to read */
+        if (k + 1U < nl)
+            s[k + 1U] = (const u64 *)(uintptr_t)s[k][511];
+    }
+    TEST_ASSERT(s[nl - 1U][511] == 0U);
+    for (u32 i = 0; i < pages; i++)
+        TEST_ASSERT(s[i / 511U][i % 511U] == (u64)(uintptr_t)gram[5U + i % 4U]);
+    TEST_ASSERT(((u64 *)(gpage(0) + 32))[1] == (gipa(1, 0) | 0x20));   /* no PA leaks back */
+}
+
+static void std_chained(void)
+{
+    chained(600, gipa(2, 0), true);
+    chained(1022, gipa(2, 0), true);            /* two lists full */
+    chained(2044, gipa(2, 0), true);            /* all four: the limit */
+    chained(600, 0x09000000ULL, false);         /* next list page: the UART */
+    chained(600, gipa(2, 8), false);            /* not page-aligned */
+    chained(600, gipa(2, 0) | (1ULL << 40), false);
+
+    /* one page past the four lists, the fourth's next naming RAM: refused
+     * before a fifth list is read (there is no fifth shadow to fill) */
+    chained(2044, gipa(2, 0), true);
+    ((u64 *)gpage(4))[511] = gipa(9, 0);
+    ((u64 *)gpage(9))[0] = gipa(5, 0);          /* a valid 2045th page */
+    { const u64 p[1][4] = { { 0xB | (1ULL << 9), gipa(1, 0) | 1, 2044ULL * PG, 0xCD } };
+      u64 x[8];
+      put_arg(0, 1, p);
+      TEST_ASSERT(call(0, gipa(0, 0), x) == 4U && fwd_calls == 0U); }
+}
+
 /* Each broken argument: EBADADDR, nothing forwarded. */
 static void bad(u32 off, u32 n, const u64 (*p)[4])
 {
@@ -394,7 +452,9 @@ static void std_refused(void)
     { const u64 p[1][4] = { { 0x1 | (1ULL << 9), 0, 0, 0 } }; bad(0, 1, p); } /* NONCONTIG value */
     { const u64 p[1][4] = { { 0x9, gipa(3, 0), 8, 0 } }; bad(0, 1, p); }       /* raw TMEM */
     { const u64 p[1][4] = { { nc, gipa(1, 0), 0, 0 } }; bad(0, 1, p); }        /* empty */
-    { const u64 p[1][4] = { { nc, gipa(1, 0), 512ULL * PG, 0 } }; bad(0, 1, p); } /* > 511 */
+    { const u64 p[1][4] = { { nc, gipa(1, 0), 2045ULL * PG, 0 } }; bad(0, 1, p); } /* > 4 lists */
+    { const u64 p[1][4] = { { nc, gipa(1, 0) | 1, 2044ULL * PG, 0 } }; bad(0, 1, p); } /* 2045 */
+    { const u64 p[1][4] = { { nc, gipa(1, 0), ~0ULL, 0 } }; bad(0, 1, p); }
     { const u64 p[1][4] = { { nc, 0x09000000ULL, 8, 0 } }; bad(0, 1, p); }     /* list not RAM */
     { const u64 p[2][4] = { { nc, gipa(1, 0), 8, 0 }, { nc, gipa(1, 0), 8, 0 } };
       bad(0, 2, p); }                                                   /* two lists */
@@ -843,11 +903,12 @@ int main(void)
       TEST_ASSERT(resume(0, 7, x) == 7U && fwd_calls == 0U);
       pages_left = 100;
       TEST_ASSERT(call(0, gipa(0, 0), x) == 0U && fwd_calls == 1U);
-      TEST_ASSERT(pages_taken == 3U * OPTEE_CALLS);
-      TEST_ASSERT(call(0, gipa(0, 0), x) == 0U && pages_taken == 3U * OPTEE_CALLS); }
+      TEST_ASSERT(pages_taken == CALL_PAGES * OPTEE_CALLS);
+      TEST_ASSERT(call(0, gipa(0, 0), x) == 0U && pages_taken == CALL_PAGES * OPTEE_CALLS); }
 
     std_plain();
     std_noncontig();
+    std_chained();
     std_refused();
     rpc_load_ta();
     rpc_pages();
