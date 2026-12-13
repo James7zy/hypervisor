@@ -24,8 +24,9 @@ int main(void)
     /* ID_AA64PFR0_EL1: SVE[35:32] MPAM[43:40] AMU[47:44]; GIC, FP, AdvSIMD,
      * EL0-3 and RAS stay. */
     hides(ID_ENC(4U, 0U), F(32) | F(40) | F(44));
-    /* ID_AA64PFR1_EL1: MTE[11:8] MPAM_frac[19:16] SME[27:24]; SSBS stays. */
-    hides(ID_ENC(4U, 1U), F(8) | F(16) | F(24));
+    /* ID_AA64PFR1_EL1: MTE[11:8] MPAM_frac[19:16] SME[27:24] GCS[47:44]
+     * THE[51:48] PFAR[63:60]; SSBS, NMI stay. */
+    hides(ID_ENC(4U, 1U), F(8) | F(16) | F(24) | F(44) | F(48) | F(60));
     /* ID_AA64DFR0_EL1: everything but DebugVer and the BRP/WRP counts,
      * those capped at the 6 breakpoints and 4 watchpoints EL2 switches
      * (BRPs[15:12], WRPs[23:20], CTX_CMPs[31:28], each pairs - 1). */
@@ -43,11 +44,11 @@ int main(void)
       TEST_ASSERT(id_reg_filter(ID_ENC(5U, 0U), 0x10F0F006ULL) == 0x10305006ULL);
     }
     TEST_ASSERT((id_reg_filter(ID_ENC(5U, 0U), 0x0000000000F0F006ULL) & 0xFU) == 6U);
-    /* PAuth (since M11 C T6). */
-    hides(ID_ENC(6U, 1U), F(4) | F(8) | F(24) | F(28));
+    /* PAuth (since M11 C T6); ISAR1 also LS64[63:60]. */
+    hides(ID_ENC(6U, 1U), F(4) | F(8) | F(24) | F(28) | F(60));
     hides(ID_ENC(6U, 2U), F(8) | F(12));
-    /* ID_AA64MMFR3_EL1: TCRX, SCTLRX, S1PIE, S1POE, AIE. */
-    hides(ID_ENC(7U, 3U), F(0) | F(4) | F(8) | F(16) | F(24));
+    /* ID_AA64MMFR3_EL1: TCRX, SCTLRX, S1PIE, S1POE, S2POE[23:20], AIE. */
+    hides(ID_ENC(7U, 3U), F(0) | F(4) | F(8) | F(16) | F(20) | F(24));
 
     /* cortex-a72's DFR0 (PMUv3, DebugVer v8): PMUVer reads 0. */
     TEST_ASSERT(id_reg_filter(ID_ENC(5U, 0U), 0x10305106ULL) == 0x10305006ULL);

@@ -97,12 +97,12 @@ static inline bool cpu_has_s2fwb(void)
  * The fine-grained trap registers reset UNKNOWN, and a stray 1 sends a
  * guest's MIDR/MPIDR read, TLBI or ERET to EL2. Every pCPU writes them 0,
  * as Linux's __init_el2_fgt(2): no fine-grained trap. Their nXXX bits then
- * trap -- registers of features EL2 does not switch, most hidden by the ID
- * filter (SME, S1PIE, S1POE, BRBE, SPE, PMUv3p9). HAFGRTR_EL2 exists only
- * with AMU, ID_AA64PFR0_EL1.AMU[47:44].
- * shortcut: GCS, THE, LS64_ACCDATA, S2POE and some FGT2 features stay
- * visible yet their registers trap to the RAZ/WI default; absent on QEMU
- * 9.2.4 and RK3588. On a core with them, hide their ID fields. */
+ * trap -- registers of features EL2 does not switch, hidden by the ID
+ * filter (SME, AIE, S1PIE, S1POE, S2POE, GCS, THE, PFAR, LS64, BRBE, SPE,
+ * PMUv3p9). HAFGRTR_EL2 exists only with AMU, ID_AA64PFR0_EL1.AMU[47:44].
+ * shortcut: the remaining FGT2-only ones (RASv2 ERXGSR, Debugv8p9 MDSELR,
+ * STEP2, SPMU, PoPS, SRMASK) stay visible yet trap to the RAZ/WI default;
+ * absent on QEMU 9.2.4 and RK3588. On an FGT2 core, cap or hide them. */
 #define FGT_EL2_INIT() do {                                                \
     const u64 fgt_ = (SYSREG_READ(S3_0_C0_C7_0) >> 56) & 0xFULL;          \
     if (fgt_ != 0ULL) {                                                   \
