@@ -151,12 +151,13 @@ else ifeq ($(HV_GUEST),linux_tee_clients)
 CFLAGS += -DCONFIG_NR_VMS=3 -DCONFIG_TEE_CLIENTS=1
 else ifeq ($(HV_GUEST),linux_smmu)
 # linux plus the SMMUv3 and the PCIe scan (make test-linux:
-# QEMU -M virt,iommu=smmuv3,highmem-ecam=off, LINUX_QEMU_ARGS). The image
-# must stay inside EL2's 2 MB (linker.lds), so the two table pools split
-# what fits: the SMMU's mirrors VM2's 128 MB (2 MB blocks when the DM got
-# 2 MB pages, else 64 leaf tables of scattered 4 KB ones) and VM1's, which
-# holds the igb PF (2 MB blocks: a few tables), the CPU's keeps 192 for
-# the three VMs' Stage-2. VM0 and VM1 boot with Linux's pseudo-NMI on
+# QEMU -M virt,iommu=smmuv3,highmem-ecam=off, LINUX_QEMU_ARGS). The
+# SMMU's table pool lives in the image, which must stay inside EL2's 2 MB
+# (linker.lds): it mirrors VM2's 128 MB (2 MB blocks when the DM got 2 MB
+# pages, else 64 leaf tables of scattered 4 KB ones) and VM1's, which
+# holds the igb PF (2 MB blocks: a few tables). The CPU's (Stage-2), in
+# the board's carve-out since it left the image, keeps 192 for the three
+# VMs' Stage-2. VM0 and VM1 boot with Linux's pseudo-NMI on
 # (GUEST_PSEUDO_NMI, the guest DTBs' bootargs): they mask interrupts with
 # the priority mask, VM2 with PSTATE.I, so the gate runs both.
 CFLAGS += -DCONFIG_NR_VMS=3 -DCONFIG_ARM_SMMUV3=1 -DCONFIG_IOMMU_POOL_PAGES=80 \

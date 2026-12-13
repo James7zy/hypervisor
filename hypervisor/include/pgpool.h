@@ -10,12 +10,12 @@
 #include <types.h>
 
 /* Upper bound on the pages one pool may be handed.
- * ponytail: 256 pages (1 MB) because the pool lives in the EL2 image, and on
- * qemu_virt image + BSS + stack must end below 0x40200000 (1.5 MB from
- * 0x40080000, linker assert; about 330 pages is the ceiling; on qemu_pc the
- * image must end below the SVM test guests' RAM at 16 MB, linker assert). Move the pool
- * out of the image (a board carve-out or RAM taken at boot) when dynamic VMs'
- * mappings fill it. */
+ * ponytail: 256 pages (1 MB). qemu_virt keeps the arm64 pool in a 2 MB
+ * board carve-out (BOARD_S2_POOL_PA), so up to 512 pages fit there; RK3588's
+ * pool and qemu_pc's NPT/EPT pools still live in the image, whose end is capped
+ * (below 0x40200000 on arm64, the SVM test guests' RAM at 16 MB on
+ * qemu_pc, linker asserts). Give those boards a carve-out too, or take
+ * RAM at boot, when dynamic VMs' mappings fill it. */
 #ifndef CONFIG_PGTABLE_POOL_PAGES
 #define CONFIG_PGTABLE_POOL_PAGES 256
 #endif

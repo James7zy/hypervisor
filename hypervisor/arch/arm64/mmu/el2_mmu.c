@@ -162,8 +162,9 @@ void el2_mmu_init(void)
     /*
      * the image, identity, page by page (el2_pt.c: text RX, rodata
      * R, the rest RW, only text executable; the stacks' guard pages
-     * unmapped). Nothing else in its GB is
-     * mapped: not the DTB QEMU put below it, not the guest RAM above it.
+     * unmapped). Nothing else in its GB is mapped but the board's
+     * hypervisor-owned blocks below (the Stage-2 pool): not the DTB QEMU
+     * put below it, not the guest RAM above it.
      */
     l2 = l2_for(img.text);
     if (l2 == NULL || img.end - base > EL2_BLOCK)
@@ -188,6 +189,9 @@ void el2_mmu_init(void)
     }
 #ifdef CONFIG_ARM_SMMUV3
     map_block(BOARD_GIC_ITS_MEM_PA, "ITS tables");  /* irq/gic_its.c */
+#endif
+#ifdef BOARD_S2_POOL_PA
+    map_block(BOARD_S2_POOL_PA, "Stage-2 pool");    /* mmu/stage2.c */
 #endif
 #ifdef BOARD_PCIE_DBI
     /* a DesignWare root's DBI (guest/pci_dwc.c): the root port's header,

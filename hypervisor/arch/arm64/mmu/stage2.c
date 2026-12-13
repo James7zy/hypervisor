@@ -34,8 +34,32 @@
 
 /* 4 KB table pages; each VM's L1 root is one of them too,
  * so destroy returns it. VTTBR_EL2[11:0] are reserved, so
- * pages must be 4 KB-aligned. */
+ * pages must be 4 KB-aligned. A board that sets BOARD_S2_POOL_PA keeps
+ * them out of the EL2 image, in a 2 MB block el2_mmu_init maps. */
+#ifdef BOARD_S2_POOL_PA
+_Static_assert((BOARD_S2_POOL_PA & 0x1FFFFFUL) == 0UL &&
+               PG_POOL_PAGES * 4096UL <= 0x200000UL,
+               "the pool is one 2 MB block");
+static u64 *const s2_pool_mem = (u64 *)BOARD_S2_POOL_PA;
+
+/* The block must stay out of every static VM's RAM (a guest writing its
+ * own Stage-2 tables owns the machine). A post-launched VM's RAM comes
+ * from the Service VM's (HC_VM_MEM_REGION), so this covers it too. */
+static bool s2_pool_private(void)
+{
+    u64 lo = BOARD_S2_POOL_PA, hi = lo + PG_POOL_PAGES * 4096UL;
+
+    for (u32 v = 0; v < (u32)NR_VMS; v++) {
+        const struct vm_config *c = &vm_configs[v];
+
+        if (c->mem_size != 0U && c->ram_pa < hi && lo < c->ram_pa + c->mem_size)
+            return false;
+    }
+    return true;
+}
+#else
 static u64 s2_pool_mem[PG_POOL_PAGES * 512] __attribute__((aligned(4096)));
+#endif
 static struct pg_pool s2_pool;
 static bool s2_pool_ready;
 
@@ -53,6 +77,12 @@ int stage2_init(struct vm *m)
     int rc;
 
     if (!s2_pool_ready) {
+#ifdef BOARD_S2_POOL_PA
+        if (!s2_pool_private()) {
+            printk("[hv] stage2: table pool overlaps a VM's RAM\n");
+            return -1;
+        }
+#endif
         rc = pg_pool_init(&s2_pool, s2_pool_mem, PG_POOL_PAGES);
         if (rc != 0) {
             printk("[hv] stage2: table pool init failed (%d)\n", (int)rc);
