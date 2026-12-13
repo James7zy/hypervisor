@@ -22,6 +22,9 @@ bool vm_tee_client(const struct vm *m);
 /* Per VM: CALL_WITH_ARGs in flight at once, and RPC argument pages (one
  * per thread): OP-TEE's QEMU build runs 2 threads per guest partition. */
 #define OPTEE_CALLS               2U
+/* Page-list pages a NONCONTIG buffer may chain, 511 pages each: 4 make
+ * 2044 pages, about 8 MB, for a registered buffer or a TA's SHM_ALLOC. */
+#define OPTEE_LIST_PAGES          4U
 
 /* What the mediator needs from the hypervisor: the conduit, the VM's RAM
  * -- each refuses (non-zero) anything but the VM's read-write RAM -- and

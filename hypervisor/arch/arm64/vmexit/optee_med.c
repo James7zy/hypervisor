@@ -69,12 +69,13 @@ struct msg_param {
     u64 attr, a, b, c;
 };
 
-/* An in-flight CALL_WITH_ARG and its shadow: the argument page and one
- * page list. More calls than OP-TEE has threads could only wait, and a
+/* An in-flight CALL_WITH_ARG and its shadow: the argument page and its
+ * OPTEE_LIST_PAGES page-list pages. More calls than OP-TEE has threads could only wait, and a
  * guest told ETHREAD_LIMIT waits the same way.
- * shortcut: one NONCONTIG param each, of at most 511 pages (2 MB), and the
- * same for an SHM_ALLOC buffer (a TA over 2 MB fails to load); chain list
- * pages when a larger buffer is needed. */
+ * shortcut: one NONCONTIG param each, of at most OPTEE_LIST_PAGES chained
+ * list pages (about 8 MB), and the same for an SHM_ALLOC buffer (a TA over
+ * that fails to load); raise OPTEE_LIST_PAGES when a larger buffer is
+ * needed. */
 enum { CALL_FREE, CALL_RUNNING, CALL_SUSPENDED };
 
 struct optee_call {
@@ -99,11 +100,13 @@ struct optee_call {
 #define OPTEE_VMS ((u32)CONFIG_NR_VMS)
 
 static struct optee_call calls[OPTEE_VMS][OPTEE_CALLS];
-/* Each call's two shadow pages, and below each RPC argument page: taken at
+/* Each call's shadow pages -- its argument, then its page lists -- and
+ * below each RPC argument page: taken at
  * the VM's first std call, so none without OP-TEE's clients; kept for good,
  * and wiped when the VM goes (optee_vm_destroyed). Their addresses are
  * what OP-TEE reads. */
-static u8 *shadow[OPTEE_VMS][OPTEE_CALLS][2];
+#define CALL_SHADOWS (1U + OPTEE_LIST_PAGES)
+static u8 *shadow[OPTEE_VMS][OPTEE_CALLS][CALL_SHADOWS];
 static struct spinlock calls_lock = SPINLOCK_INIT;
 
 /* The pages OP-TEE took for RPC arguments (RPC_ALLOC), each the shadow of
@@ -135,9 +138,11 @@ static bool shadows_take(u32 vm_id, const struct optee_port *p)
     bool ok = true;
 
     spin_lock(&calls_lock);
-    for (u32 i = 0; i < OPTEE_CALLS && !shadows_ready[vm_id] && ok; i++)
-        ok = take(&shadow[vm_id][i][0], p) && take(&shadow[vm_id][i][1], p) &&
-             take(&rpc_shadow[vm_id][i], p);
+    for (u32 i = 0; i < OPTEE_CALLS && !shadows_ready[vm_id] && ok; i++) {
+        for (u32 k = 0; k < CALL_SHADOWS && ok; k++)
+            ok = take(&shadow[vm_id][i][k], p);
+        ok = ok && take(&rpc_shadow[vm_id][i], p);
+    }
     if (ok)
         shadows_ready[vm_id] = true;
     spin_unlock(&calls_lock);
@@ -252,31 +257,47 @@ static void rpc_drop(u32 vm_id, u64 cookie)
     spin_unlock(&calls_lock);
 }
 
-/* The NONCONTIG list of param q, turned into PAs in `list`. */
-static bool xlate_list(struct optee_call *c, struct msg_param *q, u64 *list,
+/* The NONCONTIG list of param q -- a chain of list pages, each naming 511
+ * pages and then the next list page -- turned into a chain of PAs in
+ * `lists` (OPTEE_LIST_PAGES pages). */
+static bool xlate_list(struct optee_call *c, struct msg_param *q, u8 *const *lists,
                        const struct optee_port *p)
 {
     const u64 off = q->a & (MSG_PAGE - 1U);
+    u64 ipa = q->a - off;
     u64 pages;
 
-    if (q->b == 0U || q->b > (u64)MSG_LIST_PAGES * MSG_PAGE)
+    if (q->b == 0U || q->b > (u64)OPTEE_LIST_PAGES * MSG_LIST_PAGES * MSG_PAGE)
         return false;
     pages = (off + q->b + MSG_PAGE - 1U) / MSG_PAGE;
-    if (pages > MSG_LIST_PAGES ||
-        p->copy(c->vm_id, q->a - off, list, (u32)pages * 8U, false) != 0)
+    if (pages > (u64)OPTEE_LIST_PAGES * MSG_LIST_PAGES)
         return false;
-    for (u64 i = 0; i < pages; i++) {
-        if ((list[i] & (MSG_PAGE - 1U)) != 0U ||
-            p->ram_pa(c->vm_id, list[i], &list[i]) != 0)
+    for (u32 l = 0; pages != 0U; l++) {
+        u64 *const list = (u64 *)lists[l];
+        const u64 n = pages < MSG_LIST_PAGES ? pages : MSG_LIST_PAGES;
+
+        if (p->copy(c->vm_id, ipa, list, (u32)n * 8U, false) != 0)
             return false;
+        for (u64 i = 0; i < n; i++) {
+            if ((list[i] & (MSG_PAGE - 1U)) != 0U ||
+                p->ram_pa(c->vm_id, list[i], &list[i]) != 0)
+                return false;
+        }
+        pages -= n;
+        list[MSG_LIST_PAGES] = 0;                   /* no next list page */
+        if (pages != 0U) {                          /* the guest's next one */
+            if (p->copy(c->vm_id, ipa + MSG_LIST_PAGES * 8U, &ipa, 8U, false) != 0 ||
+                (ipa & (MSG_PAGE - 1U)) != 0U)
+                return false;
+            list[MSG_LIST_PAGES] = (u64)(uintptr_t)lists[l + 1U];
+        }
     }
-    list[MSG_LIST_PAGES] = 0;                       /* no next list page */
-    q->a = (u64)(uintptr_t)list | off;
+    q->a = (u64)(uintptr_t)lists[0] | off;
     return true;
 }
 
 /* The guest's argument at c->arg_ipa into sh[0], its addresses translated
- * (sh[1] the page list); false leaves nothing to forward. */
+ * (sh[1..] its chained page lists); false leaves nothing to forward. */
 static bool xlate_arg(struct optee_call *c, u8 *const *sh, const struct optee_port *p)
 {
     const u32 off = (u32)(c->arg_ipa & (MSG_PAGE - 1U));
@@ -307,7 +328,7 @@ static bool xlate_arg(struct optee_call *c, u8 *const *sh, const struct optee_po
             continue;
         }
         c->guest_buf_ptr = q->a;
-        if (!tmem || c->list_param != 0U || !xlate_list(c, q, (u64 *)sh[1], p))
+        if (!tmem || c->list_param != 0U || !xlate_list(c, q, sh + 1, p))
             return false;
         c->list_param = i + 1U;
     }
@@ -335,13 +356,13 @@ static bool rpc_out(u32 vm_id, u32 i, const struct optee_port *p)
 }
 
 /* SHM_ALLOC's answer g, the guest's buffer, into q as OP-TEE takes it: a
- * page list translated into c's list page (OP-TEE copies it before it
+ * page list translated into c's list pages (OP-TEE copies it before it
  * returns; it copied the call's own at entry), or one page. */
 static bool shm_alloc(struct optee_call *c, struct msg_param *q, struct msg_param *g,
                       const struct optee_port *p)
 {
     if (g->attr == (MSG_TYPE_TMEM_OUTPUT | MSG_ATTR_NONCONTIG)) {
-        if (!xlate_list(c, g, (u64 *)shadow[c->vm_id][c - calls[c->vm_id]][1], p))
+        if (!xlate_list(c, g, shadow[c->vm_id][c - calls[c->vm_id]] + 1, p))
             return false;
     } else if (g->attr != MSG_TYPE_TMEM_OUTPUT || (g->a & (MSG_PAGE - 1U)) != 0U ||
                g->b > MSG_PAGE || p->ram_pa(c->vm_id, g->a, &g->a) != 0) {
@@ -558,13 +579,14 @@ void optee_vm_destroyed(u32 vm_id, optee_fwd_fn fwd)
     spin_lock(&calls_lock);
     clients[vm_id] = false;
     for (u32 i = 0; i < OPTEE_CALLS; i++) {
-        u8 *const pages[3] = { shadow[vm_id][i][0], shadow[vm_id][i][1], rpc_shadow[vm_id][i] };
-
         calls[vm_id][i].state = CALL_FREE;
         rpc_args[vm_id][i].used = false;
-        for (u32 k = 0; k < 3U; k++)
-            for (u32 b = 0; pages[k] != NULL && b < MSG_PAGE; b++)
-                pages[k][b] = 0;
+        for (u32 k = 0; k <= CALL_SHADOWS; k++) {
+            u8 *const pg = k < CALL_SHADOWS ? shadow[vm_id][i][k] : rpc_shadow[vm_id][i];
+
+            for (u32 b = 0; pg != NULL && b < MSG_PAGE; b++)
+                pg[b] = 0;
+        }
     }
     spin_unlock(&calls_lock);
 }
