@@ -7,7 +7,8 @@
  * not save, switch or emulate would either UNDEF on every access (PMU:
  * MDCR_EL2.TPM, handle_sysreg_trap's default) or leak across VMs (trace, SPE, TRBE, BRBE,
  * MPAM, AMU, MTE); SVE and SME trap through CPTR_EL2.TZ/TSM with no handler;
- * PAuth keys are not saved; the registers of GCS, THE, PFAR, LS64_ACCDATA
+ * PAuth keys are not saved; LORegions' LORSA/LOREA/LORN/LORC_EL1 are not
+ * saved and trap (HCR_EL2.TLOR) to UNDEF; the registers of GCS, THE, PFAR, LS64_ACCDATA
  * and S2POE are neither saved nor switched and UNDEF through the zeroed
  * fine-grained trap registers (FGT_EL2_INIT). Every
  * field here is unsigned, 0 = not implemented. Field positions: ARM
@@ -29,6 +30,8 @@ static const struct {
     { ID_ENC(6U, 1U), F(4) | F(8) | F(24) | F(28) | F(60) },
     /* ID_AA64ISAR2_EL1: GPA3, APA3 (PAuth) */
     { ID_ENC(6U, 2U), F(8) | F(12) },
+    /* ID_AA64MMFR1_EL1: LO (LORegions) */
+    { ID_ENC(7U, 1U), F(16) },
     /* ID_AA64MMFR3_EL1: TCRX, SCTLRX, S1PIE, S1POE, S2POE, AIE -- registers
      * EL2 neither saves nor handles under HCR_EL2.TVM */
     { ID_ENC(7U, 3U), F(0) | F(4) | F(8) | F(16) | F(20) | F(24) },

@@ -15,6 +15,7 @@
 #define HCR_EL2_TSW  (1ULL << 22)   /* guest DC ISW/CSW/CISW trap */
 #define HCR_EL2_TVM  (1ULL << 26)   /* guest EL1 MMU-control writes trap */
 #define HCR_EL2_RW   (1ULL << 31)
+#define HCR_EL2_TLOR (1ULL << 35)   /* guest LORegion registers trap */
 #define HCR_EL2_TERR (1ULL << 36)
 #define HCR_EL2_FWB  (1ULL << 46)   /* stage 2 forces write-back (S2FWB) */
 

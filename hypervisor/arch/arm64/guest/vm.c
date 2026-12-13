@@ -213,6 +213,11 @@ void vcpu_arch_reset(struct vcpu *v, const struct vm_config *cfg)
      * FEAT_RAS (ID_AA64PFR0_EL1.RAS[31:28]), so set only where it exists. */
     if (((SYSREG_READ(ID_AA64PFR0_EL1) >> 28) & 0xFULL) != 0ULL)
         v->arch.hcr_el2 |= HCR_EL2_TERR;
+    /* TLOR: LORSA/LOREA/LORN/LORC_EL1 are per-PE state EL2 does not switch
+     * (the ID filter hides LO), so they trap to UNDEF, as in KVM. RES0
+     * without FEAT_LOR (ID_AA64MMFR1_EL1.LO[19:16]; every Armv8.1 core). */
+    if (((SYSREG_READ(ID_AA64MMFR1_EL1) >> 16) & 0xFULL) != 0ULL)
+        v->arch.hcr_el2 |= HCR_EL2_TLOR;
     /* FWB: exactly when the Stage-2 descriptors are in the S2FWB format
      * (stage2_init, which vm_arch_create runs before this). */
     if (stage2_fwb_attr != 0U)
