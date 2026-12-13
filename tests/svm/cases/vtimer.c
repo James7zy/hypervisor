@@ -30,7 +30,12 @@
  * Group 1 here, must come from neither, and from ICC_SGI1R_EL1 once.
  * Then an SGI and SPI 40 pended while Group 0, and an SGI pended while the
  * distributor is off, each arrive straight from the write that makes them
- * deliverable (IGROUPR0, IGROUPR1, GICD_CTLR). Then HVC HC_GUEST_DONE.
+ * deliverable (IGROUPR0, IGROUPR1, GICD_CTLR). And the reverse: listed
+ * with IRQs masked, SPI 40 disabled by GICD_ICENABLER1 or moved to Group 0,
+ * an SGI disabled by GICR_ICENABLER0 or moved to Group 0, one with
+ * GICD_CTLR off: each is not taken once IRQs open, still reads pending,
+ * and arrives once re-enabled.
+ * Then HVC HC_GUEST_DONE.
  *
  * Before the priority steps, SPI 40 routed to this vCPU: made pending by
  * GICD_ISPENDR while disabled and cancelled by GICD_ICPENDR, it must not
@@ -597,6 +602,61 @@ void SVM_ENTRY _start(void)
     ok &= g_spi == gspi + 1U;
     if (ok)
         svm_puts("[svm] IGROUPR0, IGROUPR1 and GICD_CTLR writes deliver what they enable\n");
+
+    /* each round: pended with IRQs masked (the pend's own flush lists it),
+     * made undeliverable by one write, IRQs opened: a GIC retracts it, so
+     * it is not taken but still reads pending; re-enabled, it comes once.
+     * Nothing but that write may flush between, so each round tests it. */
+    unsigned int rok = 1U;
+    for (unsigned int k = 0U; k < 5U; k++) {
+        const unsigned int sgi = 11U + k;   /* rounds 1..4: SGIs 12..15 */
+        const unsigned int before = k == 0U || k == 4U ? g_spi : g_sgin[sgi];
+
+        __asm__ volatile("msr daifset, #2\n\tisb");
+        if (k == 0U || k == 4U)
+            gicd_w32(0x204UL, bit);         /* ISPENDR1: SPI 40 */
+        else
+            __asm__ volatile("msr ICC_SGI1R_EL1, %0\n\tisb" :: "r"(((unsigned long)sgi << 24) | me));
+        if (k == 0U)
+            gicd_w32(0x184UL, bit);         /* GICD_ICENABLER1 */
+        else if (k == 1U)
+            rd[0x180U / 4U] = 1U << sgi;    /* GICR_ICENABLER0 */
+        else if (k == 2U)
+            rd[0x080U / 4U] &= ~(1U << sgi); /* GICR_IGROUPR0: Group 0 */
+        else if (k == 3U)
+            *gctlr = 0U;                    /* distributor off */
+        else
+            *dgrp1 &= ~bit;                 /* GICD_IGROUPR1: Group 0 */
+        __asm__ volatile("msr daifclr, #2\n\tisb");
+        for (volatile unsigned long i = 0; i < 2000000UL; i++)
+            ;
+        unsigned int now = k == 0U || k == 4U ? g_spi : g_sgin[sgi];
+        unsigned int pend = k == 0U || k == 4U
+            ? *(volatile unsigned int *)(GICD + 0x204UL) & bit
+            : rd[0x200U / 4U] & (1U << sgi);
+        rok &= now == before && pend != 0U;
+        if (k == 0U)
+            gicd_w32(0x104UL, bit);         /* GICD_ISENABLER1 */
+        else if (k == 1U)
+            rd[0x100U / 4U] = 1U << sgi;
+        else if (k == 2U)
+            rd[0x080U / 4U] |= 1U << sgi;
+        else if (k == 3U)
+            *gctlr = gsave;
+        else
+            *dgrp1 |= bit;
+        for (unsigned long spins = 200000000UL; --spins; ) {
+            now = k == 0U || k == 4U ? g_spi : g_sgin[sgi];
+            if (now != before)
+                break;
+        }
+        for (volatile unsigned long i = 0; i < 2000000UL; i++)
+            ;                               /* room for a duplicate */
+        now = k == 0U || k == 4U ? g_spi : g_sgin[sgi];
+        rok &= now == before + 1U;
+    }
+    if (rok)
+        svm_puts("[svm] a listed IRQ made undeliverable is retracted, kept pending, and comes once re-enabled\n");
 
     svm_puts("[svm] signalling HVC done\n");
     svm_done(0);
