@@ -51,7 +51,10 @@ static volatile unsigned g_icact;        /* handler: ICACTIVER SPI 40 first */
 static volatile unsigned g_act_after;    /* ISACTIVER1 read right after it */
 static volatile unsigned long g_rpr;
 static volatile unsigned long g_rpr_spi; /* ICC_RPR_EL1 in SPI 40's handler */
-static volatile unsigned g_repend;       /* handler: pend the vtimer again */
+static volatile unsigned g_repend;       /* handler: pend the vtimer again (1),
+                                            also take it back (2) */
+static volatile unsigned g_repend_rd;    /* ISPENDR0 bit 27 read: after the
+                                            pend (bit 0), after the unpend (bit 1) */
 
 void svm_irq_handler(void)
 {
@@ -70,8 +73,15 @@ void svm_irq_handler(void)
         __asm__ volatile("msr CNTV_CTL_EL0, %0" :: "r"(0UL));
         __asm__ volatile("isb");
         if (g_repend != 0U) {               /* while it is Active */
+            unsigned mode = g_repend;
+
             g_repend = 0U;
             g_rd_sgi[0x200U / 4U] = 1U << VTIMER_INTID;
+            g_repend_rd = (g_rd_sgi[0x200U / 4U] >> VTIMER_INTID) & 1U;
+            if (mode == 2U) {
+                g_rd_sgi[0x280U / 4U] = 1U << VTIMER_INTID;
+                g_repend_rd |= ((g_rd_sgi[0x200U / 4U] >> VTIMER_INTID) & 1U) << 1;
+            }
         }
     } else if (intid != SPI_INTID && intid != PPI_INTID && intid >= 16U) {
         svm_puts("[svm] unexpected INTID\n");
@@ -486,8 +496,20 @@ void SVM_ENTRY _start(void)
         ;
     for (volatile unsigned long i = 0; i < 2000000UL; i++)
         ;
-    if (g_timer == tp + 2U && g_repend == 0U)
+    if (g_timer == tp + 2U && g_repend == 0U && g_repend_rd == 1U)
         svm_puts("[svm] vtimer pended again while Active, taken after its deactivate\n");
+    /* The same, taken back through GICR_ICPENDR0 before the deactivate:
+     * it reads pending, then not, and does not come again. */
+    tp = g_timer;
+    g_repend_rd = 0U;
+    g_repend = 2U;
+    arm_timer(freq);
+    for (unsigned long spins = 200000000UL; g_timer == tp && --spins; )
+        ;
+    for (volatile unsigned long i = 0; i < 2000000UL; i++)
+        ;                                   /* room for a wrong second one */
+    if (g_timer == tp + 1U && g_repend == 0U && g_repend_rd == 1U)
+        svm_puts("[svm] vtimer pended while Active reads pending, and GICR_ICPENDR0 takes it back\n");
     /* Pended by hand with IRQs masked, then cleared by GICR_ICPENDR0: it
      * must not arrive once they are unmasked. */
     tp = g_timer;

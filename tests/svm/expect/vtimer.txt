@@ -27,6 +27,7 @@ SVM: launching VMID=
 [svm] DIR on an Active SPI 40 frees the slot SGI 6 was waiting for
 [svm] GICR_ISPENDR0 pends the vtimer PPI, taken once
 [svm] vtimer pended again while Active, taken after its deactivate
+[svm] vtimer pended while Active reads pending, and GICR_ICPENDR0 takes it back
 [svm] GICR_ICPENDR0 clears a hand-pended vtimer
 [svm] GICR_ICPENDR0 clears a listed vtimer, which fires again after
 [svm] signalling HVC done
