@@ -75,6 +75,7 @@ EL2 不受 guest 断点影响：MDCR_EL2.TDE=0，调试异常的目标 EL 是 EL
 - 被单步的指令陷入 EL2、由 hypervisor 模拟（`elr_el2 += 4`）时，没有清 SPSR_EL2.SS，单步异常会晚一条指令。
   这和 [hv053a](2026-12-02-hv053a-x86-pio-vuart-design.md) 记下的 x86 单步 #DB 缺口同类；
   代码里在 `vmexit.c` 的调试分支有 `shortcut:` 注释，有 guest 单步越过陷入指令的需求时再做（照 KVM `kvm_incr_pc`）。
+  > 已由 [单步越过 EL2 模拟的指令](2026-12-12-arm-guest-step-emul.md) 补上（`guest_skip_insn` 清 SS）。
 - 断点超过 6 个或观察点超过 4 个的 CPU（qemu virt 的 cortex-a72/a76、RK3588 的 A76/A55 都不是）：多出的对既不切换
   也不清零，复位值 UNKNOWN，一旦是启用状态，就会在看不见它的 guest 里触发；带上下文比较的断点也落在 6 个以外。
   见 `id_filter.c` 的 shortcut 注释：有这样的目标 CPU 时，每个 pCPU 初始化时清零多出的对，或提高上限。
