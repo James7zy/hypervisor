@@ -133,6 +133,14 @@ static void directed(void)
     TEST_ASSERT(call(1, 0, PSCI_CPU_ON_64, 0, 0x1000, 7) == PSCI_RET_ALREADY_ON);
     TEST_ASSERT(enq[1][0] == 0U && enq[1][1] == 0U && kicks == 0U);
 
+    /* another sibling's CPU_ON is authoring the target: ON_PENDING, its
+     * registers and queue left to that one */
+    t->on_claim = 1U;
+    TEST_ASSERT(call(1, 0, PSCI_CPU_ON_64, 1, 0x1000, 7) == PSCI_RET_ON_PENDING);
+    TEST_ASSERT(t->state == VCPU_OFF && t->regs.elr_el2 == 0ULL && enq[1][1] == 0U &&
+                kicks == 0U && t->on_claim == 1U);
+    t->on_claim = 0U;
+
     /* CPU_ON of an OFF vCPU: a warm-reset register file, queued and kicked once */
     for (u32 k = 0; k < 31U; k++)
         t->regs.x[k] = 0xDEAD0000ULL + k;
@@ -141,6 +149,7 @@ static void directed(void)
     TEST_ASSERT(call(1, 0, PSCI_CPU_ON_32, 0xFFFFFFFF00000001ULL, 0xFFFFFFFF40080000ULL,
                      0x123456789ULL) == PSCI_RET_SUCCESS);
     TEST_ASSERT(t->state == VCPU_ON_PENDING && enq[1][1] == 1U && kicks == 1U && last_kick == 3U);
+    TEST_ASSERT(t->on_claim == 0U);                 /* released once published */
     TEST_ASSERT(t->regs.elr_el2 == 0x40080000ULL && t->regs.x[0] == 0x23456789ULL);
     TEST_ASSERT(t->regs.spsr_el2 == 0x3C5ULL && t->regs.sp_el1 == 0ULL && !t->launched);
     TEST_ASSERT((t->arch.hcr_el2 & HCR_EL2_TVM) == 0ULL &&
@@ -159,6 +168,7 @@ static void directed(void)
     TEST_ASSERT(enq[1][1] == 1U && kicks == 1U && t->regs.elr_el2 == 0x40080000ULL);
     t->state = VCPU_RUNNING;
     TEST_ASSERT(call(1, 0, PSCI_CPU_ON_64, 1, 0x5000, 9) == PSCI_RET_ALREADY_ON);
+    TEST_ASSERT(t->on_claim == 0U);                 /* a refusal releases it too */
     TEST_ASSERT(call(1, 0, PSCI_AFFINITY_INFO_64, 1, 0, 0) == PSCI_AFF_LEVEL_ON);
 
     /* CPU_OFF: the caller alone, through the vGIC's CPU_OFF, then unwinds */

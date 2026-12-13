@@ -1524,6 +1524,21 @@ def run(log):
               f"{sum(pk[2].values())}/{sum(pk[3].values())} its own, none preempted, arch_timer "
               f"{t0} -> {t1}; SIGTERM: {dm3[6][4:]}, arch_timer -> {t2}; powered off, "
               f"paused and destroyed by the Service VM", flush=True)
+        # VM2 with four vCPUs, two on each of pCPUs 2 and 3: the DM's tree
+        # has as many CPUs as --cpu_affinity names, and the guest brings
+        # all four up through PSCI CPU_ON (a CPU is online once it ran).
+        q.command(f"/hyper-dm --vmid 2 --kernel /vm2/Image --ramdisk /vm2/initrd.cpio.gz --bootargs '{VM2_ARGS}' "
+                  "--cpu_affinity 2,3,2,3 > /tmp/dm5.log 2>&1 & echo $! > /tmp/dm5.pid")
+        vm2_shell(q)
+        online = q.command("cat /sys/devices/system/cpu/online").strip()
+        assert online == "0-3", online
+        q.send("poweroff -f\n")
+        q.wait(r"^\[hv\] PSCI: VM2 SYSTEM_OFF - stopping all vCPUs\n", 30)
+        q.focus(0)
+        dm5 = q.command("wait $(cat /tmp/dm5.pid); echo rc=$?; cat /tmp/dm5.log", timeout=30)
+        dm5 = dm5.splitlines()
+        assert "rc=0" in dm5 and "dm: vm2 affinity 2,3,2,3" in dm5 and "dm: vm2 destroyed" in dm5, dm5
+        print(f"VM2 with four vCPUs on pCPUs 2,3,2,3: CPUs {online} online, powered off", flush=True)
         # the hypervisor scanned the PCIe bus and placed the
         # edu's BAR; the Service VM has no PCI at all -- no node in its tree,
         # nothing in its Stage-2 -- so nothing of the function it gives away.

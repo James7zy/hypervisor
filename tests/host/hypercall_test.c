@@ -697,25 +697,25 @@ static void test_vm_set_affinity(void)
 {
     struct vm *service = &vm[0], *vm2 = &vm[2];
     u64 ret = 0;
-    const u64 rt[5] = { 2, 0x0201, VCPUS_PER_VM, HC_AFFINITY_RT, 0 };     /* vCPU0 on 1, vCPU1 on 2 */
+    const u64 rt[5] = { 2, 0x0201, 2, HC_AFFINITY_RT, 0 };     /* vCPU0 on 1, vCPU1 on 2 */
 
     vm2->lc = VM_LC_EMPTY;
     TEST_ASSERT(hypercall_dispatch(&vm[1], HC_VM_SET_AFFINITY, rt, &ret) == HC_EPERM);
     TEST_ASSERT(hypercall_dispatch(service, HC_VM_SET_AFFINITY,
-                                   (const u64[]){ 1, 0x0201, VCPUS_PER_VM, 0, 0 }, &ret) == HC_EPERM);
+                                   (const u64[]){ 1, 0x0201, 2, 0, 0 }, &ret) == HC_EPERM);
     TEST_ASSERT(hypercall_dispatch(service, HC_VM_SET_AFFINITY,
-                                   (const u64[]){ 0, 0x0201, VCPUS_PER_VM, 0, 0 }, &ret) == HC_EINVAL);
+                                   (const u64[]){ 0, 0x0201, 2, 0, 0 }, &ret) == HC_EINVAL);
     TEST_ASSERT(hypercall_dispatch(service, HC_VM_SET_AFFINITY, rt, &ret) == HC_EINVAL);  /* EMPTY */
     TEST_ASSERT(hypercall_dispatch(service, HC_VM_CREATE, (const u64[]){ 2, 0, 0, 0, 0 }, &ret) == HC_OK);
     /* Malformed: another vCPU count, an unknown flag, a byte past the count. */
     TEST_ASSERT(hypercall_dispatch(service, HC_VM_SET_AFFINITY,
                                    (const u64[]){ 2, 0x0201, VCPUS_PER_VM + 1, 0, 0 }, &ret) == HC_EINVAL);
     TEST_ASSERT(hypercall_dispatch(service, HC_VM_SET_AFFINITY,
-                                   (const u64[]){ 2, 0x0201, VCPUS_PER_VM, 2, 0 }, &ret) == HC_EINVAL);
+                                   (const u64[]){ 2, 0x0201, 2, 2, 0 }, &ret) == HC_EINVAL);
     TEST_ASSERT(hypercall_dispatch(service, HC_VM_SET_AFFINITY,
-                                   (const u64[]){ 2, 0x030201, VCPUS_PER_VM, 0, 0 }, &ret) == HC_EINVAL);
+                                   (const u64[]){ 2, 0x030201, 2, 0, 0 }, &ret) == HC_EINVAL);
     TEST_ASSERT(hypercall_dispatch(service, HC_VM_SET_AFFINITY,
-                                   (const u64[]){ 2, 0x0100, VCPUS_PER_VM, 0, 0 }, &ret) == HC_EBUSY);
+                                   (const u64[]){ 2, 0x0100, 2, 0, 0 }, &ret) == HC_EBUSY);
     TEST_ASSERT(hypercall_dispatch(service, HC_VM_SET_AFFINITY, rt, &ret) == HC_OK);
     TEST_ASSERT(vm2->config->vcpu_pcpu[0] == 1 && vm2->config->vcpu_pcpu[1] == 2);
     /* a count of 0 or a byte past a count of 1; then one vCPU, on pCPU1:
