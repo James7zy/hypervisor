@@ -35,5 +35,5 @@
 
 ## 不做
 
-- `ICPENDR` 清不掉已在 LR 里的 pending（与原来一样）。
+- `ICPENDR` 清不掉已在 LR 里的 pending（与原来一样）。已由 [ICPENDR/ICACTIVER 作用于 LR 一片](2026-12-11-arm-vgic-lr-clear.md) 补上。
 - 物理侧 deactivate 走 `GICD_ICACTIVER`，GIC-600（RK3588）上没有验证。

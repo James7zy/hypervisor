@@ -36,8 +36,8 @@ Linux 会用这个寄存器：`gic_retrigger` → `gic_irq_set_irqchip_state(PEN
 
 ## 不做
 
-- `ISPENDR`/`ICPENDR` 的读仍然返回 guest 写过的影子值，不是实时的 pending 状态（ADR-0033 已记录 pending 只有一份，即 vCPU 集合加 LR）。要读到实时状态，需要扫各 vCPU 的集合和 LR，等有 guest 依赖读回时再做。
-- `GICR_ISPENDR0`（SGI/PPI 的软件 pending）不在本片范围。
+- `ISPENDR`/`ICPENDR` 的读仍然返回 guest 写过的影子值，不是实时的 pending 状态（ADR-0033 已记录 pending 只有一份，即 vCPU 集合加 LR）。要读到实时状态，需要扫各 vCPU 的集合和 LR，等有 guest 依赖读回时再做。已由 [GICD 读回一片](2026-12-11-arm-vgic-live-state.md) 补上。
+- `GICR_ISPENDR0`（SGI/PPI 的软件 pending）不在本片范围。已由 [GICR 读回一片](2026-12-11-arm-vgic-live-ppi.md)（SGI）和 [置位写一片](2026-12-11-arm-vgic-set-writes.md)（PPI）补上。
 - 直通 SPI 的物理 pending 在 GIC-600（RK3588）上没有验证，要等板子。边沿配置的直通 SPI 也没有用例覆盖（irqinj 的线是电平）。（边沿一项已由 [绑定时清残留 pending](2026-12-12-arm-gic-bind-stale-pending.md) 的补充补上。）
 - 直通 SPI 的 `ICPENDR` 只清 vCPU 集合，不清物理 pending：先 `ISPENDR` 再 `ICPENDR`，这次投递仍会到达。（已由 [ICPENDR 一片](2026-12-11-arm-vgic-icpendr.md) 补上。）
 - `pt_phys` 在锁外读取：如果 VM 恰好在读和置 pending 之间 release 这条线，pending 会留在已关闭的物理 SPI 上，下一个绑定者会多收一次中断。设备在 unbind 前刚好触发一次边沿，也会造成同样的结果。如需消除，在 `gic_spi_config` 里 disable 之后补一次 `GICD_ICPENDR`。已由 [绑定时清残留 pending](2026-12-12-arm-gic-bind-stale-pending.md) 大部分补上（残留窗口见该 spec「不做」）。
