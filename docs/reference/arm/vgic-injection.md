@@ -97,7 +97,7 @@ guest 写的 `GICD_IROUTER`。vCPU 的 `VMPIDR_EL2` 就是 `vcpu_idx`，所以 A
 - active：各 LR 的 active 位；
 - 当前 vCPU 读它的 live LR，其它 vCPU 读它们上次保存的 LR，所以别的 pCPU 上正在运行的 vCPU 可能晚一次退出才反映出来（`shortcut:`）。
 
-GICR SGI 帧的第 0 字（SGI/PPI）同理，由 `vgic_ppi_state` 汇总：pending 是还在排队的 SGI（`sgi_pending`）加 LR0..LR3 的 pending 位，active 是 LR0..LR3 的 active 位。写 `GICR_ISPENDR0` 会像发送一样把 SGI 放进队列：目标 vCPU 不是 OFF 时，经 `drain` 送达。PPI 位走同一个队列（`sgi_pending` 的第 16..31 位），只有 vtimer PPI 忽略（`shortcut:`），它只放在 LR0。`GICR_ICPENDR0`/`ICACTIVER0` 除了清队列，也清该 vCPU LR 里的副本；`GICR_ISACTIVER0` 只在写自己的帧时生效，与 `GICD_ISACTIVER` 一样置 Active。
+GICR SGI 帧的第 0 字（SGI/PPI）同理，由 `vgic_ppi_state` 汇总：pending 是还在排队的 SGI（`sgi_pending`）加 LR0..LR3 的 pending 位，active 是 LR0..LR3 的 active 位。写 `GICR_ISPENDR0` 会像发送一样把 SGI 放进队列：目标 vCPU 不是 OFF 时，经 `drain` 送达。PPI 位走同一个队列（`sgi_pending` 的第 16..31 位），只有 vtimer PPI 例外：它只放在 LR0，本 vCPU 自己帧上的 `ISPENDR0`/`ICPENDR0` 由 `vgic_vtimer_set_pending` 直接改 LR0；LR0 是 Active 的 HW 槽时改的是物理 PPI 27 的 pending（[vtimer ISPENDR 一片](../../superpowers/specs/2026-12-13-arm-vgic-vtimer-ispendr.md)）。别的 vCPU 的帧上仍然忽略（`shortcut:`）。`GICR_ICPENDR0`/`ICACTIVER0` 除了清队列，也清该 vCPU LR 里的副本；`GICR_ISACTIVER0` 只在写自己的帧时生效，与 `GICD_ISACTIVER` 一样置 Active。
 
 `vgic_lr_clear_vcpu` 持 `vgic_lock` 处理一个 vCPU 的 LR1..LR3：当前 vCPU 改 live LR；不是任何 pCPU 当前 vCPU 的，逐槽 compare-and-swap 保存的 LR；其它 pCPU 的当前 vCPU 不动（`shortcut:`，它即使 BLOCKED，live LR 也仍是它要用的那份）。清空的 HW 槽立刻 deactivate 它的物理 SPI；清空的软件电平线在锁外 `virq_eoi` 重采样，有槽空出时锁外 `vgic_vm_refill`。
 

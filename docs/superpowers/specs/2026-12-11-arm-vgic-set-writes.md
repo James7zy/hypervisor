@@ -44,5 +44,5 @@ ISACTIVER 只做写者自己的 vCPU。手动置 Active 的只有作为 KVM host
 ## 不做
 
 - ISACTIVER 对路由到别的 vCPU 的 SPI、直通 SPI、别的 vCPU 的 GICR 帧都忽略（`shortcut:`）。LR1..LR3 没有空槽时也忽略。
-- vtimer PPI 的 `ISPENDR0` 写忽略（`shortcut:`）。
+- vtimer PPI 的 `ISPENDR0` 写忽略（`shortcut:`）。已由 [vtimer ISPENDR 一片](2026-12-13-arm-vgic-vtimer-ispendr.md) 补上（本 vCPU 自己的帧，ICPENDR0 一并补上）。
 - 用例没有覆盖 ISACTIVER 之后 guest 用 EOIR/DIR deactivate 那个 Active-only 槽（只覆盖 ICACTIVER），也没有覆盖 PPI 在 vCPU OFF 时的 `ISPENDR0`。DIR 一半已由 [DIR 去激活用例一片](2026-12-13-arm-vgic-dir-active-test.md) 补上。

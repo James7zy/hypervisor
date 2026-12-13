@@ -38,4 +38,4 @@ GIC 架构要求改写 pending 中断的优先级立即生效。
 ## 不做
 
 - 只测了调高。调低走的是同一个 `lr_reprio`，SGI 的降低用例已经覆盖了这个函数。
-- 手工 pend 的 vtimer（`GICR_ISPENDR0` 第 27 位）仍然丢弃（`vgic_v3_mmio.c` 的 `shortcut:`）。补上它要处理 LR0 里 HW=1 的 active + pending，与本片无关。
+- 手工 pend 的 vtimer（`GICR_ISPENDR0` 第 27 位）仍然丢弃（`vgic_v3_mmio.c` 的 `shortcut:`）。补上它要处理 LR0 里 HW=1 的 active + pending，与本片无关。已由 [vtimer ISPENDR 一片](2026-12-13-arm-vgic-vtimer-ispendr.md) 补上。
