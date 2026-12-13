@@ -47,7 +47,7 @@ guest 在 LR0 是 Active 的 HW 槽时写 `GICR_ISPENDR0` 第 27 位，pending �
 
 ## 不做
 
-- 只在 QEMU 上验证过，RK3588（GIC-600）没跑。restore 在换进来的 vCPU 标志为真、物理 PPI 又不 Active 时，会短暂出现只 pending 的状态；EL2 屏蔽中断，真实 GIC 上最多在 eret 时多一次 1023，`el2_irq_handler` 会吸收掉。每次切换多一次 GICR 写（带 `dsb sy; isb`），`bench_ctxsw` 没有测。
+- 只在 QEMU 上验证过，RK3588（GIC-600）没跑。restore 在换进来的 vCPU 标志为真、物理 PPI 又不 Active 时，会短暂出现只 pending 的状态；EL2 屏蔽中断，真实 GIC 上最多在 eret 时多一次 1023，`el2_irq_handler` 会吸收掉。每次切换多一次 GICR 写（带 `dsb sy; isb`）。`make bench` 的 ctxsw 在 QEMU TCG 上各跑 3 次（D 主机，develop dae168d8）：有这次写入时中位数 1511/1515/1517 tick，去掉它 1502/1557/1490 tick，差别在噪声以内；TCG 不反映真实 GICR 访问的代价，真机开销要在 RK3588 上测。
 
 - 借用的物理 pending 在 `GICR_ISPENDR0` 的读回里仍然看不到（[vtimer ISPENDR 一片](2026-12-13-arm-vgic-vtimer-ispendr.md)「不做」）。已由 [读回一片](2026-12-13-arm-vtimer-pend-readback.md) 补上。
 - 阻塞的 vCPU 被换下时，锁存留在 pCPU 上，等它换回时由标志放回；中间的上下文按自己的标志清除。这条路径没有单独的用例。
