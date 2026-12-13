@@ -63,8 +63,9 @@ void vgic_activate(u32 base, u32 mask);
 /* GICR_ISPENDR0 / ICPENDR0's vtimer bit on the current vCPU's own frame. */
 void vgic_vtimer_set_pending(struct vcpu *v, bool pending);
 u8   vgic_prio(struct vcpu *v, u32 intid);
+void vgic_lr_clear_asked(struct vcpu *v);
 u32  vgic_lr_clear_vcpu(struct vcpu *v, u32 base, u32 mask, bool active, u32 *done,
-                        bool *freed);
+                        bool *freed, bool *asked);
 /* Boot-time ICH_VTR probe: BUG-halts if the GIC implements < 4 LRs (M11 B2). */
 void vgic_probe(void);
 

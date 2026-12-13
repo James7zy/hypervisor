@@ -83,6 +83,10 @@ void el2_irq_handler(void)
 
         cv->stats.kick++;          /* this pCPU took a cross-core kick */
 
+        /* Clears other vCPUs asked of cv's live list, before any unwind
+         * below can re-enter cv without a restore. */
+        vgic_lr_clear_asked(cv);
+
         /* a vCPU was queued here while cv's wfi went untrapped:
          * trap it again, so cv's next wfi yields now, not at the quantum's
          * end. Live only when cv's guest is what this IRQ interrupted. */

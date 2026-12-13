@@ -75,6 +75,9 @@ void vgic_init(struct vcpu *vcpu)
     vcpu->arch.sgi_pending = 0;
     vcpu->arch.timer_ppi_active = false;   /* restore clears a dead owner's */
     vcpu->arch.timer_ppi_pend = false;     /* likewise its hand-pended one */
+    for (u32 a = 0; a < 2U; a++)            /* clears asked of a dead list */
+        for (u32 w = 0; w < 32U; w++)
+            __atomic_store_n(&vcpu->arch.lr_clr[a][w], 0U, __ATOMIC_RELAXED);
     for (u32 i = 0; i < 4U; i++) {
         vcpu->arch.ich_ap0r[i] = 0;
         vcpu->arch.ich_ap1r[i] = 0;
@@ -600,17 +603,21 @@ u32 vgic_ppi_state(struct vcpu *v, bool active)
  * replaced only if unchanged meanwhile. A current vCPU's live list stays
  * authoritative whatever its state (a blocked one is re-picked without a
  * restore), so only cur_vcpu tells the saved list is the one it will run.
+ * Its changed slots are written to the saved list too: a blocked or paused
+ * one is already saved, and its pCPU may switch away without saving it
+ * again (as vgic_flush does); a running one saves over them anyway.
  * One switched in between that check and the swap runs the old list: the
  * clear is lost, yet its deactivate and resample below still happen: one
  * extra resample, and a passthrough SPI made inactive while its HW copy
  * is still listed may fire again, the old copy's EOI then deactivating the
  * new one. A physical SPI a slot no longer holds is deactivated; a software
  * level line left Invalid goes to done[] (at most 3) for its resample. Returns how many in done[]; *freed tells a slot was emptied.
- * shortcut: another pCPU's current vCPU keeps its copies (its live list
- * registers are its pCPU's alone), as the vtimer PPI in LR0 is kept; ask
- * that pCPU when a guest clears state another CPU is about to take. */
+ * Another pCPU's current vCPU: its live list registers are that pCPU's
+ * alone, so the clear is recorded on v and *asked set; the caller kicks
+ * that pCPU, which applies it (vgic_lr_clear_asked). The vtimer PPI in
+ * LR0 is kept, here as everywhere. */
 u32 vgic_lr_clear_vcpu(struct vcpu *v, u32 base, u32 mask, bool active, u32 *done,
-                       bool *freed)
+                       bool *freed, bool *asked)
 {
     u64 st = active ? ICH_LR_STATE_ACTIVE : ICH_LR_STATE_PENDING;
     u64 lr[3];
@@ -623,8 +630,10 @@ u32 vgic_lr_clear_vcpu(struct vcpu *v, u32 base, u32 mask, bool active, u32 *don
             lr[j] = lr_get(j + 1U);
         changed = vgic_lr_clear(lr, 3U, base, mask, st, hw, &nh);
         for (u32 j = 0; j < 3U; j++)
-            if ((changed & (1U << j)) != 0U)
+            if ((changed & (1U << j)) != 0U) {
                 lr_set(j + 1U, lr[j]);
+                __atomic_store_n(&v->arch.ich_lr[j + 1U], lr[j], __ATOMIC_RELAXED);
+            }
     } else if (__atomic_load_n(&percpu[v->owner->config->vcpu_pcpu[v->vcpu_idx]].cur_vcpu,
                                __ATOMIC_ACQUIRE) != v) {
         for (u32 j = 0; j < 3U; j++) {
@@ -644,6 +653,9 @@ u32 vgic_lr_clear_vcpu(struct vcpu *v, u32 base, u32 mask, bool active, u32 *don
                 hw[nh++] = h[0];
         }
     } else {
+        __atomic_fetch_or(&v->arch.lr_clr[active ? 1 : 0][base / 32U], mask,
+                          __ATOMIC_RELEASE);
+        *asked = true;
         return 0U;
     }
     for (u32 i = 0; i < nh; i++)
@@ -655,6 +667,38 @@ u32 vgic_lr_clear_vcpu(struct vcpu *v, u32 base, u32 mask, bool active, u32 *don
             *freed = true;
     }
     return vgic_lr_completed(lr, 3U, v->owner->arch.vgicd.resample, done);
+}
+
+/* On v's own pCPU with v its current vCPU (a kick, or v's restore): the
+ * clears other vCPUs recorded on v while it ran (vgic_lr_clear_vcpu). The
+ * caller flushes after, refilling an emptied slot. No lock may be held. */
+void vgic_lr_clear_asked(struct vcpu *v)
+{
+    u32 done[3];               /* each slot empties at most once */
+    u32 nd = 0U;
+    bool freed = false;
+    bool asked = false;
+    bool locked = false;
+
+    for (u32 a = 0; a < 2U; a++)
+        for (u32 w = 0; w < 32U; w++) {
+            /* Relaxed scan, locked take: a word set after it is read here
+             * comes with its own kick (or this vCPU's next restore). */
+            if (__atomic_load_n(&v->arch.lr_clr[a][w], __ATOMIC_RELAXED) == 0U)
+                continue;
+            if (!locked) {
+                spin_lock(&v->owner->arch.vgic_lock);
+                locked = true;
+            }
+            u32 m = __atomic_exchange_n(&v->arch.lr_clr[a][w], 0U, __ATOMIC_ACQUIRE);
+
+            nd += vgic_lr_clear_vcpu(v, w * 32U, m, a != 0U, &done[nd], &freed,
+                                     &asked);
+        }
+    if (locked)
+        spin_unlock(&v->owner->arch.vgic_lock);
+    for (u32 i = 0; i < nd; i++)
+        virq_eoi(v->owner, done[i]);
 }
 
 bool vgic_spi_any(struct vcpu *v)
@@ -744,6 +788,8 @@ void vgic_restore(struct vcpu *vcpu)
     SYSREG_WRITE(ICH_LR1_EL2,  vcpu->arch.ich_lr[1]);
     SYSREG_WRITE(ICH_LR2_EL2,  vcpu->arch.ich_lr[2]);
     SYSREG_WRITE(ICH_LR3_EL2,  vcpu->arch.ich_lr[3]);
+    /* Clears asked while this vCPU was (becoming) its pCPU's current. */
+    vgic_lr_clear_asked(vcpu);
     /* Anything that waited while this vCPU was off gets a chance now. */
     vgic_flush(vcpu);
     asm volatile("isb");

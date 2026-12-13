@@ -148,6 +148,12 @@ struct vcpu_arch {
      * here: set for this vCPU, cleared for any other; vgic_ppi_state
      * reads it back as GICR_ISPENDR0 bit 27. */
     bool timer_ppi_pend;
+    /* GICD/GICR ICPENDR ([0]) and ICACTIVER ([1]) writes another vCPU made
+     * while this one was its pCPU's current vCPU (bit n of word w: INTID
+     * 32w + n). Only that pCPU writes its live list registers, so it
+     * applies them at its next kick or this vCPU's next restore
+     * (vgic_lr_clear_asked). */
+    u32 lr_clr[2][32];
     /* pending SPIs by INTID (bit n = INTID n, under spi_lock).
      * A set, not a queue: an edge pending twice coalesces and nothing is
      * ever dropped; vgic_flush moves them into LR1..LR3. */

@@ -129,6 +129,7 @@ struct vgic_post {
     u32  pend;               /* bit n set, are made pending */
     bool lpis_enabled;       /* a GICR_CTLR set EnableLPIs */
     bool refill;             /* ICPENDR/ICACTIVER emptied a list register */
+    u32  asked;              /* ... or asked these vCPUs' pCPUs (bit = idx) */
     u32  nd;                 /* level lines they completed, for resample */
     u32  done[3U * VCPUS_PER_VM];
     u32  reprio;             /* IPRIORITYR: re-list these vCPUs (bit = idx) */
@@ -144,8 +145,12 @@ static void lr_clear(struct vm *m, struct vcpu *one, u32 base, u32 mask, bool ac
     for (u32 i = 0; i < (u32)VCPUS_PER_VM; i++) {
         struct vcpu *v = one != NULL ? one : &m->vcpu[i];
 
+        bool asked = false;
+
         post->nd += vgic_lr_clear_vcpu(v, base, mask, active, &post->done[post->nd],
-                                       &post->refill);
+                                       &post->refill, &asked);
+        if (asked)
+            post->asked |= 1U << v->vcpu_idx;
         if (one != NULL)
             break;
     }
@@ -234,6 +239,9 @@ static void vgic_post_run(struct vgic_post *p)
             virq_eoi(p->m, p->lvl_base + b);
     if (p->spi_enabled || p->refill)
         vgic_vm_refill(p->m);
+    for (u32 i = 0; i < VCPUS_PER_VM; i++)
+        if ((p->asked & (1U << i)) != 0U)
+            vgic_post_flush(&p->m->vcpu[i]);   /* kicks its pCPU */
     vgic_vm_reprio(p->m, p->reprio);
     if (p->lpis_enabled)
         vits_lpis_enabled(p->m);
