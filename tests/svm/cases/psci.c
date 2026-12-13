@@ -44,6 +44,8 @@
 #define OFF_SPI         41U   /* left in vCPU1's LR when it goes off */
 #define SELF_SPI        42U   /* the same, but still routed to vCPU1 */
 #define EN_SPI          43U   /* pended disabled at blocked vCPU1, then enabled */
+#define CLR_SPI         44U   /* listed at running vCPU1, unpended by vCPU0 */
+#define ACT_SPI         46U   /* acked by running vCPU1, deactivated by vCPU0 */
 #define GICD            0x08000000UL
 #define RET_INVALID_PARAMETERS  (~1UL)   /* -2 */
 
@@ -55,6 +57,9 @@ static volatile unsigned long g_off_cpu, g_self_cpu;   /* Aff0 that took it */
 static volatile unsigned long sec_flag;   /* handshake, see psci_secondary_main */
 static volatile unsigned long g_t1_ack;   /* vCPU1's hand-acked vtimer INTID */
 static volatile int g_t1_timer;           /* vtimer interrupts vCPU1 took */
+static volatile int g_clr_taken;          /* CLR_SPI taken by vCPU1 */
+static volatile int g_act_res;            /* ACT_SPI: 1 acked, 2 then inactive */
+static volatile int g_clr_listed;         /* CLR_SPI seen in vCPU1's list */
 
 void svm_irq_handler(void)
 {
@@ -90,6 +95,9 @@ void svm_irq_handler(void)
     if (intid == EN_SPI)               /* enabled by vCPU0 while we blocked */
         sec_flag = 15;
 
+    if (intid == CLR_SPI)
+        g_clr_taken++;
+
     if (intid == VTIMER_INTID) {
         unsigned long mpidr;
 
@@ -123,7 +131,9 @@ static void psci_secondary_main(void) __attribute__((used));
  * 3 blocking-imminent (vCPU1 → vCPU0, right before the blocking wfi);
  * 4 SGI taken (handler → vCPU0); 10 go-block again (vCPU0 → vCPU1);
  * 11 blocking again; 12 SGI 7 taken; 13 go-block a third time; 14 blocking;
- * 15 SPI 43 taken; 5 go-off (vCPU0 → vCPU1); 6 off done. */
+ * 15 SPI 43 taken; 16 SPI 44 pended for us; 17 it is listed here; 18 vCPU0
+ * unpended it; 19 not taken after unmask; 20 SPI 46 pended; 21 acked here;
+ * 22 vCPU0 deactivated it; 23 it reads inactive here; 5 go-off; 6 off done. */
 static void psci_secondary_main(void)
 {
     svm_puts("SVM: vCPU1 alive\n");
@@ -159,6 +169,57 @@ static void psci_secondary_main(void)
             (void)svm_hvc4(PSCI_CPU_SUSPEND_32, 0UL, 0UL, 0UL);
         __asm__ volatile("msr daifclr, #2\n\tisb");
     } while (sec_flag == 14);
+    /* Running, IRQs masked, nothing trapping: SPI 44 sits in this pCPU's
+     * live list registers when vCPU0 unpends it, SPI 46 Active there when
+     * vCPU0 deactivates it. Each must take effect here all the same. */
+    volatile unsigned int *gd = (volatile unsigned int *)GICD;
+    unsigned int abit = 1U << (ACT_SPI - 32U);
+    unsigned long frq, t0, now;
+    __asm__ volatile("mrs %0, CNTFRQ_EL0" : "=r"(frq));
+    __asm__ volatile("msr daifset, #2\n\tisb");
+    while (sec_flag != 16)
+        ;
+    /* Listed: ICC_HPPIR1_EL1 reads the list registers only (no trap). The
+     * GICD polls below trap: they are bounded by time (50 ms), not count. */
+    unsigned long hppir = 1023UL;
+    __asm__ volatile("isb\n\tmrs %0, CNTVCT_EL0" : "=r"(t0));
+    do {
+        __asm__ volatile("mrs %0, ICC_HPPIR1_EL1" : "=r"(hppir));
+        __asm__ volatile("isb\n\tmrs %0, CNTVCT_EL0" : "=r"(now));
+    } while ((hppir & 0xFFFFFFUL) != CLR_SPI && now - t0 < frq / 20UL);
+    g_clr_listed = (hppir & 0xFFFFFFUL) == CLR_SPI;
+    sec_flag = 17;
+    while (sec_flag != 18)
+        ;                             /* no exit here: still our live list */
+    __asm__ volatile("isb\n\tmrs %0, CNTVCT_EL0" : "=r"(t0));
+    do                                /* 1 ms masked: room for vCPU0's kick */
+        __asm__ volatile("isb\n\tmrs %0, CNTVCT_EL0" : "=r"(now));
+    while (now - t0 < frq / 1000UL);
+    __asm__ volatile("msr daifclr, #2\n\tisb");
+    for (volatile unsigned long i = 0; i < 2000000UL; i++)
+        ;                             /* room for a wrong delivery */
+    __asm__ volatile("msr daifset, #2\n\tisb");
+    sec_flag = 19;
+    while (sec_flag != 20)
+        ;
+    unsigned long aiar = 1023UL;
+    for (unsigned long s = 200000000UL; (aiar & 0xFFFFFFUL) != ACT_SPI && --s; )
+        __asm__ volatile("mrs %0, ICC_IAR1_EL1" : "=r"(aiar));
+    g_act_res = (gd[0x304U / 4U] & abit) != 0U ? 1 : 0;
+    sec_flag = 21;
+    while (sec_flag != 22)
+        ;
+    unsigned int act = abit;
+    __asm__ volatile("isb\n\tmrs %0, CNTVCT_EL0" : "=r"(t0));
+    do {
+        act = gd[0x304U / 4U] & abit;  /* ISACTIVER1, our own live LRs */
+        __asm__ volatile("isb\n\tmrs %0, CNTVCT_EL0" : "=r"(now));
+    } while (act != 0U && now - t0 < frq / 20UL);
+    __asm__ volatile("msr ICC_EOIR1_EL1, %0\n\tisb" :: "r"(aiar));
+    __asm__ volatile("msr daifclr, #2\n\tisb");
+    if (g_act_res == 1 && act == 0U)
+        g_act_res = 2;
+    sec_flag = 23;
     while (sec_flag != 5)
         ;
     __asm__ volatile("msr daifset, #2; isb");
@@ -405,6 +466,30 @@ void SVM_ENTRY _start(void)
         *(volatile unsigned int *)(GICD + 0x104UL) = bit;     /* ISENABLER1 */
         check(wait_flag(15, 200000000UL),
               "SVM: GICD_ISENABLER woke blocked vCPU1 with its SPI\n");
+    }
+
+    /* Clears of state listed at a vCPU running on another pCPU. */
+    {
+        unsigned int cbit = 1U << (CLR_SPI - 32U), abit = 1U << (ACT_SPI - 32U);
+
+        *(volatile unsigned long *)(GICD + 0x6000UL + 8UL * CLR_SPI) = 1UL;
+        *(volatile unsigned long *)(GICD + 0x6000UL + 8UL * ACT_SPI) = 1UL;
+        *(volatile unsigned int *)(GICD + 0x084UL) |= cbit | abit; /* IGROUPR1 */
+        *(volatile unsigned int *)(GICD + 0x104UL) = cbit | abit;  /* ISENABLER1 */
+        *(volatile unsigned int *)(GICD + 0x204UL) = cbit;         /* ISPENDR1 */
+        sec_flag = 16;
+        (void)wait_flag(17, 200000000UL);
+        *(volatile unsigned int *)(GICD + 0x284UL) = cbit;         /* ICPENDR1 */
+        sec_flag = 18;
+        check(wait_flag(19, 200000000UL) && g_clr_listed && g_clr_taken == 0,
+              "SVM: GICD_ICPENDR clears an SPI listed at a running vCPU1\n");
+        *(volatile unsigned int *)(GICD + 0x204UL) = abit;         /* ISPENDR1 */
+        sec_flag = 20;
+        (void)wait_flag(21, 200000000UL);
+        *(volatile unsigned int *)(GICD + 0x384UL) = abit;         /* ICACTIVER1 */
+        sec_flag = 22;
+        check(wait_flag(23, 200000000UL) && g_act_res == 2,
+              "SVM: GICD_ICACTIVER deactivates an SPI acked at a running vCPU1\n");
     }
 
     /* Release vCPU1: it CPU_OFFs ITSELF; vCPU0 must survive that. */

@@ -109,12 +109,17 @@ void virq_eoi(struct vm *m, u32 virq) { check(m >= &vm[0] && m < &vm[NR_VMS] && 
 
 /* up to three completed level lines from the SPIs asked about, as the
  * real one reports them (at most one per list register) */
-u32 vgic_lr_clear_vcpu(struct vcpu *v, u32 base, u32 mask, bool active, u32 *done, bool *freed)
+u32 vgic_lr_clear_vcpu(struct vcpu *v, u32 base, u32 mask, bool active, u32 *done, bool *freed,
+                       bool *asked)
 {
     u32 n = 0U;
 
     (void)active;
     check(vcpu_ok(v) && base < 1024U && (base % 32U) == 0U);
+    if ((rnd() & 7U) == 0U) {          /* running on another pCPU: asked */
+        *asked = true;
+        return 0U;
+    }
     for (u32 b = 0; b < 32U && n < 3U; b++)
         if ((mask & (1U << b)) != 0U && base + b >= 32U && base + b < 1020U && (rnd() & 3U) == 0U)
             done[n++] = base + b;
