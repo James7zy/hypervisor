@@ -1,3 +1,4 @@
 PREEMPT: v1 ran
 PREEMPT: v0 observed v1
+PREEMPT: a vtimer pended while Active stays with v0 across a switch
 SVM HVC: done (x1=0x0)

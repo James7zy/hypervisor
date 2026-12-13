@@ -21,6 +21,13 @@
  * never ran: the controlled red in
  * docs/debug/2026-11-07-m11-d-preempt-controlled-red.md.
  *
+ * Then the vtimer on the shared pCPU: vCPU0 takes its timer by hand (IAR
+ * with IRQs masked, so LR0 is an Active hardware one), pends it again
+ * through GICR_ISPENDR0 -- a pending the physical PPI holds -- and spins
+ * masked while the tick runs vCPU1. vCPU1 must take no timer interrupt;
+ * back on vCPU0, the deactivate must bring the pended one, once, and not
+ * again after one more switch.
+ *
  * Run: make test-qemu-preempt   (in the `test` aggregate since slice D)
  */
 #include "../svm_lib.h"
@@ -33,7 +40,35 @@
 
 #define CANARY(i) ((unsigned long)0xD11E0000UL + (i))
 
+#define VTIMER_INTID 27U
+
 static volatile int v1_ran;
+static volatile int v1_gic;            /* vCPU1's interface is on */
+static volatile int v0_pended;         /* vCPU0 left a hand-pend behind */
+static volatile int v1_checked;        /* vCPU1 ran after that */
+static volatile int v0_took;           /* vCPU0 took it back */
+static volatile int v1_again;          /* vCPU1 ran once more after that */
+static volatile int g_t0, g_t1;        /* vtimer interrupts per vCPU */
+
+void svm_irq_handler(void)
+{
+    unsigned long iar, mpidr;
+
+    __asm__ volatile("mrs %0, ICC_IAR1_EL1" : "=r"(iar));
+    if ((iar & 0xFFFFFFUL) == VTIMER_INTID) {
+        __asm__ volatile("msr CNTV_CTL_EL0, %0\n\tisb" :: "r"(0UL));
+        __asm__ volatile("mrs %0, mpidr_el1" : "=r"(mpidr));
+        if ((mpidr & 0xFFUL) == 0UL)
+            g_t0++;
+        else
+            g_t1++;
+    }
+    if ((iar & 0xFFFFFFUL) != 1023UL) {
+        __asm__ volatile("msr ICC_EOIR1_EL1, %0" :: "r"(iar));
+        __asm__ volatile("msr ICC_DIR_EL1, %0"   :: "r"(iar));
+    }
+    __asm__ volatile("isb");
+}
 static volatile unsigned char v1_stack[0x4000] __attribute__((aligned(16), used));
 
 /* Compute-bound by design: after the marker, vCPU0 still has to be preempted
@@ -46,6 +81,16 @@ static void v1_main(void)
         __asm__ volatile("yield");
     svm_puts("PREEMPT: v1 ran\n");
     v1_ran = 1;
+    svm_gic_el1_init();
+    v1_gic = 1;
+    while (!v0_pended)
+        __asm__ volatile("yield");
+    for (unsigned long i = 0; i < V1_SPINS; i++)
+        __asm__ volatile("yield");      /* room for a stray timer here */
+    v1_checked = 1;
+    while (!v0_took)
+        __asm__ volatile("yield");
+    v1_again = 1;
     for (;;)
         __asm__ volatile("yield");
 }
@@ -93,5 +138,41 @@ void SVM_ENTRY _start(void)
         svm_done(1);
     }
     svm_puts("PREEMPT: v0 observed v1\n");
+
+    __asm__ volatile("msr daifset, #2\n\tisb");
+    svm_gic_el1_init();
+    volatile unsigned int *rd0 = (volatile unsigned int *)(0x080A0000UL + 0x10000UL);
+    unsigned long freq, tctl, iar;
+    rd0[0x100U / 4U] = 1U << VTIMER_INTID;            /* ISENABLER0 */
+    for (spins = V0_SPINS; !v1_gic && spins-- > 0; )
+        __asm__ volatile("yield");
+    __asm__ volatile("mrs %0, CNTFRQ_EL0" : "=r"(freq));
+    __asm__ volatile("msr CNTV_TVAL_EL0, %0" :: "r"(freq / 1000UL));
+    __asm__ volatile("msr CNTV_CTL_EL0, %0\n\tisb" :: "r"(1UL));
+    do
+        __asm__ volatile("isb\n\tmrs %0, CNTV_CTL_EL0" : "=r"(tctl));
+    while ((tctl & 4UL) == 0UL);
+    for (spins = V0_SPINS; (rd0[0x200U / 4U] & (1U << VTIMER_INTID)) == 0U && spins-- > 0; )
+        ;                                             /* listed in LR0 */
+    __asm__ volatile("mrs %0, ICC_IAR1_EL1" : "=r"(iar));
+    __asm__ volatile("msr CNTV_CTL_EL0, %0\n\tisb" :: "r"(0UL));
+    rd0[0x200U / 4U] = 1U << VTIMER_INTID;            /* ISPENDR0 */
+    v0_pended = 1;
+    for (spins = V0_SPINS; !v1_checked && spins-- > 0; )
+        __asm__ volatile("yield");                    /* the tick runs vCPU1 */
+    __asm__ volatile("msr ICC_EOIR1_EL1, %0" :: "r"(iar));
+    __asm__ volatile("msr ICC_DIR_EL1, %0" :: "r"(iar));
+    __asm__ volatile("msr daifclr, #2\n\tisb");
+    for (spins = V0_SPINS; g_t0 == 0 && spins-- > 0; )
+        ;
+    unsigned int took = g_t0;
+    v0_took = 1;
+    for (spins = V0_SPINS; !v1_again && spins-- > 0; )
+        __asm__ volatile("yield");      /* switched out and back: taken is taken */
+    for (volatile unsigned long i = 0; i < V1_SPINS; i++)
+        ;                                             /* room for a duplicate */
+    if (v1_checked && v1_again && (iar & 0xFFFFFFUL) == VTIMER_INTID &&
+        g_t1 == 0 && took == 1U && g_t0 == 1)
+        svm_puts("PREEMPT: a vtimer pended while Active stays with v0 across a switch\n");
     svm_done(0);
 }
