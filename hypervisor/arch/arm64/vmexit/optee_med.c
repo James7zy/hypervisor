@@ -7,7 +7,8 @@
  * core/arch/arm/include/sm/optee_smc.h; allow-list as Xen's
  * arch/arm/tee/optee.c). OP-TEE takes physical addresses, so a guest's
  * address must never reach it as given. Calls that carry no memory get
- * through with their argument registers cleared. CALL_WITH_ARG is copied
+ * through with their argument registers cleared (GET_THREAD_COUNT's answer
+ * capped at the calls a VM may have in flight here). CALL_WITH_ARG is copied
  * into a shadow page of the hypervisor's, each guest address in it turned
  * into the PA of the VM's own RAM; OP-TEE only ever sees the shadow, so
  * the guest cannot change what was checked. OP-TEE's RPCs go to the guest
@@ -28,6 +29,7 @@
 #define OPTEE_ENABLE_SHM_CACHE    OPTEE_FAST(11U)
 #define OPTEE_VM_CREATED          OPTEE_FAST(13U)
 #define OPTEE_VM_DESTROYED        OPTEE_FAST(14U)
+#define OPTEE_GET_THREAD_COUNT    OPTEE_FAST(15U)
 #define OPTEE_RETURN_FROM_RPC     0x32000003U
 #define OPTEE_CALL_WITH_ARG       0x32000004U
 
@@ -589,6 +591,13 @@ bool optee_mediate(u64 *x, u32 vm_id, const struct optee_port *port)
         forward(x, vm_id, fwd, false);
         if ((u32)x[0] == OPTEE_RETURN_OK)
             rpc_drop(vm_id, pair(x[1], x[2]));  /* a thread let its page go */
+        return true;
+    case OPTEE_GET_THREAD_COUNT:
+        /* no more than the calls a VM may have in flight here: Linux keeps
+         * one of them for its system calls (optee_cq_init) */
+        forward(x, vm_id, fwd, false);
+        if ((u32)x[0] == OPTEE_RETURN_OK && x[1] > OPTEE_CALLS)
+            x[1] = OPTEE_CALLS;
         return true;
     case OPTEE_GET_SHM_CONFIG:
         /* the reserved SHM is a physical range no VM has mapped */
