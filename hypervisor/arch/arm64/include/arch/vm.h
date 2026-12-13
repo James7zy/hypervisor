@@ -23,6 +23,14 @@ struct arch_regs {
 };
 
 #define SPSR_EL2_SS (1ULL << 21)
+#define PSTATE_NZCV (0xFULL << 28)
+#define PSTATE_DIT  (1ULL << 24)
+#define PSTATE_PAN  (1ULL << 22)
+#define PSTATE_SSBS (1ULL << 12)
+#define PSTATE_DAIF 0x3C0ULL
+#define PSTATE_EL1H 0x5ULL
+#define SCTLR_EL1_SPAN  (1ULL << 23)
+#define SCTLR_EL1_DSSBS (1ULL << 44)
 
 /* Past the instruction EL2 emulated. SS cleared: a guest stepping it takes
  * its step exception right after it (active-pending), not one instruction
@@ -31,6 +39,35 @@ static inline void guest_skip_insn(struct arch_regs *r)
 {
     r->elr_el2 += 4ULL;
     r->spsr_el2 &= ~SPSR_EL2_SS;
+}
+
+/* A synchronous exception taken to the guest's EL1, as KVM's
+ * enter_exception64: its offset from VBAR_EL1 by the mode it came from, */
+static inline u64 guest_exc_vector(u64 old)
+{
+    const u64 m = old & 0x1FULL;           /* PSTATE.M[4:0] */
+
+    if (m == PSTATE_EL1H)
+        return 0x200ULL;                   /* EL1h: current EL, SP_EL1 */
+    if (m == 0x4ULL)
+        return 0x000ULL;                   /* EL1t: current EL, SP_EL0 */
+    if ((m & 0x10ULL) == 0ULL)
+        return 0x400ULL;                   /* EL0, AArch64 */
+    return 0x600ULL;                       /* EL0, AArch32 */
+}
+
+/* and the PSTATE it enters with: EL1h, DAIF masked; NZCV, DIT and PAN kept,
+ * PAN set unless SCTLR_EL1.SPAN (RES1 without PAN), SSBS from
+ * SCTLR_EL1.DSSBS; SS, IL, UAO, BTYPE cleared. */
+static inline u64 guest_exc_pstate(u64 old, u64 sctlr_el1)
+{
+    u64 p = old & (PSTATE_NZCV | PSTATE_DIT | PSTATE_PAN);
+
+    if ((sctlr_el1 & SCTLR_EL1_SPAN) == 0ULL)
+        p |= PSTATE_PAN;
+    if ((sctlr_el1 & SCTLR_EL1_DSSBS) != 0ULL)
+        p |= PSTATE_SSBS;
+    return p | PSTATE_DAIF | PSTATE_EL1H;
 }
 
 #define VGIC_SPI_WORDS 16U   /* 1024 INTIDs */

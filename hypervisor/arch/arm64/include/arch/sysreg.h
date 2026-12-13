@@ -41,7 +41,7 @@ _Static_assert(HCR_EL2_GUEST_BASE == 0x804c2039ULL, "guest HCR baseline");
 
 /* CPTR_EL2, E2H=0: the RES1 bits [13:12] and [9:0], plus TTA (system-register
  * trace) and TAM (activity monitors): neither is switched per VM, so a guest
- * access traps to handle_sysreg_trap's read-as-zero / write-ignore default.
+ * access traps to handle_sysreg_trap's default, which UNDEFs it.
  * TFP and TCPAC clear: guest FP/SIMD runs untrapped (eager save/restore). */
 #define CPTR_EL2_TTA  (1ULL << 20)
 #define CPTR_EL2_TAM  (1ULL << 30)
@@ -100,9 +100,10 @@ static inline bool cpu_has_s2fwb(void)
  * trap -- registers of features EL2 does not switch, hidden by the ID
  * filter (SME, AIE, S1PIE, S1POE, S2POE, GCS, THE, PFAR, LS64, BRBE, SPE,
  * PMUv3p9). HAFGRTR_EL2 exists only with AMU, ID_AA64PFR0_EL1.AMU[47:44].
- * shortcut: the remaining FGT2-only ones (RASv2 ERXGSR, Debugv8p9 MDSELR,
- * STEP2, SPMU, PoPS, SRMASK) stay visible yet trap to the RAZ/WI default;
- * absent on QEMU 9.2.4 and RK3588. On an FGT2 core, cap or hide them. */
+ * shortcut: the remaining FGT2-only ones stay visible yet trap: RASv2
+ * ERXGSR, Debugv8p9 MDSELR, STEP2 and SPMU read as zero, SRMASK and PoPS
+ * UNDEF (handle_sysreg_trap's default); absent on QEMU 9.2.4 and RK3588.
+ * On an FGT2 core, cap or hide them. */
 #define FGT_EL2_INIT() do {                                                \
     const u64 fgt_ = (SYSREG_READ(S3_0_C0_C7_0) >> 56) & 0xFULL;          \
     if (fgt_ != 0ULL) {                                                   \

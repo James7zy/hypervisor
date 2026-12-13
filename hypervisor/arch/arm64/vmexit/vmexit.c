@@ -350,6 +350,18 @@ static void tvm_write(struct vcpu *v, u32 enc, u64 val)
     __asm__ volatile("isb");
 }
 
+/* The guest's EL1 takes an Undefined Instruction exception at the trapped
+ * instruction (EC 0, IL as trapped), as on a CPU without the register.
+ * The EL1 registers are still the guest's here. */
+static void inject_undef(struct arch_regs *regs, u64 esr)
+{
+    SYSREG_WRITE(ELR_EL1, regs->elr_el2);
+    SYSREG_WRITE(SPSR_EL1, regs->spsr_el2);
+    SYSREG_WRITE(ESR_EL1, esr & (1ULL << 25));
+    regs->elr_el2  = SYSREG_READ(VBAR_EL1) + guest_exc_vector(regs->spsr_el2);
+    regs->spsr_el2 = guest_exc_pstate(regs->spsr_el2, SYSREG_READ(SCTLR_EL1));
+}
+
 /*
  * Trapped GIC CPU-interface sysreg (EC=0x18). QEMU's ICH_HCR_EL2.TC=1 traps a
  * broader set than the architectural SGI generation registers: it also traps
@@ -368,10 +380,10 @@ static void tvm_write(struct vcpu *v, u32 enc, u64 val)
  * MDCR_EL2.TDA/TDOSA (MDCR_EL2_INIT): it shares CRn=0 with the ID group, so the
  * ID branch must check Op0 (MDSCR_EL1 read back ID_ISAR2_EL1). MDSCR_EL1, the
  * breakpoint/watchpoint pairs and the OS lock are each vCPU's (arch/vdebug.h);
- * the other debug registers (DCC, claim tags, MDRAR) take the default branch.
- * Trace (Op0=2 Op1=1, CPTR_EL2.TTA), AMU (Op1=3 CRn=13, CPTR_EL2.TAM) and
- * ERR* records (CRn=5, HCR_EL2.TERR) reach the default branch: read-as-zero,
- * write-ignored, logged -- none is switched per VM.
+ * the other debug registers (DCC, claim tags, MDRAR) take the default branch,
+ * read-as-zero and write-ignored, as do the ERR* records (CRn=5,
+ * HCR_EL2.TERR). Trace (Op0=2 Op1=1, CPTR_EL2.TTA), AMU (Op1=3 CRn=13,
+ * CPTR_EL2.TAM) and the other hidden features' registers UNDEF there.
  */
 static void handle_sysreg_trap(struct arch_regs *regs, u64 esr)
 {
@@ -569,11 +581,28 @@ static void handle_sysreg_trap(struct arch_regs *regs, u64 esr)
         if (wr)
             vgic_deactivate((u32)(val & 0xFFFFFFULL));
         break;
-    default:
-        printk("[hv] EC=0x18 unhandled sysreg cpu%u S%u_%u_C%u_C%u_%u %s\n",
+    default: {
+        /* Registers every CPU has read as zero and ignore writes: the debug
+         * registers vdebug does not shadow (Op0=2 except Op1=1, trace and
+         * BRBE), the RAS error records (ERRIDR_EL1 zero: no records) and
+         * the GIC CPU interface. Any other trapped one is of a feature the
+         * guest is told is absent (PMU, AMU, trace, BRBE, what FGT traps):
+         * UNDEF, as on a CPU without it. */
+        const bool gic = (op0 == 3U) && (op1 == 0U) && (crn == 12U);
+        const bool ras = (op0 == 3U) && (op1 == 0U) && (crn == 5U) &&
+                         (crm >= 3U) && (crm <= 5U);
+        const bool razwi = ((op0 == 2U) && (op1 != 1U)) || gic || ras;
+
+        printk("[hv] EC=0x18 unhandled sysreg cpu%u S%u_%u_C%u_C%u_%u %s%s\n",
                (unsigned)current_vcpu_id(), (unsigned)op0, (unsigned)op1,
-               (unsigned)crn, (unsigned)crm, (unsigned)op2, wr ? "wr" : "rd");
+               (unsigned)crn, (unsigned)crm, (unsigned)op2, wr ? "wr" : "rd",
+               razwi ? "" : " -> UNDEF");
+        if (!razwi) {
+            inject_undef(regs, esr);
+            return;
+        }
         break;
+    }
     }
     if (!wr && rt != 31U)
         regs->x[rt] = val;

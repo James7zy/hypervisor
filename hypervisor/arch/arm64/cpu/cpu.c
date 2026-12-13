@@ -29,8 +29,8 @@ void cpu_arch_init(void)
     /*
      * MDCR_EL2 (ADR-0017): guest PMU and debug-register accesses
      * trap to EL2. Self-hosted debug is each vCPU's shadow (arch/vdebug.h);
-     * the PMU lands in handle_sysreg_trap's default (logged, read-as-zero,
-     * writes dropped) and the ID filter reports it absent. Every pCPU
+     * the ID filter reports the PMU absent and handle_sysreg_trap's default
+     * makes its registers UNDEF at the guest's EL1. Every pCPU
      * (secondary.c).
      */
     MDCR_EL2_INIT();

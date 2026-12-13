@@ -4,12 +4,12 @@
 
 /*
  * what the guest must see as absent. A feature whose state EL2 does
- * not save, switch or emulate would either trap to read-as-zero on every
- * access (PMU: MDCR_EL2.TPM) or leak across VMs (trace, SPE, TRBE, BRBE,
+ * not save, switch or emulate would either UNDEF on every access (PMU:
+ * MDCR_EL2.TPM, handle_sysreg_trap's default) or leak across VMs (trace, SPE, TRBE, BRBE,
  * MPAM, AMU, MTE); SVE and SME trap through CPTR_EL2.TZ/TSM with no handler;
  * PAuth keys are not saved; the registers of GCS, THE, PFAR, LS64_ACCDATA
- * and S2POE are neither saved nor switched and trap to read-as-zero
- * through the zeroed fine-grained trap registers (FGT_EL2_INIT). Every
+ * and S2POE are neither saved nor switched and UNDEF through the zeroed
+ * fine-grained trap registers (FGT_EL2_INIT). Every
  * field here is unsigned, 0 = not implemented. Field positions: ARM
  * DDI0487, as in Linux arch/arm64/tools/sysreg.
  */
@@ -34,7 +34,8 @@ static const struct {
     { ID_ENC(7U, 3U), F(0) | F(4) | F(8) | F(16) | F(20) | F(24) },
 };
 
-/* ID_AA64DFR0_EL1's count field at lsb (pairs - 1), at most max pairs */
+/* the unsigned field at lsb capped at max - 1 (for DFR0's counts, which
+ * hold pairs - 1: at most max pairs) */
 static u64 count_cap(u64 v, u32 lsb, u32 max)
 {
     if (((v >> lsb) & 0xFULL) < max)
@@ -47,6 +48,13 @@ u64 id_reg_filter(u32 enc, u64 v)
     for (u32 i = 0; i < sizeof(id_hide) / sizeof(id_hide[0]); i++)
         if (id_hide[i].enc == enc)
             v &= ~id_hide[i].hide;
+    /* CSV2 at most 1: SCXTNUM_EL0/EL1 (CSV2_2) trap (HCR_EL2.EnSCXT clear)
+     * and UNDEF, as in KVM.
+     * shortcut: ID_AA64PFR1_EL1.CSV2_frac 2 (CSV2_1p2) also offers them and
+     * is not capped, as in KVM 6.12; 0 on QEMU 9.2.4 max and RK3588. Cap it
+     * at 1 when a target reports 2. */
+    if (enc == ID_ENC(4U, 0U))
+        v = count_cap(v, 56U, 2U);
     /* only the breakpoint and watchpoint pairs EL2 switches (vdebug);
      * the context-aware ones are the highest-numbered, so no more of them.
      * shortcut: a CPU with more than 6 breakpoints or 4 watchpoints (none

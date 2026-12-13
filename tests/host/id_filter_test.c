@@ -21,9 +21,14 @@ static void hides(u32 enc, u64 fields)
 
 int main(void)
 {
-    /* ID_AA64PFR0_EL1: SVE[35:32] MPAM[43:40] AMU[47:44]; GIC, FP, AdvSIMD,
-     * EL0-3 and RAS stay. */
-    hides(ID_ENC(4U, 0U), F(32) | F(40) | F(44));
+    /* ID_AA64PFR0_EL1: SVE[35:32] MPAM[43:40] AMU[47:44] hidden, CSV2[59:56]
+     * capped at 1; GIC, FP, AdvSIMD, EL0-3 and RAS stay. */
+    TEST_ASSERT(id_reg_filter(ID_ENC(4U, 0U), ALL) ==
+                ((ALL & ~(F(32) | F(40) | F(44) | F(56))) | (1ULL << 56)));
+    TEST_ASSERT(id_reg_filter(ID_ENC(4U, 0U), 0) == 0);
+    /* CSV2[59:56] at most 1: CSV2_2's SCXTNUM_ELx UNDEF */
+    TEST_ASSERT(id_reg_filter(ID_ENC(4U, 0U), 2ULL << 56) == (1ULL << 56));
+    TEST_ASSERT(id_reg_filter(ID_ENC(4U, 0U), 1ULL << 56) == (1ULL << 56));
     /* ID_AA64PFR1_EL1: MTE[11:8] MPAM_frac[19:16] SME[27:24] GCS[47:44]
      * THE[51:48] PFAR[63:60]; SSBS, NMI stay. */
     hides(ID_ENC(4U, 1U), F(8) | F(16) | F(24) | F(44) | F(48) | F(60));
