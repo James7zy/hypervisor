@@ -22,7 +22,8 @@
  *   - the query word then carries lifeline event 2 (guest reset) with
  *     sequence 1;
  *   - acting on it -- pause, reset, start a guest whose vCPUs are all OFF --
- *     boots it a third time, and its reset request arrives as sequence 2.
+ *     boots it a third time, and its reset request (SYSTEM_RESET2, warm)
+ *     arrives as sequence 2.
  *     Boot 2 programs its virtual GIC; boot 3 finds it at reset values.
  * The verdict rides in HC_GUEST_DONE: (x1=0x0) for VM0, (x1=0x100) for VM1's
  * first boot. Any mismatch fails the expect file.
@@ -34,6 +35,7 @@
 #include <hypercall.h>
 
 #define PSCI_SYSTEM_RESET 0x84000009UL
+#define PSCI_SYSTEM_RESET2_64 0xC4000012UL
 
 static int fails;
 
@@ -197,8 +199,13 @@ static void guest(void)
         gic_scribble();
     else
         line(1, "gic fresh ", (long)gic_fresh());
-    /* Restarted: ask to be reset; the Service VM hears it on the lifeline. */
-    svm_hvc(PSCI_SYSTEM_RESET, 0UL);
+    /* Restarted: ask to be reset; the Service VM hears it on the lifeline.
+     * Boot 3 asks through SYSTEM_RESET2's warm type, the reset no other
+     * scenario takes. */
+    if (boots == 0x12UL)
+        svm_hvc(PSCI_SYSTEM_RESET, 0UL);
+    else
+        svm_hvc(PSCI_SYSTEM_RESET2_64, 0UL);
     for (;;)
         __asm__ volatile("wfi");
 }
@@ -276,7 +283,9 @@ static void service(void)
     }
     wait_ms(200UL);
     line(0, "lifeline seq=", (long)HC_VM_QUERY_EVENT_SEQ(w));
-    expect(HC_VM_QUERY_EVENT_SEQ(w) == 2UL, "second lifeline");
+    /* boot 3 asked through SYSTEM_RESET2: still a guest reset (event 2) */
+    expect(HC_VM_QUERY_EVENT(w) == 2UL && HC_VM_QUERY_EVENT_SEQ(w) == 2UL,
+           "second lifeline");
 
     /* Destroy a STARTED VM: paused and quiesced first, then gone. */
     call("final destroy running rc=", HC_VM_DESTROY, HC_EBUSY);
