@@ -46,3 +46,7 @@ SVM: vCPU1 re-on
 SVM: SPI routed to OFF vCPU1 taken at its re-ON
 SVM: SPI kept in vCPU1's LR across CPU_OFF taken at its re-ON
 SVM: a vtimer pended while Active at CPU_OFF is not taken at the re-ON
+SVM: vCPU1 CPU_OFF with its vtimer armed
+SVM: the armed vtimer expired while vCPU1 was OFF
+SVM: a vtimer that expired while vCPU1 was OFF is not taken at the re-ON
+SVM: vCPU1's vtimer fires after a CPU_OFF that left it armed

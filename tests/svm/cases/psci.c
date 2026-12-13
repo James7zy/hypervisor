@@ -133,7 +133,9 @@ static void psci_secondary_main(void) __attribute__((used));
  * 11 blocking again; 12 SGI 7 taken; 13 go-block a third time; 14 blocking;
  * 15 SPI 43 taken; 16 SPI 44 pended for us; 17 it is listed here; 18 vCPU0
  * unpended it; 19 not taken after unmask; 20 SPI 46 pended; 21 acked here;
- * 22 vCPU0 deactivated it; 23 it reads inactive here; 5 go-off; 6 off done. */
+ * 22 vCPU0 deactivated it; 23 it reads inactive here; 5 go-off; 6 off done;
+ * 9 re-on done; 24 go off armed; 25 armed, CPU_OFF imminent; 26 the armed
+ * re-ON checked. */
 static void psci_secondary_main(void)
 {
     svm_puts("SVM: vCPU1 alive\n");
@@ -279,11 +281,55 @@ __asm__(
 
 static volatile int reon_done;
 static volatile unsigned long reon_ctx __attribute__((used));   /* x0 at re-ON entry */
+static volatile int reon_round;           /* 1: the CPU_ON after an armed OFF */
+static volatile int g_t1_stale;           /* vtimer taken at that re-ON, unarmed */
+
+static unsigned long cntvct(void)
+{
+    unsigned long t;
+
+    __asm__ volatile("isb\n\tmrs %0, CNTVCT_EL0" : "=r"(t));
+    return t;
+}
+
+static unsigned long cntfrq(void)
+{
+    unsigned long f;
+
+    __asm__ volatile("mrs %0, CNTFRQ_EL0" : "=r"(f));
+    return f;
+}
+
+/* Second re-ON: the vtimer vCPU1 left armed at its CPU_OFF expired while
+ * it was OFF. Nothing of it may arrive now, and a new deadline must still
+ * fire: the physical PPI must not be left Active by the expiry. */
+static void reon_armed_main(void) __attribute__((noreturn));
+static void reon_armed_main(void)
+{
+    volatile unsigned int *rd1 = (volatile unsigned int *)(0x080A0000UL + 0x20000UL + 0x10000UL);
+    unsigned long t0;
+
+    svm_gic_el1_init();
+    rd1[0x100U / 4U] = 1U << VTIMER_INTID;                /* ISENABLER0 */
+    __asm__ volatile("msr daifclr, #2\n\tisb");
+    for (t0 = cntvct(); cntvct() - t0 < cntfrq() / 500UL; )
+        ;                                                 /* 2 ms: a stray? */
+    g_t1_stale = g_t1_timer;
+    __asm__ volatile("msr CNTV_TVAL_EL0, %0" :: "r"(cntfrq() / 1000UL));
+    __asm__ volatile("msr CNTV_CTL_EL0, %0\n\tisb" :: "r"(1UL));
+    for (t0 = cntvct(); g_t1_timer == g_t1_stale && cntvct() - t0 < cntfrq() / 20UL; )
+        ;                                                 /* 1 ms, 50 ms bound */
+    sec_flag = 26;
+    for (;;)
+        __asm__ volatile("wfi");
+}
 
 static void reon_main(void) __attribute__((used));
 static void reon_main(void)
 {
     if (0) { reon_done = 1; }   /* silence unused if optimized away */
+    if (reon_round == 1)
+        reon_armed_main();
     /* OFF_SPI, routed here and made pending while this vCPU was OFF, has
      * waited for it: taken as soon as the interface is on. */
     svm_gic_el1_init();
@@ -292,8 +338,17 @@ static void reon_main(void)
         ;
     sec_flag = 9;                     /* SILENT: vCPU0 prints on observing
                                          the flag (interleave precedent) */
+    while (sec_flag != 24)
+        __asm__ volatile("yield");
+    /* go OFF with the vtimer armed and unmasked, 5 ms out: it expires
+     * while this vCPU is OFF and its pCPU idles. */
+    __asm__ volatile("msr daifset, #2\n\tisb");
+    __asm__ volatile("msr CNTV_TVAL_EL0, %0" :: "r"(cntfrq() / 200UL));
+    __asm__ volatile("msr CNTV_CTL_EL0, %0\n\tisb" :: "r"(1UL));
+    sec_flag = 25;
+    (void)svm_hvc(PSCI_CPU_OFF, 0);
     for (;;)
-        __asm__ volatile("wfi");
+        ;
 }
 
 extern char reon_entry[];      /* asm label below */
@@ -538,6 +593,29 @@ void SVM_ENTRY _start(void)
         ;                             /* room for a stray timer at vCPU1 */
     check(g_t1_ack == VTIMER_INTID && g_t1_timer == 0,
           "SVM: a vtimer pended while Active at CPU_OFF is not taken at the re-ON\n");
+
+    /* vCPU1 goes OFF again with its vtimer armed; it expires while OFF. */
+    sec_flag = 24;
+    check(wait_flag(25, 200000000UL), "SVM: vCPU1 CPU_OFF with its vtimer armed\n");
+    spins = 200000000UL;
+    do {
+        r = svm_hvc4(PSCI_AFFINITY_INFO_32, 1UL, 0UL, 0UL);
+    } while (r != PSCI_AFF_LEVEL_OFF && --spins);
+    /* the expiry lands in the OFF vCPU's LR0 (HW=1): its GICR_ISPENDR0
+     * shows it. Wait for it (50 ms bound), or the re-ON below proves
+     * nothing about an expiry left Active. */
+    volatile unsigned int *rd1x = (volatile unsigned int *)(0x080A0000UL + 0x20000UL + 0x10000UL);
+    unsigned int expired = 0U;
+    for (unsigned long t0 = cntvct(); expired == 0U && cntvct() - t0 < cntfrq() / 20UL; )
+        expired = (rd1x[0x200U / 4U] >> VTIMER_INTID) & 1U;
+    check(r == PSCI_AFF_LEVEL_OFF && expired == 1U,
+          "SVM: the armed vtimer expired while vCPU1 was OFF\n");
+    reon_round = 1;
+    r = svm_hvc4(PSCI_CPU_ON_64, 1UL, (unsigned long)reon_entry, 0UL);
+    check(r == 0 && wait_flag(26, 200000000UL) && g_t1_stale == 0,
+          "SVM: a vtimer that expired while vCPU1 was OFF is not taken at the re-ON\n");
+    check(g_t1_timer == 1,
+          "SVM: vCPU1's vtimer fires after a CPU_OFF that left it armed\n");
     /* (vCPU1 parks silently — its re-execution is proven by the flag.) */
 
     svm_done(0);
