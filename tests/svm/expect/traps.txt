@@ -1,6 +1,6 @@
 [hv] Hello from EL2
 SVM: launching VMID=
-SVM: TID3 MIDR forwarded (impl=0x41)
+SVM: MIDR_EL1 from VPIDR_EL2 (impl=0x41)
 SVM: timer woke
 SVM: wfi slept and woke (idle passthrough)
 SVM: wfe returned in place

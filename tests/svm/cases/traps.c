@@ -3,8 +3,9 @@
  * SVM case "traps" (m11-pre-a slice 3): the new HCR_EL2 trap set, made
  * observable in order:
  *
- *  1. midr_el1 read -- HCR.TID3 traps ID-group reads; the handler forwards
- *     a value whose top byte is the ARM implementer (0x41).
+ *  1. midr_el1 read -- never trapped: VPIDR_EL2 answers it, which EL2
+ *     sets from the pCPU's MIDR_EL1 (its reset value is UNKNOWN); the top
+ *     byte is the ARM implementer (0x41). TID3 is item 4's.
  *  2. wfi -- HCR.TWI traps it (QEMU: target/arm/tcg/op_helper.c
  *     check_wfx_trap reports ELR AT the instruction); the handler advances
  *     past it as a no-op. Reaching the next print proves the return path.
@@ -49,8 +50,8 @@ void svm_irq_handler(void)
 
 void SVM_ENTRY _start(void)
 {
-    svm_puts(midr_impl_ok() ? "SVM: TID3 MIDR forwarded (impl=0x41)\n"
-                            : "SVM: TID3 MIDR BAD\n");
+    svm_puts(midr_impl_ok() ? "SVM: MIDR_EL1 from VPIDR_EL2 (impl=0x41)\n"
+                            : "SVM: MIDR_EL1 BAD\n");
     /* alone on its pCPU, a bare wfi is not trapped -- it sleeps on
      * the hardware until an interrupt. Arm the virtual timer as the wake
      * source, then sleep. */
