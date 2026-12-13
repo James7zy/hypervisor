@@ -6,7 +6,7 @@
 - 风险：中。改动面是 vGIC / PSCI / ITS 里所有面向 guest 的 vCPU 上界；切片 1 不改任何 VM 的现有行为。
 - 时间盒：2026-12-13 至 2026-12-15（三天，参照 HSM per-VM consumers 与重启分批写回两个切片各一天的节奏）。
   到期未完成的部分记为已知缺口。
-- 状态：切片 1 完成（2026-12-13）；切片 2 未开始。
+- 状态：切片 1、切片 2 完成（2026-12-13）。
 
 ## 背景与决定
 
@@ -47,7 +47,22 @@ IROUTER / MAPC 的合法目标、SGI 广播掩码、affinity 超调用的 `nr_vc
 1. `VCPUS_PER_VM` 4，`SCHED_Q_MAX` 16（`sched.h` 的断言）；EL2 镜像余量由 Stage-2 表池移出镜像提供。
 2. `vpsci.c` 的 CPU_ON 认领改为 CAS（代码里的 shortcut 注明“VCPUS_PER_VM 增长时先做”）。
 3. DM 的 `GUEST_NR_VCPUS` 与 VM2 的放置给出 4 个 vCPU（affinity 超调用在切片 1 已接受 1..容量）。
-4. 验证：`make test-linux` 中 VM2 的 Linux 看到 4 个 CPU（`nproc`）并到 shell。
+4. 验证：`make test-linux` 中 VM2 以 `--cpu_affinity 2,3,2,3` 启动，Linux 的 `/sys/devices/system/cpu/online`
+   为 `0-3`（CPU 只有真正跑起来才上线），然后关机。
+
+实际落地（切片 2）：
+
+- 板级默认数量不变（都是 2，`GUEST_NR_VCPUS` 仍为 2）：门禁里多个场景用 `--cpu_affinity 3,2`，改默认会牵动它们。
+  4 个 vCPU 只经 `--cpu_affinity` 给出；DM 在 `vmctx.nr_vcpus` 记下 HSM 接受的个数，设备树按它生成 CPU 节点，
+  HSM 拒绝时保持 0（即配置的数量）。
+- CPU_ON 认领：`struct vcpu.on_claim`，CAS 0→1 后才写目标的寄存器；失败方答 ON_PENDING；状态发布或拒绝后释放。
+  没有引入新的 vCPU 状态：认领只在 CPU_ON 内部可见，调度器与状态机不需要知道。
+- `vgic_v3_mmio.h` 静态断言 `VCPUS_PER_VM <= NR_CPUS`：一个 VM 的重分发器帧必须落在 GICR 窗口里。
+- EL2 镜像：linux_smmu 结束于 0x40141000（表池已移出镜像）；RK3588 结束于 0x401e8000，仍在限制内。
+- 门禁镜像：门禁的 Service VM initramfs 里是预编译的 `/hyper-dm`，第一次门禁用的是旧 DM。旧 DM 的设备树只有
+  2 个 CPU、2 个 GICR 帧，而 hypervisor 把 `Last` 放在帧 3，Linux 走出映射范围，在 `gic_iterate_rdists` 崩溃。
+  因此按换镜像流程只替换 `/hyper-dm`：initramfs 由 04be9a5f 变为 af2e784d，其余条目逐字节不变；
+  develop 的 DM 构建与旧镜像里的二进制逐字节一致，可见只有设备树数量这一处差别。
 
 ## 验证
 
@@ -57,5 +72,7 @@ IROUTER / MAPC 的合法目标、SGI 广播掩码、affinity 超调用的 `nr_vc
 ## 不做
 
 - 每 VM 超过 4 个 vCPU、MPIDR 的 Aff1 及以上层级（Aff0 足够到 16）。
-- x86 后端的多于 2 个 vCPU：容量是公共的，x86 的配置写 2，行为不变；x86 上的 4 vCPU 另起。
+- x86 后端的多于 2 个 vCPU：容量是公共的，x86 的配置写 2；x86 DM 的 CPU 数仍是 `GUEST_NR_VCPUS`（ACPI / MP 表
+  只描述 2 个）。`HC_VM_SET_AFFINITY` 对 x86 也接受至多 4，guest 可能对表外的 APIC ID 发 SIPI，所以 `start_ap`
+  与 PSCI 一样先认领目标（关卡② 审查指出）。x86 上真正用到 4 vCPU 另起。
 - vCPU 热插拔、运行中改数量。
