@@ -75,6 +75,7 @@ void vgic_init(struct vcpu *vcpu)
     vcpu->arch.sgi_pending = 0;
     vcpu->arch.timer_ppi_active = false;   /* restore clears a dead owner's */
     vcpu->arch.timer_ppi_pend = false;     /* likewise its hand-pended one */
+    vcpu->arch.timer_ppi_masked = false;   /* and a dead owner's PPI 27 mask */
     for (u32 a = 0; a < 2U; a++)            /* clears asked of a dead list */
         for (u32 w = 0; w < 32U; w++)
             __atomic_store_n(&vcpu->arch.lr_clr[a][w], 0U, __ATOMIC_RELAXED);
@@ -754,6 +755,28 @@ void vgic_inject_spi(struct vcpu *target, u32 intid)
      * next guest starts with the sets cleared (vcpu_arch_destroy). */
 }
 
+/* The physical PPI 27 enable each pCPU last gave itself (true: masked), so
+ * a switch writes the redistributor only when the incoming vCPU differs.
+ * Only its own pCPU writes an entry, with EL2 IRQs masked; another pCPU
+ * may only unmask the physical PPI, so false always means enabled (a stale
+ * true costs one PPI that the handler masks again). */
+static bool vtimer_masked[CONFIG_NR_CPUS];
+
+/* v's PPI 27 mask, written through to pCPU `pcpu`: set when v's timer
+ * fires with its interface down, cleared when its guest enables PPI 27.
+ * shortcut: an enable written to v's frame from another pCPU while v is
+ * being switched in there may lose to that switch, leaving the PPI masked
+ * for v until v is next switched in (a re-pick after blocking is not one);
+ * v's own VM does that to itself only, and Linux enables PPI 27 on its own
+ * frame. */
+void vgic_vtimer_mask(struct vcpu *v, u32 pcpu, bool mask)
+{
+    __atomic_store_n(&v->arch.timer_ppi_masked, mask, __ATOMIC_RELAXED);
+    if (pcpu == current_vcpu_id())
+        vtimer_masked[pcpu] = mask;
+    gic_ppi_set_enable(pcpu, BOARD_VTIMER_IRQ, !mask);
+}
+
 /* Entry (vcpu_arch_load) and switch-in (vcpu_arch_resume). Remote publishers
  * only enqueue into the pending sets, so the shadows are
  * restored as saved and vgic_flush below picks up what arrived meanwhile. */
@@ -783,6 +806,16 @@ void vgic_restore(struct vcpu *vcpu)
                         vcpu->arch.timer_ppi_pend);
     gic_ppi_set_active(current_vcpu_id(), BOARD_VTIMER_IRQ,
                        vcpu->arch.timer_ppi_active);
+    {
+        const u32 c = current_vcpu_id();
+        const bool mask = __atomic_load_n(&vcpu->arch.timer_ppi_masked, __ATOMIC_RELAXED);
+
+        if (vtimer_masked[c] != mask) {      /* not the vCPU's flag: a remote
+                                              * unmask must not be undone */
+            vtimer_masked[c] = mask;
+            gic_ppi_set_enable(c, BOARD_VTIMER_IRQ, !mask);
+        }
+    }
     /* LR1..LR3: publishers only touch the pending sets, never these
      * shadows, so the shadow is the guest's last view. */
     SYSREG_WRITE(ICH_LR1_EL2,  vcpu->arch.ich_lr[1]);

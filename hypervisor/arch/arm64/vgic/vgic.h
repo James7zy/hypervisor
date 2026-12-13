@@ -62,6 +62,8 @@ u32  vgic_ppi_state(struct vcpu *v, bool active);
 void vgic_activate(u32 base, u32 mask);
 /* GICR_ISPENDR0 / ICPENDR0's vtimer bit on the current vCPU's own frame. */
 void vgic_vtimer_set_pending(struct vcpu *v, bool pending);
+/* v's physical PPI 27 mask (its timer fired with its interface down). */
+void vgic_vtimer_mask(struct vcpu *v, u32 pcpu, bool mask);
 u8   vgic_prio(struct vcpu *v, u32 intid);
 void vgic_lr_clear_asked(struct vcpu *v);
 u32  vgic_lr_clear_vcpu(struct vcpu *v, u32 base, u32 mask, bool active, u32 *done,

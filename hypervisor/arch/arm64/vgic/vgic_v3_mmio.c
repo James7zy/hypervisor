@@ -16,7 +16,7 @@
 #include <vm_config.h>
 #include <spinlock.h>
 #include <sched.h>               /* sched_wake */
-#include <gic_v3.h>              /* gic_ppi_set_enable (physical PPI rearm) */
+#include <gic_v3.h>
 #include <mmio.h>                /* struct mmio_access, mmio_handler_t, bus */
 #include "vgic_v3_mmio.h"
 #include "vgic_debug.h"
@@ -603,7 +603,7 @@ static void vgicr_write_sgi(u32 pcpu, struct vgicv3_redist *r, u64 off, u32 val,
          * fires before the guest's vGIC is up; here the guest's own enable
          * brings it back, by which point VENG1 is set. Idempotent on cpu0. */
         if (val & (1U << BOARD_VTIMER_IRQ))
-            gic_ppi_set_enable(pcpu, BOARD_VTIMER_IRQ, true);
+            vgic_vtimer_mask(&m->vcpu[cpu], pcpu, false);
         {
             u32 pend = __atomic_load_n(&m->vcpu[cpu].arch.sgi_pending,
                                        __ATOMIC_RELAXED);

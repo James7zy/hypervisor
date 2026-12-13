@@ -133,15 +133,16 @@ void el2_irq_handler(void)
              * core would never tick again. Instead: software-inject (HW=0) so
              * the vIRQ sits Pending in the LR for when the guest enables its
              * interface; deactivate the physical; and MASK the physical PPI at
-             * this cpu's redistributor to stop the storm. The guest's later
-             * write to its virtual PPI-27 enable re-enables the physical PPI
-             * (vgicr_write_sgi → gic_ppi_set_enable). */
+             * this cpu's redistributor to stop the storm -- for this vCPU
+             * only: vgic_restore applies each incoming vCPU's own mask. The
+             * guest's later write to its virtual PPI-27 enable re-enables the
+             * physical PPI (vgicr_write_sgi → vgic_vtimer_mask). */
             vgic_inject_sw(current_vcpu(), BOARD_VTIMER_IRQ,
                            vgic_prio(current_vcpu(), BOARD_VTIMER_IRQ));
             sched_wake(current_vcpu());   /* gate-1 R6: 4th entry point */
             gic_priority_drop(intid);
             gic_deactivate(intid);
-            gic_ppi_set_enable(current_vcpu_id(), BOARD_VTIMER_IRQ, false);
+            vgic_vtimer_mask(current_vcpu(), current_vcpu_id(), true);
         }
     } else if (intid == BOARD_VGIC_MAINT_IRQ) {
         /* EOI maintenance (M11 C T2): the guest deactivated an LR

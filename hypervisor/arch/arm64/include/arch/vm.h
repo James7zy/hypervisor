@@ -151,6 +151,11 @@ struct vcpu_arch {
      * here: set for this vCPU, cleared for any other; vgic_ppi_state
      * reads it back as GICR_ISPENDR0 bit 27. */
     bool timer_ppi_pend;
+    /* This vCPU's timer fired before its vGIC interface was up, so the
+     * physical PPI 27 is masked for it (irq_handler.c) until its guest
+     * enables PPI 27. The vCPU's, not the pCPU's: restore applies the
+     * incoming vCPU's, or one guest silences a co-resident's timer. */
+    bool timer_ppi_masked;
     /* GICD/GICR ICPENDR ([0]) and ICACTIVER ([1]) writes another vCPU made
      * while this one was its pCPU's current vCPU (bit n of word w: INTID
      * 32w + n). Only that pCPU writes its live list registers, so it
