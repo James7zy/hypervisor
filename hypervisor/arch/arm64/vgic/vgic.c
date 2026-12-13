@@ -574,9 +574,9 @@ static u32 lr_state_bits(struct vcpu *v, u32 base, u64 st)
 /* GICD_ISPENDR / ISACTIVER word `idx` of VM m (SPIs idx*32..+31), under
  * its vgic_lock: the copies waiting in pending sets, the list registers,
  * and for a passthrough SPI a physical pending EL2 has not yet taken.
- * shortcut: a vCPU running on another pCPU is read from the list
- * registers it last saved, so a read may lag that vCPU by one exit; ask
- * its pCPU when a guest polls another CPU's state in a tight loop. */
+ * A vCPU running on another pCPU is read from the list registers it last
+ * saved: the MMIO read asks that pCPU to flush (state_asked), so one read
+ * may lag but a poll catches up after one kick. */
 u32 vgic_spi_state(struct vm *m, u32 idx, bool active)
 {
     u32 base = idx * 32U;
@@ -609,7 +609,11 @@ u32 vgic_spi_state(struct vm *m, u32 idx, bool active)
 /* GICR_ISPENDR0 / ISACTIVER0 of vCPU v (its SGIs and PPIs): SGIs still
  * queued, and its list registers -- the same rules as vgic_spi_state --
  * and a vtimer pended by hand while Active, whose pending the physical PPI
- * holds (timer_ppi_pend). */
+ * holds (timer_ppi_pend).
+ * shortcut: the MMIO read's flush (state_asked) re-saves LR1..3 only, so
+ * PPI 27 in LR0 of a vCPU running elsewhere stays as last switched out;
+ * Linux reads PPI state on its own frame only. Save LR0 in vgic_flush too
+ * if a guest polls another CPU's vtimer state. */
 u32 vgic_ppi_state(struct vcpu *v, bool active)
 {
     u32 word = active ? 0U

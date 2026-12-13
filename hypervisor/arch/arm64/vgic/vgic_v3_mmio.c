@@ -190,6 +190,25 @@ void vgic_vm_reprio(struct vm *m, u32 mask)
     }
 }
 
+/* A read of pending or active state sees a vCPU current on another pCPU
+ * through the list registers it last saved (vgic_spi_state): ask those of
+ * `only` (bit = idx) to flush, which saves them again, so a guest polling
+ * the state -- Linux's synchronize_irq polls ISACTIVER -- sees it at most
+ * one kick late, not until that vCPU happens to exit. */
+static u32 state_asked(struct vm *m, u32 only)
+{
+    u32 a = 0U;
+
+    for (u32 i = 0; i < (u32)VCPUS_PER_VM; i++) {
+        struct vcpu *v = &m->vcpu[i];
+
+        if ((only & (1U << i)) != 0U && v != current_vcpu() &&
+            __atomic_load_n(&v->state, __ATOMIC_ACQUIRE) != VCPU_OFF)
+            a |= 1U << i;
+    }
+    return a;
+}
+
 static void vgic_post_run(struct vgic_post *p)
 {
     if (p->drain != NULL) {
@@ -466,10 +485,15 @@ static int vgicd_mmio_handler(struct mmio_access *acc, void *ctx)
         goto out;
     }
 
-    if (acc->is_write)
+    if (acc->is_write) {
         vgicd_write(d, acc->offset, (u32)acc->data, acc->size, m, &post);
-    else
+    } else {
         acc->data = vgicd_read(m, d, acc->offset, acc->size);
+        /* I{S,C}PENDR, I{S,C}ACTIVER past word 0 (SGIs/PPIs: RES0) */
+        if (acc->offset >= VGICD_ISPENDR_BASE && acc->offset <= VGICD_ICACTIVER_END &&
+            (acc->offset & 0x7CU) != 0U)
+            post.asked = state_asked(m, (1U << VCPUS_PER_VM) - 1U);
+    }
 out:
     spin_unlock(&m->arch.vgic_lock);
     vgic_post_run(&post);
@@ -748,6 +772,8 @@ static int vgicr_mmio_handler(struct mmio_access *acc, void *ctx)
     } else {
         acc->data = sgi ? vgicr_read_sgi(&m->vcpu[cpu], r, off, acc->size)
                         : vgicr_read_rd(m, r, cpu, off, acc->size);
+        if (sgi && (off & ~0x183ULL) == VGICR_ISPENDR0)   /* I{S,C}PENDR0, I{S,C}ACTIVER0 */
+            post.asked = state_asked(m, 1U << cpu);
     }
     spin_unlock(&m->arch.vgic_lock);
     vgic_post_run(&post);
