@@ -43,6 +43,7 @@
 #define VTIMER_INTID    27U
 #define OFF_SPI         41U   /* left in vCPU1's LR when it goes off */
 #define SELF_SPI        42U   /* the same, but still routed to vCPU1 */
+#define EN_SPI          43U   /* pended disabled at blocked vCPU1, then enabled */
 #define GICD            0x08000000UL
 #define RET_INVALID_PARAMETERS  (~1UL)   /* -2 */
 
@@ -86,6 +87,9 @@ void svm_irq_handler(void)
     if (intid == 7U)                   /* pended through vCPU1's GICR frame */
         sec_flag = 12;
 
+    if (intid == EN_SPI)               /* enabled by vCPU0 while we blocked */
+        sec_flag = 15;
+
     if (intid == VTIMER_INTID) {
         unsigned long mpidr;
 
@@ -118,7 +122,8 @@ static void psci_secondary_main(void) __attribute__((used));
 /* Flag protocol (B2 T5): 1 alive; 2 go-block (vCPU0 → vCPU1);
  * 3 blocking-imminent (vCPU1 → vCPU0, right before the blocking wfi);
  * 4 SGI taken (handler → vCPU0); 10 go-block again (vCPU0 → vCPU1);
- * 11 blocking again; 12 SGI 7 taken; 5 go-off (vCPU0 → vCPU1); 6 off done. */
+ * 11 blocking again; 12 SGI 7 taken; 13 go-block a third time; 14 blocking;
+ * 15 SPI 43 taken; 5 go-off (vCPU0 → vCPU1); 6 off done. */
 static void psci_secondary_main(void)
 {
     svm_puts("SVM: vCPU1 alive\n");
@@ -141,6 +146,19 @@ static void psci_secondary_main(void)
         ;
     sec_flag = 11;
     (void)svm_hvc4(PSCI_CPU_SUSPEND_32, 0UL, 0UL, 0UL);
+    /* And a third time: vCPU0 pends SPI 43 to us disabled, then enables it.
+     * Pending it wakes us already (a spurious return, as PSCI allows):
+     * suspend again until it is taken, IRQs masked from the check to the
+     * call so a delivery in between cannot leave us suspended. */
+    while (sec_flag != 13)
+        ;
+    sec_flag = 14;
+    do {
+        __asm__ volatile("msr daifset, #2\n\tisb");
+        if (sec_flag == 14)
+            (void)svm_hvc4(PSCI_CPU_SUSPEND_32, 0UL, 0UL, 0UL);
+        __asm__ volatile("msr daifclr, #2\n\tisb");
+    } while (sec_flag == 14);
     while (sec_flag != 5)
         ;
     __asm__ volatile("msr daifset, #2; isb");
@@ -365,6 +383,29 @@ void SVM_ENTRY _start(void)
     *(volatile unsigned int *)(0x080A0000UL + 0x20000UL + 0x10000UL + 0x200UL) = 1U << 7;
     check(wait_flag(12, 200000000UL),
           "SVM: GICR_ISPENDR0 on vCPU1's frame woke it blocked\n");
+
+    /* An SPI routed to blocked vCPU1, pending but disabled, must not be
+     * taken; the GICD_ISENABLER write must deliver it, waking vCPU1 from
+     * its re-suspend: the refill reaches every vCPU. */
+    {
+        unsigned int bit = 1U << (EN_SPI - 32U);
+
+        *(volatile unsigned long *)(GICD + 0x6000UL + 8UL * EN_SPI) = 1UL;
+        *(volatile unsigned int *)(GICD + 0x084UL) |= bit;    /* IGROUPR1 */
+        *(volatile unsigned int *)(GICD + 0x184UL) = bit;     /* ICENABLER1 */
+        sec_flag = 13;
+        check(wait_flag(14, 200000000UL), "SVM: vCPU1 blocking a third time\n");
+        for (volatile unsigned long i6 = 0; i6 < 50000000UL; i6++)
+            ;                         /* let pCPU1 reach its blocked idle */
+        *(volatile unsigned int *)(GICD + 0x204UL) = bit;     /* ISPENDR1 */
+        for (volatile unsigned long i7 = 0; i7 < 20000000UL; i7++)
+            ;                         /* vCPU1 wakes and suspends again */
+        check(sec_flag == 14UL,
+              "SVM: a disabled SPI pending for vCPU1 was not taken\n");
+        *(volatile unsigned int *)(GICD + 0x104UL) = bit;     /* ISENABLER1 */
+        check(wait_flag(15, 200000000UL),
+              "SVM: GICD_ISENABLER woke blocked vCPU1 with its SPI\n");
+    }
 
     /* Release vCPU1: it CPU_OFFs ITSELF; vCPU0 must survive that. */
     sec_flag = 5;

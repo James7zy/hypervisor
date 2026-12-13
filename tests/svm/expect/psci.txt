@@ -35,6 +35,9 @@ SVM: vCPU1 took the SGI
 SVM: SGI woke blocked vCPU1
 SVM: vCPU1 blocking again
 SVM: GICR_ISPENDR0 on vCPU1's frame woke it blocked
+SVM: vCPU1 blocking a third time
+SVM: a disabled SPI pending for vCPU1 was not taken
+SVM: GICD_ISENABLER woke blocked vCPU1 with its SPI
 SVM: CPU_ON(vCPU1) re-ON == SUCCESS
 SVM: CPU_ON_32 ignored the upper halves
 SVM: vCPU1 re-on
