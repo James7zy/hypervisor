@@ -30,5 +30,6 @@ SVM: launching VMID=
 [svm] vtimer pended while Active reads pending, and GICR_ICPENDR0 takes it back
 [svm] GICR_ICPENDR0 clears a hand-pended vtimer
 [svm] GICR_ICPENDR0 clears a listed vtimer, which fires again after
+[svm] ICC_SGI0R/ASGI1R raise no Group 1 SGI, ICC_SGI1R does
 [svm] signalling HVC done
 SVM HVC: done

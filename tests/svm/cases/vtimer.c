@@ -25,7 +25,9 @@
  * made Active by hand filling the list registers, the guest's DIR on SPI 40
  * lets a waiting SGI 6 in at once, and the vtimer pended by hand through
  * GICR_ISPENDR0 arrives, also while it is Active, and GICR_ICPENDR0
- * takes it back, also once EL2 has listed it from the timer's line. Then
+ * takes it back, also once EL2 has listed it from the timer's line. Last,
+ * ICC_SGI0R_EL1 and ICC_ASGI1R_EL1 raise Group 0 SGIs only (DS=1): SGI 10,
+ * Group 1 here, must come from neither, and from ICC_SGI1R_EL1 once. Then
  * HVC HC_GUEST_DONE.
  *
  * Before the priority steps, SPI 40 routed to this vCPU: made pending by
@@ -546,6 +548,21 @@ void SVM_ENTRY _start(void)
         ;                                   /* room for a late duplicate */
     if (tlisted != 0U && tdrop && tnone && g_timer == tp + 1U)
         svm_puts("[svm] GICR_ICPENDR0 clears a listed vtimer, which fires again after\n");
+
+    unsigned int g0before = g_sgin[10];
+    const unsigned long sgi10 = (10UL << 24) | (1UL << (aff & 0xFUL));
+    __asm__ volatile("msr S3_0_C12_C11_7, %0\n\tisb" :: "r"(sgi10));   /* ICC_SGI0R_EL1 */
+    __asm__ volatile("msr S3_0_C12_C11_6, %0\n\tisb" :: "r"(sgi10));   /* ICC_ASGI1R_EL1 */
+    for (volatile unsigned long i = 0; i < 2000000UL; i++)
+        ;                                   /* room for a wrong delivery */
+    unsigned int g0none = g_sgin[10] == g0before;
+    __asm__ volatile("msr ICC_SGI1R_EL1, %0\n\tisb" :: "r"(sgi10));
+    for (unsigned long spins = 200000000UL; g_sgin[10] == g0before && --spins; )
+        ;
+    for (volatile unsigned long i = 0; i < 2000000UL; i++)
+        ;
+    if (g0none && g_sgin[10] == g0before + 1U)
+        svm_puts("[svm] ICC_SGI0R/ASGI1R raise no Group 1 SGI, ICC_SGI1R does\n");
 
     svm_puts("[svm] signalling HVC done\n");
     svm_done(0);

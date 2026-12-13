@@ -72,13 +72,16 @@ static void reset(void)
     memset(flushes, 0, sizeof(flushes));
 }
 
-/* vm[i].vcpu[j], running on its own pCPU, writes ICC_SGI1R_EL1 = v */
-static void send(u32 i, u32 j, u64 v)
+/* vm[i].vcpu[j], running on its own pCPU, writes ICC_SGI1R_EL1 = v (g1),
+ * or ICC_SGI0R_EL1 / ICC_ASGI1R_EL1 (!g1) */
+static void send_g(u32 i, u32 j, u64 v, bool g1)
 {
     percpu[0].cur_vcpu = &vm[i].vcpu[j];
     percpu[0].cpu_id = cfg[i].vcpu_pcpu[j];
-    vgic_sgi_trap(v);
+    vgic_sgi_trap(v, g1);
 }
+
+static void send(u32 i, u32 j, u64 v) { send_g(i, j, v, true); }
 
 #define SGI(intid, list)   (((u64)(intid) << 24) | (u64)(list))
 #define AFF1(a)            ((u64)(a) << 16)
@@ -133,6 +136,17 @@ static void directed(void)
     TEST_ASSERT(v0->arch.sgi_pending == 0x00D1U);
     vgic_sgi_clear_pending(v0, 0x0081U);
     TEST_ASSERT(v0->arch.sgi_pending == 0x0050U);
+
+    /* SGI0R / ASGI1R raise only what the target has in Group 0 */
+    reset();
+    vm[0].arch.vgicr[1].igroupr0 = 0xFFFFU & ~(1U << 6);   /* SGI 6: Group 0 */
+    send_g(0, 0, SGI(5, 0x2), false);
+    TEST_ASSERT(vm[0].vcpu[1].arch.sgi_pending == 0U && kicks[1] == 0U && wakes[0][1] == 0U);
+    send_g(0, 0, SGI(6, 0x2), false);
+    TEST_ASSERT(vm[0].vcpu[1].arch.sgi_pending == 1U << 6 && kicks[1] == 1U);
+    send(0, 0, SGI(5, 0x2));                       /* SGI1R: either group */
+    TEST_ASSERT(vm[0].vcpu[1].arch.sgi_pending == ((1U << 5) | (1U << 6)));
+    vm[0].arch.vgicr[1].igroupr0 = 0U;
 }
 
 /* Random writes from random vCPUs, checked against the register decoded
@@ -147,6 +161,7 @@ static void fuzz(void)
         u32 i = (u32)(r & 1U), j = (u32)((r >> 1) & 1U);
         u64 v = rnd();
         u32 want = 0;
+        const bool g1 = (r & 0x100U) == 0U;
 
         if ((r & 0x30U) != 0U)               /* mostly the fields Linux uses */
             v &= (r & 0x40U) ? (0xFULL << 24 | 0xFFFFULL | IRM) : (0xFULL << 24 | 0x3ULL);
@@ -165,19 +180,22 @@ static void fuzz(void)
             for (u32 b = 0; b < (u32)VCPUS_PER_VM; b++)
                 vm[a].vcpu[b].arch.sgi_pending = (rnd() & 1U) ? 0U : (u32)rnd() & 0xFFFFU;
         for (u32 a = 0; a < (u32)NR_VMS; a++)
-            for (u32 b = 0; b < (u32)VCPUS_PER_VM; b++)
+            for (u32 b = 0; b < (u32)VCPUS_PER_VM; b++) {
                 pend[a][b] = vm[a].vcpu[b].arch.sgi_pending;
+                vm[a].arch.vgicr[b].igroupr0 = (u32)rnd();
+            }
         memcpy(w, wakes, sizeof(w));
         memcpy(f, flushes, sizeof(f));
         memcpy(k, kicks, sizeof(k));
 
-        send(i, j, v);
+        send_g(i, j, v, g1);
 
         u32 kicked = 0;
 
         for (u32 a = 0; a < (u32)NR_VMS; a++)
             for (u32 b = 0; b < (u32)VCPUS_PER_VM; b++) {
-                bool t = a == i && (want & (1U << b)) != 0U;
+                bool t = a == i && (want & (1U << b)) != 0U &&
+                         (g1 || (vm[a].arch.vgicr[b].igroupr0 & (1U << intid)) == 0U);
                 u32 exp = pend[a][b] | (t ? 1U << intid : 0U);
 
                 if (vm[a].vcpu[b].arch.sgi_pending != exp)
