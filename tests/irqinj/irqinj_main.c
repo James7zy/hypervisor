@@ -5,7 +5,11 @@
  * VM1 also starts its vCPU1 and routes 43/44 there through
  * GICD_IROUTER; VM0 never starts its secondary.
  * VM0 holds VM1's line 46 high, then low: a level line is
- * delivered again after each guest EOI while high, and stops once low. */
+ * delivered again after each guest EOI while high, and stops once low.
+ * At the sixth passthrough delivery VM1 fills its three list registers
+ * with Active ones (the HW-linked line plus 40/41 by ISACTIVER), queues a
+ * self-SGI and deactivates the HW-linked one by DIR (EOImode=1): the SGI
+ * must be listed on return from that DIR. */
 typedef unsigned int u32;
 typedef unsigned long u64;
 
@@ -83,6 +87,30 @@ static volatile u32 pt_discard;
 static volatile u32 cpu1_up;
 static volatile u32 lvl_n;     /* level-line deliveries */
 
+/* Sixth passthrough delivery: the SGI queued behind three Active slots is
+ * listed as soon as DIR frees the HW-linked one (ICC_HPPIR1_EL1 reads the
+ * list registers only). Returns the INTIDs seen before and after. */
+static u32 pt_dir_refill(u64 iar)
+{
+    u32 bits = (1U << (INJ_INTID % 32U)) | (1U << (INJ_INTID_B % 32U));
+    u32 before, after;
+
+    w32(GICD + 0x300U + (INJ_INTID / 32U) * 4U, bits);   /* ISACTIVER1 */
+    WRITE(icc_sgi1r_el1, ((u64)SELF_SGI << 24) | 1U);    /* queued: no free LR */
+    __asm__ volatile("isb" ::: "memory");
+    before = (u32)READ(icc_hppir1_el1) & 0xffffffU;
+    WRITE(icc_ctlr_el1, 2);                              /* EOImode=1 */
+    __asm__ volatile("isb" ::: "memory");
+    WRITE(icc_eoir1_el1, iar);                           /* priority drop */
+    WRITE(icc_dir_el1, iar);                             /* deactivate */
+    __asm__ volatile("isb" ::: "memory");
+    after = (u32)READ(icc_hppir1_el1) & 0xffffffU;
+    WRITE(icc_ctlr_el1, 0);
+    w32(GICD + 0x380U + (INJ_INTID / 32U) * 4U, bits);   /* ICACTIVER1 */
+    __asm__ volatile("isb" ::: "memory");
+    return (before << 16) | after;
+}
+
 static void irqinj_fail(const char *s)
 {
     marker(s);
@@ -101,7 +129,8 @@ void irqinj_irq_handler(void)
     } else if (id == PT_VIRT) {
         /* the physical SPI, hardware-linked. Report where it
          * landed; after the second one, send the line to vCPU0. The EOI
-         * below deactivates it, which must free the physical SPI. */
+         * below deactivates it, which must free the physical SPI (the
+         * sixth by DIR instead, in pt_dir_refill). */
         u32 n = ++pt_n;
 
         puts("IRQINJ VM1 pt cpu");
@@ -114,6 +143,21 @@ void irqinj_irq_handler(void)
         if (n == 3U)                  /* resend it, as Linux's retrigger */
             w32(GICD + 0x200U + (PT_VIRT / 32U) * 4U, 1U << (PT_VIRT % 32U));
         pt_discard = n == 4U;
+        if (n == 6U) {
+            u32 r = pt_dir_refill(iar);
+
+            if (r == ((1023U << 16) | SELF_SGI))
+                puts("IRQINJ VM1 pt DIR listed the queued SGI\n");
+            else {
+                puts("IRQINJ VM1 pt DIR hppir ");
+                decimal(r >> 16);
+                puts(" -> ");
+                decimal(r & 0xffffU);
+                puts("\n");
+                irqinj_fail("FAIL pt DIR refill");
+            }
+            return;                    /* EOIR and DIR done above */
+        }
     } else if ((READ(mpidr_el1) & 0xffU) == 1U) {
         if (id == CPU1_INTID || id == MOVED_INTID)
             got1 |= 1U << (id - CPU1_INTID);
@@ -337,7 +381,8 @@ void irqinj_main(void)
     marker("pt released");
     /* Bound again, edge-triggered this time: the pending state just set on
      * the released line is no one's, so the new binding must not take it;
-     * a new edge it must, once, deactivated through the HW link. */
+     * a new edge it must, once, deactivated by VM1's DIR (EL2's
+     * gic_deactivate). */
     if (pt_assign(PT_PHYS, PT_VIRT, 0) != 0)
         irqinj_fail("FAIL pt reassign");
     delay_ms(300);
@@ -445,6 +490,8 @@ void irqinj_main(void)
         if (lvl_n == n)
             break;
     }
+    if (sgis != 2U)                    /* the first one, and pt_dir_refill's */
+        irqinj_fail("FAIL pt DIR sgi lost");
     marker("level quiet");
 #endif
     idle();

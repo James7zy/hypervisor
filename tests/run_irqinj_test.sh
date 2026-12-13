@@ -74,6 +74,7 @@ wait_marker 'IRQINJ VM0 pt rerouted'
 wait_marker 'IRQINJ VM0 pt released'
 wait_marker 'IRQINJ VM0 pt reassigned'
 wait_marker 'IRQINJ VM1 pt cpu0 n=6'
+wait_marker 'IRQINJ VM1 pt DIR listed the queued SGI'
 wait_marker 'IRQINJ VM0 pt released again'
 # n=6 must be the pend after the rebind, not the one left on the released
 # line: that would land in the 300 ms before 'pt reassigned'.
