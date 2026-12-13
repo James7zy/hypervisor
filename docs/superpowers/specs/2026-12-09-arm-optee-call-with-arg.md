@@ -32,7 +32,7 @@ RPC 共享内存（`RPC_ALLOC` / `RPC_FREE` / `RPC_CMD`，OP-TEE 向正常世界
   多于线程数的调用只能等，guest 收到 `ETHREAD_LIMIT` 也是同样地等；而 `linux_smmu` 构建的镜像到 Service VM RAM（`0x40200000`）
   只剩约 35 KB，8 个槽（64 KB）门禁里链接失败，4 个加上对齐也放不下。
   `shortcut:` 槽在镜像里、每次调用至多 1 个 NONCONTIG 参数、每个至多 511 页（2 MB）——OP-TEE 线程更多时把影子页改从页池取，
-  注册更大的缓冲区时链接多张页表页。
+  注册更大的缓冲区时链接多张页表页（已由 [页表页链](2026-12-13-arm-optee-list-chain.md) 补上，至多 `OPTEE_LIST_PAGES` = 4 张）。
 - **D4 参数翻译规则**（任何一条不满足：不转发，回 `EBADADDR`）：
   - 参数结构：`(ipa & 0xFFF) + 32 + 32 × num_params ≤ 4096`（不跨页），所在页是 RAM；
   - VALUE、RMEM、NONE：原样（RMEM 的 cookie 由 OP-TEE 按客户端分区核对）；
