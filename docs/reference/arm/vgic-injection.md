@@ -127,8 +127,10 @@ sequenceDiagram
 
 例外是 secondary 启动早期 `ICH_VMCR_EL2.VENG1 == 0`：guest 还不能接收 Group 1
 虚拟 IRQ，不能让 HW 链接永远卡在 Active。因此改用 LR0 软件 pending，同时 drop、
-deactivate 并屏蔽物理 PPI。guest 之后写虚拟 PPI-27 enable 时，
-`vgicr_write_sgi → gic_ppi_set_enable()` 重新启用物理 PPI。
+deactivate 并屏蔽物理 PPI。屏蔽记在这个 vCPU 上（`timer_ppi_masked`，`vgic_vtimer_mask`），
+`vgic_restore` 按切入 vCPU 自己的值写物理 enable（按 pCPU 缓存，状态不变时不写），
+共享 pCPU 的其它 vCPU 不受影响。guest 之后写虚拟 PPI-27 enable 时，
+`vgicr_write_sgi → vgic_vtimer_mask()` 清掉屏蔽、重新启用物理 PPI；fresh load 也清掉。
 
 ## 4. SPI：锁、发布与跨核通知
 
