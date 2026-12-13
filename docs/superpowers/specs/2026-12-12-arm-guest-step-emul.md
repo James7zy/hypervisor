@@ -33,4 +33,5 @@ SGI、GIC 系统寄存器、默认分支），`data_abort_mmio.c` 2 处（MMIO �
 ## 不做
 
 - arm64 目前没有向 EL1 注入异常的路径（abort/undef 注入）；以后加的话，同样要清 SPSR_EL2.SS（照 KVM `enter_exception64`）。
+  > 已由 [UNDEF 注入](2026-12-13-arm-sysreg-undef.md) 补上：`guest_exc_pstate` 的新 PSTATE 不带 SS。
 - x86 后端的同类缺口（[hv053a](2026-12-02-hv053a-x86-pio-vuart-design.md) 里 RFLAGS.TF 的单步 #DB）不在本片。

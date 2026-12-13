@@ -7,6 +7,7 @@
 ## 背景与决定
 
 FGT 寄存器写 0 之后，其中的 nXXX 位会把对应特性的寄存器陷入 EL2，落进默认分支（读 0、写丢弃）。
+> 2026-12-13 起默认分支对这些寄存器注入 UNDEF，见 [UNDEF 注入](2026-12-13-arm-sysreg-undef.md)。
 上一片列出：GCS、THE、PFAR、LS64_ACCDATA、S2POE 这几项没被 ID filter 隐藏。
 guest 看到它们存在就可能去用，而它们的寄存器 EL2 既不保存也不切换，读写还会被默默吞掉。
 
