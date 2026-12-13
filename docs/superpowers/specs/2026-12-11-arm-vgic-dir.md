@@ -20,7 +20,7 @@
   1. `ICH_VMCR_EL2.VEOIM == 0`：直接返回。EOIR 已经 deactivate，架构上此时写 DIR 是 UNPREDICTABLE。
   2. 读 LR0..LR3，由纯函数 `vgic_lr_deactivate`（放在 `vgic_lr_place.c`，host 可测）找到保存该 vINTID 且带 Active 的槽，清 Active（Active→Invalid，Active+Pending→Pending）。找不到就什么都不做：deactivate 一个不在 active 状态的中断没有效果。
   3. 写回该 LR。若 `LR.HW=1`，再用 `gic_deactivate(pINTID)` 释放物理中断，例如 vtimer 的 PPI 27、直通 SPI。这一步就是硬件在 EOImode=0 下经 LR 链接自动做的事。
-  4. 调 `vgic_flush`：槽上若带 EOI，硬件本来会发 EOI maintenance，现在这个事件被 trap 吃掉了，所以由这里完成补位和电平重采样。
+  4. 调 `vgic_flush`：槽上若带 EOI，硬件本来会发 EOI maintenance，现在这个事件被 trap 吃掉了，所以由这里完成补位和电平重采样。（更正：第 3 步写回的 LR 是 Invalid 且带 EOI，这本身就让 `ICH_EISR_EL2` 置位、发出 EOI maintenance，事件并没有被吃掉；对软件槽，这里的 flush 与 maintenance 互为备份，见 [DIR 去激活用例一片](2026-12-13-arm-vgic-dir-active-test.md)。）
 - 设计模式：不引入新结构。trap 分发沿用现有的 sysreg switch；补位复用 maintenance 路径的 `vgic_flush`；LR 位运算放在已有的纯函数模块里，和 `vgic_lr_place` / `vgic_lr_completed` 一起。考虑过把 TC 关掉，让硬件直接处理 DIR，但 SGI 路由依赖 TC，所以放弃。
 
 ## 验证
@@ -37,6 +37,6 @@
 
 - 对不在 LR 里的 INTID 写 DIR：硬件会增加 EOIcount，并在 LRENP 时发 maintenance。这里不模拟，因为本项目从不置 `ICH_HCR_EL2.LRENPIE`，EOIcount 没有可见作用。这种情况确实会发生：`vgic_inject_sw/hw` 会无条件改写 LR0，VENG1 从关到开时可能覆盖一个 Active 的条目。这是本片之前就有的行为。
 - LPI（vINTID ≥ 8192）的 DIR 忽略：架构上 LPI 在 EOImode=1 下由 EOIR 直接 deactivate，DIR 对它没有作用，KVM 也是这样处理的。
-- 没有测试覆盖 `vgic_deactivate` 末尾的 `vgic_flush`（vtimer 用例里没有排队的中断，也没有电平重采样的槽）。它和 maintenance 路径共用同一个函数，由现有的 SPI 和电平线用例覆盖。
+- 没有测试覆盖 `vgic_deactivate` 末尾的 `vgic_flush`（vtimer 用例里没有排队的中断，也没有电平重采样的槽）。它和 maintenance 路径共用同一个函数，由现有的 SPI 和电平线用例覆盖。[DIR 去激活用例一片](2026-12-13-arm-vgic-dir-active-test.md) 实测：对软件槽去掉它不影响任何用例；只有被去激活的是 HW 槽时它才是唯一的补位，那种情况仍然没有用例。
 - `ICC_RPR_EL1` 仍然读回 0。已由 [RPR/CTLR 一片](2026-12-11-arm-vgic-rpr-ctlr.md) 补上。
 - 超过 4 个 LR 的实现仍然只用前 4 个。
