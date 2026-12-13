@@ -96,11 +96,30 @@ void vgic_inject_spi(struct vcpu *target, u32 intid)
 }
 
 void vgic_vm_refill(struct vm *m) { (void)m; refills++; }
-/* every vCPU: an LPI in an LR shows in no pending set */
+/* INV/INVALL: every vCPU (an LPI in an LR shows in no pending set);
+ * INT: the vCPUs it made an LPI pending on */
+static u32 reprio_mask;
+
 void vgic_vm_reprio(struct vm *m, u32 mask)
 {
-    TEST_ASSERT(m == &vm[1] && mask == (1U << VCPUS_PER_VM) - 1U);
+    TEST_ASSERT(m == &vm[1] && mask != 0U && mask < (1U << VCPUS_PER_VM));
     reprios++;
+    reprio_mask = mask;
+}
+
+/* INT wakes its target with the vITS lock free, after the flush */
+static int wakes, wake_locked;
+static u32 wake_vcpu;
+
+void sched_wake(struct vcpu *v)
+{
+    struct spinlock *l = &vm[1].arch.its.lock;
+
+    wakes++;
+    wake_vcpu = (u32)(v - vm[1].vcpu);
+    TEST_ASSERT(wake_vcpu < (u32)VCPUS_PER_VM && (reprio_mask & (1U << wake_vcpu)) != 0U);
+    if (l->owner != l->next)
+        wake_locked++;
 }
 
 /* what the bind would see when a command moved an event --
@@ -166,6 +185,8 @@ static void cmd(u64 d0, u64 d1, u64 d2)
 #define SYNC(cpu)               cmd(0x05, 0, (u64)(cpu) << 16)
 #define DISCARD(dev, ev)        cmd(0x0F | (u64)(dev) << 32, (ev), 0)
 #define MOVI(dev, ev, ic)       cmd(0x01 | (u64)(dev) << 32, (ev), (ic))
+#define INT(dev, ev)            cmd(0x03 | (u64)(dev) << 32, (ev), 0)
+#define CLEAR(dev, ev)          cmd(0x04 | (u64)(dev) << 32, (ev), 0)
 
 static u32 errs(void) { return vm[1].arch.its.cmd_err; }
 
@@ -204,9 +225,9 @@ static u64 rnd_gpa(u64 r, u64 fixed)
 
 static void test_fuzz(void)
 {
-    static const u8 ops[] = { 0x01, 0x05, 0x08, 0x09, 0x0A, 0x0B, 0x0C, 0x0D, 0x0F };
+    static const u8 ops[] = { 0x01, 0x03, 0x04, 0x05, 0x08, 0x09, 0x0A, 0x0B, 0x0C, 0x0D, 0x0F };
     u32 bad = 0U, msis = 0U;
-    int maps0 = bad_maps, rt0 = retargets;
+    int maps0 = bad_maps, rt0 = retargets, w0 = wakes;
 
     vm[1].config = &cfg1;
     vits_vm_init(&vm[1]);
@@ -294,8 +315,8 @@ static void test_fuzz(void)
             bad++;
         injected = 0;
     }
-    TEST_ASSERT(bad == 0U && bad_maps == maps0 && retarget_locked == 0);
-    TEST_ASSERT(msis > 600U && retargets - rt0 > 4000);  /* it reaches the paths */
+    TEST_ASSERT(bad == 0U && bad_maps == maps0 && retarget_locked == 0 && wake_locked == 0);
+    TEST_ASSERT(msis > 600U && retargets - rt0 > 4000 && wakes - w0 > 200);  /* it reaches the paths */
 }
 
 int main(void)
@@ -447,7 +468,50 @@ int main(void)
     MAPC(1, 0, 0);
     TEST_ASSERT(vits_inject_msi(&vm[1], DOORBELL, 5, 8) == VITS_ENODEV);
 
-    /* Unsupported (INT, CLEAR), malformed commands and a MOVI of nothing
+    /* INT: the event's LPI pends on its collection's vCPU, which is
+     * flushed and woken once the lock is free; CLEAR takes it back. Event 7
+     * of device 8 (LPI 8204, bit 12) on collection 0 (vCPU1). */
+    MAPTI(8, 7, 8204, 0);
+    int w0 = wakes, rp0 = reprios;
+    u32 e1 = errs();
+    vm[1].arch.its.lpi_pend[0][0] = 0;
+    vm[1].arch.its.lpi_pend[1][0] = 0;
+    INT(8, 7);
+    TEST_ASSERT(errs() == e1 && vm[1].arch.its.lpi_pend[1][0] == 1ULL << 12 &&
+                vm[1].arch.its.lpi_pend[0][0] == 0);
+    TEST_ASSERT(reprios == rp0 + 1 && reprio_mask == 2U && wakes == w0 + 1 && wake_vcpu == 1 &&
+                wake_locked == 0);
+    CLEAR(8, 7);
+    TEST_ASSERT(errs() == e1 && vm[1].arch.its.lpi_pend[1][0] == 0 && wakes == w0 + 1);
+    /* Refused, nothing pends or wakes: no EnableLPIs on the target, an
+     * unmapped collection (event 5 is on 1), an unmapped event. */
+    vm[1].arch.vgicr[1].ctlr = 0;
+    INT(8, 7);
+    vm[1].arch.vgicr[1].ctlr = 1;
+    INT(8, 5);
+    INT(8, 4);
+    CLEAR(8, 4);
+    TEST_ASSERT(errs() == e1 + 4 && vm[1].arch.its.lpi_pend[1][0] == 0 &&
+                vm[1].arch.its.lpi_pend[0][0] == 0 && wakes == w0 + 1);
+    /* CLEAR of an LPI pending by other means (an MSI), and INT then
+     * CLEAR in one queue write: nothing left pending. */
+    vm[1].arch.its.lpi_pend[1][0] = 1ULL << 12;
+    CLEAR(8, 7);
+    TEST_ASSERT(vm[1].arch.its.lpi_pend[1][0] == 0);
+    set(CMDQ + q, 0x03 | 8ULL << 32);
+    set(CMDQ + q + 8, 7);
+    set(CMDQ + q + 16, 0);
+    set(CMDQ + q + 24, 0);
+    set(CMDQ + (q + 32) % 0x1000, 0x04 | 8ULL << 32);
+    set(CMDQ + (q + 32) % 0x1000 + 8, 7);
+    set(CMDQ + (q + 32) % 0x1000 + 16, 0);
+    set(CMDQ + (q + 32) % 0x1000 + 24, 0);
+    q = (q + 64) % 0x1000;
+    wr(0x88, q);
+    TEST_ASSERT(errs() == e1 + 4 && vm[1].arch.its.lpi_pend[1][0] == 0 && wakes == w0 + 2);
+    DISCARD(8, 7);
+
+    /* Unknown, malformed commands and a MOVI, INT or CLEAR of nothing
      * are skipped, counted, and the queue goes on. */
     u32 e0 = errs();
     cmd(0x01, 0, 0);

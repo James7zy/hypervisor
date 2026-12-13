@@ -30,7 +30,9 @@
  *      must deliver edu's next interrupt there, MOVI back to vCPU0.
  *      Moved to vCPU1 again and held there by its PMR (in its list
  *      registers), the LPI must survive vCPU1's CPU_OFF and arrive once
- *      vCPU1 is back on.
+ *      vCPU1 is back on. INT must make it pending there with no MSI;
+ *      moved back to vCPU0, INT then CLEAR in one CWRITER move must
+ *      leave nothing to take.
  * SMMU_BRIDGE: the same with VM1's edu behind a PCIe root port.
  * VM0 runs smmu_unassigned: a second edu at 00:03.0 whose StreamID nobody
  * was given, driven raw (its ECAM page and BAR are device windows). VM0's
@@ -134,14 +136,19 @@ void svm_irq_handler(void)
     __asm__ volatile("msr ICC_EOIR1_EL1, %0\n\tisb" :: "r"(iar));
 }
 
-/* One ITS command; the vITS runs it when CWRITER moves. */
-static void its_cmd(unsigned long d0, unsigned long d1, unsigned long d2)
+/* One ITS command, queued; the vITS runs it when CWRITER moves. */
+static void its_queue(unsigned long d0, unsigned long d1, unsigned long d2)
 {
     w64(ITS_CMDQ + g_cmd, d0);
     w64(ITS_CMDQ + g_cmd + 8, d1);
     w64(ITS_CMDQ + g_cmd + 16, d2);
     w64(ITS_CMDQ + g_cmd + 24, 0);
     g_cmd += 32;
+}
+
+static void its_cmd(unsigned long d0, unsigned long d1, unsigned long d2)
+{
+    its_queue(d0, d1, d2);
     __asm__ volatile("dsb sy" ::: "memory");
     w64(ITS + 0x88, g_cmd);                         /* GITS_CWRITER */
 }
@@ -327,7 +334,31 @@ static int vits_lpi(void)
         return 18;                                  /* lost at CPU_OFF */
     w32(BAR + 0x64, 1U);
     wait_ms(10);
-    return g_lpi == n + 1U ? 0 : 18;
+    if (g_lpi != n + 1U)
+        return 18;
+
+    /* INT makes event 0 pending with no MSI: taken on vCPU1, where it is
+     * mapped. Moved back to vCPU0, INT then CLEAR in one CWRITER move
+     * leaves nothing to take: vCPU0 is the one trapped in that write, so
+     * nothing lists the LPI between the two (on vCPU1 its time slice
+     * could). */
+    n = g_lpi;
+    its_cmd(0x03UL | ((unsigned long)DEVID << 32), 0, 0);   /* INT */
+    if (!lpi_after(n, 200) || g_lpi1 != 3U)
+        return 20;
+    its_cmd(0x01UL | ((unsigned long)DEVID << 32), 0, 0);   /* MOVI -> vCPU0 */
+    its_cmd(0x05UL, 0, 0);                                  /* SYNC vCPU0 */
+    n = g_lpi;
+    its_queue(0x03UL | ((unsigned long)DEVID << 32), 0, 0);
+    its_cmd(0x04UL | ((unsigned long)DEVID << 32), 0, 0);   /* CLEAR */
+    wait_ms(50);
+    if (g_lpi != n || r64(ITS + 0x90) != g_cmd)
+        return 21;
+    its_cmd(0x03UL | ((unsigned long)DEVID << 32), 0, 0);
+    if (!lpi_after(n, 200) || g_lpi1 != 3U)
+        return 22;
+    wait_ms(10);
+    return g_lpi == n + 1U ? 0 : 22;
 }
 
 /*
@@ -342,9 +373,9 @@ static int vits_lpi(void)
  * must not overwrite itself. CBASER keeps ITS_CMDQ (its size is random, up
  * to 4 pages): the queue holds step 4's commands, those queued here and
  * zeros. IDs are drawn from small ranges, half the DeviceIDs edu's, so
- * mappings meet and MAPTI, MOVI, INV and DISCARD find what they act on.
- * MAPI never succeeds: its EventID is its LPI, past any ITT kept this
- * small. Then the vITS is rebuilt as at step 4 and edu's MSI must arrive
+ * mappings meet and MAPTI, MOVI, INV, INT, CLEAR and DISCARD find
+ * what they act on. MAPI never succeeds: its EventID is its LPI, past
+ * any ITT kept this small. Then the vITS is rebuilt as at step 4 and edu's MSI must arrive
  * on vCPU0 as LPI 8192 again: 0, or 19 if anything of that fails.
  */
 #define SCRATCH   0x40380000UL                      /* to 0x403A0000 used */
@@ -373,7 +404,7 @@ static unsigned long fz_table(unsigned long v, unsigned long base)
 static int its_fuzz(void)
 {
     static const unsigned char ops[] = {
-        0x01, 0x05, 0x08, 0x09, 0x0A, 0x0B, 0x0C, 0x0D, 0x0F,
+        0x01, 0x03, 0x04, 0x05, 0x08, 0x09, 0x0A, 0x0B, 0x0C, 0x0D, 0x0F,
     };
     unsigned int n, n1;
 
@@ -558,6 +589,8 @@ void SVM_ENTRY _start(void)
         svm_puts("[svm] smmu: MOVI moves edu's LPI to vCPU1 and back\n");
         svm_puts("[svm] smmu: an LPI listed on vCPU1 survives its CPU_OFF, "
                  "taken after CPU_ON\n");
+        svm_puts("[svm] smmu: INT pends edu's LPI on vCPU1 with no MSI; "
+                 "INT then CLEAR on vCPU0 leaves none\n");
         if (its_fuzz() == 0)
             svm_puts("[svm] smmu: vITS takes 3000 random register writes and commands; "
                      "rebuilt, edu's MSI arrives again\n");

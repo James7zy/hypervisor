@@ -12,6 +12,7 @@ arm64: GIC ITS at 0x8080000: on, LPIs 8192-8255 for passthrough MSIs
 [vm1] [svm] smmu: INVALL rereads the table, DISCARD drops edu's MSI, MAPTI brings it back
 [vm1] [svm] smmu: MOVI moves edu's LPI to vCPU1 and back
 [vm1] [svm] smmu: an LPI listed on vCPU1 survives its CPU_OFF, taken after CPU_ON
+[vm1] [svm] smmu: INT pends edu's LPI on vCPU1 with no MSI; INT then CLEAR on vCPU0 leaves none
 [vm1] [svm] smmu: vITS takes 3000 random register writes and commands; rebuilt, edu's MSI arrives again
 [hv] IOMMU: DMA blocked: dev 0x10 (VM1) write 0xc0302000 (fault 1)
 [svm] smmu: VM0's unassigned device: DMA aborted
