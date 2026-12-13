@@ -229,7 +229,7 @@ int mmio_handle_data_abort(struct vcpu *v, struct arch_regs *regs,
             return -1;
         if (!mmio_handle_insn(v->owner, regs, &d, fault, &info))
             return -1;
-        regs->elr_el2 += 4;
+        guest_skip_insn(regs);
         return 0;
     }
 
@@ -266,6 +266,6 @@ int mmio_handle_data_abort(struct vcpu *v, struct arch_regs *regs,
     }
 
     /* Advance past the faulting load/store; el1_sync_handler erets back. */
-    regs->elr_el2 += 4;
+    guest_skip_insn(regs);
     return 0;
 }

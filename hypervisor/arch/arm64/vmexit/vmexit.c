@@ -164,7 +164,7 @@ static void handle_wfx(struct arch_regs *regs, u64 esr)
      * cur_vcpu == the blocked owner, sched_wake requeues it. */
     if ((esr & 1ULL) == 0ULL) {                 /* WFI */
         struct vcpu *v = current_vcpu();
-        regs->elr_el2 += 4ULL;
+        guest_skip_insn(regs);
 
         if (vgic_has_pending(v))
             ;                                   /* (1) resume via fast path */
@@ -192,7 +192,7 @@ static void handle_wfx(struct arch_regs *regs, u64 esr)
          * unwind without requeue. */
         hv_restore();                           /* noreturn */
     }
-    regs->elr_el2 += 4ULL;                      /* WFE: step over */
+    guest_skip_insn(regs);                      /* WFE: step over */
 }
 
 /*
@@ -271,7 +271,7 @@ static void handle_smc(struct arch_regs *regs)
 {
     struct vm *m = current_vcpu()->owner;
 
-    regs->elr_el2 += 4ULL;
+    guest_skip_insn(regs);
     switch (smc_route((u32)regs->x[0], vm_tee_client(m), BOARD_SMC_FIRMWARE)) {
     case SMC_LOCAL:
         handle_hvc(regs);
@@ -390,21 +390,17 @@ static void handle_sysreg_trap(struct arch_regs *regs, u64 esr)
 
         setway_apply(v, setway_on_dc((v->arch.hcr_el2 & HCR_EL2_TVM) != 0ULL),
                      "set/way");
-        regs->elr_el2 += 4ULL;
+        guest_skip_insn(regs);
         return;
     }
     if (wr && setway_is_tvm_reg(op0, op1, (u32)enc)) {
         tvm_write(current_vcpu(), (u32)enc, (rt == 31U) ? 0ULL : regs->x[rt]);
-        regs->elr_el2 += 4ULL;
+        guest_skip_insn(regs);
         return;
     }
 
     /* Self-hosted debug (Op0=2, Op1=0): the vCPU's shadow, live on write.
-     * One line per pCPU at its first such trap shows MDCR_EL2 traps there.
-     * shortcut: an emulated instruction (elr_el2 += 4) keeps SPSR_EL2.SS,
-     * so a guest stepping over a trapped instruction gets its step
-     * exception one instruction late; clear SS where ELR advances (as
-     * KVM's kvm_incr_pc) once a guest steps over trapped instructions. */
+     * One line per pCPU at its first such trap shows MDCR_EL2 traps there. */
     if (op0 == 2U && op1 == 0U) {
         static bool seen[CONFIG_NR_CPUS];
         struct vcpu *v = current_vcpu();
@@ -421,7 +417,7 @@ static void handle_sysreg_trap(struct arch_regs *regs, u64 esr)
                 vdebug_restore(&v->arch.dbg);
             else if (rt != 31U)
                 regs->x[rt] = val;
-            regs->elr_el2 += 4ULL;
+            guest_skip_insn(regs);
             return;
         }
     }
@@ -518,7 +514,7 @@ static void handle_sysreg_trap(struct arch_regs *regs, u64 esr)
             if (rt != 31U)
                 regs->x[rt] = v;
         }
-        regs->elr_el2 += 4ULL;
+        guest_skip_insn(regs);
         return;
     }
 
@@ -526,7 +522,7 @@ static void handle_sysreg_trap(struct arch_regs *regs, u64 esr)
     if (crn == 12U && crm == 11U && (op2 == 5U || op2 == 6U || op2 == 7U)) {
         if (wr)
             vgic_sgi_trap((rt == 31U) ? 0ULL : regs->x[rt]);
-        regs->elr_el2 += 4ULL;
+        guest_skip_insn(regs);
         return;
     }
 
@@ -586,7 +582,7 @@ static void handle_sysreg_trap(struct arch_regs *regs, u64 esr)
     }
     if (!wr && rt != 31U)
         regs->x[rt] = val;
-    regs->elr_el2 += 4ULL;
+    guest_skip_insn(regs);
 }
 
 /*

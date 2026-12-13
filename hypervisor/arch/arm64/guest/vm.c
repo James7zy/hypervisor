@@ -627,7 +627,7 @@ void vcpu_arch_io_complete(struct vcpu *v, u64 value)
         return;
     if (!v->io_wait.is_write && v->io_wait.rt != 31U)
         v->regs.x[v->io_wait.rt] = value;
-    v->regs.elr_el2 += 4;
+    guest_skip_insn(&v->regs);
     v->io_wait.active = false;
 }
 

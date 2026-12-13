@@ -22,6 +22,17 @@ struct arch_regs {
     u64 spsr_el2;   /*           offset 0x108 */
 };
 
+#define SPSR_EL2_SS (1ULL << 21)
+
+/* Past the instruction EL2 emulated. SS cleared: a guest stepping it takes
+ * its step exception right after it (active-pending), not one instruction
+ * late (as KVM's kvm_incr_pc). */
+static inline void guest_skip_insn(struct arch_regs *r)
+{
+    r->elr_el2 += 4ULL;
+    r->spsr_el2 &= ~SPSR_EL2_SS;
+}
+
 #define VGIC_SPI_WORDS 16U   /* 1024 INTIDs */
 /* LPIs of a VM with a vITS -- INTIDs 8192..16383 (GICD_TYPER.IDbits
  * reports 14 bits there). */
