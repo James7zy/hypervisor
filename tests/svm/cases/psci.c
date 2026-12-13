@@ -51,7 +51,7 @@ static volatile int g_off_spi;
 static volatile int g_self_spi;
 static volatile int g_stray_sgi;   /* SGI 6: sent only at a foreign affinity */
 static volatile unsigned long g_off_cpu, g_self_cpu;   /* Aff0 that took it */
-static volatile unsigned long sec_flag;   /* 1..6 handshake, see vCPU1 stub */
+static volatile unsigned long sec_flag;   /* handshake, see psci_secondary_main */
 static volatile unsigned long g_t1_ack;   /* vCPU1's hand-acked vtimer INTID */
 static volatile int g_t1_timer;           /* vtimer interrupts vCPU1 took */
 
@@ -82,6 +82,9 @@ void svm_irq_handler(void)
         svm_puts("SVM: vCPU1 took the SGI\n");
         sec_flag = 4;
     }
+
+    if (intid == 7U)                   /* pended through vCPU1's GICR frame */
+        sec_flag = 12;
 
     if (intid == VTIMER_INTID) {
         unsigned long mpidr;
@@ -114,7 +117,8 @@ static unsigned char psci_sec_stack[0x4000]
 static void psci_secondary_main(void) __attribute__((used));
 /* Flag protocol (B2 T5): 1 alive; 2 go-block (vCPU0 → vCPU1);
  * 3 blocking-imminent (vCPU1 → vCPU0, right before the blocking wfi);
- * 4 SGI taken (handler → vCPU0); 5 go-off (vCPU0 → vCPU1); 6 off done. */
+ * 4 SGI taken (handler → vCPU0); 10 go-block again (vCPU0 → vCPU1);
+ * 11 blocking again; 12 SGI 7 taken; 5 go-off (vCPU0 → vCPU1); 6 off done. */
 static void psci_secondary_main(void)
 {
     svm_puts("SVM: vCPU1 alive\n");
@@ -131,7 +135,12 @@ static void psci_secondary_main(void)
     /* BLOCK: alone on pCPU1, nothing pending. CPU_SUSPEND, since a wfi
      * alone on its pCPU is not trapped. */
     (void)svm_hvc4(PSCI_CPU_SUSPEND_32, 0UL, 0UL, 0UL);
-    /* Resumed by the SGI wake path; the handler printed and set 4. */
+    /* Resumed by the SGI wake path; the handler printed and set 4. Block
+     * once more: this time vCPU0 pends SGI 7 by writing our GICR frame. */
+    while (sec_flag != 10)
+        ;
+    sec_flag = 11;
+    (void)svm_hvc4(PSCI_CPU_SUSPEND_32, 0UL, 0UL, 0UL);
     while (sec_flag != 5)
         ;
     __asm__ volatile("msr daifset, #2; isb");
@@ -346,6 +355,16 @@ void SVM_ENTRY _start(void)
         __asm__ volatile("isb");
     }
     check(wait_flag(4, 200000000UL), "SVM: SGI woke blocked vCPU1\n");
+
+    /* The same wake from vCPU0 writing vCPU1's GICR_ISPENDR0: the SGI is
+     * queued on vCPU1, vCPU1 woken, and listed at its resume. */
+    sec_flag = 10;
+    check(wait_flag(11, 200000000UL), "SVM: vCPU1 blocking again\n");
+    for (volatile unsigned long i5 = 0; i5 < 50000000UL; i5++)
+        ;                             /* let pCPU1 reach its blocked idle */
+    *(volatile unsigned int *)(0x080A0000UL + 0x20000UL + 0x10000UL + 0x200UL) = 1U << 7;
+    check(wait_flag(12, 200000000UL),
+          "SVM: GICR_ISPENDR0 on vCPU1's frame woke it blocked\n");
 
     /* Release vCPU1: it CPU_OFFs ITSELF; vCPU0 must survive that. */
     sec_flag = 5;

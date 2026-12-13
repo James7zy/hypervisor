@@ -33,6 +33,8 @@ SVM: vCPU1 blocking
 SVM: SGI at another affinity left vCPU1 blocked
 SVM: vCPU1 took the SGI
 SVM: SGI woke blocked vCPU1
+SVM: vCPU1 blocking again
+SVM: GICR_ISPENDR0 on vCPU1's frame woke it blocked
 SVM: CPU_ON(vCPU1) re-ON == SUCCESS
 SVM: CPU_ON_32 ignored the upper halves
 SVM: vCPU1 re-on
