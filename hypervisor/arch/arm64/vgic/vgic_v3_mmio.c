@@ -132,7 +132,7 @@ struct vgic_post {
     u32  asked;              /* ... or asked these vCPUs' pCPUs (bit = idx) */
     u32  nd;                 /* level lines they completed, for resample */
     u32  done[3U * VCPUS_PER_VM];
-    u32  reprio;             /* IPRIORITYR: re-list these vCPUs (bit = idx) */
+    u32  reprio;             /* IPRIORITYR, GICD_CTLR on: re-list these vCPUs (bit = idx) */
     u32  lvl_base;           /* ICPENDR: software level lines lvl_base + n, */
     u32  lvl;                /* bit n set, discarded while waiting unlisted */
 };
@@ -298,7 +298,12 @@ static void vgicd_write(struct vgicv3_dist *d, u64 off, u32 val, u8 size,
     }
 
     switch (off) {
-    case VGICD_CTLR:  d->ctlr = (val & ~VGICD_CTLR_DS) | VGICD_CTLR_ARE_NS; return;
+    case VGICD_CTLR:
+        /* turned on: what waited pending is deliverable, re-list everyone */
+        if ((d->ctlr & 0x3U) == 0U && (val & 0x3U) != 0U)
+            post->reprio = (1U << VCPUS_PER_VM) - 1U;
+        d->ctlr = (val & ~VGICD_CTLR_DS) | VGICD_CTLR_ARE_NS;
+        return;
     case VGICD_TYPER: /* fallthrough */
     case VGICD_IIDR:  /* fallthrough */
     case VGICD_PIDR2: return;   /* RO */
@@ -306,7 +311,12 @@ static void vgicd_write(struct vgicv3_dist *d, u64 off, u32 val, u8 size,
     }
 
     if (off >= VGICD_IGROUPR_BASE && off <= VGICD_IGROUPR_END) {
-        d->igroupr[reg_index(off, VGICD_IGROUPR_BASE)] = val; return;
+        u32 idx = reg_index(off, VGICD_IGROUPR_BASE);
+
+        if ((val & ~d->igroupr[idx]) != 0U)
+            post->spi_enabled = true;   /* made Group 1: as ISENABLER */
+        d->igroupr[idx] = val;
+        return;
     }
     if (off >= VGICD_ISENABLER_BASE && off <= VGICD_ISENABLER_END) {
         u32 idx = reg_index(off, VGICD_ISENABLER_BASE);
@@ -594,7 +604,18 @@ static void vgicr_write_sgi(u32 pcpu, struct vgicv3_redist *r, u64 off, u32 val,
                             struct vm *m, u32 cpu, struct vgic_post *post)
 {
     switch (off) {
-    case VGICR_IGROUPR0:   r->igroupr0   = val;  break;
+    case VGICR_IGROUPR0: {
+        /* a pending SGI/PPI made Group 1 is deliverable now, as ISENABLER0:
+         * store first, so a sender racing us is seen by one side or the
+         * other; no kick to an OFF vCPU's parked pCPU (as ISPENDR0) */
+        const u32 newly = val & ~r->igroupr0;
+
+        r->igroupr0 = val;
+        if ((__atomic_load_n(&m->vcpu[cpu].arch.sgi_pending, __ATOMIC_RELAXED) & newly) != 0U &&
+            __atomic_load_n(&m->vcpu[cpu].state, __ATOMIC_ACQUIRE) != VCPU_OFF)
+            post->drain = &m->vcpu[cpu];
+        break;
+    }
     case VGICR_ISENABLER0:
         r->isenabler0 |= val;
         /* When the guest enables its vtimer PPI (27), (re-)enable the physical

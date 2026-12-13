@@ -55,8 +55,8 @@ static struct spinlock sgi_lock = SPINLOCK_INIT;
  * With one security state (DS=1) ICC_SGI0R_EL1 and ICC_ASGI1R_EL1 raise
  * only the SGIs a target has in Group 0 (IGROUPR0 bit clear); ICC_SGI1R_EL1
  * raises either group (both as KVM does). Group 0 is never delivered (the
- * LRs are Group 1): such a pending is listed at the target's next flush
- * after the guest makes it Group 1 (an IGROUPR0 write does not drain).
+ * LRs are Group 1): such a pending is delivered by the GICR_IGROUPR0
+ * write that makes it Group 1 (vgicr_write_sgi).
  */
 void vgic_sgi_trap(u64 sgi1r, bool g1)
 {
