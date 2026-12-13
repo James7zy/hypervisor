@@ -353,7 +353,7 @@ test-qemu-debug:
 test-qemu-ctxsw:
 	$(MAKE) BUILD_DIR=$(CTXSW_BUILD_DIR) HV_GUEST=svm_ctxsw all svm
 	LINUX_IMAGE= HYPERVISOR_ELF=$(CTXSW_BUILD_DIR)/hypervisor.elf \
-	SVM_BIN=$(CTXSW_BUILD_DIR)/svm/svm-ctxsw.bin \
+	SVM_BIN=$(CTXSW_BUILD_DIR)/svm/svm-ctxsw.bin QEMU_EXTRA_ARGS="-cpu cortex-a76" \
 	SVM_EXPECT_RE='wfi exits [0-9]{2,}' \
 	sh tests/run_svm_test.sh tests/svm/expect/ctxsw.txt
 

@@ -11,6 +11,9 @@
  * Case boundary (gate-1 R5): no vGIC use, no CNTV programming, DAIF stays
  * masked — this profile is publisher-free by construction.
  *
+ * Runs on -cpu cortex-a76 (FEAT_RAS): with HCR_EL2.AMO set, the guest's
+ * DISR_EL1 is VDISR_EL2, which EL2 must switch too.
+ *
  * Run: make test-qemu-ctxsw   (in the `test` aggregate since B1)
  */
 #include "../svm_lib.h"
@@ -99,6 +102,11 @@ static void check(int cond, const char *what)
 #define FPSR0    0x1UL                 /* IOC */
 #define FPSR1    0x2UL                 /* DZC */
 
+/* DISR_EL1 (VDISR_EL2 under AMO): A[31] and DFSC[5:0] = 0x11 (SError),
+ * set only in vCPU1's, so a value that crosses the switch is seen. */
+#define DISR0    0x11UL
+#define DISR1    0x80000011UL
+
 static volatile unsigned char vcpu1_stack[0x4000] __attribute__((aligned(16), used));
 
 /* Callee-saved bank stamps: these live across the whole switch cycle only
@@ -126,6 +134,7 @@ static void vcpu1_main(void)
                              ::"r"(0xF1E00000UL), "r"(0xF1F00000UL));
             /* CSSELR_EL1: the L2 (Level 1, InD 0); vCPU0 selects L1 I. */
             __asm__ volatile("msr csselr_el1, %0" ::"r"(2UL));
+            __asm__ volatile("msr S3_0_C12_C1_1, %0" ::"r"(DISR1));   /* DISR_EL1 */
             fp_stamp(FP_SEED1, FPCR1, FPSR1);   /* after CPACR: FPEN=01 */
             /* Timer phase: my deadline is the LONG one. */
             svm_gic_el1_init();
@@ -152,6 +161,8 @@ static void vcpu1_main(void)
                       "CTXSW: v1 sp_el0/tpidr_el0 stamps intact\n");
                 __asm__ volatile("mrs %0, csselr_el1" : "=r"(a));
                 check(a == 2UL, "CTXSW: v1 csselr stamp intact\n");
+                __asm__ volatile("mrs %0, S3_0_C12_C1_1" : "=r"(a));
+                check(a == DISR1, "CTXSW: v1 disr stamp intact\n");
                 check(fp_check(FP_SEED1, FPCR1, FPSR1) == 0UL,
                       "CTXSW: v1 fp/simd stamps intact\n");
             }
@@ -210,6 +221,7 @@ void SVM_ENTRY _start(void)
     __asm__ volatile("msr sp_el0, %0\n\tmsr tpidr_el0, %1"
                      ::"r"(0xE1E00000UL), "r"(0xE1F00000UL));
     __asm__ volatile("msr csselr_el1, %0" ::"r"(1UL));   /* L1 I (InD 1) */
+    __asm__ volatile("msr S3_0_C12_C1_1, %0" ::"r"(DISR0));       /* DISR_EL1 */
     fp_stamp(FP_SEED0, FPCR0, FPSR0);           /* after CPACR: FPEN=01 */
     svm_puts("CTXSW: stamps written (x19-x28)\n");
 
@@ -273,6 +285,8 @@ void SVM_ENTRY _start(void)
               "CTXSW: v0 sp_el0/tpidr_el0 stamps intact\n");
         __asm__ volatile("mrs %0, csselr_el1" : "=r"(a));
         check(a == 1UL, "CTXSW: v0 csselr stamp intact\n");
+        __asm__ volatile("mrs %0, S3_0_C12_C1_1" : "=r"(a));
+        check(a == DISR0, "CTXSW: v0 disr stamp intact\n");
         check(fp_check(FP_SEED0, FPCR0, FPSR0) == 0UL,
               "CTXSW: v0 fp/simd stamps intact\n");
     }
