@@ -74,6 +74,7 @@ void vgic_init(struct vcpu *vcpu)
      * sender's bit may be lost — same as an SGI to a powered-off PE). */
     vcpu->arch.sgi_pending = 0;
     vcpu->arch.timer_ppi_active = false;   /* restore clears a dead owner's */
+    vcpu->arch.timer_ppi_pend = false;     /* likewise its hand-pended one */
     for (u32 i = 0; i < 4U; i++) {
         vcpu->arch.ich_ap0r[i] = 0;
         vcpu->arch.ich_ap1r[i] = 0;
@@ -428,13 +429,9 @@ void vgic_activate(u32 base, u32 mask)
  * still pending is listed, so it no longer follows the line: an unpend
  * empties LR0 and deactivates the physical PPI, which fires again if the
  * line is still up (as KVM's vgic_hw_irq_cpending).
- * A vCPU that turns itself off before that deactivate drops it
- * (vgic_cpu_off); a fresh load drops one left by a reset or stop.
- * shortcut: one switched out, or gone OFF without its own CPU_OFF (a VM
- * stop or reset, a fault park), whose pCPU next resumes a launched vCPU,
- * leaves the pended physical PPI to that vCPU (one spurious timer
- * interrupt); save and clear it with the active state in vgic_save if a
- * guest relies on that. */
+ * That pending is the pCPU's, so timer_ppi_pend tells vgic_restore whose
+ * it is: switched out, the vCPU takes it along; gone OFF, its next (fresh)
+ * load drops it. */
 void vgic_vtimer_set_pending(struct vcpu *v, bool pending)
 {
     u64 lr = SYSREG_READ(ICH_LR0_EL2);
@@ -443,6 +440,7 @@ void vgic_vtimer_set_pending(struct vcpu *v, bool pending)
 
     if (hw && st == ICH_LR_STATE_ACTIVE) {
         gic_ppi_set_pending(current_vcpu_id(), BOARD_VTIMER_IRQ, pending);
+        v->arch.timer_ppi_pend = pending;
     } else if (hw && st == ICH_LR_STATE_PENDING && !pending) {
         lr &= ~ICH_LR_STATE_PENDING;
         v->arch.ich_lr[0] = lr;
@@ -497,10 +495,6 @@ void vgic_cpu_off(void)
     /* No refill is owed any more: drop an underflow request. */
     v->arch.ich_hcr_el2 &= ~ICH_HCR_EL2_UIE;
     SYSREG_WRITE(ICH_HCR_EL2, v->arch.ich_hcr_el2);
-    /* nor a vtimer pended by hand while Active (vgic_vtimer_set_pending):
-     * the next restore on this pCPU deactivates the physical PPI, and its
-     * pending would fire into whichever vCPU that is. */
-    gic_ppi_set_pending(current_vcpu_id(), BOARD_VTIMER_IRQ, false);
     for (u32 i = 0; i < nh; i++)
         gic_spi_clear_active(hwact[i]);
     /* One still routed to v itself waits in v's pending set for its next
@@ -733,6 +727,11 @@ void vgic_restore(struct vcpu *vcpu)
         SYSREG_WRITE(ICH_AP1R3_EL2, vcpu->arch.ich_ap1r[3]);
     }
     SYSREG_WRITE(ICH_LR0_EL2,  vcpu->arch.ich_lr[0]);
+    /* A hand-pended vtimer's pending sits on the physical PPI: this
+     * vCPU's goes back, the last resident's goes away (EL2 IRQs are
+     * masked, so neither fires before the active state is right). */
+    gic_ppi_set_pending(current_vcpu_id(), BOARD_VTIMER_IRQ,
+                        vcpu->arch.timer_ppi_pend);
     gic_ppi_set_active(current_vcpu_id(), BOARD_VTIMER_IRQ,
                        vcpu->arch.timer_ppi_active);
     /* LR1..LR3: publishers only touch the pending sets, never these

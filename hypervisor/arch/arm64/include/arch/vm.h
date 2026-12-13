@@ -142,6 +142,11 @@ struct vcpu_arch {
      * it silenced the next vCPU's timer until the owner came back — forever
      * if the owner was killed (SYSTEM_OFF of the other VM). */
     bool timer_ppi_active;
+    /* The physical PPI's pending was set by hand for this vCPU while its
+     * timer was Active (vgic_vtimer_set_pending) and EL2 has not taken it
+     * yet. A pCPU's pending is not the vCPU's, so restore writes it from
+     * here: set for this vCPU, cleared for any other. */
+    bool timer_ppi_pend;
     /* pending SPIs by INTID (bit n = INTID n, under spi_lock).
      * A set, not a queue: an edge pending twice coalesces and nothing is
      * ever dropped; vgic_flush moves them into LR1..LR3. */

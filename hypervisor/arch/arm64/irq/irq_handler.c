@@ -108,7 +108,9 @@ void el2_irq_handler(void)
          * flushes. */
         vgic_flush(cv);
     } else if (intid == BOARD_VTIMER_IRQ) {
-        /* vtimer PPI is per-CPU: inject into THIS core's current vCPU. */
+        /* vtimer PPI is per-CPU: inject into THIS core's current vCPU.
+         * Taking it consumes a pending set by hand. */
+        current_vcpu()->arch.timer_ppi_pend = false;
         if (guest_veng1()) {
             /* Guest's vGIC interface is up: hardware-forward (HW=1) and leave
              * Active — the guest's deactivate releases the physical via the LR
