@@ -99,7 +99,7 @@ guest 写的 `GICD_IROUTER`。vCPU 的 `VMPIDR_EL2` 就是 `vcpu_idx`，所以 A
 
 GICR SGI 帧的第 0 字（SGI/PPI）同理，由 `vgic_ppi_state` 汇总：pending 是还在排队的 SGI（`sgi_pending`）加 LR0..LR3 的 pending 位，再加 `timer_ppi_pend` 为真时的第 27 位（LR0 是 Active 的 HW 槽时手工 pend 的 vtimer，[读回一片](../../superpowers/specs/2026-12-13-arm-vtimer-pend-readback.md)），active 是 LR0..LR3 的 active 位。写 `GICR_ISPENDR0` 会像发送一样把 SGI 放进队列：目标 vCPU 不是 OFF 时，经 `drain` 送达。PPI 位走同一个队列（`sgi_pending` 的第 16..31 位），只有 vtimer PPI 例外：它只放在 LR0，本 vCPU 自己帧上的 `ISPENDR0`/`ICPENDR0` 由 `vgic_vtimer_set_pending` 直接改 LR0；LR0 是 Active 的 HW 槽时改的是物理 PPI 27 的 pending（[vtimer ISPENDR 一片](../../superpowers/specs/2026-12-13-arm-vgic-vtimer-ispendr.md)），同时记在 `timer_ppi_pend` 里，`vgic_restore` 按它把物理 pending 放回给这个 vCPU、对别的 vCPU 清掉（[随 vCPU 换下、换回一片](../../superpowers/specs/2026-12-13-arm-vtimer-pend-switch.md)）；LR0 是只 pending 的 HW 槽时，`ICPENDR0` 把它置 Invalid 并 `gic_deactivate` 物理 PPI 27（[撤销已列入的 vtimer 一片](../../superpowers/specs/2026-12-13-arm-vgic-vtimer-icpendr-hw.md)）。别的 vCPU 的帧上仍然忽略（`shortcut:`）。`GICR_ICPENDR0`/`ICACTIVER0` 除了清队列，也清该 vCPU LR 里的副本；`GICR_ISACTIVER0` 只在写自己的帧时生效，与 `GICD_ISACTIVER` 一样置 Active。
 
-`vgic_lr_clear_vcpu` 持 `vgic_lock` 处理一个 vCPU 的 LR1..LR3：当前 vCPU 改 live LR；不是任何 pCPU 当前 vCPU 的，逐槽 compare-and-swap 保存的 LR；其它 pCPU 的当前 vCPU 不动（`shortcut:`，它即使 BLOCKED，live LR 也仍是它要用的那份）。清空的 HW 槽立刻 deactivate 它的物理 SPI；清空的软件电平线在锁外 `virq_eoi` 重采样，有槽空出时锁外 `vgic_vm_refill`。
+`vgic_lr_clear_vcpu` 持 `vgic_lock` 处理一个 vCPU 的 LR1..LR3：当前 vCPU 改 live LR；不是任何 pCPU 当前 vCPU 的，逐槽 compare-and-swap 保存的 LR；当前 vCPU 改过的槽同时写回保存的 LR（和 `vgic_flush` 一样）：BLOCKED 或被暂停的当前 vCPU 已经保存过，它的 pCPU 换走时不会再保存一次。其它 pCPU 的当前 vCPU 只能由那个 pCPU 改：清除按位记进它的 `lr_clr`，post 阶段 kick 那个 pCPU，由 kick 处理或这个 vCPU 下次 `vgic_restore` 调 `vgic_lr_clear_asked` 在 live LR 上执行（[远程清除一片](../../superpowers/specs/2026-12-13-arm-vgic-remote-lr-clear.md)）。清空的 HW 槽立刻 deactivate 它的物理 SPI；清空的软件电平线在锁外 `virq_eoi` 重采样，有槽空出时锁外 `vgic_vm_refill`。
 
 ```mermaid
 sequenceDiagram
@@ -200,7 +200,7 @@ virtio 后端计划在 M14 的用户态 Device Model 实现。
 - **save**：`vgic_save()` 由 `vcpu_arch_put()`（换下）和 `vcpu_arch_block()`（阻塞）调用，把 ICH_HCR/VMCR、APR、LR0..LR3 和物理 PPI 27 的 Active 状态（`timer_ppi_active`）存进 vCPU。阻塞的 vCPU 原地被重选时不经过 restore，live 状态仍是它自己的。
 - **restore**：`vgic_restore()` 由 `vcpu_arch_load()`（全新加载，先 `vgic_init()` 清空）和 `vcpu_arch_resume()`（换回）调用，在 EL2 屏蔽中断时写回上面这些状态，再 `vgic_flush()` 把离核期间到达的中断放进 LR。物理 PPI 27 的 pending 按 `timer_ppi_pend` 写：手工 pend 的 vtimer 放回给它的 vCPU，对别的 vCPU 清掉（[随 vCPU 换下、换回一片](../../superpowers/specs/2026-12-13-arm-vtimer-pend-switch.md)）。
 - **为什么直接读 live LR 不会丢中断**：发布者（`vgic_inject_spi`、SGI、LPI）只写目标 vCPU 的 pending 集合（独立内存，`spi_lock` 下），从不写别的 vCPU 的 LR shadow，所以 live LR1..LR3 就是 guest 最后看到的状态，save 直接读它即可。
-- **远程清除**：`GICD/GICR_IC*` 清别的 vCPU 的 LR 时，`vgic_lr_clear_vcpu()` 对离核 vCPU 逐槽 compare-and-swap 它保存的 LR；另一个 pCPU 上正在运行的 vCPU 的 live LR 不动（`shortcut:`，见函数注释）。
+- **远程清除**：`GICD/GICR_IC*` 清别的 vCPU 的 LR 时，`vgic_lr_clear_vcpu()` 对离核 vCPU 逐槽 compare-and-swap 它保存的 LR；另一个 pCPU 上正在运行的 vCPU，记下请求并 kick 那个 pCPU，由它在 live LR 上执行（`vgic_lr_clear_asked`）。
 
 `make test-qemu-vspi` 覆盖 RX、IPI 压力及无关 kick 不重放旧 SPI；完整回归为
 `make test`。调试开关的实际覆盖范围见 [vgic-debug-logging.md](vgic-debug-logging.md)。

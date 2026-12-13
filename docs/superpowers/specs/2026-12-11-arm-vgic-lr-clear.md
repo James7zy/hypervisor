@@ -47,7 +47,7 @@
 
 ## 不做
 
-- 其它 pCPU 上正在运行的 vCPU 的 LR 不动（`shortcut:`）；需要时让那个 pCPU 自己清。
+- 其它 pCPU 上正在运行的 vCPU 的 LR 不动（`shortcut:`）；需要时让那个 pCPU 自己清。已由 [远程清除一片](2026-12-13-arm-vgic-remote-lr-clear.md) 补上。
 - LR0 的 vtimer PPI 不动：它由 EL2 按定时器列入，列入后不随电平回落。EL2 列入的已由 [撤销已列入的 vtimer 一片](2026-12-13-arm-vgic-vtimer-icpendr-hw.md) 补上。guest 手工 pend 的已由 [vtimer ISPENDR 一片](2026-12-13-arm-vgic-vtimer-ispendr.md) 补上（`ICPENDR0` 撤销它）。
 - `ISACTIVER`/`ISACTIVER0` 的写、PPI 的 `ISPENDR0` 写仍忽略（`shortcut:`）。已由 [ISACTIVER/PPI 一片](2026-12-11-arm-vgic-set-writes.md) 补上（只对写者自己的 vCPU）。
 - 用例没有覆盖保存 LR 的路径（现在的配置里每个 vCPU 独占 pCPU，同 VM 的别的 vCPU 几乎总是它那里的当前 vCPU）、HW 槽（直通 SPI）和电平线的 resample。host-test 只覆盖纯函数：HW 槽清零并报告 pINTID、软件槽保留 EOI；`done[]` 到 `virq_eoi` 的上报没有用例。保存 LR 的路径已由 [保存 LR 清除用例一片](2026-12-13-arm-vgic-saved-lr-clear-test.md) 补上。
