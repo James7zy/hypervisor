@@ -784,7 +784,7 @@ static bool allowed(u32 fid)
 {
     return fid == 0xBF00FF01U || fid == 0xBF00FF03U || fid == 0xB2000000U ||
            fid == 0xB2000001U || fid == 0xB2000007U || fid == 0xB2000009U ||
-           fid == 0xB200000AU || fid == 0xB200000BU ||
+           fid == 0xB200000AU || fid == 0xB200000BU || fid == 0xB200000FU ||
            fid == 0x32000004U || fid == 0x32000003U;
 }
 
@@ -799,6 +799,22 @@ int main(void)
     forwarded_clean(0xB200000AU);   /* DISABLE_SHM_CACHE */
     forwarded_clean(0xB200000BU);   /* ENABLE_SHM_CACHE */
     shm_config();
+
+    /* GET_THREAD_COUNT: forwarded clean; OP-TEE's count capped at the
+     * calls a VM may have in flight here, a failure passed as it is */
+    { static const u64 t[][3] = { { 0, 0xA1, OPTEE_CALLS }, { 0, OPTEE_CALLS + 1U, OPTEE_CALLS },
+                                  { 0, OPTEE_CALLS, OPTEE_CALLS },
+                                  { 0, 1, 1 }, { 0, 0, 0 }, { 1, 0xA1, 0xA1 } };
+      for (u32 i = 0; i < sizeof(t) / sizeof(t[0]); i++) {
+          fwd_calls = 0;
+          load(x, 0xB200000FU);
+          fw_answer[0] = t[i][0]; fw_answer[1] = t[i][1]; fw_answer[2] = 0; fw_answer[3] = 0;
+          TEST_ASSERT(optee_mediate(x, 1, &port) && fwd_calls == 1U && fwd_client == 2U);
+          TEST_ASSERT(x[0] == t[i][0] && x[1] == t[i][2] && fwd_seen[0] == 0xB200000FU);
+          for (u32 j = 1; j < 8U; j++)
+              TEST_ASSERT(fwd_seen[j] == 0U);        /* no guest junk reaches EL3 */
+      }
+    }
 
     /* unknown guest caps dropped; reserved SHM and unknown OP-TEE caps hidden */
     caps(0xFFFFFFFFULL, 0, 0xFFFFFFFFULL, 0x1, 0, 0x16);
@@ -845,7 +861,7 @@ int main(void)
     static const u32 refused[] = {
         0x32000002U, 0x32000012U, 0x32000013U,               /* REGD / RPC arg */
         0xB200000CU, 0xB200000DU, 0xB200000EU,               /* BOOT_SECONDARY, VM_* */
-        0xB2000008U, 0xBF00FF00U, 0xB200000FU, 0xB2000010U, 0xB2000011U,
+        0xB2000008U, 0xBF00FF00U, 0xB2000010U, 0xB2000011U,
         0xB0000000U, 0x30000000U, 0xB3000000U,               /* Trusted App, other TOS */
         0xF2000000U, 0xF2000009U,                            /* SMC64 forms */
         0xB2010000U, 0xB2FF0009U, 0xBF01FF01U,               /* bits 23:16 set */
@@ -879,7 +895,7 @@ int main(void)
                 passed += ok ? 1U : 0U;
             }
     TEST_ASSERT(leaks == 0U);
-    TEST_ASSERT(passed == 10U);
+    TEST_ASSERT(passed == 11U);
 
     printf("optee mediator %s (%d assertions)\n",
            tests_failed ? "FAIL" : "PASS", tests_run);

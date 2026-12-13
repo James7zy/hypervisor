@@ -26,6 +26,7 @@
 #define OPTEE_GET_SHM_CONFIG  0xB2000007UL
 #define OPTEE_EXCHANGE_CAPS   0xB2000009UL
 #define OPTEE_VM_CREATED      0xB200000DUL
+#define OPTEE_GET_THREAD_COUNT 0xB200000FUL
 #define OPTEE_CALL_WITH_ARG   0x32000004UL
 #define TRUSTED_APP_FN        0xB0000000UL
 #define OPTEE_ENOTAVAIL       7UL
@@ -280,6 +281,9 @@ void SVM_ENTRY _start(void)
     v = svm_smc(OPTEE_EXCHANGE_CAPS, ~0UL);
     check(v == NOT_SUPPORTED || v == OPTEE_OK,
           "SVM: tee: EXCHANGE_CAPABILITIES forwarded\n");
+    smc4(OPTEE_GET_THREAD_COUNT, ~0UL, ~0UL, ~0UL);   /* at most our 2 calls */
+    check(r[0] == NOT_SUPPORTED || (r[0] == OPTEE_OK && r[1] >= 1U && r[1] <= 2U),
+          "SVM: tee: GET_THREAD_COUNT forwarded\n");
     check(call(UART_PA) == OPTEE_EBADADDR,
           "SVM: tee: CALL_WITH_ARG outside RAM: EBADADDR\n");
     msg(MSG_INVOKE, 0, 0);
