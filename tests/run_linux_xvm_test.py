@@ -1604,6 +1604,23 @@ def run(log):
               f"+{cpus1[0] - cpus0[0]}/+{cpus1[1] - cpus0[1]}; physical LPI {next(iter(lpis[3]))} on "
               f"pCPU3 x{lpis[3][next(iter(lpis[3]))]}, pCPU2 x{lpis[2][next(iter(lpis[2]))]}", flush=True)
         q.focus(2)
+        # CPU hotplug under the passthrough MSI, its affinity left on CPU1:
+        # CPU1 taken down (Linux MOVIs the event to CPU0, then PSCI CPU_OFF),
+        # one MSI on CPU0, CPU1 up again (CPU_ON); the MSI moved back to CPU1
+        # arrives there. VM2's vCPU1 is pCPU2, which no other VM uses.
+        online = "/sys/devices/system/cpu/cpu1/online"
+        mark = len(q.transcript)
+        h = [irq_cpus(q.command("grep edu_dma /proc/interrupts")),
+             irq_cpus(q.command(f"echo 0 > {online} && {raise_msi} && sleep 1 && echo 1 > {online} && "
+                                "sleep 1 && grep edu_dma /proc/interrupts", timeout=60)),
+             irq_cpus(q.command(f"echo 2 > /proc/irq/{irq}/smp_affinity && {raise_msi} && sleep 1 && "
+                                "grep edu_dma /proc/interrupts"))]
+        deltas = [(b[0] - a[0], b[1] - a[1]) for a, b in zip(h, h[1:])]
+        assert deltas == [(1, 0), (0, 1)], h
+        assert re.search(r"^\[hv\] PSCI: VM2 CPU_OFF - stopping vCPU1 \(pCPU2\)", q.transcript[mark:], re.M) and \
+            re.search(r"^\[hv\] PSCI: CPU_ON vCPU1 -> ON_PENDING \(pCPU2\)", q.transcript[mark:], re.M), q.transcript[mark:]
+        print(f"VM2 CPU1 offline and online under its passthrough MSI (IRQ {irq}): "
+              f"CPU0, CPU1 per phase {deltas}", flush=True)
         # pt DMA and INTx (VM2 Linux numbers the IRQ its own way; the row has the INTID).
         lines, row = edu_dma(q.command("rmmod edu_dma; dmesg -c > /dev/null; "
                                        "insmod /edu_dma.ko outside=0x80080000; dmesg | grep edu_dma:; "
