@@ -105,7 +105,7 @@ flowchart TB
   完成两轮 handler（唤醒+自 kick 皆被消费）的微秒级窗口仍可让非空队列沉睡——下个无关
   中断自愈。硬化触发条件：首个在低负载下观察到 idle 丢失唤醒的场景（skip-flag 方案
   在案）。
-- **CPU_OFF 不存 vtimer/vGIC（N2）**：带未掩蔽 armed timer 的 CPU_OFF + 空闲期过期 →
+- ~~**CPU_OFF 不存 vtimer/vGIC（N2）**~~（2026-12-13 复核：已由 fresh load 的 CNTV 复位与 restore 写回物理 PPI 27 的 Active 状态闭合，回归测试见 [CPU_OFF 时 vtimer 仍在计时](../superpowers/specs/2026-12-13-arm-off-armed-vtimer-test.md)；VENG1=0 时的变体（物理 PPI 27 被屏蔽）归入下方「PPI 27 物理屏蔽」条目，仍开放）：带未掩蔽 armed timer 的 CPU_OFF + 空闲期过期 →
   PPI 注入已 OFF vCPU 的 LR0 且物理线留 Active，re-ON 时被 vgic_init 清空且 HW 链接断链
   ——该 pCPU 的 vtimer PPI 可能死亡。触发：首个 hotplug-off 前不掩 timer 的 guest。
 - **CPU_SUSPEND 恒走 block 路径（N5，plan 措辞偏离记录）**：非空队列时未按 put 式
@@ -131,15 +131,16 @@ flowchart TB
     验证边界：QEMU 仅覆盖 5 位 PreBits；首个 6/7 位实现或 RK3588 bring-up 时须实跑额外项。
   - PPI 27 物理屏蔽（`gic_ppi_set_enable`，secondary 早期 VENG1=0 回退路径）是 per-pCPU 状态，
     共享 pCPU 的两个 vCPU 共用。触发 = 首个观察到一个 vCPU 的屏蔽饿死另一个 vCPU timer 的场景。
-  - EL1 物理定时器 `CNTP_*` 未保存，且 `CNTHCTL.EL1PCEN=1` 放行 guest 直接访问。触发 = 首个使用
+  - ~~EL1 物理定时器 `CNTP_*` 未保存~~（2026-12-01 已由 [CNTP 隔离](../superpowers/specs/2026-12-01-hv040-cntp-isolation-design.md) 补上），且 `CNTHCTL.EL1PCEN=1` 放行 guest 直接访问。触发 = 首个使用
     CNTP 的 guest（Linux 用 CNTV）。
   - RK3588 A76/A55 推测性 AT 勘误（1165522/1530923）：切换路径未做勘误要求的序列。触发 =
     RK3588 bring-up。
   - `AMAIR_EL1`、`AFSR0/1_EL1`、~~`CSSELR_EL1`~~ 未保存（`CSSELR_EL1` 已于 2026-12-13 由
     [CSSELR 切换](../superpowers/specs/2026-12-13-arm-switch-csselr.md) 补上）。触发 = 首个消费者（Linux 的 CSSELR 只在
     cacheinfo 初始化时写，读 CCSIDR 前现写现用）。
-  - `ICC_RPR_EL1` 的 TC trap 仍返回常量 0，不代表真实 running priority。触发 = 首个依赖
-    RPR 值作逻辑判断的 guest；本轮 active IRQ 测试直接验证 IAR 投递，不借此 stub 判断 AP。
+  - ~~`ICC_RPR_EL1` 的 TC trap 仍返回常量 0，不代表真实 running priority。触发 = 首个依赖
+    RPR 值作逻辑判断的 guest；本轮 active IRQ 测试直接验证 IAR 投递，不借此 stub 判断 AP。~~
+    （2026-12-11 已由 [RPR/CTLR 真值](../superpowers/specs/2026-12-11-arm-vgic-rpr-ctlr.md) 补上）
   - pCPU0 负载形态：2×2-on-2 下两个 VM 的 vCPU0 在 pCPU0 上永远让出轮转、不会都阻塞，背景
     定时器只在 pCPU1 上承重。不是缺陷，是覆盖面限制；xvm 用例补了 pCPU0 上的离核阻塞情形。
 
