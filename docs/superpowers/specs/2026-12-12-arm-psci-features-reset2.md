@@ -43,10 +43,15 @@ psci 场景新增两项检查：
 - 去掉 FEATURES 表里的 CPU_ON → `FEATURES(CPU_ON) == 0` 缺失，FAIL；
 - 判断改回 `x1 > 1` → reset_type 1 复位了 VM，从 `SYSTEM_RESET2(reserved, vendor)` 起 26 行缺失，FAIL。
 
+接受一侧 psci 场景测不了（会复位自己），Linux 默认冷复位、走 `SYSTEM_RESET`，所以原先没有场景让
+`SYSTEM_RESET2(0)` 真的复位 VM，「一律拒绝」的变异能通过所有门禁。现由 lifecycle 场景覆盖：VM1 第 3 次
+启动改用 `SYSTEM_RESET2_64(0)` 请求复位，Service VM 必须在 lifeline 上看到第 2 个事件，且类型是 guest
+复位（2）。`test-qemu-lifecycle`、`test-qemu-lifecycle-xvm2` PASS。变异：
+
+- 一律拒绝 → `SYSTEM_RESET2 - stopping all vCPUs`、`lifeline seq=2` 和结尾的 `done (x1=0x0)` 缺失，FAIL；
+- 复位报成 guest 关机事件（`VM_LIFELINE_GUEST_OFF`）→ 结尾 `done (x1=0x0)` 缺失，FAIL。
+
 ## 不做
 
 - 厂商复位类型（bit 31）：没有需求，继续答 INVALID_PARAMETERS。
-- 接受一侧没有测试：门禁里没有场景让 `SYSTEM_RESET2(0)` 真的复位 VM（Linux 默认 reboot 模式是冷复位，
-  走 `SYSTEM_RESET`），「一律拒绝」的变异会通过所有门禁；psci 场景也测不了（会复位自己）。
-  有 VM 复位场景需要改动时，再把它的 `SYSTEM_RESET` 换成 `SYSTEM_RESET2_64(0)`。
 - `SYSTEM_SUSPEND`、`PSCI_FEATURES` 对 CPU_SUSPEND 的 flags 位（扩展 StateID 格式）：现状保持。
