@@ -40,4 +40,4 @@ guest（例如从 AArch32 习惯移植来的固件或测试程序）会被拒或
 - 厂商 hypercall（0x8600xxxx）也是 SMC32 功能号却用 64 位参数、返回 64 位 x1，偏离 SMCCC；两端都是我们自己的代码，
   今天不出问题，AArch32 调用方或按规范截断的中间层会出错。真修要换成 SMC64 功能号（0xC600xxxx），是 ABI 变更，不在本片。
 - 原有的小缺口，本片不动：`PSCI_FEATURES` 没把 CPU_ON 报为支持；`SYSTEM_RESET2` 把 reset_type 1 当冷复位，
-  PSCI 1.1 架构复位只定义了 0。
+  PSCI 1.1 架构复位只定义了 0。两项都已由 [FEATURES / RESET2 一片](2026-12-12-arm-psci-features-reset2.md) 补上。

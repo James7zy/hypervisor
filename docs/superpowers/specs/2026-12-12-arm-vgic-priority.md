@@ -50,7 +50,7 @@
 
 - LR 都被占用时，新到的高优先级中断要等空槽，不会把已在槽里的低优先级 pending 中断挤回队列（`shortcut:`）。PMR 屏蔽住三个低优先级槽时，高优先级中断会一直等到屏蔽解除。需要真 NMI 语义时再做驱逐。已由 [挤出一片](2026-12-12-arm-vgic-lr-evict.md) 补上。
 - `vgic_flush` 一次最多取 8 个，按 SGI、SPI、LPI 的顺序取，排在第 8 个之后的高优先级中断这一轮取不到（`shortcut:`）。已由 [按优先级取一片](2026-12-12-arm-vgic-take-by-prio.md) 补上。
-- guest 改了一个已在 LR 里的中断的优先级，那份副本仍用旧的优先级，直到它离开 LR。
+- guest 改了一个已在 LR 里的中断的优先级，那份副本仍用旧的优先级，直到它离开 LR。已由 [LR 优先级刷新一片](2026-12-12-arm-vgic-reprio.md) 补上（LR0 的 vtimer 由 [LR0 刷新一片](2026-12-13-arm-vgic-lr0-reprio.md) 补上）。
 - 优先级分组（BPR）和抢占嵌套没有单独的用例；虚拟接口自己按 LR 里的优先级处理。
 - Linux 的 pseudo-NMI（`irqchip.gicv3_pseudo_nmi=1`）仍然不能用：虚拟 `GICD_CTLR.DS` 读 0，Linux 按移位编码设优先级和 PMR，而虚拟 CPU 接口不移位，关中断用的 PMR 屏蔽不住 0x80 的普通中断。固定 0xA0 时同样不行，不是回归。修法是像 KVM 一样让 DS 读 1、写忽略，作为下一片。已由 [DS 一片](2026-12-12-arm-vgic-ds.md) 补上。
 - VM 复位（`vm_reset`）不走 `vgic_vm_init`，重启后的 guest 在自己写之前沿用上一个 guest 的优先级，与使能、分组等其它分发器状态一样。Linux 启动时会重写全部优先级，门禁内核不受影响。已由 [复位一片](2026-12-12-arm-vgic-reset.md) 补上。
