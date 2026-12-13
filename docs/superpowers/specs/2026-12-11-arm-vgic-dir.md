@@ -37,6 +37,6 @@
 
 - 对不在 LR 里的 INTID 写 DIR：硬件会增加 EOIcount，并在 LRENP 时发 maintenance。这里不模拟，因为本项目从不置 `ICH_HCR_EL2.LRENPIE`，EOIcount 没有可见作用。这种情况确实会发生：`vgic_inject_sw/hw` 会无条件改写 LR0，VENG1 从关到开时可能覆盖一个 Active 的条目。这是本片之前就有的行为。
 - LPI（vINTID ≥ 8192）的 DIR 忽略：架构上 LPI 在 EOImode=1 下由 EOIR 直接 deactivate，DIR 对它没有作用，KVM 也是这样处理的。
-- 没有测试覆盖 `vgic_deactivate` 末尾的 `vgic_flush`（vtimer 用例里没有排队的中断，也没有电平重采样的槽）。它和 maintenance 路径共用同一个函数，由现有的 SPI 和电平线用例覆盖。[DIR 去激活用例一片](2026-12-13-arm-vgic-dir-active-test.md) 实测：对软件槽去掉它不影响任何用例；只有被去激活的是 HW 槽时它才是唯一的补位，那种情况仍然没有用例。
+- 没有测试覆盖 `vgic_deactivate` 末尾的 `vgic_flush`（vtimer 用例里没有排队的中断，也没有电平重采样的槽）。它和 maintenance 路径共用同一个函数，由现有的 SPI 和电平线用例覆盖。[DIR 去激活用例一片](2026-12-13-arm-vgic-dir-active-test.md) 实测：对软件槽去掉它不影响任何用例；只有被去激活的是 HW 槽时它才是唯一的补位，那种情况仍然没有用例。HW 槽的情况已由 [DIR HW 槽补位用例一片](2026-12-13-arm-vgic-dir-hw-refill-test.md) 补上（`irqinj` 里的直通 SPI）。
 - `ICC_RPR_EL1` 仍然读回 0。已由 [RPR/CTLR 一片](2026-12-11-arm-vgic-rpr-ctlr.md) 补上。
 - 超过 4 个 LR 的实现仍然只用前 4 个。

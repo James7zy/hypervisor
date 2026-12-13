@@ -34,5 +34,5 @@
 
 ## 不做
 
-- `vgic_deactivate` 末尾的 flush 单独没有用例：要让一个直通 SPI 占着 HW 槽、被 guest 去激活，同时另外两个 LR 仍有效、还有中断在排队。SVM 用例里没有这样的设备。
+- `vgic_deactivate` 末尾的 flush 单独没有用例：要让一个直通 SPI 占着 HW 槽、被 guest 去激活，同时另外两个 LR 仍有效、还有中断在排队。SVM 用例里没有这样的设备。HW 槽的情况已由 [DIR HW 槽补位用例一片](2026-12-13-arm-vgic-dir-hw-refill-test.md) 补上（`irqinj` 里的直通 SPI）。
 - 用 EOIR 去激活（EOImode=0）Active-only 槽：EOIR 不陷入，由硬件处理，与 hypervisor 的代码无关。
