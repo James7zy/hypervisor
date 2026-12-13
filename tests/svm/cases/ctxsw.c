@@ -124,6 +124,8 @@ static void vcpu1_main(void)
             /* SP_EL0/TPIDR_EL0 (slice C T1b): inert under EL1h — full-value. */
             __asm__ volatile("msr sp_el0, %0\n\tmsr tpidr_el0, %1"
                              ::"r"(0xF1E00000UL), "r"(0xF1F00000UL));
+            /* CSSELR_EL1: the L2 (Level 1, InD 0); vCPU0 selects L1 I. */
+            __asm__ volatile("msr csselr_el1, %0" ::"r"(2UL));
             fp_stamp(FP_SEED1, FPCR1, FPSR1);   /* after CPACR: FPEN=01 */
             /* Timer phase: my deadline is the LONG one. */
             svm_gic_el1_init();
@@ -148,6 +150,8 @@ static void vcpu1_main(void)
                                  : "=r"(a), "=r"(b));
                 check(a == 0xF1E00000UL && b == 0xF1F00000UL,
                       "CTXSW: v1 sp_el0/tpidr_el0 stamps intact\n");
+                __asm__ volatile("mrs %0, csselr_el1" : "=r"(a));
+                check(a == 2UL, "CTXSW: v1 csselr stamp intact\n");
                 check(fp_check(FP_SEED1, FPCR1, FPSR1) == 0UL,
                       "CTXSW: v1 fp/simd stamps intact\n");
             }
@@ -205,6 +209,7 @@ void SVM_ENTRY _start(void)
           "r"(0xE1B00000UL), "r"(0xE1C00000UL), "r"(0xE1D00000UL));
     __asm__ volatile("msr sp_el0, %0\n\tmsr tpidr_el0, %1"
                      ::"r"(0xE1E00000UL), "r"(0xE1F00000UL));
+    __asm__ volatile("msr csselr_el1, %0" ::"r"(1UL));   /* L1 I (InD 1) */
     fp_stamp(FP_SEED0, FPCR0, FPSR0);           /* after CPACR: FPEN=01 */
     svm_puts("CTXSW: stamps written (x19-x28)\n");
 
@@ -266,6 +271,8 @@ void SVM_ENTRY _start(void)
                          : "=r"(a), "=r"(b));
         check(a == 0xE1E00000UL && b == 0xE1F00000UL,
               "CTXSW: v0 sp_el0/tpidr_el0 stamps intact\n");
+        __asm__ volatile("mrs %0, csselr_el1" : "=r"(a));
+        check(a == 1UL, "CTXSW: v0 csselr stamp intact\n");
         check(fp_check(FP_SEED0, FPCR0, FPSR0) == 0UL,
               "CTXSW: v0 fp/simd stamps intact\n");
     }
