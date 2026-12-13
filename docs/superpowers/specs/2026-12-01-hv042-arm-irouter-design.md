@@ -52,7 +52,7 @@ sequenceDiagram
   下一次 CPU_ON 的 `vgic_init` 会清掉它（电平线会停在 asserted、再也收不到 EOI）。没有 guest CPU
   热插拔时不会发生；代码处有 `ponytail:` 注释，触发条件是热插拔或 RK3588 bring-up。（关卡②评审 I1）
 - `ISENABLER` 刷新所有 vCPU 的路径没有专门测试：pending 未使能时 WFI 不阻塞，vCPU1 每次 resume
-  都会 flush，旧的“只刷 vCPU0”也能通过本场景。（关卡②评审 M1）
+  都会 flush，旧的“只刷 vCPU0”也能通过本场景。（关卡②评审 M1）已由 [ISENABLER 唤醒用例一片](2026-12-13-arm-vgic-isenabler-wake-test.md) 补上。
 - 两个 vCPU 并发写同一条 IROUTER 时，pending 位可能留在已不被指向的 vCPU 上（仍会在那里送达，
   不丢）。（关卡②评审 M4）
 - IRM=1 的负载均衡；不存在的亲和值按规范“不投递”。
