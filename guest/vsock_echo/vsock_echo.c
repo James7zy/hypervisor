@@ -7,13 +7,15 @@
  *   vsock_echo send CID PORT N  connect, send N patterned bytes, shut
  *                               down the write side, read the echo and
  *                               print "vsock_echo: N bytes echoed" (exit 0
- *                               only if every byte came back unchanged)
+ *                               only if every byte came back unchanged);
+ *                               a peer not listening yet is retried for 5 s
  *
  * The Service VM is CID 2 (VMADDR_CID_HOST) to the VM behind its
  * vhost-vsock; that VM has the CID the DM gave it. Build:
  * aarch64-none-linux-gnu-gcc -static -O2 -s -o vsock_echo vsock_echo.c
  */
 #include <errno.h>
+#include <poll.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -71,31 +73,40 @@ static int send_n(unsigned cid, unsigned port, size_t len)
 
     if (s < 0)
         return fail("socket");
-    if (connect(s, (struct sockaddr *)&a, sizeof(a)) != 0)
-        return fail("connect");
+    /* the listener may still be starting: vsock resets a connection to a
+     * port nobody listens on */
+    for (int i = 0; connect(s, (struct sockaddr *)&a, sizeof(a)) != 0; i++) {
+        if (errno != ECONNRESET || i == 50)
+            return fail("connect");
+        usleep(100000);
+    }
     for (size_t i = 0; i < len; i++)
         out[i] = pat(i);
     /* the echo comes back while we send: read it as it arrives, or a
      * full receive buffer on both ends stalls the pair */
-    for (size_t off = 0; off < len || got < len;) {
-        if (off < len) {
+    for (size_t off = 0; got < len;) {
+        struct pollfd p = { s, (short)(POLLIN | (off < len ? POLLOUT : 0)), 0 };
+
+        if (poll(&p, 1, 10000) <= 0)
+            return fail("poll");        /* 0: 10 s without progress */
+        if ((p.revents & POLLOUT) && off < len) {
             ssize_t w = send(s, out + off, len - off, MSG_DONTWAIT);
 
-            if (w > 0)
-                off += (size_t)w;
-            else if (w < 0 && errno != EAGAIN)
+            if (w < 0 && errno != EAGAIN)
                 return fail("send");
+            off += w > 0 ? (size_t)w : 0;
             if (off == len)
                 shutdown(s, SHUT_WR);
         }
-        ssize_t r = recv(s, in + got, len - got, off < len ? MSG_DONTWAIT : 0);
+        if (p.revents & (POLLIN | POLLHUP | POLLERR)) {
+            ssize_t r = recv(s, in + got, len - got, MSG_DONTWAIT);
 
-        if (r > 0)
-            got += (size_t)r;
-        else if (r == 0)
-            break;
-        else if (errno != EAGAIN)
-            return fail("recv");
+            if (r == 0)
+                break;
+            if (r < 0 && errno != EAGAIN)
+                return fail("recv");
+            got += r > 0 ? (size_t)r : 0;
+        }
     }
     close(s);
     if (got != len || memcmp(in, out, len) != 0) {

@@ -1582,9 +1582,10 @@ def run(log):
         # all four up through PSCI CPU_ON (a CPU is online once it ran).
         # Its NIC is on the Service VM's vhost-net: the frames of a ping
         # each way pass vhost, not the DM, which only forwards vhost's
-        # completions as interrupts.
+        # completions as interrupts. Its socket device (CID 3) is on the
+        # Service VM's vhost-vsock: 64 KiB echoed each way.
         q.command(f"/hyper-dm --vmid 2 --kernel /vm2/Image --ramdisk /vm2/initrd.cpio.gz --bootargs '{VM2_ARGS}' "
-                  "--vnet tap0,vhost --cpu_affinity 2,3,2,3 > /tmp/dm5.log 2>&1 & echo $! > /tmp/dm5.pid")
+                  "--vnet tap0,vhost --vsock 3 --cpu_affinity 2,3,2,3 > /tmp/dm5.log 2>&1 & echo $! > /tmp/dm5.pid")
         tap = q.command("for i in 1 2 3 4 5; do ip link show tap0 >/dev/null 2>&1 && break; "
                         "sleep 1; done; ip link set tap0 up && ip addr add 10.0.2.1/24 dev tap0 "
                         "&& echo tap0-ok || cat /tmp/dm5.log", timeout=20)
@@ -1601,6 +1602,16 @@ def run(log):
         q.focus(0)
         png5 = q.command("ping -c 3 -W 3 10.0.2.2", timeout=40)
         assert re.search(r"3 packets transmitted, 3 packets received", png5), png5
+        q.command("(/vsock_echo listen 5000 > /tmp/vse0 2>&1 &)")
+        q.focus(2)
+        vs5 = q.command("insmod /vsock.ko && insmod /vmw_vsock_virtio_transport_common.ko && "
+                        "insmod /vmw_vsock_virtio_transport.ko && sleep 1 && "
+                        "/vsock_echo send 2 5000 65536", timeout=60)
+        assert vs5.strip().endswith("vsock_echo: 65536 bytes echoed"), vs5
+        q.command("(/vsock_echo listen 5001 > /tmp/vse2 2>&1 &)")
+        q.focus(0)
+        vs0 = q.command("sleep 1; /vsock_echo send 3 5001 65536", timeout=60)
+        assert vs0.strip().endswith("vsock_echo: 65536 bytes echoed"), vs0
         q.focus(2)
         q.send("poweroff -f\n")
         q.wait(r"^\[hv\] PSCI: VM2 SYSTEM_OFF - stopping all vCPUs\n", 30)
@@ -1612,8 +1623,14 @@ def run(log):
         vh5 = [re.fullmatch(r"dm: vm2 net notify io_req 0 ioeventfd 0 irqfd (\d+)", l) for l in dm5]
         vh5 = [int(m.group(1)) for m in vh5 if m]
         assert len(vh5) == 1 and vh5[0] > 0, dm5
+        assert "dm: vm2 vsock cid 3 on vhost-vsock" in dm5, dm5
+        vk5 = [re.fullmatch(r"dm: vm2 vsock notify io_req 0 ioeventfd (\d+) irqfd (\d+)", l) for l in dm5]
+        vk5 = [(int(m.group(1)), int(m.group(2))) for m in vk5 if m]
+        assert len(vk5) == 1 and vk5[0][1] > 0, dm5
         print(f"VM2 with four vCPUs on pCPUs 2,3,2,3: CPUs {online} online; ping 3/3 both ways over "
-              f"vhost-net (DM moved 0 frames, read 0 kicks, raised {vh5[0]} interrupts); powered off",
+              f"vhost-net (DM moved 0 frames, read 0 kicks, raised {vh5[0]} interrupts); 64 KiB echoed "
+              f"each way over vhost-vsock, CID 3 <-> 2 (DM: {vk5[0][0]} event-queue kicks, "
+              f"{vk5[0][1]} interrupts); powered off",
               flush=True)
         # the hypervisor scanned the PCIe bus and placed the
         # edu's BAR; the Service VM has no PCI at all -- no node in its tree,

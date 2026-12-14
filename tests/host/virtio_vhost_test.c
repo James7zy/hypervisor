@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
-/* virtio-net on vhost-net (devicemodel/hw/virtio_net.c), host-side: what
+/* virtio-net on vhost-net (devicemodel/hw/virtio_net.c, vhost.c) and
+ * virtio-vsock on vhost-vsock (virtio_vsock.c), host-side: what
  * the DM tells vhost at DRIVER_OK, that it stops reading the kicks it
  * gave away, turns vhost's completions into interrupts, forwards a notify
  * that came as an io_req, and takes the rings back on reset. vhost-net
@@ -21,6 +22,7 @@
 #include "mem.h"
 #include "virtio.h"
 #include "virtio_net.h"
+#include "virtio_vsock.h"
 
 int tests_run;
 int tests_failed;
@@ -43,18 +45,21 @@ int vm_set_gsi_irq(struct vmctx *ctx, uint32_t gsi, uint32_t op)
     return 0;
 }
 
-/* the transport's ioeventfds (queue = data) and irqfd. */
-static int kick[2] = { -1, -1 }, irq = -1;
+/* the transport's ioeventfds (queue = data) and irqfd: the NIC's, and
+ * the socket device's at VIPA on line VIRQ. */
+#define VIPA 0x0b000600ULL
+#define VIRQ 97U
+static int kick[3] = { -1, -1, -1 }, irq = -1, vkick[3] = { -1, -1, -1 }, virq = -1;
 int vm_ioeventfd(struct vmctx *ctx, struct hv_hsm_ioeventfd *a)
 {
     (void)ctx;
-    kick[a->data] = a->fd;
+    (a->addr == VIPA + VIRTIO_MMIO_QUEUE_NOTIFY ? vkick : kick)[a->data] = a->fd;
     return 0;
 }
 int vm_irqfd(struct vmctx *ctx, struct hv_hsm_irqfd *a)
 {
     (void)ctx;
-    irq = a->fd;
+    *(a->virq == VIRQ ? &virq : &irq) = a->fd;
     return 0;
 }
 
@@ -84,6 +89,7 @@ static int watched(int fd)
 
 /* vhost-net: the fd below, every ioctl logged; one may be made to fail. */
 #define VHOST 1000
+#define VSOCK 1001                      /* vhost-vsock */
 static uint64_t vfeat = 1ULL << VIRTIO_F_VERSION_1;
 static unsigned long fail_req;
 static struct call { unsigned long req; uint64_t a[4]; } calls[64];
@@ -99,7 +105,7 @@ int ioctl(int fd, unsigned long req, ...)
     va_start(ap, req);
     p = va_arg(ap, void *);
     va_end(ap);
-    if (fd != VHOST) {
+    if (fd != VHOST && fd != VSOCK) {
         if (req == TUNSETOFFLOAD) {
             tap_offload = (long)(unsigned long)p;
             return 0;
@@ -110,8 +116,10 @@ int ioctl(int fd, unsigned long req, ...)
 
     if (req == VHOST_GET_FEATURES)
         *(uint64_t *)p = vfeat;
-    else if (req == VHOST_SET_FEATURES)
+    else if (req == VHOST_SET_FEATURES || req == VHOST_VSOCK_SET_GUEST_CID)
         c.a[0] = *(uint64_t *)p;
+    else if (req == VHOST_VSOCK_SET_RUNNING)
+        c.a[0] = (uint64_t)*(int *)p;
     else if (req == VHOST_SET_MEM_TABLE) {
         const struct vhost_memory *m = p;
 
@@ -166,17 +174,18 @@ static uint64_t take(int fd)
 
 #define IPA 0x0b000400ULL
 #define QS  32U
-static const uint64_t ring_base[2] = { 0x0000, 0x1000 };    /* RX, TX */
+static const uint64_t ring_base[3] = { 0x0000, 0x1000, 0x2000 };    /* rx, tx, (event) */
+static uint64_t dev_ipa = IPA;          /* the device rd() and wr() reach */
 
 static uint64_t rd(uint64_t off)
 {
-    struct hv_hsm_io_req r = { .dir = HV_HSM_IO_DIR_READ, .addr = IPA + off, .size = 4 };
+    struct hv_hsm_io_req r = { .dir = HV_HSM_IO_DIR_READ, .addr = dev_ipa + off, .size = 4 };
     TEST_ASSERT(emulate_mem(NULL, &r) == 0);
     return r.value;
 }
 static void wr(uint64_t off, uint64_t v)
 {
-    struct hv_hsm_io_req r = { .dir = HV_HSM_IO_DIR_WRITE, .addr = IPA + off, .size = 4, .value = v };
+    struct hv_hsm_io_req r = { .dir = HV_HSM_IO_DIR_WRITE, .addr = dev_ipa + off, .size = 4, .value = v };
     TEST_ASSERT(emulate_mem(NULL, &r) == 0);
 }
 
@@ -193,7 +202,7 @@ static void bring_up(uint32_t feat, unsigned queues)
     wr(VIRTIO_MMIO_DRIVER_FEATURES_SEL, 1);
     wr(VIRTIO_MMIO_DRIVER_FEATURES, 1);
     wr(VIRTIO_MMIO_STATUS, S_UP);
-    for (unsigned q = 0; q < 2; q++) {
+    for (unsigned q = 0; q < 3; q++) {
         if (!(queues & (1U << q)))
             continue;
         wr(VIRTIO_MMIO_QUEUE_SEL, q);
@@ -262,9 +271,9 @@ int main(void)
     TEST_ASSERT(region.guest_phys_addr == GPA && region.memory_size == GMEM &&
                 region.userspace_addr == (uintptr_t)gmem);
     TEST_ASSERT(tap_offload == TUN_F_CSUM);     /* the guest's receive offload, still the tap's */
-    TEST_ASSERT(ncalls == 2 + 2 * 6);
+    TEST_ASSERT(ncalls == 2 + 2 * 5 + 2);
     for (unsigned q = 0; q < 2; q++) {
-        const struct call *c = &calls[2 + 6 * q];
+        const struct call *c = &calls[2 + 5 * q];
         uintptr_t r = (uintptr_t)gmem + ring_base[q];
 
         TEST_ASSERT(c[0].req == VHOST_SET_VRING_NUM && c[0].a[0] == q && c[0].a[1] == QS);
@@ -273,7 +282,9 @@ int main(void)
                     c[2].a[2] == r + 0x200 && c[2].a[3] == r + 0x400);
         TEST_ASSERT(c[3].req == VHOST_SET_VRING_KICK && c[3].a[0] == q && c[3].a[1] == (uint64_t)kick[q]);
         TEST_ASSERT(c[4].req == VHOST_SET_VRING_CALL && c[4].a[0] == q && c[4].a[1] == (uint64_t)call);
-        TEST_ASSERT(c[5].req == VHOST_NET_SET_BACKEND && c[5].a[0] == q && c[5].a[1] == (uint64_t)tap);
+        /* the tap as backend once both rings are vhost's */
+        TEST_ASSERT(calls[12 + q].req == VHOST_NET_SET_BACKEND && calls[12 + q].a[0] == q &&
+                    calls[12 + q].a[1] == (uint64_t)tap);
     }
     /* DRIVER_OK written again: no second setup. */
     ncalls = 0;
@@ -284,16 +295,19 @@ int main(void)
      * signal it reads. */
     const uint64_t one = 1;
     void (*cb)(void *) = NULL;
+    void *cba = NULL;
 
     for (int i = 0; i < nsrc; i++)
-        if (src[i].fd == call)
+        if (src[i].fd == call) {
             cb = src[i].cb;
+            cba = src[i].arg;           /* what dm.c hands back */
+        }
     TEST_ASSERT(cb != NULL);
     TEST_ASSERT(write(call, &one, sizeof(one)) == sizeof(one));
-    cb(NULL);
+    cb(cba);
     TEST_ASSERT(take(irq) == 1 && rd(VIRTIO_MMIO_INTERRUPT_STATUS) == 1);
     wr(VIRTIO_MMIO_INTERRUPT_ACK, 1);
-    cb(NULL);                                   /* nothing pending: no interrupt */
+    cb(cba);                                   /* nothing pending: no interrupt */
     TEST_ASSERT(take(irq) == 0);
 
     /* a QueueNotify that came as an io_req goes on to vhost; the DM
@@ -315,12 +329,14 @@ int main(void)
                 calls[nth(VHOST_NET_SET_BACKEND, 1)].a[1] == (uint64_t)-1);
     TEST_ASSERT(calls[nth(VHOST_NET_SET_BACKEND, 0)].a[0] != calls[nth(VHOST_NET_SET_BACKEND, 1)].a[0]);
     TEST_ASSERT(nth(VHOST_GET_VRING_BASE, 1) >= 0);
+    /* no backend first: then vhost touches neither ring */
+    TEST_ASSERT(nth(VHOST_NET_SET_BACKEND, 1) < nth(VHOST_GET_VRING_BASE, 0));
     ncalls = 0;
     wr(VIRTIO_MMIO_STATUS, 0);                  /* again: nothing more to stop */
     TEST_ASSERT(ncalls == 0);
     /* one vhost signalled just before the reset: drained, no interrupt */
     TEST_ASSERT(write(call, &one, sizeof(one)) == sizeof(one));
-    cb(NULL);
+    cb(cba);
     TEST_ASSERT(take(irq) == 0 && take(call) == 0 && rd(VIRTIO_MMIO_INTERRUPT_STATUS) == 0);
 
     /* up again after the reset: set up anew. */
@@ -348,6 +364,89 @@ int main(void)
                 calls[nth(VHOST_NET_SET_BACKEND, 0)].a[1] == (uint64_t)-1);
     for (int i = 0; i < ncalls; i++)
         TEST_ASSERT(calls[i].req != VHOST_NET_SET_BACKEND || calls[i].a[1] == (uint64_t)-1);
+
+    /* virtio-vsock: refused with a reserved CID, one the kernel will
+     * not give (another VM's), or no ioeventfds. */
+    struct virtio_where vw = { .ipa = VIPA, .irq = VIRQ, .slot = -1, .eventfds = 1 };
+    const uint64_t bad[] = { 0, 1, 2, 0xFFFFFFFFULL };
+
+    for (unsigned i = 0; i < 4; i++)
+        TEST_ASSERT(virtio_vsock_init(&ctx, &vw, bad[i], VSOCK) == -EINVAL);
+    fail_req = VHOST_VSOCK_SET_GUEST_CID;
+    TEST_ASSERT(virtio_vsock_init(&ctx, &(struct virtio_where){ .ipa = VIPA + 0x1000, .irq = 92,
+                                  .slot = -1, .eventfds = 1 }, 3, VSOCK) == -EFAULT);
+    fail_req = 0;
+    TEST_ASSERT(virtio_vsock_init(&ctx, &(struct virtio_where){ .ipa = VIPA + 0x2000, .irq = 93,
+                                  .slot = -1 }, 3, VSOCK) == -ENOTSUP);
+
+    /* set up with CID 7: owned, the CID given, the CID in the config
+     * space, VERSION_1 alone offered; rx and tx kicks vhost's, the event
+     * queue's still the DM's, the completion eventfd watched. */
+    int vcall = -1;
+    void *vcba = NULL;
+
+    nsrc = 0;
+    ncalls = 0;
+    vfeat = (1ULL << VIRTIO_F_VERSION_1) | (1ULL << VIRTIO_RING_F_EVENT_IDX);
+    TEST_ASSERT(virtio_vsock_init(&ctx, &vw, 7, VSOCK) == 0);
+    TEST_ASSERT(virtio_vsock_init(&ctx, &vw, 8, VSOCK) == -EBUSY);
+    TEST_ASSERT(ncalls == 3 && calls[0].req == VHOST_SET_OWNER && calls[1].req == VHOST_GET_FEATURES &&
+                calls[2].req == VHOST_VSOCK_SET_GUEST_CID && calls[2].a[0] == 7);
+    dev_ipa = VIPA;
+    TEST_ASSERT(rd(VIRTIO_MMIO_DEVICE_ID) == 19);
+    TEST_ASSERT(rd(VIRTIO_MMIO_CONFIG) == 7 && rd(VIRTIO_MMIO_CONFIG + 4) == 0);
+    wr(VIRTIO_MMIO_DEVICE_FEATURES_SEL, 0);
+    TEST_ASSERT(rd(VIRTIO_MMIO_DEVICE_FEATURES) == 0);
+    wr(VIRTIO_MMIO_DEVICE_FEATURES_SEL, 1);
+    TEST_ASSERT(rd(VIRTIO_MMIO_DEVICE_FEATURES) == 1);
+    TEST_ASSERT(watched(vkick[0]) == 0 && watched(vkick[1]) == 0 && watched(vkick[2]) == 1);
+    for (int i = 0; i < nsrc; i++)
+        if (src[i].fd != vkick[0] && src[i].fd != vkick[1] && src[i].fd != vkick[2]) {
+            vcall = src[i].fd;
+            vcba = src[i].arg;
+        }
+    TEST_ASSERT(vcall >= 0 && watched(vcall) == 1);
+
+    /* DRIVER_OK: rx and tx to vhost (5 ring ioctls each), then running;
+     * nothing about the event queue. */
+    memset(gmem, 0, 0x3000);
+    bring_up(0, 7);
+    TEST_ASSERT(calls[0].req == VHOST_SET_FEATURES && calls[0].a[0] == 1ULL << VIRTIO_F_VERSION_1);
+    TEST_ASSERT(calls[1].req == VHOST_SET_MEM_TABLE);
+    TEST_ASSERT(ncalls == 2 + 2 * 5 + 1);
+    for (unsigned q = 0; q < 2; q++)
+        TEST_ASSERT(calls[2 + 5 * q].a[0] == q && calls[2 + 5 * q + 3].req == VHOST_SET_VRING_KICK &&
+                    calls[2 + 5 * q + 3].a[1] == (uint64_t)vkick[q]);
+    TEST_ASSERT(calls[12].req == VHOST_VSOCK_SET_RUNNING && calls[12].a[0] == 1);
+
+    /* a completion: one interrupt on its line; an io_req notify of rx
+     * goes to vhost, one of the event queue nowhere. */
+    TEST_ASSERT(write(vcall, &one, sizeof(one)) == sizeof(one));
+    for (int i = 0; i < nsrc; i++)
+        if (src[i].fd == vcall)
+            src[i].cb(vcba);
+    TEST_ASSERT(take(virq) == 1 && rd(VIRTIO_MMIO_INTERRUPT_STATUS) == 1);
+    take(vkick[0]);
+    take(vkick[2]);
+    wr(VIRTIO_MMIO_QUEUE_NOTIFY, 0);
+    wr(VIRTIO_MMIO_QUEUE_NOTIFY, 2);
+    TEST_ASSERT(take(vkick[0]) == 1 && take(vkick[2]) == 0);
+    TEST_ASSERT(take(vcall) == 0);              /* the event queue has no vhost kick */
+
+    /* reset: stopped, then both rings taken back. */
+    ncalls = 0;
+    wr(VIRTIO_MMIO_STATUS, 0);
+    TEST_ASSERT(ncalls == 3 && calls[0].req == VHOST_VSOCK_SET_RUNNING && calls[0].a[0] == 0 &&
+                calls[1].req == VHOST_GET_VRING_BASE && calls[2].req == VHOST_GET_VRING_BASE);
+
+    /* vhost-vsock will not run: stopped again, the rings taken back. */
+    fail_req = VHOST_VSOCK_SET_RUNNING;
+    bring_up(0, 7);
+    fail_req = 0;
+    TEST_ASSERT(nth(VHOST_GET_VRING_BASE, 1) >= 0);
+    ncalls = 0;
+    wr(VIRTIO_MMIO_STATUS, 0);
+    TEST_ASSERT(ncalls == 0);                   /* not running: nothing to stop */
 
     printf("virtio_vhost %s (%d assertions)\n", tests_failed ? "FAIL" : "PASS", tests_run);
     return tests_failed != 0;
