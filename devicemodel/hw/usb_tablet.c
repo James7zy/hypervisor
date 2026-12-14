@@ -3,16 +3,28 @@
  * an emulated USB HID tablet, after ACRN's devicemodel/hw/platform/usb_mouse.c:
  * its report descriptor (three buttons, absolute X and Y, a wheel) and its
  * standard and HID class requests, as a high-speed device with one
- * interrupt IN endpoint (0x81).
- * ponytail: no event source yet, so the report never changes and 0x81
- * NAKs every transfer; the Service VM's evdev feeds it next.
+ * interrupt IN endpoint (0x81). Its input is a Service VM evdev: buttons
+ * (BTN_LEFT, BTN_RIGHT, BTN_MIDDLE), ABS_X and ABS_Y scaled from the
+ * evdev's range, REL_WHEEL; each SYN_REPORT that changed them makes a
+ * report, which the next transfer on 0x81 takes (until then it NAKs).
+ * After SYN_DROPPED it skips to the next SYN_REPORT and takes buttons and
+ * axes from the evdev's own state; an evdev gone releases the buttons.
+ * ponytail: one report is held, so a guest that stops reading sees only
+ * the latest state (a click between two of its reads is lost); queue
+ * them if a guest needs every one.
  */
 #include <errno.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
+#include <sys/ioctl.h>
+#include <linux/input.h>
+#include "dm.h"
 #include "usb_dev.h"
 
 #define TABLET_EP_IN    0x81
+#define TABLET_MAX      0x7fff  /* X and Y, as the report descriptor says */
+#define TABLET_WHEEL    1270    /* wheel steps held at most: ten reports' */
 
 static const uint8_t report_desc[] = {
     0x05, 0x01,             /* USAGE_PAGE (Generic Desktop) */
@@ -76,7 +88,13 @@ static const char *const strings[] = { NULL, "hyper-dm", "HID Tablet", "1" };
 struct tablet {
     struct usb_dev u;
     uint8_t config, idle, protocol;
-    uint8_t report[6];          /* buttons, X, Y (little endian), wheel */
+    uint8_t report[6];          /* buttons, X, Y (little endian), wheel 0 */
+    int fd;                     /* the evdev, or -1 */
+    struct input_absinfo abs[2];        /* its ABS_X and ABS_Y ranges */
+    uint8_t next[6];            /* the state its events build */
+    int wheel;                  /* REL_WHEEL steps not yet reported */
+    int pending;                /* a report for 0x81 to take */
+    int dropped;                /* SYN_DROPPED: the events up to SYN_REPORT are partial */
 };
 
 /* Copy `n` bytes of `src` to the data stage: no more than it holds. */
@@ -150,10 +168,116 @@ static int tablet_request(struct usb_dev *u, const uint8_t setup[8], uint8_t *da
     }
 }
 
+/* The report 0x81 sends: the state, and as much of the wheel as one
+ * report carries (-127..127); what is left goes in the next. */
 static int tablet_data(struct usb_dev *u, int ep, uint8_t *buf, int len)
 {
-    (void)u; (void)buf; (void)len;
-    return ep == TABLET_EP_IN ? -EAGAIN : -EPIPE;
+    struct tablet *t = (struct tablet *)u;
+    int w = t->wheel < -127 ? -127 : t->wheel > 127 ? 127 : t->wheel;
+
+    if (ep != TABLET_EP_IN)
+        return -EPIPE;
+    if (!t->pending)
+        return -EAGAIN;
+    memcpy(t->report, t->next, sizeof(t->report));
+    t->wheel -= w;
+    t->pending = t->wheel != 0;
+    memcpy(buf, t->report, (size_t)(len < 6 ? len : 5));
+    if (len >= 6)
+        buf[5] = (uint8_t)(int8_t)w;
+    return len < 6 ? len : 6;
+}
+
+/* An ABS_X or ABS_Y value in the evdev's range, as 0..TABLET_MAX. */
+static unsigned scale(const struct input_absinfo *a, int v)
+{
+    long long span = (long long)a->maximum - a->minimum;
+
+    if (v <= a->minimum || span <= 0)
+        return 0;
+    if (v >= a->maximum)
+        return TABLET_MAX;
+    return (unsigned)(((long long)v - a->minimum) * TABLET_MAX / span);
+}
+
+static void set_button(struct tablet *t, unsigned code, int down)
+{
+    uint8_t bit = (uint8_t)(1U << (code - BTN_LEFT));      /* left, right, middle */
+
+    t->next[0] = down ? t->next[0] | bit : t->next[0] & ~bit;
+}
+
+static void set_axis(struct tablet *t, unsigned code, int value)
+{
+    unsigned v = scale(&t->abs[code], value);
+
+    t->next[1 + 2 * code] = (uint8_t)v;
+    t->next[2 + 2 * code] = (uint8_t)(v >> 8);
+}
+
+/* After SYN_DROPPED: buttons and axes as the evdev has them now. */
+static void resync(struct tablet *t)
+{
+    uint8_t keys[KEY_MAX / 8 + 1] = { 0 };
+    struct input_absinfo a;
+
+    if (ioctl(t->fd, EVIOCGKEY(sizeof(keys)), keys) >= 0)
+        for (unsigned c = BTN_LEFT; c <= BTN_MIDDLE; c++)
+            set_button(t, c, keys[c / 8] >> (c % 8) & 1);
+    for (unsigned c = ABS_X; c <= ABS_Y; c++)
+        if (ioctl(t->fd, EVIOCGABS(c), &a) == 0)
+            set_axis(t, c, a.value);
+}
+
+/* A frame ended: if it changed what the tablet reports, a report, and
+ * the controller woken for it. */
+static void frame(struct tablet *t)
+{
+    if (t->wheel == 0 && memcmp(t->next, t->report, 5) == 0)
+        return;
+    t->pending = 1;
+    if (t->u.wake != NULL)
+        t->u.wake(&t->u, TABLET_EP_IN);
+}
+
+/* The evdev's events, until it has none. */
+static void tablet_rx(void *arg)
+{
+    struct tablet *t = arg;
+    struct input_event e;
+    long long w;
+
+    for (;;) {
+        ssize_t r = read(t->fd, &e, sizeof(e));
+
+        if (r != (ssize_t)sizeof(e)) {
+            /* EAGAIN: none for now; else it went away: stop watching it,
+             * and let go of its buttons */
+            if (r >= 0 || errno != EAGAIN) {
+                dm_enable_fd(t->fd, 0);
+                t->next[0] = 0;
+                frame(t);
+            }
+            return;
+        }
+        if (e.type == EV_SYN && e.code == SYN_DROPPED) {
+            t->dropped = 1;
+        } else if (e.type == EV_SYN && e.code == SYN_REPORT) {
+            if (t->dropped)
+                resync(t);
+            t->dropped = 0;
+            frame(t);
+        } else if (t->dropped) {
+            continue;           /* part of a frame the evdev lost the rest of */
+        } else if (e.type == EV_KEY && e.code >= BTN_LEFT && e.code <= BTN_MIDDLE) {
+            set_button(t, e.code, e.value != 0);
+        } else if (e.type == EV_ABS && (e.code == ABS_X || e.code == ABS_Y)) {
+            set_axis(t, e.code, e.value);
+        } else if (e.type == EV_REL && e.code == REL_WHEEL) {
+            w = (long long)t->wheel + e.value;
+            t->wheel = w > TABLET_WHEEL ? TABLET_WHEEL : w < -TABLET_WHEEL ? -TABLET_WHEEL : (int)w;
+        }
+    }
 }
 
 static const struct usb_dev_ops tablet_ops = {
@@ -161,14 +285,27 @@ static const struct usb_dev_ops tablet_ops = {
     .data    = tablet_data,
 };
 
-struct usb_dev *usb_tablet_new(void)
+struct usb_dev *usb_tablet_new(int fd)
 {
     struct tablet *t = calloc(1, sizeof(*t));
+    int rc;
 
     if (t == NULL)
         return NULL;
     t->u.ops = &tablet_ops;
     t->u.speed = USB_SPEED_HIGH;
     t->protocol = 1;            /* report protocol, as HID 7.2.6 starts */
+    t->fd = fd;
+    for (int a = ABS_X; a <= ABS_Y; a++)
+        if (fd < 0 || ioctl(fd, EVIOCGABS(a), &t->abs[a]) != 0)
+            t->abs[a] = (struct input_absinfo){ .maximum = TABLET_MAX };   /* none: as is */
+    if (fd >= 0) {
+        if ((rc = dm_add_fd(fd, tablet_rx, t)) != 0) {
+            free(t);
+            errno = -rc;
+            return NULL;
+        }
+        dm_enable_fd(fd, 1);
+    }
     return &t->u;
 }

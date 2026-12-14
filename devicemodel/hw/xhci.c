@@ -2,7 +2,8 @@
 /*
  * an xHCI host controller (to xHCI 1.2, reporting HCIVERSION 1.0) on the DM's PCI bus, after ACRN's
  * devicemodel/hw/pci/xhci.c -- its register and TRB names -- but single
- * threaded as this DM is: a doorbell runs its ring inside the MMIO write.
+ * threaded as this DM is: a doorbell runs its ring inside the MMIO write,
+ * and a device's wake (its data arrived) from the DM's loop.
  * 1b36:000d (QEMU's qemu-xhci, which Linux binds without quirks), class
  * 0c0330. BAR0 the registers; one MSI-X vector in BAR2 where the arch takes
  * MSIs, else INTx (x86: a slot past the four lines' worth of INTx devices
@@ -953,6 +954,24 @@ static int xhci_init(struct vmctx *ctx, struct pci_vdev *d, char *opts)
     return 0;
 }
 
+/* Device u has data for endpoint ep: run that endpoint's ring for each
+ * slot that is u, if it is running -- a stopped one waits for its doorbell. */
+static void xhci_wake(struct usb_dev *u, int ep)
+{
+    struct xhci *x = u->hc;
+    int dci = (ep & 0xf) * 2 + ((ep & 0x80) != 0);
+
+    if (!(x->usbcmd & XHCI_CMD_RS))
+        return;                 /* halted: its doorbells come when it runs */
+    for (int id = 1; id <= XHCI_SLOTS; id++) {
+        struct xhci_slot *s = &x->slot[id];
+
+        if (s->state >= XHCI_ST_DEFAULT && x->dev_at[s->port - 1] == u &&
+            s->ep[dci].state == XHCI_ST_EP_RUNNING)
+            ep_run(x, id, dci);
+    }
+}
+
 int xhci_attach(struct pci_vdev *d, int port, struct usb_dev *u)
 {
     struct xhci *x = d->arg;
@@ -963,6 +982,8 @@ int xhci_attach(struct pci_vdev *d, int port, struct usb_dev *u)
         return -EBUSY;
     x->dev_at[port - 1] = u;
     x->portsc[port - 1] = port_connected(u);
+    u->wake = xhci_wake;
+    u->hc = x;
     return 0;
 }
 

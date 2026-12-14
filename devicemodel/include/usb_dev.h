@@ -26,10 +26,16 @@ struct usb_dev_ops {
 struct usb_dev {
     const struct usb_dev_ops *ops;
     int speed;                  /* USB_SPEED_* */
+    /* Set by the controller it is attached to: the device calls wake(u,
+     * ep) once endpoint ep has data for a transfer it NAKed. */
+    void (*wake)(struct usb_dev *u, int ep);
+    void *hc;
 };
 
 /* An emulated HID tablet (after ACRN's usb_mouse.c): high speed, three
- * buttons, absolute X and Y in 0..0x7fff and a wheel. NULL without memory. */
-struct usb_dev *usb_tablet_new(void);
+ * buttons, absolute X and Y in 0..0x7fff and a wheel. Its input is the
+ * Service VM evdev `fd` (as virtio_input_open opens it; -1 for none),
+ * which it reads on the DM's loop (dm_add_fd). NULL with errno set. */
+struct usb_dev *usb_tablet_new(int fd);
 
 #endif /* DM_USB_DEV_H */

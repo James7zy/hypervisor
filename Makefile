@@ -1317,7 +1317,7 @@ HOST_XHCI_SRCS := tests/host/xhci_test.c devicemodel/hw/xhci.c devicemodel/hw/us
     devicemodel/core/pci_core.c devicemodel/core/mem.c
 
 $(BUILD_DIR)/host/xhci_test: $(HOST_XHCI_SRCS) tests/host/host_test.h \
-    devicemodel/include/xhci.h devicemodel/include/usb_dev.h devicemodel/include/pci_core.h devicemodel/include/mem.h \
+    devicemodel/include/xhci.h devicemodel/include/usb_dev.h devicemodel/include/dm.h devicemodel/include/pci_core.h devicemodel/include/mem.h \
     devicemodel/include/vmmapi.h devicemodel/arch/arm64/guest_layout.h guest/hsm/hsm_uapi.h
 	@mkdir -p $(dir $@)
 	$(HOST_CC) $(HOST_TEST_CFLAGS) -D_DEFAULT_SOURCE -Idevicemodel/include \
