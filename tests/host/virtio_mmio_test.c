@@ -6,6 +6,7 @@
 #include <fcntl.h>
 #include <string.h>
 #include <unistd.h>
+#include <linux/virtio_ids.h>
 #include <linux/virtio_mmio.h>
 #include "host_test.h"
 #include "mem.h"
@@ -331,8 +332,10 @@ int main(void)
      * still arrives as an io_req and is counted as such. */
     WR(eb + VIRTIO_MMIO_QUEUE_NOTIFY, 0);
     TEST_ASSERT(qnotifies == q0 + 2 && take(last_irqfd.fd) == 1 && pulses == p0);
-    virtio_mmio_eventfd_counts(&io, &kicks, &irqs);
+    virtio_mmio_eventfd_counts(VIRTIO_ID_RNG, &io, &kicks, &irqs);
     TEST_ASSERT(io == 1 && kicks == 3 && irqs == 2);
+    virtio_mmio_eventfd_counts(VIRTIO_ID_NET, &io, &kicks, &irqs);   /* another device's */
+    TEST_ASSERT(io == 0 && kicks == 0 && irqs == 0);
 
     /* The registry holds 32 devices; the 33rd is refused. */
     static struct virtio_ops small = { .name = "small", .nvq = 1 };

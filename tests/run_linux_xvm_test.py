@@ -1302,48 +1302,57 @@ def run(log):
         assert [l for l in dm2 if " RAM in " in l] == ["dm: vm2: RAM in 2 MB pages"], dm2
         dm2 = [l for l in dm2 if l not in miss and " BAR2 at " not in l and " affinity " not in l
                and " RAM in " not in l]
-        ok = len(dm2) == 16
+        ok = len(dm2) == 17
         con2 = re.fullmatch(r"dm: vm2 hvc0 tx (\d+) rx (\d+)", dm2[6]) if ok else None
         vda2 = re.fullmatch(r"dm: vm2 vda reads (\d+) writes (\d+) flushes (\d+) errors 0",
                             dm2[7]) if ok else None
         net2 = re.fullmatch(r"dm: vm2 net tx (\d+) rx (\d+) dropped (\d+)", dm2[8]) if ok else None
-        rng2 = re.fullmatch(r"dm: vm2 rng bytes (\d+) refused 0", dm2[9]) if ok else None
+        # the NIC's notifies too (0xb000450, data 0 for RX and 1 for TX)
+        # were all completed in the HSM, its interrupts sent through the irqfd.
+        nkick2 = re.fullmatch(r"dm: vm2 net notify io_req 0 ioeventfd (\d+) irqfd (\d+)",
+                              dm2[9]) if ok else None
+        rng2 = re.fullmatch(r"dm: vm2 rng bytes (\d+) refused 0", dm2[10]) if ok else None
         # every QueueNotify of the rng (0xb000650, data 0) was
         # completed in the HSM -- none reached the DM as an io_req -- and
         # every completion went out through the irqfd. The HSM logged its
         # side when VM2's destroy dropped them; the requests it completed
         # itself are in its handled count too.
         kick2 = re.fullmatch(r"dm: vm2 rng notify io_req 0 ioeventfd (\d+) irqfd (\d+)",
-                             dm2[10]) if ok else None
+                             dm2[11]) if ok else None
         k2 = q.command("dmesg | grep -E 'hsm: vm2 (ioeventfd|irqfd) '")
         sig2 = re.findall(r"hsm: vm2 ioeventfd 0xb000650/4 data 0x0 signalled (\d+)$", k2, re.M)
         inj2 = re.findall(r"hsm: vm2 irqfd line 100 injected (\d+)$", k2, re.M)
+        nsig2 = re.findall(r"hsm: vm2 ioeventfd 0xb000450/4 data 0x[01] signalled (\d+)$", k2, re.M)
+        ninj2 = re.findall(r"hsm: vm2 irqfd line 99 injected (\d+)$", k2, re.M)
+        assert nkick2 and len(nsig2) == 2 and len(ninj2) == 1 and \
+            0 < int(nkick2.group(1)) <= sum(map(int, nsig2)) and \
+            0 < int(ninj2[0]) <= int(nkick2.group(2)), (dm2, k2)
         assert kick2 and len(sig2) == 1 and len(inj2) == 1 and \
             0 < int(kick2.group(1)) <= int(sig2[0]) and 0 < int(inj2[0]) <= int(kick2.group(2)), \
             (dm2, k2)
         # the nine events, the one LED, nothing refused.
-        inp2 = dm2[11] == "dm: vm2 input events 9 status 1 refused 0" if ok else None
+        inp2 = dm2[12] == "dm: vm2 input events 9 status 1 refused 0" if ok else None
         # no BAR2 access ever reached the DM; it followed every
         # decode change (boot, the move and back, the reboot) and BAR2 is
         # mapped at the end.
         # the doorbell's MSIs -- delivered, and dropped by the vITS.
         shm2 = re.fullmatch(r"dm: vm2 ivshmem maps (\d+) unmaps (\d+) trapped 0 "
-                            rf"msix sent {msix_sent} refused {msix_refused}", dm2[12]) \
+                            rf"msix sent {msix_sent} refused {msix_refused}", dm2[13]) \
             if ok else None
         shm2 = shm2 and int(shm2.group(1)) == int(shm2.group(2)) + 1 and int(shm2.group(2)) >= 2
         # VM2's six requests to 0x50 went through; 0x51 was denied
         # three times (byte-data read, write, i2ctransfer) and the read halves
         # of the two write-then-read groups failed without reaching the adapter.
-        i2c3 = dm2[13] == "dm: vm2 i2c ok 6 failed 2 denied 3 refused 0" if ok else None
+        i2c3 = dm2[14] == "dm: vm2 i2c ok 6 failed 2 denied 3 refused 0" if ok else None
         # VM2's 17 requests on lines 1 and 3 all went through (the last frees
         # line 1 when its holder is ended); 8 on
         # 0 and 2 were refused (gpiolib reads both directions at probe; each
         # failed request reads the direction, sets it -- or, for out, the
         # value first -- and frees the line); one edge.
-        gpio3 = dm2[14] == "dm: vm2 gpio ok 17 failed 0 refused 8 malformed 0 events 1" \
+        gpio3 = dm2[15] == "dm: vm2 gpio ok 17 failed 0 refused 8 malformed 0 events 1" \
             if ok else None
         st2 = re.fullmatch(r"dm: vm2 stopped, io_req (\d+) unhandled 2 hsm (\d+)",
-                           dm2[15]) if ok else None
+                           dm2[16]) if ok else None
         # fsync on ext2 reaches the disk as a FLUSH request.
         # Six pings each way, at least: frames both ways through the DM.
         assert con2 and vda2 and int(vda2.group(2)) > 0 and int(vda2.group(3)) > 0 and \
@@ -1354,34 +1363,35 @@ def run(log):
             dm2[2] == "dm: vm2 reset by the guest" and dm2[3] == dm2[1] and \
             dm2[4] == "dm: vm2 powered off" and dm2[5] == "dm: vm2 destroyed" and \
             con2.group(1) == con2.group(2) == str(2 * len("hvc-echo-ok\n")) and \
-            int(st2.group(2)) == int(st2.group(1)) + int(sig2[0]), dm2
+            int(st2.group(2)) == int(st2.group(1)) + int(sig2[0]) + sum(map(int, nsig2)), dm2
         print(f"VM2 Linux reached its shell, MemTotal {int(mem.group(1)) // 1024} MB, "
               f"CPUs 0-1; {dm2[1][4:]}", flush=True)
         print(f"VM2 hvc0 echo ok on line 97 (slot 0), virtio0 interrupts "
-              f"{int(irq2.group(1)) + int(irq2.group(2))}; {dm2[6][4:]}; {dm2[15][4:]}", flush=True)
-        print(f"after VM2's reboot its reply was still there; {dm2[12][4:]}", flush=True)
-        print(f"virtio-input: {dm2[11][4:]}", flush=True)
+              f"{int(irq2.group(1)) + int(irq2.group(2))}; {dm2[6][4:]}; {dm2[16][4:]}", flush=True)
+        print(f"after VM2's reboot its reply was still there; {dm2[13][4:]}", flush=True)
+        print(f"virtio-input: {dm2[12][4:]}", flush=True)
         print("VM2 reboot -> DM reset, reloaded, shell and hvc0 back; poweroff -> "
               "DM destroyed it and exited 0", flush=True)
         print(f"VM2 mounted ext2 from virtio-blk (line 98), chroot md5 ok, 2 MB copy "
               f"intact after remount and reboot, virtio1 interrupts "
               f"{int(irq3.group(1)) + int(irq3.group(2))}; {dm2[7][4:]}", flush=True)
         print(f"VM2 <-> Service VM ping 3/3 both ways over virtio-net (line 99) and tap0, "
-              f"virtio2 interrupts {int(irq4.group(1)) + int(irq4.group(2))}; {dm2[8][4:]}", flush=True)
+              f"virtio2 interrupts {int(irq4.group(1)) + int(irq4.group(2))}; {dm2[8][4:]}; "
+              f"{dm2[9][4:]}, HSM signalled {'+'.join(nsig2)}, injected {ninj2[0]}", flush=True)
         print(f"VM2 hwrng {rng[0]} (line 100), two 4 KiB reads differ, {rng[3]} distinct "
               f"byte values, virtio3 interrupts {int(irq5.group(1)) + int(irq5.group(2))}; "
-              f"{dm2[9][4:]}", flush=True)
+              f"{dm2[10][4:]}", flush=True)
         print(f"VM2's rng notifies all through the ioeventfd, completions through the "
-              f"irqfd -- {dm2[10][4:]}; HSM signalled {sig2[0]}, injected {inj2[0]}; "
-              f"{dm2[15][4:]} (hsm = io_req + {sig2[0]} kernel-handled)", flush=True)
+              f"irqfd -- {dm2[11][4:]}; HSM signalled {sig2[0]}, injected {inj2[0]}; "
+              f"{dm2[16][4:]} (hsm = io_req + {sig2[0]} + {sum(map(int, nsig2))} kernel-handled)", flush=True)
         print(f"VM2 i2c-0 over virtio-i2c (line 102), virtio5 interrupts "
               f"{int(irq7.group(1)) + int(irq7.group(2))}: read 0x5a, wrote 0x11 and 0x20-0x21, "
               f"write-then-read ok, VM0 sees them; 0x51 failed x3 in VM2, VM0's chips got "
-              f"{x0[0]} -> {vm0[0]} messages, 0x51 still 0x33; {dm2[13][4:]}", flush=True)
+              f"{x0[0]} -> {vm0[0]} messages, 0x51 still 0x33; {dm2[14][4:]}", flush=True)
         print(f"VM2 gpiochip0 over virtio-gpio (line 103), virtio6 interrupts "
               f"{int(irq8.group(1)) + int(irq8.group(2))}: line 1 set out high (VM0 reads 1, "
               f"held by hyper-dm), line 3 read 0 then VM0's rising edge reached VM2 as an "
-              f"interrupt (value 1); lines 0 and 2 refused in VM2, free in VM0; {dm2[14][4:]}",
+              f"interrupt (value 1); lines 0 and 2 refused in VM2, free in VM0; {dm2[15][4:]}",
               flush=True)
         # a real-time VM gets nothing the DM emulates -- with --rtvm
         # an emulated device is refused before the DM opens the HSM.
