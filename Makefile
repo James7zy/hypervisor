@@ -1315,7 +1315,7 @@ $(BUILD_DIR)/host/ivshmem_test: $(HOST_IVSHMEM_SRCS) tests/host/host_test.h \
 	    -Idevicemodel/arch/arm64 -Iguest/hsm -o $@ $(HOST_IVSHMEM_SRCS)
 
 # the DM's xHCI controller on the PCI core, arm64 bus window.
-HOST_XHCI_SRCS := tests/host/xhci_test.c devicemodel/hw/xhci.c devicemodel/hw/usb_tablet.c \
+HOST_XHCI_SRCS := tests/host/xhci_test.c devicemodel/hw/xhci.c devicemodel/hw/usb_tablet.c devicemodel/hw/usb_pt.c \
     devicemodel/core/pci_core.c devicemodel/core/mem.c
 
 $(BUILD_DIR)/host/xhci_test: $(HOST_XHCI_SRCS) tests/host/host_test.h \
@@ -2207,7 +2207,7 @@ DM_CORE_SRCS := devicemodel/core/main.c devicemodel/core/dm.c devicemodel/core/v
     devicemodel/core/mem.c devicemodel/core/virtio.c \
     third_party/acrn/devicemodel/virtio_vq.c \
     devicemodel/hw/virtio_console.c devicemodel/core/launch.c \
-    devicemodel/core/irq.c devicemodel/hw/virtio_block.c devicemodel/hw/virtio_net.c devicemodel/hw/vhost.c devicemodel/hw/virtio_vsock.c devicemodel/hw/xhci.c devicemodel/hw/usb_tablet.c \
+    devicemodel/core/irq.c devicemodel/hw/virtio_block.c devicemodel/hw/virtio_net.c devicemodel/hw/vhost.c devicemodel/hw/virtio_vsock.c devicemodel/hw/xhci.c devicemodel/hw/usb_tablet.c devicemodel/hw/usb_pt.c \
     devicemodel/core/inout.c third_party/acrn/devicemodel/virtio_rnd.c \
     third_party/acrn/devicemodel/virtio_i2c.c devicemodel/hw/virtio_gpio.c \
     devicemodel/core/pci_core.c devicemodel/hw/hostbridge.c devicemodel/hw/ivshmem.c \

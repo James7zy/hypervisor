@@ -7,7 +7,9 @@
  * which each emulated or passed-through device fills in. */
 #include <stdint.h>
 
-#define USB_SPEED_HIGH  3       /* xHCI port speed IDs (PORTSC, slot context) */
+#define USB_SPEED_FULL  1       /* xHCI port speed IDs (PORTSC, slot context) */
+#define USB_SPEED_LOW   2
+#define USB_SPEED_HIGH  3
 #define USB_SPEED_SUPER 4
 
 struct usb_dev;
@@ -21,6 +23,10 @@ struct usb_dev_ops {
      * IN) of up to `len` bytes: bytes moved, -EAGAIN while the device has
      * nothing to send (a NAK: the transfer waits), or -EPIPE to stall. */
     int (*data)(struct usb_dev *u, int ep, uint8_t *buf, int len);
+    /* Optional: the transfer data() last NAKed on endpoint `ep` (-1: on
+     * every endpoint) is gone -- the guest stopped, reset or dropped it,
+     * or reset the device -- so the device lets go of it. */
+    void (*cancel)(struct usb_dev *u, int ep);
 };
 
 struct usb_dev {
@@ -37,5 +43,10 @@ struct usb_dev {
  * Service VM evdev `fd` (as virtio_input_open opens it; -1 for none),
  * which it reads on the DM's loop (dm_add_fd). NULL with errno set. */
 struct usb_dev *usb_tablet_new(int fd);
+
+/* A Service VM USB device lent to the guest: `path` its usbfs node
+ * (/dev/bus/usb/BBB/DDD), whose interfaces it takes from their drivers.
+ * NULL with errno set. */
+struct usb_dev *usb_pt_new(const char *path);
 
 #endif /* DM_USB_DEV_H */

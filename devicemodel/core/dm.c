@@ -32,29 +32,37 @@ int dm_emulate_mmio(struct vmctx *ctx, struct hv_hsm_io_req *req)
 /* other things the loop waits on -- a device's host-side fd (a
  * tap), with the callback that drains it (ACRN mevent, minus its thread).
  * A source starts disabled; its device turns it on and off. A VM with
- * every device takes eleven: the tap, the blk, net and rng queues'
- * ioeventfds, the evdev, the GPIO chip's events, and the socket
- * device's three queue ioeventfds and vhost completion eventfd (a NIC
- * on vhost-net trades its tap for that eventfd). */
-#define DM_FD_SOURCES 12
+ * every device takes thirteen: the tap, the blk, net and rng queues'
+ * ioeventfds, the evdev, the GPIO chip's events, the socket device's
+ * three queue ioeventfds and vhost completion eventfd (a NIC on
+ * vhost-net trades its tap for that eventfd), the USB tablet's evdev and
+ * the lent USB device's usbfs file. */
+#define DM_FD_SOURCES 14
 static struct {
     int fd;
+    short events;
     void (*cb)(void *arg);
     void *arg;
     int enabled;
 } srcs[DM_FD_SOURCES];
 static int nsrcs;
 
-int dm_add_fd(int fd, void (*cb)(void *arg), void *arg)
+int dm_add_fd_ev(int fd, short events, void (*cb)(void *arg), void *arg)
 {
     if (nsrcs == DM_FD_SOURCES)
         return -ENOSPC;
     srcs[nsrcs].fd = fd;
+    srcs[nsrcs].events = events;
     srcs[nsrcs].cb = cb;
     srcs[nsrcs].arg = arg;
     srcs[nsrcs].enabled = 0;
     nsrcs++;
     return 0;
+}
+
+int dm_add_fd(int fd, void (*cb)(void *arg), void *arg)
+{
+    return dm_add_fd_ev(fd, POLLIN, cb, arg);
 }
 
 void dm_enable_fd(int fd, int on)
@@ -109,7 +117,7 @@ static int serve(struct vmctx *ctx, struct dm_stats *st, volatile sig_atomic_t *
             if (!srcs[i].enabled)
                 continue;
             which[n - 2] = i;
-            p[n++] = (struct pollfd){ srcs[i].fd, POLLIN, 0 };
+            p[n++] = (struct pollfd){ srcs[i].fd, srcs[i].events, 0 };
         }
         if (ppoll(p, (nfds_t)n, NULL, open) < 0) {
             if (errno == EINTR)
@@ -121,7 +129,7 @@ static int serve(struct vmctx *ctx, struct dm_stats *st, volatile sig_atomic_t *
             event = 1;
         }
         for (int k = 2; k < n; k++)
-            if (p[k].revents & (POLLIN | POLLERR | POLLHUP))
+            if (p[k].revents & (p[k].events | POLLERR | POLLHUP))
                 srcs[which[k - 2]].cb(srcs[which[k - 2]].arg);
         if (!(p[0].revents & POLLIN))
             continue;

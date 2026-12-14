@@ -343,8 +343,20 @@ static void ep_load(struct xhci_ep *e, const uint32_t *c)
     e->dcs = c[2] & 1;
 }
 
+/* The device behind slot `id`'s port lets go of the transfer it NAKed on
+ * the endpoint of `dci` (0: on all of them). */
+static void dev_cancel(struct xhci *x, int id, int dci)
+{
+    int port = x->slot[id].port;
+    struct usb_dev *u = port >= 1 && port <= XHCI_PORTS ? x->dev_at[port - 1] : NULL;
+
+    if (u != NULL && u->ops->cancel != NULL)
+        u->ops->cancel(u, dci == 0 ? -1 : (dci / 2) | (dci & 1 ? 0x80 : 0));
+}
+
 static void eps_disable(struct xhci *x, int id)
 {
+    dev_cancel(x, id, 0);
     for (int dci = 2; dci <= XHCI_MAX_DCI; dci++) {
         x->slot[id].ep[dci].state = XHCI_ST_EP_DISABLED;
         slot_put(x, id, dci);
@@ -412,6 +424,8 @@ static uint32_t cmd_configure(struct xhci *x, int id, uint64_t ictx, uint32_t ct
             return 0;
         }
     for (int dci = 2; dci <= XHCI_MAX_DCI; dci++) {
+        if ((drop | add) >> dci & 1)
+            dev_cancel(x, id, dci);     /* re-added too: its new ring owes nothing */
         if (drop >> dci & 1)
             s->ep[dci].state = XHCI_ST_EP_DISABLED;
         if (add >> dci & 1) {
@@ -469,6 +483,7 @@ static uint32_t cmd_endpoint(struct xhci *x, int id, unsigned type, uint64_t p, 
     case XHCI_TRB_TYPE_STOP_EP:
         if (e->state != XHCI_ST_EP_RUNNING)
             return XHCI_TRB_ERROR_CONTEXT_STATE;
+        dev_cancel(x, id, dci);
         e->state = XHCI_ST_EP_STOPPED;  /* its dequeue pointer: the TD waiting */
         break;
     default:                            /* Set TR Dequeue Pointer */
@@ -510,6 +525,7 @@ static uint32_t command(struct xhci *x, uint64_t p, uint32_t ctl, uint32_t *id)
     s = &x->slot[*id];
     switch (type) {
     case XHCI_TRB_TYPE_DISABLE_SLOT:
+        dev_cancel(x, (int)*id, 0);
         s->state = 0;
         slot_put(x, (int)*id, 0);
         memset(s, 0, sizeof(*s));
@@ -758,6 +774,9 @@ static void xhci_reset(struct xhci *x)
 {
     struct pci_vdev *d = x->dev;
 
+    for (int p = 0; p < XHCI_PORTS; p++)
+        if (x->dev_at[p] != NULL && x->dev_at[p]->ops->cancel != NULL)
+            x->dev_at[p]->ops->cancel(x->dev_at[p], -1);
     memset(&x->usbcmd, 0, sizeof(*x) - offsetof(struct xhci, usbcmd));
     x->usbsts = XHCI_STS_HCH;
     x->imod = 4000;             /* xHCI 5.5.2.2: 1 ms */
