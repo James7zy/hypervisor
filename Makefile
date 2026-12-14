@@ -2314,7 +2314,8 @@ LINUX_BUILD_DIR ?= build/test-linux
 # The Service VM's qemu-xhci (board.h BOARD_SERVICE_PT) and its USB
 # keyboard, behind the port at 00:0d.0 (INTx line 36, which no lent function
 # uses): host 08:00.0; and a USB disk on it, SuperSpeed (its USB 3 bus),
-# whose 4 MiB backing file linux-gate-images fills with a known pattern.
+# whose 4 MiB backing file linux-gate-images fills with a known pattern;
+# the gate unplugs it under the guest it is lent to (QMP device_del usbstick).
 LINUX_USBDISK   := $(LINUX_BUILD_DIR)/usbdisk.img
 LINUX_QEMU_ARGS := -machine iommu=smmuv3,highmem-ecam=off -device edu,addr=2,dma_mask=0xffffffff \
                    -device pcie-root-port,id=rp4,addr=4,chassis=4 -device e1000e,bus=rp4,romfile= \
@@ -2328,7 +2329,7 @@ LINUX_QEMU_ARGS := -machine iommu=smmuv3,highmem-ecam=off -device edu,addr=2,dma
                    -device pcie-root-port,id=rpd,addr=d,chassis=13 -device qemu-xhci,bus=rpd \
                    -device usb-kbd,bus=usb-bus.0 \
                    -drive if=none,id=usbdisk,format=raw,file=$(LINUX_USBDISK) \
-                   -device usb-storage,bus=usb-bus.0,drive=usbdisk
+                   -device usb-storage,bus=usb-bus.0,drive=usbdisk,id=usbstick
 LINUX_GATE_ENV  := HYPERVISOR_ELF=$(LINUX_BUILD_DIR)/hypervisor.elf \
                    GUEST_DTB=$(LINUX_BUILD_DIR)/guest/guest.dtb \
                    GUEST_DTB1=$(LINUX_BUILD_DIR)/guest/guest-vm1.dtb \

@@ -7,7 +7,8 @@
  * emulated tablet on port 1, enumerated as Linux does: port reset, slot
  * and endpoint commands, control transfers, its interrupt endpoint; and
  * a tablet whose evdev events become the reports its transfers take; a
- * Service VM device lent through usbfs; and TDs of chained Normal TRBs. */
+ * Service VM device lent through usbfs, and its going away; TDs of
+ * chained Normal TRBs; and a device that leaves its port. */
 #include <errno.h>
 #include <fcntl.h>
 #include <stdarg.h>
@@ -1106,7 +1107,7 @@ static uint8_t ev_keys[KEY_MAX / 8 + 1];
  * (what usbfs read() gives), the rest here, keyed on that file's inode. */
 static ino_t pt_ino;
 static int pt_speed = 5, pt_cfg = 1, pt_claim_err, pt_submit_err, pt_gone;
-static int pt_ctrl_ret, pt_nctrl, pt_nsubmit;
+static int pt_ctrl_ret, pt_nctrl, pt_nsubmit, pt_nioctl;
 static unsigned pt_claimed, pt_nclaim, pt_halt;
 static struct usbdevfs_ctrltransfer pt_ctrl;
 static struct usbdevfs_setinterface pt_si;
@@ -1122,6 +1123,12 @@ static int is_pt(int fd)
 
 static int pt_ioctl(unsigned long req, void *p)
 {
+    pt_nioctl++;
+    /* unplugged: usbfs answers ENODEV, but still hands over what completed */
+    if (pt_gone && req != USBDEVFS_REAPURBNDELAY) {
+        errno = ENODEV;
+        return -1;
+    }
     if (req == USBDEVFS_GET_SPEED)
         return pt_speed;
     if (req == USBDEVFS_CONTROL) {
@@ -1370,6 +1377,94 @@ static void pt_slot(void)
     TEST_ASSERT(run_cmd(12, 1U << 24, ICTX, NULL) == 1);
 }
 
+/* What a lent device's detach (here the test's, not a controller's) saw. */
+static int detached;
+static struct usb_dev *detached_dev;
+
+static void on_detach(struct usb_dev *u)
+{
+    detached++;
+    detached_dev = u;
+}
+
+static const uint8_t get_dev_desc[8] = { 0x80, 6, 0, 1, 0, 0, 18, 0 },
+    set_cfg1[8] = { 0x00, 9, 1 }, set_if1[8] = { 0x01, 11, 1, 0, 1 },
+    clear_halt81[8] = { 0x02, 1, 0, 0, 0x81 };
+
+/* A lent device that found itself gone (detach called once): what the
+ * DM's loop or the guest asks of it after that reaches usbfs no more,
+ * and its requests and transfers fail (none NAKs: nothing would end it). */
+static void pt_quiet(struct usb_dev *w)
+{
+    int n = pt_nioctl, rc;
+    uint8_t b[8];
+
+    pt_cb(pt_arg);                              /* the loop's last poll */
+    TEST_ASSERT(w->ops->request(w, get_dev_desc, b, 8) == -1 && w->ops->request(w, set_cfg1, b, 0) == -1 &&
+                w->ops->request(w, set_if1, b, 0) == -1 && w->ops->request(w, clear_halt81, b, 0) == -1);
+    rc = w->ops->data(w, 0x81, b, 8);
+    TEST_ASSERT(rc < 0 && rc != -EAGAIN);
+    rc = w->ops->data(w, 0x02, b, 8);
+    TEST_ASSERT(rc < 0 && rc != -EAGAIN);
+    w->ops->cancel(w, 0x81);
+    w->ops->cancel(w, -1);
+    TEST_ASSERT(pt_nioctl == n && detached == 1);
+}
+
+/* The lent device unplugged: usbfs says ENODEV -- from a reap, a control
+ * transfer, another of its calls, a URB's submission -- and the device
+ * calls its controller's detach once, then leaves usbfs alone. `u` is
+ * the one on port 4 of the controller usb_pt() drove. */
+static void pt_unplug(const char *path, struct usb_dev *u)
+{
+    static const uint8_t *const how[] = { get_dev_desc, set_if1, clear_halt81, NULL };
+    struct usb_dev *w;
+    struct trb e;
+    uint8_t b[8];
+    int n, rc, pcs = 0;
+
+    /* on the controller: the guest's control transfer finds it gone, and
+     * it leaves its port -- one Port Status Change, CCS clear, CSC set */
+    pt_gone = 0;
+    pt_slot();
+    TEST_ASSERT(u->detach != NULL);
+    wr32(0x450, 0x200 | 0x20000 | 0x200000);    /* CSC and PRC cleared, as Linux does */
+    pt_gone = 1;
+    n = pt_nioctl;
+    control(0x80, 6, 0x100, 0, 18);
+    while (next_event(&e))
+        pcs += type_of(&e) == 34 && e.p >> 24 == 4;
+    TEST_ASSERT(pcs == 1 && (rd32(0x450) & 0x20003) == 0x20000 && pt_nioctl == n + 1);
+    intr_in(EP1R);                              /* the guest's next transfer: not to usbfs */
+    TEST_ASSERT(pt_nioctl == n + 1);
+    /* the loop saw POLLHUP (usbfs's poll of a device gone): the reap
+     * hands over the URB the unplug killed, then ENODEV */
+    pt_gone = 0;
+    TEST_ASSERT((w = usb_pt_new(path)) != NULL && w->detach == NULL);
+    w->detach = on_detach;
+    detached = 0;
+    TEST_ASSERT(w->ops->data(w, 0x81, b, 8) == -EAGAIN);
+    pt_gone = 1;
+    pt_complete(0x81, NULL, 0, -ESHUTDOWN);
+    pt_cb(pt_arg);
+    TEST_ASSERT(detached == 1 && detached_dev == w && pt_on == 0);
+    pt_quiet(w);
+    /* a call made for the guest finds it gone: that call is the last */
+    for (unsigned k = 0; k < sizeof(how) / sizeof(how[0]); k++) {
+        pt_gone = 0;
+        TEST_ASSERT((w = usb_pt_new(path)) != NULL);
+        w->detach = on_detach;
+        detached = 0;
+        pt_gone = 1;
+        n = pt_nioctl;
+        rc = how[k] != NULL ? w->ops->request(w, how[k], b, 8) : w->ops->data(w, 0x02, b, 8);
+        TEST_ASSERT(rc < 0 && rc != -EAGAIN && detached == 1 && detached_dev == w && pt_on == 0 &&
+                    pt_nioctl == n + 1);
+        pt_quiet(w);
+    }
+    pt_gone = 0;
+}
+
 /* A Service VM device lent through usbfs, on port 4 (SuperSpeed): its
  * requests and transfers reach usbfs, its completions the guest. */
 static void usb_pt(struct pci_vdev *d)
@@ -1557,10 +1652,12 @@ static void usb_pt(struct pci_vdev *d)
     TEST_ASSERT(pt_nfly == 0);
     pt_cb(pt_arg);
     TEST_ASSERT(pt_ndone == 0);
-    /* the device goes away: its file no longer watched */
+    /* the device goes away: its file no longer watched; on no
+     * controller (no detach) there is no one to tell */
     pt_gone = 1;
     pt_cb(pt_arg);
     TEST_ASSERT(pt_on == 0);
+    pt_unplug(path, u);
     unlink(path);
 }
 
@@ -1867,6 +1964,114 @@ static void chained(struct pci_vdev *d)
     TEST_ASSERT(xfer(&e, 5, 0, r, 4) && !next_event(&e) && ep_state(4) == 2 && td.calls == 0);
 }
 
+/* A device that goes away (unplugged in the Service VM): it calls the
+ * detach its controller set. It counts what is asked of it after. */
+static struct {
+    struct usb_dev u;
+    int requests, datas, cancels, cancel_ep;
+} gone;
+
+static int gone_request(struct usb_dev *u, const uint8_t setup[8], uint8_t *data, int len)
+{
+    (void)u; (void)setup; (void)data; (void)len;
+    gone.requests++;
+    return 0;
+}
+
+static int gone_data(struct usb_dev *u, int ep, uint8_t *buf, int len)
+{
+    (void)u; (void)ep; (void)buf; (void)len;
+    gone.datas++;
+    return -EAGAIN;                             /* a NAK: the transfer stays in flight */
+}
+
+static void gone_cancel(struct usb_dev *u, int ep)
+{
+    (void)u;
+    gone.cancels++;
+    gone.cancel_ep = ep;
+}
+
+static const struct usb_dev_ops gone_ops = {
+    .request = gone_request, .data = gone_data, .cancel = gone_cancel,
+};
+
+/* The next event: a USB Transaction Error for the TD at `at` on slot 1's
+ * endpoint dci (its residual not checked), which halted. */
+static int xact_error(uint64_t at, unsigned dci)
+{
+    struct trb e;
+
+    return next_event(&e) && type_of(&e) == 32 && e.s >> 24 == 4 && e.p == at && e.c >> 24 == 1 &&
+           ((e.c >> 16) & 0x1f) == dci && ep_state(dci) == 2;
+}
+
+/* The device on port 4 leaves it, in slot 1 with a transfer in flight: the
+ * port empties at once; the slot stays the guest's until Disable Slot,
+ * its doorbells answered with no device behind them. Then once more on a
+ * halted controller. */
+static void unplug(struct pci_vdev *d)
+{
+    struct trb e;
+    uint64_t at;
+    int m;
+
+    gone.u = (struct usb_dev){ .ops = &gone_ops, .speed = USB_SPEED_SUPER };
+    TEST_ASSERT(xhci_attach(d, 4, &gone.u) == 0 && gone.u.detach != NULL);
+    pt_slot();                                  /* EP 0x81 at DCI 3, 0x02 at DCI 4 */
+    wr32(0x450, 0x200 | 0x20000 | 0x200000);    /* CSC and PRC cleared, as Linux does */
+    intr_in(EP1R);
+    TEST_ASSERT(!next_event(&e) && gone.datas == 1);
+    wr32(0x24, 0x18);                           /* EINT and PCD cleared */
+    gone.cancels = 0;
+    m = msis;
+    gone.u.detach(&gone.u);
+    /* its transfers let go; the port: no connection, disabled, RxDetect,
+     * CSC; one Port Status Change Event, interrupting as any event */
+    TEST_ASSERT(gone.cancels == 1 && gone.cancel_ep == -1);
+    TEST_ASSERT((rd32(0x450) & 0x203e3) == (0x20000 | 0x200 | 5U << 5));
+    TEST_ASSERT((rd32(0x24) & 0x18) == 0x18 && msis == m + 1);
+    TEST_ASSERT(next_event(&e) && type_of(&e) == 34 && e.p >> 24 == 4 && e.s >> 24 == 1);
+    TEST_ASSERT(!next_event(&e));
+    /* doorbells for the slot (Linux's, before its hub driver sees the
+     * change): no device answers -- USB Transaction Error, halted */
+    gone.requests = gone.datas = gone.cancels = 0;
+    *trb(EP2R) = (struct trb){ .p = BUF, .s = 16, .c = 1 << 10 | 1 << 5 | 1 };
+    wr32(0x2004, 4);
+    TEST_ASSERT(xact_error(EP2R, 4) && !next_event(&e));
+    at = control(0x80, 6, 0x100, 0, 18);
+    TEST_ASSERT(xact_error(at, 1) && !next_event(&e));
+    /* then what Linux does on the disconnect: Stop Endpoint for the
+     * transfer in flight, endpoints dropped, Disable Slot -- each Success */
+    TEST_ASSERT(run_cmd(15, 1U << 24 | 3U << 16, 0, NULL) == 1 && ep_state(3) == 3);
+    ep1_ctx(1, 1U << 3 | 1U << 4, 1);
+    TEST_ASSERT(run_cmd(12, 1U << 24, ICTX, NULL) == 1 && ep_state(3) == 0 && ep_state(4) == 0);
+    TEST_ASSERT(run_cmd(10, 1U << 24, 0, NULL) == 1 && slot_ctx3() == 0);
+    /* the port stays empty: a reset enables nothing, Address Device
+     * finds no device */
+    wr32(0x450, 0x200 | 0x10);
+    TEST_ASSERT(!next_event(&e) && (rd32(0x450) & 3) == 0);
+    TEST_ASSERT(run_cmd(9, 0, 0, NULL) == 1);
+    address_ctx(3, 4);
+    TEST_ASSERT(run_cmd(11, 1U << 24, ICTX, NULL) == 4);
+    TEST_ASSERT(gone.requests == 0 && gone.datas == 0 && gone.cancels == 0);
+    /* and a controller reset leaves it empty */
+    restart();
+    TEST_ASSERT(rd32(0x450) == (0x200 | 5U << 5) && gone.cancels == 0);
+    /* attached again, gone while the controller is halted: CSC, no event
+     * -- nor when it runs; the guest reads PORTSC, as after a reset */
+    TEST_ASSERT(xhci_attach(d, 4, &gone.u) == 0);
+    restart();
+    wr32(0x450, 0x200 | 0x20000);
+    wr32(0x20, 0);
+    wr32(0x24, 0x10);
+    gone.u.detach(&gone.u);
+    TEST_ASSERT((rd32(0x450) & 0x203e3) == (0x20000 | 0x200 | 5U << 5) && (rd32(0x24) & 0x11) == 0x11);
+    TEST_ASSERT(!next_event(&e));
+    wr32(0x20, 1 | 4);
+    TEST_ASSERT(!next_event(&e) && (rd32(0x450) & 0x20001) == 0x20000);
+}
+
 int main(void)
 {
     struct pci_vdev *d;
@@ -1925,6 +2130,16 @@ int main(void)
     TEST_ASSERT(pci_emul_add(&ctx, 3, &pci_ops_xhci, NULL, &d) == 0);
     bar0 = d->bar[0].addr;
     chained(d);
+    /* a device that goes away: a controller of its own, MSI-X on */
+    init_pci(&ctx, GUEST_PCI_MMIO, GUEST_PCI_MMIO_END);
+    TEST_ASSERT(pci_emul_add(&ctx, 4, &pci_ops_xhci, NULL, &d) == 0);
+    bar0 = d->bar[0].addr;
+    bar2 = d->bar[2].addr;
+    cfgwr(4, d->msix.capoff + 2, 2, 0x8000);
+    r = (struct hv_hsm_io_req){ .dir = HV_HSM_IO_DIR_WRITE, .addr = bar2 + 12, .size = 4, .value = 0 };
+    emulate_mem(&ctx, &r);
+    TEST_ASSERT(d->msix.enabled);
+    unplug(d);
 
     /* without (x86 here): INTx */
     msix_on = false;

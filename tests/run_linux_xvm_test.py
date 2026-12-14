@@ -1801,6 +1801,26 @@ def run(log):
                       "sync && echo 3 > /proc/sys/vm/drop_caches && "
                       "dd if=/dev/sda bs=64k skip=16 count=4 | md5sum")
         assert wr6[0] == "rc=0" and wr6.count(new6) == 2, (wr6, disk_log())
+        # The disk unplugged from the Service VM while VM2 has it (QMP
+        # device_del in the outer QEMU; QEMU drops its drive with it and
+        # nothing later needs it): the DM finds usbfs gone and detaches it
+        # from its port, so VM2's hub driver sees the disconnect and sd lets
+        # go of /dev/sda; the DM stays up, VM2 answers. The Service VM's
+        # own disconnect message kept off the console VM2 answers on.
+        q.focus(0)
+        q.command("echo 1 > /proc/sys/kernel/printk")
+        Qmp(os.environ.get("LINUX_QMP", "build/test-linux/qmp.sock")).call("device_del", {"id": "usbstick"})
+        q.focus(2)
+        gone6 = q.command("for i in $(seq 20); do dmesg | grep -q 'USB disconnect' && [ ! -b /dev/sda ] && break; "
+                          "sleep 1; done; dmesg | grep 'USB disconnect'; [ -b /dev/sda ] && echo sda-held; true",
+                          timeout=40)
+        assert "USB disconnect" in gone6 and "sda-held" not in gone6, (gone6, disk_log())
+        q.focus(0)
+        svm6 = q.command("kill -0 $(cat /tmp/dm6.pid) && echo dm-alive; "
+                         "dmesg | grep 'USB disconnect' | tail -2; cat /tmp/dm6.log; true")
+        assert "dm-alive" in svm6.split(), svm6
+        q.focus(2)
+        assert q.command("echo vm2-alive").split() == ["vm2-alive"]
         q.send("poweroff -f\n")
         q.wait(r"^\[hv\] PSCI: VM2 SYSTEM_OFF - stopping all vCPUs\n", 30)
         q.focus(0)
@@ -1818,7 +1838,9 @@ def run(log):
         print(f"VM2 with the Service VM's USB disk {node6} (46f4:0001, 5000 Mbit/s) lent on port 3: "
               f"usb-storage and sd bound, /dev/sda 4 MiB; its first 256 KiB read as the Makefile wrote "
               f"them, 256 KiB written at 1 MiB with fsync read back and found in the host's backing "
-              f"file (DM: {us6[0][0]} commands, {us6[0][1]} events, {us6[0][2]} interrupts); powered off",
+              f"file (DM: {us6[0][0]} commands, {us6[0][1]} events, {us6[0][2]} interrupts); unplugged "
+              f"from the Service VM (QMP device_del): VM2 saw the USB disconnect, the DM stayed up; "
+              f"powered off",
               flush=True)
         # the hypervisor scanned the PCIe bus and placed the
         # edu's BAR; the Service VM's PCI bus holds its own function only
