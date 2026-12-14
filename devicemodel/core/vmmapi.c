@@ -171,10 +171,9 @@ int vm_destroy(struct vmctx *ctx)
     return hsm_ioctl(ctx, HV_HSM_IOCTL_VM_DESTROY, &ctx->vmid);
 }
 
-int vm_set_affinity(struct vmctx *ctx, const char *cpus, int rt)
+int vm_set_affinity(struct vmctx *ctx, const char *cpus, unsigned int flags)
 {
-    struct hv_hsm_vm_affinity a = { .vmid = ctx->vmid,
-                                    .flags = rt ? HV_HSM_AFFINITY_RT : 0 };
+    struct hv_hsm_vm_affinity a = { .vmid = ctx->vmid, .flags = flags };
     const char *p = cpus;
 
     if (ctx->abi_minor < 8U)

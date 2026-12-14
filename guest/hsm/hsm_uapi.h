@@ -189,6 +189,9 @@ struct hv_hsm_vm_affinity {
     unsigned long long pcpus;
 };
 #define HV_HSM_AFFINITY_RT 0x1U
+/* hypervisor ABI 1.12, with HV_HSM_AFFINITY_RT only: the PMU passed
+ * through (EINVAL on a CPU without one, or on an older hypervisor) */
+#define HV_HSM_AFFINITY_PMU 0x2U
 #define HV_HSM_IOCTL_VM_SET_AFFINITY \
     _IOW(HV_HSM_IOCTL_MAGIC, 28, struct hv_hsm_vm_affinity)
 

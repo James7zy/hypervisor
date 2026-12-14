@@ -68,7 +68,7 @@ static int usage(void)
                     "       hyper-dm --vmid N --kernel IMAGE [--ramdisk FILE] [--bootargs ARGS] [--vcon]\n"
                     "                [--vblk DISK] [--vnet TAP] [--vrnd] [--vinput EVDEV[,SERIAL]]\n"
                     "                [--ivshmem NAME[,SIZE]] [--vi2c BUS:ADDR[:ADDR...]]\n"
-                    "                [--vgpio CHIP:LINE[,LINE...]] [--cpu_affinity PCPU,PCPU... [--rtvm [--pt DEV]]]\n");
+                    "                [--vgpio CHIP:LINE[,LINE...]] [--cpu_affinity PCPU,PCPU... [--rtvm [--pmu] [--pt DEV]]]\n");
     return 2;
 }
 
@@ -86,7 +86,7 @@ int main(int argc, char **argv)
     const char *kernel = NULL, *ramdisk = NULL, *bootargs = NULL, *vblk = NULL, *vnet = NULL;
     const char *ivshmem = NULL, *serial = NULL, *vi2c = NULL, *vgpio = NULL;
     const char *affinity = NULL;
-    int rtvm = 0;
+    int rtvm = 0, pmu = 0;
     char *vinput = NULL;
     struct pci_vdev *shm = NULL;
 
@@ -128,6 +128,8 @@ int main(int argc, char **argv)
             affinity = argv[++i];   /* vCPU i on the i-th pCPU listed */
         else if (strcmp(argv[i], "--rtvm") == 0 && !rtvm)
             rtvm = 1;               /* and each owns its pCPU */
+        else if (strcmp(argv[i], "--pmu") == 0 && !pmu)
+            pmu = 1;                /* passed through to the real-time VM */
         else
             return usage();
     }
@@ -138,7 +140,7 @@ int main(int argc, char **argv)
                             vi2c != NULL || vgpio != NULL || affinity != NULL)) ||
         (kernel != NULL && (launch || test_dev || hold)) ||
         (ctx.pt_dev != 0 && !launch && !(kernel != NULL && rtvm)) ||
-        (rtvm && affinity == NULL))
+        (rtvm && affinity == NULL) || (pmu && !rtvm))
         return usage();
     errno = 0;
     vmid = strtol(argv[2], &end, 10);
@@ -179,6 +181,7 @@ int main(int argc, char **argv)
         ctx.ram_size = GUEST_RAM_MAX;
         ctx.cpu_affinity = affinity;
         ctx.rtvm = rtvm;
+        ctx.pmu = pmu;
     }
     /* nor the RTC and the PCI bus every other VM we boot gets: no
      * io_req client at all, only the guest's power events. */

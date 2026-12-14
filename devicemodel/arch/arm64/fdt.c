@@ -499,6 +499,14 @@ size_t guest_fdt_build(void *buf, size_t cap, const struct guest_dt *dt)
     copy(&f, &h, hn.timer, "always-on");
     end(&f);
 
+    /* the PMU itself: the generic PMUv3 driver fits every core; no
+     * interrupts, so Linux counts but does not sample. */
+    if (dt->pmu) {
+        begin(&f, "pmu");
+        PROP_STR(&f, "compatible", "arm,armv8-pmuv3");
+        end(&f);
+    }
+
     /* the hypervisor's vuart, where the Service VM's is. */
     snprintf(name, sizeof(name), "pl011@%llx", (unsigned long long)hn.uart_base);
     begin(&f, name);

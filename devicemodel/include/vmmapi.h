@@ -30,6 +30,7 @@ struct vmctx {
      * VM has no device of ours, not even the RTC or the PCI bus. */
     const char *cpu_affinity;
     int rtvm;
+    int pmu;                    /* --pmu: the PMU passed through (real-time) */
     /* how many vCPUs --cpu_affinity gave the VM (vm_set_affinity);
      * 0: the configuration's (GUEST_NR_VCPUS). The guest's tree
      * describes that many. */
@@ -94,9 +95,10 @@ int vm_deassign_device(struct vmctx *ctx, uint64_t dev);
 int vm_set_ptdev_intr(struct vmctx *ctx, uint32_t phys, uint32_t virq, uint32_t flags);
 /* ABI 1.8; ACRN's --cpu_affinity, --rtvm: run the CREATED VM's
  * vCPU i on the i-th logical pCPU of `cpus` ("3,2": vCPU0 on pCPU3, vCPU1
- * on pCPU2), real-time if rt. -EINVAL for a malformed list, -ENOSYS for an
- * HSM before 1.8; the hypervisor checks the rest. */
-int vm_set_affinity(struct vmctx *ctx, const char *cpus, int rt);
+ * on pCPU2), flags HV_HSM_AFFINITY_* (real-time, the PMU). -EINVAL for a
+ * malformed list, -ENOSYS for an HSM before 1.8; the hypervisor checks the
+ * rest. */
+int vm_set_affinity(struct vmctx *ctx, const char *cpus, unsigned int flags);
 /* The HC_VM_QUERY word of ctx's VM. */
 int vm_query(struct vmctx *ctx, unsigned long long *state);
 

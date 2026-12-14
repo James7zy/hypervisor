@@ -75,6 +75,9 @@ struct guest_dt {
     uint64_t virtio_slots;
     /* a real-time VM -- no node for the DM's RTC or PCI bus. */
     int rtvm;
+    /* the PMU passed through (--pmu): a PMU node, counting only -- no
+     * overflow interrupt, so no sampling. */
+    int pmu;
     /* a real-time VM given a PCI function (--pt BDF): a PCI
      * bus node all the same, the hypervisor's -- its ECAM trap answers
      * only for that function, its BARs sit GPA = HPA in the MMIO window,

@@ -44,7 +44,9 @@ int launch_create(struct vmctx *ctx)
     }
     /* before anything runs; the query shows what was adopted. */
     if (ctx->cpu_affinity != NULL &&
-        ((rc = vm_set_affinity(ctx, ctx->cpu_affinity, ctx->rtvm)) != 0 ||
+        ((rc = vm_set_affinity(ctx, ctx->cpu_affinity,
+                               (ctx->rtvm ? HV_HSM_AFFINITY_RT : 0U) |
+                               (ctx->pmu ? HV_HSM_AFFINITY_PMU : 0U))) != 0 ||
          (rc = vm_query(ctx, &s)) != 0)) {
         printf("dm: vm%u affinity %s: %s\n", id, ctx->cpu_affinity, strerror(-rc));
         (void)vm_destroy(ctx);
