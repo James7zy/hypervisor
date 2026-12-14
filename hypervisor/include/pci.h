@@ -38,7 +38,11 @@ static inline u32 pci_rid_min_bits(void)
 /* shortcut: a fixed table; devices past it are not recorded (the scan says
  * so once; a VM naming one is refused, ENODEV). Grow it, or allocate, for
  * a board with more. */
+#ifdef CONFIG_PCI_PDEV_MAX
+#define PCI_PDEV_MAX      CONFIG_PCI_PDEV_MAX   /* a board's own (board.mk) */
+#else
 #define PCI_PDEV_MAX      32U
+#endif
 
 struct pci_bar {
     u64  base;

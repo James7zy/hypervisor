@@ -2,8 +2,8 @@
 /*
  * <pci.h>'s configuration access on a DesignWare root port with no ECAM
  * (RK3588): the root port's own header is its DBI, and the bus below it
- * is reached through one outbound iATU region, fixed as CFG0 over the
- * board's config window. One load or store per access, so no lock.
+ * is reached through outbound iATU region 1, fixed as CFG0 over the
+ * board's config window; region 0 maps the BAR window 1:1. One load or store per access, so no lock.
  * Until pci_dwc_start, nothing is present and no register is touched:
  * the controller's clocks may be off.
  */
@@ -11,8 +11,9 @@
 #include <pci.h>
 #include "pci_dwc.h"
 
+#define DWC_ATU_MEM      0U         /* outbound region for the BAR window */
 #define DWC_ATU_CFG      1U         /* outbound region for configuration */
-#define DWC_ATU(reg)     (BOARD_PCIE_DBI + 0x300000UL + DWC_ATU_CFG * 0x200UL + (reg))
+#define DWC_ATU(r, reg)  (BOARD_PCIE_DBI + 0x300000UL + (r) * 0x200UL + (reg))
 #define ATU_CTRL1        0x00U
 #define ATU_CTRL2        0x04U
 #define ATU_LOWER_BASE   0x08U
@@ -21,37 +22,51 @@
 #define ATU_LOWER_TARGET 0x14U
 #define ATU_UPPER_TARGET 0x18U
 #define ATU_UPPER_LIMIT  0x20U
+#define ATU_TYPE_MEM     0U
 #define ATU_TYPE_CFG0    4U
 #define ATU_ENABLE       (1U << 31)
 #define DWC_CFG_SIZE     0x80000UL  /* dev 0, fn 0-7, 64 KB each */
 
 static bool up;
 
-static void atu_write(u32 reg, u32 val)
+static void atu_write(u32 r, u32 reg, u32 val)
 {
-    *(volatile u32 *)DWC_ATU(reg) = val;
+    *(volatile u32 *)DWC_ATU(r, reg) = val;
+}
+
+/* Outbound region r: [base, base + size) to `target`, of `type`; true
+ * once it reads back enabled.
+ * shortcut: a few reads, no wait (Linux waits up to 5 x 9 ms); add a
+ * delay if the board needs it. */
+static bool atu_region(u32 r, u32 type, u64 base, u64 size, u64 target)
+{
+    const u64 limit = base + size - 1U;
+
+    atu_write(r, ATU_LOWER_BASE, (u32)base);
+    atu_write(r, ATU_UPPER_BASE, (u32)(base >> 32));
+    atu_write(r, ATU_LOWER_LIMIT, (u32)limit);
+    atu_write(r, ATU_UPPER_LIMIT, (u32)(limit >> 32));
+    atu_write(r, ATU_LOWER_TARGET, (u32)target);
+    atu_write(r, ATU_UPPER_TARGET, (u32)(target >> 32));
+    atu_write(r, ATU_CTRL1, type);
+    atu_write(r, ATU_CTRL2, ATU_ENABLE);
+    for (u32 i = 0U; i < 5U; i++) {
+        if ((*(volatile u32 *)DWC_ATU(r, ATU_CTRL2) & ATU_ENABLE) != 0U) {
+            return true;
+        }
+    }
+    return false;
 }
 
 bool pci_dwc_start(void)
 {
-    const u64 limit = BOARD_PCIE_CFG + DWC_CFG_SIZE - 1U;
-
-    atu_write(ATU_LOWER_BASE, (u32)BOARD_PCIE_CFG);
-    atu_write(ATU_UPPER_BASE, (u32)((u64)BOARD_PCIE_CFG >> 32));
-    atu_write(ATU_LOWER_LIMIT, (u32)limit);
-    atu_write(ATU_UPPER_LIMIT, (u32)(limit >> 32));
-    atu_write(ATU_LOWER_TARGET, (CONFIG_PCI_ROOT_BUS + 1U) << 24);   /* bus, dev 0, fn 0 */
-    atu_write(ATU_UPPER_TARGET, 0U);
-    atu_write(ATU_CTRL1, ATU_TYPE_CFG0);
-    atu_write(ATU_CTRL2, ATU_ENABLE);
-    /* shortcut: a few reads, no wait (no delay helper; Linux waits up
-     * to 5 x 9 ms); add one if the board needs it. */
-    for (u32 i = 0U; i < 5U; i++) {
-        if ((*(volatile u32 *)DWC_ATU(ATU_CTRL2) & ATU_ENABLE) != 0U) {
-            up = true;
-            break;
-        }
-    }
+    /* the BAR window 1:1 (its DT ranges), so a passed-through BAR's
+     * GPA = HPA reaches the device; configuration, bus below the root,
+     * dev 0, fn 0-7. */
+    up = atu_region(DWC_ATU_MEM, ATU_TYPE_MEM, BOARD_PCIE_MMIO, BOARD_PCIE_MMIO_SIZE,
+                    BOARD_PCIE_MMIO) &&
+         atu_region(DWC_ATU_CFG, ATU_TYPE_CFG0, BOARD_PCIE_CFG, DWC_CFG_SIZE,
+                    (u64)(CONFIG_PCI_ROOT_BUS + 1U) << 24);
     return up;
 }
 

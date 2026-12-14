@@ -71,10 +71,10 @@
 #define BOARD_KICK_SGI        7U
 
 /* pcie2x1l2: no ECAM (a DesignWare root, pci_dwc.c); its BAR window is
- * the DT ranges' 32-bit memory. Only the CONFIG_ARM_SMMUV3 build scans the
- * bus; until the link is up pci_dwc.c finds no function, so nothing is
- * assigned. A VM with a passed-through function sees an ECAM where the
- * DM's layout has its own (GUEST_PCI_ECAM, bus 0 only), and the BAR window
+ * the DT ranges' 32-bit memory. The boot brings the link up
+ * (pcie_link.c); without CONFIG_ARM_SMMUV3 it only lists the bus, so
+ * nothing is assigned. A VM with a passed-through function sees an ECAM
+ * where the DM's layout has its own (GUEST_PCI_ECAM, bus 0 only), and the BAR window
  * GPA = HPA (the Service VM's hsm node names it to the DM). */
 #define BOARD_PCIE_ECAM        0x00000000UL
 #define BOARD_PCIE_ECAM_SIZE   0x00000000UL

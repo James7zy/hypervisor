@@ -13,9 +13,27 @@
 #include "../mmu/el2_mmu.h"
 #include "../iommu/smmuv3_tbl.h"
 #include "../guest/pt_pci.h"
+#ifdef BOARD_PCIE_DBI
+#include <pci.h>
+#include "../guest/pci_dwc.h"
+#endif
 
 /* secondary_entry (head.S): EL2 PA a secondary core is powered on at. */
 extern char secondary_entry[];
+
+#if defined(BOARD_PCIE_DBI) && !defined(CONFIG_ARM_SMMUV3)
+/* No SMMU to pass anything through behind: scan the bus and list what
+ * answered (a DesignWare root without firmware, before its SMMU works). */
+static void pci_list(void)
+{
+    pci_scan(true);                     /* no firmware: the hypervisor numbers the buses */
+    for (u32 i = 0; i < pci_n_pdevs; i++)
+        printk("[hv] PCI: %x:%x.%u %x:%x class %x\n", (unsigned)(pci_pdevs[i].bdf >> 8),
+               (unsigned)((pci_pdevs[i].bdf >> 3) & 0x1FU), (unsigned)(pci_pdevs[i].bdf & 7U),
+               (unsigned)pci_pdevs[i].vendor, (unsigned)pci_pdevs[i].device,
+               (unsigned)pci_pdevs[i].cls);
+}
+#endif
 
 void cpu_arch_init(void)
 {
@@ -49,10 +67,19 @@ void cpu_arch_init(void)
     gic_init();
     vgic_probe();   /* ICH_VTR: validate the LR-count contract (M11 B2 T6) */
     vtimer_init();
+#ifdef BOARD_PCIE_DBI
+    /* a DesignWare root with no firmware behind it: the board brings the
+     * link up, then configuration access opens; a link that stays down
+     * leaves an empty bus. */
+    if (board_pcie_link_up() && !pci_dwc_start())
+        printk("[hv] PCIe: iATU regions did not enable, bus left empty\n");
+#endif
 #ifdef CONFIG_ARM_SMMUV3
     pt_pci_init();          /* the PCIe bus 0, its BARs placed */
     smmuv3_init();          /* after the timer (it polls events) */
     gic_its_init();         /* passthrough MSIs; before the secondaries */
+#elif defined(BOARD_PCIE_DBI)
+    pci_list();             /* no SMMU: list the bus, pass nothing through */
 #endif
 }
 
