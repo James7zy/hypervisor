@@ -1,23 +1,31 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
-/* virtio-blk backend (virtio 1.x 5.2), one queue, a regular file,
- * synchronous preadv / pwritev / fdatasync. Not ACRN's block_if: its
- * worker threads and completion queue wait for a multi-threaded DM.
- * ponytail: synchronous I/O in the DM's one thread. On arm64 the queue's
- * notify is an ioeventfd, so the vCPU goes on while the DM reads or
- * writes; on x86 (virtio-pci, no eventfds for it) a request's file time
- * is still the time its vCPU waits on the io_req. Move to a
- * block_if-style worker when throughput or a slow backing store makes
- * that matter. One thread also means a guest reset never races a request
- * in flight. */
+/* virtio-blk backend (virtio 1.x 5.2), one queue, a regular file. As in
+ * ACRN's block_if, the notify only takes the chains off the ring: a worker
+ * thread runs preadv / pwritev / fdatasync and writes the status byte, and
+ * the DM's loop answers them on the used ring from an eventfd callback.
+ * The vq is touched only on the loop's thread; the worker sees a request's
+ * iovecs and the file. A reset waits until the worker is idle and drops
+ * what it finished: the guest's RAM may be unmapped right after it.
+ * shortcut: one worker, FIFO (a flush follows every earlier write without
+ * a barrier), where ACRN runs 8; go to several workers with flush
+ * barriers when one disk's throughput or a slow backing store needs it.
+ * shortcut: only a device reset drains; a queue disabled (QUEUE_READY 0)
+ * and re-enabled without one may get the old ring's requests answered on
+ * the new ring. Linux resets first. Drain on disable too (a transport
+ * hook to the backend) once a driver is seen stopping a live queue. */
 #define _GNU_SOURCE             /* preadv, pwritev */
 #include <errno.h>
 #include <fcntl.h>
+#include <pthread.h>
+#include <signal.h>
 #include <stdio.h>
 #include <string.h>
+#include <sys/eventfd.h>
 #include <sys/stat.h>
 #include <unistd.h>
 #include <linux/virtio_blk.h>
 #include <linux/virtio_ids.h>
+#include "dm.h"
 #include "virtio.h"
 #include "virtio_block.h"
 
@@ -27,14 +35,37 @@
 #define VTBLK_SECTOR  512U
 #define VTBLK_ID      "hyper-vblk"
 
+/* One chain taken off the ring: what the worker runs and the loop answers. */
+struct vtblk_req {
+    struct iovec iov[VTBLK_MAXIOV];
+    uint16_t flags[VTBLK_MAXIOV];
+    int n;
+    uint16_t idx;
+    uint8_t st;
+    uint32_t wrote;
+};
+
+/* slot[] is a FIFO: [get, run) done and not yet answered, [run, put) for
+ * the worker. put and get move only on the loop's thread, run only on the
+ * worker's, under `lock`. A driver keeps at most qsize <= VTBLK_RINGSZ
+ * chains out, so the slots never run out but for a broken one. Counters:
+ * reads, writes and flushes are written by whoever runs do_request (the
+ * worker, or the loop once the worker is idle) and read after a reset's
+ * drain; errors only on the loop's thread. */
 static struct vtblk {
     struct virtio_base base;     /* first: the backend's handle */
     struct virtio_vq_info vq[1];
     int fd;
+    int evfd;                    /* the worker's "done" to the loop */
     uint64_t sectors;
     uint8_t config[16];          /* capacity (le64), size_max (le32), seg_max (le32) */
     unsigned long long reads, writes, flushes, errors;
-} blk = { .fd = -1 };
+    pthread_mutex_t lock;
+    pthread_cond_t cv;           /* run or put moved */
+    unsigned int put, run, get;
+    struct vtblk_req slot[VTBLK_RINGSZ];
+} blk = { .fd = -1, .evfd = -1, .lock = PTHREAD_MUTEX_INITIALIZER,
+          .cv = PTHREAD_COND_INITIALIZER };
 
 static size_t total_len(const struct iovec *iov, int n)
 {
@@ -117,15 +148,88 @@ static uint8_t do_request(struct iovec *iov, const uint16_t *flags, int n, uint3
     }
 }
 
+/* Run one request where the caller is, status byte included. */
+static void serve(struct vtblk_req *r)
+{
+    r->st = do_request(r->iov, r->flags, r->n, &r->wrote);
+    *(volatile uint8_t *)r->iov[r->n - 1].iov_base = r->st;
+}
+
+/* Answer a served request on the used ring (loop thread). */
+static void answer(struct virtio_vq_info *vq, const struct vtblk_req *r)
+{
+    if (r->st != VIRTIO_BLK_S_OK)
+        blk.errors++;
+    vq_relchain(vq, r->idx, r->wrote + 1);
+}
+
+static void wait_idle(void)
+{
+    pthread_mutex_lock(&blk.lock);
+    while (blk.run != blk.put)
+        pthread_cond_wait(&blk.cv, &blk.lock);
+    pthread_mutex_unlock(&blk.lock);
+}
+
+static void *blk_worker(void *arg)
+{
+    static const uint64_t one = 1;
+
+    (void)arg;
+    pthread_mutex_lock(&blk.lock);
+    for (;;) {
+        while (blk.run == blk.put)
+            pthread_cond_wait(&blk.cv, &blk.lock);
+        struct vtblk_req *r = &blk.slot[blk.run % VTBLK_RINGSZ];
+
+        pthread_mutex_unlock(&blk.lock);
+        serve(r);
+        pthread_mutex_lock(&blk.lock);
+        blk.run++;
+        pthread_cond_broadcast(&blk.cv);
+        if (write(blk.evfd, &one, sizeof(one)) != (ssize_t)sizeof(one))
+            fprintf(stderr, "virtio-blk: completion eventfd: %s\n", strerror(errno));
+    }
+    return NULL;
+}
+
+/* The eventfd's callback: answer what the worker finished. */
+static void blk_complete(void *arg)
+{
+    struct virtio_vq_info *vq = &blk.vq[0];
+    unsigned int run;
+    uint64_t v;
+    int any = 0;
+
+    (void)arg;
+    /* Read before looking at run: a later completion's write then calls
+     * us again instead of being lost. Empty after a reset: EAGAIN. */
+    if (read(blk.evfd, &v, sizeof(v)) < 0 && errno != EAGAIN)
+        fprintf(stderr, "virtio-blk: completion eventfd: %s\n", strerror(errno));
+    pthread_mutex_lock(&blk.lock);
+    run = blk.run;
+    pthread_mutex_unlock(&blk.lock);
+    for (; blk.get != run; blk.get++) {
+        if (vq->used == NULL)
+            continue;           /* the ring went away (re-enable failed) */
+        answer(vq, &blk.slot[blk.get % VTBLK_RINGSZ]);
+        any = 1;
+    }
+    if (any)
+        vq_endchains(vq, 1);
+}
+
 static void blk_qnotify(void *dev, struct virtio_vq_info *vq)
 {
-    struct iovec iov[VTBLK_MAXIOV];
-    uint16_t flags[VTBLK_MAXIOV], idx;
+    struct vtblk_req spare;
     int n, any = 0;
 
     (void)dev;
     while (vq_has_descs(vq)) {
-        n = vq_getchain(vq, &idx, iov, VTBLK_MAXIOV, flags);
+        int full = blk.put - blk.get == VTBLK_RINGSZ;
+        struct vtblk_req *r = full ? &spare : &blk.slot[blk.put % VTBLK_RINGSZ];
+
+        n = vq_getchain(vq, &r->idx, r->iov, VTBLK_MAXIOV, r->flags);
         if (n < 0) {
             /* Already taken off the ring; nothing to answer (vq_getchain
              * logged why). */
@@ -134,24 +238,46 @@ static void blk_qnotify(void *dev, struct virtio_vq_info *vq)
         }
         if (n == 0)
             break;
-        /* The status: the last segment, exactly one writable byte. */
-        if (n < 2 || !(flags[n - 1] & VRING_DESC_F_WRITE) || iov[n - 1].iov_len != 1) {
+        /* The status: the last segment, exactly one writable byte.
+         * Answered here, maybe ahead of requests in flight (virtio allows
+         * any completion order). */
+        if (n < 2 || !(r->flags[n - 1] & VRING_DESC_F_WRITE) || r->iov[n - 1].iov_len != 1) {
             blk.errors++;
-            vq_relchain(vq, idx, 0);
+            vq_relchain(vq, r->idx, 0);
             any = 1;
             continue;
         }
-        uint32_t wrote;
-        uint8_t st = do_request(iov, flags, n, &wrote);
-
-        if (st != VIRTIO_BLK_S_OK)
+        r->n = n;
+        if (full) {
+            /* More chains out than the ring holds: a broken driver. Never
+             * dropped: run here once the worker's are done and answered,
+             * so in order. */
+            fprintf(stderr, "virtio-blk: %u requests in flight, one run synchronously\n",
+                    blk.put - blk.get);
             blk.errors++;
-        *(volatile uint8_t *)iov[n - 1].iov_base = st;
-        vq_relchain(vq, idx, wrote + 1);
-        any = 1;
+            wait_idle();
+            blk_complete(NULL);
+            serve(r);
+            answer(vq, r);
+            any = 1;
+            continue;
+        }
+        pthread_mutex_lock(&blk.lock);
+        blk.put++;
+        pthread_cond_broadcast(&blk.cv);
+        pthread_mutex_unlock(&blk.lock);
     }
     if (any)
         vq_endchains(vq, 1);
+}
+
+/* Nothing may touch the guest after this returns (launch_stop clears and
+ * unmaps its RAM next): wait for the worker, drop what it finished. */
+static void blk_reset(void *dev)
+{
+    wait_idle();
+    blk.get = blk.put;
+    virtio_reset_dev(dev);
 }
 
 static int blk_cfgread(void *dev, int offset, int size, uint32_t *val)
@@ -170,7 +296,7 @@ static int blk_cfgwrite(void *dev, int offset, int size, uint32_t val)
 
 static struct virtio_ops blk_ops = {
     .name = "virtio-blk", .nvq = 1, .cfgsize = sizeof(blk.config),
-    .qnotify = blk_qnotify, .cfgread = blk_cfgread, .cfgwrite = blk_cfgwrite,
+    .reset = blk_reset, .qnotify = blk_qnotify, .cfgread = blk_cfgread, .cfgwrite = blk_cfgwrite,
 };
 
 int virtio_block_init(struct vmctx *ctx, const struct virtio_where *w, const char *path)
@@ -206,8 +332,30 @@ int virtio_block_init(struct vmctx *ctx, const struct virtio_where *w, const cha
     if (rc != 0) {
         close(blk.fd);
         blk.fd = -1;
+        return rc;
     }
-    return rc;
+    /* Only now: the loop has no way to drop a source again. A failure
+     * here ends the DM (main.c), so nothing is unwound. */
+    pthread_t t;
+    sigset_t all, old;
+
+    blk.evfd = eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
+    if (blk.evfd < 0)
+        return -errno;
+    if ((rc = dm_add_fd(blk.evfd, blk_complete, NULL)) != 0)
+        return rc;
+    dm_enable_fd(blk.evfd, 1);
+    /* ADR-0040: SIGTERM / SIGINT may reach only the loop's thread, in ppoll. */
+    sigfillset(&all);
+    pthread_sigmask(SIG_BLOCK, &all, &old);
+    rc = pthread_create(&t, NULL, blk_worker, NULL);
+    pthread_sigmask(SIG_SETMASK, &old, NULL);
+    if (rc != 0)
+        return -rc;
+    /* detached: every exit path resets the devices first (launch_stop),
+     * which leaves the worker idle */
+    pthread_detach(t);
+    return 0;
 }
 
 void virtio_block_counts(unsigned long long *rd, unsigned long long *wr,

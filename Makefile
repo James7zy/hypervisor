@@ -2201,7 +2201,8 @@ hyper-trace-x86: $(TRACE_DEPS)
 	$(TRACE_X86_CC) -static -O2 -s -Wall -Wextra -Werror -Iguest/hsm \
 	    -o $(TRACE_BUILD_DIR)/hyper-trace-x86 $(TRACE_SRCS)
 
-# the userspace device model (Service VM), static, no kernel tree.
+# the userspace device model (Service VM), static, no kernel tree;
+# -pthread for the virtio-blk worker.
 DM_BUILD_DIR := build/dm
 DM_CORE_SRCS := devicemodel/core/main.c devicemodel/core/dm.c devicemodel/core/vmmapi.c \
     devicemodel/core/mem.c devicemodel/core/virtio.c \
@@ -2230,7 +2231,7 @@ DM_HDRS := devicemodel/include/dm.h devicemodel/include/vmmapi.h \
 dm: $(DM_SRCS) $(DM_HDRS) devicemodel/arch/arm64/guest_layout.h \
     devicemodel/arch/arm64/pci_ecam.h devicemodel/include/pci_core.h
 	@mkdir -p $(DM_BUILD_DIR)
-	$(CROSS_COMPILE_arm64)gcc -static -O2 -s -Wall -Wextra -Werror \
+	$(CROSS_COMPILE_arm64)gcc -static -pthread -O2 -s -Wall -Wextra -Werror \
 	    -Idevicemodel/include -Idevicemodel/arch/arm64 -Iguest/hsm \
 	    -o $(DM_BUILD_DIR)/hyper-dm $(DM_SRCS)
 
@@ -2246,7 +2247,7 @@ dm-x86: $(DM_X86_SRCS) $(DM_HDRS) devicemodel/arch/x86/guest_layout.h \
     hypervisor/arch/x86/guest/x86_boot.h devicemodel/arch/x86/pci_conf1.h devicemodel/include/pci_core.h \
     devicemodel/include/virtio_pci.h
 	@mkdir -p $(DM_BUILD_DIR)
-	$(DM_X86_CC) -static -O2 -s -Wall -Wextra -Werror \
+	$(DM_X86_CC) -static -pthread -O2 -s -Wall -Wextra -Werror \
 	    -Idevicemodel/include -Idevicemodel/arch/x86 -Ihypervisor/arch/x86/guest -Iguest/hsm \
 	    -idirafter hypervisor/include -o $(DM_BUILD_DIR)/hyper-dm-x86 $(DM_X86_SRCS)
 
