@@ -7,8 +7,9 @@
  * emulated tablet on port 1, enumerated as Linux does: port reset, slot
  * and endpoint commands, control transfers, its interrupt endpoint; and
  * a tablet whose evdev events become the reports its transfers take; a
- * Service VM device lent through usbfs, and its going away; TDs of
- * chained Normal TRBs; and a device that leaves its port. */
+ * Service VM device lent through usbfs, its going away, and its return
+ * to the Service VM when the DM lets go; TDs of chained Normal TRBs; and
+ * a device that leaves its port. */
 #include <errno.h>
 #include <fcntl.h>
 #include <stdarg.h>
@@ -1106,13 +1107,21 @@ static uint8_t ev_keys[KEY_MAX / 8 + 1];
 /* A usbfs file, for the lent device: its descriptors in a temporary file
  * (what usbfs read() gives), the rest here, keyed on that file's inode. */
 static ino_t pt_ino;
-static int pt_speed = 5, pt_cfg = 1, pt_claim_err, pt_submit_err, pt_gone;
+static int pt_speed = 5, pt_cfg = 1, pt_submit_err, pt_gone;
+static unsigned pt_claim_err;                   /* a bit per interface whose claim usbfs refuses */
 static int pt_ctrl_ret, pt_nctrl, pt_nsubmit, pt_nioctl;
 static unsigned pt_claimed, pt_nclaim, pt_halt;
 static struct usbdevfs_ctrltransfer pt_ctrl;
 static struct usbdevfs_setinterface pt_si;
 static struct usbdevfs_urb *pt_flying[4], *pt_done[4];
 static int pt_nfly, pt_ndone;
+/* the calls on an interface, in order: USBDEVFS_IOCTL as the call it carries */
+struct pt_call {
+    unsigned long req;
+    int ifno;
+};
+static struct pt_call pt_log[16];
+static int pt_nlog, pt_connect_err, pt_connect_busy = -1;  /* the interface whose CONNECT is EBUSY */
 
 static int is_pt(int fd)
 {
@@ -1124,6 +1133,14 @@ static int is_pt(int fd)
 static int pt_ioctl(unsigned long req, void *p)
 {
     pt_nioctl++;
+    if (pt_nlog < 16) {
+        struct usbdevfs_ioctl *io = p;
+
+        pt_log[pt_nlog] = req == USBDEVFS_IOCTL ? (struct pt_call){ (unsigned long)io->ioctl_code, io->ifno } :
+            req == USBDEVFS_RELEASEINTERFACE ? (struct pt_call){ req, (int)*(unsigned *)p } :
+            (struct pt_call){ req, -1 };
+    }
+    pt_nlog++;
     /* unplugged: usbfs answers ENODEV, but still hands over what completed */
     if (pt_gone && req != USBDEVFS_REAPURBNDELAY) {
         errno = ENODEV;
@@ -1149,13 +1166,22 @@ static int pt_ioctl(unsigned long req, void *p)
         return pt_ctrl_ret < c->wLength ? pt_ctrl_ret : c->wLength;
     }
     if (req == USBDEVFS_DISCONNECT_CLAIM) {
-        if (pt_claim_err) {
+        if (pt_claim_err >> ((struct usbdevfs_disconnect_claim *)p)->interface & 1) {
             errno = EBUSY;
             return -1;
         }
         pt_claimed |= 1U << ((struct usbdevfs_disconnect_claim *)p)->interface;
         pt_nclaim++;
         return 0;
+    }
+    if (req == USBDEVFS_RELEASEINTERFACE)
+        return 0;
+    if (req == USBDEVFS_IOCTL && ((struct usbdevfs_ioctl *)p)->ioctl_code == USBDEVFS_CONNECT) {
+        if (pt_connect_err || ((struct usbdevfs_ioctl *)p)->ifno == pt_connect_busy) {
+            errno = pt_connect_err ? pt_connect_err : EBUSY;
+            return -1;
+        }
+        return 1;                               /* device_attach(): a driver bound */
     }
     if (req == USBDEVFS_SETINTERFACE) {
         pt_si = *(struct usbdevfs_setinterface *)p;
@@ -1661,6 +1687,97 @@ static void usb_pt(struct pci_vdev *d)
     unlink(path);
 }
 
+/* Whether the log holds `want` from entry `at` on. */
+static int log_is(const struct pt_call *want, int n, int at)
+{
+    for (int i = 0; i < n; i++)
+        if (at + i >= 16 || pt_log[at + i].req != want[i].req || pt_log[at + i].ifno != want[i].ifno)
+            return 0;
+    return 1;
+}
+
+/* The DM lets go of what it lent (usb_pt_release_all, which it runs at
+ * exit): the interfaces it took go back to the Service VM -- all
+ * released, then each USBDEVFS_CONNECT so its driver probes it again --
+ * once, and nothing else; a device gone is left alone; a call refused is
+ * that call's alone, and an EBUSY connect (a sibling's driver took it)
+ * no failure. A lend that fails part way gives back what it took. */
+static void pt_release(void)
+{
+    static const struct pt_call both[] = {
+        { USBDEVFS_RELEASEINTERFACE, 0 }, { USBDEVFS_RELEASEINTERFACE, 1 },
+        { USBDEVFS_CONNECT, 0 }, { USBDEVFS_CONNECT, 1 },
+    };
+    static const struct pt_call first[] = {
+        { USBDEVFS_RELEASEINTERFACE, 0 }, { USBDEVFS_CONNECT, 0 },
+    };
+    char path[32];
+    struct usb_dev *b;
+    uint8_t buf[8];
+    struct stat st;
+    FILE *err;
+    int saved;
+
+    pt_gone = 0;
+    usb_pt_release_all();                       /* what usb_pt() lent */
+    pt_file(path);
+    /* one usbfs refused: never lent, never given back */
+    pt_claim_err = 1;
+    TEST_ASSERT(usb_pt_new(path) == NULL);
+    pt_claim_err = 0;
+    pt_nlog = 0;
+    usb_pt_release_all();
+    TEST_ASSERT(pt_nlog == 0);
+    /* the second refused: the first given back, at once, and only then */
+    pt_claim_err = 2;
+    pt_nlog = 0;
+    TEST_ASSERT(usb_pt_new(path) == NULL && errno == EBUSY);
+    pt_claim_err = 0;
+    TEST_ASSERT(pt_nlog >= 2 && log_is(first, 2, pt_nlog - 2));
+    pt_nlog = 0;
+    usb_pt_release_all();
+    TEST_ASSERT(pt_nlog == 0);
+    /* configuration 1's two interfaces, in the order taken */
+    TEST_ASSERT(usb_pt_new(path) != NULL);
+    pt_nlog = 0;
+    usb_pt_release_all();
+    TEST_ASSERT(pt_nlog == 4 && log_is(both, 4, 0));
+    pt_nlog = 0;
+    usb_pt_release_all();
+    TEST_ASSERT(pt_nlog == 0);
+    /* configuration 2's one interface; beside it a device gone, which
+     * usbfs would answer now: still not asked */
+    pt_cfg = 2;
+    TEST_ASSERT(usb_pt_new(path) != NULL && (b = usb_pt_new(path)) != NULL);
+    pt_cfg = 1;
+    pt_gone = 1;
+    TEST_ASSERT(b->ops->request(b, get_dev_desc, buf, 8) == -1);
+    pt_gone = 0;
+    pt_nlog = 0;
+    usb_pt_release_all();
+    TEST_ASSERT(pt_nlog == 2 && log_is(first, 2, 0));
+    /* every CONNECT refused: each interface of each device still has its calls */
+    TEST_ASSERT(usb_pt_new(path) != NULL && (b = usb_pt_new(path)) != NULL);
+    pt_connect_err = EINVAL;
+    pt_nlog = 0;
+    usb_pt_release_all();
+    pt_connect_err = 0;
+    TEST_ASSERT(pt_nlog == 8 && log_is(both, 4, 0) && log_is(both, 4, 4));
+    /* interface 0's CONNECT EBUSY: interface 1 still connected, nothing printed */
+    TEST_ASSERT(usb_pt_new(path) != NULL && (err = tmpfile()) != NULL);
+    fflush(stderr);
+    saved = dup(2);
+    TEST_ASSERT(saved >= 0 && dup2(fileno(err), 2) == 2);
+    pt_connect_busy = 0;
+    pt_nlog = 0;
+    usb_pt_release_all();
+    pt_connect_busy = -1;
+    TEST_ASSERT(dup2(saved, 2) == 2 && close(saved) == 0 && fstat(fileno(err), &st) == 0);
+    TEST_ASSERT(pt_nlog == 4 && log_is(both, 4, 0) && st.st_size == 0);
+    fclose(err);
+    unlink(path);
+}
+
 /* TDs of chained Normal TRBs (CH), on a controller of their own: a device
  * that moves exactly the bytes the test says, on port 4. */
 #define TDR   (GPA + 0x8000)                    /* small rings, 0x200 apart */
@@ -2125,6 +2242,7 @@ int main(void)
     evdev_tablet(d);
     evdev_ranges();
     usb_pt(d);
+    pt_release();
     /* chained TDs: a controller of their own, its four ports free */
     init_pci(&ctx, GUEST_PCI_MMIO, GUEST_PCI_MMIO_END);
     TEST_ASSERT(pci_emul_add(&ctx, 3, &pci_ops_xhci, NULL, &d) == 0);

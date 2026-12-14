@@ -1610,8 +1610,14 @@ def run(log):
         svmusb = [l[3:] for l in svmusb.splitlines() if l.startswith("U: ")]
         assert len(svmusb) == 4 and svmusb[:3] == ["0627 0001 480", "QEMU USB Keyboard", "001 002"] and \
             svmusb[3].isdigit() and int(svmusb[3]) > 0, svmusb
+        # its own driver, usbhid, holds the keyboard until a DM takes it
+        hid0 = q.command("insmod /hid.ko && insmod /usbhid.ko && sleep 1; "
+                         "echo D: $(readlink /sys/bus/usb/devices/1-1:1.0/driver)")
+        hid0 = [l[2:].strip().rsplit("/", 1)[-1] for l in hid0.splitlines() if l.startswith("D:")]
+        assert hid0 == ["usbhid"], hid0
         print(f"Service VM: xhci_hcd at 00:0d.0 on {svmusb[3]} MSI-X vectors, "
-              "1-1 the QEMU USB Keyboard (0627:0001, 480 Mbit/s) at /dev/bus/usb/001/002", flush=True)
+              "1-1 the QEMU USB Keyboard (0627:0001, 480 Mbit/s) at /dev/bus/usb/001/002, "
+              "usbhid bound", flush=True)
         # VM2 with four vCPUs, two on each of pCPUs 2 and 3: the DM's tree
         # has as many CPUs as --cpu_affinity names, and the guest brings
         # all four up through PSCI CPU_ON (a CPU is online once it ran).
@@ -1742,6 +1748,13 @@ def run(log):
         vk5 = [re.fullmatch(r"dm: vm2 vsock notify io_req 0 ioeventfd (\d+) irqfd (\d+)", l) for l in dm5]
         vk5 = [(int(m.group(1)), int(m.group(2))) for m in vk5 if m]
         assert len(vk5) == 1 and vk5[0][1] > 0, dm5
+        # The DM let go of the keyboard on its way out (USBDEVFS_CONNECT):
+        # the Service VM's usbhid has its interface again.
+        back5 = q.command("d=/sys/bus/usb/devices/1-1:1.0/driver; "
+                          "for i in 1 2 3 4 5; do [ -e $d ] && break; sleep 1; done; echo D: $(readlink $d)",
+                          timeout=20)
+        back5 = [l[2:].strip().rsplit("/", 1)[-1] for l in back5.splitlines() if l.startswith("D:")]
+        assert back5 == ["usbhid"], ("1-1:1.0 not given back to usbhid", back5, dm5[-15:])
         print(f"VM2 with four vCPUs on pCPUs 2,3,2,3: CPUs {online} online; ping 3/3 both ways over "
               f"vhost-net (DM moved 0 frames, read 0 kicks, raised {vh5[0]} interrupts); 64 KiB echoed "
               f"each way over vhost-vsock, CID 3 <-> 2 (DM: {vk5[0][0]} event-queue kicks, "
@@ -1749,7 +1762,8 @@ def run(log):
               f"3.0 with 2 ports each; the USB tablet on port 1 enumerated, usbhid and hid-generic bound, "
               f"its Service VM evdev's ABS_X 512 read in VM2 as 17856 of 32767; the Service VM's USB "
               f"keyboard lent on port 2, usbhid bound, a QMP 'sendkey a' read in VM2 as KEY_A down and up "
-              f"(DM: {us5[0][0]} commands, {us5[0][1]} events, {us5[0][2]} interrupts); powered off",
+              f"(DM: {us5[0][0]} commands, {us5[0][1]} events, {us5[0][2]} interrupts); powered off, "
+              f"the keyboard given back to the Service VM's usbhid",
               flush=True)
         # The Service VM's USB disk (usb-storage on its qemu-xhci, which
         # it has no driver for), found by VID:PID and lent alone to a VM2
