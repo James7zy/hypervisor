@@ -421,6 +421,16 @@ initramfs 起两个真实 VM，验证 2×2-on-2 共享拓扑下 vtimer、跨 VM 
    > 里只换 `vm2/Image`，外层根目录追加 `vhost_iotlb.ko`、`vhost.ko`、`vhost_net.ko`，做法同上。**两行 sha256 都更新**。
    > Linux 门禁加载这三个模块，并确认 `/dev/vhost-net` 能打开。
 
+   > **2026-12-14 修订（vsock）**：配置把 `VSOCKETS`、`VIRTIO_VSOCKETS`、`VHOST_VSOCK` 编成模块（关掉
+   > `VSOCKETS_DIAG`、`VSOCKETS_LOOPBACK`）。这些全是模块，Image 逐字节不变（仍是 `a7bd1242`），已有模块也不变；树换成
+   > `../hv-artifacts/linux-build-vsock/out`。
+   >
+   > - 外层根目录追加 `vsock.ko`、`vmw_vsock_virtio_transport_common.ko`、`vhost_vsock.ko`。
+   > - `vm2/initrd.cpio.gz` 追加 `vsock.ko`、`vmw_vsock_virtio_transport_common.ko`、`vmw_vsock_virtio_transport.ko`。
+   > - 两处都加 `guest/vsock_echo/vsock_echo.c` 编出的静态 `vsock_echo`（编法见源文件开头）。
+   >
+   > 做法同上。**只更新第 2 行 sha256**。
+
 3. guest DTB + hypervisor ELF：
 
    ```sh
