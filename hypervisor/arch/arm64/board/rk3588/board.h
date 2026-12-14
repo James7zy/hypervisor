@@ -89,6 +89,11 @@
 #define BOARD_VPCI_ECAM        0x3F000000UL
 #define BOARD_VPCI_ECAM_SIZE   0x00100000UL
 #define BOARD_PCIE_INTX(s, p)  0U       /* none: no INTx to pass through */
+#ifdef CONFIG_ARM_SMMUV3
+/* HV_GUEST=linux_smmu: VM1 holds the RTL8125 (41:00.0, behind root port
+ * 40:00.0), its DMA through mmu600_pcie, its MSIs through the vITS. */
+#define BOARD_LINUX2_PT        .arch.pt_bdf = { 0x4100 }
+#endif
 /* pcie2x1l2 (pci_dwc.c): its DBI (the root port's header, the iATU at
  * +0x300000; el2_mmu.c maps both) and its config window, in the device region. */
 #define BOARD_PCIE_DBI         0xA41000000UL

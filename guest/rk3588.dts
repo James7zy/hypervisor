@@ -90,6 +90,24 @@
 #endif
     };
 
+#if HV_VM == 1 && defined(CONFIG_ARM_SMMUV3)
+    /* VM1's PCI function (board.h BOARD_LINUX2_PT), seen on bus 0 at its
+     * root port's slot through the hypervisor's trapped ECAM
+     * (BOARD_VPCI_ECAM): BARs GPA = HPA in the host's window
+     * (BOARD_PCIE_MMIO), MSIs through the vITS, no INTx. No dma-coherent:
+     * the RK3588's PCIe DMA does not snoop the CPU's caches. */
+    pcie@3f000000 {
+        compatible = "pci-host-ecam-generic";
+        device_type = "pci";
+        #address-cells = <3>;
+        #size-cells = <2>;
+        bus-range = <0 0>;
+        reg = <0x00000000 0x3f000000 0x00000000 0x00100000>;
+        ranges = <0x02000000 0x0 0xf4200000 0x0 0xf4200000 0x0 0x00e00000>;
+        msi-map = <0 &its 0 0x100>;
+    };
+#endif
+
     apb_clk: apb-clk {
         compatible = "fixed-clock";
         #clock-cells = <0>;
@@ -106,5 +124,14 @@
         interrupt-controller;
         reg = <0x00000000 0xfe600000 0x00000000 0x00010000>,
               <0x00000000 0xfe680000 0x00000000 0x00040000>;
+#if HV_VM == 1 && defined(CONFIG_ARM_SMMUV3)
+        /* the hypervisor's vITS (BOARD_GIC_ITS_BASE), for VM1's function. */
+        its: its@fe640000 {
+            compatible = "arm,gic-v3-its";
+            msi-controller;
+            #msi-cells = <1>;
+            reg = <0x00000000 0xfe640000 0x00000000 0x00020000>;
+        };
+#endif
     };
 };
