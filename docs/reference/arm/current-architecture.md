@@ -149,7 +149,7 @@
 > `HC_VM_IRQLINE(PULSE)` 打一次该 VM 的线（通用 virq 路径，不写死 SPI）。每 VM 每种 8 个静态槽，归登记它的 file；deassign、file 关闭、
 > VM 的 DESTROY（不是 RESET）释放，释放时 dmesg 打计数。两张表一把 `fd_lock`：线程在锁内 signal，释放在锁内 put；irqfd 先摘等待队列再 put。
 > DM 的 virtio-mmio 传输按 `virtio_where.eventfds` 给设备登记每队列一个 QueueNotify ioeventfd（DATAMATCH 队列号，进 `dm_run` 的 fd 源）
-> 和一个线的 irqfd；arm64 上 virtio-rnd 和 virtio-net 开（2026-12-14 起 net 也开，两个队列各一个 ioeventfd；退出时按设备 ID 各打一行 notify 计数；`dm_run` 的 fd 源上限 8）。见
+> 和一个线的 irqfd；arm64 上 virtio-rnd、virtio-net 和 virtio-blk 开（2026-12-14 起 net、blk 也开，net 两个队列各一个 ioeventfd；退出时按设备 ID 各打一行 notify 计数；`dm_run` 的 fd 源上限 8，设备全开时用 7）。见
 > [spec](../../superpowers/specs/2026-12-03-hsm010-ioeventfd-irqfd-design.md)。
 >
 > **DM-016 修订（2026-12-03）**：DM 有了 VM 间共享内存设备 ivshmem-plain（`hw/ivshmem.c`，`--ivshmem NAME[,SIZE]`，与 `--kernel` 一起）：
@@ -820,7 +820,7 @@ flowchart LR
 | 拉起测试 | `devicemodel/arch/arm64/launch.c` | `--launch-test`：创建 post-launched 的 VM2、给它 128 MB、写最小 guest 与设备树、启动、在自己缓冲区里等魔数并核对 guest 在 `x0` 读到的是 DM 的 DTB、销毁（ADR-0038、ADR-0039） |
 | 启动 Linux | `devicemodel/core/launch.c` `launch_boot`，装载在 `arch/arm64/launch.c` | `--kernel/--ramdisk/--bootargs [--vcon]`：校验 arm64 Image 头、Image → `0x4000_0000`、initrd → `0x4400_0000`、设备树带 bootargs、initrd 范围与每个已分配槽的 `virtio_mmio` 节点，启动 VM2；有设备时紧挨启动前附着为 io_req 消费者、`dm_run` 服务；信号后先撤消费者再暂停静默并销毁（DM-002/ARM、DM-005/ARM） |
 | 生命周期循环 | `devicemodel/core/launch.c`、`dm.c` | create 后登记 eventfd（HSM `SETUP_VM_EVENT_FD`）；`dm_run` / `dm_wait_event` 用 `ppoll` 同时等 HSM fd 与 eventfd，SIGTERM / SIGINT 只在 `ppoll` 里放开；guest 重启 → 撤消费者、暂停静默、`VM_RESET`、设备复位、重新装载、再启动；guest 关机 → 销毁、退出码 0（DM-003，ADR-0040） |
-| virtio-blk 后端 | `devicemodel/hw/virtio_block.c` | `--vblk 镜像`（与 `--kernel` 一起）：一个队列、文件后端、同步 `preadv` / `pwritev` / `fdatasync`；请求头先拷后验，读写不越过文件末尾；IN / OUT / FLUSH / GET_ID（DM-008） |
+| virtio-blk 后端 | `devicemodel/hw/virtio_block.c` | `--vblk 镜像`（与 `--kernel` 一起）：一个队列、文件后端，在 DM 的单线程里同步 `preadv` / `pwritev` / `fdatasync`；请求头先拷后验，读写不越过文件末尾；IN / OUT / FLUSH / GET_ID。arm64 上 QueueNotify 走 ioeventfd、中断走 irqfd，vCPU 不再等文件 I/O；x86（virtio-pci）仍走 io_req（DM-008） |
 | virtio-net 后端 | `devicemodel/hw/virtio_net.c` | `--vnet tap`（与 `--kernel` 一起）：Service VM 的 tap（`IFF_TAP | IFF_NO_PI | IFF_VNET_HDR`，头 12 字节）。发送 offload `CSUM`、`HOST_TSO4/6`：TX 把 DM 检查过的那份头拷贝连同帧交给 tap，只接受 guest 协商过的；TSO 帧要求带 NEEDS_CSUM、gso_size ≥ 8、不超过 64 KB。接收 offload `GUEST_CSUM`、`GUEST_TSO4/6`：协商完成时 `TUNSETOFFLOAD` 设成 guest 协商的那些，reset 时清零；RX 先取 guest 的缓冲链，tap 的头读进 DM 自己的副本，帧直接读进 guest 缓冲；guest 协商了 `GUEST_CSUM` 才把 tap 的头交给它（`num_buffers` = 1），否则给零头；头里要求未协商的 offload 时丢帧；帧比缓冲长时丢帧，缓冲留给下一帧。无 `MRG_RXBUF`：guest 用 big-packets 缓冲（每个 19 个描述符），所以队列深度 256。guest 没有接收缓冲时不读 tap（事件源停用），RX notify 时再启用（DM-009，2026-12-14 起两个方向都有 offload） |
 | virtio-rnd 后端 | `third_party/acrn/devicemodel/virtio_rnd.c` | `--vrnd`（与 `--kernel` 一起）：vendor 自 ACRN；一个队列，`qnotify` 里同步 `readv` Service VM 的 `/dev/urandom`，used 长度为实际读到的字节；含设备只读段的链整条拒绝（DM-019） |
 | vRTC | `devicemodel/hw/pl031.c` | arm64 `--kernel` 启动的 VM 总有：PL031 在 `0x0901_0000`，RTCDR = 宿主 `CLOCK_REALTIME` 秒 + RTCLR 写入的 offset（按 DM 进程即按 VM，跨 guest 重启保留）；无闹钟中断；只认 32 位对齐访问，其余读 0 写丢弃（DM-015/ARM） |
