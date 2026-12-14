@@ -125,7 +125,7 @@ sequenceDiagram
 
 ## DM 接口
 
-`--vusb-tablet`：创建 xHCI 控制器（含 `--vusb` 的效果，两个选项顺序不限），并把 tablet 挂到端口 1。启动时打印 `dm: vmN usb tablet on port 1`。
+`--vusb-tablet`：创建 xHCI 控制器（含 `--vusb` 的效果，两个选项顺序不限），并把 tablet 挂到端口 1。启动时打印 `dm: vmN usb tablet on port 1`。第 4 片起改为 `--vusb-tablet EVDEV`，见 [evdev 设计](2026-12-14-usb-tablet-evdev.md)。
 
 下一片要加一个唤醒入口：设备有了数据（evdev 事件）时，让控制器重跑 NAK 住的 TD。`ep_run` 以 slot 为键，所以还需要从端口查到 slot。
 
