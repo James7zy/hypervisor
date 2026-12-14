@@ -75,7 +75,14 @@ void vgic_init(struct vcpu *vcpu)
     vcpu->arch.sgi_pending = 0;
     vcpu->arch.timer_ppi_active = false;   /* restore clears a dead owner's */
     vcpu->arch.timer_ppi_pend = false;     /* likewise its hand-pended one */
-    vcpu->arch.timer_ppi_masked = false;   /* and a dead owner's PPI 27 mask */
+    /* PPI 27 is forwarded only while enabled in this vCPU's frame:
+     * GICR_ISENABLER0 resets to 0 and a CPU_ON keeps the frame. Under the
+     * lock the frame's ISENABLER0 / ICENABLER0 hold, so a sibling's enable
+     * of this frame is not overwritten. */
+    spin_lock(&vcpu->owner->arch.vgic_lock);
+    vcpu->arch.timer_ppi_masked =
+        (vcpu->owner->arch.vgicr[vcpu->vcpu_idx].isenabler0 & (1U << BOARD_VTIMER_IRQ)) == 0U;
+    spin_unlock(&vcpu->owner->arch.vgic_lock);
     for (u32 a = 0; a < 2U; a++)            /* clears asked of a dead list */
         for (u32 w = 0; w < 32U; w++)
             __atomic_store_n(&vcpu->arch.lr_clr[a][w], 0U, __ATOMIC_RELAXED);

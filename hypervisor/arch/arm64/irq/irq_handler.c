@@ -116,8 +116,8 @@ void el2_irq_handler(void)
          * Taking it consumes a pending set by hand. */
         current_vcpu()->arch.timer_ppi_pend = false;
         if (__atomic_load_n(&current_vcpu()->arch.timer_ppi_masked, __ATOMIC_RELAXED)) {
-            /* its guest disabled PPI 27 (ICENABLER0, maybe from another
-             * frame), yet the physical PPI was on: another VM's enable on
+            /* its guest has PPI 27 disabled (from reset, or ICENABLER0,
+             * maybe from another frame), yet the physical PPI was on: another VM's enable on
              * this pCPU, or a mask not yet applied. Not delivered; mask it
              * again, the line stays high for the guest's ISENABLER0. */
             gic_priority_drop(intid);

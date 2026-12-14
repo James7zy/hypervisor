@@ -663,10 +663,9 @@ static void vgicr_write_sgi(u32 pcpu, struct vgicv3_redist *r, u64 off, u32 val,
     case VGICR_ISENABLER0:
         r->isenabler0 |= val;
         /* When the guest enables its vtimer PPI (27), (re-)enable the physical
-         * PPI on this cpu's redistributor. This is the re-arm half of the M3.5
-         * secondary vtimer gating: el2_irq_handler masks the physical PPI if it
-         * fires before the guest's vGIC is up; here the guest's own enable
-         * brings it back, by which point VENG1 is set. Idempotent on cpu0. */
+         * PPI on this cpu's redistributor: it was masked since reset (PPI 27
+         * resets disabled), by ICENABLER0, or by el2_irq_handler when it
+         * fired before the guest's vGIC was up; by now VENG1 is set. */
         if (val & (1U << BOARD_VTIMER_IRQ))
             vgic_vtimer_mask(&m->vcpu[cpu], pcpu, false);
         {
