@@ -11,11 +11,13 @@
  * Supported Protocol capabilities saying so; one interrupter whose event
  * ring is one segment (ERST Max 0). A USB device (usb_dev.h) attached to
  * a port is enumerated through slots, contexts and transfer rings: a
- * control endpoint's Setup/Data/Status TDs, other endpoints' Normal TRBs.
- * ponytail: one TRB per TD (no chained Data or Normal TRBs: Linux chains
- * only buffers past a 64 KB boundary or scatter-gather ones, as bulk
- * storage sends), no streams, no isochronous transfers; they come with a
- * device that needs them (storage, audio).
+ * control endpoint's Setup/Data/Status TDs, other endpoints' TDs of
+ * chained Normal TRBs.
+ * ponytail: a control Data Stage is one TRB (Linux sends one); no Event
+ * Data TRBs, streams or isochronous transfers. They come with a device
+ * that needs them (UAS, audio).
+ * shortcut: a Normal TD of at most XHCI_TD_TRBS TRBs and XHCI_TD_MAX bytes,
+ * raise them when a guest's TD exceeds them (e.g. a raised max_sectors).
  */
 #include <errno.h>
 #include <stddef.h>
@@ -35,6 +37,8 @@
 #define XHCI_SLOTS       8
 #define XHCI_PORTS       4      /* 1-2 USB 2.0, 3-4 USB 3.0 */
 #define XHCI_RING_MAX    4096   /* TRBs one doorbell may walk: bounds a ring of links */
+#define XHCI_TD_MAX      (1U << 20)     /* bytes in a TD of Normal TRBs */
+#define XHCI_TD_TRBS     2064U  /* and its TRBs: 2048 segments, 16 64 KiB splits */
 
 /* BAR0: capability, operational, port, runtime, doorbell, extended. */
 #define XHCI_CAPLEN      0x20
@@ -158,6 +162,13 @@ struct xhci_ep {
     uint64_t deq;               /* and its dequeue pointer */
 };
 
+/* A TRB of the TD being moved: its address, buffer, control and length. */
+struct xhci_seg {
+    uint64_t at;
+    uint8_t *buf;
+    uint32_t ctl, len;
+};
+
 struct xhci_slot {
     int      enabled;
     uint32_t state;             /* the slot context's: 0 enabled, then XHCI_ST_* */
@@ -170,6 +181,10 @@ struct xhci {
     struct pci_vdev *dev;
     unsigned long long commands, events, interrupts;   /* since init, across resets */
     struct usb_dev *dev_at[XHCI_PORTS];        /* attached devices, across resets */
+    /* a TD of several TRBs, joined for its device's data() (one at a time:
+     * the DM is single threaded and data() returns before the next) */
+    uint8_t bounce[XHCI_TD_MAX];
+    struct xhci_seg seg[XHCI_TD_TRBS];
     /* from here on, what a reset clears */
     uint32_t usbcmd, usbsts, dnctrl, config;
     uint64_t dcbaap;
@@ -667,33 +682,85 @@ static int control_td(struct xhci *x, int id, struct xhci_ep *e, struct usb_dev 
     return 1;
 }
 
-/* Another endpoint's Normal TRB at e->deq: 0 while the device NAKs it. */
-static int normal_trb(struct xhci *x, int id, int dci, struct xhci_ep *e, struct usb_dev *u,
-                      struct xhci_trb *t, uint32_t ctl)
+/* Another endpoint's TD at e->deq: Normal TRBs chained by CH (Links
+ * between them followed), which the device moves in one data() -- a single
+ * TRB from its own buffer, several through x->bounce. 0 while its last TRBs
+ * are not there yet or the device NAKs it, else 1 (done, or the endpoint
+ * halted or the host erred). Events as Linux reads them: Success on each
+ * IOC TRB filled; on a short TD, the first TRB not filled (k) reports its
+ * own residual if ISP or IOC, else the last TRB, if IOC, the whole TD's. */
+static int normal_td(struct xhci *x, int id, int dci, struct xhci_ep *e, struct usb_dev *u,
+                     struct xhci_trb *t, uint32_t ctl, int *left)
 {
-    uint32_t len = t->dwTrb2 & 0x1ffff, res;
+    struct xhci_trb *tr = t;
+    uint64_t at = e->deq;
+    uint32_t c = ctl, cyc = e->dcs, total = 0U, n, off, i = 0U, j;
+    int in = dci & 1, rc;
     uint8_t *buf;
-    int rc;
 
-    if (XHCI_TRB_3_TYPE_GET(ctl) != XHCI_TRB_TYPE_NORMAL || (ctl & XHCI_TRB_3_CHAIN_BIT) ||
-        !idt_ok(ctl, dci & 1, len)) {
-        ep_halt(x, id, dci, e->deq, XHCI_TRB_ERROR_TRB);
-        return 1;
+    do {
+        uint32_t len;
+
+        if (i > 0U) {
+            at += sizeof(*tr);
+            if ((tr = ring_next(x, &at, &cyc, left, &c)) == NULL)
+                return 0;   /* a host error too: ep_run stops on R/S clear */
+        }
+        len = tr->dwTrb2 & 0x1ffff;
+        total += len;
+        if (i == XHCI_TD_TRBS || total > XHCI_TD_MAX) {
+            fprintf(stderr, "dm: xhci slot %d ep %d: a TD over %u TRBs or %u bytes\n", id, dci,
+                    XHCI_TD_TRBS, XHCI_TD_MAX);
+            ep_halt(x, id, dci, e->deq, XHCI_TRB_ERROR_TRB);
+            return 1;
+        }
+        if (XHCI_TRB_3_TYPE_GET(c) != XHCI_TRB_TYPE_NORMAL || !idt_ok(c, in, len) ||
+            ((c & XHCI_TRB_3_IDT_BIT) && ((c & XHCI_TRB_3_CHAIN_BIT) || i > 0U))) {
+            ep_halt(x, id, dci, e->deq, XHCI_TRB_ERROR_TRB);
+            return 1;
+        }
+        if ((x->seg[i].buf = trb_buf(x, tr, c, len)) == NULL)
+            return 1;
+        x->seg[i].at = at;
+        x->seg[i].ctl = c;
+        x->seg[i].len = len;
+        i++;
+    } while ((c & XHCI_TRB_3_CHAIN_BIT) != 0U);
+    buf = i > 1U ? x->bounce : x->seg[0].buf;
+    if (i > 1U && !in) {
+        off = 0U;
+        for (j = 0U; j < i; j++) {
+            memcpy(x->bounce + off, x->seg[j].buf, x->seg[j].len);
+            off += x->seg[j].len;
+        }
     }
-    if ((buf = trb_buf(x, t, ctl, len)) == NULL)
-        return 1;
-    rc = u->ops->data(u, dci / 2 | (dci & 1 ? 0x80 : 0), buf, (int)len);
+    rc = u->ops->data(u, dci / 2 | (in ? 0x80 : 0), buf, (int)total);
     if (rc == -EAGAIN)
         return 0;
     if (rc < 0) {
         ep_halt(x, id, dci, e->deq, XHCI_TRB_ERROR_STALL);
         return 1;
     }
-    res = len - ((uint32_t)rc < len ? (uint32_t)rc : len);
-    if ((ctl & XHCI_TRB_3_IOC_BIT) || (res != 0 && (ctl & XHCI_TRB_3_ISP_BIT)))
-        transfer_event(x, e->deq, res != 0 ? XHCI_TRB_ERROR_SHORT_PKT : XHCI_TRB_ERROR_SUCCESS,
-                       res, id, dci);
-    e->deq += sizeof(*t);
+    n = (uint32_t)rc;   /* more than total: no TRB short, each copy capped */
+    off = 0U;
+    for (j = 0U; j < i; j++) {          /* off <= n: the short TRB ends it */
+        const struct xhci_seg *g = &x->seg[j];
+
+        if (i > 1U && in)
+            memcpy(g->buf, x->bounce + off, n - off < g->len ? n - off : g->len);
+        if (off + g->len > n) {
+            if (g->ctl & (XHCI_TRB_3_ISP_BIT | XHCI_TRB_3_IOC_BIT))
+                transfer_event(x, g->at, XHCI_TRB_ERROR_SHORT_PKT, off + g->len - n, id, dci);
+            else if (x->seg[i - 1U].ctl & XHCI_TRB_3_IOC_BIT)
+                transfer_event(x, x->seg[i - 1U].at, XHCI_TRB_ERROR_SHORT_PKT, total - n, id, dci);
+            break;
+        }
+        if (g->ctl & XHCI_TRB_3_IOC_BIT)
+            transfer_event(x, g->at, XHCI_TRB_ERROR_SUCCESS, 0, id, dci);
+        off += g->len;
+    }
+    e->deq = at + sizeof(*tr);
+    e->dcs = cyc;
     return 1;
 }
 
@@ -723,7 +790,7 @@ static void ep_run(struct xhci *x, int id, int dci)
         } else if (dci == 1) {
             done = control_td(x, id, e, x->dev_at[s->port - 1], t, ctl, &left);
         } else {
-            done = normal_trb(x, id, dci, e, x->dev_at[s->port - 1], t, ctl);
+            done = normal_td(x, id, dci, e, x->dev_at[s->port - 1], t, ctl, &left);
         }
     }
     slot_put(x, id, dci);
