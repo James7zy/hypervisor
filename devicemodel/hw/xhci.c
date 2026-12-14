@@ -91,6 +91,7 @@
 #define XHCI_PS_PLS_POLLING  (7U << 5)
 #define XHCI_PS_PP       (1U << 9)
 #define XHCI_PS_SPEED_SHIFT 10
+#define XHCI_PS_SPEED    (0xfU << XHCI_PS_SPEED_SHIFT)
 #define XHCI_PS_LWS      (1U << 16)
 #define XHCI_PS_CSC      (1U << 17)
 #define XHCI_PS_PRC      (1U << 21)
@@ -766,10 +767,11 @@ static int normal_td(struct xhci *x, int id, int dci, struct xhci_ep *e, struct 
 
 /* Slot id's doorbell for endpoint dci: run its transfer ring until a TD
  * is not there yet or the device NAKs one. A disabled slot or endpoint,
- * or a halted one, ignores it. */
+ * or a halted one, ignores it; a TD whose device left the port halts it. */
 static void ep_run(struct xhci *x, int id, int dci)
 {
     struct xhci_slot *s = &x->slot[id];
+    struct usb_dev *u;
     struct xhci_ep *e;
     struct xhci_trb *t;
     uint32_t ctl;
@@ -787,10 +789,12 @@ static void ep_run(struct xhci *x, int id, int dci)
             if (ctl & XHCI_TRB_3_IOC_BIT)
                 transfer_event(x, e->deq, XHCI_TRB_ERROR_SUCCESS, 0, id, dci);
             e->deq += sizeof(*t);
+        } else if ((u = x->dev_at[s->port - 1]) == NULL) {
+            ep_halt(x, id, dci, e->deq, XHCI_TRB_ERROR_XACT);  /* no device answers */
         } else if (dci == 1) {
-            done = control_td(x, id, e, x->dev_at[s->port - 1], t, ctl, &left);
+            done = control_td(x, id, e, u, t, ctl, &left);
         } else {
-            done = normal_td(x, id, dci, e, x->dev_at[s->port - 1], t, ctl, &left);
+            done = normal_td(x, id, dci, e, u, t, ctl, &left);
         }
     }
     slot_put(x, id, dci);
@@ -1058,6 +1062,25 @@ static void xhci_wake(struct usb_dev *u, int ep)
     }
 }
 
+/* Device u is gone: it lets go of its transfers and leaves its port (no
+ * connection, disabled, RxDetect), a Connect Status Change to the guest.
+ * Its slots stay the guest's until Disable Slot; their TDs find no device. */
+static void xhci_detach(struct usb_dev *u)
+{
+    struct xhci *x = u->hc;
+
+    for (int p = 0; p < XHCI_PORTS; p++) {
+        if (x->dev_at[p] != u)
+            continue;
+        if (u->ops->cancel != NULL)
+            u->ops->cancel(u, -1);
+        x->dev_at[p] = NULL;
+        x->portsc[p] = (x->portsc[p] & ~(XHCI_PS_CCS | XHCI_PS_PED | XHCI_PS_PLS | XHCI_PS_SPEED)) |
+                       XHCI_PS_PLS_RXDETECT;
+        port_change(x, p, XHCI_PS_CSC);
+    }
+}
+
 int xhci_attach(struct pci_vdev *d, int port, struct usb_dev *u)
 {
     struct xhci *x = d->arg;
@@ -1069,6 +1092,7 @@ int xhci_attach(struct pci_vdev *d, int port, struct usb_dev *u)
     x->dev_at[port - 1] = u;
     x->portsc[port - 1] = port_connected(u);
     u->wake = xhci_wake;
+    u->detach = xhci_detach;
     u->hc = x;
     return 0;
 }

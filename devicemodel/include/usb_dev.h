@@ -35,6 +35,9 @@ struct usb_dev {
     /* Set by the controller it is attached to: the device calls wake(u,
      * ep) once endpoint ep has data for a transfer it NAKed. */
     void (*wake)(struct usb_dev *u, int ep);
+    /* Set by the controller too: the device calls detach(u) once when it
+     * is gone (unplugged), and the controller lets go of it. */
+    void (*detach)(struct usb_dev *u);
     void *hc;
 };
 

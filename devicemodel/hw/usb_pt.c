@@ -9,15 +9,18 @@
  * the device synchronously (USBDEVFS_CONTROL); bulk and interrupt ones as
  * one URB per endpoint, which the transfer NAKs on until usbfs completes
  * it (its file polls POLLOUT), when the device wakes the controller.
+ * Once usbfs answers ENODEV the device is gone: it detaches from the
+ * controller and asks usbfs nothing more.
  *
  * ponytail: a control transfer holds the DM's loop for up to
  * PT_CTRL_MS; asynchronous control URBs if a device's requests are slow.
  * ponytail: the guest may set the configuration the device has and no
  * other, and isochronous endpoints stall; both when a device needs them.
  * ponytail: every failed URB is a stall to the guest (no babble or
- * transaction error), a device that goes away stays connected (its
- * transfers wait), and its Service VM drivers are not bound again when
- * the DM lets go (USBDEVFS_CONNECT); all when devices come and go.
+ * transaction error); a device gone keeps its file open and is not lent
+ * again when it comes back, and Service VM drivers are not bound again
+ * when the DM lets go (USBDEVFS_CONNECT); all when devices are plugged in
+ * while the DM runs.
  */
 #include <errno.h>
 #include <fcntl.h>
@@ -49,6 +52,7 @@ struct usb_pt {
     struct usb_dev u;
     int fd;
     int cfg;                    /* the configuration the device has */
+    int gone;                   /* usbfs said ENODEV: unplugged */
     uint8_t type[PT_EPS];       /* bmAttributes & 3 of each endpoint; 0 none */
     struct pt_ep ep[PT_EPS];
 };
@@ -56,6 +60,27 @@ struct usb_pt {
 static int ep_index(int ep)
 {
     return (ep & 0xf) | (ep & 0x80 ? 16 : 0);
+}
+
+/* The device is gone: its file no longer watched, its controller told, once. */
+static void pt_lost(struct usb_pt *p)
+{
+    if (p->gone)
+        return;
+    p->gone = 1;
+    dm_enable_fd(p->fd, 0);
+    if (p->u.detach != NULL)
+        p->u.detach(&p->u);
+}
+
+/* A usbfs call on the lent device: ENODEV means it went away. */
+static int pt_ioctl(struct usb_pt *p, unsigned long req, void *arg)
+{
+    int r = ioctl(p->fd, req, arg);
+
+    if (r < 0 && errno == ENODEV)
+        pt_lost(p);
+    return r;
 }
 
 static int pt_request(struct usb_dev *u, const uint8_t setup[8], uint8_t *data, int len)
@@ -68,6 +93,8 @@ static int pt_request(struct usb_dev *u, const uint8_t setup[8], uint8_t *data, 
     };
     int r;
 
+    if (p->gone)
+        return -1;
     /* the controller addresses the device (Address Device): the Service
      * VM's did, and the guest may not renumber it under it */
     if (setup[0] == 0x00 && setup[1] == 5)             /* SET_ADDRESS */
@@ -78,14 +105,14 @@ static int pt_request(struct usb_dev *u, const uint8_t setup[8], uint8_t *data, 
     if (setup[0] == 0x01 && setup[1] == 11) {          /* SET_INTERFACE */
         struct usbdevfs_setinterface si = { .interface = idx, .altsetting = val };
 
-        return ioctl(p->fd, USBDEVFS_SETINTERFACE, &si) == 0 ? 0 : -1;
+        return pt_ioctl(p, USBDEVFS_SETINTERFACE, &si) == 0 ? 0 : -1;
     }
     if (setup[0] == 0x02 && setup[1] == 1 && val == 0 && (idx & 0xf) != 0) {   /* CLEAR_FEATURE(ENDPOINT_HALT) */
         unsigned ep = idx & 0xff;
 
-        return ioctl(p->fd, USBDEVFS_CLEAR_HALT, &ep) == 0 ? 0 : -1;
+        return pt_ioctl(p, USBDEVFS_CLEAR_HALT, &ep) == 0 ? 0 : -1;
     }
-    r = ioctl(p->fd, USBDEVFS_CONTROL, &c);
+    r = pt_ioctl(p, USBDEVFS_CONTROL, &c);
     return r < 0 ? -1 : r;
 }
 
@@ -95,6 +122,8 @@ static int pt_data(struct usb_dev *u, int ep, uint8_t *buf, int len)
     struct pt_ep *e = &p->ep[ep_index(ep)];
     int t = p->type[ep_index(ep)], n;
 
+    if (p->gone)
+        return -EPIPE;
     if (e->done) {
         e->done = 0;
         if (e->urb->status != 0)
@@ -126,7 +155,7 @@ static int pt_data(struct usb_dev *u, int ep, uint8_t *buf, int len)
     e->urb->buffer = e->buf;
     e->urb->buffer_length = len;
     e->urb->usercontext = e;
-    if (ioctl(p->fd, USBDEVFS_SUBMITURB, e->urb) < 0)
+    if (pt_ioctl(p, USBDEVFS_SUBMITURB, e->urb) < 0)
         return -EPIPE;
     e->busy = 1;
     return -EAGAIN;
@@ -135,9 +164,9 @@ static int pt_data(struct usb_dev *u, int ep, uint8_t *buf, int len)
 static void cancel_one(struct usb_pt *p, struct pt_ep *e)
 {
     e->done = 0;
-    if (e->busy && !e->drop) {
+    if (e->busy && !e->drop && !p->gone) {     /* gone: usbfs killed it */
         e->drop = 1;
-        (void)ioctl(p->fd, USBDEVFS_DISCARDURB, e->urb);  /* EINVAL: already done, reaped next */
+        (void)pt_ioctl(p, USBDEVFS_DISCARDURB, e->urb);  /* EINVAL: already done, reaped next */
     }
 }
 
@@ -159,13 +188,14 @@ static void pt_cancel(struct usb_dev *u, int ep)
 }
 
 /* usbfs has completions: each wakes its endpoint -- a cancelled one too,
- * so a transfer queued after the cancel gets its URB. */
+ * so a transfer queued after the cancel gets its URB -- until there are
+ * none, or ENODEV: the device went away. */
 static void pt_reap(void *arg)
 {
     struct usb_pt *p = arg;
     struct usbdevfs_urb *urb;
 
-    while (ioctl(p->fd, USBDEVFS_REAPURBNDELAY, &urb) == 0) {
+    while (!p->gone && pt_ioctl(p, USBDEVFS_REAPURBNDELAY, &urb) == 0) {
         struct pt_ep *e = urb->usercontext;
 
         e->busy = 0;
@@ -176,7 +206,7 @@ static void pt_reap(void *arg)
         if (p->u.wake != NULL)
             p->u.wake(&p->u, urb->endpoint);
     }
-    if (errno != EAGAIN)        /* ENODEV: the device went away */
+    if (!p->gone && errno != EAGAIN)
         dm_enable_fd(p->fd, 0);
 }
 
