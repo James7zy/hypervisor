@@ -415,6 +415,12 @@ initramfs 起两个真实 VM，验证 2×2-on-2 共享拓扑下 vtimer、跨 VM 
    > **2026-12-13 修订（PMU 溢出中断）**：两处的 `pmu_count` 换成带 `sample` 模式的新版，`/hyper-dm` 换新（PMU 节点带
    > 中断），做法同上（替换 newc 条目，不解包）；Image 不变，**只更新第 2 行 sha256**。见同一 spec 第 3 片。
 
+   > **2026-12-14 修订（vhost-net）**：配置加 `VHOST_MENU=y`、`VHOST_NET=m`，`olddefconfig` 带出 `VHOST=m`、`VHOST_IOTLB=m` 和
+   > 内建的 `VHOST_TASK=y`，其余不变。vhost 依赖内核本体里的 `VHOST_TASK`，做不成树外模块，所以 Image 必须重编。树换成
+   > `../hv-artifacts/linux-build-vhost/out`（复制 perf 树后只改配置）。32 个模块按新树重编后与旧的逐字节相同，initramfs
+   > 里只换 `vm2/Image`，外层根目录追加 `vhost_iotlb.ko`、`vhost.ko`、`vhost_net.ko`，做法同上。**两行 sha256 都更新**。
+   > Linux 门禁加载这三个模块，并确认 `/dev/vhost-net` 能打开。
+
 3. guest DTB + hypervisor ELF：
 
    ```sh
