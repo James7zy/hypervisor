@@ -3,7 +3,7 @@
 #define DM_VIRTIO_BLOCK_H
 
 /* a virtio-blk device backed by a regular file (virtio 1.x 5.2),
- * one queue, synchronous I/O in the DM's one thread. */
+ * one queue; its I/O runs on one worker thread, answered on the main loop. */
 #include <stdint.h>
 #include "virtio.h"
 

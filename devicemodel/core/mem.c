@@ -4,10 +4,11 @@
 #include <stddef.h>
 #include "mem.h"
 
-/* ponytail: a fixed table scanned linearly, no lock -- the DM has one
- * thread and a handful of devices. Move to a sorted table or ACRN's RB tree
+/* ponytail: a fixed table scanned linearly, no lock -- only the DM's main
+ * loop touches it (the blk worker uses iovecs the loop translated) and
+ * there are a handful of devices. Move to a sorted table or ACRN's RB tree
  * past MEM_RANGES_MAX devices or when lookup shows in the latency profile;
- * add a rwlock with the first I/O thread. */
+ * add a rwlock when a thread other than the main loop looks ranges up. */
 static struct mem_range ranges[MEM_RANGES_MAX];
 
 /* Last byte of [base, base + size), or 0 with *ok = 0 if empty or wrapping. */

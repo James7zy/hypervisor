@@ -2,8 +2,8 @@
 /*
  * an xHCI host controller (to xHCI 1.2, reporting HCIVERSION 1.0) on the DM's PCI bus, after ACRN's
  * devicemodel/hw/pci/xhci.c -- its register and TRB names -- but single
- * threaded as this DM is: a doorbell runs its ring inside the MMIO write,
- * and a device's wake (its data arrived) from the DM's loop.
+ * threaded, on the DM's main loop only: a doorbell runs its ring inside
+ * the MMIO write, and a device's wake (its data arrived) from the loop.
  * 1b36:000d (QEMU's qemu-xhci, which Linux binds without quirks), class
  * 0c0330. BAR0 the registers; one MSI-X vector in BAR2 where the arch takes
  * MSIs, else INTx (x86: a slot past the four lines' worth of INTx devices
@@ -182,7 +182,7 @@ struct xhci {
     unsigned long long commands, events, interrupts;   /* since init, across resets */
     struct usb_dev *dev_at[XHCI_PORTS];        /* attached devices, across resets */
     /* a TD of several TRBs, joined for its device's data() (one at a time:
-     * the DM is single threaded and data() returns before the next) */
+     * xhci runs only on the main loop and data() returns before the next) */
     uint8_t bounce[XHCI_TD_MAX];
     struct xhci_seg seg[XHCI_TD_TRBS];
     /* from here on, what a reset clears */

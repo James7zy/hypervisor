@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
-/* the device model's main loop (ACRN vm_loop, one thread). */
+/* the device model's main loop (ACRN vm_loop, one thread); device I/O
+ * threads (virtio-blk's worker) hand results back through fd sources. */
 #define _GNU_SOURCE             /* ppoll */
 #include <errno.h>
 #include <poll.h>
