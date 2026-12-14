@@ -5,14 +5,18 @@
  * bit), the event ring (wrap, EHB, full), its interrupt as MSI-X or INTx,
  * guest memory faults, and the root ports without a device; then the
  * emulated tablet on port 1, enumerated as Linux does: port reset, slot
- * and endpoint commands, control transfers, its interrupt endpoint. */
+ * and endpoint commands, control transfers, its interrupt endpoint; and
+ * a tablet whose evdev events become the reports its transfers take. */
 #include <errno.h>
+#include <fcntl.h>
+#include <stdarg.h>
 #include <stdio.h>
 #include <string.h>
 #include <unistd.h>
 #include "host_test.h"
 #include "guest_layout.h"
 #include "mem.h"
+#include <linux/input.h>
 #include "usb_dev.h"
 #include "xhci.h"
 
@@ -25,7 +29,7 @@ int tests_failed;
 #define ERST  (GPA + 0x1000)
 #define EVT   (GPA + 0x2000)
 #define NEVT  16
-static uint8_t gmem[0x4000] __attribute__((aligned(64)));
+static uint8_t gmem[0x8000] __attribute__((aligned(64)));
 static struct vmctx ctx;
 
 void *paddr_guest2host(struct vmctx *c, uint64_t gpa, size_t len)
@@ -516,7 +520,7 @@ static void attach(struct pci_vdev *d)
 {
     struct usb_dev ss = { .speed = USB_SPEED_SUPER };
 
-    tab = usb_tablet_new();
+    tab = usb_tablet_new(-1);
     TEST_ASSERT(tab != NULL && tab->speed == USB_SPEED_HIGH);
     TEST_ASSERT(xhci_attach(d, 0, tab) == -EINVAL && xhci_attach(d, 5, tab) == -EINVAL);
     TEST_ASSERT(xhci_attach(d, 3, tab) == -EINVAL);     /* high speed on a USB 3 port */
@@ -735,7 +739,7 @@ static void slot_errors(void)
     TEST_ASSERT((rd32(0x420) & 0x1e0) == 3U << 5);
     wr32(0x420, 0x200 | 0x10000);
     /* an output context past guest memory: a host system error, no event */
-    *(uint64_t *)g8(DCBAA + 8) = GPA + 0x3e00;  /* 1 KB from it runs out */
+    *(uint64_t *)g8(DCBAA + 8) = GPA + sizeof(gmem) - 0x200;  /* 1 KB from it runs out */
     *trb(CMD + 16 * ci) = (struct trb){ .p = ICTX, .c = 11 << 10 | 1U << 24 | 1 };
     wr32(0x2000, 0);
     TEST_ASSERT(!next_event(&e) && (rd32(0x24) & 5) == 5);
@@ -777,6 +781,8 @@ static void tablet(void)
 /* A device whose answers the test sets, on SuperSpeed port 3: the
  * Normal TRB paths, OUT endpoints, immediate data, malformed TDs. */
 #define EP2R  (GPA + 0x3900)
+#define OCTX2 (GPA + 0x4000)                    /* a second slot's */
+#define EP1R2 (GPA + 0x4400)
 
 struct stub {
     struct usb_dev u;
@@ -899,6 +905,285 @@ static void stub_device(struct pci_vdev *d)
     TEST_ASSERT(run_cmd(17, 1U << 24, 0, NULL) == 1 && g32(OCTX)[0] >> 27 == 1 && ep_state(4) == 0);
 }
 
+/* The DM's loop, as the tablet sees it: the fd it watches. */
+static void (*fd_cb)(void *);
+static void *fd_arg;
+static int fd_watched = -1, fd_on = -1;
+
+int dm_add_fd(int fd, void (*cb)(void *arg), void *arg)
+{
+    fd_watched = fd;
+    fd_cb = cb;
+    fd_arg = arg;
+    return 0;
+}
+
+void dm_enable_fd(int fd, int on)
+{
+    if (fd == fd_watched)
+        fd_on = on;
+}
+
+static int evw;                                 /* the evdev's write end, here a pipe's */
+
+static void ev(int type, int code, int value)
+{
+    struct input_event e = { .type = (uint16_t)type, .code = (uint16_t)code, .value = value };
+
+    TEST_ASSERT(write(evw, &e, sizeof(e)) == (ssize_t)sizeof(e));
+}
+
+/* Queue a Normal TRB for 8 bytes at BUF on EP1 IN (DCI 3), ring its doorbell. */
+static void intr_in(uint64_t at)
+{
+    memset(g8(BUF), 0xee, 8);
+    *trb(at) = (struct trb){ .p = BUF, .s = 8, .c = 1 << 10 | 1 << 5 | 1 << 2 | 1 };
+    wr32(0x2004, 3);
+}
+
+static int report_is(unsigned b, unsigned x, unsigned y, int w)
+{
+    const uint8_t *r = g8(BUF);
+
+    return r[0] == b && (unsigned)(r[1] | r[2] << 8) == x && (unsigned)(r[3] | r[4] << 8) == y &&
+           (int8_t)r[5] == w &&
+           r[6] == 0xee;
+}
+
+/* The tablet of an evdev (a pipe: no absinfo, so X and Y are taken as
+ * 0..0x7fff) on port 2: its events become reports, which complete the
+ * interrupt transfers the guest queued, or wait for the next one. */
+static void evdev_tablet(struct pci_vdev *d)
+{
+    struct trb e;
+    struct usb_dev *t;
+    int p[2];
+    uint8_t b[8];
+    static const uint8_t get_report[8] = { 0xa1, 1, 0, 1, 0, 0, 6, 0 };
+
+    TEST_ASSERT(pipe(p) == 0 && fcntl(p[0], F_SETFL, O_NONBLOCK) == 0);
+    evw = p[1];
+    t = usb_tablet_new(p[0]);
+    TEST_ASSERT(t != NULL && fd_watched == p[0] && fd_on == 1 && fd_arg != NULL);
+    TEST_ASSERT(xhci_attach(d, 2, t) == 0 && t->wake != NULL);
+    restart();
+    wr32(0x430, 0x200 | 0x10);
+    TEST_ASSERT(next_event(&e) && type_of(&e) == 34 && e.p >> 24 == 2);
+    *(uint64_t *)g8(DCBAA + 8) = OCTX;
+    wr(0x50, 8, DCBAA);
+    TEST_ASSERT(run_cmd(9, 0, 0, NULL) == 1);
+    address_ctx(3, 2);
+    TEST_ASSERT(run_cmd(11, 1U << 24, ICTX, NULL) == 1);
+    ep1_ctx(1 | 1U << 3, 0, 3);
+    TEST_ASSERT(run_cmd(12, 1U << 24, ICTX, NULL) == 1);
+    /* slot 2: the stub on port 3, its EP1 IN transfer NAKed, then with
+     * data -- which only its own doorbell or wake may take */
+    wr32(0x440, 0x200 | 0x10);
+    TEST_ASSERT(next_event(&e) && type_of(&e) == 34 && e.p >> 24 == 3);
+    *(uint64_t *)g8(DCBAA + 16) = OCTX2;
+    TEST_ASSERT(run_cmd(9, 0, 0, NULL) == 1);
+    address_ctx(3, 3);
+    TEST_ASSERT(run_cmd(11, 2U << 24, ICTX, NULL) == 1);
+    ep1_ctx(1 | 1U << 3, 0, 3);
+    g32(ICTX + 32 * 4)[2] = (uint32_t)EP1R2 | 1;
+    TEST_ASSERT(run_cmd(12, 2U << 24, ICTX, NULL) == 1);
+    *trb(EP1R2) = (struct trb){ .p = BUF + 0x100, .s = 8, .c = 1 << 10 | 1 << 5 | 1 };
+    stub.ret = -EAGAIN;
+    wr32(0x2008, 3);
+    TEST_ASSERT(!next_event(&e));
+    stub.ret = 8;
+    /* a transfer waits; X, Y (past the range: the maximum), the right
+     * button, SYN_REPORT: it completes, 6 of 8 bytes */
+    intr_in(EP1R);
+    TEST_ASSERT(!next_event(&e));
+    ev(EV_ABS, ABS_X, 0x1234);
+    ev(EV_ABS, ABS_Y, 0x9000);
+    ev(EV_KEY, BTN_RIGHT, 1);
+    TEST_ASSERT((fd_cb(fd_arg), !next_event(&e)));      /* no SYN_REPORT yet */
+    ev(EV_SYN, SYN_REPORT, 0);
+    fd_cb(fd_arg);
+    TEST_ASSERT(xfer(&e, 13, 2, EP1R, 3) && report_is(2, 0x1234, 0x7fff, 0));
+    TEST_ASSERT(!next_event(&e));               /* slot 2's still waits: not the tablet */
+    /* with no transfer queued the report waits for one; the wheel goes
+     * out 127 at a time; nothing more, the next transfer waits */
+    ev(EV_KEY, BTN_RIGHT, 0);
+    ev(EV_KEY, BTN_LEFT, 1);
+    ev(EV_KEY, BTN_MIDDLE, 1);
+    ev(EV_REL, REL_WHEEL, 200);
+    ev(EV_SYN, SYN_REPORT, 0);
+    fd_cb(fd_arg);
+    TEST_ASSERT(!next_event(&e));
+    intr_in(EP1R + 16);
+    TEST_ASSERT(xfer(&e, 13, 2, EP1R + 16, 3) && report_is(5, 0x1234, 0x7fff, 127));
+    intr_in(EP1R + 32);
+    TEST_ASSERT(xfer(&e, 13, 2, EP1R + 32, 3) && report_is(5, 0x1234, 0x7fff, 73));
+    intr_in(EP1R + 48);
+    TEST_ASSERT(!next_event(&e));
+    /* GET_REPORT: the state last sent, its wheel 0 */
+    TEST_ASSERT(t->ops->request(t, get_report, b, 6) == 6 && b[0] == 5 && b[5] == 0);
+    /* frames that change nothing it reports (the same state, events it
+     * does not use, a value below the range: 0 as before) make none */
+    ev(EV_SYN, SYN_REPORT, 0);
+    ev(EV_KEY, KEY_A, 1);
+    ev(EV_REL, REL_X, 3);
+    ev(EV_KEY, BTN_LEFT, 1);
+    ev(EV_SYN, SYN_REPORT, 0);
+    fd_cb(fd_arg);
+    TEST_ASSERT(!next_event(&e));
+    ev(EV_ABS, ABS_X, -5);
+    ev(EV_REL, REL_WHEEL, -1);
+    ev(EV_SYN, SYN_REPORT, 0);
+    fd_cb(fd_arg);
+    TEST_ASSERT(xfer(&e, 13, 2, EP1R + 48, 3) && report_is(5, 0, 0x7fff, -1));
+    /* the wheel alone, down 200: -127, then -73 */
+    ev(EV_REL, REL_WHEEL, -200);
+    ev(EV_SYN, SYN_REPORT, 0);
+    fd_cb(fd_arg);
+    TEST_ASSERT(!next_event(&e));               /* no transfer queued: held */
+    intr_in(EP1R + 64);
+    TEST_ASSERT(xfer(&e, 13, 2, EP1R + 64, 3) && report_is(5, 0, 0x7fff, -127));
+    intr_in(EP1R + 80);
+    TEST_ASSERT(xfer(&e, 13, 2, EP1R + 80, 3) && report_is(5, 0, 0x7fff, -73));
+    /* a stopped endpoint is not woken: its doorbell restarts it */
+    intr_in(EP1R + 96);
+    TEST_ASSERT(run_cmd(15, 1U << 24 | 3U << 16, 0, NULL) == 1);
+    ev(EV_KEY, BTN_MIDDLE, 0);
+    ev(EV_SYN, SYN_REPORT, 0);
+    fd_cb(fd_arg);
+    TEST_ASSERT(!next_event(&e) && ep_state(3) == 3);
+    wr32(0x2004, 3);
+    TEST_ASSERT(xfer(&e, 13, 2, EP1R + 96, 3) && report_is(1, 0, 0x7fff, 0));
+    /* nor is any while the controller is halted: its context untouched
+     * (the scribbled dequeue pointer stays), run again its doorbell works */
+    intr_in(EP1R + 112);
+    TEST_ASSERT(!next_event(&e));
+    wr32(0x20, 4);
+    g32(OCTX + 32 * 3)[2] = 0;
+    ev(EV_KEY, BTN_LEFT, 0);
+    ev(EV_SYN, SYN_REPORT, 0);
+    fd_cb(fd_arg);
+    TEST_ASSERT(!next_event(&e) && g32(OCTX + 32 * 3)[2] == 0);
+    wr32(0x20, 1 | 4);
+    wr32(0x2004, 3);
+    TEST_ASSERT(xfer(&e, 13, 2, EP1R + 112, 3) && report_is(0, 0, 0x7fff, 0));
+    /* the evdev goes away: no longer watched */
+    close(evw);
+    fd_cb(fd_arg);
+    TEST_ASSERT(fd_on == 0);
+    close(p[0]);
+}
+
+/* The evdev's ioctls, for the tablet of ev_fd: its ABS_X and ABS_Y
+ * info, and its keys' state. Any other fd has none (a pipe). */
+static int ev_fd = -1;
+static struct input_absinfo ev_abs[2];
+static uint8_t ev_keys[KEY_MAX / 8 + 1];
+
+int ioctl(int fd, unsigned long req, ...)
+{
+    va_list ap;
+    void *p;
+
+    va_start(ap, req);
+    p = va_arg(ap, void *);
+    va_end(ap);
+    if (fd != ev_fd || _IOC_TYPE(req) != 'E') {
+        errno = ENOTTY;
+        return -1;
+    }
+    if (_IOC_NR(req) == _IOC_NR(EVIOCGABS(ABS_X)) || _IOC_NR(req) == _IOC_NR(EVIOCGABS(ABS_Y))) {
+        memcpy(p, &ev_abs[_IOC_NR(req) - _IOC_NR(EVIOCGABS(0))], sizeof(ev_abs[0]));
+        return 0;
+    }
+    if (_IOC_NR(req) == _IOC_NR(EVIOCGKEY(0)) && _IOC_SIZE(req) <= sizeof(ev_keys)) {
+        memcpy(p, ev_keys, _IOC_SIZE(req));
+        return (int)_IOC_SIZE(req);
+    }
+    errno = EINVAL;
+    return -1;
+}
+
+/* One report off the tablet's interrupt endpoint (6 bytes), or none. */
+static int take(struct usb_dev *t, uint8_t r[6])
+{
+    return t->ops->data(t, 0x81, r, 6);
+}
+
+static int is(const uint8_t r[6], unsigned b, unsigned x, unsigned y, int w)
+{
+    return r[0] == b && (unsigned)(r[1] | r[2] << 8) == x && (unsigned)(r[3] | r[4] << 8) == y &&
+           (int8_t)r[5] == w;
+}
+
+/* A tablet of an evdev whose X spans -100..1023 (the Linux gate's
+ * source) and whose Y has no range, read straight off its endpoint. */
+static void evdev_ranges(void)
+{
+    struct usb_dev *t;
+    uint8_t r[6];
+    int p[2];
+
+    TEST_ASSERT(pipe(p) == 0 && fcntl(p[0], F_SETFL, O_NONBLOCK) == 0);
+    evw = p[1];
+    ev_fd = p[0];
+    ev_abs[0] = (struct input_absinfo){ .minimum = -100, .maximum = 1023, .value = 1023 };
+    ev_abs[1] = (struct input_absinfo){ .minimum = 0, .maximum = 0 };
+    t = usb_tablet_new(p[0]);
+    TEST_ASSERT(t != NULL && t->wake == NULL && take(t, r) == -EAGAIN);
+    /* 512 of -100..1023: 612 * 32767 / 1123 = 17856; the ends; past them */
+    static const int in[] = { 512, -100, 1023, -101, 5000 };
+    static const unsigned out[] = { 17856, 0, 0x7fff, 0, 0x7fff };
+    for (unsigned k = 0; k < sizeof(in) / sizeof(in[0]); k++) {
+        ev(EV_ABS, ABS_X, in[k]);
+        ev(EV_ABS, ABS_Y, 77);                  /* no range: 0 */
+        ev(EV_KEY, BTN_LEFT, (int)(k & 1));
+        ev(EV_SYN, SYN_REPORT, 0);
+        fd_cb(fd_arg);
+        TEST_ASSERT(take(t, r) == 6 && is(r, k & 1, out[k], 0, 0));
+    }
+    /* two huge wheel turns: held at ten reports' worth, no overflow */
+    ev(EV_REL, REL_WHEEL, 0x7fffffff);
+    ev(EV_REL, REL_WHEEL, 0x7fffffff);
+    ev(EV_SYN, SYN_REPORT, 0);
+    fd_cb(fd_arg);
+    for (int k = 0; k < 10; k++)
+        TEST_ASSERT(take(t, r) == 6 && is(r, 0, 0x7fff, 0, 127));
+    TEST_ASSERT(take(t, r) == -EAGAIN);
+    ev(EV_REL, REL_WHEEL, -0x7fffffff);
+    ev(EV_REL, REL_WHEEL, -0x7fffffff);
+    ev(EV_SYN, SYN_REPORT, 0);
+    fd_cb(fd_arg);
+    for (int k = 0; k < 10; k++)
+        TEST_ASSERT(take(t, r) == 6 && is(r, 0, 0x7fff, 0, -127));
+    TEST_ASSERT(take(t, r) == -EAGAIN);
+    /* SYN_DROPPED: the rest of that frame is ignored; at SYN_REPORT the
+     * evdev's own state (middle button down, X 512 -> 17856) is taken */
+    ev(EV_KEY, BTN_LEFT, 1);
+    ev(EV_SYN, SYN_REPORT, 0);
+    fd_cb(fd_arg);
+    TEST_ASSERT(take(t, r) == 6 && is(r, 1, 0x7fff, 0, 0));
+    ev_keys[BTN_MIDDLE / 8] |= 1 << (BTN_MIDDLE % 8);
+    ev_abs[0].value = 512;
+    ev(EV_SYN, SYN_DROPPED, 0);
+    ev(EV_KEY, BTN_RIGHT, 1);
+    ev(EV_ABS, ABS_X, -100);
+    ev(EV_REL, REL_WHEEL, 3);
+    ev(EV_SYN, SYN_REPORT, 0);
+    fd_cb(fd_arg);
+    TEST_ASSERT(take(t, r) == 6 && is(r, 4, 17856, 0, 0) && take(t, r) == -EAGAIN);
+    /* after it, events count again */
+    ev(EV_KEY, BTN_RIGHT, 1);
+    ev(EV_SYN, SYN_REPORT, 0);
+    fd_cb(fd_arg);
+    TEST_ASSERT(take(t, r) == 6 && is(r, 6, 17856, 0, 0));
+    /* the evdev goes away: buttons released, reported */
+    close(evw);
+    fd_cb(fd_arg);
+    TEST_ASSERT(fd_on == 0 && take(t, r) == 6 && is(r, 0, 17856, 0, 0));
+    close(p[0]);
+    ev_fd = -1;
+}
+
 int main(void)
 {
     struct pci_vdev *d;
@@ -949,6 +1234,8 @@ int main(void)
     slot_errors();
     tablet();
     stub_device(d);
+    evdev_tablet(d);
+    evdev_ranges();
 
     /* without (x86 here): INTx */
     msix_on = false;

@@ -1591,8 +1591,16 @@ def run(log):
         # each way pass vhost, not the DM, which only forwards vhost's
         # completions as interrupts. Its socket device (CID 3) is on the
         # Service VM's vhost-vsock: 64 KiB echoed each way.
+        # Its USB tablet's input is a uinput device of the Service VM's,
+        # which /vinput creates and drives; the DM opens and grabs its evdev.
+        tsrc = q.command("(/vinput src 'hyper tablet src' > /tmp/tsrc.log 2>&1 & echo $! > /tmp/tsrc.pid) && "
+                         "sleep 1 && cat /tmp/tsrc.log")
+        evdev5 = re.findall(r"^/dev/input/event\d+$", tsrc, re.M)
+        assert len(evdev5) == 1, tsrc
+        evdev5 = evdev5[0]
         q.command(f"/hyper-dm --vmid 2 --kernel /vm2/Image --ramdisk /vm2/initrd.cpio.gz --bootargs '{VM2_ARGS}' "
-                  "--vnet tap0,vhost --vsock 3 --vusb-tablet --cpu_affinity 2,3,2,3 > /tmp/dm5.log 2>&1 & echo $! > /tmp/dm5.pid")
+                  f"--vnet tap0,vhost --vsock 3 --vusb-tablet {evdev5} --cpu_affinity 2,3,2,3 "
+                  "> /tmp/dm5.log 2>&1 & echo $! > /tmp/dm5.pid")
         tap = q.command("for i in 1 2 3 4 5; do ip link show tap0 >/dev/null 2>&1 && break; "
                         "sleep 1; done; ip link set tap0 up && ip addr add 10.0.2.1/24 dev tap0 "
                         "&& echo tap0-ok || cat /tmp/dm5.log", timeout=20)
@@ -1646,18 +1654,34 @@ def run(log):
                          "grep -c '^N: Name=\"hyper-dm HID Tablet\"$' /proc/bus/input/devices")
         assert tab5.splitlines() == ["fb5d 0001 480 1", "hyper-dm", "HID Tablet", "usbhid",
                                      "hid-generic", "1"], tab5
+        # A reader of the tablet in VM2, then the Service VM source's
+        # sequence (KEY_A, REL_X/Y, ABS_X 512 of -100..1023): what the
+        # tablet reports of it is X, scaled to 0..32767 -- 17856.
+        tev = q.command("insmod /evdev.ko; i=$(dirname $(grep -l '^hyper-dm HID Tablet$' "
+                        "/sys/class/input/input*/name)); e=/dev/input/$(ls $i | grep '^event'); "
+                        "timeout 30 /vinput dump $e 2 > /tmp/tev.txt 2>&1 & echo $! > /tmp/tev.pid; "
+                        "sleep 1 && cat /tmp/tev.txt").strip()
+        assert tev.startswith("abs 0 32767 "), tev
+        q.focus(0)
+        sent = q.command("kill -USR1 $(cat /tmp/tsrc.pid) && sleep 1 && tail -1 /tmp/tsrc.log").split()
+        assert sent == ["sent", "9"], sent
+        q.focus(2)
+        tev = [l for l in q.command("wait $(cat /tmp/tev.pid); cat /tmp/tev.txt").splitlines()
+               if l.startswith("ev ")]
+        assert tev == ["ev 3 0 17856", "ev 0 0 0"], tev
         q.send("poweroff -f\n")
         q.wait(r"^\[hv\] PSCI: VM2 SYSTEM_OFF - stopping all vCPUs\n", 30)
         q.focus(0)
         dm5 = q.command("wait $(cat /tmp/dm5.pid); echo rc=$?; cat /tmp/dm5.log", timeout=30)
         dm5 = dm5.splitlines()
+        q.command("kill $(cat /tmp/tsrc.pid)")     # the tablet's source, after the DM let go
         assert "rc=0" in dm5 and "dm: vm2 affinity 2,3,2,3" in dm5 and "dm: vm2 destroyed" in dm5, dm5
         assert "dm: vm2 nic tap0 on vhost-net" in dm5 and "dm: vm2 net tx 0 rx 0 dropped 0" in dm5, dm5
         vh5 = [re.fullmatch(r"dm: vm2 net notify io_req 0 ioeventfd 0 irqfd (\d+)", l) for l in dm5]
         vh5 = [int(m.group(1)) for m in vh5 if m]
         assert len(vh5) == 1 and vh5[0] > 0, dm5
         assert "dm: vm2 vsock cid 3 on vhost-vsock" in dm5, dm5
-        assert "dm: vm2 usb xhci at 00:01.0" in dm5 and "dm: vm2 usb tablet on port 1" in dm5, dm5
+        assert "dm: vm2 usb xhci at 00:01.0" in dm5 and f"dm: vm2 usb tablet on port 1 from {evdev5}" in dm5, dm5
         us5 = [re.fullmatch(r"dm: vm2 usb commands (\d+) events (\d+) interrupts (\d+)", l) for l in dm5]
         us5 = [tuple(map(int, m.groups())) for m in us5 if m]
         # enumeration: Enable Slot, Address Device twice, Configure
@@ -1671,7 +1695,8 @@ def run(log):
               f"vhost-net (DM moved 0 frames, read 0 kicks, raised {vh5[0]} interrupts); 64 KiB echoed "
               f"each way over vhost-vsock, CID 3 <-> 2 (DM: {vk5[0][0]} event-queue kicks, "
               f"{vk5[0][1]} interrupts); xHCI at 00:01.0 bound by xhci_hcd, root hubs USB 2.0 and "
-              f"3.0 with 2 ports each; the USB tablet on port 1 enumerated, usbhid and hid-generic bound "
+              f"3.0 with 2 ports each; the USB tablet on port 1 enumerated, usbhid and hid-generic bound, "
+              f"its Service VM evdev's ABS_X 512 read in VM2 as 17856 of 32767 "
               f"(DM: {us5[0][0]} commands, {us5[0][1]} events, {us5[0][2]} interrupts); powered off",
               flush=True)
         # the hypervisor scanned the PCIe bus and placed the
