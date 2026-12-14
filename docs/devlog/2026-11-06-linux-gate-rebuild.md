@@ -431,6 +431,17 @@ initramfs 起两个真实 VM，验证 2×2-on-2 共享拓扑下 vtimer、跨 VM 
    >
    > 做法同上。**只更新第 2 行 sha256**。
 
+   > **2026-12-14 修订（USB）**：配置打开 `USB_SUPPORT`、`HID_SUPPORT`，`USB`、`USB_XHCI_HCD`、`USB_XHCI_PCI`、`HID`、
+   > `HID_GENERIC`、`USB_HID` 编成模块，其余 USB 主控、gadget、Type-C、USB 存储和串口驱动，以及厂商 HID 驱动全部关掉。
+   > `USB_PCI=y` 和 `HID_SUPPORT=y` 往内核本体里加了代码，**Image 变成 `2f10d95c`**。已有模块都不依赖新开的选项，没有重编，
+   > 逐字节不变。树换成 `../hv-artifacts/linux-build-usb/out`（复制 vsock 树后只改配置）。
+   >
+   > - `vm2/initrd.cpio.gz` 追加 `usb-common.ko`、`nls_base.ko`、`usbcore.ko`、`xhci-hcd.ko`、`xhci-pci.ko`、`hid.ko`、
+   >   `usbhid.ko`、`hid-generic.ko`。
+   > - 外层只换 `vm2/Image`。
+   >
+   > **两行 sha256 都更新**。备份 `*.pre-usb`（Image `a7bd1242`、initramfs `a4d399a4`）在本机、archive 和 D。
+
 3. guest DTB + hypervisor ELF：
 
    ```sh
