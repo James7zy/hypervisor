@@ -52,4 +52,9 @@ struct usb_dev *usb_tablet_new(int fd);
  * NULL with errno set. */
 struct usb_dev *usb_pt_new(const char *path);
 
+/* Gives every device usb_pt_new lent, and not gone, back to its Service
+ * VM drivers, once; usb_pt_new registers it with atexit, so it runs on a
+ * normal DM exit (not on SIGKILL or a crash). */
+void usb_pt_release_all(void);
+
 #endif /* DM_USB_DEV_H */

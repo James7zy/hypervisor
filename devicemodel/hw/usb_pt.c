@@ -10,7 +10,10 @@
  * one URB per endpoint, which the transfer NAKs on until usbfs completes
  * it (its file polls POLLOUT), when the device wakes the controller.
  * Once usbfs answers ENODEV the device is gone: it detaches from the
- * controller and asks usbfs nothing more.
+ * controller and asks usbfs nothing more. On a normal DM exit (atexit:
+ * not on SIGKILL or a crash; usb_pt_release_all), and when a lend fails
+ * part way, the interfaces it took go back to the Service VM: all
+ * released, then each USBDEVFS_CONNECT so its driver probes it again.
  *
  * ponytail: a control transfer holds the DM's loop for up to
  * PT_CTRL_MS; asynchronous control URBs if a device's requests are slow.
@@ -18,13 +21,13 @@
  * other, and isochronous endpoints stall; both when a device needs them.
  * ponytail: every failed URB is a stall to the guest (no babble or
  * transaction error); a device gone keeps its file open and is not lent
- * again when it comes back, and Service VM drivers are not bound again
- * when the DM lets go (USBDEVFS_CONNECT); all when devices are plugged in
- * while the DM runs.
+ * again when it comes back; both when devices are plugged in while the DM
+ * runs.
  */
 #include <errno.h>
 #include <fcntl.h>
 #include <poll.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
@@ -37,6 +40,7 @@
 #define PT_EPS          32      /* endpoint addresses: 0-15 OUT, 16-31 IN */
 #define PT_CTRL_MS      1000
 #define PT_DESC_MAX     4096
+#define PT_IFS          32      /* interfaces of a configuration (usbcore's USB_MAXINTERFACES) */
 
 struct pt_ep {
     struct usbdevfs_urb *urb;   /* in flight while busy (its own allocation:
@@ -53,6 +57,10 @@ struct usb_pt {
     int fd;
     int cfg;                    /* the configuration the device has */
     int gone;                   /* usbfs said ENODEV: unplugged */
+    int released;               /* given back to the Service VM */
+    int nifs;
+    uint8_t ifs[PT_IFS];        /* the interfaces taken, in the order taken */
+    struct usb_pt *next;        /* every device lent */
     uint8_t type[PT_EPS];       /* bmAttributes & 3 of each endpoint; 0 none */
     struct pt_ep ep[PT_EPS];
 };
@@ -218,10 +226,10 @@ static const struct usb_dev_ops pt_ops = {
 
 /* From the descriptors usbfs reads (the device's, then each
  * configuration's), those of configuration `cfg`: the endpoints' types
- * into p->type, and each interface taken. 0, or -errno. */
+ * into p->type, and each interface taken, into p->ifs. 0, or -errno. */
 static int take_config(struct usb_pt *p, const uint8_t *d, int n)
 {
-    int at = d[0], end = 0, claimed = 0;
+    int at = d[0], end = 0;
 
     while (at + 4 <= n && d[at] >= 2 && at + d[at] <= n) {
         const uint8_t *x = d + at;
@@ -238,13 +246,46 @@ static int take_config(struct usb_pt *p, const uint8_t *d, int n)
         if (at < end && x[1] == 4 && x[0] >= 9 && x[3] == 0) {  /* an interface, alt 0 */
             struct usbdevfs_disconnect_claim dc = { .interface = x[2] };
 
+            if (p->nifs == PT_IFS)
+                return -EINVAL;
             if (ioctl(p->fd, USBDEVFS_DISCONNECT_CLAIM, &dc) < 0)
                 return -errno;
-            claimed++;
+            p->ifs[p->nifs++] = x[2];
         }
         at += x[0];
     }
-    return claimed > 0 ? 0 : -EINVAL;
+    return p->nifs > 0 ? 0 : -EINVAL;
+}
+
+static struct usb_pt *pt_lent;
+
+/* The interfaces taken go back to their Service VM drivers: all released
+ * first, as a driver's probe may claim its siblings (cdc-acm, uvc,
+ * snd-usb-audio). Raw ioctl, not pt_ioctl: an ENODEV now must not detach
+ * from a controller that may be torn down. */
+static void pt_give_back(struct usb_pt *p)
+{
+    for (int i = 0; i < p->nifs; i++) {
+        unsigned ifno = p->ifs[i];
+
+        if (ioctl(p->fd, USBDEVFS_RELEASEINTERFACE, &ifno) < 0)
+            fprintf(stderr, "dm: usb-pt interface %u release: %s\n", ifno, strerror(errno));
+    }
+    for (int i = 0; i < p->nifs; i++) {
+        struct usbdevfs_ioctl io = { .ifno = p->ifs[i], .ioctl_code = USBDEVFS_CONNECT };
+
+        /* 0, or 1: a driver bound; EBUSY: a sibling's driver took it */
+        if (ioctl(p->fd, USBDEVFS_IOCTL, &io) < 0 && errno != EBUSY)
+            fprintf(stderr, "dm: usb-pt interface %u connect: %s\n", p->ifs[i], strerror(errno));
+    }
+    p->released = 1;
+}
+
+void usb_pt_release_all(void)
+{
+    for (struct usb_pt *p = pt_lent; p != NULL; p = p->next)
+        if (!p->gone && !p->released)
+            pt_give_back(p);
 }
 
 /* usbfs's speed, as the xHCI port speed it has */
@@ -292,8 +333,14 @@ struct usb_dev *usb_pt_new(const char *path)
         goto fail;
     dm_enable_fd(p->fd, 1);
     p->u.ops = &pt_ops;
+    if (pt_lent == NULL)
+        (void)atexit(usb_pt_release_all);
+    p->next = pt_lent;
+    pt_lent = p;
     return &p->u;
 fail:
+    if (p->nifs > 0)
+        pt_give_back(p);
     if (p->fd >= 0)
         close(p->fd);
     free(p);
