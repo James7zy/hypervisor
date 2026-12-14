@@ -22,12 +22,13 @@ console.
 | Artifact | Guest IPA (both VMs) | VM0 PA | VM1 PA |
 |---|---|---|---|
 | RAM base | `0x40000000` | `0x80000000` | `0xC0000000` |
-| Image | `0x40080000` | `0x80080000` | `0xC0080000` |
+| Image | `0x40000000` | `0x80000000` | `0xC0000000` |
 | DTB | `0x42000000` | `0x82000000` | `0xC2000000` |
 | initramfs | `0x44000000` | `0x84000000` | `0xC4000000` |
 
-The initramfs is 64 MB above RAM base and 32 MB above the DTB. The Image must
-fit below the DTB (~31 MB budget). `guest/linux-6.12-qemu_virt.config` is a
+The initramfs is 64 MB above RAM base and 32 MB above the DTB. The Image sits at
+the 2 MB-aligned RAM base (its header's `text_offset` is 0, as `booting.rst`
+asks) and must fit below the DTB (32 MB budget). `guest/linux-6.12-qemu_virt.config` is a
 known-good full Linux `.config`, not a savedefconfig.
 
 ## Recipe (host tools — needs a static busybox binary)

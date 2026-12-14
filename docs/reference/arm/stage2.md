@@ -290,8 +290,8 @@ hypervisor 配置的 Stage-2 表，才得到真 PA。这就是 ARMv8 的**两阶
    - `l1_table[1]` 是 **block descriptor**（1GB block），翻译就此结束，输出基址
      = `0x80000000`；
    - 真 PA = block 基址 + IPA 低 30 位偏移 = `0x80000000 + 0x80000` = **PA 0x80080000**。
-3. **真访存**：以 VM0 为例，CPU 拿 PA `0x80080000` 访问 DRAM——正是 QEMU 在 `-m 4G` 的 DRAM 里、用
-   `-device loader,addr=0x80080000` 预先写好 Image 的地方，取到指令。✓
+3. **真访存**：以 VM0 为例，CPU 拿 PA `0x80080000` 访问 DRAM。QEMU 在 `-m 4G` 的 DRAM 里用
+   `-device loader,addr=0x80000000` 预先写好 Image（2026-12-14 起按 2 MB 对齐放在 RAM 起点），这个地址是 Image 往后 512 KB 处，取到的是内核代码。✓
 
 后续命中时还有 **TLB**：Stage-1+Stage-2 合并后的结果缓存进 TLB，下次同地址直接出 PA，
 不再走表。
@@ -318,7 +318,7 @@ flowchart TD
     end
 
     subgraph P["物理 DRAM (QEMU -m 4G: [0x40000000, 0x140000000))"]
-        MEM["PA 0x80080000<br/>QEMU loader 预先写入的<br/>guest Image"]
+        MEM["PA 0x80080000<br/>QEMU loader 在 0x80000000<br/>写入的 guest Image 内"]
     end
 
     IPA -->|"MMU 自动接力<br/>(guest 无感)"| HCR

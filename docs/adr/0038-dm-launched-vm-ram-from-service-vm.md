@@ -68,6 +68,7 @@ Service VM 用户态分配的页提供，经新的 HSM ioctl 固定并登记进�
   仍是 `0x4008_0000`（能跑，内核自己重定位；不在本票改）。
 - `guest_insn_fetch` 的缺口已关：post-launched VM 的取指窗口换成 Service VM 的分区，与 `HC_VM_MEM_REGION` MAP 的来源边界
   （只能是 Service VM 自己的 RAM）一致。
+- 2026-12-14：qemu_virt 的静态 VM 也改为 RAM 起点 `0x4000_0000`，消除 `Kernel image misaligned at boot` 警告（[spec](../superpowers/specs/2026-12-14-guest-image-align.md)）。RK3588 仍是 `0x4008_0000`，要和上板脚本一起改。
 
 ## HV-035 修订：销毁后清零（2026-12-03，[H-186](https://linear.app/jamestam/issue/H-186)）
 - **谁清、何时清**：DM 在 `launch_stop` 里清。`VM_DESTROY` 成功之后、`munmap` 之前，把 DM 拉起的 VM 的 RAM 整块写零。这时
