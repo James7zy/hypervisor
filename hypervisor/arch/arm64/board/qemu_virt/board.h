@@ -83,6 +83,8 @@
 /* make test-linux (LINUX_QEMU_ARGS): VM1 holds the igb PF behind root
  * port 00:05.0 (02:00.0); the DM lends its VFs to VM2. */
 #define BOARD_LINUX2_PT        .arch.pt_bdf = { 0x200 }
+/* and the Service VM the qemu-xhci behind root port 00:0d.0 (08:00.0). */
+#define BOARD_SERVICE_PT       .arch.pt_bdf = { 0x800 }
 #endif
 #ifdef CONFIG_SVM_SMMU
 /* SMMU test profile: VM1 is given the edu device at

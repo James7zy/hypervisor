@@ -160,12 +160,14 @@ else ifeq ($(HV_GUEST),linux_smmu)
 # table and queues, so at most about 500 pages: it mirrors VM2's 128 MB
 # (2 MB blocks when the DM got 2 MB pages, else 64 leaf tables of
 # scattered 4 KB ones) and VM1's, which
-# holds the igb PF (2 MB blocks: a few tables). The CPU's (Stage-2), in
+# holds the igb PF (2 MB blocks: a few tables), and the Service VM's, which
+# holds the qemu-xhci (its 768 MB in 2 MB blocks), plus a stream-table page
+# per StreamID group. The CPU's (Stage-2), in
 # the board's carve-out since it left the image, keeps 192 for the three
 # VMs' Stage-2. VM0 and VM1 boot with Linux's pseudo-NMI on
 # (GUEST_PSEUDO_NMI, the guest DTBs' bootargs): they mask interrupts with
 # the priority mask, VM2 with PSTATE.I, so the gate runs both.
-CFLAGS += -DCONFIG_NR_VMS=3 -DCONFIG_ARM_SMMUV3=1 -DCONFIG_IOMMU_POOL_PAGES=80 \
+CFLAGS += -DCONFIG_NR_VMS=3 -DCONFIG_ARM_SMMUV3=1 -DCONFIG_IOMMU_POOL_PAGES=88 \
           -DCONFIG_PGTABLE_POOL_PAGES=192 -DCONFIG_GUEST_PSEUDO_NMI=1
 else
 $(error HV_GUEST must be 'linux', 'linux_smmu', 'linux_tee_clients', 'svm', 'svm_dual', 'svm_pmu', 'svm_tee_clients', 'svm_ctxsw', 'svm_xvm', 'svm_xvm2', 'svm_s2perm', 'svm_carveout', 'svm_serror', 'svm_wx', 'svm_fwb', 'svm_ptdev', 'svm_smmu', 'svm_x86', 'svm_x86_pt' or 'svm_x86_wx')
@@ -2306,6 +2308,9 @@ LINUX_BUILD_DIR ?= build/test-linux
 # behind a PCIe root port at 00:04.0, so host 01:00.0, seen by VM2 at 00:04.0;
 # and the SR-IOV igb VM1 holds (board.h BOARD_LINUX2_PT), behind the port at
 # 00:05.0: host 02:00.0, its VFs from 02:10.0.
+# The Service VM's qemu-xhci (board.h BOARD_SERVICE_PT) and its USB
+# keyboard, behind the port at 00:0d.0 (INTx line 36, which no lent function
+# uses): host 08:00.0.
 LINUX_QEMU_ARGS := -machine iommu=smmuv3,highmem-ecam=off -device edu,addr=2,dma_mask=0xffffffff \
                    -device pcie-root-port,id=rp4,addr=4,chassis=4 -device e1000e,bus=rp4,romfile= \
                    -device pcie-root-port,id=rp5,addr=5,chassis=5 -device igb,bus=rp5,romfile= \
@@ -2314,7 +2319,9 @@ LINUX_QEMU_ARGS := -machine iommu=smmuv3,highmem-ecam=off -device edu,addr=2,dma
                    -device xio3130-downstream,id=dn0,bus=up9,addr=0,chassis=10,slot=0 \
                    -device edu,bus=dn0,dma_mask=0xffffffff \
                    -device xio3130-downstream,id=dn1,bus=up9,addr=1,chassis=11,slot=1 \
-                   -device edu,bus=dn1,dma_mask=0xffffffff
+                   -device edu,bus=dn1,dma_mask=0xffffffff \
+                   -device pcie-root-port,id=rpd,addr=d,chassis=13 -device qemu-xhci,bus=rpd \
+                   -device usb-kbd,bus=usb-bus.0
 LINUX_GATE_ENV  := HYPERVISOR_ELF=$(LINUX_BUILD_DIR)/hypervisor.elf \
                    GUEST_DTB=$(LINUX_BUILD_DIR)/guest/guest.dtb \
                    GUEST_DTB1=$(LINUX_BUILD_DIR)/guest/guest-vm1.dtb \

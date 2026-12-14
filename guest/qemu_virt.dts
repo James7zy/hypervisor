@@ -43,7 +43,7 @@
          */
         linux,initrd-start = <0x44000000>;
         linux,initrd-end   = <0x45000000>;
-#if HV_VM == 1 && defined(CONFIG_ARM_SMMUV3)
+#if HV_VM <= 1 && defined(CONFIG_ARM_SMMUV3)
         linux,pci-probe-only = <1>;     /* the hypervisor placed the BARs */
 #endif
     };
@@ -153,8 +153,9 @@
 #endif
     };
 
-#if HV_VM == 1 && defined(CONFIG_ARM_SMMUV3)
-    /* VM1's PCI function (board.h BOARD_LINUX2_PT), seen on bus 0 at its
+#if HV_VM <= 1 && defined(CONFIG_ARM_SMMUV3)
+    /* VM1's PCI function (board.h BOARD_LINUX2_PT), and the Service VM's
+     * (BOARD_SERVICE_PT), seen on bus 0 at its
      * root port's slot through the hypervisor's trapped ECAM (pt_pci.c):
      * BARs GPA = HPA in QEMU virt's 32-bit window, MSIs through the vITS,
      * no INTx (one behind a root port has none). The DM's tree for a
@@ -215,10 +216,11 @@
          */
         reg = <0x00000000 0x08000000 0x00000000 0x00010000>,
               <0x00000000 0x080a0000 0x00000000 0x00040000>;  /* GICR: 2 RDs (M3.5) */
-#if HV_VM == 2 || (HV_VM == 1 && defined(CONFIG_ARM_SMMUV3))
+#if HV_VM == 2 || (HV_VM <= 1 && defined(CONFIG_ARM_SMMUV3))
         /* the hypervisor's vITS, for the PCI bus the DM gives VM2
          * (its tree is the DM's; this is the reference it is compared to)
-         * and for VM1's function (board.h BOARD_LINUX2_PT). */
+         * and for VM1's and the Service VM's functions (board.h
+         * BOARD_LINUX2_PT, BOARD_SERVICE_PT). */
         its: its@8080000 {
             compatible = "arm,gic-v3-its";
             msi-controller;

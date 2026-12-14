@@ -125,6 +125,9 @@ const struct vm_config vm_configs[NR_VMS] = {
             .mem_size = BOARD_SERVICE_RAM_SIZE, .arch.bootinfo_ipa = BOARD_LINUX_DTB_IPA,
             .vcpu_pcpu = {0, 1}, .nr_vcpus = 2,
             VM0_CONSOLE, VM_SERVICE_UPCALL,
+#ifdef BOARD_SERVICE_PT
+            BOARD_SERVICE_PT,       /* a PCI function behind the SMMU */
+#endif
 #if CONFIG_NR_VMS > 1 && defined(BOARD_PEER_RAM_IPA)
             /* the device model reads VM1's virtqueues here. Boards
              * without a window (the x86 stub until AMD-DM) declare none. */
