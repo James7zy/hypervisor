@@ -40,6 +40,6 @@ Linux 在 CPU 下线（`arch_timer_dying_cpu` → `disable_percpu_irq`）和 kex
 
 - `GICR_ISPENDR0` 读回关掉期间拉高的 vtimer：物理 pending 在物理 GICR，读回不包含它。
 - 写别的 vCPU 的帧关掉 PPI 27：那个 vCPU 正在别的 pCPU 上运行时，要等它下一次切入或下一次定时器触发才屏蔽。
-- 复位时 `ISENABLER0` 第 27 位为 0 却未屏蔽：guest 从不打开 PPI 27 也会收到定时器。改成复位即屏蔽会影响依赖现状的固件与用例，单独评估。
+- 复位时 `ISENABLER0` 第 27 位为 0 却未屏蔽：guest 从不打开 PPI 27 也会收到定时器。已由 [复位时 vtimer PPI 关闭](2026-12-13-arm-vtimer-reset-disabled.md) 补上。
 - `GICD_CTLR` 关闭与 Group 0 对 vtimer 的约束：同上一片，vtimer 不经这些判断。
 - RK3588 未跑。
