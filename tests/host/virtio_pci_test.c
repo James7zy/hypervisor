@@ -115,6 +115,15 @@ static int b_cfgread(void *d, int off, int size, uint32_t *v)
 static struct virtio_ops ops = { .name = "vptest", .nvq = 2, .cfgsize = 8, .reset = b_reset,
                                  .qnotify = b_qnotify, .cfgread = b_cfgread };
 
+/* weak: until the core has it, the cases below fail rather than the link */
+void virtio_needs_reset(struct virtio_base *base) __attribute__((weak));
+static void needs_reset(struct virtio_base *b)
+{
+    TEST_ASSERT(virtio_needs_reset != NULL);
+    if (virtio_needs_reset != NULL)
+        virtio_needs_reset(b);
+}
+
 #define SLOT 1
 static uint64_t bar;
 static int cslot = SLOT;        /* the device cfg() and the BAR helpers reach */
@@ -249,6 +258,8 @@ static void common_cfg(void)
 
 static void notify_isr_device(void)
 {
+    int n0;
+
     /* Doorbells count once DRIVER_OK is set, on an enabled queue. */
     wr(VIRTIO_PCI_CAP_NOTIFY, 2, 0);
     TEST_ASSERT(qnotifies == 0 && line.n == 0);
@@ -269,6 +280,23 @@ static void notify_isr_device(void)
     TEST_ASSERT((cfg(PCIR_STATUS, 2) & PCIM_STATUS_INTxSTATE) == 0);
     TEST_ASSERT(rd(VIRTIO_PCI_CAP_NOTIFY, 4) == 0);
 
+    /* The device needs a reset (virtio 1.x 2.1.2): device_status reads
+     * NEEDS_RESET and INTx goes up once (no MSI-X here); the driver
+     * writing status back without the bit keeps it; the ISR read
+     * returns the configuration change alone, clears it and lowers the
+     * line. The reset below clears the status bit. */
+    const uint32_t live = (uint32_t)rd(C(STATUS), 1);
+    const int n1 = line.n;
+
+    needs_reset(&dev.base);
+    TEST_ASSERT(line.n == n1 + 1 && line.gsi == 17 && line.op == HV_HSM_IRQLINE_HIGH);
+    TEST_ASSERT(cfg(PCIR_STATUS, 2) & PCIM_STATUS_INTxSTATE);
+    TEST_ASSERT(rd(C(STATUS), 1) == (live | VIRTIO_CONFIG_S_NEEDS_RESET));
+    wr(C(STATUS), 1, live);
+    TEST_ASSERT(rd(C(STATUS), 1) == (live | VIRTIO_CONFIG_S_NEEDS_RESET));
+    TEST_ASSERT(rd(VIRTIO_PCI_CAP_ISR, 1) == VIRTIO_PCI_ISR_CONFIG);
+    TEST_ASSERT(line.n == n1 + 2 && line.op == HV_HSM_IRQLINE_LOW && rd(VIRTIO_PCI_CAP_ISR, 1) == 0);
+
     /* Device configuration, bounded by the backend's size. */
     TEST_ASSERT(rd(VIRTIO_PCI_CAP_DEVICE + 4, 4) == 0xAB && cfg_off == 4 && cfg_size == 4);
     TEST_ASSERT(rd(VIRTIO_PCI_CAP_DEVICE + 6, 4) == 0 && rd(VIRTIO_PCI_CAP_DEVICE + 8, 1) == 0);
@@ -288,6 +316,14 @@ static void notify_isr_device(void)
     wr(C(Q_SELECT), 2, 1);
     virtio_reset_all();
     TEST_ASSERT(resets == 2 && rd(C(Q_SELECT), 2) == 0);
+
+    /* Before DRIVER_OK the bit is set but INTx stays down (2.1.2). */
+    wr(C(STATUS), 1, VIRTIO_CONFIG_S_ACKNOWLEDGE | VIRTIO_CONFIG_S_DRIVER);
+    n0 = line.n;
+    needs_reset(&dev.base);
+    TEST_ASSERT(line.n == n0 && (cfg(PCIR_STATUS, 2) & PCIM_STATUS_INTxSTATE) == 0);
+    TEST_ASSERT(rd(C(STATUS), 1) == (VIRTIO_CONFIG_S_ACKNOWLEDGE | VIRTIO_CONFIG_S_DRIVER |
+                                     VIRTIO_CONFIG_S_NEEDS_RESET));
 }
 
 /* An ioeventfd call as the transport made it: queue 0's doorbell, 2 bytes

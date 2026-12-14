@@ -3,7 +3,8 @@
  * virtio-vsock on vhost-vsock (virtio_vsock.c), host-side: what
  * the DM tells vhost at DRIVER_OK, that it stops reading the kicks it
  * gave away, turns vhost's completions into interrupts, forwards a notify
- * that came as an io_req, and takes the rings back on reset. vhost-net
+ * that came as an io_req, takes the rings back on reset, and tells the
+ * driver the device needs a reset when vhost will not start. vhost-net
  * itself is an ioctl stand-in; the eventfds are real. */
 #include <errno.h>
 #include <fcntl.h>
@@ -39,9 +40,12 @@ void *paddr_guest2host(struct vmctx *ctx, uint64_t gpa, size_t len)
     return gmem + (gpa - GPA);
 }
 
+static int pulses[128];                 /* SET_IRQLINE calls per line */
 int vm_set_gsi_irq(struct vmctx *ctx, uint32_t gsi, uint32_t op)
 {
-    (void)ctx; (void)gsi; (void)op;
+    (void)ctx; (void)op;
+    if (gsi < 128)
+        pulses[gsi]++;
     return 0;
 }
 
@@ -172,6 +176,16 @@ static uint64_t take(int fd)
     return read(fd, &n, sizeof(n)) == (ssize_t)sizeof(n) ? n : 0;
 }
 
+/* Interrupts on a device's line since the last look, whichever way they
+ * went out: its irqfd or a SET_IRQLINE call. */
+static uint64_t irqs(int fd, uint32_t gsi)
+{
+    uint64_t n = take(fd) + (uint64_t)pulses[gsi];
+
+    pulses[gsi] = 0;
+    return n;
+}
+
 #define IPA 0x0b000400ULL
 #define QS  32U
 static const uint64_t ring_base[3] = { 0x0000, 0x1000, 0x2000 };    /* rx, tx, (event) */
@@ -190,6 +204,23 @@ static void wr(uint64_t off, uint64_t v)
 }
 
 #define S_UP (VIRTIO_CONFIG_S_ACKNOWLEDGE | VIRTIO_CONFIG_S_DRIVER | VIRTIO_CONFIG_S_FEATURES_OK)
+#define S_LIVE (S_UP | VIRTIO_CONFIG_S_DRIVER_OK)
+#define NIRQ 99U                        /* the NIC's line */
+
+/* vhost would not start (virtio 1.x 2.1.2): the device reads NEEDS_RESET,
+ * InterruptStatus the configuration change alone, and the line went out
+ * once; a status-0 write then clears both. */
+static void needs_reset_seen(int fd, uint32_t gsi)
+{
+    TEST_ASSERT(rd(VIRTIO_MMIO_STATUS) == (S_LIVE | VIRTIO_CONFIG_S_NEEDS_RESET));
+    TEST_ASSERT(rd(VIRTIO_MMIO_INTERRUPT_STATUS) == VIRTIO_MMIO_INT_CONFIG);
+    TEST_ASSERT(irqs(fd, gsi) == 1);
+}
+static void reset_clears(void)
+{
+    wr(VIRTIO_MMIO_STATUS, 0);
+    TEST_ASSERT(rd(VIRTIO_MMIO_STATUS) == 0 && rd(VIRTIO_MMIO_INTERRUPT_STATUS) == 0);
+}
 
 /* Reset, negotiate `feat` (low word) and VERSION_1, set up the queues in
  * `queues` (a bit each), then DRIVER_OK. */
@@ -223,7 +254,7 @@ int main(void)
 {
     static struct vmctx ctx = { .fd = -1, .vmid = 2, .abi_minor = 6,
                                 .ram = gmem, .ram_gpa = GPA, .ram_size = GMEM };
-    struct virtio_where w = { .ipa = IPA, .irq = 99, .slot = -1, .eventfds = 1 };
+    struct virtio_where w = { .ipa = IPA, .irq = NIRQ, .slot = -1, .eventfds = 1 };
     int tap = 77, call = -1;
 
     /* refused: vhost without VERSION_1, or no ioeventfds to give it. */
@@ -259,12 +290,16 @@ int main(void)
     wr(VIRTIO_MMIO_STATUS, VIRTIO_CONFIG_S_ACKNOWLEDGE | VIRTIO_CONFIG_S_DRIVER |
                            VIRTIO_CONFIG_S_DRIVER_OK);
     TEST_ASSERT(ncalls == 2);
+    /* not a failure: vhost was not asked to start */
+    TEST_ASSERT(!(rd(VIRTIO_MMIO_STATUS) & VIRTIO_CONFIG_S_NEEDS_RESET));
 
     /* DRIVER_OK: features (the ring ones vhost has: VERSION_1, not the
      * offloads, which are the tap's), memory, then per queue the ring
      * where the DM maps it, the kick, the one call, the tap. */
     bring_up((1U << VIRTIO_NET_F_CSUM) | (1U << VIRTIO_NET_F_GUEST_CSUM) |
              (1U << VIRTIO_NET_F_MRG_RXBUF), 3);
+    /* started: no reset asked for, no interrupt */
+    TEST_ASSERT(rd(VIRTIO_MMIO_STATUS) == S_LIVE && irqs(irq, NIRQ) == 0);
     TEST_ASSERT(calls[0].req == VHOST_SET_FEATURES &&
                 calls[0].a[0] == ((1ULL << VIRTIO_F_VERSION_1) | (1ULL << VIRTIO_NET_F_MRG_RXBUF)));
     TEST_ASSERT(calls[1].req == VHOST_SET_MEM_TABLE && calls[1].a[0] == 1);
@@ -344,26 +379,53 @@ int main(void)
     TEST_ASSERT(nth(VHOST_NET_SET_BACKEND, 1) >= 0 && calls[nth(VHOST_NET_SET_BACKEND, 1)].a[1] == (uint64_t)tap);
     wr(VIRTIO_MMIO_STATUS, 0);
 
-    /* vhost refuses a ring: it is stopped, the device left to the reset. */
+    /* vhost refuses a ring: it is stopped, the device left to the reset,
+     * which the driver is told it needs. */
+    (void)irqs(irq, NIRQ);
     fail_req = VHOST_SET_VRING_ADDR;
     bring_up(0, 3);
     fail_req = 0;
+    needs_reset_seen(irq, NIRQ);
     TEST_ASSERT(nth(VHOST_SET_VRING_ADDR, 1) == -1);       /* gave up at the first */
     TEST_ASSERT(nth(VHOST_NET_SET_BACKEND, 0) >= 0 &&
                 calls[nth(VHOST_NET_SET_BACKEND, 0)].a[1] == (uint64_t)-1);
     take(kick[0]);
     wr(VIRTIO_MMIO_QUEUE_NOTIFY, 0);
     TEST_ASSERT(take(kick[0]) == 0);
+    /* No retry until the reset: DRIVER_OK written again reaches no vhost. */
     ncalls = 0;
-    wr(VIRTIO_MMIO_STATUS, 0);
+    wr(VIRTIO_MMIO_STATUS, S_LIVE);
+    TEST_ASSERT(ncalls == 0 && rd(VIRTIO_MMIO_STATUS) == (S_LIVE | VIRTIO_CONFIG_S_NEEDS_RESET));
+    reset_clears();
     TEST_ASSERT(ncalls == 0);                   /* not running: nothing to stop */
+    /* after the reset it starts as ever, the bit gone */
+    bring_up(0, 3);
+    TEST_ASSERT(nth(VHOST_NET_SET_BACKEND, 1) >= 0 &&
+                calls[nth(VHOST_NET_SET_BACKEND, 1)].a[1] == (uint64_t)tap);
+    TEST_ASSERT(rd(VIRTIO_MMIO_STATUS) == S_LIVE && irqs(irq, NIRQ) == 0);
 
-    /* DRIVER_OK with the TX queue never set up: no backend for either. */
+    /* vhost-net will not take the tap: both backends dropped again, the
+     * rings taken back, the driver told. */
+    fail_req = VHOST_NET_SET_BACKEND;
+    bring_up(0, 3);
+    fail_req = 0;
+    TEST_ASSERT(nth(VHOST_NET_SET_BACKEND, 2) >= 0 &&
+                calls[nth(VHOST_NET_SET_BACKEND, 2)].a[1] == (uint64_t)-1);
+    TEST_ASSERT(nth(VHOST_GET_VRING_BASE, 1) >= 0);
+    needs_reset_seen(irq, NIRQ);
+    ncalls = 0;
+    reset_clears();
+    TEST_ASSERT(ncalls == 0);
+
+    /* DRIVER_OK with the TX queue never set up: no backend for either,
+     * and the driver told. */
     bring_up(0, 1);
     TEST_ASSERT(nth(VHOST_NET_SET_BACKEND, 0) >= 0 &&
                 calls[nth(VHOST_NET_SET_BACKEND, 0)].a[1] == (uint64_t)-1);
     for (int i = 0; i < ncalls; i++)
         TEST_ASSERT(calls[i].req != VHOST_NET_SET_BACKEND || calls[i].a[1] == (uint64_t)-1);
+    needs_reset_seen(irq, NIRQ);
+    reset_clears();
 
     /* virtio-vsock: refused with a reserved CID, one the kernel will
      * not give (another VM's), or no ioeventfds. */
@@ -411,6 +473,7 @@ int main(void)
      * nothing about the event queue. */
     memset(gmem, 0, 0x3000);
     bring_up(0, 7);
+    TEST_ASSERT(rd(VIRTIO_MMIO_STATUS) == S_LIVE && irqs(virq, VIRQ) == 0);
     TEST_ASSERT(calls[0].req == VHOST_SET_FEATURES && calls[0].a[0] == 1ULL << VIRTIO_F_VERSION_1);
     TEST_ASSERT(calls[1].req == VHOST_SET_MEM_TABLE);
     TEST_ASSERT(ncalls == 2 + 2 * 5 + 1);
@@ -439,14 +502,22 @@ int main(void)
     TEST_ASSERT(ncalls == 3 && calls[0].req == VHOST_VSOCK_SET_RUNNING && calls[0].a[0] == 0 &&
                 calls[1].req == VHOST_GET_VRING_BASE && calls[2].req == VHOST_GET_VRING_BASE);
 
-    /* vhost-vsock will not run: stopped again, the rings taken back. */
+    /* vhost-vsock will not run: stopped again, the rings taken back, the
+     * driver told. */
+    (void)irqs(virq, VIRQ);
     fail_req = VHOST_VSOCK_SET_RUNNING;
     bring_up(0, 7);
     fail_req = 0;
     TEST_ASSERT(nth(VHOST_GET_VRING_BASE, 1) >= 0);
+    needs_reset_seen(virq, VIRQ);
     ncalls = 0;
-    wr(VIRTIO_MMIO_STATUS, 0);
+    wr(VIRTIO_MMIO_STATUS, S_LIVE);             /* no retry until the reset */
+    TEST_ASSERT(ncalls == 0 && rd(VIRTIO_MMIO_STATUS) == (S_LIVE | VIRTIO_CONFIG_S_NEEDS_RESET));
+    reset_clears();
     TEST_ASSERT(ncalls == 0);                   /* not running: nothing to stop */
+    bring_up(0, 7);
+    TEST_ASSERT(calls[ncalls - 1].req == VHOST_VSOCK_SET_RUNNING && calls[ncalls - 1].a[0] == 1);
+    TEST_ASSERT(rd(VIRTIO_MMIO_STATUS) == S_LIVE && irqs(virq, VIRQ) == 0);
 
     printf("virtio_vhost %s (%d assertions)\n", tests_failed ? "FAIL" : "PASS", tests_run);
     return tests_failed != 0;

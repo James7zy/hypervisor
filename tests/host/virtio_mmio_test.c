@@ -120,6 +120,15 @@ static struct virtio_ops ops = { .name = "vmtest", .nvq = 1, .cfgsize = 8,
                                  .cfgwrite = b_cfgwrite };
 static struct virtio_mmio_dev t;
 
+/* weak: until the core has it, the cases below fail rather than the link */
+void virtio_needs_reset(struct virtio_base *base) __attribute__((weak));
+static void needs_reset(struct virtio_base *b)
+{
+    TEST_ASSERT(virtio_needs_reset != NULL);
+    if (virtio_needs_reset != NULL)
+        virtio_needs_reset(b);
+}
+
 static uint64_t rd(uint64_t off, uint64_t size)
 {
     struct hv_hsm_io_req r = { .dir = HV_HSM_IO_DIR_READ, .addr = IPA + off,
@@ -216,6 +225,22 @@ int main(void)
     WR(VIRTIO_MMIO_QUEUE_NOTIFY, 3);            /* no such queue */
     TEST_ASSERT(qnotifies == 1);
 
+    /* The device needs a reset (virtio 1.x 2.1.2): Status reads
+     * NEEDS_RESET, InterruptStatus the configuration change, the line
+     * pulsed once. Only the device sets the bit and only a reset clears
+     * it: the driver writing Status back without it keeps it. The reset
+     * further down clears it and InterruptStatus. */
+    const uint32_t live = VIRTIO_CONFIG_S_ACKNOWLEDGE | VIRTIO_CONFIG_S_DRIVER |
+                          VIRTIO_CONFIG_S_FEATURES_OK | VIRTIO_CONFIG_S_DRIVER_OK;
+    int p1 = pulses;
+
+    needs_reset(&dev.base);
+    TEST_ASSERT(pulses == p1 + 1 && last_gsi == IRQ && last_op == HV_HSM_IRQLINE_PULSE);
+    TEST_ASSERT(RD(VIRTIO_MMIO_STATUS) == (live | VIRTIO_CONFIG_S_NEEDS_RESET));
+    TEST_ASSERT(RD(VIRTIO_MMIO_INTERRUPT_STATUS) == VIRTIO_MMIO_INT_CONFIG);
+    WR(VIRTIO_MMIO_STATUS, live);
+    TEST_ASSERT(RD(VIRTIO_MMIO_STATUS) == (live | VIRTIO_CONFIG_S_NEEDS_RESET));
+
     /* Ready 0 turns the queue off. */
     WR(VIRTIO_MMIO_QUEUE_READY, 0);
     TEST_ASSERT(!dev.vq[0].enabled && RD(VIRTIO_MMIO_QUEUE_READY) == 0);
@@ -266,6 +291,16 @@ int main(void)
     TEST_ASSERT(dev.vq[0].qsize == 4);
     WR(VIRTIO_MMIO_STATUS, 0x100);
     TEST_ASSERT(resets == 2 && dev.vq[0].qsize == 8);
+    /* The driver cannot set NEEDS_RESET itself (2.1.2: it MUST NOT). */
+    WR(VIRTIO_MMIO_STATUS, VIRTIO_CONFIG_S_ACKNOWLEDGE | VIRTIO_CONFIG_S_NEEDS_RESET);
+    TEST_ASSERT(RD(VIRTIO_MMIO_STATUS) == VIRTIO_CONFIG_S_ACKNOWLEDGE);
+    /* Before DRIVER_OK the bit is set but no interrupt goes out (2.1.2). */
+    WR(VIRTIO_MMIO_STATUS, VIRTIO_CONFIG_S_ACKNOWLEDGE | VIRTIO_CONFIG_S_DRIVER);
+    p1 = pulses;
+    needs_reset(&dev.base);
+    TEST_ASSERT(pulses == p1);
+    TEST_ASSERT(RD(VIRTIO_MMIO_STATUS) == (VIRTIO_CONFIG_S_ACKNOWLEDGE | VIRTIO_CONFIG_S_DRIVER |
+                                           VIRTIO_CONFIG_S_NEEDS_RESET));
 
     /* a guest reset the guest did not write -- every registered
      * device goes back to status 0, its queues to their maximum size. */
@@ -336,6 +371,12 @@ int main(void)
     TEST_ASSERT(io == 1 && kicks == 3 && irqs == 2);
     virtio_mmio_eventfd_counts(VIRTIO_ID_NET, &io, &kicks, &irqs);   /* another device's */
     TEST_ASSERT(io == 0 && kicks == 0 && irqs == 0);
+    /* On irqfds too the configuration change goes out once, through the
+     * irqfd or as a pulse of the line (the queue bit is still unacked). */
+    needs_reset(&edev[1].base);
+    TEST_ASSERT(take(last_irqfd.fd) + (uint64_t)(pulses - p0) == 1);
+    TEST_ASSERT(RD(eb + VIRTIO_MMIO_STATUS) & VIRTIO_CONFIG_S_NEEDS_RESET);
+    TEST_ASSERT(RD(eb + VIRTIO_MMIO_INTERRUPT_STATUS) & VIRTIO_MMIO_INT_CONFIG);
 
     /* The registry holds 32 devices; the 33rd is refused. */
     static struct virtio_ops small = { .name = "small", .nvq = 1 };
