@@ -2,10 +2,13 @@
 /* virtio-blk backend (virtio 1.x 5.2), one queue, a regular file,
  * synchronous preadv / pwritev / fdatasync. Not ACRN's block_if: its
  * worker threads and completion queue wait for a multi-threaded DM.
- * ponytail: synchronous I/O -- a request's file time is the time its vCPU
- * waits on the io_req; move to a block_if-style worker when throughput or
- * a slow backing store makes that matter. It also means a guest reset
- * never races a request in flight. */
+ * ponytail: synchronous I/O in the DM's one thread. On arm64 the queue's
+ * notify is an ioeventfd, so the vCPU goes on while the DM reads or
+ * writes; on x86 (virtio-pci, no eventfds for it) a request's file time
+ * is still the time its vCPU waits on the io_req. Move to a
+ * block_if-style worker when throughput or a slow backing store makes
+ * that matter. One thread also means a guest reset never races a request
+ * in flight. */
 #define _GNU_SOURCE             /* preadv, pwritev */
 #include <errno.h>
 #include <fcntl.h>

@@ -256,6 +256,9 @@ int main(int argc, char **argv)
         }
         if (vblk != NULL) {
             rc = next_where(&ctx, &w);
+#ifdef GUEST_VIRTIO_BASE
+            w.eventfds = 1;             /* a vCPU's notify no longer waits for the file */
+#endif
             if (rc == 0 && (rc = virtio_block_init(&ctx, &w, vblk)) != 0)
                 fprintf(stderr, "dm: vm%ld disk %s: %s\n", vmid, vblk, strerror(-rc));
             else if (rc != 0)
@@ -391,6 +394,13 @@ int main(int argc, char **argv)
             virtio_block_counts(&rd, &wr, &fl, &err);
             printf("dm: vm%ld vda reads %llu writes %llu flushes %llu errors %llu\n", vmid,
                    rd, wr, fl, err);
+#ifdef GUEST_VIRTIO_BASE
+            unsigned long long io, kicks, irqfds;
+
+            virtio_mmio_eventfd_counts(VIRTIO_ID_BLOCK, &io, &kicks, &irqfds);
+            printf("dm: vm%ld blk notify io_req %llu ioeventfd %llu irqfd %llu\n", vmid,
+                   io, kicks, irqfds);
+#endif
         }
         if (vnet != NULL) {
             unsigned long long tx, rx, dropped;
