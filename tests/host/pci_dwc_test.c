@@ -3,6 +3,7 @@
  * config window (pci_dwc_fake.h), built for root bus 0x40. */
 #include <string.h>
 #include "host_test.h"
+#include <board.h>
 #include <pci.h>
 #include "../../hypervisor/arch/arm64/guest/pci_dwc.h"
 
@@ -19,12 +20,18 @@ unsigned long fake_dbi_addr(void)
     return (unsigned long)fake_dbi;
 }
 
-static u32 atu(u32 reg)
+/* outbound iATU region r's register `reg` */
+static u32 atu_r(u32 r, u32 reg)
 {
     u32 v;
 
-    memcpy(&v, &fake_dbi[0x300000 + 0x200 + reg], 4);
+    memcpy(&v, &fake_dbi[0x300000 + r * 0x200 + reg], 4);
     return v;
+}
+
+static u32 atu(u32 reg)
+{
+    return atu_r(1U, reg);
 }
 
 static bool untouched(u8 fill)
@@ -68,6 +75,14 @@ int main(void)
                 atu(0x20) == (u32)((u64)((uintptr_t)fake_cfg + 0x7FFFFU) >> 32));
     TEST_ASSERT(atu(0x14) == 0x41000000U && atu(0x18) == 0U);
     TEST_ASSERT(atu(0x00) == 4U && atu(0x04) == 0x80000000U);
+    /* and region 0 (qemu_virt's board.h window; a region 0 that does not
+     * enable is not modelled): MEM over the BAR window, 1:1 (a passed-through BAR's
+     * GPA = HPA reaches the device). */
+    TEST_ASSERT(atu_r(0U, 0x08) == (u32)BOARD_PCIE_MMIO && atu_r(0U, 0x0C) == 0U &&
+                atu_r(0U, 0x10) == (u32)(BOARD_PCIE_MMIO + BOARD_PCIE_MMIO_SIZE - 1U) &&
+                atu_r(0U, 0x20) == 0U);
+    TEST_ASSERT(atu_r(0U, 0x14) == (u32)BOARD_PCIE_MMIO && atu_r(0U, 0x18) == 0U &&
+                atu_r(0U, 0x00) == 0U && atu_r(0U, 0x04) == 0x80000000U);
 
     /* the root port is the DBI; bus 0x41 dev 0 fn n is the window at n << 16. */
     memset(fake_dbi, 0, 0x1000);
