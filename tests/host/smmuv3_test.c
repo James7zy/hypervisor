@@ -30,8 +30,8 @@ static void test_ste(void)
     TEST_ASSERT(field(ste, 0, 0, 1) == 1U && field(ste, 0, 1, 3) == 6U);   /* S2 only */
     TEST_ASSERT(field(ste, 4, 0, 16) == 3U);                                /* S2VMID */
     TEST_ASSERT(field(ste, 5, 0, 6) == 25U && field(ste, 5, 6, 2) == 1U);   /* T0SZ, SL0 */
-    TEST_ASSERT(field(ste, 5, 8, 2) == 1U && field(ste, 5, 10, 2) == 1U &&  /* IR0, OR0 */
-                field(ste, 5, 12, 2) == 3U);                                /* SH0 */
+    TEST_ASSERT(field(ste, 5, 8, 2) == 0U && field(ste, 5, 10, 2) == 0U &&  /* IR0, OR0: NC */
+                field(ste, 5, 12, 2) == 2U);                                /* SH0: outer */
     TEST_ASSERT(field(ste, 5, 14, 2) == 0U && field(ste, 5, 16, 3) == 2U);  /* 4 KB, 40 bits */
     TEST_ASSERT(field(ste, 5, 19, 1) == 1U && field(ste, 5, 20, 1) == 0U);  /* AA64, LE */
     TEST_ASSERT(field(ste, 5, 21, 1) == 0U && field(ste, 5, 25, 1) == 0U && /* AFFD, S2S */
@@ -100,7 +100,8 @@ static void test_idr(void)
     TEST_ASSERT(smmu_sid_bits(idr1) == 16U);
     TEST_ASSERT(smmu_sid_bits((idr1 & ~0x3FU) | 32U) == 16U);
     TEST_ASSERT(smmu_sid_bits((idr1 & ~0x3FU) | 8U) == 8U);
-    TEST_ASSERT(smmu_idr_unusable(idr0 & ~(1U << 4), idr1, idr5) != NULL);  /* not coherent */
+    /* not coherent: usable, its tables are non-cacheable (RK3588) */
+    TEST_ASSERT(smmu_idr_unusable(idr0 & ~(1U << 4), idr1, idr5) == NULL);
     TEST_ASSERT(smmu_idr_unusable(idr0 | (1U << 21), idr1, idr5) != NULL);  /* big-endian */
     TEST_ASSERT(smmu_idr_unusable(idr0 & ~(2U << 2), idr1, idr5) != NULL);  /* AArch32 only */
     TEST_ASSERT(smmu_idr_unusable(idr0, idr1, (idr5 & ~7U) | 1U) != NULL);  /* 36-bit output */

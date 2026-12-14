@@ -89,7 +89,7 @@ static void test_rdbase(void)
 static void test_baser(void)
 {
     const u64 dev = 1ULL << 56 | 7ULL << 48, coll = 4ULL << 56 | 7ULL << 48;  /* 8-byte entries */
-    const u64 attr = 7ULL << 59 | 1ULL << 10;
+    const u64 attr = 1ULL << 59;
     u64 b;
 
     /* 256 devices x 8 bytes: one page of each size. */
