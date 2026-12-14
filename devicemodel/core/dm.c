@@ -32,9 +32,11 @@ int dm_emulate_mmio(struct vmctx *ctx, struct hv_hsm_io_req *req)
 /* other things the loop waits on -- a device's host-side fd (a
  * tap), with the callback that drains it (ACRN mevent, minus its thread).
  * A source starts disabled; its device turns it on and off. A VM with
- * every device takes seven: the tap, the blk, net and rng queues'
- * ioeventfds, the evdev and the GPIO chip's events. */
-#define DM_FD_SOURCES 8
+ * every device takes eleven: the tap, the blk, net and rng queues'
+ * ioeventfds, the evdev, the GPIO chip's events, and the socket
+ * device's three queue ioeventfds and vhost completion eventfd (a NIC
+ * on vhost-net trades its tap for that eventfd). */
+#define DM_FD_SOURCES 12
 static struct {
     int fd;
     void (*cb)(void *arg);

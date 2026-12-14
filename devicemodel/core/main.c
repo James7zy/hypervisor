@@ -13,6 +13,7 @@
 #include "virtio_console.h"
 #include "virtio_block.h"
 #include "virtio_net.h"
+#include "virtio_vsock.h"
 #include "virtio_rnd.h"
 #include "virtio_input.h"
 #include "virtio_i2c.h"
@@ -67,7 +68,7 @@ static int usage(void)
 {
     fprintf(stderr, "usage: hyper-dm --vmid N [--test-dev] [--vcon] [--hold] [--launch-test [--pt DEV]]\n"
                     "       hyper-dm --vmid N --kernel IMAGE [--ramdisk FILE] [--bootargs ARGS] [--vcon]\n"
-                    "                [--vblk DISK] [--vnet TAP[,vhost]] [--vrnd] [--vinput EVDEV[,SERIAL]]\n"
+                    "                [--vblk DISK] [--vnet TAP[,vhost]] [--vsock CID] [--vrnd] [--vinput EVDEV[,SERIAL]]\n"
                     "                [--ivshmem NAME[,SIZE]] [--vi2c BUS:ADDR[:ADDR...]]\n"
                     "                [--vgpio CHIP:LINE[,LINE...]] [--cpu_affinity PCPU,PCPU... [--rtvm [--pmu] [--pt DEV]]]\n");
     return 2;
@@ -86,7 +87,7 @@ int main(int argc, char **argv)
     int test_dev = 0, vcon = 0, vrnd = 0, hold = 0, launch = 0, pci = 0, rtc = 0;
     const char *kernel = NULL, *ramdisk = NULL, *bootargs = NULL, *vblk = NULL, *vnet = NULL;
     const char *ivshmem = NULL, *serial = NULL, *vi2c = NULL, *vgpio = NULL;
-    const char *affinity = NULL;
+    const char *affinity = NULL, *vsock = NULL;
     int rtvm = 0, pmu = 0;
     char *vinput = NULL;
     struct pci_vdev *shm = NULL;
@@ -117,6 +118,8 @@ int main(int argc, char **argv)
             vblk = argv[++i];       /* a disk for the VM we launch */
         else if (i + 1 < argc && strcmp(argv[i], "--vnet") == 0 && !vnet)
             vnet = argv[++i];       /* a NIC on this tap */
+        else if (i + 1 < argc && strcmp(argv[i], "--vsock") == 0 && !vsock)
+            vsock = argv[++i];      /* a socket device, this guest CID */
         else if (i + 1 < argc && strcmp(argv[i], "--ivshmem") == 0 && !ivshmem)
             ivshmem = argv[++i];    /* shared memory with the VM we launch */
         else if (i + 1 < argc && strcmp(argv[i], "--vinput") == 0 && !vinput)
@@ -137,7 +140,7 @@ int main(int argc, char **argv)
     /* Booting is a mode of its own: no devices, no launch test. Only a VM
      * we boot gets an affinity. */
     if ((kernel == NULL && (ramdisk != NULL || bootargs != NULL || vblk != NULL ||
-                            vnet != NULL || vrnd || ivshmem != NULL || vinput != NULL ||
+                            vnet != NULL || vsock != NULL || vrnd || ivshmem != NULL || vinput != NULL ||
                             vi2c != NULL || vgpio != NULL || affinity != NULL)) ||
         (kernel != NULL && (launch || test_dev || hold)) ||
         (ctx.pt_dev != 0 && !launch && !(kernel != NULL && rtvm)) ||
@@ -158,7 +161,7 @@ int main(int argc, char **argv)
      * hypervisor's ECAM window would hide our bus); and the arm64 tree
      * describes a PCI function only, not a platform device. */
     const char *emulated = vcon ? "--vcon" : vblk ? "--vblk" : vnet ? "--vnet" :
-                           vrnd ? "--vrnd" : vinput ? "--vinput" : ivshmem ? "--ivshmem" :
+                           vsock ? "--vsock" : vrnd ? "--vrnd" : vinput ? "--vinput" : ivshmem ? "--ivshmem" :
                            vi2c ? "--vi2c" : vgpio ? "--vgpio" : NULL;
     if (rtvm && emulated != NULL) {
         fprintf(stderr, "dm: vm%ld real-time: %s refused, the device model would emulate it\n",
@@ -303,6 +306,24 @@ int main(int argc, char **argv)
                 return 1;
             }
         }
+        if (vsock != NULL) {
+            /* its rings are the Service VM's vhost-vsock's */
+            unsigned long long cid = strtoull(vsock, &end, 0);
+            int fd = open("/dev/vhost-vsock", O_RDWR | O_CLOEXEC);
+
+            rc = fd < 0 ? -errno : *end != '\0' ? -EINVAL : next_where(&ctx, &w);
+            w.eventfds = 1;
+            if (rc == 0)
+                rc = virtio_vsock_init(&ctx, &w, cid, fd);
+            if (rc != 0) {
+                fprintf(stderr, "dm: vm%ld vsock %s: %s\n", vmid, vsock, strerror(-rc));
+                if (fd >= 0)
+                    close(fd);
+                vm_close(&ctx);
+                return 1;
+            }
+            printf("dm: vm%ld vsock cid %llu on vhost-vsock\n", vmid, cid);
+        }
         if (vrnd) {
             int fd = open("/dev/urandom", O_RDONLY | O_CLOEXEC);
 
@@ -393,7 +414,7 @@ int main(int argc, char **argv)
                 return 1;
             }
         }
-        int devices = vcon || vblk != NULL || vnet != NULL || vrnd || vinput != NULL || vi2c != NULL ||
+        int devices = vcon || vblk != NULL || vnet != NULL || vsock != NULL || vrnd || vinput != NULL || vi2c != NULL ||
                       vgpio != NULL || pci || rtc;
         rc = launch_boot(&ctx, kernel, ramdisk, bootargs, devices ? &st : NULL, &stop_requested);
         if (vcon) {
@@ -432,6 +453,16 @@ int main(int argc, char **argv)
                    io, kicks, irqfds);
 #endif
         }
+#ifdef GUEST_VIRTIO_BASE
+        if (vsock != NULL) {
+            unsigned long long io, kicks, irqfds;
+
+            /* kicks: the event queue's only; the others are vhost's */
+            virtio_mmio_eventfd_counts(VIRTIO_ID_VSOCK, &io, &kicks, &irqfds);
+            printf("dm: vm%ld vsock notify io_req %llu ioeventfd %llu irqfd %llu\n", vmid,
+                   io, kicks, irqfds);
+        }
+#endif
         if (vrnd) {
             unsigned long long bytes, refused;
 
