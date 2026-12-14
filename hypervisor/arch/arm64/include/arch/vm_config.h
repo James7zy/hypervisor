@@ -26,6 +26,9 @@ struct vm_config_arch {
      * calls reach the firmware through the OP-TEE mediator (optee_med.c),
      * and OP-TEE is told of it at create, reset and destroy. */
     bool      tee_client;
+    /* the PMU passed through: a real-time VM only, its pCPUs its own
+     * (vm_arch_create refuses any other); see guest/vm.c vcpu_mdcr. */
+    bool      pmu;
 };
 
 #endif /* HV_ARCH_VM_CONFIG_H */

@@ -518,6 +518,9 @@ static void handle_sysreg_trap(struct arch_regs *regs, u64 esr)
             /* Features EL2 does not switch read as absent (ID filter table;
              * PAuth there since M11 C T6). */
             v = id_reg_filter((u32)enc, v);
+            /* but a VM with the PMU passed through sees its version */
+            if (enc == ID_ENC(5U, 0U) && vm_arch_pmu(current_vcpu()->owner))
+                v |= SYSREG_READ(ID_AA64DFR0_EL1) & DFR0_PMUVER_MASK;
             if (rt != 31U)
                 regs->x[rt] = v;
         }

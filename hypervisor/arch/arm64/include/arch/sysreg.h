@@ -28,17 +28,23 @@ _Static_assert(HCR_EL2_HOST_BASE == 0x80000038ULL, "host HCR baseline");
 _Static_assert(HCR_EL2_GUEST_BASE == 0x804c2039ULL, "guest HCR baseline");
 
 /* MDCR_EL2: trap guest PMU (TPM/TPMCR) and debug-register
- * (TDA/TDOSA/TDRA) access, every pCPU. Not TDE: that would also take the
- * guest's own BRK (Linux WARN/BUG) to EL2. HPMN[4:0] keeps the value
- * firmware or reset left (PMCR_EL0.N): 0 needs FEAT_HPMN0. */
+ * (TDA/TDOSA/TDRA) access; at boot on every pCPU, then per vCPU
+ * (vcpu_mdcr: a real-time VM may have the PMU). Not TDE: that would also
+ * take the guest's own BRK (Linux WARN/BUG) to EL2. HPMN[4:0] keeps the
+ * value firmware or reset left (PMCR_EL0.N): 0 needs FEAT_HPMN0. */
 #define MDCR_EL2_HPMN_MASK 0x1FULL
 #define MDCR_EL2_TPMCR (1ULL << 5)
 #define MDCR_EL2_TPM   (1ULL << 6)
 #define MDCR_EL2_TDA   (1ULL << 9)
 #define MDCR_EL2_TDOSA (1ULL << 10)
 #define MDCR_EL2_TDRA  (1ULL << 11)
-#define MDCR_EL2_TRAPS (MDCR_EL2_TPMCR | MDCR_EL2_TPM | MDCR_EL2_TDA | \
-                        MDCR_EL2_TDOSA | MDCR_EL2_TDRA)
+#define MDCR_EL2_HPMD  (1ULL << 17)   /* PMUv3p1: no event counting at EL2 */
+#define MDCR_EL2_DEBUG_TRAPS (MDCR_EL2_TDA | MDCR_EL2_TDOSA | MDCR_EL2_TDRA)
+#define MDCR_EL2_TRAPS (MDCR_EL2_DEBUG_TRAPS | MDCR_EL2_TPMCR | MDCR_EL2_TPM)
+/* ID_AA64DFR0_EL1.PMUVer[11:8]: 0 none, 1 PMUv3, 4 PMUv3p1, 0xF IMP DEF */
+#define DFR0_PMUVER_MASK  (0xFULL << 8)
+#define DFR0_PMUVER(dfr0) (((dfr0) & DFR0_PMUVER_MASK) >> 8)
+#define PMCR_N(pmcr)      (((pmcr) >> 11) & 0x1FULL)
 
 /* CPTR_EL2, E2H=0: the RES1 bits [13:12] and [9:0], plus TTA (system-register
  * trace) and TAM (activity monitors): neither is switched per VM, so a guest

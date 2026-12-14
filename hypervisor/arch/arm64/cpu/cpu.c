@@ -31,7 +31,8 @@ void cpu_arch_init(void)
      * trap to EL2. Self-hosted debug is each vCPU's shadow (arch/vdebug.h);
      * the ID filter reports the PMU absent and handle_sysreg_trap's default
      * makes its registers UNDEF at the guest's EL1. Every pCPU
-     * (secondary.c).
+     * (secondary.c); then per vCPU, where a vm_arch_pmu VM's PMU is
+     * not trapped (vcpu_mdcr).
      */
     MDCR_EL2_INIT();
     VPIDR_EL2_INIT();

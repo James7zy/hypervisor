@@ -43,9 +43,10 @@ struct vm_config {
      * other slots stay OFF and the guest sees no CPU, redistributor or PSCI
      * target for them. A post-launched VM's comes from vm_set_affinity. */
     u8        nr_vcpus;
-    /* Post-launched VMs only (vm_set_affinity): real-time -- each
-     * vCPU owns its pCPU (no other vCPU of any VM is affined there) and is
-     * never time-sliced (sched_loop arms no quantum for it). */
+    /* Real-time: each vCPU owns its pCPU (no other vCPU of any VM is
+     * affined there) and is never time-sliced (sched_loop arms no quantum
+     * for it). A post-launched VM's is vm_set_affinity's; a static one's
+     * pCPUs vm_init checks. */
     bool      rt;
     /* ADR-0038 (2026-12-04 amendment), post-launched VMs only: the second
      * window MAP may target besides RAM -- the PCI MMIO window the device

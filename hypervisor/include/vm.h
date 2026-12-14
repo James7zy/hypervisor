@@ -145,6 +145,9 @@ void vm_service_upcall(void);
 #define VM_EALREADY (-1)
 
 bool vm_has_pcpu(const struct vm *v, u32 pcpu);
+/* static real-time VM vmi shares a pCPU with a static VM (itself
+ * included); post-launched VMs are vm_set_affinity's to keep off */
+bool vm_rt_pcpu_shared(const struct vm_config *cfgs, u32 vmi);
 
 static inline bool vm_is_paused(const struct vm *v)
 {

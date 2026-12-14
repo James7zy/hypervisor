@@ -68,6 +68,21 @@ int vm_arch_create(struct vm *m)
     const struct vm_config_arch *a = &m->config->arch;
     int rc;
 
+    /* a passed-through PMU is not switched: only a real-time VM, whose
+     * pCPUs nothing else runs on, may have it (vm_arch_pmu checks again
+     * at use: a post-launched VM's rt is set after this), and only an
+     * architected one with counters (HPMN 0 needs FEAT_HPMN0) */
+    if (a->pmu) {
+        u64 ver = DFR0_PMUVER(SYSREG_READ(ID_AA64DFR0_EL1));
+        const char *why = !m->config->rt ? "not real-time" :
+                          (ver == 0ULL || ver == 0xFULL) ? "no PMUv3" :
+                          PMCR_N(SYSREG_READ(PMCR_EL0)) == 0ULL ? "no counters" : NULL;
+
+        if (why != NULL) {
+            printk("[hv] VM%u: PMU refused (%s)\n", (unsigned)m->id, why);
+            return -1;
+        }
+    }
     vgic_vm_init(m);
     rc = stage2_init(m);
     if (rc != 0)
@@ -286,6 +301,53 @@ void vdebug_restore(const struct vdebug *d)
     __asm__ volatile("isb");
 }
 
+bool vm_arch_pmu(const struct vm *m)
+{
+    return m->config->arch.pmu && m->config->rt;
+}
+
+/* this vCPU's MDCR_EL2: debug registers trapped (vdebug.c), and the PMU
+ * too unless its VM has it passed through; that VM gets every counter
+ * (HPMN = PMCR_EL0.N, read only where vm_arch_create saw a PMUv3: it is
+ * UNDEFINED without one) and no event counting at EL2 where PMUv3p1 can
+ * say so.
+ * shortcut: the guest still sees some of its own pCPU's EL2 time: without
+ * PMUv3p1 (QEMU cortex-a72) an event type with NSH set counts EL2, and
+ * HPMD leaves the cycle counter counting there unless the guest sets
+ * PMCR.DP (HCCD needs PMUv3p5, not on RK3588's A76/A55). Its own exits and
+ * kicks only; switch the PMU in full if a VM must not time EL2. */
+static u64 vcpu_mdcr(const struct vcpu *v)
+{
+    u64 mdcr;
+
+    if (!vm_arch_pmu(v->owner))
+        return (SYSREG_READ(MDCR_EL2) & MDCR_EL2_HPMN_MASK) | MDCR_EL2_TRAPS;
+    mdcr = PMCR_N(SYSREG_READ(PMCR_EL0)) | MDCR_EL2_DEBUG_TRAPS;
+    return DFR0_PMUVER(SYSREG_READ(ID_AA64DFR0_EL1)) >= 4ULL ? mdcr | MDCR_EL2_HPMD : mdcr;
+}
+
+/* the PMU as at reset, counters stopped and zeroed: a passed-through
+ * vCPU's fresh load, so the last real-time VM on this pCPU leaves it
+ * nothing (every other VM is trapped and sees none of it). */
+static void pmu_reset(void)
+{
+    u64 n = PMCR_N(SYSREG_READ(PMCR_EL0));
+
+    SYSREG_WRITE(PMCNTENCLR_EL0, ~0ULL);
+    SYSREG_WRITE(PMINTENCLR_EL1, ~0ULL);
+    SYSREG_WRITE(PMOVSCLR_EL0, ~0ULL);
+    for (u64 i = 0; i < n; i++) {
+        SYSREG_WRITE(PMSELR_EL0, i);
+        __asm__ volatile("isb");
+        SYSREG_WRITE(PMXEVTYPER_EL0, 0ULL);
+    }
+    SYSREG_WRITE(PMSELR_EL0, 0ULL);
+    SYSREG_WRITE(PMCCFILTR_EL0, 0ULL);
+    SYSREG_WRITE(PMUSERENR_EL0, 0ULL);
+    SYSREG_WRITE(PMCR_EL0, (1ULL << 6) | (1ULL << 2) | (1ULL << 1));   /* LC; C, P: zero; E clear */
+    __asm__ volatile("isb");
+}
+
 void vcpu_arch_load(struct vcpu *v)
 {
     /* Blank the per-vCPU virtual interface on every load: every slice-A load
@@ -348,6 +410,10 @@ void vcpu_arch_load(struct vcpu *v)
     /* nor its breakpoints, watchpoints or step */
     vdebug_reset(&v->arch.dbg);
     vdebug_restore(&v->arch.dbg);
+    v->arch.mdcr_el2 = vcpu_mdcr(v);
+    SYSREG_WRITE(MDCR_EL2, v->arch.mdcr_el2);
+    if (vm_arch_pmu(v->owner))
+        pmu_reset();
 
     vgic_restore(v);   /* also flushes SGIs/SPIs sent while off-CPU */
 }
@@ -479,6 +545,7 @@ void vcpu_arch_resume(struct vcpu *v)
     /* Reprogram the identity: a resumed vCPU must not read the LAST
      * fresh-loaded vCPU's Aff0 (its MPIDR_EL1 reads VMPIDR_EL2 untrapped). */
     SYSREG_WRITE(VMPIDR_EL2, (u64)v->vcpu_idx);
+    SYSREG_WRITE(MDCR_EL2, v->arch.mdcr_el2);   /* the isb below syncs it */
     vdebug_restore(&v->arch.dbg);   /* ends with isb */
     vgic_restore(v);          /* also flushes SGIs/SPIs sent while off-CPU */
 }

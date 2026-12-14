@@ -182,10 +182,16 @@ struct vcpu_arch {
     /* Self-hosted debug (arch/vdebug.h): reset at load, written back at
      * load/resume and by every trapped write. */
     struct vdebug dbg;
+    /* MDCR_EL2 for this vCPU (vcpu_mdcr): written at load and resume. */
+    u64 mdcr_el2;
 };
 
 /* The guest entry behind vcpu_arch_run (vm.c sets TWI first). */
 void vcpu_arch_run_asm(struct vcpu *v);
+
+struct vm;
+/* the VM has the PMU passed through: configured with it and real-time */
+bool vm_arch_pmu(const struct vm *m);
 
 /* Hypervisor callee-saved context, saved by vcpu_arch_run_asm and restored by
  * hv_restore (vmexit_asm.S), one slot per pCPU. */

@@ -58,6 +58,11 @@ void vm_init(void)
                 cpu_arch_halt();
             }
         }
+        if (vm_rt_pcpu_shared(vm_configs, vmi)) {
+            printk("[hv] BUG: real-time vm[%u] shares a pCPU with a static VM\n",
+                   (unsigned)vmi);
+            cpu_arch_halt();
+        }
 
         /* The Service VM's reset is the whole system's. */
         if (!vm_boot_image_ok(cfg) || (vmi == 0U && cfg->boot_len != 0U)) {
@@ -224,6 +229,26 @@ void vm_run(void)
 
     /* The scheduler loop (M11 B2 hoist) — see common/sched/sched.c. */
     sched_loop(0);
+}
+
+bool vm_rt_pcpu_shared(const struct vm_config *cfgs, u32 vmi)
+{
+    const struct vm_config *c = &cfgs[vmi];
+
+    if (!c->rt || c->load_order == VM_LOAD_POST_LAUNCHED)
+        return false;
+    for (u32 i = 0; i < c->nr_vcpus; i++) {
+        for (u32 k = 0; k < (u32)NR_VMS; k++) {
+            const struct vm_config *o = &cfgs[k];
+
+            if (o->load_order == VM_LOAD_POST_LAUNCHED)
+                continue;
+            for (u32 j = 0; j < o->nr_vcpus && j < (u32)VCPUS_PER_VM; j++)
+                if (o->vcpu_pcpu[j] == c->vcpu_pcpu[i] && (k != vmi || j != i))
+                    return true;
+        }
+    }
+    return false;
 }
 
 bool vm_has_pcpu(const struct vm *v, u32 pcpu)
