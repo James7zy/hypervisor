@@ -405,6 +405,13 @@ initramfs 起两个真实 VM，验证 2×2-on-2 共享拓扑下 vtimer、跨 VM 
    > **2026-12-12 修订（pseudo-NMI 检查）**：外层根目录加 `guest/pnmi_test/` 编出的 `pnmi_test.ko`（`$KM M=…` 对着
    > `linux-build-huge/out`），其余不变，**只更新第 2 行 sha256**。见 [spec](../superpowers/specs/2026-12-12-arm-gate-pseudo-nmi.md)。
 
+   > **2026-12-13 修订（PMU 直通）**：配置再打开 `PERF_EVENTS`、`HW_PERF_EVENTS`、`ARM_PMU`、`ARM_PMUV3`
+   > （`guest/linux-6.12-qemu_virt.config` 即全文），树换成 `../hv-artifacts/linux-build-perf/out`，做法同上；全部模块（32 个，
+   > 两个 initramfs 共 44 份）按新树重编，`hsm.ko` 用仓库里的 `guest/hsm`。外层根目录和 `vm2/initrd.cpio.gz` 的根目录都加
+   > `guest/pmu_count/pmu_count.c` 编出的静态 `pmu_count`（编法见源文件开头）；`/hyper-dm`、`vm2/Image` 换新。initramfs 里有
+   > 设备节点，非 root 解包重打会丢，所以这次不解包：逐项替换 newc 条目、在 trailer 前追加新文件，其余条目逐字节保留。
+   > **两行 sha256 都更新**。见 [spec](../superpowers/specs/2026-12-13-arm-pmu-passthrough.md) 第 2 片。
+
 3. guest DTB + hypervisor ELF：
 
    ```sh

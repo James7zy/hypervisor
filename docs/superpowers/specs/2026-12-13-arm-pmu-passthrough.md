@@ -1,17 +1,17 @@
 # ARM：实时 VM 的 PMU 直通
 
-日期：2026-12-13 · 架构：ARM64 · 范围：`guest/vm.c`、`vmexit.c`、`vm_config.h`、`common/vm/vm.c`、SVM 用例
+日期：2026-12-13 · 架构：ARM64 · 范围：`guest/vm.c`、`vmexit.c`、`vm_config.h`、`common/vm/vm.c`、`vm_lifecycle.c`、`hypercall.c`、DM、SVM 用例、Linux 门禁
 
 - 来源：自定（扩大范围的决定，记在这里）。路线图在 QEMU 上能验证的 ARM 项已做完，剩下的都要等 RK3588；guest
   看不到 PMU（`perf` 不可用）是 guest 可见的最大缺口。ACRN 对应的是给 RTVM 的 PMU 直通
   （`GUEST_FLAG_PMU_PASSTHROUGH`）。Jira 无对应 issue（不新建），进展记到 HV-204（陷入与 ID 过滤，PMU 隐藏的出处）。
 - 风险：R2（EL2 陷入配置；PMU 状态在 VM 之间的隔离）
 - 时间盒：2026-12-13 至 2026-12-15，三片：
-  1. hypervisor 侧直通（本片）：静态配置的实时 VM，SVM 用例验证计数；
-  2. DM 启动的实时 VM：`--pmu`、设备树 PMU 节点、Linux 门禁里 `perf` 计数；
+  1. hypervisor 侧直通：静态配置的实时 VM，SVM 用例验证计数（完成）；
+  2. DM 启动的实时 VM：`--pmu`、设备树 PMU 节点、Linux 门禁里 `perf` 计数（完成）；
   3. 溢出中断：物理 PPI 23 像 vtimer 一样以 HW 链接列入，guest 采样。
   到期未完成的部分记为已知缺口。
-- 状态：第 1 片完成（2026-12-13）。
+- 状态：第 1、2 片完成（2026-12-13）。
 
 ## 背景与决定
 
@@ -29,7 +29,8 @@ vPMU。
   0xF）或没有事件计数器（`PMCR_EL0.N` 为 0：HPMN 为 0 要 FEAT_HPMN0）时同样拒绝。post-launched VM 的 `rt` 在
   创建之后才由 DM 设置，所以用的地方再判一次：`vm_arch_pmu` = `arch.pmu && rt`，`MDCR_EL2` 与 ID 过滤都看它。
   第 2 片的 `--pmu` 以此为前提；另外 `vm_arch_create` 看到的 `rt` 是板级配置拷进 `launch_cfg` 的值，所以第 2 片要么
-  要求板级配置 `rt=true`，要么把 `rt` 检查挪到 `vm_start`。
+  要求板级配置 `rt=true`，要么把 `rt` 检查挪到 `vm_start`。（第 2 片的做法：PMU 随 `rt` 一起由 `vm_set_affinity` 设置并
+  检查，见下文。）
 - `MDCR_EL2` 改为按 vCPU：`vcpu_arch_load` 与 `vcpu_arch_resume` 写入这个 vCPU 的值，调试寄存器的陷入照旧。
   直通的 vCPU 清掉 `TPM/TPMCR`，HPMN 取 `PMCR_EL0.N`（全部计数器），有 PMUv3p1 时置 `HPMD`（EL2 不计事件）；
   其余 vCPU 保持 `TPM/TPMCR`，HPMN 沿用 pCPU 上的当前值（启动时固件留下的，或直通 VM 跑过后的
@@ -65,8 +66,42 @@ vPMU。
 - `struct vcpu` 的通用尾部字段偏移随 `mdcr_el2` 后移，`check_offsets_target.c` 的钉住值随之更新。
 - 门禁 `gates.sh` 六项。
 
+## 第 2 片：DM 启动的实时 VM
+
+- 标志从 `vm_config_arch.pmu` 挪到通用的 `vm_config.pmu`：post-launched VM 的值由通用的 `vm_set_affinity`
+  和 `rt` 一起设置，通用代码不能碰 arch 的字段。硬件条件变成 arch 钩子 `vm_arch_pmu_ok`（ARM：有 PMUv3 且
+  `PMCR_EL0.N` 不为 0；x86 暂时一律为假，`--pmu` 被拒）。静态 VM 照旧在 `vm_arch_create` 检查。
+  `shortcut:` 硬件条件在调用方的 pCPU（post-launched VM 是 Service VM 的）上判，假定各 pCPU 的 PMU 相同；QEMU 与
+  RK3588（A55、A76 都是 PMUv3、6 个计数器）成立，哪块板的核不一样再改成启动时按 pCPU 记录。
+- 超级调用 ABI 1.12：`HC_VM_SET_AFFINITY` 的 flags 加 `HC_AFFINITY_PMU`，只能和 `HC_AFFINITY_RT` 一起给，CPU
+  没有 PMU 时同样 `EINVAL`。下一次 create 恢复板级配置（不带 PMU）。HSM 原样转发 flags，内核模块不改代码，
+  uapi 只加 `HV_HSM_AFFINITY_PMU`。
+- DM：`--pmu` 只能跟 `--rtvm` 一起用（否则打印用法）；`vm_set_affinity` 改为直接收 `HV_HSM_AFFINITY_*`。
+  设备树加 `pmu { compatible = "arm,armv8-pmuv3"; }`：通用 PMUv3 驱动适用于所有核；不给 `interrupts`，Linux
+  只计数不采样（第 3 片）。
+- 门禁内核打开 `PERF_EVENTS`、`HW_PERF_EVENTS`、`ARM_PMU`、`ARM_PMUV3`（`guest/linux-6.12-qemu_virt.config`），
+  镜像钉住值随之更新；全部模块按新内核重编。新的静态小程序 `guest/pmu_count`：用 `perf_event_open` 数自己的
+  用户态周期。
+
+设计模式：沿用 `rt` 的通路（DM 选项 → HSM ioctl flags → 超级调用 flags → `launch_cfg`），只多一位；硬件条件
+用和其它 `vm_arch_*` 一样的 arch 钩子，不加新结构。
+
+## 验证（第 2 片）
+
+- Linux 门禁的实时 VM2 一步改为 `--rtvm --pmu`：
+  - VM2 的设备树多一个 `pmu` 节点，其余不变；
+  - VM2 里 `pmu_count` 数到非零周期；
+  - Service VM 里 `pmu_count` 得到 `ENOENT`（PMU 对它隐藏，PMU 驱动探测失败）；
+  - 不带 `--rtvm` 的 `--pmu` 打印用法、返回 2。
+- host：`vm_lifecycle_test`（不带 rt、CPU 没有 PMU 时拒绝，带上后 `pmu` 置位，create 后清掉）、
+  `hypercall_test`（ABI 1.12、PMU 不带 RT 拒绝、RT|PMU 生效、未知位仍拒绝）、`vmmapi_test`（flags 原样
+  转发）、`guest_fdt_test`（`--pmu` 多出 PMU 节点，别的树里没有）。
+- 门禁 `gates.sh` 六项；Linux 门禁用新镜像。
+
 ## 不做
 
 - 非实时 VM 的 PMU（要切换全部 PMU 状态或仿真）。
+- x86 的 PMU 直通（`vm_arch_pmu_ok` 为假）。
+- `HC_VM_QUERY` 报告 PMU 位：DM 自己知道它要了什么，没有别的调用方。
 - 溢出中断与采样（第 3 片）。
 - PMU 的 SPE、BRBE、trace：照旧隐藏。

@@ -33,7 +33,7 @@
 > 它的调用照样经 OP-TEE 中介层（按 VM 分槽、影子页）。没标的 User VM 仍回 `NOT_SUPPORTED`。见
 > [OP-TEE 多客户端 spec](../superpowers/specs/2026-12-11-arm-optee-clients.md)。
 > **2026-12-13 修订:** `MDCR_EL2` 陷入 guest 的 PMU 不再是每个 pCPU 一次性设定，而是按 vCPU 写：标了
-> `arch.pmu` 的实时 VM 不陷入 PMU（它独占 pCPU，PMU 状态不必切换），其余 VM 照旧陷入并 UNDEF。见
+> PMU（`vm_config.pmu`）的实时 VM 不陷入 PMU（它独占 pCPU，PMU 状态不必切换），其余 VM 照旧陷入并 UNDEF。见
 > [PMU 直通 spec](../superpowers/specs/2026-12-13-arm-pmu-passthrough.md)。
 
 arch 边界重构完成后,对照 xvisor、bao 的 ARM64 实现盘点了现有实现的缺口。其中有几项
