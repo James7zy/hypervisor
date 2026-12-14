@@ -28,6 +28,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "misc/debug_tools/hyper_trace"))
 sys.dont_write_bytecode = True  # no __pycache__ in the source tree
 import trace_format  # noqa: E402  (the collector's formatting script)
+from run_pause_confirm import Qmp  # noqa: E402  (QEMU's monitor: keys typed on its USB keyboard)
 
 # one trace and one log buffer per pCPU (the board's 4).
 PCPUS = 4
@@ -1612,7 +1613,8 @@ def run(log):
         assert len(evdev5) == 1, tsrc
         evdev5 = evdev5[0]
         q.command(f"/hyper-dm --vmid 2 --kernel /vm2/Image --ramdisk /vm2/initrd.cpio.gz --bootargs '{VM2_ARGS}' "
-                  f"--vnet tap0,vhost --vsock 3 --vusb-tablet {evdev5} --cpu_affinity 2,3,2,3 "
+                  f"--vnet tap0,vhost --vsock 3 --vusb-tablet {evdev5} --vusb-pt /dev/bus/usb/001/002 "
+                  "--cpu_affinity 2,3,2,3 "
                   "> /tmp/dm5.log 2>&1 & echo $! > /tmp/dm5.pid")
         tap = q.command("for i in 1 2 3 4 5; do ip link show tap0 >/dev/null 2>&1 && break; "
                         "sleep 1; done; ip link set tap0 up && ip addr add 10.0.2.1/24 dev tap0 "
@@ -1663,7 +1665,7 @@ def run(log):
                          "echo $(cat $d/idVendor $d/idProduct $d/speed $d/bNumInterfaces); "
                          "cat $d/manufacturer $d/product; "
                          "basename $(readlink $d:1.0/driver); "
-                         "basename $(readlink /sys/bus/hid/devices/*/driver); "
+                         "basename $(readlink $d:1.0/0003:FB5D:0001.*/driver); "
                          "grep -c '^N: Name=\"hyper-dm HID Tablet\"$' /proc/bus/input/devices")
         assert tab5.splitlines() == ["fb5d 0001 480 1", "hyper-dm", "HID Tablet", "usbhid",
                                      "hid-generic", "1"], tab5
@@ -1682,6 +1684,27 @@ def run(log):
         tev = [l for l in q.command("wait $(cat /tmp/tev.pid); cat /tmp/tev.txt").splitlines()
                if l.startswith("ev ")]
         assert tev == ["ev 3 0 17856", "ev 0 0 0"], tev
+        # The Service VM's USB keyboard, lent on port 2 (--vusb-pt): VM2
+        # enumerates the real device and usbhid takes it; a key typed on
+        # it (QMP sendkey) reaches VM2 through the DM's usbfs URBs.
+        kbd5 = q.command("d=/sys/bus/usb/devices/1-2; echo $(cat $d/idVendor $d/idProduct $d/speed); "
+                         "cat $d/product; basename $(readlink $d:1.0/driver); "
+                         "i=$(dirname $(grep -l '^QEMU QEMU USB Keyboard$' /sys/class/input/input*/name)); "
+                         "e=/dev/input/$(ls $i | grep '^event'); "
+                         "(timeout 8 dd if=$e bs=24 2>/dev/null | od -An -v -tx1 > /tmp/kev.txt) & "
+                         "echo $! > /tmp/kev.pid; sleep 1")
+        assert kbd5.splitlines()[:3] == ["0627 0001 480", "QEMU USB Keyboard", "usbhid"], kbd5
+        Qmp(os.environ.get("LINUX_QMP", "build/test-linux/qmp.sock")).call(
+            "human-monitor-command", {"command-line": "sendkey a"})
+        # its input_events in 8 s (arm64: a 16-byte timeval, type, code,
+        # value), less autorepeat's (KEY_A 2 and its SYN), should the
+        # release come late
+        raw = bytes(int(h, 16) for h in
+                    q.command("wait $(cat /tmp/kev.pid); cat /tmp/kev.txt", timeout=20).split()
+                    if re.fullmatch(r"[0-9a-f]{2}", h))
+        kev = [struct.unpack_from("<HHi", raw, k + 16) for k in range(0, len(raw) - 23, 24)]
+        kev = [v for k, v in enumerate(kev) if v != (1, 30, 2) and (k == 0 or kev[k - 1] != (1, 30, 2))]
+        assert kev == [(4, 4, 0x70004), (1, 30, 1), (0, 0, 0), (4, 4, 0x70004), (1, 30, 0), (0, 0, 0)], kev
         q.send("poweroff -f\n")
         q.wait(r"^\[hv\] PSCI: VM2 SYSTEM_OFF - stopping all vCPUs\n", 30)
         q.focus(0)
@@ -1694,7 +1717,8 @@ def run(log):
         vh5 = [int(m.group(1)) for m in vh5 if m]
         assert len(vh5) == 1 and vh5[0] > 0, dm5
         assert "dm: vm2 vsock cid 3 on vhost-vsock" in dm5, dm5
-        assert "dm: vm2 usb xhci at 00:01.0" in dm5 and f"dm: vm2 usb tablet on port 1 from {evdev5}" in dm5, dm5
+        assert "dm: vm2 usb xhci at 00:01.0" in dm5 and f"dm: vm2 usb tablet on port 1 from {evdev5}" in dm5 and \
+            "dm: vm2 usb /dev/bus/usb/001/002 on port 2" in dm5, dm5
         us5 = [re.fullmatch(r"dm: vm2 usb commands (\d+) events (\d+) interrupts (\d+)", l) for l in dm5]
         us5 = [tuple(map(int, m.groups())) for m in us5 if m]
         # enumeration: Enable Slot, Address Device twice, Configure
@@ -1709,7 +1733,8 @@ def run(log):
               f"each way over vhost-vsock, CID 3 <-> 2 (DM: {vk5[0][0]} event-queue kicks, "
               f"{vk5[0][1]} interrupts); xHCI at 00:01.0 bound by xhci_hcd, root hubs USB 2.0 and "
               f"3.0 with 2 ports each; the USB tablet on port 1 enumerated, usbhid and hid-generic bound, "
-              f"its Service VM evdev's ABS_X 512 read in VM2 as 17856 of 32767 "
+              f"its Service VM evdev's ABS_X 512 read in VM2 as 17856 of 32767; the Service VM's USB "
+              f"keyboard lent on port 2, usbhid bound, a QMP 'sendkey a' read in VM2 as KEY_A down and up "
               f"(DM: {us5[0][0]} commands, {us5[0][1]} events, {us5[0][2]} interrupts); powered off",
               flush=True)
         # the hypervisor scanned the PCIe bus and placed the

@@ -2325,7 +2325,8 @@ LINUX_QEMU_ARGS := -machine iommu=smmuv3,highmem-ecam=off -device edu,addr=2,dma
 LINUX_GATE_ENV  := HYPERVISOR_ELF=$(LINUX_BUILD_DIR)/hypervisor.elf \
                    GUEST_DTB=$(LINUX_BUILD_DIR)/guest/guest.dtb \
                    GUEST_DTB1=$(LINUX_BUILD_DIR)/guest/guest-vm1.dtb \
-                   QEMU_EXTRA_ARGS="$(LINUX_QEMU_ARGS)"
+                   QEMU_EXTRA_ARGS="$(LINUX_QEMU_ARGS) -qmp unix:$(LINUX_BUILD_DIR)/qmp.sock,server=on,wait=off" \
+                   LINUX_QMP=$(LINUX_BUILD_DIR)/qmp.sock
 LINUX_GATE_HELP := docs/devlog/2026-11-06-linux-gate-rebuild.md
 
 # The image check and the build, shared by test-linux and test-soak.
