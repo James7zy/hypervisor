@@ -62,6 +62,7 @@ static void vcpus_off(struct vm *m)
         /* Wake paths CAS this field; at run time (reset) publish it like them. */
         __atomic_store_n(&m->vcpu[i].state, VCPU_OFF, __ATOMIC_RELEASE);
     }
+    __atomic_store_n(&m->stopping, 0U, __ATOMIC_RELEASE);
 }
 
 /* the device model's lines go with the guest. A level line
@@ -413,9 +414,10 @@ int vm_restart(struct vm *m)
  * stopped, and on arm64 a kick to a pCPU parked at EL2 (IRQs masked) pends
  * forever and makes its wfi return at once: an unbounded busy-spin (gate-1
  * R5). The caller's own pCPU sees its vCPU OFF back in its run loop.
- * shortcut: a CPU_ON / SIPI already past its OFF check can start a vCPU
- * just stopped here -- it runs in a VM the Service VM was told stopped,
- * harming only that guest; a per-VM "stopping" flag closes it if needed.
+ * A sibling's CPU_ON / SIPI cannot start a vCPU behind the stop: each
+ * vCPU is stopped under its start claim, after m->stopping is set, so a
+ * start already under way finishes first and is stopped with the rest,
+ * and a later one sees the flag once it has the claim.
  */
 /* Every VM off: no vCPU on and no restart pending. The fence pairs with
  * another VM's own stop: of two last VMs stopping at once, at least one
@@ -443,11 +445,23 @@ void vm_guest_stop(struct vm *m, u32 event)
 {
     u32 here = current_vcpu_id();
 
+    /* published by each claim's release below */
+    __atomic_store_n(&m->stopping, 1U, __ATOMIC_RELAXED);
     for (u32 idx = 0; idx < (u32)VCPUS_PER_VM; idx++) {
+        struct vcpu *v = &m->vcpu[idx];
         u32 pcpu = m->config->vcpu_pcpu[idx];
+        u32 unclaimed = 0U;
 
-        if (vcpu_state_stop(&m->vcpu[idx].state) == VCPU_RUNNING && pcpu != here)
+        /* a start holds the claim across leaf locks only (x86: its vLAPIC's,
+         * the timer queue's, printk's): call this holding none of them */
+        while (!__atomic_compare_exchange_n(&v->on_claim, &unclaimed, 1U, false,
+                                            __ATOMIC_ACQUIRE, __ATOMIC_RELAXED)) {
+            unclaimed = 0U;
+            cpu_arch_relax();
+        }
+        if (vcpu_state_stop(&v->state) == VCPU_RUNNING && pcpu != here)
             cpu_arch_kick(pcpu);   /* orders the OFF store before the IPI */
+        __atomic_store_n(&v->on_claim, 0U, __ATOMIC_RELEASE);
     }
     /* a static VM that kept its boot image is rebooted by the
      * hypervisor. Paused, so each of its pCPUs confirms at its safe point

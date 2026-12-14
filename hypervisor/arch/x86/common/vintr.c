@@ -142,7 +142,7 @@ static void lapic_timer_fire(struct hv_timer *t)
  * reset races none of them; the window left is in the x86 Linux boot spec (L2, 3).
  * With more than two vCPUs two siblings can start one target at once: the
  * target is claimed first (vcpu.on_claim, as PSCI CPU_ON), the loser drops
- * its SIPI.
+ * its SIPI; so does a SIPI into a VM that is stopping itself.
  */
 static void start_ap(struct vcpu *t, u32 vector)
 {
@@ -154,7 +154,8 @@ static void start_ap(struct vcpu *t, u32 vector)
         !__atomic_compare_exchange_n(&t->on_claim, &unclaimed, 1U, false,
                                      __ATOMIC_ACQUIRE, __ATOMIC_RELAXED))
         return;
-    if (__atomic_load_n(&t->state, __ATOMIC_ACQUIRE) != VCPU_OFF) {
+    if (__atomic_load_n(&t->owner->stopping, __ATOMIC_RELAXED) != 0U ||
+        __atomic_load_n(&t->state, __ATOMIC_ACQUIRE) != VCPU_OFF) {
         __atomic_store_n(&t->on_claim, 0U, __ATOMIC_RELEASE);
         return;
     }

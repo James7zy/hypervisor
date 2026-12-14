@@ -54,8 +54,9 @@ struct vcpu {
     } io_wait;
     /* diagnostic counters (appended; asm offsets unchanged). */
     struct vcpu_stats stats;
-    /* 1 while a CPU_ON authors this OFF vCPU (vpsci.c): two siblings
-     * asking at once must not both write its registers. */
+    /* 1 while a CPU_ON or SIPI authors this OFF vCPU, or vm_guest_stop
+     * stops it: two siblings asking at once must not both write its
+     * registers, and a stop waits for a start already under way. */
     u32 on_claim;
 };
 
@@ -91,6 +92,9 @@ struct vm {
     /* bytes of RAM vm_restart has still to put back: it does one
      * time budget per call, the slot EMPTY in between. 0: none. */
     u64                    scrub_left;
+    /* 1 from the guest's own stop (vm_guest_stop) until its vCPUs are
+     * reset: a CPU_ON or SIPI that claims a vCPU after the stop refuses. */
+    u32                    stopping;
     /* this VM's MMIO trap-and-emulate bus; its port I/O
      * bus, the same region table keyed by port (x86 only fills it). */
     struct mmio_bus        mmio;

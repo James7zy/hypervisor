@@ -47,6 +47,10 @@ static u64 psci_cpu_on_guest(struct arch_regs *regs)
     if (!__atomic_compare_exchange_n(&v->on_claim, &unclaimed, 1U, false,
                                      __ATOMIC_ACQUIRE, __ATOMIC_RELAXED))
         return PSCI_RET_ON_PENDING;
+    if (__atomic_load_n(&m->stopping, __ATOMIC_RELAXED) != 0U) {   /* the claim's acquire orders it */
+        __atomic_store_n(&v->on_claim, 0U, __ATOMIC_RELEASE);
+        return PSCI_RET_INTERNAL_FAILURE;   /* the VM is stopping itself */
+    }
     enum vcpu_state st = __atomic_load_n(&v->state, __ATOMIC_ACQUIRE);
     /* an earlier CPU_ON not yet picked is ON_PENDING, not ALREADY_ON
      * (DEN0022 CPU_ON; TF-A answers the same) */
