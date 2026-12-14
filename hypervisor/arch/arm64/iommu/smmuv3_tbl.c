@@ -8,9 +8,8 @@
 /* STE[2] bits 50:32 are VTCR_EL2[18:0]: the CPU's Stage-2 (stage2.c). */
 #define STE2_S2T0SZ     (25ULL << 32)
 #define STE2_S2SL0      (1ULL << 38)
-#define STE2_S2IR0_WBWA (1ULL << 40)
-#define STE2_S2OR0_WBWA (1ULL << 42)
-#define STE2_S2SH0_IS   (3ULL << 44)
+/* S2IR0 / S2OR0 0: non-cacheable walks of a table in non-cacheable memory */
+#define STE2_S2SH0_OS   (2ULL << 44)
 #define STE2_S2PS_40    (2ULL << 48)
 #define STE2_S2AA64     (1ULL << 51)
 #define STE2_S2R        (1ULL << 58)
@@ -28,8 +27,8 @@ void smmu_ste_s2(u64 ste[8], const u64 *root, u16 vmid)
     smmu_ste_abort(ste);
     ste[0] |= STE0_CFG_S2;
     ste[1] = STE1_SHCFG_IN;
-    ste[2] = vmid | STE2_S2T0SZ | STE2_S2SL0 | STE2_S2IR0_WBWA | STE2_S2OR0_WBWA |
-             STE2_S2SH0_IS | STE2_S2PS_40 | STE2_S2AA64 | STE2_S2R;
+    ste[2] = vmid | STE2_S2T0SZ | STE2_S2SL0 | STE2_S2SH0_OS | STE2_S2PS_40 |
+             STE2_S2AA64 | STE2_S2R;
     ste[3] = (u64)(uintptr_t)root & STE3_S2TTB;
 }
 
@@ -68,7 +67,6 @@ bool smmu_event_is_dma_fault(u8 type)
 
 #define IDR0_S2P        (1U << 0)
 #define IDR0_TTF_AA64   (2U << 2)
-#define IDR0_COHACC     (1U << 4)
 #define IDR0_ST_LEVEL(r) (((r) >> 27) & 3U)  /* 1: two-level */
 #define IDR0_TTENDIAN(r) (((r) >> 21) & 3U)  /* 3: big-endian only */
 #define IDR1_SIDSIZE(r) ((r) & 0x3FU)
@@ -87,9 +85,6 @@ const char *smmu_idr_unusable(u32 idr0, u32 idr1, u32 idr5)
     if ((idr0 & IDR0_TTF_AA64) == 0U || IDR0_TTENDIAN(idr0) == 3U ||
         (idr5 & IDR5_GRAN4K) == 0U || IDR5_OAS(idr5) < 2U)
         return "no little-endian AArch64 4 KB tables with a 40-bit output";
-    /* A non-coherent SMMU would need cache maintenance on every table write. */
-    if ((idr0 & IDR0_COHACC) == 0U)
-        return "not coherent";
     if (IDR1_SIDSIZE(idr1) < SMMU_SID_BITS)
         return "StreamIDs do not cover the root bus";
     if ((idr1 & IDR1_PRESET) != 0U ||

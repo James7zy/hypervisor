@@ -188,7 +188,9 @@ void el2_mmu_init(void)
             map_block(pa, "boot copy");
     }
 #ifdef CONFIG_ARM_SMMUV3
-    map_block(BOARD_GIC_ITS_MEM_PA, "ITS tables");  /* irq/gic_its.c */
+    /* irq/gic_its.c, iommu/smmuv3.c: RK3588's ITS and SMMU do not snoop */
+    map_block_attr(BOARD_GIC_ITS_MEM_PA, S1_NORMAL_NC, "ITS tables");
+    map_block_attr(BOARD_SMMU_MEM_PA, S1_NORMAL_NC, "SMMU tables");
 #endif
 #ifdef BOARD_S2_POOL_PA
     map_block(BOARD_S2_POOL_PA, "Stage-2 pool");    /* mmu/stage2.c */
@@ -308,12 +310,19 @@ static void dcache_inval(u64 start, u64 end)
  * Device-nGnRnE memory every access is with the MMU off are IMPLEMENTATION
  * DEFINED (a spinning STXR, no output, on hardware). Build the table, drop
  * stale lines over everything written uncached (data, bss -- the tables
- * included -- and the stacks), then turn the MMU and caches on.
+ * included -- the stacks, and the ITS and SMMU blocks), then turn the MMU
+ * and caches on.
  */
 void el2_mmu_boot(void)
 {
     el2_mmu_init();
     dcache_inval((u64)(uintptr_t)__data_start, (u64)(uintptr_t)__stack_top);
+#ifdef CONFIG_ARM_SMMUV3
+    /* the non-cacheable table blocks: a line the loader left dirty there
+     * would, once evicted, overwrite tables written around the cache. */
+    dcache_inval(BOARD_GIC_ITS_MEM_PA, BOARD_GIC_ITS_MEM_PA + EL2_BLOCK);
+    dcache_inval(BOARD_SMMU_MEM_PA, BOARD_SMMU_MEM_PA + EL2_BLOCK);
+#endif
     el2_mmu_enable();
 }
 

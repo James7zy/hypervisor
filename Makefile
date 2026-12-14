@@ -127,7 +127,7 @@ else ifeq ($(HV_GUEST),svm_smmu)
 # svm_dual with the SMMUv3 driver and VM1's edu device
 # (QEMU -M virt,iommu=smmuv3; make test-qemu-smmu only). VM1's
 # domain (2 MB of RAM, the ITS doorbell page) needs a handful of table
-# pages; 16 keep the image, now with the ITS driver, inside its 1.5 MB.
+# pages: 16.
 CFLAGS += -DCONFIG_GUEST_SVM=1 -DCONFIG_NR_VMS=2 -DCONFIG_ARM_SMMUV3=1 -DCONFIG_SVM_SMMU=1
 CFLAGS += -DCONFIG_IOMMU_POOL_PAGES=16
 # SMMU_BRIDGE=1, VM1's edu behind a PCIe root port (test-qemu-smmu).
@@ -156,9 +156,10 @@ CFLAGS += -DCONFIG_NR_VMS=3 -DCONFIG_TEE_CLIENTS=1
 else ifeq ($(HV_GUEST),linux_smmu)
 # linux plus the SMMUv3 and the PCIe scan (make test-linux:
 # QEMU -M virt,iommu=smmuv3,highmem-ecam=off, LINUX_QEMU_ARGS). The
-# SMMU's table pool lives in the image, which must stay inside EL2's 2 MB
-# (linker.lds): it mirrors VM2's 128 MB (2 MB blocks when the DM got 2 MB
-# pages, else 64 leaf tables of scattered 4 KB ones) and VM1's, which
+# SMMU's table pool, in its 2 MB block (BOARD_SMMU_MEM_PA) with the stream
+# table and queues, so at most about 500 pages: it mirrors VM2's 128 MB
+# (2 MB blocks when the DM got 2 MB pages, else 64 leaf tables of
+# scattered 4 KB ones) and VM1's, which
 # holds the igb PF (2 MB blocks: a few tables). The CPU's (Stage-2), in
 # the board's carve-out since it left the image, keeps 192 for the three
 # VMs' Stage-2. VM0 and VM1 boot with Linux's pseudo-NMI on

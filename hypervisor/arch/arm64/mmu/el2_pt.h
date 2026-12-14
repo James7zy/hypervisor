@@ -21,7 +21,7 @@
 #define S1_BLOCK        0x1ULL          /* L1/L2 block */
 #define S1_TABLE        0x3ULL          /* L1/L2 next-level table */
 #define S1_PAGE         0x3ULL          /* L3 page */
-#define S1_ATTRIDX(i)   ((u64)(i) << 2) /* MAIR_EL2 slot: 0 Device, 1 Normal */
+#define S1_ATTRIDX(i)   ((u64)(i) << 2) /* MAIR_EL2 slot: 0 Device, 1 Normal, 2 Normal NC */
 /* AP[1] is RES1 in a regime with one privilege level (ARM ARM D8.4; Xen's
  * mfn_to_xen_entry sets it too); AP[2] set = read-only. */
 #define S1_AP_RES1      (1ULL << 6)
@@ -34,6 +34,9 @@
 
 /* Normal write-back memory, read-write, executable unless S1_XN is added. */
 #define S1_NORMAL       (S1_ATTRIDX(1) | S1_AF | S1_SH_ISH | S1_AP_RES1)
+/* Normal non-cacheable: tables a DMA master that may not snoop the CPU's
+ * caches walks (the ITS's, the SMMU's), so no cache maintenance is due. */
+#define S1_NORMAL_NC    (S1_ATTRIDX(2) | S1_AF | S1_SH_OSH | S1_AP_RES1 | S1_XN)
 
 #define EL2_PAGE        0x1000ULL
 #define EL2_BLOCK_SHIFT 21

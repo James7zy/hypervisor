@@ -18,6 +18,7 @@
 #include <printk.h>
 #include <iommu.h>
 #include <vm.h>
+#include <vm_config.h>
 #include <cpu.h>
 #include <percpu.h>
 #include <pgpool.h>
@@ -48,15 +49,15 @@
 #define CR0_SMMUEN     (1U << 0)
 #define CR0_EVTQEN     (1U << 2)
 #define CR0_CMDQEN     (1U << 3)
-/* Tables and queues: inner and outer write-back, inner shareable. */
-#define CR1_VALUE      ((1U << 0) | (1U << 2) | (3U << 4) | (1U << 6) | (1U << 8) | (3U << 10))
+/* Tables and queues: non-cacheable, outer shareable (their block is
+ * non-cacheable at EL2: RK3588's SMMU does not snoop, IDR0.COHACC 0). */
+#define CR1_VALUE      ((2U << 4) | (2U << 10))
 #define CR2_VALUE      ((1U << 1) | (1U << 2))     /* RECINVSID, PTM */
 #define GBPA_ABORT     (1U << 20)
 #define GBPA_UPDATE    (1U << 31)
 #define GERROR_CMDQ    (1U << 0)
 #define CONS_ERR(c)    (((c) >> 24) & 0x7FU)
 #define Q_OVF          (1U << 31)          /* EVENTQ_PROD.OVFLG, _CONS.OVACKFLG */
-#define BASE_RA        (1ULL << 62)
 
 #define CMD_CFGI_STE        0x03ULL
 #define STRTAB_2LVL         (1U << 16)     /* STRTAB_BASE_CFG.FMT */
@@ -70,11 +71,21 @@
 #endif
 
 #define NL1 (1U << (SMMU_SID_MAX - SMMU_SPLIT))
-static u64 l1[NL1] __attribute__((aligned(NL1 * 8U)));                /* 8 KB */
+/* Everything the SMMU walks, in the board's 2 MB block (non-cacheable at
+ * EL2, el2_mmu.c), laid out from its base: l1 first, 8 KB-aligned there. */
+struct smmu_mem {
+    u64 l1[NL1];                                    /* 8 KB */
+    u64 cmdq[(1U << SMMU_CMDQ_LOG2) * 2U];          /* 4 KB */
+    u64 evtq[(1U << SMMU_EVTQ_LOG2) * 4U];          /* 4 KB */
+    u64 pool[CONFIG_IOMMU_POOL_PAGES][512];
+};
+_Static_assert(sizeof(struct smmu_mem) <= 0x200000U, "the SMMU tables fit their 2 MB block");
+_Static_assert((BOARD_SMMU_MEM_PA & 0x1FFFFFUL) == 0UL, "the block is 2 MB aligned");
+static struct smmu_mem *const mem = (struct smmu_mem *)BOARD_SMMU_MEM_PA;
+static u64 *const l1 = mem->l1;
+static u64 *const cmdq = mem->cmdq;
+static u64 *const evtq = mem->evtq;
 static u32 sid_bits;
-static u64 cmdq[(1U << SMMU_CMDQ_LOG2) * 2U] __attribute__((aligned(4096)));
-static u64 evtq[(1U << SMMU_EVTQ_LOG2) * 4U] __attribute__((aligned(4096)));
-static u64 pool_mem[CONFIG_IOMMU_POOL_PAGES][512] __attribute__((aligned(4096)));
 static struct pg_pool pool;
 static u64 *roots[NR_VMS];
 static volatile u8 *const mmio = (volatile u8 *)BOARD_SMMUV3_BASE;
@@ -161,11 +172,28 @@ static void evt_drain(struct hv_timer *t)
     hv_timer_add(t, current_vcpu_id(), cpu_arch_now() + cpu_arch_timer_freq() / 100U);
 }
 
+/* The block must stay out of every static VM's RAM: a guest writing the
+ * SMMU's tables owns DMA (as gic_its.c's tables_private). */
+static bool tables_private(void)
+{
+    u64 lo = BOARD_SMMU_MEM_PA, hi = lo + sizeof(struct smmu_mem);
+
+    for (u32 v = 0; v < (u32)NR_VMS; v++) {
+        const struct vm_config *c = &vm_configs[v];
+
+        if (c->mem_size != 0U && c->ram_pa < hi && lo < c->ram_pa + c->mem_size)
+            return false;
+    }
+    return true;
+}
+
 void smmuv3_init(void)
 {
     const char *why = smmu_idr_unusable(rd(R_IDR0), rd(R_IDR1), rd(R_IDR5));
 
-    if (why == NULL && pg_pool_init(&pool, pool_mem, CONFIG_IOMMU_POOL_PAGES) != 0)
+    if (why == NULL && !tables_private())
+        why = "tables overlap a VM's RAM";
+    if (why == NULL && pg_pool_init(&pool, mem->pool[0], CONFIG_IOMMU_POOL_PAGES) != 0)
         why = "no table pool";
     if (why != NULL) {
         printk("[hv] SMMUv3 at 0x%lx: %s, no DMA passthrough\n",
@@ -183,12 +211,12 @@ void smmuv3_init(void)
         l1[i] = 0;
     wr(R_CR1, CR1_VALUE);
     wr(R_CR2, CR2_VALUE);
-    wr64(R_STRTAB_BASE, phys(l1) | BASE_RA);
+    wr64(R_STRTAB_BASE, phys(l1));
     wr(R_STRTAB_CFG, STRTAB_2LVL | SMMU_SPLIT << 6 | sid_bits);  /* SPLIT, LOG2SIZE */
-    wr64(R_CMDQ_BASE, phys(cmdq) | BASE_RA | SMMU_CMDQ_LOG2);
+    wr64(R_CMDQ_BASE, phys(cmdq) | SMMU_CMDQ_LOG2);
     wr(R_CMDQ_PROD, 0);
     wr(R_CMDQ_CONS, 0);
-    wr64(R_EVTQ_BASE, phys(evtq) | BASE_RA | SMMU_EVTQ_LOG2);
+    wr64(R_EVTQ_BASE, phys(evtq) | SMMU_EVTQ_LOG2);
     wr(R_EVTQ_PROD, 0);
     wr(R_EVTQ_CONS, 0);
     publish();

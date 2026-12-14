@@ -59,9 +59,9 @@ u32  smmu_sid_bits(u32 idr1);
 #define SMMU_CMDQ_LOG2  8U      /* 256 commands of 16 bytes: 4 KB */
 #define SMMU_EVTQ_LOG2  7U      /* 128 events of 32 bytes: 4 KB */
 /* NULL if the ID registers offer what the driver needs -- Stage 2, a
- * two-level stream table, AArch64 tables, little-endian walks, coherent
- * access, the 4 KB granule, a 40-bit output, room for the tables and
- * queues above -- else what is missing. */
+ * two-level stream table, AArch64 tables, little-endian walks (coherent
+ * or not: the tables are non-cacheable), the 4 KB granule, a 40-bit
+ * output, room for the tables and queues above -- else what is missing. */
 const char *smmu_idr_unusable(u32 idr0, u32 idr1, u32 idr5);
 
 /* smmuv3.c: find and enable the board's SMMUv3, every requester aborted. */

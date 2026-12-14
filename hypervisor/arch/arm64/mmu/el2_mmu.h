@@ -22,7 +22,9 @@
  */
 #define MAIR_ATTR_DEV_nGnRE   0x04ULL
 #define MAIR_ATTR_NORMAL_WB   0xFFULL
-#define MAIR_EL2_VALUE        (MAIR_ATTR_DEV_nGnRE | (MAIR_ATTR_NORMAL_WB << 8))
+#define MAIR_ATTR_NORMAL_NC   0x44ULL
+#define MAIR_EL2_VALUE        (MAIR_ATTR_DEV_nGnRE | (MAIR_ATTR_NORMAL_WB << 8) | \
+                               (MAIR_ATTR_NORMAL_NC << 16))
 
 /* EL2 reaches device registers in the board's device region only
  * (Device-nGnRE): pt_pci.c holds the PCIe BAR window to it, as the

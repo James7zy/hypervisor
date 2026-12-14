@@ -10,10 +10,12 @@
  * identity-mapped by el2_mmu.c): flat Device and Collection tables, an ITT
  * per bus-0 DeviceID, the LPI configuration table -- LPIs 8192 + k, k < the
  * MSI slots, enabled at priority 0xA0, nothing else -- and a pending table
- * per pCPU. Every table register must read back as written (inner
- * shareable, write-back): an ITS that is not coherent with the CPUs, or
- * wants indirect tables, is left alone and MSIs stay refused, as for an
- * unusable SMMU. Commands come from bind / unbind / retarget (under
+ * per pCPU. The block is non-cacheable at EL2 and every table is
+ * described non-cacheable, non-shareable (RK3588's ITS reads back
+ * shareable but does not snoop: Linux's erratum RK3588001), so no cache
+ * maintenance is due. Every table register must read back as written: an
+ * ITS that wants indirect tables is left alone and MSIs stay refused, as
+ * for an unusable SMMU. Commands come from bind / unbind / retarget (under
  * ptdev_lock, never in an interrupt handler) and each pCPU's bring-up,
  * under its_lock; each batch ends with a SYNC that is waited for, so the
  * 128-entry queue never fills.
@@ -46,9 +48,9 @@
 #define GICR_PENDBASER  0x0078U
 #define GICR_CTLR_LPIS  1U
 #define GICR_TYPER_PLPIS 1ULL
-/* PROPBASER / PENDBASER / CBASER: inner write-back, inner shareable. */
-#define RD_ATTR         ((7ULL << 7) | (1ULL << 10))
-#define CBASER_VAL(pa)  ((1ULL << 63) | (7ULL << 59) | (1ULL << 10) | (pa))
+/* PROPBASER / PENDBASER / CBASER: inner non-cacheable, non-shareable. */
+#define RD_ATTR         (1ULL << 7)
+#define CBASER_VAL(pa)  ((1ULL << 63) | (1ULL << 59) | (pa))
 #define LPI_CFG         (0xA0U | 1U)            /* priority 0xA0, enabled */
 #define CMDQ_SIZE       0x1000U                 /* one page: 128 commands */
 
@@ -114,7 +116,7 @@ static void its_send(const struct its_cmd *c, u32 n)
         t->cmdq[cwriter / sizeof(struct its_cmd)] = c[i];
         cwriter = (cwriter + (u32)sizeof(struct its_cmd)) % CMDQ_SIZE;
     }
-    __asm__ volatile("dsb ishst" ::: "memory");     /* commands before CWRITER */
+    __asm__ volatile("dsb st" ::: "memory");        /* commands before CWRITER: full system */
     wr64(its_reg(GITS_CWRITER), cwriter);
     for (u32 spin = 0; ; spin++) {
         u64 r = rd64(its_reg(GITS_CREADR));
@@ -192,7 +194,7 @@ static const char *its_setup(void)
             bits--;
         if ((type == GITS_BASER_DEVICE && bits < ITS_DEV_MIN_BITS) ||
             (type == GITS_BASER_COLL && !baser_set(n, pa_of(t->coll), NR_CPUS, ITS_TABLE_MAX)))
-            return "a table that is not flat and coherent";
+            return "a table that is not flat";
         if (type == GITS_BASER_DEVICE)
             dev_ids = 1U << bits;
     }

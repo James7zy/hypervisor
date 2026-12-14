@@ -193,6 +193,9 @@
  * maps, out of the EL2 image: one 2 MB block EL2 identity-maps, the last
  * below VM0's RAM (0x80000000), above the SVM test guest's (0x40200000). */
 #define BOARD_S2_POOL_PA          0x7FE00000UL
+/* the SMMU's tables and queues (iommu/smmuv3.c), hypervisor memory no VM
+ * maps: the 2 MB block below the Stage-2 pool's, non-cacheable at EL2. */
+#define BOARD_SMMU_MEM_PA         0x7FC00000UL
 /* ADR-0036: where VM0 (Service VM) sees VM1's RAM. Above VM0's own
  * RAM and the 1 GB device region, inside the 39-bit IPA space. The Service
  * VM's device tree (guest/qemu_virt.dts, hsm node) repeats it. */

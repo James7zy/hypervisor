@@ -11,9 +11,9 @@
 #define CMD_MAPC    0x09ULL
 #define CMD_MAPTI   0x0AULL
 #define CMD_DISCARD 0x0FULL
-/* GITS_BASER / CBASER: InnerCache [61:59] write-back read- and
- * write-allocate, Shareability [11:10] inner; OuterCache 0 = as inner. */
-#define BASER_ATTR  ((7ULL << 59) | (1ULL << 10))
+/* GITS_BASER / CBASER: InnerCache [61:59] non-cacheable, Shareability
+ * [11:10] non-shareable; OuterCache 0 = as inner. */
+#define BASER_ATTR  (1ULL << 59)
 #define BASER_RO    ((7ULL << 56) | (0x1FULL << 48))   /* Type, Entry_Size */
 
 void its_mapd(struct its_cmd *c, u32 dev, u64 itt, bool valid)

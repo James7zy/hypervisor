@@ -10,12 +10,11 @@
 #include <types.h>
 
 /* Upper bound on the pages one pool may be handed.
- * ponytail: 256 pages (1 MB). qemu_virt keeps the arm64 pool in a 2 MB
- * board carve-out (BOARD_S2_POOL_PA), so up to 512 pages fit there; RK3588's
- * pool and qemu_pc's NPT/EPT pools still live in the image, whose end is capped
- * (below 0x40200000 on arm64, the SVM test guests' RAM at 16 MB on
- * qemu_pc, linker asserts). Give those boards a carve-out too, or take
- * RAM at boot, when dynamic VMs' mappings fill it. */
+ * ponytail: 256 pages (1 MB). qemu_virt and RK3588 keep the arm64 pool in
+ * a 2 MB board carve-out (BOARD_S2_POOL_PA), so up to 512 pages fit there;
+ * qemu_pc's NPT/EPT pools still live in the image, whose end is capped
+ * (the SVM test guests' RAM at 16 MB, linker asserts). Give it a
+ * carve-out too, or take RAM at boot, when dynamic VMs' mappings fill it. */
 #ifndef CONFIG_PGTABLE_POOL_PAGES
 #define CONFIG_PGTABLE_POOL_PAGES 256
 #endif

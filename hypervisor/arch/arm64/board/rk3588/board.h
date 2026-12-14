@@ -51,11 +51,17 @@
  * controllers start at 0xFC000000). */
 #define BOARD_IO_REQ_IPA      0xFB300000UL
 
+/* mmu600_pcie, in front of the PCIe controllers (its registers clock
+ * from aclk_mmu_pcie, the controllers' master clock's parent, in PD_PCIE:
+ * both on before pcie_link.c touches the controller). */
+#define BOARD_SMMUV3_BASE      0xFC900000UL
+
 /* What the Service VM may hand a VM at run time: nothing yet. What EL2 keeps:
- * the console UART and the GIC's 2 MB window. */
+ * the console UART, the GIC's 2 MB window, the SMMU and the PCIe controller. */
 #define BOARD_PT_MMIO_DEVS     { { 0, 0 } }
 #define BOARD_HYP_MMIO         { { BOARD_UART_BASE, 0x1000 }, \
                                  { BOARD_GIC_DIST_BASE, 0x200000 }, \
+                                 { BOARD_SMMUV3_BASE, 0x200000 }, \
                                  { BOARD_PCIE_CFG, 0x100000 }, \
                                  { BOARD_PCIE_DBI, 0x400000 } }
 /* Firmware memory no VM may map: what the vendor U-Boot leaves out of its
@@ -109,6 +115,12 @@
 #define BOARD_LINUX2_BOOT_LEN     0x05000000UL
 #define BOARD_LINUX2_BOOT_COPY_PA 0xD0000000UL
 #define BOARD_GIC_ITS_MEM_PA      0xD5000000UL
+/* the Stage-2 table pool (mmu/stage2.c), out of the image: the 2 MB
+ * block after the ITS tables', in no VM's RAM. */
+#define BOARD_S2_POOL_PA          0xD5200000UL
+/* the SMMU's tables and queues (iommu/smmuv3.c), the next 2 MB block,
+ * non-cacheable at EL2 like the ITS's. */
+#define BOARD_SMMU_MEM_PA         0xD5400000UL
 #define BOARD_PEER_RAM_IPA        0x100000000UL
 #define BOARD_SVM2_RAM_PA         0xC0200000UL
 
