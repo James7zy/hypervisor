@@ -149,6 +149,18 @@ int main(int argc, char **argv)
     TEST_ASSERT(memmem(tight, nr, "rtc@9010000", 12) == NULL && memmem(tight, nr, "pcie@3f000000", 14) == NULL);
     TEST_ASSERT(memmem(tight, nr, "pl011@9000000", 14) != NULL && memmem(tight, nr, "apb-clk", 8) != NULL);
     TEST_ASSERT(memmem(buf, n, "linux,pci-probe-only", 21) == NULL);
+    TEST_ASSERT(memmem(tight, nr, "arm,armv8-pmuv3", 16) == NULL && memmem(buf, n, "arm,armv8-pmuv3", 16) == NULL);
+
+    /* --pmu: one more node, the PMU, and nothing else changed */
+    {
+        static uint8_t pm[sizeof(buf)];
+
+        bad.pmu = 1;
+        size_t npm = guest_fdt_build(pm, sizeof(pm), &bad);
+        TEST_ASSERT(npm > nr && memmem(pm, npm, "arm,armv8-pmuv3", 16) != NULL &&
+                    memmem(pm, npm, "pmu", 4) != NULL);
+        bad.pmu = 0;
+    }
 
     /* one given a PCI function has the bus node back -- the
      * hypervisor's: the INTx map (pt INTx: 00:02.0's INTA is SPI 5, INTID

@@ -82,6 +82,7 @@ int vm_arch_dev_intx(struct vm *m, u64 dev)
 }
 void vm_arch_dev_quiesce(struct vm *m) { (void)m; n_quiesce++; }
 void vm_arch_reset(struct vm *m) { (void)m; }
+bool vm_arch_pmu_ok(void) { return true; }
 
 /* VM lifecycle: the arch hooks, and the scheduler's start (its queue
  * and kick are sched_test's). */
@@ -348,7 +349,7 @@ static void test_version(void)
 
     /* Any VM, no arguments used. */
     TEST_ASSERT(hypercall_dispatch(&vm[1], HC_VERSION, (const u64[]){0, 0, 0, 0, 0}, &ret) == HC_OK);
-    TEST_ASSERT(ret == 0x0001000BULL);   /* major<<16 | minor = 1.11 (INJECT_MSI on x86) */
+    TEST_ASSERT(ret == 0x0001000CULL);   /* major<<16 | minor = 1.12 (the affinity PMU flag) */
 }
 
 static void test_io_req_page(void)
@@ -711,7 +712,10 @@ static void test_vm_set_affinity(void)
     TEST_ASSERT(hypercall_dispatch(service, HC_VM_SET_AFFINITY,
                                    (const u64[]){ 2, 0x0201, VCPUS_PER_VM + 1, 0, 0 }, &ret) == HC_EINVAL);
     TEST_ASSERT(hypercall_dispatch(service, HC_VM_SET_AFFINITY,
-                                   (const u64[]){ 2, 0x0201, 2, 2, 0 }, &ret) == HC_EINVAL);
+                                   (const u64[]){ 2, 0x0201, 2, 4, 0 }, &ret) == HC_EINVAL);
+    /* the PMU without real-time */
+    TEST_ASSERT(hypercall_dispatch(service, HC_VM_SET_AFFINITY,
+                                   (const u64[]){ 2, 0x0201, 2, HC_AFFINITY_PMU, 0 }, &ret) == HC_EINVAL);
     TEST_ASSERT(hypercall_dispatch(service, HC_VM_SET_AFFINITY,
                                    (const u64[]){ 2, 0x030201, 2, 0, 0 }, &ret) == HC_EINVAL);
     TEST_ASSERT(hypercall_dispatch(service, HC_VM_SET_AFFINITY,
@@ -737,7 +741,11 @@ static void test_vm_set_affinity(void)
     TEST_ASSERT(hypercall_dispatch(service, HC_VM_SET_AFFINITY,
                                    (const u64[]){ 2, 0x01, 1, HC_AFFINITY_RT, 0 }, &ret) == HC_OK);
     TEST_ASSERT(hypercall_dispatch(service, HC_VM_SET_AFFINITY, rt, &ret) == HC_OK);
-    TEST_ASSERT(vm2->config->nr_vcpus == 2);
+    TEST_ASSERT(vm2->config->nr_vcpus == 2 && !vm2->config->pmu);
+    TEST_ASSERT(hypercall_dispatch(service, HC_VM_SET_AFFINITY,
+                                   (const u64[]){ 2, 0x0201, 2, HC_AFFINITY_RT | HC_AFFINITY_PMU, 0 },
+                                   &ret) == HC_OK);
+    TEST_ASSERT(vm2->config->pmu && vm2->config->rt);
     TEST_ASSERT(hypercall_dispatch(service, HC_VM_QUERY, (const u64[]){ 2, 0, 0, 0, 0 }, &ret) == HC_OK);
     TEST_ASSERT((ret & HC_VM_QUERY_RT) && HC_VM_QUERY_LC(ret) == VM_LC_CREATED);
     TEST_ASSERT(hypercall_dispatch(service, HC_VM_START, (const u64[]){ 2, 0, 0, 0, 0 }, &ret) == HC_OK);

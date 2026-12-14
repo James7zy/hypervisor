@@ -198,6 +198,13 @@ void vm_arch_reset(struct vm *m)
     n_arch_reset++;
 }
 
+/* a CPU with a PMU unless a case takes it away */
+static bool pmu_ok = true;
+bool vm_arch_pmu_ok(void)
+{
+    return pmu_ok;
+}
+
 /* a destroyed VM's devices stop reaching its RAM. */
 void iommu_vm_release(struct vm *m)
 {
@@ -298,7 +305,7 @@ static void reset_counts(void)
  * against every other VM (vm_set_affinity, and again at vm_start). */
 static int set(struct vm *m, u8 p0, u8 p1, bool rt)
 {
-    return vm_set_affinity(m, (const u8[VCPUS_PER_VM]){p0, p1}, 2U, rt);
+    return vm_set_affinity(m, (const u8[VCPUS_PER_VM]){p0, p1}, 2U, rt, false);
 }
 
 static void affinity_case(void)
@@ -321,13 +328,24 @@ static void affinity_case(void)
 
     /* A count of its own, 1..VCPUS_PER_VM, until the next create puts
      * back the board's. */
-    TEST_ASSERT(vm_set_affinity(v2, (const u8[VCPUS_PER_VM]){3}, 0U, false) == VM_LC_EINVAL);
-    TEST_ASSERT(vm_set_affinity(v2, (const u8[VCPUS_PER_VM]){3}, VCPUS_PER_VM + 1U, false) ==
+    TEST_ASSERT(vm_set_affinity(v2, (const u8[VCPUS_PER_VM]){3}, 0U, false, false) == VM_LC_EINVAL);
+    TEST_ASSERT(vm_set_affinity(v2, (const u8[VCPUS_PER_VM]){3}, VCPUS_PER_VM + 1U, false, false) ==
                 VM_LC_EINVAL);
-    TEST_ASSERT(vm_set_affinity(v2, (const u8[VCPUS_PER_VM]){3}, 1U, false) == VM_LC_OK);
+    TEST_ASSERT(vm_set_affinity(v2, (const u8[VCPUS_PER_VM]){3}, 1U, false, false) == VM_LC_OK);
     TEST_ASSERT(v2->config->nr_vcpus == 1 && v2->config->vcpu_pcpu[0] == 3);
     TEST_ASSERT(vm_destroy(v2) == VM_LC_OK && vm_create(v2, &vm_configs[2]) == VM_LC_OK);
     TEST_ASSERT(v2->config->nr_vcpus == 2 && v2->config->vcpu_pcpu[0] == 2);
+
+    /* The PMU: real-time only, on a CPU that has one; create forgets it. */
+    TEST_ASSERT(vm_set_affinity(v2, (const u8[VCPUS_PER_VM]){2, 3}, 2U, false, true) == VM_LC_EINVAL);
+    pmu_ok = false;
+    TEST_ASSERT(vm_set_affinity(v2, (const u8[VCPUS_PER_VM]){2, 3}, 2U, true, true) == VM_LC_EINVAL);
+    pmu_ok = true;
+    TEST_ASSERT(!v2->config->pmu && !v2->config->rt);
+    TEST_ASSERT(vm_set_affinity(v2, (const u8[VCPUS_PER_VM]){2, 3}, 2U, true, true) == VM_LC_OK);
+    TEST_ASSERT(v2->config->pmu && v2->config->rt);
+    TEST_ASSERT(vm_destroy(v2) == VM_LC_OK && vm_create(v2, &vm_configs[2]) == VM_LC_OK);
+    TEST_ASSERT(!v2->config->pmu && !v2->config->rt);
 
     /* The declaration itself. */
     TEST_ASSERT(set(v2, 2, NR_CPUS, false) == VM_LC_EINVAL);    /* no such pCPU */

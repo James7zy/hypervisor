@@ -1389,6 +1389,14 @@ def run(log):
                         "--cpu_affinity 3,2 --rtvm; echo rc=$?").splitlines()
         assert ref == ["dm: vm2 real-time: --vblk refused, the device model would emulate it",
                        "rc=1"], ref
+        # the PMU is a real-time VM's only: --pmu without --rtvm is a usage
+        # error, and the Service VM, from which the hypervisor hides it,
+        # has no PMU to count with.
+        ref = q.command("/hyper-dm --vmid 2 --kernel /vm2/Image --cpu_affinity 3,2 --pmu; "
+                        "echo rc=$?").splitlines()
+        assert ref[0].startswith("usage: hyper-dm") and ref[-1] == "rc=2", ref
+        nopmu = q.command("/pmu_count; echo rc=$?").splitlines()
+        assert nopmu == ["pmu_count: perf_event_open: No such file or directory", "rc=1"], nopmu
         # VM2 real-time on pCPUs 3 and 2 with no device of
         # the DM's -- no RTC, no PCI bus, no io_req client. A collector holds
         # its pCPUs' trace buffers from before VM_CREATE to its shell; the
@@ -1397,12 +1405,16 @@ def run(log):
                   "/dev/acrn_trace_3 > /dev/null 2>&1; "
                   "(/hyper-trace 0 /tmp/sched /dev/acrn_trace_2 /dev/acrn_trace_3 > /tmp/sched.err 2>&1 &)")
         q.command(f"/hyper-dm --vmid 2 --kernel /vm2/Image --ramdisk /vm2/initrd.cpio.gz --bootargs '{VM2_ARGS}' "
-                  "--cpu_affinity 3,2 --rtvm > /tmp/dm3.log 2>&1 & echo $! > /tmp/dm3.pid")
+                  "--cpu_affinity 3,2 --rtvm --pmu > /tmp/dm3.log 2>&1 & echo $! > /tmp/dm3.pid")
         vm2_shell(q)
         dt3 = q.command(DT_NODES).split()
         assert dt3 == ["apb-clk", "chosen", "cpus", "interrupt-controller@8000000",
-                       "memory@40000000", "pl011@9000000", "psci", "timer",
+                       "memory@40000000", "pl011@9000000", "pmu", "psci", "timer",
                        "watchdog@90c0000"], dt3
+        # and it counts with the PMU passed through (--pmu).
+        cyc = q.command("/pmu_count; echo rc=$?").splitlines()
+        cycles = re.fullmatch(r"pmu_count: cycles (\d+)", cyc[0]) if cyc else None
+        assert cycles and int(cycles.group(1)) > 0 and cyc[-1] == "rc=0", cyc
         # No quantum, and an idle vCPU's WFI does not trap: a spin on each
         # vCPU keeps its guest tick, and so its timer exits, going.
         q.command("for c in 1 2; do taskset $c sh -c 'while :; do :; done' & done")
@@ -1421,7 +1433,8 @@ def run(log):
         assert set(rt[3]) == {(3, 2, 0)} and set(rt[2]) == {(2, 2, 1)}, rt
         late = q.command("/hsm_test 0 affinity 2 2,3").strip()
         assert late == "HSM: vm0 affinity 2,3=-22", late
-        print(f"real-time VM2 at its shell; picks on pCPU3 only vm2 vCPU0 "
+        print(f"real-time VM2 at its shell, the PMU passed through ({cycles.group(1)} user cycles "
+              f"counted; the Service VM has none, --pmu alone refused); picks on pCPU3 only vm2 vCPU0 "
               f"({rt[3][(3, 2, 0)]}), on pCPU2 only vm2 vCPU1 ({rt[2][(2, 2, 1)]}), none preempted, "
               f"in {', '.join(f'pCPU{c} {n}' for c, n in st)} entries; refusals "
               f"{' '.join(aff[2].split()[3:7])}, {aff[0].split()[-1]} before create, "
@@ -1558,7 +1571,7 @@ def run(log):
                                              q.transcript[mark:], re.M), "no assign lines"
         bar0 = int(log.group(1), 16)
         dt4 = q.command(DT_NODES + "; [ -f /proc/device-tree/chosen/linux,pci-probe-only ] && echo probe-only").split()
-        assert dt4 == sorted(dt3 + ["pcie@3f000000"]) + ["probe-only"], dt4
+        assert dt4 == sorted([d for d in dt3 if d != "pmu"] + ["pcie@3f000000"]) + ["probe-only"], dt4   # no --pmu here
         dev = "/sys/bus/pci/devices/0000:00:02.0"
         cfg = f"{dev}/config"
         r0 = f"/resource_peek {dev}/resource0"

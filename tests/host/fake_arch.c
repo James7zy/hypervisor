@@ -237,3 +237,8 @@ void vm_arch_reset(struct vm *m)
 {
     (void)m;
 }
+
+bool vm_arch_pmu_ok(void)
+{
+    return true;
+}

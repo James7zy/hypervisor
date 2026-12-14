@@ -133,7 +133,7 @@ static void test_affinity(void)
                                        "256", "3,2x", "0,1,2,3,4,5,6,7,8" };
 
     last_cmd = 0;
-    TEST_ASSERT(vm_set_affinity(&ctx, "3,2", 1) == -ENOSYS && last_cmd == 0);
+    TEST_ASSERT(vm_set_affinity(&ctx, "3,2", HV_HSM_AFFINITY_RT) == -ENOSYS && last_cmd == 0);
     ctx.abi_minor = 8;
     for (unsigned i = 0; i < sizeof(bad) / sizeof(bad[0]); i++)
         TEST_ASSERT(vm_set_affinity(&ctx, bad[i], 0) == -EINVAL && last_cmd == 0);
@@ -141,10 +141,13 @@ static void test_affinity(void)
     TEST_ASSERT(vm_set_affinity(&ctx, "3,2", 0) == -EBUSY && last_cmd == HV_HSM_IOCTL_VM_SET_AFFINITY);
     aff_rc = 0;
     TEST_ASSERT(ctx.nr_vcpus == 0U);                /* refused: the configuration's count */
-    TEST_ASSERT(vm_set_affinity(&ctx, "3,2", 1) == 0 && last_cmd == HV_HSM_IOCTL_VM_SET_AFFINITY);
+    TEST_ASSERT(vm_set_affinity(&ctx, "3,2", HV_HSM_AFFINITY_RT) == 0 && last_cmd == HV_HSM_IOCTL_VM_SET_AFFINITY);
     TEST_ASSERT(ctx.nr_vcpus == 2U);                /* the guest's tree describes two */
     TEST_ASSERT(last_aff.vmid == 2 && last_aff.nr_vcpus == 2 && last_aff.pcpus == 0x0203 &&
                 last_aff.flags == HV_HSM_AFFINITY_RT && last_aff.pad == 0);
+    /* the flags go through as given: the PMU with real-time (--pmu) */
+    TEST_ASSERT(vm_set_affinity(&ctx, "3,2", HV_HSM_AFFINITY_RT | HV_HSM_AFFINITY_PMU) == 0 &&
+                last_aff.flags == (HV_HSM_AFFINITY_RT | HV_HSM_AFFINITY_PMU));
     TEST_ASSERT(vm_set_affinity(&ctx, "0,1,2,3,4,5,6,255", 0) == 0 && last_aff.nr_vcpus == 8 &&
                 last_aff.pcpus == 0xFF06050403020100ULL && last_aff.flags == 0 &&
                 ctx.nr_vcpus == 8U);
