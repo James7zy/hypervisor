@@ -3,6 +3,8 @@
  * fake arch hooks that take real resources -- pages from a pg_pool for the
  * "second-stage tables", bits of a bitmap for the "VM identifier" -- so a
  * missing or unpaired hook call shows up as a leak. */
+#include <pthread.h>
+#include <time.h>
 #include <setjmp.h>
 #include <string.h>
 #include <vm.h>
@@ -375,6 +377,15 @@ static void affinity_case(void)
     TEST_ASSERT(vm_destroy(v3) == VM_LC_OK);
 }
 
+static int stop_done;
+
+static void *stop_thread(void *arg)
+{
+    vm_guest_stop(arg, VM_LIFELINE_GUEST_RESET);   /* boot_len 0: a lifeline only, no system off */
+    __atomic_store_n(&stop_done, 1, __ATOMIC_RELEASE);
+    return NULL;
+}
+
 int main(void)
 {
     int rc;
@@ -526,6 +537,27 @@ int main(void)
     m->vcpu[1].state = VCPU_RUNNING;
     vm_guest_stop(m, VM_LIFELINE_GUEST_OFF);
     TEST_ASSERT(n_kick == 2 && last_kick == 0 && m->lifeline == (4U << 8 | VM_LIFELINE_GUEST_OFF));
+    TEST_ASSERT(m->stopping == 1U && m->vcpu[0].on_claim == 0U && m->vcpu[1].on_claim == 0U);
+
+    /* a sibling's CPU_ON holds vCPU1's claim: the stop waits for it, then
+     * stops the vCPU that CPU_ON started */
+    {
+        pthread_t th;
+
+        m->vcpu[0].state = VCPU_BLOCKED;            /* the stop's progress: OFF once past it */
+        m->vcpu[1].state = VCPU_OFF;
+        m->vcpu[1].on_claim = 1U;
+        __atomic_store_n(&stop_done, 0, __ATOMIC_RELEASE);
+        TEST_ASSERT(pthread_create(&th, NULL, stop_thread, m) == 0);
+        while (__atomic_load_n(&m->vcpu[0].state, __ATOMIC_ACQUIRE) != VCPU_OFF)
+            ;
+        nanosleep(&(struct timespec){ .tv_nsec = 50000000 }, NULL);
+        TEST_ASSERT(__atomic_load_n(&stop_done, __ATOMIC_ACQUIRE) == 0);
+        __atomic_store_n(&m->vcpu[1].state, VCPU_ON_PENDING, __ATOMIC_RELEASE);
+        __atomic_store_n(&m->vcpu[1].on_claim, 0U, __ATOMIC_RELEASE);
+        TEST_ASSERT(pthread_join(th, NULL) == 0);
+        TEST_ASSERT(stop_done == 1 && m->vcpu[1].state == VCPU_OFF && m->vcpu[1].on_claim == 0U);
+    }
 
     /* a VM that keeps its boot image is rebooted from it, by
      * vCPU0's pCPU (pCPU0) once every pCPU of it confirmed the pause. */
@@ -596,6 +628,7 @@ int main(void)
     m->vcpu[0].state = VCPU_RUNNING;
     vm_guest_stop(m, VM_LIFELINE_GUEST_RESET);
     TEST_ASSERT(vm_reset(m) == VM_LC_OK && !m->restart);
+    TEST_ASSERT(m->stopping == 0U);                 /* a reset VM's vCPUs may start again */
     TEST_ASSERT(vm_start(m) == VM_LC_OK);
     m->vcpu[0].state = VCPU_RUNNING;
     vm_guest_stop(m, VM_LIFELINE_GUEST_RESET);

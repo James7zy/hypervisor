@@ -141,6 +141,14 @@ static void directed(void)
                 kicks == 0U && t->on_claim == 1U);
     t->on_claim = 0U;
 
+    /* the VM is stopping (vm_guest_stop): no vCPU starts, the claim is
+     * given back */
+    vm[1].stopping = 1U;
+    TEST_ASSERT(call(1, 0, PSCI_CPU_ON_64, 1, 0x1000, 7) == PSCI_RET_INTERNAL_FAILURE);
+    TEST_ASSERT(t->state == VCPU_OFF && t->regs.elr_el2 == 0ULL && enq[1][1] == 0U &&
+                kicks == 0U && t->on_claim == 0U);
+    vm[1].stopping = 0U;
+
     /* CPU_ON of an OFF vCPU: a warm-reset register file, queued and kicked once */
     for (u32 k = 0; k < 31U; k++)
         t->regs.x[k] = 0xDEAD0000ULL + k;

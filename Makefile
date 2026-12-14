@@ -883,7 +883,7 @@ $(BUILD_DIR)/host/vm_lifecycle_test: tests/host/vm_lifecycle_test.c \
     hypervisor/common/io/io_req.c hypervisor/common/vm/vcpu_state.c \
     hypervisor/include/vm.h hypervisor/include/pgpool.h tests/host/host_test.h
 	@mkdir -p $(dir $@)
-	$(HOST_CC) $(HOST_TEST_CFLAGS) -Ihypervisor/arch/x86/include -DCONFIG_NR_CPUS=4 \
+	$(HOST_CC) $(HOST_TEST_CFLAGS) -Ihypervisor/arch/x86/include -pthread -DCONFIG_NR_CPUS=4 \
 	    -DCONFIG_NR_VMS=4 -DVM_SCRUB_CHUNK=640 -o $@ tests/host/vm_lifecycle_test.c \
 	    hypervisor/common/vm/vm_lifecycle.c hypervisor/common/mm/pgpool.c \
 	    hypervisor/common/io/io_req.c hypervisor/common/vm/vcpu_state.c
