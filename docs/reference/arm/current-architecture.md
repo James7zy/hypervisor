@@ -168,7 +168,10 @@
 > 超出数量的槽永远 OFF，guest 看不到对应的重分发器帧、PSCI 目标和 ITS 集合目标；`HC_VM_SET_AFFINITY` 的
 > `a3` 可以给出 1..容量。容量为 4，板级配置都是 2；DM 启动的 VM 可以用 `--cpu_affinity` 给出至多 4 个，DM 按个数
 > 生成设备树的 CPU 节点。PSCI CPU_ON 先用 CAS 认领目标（`vcpu.on_claim`），两个兄弟 vCPU 同时 CPU_ON 同一目标时
-> 只有一个写它的寄存器。见 [spec](../../superpowers/specs/2026-12-13-per-vm-vcpu-count.md)。
+> 只有一个写它的寄存器（x86 的 SIPI 同样）。guest 自己停机时（`vm_guest_stop`）先置 `vm.stopping`，再逐个在认领下把
+> vCPU 置 OFF：正在进行的 CPU_ON / SIPI 先做完、随之被停，之后的认领者看到标志就拒绝；`vcpus_off` 清除标志。
+> 见 [spec](../../superpowers/specs/2026-12-13-per-vm-vcpu-count.md) 与
+> [停机与启动的竞争](../../superpowers/specs/2026-12-13-vm-stop-start-claim.md)。
 > - 校验（`affinity_check`）：设置时查一次，start 时再查一次，由 `affinity_lock` 串行。
 >   拒绝：超出范围、Service VM 的 pCPU、RT VM 的 pCPU、RT 与任何其他 VM 共用 pCPU、不在 CREATED 状态。
 > - 实时 VM 的 vCPU 各自独占一个 pCPU，`sched_loop` 不为它设 10 ms 量子。仍是同一个调度器，没有 noop 调度器。
