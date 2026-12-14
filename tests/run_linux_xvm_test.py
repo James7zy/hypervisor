@@ -1576,18 +1576,41 @@ def run(log):
         # VM2 with four vCPUs, two on each of pCPUs 2 and 3: the DM's tree
         # has as many CPUs as --cpu_affinity names, and the guest brings
         # all four up through PSCI CPU_ON (a CPU is online once it ran).
+        # Its NIC is on the Service VM's vhost-net: the frames of a ping
+        # each way pass vhost, not the DM, which only forwards vhost's
+        # completions as interrupts.
         q.command(f"/hyper-dm --vmid 2 --kernel /vm2/Image --ramdisk /vm2/initrd.cpio.gz --bootargs '{VM2_ARGS}' "
-                  "--cpu_affinity 2,3,2,3 > /tmp/dm5.log 2>&1 & echo $! > /tmp/dm5.pid")
+                  "--vnet tap0,vhost --cpu_affinity 2,3,2,3 > /tmp/dm5.log 2>&1 & echo $! > /tmp/dm5.pid")
+        tap = q.command("for i in 1 2 3 4 5; do ip link show tap0 >/dev/null 2>&1 && break; "
+                        "sleep 1; done; ip link set tap0 up && ip addr add 10.0.2.1/24 dev tap0 "
+                        "&& echo tap0-ok || cat /tmp/dm5.log", timeout=20)
+        assert "tap0-ok" in tap, tap
         vm2_shell(q)
         online = q.command("cat /sys/devices/system/cpu/online").strip()
         assert online == "0-3", online
+        # no console on this VM2: its init loaded no virtio core either
+        png5 = q.command("insmod /virtio.ko && insmod /virtio_ring.ko && insmod /virtio_mmio.ko && "
+                         "insmod /failover.ko && insmod /net_failover.ko && insmod /virtio_net.ko && "
+                         "ip addr add 10.0.2.2/24 dev eth0 && ip link set eth0 up && "
+                         "ping -c 3 -W 3 10.0.2.1", timeout=40)
+        assert re.search(r"3 packets transmitted, 3 packets received", png5), png5
+        q.focus(0)
+        png5 = q.command("ping -c 3 -W 3 10.0.2.2", timeout=40)
+        assert re.search(r"3 packets transmitted, 3 packets received", png5), png5
+        q.focus(2)
         q.send("poweroff -f\n")
         q.wait(r"^\[hv\] PSCI: VM2 SYSTEM_OFF - stopping all vCPUs\n", 30)
         q.focus(0)
         dm5 = q.command("wait $(cat /tmp/dm5.pid); echo rc=$?; cat /tmp/dm5.log", timeout=30)
         dm5 = dm5.splitlines()
         assert "rc=0" in dm5 and "dm: vm2 affinity 2,3,2,3" in dm5 and "dm: vm2 destroyed" in dm5, dm5
-        print(f"VM2 with four vCPUs on pCPUs 2,3,2,3: CPUs {online} online, powered off", flush=True)
+        assert "dm: vm2 nic tap0 on vhost-net" in dm5 and "dm: vm2 net tx 0 rx 0 dropped 0" in dm5, dm5
+        vh5 = [re.fullmatch(r"dm: vm2 net notify io_req 0 ioeventfd 0 irqfd (\d+)", l) for l in dm5]
+        vh5 = [int(m.group(1)) for m in vh5 if m]
+        assert len(vh5) == 1 and vh5[0] > 0, dm5
+        print(f"VM2 with four vCPUs on pCPUs 2,3,2,3: CPUs {online} online; ping 3/3 both ways over "
+              f"vhost-net (DM moved 0 frames, read 0 kicks, raised {vh5[0]} interrupts); powered off",
+              flush=True)
         # the hypervisor scanned the PCIe bus and placed the
         # edu's BAR; the Service VM has no PCI at all -- no node in its tree,
         # nothing in its Stage-2 -- so nothing of the function it gives away.

@@ -43,7 +43,7 @@ static void t_reset(void *dev)
 }
 static void t_apply(void *dev, uint64_t caps) { (void)dev; applied++; applied_caps = caps; }
 
-static const struct virtio_transport tr = { t_notify };
+static const struct virtio_transport tr = { t_notify, NULL };
 static struct virtio_ops ops = { .name = "vtest", .nvq = 1, .reset = t_reset,
                                  .apply_features = t_apply };
 static struct virtio_base base;
