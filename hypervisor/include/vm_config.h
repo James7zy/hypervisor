@@ -48,6 +48,12 @@ struct vm_config {
      * for it). A post-launched VM's is vm_set_affinity's; a static one's
      * pCPUs vm_init checks. */
     bool      rt;
+    /* The PMU passed through (ACRN's PMU passthrough for an RTVM): a
+     * real-time VM only, whose pCPUs nothing else runs on, on a CPU that
+     * has one (vm_arch_pmu_ok). A static VM's is the board's
+     * (vm_arch_create refuses it otherwise); a post-launched VM's comes
+     * with its rt from vm_set_affinity. */
+    bool      pmu;
     /* ADR-0038 (2026-12-04 amendment), post-launched VMs only: the second
      * window MAP may target besides RAM -- the PCI MMIO window the device
      * model declares (vm_set_mmio_window) before the VM starts, for the

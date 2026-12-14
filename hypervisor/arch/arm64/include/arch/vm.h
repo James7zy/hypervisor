@@ -190,7 +190,7 @@ struct vcpu_arch {
 void vcpu_arch_run_asm(struct vcpu *v);
 
 struct vm;
-/* the VM has the PMU passed through: configured with it and real-time */
+/* the VM has the PMU passed through: given it and real-time */
 bool vm_arch_pmu(const struct vm *m);
 
 /* Hypervisor callee-saved context, saved by vcpu_arch_run_asm and restored by

@@ -210,11 +210,13 @@ int  vm_create(struct vm *m, const struct vm_config *cfg);
 int  vm_start(struct vm *m);
 /* the device model's affinity for a CREATED post-launched VM --
  * its n vCPUs (1..VCPUS_PER_VM, its nr_vcpus from now), vCPU i on pCPU
- * pcpu[i] -- and whether it is real-time (vm_config.rt); create puts back
+ * pcpu[i] -- whether it is real-time (vm_config.rt), and whether it has the
+ * PMU passed through (vm_config.pmu, real-time only); create puts back
  * the board's. VM_LC_EPERM: not post-launched; VM_LC_EINVAL: not CREATED,
- * n out of range, a pCPU out of range, or real-time naming one pCPU twice; VM_LC_EBUSY: a pCPU of the Service VM or of a real-time VM,
+ * n out of range, a pCPU out of range, real-time naming one pCPU twice, or
+ * the PMU without real-time or without a PMU (vm_arch_pmu_ok); VM_LC_EBUSY: a pCPU of the Service VM or of a real-time VM,
  * or (real-time) one any other VM is affined to. */
-int  vm_set_affinity(struct vm *m, const u8 pcpu[VCPUS_PER_VM], u32 n, bool rt);
+int  vm_set_affinity(struct vm *m, const u8 pcpu[VCPUS_PER_VM], u32 n, bool rt, bool pmu);
 /* ADR-0038 amendment: the device model's PCI MMIO window for a CREATED
  * post-launched VM (vm_config.mmio_base / mmio_size; size 0 drops it);
  * create puts back the board's, none. The caller checked alignment and
@@ -264,6 +266,8 @@ int vm_arch_destroy(struct vm *m);
  * firmware's state for it -- back to a fresh boot's: vm_reset only (destroy
  * is vm_arch_destroy's), under m->lc_lock with no vCPU of m running. */
 void vm_arch_reset(struct vm *m);
+/* The CPU has a PMU a real-time VM may be given (vm_config.pmu). */
+bool vm_arch_pmu_ok(void);
 /* Drop a vCPU's arch state so it can be reset again (registers, timers,
  * FP; the arch may defer the rest to the vCPU's next fresh load), under
  * m->lc_lock with the vCPU not running. */

@@ -141,7 +141,7 @@ static int affinity_check(const struct vm *m, const u8 pcpu[VCPUS_PER_VM], u32 n
     return VM_LC_OK;
 }
 
-int vm_set_affinity(struct vm *m, const u8 pcpu[VCPUS_PER_VM], u32 n, bool rt)
+int vm_set_affinity(struct vm *m, const u8 pcpu[VCPUS_PER_VM], u32 n, bool rt, bool pmu)
 {
     int rc;
 
@@ -149,12 +149,14 @@ int vm_set_affinity(struct vm *m, const u8 pcpu[VCPUS_PER_VM], u32 n, bool rt)
         return VM_LC_EPERM;
     spin_lock(&affinity_lock);
     vm_lc_lock(m);
-    rc = m->lc != VM_LC_CREATED ? VM_LC_EINVAL : affinity_check(m, pcpu, n, rt);
+    rc = (m->lc != VM_LC_CREATED || (pmu && (!rt || !vm_arch_pmu_ok()))) ? VM_LC_EINVAL :
+         affinity_check(m, pcpu, n, rt);
     if (rc == VM_LC_OK) {
         for (u32 i = 0; i < (u32)VCPUS_PER_VM; i++)
             launch_cfg[m->id].vcpu_pcpu[i] = pcpu[i];
         launch_cfg[m->id].nr_vcpus = (u8)n;
         launch_cfg[m->id].rt = rt;
+        launch_cfg[m->id].pmu = pmu;
         ptdev_reset_vm(m);      /* its passthrough lines follow it */
     }
     vm_lc_unlock(m);

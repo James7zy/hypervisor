@@ -21,7 +21,7 @@
  * major, numbers, argument and return encodings and error codes never
  * change; a new call bumps the minor. */
 #define HC_VERSION_MAJOR 1U
-#define HC_VERSION_MINOR 11U  /* 1.1: peer RAM window (ADR-0036); 1.2: VM lifecycle (ADR-0037);
+#define HC_VERSION_MINOR 12U  /* 1.1: peer RAM window (ADR-0036); 1.2: VM lifecycle (ADR-0037);
                                  1.3: port I/O io_reqs;
                                  1.4: interrupt injection throttle;
                                  1.5: trace and log buffers;
@@ -33,7 +33,8 @@
                                       for MAP (ADR-0038 amendment);
                                  1.10: INJECT_MSI dispatched;
                                  1.11: no new call -- INJECT_MSI delivers on
-                                       x86 too */
+                                       x86 too;
+                                 1.12: VM_SET_AFFINITY's PMU flag */
 
 /*
  * Caller classes a table entry can require. Every VM is HC_ROLE_ANY; the
@@ -212,13 +213,14 @@ static s64 hc_vm_set_affinity(struct vm *caller, const u64 a[5], u64 *ret)
     target = vm_arg_target(caller, a[0], &err);
     if (target == NULL)
         return err;
-    if (a[2] > (u64)VCPUS_PER_VM || (a[3] & ~HC_AFFINITY_RT) != 0U ||
+    if (a[2] > (u64)VCPUS_PER_VM || (a[3] & ~(HC_AFFINITY_RT | HC_AFFINITY_PMU)) != 0U ||
         (a[1] >> (8U * a[2])) != 0U)
         return HC_EINVAL;
     for (u32 i = 0; i < (u32)VCPUS_PER_VM; i++)
         pcpu[i] = (u8)(a[1] >> (8U * i));
     return lc_to_hc(vm_set_affinity(target, pcpu, (u32)a[2],
-                                    (a[3] & HC_AFFINITY_RT) != 0U));
+                                    (a[3] & HC_AFFINITY_RT) != 0U,
+                                    (a[3] & HC_AFFINITY_PMU) != 0U));
 }
 
 /* ADR-0038 amendment (Service VM only, table roles): where MAP may put

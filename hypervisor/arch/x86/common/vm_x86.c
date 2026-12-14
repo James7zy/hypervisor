@@ -224,6 +224,12 @@ void vm_arch_reset(struct vm *m)
     (void)m;
 }
 
+/* no PMU passthrough on x86 yet */
+bool vm_arch_pmu_ok(void)
+{
+    return false;
+}
+
 void vm_arch_dev_quiesce(struct vm *m)
 {
     cf8[m->id] = 0;

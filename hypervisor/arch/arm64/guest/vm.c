@@ -70,18 +70,11 @@ int vm_arch_create(struct vm *m)
 
     /* a passed-through PMU is not switched: only a real-time VM, whose
      * pCPUs nothing else runs on, may have it (vm_arch_pmu checks again
-     * at use: a post-launched VM's rt is set after this), and only an
-     * architected one with counters (HPMN 0 needs FEAT_HPMN0) */
-    if (a->pmu) {
-        u64 ver = DFR0_PMUVER(SYSREG_READ(ID_AA64DFR0_EL1));
-        const char *why = !m->config->rt ? "not real-time" :
-                          (ver == 0ULL || ver == 0xFULL) ? "no PMUv3" :
-                          PMCR_N(SYSREG_READ(PMCR_EL0)) == 0ULL ? "no counters" : NULL;
-
-        if (why != NULL) {
-            printk("[hv] VM%u: PMU refused (%s)\n", (unsigned)m->id, why);
-            return -1;
-        }
+     * at use) -- a static VM's from its board config */
+    if (m->config->pmu && (!m->config->rt || !vm_arch_pmu_ok())) {
+        printk("[hv] VM%u: PMU refused (%s)\n", (unsigned)m->id,
+               !m->config->rt ? "not real-time" : "no PMUv3 counters");
+        return -1;
     }
     vgic_vm_init(m);
     rc = stage2_init(m);
@@ -301,15 +294,28 @@ void vdebug_restore(const struct vdebug *d)
     __asm__ volatile("isb");
 }
 
+/* an architected PMUv3 with event counters (HPMN 0 needs FEAT_HPMN0);
+ * PMCR_EL0 is read only once PMUVer says it exists.
+ * shortcut: checked on the calling pCPU (the Service VM's for a
+ * post-launched VM), so every pCPU is taken to have the same PMU -- true
+ * of QEMU and RK3588 (A55 and A76: PMUv3, 6 counters); record it per pCPU
+ * at CPU init if a board's cores differ. */
+bool vm_arch_pmu_ok(void)
+{
+    u64 ver = DFR0_PMUVER(SYSREG_READ(ID_AA64DFR0_EL1));
+
+    return ver != 0ULL && ver != 0xFULL && PMCR_N(SYSREG_READ(PMCR_EL0)) != 0ULL;
+}
+
 bool vm_arch_pmu(const struct vm *m)
 {
-    return m->config->arch.pmu && m->config->rt;
+    return m->config->pmu && m->config->rt;
 }
 
 /* this vCPU's MDCR_EL2: debug registers trapped (vdebug.c), and the PMU
  * too unless its VM has it passed through; that VM gets every counter
- * (HPMN = PMCR_EL0.N, read only where vm_arch_create saw a PMUv3: it is
- * UNDEFINED without one) and no event counting at EL2 where PMUv3p1 can
+ * (HPMN = PMCR_EL0.N, read only for a VM that vm_arch_pmu_ok let have
+ * the PMU -- vm_arch_create or vm_set_affinity: it is UNDEFINED without one) and no event counting at EL2 where PMUv3p1 can
  * say so.
  * shortcut: the guest still sees some of its own pCPU's EL2 time: without
  * PMUv3p1 (QEMU cortex-a72) an event type with NSH set counts EL2, and
