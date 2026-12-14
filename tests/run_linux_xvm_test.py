@@ -665,12 +665,16 @@ def run(log):
         # the DM's NIC for VM2 sits on tap0, which the DM creates;
         # the Service VM brings it up with its own address.
         q.command("insmod /tun.ko")
-        # the Service VM's kernel carries vhost-net: its modules load and
-        # its device opens (the DM may hand a NIC's rings to it).
+        # the Service VM's kernel carries vhost-net and vhost-vsock: their
+        # modules load and their devices open (the DM may hand a NIC's or
+        # a socket device's rings to them).
         vh = q.command("insmod /vhost_iotlb.ko && insmod /vhost.ko && insmod /vhost_net.ko && "
-                       ": <>/dev/vhost-net && echo vhost-net-ok")
-        assert vh.strip().endswith("vhost-net-ok"), vh
-        print("Service VM: vhost-net loaded, /dev/vhost-net opens", flush=True)
+                       "insmod /vsock.ko && insmod /vmw_vsock_virtio_transport_common.ko && "
+                       "insmod /vhost_vsock.ko && : <>/dev/vhost-net && : <>/dev/vhost-vsock && "
+                       "echo vhost-ok")
+        assert vh.strip().endswith("vhost-ok"), vh
+        print("Service VM: vhost-net and vhost-vsock loaded, /dev/vhost-net and /dev/vhost-vsock open",
+              flush=True)
         # the log collector runs in the background through VM2's
         # life; its messages are checked after VM2 powers off.
         q.command("mkdir -p /tmp/hvlog && "
