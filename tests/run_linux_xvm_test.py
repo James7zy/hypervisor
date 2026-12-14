@@ -1139,6 +1139,13 @@ def run(log):
         irq5 = re.search(r"^\s*\d+:\s+(\d+)\s+(\d+)\s+GICv3\s+100\s+Edge\s+virtio3$",
                          q.command("cat /proc/interrupts"), re.M)
         assert irq5 is not None and int(irq5.group(1)) + int(irq5.group(2)) > 0, irq5
+        # VM2's USB stack loads; no bus yet (no host controller).
+        usb2 = q.command("insmod /usb-common.ko && insmod /nls_base.ko && insmod /usbcore.ko && "
+                         "insmod /xhci-hcd.ko && insmod /xhci-pci.ko && insmod /hid.ko && "
+                         "insmod /usbhid.ko && insmod /hid-generic.ko && "
+                         "ls /sys/bus/usb/devices | wc -l && echo usb-ok").split()
+        assert usb2[-2:] == ["0", "usb-ok"], usb2
+        print("VM2: USB core, xHCI and HID modules loaded, no USB bus", flush=True)
         # VM2's input device is the DM's virtio-input on line 101
         # (slot 4): the Service VM device's name, ids, properties and
         # capabilities, the DM's serial, and ABS_X's info.
