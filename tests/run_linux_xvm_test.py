@@ -86,7 +86,7 @@ def reply_pattern(token):
 
 
 # pt DMA and INTx: VM2's edu copies through its own RAM and is refused the
-# Service VM's kernel (BOARD_LINUX_IMAGE_PA), each of its 4 transfers
+# Service VM's kernel (0x80080000, inside its Image), each of its 4 transfers
 # raising INTA -- SPI 5 (INTID 37) on the host and, by the DM's
 # interrupt-map, in VM2.
 EDU_DMA_OK = ["edu_dma: 0000:00:02.0 irq {}", "edu_dma: own RAM copy ok",
@@ -433,6 +433,13 @@ def run(log):
             # masked by the priority mask -- only an NMI's priority gets in.
             assert "Pseudo-NMIs enabled" in q.command("dmesg | grep 'Pseudo-NMIs'; true"), \
                 f"vm{vm} without pseudo-NMI"
+            # its Image loaded 2 MB aligned (booting.rst, text_offset 0):
+            # no firmware-bug warning; the first boot line proves the log
+            # still reaches back that far.
+            early = q.command("dmesg | grep -E 'Booting Linux|Kernel image misaligned'; true")
+            assert "Booting Linux" in early and "Kernel image misaligned" not in early, \
+                f"vm{vm} Image not 2 MB aligned: {early.strip()}"
+            print(f"vm{vm}: Image 2 MB aligned, no misaligned warning", flush=True)
             q.command("insmod /pnmi_test.ko; sleep 4; true", timeout=40)
             log = q.command("dmesg | sed -n '/pnmi_test: from/,$p'", timeout=30)
             # a hypervisor printk can land between the dump's lines
