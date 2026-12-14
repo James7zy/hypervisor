@@ -1,0 +1,7 @@
+Hello from EL2
+SVM: launching VMID=
+SVM HVC: done (x1=0x10001)
+SVM: VM1 sees PMUVer
+SVM: VM1 PMU as reset: N counters, all stopped, cycles zero
+SVM: VM1 cycle counter counts, event counter 0 saw 5 SW_INCR
+SVM: VM1 vCPU1 started again finds its PMU as reset

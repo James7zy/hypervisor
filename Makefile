@@ -80,6 +80,10 @@ ifeq ($(HV_GUEST),svm)
 CFLAGS += -DCONFIG_GUEST_SVM=1
 else ifeq ($(HV_GUEST),svm_dual)
 CFLAGS += -DCONFIG_GUEST_SVM=1 -DCONFIG_NR_VMS=2
+else ifeq ($(HV_GUEST),svm_pmu)
+# svm_dual with VM1 a real-time VM that has the PMU passed through
+# (vm_configs.c): test-qemu-pmu only.
+CFLAGS += -DCONFIG_GUEST_SVM=1 -DCONFIG_NR_VMS=2 -DCONFIG_SVM_PMU=1
 else ifeq ($(HV_GUEST),svm_tee_clients)
 # svm_dual with VM1 a TEE client (vm_configs.c): the OP-TEE two-client
 # check, under TF-A + OP-TEE only (test-svm-tee-clients-build).
@@ -163,7 +167,7 @@ else ifeq ($(HV_GUEST),linux_smmu)
 CFLAGS += -DCONFIG_NR_VMS=3 -DCONFIG_ARM_SMMUV3=1 -DCONFIG_IOMMU_POOL_PAGES=80 \
           -DCONFIG_PGTABLE_POOL_PAGES=192 -DCONFIG_GUEST_PSEUDO_NMI=1
 else
-$(error HV_GUEST must be 'linux', 'linux_smmu', 'linux_tee_clients', 'svm', 'svm_dual', 'svm_tee_clients', 'svm_ctxsw', 'svm_xvm', 'svm_xvm2', 'svm_s2perm', 'svm_carveout', 'svm_serror', 'svm_wx', 'svm_fwb', 'svm_ptdev', 'svm_smmu', 'svm_x86', 'svm_x86_pt' or 'svm_x86_wx')
+$(error HV_GUEST must be 'linux', 'linux_smmu', 'linux_tee_clients', 'svm', 'svm_dual', 'svm_pmu', 'svm_tee_clients', 'svm_ctxsw', 'svm_xvm', 'svm_xvm2', 'svm_s2perm', 'svm_carveout', 'svm_serror', 'svm_wx', 'svm_fwb', 'svm_ptdev', 'svm_smmu', 'svm_x86', 'svm_x86_pt' or 'svm_x86_wx')
 endif
 
 ASFLAGS := -g
@@ -209,7 +213,7 @@ SVM_CFLAGS := -ffreestanding -nostdlib -nostartfiles -fno-pic -fno-pie \
               -Wall -Wextra -Werror -O2 -g -Ihypervisor/include
 # Bare-metal SVM test guests: one shared runtime, one binary per case
 # (tests/svm/cases/<case>.c -> $(BUILD_DIR)/svm/svm-<case>.bin).
-SVM_CASES  := basic release sysoff sysoff_peer vtimer wfi vgicfuzz vm1 traps psci ctxsw preempt hcall s2fault mmio_isv0 mmio_isv0_mmu mmio_isv0_hold pause_confirm pause_smp pause_timer pause_dual pause_fault ioreq mmio_fwd serror survivor lifecycle mmio_pt smmu smmu_unassigned throttle sbuf bench bench_ctxsw regtrap setway mops tee tee_clients debug undef
+SVM_CASES  := basic release sysoff sysoff_peer vtimer wfi vgicfuzz vm1 traps psci ctxsw preempt hcall s2fault mmio_isv0 mmio_isv0_mmu mmio_isv0_hold pause_confirm pause_smp pause_timer pause_dual pause_fault ioreq mmio_fwd serror survivor lifecycle mmio_pt smmu smmu_unassigned throttle sbuf bench bench_ctxsw regtrap setway mops tee tee_clients debug undef pmu
 SVM_BINS   := $(SVM_CASES:%=$(BUILD_DIR)/svm/svm-%.bin)
 SVM_COMMON := tests/svm/svm_lib.c tests/svm/svm_vectors.S
 
@@ -217,7 +221,7 @@ HOST_CC    := cc
 
 .PHONY: all run clean defconfig menuconfig help svm check-offsets host-test check-arch-boundary irqinj \
 	test-svm-build test-svm-dual-build test-svm-tee-clients-build test-qemu test-qemu-vtimer \
-	test-qemu-traps test-qemu-setway test-qemu-regtrap test-qemu-mops test-qemu-fgt test-qemu-undef test-qemu-tee test-qemu-debug test-qemu-psci test-qemu-dual test-qemu-shell \
+	test-qemu-traps test-qemu-setway test-qemu-regtrap test-qemu-mops test-qemu-fgt test-qemu-undef test-qemu-tee test-qemu-debug test-qemu-psci test-qemu-dual test-qemu-pmu test-qemu-shell \
 	test-qemu-ctxsw test-qemu-preempt test-qemu-hcall test-qemu-ioreq test-qemu-mmio-fwd test-qemu-pause-confirm \
 	test-qemu-pause-confirm-xvm2 test-qemu-hcall-xvm2 test-qemu-lifecycle test-qemu-lifecycle-xvm2 test-qemu-pause-smp \
 	test-qemu-pause-timer test-qemu-pause-dual test-qemu-pause-fault \
@@ -1616,6 +1620,17 @@ test-qemu-sysoff: test-svm-dual-build
 	SVM_FORBID=tests/svm/expect/sysoff-forbid.txt SVM_EXPECT_EXIT=1 \
 	sh tests/run_svm_test.sh tests/svm/expect/sysoff.txt
 
+# VM1 real-time with the PMU passed through (pmu.c); cortex-a76 has
+# PMUv3p1, so HPMD is set too.
+TEST_PMU_BUILD_DIR := build/test-svm-pmu
+
+test-qemu-pmu:
+	$(MAKE) BUILD_DIR=$(TEST_PMU_BUILD_DIR) HV_GUEST=svm_pmu all svm
+	LINUX_IMAGE= HYPERVISOR_ELF=$(TEST_PMU_BUILD_DIR)/hypervisor.elf \
+	SVM_BIN=$(TEST_PMU_BUILD_DIR)/svm/svm-basic.bin \
+	SVM_BIN2=$(TEST_PMU_BUILD_DIR)/svm/svm-pmu.bin QEMU_EXTRA_ARGS="-cpu cortex-a76" \
+	sh tests/run_svm_test.sh tests/svm/expect/pmu.txt
+
 test-qemu-dual: test-svm-dual-build
 	LINUX_IMAGE= HYPERVISOR_ELF=$(TEST_DUAL_BUILD_DIR)/hypervisor.elf \
 	SVM_BIN=$(TEST_DUAL_BUILD_DIR)/svm/svm-basic.bin \
@@ -2198,7 +2213,7 @@ hsm-clean:
 	rm -f guest/hsm/*.ko guest/hsm/*.mod guest/hsm/*.mod.c \
 	      guest/hsm/.*.cmd guest/hsm/modules.order
 
-test: check-arch-boundary test-x86-stub check-offsets check-offsets-target test-qemu test-qemu-vtimer test-qemu-traps test-qemu-setway test-qemu-regtrap test-qemu-mops test-qemu-fgt test-qemu-undef test-qemu-tee test-qemu-mmio-isv0 test-qemu-mmio-isv0-mmu test-qemu-mmio-isv0-vm1 test-qemu-psci test-qemu-dual test-qemu-shell test-qemu-vspi test-qemu-irqinj test-qemu-ctxsw test-qemu-debug test-qemu-preempt test-qemu-xvm test-qemu-xvm2 test-qemu-hcall test-qemu-ioreq test-qemu-mmio-fwd test-qemu-pause-confirm test-qemu-pause-confirm-xvm2 test-qemu-hcall-xvm2 test-qemu-lifecycle test-qemu-lifecycle-xvm2 test-qemu-pause-smp test-qemu-pause-timer test-qemu-pause-dual test-qemu-pause-fault test-qemu-s2fault test-qemu-serror test-qemu-s2bounds test-qemu-carveout test-qemu-fwb test-qemu-mmio-pt test-qemu-s2perm test-qemu-release test-qemu-sysoff test-qemu-wfi test-qemu-vgicfuzz test-qemu-wx test-qemu-smmu test-qemu-throttle test-qemu-sbuf
+test: check-arch-boundary test-x86-stub check-offsets check-offsets-target test-qemu test-qemu-vtimer test-qemu-traps test-qemu-setway test-qemu-regtrap test-qemu-mops test-qemu-fgt test-qemu-undef test-qemu-tee test-qemu-mmio-isv0 test-qemu-mmio-isv0-mmu test-qemu-mmio-isv0-vm1 test-qemu-psci test-qemu-dual test-qemu-pmu test-qemu-shell test-qemu-vspi test-qemu-irqinj test-qemu-ctxsw test-qemu-debug test-qemu-preempt test-qemu-xvm test-qemu-xvm2 test-qemu-hcall test-qemu-ioreq test-qemu-mmio-fwd test-qemu-pause-confirm test-qemu-pause-confirm-xvm2 test-qemu-hcall-xvm2 test-qemu-lifecycle test-qemu-lifecycle-xvm2 test-qemu-pause-smp test-qemu-pause-timer test-qemu-pause-dual test-qemu-pause-fault test-qemu-s2fault test-qemu-serror test-qemu-s2bounds test-qemu-carveout test-qemu-fwb test-qemu-mmio-pt test-qemu-s2perm test-qemu-release test-qemu-sysoff test-qemu-wfi test-qemu-vgicfuzz test-qemu-wx test-qemu-smmu test-qemu-throttle test-qemu-sbuf
 
 # the performance baseline. NOT in `test` (ADR-0009): TCG timing is
 # no pass/fail. The oracle only guards against rot: each metric must print a

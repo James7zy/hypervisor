@@ -416,6 +416,26 @@ static void rt_case(void)
     rt_mode = false;
 }
 
+/* a static real-time VM's pCPUs are its own (vm_init halts otherwise) */
+static void rt_static_case(void)
+{
+    struct vm_config c[NR_VMS] = {
+        { .vcpu_pcpu = {0, 1}, .nr_vcpus = 2 },
+        { .vcpu_pcpu = {2, 3}, .nr_vcpus = 2, .rt = true },
+    };
+
+    TEST_ASSERT(!vm_rt_pcpu_shared(c, 0) && !vm_rt_pcpu_shared(c, 1));
+    c[1].vcpu_pcpu[1] = 1;                       /* with VM0's vCPU1 */
+    TEST_ASSERT(vm_rt_pcpu_shared(c, 1));
+    c[1].vcpu_pcpu[1] = 2;                       /* its own two vCPUs */
+    TEST_ASSERT(vm_rt_pcpu_shared(c, 1));
+    c[1].nr_vcpus = 1;                           /* the unused slot is no one's */
+    TEST_ASSERT(!vm_rt_pcpu_shared(c, 1));
+    c[1].nr_vcpus = 2;
+    c[1].load_order = VM_LOAD_POST_LAUNCHED;     /* vm_set_affinity's */
+    TEST_ASSERT(!vm_rt_pcpu_shared(c, 1));
+}
+
 /* once A is pinned elsewhere, this pCPU forgets it: A, RUNNING
  * on pCPU1, is neither yielded and queued here, nor saved, nor re-entered;
  * B runs next. */
@@ -495,6 +515,7 @@ int main(void)
     start_case();
     slice_case();
     rt_case();
+    rt_static_case();
     moved_case();
     restart_case();
     printf("scheduler %s (%d assertions)\n", tests_failed ? "FAIL" : "PASS", tests_run);
