@@ -158,7 +158,8 @@
      * root port's slot through the hypervisor's trapped ECAM (pt_pci.c):
      * BARs GPA = HPA in QEMU virt's 32-bit window, MSIs through the vITS,
      * no INTx (one behind a root port has none). The DM's tree for a
-     * real-time VM's function is the same. */
+     * real-time VM's function is the same but for its window, the DM
+     * layout's, which holds this one. */
     pcie@3f000000 {
         compatible = "pci-host-ecam-generic";
         device_type = "pci";
@@ -166,7 +167,7 @@
         #size-cells = <2>;
         bus-range = <0 0>;
         reg = <0x00000000 0x3f000000 0x00000000 0x00100000>;
-        ranges = <0x02000000 0x0 0x10000000 0x0 0x10000000 0x0 0x2f000000>;
+        ranges = <0x02000000 0x0 0x10000000 0x0 0x10000000 0x0 0x2eff0000>;
         msi-map = <0 &its 0 0x100>;
     };
 #endif
