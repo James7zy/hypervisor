@@ -7,6 +7,7 @@ SVM: launching VMID=
 [svm] CTLR reports the priority bits
 [svm] GICD_CTLR: ARE and DS read as one
 [svm] virtual timer armed
+[svm] vtimer held while PPI 27 is disabled from reset
 [svm] virtual timer IRQ received (INTID=27)
 [svm] RPR: 0xA0 in the handler
 [svm] EOImode=1: 3 timer and 3 SGI IRQs, each deactivated by DIR

@@ -39,8 +39,11 @@ unsigned long svm_smc(unsigned long x0, unsigned long x1);
 void svm_done(unsigned long result) __attribute__((noreturn));
 
 /* Point VBAR_EL1 at svm_vectors and enable the EL1 ICC_* interface with
- * Group-1 IRQs. PSTATE.I stays masked; the case unmasks when ready. */
+ * Group-1 IRQs, this vCPU's SGIs and its vtimer PPI 27 (_timer_off: PPI 27
+ * stays disabled, as it resets). PSTATE.I stays masked; the case unmasks
+ * when ready. */
 void svm_gic_el1_init(void);
+void svm_gic_el1_init_timer_off(void);
 
 /* sort the n CNTVCT-tick samples in place and print one line
  * "PERF <name> n=<n> min=<t> median=<t> p99=<t> freq=<CNTFRQ>" for

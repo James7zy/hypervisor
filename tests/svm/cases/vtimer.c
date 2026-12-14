@@ -3,11 +3,13 @@
  * SVM case "vtimer" (M2.5): hardware-forwarded virtual-timer injection.
  *
  * Flow: install the shared vectors and enable the ICC_* interface, arm the
- * EL1 virtual timer (CNTV_TVAL/CTL), unmask PSTATE.I, and wait. The timer PPI
- * (INTID 27) fires, is taken at EL2, and is hardware-forwarded back into this
- * guest's vGIC (ICH_LR0.HW=1). svm_irq_handler disarms the timer (dropping
- * the level-sensitive line), priority-drops (EOIR1) and deactivates (DIR) the
- * virtual INTID — releasing the physical INTID via the LR HW linkage.
+ * EL1 virtual timer (CNTV_TVAL/CTL), unmask PSTATE.I, and wait: PPI 27
+ * resets disabled, so nothing arrives until GICR_ISENABLER0 enables it.
+ * The timer PPI (INTID 27) fires, is taken at EL2, and is hardware-forwarded
+ * back into this guest's vGIC (ICH_LR0.HW=1). svm_irq_handler disarms the
+ * timer (dropping the level-sensitive line), priority-drops (EOIR1) and
+ * deactivates (DIR) the virtual INTID — releasing the physical INTID via
+ * the LR HW linkage.
  *
  * Then EOImode=1 (ICC_CTLR_EL1): EOIR only drops priority and the trapped
  * DIR must deactivate. Three more timer IRQs and three self-SGIs each need
@@ -147,7 +149,7 @@ void SVM_ENTRY _start(void)
 
     svm_puts("[svm] EL1 init\n");
 
-    svm_gic_el1_init();
+    svm_gic_el1_init_timer_off();
     svm_puts("[svm] GIC EL1 configured\n");
 
     unsigned long rpr, ctlr0;
@@ -171,6 +173,23 @@ void SVM_ENTRY _start(void)
 
     /* Unmask PSTATE.I so the forwarded virtual IRQ is taken. */
     __asm__ volatile("msr daifclr, #2");
+
+    /* PPI 27 resets disabled (GICR_ISENABLER0 reads 0): the firing timer
+     * is held, still high, until the guest enables it -- as a GIC does. */
+    {
+        unsigned long aff0, t0, t;
+        __asm__ volatile("mrs %0, mpidr_el1" : "=r"(aff0));
+        volatile unsigned int *rd0 = (volatile unsigned int *)
+            (0x080A0000UL + (aff0 & 0xFFUL) * 0x20000UL + 0x10000UL);
+
+        __asm__ volatile("isb; mrs %0, CNTVCT_EL0" : "=r"(t0));
+        do                                  /* three timer periods */
+            __asm__ volatile("isb; mrs %0, CNTVCT_EL0" : "=r"(t));
+        while (t - t0 < 3UL * (freq / 100UL));
+        if (g_timer == 0U && (rd0[0x100U / 4U] & (1U << VTIMER_INTID)) == 0U)
+            svm_puts("[svm] vtimer held while PPI 27 is disabled from reset\n");
+        rd0[0x100U / 4U] = 1U << VTIMER_INTID;              /* ISENABLER0 */
+    }
 
     while (g_timer == 0U)
         __asm__ volatile("wfi");

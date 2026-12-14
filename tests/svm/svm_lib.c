@@ -56,7 +56,7 @@ void svm_done(unsigned long result)
         __asm__ volatile("wfi");
 }
 
-void svm_gic_el1_init(void)
+static void gic_el1_init(unsigned int ppis)
 {
     extern char svm_vectors[];
 
@@ -85,8 +85,20 @@ void svm_gic_el1_init(void)
     while ((rd_base[0x14U / 4U] & 4U) != 0U)   /* until ChildrenAsleep reads 0 */
         ;
     rd[0x80U / 4U] = 0xFFFFU;       /* IGROUPR0: SGIs -> Group 1 */
-    rd[0x100U / 4U] = 0xFFFFU;      /* ISENABLER0: SGIs 0..15 enabled */
+    rd[0x100U / 4U] = 0xFFFFU | ppis;   /* ISENABLER0: SGIs 0..15 and `ppis` */
     __asm__ volatile("dsb sy; isb" ::: "memory");
+}
+
+/* the vtimer's PPI 27 enabled too, as Linux's timer driver does per CPU */
+void svm_gic_el1_init(void)
+{
+    gic_el1_init(1U << 27);
+}
+
+/* PPI 27 left as it resets, disabled */
+void svm_gic_el1_init_timer_off(void)
+{
+    gic_el1_init(0U);
 }
 
 static void put_field(const char *key, unsigned long v)
