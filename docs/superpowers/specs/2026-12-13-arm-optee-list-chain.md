@@ -31,6 +31,22 @@ OPTEE_MSG 的 NONCONTIG 内存参数由页表页描述：每页 511 个页地址
 - 六项门禁在 aa0e35d9 全部 rc=0；`optee-check.sh tee_clients` 通过；xtest2（两个 Linux VM 同时跑 xtest）两边都是 138 个用例 3 个失败（1006、1008、1016），38901 个子项 4 个失败，没有新增失败（12-11 基线另有 1033，插件框架，与本片无关，这次通过）。
 - gate-② 审查 PASS（按 R3）：4 条 minor 已改（长度上限与四张链的 host 用例、两处注释、风险等级与编号、多余空行）；改后只动了注释、测试与文档，重跑构建、host-test 与 `test-qemu-tee`。
 
+## 补充验证（2026-12-14）：hypervisor 内存负例与四张页表页的真实链
+
+只加测试，中介层不改。SVM 的 VM0 是 IPA = PA 的恒等映射（`0x40200000`，2 MB），hypervisor 映像就在它下面（PA
+`0x40080000`）。所以 guest 写出的地址如果被当成 PA 直接转发，安全世界拿到的就是 hypervisor 自己的内存。`tee`
+用例新增四条，plain QEMU（`test-qemu-tee`）与 TF-A + OP-TEE（`optee-check.sh tee`）都要求 `EBADADDR` 且 OP-TEE
+没有写返回值：
+
+- 页表项指向 hypervisor 映像；
+- 页表项是 VM RAM 之后的第一页；
+- 第二张页表页在 hypervisor 映像里；
+- 2045 页的链（超过 4 张页表页）。
+
+真实 OP-TEE 上再注册并注销一个 2044 页（四张页表页全满，约 8 MB）的缓冲区，成功。
+
+变异测试：`optee_ram_pa` 把任何 DRAM 地址都当成恒等映射接受时，`test-qemu-tee` 只在新加的 hypervisor 映像与 RAM 之后一页这两条上失败（原有的设备那条照样通过）；去掉长度上限时只有 2045 页那条失败。
+
 ## 不做
 
 - 超过 8 MB 的缓冲区：仍整次拒绝。需要时调大 `OPTEE_LIST_PAGES`（每个调用槽多一页）。
