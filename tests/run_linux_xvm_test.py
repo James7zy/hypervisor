@@ -1592,7 +1592,7 @@ def run(log):
         # completions as interrupts. Its socket device (CID 3) is on the
         # Service VM's vhost-vsock: 64 KiB echoed each way.
         q.command(f"/hyper-dm --vmid 2 --kernel /vm2/Image --ramdisk /vm2/initrd.cpio.gz --bootargs '{VM2_ARGS}' "
-                  "--vnet tap0,vhost --vsock 3 --vusb --cpu_affinity 2,3,2,3 > /tmp/dm5.log 2>&1 & echo $! > /tmp/dm5.pid")
+                  "--vnet tap0,vhost --vsock 3 --vusb-tablet --cpu_affinity 2,3,2,3 > /tmp/dm5.log 2>&1 & echo $! > /tmp/dm5.pid")
         tap = q.command("for i in 1 2 3 4 5; do ip link show tap0 >/dev/null 2>&1 && break; "
                         "sleep 1; done; ip link set tap0 up && ip addr add 10.0.2.1/24 dev tap0 "
                         "&& echo tap0-ok || cat /tmp/dm5.log", timeout=20)
@@ -1619,7 +1619,7 @@ def run(log):
         q.focus(0)
         vs0 = q.command("sleep 1; /vsock_echo send 3 5001 65536", timeout=60)
         assert vs0.strip().endswith("vsock_echo: 65536 bytes echoed"), vs0
-        # Its xHCI (--vusb): xhci_hcd binds and registers a USB 2.0 and a
+        # Its xHCI (--vusb-tablet brings one): xhci_hcd binds and registers a USB 2.0 and a
         # USB 3.0 root hub, two ports each.
         q.focus(2)
         usb5 = q.command("echo 1 > /proc/sys/kernel/printk && "
@@ -1634,6 +1634,18 @@ def run(log):
         hubs5 = q.command("dmesg | grep -E 'hci version|ports detected'").splitlines()
         assert len(hubs5) == 3 and "hci version 0x100 " in hubs5[0] and \
             all(l.endswith("2 ports detected") for l in hubs5[1:]), hubs5
+        # The tablet on its port 1 (--vusb-tablet): enumerated as a
+        # high-speed device, usbhid takes its interface and hid-generic
+        # makes an input device of its report descriptor.
+        tab5 = q.command("insmod /hid.ko && insmod /usbhid.ko && insmod /hid-generic.ko && sleep 2; "
+                         "d=/sys/bus/usb/devices/1-1; "
+                         "echo $(cat $d/idVendor $d/idProduct $d/speed $d/bNumInterfaces); "
+                         "cat $d/manufacturer $d/product; "
+                         "basename $(readlink $d:1.0/driver); "
+                         "basename $(readlink /sys/bus/hid/devices/*/driver); "
+                         "grep -c '^N: Name=\"hyper-dm HID Tablet\"$' /proc/bus/input/devices")
+        assert tab5.splitlines() == ["fb5d 0001 480 1", "hyper-dm", "HID Tablet", "usbhid",
+                                     "hid-generic", "1"], tab5
         q.send("poweroff -f\n")
         q.wait(r"^\[hv\] PSCI: VM2 SYSTEM_OFF - stopping all vCPUs\n", 30)
         q.focus(0)
@@ -1645,12 +1657,13 @@ def run(log):
         vh5 = [int(m.group(1)) for m in vh5 if m]
         assert len(vh5) == 1 and vh5[0] > 0, dm5
         assert "dm: vm2 vsock cid 3 on vhost-vsock" in dm5, dm5
-        assert "dm: vm2 usb xhci at 00:01.0" in dm5, dm5
+        assert "dm: vm2 usb xhci at 00:01.0" in dm5 and "dm: vm2 usb tablet on port 1" in dm5, dm5
         us5 = [re.fullmatch(r"dm: vm2 usb commands (\d+) events (\d+) interrupts (\d+)", l) for l in dm5]
         us5 = [tuple(map(int, m.groups())) for m in us5 if m]
-        # no device yet: Linux sends no command (No Op is for NEC hosts), so
-        # no event and no interrupt; the rings are the host test's until then.
-        assert us5 == [(0, 0, 0)], dm5
+        # enumeration: Enable Slot, Address Device twice, Configure
+        # Endpoint at least; each command and each control transfer an
+        # event, every one of them an interrupt or folded into one.
+        assert len(us5) == 1 and us5[0][0] >= 4 and us5[0][1] > us5[0][0] and us5[0][2] > 0, dm5
         vk5 = [re.fullmatch(r"dm: vm2 vsock notify io_req 0 ioeventfd (\d+) irqfd (\d+)", l) for l in dm5]
         vk5 = [(int(m.group(1)), int(m.group(2))) for m in vk5 if m]
         assert len(vk5) == 1 and vk5[0][1] > 0, dm5
@@ -1658,7 +1671,8 @@ def run(log):
               f"vhost-net (DM moved 0 frames, read 0 kicks, raised {vh5[0]} interrupts); 64 KiB echoed "
               f"each way over vhost-vsock, CID 3 <-> 2 (DM: {vk5[0][0]} event-queue kicks, "
               f"{vk5[0][1]} interrupts); xHCI at 00:01.0 bound by xhci_hcd, root hubs USB 2.0 and "
-              f"3.0 with 2 ports each (DM: {us5[0][0]} commands, {us5[0][2]} interrupts); powered off",
+              f"3.0 with 2 ports each; the USB tablet on port 1 enumerated, usbhid and hid-generic bound "
+              f"(DM: {us5[0][0]} commands, {us5[0][1]} events, {us5[0][2]} interrupts); powered off",
               flush=True)
         # the hypervisor scanned the PCIe bus and placed the
         # edu's BAR; the Service VM has no PCI at all -- no node in its tree,

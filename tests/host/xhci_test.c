@@ -3,7 +3,9 @@
  * capability registers and the Supported Protocol capabilities, reset and
  * run, the command ring (No Op, others TRB Error, Link TRBs, the cycle
  * bit), the event ring (wrap, EHB, full), its interrupt as MSI-X or INTx,
- * guest memory faults, and the root ports without a device. */
+ * guest memory faults, and the root ports without a device; then the
+ * emulated tablet on port 1, enumerated as Linux does: port reset, slot
+ * and endpoint commands, control transfers, its interrupt endpoint. */
 #include <errno.h>
 #include <stdio.h>
 #include <string.h>
@@ -11,6 +13,7 @@
 #include "host_test.h"
 #include "guest_layout.h"
 #include "mem.h"
+#include "usb_dev.h"
 #include "xhci.h"
 
 int tests_run;
@@ -36,13 +39,14 @@ uint32_t pci_intx_gsi(int slot, int pin) { return (uint32_t)(32 + slot + pin); }
 
 static bool msix_on;
 static int msis, gsi_ops;
-static uint32_t gsi_last;
+static uint32_t gsi_last, ep0_at_msi;
 
 bool pci_msix_supported(void) { return msix_on; }
 int vm_inject_msi(struct vmctx *c, uint64_t addr, uint32_t data, uint32_t devid)
 {
     (void)c; (void)addr; (void)data; (void)devid;
     msis++;
+    ep0_at_msi = *(uint32_t *)(gmem + 0x3020) & 7;  /* EP0's state in OCTX, below */
     return 0;
 }
 int vm_set_gsi_irq(struct vmctx *c, uint32_t gsi, uint32_t op)
@@ -217,15 +221,15 @@ static void rings(struct pci_vdev *d)
     TEST_ASSERT(msis == 2);
     wr(0x1038, 8, (EVT + 32) | 8);
     TEST_ASSERT(msis == 2 && (rd32(0x1038) & 8) == 0);   /* caught up: none */
-    /* any other command: TRB Error */
-    cmd(CMD + 32, 9, 1, 0);                     /* Enable Slot */
+    /* a command it does not take: TRB Error */
+    cmd(CMD + 32, 21, 1, 0);                    /* Get Port Bandwidth */
     wr32(0x2000, 0);
     TEST_ASSERT(trb(EVT + 32)->s >> 24 == 5 && trb(EVT + 32)->p == CMD + 32 && msis == 3);
     wr(0x1038, 8, (EVT + 48) | 8);
     /* a doorbell for anything but the command ring runs nothing */
     cmd(CMD + 48, 23, 1, 0);
     wr32(0x2000, 1);                            /* DB0 target 1: reserved */
-    wr32(0x2004, 0);                            /* slot 1: no slots yet */
+    wr32(0x2004, 1);                            /* slot 1: not enabled */
     TEST_ASSERT(trb(EVT + 48)->c == 0);
     /* a TRB whose cycle bit is not ours yet stops the ring */
     cmd(CMD + 48, 23, 0, 0);
@@ -366,6 +370,535 @@ static void intx(struct pci_vdev *d)
     TEST_ASSERT(c == 2 && e == 2 && i == 3);
 }
 
+/* The tablet on port 1: guest memory past the event ring holds the
+ * device context base array, an input and an output context, EP0's and
+ * EP1 IN's transfer rings and a data buffer. */
+#define DCBAA (GPA + 0x2400)
+#define ICTX  (GPA + 0x2800)
+#define OCTX  (GPA + 0x3000)
+#define EP0R  (GPA + 0x3400)
+#define EP1R  (GPA + 0x3800)
+#define BUF   (GPA + 0x3a00)
+
+static uint32_t *g32(uint64_t gpa) { return (uint32_t *)(gmem + (gpa - GPA)); }
+static uint8_t *g8(uint64_t gpa) { return gmem + (gpa - GPA); }
+
+static unsigned evi, evc, ci, e0i;              /* event, command, EP0 ring positions */
+
+/* Reset and run (start), with the positions back at each ring's start. */
+static void restart(void)
+{
+    start();
+    evi = 0;
+    evc = 1;
+    ci = 0;
+    e0i = 0;
+}
+
+/* The next event, consumed as Linux does (ERDP past it); 0 when none. */
+static int next_event(struct trb *out)
+{
+    struct trb *e = trb(EVT + 16 * evi);
+
+    if ((e->c & 1) != evc)
+        return 0;
+    *out = *e;
+    if (++evi == NEVT) {
+        evi = 0;
+        evc ^= 1;
+    }
+    wr(0x1038, 8, (EVT + 16 * evi) | 8);
+    return 1;
+}
+
+/* Run a command (`ctl` its type and flags): its completion code, and
+ * the slot its event names in *slot. */
+static unsigned run_cmd(unsigned type, uint32_t ctl, uint64_t p, unsigned *slot)
+{
+    struct trb e;
+
+    *trb(CMD + 16 * ci) = (struct trb){ .p = p, .c = type << 10 | ctl | 1 };
+    wr32(0x2000, 0);
+    if (!next_event(&e)) {
+        TEST_ASSERT(0);
+        return 0;
+    }
+    TEST_ASSERT(type_of(&e) == 33 && e.p == CMD + 16 * ci);
+    ci++;
+    if (slot != NULL)
+        *slot = e.c >> 24;
+    return e.s >> 24;
+}
+
+/* Queue a control transfer on EP0 (a data stage at BUF when len) and
+ * ring slot 1's doorbell for it. The Setup TRB's address. */
+static uint64_t control(uint8_t type, uint8_t req, uint16_t value, uint16_t index, uint16_t len)
+{
+    uint64_t at = EP0R + 16 * e0i;
+    unsigned in = type & 0x80;
+
+    *trb(EP0R + 16 * e0i++) = (struct trb){
+        .p = type | req << 8 | (uint64_t)value << 16 | (uint64_t)index << 32 | (uint64_t)len << 48,
+        .s = 8, .c = 2 << 10 | 1 << 6 | (len ? (in ? 3U : 2U) << 16 : 0) | 1 };
+    if (len)
+        *trb(EP0R + 16 * e0i++) = (struct trb){ .p = BUF, .s = len,
+                                                .c = 3 << 10 | (in ? 1U << 16 : 0) | 1 << 2 | 1 };
+    *trb(EP0R + 16 * e0i++) = (struct trb){ .c = 4 << 10 | (in && len ? 0 : 1U << 16) | 1 << 5 | 1 };
+    wr32(0x2004, 1);
+    return at;
+}
+
+/* A transfer event: its code, residual length, TRB, slot and DCI. */
+static int xfer(struct trb *e, unsigned code, unsigned res, uint64_t at, unsigned dci)
+{
+    return next_event(e) && type_of(e) == 32 && e->s >> 24 == code && (e->s & 0xffffff) == res &&
+           e->p == at && e->c >> 24 == 1 && ((e->c >> 16) & 0x1f) == dci;
+}
+
+/* GET_DESCRIPTOR into BUF: an IN control transfer of wLength len that
+ * returns n bytes (short when fewer): its events checked. */
+static void get_desc(uint8_t type, uint16_t value, uint16_t len, unsigned n)
+{
+    struct trb e;
+    uint64_t at;
+
+    memset(g8(BUF), 0xee, 0x200);
+    at = control(type, 6, value, 0, len);
+    if (n < len)
+        TEST_ASSERT(xfer(&e, 13, len - n, at + 16, 1));     /* the Data TRB, short */
+    TEST_ASSERT(xfer(&e, 1, 0, at + (len ? 32 : 16), 1));  /* the Status TRB */
+    TEST_ASSERT(!next_event(&e));
+}
+
+/* The input context for Address Device: slot (root port `port`, high
+ * speed) and EP0 (64 bytes, its ring at EP0R) added. */
+static void address_ctx(unsigned add, unsigned port)
+{
+    memset(g8(ICTX), 0, 33 * 32);
+    g32(ICTX)[1] = add;
+    g32(ICTX + 32)[0] = 1U << 27 | 3U << 20;
+    g32(ICTX + 32)[1] = port << 16;
+    g32(ICTX + 64)[1] = 64U << 16 | 4U << 3 | 3U << 1;
+    g32(ICTX + 64)[2] = (uint32_t)EP0R | 1;
+    g32(ICTX + 64)[3] = (uint32_t)(EP0R >> 32);
+}
+
+/* The input context for Configure Endpoint: `add` and `drop` flags, the
+ * slot's Context Entries, EP1 IN (DCI 3: interrupt, 8 bytes, ring EP1R). */
+static void ep1_ctx(unsigned add, unsigned drop, unsigned entries)
+{
+    memset(g8(ICTX), 0, 33 * 32);
+    g32(ICTX)[0] = drop;
+    g32(ICTX)[1] = add;
+    g32(ICTX + 32)[0] = entries << 27 | 3U << 20;
+    g32(ICTX + 32 * 4)[1] = 8U << 16 | 7U << 3 | 3U << 1;
+    g32(ICTX + 32 * 4)[2] = (uint32_t)EP1R | 1;
+}
+
+/* Reset Endpoint and Set TR Dequeue past what EP0's ring holds, as
+ * Linux does for a halted EP0. */
+static void unhalt(void)
+{
+    TEST_ASSERT(run_cmd(14, 1U << 24 | 1U << 16, 0, NULL) == 1);
+    TEST_ASSERT(run_cmd(16, 1U << 24 | 1U << 16, (EP0R + 16 * e0i) | 1, NULL) == 1);
+}
+
+static uint32_t slot_ctx3(void) { return g32(OCTX)[3]; }
+static uint32_t ep_state(unsigned dci) { return g32(OCTX + 32 * dci)[0] & 7; }
+static uint64_t ep_deq(unsigned dci)
+{
+    return (uint64_t)g32(OCTX + 32 * dci)[3] << 32 | g32(OCTX + 32 * dci)[2];
+}
+
+static struct usb_dev *tab;
+
+static void attach(struct pci_vdev *d)
+{
+    struct usb_dev ss = { .speed = USB_SPEED_SUPER };
+
+    tab = usb_tablet_new();
+    TEST_ASSERT(tab != NULL && tab->speed == USB_SPEED_HIGH);
+    TEST_ASSERT(xhci_attach(d, 0, tab) == -EINVAL && xhci_attach(d, 5, tab) == -EINVAL);
+    TEST_ASSERT(xhci_attach(d, 3, tab) == -EINVAL);     /* high speed on a USB 3 port */
+    TEST_ASSERT(xhci_attach(d, 2, &ss) == -EINVAL);     /* SuperSpeed on a USB 2 one */
+    TEST_ASSERT(xhci_attach(d, 1, tab) == 0 && xhci_attach(d, 1, tab) == -EBUSY);
+    /* connected, high speed, not enabled: CCS, CSC, Polling, PP */
+    TEST_ASSERT(rd32(0x420) == (0x20000U | 3U << 10 | 0x200 | 7U << 5 | 1));
+}
+
+/* Enumeration in Linux's order (hub_port_init, new scheme). */
+static void enumerate(void)
+{
+    struct trb e;
+    unsigned slot, ps = 3U << 10 | 0x200 | 1;   /* HS, PP, CCS */
+    uint64_t at;
+
+    restart();
+    TEST_ASSERT(rd32(0x420) == (ps | 0x20000 | 7U << 5) && rd32(0x430) == 0x2a0);
+    wr32(0x420, 0x200 | 0x20000);               /* CSC cleared */
+    TEST_ASSERT(rd32(0x420) == (ps | 7U << 5) && !next_event(&e));
+    *(uint64_t *)g8(DCBAA + 8) = OCTX;
+    wr(0x50, 8, DCBAA);
+    TEST_ASSERT(run_cmd(9, 0, 0, &slot) == 1 && slot == 1);             /* Enable Slot */
+    address_ctx(3, 1);
+    TEST_ASSERT(run_cmd(11, 1U << 24 | 1U << 9, ICTX, &slot) == 4 && slot == 1);   /* port off */
+    /* port reset: enabled at once, U0, PRC, and a Port Status Change Event */
+    wr32(0x24, 0x10);
+    wr32(0x420, 0x200 | 0x10);
+    TEST_ASSERT(rd32(0x420) == (ps | 2 | 0x200000));
+    TEST_ASSERT(next_event(&e) && type_of(&e) == 34 && e.p >> 24 == 1 && e.s >> 24 == 1);
+    TEST_ASSERT(rd32(0x24) & 0x10);             /* PCD */
+    wr32(0x420, 0x200 | 0x10);                  /* again with PRC still set: no second event */
+    TEST_ASSERT(!next_event(&e));
+    wr32(0x420, 0x200 | 0x200000);              /* PRC cleared */
+    TEST_ASSERT(rd32(0x420) == (ps | 2));
+    /* Address Device with BSR: Default, no address, EP0 running */
+    TEST_ASSERT(run_cmd(11, 1U << 24 | 1U << 9, ICTX, NULL) == 1);
+    TEST_ASSERT(slot_ctx3() == 1U << 27 && ep_state(1) == 1 && (g32(OCTX + 32)[1] >> 16) == 64);
+    TEST_ASSERT(g32(OCTX)[1] == 1U << 16);      /* the slot context, copied */
+    TEST_ASSERT(run_cmd(11, 1U << 24 | 1U << 9, ICTX, NULL) == 19);    /* BSR again */
+    /* the 64-byte device descriptor read: 18 bytes, short */
+    get_desc(0x80, 0x0100, 64, 18);
+    TEST_ASSERT(g8(BUF)[0] == 18 && g8(BUF)[1] == 1 && g8(BUF)[7] == 64 &&
+                g8(BUF)[8] == 0x5d && g8(BUF)[9] == 0xfb && g8(BUF)[18] == 0xee);
+    /* second port reset; Reset Device in Default: Context State Error */
+    wr32(0x420, 0x200 | 0x10);
+    TEST_ASSERT(next_event(&e) && type_of(&e) == 34);
+    TEST_ASSERT(run_cmd(17, 1U << 24, 0, NULL) == 19);
+    /* SET_ADDRESS: Addressed, address = slot ID; EP0 goes on from where
+     * its ring is now, which Linux puts in the input context */
+    g32(ICTX + 64)[2] = (uint32_t)(EP0R + 16 * e0i) | 1;
+    TEST_ASSERT(run_cmd(11, 1U << 24, ICTX, NULL) == 1);
+    TEST_ASSERT(slot_ctx3() == (2U << 27 | 1));
+    TEST_ASSERT(run_cmd(11, 1U << 24, ICTX, NULL) == 19);   /* addressed once */
+    get_desc(0x80, 0x0100, 18, 18);             /* exact: the Status TRB's event alone */
+    get_desc(0x80, 0x0200, 9, 9);
+    TEST_ASSERT(g8(BUF)[2] == 34 && g8(BUF)[4] == 1);
+    get_desc(0x80, 0x0200, 255, 34);
+    TEST_ASSERT(g8(BUF)[9 + 5] == 3 && g8(BUF)[18 + 1] == 0x21 && g8(BUF)[18 + 7] == 74 &&
+                g8(BUF)[27 + 2] == 0x81 && g8(BUF)[27 + 3] == 3 && g8(BUF)[27 + 4] == 8);
+    get_desc(0x80, 0x0300, 255, 4);
+    TEST_ASSERT(g32(BUF)[0] == 0x04090304);
+    get_desc(0x80, 0x0302, 255, 22);            /* "HID Tablet" */
+    TEST_ASSERT(g8(BUF)[0] == 22 && g8(BUF)[1] == 3 && g8(BUF)[2] == 'H' && g8(BUF)[3] == 0 &&
+                g8(BUF)[20] == 't');
+    get_desc(0x80, 0x0301, 2, 2);               /* a string's length first, as Linux reads */
+    TEST_ASSERT(g8(BUF)[0] == 18 && g8(BUF)[2] == 0xee);
+    /* no device qualifier: a stall on the Setup TRB halts EP0, in its
+     * context before the event; its doorbell then runs nothing */
+    at = control(0x80, 6, 0x0600, 0, 10);
+    TEST_ASSERT(xfer(&e, 6, 0, at, 1) && ep_state(1) == 2 && ep_deq(1) == (at | 1) &&
+                ep0_at_msi == 2);               /* halted before the event's interrupt */
+    control(0x80, 6, 0x0100, 0, 18);
+    TEST_ASSERT(!next_event(&e));
+    /* Reset Endpoint then Set TR Dequeue past both TDs, as Linux does */
+    TEST_ASSERT(run_cmd(16, 1U << 24 | 1U << 16, (EP0R + 16 * e0i) | 1, NULL) == 19);  /* halted */
+    TEST_ASSERT(run_cmd(14, 1U << 24 | 1U << 16, 0, NULL) == 1 && ep_state(1) == 3);
+    TEST_ASSERT(run_cmd(14, 1U << 24 | 1U << 16, 0, NULL) == 19);
+    TEST_ASSERT(run_cmd(16, 1U << 24 | 1U << 16, EP0R + 16 * e0i, NULL) == 1 &&
+                ep_deq(1) == EP0R + 16 * e0i);  /* its cycle state as given: 0 */
+    TEST_ASSERT(run_cmd(16, 1U << 24 | 1U << 16, (EP0R + 16 * e0i) | 1, NULL) == 1 &&
+                ep_deq(1) == ((EP0R + 16 * e0i) | 1) && ep_state(1) == 3);
+    TEST_ASSERT(run_cmd(16, 1U << 24, EP0R | 1, NULL) == 5);   /* DCI 0 */
+    /* SET_CONFIGURATION 1, GET_CONFIGURATION */
+    at = control(0x00, 9, 1, 0, 0);
+    TEST_ASSERT(xfer(&e, 1, 0, at + 16, 1) && ep_state(1) == 1);
+    at = control(0x80, 8, 0, 0, 1);
+    TEST_ASSERT(xfer(&e, 1, 0, at + 32, 1) && g8(BUF)[0] == 1);
+    /* Configure Endpoint: EP1 IN (DCI 3), interrupt, 8 bytes */
+    ep1_ctx(1 | 1U << 3, 0, 3);
+    TEST_ASSERT(run_cmd(12, 1U << 24, ICTX, NULL) == 1);
+    TEST_ASSERT(slot_ctx3() == (3U << 27 | 1) && ep_state(3) == 1 && g32(OCTX)[0] >> 27 == 3 &&
+                g32(OCTX + 96)[1] == (8U << 16 | 7U << 3 | 3U << 1) && ep_deq(3) == (EP1R | 1));
+    /* the report descriptor, SET_IDLE, GET_REPORT */
+    get_desc(0x81, 0x2200, 256, 74);
+    TEST_ASSERT(g8(BUF)[0] == 0x05 && g8(BUF)[1] == 0x01 && g8(BUF)[3] == 0x02 &&
+                g8(BUF)[72] == 0xc0 && g8(BUF)[73] == 0xc0);
+    at = control(0x21, 0x0a, 0, 0, 0);
+    TEST_ASSERT(xfer(&e, 1, 0, at + 16, 1));
+    memset(g8(BUF), 0xee, 8);
+    at = control(0xa1, 1, 0x0100, 0, 6);
+    TEST_ASSERT(xfer(&e, 1, 0, at + 32, 1) && g8(BUF)[0] == 0 && g8(BUF)[5] == 0);
+    /* EP1 IN: nothing to report, the TRB waits (no event); Stop Endpoint
+     * leaves the dequeue pointer on it, which Linux reads */
+    *trb(EP1R) = (struct trb){ .p = BUF + 0x100, .s = 8, .c = 1 << 10 | 1 << 5 | 1 << 2 | 1 };
+    wr32(0x2004, 3);
+    TEST_ASSERT(!next_event(&e) && ep_state(3) == 1);
+    TEST_ASSERT(run_cmd(15, 1U << 24 | 3U << 16, 0, NULL) == 1 && ep_state(3) == 3 &&
+                ep_deq(3) == (EP1R | 1));
+    TEST_ASSERT(run_cmd(15, 1U << 24 | 3U << 16, 0, NULL) == 19);
+    /* the guest cancels it to a No-op with IOC: its event on the next doorbell */
+    trb(EP1R)->c = 8 << 10 | 1 << 5 | 1;
+    wr32(0x2004, 3);
+    TEST_ASSERT(xfer(&e, 1, 0, EP1R, 3) && ep_state(3) == 1 && ep_deq(3) == ((EP1R + 16) | 1));
+    /* doorbells for a disabled endpoint, a slot not enabled, DCI 0, 32 and 255: nothing */
+    wr32(0x2004, 5);
+    wr32(0x2008, 1);
+    wr32(0x2004, 0);
+    wr32(0x2004, 32);
+    wr32(0x2004, 255);
+    TEST_ASSERT(!next_event(&e));
+    /* a TD that does not start with a Setup TRB: TRB Error, halted */
+    at = EP0R + 16 * e0i;
+    *trb(EP0R + 16 * e0i++) = (struct trb){ .c = 4 << 10 | 1 << 5 | 1 };
+    wr32(0x2004, 1);
+    TEST_ASSERT(xfer(&e, 5, 0, at, 1) && ep_state(1) == 2);
+    unhalt();
+    /* a Setup TRB without IDT; a Data TRB another Setup follows: TRB Error */
+    const uint64_t devdesc18 = 0x0012000001000680ULL;   /* GET_DESCRIPTOR device, 18 */
+    at = EP0R + 16 * e0i;
+    *trb(EP0R + 16 * e0i++) = (struct trb){ .p = devdesc18, .s = 8, .c = 2 << 10 | 3U << 16 | 1 };
+    wr32(0x2004, 1);
+    TEST_ASSERT(xfer(&e, 5, 0, at, 1) && ep_state(1) == 2);
+    unhalt();
+    at = EP0R + 16 * e0i;
+    *trb(EP0R + 16 * e0i++) = (struct trb){ .p = devdesc18, .s = 8, .c = 2 << 10 | 1 << 6 | 3U << 16 | 1 };
+    *trb(EP0R + 16 * e0i++) = (struct trb){ .p = BUF, .s = 18, .c = 3 << 10 | 1U << 16 | 1 << 2 | 1 };
+    *trb(EP0R + 16 * e0i++) = (struct trb){ .p = devdesc18, .s = 8, .c = 2 << 10 | 1 << 6 | 3U << 16 | 1 };
+    wr32(0x2004, 1);
+    TEST_ASSERT(xfer(&e, 5, 0, at, 1) && ep_state(1) == 2);
+    unhalt();
+    /* a Data TRB longer than wLength: the device sees wLength (2), the
+     * rest is short */
+    memset(g8(BUF), 0xee, 64);
+    at = EP0R + 16 * e0i;
+    *trb(EP0R + 16 * e0i++) = (struct trb){ .p = 0x0002000001000680ULL, .s = 8,
+                                            .c = 2 << 10 | 1 << 6 | 3U << 16 | 1 };
+    *trb(EP0R + 16 * e0i++) = (struct trb){ .p = BUF, .s = 64, .c = 3 << 10 | 1U << 16 | 1 << 2 | 1 };
+    *trb(EP0R + 16 * e0i++) = (struct trb){ .c = 4 << 10 | 1 << 5 | 1 };
+    wr32(0x2004, 1);
+    TEST_ASSERT(xfer(&e, 13, 62, at + 16, 1) && xfer(&e, 1, 0, at + 32, 1) &&
+                g8(BUF)[0] == 18 && g8(BUF)[2] == 0xee);
+    /* an OUT Data TRB moves all it holds, whatever the device takes: no
+     * short packet (SET_IDLE with two bytes it ignores) */
+    at = control(0x21, 0x0a, 0, 0, 2);
+    TEST_ASSERT(xfer(&e, 1, 0, at + 32, 1) && !next_event(&e));
+    /* a Status TRB without IOC: done, no event */
+    *trb(EP0R + 16 * e0i++) = (struct trb){ .p = 0x0a21, .s = 8, .c = 2 << 10 | 1 << 6 | 1 };
+    *trb(EP0R + 16 * e0i++) = (struct trb){ .c = 4 << 10 | 1U << 16 | 1 };
+    wr32(0x2004, 1);
+    TEST_ASSERT(!next_event(&e) && ep_deq(1) == ((EP0R + 16 * e0i) | 1));
+    /* Evaluate Context: EP0's max packet size */
+    g32(ICTX)[1] = 2;
+    g32(ICTX + 64)[1] = 8U << 16;
+    TEST_ASSERT(run_cmd(13, 1U << 24, ICTX, NULL) == 1 && g32(OCTX + 32)[1] >> 16 == 8);
+    /* deconfigure: EP1 IN off, Addressed */
+    TEST_ASSERT(run_cmd(12, 1U << 24 | 1U << 9, 0, NULL) == 1 &&
+                slot_ctx3() == (2U << 27 | 1) && ep_state(3) == 0);
+    /* EP1 IN added again, then dropped: Configured, then Addressed */
+    ep1_ctx(1 | 1U << 3, 0, 3);
+    TEST_ASSERT(run_cmd(12, 1U << 24, ICTX, NULL) == 1 && slot_ctx3() == (3U << 27 | 1));
+    ep1_ctx(1, 1U << 3, 1);
+    TEST_ASSERT(run_cmd(12, 1U << 24, ICTX, NULL) == 1 && slot_ctx3() == (2U << 27 | 1) &&
+                ep_state(3) == 0 && g32(OCTX)[0] >> 27 == 1);
+    /* Reset Device: Default, no address */
+    TEST_ASSERT(run_cmd(17, 1U << 24, 0, NULL) == 1 && slot_ctx3() == 1U << 27);
+    /* Disable Slot: its context says so; the slot takes no more commands */
+    TEST_ASSERT(run_cmd(10, 1U << 24, 0, NULL) == 1 && slot_ctx3() == 0);
+    TEST_ASSERT(run_cmd(17, 1U << 24, 0, NULL) == 11 && run_cmd(15, 1U << 24 | 1U << 16, 0, NULL) == 11);
+    TEST_ASSERT(run_cmd(10, 9U << 24, 0, NULL) == 11);  /* past MaxSlots */
+    TEST_ASSERT(e0i <= (EP1R - EP0R) / 16);     /* EP0's TRBs stayed in its ring */
+}
+
+/* The commands' other refusals; a context outside guest memory. */
+static void slot_errors(void)
+{
+    struct trb e;
+    unsigned slot;
+
+    restart();
+    wr32(0x420, 0x200 | 0x10);                  /* port 1 reset */
+    TEST_ASSERT(next_event(&e) && type_of(&e) == 34);
+    wr32(0x420, 0x200 | 0x200000);
+    wr32(0x58, 1);                              /* MaxSlotsEn 1 */
+    TEST_ASSERT(run_cmd(9, 0, 0, &slot) == 1 && slot == 1);
+    TEST_ASSERT(run_cmd(9, 0, 0, &slot) == 9 && slot == 0);
+    TEST_ASSERT(run_cmd(13, 1U << 24, ICTX, NULL) == 19);   /* not addressed */
+    TEST_ASSERT(run_cmd(12, 1U << 24, ICTX, NULL) == 19);
+    TEST_ASSERT(run_cmd(17, 1U << 24, 0, NULL) == 19);
+    TEST_ASSERT(run_cmd(14, 1U << 24 | 1U << 16, 0, NULL) == 19);  /* EP0 disabled */
+    *(uint64_t *)g8(DCBAA + 8) = OCTX;
+    wr(0x50, 8, DCBAA);
+    address_ctx(1, 1);                          /* no EP0 context */
+    TEST_ASSERT(run_cmd(11, 1U << 24, ICTX, NULL) == 17);
+    address_ctx(3, 2);                          /* port 2: no device */
+    TEST_ASSERT(run_cmd(11, 1U << 24, ICTX, NULL) == 4);
+    address_ctx(3, 1);
+    wr32(0x420, 0x200 | 2);                     /* PED written: the port is disabled */
+    TEST_ASSERT((rd32(0x420) & 2) == 0 && run_cmd(11, 1U << 24, ICTX, NULL) == 4);
+    wr32(0x420, 0x200 | 0x10);
+    TEST_ASSERT(next_event(&e) && type_of(&e) == 34 && (rd32(0x420) & 2) == 2);
+    /* LWS: the link goes to the state written (U3), not without it */
+    wr32(0x420, 0x200 | 5U << 5);
+    TEST_ASSERT((rd32(0x420) & 0x1e0) == 0);
+    wr32(0x420, 0x200 | 0x10000 | 3U << 5);
+    TEST_ASSERT((rd32(0x420) & 0x1e0) == 3U << 5);
+    wr32(0x420, 0x200 | 0x10000);
+    /* an output context past guest memory: a host system error, no event */
+    *(uint64_t *)g8(DCBAA + 8) = GPA + 0x3e00;  /* 1 KB from it runs out */
+    *trb(CMD + 16 * ci) = (struct trb){ .p = ICTX, .c = 11 << 10 | 1U << 24 | 1 };
+    wr32(0x2000, 0);
+    TEST_ASSERT(!next_event(&e) && (rd32(0x24) & 5) == 5);
+}
+
+/* The tablet's requests Linux does not make in enumerate(). */
+static void tablet(void)
+{
+    static const uint8_t refused[][8] = {
+        { 0x00, 9, 2, 0 },                      /* SET_CONFIGURATION 2: no such */
+        { 0x01, 11, 1, 0 },                     /* SET_INTERFACE, alternate 1 */
+        { 0x80, 6, 4, 3 },                      /* string 4 */
+        { 0x81, 6, 0, 0x23 },                   /* a HID physical descriptor */
+        { 0x40, 1 },                            /* a vendor request */
+    };
+    static const uint8_t set_proto[8] = { 0x21, 0x0b, 0 }, get_proto[8] = { 0xa1, 3 },
+        set_idle[8] = { 0x21, 0x0a, 0, 4 }, get_idle[8] = { 0xa1, 2 },
+        get_status[8] = { 0x80, 0 }, get_if[8] = { 0x81, 10 }, set_report[8] = { 0x21, 9 },
+        clear_feat[8] = { 0x02, 1 }, hid_desc[8] = { 0x81, 6, 0, 0x21 };
+    uint8_t b[16];
+
+    for (unsigned k = 0; k < sizeof(refused) / sizeof(refused[0]); k++)
+        TEST_ASSERT(tab->ops->request(tab, refused[k], b, 8) == -1);
+    TEST_ASSERT(tab->ops->data(tab, 0x02, b, 8) == -EPIPE && tab->ops->data(tab, 0x81, b, 8) == -EAGAIN);
+    memset(b, 0xee, sizeof(b));
+    TEST_ASSERT(tab->ops->request(tab, get_proto, b, 1) == 1 && b[0] == 1);    /* report protocol */
+    TEST_ASSERT(tab->ops->request(tab, set_proto, b, 0) == 0 &&
+                tab->ops->request(tab, get_proto, b, 1) == 1 && b[0] == 0);
+    TEST_ASSERT(tab->ops->request(tab, set_idle, b, 0) == 0 &&
+                tab->ops->request(tab, get_idle, b, 1) == 1 && b[0] == 4);
+    TEST_ASSERT(tab->ops->request(tab, get_status, b, 8) == 2 && b[0] == 0 && b[1] == 0);
+    b[0] = 0xee;
+    TEST_ASSERT(tab->ops->request(tab, get_if, b, 8) == 1 && b[0] == 0);
+    TEST_ASSERT(tab->ops->request(tab, set_report, b, 3) == 3);
+    TEST_ASSERT(tab->ops->request(tab, clear_feat, b, 0) == 0);
+    TEST_ASSERT(tab->ops->request(tab, hid_desc, b, 16) == 9 && b[0] == 9 && b[1] == 0x21 && b[7] == 74);
+}
+
+/* A device whose answers the test sets, on SuperSpeed port 3: the
+ * Normal TRB paths, OUT endpoints, immediate data, malformed TDs. */
+#define EP2R  (GPA + 0x3900)
+
+struct stub {
+    struct usb_dev u;
+    int ret;                    /* what request and data return */
+    int ep, len;                /* the last call's */
+    uint8_t got[8];             /* the first bytes it was given */
+};
+static struct stub stub;
+
+static int stub_request(struct usb_dev *u, const uint8_t setup[8], uint8_t *data, int len)
+{
+    (void)u; (void)setup;
+    stub.ep = 0;
+    stub.len = len;
+    memcpy(stub.got, data, len < 8 ? (size_t)len : 8);
+    return stub.ret;
+}
+
+static int stub_data(struct usb_dev *u, int ep, uint8_t *buf, int len)
+{
+    (void)u;
+    stub.ep = ep;
+    stub.len = len;
+    if (ep & 0x80)
+        memset(buf, 0xab, stub.ret > 0 ? (size_t)stub.ret : 0);
+    else
+        memcpy(stub.got, buf, len < 8 ? (size_t)len : 8);
+    return stub.ret;
+}
+
+static const struct usb_dev_ops stub_ops = { .request = stub_request, .data = stub_data };
+
+/* Reset Endpoint dci of slot 1, then Set TR Dequeue to `to`. */
+static void unhalt_ep(unsigned dci, uint64_t to)
+{
+    TEST_ASSERT(run_cmd(14, 1U << 24 | dci << 16, 0, NULL) == 1);
+    TEST_ASSERT(run_cmd(16, 1U << 24 | dci << 16, to | 1, NULL) == 1);
+}
+
+static void stub_device(struct pci_vdev *d)
+{
+    struct trb e;
+    uint64_t at;
+
+    stub.u = (struct usb_dev){ .ops = &stub_ops, .speed = USB_SPEED_SUPER };
+    TEST_ASSERT(xhci_attach(d, 3, &stub.u) == 0);
+    restart();
+    wr32(0x440, 0x200 | 0x10);
+    TEST_ASSERT(next_event(&e) && type_of(&e) == 34 && e.p >> 24 == 3);
+    *(uint64_t *)g8(DCBAA + 8) = OCTX;
+    wr(0x50, 8, DCBAA);
+    TEST_ASSERT(run_cmd(9, 0, 0, NULL) == 1);
+    address_ctx(3, 3);
+    TEST_ASSERT(run_cmd(11, 1U << 24, ICTX, NULL) == 1);
+    /* EP1 IN (DCI 3) and EP2 OUT (DCI 4), four Context Entries */
+    ep1_ctx(1 | 1U << 3 | 1U << 4, 0, 4);
+    g32(ICTX + 32 * 5)[1] = 8U << 16 | 3U << 3 | 3U << 1;
+    g32(ICTX + 32 * 5)[2] = (uint32_t)EP2R | 1;
+    TEST_ASSERT(run_cmd(12, 1U << 24, ICTX, NULL) == 1 && ep_state(4) == 1);
+    /* IN: all 8 bytes (IOC: Success), 3 of 8 (ISP: Short Packet, 5
+     * left), 3 of 8 without ISP or IOC (no event); each moves on */
+    stub.ret = 8;
+    memset(g8(BUF), 0, 16);
+    *trb(EP1R) = (struct trb){ .p = BUF, .s = 8, .c = 1 << 10 | 1 << 5 | 1 };
+    wr32(0x2004, 3);
+    TEST_ASSERT(xfer(&e, 1, 0, EP1R, 3) && stub.ep == 0x81 && stub.len == 8 &&
+                g8(BUF)[7] == 0xab && g8(BUF)[8] == 0 && ep_deq(3) == ((EP1R + 16) | 1));
+    stub.ret = 3;
+    *trb(EP1R + 16) = (struct trb){ .p = BUF, .s = 8, .c = 1 << 10 | 1 << 2 | 1 };
+    *trb(EP1R + 32) = (struct trb){ .p = BUF, .s = 8, .c = 1 << 10 | 1 };
+    wr32(0x2004, 3);
+    TEST_ASSERT(xfer(&e, 13, 5, EP1R + 16, 3) && !next_event(&e) && ep_deq(3) == ((EP1R + 48) | 1));
+    /* OUT with immediate data: the device gets the TRB's own bytes */
+    stub.ret = 2;
+    *trb(EP2R) = (struct trb){ .p = 0x1234, .s = 2, .c = 1 << 10 | 1 << 6 | 1 << 5 | 1 };
+    wr32(0x2004, 4);
+    TEST_ASSERT(xfer(&e, 1, 0, EP2R, 4) && stub.ep == 0x02 && stub.len == 2 &&
+                stub.got[0] == 0x34 && stub.got[1] == 0x12);
+    /* immediate data past 8 bytes, or IN; a chained TRB: TRB Error */
+    *trb(EP2R + 16) = (struct trb){ .p = 0, .s = 9, .c = 1 << 10 | 1 << 6 | 1 << 5 | 1 };
+    wr32(0x2004, 4);
+    TEST_ASSERT(xfer(&e, 5, 0, EP2R + 16, 4) && ep_state(4) == 2);
+    unhalt_ep(4, EP2R + 32);
+    *trb(EP1R + 48) = (struct trb){ .p = 0, .s = 8, .c = 1 << 10 | 1 << 6 | 1 << 5 | 1 };
+    wr32(0x2004, 3);
+    TEST_ASSERT(xfer(&e, 5, 0, EP1R + 48, 3) && ep_state(3) == 2);
+    unhalt_ep(3, EP1R + 64);
+    *trb(EP1R + 64) = (struct trb){ .p = BUF, .s = 8, .c = 1 << 10 | 1 << 4 | 1 << 5 | 1 };
+    wr32(0x2004, 3);
+    TEST_ASSERT(xfer(&e, 5, 0, EP1R + 64, 3) && ep_state(3) == 2);
+    unhalt_ep(3, EP1R + 80);
+    /* the device stalls: Stall Error, halted */
+    stub.ret = -EPIPE;
+    *trb(EP1R + 80) = (struct trb){ .p = BUF, .s = 8, .c = 1 << 10 | 1 << 5 | 1 };
+    wr32(0x2004, 3);
+    TEST_ASSERT(xfer(&e, 6, 0, EP1R + 80, 3) && ep_state(3) == 2);
+    /* EP0: an OUT data stage with immediate data (as Linux sends a short
+     * SET_REPORT); a Setup TRB of another length; a chained Data TRB */
+    stub.ret = 2;
+    at = EP0R;
+    *trb(EP0R) = (struct trb){ .p = 0x0002000002000921ULL, .s = 8, .c = 2 << 10 | 1 << 6 | 2U << 16 | 1 };
+    *trb(EP0R + 16) = (struct trb){ .p = 0x5678, .s = 2, .c = 3 << 10 | 1 << 6 | 1 };
+    *trb(EP0R + 32) = (struct trb){ .c = 4 << 10 | 1U << 16 | 1 << 5 | 1 };
+    wr32(0x2004, 1);
+    TEST_ASSERT(xfer(&e, 1, 0, at + 32, 1) && stub.len == 2 && stub.got[0] == 0x78 &&
+                stub.got[1] == 0x56);
+    *trb(EP0R + 48) = (struct trb){ .p = 0x0a21, .s = 7, .c = 2 << 10 | 1 << 6 | 1 };
+    *trb(EP0R + 64) = (struct trb){ .c = 4 << 10 | 1U << 16 | 1 << 5 | 1 };
+    wr32(0x2004, 1);
+    TEST_ASSERT(xfer(&e, 5, 0, EP0R + 48, 1) && ep_state(1) == 2);
+    unhalt_ep(1, EP0R + 80);
+    *trb(EP0R + 80) = (struct trb){ .p = 0x0012000001000680ULL, .s = 8,
+                                    .c = 2 << 10 | 1 << 6 | 3U << 16 | 1 };
+    *trb(EP0R + 96) = (struct trb){ .p = BUF, .s = 18, .c = 3 << 10 | 1 << 4 | 1U << 16 | 1 };
+    *trb(EP0R + 112) = (struct trb){ .c = 4 << 10 | 1 << 5 | 1 };
+    wr32(0x2004, 1);
+    TEST_ASSERT(xfer(&e, 5, 0, EP0R + 80, 1) && ep_state(1) == 2);
+    /* Reset Device: EP0 alone, so one Context Entry */
+    TEST_ASSERT(g32(OCTX)[0] >> 27 == 4);
+    TEST_ASSERT(run_cmd(17, 1U << 24, 0, NULL) == 1 && g32(OCTX)[0] >> 27 == 1 && ep_state(4) == 0);
+}
+
 int main(void)
 {
     struct pci_vdev *d;
@@ -411,6 +944,11 @@ int main(void)
     emulate_mem(&ctx, &r);
     xhci_counts(d, &c, &e, &i);
     TEST_ASSERT(msis == 1 && i == i0 + 1);      /* counted once sent */
+    attach(d);
+    enumerate();
+    slot_errors();
+    tablet();
+    stub_device(d);
 
     /* without (x86 here): INTx */
     msix_on = false;
