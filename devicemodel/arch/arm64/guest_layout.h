@@ -22,6 +22,7 @@
 #define GUEST_VIRTIO_BASE    0x0B000000ULL   /* DM's slots, trapped and forwarded */
 #define GUEST_VIRTIO_STRIDE  0x200ULL
 #define GUEST_VIRTIO_SPI     65U             /* slot n -> SPI 65 + n */
+#define GUEST_PMU_PPI        7U              /* PMU overflow: PPI 7, INTID 23 (the hypervisor's BOARD_PMU_IRQ) */
 /* the DM's lines as HSM virq numbers (INTID = SPI + 32), one per
  * slot; above VM0's upcall line 96, below VIRQ_MAX. */
 #define GUEST_VIRTIO_GSI     97U
@@ -75,8 +76,8 @@ struct guest_dt {
     uint64_t virtio_slots;
     /* a real-time VM -- no node for the DM's RTC or PCI bus. */
     int rtvm;
-    /* the PMU passed through (--pmu): a PMU node, counting only -- no
-     * overflow interrupt, so no sampling. */
+    /* the PMU passed through (--pmu): a PMU node with its overflow
+     * interrupt, which the hypervisor links to the physical one. */
     int pmu;
     /* a real-time VM given a PCI function (--pt BDF): a PCI
      * bus node all the same, the hypervisor's -- its ECAM trap answers

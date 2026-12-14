@@ -499,11 +499,14 @@ size_t guest_fdt_build(void *buf, size_t cap, const struct guest_dt *dt)
     copy(&f, &h, hn.timer, "always-on");
     end(&f);
 
-    /* the PMU itself: the generic PMUv3 driver fits every core; no
-     * interrupts, so Linux counts but does not sample. */
+    /* the PMU itself: the generic PMUv3 driver fits every core; its
+     * overflow PPI, level, so Linux samples too. */
     if (dt->pmu) {
+        uint32_t irq[3] = { 1, GUEST_PMU_PPI, 4 };   /* GIC_PPI, level high */
+
         begin(&f, "pmu");
         PROP_STR(&f, "compatible", "arm,armv8-pmuv3");
+        prop_cells(&f, "interrupts", irq, 3);
         end(&f);
     }
 
