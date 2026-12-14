@@ -1,12 +1,20 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
 /* the virtio-blk backend driven through the virtio-mmio registers
- * like a guest driver: fake guest memory, a temporary file as the disk. */
+ * like a guest driver: fake guest memory, a temporary file as the disk.
+ * The disk's preadv / pwritev / fdatasync go through a gate (--wrap) that
+ * can hold them, and the backend's completion fd is served the way the
+ * DM's loop would serve it. */
 #include <errno.h>
+#include <poll.h>
+#include <pthread.h>
+#include <signal.h>
+#include <time.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
 #include <sys/stat.h>
+#include <sys/uio.h>
 #include <linux/virtio_blk.h>
 #include <linux/virtio_mmio.h>
 #include "host_test.h"
@@ -49,15 +57,140 @@ int vm_irqfd(struct vmctx *ctx, struct hv_hsm_irqfd *a)
     return -ENOSYS;
 }
 
+/* The backend's completion source as dm_run sees it: its callback runs
+ * only while enabled, on the loop's (here the main) thread. */
+static int ev_fd = -1, ev_on;
+static void (*ev_cb)(void *);
+static void *ev_arg;
+
 int dm_add_fd(int fd, void (*cb)(void *), void *arg)
 {
-    (void)fd; (void)cb; (void)arg;
-    return -ENOSPC;
+    ev_fd = fd;
+    ev_cb = cb;
+    ev_arg = arg;
+    return 0;
 }
 
 void dm_enable_fd(int fd, int on)
 {
-    (void)fd; (void)on;
+    if (fd == ev_fd)
+        ev_on = on;
+}
+
+/* The gate: while `held`, disk I/O off the main thread waits at it. I/O on
+ * the main thread never waits (it would hang the test); it is counted in
+ * `on_main` instead. `order` logs finished I/O: R read, W write, F flush. */
+static pthread_t main_tid;
+static pthread_mutex_t gm = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t gc = PTHREAD_COND_INITIALIZER;
+static int held, waiting, done, on_main, masked;
+static char order[16];
+static unsigned int norder;
+
+static void gate_enter(void)
+{
+    pthread_mutex_lock(&gm);
+    if (pthread_equal(pthread_self(), main_tid)) {
+        on_main++;
+    } else {
+        sigset_t m;
+
+        /* SIGTERM / SIGINT must reach only the DM loop's thread (in ppoll). */
+        pthread_sigmask(SIG_BLOCK, NULL, &m);
+        masked = sigismember(&m, SIGTERM) == 1 && sigismember(&m, SIGINT) == 1;
+        waiting++;
+        pthread_cond_broadcast(&gc);
+        while (held)
+            pthread_cond_wait(&gc, &gm);
+        waiting--;
+    }
+    pthread_mutex_unlock(&gm);
+}
+
+static void gate_leave(char op)
+{
+    pthread_mutex_lock(&gm);
+    if (norder < sizeof(order) - 1)
+        order[norder++] = op;
+    done++;
+    pthread_cond_broadcast(&gc);
+    pthread_mutex_unlock(&gm);
+}
+
+ssize_t __real_preadv(int fd, const struct iovec *iov, int n, off_t off);
+ssize_t __real_pwritev(int fd, const struct iovec *iov, int n, off_t off);
+int __real_fdatasync(int fd);
+ssize_t __wrap_preadv(int fd, const struct iovec *iov, int n, off_t off);
+ssize_t __wrap_pwritev(int fd, const struct iovec *iov, int n, off_t off);
+int __wrap_fdatasync(int fd);
+
+ssize_t __wrap_preadv(int fd, const struct iovec *iov, int n, off_t off)
+{
+    gate_enter();
+    ssize_t r = __real_preadv(fd, iov, n, off);
+    gate_leave('R');
+    return r;
+}
+
+ssize_t __wrap_pwritev(int fd, const struct iovec *iov, int n, off_t off)
+{
+    gate_enter();
+    ssize_t r = __real_pwritev(fd, iov, n, off);
+    gate_leave('W');
+    return r;
+}
+
+int __wrap_fdatasync(int fd)
+{
+    gate_enter();
+    int r = __real_fdatasync(fd);
+    gate_leave('F');
+    return r;
+}
+
+/* Hold the gate (clearing the logs), or let everything through. */
+static void gate_hold(int on)
+{
+    pthread_mutex_lock(&gm);
+    held = on;
+    if (on) {
+        on_main = 0;
+        norder = 0;
+        memset(order, 0, sizeof(order));
+    }
+    pthread_cond_broadcast(&gc);
+    pthread_mutex_unlock(&gm);
+}
+
+static int gate_get(const int *v)
+{
+    pthread_mutex_lock(&gm);
+    int r = *v;
+    pthread_mutex_unlock(&gm);
+    return r;
+}
+
+/* Wait, 2 s at most, until *v >= want: 1 if it got there. */
+static int gate_wait(const int *v, int want)
+{
+    struct timespec ts;
+
+    clock_gettime(CLOCK_REALTIME, &ts);
+    ts.tv_sec += 2;
+    pthread_mutex_lock(&gm);
+    while (*v < want && pthread_cond_timedwait(&gc, &gm, &ts) == 0)
+        ;
+    int ok = *v >= want;
+    pthread_mutex_unlock(&gm);
+    return ok;
+}
+
+static void *release_later(void *arg)
+{
+    (void)arg;
+    nanosleep(&(struct timespec){ .tv_nsec = 200000000 }, NULL);
+    gate_hold(0);
+    return NULL;
 }
 
 #define IPA 0x0b000200ULL
@@ -84,59 +217,61 @@ static void wr(uint64_t off, uint64_t v)
 
 struct seg { uint32_t addr, len; uint16_t write; };
 
-/* Post one chain, notify, return its used.len (and the status byte). */
+/* Offer chain s[0..n) from descriptor `at`; no notify. */
+static void offer(int at, const struct seg *s, int n)
+{
+    for (int i = 0; i < n; i++)
+        DESC(at + i) = (struct vring_desc){ .addr = s[i].addr, .len = s[i].len,
+            .flags = (uint16_t)((s[i].write ? VRING_DESC_F_WRITE : 0) |
+                                (i + 1 < n ? VRING_DESC_F_NEXT : 0)),
+            .next = (uint16_t)(at + i + 1) };
+    AVAIL->ring[AVAIL->idx % QS] = (uint16_t)at;
+    AVAIL->idx++;
+}
+
+/* Serve the completion source, as dm_run would, until the used ring
+ * reaches `want` -- 2 s at most, so a lost completion fails, not hangs. */
+static void complete(uint16_t want)
+{
+    for (int t = 0; t < 20 && USED->idx != want; t++) {
+        struct pollfd p = { .fd = ev_on ? ev_fd : -1, .events = POLLIN };
+
+        if (p.fd < 0)
+            return;             /* no source: nothing more will come */
+        if (poll(&p, 1, 100) == 1)
+            ev_cb(ev_arg);
+    }
+}
+
+/* Post one chain, notify, complete it, return its used.len (and the
+ * status byte). */
 static uint32_t request(const struct seg *s, int n, uint8_t *status)
 {
     uint16_t u = USED->idx;
 
-    for (int i = 0; i < n; i++)
-        DESC(i) = (struct vring_desc){ .addr = s[i].addr, .len = s[i].len,
-            .flags = (uint16_t)((s[i].write ? VRING_DESC_F_WRITE : 0) |
-                                (i + 1 < n ? VRING_DESC_F_NEXT : 0)),
-            .next = (uint16_t)(i + 1) };
     gmem[STATUS] = 0xEE;
-    AVAIL->ring[AVAIL->idx % QS] = 0;
-    AVAIL->idx++;
+    offer(0, s, n);
     wr(VIRTIO_MMIO_QUEUE_NOTIFY, 0);
+    complete((uint16_t)(u + 1));
     TEST_ASSERT((uint16_t)(USED->idx - u) == 1);
     *status = gmem[STATUS];
     return USED->ring[u % QS].len;
 }
 
-static void header(uint32_t type, uint64_t sector)
+static void header_at(uint32_t at, uint32_t type, uint64_t sector)
 {
     struct virtio_blk_outhdr h = { .type = type, .sector = sector };
-    memcpy(gmem + HDR, &h, sizeof(h));
+    memcpy(gmem + at, &h, sizeof(h));
 }
 
-int main(void)
+static void header(uint32_t type, uint64_t sector)
 {
-    char path[] = "/tmp/vblk-test-XXXXXX";
-    int fd = mkstemp(path);
-    uint8_t disk[SECTORS * 512], st;
-    struct stat sb;
+    header_at(HDR, type, sector);
+}
 
-    TEST_ASSERT(fd >= 0);
-    for (size_t i = 0; i < sizeof(disk); i++)
-        disk[i] = (uint8_t)(i * 7 + 3);
-    TEST_ASSERT(write(fd, disk, 100) == 100);           /* not a multiple of 512 */
-    TEST_ASSERT(virtio_block_init(NULL, &(struct virtio_where){ .ipa = IPA, .irq = 98, .slot = -1 }, path) == -EINVAL);
-    TEST_ASSERT(virtio_block_init(NULL, &(struct virtio_where){ .ipa = IPA, .irq = 98, .slot = -1 }, "/nonexistent/disk") == -ENOENT);
-    TEST_ASSERT(pwrite(fd, disk, sizeof(disk), 0) == (ssize_t)sizeof(disk));
-    TEST_ASSERT(virtio_block_init(NULL, &(struct virtio_where){ .ipa = IPA, .irq = 98, .slot = -1 }, path) == 0);
-    TEST_ASSERT(virtio_block_init(NULL, &(struct virtio_where){ .ipa = IPA + 0x200, .irq = 99, .slot = -1 }, path) == -EBUSY);   /* one disk */
-
-    /* Identity, features and config: capacity in sectors, seg_max 32. */
-    TEST_ASSERT(rd(VIRTIO_MMIO_DEVICE_ID) == 2);
-    wr(VIRTIO_MMIO_DEVICE_FEATURES_SEL, 0);
-    TEST_ASSERT(rd(VIRTIO_MMIO_DEVICE_FEATURES) ==
-                ((1U << VIRTIO_BLK_F_FLUSH) | (1U << VIRTIO_BLK_F_SEG_MAX)));
-    wr(VIRTIO_MMIO_DEVICE_FEATURES_SEL, 1);
-    TEST_ASSERT(rd(VIRTIO_MMIO_DEVICE_FEATURES) == 1);
-    TEST_ASSERT(rd(VIRTIO_MMIO_CONFIG) == SECTORS && rd(VIRTIO_MMIO_CONFIG + 4) == 0);
-    TEST_ASSERT(rd(VIRTIO_MMIO_CONFIG + 8) == 0 && rd(VIRTIO_MMIO_CONFIG + 12) == 32);
-
-    /* A driver's bring-up with FLUSH and SEG_MAX. */
+/* A driver's bring-up with FLUSH and SEG_MAX. */
+static void bringup(void)
+{
     memset(gmem, 0, sizeof(gmem));
     wr(VIRTIO_MMIO_STATUS, VIRTIO_CONFIG_S_ACKNOWLEDGE | VIRTIO_CONFIG_S_DRIVER);
     wr(VIRTIO_MMIO_DRIVER_FEATURES_SEL, 0);
@@ -153,6 +288,39 @@ int main(void)
     wr(VIRTIO_MMIO_QUEUE_READY, 1);
     wr(VIRTIO_MMIO_STATUS, VIRTIO_CONFIG_S_ACKNOWLEDGE | VIRTIO_CONFIG_S_DRIVER |
                            VIRTIO_CONFIG_S_FEATURES_OK | VIRTIO_CONFIG_S_DRIVER_OK);
+}
+
+int main(void)
+{
+    char path[] = "/tmp/vblk-test-XXXXXX";
+    int fd = mkstemp(path);
+    uint8_t disk[SECTORS * 512], st;
+    struct stat sb;
+
+    setvbuf(stdout, NULL, _IONBF, 0);       /* FAIL lines survive a crash */
+    main_tid = pthread_self();
+    TEST_ASSERT(fd >= 0);
+    for (size_t i = 0; i < sizeof(disk); i++)
+        disk[i] = (uint8_t)(i * 7 + 3);
+    TEST_ASSERT(write(fd, disk, 100) == 100);           /* not a multiple of 512 */
+    TEST_ASSERT(virtio_block_init(NULL, &(struct virtio_where){ .ipa = IPA, .irq = 98, .slot = -1 }, path) == -EINVAL);
+    TEST_ASSERT(virtio_block_init(NULL, &(struct virtio_where){ .ipa = IPA, .irq = 98, .slot = -1 }, "/nonexistent/disk") == -ENOENT);
+    TEST_ASSERT(pwrite(fd, disk, sizeof(disk), 0) == (ssize_t)sizeof(disk));
+    TEST_ASSERT(virtio_block_init(NULL, &(struct virtio_where){ .ipa = IPA, .irq = 98, .slot = -1 }, path) == 0);
+    TEST_ASSERT(virtio_block_init(NULL, &(struct virtio_where){ .ipa = IPA + 0x200, .irq = 99, .slot = -1 }, path) == -EBUSY);   /* one disk */
+    TEST_ASSERT(ev_fd >= 0 && ev_cb != NULL && ev_on);     /* a completion source, enabled */
+
+    /* Identity, features and config: capacity in sectors, seg_max 32. */
+    TEST_ASSERT(rd(VIRTIO_MMIO_DEVICE_ID) == 2);
+    wr(VIRTIO_MMIO_DEVICE_FEATURES_SEL, 0);
+    TEST_ASSERT(rd(VIRTIO_MMIO_DEVICE_FEATURES) ==
+                ((1U << VIRTIO_BLK_F_FLUSH) | (1U << VIRTIO_BLK_F_SEG_MAX)));
+    wr(VIRTIO_MMIO_DEVICE_FEATURES_SEL, 1);
+    TEST_ASSERT(rd(VIRTIO_MMIO_DEVICE_FEATURES) == 1);
+    TEST_ASSERT(rd(VIRTIO_MMIO_CONFIG) == SECTORS && rd(VIRTIO_MMIO_CONFIG + 4) == 0);
+    TEST_ASSERT(rd(VIRTIO_MMIO_CONFIG + 8) == 0 && rd(VIRTIO_MMIO_CONFIG + 12) == 32);
+
+    bringup();
 
     /* Write two sectors from two segments, read them back as one. */
     for (unsigned i = 0; i < 1024; i++)
@@ -243,6 +411,128 @@ int main(void)
     unsigned long long rdn, wrn, fl, err;
     virtio_block_counts(&rdn, &wrn, &fl, &err);
     TEST_ASSERT(rdn == 2 && wrn == 1 && fl == 2 && err == 13);   /* the empty read is not counted */
+
+    /* The notify hands the request over and returns: a read held at the
+     * gate, off the notifying thread, leaves the used ring, the interrupt
+     * and the status byte alone. */
+    struct seg r1[] = { { HDR, 16, 0 }, { DATA, 512, 1 }, { STATUS, 1, 1 } };
+    uint16_t u = USED->idx;
+    int p0 = pulses;
+
+    memset(gmem + DATA, 0, 512);
+    header(VIRTIO_BLK_T_IN, 2);
+    gmem[STATUS] = 0xEE;
+    gate_hold(1);
+    offer(0, r1, 3);
+    wr(VIRTIO_MMIO_QUEUE_NOTIFY, 0);
+    TEST_ASSERT(USED->idx == u && pulses == p0 && gmem[STATUS] == 0xEE);
+    TEST_ASSERT(gate_wait(&waiting, 1));
+    TEST_ASSERT(gate_get(&on_main) == 0);
+    TEST_ASSERT(gate_get(&masked));        /* the worker blocks the stop signals */
+
+    /* Let go, its completion advances the used ring once, with one
+     * interrupt, the status and the data; the callback empties its fd. */
+    gate_hold(0);
+    complete((uint16_t)(u + 1));
+    TEST_ASSERT(USED->idx == (uint16_t)(u + 1) && pulses == p0 + 1);
+    TEST_ASSERT(USED->ring[u % QS].id == 0 && USED->ring[u % QS].len == 513);
+    TEST_ASSERT(gmem[STATUS] == VIRTIO_BLK_S_OK);
+    TEST_ASSERT(pread(fd, disk, 512, 1024) == 512 && memcmp(disk, gmem + DATA, 512) == 0);
+    TEST_ASSERT(poll(&(struct pollfd){ .fd = ev_fd, .events = POLLIN }, 1, 0) == 0);
+
+    /* One kick of write, flush, read of one sector: done and answered in
+     * that order (the write held while the others queue behind it), the
+     * read sees the write. */
+    struct seg cw[] = { { HDR, 16, 0 }, { DATA, 512, 0 }, { STATUS, 1, 1 } };
+    struct seg cf[] = { { HDR + 0x10, 16, 0 }, { STATUS + 1, 1, 1 } };
+    struct seg cr[] = { { HDR + 0x20, 16, 0 }, { DATA + 0x800, 512, 1 }, { STATUS + 2, 1, 1 } };
+
+    u = USED->idx;
+    for (unsigned i = 0; i < 512; i++)
+        gmem[DATA + i] = (uint8_t)(0x5A + i * 3);
+    memset(gmem + DATA + 0x800, 0, 512);
+    memset(gmem + STATUS, 0xEE, 3);
+    header_at(HDR, VIRTIO_BLK_T_OUT, 10);
+    header_at(HDR + 0x10, VIRTIO_BLK_T_FLUSH, 0);
+    header_at(HDR + 0x20, VIRTIO_BLK_T_IN, 10);
+    gate_hold(1);
+    offer(0, cw, 3);
+    offer(3, cf, 2);
+    offer(5, cr, 3);
+    wr(VIRTIO_MMIO_QUEUE_NOTIFY, 0);
+    TEST_ASSERT(USED->idx == u);
+    TEST_ASSERT(gate_wait(&waiting, 1));
+    gate_hold(0);
+    complete((uint16_t)(u + 3));
+    TEST_ASSERT(USED->idx == (uint16_t)(u + 3));
+    TEST_ASSERT(USED->ring[u % QS].id == 0 && USED->ring[(u + 1) % QS].id == 3 &&
+                USED->ring[(u + 2) % QS].id == 5);
+    TEST_ASSERT(USED->ring[u % QS].len == 1 && USED->ring[(u + 1) % QS].len == 1 &&
+                USED->ring[(u + 2) % QS].len == 513);
+    TEST_ASSERT(gmem[STATUS] == VIRTIO_BLK_S_OK && gmem[STATUS + 1] == VIRTIO_BLK_S_OK &&
+                gmem[STATUS + 2] == VIRTIO_BLK_S_OK);
+    pthread_mutex_lock(&gm);
+    TEST_ASSERT(strcmp(order, "WFR") == 0);
+    pthread_mutex_unlock(&gm);
+    TEST_ASSERT(memcmp(gmem + DATA, gmem + DATA + 0x800, 512) == 0);
+
+    pthread_t rel;
+    int d0;
+
+    /* More chains out than the 64 slots (a broken driver re-offering
+     * heads): with the 64 held, the 65th is counted as an error and, once
+     * the worker has done the 64 (let go 200 ms later), run on the
+     * notifying thread; all 65 are answered, in order, nothing dropped. */
+    {
+        unsigned long long rd0, wr0, fl0, err0, fl1, err1;
+        int dn;
+
+        virtio_block_counts(&rd0, &wr0, &fl0, &err0);
+        u = USED->idx;
+        header(VIRTIO_BLK_T_FLUSH, 0);
+        gate_hold(1);
+        dn = gate_get(&done);
+        for (int i = 0; i < 64; i++) {
+            offer(0, f, 2);
+            wr(VIRTIO_MMIO_QUEUE_NOTIFY, 0);
+        }
+        TEST_ASSERT(gate_wait(&waiting, 1) && USED->idx == u);
+        TEST_ASSERT(pthread_create(&rel, NULL, release_later, NULL) == 0);
+        offer(2, f, 2);
+        wr(VIRTIO_MMIO_QUEUE_NOTIFY, 0);
+        pthread_join(rel, NULL);
+        complete((uint16_t)(u + 65));
+        TEST_ASSERT(USED->idx == (uint16_t)(u + 65));
+        TEST_ASSERT(gate_get(&done) == dn + 65 && gate_get(&on_main) == 1);
+        TEST_ASSERT(USED->ring[(u + 63) % QS].id == 0 && USED->ring[(u + 64) % QS].id == 2);
+        virtio_block_counts(&rd0, &wr0, &fl1, &err1);
+        TEST_ASSERT(fl1 == fl0 + 65 && err1 == err0 + 1);
+    }
+
+    /* A reset with a read in flight returns only once the read is done
+     * (let go 200 ms later from another thread), and then nothing is
+     * answered, whatever the completion source still holds. */
+    u = USED->idx;
+    p0 = pulses;
+    header(VIRTIO_BLK_T_IN, 2);
+    gmem[STATUS] = 0xEE;
+    gate_hold(1);
+    offer(0, r1, 3);
+    wr(VIRTIO_MMIO_QUEUE_NOTIFY, 0);
+    TEST_ASSERT(gate_wait(&waiting, 1));
+    d0 = gate_get(&done);
+    TEST_ASSERT(pthread_create(&rel, NULL, release_later, NULL) == 0);
+    wr(VIRTIO_MMIO_STATUS, 0);
+    TEST_ASSERT(gate_get(&held) == 0 && gate_get(&done) == d0 + 1);
+    pthread_join(rel, NULL);
+    if (ev_cb != NULL)
+        ev_cb(ev_arg);
+    TEST_ASSERT(USED->idx == u && pulses == p0);
+
+    /* The worker outlives the reset: brought up again, a flush works. */
+    bringup();
+    header(VIRTIO_BLK_T_FLUSH, 0);
+    TEST_ASSERT(request(f, 2, &st) == 1 && st == VIRTIO_BLK_S_OK);
 
     close(fd);
     unlink(path);

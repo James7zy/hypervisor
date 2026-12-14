@@ -1167,7 +1167,9 @@ $(BUILD_DIR)/host/virtio_console_test: $(HOST_VTCON_SRCS) tests/host/host_test.h
 	$(HOST_CC) $(HOST_TEST_CFLAGS) -D_DEFAULT_SOURCE -Idevicemodel/include -Iguest/hsm \
 	    -o $@ $(HOST_VTCON_SRCS)
 
-# the virtio-blk backend over the virtio-mmio transport.
+# the virtio-blk backend over the virtio-mmio transport; its disk I/O
+# behind a gate (--wrap) that can hold it. No hypervisor/include, as in
+# the DM's own build: its sched.h would shadow libc's under pthread.h.
 HOST_VTBLK_SRCS := tests/host/virtio_block_test.c devicemodel/hw/virtio_block.c \
     devicemodel/hw/virtio_mmio.c devicemodel/core/virtio.c devicemodel/core/mem.c \
     third_party/acrn/devicemodel/virtio_vq.c
@@ -1177,8 +1179,8 @@ $(BUILD_DIR)/host/virtio_block_test: $(HOST_VTBLK_SRCS) tests/host/host_test.h d
     devicemodel/include/virtio.h devicemodel/include/mem.h devicemodel/include/vmmapi.h \
     devicemodel/include/irq.h guest/hsm/hsm_uapi.h
 	@mkdir -p $(dir $@)
-	$(HOST_CC) $(HOST_TEST_CFLAGS) -D_DEFAULT_SOURCE -Idevicemodel/include -Iguest/hsm \
-	    -o $@ $(HOST_VTBLK_SRCS)
+	$(HOST_CC) $(filter-out -Ihypervisor/include,$(HOST_TEST_CFLAGS)) -D_DEFAULT_SOURCE \
+	    -Idevicemodel/include -Iguest/hsm -pthread -Wl,--wrap=preadv,--wrap=pwritev,--wrap=fdatasync -o $@ $(HOST_VTBLK_SRCS)
 
 # the virtio-net backend over the virtio-mmio transport.
 HOST_VTNET_SRCS := tests/host/virtio_net_test.c devicemodel/hw/virtio_net.c devicemodel/hw/vhost.c \
