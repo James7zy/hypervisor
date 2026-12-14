@@ -25,7 +25,7 @@
 
 - 同步控制传输最长占住 DM 循环 1 s。
 - 只能设现有配置；等时端点 stall。
-- 失败的 URB 一律报 stall；拔出的设备对 guest 仍显示已连接；DM 放手后 Service VM 的驱动不会重新绑回。
+- 失败的 URB 一律报 stall；拔出的设备对 guest 仍显示已连接（已解决，见[拔出报告](2026-12-14-usb-pt-unplug.md)）；DM 放手后 Service VM 的驱动不会重新绑回。
 - 超过 4 KB 的控制传输由 usbfs 拒绝（stall）。
 
 ## 验证
