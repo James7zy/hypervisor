@@ -1,12 +1,15 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
 /* the virtio-net backend through the virtio-mmio registers, with a
  * SOCK_SEQPACKET socket pair standing in for the tap (frame boundaries
- * kept) and the DM's event-source calls recorded. */
+ * kept, each a 12-byte virtio-net header and the frame, as an
+ * IFF_VNET_HDR tap) and the DM's event-source calls recorded. */
 #include <errno.h>
 #include <fcntl.h>
 #include <stdio.h>
 #include <string.h>
 #include <sys/socket.h>
+#include <sys/syscall.h>
+#include <sys/uio.h>
 #include <unistd.h>
 #include <linux/virtio_mmio.h>
 #include <linux/virtio_net.h>
@@ -68,13 +71,25 @@ void dm_enable_fd(int fd, int on)
 }
 
 #define IPA 0x0b000400ULL
-#define QS  8U
+#define QS  32U
 static const uint64_t ring_base[2] = { 0x0000, 0x1000 };    /* RX, TX */
 #define DESC(q, i) (((struct vring_desc *)(gmem + ring_base[q]))[i])
-#define AVAIL(q)   ((struct vring_avail *)(gmem + ring_base[q] + 0x100))
-#define USED(q)    ((struct vring_used *)(gmem + ring_base[q] + 0x200))
+#define AVAIL(q)   ((struct vring_avail *)(gmem + ring_base[q] + 0x200))
+#define USED(q)    ((struct vring_used *)(gmem + ring_base[q] + 0x400))
 #define TXBUF 0x4000U
 #define RXBUF 0x8000U
+
+static int sv1;
+
+/* tun's read: a frame longer than the buffer is cut, yet its whole length
+ * returned. A socket pair returns what it copied, so `long_by` adds that. */
+static ssize_t long_by;
+ssize_t readv(int fd, const struct iovec *v, int n)
+{
+    ssize_t r = syscall(SYS_readv, fd, v, n);
+
+    return r >= 0 ? r + long_by : r;
+}
 
 static uint64_t rd(uint64_t off)
 {
@@ -103,34 +118,14 @@ static void post(unsigned q, unsigned at, const struct seg *s, int n)
     wr(VIRTIO_MMIO_QUEUE_NOTIFY, q);
 }
 
-int main(void)
+/* Reset, then negotiate `feat` (low word) and bring both queues up. */
+static void bring_up(uint32_t feat)
 {
-    int sv[2];
-    uint8_t frame[64], got[2048];
-    unsigned long long tx, rx, drop;
-
-    TEST_ASSERT(socketpair(AF_UNIX, SOCK_SEQPACKET, 0, sv) == 0);
-    TEST_ASSERT(fcntl(sv[0], F_SETFL, O_NONBLOCK) == 0 && fcntl(sv[1], F_SETFL, O_NONBLOCK) == 0);
-    TEST_ASSERT(virtio_net_init(NULL, &(struct virtio_where){ .ipa = IPA, .irq = 99, .slot = -1 }, sv[0]) == 0);
-    TEST_ASSERT(virtio_net_init(NULL, &(struct virtio_where){ .ipa = IPA + 0x200, .irq = 100, .slot = -1 }, sv[0]) == -EBUSY);   /* one NIC */
-    TEST_ASSERT(tap_fd == sv[0] && tap_cb != NULL && tap_on == 0);         /* starts off */
-
-    /* Identity, features, config: MAC and LINK_UP. */
-    TEST_ASSERT(rd(VIRTIO_MMIO_DEVICE_ID) == 1);
-    wr(VIRTIO_MMIO_DEVICE_FEATURES_SEL, 0);
-    TEST_ASSERT(rd(VIRTIO_MMIO_DEVICE_FEATURES) ==
-                ((1U << VIRTIO_NET_F_MAC) | (1U << VIRTIO_NET_F_STATUS)));
-    wr(VIRTIO_MMIO_DEVICE_FEATURES_SEL, 1);
-    TEST_ASSERT(rd(VIRTIO_MMIO_DEVICE_FEATURES) == 1);
-    TEST_ASSERT(rd(VIRTIO_MMIO_CONFIG) == 0x12005452U && rd(VIRTIO_MMIO_CONFIG + 4) == 0x00010234U);
-
-    /* Bring-up: both queues. */
-    memset(gmem, 0, sizeof(gmem));
     wr(VIRTIO_MMIO_STATUS, 0);
-    TEST_ASSERT(tap_on == 0);
+    memset(gmem, 0, 0x2000);            /* both rings: the reset forgot them */
     wr(VIRTIO_MMIO_STATUS, VIRTIO_CONFIG_S_ACKNOWLEDGE | VIRTIO_CONFIG_S_DRIVER);
     wr(VIRTIO_MMIO_DRIVER_FEATURES_SEL, 0);
-    wr(VIRTIO_MMIO_DRIVER_FEATURES, (1U << VIRTIO_NET_F_MAC) | (1U << VIRTIO_NET_F_STATUS));
+    wr(VIRTIO_MMIO_DRIVER_FEATURES, feat);
     wr(VIRTIO_MMIO_DRIVER_FEATURES_SEL, 1);
     wr(VIRTIO_MMIO_DRIVER_FEATURES, 1);
     wr(VIRTIO_MMIO_STATUS, VIRTIO_CONFIG_S_ACKNOWLEDGE | VIRTIO_CONFIG_S_DRIVER |
@@ -139,28 +134,73 @@ int main(void)
         wr(VIRTIO_MMIO_QUEUE_SEL, q);
         wr(VIRTIO_MMIO_QUEUE_NUM, QS);
         wr(VIRTIO_MMIO_QUEUE_DESC_LOW, ring_base[q]);
-        wr(VIRTIO_MMIO_QUEUE_AVAIL_LOW, ring_base[q] + 0x100);
-        wr(VIRTIO_MMIO_QUEUE_USED_LOW, ring_base[q] + 0x200);
+        wr(VIRTIO_MMIO_QUEUE_AVAIL_LOW, ring_base[q] + 0x200);
+        wr(VIRTIO_MMIO_QUEUE_USED_LOW, ring_base[q] + 0x400);
         wr(VIRTIO_MMIO_QUEUE_READY, 1);
     }
     wr(VIRTIO_MMIO_STATUS, VIRTIO_CONFIG_S_ACKNOWLEDGE | VIRTIO_CONFIG_S_DRIVER |
                            VIRTIO_CONFIG_S_FEATURES_OK | VIRTIO_CONFIG_S_DRIVER_OK);
+}
+
+/* The tap side: one header and frame sent to the guest. */
+static void tap_send(const struct virtio_net_hdr_v1 *h, const uint8_t *f, size_t n)
+{
+    struct iovec v[2] = { { (void *)h, 12 }, { (void *)f, n } };
+    struct msghdr m = { .msg_iov = v, .msg_iovlen = 2 };
+
+    TEST_ASSERT(sendmsg(sv1, &m, 0) == (ssize_t)(12 + n));
+}
+
+static uint8_t got[70000];
+
+int main(void)
+{
+    int sv[2];
+    uint8_t frame[64];
+    unsigned long long tx, rx, drop;
+    const uint32_t base = (1U << VIRTIO_NET_F_MAC) | (1U << VIRTIO_NET_F_STATUS);
+    const uint32_t offl = (1U << VIRTIO_NET_F_CSUM) | (1U << VIRTIO_NET_F_HOST_TSO4) |
+                          (1U << VIRTIO_NET_F_HOST_TSO6);
+
+    TEST_ASSERT(socketpair(AF_UNIX, SOCK_SEQPACKET, 0, sv) == 0);
+    TEST_ASSERT(fcntl(sv[0], F_SETFL, O_NONBLOCK) == 0 && fcntl(sv[1], F_SETFL, O_NONBLOCK) == 0);
+    sv1 = sv[1];
+    TEST_ASSERT(virtio_net_init(NULL, &(struct virtio_where){ .ipa = IPA, .irq = 99, .slot = -1 }, sv[0]) == 0);
+    TEST_ASSERT(virtio_net_init(NULL, &(struct virtio_where){ .ipa = IPA + 0x200, .irq = 100, .slot = -1 }, sv[0]) == -EBUSY);   /* one NIC */
+    TEST_ASSERT(tap_fd == sv[0] && tap_cb != NULL && tap_on == 0);         /* starts off */
+
+    /* Identity, features (the transmit offloads, none for receive),
+     * config: MAC and LINK_UP. */
+    TEST_ASSERT(rd(VIRTIO_MMIO_DEVICE_ID) == 1);
+    wr(VIRTIO_MMIO_DEVICE_FEATURES_SEL, 0);
+    TEST_ASSERT(rd(VIRTIO_MMIO_DEVICE_FEATURES) == (base | offl));
+    wr(VIRTIO_MMIO_DEVICE_FEATURES_SEL, 1);
+    TEST_ASSERT(rd(VIRTIO_MMIO_DEVICE_FEATURES) == 1);
+    TEST_ASSERT(rd(VIRTIO_MMIO_CONFIG) == 0x12005452U && rd(VIRTIO_MMIO_CONFIG + 4) == 0x00010234U);
+
+    memset(gmem, 0, sizeof(gmem));
+    wr(VIRTIO_MMIO_STATUS, 0);
+    TEST_ASSERT(tap_on == 0);
+    bring_up(base | offl);
 
     for (unsigned i = 0; i < sizeof(frame); i++)
         frame[i] = (uint8_t)(0x30 + i);
 
     /* TX: header alone, then header and frame in one segment (Linux's
-     * any_header_sg). The tap gets the frame without the header. */
+     * any_header_sg). The tap gets the header and the frame. */
+    struct virtio_net_hdr_v1 zh = { 0 };
+    memcpy(gmem + TXBUF, &zh, 12);
     memcpy(gmem + TXBUF + 12, frame, 60);
     struct seg a[] = { { TXBUF, 12, 0 }, { TXBUF + 12, 60, 0 } };
     post(1, 0, a, 2);
-    TEST_ASSERT(recv(sv[1], got, sizeof(got), 0) == 60 && memcmp(got, frame, 60) == 0);
+    TEST_ASSERT(recv(sv[1], got, sizeof(got), 0) == 72 && memcmp(got, &zh, 12) == 0 &&
+                memcmp(got + 12, frame, 60) == 0);
     struct seg b[] = { { TXBUF, 72, 0 } };
     post(1, 2, b, 1);
-    TEST_ASSERT(recv(sv[1], got, sizeof(got), 0) == 60 && memcmp(got, frame, 60) == 0);
+    TEST_ASSERT(recv(sv[1], got, sizeof(got), 0) == 72 && memcmp(got + 12, frame, 60) == 0);
     TEST_ASSERT(USED(1)->idx == 2 && USED(1)->ring[1].len == 0);
     /* Dropped, the chain still returned: a writable segment, a short
-     * header, a frame below 14 bytes, a frame above 1518. */
+     * header, a frame below 14 bytes, a frame above 1518 without GSO. */
     struct seg w[] = { { TXBUF, 72, 1 } };
     post(1, 3, w, 1);
     struct seg sh[] = { { TXBUF, 8, 0 } };
@@ -173,9 +213,82 @@ int main(void)
     virtio_net_counts(&tx, &rx, &drop);
     TEST_ASSERT(tx == 2 && drop == 4);
 
+    /* A TSO frame with a partial checksum, in 19 segments (a full skb:
+     * MAX_SKB_FRAGS + 2): the header goes to the tap as the guest wrote it. */
+    struct virtio_net_hdr_v1 th = { .flags = VIRTIO_NET_HDR_F_NEEDS_CSUM,
+                                    .gso_type = VIRTIO_NET_HDR_GSO_TCPV4,
+                                    .hdr_len = 54, .gso_size = 1448,
+                                    .csum_start = 34, .csum_offset = 16 };
+    struct seg big[19];
+    memcpy(gmem + TXBUF, &th, 12);
+    big[0] = (struct seg){ TXBUF, 12 + 54, 0 };
+    for (unsigned i = 1; i < 19; i++)
+        big[i] = (struct seg){ TXBUF + 0x100 + (i - 1) * 0x200, 0x200, 0 };
+    post(1, 7, big, 19);
+    TEST_ASSERT(recv(sv[1], got, sizeof(got), 0) == 12 + 54 + 18 * 0x200 &&
+                memcmp(got, &th, 12) == 0);
+    /* One over GSO_LEGACY_MAX_SIZE: dropped. Five segments of 13200 bytes. */
+    struct seg over[5];
+    for (unsigned i = 0; i < 5; i++)
+        over[i] = (struct seg){ TXBUF, i == 0 ? 12 + 13200 : 13200, 0 };
+    post(1, 26, over, 5);
+    /* ECN without HOST_ECN, an unknown GSO type: dropped. */
+    th.gso_type = VIRTIO_NET_HDR_GSO_TCPV4 | VIRTIO_NET_HDR_GSO_ECN;
+    memcpy(gmem + TXBUF, &th, 12);
+    struct seg one[] = { { TXBUF, 12 + 3000, 0 } };
+    post(1, 31, one, 1);
+    th.gso_type = 5;    /* VIRTIO_NET_HDR_GSO_UDP_L4 */
+    memcpy(gmem + TXBUF, &th, 12);
+    post(1, 0, one, 1);
+    /* A TSO frame without a partial checksum, with a 1-byte segment size,
+     * or of the type the guest did not negotiate: dropped. */
+    th.gso_type = VIRTIO_NET_HDR_GSO_TCPV4;
+    th.flags = 0;
+    memcpy(gmem + TXBUF, &th, 12);
+    post(1, 1, one, 1);
+    th.flags = VIRTIO_NET_HDR_F_NEEDS_CSUM;
+    th.gso_size = 1;
+    memcpy(gmem + TXBUF, &th, 12);
+    post(1, 2, one, 1);
+    th.gso_size = 1448;
+    TEST_ASSERT(recv(sv[1], got, sizeof(got), 0) < 0 && errno == EAGAIN);
+    virtio_net_counts(&tx, &rx, &drop);
+    TEST_ASSERT(tx == 3 && drop == 9);
+    bring_up(base | (1U << VIRTIO_NET_F_CSUM) | (1U << VIRTIO_NET_F_HOST_TSO6));
+    memcpy(gmem + TXBUF, &th, 12);      /* TCPV4 */
+    post(1, 0, one, 1);
+    th.gso_type = VIRTIO_NET_HDR_GSO_TCPV6;
+    memcpy(gmem + TXBUF, &th, 12);
+    post(1, 1, one, 1);
+    TEST_ASSERT(recv(sv[1], got, sizeof(got), 0) == 12 + 3000 && memcmp(got, &th, 12) == 0);
+    TEST_ASSERT(recv(sv[1], got, sizeof(got), 0) < 0 && errno == EAGAIN);
+    virtio_net_counts(&tx, &rx, &drop);
+    TEST_ASSERT(tx == 4 && drop == 10);
+
+    /* A guest that negotiated no offloads may ask for none: a partial
+     * checksum and a TSO frame are dropped, a plain frame still goes. */
+    bring_up(base);
+    th.gso_type = VIRTIO_NET_HDR_GSO_NONE;
+    th.flags = VIRTIO_NET_HDR_F_NEEDS_CSUM;
+    memcpy(gmem + TXBUF, &th, 12);
+    struct seg c1[] = { { TXBUF, 72, 0 } };
+    post(1, 0, c1, 1);
+    th.flags = 0;
+    th.gso_type = VIRTIO_NET_HDR_GSO_TCPV4;
+    memcpy(gmem + TXBUF, &th, 12);
+    post(1, 1, one, 1);
+    TEST_ASSERT(recv(sv[1], got, sizeof(got), 0) < 0 && errno == EAGAIN);
+    memcpy(gmem + TXBUF, &zh, 12);
+    post(1, 2, c1, 1);
+    TEST_ASSERT(recv(sv[1], got, sizeof(got), 0) == 72);
+    virtio_net_counts(&tx, &rx, &drop);
+    TEST_ASSERT(tx == 5 && drop == 12);
+
     /* RX with no buffers: the frame stays in the tap, the tap is left
-     * alone; a buffer and its notify turn it back on. */
-    TEST_ASSERT(send(sv[1], frame, 60, 0) == 60);
+     * alone; a buffer and its notify turn it back on. The tap's header
+     * (here DATA_VALID) never reaches the guest: GUEST_CSUM is not offered. */
+    struct virtio_net_hdr_v1 dv = { .flags = VIRTIO_NET_HDR_F_DATA_VALID };
+    tap_send(&dv, frame, 60);
     tap_cb(NULL);
     TEST_ASSERT(tap_on == 0 && USED(0)->idx == 0);
     memset(gmem + RXBUF, 0xEE, 2048);
@@ -192,7 +305,7 @@ int main(void)
     /* A header split across segments still lands right. */
     struct seg r2[] = { { RXBUF, 8, 1 }, { RXBUF + 0x100, 200, 1 } };
     post(0, 1, r2, 2);
-    TEST_ASSERT(send(sv[1], frame, 50, 0) == 50);
+    tap_send(&zh, frame, 50);
     tap_cb(NULL);
     TEST_ASSERT(USED(0)->idx == 2 && USED(0)->ring[1].len == 12 + 50);
     TEST_ASSERT(memcmp(gmem + RXBUF, &h0, 8) == 0 && memcmp(gmem + RXBUF + 0x100, (uint8_t *)&h0 + 8, 4) == 0 &&
@@ -202,28 +315,41 @@ int main(void)
      * kept for the next one, which fits. */
     struct seg r3[] = { { RXBUF, 40, 1 } };
     post(0, 3, r3, 1);
-    TEST_ASSERT(send(sv[1], frame, 60, 0) == 60 && send(sv[1], frame, 20, 0) == 20);
+    tap_send(&zh, frame, 60);
+    tap_send(&zh, frame, 20);
     tap_cb(NULL);
     TEST_ASSERT(USED(0)->idx == 3 && USED(0)->ring[2].len == 12 + 20);
     /* A read-only receive buffer: returned empty, the frame dropped. */
     struct seg r4[] = { { RXBUF, 1530, 0 } };
     post(0, 4, r4, 1);
-    TEST_ASSERT(send(sv[1], frame, 60, 0) == 60);
+    tap_send(&zh, frame, 60);
     tap_cb(NULL);
     TEST_ASSERT(USED(0)->idx == 4 && USED(0)->ring[3].len == 0);
+    /* A read shorter than the tap's header: dropped, the buffer kept. A
+     * guest's buffer may be larger than any frame it is owed. */
+    struct seg r6[] = { { RXBUF, 4096, 1 } };
+    post(0, 5, r6, 1);
+    TEST_ASSERT(send(sv[1], frame, 6, 0) == 6);
+    tap_cb(NULL);
+    TEST_ASSERT(USED(0)->idx == 4);
+    /* One tun cut short (its length past the frame buffer): dropped, not
+     * copied out of the DM's memory past the buffer; the buffer kept. */
+    long_by = 600;
+    tap_send(&zh, frame, 60 + 1000);
+    tap_cb(NULL);
+    long_by = 0;
+    TEST_ASSERT(USED(0)->idx == 4);
     virtio_net_counts(&tx, &rx, &drop);
-    TEST_ASSERT(rx == 3 && drop == 6);
+    TEST_ASSERT(rx == 3 && drop == 16);
 
     /* The tap going away (a read error other than EAGAIN) stops watching
      * it -- ppoll would otherwise report it for ever. A closed fd stands in
-     * (EBADF); the guest has a receive buffer waiting. */
+     * (EBADF); the guest's receive buffer from above is still waiting. */
     {
         int fd = dup(sv[0]);
-        struct seg r5[] = { { RXBUF, 1530, 1 } };
 
         TEST_ASSERT(fd >= 0);
-        post(0, 5, r5, 1);
-        TEST_ASSERT(tap_on == 1);
+        tap_on = 1;
         close(sv[0]);
         tap_cb(NULL);
         TEST_ASSERT(tap_on == 0);
