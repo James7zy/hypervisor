@@ -50,6 +50,9 @@ void virtio_set_status(struct virtio_base *base, uint8_t status)
             virtio_reset_dev(base);
         return;
     }
+    /* 2.1.2: only the device sets NEEDS_RESET, and only a reset clears it. */
+    status = (uint8_t)((status & ~VIRTIO_CONFIG_S_NEEDS_RESET) |
+                       (base->status & VIRTIO_CONFIG_S_NEEDS_RESET));
     if ((status & VIRTIO_CONFIG_S_FEATURES_OK) &&
         !(base->status & VIRTIO_CONFIG_S_FEATURES_OK)) {
         uint64_t caps = base->negotiated_caps;
@@ -62,7 +65,8 @@ void virtio_set_status(struct virtio_base *base, uint8_t status)
         }
     }
     base->status = status;
-    if (base->vops->set_status != NULL)
+    /* a device that needs a reset does not retry its start before it */
+    if (base->vops->set_status != NULL && !(status & VIRTIO_CONFIG_S_NEEDS_RESET))
         base->vops->set_status(base, status);
 }
 
@@ -103,4 +107,13 @@ void vq_interrupt(struct virtio_base *base, struct virtio_vq_info *vq)
     base->isr |= VIRTIO_ISR_QUEUE;
     atomic_thread_fence(memory_order_seq_cst);
     base->transport->notify(base, vq);
+}
+
+void virtio_needs_reset(struct virtio_base *base)
+{
+    base->status |= VIRTIO_CONFIG_S_NEEDS_RESET;
+    base->isr |= VIRTIO_ISR_CONFIG;
+    atomic_thread_fence(memory_order_seq_cst);
+    if (base->status & VIRTIO_CONFIG_S_DRIVER_OK)
+        base->transport->notify(base, NULL);
 }

@@ -43,6 +43,7 @@ static void vsock_status(void *dev, uint64_t status)
     if (rc < 0) {
         fprintf(stderr, "virtio-vsock: vhost-vsock: %s\n", strerror(-rc));
         vsock_stop();
+        virtio_needs_reset(&vs.base);
     }
 }
 

@@ -17,7 +17,8 @@
 #include <linux/virtio_ring.h>
 #include "vmmapi.h"
 
-#define VIRTIO_ISR_QUEUE   0x1   /* isr bit, as the transports report it */
+#define VIRTIO_ISR_QUEUE   0x1   /* isr bits, as the transports report them */
+#define VIRTIO_ISR_CONFIG  0x2
 
 struct virtio_base;
 struct virtio_vq_info;
@@ -42,6 +43,7 @@ struct virtio_ops {
  * The transport also owns the rule that queues are used only after
  * DRIVER_OK, and the per-queue maximum size it offers. */
 struct virtio_transport {
+    /* vq is NULL for a configuration change: do not dereference it. */
     void (*notify)(struct virtio_base *base, struct virtio_vq_info *vq);
     /* the eventfd queue q's notifications arrive on, or -1 (none: they
      * come as io_reqs). NULL where the transport has none. */
@@ -103,12 +105,17 @@ void virtio_reset_dev(struct virtio_base *base);
  * ignored after that. */
 void virtio_set_driver_features(struct virtio_base *base, uint64_t caps);
 /* Driver writes status. 0 resets. FEATURES_OK is kept only if the driver's
- * features are a subset of the offer and include VERSION_1. */
+ * features are a subset of the offer and include VERSION_1. NEEDS_RESET is
+ * the device's: a driver-written one is dropped, the device's kept, and
+ * while it is set the backend's set_status is not called. */
 void virtio_set_status(struct virtio_base *base, uint8_t status);
 /* Map the three ring areas at their GPAs; -1 leaves the queue disabled. */
 int virtio_vq_enable(struct virtio_base *base, struct virtio_vq_info *vq);
 /* Set the queue bit in isr and notify through the transport. */
 void vq_interrupt(struct virtio_base *base, struct virtio_vq_info *vq);
+/* The device cannot go on until reset (virtio 1.x 2.1.2): set NEEDS_RESET
+ * and, once DRIVER_OK is set, send a configuration-change interrupt. */
+void virtio_needs_reset(struct virtio_base *base);
 
 static inline int vq_ring_ready(const struct virtio_vq_info *vq)
 {

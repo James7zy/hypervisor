@@ -289,6 +289,7 @@ static void net_status(void *dev, uint64_t status)
     if (rc < 0) {
         fprintf(stderr, "virtio-net: vhost-net: %s\n", strerror(-rc));
         vhost_stop();
+        virtio_needs_reset(&net.base);
     }
 }
 
