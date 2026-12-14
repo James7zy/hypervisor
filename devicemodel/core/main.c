@@ -8,6 +8,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
+#include <linux/virtio_ids.h>
 #include "dm.h"
 #include "virtio_console.h"
 #include "virtio_block.h"
@@ -268,6 +269,7 @@ int main(int argc, char **argv)
             int tap = virtio_net_tap_open(vnet);
 
             rc = tap < 0 ? tap : next_where(&ctx, &w);
+            w.eventfds = 1;             /* its kicks and interrupts, as the rng's */
             if (tap < 0)
                 fprintf(stderr, "dm: vm%ld tap %s: %s\n", vmid, vnet, strerror(-tap));
             else if (rc != 0)
@@ -395,6 +397,13 @@ int main(int argc, char **argv)
 
             virtio_net_counts(&tx, &rx, &dropped);
             printf("dm: vm%ld net tx %llu rx %llu dropped %llu\n", vmid, tx, rx, dropped);
+#ifdef GUEST_VIRTIO_BASE
+            unsigned long long io, kicks, irqfds;
+
+            virtio_mmio_eventfd_counts(VIRTIO_ID_NET, &io, &kicks, &irqfds);
+            printf("dm: vm%ld net notify io_req %llu ioeventfd %llu irqfd %llu\n", vmid,
+                   io, kicks, irqfds);
+#endif
         }
         if (vrnd) {
             unsigned long long bytes, refused;
@@ -404,7 +413,7 @@ int main(int argc, char **argv)
             unsigned long long io, kicks, irqfds;
 
 #ifdef GUEST_VIRTIO_BASE
-            virtio_mmio_eventfd_counts(&io, &kicks, &irqfds);
+            virtio_mmio_eventfd_counts(VIRTIO_ID_RNG, &io, &kicks, &irqfds);
 #else
             virtio_pci_eventfd_counts(&io, &kicks, &irqfds);
 #endif

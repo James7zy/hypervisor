@@ -39,8 +39,9 @@ struct virtio_mmio_dev {
  * register the window. 0, or a register_mem() error (nothing changed). */
 int virtio_mmio_init(struct virtio_mmio_dev *t, struct virtio_base *base,
                      uint32_t device_id, uint64_t ipa, uint32_t irq);
-/* the three counts above, summed over the devices on eventfds. */
-void virtio_mmio_eventfd_counts(unsigned long long *io_notifies,
+/* the three counts above, summed over the devices of that virtio
+ * device ID on eventfds. */
+void virtio_mmio_eventfd_counts(uint32_t device_id, unsigned long long *io_notifies,
                                 unsigned long long *kicks, unsigned long long *irqfds);
 
 #endif /* DM_VIRTIO_MMIO_H */
