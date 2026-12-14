@@ -14,10 +14,10 @@ set -eu
 # Physical load addresses MUST match the hv address map (board.h) and the
 # guest .dts (guest IPA = PA - 0x40000000 for the RAM region; RAM_PA is
 # 1 GB-aligned so the Stage-2 L1 1 GB block can map it):
-#   Image   @ PA 0x80080000  (guest IPA 0x40080000)          VM0
+#   Image   @ PA 0x80000000  (guest IPA 0x40000000)          VM0, 2 MB aligned
 #   DTB     @ PA 0x82000000  (guest IPA 0x42000000)          VM0
 #   initrd  @ PA 0x84000000  (guest IPA 0x44000000)  <- must match dts linux,initrd-start (VM0)
-#   Image   @ PA 0xC0080000  (guest IPA 0x40080000, VM1)     -- SAME Image file, reloaded
+#   Image   @ PA 0xC0000000  (guest IPA 0x40000000, VM1)     -- SAME Image file, reloaded
 #   DTB     @ PA 0xC2000000  (guest IPA 0x42000000, VM1)     <- guest-vm1.dtb (hv.vm=1)
 #   initrd  @ PA 0xC4000000  (guest IPA 0x44000000, VM1)     -- SAME initrd file, reloaded
 # VM1's backing block requires DRAM extending through 0x100000000 (-m 4G).
@@ -46,9 +46,9 @@ elif [ -n "${LINUX_IMAGE:-}" ]; then
   [ -f "$GUEST_DTB" ] || { echo "ERROR: $GUEST_DTB not found. Run 'make guest' first."; exit 1; }
   [ -f "$GUEST_DTB1" ] || { echo "ERROR: $GUEST_DTB1 not found. Run 'make guest' first."; exit 1; }
 
-  set -- -device "loader,file=${LINUX_IMAGE},addr=0x80080000" \
+  set -- -device "loader,file=${LINUX_IMAGE},addr=0x80000000" \
           -device "loader,file=${GUEST_DTB},addr=0x82000000" \
-          -device "loader,file=${LINUX_IMAGE},addr=0xC0080000" \
+          -device "loader,file=${LINUX_IMAGE},addr=0xC0000000" \
           -device "loader,file=${GUEST_DTB1},addr=0xC2000000"
   if [ -n "${LINUX_INITRD:-}" ]; then
     [ -f "$LINUX_INITRD" ] || { echo "ERROR: LINUX_INITRD=$LINUX_INITRD not found."; exit 1; }

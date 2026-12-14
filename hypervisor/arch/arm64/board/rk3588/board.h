@@ -103,6 +103,9 @@
  * Linux VMs: the QEMU virt layout, all in DRAM below the device region
  * (guest/rk3588.dts). U-Boot loads each VM's Image, DTB and initramfs at
  * its RAM PA + 0x80000, + 0x2000000 and + 0x4000000.
+ * shortcut: the Image stays at + 0x80000, not 2 MB aligned (Linux warns
+ * "Kernel image misaligned"); move it to + 0 with the board boot script
+ * at the next board run.
  */
 #define BOARD_MEM_SCRATCH_IPA     0x50000000UL
 #define BOARD_LINUX_RAM_IPA       0x40000000UL

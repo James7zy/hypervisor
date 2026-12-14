@@ -167,7 +167,8 @@
  * VMs their RAM; a post-launched VM's RAM window is 128 MB. */
 #define BOARD_SERVICE_RAM_SIZE 0x30000000UL
 #define BOARD_DM_VM_RAM_SIZE   0x08000000UL
-#define BOARD_LINUX_IMAGE_PA  0x80080000UL  /* RAM_PA + text_offset 0x80000 */
+/* the Image at RAM_PA + 0: 2 MB aligned, text_offset 0 (booting.rst) */
+#define BOARD_LINUX_IMAGE_PA  0x80000000UL
 #define BOARD_LINUX_DTB_IPA   0x42000000UL  /* guest sees DTB here          */
 #define BOARD_LINUX_DTB_PA    0x82000000UL  /* RAM_PA + 0x02000000          */
 
@@ -178,7 +179,7 @@
  * loader) addresses differ, in a separate physical RAM region.
  */
 #define BOARD_LINUX2_RAM_PA    0xC0000000UL  /* VM1 backing                 */
-#define BOARD_LINUX2_IMAGE_PA  0xC0080000UL  /* RAM_PA + text_offset 0x80000 */
+#define BOARD_LINUX2_IMAGE_PA  0xC0000000UL  /* RAM_PA + 0, as VM0's       */
 #define BOARD_LINUX2_DTB_PA    0xC2000000UL  /* RAM_PA + 0x02000000          */
 /* VM1's boot image -- Image, DTB, initramfs at +0x4000000
  * (scripts/run-qemu.sh) -- kept for its reboots in memory no VM maps, past
