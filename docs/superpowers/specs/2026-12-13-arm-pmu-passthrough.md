@@ -9,9 +9,9 @@
 - 时间盒：2026-12-13 至 2026-12-15，三片：
   1. hypervisor 侧直通：静态配置的实时 VM，SVM 用例验证计数（完成）；
   2. DM 启动的实时 VM：`--pmu`、设备树 PMU 节点、Linux 门禁里 `perf` 计数（完成）；
-  3. 溢出中断：物理 PPI 23 像 vtimer 一样以 HW 链接列入，guest 采样。
+  3. 溢出中断：物理 PPI 23 以 HW 链接列入（走直通 SPI 的路，不走 vtimer 的 LR0），guest 采样（完成）。
   到期未完成的部分记为已知缺口。
-- 状态：第 1、2 片完成（2026-12-13）。
+- 状态：三片都完成（2026-12-13）。
 
 ## 背景与决定
 
@@ -98,10 +98,46 @@ vPMU。
   转发）、`guest_fdt_test`（`--pmu` 多出 PMU 节点，别的树里没有）。
 - 门禁 `gates.sh` 六项；Linux 门禁用新镜像。
 
+## 第 3 片：溢出中断
+
+- 物理 PPI 23（`BOARD_PMU_IRQ`，QEMU virt 与 RK3588 都是 PPI 7）启动时配成 Group 1、优先级 0xA0，但不使能；直通
+  vCPU 冷启动加载时，`pmu_reset` 之后 `vgic_pmu_reset` 清掉上一个留下的 pending/active（物理的和这个 vCPU 的
+  pending 位），再使能。
+- 中断处理：当前 vCPU 的 VM 有 PMU，就只做 priority drop，把它挂到这个 vCPU 的 PPI 23 上（`vgic_pmu_pend`，复用
+  SPI 的 pending 集合——第 0 个字本来就覆盖 0..63），`vgic_flush` 把它列成 HW=1、pINTID 23 的 LR：物理中断一直
+  Active，直到 guest 的 EOI 经 HW 链接把它 deactivate，电平线不会风暴（与直通 SPI 同一规则）。别的情况是 VM 走了
+  以后留下的计数器：屏蔽并 deactivate，下一个 PMU vCPU 加载时再使能。
+- DM 的 PMU 节点加 `interrupts = <GIC_PPI 7 level>`，Linux 能采样。
+
+设计模式：沿用直通 SPI 的 HW 链接与 pending 集合，`take()` 只为 PPI 补一个物理 INTID 的查询（`pend_ppi_phys`），
+不另造一套 vtimer 式的 LR0 专用路径。
+
+- guest 写 GICR_ICPENDR0/ICACTIVER0 清掉已列入的 PPI 23 时，物理 PPI 在这个 vCPU 的重分发器上 deactivate（不是
+  GICD 的 ICACTIVER，那对 PPI 是 RAZ/WI）；PPI 23 在 pending 集合里等着时，GICR_ISPENDR0 读得到它，guest 之后
+  再使能它也会立刻投递。
+
+`shortcut:` guest 在 PPI 23 的 HW=1 副本 Active 时自己写 GICR_ISPENDR0，会把 Pending 并进那个 LR，HW=1 不允许这种
+状态；Linux 从不手动 pend PPI 23。真有 guest 这么做时，把这次写转到物理 PPI 的 pending 上。
+
+## 验证（第 3 片）
+
+- SVM `pmu` 用例：
+  - VM1 的两个 vCPU 各自连着两次溢出、两次中断，不多不少；第二次能来，是因为 guest 的 EOI 经 HW 链接
+    deactivate 了第一次的物理 PPI。
+  - 每一轮的第一次溢出发生在虚拟 PPI 23 还关着的时候：GICR_ISPENDR0 读到它 pending，guest 一使能就到。
+  - vCPU1 第一轮故意在虚拟 PPI 23 关着的时候溢出（物理 PPI 停在 Active），CPU_OFF 再 CPU_ON 后照样能收到中断。
+- QEMU 变异 5 个，杀掉 4 个：列成软件 LR、加载时不使能、加载时不清物理 Active、处理时一律当残留。
+  - 存活的是“加载时不清这个 vCPU 的 pending 位”：残留的 pending 位与下一次真实溢出是同一位，合成一次中断，
+    guest 看不出差别。代码保留它，作为加载时的清理。
+  - 复审后加的 2 个都杀掉：使能时不排空 pending 集合、GICR_ISPENDR0 读不到等着的 PPI 23。
+  - 没有覆盖：guest 写 ICACTIVER0 清掉已列入的 PPI 23 时在重分发器上 deactivate（Linux 只在 CPU 上线、LR 还空着时写它）。
+- host：`guest_fdt_test` 检查 PMU 节点带 PPI 7。
+- Linux 门禁：实时 VM2 里 `pmu_count sample` 每 100000 周期采样一次，`/proc/interrupts` 的 arm-pmu 计数大于 0。
+  initramfs 换了 `pmu_count` 与 `/hyper-dm`，钉住值更新；Image 不变。
+
 ## 不做
 
 - 非实时 VM 的 PMU（要切换全部 PMU 状态或仿真）。
 - x86 的 PMU 直通（`vm_arch_pmu_ok` 为假）。
 - `HC_VM_QUERY` 报告 PMU 位：DM 自己知道它要了什么，没有别的调用方。
-- 溢出中断与采样（第 3 片）。
 - PMU 的 SPE、BRBE、trace：照旧隐藏。

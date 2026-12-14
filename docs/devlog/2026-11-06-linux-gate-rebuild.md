@@ -412,6 +412,9 @@ initramfs 起两个真实 VM，验证 2×2-on-2 共享拓扑下 vtimer、跨 VM 
    > 设备节点，非 root 解包重打会丢，所以这次不解包：逐项替换 newc 条目、在 trailer 前追加新文件，其余条目逐字节保留。
    > **两行 sha256 都更新**。见 [spec](../superpowers/specs/2026-12-13-arm-pmu-passthrough.md) 第 2 片。
 
+   > **2026-12-13 修订（PMU 溢出中断）**：两处的 `pmu_count` 换成带 `sample` 模式的新版，`/hyper-dm` 换新（PMU 节点带
+   > 中断），做法同上（替换 newc 条目，不解包）；Image 不变，**只更新第 2 行 sha256**。见同一 spec 第 3 片。
+
 3. guest DTB + hypervisor ELF：
 
    ```sh
