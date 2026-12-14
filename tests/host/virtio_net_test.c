@@ -2,15 +2,19 @@
 /* the virtio-net backend through the virtio-mmio registers, with a
  * SOCK_SEQPACKET socket pair standing in for the tap (frame boundaries
  * kept, each a 12-byte virtio-net header and the frame, as an
- * IFF_VNET_HDR tap) and the DM's event-source calls recorded. */
+ * IFF_VNET_HDR tap) and the DM's event-source calls and the tap's
+ * offload setting recorded. */
 #include <errno.h>
 #include <fcntl.h>
+#include <stdarg.h>
 #include <stdio.h>
 #include <string.h>
+#include <sys/ioctl.h>
 #include <sys/socket.h>
 #include <sys/syscall.h>
 #include <sys/uio.h>
 #include <unistd.h>
+#include <linux/if_tun.h>
 #include <linux/virtio_mmio.h>
 #include <linux/virtio_net.h>
 #include "host_test.h"
@@ -82,13 +86,29 @@ static const uint64_t ring_base[2] = { 0x0000, 0x1000 };    /* RX, TX */
 static int sv1;
 
 /* tun's read: a frame longer than the buffer is cut, yet its whole length
- * returned. A socket pair returns what it copied, so `long_by` adds that. */
-static ssize_t long_by;
+ * returned -- what MSG_TRUNC makes a socket pair do. */
 ssize_t readv(int fd, const struct iovec *v, int n)
 {
-    ssize_t r = syscall(SYS_readv, fd, v, n);
+    struct msghdr m = { .msg_iov = (struct iovec *)v, .msg_iovlen = (size_t)n };
 
-    return r >= 0 ? r + long_by : r;
+    return recvmsg(fd, &m, MSG_TRUNC);
+}
+
+/* The tap's offloads, as the DM last set them; -1: never. */
+static long tap_offload = -1;
+int ioctl(int fd, unsigned long req, ...)
+{
+    va_list ap;
+    unsigned long arg;
+
+    va_start(ap, req);
+    arg = va_arg(ap, unsigned long);
+    va_end(ap);
+    if (req == TUNSETOFFLOAD) {
+        tap_offload = (long)arg;
+        return 0;
+    }
+    return (int)syscall(SYS_ioctl, fd, req, arg);
 }
 
 static uint64_t rd(uint64_t off)
@@ -151,7 +171,7 @@ static void tap_send(const struct virtio_net_hdr_v1 *h, const uint8_t *f, size_t
     TEST_ASSERT(sendmsg(sv1, &m, 0) == (ssize_t)(12 + n));
 }
 
-static uint8_t got[70000];
+static uint8_t got[70000], blob[70000];
 
 int main(void)
 {
@@ -161,6 +181,8 @@ int main(void)
     const uint32_t base = (1U << VIRTIO_NET_F_MAC) | (1U << VIRTIO_NET_F_STATUS);
     const uint32_t offl = (1U << VIRTIO_NET_F_CSUM) | (1U << VIRTIO_NET_F_HOST_TSO4) |
                           (1U << VIRTIO_NET_F_HOST_TSO6);
+    const uint32_t rxo = (1U << VIRTIO_NET_F_GUEST_CSUM) | (1U << VIRTIO_NET_F_GUEST_TSO4) |
+                         (1U << VIRTIO_NET_F_GUEST_TSO6);
 
     TEST_ASSERT(socketpair(AF_UNIX, SOCK_SEQPACKET, 0, sv) == 0);
     TEST_ASSERT(fcntl(sv[0], F_SETFL, O_NONBLOCK) == 0 && fcntl(sv[1], F_SETFL, O_NONBLOCK) == 0);
@@ -169,19 +191,22 @@ int main(void)
     TEST_ASSERT(virtio_net_init(NULL, &(struct virtio_where){ .ipa = IPA + 0x200, .irq = 100, .slot = -1 }, sv[0]) == -EBUSY);   /* one NIC */
     TEST_ASSERT(tap_fd == sv[0] && tap_cb != NULL && tap_on == 0);         /* starts off */
 
-    /* Identity, features (the transmit offloads, none for receive),
+    /* Identity, features (the offloads both ways),
      * config: MAC and LINK_UP. */
     TEST_ASSERT(rd(VIRTIO_MMIO_DEVICE_ID) == 1);
     wr(VIRTIO_MMIO_DEVICE_FEATURES_SEL, 0);
-    TEST_ASSERT(rd(VIRTIO_MMIO_DEVICE_FEATURES) == (base | offl));
+    TEST_ASSERT(rd(VIRTIO_MMIO_DEVICE_FEATURES) == (base | offl | rxo));
     wr(VIRTIO_MMIO_DEVICE_FEATURES_SEL, 1);
     TEST_ASSERT(rd(VIRTIO_MMIO_DEVICE_FEATURES) == 1);
+    wr(VIRTIO_MMIO_QUEUE_SEL, 0);
+    TEST_ASSERT(rd(VIRTIO_MMIO_QUEUE_NUM_MAX) == 256);    /* room for big-packets chains */
     TEST_ASSERT(rd(VIRTIO_MMIO_CONFIG) == 0x12005452U && rd(VIRTIO_MMIO_CONFIG + 4) == 0x00010234U);
 
     memset(gmem, 0, sizeof(gmem));
     wr(VIRTIO_MMIO_STATUS, 0);
     TEST_ASSERT(tap_on == 0);
     bring_up(base | offl);
+    TEST_ASSERT(tap_offload == 0);              /* no receive offloads asked */
 
     for (unsigned i = 0; i < sizeof(frame); i++)
         frame[i] = (uint8_t)(0x30 + i);
@@ -319,28 +344,31 @@ int main(void)
     tap_send(&zh, frame, 20);
     tap_cb(NULL);
     TEST_ASSERT(USED(0)->idx == 3 && USED(0)->ring[2].len == 12 + 20);
-    /* A read-only receive buffer: returned empty, the frame dropped. */
+    /* A read-only receive buffer: returned empty, the tap not read -- the
+     * frame waits for the next buffer. */
     struct seg r4[] = { { RXBUF, 1530, 0 } };
     post(0, 4, r4, 1);
     tap_send(&zh, frame, 60);
     tap_cb(NULL);
     TEST_ASSERT(USED(0)->idx == 4 && USED(0)->ring[3].len == 0);
-    /* A read shorter than the tap's header: dropped, the buffer kept. A
-     * guest's buffer may be larger than any frame it is owed. */
+    struct seg r5[] = { { RXBUF, 4096, 1 } };
+    post(0, 5, r5, 1);
+    tap_cb(NULL);
+    TEST_ASSERT(USED(0)->idx == 5 && USED(0)->ring[4].len == 12 + 60);
+    /* A read shorter than the tap's header: dropped, the buffer kept. */
     struct seg r6[] = { { RXBUF, 4096, 1 } };
-    post(0, 5, r6, 1);
+    post(0, 6, r6, 1);
     TEST_ASSERT(send(sv[1], frame, 6, 0) == 6);
     tap_cb(NULL);
-    TEST_ASSERT(USED(0)->idx == 4);
-    /* One tun cut short (its length past the frame buffer): dropped, not
-     * copied out of the DM's memory past the buffer; the buffer kept. */
-    long_by = 600;
-    tap_send(&zh, frame, 60 + 1000);
+    TEST_ASSERT(USED(0)->idx == 5);
+    /* One tun cut short (its length past the buffer): dropped, not
+     * reported as a frame longer than the buffer; the buffer kept. */
+    tap_send(&zh, blob, 5000);
     tap_cb(NULL);
-    long_by = 0;
-    TEST_ASSERT(USED(0)->idx == 4);
+    TEST_ASSERT(USED(0)->idx == 5);
+    TEST_ASSERT(recv(sv[0], got, sizeof(got), MSG_DONTWAIT) < 0 && errno == EAGAIN);
     virtio_net_counts(&tx, &rx, &drop);
-    TEST_ASSERT(rx == 3 && drop == 16);
+    TEST_ASSERT(rx == 4 && drop == 16);
 
     /* The tap going away (a read error other than EAGAIN) stops watching
      * it -- ppoll would otherwise report it for ever. A closed fd stands in
@@ -357,10 +385,101 @@ int main(void)
         close(fd);
     }
 
-    /* A reset stops watching the tap. */
+    /* Receive offloads: the tap offloads what the guest negotiated, its
+     * header reaches the guest (num_buffers set), straight into a
+     * big-packets buffer of 19 segments. */
+    for (unsigned i = 0; i < sizeof(blob); i++)
+        blob[i] = (uint8_t)(i * 7);
+    bring_up(base | offl | rxo);
+    TEST_ASSERT(tap_offload == (TUN_F_CSUM | TUN_F_TSO4 | TUN_F_TSO6));
+    struct virtio_net_hdr_v1 gh = { .flags = VIRTIO_NET_HDR_F_NEEDS_CSUM,
+                                    .gso_type = VIRTIO_NET_HDR_GSO_TCPV4,
+                                    .hdr_len = 54, .gso_size = 1448,
+                                    .csum_start = 34, .csum_offset = 16, .num_buffers = 7 };
+    struct seg bp[19];
+
+    bp[0] = (struct seg){ RXBUF, 12, 1 };
+    for (unsigned i = 1; i < 19; i++)
+        bp[i] = (struct seg){ RXBUF + 0x100 + (i - 1) * 0x200, 0x200, 1 };
+    post(0, 0, bp, 19);
+    tap_send(&gh, blob, 3000);
+    tap_cb(NULL);
+    gh.num_buffers = 1;
+    TEST_ASSERT(USED(0)->idx == 1 && USED(0)->ring[0].len == 12 + 3000 &&
+                memcmp(gmem + RXBUF, &gh, 12) == 0);
+    {
+        int same = 1;
+
+        for (unsigned i = 0; i < 3000; i++)
+            same = same && gmem[RXBUF + 0x100 + i] == blob[i];
+        TEST_ASSERT(same);
+    }
+    /* A checked checksum is passed on; an ECN or UDP segmentation the
+     * guest cannot have negotiated is dropped, the buffer kept. */
+    struct virtio_net_hdr_v1 dh = { .flags = VIRTIO_NET_HDR_F_DATA_VALID };
+    post(0, 0, bp, 19);
+    tap_send(&dh, frame, 60);
+    tap_cb(NULL);
+    dh.num_buffers = 1;
+    TEST_ASSERT(USED(0)->idx == 2 && memcmp(gmem + RXBUF, &dh, 12) == 0);
+    post(0, 0, bp, 19);
+    gh.gso_type = VIRTIO_NET_HDR_GSO_TCPV4 | VIRTIO_NET_HDR_GSO_ECN;
+    tap_send(&gh, blob, 3000);
+    gh.gso_type = 5;    /* VIRTIO_NET_HDR_GSO_UDP_L4 */
+    tap_send(&gh, blob, 3000);
+    tap_send(&zh, blob, 10);                    /* shorter than a MAC header */
+    tap_cb(NULL);
+    TEST_ASSERT(USED(0)->idx == 2);
+    virtio_net_counts(&tx, &rx, &drop);
+    TEST_ASSERT(rx == 6 && drop == 19);
+    /* GUEST_CSUM alone: the tap checksums only; a TSO frame still in it
+     * from before is dropped, a partial checksum passed on. */
+    bring_up(base | (1U << VIRTIO_NET_F_GUEST_CSUM));
+    TEST_ASSERT(tap_offload == TUN_F_CSUM);
+    post(0, 0, bp, 19);
+    gh.gso_type = VIRTIO_NET_HDR_GSO_TCPV4;
+    tap_send(&gh, blob, 3000);
+    gh.gso_type = VIRTIO_NET_HDR_GSO_TCPV6;
+    tap_send(&gh, blob, 3000);
+    gh.gso_type = VIRTIO_NET_HDR_GSO_NONE;
+    tap_send(&gh, blob, 1000);
+    tap_cb(NULL);
+    TEST_ASSERT(USED(0)->idx == 1 && USED(0)->ring[0].len == 12 + 1000 &&
+                memcmp(gmem + RXBUF, &gh, 12) == 0);
+    /* GUEST_TSO4 without TSO6: the tap segments IPv4 only, a TCPV6 frame
+     * is dropped, a TCPV4 one passed. */
+    bring_up(base | (1U << VIRTIO_NET_F_GUEST_CSUM) | (1U << VIRTIO_NET_F_GUEST_TSO4));
+    TEST_ASSERT(tap_offload == (TUN_F_CSUM | TUN_F_TSO4));
+    post(0, 0, bp, 19);
+    gh.flags = VIRTIO_NET_HDR_F_NEEDS_CSUM;
+    gh.gso_type = VIRTIO_NET_HDR_GSO_TCPV6;
+    tap_send(&gh, blob, 3000);
+    gh.gso_type = VIRTIO_NET_HDR_GSO_TCPV4;
+    tap_send(&gh, blob, 3000);
+    tap_cb(NULL);
+    TEST_ASSERT(USED(0)->idx == 1 && USED(0)->ring[0].len == 12 + 3000 &&
+                memcmp(gmem + RXBUF, &gh, 12) == 0);
+    gh.gso_type = VIRTIO_NET_HDR_GSO_NONE;
+
+    /* No receive offloads: a partial checksum or a TSO frame still in the
+     * tap is dropped, a finished frame gets a zero header. */
+    bring_up(base | offl);
+    TEST_ASSERT(tap_offload == 0);
+    post(0, 0, bp, 19);
+    tap_send(&gh, blob, 1000);
+    struct virtio_net_hdr_v1 sh4 = { .gso_type = VIRTIO_NET_HDR_GSO_TCPV4, .gso_size = 1448 };
+    tap_send(&sh4, blob, 3000);
+    tap_send(&dh, frame, 60);
+    tap_cb(NULL);
+    TEST_ASSERT(USED(0)->idx == 1 && memcmp(gmem + RXBUF, &h0, 12) == 0);
+    virtio_net_counts(&tx, &rx, &drop);
+    TEST_ASSERT(rx == 9 && drop == 24);
+
+    /* A reset stops watching the tap and turns its offloads off. */
     tap_on = 1;
+    tap_offload = -1;
     wr(VIRTIO_MMIO_STATUS, 0);
-    TEST_ASSERT(tap_on == 0);
+    TEST_ASSERT(tap_on == 0 && tap_offload == 0);
 
     close(sv[0]);
     close(sv[1]);
