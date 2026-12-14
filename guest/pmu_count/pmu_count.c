@@ -7,6 +7,10 @@
  *   pmu_count: cycles N             (exit 0 if N > 0)
  *   pmu_count: perf_event_open: ... (exit 1: no PMU, e.g. trapped)
  *
+ * `pmu_count sample` samples every 100000 cycles instead, which Linux
+ * allows only with the PMU's overflow interrupt (EOPNOTSUPP without);
+ * the interrupts show in /proc/interrupts as arm-pmu.
+ *
  * Only a real-time VM given the PMU (hyper-dm --rtvm --pmu) has one; the
  * hypervisor hides it from every other VM. Build:
  * aarch64-none-linux-gnu-gcc -static -O2 -s -o pmu_count pmu_count.c
@@ -20,7 +24,7 @@
 #include <sys/syscall.h>
 #include <unistd.h>
 
-int main(void)
+int main(int argc, char **argv)
 {
     struct perf_event_attr a = {
         .type = PERF_TYPE_HARDWARE, .size = sizeof(a),
@@ -28,6 +32,9 @@ int main(void)
         .disabled = 1, .exclude_kernel = 1, .exclude_hv = 1,
     };
     uint64_t n = 0;
+
+    if (argc > 1 && strcmp(argv[1], "sample") == 0)
+        a.sample_period = 100000;
     int fd = (int)syscall(SYS_perf_event_open, &a, 0, -1, -1, 0);
 
     if (fd < 0) {

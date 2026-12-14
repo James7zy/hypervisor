@@ -1415,6 +1415,13 @@ def run(log):
         cyc = q.command("/pmu_count; echo rc=$?").splitlines()
         cycles = re.fullmatch(r"pmu_count: cycles (\d+)", cyc[0]) if cyc else None
         assert cycles and int(cycles.group(1)) > 0 and cyc[-1] == "rc=0", cyc
+        # and samples: Linux takes the PMU's overflow interrupt, linked to
+        # the physical PPI 23, every 100000 cycles.
+        # (TCG is slow: the kernel may log that it lowers the sample rate.)
+        smp = q.command("/pmu_count sample; echo rc=$?; grep arm-pmu /proc/interrupts").splitlines()
+        irq = [l for l in smp if l.endswith("arm-pmu")]
+        pmu_irqs = sum(int(x) for x in irq[0].split(":", 1)[1].split()[:2]) if len(irq) == 1 else 0
+        assert "rc=0" in smp and pmu_irqs > 0, smp
         # No quantum, and an idle vCPU's WFI does not trap: a spin on each
         # vCPU keeps its guest tick, and so its timer exits, going.
         q.command("for c in 1 2; do taskset $c sh -c 'while :; do :; done' & done")
@@ -1434,7 +1441,8 @@ def run(log):
         late = q.command("/hsm_test 0 affinity 2 2,3").strip()
         assert late == "HSM: vm0 affinity 2,3=-22", late
         print(f"real-time VM2 at its shell, the PMU passed through ({cycles.group(1)} user cycles "
-              f"counted; the Service VM has none, --pmu alone refused); picks on pCPU3 only vm2 vCPU0 "
+              f"counted, {pmu_irqs} overflow interrupts sampling; the Service VM has none, --pmu "
+              f"alone refused); picks on pCPU3 only vm2 vCPU0 "
               f"({rt[3][(3, 2, 0)]}), on pCPU2 only vm2 vCPU1 ({rt[2][(2, 2, 1)]}), none preempted, "
               f"in {', '.join(f'pCPU{c} {n}' for c, n in st)} entries; refusals "
               f"{' '.join(aff[2].split()[3:7])}, {aff[0].split()[-1]} before create, "

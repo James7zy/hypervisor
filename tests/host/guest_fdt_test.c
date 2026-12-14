@@ -157,8 +157,12 @@ int main(int argc, char **argv)
 
         bad.pmu = 1;
         size_t npm = guest_fdt_build(pm, sizeof(pm), &bad);
+        static const uint8_t ppi7[12] = { 0, 0, 0, 1, 0, 0, 0, 7, 0, 0, 0, 4 };
+
         TEST_ASSERT(npm > nr && memmem(pm, npm, "arm,armv8-pmuv3", 16) != NULL &&
                     memmem(pm, npm, "pmu", 4) != NULL);
+        TEST_ASSERT(memmem(pm, npm, ppi7, sizeof(ppi7)) != NULL &&      /* its overflow PPI */
+                    memmem(tight, nr, ppi7, sizeof(ppi7)) == NULL);
         bad.pmu = 0;
     }
 
