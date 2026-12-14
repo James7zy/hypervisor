@@ -1584,6 +1584,19 @@ def run(log):
               f"{sum(pk[2].values())}/{sum(pk[3].values())} its own, none preempted, arch_timer "
               f"{t0} -> {t1}; SIGTERM: {dm3[6][4:]}, arch_timer -> {t2}; powered off, "
               f"paused and destroyed by the Service VM", flush=True)
+        # The Service VM's own USB: the qemu-xhci the hypervisor gives it
+        # (board.h BOARD_SERVICE_PT, behind root port 00:0d.0) with QEMU's
+        # USB keyboard on its first port, driven through the vITS's MSI-X.
+        svmusb = q.command("insmod /usb-common.ko && insmod /nls_base.ko && insmod /usbcore.ko && "
+                           "insmod /xhci-hcd.ko && insmod /xhci-pci.ko && sleep 2; d=/sys/bus/usb/devices/1-1; "
+                           "echo U: $(cat $d/idVendor $d/idProduct $d/speed); echo U: $(cat $d/product); "
+                           "echo U: $(ls /dev/bus/usb/001); "
+                           "echo U: $(grep -c 'ITS-PCI-MSIX-0000:00:0d.0.*xhci_hcd' /proc/interrupts)", timeout=30)
+        svmusb = [l[3:] for l in svmusb.splitlines() if l.startswith("U: ")]
+        assert len(svmusb) == 4 and svmusb[:3] == ["0627 0001 480", "QEMU USB Keyboard", "001 002"] and \
+            svmusb[3].isdigit() and int(svmusb[3]) > 0, svmusb
+        print(f"Service VM: xhci_hcd at 00:0d.0 on {svmusb[3]} MSI-X vectors, "
+              "1-1 the QEMU USB Keyboard (0627:0001, 480 Mbit/s) at /dev/bus/usb/001/002", flush=True)
         # VM2 with four vCPUs, two on each of pCPUs 2 and 3: the DM's tree
         # has as many CPUs as --cpu_affinity names, and the guest brings
         # all four up through PSCI CPU_ON (a CPU is online once it ran).
@@ -1700,12 +1713,12 @@ def run(log):
               f"(DM: {us5[0][0]} commands, {us5[0][1]} events, {us5[0][2]} interrupts); powered off",
               flush=True)
         # the hypervisor scanned the PCIe bus and placed the
-        # edu's BAR; the Service VM has no PCI at all -- no node in its tree,
-        # nothing in its Stage-2 -- so nothing of the function it gives away.
+        # edu's BAR; the Service VM's PCI bus holds its own function only
+        # (BOARD_SERVICE_PT, the qemu-xhci) -- nothing of the edu it gives away.
         hv = re.search(r"^\[hv\] PCI: (\d+) devices, BARs placed from 0x10000000$", q.transcript, re.M)
         assert hv is not None and int(hv.group(1)) >= 3, "no PCIe scan"
-        svm = q.command("ls /sys/bus/pci/devices | wc -l; ls /proc/device-tree | grep pcie | wc -l").split()
-        assert svm == ["0", "0"], svm
+        svm = q.command("echo $(cd /sys/bus/pci/devices && echo *); ls /proc/device-tree | grep pcie | wc -l").split()
+        assert svm == ["0000:00:0d.0", "1"], svm
         # The DM passes 00:02.0 to a real-time VM2 (HC_DEV_ASSIGN at
         # CREATED): its BAR GPA = HPA, its configuration space the
         # hypervisor's pci_vdev behind the trapped ECAM.
@@ -1869,7 +1882,7 @@ def run(log):
         assert got == [f"HSM: vm0 {w}" for _, w in steps], got
         quiet = re.findall(r"^\[hv\] VM2: PCI 0:2\.0 quiesced$", q.transcript[mark:], re.M)
         assert len(quiet) == 3, q.transcript[mark:]
-        print(f"Service VM without PCI; real-time VM2 --pt 0x10: tree + pcie@3f000000, "
+        print(f"Service VM's PCI only its 00:0d.0; real-time VM2 --pt 0x10: tree + pcie@3f000000, "
               f"probe-only; 00:02.0 1234:11e8 alone, BAR0 0x{bar0:x} (GPA = HPA, cannot move), ID "
               f"{regs[0]} and ~x; 00:00.0, 00:01.0 all ones; edu DMA through its RAM ok, "
               f"0x80080000 blocked (SMMU fault), 4 INTx on INTID 37; DM exit: "
