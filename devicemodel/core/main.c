@@ -19,6 +19,7 @@
 #include "virtio_i2c.h"
 #include "virtio_gpio.h"
 #include "ivshmem.h"
+#include "xhci.h"
 #include "launch.h"
 #include "guest_layout.h"
 #ifdef GUEST_VIRTIO_BASE
@@ -68,7 +69,7 @@ static int usage(void)
 {
     fprintf(stderr, "usage: hyper-dm --vmid N [--test-dev] [--vcon] [--hold] [--launch-test [--pt DEV]]\n"
                     "       hyper-dm --vmid N --kernel IMAGE [--ramdisk FILE] [--bootargs ARGS] [--vcon]\n"
-                    "                [--vblk DISK] [--vnet TAP[,vhost]] [--vsock CID] [--vrnd] [--vinput EVDEV[,SERIAL]]\n"
+                    "                [--vblk DISK] [--vnet TAP[,vhost]] [--vsock CID] [--vrnd] [--vusb] [--vinput EVDEV[,SERIAL]]\n"
                     "                [--ivshmem NAME[,SIZE]] [--vi2c BUS:ADDR[:ADDR...]]\n"
                     "                [--vgpio CHIP:LINE[,LINE...]] [--cpu_affinity PCPU,PCPU... [--rtvm [--pmu] [--pt DEV]]]\n");
     return 2;
@@ -84,13 +85,13 @@ int main(int argc, char **argv)
     long vmid;
     int rc;
 
-    int test_dev = 0, vcon = 0, vrnd = 0, hold = 0, launch = 0, pci = 0, rtc = 0;
+    int test_dev = 0, vcon = 0, vrnd = 0, vusb = 0, hold = 0, launch = 0, pci = 0, rtc = 0;
     const char *kernel = NULL, *ramdisk = NULL, *bootargs = NULL, *vblk = NULL, *vnet = NULL;
     const char *ivshmem = NULL, *serial = NULL, *vi2c = NULL, *vgpio = NULL;
     const char *affinity = NULL, *vsock = NULL;
     int rtvm = 0, pmu = 0;
     char *vinput = NULL;
-    struct pci_vdev *shm = NULL;
+    struct pci_vdev *shm = NULL, *usb = NULL;
 
     if (argc < 3 || strcmp(argv[1], "--vmid") != 0)
         return usage();
@@ -101,6 +102,8 @@ int main(int argc, char **argv)
             vcon = 1;
         else if (strcmp(argv[i], "--vrnd") == 0 && !vrnd)
             vrnd = 1;   /* an entropy device for the VM we launch */
+        else if (strcmp(argv[i], "--vusb") == 0 && !vusb)
+            vusb = 1;   /* an xHCI controller */
         else if (strcmp(argv[i], "--hold") == 0 && !hold)
             hold = 1;   /* gate hook: take one request, never answer */
         else if (strcmp(argv[i], "--launch-test") == 0 && !launch)
@@ -140,7 +143,7 @@ int main(int argc, char **argv)
     /* Booting is a mode of its own: no devices, no launch test. Only a VM
      * we boot gets an affinity. */
     if ((kernel == NULL && (ramdisk != NULL || bootargs != NULL || vblk != NULL ||
-                            vnet != NULL || vsock != NULL || vrnd || ivshmem != NULL || vinput != NULL ||
+                            vnet != NULL || vsock != NULL || vrnd || vusb || ivshmem != NULL || vinput != NULL ||
                             vi2c != NULL || vgpio != NULL || affinity != NULL)) ||
         (kernel != NULL && (launch || test_dev || hold)) ||
         (ctx.pt_dev != 0 && !launch && !(kernel != NULL && rtvm)) ||
@@ -161,7 +164,7 @@ int main(int argc, char **argv)
      * hypervisor's ECAM window would hide our bus); and the arm64 tree
      * describes a PCI function only, not a platform device. */
     const char *emulated = vcon ? "--vcon" : vblk ? "--vblk" : vnet ? "--vnet" :
-                           vsock ? "--vsock" : vrnd ? "--vrnd" : vinput ? "--vinput" : ivshmem ? "--ivshmem" :
+                           vsock ? "--vsock" : vrnd ? "--vrnd" : vusb ? "--vusb" : vinput ? "--vinput" : ivshmem ? "--ivshmem" :
                            vi2c ? "--vi2c" : vgpio ? "--vgpio" : NULL;
     if (rtvm && emulated != NULL) {
         fprintf(stderr, "dm: vm%ld real-time: %s refused, the device model would emulate it\n",
@@ -414,6 +417,18 @@ int main(int argc, char **argv)
                 return 1;
             }
         }
+        if (vusb) {
+            /* the next free PCI slot: ivshmem keeps the one it had. */
+            rc = -EEXIST;
+            for (int slot = 1; slot <= PCI_SLOTMAX && rc == -EEXIST; slot++)
+                rc = pci_emul_add(&ctx, slot, &pci_ops_xhci, NULL, &usb);
+            if (rc != 0) {
+                fprintf(stderr, "dm: vm%ld usb: %s\n", vmid, strerror(-rc));
+                vm_close(&ctx);
+                return 1;
+            }
+            printf("dm: vm%ld usb xhci at 00:%02x.0\n", vmid, usb->slot);
+        }
         int devices = vcon || vblk != NULL || vnet != NULL || vsock != NULL || vrnd || vinput != NULL || vi2c != NULL ||
                       vgpio != NULL || pci || rtc;
         rc = launch_boot(&ctx, kernel, ramdisk, bootargs, devices ? &st : NULL, &stop_requested);
@@ -484,6 +499,13 @@ int main(int argc, char **argv)
             virtio_input_counts(&events, &status, &refused);
             printf("dm: vm%ld input events %llu status %llu refused %llu\n", vmid, events,
                    status, refused);
+        }
+        if (usb != NULL) {
+            unsigned long long cmds, events, irqs;
+
+            xhci_counts(usb, &cmds, &events, &irqs);
+            printf("dm: vm%ld usb commands %llu events %llu interrupts %llu\n", vmid, cmds,
+                   events, irqs);
         }
         if (shm != NULL) {
             unsigned long long maps, unmaps, trapped;
