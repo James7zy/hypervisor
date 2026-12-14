@@ -19,6 +19,7 @@
 #include "virtio_i2c.h"
 #include "virtio_gpio.h"
 #include "ivshmem.h"
+#include "usb_dev.h"
 #include "xhci.h"
 #include "launch.h"
 #include "guest_layout.h"
@@ -69,7 +70,7 @@ static int usage(void)
 {
     fprintf(stderr, "usage: hyper-dm --vmid N [--test-dev] [--vcon] [--hold] [--launch-test [--pt DEV]]\n"
                     "       hyper-dm --vmid N --kernel IMAGE [--ramdisk FILE] [--bootargs ARGS] [--vcon]\n"
-                    "                [--vblk DISK] [--vnet TAP[,vhost]] [--vsock CID] [--vrnd] [--vusb] [--vinput EVDEV[,SERIAL]]\n"
+                    "                [--vblk DISK] [--vnet TAP[,vhost]] [--vsock CID] [--vrnd] [--vusb] [--vusb-tablet] [--vinput EVDEV[,SERIAL]]\n"
                     "                [--ivshmem NAME[,SIZE]] [--vi2c BUS:ADDR[:ADDR...]]\n"
                     "                [--vgpio CHIP:LINE[,LINE...]] [--cpu_affinity PCPU,PCPU... [--rtvm [--pmu] [--pt DEV]]]\n");
     return 2;
@@ -85,7 +86,7 @@ int main(int argc, char **argv)
     long vmid;
     int rc;
 
-    int test_dev = 0, vcon = 0, vrnd = 0, vusb = 0, hold = 0, launch = 0, pci = 0, rtc = 0;
+    int test_dev = 0, vcon = 0, vrnd = 0, vusb = 0, tablet = 0, hold = 0, launch = 0, pci = 0, rtc = 0;
     const char *kernel = NULL, *ramdisk = NULL, *bootargs = NULL, *vblk = NULL, *vnet = NULL;
     const char *ivshmem = NULL, *serial = NULL, *vi2c = NULL, *vgpio = NULL;
     const char *affinity = NULL, *vsock = NULL;
@@ -104,6 +105,8 @@ int main(int argc, char **argv)
             vrnd = 1;   /* an entropy device for the VM we launch */
         else if (strcmp(argv[i], "--vusb") == 0 && !vusb)
             vusb = 1;   /* an xHCI controller */
+        else if (strcmp(argv[i], "--vusb-tablet") == 0 && !tablet)
+            tablet = 1; /* and a tablet on its port 1 */
         else if (strcmp(argv[i], "--hold") == 0 && !hold)
             hold = 1;   /* gate hook: take one request, never answer */
         else if (strcmp(argv[i], "--launch-test") == 0 && !launch)
@@ -140,6 +143,7 @@ int main(int argc, char **argv)
         else
             return usage();
     }
+    vusb |= tablet;
     /* Booting is a mode of its own: no devices, no launch test. Only a VM
      * we boot gets an affinity. */
     if ((kernel == NULL && (ramdisk != NULL || bootargs != NULL || vblk != NULL ||
@@ -428,6 +432,17 @@ int main(int argc, char **argv)
                 return 1;
             }
             printf("dm: vm%ld usb xhci at 00:%02x.0\n", vmid, usb->slot);
+            if (tablet) {
+                struct usb_dev *u = usb_tablet_new();
+
+                rc = u == NULL ? -ENOMEM : xhci_attach(usb, 1, u);
+                if (rc != 0) {
+                    fprintf(stderr, "dm: vm%ld usb tablet: %s\n", vmid, strerror(-rc));
+                    vm_close(&ctx);
+                    return 1;
+                }
+                printf("dm: vm%ld usb tablet on port 1\n", vmid);
+            }
         }
         int devices = vcon || vblk != NULL || vnet != NULL || vsock != NULL || vrnd || vinput != NULL || vi2c != NULL ||
                       vgpio != NULL || pci || rtc;

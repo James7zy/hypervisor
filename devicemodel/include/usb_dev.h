@@ -1,0 +1,35 @@
+/* SPDX-License-Identifier: BSD-3-Clause */
+#ifndef DM_USB_DEV_H
+#define DM_USB_DEV_H
+
+/* A USB device behind one of the xHCI controller's root ports: a table of
+ * handlers, after ACRN's struct usb_devemu (its ue_request and ue_data),
+ * which each emulated or passed-through device fills in. */
+#include <stdint.h>
+
+#define USB_SPEED_HIGH  3       /* xHCI port speed IDs (PORTSC, slot context) */
+#define USB_SPEED_SUPER 4
+
+struct usb_dev;
+
+struct usb_dev_ops {
+    /* A control transfer on endpoint 0: `setup` its 8-byte packet, `data`
+     * its data stage of `len` bytes (no more than wLength), which an IN
+     * request fills and an OUT one reads. Bytes moved, or -1 to stall. */
+    int (*request)(struct usb_dev *u, const uint8_t setup[8], uint8_t *data, int len);
+    /* A transfer on endpoint `ep` (its address: the number, | 0x80 for
+     * IN) of up to `len` bytes: bytes moved, -EAGAIN while the device has
+     * nothing to send (a NAK: the transfer waits), or -EPIPE to stall. */
+    int (*data)(struct usb_dev *u, int ep, uint8_t *buf, int len);
+};
+
+struct usb_dev {
+    const struct usb_dev_ops *ops;
+    int speed;                  /* USB_SPEED_* */
+};
+
+/* An emulated HID tablet (after ACRN's usb_mouse.c): high speed, three
+ * buttons, absolute X and Y in 0..0x7fff and a wheel. NULL without memory. */
+struct usb_dev *usb_tablet_new(void);
+
+#endif /* DM_USB_DEV_H */

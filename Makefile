@@ -1313,11 +1313,11 @@ $(BUILD_DIR)/host/ivshmem_test: $(HOST_IVSHMEM_SRCS) tests/host/host_test.h \
 	    -Idevicemodel/arch/arm64 -Iguest/hsm -o $@ $(HOST_IVSHMEM_SRCS)
 
 # the DM's xHCI controller on the PCI core, arm64 bus window.
-HOST_XHCI_SRCS := tests/host/xhci_test.c devicemodel/hw/xhci.c \
+HOST_XHCI_SRCS := tests/host/xhci_test.c devicemodel/hw/xhci.c devicemodel/hw/usb_tablet.c \
     devicemodel/core/pci_core.c devicemodel/core/mem.c
 
 $(BUILD_DIR)/host/xhci_test: $(HOST_XHCI_SRCS) tests/host/host_test.h \
-    devicemodel/include/xhci.h devicemodel/include/pci_core.h devicemodel/include/mem.h \
+    devicemodel/include/xhci.h devicemodel/include/usb_dev.h devicemodel/include/pci_core.h devicemodel/include/mem.h \
     devicemodel/include/vmmapi.h devicemodel/arch/arm64/guest_layout.h guest/hsm/hsm_uapi.h
 	@mkdir -p $(dir $@)
 	$(HOST_CC) $(HOST_TEST_CFLAGS) -D_DEFAULT_SOURCE -Idevicemodel/include \
@@ -2205,7 +2205,7 @@ DM_CORE_SRCS := devicemodel/core/main.c devicemodel/core/dm.c devicemodel/core/v
     devicemodel/core/mem.c devicemodel/core/virtio.c \
     third_party/acrn/devicemodel/virtio_vq.c \
     devicemodel/hw/virtio_console.c devicemodel/core/launch.c \
-    devicemodel/core/irq.c devicemodel/hw/virtio_block.c devicemodel/hw/virtio_net.c devicemodel/hw/vhost.c devicemodel/hw/virtio_vsock.c devicemodel/hw/xhci.c \
+    devicemodel/core/irq.c devicemodel/hw/virtio_block.c devicemodel/hw/virtio_net.c devicemodel/hw/vhost.c devicemodel/hw/virtio_vsock.c devicemodel/hw/xhci.c devicemodel/hw/usb_tablet.c \
     devicemodel/core/inout.c third_party/acrn/devicemodel/virtio_rnd.c \
     third_party/acrn/devicemodel/virtio_i2c.c devicemodel/hw/virtio_gpio.c \
     devicemodel/core/pci_core.c devicemodel/hw/hostbridge.c devicemodel/hw/ivshmem.c \
@@ -2218,7 +2218,7 @@ DM_HDRS := devicemodel/include/dm.h devicemodel/include/vmmapi.h \
     devicemodel/include/mem.h devicemodel/include/virtio.h \
     devicemodel/include/virtio_mmio.h devicemodel/include/virtio_console.h \
     devicemodel/include/launch.h devicemodel/include/irq.h devicemodel/include/virtio_block.h \
-    devicemodel/include/virtio_net.h devicemodel/include/vhost.h devicemodel/include/virtio_vsock.h devicemodel/include/xhci.h \
+    devicemodel/include/virtio_net.h devicemodel/include/vhost.h devicemodel/include/virtio_vsock.h devicemodel/include/xhci.h devicemodel/include/usb_dev.h \
     devicemodel/include/inout.h devicemodel/include/pl031.h \
     devicemodel/include/virtio_rnd.h devicemodel/include/pci_core.h devicemodel/include/ivshmem.h \
     devicemodel/include/virtio_input.h devicemodel/include/virtio_i2c.h \
