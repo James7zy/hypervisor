@@ -3,6 +3,8 @@
 > 日期：2026-12-14。DM-023 vhost 后端接入（Jira HV-69）的第一片。
 > 本票的开工条件是“用户态 virtio-net 性能不够”，要先测量；这一片先测量，再做 vhost 的前置：把 kick 和 call 接到 HSM 的 ioeventfd 和 irqfd 上。
 
+> **更正（同日）**：本报告的 RTT 结论被[同一时段对照测量](2026-12-14-virtio-net-rtt.md)取代：最小 RTT 的“回退”大部分是本机负载漂移，eventfd 路径的真实代价是平均约 0.2–0.5 ms。
+
 ## 改了什么
 
 改之前，只有 virtio-rnd 接了 HSM 的 ioeventfd / irqfd（`w.eventfds = 1`）。virtio-net 的每次 QueueNotify 都以 io_req 送到 DM，每次完成都靠一次 `SET_IRQLINE` hypercall 发中断。

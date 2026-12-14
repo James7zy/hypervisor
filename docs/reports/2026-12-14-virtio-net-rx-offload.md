@@ -3,6 +3,8 @@
 > 日期：2026-12-14。DM-023 vhost 后端接入（Jira HV-69）的第三片，接在[发送 offload](2026-12-14-virtio-net-tx-offload.md)之后。
 > 发送 offload 之后，接收（12 MB/s）成了较慢的方向，所以这一片做接收 offload。决定记在 Jira HV-69 评论 10619。
 
+> **更正（同日）**：本报告的 RTT 结论被[同一时段对照测量](2026-12-14-virtio-net-rtt.md)取代：最小 RTT 的“回退”大部分是本机负载漂移，eventfd 路径的真实代价是平均约 0.2–0.5 ms。
+
 ## 改了什么
 
 | commit | 内容 |
