@@ -149,7 +149,7 @@
 > `HC_VM_IRQLINE(PULSE)` 打一次该 VM 的线（通用 virq 路径，不写死 SPI）。每 VM 每种 8 个静态槽，归登记它的 file；deassign、file 关闭、
 > VM 的 DESTROY（不是 RESET）释放，释放时 dmesg 打计数。两张表一把 `fd_lock`：线程在锁内 signal，释放在锁内 put；irqfd 先摘等待队列再 put。
 > DM 的 virtio-mmio 传输按 `virtio_where.eventfds` 给设备登记每队列一个 QueueNotify ioeventfd（DATAMATCH 队列号，进 `dm_run` 的 fd 源）
-> 和一个线的 irqfd；目前只有 virtio-rnd 开（virtio-pci 忽略，AMD 后续）。见
+> 和一个线的 irqfd；arm64 上 virtio-rnd 和 virtio-net 开（2026-12-14 起 net 也开，两个队列各一个 ioeventfd；退出时按设备 ID 各打一行 notify 计数；`dm_run` 的 fd 源上限 8）。见
 > [spec](../../superpowers/specs/2026-12-03-hsm010-ioeventfd-irqfd-design.md)。
 >
 > **DM-016 修订（2026-12-03）**：DM 有了 VM 间共享内存设备 ivshmem-plain（`hw/ivshmem.c`，`--ivshmem NAME[,SIZE]`，与 `--kernel` 一起）：
