@@ -1,20 +1,28 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
 /* virtio-net backend (virtio 1.x 5.1) on a tap: VERSION_1, MAC,
  * STATUS, the transmit offloads CSUM and HOST_TSO4/6 and the receive
- * offloads GUEST_CSUM and GUEST_TSO4/6; no mergeable buffers, no control
+ * offloads GUEST_CSUM and GUEST_TSO4/6; no mergeable buffers (but with
+ * vhost-net, below), no control
  * queue. The tap carries the 12-byte virtio_net_hdr_v1 ahead of each frame
  * (IFF_VNET_HDR): on TX the guest's goes through, so the Service VM's
  * kernel checksums and segments; on RX the tap offloads what the guest
  * negotiated (TUNSETOFFLOAD), its header goes to the guest, and a guest
- * that negotiated none gets finished frames and a zero header. */
+ * that negotiated none gets finished frames and a zero header.
+ * With vhost-net (ACRN's vhost_net) the Service VM's kernel moves the
+ * frames between the rings and the tap itself: the DM sets it up at
+ * DRIVER_OK and only turns its completion signal into the interrupt,
+ * since the interrupt status register is the DM's. */
 #define _GNU_SOURCE
 #include <errno.h>
 #include <fcntl.h>
+#include <stdio.h>
 #include <string.h>
+#include <sys/eventfd.h>
 #include <sys/ioctl.h>
 #include <unistd.h>
 #include <linux/if.h>
 #include <linux/if_tun.h>
+#include <linux/vhost.h>
 #include <linux/virtio_ids.h>
 #include <linux/virtio_net.h>
 #include "dm.h"
@@ -41,7 +49,14 @@ static struct vtnet {
     int tap;
     uint8_t config[8];           /* mac[6], status (le16) */
     unsigned long long tx, rx, dropped;
-} net = { .tap = -1 };
+    /* vhost-net: its fd (-1: the DM moves the frames), the ring features
+     * it takes, each queue's kick eventfd (the transport's) and the one
+     * completion eventfd of both, and whether it has the rings now. */
+    int vhost;
+    uint64_t vhost_caps;
+    int kick[2], call;
+    int running;
+} net = { .tap = -1, .vhost = -1, .call = -1 };
 
 static const uint8_t mac[6] = { 0x52, 0x54, 0x00, 0x12, 0x34, 0x02 };
 
@@ -225,7 +240,13 @@ static void receive(void *arg)
 static void net_qnotify(void *dev, struct virtio_vq_info *vq)
 {
     (void)dev;
-    if (vq->num == VTNET_TXQ)
+    if (net.vhost >= 0) {
+        const uint64_t one = 1;
+
+        /* one that came as an io_req: vhost has the ring, not the DM */
+        if (net.running)
+            (void)!write(net.kick[vq->num], &one, sizeof(one));
+    } else if (vq->num == VTNET_TXQ)
         transmit(vq);
     else
         dm_enable_fd(net.tap, 1);       /* buffers arrived: watch the tap again */
@@ -244,8 +265,97 @@ static void net_features(void *dev, uint64_t caps)
     (void)ioctl(net.tap, TUNSETOFFLOAD, off);
 }
 
+/* Give vhost-net both rings, from where the DM's own processing would
+ * start. tx_hdr_ok() is then not on the path: the guest's header goes to
+ * the tap as it is, checked only by the Service VM's kernel
+ * (virtio_net_hdr_to_skb), which bounds offsets but not the GSO type
+ * against the offer nor the segment size.
+ * ponytail: accepted for the opt-in vhost mode, as with KVM's vhost;
+ * revisit for guests the Service VM must not trust, or once the kernel
+ * enforces a minimum segment size. Its memory table is the VM's RAM as the DM maps it: every
+ * address the guest puts in a ring is checked against it. 0, or a
+ * negative errno with vhost in an undefined state (vhost_stop() it). */
+static int vhost_start(void)
+{
+    struct vmctx *ctx = net.base.ctx;
+    union {
+        struct vhost_memory m;
+        uint8_t room[sizeof(struct vhost_memory) + sizeof(struct vhost_memory_region)];
+    } mem = { .m.nregions = 1 };
+    uint64_t caps = net.base.negotiated_caps & net.vhost_caps;
+
+    if (!net.vq[VTNET_RXQ].enabled || !net.vq[VTNET_TXQ].enabled)
+        return -EINVAL;         /* before vhost has either */
+    mem.m.regions[0] = (struct vhost_memory_region){ .guest_phys_addr = ctx->ram_gpa,
+        .memory_size = ctx->ram_size, .userspace_addr = (uintptr_t)ctx->ram };
+    if (ioctl(net.vhost, VHOST_SET_FEATURES, &caps) != 0 ||
+        ioctl(net.vhost, VHOST_SET_MEM_TABLE, &mem.m) != 0)
+        return -errno;
+    for (unsigned q = 0; q < 2; q++) {
+        struct virtio_vq_info *vq = &net.vq[q];
+        struct vhost_vring_state num = { q, vq->qsize }, base = { q, vq->last_avail };
+        struct vhost_vring_addr a = { .index = q, .desc_user_addr = (uintptr_t)vq->desc,
+            .avail_user_addr = (uintptr_t)vq->avail, .used_user_addr = (uintptr_t)vq->used };
+        struct vhost_vring_file kick = { q, net.kick[q] }, call = { q, net.call },
+                                be = { q, net.tap };
+
+        if (ioctl(net.vhost, VHOST_SET_VRING_NUM, &num) != 0 ||
+            ioctl(net.vhost, VHOST_SET_VRING_BASE, &base) != 0 ||
+            ioctl(net.vhost, VHOST_SET_VRING_ADDR, &a) != 0 ||
+            ioctl(net.vhost, VHOST_SET_VRING_KICK, &kick) != 0 ||
+            ioctl(net.vhost, VHOST_SET_VRING_CALL, &call) != 0 ||
+            ioctl(net.vhost, VHOST_NET_SET_BACKEND, &be) != 0)
+            return -errno;
+    }
+    return 0;
+}
+
+/* Take the rings back: without a backend vhost touches neither. */
+static void vhost_stop(void)
+{
+    for (unsigned q = 0; q < 2; q++) {
+        struct vhost_vring_file be = { q, -1 };
+        struct vhost_vring_state base = { q, 0 };
+
+        (void)ioctl(net.vhost, VHOST_NET_SET_BACKEND, &be);
+        (void)ioctl(net.vhost, VHOST_GET_VRING_BASE, &base);
+    }
+    net.running = 0;
+}
+
+static void net_status(void *dev, uint64_t status)
+{
+    int rc;
+
+    (void)dev;
+    /* FEATURES_OK too: only then were the driver's bits checked */
+    if (net.vhost < 0 || net.running || !(status & VIRTIO_CONFIG_S_DRIVER_OK) ||
+        !(status & VIRTIO_CONFIG_S_FEATURES_OK))
+        return;
+    rc = vhost_start();
+    if (rc == 0)
+        net.running = 1;
+    else {
+        fprintf(stderr, "virtio-net: vhost-net: %s\n", strerror(-rc));
+        vhost_stop();
+    }
+}
+
+/* vhost-net used a ring: interrupt the guest as the DM would have. */
+static void vhost_call(void *arg)
+{
+    uint64_t n;
+
+    (void)arg;
+    /* drained either way; one signalled just before a reset is stale */
+    if (read(net.call, &n, sizeof(n)) == (ssize_t)sizeof(n) && net.running)
+        vq_interrupt(&net.base, &net.vq[VTNET_RXQ]);    /* the guest looks at both */
+}
+
 static void net_reset(void *dev)
 {
+    if (net.running)
+        vhost_stop();
     dm_enable_fd(net.tap, 0);           /* no ring until the driver sets one up */
     (void)ioctl(net.tap, TUNSETOFFLOAD, 0UL);
     virtio_reset_dev(dev);
@@ -262,7 +372,7 @@ static int net_cfgread(void *dev, int offset, int size, uint32_t *val)
 static struct virtio_ops net_ops = {
     .name = "virtio-net", .nvq = 2, .cfgsize = sizeof(net.config),
     .reset = net_reset, .qnotify = net_qnotify, .cfgread = net_cfgread,
-    .apply_features = net_features,
+    .apply_features = net_features, .set_status = net_status,
 };
 
 int virtio_net_tap_open(const char *name)
@@ -288,7 +398,41 @@ int virtio_net_tap_open(const char *name)
     return fd;
 }
 
-int virtio_net_init(struct vmctx *ctx, const struct virtio_where *w, int tapfd)
+/* Own vhost-net and register its completion eventfd: 0, or a negative
+ * errno. Its ring features must include VERSION_1, the one the device
+ * offers. */
+static int vhost_open(int vhostfd)
+{
+    if (ioctl(vhostfd, VHOST_SET_OWNER, NULL) != 0 ||
+        ioctl(vhostfd, VHOST_GET_FEATURES, &net.vhost_caps) != 0)
+        return -errno;
+    if (!(net.vhost_caps & (1ULL << VIRTIO_F_VERSION_1)))
+        return -ENOTSUP;
+    net.call = eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
+    if (net.call < 0)
+        return -errno;
+    net.vhost = vhostfd;
+    if (dm_add_fd(net.call, vhost_call, NULL) != 0)
+        return -ENOSPC;
+    dm_enable_fd(net.call, 1);          /* sources start unwatched */
+    return 0;
+}
+
+/* The transport's kick eventfds go to vhost: the DM stops reading them. */
+static int vhost_kicks(void)
+{
+    const struct virtio_transport *t = net.base.transport;
+
+    for (int q = 0; q < 2; q++) {
+        net.kick[q] = t->kick_fd != NULL ? t->kick_fd(&net.base, q) : -1;
+        if (net.kick[q] < 0)
+            return -ENOTSUP;    /* vhost needs ioeventfds */
+        dm_enable_fd(net.kick[q], 0);
+    }
+    return 0;
+}
+
+int virtio_net_init(struct vmctx *ctx, const struct virtio_where *w, int tapfd, int vhostfd)
 {
     uint16_t status = VIRTIO_NET_S_LINK_UP;
     int rc;
@@ -303,9 +447,15 @@ int virtio_net_init(struct vmctx *ctx, const struct virtio_where *w, int tapfd)
                            (1ULL << VIRTIO_NET_F_STATUS) | (1ULL << VIRTIO_NET_F_CSUM) | VTNET_TSO | VTNET_GUEST;
     net.vq[VTNET_RXQ].qsize = VTNET_RINGSZ;
     net.vq[VTNET_TXQ].qsize = VTNET_RINGSZ;
-    rc = dm_add_fd(tapfd, receive, NULL);
+    rc = vhostfd >= 0 ? vhost_open(vhostfd) : dm_add_fd(tapfd, receive, NULL);
+    /* with vhost: mergeable buffers, as it has them -- it writes
+     * num_buffers only for those (virtio 5.1.6.4 wants it set) */
+    if (rc == 0 && vhostfd >= 0)
+        net.base.device_caps |= net.vhost_caps & (1ULL << VIRTIO_NET_F_MRG_RXBUF);
     if (rc == 0)
         rc = virtio_attach(&net.base, VIRTIO_ID_NET, w);
+    if (rc == 0 && vhostfd >= 0)
+        rc = vhost_kicks();
     if (rc != 0)
         net.tap = -1;
     return rc;

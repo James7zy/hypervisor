@@ -25,7 +25,7 @@ static void pci_notify(struct virtio_base *base, struct virtio_vq_info *vq)
     pci_lintr_assert(t->pi);
 }
 
-static const struct virtio_transport pci_transport = { pci_notify };
+static const struct virtio_transport pci_transport = { pci_notify, NULL };   /* no ioeventfd handed out yet */
 
 /* Queue q's doorbell: served once DRIVER_OK is set, on an enabled queue. */
 static void queue_notify(struct virtio_base *b, uint64_t q)

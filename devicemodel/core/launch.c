@@ -114,6 +114,9 @@ int launch_stop(struct vmctx *ctx, int ran, int rc)
                 rc = prc;
         }
     }
+    /* devices let go of the RAM first: vhost-net may still write into
+     * it from the tap until its rings are taken back */
+    virtio_reset_all();
     int drc = vm_destroy(ctx);
     /* As ACRN's vm_unsetup_memory: the guest's data must not outlive
      * it. Only after a destroy: until then the VM may still run on it. */

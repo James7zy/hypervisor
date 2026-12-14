@@ -75,7 +75,14 @@ static int mmio_eventfds(struct virtio_mmio_dev *t)
     return rc;
 }
 
-static const struct virtio_transport mmio_transport = { mmio_notify };
+static int mmio_kick_fd(struct virtio_base *base, int q)
+{
+    struct virtio_mmio_dev *t = base->transport_dev;
+
+    return t->irq_fd < 0 || q < 0 || q >= base->vops->nvq ? -1 : t->kick_fd[q];
+}
+
+static const struct virtio_transport mmio_transport = { mmio_notify, mmio_kick_fd };
 
 static struct virtio_vq_info *sel_vq(struct virtio_mmio_dev *t)
 {

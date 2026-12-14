@@ -67,7 +67,7 @@ static int usage(void)
 {
     fprintf(stderr, "usage: hyper-dm --vmid N [--test-dev] [--vcon] [--hold] [--launch-test [--pt DEV]]\n"
                     "       hyper-dm --vmid N --kernel IMAGE [--ramdisk FILE] [--bootargs ARGS] [--vcon]\n"
-                    "                [--vblk DISK] [--vnet TAP] [--vrnd] [--vinput EVDEV[,SERIAL]]\n"
+                    "                [--vblk DISK] [--vnet TAP[,vhost]] [--vrnd] [--vinput EVDEV[,SERIAL]]\n"
                     "                [--ivshmem NAME[,SIZE]] [--vi2c BUS:ADDR[:ADDR...]]\n"
                     "                [--vgpio CHIP:LINE[,LINE...]] [--cpu_affinity PCPU,PCPU... [--rtvm [--pmu] [--pt DEV]]]\n");
     return 2;
@@ -269,17 +269,34 @@ int main(int argc, char **argv)
             }
         }
         if (vnet != NULL) {
-            int tap = virtio_net_tap_open(vnet);
+            /* TAP,vhost (ACRN's vhost option): the frames go through
+             * the Service VM's vhost-net, not through the DM. */
+            char name[32];
+            char *opt;
+            int tap, vhost = -1;
 
+            snprintf(name, sizeof(name), "%s", vnet);
+            opt = strchr(name, ',');
+            if (opt != NULL && strcmp(opt, ",vhost") == 0) {
+                *opt = '\0';
+                vhost = open("/dev/vhost-net", O_RDWR | O_CLOEXEC);
+                if (vhost < 0)
+                    fprintf(stderr, "dm: vm%ld /dev/vhost-net: %s\n", vmid, strerror(errno));
+            }
+            tap = opt != NULL && vhost < 0 ? -EINVAL : virtio_net_tap_open(name);
             rc = tap < 0 ? tap : next_where(&ctx, &w);
             w.eventfds = 1;             /* its kicks and interrupts, as the rng's */
             if (tap < 0)
                 fprintf(stderr, "dm: vm%ld tap %s: %s\n", vmid, vnet, strerror(-tap));
             else if (rc != 0)
                 fprintf(stderr, "dm: vm%ld nic: no free line\n", vmid);
-            else if ((rc = virtio_net_init(&ctx, &w, tap)) != 0)
+            else if ((rc = virtio_net_init(&ctx, &w, tap, vhost)) != 0)
                 fprintf(stderr, "dm: vm%ld nic: %s\n", vmid, strerror(-rc));
+            else if (vhost >= 0)
+                printf("dm: vm%ld nic %s on vhost-net\n", vmid, name);
             if (rc != 0) {
+                if (vhost >= 0)
+                    close(vhost);
                 if (tap >= 0)
                     close(tap);
                 vm_close(&ctx);

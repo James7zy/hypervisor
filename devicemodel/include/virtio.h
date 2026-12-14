@@ -43,6 +43,9 @@ struct virtio_ops {
  * DRIVER_OK, and the per-queue maximum size it offers. */
 struct virtio_transport {
     void (*notify)(struct virtio_base *base, struct virtio_vq_info *vq);
+    /* the eventfd queue q's notifications arrive on, or -1 (none: they
+     * come as io_reqs). NULL where the transport has none. */
+    int (*kick_fd)(struct virtio_base *base, int q);
 };
 
 struct virtio_vq_info {
