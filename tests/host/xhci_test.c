@@ -6,7 +6,8 @@
  * guest memory faults, and the root ports without a device; then the
  * emulated tablet on port 1, enumerated as Linux does: port reset, slot
  * and endpoint commands, control transfers, its interrupt endpoint; and
- * a tablet whose evdev events become the reports its transfers take. */
+ * a tablet whose evdev events become the reports its transfers take; a
+ * Service VM device lent through usbfs; and TDs of chained Normal TRBs. */
 #include <errno.h>
 #include <fcntl.h>
 #include <stdarg.h>
@@ -33,7 +34,7 @@ int tests_failed;
 #define ERST  (GPA + 0x1000)
 #define EVT   (GPA + 0x2000)
 #define NEVT  16
-static uint8_t gmem[0x8000] __attribute__((aligned(64)));
+static uint8_t gmem[0x60000] __attribute__((aligned(64)));
 static struct vmctx ctx;
 
 void *paddr_guest2host(struct vmctx *c, uint64_t gpa, size_t len)
@@ -865,7 +866,7 @@ static void stub_device(struct pci_vdev *d)
     wr32(0x2004, 4);
     TEST_ASSERT(xfer(&e, 1, 0, EP2R, 4) && stub.ep == 0x02 && stub.len == 2 &&
                 stub.got[0] == 0x34 && stub.got[1] == 0x12);
-    /* immediate data past 8 bytes, or IN; a chained TRB: TRB Error */
+    /* immediate data past 8 bytes, or IN; a TD with a TRB not Normal: TRB Error */
     *trb(EP2R + 16) = (struct trb){ .p = 0, .s = 9, .c = 1 << 10 | 1 << 6 | 1 << 5 | 1 };
     wr32(0x2004, 4);
     TEST_ASSERT(xfer(&e, 5, 0, EP2R + 16, 4) && ep_state(4) == 2);
@@ -875,14 +876,15 @@ static void stub_device(struct pci_vdev *d)
     TEST_ASSERT(xfer(&e, 5, 0, EP1R + 48, 3) && ep_state(3) == 2);
     unhalt_ep(3, EP1R + 64);
     *trb(EP1R + 64) = (struct trb){ .p = BUF, .s = 8, .c = 1 << 10 | 1 << 4 | 1 << 5 | 1 };
+    *trb(EP1R + 80) = (struct trb){ .s = 8, .c = 2 << 10 | 1 << 6 | 1 };    /* chained to a Setup TRB */
     wr32(0x2004, 3);
     TEST_ASSERT(xfer(&e, 5, 0, EP1R + 64, 3) && ep_state(3) == 2);
-    unhalt_ep(3, EP1R + 80);
+    unhalt_ep(3, EP1R + 96);
     /* the device stalls: Stall Error, halted */
     stub.ret = -EPIPE;
-    *trb(EP1R + 80) = (struct trb){ .p = BUF, .s = 8, .c = 1 << 10 | 1 << 5 | 1 };
+    *trb(EP1R + 96) = (struct trb){ .p = BUF, .s = 8, .c = 1 << 10 | 1 << 5 | 1 };
     wr32(0x2004, 3);
-    TEST_ASSERT(xfer(&e, 6, 0, EP1R + 80, 3) && ep_state(3) == 2);
+    TEST_ASSERT(xfer(&e, 6, 0, EP1R + 96, 3) && ep_state(3) == 2);
     /* EP0: an OUT data stage with immediate data (as Linux sends a short
      * SET_REPORT); a Setup TRB of another length; a chained Data TRB */
     stub.ret = 2;
@@ -1562,6 +1564,309 @@ static void usb_pt(struct pci_vdev *d)
     unlink(path);
 }
 
+/* TDs of chained Normal TRBs (CH), on a controller of their own: a device
+ * that moves exactly the bytes the test says, on port 4. */
+#define TDR   (GPA + 0x8000)                    /* small rings, 0x200 apart */
+#define BIGR  (GPA + 0xa000)                    /* rings of a few hundred TRBs */
+#define BIGR2 (GPA + 0x40000)                   /* and of thousands */
+#define BIGR3 (GPA + 0x50000)
+#define DAT   (GPA + 0x10000)                   /* segment buffers */
+#define BIG   (GPA + 0x20000)                   /* one of 128 KB - 1 */
+#define TRB_ISP (1U << 2)
+#define TRB_CH  (1U << 4)
+#define TRB_IOC (1U << 5)
+#define TRB_IDT (1U << 6)
+
+static struct {
+    struct usb_dev u;
+    int ret;                    /* bytes data() moves at most, or its error */
+    int calls, ep, len;         /* its calls since ring_at, the last one's */
+    uint8_t out[4096];          /* the first bytes an OUT call was given */
+} td;
+
+/* The i-th byte an IN transfer returns. */
+static uint8_t pat(unsigned i) { return (uint8_t)(i * 31 + 7); }
+
+static int td_request(struct usb_dev *u, const uint8_t setup[8], uint8_t *data, int len)
+{
+    (void)u; (void)setup; (void)data; (void)len;
+    return -1;
+}
+
+static int td_data(struct usb_dev *u, int ep, uint8_t *buf, int len)
+{
+    int n = td.ret < len ? td.ret : len;
+
+    (void)u;
+    td.calls++;
+    td.ep = ep;
+    td.len = len;
+    if (n < 0)
+        return n;
+    if (ep & 0x80)
+        for (int i = 0; i < n; i++)
+            buf[i] = pat((unsigned)i);
+    else
+        memcpy(td.out, buf, len < (int)sizeof(td.out) ? (size_t)len : sizeof(td.out));
+    return n;
+}
+
+static const struct usb_dev_ops td_ops = { .request = td_request, .data = td_data };
+
+static void normal(uint64_t at, uint64_t buf, uint32_t len, uint32_t flags)
+{
+    *trb(at) = (struct trb){ .p = buf, .s = len, .c = 1 << 10 | flags | 1 };
+}
+
+/* A Link TRB inside a TD: CH set, as Linux sets it. */
+static void link_trb(uint64_t at, uint64_t to, uint32_t flags)
+{
+    *trb(at) = (struct trb){ .p = to, .c = 6 << 10 | TRB_CH | flags | 1 };
+}
+
+/* Slot 1's endpoint dci (running or halted) moved to the fresh ring at
+ * `to`, cycle 1; events left over dropped, the device's calls counted
+ * from 0, the segment buffers 0xee. */
+static void ring_at(unsigned dci, uint64_t to)
+{
+    struct trb e;
+    unsigned st;
+
+    while (next_event(&e))
+        ;
+    st = ep_state(dci);
+    if (st != 3)
+        TEST_ASSERT(run_cmd(st == 2 ? 14 : 15, 1U << 24 | dci << 16, 0, NULL) == 1);
+    TEST_ASSERT(run_cmd(16, 1U << 24 | dci << 16, to | 1, NULL) == 1);
+    td.calls = 0;
+    memset(g8(DAT), 0xee, 0x1000);
+}
+
+/* gpa holds IN bytes from..from+n-1, and the byte past them is untouched. */
+static int got(uint64_t gpa, unsigned from, unsigned n)
+{
+    for (unsigned i = 0; i < n; i++)
+        if (g8(gpa)[i] != pat(from + i))
+            return 0;
+    return g8(gpa)[n] == 0xee;
+}
+
+static void chained(struct pci_vdev *d)
+{
+    struct trb e;
+    uint64_t r;
+
+    td.u = (struct usb_dev){ .ops = &td_ops, .speed = USB_SPEED_SUPER };
+    TEST_ASSERT(xhci_attach(d, 4, &td.u) == 0);
+    pt_slot();                                  /* EP 0x81 at DCI 3, 0x02 at DCI 4 */
+    td.ret = 0x7fffffff;
+    /* IN, three TRBs, a Link with TC between the second and the third:
+     * one call for all 180 bytes, scattered back in order; only the last
+     * TRB (IOC) has an event; the dequeue pointer past it, cycle 0 */
+    r = TDR;
+    ring_at(3, r + 0x1d0);
+    normal(r + 0x1d0, DAT, 100, TRB_CH | TRB_ISP);
+    normal(r + 0x1e0, DAT + 0x200, 50, TRB_CH | TRB_ISP);
+    link_trb(r + 0x1f0, r, 2);
+    normal(r, DAT + 0x400, 30, TRB_ISP | TRB_IOC);
+    trb(r)->c &= ~1U;
+    *trb(r + 16) = (struct trb){ .c = 1 };      /* not handed over in cycle 0 */
+    wr32(0x2004, 3);
+    TEST_ASSERT(xfer(&e, 1, 0, r, 3) && !next_event(&e));
+    TEST_ASSERT(td.calls == 1 && td.ep == 0x81 && td.len == 180);
+    TEST_ASSERT(got(DAT, 0, 100) && got(DAT + 0x200, 100, 50) && got(DAT + 0x400, 150, 30));
+    TEST_ASSERT(ep_deq(3) == r + 16 && ep_state(3) == 1);
+    /* short on the middle TRB (ISP): its event, 50 left; none after it;
+     * the dequeue pointer past the whole TD */
+    r = TDR + 0x200;
+    ring_at(3, r);
+    normal(r, DAT, 100, TRB_CH | TRB_ISP);
+    normal(r + 16, DAT + 0x200, 100, TRB_CH | TRB_ISP);
+    normal(r + 32, DAT + 0x400, 100, TRB_ISP | TRB_IOC);
+    td.ret = 150;
+    wr32(0x2004, 3);
+    TEST_ASSERT(xfer(&e, 13, 50, r + 16, 3) && !next_event(&e));
+    TEST_ASSERT(td.calls == 1 && td.len == 300 && got(DAT, 0, 100) && got(DAT + 0x200, 100, 50) &&
+                g8(DAT + 0x400)[0] == 0xee && ep_deq(3) == ((r + 48) | 1));
+    /* short exactly at a boundary: the TRB that got nothing is the short
+     * one (100 left); an IOC TRB filled before it reports Success first */
+    r = TDR + 0x400;
+    ring_at(3, r);
+    normal(r, DAT, 100, TRB_CH | TRB_ISP | TRB_IOC);
+    normal(r + 16, DAT + 0x200, 100, TRB_CH | TRB_ISP);
+    normal(r + 32, DAT + 0x400, 100, TRB_ISP | TRB_IOC);
+    td.ret = 100;
+    wr32(0x2004, 3);
+    TEST_ASSERT(xfer(&e, 1, 0, r, 3) && xfer(&e, 13, 100, r + 16, 3) && !next_event(&e));
+    TEST_ASSERT(got(DAT, 0, 100) && g8(DAT + 0x200)[0] == 0xee && ep_deq(3) == ((r + 48) | 1));
+    /* a zero-length TRB counts as filled: the next one is short */
+    r = TDR + 0x600;
+    ring_at(3, r);
+    normal(r, DAT, 100, TRB_CH | TRB_ISP);
+    normal(r + 16, DAT + 0x200, 0, TRB_CH | TRB_ISP);
+    normal(r + 32, DAT + 0x400, 100, TRB_ISP | TRB_IOC);
+    wr32(0x2004, 3);
+    TEST_ASSERT(xfer(&e, 13, 100, r + 32, 3) && !next_event(&e) && ep_deq(3) == ((r + 48) | 1));
+    /* short on a TRB without ISP or IOC: the event is the last TRB's
+     * (IOC), its residual the whole TD's: 300 - 150 */
+    r = TDR + 0x800;
+    ring_at(3, r);
+    normal(r, DAT, 100, TRB_CH);
+    normal(r + 16, DAT + 0x200, 100, TRB_CH);
+    normal(r + 32, DAT + 0x400, 100, TRB_IOC);
+    td.ret = 150;
+    wr32(0x2004, 3);
+    TEST_ASSERT(xfer(&e, 13, 150, r + 32, 3) && !next_event(&e));
+    TEST_ASSERT(got(DAT, 0, 100) && got(DAT + 0x200, 100, 50) && ep_deq(3) == ((r + 48) | 1));
+    /* short on a middle TRB with IOC but no ISP: its event, its own
+     * residual (50); none after it */
+    r = TDR + 0x1400;
+    ring_at(3, r);
+    normal(r, DAT, 100, TRB_CH);
+    normal(r + 16, DAT + 0x200, 100, TRB_CH | TRB_IOC);
+    normal(r + 32, DAT + 0x400, 100, TRB_IOC);
+    wr32(0x2004, 3);
+    TEST_ASSERT(xfer(&e, 13, 50, r + 16, 3) && !next_event(&e) && ep_deq(3) == ((r + 48) | 1));
+    /* OUT, three TRBs and a Link: the device gets them joined in order;
+     * each IOC TRB a Success event */
+    r = TDR + 0xa00;
+    ring_at(4, r);
+    memcpy(g8(DAT), "abc", 3);
+    memcpy(g8(DAT + 0x200), "defgh", 5);
+    memcpy(g8(DAT + 0x400), "ijkl", 4);
+    normal(r, DAT, 3, TRB_CH | TRB_IOC);
+    link_trb(r + 16, r + 0x100, 0);
+    normal(r + 0x100, DAT + 0x200, 5, TRB_CH);
+    normal(r + 0x110, DAT + 0x400, 4, TRB_IOC);
+    td.ret = 0x7fffffff;
+    wr32(0x2004, 4);
+    TEST_ASSERT(xfer(&e, 1, 0, r, 4) && xfer(&e, 1, 0, r + 0x110, 4) && !next_event(&e));
+    TEST_ASSERT(td.calls == 1 && td.ep == 0x02 && td.len == 12 && memcmp(td.out, "abcdefghijkl", 12) == 0 &&
+                ep_deq(4) == ((r + 0x120) | 1));
+    /* a TD the guest has not finished (its next TRB not handed over, past
+     * a Link too): nothing, the dequeue pointer kept; finished and rung,
+     * it completes */
+    r = TDR + 0xc00;
+    ring_at(3, r);
+    normal(r, DAT, 8, TRB_CH | TRB_ISP);
+    wr32(0x2004, 3);
+    TEST_ASSERT(!next_event(&e) && td.calls == 0 && ep_deq(3) == (r | 1) && ep_state(3) == 1);
+    link_trb(r + 16, r + 0x100, 0);
+    wr32(0x2004, 3);
+    TEST_ASSERT(!next_event(&e) && td.calls == 0 && ep_deq(3) == (r | 1));
+    normal(r + 0x100, DAT + 0x200, 8, TRB_ISP | TRB_IOC);
+    TEST_ASSERT(!next_event(&e));
+    wr32(0x2004, 3);
+    TEST_ASSERT(xfer(&e, 1, 0, r + 0x100, 3) && !next_event(&e));
+    TEST_ASSERT(td.calls == 1 && td.len == 16 && got(DAT, 0, 8) && got(DAT + 0x200, 8, 8) &&
+                ep_deq(3) == ((r + 0x110) | 1));
+    /* NAKed: the TD waits on its first TRB; the device's wake completes it */
+    r = TDR + 0xe00;
+    ring_at(3, r);
+    normal(r, DAT, 8, TRB_CH | TRB_ISP);
+    normal(r + 16, DAT + 0x200, 8, TRB_ISP | TRB_IOC);
+    td.ret = -EAGAIN;
+    wr32(0x2004, 3);
+    TEST_ASSERT(!next_event(&e) && td.calls == 1 && ep_deq(3) == (r | 1) && ep_state(3) == 1);
+    td.ret = 16;
+    td.u.wake(&td.u, 0x81);
+    TEST_ASSERT(xfer(&e, 1, 0, r + 16, 3) && !next_event(&e));
+    TEST_ASSERT(td.calls == 2 && td.len == 16 && got(DAT, 0, 8) && got(DAT + 0x200, 8, 8) &&
+                ep_deq(3) == ((r + 32) | 1));
+    /* and OUT: the call that completes it gets all of it, joined */
+    r = TDR + 0x1c00;
+    ring_at(4, r);
+    memcpy(g8(DAT), "abc", 3);
+    memcpy(g8(DAT + 0x200), "defgh", 5);
+    normal(r, DAT, 3, TRB_CH);
+    normal(r + 16, DAT + 0x200, 5, TRB_IOC);
+    td.ret = -EAGAIN;
+    wr32(0x2004, 4);
+    TEST_ASSERT(!next_event(&e) && td.calls == 1 && ep_deq(4) == (r | 1) && ep_state(4) == 1);
+    memset(td.out, 0, sizeof(td.out));
+    td.ret = 0x7fffffff;
+    td.u.wake(&td.u, 0x02);
+    TEST_ASSERT(xfer(&e, 1, 0, r + 16, 4) && !next_event(&e));
+    TEST_ASSERT(td.calls == 2 && td.ep == 0x02 && td.len == 8 && memcmp(td.out, "abcdefgh", 8) == 0 &&
+                ep_deq(4) == ((r + 32) | 1));
+    /* the device stalls a TD of two TRBs: Stall Error on its first, halted */
+    r = TDR + 0x1800;
+    ring_at(3, r);
+    normal(r, DAT, 8, TRB_CH | TRB_ISP);
+    normal(r + 16, DAT + 0x200, 8, TRB_ISP | TRB_IOC);
+    td.ret = -EPIPE;
+    wr32(0x2004, 3);
+    TEST_ASSERT(xfer(&e, 6, 0, r, 3) && !next_event(&e) && ep_state(3) == 2 && td.calls == 1);
+    /* short on a TRB without ISP or IOC, and no IOC on the last: no
+     * event at all, the dequeue pointer past the TD */
+    r = TDR + 0x1a00;
+    ring_at(3, r);
+    normal(r, DAT, 100, TRB_CH);
+    normal(r + 16, DAT + 0x200, 100, TRB_CH);
+    normal(r + 32, DAT + 0x400, 100, 0);
+    td.ret = 150;
+    wr32(0x2004, 3);
+    TEST_ASSERT(!next_event(&e) && td.calls == 1 && got(DAT, 0, 100) && got(DAT + 0x200, 100, 50) &&
+                ep_deq(3) == ((r + 48) | 1) && ep_state(3) == 1);
+    td.ret = 0x7fffffff;
+    /* TRB Error on the TD's first TRB, halted, nothing to the device: a
+     * TRB not Normal inside it (Event Data); CH with IDT */
+    td.ret = 0x7fffffff;
+    r = TDR + 0x1000;
+    ring_at(3, r);
+    normal(r, DAT, 8, TRB_CH | TRB_ISP);
+    *trb(r + 16) = (struct trb){ .c = 7 << 10 | TRB_IOC | 1 };
+    wr32(0x2004, 3);
+    TEST_ASSERT(xfer(&e, 5, 0, r, 3) && !next_event(&e) && ep_state(3) == 2 && td.calls == 0);
+    r = TDR + 0x1200;
+    ring_at(4, r);
+    normal(r, 0x04030201, 4, TRB_CH | TRB_IDT);
+    normal(r + 16, DAT, 4, TRB_IOC);
+    wr32(0x2004, 4);
+    TEST_ASSERT(xfer(&e, 5, 0, r, 4) && !next_event(&e) && ep_state(4) == 2 && td.calls == 0);
+    /* IDT on a later TRB of the TD, without CH: TRB Error all the same */
+    r = TDR + 0x1600;
+    ring_at(4, r);
+    normal(r, DAT, 4, TRB_CH);
+    normal(r + 16, 0x04030201, 4, TRB_IDT | TRB_IOC);
+    wr32(0x2004, 4);
+    TEST_ASSERT(xfer(&e, 5, 0, r, 4) && !next_event(&e) && ep_state(4) == 2 && td.calls == 0);
+    /* 1 MiB in all: taken; one byte more: TRB Error */
+    r = BIGR;
+    ring_at(4, r);
+    for (int i = 0; i < 8; i++)
+        normal(r + 16 * (unsigned)i, BIG, 0x1ffff, TRB_CH);
+    normal(r + 16 * 8, BIG, 8, TRB_IOC);
+    wr32(0x2004, 4);
+    TEST_ASSERT(xfer(&e, 1, 0, r + 16 * 8, 4) && !next_event(&e) && td.calls == 1 && td.len == 1 << 20);
+    r = BIGR + 0x100;
+    ring_at(4, r);
+    for (int i = 0; i < 8; i++)
+        normal(r + 16 * (unsigned)i, BIG, 0x1ffff, TRB_CH);
+    normal(r + 16 * 8, BIG, 9, TRB_IOC);
+    wr32(0x2004, 4);
+    TEST_ASSERT(xfer(&e, 5, 0, r, 4) && !next_event(&e) && ep_state(4) == 2 && td.calls == 0);
+    /* 2064 TRBs: taken, the device gets each one's byte in order; 2065: TRB Error */
+    r = BIGR2;
+    ring_at(4, r);
+    for (unsigned i = 0; i < 2064; i++) {
+        g8(DAT)[i] = pat(i);
+        normal(r + 16 * i, DAT + i, 1, i < 2063 ? TRB_CH : TRB_IOC);
+    }
+    wr32(0x2004, 4);
+    TEST_ASSERT(xfer(&e, 1, 0, r + 16 * 2063, 4) && !next_event(&e) && td.calls == 1 && td.len == 2064);
+    int inorder = 1;
+    for (unsigned i = 0; i < 2064; i++)
+        inorder &= td.out[i] == pat(i);
+    TEST_ASSERT(inorder);
+    r = BIGR3;
+    ring_at(4, r);
+    for (unsigned i = 0; i < 2065; i++)
+        normal(r + 16 * i, DAT + i, 1, i < 2064 ? TRB_CH : TRB_IOC);
+    wr32(0x2004, 4);
+    TEST_ASSERT(xfer(&e, 5, 0, r, 4) && !next_event(&e) && ep_state(4) == 2 && td.calls == 0);
+}
+
 int main(void)
 {
     struct pci_vdev *d;
@@ -1615,6 +1920,11 @@ int main(void)
     evdev_tablet(d);
     evdev_ranges();
     usb_pt(d);
+    /* chained TDs: a controller of their own, its four ports free */
+    init_pci(&ctx, GUEST_PCI_MMIO, GUEST_PCI_MMIO_END);
+    TEST_ASSERT(pci_emul_add(&ctx, 3, &pci_ops_xhci, NULL, &d) == 0);
+    bar0 = d->bar[0].addr;
+    chained(d);
 
     /* without (x86 here): INTx */
     msix_on = false;

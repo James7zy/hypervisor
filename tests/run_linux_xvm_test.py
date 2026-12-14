@@ -3,6 +3,7 @@
 """双 Linux 共享 pCPU 的 SYSTEM_OFF 回归；输入镜像沿用 run-qemu.sh 环境变量。"""
 import argparse
 import codecs
+import hashlib
 import os
 from pathlib import Path
 import re
@@ -43,6 +44,12 @@ SCHED_PICKS = ("{bb}od -An -tx4 -v {f} | {bb}awk 'NR%2==1{{id=$3;cpu=$4}} "
                "NR%2==0&&id==\"00000020\"{{print substr(cpu,1,2),$1,$3}}' | {bb}sort | {bb}uniq -c")
 SCHED_PREEMPTED = 0x100     # hypervisor/include/trace.h TRACE_SCHED_PREEMPTED
 VM2_ARGS = "earlycon=pl011,0x9000000 console=ttyAMA0 nokaslr hv.vm=2"     # the DM's --bootargs
+# The Service VM's USB disk (QEMU's usb-storage, 46f4:0001): its backing
+# file, which the Makefile fills with `seq -w 0 999999` cut to 4 MiB
+# before QEMU starts, and what VM2 writes over it at 1 MiB.
+USBDISK_SIZE = 4 << 20
+USBDISK_SEQ = b"".join(b"%06d\n" % i for i in range(USBDISK_SIZE // 7 + 1))[:USBDISK_SIZE]
+USBDISK_NEW = (b"hyper-usb-td\n" * (256 * 1024 // 13 + 1))[:256 * 1024]
 # a process's state letter (T: stopped by a signal); {bb} as above.
 PROC_STATE = "{bb}awk '{{print $3}}' /proc/$(cat {pid})/stat"
 
@@ -1736,6 +1743,75 @@ def run(log):
               f"its Service VM evdev's ABS_X 512 read in VM2 as 17856 of 32767; the Service VM's USB "
               f"keyboard lent on port 2, usbhid bound, a QMP 'sendkey a' read in VM2 as KEY_A down and up "
               f"(DM: {us5[0][0]} commands, {us5[0][1]} events, {us5[0][2]} interrupts); powered off",
+              flush=True)
+        # The Service VM's USB disk (usb-storage on its qemu-xhci, which
+        # it has no driver for), found by VID:PID and lent alone to a VM2
+        # of its own: VM2's usb-storage and sd read the pattern the
+        # Makefile wrote and write a new one at 1 MiB, which then is in
+        # the backing file. Block I/O comes as scatter-gather: bulk TDs
+        # of chained TRBs.
+        # relative to ROOT, QEMU's working directory, as QEMU opens it
+        disk = ROOT / os.environ.get("LINUX_USBDISK", "build/test-linux/usbdisk.img")
+        assert disk.read_bytes() == USBDISK_SEQ, f"{disk}: not the Makefile's pattern"
+        node6 = [l[3:].split() for l in q.command(
+            "for d in /sys/bus/usb/devices/*; do "
+            "[ \"$(cat $d/idVendor 2>/dev/null):$(cat $d/idProduct 2>/dev/null)\" = 46f4:0001 ] && "
+            "printf 'N: /dev/bus/usb/%03d/%03d %s\\n' $(cat $d/busnum $d/devnum $d/speed); done; true"
+        ).splitlines() if l.startswith("N: ")]
+        # one, SuperSpeed: on the xHCI's USB 3 root hub, the keyboard's bus untouched
+        assert len(node6) == 1 and node6[0][1:] == ["5000"], node6
+        node6 = node6[0][0]
+        q.command(f"/hyper-dm --vmid 2 --kernel /vm2/Image --ramdisk /vm2/initrd.cpio.gz --bootargs '{VM2_ARGS}' "
+                  f"--vusb-pt {node6} --cpu_affinity 3,2 > /tmp/dm6.log 2>&1 & echo $! > /tmp/dm6.pid")
+        vm2_shell(q)
+        sda6 = q.command("echo 1 > /proc/sys/kernel/printk && "
+                         "insmod /usb-common.ko && insmod /nls_base.ko && insmod /usbcore.ko && "
+                         "insmod /xhci-hcd.ko && insmod /xhci-pci.ko && insmod /scsi_common.ko && "
+                         "insmod /scsi_mod.ko && insmod /sd_mod.ko && insmod /usb-storage.ko && "
+                         "for i in $(seq 30); do [ -b /dev/sda ] && break; sleep 1; done; "
+                         "d=$(dirname $(grep -l '^46f4$' /sys/bus/usb/devices/*/idVendor)); "
+                         "echo S: $(cat $d/idProduct $d/speed) $(basename $(readlink $d/$(basename $d):1.0/driver)) "
+                         "$(cat /sys/block/sda/size)", timeout=60)
+        sda6 = [l[3:] for l in sda6.splitlines() if l.startswith("S: ")]
+        assert sda6 == ["0001 5000 usb-storage 8192"], \
+            (sda6, q.command("dmesg | grep -iE 'usb|scsi|sd ' | tail -40", timeout=20))
+        # The disk I/O runs in the background, 60 s at most, so that a
+        # stuck one still lets the shell answer with what went wrong.
+        def disk_io(cmd):
+            return q.command(f"rm -f /tmp/io.*; (({cmd}) > /tmp/io.out 2>&1; echo $? > /tmp/io.rc) & "
+                             "for i in $(seq 60); do [ -f /tmp/io.rc ] && break; sleep 1; done; "
+                             "echo rc=$(cat /tmp/io.rc 2>/dev/null); cat /tmp/io.out; true", timeout=90).split()
+
+        def disk_log():
+            return q.command("dmesg | grep -iE 'usb|xhci|scsi|sd |error|reset' | tail -40", timeout=20)
+        # the first 256 KiB as the Makefile wrote them
+        rd6 = disk_io("dd if=/dev/sda bs=64k count=4 | md5sum")
+        assert rd6[0] == "rc=0" and hashlib.md5(USBDISK_SEQ[:256 * 1024]).hexdigest() in rd6, (rd6, disk_log())
+        # 256 KiB of a new pattern at 1 MiB, synced; read back past the page cache
+        new6 = hashlib.md5(USBDISK_NEW).hexdigest()
+        wr6 = disk_io("yes hyper-usb-td | head -c 262144 > /tmp/new && md5sum /tmp/new && "
+                      "dd if=/tmp/new of=/dev/sda bs=64k seek=16 conv=fsync && "
+                      "sync && echo 3 > /proc/sys/vm/drop_caches && "
+                      "dd if=/dev/sda bs=64k skip=16 count=4 | md5sum")
+        assert wr6[0] == "rc=0" and wr6.count(new6) == 2, (wr6, disk_log())
+        q.send("poweroff -f\n")
+        q.wait(r"^\[hv\] PSCI: VM2 SYSTEM_OFF - stopping all vCPUs\n", 30)
+        q.focus(0)
+        dm6 = q.command("wait $(cat /tmp/dm6.pid); echo rc=$?; cat /tmp/dm6.log", timeout=30).splitlines()
+        assert "rc=0" in dm6 and "dm: vm2 usb xhci at 00:01.0" in dm6 and \
+            f"dm: vm2 usb {node6} on port 3" in dm6 and "dm: vm2 destroyed" in dm6, dm6
+        us6 = [re.fullmatch(r"dm: vm2 usb commands (\d+) events (\d+) interrupts (\d+)", l) for l in dm6]
+        us6 = [tuple(map(int, m.groups())) for m in us6 if m]
+        assert len(us6) == 1 and all(n > 0 for n in us6[0]), dm6
+        # the write went through to the Service VM's disk: QEMU's file
+        back6 = disk.read_bytes()
+        assert len(back6) == USBDISK_SIZE and back6[1 << 20:(1 << 20) + 256 * 1024] == USBDISK_NEW and \
+            back6[:1 << 20] == USBDISK_SEQ[:1 << 20] and back6[(1 << 20) + 256 * 1024:] == \
+            USBDISK_SEQ[(1 << 20) + 256 * 1024:], f"{disk}: VM2's write not there"
+        print(f"VM2 with the Service VM's USB disk {node6} (46f4:0001, 5000 Mbit/s) lent on port 3: "
+              f"usb-storage and sd bound, /dev/sda 4 MiB; its first 256 KiB read as the Makefile wrote "
+              f"them, 256 KiB written at 1 MiB with fsync read back and found in the host's backing "
+              f"file (DM: {us6[0][0]} commands, {us6[0][1]} events, {us6[0][2]} interrupts); powered off",
               flush=True)
         # the hypervisor scanned the PCIe bus and placed the
         # edu's BAR; the Service VM's PCI bus holds its own function only

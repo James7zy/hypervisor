@@ -2310,7 +2310,9 @@ LINUX_BUILD_DIR ?= build/test-linux
 # 00:05.0: host 02:00.0, its VFs from 02:10.0.
 # The Service VM's qemu-xhci (board.h BOARD_SERVICE_PT) and its USB
 # keyboard, behind the port at 00:0d.0 (INTx line 36, which no lent function
-# uses): host 08:00.0.
+# uses): host 08:00.0; and a USB disk on it, SuperSpeed (its USB 3 bus),
+# whose 4 MiB backing file linux-gate-images fills with a known pattern.
+LINUX_USBDISK   := $(LINUX_BUILD_DIR)/usbdisk.img
 LINUX_QEMU_ARGS := -machine iommu=smmuv3,highmem-ecam=off -device edu,addr=2,dma_mask=0xffffffff \
                    -device pcie-root-port,id=rp4,addr=4,chassis=4 -device e1000e,bus=rp4,romfile= \
                    -device pcie-root-port,id=rp5,addr=5,chassis=5 -device igb,bus=rp5,romfile= \
@@ -2321,12 +2323,14 @@ LINUX_QEMU_ARGS := -machine iommu=smmuv3,highmem-ecam=off -device edu,addr=2,dma
                    -device xio3130-downstream,id=dn1,bus=up9,addr=1,chassis=11,slot=1 \
                    -device edu,bus=dn1,dma_mask=0xffffffff \
                    -device pcie-root-port,id=rpd,addr=d,chassis=13 -device qemu-xhci,bus=rpd \
-                   -device usb-kbd,bus=usb-bus.0
+                   -device usb-kbd,bus=usb-bus.0 \
+                   -drive if=none,id=usbdisk,format=raw,file=$(LINUX_USBDISK) \
+                   -device usb-storage,bus=usb-bus.0,drive=usbdisk
 LINUX_GATE_ENV  := HYPERVISOR_ELF=$(LINUX_BUILD_DIR)/hypervisor.elf \
                    GUEST_DTB=$(LINUX_BUILD_DIR)/guest/guest.dtb \
                    GUEST_DTB1=$(LINUX_BUILD_DIR)/guest/guest-vm1.dtb \
                    QEMU_EXTRA_ARGS="$(LINUX_QEMU_ARGS) -qmp unix:$(LINUX_BUILD_DIR)/qmp.sock,server=on,wait=off" \
-                   LINUX_QMP=$(LINUX_BUILD_DIR)/qmp.sock
+                   LINUX_QMP=$(LINUX_BUILD_DIR)/qmp.sock LINUX_USBDISK=$(LINUX_USBDISK)
 LINUX_GATE_HELP := docs/devlog/2026-11-06-linux-gate-rebuild.md
 
 # The image check and the build, shared by test-linux and test-soak.
@@ -2342,6 +2346,7 @@ linux-gate-images:
 	    echo "ERROR: image hash != $(LINUX_GATE_SHA) -- rebuild both images per $(LINUX_GATE_HELP)"; \
 	    exit 1; }
 	$(MAKE) BUILD_DIR=$(LINUX_BUILD_DIR) HV_GUEST=linux_smmu all guest
+	seq -w 0 999999 | head -c 4194304 > $(LINUX_USBDISK)    # afresh: the gate writes to it
 
 test-linux: linux-gate-images
 	$(LINUX_GATE_ENV) LINUX_IMAGE="$(LINUX_IMAGE)" LINUX_INITRD="$(LINUX_INITRD)" \
