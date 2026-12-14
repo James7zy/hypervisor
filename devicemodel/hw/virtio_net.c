@@ -1,8 +1,11 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
 /* virtio-net backend (virtio 1.x 5.1) on a tap: VERSION_1, MAC,
- * STATUS; no offloads, no mergeable buffers, no control queue. The 12-byte
- * virtio_net_hdr_v1 is stripped on TX and a zero one prepended on RX here,
- * so the tap carries plain Ethernet frames (no IFF_VNET_HDR). */
+ * STATUS, and the transmit offloads CSUM and HOST_TSO4/6; no receive
+ * offloads, no mergeable buffers, no control queue. The tap carries the
+ * 12-byte virtio_net_hdr_v1 ahead of each frame (IFF_VNET_HDR): on TX the
+ * guest's goes through, so the Service VM's kernel checksums and segments;
+ * on RX the tap's is dropped for a zero one -- the tap has no offloads
+ * (TUNSETOFFLOAD 0), so it hands over finished frames only. */
 #define _GNU_SOURCE
 #include <errno.h>
 #include <fcntl.h>
@@ -20,10 +23,14 @@
 #define VTNET_RXQ    0
 #define VTNET_TXQ    1
 #define VTNET_RINGSZ 64
-#define VTNET_MAXSEG 16
+#define VTNET_MAXSEG 32                     /* a TSO chain: MAX_SKB_FRAGS + 2, 19 by default */
 #define VTNET_HDR    12U                    /* sizeof(struct virtio_net_hdr_v1) */
+_Static_assert(sizeof(struct virtio_net_hdr_v1) == VTNET_HDR, "the v1 header, num_buffers included");
 #define VTNET_MIN    14U                    /* an Ethernet header */
 #define VTNET_MAX    1518U                  /* Linux's GOOD_PACKET_LEN: no GSO */
+#define VTNET_GSO    (65536U + 14U)         /* a TSO frame: GSO_LEGACY_MAX_SIZE, MAC header */
+#define VTNET_TSO    ((1ULL << VIRTIO_NET_F_HOST_TSO4) | (1ULL << VIRTIO_NET_F_HOST_TSO6))
+#define VTNET_MSS    8U                     /* Linux's TCP_MIN_GSO_SIZE, unchecked in 6.12 */
 
 static struct vtnet {
     struct virtio_base base;     /* first: the backend's handle */
@@ -36,8 +43,34 @@ static struct vtnet {
 
 static const uint8_t mac[6] = { 0x52, 0x54, 0x00, 0x12, 0x34, 0x02 };
 
-/* Guest to tap: strip the header -- often in the same segment as the frame
- * (Linux's any_header_sg) -- and write the rest as one frame. */
+/* Whether the guest's header asks only for what it negotiated: a partial
+ * checksum needs CSUM, a TSO frame the HOST_TSO bit of its type, a partial
+ * checksum (virtio 5.1.6.2.1) and a segment size the Service VM's kernel
+ * will not split a frame into thousands with. That kernel checks the
+ * offsets against the frame itself (virtio_net_hdr_to_skb). */
+static int tx_hdr_ok(const struct virtio_net_hdr_v1 *h, size_t frame)
+{
+    uint64_t caps = net.base.negotiated_caps;
+
+    if ((h->flags & VIRTIO_NET_HDR_F_NEEDS_CSUM) && !(caps & (1ULL << VIRTIO_NET_F_CSUM)))
+        return 0;
+    switch (h->gso_type & ~VIRTIO_NET_HDR_GSO_ECN) {
+    case VIRTIO_NET_HDR_GSO_NONE:
+        return h->gso_type == VIRTIO_NET_HDR_GSO_NONE && frame <= VTNET_MAX;
+    case VIRTIO_NET_HDR_GSO_TCPV4:
+    case VIRTIO_NET_HDR_GSO_TCPV6:
+        return (h->gso_type & VIRTIO_NET_HDR_GSO_ECN) == 0 &&     /* no HOST_ECN */
+               (caps & (1ULL << (h->gso_type == VIRTIO_NET_HDR_GSO_TCPV4 ?
+                                 VIRTIO_NET_F_HOST_TSO4 : VIRTIO_NET_F_HOST_TSO6))) != 0 &&
+               (h->flags & VIRTIO_NET_HDR_F_NEEDS_CSUM) && h->gso_size >= VTNET_MSS &&
+               frame <= VTNET_GSO;
+    default:
+        return 0;
+    }
+}
+
+/* Guest to tap: the header -- often in the same segment as the frame
+ * (Linux's any_header_sg) -- and the frame as one write. */
 static void transmit(struct virtio_vq_info *vq)
 {
     struct iovec iov[VTNET_MAXSEG];
@@ -48,23 +81,25 @@ static void transmit(struct virtio_vq_info *vq)
         n = vq_getchain(vq, &idx, iov, VTNET_MAXSEG, flags);
         if (n <= 0)
             break;
-        struct iovec *f = iov;
-        int nf = n, ok = iov[0].iov_len >= VTNET_HDR;
+        int ok = iov[0].iov_len >= VTNET_HDR;
         size_t len = 0;
 
-        for (int i = 0; i < n; i++)
+        for (int i = 0; i < n; i++) {
             ok = ok && !(flags[i] & VRING_DESC_F_WRITE);   /* the device only reads */
+            len += iov[i].iov_len;
+        }
         if (ok) {
-            iov[0].iov_base = (uint8_t *)iov[0].iov_base + VTNET_HDR;
-            iov[0].iov_len -= VTNET_HDR;
-            if (iov[0].iov_len == 0) {
-                f++;
-                nf--;
-            }
-            for (int i = 0; i < nf; i++)
-                len += f[i].iov_len;
-            ok = len >= VTNET_MIN && len <= VTNET_MAX &&
-                 writev(net.tap, f, nf) == (ssize_t)len;   /* EIO while tap is down */
+            /* the header checked is the one written: our copy, not the
+             * guest's memory, which it may rewrite meanwhile. */
+            struct virtio_net_hdr_v1 h;
+            struct iovec out[VTNET_MAXSEG + 1];
+
+            memcpy(&h, iov[0].iov_base, sizeof(h));
+            out[0] = (struct iovec){ &h, sizeof(h) };
+            out[1] = (struct iovec){ (uint8_t *)iov[0].iov_base + VTNET_HDR, iov[0].iov_len - VTNET_HDR };
+            memcpy(out + 2, iov + 1, (size_t)(n - 1) * sizeof(*iov));
+            ok = len >= VTNET_HDR + VTNET_MIN && tx_hdr_ok(&h, len - VTNET_HDR) &&
+                 writev(net.tap, out, n + 1) == (ssize_t)len;  /* EIO while tap is down */
         }
         if (ok)
             net.tx++;
@@ -95,7 +130,12 @@ static void receive(void *arg)
             dm_enable_fd(net.tap, 0);
             break;
         }
-        ssize_t len = read(net.tap, net.frame, sizeof(net.frame));
+        uint8_t tap_hdr[VTNET_HDR];
+        struct iovec in[2] = { { tap_hdr, sizeof(tap_hdr) }, { net.frame, sizeof(net.frame) } };
+        ssize_t len = readv(net.tap, in, 2);
+
+        if (len >= 0)
+            len = len >= (ssize_t)VTNET_HDR ? len - (ssize_t)VTNET_HDR : 0;   /* the frame alone */
         if (len < 0) {
             /* EAGAIN: nothing more for now. Anything else (the tap went
              * away): stop watching it, or ppoll reports it for ever. */
@@ -121,7 +161,8 @@ static void receive(void *arg)
             any = 1;
             continue;
         }
-        if ((size_t)len < VTNET_MIN || room < VTNET_HDR + (size_t)len) {
+        /* tun reports a frame's whole length even where it cut the copy */
+        if ((size_t)len < VTNET_MIN || (size_t)len > VTNET_MAX || room < VTNET_HDR + (size_t)len) {
             net.dropped++;
             vq_retchain(vq);            /* the chain stays for the next frame */
             continue;
@@ -184,7 +225,8 @@ static struct virtio_ops net_ops = {
 
 int virtio_net_tap_open(const char *name)
 {
-    struct ifreq ifr = { .ifr_flags = IFF_TAP | IFF_NO_PI };
+    struct ifreq ifr = { .ifr_flags = IFF_TAP | IFF_NO_PI | IFF_VNET_HDR };
+    int hdr = VTNET_HDR;
     int fd = open("/dev/net/tun", O_RDWR | O_NONBLOCK | O_CLOEXEC);
 
     if (fd < 0)
@@ -194,7 +236,8 @@ int virtio_net_tap_open(const char *name)
         return -EINVAL;
     }
     strcpy(ifr.ifr_name, name);
-    if (ioctl(fd, TUNSETIFF, &ifr) != 0) {
+    if (ioctl(fd, TUNSETIFF, &ifr) != 0 || ioctl(fd, TUNSETVNETHDRSZ, &hdr) != 0 ||
+        ioctl(fd, TUNSETOFFLOAD, 0UL) != 0) {
         int rc = -errno;
 
         close(fd);
@@ -215,7 +258,7 @@ int virtio_net_init(struct vmctx *ctx, const struct virtio_where *w, int tapfd)
     memcpy(net.config + 6, &status, sizeof(status));
     virtio_linkup(&net.base, &net_ops, NULL, ctx, net.vq);
     net.base.device_caps = (1ULL << VIRTIO_F_VERSION_1) | (1ULL << VIRTIO_NET_F_MAC) |
-                           (1ULL << VIRTIO_NET_F_STATUS);
+                           (1ULL << VIRTIO_NET_F_STATUS) | (1ULL << VIRTIO_NET_F_CSUM) | VTNET_TSO;
     net.vq[VTNET_RXQ].qsize = VTNET_RINGSZ;
     net.vq[VTNET_TXQ].qsize = VTNET_RINGSZ;
     rc = dm_add_fd(tapfd, receive, NULL);
