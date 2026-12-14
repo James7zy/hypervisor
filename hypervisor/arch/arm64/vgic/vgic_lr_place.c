@@ -10,7 +10,7 @@
  *     (it stays Active until the guest's deactivate), and unbind
  *     deactivates it, so a HW want never meets a SW or active HW slot;
  *   - else a free slot (State == 0): inject (Group 1, its priority; software, or
- *     HW=1 + pINTID for a passthrough SPI);
+ *     HW=1 + pINTID for a passthrough SPI or the PMU's PPI);
  *   - else a slot whose entry is only pending (the guest has not taken
  *     it) at a lower priority -- the lowest such: that entry goes to ev[]
  *     for the caller to pend again, and the want takes its slot. A higher

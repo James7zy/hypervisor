@@ -195,7 +195,7 @@ u8 vgic_prio(struct vcpu *v, u32 intid)
     return (u8)(word >> ((intid % 4U) * 8U)) & vgic_prio_mask;
 }
 
-/* the pending set INTID `intid` (an SPI or an LPI) lives in. */
+/* the pending set INTID `intid` (an SPI, an LPI or the PMU's PPI) lives in. */
 _Static_assert(VGIC_LR_LPI_BASE == VGIC_LPI_BASE, "vgic_lr.h's LPI base");
 
 static u64 *pend_word(struct vcpu *v, u32 intid)
@@ -203,6 +203,13 @@ static u64 *pend_word(struct vcpu *v, u32 intid)
     if (intid >= VGIC_LPI_BASE)
         return &v->owner->arch.its.lpi_pend[v->vcpu_idx][(intid - VGIC_LPI_BASE) / 64U];
     return &v->arch.spi_pend[intid / 64U];
+}
+
+/* the physical INTID a pending PPI is linked to: the PMU's own for a VM
+ * that has it passed through (vgic_pmu_pend), none otherwise. */
+static u32 pend_ppi_phys(struct vcpu *v, u32 intid)
+{
+    return intid == BOARD_PMU_IRQ && vm_arch_pmu(v->owner) ? BOARD_PMU_IRQ : 0U;
 }
 
 /* Under spi_lock: offer the deliverable bits of one pending set -- SPIs
@@ -225,6 +232,7 @@ static void take(struct vcpu *v, const u64 *pend, u32 words, u32 base, u32 *want
                 continue;
             u32 out = vgic_want_keep(want, prio, n, VGIC_FLUSH_WANT,
                                      VGIC_LR_WANT(intid, base == VGIC_LPI_BASE ? 0U :
+                                                  intid < 32U ? pend_ppi_phys(v, intid) :
                                                   vgicd_spi_phys(v->owner, intid)),
                                      vgic_prio(v, intid));
             if (out == VGIC_WANT_NONE)
@@ -492,6 +500,38 @@ void vgic_vtimer_set_pending(struct vcpu *v, bool pending)
     }
 }
 
+/* The PMU overflow PPI fired at EL2 with v, a VM that has the PMU passed
+ * through, current on its own pCPU: pending on v's PPI 23, which
+ * vgic_flush lists HW=1, so the physical PPI stays Active until the guest
+ * deactivates it and a level line cannot storm (as a passed-through SPI).
+ * shortcut: a guest GICR_ISPENDR0 write of PPI 23 while its HW=1 copy is
+ * listed Active ORs Pending into that slot, a state HW=1 does not allow;
+ * Linux never pends PPI 23 by hand. Route that write to the physical PPI's
+ * pending if a guest does. */
+void vgic_pmu_pend(struct vcpu *v)
+{
+    spin_lock(&v->arch.spi_lock);
+    v->arch.spi_pend[0] |= 1ULL << BOARD_PMU_IRQ;
+    spin_unlock(&v->arch.spi_lock);
+    vgic_flush(v);
+}
+
+/* A PMU vCPU's fresh load, its pCPU's PMU already reset (no overflow, no
+ * interrupt enable): nothing the last one left pending or active, the
+ * physical PPI enabled -- for good: anyone else's overflow there is
+ * masked again by the handler. */
+void vgic_pmu_reset(struct vcpu *v)
+{
+    u32 pcpu = current_vcpu_id();
+
+    spin_lock(&v->arch.spi_lock);
+    v->arch.spi_pend[0] &= ~(1ULL << BOARD_PMU_IRQ);
+    spin_unlock(&v->arch.spi_lock);
+    gic_ppi_set_pending(pcpu, BOARD_PMU_IRQ, false);
+    gic_ppi_set_active(pcpu, BOARD_PMU_IRQ, false);
+    gic_ppi_set_enable(pcpu, BOARD_PMU_IRQ, true);
+}
+
 /* ICC_RPR_EL1, trapped by TC: the current vCPU's live active priorities
  * (both groups, as the virtual interface computes it). */
 u32 vgic_running_prio(void)
@@ -513,7 +553,8 @@ u32 vgic_running_prio(void)
  * now. One still pending is sent again to its route target (Linux reroutes a CPU's lines
  * before it goes down; the LR copy stayed behind). One the guest was
  * servicing is deactivated: a passthrough SPI at the distributor, a level
- * line through its resample. */
+ * line through its resample. The PMU's PPI is dropped, its physical one
+ * left Active until the next fresh load's vgic_pmu_reset. */
 void vgic_cpu_off(void)
 {
     struct vcpu *v = current_vcpu();
@@ -628,6 +669,8 @@ u32 vgic_ppi_state(struct vcpu *v, bool active)
 
     if (!active && __atomic_load_n(&v->arch.timer_ppi_pend, __ATOMIC_RELAXED))
         word |= 1U << BOARD_VTIMER_IRQ;
+    if (!active)        /* a PMU overflow waiting in the pending set */
+        word |= (u32)__atomic_load_n(&v->arch.spi_pend[0], __ATOMIC_RELAXED);
 
     return word | lr_state_bits(v, 0U, active ? ICH_LR_STATE_ACTIVE
                                               : ICH_LR_STATE_PENDING);
@@ -694,8 +737,12 @@ u32 vgic_lr_clear_vcpu(struct vcpu *v, u32 base, u32 mask, bool active, u32 *don
         *asked = true;
         return 0U;
     }
-    for (u32 i = 0; i < nh; i++)
-        gic_spi_clear_active(hw[i]);
+    for (u32 i = 0; i < nh; i++) {
+        if (hw[i] < 32U)                /* the PMU's PPI: v's own redistributor */
+            gic_ppi_set_active(v->owner->config->vcpu_pcpu[v->vcpu_idx], hw[i], false);
+        else
+            gic_spi_clear_active(hw[i]);
+    }
     for (u32 j = 0; j < 3U; j++) {
         if ((changed & (1U << j)) == 0U)
             lr[j] = 0ULL;               /* report only the slots changed here */

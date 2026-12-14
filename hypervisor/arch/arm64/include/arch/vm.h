@@ -163,7 +163,7 @@ struct vcpu_arch {
      * applies them at its next kick or this vCPU's next restore
      * (vgic_lr_clear_asked). */
     u32 lr_clr[2][32];
-    /* pending SPIs by INTID (bit n = INTID n, under spi_lock).
+    /* pending SPIs, and the PMU's PPI 23, by INTID (bit n = INTID n, under spi_lock).
      * A set, not a queue: an edge pending twice coalesces and nothing is
      * ever dropped; vgic_flush moves them into LR1..LR3. */
     u64 spi_pend[VGIC_SPI_WORDS];

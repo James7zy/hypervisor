@@ -62,6 +62,11 @@ u32  vgic_ppi_state(struct vcpu *v, bool active);
 void vgic_activate(u32 base, u32 mask);
 /* GICR_ISPENDR0 / ICPENDR0's vtimer bit on the current vCPU's own frame. */
 void vgic_vtimer_set_pending(struct vcpu *v, bool pending);
+/* the PMU overflow PPI for v, a VM with the PMU passed through, current:
+ * pend it (the handler); clear what the last one left and enable it (a
+ * fresh load, after the PMU's own reset). */
+void vgic_pmu_pend(struct vcpu *v);
+void vgic_pmu_reset(struct vcpu *v);
 /* v's physical PPI 27 mask (its timer fired with its interface down). */
 void vgic_vtimer_mask(struct vcpu *v, u32 pcpu, bool mask);
 u8   vgic_prio(struct vcpu *v, u32 intid);

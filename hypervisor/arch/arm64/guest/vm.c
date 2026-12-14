@@ -418,8 +418,10 @@ void vcpu_arch_load(struct vcpu *v)
     vdebug_restore(&v->arch.dbg);
     v->arch.mdcr_el2 = vcpu_mdcr(v);
     SYSREG_WRITE(MDCR_EL2, v->arch.mdcr_el2);
-    if (vm_arch_pmu(v->owner))
+    if (vm_arch_pmu(v->owner)) {
         pmu_reset();
+        vgic_pmu_reset(v);
+    }
 
     vgic_restore(v);   /* also flushes SGIs/SPIs sent while off-CPU */
 }

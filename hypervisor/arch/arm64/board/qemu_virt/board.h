@@ -33,6 +33,7 @@
 #define BOARD_VTIMER_IRQ      27U            /* EL1 virtual timer PPI */
 #define BOARD_VGIC_MAINT_IRQ  25U            /* GIC virtual-interface maintenance PPI */
 #define BOARD_HYP_TIMER_IRQ   26U            /* EL2 physical timer (CNTHP) PPI */
+#define BOARD_PMU_IRQ         23U            /* PMU overflow PPI */
 #define BOARD_PL011_IRQ       33U            /* PL011 UART SPI (DTS interrupts=<0 1 4> → 32+1) */
 /* Release build: the Service VM's own UART -- its page a Stage-2 device
  * window, its SPI passed through (vm_config field initializers). */

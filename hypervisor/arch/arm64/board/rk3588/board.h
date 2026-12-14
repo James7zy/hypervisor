@@ -36,6 +36,7 @@
 #define BOARD_VTIMER_IRQ      27U
 #define BOARD_VGIC_MAINT_IRQ  25U
 #define BOARD_HYP_TIMER_IRQ   26U
+#define BOARD_PMU_IRQ         23U            /* PMU overflow PPI */
 /* UART2's INTID (DT interrupts = <0 0x14d 4> -> 32 + 333). The name is the
  * vuart's: a guest sees the console at BOARD_UART_BASE as an emulated PL011
  * on this INTID, as on QEMU. */

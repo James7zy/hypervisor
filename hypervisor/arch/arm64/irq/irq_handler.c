@@ -167,6 +167,21 @@ void el2_irq_handler(void)
         }
         gic_priority_drop(intid);
         gic_deactivate(intid);
+    } else if (intid == BOARD_PMU_IRQ) {
+        /* a PMU counter overflowed. The current vCPU's VM has the PMU
+         * passed through: its PPI 23, priority drop only -- Active until
+         * the guest deactivates the HW=1 list register (vgic_pmu_pend).
+         * Otherwise it is counters a gone VM left running: masked here
+         * and deactivated; the next PMU vCPU's load enables it again. */
+        struct vcpu *cv = current_vcpu();
+
+        gic_priority_drop(intid);
+        if (cv != NULL && vm_arch_pmu(cv->owner)) {
+            vgic_pmu_pend(cv);
+        } else {
+            gic_ppi_set_enable(current_vcpu_id(), intid, false);
+            gic_deactivate(intid);
+        }
     } else if (intid == BOARD_HYP_TIMER_IRQ) {
         /* EL2 timer: the hv_timer queue (ADR-0041; the preemption quantum
          * and blocked vCPUs' wake-ups). Level-triggered on CNTHP, so
