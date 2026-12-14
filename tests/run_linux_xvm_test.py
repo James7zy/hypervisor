@@ -1592,7 +1592,7 @@ def run(log):
         # completions as interrupts. Its socket device (CID 3) is on the
         # Service VM's vhost-vsock: 64 KiB echoed each way.
         q.command(f"/hyper-dm --vmid 2 --kernel /vm2/Image --ramdisk /vm2/initrd.cpio.gz --bootargs '{VM2_ARGS}' "
-                  "--vnet tap0,vhost --vsock 3 --cpu_affinity 2,3,2,3 > /tmp/dm5.log 2>&1 & echo $! > /tmp/dm5.pid")
+                  "--vnet tap0,vhost --vsock 3 --vusb --cpu_affinity 2,3,2,3 > /tmp/dm5.log 2>&1 & echo $! > /tmp/dm5.pid")
         tap = q.command("for i in 1 2 3 4 5; do ip link show tap0 >/dev/null 2>&1 && break; "
                         "sleep 1; done; ip link set tap0 up && ip addr add 10.0.2.1/24 dev tap0 "
                         "&& echo tap0-ok || cat /tmp/dm5.log", timeout=20)
@@ -1619,7 +1619,21 @@ def run(log):
         q.focus(0)
         vs0 = q.command("sleep 1; /vsock_echo send 3 5001 65536", timeout=60)
         assert vs0.strip().endswith("vsock_echo: 65536 bytes echoed"), vs0
+        # Its xHCI (--vusb): xhci_hcd binds and registers a USB 2.0 and a
+        # USB 3.0 root hub, two ports each.
         q.focus(2)
+        usb5 = q.command("echo 1 > /proc/sys/kernel/printk && "
+                         "insmod /usb-common.ko && insmod /nls_base.ko && insmod /usbcore.ko && "
+                         "insmod /xhci-hcd.ko && insmod /xhci-pci.ko && sleep 2 && "
+                         "for d in /sys/bus/pci/devices/*; do grep -q 0x0c0330 $d/class && "
+                         "basename $(readlink $d/driver); done; "
+                         "for b in usb1 usb2; do d=/sys/bus/usb/devices/$b; "
+                         "echo $b $(cat $d/speed $d/maxchild $d/version); done")
+        assert usb5.split() == ["xhci_hcd", "usb1", "480", "2", "2.00",
+                                "usb2", "5000", "2", "3.00"], usb5
+        hubs5 = q.command("dmesg | grep -E 'hci version|ports detected'").splitlines()
+        assert len(hubs5) == 3 and "hci version 0x100 " in hubs5[0] and \
+            all(l.endswith("2 ports detected") for l in hubs5[1:]), hubs5
         q.send("poweroff -f\n")
         q.wait(r"^\[hv\] PSCI: VM2 SYSTEM_OFF - stopping all vCPUs\n", 30)
         q.focus(0)
@@ -1631,13 +1645,20 @@ def run(log):
         vh5 = [int(m.group(1)) for m in vh5 if m]
         assert len(vh5) == 1 and vh5[0] > 0, dm5
         assert "dm: vm2 vsock cid 3 on vhost-vsock" in dm5, dm5
+        assert "dm: vm2 usb xhci at 00:01.0" in dm5, dm5
+        us5 = [re.fullmatch(r"dm: vm2 usb commands (\d+) events (\d+) interrupts (\d+)", l) for l in dm5]
+        us5 = [tuple(map(int, m.groups())) for m in us5 if m]
+        # no device yet: Linux sends no command (No Op is for NEC hosts), so
+        # no event and no interrupt; the rings are the host test's until then.
+        assert us5 == [(0, 0, 0)], dm5
         vk5 = [re.fullmatch(r"dm: vm2 vsock notify io_req 0 ioeventfd (\d+) irqfd (\d+)", l) for l in dm5]
         vk5 = [(int(m.group(1)), int(m.group(2))) for m in vk5 if m]
         assert len(vk5) == 1 and vk5[0][1] > 0, dm5
         print(f"VM2 with four vCPUs on pCPUs 2,3,2,3: CPUs {online} online; ping 3/3 both ways over "
               f"vhost-net (DM moved 0 frames, read 0 kicks, raised {vh5[0]} interrupts); 64 KiB echoed "
               f"each way over vhost-vsock, CID 3 <-> 2 (DM: {vk5[0][0]} event-queue kicks, "
-              f"{vk5[0][1]} interrupts); powered off",
+              f"{vk5[0][1]} interrupts); xHCI at 00:01.0 bound by xhci_hcd, root hubs USB 2.0 and "
+              f"3.0 with 2 ports each (DM: {us5[0][0]} commands, {us5[0][2]} interrupts); powered off",
               flush=True)
         # the hypervisor scanned the PCIe bus and placed the
         # edu's BAR; the Service VM has no PCI at all -- no node in its tree,
