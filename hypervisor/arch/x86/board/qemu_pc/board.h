@@ -40,16 +40,14 @@
 #define BOARD_LINUX2_BOOT_OFF     0x04000000UL
 #define BOARD_LINUX2_BOOT_LEN     0x06000000UL
 #define BOARD_LINUX2_BOOT_COPY_PA 0x90000000UL
-/* shortcut: VM1's Linux on pCPU2/3, not sharing VM0's (arm64's 2x2-on-2),
- * and the post-launched VM2 on pCPU4/5 (arm64: 2/3). Two Linux VMs on one
- * pCPU make QEMU 9.2's multi-threaded TCG lose CPU0's SVM state: any
- * vCPU's FPU-state restore clears IGNNE in CPU0's hflags2 with a plain
- * read-modify-write, undoing CPU0's #VMEXIT clear of NPT, and the host
- * triple-faults (docs/debug/x86-mttcg-ignne-race.md). Fewer VM
- * switches only make the race rarer. Share again (VM1 {0, 1}, VM2 {2, 3},
- * the gate's topology lines) once the gate's QEMU carries the fix. */
-#define BOARD_LINUX2_VCPU_PCPU {2, 3}
-#define BOARD_DM_VM_VCPU_PCPU  {4, 5}
+/* arm64's 2x2-on-2: VM1 shares VM0's pCPU0/1, the post-launched VM2 has
+ * 2/3. Under a stock QEMU 9.2 multi-threaded TCG, two Linux VMs on one
+ * pCPU lose CPU0's SVM state (an FPU-state restore clears IGNNE in CPU0's
+ * hflags2 with a plain read-modify-write, undoing #VMEXIT's NPT clear) and
+ * the host triple-faults; only a QEMU with the fix in
+ * docs/debug/x86-mttcg-ignne-race.md runs the x86 Linux gates reliably
+ * (the gate host's), not a local stock-QEMU fallback. */
+#define BOARD_DM_VM_VCPU_PCPU  {2, 3}
 /* VM1's and VM2's i6300ESB (dm/vwdt.c): BAR0 in the PCI hole's
  * last page, INTA on X86_BOOT_WDT_GSI (x86_guest_layout_test checks both). */
 #define BOARD_VWDT_BASE        0xFEBFF000UL

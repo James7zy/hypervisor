@@ -151,10 +151,10 @@ struct vmx_vcpu {
  * needs a VMCLEAR from elsewhere when the VM comes back pinned to other
  * pCPUs (vCPU affinity); vcpu_arch_load VMCLEARs it, on its own pCPU,
  * whenever the vCPU is pinned there again.
- * shortcut: NR_VMS * VCPUS_PER_VM * NR_CPUS pages (36 for 3 VMs on
- * qemu_pc's 6 pCPUs); once that is too much (a many-core board) or vCPUs
- * migrate, track the pCPU holding each vCPU's VMCS and VMCLEAR it there by
- * IPI (KVM loaded_vmcs_clear, Xen vmx_clear_vmcs). */
+ * shortcut: NR_VMS * VCPUS_PER_VM * NR_CPUS pages (48 for 3 VMs of 4
+ * vCPU slots on qemu_pc's 4 pCPUs); once that is too much (a many-core
+ * board) or vCPUs migrate, track the pCPU holding each vCPU's VMCS and
+ * VMCLEAR it there by IPI (KVM loaded_vmcs_clear, Xen vmx_clear_vmcs). */
 static page_t vmcs_page[NR_VMS][VCPUS_PER_VM][NR_CPUS];
 static struct vmx_vcpu vmxv[NR_VMS][VCPUS_PER_VM];
 static page_t vmxon_page[NR_CPUS];
