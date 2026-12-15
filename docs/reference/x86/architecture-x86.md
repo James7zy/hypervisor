@@ -436,6 +436,14 @@ AMD-DM 出口门禁 `make test-x86-dm`（HV-056）：VM0 的 DM 拉起 VM2，带
 > `/lib/i2c_regchip.ko`、`/lib/gpio-mockup.ko`。三个设备挂在 gate 的第二个 VM2 上（slot 1–3，GSI 17–19），因为一条 GSI 只给一个 INTx
 > 设备（`pci_lintr_request`），第一个 VM2 的 console、disk、rng 已占 GSI 17–19：x86 VM2 最多 4 个 INTx 设备，共享是已知缺口
 > （[H-290 spec](../../superpowers/specs/2026-12-04-amd-vdev-gate-design.md)）。
+>
+> **2026-12-16 修订（gate 内核带网络）**：x86 gate 内核原来是 `CONFIG_NET=n`。`tests/x86/linux/x86-linux.config` 打开 `NET`、`INET`、`UNIX`、
+> `NETDEVICES`、`NET_CORE`、`TUN`、`VIRTIO_NET`，为 DM 的用户态 tap 后端与 VM2 的 virtio-net 做准备。`ETHERNET` 与 `E1000`、`E1000E`、`R8169`
+> 显式关掉：内建的 E1000E 会抢在门禁的 `e1000e_msix.ko` 之前绑定直通给 VM2 的 e1000e；`x86_64_defconfig` 随 NET 打开的其余选项（IPv6、netfilter、
+> 无线、NFS、9p、audit、SELinux……）也都关回去。`VHOST` / `VHOST_NET` 没开，x86 的 vhost-net 还要再重建一次内核。
+> 新树在 `hv-artifacts/archive/x86net/x86-img`（源码与 h292 相同），以后 x86 的树外模块都对着它编。重新 pin：bzImage `619cc90a` → `5418cbec`，
+> initramfs `f9d6ac04` → `0952fae6`（备份 `*.pre-net`）。VM2 那层 initramfs 里的 `hsm.ko` 也会被加载（门禁里 VM2 自己发 `dev assign` 被拒），
+> 换 `hsm.ko` 时两层都要换（[报告](../../reports/2026-12-16-x86-gate-kernel-net.md)）。
 
 ```mermaid
 sequenceDiagram

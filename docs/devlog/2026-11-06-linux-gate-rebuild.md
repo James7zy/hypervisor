@@ -442,6 +442,13 @@ initramfs 起两个真实 VM，验证 2×2-on-2 共享拓扑下 vtimer、跨 VM 
    >
    > **两行 sha256 都更新**。备份 `*.pre-usb`（Image `a7bd1242`、initramfs `a4d399a4`）在本机、archive 和 D。
 
+   > **2026-12-16 修订（x86 内核带网络）**：上面 x86 那段的内核树已经过时。x86 配置打开 `NET`、`INET`、`UNIX`、`TUN`、`VIRTIO_NET`
+   > 等，关掉 `ETHERNET`；新树是 `../hv-artifacts/archive/x86net/x86-img`（`linux-src`、`linux-build`；`h292` 的树已移到
+   > `archive/h292/x86-img`），以后 x86 的树外模块对着新树编。initramfs 以钉住的版本为底，用 `cpio_multi.py` 只换 `guest/bzImage`、
+   > `lib/` 下 5 个树外模块，以及 `guest/initramfs.cpio.gz` 里同样 5 个模块加 `hsm.ko`；`build.sh` 自己打的包没有用（它会重新生成无关的用户态）。
+   > 上面“VM2 那层 x86 initrd 不动（它不加载 HSM）”也不再成立：VM2 会加载那层的 `hsm.ko`，换 `hsm.ko` 时两层都换。
+   > **两行 sha256 都更新**：bzImage `5418cbec`、initramfs `0952fae6`，备份 `*.pre-net` 在本机和 D。见 [报告](../reports/2026-12-16-x86-gate-kernel-net.md)。
+
 3. guest DTB + hypervisor ELF：
 
    ```sh
