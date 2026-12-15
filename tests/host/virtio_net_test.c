@@ -82,6 +82,10 @@ static const uint64_t ring_base[2] = { 0x0000, 0x1000 };    /* RX, TX */
 #define USED(q)    ((struct vring_used *)(gmem + ring_base[q] + 0x400))
 #define TXBUF 0x4000U
 #define RXBUF 0x8000U
+#define TABLE 0xC000U                       /* indirect tables */
+#define RING  ((1U << VIRTIO_RING_F_INDIRECT_DESC) | (1U << VIRTIO_RING_F_EVENT_IDX))
+#define USED_EVENT(q)  (AVAIL(q)->ring[QS])
+#define AVAIL_EVENT(q) (*(volatile uint16_t *)(gmem + ring_base[q] + 0x400 + 4 + 8 * QS))
 
 static int sv1;
 
@@ -133,6 +137,20 @@ static void post(unsigned q, unsigned at, const struct seg *s, int n)
             .flags = (uint16_t)((s[i].write ? VRING_DESC_F_WRITE : 0) |
                                 (i + 1 < n ? VRING_DESC_F_NEXT : 0)),
             .next = (uint16_t)(at + i + 1) };
+    AVAIL(q)->ring[AVAIL(q)->idx % QS] = (uint16_t)at;
+    AVAIL(q)->idx++;
+    wr(VIRTIO_MMIO_QUEUE_NOTIFY, q);
+}
+
+/* Post one chain on queue q as an indirect table at `tbl`, notify. */
+static void post_indirect(unsigned q, unsigned at, uint32_t tbl, const struct seg *s, int n)
+{
+    for (int i = 0; i < n; i++)
+        ((struct vring_desc *)(gmem + tbl))[i] = (struct vring_desc){ .addr = s[i].addr, .len = s[i].len,
+            .flags = (uint16_t)((s[i].write ? VRING_DESC_F_WRITE : 0) |
+                                (i + 1 < n ? VRING_DESC_F_NEXT : 0)),
+            .next = (uint16_t)(i + 1) };
+    DESC(q, at) = (struct vring_desc){ .addr = tbl, .len = (uint32_t)n * 16, .flags = VRING_DESC_F_INDIRECT };
     AVAIL(q)->ring[AVAIL(q)->idx % QS] = (uint16_t)at;
     AVAIL(q)->idx++;
     wr(VIRTIO_MMIO_QUEUE_NOTIFY, q);
@@ -191,11 +209,11 @@ int main(void)
     TEST_ASSERT(virtio_net_init(NULL, &(struct virtio_where){ .ipa = IPA + 0x200, .irq = 100, .slot = -1 }, sv[0], -1) == -EBUSY);   /* one NIC */
     TEST_ASSERT(tap_fd == sv[0] && tap_cb != NULL && tap_on == 0);         /* starts off */
 
-    /* Identity, features (the offloads both ways),
-     * config: MAC and LINK_UP. */
+    /* Identity, features (the offloads both ways, indirect descriptors
+     * and event indices), config: MAC and LINK_UP. */
     TEST_ASSERT(rd(VIRTIO_MMIO_DEVICE_ID) == 1);
     wr(VIRTIO_MMIO_DEVICE_FEATURES_SEL, 0);
-    TEST_ASSERT(rd(VIRTIO_MMIO_DEVICE_FEATURES) == (base | offl | rxo));
+    TEST_ASSERT(rd(VIRTIO_MMIO_DEVICE_FEATURES) == (base | offl | rxo | RING));
     wr(VIRTIO_MMIO_DEVICE_FEATURES_SEL, 1);
     TEST_ASSERT(rd(VIRTIO_MMIO_DEVICE_FEATURES) == 1);
     wr(VIRTIO_MMIO_QUEUE_SEL, 0);
@@ -480,6 +498,61 @@ int main(void)
     tap_offload = -1;
     wr(VIRTIO_MMIO_STATUS, 0);
     TEST_ASSERT(tap_on == 0 && tap_offload == 0);
+
+    /* Neither ring feature negotiated: a frame each way as before, the
+     * used ring's avail_event never written. */
+    bring_up(base);
+    AVAIL_EVENT(0) = AVAIL_EVENT(1) = 0xA5A5;
+    memcpy(gmem + TXBUF, &zh, 12);
+    post(1, 0, c1, 1);
+    TEST_ASSERT(recv(sv[1], got, sizeof(got), 0) == 72);
+    post(0, 0, r5, 1);
+    tap_send(&zh, frame, 60);
+    tap_cb(NULL);
+    TEST_ASSERT(USED(1)->idx == 1 && USED(0)->idx == 1 && tap_on == 0);
+    TEST_ASSERT(AVAIL_EVENT(0) == 0xA5A5 && AVAIL_EVENT(1) == 0xA5A5);
+
+    /* Both negotiated. TX: a header and frame through an indirect table
+     * reach the tap; used_event past the completion holds the interrupt
+     * back, one it crosses lets it out; drained, avail_event names the
+     * next avail index. */
+    virtio_net_counts(&tx, &rx, &drop);
+    bring_up(base | RING);
+    int p1 = pulses;
+
+    USED_EVENT(1) = 5;
+    struct seg it[] = { { TXBUF, 12, 0 }, { TXBUF + 12, 60, 0 } };
+    post_indirect(1, 0, TABLE, it, 2);
+    TEST_ASSERT(recv(sv[1], got, sizeof(got), 0) == 72 && memcmp(got + 12, frame, 60) == 0);
+    TEST_ASSERT(USED(1)->idx == 1 && pulses == p1 && AVAIL_EVENT(1) == 1);
+    USED_EVENT(1) = 1;
+    post_indirect(1, 1, TABLE + 0x40, it, 2);
+    TEST_ASSERT(recv(sv[1], got, sizeof(got), 0) == 72);
+    TEST_ASSERT(USED(1)->idx == 2 && pulses == p1 + 1 && AVAIL_EVENT(1) == 2);
+
+    /* RX: a big-packets buffer as one indirect descriptor (19 segments,
+     * one ring slot); the frame lands, the ring is empty again, the tap
+     * unwatched and avail_event at the next index. */
+    post_indirect(0, 0, TABLE + 0x100, bp, 19);
+    TEST_ASSERT(tap_on == 1);
+    tap_send(&zh, blob, 3000);
+    tap_cb(NULL);
+    TEST_ASSERT(USED(0)->idx == 1 && USED(0)->ring[0].len == 12 + 3000 &&
+                memcmp(gmem + RXBUF, &h0, 12) == 0);
+    {
+        int same = 1;
+
+        for (unsigned i = 0; i < 3000; i++)
+            same = same && gmem[RXBUF + 0x100 + i] == blob[i];
+        TEST_ASSERT(same);
+    }
+    TEST_ASSERT(tap_on == 0 && AVAIL_EVENT(0) == 1);
+    {
+        unsigned long long tx2, rx2, drop2;
+
+        virtio_net_counts(&tx2, &rx2, &drop2);
+        TEST_ASSERT(tx2 == tx + 2 && rx2 == rx + 1 && drop2 == drop);
+    }
 
     close(sv[0]);
     close(sv[1]);

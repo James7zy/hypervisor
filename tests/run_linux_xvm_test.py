@@ -1325,7 +1325,13 @@ def run(log):
                         r"\[hv\] PSCI: VM2 SYSTEM_OFF - stopping all vCPUs$", hvlog, re.M)
         assert off is not None and int(off.group(2)) < PCPUS, hvlog
         print(f"HSM log {off.group(0)}", flush=True)
-        dm2 = [l for l in q.command("cat /tmp/dm2.log").splitlines() if l.startswith("dm: ")]
+        log2 = q.command("cat /tmp/dm2.log").splitlines()
+        # every probe of the disk and the NIC (boot, reboot) negotiated
+        # both ring features: indirect descriptors and event indices.
+        ring2 = {l for l in log2 if " ring features " in l}
+        assert ring2 == {"virtio-blk: ring features indirect_desc 1 event_idx 1",
+                         "virtio-net: ring features indirect_desc 1 event_idx 1"}, log2
+        dm2 = [l for l in log2 if l.startswith("dm: ")]
         # the one miss is the bus-1 read above, nothing else.
         miss = [l for l in dm2 if " unhandled " in l and not l.startswith("dm: vm2 stopped")]
         # and the read of BAR2's old place while it was moved.
@@ -1744,6 +1750,9 @@ def run(log):
         q.command("kill $(cat /tmp/tsrc.pid)")     # the tablet's source, after the DM let go
         assert "rc=0" in dm5 and "dm: vm2 affinity 2,3,2,3" in dm5 and "dm: vm2 destroyed" in dm5, dm5
         assert "dm: vm2 nic tap0 on vhost-net" in dm5 and "dm: vm2 net tx 0 rx 0 dropped 0" in dm5, dm5
+        # vhost-net has both ring features, so the NIC offered and got them.
+        assert {l for l in dm5 if " ring features " in l} == \
+            {"virtio-net: ring features indirect_desc 1 event_idx 1"}, dm5
         vh5 = [re.fullmatch(r"dm: vm2 net notify io_req 0 ioeventfd 0 irqfd (\d+)", l) for l in dm5]
         vh5 = [int(m.group(1)) for m in vh5 if m]
         assert len(vh5) == 1 and vh5[0] > 0, dm5

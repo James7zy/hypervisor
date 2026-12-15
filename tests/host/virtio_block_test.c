@@ -202,6 +202,10 @@ static void *release_later(void *arg)
 #define DATA    0x2000U         /* 4 KB */
 #define STATUS  0x3000U
 #define SECTORS 128U            /* the 64 KB disk */
+#define TABLE   0x4000U         /* indirect tables */
+#define RING    ((1U << VIRTIO_RING_F_INDIRECT_DESC) | (1U << VIRTIO_RING_F_EVENT_IDX))
+#define USED_EVENT  (AVAIL->ring[QS])
+#define AVAIL_EVENT (*(volatile uint16_t *)(gmem + 0x200 + 4 + 8 * QS))
 
 static uint64_t rd(uint64_t off)
 {
@@ -269,13 +273,34 @@ static void header(uint32_t type, uint64_t sector)
     header_at(HDR, type, sector);
 }
 
-/* A driver's bring-up with FLUSH and SEG_MAX. */
-static void bringup(void)
+/* A request as one indirect table at `tbl`, notified and completed:
+ * its used.len. */
+static uint32_t request_indirect(uint32_t tbl, const struct seg *s, int n)
+{
+    uint16_t u = USED->idx;
+
+    for (int i = 0; i < n; i++)
+        ((struct vring_desc *)(gmem + tbl))[i] = (struct vring_desc){ .addr = s[i].addr, .len = s[i].len,
+            .flags = (uint16_t)((s[i].write ? VRING_DESC_F_WRITE : 0) |
+                                (i + 1 < n ? VRING_DESC_F_NEXT : 0)),
+            .next = (uint16_t)(i + 1) };
+    gmem[STATUS] = 0xEE;
+    DESC(0) = (struct vring_desc){ .addr = tbl, .len = (uint32_t)n * 16, .flags = VRING_DESC_F_INDIRECT };
+    AVAIL->ring[AVAIL->idx % QS] = 0;
+    AVAIL->idx++;
+    wr(VIRTIO_MMIO_QUEUE_NOTIFY, 0);
+    complete((uint16_t)(u + 1));
+    TEST_ASSERT((uint16_t)(USED->idx - u) == 1);
+    return USED->ring[u % QS].len;
+}
+
+/* A driver's bring-up with FLUSH and SEG_MAX, and `ring` (ring features). */
+static void bringup(uint32_t ring)
 {
     memset(gmem, 0, sizeof(gmem));
     wr(VIRTIO_MMIO_STATUS, VIRTIO_CONFIG_S_ACKNOWLEDGE | VIRTIO_CONFIG_S_DRIVER);
     wr(VIRTIO_MMIO_DRIVER_FEATURES_SEL, 0);
-    wr(VIRTIO_MMIO_DRIVER_FEATURES, (1U << VIRTIO_BLK_F_FLUSH) | (1U << VIRTIO_BLK_F_SEG_MAX));
+    wr(VIRTIO_MMIO_DRIVER_FEATURES, (1U << VIRTIO_BLK_F_FLUSH) | (1U << VIRTIO_BLK_F_SEG_MAX) | ring);
     wr(VIRTIO_MMIO_DRIVER_FEATURES_SEL, 1);
     wr(VIRTIO_MMIO_DRIVER_FEATURES, 1);
     wr(VIRTIO_MMIO_STATUS, VIRTIO_CONFIG_S_ACKNOWLEDGE | VIRTIO_CONFIG_S_DRIVER |
@@ -314,13 +339,14 @@ int main(void)
     TEST_ASSERT(rd(VIRTIO_MMIO_DEVICE_ID) == 2);
     wr(VIRTIO_MMIO_DEVICE_FEATURES_SEL, 0);
     TEST_ASSERT(rd(VIRTIO_MMIO_DEVICE_FEATURES) ==
-                ((1U << VIRTIO_BLK_F_FLUSH) | (1U << VIRTIO_BLK_F_SEG_MAX)));
+                ((1U << VIRTIO_BLK_F_FLUSH) | (1U << VIRTIO_BLK_F_SEG_MAX) | RING));
     wr(VIRTIO_MMIO_DEVICE_FEATURES_SEL, 1);
     TEST_ASSERT(rd(VIRTIO_MMIO_DEVICE_FEATURES) == 1);
     TEST_ASSERT(rd(VIRTIO_MMIO_CONFIG) == SECTORS && rd(VIRTIO_MMIO_CONFIG + 4) == 0);
     TEST_ASSERT(rd(VIRTIO_MMIO_CONFIG + 8) == 0 && rd(VIRTIO_MMIO_CONFIG + 12) == 32);
 
-    bringup();
+    bringup(0);
+    AVAIL_EVENT = 0xA5A5;               /* never written: no EVENT_IDX */
 
     /* Write two sectors from two segments, read them back as one. */
     for (unsigned i = 0; i < 1024; i++)
@@ -334,7 +360,7 @@ int main(void)
     struct seg r[] = { { HDR, 16, 0 }, { DATA, 1024, 1 }, { STATUS, 1, 1 } };
     TEST_ASSERT(request(r, 3, &st) == 1025 && st == VIRTIO_BLK_S_OK);
     TEST_ASSERT(memcmp(disk, gmem + DATA, 1024) == 0);
-    TEST_ASSERT(pulses >= 2);
+    TEST_ASSERT(pulses >= 2 && AVAIL_EVENT == 0xA5A5);
 
     /* Flush; GET_ID whole and cut short; zero-length read. */
     header(VIRTIO_BLK_T_FLUSH, 999);                    /* sector ignored */
@@ -530,9 +556,29 @@ int main(void)
     TEST_ASSERT(USED->idx == u && pulses == p0);
 
     /* The worker outlives the reset: brought up again, a flush works. */
-    bringup();
+    bringup(0);
     header(VIRTIO_BLK_T_FLUSH, 0);
     TEST_ASSERT(request(f, 2, &st) == 1 && st == VIRTIO_BLK_S_OK);
+
+    /* Both ring features negotiated: a read through an indirect table
+     * (header, data, status), its interrupt held back while used_event
+     * is ahead of it, and let out by the completion that crosses it; the
+     * ring drained, avail_event names the next avail index. */
+    wr(VIRTIO_MMIO_STATUS, 0);
+    bringup(RING);
+    p0 = pulses;
+    USED_EVENT = 5;
+    memset(gmem + DATA, 0, 1024);
+    header(VIRTIO_BLK_T_IN, 2);
+    struct seg ri[] = { { HDR, 16, 0 }, { DATA, 1024, 1 }, { STATUS, 1, 1 } };
+    TEST_ASSERT(request_indirect(TABLE, ri, 3) == 1025 && gmem[STATUS] == VIRTIO_BLK_S_OK);
+    TEST_ASSERT(pread(fd, disk, 1024, 1024) == 1024 && memcmp(disk, gmem + DATA, 1024) == 0);
+    TEST_ASSERT(pulses == p0 && AVAIL_EVENT == 1);
+    USED_EVENT = 1;
+    header(VIRTIO_BLK_T_FLUSH, 0);
+    struct seg fi[] = { { HDR, 16, 0 }, { STATUS, 1, 1 } };
+    TEST_ASSERT(request_indirect(TABLE + 0x40, fi, 2) == 1 && gmem[STATUS] == VIRTIO_BLK_S_OK);
+    TEST_ASSERT(pulses == p0 + 1 && AVAIL_EVENT == 2);
 
     close(fd);
     unlink(path);

@@ -282,8 +282,10 @@ int main(void)
     TEST_ASSERT(call >= 0 && watched(call) == 1);
     TEST_ASSERT(ncalls == 2);                   /* nothing else before DRIVER_OK */
     wr(VIRTIO_MMIO_DEVICE_FEATURES_SEL, 0);
+    /* the ring features as vhost has them: EVENT_IDX, not INDIRECT_DESC */
     TEST_ASSERT(rd(VIRTIO_MMIO_DEVICE_FEATURES) & (1U << VIRTIO_NET_F_MRG_RXBUF));
-    TEST_ASSERT(!(rd(VIRTIO_MMIO_DEVICE_FEATURES) & (1U << VIRTIO_RING_F_EVENT_IDX)));
+    TEST_ASSERT(rd(VIRTIO_MMIO_DEVICE_FEATURES) & (1U << VIRTIO_RING_F_EVENT_IDX));
+    TEST_ASSERT(!(rd(VIRTIO_MMIO_DEVICE_FEATURES) & (1U << VIRTIO_RING_F_INDIRECT_DESC)));
 
     /* DRIVER_OK without FEATURES_OK: the driver's bits were never
      * checked, so vhost gets nothing. */
@@ -293,15 +295,16 @@ int main(void)
     /* not a failure: vhost was not asked to start */
     TEST_ASSERT(!(rd(VIRTIO_MMIO_STATUS) & VIRTIO_CONFIG_S_NEEDS_RESET));
 
-    /* DRIVER_OK: features (the ring ones vhost has: VERSION_1, not the
-     * offloads, which are the tap's), memory, then per queue the ring
-     * where the DM maps it, the kick, the one call, the tap. */
+    /* DRIVER_OK: features (the ring ones vhost has: VERSION_1, EVENT_IDX,
+     * not the offloads, which are the tap's), memory, then per queue the
+     * ring where the DM maps it, the kick, the one call, the tap. */
     bring_up((1U << VIRTIO_NET_F_CSUM) | (1U << VIRTIO_NET_F_GUEST_CSUM) |
-             (1U << VIRTIO_NET_F_MRG_RXBUF), 3);
+             (1U << VIRTIO_NET_F_MRG_RXBUF) | (1U << VIRTIO_RING_F_EVENT_IDX), 3);
     /* started: no reset asked for, no interrupt */
     TEST_ASSERT(rd(VIRTIO_MMIO_STATUS) == S_LIVE && irqs(irq, NIRQ) == 0);
     TEST_ASSERT(calls[0].req == VHOST_SET_FEATURES &&
-                calls[0].a[0] == ((1ULL << VIRTIO_F_VERSION_1) | (1ULL << VIRTIO_NET_F_MRG_RXBUF)));
+                calls[0].a[0] == ((1ULL << VIRTIO_F_VERSION_1) | (1ULL << VIRTIO_NET_F_MRG_RXBUF) |
+                                  (1ULL << VIRTIO_RING_F_EVENT_IDX)));
     TEST_ASSERT(calls[1].req == VHOST_SET_MEM_TABLE && calls[1].a[0] == 1);
     TEST_ASSERT(region.guest_phys_addr == GPA && region.memory_size == GMEM &&
                 region.userspace_addr == (uintptr_t)gmem);
