@@ -186,6 +186,7 @@ struct xhci {
      * xhci runs only on the main loop and data() returns before the next) */
     uint8_t bounce[XHCI_TD_MAX];
     struct xhci_seg seg[XHCI_TD_TRBS];
+    struct usb_dev *left[XHCI_PORTS];          /* who left each port, until back; across resets */
     /* from here on, what a reset clears */
     uint32_t usbcmd, usbsts, dnctrl, config;
     uint64_t dcbaap;
@@ -1075,9 +1076,36 @@ static void xhci_detach(struct usb_dev *u)
         if (u->ops->cancel != NULL)
             u->ops->cancel(u, -1);
         x->dev_at[p] = NULL;
+        x->left[p] = u;
         x->portsc[p] = (x->portsc[p] & ~(XHCI_PS_CCS | XHCI_PS_PED | XHCI_PS_PLS | XHCI_PS_SPEED)) |
                        XHCI_PS_PLS_RXDETECT;
         port_change(x, p, XHCI_PS_CSC);
+    }
+}
+
+/* Device u is back: on the port it left, connected (the guest's wake
+ * enables kept), a Connect Status Change to the guest, which enumerates
+ * it anew -- if that port takes its speed now.
+ * shortcut: assumes the guest disables the port's old slot before it
+ * enumerates the returned device (Linux's hub_port_connect calls
+ * usb_disconnect first); check for an enabled slot on the port if a
+ * guest re-enumerates without Disable Slot. */
+static void xhci_back(struct usb_dev *u)
+{
+    struct xhci *x = u->hc;
+
+    for (int p = 0; p < XHCI_PORTS; p++) {
+        if (x->left[p] != u || x->dev_at[p] != NULL)
+            continue;
+        if ((u->speed == USB_SPEED_SUPER) != (p >= 2)) {
+            fprintf(stderr, "dm: xhci port %d: a device back at speed %d it cannot take\n", p + 1, u->speed);
+            return;
+        }
+        x->left[p] = NULL;
+        x->dev_at[p] = u;
+        x->portsc[p] = (x->portsc[p] & XHCI_PS_WAKE) | (port_connected(u) & ~XHCI_PS_CSC);
+        port_change(x, p, XHCI_PS_CSC);
+        return;
     }
 }
 
@@ -1093,6 +1121,7 @@ int xhci_attach(struct pci_vdev *d, int port, struct usb_dev *u)
     x->portsc[port - 1] = port_connected(u);
     u->wake = xhci_wake;
     u->detach = xhci_detach;
+    u->attach = xhci_back;
     u->hc = x;
     return 0;
 }

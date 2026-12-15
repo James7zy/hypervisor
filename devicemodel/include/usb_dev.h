@@ -38,6 +38,10 @@ struct usb_dev {
     /* Set by the controller too: the device calls detach(u) once when it
      * is gone (unplugged), and the controller lets go of it. */
     void (*detach)(struct usb_dev *u);
+    /* Set by the controller too: the device calls attach(u) when it is
+     * back (plugged in again), and the controller puts it on the port it
+     * left. */
+    void (*attach)(struct usb_dev *u);
     void *hc;
 };
 

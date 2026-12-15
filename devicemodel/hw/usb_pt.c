@@ -10,20 +10,29 @@
  * one URB per endpoint, which the transfer NAKs on until usbfs completes
  * it (its file polls POLLOUT), when the device wakes the controller.
  * Once usbfs answers ENODEV the device is gone: it detaches from the
- * controller and asks usbfs nothing more. On a normal DM exit (atexit:
- * not on SIGKILL or a crash; usb_pt_release_all), and when a lend fails
- * part way, the interfaces it took go back to the Service VM: all
- * released, then each USBDEVFS_CONNECT so its driver probes it again.
+ * controller and asks usbfs nothing more. From then on the DM hears the
+ * kernel's uevents (one netlink socket for every device): a USB device
+ * added or bound, whichever finds it configured, on the port a gone
+ * device left (the port's sysfs name, as 2-3.4, read when it is lent)
+ * is lent in its place -- its new usbfs file on the old one's fd, the
+ * same DM source -- and attaches to the controller again. On a normal
+ * DM exit (atexit: not on SIGKILL or a crash; usb_pt_release_all), and
+ * when a lend fails part way, the interfaces it took go back to the
+ * Service VM: all released, then each USBDEVFS_CONNECT so its driver
+ * probes it again.
  *
  * ponytail: a control transfer holds the DM's loop for up to
  * PT_CTRL_MS; asynchronous control URBs if a device's requests are slow.
  * ponytail: the guest may set the configuration the device has and no
  * other, and isochronous endpoints stall; both when a device needs them.
  * ponytail: every failed URB is a stall to the guest (no babble or
- * transaction error); a device gone keeps its file open and is not lent
- * again when it comes back; both when devices are plugged in while the DM
- * runs.
+ * transaction error), when a device needs them.
+ * ponytail: only a device lent at start comes back, only on the port it
+ * left, and whatever is plugged in there is lent (no identity check, as
+ * ACRN's port mapping); a gone device keeps its old file open until then;
+ * when devices are plugged in on other ports while the DM runs.
  */
+#define _GNU_SOURCE             /* dup3 */
 #include <errno.h>
 #include <fcntl.h>
 #include <poll.h>
@@ -32,6 +41,10 @@
 #include <string.h>
 #include <unistd.h>
 #include <sys/ioctl.h>
+#include <sys/socket.h>
+#include <sys/stat.h>
+#include <sys/sysmacros.h>
+#include <linux/netlink.h>
 #include <linux/usbdevice_fs.h>
 
 #include "dm.h"
@@ -41,6 +54,7 @@
 #define PT_CTRL_MS      1000
 #define PT_DESC_MAX     4096
 #define PT_IFS          32      /* interfaces of a configuration (usbcore's USB_MAXINTERFACES) */
+#define PT_UEVENT_MAX   8192    /* a uevent: its header and usbcore's 2 KiB of KEY=VALUE */
 
 struct pt_ep {
     struct usbdevfs_urb *urb;   /* in flight while busy (its own allocation:
@@ -61,6 +75,7 @@ struct usb_pt {
     int nifs;
     uint8_t ifs[PT_IFS];        /* the interfaces taken, in the order taken */
     struct usb_pt *next;        /* every device lent */
+    char port[32];              /* its port's sysfs name (2-3.4); "": not lent again */
     uint8_t type[PT_EPS];       /* bmAttributes & 3 of each endpoint; 0 none */
     struct pt_ep ep[PT_EPS];
 };
@@ -70,13 +85,17 @@ static int ep_index(int ep)
     return (ep & 0xf) | (ep & 0x80 ? 16 : 0);
 }
 
-/* The device is gone: its file no longer watched, its controller told, once. */
+static void pt_listen(void);
+
+/* The device is gone: its file no longer watched, its controller told,
+ * once; the uevents heard, for its return. */
 static void pt_lost(struct usb_pt *p)
 {
     if (p->gone)
         return;
     p->gone = 1;
     dm_enable_fd(p->fd, 0);
+    pt_listen();
     if (p->u.detach != NULL)
         p->u.detach(&p->u);
 }
@@ -306,14 +325,170 @@ static int pt_speed(int s)
     }
 }
 
-struct usb_dev *usb_pt_new(const char *path)
+/* The device on p->fd: its speed, the configuration the Service VM's
+ * usbcore gave it (configuration 0 has no interfaces to take) and that
+ * configuration's interfaces, taken. 0, or -errno. */
+static int pt_take(struct usb_pt *p)
 {
-    struct usb_pt *p = calloc(1, sizeof(*p));
     uint8_t d[PT_DESC_MAX], cfg = 0;
     struct usbdevfs_ctrltransfer c = {
         .bRequestType = 0x80, .bRequest = 8, .wLength = 1, .timeout = PT_CTRL_MS, .data = &cfg,
     };  /* GET_CONFIGURATION */
-    int n, rc = -EINVAL;
+    int n = (int)read(p->fd, d, sizeof(d)), speed = pt_speed(ioctl(p->fd, USBDEVFS_GET_SPEED));
+
+    if (n < 18 || d[0] != 18 || d[1] != 1 || speed < 0 || ioctl(p->fd, USBDEVFS_CONTROL, &c) != 1)
+        return -EINVAL;
+    p->u.speed = speed;
+    p->cfg = cfg;
+    return take_config(p, d, n);
+}
+
+/* The name of the port the device on p->fd is on, as sysfs has it (the
+ * last part of its /sys/dev/char link, as 2-3.4); left "" if unknown. */
+static void pt_find_port(struct usb_pt *p)
+{
+    struct stat st;
+    char link[40], l[256];
+    const char *b;
+    ssize_t n;
+
+    if (fstat(p->fd, &st) != 0)
+        return;
+    (void)snprintf(link, sizeof(link), "/sys/dev/char/%u:%u", major(st.st_rdev), minor(st.st_rdev));
+    n = readlink(link, l, sizeof(l) - 1);
+    if (n <= 0 || n == (ssize_t)sizeof(l) - 1)
+        return;
+    l[n] = '\0';
+    b = strrchr(l, '/');
+    b = b != NULL ? b + 1 : l;
+    if (strlen(b) < sizeof(p->port))
+        strcpy(p->port, b);
+}
+
+/* Gone device p plugged in again, on usbfs node /dev/<name>: its
+ * interfaces taken again, then that file moved onto the old one's fd
+ * (its DM source; dup3 keeps it close-on-exec) and the controller told.
+ * On failure what it took goes back and it stays gone, for the next
+ * uevent. */
+static void pt_back(struct usb_pt *p, const char *name)
+{
+    char path[64];
+    int old = p->fd, fd, rc;
+
+    if (snprintf(path, sizeof(path), "/dev/%s", name) >= (int)sizeof(path))
+        return;
+    if ((fd = open(path, O_RDWR | O_CLOEXEC)) < 0) {
+        fprintf(stderr, "dm: usb-pt %s back on %s: %s\n", p->port, path, strerror(errno));
+        return;
+    }
+    p->fd = fd;
+    p->nifs = 0;
+    p->released = 0;
+    memset(p->type, 0, sizeof(p->type));
+    for (int i = 0; i < PT_EPS; i++)        /* their URBs went with the old file */
+        p->ep[i].busy = p->ep[i].done = p->ep[i].drop = 0;
+    if ((rc = pt_take(p)) == 0 && dup3(fd, old, O_CLOEXEC) < 0)
+        rc = -errno;
+    if (rc != 0) {
+        if (p->nifs > 0)
+            pt_give_back(p);
+        fprintf(stderr, "dm: usb-pt %s back on %s: not lent: %s\n", p->port, path, strerror(-rc));
+    }
+    close(fd);
+    p->fd = old;
+    if (rc != 0)
+        return;
+    p->gone = 0;
+    dm_enable_fd(p->fd, 1);
+    /* shortcut: a controller that refuses it (xhci: a speed its port
+     * cannot take) leaves it held and on no port; unreachable while it
+     * comes back on the same sysfs port, so the same root hub and speed
+     * class; give it back if attach can fail. */
+    if (p->u.attach != NULL)
+        p->u.attach(&p->u);
+}
+
+static int pt_nl = -1;          /* the kernel's uevents, once a lent device is gone */
+
+/* The value of `key` (with its '=') in uevent m of n bytes, from a
+ * string that ends inside it; or NULL. */
+static const char *uevent_val(const char *m, size_t n, const char *key)
+{
+    size_t k = strlen(key);
+    const char *e;
+
+    for (const char *s = m; s < m + n && (e = memchr(s, '\0', (size_t)(m + n - s))) != NULL; s = e + 1)
+        if ((size_t)(e - s) >= k && memcmp(s, key, k) == 0)
+            return s + k;
+    return NULL;
+}
+
+static int is(const char *v, const char *want)
+{
+    return v != NULL && strcmp(v, want) == 0;
+}
+
+/* The kernel's uevents ("action@devpath", then KEY=VALUE, each ending in
+ * NUL): a USB device added or bound, whichever finds it configured, on
+ * the port a gone device left brings that device back. usbfs waits on
+ * the device's lock, which usbcore holds while its generic driver
+ * configures it, so this may hold the DM's loop for that probe. */
+static void pt_uevents(void *arg)
+{
+    char m[PT_UEVENT_MAX];
+    ssize_t n;
+
+    (void)arg;
+    while ((n = recv(pt_nl, m, sizeof(m), MSG_DONTWAIT)) >= 0 || errno == EINTR || errno == ENOBUFS) {
+        const char *act, *path, *name, *port;
+
+        if (n < 0)
+            continue;           /* ENOBUFS: some were lost; the rest still come */
+        act = uevent_val(m, (size_t)n, "ACTION=");
+        path = uevent_val(m, (size_t)n, "DEVPATH=");
+        name = uevent_val(m, (size_t)n, "DEVNAME=");
+        if (!(is(act, "add") || is(act, "bind")) || path == NULL || name == NULL ||
+            !is(uevent_val(m, (size_t)n, "SUBSYSTEM="), "usb") ||
+            !is(uevent_val(m, (size_t)n, "DEVTYPE="), "usb_device"))
+            continue;
+        port = strrchr(path, '/');
+        port = port != NULL ? port + 1 : path;
+        for (struct usb_pt *p = pt_lent; p != NULL; p = p->next)
+            if (p->gone && p->port[0] != '\0' && strcmp(p->port, port) == 0)
+                pt_back(p, name);
+    }
+}
+
+/* The kernel's uevents (multicast group 1), on the DM's loop: opened
+ * once, when the first lent device is gone. */
+static void pt_listen(void)
+{
+    static int tried;
+    struct sockaddr_nl a = { .nl_family = AF_NETLINK, .nl_groups = 1 };
+    int fd, rc;
+
+    if (tried)
+        return;
+    tried = 1;
+    fd = socket(AF_NETLINK, SOCK_DGRAM | SOCK_NONBLOCK | SOCK_CLOEXEC, NETLINK_KOBJECT_UEVENT);
+    if (fd < 0 || bind(fd, (const struct sockaddr *)&a, sizeof(a)) != 0)
+        rc = -errno;
+    else
+        rc = dm_add_fd(fd, pt_uevents, NULL);
+    if (rc != 0) {
+        fprintf(stderr, "dm: usb-pt uevents: %s; a device gone is not lent again\n", strerror(-rc));
+        if (fd >= 0)
+            close(fd);
+        return;
+    }
+    pt_nl = fd;
+    dm_enable_fd(fd, 1);
+}
+
+struct usb_dev *usb_pt_new(const char *path)
+{
+    struct usb_pt *p = calloc(1, sizeof(*p));
+    int rc;
 
     if (p == NULL)
         return NULL;
@@ -321,14 +496,8 @@ struct usb_dev *usb_pt_new(const char *path)
         rc = -errno;
         goto fail;
     }
-    n = (int)read(p->fd, d, sizeof(d));
-    p->u.speed = pt_speed(ioctl(p->fd, USBDEVFS_GET_SPEED));
-    if (n < 18 || d[0] != 18 || d[1] != 1 || p->u.speed < 0 || ioctl(p->fd, USBDEVFS_CONTROL, &c) != 1)
-        goto fail;
-    /* the Service VM's usbcore configured it: configuration 0 has no
-     * interfaces to take */
-    p->cfg = cfg;
-    if ((rc = take_config(p, d, n)) != 0 ||
+    pt_find_port(p);
+    if ((rc = pt_take(p)) != 0 ||
         (rc = dm_add_fd_ev(p->fd, POLLOUT, pt_reap, p)) != 0)
         goto fail;
     dm_enable_fd(p->fd, 1);
