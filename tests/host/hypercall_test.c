@@ -824,12 +824,17 @@ static void test_vm_tee(void)
     TEST_ASSERT(n_tee_on == 4 && tee_last == 1 && vm2->config->tee &&
                 vm2->config->vcpu_pcpu[0] == 1 && vm2->config->vcpu_pcpu[1] == 2);
     TEST_ASSERT(vm_configs[2].tee == false);        /* the board's untouched */
-    /* with real-time and the PMU */
+    /* set again, alone or with real-time and the PMU: already a client,
+     * so the arch is not asked again (it would print "registered" again) */
+    tee_last = -1;
+    TEST_ASSERT(hypercall_dispatch(service, HC_VM_SET_AFFINITY, tee, &ret) == HC_OK);
+    TEST_ASSERT(n_tee_on == 4 && tee_last == -1 && vm2->config->tee);
     TEST_ASSERT(hypercall_dispatch(service, HC_VM_SET_AFFINITY,
                                    (const u64[]){ 2, 0x0201, 2,
                                                   HC_AFFINITY_RT | HC_AFFINITY_PMU | HC_AFFINITY_TEE, 0 },
                                    &ret) == HC_OK);
     TEST_ASSERT(vm2->config->tee && vm2->config->rt && vm2->config->pmu);
+    TEST_ASSERT(n_tee_on == 4 && tee_last == -1);
     /* cleared: the client let go */
     TEST_ASSERT(hypercall_dispatch(service, HC_VM_SET_AFFINITY,
                                    (const u64[]){ 2, 0x0201, 2, 0, 0 }, &ret) == HC_OK);
