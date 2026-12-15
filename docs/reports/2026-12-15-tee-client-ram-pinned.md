@@ -78,7 +78,7 @@ hypercall FAIL (444 assertions)
 - **变异**：第 1 轮审查时 5 个改坏 `overlaps()` 的变体没被测到；第 2 轮加的 6 条边界断言（在第 1 轮的 feat 上本来就通过）之后，审查者报告 5 个全被测到。`hv-artifacts/teeram/red2.txt` 留有其中两个的输出：
     - 变体 A（`ipa` 落在 `[base, base+size]`，末端差一、不防回绕）：3 条失败；
     - 变体 B（只看起点是否在窗口内、不防回绕）：6 条失败。
-- **中介层的窗口限定没有直接测试**：`vmexit.c` 有内联汇编和 arch 头文件，host 测不了；QEMU 里也没有 case 把窗口外已映射的页交给 OP-TEE。只靠下面 5 个 OP-TEE case 证明它不误伤。
+- **中介层的窗口限定没有直接测试**：`vmexit.c` 有内联汇编和 arch 头文件，host 测不了；QEMU 里也没有 case 把窗口外已映射的页交给 OP-TEE。只靠下面 5 个 OP-TEE case 证明它不误伤。（2026-12-15 已补拒绝路径的 QEMU 探针，见[窗口外探针报告](2026-12-15-tee-probe-outside-ram.md)。）
 - **OP-TEE QEMU 环境**（TF-A + OP-TEE，NS-virtualization；脚本在仓库外，`optee.sum`），候选 `5c0da09e`，5 个 case 全部 rc=0：
 
 ```
@@ -155,7 +155,7 @@ head 5c0da09e make X86=vmx test-x86-dm rc=0 time=57s
 
 ## 已知缺口
 
-- **中介层的窗口限定没有直接测试**（审查第 2 轮接受）：没有 case 把窗口外已映射的页（ivshmem BAR2、peer 窗口）交给 OP-TEE；建议以后加 SVM `tee` 探针。
+- ~~**中介层的窗口限定没有直接测试**（审查第 2 轮接受）：没有 case 把窗口外已映射的页（ivshmem BAR2、peer 窗口）交给 OP-TEE；建议以后加 SVM `tee` 探针。~~ 已解决：SVM `tee` case 把 VM0 自己的 io_req 页（已映射、RW Normal-WB、在 RAM 窗口外）交给中介层，撤掉限定时两个探针都失败，见[窗口外探针报告](2026-12-15-tee-probe-outside-ram.md)。BAR2 与 peer 窗口本身仍没有探针，它们走的是同一条限定。
 - **静态 TEE 客户端不在守卫内**：`vm_configs` 的 `arch.tee_client` 只在测试配置里出现，Service VM 的 DM 不对它们发 MEM_REGION。
 - **过度拒绝**：复位后重新登记若因没有空位失败，`config->tee` 仍为真，守卫会一直拒到 destroy。这是安全的方向，接受。
 - **只防撤页，不跟踪 OP-TEE 实际持有哪些页**：整个 RAM 窗口一起锁住，精确跟踪（REGISTER_SHM 等）超出中介层现有状态。

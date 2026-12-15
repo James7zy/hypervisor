@@ -76,7 +76,7 @@ RED 只改了 `tests/host/hypercall_test.c`，加了一个 case `test_mem_region
     - VM2 由 DM MAP 的 RAM；
     - SVM guest 的 2MB。
 - **顺带堵上一个审查没点名的洞**：ADR-0036 的 peer 窗口（0x1_0000_0000）把 VM1 的 RAM 以 RW-WB 映射给 VM0，原来 VM0 可以把 VM1 的物理地址交给 OP-TEE。
-- **这个限定没有 host 测试**：vmexit.c 有内联汇编和 arch 头文件，测不了。只靠 QEMU 回归证明它不误伤：tee、tee_clients、xtest2、dm_tee、dm_tee_full 五个 case。拒绝路径（真的把 BAR2 或 peer 窗口的页交给 OP-TEE）没有 QEMU 用例，记成缺口。
+- **这个限定没有 host 测试**：vmexit.c 有内联汇编和 arch 头文件，测不了。只靠 QEMU 回归证明它不误伤：tee、tee_clients、xtest2、dm_tee、dm_tee_full 五个 case。拒绝路径（真的把 BAR2 或 peer 窗口的页交给 OP-TEE）没有 QEMU 用例，记成缺口（2026-12-15 已用 io_req 页补上，见[窗口外探针报告](../../reports/2026-12-15-tee-probe-outside-ram.md)）。
 - **边界断言（审查 minor 3）**：hypercall_test 从 444 条增加到 450 条，覆盖最后一页、恰好贴着窗口两侧的范围、以及回绕的范围。这 6 条在第 1 轮的 feat 上本来就通过；改坏 `overlaps()` 的两个变体都能被它们抓到。
 
 ### 最终提交
