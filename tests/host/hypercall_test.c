@@ -83,6 +83,18 @@ int vm_arch_dev_intx(struct vm *m, u64 dev)
 void vm_arch_dev_quiesce(struct vm *m) { (void)m; n_quiesce++; }
 void vm_arch_reset(struct vm *m) { (void)m; }
 bool vm_arch_pmu_ok(void) { return true; }
+/* the arch's TEE client registration (vm_set_affinity's tee): what it
+ * answers to on, the last request, how many asked on. */
+static int tee_rc;
+static int tee_last = -1;       /* -1: not asked */
+static unsigned n_tee_on;
+int vm_arch_tee(struct vm *m, bool on)
+{
+    (void)m;
+    tee_last = on;
+    n_tee_on += on ? 1U : 0U;
+    return on ? tee_rc : VM_LC_OK;
+}
 
 /* VM lifecycle: the arch hooks, and the scheduler's start (its queue
  * and kick are sched_test's). */
@@ -349,7 +361,7 @@ static void test_version(void)
 
     /* Any VM, no arguments used. */
     TEST_ASSERT(hypercall_dispatch(&vm[1], HC_VERSION, (const u64[]){0, 0, 0, 0, 0}, &ret) == HC_OK);
-    TEST_ASSERT(ret == 0x0001000CULL);   /* major<<16 | minor = 1.12 (the affinity PMU flag) */
+    TEST_ASSERT(ret == 0x0001000DULL);   /* major<<16 | minor = 1.13 (the affinity TEE flag) */
 }
 
 static void test_io_req_page(void)
@@ -712,7 +724,7 @@ static void test_vm_set_affinity(void)
     TEST_ASSERT(hypercall_dispatch(service, HC_VM_SET_AFFINITY,
                                    (const u64[]){ 2, 0x0201, VCPUS_PER_VM + 1, 0, 0 }, &ret) == HC_EINVAL);
     TEST_ASSERT(hypercall_dispatch(service, HC_VM_SET_AFFINITY,
-                                   (const u64[]){ 2, 0x0201, 2, 4, 0 }, &ret) == HC_EINVAL);
+                                   (const u64[]){ 2, 0x0201, 2, 8, 0 }, &ret) == HC_EINVAL);
     /* the PMU without real-time */
     TEST_ASSERT(hypercall_dispatch(service, HC_VM_SET_AFFINITY,
                                    (const u64[]){ 2, 0x0201, 2, HC_AFFINITY_PMU, 0 }, &ret) == HC_EINVAL);
@@ -752,6 +764,69 @@ static void test_vm_set_affinity(void)
     TEST_ASSERT(hypercall_dispatch(service, HC_VM_SET_AFFINITY, rt, &ret) == HC_EINVAL);  /* started */
     TEST_ASSERT(hypercall_dispatch(service, HC_VM_QUERY, (const u64[]){ 1, 0, 0, 0, 0 }, &ret) == HC_OK &&
                 !(ret & HC_VM_QUERY_RT));
+}
+
+/* ABI 1.13: HC_AFFINITY_TEE makes a VM the device model launches an
+ * OP-TEE client. The arch registers it (vm_arch_tee) once every other
+ * check passed, and its answer is the call's -- EINVAL without a TEE (x86,
+ * no OP-TEE), EBUSY when the TEE has no room; a refusal changes nothing.
+ * Clearing the flag lets the client go; create forgets it. */
+static void test_vm_tee(void)
+{
+    struct vm *service = &vm[0], *vm2 = &vm[2];
+    const u64 tee[5] = { 2, 0x0201, 2, HC_AFFINITY_TEE, 0 };
+    u64 ret = 0;
+
+    TEST_ASSERT(HC_AFFINITY_TEE == 4ULL);
+    vm2->lc = VM_LC_EMPTY;
+    tee_rc = VM_LC_OK;
+    n_tee_on = 0;
+    TEST_ASSERT(hypercall_dispatch(&vm[1], HC_VM_SET_AFFINITY, tee, &ret) == HC_EPERM);
+    TEST_ASSERT(hypercall_dispatch(service, HC_VM_SET_AFFINITY,
+                                   (const u64[]){ 1, 0x0201, 2, HC_AFFINITY_TEE, 0 }, &ret) == HC_EPERM);
+    TEST_ASSERT(hypercall_dispatch(service, HC_VM_SET_AFFINITY, tee, &ret) == HC_EINVAL);  /* EMPTY */
+    TEST_ASSERT(n_tee_on == 0);
+    TEST_ASSERT(hypercall_dispatch(service, HC_VM_CREATE, (const u64[]){ 2, 0, 0, 0, 0 }, &ret) == HC_OK);
+    TEST_ASSERT(!vm2->config->tee && vm2->config->vcpu_pcpu[0] == 0);
+    /* a flag past TEE; a pCPU of the Service VM: nothing registered */
+    TEST_ASSERT(hypercall_dispatch(service, HC_VM_SET_AFFINITY,
+                                   (const u64[]){ 2, 0x0201, 2, HC_AFFINITY_TEE | 8, 0 }, &ret) == HC_EINVAL);
+    TEST_ASSERT(hypercall_dispatch(service, HC_VM_SET_AFFINITY,
+                                   (const u64[]){ 2, 0x0100, 2, HC_AFFINITY_TEE, 0 }, &ret) == HC_EBUSY);
+    TEST_ASSERT(n_tee_on == 0 && !vm2->config->tee);
+    /* the arch refuses: no TEE here, the TEE full -- the affinity not taken */
+    tee_rc = VM_LC_EINVAL;
+    TEST_ASSERT(hypercall_dispatch(service, HC_VM_SET_AFFINITY, tee, &ret) == HC_EINVAL);
+    TEST_ASSERT(n_tee_on == 1 && !vm2->config->tee && vm2->config->vcpu_pcpu[0] == 0);
+    tee_rc = VM_LC_EBUSY;
+    TEST_ASSERT(hypercall_dispatch(service, HC_VM_SET_AFFINITY, tee, &ret) == HC_EBUSY);
+    TEST_ASSERT(n_tee_on == 2 && !vm2->config->tee && vm2->config->vcpu_pcpu[0] == 0);
+    tee_rc = VM_LC_OK;
+    TEST_ASSERT(hypercall_dispatch(service, HC_VM_SET_AFFINITY, tee, &ret) == HC_OK);
+    TEST_ASSERT(n_tee_on == 3 && tee_last == 1 && vm2->config->tee &&
+                vm2->config->vcpu_pcpu[0] == 1 && vm2->config->vcpu_pcpu[1] == 2);
+    TEST_ASSERT(vm_configs[2].tee == false);        /* the board's untouched */
+    /* with real-time and the PMU */
+    TEST_ASSERT(hypercall_dispatch(service, HC_VM_SET_AFFINITY,
+                                   (const u64[]){ 2, 0x0201, 2,
+                                                  HC_AFFINITY_RT | HC_AFFINITY_PMU | HC_AFFINITY_TEE, 0 },
+                                   &ret) == HC_OK);
+    TEST_ASSERT(vm2->config->tee && vm2->config->rt && vm2->config->pmu);
+    /* cleared: the client let go */
+    TEST_ASSERT(hypercall_dispatch(service, HC_VM_SET_AFFINITY,
+                                   (const u64[]){ 2, 0x0201, 2, 0, 0 }, &ret) == HC_OK);
+    TEST_ASSERT(!vm2->config->tee && tee_last == 0);
+    /* started: no change, nothing asked of the arch */
+    TEST_ASSERT(hypercall_dispatch(service, HC_VM_SET_AFFINITY, tee, &ret) == HC_OK && vm2->config->tee);
+    TEST_ASSERT(hypercall_dispatch(service, HC_VM_START, (const u64[]){ 2, 0, 0, 0, 0 }, &ret) == HC_OK);
+    tee_last = -1;
+    TEST_ASSERT(hypercall_dispatch(service, HC_VM_SET_AFFINITY,
+                                   (const u64[]){ 2, 0x0201, 2, 0, 0 }, &ret) == HC_EINVAL);
+    TEST_ASSERT(vm2->config->tee && tee_last == -1);
+    /* created again: not a client */
+    vm2->lc = VM_LC_EMPTY;
+    TEST_ASSERT(hypercall_dispatch(service, HC_VM_CREATE, (const u64[]){ 2, 0, 0, 0, 0 }, &ret) == HC_OK);
+    TEST_ASSERT(!vm2->config->tee);
 }
 
 /* ADR-0038 amendment (ABI 1.9): the PCI MMIO window the device model
@@ -1387,6 +1462,7 @@ int main(void)
     test_vm_lifecycle();
     test_post_launched_mem();
     test_vm_set_affinity();
+    test_vm_tee();
     test_mmio_window();
     test_unknown();
 

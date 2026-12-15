@@ -247,6 +247,10 @@ def run(log, vmx=False):
         # the DM assigns 0:6.0 before the start and exits; the
         # hypervisor keeps answering the function's configuration space (no
         # CF8 of a real-time VM is forwarded) and its BAR stays mapped.
+        # no TEE on x86: --tee refused, EINVAL, at the affinity; VM2 destroyed.
+        tee = cmd(q, "hyper-dm --vmid 2 --kernel /guest/bzImage --cpu_affinity 5,4 --tee; echo rc=$?", 30)
+        assert "dm: vm2 affinity 5,4: Invalid argument" in tee.splitlines() and \
+            tee.splitlines()[-1] == "rc=1", tee
         t3 = time.monotonic()
         cmd(q, RT_DM)
         boot_rt = vm2_shell(q, t3, "[vm2] ")

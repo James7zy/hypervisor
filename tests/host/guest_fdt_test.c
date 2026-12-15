@@ -188,6 +188,38 @@ int main(int argc, char **argv)
     bad.rtvm = 0;
     TEST_ASSERT(guest_fdt_build(pt, sizeof(pt), &bad) == n && memcmp(pt, buf, n) == 0);
 
+    /* --tee: OP-TEE under /firmware, node for node as the TEE clients'
+     * DTS has it (guest/qemu_virt.dts) -- compatible, then method smc,
+     * which the hypervisor's mediator answers; no such node without it.
+     * A real-time VM takes it too. */
+    {
+        static uint8_t te[sizeof(buf)];
+        static const uint8_t node[28] = { 0, 0, 0, 1, 'f', 'i', 'r', 'm', 'w', 'a', 'r', 'e', 0, 0, 0, 0,
+                                          0, 0, 0, 1, 'o', 'p', 't', 'e', 'e', 0, 0, 0 };
+        const uint8_t *o;
+
+        bad = dt;
+        bad.tee = 1;
+        size_t nt = guest_fdt_build(te, sizeof(te), &bad);
+        o = memmem(te, nt, node, sizeof(node));
+        TEST_ASSERT(nt > n && o != NULL);
+        if (o != NULL) {
+            const char *str = (const char *)te + be32(te + 12);
+
+            o += sizeof(node);
+            TEST_ASSERT(be32(o) == 3 && be32(o + 4) == 16 && strcmp(str + be32(o + 8), "compatible") == 0 &&
+                        memcmp(o + 12, "linaro,optee-tz", 16) == 0);
+            TEST_ASSERT(be32(o + 28) == 3 && be32(o + 32) == 4 && strcmp(str + be32(o + 36), "method") == 0 &&
+                        memcmp(o + 40, "smc", 4) == 0);
+            TEST_ASSERT(be32(o + 44) == 2 && be32(o + 48) == 2);       /* optee, firmware ends */
+        }
+        TEST_ASSERT(memmem(buf, n, "firmware", 9) == NULL && memmem(buf, n, "linaro,optee-tz", 16) == NULL);
+        bad.rtvm = 1;
+        nt = guest_fdt_build(te, sizeof(te), &bad);
+        TEST_ASSERT(nt > nr && memmem(te, nt, node, sizeof(node)) != NULL &&
+                    memmem(tight, nr, "linaro,optee-tz", 16) == NULL);
+    }
+
     /* slots 0 and 1 are VM1's two virtio-mmio nodes; every slot
      * fits; a bit past the last slot is refused. */
     bad = dt;

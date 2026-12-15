@@ -242,3 +242,10 @@ bool vm_arch_pmu_ok(void)
 {
     return true;
 }
+
+/* no TEE behind this fake: a TEE client is refused */
+int vm_arch_tee(struct vm *m, bool on)
+{
+    (void)m;
+    return on ? VM_LC_EINVAL : VM_LC_OK;
+}

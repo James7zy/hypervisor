@@ -168,11 +168,28 @@ int vm_arch_create(struct vm *m)
     return -1;
 }
 
+/* the arch's TEE clients as the OP-TEE mediator keeps them: one
+ * VM_CREATED per client, VM_DESTROYED only for one (optee_med.c), and
+ * destroy lets it go (arm64 vm_arch_destroy). tee_rc: registering's answer. */
+static bool tee_on[NR_VMS];
+static int n_tee_created, n_tee_destroyed, tee_rc;
+int vm_arch_tee(struct vm *m, bool on)
+{
+    if (on && tee_rc != VM_LC_OK)
+        return tee_rc;
+    n_tee_created += on && !tee_on[m->id];
+    n_tee_destroyed += !on && tee_on[m->id];
+    tee_on[m->id] = on;
+    return VM_LC_OK;
+}
+
 int vm_arch_destroy(struct vm *m)
 {
     n_destroy++;
     if (arch_destroy_rc != 0)
         return arch_destroy_rc;
+    n_tee_destroyed += tee_on[m->id];
+    tee_on[m->id] = false;
     pg_pool_free(&pool, tables[m->id]);
     tables[m->id] = NULL;
     ids &= ~vm_id_bit[m->id];
@@ -305,7 +322,7 @@ static void reset_counts(void)
  * against every other VM (vm_set_affinity, and again at vm_start). */
 static int set(struct vm *m, u8 p0, u8 p1, bool rt)
 {
-    return vm_set_affinity(m, (const u8[VCPUS_PER_VM]){p0, p1}, 2U, rt, false);
+    return vm_set_affinity(m, (const u8[VCPUS_PER_VM]){p0, p1}, 2U, rt, false, false);
 }
 
 static void affinity_case(void)
@@ -328,24 +345,61 @@ static void affinity_case(void)
 
     /* A count of its own, 1..VCPUS_PER_VM, until the next create puts
      * back the board's. */
-    TEST_ASSERT(vm_set_affinity(v2, (const u8[VCPUS_PER_VM]){3}, 0U, false, false) == VM_LC_EINVAL);
-    TEST_ASSERT(vm_set_affinity(v2, (const u8[VCPUS_PER_VM]){3}, VCPUS_PER_VM + 1U, false, false) ==
+    TEST_ASSERT(vm_set_affinity(v2, (const u8[VCPUS_PER_VM]){3}, 0U, false, false, false) == VM_LC_EINVAL);
+    TEST_ASSERT(vm_set_affinity(v2, (const u8[VCPUS_PER_VM]){3}, VCPUS_PER_VM + 1U, false, false, false) ==
                 VM_LC_EINVAL);
-    TEST_ASSERT(vm_set_affinity(v2, (const u8[VCPUS_PER_VM]){3}, 1U, false, false) == VM_LC_OK);
+    TEST_ASSERT(vm_set_affinity(v2, (const u8[VCPUS_PER_VM]){3}, 1U, false, false, false) == VM_LC_OK);
     TEST_ASSERT(v2->config->nr_vcpus == 1 && v2->config->vcpu_pcpu[0] == 3);
     TEST_ASSERT(vm_destroy(v2) == VM_LC_OK && vm_create(v2, &vm_configs[2]) == VM_LC_OK);
     TEST_ASSERT(v2->config->nr_vcpus == 2 && v2->config->vcpu_pcpu[0] == 2);
 
     /* The PMU: real-time only, on a CPU that has one; create forgets it. */
-    TEST_ASSERT(vm_set_affinity(v2, (const u8[VCPUS_PER_VM]){2, 3}, 2U, false, true) == VM_LC_EINVAL);
+    TEST_ASSERT(vm_set_affinity(v2, (const u8[VCPUS_PER_VM]){2, 3}, 2U, false, true, false) == VM_LC_EINVAL);
     pmu_ok = false;
-    TEST_ASSERT(vm_set_affinity(v2, (const u8[VCPUS_PER_VM]){2, 3}, 2U, true, true) == VM_LC_EINVAL);
+    TEST_ASSERT(vm_set_affinity(v2, (const u8[VCPUS_PER_VM]){2, 3}, 2U, true, true, false) == VM_LC_EINVAL);
     pmu_ok = true;
     TEST_ASSERT(!v2->config->pmu && !v2->config->rt);
-    TEST_ASSERT(vm_set_affinity(v2, (const u8[VCPUS_PER_VM]){2, 3}, 2U, true, true) == VM_LC_OK);
+    TEST_ASSERT(vm_set_affinity(v2, (const u8[VCPUS_PER_VM]){2, 3}, 2U, true, true, false) == VM_LC_OK);
     TEST_ASSERT(v2->config->pmu && v2->config->rt);
     TEST_ASSERT(vm_destroy(v2) == VM_LC_OK && vm_create(v2, &vm_configs[2]) == VM_LC_OK);
     TEST_ASSERT(!v2->config->pmu && !v2->config->rt);
+
+    /* The TEE: the arch registers the client (vm_arch_tee) once every
+     * other check passed; its refusal is the call's and changes nothing.
+     * Cleared, the client goes; a reset keeps the flag (vm_arch_reset
+     * registers the new guest); destroy lets it go and create forgets it. */
+    n_tee_created = n_tee_destroyed = 0;
+    TEST_ASSERT(!v2->config->tee);
+    TEST_ASSERT(vm_set_affinity(v2, (const u8[VCPUS_PER_VM]){0, 2}, 2U, false, false, true) ==
+                VM_LC_EBUSY);                                   /* the Service VM's pCPU0 */
+    TEST_ASSERT(n_tee_created == 0 && !tee_on[2]);
+    tee_rc = VM_LC_EINVAL;                                      /* no TEE here */
+    TEST_ASSERT(vm_set_affinity(v2, (const u8[VCPUS_PER_VM]){3, 2}, 2U, false, false, true) ==
+                VM_LC_EINVAL);
+    tee_rc = VM_LC_EBUSY;                                       /* the TEE full */
+    TEST_ASSERT(vm_set_affinity(v2, (const u8[VCPUS_PER_VM]){3, 2}, 2U, true, false, true) ==
+                VM_LC_EBUSY);
+    tee_rc = VM_LC_OK;
+    TEST_ASSERT(!v2->config->tee && !v2->config->rt && v2->config->vcpu_pcpu[0] == 2 &&
+                n_tee_created == 0 && !tee_on[2]);
+    TEST_ASSERT(vm_set_affinity(v2, (const u8[VCPUS_PER_VM]){3, 2}, 2U, false, false, true) == VM_LC_OK);
+    TEST_ASSERT(v2->config->tee && v2->config->vcpu_pcpu[0] == 3 && tee_on[2] && n_tee_created == 1);
+    TEST_ASSERT(vm_set_affinity(v2, (const u8[VCPUS_PER_VM]){3, 2}, 2U, false, false, true) == VM_LC_OK);
+    TEST_ASSERT(n_tee_created == 1 && n_tee_destroyed == 0);   /* still one client */
+    TEST_ASSERT(vm_set_affinity(v2, (const u8[VCPUS_PER_VM]){2, 3}, 2U, false, false, false) == VM_LC_OK);
+    TEST_ASSERT(!v2->config->tee && !tee_on[2] && n_tee_destroyed == 1);
+    TEST_ASSERT(vm_set_affinity(v2, (const u8[VCPUS_PER_VM]){2, 3}, 2U, false, false, true) == VM_LC_OK);
+    TEST_ASSERT(tee_on[2] && n_tee_created == 2);
+    TEST_ASSERT(vm_start(v2) == VM_LC_OK);
+    TEST_ASSERT(vm_set_affinity(v2, (const u8[VCPUS_PER_VM]){2, 3}, 2U, false, false, false) ==
+                VM_LC_EINVAL && v2->config->tee && tee_on[2]);  /* started */
+    pause(v2, true);
+    n_arch_reset = 0;
+    TEST_ASSERT(vm_reset(v2) == VM_LC_OK && v2->lc == VM_LC_CREATED);
+    TEST_ASSERT(v2->config->tee && n_arch_reset == 1 && n_tee_destroyed == 1);
+    TEST_ASSERT(vm_destroy(v2) == VM_LC_OK && !tee_on[2] && n_tee_destroyed == 2);
+    TEST_ASSERT(vm_create(v2, &vm_configs[2]) == VM_LC_OK);
+    TEST_ASSERT(!v2->config->tee && !tee_on[2] && n_tee_created == 2);
 
     /* The declaration itself. */
     TEST_ASSERT(set(v2, 2, NR_CPUS, false) == VM_LC_EINVAL);    /* no such pCPU */

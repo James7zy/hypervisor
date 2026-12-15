@@ -148,9 +148,38 @@ static void test_affinity(void)
     /* the flags go through as given: the PMU with real-time (--pmu) */
     TEST_ASSERT(vm_set_affinity(&ctx, "3,2", HV_HSM_AFFINITY_RT | HV_HSM_AFFINITY_PMU) == 0 &&
                 last_aff.flags == (HV_HSM_AFFINITY_RT | HV_HSM_AFFINITY_PMU));
+    /* and the TEE (--tee) */
+    TEST_ASSERT(HV_HSM_AFFINITY_TEE == 0x4U);
+    TEST_ASSERT(vm_set_affinity(&ctx, "3,2", HV_HSM_AFFINITY_TEE) == 0 &&
+                last_aff.flags == HV_HSM_AFFINITY_TEE);
     TEST_ASSERT(vm_set_affinity(&ctx, "0,1,2,3,4,5,6,255", 0) == 0 && last_aff.nr_vcpus == 8 &&
                 last_aff.pcpus == 0xFF06050403020100ULL && last_aff.flags == 0 &&
                 ctx.nr_vcpus == 8U);
+}
+
+/* --tee: launch_create asks for the TEE with the affinity, real-time or
+ * not; the hypervisor's refusal (no OP-TEE: EINVAL, no room: EBUSY) is
+ * the launch's, and the VM is destroyed. */
+static void test_tee_launch(void)
+{
+    struct vmctx ctx = { .fd = 3, .vmid = 2, .abi_minor = 13, .launched = 1, .ram_size = 0x4000,
+                         .ram_gpa = 0x40000000ULL, .cpu_affinity = "3,2", .tee = 1 };
+
+    TEST_ASSERT(launch_create(&ctx) == 0 && last_aff.flags == HV_HSM_AFFINITY_TEE);
+    TEST_ASSERT(launch_stop(&ctx, 0, 0) == 0);
+    ctx.rtvm = 1;
+    TEST_ASSERT(launch_create(&ctx) == 0 && last_aff.flags == (HV_HSM_AFFINITY_RT | HV_HSM_AFFINITY_TEE));
+    TEST_ASSERT(launch_stop(&ctx, 0, 0) == 0);
+    ctx.rtvm = 0;
+    ctx.tee = 0;
+    TEST_ASSERT(launch_create(&ctx) == 0 && last_aff.flags == 0);
+    TEST_ASSERT(launch_stop(&ctx, 0, 0) == 0);
+    ctx.tee = 1;
+    aff_rc = -EBUSY;
+    TEST_ASSERT(launch_create(&ctx) == -EBUSY && last_cmd == HV_HSM_IOCTL_VM_DESTROY && ctx.ram == NULL);
+    aff_rc = -EINVAL;
+    TEST_ASSERT(launch_create(&ctx) == -EINVAL && last_cmd == HV_HSM_IOCTL_VM_DESTROY && ctx.ram == NULL);
+    aff_rc = 0;
 }
 
 /* ABI 1.9: the region calls and the window as the HSM gets them;
@@ -219,6 +248,7 @@ int main(void)
     test_affinity();
     test_memseg();
     test_pt_intx();
+    test_tee_launch();
     test_scrub();
     struct vmctx ctx = { .fd = -1, .vmid = 1 };
 

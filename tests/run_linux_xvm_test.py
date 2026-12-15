@@ -1452,6 +1452,14 @@ def run(log):
         ref = q.command("/hyper-dm --vmid 2 --kernel /vm2/Image --cpu_affinity 3,2 --pmu; "
                         "echo rc=$?").splitlines()
         assert ref[0].startswith("usage: hyper-dm") and ref[-1] == "rc=2", ref
+        # --tee comes with the affinity; behind plain QEMU there is no
+        # OP-TEE (its PSCI model answers VM_CREATED NOT_SUPPORTED): refused,
+        # EINVAL, at the affinity, and VM2 destroyed (the next launch works).
+        ref = q.command("/hyper-dm --vmid 2 --kernel /vm2/Image --tee; echo rc=$?").splitlines()
+        assert ref[0].startswith("usage: hyper-dm") and ref[-1] == "rc=2", ref
+        ref = q.command("/hyper-dm --vmid 2 --kernel /vm2/Image --cpu_affinity 3,2 --tee; "
+                        "echo rc=$?").splitlines()
+        assert "dm: vm2 affinity 3,2: Invalid argument" in ref and ref[-1] == "rc=1", ref
         nopmu = q.command("/pmu_count; echo rc=$?").splitlines()
         assert nopmu == ["pmu_count: perf_event_open: No such file or directory", "rc=1"], nopmu
         # VM2 real-time on pCPUs 3 and 2 with no device of
