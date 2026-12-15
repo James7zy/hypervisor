@@ -12,8 +12,10 @@
  * this VM's RAM, across a page, or listing a page that is not RAM gets
  * EBADADDR without reaching EL3 -- so does a page list naming the
  * hypervisor's own image (PA 0x40080000, just below this identity-mapped
- * VM's RAM) or the first page past this VM's RAM, and a chain longer than
- * the mediator's 4 list pages -- and resuming a thread that is not ours
+ * VM's RAM) or the first page past this VM's RAM, an argument or a page
+ * list naming this VM's io_req page (mapped read-write write-back, but not
+ * its RAM), and a chain longer than the mediator's 4 list pages -- and
+ * resuming a thread that is not ours
  * ERESUME. A whole session -- register 2 pages, open the device-enumeration
  * pseudo TA, invoke it on the registered memory, close, unregister -- must
  * succeed under OP-TEE; plain QEMU answers its first call NOT_SUPPORTED.
@@ -46,6 +48,9 @@
 #define UART_PA               0x09000000UL
 #define HV_IMAGE_PA           0x40080000UL   /* the hypervisor, below our RAM (linker.lds ASSERT) */
 #define RAM_END               0x40400000UL   /* BOARD_SVM_MEM_BASE + _SIZE */
+/* board.h BOARD_IO_REQ_IPA: a hypervisor page mapped read-write write-back
+ * into the Service VM's Stage-2, outside its RAM window */
+#define IO_REQ_IPA            0x09100000UL
 
 /* optee_msg.h */
 #define MSG_OPEN_SESSION      0U
@@ -330,6 +335,8 @@ void SVM_ENTRY _start(void)
           "SVM: tee: GET_THREAD_COUNT forwarded\n");
     check(call(UART_PA) == OPTEE_EBADADDR,
           "SVM: tee: CALL_WITH_ARG outside RAM: EBADADDR\n");
+    check(call(IO_REQ_IPA) == OPTEE_EBADADDR,
+          "SVM: tee: CALL_WITH_ARG on our io_req page: EBADADDR\n");
     msg(MSG_INVOKE, 0, 0);
     for (unsigned int i = 0; i < 32U; i++)
         arg[4064U + i] = arg[i];
@@ -351,6 +358,10 @@ void SVM_ENTRY _start(void)
     register_shm();
     check(call((unsigned long)arg) == OPTEE_EBADADDR && hdr()[5] == 0xFFFFFFFFU,
           "SVM: tee: page list naming the page past our RAM: EBADADDR\n");
+    list[1] = IO_REQ_IPA;
+    register_shm();
+    check(call((unsigned long)arg) == OPTEE_EBADADDR && hdr()[5] == 0xFFFFFFFFU,
+          "SVM: tee: page list naming our io_req page: EBADADDR\n");
     check(register_chain(CHAIN_PAGES, HV_IMAGE_PA) == OPTEE_EBADADDR && hdr()[5] == 0xFFFFFFFFU,
           "SVM: tee: second list page in the hypervisor: EBADADDR\n");
     check(register_chain(CHAIN_MAX + 1U, 0UL) == OPTEE_EBADADDR && hdr()[5] == 0xFFFFFFFFU,

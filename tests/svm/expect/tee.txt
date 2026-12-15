@@ -3,11 +3,13 @@ SVM: tee: GET_OS_UUID forwarded
 SVM: tee: EXCHANGE_CAPABILITIES forwarded
 SVM: tee: GET_THREAD_COUNT forwarded
 SVM: tee: CALL_WITH_ARG outside RAM: EBADADDR
+SVM: tee: CALL_WITH_ARG on our io_req page: EBADADDR
 SVM: tee: CALL_WITH_ARG across a page: EBADADDR
 SVM: tee: page list naming a device: EBADADDR
 SVM: tee: second list page naming a device: EBADADDR
 SVM: tee: page list naming the hypervisor: EBADADDR
 SVM: tee: page list naming the page past our RAM: EBADADDR
+SVM: tee: page list naming our io_req page: EBADADDR
 SVM: tee: second list page in the hypervisor: EBADADDR
 SVM: tee: a chain past 4 list pages: EBADADDR
 SVM: tee: RETURN_FROM_RPC unknown thread: ERESUME
