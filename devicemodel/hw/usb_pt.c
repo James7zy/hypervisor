@@ -15,7 +15,11 @@
  * added or bound, whichever finds it configured, on the port a gone
  * device left (the port's sysfs name, as 2-3.4, read when it is lent)
  * is lent in its place -- its new usbfs file on the old one's fd, the
- * same DM source -- and attaches to the controller again. A device lent
+ * same DM source -- and attaches to the controller again. Lent by its
+ * usbfs node, only that device comes back (idVendor, idProduct and
+ * bcdDevice, and its port's sysfs serial, as at the lend): another one
+ * is not lent and the port waits on; lent by its port path, whatever is
+ * plugged in there is lent (as ACRN's port mapping). A device lent
  * by its port path whose port is empty starts out gone (absent): no
  * file, no DM source until it comes, its speed its root hub's. On a normal
  * DM exit (atexit: not on SIGKILL or a crash; usb_pt_release_all), and
@@ -29,12 +33,14 @@
  * other, and isochronous endpoints stall; both when a device needs them.
  * ponytail: every failed URB is a stall to the guest (no babble or
  * transaction error), when a device needs them.
+ * ponytail: a device's identity is what it reports (idVendor, idProduct,
+ * bcdDevice, serial): no defence against one that copies another's;
+ * when lending must withstand a hostile device.
  * ponytail: a device comes back only on the port it was lent from
- * (there or absent at start), and whatever is plugged in there is lent
- * (no identity check, as ACRN's port mapping); a gone device keeps its
- * old file open until then; up to three devices lent (main.c: three
- * --vusb-pt), as the controller's free ports of their speed allow (two
- * each); when devices are plugged in on other ports, or more are lent.
+ * (there or absent at start); a gone device keeps its old file open
+ * until then; up to three devices lent (main.c: three --vusb-pt), as the
+ * controller's free ports of their speed allow (two each); when devices
+ * are plugged in on other ports, or more are lent.
  */
 #define _GNU_SOURCE             /* dup3 */
 #include <errno.h>
@@ -58,6 +64,7 @@
 #define PT_CTRL_MS      1000
 #define PT_DESC_MAX     4096
 #define PT_IFS          32      /* interfaces of a configuration (usbcore's USB_MAXINTERFACES) */
+#define PT_ID_LEN       (6 + 64) /* idVendor, idProduct, bcdDevice; a serial */
 #define PT_UEVENT_MAX   8192    /* a uevent: its header and usbcore's 2 KiB of KEY=VALUE */
 
 struct pt_ep {
@@ -80,6 +87,8 @@ struct usb_pt {
     uint8_t ifs[PT_IFS];        /* the interfaces taken, in the order taken */
     struct usb_pt *next;        /* every device lent */
     char port[32];              /* its port's sysfs name (2-3.4); "": not lent again */
+    int ided;                   /* lent by node: only a device with id comes back */
+    char id[PT_ID_LEN];         /* idVendor, idProduct, bcdDevice; its port's serial */
     uint8_t type[PT_EPS];       /* bmAttributes & 3 of each endpoint; 0 none */
     struct pt_ep ep[PT_EPS];
 };
@@ -380,6 +389,29 @@ static void pt_find_port(struct usb_pt *p)
         strcpy(p->port, b);
 }
 
+/* The identity of the device on usbfs file fd, on port `port`, into
+ * id[PT_ID_LEN]: its device descriptor's idVendor, idProduct and
+ * bcdDevice (pread: a read() would move the file on from where pt_take
+ * reads), then its port's sysfs serial as read, "" if it has none (a
+ * longer one cut to PT_ID_LEN - 7 bytes, the same each time). 0, or
+ * -EINVAL. */
+static int pt_id(int fd, const char *port, char *id)
+{
+    char f[80];
+    int s;
+    ssize_t n = 0;
+
+    memset(id, 0, PT_ID_LEN);
+    if (pread(fd, id, 6, 8) != 6)
+        return -EINVAL;
+    (void)snprintf(f, sizeof(f), "/sys/bus/usb/devices/%s/serial", port);
+    if ((s = open(f, O_RDONLY | O_CLOEXEC)) >= 0) {
+        n = read(s, id + 6, PT_ID_LEN - 7);
+        close(s);
+    }
+    return n < 0 ? -EINVAL : 0;
+}
+
 /* Gone device p plugged in again, on usbfs node /dev/<name>: its
  * interfaces taken again, then that file moved onto the old one's fd
  * (its DM source; dup3 keeps it close-on-exec) -- or, absent until now,
@@ -395,6 +427,15 @@ static void pt_back(struct usb_pt *p, const char *name)
     if ((fd = open(path, O_RDWR | O_CLOEXEC)) < 0) {
         fprintf(stderr, "dm: usb-pt %s back on %s: %s\n", p->port, path, strerror(errno));
         return;
+    }
+    if (p->ided) {
+        char id[sizeof(p->id)];
+
+        if (pt_id(fd, p->port, id) != 0 || memcmp(id, p->id, sizeof(id)) != 0) {
+            close(fd);
+            printf("dm: usb-pt %s back as another device, not lent\n", p->port);
+            return;
+        }
     }
     p->fd = fd;
     p->nifs = 0;
@@ -610,6 +651,11 @@ struct usb_dev *usb_pt_new(const char *path)
         if (pt_port_lent(p->port)) {        /* a node of a port already lent */
             rc = -EBUSY;
             goto fail;
+        }
+        if (at == path && p->port[0] != '\0') {   /* by node: this device alone */
+            if ((rc = pt_id(p->fd, p->port, p->id)) != 0)
+                goto fail;
+            p->ided = 1;
         }
         if ((rc = pt_take(p)) != 0 ||
             (rc = dm_add_fd_ev(p->fd, POLLOUT, pt_reap, p)) != 0)
