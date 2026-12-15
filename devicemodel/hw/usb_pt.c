@@ -18,8 +18,10 @@
  * same DM source -- and attaches to the controller again. Lent by its
  * usbfs node, only that device comes back (idVendor, idProduct and
  * bcdDevice, and its port's sysfs serial, as at the lend): another one
- * is not lent and the port waits on; lent by its port path, whatever is
- * plugged in there is lent (as ACRN's port mapping). A device lent
+ * is not lent and the port waits on. It may come back on another port,
+ * of its speed class (SuperSpeed or not) and lent by no other device,
+ * which is then its port. Lent by its port path, whatever is plugged in
+ * there is lent (as ACRN's port mapping), there only. A device lent
  * by its port path whose port is empty starts out gone (absent): no
  * file, no DM source until it comes, its speed its root hub's. On a normal
  * DM exit (atexit: not on SIGKILL or a crash; usb_pt_release_all), and
@@ -36,11 +38,11 @@
  * ponytail: a device's identity is what it reports (idVendor, idProduct,
  * bcdDevice, serial): no defence against one that copies another's;
  * when lending must withstand a hostile device.
- * ponytail: a device comes back only on the port it was lent from
+ * ponytail: a device lent by its port path comes back only on that port
  * (there or absent at start); a gone device keeps its old file open
- * until then; up to three devices lent (main.c: three --vusb-pt), as the
- * controller's free ports of their speed allow (two each); when devices
- * are plugged in on other ports, or more are lent.
+ * until it is back; up to three devices lent (main.c: three --vusb-pt),
+ * as the controller's free ports of their speed allow (two each); when
+ * such devices are plugged in on other ports, or more are lent.
  */
 #define _GNU_SOURCE             /* dup3 */
 #include <errno.h>
@@ -99,6 +101,8 @@ static int ep_index(int ep)
 }
 
 static int pt_listen(void);
+static int is_port_path(const char *s);
+static int sys_num(const char *path, long *v);
 
 /* The device is gone: its file no longer watched, its controller told,
  * once; the uevents heard, for its return. */
@@ -292,12 +296,14 @@ static int take_config(struct usb_pt *p, const uint8_t *d, int n)
 
 static struct usb_pt *pt_lent;
 
-/* Whether a device lent and not given back has port path `port` (not
- * ""): lent twice, a second claim would take the first's interfaces. */
+/* Whether a device lent and not given back, or gone (a failed return
+ * gives back what it took, but it still waits on its port), has port
+ * path `port` (not ""): lent twice, a second claim would take the
+ * first's interfaces. */
 static int pt_port_lent(const char *port)
 {
     for (struct usb_pt *p = pt_lent; p != NULL && port[0] != '\0'; p = p->next)
-        if (!p->released && strcmp(p->port, port) == 0)
+        if ((p->gone || !p->released) && strcmp(p->port, port) == 0)
             return 1;
     return 0;
 }
@@ -412,28 +418,43 @@ static int pt_id(int fd, const char *port, char *id)
     return n < 0 ? -EINVAL : 0;
 }
 
-/* Gone device p plugged in again, on usbfs node /dev/<name>: its
- * interfaces taken again, then that file moved onto the old one's fd
+/* Gone device p plugged in again, on usbfs node /dev/<name> on port
+ * `port` (another than its own: that device itself, of its speed class,
+ * its port from now on; else closed again, silently): its interfaces
+ * taken again, then that file moved onto the old one's fd
  * (its DM source; dup3 keeps it close-on-exec) -- or, absent until now,
  * that file its first DM source -- and the controller told. On failure
  * what it took goes back and it stays gone, for the next uevent. */
-static void pt_back(struct usb_pt *p, const char *name)
+static void pt_back(struct usb_pt *p, const char *name, const char *port)
 {
     char path[64];
-    int old = p->fd, fd, rc;
+    int old = p->fd, fd, rc, moved = strcmp(port, p->port) != 0;
 
     if (snprintf(path, sizeof(path), "/dev/%s", name) >= (int)sizeof(path))
         return;
     if ((fd = open(path, O_RDWR | O_CLOEXEC)) < 0) {
-        fprintf(stderr, "dm: usb-pt %s back on %s: %s\n", p->port, path, strerror(errno));
+        if (!moved)
+            fprintf(stderr, "dm: usb-pt %s back on %s: %s\n", p->port, path, strerror(errno));
         return;
     }
     if (p->ided) {
         char id[sizeof(p->id)];
 
-        if (pt_id(fd, p->port, id) != 0 || memcmp(id, p->id, sizeof(id)) != 0) {
+        if (pt_id(fd, port, id) != 0 || memcmp(id, p->id, sizeof(id)) != 0) {
             close(fd);
-            printf("dm: usb-pt %s back as another device, not lent\n", p->port);
+            if (!moved)
+                printf("dm: usb-pt %s back as another device, not lent\n", p->port);
+            return;
+        }
+    }
+    if (moved) {                /* its controller port takes only its speed class */
+        char f[80];
+        long mbps;
+
+        (void)snprintf(f, sizeof(f), "/sys/bus/usb/devices/%s/speed", port);
+        if (sys_num(f, &mbps) != 0 || (mbps >= 5000) != (p->u.speed == USB_SPEED_SUPER)) {
+            close(fd);
+            printf("dm: usb-pt %s back on %s at another speed, not lent\n", p->port, port);
             return;
         }
     }
@@ -462,12 +483,14 @@ static void pt_back(struct usb_pt *p, const char *name)
         return;
     p->gone = 0;
     p->u.absent = 0;
+    if (moved) {
+        printf("dm: usb-pt %s now on %s\n", p->port, port);
+        strcpy(p->port, port);
+    }
     printf("dm: usb-pt %s back on %s\n", p->port, path);
     dm_enable_fd(p->fd, 1);
-    /* shortcut: a controller that refuses it (xhci: a speed its port
-     * cannot take) leaves it held and on no port; unreachable while it
-     * comes back on the same sysfs port, so the same root hub and speed
-     * class; give it back if attach can fail. */
+    /* its speed class is the one its controller port had (its own sysfs
+     * port: the same root hub; another: checked above), which xhci takes */
     if (p->u.attach != NULL)
         p->u.attach(&p->u);
 }
@@ -492,11 +515,25 @@ static int is(const char *v, const char *want)
     return v != NULL && strcmp(v, want) == 0;
 }
 
+/* Whether uevent value `product` (PRODUCT=: idVendor/idProduct/bcdDevice,
+ * as usbcore writes them, %x) is that of identity `id`. */
+static int is_product(const char *product, const char *id)
+{
+    const uint8_t *d = (const uint8_t *)id;
+    char want[16];
+
+    (void)snprintf(want, sizeof(want), "%x/%x/%x", d[0] | d[1] << 8, d[2] | d[3] << 8, d[4] | d[5] << 8);
+    return is(product, want);
+}
+
 /* The kernel's uevents ("action@devpath", then KEY=VALUE, each ending in
  * NUL): a USB device added or bound, whichever finds it configured, on
- * the port a gone device left brings that device back. usbfs waits on
- * the device's lock, which usbcore holds while its generic driver
- * configures it, so this may hold the DM's loop for that probe. */
+ * the port a gone device left brings that device back; one lent by its
+ * node is also looked for on any port path no lent device has, opened
+ * only if the uevent's PRODUCT is its own. usbfs waits on the device's
+ * lock, which usbcore holds while its generic driver configures it, so
+ * this may hold the DM's loop for that probe (on another port, only for
+ * a device with a gone one's PRODUCT). */
 static void pt_uevents(void *arg)
 {
     char m[PT_UEVENT_MAX];
@@ -504,7 +541,7 @@ static void pt_uevents(void *arg)
 
     (void)arg;
     while ((n = recv(pt_nl, m, sizeof(m), MSG_DONTWAIT)) >= 0 || errno == EINTR || errno == ENOBUFS) {
-        const char *act, *path, *name, *port;
+        const char *act, *path, *name, *port, *product;
 
         if (n < 0)
             continue;           /* ENOBUFS: some were lost; the rest still come */
@@ -517,9 +554,12 @@ static void pt_uevents(void *arg)
             continue;
         port = strrchr(path, '/');
         port = port != NULL ? port + 1 : path;
+        product = uevent_val(m, (size_t)n, "PRODUCT=");
         for (struct usb_pt *p = pt_lent; p != NULL; p = p->next)
-            if (p->gone && p->port[0] != '\0' && strcmp(p->port, port) == 0)
-                pt_back(p, name);
+            if (p->gone && p->port[0] != '\0' && (strcmp(p->port, port) == 0 ||
+                (p->ided && strlen(port) < sizeof(p->port) && is_port_path(port) &&
+                 is_product(product, p->id) && !pt_port_lent(port))))
+                pt_back(p, name, port);
     }
 }
 
