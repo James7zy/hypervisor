@@ -326,7 +326,7 @@ int virtio_block_init(struct vmctx *ctx, const struct virtio_where *w, const cha
     memcpy(blk.config + 12, &seg_max, 4);       /* size_max (8..11) stays 0 */
     virtio_linkup(&blk.base, &blk_ops, NULL, ctx, blk.vq);
     blk.base.device_caps = (1ULL << VIRTIO_F_VERSION_1) | (1ULL << VIRTIO_BLK_F_FLUSH) |
-                           (1ULL << VIRTIO_BLK_F_SEG_MAX);
+                           (1ULL << VIRTIO_BLK_F_SEG_MAX) | VQ_RING_FEATURES;
     blk.vq[0].qsize = VTBLK_RINGSZ;
     rc = virtio_attach(&blk.base, VIRTIO_ID_BLOCK, w);
     if (rc != 0) {

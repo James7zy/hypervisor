@@ -76,6 +76,10 @@ struct virtio_base {
 };
 
 #define VQ_USED_EVENT_IDX(vq)  ((vq)->avail->ring[(vq)->qsize])
+/* the device's side of EVENT_IDX: the used ring's last word (2.7.10) */
+#define VQ_AVAIL_EVENT_IDX(vq) \
+    (*(volatile uint16_t *)((volatile uint8_t *)(vq)->used + 4 + 8 * (size_t)(vq)->qsize))
+#define VQ_RING_FEATURES  ((1ULL << VIRTIO_RING_F_INDIRECT_DESC) | (1ULL << VIRTIO_RING_F_EVENT_IDX))
 
 /* where a backend's device goes. Each arch links one transport,
  * which reads its half: virtio-mmio (arm64) a register window and a line,
@@ -122,6 +126,8 @@ static inline int vq_ring_ready(const struct virtio_vq_info *vq)
     return vq->enabled;
 }
 
+/* Whether the driver has chains for the device. Under EVENT_IDX, finding
+ * none also asks the driver to kick for the next one, then looks again. */
 int vq_has_descs(struct virtio_vq_info *vq);
 
 /* Split ring processing, vendored from ACRN (third_party/acrn/). */

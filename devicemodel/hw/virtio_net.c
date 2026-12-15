@@ -149,10 +149,9 @@ static int rx_hdr(struct virtio_net_hdr_v1 *h)
 }
 
 /* Tap to guest, while the guest has receive buffers. With none, stop
- * watching the tap: frames wait in the kernel until an RX notify.
- * ponytail: race-free because the device never sets VRING_USED_F_NO_NOTIFY
- * and offers no EVENT_IDX, so a refill always notifies; adopting either
- * means looking at the ring again before re-arming. */
+ * watching the tap: frames wait in the kernel until an RX notify. Under
+ * EVENT_IDX the driver kicks only for the buffer after avail_event;
+ * vq_has_descs() writes it and looks again before saying "none". */
 static void receive(void *arg)
 {
     struct virtio_vq_info *vq = &net.vq[VTNET_RXQ];
@@ -357,9 +356,12 @@ int virtio_net_init(struct vmctx *ctx, const struct virtio_where *w, int tapfd, 
     rc = vhostfd >= 0 ? vhost_dev_init(&net.vh, &net.base, vhostfd, 2) :
                         dm_add_fd(tapfd, receive, NULL);
     /* with vhost: mergeable buffers, as it has them -- it writes
-     * num_buffers only for those (virtio 5.1.6.4 wants it set) */
-    if (rc == 0 && vhostfd >= 0)
-        net.base.device_caps |= net.vh.caps & (1ULL << VIRTIO_NET_F_MRG_RXBUF);
+     * num_buffers only for those (virtio 5.1.6.4 wants it set) -- and the
+     * ring features it has; without, the ring code's */
+    if (rc == 0)
+        net.base.device_caps |= vhostfd >= 0 ?
+            net.vh.caps & ((1ULL << VIRTIO_NET_F_MRG_RXBUF) | VQ_RING_FEATURES) :
+            VQ_RING_FEATURES;
     if (rc == 0)
         rc = virtio_attach(&net.base, VIRTIO_ID_NET, w);
     if (rc == 0 && vhostfd >= 0)

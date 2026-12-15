@@ -60,8 +60,13 @@ void virtio_set_status(struct virtio_base *base, uint8_t status)
             !(caps & (1ULL << VIRTIO_F_VERSION_1))) {
             /* The driver reads FEATURES_OK back and gives up (virtio 1.x). */
             status &= (uint8_t)~VIRTIO_CONFIG_S_FEATURES_OK;
-        } else if (base->vops->apply_features != NULL) {
-            base->vops->apply_features(base, caps);
+        } else {
+            if (base->device_caps & VQ_RING_FEATURES)
+                printf("%s: ring features indirect_desc %d event_idx %d\n", base->vops->name,
+                       !!(caps & (1ULL << VIRTIO_RING_F_INDIRECT_DESC)),
+                       !!(caps & (1ULL << VIRTIO_RING_F_EVENT_IDX)));
+            if (base->vops->apply_features != NULL)
+                base->vops->apply_features(base, caps);
         }
     }
     base->status = status;
@@ -99,6 +104,20 @@ int vq_has_descs(struct virtio_vq_info *vq)
 {
     if (!vq_ring_ready(vq))
         return 0;
+    if (vq->avail->idx != vq->last_avail)
+        return 1;
+    if (!(vq->base->negotiated_caps & (1ULL << VIRTIO_RING_F_EVENT_IDX)))
+        return 0;
+    /* 2.7.10: a chain the driver published before it reads avail_event
+     * gets no kick, so the device looks again after writing it; the
+     * fence orders that write before the read (the driver's mirror).
+     * shortcut: written only when the ring is found empty. A device loop
+     * that breaks on a malformed chain leaves avail_event stale and the
+     * driver may never kick again -- only a broken driver gets there;
+     * revisit if a well-behaved one stalls that way (write it in
+     * vq_endchains too, or when a loop gives up). */
+    VQ_AVAIL_EVENT_IDX(vq) = vq->last_avail;
+    atomic_thread_fence(memory_order_seq_cst);
     return vq->avail->idx != vq->last_avail;
 }
 

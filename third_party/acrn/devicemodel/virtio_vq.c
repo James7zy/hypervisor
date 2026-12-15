@@ -39,7 +39,9 @@
  *  - every guest descriptor is read once into a local copy before it is
  *    checked and used: the guest can rewrite a descriptor at any time, and
  *    upstream re-read `len` after validating the mapping (a guest could
- *    then make the device touch memory past the checked range).
+ *    then make the device touch memory past the checked range);
+ *  - an indirect descriptor is refused unless INDIRECT_DESC was negotiated,
+ *    not merely offered (upstream checks device_caps).
  */
 #include <stdatomic.h>
 #include <stdio.h>
@@ -166,7 +168,7 @@ vq_getchain(struct virtio_vq_info *vq, uint16_t *pidx,
 				return -1;
 			}
 			i++;
-		} else if ((base->device_caps &
+		} else if ((base->negotiated_caps &
 		    (1ULL << VIRTIO_RING_F_INDIRECT_DESC)) == 0) {
 			fprintf(stderr, "%s: descriptor has forbidden INDIRECT flag, "
 			    "driver confused?\n", name);
