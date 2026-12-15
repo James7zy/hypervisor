@@ -1130,6 +1130,19 @@ int xhci_attach(struct pci_vdev *d, int port, struct usb_dev *u)
     return 0;
 }
 
+int xhci_attach_free(struct pci_vdev *d, struct usb_dev *u)
+{
+    int first = u->speed == USB_SPEED_SUPER ? 3 : 1;
+    int rc = -EBUSY;
+
+    for (int port = first; port < first + 2 && rc == -EBUSY; port++) {
+        rc = xhci_attach(d, port, u);
+        if (rc == 0)
+            return port;
+    }
+    return rc;
+}
+
 void xhci_counts(const struct pci_vdev *d, unsigned long long *commands,
                  unsigned long long *events, unsigned long long *interrupts)
 {

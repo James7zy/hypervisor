@@ -36,7 +36,7 @@ int testdev_init(struct vmctx *ctx);
  * while it waits (ppoll), so a signal that sets *stop is never missed. */
 int dm_run(struct vmctx *ctx, struct dm_stats *st, volatile sig_atomic_t *stop, int evfd);
 
-/* another fd dm_run waits on (at most 15): when it is readable,
+/* another fd dm_run waits on (at most 17): when it is readable,
  * cb(arg) runs on the loop's thread. It starts disabled. -ENOSPC when full.
  * dm_add_fd_ev: the same for poll `events` (POLLOUT: usbfs's completions). */
 int dm_add_fd(int fd, void (*cb)(void *arg), void *arg);

@@ -32,8 +32,9 @@
  * ponytail: a device comes back only on the port it was lent from
  * (there or absent at start), and whatever is plugged in there is lent
  * (no identity check, as ACRN's port mapping); a gone device keeps its
- * old file open until then; one device lent (main.c: one --vusb-pt);
- * when devices are plugged in on other ports, or several are lent.
+ * old file open until then; up to three devices lent (main.c: three
+ * --vusb-pt), as the controller's free ports of their speed allow (two
+ * each); when devices are plugged in on other ports, or more are lent.
  */
 #define _GNU_SOURCE             /* dup3 */
 #include <errno.h>
@@ -281,6 +282,16 @@ static int take_config(struct usb_pt *p, const uint8_t *d, int n)
 }
 
 static struct usb_pt *pt_lent;
+
+/* Whether a device lent and not given back has port path `port` (not
+ * ""): lent twice, a second claim would take the first's interfaces. */
+static int pt_port_lent(const char *port)
+{
+    for (struct usb_pt *p = pt_lent; p != NULL && port[0] != '\0'; p = p->next)
+        if (!p->released && strcmp(p->port, port) == 0)
+            return 1;
+    return 0;
+}
 
 /* The interfaces taken go back to their Service VM drivers: all released
  * first, as a driver's probe may claim its siblings (cdc-acm, uvc,
@@ -549,6 +560,8 @@ static int pt_port_node(struct usb_pt *p, const char *port, char *node)
 
     if (strlen(port) >= sizeof(p->port) || !is_port_path(port))
         return -EINVAL;
+    if (pt_port_lent(port))
+        return -EBUSY;
     (void)snprintf(f, sizeof(f), "/sys/bus/usb/devices/usb%.*s/speed", (int)strcspn(port, "-"), port);
     if ((rc = sys_num(f, &hub)) != 0)
         return rc;
@@ -594,6 +607,10 @@ struct usb_dev *usb_pt_new(const char *path)
         }
         if (p->port[0] == '\0')
             pt_find_port(p);
+        if (pt_port_lent(p->port)) {        /* a node of a port already lent */
+            rc = -EBUSY;
+            goto fail;
+        }
         if ((rc = pt_take(p)) != 0 ||
             (rc = dm_add_fd_ev(p->fd, POLLOUT, pt_reap, p)) != 0)
             goto fail;

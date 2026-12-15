@@ -19,6 +19,10 @@ struct usb_dev;
  * until it comes back). An absent u leaves the port empty until u
  * attaches. */
 int xhci_attach(struct pci_vdev *d, int port, struct usb_dev *u);
+/* xhci_attach u to the first port of its speed's two that is free (not
+ * taken, nor left by another device): that port, or -EBUSY with u on no
+ * controller. */
+int xhci_attach_free(struct pci_vdev *d, struct usb_dev *u);
 
 /* Commands run, events written, interrupts sent (MSI-X messages, or
  * INTx raised), since the device was made. */
