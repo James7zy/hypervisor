@@ -180,7 +180,7 @@ VM2 with the USB disk lent by its node /dev/bus/usb/002/007: unplugged from 2-2 
 
 - **身份可以被冒充**（按设计）：抄了 idVendor、idProduct、bcdDevice 和 serial 的设备会被当成原设备借出，换口后同样如此。
 - **插回时 DM 主循环可能阻塞**：等 Service VM 的 generic driver probe 完成；换口时只对 `PRODUCT` 相同的设备如此。
-- **SIGKILL 或崩溃时不交还接口**：同[归还报告](2026-12-14-usb-pt-rebind.md)。
+- ~~**SIGKILL 或崩溃时不交还接口**：同[归还报告](2026-12-14-usb-pt-rebind.md)。~~ 已解决，见 [keeper 报告](2026-12-14-usb-pt-keeper.md)。
 - **多接口设备的交还**：只在假 usbfs 上测过，gate 的 U 盘只有一个接口。
 - **按端口路径借出的设备不跟着走**（按设计）：只看自己的端口。
 - **同一身份的多个副本**：拔出期间同时出现，取第一个被 uevent 报上来的。

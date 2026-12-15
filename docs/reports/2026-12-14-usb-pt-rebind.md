@@ -95,5 +95,5 @@ Service VM: xhci_hcd at 00:0d.0 on 1 MSI-X vectors, 1-1 the QEMU USB Keyboard (0
 ## 已知缺口
 
 - ~~**重新插回**：需要监听 Service VM 的 udev 或 netlink。~~ 已解决（同一物理端口），见[插回报告](2026-12-14-usb-pt-replug.md)。
-- **SIGKILL 或崩溃时不交还**：进程没机会执行代码。
+- ~~**SIGKILL 或崩溃时不交还**：进程没机会执行代码。~~ 已解决：第一次借出时 fork 的 keeper 在 DM 死后交还，见 [keeper 报告](2026-12-14-usb-pt-keeper.md)。
 - **多接口交还只在假 usbfs 上验证过**：gate 的键盘只有一个接口。
