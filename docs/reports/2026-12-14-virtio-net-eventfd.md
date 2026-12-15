@@ -14,7 +14,7 @@
 | `c19cdaa9` | DM：virtio-net 与 rng 走同一条路径：每个队列一个按队列号 datamatch 的 ioeventfd（RX 是 0，TX 是 1），线 99 一个 irqfd。`virtio_mmio_eventfd_counts` 按 virtio 设备 ID 计数，DM 退出时 net 和 rng 各打一行 notify 计数。DM 主循环的事件源上限从 4 改为 8，因为挂全设备的 VM2 要 6 个（tap、3 个队列 ioeventfd、evdev、GPIO chip）。 |
 | `7d0ed3b5` | 测试：host 测试检查计数按设备 ID 分开；Linux gate 检查 VM2 网卡的 QueueNotify 没有以 io_req 到 DM、kick 来自两个队列的 ioeventfd、中断经线 99 的 irqfd 发出，且 HSM 处理总数 = DM 的 io_req + HSM 发出的全部 ioeventfd 信号。initramfs 只换了 `/hyper-dm`，钉住值从 2b31ca0a 改为 77bbd11a。 |
 
-RX 重新挂回仍然无竞争。guest 先写 `avail->idx`，再写 QueueNotify；eventfd 在被 `mmio_kick` 读走之前一直可读；DM 是单线程的电平触发 poll 循环。所以 `receive()` 看到环空而停掉 tap 时，补缓冲的那次 kick 只有两种情况：要么还没被处理，之后会重新打开 tap；要么已经被读走，那么环检查已经能看到新缓冲。这个推理成立的前提不变：设备不置 `NO_NOTIFY`，也不提供 `EVENT_IDX`。
+RX 重新挂回仍然无竞争。guest 先写 `avail->idx`，再写 QueueNotify；eventfd 在被 `mmio_kick` 读走之前一直可读；DM 是单线程的电平触发 poll 循环。所以 `receive()` 看到环空而停掉 tap 时，补缓冲的那次 kick 只有两种情况：要么还没被处理，之后会重新打开 tap；要么已经被读走，那么环检查已经能看到新缓冲。这个推理成立的前提不变：设备不置 `NO_NOTIFY`，也不提供 `EVENT_IDX`。（2026-12-15 起提供 `EVENT_IDX`，改由 `vq_has_descs` 写 avail_event 后再看一次环保证，见[环特性报告](2026-12-15-virtio-ring-features.md)。）
 
 ## 测量
 
