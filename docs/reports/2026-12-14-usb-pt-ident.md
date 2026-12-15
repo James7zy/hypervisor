@@ -139,7 +139,7 @@ VM2 with the USB disk lent by its node /dev/bus/usb/002/005: unplugged, the seco
 ## 已知缺口
 
 - **身份可以被冒充**（按设计）：抄了 idVendor、idProduct、bcdDevice 和 serial 的设备会被当成原设备借出。
-- **插回到别的物理端口**：不会借出。
+- ~~**插回到别的物理端口**：不会借出。~~ 已解决（按节点借出；按端口路径借出仍只看自己的端口），见[换口报告](2026-12-14-usb-pt-follow.md)。
 - **插回时 DM 主循环可能阻塞**：等 Service VM 的 generic driver probe 完成。
 - **SIGKILL 或崩溃时不交还接口**：同[归还报告](2026-12-14-usb-pt-rebind.md)。
 - **多接口设备的交还**：只在假 usbfs 上测过，gate 的 U 盘只有一个接口。
