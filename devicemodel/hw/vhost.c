@@ -101,7 +101,9 @@ void vhost_dev_stop(struct vhost_dev *v)
     for (unsigned q = 0; q < (unsigned)v->nvqs; q++) {
         struct vhost_vring_state base = { q, 0 };
 
-        (void)ioctl(v->fd, VHOST_GET_VRING_BASE, &base);
+        /* where vhost got to: a restart without a reset goes on from there */
+        if (ioctl(v->fd, VHOST_GET_VRING_BASE, &base) == 0 && v->running)
+            v->base->queues[q].last_avail = (uint16_t)base.num;
     }
     v->running = 0;
 }

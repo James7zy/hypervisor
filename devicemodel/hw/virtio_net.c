@@ -278,6 +278,10 @@ static void net_status(void *dev, uint64_t status)
     int rc;
 
     (void)dev;
+    if (net.vh.running && !(status & VIRTIO_CONFIG_S_DRIVER_OK)) {
+        vhost_stop();                   /* cleared without a reset */
+        return;
+    }
     rc = vhost_dev_start(&net.vh, status);
     for (unsigned q = 0; rc == 0 && q < 2; q++) {
         struct vhost_vring_file be = { q, net.tap };

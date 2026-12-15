@@ -34,7 +34,8 @@ int vhost_dev_kicks(struct vhost_dev *v);
  * up. 1: not now (nothing done), 0: given, negative errno: refused
  * (vhost_dev_stop() it). */
 int vhost_dev_start(struct vhost_dev *v, uint64_t status);
-/* Take the rings back (GET_VRING_BASE); after the backend's own stop. */
+/* Take the rings back (GET_VRING_BASE), keeping where vhost got to in
+ * each queue's last_avail; after the backend's own stop. */
 void vhost_dev_stop(struct vhost_dev *v);
 /* A notify of queue q that came as an io_req: on to vhost if it has the
  * rings. */

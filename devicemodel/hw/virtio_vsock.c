@@ -37,6 +37,10 @@ static void vsock_status(void *dev, uint64_t status)
     int on = 1, rc;
 
     (void)dev;
+    if (vs.vh.running && !(status & VIRTIO_CONFIG_S_DRIVER_OK)) {
+        vsock_stop();                   /* cleared without a reset */
+        return;
+    }
     rc = vhost_dev_start(&vs.vh, status);
     if (rc == 0 && ioctl(vs.vh.fd, VHOST_VSOCK_SET_RUNNING, &on) != 0)
         rc = -errno;
