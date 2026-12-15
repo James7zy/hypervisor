@@ -1459,6 +1459,112 @@ static void test_dev(void)
     vm[1].lc = lc;
 }
 
+/* An OP-TEE client that ran since it registered may have handed OP-TEE
+ * its RAM's PAs, which OP-TEE uses until VM_DESTROYED: while it is STARTED
+ * (paused), MEM_REGION refuses with EBUSY whatever would take a RAM page
+ * back or change it -- UNMAP, a MAP over it, a PROTECT that lowers it --
+ * and the tables are not touched. Its PCI MMIO window (an ivshmem BAR)
+ * stays free; a CREATED client (never run, or reset: OP-TEE forgot its
+ * last guest) is mapped as before, and so is a VM no longer a client. */
+static void stop2(struct vm *vm2)
+{
+    u64 ret = 0;
+
+    TEST_ASSERT(hypercall_dispatch(&vm[0], HC_VM_PAUSE, (const u64[]){ 2, 0, 0, 0, 0 }, &ret) == HC_OK);
+    for (u32 p = 0; p < NR_CPUS; p++)
+        vm2->pause_ack[p] = vm2->pause_state;
+}
+
+static void test_mem_region_tee(void)
+{
+    struct vm *service = &vm[0], *vm2 = &vm[2];
+    const u64 rwx = (u64)(VM_MEM_R | VM_MEM_W | VM_MEM_X) << 2;
+    const u64 tee[5] = { 2, 0x0201, 2, HC_AFFINITY_TEE, 0 };
+    const u64 win[5] = { 2, 0x10000000ULL, 0x2F000000ULL, 0, 0 };
+    const u64 ram_map[5] = { 2, HC_MEM_OP_MAP | rwx, 0x40000000ULL, 0x40001000ULL, 0x2000ULL };
+    const u64 ram_unmap[5] = { 2, HC_MEM_OP_UNMAP, 0x40001000ULL, 0, 0x1000ULL };
+    const u64 edge_unmap[5] = { 2, HC_MEM_OP_UNMAP, 0x3FFFF000ULL, 0, 0x2000ULL };   /* its first page */
+    const u64 ram_over[5] = { 2, HC_MEM_OP_MAP | rwx, 0x40000000ULL, 0x40008000ULL, 0x1000ULL };
+    const u64 ram_ro[5] = { 2, HC_MEM_OP_PROTECT | ((u64)VM_MEM_R << 2), 0x40000000ULL, 0, 0x1000ULL };
+    const u64 bar_map[5] = { 2, HC_MEM_OP_MAP | rwx, 0x10100000ULL, 0x40002000ULL, 0x1000ULL };
+    const u64 bar_unmap[5] = { 2, HC_MEM_OP_UNMAP, 0x10100000ULL, 0, 0x1000ULL };
+    const u64 g[5] = { 2, 0, 0, 0, 0 };
+    u64 ret = 0;
+
+    mem_region_rc = 0;
+    tee_rc = VM_LC_OK;
+    vm2->lc = VM_LC_EMPTY;
+    TEST_ASSERT(hypercall_dispatch(service, HC_VM_CREATE, g, &ret) == HC_OK);
+    TEST_ASSERT(hypercall_dispatch(service, HC_VM_SET_MMIO_WINDOW, win, &ret) == HC_OK);
+    TEST_ASSERT(hypercall_dispatch(service, HC_VM_SET_AFFINITY, tee, &ret) == HC_OK && vm2->config->tee);
+    /* CREATED: the device model maps its RAM after the affinity */
+    TEST_ASSERT(hypercall_dispatch(service, HC_VM_MEM_REGION, ram_map, &ret) == HC_OK);
+    TEST_ASSERT(hypercall_dispatch(service, HC_VM_START, g, &ret) == HC_OK);
+    stop2(vm2);
+    /* started, paused and quiesced: RAM refused, nothing reaches the tables */
+    mem_log_n = 0;
+    iommu_call = 0;
+    TEST_ASSERT(hypercall_dispatch(service, HC_VM_MEM_REGION, ram_unmap, &ret) == HC_EBUSY);
+    TEST_ASSERT(hypercall_dispatch(service, HC_VM_MEM_REGION, edge_unmap, &ret) == HC_EBUSY);
+    TEST_ASSERT(hypercall_dispatch(service, HC_VM_MEM_REGION, ram_over, &ret) == HC_EBUSY);
+    TEST_ASSERT(hypercall_dispatch(service, HC_VM_MEM_REGION, ram_ro, &ret) == HC_EBUSY);
+    TEST_ASSERT(mem_log_n == 0 && iommu_call == 0);
+    /* its BAR moves as before */
+    TEST_ASSERT(hypercall_dispatch(service, HC_VM_MEM_REGION, bar_map, &ret) == HC_OK);
+    TEST_ASSERT(hypercall_dispatch(service, HC_VM_MEM_REGION, bar_unmap, &ret) == HC_OK);
+    TEST_ASSERT(mem_log_n == 2 && iommu_call == 'u' && iommu_ipa == 0x10100000ULL);
+    /* the window's edges: its last page is RAM, so is a range that wraps
+     * onto it; the pages either side of it are not */
+    mem_log_n = 0;
+    TEST_ASSERT(hypercall_dispatch(service, HC_VM_MEM_REGION,
+                                   (const u64[]){ 2, HC_MEM_OP_UNMAP, 0x400FF000ULL, 0, 0x1000ULL }, &ret)
+                == HC_EBUSY);
+    TEST_ASSERT(hypercall_dispatch(service, HC_VM_MEM_REGION,
+                                   (const u64[]){ 2, HC_MEM_OP_UNMAP, 0xFFFFFFFFFFFFF000ULL, 0, 0x40002000ULL },
+                                   &ret) == HC_EBUSY);
+    TEST_ASSERT(mem_log_n == 0);
+    TEST_ASSERT(hypercall_dispatch(service, HC_VM_MEM_REGION,
+                                   (const u64[]){ 2, HC_MEM_OP_UNMAP, 0x3FFFF000ULL, 0, 0x1000ULL }, &ret)
+                == HC_OK);
+    TEST_ASSERT(hypercall_dispatch(service, HC_VM_MEM_REGION,
+                                   (const u64[]){ 2, HC_MEM_OP_UNMAP, 0x40100000ULL, 0, 0x1000ULL }, &ret)
+                == HC_OK);
+    TEST_ASSERT(mem_log_n == 2);
+    /* reset: CREATED, OP-TEE's partition renewed -- RAM free until it runs */
+    vm2->vcpu[0].launched = true;
+    TEST_ASSERT(hypercall_dispatch(service, HC_VM_RESET, g, &ret) == HC_OK && vm2->lc == VM_LC_CREATED);
+    TEST_ASSERT(vm2->config->tee);
+    TEST_ASSERT(hypercall_dispatch(service, HC_VM_MEM_REGION, ram_unmap, &ret) == HC_OK);
+    TEST_ASSERT(hypercall_dispatch(service, HC_VM_MEM_REGION,
+                                   (const u64[]){ 2, HC_MEM_OP_MAP | rwx, 0x40001000ULL, 0x40001000ULL,
+                                                  0x1000ULL }, &ret) == HC_OK);
+    /* the TEE let go: started again, its RAM is the device model's to edit */
+    TEST_ASSERT(hypercall_dispatch(service, HC_VM_SET_AFFINITY,
+                                   (const u64[]){ 2, 0x0201, 2, 0, 0 }, &ret) == HC_OK && !vm2->config->tee);
+    TEST_ASSERT(hypercall_dispatch(service, HC_VM_START, g, &ret) == HC_OK);
+    stop2(vm2);
+    TEST_ASSERT(hypercall_dispatch(service, HC_VM_MEM_REGION, ram_unmap, &ret) == HC_OK);
+    TEST_ASSERT(hypercall_dispatch(service, HC_VM_MEM_REGION, ram_ro, &ret) == HC_OK);
+    /* a client again, then destroyed (its slot EMPTY) and created anew:
+     * not a client, nothing refused */
+    TEST_ASSERT(hypercall_dispatch(service, HC_VM_RESUME, g, &ret) == HC_OK);
+    vm2->lc = VM_LC_EMPTY;
+    TEST_ASSERT(hypercall_dispatch(service, HC_VM_CREATE, g, &ret) == HC_OK);
+    TEST_ASSERT(hypercall_dispatch(service, HC_VM_SET_AFFINITY, tee, &ret) == HC_OK);
+    TEST_ASSERT(hypercall_dispatch(service, HC_VM_START, g, &ret) == HC_OK);
+    stop2(vm2);
+    TEST_ASSERT(hypercall_dispatch(service, HC_VM_MEM_REGION, ram_unmap, &ret) == HC_EBUSY);
+    TEST_ASSERT(hypercall_dispatch(service, HC_VM_RESUME, g, &ret) == HC_OK);
+    vm2->lc = VM_LC_EMPTY;
+    TEST_ASSERT(hypercall_dispatch(service, HC_VM_CREATE, g, &ret) == HC_OK && !vm2->config->tee);
+    TEST_ASSERT(hypercall_dispatch(service, HC_VM_SET_AFFINITY,
+                                   (const u64[]){ 2, 0x0201, 2, 0, 0 }, &ret) == HC_OK);
+    TEST_ASSERT(hypercall_dispatch(service, HC_VM_START, g, &ret) == HC_OK);
+    stop2(vm2);
+    TEST_ASSERT(hypercall_dispatch(service, HC_VM_MEM_REGION, ram_unmap, &ret) == HC_OK);
+    TEST_ASSERT(hypercall_dispatch(service, HC_VM_RESUME, g, &ret) == HC_OK);   /* running again */
+}
+
 int main(void)
 {
     test_ids();
@@ -1482,6 +1588,7 @@ int main(void)
     test_vm_set_affinity();
     test_vm_tee();
     test_mmio_window();
+    test_mem_region_tee();
     test_unknown();
 
     printf("hypercall %s (%d assertions)\n",
