@@ -152,8 +152,9 @@ int vm_set_affinity(struct vm *m, const u8 pcpu[VCPUS_PER_VM], u32 n, bool rt, b
     rc = (m->lc != VM_LC_CREATED || (pmu && (!rt || !vm_arch_pmu_ok()))) ? VM_LC_EINVAL :
          affinity_check(m, pcpu, n, rt);
     /* last: a TEE that took the client must not be left with it by a
-     * refusal of ours; nothing asked of a VM that is not and stays not one */
-    if (rc == VM_LC_OK && (tee || m->config->tee))
+     * refusal of ours; asked only of a change, so a client set again is
+     * not registered (nor reported) twice */
+    if (rc == VM_LC_OK && tee != m->config->tee)
         rc = vm_arch_tee(m, tee);
     if (rc == VM_LC_OK) {
         for (u32 i = 0; i < (u32)VCPUS_PER_VM; i++)

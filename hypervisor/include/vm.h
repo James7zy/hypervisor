@@ -217,8 +217,8 @@ int  vm_start(struct vm *m);
  * n out of range, a pCPU out of range, real-time naming one pCPU twice, or
  * the PMU without real-time or without a PMU (vm_arch_pmu_ok); VM_LC_EBUSY: a pCPU of the Service VM or of a real-time VM,
  * or (real-time) one any other VM is affined to. tee (vm_config.tee): the
- * VM a TEE client, asked of vm_arch_tee last, whose refusal is the call's;
- * a refused call changes nothing. */
+ * VM a TEE client, asked of vm_arch_tee last and only when it changes,
+ * whose refusal is the call's; a refused call changes nothing. */
 int  vm_set_affinity(struct vm *m, const u8 pcpu[VCPUS_PER_VM], u32 n, bool rt, bool pmu, bool tee);
 /* m (CREATED, post-launched) becomes a TEE client (on) or stops being one,
  * under m->lc_lock. on: VM_LC_OK, VM_LC_EINVAL (no TEE) or VM_LC_ENOSPC (the
