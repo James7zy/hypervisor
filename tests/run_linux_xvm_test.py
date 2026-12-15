@@ -44,7 +44,8 @@ SCHED_PICKS = ("{bb}od -An -tx4 -v {f} | {bb}awk 'NR%2==1{{id=$3;cpu=$4}} "
                "NR%2==0&&id==\"00000020\"{{print substr(cpu,1,2),$1,$3}}' | {bb}sort | {bb}uniq -c")
 SCHED_PREEMPTED = 0x100     # hypervisor/include/trace.h TRACE_SCHED_PREEMPTED
 VM2_ARGS = "earlycon=pl011,0x9000000 console=ttyAMA0 nokaslr hv.vm=2"     # the DM's --bootargs
-# The Service VM's USB disk (QEMU's usb-storage, 46f4:0001): its backing
+# The Service VM's USB disk (QEMU's usb-storage, 46f4:0001, serial
+# hyper-usb-one at every plug, so the same disk on any port): its backing
 # file, which the Makefile fills with `seq -w 0 999999` cut to 4 MiB
 # before QEMU starts, and what VM2 writes over it at 1 MiB.
 USBDISK_SIZE = 4 << 20
@@ -1857,7 +1858,8 @@ def run(log):
         qmp6.call("blockdev-add", {"driver": "raw", "node-name": "usbdisk2",
                                    "file": {"driver": "file", "filename": str(disk)}})
         qmp6.call("device_add", {"driver": "usb-storage", "bus": "usb-bus.0", "port": "2",
-                                 "drive": "usbdisk2", "id": "usbstick2"})
+                                 "drive": "usbdisk2", "id": "usbstick2",
+                                 "serial": "hyper-usb-one"})
         # hub_port_init's line, at every enumeration (not the "New USB
         # device found" one: CONFIG_USB_ANNOUNCE_NEW_DEVICES is off)
         new6n = "new SuperSpeed USB device number"
@@ -1913,7 +1915,8 @@ def run(log):
         qmp6.call("blockdev-add", {"driver": "raw", "node-name": "usbdisk3",
                                    "file": {"driver": "file", "filename": str(disk)}})
         qmp6.call("device_add", {"driver": "usb-storage", "bus": "usb-bus.0", "port": "2",
-                                 "drive": "usbdisk3", "id": "usbstick3"})
+                                 "drive": "usbdisk3", "id": "usbstick3",
+                                 "serial": "hyper-usb-one"})
         plug7 = q.command(f"for i in $(seq 30); do dmesg | grep -q '{new6n}' && [ -b /dev/sda ] && break; sleep 1; "
                           f"done; dmesg | grep '{new6n}'; [ -b /dev/sda ] && echo sda-there; true", timeout=60)
         assert new6n in plug7 and "sda-there" in plug7.split(), (plug7, disk_log(), dm6_tail())
@@ -2021,7 +2024,8 @@ def run(log):
         qmp6.call("blockdev-add", {"driver": "raw", "node-name": "usbdisk4",
                                    "file": {"driver": "file", "filename": str(disk)}})
         qmp6.call("device_add", {"driver": "usb-storage", "bus": "usb-bus.0", "port": "2",
-                                 "drive": "usbdisk4", "id": "usbstick4"})
+                                 "drive": "usbdisk4", "id": "usbstick4",
+                                 "serial": "hyper-usb-one"})
         back9 = q.command(f"for i in $(seq 30); do [ $(dmesg | grep -c '{new6n}') -ge 2 ] && [ -b /dev/sda ] && "
                           f"break; sleep 1; done; echo N: $(dmesg | grep -c '{new6n}'); "
                           "[ -b /dev/sda ] && echo sda-back; true", timeout=60)
@@ -2046,6 +2050,73 @@ def run(log):
               f"port stayed empty and the Service VM kept it unclaimed; the first disk plugged in "
               f"again was lent, VM2 enumerated it and read both patterns; powered off, the Service VM's "
               f"keyboard still on usbhid", flush=True)
+        # Lent by its usbfs node, the disk follows itself to another port:
+        # unplugged (usbstick4) and plugged in on QEMU port 4 (usbstick5,
+        # on a new drive node), a SuperSpeed port as its own, with its
+        # serial hyper-usb-one (not QEMU's default one: made from the port,
+        # and too long to give back, as usb-storage's serial is also its
+        # SCSI disk's device_id, at most 20 characters). The DM lends it
+        # from its new port ("now on"), and VM2 enumerates it anew on its
+        # same port and reads both patterns.
+        node10 = [l[3:].split() for l in q.command(find6).splitlines() if l.startswith("N: ")]
+        assert len(node10) == 1 and node10[0][2] == port6, node10
+        node10 = node10[0][0]
+        q.command(f"/hyper-dm --vmid 2 --kernel /vm2/Image --ramdisk /vm2/initrd.cpio.gz --bootargs '{VM2_ARGS}' "
+                  f"--vusb-pt {node10} --cpu_affinity 3,2 > /tmp/dm10.log 2>&1 & echo $! > /tmp/dm10.pid")
+        vm2_shell(q)
+        sda10 = q.command(mods6 + " && for i in $(seq 30); do [ -b /dev/sda ] && break; sleep 1; done; "
+                          f"echo N: $(dmesg | grep -c '{new6n}'); [ -b /dev/sda ] && echo sda-there; true",
+                          timeout=60)
+        assert "N: 1" in sda10.splitlines() and "sda-there" in sda10.split(), (sda10, disk_log())
+
+        def dm10_tail():
+            q.focus(0)
+            t = q.command("tail -20 /tmp/dm10.log; true")
+            q.focus(2)
+            return t
+        qmp6.call("device_del", {"id": "usbstick4"})
+        gone10 = q.command("for i in $(seq 20); do dmesg | grep -q 'USB disconnect' && [ ! -b /dev/sda ] && break; "
+                           "sleep 1; done; dmesg | grep 'USB disconnect'; [ -b /dev/sda ] && echo sda-held; true",
+                           timeout=40)
+        assert "USB disconnect" in gone10 and "sda-held" not in gone10, (gone10, disk_log(), dm10_tail())
+        qmp6.call("blockdev-add", {"driver": "raw", "node-name": "usbdisk5",
+                                   "file": {"driver": "file", "filename": str(disk)}})
+        qmp6.call("device_add", {"driver": "usb-storage", "bus": "usb-bus.0", "port": "4",
+                                 "drive": "usbdisk5", "id": "usbstick5",
+                                 "serial": "hyper-usb-one"})
+        q.focus(0)
+        moved10 = q.command(f"for i in $(seq 20); do grep -q '^dm: usb-pt {port6} now on ' /tmp/dm10.log && break; "
+                            "sleep 1; done; " + find6, timeout=40)
+        port10 = [l[3:].split() for l in moved10.splitlines() if l.startswith("N: ")]
+        # on the same root hub (SuperSpeed), another port
+        assert len(port10) == 1 and port10[0][1] == "5000" and port10[0][2] != port6 and \
+            re.fullmatch(r"\d+-\d+(\.\d+)*", port10[0][2]), (port10, dm10_tail())
+        port10 = port10[0][2]
+        q.focus(2)
+        back10 = q.command(f"for i in $(seq 30); do [ $(dmesg | grep -c '{new6n}') -ge 2 ] && [ -b /dev/sda ] && "
+                           f"break; sleep 1; done; echo N: $(dmesg | grep -c '{new6n}'); "
+                           "[ -b /dev/sda ] && echo sda-back; true", timeout=60)
+        assert "N: 2" in back10.splitlines() and "sda-back" in back10.split(), (back10, disk_log(), dm10_tail())
+        rd10 = disk_io("dd if=/dev/sda bs=64k count=4 | md5sum && dd if=/dev/sda bs=64k skip=16 count=4 | md5sum")
+        assert rd10[0] == "rc=0" and hashlib.md5(USBDISK_SEQ[:256 * 1024]).hexdigest() in rd10 and new6 in rd10, \
+            (rd10, disk_log(), dm10_tail())
+        q.send("poweroff -f\n")
+        q.wait(r"^\[hv\] PSCI: VM2 SYSTEM_OFF - stopping all vCPUs\n", 30)
+        q.focus(0)
+        dm10 = q.command("wait $(cat /tmp/dm10.pid); echo rc=$?; cat /tmp/dm10.log; "
+                         "echo D: $(basename $(readlink /sys/bus/usb/devices/1-1:1.0/driver))", timeout=30).splitlines()
+        assert "rc=0" in dm10 and f"dm: vm2 usb {node10} on port 3" in dm10 and "dm: vm2 destroyed" in dm10 and \
+            "D: usbhid" in dm10, dm10
+        # gone from its port, now on the new one (once), back on there
+        now10 = f"dm: usb-pt {port6} now on {port10}"
+        assert re.search(rf"^dm: usb-pt {re.escape(port6)} gone$.*^{re.escape(now10)}$.*"
+                         rf"^dm: usb-pt {re.escape(port10)} back on " + re.escape(node10.rsplit("/", 1)[0]) +
+                         r"/\d{3}$", "\n".join(dm10), re.M | re.S) and \
+            dm10.count(now10) == 1, ("no gone/now on/back lines", dm10)
+        print(f"VM2 with the USB disk lent by its node {node10}: unplugged from {port6} and plugged in on "
+              f"{port10} (QMP device_add port 4, its serial kept): the DM lent it from there "
+              f"('{now10}'), VM2 enumerated it anew on its same port and read both patterns; powered "
+              f"off, the Service VM's keyboard still on usbhid", flush=True)
         # the hypervisor scanned the PCIe bus and placed the
         # edu's BAR; the Service VM's PCI bus holds its own function only
         # (BOARD_SERVICE_PT, the qemu-xhci) -- nothing of the edu it gives away.

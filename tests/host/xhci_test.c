@@ -958,8 +958,10 @@ int bind(int fd, const struct sockaddr *a, socklen_t len)
 
 /* sysfs files, as a lent port path reads them: the root hubs' speeds
  * (bus 1 high speed, 2 and 3 SuperSpeed), and port 2-3.4's device, on
- * node 002/004, its serial pt_serial (NULL: none); port 2-2 is empty. An
- * open of one is a pipe holding its value; of any other, ENOENT. */
+ * node 002/004, its serial pt_serial (NULL: none); port 2-2 is empty.
+ * Ports 2-4 (SuperSpeed) and 1-3 (high speed) as a device lent by node
+ * that comes back there reads them: its speed and serial. An open of one
+ * is a pipe holding its value; of any other, ENOENT. */
 static const char *const sysfs[][2] = {
     { "/sys/bus/usb/devices/usb1/speed", "480\n" },
     { "/sys/bus/usb/devices/usb2/speed", "5000\n" },
@@ -967,8 +969,13 @@ static const char *const sysfs[][2] = {
     { "/sys/bus/usb/devices/2-3.4/busnum", "2\n" },
     { "/sys/bus/usb/devices/2-3.4/devnum", "4\n" },
     { "/sys/bus/usb/devices/2-3.4/serial", NULL },
+    { "/sys/bus/usb/devices/2-4/speed", "5000\n" },
+    { "/sys/bus/usb/devices/2-4/serial", NULL },
+    { "/sys/bus/usb/devices/1-3/speed", "480\n" },
+    { "/sys/bus/usb/devices/1-3/serial", NULL },
 };
 static const char *pt_serial;
+static int pt_serial34_gone;                    /* set: 2-3.4's device unplugged, its serial file gone */
 static int sys_nopen, sys_heard = -1;           /* nl_nsock when a busnum was last opened */
 
 static int sys_open(const char *path)
@@ -979,7 +986,8 @@ static int sys_open(const char *path)
     if (strstr(path, "/busnum") != NULL)
         sys_heard = nl_nsock;
     for (unsigned k = 0; k < sizeof(sysfs) / sizeof(sysfs[0]); k++) {
-        const char *v = sysfs[k][1] != NULL ? sysfs[k][1] : pt_serial;
+        const char *v = sysfs[k][1] != NULL ? sysfs[k][1] :
+                        pt_serial34_gone && strstr(path, "/2-3.4/") != NULL ? NULL : pt_serial;
         size_t n;
 
         if (strcmp(path, sysfs[k][0]) != 0 || v == NULL)
@@ -1968,6 +1976,9 @@ static void pt_release(void)
 
 /* The lent device's port, as sysfs and the kernel's uevents name it. */
 #define PT_DEVPATH "/devices/platform/4c000000.pcie/pci0000:00/0000:00:02.0/usb2/2-3/2-3.4"
+#define PT_DEVPATH21 "/devices/platform/4c000000.pcie/pci0000:00/0000:00:02.0/usb2/2-1"
+#define PT_DEVPATH24 "/devices/platform/4c000000.pcie/pci0000:00/0000:00:02.0/usb2/2-4"
+#define PT_DEVPATH13 "/devices/platform/4c000000.pcie/pci0000:00/0000:00:02.0/usb1/1-3"
 
 static int kv(char *m, int n, const char *k, const char *v)
 {
@@ -1977,6 +1988,8 @@ static int kv(char *m, int n, const char *k, const char *v)
 /* A uevent as the kernel multicasts it -- "<action>@<devpath>", then
  * KEY=VALUE each NUL-ended, DEVNAME left out when NULL -- its first
  * `cut` bytes (0: all) on the socket, and the DM's loop calls back. */
+static const char *nl_product = "46f4/1/0";   /* its PRODUCT */
+
 static void uevent(const char *action, const char *devpath, const char *subsys, const char *devtype,
                    const char *devname, int cut)
 {
@@ -1991,7 +2004,7 @@ static void uevent(const char *action, const char *devpath, const char *subsys, 
     if (devname != NULL)
         n = kv(m, n, "DEVNAME=", devname);
     n = kv(m, n, "DEVTYPE=", devtype);
-    n = kv(m, n, "PRODUCT=", "46f4/1/0");
+    n = kv(m, n, "PRODUCT=", nl_product);
     n = kv(m, n, "TYPE=", "0/0/0");
     n = kv(m, n, "BUSNUM=", "002");
     n = kv(m, n, "DEVNUM=", "004");
@@ -2314,6 +2327,249 @@ static void pt_ident(void)
     unlink(path2);
 }
 
+/* A device lent by its node comes back on another port. A usb_device
+ * add or bind on a port path (a root hub's is none: not opened) whose
+ * PRODUCT is its own opens its node and reads its identity there, the
+ * serial the new port's (its old port's is gone with it); another
+ * PRODUCT is not opened; another device opened (its serial another) is
+ * closed again, usbfs asked nothing, nothing printed. The device itself:
+ * on a port of the other speed class (the new port's sysfs speed, 5000
+ * and up SuperSpeed) not lent, usbfs asked nothing, one line; on a port
+ * another lent device holds (here lent by that port path, absent; and
+ * once more after that one's return there failed) not lent, and that
+ * one is; else lent there as on its own port, its port now the new one
+ * -- one line before its back line, once lent (a lend that fails prints
+ * nothing and keeps the old port) -- for its next loss and return and
+ * for a lend of that port. Lent by its port path, a device on another
+ * port is not even opened. */
+static void pt_follow(void)
+{
+    static const struct {
+        int at;
+        uint8_t v;
+        const char *serial, *product;
+        int opened;
+    } other[] = {
+        { 8, 0x28, "hyper-usb-one\n", "628/1/0", 0 },     /* idVendor 0x0628 */
+        { -1, 0, "hyper-usb-two\n", "627/1/0", 1 },
+    };
+    static const struct pt_call both[] = {
+        { USBDEVFS_RELEASEINTERFACE, 0 }, { USBDEVFS_RELEASEINTERFACE, 1 },
+        { USBDEVFS_CONNECT, 0 }, { USBDEVFS_CONNECT, 1 },
+    };
+    char path[32], path2[32], path3[32];
+    struct usb_dev *w, *x, *v;
+    struct stat st;
+    int nadd, opens, out, fdn, n, k;
+    FILE *f;
+
+    /* lent by its node on 2-3.4, with a serial; unplugged */
+    pt_gone = 0;
+    pt_nfly = pt_ndone = 0;
+    pt_serial = "hyper-usb-one\n";
+    nl_product = "627/1/0";                     /* pt_desc's */
+    pt_file(path);
+    strcpy(pt_port, "2-3/2-3.4");
+    w = usb_pt_new(path);
+    strcpy(pt_port, "");
+    TEST_ASSERT(w != NULL && nl_cb != NULL);
+    if (w == NULL || nl_cb == NULL) {
+        pt_serial = NULL;
+        unlink(path);
+        return;
+    }
+    w->detach = on_detach;
+    w->attach = on_attach;
+    detached = attached = 0;
+    nadd = pt_nadd;
+    out = out_capture(&f);
+    pt_gone = 1;
+    pt_cb(pt_arg);
+    pt_gone = 0;
+    TEST_ASSERT(out_is(f, out, "dm: usb-pt 2-3.4 gone\n"));
+    TEST_ASSERT(detached == 1 && pt_on == 0);
+    unlink(path);
+    pt_serial34_gone = 1;
+    /* a root hub's add: not opened */
+    out = out_capture(&f);
+    pt_file(path2);
+    strcpy(nl_node, "bus/usb/002/001");
+    strcpy(nl_file, path2);
+    opens = nl_nopen;
+    uevent("add", "/devices/platform/4c000000.pcie/pci0000:00/0000:00:02.0/usb2", "usb", "usb_device",
+           "bus/usb/002/001", 0);
+    TEST_ASSERT(not_back(w, opens));
+    unlink(path2);
+    /* another device on 2-4: another idVendor, not opened; the same one
+     * with another serial, opened, closed; usbfs asked nothing */
+    strcpy(nl_node, "bus/usb/002/006");
+    for (k = 0; k < (int)(sizeof(other) / sizeof(other[0])); k++) {
+        pt_serial = other[k].serial;
+        nl_product = other[k].product;
+        pt_file_as(path2, other[k].at, other[k].v);
+        strcpy(nl_file, path2);
+        pt_claimed = pt_nclaim = 0;
+        pt_nlog = 0;
+        opens = nl_nopen;
+        fdn = dup(2);
+        close(fdn);
+        uevent("add", PT_DEVPATH24, "usb", "usb_device", "bus/usb/002/006", 0);
+        TEST_ASSERT((n = dup(2)) == fdn);
+        close(n);
+        TEST_ASSERT(pt_nclaim == 0 && pt_nlog == 0 && pt_nadd == nadd && not_back(w, opens + other[k].opened));
+        unlink(path2);
+    }
+    nl_product = "627/1/0";
+    TEST_ASSERT(out_is(f, out, ""));
+    /* itself on 1-3, high speed: not lent, closed, usbfs asked nothing */
+    pt_serial = "hyper-usb-one\n";
+    pt_file(path2);
+    strcpy(nl_node, "bus/usb/001/003");
+    strcpy(nl_file, path2);
+    pt_claimed = pt_nclaim = 0;
+    pt_nlog = 0;
+    opens = nl_nopen;
+    out = out_capture(&f);
+    fdn = dup(2);
+    close(fdn);
+    uevent("add", PT_DEVPATH13, "usb", "usb_device", "bus/usb/001/003", 0);
+    TEST_ASSERT((n = dup(2)) == fdn);
+    close(n);
+    TEST_ASSERT(pt_nclaim == 0 && pt_nlog == 0 && pt_nadd == nadd && not_back(w, opens + 1));
+    TEST_ASSERT(out_is(f, out, "dm: usb-pt 2-3.4 back on 1-3 at another speed, not lent\n"));
+    unlink(path2);
+    /* itself on 2-4: its add's lend fails (interface 1's claim refused),
+     * nothing printed; its bind lends it on its same DM source */
+    pt_file(path2);
+    strcpy(nl_node, "bus/usb/002/006");
+    strcpy(nl_file, path2);
+    pt_claimed = pt_nclaim = 0;
+    out = out_capture(&f);
+    pt_claim_err = 2;
+    uevent("add", PT_DEVPATH24, "usb", "usb_device", "bus/usb/002/006", 0);
+    pt_claim_err = 0;
+    TEST_ASSERT(out_is(f, out, ""));
+    TEST_ASSERT(attached == 0 && pt_nadd == nadd);
+    pt_claimed = pt_nclaim = 0;
+    out = out_capture(&f);
+    uevent("bind", PT_DEVPATH24, "usb", "usb_device", "bus/usb/002/006", 0);
+    back_on(w, 1, nadd);
+    TEST_ASSERT(out_is(f, out, "dm: usb-pt 2-3.4 now on 2-4\ndm: usb-pt 2-4 back on /dev/bus/usb/002/006\n"));
+    /* 2-4 is its port: lent again by that port path, refused */
+    if (attached == 1) {
+        errno = 0;
+        TEST_ASSERT(usb_pt_new("2-4") == NULL && errno == EBUSY);
+    }
+    /* unplugged and plugged in again there: as on any port of its own */
+    out = out_capture(&f);
+    pt_gone = 1;
+    pt_cb(pt_arg);
+    pt_gone = 0;
+    pt_nfly = pt_ndone = 0;
+    pt_file(path3);
+    strcpy(nl_node, "bus/usb/002/007");
+    strcpy(nl_file, path3);
+    pt_claimed = pt_nclaim = 0;
+    uevent("add", PT_DEVPATH24, "usb", "usb_device", "bus/usb/002/007", 0);
+    back_on(w, 2, nadd);
+    TEST_ASSERT(out_is(f, out, "dm: usb-pt 2-4 gone\ndm: usb-pt 2-4 back on /dev/bus/usb/002/007\n"));
+    TEST_ASSERT(detached == 2);
+    pt_nlog = 0;
+    usb_pt_release_all();
+    TEST_ASSERT(pt_nlog == 4 && log_is(both, 4, 0));
+    unlink(path2);
+    unlink(path3);
+    /* v lent by port path 2-4 (empty: absent), x by its node on 2-3.4;
+     * x unplugged, then itself on 2-4: v's lend there fails on the add,
+     * v lent on the bind, x not on either */
+    pt_serial34_gone = 0;
+    v = usb_pt_new("2-4");
+    pt_file(path);
+    strcpy(pt_port, "2-3/2-3.4");
+    x = usb_pt_new(path);
+    strcpy(pt_port, "");
+    TEST_ASSERT(x != NULL && v != NULL && v->absent);
+    if (x == NULL || v == NULL) {
+        pt_serial = NULL;
+        unlink(path);
+        return;
+    }
+    x->detach = v->detach = on_detach;
+    x->attach = v->attach = on_attach;
+    attached = 0;
+    out = out_capture(&f);
+    pt_gone = 1;
+    pt_cb(pt_arg);
+    pt_gone = 0;
+    unlink(path);
+    pt_file(path2);
+    TEST_ASSERT(stat(path2, &st) == 0);
+    pt_ino2 = st.st_ino;                        /* v's file, for its release */
+    strcpy(nl_node, "bus/usb/002/008");
+    strcpy(nl_file, path2);
+    pt_claimed = pt_nclaim = 0;
+    pt_claim_err = 2;
+    uevent("add", PT_DEVPATH24, "usb", "usb_device", "bus/usb/002/008", 0);
+    pt_claim_err = 0;
+    TEST_ASSERT(attached == 0 && pt_nclaim == 1);          /* v: interface 0 */
+    pt_claimed = pt_nclaim = 0;
+    uevent("bind", PT_DEVPATH24, "usb", "usb_device", "bus/usb/002/008", 0);
+    TEST_ASSERT(attached == 1 && attached_dev == v && pt_nclaim == 2);
+    TEST_ASSERT(out_is(f, out, "dm: usb-pt 2-3.4 gone\ndm: usb-pt 2-4 back on /dev/bus/usb/002/008\n"));
+    /* x itself back on 2-3.4 */
+    pt_file(path3);
+    strcpy(nl_node, "bus/usb/002/009");
+    strcpy(nl_file, path3);
+    pt_claimed = pt_nclaim = 0;
+    attached = 0;
+    out = out_capture(&f);
+    uevent("add", PT_DEVPATH, "usb", "usb_device", "bus/usb/002/009", 0);
+    TEST_ASSERT(attached == 1 && attached_dev == x && pt_nclaim == 2);
+    TEST_ASSERT(out_is(f, out, "dm: usb-pt 2-3.4 back on /dev/bus/usb/002/009\n"));
+    pt_nlog = 0;
+    usb_pt_release_all();
+    TEST_ASSERT(pt_nlog == 8);
+    pt_ino2 = 0;
+    unlink(path2);
+    unlink(path3);
+    /* lent by its port path 2-3.4 (node 002/004), unplugged: the device on
+     * 2-4 not opened; back on 2-3.4 */
+    pt_file(path);
+    strcpy(nl_node, "bus/usb/002/004");
+    strcpy(nl_file, path);
+    v = usb_pt_new("2-3.4");
+    TEST_ASSERT(v != NULL);
+    if (v == NULL) {
+        pt_serial = NULL;
+        unlink(path);
+        return;
+    }
+    v->detach = on_detach;
+    v->attach = on_attach;
+    attached = 0;
+    out = out_capture(&f);
+    pt_gone = 1;
+    pt_cb(pt_arg);
+    pt_gone = 0;
+    pt_file(path2);
+    strcpy(nl_node, "bus/usb/002/010");
+    strcpy(nl_file, path2);
+    pt_claimed = pt_nclaim = 0;
+    opens = nl_nopen;
+    uevent("add", PT_DEVPATH24, "usb", "usb_device", "bus/usb/002/010", 0);
+    TEST_ASSERT(not_back(v, opens) && pt_nclaim == 0);
+    uevent("add", PT_DEVPATH, "usb", "usb_device", "bus/usb/002/010", 0);
+    TEST_ASSERT(attached == 1 && attached_dev == v && pt_nclaim == 2);
+    TEST_ASSERT(out_is(f, out, "dm: usb-pt 2-3.4 gone\ndm: usb-pt 2-3.4 back on /dev/bus/usb/002/010\n"));
+    pt_nlog = 0;
+    usb_pt_release_all();
+    TEST_ASSERT(pt_nlog == 4);
+    pt_serial = NULL;
+    nl_product = "46f4/1/0";
+    unlink(path);
+    unlink(path2);
+}
+
 /* A lent device plugged in and on SuperSpeed port `port` (its PSC just
  * read), slot 1 free: the guest enumerates it anew -- port reset, Enable
  * Slot, Address Device -- and its control transfer reaches usbfs. */
@@ -2533,9 +2789,6 @@ static void free_ports(struct pci_vdev *d, struct pci_vdev *t)
     TEST_ASSERT(xhci_attach_free(t, &ss[0]) == 3 && xhci_attach_free(t, &ss[1]) == 4);
     TEST_ASSERT(xhci_attach_free(t, &ss[2]) == -EBUSY && ss[2].hc == NULL);
 }
-
-#define PT_DEVPATH21 "/devices/platform/4c000000.pcie/pci0000:00/0000:00:02.0/usb2/2-1"
-#define PT_DEVPATH24 "/devices/platform/4c000000.pcie/pci0000:00/0000:00:02.0/usb2/2-4"
 
 /* Two devices lent at once, on a controller of their own, as main.c
  * lends two --vusb-pt: a, there (its usbfs node; port 2-1), then b, not
@@ -3267,6 +3520,7 @@ int main(void)
     pt_release();
     pt_replug();
     pt_ident();
+    pt_follow();
     /* chained TDs: a controller of their own, its four ports free */
     init_pci(&ctx, GUEST_PCI_MMIO, GUEST_PCI_MMIO_END);
     TEST_ASSERT(pci_emul_add(&ctx, 3, &pci_ops_xhci, NULL, &d) == 0);

@@ -2314,7 +2314,8 @@ LINUX_BUILD_DIR ?= build/test-linux
 # The Service VM's qemu-xhci (board.h BOARD_SERVICE_PT) and its USB
 # keyboard, behind the port at 00:0d.0 (INTx line 36, which no lent function
 # uses): host 08:00.0; and a USB disk on it, SuperSpeed (its USB 3 bus),
-# whose 4 MiB backing file linux-gate-images fills with a known pattern;
+# serial hyper-usb-one (as at every plug of it), whose 4 MiB backing file
+# linux-gate-images fills with a known pattern;
 # the gate lends it by its port path, unplugs it under the guest it is lent
 # to (QMP device_del usbstick) and plugs it in again on its port (usbstick2;
 # port=2: QEMU's first free port then is another), then unplugs it again and
@@ -2322,7 +2323,9 @@ LINUX_BUILD_DIR ?= build/test-linux
 # USB disk on port 3 (usbstickb, serial hyper-usb-two), 1 MiB of its own
 # pattern: the gate lends both disks to one DM; then unplugs it, lends the
 # first by its usbfs node, unplugs that (usbstick3), plugs the second in on
-# port 2 (usbstickb2), which the DM refuses, and the first again (usbstick4).
+# port 2 (usbstickb2), which the DM refuses, and the first again (usbstick4);
+# lent by node once more, the first is unplugged and plugged in on port 4
+# (usbstick5), where the DM lends it from.
 LINUX_USBDISK   := $(LINUX_BUILD_DIR)/usbdisk.img
 LINUX_USBDISK2  := $(LINUX_BUILD_DIR)/usbdisk2.img
 LINUX_QEMU_ARGS := -machine iommu=smmuv3,highmem-ecam=off -device edu,addr=2,dma_mask=0xffffffff \
@@ -2337,7 +2340,7 @@ LINUX_QEMU_ARGS := -machine iommu=smmuv3,highmem-ecam=off -device edu,addr=2,dma
                    -device pcie-root-port,id=rpd,addr=d,chassis=13 -device qemu-xhci,bus=rpd \
                    -device usb-kbd,bus=usb-bus.0 \
                    -drive if=none,id=usbdisk,format=raw,file=$(LINUX_USBDISK) \
-                   -device usb-storage,bus=usb-bus.0,port=2,drive=usbdisk,id=usbstick \
+                   -device usb-storage,bus=usb-bus.0,port=2,drive=usbdisk,id=usbstick,serial=hyper-usb-one \
                    -drive if=none,id=usbdiskb,format=raw,file=$(LINUX_USBDISK2) \
                    -device usb-storage,bus=usb-bus.0,port=3,drive=usbdiskb,id=usbstickb,serial=hyper-usb-two
 LINUX_GATE_ENV  := HYPERVISOR_ELF=$(LINUX_BUILD_DIR)/hypervisor.elf \
