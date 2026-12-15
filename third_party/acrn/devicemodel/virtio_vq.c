@@ -41,7 +41,9 @@
  *    upstream re-read `len` after validating the mapping (a guest could
  *    then make the device touch memory past the checked range);
  *  - an indirect descriptor is refused unless INDIRECT_DESC was negotiated,
- *    not merely offered (upstream checks device_caps).
+ *    not merely offered (upstream checks device_caps);
+ *  - a chain it refuses (-1) puts the device in NEEDS_RESET (virtio 1.x
+ *    2.1.2): upstream's body is vq_parsechain(), vq_getchain() wraps it.
  */
 #include <stdatomic.h>
 #include <stdio.h>
@@ -105,8 +107,8 @@ _vq_snap(volatile const struct vring_desc *vd)
  * If some descriptor(s) are invalid, this prints a diagnostic message
  * and returns -1.  If no descriptors are ready now it simply returns 0.
  */
-int
-vq_getchain(struct virtio_vq_info *vq, uint16_t *pidx,
+static int
+vq_parsechain(struct virtio_vq_info *vq, uint16_t *pidx,
 	    struct iovec *iov, int n_iov, uint16_t *flags)
 {
 	int i;
@@ -224,6 +226,24 @@ loopy:
 	fprintf(stderr, "%s: descriptor loop? count > %d - driver confused?\n",
 	    name, i);
 	return -1;
+}
+
+/*
+ * vq_parsechain(), and a refused chain puts the device in NEEDS_RESET.
+ * shortcut: a chain longer than the caller's iov[] (n_iov) is refused
+ * too, so it also needs a reset -- the devices' arrays cover what Linux
+ * posts (blk announces seg_max); give a device a bigger array if a real
+ * driver posts longer chains.
+ */
+int
+vq_getchain(struct virtio_vq_info *vq, uint16_t *pidx,
+	    struct iovec *iov, int n_iov, uint16_t *flags)
+{
+	int n = vq_parsechain(vq, pidx, iov, n_iov, flags);
+
+	if (n < 0)
+		virtio_needs_reset(vq->base);
+	return n;
 }
 
 /*

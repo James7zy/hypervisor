@@ -28,7 +28,8 @@
  *    sets unknown flags, is returned with used length 0 and nothing
  *    written or sent to the adapter. Upstream skipped such a chain without
  *    returning it, read the headers in place, and took the buffer's
- *    direction from the flag alone;
+ *    direction from the flag alone. A chain the ring code refuses (-1:
+ *    the device then needs a reset) stops the loop unanswered;
  *  - an address not on the list completes with VIRTIO_I2C_MSG_ERR without
  *    an ioctl (as upstream, now counted);
  *  - the used length counts the bytes written: the status, plus the
@@ -149,22 +150,21 @@ static void
 virtio_i2c_notify(void *base, struct virtio_vq_info *vq)
 {
 	struct iovec iov[3];
-	uint16_t idx, flags[3], before;
+	uint16_t idx, flags[3];
 	struct virtio_i2c_out_hdr h;
 	uint32_t used;
 	int n, status, fail_next = 0, any = 0;
 
 	(void)base;
 	while (vq_has_descs(vq)) {
-		before = vq->last_avail;
 		n = vq_getchain(vq, &idx, iov, 3, flags);
-		if (n < 1 && vq->last_avail == before)
-			break;		/* the ring itself is bad: no chain to return */
+		if (n < 1)
+			break;		/* refused: the device now needs a reset */
 		h.flags = 0;
 		used = 0;
 		status = virtio_i2c_proc(iov, flags, n, fail_next, &h, &used);
 		if (status < 0)
-			vi2c.refused++;	/* n = -1: over 3 descriptors, or outside RAM */
+			vi2c.refused++;
 		else
 			*(uint8_t *)iov[n - 1].iov_base = (uint8_t)status;
 		fail_next = (h.flags & VIRTIO_I2C_FLAGS_FAIL_NEXT) && status != VIRTIO_I2C_MSG_OK;

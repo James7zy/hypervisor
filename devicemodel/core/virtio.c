@@ -109,7 +109,8 @@ int virtio_vq_enable(struct virtio_base *base, struct virtio_vq_info *vq)
 
 int vq_has_descs(struct virtio_vq_info *vq)
 {
-    if (!vq_ring_ready(vq))
+    /* a device that needs a reset serves no ring until it */
+    if (!vq_ring_ready(vq) || (vq->base->status & VIRTIO_CONFIG_S_NEEDS_RESET))
         return 0;
     if (vq->avail->idx != vq->last_avail)
         return 1;
@@ -118,11 +119,9 @@ int vq_has_descs(struct virtio_vq_info *vq)
     /* 2.7.10: a chain the driver published before it reads avail_event
      * gets no kick, so the device looks again after writing it; the
      * fence orders that write before the read (the driver's mirror).
-     * shortcut: written only when the ring is found empty. A device loop
-     * that breaks on a malformed chain leaves avail_event stale and the
-     * driver may never kick again -- only a broken driver gets there;
-     * revisit if a well-behaved one stalls that way (write it in
-     * vq_endchains too, or when a loop gives up). */
+     * Written only when the ring is found empty: a loop that stops on a
+     * malformed chain leaves it stale, but that chain put the device in
+     * NEEDS_RESET (vq_getchain), so no kick is awaited before the reset. */
     VQ_AVAIL_EVENT_IDX(vq) = vq->last_avail;
     atomic_thread_fence(memory_order_seq_cst);
     return vq->avail->idx != vq->last_avail;

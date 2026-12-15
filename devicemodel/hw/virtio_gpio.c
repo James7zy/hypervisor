@@ -286,20 +286,19 @@ refuse:
 static void requests(struct virtio_vq_info *vq)
 {
     struct iovec iov[2];
-    uint16_t flags[2], idx, before;
+    uint16_t flags[2], idx;
     struct vgpio_request r;
     uint8_t *rsp;
     int n, any = 0;
 
     while (vq_has_descs(vq)) {
-        before = vq->last_avail;
         n = vq_getchain(vq, &idx, iov, 2, flags);
-        if (n < 1 && vq->last_avail == before)
-            break;              /* the ring itself is bad: no chain to return */
+        if (n < 1)
+            break;              /* refused: the device now needs a reset */
         any = 1;
         if (n != 2 || (flags[0] & VRING_DESC_F_WRITE) || iov[0].iov_len != sizeof(r) ||
             !(flags[1] & VRING_DESC_F_WRITE) || iov[1].iov_len != 2) {
-            g.malformed++;      /* n = -1: over 2 descriptors, or outside RAM */
+            g.malformed++;
             vq_relchain(vq, idx, 0);
             continue;
         }
@@ -318,14 +317,13 @@ static void requests(struct virtio_vq_info *vq)
 static void irq_buffers(struct virtio_vq_info *vq)
 {
     struct iovec iov[2];
-    uint16_t flags[2], idx, before, l;
+    uint16_t flags[2], idx, l;
     int n, any = 0;
 
     while (vq_has_descs(vq)) {
-        before = vq->last_avail;
         n = vq_getchain(vq, &idx, iov, 2, flags);
-        if (n < 1 && vq->last_avail == before)
-            break;
+        if (n < 1)
+            break;              /* refused: the device now needs a reset */
         if (n != 2 || (flags[0] & VRING_DESC_F_WRITE) || iov[0].iov_len != 2 ||
             !(flags[1] & VRING_DESC_F_WRITE) || iov[1].iov_len != 1) {
             g.malformed++;

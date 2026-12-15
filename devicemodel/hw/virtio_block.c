@@ -232,7 +232,7 @@ static void blk_qnotify(void *dev, struct virtio_vq_info *vq)
         n = vq_getchain(vq, &r->idx, r->iov, VTBLK_MAXIOV, r->flags);
         if (n < 0) {
             /* Already taken off the ring; nothing to answer (vq_getchain
-             * logged why). */
+             * logged why and put the device in NEEDS_RESET). */
             blk.errors++;
             break;
         }
