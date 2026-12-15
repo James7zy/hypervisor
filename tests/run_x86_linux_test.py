@@ -124,8 +124,11 @@ def self_test():
 # board's layout ends below 2.5 GB. pt=off, intremap=on and dma_mask as
 # test-x86's.
 # MSI-X: and an e1000e at 0:7.0 for its MSI-X vectors (no option ROM).
+# A second edu behind a PCIe root port at 0:8.0 (bus 1 by the firmware).
 PT_MACHINE = ["-M", "q35", "-m", "2560M", "-device", "amd-iommu,pt=off,intremap=on",
-              "-device", "edu,addr=6,dma_mask=0xffffffff", "-device", "e1000e,addr=7,romfile="]
+              "-device", "edu,addr=6,dma_mask=0xffffffff", "-device", "e1000e,addr=7,romfile=",
+              "-device", "pcie-root-port,id=rp8,addr=8,chassis=8",
+              "-device", "edu,bus=rp8,dma_mask=0xffffffff"]
 # intremap=on needs QEMU's I/O APIC in user space under KVM.
 VTD = {"q35": "q35,kernel-irqchip=split",
        "amd-iommu,pt=off,intremap=on": "intel-iommu,aw-bits=48,intremap=on"}

@@ -158,6 +158,7 @@ int main(void)
         TEST_ASSERT(guest_pt_intx(25U << 3, &h, &v) == -EINVAL);
         /* behind a root port: the hypervisor's to say (x86: MSI only) */
         TEST_ASSERT(guest_pt_intx(0x130, &h, &v) == -ENOENT);
+        TEST_ASSERT(guest_pt_intx(0x100, &h, &v) == -ENOENT);
     }
 
     /* Failures: missing, too big for its slot, not a bzImage, a working

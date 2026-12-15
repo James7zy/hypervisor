@@ -11,7 +11,9 @@ INTx counts growing on IO-APIC pins 16-19, ext2 data surviving a reboot,
 ping and TCP both ways over the NIC, its doorbells and interrupts through
 the HSM's ioeventfds and irqfd,
 the DM's reset-and-reload, its destroy on power-off, and console focus
-moving between VM0 and VM2. It reports VM2's boot time under TCG.
+moving between VM0 and VM2. It reports VM2's boot time under TCG. Real-time
+VM2s are given the host's edu, an e1000e and (AMD-Vi) an edu behind a
+PCIe root port.
 
 --vmx: the VMX backend under KVM (nested VMX), the same checks;
 on q35 with intel-iommu instead of AMD-Vi.
@@ -49,6 +51,11 @@ RT_DM = ("hyper-dm --vmid 2 --kernel /guest/bzImage --ramdisk /guest/initramfs.c
 RT_LSPCI = ["00:06.0 Class 00ff: 1234:11e8", "00:1e.0 Class 0880: 8086:25ab i6300ESB timer"]
 # MSI-X: another real-time VM2, given the e1000e (0:7.0).
 RT_DM_MSIX = RT_DM.replace("--pt 0x30", "--pt 0x38").replace("dm4", "dm5")
+# behind a root port: a real-time VM2 given the edu at 1:0.0 (the port is
+# 0:8.0), which it sees at the port's slot, 0:8.0, MSI only.
+RT_DM_PORT = RT_DM.replace("--pt 0x30", "--pt 0x100").replace("dm4", "dm6")
+EDU_PORT = "/sys/bus/pci/devices/0000:00:08.0"
+RT_PORT_LSPCI = ["00:08.0 Class 00ff: 1234:11e8", "00:1e.0 Class 0880: 8086:25ab i6300ESB timer"]
 EDU = "/sys/bus/pci/devices/0000:00:06.0"
 # pt DMA and INTx: VM2's edu copies through its own RAM and is refused the
 # Service VM's kernel (BOARD_LINUX_IMAGE_PA), each of its 4 transfers
@@ -194,11 +201,11 @@ def self_test():
     print("x86 DM parser self-test PASS")
 
 
-def edu_rw(q, val):
-    """VM2 reads 0:6.0's ID through configuration space, then its BAR0: the
+def edu_rw(q, val, edu=EDU):
+    """VM2 reads the edu's ID through configuration space, then its BAR0: the
     identification register and the liveness one (it answers ~val)."""
-    out = cmd(q, f"busybox od -An -tx4 -N4 {EDU}/config; /resource_peek {EDU}/resource0 4 0; "
-                 f"/resource_peek {EDU}/resource0 4 4 {val:#x}; /resource_peek {EDU}/resource0 4 4").split()
+    out = cmd(q, f"busybox od -An -tx4 -N4 {edu}/config; /resource_peek {edu}/resource0 4 0; "
+                 f"/resource_peek {edu}/resource0 4 4 {val:#x}; /resource_peek {edu}/resource0 4 4").split()
     assert out == ["11e81234", "0x10000ed", f"{~val & 0xffffffff:#x}"], out
     return out
 
@@ -534,6 +541,45 @@ def run(log, vmx=False):
         gone = [l for l in cmd(q, "/hsm_test 0 vmop pause 2; busybox sleep 1; /hsm_test 0 vmop destroy 2")
                 .splitlines() if l.startswith("HSM: ")]
         assert gone == ["HSM: vm0 pause rc 0", "HSM: vm0 destroy rc 0"], gone
+        # behind a root port (AMD-Vi; VT-d's multi-hop scopes come later):
+        # the hypervisor walked the firmware's bridge, takes 1:0.0 under a
+        # forwarding root port and shows it at the port's slot; its DMA and
+        # MSIs carry 1:0.0 (no alias through a PCIe port), and INTx is off.
+        port = None
+        if not vmx:
+            t6 = time.monotonic()
+            cmd(q, RT_DM_PORT)
+            boot_port = vm2_shell(q, t6, "[vm2] ")
+            pbar = re.findall(r"x86: PCI 1:0\.0 1234:11e8 -> VM2\nx86:   BAR0 mem (0x[0-9a-f]+) \+0x100000\n"
+                              r"x86:   seen by VM2 at 0:8\.0\n", q.transcript)
+            assert len(pbar) == 1, "no assignment behind the port logged"
+            lspci = sorted(cmd(q, "busybox lspci -k").strip().splitlines())
+            assert lspci == RT_PORT_LSPCI, lspci
+            res = cmd(q, f"busybox head -n1 {EDU_PORT}/resource").split()
+            assert int(res[0], 16) == int(pbar[0], 16), (res, pbar)     # GPA = HPA
+            edu_rw(q, 0x5a5aa5a5, EDU_PORT)
+            plines, pn = edu_msi(cmd(q, EDU_MSI, 30))
+            assert pn == 4 and plines[1:] == EDU_DMA_OK[1:] and \
+                plines[0].startswith("edu_dma: 0000:00:08.0 irq "), (plines, pn)
+            q.focus(0)
+            prompt(q)
+            dm6 = cmd(q, "p=$(cat /tmp/dm6.pid); kill $p; wait $p; echo rc=$?; cat /tmp/dm6.log", 30)
+            dm6 = [l for l in dm6.splitlines() if l.startswith("dm: ") or l.startswith("rc=")]
+            assert dm6[0] == "rc=0" and dm6[2:5] == [
+                "dm: vm2 affinity 3,2, real-time", "dm: vm2 device 0x100 assigned",
+                "dm: vm2 device 0x100 INTx: refused (Invalid argument), MSI only"] and \
+                dm6[-1] == "dm: vm2 real-time, left running", dm6
+            q.focus(2)
+            prompt(q)
+            q.send("busybox poweroff -f\n")
+            q.wait(rf"\[hv\] {name}: VM2 power-off \(S5\) - stopping all vCPUs\n", 30)
+            q.focus(0)
+            prompt(q)
+            gone = [l for l in cmd(q, "/hsm_test 0 vmop pause 2; busybox sleep 1; /hsm_test 0 vmop destroy 2")
+                    .splitlines() if l.startswith("HSM: ")]
+            assert gone == ["HSM: vm0 pause rc 0", "HSM: vm0 destroy rc 0"], gone
+            assert re.search(rf"\[hv\] {name}: VM2: PCI 1:0\.0 quiesced\n", q.transcript), "1:0.0 not quiesced"
+            port = (boot_port, pbar[0])
         assert not re.search(r"Kernel panic|\[hv\] BUG|parked|EXCEPTION", q.transcript), \
             "failure in log"
         print(f"real-time VM2 --pt 0x30: lspci {', '.join(l[:7] for l in RT_LSPCI)} only; "
@@ -548,6 +594,11 @@ def run(log, vmx=False):
               f"vectors each on its own ({mchips[0]}, rows {mrows}, remapped through "
               f"{'5 VT-d IRTEs' if vmx else 'its AMD-Vi interrupt table'}); vector 2 masked: not delivered, "
               f"PBA 0x4; unmasked: delivered once, PBA 0x0", flush=True)
+        if port is not None:
+            print(f"behind a root port: real-time VM2 --pt 0x100 (edu at 1:0.0, port 0:8.0), /init in "
+                  f"{port[0]:.0f} s; seen at 0:8.0 (lspci), BAR0 {port[1]} (GPA = HPA); DMA through its RAM "
+                  f"ok, 0x41000000 blocked, 4 MSIs remapped through its AMD-Vi interrupt table; INTx "
+                  f"refused, MSI only; quiesced at the destroy", flush=True)
         print("x86 DM PASS", flush=True)
     finally:
         q.close()

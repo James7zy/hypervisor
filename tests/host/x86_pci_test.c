@@ -11,6 +11,15 @@ int tests_failed;
 
 int printk(const char *fmt, ...) { (void)fmt; return 0; }
 
+/* the common code's configuration reads (linked with --wrap: the real
+ * one is port I/O): every bridge forwards (Memory Space, Bus Master). */
+u32 __wrap_pci_cfg_read(u16 bdf, u32 off, u32 size);
+u32 __wrap_pci_cfg_read(u16 bdf, u32 off, u32 size)
+{
+    (void)bdf; (void)size;
+    return off == 0x04U ? 6U : 0U;
+}
+
 static void test_bar_size(void)
 {
     TEST_ASSERT(pci_bar_size(0xFFF00000U, 0, false, false) == 0x100000U);   /* 32-bit, 1 MB */
@@ -179,11 +188,91 @@ static void test_dyn_check(void)
     TEST_ASSERT(pci_pt_check(cfg, 2, 1, d, 4) == PCI_PT_ELATE);
 }
 
+/* behind a bridge: only under a forwarding PCIe root port (the common
+ * pci_pt_upstream_ok); with none recorded above it, refused. */
+static void test_topology(void)
+{
+    struct pci_pdev d[1] = { { .bdf = PCI_BDF(1, 0, 0), .vendor = 0x1234, .device = 0x11e8,
+                               .bar = { { 0xFE800000U, 0x100000U, false } } } };
+
+    reset();
+    pci_n_pdevs = 0;
+    TEST_ASSERT(pci_pt_dyn_check(cfg, 2, 1, d, 1, PCI_BDF(1, 0, 0)) == PCI_PT_ETOPO);
+    cfg[1].arch.pt[0] = (struct x86_pt_dev){ PCI_BDF(1, 0, 0), 16, 0 };
+    TEST_ASSERT(pci_pt_check(cfg, 2, 1, d, 1) == PCI_PT_ETOPO);
+}
+
+/* behind a switch: x86 assigns one requester, so a function passes only
+ * if it is its own isolation group (pci_pt_group) -- every downstream
+ * port under its root port with ACS on; one directly below a root port
+ * always is. As arm64's pt_pci_test topology. */
+static void test_switch(void)
+{
+    static const struct pci_bar b1m[6] = { { 0xFE800000U, 0x100000U, false, false } };
+    struct pci_pdev *dn1 = &pci_pdevs[3];
+
+    pci_pdevs[0] = (struct pci_pdev){ .bdf = PCI_BDF(0, 8, 0), .cls = 0x0604, .sec = 1, .sub = 4,
+                                      .port = PCI_PORT_ROOT };
+    pci_pdevs[1] = (struct pci_pdev){ .bdf = PCI_BDF(1, 0, 0), .cls = 0x0604, .sec = 2, .sub = 4,
+                                      .port = PCI_PORT_UP };
+    pci_pdevs[2] = (struct pci_pdev){ .bdf = PCI_BDF(2, 0, 0), .cls = 0x0604, .sec = 3, .sub = 3,
+                                      .port = PCI_PORT_DOWN, .acs = true };
+    pci_pdevs[3] = (struct pci_pdev){ .bdf = PCI_BDF(2, 1, 0), .cls = 0x0604, .sec = 4, .sub = 4,
+                                      .port = PCI_PORT_DOWN };
+    pci_pdevs[4] = (struct pci_pdev){ .bdf = PCI_BDF(3, 0, 0), .cls = 0x00FF };
+    pci_pdevs[5] = (struct pci_pdev){ .bdf = PCI_BDF(4, 0, 0), .cls = 0x00FF };
+    pci_pdevs[6] = (struct pci_pdev){ .bdf = PCI_BDF(0, 9, 0), .cls = 0x0604, .sec = 5, .sub = 5,
+                                      .port = PCI_PORT_ROOT };
+    pci_pdevs[7] = (struct pci_pdev){ .bdf = PCI_BDF(5, 0, 0), .cls = 0x00FF };
+    __builtin_memcpy(pci_pdevs[4].bar, b1m, sizeof(b1m));
+    __builtin_memcpy(pci_pdevs[5].bar, b1m, sizeof(b1m));
+    pci_pdevs[5].bar[0].base = 0xFE900000U;
+    __builtin_memcpy(pci_pdevs[7].bar, b1m, sizeof(b1m));
+    pci_pdevs[7].bar[0].base = 0xFEA00000U;
+    pci_n_pdevs = 8;
+
+    /* 2:1.0 lacks ACS: both functions of the switch share one group. */
+    reset();
+    TEST_ASSERT(pci_pt_dyn_check(cfg, 2, 1, pci_pdevs, 8, PCI_BDF(3, 0, 0)) == PCI_PT_ETOPO);
+    TEST_ASSERT(pci_pt_dyn_check(cfg, 2, 1, pci_pdevs, 8, PCI_BDF(4, 0, 0)) == PCI_PT_ETOPO);
+    cfg[1].arch.pt[0] = (struct x86_pt_dev){ PCI_BDF(3, 0, 0), 16, 0 };
+    TEST_ASSERT(pci_pt_check(cfg, 2, 1, pci_pdevs, 8) == PCI_PT_ETOPO);
+    /* directly below another root port: alone, whatever the switch has */
+    TEST_ASSERT(pci_pt_dyn_check(cfg, 2, 0, pci_pdevs, 8, PCI_BDF(5, 0, 0)) == 0);
+    /* every downstream port with ACS: each function is its own group */
+    dn1->acs = true;
+    TEST_ASSERT(pci_pt_check(cfg, 2, 1, pci_pdevs, 8) == 0);
+    TEST_ASSERT(pci_pt_dyn_check(cfg, 2, 0, pci_pdevs, 8, PCI_BDF(4, 0, 0)) == 0);
+    pci_n_pdevs = 0;
+}
+
+/* where a VM sees a function (pci_pt_vbdf): on bus 0, at its own slot on
+ * the root bus, else at the slot of the bridge right above it, with its
+ * own function. */
+static void test_vbdf(void)
+{
+    const struct pci_pdev fn3 = { .bdf = PCI_BDF(1, 0, 3) }, top = { .bdf = PCI_BDF(0, 6, 2) },
+                          deep = { .bdf = PCI_BDF(2, 5, 1) };
+
+    pci_pdevs[0] = (struct pci_pdev){ .bdf = PCI_BDF(0, 8, 0), .cls = 0x0604, .sec = 1, .sub = 2,
+                                      .port = PCI_PORT_ROOT };
+    pci_pdevs[1] = (struct pci_pdev){ .bdf = PCI_BDF(1, 3, 0), .cls = 0x0604, .sec = 2, .sub = 2,
+                                      .port = PCI_PORT_DOWN };
+    pci_n_pdevs = 2;
+    TEST_ASSERT(pci_pt_vbdf(&fn3) == PCI_BDF(0, 8, 3));
+    TEST_ASSERT(pci_pt_vbdf(&top) == PCI_BDF(0, 6, 2));
+    TEST_ASSERT(pci_pt_vbdf(&deep) == PCI_BDF(0, 3, 1));   /* the bridge right above */
+    pci_n_pdevs = 0;
+}
+
 int main(void)
 {
     test_bar_size();
     test_pt_check();
     test_dyn_check();
+    test_topology();
+    test_vbdf();
+    test_switch();
     printf("x86_pci %s (%d assertions)\n", tests_failed ? "FAIL" : "PASS", tests_run);
     return tests_failed != 0;
 }
