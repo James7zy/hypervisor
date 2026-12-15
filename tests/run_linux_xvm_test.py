@@ -1835,6 +1835,33 @@ def run(log):
         assert "dm-alive" in svm6.split(), svm6
         q.focus(2)
         assert q.command("echo vm2-alive").split() == ["vm2-alive"]
+
+        def dm6_tail():
+            q.focus(0)
+            t = q.command("tail -20 /tmp/dm6.log; true")
+            q.focus(2)
+            return t
+        # Plugged in again on the same port: a new drive node on the same
+        # backing file, the disk on QEMU port 2 (named: QEMU gives a new
+        # device its first free port, and device_del put 2 last). The
+        # Service VM's usbcore gives it a new usbfs node on the same port
+        # path; the DM hears its uevent and lends it again on port 3, so VM2
+        # enumerates it anew: /dev/sda back, VM2's write at 1 MiB on it.
+        qmp6 = Qmp(os.environ.get("LINUX_QMP", "build/test-linux/qmp.sock"))
+        qmp6.call("blockdev-add", {"driver": "raw", "node-name": "usbdisk2",
+                                   "file": {"driver": "file", "filename": str(disk)}})
+        qmp6.call("device_add", {"driver": "usb-storage", "bus": "usb-bus.0", "port": "2",
+                                 "drive": "usbdisk2", "id": "usbstick2"})
+        # hub_port_init's line, at every enumeration (not the "New USB
+        # device found" one: CONFIG_USB_ANNOUNCE_NEW_DEVICES is off)
+        new6n = "new SuperSpeed USB device number"
+        replug6 = q.command(f"for i in $(seq 30); do [ $(dmesg | grep -c '{new6n}') -ge 2 ] && [ -b /dev/sda ] && "
+                            f"break; sleep 1; done; echo N: $(dmesg | grep -c '{new6n}'); "
+                            "[ -b /dev/sda ] && echo sda-back; true", timeout=60)
+        n6 = re.search(r"^N: (\d+)$", replug6, re.M)
+        assert n6 and int(n6.group(1)) >= 2 and "sda-back" in replug6.split(), (replug6, disk_log(), dm6_tail())
+        rd6b = disk_io("dd if=/dev/sda bs=64k skip=16 count=4 | md5sum")
+        assert rd6b[0] == "rc=0" and new6 in rd6b, (rd6b, disk_log(), dm6_tail())
         q.send("poweroff -f\n")
         q.wait(r"^\[hv\] PSCI: VM2 SYSTEM_OFF - stopping all vCPUs\n", 30)
         q.focus(0)
@@ -1854,7 +1881,8 @@ def run(log):
               f"them, 256 KiB written at 1 MiB with fsync read back and found in the host's backing "
               f"file (DM: {us6[0][0]} commands, {us6[0][1]} events, {us6[0][2]} interrupts); unplugged "
               f"from the Service VM (QMP device_del): VM2 saw the USB disconnect, the DM stayed up; "
-              f"powered off",
+              f"plugged in again on the same port (QMP blockdev-add, device_add): lent again, VM2 "
+              f"enumerated it anew and read its 256 KiB back from /dev/sda; powered off",
               flush=True)
         # the hypervisor scanned the PCIe bus and placed the
         # edu's BAR; the Service VM's PCI bus holds its own function only

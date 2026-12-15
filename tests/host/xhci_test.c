@@ -8,8 +8,9 @@
  * and endpoint commands, control transfers, its interrupt endpoint; and
  * a tablet whose evdev events become the reports its transfers take; a
  * Service VM device lent through usbfs, its going away, and its return
- * to the Service VM when the DM lets go; TDs of chained Normal TRBs; and
- * a device that leaves its port. */
+ * to the Service VM when the DM lets go, and its return to the guest
+ * when it is plugged in again (the kernel's uevents); TDs of chained
+ * Normal TRBs; and a device that leaves its port and comes back. */
 #include <errno.h>
 #include <fcntl.h>
 #include <stdarg.h>
@@ -21,8 +22,10 @@
 #include "mem.h"
 #include <poll.h>
 #include <stdlib.h>
+#include <sys/socket.h>
 #include <sys/stat.h>
 #include <linux/input.h>
+#include <linux/netlink.h>
 #include <linux/usbdevice_fs.h>
 #include "usb_dev.h"
 #include "xhci.h"
@@ -913,6 +916,84 @@ static void stub_device(struct pci_vdev *d)
     TEST_ASSERT(run_cmd(17, 1U << 24, 0, NULL) == 1 && g32(OCTX)[0] >> 27 == 1 && ep_state(4) == 0);
 }
 
+/* The kernel's uevents, as the lent devices hear them: one netlink
+ * socket (here one end of a socketpair; the test writes to the other),
+ * on the DM's loop; and the usbfs node a uevent's DEVNAME names (here a
+ * temporary file: open() of /dev/<nl_node> opens nl_file). */
+static int nl_nsock, nl_fd = -1, nl_w = -1, nl_bound, nl_nadd, nl_on = -1, nl_nopen;
+static void (*nl_cb)(void *);
+static void *nl_arg;
+static char nl_node[32], nl_file[32];
+
+int socket(int domain, int type, int protocol)
+{
+    int sv[2];
+
+    if (domain != AF_NETLINK || protocol != NETLINK_KOBJECT_UEVENT ||
+        socketpair(AF_UNIX, SOCK_DGRAM | (type & (SOCK_NONBLOCK | SOCK_CLOEXEC)), 0, sv) != 0) {
+        errno = EAFNOSUPPORT;
+        return -1;
+    }
+    nl_nsock++;
+    nl_fd = sv[0];
+    nl_w = sv[1];
+    return sv[0];
+}
+
+/* the kernel's uevents are multicast group 1 */
+int bind(int fd, const struct sockaddr *a, socklen_t len)
+{
+    const struct sockaddr_nl *n = (const struct sockaddr_nl *)a;
+
+    if (fd != nl_fd || len < sizeof(*n) || n->nl_family != AF_NETLINK || !(n->nl_groups & 1)) {
+        errno = EINVAL;
+        return -1;
+    }
+    nl_bound = 1;
+    return 0;
+}
+
+int open(const char *path, int flags, ...)
+{
+    mode_t mode = 0;
+
+    if (flags & O_CREAT) {
+        va_list ap;
+
+        va_start(ap, flags);
+        mode = (mode_t)va_arg(ap, int);
+        va_end(ap);
+    }
+    if (strncmp(path, "/dev/", 5) == 0) {
+        nl_nopen++;
+        if (strcmp(path + 5, nl_node) != 0) {
+            errno = ENOENT;
+            return -1;
+        }
+        path = nl_file;
+    }
+    return openat(AT_FDCWD, path, flags, mode);
+}
+
+/* sysfs: the lent device's /sys/dev/char/MAJ:MIN link (a temporary file
+ * is 0:0), to its port's directory: pt_port the path under the root hub */
+static char pt_port[32] = "1-1";
+
+ssize_t readlink(const char *restrict path, char *restrict buf, size_t len)
+{
+    char l[128];
+    int n = snprintf(l, sizeof(l), "../../devices/platform/4c000000.pcie/pci0000:00/0000:00:02.0/usb2/%s",
+                     pt_port);
+
+    if (strcmp(path, "/sys/dev/char/0:0") != 0) {
+        errno = ENOENT;
+        return -1;
+    }
+    n = (size_t)n < len ? n : (int)len;
+    memcpy(buf, l, (size_t)n);                  /* no NUL, as readlink */
+    return n;
+}
+
 /* The DM's loop, as the tablet sees it: the fd it watches. */
 static void (*fd_cb)(void *);
 static void *fd_arg;
@@ -920,6 +1001,12 @@ static int fd_watched = -1, fd_on = -1;
 
 int dm_add_fd(int fd, void (*cb)(void *arg), void *arg)
 {
+    if (fd == nl_fd) {
+        nl_nadd++;
+        nl_cb = cb;
+        nl_arg = arg;
+        return 0;
+    }
     fd_watched = fd;
     fd_cb = cb;
     fd_arg = arg;
@@ -931,9 +1018,11 @@ static void (*pt_cb)(void *);
 static void *pt_arg;
 static int pt_watched = -1, pt_on = -1;
 static short pt_events;
+static int pt_nadd;
 
 int dm_add_fd_ev(int fd, short events, void (*cb)(void *arg), void *arg)
 {
+    pt_nadd++;
     pt_watched = fd;
     pt_events = events;
     pt_cb = cb;
@@ -943,6 +1032,8 @@ int dm_add_fd_ev(int fd, short events, void (*cb)(void *arg), void *arg)
 
 void dm_enable_fd(int fd, int on)
 {
+    if (fd == nl_fd)
+        nl_on = on;
     if (fd == fd_watched)
         fd_on = on;
     if (fd == pt_watched)
@@ -1413,6 +1504,16 @@ static void on_detach(struct usb_dev *u)
     detached_dev = u;
 }
 
+/* and its attach: back */
+static int attached;
+static struct usb_dev *attached_dev;
+
+static void on_attach(struct usb_dev *u)
+{
+    attached++;
+    attached_dev = u;
+}
+
 static const uint8_t get_dev_desc[8] = { 0x80, 6, 0, 1, 0, 0, 18, 0 },
     set_cfg1[8] = { 0x00, 9, 1 }, set_if1[8] = { 0x01, 11, 1, 0, 1 },
     clear_halt81[8] = { 0x02, 1, 0, 0, 0x81 };
@@ -1679,10 +1780,12 @@ static void usb_pt(struct pci_vdev *d)
     pt_cb(pt_arg);
     TEST_ASSERT(pt_ndone == 0);
     /* the device goes away: its file no longer watched; on no
-     * controller (no detach) there is no one to tell */
+     * controller (no detach) there is no one to tell; the first gone,
+     * so the kernel's uevents heard from now on, on one socket */
+    TEST_ASSERT(nl_nsock == 0);
     pt_gone = 1;
     pt_cb(pt_arg);
-    TEST_ASSERT(pt_on == 0);
+    TEST_ASSERT(pt_on == 0 && nl_nsock == 1 && nl_bound && nl_nadd == 1 && nl_on == 1);
     pt_unplug(path, u);
     unlink(path);
 }
@@ -1776,6 +1879,195 @@ static void pt_release(void)
     TEST_ASSERT(pt_nlog == 4 && log_is(both, 4, 0) && st.st_size == 0);
     fclose(err);
     unlink(path);
+}
+
+/* The lent device's port, as sysfs and the kernel's uevents name it. */
+#define PT_DEVPATH "/devices/platform/4c000000.pcie/pci0000:00/0000:00:02.0/usb2/2-3/2-3.4"
+
+static int kv(char *m, int n, const char *k, const char *v)
+{
+    return n + sprintf(m + n, "%s%s", k, v) + 1;
+}
+
+/* A uevent as the kernel multicasts it -- "<action>@<devpath>", then
+ * KEY=VALUE each NUL-ended, DEVNAME left out when NULL -- its first
+ * `cut` bytes (0: all) on the socket, and the DM's loop calls back. */
+static void uevent(const char *action, const char *devpath, const char *subsys, const char *devtype,
+                   const char *devname, int cut)
+{
+    char m[1024];
+    int n = sprintf(m, "%s@%s", action, devpath) + 1;
+
+    n = kv(m, n, "ACTION=", action);
+    n = kv(m, n, "DEVPATH=", devpath);
+    n = kv(m, n, "SUBSYSTEM=", subsys);
+    n = kv(m, n, "MAJOR=", "189");
+    n = kv(m, n, "MINOR=", "131");
+    if (devname != NULL)
+        n = kv(m, n, "DEVNAME=", devname);
+    n = kv(m, n, "DEVTYPE=", devtype);
+    n = kv(m, n, "PRODUCT=", "46f4/1/0");
+    n = kv(m, n, "TYPE=", "0/0/0");
+    n = kv(m, n, "BUSNUM=", "002");
+    n = kv(m, n, "DEVNUM=", "004");
+    n = kv(m, n, "SEQNUM=", "4242");
+    TEST_ASSERT(send(nl_w, m, (size_t)(cut != 0 ? cut : n), 0) == (cut != 0 ? cut : n));
+    nl_cb(nl_arg);
+}
+
+/* Not back: no node opened beyond `opens`, no attach, still gone (asks
+ * usbfs nothing), its file not watched, the uevents still heard. */
+static int not_back(struct usb_dev *w, int opens)
+{
+    int n = pt_nioctl;
+    uint8_t b[8];
+
+    return nl_nopen == opens && attached == 0 && w->ops->request(w, get_dev_desc, b, 8) == -1 &&
+           pt_nioctl == n && pt_on == 0 && nl_on == 1 && nl_nsock == 1;
+}
+
+/* Back on node `node` (pt_ino's): its interfaces taken again, attach
+ * called once more (`times` in all), its one DM source -- the same, no
+ * new one -- watching that node; the guest's requests and transfers
+ * reach it. */
+static void back_on(struct usb_dev *w, int times, int nadd)
+{
+    struct stat st;
+    uint8_t b[8];
+    int k = pt_nctrl, sub = pt_nsubmit;
+
+    TEST_ASSERT(attached == times && attached_dev == w && pt_claimed == 3 && pt_nclaim == 2);
+    TEST_ASSERT(pt_nadd == nadd && pt_on == 1 && fstat(pt_watched, &st) == 0 && st.st_ino == pt_ino);
+    pt_ctrl_ret = 18;
+    TEST_ASSERT(w->ops->request(w, get_dev_desc, b, 8) == 8 && pt_nctrl == k + 1 && pt_ctrl.wValue == 0x100);
+    TEST_ASSERT(w->ops->data(w, 0x81, b, 8) == -EAGAIN && pt_nsubmit == sub + 1 && pt_nfly == 1);
+    pt_complete(0x81, "ok", 2, 0);
+    pt_cb(pt_arg);
+    TEST_ASSERT(w->ops->data(w, 0x81, b, 8) == 2 && memcmp(b, "ok", 2) == 0);
+}
+
+/* A lent device unplugged and plugged in again on its port (2-3.4): the
+ * kernel's add uevent for that port's usb_device brings it back -- the
+ * new usbfs node opened, its interfaces taken, the same struct usb_dev
+ * and DM source, attach called once -- and nothing else does; again for
+ * a second unplug; a return whose lend fails leaves it gone, still
+ * listening. At exit it goes back to the Service VM from the new node. */
+static void pt_replug(void)
+{
+    static const struct pt_call first[] = {
+        { USBDEVFS_RELEASEINTERFACE, 0 }, { USBDEVFS_CONNECT, 0 },
+    };
+    static const struct pt_call both[] = {
+        { USBDEVFS_RELEASEINTERFACE, 0 }, { USBDEVFS_RELEASEINTERFACE, 1 },
+        { USBDEVFS_CONNECT, 0 }, { USBDEVFS_CONNECT, 1 },
+    };
+    char path[32], path2[32], path3[32], m[1024];
+    struct usb_dev *w;
+    uint8_t b[8];
+    int nadd, opens, n;
+
+    pt_gone = 0;
+    pt_nfly = pt_ndone = 0;
+    pt_file(path);
+    strcpy(pt_port, "2-3/2-3.4");
+    w = usb_pt_new(path);
+    strcpy(pt_port, "1-1");
+    TEST_ASSERT(w != NULL && nl_cb != NULL);
+    if (w == NULL || nl_cb == NULL)
+        return;
+    w->detach = on_detach;
+    w->attach = on_attach;
+    detached = attached = 0;
+    nadd = pt_nadd;
+    /* gone with a URB in flight: the guest's request finds ENODEV */
+    TEST_ASSERT(w->ops->data(w, 0x81, b, 8) == -EAGAIN && pt_nfly == 1);
+    pt_gone = 1;
+    TEST_ASSERT(w->ops->request(w, get_dev_desc, b, 8) == -1 && detached == 1 && pt_on == 0);
+    TEST_ASSERT(nl_nsock == 1 && nl_nadd == 1 && nl_on == 1);
+    /* plugged in again: a new node (bus/usb/002/004), the old one's URB
+     * gone with it */
+    pt_gone = 0;
+    pt_nfly = pt_ndone = 0;
+    pt_file(path2);
+    strcpy(nl_node, "bus/usb/002/004");
+    strcpy(nl_file, path2);
+    pt_claimed = pt_nclaim = 0;
+    opens = nl_nopen;
+    /* what does not bring it back: another port (its hub, a device behind
+     * it), one of its interfaces, another subsystem, its removal */
+    uevent("add", "/devices/platform/4c000000.pcie/pci0000:00/0000:00:02.0/usb2/2-3", "usb", "usb_device",
+           "bus/usb/002/002", 0);
+    TEST_ASSERT(not_back(w, opens));
+    uevent("add", PT_DEVPATH ".1", "usb", "usb_device", "bus/usb/002/005", 0);
+    TEST_ASSERT(not_back(w, opens));
+    uevent("add", PT_DEVPATH, "usb", "usb_interface", "bus/usb/002/004", 0);
+    TEST_ASSERT(not_back(w, opens));
+    uevent("add", PT_DEVPATH, "usbmisc", "usb_device", "bus/usb/002/004", 0);
+    TEST_ASSERT(not_back(w, opens));
+    uevent("remove", PT_DEVPATH, "usb", "usb_device", "bus/usb/002/004", 0);
+    TEST_ASSERT(not_back(w, opens));
+    uevent("add", PT_DEVPATH, "usb", "usb_device", NULL, 0);         /* no DEVNAME */
+    TEST_ASSERT(not_back(w, opens));
+    /* malformed: empty, a bare header, cut short inside DEVTYPE's value
+     * (after a whole one of the same layout, whose node is not there:
+     * opened, ENOENT, and nothing more) */
+    TEST_ASSERT(send(nl_w, m, 0, 0) == 0);
+    nl_cb(nl_arg);
+    TEST_ASSERT(not_back(w, opens));
+    n = sprintf(m, "add@%s", PT_DEVPATH);
+    TEST_ASSERT(send(nl_w, m, (size_t)n, 0) == n);
+    nl_cb(nl_arg);
+    TEST_ASSERT(not_back(w, opens));
+    uevent("add", PT_DEVPATH, "usb", "usb_device", "bus/usb/002/099", 0);
+    TEST_ASSERT(not_back(w, opens + 1));
+    n = sprintf(m, "add@%s", PT_DEVPATH) + 1;
+    n = kv(m, n, "ACTION=", "add");
+    n = kv(m, n, "DEVPATH=", PT_DEVPATH);
+    n = kv(m, n, "SUBSYSTEM=", "usb");
+    n = kv(m, n, "MAJOR=", "189");
+    n = kv(m, n, "MINOR=", "131");
+    n = kv(m, n, "DEVNAME=", "bus/usb/002/004");
+    uevent("add", PT_DEVPATH, "usb", "usb_device", "bus/usb/002/004", n + (int)strlen("DEVTYPE=usb_dev"));
+    TEST_ASSERT(not_back(w, opens + 1));
+    TEST_ASSERT(pt_nclaim == 0);
+    /* its add: back, on the new node */
+    uevent("add", PT_DEVPATH, "usb", "usb_device", "bus/usb/002/004", 0);
+    TEST_ASSERT(nl_nopen == opens + 2);
+    back_on(w, 1, nadd);
+    /* the same add again (it is back): nothing */
+    uevent("add", PT_DEVPATH, "usb", "usb_device", "bus/usb/002/004", 0);
+    TEST_ASSERT(nl_nopen == opens + 2 && attached == 1);
+    /* gone again (the loop's reap finds ENODEV), back on a third node
+     * (bus/usb/002/005) -- whose second interface usbfs first refuses:
+     * the first given back, still gone, still listening */
+    pt_gone = 1;
+    pt_cb(pt_arg);
+    TEST_ASSERT(detached == 2 && pt_on == 0 && nl_on == 1 && nl_nsock == 1);
+    pt_gone = 0;
+    pt_nfly = pt_ndone = 0;
+    pt_file(path3);
+    strcpy(nl_node, "bus/usb/002/005");
+    strcpy(nl_file, path3);
+    pt_claim_err = 2;
+    pt_nlog = 0;
+    attached = 0;
+    opens = nl_nopen;
+    uevent("add", PT_DEVPATH, "usb", "usb_device", "bus/usb/002/005", 0);
+    pt_claim_err = 0;
+    TEST_ASSERT(pt_nlog >= 2 && log_is(first, 2, pt_nlog - 2));
+    TEST_ASSERT(not_back(w, opens + 1));
+    attached = 1;
+    pt_claimed = pt_nclaim = 0;
+    uevent("add", PT_DEVPATH, "usb", "usb_device", "bus/usb/002/005", 0);
+    TEST_ASSERT(nl_nopen == opens + 2 && nl_nsock == 1 && nl_nadd == 1);
+    back_on(w, 2, nadd);
+    /* the DM's exit: its interfaces back to the Service VM, on the new node */
+    pt_nlog = 0;
+    usb_pt_release_all();
+    TEST_ASSERT(pt_nlog == 4 && log_is(both, 4, 0));
+    unlink(path);
+    unlink(path2);
+    unlink(path3);
 }
 
 /* TDs of chained Normal TRBs (CH), on a controller of their own: a device
@@ -2189,6 +2481,89 @@ static void unplug(struct pci_vdev *d)
     TEST_ASSERT(!next_event(&e) && (rd32(0x450) & 0x20001) == 0x20000);
 }
 
+/* The device that left port 4 comes back (its attach, the hook its
+ * controller set): connected again, CSC, one Port Status Change Event;
+ * the guest enumerates it as new. Told again while there: nothing. Back
+ * at a speed the port cannot take: left out. Then back while the
+ * controller is halted (the bits, no event), and after a controller reset
+ * (the port it left remembered). */
+static void replug(struct pci_vdev *d)
+{
+    const uint32_t conn = 0x20000 | 4U << 10 | 0x200 | 7U << 5 | 1;    /* CSC, SuperSpeed, PP, Polling, CCS */
+    struct trb e;
+    unsigned slot;
+    uint32_t ps;
+    uint64_t at;
+    int m;
+
+    TEST_ASSERT(xhci_attach(d, 4, &gone.u) == 0 && gone.u.attach != NULL);
+    if (gone.u.attach == NULL)
+        return;
+    pt_slot();
+    wr32(0x450, 0x200 | 0x20000 | 0x200000);
+    gone.u.detach(&gone.u);
+    TEST_ASSERT(next_event(&e) && type_of(&e) == 34 && e.p >> 24 == 4 && !next_event(&e));
+    TEST_ASSERT(run_cmd(10, 1U << 24, 0, NULL) == 1);     /* Disable Slot, as Linux's hub driver */
+    wr32(0x450, 0x200 | 0x20000);
+    TEST_ASSERT((rd32(0x450) & 0x203e3) == (0x200 | 5U << 5));
+    wr32(0x450, 0x200 | 0x2000000);             /* the guest's WCE: kept */
+    wr32(0x24, 0x18);                           /* EINT and PCD cleared */
+    m = msis;
+    gone.u.attach(&gone.u);
+    TEST_ASSERT(rd32(0x450) == (conn | 0x2000000) && (rd32(0x24) & 0x18) == 0x18 && msis == m + 1);
+    TEST_ASSERT(next_event(&e) && type_of(&e) == 34 && e.p >> 24 == 4 && e.s >> 24 == 1);
+    TEST_ASSERT(!next_event(&e));
+    /* enumerated anew: reset, Enable Slot, Address Device, and a control
+     * transfer reaches the device */
+    wr32(0x450, 0x200 | 0x20000);
+    wr32(0x450, 0x200 | 0x10);
+    TEST_ASSERT(next_event(&e) && type_of(&e) == 34 && e.p >> 24 == 4 && (rd32(0x450) & 3) == 3);
+    TEST_ASSERT(run_cmd(9, 0, 0, &slot) == 1 && slot == 1);
+    address_ctx(3, 4);
+    TEST_ASSERT(run_cmd(11, 1U << 24, ICTX, NULL) == 1);
+    gone.requests = 0;
+    at = control(0x21, 0x0a, 0, 0, 0);          /* SET_IDLE */
+    TEST_ASSERT(xfer(&e, 1, 0, at + 16, 1) && gone.requests == 1);
+    /* told again while it is there: the enabled port untouched, no event */
+    wr32(0x450, 0x200 | 0x200000);
+    ps = rd32(0x450);
+    gone.u.attach(&gone.u);
+    TEST_ASSERT(rd32(0x450) == ps && (ps & 3) == 3 && !next_event(&e));
+    /* back as high speed, on a USB 3 port: left out */
+    gone.u.detach(&gone.u);
+    TEST_ASSERT(next_event(&e) && type_of(&e) == 34 && !next_event(&e));
+    TEST_ASSERT(run_cmd(10, 1U << 24, 0, NULL) == 1);
+    wr32(0x450, 0x200 | 0x20000);
+    gone.u.speed = USB_SPEED_HIGH;
+    gone.u.attach(&gone.u);
+    gone.u.speed = USB_SPEED_SUPER;
+    TEST_ASSERT((rd32(0x450) & 0x20003) == 0 && !next_event(&e));
+    /* gone and back while halted: the bits, no event -- nor when it runs */
+    TEST_ASSERT(xhci_attach(d, 4, &gone.u) == 0);
+    restart();
+    wr32(0x450, 0x200 | 0x20000);
+    gone.u.detach(&gone.u);
+    TEST_ASSERT(next_event(&e) && type_of(&e) == 34 && !next_event(&e));
+    wr32(0x450, 0x200 | 0x20000);
+    wr32(0x20, 0);
+    wr32(0x24, 0x10);
+    gone.u.attach(&gone.u);
+    TEST_ASSERT(rd32(0x450) == conn && (rd32(0x24) & 0x11) == 0x11 && !next_event(&e));
+    wr32(0x20, 1 | 4);
+    TEST_ASSERT(!next_event(&e) && rd32(0x450) == conn);
+    /* gone, the controller reset, then back: on the port it left */
+    wr32(0x450, 0x200 | 0x20000);
+    gone.u.detach(&gone.u);
+    TEST_ASSERT(next_event(&e) && type_of(&e) == 34 && !next_event(&e));
+    wr32(0x20, 0);
+    wr32(0x20, 2);                              /* HCRST */
+    TEST_ASSERT(rd32(0x450) == 0x2a0);
+    gone.u.attach(&gone.u);
+    TEST_ASSERT(rd32(0x450) == conn);
+    restart();
+    TEST_ASSERT(rd32(0x450) == conn && !next_event(&e));
+}
+
 int main(void)
 {
     struct pci_vdev *d;
@@ -2243,6 +2618,7 @@ int main(void)
     evdev_ranges();
     usb_pt(d);
     pt_release();
+    pt_replug();
     /* chained TDs: a controller of their own, its four ports free */
     init_pci(&ctx, GUEST_PCI_MMIO, GUEST_PCI_MMIO_END);
     TEST_ASSERT(pci_emul_add(&ctx, 3, &pci_ops_xhci, NULL, &d) == 0);
@@ -2258,6 +2634,7 @@ int main(void)
     emulate_mem(&ctx, &r);
     TEST_ASSERT(d->msix.enabled);
     unplug(d);
+    replug(d);
 
     /* without (x86 here): INTx */
     msix_on = false;
