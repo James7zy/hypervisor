@@ -25,7 +25,17 @@ static void pci_notify(struct virtio_base *base, struct virtio_vq_info *vq)
     pci_lintr_assert(t->pi);
 }
 
-static const struct virtio_transport pci_transport = { pci_notify, NULL };   /* no ioeventfd handed out yet */
+/* vhost's kick for queue q: its ioeventfd, once the device is on eventfds
+ * (virtio_mmio's mmio_kick_fd). vhost's call stays the DM's (vhost_call):
+ * the ISR bit and the LEVEL line are the DM's to set, the ISR read lowers it. */
+static int pci_kick_fd(struct virtio_base *base, int q)
+{
+    struct virtio_pci_dev *t = base->transport_dev;
+
+    return !t->eventfds || q < 0 || q >= base->vops->nvq ? -1 : t->kick_fd[q];
+}
+
+static const struct virtio_transport pci_transport = { pci_notify, pci_kick_fd };
 
 /* Queue q's doorbell: served once DRIVER_OK is set, on an enabled queue. */
 static void queue_notify(struct virtio_base *b, uint64_t q)
