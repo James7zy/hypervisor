@@ -23,7 +23,7 @@
     - 与静态 VM 在 `vm_arch_create` 登记同一个不变式：VM 开始运行前已经是客户端。
     - DM 已有的 set-affinity 失败路径负责报错并销毁 VM。
     - 放在 START 会和 affinity 的 `EBUSY` 混在一起。
-- **`vm_set_affinity`**：先做自己的全部校验（状态、PMU、`affinity_check`），都过了、且请求带 TEE 或 VM 已经是客户端（`tee || m->config->tee`），才调 `vm_arch_tee(m, tee)`。arch 拒绝就是整个调用的结果，affinity、RT、PMU、TEE 一样都不提交。
+- **`vm_set_affinity`**：先做自己的全部校验（状态、PMU、`affinity_check`），都过了、且请求带 TEE 或 VM 已经是客户端（`tee || m->config->tee`），才调 `vm_arch_tee(m, tee)`（2026-12-15 起改为只在标志变化时调用，`tee != m->config->tee`，见[host 测试报告](2026-12-15-tee-client-host-tests.md)）。arch 拒绝就是整个调用的结果，affinity、RT、PMU、TEE 一样都不提交。
 - **arm64 `vm_arch_tee`**：
     - `BOARD_SMC_FIRMWARE == 0`：`on` 回 `EINVAL`，`off` 回 OK。
     - `on`：`tee_register` 发 `VM_CREATED`，OK 打印 `[hv] optee: VM<n> registered`；`ENOTAVAIL` 回 `EBUSY`；其他（Trusted OS 回 NOT_SUPPORTED 等）回 `EINVAL`。
@@ -169,8 +169,8 @@ head e8ee5bef make X86=vmx test-x86-dm rc=0 time=49s
 ## 已知缺口
 
 - ~~**`off` 分支与复位时真实的重新登记没有测试**：host 测试用假钩子只数调用次数，DM 也从不清标志；arm64 `vm_arch_tee` 的 `off` 漏掉注销会无声泄漏 OP-TEE 分区。~~ 已解决，见 [复位与撤销报告](2026-12-15-tee-client-edges.md)。
-- **`vm_tee_client()` 与 `--tee` 的解析没有 host 测试**：由 `dm_tee` QEMU case 与 Linux 门禁的用法检查覆盖。
-- **重复置位会再打一次 `registered`**：不发 SMC，但控制台多一行，日志计数时要注意。
+- **`vm_tee_client()` 与 `--tee` 的解析没有 host 测试**：由 `dm_tee` QEMU case 与 Linux 门禁的用法检查覆盖。（2026-12-15 补：`--tee` 传给 affinity 的标志位已由 `vmmapi_test` 的 `test_tee_launch` 钉住；`main()` 里的用法检查和解析、arm64 的 `vm_tee_client()` 仍只有 QEMU 覆盖，见[host 测试报告](2026-12-15-tee-client-host-tests.md)。）
+- ~~**重复置位会再打一次 `registered`**：不发 SMC，但控制台多一行，日志计数时要注意。~~ 已解决：`vm_set_affinity` 只在标志变化时问 arch，重复置位不再进入 `tee_register`，见[host 测试报告](2026-12-15-tee-client-host-tests.md)。
 - **SMC 在全局 `affinity_lock` 下**：OP-TEE 建分区期间，其他 pCPU 的 Service VM 超级调用会在 EL2 自旋；real-time pCPU 不受影响，接受。
 - ~~**客户端期间不得 UNSET_MEMSEG 它的 RAM**：OP-TEE 持有的共享内存物理地址会活到 `VM_DESTROYED`。今天唯一的运行时 UNSET 是 ivshmem BAR 移动，页仍共享且有后备，没有实际暴露。~~ 已解决：STARTED 的客户端，碰到其 RAM 窗口的 `HC_VM_MEM_REGION` 回 `HC_EBUSY`，中介层也只收 RAM 窗口内的地址，见 [RAM 守卫报告](2026-12-15-tee-client-ram-pinned.md)。
 - ~~**`EBUSY` 有歧义**：OP-TEE 没有空位与 pCPU 冲突都回 `EBUSY`（没有 `HC_ENOMEM`），DM 区分不了。~~ 已解决：没有空位回 `HC_ENOSPC`（ABI 1.14），见[没有空位报告](2026-12-15-tee-no-room-error.md)。
