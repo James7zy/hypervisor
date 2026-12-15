@@ -49,7 +49,8 @@ int launch_create(struct vmctx *ctx)
                                (ctx->pmu ? HV_HSM_AFFINITY_PMU : 0U) |
                                (ctx->tee ? HV_HSM_AFFINITY_TEE : 0U))) != 0 ||
          (rc = vm_query(ctx, &s)) != 0)) {
-        printf("dm: vm%u affinity %s: %s\n", id, ctx->cpu_affinity, strerror(-rc));
+        printf("dm: vm%u affinity %s: %s\n", id, ctx->cpu_affinity,
+               rc == -ENOSPC ? "no room in OP-TEE for another guest" : strerror(-rc));
         (void)vm_destroy(ctx);
         return rc;
     }

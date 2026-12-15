@@ -57,6 +57,7 @@
 #define HV_HSM_HC_ENOSYS       (-3)
 #define HV_HSM_HC_ENODEV       (-4)
 #define HV_HSM_HC_EBUSY        (-5)
+#define HV_HSM_HC_ENOSPC       (-6)   /* hypervisor ABI 1.14 */
 
 /* hsm_main.c: the call itself (x0/RAX status, the value word in *ret) and
  * its status as an errno; hsm_trace.c: the trace/log devices. */

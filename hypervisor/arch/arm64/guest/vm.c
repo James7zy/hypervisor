@@ -76,7 +76,7 @@ int vm_arch_tee(struct vm *m, bool on)
     rc = tee_register(m);
     if (rc == OPTEE_RETURN_OK)
         return VM_LC_OK;
-    return rc == OPTEE_RETURN_ENOTAVAIL ? VM_LC_EBUSY : VM_LC_EINVAL;
+    return rc == OPTEE_RETURN_ENOTAVAIL ? VM_LC_ENOSPC : VM_LC_EINVAL;
 }
 
 /* a fresh interrupt controller and Stage-2 tables. The VMID

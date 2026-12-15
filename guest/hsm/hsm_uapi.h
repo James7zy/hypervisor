@@ -193,7 +193,7 @@ struct hv_hsm_vm_affinity {
  * through (EINVAL on a CPU without one, or on an older hypervisor) */
 #define HV_HSM_AFFINITY_PMU 0x2U
 /* hypervisor ABI 1.13: an OP-TEE client (EINVAL without OP-TEE, or on an
- * older hypervisor; EBUSY when OP-TEE has no room) */
+ * older hypervisor; ENOSPC when OP-TEE has no room, EBUSY before 1.14) */
 #define HV_HSM_AFFINITY_TEE 0x4U
 #define HV_HSM_IOCTL_VM_SET_AFFINITY \
     _IOW(HV_HSM_IOCTL_MAGIC, 28, struct hv_hsm_vm_affinity)

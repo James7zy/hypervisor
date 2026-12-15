@@ -25,6 +25,7 @@ struct vm;
 #define HC_ENOSYS   -3
 #define HC_ENODEV   -4
 #define HC_EBUSY    -5   /* repeated state, CAS contention or epoch exhaustion */
+#define HC_ENOSPC   -6   /* ABI 1.14: the TEE has no room for another client */
 
 #define HC_NR(module, index) (((u32)(module) << 8) | (u32)(index))
 
@@ -60,9 +61,10 @@ struct vm;
  * the next create puts back its board affinity and count. EPERM: a static VM;
  * EINVAL: not CREATED, malformed, a pCPU out of range, or real-time with
  * two vCPUs on one pCPU, or the PMU without real-time or on a CPU without
- * one, or the TEE where there is none; EBUSY: a pCPU of the Service VM or of a real-time
- * VM, or, real-time, one any other VM is affined to, or the TEE has no room. VM_START answers EBUSY
- * too if another VM took one of its pCPUs since. */
+ * one, or the TEE where there is none; EBUSY: a pCPU of the Service VM or
+ * of a real-time VM, or, real-time, one any other VM is affined to; ENOSPC
+ * (1.14; EBUSY before): the TEE has no room. VM_START answers EBUSY too if
+ * another VM took one of its pCPUs since. */
 #define HC_VM_SET_AFFINITY HC_NR(HC_MOD_VM, 7)
 #define HC_AFFINITY_RT     1ULL
 #define HC_AFFINITY_PMU    2ULL

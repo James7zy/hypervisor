@@ -197,6 +197,7 @@ void vm_pause_query(const struct vm *v, bool *paused, bool *quiesced);
 #define VM_LC_EPERM   (-3)    /* the Service VM */
 #define VM_LC_ENOSYS  (-4)    /* the arch cannot do it (yet) */
 #define VM_LC_ENOMEM  (-5)    /* the arch could not build it (pages, ids) */
+#define VM_LC_ENOSPC  (-6)    /* the TEE has no room for another client */
 
 /* Lifeline events: what the guest did to its own lifecycle. */
 #define VM_LIFELINE_NONE        0U
@@ -220,7 +221,7 @@ int  vm_start(struct vm *m);
  * a refused call changes nothing. */
 int  vm_set_affinity(struct vm *m, const u8 pcpu[VCPUS_PER_VM], u32 n, bool rt, bool pmu, bool tee);
 /* m (CREATED, post-launched) becomes a TEE client (on) or stops being one,
- * under m->lc_lock. on: VM_LC_OK, VM_LC_EINVAL (no TEE) or VM_LC_EBUSY (the
+ * under m->lc_lock. on: VM_LC_OK, VM_LC_EINVAL (no TEE) or VM_LC_ENOSPC (the
  * TEE has no room); off lets the client go and answers VM_LC_OK. */
 int  vm_arch_tee(struct vm *m, bool on);
 /* ADR-0038 amendment: the device model's PCI MMIO window for a CREATED

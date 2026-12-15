@@ -260,6 +260,8 @@ int hsm_errno(s64 rc)
         return -ENODEV;
     case HV_HSM_HC_EBUSY:
         return -EBUSY;
+    case HV_HSM_HC_ENOSPC:
+        return -ENOSPC;
     default:
         return -EIO;
     }
