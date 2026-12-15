@@ -389,7 +389,6 @@ int main(void)
     static const struct { unsigned n; uint32_t len[3]; uint16_t fl[3]; } badc[] = {
         { 1, { 8 }, { R } }, { 2, { 8, 2 }, { W, W } }, { 2, { 8, 2 }, { R, R } },
         { 2, { 7, 2 }, { R, W } }, { 2, { 8, 1 }, { R, W } }, { 2, { 8, 3 }, { R, W } },
-        { 3, { 8, 2, 2 }, { R, W, W } },
     };
     for (unsigned i = 0; i < sizeof(badc) / sizeof(badc[0]); i++) {
         memset(AT(0, 1), 0xEE, 2);
@@ -423,8 +422,32 @@ int main(void)
     TEST_ASSERT(irqbuf(1, 3, &h) == 0);
 
     virtio_gpio_counts(&ok, &failed, &refused, &malformed, &events);
-    TEST_ASSERT(ok == 13 + 5 && failed == 2 && refused == 124 + 1 + 6 + 2 && malformed == 1 + 7 + 2 &&
+    TEST_ASSERT(ok == 13 + 5 && failed == 2 && refused == 124 + 1 + 6 + 2 && malformed == 1 + 6 + 2 &&
                 events == 2);
+
+    /* A chain the ring code refuses, on either queue: its head past the
+     * ring (no used entry: there is no such chain to return), or three
+     * descriptors (more than a request or a buffer has). Either puts the
+     * device in NEEDS_RESET and raises the configuration change; after a
+     * reset requests are answered again. */
+    for (unsigned k = 0; k < 4; k++) {
+        unsigned q = k / 2;
+
+        bring_up();
+        if (k % 2 == 0) {
+            AVAIL(q)->ring[0] = QS;
+            AVAIL(q)->idx = 1;
+        } else {
+            queue(q, 0, 3, (uint32_t[]){ 8, 2, 2 }, (uint16_t[]){ R, W, W });
+        }
+        wr(VIRTIO_MMIO_QUEUE_NOTIFY, q);
+        TEST_ASSERT(rd(VIRTIO_MMIO_STATUS) & VIRTIO_CONFIG_S_NEEDS_RESET);
+        TEST_ASSERT(rd(VIRTIO_MMIO_INTERRUPT_STATUS) & VIRTIO_MMIO_INT_CONFIG);
+        TEST_ASSERT(k % 2 || used_since(q, 0, &id, &len) == 0);
+    }
+    bring_up();
+    TEST_ASSERT(!(rd(VIRTIO_MMIO_STATUS) & VIRTIO_CONFIG_S_NEEDS_RESET));
+    TEST_ASSERT(req(VIRTIO_GPIO_MSG_GET_DIRECTION, 1, 0, &v) == OK && v == VIRTIO_GPIO_DIRECTION_IN);
 
     printf("virtio_gpio %s (%d assertions)\n", tests_failed ? "FAIL" : "PASS", tests_run);
     return tests_failed != 0;

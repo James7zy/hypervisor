@@ -6,6 +6,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <stdio.h>
+#include <string.h>
 #include <unistd.h>
 #include <linux/virtio_ids.h>
 #include <linux/virtio_pci.h>
@@ -99,10 +100,26 @@ static int qnotifies, resets, cfgreads, cfg_off, cfg_size;
 static struct { struct virtio_base base; struct virtio_vq_info vq[2]; } dev;
 
 static void b_reset(void *d) { resets++; virtio_reset_dev(d); }
+/* drain: take every chain as a device loop does (vq_has_descs, then
+ * vq_getchain, stopping on a refused one) and complete what it took. */
+static int drain;
 static void b_qnotify(void *d, struct virtio_vq_info *vq)
 {
+    struct iovec iov[2];
+    uint16_t idx;
+    int any = 0;
+
     qnotifies++;
-    vq_interrupt(d, vq);            /* as if a chain had completed */
+    if (!drain) {
+        vq_interrupt(d, vq);        /* as if a chain had completed */
+        return;
+    }
+    while (vq_has_descs(vq) && vq_getchain(vq, &idx, iov, 2, NULL) > 0) {
+        vq_relchain(vq, idx, 0);
+        any = 1;
+    }
+    if (any)
+        vq_endchains(vq, 0);
 }
 static int b_cfgread(void *d, int off, int size, uint32_t *v)
 {
@@ -487,6 +504,51 @@ static void eventfds(void)
     TEST_ASSERT(write(kick_fd, &one, sizeof(one)) == (ssize_t)sizeof(one));
     kick_cb(kick_arg);
     TEST_ASSERT(take(kick_fd) == 0 && qnotifies == q0 + 4);
+
+    /* A chain the ring code refuses (its head past the 8-entry ring) puts
+     * the device in NEEDS_RESET (2.1.2): Status reads it, the ISR the
+     * configuration change, the line goes up once, and a good chain after
+     * it is served neither by a doorbell io_req nor by a kick. After a
+     * reset and a new handshake the good chain is served. */
+    struct vring_desc *bd = (struct vring_desc *)(gmem + 0x1000);
+    struct vring_avail *ba = (struct vring_avail *)(gmem + 0x2000);
+    struct vring_used *bu = (struct vring_used *)(gmem + 0x3000);
+
+    drain = 1;
+    for (int pass = 0; pass < 2; pass++) {      /* a broken chain, then after the reset */
+        memset(gmem + 0x1000, 0, 0x2100);
+        wr(C(STATUS), 1, 0);
+        wr(C(STATUS), 1, ad);
+        wr(C(GFSELECT), 4, 0);
+        wr(C(GF), 4, 0);
+        wr(C(GFSELECT), 4, 1);
+        wr(C(GF), 4, 1);
+        wr(C(STATUS), 1, ad | VIRTIO_CONFIG_S_FEATURES_OK);
+        wr(C(Q_DESCLO), 4, 0x1000);
+        wr(C(Q_AVAILLO), 4, 0x2000);
+        wr(C(Q_USEDLO), 4, 0x3000);
+        wr(C(Q_ENABLE), 2, 1);
+        wr(C(STATUS), 1, live);
+        (void)take(last_irqfd.fd);
+        bd[0] = (struct vring_desc){ .addr = 0x3800, .len = 8 };
+        ba->ring[0] = pass == 0 ? 8 : 0;
+        ba->idx = 1;
+        wr(VIRTIO_PCI_CAP_NOTIFY, 2, 0);
+        if (pass == 1) {
+            TEST_ASSERT(rd(C(STATUS), 1) == live && bu->idx == 1 && bu->ring[0].id == 0);
+            break;
+        }
+        TEST_ASSERT(rd(C(STATUS), 1) == (live | VIRTIO_CONFIG_S_NEEDS_RESET));
+        TEST_ASSERT(take(last_irqfd.fd) == 1);
+        TEST_ASSERT(rd(VIRTIO_PCI_CAP_ISR, 1) == VIRTIO_ISR_CONFIG);
+        ba->ring[1] = 0;
+        ba->idx = 2;
+        wr(VIRTIO_PCI_CAP_NOTIFY, 2, 0);
+        TEST_ASSERT(write(kick_fd, &one, sizeof(one)) == (ssize_t)sizeof(one));
+        kick_cb(kick_arg);
+        TEST_ASSERT(bu->idx == 0 && take(last_irqfd.fd) == 0 && rd(VIRTIO_PCI_CAP_ISR, 1) == 0);
+    }
+    drain = 0;
 }
 
 int main(void)

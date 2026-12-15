@@ -246,6 +246,30 @@ int main(void)
     TEST_ASSERT(USED(0)->idx == 4 && USED(0)->ring[3].len == 3 &&
                 memcmp(gmem + RXBUF + 0x300, "ok\n", 3) == 0);
 
+    /* A chain the ring code refuses (its head past the ring): the transmit
+     * queue's at its notify, the receive queue's once output is pending
+     * for it. Either puts the device in NEEDS_RESET and raises the
+     * configuration change; after a reset the echo works again. */
+    for (unsigned q = 0; q < 2; q++) {
+        bring_up(0);
+        next_desc[0] = next_desc[1] = 0;
+        AVAIL(q)->ring[0] = QS;
+        AVAIL(q)->idx = 1;
+        if (q == 0)
+            send("z");
+        else
+            wr(VIRTIO_MMIO_QUEUE_NOTIFY, 1);
+        TEST_ASSERT(USED(q)->idx == 0 && (rd(VIRTIO_MMIO_STATUS, 4) & VIRTIO_CONFIG_S_NEEDS_RESET));
+        TEST_ASSERT(rd(VIRTIO_MMIO_INTERRUPT_STATUS, 4) & VIRTIO_MMIO_INT_CONFIG);
+    }
+    bring_up(0);
+    next_desc[0] = next_desc[1] = 0;
+    TEST_ASSERT(!(rd(VIRTIO_MMIO_STATUS, 4) & VIRTIO_CONFIG_S_NEEDS_RESET));
+    post(0, RXBUF, 16, VRING_DESC_F_WRITE);
+    wr(VIRTIO_MMIO_QUEUE_NOTIFY, 0);
+    send("ok\n");
+    TEST_ASSERT(USED(0)->idx == 1 && USED(0)->ring[0].len == 3 && memcmp(gmem + RXBUF, "ok\n", 3) == 0);
+
     printf("virtio_console %s (%d assertions)\n", tests_failed ? "FAIL" : "PASS", tests_run);
     return tests_failed != 0;
 }

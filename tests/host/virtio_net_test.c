@@ -554,6 +554,32 @@ int main(void)
         TEST_ASSERT(tx2 == tx + 2 && rx2 == rx + 1 && drop2 == drop);
     }
 
+    /* A chain the ring code refuses (its head past the ring) on either
+     * queue -- RX once a frame comes for it, TX at its notify -- puts the
+     * device in NEEDS_RESET and raises the configuration change. After a
+     * reset a frame goes each way again: the RX one is the frame the
+     * refused chain left in the tap. */
+    for (unsigned q = 0; q < 2; q++) {
+        bring_up(base);
+        AVAIL(q)->ring[0] = QS;
+        AVAIL(q)->idx = 1;
+        wr(VIRTIO_MMIO_QUEUE_NOTIFY, q);
+        if (q == 0) {
+            tap_send(&zh, frame, 60);
+            tap_cb(NULL);
+        }
+        TEST_ASSERT(USED(q)->idx == 0 && (rd(VIRTIO_MMIO_STATUS) & VIRTIO_CONFIG_S_NEEDS_RESET));
+        TEST_ASSERT(rd(VIRTIO_MMIO_INTERRUPT_STATUS) & VIRTIO_MMIO_INT_CONFIG);
+    }
+    bring_up(base);
+    TEST_ASSERT(!(rd(VIRTIO_MMIO_STATUS) & VIRTIO_CONFIG_S_NEEDS_RESET));
+    memcpy(gmem + TXBUF, &zh, 12);
+    post(1, 0, c1, 1);
+    TEST_ASSERT(recv(sv[1], got, sizeof(got), 0) == 72);
+    post(0, 0, r5, 1);
+    tap_cb(NULL);
+    TEST_ASSERT(USED(1)->idx == 1 && USED(0)->idx == 1 && USED(0)->ring[0].len == 12 + 60);
+
     close(sv[0]);
     close(sv[1]);
     printf("virtio_net %s (%d assertions)\n", tests_failed ? "FAIL" : "PASS", tests_run);

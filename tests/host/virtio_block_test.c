@@ -415,19 +415,32 @@ int main(void)
     struct seg one[] = { { STATUS, 1, 1 } };
     TEST_ASSERT(request(one, 1, &st) == 0 && st == 0xEE);
 
-    /* A chain longer than 34 segments is refused by the ring code: taken
-     * off the ring, never answered, counted; the next request still works. */
-    {
+    /* A chain the ring code refuses -- its head past the ring, an indirect
+     * descriptor without INDIRECT_DESC, more than 34 segments (past
+     * seg_max) -- is taken off the ring, never answered, counted, and the
+     * device needs a reset (2.1.2); after one the next request works. */
+    for (int k = 0; k < 3; k++) {
         uint16_t u = USED->idx;
 
-        for (int i = 0; i < 35; i++)
-            DESC(i % QS) = (struct vring_desc){ .addr = DATA, .len = 512,
-                                                .flags = VRING_DESC_F_NEXT,
-                                                .next = (uint16_t)((i + 1) % QS) };
-        AVAIL->ring[AVAIL->idx % QS] = 0;
+        if (k == 0)
+            AVAIL->ring[AVAIL->idx % QS] = QS;
+        else if (k == 1)
+            DESC(0) = (struct vring_desc){ .addr = TABLE, .len = 16, .flags = VRING_DESC_F_INDIRECT };
+        else
+            for (int i = 0; i < 35; i++)
+                DESC(i % QS) = (struct vring_desc){ .addr = DATA, .len = 512,
+                                                    .flags = VRING_DESC_F_NEXT,
+                                                    .next = (uint16_t)((i + 1) % QS) };
+        if (k != 0)
+            AVAIL->ring[AVAIL->idx % QS] = 0;
         AVAIL->idx++;
         wr(VIRTIO_MMIO_QUEUE_NOTIFY, 0);
         TEST_ASSERT(USED->idx == u);
+        TEST_ASSERT(rd(VIRTIO_MMIO_STATUS) & VIRTIO_CONFIG_S_NEEDS_RESET);
+        TEST_ASSERT(rd(VIRTIO_MMIO_INTERRUPT_STATUS) & VIRTIO_MMIO_INT_CONFIG);
+        wr(VIRTIO_MMIO_STATUS, 0);
+        bringup(0);
+        TEST_ASSERT(!(rd(VIRTIO_MMIO_STATUS) & VIRTIO_CONFIG_S_NEEDS_RESET));
         header(VIRTIO_BLK_T_FLUSH, 0);
         TEST_ASSERT(request(f, 2, &st) == 1 && st == VIRTIO_BLK_S_OK);
     }
@@ -436,7 +449,7 @@ int main(void)
     TEST_ASSERT(fstat(fd, &sb) == 0 && sb.st_size == (off_t)sizeof(disk));
     unsigned long long rdn, wrn, fl, err;
     virtio_block_counts(&rdn, &wrn, &fl, &err);
-    TEST_ASSERT(rdn == 2 && wrn == 1 && fl == 2 && err == 13);   /* the empty read is not counted */
+    TEST_ASSERT(rdn == 2 && wrn == 1 && fl == 4 && err == 15);   /* the empty read is not counted */
 
     /* The notify hands the request over and returns: a read held at the
      * gate, off the notifying thread, leaves the used ring, the interrupt

@@ -172,6 +172,21 @@ int main(void)
     TEST_ASSERT(fd >= 0 && dup2(fd, p[0]) == p[0]);
     TEST_ASSERT(request(1, (uint32_t[]){ 128 }, (uint16_t[]){ W }) == 128);
 
+    /* A chain the ring code refuses (its head past the ring) puts the
+     * device in NEEDS_RESET and raises the configuration change; after a
+     * reset a request is served again. */
+    memset(gmem, 0, 0x300);
+    bring_up();
+    AVAIL->ring[0] = QS;
+    AVAIL->idx = 1;
+    wr(VIRTIO_MMIO_QUEUE_NOTIFY, 0);
+    TEST_ASSERT(USED->idx == 0 && (rd(VIRTIO_MMIO_STATUS) & VIRTIO_CONFIG_S_NEEDS_RESET));
+    TEST_ASSERT(rd(VIRTIO_MMIO_INTERRUPT_STATUS) & VIRTIO_MMIO_INT_CONFIG);
+    memset(gmem, 0, 0x300);
+    bring_up();
+    TEST_ASSERT(!(rd(VIRTIO_MMIO_STATUS) & VIRTIO_CONFIG_S_NEEDS_RESET));
+    TEST_ASSERT(request(1, (uint32_t[]){ 16 }, (uint16_t[]){ W }) == 16);
+
     printf("virtio_rnd %s (%d assertions)\n", tests_failed ? "FAIL" : "PASS", tests_run);
     return tests_failed != 0;
 }

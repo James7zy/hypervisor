@@ -469,13 +469,39 @@ int main(void)
     TEST_ASSERT(USED(1)->idx == 1 && AVAIL_EVENT(1) == 1);
     TEST_ASSERT(read(s[1], &h, sizeof(h)) == (ssize_t)sizeof(h) && h.type == EV_LED && h.value == 0);
 
+    /* A chain the ring code refuses (its head past the ring): the event
+     * queue's once an event comes for it, the status queue's at its
+     * notify. Either puts the device in NEEDS_RESET and raises the
+     * configuration change; the event read is held, and dropped by the
+     * reset, after which events flow again. */
+    for (unsigned q = 0; q < 2; q++) {
+        wr(VIRTIO_MMIO_STATUS, 0);
+        memset(gmem, 0, 0x4000);
+        next_desc[0] = next_desc[1] = next_buf[0] = next_buf[1] = 0;
+        bring_up(0);
+        AVAIL(q)->ring[0] = QS;
+        AVAIL(q)->idx = 1;
+        if (q == 0)
+            TEST_ASSERT(sent(s[1], EV_KEY, KEY_A, 1));
+        wr(VIRTIO_MMIO_QUEUE_NOTIFY, q);
+        TEST_ASSERT(USED(q)->idx == 0 && (rd(VIRTIO_MMIO_STATUS) & VIRTIO_CONFIG_S_NEEDS_RESET));
+        TEST_ASSERT(rd(VIRTIO_MMIO_INTERRUPT_STATUS) & VIRTIO_MMIO_INT_CONFIG);
+    }
+    wr(VIRTIO_MMIO_STATUS, 0);
+    memset(gmem, 0, 0x4000);
+    next_desc[0] = next_desc[1] = next_buf[0] = next_buf[1] = 0;
+    bring_up(0);
+    TEST_ASSERT(sent(s[1], EV_KEY, KEY_A, 0));
+    post(0, 8, W, 0, 1);
+    TEST_ASSERT(USED(0)->idx == 1 && got(0, EV_KEY, KEY_A, 0) && src_on == 1);
+
     /* The device went away (EOF): stop watching it. */
     close(s[1]);
     src_cb(NULL);
     TEST_ASSERT(src_on == 0);
 
     virtio_input_counts(&events, &status, &refused);
-    TEST_ASSERT(events == 10 && status == 2 && refused == 7);
+    TEST_ASSERT(events == 11 && status == 2 && refused == 9);
 
     printf("virtio_input %s (%d assertions)\n", tests_failed ? "FAIL" : "PASS", tests_run);
     return tests_failed != 0;

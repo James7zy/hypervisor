@@ -95,10 +95,26 @@ static uint32_t cfg_val;
 static struct { struct virtio_base base; struct virtio_vq_info vq[1]; } dev;
 
 static void b_reset(void *d) { resets++; virtio_reset_dev(d); }
+/* drain: take every chain as a device loop does (vq_has_descs, then
+ * vq_getchain, stopping on a refused one) and complete what it took. */
+static int drain;
 static void b_qnotify(void *d, struct virtio_vq_info *vq)
 {
+    struct iovec iov[2];
+    uint16_t idx;
+    int any = 0;
+
     qnotifies++;
-    vq_interrupt(d, vq);            /* as if a chain had completed */
+    if (!drain) {
+        vq_interrupt(d, vq);        /* as if a chain had completed */
+        return;
+    }
+    while (vq_has_descs(vq) && vq_getchain(vq, &idx, iov, 2, NULL) > 0) {
+        vq_relchain(vq, idx, 0);
+        any = 1;
+    }
+    if (any)
+        vq_endchains(vq, 0);
 }
 static int b_cfgread(void *d, int off, int size, uint32_t *v)
 {
@@ -427,6 +443,53 @@ int main(void)
     TEST_ASSERT(write(kick_fd, &one, sizeof(one)) == (ssize_t)sizeof(one));
     kick_cb(kick_arg);
     TEST_ASSERT(take(kick_fd) == 0 && qnotifies == q0 + 4);
+
+    /* A chain the ring code refuses (its head past the 4-entry ring) puts
+     * the device in NEEDS_RESET (2.1.2): Status reads it, the
+     * configuration change goes out once, and a good chain after it is
+     * served neither by QueueNotify nor by a kick. After a reset and a new
+     * handshake the good chain is served. */
+    struct vring_desc *bd = (struct vring_desc *)(gmem + 0x1000);
+    struct vring_avail *ba = (struct vring_avail *)(gmem + 0x1100);
+    struct vring_used *bu = (struct vring_used *)(gmem + 0x1200);
+
+    drain = 1;
+    for (int pass = 0; pass < 2; pass++) {      /* a broken chain, then after the reset */
+        memset(gmem + 0x1000, 0, 0x300);
+        WR(eb + VIRTIO_MMIO_STATUS, 0);
+        WR(eb + VIRTIO_MMIO_STATUS, ad);
+        WR(eb + VIRTIO_MMIO_DRIVER_FEATURES_SEL, 0);
+        WR(eb + VIRTIO_MMIO_DRIVER_FEATURES, 0);
+        WR(eb + VIRTIO_MMIO_DRIVER_FEATURES_SEL, 1);
+        WR(eb + VIRTIO_MMIO_DRIVER_FEATURES, 1);
+        WR(eb + VIRTIO_MMIO_STATUS, ad | VIRTIO_CONFIG_S_FEATURES_OK);
+        WR(eb + VIRTIO_MMIO_QUEUE_NUM, 4);
+        WR(eb + VIRTIO_MMIO_QUEUE_DESC_LOW, 0x1000);
+        WR(eb + VIRTIO_MMIO_QUEUE_AVAIL_LOW, 0x1100);
+        WR(eb + VIRTIO_MMIO_QUEUE_USED_LOW, 0x1200);
+        WR(eb + VIRTIO_MMIO_QUEUE_READY, 1);
+        WR(eb + VIRTIO_MMIO_STATUS, live);
+        (void)take(last_irqfd.fd);
+        p0 = pulses;
+        bd[0] = (struct vring_desc){ .addr = 0x2000, .len = 8 };
+        ba->ring[0] = pass == 0 ? 4 : 0;
+        ba->idx = 1;
+        WR(eb + VIRTIO_MMIO_QUEUE_NOTIFY, 0);
+        if (pass == 1) {
+            TEST_ASSERT(RD(eb + VIRTIO_MMIO_STATUS) == live && bu->idx == 1 && bu->ring[0].id == 0);
+            break;
+        }
+        TEST_ASSERT(RD(eb + VIRTIO_MMIO_STATUS) == (live | VIRTIO_CONFIG_S_NEEDS_RESET));
+        TEST_ASSERT(RD(eb + VIRTIO_MMIO_INTERRUPT_STATUS) == VIRTIO_MMIO_INT_CONFIG);
+        TEST_ASSERT(take(last_irqfd.fd) + (uint64_t)(pulses - p0) == 1);
+        ba->ring[1] = 0;
+        ba->idx = 2;
+        WR(eb + VIRTIO_MMIO_QUEUE_NOTIFY, 0);
+        TEST_ASSERT(write(kick_fd, &one, sizeof(one)) == (ssize_t)sizeof(one));
+        kick_cb(kick_arg);
+        TEST_ASSERT(bu->idx == 0 && take(last_irqfd.fd) == 0 && pulses == p0);
+    }
+    drain = 0;
 
     /* The registry holds 32 devices; the 33rd is refused. */
     static struct virtio_ops small = { .name = "small", .nvq = 1 };

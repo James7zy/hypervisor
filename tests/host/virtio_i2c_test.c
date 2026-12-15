@@ -345,8 +345,6 @@ int main(void)
     refused(3, (uint32_t[]){ 8, 8193, 1 }, (uint16_t[]){ R, R, W }, 0, 0); /* over 8192 */
     refused(3, (uint32_t[]){ 8, 1, 1 }, (uint16_t[]){ R, R, W }, 4, 0);    /* unknown flag */
     refused(1, (uint32_t[]){ 8 }, (uint16_t[]){ W }, 0, 0);                /* one descriptor */
-    refused(4, (uint32_t[]){ 8, 1, 1, 1 }, (uint16_t[]){ R, R, R, W }, 0, 0); /* four */
-    refused(3, (uint32_t[]){ 8, 1, 1 }, (uint16_t[]){ R, R, W }, 0, 1);    /* outside RAM */
     /* A refused request with FAIL_NEXT is no request: the next one runs. */
     hdr(0, A(0x50), FN, 2);
     h[0] = queue(0, 3, (uint32_t[]){ 8, 1, 1 }, (uint16_t[]){ R, R, R }, 0);
@@ -358,16 +356,38 @@ int main(void)
     /* Biggest buffer i2c-dev takes. */
     TEST_ASSERT(one(A(0x50), RDF, 8192) == 8193 && rdwr == 9 && last.len == 8192);
 
-    /* avail->idx moved past the ring: no chain to take or to return, and
-     * the device stops looking instead of spinning on it. */
-    uint16_t u0 = USED->idx, a0 = AVAIL->idx;
-    AVAIL->idx = (uint16_t)(a0 + QS + 1);
-    wr(VIRTIO_MMIO_QUEUE_NOTIFY, 0);
-    TEST_ASSERT(USED->idx == u0 && rdwr == 9);
-    AVAIL->idx = a0;
-
     virtio_i2c_counts(&ok, &failed, &denied, &nref);
-    TEST_ASSERT(ok == 8 && failed == 4 && denied == 7 && nref == 14);
+    TEST_ASSERT(ok == 8 && failed == 4 && denied == 7 && nref == 12);
+
+    /* A chain the ring code refuses -- its head past the ring, avail->idx
+     * moved past the ring, four descriptors, a buffer outside guest RAM --
+     * reaches no adapter and puts the device in NEEDS_RESET with the
+     * configuration change raised. The first two leave no used entry:
+     * there is no such chain to return. After a reset requests run again. */
+    for (int k = 0; k < 4; k++) {
+        memset(gmem, 0, 0x300);
+        next_desc = 0;
+        bring_up();
+        hdr(0, A(0x50), 0, 3);
+        if (k == 0) {
+            AVAIL->ring[0] = QS;
+            AVAIL->idx = 1;
+        } else if (k == 1) {
+            AVAIL->idx = QS + 1;
+        } else {
+            queue(0, k == 2 ? 4 : 3, (uint32_t[]){ 8, 1, 1, 1 },
+                  (uint16_t[]){ R, R, k == 2 ? R : W, W }, k == 3);
+        }
+        wr(VIRTIO_MMIO_QUEUE_NOTIFY, 0);
+        TEST_ASSERT(rdwr == 9 && (rd(VIRTIO_MMIO_STATUS) & VIRTIO_CONFIG_S_NEEDS_RESET));
+        TEST_ASSERT(rd(VIRTIO_MMIO_INTERRUPT_STATUS) & VIRTIO_MMIO_INT_CONFIG);
+        TEST_ASSERT(k >= 2 || USED->idx == 0);
+    }
+    memset(gmem, 0, 0x300);
+    next_desc = 0;
+    bring_up();
+    TEST_ASSERT(!(rd(VIRTIO_MMIO_STATUS) & VIRTIO_CONFIG_S_NEEDS_RESET));
+    TEST_ASSERT(one(A(0x50), RDF, 2) == 3 && rdwr == 10);
 
     printf("virtio_i2c %s (%d assertions)\n", tests_failed ? "FAIL" : "PASS", tests_run);
     return tests_failed != 0;
