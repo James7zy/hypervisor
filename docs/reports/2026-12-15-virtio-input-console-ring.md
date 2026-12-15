@@ -128,7 +128,7 @@ head 3eb5e396 make X86=vmx test-x86-dm rc=0 time=62s
 
 ## 已知缺口
 
-- **核心存下未检查的特性字**（审查第 1 条）：修法是存成 `caps & device_caps`，通知路径同时要求 FEATURES_OK。下一片。
+- ~~**核心存下未检查的特性字**（审查第 1 条）：修法是存成 `caps & device_caps`，通知路径同时要求 FEATURES_OK。下一片。~~ 已解决（DRIVER_OK 只在 FEATURES_OK 之后生效，FEATURES_OK 保持到 reset，不做屏蔽），见 [FEATURES_OK 报告](2026-12-15-virtio-features-ok-gate.md)。
 - **gpio、rng、i2c、vsock 的 event 队列**仍不提供这两位：rng 和 i2c 是 vendored 代码，gpio 和 vsock 的事件队列各有自己的持有逻辑。
 - **x86 Linux 门禁不断言 input 的 ring 行**（审查第 3 条，接受）。
 - **计数只有一次运行**。
