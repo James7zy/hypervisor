@@ -10,9 +10,9 @@
  * Service VM device lent through usbfs, its going away, and its return
  * to the Service VM when the DM lets go, and its return to the guest
  * when it is plugged in again (the kernel's uevents), and one lent by
- * its port path, there or not yet; ports given by speed, and two lent
- * at once; TDs of chained Normal TRBs; and a device that leaves its port
- * and comes back. */
+ * its port path, there or not yet; one lent by its node is that device
+ * alone; ports given by speed, and two lent at once; TDs of chained
+ * Normal TRBs; and a device that leaves its port and comes back. */
 #include <errno.h>
 #include <fcntl.h>
 #include <stdarg.h>
@@ -958,15 +958,17 @@ int bind(int fd, const struct sockaddr *a, socklen_t len)
 
 /* sysfs files, as a lent port path reads them: the root hubs' speeds
  * (bus 1 high speed, 2 and 3 SuperSpeed), and port 2-3.4's device, on
- * node 002/004; port 2-2 is empty. An open of one is a pipe holding its
- * value; of any other, ENOENT. */
+ * node 002/004, its serial pt_serial (NULL: none); port 2-2 is empty. An
+ * open of one is a pipe holding its value; of any other, ENOENT. */
 static const char *const sysfs[][2] = {
     { "/sys/bus/usb/devices/usb1/speed", "480\n" },
     { "/sys/bus/usb/devices/usb2/speed", "5000\n" },
     { "/sys/bus/usb/devices/usb3/speed", "10000\n" },
     { "/sys/bus/usb/devices/2-3.4/busnum", "2\n" },
     { "/sys/bus/usb/devices/2-3.4/devnum", "4\n" },
+    { "/sys/bus/usb/devices/2-3.4/serial", NULL },
 };
+static const char *pt_serial;
 static int sys_nopen, sys_heard = -1;           /* nl_nsock when a busnum was last opened */
 
 static int sys_open(const char *path)
@@ -977,13 +979,15 @@ static int sys_open(const char *path)
     if (strstr(path, "/busnum") != NULL)
         sys_heard = nl_nsock;
     for (unsigned k = 0; k < sizeof(sysfs) / sizeof(sysfs[0]); k++) {
-        size_t n = strlen(sysfs[k][1]);
+        const char *v = sysfs[k][1] != NULL ? sysfs[k][1] : pt_serial;
+        size_t n;
 
-        if (strcmp(path, sysfs[k][0]) != 0)
+        if (strcmp(path, sysfs[k][0]) != 0 || v == NULL)
             continue;
+        n = strlen(v);
         if (pipe(p) != 0)
             return -1;
-        if (write(p[1], sysfs[k][1], n) != (ssize_t)n) {
+        if (write(p[1], v, n) != (ssize_t)n) {
             close(p[0]);
             p[0] = -1;
         }
@@ -1529,6 +1533,20 @@ static void pt_file(char *path)
                 fstat(fd, &st) == 0);
     pt_ino = st.st_ino;
     close(fd);
+}
+
+/* The lent device's usbfs file as another device's: byte `at` of its
+ * device descriptor (idVendor 8-9, idProduct 10-11, bcdDevice 12-13)
+ * `v`; at -1, the same descriptor. Its path in `path`. */
+static void pt_file_as(char *path, int at, uint8_t v)
+{
+    int fd;
+
+    pt_file(path);
+    if (at < 0)
+        return;
+    fd = open(path, O_WRONLY);
+    TEST_ASSERT(fd >= 0 && pwrite(fd, &v, 1, at) == 1 && close(fd) == 0);
 }
 
 /* After a controller reset: the device on port 4 in slot 1, addressed,
@@ -2178,6 +2196,122 @@ static void pt_replug(void)
     unlink(path);
     unlink(path2);
     unlink(path3);
+}
+
+/* A device lent by its node is that device alone: identity its device
+ * descriptor's idVendor, idProduct and bcdDevice (what usbfs read()
+ * gives first) and its port's sysfs serial ("" if none), from its lend.
+ * Another device back on its port (any of the four not the same) is not
+ * lent -- its file closed, usbfs asked nothing, no DM source, no attach,
+ * one line on stdout -- and the device stays gone, still listening: when
+ * it comes back itself it is lent. Lent by its port path, the port takes
+ * whatever comes back. */
+static void pt_ident(void)
+{
+    static const struct {
+        int at;
+        uint8_t v;
+        const char *serial;
+    } other[] = {
+        { 8, 0x28, "hyper-usb-one\n" },        /* idVendor 0x0628 */
+        { 10, 0x02, "hyper-usb-one\n" },       /* idProduct 0x0002 */
+        { 13, 0x01, "hyper-usb-one\n" },       /* bcdDevice 0x0100 */
+        { -1, 0, "hyper-usb-two\n" },
+        { -1, 0, NULL },                        /* no serial */
+    };
+    static const char gone[] = "dm: usb-pt 2-3.4 gone\n";
+    char path[32], path2[32];
+    struct usb_dev *w;
+    int nadd, opens, out, fdn, n;
+    FILE *f;
+
+    /* lent by its node, with a serial; unplugged */
+    pt_gone = 0;
+    pt_nfly = pt_ndone = 0;
+    pt_serial = "hyper-usb-one\n";
+    pt_file(path);
+    strcpy(pt_port, "2-3/2-3.4");
+    w = usb_pt_new(path);
+    strcpy(pt_port, "");
+    TEST_ASSERT(w != NULL && nl_cb != NULL);
+    if (w == NULL || nl_cb == NULL) {
+        pt_serial = NULL;
+        unlink(path);
+        return;
+    }
+    w->detach = on_detach;
+    w->attach = on_attach;
+    detached = attached = 0;
+    nadd = pt_nadd;
+    out = out_capture(&f);
+    pt_gone = 1;
+    pt_cb(pt_arg);
+    pt_gone = 0;
+    TEST_ASSERT(detached == 1 && pt_on == 0 && out_is(f, out, gone));
+    unlink(path);
+    /* back as another device: not lent */
+    strcpy(nl_node, "bus/usb/002/004");
+    for (unsigned k = 0; k < sizeof(other) / sizeof(other[0]); k++) {
+        pt_serial = other[k].serial;
+        pt_file_as(path2, other[k].at, other[k].v);
+        strcpy(nl_file, path2);
+        pt_claimed = pt_nclaim = 0;
+        pt_nlog = 0;
+        opens = nl_nopen;
+        out = out_capture(&f);
+        fdn = dup(2);
+        close(fdn);
+        uevent("add", PT_DEVPATH, "usb", "usb_device", "bus/usb/002/004", 0);
+        TEST_ASSERT((n = dup(2)) == fdn);
+        close(n);
+        TEST_ASSERT(pt_nclaim == 0 && pt_nlog == 0 && pt_nadd == nadd && not_back(w, opens + 1));
+        TEST_ASSERT(out_is(f, out, "dm: usb-pt 2-3.4 back as another device, not lent\n"));
+        unlink(path2);
+    }
+    /* the device itself back: lent */
+    pt_serial = "hyper-usb-one\n";
+    pt_file(path2);
+    strcpy(nl_file, path2);
+    pt_claimed = pt_nclaim = 0;
+    out = out_capture(&f);
+    uevent("add", PT_DEVPATH, "usb", "usb_device", "bus/usb/002/004", 0);
+    back_on(w, 1, nadd);
+    TEST_ASSERT(out_is(f, out, "dm: usb-pt 2-3.4 back on /dev/bus/usb/002/004\n"));
+    pt_nlog = 0;
+    usb_pt_release_all();
+    TEST_ASSERT(pt_nlog == 4);
+    unlink(path2);
+    /* lent by its port path: another device back is lent */
+    pt_file(path);
+    strcpy(nl_file, path);
+    w = usb_pt_new("2-3.4");
+    TEST_ASSERT(w != NULL);
+    if (w == NULL) {
+        pt_serial = NULL;
+        unlink(path);
+        return;
+    }
+    w->detach = on_detach;
+    w->attach = on_attach;
+    detached = attached = 0;
+    nadd = pt_nadd;
+    out = out_capture(&f);
+    pt_gone = 1;
+    pt_cb(pt_arg);
+    pt_gone = 0;
+    pt_serial = "hyper-usb-two\n";
+    pt_file_as(path2, 8, 0x28);
+    strcpy(nl_file, path2);
+    pt_claimed = pt_nclaim = 0;
+    uevent("add", PT_DEVPATH, "usb", "usb_device", "bus/usb/002/004", 0);
+    back_on(w, 1, nadd);
+    TEST_ASSERT(out_is(f, out, "dm: usb-pt 2-3.4 gone\ndm: usb-pt 2-3.4 back on /dev/bus/usb/002/004\n"));
+    pt_nlog = 0;
+    usb_pt_release_all();
+    TEST_ASSERT(pt_nlog == 4);
+    pt_serial = NULL;
+    unlink(path);
+    unlink(path2);
 }
 
 /* A lent device plugged in and on SuperSpeed port `port` (its PSC just
@@ -3132,6 +3266,7 @@ int main(void)
     usb_pt(d);
     pt_release();
     pt_replug();
+    pt_ident();
     /* chained TDs: a controller of their own, its four ports free */
     init_pci(&ctx, GUEST_PCI_MMIO, GUEST_PCI_MMIO_END);
     TEST_ASSERT(pci_emul_add(&ctx, 3, &pci_ops_xhci, NULL, &d) == 0);

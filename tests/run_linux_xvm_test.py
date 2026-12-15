@@ -1777,13 +1777,12 @@ def run(log):
         # relative to ROOT, QEMU's working directory, as QEMU opens it
         disk = ROOT / os.environ.get("LINUX_USBDISK", "build/test-linux/usbdisk.img")
         assert disk.read_bytes() == USBDISK_SEQ, f"{disk}: not the Makefile's pattern"
-        node6 = [l[3:].split() for l in q.command(
-            "for d in /sys/bus/usb/devices/*; do "
-            "[ \"$(cat $d/idVendor 2>/dev/null):$(cat $d/idProduct 2>/dev/null)\" = 46f4:0001 ] && "
-            "[ \"$(cat $d/serial)\" != hyper-usb-two ] && "
-            "printf 'N: /dev/bus/usb/%03d/%03d %s %s\\n' $(cat $d/busnum $d/devnum $d/speed) $(basename $d); "
-            "done; true"
-        ).splitlines() if l.startswith("N: ")]
+        find6 = ("for d in /sys/bus/usb/devices/*; do "
+                 "[ \"$(cat $d/idVendor 2>/dev/null):$(cat $d/idProduct 2>/dev/null)\" = 46f4:0001 ] && "
+                 "[ \"$(cat $d/serial)\" != hyper-usb-two ] && "
+                 "printf 'N: /dev/bus/usb/%03d/%03d %s %s\\n' $(cat $d/busnum $d/devnum $d/speed) $(basename $d); "
+                 "done; true")
+        node6 = [l[3:].split() for l in q.command(find6).splitlines() if l.startswith("N: ")]
         # one (the second disk aside), SuperSpeed: on the xHCI's USB 3 root hub,
         # the keyboard's bus untouched
         assert len(node6) == 1 and node6[0][1] == "5000" and re.fullmatch(r"\d+-\d+(\.\d+)*", node6[0][2]), node6
@@ -1970,6 +1969,83 @@ def run(log):
         print(f"VM2 with two Service VM USB disks lent at once, {port6} on port 3 and {port8} on port 4: "
               f"usb-storage bound to both, /dev/{big8} 4 MiB and /dev/{small8} 1 MiB each read as its "
               f"backing file holds; powered off", flush=True)
+        # Lent by its usbfs node, the first disk is that device alone.
+        # The second disk leaves its port (QMP device_del usbstickb; its
+        # -drive goes with it); the first is lent by node, unplugged
+        # (usbstick3) and the second plugged in on its port (usbstickb2,
+        # same QEMU port 2, so the same port path; its serial differs):
+        # the DM refuses it, VM2's port stays empty and the Service VM
+        # keeps it: enumerated there, its interface not the DM's (usbfs's
+        # claim would bind it to "usbfs"; the Service VM has no driver of
+        # its own for it). The first plugged in again (usbstick4) is lent:
+        # VM2 reads it.
+        qmp6.call("device_del", {"id": "usbstickb"})
+        gone9 = q.command(f"for i in $(seq 20); do [ -e /sys/bus/usb/devices/{port8} ] || break; sleep 1; done; "
+                          f"[ -e /sys/bus/usb/devices/{port8} ] && echo still-there; true", timeout=40)
+        assert "still-there" not in gone9.split(), gone9
+        node9 = [l[3:].split() for l in q.command(find6).splitlines() if l.startswith("N: ")]
+        assert len(node9) == 1 and node9[0][2] == port6, node9
+        node9 = node9[0][0]
+        q.command(f"/hyper-dm --vmid 2 --kernel /vm2/Image --ramdisk /vm2/initrd.cpio.gz --bootargs '{VM2_ARGS}' "
+                  f"--vusb-pt {node9} --cpu_affinity 3,2 > /tmp/dm9.log 2>&1 & echo $! > /tmp/dm9.pid")
+        vm2_shell(q)
+        sda9 = q.command(mods6 + " && for i in $(seq 30); do [ -b /dev/sda ] && break; sleep 1; done; "
+                         f"echo N: $(dmesg | grep -c '{new6n}'); [ -b /dev/sda ] && echo sda-there; true", timeout=60)
+        assert "N: 1" in sda9.splitlines() and "sda-there" in sda9.split(), (sda9, disk_log())
+
+        def dm9_tail():
+            q.focus(0)
+            t = q.command("tail -20 /tmp/dm9.log; true")
+            q.focus(2)
+            return t
+        qmp6.call("device_del", {"id": "usbstick3"})
+        gone9 = q.command("for i in $(seq 20); do dmesg | grep -q 'USB disconnect' && [ ! -b /dev/sda ] && break; "
+                          "sleep 1; done; dmesg | grep 'USB disconnect'; [ -b /dev/sda ] && echo sda-held; true",
+                          timeout=40)
+        assert "USB disconnect" in gone9 and "sda-held" not in gone9, (gone9, disk_log(), dm9_tail())
+        qmp6.call("blockdev-add", {"driver": "raw", "node-name": "usbdiskb2",
+                                   "file": {"driver": "file", "filename": str(disk8)}})
+        qmp6.call("device_add", {"driver": "usb-storage", "bus": "usb-bus.0", "port": "2",
+                                 "drive": "usbdiskb2", "id": "usbstickb2", "serial": "hyper-usb-two"})
+        refuse9 = f"dm: usb-pt {port6} back as another device, not lent"
+        q.focus(0)
+        svm9 = q.command(f"for i in $(seq 20); do grep -qxF '{refuse9}' /tmp/dm9.log && break; sleep 1; done; "
+                         f"echo C: $(grep -cxF '{refuse9}' /tmp/dm9.log); d=/sys/bus/usb/devices/{port6}; "
+                         "echo S: $(cat $d/serial) $(readlink $d/$(basename $d):1.0/driver) end", timeout=40)
+        c9 = re.search(r"^C: (\d+)$", svm9, re.M)
+        assert c9 and int(c9.group(1)) >= 1 and "S: hyper-usb-two end" in svm9.splitlines(), (svm9, dm9_tail())
+        q.focus(2)
+        none9 = q.command(f"sleep 3; echo N: $(dmesg | grep -c '{new6n}')", timeout=20)
+        assert "N: 1" in none9.splitlines(), (none9, disk_log(), dm9_tail())
+        qmp6.call("device_del", {"id": "usbstickb2"})
+        qmp6.call("blockdev-add", {"driver": "raw", "node-name": "usbdisk4",
+                                   "file": {"driver": "file", "filename": str(disk)}})
+        qmp6.call("device_add", {"driver": "usb-storage", "bus": "usb-bus.0", "port": "2",
+                                 "drive": "usbdisk4", "id": "usbstick4"})
+        back9 = q.command(f"for i in $(seq 30); do [ $(dmesg | grep -c '{new6n}') -ge 2 ] && [ -b /dev/sda ] && "
+                          f"break; sleep 1; done; echo N: $(dmesg | grep -c '{new6n}'); "
+                          "[ -b /dev/sda ] && echo sda-back; true", timeout=60)
+        assert "N: 2" in back9.splitlines() and "sda-back" in back9.split(), (back9, disk_log(), dm9_tail())
+        rd9 = disk_io("dd if=/dev/sda bs=64k count=4 | md5sum && dd if=/dev/sda bs=64k skip=16 count=4 | md5sum")
+        assert rd9[0] == "rc=0" and hashlib.md5(USBDISK_SEQ[:256 * 1024]).hexdigest() in rd9 and new6 in rd9, \
+            (rd9, disk_log(), dm9_tail())
+        q.send("poweroff -f\n")
+        q.wait(r"^\[hv\] PSCI: VM2 SYSTEM_OFF - stopping all vCPUs\n", 30)
+        q.focus(0)
+        dm9 = q.command("wait $(cat /tmp/dm9.pid); echo rc=$?; cat /tmp/dm9.log; "
+                        "echo D: $(basename $(readlink /sys/bus/usb/devices/1-1:1.0/driver))", timeout=30).splitlines()
+        assert "rc=0" in dm9 and f"dm: vm2 usb {node9} on port 3" in dm9 and "dm: vm2 destroyed" in dm9 and \
+            "D: usbhid" in dm9, dm9
+        # gone, refused (once per uevent: add, then bind), then the disk itself back, once
+        assert re.search(rf"^dm: usb-pt {re.escape(port6)} gone$.*^{re.escape(refuse9)}$.*"
+                         rf"^dm: usb-pt {re.escape(port6)} back on " + re.escape(node9.rsplit("/", 1)[0]) +
+                         r"/\d{3}$", "\n".join(dm9), re.M | re.S) and \
+            sum(l.startswith(f"dm: usb-pt {port6} back on ") for l in dm9) == 1, ("no gone/refused/back lines", dm9)
+        print(f"VM2 with the USB disk lent by its node {node9}: unplugged, the second disk (serial "
+              f"hyper-usb-two) plugged in on its port {port6} was refused by the DM ('{refuse9}'), VM2's "
+              f"port stayed empty and the Service VM kept it unclaimed; the first disk plugged in "
+              f"again was lent, VM2 enumerated it and read both patterns; powered off, the Service VM's "
+              f"keyboard still on usbhid", flush=True)
         # the hypervisor scanned the PCIe bus and placed the
         # edu's BAR; the Service VM's PCI bus holds its own function only
         # (BOARD_SERVICE_PT, the qemu-xhci) -- nothing of the edu it gives away.

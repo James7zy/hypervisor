@@ -2320,7 +2320,9 @@ LINUX_BUILD_DIR ?= build/test-linux
 # port=2: QEMU's first free port then is another), then unplugs it again and
 # plugs it in (usbstick3) under a DM started on its empty port. A second
 # USB disk on port 3 (usbstickb, serial hyper-usb-two), 1 MiB of its own
-# pattern: the gate lends both disks to one DM.
+# pattern: the gate lends both disks to one DM; then unplugs it, lends the
+# first by its usbfs node, unplugs that (usbstick3), plugs the second in on
+# port 2 (usbstickb2), which the DM refuses, and the first again (usbstick4).
 LINUX_USBDISK   := $(LINUX_BUILD_DIR)/usbdisk.img
 LINUX_USBDISK2  := $(LINUX_BUILD_DIR)/usbdisk2.img
 LINUX_QEMU_ARGS := -machine iommu=smmuv3,highmem-ecam=off -device edu,addr=2,dma_mask=0xffffffff \
