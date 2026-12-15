@@ -90,6 +90,8 @@ struct vm;
  * a5 = len. The target
  * must be paused and not the caller; the op is atomic and 4 KB granular, and
  * MAP translates every source page with the caller's second-stage mapping.
+ * EBUSY also: any op on the RAM window of a started OP-TEE client
+ * (vm_config.tee), until it is reset, no longer a client, or destroyed.
  * GPA2HPA: a1 = vmid, a2 = gpa; returns the host PA. */
 #define HC_MOD_MEM      3
 #define HC_VM_MEM_REGION HC_NR(HC_MOD_MEM, 0)

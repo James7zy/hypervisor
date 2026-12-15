@@ -2,6 +2,7 @@
 #include <types.h>
 #include <printk.h>
 #include <vm.h>
+#include <vm_config.h>         /* optee_ram_pa: the RAM window */
 #include <percpu.h>
 #include <sched.h>
 #include <trace.h>
@@ -230,10 +231,15 @@ void smc_forward(u64 *x, u16 client)
 }
 
 /* The OP-TEE mediator's view of a VM's RAM: read-write Normal-WB Stage-2
- * leaves only (stage2_ram_gpa2hpa), reached through this pCPU's window. */
+ * leaves only (stage2_ram_gpa2hpa), reached through this pCPU's window, and
+ * only inside its RAM window -- the pages MEM_REGION keeps mapped while a
+ * started client runs; not a BAR in its MMIO window, nor the Service VM's
+ * peer window onto another VM's RAM. */
 static int optee_ram_pa(u32 vm_id, u64 ipa, u64 *pa)
 {
-    return vm_id < NR_VMS ? stage2_ram_gpa2hpa(&vm[vm_id], ipa, pa) : -1;
+    if (vm_id >= NR_VMS || ipa - vm[vm_id].config->mem_base >= vm[vm_id].config->mem_size)
+        return -1;
+    return stage2_ram_gpa2hpa(&vm[vm_id], ipa, pa);
 }
 
 static int optee_copy(u32 vm_id, u64 ipa, void *buf, u32 len, bool to_vm)

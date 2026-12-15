@@ -400,6 +400,12 @@ static bool in_window(u64 ipa, u64 len, u64 base, u64 size)
     return size != 0U && ipa >= base && len <= size && ipa - base <= size - len;
 }
 
+/* [ipa, ipa + len) and [base, base + size) share a byte, wrap-safe. */
+static bool overlaps(u64 ipa, u64 len, u64 base, u64 size)
+{
+    return len != 0U && size != 0U && (ipa - base < size || base - ipa < len);
+}
+
 static s64 mem_region_locked(struct vm *caller, struct vm *target,
                              const u64 a[5])
 {
@@ -431,6 +437,14 @@ static s64 mem_region_locked(struct vm *caller, struct vm *target,
         ((prot & VM_MEM_R) == 0U ||
          (prot & VM_MEM_TYPE_MASK) > VM_MEM_WC))
         return HC_EINVAL;
+
+    /* An OP-TEE client that ran since it registered may have handed OP-TEE
+     * PAs of its RAM, which OP-TEE uses until VM_DESTROYED: no op may take
+     * a RAM page back or change it meanwhile. A CREATED one has not run
+     * since OP-TEE last forgot it (create, reset). */
+    if (target->config->tee && target->lc == VM_LC_STARTED &&
+        overlaps(ipa, len, target->config->mem_base, target->config->mem_size))
+        return HC_EBUSY;
 
     /* ADR-0038: a post-launched VM's MAP goes only inside its RAM window or
      * (amendment, ABI 1.9) inside the PCI MMIO window its device model
