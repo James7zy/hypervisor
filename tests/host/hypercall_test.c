@@ -15,6 +15,7 @@
 #include <sbuf.h>
 #include <trace.h>
 #include "host_test.h"
+#include "../../guest/hsm/hsm_hc.h"   /* the HSM's copy of the error codes */
 
 int tests_run;
 int tests_failed;
@@ -361,7 +362,11 @@ static void test_version(void)
 
     /* Any VM, no arguments used. */
     TEST_ASSERT(hypercall_dispatch(&vm[1], HC_VERSION, (const u64[]){0, 0, 0, 0, 0}, &ret) == HC_OK);
-    TEST_ASSERT(ret == 0x0001000DULL);   /* major<<16 | minor = 1.13 (the affinity TEE flag) */
+    TEST_ASSERT(ret == 0x0001000EULL);   /* major<<16 | minor = 1.14 (HC_ENOSPC) */
+    /* the codes hsm_errno turns into errnos are these */
+    TEST_ASSERT(HV_HSM_HC_EINVAL == HC_EINVAL && HV_HSM_HC_EPERM == HC_EPERM &&
+                HV_HSM_HC_ENOSYS == HC_ENOSYS && HV_HSM_HC_ENODEV == HC_ENODEV &&
+                HV_HSM_HC_EBUSY == HC_EBUSY && HV_HSM_HC_ENOSPC == HC_ENOSPC);
 }
 
 static void test_io_req_page(void)
@@ -769,8 +774,9 @@ static void test_vm_set_affinity(void)
 /* ABI 1.13: HC_AFFINITY_TEE makes a VM the device model launches an
  * OP-TEE client. The arch registers it (vm_arch_tee) once every other
  * check passed, and its answer is the call's -- EINVAL without a TEE (x86,
- * no OP-TEE), EBUSY when the TEE has no room; a refusal changes nothing.
- * Clearing the flag lets the client go; create forgets it. */
+ * no OP-TEE), ENOSPC (1.14) when the TEE has no room, never the EBUSY of a
+ * pCPU taken; a refusal changes nothing. Clearing the flag lets the client
+ * go; create forgets it. */
 static void test_vm_tee(void)
 {
     struct vm *service = &vm[0], *vm2 = &vm[2];
@@ -798,12 +804,24 @@ static void test_vm_tee(void)
     tee_rc = VM_LC_EINVAL;
     TEST_ASSERT(hypercall_dispatch(service, HC_VM_SET_AFFINITY, tee, &ret) == HC_EINVAL);
     TEST_ASSERT(n_tee_on == 1 && !vm2->config->tee && vm2->config->vcpu_pcpu[0] == 0);
-    tee_rc = VM_LC_EBUSY;
-    TEST_ASSERT(hypercall_dispatch(service, HC_VM_SET_AFFINITY, tee, &ret) == HC_EBUSY);
+    TEST_ASSERT(HC_ENOSPC == -6 && VM_LC_ENOSPC != VM_LC_EBUSY);
+    tee_rc = VM_LC_ENOSPC;
+    TEST_ASSERT(hypercall_dispatch(service, HC_VM_SET_AFFINITY, tee, &ret) == HC_ENOSPC);
     TEST_ASSERT(n_tee_on == 2 && !vm2->config->tee && vm2->config->vcpu_pcpu[0] == 0);
+    /* one vCPU, real-time with the PMU: none of it taken either */
+    TEST_ASSERT(hypercall_dispatch(service, HC_VM_SET_AFFINITY,
+                                   (const u64[]){ 2, 0x02, 1,
+                                                  HC_AFFINITY_RT | HC_AFFINITY_PMU | HC_AFFINITY_TEE, 0 },
+                                   &ret) == HC_ENOSPC);
+    TEST_ASSERT(n_tee_on == 3 && !vm2->config->tee && !vm2->config->rt && !vm2->config->pmu &&
+                vm2->config->nr_vcpus == vm_configs[2].nr_vcpus && vm2->config->vcpu_pcpu[0] == 0);
+    /* the TEE full, a pCPU of the Service VM: still EBUSY, the TEE not asked */
+    TEST_ASSERT(hypercall_dispatch(service, HC_VM_SET_AFFINITY,
+                                   (const u64[]){ 2, 0x0100, 2, HC_AFFINITY_TEE, 0 }, &ret) == HC_EBUSY);
+    TEST_ASSERT(n_tee_on == 3 && !vm2->config->tee);
     tee_rc = VM_LC_OK;
     TEST_ASSERT(hypercall_dispatch(service, HC_VM_SET_AFFINITY, tee, &ret) == HC_OK);
-    TEST_ASSERT(n_tee_on == 3 && tee_last == 1 && vm2->config->tee &&
+    TEST_ASSERT(n_tee_on == 4 && tee_last == 1 && vm2->config->tee &&
                 vm2->config->vcpu_pcpu[0] == 1 && vm2->config->vcpu_pcpu[1] == 2);
     TEST_ASSERT(vm_configs[2].tee == false);        /* the board's untouched */
     /* with real-time and the PMU */

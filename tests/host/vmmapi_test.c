@@ -5,6 +5,7 @@
 #include <errno.h>
 #include <stdarg.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <string.h>
 #include <sys/mman.h>
 #include <unistd.h>
@@ -157,9 +158,37 @@ static void test_affinity(void)
                 ctx.nr_vcpus == 8U);
 }
 
+/* launch_create with stdout in a file: whether it answered rc and
+ * printed exactly want (else both shown). */
+static int launch_says(struct vmctx *ctx, int rc, const char *want)
+{
+    char s[256];
+    FILE *f = tmpfile();
+    int saved, got;
+    size_t n;
+
+    fflush(stdout);
+    saved = dup(1);
+    if (f == NULL || saved < 0 || dup2(fileno(f), 1) != 1)
+        return 0;
+    got = launch_create(ctx);
+    fflush(stdout);
+    if (dup2(saved, 1) != 1 || close(saved) != 0)
+        return 0;
+    rewind(f);
+    n = fread(s, 1, sizeof(s) - 1, f);
+    s[n] = '\0';
+    fclose(f);
+    if (got == rc && strcmp(s, want) == 0)
+        return 1;
+    printf("launch_create %d \"%s\", want %d \"%s\"\n", got, s, rc, want);
+    return 0;
+}
+
 /* --tee: launch_create asks for the TEE with the affinity, real-time or
- * not; the hypervisor's refusal (no OP-TEE: EINVAL, no room: EBUSY) is
- * the launch's, and the VM is destroyed. */
+ * not; the hypervisor's refusal (no OP-TEE: EINVAL, a pCPU taken: EBUSY,
+ * no room in OP-TEE: ENOSPC, ABI 1.14) is the launch's, and the VM is
+ * destroyed. No room is said as such, a pCPU taken as before. */
 static void test_tee_launch(void)
 {
     struct vmctx ctx = { .fd = 3, .vmid = 2, .abi_minor = 13, .launched = 1, .ram_size = 0x4000,
@@ -179,7 +208,15 @@ static void test_tee_launch(void)
     TEST_ASSERT(launch_create(&ctx) == -EBUSY && last_cmd == HV_HSM_IOCTL_VM_DESTROY && ctx.ram == NULL);
     aff_rc = -EINVAL;
     TEST_ASSERT(launch_create(&ctx) == -EINVAL && last_cmd == HV_HSM_IOCTL_VM_DESTROY && ctx.ram == NULL);
+    aff_rc = -EBUSY;
+    TEST_ASSERT(launch_says(&ctx, -EBUSY, "dm: vm2 affinity 3,2: Device or resource busy\n") &&
+                last_cmd == HV_HSM_IOCTL_VM_DESTROY && ctx.ram == NULL);
+    aff_rc = -ENOSPC;
+    TEST_ASSERT(launch_says(&ctx, -ENOSPC, "dm: vm2 affinity 3,2: no room in OP-TEE for another guest\n") &&
+                last_cmd == HV_HSM_IOCTL_VM_DESTROY && ctx.ram == NULL);
     aff_rc = 0;
+    TEST_ASSERT(launch_create(&ctx) == 0 && last_aff.flags == HV_HSM_AFFINITY_TEE);  /* next launch */
+    TEST_ASSERT(launch_stop(&ctx, 0, 0) == 0);
 }
 
 /* ABI 1.9: the region calls and the window as the HSM gets them;

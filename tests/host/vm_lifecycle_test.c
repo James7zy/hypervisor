@@ -376,12 +376,17 @@ static void affinity_case(void)
     tee_rc = VM_LC_EINVAL;                                      /* no TEE here */
     TEST_ASSERT(vm_set_affinity(v2, (const u8[VCPUS_PER_VM]){3, 2}, 2U, false, false, true) ==
                 VM_LC_EINVAL);
-    tee_rc = VM_LC_EBUSY;                                       /* the TEE full */
+    tee_rc = VM_LC_ENOSPC;                                      /* the TEE full: */
+    TEST_ASSERT(VM_LC_ENOSPC != VM_LC_EBUSY);                   /* not a pCPU taken */
     TEST_ASSERT(vm_set_affinity(v2, (const u8[VCPUS_PER_VM]){3, 2}, 2U, true, false, true) ==
-                VM_LC_EBUSY);
+                VM_LC_ENOSPC);
+    TEST_ASSERT(vm_set_affinity(v2, (const u8[VCPUS_PER_VM]){3}, 1U, true, true, true) ==
+                VM_LC_ENOSPC);
+    TEST_ASSERT(vm_set_affinity(v2, (const u8[VCPUS_PER_VM]){0, 2}, 2U, false, false, true) ==
+                VM_LC_EBUSY);                                   /* a pCPU taken, the TEE full */
     tee_rc = VM_LC_OK;
-    TEST_ASSERT(!v2->config->tee && !v2->config->rt && v2->config->vcpu_pcpu[0] == 2 &&
-                n_tee_created == 0 && !tee_on[2]);
+    TEST_ASSERT(!v2->config->tee && !v2->config->rt && !v2->config->pmu && v2->config->nr_vcpus == 2 &&
+                v2->config->vcpu_pcpu[0] == 2 && n_tee_created == 0 && !tee_on[2]);
     TEST_ASSERT(vm_set_affinity(v2, (const u8[VCPUS_PER_VM]){3, 2}, 2U, false, false, true) == VM_LC_OK);
     TEST_ASSERT(v2->config->tee && v2->config->vcpu_pcpu[0] == 3 && tee_on[2] && n_tee_created == 1);
     TEST_ASSERT(vm_set_affinity(v2, (const u8[VCPUS_PER_VM]){3, 2}, 2U, false, false, true) == VM_LC_OK);

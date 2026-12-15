@@ -577,7 +577,7 @@ HOST_HCALL_SRCS := tests/host/hypercall_test.c hypervisor/common/hypercall/hyper
 
 $(BUILD_DIR)/host/hypercall_test: $(HOST_HCALL_SRCS) tests/host/host_test.h \
     hypervisor/include/hypercall.h hypervisor/include/vm.h hypervisor/include/io_req.h \
-    hypervisor/include/sbuf.h hypervisor/include/trace.h
+    hypervisor/include/sbuf.h hypervisor/include/trace.h guest/hsm/hsm_hc.h
 	@mkdir -p $(dir $@)
 	$(HOST_CC) $(HOST_TEST_CFLAGS) -Ihypervisor/arch/x86/include \
 	    -DCONFIG_NR_CPUS=4 -DCONFIG_NR_VMS=3 -DCONFIG_DEBUG_UART=1 -ffunction-sections -fdata-sections \
