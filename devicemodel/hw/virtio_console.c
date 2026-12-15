@@ -24,7 +24,10 @@ static struct vtcon {
  * SIZE, MULTIPORT, EMERG_WRITE is offered, so the guest reads nothing. */
 static const uint8_t con_config[12];
 
-/* Fill the guest's receive buffers from `pending`, in order. */
+/* Fill the guest's receive buffers from `pending`, in order. With nothing
+ * pending the ring is not looked at, so under EVENT_IDX a receive refill
+ * may not notify: none is needed, `pending` only grows in transmit(), and
+ * every notify ends here. */
 static void deliver(void)
 {
     struct virtio_vq_info *vq = &con.vq[VTCON_RXQ];
@@ -121,7 +124,7 @@ static struct virtio_ops con_ops = {
 int virtio_console_init(struct vmctx *ctx, const struct virtio_where *w)
 {
     virtio_linkup(&con.base, &con_ops, NULL, ctx, con.vq);
-    con.base.device_caps = 1ULL << VIRTIO_F_VERSION_1;
+    con.base.device_caps = (1ULL << VIRTIO_F_VERSION_1) | VQ_RING_FEATURES;
     con.vq[VTCON_RXQ].qsize = VTCON_RINGSZ;
     con.vq[VTCON_TXQ].qsize = VTCON_RINGSZ;
     return virtio_attach(&con.base, VIRTIO_ID_CONSOLE, w);

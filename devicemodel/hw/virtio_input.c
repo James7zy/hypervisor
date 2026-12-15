@@ -161,9 +161,10 @@ static int put_event(struct virtio_vq_info *vq, int *any)
 /* Evdev to guest, one event per buffer, while the driver has buffers. With
  * none, the event read last is held and the evdev is not watched: the rest
  * wait in its kernel buffer (it reports SYN_DROPPED if that overflows)
- * until the driver refills and notifies. Nothing is dropped here.
- * ponytail: race-free because the device never sets VRING_USED_F_NO_NOTIFY
- * and offers no EVENT_IDX, so a refill always notifies (as virtio-net). */
+ * until the driver refills and notifies. Nothing is dropped here. The
+ * refill does notify: the device never sets VRING_USED_F_NO_NOTIFY, and
+ * under EVENT_IDX put_event only gives up once vq_has_descs() has found
+ * the ring empty and pointed avail_event at the next buffer. */
 static void input_rx(void *arg)
 {
     struct virtio_vq_info *vq = &in.vq[VTINPUT_EVQ];
@@ -309,7 +310,7 @@ int virtio_input_init(struct vmctx *ctx, const struct virtio_where *w, int fd,
     in.fd = fd;
     in.serial = serial;
     virtio_linkup(&in.base, &input_ops, NULL, ctx, in.vq);
-    in.base.device_caps = 1ULL << VIRTIO_F_VERSION_1;
+    in.base.device_caps = (1ULL << VIRTIO_F_VERSION_1) | VQ_RING_FEATURES;
     in.vq[VTINPUT_EVQ].qsize = VTINPUT_RINGSZ;
     in.vq[VTINPUT_STSQ].qsize = VTINPUT_RINGSZ;
     rc = dm_add_fd(fd, input_rx, NULL);
