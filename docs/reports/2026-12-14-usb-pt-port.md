@@ -150,7 +150,7 @@ xhci FAIL (855 assertions)
 
 - **身份检查**：端口上插上什么就借出什么，和 ACRN 按端口映射一致。
 - **插回到别的物理端口**：不会借出。
-- **多个 `--vusb-pt`**：DM 只接受一个。
+- ~~**多个 `--vusb-pt`**：DM 只接受一个。~~ 已解决（最多 3 个），见[多设备报告](2026-12-14-usb-pt-multi.md)。
 - **插回时 DM 主循环可能阻塞**：等 Service VM 的 generic driver probe 完成。
 - **SIGKILL 或崩溃时不交还接口**：同[归还报告](2026-12-14-usb-pt-rebind.md)。
 - **多接口设备的交还**：只在假 usbfs 上测过，gate 的 U 盘只有一个接口。
