@@ -1770,26 +1770,29 @@ def run(log):
         # of its own: VM2's usb-storage and sd read the pattern the
         # Makefile wrote and write a new one at 1 MiB, which then is in
         # the backing file. Block I/O comes as scatter-gather: bulk TDs
-        # of chained TRBs.
+        # of chained TRBs. Lent by its port path (sysfs's name, as 2-2),
+        # which the DM turns into its usbfs node.
         # relative to ROOT, QEMU's working directory, as QEMU opens it
         disk = ROOT / os.environ.get("LINUX_USBDISK", "build/test-linux/usbdisk.img")
         assert disk.read_bytes() == USBDISK_SEQ, f"{disk}: not the Makefile's pattern"
         node6 = [l[3:].split() for l in q.command(
             "for d in /sys/bus/usb/devices/*; do "
             "[ \"$(cat $d/idVendor 2>/dev/null):$(cat $d/idProduct 2>/dev/null)\" = 46f4:0001 ] && "
-            "printf 'N: /dev/bus/usb/%03d/%03d %s\\n' $(cat $d/busnum $d/devnum $d/speed); done; true"
+            "printf 'N: /dev/bus/usb/%03d/%03d %s %s\\n' $(cat $d/busnum $d/devnum $d/speed) $(basename $d); "
+            "done; true"
         ).splitlines() if l.startswith("N: ")]
         # one, SuperSpeed: on the xHCI's USB 3 root hub, the keyboard's bus untouched
-        assert len(node6) == 1 and node6[0][1:] == ["5000"], node6
-        node6 = node6[0][0]
+        assert len(node6) == 1 and node6[0][1] == "5000" and re.fullmatch(r"\d+-\d+(\.\d+)*", node6[0][2]), node6
+        node6, port6 = node6[0][0], node6[0][2]
         q.command(f"/hyper-dm --vmid 2 --kernel /vm2/Image --ramdisk /vm2/initrd.cpio.gz --bootargs '{VM2_ARGS}' "
-                  f"--vusb-pt {node6} --cpu_affinity 3,2 > /tmp/dm6.log 2>&1 & echo $! > /tmp/dm6.pid")
+                  f"--vusb-pt {port6} --cpu_affinity 3,2 > /tmp/dm6.log 2>&1 & echo $! > /tmp/dm6.pid")
         vm2_shell(q)
-        sda6 = q.command("echo 1 > /proc/sys/kernel/printk && "
-                         "insmod /usb-common.ko && insmod /nls_base.ko && insmod /usbcore.ko && "
-                         "insmod /xhci-hcd.ko && insmod /xhci-pci.ko && insmod /scsi_common.ko && "
-                         "insmod /scsi_mod.ko && insmod /sd_mod.ko && insmod /usb-storage.ko && "
-                         "for i in $(seq 30); do [ -b /dev/sda ] && break; sleep 1; done; "
+        # VM2's USB host and disk drivers, its console quiet
+        mods6 = ("echo 1 > /proc/sys/kernel/printk && "
+                 "insmod /usb-common.ko && insmod /nls_base.ko && insmod /usbcore.ko && "
+                 "insmod /xhci-hcd.ko && insmod /xhci-pci.ko && insmod /scsi_common.ko && "
+                 "insmod /scsi_mod.ko && insmod /sd_mod.ko && insmod /usb-storage.ko")
+        sda6 = q.command(mods6 + " && for i in $(seq 30); do [ -b /dev/sda ] && break; sleep 1; done; "
                          "d=$(dirname $(grep -l '^46f4$' /sys/bus/usb/devices/*/idVendor)); "
                          "echo S: $(cat $d/idProduct $d/speed) $(basename $(readlink $d/$(basename $d):1.0/driver)) "
                          "$(cat /sys/block/sda/size)", timeout=60)
@@ -1867,12 +1870,12 @@ def run(log):
         q.focus(0)
         dm6 = q.command("wait $(cat /tmp/dm6.pid); echo rc=$?; cat /tmp/dm6.log", timeout=30).splitlines()
         assert "rc=0" in dm6 and "dm: vm2 usb xhci at 00:01.0" in dm6 and \
-            f"dm: vm2 usb {node6} on port 3" in dm6 and "dm: vm2 destroyed" in dm6, dm6
+            f"dm: vm2 usb {port6} on port 3" in dm6 and "dm: vm2 destroyed" in dm6, dm6
         us6 = [re.fullmatch(r"dm: vm2 usb commands (\d+) events (\d+) interrupts (\d+)", l) for l in dm6]
         us6 = [tuple(map(int, m.groups())) for m in us6 if m]
         assert len(us6) == 1 and all(n > 0 for n in us6[0]), dm6
         # the DM logged the unplug, then the return on the same port
-        assert re.search(r"^dm: usb-pt (\S+) gone$.*^dm: usb-pt \1 back on " +
+        assert re.search(rf"^dm: usb-pt {re.escape(port6)} gone$.*^dm: usb-pt {re.escape(port6)} back on " +
                          re.escape(node6.rsplit("/", 1)[0]) + r"/\d{3}$",
                          "\n".join(dm6), re.M | re.S), ("no usb-pt gone/back lines", dm6)
         # the write went through to the Service VM's disk: QEMU's file
@@ -1880,7 +1883,8 @@ def run(log):
         assert len(back6) == USBDISK_SIZE and back6[1 << 20:(1 << 20) + 256 * 1024] == USBDISK_NEW and \
             back6[:1 << 20] == USBDISK_SEQ[:1 << 20] and back6[(1 << 20) + 256 * 1024:] == \
             USBDISK_SEQ[(1 << 20) + 256 * 1024:], f"{disk}: VM2's write not there"
-        print(f"VM2 with the Service VM's USB disk {node6} (46f4:0001, 5000 Mbit/s) lent on port 3: "
+        print(f"VM2 with the Service VM's USB disk {node6} (46f4:0001, 5000 Mbit/s) lent by its port "
+              f"path {port6} on port 3: "
               f"usb-storage and sd bound, /dev/sda 4 MiB; its first 256 KiB read as the Makefile wrote "
               f"them, 256 KiB written at 1 MiB with fsync read back and found in the host's backing "
               f"file (DM: {us6[0][0]} commands, {us6[0][1]} events, {us6[0][2]} interrupts); unplugged "
@@ -1888,6 +1892,42 @@ def run(log):
               f"plugged in again on the same port (QMP blockdev-add, device_add): lent again, VM2 "
               f"enumerated it anew and read its 256 KiB back from /dev/sda; powered off",
               flush=True)
+        # The DM started on that port path while the port is empty (the
+        # disk unplugged again; its node usbdisk2 stays, unused): VM2's
+        # port 3 empty until the disk is plugged in on QEMU port 2, a
+        # third node on the same file; then the DM lends it and VM2
+        # enumerates it and reads both patterns from /dev/sda.
+        qmp6.call("device_del", {"id": "usbstick2"})
+        empty7 = q.command(f"for i in $(seq 20); do [ -e /sys/bus/usb/devices/{port6} ] || break; sleep 1; done; "
+                           f"[ -e /sys/bus/usb/devices/{port6} ] && echo still-there; true", timeout=40)
+        assert "still-there" not in empty7.split(), empty7
+        q.command(f"/hyper-dm --vmid 2 --kernel /vm2/Image --ramdisk /vm2/initrd.cpio.gz --bootargs '{VM2_ARGS}' "
+                  f"--vusb-pt {port6} --cpu_affinity 3,2 > /tmp/dm6.log 2>&1 & echo $! > /tmp/dm6.pid")
+        vm2_shell(q)
+        # its USB 3 root hub found nothing on port 3
+        none7 = q.command(mods6 + f"; sleep 2; echo N: $(dmesg | grep -c '{new6n}')", timeout=60)
+        assert "N: 0" in none7.splitlines(), (none7, disk_log(), dm6_tail())
+        qmp6.call("blockdev-add", {"driver": "raw", "node-name": "usbdisk3",
+                                   "file": {"driver": "file", "filename": str(disk)}})
+        qmp6.call("device_add", {"driver": "usb-storage", "bus": "usb-bus.0", "port": "2",
+                                 "drive": "usbdisk3", "id": "usbstick3"})
+        plug7 = q.command(f"for i in $(seq 30); do dmesg | grep -q '{new6n}' && [ -b /dev/sda ] && break; sleep 1; "
+                          f"done; dmesg | grep '{new6n}'; [ -b /dev/sda ] && echo sda-there; true", timeout=60)
+        assert new6n in plug7 and "sda-there" in plug7.split(), (plug7, disk_log(), dm6_tail())
+        rd7 = disk_io("dd if=/dev/sda bs=64k count=4 | md5sum && dd if=/dev/sda bs=64k skip=16 count=4 | md5sum")
+        assert rd7[0] == "rc=0" and hashlib.md5(USBDISK_SEQ[:256 * 1024]).hexdigest() in rd7 and new6 in rd7, \
+            (rd7, disk_log(), dm6_tail())
+        q.send("poweroff -f\n")
+        q.wait(r"^\[hv\] PSCI: VM2 SYSTEM_OFF - stopping all vCPUs\n", 30)
+        q.focus(0)
+        dm7 = q.command("wait $(cat /tmp/dm6.pid); echo rc=$?; cat /tmp/dm6.log", timeout=30).splitlines()
+        assert "rc=0" in dm7 and f"dm: vm2 usb {port6} on port 3, absent" in dm7 and \
+            "dm: vm2 destroyed" in dm7, dm7
+        assert re.search(rf"^dm: usb-pt {re.escape(port6)} back on " + re.escape(node6.rsplit("/", 1)[0]) + r"/\d{3}$",
+                         "\n".join(dm7), re.M), ("no usb-pt back line", dm7)
+        print(f"DM started on port path {port6} with the disk unplugged: VM2's port 3 empty until the "
+              f"disk was plugged in (QMP device_add), then lent, VM2 enumerated it and read both "
+              f"patterns from /dev/sda; powered off", flush=True)
         # the hypervisor scanned the PCIe bus and placed the
         # edu's BAR; the Service VM's PCI bus holds its own function only
         # (BOARD_SERVICE_PT, the qemu-xhci) -- nothing of the edu it gives away.
