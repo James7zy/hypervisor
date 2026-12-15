@@ -4,7 +4,8 @@
 
 VM0's hyper-dm creates VM2 through the HSM, loads the bzImage, gives it a
 virtio-pci console, an ext2 disk and a NIC on the Service VM's tap0, and
-handles its reboot and power-off.
+handles its reboot and power-off; then once more with the NIC on the
+Service VM's vhost-net.
 The checks: two CPUs, /proc/iomem against the DM's x86 layout, lspci,
 INTx counts growing on IO-APIC pins 16-19, ext2 data surviving a reboot,
 ping and TCP both ways over the NIC, its doorbells and interrupts through
@@ -27,6 +28,8 @@ from run_linux_xvm_test import MSIX_CMD, MSIX_OK, msix_check, msix_rows_ok  # no
 
 DM = ("hyper-dm --vmid 2 --kernel /guest/bzImage --ramdisk /guest/initramfs.cpio.gz "
       "--vcon --vblk /tmp/vda.img --vnet tap0 > /tmp/dm2.log 2>&1 & echo $! > /tmp/dm2.pid")
+# the same VM2 with its NIC on the Service VM's vhost-net (same slots).
+DM_VHOST = DM.replace("--vnet tap0", "--vnet tap0,vhost").replace("dm2", "dm3")
 # RAM to 128 MB in two e820 ranges, the PCI hole up to the
 # vIOAPIC, the console's BAR first in it, the disk's next, the NIC's
 # (one 16 KB BAR4 each).
@@ -101,6 +104,28 @@ def hsm_eventfds(text):
     return {(a, d) for a, d, _ in hits}, sum(int(n) for _, _, n in hits), [int(n) for n in inj]
 
 
+def vm2_eventfds(q, dm, vhost):
+    """Only the NIC is on eventfds (the disk's are arm64's). The HSM
+    completes each of its doorbell writes itself: in the HSM's total, never
+    an io_req of the DM. Without vhost the DM takes the signals later (some
+    may be unread at the stop); with vhost they are vhost's, the DM reads
+    none. Either way its interrupts go through the LEVEL irqfd. Clears VM0's
+    ring: a later VM2's lines are its own. -> (stop line, notify line, signals)."""
+    return eventfds_check(dm, cmd(q, "busybox dmesg -c | busybox grep -E 'hsm: vm2 (ioeventfd|irqfd) '"),
+                          vhost)
+
+
+def eventfds_check(dm, k, vhost):
+    """vm2_eventfds on the DM's log and the HSM's lines `k`."""
+    io = re.search(r"^dm: vm2 stopped, io_req (\d+) unhandled 0 hsm (\d+)$", dm, re.M)
+    kick = re.search(r"^dm: vm2 net notify io_req 0 ioeventfd (\d+) irqfd (\d+)$", dm, re.M)
+    keys, sig, inj = hsm_eventfds(k)
+    assert io and kick and "doorbell ioeventfds" not in dm and keys == NIC_DOORBELLS and sig > 0 and \
+        (int(kick.group(1)) == 0 if vhost else 0 < int(kick.group(1)) <= sig) and len(inj) == 1 and \
+        0 < inj[0] <= int(kick.group(2)) and int(io.group(2)) == int(io.group(1)) + sig, (dm, k)
+    return io, kick, sig
+
+
 def iomem_ok(text):
     """Every expected range present; no RAM past 128 MB."""
     ram = re.findall(r"^\s*([0-9a-f]+)-([0-9a-f]+) : System RAM$", text, re.M)
@@ -135,6 +160,25 @@ def self_test():
          "[   70.7] hsm: vm2 irqfd line 19 injected 37\n")
     assert hsm_eventfds(k) == (NIC_DOORBELLS, 34, [37])
     assert hsm_eventfds(k.replace("0xc000b004/2 data 0x1", "0xc000b004/2 data 0x0"))[0] != NIC_DOORBELLS
+    # user space: the DM read 25 of the 34 signals; vhost: none, vhost's.
+    dm_us = "dm: vm2 net notify io_req 0 ioeventfd 25 irqfd 37\ndm: vm2 stopped, io_req 6273 unhandled 0 hsm 6307\n"
+    dm_vh = "dm: vm2 net notify io_req 0 ioeventfd 0 irqfd 37\ndm: vm2 stopped, io_req 6273 unhandled 0 hsm 6307\n"
+    assert eventfds_check(dm_us, k, False)[2] == 34 and eventfds_check(dm_vh, k, True)[2] == 34
+
+    def refused(dm, kk, vhost):
+        try:
+            eventfds_check(dm, kk, vhost)
+        except AssertionError:
+            return True
+        return False
+    assert refused(dm_us, k, True)                                      # the DM read kicks: not vhost's
+    assert refused(dm_vh, k, False)                                     # nothing read without vhost
+    assert refused(dm_us.replace("ioeventfd 25", "ioeventfd 35"), k, False)    # more than signalled
+    assert refused(dm_vh, k.replace("injected 37", "injected 38"), True)       # injected > irqfd
+    assert refused(dm_vh.replace("hsm 6307", "hsm 6308"), k, True)             # hsm != io_req + 34
+    assert refused(dm_vh, k.replace("signalled 19", "signalled 20"), True)
+    assert refused(dm_vh + "dm: virtio-net doorbell ioeventfds on at 0xc0008000: No space left\n", k, True)
+    assert refused(dm_vh, k.replace("0xc000b004/2 data 0x1", "0xc000b004/2 data 0x0"), True)
     assert irq_counts(" 25: 1 0 IO-APIC 20-fasteoi virtio0\n 26: 1 0 0 IO-APIC 17-fasteoi virtio1\n") == {}
     dma = ("[    9.0] edu_dma: loading out-of-tree module taints kernel.\n"
            "[    9.1] edu_dma: 0000:00:06.0 irq 26\n[    9.3] edu_dma: own RAM copy ok\n"
@@ -207,14 +251,16 @@ def vm2_rtc(q):
     return f"rtc0 rtc_cmos {got[1]} ({since}) within Service VM [{t0}, {t1}], hwclock -w {moved}"
 
 
-def vm2_net(q):
+def vm2_net(q, kib=256, tap=True):
     """VM2's eth0, the DM's virtio-net on slot 3 (INTA, GSI 19), and the
-    Service VM's tap0, as on arm64: each pings the other, then a file goes
-    each way over TCP (busybox nc) and arrives whole."""
+    Service VM's tap0, as on arm64: each pings the other, then `kib` KiB go
+    each way over TCP (busybox nc) and arrive whole. tap=False: tap0 is up
+    already (VM2 rebooted, the DM kept it)."""
     q.focus(0)
-    tap = cmd(q, "busybox ip link set tap0 up && busybox ip addr add 10.0.2.1/24 dev tap0 "
-                 "&& echo tap0-ok || cat /tmp/dm2.log")
-    assert "tap0-ok" in tap, tap
+    if tap:
+        up0 = cmd(q, "busybox ip link set tap0 up && busybox ip addr add 10.0.2.1/24 dev tap0 "
+                     "&& echo tap0-ok || cat /tmp/dm2.log")
+        assert "tap0-ok" in up0, up0
     q.focus(2)
     png2 = cmd(q, "busybox ip addr add 10.0.2.2/24 dev eth0 && busybox ip link set eth0 up && "
                   "busybox ping -c 3 -W 3 10.0.2.1", 40)
@@ -222,11 +268,11 @@ def vm2_net(q):
     q.focus(0)
     png0 = cmd(q, "busybox ping -c 3 -W 3 10.0.2.2", 40)
     assert "3 packets transmitted, 3 packets received" in png0, png0
-    # VM2 -> VM0: 256 KiB of random bytes; the listener's stdin is empty,
+    # VM2 -> VM0: random bytes; the listener's stdin is empty,
     # so each side half-closes and both nc exit at the sender's EOF.
     cmd(q, "busybox nc -l -p 5001 < /dev/null > /tmp/from2 & echo $! > /tmp/nc0.pid")
     q.focus(2)
-    up = cmd(q, "busybox dd if=/dev/urandom of=/tmp/to0 bs=1024 count=256 2>/dev/null && "
+    up = cmd(q, f"busybox dd if=/dev/urandom of=/tmp/to0 bs=1024 count={kib} 2>/dev/null && "
                 "busybox nc -w 10 10.0.2.1 5001 < /tmp/to0; echo rc=$?; busybox md5sum /tmp/to0", 60).split()
     assert up[0] == "rc=0", up      # else the listener never ends: no wait on it
     q.focus(0)
@@ -235,14 +281,14 @@ def vm2_net(q):
     q.focus(2)
     cmd(q, "busybox nc -l -p 5002 < /dev/null > /tmp/from0 & echo $! > /tmp/nc2.pid")
     q.focus(0)
-    down = cmd(q, "busybox dd if=/dev/urandom of=/tmp/to2 bs=1024 count=256 2>/dev/null && "
+    down = cmd(q, f"busybox dd if=/dev/urandom of=/tmp/to2 bs=1024 count={kib} 2>/dev/null && "
                   "busybox nc -w 10 10.0.2.2 5002 < /tmp/to2; echo rc=$?; busybox md5sum /tmp/to2", 60).split()
     assert down[0] == "rc=0", down
     q.focus(2)
     got2 = cmd(q, "wait $(cat /tmp/nc2.pid); busybox md5sum /tmp/from0; busybox wc -c < /tmp/from0", 30).split()
-    assert got0[0] == up[1] and got0[2] == str(256 * 1024), (up, got0)
-    assert got2[0] == down[1] and got2[2] == str(256 * 1024), (down, got2)
-    return f"ping 3/3 both ways over virtio-net (00:03.0) and tap0; 256 KiB each way by nc, md5 {up[1][:8]} / {down[1][:8]}"
+    assert got0[0] == up[1] and got0[2] == str(kib * 1024), (up, got0)
+    assert got2[0] == down[1] and got2[2] == str(kib * 1024), (down, got2)
+    return f"ping 3/3 both ways over virtio-net (00:03.0) and tap0; {kib} KiB each way by nc, md5 {up[1][:8]} / {down[1][:8]}"
 
 
 def run(log, vmx=False):
@@ -345,17 +391,7 @@ def run(log, vmx=False):
         # frames both ways through the DM: three pings each way, at least.
         nic = re.search(r"^dm: vm2 net tx (\d+) rx (\d+) dropped 0$", dm, re.M)
         assert nic and int(nic.group(1)) >= 6 and int(nic.group(2)) >= 6, dm
-        # only the NIC is on eventfds here (the disk's are arm64's). The HSM
-        # completes every doorbell write of it itself: in the HSM's total,
-        # never an io_req of the DM, which takes the signals later (some may
-        # be unread at the stop). Its interrupts go through the LEVEL irqfd.
-        io = re.search(r"^dm: vm2 stopped, io_req (\d+) unhandled 0 hsm (\d+)$", dm, re.M)
-        kick = re.search(r"^dm: vm2 net notify io_req 0 ioeventfd (\d+) irqfd (\d+)$", dm, re.M)
-        k = cmd(q, "busybox dmesg | busybox grep -E 'hsm: vm2 (ioeventfd|irqfd) '")
-        keys, sig, inj = hsm_eventfds(k)
-        assert io and kick and "doorbell ioeventfds" not in dm and keys == NIC_DOORBELLS and \
-            0 < int(kick.group(1)) <= sig and len(inj) == 1 and \
-            0 < inj[0] <= int(kick.group(2)) and int(io.group(2)) == int(io.group(1)) + sig, (dm, k)
+        io, kick, sig = vm2_eventfds(q, dm, vhost=False)
         print(f"VM2: /init {boot1:.0f} s after the DM's start ({'KVM' if vmx else 'TCG'}), at "
               f"{float(init.group(1)):.1f} s on its clock; 2 CPUs; /proc/iomem as the DM's layout; "
               f"lspci host bridge + virtio console, disk, NIC; {rtc}", flush=True)
@@ -371,6 +407,50 @@ def run(log, vmx=False):
         print(f"VM2: reboot -> DM reset, reloaded, /init again in {boot2:.0f} s; poweroff -> "
               f"destroyed, DM exit 0; {io.group(0)[4:]} ({sig} NIC doorbells in the HSM); "
               f"{kick.group(0)[4:]}", flush=True)
+        # vhost-net: VM2 again, its NIC on the Service VM's vhost-net. The
+        # frames are vhost's, and so are the kicks (the HSM's ioeventfds);
+        # the DM only turns vhost's completions into the NIC's INTx -- ISR
+        # bit 0 and the LEVEL irqfd, lowered by the guest's ISR read.
+        t5 = time.monotonic()
+        dm_launch(q, name, DM_VHOST)
+        boot_vh = vm2_shell(q, t5, "[vm2] ")
+        nic0 = irq_counts(cmd(q, "cat /proc/interrupts")).get((19, "virtio2"))
+        net_vh = vm2_net(q)
+        nic1 = irq_counts(cmd(q, "cat /proc/interrupts")).get((19, "virtio2"))
+        assert nic0 is not None and nic1 > nic0, (nic0, nic1)
+        # a reset with vhost running: the DM stops vhost and resets the
+        # rings (virtio_reset_all), VM2's driver starts it again; the
+        # NIC and its INTx work after the reboot.
+        t6 = time.monotonic()
+        q.send("busybox reboot -f\n")
+        q.wait(rf"\[hv\] {name}: VM2 reset \(port 0xcf9\) - stopping all vCPUs\n", 30)
+        boot_vh2 = vm2_shell(q, t6, "")
+        nic2 = irq_counts(cmd(q, "cat /proc/interrupts")).get((19, "virtio2"))
+        net_vh2 = vm2_net(q, kib=64, tap=False)
+        nic3 = irq_counts(cmd(q, "cat /proc/interrupts")).get((19, "virtio2"))
+        assert nic2 is not None and nic3 > nic2, (nic2, nic3)
+        q.send("busybox poweroff -f\n")
+        q.wait(rf"\[hv\] {name}: VM2 power-off \(S5\) - stopping all vCPUs\n", 30)
+        q.focus(0)
+        prompt(q)
+        dmv = cmd(q, "p=$(cat /tmp/dm3.pid); wait $p; echo rc=$?; cat /tmp/dm3.log", 30)
+        lv = [l for l in dmv.splitlines() if l.startswith("dm: ") or l.startswith("rc=")]
+        assert lv[0] == "rc=0" and "dm: vm2 nic tap0 on vhost-net" in lv and \
+            "dm: vm2 net tx 0 rx 0 dropped 0" in lv and lv[-1].startswith("dm: vm2 stopped, ") and \
+            "dm: vm2 destroyed" in lv and "virtio-net: vhost-net" not in dmv, dmv
+        started = [l for l in lv if l.startswith("dm: vm2 started, kernel ")]
+        assert len(started) == 2 and len(set(started)) == 1 and \
+            lv.count("dm: vm2 reset by the guest") == 1, dmv
+        # vhost-net has both ring features, so the NIC offered and got them.
+        assert set(re.findall(r"^.* ring features .*$", dmv, re.M)) == \
+            {"virtio-blk: ring features indirect_desc 1 event_idx 1",
+             "virtio-console: ring features indirect_desc 1 event_idx 1",
+             "virtio-net: ring features indirect_desc 1 event_idx 1"}, dmv
+        iov, kickv, sigv = vm2_eventfds(q, dmv, vhost=True)
+        print(f"VM2 on vhost-net: /init in {boot_vh:.0f} s; {net_vh}; NIC INTx {nic0} -> {nic1}; "
+              f"reboot -> /init again in {boot_vh2:.0f} s, {net_vh2}, NIC INTx {nic2} -> {nic3}; "
+              f"DM moved 0 frames, read 0 kicks, raised {kickv.group(2)} interrupts; "
+              f"{iov.group(0)[4:]} ({sigv} NIC doorbells in the HSM, vhost's)", flush=True)
         # the DM assigns 0:6.0 before the start and exits; the
         # hypervisor keeps answering the function's configuration space (no
         # CF8 of a real-time VM is forwarded) and its BAR stays mapped.

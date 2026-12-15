@@ -343,6 +343,12 @@ static void notify_isr_device(void)
                                      VIRTIO_CONFIG_S_NEEDS_RESET));
 }
 
+/* the transport's kick_fd hook; -2 where it has none */
+static int pci_transport_kick(struct virtio_base *b, int q)
+{
+    return b->transport->kick_fd != NULL ? b->transport->kick_fd(b, q) : -2;
+}
+
 /* An ioeventfd call as the transport made it: queue 0's doorbell, 2 bytes
  * of value 0, at `addr`, assigned or dropped. */
 static int doorbell(int i, uint64_t addr, int assign)
@@ -385,6 +391,13 @@ static void eventfds(void)
                 last_irqfd.flags == HV_HSM_IRQFD_FLAG_LEVEL && last_irqfd.fd >= 0);
     TEST_ASSERT(niofd == 1 && doorbell(0, bar + VIRTIO_PCI_CAP_NOTIFY, 1));
     TEST_ASSERT(kick_fd >= 0 && kick_cb != NULL && kick_arg == &edev[1].vq[0] && kick_on == 1);
+    /* vhost's kick (vhost_dev_kicks): queue 0's ioeventfd, the one the HSM
+     * signals; none past the queues, none for a device off eventfds. */
+    TEST_ASSERT(pci_transport_kick(&edev[1].base, 0) == kick_fd &&
+                pci_transport_kick(&edev[1].base, 1) == -1 &&
+                pci_transport_kick(&edev[1].base, -1) == -1 &&
+                pci_transport_kick(&edev[0].base, 0) == -1 &&
+                pci_transport_kick(&dev.base, 0) == -1);
 
     /* Before DRIVER_OK a kick is taken and dropped. */
     TEST_ASSERT(write(kick_fd, &one, sizeof(one)) == (ssize_t)sizeof(one));
@@ -455,6 +468,22 @@ static void eventfds(void)
     TEST_ASSERT(io == 1 && kicks == 5 && irqs == 2);
     virtio_pci_eventfd_counts(VIRTIO_ID_NET, &io, &kicks, &irqs);   /* another device's */
     TEST_ASSERT(io == 0 && kicks == 0 && irqs == 0);
+
+    /* vhost took the kick: the DM loop stops watching it. Decoding off and
+     * on moves the doorbell, never watches the kick again. */
+    dm_enable_fd(kick_fd, 0);
+    cfg_wr(PCIR_COMMAND, 2, cfg(PCIR_COMMAND, 2) & ~PCIM_CMD_MEMEN);
+    cfg_wr(PCIR_COMMAND, 2, cfg(PCIR_COMMAND, 2) | PCIM_CMD_MEMEN);
+    TEST_ASSERT(kick_on == 0 && niofd == 7 && doorbell(5, bar + VIRTIO_PCI_CAP_NOTIFY, 0) &&
+                doorbell(6, bar + VIRTIO_PCI_CAP_NOTIFY, 1));
+    /* vhost's completion as the DM turns it into one (vhost_call): ISR
+     * bit 0 and the LEVEL irqfd; the guest's ISR read lowers the line. */
+    n0 = line.n;
+    vq_interrupt(&edev[1].base, &edev[1].vq[0]);
+    TEST_ASSERT(take(last_irqfd.fd) == 1 && line.n == n0);
+    TEST_ASSERT(rd(VIRTIO_PCI_CAP_ISR, 1) == VIRTIO_ISR_QUEUE && line.n == n0 + 1 &&
+                line.op == HV_HSM_IRQLINE_LOW);
+    dm_enable_fd(kick_fd, 1);
 
     /* DRIVER_OK takes effect only after FEATURES_OK was taken. With
      * FEATURES_OK refused (a feature the device did not offer) or never
@@ -553,6 +582,27 @@ static void eventfds(void)
     drain = 0;
 }
 
+/* a 2-queue device on eventfds: vhost gets each queue's own ioeventfd,
+ * the one registered at that queue's doorbell (NOTIFY + 4q, data q). */
+static void kick_fds(void)
+{
+    static struct vmctx kctx = { .fd = -1, .vmid = 2, .abi_minor = 6 };
+    static struct { struct virtio_base base; struct virtio_vq_info vq[2]; } kdev;
+    static struct virtio_ops kops = { .name = "vpkick", .nvq = 2, .qnotify = b_qnotify };
+    int n0 = niofd;
+
+    virtio_linkup(&kdev.base, &kops, NULL, &kctx, kdev.vq);
+    kdev.base.device_caps = 1ULL << VIRTIO_F_VERSION_1;
+    kdev.vq[0].qsize = kdev.vq[1].qsize = 8;
+    TEST_ASSERT(virtio_attach(&kdev.base, VIRTIO_ID_NET,
+                              &(struct virtio_where){ .slot = 4, .eventfds = 1 }) == 0);
+    TEST_ASSERT(niofd == n0 + 2 && iofd[n0].data == 0 && iofd[n0 + 1].data == 1 &&
+                iofd[n0].fd != iofd[n0 + 1].fd);
+    TEST_ASSERT(pci_transport_kick(&kdev.base, 0) == iofd[n0].fd &&
+                pci_transport_kick(&kdev.base, 1) == iofd[n0 + 1].fd &&
+                pci_transport_kick(&kdev.base, 2) == -1);
+}
+
 int main(void)
 {
     struct virtio_ops big = ops;
@@ -587,6 +637,7 @@ int main(void)
     common_cfg();
     notify_isr_device();
     eventfds();
+    kick_fds();
     printf("virtio_pci %s (%d assertions)\n", tests_failed ? "FAIL" : "PASS", tests_run);
     return tests_failed != 0;
 }
