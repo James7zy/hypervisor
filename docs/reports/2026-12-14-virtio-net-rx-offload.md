@@ -65,6 +65,6 @@
 
 ## 已知缺口
 
-- 没有 `MRG_RXBUF`、~~`INDIRECT_DESC`、`EVENT_IDX`~~（后两项已解决，见[环特性报告](2026-12-15-virtio-ring-features.md)）。big-packets 缓冲每个占 64 KB 的 guest 内存，小帧也一样。
+- 没有 `MRG_RXBUF`、~~`INDIRECT_DESC`、`EVENT_IDX`~~（后两项已解决，见[环特性报告](2026-12-15-virtio-ring-features.md)）；`MRG_RXBUF` 已测过，TCG 下不划算，不合入，见[MRG_RXBUF 报告](2026-12-15-virtio-net-mrgrx.md)。big-packets 缓冲每个占 64 KB 的 guest 内存，小帧也一样。
 - RTT 回退：未查明，见上一片的报告。
 - 没有真机数字。

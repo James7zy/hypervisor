@@ -67,5 +67,5 @@
 ## 已知缺口
 
 - RTT 回退：未查明，见上。
-- 接收 offload（`GUEST_CSUM`、`GUEST_TSO`、`MRG_RXBUF`）：接收是现在较慢的方向，但要动接收缓冲区的布局，规模更大，留作下一片。
+- 接收 offload（`GUEST_CSUM`、`GUEST_TSO`、`MRG_RXBUF`）：接收是现在较慢的方向，但要动接收缓冲区的布局，规模更大，留作下一片。（DM 路径的 `MRG_RXBUF` 已测过，TCG 下不划算，不合入，见[MRG_RXBUF 报告](2026-12-15-virtio-net-mrgrx.md)。）
 - 没有真机数字。

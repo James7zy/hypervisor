@@ -158,7 +158,7 @@ head 4ec702d8 make X86=vmx test-x86-dm rc=0 time=57s
 
 ## 已知缺口
 
-- **DM 路径没有 `MRG_RXBUF`**：big-packets 缓冲每个仍占 64 KB guest 内存。
+- **DM 路径没有 `MRG_RXBUF`**：big-packets 缓冲每个仍占 64 KB guest 内存。（DM 路径的 `MRG_RXBUF` 已测过，TCG 下不划算，不合入，见[MRG_RXBUF 报告](2026-12-15-virtio-net-mrgrx.md)。）
 - **packed ring**：没有做。
 - **其他设备**：console 和 input 仍以“每次补缓冲都通知”为前提，不提供这两位。
 - **队列深度 256 没有重新评估**。
