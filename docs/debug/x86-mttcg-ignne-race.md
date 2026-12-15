@@ -1,6 +1,6 @@
 # x86：两个 Linux VM 共用 pCPU 时 host 三重故障（QEMU 多线程 TCG 的竞争）
 
-**Linear**：H-260（HV-055）。**结论**：根因在 QEMU 9.2.4 的多线程 TCG（MTTCG），不在我们的 SVM 切换路径。修复在 QEMU 一侧；在 gate 用的 QEMU 带上修复之前，x86 继续不共用 pCPU。
+**Linear**：H-260（HV-055）。**结论**：根因在 QEMU 9.2.4 的多线程 TCG（MTTCG），不在我们的 SVM 切换路径。修复在 QEMU 一侧；在 gate 用的 QEMU 带上修复之前，x86 继续不共用 pCPU。**2026-12-16 已解除**：gate 机 D 的 QEMU 带着修复，x86 重新共用 pCPU，见下面的“解除”一节。
 
 ## 现象
 
@@ -62,7 +62,7 @@ sequenceDiagram
 | 用打了上面一行补丁的 QEMU，VM1 {0, 1}、VM2 {2, 3} | `test-x86-linux` 2/3 通过，第 3 次停在 GATE_31（hvc 回显：输出到了，结束标记没到，看起来与本问题无关）；`test-x86-dm` 通过；`make test-x86` 9/9 |
 
 所以：
-- `board.h` 的 shortcut 保留（VM1 在 pCPU2/3，VM2 在 pCPU4/5），注释改为真正的根因，并写明解除条件：gate 用的 QEMU 带上修复之后，VM1 回到 {0, 1}、VM2 回到 {2, 3}，同时改 gate 的 topology 两行。
+- `board.h` 的 shortcut 保留（VM1 在 pCPU2/3，VM2 在 pCPU4/5；2026-12-16 已解除，见“解除”一节），注释改为真正的根因，并写明解除条件：gate 用的 QEMU 带上修复之后，VM1 回到 {0, 1}、VM2 回到 {2, 3}，同时改 gate 的 topology 两行。
 - 换掉系统里的 QEMU（`/usr/local/bin`）、或者向上游报告，都由用户决定。截至 2026-12-03 没有搜到上游的修复。
 - 不共用 pCPU 时竞争仍然存在，只是 VM 切换少、窗口少，所以概率低。gate 以前 6/6 通过，不能说明没有竞争。H-289 的偶发失败就是它，见下一节。
 
@@ -80,6 +80,13 @@ QEMU 侧的修复（`target/i386/tcg/sysemu/fpu_helper.c`）：
 ```
 
 修复之后，CPU0 自己做的读-改-写仍可能盖掉这次清除。后果只是 IGNNE 多保持一会儿（MS-DOS 兼容的 FPU 错误路径），CPU0 的 NPT / GIF 不会再被别的线程改动。
+
+## 解除（2026-12-16）
+
+- **条件已满足**：D 上 gate 容器的 `/opt/qemu` 是 9.2.4 加上本文的 IGNNE 修复和 EVENTINJ 修复（[2026-12-04-x86-vmrun-intr-redeliver.md](2026-12-04-x86-vmrun-intr-redeliver.md)），所有 QEMU 门禁都在 D 上跑。
+- **改动**：VM1 回到 {0, 1}，与 VM0 共用；VM2 回到 {2, 3}；`board-nr-cpus` 从 6 缩回 4，`-smp 4`。缩回是必需的：pCPU4/5 上不会有 vCPU，也就没有 trace 记录，而 x86 Linux 门禁要求每个 pCPU 至少 64 条。
+- **验收**：在 D 上 `test-x86-linux` SVM 3/3、VMX 3/3，没有三重故障，也没有 SVM 退出 0x7f；`test-x86-dm` SVM 2/2、VMX 1/1。见[报告](../reports/2026-12-16-x86-shared-pcpu.md)。
+- **stock QEMU 仍有竞争**：本机 `/usr/local/bin` 的 stock 9.2 没有修复，作为本机回退路径跑 x86 Linux 门禁时，共用 pCPU 仍会三重故障（按根因判断，本次没有在 stock QEMU 上重跑）。换掉它、向上游报告，仍由用户决定。
 
 ## 不共用 pCPU 时的偶发失败（H-289）
 
