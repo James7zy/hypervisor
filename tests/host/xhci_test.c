@@ -11,8 +11,9 @@
  * to the Service VM when the DM lets go, and its return to the guest
  * when it is plugged in again (the kernel's uevents), and one lent by
  * its port path, there or not yet; one lent by its node is that device
- * alone; ports given by speed, and two lent at once; TDs of chained
- * Normal TRBs; and a device that leaves its port and comes back. */
+ * alone; ports given by speed, and two lent at once; the keeper that
+ * gives a device back when the DM dies; TDs of chained Normal TRBs; and
+ * a device that leaves its port and comes back. */
 #include <errno.h>
 #include <fcntl.h>
 #include <stdarg.h>
@@ -23,9 +24,13 @@
 #include "guest_layout.h"
 #include "mem.h"
 #include <poll.h>
+#include <signal.h>
 #include <stdlib.h>
+#include <sys/file.h>
+#include <sys/prctl.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/wait.h>
 #include <linux/input.h>
 #include <linux/netlink.h>
 #include <linux/usbdevice_fs.h>
@@ -1287,18 +1292,88 @@ static int is_pt(int fd)
     return 1;
 }
 
+/* What the processes of a keeper case (pt_keeper: the DM in a child of
+ * the test, the keeper it forks) did, as records appended to file
+ * kp_path -- the keeper closes every fd it was not given. */
+enum { KP_CALL = 1, KP_FORK };
+
+struct kp_rec {
+    int what;
+    pid_t pid;                  /* the process that did it */
+    pid_t child;                /* KP_FORK: the child */
+    struct pt_call call;        /* KP_CALL: a usbfs call */
+    ino_t ino;                  /* KP_CALL: on that file */
+    int stray;                  /* KP_CALL: an fd then open beyond 0-2, sockets and usbfs files */
+};
+
+static char kp_path[32];
+static pid_t kp_main;                           /* the test itself, which notes nothing */
+
+/* An fd beyond 0-2 neither a socket nor a usbfs file (pt_ino, pt_ino2); 0 if none. */
+static int kp_stray(void)
+{
+    struct stat st;
+
+    for (int fd = 3; fd < 1024; fd++)
+        if (fstat(fd, &st) == 0 && !S_ISSOCK(st.st_mode) && st.st_ino != pt_ino && st.st_ino != pt_ino2)
+            return fd;
+    return 0;
+}
+
+static void kp_note(struct kp_rec r)
+{
+    ssize_t n;
+    int fd;
+
+    if (kp_path[0] == '\0' || getpid() == kp_main)
+        return;
+    r.pid = getpid();
+    if (r.what == KP_CALL)
+        r.stray = kp_stray();
+    fd = openat(AT_FDCWD, kp_path, O_WRONLY | O_APPEND | O_CLOEXEC);
+    if (fd < 0)
+        return;
+    n = write(fd, &r, sizeof(r));
+    (void)n;
+    close(fd);
+}
+
+/* fork, which the DM's keeper starts with: fork_err set, it fails
+ * (EAGAIN); fork_tries counts the calls, fork_last the last child. */
+pid_t _Fork(void);
+static int fork_err, fork_tries;
+static pid_t fork_last;
+
+pid_t fork(void)
+{
+    pid_t pid;
+
+    fork_tries++;
+    if (fork_err) {
+        errno = EAGAIN;
+        return -1;
+    }
+    pid = _Fork();
+    if (pid > 0) {
+        fork_last = pid;
+        kp_note((struct kp_rec){ .what = KP_FORK, .child = pid });
+    }
+    return pid;
+}
+
 static int pt_ioctl(unsigned long req, void *p)
 {
     int gone = pt_at == pt_ino2 ? pt_gone2 : pt_gone;
+    struct usbdevfs_ioctl *io = p;
+    struct pt_call c = req == USBDEVFS_IOCTL ? (struct pt_call){ (unsigned long)io->ioctl_code, io->ifno } :
+                       req == USBDEVFS_RELEASEINTERFACE ? (struct pt_call){ req, (int)*(unsigned *)p } :
+                       (struct pt_call){ req, -1 };
 
     pt_nioctl++;
+    kp_note((struct kp_rec){ .what = KP_CALL, .call = c, .ino = pt_at });
     if (pt_nlog < 16) {
         pt_log_ino[pt_nlog] = pt_at;
-        struct usbdevfs_ioctl *io = p;
-
-        pt_log[pt_nlog] = req == USBDEVFS_IOCTL ? (struct pt_call){ (unsigned long)io->ioctl_code, io->ifno } :
-            req == USBDEVFS_RELEASEINTERFACE ? (struct pt_call){ req, (int)*(unsigned *)p } :
-            (struct pt_call){ req, -1 };
+        pt_log[pt_nlog] = c;
     }
     pt_nlog++;
     /* unplugged: usbfs answers ENODEV, but still hands over what completed */
@@ -1403,6 +1478,21 @@ static void pt_complete(int ep, const void *data, int n, int status)
     TEST_ASSERT(0);
 }
 
+/* USBDEVFS_GETDRIVER: "usbfs" while some other open of the file holds a
+ * claim, which ioctl() marks as a shared flock of that open: held from a
+ * claim to a release, or until the claimer's file is gone (its process
+ * dead); else ENODATA, no driver. */
+static int pt_driver(int fd, struct usbdevfs_getdriver *gd)
+{
+    if (flock(fd, LOCK_EX | LOCK_NB) != 0) {
+        strcpy(gd->driver, "usbfs");
+        return 0;
+    }
+    (void)flock(fd, LOCK_UN);
+    errno = ENODATA;
+    return -1;
+}
+
 int ioctl(int fd, unsigned long req, ...)
 {
     va_list ap;
@@ -1412,8 +1502,18 @@ int ioctl(int fd, unsigned long req, ...)
     if (req != USBDEVFS_GET_SPEED)              /* the one without an argument */
         p = va_arg(ap, void *);
     va_end(ap);
-    if (is_pt(fd))
-        return pt_ioctl(req, p);
+    if (is_pt(fd)) {
+        int r;
+
+        if (req == USBDEVFS_GETDRIVER)
+            return pt_driver(fd, p);
+        r = pt_ioctl(req, p);
+        if (r == 0 && req == USBDEVFS_DISCONNECT_CLAIM)
+            (void)flock(fd, LOCK_SH);
+        else if (r == 0 && req == USBDEVFS_RELEASEINTERFACE)
+            (void)flock(fd, LOCK_UN);
+        return r;
+    }
     if (fd != ev_fd || _IOC_TYPE(req) != 'E') {
         errno = ENOTTY;
         return -1;
@@ -2570,6 +2670,330 @@ static void pt_follow(void)
     unlink(path2);
 }
 
+/* A keeper case: what the DM's child did, the DM dead. */
+struct kp_out {
+    int dm;                     /* the DM's wait status */
+    int forks;                  /* the DM's forks */
+    int left;                   /* a child of the DM still there 5 s after it (killed then) */
+    int n;                      /* usbfs calls by any child of the DM: the keeper's */
+    struct pt_call calls[8];
+    ino_t inos[8];
+    int stray;                  /* an fd the keeper held that it was not given */
+    int back;                   /* the DM's own RELEASEINTERFACE and CONNECT calls */
+    int early;                  /* the keeper's usbfs calls before the DM's last one */
+};
+
+static char kp_file[32], kp_file2[32];          /* a device's usbfs file; another's (pt_ino2) */
+
+/* Child `pid` reaped within 5 s, else killed: 1 if it had to be. A
+ * child already reaped (by the DM) is gone. */
+static int kp_reap(pid_t pid, int *status)
+{
+    for (int i = 0; i < 500; i++) {
+        pid_t r = waitpid(pid, status, WNOHANG);
+
+        if (r == pid || (r < 0 && errno == ECHILD))
+            return 0;
+        usleep(10000);
+    }
+    kill(pid, SIGKILL);
+    (void)waitpid(pid, status, 0);
+    return 1;
+}
+
+static int kp_read(struct kp_rec *r, int max)
+{
+    int fd = openat(AT_FDCWD, kp_path, O_RDONLY), n;
+
+    if (fd < 0)
+        return 0;
+    n = (int)(read(fd, r, sizeof(*r) * (size_t)max) / (ssize_t)sizeof(*r));
+    close(fd);
+    return n < 0 ? 0 : n;
+}
+
+/* The DM, in a child of its own (its stdout /dev/null), runs `dm`, which
+ * dies its way; then it and every child it forked are reaped. */
+static void kp_run(void (*dm)(void), struct kp_out *o)
+{
+    struct kp_rec r[96];
+    int fd, n, st, last = -1;                   /* last: the DM's last usbfs call */
+    pid_t d;
+
+    memset(o, 0, sizeof(*o));
+    fd = openat(AT_FDCWD, kp_path, O_WRONLY | O_TRUNC);
+    TEST_ASSERT(fd >= 0);
+    if (fd >= 0)
+        close(fd);
+    fflush(stdout);
+    fflush(stderr);
+    d = fork();
+    if (d == 0) {
+        int nul = openat(AT_FDCWD, "/dev/null", O_WRONLY);
+
+        if (nul >= 0 && dup2(nul, 1) == 1)
+            close(nul);
+        fork_tries = 0;
+        fork_last = 0;
+        dm();
+        _exit(0);
+    }
+    TEST_ASSERT(d > 0);
+    if (d <= 0)
+        return;
+    TEST_ASSERT(!kp_reap(d, &o->dm));
+    n = kp_read(r, 96);
+    for (int i = 0; i < n; i++)
+        if (r[i].what == KP_FORK && r[i].pid == d) {
+            o->forks++;
+            o->left |= kp_reap(r[i].child, &st);
+        }
+    n = kp_read(r, 96);
+    for (int i = 0; i < n; i++)
+        if (r[i].what == KP_CALL && r[i].pid == d)
+            last = i;
+    for (int i = 0; i < n; i++) {
+        if (r[i].what != KP_CALL)
+            continue;
+        if (r[i].pid == d) {
+            o->back += r[i].call.req == USBDEVFS_RELEASEINTERFACE || r[i].call.req == USBDEVFS_CONNECT;
+            continue;
+        }
+        if (o->n < 8) {
+            o->calls[o->n] = r[i].call;
+            o->inos[o->n] = r[i].ino;
+        }
+        o->n++;
+        o->early += i < last;
+        o->stray |= r[i].stray;
+    }
+}
+
+/* Whether the keeper's calls were `want`'s `n`, each on file `ino`. */
+static int kp_calls(const struct kp_out *o, const struct pt_call *want, int n, ino_t ino)
+{
+    if (o->n != n)
+        return 0;
+    for (int i = 0; i < n; i++)
+        if (o->calls[i].req != want[i].req || o->calls[i].ifno != want[i].ifno || o->inos[i] != ino)
+            return 0;
+    return 1;
+}
+
+static int is_fifo(int fd)
+{
+    struct stat st;
+
+    return fstat(fd, &st) == 0 && S_ISFIFO(st.st_mode);
+}
+
+static int killed(int status)
+{
+    return WIFSIGNALED(status) && WTERMSIG(status) == SIGKILL;
+}
+
+static int exited(int status, int code)
+{
+    return WIFEXITED(status) && WEXITSTATUS(status) == code;
+}
+
+/* The DMs of the cases. An exit code 3 and up: a step before its death failed. */
+static void kp_die(void)
+{
+    int marker[2];
+
+    /* an fd of the DM's, neither a socket nor a usbfs file */
+    if (pipe(marker) != 0 || usb_pt_new(kp_file) == NULL)
+        _exit(3);
+    /* another device, whose second interface usbfs refuses: given back by the DM */
+    pt_claim_err = 2;
+    if (usb_pt_new(kp_file2) != NULL)
+        _exit(4);
+    raise(SIGKILL);
+}
+
+static void kp_exit(void)
+{
+    if (usb_pt_new(kp_file) == NULL)
+        _exit(3);
+    exit(0);                                    /* atexit: usb_pt_release_all */
+}
+
+/* lent by node on port 2-3.4, unplugged */
+static struct usb_dev *kp_unplugged(void)
+{
+    struct usb_dev *w;
+    uint8_t b[8];
+
+    strcpy(pt_port, "2-3/2-3.4");
+    if ((w = usb_pt_new(kp_file)) == NULL)
+        _exit(3);
+    pt_gone = 1;
+    if (w->ops->request(w, get_dev_desc, b, 8) != -1)
+        _exit(4);
+    return w;
+}
+
+static void kp_lost(void)
+{
+    (void)kp_unplugged();
+    raise(SIGKILL);
+}
+
+/* unplugged, then back on a new node: kp_file2 */
+static void kp_back(void)
+{
+    struct usb_dev *w;
+    uint8_t b[8];
+
+    /* before the lend: the keeper, forked then, opens that node too */
+    strcpy(nl_node, "bus/usb/002/004");
+    strcpy(nl_file, kp_file2);
+    w = kp_unplugged();
+    pt_gone = 0;
+    uevent("add", PT_DEVPATH, "usb", "usb_device", "bus/usb/002/004", 0);
+    if (w->ops->request(w, get_dev_desc, b, 8) < 0 || pt_at != pt_ino2)
+        _exit(5);
+    raise(SIGKILL);
+}
+
+/* the keeper's pipe closed while the DM lives on a while: the keeper
+ * waits for the DM's claims to go (its file released, when it dies)
+ * before its calls */
+static void kp_late(void)
+{
+    struct usb_dev *w = usb_pt_new(kp_file);
+    uint8_t b[8];
+
+    if (w == NULL)
+        _exit(3);
+    for (int fd = 3; fd < 1024; fd++)          /* the pipe's write end: the one FIFO opened write-only */
+        if (fcntl(fd, F_GETFL) >= 0 && (fcntl(fd, F_GETFL) & O_ACCMODE) == O_WRONLY && is_fifo(fd))
+            close(fd);
+    usleep(300000);
+    if (w->ops->request(w, get_dev_desc, b, 8) < 0)    /* the DM's last usbfs call */
+        _exit(4);
+    raise(SIGKILL);
+}
+
+/* the keeper killed first: what the DM later tells it costs the DM nothing */
+static void kp_orphan(void)
+{
+    signal(SIGPIPE, SIG_DFL);
+    if (usb_pt_new(kp_file) == NULL)
+        _exit(3);
+    if (fork_last > 0) {
+        kill(fork_last, SIGKILL);
+        (void)waitpid(fork_last, NULL, 0);
+    }
+    usb_pt_release_all();
+    _exit(0);
+}
+
+/* fork fails: lent all the same, one line on stderr. The exit code a
+ * bit per failure: 1 not lent, 2 not one fork tried, 4 not one line. */
+static void kp_nofork(void)
+{
+    FILE *err = tmpfile();
+    int bad = 0;
+    char s[256];
+    size_t n;
+
+    if (err == NULL || dup2(fileno(err), 2) != 2)
+        _exit(64);
+    fork_err = 1;
+    if (usb_pt_new(kp_file) == NULL)
+        bad |= 1;
+    fork_err = 0;
+    if (fork_tries != 1)
+        bad |= 2;
+    fflush(stderr);
+    rewind(err);
+    n = fread(s, 1, sizeof(s) - 1, err);
+    s[n] = '\0';
+    if (n == 0 || strchr(s, '\n') != s + n - 1)
+        bad |= 4;
+    _exit(bad);
+}
+
+/* A DM that dies however it dies (SIGKILL, a crash: no atexit) still
+ * gives back what it lent: at its first lend it forks a keeper, told
+ * the usbfs node of each device it lent and, when the DM is gone (its
+ * files, which hold the claims, released with it; not before), connects
+ * each interface again, on that node, and exits; it keeps no fd it was
+ * not given. Once the DM gave everything back itself (its exit) the
+ * keeper exits doing nothing; a device the DM gave back, or lost
+ * (unplugged), the keeper no longer holds, and one back on a new node
+ * it holds by that node. A keeper killed first costs the DM nothing; a
+ * fork that fails, one line on stderr, the lend goes on. */
+static void pt_keeper(void)
+{
+    static const struct pt_call both[] = { { USBDEVFS_CONNECT, 0 }, { USBDEVFS_CONNECT, 1 } };
+    struct kp_out o;
+    ino_t ino2;
+    int fd;
+
+    usb_pt_release_all();                       /* the keeper of the lends before, if any, done */
+    pt_gone = pt_gone2 = 0;
+    pt_claim_err = 0;
+    pt_cfg = 1;
+    strcpy(pt_port, "");
+    kp_main = getpid();
+    TEST_ASSERT(prctl(PR_SET_CHILD_SUBREAPER, 1) == 0);
+    strcpy(kp_path, "/tmp/usbpt-kp-XXXXXX");
+    fd = mkstemp(kp_path);
+    TEST_ASSERT(fd >= 0);
+    if (fd < 0) {
+        kp_path[0] = '\0';
+        return;
+    }
+    close(fd);
+    pt_file(kp_file2);
+    ino2 = pt_ino;
+    pt_file(kp_file);
+    pt_ino2 = ino2;
+    /* killed: the keeper forked once, gives back the device (not the
+     * one the DM gave back), then exits; it held only the file it opened */
+    kp_run(kp_die, &o);
+    TEST_ASSERT(killed(o.dm) && !o.left);
+    TEST_ASSERT(o.forks == 1);
+    TEST_ASSERT(kp_calls(&o, both, 2, pt_ino) && o.early == 0);
+    TEST_ASSERT(o.stray == 0);
+    /* a normal exit: given back once, by the DM */
+    kp_run(kp_exit, &o);
+    TEST_ASSERT(exited(o.dm, 0) && !o.left && o.back == 4);
+    TEST_ASSERT(o.forks == 1 && o.n == 0);
+    /* unplugged, then killed: its old file not asked */
+    kp_run(kp_lost, &o);
+    TEST_ASSERT(killed(o.dm) && !o.left && o.n == 0);
+    TEST_ASSERT(o.forks == 1);
+    /* unplugged, back on a new file, then killed: given back there */
+    kp_run(kp_back, &o);
+    TEST_ASSERT(killed(o.dm) && !o.left);
+    TEST_ASSERT(o.forks == 1);
+    TEST_ASSERT(kp_calls(&o, both, 2, pt_ino2) && o.stray == 0);
+    /* its pipe closed early: given back only once the DM is gone */
+    kp_run(kp_late, &o);
+    TEST_ASSERT(killed(o.dm) && !o.left && o.forks == 1);
+    TEST_ASSERT(kp_calls(&o, both, 2, pt_ino) && o.early == 0);
+    /* the keeper killed first: the DM exits as ever, given back */
+    kp_run(kp_orphan, &o);
+    TEST_ASSERT(exited(o.dm, 0) && o.back == 4);
+    TEST_ASSERT(o.forks == 1);
+    /* fork fails */
+    kp_run(kp_nofork, &o);
+    TEST_ASSERT(WIFEXITED(o.dm) && (WEXITSTATUS(o.dm) & ~7) == 0);
+    TEST_ASSERT((WEXITSTATUS(o.dm) & 1) == 0);          /* lent */
+    TEST_ASSERT((WEXITSTATUS(o.dm) & 2) == 0);          /* one fork tried */
+    TEST_ASSERT((WEXITSTATUS(o.dm) & 4) == 0);          /* one line on stderr */
+    pt_ino2 = 0;
+    strcpy(pt_port, "");
+    unlink(kp_file);
+    unlink(kp_file2);
+    unlink(kp_path);
+    kp_path[0] = '\0';
+}
+
 /* A lent device plugged in and on SuperSpeed port `port` (its PSC just
  * read), slot 1 free: the guest enumerates it anew -- port reset, Enable
  * Slot, Address Device -- and its control transfer reaches usbfs. */
@@ -3521,6 +3945,7 @@ int main(void)
     pt_replug();
     pt_ident();
     pt_follow();
+    pt_keeper();
     /* chained TDs: a controller of their own, its four ports free */
     init_pci(&ctx, GUEST_PCI_MMIO, GUEST_PCI_MMIO_END);
     TEST_ASSERT(pci_emul_add(&ctx, 3, &pci_ops_xhci, NULL, &d) == 0);

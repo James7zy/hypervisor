@@ -1768,6 +1768,32 @@ def run(log):
               f"(DM: {us5[0][0]} commands, {us5[0][1]} events, {us5[0][2]} interrupts); powered off, "
               f"the keyboard given back to the Service VM's usbhid",
               flush=True)
+        # A DM killed while it holds the keyboard (SIGKILL: no atexit)
+        # gives it back through the keeper it forked at the lend. This DM
+        # lends the keyboard, creates VM2 and waits for a kernel that never
+        # comes (a FIFO nobody writes to), so no guest runs and VM2 never
+        # starts. usbfs's claim shows as the driver "usbfs". After the
+        # kill -9, usbhid has the keyboard again, no hyper-dm process is
+        # left (the keeper exited) and the Service VM destroys VM2.
+        q.command("rm -f /tmp/kfifo && mkfifo /tmp/kfifo")
+        q.command("/hyper-dm --vmid 2 --kernel /tmp/kfifo --vusb-pt /dev/bus/usb/001/002 --cpu_affinity 3,2 "
+                  "> /tmp/dmk.log 2>&1 & echo $! > /tmp/dmk.pid")
+        drv = "d=/sys/bus/usb/devices/1-1:1.0/driver; "
+        lentk = q.command("for i in $(seq 20); do grep -q '^dm: vm2 created, ' /tmp/dmk.log && break; sleep 1; done; "
+                          + drv + "echo D: $(readlink $d); cat /tmp/dmk.log", timeout=40)
+        dk = [l[2:].strip().rsplit("/", 1)[-1] for l in lentk.splitlines() if l.startswith("D:")]
+        assert dk == ["usbfs"] and re.search(r"^dm: vm2 usb /dev/bus/usb/001/002 on port \d+$", lentk, re.M) and \
+            re.search(r"^dm: vm2 created, ", lentk, re.M), lentk
+        killk = q.command("kill -9 $(cat /tmp/dmk.pid); wait $(cat /tmp/dmk.pid); " + drv +
+                          "for i in $(seq 10); do readlink $d | grep -q '/usbhid$' && ! pidof hyper-dm > /dev/null && "
+                          "break; sleep 1; done; echo D: $(readlink $d); echo P: $(pidof hyper-dm) end; "
+                          "/hsm_test 0 vmop destroy 2; rm -f /tmp/kfifo", timeout=30)
+        dk = [l[2:].strip().rsplit("/", 1)[-1] for l in killk.splitlines() if l.startswith("D:")]
+        assert dk == ["usbhid"], ("1-1:1.0 not given back to usbhid after kill -9", killk, lentk)
+        assert "P: end" in killk.splitlines(), ("a hyper-dm process left after kill -9", killk)
+        assert "HSM: vm0 destroy rc 0" in killk.splitlines(), killk
+        print("A DM killed (SIGKILL) holding the Service VM's keyboard, VM2 created and not started: "
+              "the keyboard given back to usbhid, no hyper-dm process left, VM2 destroyed", flush=True)
         # The Service VM's USB disk (usb-storage on its qemu-xhci, which
         # it has no driver for), found by VID:PID and lent alone to a VM2
         # of its own: VM2's usb-storage and sd read the pattern the
