@@ -247,7 +247,7 @@
 > std 调用时从 Stage-2 表页池取（`stage2_page_take`），没有 OP-TEE 客户端时一页不占
 > （[spec](../../superpowers/specs/2026-12-09-arm-optee-rpc-shm.md)）。
 > DM 启动的 VM（2026-12-15）：`hyper-dm --cpu_affinity … --tee` 经 `HC_VM_SET_AFFINITY` 的 `HC_AFFINITY_TEE`（ABI 1.13，ioctl 28 的 `HV_HSM_AFFINITY_TEE`）把 CREATED 的 VM 标成客户端（`vm_config.tee`）；`vm_set_affinity` 在其余校验都过后最后问
-> `vm_arch_tee`，arm64 当场发 `VM_CREATED`，没有 OP-TEE 回 `EINVAL`、OP-TEE 没有空位回 `EBUSY`，拒绝时什么都不提交（x86 恒拒）。
+> `vm_arch_tee`，arm64 当场发 `VM_CREATED`，没有 OP-TEE 回 `EINVAL`、OP-TEE 没有空位回 `ENOSPC`（ABI 1.14，此前是 `EBUSY`，见[报告](../../reports/2026-12-15-tee-no-room-error.md)），拒绝时什么都不提交（x86 恒拒）。
 > 复位、销毁与静态客户端走同一路径（`vm_tee_client()` 也认 `vm_config.tee`）；DM 在 guest 设备树里加 `firmware/optee`（`method = "smc"`）。
 > 见 [spec](../../superpowers/specs/2026-12-15-dm-tee-client.md) 与 [报告](../../reports/2026-12-15-dm-tee-client.md)。
 >

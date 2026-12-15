@@ -138,10 +138,17 @@ SMCCC_VERSION，见 [ADR-0022 的 H-244 修订](0022-hypercall-abi-vendor-range-
 > 细节见 [spec](../superpowers/specs/2026-12-10-hv064-arm-intx-behind-port.md)。
 
 > **2026-12-13、2026-12-15 修订：`HC_VM_SET_AFFINITY` 的 PMU、TEE flag，ABI 1.12、1.13。** flags 追加 `HC_AFFINITY_PMU`（`0x2`，1.12，只能和
-> `HC_AFFINITY_RT` 一起给）与 `HC_AFFINITY_TEE`（`0x4`，1.13，VM 成为 OP-TEE 客户端；没有 OP-TEE 回 `EINVAL`，OP-TEE 没有空位回 `EBUSY`），
+> `HC_AFFINITY_RT` 一起给）与 `HC_AFFINITY_TEE`（`0x4`，1.13，VM 成为 OP-TEE 客户端；没有 OP-TEE 回 `EINVAL`，OP-TEE 没有空位在 1.13 回 `EBUSY`、1.14 起回 `ENOSPC`，见下一条），
 > uapi 是 `HV_HSM_AFFINITY_PMU` / `HV_HSM_AFFINITY_TEE`。只升 hypervisor（与 1.4 同一做法）：HSM 原样转发 flags，`HV_HSM_ABI_MINOR` 仍是 10，
 > 用户态看到的仍是 1.10；旧 hypervisor 对未知 flag 回 `EINVAL`，DM 在设置 affinity 时就知道。host 测试与 SVM `hcall` 场景改 1.12、1.13。
 > 细节见 [PMU spec](../superpowers/specs/2026-12-13-arm-pmu-passthrough.md)、[TEE spec](../superpowers/specs/2026-12-15-dm-tee-client.md)。
+
+> **2026-12-15 修订：新错误码 `HC_ENOSPC`（-6），ABI 1.14。** `HC_VM_SET_AFFINITY` 带 `HC_AFFINITY_TEE` 而 OP-TEE 没有空的 guest 位
+> （OP-TEE 回 `ENOTAVAIL`）时，回 `HC_ENOSPC`，不再与 pCPU 冲突共用 `HC_EBUSY`（lifecycle 码 `VM_LC_ENOSPC`）。按规则 1 只加 minor：新错误码。
+> HSM 把它映射成 `-ENOSPC`（`HV_HSM_HC_ENOSPC`），但 `HV_HSM_ABI_MINOR` 仍是 10，与 1.4、1.11–1.13 的先例一致：HSM minor 只跟它自己的 uapi
+> 结构走，DM 不按这个 errno 做任何决定，只用来挑报错文字（`no room in OP-TEE for another guest`）。兼容性：旧 `hsm.ko` 配 1.14 的 hypervisor
+> 把 -6 报成 `-EIO`，VM 照样被拒；新 `hsm.ko` 配旧 hypervisor 永远看不到 -6。host 测试与 SVM `hcall` 场景改 1.14。
+> 细节见 [spec](../superpowers/specs/2026-12-15-tee-no-room-error.md)。
 
 ## Considered Options
 

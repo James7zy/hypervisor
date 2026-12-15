@@ -173,5 +173,5 @@ head e8ee5bef make X86=vmx test-x86-dm rc=0 time=49s
 - **重复置位会再打一次 `registered`**：不发 SMC，但控制台多一行，日志计数时要注意。
 - **SMC 在全局 `affinity_lock` 下**：OP-TEE 建分区期间，其他 pCPU 的 Service VM 超级调用会在 EL2 自旋；real-time pCPU 不受影响，接受。
 - **客户端期间不得 UNSET_MEMSEG 它的 RAM**：OP-TEE 持有的共享内存物理地址会活到 `VM_DESTROYED`。今天唯一的运行时 UNSET 是 ivshmem BAR 移动，页仍共享且有后备，没有实际暴露。
-- **`EBUSY` 有歧义**：OP-TEE 没有空位与 pCPU 冲突都回 `EBUSY`（没有 `HC_ENOMEM`），DM 区分不了。
+- ~~**`EBUSY` 有歧义**：OP-TEE 没有空位与 pCPU 冲突都回 `EBUSY`（没有 `HC_ENOMEM`），DM 区分不了。~~ 已解决：没有空位回 `HC_ENOSPC`（ABI 1.14），见[没有空位报告](2026-12-15-tee-no-room-error.md)。
 - **RK3588 没有验证**：板上没有刷 OP-TEE（用户的决定）。
