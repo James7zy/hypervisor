@@ -72,7 +72,7 @@ static int usage(void)
                     "       hyper-dm --vmid N --kernel IMAGE [--ramdisk FILE] [--bootargs ARGS] [--vcon]\n"
                     "                [--vblk DISK] [--vnet TAP[,vhost]] [--vsock CID] [--vrnd] [--vusb] [--vusb-tablet EVDEV] [--vusb-pt USBFS|PORT]... [--vinput EVDEV[,SERIAL]]\n"
                     "                [--ivshmem NAME[,SIZE]] [--vi2c BUS:ADDR[:ADDR...]]\n"
-                    "                [--vgpio CHIP:LINE[,LINE...]] [--cpu_affinity PCPU,PCPU... [--rtvm [--pmu] [--pt DEV]]]\n");
+                    "                [--vgpio CHIP:LINE[,LINE...]] [--cpu_affinity PCPU,PCPU... [--tee] [--rtvm [--pmu] [--pt DEV]]]\n");
     return 2;
 }
 
@@ -90,7 +90,7 @@ int main(int argc, char **argv)
     const char *kernel = NULL, *ramdisk = NULL, *bootargs = NULL, *vblk = NULL, *vnet = NULL;
     const char *ivshmem = NULL, *serial = NULL, *vi2c = NULL, *vgpio = NULL;
     const char *affinity = NULL, *vsock = NULL;
-    int rtvm = 0, pmu = 0;
+    int rtvm = 0, pmu = 0, tee = 0;
     char *vinput = NULL, *tablet = NULL, *usbpt[3];
     int nusbpt = 0;
     struct pci_vdev *shm = NULL, *usb = NULL;
@@ -143,6 +143,8 @@ int main(int argc, char **argv)
             affinity = argv[++i];   /* vCPU i on the i-th pCPU listed */
         else if (strcmp(argv[i], "--rtvm") == 0 && !rtvm)
             rtvm = 1;               /* and each owns its pCPU */
+        else if (strcmp(argv[i], "--tee") == 0 && !tee)
+            tee = 1;                /* an OP-TEE client, asked with the affinity */
         else if (strcmp(argv[i], "--pmu") == 0 && !pmu)
             pmu = 1;                /* passed through to the real-time VM */
         else
@@ -156,7 +158,7 @@ int main(int argc, char **argv)
                             vi2c != NULL || vgpio != NULL || affinity != NULL)) ||
         (kernel != NULL && (launch || test_dev || hold)) ||
         (ctx.pt_dev != 0 && !launch && !(kernel != NULL && rtvm)) ||
-        (rtvm && affinity == NULL) || (pmu && !rtvm))
+        (rtvm && affinity == NULL) || (pmu && !rtvm) || (tee && affinity == NULL))
         return usage();
     errno = 0;
     vmid = strtol(argv[2], &end, 10);
@@ -198,6 +200,7 @@ int main(int argc, char **argv)
         ctx.cpu_affinity = affinity;
         ctx.rtvm = rtvm;
         ctx.pmu = pmu;
+        ctx.tee = tee;
     }
     /* nor the RTC and the PCI bus every other VM we boot gets: no
      * io_req client at all, only the guest's power events. */

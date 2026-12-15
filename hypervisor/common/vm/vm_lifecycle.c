@@ -141,7 +141,7 @@ static int affinity_check(const struct vm *m, const u8 pcpu[VCPUS_PER_VM], u32 n
     return VM_LC_OK;
 }
 
-int vm_set_affinity(struct vm *m, const u8 pcpu[VCPUS_PER_VM], u32 n, bool rt, bool pmu)
+int vm_set_affinity(struct vm *m, const u8 pcpu[VCPUS_PER_VM], u32 n, bool rt, bool pmu, bool tee)
 {
     int rc;
 
@@ -151,12 +151,17 @@ int vm_set_affinity(struct vm *m, const u8 pcpu[VCPUS_PER_VM], u32 n, bool rt, b
     vm_lc_lock(m);
     rc = (m->lc != VM_LC_CREATED || (pmu && (!rt || !vm_arch_pmu_ok()))) ? VM_LC_EINVAL :
          affinity_check(m, pcpu, n, rt);
+    /* last: a TEE that took the client must not be left with it by a
+     * refusal of ours; nothing asked of a VM that is not and stays not one */
+    if (rc == VM_LC_OK && (tee || m->config->tee))
+        rc = vm_arch_tee(m, tee);
     if (rc == VM_LC_OK) {
         for (u32 i = 0; i < (u32)VCPUS_PER_VM; i++)
             launch_cfg[m->id].vcpu_pcpu[i] = pcpu[i];
         launch_cfg[m->id].nr_vcpus = (u8)n;
         launch_cfg[m->id].rt = rt;
         launch_cfg[m->id].pmu = pmu;
+        launch_cfg[m->id].tee = tee;
         ptdev_reset_vm(m);      /* its passthrough lines follow it */
     }
     vm_lc_unlock(m);

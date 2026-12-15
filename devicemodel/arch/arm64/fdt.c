@@ -468,9 +468,20 @@ size_t guest_fdt_build(void *buf, size_t cap, const struct guest_dt *dt)
     }
     end(&f);
 
+    /* OP-TEE as the TEE clients' DTS has it: its smc calls are the only
+     * ones the hypervisor's mediator passes to firmware. */
+    if (dt->tee) {
+        begin(&f, "firmware");
+        begin(&f, "optee");
+        PROP_STR(&f, "compatible", "linaro,optee-tz");
+        PROP_STR(&f, "method", "smc");
+        end(&f);
+        end(&f);
+    }
+
     /* The conduit is the hypervisor's, whatever the host's firmware uses.
      * PSCI over smc would get the same answers, but hvc names the
-     * hypervisor as the callee; a User VM's smc never reaches firmware. */
+     * hypervisor as the callee; a User VM's PSCI smc never reaches firmware. */
     begin(&f, "psci");
     copy(&f, &h, hn.psci, "compatible");
     PROP_STR(&f, "method", "hvc");

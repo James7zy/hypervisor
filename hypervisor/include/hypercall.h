@@ -54,17 +54,19 @@ struct vm;
  * (logical number) of vCPU i in bits [8i+7:8i], a3 = how many vCPUs a2
  * describes, 1..VCPUS_PER_VM, which the VM then has (its board count until
  * then), a4 = flags (HC_AFFINITY_RT; ABI 1.12 HC_AFFINITY_PMU, the PMU
- * passed through, with HC_AFFINITY_RT only; others MBZ);
+ * passed through, with HC_AFFINITY_RT only; ABI 1.13 HC_AFFINITY_TEE, an
+ * OP-TEE client, cleared: no longer one; others MBZ);
  * a2's bytes past a3 MBZ. The target must be a CREATED post-launched VM;
  * the next create puts back its board affinity and count. EPERM: a static VM;
  * EINVAL: not CREATED, malformed, a pCPU out of range, or real-time with
  * two vCPUs on one pCPU, or the PMU without real-time or on a CPU without
- * one; EBUSY: a pCPU of the Service VM or of a real-time
- * VM, or, real-time, one any other VM is affined to. VM_START answers EBUSY
+ * one, or the TEE where there is none; EBUSY: a pCPU of the Service VM or of a real-time
+ * VM, or, real-time, one any other VM is affined to, or the TEE has no room. VM_START answers EBUSY
  * too if another VM took one of its pCPUs since. */
 #define HC_VM_SET_AFFINITY HC_NR(HC_MOD_VM, 7)
 #define HC_AFFINITY_RT     1ULL
 #define HC_AFFINITY_PMU    2ULL
+#define HC_AFFINITY_TEE    4ULL
 /* ABI 1.9 (ADR-0038 amendment), Service VM only: a1 = target vmid, a2 =
  * base, a3 = size of the PCI MMIO window MAP may target besides the
  * target's RAM window (size 0: none). Page-aligned, not wrapping; the

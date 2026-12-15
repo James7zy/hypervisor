@@ -44,11 +44,11 @@ void vcpu_arch_run(struct vcpu *v)
 
 bool vm_tee_client(const struct vm *m)
 {
-    return vm_is_service(m) || m->config->arch.tee_client;
+    return vm_is_service(m) || m->config->arch.tee_client || m->config->tee;
 }
 
 /* OP-TEE VM_CREATED for m, and what came of it on the console. */
-static void tee_register(const struct vm *m)
+static u32 tee_register(const struct vm *m)
 {
     u32 rc = optee_vm_created(m->id, smc_forward);
 
@@ -56,6 +56,27 @@ static void tee_register(const struct vm *m)
         printk("[hv] optee: VM%u registered\n", (unsigned)m->id);
     else if (rc == OPTEE_RETURN_ENOTAVAIL)
         printk("[hv] optee: no room for VM%u\n", (unsigned)m->id);
+    return rc;
+}
+
+/* The device model's TEE client (vm_config.tee), registered while CREATED
+ * as a static one is at vm_arch_create; reset and destroy treat both
+ * alike. Off leaves a static client registered. */
+int vm_arch_tee(struct vm *m, bool on)
+{
+    u32 rc;
+
+    if (BOARD_SMC_FIRMWARE == 0)
+        return on ? VM_LC_EINVAL : VM_LC_OK;
+    if (!on) {
+        if (!vm_is_service(m) && !m->config->arch.tee_client)
+            optee_vm_destroyed(m->id, smc_forward);
+        return VM_LC_OK;
+    }
+    rc = tee_register(m);
+    if (rc == OPTEE_RETURN_OK)
+        return VM_LC_OK;
+    return rc == OPTEE_RETURN_ENOTAVAIL ? VM_LC_EBUSY : VM_LC_EINVAL;
 }
 
 /* a fresh interrupt controller and Stage-2 tables. The VMID
@@ -97,7 +118,7 @@ int vm_arch_create(struct vm *m)
      * built for virtualization answers only clients it was told of;
      * vm_arch_reset and vm_arch_destroy tell it the client went. */
     if (vm_tee_client(m) && BOARD_SMC_FIRMWARE != 0)
-        tee_register(m);
+        (void)tee_register(m);
     return 0;
 undo:
     iommu_vm_release(m);
@@ -114,7 +135,7 @@ void vm_arch_reset(struct vm *m)
     if (!vm_tee_client(m) || BOARD_SMC_FIRMWARE == 0)
         return;
     optee_vm_destroyed(m->id, smc_forward);
-    tee_register(m);
+    (void)tee_register(m);
 }
 
 /* Every table page back to the pool and the VMID's TLB entries gone. The

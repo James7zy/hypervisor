@@ -215,8 +215,14 @@ int  vm_start(struct vm *m);
  * the board's. VM_LC_EPERM: not post-launched; VM_LC_EINVAL: not CREATED,
  * n out of range, a pCPU out of range, real-time naming one pCPU twice, or
  * the PMU without real-time or without a PMU (vm_arch_pmu_ok); VM_LC_EBUSY: a pCPU of the Service VM or of a real-time VM,
- * or (real-time) one any other VM is affined to. */
-int  vm_set_affinity(struct vm *m, const u8 pcpu[VCPUS_PER_VM], u32 n, bool rt, bool pmu);
+ * or (real-time) one any other VM is affined to. tee (vm_config.tee): the
+ * VM a TEE client, asked of vm_arch_tee last, whose refusal is the call's;
+ * a refused call changes nothing. */
+int  vm_set_affinity(struct vm *m, const u8 pcpu[VCPUS_PER_VM], u32 n, bool rt, bool pmu, bool tee);
+/* m (CREATED, post-launched) becomes a TEE client (on) or stops being one,
+ * under m->lc_lock. on: VM_LC_OK, VM_LC_EINVAL (no TEE) or VM_LC_EBUSY (the
+ * TEE has no room); off lets the client go and answers VM_LC_OK. */
+int  vm_arch_tee(struct vm *m, bool on);
 /* ADR-0038 amendment: the device model's PCI MMIO window for a CREATED
  * post-launched VM (vm_config.mmio_base / mmio_size; size 0 drops it);
  * create puts back the board's, none. The caller checked alignment and

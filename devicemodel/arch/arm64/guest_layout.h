@@ -79,6 +79,9 @@ struct guest_dt {
     /* the PMU passed through (--pmu): a PMU node with its overflow
      * interrupt, which the hypervisor links to the physical one. */
     int pmu;
+    /* an OP-TEE client (--tee): the firmware/optee node, smc the
+     * conduit the hypervisor's mediator answers. */
+    int tee;
     /* a real-time VM given a PCI function (--pt BDF): a PCI
      * bus node all the same, the hypervisor's -- its ECAM trap answers
      * only for that function, its BARs sit GPA = HPA in the MMIO window,

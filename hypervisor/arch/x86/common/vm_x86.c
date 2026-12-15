@@ -230,6 +230,13 @@ bool vm_arch_pmu_ok(void)
     return false;
 }
 
+/* no TEE on x86: a TEE client is refused */
+int vm_arch_tee(struct vm *m, bool on)
+{
+    (void)m;
+    return on ? VM_LC_EINVAL : VM_LC_OK;
+}
+
 void vm_arch_dev_quiesce(struct vm *m)
 {
     cf8[m->id] = 0;

@@ -31,6 +31,7 @@ struct vmctx {
     const char *cpu_affinity;
     int rtvm;
     int pmu;                    /* --pmu: the PMU passed through (real-time) */
+    int tee;                    /* --tee: an OP-TEE client (HV_HSM_AFFINITY_TEE) */
     /* how many vCPUs --cpu_affinity gave the VM (vm_set_affinity);
      * 0: the configuration's (GUEST_NR_VCPUS). The guest's tree
      * describes that many. */

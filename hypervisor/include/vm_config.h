@@ -54,6 +54,9 @@ struct vm_config {
      * (vm_arch_create refuses it otherwise); a post-launched VM's comes
      * with its rt from vm_set_affinity. */
     bool      pmu;
+    /* A post-launched VM the device model made an OP-TEE client
+     * (vm_set_affinity, vm_arch_tee); a static VM's is arch.tee_client. */
+    bool      tee;
     /* ADR-0038 (2026-12-04 amendment), post-launched VMs only: the second
      * window MAP may target besides RAM -- the PCI MMIO window the device
      * model declares (vm_set_mmio_window) before the VM starts, for the
