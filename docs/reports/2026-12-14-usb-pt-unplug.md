@@ -93,8 +93,8 @@
 
 ## 已知缺口
 
-- **重新插回**：需要监听 Service VM 的 udev 或 netlink。
+- ~~**重新插回**：需要监听 Service VM 的 udev 或 netlink。~~ 已解决（同一物理端口），见[插回报告](2026-12-14-usb-pt-replug.md)。
 - ~~**DM 放手后 Service VM 驱动重新绑定**（`USBDEVFS_CONNECT`）。~~ 已解决，见[归还报告](2026-12-14-usb-pt-rebind.md)。
-- **旧 slot 指向新设备**：将来做重新插回时，guest 还没 Disable Slot 的旧 slot 不能落到新设备上。
+- **旧 slot 指向新设备**：将来做重新插回时，guest 还没 Disable Slot 的旧 slot 不能落到新设备上。已改为 `shortcut:` 前提（见[插回报告](2026-12-14-usb-pt-replug.md)）：依赖 guest 在识别插回的设备前先 Disable Slot。
 - **传输中途的 `ENODEV` 报成 Stall**，不是 Transaction Error。
 - **gates.sum 只能有一个写者**：多个会话不能共用它。建议每个会话用自己的输出目录，本片不改脚本。
