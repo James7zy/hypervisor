@@ -266,7 +266,7 @@
 > **DM-015/ARM 修订（2026-12-03）**：DM 拉起的 VM2 有了墙上时钟：DM 在 `0x0901_0000`（QEMU virt 放 PL031 的地方）模拟一个
 > PL031（`devicemodel/hw/pl031.c`，走 DM-010 范围表），设备树多一个 `rtc@9010000`（无 `interrupts`，不做闹钟）。计数器 =
 > Service VM 的 `CLOCK_REALTIME` 秒 + guest 经 RTCLR 写入的 offset；offset 只在这个 DM 进程里，按 VM、跨 guest 重启保留，宿主
-> 时钟从不被写。gate 内核没有 RTC 驱动，Linux 绑定 rtc-pl031 留到下次重建 Image。见
+> 时钟从不被写。gate 内核没有 RTC 驱动，Linux 绑定 rtc-pl031 留到下次重建 Image。x86 的对应物是 DM 的 MC146818（2026-12-16，[报告](../../reports/2026-12-16-x86-vrtc.md)）。见
 > [spec](../../superpowers/specs/2026-12-03-dm015-arm-pl031-vrtc-design.md)。
 >
 > **HV-028/ARM 修订（2026-12-03，ADR-0043）**：ARM 有了 DMA 隔离的后端 SMMUv3（`arch/arm64/iommu/`），但只在 `CONFIG_ARM_SMMUV3` 打开时编进去。

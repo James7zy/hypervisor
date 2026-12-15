@@ -7,7 +7,7 @@ x86 Linux 不读设备树，它要靠固件告诉它平台的样子。这些信�
 
 **Decision:** 静态 Linux VM 由 hypervisor 在 `vm_arch_create` 里写一套 **HW-reduced ACPI** 平台描述（`arch/x86/guest/x86_boot.c`），按 32 位启动协议进入。平台约定是：
 - 表：RSDP v2、XSDT、FADT v6、MADT、DSDT。
-  - FADT 带 HW_REDUCED，不报 VGA 和 CMOS。
+  - FADT 带 HW_REDUCED，不报 VGA 和 CMOS（DM 拉起的非实时 VM 自 2026-12-16 起报 CMOS，见文末修订）。
   - MADT 列出每个 vCPU 的 LAPIC 和一个 IOAPIC（0xFEC0_0000，GSI 0），外加 ISO 4→4。
   - DSDT 里只有 `\_SB.COM1`（PNP0501，I/O 0x3F8，IRQ 4）。
 - 内存图：e820 三段——低端 RAM、BIOS 洞（ACPI 表在 0xE0000）、1 MB 以上 RAM。
@@ -43,7 +43,7 @@ flowchart LR
 
 - 静态 x86 Linux VM 停下后就一直停着，直到 AMD-DM 能重新拷入镜像。`vm_reset` 不重建，今天只有测试 guest 的生命周期超级调用用它。
 - 关机没有路径：DSDT 没有 `\_S5`，`poweroff -f` 会变成 HALT。所有 vCPU 停在 `cli; hlt`，`vm_list` 显示 on。要做就加 `\_S5` 和 `SLEEP_CONTROL_REG`。
-- CMOS RTC 端口是空的，读回全 1。`mc146818_get_time` 会空等 1000 ms 的 guest 时间，然后打印 `Unable to read current time from RTC`。真机上也一样；要消掉，就让 0x70 / 0x71 给一个最小应答。
+- CMOS RTC 端口是空的，读回全 1。`mc146818_get_time` 会空等 1000 ms 的 guest 时间，然后打印 `Unable to read current time from RTC`。真机上也一样；要消掉，就让 0x70 / 0x71 给一个最小应答（DM 拉起的非实时 VM 已由 DM 的 vRTC 应答，见文末 2026-12-16 修订）。
 - 命令行是一个常量（`svm.c`），只有 `hv.vm=` 随 VM 变化。两个 VM 需要不同参数时，把它移进 `vm_config_arch`。
 - AMD-DM 给晚启动的 VM 造平台时，沿用同一套表和约定，像 ARM 的 DM 沿用 ADR-0039 的 DTB 一样。`x86_boot_build` 是纯函数，设备模型可以直接复用。
 
@@ -68,3 +68,5 @@ DM 的副本在 `devicemodel/arch/x86/guest_layout.h`，与 ADR-0039 规则 1、
 - 总线 0 的 32 个插槽，INTA–INTD 直接写到 GSI 16–19：GSI = 16 + (插槽 + 引脚) % 4，电平、低有效。没有 link 设备，因为没有 8259。
 - 映射只有一份，是 `x86_boot_intx_gsi`。DM-006/AMD 的设备拉线也将用它。
 - 见 [DM-005/AMD spec](../superpowers/specs/2026-12-02-dm005amd-x86-intx-routing-design.md)。
+
+**修订（2026-12-16，DM 的 CMOS RTC）**：`x86_boot_cfg` 多一个 `rtc` 开关。打开时 DSDT 末尾追加 `\_SB` 下的 PNP0B00（IO 0x70–0x71，没有 IRQ），FADT 的 IAPC_BOOT_ARCH 清掉“没有 CMOS RTC”，CENTURY 写 0x32。只有 DM 为非实时 VM 打开（launch.c `.rtc = !ctx->rtvm`），0x70–0x71 由 hypervisor 转发给 DM 的 MC146818 模型；静态 VM 与实时 VM 的表与之前逐字节相同，上面“CMOS RTC 端口是空的”对它们仍然成立。见 [spec](../superpowers/specs/2026-12-16-x86-vrtc.md)、[报告](../reports/2026-12-16-x86-vrtc.md)。
