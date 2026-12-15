@@ -102,6 +102,6 @@ PASS，带 minor：
 ## 已知缺口
 
 - ~~**片 B 未做**：DM 仍拒绝 x86 的 `--vnet`，门禁还没有 net 检查。~~ 已解决，见 [x86 virtio-net 报告](2026-12-16-x86-virtio-net.md)。
-- **x86 vhost-net 要再换一次内核**（没有 `VHOST` / `VHOST_NET`），还要给 virtio-pci 传输补 `kick_fd`（见 [x86 virtio-net 报告](2026-12-16-x86-virtio-net.md)）。
+- ~~**x86 vhost-net 要再换一次内核**（没有 `VHOST` / `VHOST_NET`），还要给 virtio-pci 传输补 `kick_fd`（见 [x86 virtio-net 报告](2026-12-16-x86-virtio-net.md)）。~~ 已解决，见 [x86 vhost-net 报告](2026-12-16-x86-vhost-net.md)。
 - **VM2 那层的 `bin/hyper-dm` 过时**（`cae61f99`），没有东西运行它。
 - **内核不能逐字节复现 h292**（编译器小版本不同）。

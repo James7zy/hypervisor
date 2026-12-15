@@ -440,7 +440,7 @@ AMD-DM 出口门禁 `make test-x86-dm`（HV-056）：VM0 的 DM 拉起 VM2，带
 > **2026-12-16 修订（gate 内核带网络）**：x86 gate 内核原来是 `CONFIG_NET=n`。`tests/x86/linux/x86-linux.config` 打开 `NET`、`INET`、`UNIX`、
 > `NETDEVICES`、`NET_CORE`、`TUN`、`VIRTIO_NET`，供 DM 的用户态 tap 后端与 VM2 的 virtio-net 使用（DM 侧见下一条修订）。`ETHERNET` 与 `E1000`、`E1000E`、`R8169`
 > 显式关掉：内建的 E1000E 会抢在门禁的 `e1000e_msix.ko` 之前绑定直通给 VM2 的 e1000e；`x86_64_defconfig` 随 NET 打开的其余选项（IPv6、netfilter、
-> 无线、NFS、9p、audit、SELinux……）也都关回去。`VHOST` / `VHOST_NET` 没开：x86 的 vhost-net 要两样：内核再开 `VHOST` / `VHOST_NET` 重建，以及给 virtio-pci 传输补 `kick_fd`（今天 `pci_transport` 的 `kick_fd` 是 NULL，`vhost_dev_kicks` 回 -ENOTSUP）。
+> 无线、NFS、9p、audit、SELinux……）也都关回去。`VHOST` / `VHOST_NET` 没开：x86 的 vhost-net 要两样：内核再开 `VHOST` / `VHOST_NET` 重建，以及给 virtio-pci 传输补 `kick_fd`（今天 `pci_transport` 的 `kick_fd` 是 NULL，`vhost_dev_kicks` 回 -ENOTSUP）。两样都已补上，见下面的 vhost-net 修订。
 > 新树在 `hv-artifacts/archive/x86net/x86-img`（源码与 h292 相同），以后 x86 的树外模块都对着它编。重新 pin：bzImage `619cc90a` → `5418cbec`，
 > initramfs `f9d6ac04` → `0952fae6`（备份 `*.pre-net`）。VM2 那层 initramfs 里的 `hsm.ko` 也会被加载（门禁里 VM2 自己发 `dev assign` 被拒），
 > 换 `hsm.ko` 时两层都要换（[报告](../../reports/2026-12-16-x86-gate-kernel-net.md)）。
@@ -448,11 +448,21 @@ AMD-DM 出口门禁 `make test-x86-dm`（HV-056）：VM0 的 DM 拉起 VM2，带
 > **2026-12-16 修订（x86 virtio-net）**：DM 不再对 x86 拒绝 `--vnet`。VM2 的 virtio-net 走 virtio-pci：slot 3、GSI 19、class 0x020000、BAR
 > `c0008000-c000bfff`；`w.eventfds = 1`，两个队列的 doorbell（`0xc000b000` / `0xc000b004`）各一个 ioeventfd，INTx 走 LEVEL irqfd，guest 读 ISR 时
 > DM 拉低，与 x86 的 virtio-rng 同一条路。后端是 Service VM 的 tap（用户态），`,vhost` 在 x86 上干净地失败（`tap tap0,vhost: Invalid argument`，
-> 退出 1）。`make test-x86-dm` 加上 net：lspci `00:03.0`、iomem 窗口、GSI 19 的中断计数、双向 ping 3/3、nc 双向各 256 KiB 且 md5 一致、
+> 退出 1；已由下面的 vhost-net 修订解决）。`make test-x86-dm` 加上 net：lspci `00:03.0`、iomem 窗口、GSI 19 的中断计数、双向 ping 3/3、nc 双向各 256 KiB 且 md5 一致、
 > DM 的 `net tx/rx … dropped 0` 与 `net notify io_req/ioeventfd/irqfd` 行。这是 x86 DM 门禁里第一个走 eventfd 的设备（blk 的 `eventfds = 1`
 > 在 `#ifdef GUEST_VIRTIO_BASE` 下，只在 arm64；门禁不带 `--vrnd`），所以 io_req 计数的检查改成与 arm64 相同的精确不变式
 > `hsm == io_req + Σ signalled`：HSM 的 handled 也算它自己经 ioeventfd 完成的 doorbell。x86 gate initramfs 只换 `bin/hyper-dm`，
 > `0952fae6` → `115881e5`（备份 `*.pre-vnetdm`）；bzImage 不变（[报告](../../reports/2026-12-16-x86-virtio-net.md)）。
+>
+> **2026-12-16 修订（x86 vhost-net）**：`--vnet tap0,vhost` 在 x86 上可用。virtio-pci 传输有了 `pci_kick_fd()`（照 `mmio_kick_fd`），
+> `pci_transport = {pci_notify, pci_kick_fd}`：vhost 拿每个队列 doorbell 的 ioeventfd 当 kick，帧与 kick 都留在 Service VM 内核里。call fd 仍是
+> DM 自己的 eventfd：`vhost_call` → `vq_interrupt` 置 ISR 的 QUEUE 位 → `pci_notify` → `lintr_assert` → LEVEL irqfd，guest 读 ISR 时
+> DM 拉低线。不直连 HSM 的 irqfd：那样 ISR 一直是 0，guest 回 IRQ_NONE，也没有人拉低线。不需要 resample：call 和 ISR 读都由 DM 主循环串行处理
+> （blk 的工作线程不碰网卡）。代价是每个中断经过一次 DM 用户态。内核加 `CONFIG_VHOST_NET=y`（展开只多 `VHOST`、`VHOST_IOTLB`、`VHOST_NET`、
+> `VHOST_TASK`），新树 `hv-artifacts/archive/x86vhost/x86-img`，以后 x86 的树外模块对着它编；`/dev/vhost-net` 只有 root 能开，与 arm64
+> 的 `VHOST_NET=m` 同一信任模型。`make test-x86-dm` 再用 `--vnet tap0,vhost` 启动一次 VM2：双向 ping 与 nc、`reboot -f` 之后再来一遍、
+> `nic tap0 on vhost-net`、DM 用户态 `net tx 0 rx 0` 与 ioeventfd 0、`hsm == io_req + Σ signalled`、injected 不超过 irqfd。重新 pin：
+> bzImage `5418cbec` → `cdf82f7a`，initramfs `115881e5` → `81055bc7`（备份 `*.pre-vhost`）（[报告](../../reports/2026-12-16-x86-vhost-net.md)）。
 
 ```mermaid
 sequenceDiagram
