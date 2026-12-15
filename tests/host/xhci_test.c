@@ -10,8 +10,9 @@
  * Service VM device lent through usbfs, its going away, and its return
  * to the Service VM when the DM lets go, and its return to the guest
  * when it is plugged in again (the kernel's uevents), and one lent by
- * its port path, there or not yet; TDs of chained Normal TRBs; and a
- * device that leaves its port and comes back. */
+ * its port path, there or not yet; ports given by speed, and two lent
+ * at once; TDs of chained Normal TRBs; and a device that leaves its port
+ * and comes back. */
 #include <errno.h>
 #include <fcntl.h>
 #include <stdarg.h>
@@ -1018,8 +1019,9 @@ int open(const char *path, int flags, ...)
 }
 
 /* sysfs: the lent device's /sys/dev/char/MAJ:MIN link (a temporary file
- * is 0:0), to its port's directory: pt_port the path under the root hub */
-static char pt_port[32] = "1-1";
+ * is 0:0), to its port's directory: pt_port the path under the root hub,
+ * "" by default -- no port name, so the same file lends again and again */
+static char pt_port[32] = "";
 
 ssize_t readlink(const char *restrict path, char *restrict buf, size_t len)
 {
@@ -1072,8 +1074,12 @@ int dm_add_fd_ev(int fd, short events, void (*cb)(void *arg), void *arg)
     return 0;
 }
 
+static unsigned long long pt_fd_off;           /* a bit per fd the loop was told to stop watching */
+
 void dm_enable_fd(int fd, int on)
 {
+    if (fd >= 0 && fd < 64)
+        pt_fd_off = on ? pt_fd_off & ~(1ULL << fd) : pt_fd_off | 1ULL << fd;
     if (fd == nl_fd)
         nl_on = on;
     if (fd == fd_watched)
@@ -1238,9 +1244,11 @@ static struct input_absinfo ev_abs[2];
 static uint8_t ev_keys[KEY_MAX / 8 + 1];
 
 /* A usbfs file, for the lent device: its descriptors in a temporary file
- * (what usbfs read() gives), the rest here, keyed on that file's inode. */
-static ino_t pt_ino;
-static int pt_speed = 5, pt_cfg = 1, pt_submit_err, pt_gone;
+ * (what usbfs read() gives), the rest here, keyed on that file's inode;
+ * a second device's file (pt_ino2) shares all but its unplug (pt_gone2). */
+static ino_t pt_ino, pt_ino2;
+static ino_t pt_at;                             /* the file of the last usbfs call */
+static int pt_speed = 5, pt_cfg = 1, pt_submit_err, pt_gone, pt_gone2;
 static unsigned pt_claim_err;                   /* a bit per interface whose claim usbfs refuses */
 static int pt_ctrl_ret, pt_nctrl, pt_nsubmit, pt_nioctl;
 static unsigned pt_claimed, pt_nclaim, pt_halt;
@@ -1254,19 +1262,26 @@ struct pt_call {
     int ifno;
 };
 static struct pt_call pt_log[16];
+static ino_t pt_log_ino[16];                    /* the file of each */
 static int pt_nlog, pt_connect_err, pt_connect_busy = -1;  /* the interface whose CONNECT is EBUSY */
 
 static int is_pt(int fd)
 {
     struct stat st;
 
-    return pt_ino != 0 && fstat(fd, &st) == 0 && st.st_ino == pt_ino;
+    if (pt_ino == 0 || fstat(fd, &st) != 0 || (st.st_ino != pt_ino && st.st_ino != pt_ino2))
+        return 0;
+    pt_at = st.st_ino;
+    return 1;
 }
 
 static int pt_ioctl(unsigned long req, void *p)
 {
+    int gone = pt_at == pt_ino2 ? pt_gone2 : pt_gone;
+
     pt_nioctl++;
     if (pt_nlog < 16) {
+        pt_log_ino[pt_nlog] = pt_at;
         struct usbdevfs_ioctl *io = p;
 
         pt_log[pt_nlog] = req == USBDEVFS_IOCTL ? (struct pt_call){ (unsigned long)io->ioctl_code, io->ifno } :
@@ -1275,7 +1290,7 @@ static int pt_ioctl(unsigned long req, void *p)
     }
     pt_nlog++;
     /* unplugged: usbfs answers ENODEV, but still hands over what completed */
-    if (pt_gone && req != USBDEVFS_REAPURBNDELAY) {
+    if (gone && req != USBDEVFS_REAPURBNDELAY) {
         errno = ENODEV;
         return -1;
     }
@@ -1346,7 +1361,7 @@ static int pt_ioctl(unsigned long req, void *p)
     }
     if (req == USBDEVFS_REAPURBNDELAY) {
         if (pt_ndone == 0) {
-            errno = pt_gone ? ENODEV : EAGAIN;
+            errno = gone ? ENODEV : EAGAIN;
             return -1;
         }
         *(void **)p = pt_done[0];
@@ -2057,7 +2072,7 @@ static void pt_replug(void)
     pt_file(path);
     strcpy(pt_port, "2-3/2-3.4");
     w = usb_pt_new(path);
-    strcpy(pt_port, "1-1");
+    strcpy(pt_port, "");
     TEST_ASSERT(w != NULL && nl_cb != NULL);
     if (w == NULL || nl_cb == NULL)
         return;
@@ -2165,22 +2180,23 @@ static void pt_replug(void)
     unlink(path3);
 }
 
-/* The device lent from port 2-2 plugged in and on port 3 (a SuperSpeed
- * PSC was just read): the guest enumerates it anew -- port reset, Enable
+/* A lent device plugged in and on SuperSpeed port `port` (its PSC just
+ * read), slot 1 free: the guest enumerates it anew -- port reset, Enable
  * Slot, Address Device -- and its control transfer reaches usbfs. */
-static void pt_enum3(void)
+static void pt_enum(unsigned port)
 {
+    uint64_t sc = 0x410 + 0x10 * port;          /* its PORTSC */
     struct trb e;
     unsigned slot;
     int k = pt_nctrl;
 
-    wr32(0x440, 0x200 | 0x20000);               /* CSC cleared */
-    wr32(0x440, 0x200 | 0x10);                  /* PR */
-    TEST_ASSERT(next_event(&e) && type_of(&e) == 34 && e.p >> 24 == 3 && (rd32(0x440) & 3) == 3);
-    wr32(0x440, 0x200 | 0x200000);              /* PRC cleared */
+    wr32(sc, 0x200 | 0x20000);                  /* CSC cleared */
+    wr32(sc, 0x200 | 0x10);                     /* PR */
+    TEST_ASSERT(next_event(&e) && type_of(&e) == 34 && e.p >> 24 == port && (rd32(sc) & 3) == 3);
+    wr32(sc, 0x200 | 0x200000);                 /* PRC cleared */
     TEST_ASSERT(run_cmd(9, 0, 0, &slot) == 1 && slot == 1);
     e0i = 0;
-    address_ctx(3, 3);
+    address_ctx(3, port);
     TEST_ASSERT(run_cmd(11, 1U << 24, ICTX, NULL) == 1);
     pt_ctrl_ret = 18;
     get_desc(0x80, 0x100, 18, 18);
@@ -2243,7 +2259,7 @@ static void pt_by_port(struct pci_vdev *d)
     opens = nl_nopen;
     out = out_capture(&f);
     u = usb_pt_new("2-3.4");
-    strcpy(pt_port, "1-1");
+    strcpy(pt_port, "");
     TEST_ASSERT(u != NULL && nl_nopen == opens + 1 && pt_claimed == 3 && pt_nclaim == 2);
     if (u == NULL) {
         (void)out_is(f, out, "");
@@ -2263,7 +2279,7 @@ static void pt_by_port(struct pci_vdev *d)
     nadd = pt_nadd;
     opens = nl_nopen;
     n = pt_nioctl;
-    TEST_ASSERT((v = usb_pt_new("1-1")) != NULL && v->absent && v->speed == USB_SPEED_HIGH);
+    TEST_ASSERT((v = usb_pt_new("1-2")) != NULL && v->absent && v->speed == USB_SPEED_HIGH);
     TEST_ASSERT((v = usb_pt_new("3-1.2")) != NULL && v->absent && v->speed == USB_SPEED_SUPER);
     TEST_ASSERT((u = usb_pt_new("2-2")) != NULL && u->absent && u->speed == USB_SPEED_SUPER);
     if (u == NULL) {
@@ -2320,7 +2336,7 @@ static void pt_by_port(struct pci_vdev *d)
                 pt_events == POLLOUT && pt_on == 1 && fstat(pt_watched, &st) == 0 && st.st_ino == pt_ino);
     TEST_ASSERT(rd32(0x440) == conn && next_event(&e) && type_of(&e) == 34 && e.p >> 24 == 3 && !next_event(&e));
     TEST_ASSERT(out_is(f, out, "dm: usb-pt 2-2 back on /dev/bus/usb/002/004\n"));
-    pt_enum3();
+    pt_enum(3);
     /* unplugged (the loop's reap finds ENODEV): the port empties; the
      * guest disables its slot; plugged in again on node 002/005: the
      * same DM source, the port connected again */
@@ -2342,7 +2358,7 @@ static void pt_by_port(struct pci_vdev *d)
                 fstat(pt_watched, &st) == 0 && st.st_ino == pt_ino);
     TEST_ASSERT(rd32(0x440) == conn && next_event(&e) && type_of(&e) == 34 && e.p >> 24 == 3 && !next_event(&e));
     TEST_ASSERT(out_is(f, out, "dm: usb-pt 2-2 gone\ndm: usb-pt 2-2 back on /dev/bus/usb/002/005\n"));
-    pt_enum3();
+    pt_enum(3);
     /* the DM's exit: its interfaces back to the Service VM, from the new node */
     pt_nlog = 0;
     usb_pt_release_all();
@@ -2350,6 +2366,221 @@ static void pt_by_port(struct pci_vdev *d)
     unlink(path);
     unlink(path2);
     unlink(path3);
+}
+
+/* Ports by speed, as each --vusb-pt gets one (xhci_attach_free): the
+ * first of its speed's two (1-2 USB 2.0, 3-4 SuperSpeed) that no device
+ * has and none left to come back to -- unplugged, or not there yet; none
+ * free: -EBUSY, and the device on no controller. `d` has its four ports
+ * free, `t` gets a tablet on port 1. */
+static void free_ports(struct pci_vdev *d, struct pci_vdev *t)
+{
+    static struct usb_dev hs[3], ss[3];         /* static: the controllers keep them */
+    struct usb_dev *tb = usb_tablet_new(-1);
+
+    for (int i = 0; i < 3; i++) {
+        hs[i] = (struct usb_dev){ .ops = &stub_ops, .speed = i == 1 ? USB_SPEED_FULL : USB_SPEED_HIGH };
+        ss[i] = (struct usb_dev){ .ops = &stub_ops, .speed = USB_SPEED_SUPER };
+    }
+    TEST_ASSERT(xhci_attach_free(d, &hs[0]) == 1 && hs[0].hc != NULL && xhci_attach_free(d, &hs[1]) == 2);
+    TEST_ASSERT(xhci_attach_free(d, &hs[2]) == -EBUSY && hs[2].hc == NULL && hs[2].detach == NULL);
+    TEST_ASSERT(xhci_attach_free(d, &ss[0]) == 3 && ss[0].detach != NULL);
+    if (ss[0].detach != NULL)
+        ss[0].detach(&ss[0]);                   /* unplugged: port 3 kept for it */
+    TEST_ASSERT(xhci_attach_free(d, &ss[1]) == 4);
+    TEST_ASSERT(xhci_attach_free(d, &ss[2]) == -EBUSY && ss[2].hc == NULL);
+    /* beside the tablet: port 2 alone; port 3 kept for one not there yet */
+    for (int i = 0; i < 3; i++) {
+        hs[i] = (struct usb_dev){ .ops = &stub_ops, .speed = USB_SPEED_HIGH };
+        ss[i] = (struct usb_dev){ .ops = &stub_ops, .speed = USB_SPEED_SUPER, .absent = i == 0 };
+    }
+    TEST_ASSERT(tb != NULL && xhci_attach(t, 1, tb) == 0);
+    TEST_ASSERT(xhci_attach_free(t, &hs[0]) == 2 && xhci_attach_free(t, &hs[1]) == -EBUSY);
+    TEST_ASSERT(xhci_attach_free(t, &ss[0]) == 3 && xhci_attach_free(t, &ss[1]) == 4);
+    TEST_ASSERT(xhci_attach_free(t, &ss[2]) == -EBUSY && ss[2].hc == NULL);
+}
+
+#define PT_DEVPATH21 "/devices/platform/4c000000.pcie/pci0000:00/0000:00:02.0/usb2/2-1"
+#define PT_DEVPATH24 "/devices/platform/4c000000.pcie/pci0000:00/0000:00:02.0/usb2/2-4"
+
+/* Two devices lent at once, on a controller of their own, as main.c
+ * lends two --vusb-pt: a, there (its usbfs node; port 2-1), then b, not
+ * yet (port path 2-4) -- ports 3 and 4 in that order. b's add brings it
+ * alone; each enumerates, its requests to its own file. b unplugged and
+ * plugged in again leaves a's port and a's transfer in flight as they
+ * were; with both gone, each one's add brings back that one only. At
+ * exit both go back to the Service VM, each from its own (new) file. */
+static void pt_two(struct pci_vdev *d)
+{
+    static const struct pt_call both[] = {
+        { USBDEVFS_RELEASEINTERFACE, 0 }, { USBDEVFS_RELEASEINTERFACE, 1 },
+        { USBDEVFS_CONNECT, 0 }, { USBDEVFS_CONNECT, 1 },
+    };
+    const uint32_t conn = 0x20000 | 4U << 10 | 0x200 | 7U << 5 | 1;    /* CSC, SuperSpeed, PP, Polling, CCS */
+    char pa[32], pa2[32] = "", pb[32], pb2[32] = "", pb3[32] = "";
+    void (*a_cb)(void *), (*b_cb)(void *);
+    void *a_arg, *b_arg;
+    struct usb_dev *a, *b;
+    struct usbdevfs_urb *urb;
+    ino_t ia, ib;
+    uint32_t p3;
+    struct trb e;
+    uint8_t buf[8];
+    int a_fd, b_fd, nadd, opens, n, out;
+    FILE *f;
+
+    pt_gone = pt_gone2 = 0;
+    pt_nfly = pt_ndone = 0;
+    pt_file(pb);
+    ib = pt_ino;
+    pt_file(pa);
+    ia = pt_ino;
+    pt_ino2 = ib;
+    /* a: there, its interfaces taken, its file watched */
+    strcpy(pt_port, "2-1");
+    pt_claimed = pt_nclaim = 0;
+    a = usb_pt_new(pa);
+    strcpy(pt_port, "");
+    nadd = pt_nadd;
+    a_fd = pt_watched;
+    a_cb = pt_cb;
+    a_arg = pt_arg;
+    /* b: not there, nothing watched */
+    b = usb_pt_new("2-4");
+    TEST_ASSERT(a != NULL && b != NULL);
+    if (a == NULL || b == NULL)
+        goto out;
+    TEST_ASSERT(!a->absent && a->speed == USB_SPEED_SUPER && pt_nclaim == 2);
+    TEST_ASSERT(b->absent && b->speed == USB_SPEED_SUPER && pt_nadd == nadd && pt_watched == a_fd);
+    /* either lent again -- a's node, b's port path, a node on b's port:
+     * refused, no usbfs call, no DM source */
+    n = pt_nioctl;
+    strcpy(pt_port, "2-1");
+    errno = 0;
+    TEST_ASSERT(usb_pt_new(pa) == NULL && errno == EBUSY);
+    errno = 0;
+    TEST_ASSERT(usb_pt_new("2-4") == NULL && errno == EBUSY);
+    strcpy(pt_port, "2-4");
+    errno = 0;
+    TEST_ASSERT(usb_pt_new(pa) == NULL && errno == EBUSY);
+    strcpy(pt_port, "");
+    TEST_ASSERT(pt_nioctl == n && pt_nclaim == 2 && pt_nadd == nadd && pt_watched == a_fd);
+    TEST_ASSERT(xhci_attach_free(d, a) == 3 && xhci_attach_free(d, b) == 4);
+    TEST_ASSERT(rd32(0x440) == conn && rd32(0x450) == 0x2a0);
+    restart();
+    *(uint64_t *)g8(DCBAA + 8) = OCTX;
+    wr(0x50, 8, DCBAA);
+    /* b's add: b lent on its own DM source and on port 4; a untouched */
+    p3 = rd32(0x440);
+    strcpy(nl_node, "bus/usb/002/007");
+    strcpy(nl_file, pb);
+    opens = nl_nopen;
+    out = out_capture(&f);
+    uevent("add", PT_DEVPATH24, "usb", "usb_device", "bus/usb/002/007", 0);
+    TEST_ASSERT(out_is(f, out, "dm: usb-pt 2-4 back on /dev/bus/usb/002/007\n"));
+    TEST_ASSERT(nl_nopen == opens + 1 && pt_nadd == nadd + 1 && pt_watched != a_fd && pt_on == 1);
+    b_fd = pt_watched;
+    b_cb = pt_cb;
+    b_arg = pt_arg;
+    TEST_ASSERT(rd32(0x450) == conn && next_event(&e) && type_of(&e) == 34 && e.p >> 24 == 4 &&
+                !next_event(&e) && rd32(0x440) == p3);
+    /* each enumerates, its request on its own file: b, then a */
+    pt_enum(4);
+    TEST_ASSERT(pt_at == ib);
+    TEST_ASSERT(run_cmd(10, 1U << 24, 0, NULL) == 1);
+    pt_enum(3);
+    TEST_ASSERT(pt_at == ia);
+    /* a's interrupt IN in flight */
+    ep1_ctx(1 | 1U << 3, 0, 3);
+    TEST_ASSERT(run_cmd(12, 1U << 24, ICTX, NULL) == 1);
+    intr_in(EP1R);
+    TEST_ASSERT(pt_nfly == 1 && pt_at == ia);
+    urb = pt_flying[0];
+    /* b unplugged (the loop's reap on its file finds ENODEV): port 4
+     * empties; a's port, a's URB and a's DM source as they were */
+    p3 = rd32(0x440);
+    out = out_capture(&f);
+    pt_gone2 = 1;
+    b_cb(b_arg);
+    TEST_ASSERT((rd32(0x450) & 0x20001) == 0x20000 && next_event(&e) && type_of(&e) == 34 &&
+                e.p >> 24 == 4 && !next_event(&e));
+    TEST_ASSERT(rd32(0x440) == p3 && pt_nfly == 1 && pt_flying[0] == urb && (pt_fd_off >> b_fd & 1) &&
+                !(pt_fd_off >> a_fd & 1));
+    /* plugged in again (node 002/008): on b's same source, port 4
+     * connected; a's still as it was */
+    pt_gone2 = 0;
+    pt_file(pb2);
+    pt_ino2 = pt_ino;
+    pt_ino = ia;
+    strcpy(nl_node, "bus/usb/002/008");
+    strcpy(nl_file, pb2);
+    nadd = pt_nadd;
+    uevent("add", PT_DEVPATH24, "usb", "usb_device", "bus/usb/002/008", 0);
+    TEST_ASSERT(out_is(f, out, "dm: usb-pt 2-4 gone\ndm: usb-pt 2-4 back on /dev/bus/usb/002/008\n"));
+    TEST_ASSERT(pt_nadd == nadd && !(pt_fd_off >> b_fd & 1) && !(pt_fd_off >> a_fd & 1));
+    TEST_ASSERT(rd32(0x450) == conn && next_event(&e) && type_of(&e) == 34 && e.p >> 24 == 4 &&
+                !next_event(&e));
+    TEST_ASSERT(rd32(0x440) == p3 && pt_nfly == 1 && pt_flying[0] == urb);
+    /* a's transfer completes to the guest */
+    pt_complete(0x81, "hi", 2, 0);
+    a_cb(a_arg);
+    TEST_ASSERT(xfer(&e, 13, 6, EP1R, 3) && memcmp(g8(BUF), "hi", 2) == 0 && !next_event(&e));
+    /* both unplugged: each one's port empties */
+    wr32(0x450, 0x200 | 0x20000);               /* b's CSC cleared */
+    out = out_capture(&f);
+    pt_gone = 1;
+    a_cb(a_arg);
+    TEST_ASSERT(next_event(&e) && type_of(&e) == 34 && e.p >> 24 == 3 && !next_event(&e) &&
+                (rd32(0x440) & 1) == 0 && (rd32(0x450) & 0x20001) == 1);
+    pt_gone2 = 1;
+    b_cb(b_arg);
+    TEST_ASSERT(next_event(&e) && type_of(&e) == 34 && e.p >> 24 == 4 && !next_event(&e) &&
+                (rd32(0x450) & 1) == 0);
+    /* a's add (node 002/009): a back alone, on its own file; b still gone */
+    pt_gone = 0;
+    pt_file(pa2);
+    ia = pt_ino;
+    strcpy(nl_node, "bus/usb/002/009");
+    strcpy(nl_file, pa2);
+    opens = nl_nopen;
+    uevent("add", PT_DEVPATH21, "usb", "usb_device", "bus/usb/002/009", 0);
+    TEST_ASSERT(nl_nopen == opens + 1 && (rd32(0x440) & 1) == 1 && next_event(&e) && type_of(&e) == 34 &&
+                e.p >> 24 == 3 && !next_event(&e) && (rd32(0x450) & 1) == 0);
+    n = pt_nioctl;
+    TEST_ASSERT(b->ops->request(b, get_dev_desc, buf, 8) == -1 && pt_nioctl == n);
+    pt_ctrl_ret = 18;
+    TEST_ASSERT(a->ops->request(a, get_dev_desc, buf, 8) == 8 && pt_at == ia);
+    /* b's add (node 002/010): b back, a's port as it was */
+    p3 = rd32(0x440);
+    pt_gone2 = 0;
+    pt_file(pb3);
+    pt_ino2 = pt_ino;
+    pt_ino = ia;
+    strcpy(nl_node, "bus/usb/002/010");
+    strcpy(nl_file, pb3);
+    uevent("add", PT_DEVPATH24, "usb", "usb_device", "bus/usb/002/010", 0);
+    TEST_ASSERT(out_is(f, out, "dm: usb-pt 2-1 gone\ndm: usb-pt 2-4 gone\n"
+                               "dm: usb-pt 2-1 back on /dev/bus/usb/002/009\n"
+                               "dm: usb-pt 2-4 back on /dev/bus/usb/002/010\n"));
+    TEST_ASSERT((rd32(0x450) & 1) == 1 && next_event(&e) && type_of(&e) == 34 && e.p >> 24 == 4 &&
+                !next_event(&e) && rd32(0x440) == p3);
+    TEST_ASSERT(b->ops->request(b, get_dev_desc, buf, 8) == 8 && pt_at == pt_ino2);
+    /* the DM's exit: each gives back its two interfaces, from its own file */
+    pt_nlog = 0;
+    usb_pt_release_all();
+    TEST_ASSERT(pt_nlog == 8 && log_is(both, 4, 0) && log_is(both, 4, 4));
+    n = 0;
+    for (int i = 0; i < 8; i++)
+        n += pt_log_ino[i] == pt_log_ino[i & 4];
+    TEST_ASSERT(n == 8 && ((pt_log_ino[0] == ia && pt_log_ino[4] == pt_ino2) ||
+                           (pt_log_ino[0] == pt_ino2 && pt_log_ino[4] == ia)));
+out:
+    pt_ino2 = 0;
+    unlink(pa);
+    unlink(pa2);
+    unlink(pb);
+    unlink(pb2);
+    unlink(pb3);
 }
 
 /* TDs of chained Normal TRBs (CH), on a controller of their own: a device
@@ -2848,7 +3079,7 @@ static void replug(struct pci_vdev *d)
 
 int main(void)
 {
-    struct pci_vdev *d;
+    struct pci_vdev *d, *t;
 
     /* with MSI-X (arm64's vITS) */
     msix_on = true;
@@ -2922,6 +3153,16 @@ int main(void)
     TEST_ASSERT(pci_emul_add(&ctx, 5, &pci_ops_xhci, NULL, &d) == 0);
     bar0 = d->bar[0].addr;
     pt_by_port(d);
+    /* ports by speed: two controllers, one with a tablet; then two
+     * devices lent at once: a controller of their own */
+    init_pci(&ctx, GUEST_PCI_MMIO, GUEST_PCI_MMIO_END);
+    TEST_ASSERT(pci_emul_add(&ctx, 6, &pci_ops_xhci, NULL, &d) == 0 &&
+                pci_emul_add(&ctx, 7, &pci_ops_xhci, NULL, &t) == 0);
+    free_ports(d, t);
+    init_pci(&ctx, GUEST_PCI_MMIO, GUEST_PCI_MMIO_END);
+    TEST_ASSERT(pci_emul_add(&ctx, 8, &pci_ops_xhci, NULL, &d) == 0);
+    bar0 = d->bar[0].addr;
+    pt_two(d);
 
     /* without (x86 here): INTx */
     msix_on = false;

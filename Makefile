@@ -2318,8 +2318,11 @@ LINUX_BUILD_DIR ?= build/test-linux
 # the gate lends it by its port path, unplugs it under the guest it is lent
 # to (QMP device_del usbstick) and plugs it in again on its port (usbstick2;
 # port=2: QEMU's first free port then is another), then unplugs it again and
-# plugs it in (usbstick3) under a DM started on its empty port.
+# plugs it in (usbstick3) under a DM started on its empty port. A second
+# USB disk on port 3 (usbstickb, serial hyper-usb-two), 1 MiB of its own
+# pattern: the gate lends both disks to one DM.
 LINUX_USBDISK   := $(LINUX_BUILD_DIR)/usbdisk.img
+LINUX_USBDISK2  := $(LINUX_BUILD_DIR)/usbdisk2.img
 LINUX_QEMU_ARGS := -machine iommu=smmuv3,highmem-ecam=off -device edu,addr=2,dma_mask=0xffffffff \
                    -device pcie-root-port,id=rp4,addr=4,chassis=4 -device e1000e,bus=rp4,romfile= \
                    -device pcie-root-port,id=rp5,addr=5,chassis=5 -device igb,bus=rp5,romfile= \
@@ -2332,12 +2335,15 @@ LINUX_QEMU_ARGS := -machine iommu=smmuv3,highmem-ecam=off -device edu,addr=2,dma
                    -device pcie-root-port,id=rpd,addr=d,chassis=13 -device qemu-xhci,bus=rpd \
                    -device usb-kbd,bus=usb-bus.0 \
                    -drive if=none,id=usbdisk,format=raw,file=$(LINUX_USBDISK) \
-                   -device usb-storage,bus=usb-bus.0,port=2,drive=usbdisk,id=usbstick
+                   -device usb-storage,bus=usb-bus.0,port=2,drive=usbdisk,id=usbstick \
+                   -drive if=none,id=usbdiskb,format=raw,file=$(LINUX_USBDISK2) \
+                   -device usb-storage,bus=usb-bus.0,port=3,drive=usbdiskb,id=usbstickb,serial=hyper-usb-two
 LINUX_GATE_ENV  := HYPERVISOR_ELF=$(LINUX_BUILD_DIR)/hypervisor.elf \
                    GUEST_DTB=$(LINUX_BUILD_DIR)/guest/guest.dtb \
                    GUEST_DTB1=$(LINUX_BUILD_DIR)/guest/guest-vm1.dtb \
                    QEMU_EXTRA_ARGS="$(LINUX_QEMU_ARGS) -qmp unix:$(LINUX_BUILD_DIR)/qmp.sock,server=on,wait=off" \
-                   LINUX_QMP=$(LINUX_BUILD_DIR)/qmp.sock LINUX_USBDISK=$(LINUX_USBDISK)
+                   LINUX_QMP=$(LINUX_BUILD_DIR)/qmp.sock LINUX_USBDISK=$(LINUX_USBDISK) \
+                   LINUX_USBDISK2=$(LINUX_USBDISK2)
 LINUX_GATE_HELP := docs/devlog/2026-11-06-linux-gate-rebuild.md
 
 # The image check and the build, shared by test-linux and test-soak.
@@ -2354,6 +2360,7 @@ linux-gate-images:
 	    exit 1; }
 	$(MAKE) BUILD_DIR=$(LINUX_BUILD_DIR) HV_GUEST=linux_smmu all guest
 	seq -w 0 999999 | head -c 4194304 > $(LINUX_USBDISK)    # afresh: the gate writes to it
+	yes hyper-usb-two | head -c 1048576 > $(LINUX_USBDISK2)
 
 test-linux: linux-gate-images
 	$(LINUX_GATE_ENV) LINUX_IMAGE="$(LINUX_IMAGE)" LINUX_INITRD="$(LINUX_INITRD)" \

@@ -50,6 +50,8 @@ VM2_ARGS = "earlycon=pl011,0x9000000 console=ttyAMA0 nokaslr hv.vm=2"     # the 
 USBDISK_SIZE = 4 << 20
 USBDISK_SEQ = b"".join(b"%06d\n" % i for i in range(USBDISK_SIZE // 7 + 1))[:USBDISK_SIZE]
 USBDISK_NEW = (b"hyper-usb-td\n" * (256 * 1024 // 13 + 1))[:256 * 1024]
+# its second USB disk (serial hyper-usb-two): `yes hyper-usb-two` cut to 1 MiB
+USBDISK_TWO = (b"hyper-usb-two\n" * ((1 << 20) // 14 + 1))[:1 << 20]
 # a process's state letter (T: stopped by a signal); {bb} as above.
 PROC_STATE = "{bb}awk '{{print $3}}' /proc/$(cat {pid})/stat"
 
@@ -1778,10 +1780,12 @@ def run(log):
         node6 = [l[3:].split() for l in q.command(
             "for d in /sys/bus/usb/devices/*; do "
             "[ \"$(cat $d/idVendor 2>/dev/null):$(cat $d/idProduct 2>/dev/null)\" = 46f4:0001 ] && "
+            "[ \"$(cat $d/serial)\" != hyper-usb-two ] && "
             "printf 'N: /dev/bus/usb/%03d/%03d %s %s\\n' $(cat $d/busnum $d/devnum $d/speed) $(basename $d); "
             "done; true"
         ).splitlines() if l.startswith("N: ")]
-        # one, SuperSpeed: on the xHCI's USB 3 root hub, the keyboard's bus untouched
+        # one (the second disk aside), SuperSpeed: on the xHCI's USB 3 root hub,
+        # the keyboard's bus untouched
         assert len(node6) == 1 and node6[0][1] == "5000" and re.fullmatch(r"\d+-\d+(\.\d+)*", node6[0][2]), node6
         node6, port6 = node6[0][0], node6[0][2]
         q.command(f"/hyper-dm --vmid 2 --kernel /vm2/Image --ramdisk /vm2/initrd.cpio.gz --bootargs '{VM2_ARGS}' "
@@ -1928,6 +1932,44 @@ def run(log):
         print(f"DM started on port path {port6} with the disk unplugged: VM2's port 3 empty until the "
               f"disk was plugged in (QMP device_add), then lent, VM2 enumerated it and read both "
               f"patterns from /dev/sda; powered off", flush=True)
+        # Two lent at once (two --vusb-pt, each by its port path): that
+        # disk and the Service VM's second one (its serial hyper-usb-two,
+        # 1 MiB of its own pattern), on VM2's ports 3 and 4 in that order.
+        # VM2's usb-storage takes both; each disk (told apart by size)
+        # reads its own pattern.
+        disk8 = ROOT / os.environ.get("LINUX_USBDISK2", "build/test-linux/usbdisk2.img")
+        assert disk8.read_bytes() == USBDISK_TWO, f"{disk8}: not the Makefile's pattern"
+        port8 = [l[3:].strip() for l in q.command(
+            "for d in /sys/bus/usb/devices/*; do "
+            "[ \"$(cat $d/serial 2>/dev/null)\" = hyper-usb-two ] && echo P: $(basename $d); done; true"
+        ).splitlines() if l.startswith("P: ")]
+        assert len(port8) == 1 and re.fullmatch(r"\d+-\d+(\.\d+)*", port8[0]) and port8[0] != port6, port8
+        port8 = port8[0]
+        q.command(f"/hyper-dm --vmid 2 --kernel /vm2/Image --ramdisk /vm2/initrd.cpio.gz --bootargs '{VM2_ARGS}' "
+                  f"--vusb-pt {port6} --vusb-pt {port8} --cpu_affinity 3,2 > /tmp/dm8.log 2>&1 & "
+                  "echo $! > /tmp/dm8.pid")
+        vm2_shell(q)
+        two8 = q.command(mods6 + " && for i in $(seq 30); do [ -b /dev/sda ] && [ -b /dev/sdb ] && break; sleep 1; "
+                         "done; for v in $(grep -l '^46f4$' /sys/bus/usb/devices/*/idVendor); do d=$(dirname $v); "
+                         "echo U: $(cat $d/speed) $(basename $(readlink $d/$(basename $d):1.0/driver)); done; "
+                         "echo B: $(cat /sys/block/sda/size /sys/block/sdb/size)", timeout=60)
+        usb8 = [l[3:].strip() for l in two8.splitlines() if l.startswith("U: ")]
+        blk8 = [l[3:].split() for l in two8.splitlines() if l.startswith("B: ")]
+        assert usb8 == ["5000 usb-storage"] * 2 and len(blk8) == 1 and sorted(blk8[0]) == ["2048", "8192"], \
+            (two8, disk_log())
+        big8, small8 = ("sda", "sdb") if blk8[0][0] == "8192" else ("sdb", "sda")
+        rd8 = disk_io(f"dd if=/dev/{big8} bs=64k count=4 | md5sum && dd if=/dev/{small8} bs=64k count=16 | md5sum")
+        assert rd8[0] == "rc=0" and hashlib.md5(USBDISK_SEQ[:256 * 1024]).hexdigest() in rd8 and \
+            hashlib.md5(USBDISK_TWO).hexdigest() in rd8, (rd8, disk_log())
+        q.send("poweroff -f\n")
+        q.wait(r"^\[hv\] PSCI: VM2 SYSTEM_OFF - stopping all vCPUs\n", 30)
+        q.focus(0)
+        dm8 = q.command("wait $(cat /tmp/dm8.pid); echo rc=$?; cat /tmp/dm8.log", timeout=30).splitlines()
+        assert "rc=0" in dm8 and f"dm: vm2 usb {port6} on port 3" in dm8 and \
+            f"dm: vm2 usb {port8} on port 4" in dm8 and "dm: vm2 destroyed" in dm8, dm8
+        print(f"VM2 with two Service VM USB disks lent at once, {port6} on port 3 and {port8} on port 4: "
+              f"usb-storage bound to both, /dev/{big8} 4 MiB and /dev/{small8} 1 MiB each read as its "
+              f"backing file holds; powered off", flush=True)
         # the hypervisor scanned the PCIe bus and placed the
         # edu's BAR; the Service VM's PCI bus holds its own function only
         # (BOARD_SERVICE_PT, the qemu-xhci) -- nothing of the edu it gives away.
