@@ -377,11 +377,13 @@ int virtio_attach(struct virtio_base *base, uint32_t device_id, const struct vir
     return w->eventfds ? pci_eventfds(t) : 0;
 }
 
-void virtio_pci_eventfd_counts(unsigned long long *io_notifies,
+void virtio_pci_eventfd_counts(uint32_t device_id, unsigned long long *io_notifies,
                                unsigned long long *kicks, unsigned long long *irqfds)
 {
     *io_notifies = *kicks = *irqfds = 0;
     for (unsigned int i = 0; i < ndevs; i++) {
+        if (devs[i].device_id != device_id)
+            continue;
         *io_notifies += devs[i].io_notifies;
         *kicks += devs[i].kicks;
         *irqfds += devs[i].pi->lintr.irqfds;

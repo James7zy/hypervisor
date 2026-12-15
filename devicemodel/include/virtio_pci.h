@@ -44,9 +44,9 @@ struct virtio_pci_dev {
     unsigned long long io_notifies, kicks;
 };
 
-/* as virtio_mmio_eventfd_counts, over the devices on
- * eventfds; irqfds is their lines' irqfd writes. */
-void virtio_pci_eventfd_counts(unsigned long long *io_notifies,
+/* as virtio_mmio_eventfd_counts, over the devices of `device_id`
+ * on eventfds; irqfds is their lines' irqfd writes. */
+void virtio_pci_eventfd_counts(uint32_t device_id, unsigned long long *io_notifies,
                                unsigned long long *kicks, unsigned long long *irqfds);
 
 #endif /* DM_VIRTIO_PCI_H */

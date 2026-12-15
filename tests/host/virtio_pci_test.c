@@ -451,7 +451,7 @@ static void eventfds(void)
 
     /* One doorbell as an io_req; 1 + 2 + 1 + 1 signals taken, dropped
      * ones too; two irqfd writes. */
-    virtio_pci_eventfd_counts(&io, &kicks, &irqs);
+    virtio_pci_eventfd_counts(VIRTIO_ID_RNG, &io, &kicks, &irqs);
     TEST_ASSERT(io == 1 && kicks == 5 && irqs == 2);
 
     /* DRIVER_OK takes effect only after FEATURES_OK was taken. With

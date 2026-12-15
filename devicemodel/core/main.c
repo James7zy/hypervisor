@@ -214,11 +214,11 @@ int main(int argc, char **argv)
     /* the lines our devices may hold, one per virtio-mmio slot. */
     (void)irq_table_init(&ctx.irqs, GUEST_VIRTIO_GSI, GUEST_VIRTIO_SLOTS);
 #else
-    /* x86: virtio-pci in the VM we boot; no virtio-net yet,
-     * nor devices for a static VM (its tables have no PCI). */
-    if (vnet != NULL || test_dev || (vcon && kernel == NULL)) {
+    /* x86: virtio-pci in the VM we boot; no devices for a
+     * static VM (its tables have no PCI). */
+    if (test_dev || (vcon && kernel == NULL)) {
         fprintf(stderr, "dm: vm%ld: %s not on this architecture yet\n", vmid,
-                vnet != NULL ? "virtio-net" : test_dev ? "--test-dev" : "a static VM's console");
+                test_dev ? "--test-dev" : "a static VM's console");
         vm_close(&ctx);
         return 1;
     }
@@ -504,13 +504,15 @@ int main(int argc, char **argv)
 
             virtio_net_counts(&tx, &rx, &dropped);
             printf("dm: vm%ld net tx %llu rx %llu dropped %llu\n", vmid, tx, rx, dropped);
-#ifdef GUEST_VIRTIO_BASE
             unsigned long long io, kicks, irqfds;
 
+#ifdef GUEST_VIRTIO_BASE
             virtio_mmio_eventfd_counts(VIRTIO_ID_NET, &io, &kicks, &irqfds);
+#else
+            virtio_pci_eventfd_counts(VIRTIO_ID_NET, &io, &kicks, &irqfds);
+#endif
             printf("dm: vm%ld net notify io_req %llu ioeventfd %llu irqfd %llu\n", vmid,
                    io, kicks, irqfds);
-#endif
         }
 #ifdef GUEST_VIRTIO_BASE
         if (vsock != NULL) {
@@ -532,7 +534,7 @@ int main(int argc, char **argv)
 #ifdef GUEST_VIRTIO_BASE
             virtio_mmio_eventfd_counts(VIRTIO_ID_RNG, &io, &kicks, &irqfds);
 #else
-            virtio_pci_eventfd_counts(&io, &kicks, &irqfds);
+            virtio_pci_eventfd_counts(VIRTIO_ID_RNG, &io, &kicks, &irqfds);
 #endif
             printf("dm: vm%ld rng notify io_req %llu ioeventfd %llu irqfd %llu\n", vmid,
                    io, kicks, irqfds);
