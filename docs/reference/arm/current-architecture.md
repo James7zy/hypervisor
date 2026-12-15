@@ -246,6 +246,10 @@
 > `RPC_CMD` 前后在影子与 guest 页之间拷贝，回程只取结果字段，`SHM_ALLOC` 交出的缓冲区照 2b 逐页翻译；影子页（含 2b 的）在第一次
 > std 调用时从 Stage-2 表页池取（`stage2_page_take`），没有 OP-TEE 客户端时一页不占
 > （[spec](../../superpowers/specs/2026-12-09-arm-optee-rpc-shm.md)）。
+> DM 启动的 VM（2026-12-15）：`hyper-dm --cpu_affinity … --tee` 经 `HC_VM_SET_AFFINITY` 的 `HC_AFFINITY_TEE`（ABI 1.13，ioctl 28 的 `HV_HSM_AFFINITY_TEE`）把 CREATED 的 VM 标成客户端（`vm_config.tee`）；`vm_set_affinity` 在其余校验都过后最后问
+> `vm_arch_tee`，arm64 当场发 `VM_CREATED`，没有 OP-TEE 回 `EINVAL`、OP-TEE 没有空位回 `EBUSY`，拒绝时什么都不提交（x86 恒拒）。
+> 复位、销毁与静态客户端走同一路径（`vm_tee_client()` 也认 `vm_config.tee`）；DM 在 guest 设备树里加 `firmware/optee`（`method = "smc"`）。
+> 见 [spec](../../superpowers/specs/2026-12-15-dm-tee-client.md) 与 [报告](../../reports/2026-12-15-dm-tee-client.md)。
 >
 > **HV-036 修订（2026-12-03）**：通用 virq 核心加了注入限流。Service VM 用 `HC_VM_IRQ_THROTTLE(vmid, 间隔 µs)`（ABI 1.4）给某个 VM 设一个最小投递间隔：
 > 该 VM 的 DM 线和直通线第一次投递立即进行并开一个窗口，窗口内的投递只在 `virq_table.thr_pend` 里置位，窗口结束时由当前 pCPU 的 `hv_timer`
@@ -687,7 +691,7 @@ WFI 让出、阻塞、下电、暂停）经 `hv_restore()` 回到本核的 `sche
 | EC | 含义 | 处理 |
 |---|---|---|
 | `0x16` | guest 的 HVC | SMCCC 基础探测（`0x8000000x`）；PSCI（`0x84`/`0xC4`）交给 `psci_handle`，PSCI_FEATURES 报告 SMCCC_VERSION，guest 走 SMCCC 1.1；厂商 hypervisor 段 `0x8600xxxx` 是 hypercall（`hypercall_dispatch`），`0x8600FF01` 回本 hypervisor 的 Call UID（ADR-0022 H-244 修订）；其它返回 `SMCCC_NOT_SUPPORTED` |
-| `0x17` | guest 的 SMC（`HCR_EL2.TSC`） | ELR 加 4，再按 `smc_route` 路由：LOCAL 交给 `handle_hvc`；TEE 客户端（Service VM 与配置了 `arch.tee_client` 的 VM）的 TEE 调用（OEN 48–63）在 `BOARD_SMC_FIRMWARE` 板子上经 `optee_mediate` 白名单过滤后转给固件（不在白名单的拒绝）；其余 `SMCCC_NOT_SUPPORTED`（HV-010） |
+| `0x17` | guest 的 SMC（`HCR_EL2.TSC`） | ELR 加 4，再按 `smc_route` 路由：LOCAL 交给 `handle_hvc`；TEE 客户端（Service VM、配置了 `arch.tee_client` 的 VM 与 DM 用 `--tee` 标的 VM）的 TEE 调用（OEN 48–63）在 `BOARD_SMC_FIRMWARE` 板子上经 `optee_mediate` 白名单过滤后转给固件（不在白名单的拒绝）；其余 `SMCCC_NOT_SUPPORTED`（HV-010） |
 | `0x18` | 系统寄存器 trap | set/way 指令（`HCR_EL2.TSW`：DC ISW/CSW/CISW）改为整 VM clean 到 PoC 并对该 vCPU 打开 `HCR_EL2.TVM`；`TVM` 陷入的 EL1 MMU 控制寄存器写直接写回硬件，`SCTLR_EL1` 的 cache 开关再 clean 一次、cache 打开即关 TVM（`setway.c`）；`ICC_SGI*` 写入交给 `vgic_sgi_trap`（IPI；`SGI0R`/`ASGI1R` 只发 Group 0 的 SGI）；`ICC_PMR/CTLR` 映射到 `ICH_VMCR_EL2`（CTLR 读带 `ICH_VTR_EL2` 的只读字段），`ICC_RPR` 由 active priority 寄存器算出；`ICC_DIR` 在 guest EOImode=1 时由 `vgic_deactivate` 清 LR 的 Active 位（HW 链接的同时 deactivate 物理 INTID）；ID 组（`TID3`）经 `id_reg_filter` 转发（DFR0 的断点/观察点数截断到 6/4）；自托管调试寄存器（MDSCR_EL1、断点/观察点对、OS lock）是每个 vCPU 的影子，写入即写回硬件，load/resume 时写回（`vdebug.c`，[spec](../../superpowers/specs/2026-12-12-arm-guest-debug.md)）；其余中架构上存在的（DCC 等调试寄存器、`HCR_EL2.TERR` 陷入的 ERR* 记录、其他 ICC 寄存器）读作 0、写丢弃、打印日志；被隐藏特性的寄存器（PMU——带 `vm_config.pmu` 的实时 VM 除外（静态的来自板级配置，DM 启动的由 `hyper-dm --rtvm --pmu` 经 `HC_AFFINITY_PMU` 给出）：它的 vCPU 的 `MDCR_EL2` 不陷入 PMU，冷启动加载时把 pCPU 的 PMU 清成复位状态，见 [spec](../../superpowers/specs/2026-12-13-arm-pmu-passthrough.md)；`CPTR_EL2.TTA/TAM` 陷入的 trace 与 AMU、`HCR_EL2.TLOR` 陷入的 LORegion 寄存器、FGT 陷入的）打印日志并向 guest 的 EL1 注入 UNDEF（EC 0，`inject_undef`，[spec](../../superpowers/specs/2026-12-13-arm-sysreg-undef.md)）（HV-009、HV-038 寄存器陷入） |
 | `0x24` | lower-EL Data Abort | ARM 先分类/检查地址有效性，仅合格 translation 才调用 MMIO；未处理则报告并 park |
 | `0x20` | lower-EL Instruction Abort | 分类与有效性诊断，不模拟 MMIO，park 当前 vCPU |
@@ -761,7 +765,7 @@ VM 取得焦点时（`vm_console`、退出 shell）先把它攒着的半行原�
 | `include/cpu.h` | `cpu_arch_init` `cpu_arch_halt` `cpu_arch_system_off` `cpu_arch_power_on` `cpu_arch_idle` `cpu_arch_kick` `cpu_arch_irq_enable` `cpu_arch_irq_disable` `cpu_arch_now` `cpu_arch_timer_freq` `cpu_arch_timer_program` |
 | `include/percpu.h` | `cpu_arch_this_percpu` `cpu_arch_set_this_percpu`（内联，在 `<arch/percpu.h>`） |
 | `include/spinlock.h` | `atomic_arch_fetch_inc_u32` `cpu_arch_relax`（内联，在 `<arch/spinlock.h>`） |
-| `include/vm.h` | `vm_arch_create` `vm_arch_destroy` `vcpu_arch_destroy` `vm_arch_devices_init` `vcpu_arch_reset` `vcpu_arch_load` `vcpu_arch_run` `vm_arch_virq_route` `vcpu_arch_virq_raise` `vm_arch_ptdev_bind` `vm_arch_ptdev_unbind` `vm_arch_ptdev_eoi` `vm_arch_msi_bind` `vm_arch_msi_unbind` `vcpu_arch_put` `vcpu_arch_block` `vcpu_arch_resume` `vcpu_arch_io_complete` `vm_arch_mem_region` `vm_arch_gpa2hpa` `vm_arch_dev_assign` `vm_arch_dev_deassign` `vm_arch_dev_quiesce` `vm_arch_reset` `vm_arch_pmu_ok` |
+| `include/vm.h` | `vm_arch_create` `vm_arch_destroy` `vcpu_arch_destroy` `vm_arch_devices_init` `vcpu_arch_reset` `vcpu_arch_load` `vcpu_arch_run` `vm_arch_virq_route` `vcpu_arch_virq_raise` `vm_arch_ptdev_bind` `vm_arch_ptdev_unbind` `vm_arch_ptdev_eoi` `vm_arch_msi_bind` `vm_arch_msi_unbind` `vcpu_arch_put` `vcpu_arch_block` `vcpu_arch_resume` `vcpu_arch_io_complete` `vm_arch_mem_region` `vm_arch_gpa2hpa` `vm_arch_dev_assign` `vm_arch_dev_deassign` `vm_arch_dev_quiesce` `vm_arch_reset` `vm_arch_pmu_ok` `vm_arch_tee` |
 
 没有 weak 默认实现：缺钩子在链接时就失败，`make test-x86-stub` 就是靠这一点做第二道
 检查的。新增钩子时要同时给出 x86 实现，并在 [arch 钩子契约表](../arch-hook-contract.md) 里加一行

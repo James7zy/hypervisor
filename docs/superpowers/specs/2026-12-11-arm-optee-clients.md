@@ -113,7 +113,7 @@ HV-010/ARM-b（Jira HV-34）。
 
 - 一个 VM 的调用数超过 OP-TEE 每个分区的线程数：照旧回 `ETHREAD_LIMIT`，由 guest 重试。
 - 影子页在 VM 销毁后不还回页池：同一个 VM 号以后还会用到。它们取自 Stage-2 表页池，每个客户端最多 `OPTEE_CALLS × 3` = 6 页，算页池容量时要计入。
-- 运行时（DM 创建 VM 时）指定 TEE 客户端：目前只能在静态配置里标。
+- ~~运行时（DM 创建 VM 时）指定 TEE 客户端：目前只能在静态配置里标。~~ 已解决，见 [DM 的 TEE 客户端报告](../../reports/2026-12-15-dm-tee-client.md)。
 - 重启时重新登记失败（OP-TEE 内存不够，回 `ENOTAVAIL`）：只在控制台打一行，`vm_reset` 仍返回成功，不报给 DM。guest 之后的 TEE 调用会被 OP-TEE 拒绝，但碰不到别的分区；下一次重启会再试。
 - RK3588 上的验证：板子暂停使用。
 - `linux_tee_clients` 只接好了 qemu_virt：`guest/rk3588.dts` 没有 OP-TEE 节点，在 RK3588 上用这个 profile 时 VM1 是客户端，但它的 Linux 不会去探测 OP-TEE。板子恢复后，上板验收时再补。这个 profile 和 `svm_tee_clients` 一样不进任何门禁构建，只在 OP-TEE QEMU 环境里用。

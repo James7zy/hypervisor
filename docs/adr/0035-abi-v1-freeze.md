@@ -137,6 +137,12 @@ SMCCC_VERSION，见 [ADR-0022 的 H-244 修订](0022-hypercall-abi-vendor-range-
 > HSM 原样转发 flags，`hsm.ko` 不改。x86 不支持这个 flag，回 `EINVAL`。
 > 细节见 [spec](../superpowers/specs/2026-12-10-hv064-arm-intx-behind-port.md)。
 
+> **2026-12-13、2026-12-15 修订：`HC_VM_SET_AFFINITY` 的 PMU、TEE flag，ABI 1.12、1.13。** flags 追加 `HC_AFFINITY_PMU`（`0x2`，1.12，只能和
+> `HC_AFFINITY_RT` 一起给）与 `HC_AFFINITY_TEE`（`0x4`，1.13，VM 成为 OP-TEE 客户端；没有 OP-TEE 回 `EINVAL`，OP-TEE 没有空位回 `EBUSY`），
+> uapi 是 `HV_HSM_AFFINITY_PMU` / `HV_HSM_AFFINITY_TEE`。只升 hypervisor（与 1.4 同一做法）：HSM 原样转发 flags，`HV_HSM_ABI_MINOR` 仍是 10，
+> 用户态看到的仍是 1.10；旧 hypervisor 对未知 flag 回 `EINVAL`，DM 在设置 affinity 时就知道。host 测试与 SVM `hcall` 场景改 1.12、1.13。
+> 细节见 [PMU spec](../superpowers/specs/2026-12-13-arm-pmu-passthrough.md)、[TEE spec](../superpowers/specs/2026-12-15-dm-tee-client.md)。
+
 ## Considered Options
 
 - **一个版本号覆盖三块契约（选中）**：三块总是一起演进（新调用通常配一个新 ioctl），分开计数只会多出
