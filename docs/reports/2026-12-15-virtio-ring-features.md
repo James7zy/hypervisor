@@ -18,7 +18,7 @@
 
 ### 设计
 
-- **提供特性位**：virtio-blk 与 DM 路径的 virtio-net 在 `device_caps` 加 `VQ_RING_FEATURES`（`VIRTIO_RING_F_INDIRECT_DESC | VIRTIO_RING_F_EVENT_IDX`）。`--vnet tap,vhost` 时每一位都只在 vhost 报告支持时提供。其他设备（console、input、gpio、rng、vsock）都不带：input 和 console 有和 virtio-net 一样的“每次补缓冲都通知”假设，零成本带上的条件不成立。
+- **提供特性位**：virtio-blk 与 DM 路径的 virtio-net 在 `device_caps` 加 `VQ_RING_FEATURES`（`VIRTIO_RING_F_INDIRECT_DESC | VIRTIO_RING_F_EVENT_IDX`）。`--vnet tap,vhost` 时每一位都只在 vhost 报告支持时提供。其他设备（console、input、gpio、rng、vsock）都不带：input 和 console 有和 virtio-net 一样的“每次补缓冲都通知”假设，零成本带上的条件不成立（input 与 console 后来已带上，见[input / console 报告](2026-12-15-virtio-input-console-ring.md)）。
 - **间接描述符**：沿用 vendored 的 `vq_getchain`。唯一的改动是判断 INDIRECT 时看 `negotiated_caps` 而不是 `device_caps`（上游只看是否提供过）；文件头的本地修改清单加了一条。
 - **used_event（中断一侧）**：沿用 vendored 的 `vq_endchains`，不改。
 - **avail_event（kick 一侧）写在 `vq_has_descs()`**（本仓库自己的代码）：协商了 EVENT_IDX 且见环为空时，把 `last_avail` 写进 used 环末尾（`used + 4 + 8 * qsize`），seq_cst 屏障，再读一次 `avail->idx`。
@@ -160,7 +160,7 @@ head 4ec702d8 make X86=vmx test-x86-dm rc=0 time=57s
 
 - **DM 路径没有 `MRG_RXBUF`**：big-packets 缓冲每个仍占 64 KB guest 内存。（DM 路径的 `MRG_RXBUF` 已测过，TCG 下不划算，不合入，见[MRG_RXBUF 报告](2026-12-15-virtio-net-mrgrx.md)。）
 - **packed ring**：没有做。
-- **其他设备**：console 和 input 仍以“每次补缓冲都通知”为前提，不提供这两位。
+- ~~**其他设备**：console 和 input 仍以“每次补缓冲都通知”为前提，不提供这两位。~~ 已解决，见[input / console 报告](2026-12-15-virtio-input-console-ring.md)；gpio、rng、i2c、vsock 的 event 队列仍不提供。
 - **队列深度 256 没有重新评估**。
 - **没有吞吐和真机数字**：只有 TCG 上的计数。
 - **畸形链后的旧 avail_event**：见审查第一条（`shortcut:`）。
