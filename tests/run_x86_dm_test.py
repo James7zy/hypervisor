@@ -144,6 +144,39 @@ def vm2_shell(q, t0, prefix):
     return secs
 
 
+def vm0_now(q):
+    q.focus(0)
+    now = int(cmd(q, "busybox date -u +%s").split()[-1])
+    q.focus(2)
+    return now
+
+
+def vm2_rtc(q):
+    """VM2's CMOS RTC, the DM's: rtc_cmos binds PNP0B00 as rtc0 with no
+    alarm IRQ, and rtc0, its date and VM2's own clock (set from it at boot)
+    read the Service VM's time; a time VM2 writes moves only VM2's RTC."""
+    log = cmd(q, "busybox dmesg | busybox grep -iE 'rtc|real time clock'")
+    assert re.search(r"^.*rtc_cmos 00:\d+: registered as rtc0$", log, re.M) and \
+        "Unable to read current time from RTC" not in log, log
+    assert cmd(q, "cat /sys/class/rtc/rtc0/name").split()[0] == "rtc_cmos"
+    t0 = vm0_now(q)
+    got = cmd(q, "cat /sys/class/rtc/rtc0/since_epoch /sys/class/rtc/rtc0/date; "
+                 "busybox date -u +%s").split()
+    t1 = vm0_now(q)
+    since, own = int(got[0]), int(got[2])
+    assert t0 - 2 <= since <= t1 + 2 and t0 - 5 <= own <= t1 + 5, (t0, got, t1)
+    assert got[1] == time.strftime("%Y-%m-%d", time.gmtime(since)) and \
+        not got[1].startswith("1970-"), got
+    # hwclock -w writes it (SET, the fields, SET off): VM2's RTC a million
+    # seconds on, the Service VM's clock where it was.
+    ahead = t1 + 1_000_000
+    cmd(q, f"busybox date -u -s @{ahead} > /dev/null && busybox hwclock -u -w")
+    moved = int(cmd(q, "cat /sys/class/rtc/rtc0/since_epoch").strip())
+    t2 = vm0_now(q)
+    assert ahead <= moved <= ahead + (t2 - t1) + 2 and t2 - t1 < 120, (ahead, moved, t1, t2)
+    return f"rtc0 rtc_cmos {got[1]} ({since}) within Service VM [{t0}, {t1}], hwclock -w {moved}"
+
+
 def run(log, vmx=False):
     name = "VMX" if vmx else "SVM"
     q = Qemu(log, qemu_argv(pt=True, vmx=vmx), dict(os.environ))
@@ -157,6 +190,9 @@ def run(log, vmx=False):
         out = cmd(q, "busybox dd if=/dev/zero of=/tmp/vda.img bs=1024 count=4096 2>/dev/null && "
                      "busybox mke2fs -F /tmp/vda.img >/dev/null 2>&1; echo rc=$?")
         assert out.strip() == "rc=0", out
+        # VM0 has no RTC, so its clock starts at 1970: give it this PC's,
+        # the time the DM's RTC hands VM2.
+        cmd(q, f"busybox date -u -s @{int(time.time())} > /dev/null")
         t0 = time.monotonic()
         dm_launch(q, name, DM)
         boot1 = vm2_shell(q, t0, "[vm2] ")
@@ -168,6 +204,7 @@ def run(log, vmx=False):
         assert lspci == LSPCI, lspci
         bad = cmd(q, f"busybox dmesg | busybox grep -E '{FORBIDDEN}'; true").strip()
         assert bad == "", bad
+        rtc = vm2_rtc(q)
         init = re.search(r"\[\s*([\d.]+)\] Run /init", cmd(q, "busybox dmesg | busybox grep 'Run /init'"))
         assert init, "no 'Run /init' in VM2's dmesg"
         # INTx at run time (the deferred check): the console's and
@@ -239,7 +276,7 @@ def run(log, vmx=False):
         assert io and io.group(1) == io.group(2), dm
         print(f"VM2: /init {boot1:.0f} s after the DM's start ({'KVM' if vmx else 'TCG'}), at "
               f"{float(init.group(1)):.1f} s on its clock; 2 CPUs; /proc/iomem as the DM's layout; "
-              f"lspci host bridge + virtio console, disk", flush=True)
+              f"lspci host bridge + virtio console, disk; {rtc}", flush=True)
         print(f"VM2: INTx pins 17/18 {before[(17, 'virtio0')]}/{before[(18, 'virtio1')]} -> "
               f"{after[(17, 'virtio0')]}/{after[(18, 'virtio1')]}; hvc0 echo; ext2 copy intact "
               f"after remount and reboot; {vda.group(0)[4:]}", flush=True)

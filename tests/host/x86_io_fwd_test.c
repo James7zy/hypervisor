@@ -1,7 +1,8 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
 /* x86 port and MMIO forwarding (vendor-neutral) --
- * only a DM-launched VM forwards, only CF8-CFF; a busy slot or a lost state race undoes
- * everything; the width comes back once; an IN merges into RAX by width. */
+ * only a DM-launched VM forwards, only CF8-CFF and the RTC's 70-71; a
+ * busy slot or a lost state race undoes everything; the width comes back
+ * once; an IN merges into RAX by width. */
 #include <stdio.h>
 #include "host_test.h"
 #include <io_req.h>
@@ -137,6 +138,34 @@ static void test_rt(void)
     TEST_ASSERT(x86_io_forwards(v));
 }
 
+/* the CMOS RTC's index and data ports go to the DM too, one byte
+ * at a time; their neighbours and a static VM's stay here. */
+static void test_rtc(void)
+{
+    struct vcpu *s = &vms[0].vcpu[0], *v = &vms[1].vcpu[0];
+    struct mmio_access idx = { .addr = 0x70, .size = 1, .is_write = true, .data = 0x8B },
+                       data = { .addr = 0x71, .size = 1 }, below = { .addr = 0x6F, .size = 1 },
+                       above = { .addr = 0x72, .size = 1 }, wide = { .addr = 0x71, .size = 2 };
+    struct acrn_io_request *slot;
+
+    io_req_pages_init(2);
+    slot = &io_req_page_get(1)->slot[0];
+    v->state = s->state = VCPU_RUNNING;
+    v->io_wait.active = false;
+    TEST_ASSERT(!x86_pio_forward(s, &idx) && !x86_pio_forward(v, &below) &&
+                !x86_pio_forward(v, &above) && !x86_pio_forward(v, &wide));
+    TEST_ASSERT(io_req_state(slot) == ACRN_IOREQ_STATE_FREE && v->state == VCPU_RUNNING);
+    TEST_ASSERT(x86_pio_forward(v, &idx));
+    TEST_ASSERT(slot->type == ACRN_IOREQ_TYPE_PORTIO && slot->reqs.pio.address == 0x70 &&
+                slot->reqs.pio.size == 1 && slot->reqs.pio.value == 0x8B && x86_pio_take(v) == 1);
+    io_req_release(slot);
+    v->state = VCPU_RUNNING;
+    v->io_wait.active = false;
+    TEST_ASSERT(x86_pio_forward(v, &data));
+    TEST_ASSERT(slot->reqs.pio.address == 0x71 && slot->reqs.pio.direction == ACRN_IOREQ_DIR_READ &&
+                x86_pio_take(v) == 1);
+}
+
 static void test_in_rax(void)
 {
     u64 rax = 0x1122334455667788ULL;
@@ -151,6 +180,7 @@ int main(void)
     test_forward();
     test_mmio_fwd();
     test_rt();
+    test_rtc();
     test_in_rax();
     printf("x86_io_fwd %s (%d assertions)\n", tests_failed ? "FAIL" : "PASS", tests_run);
     return tests_failed != 0;

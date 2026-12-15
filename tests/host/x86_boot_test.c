@@ -228,6 +228,32 @@ static void acpi_case(void)
     TEST_ASSERT(x86_boot_intx_gsi(0, 0) == 16 && x86_boot_intx_gsi(1, 3) == 16 &&
                 x86_boot_intx_gsi(2, 1) == 19 && x86_boot_intx_gsi(31, 0) == 19 &&
                 x86_boot_intx_gsi(30, 0) == 20 && x86_boot_intx_gsi(29, 0) == 17);
+
+    /* a device model's VM gets the CMOS RTC its DM emulates: the DSDT
+     * ends with PNP0B00 at ports 0x70-0x71, no IRQ (no alarm; with no
+     * legacy PIC Linux takes none); the FADT drops "no CMOS RTC" and names
+     * the century register. A static VM's tables (above) keep neither. */
+    static const u8 rtc[43] = {
+        0x10, 0x2A, 0x5C, '_', 'S', 'B', '_', 0x5B, 0x82, 0x22, 'R', 'T', 'C', '_',
+        0x08, '_', 'H', 'I', 'D', 0x0C, 0x41, 0xD0, 0x0B, 0x00,
+        0x08, '_', 'C', 'R', 'S', 0x11, 0x0D, 0x0A, 0x0A,
+        0x47, 0x01, 0x70, 0x00, 0x70, 0x00, 0x01, 0x02, 0x79, 0x00,
+    };
+    const u32 n = 87 + 54 + 14 + 98 + 1673;
+
+    TEST_ASSERT(ram[fadt + 108] == 0);
+    c.rtc = 1;
+    stage();
+    TEST_ASSERT(x86_boot_build(ram, &c) == 0 && rd(dsdt + 4, 4) == n + sizeof(rtc) &&
+                sum0(dsdt, n + sizeof(rtc)) && memcmp(ram + dsdt + n, rtc, sizeof(rtc)) == 0);
+    TEST_ASSERT(memcmp(ram + dsdt + 87 + 54 + 14, pci, sizeof(pci)) == 0);     /* PCI0 intact */
+    TEST_ASSERT(rd(fadt + 109, 2) == (1U << 2) && ram[fadt + 108] == 0x32 && sum0(fadt, 276));
+    TEST_ASSERT(dsdt + n + sizeof(rtc) <= 0x100000);
+    /* without PCI0 it follows \_S5. */
+    c.pci_mmio_size = 0;
+    stage();
+    TEST_ASSERT(x86_boot_build(ram, &c) == 0 && rd(dsdt + 4, 4) == 87 + 54 + 14 + sizeof(rtc) &&
+                memcmp(ram + dsdt + 87 + 54 + 14, rtc, sizeof(rtc)) == 0);
 }
 
 /* Each rejected image or layout writes nothing. */

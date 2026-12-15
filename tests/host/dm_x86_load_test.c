@@ -125,13 +125,16 @@ int main(void)
     TEST_ASSERT(get(GUEST_BOOT_PARAMS + 0x21C, 4) == 0);
 
     /* a real-time VM gets a static VM's tables and line -- no
-     * PCI0, pci=off -- unless --bootargs gives its own. */
+     * PCI0, pci=off, no CMOS RTC (the DM serves no port at run time) --
+     * unless --bootargs gives its own. */
     TEST_ASSERT(load(NULL, NULL, &klen, &rlen, &span) == 0);
     TEST_ASSERT(memmem((uint8_t *)ctx.ram + X86_BOOT_ACPI_GPA, 0x20000, "PCI0", 4) != NULL);
+    TEST_ASSERT(memmem((uint8_t *)ctx.ram + X86_BOOT_ACPI_GPA, 0x20000, "RTC_", 4) != NULL);
     memset((uint8_t *)ctx.ram + X86_BOOT_ACPI_GPA, 0, 0x20000);
     ctx.rtvm = 1;
     TEST_ASSERT(load(NULL, NULL, &klen, &rlen, &span) == 0);
     TEST_ASSERT(memmem((uint8_t *)ctx.ram + X86_BOOT_ACPI_GPA, 0x20000, "PCI0", 4) == NULL);
+    TEST_ASSERT(memmem((uint8_t *)ctx.ram + X86_BOOT_ACPI_GPA, 0x20000, "RTC_", 4) == NULL);
     TEST_ASSERT(strcmp(cl, X86_BOOT_LINUX_CMDLINE " tsc_early_khz=2504341 hv.vm=2") == 0);
     TEST_ASSERT(load(NULL, "quiet", &klen, &rlen, &span) == 0);
     TEST_ASSERT(strncmp(cl, "quiet tsc_early_khz=", 20) == 0);
@@ -140,6 +143,7 @@ int main(void)
     ctx.pt_dev = 0x30;
     TEST_ASSERT(load(NULL, NULL, &klen, &rlen, &span) == 0);
     TEST_ASSERT(memmem((uint8_t *)ctx.ram + X86_BOOT_ACPI_GPA, 0x20000, "PCI0", 4) != NULL);
+    TEST_ASSERT(memmem((uint8_t *)ctx.ram + X86_BOOT_ACPI_GPA, 0x20000, "RTC_", 4) == NULL);
     TEST_ASSERT(strcmp(cl, X86_BOOT_PCI_CMDLINE " tsc_early_khz=2504341 hv.vm=2") == 0);
     ctx.pt_dev = 0;
     ctx.rtvm = 0;
