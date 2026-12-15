@@ -30,6 +30,7 @@
 #else
 #include "pci_conf1.h"
 #include "virtio_pci.h"
+#include "vrtc.h"
 #endif
 
 /* VM1's second virtio-mmio slot (its device tree carries the node). */
@@ -235,6 +236,14 @@ int main(int argc, char **argv)
             return 1;
         }
         pci = 1;
+        /* and the CMOS RTC its tables describe (launch.c), on ports too. */
+        rc = vrtc_init();
+        if (rc != 0) {
+            fprintf(stderr, "dm: vm%ld rtc: %s\n", vmid, strerror(-rc));
+            vm_close(&ctx);
+            return 1;
+        }
+        rtc = 1;
     }
 #endif
     if (kernel != NULL) {

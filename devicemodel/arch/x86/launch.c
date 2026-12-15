@@ -76,6 +76,8 @@ int guest_load(struct vmctx *ctx, const char *kernel, const char *ramdisk,
         .ncpus = GUEST_NR_VCPUS, .tsc_khz = tsc_khz(), .vm_id = ctx->vmid,
         /* the DSDT's PCI0 claims the layout's hole. */
         .pci_mmio_base = GUEST_PCI_MMIO, .pci_mmio_size = GUEST_PCI_MMIO_END - GUEST_PCI_MMIO,
+        /* the RTC main.c registers for every VM but a real-time one. */
+        .rtc = !ctx->rtvm,
         /* The static Linux VMs' line without pci=off (PCI
          * behind CF8 / CFC); --bootargs replaces it whole. */
         .cmdline = bootargs != NULL ? bootargs : X86_BOOT_PCI_CMDLINE,

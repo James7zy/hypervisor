@@ -2247,7 +2247,7 @@ dm: $(DM_SRCS) $(DM_HDRS) devicemodel/arch/arm64/guest_layout.h \
 # hypervisor/include shadows none of them). DM_X86_CC: tests/x86/linux/build.sh.
 DM_X86_CC ?= $(CROSS_COMPILE_x86)gcc
 DM_X86_SRCS := $(DM_CORE_SRCS) devicemodel/arch/x86/launch.c hypervisor/arch/x86/guest/x86_boot.c \
-    devicemodel/arch/x86/pci_conf1.c devicemodel/hw/virtio_pci.c
+    devicemodel/arch/x86/pci_conf1.c devicemodel/hw/virtio_pci.c devicemodel/hw/vrtc.c
 
 .PHONY: dm-x86
 dm-x86: $(DM_X86_SRCS) $(DM_HDRS) devicemodel/arch/x86/guest_layout.h \

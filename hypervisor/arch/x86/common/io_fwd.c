@@ -10,13 +10,15 @@
  * every publish, so a wait a reset dropped never leaks into the next. */
 static u8 pio_pend[NR_VMS][VCPUS_PER_VM];
 
-/* ponytail: only PCI configuration mechanism #1 (CF8-CFF) goes to the DM,
- * the one range it claims. Forwarding every unclaimed port (ACRN's rule:
- * its DM emulates the PIT, RTC...) cost VM2 22 s of boot -- Linux polls the
- * PIT at 0x42 ~140000 times. Widen when the DM emulates a legacy device or
- * PCI0 gets an I/O window. */
-#define PIO_FWD_BASE 0xCF8U
-#define PIO_FWD_END  0xD00U
+/* ponytail: only the ranges the DM claims go to it -- PCI configuration
+ * mechanism #1 (CF8-CFF) and the CMOS RTC (70-71). Forwarding every
+ * unclaimed port (ACRN's rule: its DM emulates the PIT, RTC...) cost VM2
+ * 22 s of boot -- Linux polls the PIT at 0x42 ~140000 times. Widen when
+ * the DM emulates another legacy device or PCI0 gets an I/O window. */
+static bool dm_port(u64 port, u64 size)
+{
+    return (port >= 0xCF8U && port + size <= 0xD00U) || (port >= 0x70U && port + size <= 0x72U);
+}
 
 /* a real-time VM has no device model at run time, so its ports and
  * MMIO stay empty like a static VM's -- never a wait on a DM that does not
@@ -54,7 +56,7 @@ bool x86_pio_forward(struct vcpu *v, const struct mmio_access *acc)
         .value = acc->is_write ? (u32)acc->data : 0U,
     };
 
-    if (!x86_io_forwards(v) || acc->addr < PIO_FWD_BASE || acc->addr + acc->size > PIO_FWD_END)
+    if (!x86_io_forwards(v) || !dm_port(acc->addr, acc->size))
         return false;
     return block_on(v, io_req_publish_pio(io_req_page_get(v->owner->id), v->vcpu_idx, &req),
                     acc->is_write, (u8)acc->size);

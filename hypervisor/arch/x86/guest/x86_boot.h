@@ -72,6 +72,7 @@ struct x86_boot_cfg {
     u32 upcall_gsi;        /* the DSDT's HSM device and its GSI; 0 = none */
     u64 pci_mmio_base;     /* the DSDT's PCI0 and its memory window ... */
     u64 pci_mmio_size;     /* ... past RAM, below the I/O APIC; 0 = no PCI0 */
+    u32 rtc;               /* the DSDT's CMOS RTC at 0x70 and the FADT's century; 0 = none */
     const char *cmdline;
 };
 

@@ -132,6 +132,21 @@ static const u8 pci_aml[] = {
     0x00, 0x00, 0x00, 0x00, 0x00, 0xC0, 0xFF, 0xFF, 0xBF, 0xFE, 0x00, 0x00, 0x00,
     0x00, 0x00, 0x00, 0xC0, 0x3E, 0x79, 0x00,
 };
+/*
+ * a device model's CMOS RTC, a last \_SB scope; no IRQ: no alarm, and
+ * with no legacy PIC Linux takes none (iasl 2023 output):
+ *   Scope (\_SB) { Device (RTC) {
+ *       Name (_HID, EisaId ("PNP0B00"))
+ *       Name (_CRS, ResourceTemplate () { IO (Decode16, 0x0070, 0x0070, 0x01, 0x02) }) } }
+ */
+static const u8 rtc_aml[] = {
+    0x10, 0x2A, 0x5C, 0x5F, 0x53, 0x42, 0x5F, 0x5B, 0x82, 0x22, 0x52, 0x54, 0x43, 0x5F,
+    0x08, 0x5F, 0x48, 0x49, 0x44, 0x0C, 0x41, 0xD0, 0x0B, 0x00,
+    0x08, 0x5F, 0x43, 0x52, 0x53, 0x11, 0x0D, 0x0A, 0x0A,
+    0x47, 0x01, 0x70, 0x00, 0x70, 0x00, 0x01, 0x02, 0x79, 0x00,
+};
+#define RTC_CENTURY 0x32U   /* the century's CMOS register (the DM's vrtc.c) */
+
 #define PCI_AML_MIN 80U
 #define PCI_AML_MAX 84U
 #define PCI_AML_LEN 92U
@@ -198,8 +213,10 @@ static void acpi(u8 *ram, const struct x86_boot_cfg *c)
     hdr(p, "FACP", 276, 6);
     put(p + 40, dsdt, 4);
     put(p + 46, 9, 2);                                /* SCI_INT: no device */
-    /* IAPC_BOOT_ARCH: no VGA, no CMOS RTC; no 8042, no legacy devices. */
-    put(p + 109, (1U << 2) | (1U << 5), 2);
+    /* IAPC_BOOT_ARCH: no VGA; no CMOS RTC unless a device model has one;
+     * no 8042, no legacy devices. */
+    put(p + 109, (1U << 2) | (c->rtc != 0U ? 0U : 1U << 5), 2);
+    p[108] = c->rtc != 0U ? (u8)RTC_CENTURY : 0U;    /* CENTURY */
     put(p + 112, (1U << 20) | (1U << 10), 4);         /* HW_REDUCED_ACPI, RESET_REG_SUP */
     p[116] = 1; p[117] = 8; p[119] = 1;               /* RESET_REG: SystemIO, byte */
     put(p + 120, 0xCF9, 8);
@@ -238,7 +255,8 @@ static void acpi(u8 *ram, const struct x86_boot_cfg *c)
 
     p = ram + dsdt;
     len = 36 + sizeof(dsdt_aml) + (c->upcall_gsi != 0U ? sizeof(hsm_aml) : 0U) +
-          sizeof(s5_aml) + (c->pci_mmio_size != 0U ? sizeof(pci_aml) + PRT_LEN : 0U);
+          sizeof(s5_aml) + (c->pci_mmio_size != 0U ? sizeof(pci_aml) + PRT_LEN : 0U) +
+          (c->rtc != 0U ? sizeof(rtc_aml) : 0U);
     hdr(p, "DSDT", len, 2);                           /* zeroes the table: first */
     e = p + 36;
     __builtin_memcpy(e, dsdt_aml, sizeof(dsdt_aml));
@@ -258,7 +276,10 @@ static void acpi(u8 *ram, const struct x86_boot_cfg *c)
         pkglen2(e + PCI_AML_SCOPE_LEN, sizeof(pci_aml) - PCI_AML_SCOPE_LEN + PRT_LEN);
         pkglen2(e + PCI_AML_DEV_LEN, sizeof(pci_aml) - PCI_AML_DEV_LEN + PRT_LEN);
         prt(e + sizeof(pci_aml));
+        e += sizeof(pci_aml) + PRT_LEN;
     }
+    if (c->rtc != 0U)
+        __builtin_memcpy(e, rtc_aml, sizeof(rtc_aml));
     checksum(p, len, 9);
 }
 
