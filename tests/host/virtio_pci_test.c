@@ -453,6 +453,8 @@ static void eventfds(void)
      * ones too; two irqfd writes. */
     virtio_pci_eventfd_counts(VIRTIO_ID_RNG, &io, &kicks, &irqs);
     TEST_ASSERT(io == 1 && kicks == 5 && irqs == 2);
+    virtio_pci_eventfd_counts(VIRTIO_ID_NET, &io, &kicks, &irqs);   /* another device's */
+    TEST_ASSERT(io == 0 && kicks == 0 && irqs == 0);
 
     /* DRIVER_OK takes effect only after FEATURES_OK was taken. With
      * FEATURES_OK refused (a feature the device did not offer) or never
