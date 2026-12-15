@@ -461,8 +461,9 @@ static int mem_cmd(int fd, unsigned int self, int argc, char **argv)
 }
 
 /* one VM_SET_AFFINITY per argument -- "3,2" puts vCPU0 on pCPU3
- * and vCPU1 on pCPU2, an "rt" suffix asks for real-time -- printed as
- * "SPEC=rc", and for an accepted one ":rt" and the query's real-time bit. */
+ * and vCPU1 on pCPU2, an "rt" suffix asks for real-time, a "tee" one for
+ * an OP-TEE client, any other suffix -EINVAL unsent -- printed as "SPEC=rc",
+ * and for an accepted one ":rt" and the query's real-time bit. */
 static int affinity_cmd(int fd, const char *vm, unsigned int vmid, int n, char **spec)
 {
     printf("HSM: vm%s affinity", vm);
@@ -473,12 +474,15 @@ static int affinity_cmd(int fd, const char *vm, unsigned int vmid, int n, char *
         char *end;
         int rc;
 
-        while (*p != '\0' && strcmp(p, "rt") != 0 && a.nr_vcpus < 8) {
+        while (*p >= '0' && *p <= '9' && a.nr_vcpus < 8) {
             a.pcpus |= (strtoull(p, &end, 10) & 0xFFULL) << (8 * a.nr_vcpus++);
             p = *end == ',' ? end + 1 : end;
         }
-        a.flags = strcmp(p, "rt") == 0 ? HV_HSM_AFFINITY_RT : 0;
-        rc = ioctl(fd, HV_HSM_IOCTL_VM_SET_AFFINITY, &a) < 0 ? -errno : 0;
+        a.flags = strcmp(p, "rt") == 0 ? HV_HSM_AFFINITY_RT :
+                  strcmp(p, "tee") == 0 ? HV_HSM_AFFINITY_TEE : 0;
+        /* any other text after the pCPUs is a malformed spec, never sent */
+        rc = *p != '\0' && a.flags == 0 ? -EINVAL :
+             ioctl(fd, HV_HSM_IOCTL_VM_SET_AFFINITY, &a) < 0 ? -errno : 0;
         printf(" %s=%d", spec[i], rc);
         if (rc == 0) {
             if (query(fd, vmid, 0, &st) < 0)
