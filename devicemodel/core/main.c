@@ -70,7 +70,7 @@ static int usage(void)
 {
     fprintf(stderr, "usage: hyper-dm --vmid N [--test-dev] [--vcon] [--hold] [--launch-test [--pt DEV]]\n"
                     "       hyper-dm --vmid N --kernel IMAGE [--ramdisk FILE] [--bootargs ARGS] [--vcon]\n"
-                    "                [--vblk DISK] [--vnet TAP[,vhost]] [--vsock CID] [--vrnd] [--vusb] [--vusb-tablet EVDEV] [--vusb-pt USBFS] [--vinput EVDEV[,SERIAL]]\n"
+                    "                [--vblk DISK] [--vnet TAP[,vhost]] [--vsock CID] [--vrnd] [--vusb] [--vusb-tablet EVDEV] [--vusb-pt USBFS|PORT] [--vinput EVDEV[,SERIAL]]\n"
                     "                [--ivshmem NAME[,SIZE]] [--vi2c BUS:ADDR[:ADDR...]]\n"
                     "                [--vgpio CHIP:LINE[,LINE...]] [--cpu_affinity PCPU,PCPU... [--rtvm [--pmu] [--pt DEV]]]\n");
     return 2;
@@ -129,7 +129,8 @@ int main(int argc, char **argv)
         else if (i + 1 < argc && strcmp(argv[i], "--vusb-tablet") == 0 && !tablet)
             tablet = argv[++i];     /* and a tablet on its port 1, of this evdev */
         else if (i + 1 < argc && strcmp(argv[i], "--vusb-pt") == 0 && !usbpt)
-            usbpt = argv[++i];      /* and this Service VM USB device on port 2 (3 if SuperSpeed) */
+            usbpt = argv[++i];      /* and this Service VM USB device (usbfs node or port path, as 2-1)
+                                     * on port 2 (3 if SuperSpeed) */
         else if (i + 1 < argc && strcmp(argv[i], "--vinput") == 0 && !vinput)
             vinput = argv[++i];     /* a Service VM evdev for the VM we launch */
         else if (i + 1 < argc && strcmp(argv[i], "--vi2c") == 0 && !vi2c)
@@ -456,7 +457,7 @@ int main(int argc, char **argv)
                     vm_close(&ctx);
                     return 1;
                 }
-                printf("dm: vm%ld usb %s on port %d\n", vmid, usbpt, port);
+                printf("dm: vm%ld usb %s on port %d%s\n", vmid, usbpt, port, u->absent ? ", absent" : "");
             }
         }
         int devices = vcon || vblk != NULL || vnet != NULL || vsock != NULL || vrnd || vinput != NULL || vi2c != NULL ||

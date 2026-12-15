@@ -15,7 +15,9 @@
  * added or bound, whichever finds it configured, on the port a gone
  * device left (the port's sysfs name, as 2-3.4, read when it is lent)
  * is lent in its place -- its new usbfs file on the old one's fd, the
- * same DM source -- and attaches to the controller again. On a normal
+ * same DM source -- and attaches to the controller again. A device lent
+ * by its port path whose port is empty starts out gone (absent): no
+ * file, no DM source until it comes, its speed its root hub's. On a normal
  * DM exit (atexit: not on SIGKILL or a crash; usb_pt_release_all), and
  * when a lend fails part way, the interfaces it took go back to the
  * Service VM: all released, then each USBDEVFS_CONNECT so its driver
@@ -27,10 +29,11 @@
  * other, and isochronous endpoints stall; both when a device needs them.
  * ponytail: every failed URB is a stall to the guest (no babble or
  * transaction error), when a device needs them.
- * ponytail: only a device lent at start comes back, only on the port it
- * left, and whatever is plugged in there is lent (no identity check, as
- * ACRN's port mapping); a gone device keeps its old file open until then;
- * when devices are plugged in on other ports while the DM runs.
+ * ponytail: a device comes back only on the port it was lent from
+ * (there or absent at start), and whatever is plugged in there is lent
+ * (no identity check, as ACRN's port mapping); a gone device keeps its
+ * old file open until then; one device lent (main.c: one --vusb-pt);
+ * when devices are plugged in on other ports, or several are lent.
  */
 #define _GNU_SOURCE             /* dup3 */
 #include <errno.h>
@@ -85,7 +88,7 @@ static int ep_index(int ep)
     return (ep & 0xf) | (ep & 0x80 ? 16 : 0);
 }
 
-static void pt_listen(void);
+static int pt_listen(void);
 
 /* The device is gone: its file no longer watched, its controller told,
  * once; the uevents heard, for its return. */
@@ -96,7 +99,7 @@ static void pt_lost(struct usb_pt *p)
     p->gone = 1;
     printf("dm: usb-pt %s gone\n", p->port[0] != '\0' ? p->port : "?");
     dm_enable_fd(p->fd, 0);
-    pt_listen();
+    (void)pt_listen();
     if (p->u.detach != NULL)
         p->u.detach(&p->u);
 }
@@ -368,9 +371,9 @@ static void pt_find_port(struct usb_pt *p)
 
 /* Gone device p plugged in again, on usbfs node /dev/<name>: its
  * interfaces taken again, then that file moved onto the old one's fd
- * (its DM source; dup3 keeps it close-on-exec) and the controller told.
- * On failure what it took goes back and it stays gone, for the next
- * uevent. */
+ * (its DM source; dup3 keeps it close-on-exec) -- or, absent until now,
+ * that file its first DM source -- and the controller told. On failure
+ * what it took goes back and it stays gone, for the next uevent. */
 static void pt_back(struct usb_pt *p, const char *name)
 {
     char path[64];
@@ -388,18 +391,25 @@ static void pt_back(struct usb_pt *p, const char *name)
     memset(p->type, 0, sizeof(p->type));
     for (int i = 0; i < PT_EPS; i++)        /* their URBs went with the old file */
         p->ep[i].busy = p->ep[i].done = p->ep[i].drop = 0;
-    if ((rc = pt_take(p)) == 0 && dup3(fd, old, O_CLOEXEC) < 0)
+    rc = pt_take(p);
+    if (rc == 0 && old < 0)
+        rc = dm_add_fd_ev(fd, POLLOUT, pt_reap, p);
+    else if (rc == 0 && dup3(fd, old, O_CLOEXEC) < 0)
         rc = -errno;
     if (rc != 0) {
         if (p->nifs > 0)
             pt_give_back(p);
         fprintf(stderr, "dm: usb-pt %s back on %s: not lent: %s\n", p->port, path, strerror(-rc));
     }
-    close(fd);
+    if (old < 0 && rc == 0)
+        old = fd;
+    else
+        close(fd);
     p->fd = old;
     if (rc != 0)
         return;
     p->gone = 0;
+    p->u.absent = 0;
     printf("dm: usb-pt %s back on %s\n", p->port, path);
     dm_enable_fd(p->fd, 1);
     /* shortcut: a controller that refuses it (xhci: a speed its port
@@ -462,16 +472,15 @@ static void pt_uevents(void *arg)
 }
 
 /* The kernel's uevents (multicast group 1), on the DM's loop: opened
- * once, when the first lent device is gone. */
-static void pt_listen(void)
+ * once, when the first lent device is gone or one is lent by its port
+ * path; tried again on the next call if that failed. 0, or -errno. */
+static int pt_listen(void)
 {
-    static int tried;
     struct sockaddr_nl a = { .nl_family = AF_NETLINK, .nl_groups = 1 };
     int fd, rc;
 
-    if (tried)
-        return;
-    tried = 1;
+    if (pt_nl >= 0)
+        return 0;
     fd = socket(AF_NETLINK, SOCK_DGRAM | SOCK_NONBLOCK | SOCK_CLOEXEC, NETLINK_KOBJECT_UEVENT);
     if (fd < 0 || bind(fd, (const struct sockaddr *)&a, sizeof(a)) != 0)
         rc = -errno;
@@ -481,28 +490,115 @@ static void pt_listen(void)
         fprintf(stderr, "dm: usb-pt uevents: %s; a device gone is not lent again\n", strerror(-rc));
         if (fd >= 0)
             close(fd);
-        return;
+        return rc;
     }
     pt_nl = fd;
     dm_enable_fd(fd, 1);
+    return 0;
+}
+
+/* Past the number s starts with (1 and up, no leading zero, as sysfs
+ * writes bus and port numbers), or NULL if it starts with none. */
+static const char *number(const char *s)
+{
+    size_t n = strspn(s, "0123456789");
+
+    return n > 0 && s[0] != '0' ? s + n : NULL;
+}
+
+/* A port path as sysfs names a USB device: B-P[.P...]. */
+static int is_port_path(const char *s)
+{
+    const char *c = number(s);
+
+    if (c == NULL || *c != '-')
+        return 0;
+    c = number(c + 1);
+    while (c != NULL && *c == '.')
+        c = number(c + 1);
+    return c != NULL && *c == '\0';
+}
+
+/* The number in sysfs file `path` into *v: 0, or -errno. */
+static int sys_num(const char *path, long *v)
+{
+    char b[24];
+    int fd = open(path, O_RDONLY | O_CLOEXEC), rc;
+    ssize_t n;
+
+    if (fd < 0)
+        return -errno;
+    n = read(fd, b, sizeof(b) - 1);
+    rc = n < 0 ? -errno : n == 0 ? -EINVAL : 0;
+    close(fd);
+    if (rc != 0)
+        return rc;
+    b[n] = '\0';
+    *v = strtol(b, NULL, 10);
+    return 0;
+}
+
+/* Port path `port` as p's port: 0 with its device's usbfs node in
+ * node[64]; 1 if no device is there (p's speed then its root hub's:
+ * 5000 Mbit/s and up SuperSpeed, else high speed); or -errno. */
+static int pt_port_node(struct usb_pt *p, const char *port, char *node)
+{
+    char f[80];
+    long hub, bus, dev;
+    int rc, heard;
+
+    if (strlen(port) >= sizeof(p->port) || !is_port_path(port))
+        return -EINVAL;
+    (void)snprintf(f, sizeof(f), "/sys/bus/usb/devices/usb%.*s/speed", (int)strcspn(port, "-"), port);
+    if ((rc = sys_num(f, &hub)) != 0)
+        return rc;
+    strcpy(p->port, port);
+    /* before busnum: a device plugged in after that read is heard */
+    heard = pt_listen();
+    (void)snprintf(f, sizeof(f), "/sys/bus/usb/devices/%s/busnum", port);
+    if ((rc = sys_num(f, &bus)) == -ENOENT) {
+        if (heard != 0)
+            return heard;       /* absent, and its arrival never heard: not lent */
+        p->u.speed = hub >= 5000 ? USB_SPEED_SUPER : USB_SPEED_HIGH;
+        return 1;
+    }
+    (void)snprintf(f, sizeof(f), "/sys/bus/usb/devices/%s/devnum", port);
+    if (rc != 0 || (rc = sys_num(f, &dev)) != 0)
+        return rc;
+    (void)snprintf(node, 64, "/dev/bus/usb/%03ld/%03ld", bus, dev);
+    return 0;
 }
 
 struct usb_dev *usb_pt_new(const char *path)
 {
     struct usb_pt *p = calloc(1, sizeof(*p));
-    int rc;
+    char node[64];
+    const char *at = path;
+    int rc = 0;
 
     if (p == NULL)
         return NULL;
-    if ((p->fd = open(path, O_RDWR | O_CLOEXEC)) < 0) {
-        rc = -errno;
-        goto fail;
+    p->fd = -1;
+    if (strchr(path, '/') == NULL) {        /* a port path, not a usbfs node */
+        if ((rc = pt_port_node(p, path, node)) < 0)
+            goto fail;
+        at = node;
     }
-    pt_find_port(p);
-    if ((rc = pt_take(p)) != 0 ||
-        (rc = dm_add_fd_ev(p->fd, POLLOUT, pt_reap, p)) != 0)
-        goto fail;
-    dm_enable_fd(p->fd, 1);
+    if (rc == 1) {              /* absent: gone from the start, until it comes */
+        p->gone = 1;
+        p->u.absent = 1;
+    } else {
+        if ((p->fd = open(at, O_RDWR | O_CLOEXEC)) < 0) {
+            rc = -errno;
+            goto fail;
+        }
+        if (p->port[0] == '\0')
+            pt_find_port(p);
+        if ((rc = pt_take(p)) != 0 ||
+            (rc = dm_add_fd_ev(p->fd, POLLOUT, pt_reap, p)) != 0)
+            goto fail;
+        dm_enable_fd(p->fd, 1);
+    }
     p->u.ops = &pt_ops;
     if (pt_lent == NULL)
         (void)atexit(usb_pt_release_all);

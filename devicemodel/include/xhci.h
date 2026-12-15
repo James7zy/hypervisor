@@ -15,7 +15,9 @@ extern struct pci_vdev_ops pci_ops_xhci;
 struct usb_dev;
 /* Attach device u to root port `port` (1-2 USB 2.0, 3-4 SuperSpeed),
  * before the guest runs, and set its wake: 0, -EINVAL (no such port, or
- * the wrong speed for it) or -EBUSY (taken). */
+ * the wrong speed for it) or -EBUSY (taken, or left by another device
+ * until it comes back). An absent u leaves the port empty until u
+ * attaches. */
 int xhci_attach(struct pci_vdev *d, int port, struct usb_dev *u);
 
 /* Commands run, events written, interrupts sent (MSI-X messages, or

@@ -1115,10 +1115,14 @@ int xhci_attach(struct pci_vdev *d, int port, struct usb_dev *u)
 
     if (port < 1 || port > XHCI_PORTS || (u->speed == USB_SPEED_SUPER) != (port > 2))
         return -EINVAL;         /* SuperSpeed on ports 3-4, the rest on 1-2 */
-    if (x->dev_at[port - 1] != NULL)
-        return -EBUSY;
-    x->dev_at[port - 1] = u;
-    x->portsc[port - 1] = port_connected(u);
+    if (x->dev_at[port - 1] != NULL || (x->left[port - 1] != NULL && x->left[port - 1] != u))
+        return -EBUSY;          /* another there, or left it to come back */
+    if (u->absent) {
+        x->left[port - 1] = u;  /* empty until it comes: xhci_back */
+    } else {
+        x->dev_at[port - 1] = u;
+        x->portsc[port - 1] = port_connected(u);
+    }
     u->wake = xhci_wake;
     u->detach = xhci_detach;
     u->attach = xhci_back;

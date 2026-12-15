@@ -2315,8 +2315,10 @@ LINUX_BUILD_DIR ?= build/test-linux
 # keyboard, behind the port at 00:0d.0 (INTx line 36, which no lent function
 # uses): host 08:00.0; and a USB disk on it, SuperSpeed (its USB 3 bus),
 # whose 4 MiB backing file linux-gate-images fills with a known pattern;
-# the gate unplugs it under the guest it is lent to (QMP device_del usbstick)
-# and plugs it in again on its port (port=2: QEMU's first free port then is another).
+# the gate lends it by its port path, unplugs it under the guest it is lent
+# to (QMP device_del usbstick) and plugs it in again on its port (usbstick2;
+# port=2: QEMU's first free port then is another), then unplugs it again and
+# plugs it in (usbstick3) under a DM started on its empty port.
 LINUX_USBDISK   := $(LINUX_BUILD_DIR)/usbdisk.img
 LINUX_QEMU_ARGS := -machine iommu=smmuv3,highmem-ecam=off -device edu,addr=2,dma_mask=0xffffffff \
                    -device pcie-root-port,id=rp4,addr=4,chassis=4 -device e1000e,bus=rp4,romfile= \

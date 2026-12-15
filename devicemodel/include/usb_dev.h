@@ -32,6 +32,9 @@ struct usb_dev_ops {
 struct usb_dev {
     const struct usb_dev_ops *ops;
     int speed;                  /* USB_SPEED_* */
+    /* Set by the device: not there yet (its port empty when lent). The
+     * controller leaves its port empty until the device calls attach(u). */
+    int absent;
     /* Set by the controller it is attached to: the device calls wake(u,
      * ep) once endpoint ep has data for a transfer it NAKed. */
     void (*wake)(struct usb_dev *u, int ep);
@@ -51,9 +54,11 @@ struct usb_dev {
  * which it reads on the DM's loop (dm_add_fd). NULL with errno set. */
 struct usb_dev *usb_tablet_new(int fd);
 
-/* A Service VM USB device lent to the guest: `path` its usbfs node
- * (/dev/bus/usb/BBB/DDD), whose interfaces it takes from their drivers.
- * NULL with errno set. */
+/* A Service VM USB device lent to the guest, whose interfaces it takes
+ * from their drivers: `path` its usbfs node (/dev/bus/usb/BBB/DDD; any
+ * path with a '/') or its port path (sysfs's name, B-P[.P...]; EINVAL if
+ * not one). An empty port lends a device absent, at its root hub's
+ * speed, until one is plugged in there. NULL with errno set. */
 struct usb_dev *usb_pt_new(const char *path);
 
 /* Gives every device usb_pt_new lent, and not gone, back to its Service
