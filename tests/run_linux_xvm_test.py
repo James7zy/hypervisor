@@ -1871,6 +1871,10 @@ def run(log):
         us6 = [re.fullmatch(r"dm: vm2 usb commands (\d+) events (\d+) interrupts (\d+)", l) for l in dm6]
         us6 = [tuple(map(int, m.groups())) for m in us6 if m]
         assert len(us6) == 1 and all(n > 0 for n in us6[0]), dm6
+        # the DM logged the unplug, then the return on the same port
+        assert re.search(r"^dm: usb-pt (\S+) gone$.*^dm: usb-pt \1 back on " +
+                         re.escape(node6.rsplit("/", 1)[0]) + r"/\d{3}$",
+                         "\n".join(dm6), re.M | re.S), ("no usb-pt gone/back lines", dm6)
         # the write went through to the Service VM's disk: QEMU's file
         back6 = disk.read_bytes()
         assert len(back6) == USBDISK_SIZE and back6[1 << 20:(1 << 20) + 256 * 1024] == USBDISK_NEW and \

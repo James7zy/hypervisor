@@ -1946,14 +1946,47 @@ static void back_on(struct usb_dev *w, int times, int nadd)
     TEST_ASSERT(w->ops->data(w, 0x81, b, 8) == 2 && memcmp(b, "ok", 2) == 0);
 }
 
+/* stdout into a temporary file until out_is(); the saved fd it takes. */
+static int out_capture(FILE **f)
+{
+    int saved = -1;
+
+    fflush(stdout);
+    TEST_ASSERT((*f = tmpfile()) != NULL && (saved = dup(1)) >= 0 && dup2(fileno(*f), 1) == 1);
+    return saved;
+}
+
+/* stdout back: whether exactly `want` was printed meanwhile (else shown,
+ * with any FAIL line caught in it). */
+static int out_is(FILE *f, int saved, const char *want)
+{
+    char s[1024];
+    size_t n;
+
+    if (f == NULL || saved < 0)
+        return 0;
+    fflush(stdout);
+    TEST_ASSERT(dup2(saved, 1) == 1 && close(saved) == 0);
+    rewind(f);
+    n = fread(s, 1, sizeof(s) - 1, f);
+    s[n] = '\0';
+    fclose(f);
+    if (strcmp(s, want) == 0)
+        return 1;
+    printf("stdout: \"%s\", want \"%s\"\n", s, want);
+    return 0;
+}
+
 /* A lent device unplugged and plugged in again on its port (2-3.4): the
  * kernel's add uevent for that port's usb_device brings it back -- the
  * new usbfs node opened, its interfaces taken, the same struct usb_dev
  * and DM source, attach called once -- and nothing else does; again for
  * a second unplug; a return whose lend fails leaves it gone, still
- * listening. At exit it goes back to the Service VM from the new node. */
+ * listening. At exit it goes back to the Service VM from the new node.
+ * Each loss and each return prints one line on stdout; the rest nothing. */
 static void pt_replug(void)
 {
+    static const char gone[] = "dm: usb-pt 2-3.4 gone\n";
     static const struct pt_call first[] = {
         { USBDEVFS_RELEASEINTERFACE, 0 }, { USBDEVFS_CONNECT, 0 },
     };
@@ -1964,7 +1997,8 @@ static void pt_replug(void)
     char path[32], path2[32], path3[32], m[1024];
     struct usb_dev *w;
     uint8_t b[8];
-    int nadd, opens, n;
+    int nadd, opens, n, out;
+    FILE *f;
 
     pt_gone = 0;
     pt_nfly = pt_ndone = 0;
@@ -1981,8 +2015,10 @@ static void pt_replug(void)
     nadd = pt_nadd;
     /* gone with a URB in flight: the guest's request finds ENODEV */
     TEST_ASSERT(w->ops->data(w, 0x81, b, 8) == -EAGAIN && pt_nfly == 1);
+    out = out_capture(&f);
     pt_gone = 1;
     TEST_ASSERT(w->ops->request(w, get_dev_desc, b, 8) == -1 && detached == 1 && pt_on == 0);
+    pt_cb(pt_arg);                              /* the loop's reap, gone: nothing more */
     TEST_ASSERT(nl_nsock == 1 && nl_nadd == 1 && nl_on == 1);
     /* plugged in again: a new node (bus/usb/002/004), the old one's URB
      * gone with it */
@@ -2030,16 +2066,20 @@ static void pt_replug(void)
     uevent("add", PT_DEVPATH, "usb", "usb_device", "bus/usb/002/004", n + (int)strlen("DEVTYPE=usb_dev"));
     TEST_ASSERT(not_back(w, opens + 1));
     TEST_ASSERT(pt_nclaim == 0);
+    TEST_ASSERT(out_is(f, out, gone));
     /* its add: back, on the new node */
+    out = out_capture(&f);
     uevent("add", PT_DEVPATH, "usb", "usb_device", "bus/usb/002/004", 0);
     TEST_ASSERT(nl_nopen == opens + 2);
     back_on(w, 1, nadd);
     /* the same add again (it is back): nothing */
     uevent("add", PT_DEVPATH, "usb", "usb_device", "bus/usb/002/004", 0);
     TEST_ASSERT(nl_nopen == opens + 2 && attached == 1);
+    TEST_ASSERT(out_is(f, out, "dm: usb-pt 2-3.4 back on /dev/bus/usb/002/004\n"));
     /* gone again (the loop's reap finds ENODEV), back on a third node
      * (bus/usb/002/005) -- whose second interface usbfs first refuses:
      * the first given back, still gone, still listening */
+    out = out_capture(&f);
     pt_gone = 1;
     pt_cb(pt_arg);
     TEST_ASSERT(detached == 2 && pt_on == 0 && nl_on == 1 && nl_nsock == 1);
@@ -2056,11 +2096,14 @@ static void pt_replug(void)
     pt_claim_err = 0;
     TEST_ASSERT(pt_nlog >= 2 && log_is(first, 2, pt_nlog - 2));
     TEST_ASSERT(not_back(w, opens + 1));
+    TEST_ASSERT(out_is(f, out, gone));
     attached = 1;
     pt_claimed = pt_nclaim = 0;
+    out = out_capture(&f);
     uevent("add", PT_DEVPATH, "usb", "usb_device", "bus/usb/002/005", 0);
     TEST_ASSERT(nl_nopen == opens + 2 && nl_nsock == 1 && nl_nadd == 1);
     back_on(w, 2, nadd);
+    TEST_ASSERT(out_is(f, out, "dm: usb-pt 2-3.4 back on /dev/bus/usb/002/005\n"));
     /* the DM's exit: its interfaces back to the Service VM, on the new node */
     pt_nlog = 0;
     usb_pt_release_all();
