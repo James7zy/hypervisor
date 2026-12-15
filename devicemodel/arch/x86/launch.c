@@ -12,12 +12,15 @@
 #include "x86_boot.h"
 
 /* pt INTx: INTA of a bus-0 slot, host GSI by q35's wiring, guest GSI by
- * PCI0's _PRT (x86_boot.c). */
+ * PCI0's _PRT (x86_boot.c). Behind a root port: the hypervisor's to say
+ * (-ENOENT); x86's binds none, so MSI only. */
 int guest_pt_intx(uint64_t bdf, uint32_t *host, uint32_t *virq)
 {
     uint32_t slot = (uint32_t)(bdf >> 3) & 0x1FU;
 
-    if ((bdf >> 8) != 0U || slot >= HOST_PCI_INTX_SLOTS)
+    if ((bdf >> 8) != 0U)
+        return -ENOENT;
+    if (slot >= HOST_PCI_INTX_SLOTS)
         return -EINVAL;
     *host = HOST_PCI_INTX_GSI + slot % 4U;
     *virq = GUEST_PCI_GSI + slot % GUEST_PCI_GSIS;

@@ -132,6 +132,33 @@ static int sleep_port(struct mmio_access *acc, void *ctx)
  * the sizing state (vm_arch_dev_quiesce). */
 static struct pci_vdev vdevs[NR_VMS][X86_PT_MAX];
 static u32 cf8[NR_VMS];
+/* the host BDF of each MSI slot's function (vm_arch_msi_bind) */
+static u16 msi_host[X86_MSI_VECS];
+
+/* where `m` sees `p` (pci_pt_vbdf), or -1: another of its functions, in
+ * any slot but k, is seen there, or m's watchdog's slot. */
+static int vbdf_free(const struct vm *m, u32 k, const struct pci_pdev *p)
+{
+    u16 v = pci_pt_vbdf(p);
+
+    /* the watchdog's slot (cfg_port answers it first): not seen there */
+    if (m->config->vwdt_base != 0U && (v >> 3) == X86_BOOT_WDT_SLOT)
+        return -1;
+    for (u32 i = 0; i < X86_PT_MAX; i++)
+        if (i != k && vdevs[m->id][i].p != NULL && vdevs[m->id][i].vbdf == v)
+            return -1;
+    return v;
+}
+
+/* p is in slot k of m now: seen at v. */
+static void seen_at(struct vm *m, u32 k, const struct pci_pdev *p, int v)
+{
+    vdevs[m->id][k].vbdf = (u16)v;                  /* m is not running yet */
+    pci_pt_log("x86:", p, m->id);
+    if (v != p->bdf)
+        printk("x86:   seen by VM%u at 0:%x.%u\n", (unsigned)m->id, (unsigned)((v >> 3) & 0x1F),
+               (unsigned)(v & 7));
+}
 
 /* A VM sees configuration space (the ports are claimed at boot) only if its
  * static configuration passes something through. */
@@ -161,7 +188,7 @@ static void quiet(const struct vm *m, struct pci_vdev *d)
 /* vm.h: a host function that no static table names, to a VM
  * that sees configuration space, behind the IOMMU -- the steps
  * x86_vm_pt_assign takes for a static one, in a free slot. A
- * DM-launched VM too. Its function sits at its host BDF on the VM's bus,
+ * DM-launched VM too. Its function sits on the VM's bus 0 (pci_pt_vbdf),
  * BARs GPA = HPA, and cfg_port answers for it ahead of the DM, so it keeps
  * working when the DM is gone (a real-time VM is never forwarded at all);
  * the DM keeps that slot free. Its domain stays empty (iommu.c). */
@@ -174,6 +201,7 @@ int vm_arch_dev_assign(struct vm *m, u64 dev)
                (m->config == &vm_configs[m->id] && pt_capable(m->config));
     const struct pci_pdev *p = NULL;
     u32 k = 0;
+    int v;
 
     if (rc == PCI_PT_ENODEV || rc == PCI_PT_EHYP || rc == PCI_PT_ETAKEN)
         return rc == PCI_PT_ENODEV ? VM_DEV_ENODEV : rc == PCI_PT_EHYP ? VM_DEV_EPERM : VM_DEV_EBUSY;
@@ -184,17 +212,18 @@ int vm_arch_dev_assign(struct vm *m, u64 dev)
             p = &pci_pdevs[i];
     while (k < X86_PT_MAX && vdevs[m->id][k].p != NULL)
         k++;
-    if (k == X86_PT_MAX || iommu_assign(m, (u32)dev) != 0)
-        return VM_DEV_EBUSY;                    /* no slot, or held */
+    if (k == X86_PT_MAX || (v = vbdf_free(m, k, p)) < 0 || iommu_assign(m, (u32)dev) != 0)
+        return VM_DEV_EBUSY;                    /* no slot, its view taken, or held */
     if (pci_vdev_assign(&vdevs[m->id][k], m, p) != 0) {
         (void)iommu_release(m, (u32)dev);
         return VM_DEV_EBUSY;
     }
-    pci_pt_log("x86:", p, m->id);
+    seen_at(m, k, p, v);
     return 0;
 }
 
-/* x86's DM wires INTx itself (its guest_pt_intx). */
+/* refused: x86's DM wires a bus-0 function's INTx itself (its
+ * guest_pt_intx); one behind a root port goes on MSI only. */
 int vm_arch_dev_intx(struct vm *m, u64 dev)
 {
     (void)m;
@@ -261,16 +290,24 @@ int x86_vm_pt_assign(struct vm *m)
     const struct vm_config *cfg = m->config;
 
     cf8[m->id] = 0;
+    for (u32 k = 0; k < X86_PT_MAX; k++)
+        pci_vdev_drop(&vdevs[m->id][k]);        /* what the last destroy left */
     for (u32 k = 0; k < X86_PT_MAX; k++) {
         u16 bdf = cfg->arch.pt[k].bdf;
         const struct pci_pdev *p = NULL;
+        int v = 0;
 
-        pci_vdev_drop(&vdevs[m->id][k]);        /* what the last destroy left */
         if (bdf == 0U)
             continue;
         for (u32 i = 0; i < pci_n_pdevs; i++)
             if (pci_pdevs[i].bdf == bdf)
                 p = &pci_pdevs[i];
+        if (p != NULL && (v = vbdf_free(m, k, p)) < 0) {
+            printk("[hv] %s: VM%u: device 0x%x not assigned: another is seen at its slot\n",
+                   x86_virt_name, (unsigned)m->id, (unsigned)bdf);
+            pt_undo(m);
+            return -1;
+        }
         if (iommu_assign(m, bdf) != 0) {
             printk("[hv] %s: VM%u: device 0x%x not assigned (no IOMMU, or the IOMMU refused)\n",
                    x86_virt_name, (unsigned)m->id, (unsigned)bdf);
@@ -283,6 +320,7 @@ int x86_vm_pt_assign(struct vm *m)
             pt_undo(m);
             return -1;
         }
+        vdevs[m->id][k].vbdf = (u16)v;
         if (cfg->arch.pt[k].host_gsi != 0U &&
             ptdev_assign(m, cfg->arch.pt[k].host_gsi, cfg->arch.pt[k].gsi, true) != 0) {
             printk("[hv] %s: VM%u: device 0x%x: GSI %u not bound to pin %u\n", x86_virt_name,
@@ -326,15 +364,23 @@ int vm_arch_msi_bind(struct vm *m, u16 bdf, u32 idx, u32 k, u64 addr, u32 data,
                      u64 *paddr, u32 *pdata)
 {
     int pcpu = x86_msi_pcpu(m, addr, data);
+    const struct pci_vdev *d = NULL;
 
-    if (pcpu < 0 || k >= X86_MSI_VECS)
+    /* `bdf` is where m sees it; the IOMMU knows the host's */
+    for (u32 i = 0; i < X86_PT_MAX; i++)
+        if (vdevs[m->id][i].p != NULL && vdevs[m->id][i].vbdf == bdf)
+            d = &vdevs[m->id][i];
+    if (pcpu < 0 || k >= X86_MSI_VECS || d == NULL)
         return -1;
-    return x86_iommu_msi(bdf, idx, k, x86_apic_id[pcpu], X86_VEC_MSI + k, paddr, pdata);
+    msi_host[k] = d->p->bdf;
+    return x86_iommu_msi(d->p->bdf, idx, k, x86_apic_id[pcpu], X86_VEC_MSI + k, paddr, pdata);
 }
 
 void vm_arch_msi_unbind(u16 bdf, u32 idx, u32 k)
 {
-    x86_iommu_msi_clear(bdf, idx, k);
+    (void)bdf;
+    if (k < X86_MSI_VECS)
+        x86_iommu_msi_clear(msi_host[k], idx, k);
 }
 
 /* x86 MSIs are interrupt requests (0xFEExxxxx), remapped, never DMA. */
@@ -370,7 +416,7 @@ static int cfg_port(struct mmio_access *acc, void *ctx)
         return -1;
     }
     for (u32 k = 0; on && k < X86_PT_MAX; k++)
-        if (vdevs[m->id][k].p != NULL && vdevs[m->id][k].p->bdf == (u16)(latch >> 8))
+        if (vdevs[m->id][k].p != NULL && vdevs[m->id][k].vbdf == (u16)(latch >> 8))
             d = &vdevs[m->id][k];
     if (d == NULL && !wdt)
         return -1;

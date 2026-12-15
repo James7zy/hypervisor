@@ -25,7 +25,7 @@ static void test_bar_size(void)
 }
 
 #define EDU PCI_BDF(0, 4, 0)
-#define NIC PCI_BDF(1, 0, 0)
+#define NIC PCI_BDF(0, 7, 0)
 
 static const struct pci_pdev devs[] = {
     { .bdf = EDU, .vendor = 0x1234, .device = 0x11e8,

@@ -62,6 +62,7 @@ static int pt_one(const struct vm_config *cfgs, u32 nvms, u32 id, u32 k, u16 bdf
 {
     const struct vm_config *c = &cfgs[id];
     const struct pci_pdev *p = NULL;
+    u32 lo, hi;
 
     for (u32 i = 0; i < ndev; i++)
         if (devs[i].bdf == bdf)
@@ -70,6 +71,19 @@ static int pt_one(const struct vm_config *cfgs, u32 nvms, u32 id, u32 k, u16 bdf
         return PCI_PT_ENODEV;
     if (pci_pt_hyp(p))
         return PCI_PT_EHYP;
+    /* shortcut: the Bus Master of the ports above is left as the firmware
+     * set it (QEMU's DMA ignores a bridge's); turn it on when a board's
+     * firmware leaves a root port's off. */
+    if (!pci_pt_upstream_ok(p))
+        return PCI_PT_ETOPO;
+    /* Its isolation group must be itself: x86 gives the IOMMU one
+     * requester, and below a switch without ACS a peer's BAR is reached
+     * past it. shortcut: such a switch's functions are refused, not
+     * assigned as a group (arm64's iommu_assign_group); do that when an
+     * x86 board puts a device there. */
+    pci_pt_group(p, &lo, &hi);
+    if (lo != hi)
+        return PCI_PT_ETOPO;
     for (u32 v = 0; v < nvms; v++)
         for (u32 j = 0; j < X86_PT_MAX; j++)
             if ((v != id || j != k) && bdf != 0U && cfgs[v].arch.pt[j].bdf == bdf)   /* 0: empty */

@@ -183,6 +183,11 @@ bool pci_pt_hyp(const struct pci_pdev *p);
  * one forwarding (Memory Space on). Behind a PCIe-to-PCI bridge its DMA
  * would carry the bridge's alias requester ID: not passed through. */
 bool pci_pt_upstream_ok(const struct pci_pdev *p);
+/* the BDF a VM sees `p` at: on bus 0, at its own slot if it is on the root
+ * bus, else at the slot of the bridge right above it (a root port's, or a
+ * switch's downstream port's), its own function: the VM needs no bridge to
+ * find it. Its DMA and MSIs keep the host BDF. */
+u16  pci_pt_vbdf(const struct pci_pdev *p);
 /* The requester IDs [*lo, *hi] that can reach `p`'s BARs past the IOMMU
  * (iommu_assign_group): `p` alone on the root bus or where every switch
  * downstream port under its Root Port has ACS on (pci_pdev.acs); else the

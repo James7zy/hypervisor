@@ -186,13 +186,8 @@ static const struct pci_pdev *pdev_of(u32 bdf)
  */
 static u16 guest_bdf(const struct vm *m, const struct pci_pdev *p)
 {
-    u32 bus = p->bdf >> 8, v = p->bdf & 0xFFU;
+    u32 v = pci_pt_vbdf(p);
 
-    for (u32 i = 0; bus != CONFIG_PCI_ROOT_BUS && i < pci_n_pdevs; i++)
-        if (pci_pdevs[i].sec == bus) {
-            v = (pci_pdevs[i].bdf & 0xF8U) | (p->bdf & 7U);
-            break;
-        }
     if (p->vf != 0U) {
         u32 slot = v >> 3, i = 0;
 

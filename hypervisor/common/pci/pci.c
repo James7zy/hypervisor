@@ -576,6 +576,13 @@ bool pci_pt_upstream_ok(const struct pci_pdev *p)
     return (p->bdf >> 8) == CONFIG_PCI_ROOT_BUS || root_port_of(p) != NULL;
 }
 
+u16 pci_pt_vbdf(const struct pci_pdev *p)
+{
+    const struct pci_pdev *b = bridge_to(p->bdf >> 8);
+
+    return (u16)(b == NULL ? p->bdf & 0xFFU : (b->bdf & 0xF8U) | (p->bdf & 7U));
+}
+
 void pci_pt_group(const struct pci_pdev *p, u32 *lo, u32 *hi)
 {
     const struct pci_pdev *r = root_port_of(p);
