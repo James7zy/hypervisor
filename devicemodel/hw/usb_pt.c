@@ -94,6 +94,7 @@ static void pt_lost(struct usb_pt *p)
     if (p->gone)
         return;
     p->gone = 1;
+    printf("dm: usb-pt %s gone\n", p->port[0] != '\0' ? p->port : "?");
     dm_enable_fd(p->fd, 0);
     pt_listen();
     if (p->u.detach != NULL)
@@ -399,6 +400,7 @@ static void pt_back(struct usb_pt *p, const char *name)
     if (rc != 0)
         return;
     p->gone = 0;
+    printf("dm: usb-pt %s back on %s\n", p->port, path);
     dm_enable_fd(p->fd, 1);
     /* shortcut: a controller that refuses it (xhci: a speed its port
      * cannot take) leaves it held and on no port; unreachable while it
