@@ -378,6 +378,56 @@ int main(void)
     TEST_ASSERT(RD(eb + VIRTIO_MMIO_STATUS) & VIRTIO_CONFIG_S_NEEDS_RESET);
     TEST_ASSERT(RD(eb + VIRTIO_MMIO_INTERRUPT_STATUS) & VIRTIO_MMIO_INT_CONFIG);
 
+    /* DRIVER_OK takes effect only after FEATURES_OK was taken. With
+     * FEATURES_OK refused (a feature the device did not offer) or never
+     * set, Status does not read it back and neither a QueueNotify nor a
+     * kick reaches the backend; the full handshake after a reset serves. */
+    const uint32_t ad = VIRTIO_CONFIG_S_ACKNOWLEDGE | VIRTIO_CONFIG_S_DRIVER;
+    q0 = qnotifies;
+    for (int pass = 0; pass < 3; pass++) {      /* refused, never set, taken */
+        WR(eb + VIRTIO_MMIO_STATUS, 0);
+        WR(eb + VIRTIO_MMIO_STATUS, ad);
+        WR(eb + VIRTIO_MMIO_DRIVER_FEATURES_SEL, 0);
+        WR(eb + VIRTIO_MMIO_DRIVER_FEATURES, pass == 0 ? 2 : 0);
+        WR(eb + VIRTIO_MMIO_DRIVER_FEATURES_SEL, 1);
+        WR(eb + VIRTIO_MMIO_DRIVER_FEATURES, 1);
+        if (pass != 1)
+            WR(eb + VIRTIO_MMIO_STATUS, ad | VIRTIO_CONFIG_S_FEATURES_OK);
+        WR(eb + VIRTIO_MMIO_QUEUE_NUM, 4);
+        WR(eb + VIRTIO_MMIO_QUEUE_DESC_LOW, 0x1000);
+        WR(eb + VIRTIO_MMIO_QUEUE_AVAIL_LOW, 0x1100);
+        WR(eb + VIRTIO_MMIO_QUEUE_USED_LOW, 0x1200);
+        WR(eb + VIRTIO_MMIO_QUEUE_READY, 1);
+        WR(eb + VIRTIO_MMIO_STATUS, RD(eb + VIRTIO_MMIO_STATUS) | VIRTIO_CONFIG_S_DRIVER_OK);
+        TEST_ASSERT(edev[1].vq[0].enabled);
+        TEST_ASSERT(RD(eb + VIRTIO_MMIO_STATUS) == (pass == 2 ? live : ad));
+        WR(eb + VIRTIO_MMIO_QUEUE_NOTIFY, 0);
+        TEST_ASSERT(write(kick_fd, &one, sizeof(one)) == (ssize_t)sizeof(one));
+        kick_cb(kick_arg);
+        TEST_ASSERT(take(kick_fd) == 0 && qnotifies == q0 + (pass == 2 ? 2 : 0));
+    }
+    /* An accepted FEATURES_OK stays until a reset, as NEEDS_RESET does, and
+     * the features it checked with it. A Status write without it keeps the
+     * device live; driver features written after (an unoffered bit) are
+     * ignored. A write that drops DRIVER_OK as well stops the notifies. */
+    WR(eb + VIRTIO_MMIO_STATUS, ad | VIRTIO_CONFIG_S_DRIVER_OK);
+    TEST_ASSERT(RD(eb + VIRTIO_MMIO_STATUS) == live);
+    WR(eb + VIRTIO_MMIO_DRIVER_FEATURES_SEL, 0);
+    WR(eb + VIRTIO_MMIO_DRIVER_FEATURES, 2);
+    TEST_ASSERT(edev[1].base.negotiated_caps == v1);
+    WR(eb + VIRTIO_MMIO_QUEUE_NOTIFY, 0);
+    TEST_ASSERT(write(kick_fd, &one, sizeof(one)) == (ssize_t)sizeof(one));
+    kick_cb(kick_arg);
+    TEST_ASSERT(take(kick_fd) == 0 && qnotifies == q0 + 4);
+    WR(eb + VIRTIO_MMIO_STATUS, ad);
+    TEST_ASSERT(RD(eb + VIRTIO_MMIO_STATUS) == (ad | VIRTIO_CONFIG_S_FEATURES_OK));
+    WR(eb + VIRTIO_MMIO_DRIVER_FEATURES, 2);
+    TEST_ASSERT(edev[1].base.negotiated_caps == v1);
+    WR(eb + VIRTIO_MMIO_QUEUE_NOTIFY, 0);
+    TEST_ASSERT(write(kick_fd, &one, sizeof(one)) == (ssize_t)sizeof(one));
+    kick_cb(kick_arg);
+    TEST_ASSERT(take(kick_fd) == 0 && qnotifies == q0 + 4);
+
     /* The registry holds 32 devices; the 33rd is refused. */
     static struct virtio_ops small = { .name = "small", .nvq = 1 };
     static struct { struct virtio_base base; struct virtio_vq_info vq[1]; } sdev;

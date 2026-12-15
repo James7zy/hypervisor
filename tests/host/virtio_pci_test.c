@@ -436,6 +436,57 @@ static void eventfds(void)
      * ones too; two irqfd writes. */
     virtio_pci_eventfd_counts(&io, &kicks, &irqs);
     TEST_ASSERT(io == 1 && kicks == 5 && irqs == 2);
+
+    /* DRIVER_OK takes effect only after FEATURES_OK was taken. With
+     * FEATURES_OK refused (a feature the device did not offer) or never
+     * set, Status does not read it back and neither a doorbell io_req nor
+     * a kick reaches the backend; the full handshake after a reset serves. */
+    const uint8_t ad = VIRTIO_CONFIG_S_ACKNOWLEDGE | VIRTIO_CONFIG_S_DRIVER;
+    q0 = qnotifies;
+    for (int pass = 0; pass < 3; pass++) {      /* refused, never set, taken */
+        wr(C(STATUS), 1, 0);
+        wr(C(STATUS), 1, ad);
+        wr(C(GFSELECT), 4, 0);
+        wr(C(GF), 4, pass == 0 ? 2 : 0);
+        wr(C(GFSELECT), 4, 1);
+        wr(C(GF), 4, 1);
+        if (pass != 1)
+            wr(C(STATUS), 1, ad | VIRTIO_CONFIG_S_FEATURES_OK);
+        wr(C(Q_DESCLO), 4, 0x1000);
+        wr(C(Q_AVAILLO), 4, 0x2000);
+        wr(C(Q_USEDLO), 4, 0x3000);
+        wr(C(Q_ENABLE), 2, 1);
+        wr(C(STATUS), 1, rd(C(STATUS), 1) | VIRTIO_CONFIG_S_DRIVER_OK);
+        TEST_ASSERT(edev[1].vq[0].enabled);
+        TEST_ASSERT(rd(C(STATUS), 1) == (pass == 2 ? (ad | VIRTIO_CONFIG_S_FEATURES_OK |
+                                                      VIRTIO_CONFIG_S_DRIVER_OK) : ad));
+        wr(VIRTIO_PCI_CAP_NOTIFY, 2, 0);
+        TEST_ASSERT(write(kick_fd, &one, sizeof(one)) == (ssize_t)sizeof(one));
+        kick_cb(kick_arg);
+        TEST_ASSERT(take(kick_fd) == 0 && qnotifies == q0 + (pass == 2 ? 2 : 0));
+    }
+    /* An accepted FEATURES_OK stays until a reset, as NEEDS_RESET does, and
+     * the features it checked with it. A Status write without it keeps the
+     * device live; driver features written after (an unoffered bit) are
+     * ignored. A write that drops DRIVER_OK as well stops the notifies. */
+    const uint8_t live = ad | VIRTIO_CONFIG_S_FEATURES_OK | VIRTIO_CONFIG_S_DRIVER_OK;
+    wr(C(STATUS), 1, ad | VIRTIO_CONFIG_S_DRIVER_OK);
+    TEST_ASSERT(rd(C(STATUS), 1) == live);
+    wr(C(GFSELECT), 4, 0);
+    wr(C(GF), 4, 2);
+    TEST_ASSERT(edev[1].base.negotiated_caps == v1);
+    wr(VIRTIO_PCI_CAP_NOTIFY, 2, 0);
+    TEST_ASSERT(write(kick_fd, &one, sizeof(one)) == (ssize_t)sizeof(one));
+    kick_cb(kick_arg);
+    TEST_ASSERT(take(kick_fd) == 0 && qnotifies == q0 + 4);
+    wr(C(STATUS), 1, ad);
+    TEST_ASSERT(rd(C(STATUS), 1) == (ad | VIRTIO_CONFIG_S_FEATURES_OK));
+    wr(C(GF), 4, 2);
+    TEST_ASSERT(edev[1].base.negotiated_caps == v1);
+    wr(VIRTIO_PCI_CAP_NOTIFY, 2, 0);
+    TEST_ASSERT(write(kick_fd, &one, sizeof(one)) == (ssize_t)sizeof(one));
+    kick_cb(kick_arg);
+    TEST_ASSERT(take(kick_fd) == 0 && qnotifies == q0 + 4);
 }
 
 int main(void)
