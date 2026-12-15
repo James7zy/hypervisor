@@ -133,7 +133,7 @@ VM2 with two Service VM USB disks lent at once, 2-2 on port 3 and 2-3 on port 4:
 
 ## 已知缺口
 
-- **身份检查**：端口上插上什么就借出什么，和 ACRN 按端口映射一致。
+- ~~**身份检查**：端口上插上什么就借出什么，和 ACRN 按端口映射一致。~~ 已解决（按节点借出；按端口路径借出仍是插什么借什么），见[身份报告](2026-12-14-usb-pt-ident.md)。
 - **插回到别的物理端口**：不会借出。
 - **插回时 DM 主循环可能阻塞**：等 Service VM 的 generic driver probe 完成。
 - **SIGKILL 或崩溃时不交还接口**：同[归还报告](2026-12-14-usb-pt-rebind.md)。
