@@ -630,7 +630,11 @@ def run(log):
         assert hvc == "hvc-echo-ok", hvc
         q.focus(0)
         hdm = q.command("killall -TERM hyper-dm; while pidof hyper-dm > /dev/null; do sleep 1; done; cat /tmp/hdm.out")
-        lines = hdm.strip().splitlines()
+        out = hdm.strip().splitlines()
+        # The console negotiated both ring features (its one probe).
+        ring1 = [l for l in out if " ring features " in l]
+        assert ring1 == ["virtio-console: ring features indirect_desc 1 event_idx 1"], hdm
+        lines = [l for l in out if " ring features " not in l]
         con = re.fullmatch(r"dm: vm1 hvc0 tx (\d+) rx (\d+)", lines[2]) \
             if len(lines) == 4 else None
         m = re.fullmatch(r"dm: vm1 stopped, io_req (\d+) unhandled 0 hsm (\d+)",
@@ -1326,11 +1330,14 @@ def run(log):
         assert off is not None and int(off.group(2)) < PCPUS, hvlog
         print(f"HSM log {off.group(0)}", flush=True)
         log2 = q.command("cat /tmp/dm2.log").splitlines()
-        # every probe of the disk and the NIC (boot, reboot) negotiated
-        # both ring features: indirect descriptors and event indices.
+        # every probe of the disk, the NIC, the console and the input
+        # device (boot, reboot) negotiated both ring features: indirect
+        # descriptors and event indices.
         ring2 = {l for l in log2 if " ring features " in l}
         assert ring2 == {"virtio-blk: ring features indirect_desc 1 event_idx 1",
-                         "virtio-net: ring features indirect_desc 1 event_idx 1"}, log2
+                         "virtio-net: ring features indirect_desc 1 event_idx 1",
+                         "virtio-console: ring features indirect_desc 1 event_idx 1",
+                         "virtio-input: ring features indirect_desc 1 event_idx 1"}, log2
         dm2 = [l for l in log2 if l.startswith("dm: ")]
         # the one miss is the bus-1 read above, nothing else.
         miss = [l for l in dm2 if " unhandled " in l and not l.startswith("dm: vm2 stopped")]

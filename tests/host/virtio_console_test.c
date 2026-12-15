@@ -64,6 +64,9 @@ static const uint64_t ring_base[2] = { 0x0000, 0x1000 };
 #define USED(q)    ((struct vring_used *)(gmem + ring_base[q] + 0x200))
 #define TXBUF 0x4000U
 #define RXBUF 0x8000U
+#define TABLE 0xC000U               /* indirect tables, 0x40 apart */
+#define RING  ((1U << VIRTIO_RING_F_INDIRECT_DESC) | (1U << VIRTIO_RING_F_EVENT_IDX))
+#define AVAIL_EVENT(q) (*(volatile uint16_t *)(gmem + ring_base[q] + 0x200 + 4 + 8 * QS))
 
 static uint64_t rd(uint64_t off, uint64_t size)
 {
@@ -77,12 +80,15 @@ static void wr(uint64_t off, uint64_t v)
     TEST_ASSERT(emulate_mem(NULL, &r) == 0);
 }
 
-/* What a driver does to bring the device up with both queues ready. */
-static void bring_up(void)
+/* What a driver does to bring the device up with both queues ready,
+ * negotiating `ring` (ring feature bits) too. */
+static void bring_up(uint32_t ring)
 {
     memset(gmem, 0, sizeof(gmem));
     wr(VIRTIO_MMIO_STATUS, 0);
     wr(VIRTIO_MMIO_STATUS, VIRTIO_CONFIG_S_ACKNOWLEDGE | VIRTIO_CONFIG_S_DRIVER);
+    wr(VIRTIO_MMIO_DRIVER_FEATURES_SEL, 0);
+    wr(VIRTIO_MMIO_DRIVER_FEATURES, ring);
     wr(VIRTIO_MMIO_DRIVER_FEATURES_SEL, 1);
     wr(VIRTIO_MMIO_DRIVER_FEATURES, 1);                 /* VERSION_1 */
     wr(VIRTIO_MMIO_STATUS, VIRTIO_CONFIG_S_ACKNOWLEDGE | VIRTIO_CONFIG_S_DRIVER |
@@ -97,6 +103,7 @@ static void bring_up(void)
     }
     wr(VIRTIO_MMIO_STATUS, VIRTIO_CONFIG_S_ACKNOWLEDGE | VIRTIO_CONFIG_S_DRIVER |
                            VIRTIO_CONFIG_S_FEATURES_OK | VIRTIO_CONFIG_S_DRIVER_OK);
+    TEST_ASSERT(rd(VIRTIO_MMIO_STATUS, 4) & VIRTIO_CONFIG_S_FEATURES_OK);  /* the features taken */
     pulses = 0;
 }
 
@@ -107,6 +114,14 @@ static void post(unsigned q, uint64_t addr, uint32_t len, uint16_t flags)
     DESC(q, i) = (struct vring_desc){ .addr = addr, .len = len, .flags = flags };
     AVAIL(q)->ring[AVAIL(q)->idx % QS] = (uint16_t)i;
     AVAIL(q)->idx++;
+}
+
+/* One buffer as an indirect descriptor: table slot `t`, one segment. */
+static void post_indirect(unsigned q, unsigned t, uint64_t addr, uint32_t len, uint16_t flags)
+{
+    ((struct vring_desc *)(gmem + TABLE + 0x40 * t))[0] =
+        (struct vring_desc){ .addr = addr, .len = len, .flags = flags };
+    post(q, TABLE + 0x40 * t, 16, VRING_DESC_F_INDIRECT);
 }
 
 static void send(const char *s)
@@ -127,16 +142,18 @@ int main(void)
 
     TEST_ASSERT(virtio_console_init(NULL, &(struct virtio_where){ .ipa = IPA, .irq = 98, .slot = -1 }) == 0);
     TEST_ASSERT(rd(VIRTIO_MMIO_DEVICE_ID, 4) == 3);
-    /* Only VERSION_1 offered; 12 bytes of zero config, nothing beyond. */
+    /* VERSION_1 and the ring features offered; 12 bytes of zero config,
+     * nothing beyond. */
     wr(VIRTIO_MMIO_DEVICE_FEATURES_SEL, 0);
-    TEST_ASSERT(rd(VIRTIO_MMIO_DEVICE_FEATURES, 4) == 0);
+    TEST_ASSERT(rd(VIRTIO_MMIO_DEVICE_FEATURES, 4) == RING);
     wr(VIRTIO_MMIO_DEVICE_FEATURES_SEL, 1);
     TEST_ASSERT(rd(VIRTIO_MMIO_DEVICE_FEATURES, 4) == 1);
     TEST_ASSERT(rd(VIRTIO_MMIO_CONFIG, 4) == 0 && rd(VIRTIO_MMIO_CONFIG + 8, 4) == 0);
 
     /* Send first, receive later: the bytes wait, then fill the receive
      * buffers in order, split across two of them. */
-    bring_up();
+    bring_up(0);
+    AVAIL_EVENT(0) = AVAIL_EVENT(1) = 0xA5A5;   /* no EVENT_IDX: never written */
     send("hello\n");
     TEST_ASSERT(USED(1)->idx == 1 && USED(1)->ring[0].len == 0);
     TEST_ASSERT(pulses == 1);                   /* transmit completion */
@@ -172,9 +189,10 @@ int main(void)
     wr(VIRTIO_MMIO_QUEUE_NOTIFY, 0);
     counts(&tx, &rx, &drop);
     TEST_ASSERT(rx == rx0 && USED(0)->ring[(USED(0)->idx - 1) % QS].len == 0);
+    TEST_ASSERT(AVAIL_EVENT(0) == 0xA5A5 && AVAIL_EVENT(1) == 0xA5A5);
 
     /* Reset drops what was waiting. */
-    bring_up();
+    bring_up(0);
     next_desc[0] = next_desc[1] = 0;
     post(0, RXBUF, 16, VRING_DESC_F_WRITE);
     wr(VIRTIO_MMIO_QUEUE_NOTIFY, 0);
@@ -182,7 +200,7 @@ int main(void)
 
     /* More than the device holds without receive buffers: the excess is
      * dropped and counted, never written past the buffer. */
-    bring_up();
+    bring_up(0);
     next_desc[0] = next_desc[1] = 0;
     counts(&tx, &rx, &drop);
     unsigned long long d0 = drop;
@@ -191,6 +209,42 @@ int main(void)
     wr(VIRTIO_MMIO_QUEUE_NOTIFY, 1);
     counts(&tx, &rx, &drop);
     TEST_ASSERT(drop - d0 == 5000 - VTCON_PENDING);
+
+    /* Both ring features negotiated, buffers as indirect descriptors. A
+     * send drains the transmit ring and finds the receive ring empty with
+     * output pending: each ring's avail_event names its next buffer, so
+     * the receive refill kicks and gets the bytes. */
+    bring_up(RING);
+    next_desc[0] = next_desc[1] = 0;
+    AVAIL_EVENT(0) = AVAIL_EVENT(1) = 0xA5A5;
+    memcpy(gmem + TXBUF, "hi\n", 3);
+    post_indirect(1, 0, TXBUF, 3, 0);
+    wr(VIRTIO_MMIO_QUEUE_NOTIFY, 1);
+    TEST_ASSERT(USED(1)->idx == 1 && USED(1)->ring[0].id == 0 && USED(1)->ring[0].len == 0);
+    TEST_ASSERT(AVAIL_EVENT(1) == AVAIL(1)->idx && AVAIL(1)->idx == 1);
+    TEST_ASSERT(USED(0)->idx == 0 && AVAIL_EVENT(0) == AVAIL(0)->idx && AVAIL(0)->idx == 0);
+    post_indirect(0, 1, RXBUF, 16, VRING_DESC_F_WRITE);
+    wr(VIRTIO_MMIO_QUEUE_NOTIFY, 0);
+    TEST_ASSERT(USED(0)->idx == 1 && USED(0)->ring[0].id == 0 && USED(0)->ring[0].len == 3 &&
+                memcmp(gmem + RXBUF, "hi\n", 3) == 0);
+    /* More output than the receive buffer holds: the rest waits, the ring
+     * is dry again and avail_event moved on; the next refill takes it. */
+    memcpy(gmem + TXBUF, "0123456789abcdefXY", 18);
+    post(1, TXBUF, 18, 0);
+    post_indirect(0, 2, RXBUF + 0x100, 16, VRING_DESC_F_WRITE);
+    wr(VIRTIO_MMIO_QUEUE_NOTIFY, 1);
+    TEST_ASSERT(USED(0)->idx == 2 && USED(0)->ring[1].len == 16 && AVAIL_EVENT(0) == 2 &&
+                AVAIL_EVENT(1) == 2);
+    post_indirect(0, 3, RXBUF + 0x200, 16, VRING_DESC_F_WRITE);
+    wr(VIRTIO_MMIO_QUEUE_NOTIFY, 0);
+    TEST_ASSERT(USED(0)->idx == 3 && USED(0)->ring[2].len == 2 &&
+                memcmp(gmem + RXBUF + 0x200, "XY", 2) == 0);
+    /* A receive buffer added with nothing pending need not kick (delivery
+     * stops before looking at the ring): the next send fills it anyway. */
+    post_indirect(0, 4, RXBUF + 0x300, 16, VRING_DESC_F_WRITE);
+    send("ok\n");
+    TEST_ASSERT(USED(0)->idx == 4 && USED(0)->ring[3].len == 3 &&
+                memcmp(gmem + RXBUF + 0x300, "ok\n", 3) == 0);
 
     printf("virtio_console %s (%d assertions)\n", tests_failed ? "FAIL" : "PASS", tests_run);
     return tests_failed != 0;

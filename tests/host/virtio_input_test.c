@@ -159,6 +159,11 @@ static const uint64_t ring_base[2] = { 0x0000, 0x1000 };    /* event, status */
 #define AVAIL(q)   ((struct vring_avail *)(gmem + ring_base[q] + 0x100))
 #define USED(q)    ((struct vring_used *)(gmem + ring_base[q] + 0x200))
 #define BUF(q, i)  (0x4000U + 0x1000U * (q) + 0x40U * (i))
+#define TABLE      0x8000U                  /* indirect tables, 0x40 apart */
+#define IBUF       0x9000U                  /* their event buffers, 0x40 apart */
+#define RING       ((1U << VIRTIO_RING_F_INDIRECT_DESC) | (1U << VIRTIO_RING_F_EVENT_IDX))
+#define USED_EVENT(q)  (AVAIL(q)->ring[QS])
+#define AVAIL_EVENT(q) (*(volatile uint16_t *)(gmem + ring_base[q] + 0x200 + 4 + 8 * QS))
 
 static uint64_t mmio(int dir, uint64_t off, int size, uint64_t v)
 {
@@ -184,10 +189,13 @@ static uint8_t ubyte(unsigned int i)
     return (uint8_t)mmio(HV_HSM_IO_DIR_READ, CFG(u) + i, 1, 0);
 }
 
-static void bring_up(void)
+/* A driver's bring-up, negotiating `ring` (ring feature bits) too. */
+static void bring_up(uint32_t ring)
 {
     wr(VIRTIO_MMIO_STATUS, 0);
     wr(VIRTIO_MMIO_STATUS, VIRTIO_CONFIG_S_ACKNOWLEDGE | VIRTIO_CONFIG_S_DRIVER);
+    wr(VIRTIO_MMIO_DRIVER_FEATURES_SEL, 0);
+    wr(VIRTIO_MMIO_DRIVER_FEATURES, ring);
     wr(VIRTIO_MMIO_DRIVER_FEATURES_SEL, 1);
     wr(VIRTIO_MMIO_DRIVER_FEATURES, 1);                 /* VERSION_1 */
     wr(VIRTIO_MMIO_STATUS, VIRTIO_CONFIG_S_ACKNOWLEDGE | VIRTIO_CONFIG_S_DRIVER |
@@ -202,6 +210,7 @@ static void bring_up(void)
     }
     wr(VIRTIO_MMIO_STATUS, VIRTIO_CONFIG_S_ACKNOWLEDGE | VIRTIO_CONFIG_S_DRIVER |
                            VIRTIO_CONFIG_S_FEATURES_OK | VIRTIO_CONFIG_S_DRIVER_OK);
+    TEST_ASSERT(rd(VIRTIO_MMIO_STATUS) & VIRTIO_CONFIG_S_FEATURES_OK);     /* the features taken */
 }
 
 /* The driver adds one buffer of `len` bytes and flags `fl` (a chain of
@@ -224,6 +233,31 @@ static void post(unsigned q, uint32_t len, uint16_t fl, uint32_t len2, int notif
     AVAIL(q)->idx++;
     if (notify)
         wr(VIRTIO_MMIO_QUEUE_NOTIFY, q);
+}
+
+/* One event buffer as an indirect descriptor: table slot `i`, one
+ * 8-byte device-writable segment at IBUF + 0x40 * i; notify. */
+static void post_indirect(unsigned i)
+{
+    uint16_t head = (uint16_t)(next_desc[0]++ % QS);
+
+    ((struct vring_desc *)(gmem + TABLE + 0x40 * i))[0] =
+        (struct vring_desc){ .addr = IBUF + 0x40 * i, .len = 8, .flags = VRING_DESC_F_WRITE };
+    memset(gmem + IBUF + 0x40 * i, 0xEE, 0x40);
+    DESC(0, head) = (struct vring_desc){ .addr = TABLE + 0x40 * i, .len = 16,
+                                         .flags = VRING_DESC_F_INDIRECT };
+    AVAIL(0)->ring[AVAIL(0)->idx % QS] = head;
+    AVAIL(0)->idx++;
+    wr(VIRTIO_MMIO_QUEUE_NOTIFY, 0);
+}
+
+/* The event in indirect buffer i is (type, code, value). */
+static int got_indirect(unsigned i, uint16_t type, uint16_t code, int32_t value)
+{
+    struct virtio_input_event v;
+
+    memcpy(&v, gmem + IBUF + 0x40 * i, sizeof(v));
+    return v.type == type && v.code == code && (int32_t)v.value == value;
 }
 
 static int sent(int s, uint16_t type, uint16_t code, int32_t value)
@@ -269,9 +303,9 @@ int main(void)
     TEST_ASSERT(src_fd == s[0] && src_cb != NULL && src_on == 0);
     TEST_ASSERT(rd(VIRTIO_MMIO_DEVICE_ID) == 18);
     wr(VIRTIO_MMIO_DEVICE_FEATURES_SEL, 0);
-    TEST_ASSERT(rd(VIRTIO_MMIO_DEVICE_FEATURES) == 0);
+    TEST_ASSERT(rd(VIRTIO_MMIO_DEVICE_FEATURES) == RING);   /* the ring features */
     wr(VIRTIO_MMIO_DEVICE_FEATURES_SEL, 1);
-    TEST_ASSERT(rd(VIRTIO_MMIO_DEVICE_FEATURES) == 1);  /* VERSION_1 only */
+    TEST_ASSERT(rd(VIRTIO_MMIO_DEVICE_FEATURES) == 1);  /* VERSION_1 */
 
     /* Config: each answer from the evdev, its size the bytes that matter. */
     TEST_ASSERT(query(VIRTIO_INPUT_CFG_ID_NAME, 0) == strlen(NAME));
@@ -322,7 +356,8 @@ int main(void)
     TEST_ASSERT(odd_requests == 0);
 
     /* Events: nothing is read until the driver gives buffers and notifies. */
-    bring_up();
+    bring_up(0);
+    AVAIL_EVENT(0) = AVAIL_EVENT(1) = 0xA5A5;   /* no EVENT_IDX: never written */
     TEST_ASSERT(src_on == 0);
     for (int i = 0; i < 3; i++)
         post(0, 8, W, 0, i == 2);
@@ -345,6 +380,7 @@ int main(void)
     TEST_ASSERT(USED(0)->idx == 4 && got(3, EV_KEY, KEY_A, 0) && src_on == 0 && pulses == 2);
     post(0, 8, W, 0, 1);
     TEST_ASSERT(USED(0)->idx == 5 && got(4, EV_SYN, SYN_REPORT, 0) && src_on == 1);
+    TEST_ASSERT(AVAIL_EVENT(0) == 0xA5A5);
 
     /* Malformed event buffers are handed back empty and untouched, and the
      * event goes to the next good one: device-readable, 4 bytes, a second
@@ -379,6 +415,7 @@ int main(void)
     TEST_ASSERT(read(s[1], &h, sizeof(h)) == (ssize_t)sizeof(h) && h.type == EV_LED &&
                 h.code == LED_CAPSL && h.value == 1);
     TEST_ASSERT(read(s[1], &h, sizeof(h)) < 0 && errno == EAGAIN);
+    TEST_ASSERT(AVAIL_EVENT(0) == 0xA5A5 && AVAIL_EVENT(1) == 0xA5A5);
 
     /* A reset unwatches the evdev and drops a held event with its ring. */
     TEST_ASSERT(sent(s[1], EV_KEY, BTN_LEFT, 1));
@@ -387,10 +424,50 @@ int main(void)
     wr(VIRTIO_MMIO_STATUS, 0);
     memset(gmem, 0, 0x4000);
     next_desc[0] = next_desc[1] = next_buf[0] = next_buf[1] = 0;
-    bring_up();
+    bring_up(0);
     TEST_ASSERT(sent(s[1], EV_KEY, BTN_LEFT, 0));
     post(0, 8, W, 0, 1);
     TEST_ASSERT(USED(0)->idx == 1 && got(0, EV_KEY, BTN_LEFT, 0) && src_on == 1);
+
+    /* Both ring features negotiated, each event buffer one indirect
+     * descriptor. The ring runs dry with an event held: avail_event names
+     * the next buffer (so its refill kicks) and the evdev is unwatched;
+     * that refill delivers the held event and watches it again. used_event
+     * lets the first interrupt out and holds the second back. */
+    wr(VIRTIO_MMIO_STATUS, 0);
+    memset(gmem, 0, 0x4000);
+    next_desc[0] = next_desc[1] = next_buf[0] = next_buf[1] = 0;
+    bring_up(RING);
+    AVAIL_EVENT(0) = AVAIL_EVENT(1) = 0xA5A5;
+    int p0 = pulses;
+
+    post_indirect(0);
+    TEST_ASSERT(src_on == 1);
+    TEST_ASSERT(sent(s[1], EV_KEY, KEY_A, 1) && sent(s[1], EV_SYN, SYN_REPORT, 0));
+    src_cb(NULL);
+    TEST_ASSERT(USED(0)->idx == 1 && USED(0)->ring[0].id == 0 && USED(0)->ring[0].len == 8 &&
+                got_indirect(0, EV_KEY, KEY_A, 1));
+    TEST_ASSERT(src_on == 0 && AVAIL_EVENT(0) == AVAIL(0)->idx && AVAIL(0)->idx == 1);
+    TEST_ASSERT(pulses == p0 + 1);
+    USED_EVENT(0) = 5;
+    post_indirect(1);
+    TEST_ASSERT(USED(0)->idx == 2 && USED(0)->ring[1].id == 1 && got_indirect(1, EV_SYN, SYN_REPORT, 0));
+    TEST_ASSERT(src_on == 1 && pulses == p0 + 1);
+    /* The next event finds the ring dry again: held, unwatched, avail_event
+     * moved on; delivered by the refill after. */
+    TEST_ASSERT(sent(s[1], EV_REL, REL_X, 3));
+    src_cb(NULL);
+    TEST_ASSERT(USED(0)->idx == 2 && src_on == 0 && AVAIL_EVENT(0) == 2);
+    USED_EVENT(0) = 2;
+    post_indirect(2);
+    TEST_ASSERT(USED(0)->idx == 3 && got_indirect(2, EV_REL, REL_X, 3) && src_on == 1 &&
+                pulses == p0 + 2);
+    /* The status queue drained under EVENT_IDX: avail_event at its next index. */
+    post(1, 8, 0, 0, 0);
+    memcpy(gmem + BUF(1, 0), &(struct virtio_input_event){ EV_LED, LED_CAPSL, 0 }, 8);
+    wr(VIRTIO_MMIO_QUEUE_NOTIFY, 1);
+    TEST_ASSERT(USED(1)->idx == 1 && AVAIL_EVENT(1) == 1);
+    TEST_ASSERT(read(s[1], &h, sizeof(h)) == (ssize_t)sizeof(h) && h.type == EV_LED && h.value == 0);
 
     /* The device went away (EOF): stop watching it. */
     close(s[1]);
@@ -398,7 +475,7 @@ int main(void)
     TEST_ASSERT(src_on == 0);
 
     virtio_input_counts(&events, &status, &refused);
-    TEST_ASSERT(events == 7 && status == 1 && refused == 7);
+    TEST_ASSERT(events == 10 && status == 2 && refused == 7);
 
     printf("virtio_input %s (%d assertions)\n", tests_failed ? "FAIL" : "PASS", tests_run);
     return tests_failed != 0;

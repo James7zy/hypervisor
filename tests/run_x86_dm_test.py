@@ -230,10 +230,11 @@ def run(log, vmx=False):
         assert con and con.group(1) == con.group(2) == str(2 * len("hvc-echo-ok\n")), dm
         vda = re.search(r"^dm: vm2 vda reads (\d+) writes (\d+) flushes (\d+) errors 0$", dm, re.M)
         assert vda and int(vda.group(2)) > 0 and int(vda.group(3)) > 0, dm
-        # each probe of the disk (three boots) negotiated both ring
-        # features over virtio-pci.
+        # each probe of the disk and the console (three boots) negotiated
+        # both ring features over virtio-pci.
         assert set(re.findall(r"^.* ring features .*$", dm, re.M)) == \
-            {"virtio-blk: ring features indirect_desc 1 event_idx 1"}, dm
+            {"virtio-blk: ring features indirect_desc 1 event_idx 1",
+             "virtio-console: ring features indirect_desc 1 event_idx 1"}, dm
         io = re.search(r"^dm: vm2 stopped, io_req (\d+) unhandled 0 hsm (\d+)$", dm, re.M)
         assert io and io.group(1) == io.group(2), dm
         print(f"VM2: /init {boot1:.0f} s after the DM's start ({'KVM' if vmx else 'TCG'}), at "
