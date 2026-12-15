@@ -154,6 +154,6 @@ head 3fba64ec make X86=vmx test-x86-dm rc=0 time=53s
 
 ## 已知缺口
 
-- **guest 不经 reset 清掉 DRIVER_OK 时，正在运行的 vhost 不会停**：它用的特性已经检查过，影响只落在该 guest 自己身上。修法：`net_status` / `vsock_status` 在 DRIVER_OK 被清掉时停掉 vhost。
+- ~~**guest 不经 reset 清掉 DRIVER_OK 时，正在运行的 vhost 不会停**：它用的特性已经检查过，影响只落在该 guest 自己身上。修法：`net_status` / `vsock_status` 在 DRIVER_OK 被清掉时停掉 vhost。~~ 已解决，见 [vhost 停止报告](2026-12-15-vhost-stop-on-driver-ok-clear.md)。
 - **拒绝路径没有 QEMU 门禁**：只有 host 测试。
 - **virtio-pci 的 `drv_features` 冻结后仍读回 driver 写入的值**（nit，接受）。
