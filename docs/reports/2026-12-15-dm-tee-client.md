@@ -168,7 +168,8 @@ head e8ee5bef make X86=vmx test-x86-dm rc=0 time=49s
 
 ## 已知缺口
 
-- **`off` 分支与复位时真实的重新登记没有测试**：host 测试用假钩子只数调用次数，DM 也从不清标志；arm64 `vm_arch_tee` 的 `off` 漏掉注销会无声泄漏 OP-TEE 分区。`vm_tee_client()` 与 `--tee` 的解析也没有 host 测试，由 `dm_tee` QEMU case 与 Linux 门禁的用法检查覆盖。
+- ~~**`off` 分支与复位时真实的重新登记没有测试**：host 测试用假钩子只数调用次数，DM 也从不清标志；arm64 `vm_arch_tee` 的 `off` 漏掉注销会无声泄漏 OP-TEE 分区。~~ 已解决，见 [复位与撤销报告](2026-12-15-tee-client-edges.md)。
+- **`vm_tee_client()` 与 `--tee` 的解析没有 host 测试**：由 `dm_tee` QEMU case 与 Linux 门禁的用法检查覆盖。
 - **重复置位会再打一次 `registered`**：不发 SMC，但控制台多一行，日志计数时要注意。
 - **SMC 在全局 `affinity_lock` 下**：OP-TEE 建分区期间，其他 pCPU 的 Service VM 超级调用会在 EL2 自旋；real-time pCPU 不受影响，接受。
 - **客户端期间不得 UNSET_MEMSEG 它的 RAM**：OP-TEE 持有的共享内存物理地址会活到 `VM_DESTROYED`。今天唯一的运行时 UNSET 是 ivshmem BAR 移动，页仍共享且有后备，没有实际暴露。
