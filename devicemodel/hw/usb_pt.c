@@ -24,10 +24,13 @@
  * there is lent (as ACRN's port mapping), there only. A device lent
  * by its port path whose port is empty starts out gone (absent): no
  * file, no DM source until it comes, its speed its root hub's. On a normal
- * DM exit (atexit: not on SIGKILL or a crash; usb_pt_release_all), and
- * when a lend fails part way, the interfaces it took go back to the
- * Service VM: all released, then each USBDEVFS_CONNECT so its driver
- * probes it again.
+ * DM exit (atexit; usb_pt_release_all), and when a lend fails part way,
+ * the interfaces it took go back to the Service VM: all released, then
+ * each USBDEVFS_CONNECT so its driver probes it again. A DM killed
+ * (SIGKILL, a crash) gives them back through its keeper, a process
+ * forked at the first lend that is told each lent device's usbfs node
+ * over a pipe and, at its EOF, once the DM is gone (its files closed,
+ * the interfaces released), connects them again.
  *
  * ponytail: a control transfer holds the DM's loop for up to
  * PT_CTRL_MS; asynchronous control URBs if a device's requests are slow.
@@ -44,10 +47,11 @@
  * as the controller's free ports of their speed allow (two each); when
  * such devices are plugged in on other ports, or more are lent.
  */
-#define _GNU_SOURCE             /* dup3 */
+#define _GNU_SOURCE             /* dup3, close_range, pipe2 */
 #include <errno.h>
 #include <fcntl.h>
 #include <poll.h>
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -66,6 +70,8 @@
 #define PT_CTRL_MS      1000
 #define PT_DESC_MAX     4096
 #define PT_IFS          32      /* interfaces of a configuration (usbcore's USB_MAXINTERFACES) */
+#define PT_KEPT         8       /* devices the keeper holds at once (main.c lends three) */
+#define PT_NODE         128     /* a usbfs node's path, as the keeper keeps it */
 #define PT_ID_LEN       (6 + 64) /* idVendor, idProduct, bcdDevice; a serial */
 #define PT_UEVENT_MAX   8192    /* a uevent: its header and usbcore's 2 KiB of KEY=VALUE */
 
@@ -95,12 +101,20 @@ struct usb_pt {
     struct pt_ep ep[PT_EPS];
 };
 
+/* The keeper: a process the DM forks at its first lend, told over a pipe
+ * each device lent (its usbfs node, the interfaces taken) and given back
+ * (pt_give_back) or gone. When the DM dies holding some (SIGKILL, a
+ * crash: the pipe's EOF) the kernel released their interfaces with its
+ * files; the keeper connects each to its driver again. */
+enum { PT_HOLD = 1, PT_DROP };
+
 static int ep_index(int ep)
 {
     return (ep & 0xf) | (ep & 0x80 ? 16 : 0);
 }
 
 static int pt_listen(void);
+static void pt_tell(int op, const struct usb_pt *p, const char *node);
 static int is_port_path(const char *s);
 static int sys_num(const char *path, long *v);
 
@@ -113,6 +127,7 @@ static void pt_lost(struct usb_pt *p)
     p->gone = 1;
     printf("dm: usb-pt %s gone\n", p->port[0] != '\0' ? p->port : "?");
     dm_enable_fd(p->fd, 0);
+    pt_tell(PT_DROP, p, NULL);  /* its old file holds nothing to give back */
     (void)pt_listen();
     if (p->u.detach != NULL)
         p->u.detach(&p->u);
@@ -308,10 +323,152 @@ static int pt_port_lent(const char *port)
     return 0;
 }
 
+/* Interfaces `ifs`, released, on usbfs file fd, each back to its Service
+ * VM driver (USBDEVFS_CONNECT). Raw ioctl, not pt_ioctl: an ENODEV now
+ * must not detach from a controller that may be torn down. dprintf and
+ * strerrordesc_np: the keeper, forked from a DM with threads, takes no
+ * stdio or locale lock. */
+static void connect_all(int fd, const uint8_t *ifs, int nifs)
+{
+    for (int i = 0; i < nifs; i++) {
+        struct usbdevfs_ioctl io = { .ifno = ifs[i], .ioctl_code = USBDEVFS_CONNECT };
+
+        /* 0, or 1: a driver bound; EBUSY: a sibling's driver took it */
+        if (ioctl(fd, USBDEVFS_IOCTL, &io) < 0 && errno != EBUSY)
+            dprintf(2, "dm: usb-pt interface %u connect: %s\n", ifs[i], strerrordesc_np(errno));
+    }
+}
+
+/* A message to the keeper, as it keeps it: key the DM's usb_pt (NULL: a
+ * free entry), node the device's usbfs node and ifs the interfaces taken.
+ * Under PIPE_BUF, so each write is whole. */
+struct pt_kept {
+    int op;
+    const struct usb_pt *key;
+    int nifs;
+    uint8_t ifs[PT_IFS];
+    char node[PT_NODE];
+};
+
+static int pt_keep = -1;        /* the write end of the keeper's pipe */
+
+/* The keeper's loop on pipe read end r, until EOF: the DM dying, or
+ * holding nothing. Each device it holds then, once the dead DM's claims
+ * are gone, has each interface connected again. */
+static void pt_keeper(int r)
+{
+    struct pt_kept k[PT_KEPT] = { 0 }, m;
+    int fd, t = 0;
+    ssize_t n;
+
+    /* only its pipe (and stdio): the DM's other files (the HSM's) would
+     * outlive it here */
+    if (dup2(r, 3) != 3 || close_range(4, ~0U, 0) != 0)
+        _exit(1);
+    while ((n = read(3, &m, sizeof(m))) > 0 || (n < 0 && errno == EINTR)) {
+        if (n != (ssize_t)sizeof(m))
+            continue;
+        for (int i = 0; i < PT_KEPT && m.op == PT_DROP; i++)
+            if (k[i].key == m.key)
+                k[i].key = NULL;
+        /* shortcut: a device past PT_KEPT is not kept; when main.c lends more */
+        for (int i = 0; i < PT_KEPT && m.op == PT_HOLD; i++)
+            if (k[i].key == NULL) {
+                k[i] = m;
+                break;
+            }
+    }
+    close(3);
+    for (int i = 0; i < PT_KEPT; i++) {
+        if (k[i].key == NULL)
+            continue;
+        if ((fd = open(k[i].node, O_RDWR | O_CLOEXEC)) < 0) {
+            dprintf(2, "dm: usb-pt keeper %s: %s\n", k[i].node, strerrordesc_np(errno));
+            continue;
+        }
+        /* the DM's claims go when its usbfs file is released, which may
+         * follow our EOF (and its reparenting us: the file's last holder
+         * may be an exiting thread); until then CONNECT is EBUSY. Up to
+         * 5 s in all. */
+        for (int j = 0; j < k[i].nifs; j++) {
+            struct usbdevfs_getdriver gd = { .interface = k[i].ifs[j] };
+            int claimed;
+
+            while ((claimed = ioctl(fd, USBDEVFS_GETDRIVER, &gd) == 0 && strcmp(gd.driver, "usbfs") == 0) &&
+                   t < 500) {
+                usleep(10000);
+                t++;
+            }
+            if (claimed)
+                dprintf(2, "dm: usb-pt keeper %s interface %u: still claimed\n", k[i].node, k[i].ifs[j]);
+        }
+        connect_all(fd, k[i].ifs, k[i].nifs);
+        close(fd);
+    }
+    _exit(0);                   /* _exit: the DM's stdio buffers are not this process's */
+}
+
+/* Tells the keeper, if one runs, `op` of p (on usbfs node `node`, for
+ * PT_HOLD). A keeper gone (killed) fails the write: nothing for the DM
+ * to do (SIGPIPE ignored since the keeper started). */
+static void pt_tell(int op, const struct usb_pt *p, const char *node)
+{
+    struct pt_kept m = { .op = op, .key = p };
+    ssize_t n;
+
+    if (pt_keep < 0)
+        return;
+    if (op == PT_HOLD) {
+        m.nifs = p->nifs;
+        memcpy(m.ifs, p->ifs, sizeof(m.ifs));
+        if (snprintf(m.node, sizeof(m.node), "%s", node) >= (int)sizeof(m.node)) {
+            fprintf(stderr, "dm: usb-pt %s: a path too long to keep\n", node);
+            return;
+        }
+    }
+    n = write(pt_keep, &m, sizeof(m));
+    (void)n;
+}
+
+/* Lent device p, its interfaces taken on usbfs node `node`, held by the
+ * keeper, which is forked first if none runs: at startup, or later (a
+ * device lent by its port path absent until then, a fork that failed
+ * before); guest RAM is MADV_DONTFORK (vm_setup_memory), so the keeper
+ * neither copies nor holds it. Failing to fork, one line on stderr: lent
+ * all the same, given back only on a normal exit. */
+static void pt_hold(const struct usb_pt *p, const char *node)
+{
+    int fds[2], e = 0;
+    pid_t pid;
+
+    if (pt_keep < 0) {
+        if (pipe2(fds, O_CLOEXEC) != 0) {
+            e = errno;
+        } else if ((pid = fork()) == 0) {
+            close(fds[1]);      /* with fds 0-2 closed it may be <= 2, past close_range */
+            pt_keeper(fds[0]);
+        } else {
+            e = errno;
+            close(fds[0]);
+            if (pid > 0)
+                pt_keep = fds[1];
+            else
+                close(fds[1]);
+        }
+        if (pt_keep < 0) {
+            fprintf(stderr, "dm: usb-pt keeper: %s; given back only on a normal exit\n", strerror(e));
+            return;
+        }
+        /* DM-wide, once a keeper exists: a write to a closed stdout too
+         * returns EPIPE instead of killing the DM */
+        (void)signal(SIGPIPE, SIG_IGN);
+    }
+    pt_tell(PT_HOLD, p, node);
+}
+
 /* The interfaces taken go back to their Service VM drivers: all released
  * first, as a driver's probe may claim its siblings (cdc-acm, uvc,
- * snd-usb-audio). Raw ioctl, not pt_ioctl: an ENODEV now must not detach
- * from a controller that may be torn down. */
+ * snd-usb-audio). */
 static void pt_give_back(struct usb_pt *p)
 {
     for (int i = 0; i < p->nifs; i++) {
@@ -320,14 +477,9 @@ static void pt_give_back(struct usb_pt *p)
         if (ioctl(p->fd, USBDEVFS_RELEASEINTERFACE, &ifno) < 0)
             fprintf(stderr, "dm: usb-pt interface %u release: %s\n", ifno, strerror(errno));
     }
-    for (int i = 0; i < p->nifs; i++) {
-        struct usbdevfs_ioctl io = { .ifno = p->ifs[i], .ioctl_code = USBDEVFS_CONNECT };
-
-        /* 0, or 1: a driver bound; EBUSY: a sibling's driver took it */
-        if (ioctl(p->fd, USBDEVFS_IOCTL, &io) < 0 && errno != EBUSY)
-            fprintf(stderr, "dm: usb-pt interface %u connect: %s\n", p->ifs[i], strerror(errno));
-    }
+    connect_all(p->fd, p->ifs, p->nifs);
     p->released = 1;
+    pt_tell(PT_DROP, p, NULL);
 }
 
 void usb_pt_release_all(void)
@@ -335,6 +487,12 @@ void usb_pt_release_all(void)
     for (struct usb_pt *p = pt_lent; p != NULL; p = p->next)
         if (!p->gone && !p->released)
             pt_give_back(p);
+    /* every device dropped: the keeper sees EOF holding nothing, and a
+     * later lend forks a keeper anew */
+    if (pt_keep >= 0) {
+        close(pt_keep);
+        pt_keep = -1;
+    }
 }
 
 /* usbfs's speed, as the xHCI port speed it has */
@@ -489,6 +647,7 @@ static void pt_back(struct usb_pt *p, const char *name, const char *port)
     }
     printf("dm: usb-pt %s back on %s\n", p->port, path);
     dm_enable_fd(p->fd, 1);
+    pt_hold(p, path);
     /* its speed class is the one its controller port had (its own sysfs
      * port: the same root hub; another: checked above), which xhci takes */
     if (p->u.attach != NULL)
@@ -701,6 +860,7 @@ struct usb_dev *usb_pt_new(const char *path)
             (rc = dm_add_fd_ev(p->fd, POLLOUT, pt_reap, p)) != 0)
             goto fail;
         dm_enable_fd(p->fd, 1);
+        pt_hold(p, at);
     }
     p->u.ops = &pt_ops;
     if (pt_lent == NULL)

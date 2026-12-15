@@ -4,6 +4,7 @@
 #include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include <sys/mman.h>
 #include <time.h>
 #include <unistd.h>
@@ -44,6 +45,16 @@ void vm_close(struct vmctx *ctx)
     ctx->fd = -1;
 }
 
+/* Guest RAM at p, of size bytes, left out of the processes the DM forks
+ * (usb_pt.c's keeper, possibly after launch): pinned private memory a
+ * fork would copy, and the HSM's mapping it would hold. Failing, one
+ * line: the DM runs on, a later fork copies it. */
+static void vm_ram_dontfork(struct vmctx *ctx, void *p, size_t size)
+{
+    if (madvise(p, size, MADV_DONTFORK) != 0)
+        fprintf(stderr, "dm: vm%u: guest RAM MADV_DONTFORK: %s\n", ctx->vmid, strerror(errno));
+}
+
 int vm_setup_memory(struct vmctx *ctx)
 {
     struct hv_hsm_vm_ram r = { .vmid = ctx->vmid };
@@ -67,6 +78,7 @@ int vm_setup_memory(struct vmctx *ctx)
             p = mmap(NULL, ctx->ram_size, PROT_READ | PROT_WRITE, flags, -1, 0);
         if (p == MAP_FAILED)
             return -errno;
+        vm_ram_dontfork(ctx, p, ctx->ram_size);
         rc = vm_map_memseg_vma(ctx, ctx->ram_size, ctx->ram_gpa, p);
         if (rc != 0) {
             munmap(p, ctx->ram_size);
@@ -85,6 +97,7 @@ int vm_setup_memory(struct vmctx *ctx)
     p = mmap(NULL, (size_t)r.size, PROT_READ | PROT_WRITE, MAP_SHARED, ctx->fd, 0);
     if (p == MAP_FAILED)
         return -errno;
+    vm_ram_dontfork(ctx, p, (size_t)r.size);
     ctx->ram = p;
     ctx->ram_gpa = r.gpa;
     ctx->ram_size = (size_t)r.size;
