@@ -36,7 +36,7 @@ LSPCI = ["00:00.0 Class 0600: 1275:1275", "00:01.0 Class 0780: 1af4:1043 virtio-
 # a real-time VM2 given the host's edu (0:6.0, PT_MACHINE): no
 # PCI bus of the DM's; the hypervisor's two functions on its PCI0.
 RT_DM = ("hyper-dm --vmid 2 --kernel /guest/bzImage --ramdisk /guest/initramfs.cpio.gz "
-         "--cpu_affinity 5,4 --rtvm --pt 0x30 > /tmp/dm4.log 2>&1 & echo $! > /tmp/dm4.pid")
+         "--cpu_affinity 3,2 --rtvm --pt 0x30 > /tmp/dm4.log 2>&1 & echo $! > /tmp/dm4.pid")
 RT_LSPCI = ["00:06.0 Class 00ff: 1234:11e8", "00:1e.0 Class 0880: 8086:25ab i6300ESB timer"]
 # MSI-X: another real-time VM2, given the e1000e (0:7.0).
 RT_DM_MSIX = RT_DM.replace("--pt 0x30", "--pt 0x38").replace("dm4", "dm5")
@@ -253,8 +253,8 @@ def run(log, vmx=False):
         # hypervisor keeps answering the function's configuration space (no
         # CF8 of a real-time VM is forwarded) and its BAR stays mapped.
         # no TEE on x86: --tee refused, EINVAL, at the affinity; VM2 destroyed.
-        tee = cmd(q, "hyper-dm --vmid 2 --kernel /guest/bzImage --cpu_affinity 5,4 --tee; echo rc=$?", 30)
-        assert "dm: vm2 affinity 5,4: Invalid argument" in tee.splitlines() and \
+        tee = cmd(q, "hyper-dm --vmid 2 --kernel /guest/bzImage --cpu_affinity 3,2 --tee; echo rc=$?", 30)
+        assert "dm: vm2 affinity 3,2: Invalid argument" in tee.splitlines() and \
             tee.splitlines()[-1] == "rc=1", tee
         t3 = time.monotonic()
         cmd(q, RT_DM)
@@ -285,7 +285,7 @@ def run(log, vmx=False):
         dm4 = cmd(q, "p=$(cat /tmp/dm4.pid); kill $p; wait $p; echo rc=$?; cat /tmp/dm4.log", 30)
         dm4 = [l for l in dm4.splitlines() if l.startswith("dm: ") or l.startswith("rc=")]
         assert dm4[0] == "rc=0" and dm4[1].startswith("dm: vm2 created") and \
-            dm4[2:5] == ["dm: vm2 affinity 5,4, real-time", "dm: vm2 device 0x30 assigned",
+            dm4[2:5] == ["dm: vm2 affinity 3,2, real-time", "dm: vm2 device 0x30 assigned",
                          "dm: vm2 device 0x30 INTx 22 -> line 18: bound"] and \
             dm4[-1] == "dm: vm2 real-time, left running", dm4
         q.focus(2)

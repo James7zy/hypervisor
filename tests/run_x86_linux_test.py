@@ -22,7 +22,7 @@ FAILED = r"Kernel panic|\[hv\] BUG|parked|EXCEPTION"
 FORBIDDEN = r"FW_BUG|APIC ID mismatch|failed to report alive|unchecked MSR|ACPI (BIOS )?Error"
 # Linux skips the IPI when CPU1 is awake already (49 of 50 seen), so 90%.
 IPI_RUNS, IPI_MIN, IPI_SECS = 50, 45, 10
-PCPUS = 6                   # board.mk: one trace and one log buffer each
+PCPUS = 4                   # board.mk: one trace and one log buffer each
 SHM = "/dev/shm/hyper-shm"  # the Service VM side of VM2's ivshmem
 IVSHMEM = "/sys/bus/pci/devices/0000:00:04.0"   # after the three virtio-pci slots
 RNG = "/sys/bus/pci/devices/0000:00:03.0"       # virtio-rng, INTA on GSI 19
@@ -137,7 +137,7 @@ def qemu_argv(pt=False, vmx=False):
     # VMX's IOMMU is VT-d (test-x86's vmx-pt options).
     pt_machine = [VTD.get(a, a) for a in PT_MACHINE] if vmx else PT_MACHINE
     argv = ["qemu-system-x86_64"] + cpu + [
-            "-smp", "6", "-nodefaults", "-no-reboot", "-display", "none",
+            "-smp", "4", "-nodefaults", "-no-reboot", "-display", "none",
             "-serial", "stdio"] + (pt_machine if pt else ["-m", "3G"])
     for vm, (bz, rd) in STAGE.items():
         for f, addr in ((os.environ["X86_LINUX_IMAGE"], bz), (os.environ["X86_LINUX_INITRD"], rd)):
@@ -146,12 +146,12 @@ def qemu_argv(pt=False, vmx=False):
 
 
 def topology(q, vm1):
-    """vm_list: VM0 on pCPU0-1, VM1 on 2-3, post-launched VM2 on 4-5 (board.h)."""
+    """vm_list: VM0 and VM1 on pCPU0-1, post-launched VM2 on 2-3 (arm64's 2x2-on-2)."""
     q.enter_shell()
     q.send("vm_list\n")
     q.wait(r"^\s*0\s+0-1\s+on(?:\s+\*)?\n")
-    q.wait(r"^\s*1\s+2-3\s+" + vm1 + r"(?:\s+\*)?\n")
-    q.wait(r"^\s*2\s+4-5\s+halted(?:\s+\*)?\n")
+    q.wait(r"^\s*1\s+0-1\s+" + vm1 + r"(?:\s+\*)?\n")
+    q.wait(r"^\s*2\s+2-3\s+halted(?:\s+\*)?\n")
     q.wait(r"hv> ")
 
 
@@ -383,17 +383,17 @@ def run(log, vmx=False):
                      f"busybox dd if=/dev/zero of={SHM} bs=4096 count=256 2>/dev/null && "
                      f"printf HYPERSHM | busybox dd of={SHM} conv=notrunc 2>/dev/null && echo shm-ok")
         assert shm.strip() == "shm-ok", shm
-        # vCPU affinity, as on arm64 with this board's pCPUs (VM0 0-1, static
-        # VM1 2-3, VM2's own 4-5): refused before VM_CREATE, past the last
-        # pCPU, real-time on one pCPU twice, on the Service VM's, real-time
-        # beside VM1 (beside it is fine otherwise), and for a static VM.
-        aff = cmd(q, "/hsm_test 0 affinity 2 5,4; /hsm_test 0 vmop create 2; "
-                     "/hsm_test 0 affinity 2 4,6 4,4rt 1,4 3,4rt 3,4 5,4rt; "
-                     "/hsm_test 0 affinity 1 4,5; /hsm_test 0 vmop destroy 2").splitlines()
+        # vCPU affinity, as on arm64 (VM0 and static VM1 on pCPU0-1, VM2's
+        # own 2-3): refused before VM_CREATE, past the last pCPU, real-time
+        # on one pCPU twice, real-time or not on the Service VM's, and for a
+        # static VM.
+        aff = cmd(q, "/hsm_test 0 affinity 2 3,2; /hsm_test 0 vmop create 2; "
+                     "/hsm_test 0 affinity 2 2,4 2,2rt 1,2rt 0,3 2,3 3,2rt; "
+                     "/hsm_test 0 affinity 1 2,3; /hsm_test 0 vmop destroy 2").splitlines()
         aff = [l for l in aff if l.startswith("HSM: ")]
-        assert aff == ["HSM: vm0 affinity 5,4=-22", "HSM: vm0 create rc 0",
-                       "HSM: vm0 affinity 4,6=-22 4,4rt=-22 1,4=-16 3,4rt=-16 3,4=0:rt0 5,4rt=0:rt1",
-                       "HSM: vm0 affinity 4,5=-1", "HSM: vm0 destroy rc 0"], aff
+        assert aff == ["HSM: vm0 affinity 3,2=-22", "HSM: vm0 create rc 0",
+                       "HSM: vm0 affinity 2,4=-22 2,2rt=-22 1,2rt=-16 0,3=-16 2,3=0:rt0 3,2rt=0:rt1",
+                       "HSM: vm0 affinity 2,3=-1", "HSM: vm0 destroy rc 0"], aff
         # The PCI window, as on arm64 with this board's PCI hole (0xc0000000 up to
         # the IOAPIC at 0xfec00000) and VM2's RAM below 128 MB.
         seg = ["map@0xc0000000=-22", "win@0xc0000000+0x3ec00000=0", "map@0xc0000000=0",
@@ -409,11 +409,11 @@ def run(log, vmx=False):
                        "HSM: vm0 memseg win@0xc0000000+0x1000=-1", "HSM: vm0 destroy rc 0"], got
         print(f"MAP into created VM2 only inside its declared PCI window: {got[1][16:]}",
               flush=True)
-        # VM2 with vCPU0 on pCPU5 and vCPU1 on pCPU4; not real-time: the DM
+        # VM2 with vCPU0 on pCPU3 and vCPU1 on pCPU2; not real-time: the DM
         # refuses emulated devices to a real-time VM (its launch is below).
         dm_launch(q, name, "hyper-dm --vmid 2 --kernel /guest/bzImage --ramdisk /guest/initramfs.cpio.gz "
                            "--vcon --vblk /tmp/vda.img --vrnd --ivshmem hyper-shm,0x100000 "
-                           "--cpu_affinity 5,4 > /tmp/dm2.log 2>&1 & echo $! > /tmp/dm2.pid")
+                           "--cpu_affinity 3,2 > /tmp/dm2.log 2>&1 & echo $! > /tmp/dm2.pid")
         q.wait(r"\[vm2\] x86 guest up: 2 cpu", 120)
         assert re.search(r"\[vm2\] .*Linux version", q.transcript), "no kernel log from VM2"
         # VM2's tables (PCI0, _S5, the sleep registers) parse.
@@ -563,13 +563,13 @@ def run(log, vmx=False):
         codes = {e for ev, e in pairs if ev == 0x10}
         assert events == TRACE_EVENTS and exits_ok(name, codes) and \
             all(e < 3 for ev, e in pairs if ev == 0x10012), sorted(pairs)
-        # pCPU0's VM0 vCPU0 is picked there (it halts and
-        # wakes); pCPUs 4-5 enter only VM2's own vCPU, preempted or not.
+        # pCPU0 runs VM0's and VM1's vCPU0, both picked there (they halt
+        # and wake); pCPUs 2-3 enter only VM2's own vCPU, preempted or not.
         pk = {c: sched_picks(cmd(q, SCHED_PICKS.format(bb="busybox ", f=f"/tmp/trace/acrn_trace_{c}")))
-              for c in (0, 4, 5)}
-        assert {(c, e, f & ~SCHED_PREEMPTED) for c, e, f in pk[0]} == {(0, 0, 0)}, pk[0]
-        assert {(c, e, f & ~SCHED_PREEMPTED) for c, e, f in pk[5]} <= {(5, 2, 0)} and \
-            {(c, e, f & ~SCHED_PREEMPTED) for c, e, f in pk[4]} <= {(4, 2, 1)}, pk
+              for c in (0, 2, 3)}
+        assert {(c, e, f & ~SCHED_PREEMPTED) for c, e, f in pk[0]} == {(0, 0, 0), (0, 1, 0)}, pk[0]
+        assert {(c, e, f & ~SCHED_PREEMPTED) for c, e, f in pk[3]} <= {(3, 2, 0)} and \
+            {(c, e, f & ~SCHED_PREEMPTED) for c, e, f in pk[2]} <= {(2, 2, 1)}, pk
         print("vCPU affinity: control pCPU0 in 2 s: " +
               ", ".join(f"vm{e} vcpu 0x{f:x} x{n}" for (_, e, f), n in sorted(pk[0].items())), flush=True)
         print("HSM trace " + ", ".join(f"pCPU{c} {n}" for c, n in took) +
@@ -589,7 +589,7 @@ def run(log, vmx=False):
                          r"ramdisk \d+ bytes$", dm, re.M), dm
         assert "dm: vm2 powered off" in dm and "dm: vm2 destroyed" in dm, dm
         assert dm.startswith("rc=0\n"), dm
-        assert re.findall(r"^dm: vm2 affinity .*$", dm, re.M) == ["dm: vm2 affinity 5,4"], dm
+        assert re.findall(r"^dm: vm2 affinity .*$", dm, re.M) == ["dm: vm2 affinity 3,2"], dm
         # On x86: VM2's power-off message reached a log buffer with
         # ACRN's prefix, and every reader stopped cleanly on SIGTERM.
         err = cmd(q, "busybox killall -TERM hyper-trace; while busybox pidof hyper-trace > /dev/null; "
@@ -600,7 +600,7 @@ def run(log, vmx=False):
         off = re.search(r"^\[(\d+)us\]\[cpu=(\d+)\]\[sev=5\]\[seq=(\d+)\]:"
                         rf"\[hv\] {name}: VM2 power-off \(S5\) - stopping all vCPUs$",
                         cmd(q, "busybox grep -h 'VM2 power-off' /tmp/hvlog/acrn_hvlog_*"), re.M)
-        assert off is not None and int(off.group(2)) in (4, 5), err    # VM2's pCPUs
+        assert off is not None and int(off.group(2)) in (2, 3), err    # VM2's pCPUs
         print(f"HSM log {off.group(0)}", flush=True)
         # at least the two reads. No BAR2 access reached the
         # DM; it followed every decode change and BAR2 is mapped at the end;
@@ -788,19 +788,19 @@ def run(log, vmx=False):
               f"read 0 then VM0's rising edge reached VM2 as an interrupt (value 1); lines 0 and 2 "
               f"refused in VM2, free in VM0; {counts[2][4:]}", flush=True)
         # As on arm64: --rtvm with an emulated device is refused
-        # before the DM opens the HSM. Then VM2 real-time on pCPUs 5 and 4
+        # before the DM opens the HSM. Then VM2 real-time on pCPUs 3 and 2
         # with no device of the DM's -- a static VM's tables and line (no
         # PCI0, pci=off), no io_req client. A collector holds its pCPUs'
         # trace buffers (the earlier VM2s' records drained) to its shell.
-        ref = cmd(q, "hyper-dm --vmid 2 --kernel /guest/bzImage --vcon --cpu_affinity 5,4 --rtvm; "
+        ref = cmd(q, "hyper-dm --vmid 2 --kernel /guest/bzImage --vcon --cpu_affinity 3,2 --rtvm; "
                      "echo rc=$?").splitlines()
         assert ref == ["dm: vm2 real-time: --vcon refused, the device model would emulate it",
                        "rc=1"], ref
-        cmd(q, "busybox mkdir -p /tmp/drain /tmp/sched && hyper-trace 1 /tmp/drain /dev/acrn_trace_4 "
-               "/dev/acrn_trace_5 > /dev/null 2>&1; "
-               "(hyper-trace 0 /tmp/sched /dev/acrn_trace_4 /dev/acrn_trace_5 > /tmp/sched.err 2>&1 &)")
+        cmd(q, "busybox mkdir -p /tmp/drain /tmp/sched && hyper-trace 1 /tmp/drain /dev/acrn_trace_2 "
+               "/dev/acrn_trace_3 > /dev/null 2>&1; "
+               "(hyper-trace 0 /tmp/sched /dev/acrn_trace_2 /dev/acrn_trace_3 > /tmp/sched.err 2>&1 &)")
         cmd(q, "hyper-dm --vmid 2 --kernel /guest/bzImage --ramdisk /guest/initramfs.cpio.gz "
-               "--cpu_affinity 5,4 --rtvm > /tmp/dm3.log 2>&1 & echo $! > /tmp/dm3.pid")
+               "--cpu_affinity 3,2 --rtvm > /tmp/dm3.log 2>&1 & echo $! > /tmp/dm3.pid")
         q.wait(r"\[vm2\] x86 guest up: 2 cpu", 120)
         q.focus(2)
         prompt(q)
@@ -812,21 +812,21 @@ def run(log, vmx=False):
         # not orphans: the pkill below waits for them.
         cmd(q, "for c in 1 2; do busybox taskset $c sh -c 'while :; do :; done' & done")
         q.focus(0)
-        # every pick on pCPUs 4-5 since before VM2 existed was
+        # every pick on pCPUs 2-3 since before VM2 existed was
         # VM2's own vCPU of that pCPU, none after a preemption; then fixed.
         st = cmd(q, "busybox pkill -TERM -f 'hyper-trace 0 /tmp/sched'; "
                     "while busybox pgrep -f 'hyper-trace 0 /tmp/sched' > /dev/null; do busybox sleep 1; done; "
                     "cat /tmp/sched.err")
         st = sorted(re.findall(r"^hyper-trace: acrn_trace_(\d+): (\d+) entries, found full 0 times$",
                                st, re.M))
-        assert [c for c, _ in st] == ["4", "5"], st
+        assert [c for c, _ in st] == ["2", "3"], st
         rt = {c: sched_picks(cmd(q, SCHED_PICKS.format(bb="busybox ", f=f"/tmp/sched/acrn_trace_{c}")))
-              for c in (4, 5)}
-        assert set(rt[5]) == {(5, 2, 0)} and set(rt[4]) == {(4, 2, 1)}, rt
-        late = cmd(q, "/hsm_test 0 affinity 2 4,5").strip()
-        assert late == "HSM: vm0 affinity 4,5=-22", late
-        print(f"real-time VM2 up; picks on pCPU5 only vm2 vCPU0 ({rt[5][(5, 2, 0)]}), "
-              f"on pCPU4 only vm2 vCPU1 ({rt[4][(4, 2, 1)]}), none preempted, in "
+              for c in (2, 3)}
+        assert set(rt[3]) == {(3, 2, 0)} and set(rt[2]) == {(2, 2, 1)}, rt
+        late = cmd(q, "/hsm_test 0 affinity 2 2,3").strip()
+        assert late == "HSM: vm0 affinity 2,3=-22", late
+        print(f"real-time VM2 up; picks on pCPU3 only vm2 vCPU0 ({rt[3][(3, 2, 0)]}), "
+              f"on pCPU2 only vm2 vCPU1 ({rt[2][(2, 2, 1)]}), none preempted, in "
               f"{', '.join(f'pCPU{c} {n}' for c, n in st)} entries; refusals "
               f"{' '.join(aff[2].split()[3:8])}, {aff[0].split()[-1]} before create, "
               f"{aff[3].split()[-1]} static, {late.split()[-1]} started", flush=True)
@@ -839,14 +839,14 @@ def run(log, vmx=False):
         # Drained first: the spins refill the rings in the seconds since the
         # collector stopped, and the window must start on empty ones.
         win = cmd(q, "busybox mkdir -p /tmp/rt /tmp/drain2 && "
-                     "hyper-trace 1 /tmp/drain2 /dev/acrn_trace_4 /dev/acrn_trace_5 2>/dev/null; "
-                     "hyper-trace 2 /tmp/rt /dev/acrn_trace_4 /dev/acrn_trace_5 2>&1", 60)
+                     "hyper-trace 1 /tmp/drain2 /dev/acrn_trace_2 /dev/acrn_trace_3 2>/dev/null; "
+                     "hyper-trace 2 /tmp/rt /dev/acrn_trace_2 /dev/acrn_trace_3 2>&1", 60)
         got = dict(re.findall(r"^hyper-trace: acrn_trace_(\d+): (\d+) entries, found full 0 times$",
                               win, re.M))
-        assert sorted(got) == ["4", "5"] and all(int(n) >= 64 for n in got.values()), win
+        assert sorted(got) == ["2", "3"] and all(int(n) >= 64 for n in got.values()), win
         pk = {c: sched_picks(cmd(q, SCHED_PICKS.format(bb="busybox ", f=f"/tmp/rt/acrn_trace_{c}")))
-              for c in (4, 5)}
-        assert set(pk[5]) <= {(5, 2, 0)} and set(pk[4]) <= {(4, 2, 1)}, pk
+              for c in (2, 3)}
+        assert set(pk[3]) <= {(3, 2, 0)} and set(pk[2]) <= {(2, 2, 1)}, pk
         q.focus(2)
         t0 = loc_counts(cmd(q, "busybox grep LOC /proc/interrupts"))
         t1 = loc_counts(cmd(q, "busybox sleep 2; busybox grep LOC /proc/interrupts"))
@@ -859,7 +859,7 @@ def run(log, vmx=False):
                      "wait $(cat /tmp/dm3.pid); echo rc=$?; cat /tmp/dm3.log", 30).splitlines()
         assert len(dm3) == 5 and dm3[0] == "rc=0" and \
             re.fullmatch(r"dm: vm2 created, 128 MB at 0x0", dm3[1]) and \
-            dm3[2] == "dm: vm2 affinity 5,4, real-time" and dm3[3].startswith("dm: vm2 started, kernel ") and \
+            dm3[2] == "dm: vm2 affinity 3,2, real-time" and dm3[3].startswith("dm: vm2 started, kernel ") and \
             dm3[4] == "dm: vm2 real-time, left running", dm3
         q.focus(2)
         prompt(q)
@@ -875,8 +875,8 @@ def run(log, vmx=False):
                 .splitlines() if l.startswith("HSM: ")]
         assert gone == ["HSM: vm0 pause rc 0", "HSM: vm0 destroy rc 0"], gone
         print(f"--rtvm with --vcon refused; real-time VM2 with pci=off and no PCI0; "
-              f"its DM stopped: pCPU4 {got['4']}, pCPU5 {got['5']} trace entries in 2 s, picks "
-              f"{sum(pk[4].values())}/{sum(pk[5].values())} its own, none preempted, LOC "
+              f"its DM stopped: pCPU2 {got['2']}, pCPU3 {got['3']} trace entries in 2 s, picks "
+              f"{sum(pk[2].values())}/{sum(pk[3].values())} its own, none preempted, LOC "
               f"{t0} -> {t1}; SIGTERM: {dm3[4][4:]}, LOC -> {t2}; powered off, paused and "
               f"destroyed by the Service VM", flush=True)
         mark = len(q.transcript)

@@ -863,14 +863,19 @@ $(BUILD_DIR)/host/x86_boot_test: tests/host/x86_boot_test.c \
 	$(HOST_CC) $(HOST_TEST_CFLAGS) -o $@ tests/host/x86_boot_test.c \
 	    hypervisor/arch/x86/guest/x86_boot.c
 
-# the DM's x86 guest layout against the hypervisor's values.
+# the DM's x86 guest layout against the hypervisor's values, and the
+# Linux profile's pCPUs on the board's NR_CPUS (its board.mk).
 $(BUILD_DIR)/host/x86_guest_layout_test: tests/host/x86_guest_layout_test.c \
     hypervisor/arch/x86/guest/x86_boot.c hypervisor/arch/x86/guest/x86_boot.h \
     devicemodel/arch/x86/guest_layout.h hypervisor/arch/x86/board/qemu_pc/board.h \
+    hypervisor/arch/x86/board/qemu_pc/board.mk hypervisor/common/vm/vm_configs.c \
+    hypervisor/include/vm_config.h \
     hypervisor/arch/x86/common/vioapic.h hypervisor/include/io_req.h tests/host/host_test.h
 	@mkdir -p $(dir $@)
-	$(HOST_CC) $(HOST_TEST_CFLAGS) -o $@ tests/host/x86_guest_layout_test.c \
-	    hypervisor/arch/x86/guest/x86_boot.c
+	$(HOST_CC) $(HOST_TEST_CFLAGS) -Ihypervisor/arch/x86/include -Ihypervisor/arch/x86/board/qemu_pc \
+	    -DCONFIG_NR_CPUS=$(shell sed -n 's/^board-nr-cpus := //p' hypervisor/arch/x86/board/qemu_pc/board.mk) \
+	    -DCONFIG_NR_VMS=3 -DCONFIG_DEBUG_UART=1 -o $@ tests/host/x86_guest_layout_test.c \
+	    hypervisor/arch/x86/guest/x86_boot.c hypervisor/common/vm/vm_configs.c
 
 $(BUILD_DIR)/host/instr_emul_test: tests/host/instr_emul_test.c \
     hypervisor/arch/x86/common/instr_emul.c hypervisor/arch/x86/common/instr_emul.h \

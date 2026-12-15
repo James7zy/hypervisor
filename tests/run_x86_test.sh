@@ -33,7 +33,7 @@ for l in ${X86_GUEST_LOADERS:-}; do
 done
 run() {
     timeout "$secs" qemu-system-x86_64 -accel ${X86_TEST_ACCEL:-tcg} -M ${X86_TEST_MACHINE:-pc} \
-        -cpu ${X86_TEST_CPU:-qemu64,+svm,+npt,-hypervisor,+xsave,+smep,+smap} -m ${X86_TEST_MEM:-2G} -smp 6 \
+        -cpu ${X86_TEST_CPU:-qemu64,+svm,+npt,-hypervisor,+xsave,+smep,+smap} -m ${X86_TEST_MEM:-2G} -smp 4 \
         -nodefaults -no-reboot -display none -serial stdio ${X86_TEST_DEVICES:-} $loaders -kernel "$img" 2>&1
 }
 if [ -n "${X86_TEST_INPUT:-}" ]; then

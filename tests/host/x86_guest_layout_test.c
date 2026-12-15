@@ -7,6 +7,8 @@
 #include "../../hypervisor/arch/x86/common/vioapic.h"
 #include "../../hypervisor/arch/x86/board/qemu_pc/board.h"
 #include "../../hypervisor/include/io_req.h"
+#include "../../hypervisor/include/percpu.h"
+#include "../../hypervisor/include/vm_config.h"
 #include "../../devicemodel/arch/x86/guest_layout.h"
 #include "host_test.h"
 
@@ -125,12 +127,32 @@ static void e820(void)
     TEST_ASSERT(x86_boot_build(ram, &c) == -2);
 }
 
+/* The Linux profile's pCPUs, arm64's 2x2-on-2: VM1 shares VM0's
+ * pCPU0/1, the post-launched VM2 has 2/3, and every pCPU the board
+ * brings up runs a vCPU (an idle one has an empty trace buffer, which the
+ * x86 Linux gate refuses). */
+static void pcpus(void)
+{
+    static const u8 want[NR_VMS][2] = { {0, 1}, {0, 1}, {2, 3} };
+    u32 used = 0;
+
+    for (u32 i = 0; i < NR_VMS; i++) {
+        TEST_ASSERT(vm_configs[i].nr_vcpus == 2);
+        for (u32 c = 0; c < vm_configs[i].nr_vcpus; c++) {
+            TEST_ASSERT(vm_configs[i].vcpu_pcpu[c] == want[i][c] && vm_configs[i].vcpu_pcpu[c] < NR_CPUS);
+            used |= 1U << vm_configs[i].vcpu_pcpu[c];
+        }
+    }
+    TEST_ASSERT(used == (1U << NR_CPUS) - 1U);
+}
+
 int main(void)
 {
     ram = calloc(1, GUEST_RAM_MAX);
     if (ram == NULL)
         return 1;
     same_as_hypervisor();
+    pcpus();
     regions();
     e820();
     free(ram);
