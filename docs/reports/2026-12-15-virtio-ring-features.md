@@ -163,4 +163,4 @@ head 4ec702d8 make X86=vmx test-x86-dm rc=0 time=57s
 - ~~**其他设备**：console 和 input 仍以“每次补缓冲都通知”为前提，不提供这两位。~~ 已解决，见[input / console 报告](2026-12-15-virtio-input-console-ring.md)；gpio、rng、i2c、vsock 的 event 队列仍不提供。
 - **队列深度 256 没有重新评估**。
 - **没有吞吐和真机数字**：只有 TCG 上的计数。
-- **畸形链后的旧 avail_event**：见审查第一条（`shortcut:`）。
+- ~~**畸形链后的旧 avail_event**：见审查第一条（`shortcut:`）。~~ 已解决：环处理拒绝的链让设备进入 NEEDS_RESET，见[坏链报告](2026-12-15-virtio-broken-chain-needs-reset.md)。

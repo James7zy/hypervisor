@@ -130,7 +130,7 @@
 > **DM-021 修订（2026-12-04）**：DM 有了 virtio-i2c 后端（`--vi2c BUS:ADDR[:ADDR...]`，与 `--kernel` 一起）。代码 vendor 自 ACRN 的
 > `virtio_i2c.c`（`third_party/acrn/devicemodel/virtio_i2c.c`，`NOTICE` 登记 14d244b99），去掉请求线程、ACPI 与多总线：DM 打开 Service VM 的
 > `/dev/i2c-BUS`（必须是 plain I2C；允许的地址被 Service VM 驱动占着就拒绝启动），在 `qnotify` 里对每个请求做一次 `I2C_RDWR`。允许表只收
-> `0x08`–`0x77`；不在表里的地址回 `VIRTIO_I2C_MSG_ERR`、不碰适配器；描述符链严格校验，不合格整条拒绝（used 0，不写状态）；`FAIL_NEXT` 按规范
+> `0x08`–`0x77`；不在表里的地址回 `VIRTIO_I2C_MSG_ERR`、不碰适配器；描述符链严格校验，不合格整条拒绝（used 0，不写状态；环处理拒绝的链——超过 3 段、缓冲在 RAM 外——2026-12-15 起让设备进入 `DEVICE_NEEDS_RESET`，见[报告](../../reports/2026-12-15-virtio-broken-chain-needs-reset.md)）；`FAIL_NEXT` 按规范
 > 传给组内下一个请求。都有计数，退出时打印。走 io_req，不开 eventfd。arm64 的 gate 里是线 102、`virtio_mmio@b000a00`（virtio-input 之后）；x86 走 virtio-pci（只编过）。
 > gate 内核加 `I2C=m`、`I2C_CHARDEV=m`、`I2C_VIRTIO=m`，Image 不变（`i2c-boardinfo.o` 链进 `i2c-core.ko`）；Service VM 的后备适配器是树外测试模块
 > `guest/i2c_regchip/`。见 [spec](../../superpowers/specs/2026-12-04-dm021-virtio-i2c-design.md)。
