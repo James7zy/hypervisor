@@ -75,6 +75,10 @@ sequenceDiagram
   > 子树里有一个下行端口没有 ACS，整个子树就是一个组。`iommu_assign_group` 拒绝组里已有别的 VM 的设备，`pt_check` 拒绝组里有被 VM
   > 直接访问（`dev_win`）的设备。多功能设备的兄弟功能仍不检查。见
   > [spec](../superpowers/specs/2026-12-10-hv064-arm-switch-pt.md)。
+  > **2026-12-16 修订（x86，AMD-Vi）**：x86 的直通要求功能自己单独成组（`pci_pt_group` 的 lo == hi），否则 `ETOPO`：交换机后面的功能
+  > 拒绝，不按组分配（shortcut，等 x86 板子把设备放在交换机后面再做）。x86 的扫描读不到 ACS（`pci_scan(false)`，CF8 够不到扩展配置空间），
+  > 所以今天任何交换机后面的功能都被拒绝；要支持带 ACS 的交换机先要有 ECAM。root port 直接下挂的功能可以直通。见
+  > [报告](../reports/2026-12-16-amd-bridge-pt.md)。
 - 表 8 项、线性扫描，与 `ptdev` 相同的取舍；一块板直通的设备多了再按请求方编号索引。
 - 不启用 ATS / PRI / PASID：设备不自带地址缓存，所以不需要设备侧 IOTLB 失效（AMD-Vi 的 `INVALIDATE_IOTLB_PAGES`）。以后启用 ATS 时，
   `unmap_all` 与 `detach` 要加上它。

@@ -132,7 +132,7 @@ QEMU 一侧（`target/i386/tcg/sysemu/svm_helper.c`），补丁在 `hv-artifacts
              break;
 ```
 
-gate 用的 QEMU 必须同时带 H-260 的 `cpu_clear_ignne` 修复和这一行。两处都打好的二进制在
+gate 用的 QEMU 必须同时带 H-260 的 `cpu_clear_ignne` 修复和这一行（2026-12-16 起还要带 amd-iommu 过时总线号的修复，见 [2026-12-16-qemu-amdvi-stale-bus-num.md](2026-12-16-qemu-amdvi-stale-bus-num.md)；现在三个补丁与二进制都在 `hv-artifacts/qemu-ignne-fix/`）。两处都打好的二进制在
 `hv-artifacts/h317/qemu-system-x86_64.fixed`，包装脚本在 `hv-artifacts/h317/bin-fixed/`，
 用法与 `qemu-ignne-fix/bin` 相同（放在 `PATH` 最前面）。
 

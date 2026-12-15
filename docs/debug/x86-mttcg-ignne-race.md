@@ -83,7 +83,7 @@ QEMU 侧的修复（`target/i386/tcg/sysemu/fpu_helper.c`）：
 
 ## 解除（2026-12-16）
 
-- **条件已满足**：D 上 gate 容器的 `/opt/qemu` 是 9.2.4 加上本文的 IGNNE 修复和 EVENTINJ 修复（[2026-12-04-x86-vmrun-intr-redeliver.md](2026-12-04-x86-vmrun-intr-redeliver.md)），所有 QEMU 门禁都在 D 上跑。
+- **条件已满足**：D 上 gate 容器的 `/opt/qemu` 是 9.2.4 加上本文的 IGNNE 修复和 EVENTINJ 修复（[2026-12-04-x86-vmrun-intr-redeliver.md](2026-12-04-x86-vmrun-intr-redeliver.md)；2026-12-16 起还有 amd-iommu 过时总线号的修复，见 [2026-12-16-qemu-amdvi-stale-bus-num.md](2026-12-16-qemu-amdvi-stale-bus-num.md)），所有 QEMU 门禁都在 D 上跑。
 - **改动**：VM1 回到 {0, 1}，与 VM0 共用；VM2 回到 {2, 3}；`board-nr-cpus` 从 6 缩回 4，`-smp 4`。缩回是必需的：pCPU4/5 上不会有 vCPU，也就没有 trace 记录，而 x86 Linux 门禁要求每个 pCPU 至少 64 条。
 - **验收**：在 D 上 `test-x86-linux` SVM 3/3、VMX 3/3，没有三重故障，也没有 SVM 退出 0x7f；`test-x86-dm` SVM 2/2、VMX 1/1。见[报告](../reports/2026-12-16-x86-shared-pcpu.md)。
 - **stock QEMU 仍有竞争**：本机 `/usr/local/bin` 的 stock 9.2 没有修复，作为本机回退路径跑 x86 Linux 门禁时，共用 pCPU 仍会三重故障（按根因判断，本次没有在 stock QEMU 上重跑）。换掉它、向上游报告，仍由用户决定。
