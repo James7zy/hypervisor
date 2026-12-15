@@ -50,9 +50,12 @@ void virtio_set_status(struct virtio_base *base, uint8_t status)
             virtio_reset_dev(base);
         return;
     }
-    /* 2.1.2: only the device sets NEEDS_RESET, and only a reset clears it. */
+    /* 2.1.2: only the device sets NEEDS_RESET, and only a reset clears it.
+     * An accepted FEATURES_OK likewise stays until a reset, so the features
+     * it checked cannot be rewritten under a live device. */
     status = (uint8_t)((status & ~VIRTIO_CONFIG_S_NEEDS_RESET) |
-                       (base->status & VIRTIO_CONFIG_S_NEEDS_RESET));
+                       (base->status & (VIRTIO_CONFIG_S_NEEDS_RESET |
+                                        VIRTIO_CONFIG_S_FEATURES_OK)));
     if ((status & VIRTIO_CONFIG_S_FEATURES_OK) &&
         !(base->status & VIRTIO_CONFIG_S_FEATURES_OK)) {
         uint64_t caps = base->negotiated_caps;
@@ -69,6 +72,10 @@ void virtio_set_status(struct virtio_base *base, uint8_t status)
                 base->vops->apply_features(base, caps);
         }
     }
+    /* 3.1.1: DRIVER_OK only after FEATURES_OK was taken, so every path
+     * gated on DRIVER_OK runs on features the device checked. */
+    if (!(status & VIRTIO_CONFIG_S_FEATURES_OK))
+        status &= (uint8_t)~VIRTIO_CONFIG_S_DRIVER_OK;
     base->status = status;
     /* a device that needs a reset does not retry its start before it */
     if (base->vops->set_status != NULL && !(status & VIRTIO_CONFIG_S_NEEDS_RESET))

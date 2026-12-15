@@ -109,7 +109,8 @@ void virtio_reset_dev(struct virtio_base *base);
  * ignored after that. */
 void virtio_set_driver_features(struct virtio_base *base, uint64_t caps);
 /* Driver writes status. 0 resets. FEATURES_OK is kept only if the driver's
- * features are a subset of the offer and include VERSION_1. NEEDS_RESET is
+ * features are a subset of the offer and include VERSION_1, and once kept
+ * it stays until a reset; DRIVER_OK only with FEATURES_OK. NEEDS_RESET is
  * the device's: a driver-written one is dropped, the device's kept, and
  * while it is set the backend's set_status is not called. */
 void virtio_set_status(struct virtio_base *base, uint8_t status);
