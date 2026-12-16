@@ -89,7 +89,7 @@ head 05ee8ae5 make X86=vmx test-x86-linux rc=0 time=113s [D-ok on-D-s0]
 behind a root port: real-time VM2 --pt 0x100 (edu at 1:0.0, port 0:8.0), /init in 8 s; seen at 0:8.0 (lspci), BAR0 0xfe600000 (GPA = HPA); DMA through its RAM ok, 0x41000000 blocked, 4 MSIs remapped through its AMD-Vi interrupt table; INTx refused, MSI only; quiesced at the destroy
 ```
 
-  - vmx 按设计跳过这一轮（VT-d 后面的 root port 留给下一片）。
+  - vmx 按设计跳过这一轮（VT-d 后面的 root port 留给下一片，已在 [VT-d 报告](2026-12-16-vtd-bridge-pt.md) 补上）。
   - `test-x86-linux` 的计数与上一片相同：svm `io_req 2323 / hsm 2462`，vmx `2307 / 2446`。
 
 ### 关卡② 证据
@@ -124,7 +124,7 @@ head 05ee8ae5 make X86=vmx test-x86-dm rc=0 time=82s [D-ok on-D-s0]
     - minor：`vm_x86.c` 没有测试 → 新增 `vm_x86_pt_test`；
     - minor：看门狗的槽位可能被 vBDF 占用 → 拒绝；
     - minor：`pci_pt_vbdf` 的可见性限制 → 写进文档（见“设计”）；
-    - minor：VT-d 下的 root port 没有测试 → 下一片；
+    - minor：VT-d 下的 root port 没有测试 → 下一片（已做，见 [VT-d 报告](2026-12-16-vtd-bridge-pt.md)）；
     - 另有几个 nit。
 - **第 2 轮 PASS**：对 `vm_x86.c` 的变异抓到 7 / 9。存活的 2 个在静态路径（`x86_vm_pt_assign`）上，今天静态直通表都在总线 0，无害，接受为缺口。另指出 x86 记不到 ACS（见“设计”）。
 
@@ -137,7 +137,7 @@ head 05ee8ae5 make X86=vmx test-x86-dm rc=0 time=82s [D-ok on-D-s0]
 - **交换机后面的功能一律拒绝**：x86 记不到 ACS（没有 ECAM，CF8 够不到扩展能力），也不做组分配。
 - **只用 MSI**：桥后功能的 INTx（IOAPIC swizzle）没有做。
 - **root port 的 Bus Master 不由 hypervisor 打开**（shortcut）。
-- **VT-d 下的桥后直通没有测试**（下一片）。
+- ~~**VT-d 下的桥后直通没有测试**（下一片）。~~ 已解决，见 [VT-d 报告](2026-12-16-vtd-bridge-pt.md)。
 - **静态路径的 2 个存活变异**（`x86_vm_pt_assign`）：静态表今天只有总线 0。
 - **vBDF 的可见性限制**：单独的非 0 号功能看不到；多功能 root port 下每个 VM 只能拿一个。
 - **gate QEMU 的第三个补丁没有报给上游**，本机 `/usr/local/bin` 的 stock QEMU 仍有这个缺陷（用户决定）。

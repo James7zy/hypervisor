@@ -25,7 +25,7 @@ HV-276 的 ARM 列已经做完（根端口、交换芯片、INTx、SR-IOV 拆到
 
 ## 不做
 
-- Intel VT-d 多跳路径：下一片做；
+- ~~Intel VT-d 多跳路径：下一片做；~~ 已解决，见 [VT-d spec](2026-12-16-vtd-bridge-pt.md)；
 - 交换芯片：x86 上先只做根端口；
 - 热插拔、ATS/PRI；
 - SR-IOV：HV-290。

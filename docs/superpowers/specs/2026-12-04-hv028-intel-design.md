@@ -59,6 +59,7 @@ QEMU 9.2 的 q35 DMAR **不置 INCLUDE_PCI_ALL**，而是逐个列出 device sco
 
 - `vtd_dmar_parse` 只接受一个 DRHD（段 0），记下 INCLUDE_PCI_ALL 或它的 PCI scope（type 1 功能、type 2 桥及其下所有总线）；
   第二个 DRHD、多跳路径、超过 32 项都拒绝（不启用 VT-d，没有直通）。
+  > **2026-12-16 修订**：多跳路径不再拒绝，按 VT-d 8.3.1 逐跳读桥解析；解析不了的功能或桥 scope 跳过，见 [VT-d 根端口 spec](2026-12-16-vtd-bridge-pt.md)。
 - 初始化时检查 `pci_scan` 找到的每个功能：除了 `pci_pt_hyp` 的（桥、IOMMU，永远不会分给 guest），都必须在 scope 内，
   否则整个单元不启用。这样 `iommu_arch_present` 为真时，“没接上的请求方都被挡住”对所有可能被 guest 拥有的设备成立，
   包括 DM 拉起的 VM 只记归属的设备。
@@ -248,7 +249,7 @@ gpa=0xfe700000`（最高 BAR 之外停 vCPU）；`done VM0 (x1=0xffffffff)`（pt
 ## 已知缺口
 
 - ~~**MSI 不受限（D7）**：没有中断重映射，guest 拥有的设备可以发任意中断。~~ 已由 HV-028/Intel-IR 关闭。
-- 只支持一个 DRHD、一跳 scope 路径、4 级表、2 MB 叶子、QI；不满足的单元整体不启用（fail-closed）。典型客户端平台有核显单元
+- 只支持一个 DRHD、一跳 scope 路径（2026-12-16 起支持多跳，见 [VT-d 根端口 spec](2026-12-16-vtd-bridge-pt.md)）、4 级表、2 MB 叶子、QI；不满足的单元整体不启用（fail-closed）。典型客户端平台有核显单元
   + INCLUDE_PCI_ALL 单元两个 DRHD，在这里不能直通。
 - 没有 SNP（ECAP.SC）：设备的 no-snoop DMA 对 guest 不一致，不影响隔离。
 - RMRR 不处理。fault 记录只轮询，溢出只报一次。

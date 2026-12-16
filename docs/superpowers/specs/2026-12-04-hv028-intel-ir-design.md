@@ -58,7 +58,7 @@ ADR-0043 要求“分给 VM 的设备不能发 MSI”。VT-d 上设备对 0xFEEx
   屏蔽位，bit 48 = 1，handle 14:0 在 63:49，handle 15 在 bit 11，10:8 为 0。
 - 写 IRTE 先写高 64 位（SID、SVT），再写低 64 位（P、向量、目标），clflush，全局 IEC 失效 + wait。
 
-DMAR 解析因此要记下 I/O APIC scope：个数与源 ID（一跳路径，与 PCI scope 同样的 shortcut）。`unit_ok` 要求恰好一个
+DMAR 解析因此要记下 I/O APIC scope：个数与源 ID（一跳路径，与 PCI scope 同样的 shortcut；2026-12-16 起多跳也解析，解析不了就拒绝整张表，见 [VT-d 根端口 spec](2026-12-16-vtd-bridge-pt.md)）。`unit_ok` 要求恰好一个
 I/O APIC scope（`shortcut:`：认定它就是 `ioapic.c` 用的 MADT 第一个 I/O APIC；板子有多个时，按 enumeration ID 与 MADT 的
 I/O APIC ID 匹配）。
 
