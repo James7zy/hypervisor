@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
 /* the x86 MADT parser and root-table walk; the FADT's PM1
- * control ports and the DSDT's \_S5. */
+ * control ports and the DSDT's \_S5; the MCFG's ECAM window. */
 #include <stdio.h>
 #include <string.h>
 #include "host_test.h"
@@ -220,6 +220,68 @@ static void s5_checks(void)
     }
 }
 
+/* An MCFG of `n` entries { base, segment, start bus, end bus }, its
+ * length `len` (0: as the entries make it). */
+static u8 mcfg[128];
+
+static void mcfg_make(const u64 (*e)[4], u32 n, u32 len)
+{
+    memset(mcfg, 0, sizeof(mcfg));
+    memcpy(mcfg, "MCFG", 4);
+    for (u32 i = 0; i < n; i++) {
+        put64(mcfg + 44 + 16 * i, e[i][0]);
+        mcfg[44 + 16 * i + 8] = (u8)e[i][1];
+        mcfg[44 + 16 * i + 9] = (u8)(e[i][1] >> 8);
+        mcfg[44 + 16 * i + 10] = (u8)e[i][2];
+        mcfg[44 + 16 * i + 11] = (u8)e[i][3];
+    }
+    len = len != 0U ? len : 44 + 16 * n;
+    put32(mcfg + 4, len);
+    fix_sum(mcfg, len);
+}
+
+static void mcfg_checks(void)
+{
+    static const u64 q35[1][4] = { { 0xB0000000U, 0, 0, 255 } };
+    static const u64 two[2][4] = { { 0xC0000000U, 1, 0, 255 }, { 0xE0000000U, 0, 0, 63 } };
+    static const u64 twice[2][4] = { { 0xB0000000U, 0, 0, 127 }, { 0xE0000000U, 0, 128, 255 } };
+    static const u64 seg1[1][4] = { { 0xB0000000U, 0x100, 0, 255 } };
+    static const u64 flip[1][4] = { { 0xB0000000U, 0, 9, 8 } };
+    struct acpi_mcfg c = { 0, 0, 0 };
+
+    /* QEMU q35: one window, bus 0's address, buses 0-255 */
+    mcfg_make(q35, 1, 0);
+    TEST_ASSERT(acpi_mcfg_parse(mcfg, &c) == 0 && c.base == 0xB0000000U && c.bus_lo == 0U &&
+                c.bus_hi == 255U);
+    /* another segment's entry is skipped for segment 0's */
+    mcfg_make(two, 2, 0);
+    TEST_ASSERT(acpi_mcfg_parse(mcfg, &c) == 0 && c.base == 0xE0000000U && c.bus_hi == 63U);
+    /* two for segment 0: the first */
+    mcfg_make(twice, 2, 0);
+    TEST_ASSERT(acpi_mcfg_parse(mcfg, &c) == 0 && c.base == 0xB0000000U && c.bus_lo == 0U &&
+                c.bus_hi == 127U);
+    /* none for segment 0 (segment 0x100 is not 0), buses backwards, no entry */
+    mcfg_make(seg1, 1, 0);
+    TEST_ASSERT(acpi_mcfg_parse(mcfg, &c) == -1);
+    mcfg_make(flip, 1, 0);
+    TEST_ASSERT(acpi_mcfg_parse(mcfg, &c) == -1);
+    mcfg_make(q35, 0, 0);
+    TEST_ASSERT(acpi_mcfg_parse(mcfg, &c) == -1);
+    /* malformed: half an entry, shorter than its header, bad checksum,
+     * another table */
+    mcfg_make(q35, 1, 44 + 8);
+    TEST_ASSERT(acpi_mcfg_parse(mcfg, &c) == -1);
+    mcfg_make(q35, 1, 40);
+    TEST_ASSERT(acpi_mcfg_parse(mcfg, &c) == -1);
+    mcfg_make(q35, 1, 0);
+    mcfg[50]++;
+    TEST_ASSERT(acpi_mcfg_parse(mcfg, &c) == -1);
+    mcfg_make(q35, 1, 0);
+    memcpy(mcfg, "MCFH", 4);
+    fix_sum(mcfg, 60);
+    TEST_ASSERT(acpi_mcfg_parse(mcfg, &c) == -1);
+}
+
 int main(void)
 {
     u8 ids[4];
@@ -287,6 +349,7 @@ int main(void)
 
     fadt_checks();
     s5_checks();
+    mcfg_checks();
 
     printf("acpi_test: %d checks, %d failures\n", tests_run, tests_failed);
     return tests_failed ? 1 : 0;

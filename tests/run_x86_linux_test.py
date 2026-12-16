@@ -125,10 +125,15 @@ def self_test():
 # test-x86's.
 # MSI-X: and an e1000e at 0:7.0 for its MSI-X vectors (no option ROM).
 # A second edu behind a PCIe root port at 0:8.0 (bus 1 by the firmware).
+# An igb (SR-IOV, 8 VFs) behind a root port at 0:9.0 (bus 2), the
+# hypervisor's own and no VM's: its capability is in the extended space,
+# read through the MCFG's ECAM.
 PT_MACHINE = ["-M", "q35", "-m", "2560M", "-device", "amd-iommu,pt=off,intremap=on",
               "-device", "edu,addr=6,dma_mask=0xffffffff", "-device", "e1000e,addr=7,romfile=",
               "-device", "pcie-root-port,id=rp8,addr=8,chassis=8",
-              "-device", "edu,bus=rp8,dma_mask=0xffffffff"]
+              "-device", "edu,bus=rp8,dma_mask=0xffffffff",
+              "-device", "pcie-root-port,id=rp9,addr=9,chassis=9",
+              "-device", "igb,bus=rp9,romfile="]
 # intremap=on needs QEMU's I/O APIC in user space under KVM.
 VTD = {"q35": "q35,kernel-irqchip=split",
        "amd-iommu,pt=off,intremap=on": "intel-iommu,aw-bits=48,intremap=on"}
@@ -326,6 +331,8 @@ def run(log, vmx=False):
     q = Qemu(log, qemu_argv(vmx=vmx), dict(os.environ))
     try:
         q.wait(r"^\[hv\] vuart: .* registered\n", 30)
+        # pc: no MCFG, so no extended configuration space
+        assert "x86: PCI ECAM: none (no MCFG)" in q.transcript, "no ECAM line"
         topology(q, "on")
         ver = check_vm(q, 0)
         check_vm(q, 1, ver)              # the same ABI version word in both

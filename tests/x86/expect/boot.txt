@@ -4,6 +4,7 @@ x86: #UD self-test ok
 kHz (divide 16)
 x86: LAPIC timer self-test ok
 x86: ACPI MADT: 4 CPUs
+x86: PCI ECAM: none (no MCFG), configuration space below 0x100 only
 [hv] pCPU1 online
 [hv] pCPU2 online
 [hv] pCPU3 online

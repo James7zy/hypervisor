@@ -303,6 +303,10 @@ def run(log, vmx=False):
     q = Qemu(log, qemu_argv(pt=True, vmx=vmx), dict(os.environ))
     try:
         q.wait(r"^\[hv\] vuart: .* registered\n", 30)
+        # q35's MCFG: the igb's SR-IOV capability (0x160) read through the
+        # ECAM; the igb is no VM's
+        assert "x86: PCI ECAM at 0xb0000000, buses 0-255\n" in q.transcript, "no ECAM"
+        assert re.search(r"PCI: 2:0\.0 SR-IOV, 8 VFs\n", q.transcript), "igb's SR-IOV not found"
         q.focus(0)
         prompt(q)
         cmd(q, "busybox dmesg -n 1")
@@ -586,6 +590,7 @@ def run(log, vmx=False):
         assert re.search(rf"\[hv\] {name}: VM2: PCI 1:0\.0 quiesced\n", q.transcript), "1:0.0 not quiesced"
         assert not re.search(r"Kernel panic|\[hv\] BUG|parked|EXCEPTION", q.transcript), \
             "failure in log"
+        assert not re.search(r"x86: PCI 2:0\.0 .* -> VM", q.transcript), "the igb given to a VM"
         print(f"real-time VM2 --pt 0x30: lspci {', '.join(l[:7] for l in RT_LSPCI)} only; "
               f"0:6.0 config 1234:11e8, BAR0 {bar} (GPA = HPA) ID 0x10000ed and ~x, /init in "
               f"{boot_rt:.0f} s; edu DMA through its RAM ok, 0x41000000 blocked{' (VT-d fault)' if vmx else ''}, 4 INTx "
