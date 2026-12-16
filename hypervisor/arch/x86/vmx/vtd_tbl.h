@@ -43,7 +43,7 @@ u64 vtd_ir_msi(u64 irte[2], u32 apic_id, u32 vector, u16 idx, u16 sid);
 /* The one remapping unit of a DMAR: its registers and the PCI functions
  * it translates -- all of segment 0 (INCLUDE_PCI_ALL), or its device
  * scope: a function (type 1) or a bridge and every bus below it (type 2),
- * each named by bus and device / function -- and its I/O APICs (type 3):
+ * each named by its BDF (its path resolved) -- and its I/O APICs (type 3):
  * how many, and the last one's source id (what an IRTE checks its
  * interrupts against). HPET and ACPI scopes are not kept (the hypervisor
  * takes no interrupt from them). */
@@ -57,11 +57,14 @@ struct vtd_drhd {
     u16  ioapic_sid;
 };
 /* 0 and the one DRHD; -1 if there is none, a structure is malformed, a
- * PCI or I/O APIC scope's path has more than one hop or there are more than
- * VTD_SCOPE_MAX of them, the segment is not 0, or there is a second DRHD
- * (one unit only). The caller checked the table's signature and checksum
- * (acpi_find). */
-int  vtd_dmar_parse(const u8 *dmar, struct vtd_drhd *out);
+ * PCI or I/O APIC scope's path has no whole hop or there are more than
+ * VTD_SCOPE_MAX of them, an I/O APIC's path names nothing, the segment
+ * is not 0, or there is a second DRHD (one unit only). A path is resolved
+ * through the bridges' bus numbers as the firmware set them (cfg_read_fn
+ * is pci_cfg_read); a function's or bridge's through a bridge that is
+ * not there names nothing and is left out, with a line saying so. The
+ * caller checked the table's signature and checksum (acpi_find). */
+int  vtd_dmar_parse(const u8 *dmar, struct vtd_drhd *out, u32 (*cfg_read_fn)(u16, u32, u32));
 /* Does `d` translate requester `bdf`? cfg_read_fn is pci_cfg_read (a
  * type-2 bridge's secondary and subordinate bus numbers). */
 bool vtd_drhd_covers(const struct vtd_drhd *d, u16 bdf, u32 (*cfg_read_fn)(u16, u32, u32));

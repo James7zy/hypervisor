@@ -3,12 +3,25 @@
  * vtd_fmt: leaf and table bits, 2 MB / 4 KB leaves), the context entry,
  * the I/O APIC's interrupt remapping entries, DMAR parsing and fault
  * record decoding. */
+#include <stdarg.h>
 #include <string.h>
 #include "host_test.h"
 #include "../../hypervisor/arch/x86/vmx/vtd_tbl.h"
 
 int tests_run;
 int tests_failed;
+
+/* the parser's last line (a scope left out) */
+static char logged[128];
+int printk(const char *fmt, ...)
+{
+    va_list ap;
+
+    va_start(ap, fmt);
+    (void)vsnprintf(logged, sizeof(logged), fmt, ap);
+    va_end(ap);
+    return 0;
+}
 
 #define ADDR 0x000FFFFFFFFFF000ULL
 
@@ -138,7 +151,7 @@ static void test_dmar(void)
     struct vtd_drhd d;
 
     build(0, 0);
-    TEST_ASSERT(vtd_dmar_parse(dmar, &d) == 0 && d.base == 0xFED90000U && !d.all && d.n == 3U);
+    TEST_ASSERT(vtd_dmar_parse(dmar, &d, cfg) == 0 && d.base == 0xFED90000U && !d.all && d.n == 3U);
     TEST_ASSERT(d.n_ioapic == 1U && d.ioapic_sid == 0xFF00U);       /* bus 0xff, 0.0 */
     TEST_ASSERT(d.s[0].type == 1U && d.s[0].bdf == 0x20U);
     TEST_ASSERT(d.s[1].type == 2U && d.s[1].bdf == 0x28U);
@@ -153,42 +166,44 @@ static void test_dmar(void)
     TEST_ASSERT(!vtd_drhd_covers(&d, 0x30U, cfg));
     build(0, 0);
     dmar[64] = 4;                                           /* the I/O APIC scope is an HPET's */
-    TEST_ASSERT(vtd_dmar_parse(dmar, &d) == 0 && d.n_ioapic == 0U && d.n == 3U);
+    TEST_ASSERT(vtd_dmar_parse(dmar, &d, cfg) == 0 && d.n_ioapic == 0U && d.n == 3U);
     build(0, 0);
     dmar[72] = 3;                                           /* 0:4.0's scope an I/O APIC's too */
-    TEST_ASSERT(vtd_dmar_parse(dmar, &d) == 0 && d.n_ioapic == 2U && d.ioapic_sid == 0x20U &&
+    TEST_ASSERT(vtd_dmar_parse(dmar, &d, cfg) == 0 && d.n_ioapic == 2U && d.ioapic_sid == 0x20U &&
                 d.n == 2U);
     build(1, 0);                                            /* INCLUDE_PCI_ALL */
-    TEST_ASSERT(vtd_dmar_parse(dmar, &d) == 0 && d.all && vtd_drhd_covers(&d, 0x300U, cfg));
+    TEST_ASSERT(vtd_dmar_parse(dmar, &d, cfg) == 0 && d.all && vtd_drhd_covers(&d, 0x300U, cfg));
     build(0, 1);                                            /* segment 1 */
-    TEST_ASSERT(vtd_dmar_parse(dmar, &d) == -1);
+    TEST_ASSERT(vtd_dmar_parse(dmar, &d, cfg) == -1);
     build(0, 0);
     put16(dmar + 96, 0);                                    /* a second DRHD */
     put16(dmar + 98, 16); put16(dmar + 4, 48 + 48 + 16); put64(dmar + 104, 0xFED91000U);
-    TEST_ASSERT(vtd_dmar_parse(dmar, &d) == -1);
+    TEST_ASSERT(vtd_dmar_parse(dmar, &d, cfg) == -1);
     build(0, 0);
     put16(dmar + 50, 2);                                    /* shorter than its header */
-    TEST_ASSERT(vtd_dmar_parse(dmar, &d) == -1);
+    TEST_ASSERT(vtd_dmar_parse(dmar, &d, cfg) == -1);
     build(0, 0);
     put16(dmar + 98, 200);                                  /* past the table */
-    TEST_ASSERT(vtd_dmar_parse(dmar, &d) == -1);
+    TEST_ASSERT(vtd_dmar_parse(dmar, &d, cfg) == -1);
     build(0, 0);
     memmove(dmar + 98, dmar + 96, 32);                      /* 0:1f.3 -> a two-hop path */
     dmar[89] = 10; dmar[96] = dmar[97] = 0;
     put16(dmar + 50, 16 + 34); put16(dmar + 4, 48 + 50 + 32);
-    TEST_ASSERT(vtd_dmar_parse(dmar, &d) == -1);
-    dmar[88] = 3;                                           /* a two-hop I/O APIC path too */
-    TEST_ASSERT(vtd_dmar_parse(dmar, &d) == -1);
+    /* through 0:1f.3, no bridge: names nothing, left out and logged */
+    TEST_ASSERT(vtd_dmar_parse(dmar, &d, cfg) == 0 && d.n == 2U &&
+                strcmp(logged, "[hv] VT-d: DMAR scope from bus 0x0 left out: 0:1f.3 is not a numbered bridge\n") == 0);
+    dmar[88] = 3;                                           /* an I/O APIC's: the table refused */
+    TEST_ASSERT(vtd_dmar_parse(dmar, &d, cfg) == -1);
     build(0, 0);
     dmar[73] = 40;                                          /* a scope past its DRHD */
-    TEST_ASSERT(vtd_dmar_parse(dmar, &d) == -1);
+    TEST_ASSERT(vtd_dmar_parse(dmar, &d, cfg) == -1);
     build(0, 0);
     put64(dmar + 56, 0);                                    /* base 0 */
-    TEST_ASSERT(vtd_dmar_parse(dmar, &d) == -1);
+    TEST_ASSERT(vtd_dmar_parse(dmar, &d, cfg) == -1);
     build(0, 0);
     memmove(dmar + 48, dmar + 96, 32);                      /* an RMRR, no DRHD */
     put16(dmar + 4, 48 + 32);
-    TEST_ASSERT(vtd_dmar_parse(dmar, &d) == -1);
+    TEST_ASSERT(vtd_dmar_parse(dmar, &d, cfg) == -1);
 }
 
 static void test_fault(void)

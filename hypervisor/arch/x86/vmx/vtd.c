@@ -255,7 +255,7 @@ static bool unit_ok(const u8 *dmar, struct vtd_drhd *d)
 
     if (dmar == NULL) {
         printk("x86: VT-d: none (no DMAR), no DMA passthrough\n");
-    } else if ((vtd_dmar_parse(dmar, d) != 0) || (d->base >= REG_LIMIT) || (d->n_ioapic != 1U)) {
+    } else if ((vtd_dmar_parse(dmar, d, pci_cfg_read) != 0) || (d->base >= REG_LIMIT) || (d->n_ioapic != 1U)) {
         /* The identity map ends at 4 GB: registers above it are unreachable.
          * shortcut: one I/O APIC in the scope, taken to be ioapic.c's (the
          * MADT's first); match the scope's enumeration id to the MADT's

@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
 /* VT-d formats (see vtd_tbl.h). */
+#include <printk.h>
 #include "vtd_tbl.h"
 
 /* No memory type (EMT is a scalable-mode field) and no SNP (needs
@@ -57,37 +58,67 @@ static u64 rd64(const u8 *p) { return (u64)rd32(p) | ((u64)rd32(p + 4) << 32); }
 #define SCOPE_PCI_DEV   1U
 #define SCOPE_PCI_SUB   2U
 #define SCOPE_IOAPIC    3U
+#define PCI_HDR_TYPE    0x0EU
 #define PCI_SEC_BUS     0x19U
 #define PCI_SUB_BUS     0x1AU
 
-/* A one-hop scope's requester: its start bus, device and function. */
-static u16 bdf_of(const u8 *e) { return (u16)(((u32)e[5] << 8) | ((e[6] & 0x1FU) << 3) | (e[7] & 7U)); }
+/* Scope entry e's requester (VT-d 8.3.1): from its start bus, each hop of
+ * its path but the last is a PCI-to-PCI bridge on the bus so far, whose
+ * secondary bus is the next. -1: a hop is not a bridge, or one the
+ * firmware has not numbered -- nothing is behind it; *stop is that hop. */
+static int bdf_of(const u8 *e, u32 elen, u32 (*cfg_read_fn)(u16, u32, u32), u16 *stop)
+{
+    u32 bus = e[5];
+    int rc = 0;
+
+    for (u32 h = SCOPE_HDR; (rc == 0) && ((h + 2U) < elen); h += 2U) {
+        u16 br = (u16)((bus << 8) | ((e[h] & 0x1FU) << 3) | (e[h + 1U] & 7U));
+
+        bus = cfg_read_fn(br, PCI_SEC_BUS, 1U);
+        if (((cfg_read_fn(br, PCI_HDR_TYPE, 1U) & 0x7FU) != 1U) || (bus == 0U) || (bus > 0xFFU)) {
+            *stop = br;
+            rc = -1;
+        }
+    }
+    return (rc == 0) ? (int)((bus << 8) | ((e[elen - 2U] & 0x1FU) << 3) | (e[elen - 1U] & 7U)) : -1;
+}
 
 /* The DRHD's device scope [off, end) into d->s; 0, or -1 if malformed. */
-static int scopes(const u8 *drhd, u32 off, u32 end, struct vtd_drhd *d)
+static int scopes(const u8 *drhd, u32 off, u32 end, struct vtd_drhd *d,
+                  u32 (*cfg_read_fn)(u16, u32, u32))
 {
     int rc = 0;
 
     while ((rc == 0) && (off < end)) {
         const u8 *e = drhd + off;
         u32 elen = ((end - off) < 2U) ? 0U : e[1];
+        int bdf;
+        u16 stop = 0U;
 
         if ((elen < SCOPE_HDR) || (elen > (end - off))) {
             rc = -1;
         } else if ((e[0] == SCOPE_PCI_DEV) || (e[0] == SCOPE_PCI_SUB) || (e[0] == SCOPE_IOAPIC)) {
-            /* shortcut: one-hop paths (a function on its start bus), as
-             * QEMU writes them; resolve longer ones through the bridges'
-             * bus numbers when a board's DMAR has them. */
-            if (elen != (SCOPE_HDR + 2U)) {
+            bdf = (((elen - SCOPE_HDR) % 2U) == 0U) && (elen > SCOPE_HDR) ?
+                  bdf_of(e, elen, cfg_read_fn, &stop) : -2;
+            if ((bdf == -2) || ((bdf < 0) && (e[0] == SCOPE_IOAPIC))) {
+                /* no whole path; or an I/O APIC's that names nothing --
+                 * one is always there, and an IRTE checks its source id */
                 rc = -1;
+            } else if (bdf < 0) {
+                /* a function's or bridge's scope behind a bridge that is
+                 * not there: it covers nothing (uncovered() still refuses
+                 * a unit missing one that is), said in case it does */
+                printk("[hv] VT-d: DMAR scope from bus 0x%x left out: %x:%x.%u is not a numbered bridge\n",
+                       (unsigned)e[5], (unsigned)(stop >> 8), (unsigned)((stop >> 3) & 0x1FU),
+                       (unsigned)(stop & 7U));
             } else if (e[0] == SCOPE_IOAPIC) {
-                d->ioapic_sid = bdf_of(e);
+                d->ioapic_sid = (u16)bdf;
                 d->n_ioapic++;
             } else if (d->n == VTD_SCOPE_MAX) {
                 rc = -1;
             } else {
                 d->s[d->n].type = e[0];
-                d->s[d->n].bdf = bdf_of(e);
+                d->s[d->n].bdf = (u16)bdf;
                 d->n++;
             }
         } else {
@@ -99,7 +130,7 @@ static int scopes(const u8 *drhd, u32 off, u32 end, struct vtd_drhd *d)
     return rc;
 }
 
-int vtd_dmar_parse(const u8 *dmar, struct vtd_drhd *out)
+int vtd_dmar_parse(const u8 *dmar, struct vtd_drhd *out, u32 (*cfg_read_fn)(u16, u32, u32))
 {
     u32 len = rd32(dmar + 4);
     u32 off = DMAR_HDR;
@@ -120,7 +151,7 @@ int vtd_dmar_parse(const u8 *dmar, struct vtd_drhd *out)
                 out->all = (s[4] & DRHD_PCI_ALL) != 0U;
                 out->n = 0U;
                 out->n_ioapic = 0U;
-                rc = scopes(s, DRHD_LEN, slen, out);
+                rc = scopes(s, DRHD_LEN, slen, out, cfg_read_fn);
                 found = true;
             }
         } else {
