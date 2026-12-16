@@ -136,13 +136,18 @@ static void build(u8 flags, u16 seg)
     put16(dmar + 4, 48 + 48 + 32);
 }
 
-/* Root port 0:5.0 bridges buses 1-2; 0:4.0, an endpoint, has BAR bytes
- * where a bridge has its bus numbers (3, 3). */
+/* Root port 0:5.0 bridges buses 1-2, the switch port 1:0.0 below it
+ * bus 2; root port 0:6.0 has no buses yet (all multi-function bridges,
+ * header type 0x81). 0:4.0, an endpoint, has BAR bytes where a bridge has
+ * its bus numbers (3, 3). */
 static u32 cfg(u16 bdf, u32 off, u32 size)
 {
+    static const struct { u16 bdf; u8 sec, sub; } br[] = { { 0x28, 1, 2 }, { 0x100, 2, 2 }, { 0x30, 0, 0 } };
+
     (void)size;
-    if (bdf == 0x28U)
-        return off == 0x19U ? 1U : off == 0x1AU ? 2U : 0U;
+    for (u32 i = 0; i < 3U; i++)
+        if (br[i].bdf == bdf)
+            return off == 0x0EU ? 0x81U : off == 0x19U ? br[i].sec : off == 0x1AU ? br[i].sub : 0U;
     return bdf == 0x20U && (off == 0x19U || off == 0x1AU) ? 3U : 0U;
 }
 
@@ -185,14 +190,58 @@ static void test_dmar(void)
     build(0, 0);
     put16(dmar + 98, 200);                                  /* past the table */
     TEST_ASSERT(vtd_dmar_parse(dmar, &d, cfg) == -1);
+    /* A longer path (VT-d 8.3.1): each hop but the last names a bridge on
+     * the bus so far, whose secondary bus is the next; the firmware numbered
+     * them (the PCI scan ran first). 0:1f.3's scope becomes 0 / 5.0 / 0.0:
+     * root port 0:5.0, then 1:0.0. */
     build(0, 0);
-    memmove(dmar + 98, dmar + 96, 32);                      /* 0:1f.3 -> a two-hop path */
-    dmar[89] = 10; dmar[96] = dmar[97] = 0;
+    memmove(dmar + 98, dmar + 96, 32);
+    dmar[89] = 10; dmar[94] = 5; dmar[95] = 0; dmar[96] = dmar[97] = 0;
     put16(dmar + 50, 16 + 34); put16(dmar + 4, 48 + 50 + 32);
-    /* through 0:1f.3, no bridge: names nothing, left out and logged */
-    TEST_ASSERT(vtd_dmar_parse(dmar, &d, cfg) == 0 && d.n == 2U &&
-                strcmp(logged, "[hv] VT-d: DMAR scope from bus 0x0 left out: 0:1f.3 is not a numbered bridge\n") == 0);
-    dmar[88] = 3;                                           /* an I/O APIC's: the table refused */
+    logged[0] = '\0';
+    TEST_ASSERT(vtd_dmar_parse(dmar, &d, cfg) == 0 && d.n == 3U && d.s[2].type == 1U &&
+                d.s[2].bdf == 0x100U && logged[0] == '\0');
+    dmar[88] = 3;                                           /* an I/O APIC's path too */
+    TEST_ASSERT(vtd_dmar_parse(dmar, &d, cfg) == 0 && d.n_ioapic == 2U && d.ioapic_sid == 0x100U);
+    dmar[88] = 2;                                           /* the switch port: bus 2 */
+    TEST_ASSERT(vtd_dmar_parse(dmar, &d, cfg) == 0 && d.s[2].type == 2U && d.s[2].bdf == 0x100U &&
+                vtd_drhd_covers(&d, 0x200U, cfg) && !vtd_drhd_covers(&d, 0x300U, cfg));
+    /* behind no bridge -- a function, an endpoint with bus bytes, a
+     * bridge with no buses yet: a function's or a bridge's scope names
+     * nothing, is left out and logged where it stopped; an I/O APIC's
+     * refuses the table (one is there, and its IRTEs check its id) */
+    for (u32 i = 0; i < 3U; i++) {
+        static const u8 hop[3][2] = { { 0x1F, 3 }, { 4, 0 }, { 6, 0 } };
+        static const char *const at[3] = { "0:1f.3", "0:4.0", "0:6.0" };
+        char want[128];
+
+        (void)snprintf(want, sizeof(want),
+                       "[hv] VT-d: DMAR scope from bus 0x0 left out: %s is not a numbered bridge\n", at[i]);
+        dmar[94] = hop[i][0]; dmar[95] = hop[i][1];
+        logged[0] = '\0';
+        TEST_ASSERT(vtd_dmar_parse(dmar, &d, cfg) == 0 && d.n == 2U && d.s[1].bdf == 0x28U &&
+                    strcmp(logged, want) == 0);
+        dmar[88] = 3;
+        TEST_ASSERT(vtd_dmar_parse(dmar, &d, cfg) == -1);
+        dmar[88] = 2;
+    }
+    /* three hops: 0:5.0, 1:0.0, then 2:3.1 */
+    build(0, 0);
+    memmove(dmar + 100, dmar + 96, 32);
+    dmar[89] = 12; dmar[94] = 5; dmar[95] = 0; dmar[96] = 0; dmar[97] = 0; dmar[98] = 3; dmar[99] = 1;
+    put16(dmar + 50, 16 + 36); put16(dmar + 4, 48 + 52 + 32);
+    TEST_ASSERT(vtd_dmar_parse(dmar, &d, cfg) == 0 && d.s[2].bdf == 0x219U);
+    /* 0:1f.3's path a hop and a half (0:5.0, then a device with no
+     * function), then none: the DRHD and the table sized to match */
+    build(0, 0);
+    memmove(dmar + 97, dmar + 96, 32);
+    dmar[89] = 9; dmar[94] = 5; dmar[95] = 0; dmar[96] = 0;
+    put16(dmar + 50, 16 + 33); put16(dmar + 4, 48 + 49 + 32);
+    TEST_ASSERT(vtd_dmar_parse(dmar, &d, cfg) == -1);
+    build(0, 0);
+    memmove(dmar + 94, dmar + 96, 32);
+    dmar[89] = 6;
+    put16(dmar + 50, 16 + 30); put16(dmar + 4, 48 + 46 + 32);
     TEST_ASSERT(vtd_dmar_parse(dmar, &d, cfg) == -1);
     build(0, 0);
     dmar[73] = 40;                                          /* a scope past its DRHD */
