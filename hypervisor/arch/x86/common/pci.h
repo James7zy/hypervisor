@@ -5,12 +5,18 @@
 /*
  * the static VMs' passthrough tables checked against the host's
  * PCI functions (<pci.h>, found through configuration mechanism one,
- * ports 0xCF8/0xCFC). Vendor-neutral: AMD-Vi and VT-d both key their
- * tables by this BDF.
+ * ports 0xCF8/0xCFC, and the extended space through the MCFG's ECAM).
+ * Vendor-neutral: AMD-Vi and VT-d both key their tables by this BDF.
  */
 #include <pci.h>
 
 struct vm_config;
+
+/* The extended configuration space (0x100 and up) through the MCFG
+ * `mcfg` (acpi_find, NULL if none): segment 0's ECAM, if its window ends
+ * below 4 GB. 0, or -1 and pci_cfg_read reads that space as all ones.
+ * Once, before pci_scan; the line it prints says which. */
+int  x86_pci_ecam_init(const u8 *mcfg);
 
 /* 0 if VM `id`'s passthrough table can be honoured against devs[]. BARs
  * are checked as mapped GPA = HPA: not over the VM's RAM, its

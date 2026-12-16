@@ -609,21 +609,24 @@ $(BUILD_DIR)/host/x86_vmexit_test: $(HOST_X86_VMEXIT_SRCS) tests/host/host_test.
 # host PCI BAR sizing and passthrough table checks (vendor-neutral).
 $(BUILD_DIR)/host/x86_pci_test: tests/host/x86_pci_test.c hypervisor/arch/x86/common/pci.c \
     hypervisor/arch/x86/common/pci.h hypervisor/arch/x86/include/arch/vm_config.h \
-    hypervisor/common/pci/pci.c hypervisor/include/pci.h tests/host/host_test.h
+    hypervisor/common/pci/pci.c hypervisor/include/pci.h tests/host/host_test.h \
+    hypervisor/arch/x86/common/acpi.c hypervisor/arch/x86/common/acpi.h
 	@mkdir -p $(dir $@)
 	$(HOST_CC) $(HOST_TEST_CFLAGS) -Ihypervisor/arch/x86/include \
 	    -DCONFIG_NR_CPUS=1 -DCONFIG_NR_VMS=2 -Wl,--wrap=pci_cfg_read -o $@ tests/host/x86_pci_test.c \
-	    hypervisor/arch/x86/common/pci.c hypervisor/common/pci/pci.c
+	    hypervisor/arch/x86/common/pci.c hypervisor/common/pci/pci.c hypervisor/arch/x86/common/acpi.c
 
 # vm_x86.c's passthrough view (vBDF, configuration window, MSI keys) on
 # the real PCI checks; the vdev, IOMMU and buses stubbed.
 $(BUILD_DIR)/host/vm_x86_pt_test: tests/host/vm_x86_pt_test.c hypervisor/arch/x86/common/vm_x86.c \
     hypervisor/arch/x86/common/pci.c hypervisor/arch/x86/common/pci.h \
-    hypervisor/common/pci/pci.c hypervisor/include/pci.h tests/host/host_test.h
+    hypervisor/common/pci/pci.c hypervisor/include/pci.h tests/host/host_test.h \
+    hypervisor/arch/x86/common/acpi.c hypervisor/arch/x86/common/acpi.h
 	@mkdir -p $(dir $@)
 	$(HOST_CC) $(HOST_TEST_CFLAGS) -Ihypervisor/arch/x86/include -DCONFIG_NR_CPUS=1 -DCONFIG_NR_VMS=3 \
 	    -DCONFIG_VWDT_I6300ESB -Wl,--wrap=pci_cfg_read -o $@ tests/host/vm_x86_pt_test.c \
-	    hypervisor/arch/x86/common/vm_x86.c hypervisor/arch/x86/common/pci.c hypervisor/common/pci/pci.c
+	    hypervisor/arch/x86/common/vm_x86.c hypervisor/arch/x86/common/pci.c hypervisor/common/pci/pci.c \
+	    hypervisor/arch/x86/common/acpi.c
 
 # the host I/O APIC driver against a fake register window.
 $(BUILD_DIR)/host/x86_ioapic_test: tests/host/x86_ioapic_test.c \

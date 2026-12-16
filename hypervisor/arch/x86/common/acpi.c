@@ -8,6 +8,8 @@
 
 #define SDT_HDR_LEN     36U
 #define MADT_ENTRIES    44U
+#define MCFG_ENTRIES    44U     /* the header and 8 reserved bytes */
+#define MCFG_ENTRY      16U
 #define MADT_LAPIC      0U
 #define MADT_IOAPIC     1U
 #define LAPIC_ENABLED   1U
@@ -37,6 +39,26 @@ static bool sdt_ok(const u8 *t, const char sig[4])
     u32 len = rd32(t + 4);
 
     return sig_is(t, sig, 4) && len >= SDT_HDR_LEN && acpi_checksum_ok(t, len);
+}
+
+int acpi_mcfg_parse(const u8 *mcfg, struct acpi_mcfg *out)
+{
+    u32 len = sdt_ok(mcfg, "MCFG") ? rd32(mcfg + 4) : 0U;
+    int rc = -1;
+
+    if (len < MCFG_ENTRIES || ((len - MCFG_ENTRIES) % MCFG_ENTRY) != 0U)
+        return -1;
+    for (u32 off = MCFG_ENTRIES; off < len && rc != 0; off += MCFG_ENTRY) {
+        const u8 *e = mcfg + off;
+
+        if (e[8] == 0U && e[9] == 0U && e[10] <= e[11]) {   /* segment 0 */
+            out->base = rd64(e);
+            out->bus_lo = e[10];
+            out->bus_hi = e[11];
+            rc = 0;
+        }
+    }
+    return rc;
 }
 
 int acpi_madt_parse(const u8 *madt, u8 *ids, u32 max, struct acpi_madt_info *out)

@@ -119,12 +119,11 @@ static u32 ext_cap(u16 bdf, u32 id)
 /*
  * `bdf`'s SR-IOV capability, if any, VFs off (their BARs move under them
  * otherwise), then into pci_sriovs with each VF BAR sized, for
- * pci_place_bars. Only on a tree the hypervisor numbers (arm64's ECAM):
- * x86 reaches no extended space through 0xCF8, and its firmware placed
- * the VF BARs. shortcut: VFs found on (a warm boot) are turned off but
- * the PF keeps none -- the capability may not be read for 1 s after
- * (PCIe 9.3.3.3.1) and arm64 has no delay yet; add one when a board
- * boots that way.
+ * pci_place_bars (a tree the hypervisor numbers). Where the extended
+ * space reads all ones (x86 without an ECAM) there is none to find.
+ * shortcut: VFs found on (a warm boot) are turned off but the PF keeps
+ * none -- the capability may not be read for 1 s after (PCIe 9.3.3.3.1)
+ * and there is no delay yet; add one when a board boots that way.
  */
 static void scan_sriov(u16 bdf)
 {
@@ -191,9 +190,9 @@ static struct pci_pdev *record(u16 bdf, u32 id, u32 type)
     for (u32 i = 0, n = type == 1U ? 2U : 6U; i < n; )
         i = probe_bar(bdf, 0x10U, p->bar, i, n);
     pci_scan_caps(p);
-    if (numbering && type == 0U)
+    if (type == 0U)
         scan_sriov(bdf);
-    if (numbering && p->port == PCI_PORT_DOWN)
+    if (p->port == PCI_PORT_DOWN)
         p->acs = acs_on(bdf);
     if (!host)
         pci_cfg_write(bdf, 0x04, 2, cmd);

@@ -132,8 +132,9 @@ struct pci_sriov *pci_sriov_of(u16 bdf);
  * other resets (FLR, D3hot, AF FLR) from the device as long. */
 void pci_sriov_ctl(struct pci_sriov *s, u16 vbdf, u32 want);
 
-/* The arch's configuration access: offsets below 0x100 (arm64's ECAM: up
- * to 0xFFF), size 1, 2 or 4, naturally aligned (the caller checks). */
+/* The arch's configuration access: offsets up to 0xFFF (x86: 0x100 and
+ * up through the MCFG's ECAM, all ones read and writes dropped without
+ * one), size 1, 2 or 4, naturally aligned (the caller checks). */
 u32  pci_cfg_read(u16 bdf, u32 off, u32 size);
 void pci_cfg_write(u16 bdf, u32 off, u32 size, u32 val);
 /* a dword of a memory BAR, at host-physical `pa` (an MSI-X table

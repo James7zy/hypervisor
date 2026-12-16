@@ -18,6 +18,16 @@ struct acpi_madt_info {
 };
 
 bool acpi_checksum_ok(const u8 *p, u32 len);
+/* The MCFG's ECAM window for PCI segment 0: `base` is bus 0's (PCI
+ * Firmware 3.0, 4.1.2), buses bus_lo..bus_hi decode. 0, or -1 if the table
+ * is malformed (signature, checksum, a length not header plus whole
+ * entries) or names no segment 0 (other segments are skipped). */
+struct acpi_mcfg {
+    u64 base;
+    u8  bus_lo;
+    u8  bus_hi;
+};
+int acpi_mcfg_parse(const u8 *mcfg, struct acpi_mcfg *out);
 /* 0 on success, -1 if the table is malformed (bad signature, length or
  * checksum, or an entry running past the end). */
 int acpi_madt_parse(const u8 *madt, u8 *ids, u32 max, struct acpi_madt_info *out);

@@ -137,6 +137,7 @@ void cpu_arch_init(void)
     lapic_timer_selftest();
     smp_init();
     x86_virt_cpu_init(0);
+    (void)x86_pci_ecam_init(acpi_find("MCFG"));
     pci_scan(false);                      /* before any VM is created; firmware numbered the buses */
     printk("x86: PCI: %u devices\n", (unsigned)pci_n_pdevs);
     x86_iommu_init();

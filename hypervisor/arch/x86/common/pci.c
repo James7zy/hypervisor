@@ -1,13 +1,16 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
-/* configuration mechanism one and the passthrough checks (see
- * pci.h); the enumeration is common/pci/pci.c. */
+/* configuration mechanism one, the MCFG's ECAM for the extended space,
+ * and the passthrough checks (see pci.h); the enumeration is
+ * common/pci/pci.c. */
 #include <types.h>
 #include <spinlock.h>
+#include <printk.h>
 #include <vm.h>
 #include <vm_config.h>
 #include "pci.h"
 #include "x86.h"
 #include "vioapic.h"
+#include "acpi.h"
 
 /* shortcut: interrupts stay on and BAR sizing takes the lock per access;
  * fine for the boot scan and for the passthrough exit handlers (interrupts masked,
@@ -20,13 +23,62 @@ static u32 cfg_addr(u16 bdf, u32 off)
     return 0x80000000U | ((u32)bdf << 8) | (off & 0xFCU);
 }
 
-/* Offsets below 0x100 only (mechanism one); size 1, 2 or 4, naturally
- * aligned (the caller checks). */
+/* segment 0's ECAM (x86_pci_ecam_init), bus 0's address; 0: none */
+static u64 ecam;
+static u32 ecam_lo, ecam_hi;
+
+int x86_pci_ecam_init(const u8 *mcfg)
+{
+    struct acpi_mcfg c;
+    int rc = -1;
+
+    if (mcfg == NULL) {
+        printk("x86: PCI ECAM: none (no MCFG), configuration space below 0x100 only\n");
+    } else if (acpi_mcfg_parse(mcfg, &c) != 0 || c.base == 0U || (c.base & 0xFFFFFU) != 0U) {
+        /* 0 is "none" here; a bus's window is 1 MB, so is its alignment */
+        printk("x86: PCI ECAM: MCFG not usable, configuration space below 0x100 only\n");
+    } else if (c.base > (4ULL << 30) - (((u64)c.bus_hi + 1U) << 20)) {
+        /* shortcut: reached through the identity map (mmu.c), WB by PAT,
+         * relying on the firmware's MTRRs to make the MMCONFIG window UC,
+         * as the LAPIC / AMD-Vi / VT-d registers do; it ends at 4 GB. Map
+         * the window (UC) when a board puts it higher or leaves it WB. */
+        printk("x86: PCI ECAM at 0x%lx: past 4 GB, not used\n", (unsigned long)c.base);
+    } else {
+        ecam = c.base;
+        ecam_lo = c.bus_lo;
+        ecam_hi = c.bus_hi;
+        printk("x86: PCI ECAM at 0x%lx, buses %u-%u\n", (unsigned long)c.base,
+               (unsigned)c.bus_lo, (unsigned)c.bus_hi);
+        rc = 0;
+    }
+    return rc;
+}
+
+/* `bdf`'s extended register `off` in the ECAM, or NULL: none, its bus is
+ * outside the window, or `off` is past its 4 KB (the next function's). */
+static volatile void *ecam_at(u16 bdf, u32 off)
+{
+    u32 bus = (u32)bdf >> 8;
+
+    return (ecam == 0U || bus < ecam_lo || bus > ecam_hi || off >= 0x1000U) ? NULL :
+           (volatile void *)(uintptr_t)(ecam + ((u64)bdf << 12) + off);
+}
+
+/* Below 0x100: mechanism one, as before the ECAM. At 0x100 and up: the
+ * ECAM, or, without one, all ones read and the write dropped (mechanism
+ * one would alias it below 0x100). Size 1, 2 or 4, naturally aligned
+ * (the caller checks). */
 u32 pci_cfg_read(u16 bdf, u32 off, u32 size)
 {
     u16 port = (u16)(0xCFCU + (off & 3U));
     u32 v;
 
+    if (off >= 0x100U) {
+        volatile void *a = ecam_at(bdf, off);
+
+        return a == NULL ? (size == 4U ? ~0U : (1U << (8U * size)) - 1U) :
+               size == 1U ? *(volatile u8 *)a : size == 2U ? *(volatile u16 *)a : *(volatile u32 *)a;
+    }
     spin_lock(&cfg_lock);
     outl(0xCF8, cfg_addr(bdf, off));
     v = size == 1U ? inb(port) : size == 2U ? inw(port) : inl(port);
@@ -38,6 +90,17 @@ void pci_cfg_write(u16 bdf, u32 off, u32 size, u32 val)
 {
     u16 port = (u16)(0xCFCU + (off & 3U));
 
+    if (off >= 0x100U) {
+        volatile void *a = ecam_at(bdf, off);
+
+        if (a != NULL && size == 1U)
+            *(volatile u8 *)a = (u8)val;
+        else if (a != NULL && size == 2U)
+            *(volatile u16 *)a = (u16)val;
+        else if (a != NULL)
+            *(volatile u32 *)a = val;
+        return;
+    }
     spin_lock(&cfg_lock);
     outl(0xCF8, cfg_addr(bdf, off));
     if (size == 1U)
