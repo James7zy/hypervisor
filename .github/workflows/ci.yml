@@ -1,4 +1,4 @@
-name: Hypervisor CI
+name: ARM CI
 on:
   push:
     branches: [develop]

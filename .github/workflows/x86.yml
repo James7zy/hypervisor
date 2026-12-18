@@ -1,0 +1,73 @@
+name: x86 CI
+on:
+  push:
+    branches: [develop]
+  pull_request:
+    branches: [develop]
+  workflow_dispatch:
+permissions:
+  contents: read
+env:
+  QEMU_VERSION: 11.1.4
+  QEMU_SHA256: 2ec793f6eb71425797906837e05f7539df2ba580810d5bcfcbb06f2dc9b07458
+jobs:
+  svm:
+    name: AMD SVM (TCG)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      X86: svm
+    steps: &x86_steps
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check nested Intel VMX
+        if: env.X86 == 'vmx'
+        run: |
+          grep -qw GenuineIntel /proc/cpuinfo
+          grep -qw vmx /proc/cpuinfo
+          test -r /dev/kvm && test -w /dev/kvm || { echo '::error::KVM is not accessible'; exit 1; }
+          grep -Eq '^(Y|1)$' /sys/module/kvm_intel/parameters/nested
+      # The isolated Intel runner image must already contain these packages.
+      - name: Install build dependencies
+        if: env.X86 == 'svm'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential gcc-x86-64-linux-gnu binutils-x86-64-linux-gnu \
+            python3 python3-venv ninja-build pkg-config libglib2.0-dev libpixman-1-dev libfdt-dev zlib1g-dev flex bison
+      - name: Cache patched QEMU on GitHub-hosted runners
+        if: env.X86 == 'svm'
+        id: qemu
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/qemu-install
+          key: qemu-${{ env.QEMU_VERSION }}-x86_64-softmmu-ubuntu-24.04-${{ hashFiles('.github/patches/qemu-*.patch', '.github/workflows/x86.yml') }}
+      - name: Build patched x86 QEMU
+        if: steps.qemu.outputs.cache-hit != 'true'
+        working-directory: ${{ runner.temp }}
+        run: |
+          archive="qemu-$QEMU_VERSION.tar.xz"
+          curl --retry 3 -fsSLO "https://download.qemu.org/$archive"
+          echo "$QEMU_SHA256  $archive" | sha256sum -c -
+          tar -xf "$archive"
+          cd "qemu-$QEMU_VERSION"
+          git apply "$GITHUB_WORKSPACE/.github/patches/qemu-$QEMU_VERSION-x86.patch"
+          ./configure --target-list=x86_64-softmmu --prefix="$RUNNER_TEMP/qemu-install" --disable-docs
+          make -j"$(nproc)"
+          make install
+      - name: Verify QEMU and run the selected backend
+        run: |
+          export PATH="$RUNNER_TEMP/qemu-install/bin:$PATH"
+          test "$(command -v qemu-system-x86_64)" = "$RUNNER_TEMP/qemu-install/bin/qemu-system-x86_64"
+          qemu-system-x86_64 --version | grep -F "version $QEMU_VERSION"
+          qemu-system-x86_64 -device amd-iommu,help | grep -F 'pt=<bool>'
+          make ARCH=x86 CONFIG=hypervisor/arch/x86/configs/qemu_pc_defconfig X86="$X86" test-x86
+  vmx:
+    name: Intel VMX (KVM)
+    if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/develop' && vars.ENABLE_INTEL_VMX == 'true'
+    environment: intel-vmx
+    runs-on: [self-hosted, linux, x64, intel-vmx]
+    timeout-minutes: 60
+    env:
+      X86: vmx
+    steps: *x86_steps

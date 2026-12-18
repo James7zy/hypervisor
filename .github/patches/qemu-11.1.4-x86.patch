@@ -1,0 +1,77 @@
+diff --git a/hw/i386/amd_iommu.c b/hw/i386/amd_iommu.c
+index 90252c52a..bf646453c 100644
+--- a/hw/i386/amd_iommu.c
++++ b/hw/i386/amd_iommu.c
+@@ -1162,7 +1162,8 @@ static void amdvi_switch_address_space(AMDVIAddressSpace *amdvi_as)
+ {
+     AMDVIState *s = amdvi_as->iommu_state;
+
+-    if (s->dma_remap && amdvi_as->addr_translation) {
++    /* Legacy pt=off must check DTE permissions even in Mode 0. */
++    if (!s->pt || (s->dma_remap && amdvi_as->addr_translation)) {
+         /* Enabling DMA region */
+         memory_region_set_enabled(&amdvi_as->iommu_nodma, false);
+         memory_region_set_enabled(MEMORY_REGION(&amdvi_as->iommu), true);
+@@ -2681,6 +2682,11 @@ static void amdvi_sysbus_realize(DeviceState *dev, Error **errp)
+     X86MachineState *x86ms = X86_MACHINE(ms);
+     PCIBus *bus = pcms->pcibus;
+
++    if (!s->pt && s->dma_remap) {
++        error_setg(errp, "pt=off is incompatible with dma-remap=on");
++        return;
++    }
++
+     if (s->pci_id) {
+         PCIDevice *pdev = NULL;
+         int ret = pci_qdev_find_device(s->pci_id, &pdev);
+@@ -2757,6 +2763,7 @@ static const Property amdvi_properties[] = {
+     DEFINE_PROP_BOOL("xtsup", AMDVIState, xtsup, false),
+     DEFINE_PROP_STRING("pci-id", AMDVIState, pci_id),
+     DEFINE_PROP_BOOL("dma-remap", AMDVIState, dma_remap, false),
++    DEFINE_PROP_BOOL("pt", AMDVIState, pt, true),
+ };
+
+ static const VMStateDescription vmstate_amdvi_sysbus = {
+diff --git a/hw/i386/amd_iommu.h b/hw/i386/amd_iommu.h
+index c06ccaf92..f2d9f65a8 100644
+--- a/hw/i386/amd_iommu.h
++++ b/hw/i386/amd_iommu.h
+@@ -374,6 +374,7 @@ struct AMDVIState {
+
+     /* DMA address translation */
+     bool dma_remap;
++    bool pt;
+ };
+
+ uint64_t amdvi_extended_feature_register(AMDVIState *s);
+diff --git a/target/i386/tcg/system/fpu_helper.c b/target/i386/tcg/system/fpu_helper.c
+index 26b24d403..a2db21b4f 100644
+--- a/target/i386/tcg/system/fpu_helper.c
++++ b/target/i386/tcg/system/fpu_helper.c
+@@ -42,7 +42,11 @@ void fpu_check_raise_ferr_irq(CPUX86State *env)
+ void cpu_clear_ignne(void)
+ {
+     CPUX86State *env = &X86_CPU(first_cpu)->env;
+-    env->hflags2 &= ~HF2_IGNNE_MASK;
++    /* Any vCPU's thread gets here (cpu_set_fpus); a plain RMW of
++     * CPU0's hflags2 undoes CPU0's own concurrent updates (NPT, GIF). */
++    if (qatomic_read(&env->hflags2) & HF2_IGNNE_MASK) {
++        qatomic_and(&env->hflags2, ~HF2_IGNNE_MASK);
++    }
+ }
+
+ void cpu_set_ignne(void)
+diff --git a/target/i386/tcg/system/svm_helper.c b/target/i386/tcg/system/svm_helper.c
+index 52a234e7f..840dc1413 100644
+--- a/target/i386/tcg/system/svm_helper.c
++++ b/target/i386/tcg/system/svm_helper.c
+@@ -432,6 +432,9 @@ void helper_vmrun(CPUX86State *env, int aflag, int next_eip_addend)
+             qemu_log_mask(CPU_LOG_TB_IN_ASM, "INTR");
+             /* XXX: is it always correct? */
+             do_interrupt_x86_hardirq(env, vector, 1);
++            /* Delivered here, not by cpu_exec: a stale index would be
++             * delivered again at the next exit_request, whatever IF. */
++            cs->exception_index = -1;
+             break;
+         case SVM_EVTINJ_TYPE_NMI:
+             cs->exception_index = EXCP02_NMI;
