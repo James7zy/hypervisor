@@ -1,0 +1,47 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: BSD-3-Clause
+# Installed on D. Stdin is the source archive, never a command or configuration.
+set -euo pipefail
+umask 077
+cd "$HOME/Music/hv-artifacts/intel-vmx-ci"
+exec 9>vmx.lock
+flock -n 9 || exit 2
+if ! (grep -qw GenuineIntel /proc/cpuinfo && grep -qw vmx /proc/cpuinfo &&
+      grep -Eq '^(Y|1)$' /sys/module/kvm_intel/parameters/nested &&
+      test -r /dev/kvm && test -w /dev/kvm); then
+    echo 'Nested Intel KVM unavailable' >&2
+    exit 2
+fi
+
+# Bound even a noisy build; check its exit and the complete gate output outside the sandbox.
+log=$(mktemp) || exit 2
+work=$(mktemp -d) || { rm -f -- "$log"; exit 2; }
+trap 'rm -f -- "$log"; rmdir -- "$work"' EXIT
+rc=0
+# bwrap 0.6.1 lacks --size; mount the bounded tmpfs in a wrapping user namespace.
+timeout -k 10s 600s unshare --user --map-root-user --mount --propagation private /bin/bash -ec '
+    mount -t tmpfs -o size=1073741824,mode=0755 tmpfs "$1"
+    exec bwrap --unshare-all --uid 1000 --gid 1000 --new-session --die-with-parent \
+        --cap-drop ALL --clearenv --setenv PATH /opt/qemu/bin:/usr/bin:/bin --setenv HOME /tmp \
+        --ro-bind root/usr /usr --ro-bind root/etc /etc \
+        --symlink usr/lib /lib --symlink usr/lib64 /lib64 --symlink usr/bin /bin --symlink usr/sbin /sbin \
+        --ro-bind ../rootfs/opt/qemu-11.1.4 /opt/qemu \
+        --dev /dev --dev-bind /dev/kvm /dev/kvm --proc /proc \
+        --bind "$1" /tmp --dir /tmp/src --chdir /tmp/src \
+        -- /bin/bash -euo pipefail -c "$2"
+' _ "$work" '
+        test -r /dev/kvm && test -w /dev/kvm || exit 2
+        echo "d8dc657e4d618a5289f1d922bcb6cb464701dcd4df6ac12efee0ce33f121cc88  /opt/qemu/bin/qemu-system-x86_64" | sha256sum -c -
+        qemu-system-x86_64 --version | grep -F "version 11.1.4"
+        qemu-system-x86_64 -device amd-iommu,help | grep -F "pt=<bool>"
+        tar --no-same-owner --no-same-permissions --strip-components=1 -xzf -
+        echo "6aacabfed13f9e0e6fd30eac8e4a3092530a41fa85696cd24c1370baa5bc1b7c  .github/patches/qemu-11.1.4-x86.patch" | sha256sum -c -
+        make ARCH=x86 CONFIG=hypervisor/arch/x86/configs/qemu_pc_defconfig X86=vmx test-x86 || exit 42
+    ' 9>&- 2>&1 | head -c 16777216 >"$log" || rc=$?
+cat "$log"
+if (( rc == 42 )); then exit 1; fi
+if (( rc != 0 )) || (( $(wc -c <"$log") >= 16777216 )); then exit 2; fi
+for name in boot vmx vmx-uart vmx-mmio vmx-npt vmx-irq vmx-lifecycle vmx-pt vmx-pt-absent wx sysoff; do
+    grep -Fxq "x86 test: PASS $name.txt" "$log" || exit 1
+done
+grep -Fxq 'x86 test: QEMU exited by itself (rc 0)' "$log"
