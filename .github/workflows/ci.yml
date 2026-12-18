@@ -7,12 +7,11 @@ on:
   workflow_dispatch:
 permissions:
   contents: read
-# The QEMU the local gates use (an unmodified release tarball), not the
-# distribution's: virt's defaults differ between releases (e.g. the SMMUv3
-# stages), so the CI and the gates must run the same one.
+# Pin the CI-only QEMU baseline to an unmodified release tarball rather
+# than the distribution's package. Local gate QEMU versions are unchanged.
 env:
-  QEMU_VERSION: 9.2.4
-  QEMU_SHA256: f3cc1c4eabfdb288218ac3e33763dbe9e276d8bc890b867a2335d58de2ddd39a
+  QEMU_VERSION: 11.1.4
+  QEMU_SHA256: 2ec793f6eb71425797906837e05f7539df2ba580810d5bcfcbb06f2dc9b07458
 jobs:
   regression:
     runs-on: ubuntu-24.04
