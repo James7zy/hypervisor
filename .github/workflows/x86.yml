@@ -70,7 +70,11 @@ jobs:
     name: Intel VMX (KVM)
     if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/develop' && vars.ENABLE_INTEL_VMX == 'true'
     environment: intel-vmx
-    runs-on: [self-hosted, linux, x64, intel-vmx]
+    # Only enable after the group allowlists this workflow on refs/heads/develop.
+    # A repository runner label alone cannot exclude other workflows on a public repo.
+    runs-on:
+      group: trusted-intel-vmx
+      labels: intel-vmx
     timeout-minutes: 60
     env:
       X86: vmx
