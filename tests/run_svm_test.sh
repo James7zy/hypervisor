@@ -17,7 +17,7 @@ EXPECT=${1:?usage: run_svm_test.sh <expect-file>}
 : "${SVM_BIN:?must be set by make}"
 [ -f "${EXPECT}" ] || { echo "ERROR: ${EXPECT} not found."; exit 1; }
 
-TIMEOUT=10
+TIMEOUT=${SVM_TEST_TIMEOUT:-10}
 
 RC=0
 OUTPUT=$(timeout "${TIMEOUT}" ./scripts/run-qemu.sh </dev/null 2>&1) || RC=$?
