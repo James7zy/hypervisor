@@ -1891,8 +1891,8 @@ test-qemu-release:
 # included), 8.2 (Ubuntu 24.04, the CI) defaults to stage 1 but takes the
 # arm-smmuv3.stage global. For the stage-1-only boot, 9.2 needs virt-9.1 and
 # 8.2 has no such machine: its default virt already is stage 1.
-# The vITS 3000-random-step fuzz in smmu.txt needs more than the default 10s
-# timeout on hosted CI runners.
+# The vITS 3000-random-step fuzz in smmu.txt and smmu-bridge.txt needs more than
+# the default 10s timeout on hosted CI runners.
 SMMU_S1_MACHINE := $(shell qemu-system-aarch64 -M help 2>/dev/null | grep -q '^virt-9\.1 ' && echo '-machine virt-9.1')
 # dma_mask: edu cuts DMA addresses to 28 bits by default.
 SMMU_BUILD_DIR := build/test-smmu
@@ -1922,6 +1922,7 @@ test-qemu-smmu:
 	SVM_BIN=$(SMMU_BUILD_DIR)-bridge/svm/svm-smmu_unassigned.bin \
 	SVM_BIN2=$(SMMU_BUILD_DIR)-bridge/svm/svm-smmu.bin \
 	QEMU_EXTRA_ARGS="-global arm-smmuv3.stage=2 $(SMMU_BRIDGE_QEMU_ARGS)" SVM_FORBID=tests/svm/expect/smmu-forbid.txt \
+	SVM_TEST_TIMEOUT=30 \
 	sh tests/run_svm_test.sh tests/svm/expect/smmu-bridge.txt
 
 # Firmware-reserved memory: the svm_carveout profile declares VM1's
