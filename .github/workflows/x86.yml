@@ -47,7 +47,11 @@ jobs:
         working-directory: ${{ runner.temp }}
         run: |
           archive="qemu-$QEMU_VERSION.tar.xz"
-          curl --retry 3 -fsSLO "https://download.qemu.org/$archive"
+          if [[ "$X86" == vmx && -f "/opt/ci-sources/$archive" ]]; then
+            cp "/opt/ci-sources/$archive" .
+          else
+            curl --retry 3 -fsSLO "https://download.qemu.org/$archive"
+          fi
           echo "$QEMU_SHA256  $archive" | sha256sum -c -
           tar -xf "$archive"
           cd "qemu-$QEMU_VERSION"
