@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: BSD-3-Clause
 """离线验证 VMX 调度、JIT 请求与一次性 runner；不访问 GitHub 或 D。"""
 import contextlib
+import fcntl
 import io
 import json
 import re
@@ -336,12 +337,13 @@ class ControllerProcessTest(unittest.TestCase):
         self.assertNotIn(TOKEN, ' '.join(args))
         self.assertFalse([call for call in self.fake.calls if 'statuses' in call[4]])
         run.assert_called_once()
-        ssh = run.call_args.args[0]
-        self.assertEqual(ssh, ['ssh', '-T', '-o', 'BatchMode=yes', '-o', 'ForwardAgent=no',
-                               'D', '~/Music/hv-artifacts/intel-vmx-ci/isolated-runner run'])
+        command = run.call_args.args[0]
+        self.assertEqual(command, [str(self.base / 'isolated-runner'), 'run'])
+        self.assertEqual(run.call_args.kwargs['cwd'], self.base)
         self.assertEqual(run.call_args.kwargs['input'], (TOKEN + '\n').encode())
         self.assertEqual(run.call_args.kwargs['timeout'], 1700)
-        logs = list((self.base / 'accept').glob(f'vmx-{HEAD}-42-2.log'))
+        self.assertNotIn(TOKEN, ' '.join(command))
+        logs = list((self.base / 'logs').glob(f'vmx-{HEAD}-42-2.log'))
         self.assertEqual(len(logs), 1)
         self.assertNotIn(TOKEN, logs[0].read_text())
         self.assertIn('still queued; retry next tick', out)
@@ -364,7 +366,7 @@ class ControllerProcessTest(unittest.TestCase):
         self.assertIn('still queued; retry next tick', out)
         self.assertEqual(controller.find_queued(), (self.run, self.job))
         top_level = sorted(path.name for path in self.base.iterdir())
-        self.assertEqual(top_level, ['accept'])
+        self.assertEqual(top_level, ['logs'])
 
     def test_recheck_skips_when_unsafe_job_appears(self):
         other = make_run(id=43)
@@ -423,14 +425,15 @@ class ControllerProcessTest(unittest.TestCase):
             return real_fetch(run_id, attempt)
 
         with patch.object(controller.subprocess, 'run') as run:
-            run.side_effect = OSError('ssh unavailable')
+            run.side_effect = OSError('runner unavailable')
             with patch.object(controller, 'fetch_jobs', side_effect=flaky_fetch):
                 _, out = self.output(controller.process_selected, self.run, self.job)
         self.assertIn('Runner failed: OSError', out)
         self.assertIn('Job verify failed: OSError', out)
 
         with patch.object(controller.subprocess, 'run') as run:
-            run.side_effect = subprocess.TimeoutExpired(controller.SSH, 1700)
+            run.side_effect = subprocess.TimeoutExpired(
+                [str(self.base / 'isolated-runner'), 'run'], 1700)
             _, out = self.output(controller.process_selected, self.run, self.job)
         self.assertIn('Runner exited with rc=124', out)
 
@@ -482,6 +485,16 @@ class ControllerMainTest(unittest.TestCase):
                 controller.main()
         runner.assert_called_once()
         self.assertFalse([call for call in self.fake.calls if 'statuses' in call[4]])
+        top_level = sorted(path.name for path in self.base.iterdir())
+        self.assertEqual(top_level, ['logs', 'vmx.lock'])
+
+    def test_main_returns_while_vmx_lock_held(self):
+        with (self.base / 'vmx.lock').open('a') as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            with patch.object(controller.subprocess, 'run') as runner:
+                controller.main()
+        runner.assert_not_called()
+        self.assertEqual(self.fake.calls, [])
 
     def test_main_rejects_nonowner_operator(self):
         self.fake.user = 'contributor'

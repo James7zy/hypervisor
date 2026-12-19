@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: BSD-3-Clause
-"""Installed outside the checkout. One scan, one ephemeral D runner at a time.
+"""Installed on D outside the checkout next to isolated-runner. One scan, one ephemeral runner at a time.
 
 Trusted runs are pushes to develop or owner workflow_dispatch runs of the base
 ci.yml. All active repository runs are scanned, and any queued job whose
@@ -26,8 +26,6 @@ JOB_NAME = 'Intel VMX (KVM)'
 RUNNER_LABELS = ('self-hosted', 'linux', 'x64', 'intel-vmx')
 RUNNER_LABEL_SET = {label.lower() for label in RUNNER_LABELS}
 RUN_STATUSES = ('queued', 'in_progress', 'waiting', 'requested', 'pending')
-RUNNER_CMD = '~/Music/hv-artifacts/intel-vmx-ci/isolated-runner run'
-SSH = ['ssh', '-T', '-o', 'BatchMode=yes', '-o', 'ForwardAgent=no', 'D', RUNNER_CMD]
 RUN_TIMEOUT = 1700
 
 
@@ -181,13 +179,14 @@ def generate_jitconfig(run, job):
 
 
 def run_runner(run, jit):
-    directory = BASE / 'accept'
+    directory = BASE / 'logs'
     directory.mkdir(parents=True, exist_ok=True)
     log_path = directory / f"vmx-{run['head_sha']}-{run['id']}-{run['run_attempt']}.log"
     print(f'D log: {log_path}', flush=True)
     with log_path.open('ab') as log:
         try:
-            result = subprocess.run(SSH, input=(jit + '\n').encode(),
+            result = subprocess.run([str(BASE / 'isolated-runner'), 'run'],
+                                    input=(jit + '\n').encode(), cwd=BASE,
                                     stdout=log, stderr=subprocess.STDOUT,
                                     timeout=RUN_TIMEOUT, check=False)
         except subprocess.TimeoutExpired:
@@ -245,7 +244,7 @@ def process_selected(run, job):
 
 
 def main():
-    # Serialize timer/manual invocations as well as sharing D with the other gates.
+    # Serialize timer/manual invocations on D.
     with (BASE / 'vmx.lock').open('a') as lock:
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -253,19 +252,12 @@ def main():
             return
         if subprocess.check_output(GH + ['/user', '--jq', '.login'], timeout=30).strip() != OWNER.encode():
             raise SystemExit('Expected the repository owner as gh operator')
-        for index in (0, 1):
-            with (BASE / f'slot{index}.lock').open('a') as slot:
-                try:
-                    fcntl.flock(slot, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                except BlockingIOError:
-                    continue
-                try:
-                    selected = find_queued()
-                    if selected:
-                        process_selected(*selected)
-                except (KeyError, TypeError, ValueError, OSError, subprocess.SubprocessError) as exc:
-                    print(f'Skipped tick: {type(exc).__name__}', flush=True)
-                return
+        try:
+            selected = find_queued()
+            if selected:
+                process_selected(*selected)
+        except (KeyError, TypeError, ValueError, OSError, subprocess.SubprocessError) as exc:
+            print(f'Skipped tick: {type(exc).__name__}', flush=True)
 
 
 if __name__ == '__main__':
