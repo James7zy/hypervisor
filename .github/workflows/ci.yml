@@ -56,27 +56,43 @@ jobs:
     name: AMD SVM (TCG)
     runs-on: ubuntu-24.04
     timeout-minutes: 60
-    steps:
+    env:
+      X86: svm
+    steps: &x86_steps
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Check nested Intel VMX
+        if: env.X86 == 'vmx'
+        run: |
+          grep -qw GenuineIntel /proc/cpuinfo
+          grep -qw vmx /proc/cpuinfo
+          test -r /dev/kvm && test -w /dev/kvm || { echo '::error::KVM is not accessible'; exit 1; }
+          grep -Eq '^(Y|1)$' /sys/module/kvm_intel/parameters/nested
+      # The isolated Intel runner image must already contain these packages.
       - name: Install build dependencies
+        if: env.X86 == 'svm'
         run: |
           sudo apt-get update
           sudo apt-get install -y build-essential gcc-x86-64-linux-gnu binutils-x86-64-linux-gnu \
             python3 python3-venv ninja-build pkg-config libglib2.0-dev libpixman-1-dev libfdt-dev zlib1g-dev flex bison
       - name: Cache patched QEMU on GitHub-hosted runners
+        if: env.X86 == 'svm'
         id: qemu
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/qemu-install
           key: qemu-${{ env.QEMU_VERSION }}-x86_64-softmmu-ubuntu-24.04-${{ hashFiles('.github/patches/qemu-*.patch', '.github/workflows/ci.yml') }}
       - name: Build patched x86 QEMU
-        if: steps.qemu.outputs.cache-hit != 'true'
+        if: env.X86 != 'svm' || steps.qemu.outputs.cache-hit != 'true'
         working-directory: ${{ runner.temp }}
         run: |
           archive="qemu-$QEMU_VERSION.tar.xz"
-          curl --retry 3 -fsSLO "https://download.qemu.org/$archive"
+          if [[ "$X86" == vmx && -f "/opt/ci-sources/$archive" ]]; then
+            cp "/opt/ci-sources/$archive" .
+          else
+            curl --retry 3 -fsSLO "https://download.qemu.org/$archive"
+          fi
           echo "$QEMU_SHA256  $archive" | sha256sum -c -
           tar -xf "$archive"
           cd "qemu-$QEMU_VERSION"
@@ -84,38 +100,20 @@ jobs:
           ./configure --target-list=x86_64-softmmu --prefix="$RUNNER_TEMP/qemu-install" --disable-docs
           make -j"$(nproc)"
           make install
-      - name: Verify QEMU and run SVM
+      - name: Verify QEMU and run the selected backend
         run: |
           export PATH="$RUNNER_TEMP/qemu-install/bin:$PATH"
           test "$(command -v qemu-system-x86_64)" = "$RUNNER_TEMP/qemu-install/bin/qemu-system-x86_64"
           qemu-system-x86_64 --version | grep -F "version $QEMU_VERSION"
           qemu-system-x86_64 -device amd-iommu,help | grep -F 'pt=<bool>'
-          make ARCH=x86 CONFIG=hypervisor/arch/x86/configs/qemu_pc_defconfig X86=svm test-x86
+          make ARCH=x86 CONFIG=hypervisor/arch/x86/configs/qemu_pc_defconfig X86="$X86" test-x86
   vmx:
     name: Intel VMX (KVM)
-    runs-on: ubuntu-24.04
-    permissions:
-      statuses: read
-    timeout-minutes: 26
-    steps:
-      # The external controller checks this exact event SHA/ref against the GitHub API.
-      - name: Wait for D on ${{ github.sha }} (${{ github.ref }})
-        shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
-          CONTEXT: vmx-d/${{ github.run_id }}/${{ github.run_attempt }}
-        run: |
-          echo "GitHub waits for $CONTEXT on $GITHUB_SHA. D runs test-x86 on nested Intel KVM."
-          echo 'Only develop runs and PRs to develop are eligible. Except for same-repo owner PRs,'
-          echo 'James7zy must approve the current PR head. After a head/base change, use a fresh merge run.'
-          while (( SECONDS < 1500 )); do
-            states=$(gh api --paginate "/repos/James7zy/hypervisor/commits/$GITHUB_SHA/statuses?per_page=100" |
-              jq -r --arg context "$CONTEXT" '.[] | select(.context == $context and .creator.login == "James7zy") | .state')
-            case "${states%%$'\n'*}" in
-              success) echo 'D passed Intel VMX (KVM).'; exit 0 ;;
-              failure|error) echo '::error::D reported a VMX gate or execution failure.'; exit 1 ;;
-            esac
-            sleep 20
-          done
-          echo '::error::Missing D result after 25 minutes. Check eligibility, PR approval and D availability.'
-          exit 1
+    if: >-
+      (github.event_name == 'push' && github.ref == 'refs/heads/develop') ||
+      (github.event_name == 'workflow_dispatch' && github.actor == 'James7zy')
+    runs-on: [self-hosted, linux, x64, intel-vmx]
+    timeout-minutes: 30
+    env:
+      X86: vmx
+    steps: *x86_steps

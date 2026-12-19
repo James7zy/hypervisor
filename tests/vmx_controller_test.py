@@ -93,7 +93,7 @@ class WorkflowTest(unittest.TestCase):
 
 class FakeGh:
     def __init__(self):
-        self.runs = {'queued': [], 'in_progress': []}
+        self.runs = {status: [] for status in controller.RUN_STATUSES}
         self.jobs = {}
         self.calls = []
         self.jit_error = None
@@ -111,7 +111,7 @@ class FakeGh:
         path, _, query = endpoint[len(prefix):].partition('?')
         params = parse_qs(query)
         page = int(params.get('page', ['1'])[0])
-        if path == 'actions/workflows/ci.yml/runs':
+        if path == 'actions/runs':
             status = params['status'][0]
             items = self.runs.get(status, []) if page == 1 else []
             return json.dumps({'workflow_runs': items}).encode()
@@ -175,7 +175,7 @@ class ControllerSelectionTest(unittest.TestCase):
         ]
         for name, run in cases:
             with self.subTest(name=name):
-                self.fake.runs = {'queued': [], 'in_progress': []}
+                self.fake.runs = {status: [] for status in controller.RUN_STATUSES}
                 self.fake.jobs.clear()
                 self.add(run)
                 self.assertIsNone(controller.find_queued())
@@ -193,7 +193,7 @@ class ControllerSelectionTest(unittest.TestCase):
         ]
         for override in variants:
             with self.subTest(override=override):
-                self.fake.runs = {'queued': [], 'in_progress': []}
+                self.fake.runs = {status: [] for status in controller.RUN_STATUSES}
                 self.fake.jobs.clear()
                 run = make_run()
                 self.add(run, [make_job(run, **override)])
@@ -211,7 +211,7 @@ class ControllerSelectionTest(unittest.TestCase):
         ]
         for override in variants:
             with self.subTest(override=override):
-                self.fake.runs = {'queued': [], 'in_progress': []}
+                self.fake.runs = {status: [] for status in controller.RUN_STATUSES}
                 self.fake.jobs.clear()
                 self.add(make_run(**override))
                 self.assertIsNone(controller.find_queued())
@@ -239,6 +239,57 @@ class ControllerSelectionTest(unittest.TestCase):
         self.assertEqual(controller.find_queued(), (second, make_job(second)))
         pr = make_run(id=44, event='pull_request')
         self.add(pr, [make_job(pr, id=100)])
+        self.assertIsNone(controller.find_queued())
+
+    def test_blocks_any_nonempty_subset_of_runner_labels(self):
+        for labels in (['self-hosted'], ['linux', 'x64'], ['SELF-HOSTED'],
+                       ['self-hosted', 'linux', 'x64']):
+            with self.subTest(labels=labels):
+                self.fake.runs = {status: [] for status in controller.RUN_STATUSES}
+                self.fake.jobs.clear()
+                run = make_run()
+                self.add(run, [make_job(run, labels=labels)])
+                self.assertIsNone(controller.find_queued())
+
+    def test_blocks_subset_job_in_other_workflow(self):
+        candidate = make_run(id=42)
+        job = make_job(candidate)
+        self.add(candidate, [job], status='in_progress')
+        other = make_run(id=43, path='.github/workflows/other.yml', name='Other workflow')
+        self.add(other, [make_job(other, id=100, labels=['self-hosted'])], status='queued')
+        self.assertIsNone(controller.find_queued())
+
+    def test_blocks_matching_jobs_in_all_active_statuses(self):
+        for status in controller.RUN_STATUSES:
+            with self.subTest(status=status):
+                self.fake.runs = {status: [] for status in controller.RUN_STATUSES}
+                self.fake.jobs.clear()
+                candidate = make_run(id=42)
+                self.add(candidate, [make_job(candidate)], status='in_progress')
+                other = make_run(id=43, path='.github/workflows/other.yml', name='Other workflow')
+                self.add(other, [make_job(other, id=100, labels=['self-hosted'])], status=status)
+                self.assertIsNone(controller.find_queued())
+
+    def test_trusted_candidate_is_unaffected_by_nonmatching_jobs(self):
+        run = make_run()
+        job = make_job(run)
+        self.add(run, [job], status='in_progress')
+        other = make_run(id=43, path='.github/workflows/other.yml', name='Other workflow',
+                         status='waiting')
+        self.add(other, [
+            make_job(other, id=100, labels=['windows']),
+            make_job(other, id=101, status='in_progress', labels=['self-hosted']),
+        ], status='waiting')
+        self.assertEqual(controller.find_queued(), (run, job))
+
+    def test_blocks_run_seen_in_multiple_statuses_even_with_candidate(self):
+        candidate = make_run(id=42)
+        job = make_job(candidate)
+        self.add(candidate, [job], status='in_progress')
+        duplicate = make_run(id=43)
+        self.fake.runs['queued'].append(duplicate)
+        self.fake.runs['pending'].append(duplicate)
+        self.fake.jobs[(duplicate['id'], duplicate['run_attempt'])] = [make_job(duplicate, id=100)]
         self.assertIsNone(controller.find_queued())
 
 
@@ -315,18 +366,65 @@ class ControllerProcessTest(unittest.TestCase):
         top_level = sorted(path.name for path in self.base.iterdir())
         self.assertEqual(top_level, ['accept'])
 
-    def test_runner_failure_and_verify_error_are_safe(self):
-        self.fake.jobs[(self.run['id'], self.run['run_attempt'])] = [
-            dict(self.job, status='completed')]
+    def test_recheck_skips_when_unsafe_job_appears(self):
+        other = make_run(id=43)
+        self.fake.runs['in_progress'].append(other)
+        self.fake.jobs[(43, 2)] = [make_job(other, id=100, labels=['self-hosted'])]
         with patch.object(controller.subprocess, 'run') as run:
-            run.return_value = subprocess.CompletedProcess([], 1)
+            _, out = self.output(controller.process_selected, self.run, self.job)
+        run.assert_not_called()
+        self.assertIn('Queue changed; skip launch', out)
+        self.assertFalse([call for call in self.fake.calls if 'generate-jitconfig' in call[4]])
+
+    def test_recheck_skips_when_selected_run_changes(self):
+        other = make_run(id=41)
+        self.fake.runs['in_progress'].append(other)
+        self.fake.jobs[(41, 2)] = [make_job(other, id=90)]
+        with patch.object(controller.subprocess, 'run') as run:
+            _, out = self.output(controller.process_selected, self.run, self.job)
+        run.assert_not_called()
+        self.assertIn('Queue changed; skip launch', out)
+        self.assertFalse([call for call in self.fake.calls if 'generate-jitconfig' in call[4]])
+
+    def test_recheck_skips_when_scan_raises(self):
+        with patch.object(controller, 'find_queued', side_effect=OSError('api down')):
+            with patch.object(controller.subprocess, 'run') as run:
+                _, out = self.output(controller.process_selected, self.run, self.job)
+        run.assert_not_called()
+        self.assertIn('Queue recheck failed: OSError', out)
+
+    def test_recheck_allows_same_selection_with_updated_metadata(self):
+        selected = (dict(self.run, updated_at='later'), dict(self.job, updated_at='later'))
+        with patch.object(controller, 'find_queued', return_value=selected):
+            with patch.object(controller.subprocess, 'run') as run:
+                run.return_value = subprocess.CompletedProcess([], 0)
+                _, _ = self.output(controller.process_selected, self.run, self.job)
+        run.assert_called_once()
+
+    def test_runner_failure_and_verify_error_are_safe(self):
+        def finish_runner(*args, **kwargs):
+            self.fake.jobs[(self.run['id'], self.run['run_attempt'])] = [
+                dict(self.job, status='completed')]
+            return subprocess.CompletedProcess([], 1)
+
+        with patch.object(controller.subprocess, 'run', side_effect=finish_runner):
             _, out = self.output(controller.process_selected, self.run, self.job)
         self.assertIn('Runner exited with rc=1', out)
         self.assertIn('VMX job status: completed', out)
 
+        self.fake.jobs[(self.run['id'], self.run['run_attempt'])] = [self.job]
+        real_fetch = controller.fetch_jobs
+        fetch_calls = []
+
+        def flaky_fetch(run_id, attempt):
+            fetch_calls.append((run_id, attempt))
+            if len(fetch_calls) > 1:
+                raise OSError('api down')
+            return real_fetch(run_id, attempt)
+
         with patch.object(controller.subprocess, 'run') as run:
             run.side_effect = OSError('ssh unavailable')
-            with patch.object(controller, 'fetch_jobs', side_effect=OSError('api down')):
+            with patch.object(controller, 'fetch_jobs', side_effect=flaky_fetch):
                 _, out = self.output(controller.process_selected, self.run, self.job)
         self.assertIn('Runner failed: OSError', out)
         self.assertIn('Job verify failed: OSError', out)
