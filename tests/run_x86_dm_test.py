@@ -392,15 +392,43 @@ def ping_got(text):
     return (int(m[1]), int(m[2])) if m else None
 
 
+# What the hypervisor logs of a request its IOMMU blocked: a DMA fault
+# (iommu_fault, both backends), a VT-d interrupt fault, an AMD-Vi event
+# other than a page fault, and either unit's one-time overflow notice.
+IOMMU_BLOCKED = {"dma": r"\[hv\] IOMMU: DMA blocked: .*", "intr": r"\[hv\] VT-d: interrupt blocked: .*",
+                 "event": r"\[hv\] AMD-Vi: event \d+ dev .*",
+                 "ovf": r"\[hv\] (?:VT-d: fault records|AMD-Vi: event log) overflowed.*"}
+IOMMU_LOUD = 8      # common/mm/iommu.c IOMMU_FAULT_LOUD; vtd.c, amd_iommu.c the same
+
+
+def iommu_blocked(log):
+    """The lines of `log` that report a request the IOMMU blocked."""
+    return re.findall("|".join(IOMMU_BLOCKED.values()), log)
+
+
+def iommu_budget_ok(log):
+    """True while every kind of report still prints: fewer than IOMMU_LOUD
+    of each kind in `log` (each counter prints its first IOMMU_LOUD, then
+    one in 1024) and no overflow notice (printed once a run)."""
+    n = {k: len(re.findall(r, log)) for k, r in IOMMU_BLOCKED.items()}
+    return n["ovf"] == 0 and max(n["dma"], n["intr"], n["event"]) < IOMMU_LOUD
+
+
 def sriov_round(q, name, vf):
     """VM1's Linux drives its igb PF: link up, then 2 VFs through
     sriov_numvfs (pci_iov: our ECAM, ext_write, pci_sriov_ctl). The DM
     lends VF 1 to a real-time VM2, which binds igbvf at 00:09.0: link up
     (the PF's answer over the device's mailbox), its 3 MSI-X vectors
-    delivered (remapped through AMD-Vi), and a ping to VM1's PF over the
-    igb's VF-to-PF switch. Meanwhile VM1 reads VF 1 as absent. VM2's
-    destroy gives it back; VM1 then turns the VFs off (sriov_numvfs 0:
-    SR-IOV Control clear) and unloads igb cleanly. Returns a summary."""
+    delivered (remapped: AMD-Vi, or VT-d IRTEs), and a ping to VM1's PF
+    over the igb's VF-to-PF switch. Meanwhile VM1 reads VF 1 as absent.
+    VM2's destroy gives it back; VM1 then turns the VFs off (sriov_numvfs
+    0: SR-IOV Control clear) and unloads igb cleanly. No DMA or interrupt
+    of the PF's or the VF's is blocked on the way. Returns a summary."""
+    iommu = "VT-d" if name == "VMX" else "AMD-Vi"
+    start = len(q.transcript)
+    # an empty window below proves nothing once the earlier rounds have
+    # used up the prints
+    assert iommu_budget_ok(q.transcript[:start]), iommu_blocked(q.transcript[:start])
     c = f"{VM1_IGB}/config"
     ctl = f"echo ctl=$(busybox od -An -tx2 -j360 -N2 {c} | busybox tr -d ' ')"
     q.focus(1)
@@ -463,10 +491,13 @@ def sriov_round(q, name, vf):
         int(m[1], 16) & 9 == 0 and VM1_VF1 not in off and re.search(r"^rmmod=0\nend$", off, re.M), off
     bad = cmd(q, f"busybox dmesg | busybox grep -E '{FORBIDDEN}|WARNING:|BUG:|igb.*(error|fail)'; true").strip()
     assert bad == "", bad
+    # VT-d and AMD-Vi log what they block (fault_drain, the AMD-Vi event
+    # log); QEMU's AMD-Vi records no DMA fault (ADR-0043), only other events
+    assert iommu_blocked(q.transcript[start:]) == [], iommu_blocked(q.transcript[start:])
     q.focus(0)
     prompt(q)
     return (f"SR-IOV with drivers: VM1's igb link up, sriov_numvfs 2; VF 1 (2:10.2) lent to real-time VM2, /init in "
-            f"{boot:.0f} s: igbvf at 00:09.0 link up, 3 MSI-X vectors ({irqs} interrupts, AMD-Vi), ping VM1's PF "
+            f"{boot:.0f} s: igbvf at 00:09.0 link up, 3 MSI-X vectors ({irqs} interrupts, {iommu}), ping VM1's PF "
             f"{got[1]}/{got[0]}; VM1 reads it all-ones meanwhile; destroyed: quiesced, given back; VM1 sriov_numvfs 0 "
             f"(SR-IOV Control clear), igb unloaded cleanly")
 
@@ -486,6 +517,20 @@ def self_test():
             " 27:          9          9  PCI-MSIX-0000:00:07.0    0-edge      e1000e_msix\n")
     assert msix_irqs(vfi, "PCI-MSIX-0000:00:09.0") == (3, 15)
     assert msix_irqs("", "PCI-MSIX-0000:00:09.0") == (0, 0)
+    flt = ("[hv] VMX: VM2 power-off (S5) - stopping all vCPUs\n"
+           "[hv] IOMMU: DMA blocked: dev 0x282 (VM2) write 0x7f000 (fault 3)\n"
+           "[hv] VT-d: interrupt blocked: dev 0x248 handle 0x12 reason 0x22 (fault 1)\n")
+    flt += ("[hv] IOMMU: DMA blocked: dev 0x283 (unassigned) read 0x1000 (fault 4)\n"
+            "[hv] VT-d: fault records overflowed; some faults not reported\n"
+            "[hv] AMD-Vi: event 2 dev 0x282 addr 0xfee00000 (event 1)\n"
+            "[hv] AMD-Vi: event log overflowed; later faults are not reported\n")
+    assert iommu_blocked(flt) == flt.splitlines()[1:] and iommu_blocked(flt.splitlines()[0]) == []
+    assert iommu_blocked("x86: AMD-Vi at 0xfed80000 (itself 0:1.0): on, every requester blocked\n") == []
+    dma = "".join(f"[hv] IOMMU: DMA blocked: dev 0x30 (VM2) read 0x41000000 (fault {i})\n" for i in range(1, 8))
+    assert iommu_budget_ok("") and iommu_budget_ok(dma) and iommu_budget_ok(flt.split("[hv] VT-d: fault")[0])
+    assert not iommu_budget_ok(dma + "[hv] IOMMU: DMA blocked: dev 0x30 (VM2) read 0x41000000 (fault 8)\n")
+    assert not iommu_budget_ok(dma.replace("IOMMU: DMA", "VT-d: interrupt") + flt.splitlines()[2] + "\n")
+    assert not iommu_budget_ok("[hv] VT-d: fault records overflowed; some faults not reported\n")
     pg = "PING 10.99.0.1 (10.99.0.1): 56 data bytes\n\n--- 10.99.0.1 ping statistics ---\n" \
          "3 packets transmitted, 2 packets received, 33% packet loss\n"
     assert ping_got(pg) == (3, 2) and ping_got("ping: sendto: Network unreachable\n") is None
@@ -972,9 +1017,7 @@ def run(log, vmx=False):
         assert gone == ["HSM: vm0 pause rc 0", "HSM: vm0 destroy rc 0"], gone
         assert re.search(rf"\[hv\] {name}: VM2: PCI 1:0\.0 quiesced\n", q.transcript), "1:0.0 not quiesced"
         vflend = vf_round(q, name, vf)
-        # real drivers (the gate kernel's igb, igbvf): svm only, as the
-        # spec has it; the Intel column is its own
-        sriov = sriov_round(q, name, vf) if not vmx else "SR-IOV with drivers: svm only"
+        sriov = sriov_round(q, name, vf)       # real drivers: igb, igbvf
         assert not re.search(r"Kernel panic|\[hv\] BUG|parked|EXCEPTION", q.transcript), \
             "failure in log"
         igb = re.findall(r"x86: PCI 2:0\.0 (\S+) -> VM(\d+)\n", q.transcript)
