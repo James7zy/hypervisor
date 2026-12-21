@@ -178,6 +178,35 @@ def pf_view_ok(ecam_log, lspci, words, vf):
         and re.search(r"^00:09\.0 Class 0200: 8086:10c9$", lspci, re.M) is not None and words == want
 
 
+def cfg16(q, config, off, v):
+    """Write 16-bit `v` at `off` of a sysfs config file, as the guest's
+    kernel passes it on (two bytes, one access)."""
+    cmd(q, f"busybox printf '\\{v & 0xff:03o}\\{v >> 8:03o}' | "
+           f"busybox dd of={config} bs=2 seek={off // 2} count=1 conv=notrunc 2>/dev/null; true")
+
+
+# A VF lent to a real-time VM2: VF 0 of VM1's igb (2:0.0 + First VF
+# Offset 0x80 = 2:10.0), seen at function 0 of the root port's slot.
+VF0 = 0x280
+RT_DM_VF = RT_DM.replace("--pt 0x30", f"--pt {VF0:#x}").replace("dm4", "dm7")
+VF_LSPCI = ["00:09.0 Class 0200: 8086:10ca", "00:1e.0 Class 0880: 8086:25ab i6300ESB timer"]
+VF_LENT = re.compile(r"x86: PCI 2:10\.0 8086:10ca -> VM2\n((?:x86:   BAR\d mem 0x[0-9a-f]+ \+0x[0-9a-f]+\n)*)"
+                     r"x86:   seen by VM2 at 0:9\.0\n")
+
+
+def vf_lent(text):
+    """[(BAR, base, size)] of each assignment of VF 0 to VM2 the hypervisor logged."""
+    return [[(int(b), int(base, 16), int(size, 16))
+             for b, base, size in re.findall(r"BAR(\d) mem (0x[0-9a-f]+) \+(0x[0-9a-f]+)", m)]
+            for m in VF_LENT.findall(text)]
+
+
+def vf_lent_ok(lent, vf):
+    """VF 0 lent once, with its slices of the PF's VF BAR0 and BAR3 as
+    placed (`vf`: vf_bars): VF 0's are the arrays' first."""
+    return lent == [[(0, vf[0][0], vf[0][2]), (3, vf[3][0], vf[3][2])]]
+
+
 def vf_slots(pf, offset, stride, n):
     """The VF stubs a rescan finds on VM1's bus 0: the n VFs at devfn `pf` +
     First VF Offset + i x VF Stride, function 0 of each slot only (a VF's
@@ -200,8 +229,7 @@ def vm1_pf(q, vf):
     c = f"{VM1_IGB}/config"
 
     def put16(off, v):
-        cmd(q, f"busybox printf '\\{v & 0xff:03o}\\{v >> 8:03o}' | "
-               f"busybox dd of={c} bs=2 seek={off // 2} count=1 conv=notrunc 2>/dev/null; true")
+        cfg16(q, c, off, v)
 
     q.focus(1)
     prompt(q)
@@ -238,12 +266,123 @@ def vm1_pf(q, vf):
             f"rescan finds VF stubs at {', '.join(want)}; off: all ones, then none")
 
 
+def vf_round(q, name, vf):
+    """VF 0 of VM1's igb lent to a real-time VM2 (--pt 2:10.0) once VM1
+    turned the VFs on: VM2 lists it at 00:09.0, its BAR0 the placed slice
+    (GPA = HPA), and reads a register through it; meanwhile VM1 cannot turn
+    the VFs off or change NumVFs, and a rescan finds that VF's stub no more.
+    VM2's destroy gives it back, and VM1's VF Enable off, asked meanwhile,
+    takes effect then. Then by hand (hsm_test): lent, refused a second time,
+    given back at deassign; refused while the VFs are off. Returns a summary."""
+    c = f"{VM1_IGB}/config"
+    ctl = f"busybox od -An -tx2 -j360 -N2 {c}; busybox od -An -tx2 -j368 -N2 {c}"
+
+    def vm1(*cmds):
+        q.focus(1)
+        prompt(q)
+        out = [cmd(q, x) for x in cmds]
+        q.focus(0)
+        prompt(q)
+        return out
+
+    def hsm(cmds):
+        return [l for l in cmd(q, "; ".join(cmds)).splitlines() if l.startswith("HSM: ")]
+
+    q.focus(1)
+    prompt(q)
+    cfg16(q, c, 0x170, 8)
+    cfg16(q, c, 0x168, 0x9)             # VF Enable, VF Memory Space Enable
+    cmd(q, "busybox usleep 100000")     # no VF is read in the 100 ms after
+    q.focus(0)
+    prompt(q)
+    t = time.monotonic()
+    cmd(q, RT_DM_VF)
+    boot = vm2_shell(q, t, "[vm2] ")
+    assert vf_lent_ok(vf_lent(q.transcript), vf), vf_lent(q.transcript)
+    lspci = sorted(cmd(q, "busybox lspci -k").strip().splitlines())
+    assert lspci == VF_LSPCI, lspci
+    v = "/sys/bus/pci/devices/0000:00:09.0"
+    bar0 = cmd(q, f"busybox od -An -tx4 -j16 -N8 {v}/config; busybox head -n1 {v}/resource").split()
+    assert bar0[:2] == [f"{vf[0][0] | 0xc:08x}", "00000000"] and int(bar0[2], 16) == vf[0][0] and \
+        int(bar0[3], 16) == vf[0][0] + vf[0][2] - 1, bar0                 # GPA = HPA
+    # VTSTATUS (0x8), through the VF's BAR0 as VM2 maps it; all ones: the
+    # BAR is not mapped or the VF does not decode
+    reg = cmd(q, f"busybox devmem {vf[0][0] + 8:#x} 32").strip()
+    assert re.fullmatch(r"0x[0-9A-F]{8}", reg) and reg != "0xFFFFFFFF", reg
+    q.focus(0)
+    prompt(q)
+    dm7 = cmd(q, "p=$(cat /tmp/dm7.pid); kill $p; wait $p; echo rc=$?; cat /tmp/dm7.log", 30)
+    dm7 = [l for l in dm7.splitlines() if l.startswith("dm: ") or l.startswith("rc=")]
+    assert dm7[0] == "rc=0" and dm7[2:5] == [
+        "dm: vm2 affinity 3,2, real-time", f"dm: vm2 device {VF0:#x} assigned",
+        f"dm: vm2 device {VF0:#x} INTx: refused (Invalid argument), MSI only"] and \
+        dm7[-1] == "dm: vm2 real-time, left running", dm7
+    # VM1, while VF 0 is VM2's: VF Enable off and NumVFs 4 are not taken; its
+    # stub (00:19.0) is gone from a rescan, VF 4's (00:1a.0) is not
+    q.focus(1)
+    prompt(q)
+    cfg16(q, c, 0x168, 0)
+    cfg16(q, c, 0x170, 4)
+    held = cmd(q, ctl).split()
+    seen = vf_seen(cmd(q, "echo 1 > /sys/bus/pci/rescan; busybox lspci"))
+    assert len(held) == 2 and int(held[0], 16) & ~0x10 == 0x9 and held[1] == "0008", held
+    assert seen == ["00:1a.0"], seen
+    q.focus(2)
+    prompt(q)
+    q.send("busybox poweroff -f\n")
+    q.wait(rf"\[hv\] {name}: VM2 power-off \(S5\) - stopping all vCPUs\n", 30)
+    q.focus(0)
+    prompt(q)
+    gone = hsm(["/hsm_test 0 vmop pause 2", "busybox sleep 1", "/hsm_test 0 vmop destroy 2"])
+    assert gone == ["HSM: vm0 pause rc 0", "HSM: vm0 destroy rc 0"], gone
+    assert re.search(rf"\[hv\] {name}: VM2: PCI 2:10\.0 quiesced\n", q.transcript), "2:10.0 not quiesced"
+    # given back: the VF Enable off VM1 asked for is done now
+    off, stub, _ = vm1(ctl, "busybox od -An -tx4 -N4 /sys/bus/pci/devices/0000:00:1a.0/config",
+                       "echo 1 > /sys/bus/pci/devices/0000:00:1a.0/remove")
+    assert int(off.split()[0], 16) & ~0x10 == 0 and stub.split() == ["ffffffff"], (off, stub)
+    # by hand: lent again, refused a second time, given back at deassign;
+    # VM1 turns the VFs off itself then; a VF that is off is refused
+    q.focus(1)
+    prompt(q)
+    cfg16(q, c, 0x170, 8)
+    cfg16(q, c, 0x168, 0x9)
+    cmd(q, "busybox usleep 100000")
+    q.focus(0)
+    prompt(q)
+    by_hand = hsm(["/hsm_test 0 vmop create 2", f"/hsm_test 0 dev assign 2 {VF0:#x}",
+                   f"/hsm_test 0 dev assign 2 {VF0:#x}", f"/hsm_test 0 dev deassign 2 {VF0:#x}"])
+    q.focus(1)
+    prompt(q)
+    cfg16(q, c, 0x168, 0)
+    off2 = cmd(q, ctl).split()
+    q.focus(0)
+    prompt(q)
+    by_hand += hsm([f"/hsm_test 0 dev assign 2 {VF0:#x}", "/hsm_test 0 vmop destroy 2"])
+    assert by_hand == ["HSM: vm0 create rc 0", f"HSM: vm0 assign 2 {VF0:#x} rc 0",
+                       f"HSM: vm0 assign 2 {VF0:#x} rc -16", f"HSM: vm0 deassign 2 {VF0:#x} rc 0",
+                       f"HSM: vm0 assign 2 {VF0:#x} rc -16", "HSM: vm0 destroy rc 0"], by_hand
+    assert int(off2[0], 16) & ~0x10 == 0, off2
+    return (f"VF 0 (2:10.0) lent to real-time VM2, /init in {boot:.0f} s: lspci 00:09.0 8086:10ca, BAR0 "
+            f"{vf[0][0]:#x} (GPA = HPA), VTSTATUS {reg}; VM1 meanwhile: VF Enable off and NumVFs 4 not "
+            f"taken, its stub gone from a rescan; destroyed: given back, VM1's off done; by hand: assign 0 / "
+            f"EBUSY / deassign 0, then off: EBUSY")
+
+
 def self_test():
     ints = (" 25:          1          0   IO-APIC  17-fasteoi   virtio0\n"
             " 26:          0          5   IO-APIC  18-fasteoi   virtio1\n"
             " 27:          4          2   IO-APIC  19-fasteoi   virtio2\n"
             " 24:          3          1   IO-APIC  23-edge      hsm-upcall\n")
     vf = {0: (0xfe244000,), 3: (0xfe264000,)}
+    vfa = {0: (0xfe244000, 8, 0x4000), 3: (0xfe264000, 8, 0x4000)}
+    lent = ("x86: PCI 2:10.0 8086:10ca -> VM2\nx86:   BAR0 mem 0xfe244000 +0x4000\n"
+            "x86:   BAR3 mem 0xfe264000 +0x4000\nx86:   seen by VM2 at 0:9.0\n")
+    assert vf_lent_ok(vf_lent(lent), vfa)
+    assert not vf_lent_ok(vf_lent(lent + lent), vfa)                  # twice
+    assert not vf_lent_ok(vf_lent(lent.replace("0:9.0", "0:9.2")), vfa)    # not function 0
+    assert not vf_lent_ok(vf_lent(lent.replace("0xfe264000", "0xfe268000")), vfa)
+    assert not vf_lent_ok(vf_lent(lent.replace("x86:   BAR3 mem 0xfe264000 +0x4000\n", "")), vfa)
+    assert not vf_lent_ok(vf_lent(lent.replace("2:10.0", "2:10.2")), vfa)
     e = "[0.1] PCI: ECAM [mem 0xbff00000-0xbfffffff] reserved as E820 entry\n"
     ls = "00:09.0 Class 0200: 8086:10c9\n00:1e.0 Class 0880: 8086:25ab i6300ESB timer\n"
     w = "4096 16000000 00010010 0008 fe24400c 00000000 00000000 fe26400c 00000000 00000000".split()
@@ -719,6 +858,7 @@ def run(log, vmx=False):
                 .splitlines() if l.startswith("HSM: ")]
         assert gone == ["HSM: vm0 pause rc 0", "HSM: vm0 destroy rc 0"], gone
         assert re.search(rf"\[hv\] {name}: VM2: PCI 1:0\.0 quiesced\n", q.transcript), "1:0.0 not quiesced"
+        vflend = vf_round(q, name, vf)
         assert not re.search(r"Kernel panic|\[hv\] BUG|parked|EXCEPTION", q.transcript), \
             "failure in log"
         igb = re.findall(r"x86: PCI 2:0\.0 (\S+) -> VM(\d+)\n", q.transcript)
@@ -741,6 +881,7 @@ def run(log, vmx=False):
               f"ok, 0x41000000 blocked{' (VT-d fault, dev 0x100)' if vmx else ''}, 4 MSIs remapped "
               f"through {pvia}; INTx refused, MSI only; quiesced at the destroy", flush=True)
         print(pf, flush=True)
+        print(vflend, flush=True)
         print("x86 DM PASS", flush=True)
     finally:
         q.close()

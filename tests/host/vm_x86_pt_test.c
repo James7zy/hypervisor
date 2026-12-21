@@ -4,8 +4,9 @@
  * configuration window answering at that BDF, and its MSI remapping
  * entries keyed by the host BDF, set and cleared; a static Linux VM's
  * ECAM window (its MCFG's) with the same functions, every register, and
- * the VFs of the PF it holds. The PCI checks are the real ones (x86 and
- * common pci.c); the vdev, IOMMU and bus are stubs. */
+ * the VFs of the PF it holds, one of them lent to VM2 and back. The PCI
+ * checks are the real ones (x86 and common pci.c); the vdev, IOMMU, VF
+ * lending and bus are stubs. */
 #include <stdarg.h>
 #include "host_test.h"
 #include <vm.h>
@@ -57,8 +58,20 @@ int ptdev_assign(struct vm *m, u32 phys, u32 virt, bool level)
 { (void)m; (void)phys; (void)virt; (void)level; return -1; }
 void ptdev_release_vm(struct vm *m) { (void)m; }
 bool iommu_arch_present(void) { return true; }
-int iommu_assign(struct vm *m, u32 dev) { (void)m; (void)dev; return 0; }
-int iommu_release(struct vm *m, u32 dev) { (void)m; (void)dev; return 0; }
+/* the functions the IOMMU holds for some VM: assigned less released */
+static int iommu_held;
+static u32 iommu_last;
+static bool iommu_full;     /* iommu_assign refuses */
+int iommu_assign(struct vm *m, u32 dev)
+{
+    (void)m;
+    if (iommu_full)
+        return -1;
+    iommu_held++;
+    iommu_last = dev;
+    return 0;
+}
+int iommu_release(struct vm *m, u32 dev) { (void)m; iommu_held--; iommu_last = dev; return 0; }
 void iommu_vm_release(struct vm *m) { (void)m; }
 /* each VM's ECAM window, as vm_arch_devices_init registers it */
 static mmio_handler_t ecam_fn[NR_VMS];
@@ -122,7 +135,23 @@ const struct pci_pdev *pci_vdev_vf(const struct pci_vdev *v, u16 vbdf)
     return vfs_on && v->p != NULL && v->p->bdf == PF && (vbdf == AT_VF0 || vbdf == PCI_BDF(0, 25, 2)) ?
            &vf0 : NULL;
 }
-int pci_vf_lend(const struct pci_pdev *vf, bool lend) { (void)vf; (void)lend; return 0; }
+/* VFs lent less given back, the last one either way; lend_rc refuses a
+ * lend; renumber moves the record to another RID as the lend runs (VF
+ * Enable off and on again meanwhile) */
+static int lent;
+static const struct pci_pdev *lend_vf;
+static int lend_rc;
+static bool renumber;
+int pci_vf_lend(const struct pci_pdev *vf, bool lend)
+{
+    lend_vf = vf;
+    if (lend && lend_rc != 0)
+        return lend_rc;
+    if (lend && renumber)
+        ((struct pci_pdev *)vf)->bdf = (u16)(vf->bdf + 1U);
+    lent += lend ? 1 : -1;
+    return 0;
+}
 u32 pci_vdev_vf_read(const struct pci_pdev *vf, u32 off, u32 size)
 {
     (void)size;
@@ -260,6 +289,88 @@ static void test_ecam(void)
     vfs_on = false;
 }
 
+#define VF0 PCI_BDF(4, 16, 0)   /* PF's VFs: VM2 sees either at 0:9.0 */
+#define VF1 PCI_BDF(4, 16, 2)
+
+static struct pci_pdev vf_rec(u16 bdf, u64 bar)
+{
+    return (struct pci_pdev){ .bdf = bdf, .vendor = 0x8086, .device = 0x10ca, .cls = 0x0200, .vf = 1,
+                              .bar = { { bar, 0x4000U, false, true } } };
+}
+
+/* VM1 holds PF (test_ecam); VM2 is lent its VF 1, seen at function 0 of
+ * PF's slot (0:9.0), with its own MSI remapping; not while the lend is
+ * refused or the record moved on; not VM1, which has the VF in its view
+ * already; given back at deassign and at VM2's destroy. VM2 holds 2:0.0
+ * at 0:8.0 throughout. */
+static void test_lend(void)
+{
+    struct vm *m = &vm[2];
+    const int held = iommu_held;
+    u64 pa;
+    u32 pd;
+    int rc;
+
+    pci_sriovs[0].pf = PF;
+    pci_pdevs[9] = vf_rec(VF0, 0xFEB00000U);
+    pci_pdevs[10] = vf_rec(VF1, 0xFEB04000U);
+    pci_n_pdevs = 11;
+
+    /* not to the PF's own VM: nothing lent */
+    lend_vf = NULL;
+    TEST_ASSERT(vm_arch_dev_assign(&vm[1], VF1) == VM_DEV_EPERM && lend_vf == NULL);
+    /* the lend refused (VFs off, the VF past NumVFs, lent already): nothing held */
+    lend_rc = -1;
+    TEST_ASSERT(vm_arch_dev_assign(m, VF1) == VM_DEV_EBUSY && lent == 0 && iommu_held == held);
+    lend_rc = 0;
+    /* the record another RID's by the time it is lent: given back */
+    renumber = true;
+    TEST_ASSERT(vm_arch_dev_assign(m, VF1) == VM_DEV_EBUSY && lent == 0 && lend_vf == &pci_pdevs[10] &&
+                iommu_held == held);
+    renumber = false;
+    pci_pdevs[10].bdf = VF1;
+    /* the IOMMU refuses it: given back */
+    iommu_full = true;
+    TEST_ASSERT(vm_arch_dev_assign(m, VF1) == VM_DEV_EBUSY && lent == 0 && lend_vf == &pci_pdevs[10] &&
+                iommu_held == held);
+    iommu_full = false;
+    (void)cfg(0x80000000U | (u32)PCI_BDF(0, 9, 0) << 8, 0, &rc);
+    TEST_ASSERT(rc != 0);
+
+    /* lent: at 0:9.0, not 0:9.2; the IOMMU holds the VF's RID */
+    TEST_ASSERT(vm_arch_dev_assign(m, VF1) == 0 && lent == 1 && lend_vf == &pci_pdevs[10] &&
+                iommu_held == held + 1 && iommu_last == VF1);
+    TEST_ASSERT(cfg(0x80000000U | (u32)PCI_BDF(0, 9, 0) << 8, 0, &rc) == 0x11e81234U && rc == 0 &&
+                read_bdf == VF1);
+    read_bdf = 0;
+    (void)cfg(0x80000000U | (u32)PCI_BDF(0, 9, 2) << 8, 0, &rc);
+    TEST_ASSERT(rc != 0 && read_bdf == 0);
+    TEST_ASSERT(cfg(0x80000000U | (u32)PCI_BDF(0, 8, 0) << 8, 0, &rc) == 0x11e81234U &&
+                read_bdf == PCI_BDF(2, 0, 0));
+    /* its MSIs: the remapping entry is the VF's */
+    TEST_ASSERT(vm_arch_msi_bind(m, PCI_BDF(0, 9, 0), 0, 7, 0xFEE00000U, 0x32, &pa, &pd) == 0 &&
+                msi_set_bdf == VF1);
+    /* VF 0 would be seen at 0:9.0 too: refused, nothing more lent */
+    TEST_ASSERT(vm_arch_dev_assign(m, VF0) == VM_DEV_EBUSY && lent == 1 && iommu_held == held + 1);
+    /* deassigned: given back, its RID released */
+    TEST_ASSERT(vm_arch_dev_deassign(m, VF1) == 0 && lent == 0 && lend_vf == &pci_pdevs[10] &&
+                iommu_held == held && iommu_last == VF1);
+    (void)cfg(0x80000000U | (u32)PCI_BDF(0, 9, 0) << 8, 0, &rc);
+    TEST_ASSERT(rc != 0);
+    /* VM2's destroy gives the VF back; 2:0.0 stays for the quiesce */
+    TEST_ASSERT(vm_arch_dev_assign(m, VF0) == 0 && lent == 1 && lend_vf == &pci_pdevs[9]);
+    x86_vm_pt_release(m);
+    TEST_ASSERT(lent == 0 && lend_vf == &pci_pdevs[9] && iommu_held == held && iommu_last == VF0);
+    (void)cfg(0x80000000U | (u32)PCI_BDF(0, 9, 0) << 8, 0, &rc);
+    TEST_ASSERT(rc != 0);
+    TEST_ASSERT(cfg(0x80000000U | (u32)PCI_BDF(0, 8, 0) << 8, 0, &rc) == 0x11e81234U && rc == 0 &&
+                read_bdf == PCI_BDF(2, 0, 0));
+    /* nothing lent: the release gives nothing back */
+    lend_vf = NULL;
+    x86_vm_pt_release(m);
+    TEST_ASSERT(lend_vf == NULL && iommu_held == held);
+}
+
 int main(void)
 {
     struct vm *m = &vm[2];
@@ -314,6 +425,7 @@ int main(void)
     TEST_ASSERT(vm_arch_dev_assign(m, PCI_BDF(2, 0, 0)) == 0);
 
     test_ecam();
+    test_lend();
     printf("vm_x86_pt %s (%d assertions)\n", tests_failed ? "FAIL" : "PASS", tests_run);
     return tests_failed != 0;
 }
