@@ -691,6 +691,11 @@ SVM 的 VMCB 就是普通内存，所以没有问题。VMX 不能直接用 VMREA
 > 每 vCPU 的 virtual-APIC 页是 `vlapic` 模型的镜像（Adapter：`vapic_mirror` 在进入前写入，`vapic_sync` 在退出后把 TPR 与 ICR 高位写回），
 > 可虚拟化的读不再退出；写走 APIC-write 退出（56）进 `vlapic_write`；读 CCR 这类访问走 APIC-access 退出（44）与 `x86_exit_mmio`。
 > 缺这项能力，或 UNMAP 删掉了映射时，退回原来的 EPT violation 路径（[报告](../../reports/2026-12-21-vmx-apic-regs.md)）。
+> CPU 还允许 virtual-interrupt delivery 时一并打开（行尾再加 `virtual-interrupt delivery`）：进入前写 guest interrupt status（RVI = IRR 最高位，
+> SVI = ISR 最高位）与取自模型 TMR 的 EOI-exit 位图，vlapic 的向量不再用 EVENTINJ 或中断窗口，边沿 EOI 由 CPU 完成；电平向量的 EOI 产生
+> EOI-induced 退出（45），进 vIOAPIC 的 EOI 广播。退出后 `vapic_sync_vid` 把 VIRR / VISR 合回模型：`accept()` 先置原子位图 `arrived` 再置 IRR，
+> 合并时先清已投递的位、再 `xchg(arrived)`、再把投递后又到达的位置回，所以不丢中断，边沿向量每次退出至多多送一次。没有 VID 时保持
+> EVENTINJ 加窗口的路径（[报告](../../reports/2026-12-21-vmx-virq-delivery.md)）。
 >
 > **2026-12-04 修订（H-280）**：VMX 上两个静态 Linux VM 到 shell（`make test-x86-linux X86=vmx`，嵌套 KVM，只跑静态部分）。
 > common 多一个出口 `x86_exit_ud`：VMX 拦 #UD，guest 的 VMMCALL（镜像里的 hypercall 指令）按 hypercall 处理，其他 #UD 注回；
