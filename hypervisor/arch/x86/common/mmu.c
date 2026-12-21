@@ -17,6 +17,7 @@
 #include <vm_config.h>
 #include "x86.h"
 #include "x86_pt.h"
+#include "mb_mmap.h"
 
 #define MSR_EFER    0xC0000080U
 #define CR0_WP      (1ULL << 16)
@@ -24,6 +25,10 @@
 #define CR4_SMAP    (1ULL << 21)
 #define IDMAP_TOP   (4ULL << 30)
 #define TABLE       (X86_PTE_P | X86_PTE_RW)    /* non-leaf: the leaf decides */
+#define MB_LOADER_MAGIC 0x2BADB002U
+#define MB_INFO_MMAP    (1U << 6)               /* flags: mmap_length / mmap_addr valid */
+#define MBI_MMAP_LEN    11U                     /* Multiboot info, u32 index: mmap_length */
+#define MBI_MMAP_ADDR   12U                     /* ... mmap_addr */
 
 /* Per-pCPU RAM windows (cpu_arch_map_ram): PDPT slot 256 + pCPU, VA 256 GB
  * up, far above the identity map; each a PD of 2 MB pages. */
@@ -41,6 +46,7 @@ _Static_assert(WIN_PDPT + NR_CPUS <= 512U, "windows overflow the PDPT");
 
 extern char __text_start[], __rodata_start[], __data_start[], __bss_end[];
 extern const u8 x86_tramp_start[], x86_tramp_end[], x86_tramp_cr3[];
+extern u32 x86_mb_magic, x86_mb_info;   /* head.S: EAX and EBX at entry */
 
 static u64 hv_pml4[512] __attribute__((aligned(4096)));
 static u64 hv_pdpt[512] __attribute__((aligned(4096)));
@@ -85,6 +91,50 @@ static void unmap_vm_ram(u64 low_end)
     }
 }
 
+static void mmap_range(const u8 *map, u32 map_len, u64 pa, u64 len, u32 *n)
+{
+    if (!mb_mmap_covers(map, map_len, pa, len)) {
+        printk("x86: PA 0x%lx+0x%lx is not RAM in the memory map\n", pa, len);
+        cpu_arch_halt();
+    }
+    (*n)++;
+}
+
+/* Every fixed range the hypervisor writes or gives a VM must be RAM in
+ * the loader's memory map: the image (every pool and table is in its
+ * .bss), the trampoline page, each static VM's RAM (the images staged in
+ * it included) and a boot copy. Before the first of those writes, the
+ * trampoline's; the info is below 4 GB, in head.S's identity map.
+ * A post-launched VM's RAM is the Service VM's, checked with it.
+ * shortcut: the layout stays static -- the map is checked, not used to
+ * place anything; allocate from it when a board's layout must vary. */
+static void mmap_check(void)
+{
+    const u32 *mbi = (const u32 *)(uintptr_t)x86_mb_info;
+
+    /* Without the loader's magic, EBX is not its info. */
+    if (x86_mb_magic != MB_LOADER_MAGIC || (mbi[0] & MB_INFO_MMAP) == 0U) {
+        printk("x86: no Multiboot memory map: fixed ranges not checked\n");
+    } else {
+        const u8 *map = (const u8 *)(uintptr_t)mbi[MBI_MMAP_ADDR];
+        u32 map_len = mbi[MBI_MMAP_LEN], n = 0;
+
+        mmap_range(map, map_len, pa_of(__text_start), pa_of(__bss_end) - pa_of(__text_start), &n);
+        mmap_range(map, map_len, X86_TRAMP_BASE, (u64)(x86_tramp_end - x86_tramp_start), &n);
+        for (u32 v = 0; v < (u32)NR_VMS; v++) {
+            const struct vm_config *c = &vm_configs[v];
+
+            if (c->mem_size != 0U && c->load_order != VM_LOAD_POST_LAUNCHED) {
+                mmap_range(map, map_len, c->ram_pa, c->mem_size, &n);
+                if (c->boot_len != 0U)
+                    mmap_range(map, map_len, c->boot_copy_pa, c->boot_len, &n);
+            }
+        }
+        printk("x86: memory map: %u entries, all %u fixed ranges are RAM\n",
+               (unsigned)mb_mmap_count(map, map_len), (unsigned)n);
+    }
+}
+
 void x86_mmu_init(void)
 {
     const struct x86_image img = {
@@ -96,6 +146,7 @@ void x86_mmu_init(void)
     u32 tramp_len = (u32)(x86_tramp_end - x86_tramp_start);
     u32 a, b, c, d;
 
+    mmap_check();
     /* NX is the one bit W^X cannot do without (every x86-64 CPU with SVM
      * or VMX has it): fail closed. SMEP / SMAP guard user pages, which this
      * map has none of yet: on where offered, noted where not. */

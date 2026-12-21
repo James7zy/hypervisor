@@ -9,7 +9,7 @@
  * Multiboot loader.
  */
 #define MB_MAGIC 0x1BADB002
-#define MB_FLAGS 0x00000000             /* no video mode, no module alignment */
+#define MB_FLAGS 0x00000002             /* memory info (mmap if the loader has one) */
 
     .section .multiboot, "a"
     .align 4
@@ -19,9 +19,11 @@
     .code32
     .global _start
 _start:
-    /* EAX = 0x2BADB002 is not checked: nothing reads the Multiboot info
-     * (ACPI discovery scans the BIOS areas instead). */
+    /* EAX (0x2BADB002 from a Multiboot loader) and EBX (its info) for
+     * mmu.c's memory map check, before the .bss clear below uses EAX. */
     cli
+    movl %eax, x86_mb_magic
+    movl %ebx, x86_mb_info
     movl $boot_stack_top, %esp          /* EBX (Multiboot info) is kept to the end */
 
     /* Zero .bss ourselves (the page tables below and every generic static
@@ -98,8 +100,8 @@ long_entry:
  * ponytail: real mode -> long mode in one step works on QEMU TCG, but the
  * APM / SDM describe it from protected mode; retest on real AMD hardware
  * and add a PE-only step first if it does not hold there.
- * ponytail: TRAMP_BASE is assumed free (no E820 check); read the memory map
- * when the hypervisor starts using low memory for anything else.
+ * ponytail: TRAMP_BASE is fixed: mmu.c checks it is RAM in the Multiboot
+ * memory map but does not place it from the map; do when low memory varies.
  */
 #define TRAMP_BASE 0x8000
 #define T(x) (TRAMP_BASE + (x) - x86_tramp_start)
@@ -146,6 +148,14 @@ x86_ap_entry64:
 4:  cli
     hlt
     jmp  4b
+
+    .section .data
+    .align 4
+    .global x86_mb_magic, x86_mb_info
+x86_mb_magic:
+    .long 0
+x86_mb_info:
+    .long 0
 
     .section .rodata
     .align 8

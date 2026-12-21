@@ -145,8 +145,9 @@ _Static_assert(BOARD_IO_REQ_IPA % IO_REQ_PAGE_SIZE == 0U &&
 /* A static VM's RAM, 2 MB pages from the pool; a post-launched VM starts
  * empty (its RAM is the device model's to map, ADR-0038), as on arm64. A
  * failure leaves nothing taken.
- * ponytail: ram_pa is trusted (not checked against RAM / e820); everything
- * beyond RAM is mapped later through vm_arch_mem_region.
+ * ponytail: ram_pa is fixed: mmu.c checks it is RAM in the memory map at
+ * boot but does not place it from the map; do when a board's layout must
+ * vary. Everything beyond RAM is mapped later through vm_arch_mem_region.
  * ponytail: the ASID is the slot's vmid (ADR-0037), unique
  * among the static vm_configs (a run-time configuration must be
  * checked too) and never recycled. Reusing it for a rebuilt VM is safe because its vCPUs are not
