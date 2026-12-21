@@ -698,6 +698,14 @@ SVM 的 VMCB 就是普通内存，所以没有问题。VMX 不能直接用 VMREA
 > 读 `pir`、or 进 IRR、只清读到的位。远端的读（唤醒判断、IRR 寄存器）看 `irr | pir`，先读 `pir` 再读 IRR；`vlapic_flush` 先 drain，
 > 注入只从 IRR 选。开 VID 时，进入前 drain，再把 IRR 镜像进 VIRR；退出时 IRR = VIRR、ISR = VISR，再 drain，不丢也不重复。
 > SVM 与不开 VID 的 VMX 同样走 `vlapic_flush`（[报告](../../reports/2026-12-21-vlapic-post-drain.md)）。
+> 3b（2026-12-21）起，CPU 同时允许 process posted interrupts（pin bit 7）与 ack interrupt on exit（exit bit 15）时，VID 之上再开 posted
+> interrupt（`VMX on:` 行末加 `posted interrupts`）。边沿向量的 `pir[8]` 就是 vlapic 内 64 字节对齐的 PI 描述符（`struct x86_pi_desc`：
+> PIR 0–31，ON/SN 32，NV 34，NDST 36 = APIC ID << 8；VMCS 0x0002 = 通知向量 `X86_VEC_PI` 0xF1，0x2016 = 描述符物理地址）。
+> 发送方在 `deliver_ipi` 里对 RUNNING 的远端 vCPU 调 `vlapic_note`：ON 由 0 变 1 时才经 `x86_pi_notify` 发 0xF1，否则什么也不发；
+> guest 中 CPU 把 PIR 并入 VIRR 并投递，不退出。电平向量进软件字 `lpir[8]`（不在描述符里），照旧 kick：它只能在进入时进 VIRR，
+> 那时 EOI-exit 位图已按 TMR 写好。进入时 `vlapic_pi_drain` 先清 ON 再 drain，IF 关到 VM entry；外部中断退出时向量取自
+> exit interruption info，直接调 `x86_irq`（0xF1 在 host 里只计数并 EOI）。每次 S5 关机打印每 pCPU 的 kick / tick / 通知计数
+> （[报告](../../reports/2026-12-21-vmx-posted-interrupts.md)）。
 >
 > **2026-12-04 修订（H-280）**：VMX 上两个静态 Linux VM 到 shell（`make test-x86-linux X86=vmx`，嵌套 KVM，只跑静态部分）。
 > common 多一个出口 `x86_exit_ud`：VMX 拦 #UD，guest 的 VMMCALL（镜像里的 hypercall 指令）按 hypercall 处理，其他 #UD 注回；

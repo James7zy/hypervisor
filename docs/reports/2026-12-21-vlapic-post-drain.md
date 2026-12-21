@@ -210,4 +210,4 @@ head e67f7cde make X86=vmx test-x86-dm rc=0 time=231s [D-ok on-D-s0]
 - **远端读顺序的变异只在真正并行时抓得到**：16 核约一半，2 核从来抓不到。
 - **AMD AVIC 与 VT-d PI 不在范围内**：TCG 没有 AVIC，QEMU intel-iommu 没有 PI。
 - **D 上 vmx / svm 的 rng 负载计数噪声很大**。
-- 下一步：3b，硬件 posted interrupt。
+- ~~下一步：3b，硬件 posted interrupt。~~ 已完成，见[VMX posted interrupt 报告](2026-12-21-vmx-posted-interrupts.md)。
