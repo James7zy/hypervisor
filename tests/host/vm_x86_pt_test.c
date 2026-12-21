@@ -122,6 +122,7 @@ const struct pci_pdev *pci_vdev_vf(const struct pci_vdev *v, u16 vbdf)
     return vfs_on && v->p != NULL && v->p->bdf == PF && (vbdf == AT_VF0 || vbdf == PCI_BDF(0, 25, 2)) ?
            &vf0 : NULL;
 }
+int pci_vf_lend(const struct pci_pdev *vf, bool lend) { (void)vf; (void)lend; return 0; }
 u32 pci_vdev_vf_read(const struct pci_pdev *vf, u32 off, u32 size)
 {
     (void)size;

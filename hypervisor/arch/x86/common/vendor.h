@@ -117,6 +117,9 @@ void x86_iommu_msi_clear(u16 bdf, u32 idx, u32 k);
  * vm_arch_create calls it last, once the VM exists, and destroys the VM if
  * it fails. */
 int x86_vm_pt_assign(struct vm *m);
+/* vm_x86.c: hand the VFs lent to the VM back (pci_vf_lend); vm_arch_destroy
+ * calls it once the second stage is gone. */
+void x86_vm_pt_release(struct vm *m);
 /* vm_x86.c: check the VM's PCI passthrough table and lay out a static
  * Linux VM's boot; vm_arch_create calls it after its config checks, before
  * building the stage-2 tables. */

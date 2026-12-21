@@ -137,10 +137,14 @@ static u32 cf8[NR_VMS];
 static u16 msi_host[X86_MSI_VECS];
 
 /* where `m` sees `p` (pci_pt_vbdf), or -1: another of its functions, in
- * any slot but k, is seen there, or m's watchdog's slot. */
+ * any slot but k, is seen there, or m's watchdog's slot. A lent VF is seen
+ * at function 0 of that slot, as on arm64: Linux looks at no other function
+ * of a slot without it (and a VF has no INTx to name its slot).
+ * shortcut: a second VF there is refused, not moved to a free slot as
+ * arm64's guest_bdf does; do that when a VM is given two VFs of one PF. */
 static int vbdf_free(const struct vm *m, u32 k, const struct pci_pdev *p)
 {
-    u16 v = pci_pt_vbdf(p);
+    u16 v = (u16)(pci_pt_vbdf(p) & (p->vf != 0U ? ~7U : ~0U));
 
     /* the watchdog's slot (cfg_port answers it first): not seen there */
     if (m->config->vwdt_base != 0U && (v >> 3) == X86_BOOT_WDT_SLOT)
@@ -192,7 +196,11 @@ static void quiet(const struct vm *m, struct pci_vdev *d)
  * DM-launched VM too. Its function sits on the VM's bus 0 (pci_pt_vbdf),
  * BARs GPA = HPA, and cfg_port answers for it ahead of the DM, so it keeps
  * working when the DM is gone (a real-time VM is never forwarded at all);
- * the DM keeps that slot free. Its domain stays empty (iommu.c). */
+ * the DM keeps that slot free. Its domain stays empty (iommu.c).
+ * A VF is lent out of its PF's VM (pci_vf_lend) while it is on, as on
+ * arm64 (pt_pci_dev_assign): that VM sees it no more, and gets it back at
+ * deassign or when `m` is destroyed (x86_vm_pt_release). Not to the PF's
+ * own VM: its view has the VF already, read-only. */
 int vm_arch_dev_assign(struct vm *m, u64 dev)
 {
     int rc = dev > 0xFFFFU ? PCI_PT_ENODEV :
@@ -211,13 +219,29 @@ int vm_arch_dev_assign(struct vm *m, u64 dev)
     for (u32 i = 0; i < pci_n_pdevs; i++)
         if (pci_pdevs[i].bdf == (u16)dev)
             p = &pci_pdevs[i];
+    for (u32 i = 0; p->vf != 0U && i < X86_PT_MAX; i++)
+        if (vdevs[m->id][i].p != NULL && vdevs[m->id][i].p->bdf == pci_sriovs[p->vf - 1U].pf)
+            return VM_DEV_EPERM;
     while (k < X86_PT_MAX && vdevs[m->id][k].p != NULL)
         k++;
-    if (k == X86_PT_MAX || (v = vbdf_free(m, k, p)) < 0 || iommu_assign(m, (u32)dev) != 0)
-        return VM_DEV_EBUSY;                    /* no slot, its view taken, or held */
-    if (pci_vdev_assign(&vdevs[m->id][k], m, p) != 0) {
-        (void)iommu_release(m, (u32)dev);
+    if (k == X86_PT_MAX || (v = vbdf_free(m, k, p)) < 0)
+        return VM_DEV_EBUSY;                    /* no slot, or its view taken */
+    if (p->vf != 0U && pci_vf_lend(p, true) != 0)
+        return VM_DEV_EBUSY;                    /* off, or lent already */
+    if (p->bdf != (u16)dev) {                   /* turned off and on again since: */
+        (void)pci_vf_lend(p, false);            /* the record is another RID's now */
         return VM_DEV_EBUSY;
+    }
+    if (iommu_assign(m, (u32)dev) != 0) {
+        rc = VM_DEV_EBUSY;                      /* held */
+    } else if (pci_vdev_assign(&vdevs[m->id][k], m, p) != 0) {
+        (void)iommu_release(m, (u32)dev);
+        rc = VM_DEV_EBUSY;
+    }
+    if (rc != 0) {
+        if (p->vf != 0U)
+            (void)pci_vf_lend(p, false);
+        return rc;
     }
     seen_at(m, k, p, v);
     return 0;
@@ -238,14 +262,36 @@ int vm_arch_dev_deassign(struct vm *m, u64 dev)
     for (u32 k = 0; k < X86_PT_MAX; k++) {
         struct pci_vdev *d = &vdevs[m->id][k];
 
-        if (d->p == NULL || d->p->bdf != dev || m->config->arch.pt[k].bdf == dev)
+        const struct pci_pdev *p = d->p;
+
+        if (p == NULL || p->bdf != dev || m->config->arch.pt[k].bdf == dev)
             continue;
         quiet(m, d);
         pci_vdev_release(d);
         (void)iommu_release(m, (u32)dev);
+        if (p->vf != 0U)
+            (void)pci_vf_lend(p, false);
         return 0;
     }
     return VM_DEV_ENODEV;
+}
+
+/* vendor.h. A lent VF goes back to its PF's VM, quiet and blocked first
+ * (arm64's pt_pci_vm_release); its NPT is gone already, so only its traps
+ * are dropped. The other functions stay for vm_arch_dev_quiesce. */
+void x86_vm_pt_release(struct vm *m)
+{
+    for (u32 k = 0; k < X86_PT_MAX; k++) {
+        struct pci_vdev *d = &vdevs[m->id][k];
+        const struct pci_pdev *p = d->p;
+
+        if (p == NULL || p->vf == 0U)
+            continue;
+        quiet(m, d);
+        (void)iommu_release(m, p->bdf);
+        pci_vdev_drop(d);
+        (void)pci_vf_lend(p, false);
+    }
 }
 
 /* No firmware keeps state for a guest here. */

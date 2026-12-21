@@ -238,6 +238,7 @@ int vm_arch_destroy(struct vm *m)
      * (perhaps already reused) pages. */
     m->arch.npt_root = 0;
     spin_unlock(&npt_lock);
+    x86_vm_pt_release(m);
     return 0;
 }
 

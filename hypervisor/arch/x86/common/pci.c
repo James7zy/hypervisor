@@ -119,7 +119,8 @@ static bool overlaps(u64 a, u64 alen, u64 b, u64 blen)
 
 /* Can `bdf` go to VM `id`? Slot `k` of its static table names it, or
  * X86_PT_MAX for a run-time assignment: then no static table at
- * all may name it -- a configured device is not moved at run time. */
+ * all may name it -- a configured device is not moved at run time. A VF
+ * goes at run time only, lent (vm_arch_dev_assign). */
 static int pt_one(const struct vm_config *cfgs, u32 nvms, u32 id, u32 k, u16 bdf,
                   const struct pci_pdev *devs, u32 ndev)
 {
@@ -132,11 +133,8 @@ static int pt_one(const struct vm_config *cfgs, u32 nvms, u32 id, u32 k, u16 bdf
             p = &devs[i];
     if (p == NULL)
         return PCI_PT_ENODEV;
-    /* a VF comes and goes with its PF's VF Enable.
-     * shortcut: VFs refused at run time until they are lent (pci_vf_lend
-     * in assign/release), next slice */
-    if (p->vf != 0U)
-        return PCI_PT_EVF;
+    if (p->vf != 0U && k != X86_PT_MAX)
+        return PCI_PT_EVF;          /* it comes and goes with its PF's VF Enable */
     if (pci_pt_hyp(p))
         return PCI_PT_EHYP;
     /* shortcut: the Bus Master of the ports above is left as the firmware

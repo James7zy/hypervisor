@@ -287,9 +287,9 @@ static void test_dyn_check(void)
     TEST_ASSERT(pci_pt_dyn_check(cfg, 2, 1, d, 4, EDU) == PCI_PT_EHYP);
     d[0].cls = 0x0C05;                                  /* SMBus: a device like any */
     TEST_ASSERT(pci_pt_dyn_check(cfg, 2, 1, d, 4, EDU) == 0);
-    /* a VF: refused at run time too, until VFs are lent */
+    /* a VF: the same checks at run time (vm_arch_dev_assign lends it) */
     d[0].vf = 1;
-    TEST_ASSERT(pci_pt_dyn_check(cfg, 2, 1, d, 4, EDU) == PCI_PT_EVF);
+    TEST_ASSERT(pci_pt_dyn_check(cfg, 2, 1, d, 4, EDU) == 0);
     d[0].vf = 0;
     /* The static check refuses the hypervisor's too. */
     cfg[1].arch.pt[0] = (struct x86_pt_dev){ PCI_BDF(0, 1, 0), 16, 0 };
