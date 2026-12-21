@@ -13,3 +13,5 @@ x86: PCI ECAM: none (no MCFG), configuration space below 0x100 only
 !calibration FAILED
 !x86: TSC CPUID
 !no PIT and no CPUID 15h
+entries, all 4 fixed ranges are RAM
+!is not RAM

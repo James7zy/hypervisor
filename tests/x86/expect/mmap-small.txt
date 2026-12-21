@@ -1,0 +1,4 @@
+x86: PA 0x40200000+0x200000 is not RAM in the memory map
+!fixed ranges are RAM
+!x86: W^X page tables
+!online

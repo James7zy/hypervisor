@@ -461,6 +461,9 @@ def run(log, vmx=False, off=()):
         q.wait(r"^\[hv\] vuart: .* registered\n", 30)
         # pc: no MCFG, so no extended configuration space
         assert "x86: PCI ECAM: none (no MCFG)" in q.transcript, "no ECAM line"
+        # the image, the trampoline, VM0's and VM1's RAM and VM1's boot copy
+        assert re.search(r"^x86: memory map: \d+ entries, all 5 fixed ranges are RAM$", q.transcript, re.M), \
+            "no memory map check"
         assert apicv_on(name, q.transcript, on), f"VMX on: not exactly {on}"
         topology(q, "on")
         ver = check_vm(q, 0)
