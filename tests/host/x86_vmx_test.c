@@ -6,8 +6,11 @@
  * interrupt injection, the window and the TPR threshold on
  * the real vLAPIC model; MOV CR8 without TPR shadow.
  * which INVVPID the VPIDs get, if any.
- * MOV to CR0 / CR4 on a host-owned bit, EFER.LMA with CR0.PG. */
+ * MOV to CR0 / CR4 on a host-owned bit, EFER.LMA with CR0.PG.
+ * APIC-register virtualization: the virtual-APIC page mirrored from the
+ * model, APIC-access exits to the MMIO path, APIC-write exits applied. */
 #include "host_test.h"
+#include <mmio.h>
 #include "../../hypervisor/arch/x86/common/vlapic.h"
 #include "../../hypervisor/arch/x86/vmx/vmcs.h"
 #include "../../hypervisor/arch/x86/vmx/vmx_regs.h"
@@ -278,6 +281,168 @@ static void test_mov_cr(void)
     TEST_ASSERT(vmx_mov_cr(0x030, gpr, &r, &caps, &cr0, &cr4) == VMX_CR_NOT);
 }
 
+/* SDM 29.4.2: the offsets a read takes from the virtual-APIC page. */
+static const u32 mirrored[] = {
+    0x020, 0x030, 0x080, 0x0A0, 0x0D0, 0x0E0, 0x0F0,
+    0x100, 0x110, 0x120, 0x130, 0x140, 0x150, 0x160, 0x170,    /* ISR */
+    0x180, 0x190, 0x1A0, 0x1B0, 0x1C0, 0x1D0, 0x1E0, 0x1F0,    /* TMR */
+    0x200, 0x210, 0x220, 0x230, 0x240, 0x250, 0x260, 0x270,    /* IRR */
+    0x300, 0x310, 0x320, 0x330, 0x340, 0x350, 0x360, 0x370, 0x380, 0x3E0,
+};
+
+static void test_vapic_mirror(void)
+{
+    static u32 page[1024];
+    struct x86_vlapic l;
+    bool same = true;
+
+    vlapic_reset(&l, 3, 0);
+    l.tpr = 0x20;
+    l.ldr = 0x01000000U;
+    l.dfr = 0x0FFFFFFFU;
+    l.svr = 0x1FF;
+    l.isr[1] = 1U << (0x31 - 32);
+    l.tmr[2] = 0x00010000U;
+    l.irr[7] = 0x80000000U;
+    l.icr_lo = 0x4041;
+    l.icr_hi = 0x02000000U;
+    for (u32 i = 0; i < VLAPIC_NLVT; i++)
+        l.lvt[i] = 0x10030U + i;
+    l.timer_init = 1234;
+    l.timer_div = 0xB;
+    for (u32 i = 0; i < 1024; i++)
+        page[i] = 0xA5A5A5A5U;
+    vapic_mirror(page, &l);
+    for (u32 i = 0; i < sizeof(mirrored) / sizeof(mirrored[0]); i++)
+        same = same && page[mirrored[i] / 4U] == vlapic_read(&l, mirrored[i], 4, 0);
+    TEST_ASSERT(same);
+    /* The model's own values, not only vlapic_read's. */
+    TEST_ASSERT(page[0x020 / 4] == 3U << 24 && page[0x030 / 4] == 0x00050014U &&
+                page[0x080 / 4] == 0x20 && page[0x0D0 / 4] == 0x01000000U &&
+                page[0x0E0 / 4] == 0x0FFFFFFFU && page[0x0F0 / 4] == 0x1FF);
+    TEST_ASSERT(page[0x110 / 4] == 1U << 17 && page[0x1A0 / 4] == 0x00010000U &&
+                page[0x270 / 4] == 0x80000000U && page[0x100 / 4] == 0 && page[0x200 / 4] == 0);
+    TEST_ASSERT(page[0x300 / 4] == 0x4041 && page[0x310 / 4] == 0x02000000U &&
+                page[0x320 / 4] == 0x10030U && page[0x370 / 4] == 0x10035U &&
+                page[0x380 / 4] == 1234 && page[0x3E0 / 4] == 0xB);
+    /* PPR: the in-service class (0x30) over TPR's (0x20). */
+    TEST_ASSERT(page[0x0A0 / 4] == 0x30);
+    /* APR, EOI, ESR read 0; the current count is not virtualized (an
+     * APIC-access exit reads it), so its slot is left as it was. */
+    TEST_ASSERT(page[0x090 / 4] == 0 && page[0x0B0 / 4] == 0 && page[0x280 / 4] == 0);
+    TEST_ASSERT(page[0x390 / 4] == 0xA5A5A5A5U);
+    /* PPR follows TPR, and ISR once the vector ends. */
+    l.tpr = 0x40;
+    vapic_mirror(page, &l);
+    TEST_ASSERT(page[0x0A0 / 4] == 0x40 && page[0x080 / 4] == 0x40);
+    l.tpr = 0;
+    vapic_mirror(page, &l);
+    TEST_ASSERT(page[0x0A0 / 4] == 0x30);
+    l.isr[1] = 0;
+    vapic_mirror(page, &l);
+    TEST_ASSERT(page[0x0A0 / 4] == 0 && page[0x110 / 4] == 0);
+    /* A vector taken (IRR -> ISR) shows in both at the next mirror. */
+    vlapic_ack(&l, 0xFF);
+    vapic_mirror(page, &l);
+    TEST_ASSERT(page[0x270 / 4] == 0 && page[0x170 / 4] == 0x80000000U && page[0x0A0 / 4] == 0xF0);
+}
+
+/* APIC-access exit (44): bits 11:0 the offset, 15:12 the access type. */
+static void test_apic_access(void)
+{
+    u64 gpa = 0;
+    bool w = true;
+
+    /* 0: a linear read (the current count, say) -- the MMIO path. */
+    TEST_ASSERT(vmx_apic_access(0x0390, &gpa, &w) && gpa == VLAPIC_GPA + 0x390 && !w);
+    /* 1: a linear write (a read-only register, or not 4 bytes wide). */
+    TEST_ASSERT(vmx_apic_access(0x1030, &gpa, &w) && gpa == VLAPIC_GPA + 0x30 && w);
+    TEST_ASSERT(vmx_apic_access(0x1FFF, &gpa, &w) && gpa == VLAPIC_GPA + 0xFFF && w);
+    /* Fetch (2), event delivery (3), guest-physical (10, 15), and any
+     * type the SDM does not define: the vCPU stops. */
+    for (u32 t = 2; t < 16; t++)
+        TEST_ASSERT(!vmx_apic_access(((u64)t << 12) | 0x80, &gpa, &w));
+}
+
+/* APIC-write exit (56): the value is in the virtual-APIC page already. */
+static void test_apic_write(void)
+{
+    static u32 page[1024];
+    struct x86_vlapic l;
+    struct mmio_access a = { .size = 0 };
+
+    vlapic_reset(&l, 0, 0);
+    l.svr = 0x1FF;
+    page[0x300 / 4] = 0x00044041U;                      /* self IPI, vector 0x41 */
+    vmx_apic_write(0x300, page, &a);
+    TEST_ASSERT(a.addr == VLAPIC_GPA + 0x300 && a.size == 4 && a.is_write && a.data == 0x00044041U);
+    TEST_ASSERT(vlapic_write(&l, (u32)(a.addr - VLAPIC_GPA), a.size, (u32)a.data, 0) == VLAPIC_SENT &&
+                l.icr_lo == 0x00044041U);
+    /* Only bits 11:0 are the offset. */
+    page[0x380 / 4] = 500;
+    vmx_apic_write(0xFFFFF380ULL, page, &a);
+    TEST_ASSERT(a.addr == VLAPIC_GPA + 0x380 && a.data == 500);
+    TEST_ASSERT(vlapic_write(&l, (u32)(a.addr - VLAPIC_GPA), a.size, (u32)a.data, 0) == 0 &&
+                l.timer_init == 500);
+    /* EOI (no virtual-interrupt delivery): the highest in service ends. */
+    l.isr[2] = 1U << 1;
+    page[0x0B0 / 4] = 0;
+    vmx_apic_write(0x0B0, page, &a);
+    TEST_ASSERT(vlapic_write(&l, (u32)(a.addr - VLAPIC_GPA), a.size, (u32)a.data, 0) == 0 && l.isr[2] == 0);
+    /* A narrower write inside a register reports its own offset: the
+     * register's dword applies, as the page holds it. */
+    page[0x300 / 4] = 0x00044042U;
+    vmx_apic_write(0x302, page, &a);
+    TEST_ASSERT(a.addr == VLAPIC_GPA + 0x300 && a.offset == 0x300 && a.data == 0x00044042U);
+    TEST_ASSERT(vlapic_write(&l, (u32)a.offset, a.size, (u32)a.data, 0) == VLAPIC_SENT &&
+                l.icr_lo == 0x00044042U);
+    l.isr[2] = 1U << 1;
+    vmx_apic_write(0x0B1, page, &a);
+    TEST_ASSERT(a.offset == 0x0B0 && vlapic_write(&l, (u32)a.offset, a.size, (u32)a.data, 0) == 0 &&
+                l.isr[2] == 0);
+    /* Bytes 4-15 of a register's slot are no register: dropped there, not
+     * taken for the register (that would resend the last ICR low). */
+    page[0x308 / 4] = 0x00044043U;
+    vmx_apic_write(0x308, page, &a);
+    TEST_ASSERT(a.offset == 0x308 && a.data == 0x00044043U);
+    TEST_ASSERT(vlapic_write(&l, (u32)a.offset, a.size, (u32)a.data, 0) == 0 && l.icr_lo == 0x00044042U);
+}
+
+/* What the CPU writes into the page without an exit (TPR, ICR high) is
+ * the model's after the next exit -- before a mirror could undo it. */
+static void test_vapic_sync(void)
+{
+    static u32 page[1024];
+    struct x86_vlapic l;
+    struct mmio_access a = { .size = 0 };
+    struct vlapic_ipi ipi;
+
+    vlapic_reset(&l, 0, 0);
+    l.svr = 0x1FF;
+    vapic_mirror(page, &l);
+    /* INIT-SIPI to APIC ID 1: ICR high (no exit), then ICR low (exit). */
+    page[0x310 / 4] = 0x01000000U;
+    page[0x080 / 4] = 0x30;
+    vapic_sync(page, &l);
+    TEST_ASSERT(l.icr_hi == 0x01000000U && l.tpr == 0x30);
+    page[0x300 / 4] = 0x00000698U;                      /* SIPI, vector 0x98 */
+    vmx_apic_write(0x300, page, &a);
+    TEST_ASSERT(vlapic_write(&l, (u32)(a.addr - VLAPIC_GPA), a.size, (u32)a.data, 0) == VLAPIC_SENT);
+    ipi = vlapic_icr(&l);
+    TEST_ASSERT(ipi.mode == 6 && ipi.vector == 0x98 && ipi.dest == 1);
+    /* An exit between the two writes (a host interrupt): the mirror at the
+     * next entry keeps the guest's ICR high. */
+    page[0x310 / 4] = 0x02000000U;
+    vapic_sync(page, &l);
+    vapic_mirror(page, &l);
+    TEST_ASSERT(page[0x310 / 4] == 0x02000000U && page[0x080 / 4] == 0x30);
+    /* Reserved bits: as an MMIO write would keep them. */
+    page[0x310 / 4] = 0x03FFFFFFU;
+    page[0x080 / 4] = 0xFFFFFF40U;
+    vapic_sync(page, &l);
+    TEST_ASSERT(l.icr_hi == 0x03000000U && l.tpr == 0x40);
+}
+
 int main(void)
 {
     test_cache();
@@ -289,6 +454,10 @@ int main(void)
     test_cr8();
     test_invvpid();
     test_mov_cr();
+    test_vapic_mirror();
+    test_apic_access();
+    test_apic_write();
+    test_vapic_sync();
     printf("x86_vmx %s (%d assertions)\n", tests_failed ? "FAIL" : "PASS", tests_run);
     return tests_failed != 0;
 }

@@ -641,11 +641,12 @@ $(BUILD_DIR)/host/x86_ioapic_test: tests/host/x86_ioapic_test.c \
 	    hypervisor/arch/x86/common/ioapic.c
 
 # the VMX register cache and exit decoding against a fake VMCS;
-# interrupt injection on the vLAPIC model.
+# interrupt injection on the vLAPIC model; APIC-register virtualization.
 $(BUILD_DIR)/host/x86_vmx_test: tests/host/x86_vmx_test.c hypervisor/arch/x86/vmx/vmx_regs.c \
     hypervisor/arch/x86/vmx/vmx_regs.h hypervisor/arch/x86/vmx/vmcs.h \
     hypervisor/arch/x86/vmx/vmx_irq.c hypervisor/arch/x86/vmx/vmx_irq.h \
-    hypervisor/arch/x86/common/vlapic.c hypervisor/arch/x86/common/vlapic.h tests/host/host_test.h
+    hypervisor/arch/x86/common/vlapic.c hypervisor/arch/x86/common/vlapic.h \
+    hypervisor/include/mmio.h tests/host/host_test.h
 	@mkdir -p $(dir $@)
 	$(HOST_CC) $(HOST_TEST_CFLAGS) -Ihypervisor/arch/x86/include -o $@ tests/host/x86_vmx_test.c \
 	    hypervisor/arch/x86/vmx/vmx_regs.c hypervisor/arch/x86/vmx/vmx_irq.c \

@@ -26,6 +26,7 @@ import time
 
 sys.dont_write_bytecode = True
 from run_x86_linux_test import Qemu, qemu_argv, cmd, dm_launch, prompt, wdt_bound, wdt_expire, FORBIDDEN  # noqa: E402
+from run_x86_linux_test import apicv_on  # noqa: E402
 from run_linux_xvm_test import MSIX_CMD, MSIX_OK, msix_check, msix_rows_ok  # noqa: E402
 
 DM = ("hyper-dm --vmid 2 --kernel /guest/bzImage --ramdisk /guest/initramfs.cpio.gz "
@@ -731,6 +732,7 @@ def run(log, vmx=False):
         # q35's MCFG: the igb's SR-IOV capability (0x160) read through the
         # ECAM; the igb is VM1's
         assert "x86: PCI ECAM at 0xb0000000, buses 0-255\n" in q.transcript, "no ECAM"
+        assert apicv_on(name, q.transcript), "no APIC-register virtualization"
         assert re.search(r"PCI: 2:0\.0 SR-IOV, 8 VFs\n", q.transcript), "igb's SR-IOV not found"
         vf = vf_bars(q.transcript)
         assert sorted(vf) == [0, 3] and vf_bars_ok(vf), vf

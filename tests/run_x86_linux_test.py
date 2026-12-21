@@ -38,9 +38,19 @@ TRACE_EVENTS = {0x10, 0x10001, 0x10012, 0x20}   # and the scheduler's picks
 EXITS = {
     "SVM": (0x60, {0x40 + 1, 0x40 + 17, 0x60, 0x61, 0x64, 0x72, 0x76, 0x78, 0x7a, 0x7b, 0x7c,
                    0x80, 0x81, 0x82, 0x83, 0x84, 0x85, 0x86, 0x8a, 0x8b, 0x8d, 0x400}),
-    "VMX": (1, {0, 1, 7, 10, 12, 13, 18, *range(19, 28), 28, 30, 31, 32, 36, 39, 43, 48, 50, 53,
-                55, 59}),
+    "VMX": (1, {0, 1, 7, 10, 12, 13, 18, *range(19, 28), 28, 30, 31, 32, 36, 39, 43, 44, 48, 50, 53,
+                55, 56, 59}),
 }
+# VMX: the exit an xAPIC register write takes with APIC-register
+# virtualization (APIC write, trap-like); Linux's EOIs alone make it.
+VMX_APIC_WRITE = 56
+
+
+def apicv_on(backend, log):
+    """VMX: the "VMX on:" line names APIC-register virtualization; SVM has
+    none to check."""
+    m = re.search(r"^x86: VMX on: (.*)$", log, re.M)
+    return backend != "VMX" or (m is not None and "APIC-register virtualization" in m[1].split(", "))
 
 
 def exits_ok(backend, codes):
@@ -110,6 +120,11 @@ def self_test():
         else:
             raise AssertionError("accepted invalid trace pairs")
     assert exits_ok("SVM", {0x60, 0x78, 0x7b, 0x400}) and exits_ok("VMX", {0, 1, 7, 12, 30, 48})
+    assert exits_ok("VMX", {1, 44, 56}) and not exits_ok("SVM", {0x60, 56})
+    on = "x86: VMX on: EPT, unrestricted guest, TPR shadow, VPID, APIC-register virtualization\n"
+    assert apicv_on("VMX", "[hv] x\n" + on) and apicv_on("SVM", "x86: SVM on: NPT\n")
+    assert not apicv_on("VMX", on.replace(", APIC-register virtualization", "")) and not apicv_on("VMX", "")
+    assert not apicv_on("VMX", on.replace("APIC-register virtualization", "no APIC-register virtualization"))
     for backend, codes in (("SVM", {0x78, 0x400}), ("SVM", {0x60, 0x7f}), ("SVM", {0x60, 0x401}),
                            ("VMX", {12, 48}), ("VMX", {1, 2}), ("VMX", {1, 0x80000021}),
                            ("VMX", {0x60, 1}), ("SVM", {1, 0x60})):
@@ -333,6 +348,7 @@ def run(log, vmx=False):
         q.wait(r"^\[hv\] vuart: .* registered\n", 30)
         # pc: no MCFG, so no extended configuration space
         assert "x86: PCI ECAM: none (no MCFG)" in q.transcript, "no ECAM line"
+        assert apicv_on(name, q.transcript), "no APIC-register virtualization"
         topology(q, "on")
         ver = check_vm(q, 0)
         check_vm(q, 1, ver)              # the same ABI version word in both
@@ -576,6 +592,7 @@ def run(log, vmx=False):
         codes = {e for ev, e in pairs if ev == 0x10}
         assert events == TRACE_EVENTS and exits_ok(name, codes) and \
             all(e < 3 for ev, e in pairs if ev == 0x10012), sorted(pairs)
+        assert name != "VMX" or VMX_APIC_WRITE in codes, sorted(codes)
         # pCPU0 runs VM0's and VM1's vCPU0, both picked there (they halt
         # and wake); pCPUs 2-3 enter only VM2's own vCPU, preempted or not.
         pk = {c: sched_picks(cmd(q, SCHED_PICKS.format(bb="busybox ", f=f"/tmp/trace/acrn_trace_{c}")))
