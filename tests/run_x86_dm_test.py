@@ -732,7 +732,7 @@ def run(log, vmx=False):
         # q35's MCFG: the igb's SR-IOV capability (0x160) read through the
         # ECAM; the igb is VM1's
         assert "x86: PCI ECAM at 0xb0000000, buses 0-255\n" in q.transcript, "no ECAM"
-        assert apicv_on(name, q.transcript), "no APIC-register virtualization"
+        assert apicv_on(name, q.transcript), "no APIC-register virtualization / virtual-interrupt delivery"
         assert re.search(r"PCI: 2:0\.0 SR-IOV, 8 VFs\n", q.transcript), "igb's SR-IOV not found"
         vf = vf_bars(q.transcript)
         assert sorted(vf) == [0, 3] and vf_bars_ok(vf), vf

@@ -381,6 +381,25 @@ static void timer_case(void)
 }
 
 /* Slice D: TMR at acceptance and the level EOI the vIOAPIC broadcasts. */
+/* Every accepted vector is also recorded as arrived (VMX virtual-interrupt
+ * delivery's "arrived since the mirror"); a dropped one is not. */
+static void arrived_case(void)
+{
+    struct x86_vlapic l;
+
+    vlapic_reset(&l, 0, 0);
+    TEST_ASSERT(!vlapic_accept(&l, 0x41) && l.arrived[2] == 0);       /* disabled */
+    wr(&l, 0x0F0, 0x1FF);
+    TEST_ASSERT(!vlapic_accept(&l, 15) && l.arrived[0] == 0);
+    TEST_ASSERT(vlapic_accept(&l, 0x41) && l.arrived[2] == 1U << 1 && bit(&l, 0x200, 0x41));
+    TEST_ASSERT(vlapic_accept_level(&l, 0xFF) && l.arrived[7] == 1U << 31);
+    /* Nothing else reads it: ack, EOI and the registers as before. */
+    vlapic_ack(&l, 0xFF);
+    TEST_ASSERT(l.arrived[7] == 1U << 31 && rd(&l, 0x270) == 0 && wr(&l, 0x0B0, 0) == (VLAPIC_EOI_LEVEL | 0xFF));
+    vlapic_reset(&l, 0, 0);
+    TEST_ASSERT(l.arrived[2] == 0 && l.arrived[7] == 0);
+}
+
 static void tmr_case(void)
 {
     struct x86_vlapic l;
@@ -491,6 +510,7 @@ int main(void)
     overlap_case();
     timer_case();
     tmr_case();
+    arrived_case();
     startup_case();
     msi_case();
     printf("vlapic %s (%d assertions)\n", tests_failed ? "FAIL" : "PASS", tests_run);

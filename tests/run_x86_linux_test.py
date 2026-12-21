@@ -38,19 +38,34 @@ TRACE_EVENTS = {0x10, 0x10001, 0x10012, 0x20}   # and the scheduler's picks
 EXITS = {
     "SVM": (0x60, {0x40 + 1, 0x40 + 17, 0x60, 0x61, 0x64, 0x72, 0x76, 0x78, 0x7a, 0x7b, 0x7c,
                    0x80, 0x81, 0x82, 0x83, 0x84, 0x85, 0x86, 0x8a, 0x8b, 0x8d, 0x400}),
-    "VMX": (1, {0, 1, 7, 10, 12, 13, 18, *range(19, 28), 28, 30, 31, 32, 36, 39, 43, 44, 48, 50, 53,
-                55, 56, 59}),
+    "VMX": (1, {0, 1, 7, 10, 12, 13, 18, *range(19, 28), 28, 30, 31, 32, 36, 39, 43, 44, 45, 48, 50,
+                53, 55, 56, 59}),
 }
-# VMX: the exit an xAPIC register write takes with APIC-register
-# virtualization (APIC write, trap-like); Linux's EOIs alone make it.
-VMX_APIC_WRITE = 56
+# VMX with virtual-interrupt delivery: the CPU delivers the vLAPIC's
+# interrupts, so no interrupt-window exit (7); a level vector's EOI (the
+# virtio devices' fasteoi lines) is an EOI-induced exit (45), an edge one
+# none; ICR writes (IPIs) are still APIC writes (56).
+VMX_INTR_WINDOW, VMX_EOI_INDUCED, VMX_APIC_WRITE = 7, 45, 56
+APICV = ("APIC-register virtualization", "virtual-interrupt delivery")
 
 
 def apicv_on(backend, log):
-    """VMX: the "VMX on:" line names APIC-register virtualization; SVM has
-    none to check."""
+    """VMX: the "VMX on:" line names APIC-register virtualization and
+    virtual-interrupt delivery; SVM has none to check."""
     m = re.search(r"^x86: VMX on: (.*)$", log, re.M)
-    return backend != "VMX" or (m is not None and "APIC-register virtualization" in m[1].split(", "))
+    return backend != "VMX" or (m is not None and set(APICV) <= set(m[1].split(", ")))
+
+
+def vid_exits_ok(backend, codes):
+    """VMX: the trace's exit codes hold EOI-induced exits and APIC writes,
+    and no interrupt window. SVM: nothing to check."""
+    return backend != "VMX" or ({VMX_EOI_INDUCED, VMX_APIC_WRITE} <= codes and VMX_INTR_WINDOW not in codes)
+
+
+def fasteoi_irq(ints, gsi, dev):
+    """Linux's IRQ number for `dev` on IO-APIC pin `gsi` (fasteoi), or None."""
+    m = re.search(rf"^\s*(\d+):.*\sIO-APIC\s+{gsi}-fasteoi\s+{dev}$", ints, re.M)
+    return m and int(m[1])
 
 
 def exits_ok(backend, codes):
@@ -121,10 +136,19 @@ def self_test():
             raise AssertionError("accepted invalid trace pairs")
     assert exits_ok("SVM", {0x60, 0x78, 0x7b, 0x400}) and exits_ok("VMX", {0, 1, 7, 12, 30, 48})
     assert exits_ok("VMX", {1, 44, 56}) and not exits_ok("SVM", {0x60, 56})
-    on = "x86: VMX on: EPT, unrestricted guest, TPR shadow, VPID, APIC-register virtualization\n"
+    assert exits_ok("VMX", {1, 45})
+    on = ("x86: VMX on: EPT, unrestricted guest, TPR shadow, VPID, APIC-register virtualization, "
+          "virtual-interrupt delivery\n")
     assert apicv_on("VMX", "[hv] x\n" + on) and apicv_on("SVM", "x86: SVM on: NPT\n")
     assert not apicv_on("VMX", on.replace(", APIC-register virtualization", "")) and not apicv_on("VMX", "")
+    assert not apicv_on("VMX", on.replace(", virtual-interrupt delivery", ""))
     assert not apicv_on("VMX", on.replace("APIC-register virtualization", "no APIC-register virtualization"))
+    assert vid_exits_ok("VMX", {1, 12, 45, 56}) and vid_exits_ok("SVM", {0x60, 7})
+    assert not vid_exits_ok("VMX", {1, 7, 45, 56}) and not vid_exits_ok("VMX", {1, 56})
+    assert not vid_exits_ok("VMX", {1, 45})
+    ints = " 25:   1   0   IO-APIC  17-fasteoi   virtio0\n 27:   4   2   IO-APIC  19-fasteoi   virtio2\n"
+    assert fasteoi_irq(ints, 19, "virtio2") == 27 and fasteoi_irq(ints, 19, "virtio0") is None
+    assert fasteoi_irq(ints.replace("19-fasteoi", "19-edge"), 19, "virtio2") is None
     for backend, codes in (("SVM", {0x78, 0x400}), ("SVM", {0x60, 0x7f}), ("SVM", {0x60, 0x401}),
                            ("VMX", {12, 48}), ("VMX", {1, 2}), ("VMX", {1, 0x80000021}),
                            ("VMX", {0x60, 1}), ("SVM", {1, 0x60})):
@@ -348,7 +372,7 @@ def run(log, vmx=False):
         q.wait(r"^\[hv\] vuart: .* registered\n", 30)
         # pc: no MCFG, so no extended configuration space
         assert "x86: PCI ECAM: none (no MCFG)" in q.transcript, "no ECAM line"
-        assert apicv_on(name, q.transcript), "no APIC-register virtualization"
+        assert apicv_on(name, q.transcript), "no APIC-register virtualization / virtual-interrupt delivery"
         topology(q, "on")
         ver = check_vm(q, 0)
         check_vm(q, 1, ver)              # the same ABI version word in both
@@ -563,6 +587,17 @@ def run(log, vmx=False):
         # A spin on each vCPU keeps its timer going through the window below
         # (the power-off ends them).
         cmd(q, "for c in 1 2; do (busybox taskset $c sh -c 'while :; do :; done' &); done")
+        # On VMX nothing else in the window is sure to give an EOI-induced
+        # exit (0x2d) or an APIC write (0x38): VM2's hwrng (virtio2, level
+        # IO-APIC 19-fasteoi) read on vCPU 1 with its line on vCPU 0. Each
+        # completion is a level EOI the EOI-exit bitmap exits on, and wakes
+        # the reader on the other vCPU through an IPI, an ICR write. It runs
+        # for the trace window only, so the counters below stay comparable.
+        rng_irq = fasteoi_irq(ints, 19, "virtio2")
+        assert rng_irq is not None, ints
+        cmd(q, f"echo 1 > /proc/irq/{rng_irq}/smp_affinity && (busybox taskset 2 sh -c "
+               "'while [ ! -e /tmp/rng.stop ]; do busybox dd if=/dev/hwrng of=/dev/null bs=64 count=64 "
+               "2>/dev/null; done; echo rng-load-stopped > /tmp/rng.load' &)")
         q.focus(0)
         up3, row = upcall_line(q)
         assert up3 > up2, (up2, row)
@@ -573,6 +608,11 @@ def run(log, vmx=False):
         # going back); the whole file's distinct (event, e) pairs hold all three
         # x86 events, the physical-interrupt exit among the exit codes.
         tr = cmd(q, "busybox mkdir -p /tmp/trace && hyper-trace 2 /tmp/trace /dev/acrn_trace_* 2>&1", 60)
+        q.focus(2)
+        load = cmd(q, ": > /tmp/rng.stop; i=0; while [ ! -e /tmp/rng.load ] && [ $i -lt 10 ]; do "
+                      "busybox sleep 1; i=$((i+1)); done; cat /tmp/rng.load")
+        assert load == "rng-load-stopped", load
+        q.focus(0)
         took = sorted(re.findall(r"^hyper-trace: acrn_trace_(\d+): (\d+) entries, found full \d+ times$",
                                  tr, re.M), key=lambda t: int(t[0]))
         assert [int(c) for c, _ in took] == list(range(PCPUS)) and \
@@ -592,7 +632,7 @@ def run(log, vmx=False):
         codes = {e for ev, e in pairs if ev == 0x10}
         assert events == TRACE_EVENTS and exits_ok(name, codes) and \
             all(e < 3 for ev, e in pairs if ev == 0x10012), sorted(pairs)
-        assert name != "VMX" or VMX_APIC_WRITE in codes, sorted(codes)
+        assert vid_exits_ok(name, codes), sorted(codes)
         # pCPU0 runs VM0's and VM1's vCPU0, both picked there (they halt
         # and wake); pCPUs 2-3 enter only VM2's own vCPU, preempted or not.
         pk = {c: sched_picks(cmd(q, SCHED_PICKS.format(bb="busybox ", f=f"/tmp/trace/acrn_trace_{c}")))
