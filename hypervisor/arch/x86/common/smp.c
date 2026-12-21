@@ -55,17 +55,17 @@ s64 cpu_arch_power_on(u32 pcpu)
     x86_ap_stack = (u64)(uintptr_t)&ap_stacks[pcpu - 1U][AP_STACK_SIZE];
 
     lapic_ipi(x86_apic_id[pcpu], ICR_INIT);
-    pit_wait_us(10000);
+    x86_udelay(10000);
     for (u32 i = 0; i < 2U; i++) {
         lapic_ipi(x86_apic_id[pcpu], ICR_SIPI | (u32)(X86_TRAMP_BASE >> 12));
-        pit_wait_us(200);
+        x86_udelay(200);
     }
     for (u32 ms = 0; !__atomic_load_n(&percpu[pcpu].online, __ATOMIC_ACQUIRE); ms++) {
         if (ms >= 1000U) {           /* wall-clock budget, generous for TCG */
             bringup_stopped = true;
             return -2;
         }
-        pit_wait_us(1000);
+        x86_udelay(1000);
     }
 
     /* Ready means it takes IPIs too, and acknowledges them: the AP waits
@@ -76,7 +76,7 @@ s64 cpu_arch_power_on(u32 pcpu)
         for (u32 us = 0; x86_kicks[pcpu] < n; us += 100U) {
             if (us >= 100000U)
                 return -3;
-            pit_wait_us(100);
+            x86_udelay(100);
         }
     }
     return 0;

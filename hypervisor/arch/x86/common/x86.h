@@ -96,7 +96,7 @@ u32  lapic_id(void);
 void lapic_timer_calibrate(void);        /* BSP, once */
 void lapic_timer_selftest(void);         /* BSP, once */
 void lapic_ipi(u32 apic, u32 icr_lo);
-void pit_wait_us(u32 us);
+void x86_udelay(u32 us);                 /* busy wait: TSC once calibrated */
 void x86_irq(u32 vector);
 
 /* smp.c */
@@ -125,6 +125,46 @@ static inline u32 lapic_tsc_to_count(u64 delta, u64 tsc_per_ms, u32 lapic_per_ms
     u64 n = delta * lapic_per_ms / tsc_per_ms;
 
     return n == 0 ? 1U : (u32)n;
+}
+
+/* The TSC rate from CPUID, in kHz, 0 if it gives none (lapic.c's
+ * calibration; pure, host-tested). max: leaf 0's EAX; a15/b15/c15: leaf
+ * 15h's denominator, numerator and crystal Hz; a16: leaf 16h's EAX (base
+ * MHz in 15:0). Without the crystal the TSC runs at the base frequency
+ * (SDM; Linux's native_calibrate_tsc). Leaves above max are not read (CPUs
+ * answer them with another leaf's words). At 2^32 kHz and up: none, as
+ * lapic_tsc_to_count needs tsc_per_ms below 2^32.
+ * ponytail: no per-model crystal table (pre-16h CPUs with ECX 0); add it
+ * when such a board turns up without a PIT. */
+static inline u32 tsc_khz_cpuid(u32 max, u32 a15, u32 b15, u32 c15, u32 a16)
+{
+    u64 khz = 0;
+
+    if (max >= 0x15U && a15 != 0U && b15 != 0U) {
+        if (c15 != 0U) {
+            khz = (u64)c15 * b15 / a15 / 1000U;         /* < 2^64: both factors < 2^32 */
+        } else if (max >= 0x16U) {
+            khz = (u64)(a16 & 0xFFFFU) * 1000U;
+        } else {
+            khz = 0;                                    /* no crystal, no 16h */
+        }
+    }
+    return khz > 0xFFFFFFFFULL ? 0U : (u32)khz;
+}
+
+/* CPUID's rate and the PIT's measure of it agree to 1 % of CPUID's. */
+static inline bool tsc_khz_agree(u32 cpuid_khz, u32 pit_khz)
+{
+    u64 d = cpuid_khz > pit_khz ? cpuid_khz - pit_khz : pit_khz - cpuid_khz;
+
+    return d * 100U <= cpuid_khz;
+}
+
+/* x86_udelay's TSC ticks for `us`, rounded up so never 0 with a rate;
+ * 0 without one (tsc_khz 0): it then waits on the PIT. */
+static inline u64 tsc_delay_ticks(u32 us, u64 tsc_khz)
+{
+    return tsc_khz == 0U ? 0U : tsc_khz * us / 1000U + 1U;
 }
 
 #endif /* X86_COMMON_H */

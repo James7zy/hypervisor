@@ -75,11 +75,15 @@ void lapic_enable(void)
     lw(LAPIC_LVT_TMR, LVT_MASKED | X86_VEC_TIMER);
 }
 
+/* 100 times the reads of the longest wait (~54 ms), at ~1 us per inb. */
+#define PIT_POLL_MAX   (54U * 1000U * 100U)
+
 /* PIT channel 2, mode 0, gated through port 0x61; polls OUT2 (bit 5). At
- * most 65535 counts, i.e. ~54 ms.
- * ponytail: needs a PIT (unbounded poll); use the HPET or the CPUID 15h TSC
- * frequency on hardware without one. */
-void pit_wait_us(u32 us)
+ * most 65535 counts, i.e. ~54 ms. False without a PIT: OUT2 high right
+ * after the count is loaded, or still low after PIT_POLL_MAX reads.
+ * ponytail: no HPET, so a board with neither a PIT nor CPUID 15h halts at
+ * calibration; add it when such a board turns up. */
+static bool pit_wait_us(u32 us)
 {
     u32 cnt = (u32)((u64)PIT_HZ * us / 1000000U);
 
@@ -89,20 +93,79 @@ void pit_wait_us(u32 us)
     outb(0x43, 0xB0);                                   /* ch2, lo/hi, mode 0 */
     outb(0x42, (u8)cnt);
     outb(0x42, (u8)(cnt >> 8));
-    while (!(inb(0x61) & 0x20U))
-        ;
+    /* Mode 0 holds OUT2 low until the count ends: high now is a floating
+     * port 0x61 (no 8254); never high is a gated clock. */
+    bool present = (inb(0x61) & 0x20U) == 0U, done = false;
+
+    for (u32 i = 0; present && !done && i < PIT_POLL_MAX; i++) {
+        done = (inb(0x61) & 0x20U) != 0U;
+    }
+    return done;
 }
 
+static void tsc_spin(u64 ticks)
+{
+    u64 t0 = rdtsc();
+
+    while (rdtsc() - t0 < ticks) {
+        __asm__ volatile("pause");
+    }
+}
+
+void x86_udelay(u32 us)
+{
+    u64 n = tsc_delay_ticks(us, tsc_per_ms);
+
+    if (n == 0U)
+        (void)pit_wait_us(us);                          /* no TSC rate yet: no caller today */
+    else
+        tsc_spin(n);
+}
+
+/* The TSC rate from CPUID 15h / 16h if they give it, the LAPIC timer's
+ * then over 10 ms of TSC, and the PIT only to cross-check; else both
+ * against 10 ms of the PIT. Neither clock: halt (nothing could time). */
 void lapic_timer_calibrate(void)
 {
+    u32 max, a, b, c, d, a16 = 0;
+
+    x86_cpuid(0, 0, &max, &b, &c, &d);
+    if (max >= 0x16U)
+        x86_cpuid(0x16U, 0, &a16, &b, &c, &d);
+    x86_cpuid(0x15U, 0, &a, &b, &c, &d);                /* above max: ignored by tsc_khz_cpuid */
+    u32 khz = tsc_khz_cpuid(max, a, b, c, a16);
+
     lw(LAPIC_TMR_INIT, 0xFFFFFFFFU);
     u64 t0 = rdtsc();
-    pit_wait_us(10000);
+    bool pit = true;
+
+    if (khz != 0U)
+        tsc_spin((u64)khz * 10U);
+    else
+        pit = pit_wait_us(10000);
     u32 elapsed = 0xFFFFFFFFU - lr(LAPIC_TMR_CUR);
-    tsc_per_ms = (rdtsc() - t0) / 10U;
+    u64 t1 = rdtsc();
+
     lw(LAPIC_TMR_INIT, 0);
+    if (!pit) {
+        printk("x86: no PIT and no CPUID 15h TSC frequency\n");
+        cpu_arch_halt();
+    }
+    tsc_per_ms = khz != 0U ? khz : (t1 - t0) / 10U;
     lapic_counts_per_ms = elapsed / 10U;
-    u32 max, a, b, c, d;
+    /* A wrong CPUID rate would skew every timer unseen: the PIT, if any,
+     * measures it once. shortcut: a gated 8254 clock (OUT2 stuck at 0) waits
+     * out PIT_POLL_MAX here, ~5-10 s a boot; bound it by TSC time once real
+     * hardware shows it. */
+    if (khz != 0U) {
+        t0 = rdtsc();
+        if (pit_wait_us(10000)) {
+            u32 pit_khz = (u32)((rdtsc() - t0) / 10U);
+
+            if (!tsc_khz_agree(khz, pit_khz))
+                printk("x86: TSC CPUID %u kHz vs PIT %u kHz\n", (unsigned)khz, (unsigned)pit_khz);
+        }
+    }
 
     x86_cpuid(0x80000000U, 0, &max, &b, &c, &d);
     d = 0;
@@ -117,8 +180,8 @@ void lapic_timer_calibrate(void)
                (unsigned)lapic_counts_per_ms);
         lapic_counts_per_ms = 0;    /* freq 0: no quantum, the timer stays off */
     } else
-        printk("x86: LAPIC timer %u kHz (divide 16), TSC %u kHz\n",
-               (unsigned)lapic_counts_per_ms, (unsigned)tsc_per_ms);
+        printk("x86: LAPIC timer %u kHz (divide 16), TSC %u kHz (%s)\n",
+               (unsigned)lapic_counts_per_ms, (unsigned)tsc_per_ms, khz != 0U ? "CPUID 15h" : "PIT");
 }
 
 static void lapic_timer_oneshot_ms(u32 ms)
@@ -128,7 +191,7 @@ static void lapic_timer_oneshot_ms(u32 ms)
 }
 
 /* Prove the timer interrupt arrives: arm 1 ms, then poll for up to 100 ms
- * of PIT time with interrupts open. */
+ * with interrupts open. */
 void lapic_timer_selftest(void)
 {
     u64 before = x86_ticks[0];
@@ -136,7 +199,7 @@ void lapic_timer_selftest(void)
     lapic_timer_oneshot_ms(1);
     __asm__ volatile("sti" ::: "memory");
     for (u32 i = 0; i < 1000U && x86_ticks[0] == before; i++)
-        pit_wait_us(100);
+        x86_udelay(100);
     __asm__ volatile("cli" ::: "memory");
     printk(x86_ticks[0] != before ? "x86: LAPIC timer self-test ok\n"
                                   : "x86: LAPIC timer self-test FAILED\n");
