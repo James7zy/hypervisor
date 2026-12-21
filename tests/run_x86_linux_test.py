@@ -10,6 +10,7 @@ import os
 import re
 import sys
 import time
+from unittest import mock
 
 sys.dont_write_bytecode = True          # no __pycache__ in the tree from this import
 from run_linux_xvm_test import (ABI, INPUT_SYSFS, MOCK, PROC_STATE, SCHED_PICKS,  # noqa: E402
@@ -47,29 +48,43 @@ EXITS = {
 # none; ICR writes (IPIs) are still APIC writes (56).
 VMX_INTR_WINDOW, VMX_EOI_INDUCED, VMX_APIC_WRITE = 7, 45, 56
 APICV = ("APIC-register virtualization", "virtual-interrupt delivery", "posted interrupts")
+# TPR shadow under them: caps_init stacks them all, so one off turns off
+# every layer above it too. --vmx-off: QEMU's vmx-<name> for each, same order.
+LAYERS = ("TPR shadow",) + APICV
+VMX_OFF = ("flexpriority", "apicv-register", "apicv-vid", "posted-intr")
+
+
+def apicv_layers(off=()):
+    """The LAYERS expected on with the VMX_OFF features in `off` off."""
+    return LAYERS[:min((VMX_OFF.index(o) for o in off), default=len(LAYERS))]
 # A VM's power-off prints each pCPU's IPI counters; VMX with posted
 # interrupts adds the notifications sent and those the host took.
 IPIS = re.compile(r"^\[hv\] (SVM|VMX): pCPU(\d+) kicks (\d+) ticks (\d+)(?: posted sent (\d+) host (\d+))?$", re.M)
 
 
-def apicv_on(backend, log):
-    """VMX: the "VMX on:" line names APIC-register virtualization and
-    virtual-interrupt delivery; SVM has none to check."""
+def apicv_on(backend, log, on=LAYERS):
+    """VMX: the "VMX on:" line has TPR shadow if `on` has it, else CR8 exits,
+    and after VPID (either way) names exactly the APICV layers of `on`;
+    SVM has none to check."""
     m = re.search(r"^x86: VMX on: (.*)$", log, re.M)
-    return backend != "VMX" or (m is not None and set(APICV) <= set(m[1].split(", ")))
+    items = m[1].split(", ") if m else []
+    return backend != "VMX" or (len(items) >= 4 and items[2] == ("TPR shadow" if LAYERS[0] in on else "CR8 exits")
+                                and items[4:] == [a for a in on if a in APICV])
 
 
-def ipi_counts(backend, log):
+def ipi_counts(backend, log, pi=True):
     """The last IPI counters of each pCPU, {pcpu: (kicks, ticks, sent, host)};
-    None unless every line is the backend's, VMX's with the posted counts,
-    some notification sent and pi_mostly_in_guest, SVM's without."""
+    None unless every line is the backend's, VMX's with posted interrupts
+    (`pi`) with the posted counts, some notification sent and
+    pi_mostly_in_guest, SVM's and the others without."""
+    pi = pi and backend == "VMX"
     last = {int(m[2]): (m[1], m[5]) + tuple(int(x) for x in (m[3], m[4], m[5] or 0, m[6] or 0))
             for m in IPIS.finditer(log)}
-    if not last or any(b != backend or (p is not None) != (backend == "VMX") for b, p, *_ in last.values()):
+    if not last or any(b != backend or (p is not None) != pi for b, p, *_ in last.values()):
         return None
     out = {c: tuple(v[2:]) for c, v in last.items()}
     sent = sum(v[2] for v in out.values())
-    return out if backend != "VMX" or (sent > 0 and pi_mostly_in_guest(out)) else None
+    return out if not pi or (sent > 0 and pi_mostly_in_guest(out)) else None
 
 
 def pi_mostly_in_guest(ipis):
@@ -78,10 +93,16 @@ def pi_mostly_in_guest(ipis):
     return sum(v[3] for v in ipis.values()) < sum(v[2] for v in ipis.values())
 
 
-def vid_exits_ok(backend, codes):
-    """VMX: the trace's exit codes hold EOI-induced exits and APIC writes,
-    and no interrupt window. SVM: nothing to check."""
-    return backend != "VMX" or ({VMX_EOI_INDUCED, VMX_APIC_WRITE} <= codes and VMX_INTR_WINDOW not in codes)
+def vid_exits_ok(backend, codes, on=LAYERS):
+    """VMX with virtual-interrupt delivery: the trace's exit codes hold
+    EOI-induced exits and APIC writes, and no interrupt window; with
+    APIC-register virtualization alone, APIC writes (windows allowed);
+    without, and SVM: nothing to check."""
+    if backend != "VMX" or APICV[0] not in on:
+        return True
+    if APICV[1] not in on:
+        return VMX_APIC_WRITE in codes
+    return {VMX_EOI_INDUCED, VMX_APIC_WRITE} <= codes and VMX_INTR_WINDOW not in codes
 
 
 def fasteoi_irq(ints, gsi, dev):
@@ -190,6 +211,38 @@ def self_test():
         assert not exits_ok(backend, codes), (backend, codes)
     assert guest_lines("shm-o\nVMX: launching VMID=3 entry=0x1000000\n[vm2] up\nshm-ok\n") == "shm-ok"
     assert guest_lines("a\n[hv] x\nb\n\n[vm1] y\nc\n") == "a\nb\n\nc"
+    # The fallbacks: each disabled set's expected layers, its "VMX on:" line
+    # exact, its IPI lines and exit codes.
+    for off, layers in (((), LAYERS), (("posted-intr",), LAYERS[:3]), (("apicv-vid",), LAYERS[:2]),
+                        (("apicv-register",), LAYERS[:1]), (("posted-intr", "apicv-register"), LAYERS[:1]),
+                        (("flexpriority",), ()), (("apicv-vid", "flexpriority"), ())):
+        assert apicv_layers(off) == layers, (off, layers)
+        tpr = "TPR shadow" if layers else "CR8 exits"
+        line = f"x86: VMX on: EPT, unrestricted guest, {tpr}, VPID" + "".join(", " + a for a in layers[1:]) + "\n"
+        assert apicv_on("VMX", line, layers) and apicv_on("VMX", line.replace("VPID", "no VPID"), layers)
+        assert (layers == LAYERS) == apicv_on("VMX", line), off
+        assert not apicv_on("VMX", line.replace("\n", ", foo\n"), layers), off      # one extra
+        assert all(not apicv_on("VMX", line.replace(", " + a, ""), layers) for a in layers[1:]), off   # one missing
+        assert layers == LAYERS or not apicv_on("VMX", line.replace("\n", ", " + LAYERS[len(layers)] + "\n"), layers)
+        other = line.replace(tpr, "CR8 exits" if layers else "TPR shadow")      # the TPR item swapped
+        assert not apicv_on("VMX", other, layers) and not apicv_on("VMX", line.replace(f", {tpr}", ""), layers)
+        assert (ipi_counts("VMX", vx, APICV[2] in layers) is not None) == (APICV[2] in layers), off
+    assert apicv_on("VMX", on.replace("VPID", "no VPID")) and not apicv_on("VMX", on.replace("TPR shadow", "CR8 exits"))
+    assert not apicv_on("VMX", "x86: VMX on: EPT, unrestricted guest\n", ())
+    plain = "[hv] VMX: pCPU0 kicks 9 ticks 100\n[hv] VMX: pCPU1 kicks 2 ticks 90\n"
+    assert ipi_counts("VMX", plain, False) == {0: (9, 100, 0, 0), 1: (2, 90, 0, 0)}
+    assert ipi_counts("VMX", plain) is None and ipi_counts("VMX", plain + vx, False) is None
+    assert ipi_counts("VMX", vx.replace("host 1", "host 5"), False) is None   # posted fields, PI off
+    assert ipi_counts("SVM", "[hv] SVM: pCPU0 kicks 4 ticks 7\n", False) == {0: (4, 7, 0, 0)}
+    assert vid_exits_ok("VMX", {1, 7, 56}, LAYERS[:2]) and vid_exits_ok("VMX", {1, 7, 45, 56}, LAYERS[:2])
+    assert not vid_exits_ok("VMX", {1, 7, 45}, LAYERS[:2]) and not vid_exits_ok("VMX", {1, 7}, LAYERS[:3])
+    assert vid_exits_ok("VMX", {1, 7, 48}, LAYERS[:1]) and vid_exits_ok("VMX", {1, 7, 28, 48}, ())
+    assert vid_exits_ok("VMX", {1, 12, 45, 56}, LAYERS[:3])
+    # qemu_argv reads the images' paths: give it some, restored on return.
+    with mock.patch.dict(os.environ, {k: os.environ.get(k, "x") for k in ("X86_LINUX_IMAGE", "X86_LINUX_INITRD", "X86_HV_ELF")}):
+        for off, cpu in (((), "host,-hypervisor"), (("apicv-vid", "posted-intr"), "host,-hypervisor,-vmx-apicv-vid,-vmx-posted-intr")):
+            argv = qemu_argv(vmx=True, off=off)
+            assert argv[argv.index("-cpu") + 1] == cpu, argv
     print("x86 parser self-test PASS")
 
 
@@ -213,8 +266,8 @@ VTD = {"q35": "q35,kernel-irqchip=split",
        "amd-iommu,pt=off,intremap=on": "intel-iommu,aw-bits=48,intremap=on"}
 
 
-def qemu_argv(pt=False, vmx=False):
-    cpu = ["-accel", "kvm", "-cpu", "host,-hypervisor"] if vmx else \
+def qemu_argv(pt=False, vmx=False, off=()):
+    cpu = ["-accel", "kvm", "-cpu", "host,-hypervisor" + "".join(f",-vmx-{o}" for o in off)] if vmx else \
         ["-accel", "tcg", "-cpu", "qemu64,+svm,+npt,-hypervisor,+xsave"]
     # VMX's IOMMU is VT-d (test-x86's vmx-pt options).
     pt_machine = [VTD.get(a, a) for a in PT_MACHINE] if vmx else PT_MACHINE
@@ -400,14 +453,15 @@ def hsm_checks(q):
     return upcall_line(q)[0]
 
 
-def run(log, vmx=False):
+def run(log, vmx=False, off=()):
     name = "VMX" if vmx else "SVM"
-    q = Qemu(log, qemu_argv(vmx=vmx), dict(os.environ))
+    on = apicv_layers(off)
+    q = Qemu(log, qemu_argv(vmx=vmx, off=off), dict(os.environ))
     try:
         q.wait(r"^\[hv\] vuart: .* registered\n", 30)
         # pc: no MCFG, so no extended configuration space
         assert "x86: PCI ECAM: none (no MCFG)" in q.transcript, "no ECAM line"
-        assert apicv_on(name, q.transcript), "no APIC-register virtualization / virtual-interrupt delivery"
+        assert apicv_on(name, q.transcript, on), f"VMX on: not exactly {on}"
         topology(q, "on")
         ver = check_vm(q, 0)
         check_vm(q, 1, ver)              # the same ABI version word in both
@@ -667,7 +721,7 @@ def run(log, vmx=False):
         codes = {e for ev, e in pairs if ev == 0x10}
         assert events == TRACE_EVENTS and exits_ok(name, codes) and \
             all(e < 3 for ev, e in pairs if ev == 0x10012), sorted(pairs)
-        assert vid_exits_ok(name, codes), sorted(codes)
+        assert vid_exits_ok(name, codes, on), sorted(codes)
         # pCPU0 runs VM0's and VM1's vCPU0, both picked there (they halt
         # and wake); pCPUs 2-3 enter only VM2's own vCPU, preempted or not.
         pk = {c: sched_picks(cmd(q, SCHED_PICKS.format(bb="busybox ", f=f"/tmp/trace/acrn_trace_{c}")))
@@ -688,11 +742,12 @@ def run(log, vmx=False):
         prompt(q)
         q.send("busybox poweroff -f\n")
         q.wait(rf"\[hv\] {name}: VM2 power-off \(S5\) - stopping all vCPUs\n", 30)
-        ipis = ipi_counts(name, q.transcript)
+        ipis = ipi_counts(name, q.transcript, APICV[2] in on)
         assert ipis, "no IPI counters" + (", no notification sent or most taken in the host"
-                                          if name == "VMX" else "")
-        print("IPIs per pCPU (kicks, ticks, posted sent, host): " +
-              ", ".join(f"pCPU{c} {v}" for c, v in sorted(ipis.items())), flush=True)
+                                          if name == "VMX" and APICV[2] in on else "")
+        posted = name != "VMX" or APICV[2] in on      # VMX without PI: no posted columns
+        print(f"IPIs per pCPU ({'kicks, ticks, posted sent, host' if posted else 'kicks, ticks'}): " +
+              ", ".join(f"pCPU{c} {v if posted else v[:2]}" for c, v in sorted(ipis.items())), flush=True)
         q.focus(0)
         dm = cmd(q, "p=$(cat /tmp/dm2.pid); wait $p; echo rc=$?; cat /tmp/dm2.log", 30)
         assert re.search(r"^dm: vm2 started, kernel \d+ bytes \(\d+ in memory\), "
@@ -1012,9 +1067,14 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--self-test", action="store_true")
     parser.add_argument("--vmx", action="store_true")
+    parser.add_argument("--vmx-off", default="", metavar="LIST",
+                        help="with --vmx: QEMU vmx-<name> features to clear, comma-separated: " + ",".join(VMX_OFF))
     parser.add_argument("--log", default="build/x86-linux-gate.log")
     args = parser.parse_args()
+    off = tuple(o for o in args.vmx_off.split(",") if o)
+    if any(o not in VMX_OFF for o in off) or (off and not args.vmx):
+        parser.error(f"--vmx-off: with --vmx, from {','.join(VMX_OFF)}")
     if args.self_test:
         self_test()
     else:
-        run(args.log, args.vmx)
+        run(args.log, args.vmx, off)

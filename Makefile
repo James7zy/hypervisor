@@ -2450,7 +2450,7 @@ test-x86-linux:
 	$(X86_CROSS_COMPILE)objcopy -O elf32-i386 $(X86_BUILD_DIR)/hypervisor.elf $(X86_BUILD_DIR)/hypervisor32.elf
 	python3 tests/run_x86_linux_test.py --self-test
 	X86_HV_ELF=$(X86_BUILD_DIR)/hypervisor32.elf X86_LINUX_IMAGE="$(X86_LINUX_IMAGE)" \
-	X86_LINUX_INITRD="$(X86_LINUX_INITRD)" python3 tests/run_x86_linux_test.py $(if $(filter vmx,$(X86)),--vmx)
+	X86_LINUX_INITRD="$(X86_LINUX_INITRD)" python3 tests/run_x86_linux_test.py $(if $(filter vmx,$(X86)),--vmx$(if $(X86_VMX_OFF), --vmx-off $(X86_VMX_OFF)))
 
 # the AMD-DM exit gate on the same pinned images -- VM0's DM boots
 # VM2 to a shell with a virtio-pci console and ext2 disk, through a reboot
