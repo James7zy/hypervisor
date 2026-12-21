@@ -368,6 +368,109 @@ def vf_round(q, name, vf):
             f"EBUSY / deassign 0, then off: EBUSY")
 
 
+# The SR-IOV round with the drivers: VM1 binds igb to its PF and turns 2
+# VFs on through sriov_numvfs; VF 1 (2:10.2, function 2) is lent to a
+# real-time VM2, which sees it at 00:09.0 (function 0) and binds igbvf.
+VF1 = 0x282
+RT_DM_IGBVF = RT_DM.replace("--pt 0x30", f"--pt {VF1:#x}").replace("dm4", "dm8")
+VM1_VF1 = "/sys/bus/pci/devices/0000:00:19.2"       # 00:09.0 + 0x80 + 2
+LINK_UP = ("n=$(busybox ls {d}/net) && busybox ip link set $n up && i=0; "
+           "while [ \"$(cat /sys/class/net/$n/carrier 2>/dev/null)\" != 1 ] && [ $i -lt 10 ]; do "
+           "busybox sleep 1; i=$((i+1)); done; echo carrier=$(cat /sys/class/net/$n/carrier) dev=$n")
+
+
+def msix_irqs(text, chip):
+    """(rows, interrupts) of `chip`'s rows in /proc/interrupts: the counts
+    of every CPU column, summed."""
+    rows = [l.split(":", 1)[1].split(chip)[0].split() for l in text.splitlines() if chip in l]
+    return len(rows), sum(int(n) for r in rows for n in r if n.isdigit())
+
+
+def ping_got(text):
+    """(transmitted, received) of busybox ping's summary, or None."""
+    m = re.search(r"^(\d+) packets transmitted, (\d+) packets received", text, re.M)
+    return (int(m[1]), int(m[2])) if m else None
+
+
+def sriov_round(q, name, vf):
+    """VM1's Linux drives its igb PF: link up, then 2 VFs through
+    sriov_numvfs (pci_iov: our ECAM, ext_write, pci_sriov_ctl). The DM
+    lends VF 1 to a real-time VM2, which binds igbvf at 00:09.0: link up
+    (the PF's answer over the device's mailbox), its 3 MSI-X vectors
+    delivered (remapped through AMD-Vi), and a ping to VM1's PF over the
+    igb's VF-to-PF switch. Meanwhile VM1 reads VF 1 as absent. VM2's
+    destroy gives it back; VM1 then turns the VFs off (sriov_numvfs 0:
+    SR-IOV Control clear) and unloads igb cleanly. Returns a summary."""
+    c = f"{VM1_IGB}/config"
+    ctl = f"echo ctl=$(busybox od -An -tx2 -j360 -N2 {c} | busybox tr -d ' ')"
+    q.focus(1)
+    prompt(q)
+    cmd(q, "busybox dmesg -c > /dev/null")
+    # the PF's link first: igbvf's reset waits on a PF that is up
+    on = cmd(q, "busybox insmod /lib/i2c-algo-bit.ko && busybox insmod /lib/igb.ko && " +
+             LINK_UP.format(d=VM1_IGB) + " && busybox ip addr add 10.99.0.1/24 dev $n && "
+             f"echo 0 > {VM1_IGB}/sriov_drivers_autoprobe && echo 2 > {VM1_IGB}/sriov_numvfs && "
+             f"echo vfs=$(cat {VM1_IGB}/sriov_numvfs) id=$(busybox od -An -tx4 -N4 {VM1_VF1}/config | "
+             f"busybox tr -d ' '); {ctl}", 60)
+    m = re.search(r"^ctl=([0-9a-f]{4})$", on, re.M)
+    assert re.search(r"^carrier=1 dev=\S+$", on, re.M) and re.search(r"^vfs=2 id=10ca8086$", on, re.M) and \
+        m and int(m[1], 16) & 9 == 9, on
+    q.focus(0)
+    prompt(q)
+    mark = len(q.transcript)
+    t = time.monotonic()
+    cmd(q, RT_DM_IGBVF)
+    boot = vm2_shell(q, t, "[vm2] ")
+    assert re.search(r"x86: PCI 2:10\.2 8086:10ca -> VM2\n(?:x86:   BAR.*\n)*x86:   seen by VM2 at 0:9\.0\n",
+                     q.transcript[mark:]), "VF 1 not lent at 0:9.0"
+    q.focus(0)
+    prompt(q)
+    dm8 = cmd(q, "p=$(cat /tmp/dm8.pid); kill $p; wait $p; echo rc=$?; cat /tmp/dm8.log", 30)
+    assert "rc=0" in dm8.splitlines() and "dm: vm2 real-time, left running" in dm8 and \
+        f"dm: vm2 device {VF1:#x} INTx: refused (Invalid argument), MSI only" in dm8, dm8
+    q.focus(2)
+    prompt(q)
+    vf2 = cmd(q, "busybox insmod /lib/igbvf.ko && " + LINK_UP.format(d="/sys/bus/pci/devices/0000:00:09.0") +
+              " && busybox ip addr add 10.99.0.2/24 dev $n && busybox ping -c 3 -W 2 10.99.0.1; "
+              "busybox sleep 3; busybox grep PCI-MSIX-0000:00:09.0 /proc/interrupts; true", 60)
+    rows, irqs = msix_irqs(vf2, "PCI-MSIX-0000:00:09.0")
+    got = ping_got(vf2)
+    assert re.search(r"^carrier=1 dev=\S+$", vf2, re.M) and rows == 3 and irqs > 0, vf2
+    assert got is not None and got[0] == 3 and got[1] >= 1, vf2
+    q.focus(1)
+    prompt(q)
+    held = cmd(q, f"echo id=$(busybox od -An -tx4 -N4 {VM1_VF1}/config | busybox tr -d ' ')")
+    assert re.search(r"^id=ffffffff$", held, re.M), held
+    q.focus(2)
+    prompt(q)
+    q.send("busybox poweroff -f\n")
+    q.wait(rf"\[hv\] {name}: VM2 power-off \(S5\) - stopping all vCPUs\n", 30)
+    q.focus(0)
+    prompt(q)
+    gone = [l for l in cmd(q, "/hsm_test 0 vmop pause 2; busybox sleep 1; /hsm_test 0 vmop destroy 2")
+            .splitlines() if l.startswith("HSM: ")]
+    assert gone == ["HSM: vm0 pause rc 0", "HSM: vm0 destroy rc 0"], gone
+    assert re.search(rf"\[hv\] {name}: VM2: PCI 2:10\.2 quiesced\n", q.transcript[mark:]), "2:10.2 not quiesced"
+    # given back: VM1 turns the VFs off and unloads igb
+    q.focus(1)
+    prompt(q)
+    off = cmd(q, f"echo id=$(busybox od -An -tx4 -N4 {VM1_VF1}/config | busybox tr -d ' '); "
+                 f"echo 0 > {VM1_IGB}/sriov_numvfs; echo vfs=$(cat {VM1_IGB}/sriov_numvfs); {ctl}; "
+                 f"busybox ls -d {VM1_VF1} 2>/dev/null; busybox rmmod igb; echo rmmod=$?; "
+                 f"busybox ls {VM1_IGB}/driver 2>/dev/null; echo end", 60)
+    m = re.search(r"^ctl=([0-9a-f]{4})$", off, re.M)
+    assert re.search(r"^id=10ca8086$", off, re.M) and re.search(r"^vfs=0$", off, re.M) and m and \
+        int(m[1], 16) & 9 == 0 and VM1_VF1 not in off and re.search(r"^rmmod=0\nend$", off, re.M), off
+    bad = cmd(q, f"busybox dmesg | busybox grep -E '{FORBIDDEN}|WARNING:|BUG:|igb.*(error|fail)'; true").strip()
+    assert bad == "", bad
+    q.focus(0)
+    prompt(q)
+    return (f"SR-IOV with drivers: VM1's igb link up, sriov_numvfs 2; VF 1 (2:10.2) lent to real-time VM2, /init in "
+            f"{boot:.0f} s: igbvf at 00:09.0 link up, 3 MSI-X vectors ({irqs} interrupts, AMD-Vi), ping VM1's PF "
+            f"{got[1]}/{got[0]}; VM1 reads it all-ones meanwhile; destroyed: quiesced, given back; VM1 sriov_numvfs 0 "
+            f"(SR-IOV Control clear), igb unloaded cleanly")
+
+
 def self_test():
     ints = (" 25:          1          0   IO-APIC  17-fasteoi   virtio0\n"
             " 26:          0          5   IO-APIC  18-fasteoi   virtio1\n"
@@ -377,6 +480,16 @@ def self_test():
     vfa = {0: (0xfe244000, 8, 0x4000), 3: (0xfe264000, 8, 0x4000)}
     lent = ("x86: PCI 2:10.0 8086:10ca -> VM2\nx86:   BAR0 mem 0xfe244000 +0x4000\n"
             "x86:   BAR3 mem 0xfe264000 +0x4000\nx86:   seen by VM2 at 0:9.0\n")
+    vfi = (" 24:          5          2  PCI-MSIX-0000:00:09.0    0-edge      eth0-rx-0\n"
+            " 25:          0          7  PCI-MSIX-0000:00:09.0    1-edge      eth0-tx-0\n"
+            " 26:          1          0  PCI-MSIX-0000:00:09.0    2-edge      eth0\n"
+            " 27:          9          9  PCI-MSIX-0000:00:07.0    0-edge      e1000e_msix\n")
+    assert msix_irqs(vfi, "PCI-MSIX-0000:00:09.0") == (3, 15)
+    assert msix_irqs("", "PCI-MSIX-0000:00:09.0") == (0, 0)
+    pg = "PING 10.99.0.1 (10.99.0.1): 56 data bytes\n\n--- 10.99.0.1 ping statistics ---\n" \
+         "3 packets transmitted, 2 packets received, 33% packet loss\n"
+    assert ping_got(pg) == (3, 2) and ping_got("ping: sendto: Network unreachable\n") is None
+    assert RT_DM_IGBVF.count("--pt 0x282") == 1 and "dm8" in RT_DM_IGBVF
     assert vf_lent_ok(vf_lent(lent), vfa)
     assert not vf_lent_ok(vf_lent(lent + lent), vfa)                  # twice
     assert not vf_lent_ok(vf_lent(lent.replace("0:9.0", "0:9.2")), vfa)    # not function 0
@@ -859,6 +972,9 @@ def run(log, vmx=False):
         assert gone == ["HSM: vm0 pause rc 0", "HSM: vm0 destroy rc 0"], gone
         assert re.search(rf"\[hv\] {name}: VM2: PCI 1:0\.0 quiesced\n", q.transcript), "1:0.0 not quiesced"
         vflend = vf_round(q, name, vf)
+        # real drivers (the gate kernel's igb, igbvf): svm only, as the
+        # spec has it; the Intel column is its own
+        sriov = sriov_round(q, name, vf) if not vmx else "SR-IOV with drivers: svm only"
         assert not re.search(r"Kernel panic|\[hv\] BUG|parked|EXCEPTION", q.transcript), \
             "failure in log"
         igb = re.findall(r"x86: PCI 2:0\.0 (\S+) -> VM(\d+)\n", q.transcript)
@@ -882,6 +998,7 @@ def run(log, vmx=False):
               f"through {pvia}; INTx refused, MSI only; quiesced at the destroy", flush=True)
         print(pf, flush=True)
         print(vflend, flush=True)
+        print(sriov, flush=True)
         print("x86 DM PASS", flush=True)
     finally:
         q.close()
