@@ -87,3 +87,38 @@ RED（test 4e4889f6，重建后为 160f2fc7）：
     - 两个 edu 的 BAR0 因 igb 占用窗口各下移 2 MB。
     - 见[报告](../../reports/2026-12-16-x86-ecam.md)。gate 镜像不变。
 - 每个下行端口都有 ACS 的交换机后面的功能，x86 现在接受，只有 host 测试。第 2–5 片未做。
+
+## 第 2 片：固件布局下放置 VF BAR
+
+SeaBIOS 不给 VF BAR 分配地址（pciinit.c 无 SR-IOV 代码），`vfs_on` 遇到 VF BAR 为 0 会拒绝。
+
+### 做
+
+- 通用 `pci_place_vf_bars()`，x86 在 `pci_scan(false)` 之后调用：对每个桥读固件设好的内存窗口（0x20/0x22），
+  按真实扫描记录算出窗口已用到哪里（其总线 [sec, sub] 上各功能落在窗口内的内存 BAR、子桥窗口、固件已整段
+  放进窗口的 VF BAR 阵列——保留不动），再以“已用顶端”为起点、窗口末端为终点调用既有的 `place_bus_bars`。
+- 模式：复用既有放置引擎（`place_bus_bars`、`place_slot`、`struct place`），只换起点、终点和 done 位；不引入新
+  策略，arm64 的整树放置不在 x86 上运行。
+- VF 阵列只放进非预取内存窗口，即使 VF BAR 是 64 位可预取（规范允许，并保证在 4 GB 以下，MSI-X 表读取需要）。
+- 每个放置或保留的阵列打印所在窗口：`PCI: %x:%x.%u VF BAR%u 0x%lx, %u x 0x%lx, in %x:%x.%u's window 0x%lx-0x%lx used to 0x%lx: placed|kept`（`used to` 与结尾是第 2 轮加的）；
+  放不下沿用 `does not fit, left unset`。
+- shortcut：根总线上的 PF 没有桥窗口可读，打日志不放置；有板子把 PF 放在根总线时再读主桥 ACPI `_CRS`。
+
+### 验收
+
+host 测试（RED 918f2e9f，最终 test 957c46c5）；`test-x86-dm` 中 igb 的 VF BAR0、BAR3 各 8 × 0x4000、对齐、落在 0:9.0 窗口内且互不重叠；
+关卡② 8 项。
+
+## 第 2 片结果
+
+- RED `918f2e9f`。第 1 轮 feat `2444a829`、test `a52c9c3f`：审查 PASS，2 个 minor，第 2 轮修掉：
+    - 扫描表满时阵列可能与没被记下的设备重叠 → 表满不放置，打印 `table full`；
+    - 门禁没有证明阵列避开 PF 自己的 BAR → 日志加 `used to`，门禁断言阵列不低于已用顶端。
+- 已修的 nit：`window_used` 计入子桥的可预取窗口；补上 `shortcut:` 注释；加上“只有一部分在窗口内”的用例。
+- 接受、不修的 nit：ROM BAR 不计入；`does not fit` 时寄存器留旧值；等价变异。
+- 第 1 轮门禁只跑验收（全部通过），关卡② 留给第 2 轮。
+- 最终 feat `70f11441`、test `957c46c5`：只有 feat 的 host-test、验收 6 项、关卡② 8 项全部通过。
+    - igb 的 VF BAR0 / BAR3 放在 `0xfe244000` / `0xfe264000`，各 8 × 0x4000，在 0:9.0 的窗口里。
+    - 见[报告](../../reports/2026-12-20-x86-vf-bars.md)。gate 镜像不变。
+- 第 2 轮 delta 审查 PASS。接受 2 个存活变异作为测试缺口：`full = false` 重置；可预取窗口上限的高 32 位。
+- 第 3–5 片未做。
