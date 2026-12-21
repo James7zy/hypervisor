@@ -863,7 +863,7 @@ $(BUILD_DIR)/host/vlapic_test: tests/host/vlapic_test.c \
     hypervisor/arch/x86/common/vlapic.c hypervisor/arch/x86/common/vlapic.h \
     tests/host/host_test.h
 	@mkdir -p $(dir $@)
-	$(HOST_CC) $(HOST_TEST_CFLAGS) -o $@ tests/host/vlapic_test.c \
+	$(HOST_CC) $(HOST_TEST_CFLAGS) -pthread -o $@ tests/host/vlapic_test.c \
 	    hypervisor/arch/x86/common/vlapic.c
 
 $(BUILD_DIR)/host/vioapic_test: tests/host/vioapic_test.c \

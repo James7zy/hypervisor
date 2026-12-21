@@ -9,8 +9,8 @@
  * MOV to CR0 / CR4 on a host-owned bit, EFER.LMA with CR0.PG.
  * APIC-register virtualization: the virtual-APIC page mirrored from the
  * model, APIC-access exits to the MMIO path, APIC-write exits applied.
- * Virtual-interrupt delivery: the snapshot at entry, VIRR / VISR merged
- * back at exit, RVI / SVI, the EOI-exit bitmap, the EOI-induced exit. */
+ * Virtual-interrupt delivery: VIRR the drained IRR at entry, IRR / ISR
+ * from VIRR / VISR at exit, then the drain, RVI / SVI, the EOI-exit bitmap, the EOI-induced exit. */
 #include "host_test.h"
 #include <mmio.h>
 #include "../../hypervisor/arch/x86/common/vlapic.h"
@@ -449,6 +449,100 @@ static void test_vapic_sync(void)
 #define IRR(i) ((0x200U + 0x10U * (i)) / 4U)
 #define ISR(i) ((0x100U + 0x10U * (i)) / 4U)
 
+/* Entry: drain, then mirror -- VIRR is the IRR, RVI its highest vector.
+ * A vector posted after the drain stays in PIR, out of the page, until the
+ * exit's drain: the CPU cannot deliver what the exit will add again. */
+static void test_vid_entry(void)
+{
+    static u32 page[1024];
+    struct x86_vlapic l;
+
+    vlapic_reset(&l, 0, 0);
+    l.svr = 0x1FF;
+    vlapic_accept(&l, 0x41);
+    vlapic_accept(&l, 0x45);
+    l.isr[7] = 1U << 1;                                 /* 0xE1 in service */
+    vlapic_drain(&l);
+    TEST_ASSERT(vlapic_accept(&l, 0x91));               /* after the drain */
+    vapic_mirror(page, &l);
+    TEST_ASSERT(page[IRR(2)] == ((1U << 1) | (1U << 5)) && page[IRR(4)] == 0);
+    TEST_ASSERT(vapic_intr_status(&l) == 0xE145);       /* RVI from the IRR, not PIR */
+    TEST_ASSERT(l.pir[4] == 1U << 17);
+    /* The next entry's drain brings it in. */
+    vlapic_drain(&l);
+    vapic_mirror(page, &l);
+    TEST_ASSERT(page[IRR(4)] == 1U << 17 && vapic_intr_status(&l) == 0xE191 && l.pir[4] == 0);
+}
+
+/* Exit: IRR = VIRR, ISR = VISR (what the CPU did), then the drain adds
+ * what was posted meanwhile -- each vector exactly once. */
+static void test_vapic_sync_vid(void)
+{
+    static u32 page[1024];
+    struct x86_vlapic l;
+
+    vlapic_reset(&l, 0, 0);
+    l.svr = 0x1FF;
+    /* Entry: 0x41, 0x42, 0x61 pending; 0xE1 in service. */
+    vlapic_accept(&l, 0x41);
+    vlapic_accept(&l, 0x42);
+    vlapic_accept(&l, 0x61);
+    l.isr[7] = 1U << 1;
+    vlapic_drain(&l);
+    vapic_mirror(page, &l);
+    /* In the guest: 0x41 and 0x61 delivered (out of VIRR), 0x41's handler
+     * still runs, 0x61 ended and 0xE1 ended (EOI virtualization); the CPU
+     * set 0x45 itself (self-IPI virtualization). 0x42 still pending. */
+    page[IRR(2)] = (1U << 2) | (1U << 5);
+    page[IRR(3)] = 0;
+    page[ISR(2)] = 1U << 1;
+    page[ISR(7)] = 0;
+    /* Meanwhile, from another pCPU: 0x61 again (its handler had run: it
+     * pends anew), 0x41 again while in service, and 0x91, new. */
+    vlapic_accept(&l, 0x61);
+    vlapic_accept(&l, 0x41);
+    vlapic_accept(&l, 0x91);
+    vapic_sync_vid(page, &l);
+    TEST_ASSERT(l.irr[2] == ((1U << 1) | (1U << 2) | (1U << 5)));  /* 0x41 again, 0x42, 0x45 */
+    TEST_ASSERT(l.irr[3] == 1U << 1);                   /* 0x61 again */
+    TEST_ASSERT(l.irr[4] == 1U << 17);                  /* 0x91, posted during the run */
+    TEST_ASSERT(l.isr[2] == 1U << 1 && l.isr[7] == 0 && l.isr[3] == 0);    /* ISR = VISR */
+    TEST_ASSERT(l.pir[2] == 0 && l.pir[3] == 0 && l.pir[4] == 0);
+    TEST_ASSERT(vlapic_pending(&l) == 0x91);            /* above 0x41's class */
+    /* An exit with nothing delivered and nothing posted changes nothing. */
+    vlapic_drain(&l);
+    vapic_mirror(page, &l);
+    vapic_sync_vid(page, &l);
+    TEST_ASSERT(l.irr[2] == ((1U << 1) | (1U << 2) | (1U << 5)) && l.irr[3] == 1U << 1 &&
+                l.irr[4] == 1U << 17 && l.isr[2] == 1U << 1);
+}
+
+/* No duplicate: a vector the CPU delivered, not posted again, is gone --
+ * also when it was posted twice before the entry (one pending vector). */
+static void test_vid_once(void)
+{
+    static u32 page[1024];
+    struct x86_vlapic l;
+
+    vlapic_reset(&l, 0, 0);
+    l.svr = 0x1FF;
+    vlapic_accept(&l, 0x41);
+    vlapic_drain(&l);
+    vlapic_accept(&l, 0x41);                            /* again, still pending */
+    vlapic_drain(&l);
+    vapic_mirror(page, &l);
+    page[IRR(2)] = 0;                                   /* delivered */
+    page[ISR(2)] = 1U << 1;
+    vapic_sync_vid(page, &l);
+    TEST_ASSERT(l.irr[2] == 0 && l.pir[2] == 0 && l.isr[2] == 1U << 1);
+    /* Its EOI (virtualized: VISR cleared), the next exit: nothing pending. */
+    vlapic_drain(&l);
+    vapic_mirror(page, &l);
+    page[ISR(2)] = 0;
+    vapic_sync_vid(page, &l);
+    TEST_ASSERT(l.irr[2] == 0 && l.isr[2] == 0 && vlapic_pending(&l) == -1);
+}
+
 /* Guest interrupt status: SVI (the highest in service) << 8 | RVI (the
  * highest requested), 0 for none. */
 static void test_intr_status(void)
@@ -468,6 +562,10 @@ static void test_intr_status(void)
     l.irr[3] = 0;
     l.irr[1] = 0;
     TEST_ASSERT(vapic_intr_status(&l) == 0xFF00);
+    /* Two vectors in one word: the highest. */
+    l.isr[1] = l.isr[7] = 0;
+    l.isr[2] = (1U << 1) | (1U << 5);
+    TEST_ASSERT(vapic_intr_status(&l) == 0x4500);
 }
 
 /* EOI-exit bitmap 0..3: the TMR, vectors 0-63 in the first. */
@@ -511,6 +609,9 @@ int main(void)
     test_apic_access();
     test_apic_write();
     test_vapic_sync();
+    test_vid_entry();
+    test_vapic_sync_vid();
+    test_vid_once();
     test_intr_status();
     test_eoi_exit_bitmap();
     test_eoi_induced();

@@ -2,6 +2,9 @@
 /* The vLAPIC register model (arch/x86/common/vlapic.c). */
 #include "../../hypervisor/arch/x86/common/vlapic.h"
 #include "host_test.h"
+#include <stdlib.h>
+#include <threads.h>
+#include <time.h>
 
 int tests_run, tests_failed;
 
@@ -385,6 +388,231 @@ static void timer_case(void)
     TEST_ASSERT(l.timer_dl == 101);
 }
 
+/* Posted, then drained: accept only posts (PIR), the owner pCPU moves it
+ * into IRR. Every reader that may run elsewhere sees IRR | PIR. */
+static void pir_case(void)
+{
+    struct x86_vlapic l;
+    bool win;
+    u64 v;
+
+    vlapic_reset(&l, 0, 0);
+    TEST_ASSERT(!vlapic_accept(&l, 0x41) && l.pir[2] == 0);           /* disabled */
+    wr(&l, 0x0F0, 0x1FF);
+    TEST_ASSERT(!vlapic_accept(&l, 15) && l.pir[0] == 0);
+    /* Posted: PIR set, IRR untouched; the TMR as before. */
+    TEST_ASSERT(vlapic_accept(&l, 0x41) && l.pir[2] == 1U << 1 && l.irr[2] == 0);
+    TEST_ASSERT(vlapic_accept_level(&l, 0xFF) && l.pir[7] == 1U << 31 && l.irr[7] == 0 &&
+                l.tmr[7] == 1U << 31);
+    /* Seen while only posted: pending, and the IRR register. */
+    TEST_ASSERT(vlapic_pending(&l) == 0xFF && bit(&l, 0x200, 0x41) && rd(&l, 0x270) == 1U << 31);
+    /* Drained: into IRR, PIR empty, the same to every reader. */
+    vlapic_drain(&l);
+    TEST_ASSERT(l.irr[2] == 1U << 1 && l.irr[7] == 1U << 31 && l.pir[2] == 0 && l.pir[7] == 0);
+    TEST_ASSERT(vlapic_pending(&l) == 0xFF && bit(&l, 0x200, 0x41) && rd(&l, 0x270) == 1U << 31);
+    vlapic_drain(&l);                                  /* nothing posted: no change */
+    TEST_ASSERT(l.irr[2] == 1U << 1 && l.irr[7] == 1U << 31);
+    /* Posted again while in IRR: one pending vector after the drain. */
+    TEST_ASSERT(vlapic_accept(&l, 0x41));
+    vlapic_drain(&l);
+    TEST_ASSERT(l.irr[2] == 1U << 1 && l.pir[2] == 0);
+    vlapic_ack(&l, 0xFF);
+    TEST_ASSERT(wr(&l, 0x0B0, 0) == (VLAPIC_EOI_LEVEL | 0xFF));
+    /* The flush drains first: a vector only posted goes in. */
+    vlapic_reset(&l, 0, 0);
+    wr(&l, 0x0F0, 0x1FF);
+    TEST_ASSERT(vlapic_accept(&l, 0x50) && l.irr[2] == 0);
+    TEST_ASSERT(vlapic_flush(&l, true, false, false, &win) == 0x50 && !win);
+    TEST_ASSERT(l.pir[2] == 0 && l.irr[2] == 0 && bit(&l, 0x100, 0x50));
+    /* x2APIC: the IRR MSRs see a posted vector too. */
+    TEST_ASSERT(vlapic_set_apic_base(&l, 0xFEE00D00ULL) == 0 && vlapic_accept(&l, 0x61));
+    TEST_ASSERT(vlapic_msr(&l, 0x823, false, &v, 0) == 0 && v == 1U << 1 && l.irr[3] == 0);
+    vlapic_reset(&l, 0, 0);
+    TEST_ASSERT(l.pir[3] == 0);
+}
+
+/* A post landing between the flush's drain and its choice waits in PIR:
+ * not injected now (ack clears only IRR), once at the next flush. */
+static void post_seam_case(void)
+{
+    struct x86_vlapic l;
+    bool win;
+
+    vlapic_reset(&l, 0, 0);
+    wr(&l, 0x0F0, 0x1FF);
+    vlapic_drain(&l);                                  /* the flush's drain */
+    TEST_ASSERT(vlapic_accept(&l, 0x50));              /* a remote post */
+    TEST_ASSERT(vlapic_inject(&l, true, false, false, &win) == -1 && !win);
+    TEST_ASSERT(l.pir[2] == 1U << 16 && l.isr[2] == 0 && vlapic_pending(&l) == 0x50);
+    TEST_ASSERT(vlapic_flush(&l, true, false, false, &win) == 0x50);
+    TEST_ASSERT(l.pir[2] == 0 && l.irr[2] == 0 && l.isr[2] == 1U << 16);
+    (void)wr(&l, 0x0B0, 0);
+    TEST_ASSERT(vlapic_flush(&l, true, false, false, &win) == -1 && !win);
+}
+
+/* Two pCPUs, as on the host: one posts, the owner flushes and EOIs. */
+struct race {
+    struct x86_vlapic l;
+    int out[256];          /* posted, not yet delivered */
+    int stop;
+    long posts, deliveries, spurious;
+    u32 posted, taken, consumed;
+    long rounds, reads, unseen, lost;
+};
+
+static void spawn(thrd_t *t, thrd_start_t f, void *arg)
+{
+    if (thrd_create(t, f, arg) != thrd_success) {
+        printf("vlapic: thrd_create failed\n");
+        exit(2);
+    }
+}
+
+static double now_s(void)
+{
+    struct timespec t;
+
+    timespec_get(&t, TIME_UTC);
+    return (double)t.tv_sec + (double)t.tv_nsec / 1e9;
+}
+
+/* Each vector posted once, again only after its delivery. */
+static int spray_poster(void *p)
+{
+    struct race *r = p;
+    double end = now_s() + 0.5;
+
+    while (now_s() < end) {
+        for (u32 v = 0x20; v < 0x100; v++) {
+            if (__atomic_load_n(&r->out[v], __ATOMIC_ACQUIRE))
+                continue;
+            __atomic_store_n(&r->out[v], 1, __ATOMIC_RELAXED);
+            r->posts++;
+            (void)vlapic_accept(&r->l, v);
+        }
+    }
+    __atomic_store_n(&r->stop, 1, __ATOMIC_RELEASE);
+    return 0;
+}
+
+static int spray_owner(void *p)
+{
+    struct race *r = p;
+    bool win;
+
+    for (int idle = 0; idle < 100000; ) {
+        int v = vlapic_flush(&r->l, true, false, false, &win);
+
+        if (v < 0) {
+            idle += __atomic_load_n(&r->stop, __ATOMIC_ACQUIRE);
+            continue;
+        }
+        idle = 0;
+        r->deliveries++;
+        (void)wr(&r->l, 0x0B0, 0);
+        if (!__atomic_exchange_n(&r->out[v], 0, __ATOMIC_ACQ_REL))
+            r->spurious++;              /* delivered with no post outstanding */
+    }
+    return 0;
+}
+
+/* Every post delivered, none twice, none lost. */
+static void spray_case(void)
+{
+    static struct race r;
+    thrd_t a, b;
+
+    vlapic_reset(&r.l, 0, 0);
+    wr(&r.l, 0x0F0, 0x1FF);
+    spawn(&b, spray_owner, &r);
+    spawn(&a, spray_poster, &r);
+    thrd_join(a, NULL);
+    thrd_join(b, NULL);
+    TEST_ASSERT(r.posts > 1000 && r.deliveries == r.posts && r.spurious == 0);
+    if (r.deliveries != r.posts || r.spurious != 0)
+        printf("spray: %ld posts, %ld deliveries, %ld spurious\n",
+               r.posts, r.deliveries, r.spurious);
+}
+
+/* One vector, round by round: posted, then drained and taken by the owner. */
+static int round_poster(void *p)
+{
+    struct race *r = p;
+    double end = now_s() + 0.5;
+
+    for (u32 n = 1; now_s() < end && r->lost == 0; n++) {
+        (void)vlapic_accept(&r->l, 0x50);
+        __atomic_store_n(&r->posted, n, __ATOMIC_RELEASE);
+        while (__atomic_load_n(&r->consumed, __ATOMIC_ACQUIRE) != n) {
+            if (now_s() > end + 1.0) {
+                r->lost = n;                     /* never taken: lost */
+                break;
+            }
+            thrd_yield();
+        }
+        r->rounds += r->lost == 0;
+    }
+    __atomic_store_n(&r->stop, 1, __ATOMIC_RELEASE);
+    return 0;
+}
+
+static int round_owner(void *p)
+{
+    struct race *r = p;
+    u32 n = 0;
+
+    while (!__atomic_load_n(&r->stop, __ATOMIC_ACQUIRE)) {
+        vlapic_drain(&r->l);
+        if ((__atomic_load_n(&r->l.irr[2], __ATOMIC_ACQUIRE) & (1U << 16)) == 0U) {
+            thrd_yield();
+            continue;
+        }
+        __atomic_store_n(&r->taken, ++n, __ATOMIC_RELEASE);
+        vlapic_ack(&r->l, 0x50);
+        (void)wr(&r->l, 0x0B0, 0);
+        __atomic_store_n(&r->consumed, n, __ATOMIC_RELEASE);
+    }
+    return 0;
+}
+
+/* A remote reader: a post the owner hasn't taken is pending throughout,
+ * the drain included. A reader loading IRR before PIR is caught only with
+ * real parallelism, and not every run (16 cores: about half; 2: never). */
+static int round_reader(void *p)
+{
+    struct race *r = p;
+
+    while (!__atomic_load_n(&r->stop, __ATOMIC_ACQUIRE)) {
+        u32 a = __atomic_load_n(&r->posted, __ATOMIC_ACQUIRE);
+        int v = vlapic_pending(&r->l);
+
+        if (a > __atomic_load_n(&r->taken, __ATOMIC_ACQUIRE) && v < 0)
+            r->unseen++;
+        r->reads++;
+    }
+    return 0;
+}
+
+static void round_case(void)
+{
+    static struct race r;
+    thrd_t a, b, c;
+
+    vlapic_reset(&r.l, 0, 0);
+    wr(&r.l, 0x0F0, 0x1FF);
+    spawn(&b, round_owner, &r);
+    spawn(&c, round_reader, &r);
+    spawn(&a, round_poster, &r);
+    thrd_join(a, NULL);
+    thrd_join(b, NULL);
+    thrd_join(c, NULL);
+    /* Rounds, not 1000+: on one CPU the reader's slices leave about 180. */
+    TEST_ASSERT(r.rounds > 0 && r.unseen == 0 && r.lost == 0);
+    if (r.rounds == 0 || r.unseen != 0 || r.lost != 0)
+        printf("round: %ld rounds, %ld reads, %ld unseen, lost at %ld\n",
+               r.rounds, r.reads, r.unseen, r.lost);
+}
+
 /* Slice D: TMR at acceptance and the level EOI the vIOAPIC broadcasts. */
 static void tmr_case(void)
 {
@@ -396,17 +624,21 @@ static void tmr_case(void)
     wr(&l, 0x0F0, 0x1FF);
     TEST_ASSERT(vlapic_accept_level(&l, 0x63) && bit(&l, 0x180, 0x63) && bit(&l, 0x200, 0x63));
     TEST_ASSERT(vlapic_accept(&l, 0x52) && !bit(&l, 0x180, 0x52));
+    vlapic_drain(&l);
     vlapic_ack(&l, 0x63);
     TEST_ASSERT(wr(&l, 0x0B0, 0) == (VLAPIC_EOI_LEVEL | 0x63));
     TEST_ASSERT(bit(&l, 0x180, 0x63));                 /* TMR kept until the next accept */
+    vlapic_drain(&l);
     vlapic_ack(&l, 0x52);
     TEST_ASSERT(wr(&l, 0x0B0, 0) == 0);                /* edge: no broadcast */
     TEST_ASSERT(wr(&l, 0x0B0, 0) == 0);                /* nothing in service */
     TEST_ASSERT(vlapic_accept(&l, 0x63) && !bit(&l, 0x180, 0x63));          /* edge clears */
     /* Through the x2APIC MSRs: TMR reads, EOI reports the level vector. */
     TEST_ASSERT(vlapic_set_apic_base(&l, 0xFEE00D00ULL) == 0);
+    vlapic_drain(&l);
     vlapic_ack(&l, 0x63);
     TEST_ASSERT(vlapic_accept_level(&l, 0x70));
+    vlapic_drain(&l);
     vlapic_ack(&l, 0x70);
     TEST_ASSERT(vlapic_msr(&l, 0x81B, false, &v, 0) == 0 && v == 0x10000U);   /* TMR[127:96] */
     v = 0;
@@ -496,6 +728,10 @@ int main(void)
     overlap_case();
     timer_case();
     tmr_case();
+    pir_case();
+    post_seam_case();
+    spray_case();
+    round_case();
     startup_case();
     msi_case();
     printf("vlapic %s (%d assertions)\n", tests_failed ? "FAIL" : "PASS", tests_run);
