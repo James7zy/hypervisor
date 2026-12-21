@@ -256,6 +256,50 @@ static void acpi_case(void)
                 memcmp(ram + dsdt + 87 + 54 + 14, rtc, sizeof(rtc)) == 0);
 }
 
+/* A VM with an ECAM window: the XSDT's third table is the MCFG, after
+ * the DSDT, its one entry segment 0, bus 0 only, at the window; e820
+ * reserves the window (Linux uses no MCFG ECAM it does not). Without one
+ * neither is there. */
+static void mcfg_case(void)
+{
+    struct x86_boot_cfg c = cfg();
+    const u64 bp = X86_BOOT_PARAMS_GPA, ecam = 0xCFF00000U;
+
+    c.pci_mmio_base = 0xD0000000U;
+    c.pci_mmio_size = 0x10000000U;
+    c.ecam_gpa = ecam;
+    stage();
+    TEST_ASSERT(x86_boot_build(ram, &c) == 0);
+    u64 xsdt = rd(X86_BOOT_ACPI_GPA + 24, 8), fadt = rd(xsdt + 36, 8);
+    u64 dsdt = rd(fadt + 140, 8), mcfg = rd(xsdt + 52, 8);
+    u32 dlen = (u32)rd(dsdt + 4, 4);
+
+    TEST_ASSERT(rd(xsdt + 4, 4) == 36 + 24 && sum0(xsdt, 36 + 24) && rd(xsdt + 44, 8) == fadt + 0x120);
+    TEST_ASSERT(mcfg >= dsdt + dlen && mcfg < dsdt + dlen + 16 && mcfg % 16 == 0 &&
+                mcfg + 60 <= 0x100000);
+    if (mcfg < X86_BOOT_ACPI_GPA || mcfg + 60 > 0x100000)
+        return;                                                      /* none to read */
+    TEST_ASSERT(memcmp(ram + mcfg, "MCFG", 4) == 0 && rd(mcfg + 4, 4) == 60 && ram[mcfg + 8] == 1 &&
+                sum0(mcfg, 60));
+    TEST_ASSERT(rd(mcfg + 36, 8) == 0);                              /* reserved */
+    TEST_ASSERT(rd(mcfg + 44, 8) == ecam && rd(mcfg + 52, 2) == 0 && ram[mcfg + 54] == 0 &&
+                ram[mcfg + 55] == 0 && rd(mcfg + 56, 4) == 0);
+    TEST_ASSERT(sum0(dsdt, dlen));                                   /* the DSDT intact */
+    TEST_ASSERT(ram[bp + 0x1E8] == 4 && rd(bp + 0x2F8, 8) == 0x100000 && rd(bp + 0x308, 4) == 1);
+    TEST_ASSERT(rd(bp + 0x30C, 8) == ecam && rd(bp + 0x314, 8) == 0x100000 && rd(bp + 0x31C, 4) == 2);
+    TEST_ASSERT(X86_BOOT_ECAM_SIZE == 0x100000U &&
+                X86_BOOT_ECAM_GPA + X86_BOOT_ECAM_SIZE == X86_BOOT_PCI_MMIO);
+    /* right below the window fits; so does right after RAM */
+    c.ecam_gpa = c.ram_size;
+    stage();
+    TEST_ASSERT(x86_boot_build(ram, &c) == 0 && rd(xsdt + 52, 8) == mcfg && rd(mcfg + 44, 8) == c.ram_size);
+    /* none: two tables, three e820 entries, no MCFG past the DSDT */
+    c.ecam_gpa = 0;
+    stage();
+    TEST_ASSERT(x86_boot_build(ram, &c) == 0 && rd(xsdt + 4, 4) == 52 && sum0(xsdt, 52) &&
+                ram[bp + 0x1E8] == 3 && memcmp(ram + mcfg, "MCFG", 4) != 0);
+}
+
 /* Each rejected image or layout writes nothing. */
 static void reject(int want, struct x86_boot_cfg *c)
 {
@@ -285,6 +329,26 @@ static void reject_case(void)
     stage(); reject(-2, &c);
     c.pci_mmio_base = c.ram_size; c.pci_mmio_size = 0xFEC00000U - c.ram_size;
     stage(); TEST_ASSERT(x86_boot_build(ram, &c) == 0);
+    /* an ECAM window without PCI0, over RAM, not 1 MB aligned, over the
+     * PCI window or past it, or reaching into it */
+    c = cfg();
+    c.pci_mmio_base = 0xC0000000U;
+    c.ecam_gpa = 0xBFF00000U;
+    stage(); reject(-2, &c);
+    c.pci_mmio_size = 0x10000000U;
+    c.ecam_gpa = c.ram_size - 0x100000U;
+    stage(); reject(-2, &c);
+    c.ecam_gpa = 0xBFE80000U;
+    stage(); reject(-2, &c);
+    c.ecam_gpa = 0xC0000000U;
+    stage(); reject(-2, &c);
+    c.ecam_gpa = 0xE0000000U;
+    stage(); reject(-2, &c);
+    c.ecam_gpa = ~0ULL - 0xFFFFFULL;
+    stage(); reject(-2, &c);
+    c.pci_mmio_base = 0xC0080000U;
+    c.ecam_gpa = 0xC0000000U;
+    stage(); reject(-2, &c);
     c = cfg();
     stage(); c.initrd_gpa = X86_BOOT_KERNEL_GPA + 0x80000; reject(-2, &c); /* initrd in init_size */
     c = cfg();
@@ -366,6 +430,7 @@ int main(void)
         return 1;
     build_case();
     acpi_case();
+    mcfg_case();
     reject_case();
     placement_case();
     free(ram);

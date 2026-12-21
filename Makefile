@@ -2454,10 +2454,12 @@ test-x86-linux:
 # the AMD-DM exit gate on the same pinned images -- VM0's DM boots
 # VM2 to a shell with a virtio-pci console and ext2 disk, through a reboot
 # and a power-off; then a real-time VM2 with the host's edu passed
-# through, on q35 with AMD-Vi. Not part of make test (minutes, Linux images). It
-# rebuilds build/test-x86 as test-x86-linux does: run the two in turn.
+# through, on q35 with AMD-Vi. Not part of make test (minutes, Linux images).
+# Its own build (X86_PF_HOLDER=1: VM1 holds the q35 machine's igb PF), so
+# test-x86-linux's build/test-x86 stays as it is.
 # X86=vmx runs it on the VMX backend under KVM; on q35
 # with intel-iommu (VT-d, interrupt remapping: split irqchip) for the passthrough.
+X86_PF_BUILD_DIR := $(X86_BUILD_DIR)-pf
 test-x86-dm:
 	@for f in "$(X86_LINUX_IMAGE)" "$(X86_LINUX_INITRD)"; do \
 	    if [ ! -f "$$f" ]; then \
@@ -2469,10 +2471,10 @@ test-x86-dm:
 	    $(X86_LINUX_GATE_SHA) | sha256sum -c - || { \
 	    echo "ERROR: image hash != $(X86_LINUX_GATE_SHA) -- rebuild both with $(X86_LINUX_HELP)"; \
 	    exit 1; }
-	$(MAKE) test-x86-stub
-	$(X86_CROSS_COMPILE)objcopy -O elf32-i386 $(X86_BUILD_DIR)/hypervisor.elf $(X86_BUILD_DIR)/hypervisor32.elf
+	$(MAKE) test-x86-stub X86_PF_HOLDER=1 X86_BUILD_DIR=$(X86_PF_BUILD_DIR)
+	$(X86_CROSS_COMPILE)objcopy -O elf32-i386 $(X86_PF_BUILD_DIR)/hypervisor.elf $(X86_PF_BUILD_DIR)/hypervisor32.elf
 	python3 tests/run_x86_dm_test.py --self-test
-	X86_HV_ELF=$(X86_BUILD_DIR)/hypervisor32.elf X86_LINUX_IMAGE="$(X86_LINUX_IMAGE)" \
+	X86_HV_ELF=$(X86_PF_BUILD_DIR)/hypervisor32.elf X86_LINUX_IMAGE="$(X86_LINUX_IMAGE)" \
 	X86_LINUX_INITRD="$(X86_LINUX_INITRD)" python3 tests/run_x86_dm_test.py $(if $(filter vmx,$(X86)),--vmx)
 
 run: $(ELF) $(GUEST_DTB) $(GUEST_DTB1)

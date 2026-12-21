@@ -254,6 +254,19 @@ static void test_pt_check(void)
     TEST_ASSERT(check(1) == 0);                              /* no table */
     cfg[1].arch.pt[0] = (struct x86_pt_dev){ EDU, 16, 0 };
     TEST_ASSERT(check(1) == PCI_PT_ELATE);
+
+    /* A VF in a static table: refused, it comes and goes with its PF's
+     * VF Enable; as an ordinary function the same entry is fine. */
+    reset();
+    cfg[1].arch.pt[0] = (struct x86_pt_dev){ EDU, 16, 0 };
+    {
+        struct pci_pdev vf[1] = { devs[0] };
+
+        vf[0].vf = 1;
+        TEST_ASSERT(pci_pt_check(cfg, 2, 1, vf, 1) == PCI_PT_EVF);
+        vf[0].vf = 0;
+        TEST_ASSERT(pci_pt_check(cfg, 2, 1, vf, 1) == 0);
+    }
 }
 
 /* a run-time assignment takes the same BAR checks, and refuses
@@ -274,6 +287,10 @@ static void test_dyn_check(void)
     TEST_ASSERT(pci_pt_dyn_check(cfg, 2, 1, d, 4, EDU) == PCI_PT_EHYP);
     d[0].cls = 0x0C05;                                  /* SMBus: a device like any */
     TEST_ASSERT(pci_pt_dyn_check(cfg, 2, 1, d, 4, EDU) == 0);
+    /* a VF: refused at run time too, until VFs are lent */
+    d[0].vf = 1;
+    TEST_ASSERT(pci_pt_dyn_check(cfg, 2, 1, d, 4, EDU) == PCI_PT_EVF);
+    d[0].vf = 0;
     /* The static check refuses the hypervisor's too. */
     cfg[1].arch.pt[0] = (struct x86_pt_dev){ PCI_BDF(0, 1, 0), 16, 0 };
     TEST_ASSERT(pci_pt_check(cfg, 2, 1, d, 4) == PCI_PT_EHYP);

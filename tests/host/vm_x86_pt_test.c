@@ -2,8 +2,10 @@
 /* vm_x86.c's passthrough view, host-side: where a DM-launched VM sees a
  * function behind a root port (and what it may not be seen over), the
  * configuration window answering at that BDF, and its MSI remapping
- * entries keyed by the host BDF, set and cleared. The PCI checks are the
- * real ones (x86 and common pci.c); the vdev, IOMMU and bus are stubs. */
+ * entries keyed by the host BDF, set and cleared; a static Linux VM's
+ * ECAM window (its MCFG's) with the same functions, every register, and
+ * the VFs of the PF it holds. The PCI checks are the real ones (x86 and
+ * common pci.c); the vdev, IOMMU and bus are stubs. */
 #include <stdarg.h>
 #include "host_test.h"
 #include <vm.h>
@@ -22,8 +24,16 @@
 int tests_run;
 int tests_failed;
 
-/* VM2: post-launched, with the watchdog (cfg_port answers 0:1e.0) */
+#define PF PCI_BDF(4, 0, 0)     /* behind root port 0:9.0: VM1 sees it at 0:9.0 */
+#define AT_VF0 PCI_BDF(0, 25, 0) /* a bus-0 function VM1 holds too, where PF's VF 0 would be */
+
+/* VM1: a static Linux VM with the watchdog, holding a PF (its MCFG and
+ * ECAM window); VM2: post-launched, with the watchdog (cfg_port answers
+ * 0:1e.0) */
 const struct vm_config vm_configs[NR_VMS] = {
+    [1] = { .load_order = VM_LOAD_STATIC, .vwdt_base = 0xFEBFF000U, .mem_size = 0x10000000U,
+            .entry = X86_BOOT_KERNEL_GPA, .arch.bootinfo_ipa = X86_BOOT_PARAMS_GPA, .nr_vcpus = 2,
+            .arch.pt = { { PF, 0, 0 }, { AT_VF0, 0, 0 } } },
     [2] = { .load_order = VM_LOAD_POST_LAUNCHED, .vwdt_base = 0xFEBFF000U },
 };
 struct vm vm[NR_VMS];
@@ -32,10 +42,13 @@ u8 x86_apic_id[1];
 
 int printk(const char *fmt, ...) { (void)fmt; return 0; }
 u64 cpu_arch_timer_freq(void) { return 0; }
-void *cpu_arch_map_ram(uintptr_t pa, size_t len) { (void)pa; (void)len; return NULL; }
+static u8 ram_byte;
+void *cpu_arch_map_ram(uintptr_t pa, size_t len) { (void)pa; (void)len; return &ram_byte; }
 void cpu_arch_unmap_ram(void *va, size_t len) { (void)va; (void)len; }
 void vm_guest_stop(struct vm *m, u32 event) { (void)m; (void)event; }
-int x86_boot_build(u8 *ram, const struct x86_boot_cfg *c) { (void)ram; (void)c; return -1; }
+/* the boot x86_vm_boot_prepare asks for */
+static struct x86_boot_cfg boot;
+int x86_boot_build(u8 *ram, const struct x86_boot_cfg *c) { (void)ram; boot = *c; return 0; }
 int x86_ioapic_mmio(struct mmio_access *a, void *ctx) { (void)a; (void)ctx; return -1; }
 int x86_ioapic_route(u32 gsi, u8 apic_id) { (void)gsi; (void)apic_id; return -1; }
 void x86_ioapic_mask(u32 gsi, bool masked) { (void)gsi; (void)masked; }
@@ -47,23 +60,39 @@ bool iommu_arch_present(void) { return true; }
 int iommu_assign(struct vm *m, u32 dev) { (void)m; (void)dev; return 0; }
 int iommu_release(struct vm *m, u32 dev) { (void)m; (void)dev; return 0; }
 void iommu_vm_release(struct vm *m) { (void)m; }
+/* each VM's ECAM window, as vm_arch_devices_init registers it */
+static mmio_handler_t ecam_fn[NR_VMS];
+static u64 ecam_len[NR_VMS];
 int mmio_bus_register(struct vm *m, u64 base, u64 len, mmio_handler_t handler, void *ctx)
-{ (void)m; (void)base; (void)len; (void)handler; (void)ctx; return 0; }
-u32 vwdt_cfg_read(struct vm *m, u32 off, u32 size) { (void)m; (void)off; (void)size; return 0x25ab8086U; }
+{
+    (void)ctx;
+    if (base == X86_BOOT_ECAM_GPA) {
+        ecam_fn[m - vm] = handler;
+        ecam_len[m - vm] = len;
+    }
+    return 0;
+}
+static u32 wdt_reads;
+u32 vwdt_cfg_read(struct vm *m, u32 off, u32 size) { (void)m; (void)off; (void)size; wdt_reads++; return 0x25ab8086U; }
 void vwdt_cfg_write(struct vm *m, u32 off, u32 size, u32 val) { (void)m; (void)off; (void)size; (void)val; }
 
-/* VM2's 0xCF8 handler, as vm_arch_devices_init registers it */
-static mmio_handler_t cfg_fn;
+/* VM1's and VM2's 0xCF8 handler, as vm_arch_devices_init registers it */
+static mmio_handler_t cfg_fn, cfg_fn1;
 int pio_bus_register(struct vm *m, u64 port, u64 len, mmio_handler_t handler, void *ctx)
 {
     (void)len; (void)ctx;
     if (m == &vm[2] && port == 0xCF8U)
         cfg_fn = handler;
+    if (m == &vm[1] && port == 0xCF8U)
+        cfg_fn1 = handler;
     return 0;
 }
 
-/* the vdev layer: whose configuration space a read reached */
+/* the vdev layer: whose configuration space a read reached, which
+ * register; the last write */
 static u16 read_bdf;
+static u32 read_off;
+static struct { u16 bdf; u32 off, size, val, n; } wr;
 int pci_vdev_assign(struct pci_vdev *v, struct vm *m, const struct pci_pdev *p)
 {
     *v = (struct pci_vdev){ .p = p, .m = m, .vbdf = p->bdf };
@@ -74,14 +103,31 @@ void pci_vdev_release(struct pci_vdev *v) { pci_vdev_drop(v); }
 void pci_vdev_quiesce(struct pci_vdev *v) { (void)v; }
 u32 pci_vdev_read(const struct pci_vdev *v, u32 off, u32 size)
 {
-    (void)off; (void)size;
+    (void)size;
     read_bdf = v->p->bdf;
+    read_off = off;
     return 0x11e81234U;
 }
-void pci_vdev_write(struct pci_vdev *v, u32 off, u32 size, u32 val) { (void)v; (void)off; (void)size; (void)val; }
-/* no VFs */
-const struct pci_pdev *pci_vdev_vf(const struct pci_vdev *v, u16 vbdf) { (void)v; (void)vbdf; return NULL; }
-u32 pci_vdev_vf_read(const struct pci_pdev *vf, u32 off, u32 size) { (void)vf; (void)off; (void)size; return 0U; }
+void pci_vdev_write(struct pci_vdev *v, u32 off, u32 size, u32 val)
+{
+    wr.bdf = v->p->bdf; wr.off = off; wr.size = size; wr.val = val; wr.n++;
+}
+/* the PF's VF 0 while its VFs are on, where its VM sees it: 0:9.0 plus
+ * First VF Offset 0x80 (0:19.0); VF 1 at 0:19.2 */
+static bool vfs_on;
+static const struct pci_pdev vf0 = { .bdf = PCI_BDF(4, 16, 0), .vendor = 0x8086, .device = 0x10ca, .vf = 1 };
+static u32 vf_off;
+const struct pci_pdev *pci_vdev_vf(const struct pci_vdev *v, u16 vbdf)
+{
+    return vfs_on && v->p != NULL && v->p->bdf == PF && (vbdf == AT_VF0 || vbdf == PCI_BDF(0, 25, 2)) ?
+           &vf0 : NULL;
+}
+u32 pci_vdev_vf_read(const struct pci_pdev *vf, u32 off, u32 size)
+{
+    (void)size;
+    vf_off = off;
+    return vf == &vf0 ? 0x10ca8086U : 0U;
+}
 
 /* the IOMMU's remapping entries: the requester each was set or cleared for */
 static u16 msi_set_bdf, msi_clear_bdf;
@@ -126,6 +172,93 @@ static u32 cfg(u32 latch, u32 off, int *rc)
     return (u32)a.data;
 }
 
+/* the same through VM1's */
+static u32 cfg1(u32 latch, int *rc)
+{
+    struct mmio_access a = { .offset = 0, .size = 4, .is_write = true, .data = latch };
+
+    (void)cfg_fn1(&a, &vm[1]);
+    a = (struct mmio_access){ .offset = 4U, .size = 4, .is_write = false };
+    *rc = cfg_fn1(&a, &vm[1]);
+    return (u32)a.data;
+}
+
+/* an access to VM1's ECAM window: register `off` of `vbdf`; a read's
+ * result (the handler's return in *rc) */
+static u64 ecam(u16 vbdf, u32 off, u8 size, bool write, u32 val, int *rc)
+{
+    struct mmio_access a = { .addr = X86_BOOT_ECAM_GPA + ((u64)vbdf << 12) + off,
+                             .offset = ((u64)vbdf << 12) + off, .size = size, .is_write = write,
+                             .data = write ? val : 0x5A5A5A5AU };
+
+    *rc = ecam_fn[1](&a, &vm[1]);
+    return a.data;
+}
+
+/* VM1: its boot names the ECAM window; the window holds VM1's PF (seen at
+ * 0:9.0) from 0x100 up, the watchdog below 0x100 only, the PF's VFs
+ * read-only while they are on, through the ECAM and 0xCF8 alike */
+static void test_ecam(void)
+{
+    const u16 at = PCI_BDF(0, 9, 0), wdt = PCI_BDF(0, 30, 0), vf = PCI_BDF(0, 25, 2);
+    struct vm *m = &vm[1];
+    int rc;
+
+    m->id = 1;
+    m->config = &vm_configs[1];
+    TEST_ASSERT(x86_vm_boot_prepare(m) == 0 && boot.ecam_gpa == X86_BOOT_ECAM_GPA &&
+                boot.pci_mmio_base == X86_BOOT_PCI_MMIO);
+    TEST_ASSERT(X86_BOOT_ECAM_GPA == 0xBFF00000U);
+    TEST_ASSERT(x86_vm_pt_assign(m) == 0);
+
+    /* 0xCF8: VF 1 at 0:19.2 only while the VFs are on; the PF is still the
+     * PF, and a function VM1 holds at 0:19.0 is still that function */
+    TEST_ASSERT(cfg1(0x80000000U | (u32)vf << 8, &rc) != 0x10ca8086U && rc != 0);
+    vfs_on = true;
+    TEST_ASSERT(cfg1(0x80000000U | (u32)vf << 8, &rc) == 0x10ca8086U && rc == 0 && vf_off == 0);
+    TEST_ASSERT(cfg1(0x80000000U | (u32)at << 8, &rc) == 0x11e81234U && rc == 0 && read_bdf == PF);
+    vf_off = 0x55U;
+    TEST_ASSERT(cfg1(0x80000000U | (u32)AT_VF0 << 8, &rc) == 0x11e81234U && rc == 0 && read_bdf == AT_VF0 &&
+                vf_off == 0x55U);
+    vfs_on = false;
+
+    TEST_ASSERT(ecam_fn[1] != NULL && ecam_len[1] == X86_BOOT_ECAM_SIZE && ecam_fn[2] == NULL &&
+                ecam_fn[0] == NULL);
+    if (ecam_fn[1] == NULL)
+        return;
+    /* the PF: below and from 0x100 up, through pci_vdev, at the register asked */
+    TEST_ASSERT(ecam(at, 0, 4, false, 0, &rc) == 0x11e81234U && rc == 0 && read_bdf == PF && read_off == 0);
+    TEST_ASSERT(ecam(at, 0x100, 4, false, 0, &rc) == 0x11e81234U && read_off == 0x100U);
+    TEST_ASSERT(ecam(at, 0x16E, 2, false, 0, &rc) == 0x11e81234U && read_off == 0x16EU);
+    /* SR-IOV Control and NumVFs, written as the guest writes them */
+    (void)ecam(at, 0x170, 2, true, 8, &rc);
+    TEST_ASSERT(rc == 0 && wr.bdf == PF && wr.off == 0x170U && wr.size == 2U && wr.val == 8U);
+    (void)ecam(at, 0x168, 2, true, 9, &rc);
+    TEST_ASSERT(wr.off == 0x168U && wr.val == 9U && wr.n == 2U);
+    /* unaligned or 8 bytes: all ones, the write dropped */
+    TEST_ASSERT(ecam(at, 0x102, 4, false, 0, &rc) == ~0ULL && rc == 0);
+    TEST_ASSERT(ecam(at, 0x100, 8, false, 0, &rc) == ~0ULL);
+    (void)ecam(at, 0x101, 2, true, 1, &rc);
+    TEST_ASSERT(wr.n == 2U);
+    /* an empty slot reads all ones (no device model to ask), its write dropped */
+    TEST_ASSERT(ecam(PCI_BDF(0, 5, 0), 0, 4, false, 0, &rc) == ~0ULL && rc == 0);
+    (void)ecam(PCI_BDF(0, 5, 0), 4, 2, true, 6, &rc);
+    TEST_ASSERT(rc == 0 && wr.n == 2U);
+    /* the watchdog: below 0x100 only */
+    wdt_reads = 0;
+    TEST_ASSERT(ecam(wdt, 0, 4, false, 0, &rc) == 0x25ab8086U && wdt_reads == 1U);
+    TEST_ASSERT(ecam(wdt, 0x100, 4, false, 0, &rc) == ~0ULL && wdt_reads == 1U);
+    /* VF 1: only while the VFs are on, every register through
+     * pci_vdev_vf_read, writes dropped */
+    TEST_ASSERT(ecam(vf, 0, 4, false, 0, &rc) == ~0ULL);
+    vfs_on = true;
+    TEST_ASSERT(ecam(vf, 0, 4, false, 0, &rc) == 0x10ca8086U && rc == 0 && vf_off == 0);
+    TEST_ASSERT(ecam(vf, 0x100, 4, false, 0, &rc) == 0x10ca8086U && vf_off == 0x100U);
+    (void)ecam(vf, 4, 2, true, 6, &rc);
+    TEST_ASSERT(rc == 0 && wr.n == 2U);
+    vfs_on = false;
+}
+
 int main(void)
 {
     struct vm *m = &vm[2];
@@ -145,7 +278,10 @@ int main(void)
     pci_pdevs[3] = edu(PCI_BDF(1, 0, 0), 0xFE800000U);
     pci_pdevs[4] = edu(PCI_BDF(2, 0, 0), 0xFE900000U);
     pci_pdevs[5] = edu(PCI_BDF(3, 0, 0), 0xFEA00000U);
-    pci_n_pdevs = 6;
+    pci_pdevs[6] = port(PCI_BDF(0, 9, 0), 4);
+    pci_pdevs[7] = edu(PF, 0xFE600000U);
+    pci_pdevs[8] = edu(AT_VF0, 0xFE700000U);
+    pci_n_pdevs = 9;
 
     /* 1:0.0 is seen at 0:8.0; 2:0.0 would be seen there too: refused */
     TEST_ASSERT(vm_arch_dev_assign(m, PCI_BDF(1, 0, 0)) == 0);
@@ -176,6 +312,7 @@ int main(void)
     TEST_ASSERT(vm_arch_dev_deassign(m, PCI_BDF(1, 0, 0)) == 0);
     TEST_ASSERT(vm_arch_dev_assign(m, PCI_BDF(2, 0, 0)) == 0);
 
+    test_ecam();
     printf("vm_x86_pt %s (%d assertions)\n", tests_failed ? "FAIL" : "PASS", tests_run);
     return tests_failed != 0;
 }

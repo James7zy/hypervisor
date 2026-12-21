@@ -336,6 +336,9 @@ def run(log, vmx=False):
         topology(q, "on")
         ver = check_vm(q, 0)
         check_vm(q, 1, ver)              # the same ABI version word in both
+        # VM1's own MCFG (its ECAM window, e820-reserved): Linux takes it
+        ecam = cmd(q, "busybox dmesg | busybox grep ECAM")
+        assert "ECAM [mem 0xbff00000-0xbfffffff] reserved as E820 entry" in ecam, ecam
         for vm in (0, 1):
             # No ^: a hypervisor line can land inside a guest's line.
             assert re.search(rf"\[hv\] {name}: VM{vm} SIPI vCPU1 at 0x", q.transcript), vm

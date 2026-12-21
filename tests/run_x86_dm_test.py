@@ -159,11 +159,108 @@ def vf_bars_ok(vf):
         all(arr[i][1] <= arr[i + 1][0] for i in range(len(arr) - 1))
 
 
+# VM1 holds the igb PF (make test-x86-dm builds X86_PF_HOLDER=1), seen at
+# 00:09.0 behind its ECAM window (the MCFG's, e820-reserved).
+VM1_IGB = "/sys/bus/pci/devices/0000:00:09.0"
+VM1_ECAM = 0xbff00000
+PCI_SLOT_PF = 0x48          # 00:09.0's devfn
+
+
+def pf_view_ok(ecam_log, lspci, words, vf):
+    """VM1's Linux took the MCFG's ECAM window, e820-reserved (`ecam_log`:
+    its dmesg's ECAM lines), lists the igb at 00:09.0, and `words` (vm1_pf's
+    reads) are: config 4096 bytes; at 0x100 a header leading to 0x160 (ID 0,
+    next 0x160); there SR-IOV, the last; TotalVFs 8; VF BAR0-5 as the
+    hypervisor placed BAR0 and BAR3 (`vf`: vf_bars), 64-bit prefetchable."""
+    want = ["4096", "16000000", "00010010", "0008", f"{vf[0][0] | 0xc:08x}", "00000000",
+            "00000000", f"{vf[3][0] | 0xc:08x}", "00000000", "00000000"]
+    return f"ECAM [mem {VM1_ECAM:#010x}-{VM1_ECAM + 0xfffff:#010x}] reserved as E820 entry" in ecam_log \
+        and re.search(r"^00:09\.0 Class 0200: 8086:10c9$", lspci, re.M) is not None and words == want
+
+
+def vf_slots(pf, offset, stride, n):
+    """The VF stubs a rescan finds on VM1's bus 0: the n VFs at devfn `pf` +
+    First VF Offset + i x VF Stride, function 0 of each slot only (a VF's
+    header is single-function, so Linux probes no other)."""
+    fns = [pf + offset + i * stride for i in range(n)]
+    return [f"00:{f >> 3:02x}.0" for f in fns if f & 7 == 0 and f < 0x100]
+
+
+def vf_seen(lspci):
+    """The igb VFs (8086:10ca) busybox lspci lists, by BDF."""
+    return re.findall(r"^(00:[0-9a-f]{2}\.[0-7]) Class 0200: 8086:10ca", lspci, re.M)
+
+
+def vm1_pf(q, vf):
+    """VM1 sees its igb PF's SR-IOV capability through the ECAM window
+    (pf_view_ok); NumVFs 8 and VF Enable written through sysfs reach the
+    device (pci_sriov_ctl) and read back; a bus rescan then finds the VF
+    stubs where First VF Offset and VF Stride put them (vf_slots); with VF
+    Enable off again they read all ones, and removed, a rescan finds none."""
+    c = f"{VM1_IGB}/config"
+
+    def put16(off, v):
+        cmd(q, f"busybox printf '\\{v & 0xff:03o}\\{v >> 8:03o}' | "
+               f"busybox dd of={c} bs=2 seek={off // 2} count=1 conv=notrunc 2>/dev/null; true")
+
+    q.focus(1)
+    prompt(q)
+    cmd(q, "busybox dmesg -n 1")
+    log = cmd(q, "busybox dmesg | busybox grep ECAM")
+    lspci = cmd(q, "busybox lspci")
+    words = cmd(q, f"busybox stat -c %s {c}; busybox od -An -tx4 -j256 -N4 {c}; "
+                   f"busybox od -An -tx4 -j352 -N4 {c}; busybox od -An -tx2 -j366 -N2 {c}; "
+                   f"busybox od -An -tx4 -j388 -N24 {c}").split()
+    assert pf_view_ok(log, lspci, words, vf), (log, lspci, words, vf)
+    assert vf_seen(lspci) == [], lspci
+    mark = len(q.transcript)
+    put16(0x170, 8)
+    put16(0x168, 0x9)                   # VF Enable, VF Memory Space Enable
+    on = cmd(q, f"busybox od -An -tx2 -j368 -N2 {c}; busybox od -An -tx2 -j360 -N2 {c}").split()
+    # First VF Offset, VF Stride; rescan after the 100 ms a VF may not be read
+    rid = [int(w, 16) for w in cmd(q, f"busybox od -An -tx2 -j372 -N4 {c}").split()]
+    want = vf_slots(PCI_SLOT_PF, rid[0], rid[1], 8) if len(rid) == 2 else []
+    seen = vf_seen(cmd(q, "busybox usleep 100000; echo 1 > /sys/bus/pci/rescan; busybox lspci"))
+    put16(0x168, 0)
+    off = cmd(q, f"busybox od -An -tx2 -j360 -N2 {c}").split()
+    # Control as the device holds it; ARI Capable Hierarchy (0x10) is its own
+    assert len(on) == 2 and on[0] == "0008" and int(on[1], 16) & ~0x10 == 0x9 and \
+        len(off) == 1 and int(off[0], 16) & ~0x10 == 0, (on, off)
+    assert "VFs refused" not in q.transcript[mark:], "VF Enable refused"
+    assert want and seen == want, (rid, want, seen)
+    gone = cmd(q, "; ".join(f"busybox od -An -tx4 -N4 /sys/bus/pci/devices/0000:{b}/config" for b in want)).split()
+    assert gone == ["ffffffff"] * len(want), gone
+    left = cmd(q, "; ".join(f"echo 1 > /sys/bus/pci/devices/0000:{b}/remove" for b in want) +
+               "; echo 1 > /sys/bus/pci/rescan; busybox lspci")
+    assert vf_seen(left) == [] and re.search(r"^00:09\.0 Class 0200: 8086:10c9", left, re.M), left
+    q.focus(0)
+    return (f"VM1 holds igb 2:0.0 at 00:09.0: MCFG ECAM, config 4096, SR-IOV at 0x160, 8 VFs; VF Enable: "
+            f"rescan finds VF stubs at {', '.join(want)}; off: all ones, then none")
+
+
 def self_test():
     ints = (" 25:          1          0   IO-APIC  17-fasteoi   virtio0\n"
             " 26:          0          5   IO-APIC  18-fasteoi   virtio1\n"
             " 27:          4          2   IO-APIC  19-fasteoi   virtio2\n"
             " 24:          3          1   IO-APIC  23-edge      hsm-upcall\n")
+    vf = {0: (0xfe244000,), 3: (0xfe264000,)}
+    e = "[0.1] PCI: ECAM [mem 0xbff00000-0xbfffffff] reserved as E820 entry\n"
+    ls = "00:09.0 Class 0200: 8086:10c9\n00:1e.0 Class 0880: 8086:25ab i6300ESB timer\n"
+    w = "4096 16000000 00010010 0008 fe24400c 00000000 00000000 fe26400c 00000000 00000000".split()
+    assert pf_view_ok(e, ls, w, vf)
+    assert not pf_view_ok(e.replace("E820 entry", "ACPI motherboard resource"), ls, w, vf)
+    assert not pf_view_ok(e.replace("bff", "b0f"), ls, w, vf)
+    assert not pf_view_ok(e, ls.replace("00:09.0", "00:0a.0"), w, vf)
+    assert not pf_view_ok(e, ls, ["256"] + w[1:], vf)                  # no extended space
+    assert not pf_view_ok(e, ls, w[:1] + ["ffffffff"] + w[2:], vf)
+    assert not pf_view_ok(e, ls, w[:3] + ["0007"] + w[4:], vf)
+    assert not pf_view_ok(e, ls, w, {0: (0xfe248000,), 3: (0xfe264000,)})
+    assert vf_slots(PCI_SLOT_PF, 0x80, 2, 8) == ["00:19.0", "00:1a.0"]
+    assert vf_slots(PCI_SLOT_PF, 0x80, 1, 8) == ["00:19.0"]
+    assert vf_slots(0xF8, 0x80, 2, 8) == []                          # past bus 0's devfns
+    assert vf_seen(ls) == []
+    assert vf_seen(ls + "00:19.0 Class 0200: 8086:10ca\n00:1a.0 Class 0200: 8086:10ca\n") == \
+        ["00:19.0", "00:1a.0"]
     assert irq_counts(ints) == {(17, "virtio0"): 1, (18, "virtio1"): 5, (19, "virtio2"): 6}
     good = ("00000000-00000fff : Reserved\n00001000-0009fbff : System RAM\n"
             "0009fc00-000fffff : Reserved\n"
@@ -335,11 +432,12 @@ def run(log, vmx=False):
     try:
         q.wait(r"^\[hv\] vuart: .* registered\n", 30)
         # q35's MCFG: the igb's SR-IOV capability (0x160) read through the
-        # ECAM; the igb is no VM's
+        # ECAM; the igb is VM1's
         assert "x86: PCI ECAM at 0xb0000000, buses 0-255\n" in q.transcript, "no ECAM"
         assert re.search(r"PCI: 2:0\.0 SR-IOV, 8 VFs\n", q.transcript), "igb's SR-IOV not found"
         vf = vf_bars(q.transcript)
         assert sorted(vf) == [0, 3] and vf_bars_ok(vf), vf
+        pf = vm1_pf(q, vf)
         q.focus(0)
         prompt(q)
         cmd(q, "busybox dmesg -n 1")
@@ -623,7 +721,8 @@ def run(log, vmx=False):
         assert re.search(rf"\[hv\] {name}: VM2: PCI 1:0\.0 quiesced\n", q.transcript), "1:0.0 not quiesced"
         assert not re.search(r"Kernel panic|\[hv\] BUG|parked|EXCEPTION", q.transcript), \
             "failure in log"
-        assert not re.search(r"x86: PCI 2:0\.0 .* -> VM", q.transcript), "the igb given to a VM"
+        igb = re.findall(r"x86: PCI 2:0\.0 (\S+) -> VM(\d+)\n", q.transcript)
+        assert igb and set(igb) == {("8086:10c9", "1")}, igb       # VM1's only
         print(f"real-time VM2 --pt 0x30: lspci {', '.join(l[:7] for l in RT_LSPCI)} only; "
               f"0:6.0 config 1234:11e8, BAR0 {bar} (GPA = HPA) ID 0x10000ed and ~x, /init in "
               f"{boot_rt:.0f} s; edu DMA through its RAM ok, 0x41000000 blocked{' (VT-d fault)' if vmx else ''}, 4 INTx "
@@ -641,6 +740,7 @@ def run(log, vmx=False):
               f"{boot_port:.0f} s; seen at 0:8.0 (lspci), BAR0 {pbar[0]} (GPA = HPA); DMA through its RAM "
               f"ok, 0x41000000 blocked{' (VT-d fault, dev 0x100)' if vmx else ''}, 4 MSIs remapped "
               f"through {pvia}; INTx refused, MSI only; quiesced at the destroy", flush=True)
+        print(pf, flush=True)
         print("x86 DM PASS", flush=True)
     finally:
         q.close()
