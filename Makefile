@@ -149,6 +149,8 @@ CFLAGS += -Itests/x86
 else ifeq ($(HV_GUEST),linux)
 # ADR-0038: VM2 is post-launched (the device model creates it).
 CFLAGS += -DCONFIG_NR_VMS=3
+# X86_PF_HOLDER=1: x86's VM1 holds the igb PF (board.h; make test-x86-dm).
+CFLAGS += $(if $(X86_PF_HOLDER),-DCONFIG_X86_PF_HOLDER=1)
 else ifeq ($(HV_GUEST),linux_tee_clients)
 # linux with VM1 a TEE client and an OP-TEE node in VM0's and VM1's guest
 # DTB: both Linux VMs reach OP-TEE, under TF-A + OP-TEE only.

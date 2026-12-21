@@ -132,6 +132,11 @@ static int pt_one(const struct vm_config *cfgs, u32 nvms, u32 id, u32 k, u16 bdf
             p = &devs[i];
     if (p == NULL)
         return PCI_PT_ENODEV;
+    /* a VF comes and goes with its PF's VF Enable.
+     * shortcut: VFs refused at run time until they are lent (pci_vf_lend
+     * in assign/release), next slice */
+    if (p->vf != 0U)
+        return PCI_PT_EVF;
     if (pci_pt_hyp(p))
         return PCI_PT_EHYP;
     /* shortcut: the Bus Master of the ports above is left as the firmware

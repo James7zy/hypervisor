@@ -3,7 +3,8 @@
  * x86 Linux boot builder: lays out, in a VM's RAM, what the
  * 32-bit boot protocol (Documentation/arch/x86/boot.rst) needs -- the
  * protected-mode kernel at 16 MB, boot_params with e820 and the command
- * line, and HW-reduced ACPI tables (RSDP, XSDT, FADT, MADT, DSDT). The
+ * line, and HW-reduced ACPI tables (RSDP, XSDT, FADT, MADT, DSDT, and
+ * an MCFG for a VM with an ECAM window). The
  * x86 counterpart of the arm64 guest DTB. Pure: it writes through a host
  * pointer to the VM's GPA 0, so the host tests run it on a buffer, and
  * the device model compiles it as it is: include nothing but
@@ -44,6 +45,12 @@ static inline u32 x86_boot_intx_gsi(u32 slot, u32 pin)
  * DM's GUEST_PCI_MMIO for its VM, and the static VMs'). */
 #define X86_BOOT_PCI_MMIO     0xC0000000ULL
 #define X86_BOOT_PCI_MMIO_END 0xFEC00000ULL
+/* A static Linux VM's ECAM window, bus 0 only (1 MB), just below its PCI
+ * window: the MCFG names it and e820 reserves it (Linux uses an MCFG's
+ * ECAM only if so), and the hypervisor answers it (vm_x86.c). Linux
+ * reaches registers from 0x100 up only through it. */
+#define X86_BOOT_ECAM_GPA     (X86_BOOT_PCI_MMIO - X86_BOOT_ECAM_SIZE)
+#define X86_BOOT_ECAM_SIZE    0x100000ULL
 /* Every Linux VM's line, the static ones' and the DM's default.
  * reboot=acpi: on HW-reduced ACPI with CONFIG_EFI Linux would reboot by
  * EFI (absent), then BIOS (real mode into empty RAM); this way it writes
@@ -72,6 +79,8 @@ struct x86_boot_cfg {
     u32 upcall_gsi;        /* the DSDT's HSM device and its GSI; 0 = none */
     u64 pci_mmio_base;     /* the DSDT's PCI0 and its memory window ... */
     u64 pci_mmio_size;     /* ... past RAM, below the I/O APIC; 0 = no PCI0 */
+    u64 ecam_gpa;          /* PCI0's bus-0 ECAM (X86_BOOT_ECAM_SIZE), between RAM
+                            * and the PCI window, 1 MB aligned; 0 = none */
     u32 rtc;               /* the DSDT's CMOS RTC at 0x70 and the FADT's century; 0 = none */
     const char *cmdline;
 };
@@ -81,7 +90,8 @@ struct x86_boot_cfg {
  * for X86_BOOT_KERNEL_GPA), -2 does not fit (image, decompression area or
  * initrd past RAM, the decompression area over the initrd, the staged
  * image under the kernel's copy, ncpus or upcall_gsi out of range, a PCI
- * window over RAM or past the I/O APIC), -3 command line
+ * window over RAM or past the I/O APIC, an ECAM window without PCI0, not
+ * between RAM and its window or not aligned), -3 command line
  * too long. The caller (svm.c) adds -4: the VM's layout is not this one.
  * Every value read from the image is bounded, so a guest-written image
  * (a destroyed and re-created VM) only spoils its own boot. */

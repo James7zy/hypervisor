@@ -184,7 +184,7 @@ u64  pci_bar_size(u32 lo, u32 hi, bool is64, bool io);
 #define PCI_PT_EPAGE   (-6)   /* a memory BAR not whole 4 KB pages */
 #define PCI_PT_EHYP    (-7)   /* the hypervisor's own (pci_pt_hyp) */
 #define PCI_PT_ETOPO   (-8)   /* behind a bridge other than a forwarding root port */
-#define PCI_PT_EVF     (-9)   /* a VF in a static configuration: VFs go only at run time */
+#define PCI_PT_EVF     (-9)   /* a VF in a static configuration (x86: anywhere, until lent) */
 /* The hypervisor keeps it: a host or ISA bridge (class 06: on x86 its
  * console UART, timers and interrupt controllers sit behind the ISA
  * bridge) or the IOMMU itself (0806). */

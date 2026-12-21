@@ -154,7 +154,7 @@ const struct vm_config vm_configs[NR_VMS] = {
             .boot_copy_pa = BOARD_LINUX2_BOOT_COPY_PA,
 #endif
 #ifdef BOARD_LINUX2_PT
-            BOARD_LINUX2_PT,        /* a PCI function behind the SMMU */
+            BOARD_LINUX2_PT,        /* a PCI function behind the IOMMU */
 #endif
 #ifdef CONFIG_TEE_CLIENTS
             .arch.tee_client = true,    /* HV_GUEST=linux_tee_clients */

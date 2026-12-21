@@ -187,11 +187,15 @@ static void prt(u8 *e)
         }
 }
 
-/* RSDP, XSDT, FADT (HW-reduced), MADT, DSDT, at X86_BOOT_ACPI_GPA. */
+#define MCFG_LEN 60U   /* the header, 8 reserved bytes, one 16-byte entry */
+
+/* RSDP, XSDT, FADT (HW-reduced), MADT, DSDT, at X86_BOOT_ACPI_GPA, then
+ * the MCFG of a VM with an ECAM window. */
 static void acpi(u8 *ram, const struct x86_boot_cfg *c)
 {
     const u64 rsdp = X86_BOOT_ACPI_GPA, xsdt = rsdp + 0x40, fadt = xsdt + 0x40,
               madt = fadt + 0x120, dsdt = madt + 0x100;
+    u32 nt = c->ecam_gpa != 0U ? 3U : 2U;            /* the XSDT's tables */
     u8 *p = ram + rsdp;
 
     __builtin_memset(p, 0, 36);
@@ -204,10 +208,9 @@ static void acpi(u8 *ram, const struct x86_boot_cfg *c)
     checksum(p, 36, 32);
 
     p = ram + xsdt;
-    hdr(p, "XSDT", 36 + 16, 1);
+    hdr(p, "XSDT", 36 + 8 * nt, 1);
     put(p + 36, fadt, 8);
     put(p + 44, madt, 8);
-    checksum(p, 36 + 16, 9);
 
     p = ram + fadt;
     hdr(p, "FACP", 276, 6);
@@ -281,6 +284,18 @@ static void acpi(u8 *ram, const struct x86_boot_cfg *c)
     if (c->rtc != 0U)
         __builtin_memcpy(e, rtc_aml, sizeof(rtc_aml));
     checksum(p, len, 9);
+
+    /* The MCFG past the DSDT: segment 0, bus 0 only (base: bus 0's). */
+    if (c->ecam_gpa != 0U) {
+        u64 mcfg = (dsdt + len + 15U) & ~15ULL;
+
+        p = ram + mcfg;
+        hdr(p, "MCFG", MCFG_LEN, 1);
+        put(p + 44, c->ecam_gpa, 8);
+        checksum(p, MCFG_LEN, 9);
+        put(ram + xsdt + 52, mcfg, 8);
+    }
+    checksum(ram + xsdt, 36 + 8 * nt, 9);
 }
 
 /* Decimal `v` at `s` (no terminator); returns the digits written. */
@@ -336,6 +351,11 @@ int x86_boot_build(u8 *ram, const struct x86_boot_cfg *c)
                                    c->pci_mmio_base + c->pci_mmio_size > IOAPIC_GPA ||
                                    c->pci_mmio_base + c->pci_mmio_size < c->pci_mmio_base))
         return -2;
+    /* An ECAM window is PCI0's, past RAM, wholly below PCI0's window. */
+    if (c->ecam_gpa != 0U && (c->pci_mmio_size == 0U || (c->ecam_gpa & (X86_BOOT_ECAM_SIZE - 1U)) != 0U ||
+                              c->ecam_gpa < c->ram_size || c->ecam_gpa > c->pci_mmio_base ||
+                              c->pci_mmio_base - c->ecam_gpa < X86_BOOT_ECAM_SIZE))
+        return -2;
     /* [start, end) is the kernel's working area: it must stay clear of the
      * initrd, which Linux uses in place. The copy below needs the staged
      * image above where the kernel lands. */
@@ -374,7 +394,8 @@ int x86_boot_build(u8 *ram, const struct x86_boot_cfg *c)
     put(bp + BP_RAMDISK_SZ, c->initrd_size, 4);
     put(bp + BP_CMDLINE, X86_BOOT_CMDLINE_GPA, 4);
     put(bp + BP_ACPI_RSDP, X86_BOOT_ACPI_GPA, 8);
-    /* e820: low RAM, the BIOS hole (EBDA, ACPI tables), RAM from 1 MB. */
+    /* e820: low RAM, the BIOS hole (EBDA, ACPI tables), RAM from 1 MB;
+     * then the ECAM window, reserved. */
     static const u64 low_end = 0x9FC00ULL;
     u8 *e = bp + BP_E820;
 
@@ -382,6 +403,10 @@ int x86_boot_build(u8 *ram, const struct x86_boot_cfg *c)
     put(e + 20, low_end, 8); put(e + 28, 0x100000ULL - low_end, 8);  put(e + 36, 2, 4);
     put(e + 40, 0x100000ULL, 8); put(e + 48, c->ram_size - 0x100000ULL, 8); put(e + 56, 1, 4);
     bp[BP_E820_N] = 3;
+    if (c->ecam_gpa != 0U) {
+        put(e + 60, c->ecam_gpa, 8); put(e + 68, X86_BOOT_ECAM_SIZE, 8); put(e + 76, 2, 4);
+        bp[BP_E820_N] = 4;
+    }
     acpi(ram, c);
     return 0;
 }

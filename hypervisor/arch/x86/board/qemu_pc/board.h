@@ -63,5 +63,12 @@
 #ifdef CONFIG_X86_PT_TEST
 #define BOARD_SVM2_PT          { { 0x20U, 16U, BOARD_PCI_INTX_GSI(4U, 0U) } }
 #endif
+/* make test-x86-dm (X86_PF_HOLDER=1, its q35 machine: igb behind root
+ * port 0:9.0): VM1 holds the igb PF (2:0.0), seen at 0:9.0, on MSI only.
+ * Only that build: where no igb is, VM1's table is refused and it stays
+ * down (pci_pt_check). */
+#ifdef CONFIG_X86_PF_HOLDER
+#define BOARD_LINUX2_PT        .arch.pt = { { 0x200U, 0U, 0U } }
+#endif
 
 #endif /* BOARD_X86_QEMU_PC_H */

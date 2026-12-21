@@ -65,11 +65,12 @@ int x86_vm_boot_prepare(struct vm *m)
         .upcall_gsi = cfg->upcall_irq,
         .cmdline = X86_BOOT_LINUX_CMDLINE,
     };
-    /* a VM with the watchdog has PCI0 and probes it (cfg_port);
-     * its other slots read as absent. */
+    /* a VM with the watchdog has PCI0 and probes it (cfg_port, and
+     * from 0x100 up ecam_mmio); its other slots read as absent. */
     if (cfg->vwdt_base != 0U) {
         bc.pci_mmio_base = X86_BOOT_PCI_MMIO;
         bc.pci_mmio_size = X86_BOOT_PCI_MMIO_END - X86_BOOT_PCI_MMIO;
+        bc.ecam_gpa = X86_BOOT_ECAM_GPA;
         bc.cmdline = X86_BOOT_PCI_CMDLINE;
     }
     int b = -4;
@@ -390,11 +391,46 @@ bool iommu_arch_msi_window(u64 *iova, u64 *pa)
     return false;
 }
 
+/* Register `off` (below 0x1000) of the function `m` sees at `vbdf`, for
+ * cfg_port and ecam_mmio (arm64's ecam_access): its own functions through
+ * pci_vdev, the VFs a PF of them has on read-only (pci_vdev_vf), the
+ * watchdog through vwdt (below 0x100; above, none). -1: no function
+ * there. An unaligned or 8-byte access reads all ones, its write dropped. */
+static int cfg_access(struct vm *m, u16 vbdf, u32 off, struct mmio_access *acc)
+{
+    bool wdt = m->config->vwdt_base != 0U && vbdf == PCI_BDF(0, X86_BOOT_WDT_SLOT, 0);
+    struct pci_vdev *d = NULL;
+    const struct pci_pdev *vf = NULL;
+
+    for (u32 k = 0; k < X86_PT_MAX; k++)
+        if (vdevs[m->id][k].p != NULL && vdevs[m->id][k].vbdf == vbdf)
+            d = &vdevs[m->id][k];
+    for (u32 k = 0; k < X86_PT_MAX && d == NULL && vf == NULL && !wdt; k++)
+        vf = pci_vdev_vf(&vdevs[m->id][k], vbdf);
+    if (d == NULL && vf == NULL && !wdt)
+        return -1;
+    if (acc->size > 4U || (off & (acc->size - 1U)) != 0U || (wdt && off >= 0x100U)) {
+        if (!acc->is_write)
+            acc->data = ~0ULL;
+    } else if (vf != NULL) {
+        if (!acc->is_write)
+            acc->data = pci_vdev_vf_read(vf, off, acc->size);
+    } else if (acc->is_write) {
+        if (wdt)
+            vwdt_cfg_write(m, off, acc->size, (u32)acc->data);
+        else
+            pci_vdev_write(d, off, acc->size, (u32)acc->data);
+    } else {
+        acc->data = wdt ? vwdt_cfg_read(m, off, acc->size) : pci_vdev_read(d, off, acc->size);
+    }
+    return 0;
+}
+
 /* Configuration mechanism one for a VM with passthrough devices or the
  * watchdog, and for every DM-launched VM (one may be given a
  * function at run time): the 0xCF8 latch (dword accesses only) and the
- * 0xCFC-0xCFF data window. Its own functions go through pci_vdev, the watchdog's
- * through vwdt; anything else fails, which x86_exit_pio turns into the
+ * 0xCFC-0xCFF data window, through cfg_access; no function there fails,
+ * which x86_exit_pio turns into the
  * device model's io_req for a VM that has one (its PCI bus),
  * an absent function otherwise. A latch write goes on to the device model
  * too, so both hold it. 0xCF9 stays the reset port, registered before this. */
@@ -404,8 +440,6 @@ static int cfg_port(struct mmio_access *acc, void *ctx)
     u32 latch = cf8[m->id], off = (latch & 0xFCU) | (u32)(acc->offset & 3U);
     /* Bits 30:24 set (AMD's extended-register selector, reserved): absent. */
     bool on = acc->offset >= 4U && (latch & 0xFF000000U) == 0x80000000U;
-    bool wdt = on && m->config->vwdt_base != 0U && (u16)(latch >> 8) == PCI_BDF(0, X86_BOOT_WDT_SLOT, 0);
-    struct pci_vdev *d = NULL;
 
     if (acc->offset == 0U && acc->size == 4U) {
         if (!acc->is_write) {
@@ -415,24 +449,17 @@ static int cfg_port(struct mmio_access *acc, void *ctx)
         cf8[m->id] = (u32)acc->data;
         return -1;
     }
-    for (u32 k = 0; on && k < X86_PT_MAX; k++)
-        if (vdevs[m->id][k].p != NULL && vdevs[m->id][k].vbdf == (u16)(latch >> 8))
-            d = &vdevs[m->id][k];
-    if (d == NULL && !wdt)
-        return -1;
-    /* The bus keeps an access inside 0xCFC-0xCFF; pci_vdev also wants it
-     * naturally aligned. */
-    if ((off & (acc->size - 1U)) != 0U) {
-        if (!acc->is_write)
-            acc->data = ~0ULL;
-    } else if (acc->is_write) {
-        if (wdt)
-            vwdt_cfg_write(m, off, acc->size, (u32)acc->data);
-        else
-            pci_vdev_write(d, off, acc->size, (u32)acc->data);
-    } else {
-        acc->data = wdt ? vwdt_cfg_read(m, off, acc->size) : pci_vdev_read(d, off, acc->size);
-    }
+    return on ? cfg_access(m, (u16)(latch >> 8), off, acc) : -1;
+}
+
+/* A static Linux VM's ECAM window (X86_BOOT_ECAM_GPA, the MCFG's: bus 0),
+ * every register of the functions cfg_port answers for; an empty slot
+ * reads all ones and its write is dropped, as no device model sees it. */
+static int ecam_mmio(struct mmio_access *acc, void *ctx)
+{
+    if (cfg_access(ctx, (u16)(acc->offset >> 12), (u32)acc->offset & 0xFFFU, acc) != 0 &&
+        !acc->is_write)
+        acc->data = ~0ULL;
     return 0;
 }
 
@@ -450,6 +477,11 @@ void vm_arch_devices_init(void)
              vm_configs[i].load_order == VM_LOAD_POST_LAUNCHED) &&
             pio_bus_register(&vm[i], 0xCF8U, 8U, cfg_port, &vm[i]) != 0)
             printk("[hv] BUG: VM%u: no room for the PCI configuration ports\n", (unsigned)i);
+    /* the static Linux VMs x86_vm_boot_prepare gives PCI0 an MCFG */
+    for (u32 i = 0; i < (u32)NR_VMS; i++)
+        if (vm_configs[i].vwdt_base != 0U && vm_configs[i].load_order == VM_LOAD_STATIC &&
+            mmio_bus_register(&vm[i], X86_BOOT_ECAM_GPA, X86_BOOT_ECAM_SIZE, ecam_mmio, &vm[i]) != 0)
+            printk("[hv] BUG: VM%u: no room for the PCI ECAM window\n", (unsigned)i);
 #ifdef CONFIG_X86_MMIO_TESTDEV
     x86_mmio_testdev_init();                            /* test-only */
 #endif

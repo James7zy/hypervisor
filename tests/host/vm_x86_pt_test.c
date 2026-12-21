@@ -79,6 +79,9 @@ u32 pci_vdev_read(const struct pci_vdev *v, u32 off, u32 size)
     return 0x11e81234U;
 }
 void pci_vdev_write(struct pci_vdev *v, u32 off, u32 size, u32 val) { (void)v; (void)off; (void)size; (void)val; }
+/* no VFs */
+const struct pci_pdev *pci_vdev_vf(const struct pci_vdev *v, u16 vbdf) { (void)v; (void)vbdf; return NULL; }
+u32 pci_vdev_vf_read(const struct pci_pdev *vf, u32 off, u32 size) { (void)vf; (void)off; (void)size; return 0U; }
 
 /* the IOMMU's remapping entries: the requester each was set or cleared for */
 static u16 msi_set_bdf, msi_clear_bdf;
