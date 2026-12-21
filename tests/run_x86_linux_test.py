@@ -46,7 +46,10 @@ EXITS = {
 # virtio devices' fasteoi lines) is an EOI-induced exit (45), an edge one
 # none; ICR writes (IPIs) are still APIC writes (56).
 VMX_INTR_WINDOW, VMX_EOI_INDUCED, VMX_APIC_WRITE = 7, 45, 56
-APICV = ("APIC-register virtualization", "virtual-interrupt delivery")
+APICV = ("APIC-register virtualization", "virtual-interrupt delivery", "posted interrupts")
+# A VM's power-off prints each pCPU's IPI counters; VMX with posted
+# interrupts adds the notifications sent and those the host took.
+IPIS = re.compile(r"^\[hv\] (SVM|VMX): pCPU(\d+) kicks (\d+) ticks (\d+)(?: posted sent (\d+) host (\d+))?$", re.M)
 
 
 def apicv_on(backend, log):
@@ -54,6 +57,25 @@ def apicv_on(backend, log):
     virtual-interrupt delivery; SVM has none to check."""
     m = re.search(r"^x86: VMX on: (.*)$", log, re.M)
     return backend != "VMX" or (m is not None and set(APICV) <= set(m[1].split(", ")))
+
+
+def ipi_counts(backend, log):
+    """The last IPI counters of each pCPU, {pcpu: (kicks, ticks, sent, host)};
+    None unless every line is the backend's, VMX's with the posted counts,
+    some notification sent and pi_mostly_in_guest, SVM's without."""
+    last = {int(m[2]): (m[1], m[5]) + tuple(int(x) for x in (m[3], m[4], m[5] or 0, m[6] or 0))
+            for m in IPIS.finditer(log)}
+    if not last or any(b != backend or (p is not None) != (backend == "VMX") for b, p, *_ in last.values()):
+        return None
+    out = {c: tuple(v[2:]) for c, v in last.items()}
+    sent = sum(v[2] for v in out.values())
+    return out if backend != "VMX" or (sent > 0 and pi_mostly_in_guest(out)) else None
+
+
+def pi_mostly_in_guest(ipis):
+    """VMX: fewer notifications reach the host's IDT gate (an idle pCPU)
+    than are sent -- the rest went to a running guest, without an exit."""
+    return sum(v[3] for v in ipis.values()) < sum(v[2] for v in ipis.values())
 
 
 def vid_exits_ok(backend, codes):
@@ -138,10 +160,23 @@ def self_test():
     assert exits_ok("VMX", {1, 44, 56}) and not exits_ok("SVM", {0x60, 56})
     assert exits_ok("VMX", {1, 45})
     on = ("x86: VMX on: EPT, unrestricted guest, TPR shadow, VPID, APIC-register virtualization, "
-          "virtual-interrupt delivery\n")
+          "virtual-interrupt delivery, posted interrupts\n")
     assert apicv_on("VMX", "[hv] x\n" + on) and apicv_on("SVM", "x86: SVM on: NPT\n")
     assert not apicv_on("VMX", on.replace(", APIC-register virtualization", "")) and not apicv_on("VMX", "")
     assert not apicv_on("VMX", on.replace(", virtual-interrupt delivery", ""))
+    assert not apicv_on("VMX", on.replace(", posted interrupts", ""))
+    vx = ("[hv] VMX: pCPU0 kicks 9 ticks 100 posted sent 0 host 1\n"
+          "[hv] VMX: pCPU1 kicks 2 ticks 90 posted sent 5 host 0\n")
+    assert ipi_counts("VMX", vx) == {0: (9, 100, 0, 1), 1: (2, 90, 5, 0)}
+    assert ipi_counts("VMX", vx + "[hv] VMX: pCPU1 kicks 3 ticks 95 posted sent 0 host 0\n") is None  # none sent
+    assert ipi_counts("VMX", vx.replace(" posted sent 0 host 1", "")) is None
+    assert ipi_counts("VMX", "") is None and ipi_counts("SVM", vx) is None
+    assert ipi_counts("SVM", "[hv] SVM: pCPU0 kicks 4 ticks 7\n") == {0: (4, 7, 0, 0)}
+    assert ipi_counts("SVM", "[hv] SVM: pCPU0 kicks 4 ticks 7 posted sent 1 host 0\n") is None
+    assert pi_mostly_in_guest({0: (9, 100, 0, 1), 1: (2, 90, 5, 0)})
+    assert not pi_mostly_in_guest({0: (9, 100, 2, 3), 1: (2, 90, 1, 0)})       # host 3 of 3 sent
+    assert not pi_mostly_in_guest({0: (9, 100, 4, 0), 1: (2, 90, 0, 4)})       # host 4 of 4 sent
+    assert ipi_counts("VMX", vx.replace("host 1", "host 5")) is None            # host 5 of 5 sent
     assert not apicv_on("VMX", on.replace("APIC-register virtualization", "no APIC-register virtualization"))
     assert vid_exits_ok("VMX", {1, 12, 45, 56}) and vid_exits_ok("SVM", {0x60, 7})
     assert not vid_exits_ok("VMX", {1, 7, 45, 56}) and not vid_exits_ok("VMX", {1, 56})
@@ -653,6 +688,11 @@ def run(log, vmx=False):
         prompt(q)
         q.send("busybox poweroff -f\n")
         q.wait(rf"\[hv\] {name}: VM2 power-off \(S5\) - stopping all vCPUs\n", 30)
+        ipis = ipi_counts(name, q.transcript)
+        assert ipis, "no IPI counters" + (", no notification sent or most taken in the host"
+                                          if name == "VMX" else "")
+        print("IPIs per pCPU (kicks, ticks, posted sent, host): " +
+              ", ".join(f"pCPU{c} {v}" for c, v in sorted(ipis.items())), flush=True)
         q.focus(0)
         dm = cmd(q, "p=$(cat /tmp/dm2.pid); wait $p; echo rc=$?; cat /tmp/dm2.log", 30)
         assert re.search(r"^dm: vm2 started, kernel \d+ bytes \(\d+ in memory\), "
@@ -904,7 +944,9 @@ def run(log, vmx=False):
         # pCPUs record its exits -- a pick still its own vCPU, never
         # preempted -- and in VM2 both CPUs' local timer counts grow.
         state = PROC_STATE.format(bb="busybox ", pid="/tmp/dm3.pid")
-        cmd(q, "kill -STOP $(cat /tmp/dm3.pid)")
+        # The sleep takes dm3's SIGCHLD: ash (PID 1) installs it without
+        # SA_RESTART, so landing on the END printf's write it drops END.
+        cmd(q, "kill -STOP $(cat /tmp/dm3.pid) && busybox sleep 1")
         assert cmd(q, state).strip() == "T"
         # Drained first: the spins refill the rings in the seconds since the
         # collector stopped, and the window must start on empty ones.
@@ -925,7 +967,7 @@ def run(log, vmx=False):
         assert cmd(q, state).strip() == "T"
         # As in ACRN, a DM does not destroy a running RTVM: SIGTERM
         # ends the DM, not VM2.
-        dm3 = cmd(q, "kill -CONT $(cat /tmp/dm3.pid); kill -TERM $(cat /tmp/dm3.pid); "
+        dm3 = cmd(q, "kill -CONT $(cat /tmp/dm3.pid) && busybox sleep 1; kill -TERM $(cat /tmp/dm3.pid); "
                      "wait $(cat /tmp/dm3.pid); echo rc=$?; cat /tmp/dm3.log", 30).splitlines()
         assert len(dm3) == 5 and dm3[0] == "rc=0" and \
             re.fullmatch(r"dm: vm2 created, 128 MB at 0x0", dm3[1]) and \

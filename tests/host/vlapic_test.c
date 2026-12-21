@@ -2,6 +2,7 @@
 /* The vLAPIC register model (arch/x86/common/vlapic.c). */
 #include "../../hypervisor/arch/x86/common/vlapic.h"
 #include "host_test.h"
+#include <stddef.h>
 #include <stdlib.h>
 #include <threads.h>
 #include <time.h>
@@ -408,7 +409,7 @@ static void pir_case(void)
     TEST_ASSERT(vlapic_pending(&l) == 0xFF && bit(&l, 0x200, 0x41) && rd(&l, 0x270) == 1U << 31);
     /* Drained: into IRR, PIR empty, the same to every reader. */
     vlapic_drain(&l);
-    TEST_ASSERT(l.irr[2] == 1U << 1 && l.irr[7] == 1U << 31 && l.pi.pir[2] == 0 && l.pi.pir[7] == 0);
+    TEST_ASSERT(l.irr[2] == 1U << 1 && l.irr[7] == 1U << 31 && l.pi.pir[2] == 0 && l.lpir[7] == 0);
     TEST_ASSERT(vlapic_pending(&l) == 0xFF && bit(&l, 0x200, 0x41) && rd(&l, 0x270) == 1U << 31);
     vlapic_drain(&l);                                  /* nothing posted: no change */
     TEST_ASSERT(l.irr[2] == 1U << 1 && l.irr[7] == 1U << 31);
@@ -429,6 +430,48 @@ static void pir_case(void)
     TEST_ASSERT(vlapic_msr(&l, 0x823, false, &v, 0) == 0 && v == 1U << 1 && l.irr[3] == 0);
     vlapic_reset(&l, 0, 0);
     TEST_ASSERT(l.pi.pir[3] == 0);
+}
+
+/* Level vectors post to lpir, a word outside the descriptor: the CPU's
+ * posted-interrupt processing (on any notification) must not deliver one
+ * before the entry has its EOI-exit bit. Edge vectors post to pi.pir.
+ * The drain and every reader take both. */
+static void lpir_case(void)
+{
+    struct x86_vlapic l;
+    bool win, cross = false;
+    u64 v;
+
+    vlapic_reset(&l, 0, 0);
+    wr(&l, 0x0F0, 0x1FF);
+    for (u32 vec = 16; vec < 256U; vec++) {
+        bool level = (vec & 1U) != 0U;
+
+        TEST_ASSERT(level ? vlapic_accept_level(&l, vec) : vlapic_accept(&l, vec));
+    }
+    for (u32 i = 0; i < 8U; i++)                       /* odd: level, even: edge */
+        cross = cross || (l.pi.pir[i] & 0xAAAAAAAAU) != 0U || (l.lpir[i] & 0x55555555U) != 0U;
+    TEST_ASSERT(!cross && l.lpir[7] == 0xAAAAAAAAU && l.pi.pir[7] == 0x55555555U && l.irr[7] == 0);
+    vlapic_drain(&l);
+    TEST_ASSERT(l.irr[7] == 0xFFFFFFFFU && l.irr[0] == 0xFFFF0000U && l.lpir[7] == 0 && l.pi.pir[7] == 0);
+    /* Only in lpir: pending, the IRR register and MSR, the flush. */
+    vlapic_reset(&l, 0, 0);
+    wr(&l, 0x0F0, 0x1FF);
+    TEST_ASSERT(vlapic_accept_level(&l, 0x61) && l.lpir[3] == 1U << 1 && l.pi.pir[3] == 0);
+    TEST_ASSERT(l.tmr[3] == 1U << 1 && l.irr[3] == 0 && l.pi.ctl == 0);
+    TEST_ASSERT(vlapic_pending(&l) == 0x61 && bit(&l, 0x200, 0x61) && rd(&l, 0x230) == 1U << 1);
+    TEST_ASSERT(vlapic_set_apic_base(&l, 0xFEE00D00ULL) == 0);
+    TEST_ASSERT(vlapic_msr(&l, 0x823, false, &v, 0) == 0 && v == 1U << 1 && l.irr[3] == 0);
+    TEST_ASSERT(vlapic_flush(&l, true, false, false, &win) == 0x61 && !win);
+    TEST_ASSERT(l.lpir[3] == 0 && l.irr[3] == 0 && bit(&l, 0x100, 0x61));
+    TEST_ASSERT(wr(&l, 0x0B0, 0) == (VLAPIC_EOI_LEVEL | 0x61));
+    /* The entry's drain too. */
+    TEST_ASSERT(vlapic_accept_level(&l, 0x71));
+    vlapic_pi_drain(&l);
+    TEST_ASSERT(l.irr[3] == 1U << 17 && l.lpir[3] == 0 && l.pi.pir[3] == 0);
+    TEST_ASSERT(vlapic_accept_level(&l, 0x72));
+    vlapic_reset(&l, 0, 0);
+    TEST_ASSERT(l.lpir[3] == 0);
 }
 
 /* A post landing between the flush's drain and its choice waits in PIR:
@@ -488,7 +531,7 @@ static int spray_poster(void *p)
                 continue;
             __atomic_store_n(&r->out[v], 1, __ATOMIC_RELAXED);
             r->posts++;
-            (void)vlapic_accept(&r->l, v);
+            (void)((v & 1U) != 0U ? vlapic_accept_level(&r->l, v) : vlapic_accept(&r->l, v));
         }
     }
     __atomic_store_n(&r->stop, 1, __ATOMIC_RELEASE);
@@ -534,14 +577,15 @@ static void spray_case(void)
                r.posts, r.deliveries, r.spurious);
 }
 
-/* One vector, round by round: posted, then drained and taken by the owner. */
+/* One vector, round by round: posted (edge and level by turns), then
+ * drained and taken by the owner. */
 static int round_poster(void *p)
 {
     struct race *r = p;
     double end = now_s() + 0.5;
 
     for (u32 n = 1; now_s() < end && r->lost == 0; n++) {
-        (void)vlapic_accept(&r->l, 0x50);
+        (void)((n & 1U) != 0U ? vlapic_accept_level(&r->l, 0x50) : vlapic_accept(&r->l, 0x50));
         __atomic_store_n(&r->posted, n, __ATOMIC_RELEASE);
         while (__atomic_load_n(&r->consumed, __ATOMIC_ACQUIRE) != n) {
             if (now_s() > end + 1.0) {
@@ -611,6 +655,216 @@ static void round_case(void)
     if (r.rounds == 0 || r.unseen != 0 || r.lost != 0)
         printf("round: %ld rounds, %ld reads, %ld unseen, lost at %ld\n",
                r.rounds, r.reads, r.unseen, r.lost);
+}
+
+/* VMX posted interrupts: the descriptor (SDM 29.6) heads the vLAPIC, its
+ * PIR the one 3a posts to. After an accept into a vCPU running elsewhere
+ * the sender kicks without posted interrupts; with them it sends the
+ * notification vector only on ON's 0 -> 1, a level vector still kicks
+ * (its EOI-exit bit is set at the next entry). The entry clears ON, then
+ * drains. */
+static void pi_case(void)
+{
+    struct x86_vlapic l;
+
+    TEST_ASSERT(offsetof(struct x86_pi_desc, pir) == 0 && offsetof(struct x86_pi_desc, ctl) == 32 &&
+                offsetof(struct x86_pi_desc, nv) == 34 && offsetof(struct x86_pi_desc, ndst) == 36);
+    TEST_ASSERT(sizeof(struct x86_pi_desc) == 64 && _Alignof(struct x86_pi_desc) == 64);
+    TEST_ASSERT(offsetof(struct x86_vlapic, pi) == 0 && _Alignof(struct x86_vlapic) % 64 == 0);
+    vlapic_reset(&l, 0, 0);
+    wr(&l, 0x0F0, 0x1FF);
+    TEST_ASSERT(vlapic_accept(&l, 0x41));
+    TEST_ASSERT(vlapic_note(&l, false, false) == VLAPIC_NOTE_KICK && l.pi.ctl == 0);   /* pi off */
+    TEST_ASSERT(vlapic_note(&l, true, false) == VLAPIC_NOTE_PI && l.pi.ctl == VLAPIC_PI_ON);
+    TEST_ASSERT(vlapic_accept(&l, 0x42) && vlapic_note(&l, true, false) == 0);          /* ON set */
+    TEST_ASSERT(vlapic_accept_level(&l, 0x61) && vlapic_note(&l, true, true) == VLAPIC_NOTE_KICK);
+    TEST_ASSERT(l.pi.pir[2] == ((1U << 1) | (1U << 2)) && l.pi.pir[3] == 0 && l.lpir[3] == 1U << 1 &&
+                l.irr[2] == 0);
+    /* The entry: ON cleared, everything posted in IRR. */
+    vlapic_pi_drain(&l);
+    TEST_ASSERT((l.pi.ctl & VLAPIC_PI_ON) == 0 && l.pi.pir[2] == 0 && l.lpir[3] == 0);
+    TEST_ASSERT(l.irr[2] == ((1U << 1) | (1U << 2)) && l.irr[3] == 1U << 1);
+    /* A post after it notifies again; ON shares its word with NV and NDST. */
+    l.pi.nv = 0xF1;
+    l.pi.ndst = 3U << 8;
+    TEST_ASSERT(vlapic_accept(&l, 0x91) && vlapic_note(&l, true, false) == VLAPIC_NOTE_PI);
+    TEST_ASSERT((l.pi.ctl & VLAPIC_PI_ON) != 0 && l.pi.nv == 0xF1 && l.pi.ndst == 3U << 8);
+    vlapic_pi_drain(&l);
+    TEST_ASSERT(l.pi.ctl == ((u64)(3U << 8) << 32 | (u64)0xF1 << 16) && l.irr[4] == 1U << 17);
+    vlapic_reset(&l, 0, 0);
+    TEST_ASSERT(l.pi.ctl == 0);
+}
+
+/* Posted interrupts, four pCPUs: two edge posters notify on ON's 0 -> 1,
+ * a level one kicks; the owner -- a vCPU that exits only for a kick --
+ * drains on a notification, as the CPU's posted-interrupt processing
+ * does, or at the kick's exit and entry. A post neither notified nor
+ * kicked nor drained is lost. */
+#define PI_POSTERS 3U
+struct pi_race {
+    struct x86_vlapic l;
+    int nv, kick, stop;
+    u32 consumed[PI_POSTERS];
+    long rounds[PI_POSTERS], lost;
+};
+
+struct pi_arg {
+    struct pi_race *r;
+    u32 k;                 /* 0, 1: edge 0x50, 0x60; 2: level 0x70 */
+};
+
+static int pi_poster(void *p)
+{
+    struct pi_arg *a = p;
+    struct pi_race *r = a->r;
+    u32 vec = 0x50U + 0x10U * a->k;
+    bool level = a->k == 2U;
+    double end = now_s() + 0.5;
+
+    for (u32 n = 1; now_s() < end && __atomic_load_n(&r->lost, __ATOMIC_ACQUIRE) == 0; n++) {
+        (void)(level ? vlapic_accept_level(&r->l, vec) : vlapic_accept(&r->l, vec));
+        u32 note = vlapic_note(&r->l, true, level);
+
+        if (note == VLAPIC_NOTE_PI)
+            __atomic_store_n(&r->nv, 1, __ATOMIC_RELEASE);
+        else if (note == VLAPIC_NOTE_KICK)
+            __atomic_store_n(&r->kick, 1, __ATOMIC_RELEASE);
+        while (__atomic_load_n(&r->consumed[a->k], __ATOMIC_ACQUIRE) != n) {
+            if (now_s() > end + 1.0) {
+                __atomic_store_n(&r->lost, (long)vec, __ATOMIC_RELEASE);
+                break;
+            }
+            thrd_yield();
+        }
+        r->rounds[a->k]++;
+    }
+    __atomic_fetch_add(&r->stop, 1, __ATOMIC_ACQ_REL);
+    return 0;
+}
+
+/* The CPU's posted-interrupt processing on a notification (SDM 29.6): ON
+ * cleared, then the descriptor's PIR into VIRR (here IRR), only the bits
+ * read cleared. lpir is not in the descriptor: the CPU never sees it. */
+static void cpu_pi_process(struct x86_vlapic *l)
+{
+    (void)__atomic_fetch_and(&l->pi.ctl, ~VLAPIC_PI_ON, __ATOMIC_SEQ_CST);
+    for (u32 i = 0; i < 8U; i++) {
+        u32 w = __atomic_load_n(&l->pi.pir[i], __ATOMIC_ACQUIRE);
+
+        if (w == 0U)
+            continue;
+        (void)__atomic_fetch_or(&l->irr[i], w, __ATOMIC_RELEASE);
+        (void)__atomic_fetch_and(&l->pi.pir[i], ~w, __ATOMIC_ACQ_REL);
+    }
+}
+
+static int pi_owner(void *p)
+{
+    struct pi_race *r = p;
+    u32 n[PI_POSTERS] = { 0 };
+
+    vlapic_pi_drain(&r->l);                            /* the entry */
+    while (__atomic_load_n(&r->stop, __ATOMIC_ACQUIRE) < (int)PI_POSTERS) {
+        if (__atomic_exchange_n(&r->nv, 0, __ATOMIC_ACQ_REL))
+            cpu_pi_process(&r->l);
+        if (__atomic_exchange_n(&r->kick, 0, __ATOMIC_ACQ_REL)) {
+            vlapic_drain(&r->l);                       /* the exit's sync */
+            vlapic_pi_drain(&r->l);                    /* the next entry */
+        }
+        for (u32 k = 0; k < PI_POSTERS; k++) {
+            u32 vec = 0x50U + 0x10U * k;
+
+            if ((__atomic_load_n(&r->l.irr[vec >> 5], __ATOMIC_ACQUIRE) & (1U << (vec & 31))) == 0U)
+                continue;
+            vlapic_ack(&r->l, vec);
+            (void)wr(&r->l, 0x0B0, 0);
+            __atomic_store_n(&r->consumed[k], ++n[k], __ATOMIC_RELEASE);
+        }
+    }
+    return 0;
+}
+
+static void pi_race_case(void)
+{
+    static struct pi_race r;
+    static struct pi_arg arg[PI_POSTERS];
+    thrd_t t[PI_POSTERS], o;
+
+    vlapic_reset(&r.l, 0, 0);
+    wr(&r.l, 0x0F0, 0x1FF);
+    spawn(&o, pi_owner, &r);
+    for (u32 k = 0; k < PI_POSTERS; k++) {
+        arg[k] = (struct pi_arg){ &r, k };
+        spawn(&t[k], pi_poster, &arg[k]);
+    }
+    for (u32 k = 0; k < PI_POSTERS; k++)
+        thrd_join(t[k], NULL);
+    thrd_join(o, NULL);
+    TEST_ASSERT(r.rounds[0] > 0 && r.rounds[1] > 0 && r.rounds[2] > 0 && r.lost == 0);
+    if (r.rounds[0] == 0 || r.rounds[1] == 0 || r.rounds[2] == 0 || r.lost != 0)
+        printf("pi race: %ld + %ld + %ld rounds, lost 0x%lx\n", r.rounds[0], r.rounds[1], r.rounds[2],
+               r.lost);
+}
+
+/* The entry's order, ON cleared before the drain reads PIR: a poster that
+ * posts again the moment the drain has taken its last post (PIR clear)
+ * must find ON clear and notify. With the drain first, it lands before
+ * the clear, finds ON still set, does not notify -- and with no other
+ * poster to rescue it, its post stays in PIR. */
+struct pi_order {
+    struct x86_vlapic l;
+    int nv, stop;
+    long rounds, lost;
+};
+
+static int order_poster(void *p)
+{
+    struct pi_order *r = p;
+    double end = now_s() + 0.5;
+
+    while (now_s() < end && r->lost == 0) {
+        (void)vlapic_accept(&r->l, 0x20);
+        if (vlapic_note(&r->l, true, false) == VLAPIC_NOTE_PI)
+            __atomic_store_n(&r->nv, 1, __ATOMIC_RELEASE);
+        /* Spin, no yield: the post must follow the drain's PIR clear at once. */
+        while ((__atomic_load_n(&r->l.pi.pir[1], __ATOMIC_ACQUIRE) & 1U) != 0U)
+            if (now_s() > end + 1.0) {
+                r->lost = r->rounds + 1;               /* never drained */
+                break;
+            }
+        r->rounds += r->lost == 0;
+    }
+    __atomic_store_n(&r->stop, 1, __ATOMIC_RELEASE);
+    return 0;
+}
+
+static int order_owner(void *p)
+{
+    struct pi_order *r = p;
+
+    vlapic_pi_drain(&r->l);
+    while (!__atomic_load_n(&r->stop, __ATOMIC_ACQUIRE))
+        if (__atomic_exchange_n(&r->nv, 0, __ATOMIC_ACQ_REL)) {
+            vlapic_pi_drain(&r->l);
+            __atomic_store_n(&r->l.irr[1], 0U, __ATOMIC_RELEASE);    /* taken */
+        }
+    return 0;
+}
+
+static void pi_order_case(void)
+{
+    static struct pi_order r;
+    thrd_t a, b;
+
+    vlapic_reset(&r.l, 0, 0);
+    wr(&r.l, 0x0F0, 0x1FF);
+    spawn(&b, order_owner, &r);
+    spawn(&a, order_poster, &r);
+    thrd_join(a, NULL);
+    thrd_join(b, NULL);
+    TEST_ASSERT(r.rounds > 0 && r.lost == 0);
+    if (r.rounds == 0 || r.lost != 0)
+        printf("pi order: %ld rounds, lost at %ld\n", r.rounds, r.lost);
 }
 
 /* Slice D: TMR at acceptance and the level EOI the vIOAPIC broadcasts. */
@@ -729,9 +983,13 @@ int main(void)
     timer_case();
     tmr_case();
     pir_case();
+    lpir_case();
     post_seam_case();
     spray_case();
     round_case();
+    pi_case();
+    pi_race_case();
+    pi_order_case();
     startup_case();
     msi_case();
     printf("vlapic %s (%d assertions)\n", tests_failed ? "FAIL" : "PASS", tests_run);

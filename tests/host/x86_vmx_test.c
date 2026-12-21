@@ -10,10 +10,13 @@
  * APIC-register virtualization: the virtual-APIC page mirrored from the
  * model, APIC-access exits to the MMIO path, APIC-write exits applied.
  * Virtual-interrupt delivery: VIRR the drained IRR at entry, IRR / ISR
- * from VIRR / VISR at exit, then the drain, RVI / SVI, the EOI-exit bitmap, the EOI-induced exit. */
+ * from VIRR / VISR at exit, then the drain, RVI / SVI, the EOI-exit bitmap, the EOI-induced exit.
+ * Posted interrupts: when they are on, their VMCS fields, the vector an
+ * external-interrupt exit acknowledged. */
 #include "host_test.h"
 #include <mmio.h>
 #include "../../hypervisor/arch/x86/common/vlapic.h"
+#include "../../hypervisor/arch/x86/common/x86.h"
 #include "../../hypervisor/arch/x86/vmx/vmcs.h"
 #include "../../hypervisor/arch/x86/vmx/vmx_regs.h"
 #include "../../hypervisor/arch/x86/vmx/vmx_irq.h"
@@ -594,6 +597,51 @@ static void test_eoi_induced(void)
     TEST_ASSERT(vmx_eoi_exit(0xFFFFFF20ULL) == (VLAPIC_EOI_LEVEL | 0x20));
 }
 
+/* Posted interrupts: with virtual-interrupt delivery, when the pin control
+ * (bit 7) and ack interrupt on exit (exit bit 15) may be 1 -- the MSRs'
+ * high halves. Ack on exit comes only with them. */
+static void test_pi_ctls(void)
+{
+    u64 pin = (u64)(1U << 7) << 32, ex = (u64)(1U << 15) << 32;
+    u32 ack = 7;
+
+    TEST_ASSERT(vmx_pi_ctls(true, pin, ex, &ack) == 1U << 7 && ack == 1U << 15);
+    ack = 7;
+    TEST_ASSERT(vmx_pi_ctls(false, pin, ex, &ack) == 0 && ack == 0);
+    ack = 7;
+    TEST_ASSERT(vmx_pi_ctls(true, 0, ex, &ack) == 0 && ack == 0);
+    ack = 7;
+    TEST_ASSERT(vmx_pi_ctls(true, pin, 0, &ack) == 0 && ack == 0);
+    ack = 7;
+    TEST_ASSERT(vmx_pi_ctls(true, 1U << 7, 1U << 15, &ack) == 0 && ack == 0);   /* low: allowed 0 */
+    /* The TRUE_ pin and exit MSRs nested KVM gives on the gate host. */
+    TEST_ASSERT(vmx_pi_ctls(true, 0xff00000016ULL, 0x7fffff00036dfbULL, &ack) == 1U << 7 &&
+                ack == 1U << 15);
+}
+
+/* The notification vector (0x0002) and the descriptor's address (0x2016);
+ * the descriptor names the vector and the pCPU's APIC ID (xAPIC: << 8). */
+static void test_pi_vmcs(void)
+{
+    struct x86_pi_desc d;
+
+    TEST_ASSERT(VMCS_PI_NV == 0x0002U && VMCS_PI_DESC == 0x2016U && X86_VEC_PI == 0xF1U);
+    __builtin_memset(&d, 0, sizeof(d));
+    n_writes = 0;
+    vmx_pi_vmcs(wr, &d, 0x12345040ULL, 3);
+    TEST_ASSERT(n_writes == 2 && vmcs[VMCS_PI_NV] == 0xF1U && vmcs[VMCS_PI_DESC] == 0x12345040ULL);
+    TEST_ASSERT(d.nv == 0xF1U && d.ndst == 3U << 8 && (d.ctl & VLAPIC_PI_ON) == 0);
+}
+
+/* With ack on exit, an external-interrupt exit's interruption information
+ * holds the vector (valid bit 31); none without it. */
+static void test_ext_intr(void)
+{
+    TEST_ASSERT(vmx_ext_intr_vector(0x800000F1U) == 0xF1);
+    TEST_ASSERT(vmx_ext_intr_vector(0x80000020U) == 0x20);
+    TEST_ASSERT(vmx_ext_intr_vector(0x000000F1U) == -1);
+}
+
 int main(void)
 {
     test_cache();
@@ -615,6 +663,9 @@ int main(void)
     test_intr_status();
     test_eoi_exit_bitmap();
     test_eoi_induced();
+    test_pi_ctls();
+    test_pi_vmcs();
+    test_ext_intr();
     printf("x86_vmx %s (%d assertions)\n", tests_failed ? "FAIL" : "PASS", tests_run);
     return tests_failed != 0;
 }

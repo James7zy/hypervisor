@@ -26,7 +26,7 @@ import time
 
 sys.dont_write_bytecode = True
 from run_x86_linux_test import Qemu, qemu_argv, cmd, dm_launch, prompt, wdt_bound, wdt_expire, FORBIDDEN  # noqa: E402
-from run_x86_linux_test import apicv_on  # noqa: E402
+from run_x86_linux_test import apicv_on, ipi_counts  # noqa: E402
 from run_linux_xvm_test import MSIX_CMD, MSIX_OK, msix_check, msix_rows_ok  # noqa: E402
 
 DM = ("hyper-dm --vmid 2 --kernel /guest/bzImage --ramdisk /guest/initramfs.cpio.gz "
@@ -809,6 +809,11 @@ def run(log, vmx=False):
         # poweroff: the DM destroys VM2 and exits 0.
         q.send("busybox poweroff -f\n")
         q.wait(rf"\[hv\] {name}: VM2 power-off \(S5\) - stopping all vCPUs\n", 30)
+        ipis = ipi_counts(name, q.transcript)
+        assert ipis, "no IPI counters" + (", no notification sent or most taken in the host"
+                                          if name == "VMX" else "")
+        print("IPIs per pCPU (kicks, ticks, posted sent, host): " +
+              ", ".join(f"pCPU{c} {v}" for c, v in sorted(ipis.items())), flush=True)
         q.focus(0)
         prompt(q)
         dm = cmd(q, "p=$(cat /tmp/dm2.pid); wait $p; echo rc=$?; cat /tmp/dm2.log", 30)

@@ -1578,7 +1578,9 @@ def run(log):
         # its DM stopped (SIGSTOP), VM2 runs on. Over 2 s its pCPUs
         # record its exits -- a pick, if any, still its own vCPU, never
         # preempted -- and in VM2 both vCPUs' timer interrupts count on.
-        q.command("kill -STOP $(cat /tmp/dm3.pid)")
+        # The sleep takes dm3's SIGCHLD: ash (PID 1) installs it without
+        # SA_RESTART, so landing on the END printf's write it drops END.
+        q.command("kill -STOP $(cat /tmp/dm3.pid) && sleep 1")
         assert q.command(PROC_STATE.format(bb="", pid="/tmp/dm3.pid")).strip() == "T"
         win = q.command("mkdir -p /tmp/rt && /hyper-trace 2 /tmp/rt /dev/acrn_trace_2 /dev/acrn_trace_3 2>&1",
                         timeout=60)
@@ -1596,7 +1598,7 @@ def run(log):
         assert q.command(PROC_STATE.format(bb="", pid="/tmp/dm3.pid")).strip() == "T"
         # As in ACRN, a DM does not destroy a running RTVM: SIGTERM ends
         # the DM, not VM2, which needs nothing of it and runs on.
-        dm3 = q.command("kill -CONT $(cat /tmp/dm3.pid); kill -TERM $(cat /tmp/dm3.pid); "
+        dm3 = q.command("kill -CONT $(cat /tmp/dm3.pid) && sleep 1; kill -TERM $(cat /tmp/dm3.pid); "
                         "wait $(cat /tmp/dm3.pid); echo rc=$?; cat /tmp/dm3.log", timeout=30)
         dm3 = [l for l in dm3.splitlines() if l.startswith(("dm: ", "rc=")) and " RAM in " not in l]
         # (the watchdog's reset in between, served as the guest's own.)
