@@ -30,6 +30,26 @@ static const u32 lvt_bits[VLAPIC_NLVT] = {
     0x000100FFU,                     /* error */
 };
 
+/* PIR before IRR: vlapic_drain sets IRR before it clears PIR, so a
+ * posted vector is always in one of the two loads. */
+static u32 requested(const struct x86_vlapic *l, u32 i)
+{
+    u32 p = __atomic_load_n(&l->pir[i], __ATOMIC_ACQUIRE);
+
+    return p | __atomic_load_n(&l->irr[i], __ATOMIC_ACQUIRE);
+}
+
+static int highest_requested(const struct x86_vlapic *l)
+{
+    for (int i = 7; i >= 0; i--) {
+        u32 w = requested(l, (u32)i);
+
+        if (w != 0U)
+            return i * 32 + 31 - __builtin_clz(w);
+    }
+    return -1;
+}
+
 static int highest(const u32 *bits, bool atomic)
 {
     for (int i = 7; i >= 0; i--) {
@@ -69,7 +89,7 @@ u32 vlapic_read(const struct x86_vlapic *l, u32 off, u32 size, u64 now)
     if (off >= 0x180U && off < 0x200U)
         return __atomic_load_n(&l->tmr[(off - 0x180U) >> 4], __ATOMIC_RELAXED);
     if (off >= 0x200U && off < 0x280U)
-        return __atomic_load_n(&l->irr[(off - 0x200U) >> 4], __ATOMIC_ACQUIRE);
+        return requested(l, (off - 0x200U) >> 4);
     if (off >= 0x320U && off < 0x320U + VLAPIC_NLVT * 0x10U)
         return l->lvt[(off - 0x320U) >> 4];
     switch (off) {
@@ -155,27 +175,41 @@ static bool accept(struct x86_vlapic *l, u32 vec, bool level)
     if (vec < 16U ||
         (__atomic_load_n(&l->svr, __ATOMIC_RELAXED) & SVR_ENABLE) == 0U)
         return false;
-    /* TMR before IRR: the EOI that ends this vector must see it. */
+    /* TMR before PIR: the EOI that ends this vector must see it. */
     if (level)
         __atomic_fetch_or(&l->tmr[vec >> 5], bit, __ATOMIC_RELAXED);
     else
         __atomic_fetch_and(&l->tmr[vec >> 5], ~bit, __ATOMIC_RELAXED);
-    /* arrived before IRR: vapic_sync_vid clears IRR first, then arrived. */
-    __atomic_fetch_or(&l->arrived[vec >> 5], bit, __ATOMIC_RELAXED);
-    __atomic_fetch_or(&l->irr[vec >> 5], bit, __ATOMIC_RELEASE);
+    __atomic_fetch_or(&l->pir[vec >> 5], bit, __ATOMIC_RELEASE);
     return true;
+}
+
+/* IRR set before PIR cleared: requested() finds the vector in one of
+ * them throughout. Only bits seen are cleared, so a later post stays. */
+void vlapic_drain(struct x86_vlapic *l)
+{
+    for (u32 i = 0; i < 8U; i++) {
+        u32 w = __atomic_load_n(&l->pir[i], __ATOMIC_ACQUIRE);
+
+        if (w == 0U)
+            continue;
+        (void)__atomic_fetch_or(&l->irr[i], w, __ATOMIC_RELEASE);
+        (void)__atomic_fetch_and(&l->pir[i], ~w, __ATOMIC_ACQ_REL);
+    }
 }
 
 bool vlapic_accept(struct x86_vlapic *l, u32 vec) { return accept(l, vec, false); }
 bool vlapic_accept_level(struct x86_vlapic *l, u32 vec) { return accept(l, vec, true); }
 
+/* `v` if PPR lets it in, else -1. */
+static int above_ppr(const struct x86_vlapic *l, int v)
+{
+    return v < 0 || ((u32)v & 0xF0U) <= (vlapic_ppr(l) & 0xF0U) ? -1 : v;
+}
+
 int vlapic_pending(const struct x86_vlapic *l)
 {
-    int v = highest(l->irr, true);
-
-    if (v < 0 || ((u32)v & 0xF0U) <= (vlapic_ppr(l) & 0xF0U))
-        return -1;
-    return v;
+    return above_ppr(l, highest_requested(l));
 }
 
 u32 vlapic_tpr_threshold(const struct x86_vlapic *l)
@@ -199,7 +233,16 @@ void vlapic_ack(struct x86_vlapic *l, u32 vec)
 int vlapic_flush(struct x86_vlapic *l, bool rflags_if, bool shadow, bool inj_busy,
                  bool *window)
 {
-    int vec = vlapic_pending(l);
+    vlapic_drain(l);
+    return vlapic_inject(l, rflags_if, shadow, inj_busy, window);
+}
+
+/* IRR only: ack clears IRR, so a vector still in PIR, injected now, would
+ * be injected again after the next drain. */
+int vlapic_inject(struct x86_vlapic *l, bool rflags_if, bool shadow, bool inj_busy,
+                  bool *window)
+{
+    int vec = above_ppr(l, highest(l->irr, true));
 
     *window = false;
     if (vec < 0)
@@ -233,7 +276,7 @@ void vlapic_timer_expire(struct x86_vlapic *l, u64 now)
         l->timer_dl = 0;
         return;
     }
-    /* Missed periods coalesce into the one IRR bit, and the next deadline
+    /* Missed periods coalesce into the one PIR bit, and the next deadline
      * is never sooner than timer_min (ACRN's 500 us floor). */
     u64 step = l->timer_period < l->timer_min ? l->timer_min : l->timer_period;
 

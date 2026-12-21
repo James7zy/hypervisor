@@ -24,13 +24,12 @@ struct x86_vlapic {
     u64 timer_dl;                    /* absolute TSC when due; 0: not armed */
     u64 timer_period;                /* TSC cycles of one count-down */
     u64 timer_min;                   /* shortest periodic re-arm, TSC cycles */
-    u32 irr[8];                      /* atomics only (B2 / D set it remotely) */
+    u32 irr[8];                      /* owner pCPU only; remote readers see IRR | PIR */
     u32 isr[8];                      /* owner pCPU only */
-    u32 tmr[8];                      /* atomics only: set before IRR */
-    /* atomics only: every accepted vector, set before IRR; VMX virtual-
-     * interrupt delivery clears it (vapic_snap, vapic_sync_vid) to tell a
-     * vector that came again from one the CPU delivered. SVM ignores it. */
-    u32 arrived[8];
+    u32 tmr[8];                      /* atomics only: set before PIR */
+    /* atomics only: accepted, not yet in IRR. Any pCPU posts here; the
+     * owner moves it into IRR (vlapic_drain). Remote readers see IRR | PIR. */
+    u32 pir[8];
     bool x2apic;                     /* IA32_APIC_BASE.EXTD */
 };
 
@@ -87,26 +86,33 @@ void vlapic_set_tsc_deadline(struct x86_vlapic *l, u64 val);
 /* The timer's deadline came: deliver its vector unless masked, and set the
  * next deadline (periodic) or stop. A stale or early call does nothing. */
 void vlapic_timer_expire(struct x86_vlapic *l, u64 now);
-/* Latch `vec` in IRR, edge or level in TMR first (SDM 10.8.4); false
- * when dropped (vector < 16, APIC disabled). */
+/* Post `vec` in PIR, edge or level in TMR first (SDM 10.8.4); the owner
+ * drains it into IRR. False when dropped (vector < 16, APIC disabled). */
 bool vlapic_accept(struct x86_vlapic *l, u32 vec);
 bool vlapic_accept_level(struct x86_vlapic *l, u32 vec);
-/* The highest IRR vector above PPR's class, or -1. A software-disabled
- * APIC still delivers what it holds (SDM 10.4.7.2); it accepts nothing. */
+/* The highest IRR | PIR vector (what a remote reader sees) above PPR's
+ * class, or -1. A software-disabled APIC still delivers what it holds
+ * (SDM 10.4.7.2); it accepts nothing. */
 int  vlapic_pending(const struct x86_vlapic *l);
 /* VMX TPR shadow (ACRN vlapic_update_tpr_threshold): the class of the
  * highest IRR vector when TPR holds it, else 0 -- the guest lowering its
  * TPR below this class exits so the vector goes in. */
 u32  vlapic_tpr_threshold(const struct x86_vlapic *l);
+/* Owner pCPU: what was posted, into IRR. */
+void vlapic_drain(struct x86_vlapic *l);
 /* The CPU takes `vec`: IRR -> ISR. */
 void vlapic_ack(struct x86_vlapic *l, u32 vec);
 u32  vlapic_ppr(const struct x86_vlapic *l);
-/* Before entry: the vector to inject now (already acked), or -1; *window
- * says whether to request an exit once the guest can take one. `rflags_if`,
- * `shadow`: the guest's IF and STI / MOV SS shadow; `inj_busy`: an event
- * is already queued for this entry. */
+/* Before entry, after draining PIR: the vector to inject now (already
+ * acked), or -1; *window says whether to request an exit once the guest
+ * can take one. `rflags_if`, `shadow`: the guest's IF and STI / MOV SS
+ * shadow; `inj_busy`: an event is already queued for this entry. */
 int  vlapic_flush(struct x86_vlapic *l, bool rflags_if, bool shadow, bool inj_busy,
                   bool *window);
+/* vlapic_flush after its drain: the choice from IRR alone (a vector posted
+ * since waits in PIR for the next drain). */
+int  vlapic_inject(struct x86_vlapic *l, bool rflags_if, bool shadow, bool inj_busy,
+                   bool *window);
 
 /* Whether [gpa, gpa + len) touches the APIC page (len > 0). */
 static inline bool vlapic_overlaps(u64 gpa, u64 len)

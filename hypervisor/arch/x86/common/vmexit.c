@@ -226,9 +226,9 @@ void x86_exit_hlt(struct vcpu *v)
         vcpu_arch_block(v);
         /* Another vCPU's IPI may have landed between the check above and
          * BLOCK: deliver_ipi then saw RUNNING, and its kick is lost in the
-         * idle loop. Look again. x86 locked instructions (the IRR `lock or`,
+         * idle loop. Look again. x86 locked instructions (the PIR `lock or`,
          * the state CAS) are full fences: either it saw BLOCKED or this sees
-         * its IRR bit. */
+         * its PIR bit. */
         if (x86_irq_wakeable(v))
             sched_wake(v);
     }

@@ -55,8 +55,10 @@ void vapic_mirror(u32 *page, const struct x86_vlapic *l)
 
     for (u32 i = 0; i < sizeof(reg) / sizeof(reg[0]); i++)
         page[reg[i] / 4U] = vlapic_read(l, reg[i], 4, 0);
-    for (u32 off = 0x100U; off < 0x280U; off += 0x10U)        /* ISR, TMR, IRR */
+    for (u32 off = 0x100U; off < 0x200U; off += 0x10U)        /* ISR, TMR */
         page[off / 4U] = vlapic_read(l, off, 4, 0);
+    for (u32 i = 0; i < 8U; i++)              /* IRR only: PIR waits for the next drain */
+        page[(0x200U + 0x10U * i) / 4U] = __atomic_load_n(&l->irr[i], __ATOMIC_RELAXED);
     for (u32 off = 0x320U; off < 0x320U + VLAPIC_NLVT * 0x10U; off += 0x10U)
         page[off / 4U] = vlapic_read(l, off, 4, 0);
     page[0x090U / 4U] = 0;                                    /* APR */
@@ -92,31 +94,13 @@ void vmx_apic_write(u64 qual, const u32 *page, struct mmio_access *a)
     a->data = page[off / 4U];
 }
 
-void vapic_snap(struct x86_vlapic *l, u32 *snap)
+void vapic_sync_vid(const u32 *page, struct x86_vlapic *l)
 {
     for (u32 i = 0; i < 8U; i++) {
-        (void)__atomic_exchange_n(&l->arrived[i], 0U, __ATOMIC_ACQ_REL);
-        snap[i] = __atomic_load_n(&l->irr[i], __ATOMIC_ACQUIRE);
+        __atomic_store_n(&l->irr[i], page[(0x200U + 0x10U * i) / 4U], __ATOMIC_RELEASE);
+        l->isr[i] = page[(0x100U + 0x10U * i) / 4U];
     }
-}
-
-/* IRR first, then arrived (accept sets them the other way round): an
- * accept the xchg misses sets IRR after the clear. */
-void vapic_sync_vid(const u32 *page, struct x86_vlapic *l, const u32 *snap)
-{
-    for (u32 i = 0; i < 8U; i++) {
-        u32 virr = page[(0x200U + 0x10U * i) / 4U];
-        u32 done = snap[i] & ~virr;
-        u32 again, set;
-
-        if (done != 0U)
-            (void)__atomic_fetch_and(&l->irr[i], ~done, __ATOMIC_ACQ_REL);
-        again = __atomic_exchange_n(&l->arrived[i], 0U, __ATOMIC_ACQ_REL);
-        set = (done & again) | (virr & ~snap[i]);
-        if (set != 0U)
-            (void)__atomic_fetch_or(&l->irr[i], set, __ATOMIC_RELEASE);
-        l->isr[i] = page[(0x100U + 0x10U * i) / 4U];          /* owner pCPU only */
-    }
+    vlapic_drain(l);
 }
 
 static u32 top(const u32 *w)
@@ -128,13 +112,6 @@ static u32 top(const u32 *w)
             return (u32)i * 32U + 31U - (u32)__builtin_clz(x);
     }
     return 0;
-}
-
-u32 vapic_virr(u32 *page, const u32 *snap)
-{
-    for (u32 i = 0; i < 8U; i++)
-        page[(0x200U + 0x10U * i) / 4U] = snap[i];
-    return top(snap);
 }
 
 u32 vapic_intr_status(const struct x86_vlapic *l)

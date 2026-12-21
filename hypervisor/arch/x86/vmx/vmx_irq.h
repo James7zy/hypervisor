@@ -46,22 +46,11 @@ void vapic_sync(const u32 *page, struct x86_vlapic *l);
 bool vmx_apic_access(u64 qual, u64 *gpa, bool *write);
 
 /* Virtual-interrupt delivery: the CPU delivers from VIRR to VISR and ends
- * edge vectors itself. Before entry, after arrived is cleared: the IRR as
- * the entry saw it (`snap`, 8 words). After the exit: VIRR / VISR back into
- * the model -- a vector delivered meanwhile leaves the IRR unless it came
- * again (arrived), one the CPU set itself (self-IPI) joins it; ISR = VISR.
- * shortcut: a vector the CPU delivers from the snapshot is delivered twice
- * if it was accepted after the entry's xchg of arrived -- a first accept
- * between the xchg and the IRR load, or one again while it was still
- * pending: at most one spurious interrupt per vector per exit, edge
- * vectors only (the vIOAPIC's remote IRR holds a level one until its
- * EOI). Posted interrupts make the merge exact. */
-void vapic_snap(struct x86_vlapic *l, u32 *snap);
-void vapic_sync_vid(const u32 *page, struct x86_vlapic *l, const u32 *snap);
-/* After vapic_mirror: the page's VIRR words from `snap`, so the CPU can
- * deliver only what the exit sync will account for. Returns RVI, the
- * highest vector in `snap` (0: none). */
-u32  vapic_virr(u32 *page, const u32 *snap);
+ * edge vectors itself. Entry: drain, then vapic_mirror -- VIRR is the IRR,
+ * a vector posted later stays in PIR. Exit: IRR = VIRR, ISR = VISR (what
+ * the CPU delivered, ended or set itself), then the drain adds what was
+ * posted meanwhile: each vector once. */
+void vapic_sync_vid(const u32 *page, struct x86_vlapic *l);
 /* Guest interrupt status: SVI (highest ISR) << 8 | RVI (highest IRR). */
 u32  vapic_intr_status(const struct x86_vlapic *l);
 /* EOI-exit bitmaps 0..3: the TMR (the level vectors), 64 vectors each. */

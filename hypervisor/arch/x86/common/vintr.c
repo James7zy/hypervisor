@@ -58,7 +58,7 @@ struct x86_vlapic *x86_vlapic(const struct vcpu *v)
  * would deliver, with guest IF = 1 (no wake for a masked one, as on
  * hardware). Stable while v is BLOCKED; a remote reader racing a wake of
  * v at worst calls sched_wake on a vCPU no longer BLOCKED (a no-op) or
- * skips one whose flush after LOAD sees the IRR bit: harmless. */
+ * skips one whose flush after LOAD drains the PIR bit: harmless. */
 bool x86_irq_wakeable(struct vcpu *v)
 {
     return vlapic_pending(x86_vlapic(v)) >= 0 && (x86_guest_rflags(v) & RFLAGS_IF) != 0U;
@@ -185,7 +185,7 @@ static void start_ap(struct vcpu *t, u32 vector)
 /* An interrupt message -- an IPI from `src`'s ICR, or an I/O APIC RTE
  * (src NULL) -- to every vCPU of m it hits. Fixed and lowest priority
  * only: a vCPU that is OFF (waiting for SIPI) ignores them. A target's
- * state is read after the IRR `lock or`: BLOCKED is woken when it can take
+ * state is read after the PIR `lock or`: BLOCKED is woken when it can take
  * the interrupt (x86_exit_hlt pairs with this), RUNNING is kicked out of
  * its guest to the flush unless it is this pCPU's own vCPU (then this is
  * its exit or a host interrupt, and the flush comes before it re-enters);

@@ -141,7 +141,6 @@ struct vmx_vcpu {
     u32 exit_len;                       /* this exit's instruction length */
     u32 sipi;                           /* SIPI_START | vector: start in real mode */
     u32 proc, thr;                      /* this VMCS's primary controls, TPR threshold */
-    u32 snap[8];                        /* vid: the IRR at this entry (vapic_snap) */
     u64 eoi[4];                         /* vid: this VMCS's EOI-exit bitmaps */
     bool launched;                      /* VMRESUME, not VMLAUNCH */
     bool ept_stale;                     /* INVEPT before the next entry */
@@ -835,8 +834,8 @@ static void irq_flush(struct vcpu *v, struct vmx_vcpu *x)
     if (proc != x->proc)
         vmcs_write(VMCS_PROC_CTLS, x->proc = proc);
     if (tpr_shadow) {
-        if (vid)
-            vapic_snap(l, x->snap);
+        if (vid)                        /* without vid, vmx_irq_flush has drained */
+            vlapic_drain(l);
         if (apicv)
             vapic_mirror((u32 *)vapic_page[v->owner->id][v->vcpu_idx], l);
         else
@@ -846,12 +845,8 @@ static void irq_flush(struct vcpu *v, struct vmx_vcpu *x)
     }
     if (vid) {
         u64 bm[4];
-        /* VIRR and RVI from the snapshot, not the live IRR: a vector
-         * accepted since would be delivered without vapic_sync_vid knowing,
-         * and so delivered again. */
-        u32 rvi = vapic_virr((u32 *)vapic_page[v->owner->id][v->vcpu_idx], x->snap);
 
-        vmcs_write(VMCS_GUEST_INTR_STATUS, (vapic_intr_status(l) & 0xFF00U) | rvi);
+        vmcs_write(VMCS_GUEST_INTR_STATUS, vapic_intr_status(l));    /* RVI: VIRR's highest */
         vapic_eoi_exit_bitmap(l, bm);
         for (u32 i = 0; i < 4U; i++)
             if (bm[i] != x->eoi[i])
@@ -909,7 +904,7 @@ void vcpu_arch_run(struct vcpu *v)
     else if (tpr_shadow)                                /* MOV to CR8 wrote VTPR */
         x86_vlapic(v)->tpr = *vtpr(v);
     if (vid)                                            /* VIRR, VISR: before any wake test */
-        vapic_sync_vid((const u32 *)vapic_page[v->owner->id][v->vcpu_idx], x86_vlapic(v), x->snap);
+        vapic_sync_vid((const u32 *)vapic_page[v->owner->id][v->vcpu_idx], x86_vlapic(v));
 
     u32 reason = (u32)vmcs_read(VMCS_EXIT_REASON);
     u64 qual = vmcs_read(VMCS_EXIT_QUAL);

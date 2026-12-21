@@ -344,6 +344,7 @@ static void test_vapic_mirror(void)
     vapic_mirror(page, &l);
     TEST_ASSERT(page[0x0A0 / 4] == 0 && page[0x110 / 4] == 0);
     /* A vector taken (IRR -> ISR) shows in both at the next mirror. */
+    vlapic_drain(&l);
     vlapic_ack(&l, 0xFF);
     vapic_mirror(page, &l);
     TEST_ASSERT(page[0x270 / 4] == 0 && page[0x170 / 4] == 0x80000000U && page[0x0A0 / 4] == 0xF0);
@@ -448,125 +449,6 @@ static void test_vapic_sync(void)
 #define IRR(i) ((0x200U + 0x10U * (i)) / 4U)
 #define ISR(i) ((0x100U + 0x10U * (i)) / 4U)
 
-/* At entry: arrived cleared word by word, then the IRR as the snapshot. */
-static void test_vid_snap(void)
-{
-    struct x86_vlapic l;
-    u32 snap[8];
-
-    vlapic_reset(&l, 0, 0);
-    l.svr = 0x1FF;
-    TEST_ASSERT(vlapic_accept(&l, 0x41) && vlapic_accept(&l, 0xE1));
-    __builtin_memset(snap, 0xA5, sizeof(snap));
-    vapic_snap(&l, snap);
-    TEST_ASSERT(snap[2] == 1U << 1 && snap[7] == 1U << 1 && snap[0] == 0 && snap[5] == 0);
-    TEST_ASSERT(l.arrived[2] == 0 && l.arrived[7] == 0);
-    TEST_ASSERT(l.irr[2] == 1U << 1 && l.irr[7] == 1U << 1);    /* the IRR stays */
-}
-
-/* At exit: what the CPU did with VIRR / VISR, merged into the model. */
-static void test_vapic_sync_vid(void)
-{
-    static u32 page[1024];
-    struct x86_vlapic l;
-    u32 snap[8];
-
-    vlapic_reset(&l, 0, 0);
-    l.svr = 0x1FF;
-    /* Entry: 0x41, 0x42, 0x61 pending; 0xE1 in service. */
-    vlapic_accept(&l, 0x41);
-    vlapic_accept(&l, 0x42);
-    vlapic_accept(&l, 0x61);
-    l.isr[7] = 1U << 1;
-    vapic_snap(&l, snap);
-    vapic_mirror(page, &l);
-    /* In the guest: 0x41 and 0x61 delivered (out of VIRR), 0x41's handler
-     * still runs, 0x61 ended and 0xE1 ended (EOI virtualization); the CPU
-     * set 0x45 itself (self-IPI virtualization). 0x42 still pending. */
-    page[IRR(2)] = (1U << 2) | (1U << 5);
-    page[IRR(3)] = 0;
-    page[ISR(2)] = 1U << 1;
-    page[ISR(7)] = 0;
-    /* Meanwhile, from another pCPU: 0x61 again (its handler had run: it
-     * pends anew) and 0x91, which was not pending at entry. */
-    vlapic_accept(&l, 0x61);
-    vlapic_accept(&l, 0x91);
-    vapic_sync_vid(page, &l, snap);
-    TEST_ASSERT((l.irr[2] & (1U << 1)) == 0);           /* delivered, not again: cleared */
-    TEST_ASSERT((l.irr[3] & (1U << 1)) != 0);           /* delivered, arrived again: kept */
-    TEST_ASSERT((l.irr[2] & (1U << 2)) != 0);           /* still pending */
-    TEST_ASSERT((l.irr[2] & (1U << 5)) != 0);           /* the CPU's own: merged */
-    TEST_ASSERT((l.irr[4] & (1U << 17)) != 0);          /* remote, not in the snapshot */
-    TEST_ASSERT(l.isr[2] == 1U << 1 && l.isr[7] == 0 && l.isr[3] == 0);    /* ISR = VISR */
-    TEST_ASSERT(l.arrived[2] == 0 && l.arrived[3] == 0 && l.arrived[4] == 0);
-    TEST_ASSERT(vlapic_pending(&l) == 0x91);            /* above 0x41's class */
-    /* An exit with nothing delivered changes nothing. */
-    vapic_snap(&l, snap);
-    vapic_mirror(page, &l);
-    vapic_sync_vid(page, &l, snap);
-    TEST_ASSERT(l.irr[2] == ((1U << 2) | (1U << 5)) && l.irr[3] == 1U << 1 && l.irr[4] == 1U << 17 &&
-                l.isr[2] == 1U << 1);
-}
-
-/* Before entry: VIRR and RVI are the snapshot's. A vector accepted after
- * the snapshot stays out of the page until the next entry: the CPU could
- * deliver it without the exit's sync knowing, and it would come again. */
-static void test_vapic_virr(void)
-{
-    static u32 page[1024];
-    struct x86_vlapic l;
-    u32 snap[8], none[8] = { 0 };
-
-    vlapic_reset(&l, 0, 0);
-    l.svr = 0x1FF;
-    vlapic_accept(&l, 0x41);
-    vapic_snap(&l, snap);
-    TEST_ASSERT(vlapic_accept(&l, 0x91));               /* between snapshot and mirror */
-    vapic_mirror(page, &l);
-    TEST_ASSERT(vapic_virr(page, snap) == 0x41);
-    TEST_ASSERT(page[IRR(2)] == 1U << 1 && page[IRR(4)] == 0);
-    /* The CPU delivers 0x41, all the page shows; 0x91 stays pending, once. */
-    page[IRR(2)] = 0;
-    page[ISR(2)] = 1U << 1;
-    vapic_sync_vid(page, &l, snap);
-    TEST_ASSERT(l.irr[2] == 0 && l.irr[4] == 1U << 17 && l.isr[2] == 1U << 1);
-    vapic_snap(&l, snap);
-    vapic_mirror(page, &l);
-    TEST_ASSERT(vapic_virr(page, snap) == 0x91 && page[IRR(4)] == 1U << 17);
-    TEST_ASSERT(vapic_virr(page, none) == 0 && page[IRR(4)] == 0);    /* none: RVI 0 */
-    /* Two vectors in one word: the highest, for RVI and SVI alike. */
-    vlapic_reset(&l, 0, 0);
-    l.svr = 0x1FF;
-    vlapic_accept(&l, 0x41);
-    vlapic_accept(&l, 0x45);
-    vapic_snap(&l, snap);
-    TEST_ASSERT(vapic_virr(page, snap) == 0x45);
-    l.isr[2] = (1U << 1) | (1U << 5);
-    TEST_ASSERT(vapic_intr_status(&l) >> 8 == 0x45);
-}
-
-/* No loss: the exit's clear takes only what the snapshot held. A vector
- * in the IRR but not the snapshot -- set after the snapshot's load, its
- * arrived bit not set -- stays, though the page never had it. */
-static void test_vid_no_loss(void)
-{
-    static u32 page[1024];
-    struct x86_vlapic l;
-    u32 snap[8];
-
-    vlapic_reset(&l, 0, 0);
-    l.svr = 0x1FF;
-    vlapic_accept(&l, 0x41);
-    vapic_snap(&l, snap);
-    vapic_mirror(page, &l);
-    (void)vapic_virr(page, snap);
-    __atomic_fetch_or(&l.irr[2], 1U << 17, __ATOMIC_RELEASE);    /* 0x51 */
-    page[IRR(2)] = 0;                                   /* 0x41 delivered */
-    page[ISR(2)] = 1U << 1;
-    vapic_sync_vid(page, &l, snap);
-    TEST_ASSERT(l.irr[2] == 1U << 17 && l.arrived[2] == 0);
-}
-
 /* Guest interrupt status: SVI (the highest in service) << 8 | RVI (the
  * highest requested), 0 for none. */
 static void test_intr_status(void)
@@ -578,6 +460,7 @@ static void test_intr_status(void)
     TEST_ASSERT(vapic_intr_status(&l) == 0);
     vlapic_accept(&l, 0x61);
     vlapic_accept(&l, 0x31);
+    vlapic_drain(&l);
     TEST_ASSERT(vapic_intr_status(&l) == 0x0061);
     l.isr[1] = 1U << 2;                                 /* 0x22 */
     l.isr[7] = 1U << 31;                                /* 0xFF */
@@ -628,10 +511,6 @@ int main(void)
     test_apic_access();
     test_apic_write();
     test_vapic_sync();
-    test_vid_snap();
-    test_vapic_sync_vid();
-    test_vapic_virr();
-    test_vid_no_loss();
     test_intr_status();
     test_eoi_exit_bitmap();
     test_eoi_induced();
