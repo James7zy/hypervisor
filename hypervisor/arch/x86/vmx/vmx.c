@@ -38,6 +38,7 @@
 #include "../common/vlapic.h"
 #include "../common/vioapic.h"
 #include "../common/vendor.h"
+#include "../common/vintr.h"
 #include "ept.h"
 #include "vmcs.h"
 #include "vmx_regs.h"
@@ -158,9 +159,13 @@ struct vmx_vcpu {
 static page_t vmcs_page[NR_VMS][VCPUS_PER_VM][NR_CPUS];
 static struct vmx_vcpu vmxv[NR_VMS][VCPUS_PER_VM];
 static page_t vmxon_page[NR_CPUS];
-/* TPR shadow: each vCPU's virtual-APIC page; only VTPR (0x80) is used. */
+/* TPR shadow: each vCPU's virtual-APIC page; only VTPR (0x80) is used,
+ * unless APIC-register virtualization (apicv) mirrors the vLAPIC into it. */
 static page_t vapic_page[NR_VMS][VCPUS_PER_VM];
-static bool tpr_shadow;
+static bool tpr_shadow, apicv;
+/* apicv: every VM's EPT maps VLAPIC_GPA here. Never read or written: the
+ * accesses it catches go to the vCPU's virtual-APIC page or exit. */
+static page_t apic_access_page;
 static u8 *cur_vmcs[NR_CPUS];           /* VMPTRLD only on a change */
 static u8 msr_bitmap[PG] __attribute__((aligned(PG)));
 /* shortcut: one zeroed TSS behind HOST TR selector 0x18, which has no GDT
@@ -263,7 +268,12 @@ static void caps_init(void)
                    (tpr_shadow ? PROC_TPR_SHADOW : PROC_CR8_LOAD | PROC_CR8_STORE));
     /* RDTSCP and INVPCID: CPUID passes them through, and SVM runs them
      * natively. VPIDs only with an INVVPID to flush them by. */
-    proc2_ctl = ctl(MSR_VMX_PROC2, PROC2_RDTSCP | PROC2_INVPCID | (invvpid_type != 0U ? PROC2_VPID : 0U),
+    /* APIC-register virtualization: xAPIC reads from the virtual-APIC page,
+     * writes as APIC-write exits; with TPR shadow only (its page). */
+    apicv = tpr_shadow && ((proc2 >> 32) & (PROC2_APIC_ACCESS | PROC2_APIC_REG)) ==
+                          (PROC2_APIC_ACCESS | PROC2_APIC_REG);
+    proc2_ctl = ctl(MSR_VMX_PROC2, PROC2_RDTSCP | PROC2_INVPCID | (invvpid_type != 0U ? PROC2_VPID : 0U) |
+                    (apicv ? PROC2_APIC_ACCESS | PROC2_APIC_REG : 0U),
                     PROC2_EPT | PROC2_UNRESTRICTED);
     if ((proc2_ctl & PROC2_VPID) == 0U)
         invvpid_type = 0;
@@ -289,8 +299,8 @@ static void caps_init(void)
         msr_pass(m);
     for (u32 i = 0; i < N_SWAP; i++)
         msr_pass(swap_msr[i]);
-    printk("x86: VMX on: EPT, unrestricted guest, %s, %s\n", tpr_shadow ? "TPR shadow" : "CR8 exits",
-           invvpid_type != 0U ? "VPID" : "no VPID");
+    printk("x86: VMX on: EPT, unrestricted guest, %s, %s%s\n", tpr_shadow ? "TPR shadow" : "CR8 exits",
+           invvpid_type != 0U ? "VPID" : "no VPID", apicv ? ", APIC-register virtualization" : "");
 }
 
 void x86_virt_cpu_init(u32 pcpu)
@@ -387,6 +397,9 @@ int vm_arch_create(struct vm *m)
             if (rc != 0)
                 bad_page = i;
         }
+        if (rc == 0 && apicv)
+            rc = npt_map(&ept_fmt, &ept_pool, root, VLAPIC_GPA, pa(apic_access_page), PG,
+                         EPT_W | EPT_WB, &flush);
         if (rc != 0) {
             npt_teardown(&ept_pool, root);
             pg_pool_free(&ept_pool, root);
@@ -441,7 +454,11 @@ int vm_arch_mem_region(struct vm *m, u32 op, u64 ipa, u64 pa_, u64 len, u32 prot
     bool flush = false;
     int rc;
 
-    /* The APIC pages must keep faulting, or their accesses would reach RAM. */
+    /* No MAP or PROTECT over the APIC pages: it would hide their MMIO path
+     * or, with APIC-register virtualization, the APIC-access page
+     * vm_arch_create maps VLAPIC_GPA to. An UNMAP over VLAPIC_GPA drops
+     * that mapping for the VM's life; accesses then fall back to the
+     * EPT-violation path, which is still correct. */
     if (attr == NPT_ATTR_INVALID || op > HC_MEM_OP_PROTECT ||
         (op != HC_MEM_OP_UNMAP && (vlapic_overlaps(ipa, len) || vioapic_overlaps(ipa, len))))
         return VM_MEM_EINVAL;
@@ -470,6 +487,8 @@ int vm_arch_gpa2hpa(struct vm *m, u64 gpa, u64 *hpa)
 {
     int rc;
 
+    if (vlapic_overlaps(gpa, 1))        /* apicv's page is no guest RAM */
+        return VM_MEM_EINVAL;
     spin_lock(&ept_lock);
     rc = npt_lookup((const u64 *)(uintptr_t)m->arch.npt_root, gpa, hpa);
     spin_unlock(&ept_lock);
@@ -490,6 +509,8 @@ int x86_gpa2hpa(struct vm *m, u64 gpa, bool write, u64 *hpa)
 {
     int rc;
 
+    if (vlapic_overlaps(gpa, 1))
+        return -1;
     spin_lock(&ept_lock);
     rc = npt_lookup_access(&ept_fmt, (const u64 *)(uintptr_t)m->arch.npt_root, gpa, write, hpa);
     spin_unlock(&ept_lock);
@@ -504,8 +525,9 @@ void vcpu_arch_reset(struct vcpu *v, const struct vm_config *cfg)
     struct vmx_regs *r = &x->r;
 
     __builtin_memset(x, 0, sizeof(*x));
-    /* Nothing of the last incarnation's virtual-APIC page (irq_flush
-     * rewrites VTPR before every entry; the rest is unused today). */
+    /* Nothing of the last incarnation's virtual-APIC page: irq_flush
+     * rewrites VTPR before every entry, or with APIC-register
+     * virtualization the whole page is the vLAPIC's mirror. */
     __builtin_memset(vapic_page[v->owner->id][v->vcpu_idx], 0, PG);
     x->cr0_shadow = 0x31;                               /* PE ET NE */
     r->val[VMX_RIP] = cfg->entry;
@@ -611,6 +633,8 @@ void vcpu_arch_load(struct vcpu *v)
         vmcs_write(VMCS_VIRTUAL_APIC, pa(vapic_page[v->owner->id][v->vcpu_idx]));
         vmcs_write(VMCS_TPR_THRESHOLD, 0);
     }
+    if (apicv)
+        vmcs_write(VMCS_APIC_ACCESS, pa(apic_access_page));
     vmcs_write(VMCS_PROC_CTLS2, proc2_ctl);
     vmcs_write(VMCS_EXIT_CTLS, exit_ctl);
     vmcs_write(VMCS_ENTRY_CTLS, entry_ctl);     /* IA32E 0: the guest starts without LMA */
@@ -796,7 +820,10 @@ static void irq_flush(struct vcpu *v, struct vmx_vcpu *x)
     if (proc != x->proc)
         vmcs_write(VMCS_PROC_CTLS, x->proc = proc);
     if (tpr_shadow) {
-        *vtpr(v) = l->tpr;
+        if (apicv)
+            vapic_mirror((u32 *)vapic_page[v->owner->id][v->vcpu_idx], l);
+        else
+            *vtpr(v) = l->tpr;
         if (thr != x->thr)
             vmcs_write(VMCS_TPR_THRESHOLD, x->thr = thr);
     }
@@ -847,7 +874,9 @@ void vcpu_arch_run(struct vcpu *v)
     x->launched = true;
     vmx_regs_load(&x->r, vmcs_read);
     x->exit_len = (u32)vmcs_read(VMCS_EXIT_INSTR_LEN);
-    if (tpr_shadow)                                     /* MOV to CR8 wrote VTPR */
+    if (apicv)                                          /* VTPR, ICR high */
+        vapic_sync((const u32 *)vapic_page[v->owner->id][v->vcpu_idx], x86_vlapic(v));
+    else if (tpr_shadow)                                /* MOV to CR8 wrote VTPR */
         x86_vlapic(v)->tpr = *vtpr(v);
 
     u32 reason = (u32)vmcs_read(VMCS_EXIT_REASON);
@@ -937,6 +966,29 @@ void vcpu_arch_run(struct vcpu *v)
         ex[VCPU_EXIT_DABT]++;
         do_io(v, x, qual);
         break;
+    case VMX_EXIT_APIC_ACCESS: {
+        u64 gpa;
+        bool w;
+
+        ex[VCPU_EXIT_DABT]++;
+        /* A read of the current count, a write to a read-only register, an
+         * access not 4 bytes wide: decoded as the EPT violation was. A
+         * fetch, event delivery or a guest-physical access stops it. */
+        if (vmx_apic_access(qual, &gpa, &w))
+            x86_exit_mmio(v, gpa, w);
+        else
+            park(v, reason, qual);
+        break;
+    }
+    case VMX_EXIT_APIC_WRITE: {
+        struct mmio_access a;
+
+        ex[VCPU_EXIT_DABT]++;
+        /* Trap-like: RIP is past the write already. */
+        vmx_apic_write(qual, (const u32 *)vapic_page[v->owner->id][v->vcpu_idx], &a);
+        x86_apic_access(v, &a);
+        break;
+    }
     case VMX_EXIT_EPT_VIOLATION: {
         u64 gpa = vmcs_read(VMCS_GUEST_PHYS_ADDR);
 

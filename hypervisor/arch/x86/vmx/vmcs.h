@@ -15,6 +15,7 @@
 #define VMCS_EXIT_MSR_STORE     0x2006U
 #define VMCS_ENTRY_MSR_LOAD     0x200AU
 #define VMCS_VIRTUAL_APIC       0x2012U   /* TPR shadow: the virtual-APIC page */
+#define VMCS_APIC_ACCESS        0x2014U   /* virtualize APIC accesses: the APIC-access page */
 #define VMCS_EPTP               0x201AU
 #define VMCS_GUEST_PHYS_ADDR    0x2400U
 #define VMCS_LINK_PTR           0x2800U
@@ -100,10 +101,12 @@
 #define VMX_EXIT_MWAIT          36U
 #define VMX_EXIT_MONITOR        39U
 #define VMX_EXIT_TPR_BELOW      43U
+#define VMX_EXIT_APIC_ACCESS    44U       /* fault-like: qual 15:12 type, 11:0 offset */
 #define VMX_EXIT_EPT_VIOLATION  48U
 #define VMX_EXIT_INVEPT         50U
 #define VMX_EXIT_INVVPID        53U
 #define VMX_EXIT_XSETBV         55U
+#define VMX_EXIT_APIC_WRITE     56U       /* trap-like: qual 11:0 offset */
 #define VMX_EXIT_VMFUNC         59U
 
 /* Interruption information (VM-entry, VM-exit, IDT-vectoring): vector

@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
 /* Interrupt injection on VMX: see vmx_irq.h. */
+#include <mmio.h>
 #include "../common/vlapic.h"
 #include "vmcs.h"
 #include "vmx_irq.h"
@@ -44,4 +45,49 @@ int vmx_cr8(u64 qual, u64 *gpr, struct vmx_regs *r, struct x86_vlapic *l)
         return VMX_CR8_GP;
     l->tpr = (u32)val << 4;
     return VMX_CR8_DONE;
+}
+
+void vapic_mirror(u32 *page, const struct x86_vlapic *l)
+{
+    /* ID, VER, TPR, PPR, LDR, DFR, SVR, ICR low and high, TMICT, TMDCR */
+    static const u16 reg[] = { 0x020, 0x030, 0x080, 0x0A0, 0x0D0, 0x0E0, 0x0F0, 0x300, 0x310,
+                               0x380, 0x3E0 };
+
+    for (u32 i = 0; i < sizeof(reg) / sizeof(reg[0]); i++)
+        page[reg[i] / 4U] = vlapic_read(l, reg[i], 4, 0);
+    for (u32 off = 0x100U; off < 0x280U; off += 0x10U)        /* ISR, TMR, IRR */
+        page[off / 4U] = vlapic_read(l, off, 4, 0);
+    for (u32 off = 0x320U; off < 0x320U + VLAPIC_NLVT * 0x10U; off += 0x10U)
+        page[off / 4U] = vlapic_read(l, off, 4, 0);
+    page[0x090U / 4U] = 0;                                    /* APR */
+    page[0x0B0U / 4U] = 0;                                    /* EOI */
+    page[0x280U / 4U] = 0;                                    /* ESR */
+}
+
+void vapic_sync(const u32 *page, struct x86_vlapic *l)
+{
+    (void)vlapic_write(l, 0x080U, 4, page[0x080U / 4U], 0);
+    (void)vlapic_write(l, 0x310U, 4, page[0x310U / 4U], 0);
+}
+
+bool vmx_apic_access(u64 qual, u64 *gpa, bool *write)
+{
+    u32 type = (u32)(qual >> 12) & 0xFU;
+
+    if (type > 1U)
+        return false;
+    *gpa = VLAPIC_GPA + (qual & 0xFFFU);
+    *write = type == 1U;
+    return true;
+}
+
+void vmx_apic_write(u64 qual, const u32 *page, struct mmio_access *a)
+{
+    u32 off = (u32)qual & 0xFFCU;
+
+    a->addr = VLAPIC_GPA + off;
+    a->offset = off;
+    a->size = 4;
+    a->is_write = true;
+    a->data = page[off / 4U];
 }
