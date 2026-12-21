@@ -91,3 +91,65 @@ void vmx_apic_write(u64 qual, const u32 *page, struct mmio_access *a)
     a->is_write = true;
     a->data = page[off / 4U];
 }
+
+void vapic_snap(struct x86_vlapic *l, u32 *snap)
+{
+    for (u32 i = 0; i < 8U; i++) {
+        (void)__atomic_exchange_n(&l->arrived[i], 0U, __ATOMIC_ACQ_REL);
+        snap[i] = __atomic_load_n(&l->irr[i], __ATOMIC_ACQUIRE);
+    }
+}
+
+/* IRR first, then arrived (accept sets them the other way round): an
+ * accept the xchg misses sets IRR after the clear. */
+void vapic_sync_vid(const u32 *page, struct x86_vlapic *l, const u32 *snap)
+{
+    for (u32 i = 0; i < 8U; i++) {
+        u32 virr = page[(0x200U + 0x10U * i) / 4U];
+        u32 done = snap[i] & ~virr;
+        u32 again, set;
+
+        if (done != 0U)
+            (void)__atomic_fetch_and(&l->irr[i], ~done, __ATOMIC_ACQ_REL);
+        again = __atomic_exchange_n(&l->arrived[i], 0U, __ATOMIC_ACQ_REL);
+        set = (done & again) | (virr & ~snap[i]);
+        if (set != 0U)
+            (void)__atomic_fetch_or(&l->irr[i], set, __ATOMIC_RELEASE);
+        l->isr[i] = page[(0x100U + 0x10U * i) / 4U];          /* owner pCPU only */
+    }
+}
+
+static u32 top(const u32 *w)
+{
+    for (int i = 7; i >= 0; i--) {
+        u32 x = __atomic_load_n(&w[i], __ATOMIC_ACQUIRE);
+
+        if (x != 0U)
+            return (u32)i * 32U + 31U - (u32)__builtin_clz(x);
+    }
+    return 0;
+}
+
+u32 vapic_virr(u32 *page, const u32 *snap)
+{
+    for (u32 i = 0; i < 8U; i++)
+        page[(0x200U + 0x10U * i) / 4U] = snap[i];
+    return top(snap);
+}
+
+u32 vapic_intr_status(const struct x86_vlapic *l)
+{
+    return top(l->isr) << 8 | top(l->irr);
+}
+
+void vapic_eoi_exit_bitmap(const struct x86_vlapic *l, u64 *bm)
+{
+    for (u32 i = 0; i < 4U; i++)
+        bm[i] = (u64)__atomic_load_n(&l->tmr[2U * i], __ATOMIC_RELAXED) |
+                (u64)__atomic_load_n(&l->tmr[2U * i + 1U], __ATOMIC_RELAXED) << 32;
+}
+
+int vmx_eoi_exit(u64 qual)
+{
+    return VLAPIC_EOI_LEVEL | (int)(qual & 0xFFU);
+}

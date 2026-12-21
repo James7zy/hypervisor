@@ -141,6 +141,8 @@ struct vmx_vcpu {
     u32 exit_len;                       /* this exit's instruction length */
     u32 sipi;                           /* SIPI_START | vector: start in real mode */
     u32 proc, thr;                      /* this VMCS's primary controls, TPR threshold */
+    u32 snap[8];                        /* vid: the IRR at this entry (vapic_snap) */
+    u64 eoi[4];                         /* vid: this VMCS's EOI-exit bitmaps */
     bool launched;                      /* VMRESUME, not VMLAUNCH */
     bool ept_stale;                     /* INVEPT before the next entry */
     struct vmx_msr msr[N_SWAP] __attribute__((aligned(16)));
@@ -162,7 +164,7 @@ static page_t vmxon_page[NR_CPUS];
 /* TPR shadow: each vCPU's virtual-APIC page; only VTPR (0x80) is used,
  * unless APIC-register virtualization (apicv) mirrors the vLAPIC into it. */
 static page_t vapic_page[NR_VMS][VCPUS_PER_VM];
-static bool tpr_shadow, apicv;
+static bool tpr_shadow, apicv, vid;
 /* apicv: every VM's EPT maps VLAPIC_GPA here. Never read or written: the
  * accesses it catches go to the vCPU's virtual-APIC page or exit. */
 static page_t apic_access_page;
@@ -272,8 +274,11 @@ static void caps_init(void)
      * writes as APIC-write exits; with TPR shadow only (its page). */
     apicv = tpr_shadow && ((proc2 >> 32) & (PROC2_APIC_ACCESS | PROC2_APIC_REG)) ==
                           (PROC2_APIC_ACCESS | PROC2_APIC_REG);
+    /* Virtual-interrupt delivery on top: external-interrupt exiting, which
+     * it needs, is always on. */
+    vid = apicv && ((proc2 >> 32) & PROC2_VID) != 0U;
     proc2_ctl = ctl(MSR_VMX_PROC2, PROC2_RDTSCP | PROC2_INVPCID | (invvpid_type != 0U ? PROC2_VPID : 0U) |
-                    (apicv ? PROC2_APIC_ACCESS | PROC2_APIC_REG : 0U),
+                    (apicv ? PROC2_APIC_ACCESS | PROC2_APIC_REG : 0U) | (vid ? PROC2_VID : 0U),
                     PROC2_EPT | PROC2_UNRESTRICTED);
     if ((proc2_ctl & PROC2_VPID) == 0U)
         invvpid_type = 0;
@@ -299,8 +304,9 @@ static void caps_init(void)
         msr_pass(m);
     for (u32 i = 0; i < N_SWAP; i++)
         msr_pass(swap_msr[i]);
-    printk("x86: VMX on: EPT, unrestricted guest, %s, %s%s\n", tpr_shadow ? "TPR shadow" : "CR8 exits",
-           invvpid_type != 0U ? "VPID" : "no VPID", apicv ? ", APIC-register virtualization" : "");
+    printk("x86: VMX on: EPT, unrestricted guest, %s, %s%s%s\n", tpr_shadow ? "TPR shadow" : "CR8 exits",
+           invvpid_type != 0U ? "VPID" : "no VPID", apicv ? ", APIC-register virtualization" : "",
+           vid ? ", virtual-interrupt delivery" : "");
 }
 
 void x86_virt_cpu_init(u32 pcpu)
@@ -635,6 +641,11 @@ void vcpu_arch_load(struct vcpu *v)
     }
     if (apicv)
         vmcs_write(VMCS_APIC_ACCESS, pa(apic_access_page));
+    if (vid) {
+        vmcs_write(VMCS_GUEST_INTR_STATUS, 0);
+        for (u32 i = 0; i < 4U; i++)
+            vmcs_write(VMCS_EOI_EXIT0 + 2U * i, x->eoi[i] = 0);
+    }
     vmcs_write(VMCS_PROC_CTLS2, proc2_ctl);
     vmcs_write(VMCS_EXIT_CTLS, exit_ctl);
     vmcs_write(VMCS_ENTRY_CTLS, entry_ctl);     /* IA32E 0: the guest starts without LMA */
@@ -814,18 +825,37 @@ static void do_io(struct vcpu *v, struct vmx_vcpu *x, u64 qual)
 static void irq_flush(struct vcpu *v, struct vmx_vcpu *x)
 {
     struct x86_vlapic *l = x86_vlapic(v);
-    u32 thr;
-    u32 proc = proc_ctl | (vmx_irq_flush(&x->r, l, &thr) ? PROC_INTR_WINDOW : 0U);
+    u32 thr = 0;                        /* vid: the CPU evaluates TPR itself */
+    u32 proc = proc_ctl;
 
+    /* vid: no EVENTINJ and no window for the vLAPIC's vectors; an IDT-
+     * vectoring re-injection (vcpu_arch_run) stays as it is. */
+    if (!vid && vmx_irq_flush(&x->r, l, &thr))
+        proc |= PROC_INTR_WINDOW;
     if (proc != x->proc)
         vmcs_write(VMCS_PROC_CTLS, x->proc = proc);
     if (tpr_shadow) {
+        if (vid)
+            vapic_snap(l, x->snap);
         if (apicv)
             vapic_mirror((u32 *)vapic_page[v->owner->id][v->vcpu_idx], l);
         else
             *vtpr(v) = l->tpr;
         if (thr != x->thr)
             vmcs_write(VMCS_TPR_THRESHOLD, x->thr = thr);
+    }
+    if (vid) {
+        u64 bm[4];
+        /* VIRR and RVI from the snapshot, not the live IRR: a vector
+         * accepted since would be delivered without vapic_sync_vid knowing,
+         * and so delivered again. */
+        u32 rvi = vapic_virr((u32 *)vapic_page[v->owner->id][v->vcpu_idx], x->snap);
+
+        vmcs_write(VMCS_GUEST_INTR_STATUS, (vapic_intr_status(l) & 0xFF00U) | rvi);
+        vapic_eoi_exit_bitmap(l, bm);
+        for (u32 i = 0; i < 4U; i++)
+            if (bm[i] != x->eoi[i])
+                vmcs_write(VMCS_EOI_EXIT0 + 2U * i, x->eoi[i] = bm[i]);
     }
 }
 
@@ -878,6 +908,8 @@ void vcpu_arch_run(struct vcpu *v)
         vapic_sync((const u32 *)vapic_page[v->owner->id][v->vcpu_idx], x86_vlapic(v));
     else if (tpr_shadow)                                /* MOV to CR8 wrote VTPR */
         x86_vlapic(v)->tpr = *vtpr(v);
+    if (vid)                                            /* VIRR, VISR: before any wake test */
+        vapic_sync_vid((const u32 *)vapic_page[v->owner->id][v->vcpu_idx], x86_vlapic(v), x->snap);
 
     u32 reason = (u32)vmcs_read(VMCS_EXIT_REASON);
     u64 qual = vmcs_read(VMCS_EXIT_QUAL);
@@ -989,6 +1021,12 @@ void vcpu_arch_run(struct vcpu *v)
         x86_apic_access(v, &a);
         break;
     }
+    case VMX_EXIT_EOI_INDUCED:
+        ex[VCPU_EXIT_DABT]++;
+        /* Trap-like: VISR has ended it (and the model, vapic_sync_vid);
+         * the vIOAPIC's EOI broadcast is left. */
+        x86_apic_result(v, vmx_eoi_exit(qual));
+        break;
     case VMX_EXIT_EPT_VIOLATION: {
         u64 gpa = vmcs_read(VMCS_GUEST_PHYS_ADDR);
 

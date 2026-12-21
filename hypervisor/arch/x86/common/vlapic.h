@@ -27,6 +27,10 @@ struct x86_vlapic {
     u32 irr[8];                      /* atomics only (B2 / D set it remotely) */
     u32 isr[8];                      /* owner pCPU only */
     u32 tmr[8];                      /* atomics only: set before IRR */
+    /* atomics only: every accepted vector, set before IRR; VMX virtual-
+     * interrupt delivery clears it (vapic_snap, vapic_sync_vid) to tell a
+     * vector that came again from one the CPU delivered. SVM ignores it. */
+    u32 arrived[8];
     bool x2apic;                     /* IA32_APIC_BASE.EXTD */
 };
 

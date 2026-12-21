@@ -160,6 +160,8 @@ static bool accept(struct x86_vlapic *l, u32 vec, bool level)
         __atomic_fetch_or(&l->tmr[vec >> 5], bit, __ATOMIC_RELAXED);
     else
         __atomic_fetch_and(&l->tmr[vec >> 5], ~bit, __ATOMIC_RELAXED);
+    /* arrived before IRR: vapic_sync_vid clears IRR first, then arrived. */
+    __atomic_fetch_or(&l->arrived[vec >> 5], bit, __ATOMIC_RELAXED);
     __atomic_fetch_or(&l->irr[vec >> 5], bit, __ATOMIC_RELEASE);
     return true;
 }

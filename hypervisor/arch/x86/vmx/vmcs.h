@@ -9,6 +9,7 @@
 /* 16-bit */
 #define VMCS_VPID               0x0000U
 #define VMCS_GUEST_ES_SEL       0x0800U   /* ES CS SS DS FS GS LDTR TR: + 2 each */
+#define VMCS_GUEST_INTR_STATUS  0x0810U   /* virtual-interrupt delivery: SVI << 8 | RVI */
 #define VMCS_HOST_ES_SEL        0x0C00U   /* ES CS SS DS FS GS TR: + 2 each */
 /* 64-bit */
 #define VMCS_MSR_BITMAP         0x2004U
@@ -17,6 +18,7 @@
 #define VMCS_VIRTUAL_APIC       0x2012U   /* TPR shadow: the virtual-APIC page */
 #define VMCS_APIC_ACCESS        0x2014U   /* virtualize APIC accesses: the APIC-access page */
 #define VMCS_EPTP               0x201AU
+#define VMCS_EOI_EXIT0          0x201CU   /* EOI-exit bitmap 0..3: + 2 each */
 #define VMCS_GUEST_PHYS_ADDR    0x2400U
 #define VMCS_LINK_PTR           0x2800U
 #define VMCS_GUEST_DEBUGCTL     0x2802U
@@ -102,6 +104,7 @@
 #define VMX_EXIT_MONITOR        39U
 #define VMX_EXIT_TPR_BELOW      43U
 #define VMX_EXIT_APIC_ACCESS    44U       /* fault-like: qual 15:12 type, 11:0 offset */
+#define VMX_EXIT_EOI_INDUCED    45U       /* trap-like: qual 7:0 the vector */
 #define VMX_EXIT_EPT_VIOLATION  48U
 #define VMX_EXIT_INVEPT         50U
 #define VMX_EXIT_INVVPID        53U
