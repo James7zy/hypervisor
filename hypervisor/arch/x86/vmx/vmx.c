@@ -94,7 +94,6 @@
 #define PROC2_INVPCID       (1U << 12)
 #define PROC2_SHADOW_VMCS   (1U << 14)
 #define PIN_PREEMPT_TIMER   (1U << 6)
-#define PIN_POSTED_INTR     (1U << 7)
 #define EXIT_HOST_64        (1U << 9)
 #define EXIT_SAVE_PAT       (1U << 18)
 #define EXIT_LOAD_PAT       (1U << 19)
@@ -164,6 +163,7 @@ static page_t vmxon_page[NR_CPUS];
  * unless APIC-register virtualization (apicv) mirrors the vLAPIC into it. */
 static page_t vapic_page[NR_VMS][VCPUS_PER_VM];
 static bool tpr_shadow, apicv, vid;
+bool x86_pi;                            /* posted interrupts (vmx_pi_ctls) */
 /* apicv: every VM's EPT maps VLAPIC_GPA here. Never read or written: the
  * accesses it catches go to the vCPU's virtual-APIC page or exit. */
 static page_t apic_access_page;
@@ -230,7 +230,7 @@ static void caps_init(void)
     u64 pin = x86_rdmsr(MSR_VMX_PIN + t), proc = x86_rdmsr(MSR_VMX_PROC + t);
     u64 proc2 = x86_rdmsr(MSR_VMX_PROC2), ex = x86_rdmsr(MSR_VMX_EXIT + t);
     u64 en = x86_rdmsr(MSR_VMX_ENTRY + t);
-    u32 a, b, c, d;
+    u32 a, b, c, d, ack, posted;
 
     x86_cpuid(1, 0, &a, &b, &c, &d);
     printk("x86: VMX caps: basic 0x%lx pin 0x%lx proc 0x%lx proc2 0x%lx exit 0x%lx entry 0x%lx\n",
@@ -258,7 +258,6 @@ static void caps_init(void)
     invept_type = (ept & EPT_CAP_INVEPT_CTX) != 0U ? 1U : 2U;   /* single context, else all */
     invvpid_type = vmx_invvpid_type(ept);
     vmx_rev = (u32)basic & 0x7FFFFFFFU;
-    pin_ctl = ctl(MSR_VMX_PIN + t, 0, PIN_EXT_INTR | PIN_NMI);
     /* CR8 is the virtual-APIC page's VTPR with TPR shadow (nested KVM has
      * it); without, CR8 loads and stores exit, else they would reach the
      * host's TPR. Every port exits (and is emulated); CR3 and INVLPG do
@@ -281,8 +280,13 @@ static void caps_init(void)
                     PROC2_EPT | PROC2_UNRESTRICTED);
     if ((proc2_ctl & PROC2_VPID) == 0U)
         invvpid_type = 0;
+    /* Posted interrupts on top of VID: a running vCPU takes a post without
+     * an exit; ack on exit hands the host's own vectors to x86_irq. */
+    posted = vmx_pi_ctls(vid, pin, ex, &ack);
+    x86_pi = posted != 0U;
+    pin_ctl = ctl(MSR_VMX_PIN + t, 0, PIN_EXT_INTR | PIN_NMI | posted);
     exit_ctl = ctl(MSR_VMX_EXIT + t, 0, EXIT_HOST_64 | EXIT_SAVE_PAT | EXIT_LOAD_PAT |
-                   EXIT_SAVE_EFER | EXIT_LOAD_EFER);
+                   EXIT_SAVE_EFER | EXIT_LOAD_EFER | ack);
     entry_ctl = ctl(MSR_VMX_ENTRY + t, 0, ENTRY_LOAD_PAT | ENTRY_LOAD_EFER) & ~ENTRY_IA32E;
     cr0_fixed0 = x86_rdmsr(MSR_VMX_CR0_FIXED0);
     cr0_fixed1 = x86_rdmsr(MSR_VMX_CR0_FIXED1);
@@ -303,9 +307,10 @@ static void caps_init(void)
         msr_pass(m);
     for (u32 i = 0; i < N_SWAP; i++)
         msr_pass(swap_msr[i]);
-    printk("x86: VMX on: EPT, unrestricted guest, %s, %s%s%s\n", tpr_shadow ? "TPR shadow" : "CR8 exits",
+    printk("x86: VMX on: EPT, unrestricted guest, %s, %s%s%s%s\n",
+           tpr_shadow ? "TPR shadow" : "CR8 exits",
            invvpid_type != 0U ? "VPID" : "no VPID", apicv ? ", APIC-register virtualization" : "",
-           vid ? ", virtual-interrupt delivery" : "");
+           vid ? ", virtual-interrupt delivery" : "", x86_pi ? ", posted interrupts" : "");
 }
 
 void x86_virt_cpu_init(u32 pcpu)
@@ -640,6 +645,8 @@ void vcpu_arch_load(struct vcpu *v)
     }
     if (apicv)
         vmcs_write(VMCS_APIC_ACCESS, pa(apic_access_page));
+    if (x86_pi)
+        vmx_pi_vmcs(vmcs_write, &x86_vlapic(v)->pi, pa(&x86_vlapic(v)->pi), x86_apic_id[pc]);
     if (vid) {
         vmcs_write(VMCS_GUEST_INTR_STATUS, 0);
         for (u32 i = 0; i < 4U; i++)
@@ -835,7 +842,7 @@ static void irq_flush(struct vcpu *v, struct vmx_vcpu *x)
         vmcs_write(VMCS_PROC_CTLS, x->proc = proc);
     if (tpr_shadow) {
         if (vid)                        /* without vid, vmx_irq_flush has drained */
-            vlapic_drain(l);
+            vlapic_pi_drain(l);         /* ON first; never set without x86_pi */
         if (apicv)
             vapic_mirror((u32 *)vapic_page[v->owner->id][v->vcpu_idx], l);
         else
@@ -883,6 +890,8 @@ void vcpu_arch_run(struct vcpu *v)
         x->ept_stale = false;
         invept(eptp(v->owner));
     }
+    /* IF stays 0 to VM entry: a notification after irq_flush clears ON
+     * waits in the LAPIC, and the guest's entry processes it as posted. */
     irq_flush(v, x);
     vmx_regs_flush(&x->r, vmcs_write);
     __asm__ volatile("mov %0, %%cr2" :: "r"(x->cr2));
@@ -926,6 +935,13 @@ void vcpu_arch_run(struct vcpu *v)
 
     switch (reason & 0xFFFFU) {
     case VMX_EXIT_EXT_INTR:
+        if (x86_pi) {                                   /* acked on exit: no IDT delivery */
+            int vec = vmx_ext_intr_vector((u32)vmcs_read(VMCS_EXIT_INTR_INFO));
+
+            if (vec >= 0)
+                x86_irq((u32)vec);
+            break;
+        }
         /* The physical interrupt is still pending (no ack on exit). */
         __asm__ volatile("sti; nop; cli" ::: "memory");
         break;

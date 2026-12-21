@@ -397,25 +397,25 @@ static void pir_case(void)
     u64 v;
 
     vlapic_reset(&l, 0, 0);
-    TEST_ASSERT(!vlapic_accept(&l, 0x41) && l.pir[2] == 0);           /* disabled */
+    TEST_ASSERT(!vlapic_accept(&l, 0x41) && l.pi.pir[2] == 0);           /* disabled */
     wr(&l, 0x0F0, 0x1FF);
-    TEST_ASSERT(!vlapic_accept(&l, 15) && l.pir[0] == 0);
+    TEST_ASSERT(!vlapic_accept(&l, 15) && l.pi.pir[0] == 0);
     /* Posted: PIR set, IRR untouched; the TMR as before. */
-    TEST_ASSERT(vlapic_accept(&l, 0x41) && l.pir[2] == 1U << 1 && l.irr[2] == 0);
-    TEST_ASSERT(vlapic_accept_level(&l, 0xFF) && l.pir[7] == 1U << 31 && l.irr[7] == 0 &&
-                l.tmr[7] == 1U << 31);
+    TEST_ASSERT(vlapic_accept(&l, 0x41) && l.pi.pir[2] == 1U << 1 && l.irr[2] == 0);
+    TEST_ASSERT(vlapic_accept_level(&l, 0xFF) && l.lpir[7] == 1U << 31 && l.pi.pir[7] == 0 &&
+                l.irr[7] == 0 && l.tmr[7] == 1U << 31);
     /* Seen while only posted: pending, and the IRR register. */
     TEST_ASSERT(vlapic_pending(&l) == 0xFF && bit(&l, 0x200, 0x41) && rd(&l, 0x270) == 1U << 31);
     /* Drained: into IRR, PIR empty, the same to every reader. */
     vlapic_drain(&l);
-    TEST_ASSERT(l.irr[2] == 1U << 1 && l.irr[7] == 1U << 31 && l.pir[2] == 0 && l.pir[7] == 0);
+    TEST_ASSERT(l.irr[2] == 1U << 1 && l.irr[7] == 1U << 31 && l.pi.pir[2] == 0 && l.pi.pir[7] == 0);
     TEST_ASSERT(vlapic_pending(&l) == 0xFF && bit(&l, 0x200, 0x41) && rd(&l, 0x270) == 1U << 31);
     vlapic_drain(&l);                                  /* nothing posted: no change */
     TEST_ASSERT(l.irr[2] == 1U << 1 && l.irr[7] == 1U << 31);
     /* Posted again while in IRR: one pending vector after the drain. */
     TEST_ASSERT(vlapic_accept(&l, 0x41));
     vlapic_drain(&l);
-    TEST_ASSERT(l.irr[2] == 1U << 1 && l.pir[2] == 0);
+    TEST_ASSERT(l.irr[2] == 1U << 1 && l.pi.pir[2] == 0);
     vlapic_ack(&l, 0xFF);
     TEST_ASSERT(wr(&l, 0x0B0, 0) == (VLAPIC_EOI_LEVEL | 0xFF));
     /* The flush drains first: a vector only posted goes in. */
@@ -423,12 +423,12 @@ static void pir_case(void)
     wr(&l, 0x0F0, 0x1FF);
     TEST_ASSERT(vlapic_accept(&l, 0x50) && l.irr[2] == 0);
     TEST_ASSERT(vlapic_flush(&l, true, false, false, &win) == 0x50 && !win);
-    TEST_ASSERT(l.pir[2] == 0 && l.irr[2] == 0 && bit(&l, 0x100, 0x50));
+    TEST_ASSERT(l.pi.pir[2] == 0 && l.irr[2] == 0 && bit(&l, 0x100, 0x50));
     /* x2APIC: the IRR MSRs see a posted vector too. */
     TEST_ASSERT(vlapic_set_apic_base(&l, 0xFEE00D00ULL) == 0 && vlapic_accept(&l, 0x61));
     TEST_ASSERT(vlapic_msr(&l, 0x823, false, &v, 0) == 0 && v == 1U << 1 && l.irr[3] == 0);
     vlapic_reset(&l, 0, 0);
-    TEST_ASSERT(l.pir[3] == 0);
+    TEST_ASSERT(l.pi.pir[3] == 0);
 }
 
 /* A post landing between the flush's drain and its choice waits in PIR:
@@ -443,9 +443,9 @@ static void post_seam_case(void)
     vlapic_drain(&l);                                  /* the flush's drain */
     TEST_ASSERT(vlapic_accept(&l, 0x50));              /* a remote post */
     TEST_ASSERT(vlapic_inject(&l, true, false, false, &win) == -1 && !win);
-    TEST_ASSERT(l.pir[2] == 1U << 16 && l.isr[2] == 0 && vlapic_pending(&l) == 0x50);
+    TEST_ASSERT(l.pi.pir[2] == 1U << 16 && l.isr[2] == 0 && vlapic_pending(&l) == 0x50);
     TEST_ASSERT(vlapic_flush(&l, true, false, false, &win) == 0x50);
-    TEST_ASSERT(l.pir[2] == 0 && l.irr[2] == 0 && l.isr[2] == 1U << 16);
+    TEST_ASSERT(l.pi.pir[2] == 0 && l.irr[2] == 0 && l.isr[2] == 1U << 16);
     (void)wr(&l, 0x0B0, 0);
     TEST_ASSERT(vlapic_flush(&l, true, false, false, &win) == -1 && !win);
 }

@@ -15,8 +15,39 @@
 #define VLAPIC_SIZE  0x1000U
 #define VLAPIC_NLVT  6U              /* timer, thermal, perf, LINT0, LINT1, error */
 
+/* VMX's posted-interrupt descriptor (SDM 29.6), the PIR any pCPU posts
+ * to. ON says a notification is on its way: senders set it (atomics),
+ * the owner's entry and the CPU's posted-interrupt processing clear it.
+ * NV and NDST, in the same 64-bit word, are for software senders and
+ * VT-d; the CPU takes the vector from the VMCS. SVM leaves ctl 0. */
+#define VLAPIC_PI_ON 1ULL
+struct x86_pi_desc {
+    /* ponytail: 32-bit `lock or` / `lock and` here, while SDM 8.1.2.2
+     * wants one width per semaphore and the CPU's own PIR access width
+     * is unstated. Move to u64 pir[4] if real hardware drops vectors. */
+    u32 pir[8];
+    union {
+        u64 ctl;                     /* ON bit 0, SN bit 1; atomics */
+        struct {
+            u16 on_sn;
+            u8 nv;
+            u8 rsvd0;
+            u32 ndst;                /* xAPIC: the APIC ID << 8 */
+        };
+    };
+    u32 rsvd[6];
+} __attribute__((aligned(64)));
+_Static_assert(__builtin_offsetof(struct x86_pi_desc, ctl) == 32 &&
+               __builtin_offsetof(struct x86_pi_desc, nv) == 34 &&
+               __builtin_offsetof(struct x86_pi_desc, ndst) == 36 &&
+               sizeof(struct x86_pi_desc) == 64, "SDM 29.6's posted-interrupt descriptor");
+
 /* TMR reads 0: only level-triggered lines set it (slice D). */
 struct x86_vlapic {
+    /* pi.pir, atomics only: edge vectors accepted, not yet in IRR. Any
+     * pCPU posts there; the owner moves it into IRR (vlapic_drain).
+     * Remote readers see IRR | PIR | LPIR. */
+    struct x86_pi_desc pi;
     u32 id, tpr, ldr, dfr, svr, icr_lo, icr_hi;
     u32 lvt[VLAPIC_NLVT];
     u32 timer_init, timer_div;
@@ -24,12 +55,12 @@ struct x86_vlapic {
     u64 timer_dl;                    /* absolute TSC when due; 0: not armed */
     u64 timer_period;                /* TSC cycles of one count-down */
     u64 timer_min;                   /* shortest periodic re-arm, TSC cycles */
-    u32 irr[8];                      /* owner pCPU only; remote readers see IRR | PIR */
+    u32 irr[8];                      /* owner pCPU only; remote readers see IRR | PIR | LPIR */
     u32 isr[8];                      /* owner pCPU only */
-    u32 tmr[8];                      /* atomics only: set before PIR */
-    /* atomics only: accepted, not yet in IRR. Any pCPU posts here; the
-     * owner moves it into IRR (vlapic_drain). Remote readers see IRR | PIR. */
-    u32 pir[8];
+    u32 tmr[8];                      /* atomics only: set before PIR / LPIR */
+    /* atomics only: level vectors' PIR, out of the descriptor -- the CPU
+     * would merge them into VIRR before the entry sets their EOI exit. */
+    u32 lpir[8];
     bool x2apic;                     /* IA32_APIC_BASE.EXTD */
 };
 
@@ -86,8 +117,9 @@ void vlapic_set_tsc_deadline(struct x86_vlapic *l, u64 val);
 /* The timer's deadline came: deliver its vector unless masked, and set the
  * next deadline (periodic) or stop. A stale or early call does nothing. */
 void vlapic_timer_expire(struct x86_vlapic *l, u64 now);
-/* Post `vec` in PIR, edge or level in TMR first (SDM 10.8.4); the owner
- * drains it into IRR. False when dropped (vector < 16, APIC disabled). */
+/* Post `vec` in PIR (level: LPIR), edge or level in TMR first (SDM
+ * 10.8.4); the owner drains it into IRR. False when dropped (vector < 16,
+ * APIC disabled). */
 bool vlapic_accept(struct x86_vlapic *l, u32 vec);
 bool vlapic_accept_level(struct x86_vlapic *l, u32 vec);
 /* The highest IRR | PIR vector (what a remote reader sees) above PPR's
@@ -98,8 +130,19 @@ int  vlapic_pending(const struct x86_vlapic *l);
  * highest IRR vector when TPR holds it, else 0 -- the guest lowering its
  * TPR below this class exits so the vector goes in. */
 u32  vlapic_tpr_threshold(const struct x86_vlapic *l);
-/* Owner pCPU: what was posted, into IRR. */
+/* Owner pCPU: what was posted (PIR, LPIR), into IRR. */
 void vlapic_drain(struct x86_vlapic *l);
+/* Posted interrupts, before entry: ON cleared, then the drain -- a post
+ * the drain misses sets ON again and notifies. */
+void vlapic_pi_drain(struct x86_vlapic *l);
+/* After an accept into a vCPU running on another pCPU: kick it, or with
+ * posted interrupts (`pi`) send the notification vector, only on ON's
+ * 0 -> 1 (set: one is on its way, or the entry drains). A level vector
+ * kicks: the EOI-exit bitmap that makes its EOI exit is set at entry. */
+#define VLAPIC_NOTE_NONE 0U
+#define VLAPIC_NOTE_KICK 1U
+#define VLAPIC_NOTE_PI   2U
+u32  vlapic_note(struct x86_vlapic *l, bool pi, bool level);
 /* The CPU takes `vec`: IRR -> ISR. */
 void vlapic_ack(struct x86_vlapic *l, u32 vec);
 u32  vlapic_ppr(const struct x86_vlapic *l);

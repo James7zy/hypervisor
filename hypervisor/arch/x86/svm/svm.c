@@ -64,6 +64,7 @@ void svm_run(u64 vmcb_pa, struct arch_regs *r, u64 host_save_pa);
 
 static page_t vmcb[NR_VMS][VCPUS_PER_VM];
 const char x86_virt_name[] = "SVM";
+bool x86_pi;                            /* no posted interrupts on SVM */
 static page_t hsave[NR_CPUS], host_save[NR_CPUS];
 static u8 msrpm[2 * PG] __attribute__((aligned(PG)));
 static u8 iopm[3 * PG] __attribute__((aligned(PG)));

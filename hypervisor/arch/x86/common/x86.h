@@ -11,6 +11,9 @@
 #define X86_VEC_MSI       0x48U
 #define X86_MSI_VECS      64U
 #define X86_VEC_KICK      0xF0U
+/* VMX posted interrupts' notification vector: in a guest the CPU takes it
+ * (no exit); in the host it is only counted and EOIed (lapic.c). */
+#define X86_VEC_PI        0xF1U
 #define X86_VEC_SPURIOUS  0xFFU
 #define X86_TRAMP_BASE    0x8000UL       /* the AP trampoline's page: head.S's TRAMP_BASE */
 
@@ -84,6 +87,10 @@ void x86_virt_cpu_init(u32 pcpu);
 extern u8 x86_apic_id[];                 /* pCPU -> LAPIC ID, from the MADT */
 extern volatile u32 x86_kicks[];         /* kick IPIs taken, per pCPU */
 extern volatile u64 x86_ticks[];         /* LAPIC timer interrupts, per pCPU */
+extern volatile u32 x86_pi_sent[];       /* posted-interrupt notifications sent, per pCPU */
+extern volatile u32 x86_pi_host[];       /* ... taken in the host, per pCPU */
+void x86_pi_notify(u32 pcpu);            /* the notification vector to `pcpu` */
+void x86_ipi_print(void);                /* every pCPU's counters above (the gates read them) */
 void lapic_enable(void);                 /* this pCPU's LAPIC */
 u32  lapic_id(void);
 void lapic_timer_calibrate(void);        /* BSP, once */

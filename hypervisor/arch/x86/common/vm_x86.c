@@ -120,6 +120,7 @@ static int sleep_port(struct mmio_access *acc, void *ctx)
         acc->data = 0;
     } else if (acc->addr == X86_BOOT_SLEEP_PORT && (acc->data & 0x20U) &&
                ((acc->data >> 2) & 7U) == 5U) {
+        x86_ipi_print();
         printk("[hv] %s: VM%u power-off (S5) - stopping all vCPUs\n", x86_virt_name,
                (unsigned)m->id);
         vm_guest_stop(m, VM_LIFELINE_GUEST_OFF);

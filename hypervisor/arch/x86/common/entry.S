@@ -1,7 +1,8 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
 /*
  * Exception and interrupt entry: one stub per vector -- 0-31,
- * plus the LAPIC timer, kick and spurious vectors, one per I/O APIC pin
+ * plus the LAPIC timer, kick, posted-interrupt notification and spurious
+ * vectors, one per I/O APIC pin
  * (0x30-0x47) and one per MSI slot (0x48-0x87) --
  * makes the frame
  * uniform -- error code (0 if the CPU pushed none), vector, then all GPRs --
@@ -54,6 +55,7 @@ x86_vec_\n:
     VEC 0x20, 0                         /* LAPIC timer */
     VEC 0xF0, 0                         /* kick IPI */
     VEC 0xFF, 0                         /* LAPIC spurious */
+    VEC 0xF1, 0                         /* posted-interrupt notification */
     .irp n, 0x30,0x31,0x32,0x33,0x34,0x35,0x36,0x37,0x38,0x39,0x3A,0x3B,0x3C,0x3D,0x3E,0x3F,0x40,0x41,0x42,0x43,0x44,0x45,0x46,0x47
     VEC \n, 0                           /* I/O APIC pins */
     .endr
@@ -110,7 +112,7 @@ x86_vectors:
     .endr
     .global x86_irq_vectors
 x86_irq_vectors:
-    .quad x86_vec_0x20, x86_vec_0xF0, x86_vec_0xFF
+    .quad x86_vec_0x20, x86_vec_0xF0, x86_vec_0xFF, x86_vec_0xF1
     .global x86_gsi_vectors
 x86_gsi_vectors:
     .irp n, 0x30,0x31,0x32,0x33,0x34,0x35,0x36,0x37,0x38,0x39,0x3A,0x3B,0x3C,0x3D,0x3E,0x3F,0x40,0x41,0x42,0x43,0x44,0x45,0x46,0x47

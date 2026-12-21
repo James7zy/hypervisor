@@ -40,6 +40,7 @@ const struct vm_config vm_configs[NR_VMS] = {
 struct vm vm[NR_VMS];
 const char x86_virt_name[] = "SVM";
 u8 x86_apic_id[1];
+void x86_ipi_print(void) {}
 
 int printk(const char *fmt, ...) { (void)fmt; return 0; }
 u64 cpu_arch_timer_freq(void) { return 0; }

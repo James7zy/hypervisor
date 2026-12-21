@@ -32,6 +32,8 @@ struct x86_vlapic;
 
 /* "SVM" / "VMX": log lines name the backend (the gates match them). */
 extern const char x86_virt_name[];
+/* VMX posted interrupts: notify a running vCPU instead of kicking it. */
+extern bool x86_pi;
 
 u64  x86_guest_rip(struct vcpu *v);
 /* A new RIP past an emulated instruction: an STI / MOV SS shadow ends. */

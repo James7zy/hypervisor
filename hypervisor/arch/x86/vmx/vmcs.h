@@ -8,6 +8,7 @@
 
 /* 16-bit */
 #define VMCS_VPID               0x0000U
+#define VMCS_PI_NV              0x0002U   /* posted interrupts: the notification vector */
 #define VMCS_GUEST_ES_SEL       0x0800U   /* ES CS SS DS FS GS LDTR TR: + 2 each */
 #define VMCS_GUEST_INTR_STATUS  0x0810U   /* virtual-interrupt delivery: SVI << 8 | RVI */
 #define VMCS_HOST_ES_SEL        0x0C00U   /* ES CS SS DS FS GS TR: + 2 each */
@@ -17,6 +18,7 @@
 #define VMCS_ENTRY_MSR_LOAD     0x200AU
 #define VMCS_VIRTUAL_APIC       0x2012U   /* TPR shadow: the virtual-APIC page */
 #define VMCS_APIC_ACCESS        0x2014U   /* virtualize APIC accesses: the APIC-access page */
+#define VMCS_PI_DESC            0x2016U   /* posted interrupts: the descriptor */
 #define VMCS_EPTP               0x201AU
 #define VMCS_EOI_EXIT0          0x201CU   /* EOI-exit bitmap 0..3: + 2 each */
 #define VMCS_GUEST_PHYS_ADDR    0x2400U
@@ -120,6 +122,9 @@
 #define VMX_INTR_EXT            0U
 #define VMX_INTR_NMI            2U
 #define VMX_INTR_HW_EXC         3U
+
+#define PIN_POSTED_INTR         (1U << 7)
+#define EXIT_ACK_INTR           (1U << 15)  /* the exit acknowledges an external interrupt */
 
 #ifndef __ASSEMBLER__
 /* Only on the pCPU whose current VMCS it is. */

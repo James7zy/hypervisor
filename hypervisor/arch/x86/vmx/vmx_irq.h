@@ -13,6 +13,7 @@
 #include "vmx_regs.h"
 
 struct x86_vlapic;
+struct x86_pi_desc;
 struct mmio_access;
 
 /* Before entry: the vLAPIC's interrupt into VM-entry interruption info when
@@ -60,5 +61,17 @@ int  vmx_eoi_exit(u64 qual);
 /* An APIC-write exit: the guest's 4-byte write, its value in `page`, as
  * the MMIO path's access (x86_apic_access). */
 void vmx_apic_write(u64 qual, const u32 *page, struct mmio_access *a);
+
+/* Posted interrupts: on with virtual-interrupt delivery when the pin and
+ * exit control MSRs (`pin_cap`, `exit_cap`: the TRUE_ ones if any) allow
+ * posted-interrupt processing and ack interrupt on exit. Returns the pin
+ * control bit, *exit_bits the exit one; both 0 when off. */
+u32  vmx_pi_ctls(bool vid, u64 pin_cap, u64 exit_cap, u32 *exit_bits);
+/* A fresh VMCS's posted-interrupt fields: the notification vector, the
+ * descriptor `d` at `pa`; NV and NDST (`apic`, this pCPU's) into `d`. */
+void vmx_pi_vmcs(void (*wr)(u32 field, u64 val), struct x86_pi_desc *d, u64 pa, u32 apic);
+/* An external-interrupt exit with ack on exit: the vector from its
+ * interruption information, -1 if not valid. */
+int  vmx_ext_intr_vector(u32 info);
 
 #endif /* X86_VMX_IRQ_H */

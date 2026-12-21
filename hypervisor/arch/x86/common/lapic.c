@@ -15,6 +15,7 @@
 #include <trace.h>
 #include "x86.h"
 #include "ioapic.h"
+#include "vendor.h"
 
 _Static_assert(X86_MSI_VECS == PTDEV_MSI_MAX, "one host vector per MSI binding slot");
 
@@ -39,6 +40,8 @@ _Static_assert(X86_MSI_VECS == PTDEV_MSI_MAX, "one host vector per MSI binding s
 u8 x86_apic_id[NR_CPUS];
 volatile u32 x86_kicks[NR_CPUS];
 volatile u64 x86_ticks[NR_CPUS];
+volatile u32 x86_pi_sent[NR_CPUS];
+volatile u32 x86_pi_host[NR_CPUS];
 static u32 lapic_counts_per_ms;          /* at divide-by-16, same on every core */
 static u64 tsc_per_ms;                   /* hv_timer's clock (ADR-0041 rule 6) */
 
@@ -161,6 +164,11 @@ void x86_irq(u32 vector)
     /* Only these IDT gates exist above 31 (cpu.c). */
     if (vector == X86_VEC_SPURIOUS)
         return;                                         /* no EOI for spurious */
+    if (vector == X86_VEC_PI) {                         /* the next entry drains the PIR */
+        x86_pi_host[me]++;
+        lw(LAPIC_EOI, 0);
+        return;
+    }
     if (vector >= X86_VEC_GSI && vector < X86_VEC_GSI + IOAPIC_PINS_MAX) {
         int gsi = x86_ioapic_gsi(vector);
 
@@ -233,6 +241,25 @@ void cpu_arch_kick(u32 pcpu)
      * the ICR write; only the compiler must not sink them past it. */
     __asm__ volatile("" ::: "memory");
     lapic_ipi(x86_apic_id[pcpu], X86_VEC_KICK);         /* fixed, physical, edge */
+}
+
+void x86_pi_notify(u32 pcpu)
+{
+    x86_pi_sent[cpu_arch_this_percpu()->cpu_id]++;
+    lapic_ipi(x86_apic_id[pcpu], X86_VEC_PI);           /* fixed, physical, edge */
+}
+
+void x86_ipi_print(void)
+{
+    for (u32 c = 0; c < NR_CPUS; c++) {
+        if (x86_pi)
+            printk("[hv] %s: pCPU%u kicks %u ticks %u posted sent %u host %u\n", x86_virt_name,
+                   (unsigned)c, (unsigned)x86_kicks[c], (unsigned)x86_ticks[c],
+                   (unsigned)x86_pi_sent[c], (unsigned)x86_pi_host[c]);
+        else
+            printk("[hv] %s: pCPU%u kicks %u ticks %u\n", x86_virt_name, (unsigned)c,
+                   (unsigned)x86_kicks[c], (unsigned)x86_ticks[c]);
+    }
 }
 
 /* HLT with IF = 0 is not woken by an ordinary interrupt, so the idle wait

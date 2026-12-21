@@ -30,11 +30,12 @@ static const u32 lvt_bits[VLAPIC_NLVT] = {
     0x000100FFU,                     /* error */
 };
 
-/* PIR before IRR: vlapic_drain sets IRR before it clears PIR, so a
- * posted vector is always in one of the two loads. */
+/* PIR and LPIR before IRR: vlapic_drain sets IRR before it clears them,
+ * so a posted vector is always in one of the loads. */
 static u32 requested(const struct x86_vlapic *l, u32 i)
 {
-    u32 p = __atomic_load_n(&l->pir[i], __ATOMIC_ACQUIRE);
+    u32 p = __atomic_load_n(&l->pi.pir[i], __ATOMIC_ACQUIRE) |
+            __atomic_load_n(&l->lpir[i], __ATOMIC_ACQUIRE);
 
     return p | __atomic_load_n(&l->irr[i], __ATOMIC_ACQUIRE);
 }
@@ -180,22 +181,42 @@ static bool accept(struct x86_vlapic *l, u32 vec, bool level)
         __atomic_fetch_or(&l->tmr[vec >> 5], bit, __ATOMIC_RELAXED);
     else
         __atomic_fetch_and(&l->tmr[vec >> 5], ~bit, __ATOMIC_RELAXED);
-    __atomic_fetch_or(&l->pir[vec >> 5], bit, __ATOMIC_RELEASE);
+    __atomic_fetch_or(level ? &l->lpir[vec >> 5] : &l->pi.pir[vec >> 5], bit, __ATOMIC_RELEASE);
     return true;
 }
 
 /* IRR set before PIR cleared: requested() finds the vector in one of
  * them throughout. Only bits seen are cleared, so a later post stays. */
+static void drain_word(u32 *pir, u32 *irr)
+{
+    u32 w = __atomic_load_n(pir, __ATOMIC_ACQUIRE);
+
+    if (w == 0U)
+        return;
+    (void)__atomic_fetch_or(irr, w, __ATOMIC_RELEASE);
+    (void)__atomic_fetch_and(pir, ~w, __ATOMIC_ACQ_REL);
+}
+
 void vlapic_drain(struct x86_vlapic *l)
 {
     for (u32 i = 0; i < 8U; i++) {
-        u32 w = __atomic_load_n(&l->pir[i], __ATOMIC_ACQUIRE);
-
-        if (w == 0U)
-            continue;
-        (void)__atomic_fetch_or(&l->irr[i], w, __ATOMIC_RELEASE);
-        (void)__atomic_fetch_and(&l->pir[i], ~w, __ATOMIC_ACQ_REL);
+        drain_word(&l->pi.pir[i], &l->irr[i]);
+        drain_word(&l->lpir[i], &l->irr[i]);
     }
+}
+
+void vlapic_pi_drain(struct x86_vlapic *l)
+{
+    (void)__atomic_fetch_and(&l->pi.ctl, ~VLAPIC_PI_ON, __ATOMIC_SEQ_CST);
+    vlapic_drain(l);
+}
+
+u32 vlapic_note(struct x86_vlapic *l, bool pi, bool level)
+{
+    if (!pi || level)
+        return VLAPIC_NOTE_KICK;
+    return (__atomic_fetch_or(&l->pi.ctl, VLAPIC_PI_ON, __ATOMIC_SEQ_CST) & VLAPIC_PI_ON) == 0U ?
+           VLAPIC_NOTE_PI : VLAPIC_NOTE_NONE;
 }
 
 bool vlapic_accept(struct x86_vlapic *l, u32 vec) { return accept(l, vec, false); }

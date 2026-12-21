@@ -22,6 +22,7 @@
 #include "vioapic.h"
 #include "vintr.h"
 #include "vendor.h"
+#include "x86.h"
 
 static struct x86_vlapic vlapic[NR_VMS][VCPUS_PER_VM];
 /* One I/O APIC per VM; the lock guards its RTEs against
@@ -188,7 +189,8 @@ static void start_ap(struct vcpu *t, u32 vector)
  * state is read after the PIR `lock or`: BLOCKED is woken when it can take
  * the interrupt (x86_exit_hlt pairs with this), RUNNING is kicked out of
  * its guest to the flush unless it is this pCPU's own vCPU (then this is
- * its exit or a host interrupt, and the flush comes before it re-enters);
+ * its exit or a host interrupt, and the flush comes before it re-enters)
+ * -- with posted interrupts an edge vector notifies instead (vlapic_note);
  * any other state passes the flush before it next enters. No kick
  * otherwise: the pCPU may be running another VM. ponytail: dest is decoded
  * in the sender's mode and matched against each target's own ID / LDR /
@@ -228,8 +230,14 @@ static void deliver_ipi(struct vm *m, const struct x86_vlapic *src, const struct
 
         if (st == VCPU_BLOCKED && x86_irq_wakeable(t))
             sched_wake(t);
-        else if (st == VCPU_RUNNING && t != current_vcpu())
-            cpu_arch_kick(m->config->vcpu_pcpu[i]);
+        else if (st == VCPU_RUNNING && t != current_vcpu()) {
+            u32 n = vlapic_note(l, x86_pi, ipi->level);
+
+            if (n == VLAPIC_NOTE_KICK)
+                cpu_arch_kick(m->config->vcpu_pcpu[i]);
+            else if (n == VLAPIC_NOTE_PI)
+                x86_pi_notify(m->config->vcpu_pcpu[i]);
+        }
         if (ipi->mode == 1U)
             break;
     }

@@ -27,12 +27,14 @@ _Static_assert(sizeof(struct x86_frame) == 22U * 8U,
 #define X86_CS       0x08U                  /* head.S's 64-bit code selector */
 
 extern const u64 x86_vectors[32];
-extern const u64 x86_irq_vectors[3];      /* timer, kick, spurious (entry.S) */
+extern const u64 x86_irq_vectors[4];      /* timer, kick, spurious, posted (entry.S) */
 extern const u64 x86_gsi_vectors[IOAPIC_PINS_MAX];
 extern const u64 x86_msi_vectors[X86_MSI_VECS];
 
 _Static_assert(X86_VEC_GSI + IOAPIC_PINS_MAX <= X86_VEC_MSI &&
                X86_VEC_MSI + X86_MSI_VECS <= X86_VEC_KICK, "the MSI gates overlap no other");
+_Static_assert(X86_VEC_PI > X86_VEC_KICK && X86_VEC_PI < X86_VEC_SPURIOUS && (X86_VEC_PI >> 4) == 0xFU,
+               "the notification vector: the kick's priority class, no other gate");
 void x86_exception(struct x86_frame *f);
 
 #ifdef CONFIG_X86_WX_TEST
@@ -68,6 +70,7 @@ static void idt_init(void)
     set_gate(X86_VEC_TIMER, x86_irq_vectors[0]);
     set_gate(X86_VEC_KICK, x86_irq_vectors[1]);
     set_gate(X86_VEC_SPURIOUS, x86_irq_vectors[2]);
+    set_gate(X86_VEC_PI, x86_irq_vectors[3]);
     for (u32 p = 0; p < IOAPIC_PINS_MAX; p++)
         set_gate(X86_VEC_GSI + p, x86_gsi_vectors[p]);
     for (u32 k = 0; k < X86_MSI_VECS; k++)

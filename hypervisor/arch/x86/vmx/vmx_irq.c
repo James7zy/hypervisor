@@ -2,6 +2,7 @@
 /* Interrupt injection on VMX: see vmx_irq.h. */
 #include <mmio.h>
 #include "../common/vlapic.h"
+#include "../common/x86.h"
 #include "vmcs.h"
 #include "vmx_irq.h"
 
@@ -129,4 +130,26 @@ void vapic_eoi_exit_bitmap(const struct x86_vlapic *l, u64 *bm)
 int vmx_eoi_exit(u64 qual)
 {
     return VLAPIC_EOI_LEVEL | (int)(qual & 0xFFU);
+}
+
+u32 vmx_pi_ctls(bool vid, u64 pin_cap, u64 exit_cap, u32 *exit_bits)
+{
+    bool on = vid && ((pin_cap >> 32) & PIN_POSTED_INTR) != 0U &&
+              ((exit_cap >> 32) & EXIT_ACK_INTR) != 0U;
+
+    *exit_bits = on ? EXIT_ACK_INTR : 0U;
+    return on ? PIN_POSTED_INTR : 0U;
+}
+
+void vmx_pi_vmcs(void (*wr)(u32 field, u64 val), struct x86_pi_desc *d, u64 pa, u32 apic)
+{
+    d->nv = (u8)X86_VEC_PI;
+    d->ndst = apic << 8;
+    wr(VMCS_PI_NV, X86_VEC_PI);
+    wr(VMCS_PI_DESC, pa);
+}
+
+int vmx_ext_intr_vector(u32 info)
+{
+    return (info & VMX_INTR_VALID) != 0U ? (int)(info & 0xFFU) : -1;
 }
