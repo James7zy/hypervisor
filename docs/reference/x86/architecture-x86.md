@@ -693,9 +693,11 @@ SVM 的 VMCB 就是普通内存，所以没有问题。VMX 不能直接用 VMREA
 > 缺这项能力，或 UNMAP 删掉了映射时，退回原来的 EPT violation 路径（[报告](../../reports/2026-12-21-vmx-apic-regs.md)）。
 > CPU 还允许 virtual-interrupt delivery 时一并打开（行尾再加 `virtual-interrupt delivery`）：进入前写 guest interrupt status（RVI = IRR 最高位，
 > SVI = ISR 最高位）与取自模型 TMR 的 EOI-exit 位图，vlapic 的向量不再用 EVENTINJ 或中断窗口，边沿 EOI 由 CPU 完成；电平向量的 EOI 产生
-> EOI-induced 退出（45），进 vIOAPIC 的 EOI 广播。退出后 `vapic_sync_vid` 把 VIRR / VISR 合回模型：`accept()` 先置原子位图 `arrived` 再置 IRR，
-> 合并时先清已投递的位、再 `xchg(arrived)`、再把投递后又到达的位置回，所以不丢中断，边沿向量每次退出至多多送一次。没有 VID 时保持
-> EVENTINJ 加窗口的路径（[报告](../../reports/2026-12-21-vmx-virq-delivery.md)）。
+> EOI-induced 退出（45），进 vIOAPIC 的 EOI 广播。没有 VID 时保持 EVENTINJ 加窗口的路径（[报告](../../reports/2026-12-21-vmx-virq-delivery.md)）。
+> 3a（2026-12-21）起，IRR 只由 vCPU 所属的 pCPU 写：任意 pCPU 上的 `accept()` 先置 TMR、再原子 or 进 `pir[8]`；所属 pCPU 用 `vlapic_drain`
+> 读 `pir`、or 进 IRR、只清读到的位。远端的读（唤醒判断、IRR 寄存器）看 `irr | pir`，先读 `pir` 再读 IRR；`vlapic_flush` 先 drain，
+> 注入只从 IRR 选。开 VID 时，进入前 drain，再把 IRR 镜像进 VIRR；退出时 IRR = VIRR、ISR = VISR，再 drain，不丢也不重复。
+> SVM 与不开 VID 的 VMX 同样走 `vlapic_flush`（[报告](../../reports/2026-12-21-vlapic-post-drain.md)）。
 >
 > **2026-12-04 修订（H-280）**：VMX 上两个静态 Linux VM 到 shell（`make test-x86-linux X86=vmx`，嵌套 KVM，只跑静态部分）。
 > common 多一个出口 `x86_exit_ud`：VMX 拦 #UD，guest 的 VMMCALL（镜像里的 hypercall 指令）按 hypercall 处理，其他 #UD 注回；

@@ -198,7 +198,7 @@ x86: VMX on: EPT, unrestricted guest, TPR shadow, VPID, APIC-register virtualiza
 
 ## 已知缺口
 
-- **边沿向量可能多送一次**（每个向量每次退出至多一次）：切片 3 的 posted interrupt 解决。
+- ~~**边沿向量可能多送一次**（每个向量每次退出至多一次）：切片 3 的 posted interrupt 解决。~~ 已解决，见[vLAPIC 投递与 drain 报告](2026-12-21-vlapic-post-drain.md)。
 - **每次进入仍镜像整页**：等 profile 显示占比明显再改成脏标记。
 - **x2APIC 在 VID 下只做了推理**，没有门禁覆盖。
 - **fallback 路径没有门禁覆盖**：VID 关、apicv 关两条都没有。
