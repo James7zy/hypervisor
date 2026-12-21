@@ -79,9 +79,10 @@ struct pci_pdev {
 extern struct pci_pdev pci_pdevs[PCI_PDEV_MAX];
 extern u32 pci_n_pdevs;
 
-/* A PF's SR-IOV capability, as pci_scan found it on a tree it numbers
- * (arm64); VFs off. pci_place_bars puts VF BAR i's array (vf_bar[i].size
- * per VF, `total` VFs) on the PF's bus: base is VF 0's, 0 if it did not fit.
+/* A PF's SR-IOV capability, as pci_scan found it; VFs off.
+ * pci_place_bars (arm64) or pci_place_vf_bars (x86) puts VF BAR i's array
+ * (vf_bar[i].size per VF, `total` VFs) on the PF's bus: base is VF 0's, 0
+ * if it did not fit.
  * shortcut: two PFs; a third is logged and keeps no VFs, raise it for a
  * board with more. */
 #define PCI_SRIOV_MAX 2U
@@ -158,6 +159,18 @@ void pci_scan(bool number);
  * its subtree (below 4 GB), and its Memory Space and Bus Master on.
  * A function's decoding stays off. After pci_scan. */
 void pci_place_bars(u64 base, u64 size);
+/*
+ * A tree the firmware placed (x86: SeaBIOS places no VF BAR): each PF's
+ * VF BAR arrays, as pci_place_bars would, above everything already in its
+ * bridge's memory window and inside it (below 4 GB), largest first, one
+ * line logged each; a VF BAR array the firmware put wholly inside that
+ * window is kept, one that does not fit stays 0. None if the scan's table
+ * filled (logged): a function left out still decodes. After pci_scan.
+ * shortcut: a PF on the root bus has no bridge window to read and gets
+ * none (logged); read the host bridge's (ACPI _CRS) when a board puts one
+ * there.
+ */
+void pci_place_vf_bars(void);
 
 /* A BAR's size from the value read back after writing all ones (lo, and hi
  * for a 64-bit memory BAR). 0 if it is not implemented. */

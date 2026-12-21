@@ -267,6 +267,7 @@ void pci_scan(bool number)
 {
     pci_n_pdevs = 0;
     pci_n_sriovs = 0;
+    full = false;
     last_bus = CONFIG_PCI_ROOT_BUS;
     numbering = number;
     scan_bus(CONFIG_PCI_ROOT_BUS, 0);
@@ -416,6 +417,98 @@ void pci_place_bars(u64 base, u64 size)
     struct place s = { .next = base, .end = base + size };
 
     place_bus(&s, CONFIG_PCI_ROOT_BUS, 0);
+}
+
+/* bridge `bdf`'s memory (`reg` 0x20) or prefetchable (0x24, its upper
+ * halves if 64-bit) window as it is: [*lo, return), empty if closed */
+static u64 window(u16 bdf, u32 reg, u64 *lo)
+{
+    u32 w = pci_cfg_read(bdf, reg, 4);
+    bool is64 = reg == 0x24U && (w & 0xFU) == 1U;
+    u64 hb = is64 ? pci_cfg_read(bdf, 0x28, 4) : 0U, hl = is64 ? pci_cfg_read(bdf, 0x2C, 4) : 0U;
+    u64 end = ((hl << 32) | ((u64)((w >> 16) & 0xFFF0U) << 16)) + WIN_ALIGN;
+
+    *lo = (hb << 32) | ((u64)(w & 0xFFF0U) << 16);
+    return end > *lo ? end : *lo;
+}
+
+/* A firmware-placed tree: what bridge `br`'s window [lo, end) already
+ * holds, up to the address returned -- its subtree's memory BARs and
+ * bridge windows (a prefetchable one too: SeaBIOS puts it in the memory
+ * window of a parent that has none), and VF BAR arrays the firmware put
+ * wholly inside it, which are kept (marked done in `s`). */
+static u64 window_used(struct place *s, const struct pci_pdev *br, u64 lo, u64 end)
+{
+    u64 top = lo;
+
+    for (u32 j = 0; j < pci_n_pdevs; j++) {
+        const struct pci_pdev *p = &pci_pdevs[j];
+        u32 bus = (u32)(p->bdf >> 8);
+        if (bus < br->sec || bus > br->sub)
+            continue;
+        for (u32 n = 0; n < 12U; n++) {
+            u64 len, al;
+            u32 reg;
+            const struct pci_bar *r = place_slot(j, n, &len, &reg, &al);
+
+            if (r == NULL || r->base == 0U || r->base < lo || r->base >= end ||
+                (n >= 6U && len > end - r->base))
+                continue;           /* not in the window: a VF array is placed again */
+            if (n >= 6U)
+                s->done[j] = (u16)(s->done[j] | (1U << n));
+            top = r->base + len > top ? r->base + len : top;
+        }
+        for (u32 reg = 0x20U; p->sec > bus && reg <= 0x24U; reg += 4U) {
+            u64 clo, cend = window(p->bdf, reg, &clo);
+
+            if (cend > clo && clo >= lo && clo < end && cend > top)
+                top = cend;
+        }
+    }
+    return top;
+}
+
+void pci_place_vf_bars(void)
+{
+    if (full) {
+        /* functions left out still decode the firmware's BARs */
+        printk("PCI: table full: VF BARs not placed\n");
+        return;
+    }
+    for (u32 k = 0; k < pci_n_sriovs; k++)
+        if ((u32)(pci_sriovs[k].pf >> 8) == CONFIG_PCI_ROOT_BUS)
+            printk("PCI: %x:%x.%u on the root bus: VF BARs not placed\n",
+                   (unsigned)(pci_sriovs[k].pf >> 8), (unsigned)((pci_sriovs[k].pf >> 3) & 0x1FU),
+                   (unsigned)(pci_sriovs[k].pf & 7U));
+    for (u32 i = 0; i < pci_n_pdevs; i++) {
+        const struct pci_pdev *br = &pci_pdevs[i];
+        struct place s = { 0 };
+        u64 lo, top;
+
+        if (br->sec <= (u32)(br->bdf >> 8))
+            continue;               /* not a bridge */
+        /* shortcut: the memory window only, so a tight root-port window
+         * on a real board leaves VF BARs "does not fit"; use the
+         * prefetchable window then, keeping MSI-X tables below 4 GB. */
+        s.end = window(br->bdf, 0x20U, &lo);
+        s.next = top = window_used(&s, br, lo, s.end);
+        place_bus_bars(&s, br->sec, 6U);
+        for (u32 k = 0; k < pci_n_sriovs; k++)
+            for (u32 b = 0; b < 6U; b++) {
+                const struct pci_sriov *v = &pci_sriovs[k];
+
+                /* below the used top: one the firmware placed, kept */
+                if ((u32)(v->pf >> 8) == br->sec && v->vf_bar[b].base != 0U)
+                    printk("PCI: %x:%x.%u VF BAR%u 0x%lx, %u x 0x%lx, in %x:%x.%u's window 0x%lx-0x%lx "
+                           "used to 0x%lx: %s\n",
+                           (unsigned)(v->pf >> 8), (unsigned)((v->pf >> 3) & 0x1FU),
+                           (unsigned)(v->pf & 7U), (unsigned)b, (unsigned long)v->vf_bar[b].base,
+                           (unsigned)v->total, (unsigned long)v->vf_bar[b].size,
+                           (unsigned)(br->bdf >> 8), (unsigned)((br->bdf >> 3) & 0x1FU),
+                           (unsigned)(br->bdf & 7U), (unsigned long)lo, (unsigned long)(s.end - 1U),
+                           (unsigned long)top, v->vf_bar[b].base >= top ? "placed" : "kept");
+            }
+    }
 }
 
 struct pci_sriov *pci_sriov_of(u16 bdf)
