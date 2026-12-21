@@ -280,7 +280,7 @@ head 9ac873f6 make host-test rc=0 time=8s [local NOT-ON-D]
 - **PIR 用 32 位原子操作**（`ponytail:`）：SDM 8.1.2.2 要求一个信号量只用一种宽度访问，而 CPU 自己访问 PIR 的宽度没有写明。若真机上丢向量，改成 `u64 pir[4]`。
 - **`x86_irq` 的 0xF1 分支和不经 `sti` 的退出路径没有 host 测试**，只有 gate 覆盖。
 - **`pi_host` 只断言了 host < sent**：比例本身（实测 0.06–0.35%）没有上限断言。
-- **AMD AVIC**：TCG 没有，留给真机（HV-063，Jira HV-275）。
+- **AMD AVIC**：TCG 没有，留给真机（XL-023，Jira HV-275）。
 - **VT-d posted interrupt**：QEMU intel-iommu 不支持 PI，不在范围内。
 - **单看 feat 提交，`vmx-lifecycle` 的 expect 对不上**：新的 `VMX on:` 行要到 test 提交才改。
 - **rng 吞吐的提升没有交错 A/B**，只能算观察。
