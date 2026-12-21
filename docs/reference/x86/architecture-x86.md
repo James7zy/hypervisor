@@ -290,6 +290,13 @@ flowchart TD
 置 `LME | NXE`，`CR3` 取自蹦床副本里的 `x86_tramp_cr3`。设计与取舍见
 [HV-038/x86 spec](../../superpowers/specs/2026-12-05-hv038-x86-design.md)。
 
+`x86_mmu_init` 在写任何固定 PA 之前（第一处是把蹦床复制到 0x8000），先用 Multiboot 1 内存图核对静态布局（2026-12-21）：
+- head.S 在清 `.bss` 之前把 EAX / EBX 存进 `x86_mb_magic` / `x86_mb_info`；Multiboot 头的 flags 置 bit 1，要求 loader 提供内存信息。
+- 要核对的区间：镜像 `[__text_start, __bss_end)`、蹦床页、每个静态 VM 的 RAM、`boot_len` 非 0 时的 boot copy。每个区间都必须完全落在 type 1 的条目里（`mb_mmap.h` 的 `mb_mmap_covers`）。
+- 任何一项不满足：打印 `x86: PA … is not RAM in the memory map` 并停机。
+- magic 不对或没有内存图时，只打印一行警告。
+- 布局仍是静态的，只核对，不按内存图放置（[spec](../../superpowers/specs/2026-12-21-x86-mmap-check.md)）。
+
 ---
 
 ## 5. 中断虚拟化：vGICv3 vs vLAPIC + APICv
