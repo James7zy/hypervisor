@@ -140,6 +140,25 @@ def iomem_ok(text):
         all(int(end, 16) < 0x08000000 for _, end in ram)
 
 
+# The igb's VF BAR arrays (SeaBIOS places none; the hypervisor does): VF
+# BAR0 and VF BAR3, 8 x 16 KB each, inside 0:9.0's window, at or above
+# what it already held (the igb's own BARs), apart.
+VF_BAR = re.compile(r"PCI: 2:0\.0 VF BAR(\d) (0x[0-9a-f]+), (\d+) x (0x[0-9a-f]+), "
+                    r"in 0:9\.0's window (0x[0-9a-f]+)-(0x[0-9a-f]+) used to (0x[0-9a-f]+): placed\n")
+
+
+def vf_bars(text):
+    """{VF BAR: (base, VFs, size, window low, window high, used top)}, placed ones."""
+    return {int(m[0]): tuple(int(v, 0) for v in m[1:]) for m in VF_BAR.findall(text)}
+
+
+def vf_bars_ok(vf):
+    arr = sorted((b, b + n * sz) for b, n, sz, _, _, _ in vf.values())
+    return all(n == 8 and sz == 0x4000 and b % sz == 0 and lo < top <= b and b + n * sz - 1 <= hi
+               for b, n, sz, lo, hi, top in vf.values()) and \
+        all(arr[i][1] <= arr[i + 1][0] for i in range(len(arr) - 1))
+
+
 def self_test():
     ints = (" 25:          1          0   IO-APIC  17-fasteoi   virtio0\n"
             " 26:          0          5   IO-APIC  18-fasteoi   virtio1\n"
@@ -198,6 +217,18 @@ def self_test():
            " 27:          0          4  PCI-MSI-0000:00:06.0    0-edge      edu_dma\n")
     assert edu_msi(msi) == (["edu_dma: 0000:00:06.0 irq 27"] + EDU_DMA_OK[1:], 4)
     assert edu_msi(msi.replace("PCI-MSI-0000:00:06.0", "IO-APIC  18"))[1] is None
+    line = ("[hv] PCI: 2:0.0 VF BAR{} {}, 8 x 0x4000, in 0:9.0's window 0xfe200000-0xfe3fffff "
+            "used to 0xfe234000: {}\n")
+    vf = vf_bars(line.format(0, "0xfe240000", "placed") + line.format(3, "0xfe260000", "placed"))
+    assert vf == {0: (0xfe240000, 8, 0x4000, 0xfe200000, 0xfe3fffff, 0xfe234000),
+                  3: (0xfe260000, 8, 0x4000, 0xfe200000, 0xfe3fffff, 0xfe234000)} and vf_bars_ok(vf), vf
+    for b0, b3 in (("0xfe240000", "0xfe250000"),      # overlapping
+                   ("0xfe3f0000", "0xfe260000"),      # past the window
+                   ("0xfe242000", "0xfe260000"),      # unaligned
+                   ("0xfe230000", "0xfe260000")):     # below what the window held
+        assert not vf_bars_ok(vf_bars(line.format(0, b0, "placed") + line.format(3, b3, "placed"))), (b0, b3)
+    # a kept one (the firmware's) is not matched: the gate wants both placed
+    assert sorted(vf_bars(line.format(0, "0xfe240000", "kept") + line.format(3, "0xfe260000", "placed"))) == [3]
     print("x86 DM parser self-test PASS")
 
 
@@ -307,6 +338,8 @@ def run(log, vmx=False):
         # ECAM; the igb is no VM's
         assert "x86: PCI ECAM at 0xb0000000, buses 0-255\n" in q.transcript, "no ECAM"
         assert re.search(r"PCI: 2:0\.0 SR-IOV, 8 VFs\n", q.transcript), "igb's SR-IOV not found"
+        vf = vf_bars(q.transcript)
+        assert sorted(vf) == [0, 3] and vf_bars_ok(vf), vf
         q.focus(0)
         prompt(q)
         cmd(q, "busybox dmesg -n 1")

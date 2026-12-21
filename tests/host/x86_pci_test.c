@@ -4,6 +4,7 @@
  * configuration access: mechanism one below 0x100, the MCFG's ECAM above. */
 #define _GNU_SOURCE                     /* REG_RIP */
 #include <signal.h>
+#include <stdio.h>
 #include <stdarg.h>
 #include <string.h>
 #include <sys/mman.h>
@@ -16,7 +17,20 @@
 int tests_run;
 int tests_failed;
 
-int printk(const char *fmt, ...) { (void)fmt; return 0; }
+/* the hypervisor's log, kept (cleared by the test that reads it) */
+static char log_buf[4096];
+
+int printk(const char *fmt, ...)
+{
+    size_t n = strlen(log_buf);
+    va_list ap;
+    int r;
+
+    va_start(ap, fmt);
+    r = vsnprintf(log_buf + n, sizeof(log_buf) - n, fmt, ap);
+    va_end(ap);
+    return r;
+}
 
 /* A fake ECAM (below 4 GB, as the hypervisor's identity map needs): bus
  * b's function at its bdf << 12, absent ones all ones. */
@@ -26,9 +40,36 @@ static bool bus_fake;           /* the common code scans ecam_mem */
 
 static u8 *cs_of(u16 bdf) { return ecam_mem + ((u32)bdf << 12); }
 
+/* BARs and VF BARs that decode (a VF BAR: at 0x184-0x19B, after an
+ * SR-IOV capability at 0x160): their size. */
+struct sized { u16 bdf; u32 reg; u64 size; };
+static struct sized sized[16];
+static u32 n_sized;
+
+/* A write to a BAR or VF BAR register: one that decodes keeps the
+ * address bits its size decodes and its type bits (its upper half: the
+ * bits above 4 GB); the others stay 0. */
+static void bar_reg_write(u16 bdf, u32 off, u32 val)
+{
+    u8 *cs = cs_of(bdf);
+    u32 lo, v = 0;
+
+    for (u32 i = 0; i < n_sized; i++) {
+        memcpy(&lo, cs + sized[i].reg, 4);
+        if (sized[i].bdf == bdf && off == sized[i].reg)
+            v = (val & (u32)~(sized[i].size - 1U) & ~0xFU) | (lo & 0xFU);
+        else if (sized[i].bdf == bdf && off == sized[i].reg + 4U && (lo & 6U) == 4U)
+            v = val & (u32)(~(sized[i].size - 1U) >> 32);
+        else
+            continue;
+        memcpy(cs + off, &v, 4);
+        return;
+    }
+}
+
 /* The common code's configuration access (linked with --wrap). With
  * bus_fake, below 0x100 as mechanism one would, from the bytes the ECAM
- * shows (a BAR reads 0: no size), and 0x100 up through the real code.
+ * shows (BARs: bar_reg_write), and 0x100 up through the real code.
  * Otherwise every bridge forwards (Memory Space, Bus Master). */
 u32 __real_pci_cfg_read(u16 bdf, u32 off, u32 size);
 void __real_pci_cfg_write(u16 bdf, u32 off, u32 size, u32 val);
@@ -51,10 +92,14 @@ void __wrap_pci_cfg_write(u16 bdf, u32 off, u32 size, u32 val)
 {
     if (!bus_fake)
         return;
-    if (off >= 0x100U)
+    if (off >= 0x184U && off < 0x19CU)
+        bar_reg_write(bdf, off, val);
+    else if (off >= 0x100U)
         __real_pci_cfg_write(bdf, off, size, val);
     else if (off < 0x10U || off >= ((cs_of(bdf)[0x0E] & 0x7FU) == 1U ? 0x18U : 0x28U))
         memcpy(cs_of(bdf) + off, &val, size);
+    else
+        bar_reg_write(bdf, off, val);
 }
 
 /* Mechanism one, caught: port I/O faults in user mode, so each in / out
@@ -464,6 +509,140 @@ static void test_ecam(void)
     TEST_ASSERT(x86_pci_ecam_init(mcfg_of(0xFFFFFFFFFFF00000ULL, 0, 0)) == -1);
 }
 
+/* BAR (or VF BAR) register `reg` of `bdf`: `size`, type bits `flags`
+ * (0x4 64-bit, 0x8 prefetchable), at `at` (its upper half: `hi`). */
+static void sized_bar(u16 bdf, u32 reg, u64 size, u32 flags, u32 at, u32 hi)
+{
+    TEST_ASSERT(n_sized < sizeof(sized) / sizeof(sized[0]));
+    sized[n_sized++] = (struct sized){ bdf, reg, size };
+    put32(cs_of(bdf) + reg, at | flags);
+    if ((flags & 4U) != 0U)
+        put32(cs_of(bdf) + reg + 4U, hi);
+}
+
+/* A PF: AER, then SR-IOV at 0x160, TotalVFs `total`. */
+static u8 *pf(u16 bdf, u8 hdr, u16 total)
+{
+    u8 *cs = fn(bdf, 0x0200U, hdr);
+
+    put32(cs + 0x100, 0x16010001U);
+    put32(cs + 0x160, 0x00010010U);
+    put16(cs + 0x16E, total);
+    return cs;
+}
+
+static u32 vf_reg(u16 bdf, u32 b) { u32 v; memcpy(&v, cs_of(bdf) + 0x184 + 4U * b, 4); return v; }
+
+/*
+ * The firmware's layout (SeaBIOS: every BAR and bridge window, no VF
+ * BAR): VF BAR arrays above what each root port's window holds.
+ * 0:8.0's window 0xFE000000-0xFE3FFFFF: 1:0.0 (BAR0 64 KB, BAR3 16 KB;
+ * 8 VFs: VF BAR0 64-bit 16 KB unset, VF BAR3 64-bit 16 KB the firmware
+ * put at 0xFE020000), 1:0.1 (BAR0 4 KB at 0xFE041000), and two bridges
+ * with nothing behind them: 1:1.0, its memory window 0xFE100000-
+ * 0xFE1FFFFF and a 64-bit prefetchable one above 4 GB (0x1FE300000-
+ * 0x1FE3FFFFF), and 1:2.0, only a 64-bit prefetchable window,
+ * 0xFE200000-0xFE2FFFFF (SeaBIOS: in the parent's memory window).
+ * 0:9.0's window 0xFE400000-0xFE4FFFFF: 4:0.0 (BAR0 512 KB, BAR1 4 KB
+ * after it; 8 VFs: VF BAR0 64-bit 16 KB, its upper half junk; VF BAR2
+ * 4 KB; VF BAR3 256 KB: 2 MB in all, too big; VF BAR4 4 KB the firmware
+ * put at 0xFE4FC000, its 32 KB past the window's end).
+ * `more`: functions 0:10.0 up (0:10.0 has 8), past the scan's table.
+ */
+static void vf_board(bool more)
+{
+    const u16 a = PCI_BDF(1, 0, 0), b = PCI_BDF(4, 0, 0);
+    u8 *cs;
+
+    memset(ecam_mem, 0xFF, (size_t)ECAM_BUSES << 20);
+    n_sized = 0;
+    fn(PCI_BDF(0, 0, 0), 0x0600U, 0);
+    put32(port(PCI_BDF(0, 8, 0), PCI_PORT_ROOT, 1, 3) + 0x20, 0xFE30FE00U);
+    put32(port(PCI_BDF(0, 9, 0), PCI_PORT_ROOT, 4, 4) + 0x20, 0xFE40FE40U);
+    cs = port(PCI_BDF(1, 1, 0), PCI_PORT_DOWN, 2, 2);
+    put32(cs + 0x20, 0xFE10FE10U);
+    put32(cs + 0x24, 0xFE31FE31U);
+    put32(cs + 0x28, 1);
+    put32(cs + 0x2C, 1);
+    cs = port(PCI_BDF(1, 2, 0), PCI_PORT_DOWN, 3, 3);
+    put32(cs + 0x20, 0x0000FFF0U);                      /* closed */
+    put32(cs + 0x24, 0xFE21FE21U);
+    pf(a, 0x80, 8);
+    sized_bar(a, 0x10, 0x10000, 0, 0xFE000000U, 0);
+    sized_bar(a, 0x1C, 0x4000, 0, 0xFE010000U, 0);
+    sized_bar(a, 0x184, 0x4000, 0xC, 0, 0);
+    sized_bar(a, 0x190, 0x4000, 0xC, 0xFE020000U, 0);
+    fn(PCI_BDF(1, 0, 1), 0x0200U, 0);
+    sized_bar(PCI_BDF(1, 0, 1), 0x10, 0x1000, 0, 0xFE041000U, 0);
+    pf(b, 0, 8);
+    sized_bar(b, 0x10, 0x80000, 0, 0xFE400000U, 0);
+    sized_bar(b, 0x14, 0x1000, 0, 0xFE480000U, 0);
+    sized_bar(b, 0x184, 0x4000, 0xC, 0, 1);
+    sized_bar(b, 0x18C, 0x1000, 0, 0, 0);
+    sized_bar(b, 0x190, 0x40000, 0, 0, 0);
+    sized_bar(b, 0x194, 0x1000, 0, 0xFE4FC000U, 0);
+    for (u32 d = 10; more && d < 32U; d++)
+        for (u32 f = 0; f < (d == 10U ? 8U : 1U); f++)
+            fn(PCI_BDF(0, d, f), 0x0200U, d == 10U ? 0x80 : 0);
+}
+
+static void test_vf_bars(void)
+{
+    const u16 a = PCI_BDF(1, 0, 0), b = PCI_BDF(4, 0, 0);
+    const struct pci_sriov *sa, *sb;
+
+    bus_fake = true;
+    vf_board(false);
+    TEST_ASSERT(x86_pci_ecam_init(mcfg_of((u64)(uintptr_t)ecam_mem, 0, ECAM_BUSES - 1U)) == 0);
+    pci_scan(false);
+    log_buf[0] = 0;
+    pci_place_vf_bars();
+    sa = pci_sriov_of(a);
+    sb = pci_sriov_of(b);
+    TEST_ASSERT(sa != NULL && sb != NULL && pci_n_pdevs == 8U);
+    if (sa == NULL || sb == NULL)
+        return;
+    /* the firmware's VF BAR3 kept; VF BAR0 above everything: past 1:1.0's
+     * memory window and 1:2.0's prefetchable one (it ends at 0xFE300000);
+     * 1:1.0's prefetchable window is above 4 GB, not in it */
+    TEST_ASSERT(sa->vf_bar[3].base == 0xFE020000U && vf_reg(a, 3) == 0xFE02000CU);
+    TEST_ASSERT(sa->vf_bar[0].base == 0xFE300000U && sa->vf_bar[0].size == 0x4000U &&
+                vf_reg(a, 0) == 0xFE30000CU && vf_reg(a, 1) == 0U);
+    /* 4:0.0: VF BAR3's 2 MB does not fit in 0:9.0's 1 MB and is left
+     * unset; then VF BAR0 (128 KB), VF BAR2 and VF BAR4 (32 KB each; the
+     * firmware's VF BAR4 is not wholly inside, so it is placed again),
+     * largest first, above BAR1 (it ends at 0xFE481000), each aligned to
+     * its size, inside the window; VF BAR0's upper half written 0 */
+    TEST_ASSERT(sb->vf_bar[3].base == 0U && vf_reg(b, 3) == 0U);
+    TEST_ASSERT(sb->vf_bar[0].base == 0xFE484000U && vf_reg(b, 0) == 0xFE48400CU && vf_reg(b, 1) == 0U);
+    TEST_ASSERT(sb->vf_bar[2].base == 0xFE4A4000U && vf_reg(b, 2) == 0xFE4A4000U);
+    TEST_ASSERT(sb->vf_bar[4].base == 0xFE4AC000U && vf_reg(b, 4) == 0xFE4AC000U);
+    /* the PFs' own BARs untouched */
+    TEST_ASSERT(pci_pdevs[2].bar[0].base == 0xFE000000U && pci_pdevs[7].bar[0].base == 0xFE400000U);
+    /* each one logged with its window and what that held before */
+    TEST_ASSERT(strstr(log_buf, "PCI: 1:0.0 VF BAR3 0xfe020000, 8 x 0x4000, in 0:8.0's window "
+                                "0xfe000000-0xfe3fffff used to 0xfe300000: kept\n") != NULL);
+    TEST_ASSERT(strstr(log_buf, "PCI: 1:0.0 VF BAR0 0xfe300000, 8 x 0x4000, in 0:8.0's window "
+                                "0xfe000000-0xfe3fffff used to 0xfe300000: placed\n") != NULL);
+    TEST_ASSERT(strstr(log_buf, "PCI: 4:0.0 VF BAR4 0xfe4ac000, 8 x 0x1000, in 0:9.0's window "
+                                "0xfe400000-0xfe4fffff used to 0xfe481000: placed\n") != NULL);
+    TEST_ASSERT(strstr(log_buf, "PCI: 4:0.0 VF BAR3 (0x200000) does not fit, left unset\n") != NULL);
+
+    /* the scan's table filled: a function left out decodes what the
+     * firmware gave it, so nothing is placed */
+    vf_board(true);
+    pci_scan(false);
+    log_buf[0] = 0;
+    pci_place_vf_bars();
+    TEST_ASSERT(strcmp(log_buf, "PCI: table full: VF BARs not placed\n") == 0);
+    sa = pci_sriov_of(a);
+    TEST_ASSERT(pci_n_pdevs == PCI_PDEV_MAX && sa != NULL && pci_sriov_of(b) != NULL);
+    TEST_ASSERT(sa != NULL && sa->vf_bar[0].base == 0U && vf_reg(a, 0) == 0xCU && vf_reg(b, 0) == 0xCU &&
+                vf_reg(b, 2) == 0U && vf_reg(b, 4) == 0xFE4FC000U);
+    bus_fake = false;
+    pci_n_pdevs = 0;
+}
+
 /* where a VM sees a function (pci_pt_vbdf): on bus 0, at its own slot on
  * the root bus, else at the slot of the bridge right above it, with its
  * own function. */
@@ -499,6 +678,8 @@ int main(void)
     test_switch();
     if (ecam_mem != MAP_FAILED)
         test_ecam();
+    if (ecam_mem != MAP_FAILED)
+        test_vf_bars();
     printf("x86_pci %s (%d assertions)\n", tests_failed ? "FAIL" : "PASS", tests_run);
     return tests_failed != 0;
 }
