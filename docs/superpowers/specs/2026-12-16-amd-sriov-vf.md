@@ -122,3 +122,34 @@ host 测试（RED 918f2e9f，最终 test 957c46c5）；`test-x86-dm` 中 igb 的
     - 见[报告](../../reports/2026-12-20-x86-vf-bars.md)。gate 镜像不变。
 - 第 2 轮 delta 审查 PASS。接受 2 个存活变异作为测试缺口：`full = false` 重置；可预取窗口上限的高 32 位。
 - 第 3–5 片未做。
+
+## 第 3 片：x86 上的 PF 持有者
+
+RED（test 162695c8）的设计，本片采纳：
+
+- 模式：复用既有的 cfg_port 分派，抽成 `cfg_access`；访客 ECAM handler 是它的第二个入口（Adapter），对应 arm64
+  `ecam_access`。不引入新的函数表。
+- 访客 ECAM 窗口：0xBFF00000，1 MB，只含 bus 0，在 VM1 RAM 之外、PCI0 窗口正下方；NPT 不映射，走 MMIO 分派。
+  MCFG 放在 DSDT 之后并 16 字节对齐，XSDT 由 2 项变 3 项；e820 加一项 type 2 保留（Linux 在无 DMI 时要求 MCFG 窗口
+  被 E820 保留覆盖，否则 "not using ECAM"）。窗口不对齐、低于 RAM 顶、越入 PCI0 窗口或无 PCI0 时拒绝（-2）。
+- 优先级：自有 vdev > watchdog 槽位（0:1e.0，只回应 0x100 以下；命中它就不查 VF）> VF 桩（只读，写丢弃）。两者只在 PF 位于
+  0:9.0 且 VF 至少 21 个时才会落到同一槽位。ECAM 中无人回应的槽读全 1、写丢弃
+  （没有 DM 接收）；0xCF8 上无人回应仍返回 -1 转交 DM。
+- 静态表点名 VF 返回 `PCI_PT_EVF`，与 arm64 一致；运行期分配 VF 也返回 `PCI_PT_EVF`（第 2 轮审查加上），直到第 4 片经 `pci_vf_lend` 借出。
+- **决定：用构建开关 `X86_PF_HOLDER` 让 VM1 的静态表点名 igb 2:0.0，只给 `test-x86-dm` 使用**（构建目录
+  `$(X86_BUILD_DIR)-pf`）。不采用“运行时设备不存在就跳过”：那会让 `pci_pt_check` 悄悄接受点名了不存在设备的静态表，
+  破坏其静态契约（今天 ENODEV 拒绝该 VM），板表笔误也会被放过。
+- 门禁证据不换内核：VM1 内 lspci 见 igb，config 大小 4096，0x100 处为指向 0x160 的扩展头、0x160 处为 SR-IOV，TotalVFs 8，VF BAR 与启动日志一致；
+  经 sysfs config 写 NumVFs/Control 打开、再关闭 VF Enable，读回来自设备本身（经 `pci_sriov_ctl`）。
+
+## 第 3 片结果
+
+- RED `162695c8`。第 1 轮 feat `20de792e`、test `15e1890d`：审查 PASS，1 个 minor 和几个 nit，第 2 轮全部采纳。
+    - minor：运行期可以分配没借出的 VF → 一律拒绝（`PCI_PT_EVF`）。
+    - nit：分派顺序的措辞；门禁加 rescan 看到 VF 桩；`vm_configs.c` 的注释；第 4 片要注意 `ext_write` 忽略 VM1 写的 VF BAR 地址。
+- 第 1 轮门禁跑完验收 6 项后停下，由第 2 轮取代。
+- 最终 feat `fb08d1e6`、test `95624476`：只有 feat 的 host-test、验收 6 项、关卡② 8 项全部通过。
+    - VM1 在 00:09.0 看到 igb：经 MCFG 的 ECAM 读到 config 4096、0x160 处的 SR-IOV、8 个 VF；VF Enable 打开后 rescan 找到 00:19.0、00:1a.0 的 VF 桩，关掉后读全 1。
+    - x86 initramfs `c0296961` → `ee7be213`，只换 `bin/hyper-dm`（`7e1f3df5` → `0767fc78`）。
+    - 见[报告](../../reports/2026-12-20-x86-pf-holder.md)。
+- 第 4–5 片未做。
