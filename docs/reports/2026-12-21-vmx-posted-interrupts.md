@@ -274,7 +274,7 @@ head 9ac873f6 make host-test rc=0 time=8s [local NOT-ON-D]
 
 - **每次进入都镜像整页**。
 - **Linux 下没有出现过 `0x2c`**（APIC-access 退出）。
-- **fallback 路径没有门禁覆盖**：posted interrupt 关、VID 关、apicv 关这几条都没有。
+- ~~**fallback 路径没有门禁覆盖**：posted interrupt 关、VID 关、apicv 关这几条都没有。~~ 已解决，见 [spec 的“切片 4 结果”](../superpowers/specs/2026-12-21-vmx-apicv.md)（按需运行，不在关卡② 固定集合里）。
 - **不支持 x2APIC 虚拟化**。
 - **CMCI 的 LVT 没有建模**。
 - **PIR 用 32 位原子操作**（`ponytail:`）：SDM 8.1.2.2 要求一个信号量只用一种宽度访问，而 CPU 自己访问 PIR 的宽度没有写明。若真机上丢向量，改成 `u64 pir[4]`。

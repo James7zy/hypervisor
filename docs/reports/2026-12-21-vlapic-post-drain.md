@@ -204,7 +204,7 @@ head e67f7cde make X86=vmx test-x86-dm rc=0 time=231s [D-ok on-D-s0]
 
 - **每次进入都镜像整页**。
 - **Linux 下没有出现过 `0x2c`**（APIC-access 退出）。
-- **fallback 路径没有门禁覆盖**。
+- ~~**fallback 路径没有门禁覆盖**。~~ 已解决，见 [spec 的“切片 4 结果”](../superpowers/specs/2026-12-21-vmx-apicv.md)（按需运行，不在关卡② 固定集合里）。
 - **不支持 x2APIC 虚拟化**。
 - **CMCI 的 LVT 没有建模**。
 - **远端读顺序的变异只在真正并行时抓得到**：16 核约一半，2 核从来抓不到。

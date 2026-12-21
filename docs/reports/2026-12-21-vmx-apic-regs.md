@@ -174,7 +174,7 @@ x86: VMX on: EPT, unrestricted guest, TPR shadow, VPID, APIC-register virtualiza
 
 - **每次进入都镜像整页**（`ponytail:`，约 50 个 dword）：切片 2 有了回写之后改成只在模型变化时复制。
 - **Linux 下没有出现 `0x2c`**（APIC-access 退出）：读 CCR 等路径只有 host 测试。
-- **fallback 路径没有门禁覆盖**。
+- ~~**fallback 路径没有门禁覆盖**。~~ 已解决，见 [spec 的“切片 4 结果”](../superpowers/specs/2026-12-21-vmx-apicv.md)（按需运行，不在关卡② 固定集合里）。
 - **不支持 x2APIC 虚拟化**：门禁 guest 不用 x2APIC。
 - **CMCI 的 LVT（0x2F0）没有建模**：审查方不确定它是否可读虚拟化。
 - **SDM 关于 ICR 高位写的描述没有对照原文核实**。

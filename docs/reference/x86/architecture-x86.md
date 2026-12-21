@@ -706,6 +706,7 @@ SVM 的 VMCB 就是普通内存，所以没有问题。VMX 不能直接用 VMREA
 > 那时 EOI-exit 位图已按 TMR 写好。进入时 `vlapic_pi_drain` 先清 ON 再 drain，IF 关到 VM entry；外部中断退出时向量取自
 > exit interruption info，直接调 `x86_irq`（0xF1 在 host 里只计数并 EOI）。每次 S5 关机打印每 pCPU 的 kick / tick / 通知计数
 > （[报告](../../reports/2026-12-21-vmx-posted-interrupts.md)）。
+> 降级路径（切片 4）：`make X86=vmx test-x86-linux X86_VMX_OFF=posted-intr|apicv-vid|apicv-register|flexpriority` 给 QEMU 的 `-cpu` 关掉对应能力，门禁按关掉的层精确核对 `VMX on:` 行、退出码与 IPI 行；按需运行，不在关卡② 固定集合里。
 >
 > **2026-12-04 修订（H-280）**：VMX 上两个静态 Linux VM 到 shell（`make test-x86-linux X86=vmx`，嵌套 KVM，只跑静态部分）。
 > common 多一个出口 `x86_exit_ud`：VMX 拦 #UD，guest 的 VMMCALL（镜像里的 hypercall 指令）按 hypercall 处理，其他 #UD 注回；
