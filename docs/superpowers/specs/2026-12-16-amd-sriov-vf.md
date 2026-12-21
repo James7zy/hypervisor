@@ -200,7 +200,7 @@ RED（test 6deb66b5）的设计，本片采纳：
   `--pt 0x282` 把 VF 1 借给实时 VM2；VM2 加载 igbvf，carrier=1（需要经 mailbox 得到 PF 应答），3 个 MSI-X 向量都有中断；
   VM2 ping VM1 的 PF；借出期间 VM1 读该 VF 为全 1；VM2 销毁时 quiesce、归还；VM1 `sriov_numvfs=0`、`rmmod igb`，内核日志
   无 WARNING/BUG。原始写入的 `vm1_pf`/`vf_round` 保留：它们覆盖驱动永远不会走的拒绝路径。
-- vmx 本片不跑驱动轮（Intel 列另行）。
+- vmx 本片不跑驱动轮（Intel 列另行，已在下面的“Intel 列：VT-d 下的驱动轮”补上）。
 - 验收：先用候选镜像（不换 pin）在 D 上跑 test-x86-dm svm 3 次 + test-x86-linux svm/vmx，全部通过后再按换镜像流程安装、
   重新 pin，然后跑完整门禁。
 
@@ -228,10 +228,48 @@ RED（test 6deb66b5）的设计，本片采纳：
 | 5 | 真实 igb / igbvf 驱动下的门禁轮（svm） | [x86-sriov-gate](../../reports/2026-12-21-x86-sriov-gate.md) |
 
 带下去的已知缺口：
-- Intel / VT-d 的驱动轮（Intel 列）；
+- ~~Intel / VT-d 的驱动轮（Intel 列）；~~ 已解决，见下面的“Intel 列结果”；
 - 一个 VM 拿同一 PF 的两个 VF（同槽第二个 VF 被拒）；
 - PF BAR 的信任（借出期间持有者仍能经 PF 的 BAR 干扰 VF）；
 - VF BAR 只放进内存窗口；
 - 根总线上的 PF 不放置 VF BAR；
 - 访客 MCFG 只含 bus 0；
 - `check-commit-message` 不接受 `[build]` 领域。
+
+## Intel 列：VT-d 下的驱动轮
+
+RED（test 866f3653）的设计，本片采纳：
+
+- `sriov_round` 在 `--vmx`（q35 + intel-iommu）下原样运行：去掉“svm only”跳过，日志里的 IOMMU 名按后端写（AMD-Vi / VT-d）。
+  PF 2:0.0（VM1 静态持有）与借给 VM2 的 VF 1 2:10.2 经 VT-d 上下文表项做 DMA，MSI-X 经按源 ID 校验的 IRTE。
+- 镜像与断言和 svm 相同。VM2 没有 vIOMMU，所以它的 MSI-X 行仍是 `PCI-MSIX-`。
+- 两个后端都新增一条断言：驱动轮期间 hypervisor 日志里没有 IOMMU 拦截的报告。`IOMMU_BLOCKED` 一张模式表覆盖两种 IOMMU：`dma`（`IOMMU: DMA blocked`，两个后端的 `iommu_fault`）、`intr`（`VT-d: interrupt blocked`）、`event`（AMD-Vi 非缺页事件）、`ovf`（`VT-d: fault records overflowed` 或 `AMD-Vi: event log overflowed`，每次运行只打一次）。QEMU 的 AMD-Vi 不记录 DMA 故障（ADR-0043），所以 svm 上 `dma` 恒空，只有 `event` 有意义。
+- 预算守卫代替原先“只打印前 8 条”的上限说明：驱动轮开始时先断言 `iommu_budget_ok`，即之前的日志里每一类都少于
+  `IOMMU_LOUD = 8` 条（与 `IOMMU_FAULT_LOUD` 相同：每类先打 8 条，之后每 1024 条打 1 条），且没有溢出通知；否则驱动轮期间
+  “没有拦截”就证明不了什么。
+- 预期不改 hypervisor 和 DM。验收：D 上 `test-x86-dm` vmx 连跑 3 次，再跑关卡②。
+
+## Intel 列结果
+
+- test `9125450f`（RED `866f3653` amend 而来）。hypervisor、DM、镜像都不变。
+- 第 1 轮（`866f3653`）：验收 4 项全部通过（`test-x86-dm` vmx ×3、svm），之后按计划停下。
+- 第 2 轮（`9125450f`）：验收 6 项、关卡② 8 项，共 14 项全部通过。
+- `sriov_round` 的数字：
+
+| 运行 | /init | 中断 |
+|---|---|---|
+| vmx #1 | 3 s | 34 |
+| vmx #2 | 5 s | 32 |
+| vmx #3 | 3 s | 34 |
+| vmx，关卡② | 5 s | 28 |
+| svm（验收 / 关卡②） | 8 s | 32 / 31 |
+
+- 驱动轮开始前的预算：
+    - vmx：`dma` 3 条，都是有意的 edu 探测（dev 0x30 两条、dev 0x100 一条），`intr` 0，溢出 0；
+    - svm：0。
+  - 驱动轮期间两个后端都是 0。
+- 计数：
+    - `test-x86-dm` 的 unhandled 都是 0：vmx 用户态 io_req 6215–6226、raised 49–53、vhost 那次 io_req 3955–3959；svm 6270 / 6276、raised 64 / 68、vhost 4002 / 4006；
+    - xlin：svm `2323 / 2462`，vmx `2309 / 2450`（unhandled 1，与以前相同）。
+- `make test` ALL PASS；`test-x86` 两个后端各 11 项全部通过。
+- 见[报告](../../reports/2026-12-21-vtd-sriov-drivers.md)。至此 HV-065 的 Intel 列完成，ARM、AMD、Intel 三列全部完成。
