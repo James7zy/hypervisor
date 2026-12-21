@@ -131,7 +131,7 @@ behind a root port: real-time VM2 --pt 0x100 (edu at 1:0.0, port 0:8.0), /init i
 ## 已知缺口
 
 - **多跳路径只有 host 测试**：QEMU 的 DMAR 不会给出多跳路径，gate 覆盖不到。
-- **交换机后面的功能在 x86 上仍一律拒绝**：x86 读不到 ACS（没有 ECAM），见 [AMD 列](2026-12-16-amd-bridge-pt.md)。
+- ~~**交换机后面的功能在 x86 上仍一律拒绝**：x86 读不到 ACS（没有 ECAM），见 [AMD 列](2026-12-16-amd-bridge-pt.md)。~~ 已解决，见 [ECAM 报告](2026-12-16-x86-ecam.md)：每个下行端口都有 ACS 时可以直通（只有 host 测试）。
 - **真实 Intel 硬件没有验证**（HV-275）。
 - **只支持一个 DRHD**，与 [HV-028/Intel spec](../superpowers/specs/2026-12-04-hv028-intel-design.md) 相同。
 - **`left out` 日志里的总线号没有被测到**（delta 审查的 nit）：停下的用例都在 bus 0。只影响日志文字。

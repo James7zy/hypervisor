@@ -79,6 +79,9 @@ sequenceDiagram
   > 拒绝，不按组分配（shortcut，等 x86 板子把设备放在交换机后面再做）。x86 的扫描读不到 ACS（`pci_scan(false)`，CF8 够不到扩展配置空间），
   > 所以今天任何交换机后面的功能都被拒绝；要支持带 ACS 的交换机先要有 ECAM。root port 直接下挂的功能可以直通。见
   > [报告](../reports/2026-12-16-amd-bridge-pt.md)。
+  > **2026-12-20 修订（x86 ECAM）**：x86 经 MCFG 的 ECAM 读到扩展配置空间，扫描像 arm64 一样打开并记下下行端口的 ACS。
+  > 每个下行端口都有 ACS 的交换机后面的功能自己单独成组，可以直通；有一个下行端口缺 ACS 时仍拒绝，x86 仍不按组分配。
+  > 只有 host 测试（QEMU 9.2 的下行端口没有 ACS）。见 [报告](../reports/2026-12-16-x86-ecam.md)。
 - 表 8 项、线性扫描，与 `ptdev` 相同的取舍；一块板直通的设备多了再按请求方编号索引。
 - 不启用 ATS / PRI / PASID：设备不自带地址缓存，所以不需要设备侧 IOTLB 失效（AMD-Vi 的 `INVALIDATE_IOTLB_PAGES`）。以后启用 ATS 时，
   `unmap_all` 与 `detach` 要加上它。

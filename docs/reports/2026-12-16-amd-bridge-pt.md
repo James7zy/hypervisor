@@ -23,7 +23,7 @@
     - **可见性限制**（审查 minor）：单独一个非 0 号功能会被 Linux 的扫描跳过（槽位的 0 号功能不存在）；多功能的 root port 下面的功能都映射到槽位的 .0，所以每个 VM 只能拿其中一个。
 - **x86 `pt_one`**：先 `pci_pt_upstream_ok`，再要求 `pci_pt_group` 的 lo == hi（自己单独成组），否则 `ETOPO`。
     - **交换机一律拒绝**（第 1 轮审查的 major）：没有 ACS 的交换机下，同组的兄弟可以点对点 DMA，绕过 AMD-Vi。arm64 按组整体分配（`iommu_assign_group`）；x86 这里直接拒绝（shortcut，等 x86 板子真把设备放在交换机后面时再做组分配）。
-    - **x86 今天记不到 ACS**（第 2 轮审查）：`pci_scan(false)` 不读扩展能力，CF8 也够不到扩展配置空间，所以任何交换机后面的功能今天都会被拒绝。要支持带 ACS 的交换机，先要有 ECAM。
+    - **x86 今天记不到 ACS**（第 2 轮审查；ECAM 之后已解决，见 [ECAM 报告](2026-12-16-x86-ecam.md)）：`pci_scan(false)` 不读扩展能力，CF8 也够不到扩展配置空间，所以任何交换机后面的功能今天都会被拒绝。要支持带 ACS 的交换机，先要有 ECAM。
 - **`vm_x86.c`**：
     - 每次分配记一个 vBDF；与已分配的 vBDF 冲突时拒绝，VM 有 vwdt 时 i6300ESB 的槽位也拒绝；
     - `cfg_port` 按 vBDF 匹配；
@@ -134,7 +134,7 @@ head 05ee8ae5 make X86=vmx test-x86-dm rc=0 time=82s [D-ok on-D-s0]
 
 ## 已知缺口
 
-- **交换机后面的功能一律拒绝**：x86 记不到 ACS（没有 ECAM，CF8 够不到扩展能力），也不做组分配。
+- **交换机后面的功能一律拒绝**：~~x86 记不到 ACS（没有 ECAM，CF8 够不到扩展能力）~~ 已解决，见 [ECAM 报告](2026-12-16-x86-ecam.md)：每个下行端口都有 ACS 时可以直通。仍不做组分配。
 - **只用 MSI**：桥后功能的 INTx（IOAPIC swizzle）没有做。
 - **root port 的 Bus Master 不由 hypervisor 打开**（shortcut）。
 - ~~**VT-d 下的桥后直通没有测试**（下一片）。~~ 已解决，见 [VT-d 报告](2026-12-16-vtd-bridge-pt.md)。

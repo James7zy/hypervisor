@@ -1,0 +1,89 @@
+# AMD：SR-IOV VF 直通（HV-065 AMD 列）
+
+关联：HV-065（Jira HV-290），ARM 列见 [arm-sriov-vf](2026-12-10-arm-sriov-vf.md)，
+决策见 [hv064-sriov-decision](2026-12-09-hv064-sriov-decision.md)。前置：HV-064 x86 两列（develop 89f8aacf）。
+
+## 审计结论（2026-12-16，develop 89f8aacf）
+
+- **x86 的 Service VM 同样看不到 PCI。** VM0 以 `pci=off` 启动（x86_boot.h:52），不注册 0xCF8 处理
+  （vm_x86.c:448-451），未认领的端口读全 1（vmexit.c:251-255），NPT 只映射它的 RAM 与 io_req 页
+  （svm.c:183-200）。所以 PCI 在 x86 上也归 hypervisor 所有，**沿用 ARM 模型**：PF 经 pci_vdev 直通给一个
+  VM（持有者），VF 从持有者借给 VM2（`pci_vf_lend`）。ACRN 的做法（Service VM 原生驱动 PF、hypervisor
+  截获 VF Enable，见 ../acrn-hypervisor/hypervisor/dm/vpci/vsriov.c）要先给 Service VM 做完整 vPCI，放弃。
+- **障碍：x86 配置空间只有机制一（CF8），到不了 0x100 以上**，SR-IOV 与 ACS 都在扩展空间。今天
+  `scan_sriov`、`acs_on` 被 `numbering` 门控（common pci.c:194-197），x86 从不走到。
+- 公共代码（`ext_cap`、`scan_sriov`、`pci_sriov_ctl`、pci_vdev 的 PF 视图与 VF 桩、`pci_vf_lend`、
+  MSI-X 截获）在扩展空间可达后可直接用；`pci_place_bars` 的 VF 放置只适用于 hypervisor 编号的树。
+- SeaBIOS 不分配 VF BAR（pciinit.c 无 SR-IOV 代码），须由 hypervisor 在固件布局下放置。
+- 持有者的 Linux 只经 MMCONFIG 访问 0x100 以上，所以持有者需要 MCFG + E820 保留 + 访客 ECAM 处理。
+
+## 设计模式
+
+- MCFG 解析沿用既有的“纯函数表解析 + host 测试”形态（`vtd_tbl.c`、`amdvi_tbl`），不新造结构。
+- 配置访问按偏移选机制（< 0x100 走 CF8，≥ 0x100 走 ECAM），在 `pci_cfg_read/write` 内部一处分支；
+  不引入函数指针表（只有一种平台、两条路径，Strategy 是多余的间接层）。
+- 访客 ECAM 处理与 cfg_port 共用同一个分发（既有 Template 形态），VF 桩回退同 arm64 `ecam_access`。
+
+## 切片
+
+| # | 内容 | 证据 |
+|---|---|---|
+| 1 | **hypervisor ECAM**：MCFG 解析；`pci_cfg_read/write` 把 ≥ 0x100 送 ECAM、< 0x100 仍走 CF8，无 MCFG 时扩展读返回全 1、写丢弃；把 `numbering` 门控换成“扩展空间可达”，x86 跑 `scan_sriov`（记录 PF、关 VF）与 `acs_on`。 | host：MCFG 解析、路由、ACS 接受/拒绝；q35 门禁日志 ECAM 行与 igb `SR-IOV, 8 VFs` 行；`pc` 门禁不变。 |
+| 2 | **固件布局下放置 VF BAR**：VF BAR 为 0 的 PF，把各 VF BAR 阵列放在父桥内存窗口已用部分之上、4 GB 以下。 | host 测试；q35 启动日志。 |
+| 3 | **x86 的 PF 持有者**：静态 VM 的访客 MCFG + E820 保留；访客 ECAM MMIO 处理；VF 桩回退；VM1 经构建开关的静态表持有 igb PF。 | host 测试；手工 QEMU。 |
+| 4 | **借 VF 给 VM2**：assign/release 走 `pci_vf_lend`，`pt_one` 拒绝静态表点名 VF（`PCI_PT_EVF`），VF 的 vBDF 用功能 0。 | host 测试；手工 QEMU。 |
+| 5 | **门禁**：x86 门禁内核加 PCI_IOV/ETHERNET/IGB=m/IGBVF=m（换镜像）；test-x86-dm 增加 svm 下的 SR-IOV 轮。Intel 列另行。 | 连跑 3 次。 |
+
+## 第 1 片：hypervisor ECAM
+
+### 做
+
+1. MCFG 解析（新的纯函数，放 `arch/x86/common`）：36 字节头 + 8 字节保留 + 16 字节条目
+   （u64 base、u16 segment、u8 start bus、u8 end bus）；只取 segment 0；畸形表拒绝。
+2. `pci_cfg_read/write`：偏移 < 0x100 仍走 CF8，与今天逐位相同；≥ 0x100 且有 ECAM、bus 在范围内则读写
+   ECAM；否则读返回全 1、写丢弃（今天是静默别名到 `off & 0xFC`，是潜在错误）。
+3. 窗口在 4 GB 以下时用既有的 4 GB 恒等映射（mmu.c:5-8）；在 4 GB 及以上则不用 ECAM（`shortcut:`，
+   有板子需要时再映射）。
+4. 把 `scan_sriov`、`acs_on` 的 `numbering` 门控换成“扩展空间可达”（arm64 恒真；x86 找到 ECAM）。
+   `pci_place_bars` 的 VF 放置仍只在 `numbering` 下。
+5. 启动日志打印 ECAM 基址与总线范围（或“无 MCFG”）。
+6. 门禁：q35 直通机器在 `pcie-root-port` rp9 后加一块 igb，只用于证明扩展空间可读：日志出现
+   `SR-IOV, 8 VFs` 一行（VF 关闭、不分给任何 VM）。
+
+### 不做
+
+VF BAR 放置、PF 持有、VF 借出（后续切片）；4 GB 以上的 ECAM；多 segment。
+
+### 验收
+
+1. host-test；`make test-x86`（`pc`，无 MCFG）不回退。
+2. `test-x86-dm`、`test-x86-linux` 在 svm/vmx 下出现 ECAM 行与 igb SR-IOV 行，其余计数不变。
+3. 关卡② 8 项。
+
+## RED 之后补定
+
+RED（test 4e4889f6，重建后为 160f2fc7）：
+
+- 日志格式：`x86: PCI ECAM at 0x%lx, buses %u-%u`（可用）、`x86: PCI ECAM: none (no MCFG), configuration space below 0x100 only`（pc）、
+  `x86: PCI ECAM: MCFG not usable, ...`（表坏或无 segment 0 项）、`x86: PCI ECAM at 0x%lx: past 4 GB, not used`；
+  SR-IOV 沿用通用的 `PCI: %x:%x.%u SR-IOV, %u VFs`。
+- 只用 segment 0 的第一个合法 MCFG 项，窗口须整段落在 4 GB 恒等映射内（shortcut：超出则不用，需要时再为 ECAM 建映射）。
+- 0x100 以下始终走 CF8，与改动前逐位一致；0x100 及以上只走 ECAM，总线不在窗口内或无 ECAM 时读全 1、写丢弃，
+  绝不回落到 CF8（CF8 只有 8 位寄存器号，会别名到 0x00–0xFF）。
+- 通用 pci.c 去掉 `numbering` 门控，`scan_sriov`/`acs_on` 在 x86 上无 ECAM 时靠全 1 读自然得空，arm64 行为不变。
+- q35 PT 机器加 `rp9`（0:9.0，总线 2）+ igb，共 11 个功能（VT-d 下 10 个），未超 PCI_PDEV_MAX 32；既有 BDF/vBDF 不移位，
+  igb 不分给任何 VM。
+- Service VM 与访客的 NPT/EPT 都不映射 0xB0000000（见审计），ECAM 不会被 VM 直接触到。
+
+## 第 1 片结果
+
+- RED `4e4889f6`（重建后 `160f2fc7`）。第 1 轮 feat `bca9a580`、test `160f2fc7`：
+    - 审查 PASS，2 个 minor：4 GB 检查会溢出，基址 0、不对齐的窗口也被接受；UC 的前提没写出来。
+    - 另有 nit：偏移 ≥ 0x1000 没有拒绝；4 个存活变异。
+    - 以上都在第 2 轮修掉；RED 的 8 个变异全部被抓到。
+- 第 1 轮门禁跑过 3 项后开发暂停，被第 2 轮取代。
+- 最终 feat `538d9dbe`、test `a8b776c4`（rebase 到 develop `04ede5d7`）：只有 feat 的 host-test、验收 4 项、关卡② 8 项全部通过。
+    - q35 打印 `x86: PCI ECAM at 0xb0000000, buses 0-255` 与 `PCI: 2:0.0 SR-IOV, 8 VFs`，`pc` 打印 `none (no MCFG)`。
+    - 两个 edu 的 BAR0 因 igb 占用窗口各下移 2 MB。
+    - 见[报告](../../reports/2026-12-16-x86-ecam.md)。gate 镜像不变。
+- 每个下行端口都有 ACS 的交换机后面的功能，x86 现在接受，只有 host 测试。第 2–5 片未做。
