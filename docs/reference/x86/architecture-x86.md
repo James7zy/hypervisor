@@ -686,6 +686,12 @@ SVM 的 VMCB 就是普通内存，所以没有问题。VMX 不能直接用 VMREA
 > （`vlapic_tpr_threshold`），退出后读回；没有就拦 CR8 并模拟。外部中断退出仍是 `sti; nop; cli`。接缝表不变
 > （[HV-042/Intel spec](../../superpowers/specs/2026-12-04-hv042-intel-design.md)）。
 >
+> **2026-12-21 修订（VMX APIC 寄存器虚拟化）**：CPU 允许 APIC-access 与 APIC-register virtualization 且有 TPR shadow 时，VMX 打开这两项（`VMX on:` 行
+> 加 `APIC-register virtualization`）。一张全局的 APIC-access 页由所有 VMCS 共用，每个 VM 的 EPT 把 `VLAPIC_GPA` 映射到它；`x86_gpa2hpa` 拒绝这个 GPA。
+> 每 vCPU 的 virtual-APIC 页是 `vlapic` 模型的镜像（Adapter：`vapic_mirror` 在进入前写入，`vapic_sync` 在退出后把 TPR 与 ICR 高位写回），
+> 可虚拟化的读不再退出；写走 APIC-write 退出（56）进 `vlapic_write`；读 CCR 这类访问走 APIC-access 退出（44）与 `x86_exit_mmio`。
+> 缺这项能力，或 UNMAP 删掉了映射时，退回原来的 EPT violation 路径（[报告](../../reports/2026-12-21-vmx-apic-regs.md)）。
+>
 > **2026-12-04 修订（H-280）**：VMX 上两个静态 Linux VM 到 shell（`make test-x86-linux X86=vmx`，嵌套 KVM，只跑静态部分）。
 > common 多一个出口 `x86_exit_ud`：VMX 拦 #UD，guest 的 VMMCALL（镜像里的 hypercall 指令）按 hypercall 处理，其他 #UD 注回；
 > 故障类退出没有指令长度，后端给 VMMCALL 的 3 字节。MOV 到 CR0 / CR4 的固定位改为模拟（`vmx_regs.c` 的 `vmx_mov_cr`，含
