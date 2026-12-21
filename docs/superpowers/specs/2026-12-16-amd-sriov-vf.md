@@ -186,3 +186,52 @@ RED（test 057f2ac3）的设计，本片采纳：
 - 门禁里 VM2 在 00:09.0 看到 VF 2:10.0（8086:10ca），BAR0 `0xfe244000`（GPA = HPA），VTSTATUS `0x00000000`。
     - 借出期间 VM1 关不掉 VF Enable；VM2 销毁后 VF 归还，延后的关闭生效。
 - DM 与镜像不变。见[报告](../../reports/2026-12-21-x86-vf-lend.md)。第 5 片未做。
+
+## 第 5 片：真实驱动下的 SR-IOV 门禁
+
+RED（test 6deb66b5）的设计，本片采纳：
+
+- **决定：一个 x86 门禁内核**（不像 arm64 那样另起一个 PCI_IOV 内核——arm64 现在也只用一个）。x86-linux.config 打开
+  `PCI_IOV ETHERNET NET_VENDOR_INTEL`，`IGB=m IGBVF=m`；x86_64_defconfig 默认开启的各网卡驱动全部 `=n`。ETHERNET 当初
+  关闭是因为内建 E1000E 会抢在门禁的 e1000e_msix.ko 之前绑定直通给 VM2 的 e1000e（2026-12-16 x86 gate kernel net 报告），
+  这个理由仍成立，所以内建网卡驱动继续关闭。i2c-algo-bit/igb/igbvf 三个模块放进内外两层 initramfs 的 /lib；平铺的 /lib
+  不会自动加载它们。DM 不变（0767fc78）。代价：内核重建、六个树外模块重建、两行 pin 都变。
+- 门禁 `sriov_round`（svm，接在 `vf_round` 之后）：VM1 加载 igb、链路起来后 `sriov_numvfs=2`（autoprobe 0）；DM 以
+  `--pt 0x282` 把 VF 1 借给实时 VM2；VM2 加载 igbvf，carrier=1（需要经 mailbox 得到 PF 应答），3 个 MSI-X 向量都有中断；
+  VM2 ping VM1 的 PF；借出期间 VM1 读该 VF 为全 1；VM2 销毁时 quiesce、归还；VM1 `sriov_numvfs=0`、`rmmod igb`，内核日志
+  无 WARNING/BUG。原始写入的 `vm1_pf`/`vf_round` 保留：它们覆盖驱动永远不会走的拒绝路径。
+- vmx 本片不跑驱动轮（Intel 列另行）。
+- 验收：先用候选镜像（不换 pin）在 D 上跑 test-x86-dm svm 3 次 + test-x86-linux svm/vmx，全部通过后再按换镜像流程安装、
+  重新 pin，然后跑完整门禁。
+
+## 第 5 片结果
+
+- RED `6deb66b5`：用候选镜像（命令行覆盖、不换 pin）在 D 上试跑 6 项，全部通过。之后按换镜像流程安装、重新 pin，测试提交 amend 成 `5585ceae`。
+- 决定：pin 记录试跑过的那份字节（bzImage `9372e9dd`、initramfs `b1aac552`）。重新构建因构建路径与时间戳会得到不同的 bzImage，`.config` 与模块相同。
+- 关卡②（`5585ceae`，pin 住的镜像）：验收 6 项、关卡② 8 项全部通过。`sriov_round` 在 4 次 svm 运行里都通过，中断数 32 / 32 / 31 / 31。
+- 审查 PASS，只有 nit，不修：
+    - VM2 的 igbvf dmesg 没查 WARNING；
+    - VM1 里留着 autoprobe 0 与 i2c-algo-bit；
+    - `vf_round` 的 VTSTATUS 读取与驱动轮重复。
+- 见[报告](../../reports/2026-12-21-x86-sriov-gate.md)。没有 hypervisor 或 DM 改动。
+
+## AMD 列收尾
+
+5 片交付的内容：
+
+| 片 | 交付 | 报告 |
+|---|---|---|
+| 1 | hypervisor 经 MCFG 的 ECAM 访问扩展配置空间；x86 记录 SR-IOV PF、打开 ACS | [x86-ecam](../../reports/2026-12-16-x86-ecam.md) |
+| 2 | 在固件布局下放置 VF BAR 阵列 | [x86-vf-bars](../../reports/2026-12-20-x86-vf-bars.md) |
+| 3 | 静态 VM1 经访客 ECAM 窗口（MCFG + E820）持有 igb PF | [x86-pf-holder](../../reports/2026-12-20-x86-pf-holder.md) |
+| 4 | 把 VF 借给 DM 拉起的 VM2 并归还（复用 arm64 的借出路径） | [x86-vf-lend](../../reports/2026-12-21-x86-vf-lend.md) |
+| 5 | 真实 igb / igbvf 驱动下的门禁轮（svm） | [x86-sriov-gate](../../reports/2026-12-21-x86-sriov-gate.md) |
+
+带下去的已知缺口：
+- Intel / VT-d 的驱动轮（Intel 列）；
+- 一个 VM 拿同一 PF 的两个 VF（同槽第二个 VF 被拒）；
+- PF BAR 的信任（借出期间持有者仍能经 PF 的 BAR 干扰 VF）；
+- VF BAR 只放进内存窗口；
+- 根总线上的 PF 不放置 VF BAR；
+- 访客 MCFG 只含 bus 0；
+- `check-commit-message` 不接受 `[build]` 领域。
