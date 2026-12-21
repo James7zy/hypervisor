@@ -153,3 +153,36 @@ RED（test 162695c8）的设计，本片采纳：
     - x86 initramfs `c0296961` → `ee7be213`，只换 `bin/hyper-dm`（`7e1f3df5` → `0767fc78`）。
     - 见[报告](../../reports/2026-12-20-x86-pf-holder.md)。
 - 第 4–5 片未做。
+
+## 第 4 片：把 VF 借给 VM2
+
+RED（test 057f2ac3）的设计，本片采纳：
+
+- 模式：复用 arm64 的借出路径。公共原语 `pci_vf_lend` 记录所有权（`s->lent`），借出期间的 VF Enable 关闭经 `off_due`
+  延后。x86 的 `vm_arch_dev_assign` / `vm_arch_dev_deassign` 和新增的 `x86_vm_pt_release` 是它的第二个调用方，与 arm64
+  `pt_pci_dev_assign` / `pt_pci_dev_deassign` / `pt_pci_vm_release` 一一对应。不新增函数表或抽象；不搬 arm64 `guest_bdf`
+  的换槽逻辑。
+- VF 的 vBDF 取根端口槽位的功能 0（Linux 不探测缺少功能 0 的槽位，VF 也没有 INTx）。同一槽位的第二个 VF 被拒绝
+  （`shortcut:`，一个 VM 拿同一 PF 的两个 VF 时再改成换槽）。
+- VF BAR：VM2 经通常的 `bar_op` 路径映射 VF 记录里的切片，GPA = HPA；切片由第 2 片放置，`vfs_on` 在 VF Enable 时填入。
+  VM1 写的 VF BAR 地址被 `ext_write` 忽略，不影响 VM2。
+- 拒绝条件：静态表点名 VF → `PCI_PT_EVF`；目标 VM 持有其 PF → EPERM；VF 未开、超出 NumVFs、未解码或已借出 → EBUSY；
+  借出后记录换了 BDF（VF Enable 关后重开）→ 归还并 EBUSY；IOMMU 或 BAR 映射失败 → 归还。第 3 片的“运行期一律 EVF”
+  shortcut 随之移除。
+- 持有者一侧全是公共代码：借出期间 VF Enable 关闭被延后，NumVFs 写入被丢弃，被借出 VF 的桩从 VM1 视图消失；归还时补做
+  延后的关闭。
+- 信任模型：借出期间持有者 VM1 仍能经 PF 自己的 BAR 干扰 VF（igb CTRL.RST、mailbox）；配置空间里的复位（FLR、D3hot→D0、
+  AF FLR）被共用的 `pci_vdev` 挡住。这是 SR-IOV 通常的信任模型（PF 驱动被信任），arm64 相同。
+- 销毁：svm.c、vmx.c 的 `vm_arch_destroy` 在 NPT 拆除后调用 `x86_vm_pt_release`（quiesce、释放 IOMMU RID、归还）。
+- 门禁不换内核、不换 DM：VM1 打开 VF 后，实时 VM2 以 `--pt 0x280` 启动，VM2 内 lspci 见 `00:09.0 8086:10ca`；借出期间
+  VM1 关不掉 VF Enable；VM2 销毁后延后的关闭生效；`hsm_test` 覆盖 deassign 与“VF 关闭时被拒绝”。
+
+## 第 4 片结果
+
+- RED `057f2ac3`。feat `16d328b9`，测试第 1 版 `c39d3eff`：只有 feat 的 host-test、验收 6 项、关卡② 8 项全部通过。
+- 审查 PASS，1 个 minor 和 3 个 nit：
+    - minor：VTSTATUS 检查接受全 1 → 测试提交 amend 成 `09cd5e7b`，拒绝 `0xFFFFFFFF`；定向重跑 host-test 与 `test-x86-dm`（svm、vmx）通过。
+    - nit（接受，不修）：第二次 assign 的 EBUSY 没钉死来源、借给第二个 VM 没测；`pci_vdev_assign` 失败路径没测；PF BAR 的干扰（见上面的信任模型）。
+- 门禁里 VM2 在 00:09.0 看到 VF 2:10.0（8086:10ca），BAR0 `0xfe244000`（GPA = HPA），VTSTATUS `0x00000000`。
+    - 借出期间 VM1 关不掉 VF Enable；VM2 销毁后 VF 归还，延后的关闭生效。
+- DM 与镜像不变。见[报告](../../reports/2026-12-21-x86-vf-lend.md)。第 5 片未做。
