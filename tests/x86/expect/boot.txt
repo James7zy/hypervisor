@@ -11,3 +11,5 @@ x86: PCI ECAM: none (no MCFG), configuration space below 0x100 only
 !power-on failed
 !self-test FAILED
 !calibration FAILED
+!x86: TSC CPUID
+!no PIT and no CPUID 15h

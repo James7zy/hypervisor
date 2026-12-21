@@ -1,3 +1,4 @@
+kHz (PIT)
 x86: SVM on: NPT
 SVM: launching VMID=1 entry=0x1000000
 SVM: launching VMID=2 entry=0x1000000

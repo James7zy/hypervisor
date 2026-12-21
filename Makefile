@@ -2153,6 +2153,11 @@ test-x86: $(X86_GUESTS)
 	X86_GUEST_LOADERS="$(X86_SVM_BUILD_DIR)/guest/basic.bin@0x1000000 $(X86_SVM_BUILD_DIR)/guest/basic.bin@0x40200000" \
 	sh tests/run_x86_test.sh $(X86_SVM_BUILD_DIR)/hypervisor32.elf \
 	    tests/x86/expect/boot.txt tests/x86/expect/svm.txt
+	# No PIT (port 0x61 floats) and no CPUID 15h (qemu64): calibration
+	# says so and halts, instead of hanging or timing with a bogus rate.
+	X86_GUEST_LOADERS="$(X86_SVM_BUILD_DIR)/guest/basic.bin@0x1000000 $(X86_SVM_BUILD_DIR)/guest/basic.bin@0x40200000" \
+	X86_TEST_MACHINE=pc,pit=off X86_TEST_SECS=5 \
+	sh tests/run_x86_test.sh $(X86_SVM_BUILD_DIR)/hypervisor32.elf tests/x86/expect/nopit.txt
 	X86_GUEST_LOADERS="$(X86_SVM_BUILD_DIR)/guest/lifecycle.bin@0x1000000 $(X86_SVM_BUILD_DIR)/guest/basic.bin@0x40200000" \
 	sh tests/run_x86_test.sh $(X86_SVM_BUILD_DIR)/hypervisor32.elf \
 	    tests/x86/expect/lifecycle.txt
