@@ -361,7 +361,7 @@ guest 服务端在 `hypervisor/arch/arm64/vmexit/vpsci.c`；平台 SMC 客户端
 | ARM64 | x86-64 | 说明 |
 | --- | --- | --- |
 | PSCI over `HVC`（`PSCI_VERSION`/`CPU_ON`/`CPU_OFF`/`SYSTEM_OFF`） | 无统一等价物：拆成 **ACPI**（S 状态、`_S5` 关机）+ **INIT-SIPI-SIPI**（启动 AP 核） | **x86 更零碎**：ARM 用一个 SMC/HVC 接口统一了"开核/关核/关机/重启" |
-| `CPU_ON`（M9 用它拉起第二个 vCPU） | guest 发 **INIT-SIPI-SIPI** IPI 序列，hypervisor 陷入并模拟 | 同一目的，但 x86 要模拟一个三步握手时序。本仓库（HV-054 L2）：INIT 对 OFF 的 vCPU 是空操作，SIPI 按 `CPU_ON` 的形状启动它（实模式 `向量 << 12`），第二次 SIPI 被忽略 |
+| `CPU_ON`（M9 用它拉起第二个 vCPU） | guest 发 **INIT-SIPI-SIPI** IPI 序列，hypervisor 陷入并模拟 | 同一目的，但 x86 要模拟一个三步握手时序。本仓库（HV-054 L2）：INIT 对 OFF 的 vCPU 是空操作，SIPI 按 `CPU_ON` 的形状启动它（实模式 `向量 << 12`），第二次 SIPI 被忽略。2026-12-21 起，发给运行中的非 vCPU0 的 INIT assert 会置 INIT_PEND，并 kick 或唤醒目标；目标在自己的 pCPU 上、进入 guest 之前（`x86_init_take`）转为 OFF。在那之前到达的 SIPI 先锁存，取走 INIT 时再启动。guest 因此可以让一个 CPU 下线再上线（[spec](../../superpowers/specs/2026-12-21-x86-init-reonline.md)） |
 | `SYSTEM_OFF` / `SYSTEM_RESET` | guest 写 ACPI PM1a 控制端口（PIO 陷入）或三重故障 | x86 走 PIO 陷入路径 |
 | HVC 作为 hypercall 载体（计划 M12 的 hypercall ABI） | **`VMCALL`** | 完全同构；ACRN 的 hypercall 就走 `VMCALL` |
 
