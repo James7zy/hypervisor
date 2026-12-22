@@ -761,6 +761,12 @@ SVM 的 VMCB 就是普通内存，所以没有问题。VMX 不能直接用 VMREA
 > VPID 每 vCPU 一个、由 vmid 派生、`vmid < 0x10000 / VCPUS_PER_VM`）。挪进 common 要么让 common 引 `svm/npt.h`（违反 x86-vendor 规则），
 > 要么在 `vendor.h` 加回调，换几行重复不值得。VMX 的 VPID 在每次 `vcpu_arch_load` 时 INVVPID（只作用于本 pCPU）；VMCS 每个（vCPU，pCPU）一页，
 > VM 换绑核重建时不需要到旧 pCPU 上 VMCLEAR（[HV-045/Intel spec](../../superpowers/specs/2026-12-04-hv045-intel-design.md)）。
+>
+> **2026-12-22 修订（同一 VM 的 vCPU 共用 pCPU）**：
+> - `start_ap` 不再拒绝与兄弟 vCPU 绑在同一 pCPU 上的 vCPU。DM 的 MADT 按 `nr_vcpus` 列出 CPU，所以 `--cpu_affinity 2,3,2,3` 的 VM2 有 4 个 CPU。
+> - SVM 仍是每个 VM 一个 ASID。为此每个 pCPU 按 VM 记住上一个进入 guest 的 vCPU（`last_entered[NR_CPUS][NR_VMS]`）；换成同一 VM 的另一个 vCPU 时，若 `TLB_CONTROL` 为 0，就在进入前按 ASID 刷新。
+> - VMX 的 VPID 本来就按 vCPU 分配，不需要改。
+> - 这次刷新在 QEMU 上无法证伪（[spec](../../superpowers/specs/2026-12-22-x86-shared-pcpu.md)）。
 
 ---
 
