@@ -811,6 +811,7 @@ SVM 的 VMCB 就是普通内存，所以没有问题。VMX 不能直接用 VMREA
 >   ICEBP 不走这一步，它在 VMX 上被当成硬件异常重新注入，会活锁（`ponytail:`，下一片处理）。
 > - 2026-12-22 补：ICEBP 的 #DB（exit 类型 5）现在按类型 5 重新投递，entry 的指令长度填这次 exit 的长度，所以返回到 ICEBP 之后的那条指令。上面那条 `ponytail:` 已解决（[spec](../../superpowers/specs/2026-12-22-x86-vmx-icebp.md)）。
 > - hypervisor 自己不用 DR，exit 后 DR7 是 0x400。block 时的保存没有门禁覆盖（[spec](../../superpowers/specs/2026-12-22-x86-debug-regs.md)）。
+> - 2026-12-22 补：GD/BD 现在有测试覆盖：guest 置上 DR7.GD 后访问 DR，会在这条 MOV 上产生 #DB，DR6.BD 置位，handler 里 GD 已清。SVM 的 #DB 拦截现在在重新注入前自己清掉 VMCB 里 DR7 的 GD，不再依赖 CPU 模型替它清（[spec](../../superpowers/specs/2026-12-22-x86-dr7-gd.md)）。
 
 ---
 
