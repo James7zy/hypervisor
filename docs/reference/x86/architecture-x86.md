@@ -485,6 +485,13 @@ AMD-DM 出口门禁 `make test-x86-dm`（HV-056）：VM0 的 DM 拉起 VM2，带
 > - `make test-x86-dm` 里 vhost-net 那个 VM2 加上 `--vsock 3`（slot 4，GSI 16），与 Service VM 双向各传 64 KiB。
 > - 重新 pin：bzImage `9372e9dd` → `e3b64320`，initramfs `d275c4ec` → `ed2ac3d9`（备份 `*.pre-xvsock`）（[spec](../../superpowers/specs/2026-12-22-x86-vsock.md)）。
 >
+> **2026-12-22 修订（DM 设备的 MSI-X）**：x86 DM 模拟的设备也提供 MSI-X 了。
+> - x86 的 `pci_msix_supported()` 改为返回 true。ivshmem 成为 ivshmem-doorbell，BAR1 里有一个 MSI-X 向量；xhci 改用 BAR2 里的 MSI-X，不再申请 INTx。
+> - `pci_generate_msix` 经 `vm_inject_msi` → HSM → `HC_VM_INJECT_MSI` → `vm_arch_inject_msi` → vLAPIC 送达。消息由 guest 原样写进表项，DM 不做解释；devid 在 x86 上被忽略。
+> - hypervisor 拒绝地址不在 0xFEExxxxx 的消息，也拒绝 SMI 投递模式（DM 计为 refused）。目标 APIC ID 没有对应的 vCPU 时，消息被接受，但谁也收不到。
+> - `make test-x86-linux` 里 slot 4 上的 ivshmem 加了门铃一轮：两层 initramfs 都带 `/lib/ivshmem_msix.ko`，initramfs `ed2ac3d9` → `307e0683`，备份 `*.pre-xdmmsix`。
+> - virtio-pci 仍用 INTx；xhci 的 MSI-X 在 x86 上没有门禁（gate 内核没有 USB）（[spec](../../superpowers/specs/2026-12-22-x86-dm-msix.md)）。
+>
 > **2026-12-21 修订（SR-IOV 驱动）**：gate 内核再打开 `PCI_IOV`、`ETHERNET`、`NET_VENDOR_INTEL`，`IGB=m`、`IGBVF=m`；`x86_64_defconfig` 默认开启的
 > 网卡驱动全部 `=n`（内建 E1000E 的理由仍在）。igb、igbvf、i2c-algo-bit 放在两层 initramfs 的 `/lib`，不会自动加载。新树
 > `hv-artifacts/archive/x86sriov/x86-img`。重新 pin：bzImage `cdf82f7a` → `9372e9dd`，initramfs `ee7be213` → `b1aac552`（备份 `*.pre-sriov`）
