@@ -762,6 +762,12 @@ SVM 的 VMCB 就是普通内存，所以没有问题。VMX 不能直接用 VMREA
 > **2026-12-05 修订（MSI 直通/Intel，ADR-0044）**：VT-d 的 `x86_iommu_msi` 不再拒绝：MSI 槽 k 用 IRTE 24 + k（0–23 仍是 I/O APIC 引脚），
 > 按设备的 BDF 做源校验，只在绑定期间存在；清除先写 P = 0 再全局 IEC。`vmx-pt` 与 `make test-x86-dm X86=vmx` 加跑 edu 的 MSI 正例
 > （[spec](../../superpowers/specs/2026-12-05-hv061-intel-design.md)）。
+>
+> **2026-12-22 修订（直通中断跟随 guest 的亲和性）**：
+> - guest 改 smp_affinity，或者让 CPU 下线时，会重写 MSI。MSI 打开时，每次重写都经 `ptdev_msi_set` → `vm_arch_msi_bind` 重新绑定：IRTE 指到新目标 vCPU 所在的 pCPU 上。设备里的消息不变。
+> - INTx 的物理线固定在 vCPU0 的 pCPU 上，由 vIOAPIC 的 RTE 决定送到哪个 vCPU。
+> - 这一点代码不用改，现在有了门禁：`make test-x86-dm` 的实时 VM2 在 svm 和 vmx 上把 edu 的 MSI 和 INTx 在两个 vCPU 之间迁移，并且在 CPU1 下线、上线时检查；每次迁移都用 hypervisor 对 pCPU2–3 的 trace 计数。
+> - 已知缺口：失效顺序在 QEMU 上测不出来；MSI-X 每个向量单独设亲和性、VT-d 的 posted 模式都没有覆盖（[spec](../../superpowers/specs/2026-12-22-x86-pt-msi-move.md)）。
 
 `vcpu_arch_reset` 和 `vcpu_arch_destroy` 末尾要调用 `x86_vcpu_reset` / `x86_vcpu_destroy`。`vm_arch_create` 要在配置检查（vmid、APIC 页重叠、ASID 唯一）之后、建二级页表之前调用 `x86_vm_boot_prepare`。`vcpu_arch_resume` / `put` / `block` 用 `x86_fx_load` / `x86_fx_save`。退出之后，用解码出来的信息调用 `x86_exit_*`。进入 guest 之前，用 `x86_vlapic` 和 `vlapic_flush` 决定注入哪个中断、是否打开中断窗口。
 
