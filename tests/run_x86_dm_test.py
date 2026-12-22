@@ -13,8 +13,8 @@ the HSM's ioeventfds and irqfd,
 the DM's reset-and-reload, its destroy on power-off, and console focus
 moving between VM0 and VM2. It reports VM2's boot time under TCG. Real-time
 VM2s are given the host's edu, an e1000e and an edu behind a PCIe root
-port; edu's INTx and MSI follow VM2's CPU affinity and CPU1's offline
-and online.
+port; edu's INTx and MSI, and each of two e1000e MSI-X vectors on its
+own, follow VM2's CPU affinity and CPU1's offline and online.
 
 --vmx: the VMX backend under KVM (nested VMX), the same checks;
 on q35 with intel-iommu instead of AMD-Vi.
@@ -148,6 +148,12 @@ def edu_move(q, irq, cpu, n):
 def edu_move_traced(q, irq, cpu, n):
     """edu_move from VM2's focus under the hypervisor's trace of pCPUs 2-3,
     drained first: (edu_move's result, {pCPU: {host vector: records}})."""
+    return traced(q, lambda: edu_move(q, irq, cpu, n))
+
+
+def traced(q, run):
+    """run() from VM2's focus under the hypervisor's trace of pCPUs 2-3,
+    drained first: (its result, {pCPU: {host vector: records}})."""
     q.focus(0)
     prompt(q)
     mtr = "/dev/acrn_trace_2 /dev/acrn_trace_3"
@@ -155,7 +161,7 @@ def edu_move_traced(q, irq, cpu, n):
     cmd(q, f"hyper-trace 0 /tmp/mt {mtr} 2>/dev/null & echo $! > /tmp/mt.pid")
     q.focus(2)
     prompt(q)
-    move = edu_move(q, irq, cpu, n)
+    move = run()
     q.focus(0)
     prompt(q)
     # every reader its own process: all of them told, all of them gone
@@ -165,6 +171,52 @@ def edu_move_traced(q, irq, cpu, n):
     q.focus(2)
     prompt(q)
     return move, msis
+
+
+E1000E = "/sys/bus/pci/devices/0000:00:07.0"
+MSIX_ROW = "busybox grep e1000e_msix /proc/interrupts"
+
+
+# MSIX_RAISE CAUSE N: e1000e_msix's cause raised N times from user space,
+# as its probe does: enabled in IMS (EIAC took it out), set in ICS. A
+# script in VM2's /tmp: ash takes no command line past 1024 bytes.
+MSIX_RAISE = f"""d={E1000E}/resource0 i=0
+while [ $i -lt $2 ]; do /resource_peek $d 4 0xd0 $1 && /resource_peek $d 4 0xc8 $1 || exit 1; i=$((i+1)); done
+"""
+
+
+def msix_raise(i, n=1):
+    """Cause i -- vector i (IVAR) -- raised n times (MSIX_RAISE in /tmp/mr).
+    QEMU's e1000e sends it again when its throttling timer expires: one or
+    two messages a raise."""
+    return f"sh /tmp/mr {0x100000 << i:#x} {n}"
+
+
+def msix_cpus(text):
+    """{MSI-X index: (Linux IRQ, CPU0 count, CPU1 count)} of e1000e_msix's rows."""
+    rows = re.findall(r"^\s*(\d+):\s+(\d+)\s+(\d+)\s+PCI-MSIX\S*\s+(\d+)-edge\s+e1000e_msix$", text, re.M)
+    return {int(i): (int(n), int(a), int(b)) for n, a, b, i in rows}
+
+
+def msix_move(q, to):
+    """VM2 moves e1000e's MSI-X vectors, {index: CPU} (smp_affinity), and
+    raises each once: Linux moves it then, from its old CPU (edu_move).
+    Their effective affinities after, {index: CPU}."""
+    irqs = msix_cpus(cmd(q, MSIX_ROW))
+    out = cmd(q, "".join(f"echo {1 << c} > /proc/irq/{irqs[i][0]}/smp_affinity && {msix_raise(i)} && "
+                         for i, c in to.items()) + "busybox sleep 1" +
+              "".join(f" && cat /proc/irq/{irqs[i][0]}/effective_affinity_list" for i in to))
+    return dict(zip(to, (int(x) for x in out.split())))
+
+
+def msix_raises(q, idx, n, pre="", post=""):
+    """Each of e1000e's MSI-X vectors `idx` raised `n` times, between `pre`
+    and `post` (commands ending in " && ", or nothing): every vector's
+    CPU0/CPU1 deltas."""
+    a = msix_cpus(cmd(q, MSIX_ROW))
+    b = msix_cpus(cmd(q, pre + "".join(f"{msix_raise(i, n)} && " for i in idx) +
+                      f"busybox sleep 1 && {post}{MSIX_ROW}", 60))
+    return {i: (b[i][1] - a[i][1], b[i][2] - a[i][2]) for i in sorted(b)}
 
 
 def edu_offline(q, name):
@@ -609,6 +661,10 @@ def self_test():
             " 26:          1          0  PCI-MSIX-0000:00:09.0    2-edge      eth0\n"
             " 27:          9          9  PCI-MSIX-0000:00:07.0    0-edge      e1000e_msix\n")
     assert msix_irqs(vfi, "PCI-MSIX-0000:00:09.0") == (3, 15)
+    assert msix_cpus(vfi) == {0: (27, 9, 9)} and msix_cpus(vfi.replace("eth0-tx-0", "e1000e_msix")) == \
+        {0: (27, 9, 9), 1: (25, 0, 7)}
+    assert msix_cpus(vfi.replace("eth0-tx-0", "e1000e_msix").replace("1-edge", "1-level")) == {0: (27, 9, 9)}
+    assert msix_raise(3) == "sh /tmp/mr 0x800000 1" and msix_raise(1, 3) == "sh /tmp/mr 0x200000 3"
     assert msix_irqs("", "PCI-MSIX-0000:00:09.0") == (0, 0)
     flt = ("[hv] VMX: VM2 power-off (S5) - stopping all vCPUs\n"
            "[hv] IOMMU: DMA blocked: dev 0x282 (VM2) write 0x7f000 (fault 3)\n"
@@ -1189,6 +1245,45 @@ def run(log, vmx=False):
         mlines, mrows, mchips = msix_check(cmd(q, MSIX_CMD.format(bb="busybox ", ko="/lib/e1000e_msix.ko"), 30))
         assert mlines == [l.format("0000:00:07.0") for l in MSIX_OK] and msix_rows_ok(mrows) and \
             mchips == ["PCI-MSIX-0000:00:07.0"], (mlines, mrows, mchips)
+        # Each MSI-X vector follows its own affinity: vectors 1 and 3 to
+        # vCPU0 and vCPU1, then swapped (Linux masks the entry, writes its
+        # address and data, unmasks it: the hypervisor rebinds that vector
+        # at the unmask). Three raises of each per move, after the move's
+        # first (msix_move), under the trace of pCPUs 2-3 -- vCPU1 and
+        # vCPU0 (--cpu_affinity 3,2): each vector's host vector only on its
+        # vCPU's pCPU, the two apart; the guest's counts alike, only the
+        # trace shows a vector left on its first pCPU. A raise is one or two
+        # messages (msix_raise), and two may meet in the guest as one.
+        va, vb = 1, 3
+        cmd(q, f"echo {base64.b64encode(MSIX_RAISE.encode()).decode()} | busybox base64 -d > /tmp/mr")
+        mx, mt = [], []
+        for to in ({va: 0, vb: 1}, {va: 1, vb: 0}):
+            assert msix_move(q, to) == to, to
+            d, t = traced(q, lambda: msix_raises(q, (va, vb), 3))
+            assert all(3 <= sum(d[i]) <= 6 and d[i][1 - to[i]] == 0 for i in (va, vb)) and \
+                all(d[i] == (0, 0) for i in d if i not in (va, vb)), (to, d)
+            # pCPU of vCPU c: 3 - c
+            assert all(len(t[3 - c]) == 1 for c in (0, 1)) and t[2].keys() != t[3].keys() and \
+                all(3 <= n <= 6 for c in (2, 3) for n in t[c].values()), (to, t)
+            mx.append(d)
+            mt.append({i: (next(iter(t[3 - to[i]])), t[3 - to[i]][next(iter(t[3 - to[i]]))]) for i in to})
+        hv = {i: mt[0][i][0] for i in (va, vb)}
+        assert hv == {i: mt[1][i][0] for i in (va, vb)}, mt         # each vector kept its host vector
+        # CPU1 down under them (Linux moves vector 1 to CPU0), each raised
+        # once, CPU1 up; vector 1 moved back to CPU1 arrives there.
+        mark = len(q.transcript)
+        online = "/sys/devices/system/cpu/cpu1/online"
+        off = msix_raises(q, (va, vb), 1, f"echo 0 > {online} && ", f"echo 1 > {online} && busybox sleep 1 && ")
+        assert hotplug_ok(name, 2, q.transcript[mark:]), q.transcript[mark:]
+        assert msix_move(q, {va: 1}) == {va: 1}
+        back = msix_raises(q, (va,), 1)
+        assert all(1 <= off[i][0] <= 2 and off[i][1] == 0 for i in (va, vb)) and \
+            1 <= back[va][1] <= 2 and back[va][0] == 0, (off, back)
+        print(f"MSI-X vectors {va} and {vb} moved apart: to vCPU0/vCPU1 guest {mx[0][va]}/{mx[0][vb]}, "
+              f"host vectors {hv[va]:#x}/{hv[vb]:#x} x{mt[0][va][1]}/x{mt[0][vb][1]} on pCPU3/pCPU2; "
+              f"swapped: guest {mx[1][va]}/{mx[1][vb]}, x{mt[1][va][1]}/x{mt[1][vb][1]} on pCPU2/pCPU3; "
+              f"CPU1 offline and online under them: {off[va]}/{off[vb]}, vector {va} back on CPU1 "
+              f"{back[va]}", flush=True)
         q.send("busybox poweroff -f\n")
         q.wait(rf"\[hv\] {name}: VM2 power-off \(S5\) - stopping all vCPUs\n", 30)
         q.focus(0)
