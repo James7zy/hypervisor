@@ -625,13 +625,9 @@ int main(void)
     big.nvq = 1;
     big.cfgsize = VIRTIO_PCI_CAP_SIZE + 1;
     TEST_ASSERT(virtio_attach(&other, VIRTIO_ID_BLOCK, &(struct virtio_where){ .slot = 2 }) == -EINVAL);
-    /* Slot 5 rotates onto slot 1's INTx line: refused, not shared. */
+    /* Slot 5 shares slot 1's INTx line (pci_core_test's shared_line). */
     big.cfgsize = 0;
-    TEST_ASSERT(virtio_attach(&other, VIRTIO_ID_BLOCK, &(struct virtio_where){ .slot = 5 }) == -EBUSY);
     TEST_ASSERT(cfg(PCIR_VENDOR, 4) == (0x1043U << 16 | 0x1AF4U));
-    /* The refused device's BAR (the next 16 KB) left the MMIO table. */
-    TEST_ASSERT(emulate_mem(NULL, &(struct hv_hsm_io_req){ .dir = HV_HSM_IO_DIR_READ,
-                                                         .addr = 0xC0004000ULL, .size = 4 }) != 0);
 
     config_space();
     common_cfg();

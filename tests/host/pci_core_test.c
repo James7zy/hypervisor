@@ -387,9 +387,10 @@ static void caps(void)
     TEST_ASSERT(line.n == 0 && (rd(1, PCIR_STATUS, 2) & PCIM_STATUS_INTxSTATE) == 0);
     TEST_ASSERT(pci_lintr_request(d) == 0);
     TEST_ASSERT(rd(1, PCIR_INTPIN, 1) == 1 && rd(1, PCIR_INTLINE, 1) == 17);
-    /* Slot 5 rotates onto slot 1's line: refused; slot 2 has its own. */
+    /* Slot 5 rotates onto slot 1's line and shares it (shared_line);
+     * slot 2 has its own. */
     TEST_ASSERT(pci_emul_add(NULL, 5, &pci_ops_hostbridge, NULL, &e) == 0);
-    TEST_ASSERT(pci_lintr_request(e) == -EBUSY && rd(5, PCIR_INTPIN, 1) == 0);
+    TEST_ASSERT(pci_lintr_request(e) == 0 && rd(5, PCIR_INTPIN, 1) == 1 && rd(5, PCIR_INTLINE, 1) == 17);
     TEST_ASSERT(pci_emul_add(NULL, 2, &pci_ops_hostbridge, NULL, &e) == 0);
     TEST_ASSERT(pci_lintr_request(e) == 0 && rd(2, PCIR_INTLINE, 1) == 18);
     /* A level: high once, Interrupt Status follows the device. */

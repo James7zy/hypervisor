@@ -159,29 +159,60 @@ static void bar_write(struct pci_vdev *d, int idx, uint32_t val)
                       (uint32_t)(addr >> 32) : ((uint32_t)addr | bar_props(m)));
 }
 
-/* Drive the guest line to the device's level, unless Interrupt Disable. */
+static bool on_line(const struct pci_vdev *d, uint32_t gsi)
+{
+    return d != NULL && d->lintr.pin != 0 && d->lintr.ioapic_irq == gsi;
+}
+
+/* A shared line's level is the OR of its devices' (ACRN pirq's assert
+ * count): the hypervisor keeps one bit per line, so HIGH, HIGH, LOW would
+ * leave it low. A device counts while it asserts without Interrupt Disable. */
+static bool line_level(uint32_t gsi)
+{
+    bool on = false;
+
+    for (int s = 0; s <= PCI_SLOTMAX && !on; s++) {
+        const struct pci_vdev *e = pci_slots[s];
+
+        on = on_line(e, gsi) && e->lintr.asserted &&
+             (pci_get_cfgdata16(e, PCIR_COMMAND) & PCIM_CMD_INTxDIS) == 0;
+    }
+    return on;
+}
+
+/* What the guest's line is, kept alike in every device on it. */
+static void line_driven(uint32_t gsi, bool on)
+{
+    for (int s = 0; s <= PCI_SLOTMAX; s++) {
+        if (on_line(pci_slots[s], gsi)) {
+            pci_slots[s]->lintr.driven = on;
+        }
+    }
+}
+
+/* After d changed: drive its line to the new OR, if that moved. */
 static void lintr_drive(struct pci_vdev *d)
 {
-    bool on = d->lintr.asserted &&
-              (pci_get_cfgdata16(d, PCIR_COMMAND) & PCIM_CMD_INTxDIS) == 0;
     const uint64_t one = 1;
+    bool on = d->lintr.pin != 0 && line_level(d->lintr.ioapic_irq);
 
-    if (d->lintr.pin == 0 || on == d->lintr.driven)
-        return;
-    /* The HSM raises the line in the irqfd write; a refusal there is not
-     * seen here, and the driver's status-0 write (a LOW) resyncs. */
-    if (on && d->lintr.irqfd >= 0) {
+    if (d->lintr.pin == 0 || on == d->lintr.driven) {
+        /* no line, or it already is so */
+    } else if (on && d->lintr.irqfd >= 0) {
+        /* d raised it: its irqfd. The HSM raises the line in the write; a
+         * refusal there is not seen here, and the driver's status-0 write
+         * (a LOW) resyncs. */
         if (write(d->lintr.irqfd, &one, sizeof(one)) == (ssize_t)sizeof(one)) {
             d->lintr.irqfds++;
-            d->lintr.driven = on;
+            line_driven(d->lintr.ioapic_irq, on);
         }
-        return;
+    } else if (vm_set_gsi_irq(d->vmctx, d->lintr.ioapic_irq,
+                              on ? HV_HSM_IRQLINE_HIGH : HV_HSM_IRQLINE_LOW) == 0) {
+        line_driven(d->lintr.ioapic_irq, on);
+    } else {
+        /* Refused (the guest's vCPUs are all off across a reset): try again
+         * at the next change rather than believe the line moved. */
     }
-    /* Refused (the guest's vCPUs are all off across a reset): try again
-     * at the next change rather than believe the line moved. */
-    if (vm_set_gsi_irq(d->vmctx, d->lintr.ioapic_irq,
-                       on ? HV_HSM_IRQLINE_HIGH : HV_HSM_IRQLINE_LOW) == 0)
-        d->lintr.driven = on;
 }
 
 static void lintr_set(struct pci_vdev *d, bool asserted)
@@ -200,17 +231,22 @@ void pci_lintr_assert(struct pci_vdev *dev)   { lintr_set(dev, true); }
 void pci_lintr_deassert(struct pci_vdev *dev) { lintr_set(dev, false); }
 
 /* The line is the slot's (firmware routes it); the DM's irq table is not
- * used -- on x86 launch requires it empty (guest_check).
- * ponytail: one INTx device per line; four slots apart share one. Add
- * sharing (ACRN pirq's assert count) with the fifth INTx device. */
+ * used -- on x86 launch requires it empty (guest_check). Slots four apart
+ * share a line; a device joining one takes what the line is. Each device's
+ * LEVEL irqfd on a shared line only raises it, and the HSM takes one per
+ * eventfd, so they do not clash.
+ * shortcut: every device is single-function on INTA; give INTB-D their
+ * pins with the first multi-function device. */
 int pci_lintr_request(struct pci_vdev *dev)
 {
     uint32_t gsi = pci_intx_gsi(dev->slot, 0);
 
-    for (int s = 0; s <= PCI_SLOTMAX; s++)
-        if (pci_slots[s] != NULL && pci_slots[s] != dev && pci_slots[s]->lintr.pin != 0 &&
-            pci_slots[s]->lintr.ioapic_irq == gsi)
-            return -EBUSY;
+    dev->lintr.driven = false;
+    for (int s = 0; s <= PCI_SLOTMAX; s++) {
+        if (pci_slots[s] != dev && on_line(pci_slots[s], gsi)) {
+            dev->lintr.driven = pci_slots[s]->lintr.driven;
+        }
+    }
     dev->lintr.pin = 1;
     dev->lintr.ioapic_irq = gsi;
     dev->lintr.irqfd = -1;

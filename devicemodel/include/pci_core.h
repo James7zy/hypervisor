@@ -119,7 +119,7 @@ struct pci_vdev {
     struct {
         int8_t   pin;       /* 1 (INTA): pci_lintr_request was called; 0: none */
         bool     asserted;  /* the device's line, before Interrupt Disable */
-        bool     driven;    /* what the guest's line is (HIGH sent, no LOW since) */
+        bool     driven;    /* the guest's line (HIGH sent, no LOW since), alike on a shared one */
         uint32_t ioapic_irq;    /* the guest line (GSI) */
         /* -1, or an irqfd the HSM registered LEVEL for the
          * line: HIGH goes out as a write to it (counted), LOW as before. */
@@ -176,10 +176,11 @@ int emulate_pci_cfgrw(struct vmctx *ctx, int vcpu, int in, int bus, int slot, in
 int pci_emul_add_capability(struct pci_vdev *dev, uint8_t *capdata, int caplen);
 
 /* INTx. request: the device uses INTA; its line is the arch's
- * pci_intx_gsi for the slot, written to INTLINE. 0, or -EBUSY: another
- * device already holds that line (sharing is not supported). assert / deassert drive the line as a level and track the
- * status register's Interrupt Status bit; with the command register's
- * Interrupt Disable set the line stays low (it follows that bit). */
+ * pci_intx_gsi for the slot, written to INTLINE; 0. Devices on one line
+ * share it: its level is the OR of theirs. assert / deassert set the
+ * device's level and track the status register's Interrupt Status bit;
+ * with the command register's Interrupt Disable set the device does not
+ * count (it follows that bit). */
 int pci_lintr_request(struct pci_vdev *dev);
 void pci_lintr_assert(struct pci_vdev *dev);
 void pci_lintr_deassert(struct pci_vdev *dev);

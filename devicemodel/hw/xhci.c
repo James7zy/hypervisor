@@ -6,8 +6,8 @@
  * the MMIO write, and a device's wake (its data arrived) from the loop.
  * 1b36:000d (QEMU's qemu-xhci, which Linux binds without quirks), class
  * 0c0330. BAR0 the registers; one MSI-X vector in BAR2 where the arch takes
- * MSIs, else INTx (x86: a slot past the four lines' worth of INTx devices
- * is refused, as pci_lintr_request says). Four root ports, 1-2 USB 2.0 and 3-4 USB 3.0, two
+ * MSIs, else INTx (x86: on its slot's line, shared with the other INTx
+ * devices there, pci_lintr_request). Four root ports, 1-2 USB 2.0 and 3-4 USB 3.0, two
  * Supported Protocol capabilities saying so; one interrupter whose event
  * ring is one segment (ERST Max 0). A USB device (usb_dev.h) attached to
  * a port is enumerated through slots, contexts and transfer rings: a
