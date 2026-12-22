@@ -514,16 +514,18 @@ int main(int argc, char **argv)
             printf("dm: vm%ld net notify io_req %llu ioeventfd %llu irqfd %llu\n", vmid,
                    io, kicks, irqfds);
         }
-#ifdef GUEST_VIRTIO_BASE
         if (vsock != NULL) {
             unsigned long long io, kicks, irqfds;
 
             /* kicks: the event queue's only; the others are vhost's */
+#ifdef GUEST_VIRTIO_BASE
             virtio_mmio_eventfd_counts(VIRTIO_ID_VSOCK, &io, &kicks, &irqfds);
+#else
+            virtio_pci_eventfd_counts(VIRTIO_ID_VSOCK, &io, &kicks, &irqfds);
+#endif
             printf("dm: vm%ld vsock notify io_req %llu ioeventfd %llu irqfd %llu\n", vmid,
                    io, kicks, irqfds);
         }
-#endif
         if (vrnd) {
             unsigned long long bytes, refused;
 

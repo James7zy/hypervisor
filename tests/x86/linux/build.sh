@@ -11,7 +11,8 @@
 #                          (make hyper-trace-x86), /resource_peek (guest/
 #                          resource_peek, VM2's way into a BAR), the input,
 #                          I2C and GPIO gate's /vinput, /vgpio, /lib/i2c_regchip.ko
-#                          and /lib/gpio-mockup.ko, the passthrough gate's
+#                          and /lib/gpio-mockup.ko, the vsock gate's
+#                          /vsock_echo, the passthrough gate's
 #                          /lib/edu_dma.ko and /lib/e1000e_msix.ko, the SR-IOV
 #                          round's /lib/igb.ko, /lib/i2c-algo-bit.ko and
 #                          /lib/igbvf.ko, and /guest/: the same
@@ -80,7 +81,7 @@ cp "$k/drivers/i2c/algos/i2c-algo-bit.ko" "$k/drivers/net/ethernet/intel/igb/igb
    "$k/drivers/net/ethernet/intel/igbvf/igbvf.ko" "$r/lib/"
 ${CC:-cc} -static -O2 -s -I"$h" -o "$r/hsm_test" "$h/hsm_test.c"
 ${CC:-cc} -static -O2 -s -o "$r/resource_peek" "$here/../../../guest/resource_peek/resource_peek.c"
-for t in vinput vgpio; do ${CC:-cc} -static -O2 -s -Wall -Wextra -Werror -o "$r/$t" "$g/$t/$t.c"; done
+for t in vinput vgpio vsock_echo; do ${CC:-cc} -static -O2 -s -Wall -Wextra -Werror -o "$r/$t" "$g/$t/$t.c"; done
 make -C "$here/../../.." dm-x86 DM_X86_CC="${CC:-cc}"
 cp "$here/../../../build/dm/hyper-dm-x86" "$r/bin/hyper-dm"
 make -C "$here/../../.." hyper-trace-x86 TRACE_X86_CC="${CC:-cc}"
