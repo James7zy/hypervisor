@@ -123,6 +123,7 @@ head 60921fbb make X86=vmx test-x86-dm rc=0 time=400s [on-D-s0]
   - **其余**：`host.log` 97 条 PASS、0 条 FAIL（`pci_vdev PASS (149 assertions)`）；rk3588 构建通过；两个 parser 的自检 PASS；`commitmsg.log` rc=0。
   - **二进制的 sha**（`stub-sha.txt`）：arm64 qemu_virt `e7e4f105…`、rk3588 `28e6d9ee…`，svm `a77bc84a…`、vmx `4325a15d…`、pf `b90ae8cb…`。DM 不变（arm64 `b4bfff70`、x86 `6dc20fe8`）。
 - **已知缺口**：
-    - N1：表尾边界的越界读，只有在 sanitizer 下才能测出来。
+    - ~~N1：表尾边界的越界读，只有在 sanitizer 下才能测出来。~~
+      - 2026-12-22 补：已关闭。`pci_vdev_test` 改在 ASan/UBSan 下运行，并补上了表尾写的 case，`<=` 变异会被杀（[spec](2026-12-22-pci-vdev-sanitize.md)）。
     - QEMU 上做不出对未屏蔽表项的 8 字节写，证据只有 host 测试。
     - 没有在 RK3588 板子上跑。
