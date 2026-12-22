@@ -886,6 +886,8 @@ void vcpu_arch_run(struct vcpu *v)
 {
     struct vmx_vcpu *x = vx(v);
 
+    if (x86_init_take(v))
+        return;
     if (x->ept_stale) {
         x->ept_stale = false;
         invept(eptp(v->owner));

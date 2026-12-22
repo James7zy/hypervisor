@@ -5,6 +5,9 @@
 #define SVR_ENABLE  (1U << 8)
 #define LVT_MASKED  (1U << 16)
 #define ICR_LOGICAL (1U << 11)
+#define ICR_LEVEL   (1U << 14)      /* INIT: 1 assert, 0 de-assert */
+#define ICR_DM_INIT 5U
+#define ICR_DM_SIPI 6U
 #define ICR_BITS    0x000CCFFFU      /* writable ICR low bits */
 #define BASE_BSP    (1U << 8)
 #define BASE_EXTD   (1U << 10)
@@ -426,6 +429,30 @@ bool vlapic_startup_hits(const struct vlapic_ipi *ipi, u32 src_idx, u32 idx)
     if (ipi->dest == (ipi->x2apic ? 0xFFFFFFFFU : 0xFFU))
         return true;                 /* broadcast */
     return !ipi->logical && ipi->dest == idx;   /* APIC ID = vCPU index */
+}
+
+u32 vlapic_startup_act(u32 icr_lo, u32 idx, bool off, bool pending, bool latched)
+{
+    u32 mode = (icr_lo >> 8) & 7U, act = VLAPIC_SU_DROP;
+
+    if (idx == 0U) {
+        act = VLAPIC_SU_DROP;                       /* the BSP: start_ap's shortcut */
+    } else if (mode == ICR_DM_INIT) {
+        /* de-assert dropped, as ACRN; an OFF AP already waits for SIPI */
+        if ((icr_lo & ICR_LEVEL) != 0U && !off)
+            act = VLAPIC_SU_INIT;
+    } else if (mode == ICR_DM_SIPI) {
+        /* While an INIT is pending its take starts the AP: latch the first SIPI. */
+        if (pending)
+            act = latched ? VLAPIC_SU_DROP : VLAPIC_SU_LATCH;
+        else if (off)
+            act = VLAPIC_SU_START;
+        else
+            act = VLAPIC_SU_DROP;
+    } else {
+        act = VLAPIC_SU_DROP;
+    }
+    return act;
 }
 
 bool vlapic_ipi_hits(const struct vlapic_ipi *ipi, const struct x86_vlapic *src,

@@ -93,6 +93,9 @@ bool x86_irq_wakeable(struct vcpu *v);
 /* The vendor-neutral part of vcpu_arch_reset / _destroy, called last. */
 void x86_vcpu_reset(struct vcpu *v, const struct vm_config *cfg);
 void x86_vcpu_destroy(struct vcpu *v);
+/* Before an entry, on v's own pCPU: an INIT for it parks it OFF (true:
+ * do not enter), then starts it if a SIPI was latched. */
+bool x86_init_take(struct vcpu *v);
 
 /* The backend's IOMMU (AMD-Vi / VT-d): enable it with every requester
  * blocked, once, on the boot pCPU after pci_scan; no IOMMU leaves

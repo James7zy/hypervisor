@@ -29,6 +29,13 @@ static struct x86_vlapic vlapic[NR_VMS][VCPUS_PER_VM];
  * raises from any pCPU and the guest's own accesses. Taken only with host
  * interrupts masked (exits, interrupt context), and never across a virq
  * call or a wake / kick. */
+/* INIT / SIPI per vCPU: INIT_PEND (an INIT its pCPU has not taken),
+ * SIPI_LATCH | vector (a SIPI that came before it did). One word: the
+ * taker's exchange and a sender's CAS cannot lose a SIPI between them. */
+#define INIT_PEND   (1U << 31)
+#define SIPI_LATCH  (1U << 30)
+#define SIPI_VECTOR 0xFFU
+static u32 init_sipi[NR_VMS][VCPUS_PER_VM];
 static struct vioapic vioapic[NR_VMS];
 static struct spinlock vioapic_lock[NR_VMS] = { [0 ... NR_VMS - 1] = SPINLOCK_INIT };
 /* Each vCPU's LAPIC timer on its affinity pCPU's hv_timer queue; never
@@ -62,7 +69,13 @@ struct x86_vlapic *x86_vlapic(const struct vcpu *v)
  * skips one whose flush after LOAD drains the PIR bit: harmless. */
 bool x86_irq_wakeable(struct vcpu *v)
 {
-    return vlapic_pending(x86_vlapic(v)) >= 0 && (x86_guest_rflags(v) & RFLAGS_IF) != 0U;
+    u32 w = __atomic_load_n(&init_sipi[v->owner->id][v->vcpu_idx], __ATOMIC_ACQUIRE);
+
+    /* An INIT wakes a HLT whatever IF is (Linux's play_dead halts with IF = 0).
+     * Against startup_ipi's store, as against the PIR's: x86 locked RMWs
+     * are full fences (x86_exit_hlt). */
+    return (vlapic_pending(x86_vlapic(v)) >= 0 && (x86_guest_rflags(v) & RFLAGS_IF) != 0U) ||
+           (w & INIT_PEND) != 0U;
 }
 
 /* The vendor-neutral half of vcpu_arch_reset: registers, the vLAPIC and its
@@ -102,6 +115,7 @@ void x86_vcpu_destroy(struct vcpu *v)
     spin_unlock(&lt->lock);
     __builtin_memset(&v->regs, 0, sizeof(v->regs));
     __builtin_memset(v->arch.fx, 0, sizeof(v->arch.fx));
+    __atomic_store_n(&init_sipi[v->owner->id][v->vcpu_idx], 0U, __ATOMIC_RELEASE);
 }
 
 /* On the vCPU's own pCPU: its exits and its timer callback. */
@@ -183,6 +197,87 @@ static void start_ap(struct vcpu *t, u32 vector)
     cpu_arch_kick(t->owner->config->vcpu_pcpu[t->vcpu_idx]);
 }
 
+/* Empty the word; a SIPI latched in it starts t (start_ap claims it, so
+ * once even when the target and a sender both take). */
+static void startup_word_take(struct vcpu *t, u32 *w)
+{
+    u32 old = __atomic_exchange_n(w, 0U, __ATOMIC_ACQ_REL);
+
+    if ((old & SIPI_LATCH) != 0U) {
+        start_ap(t, old & SIPI_VECTOR);
+    }
+}
+
+bool x86_init_take(struct vcpu *v)
+{
+    u32 *w = &init_sipi[v->owner->id][v->vcpu_idx];
+    bool taken = (__atomic_load_n(w, __ATOMIC_ACQUIRE) & INIT_PEND) != 0U;
+
+    if (taken) {
+        /* Printed before OFF: a sender's SIPI line cannot precede it. OFF
+         * before the exchange: a SIPI from here on either latches
+         * (INIT_PEND still set) or, once the word is clear, starts it. */
+        printk("[hv] %s: VM%u INIT vCPU%u: waiting for SIPI\n", x86_virt_name,
+               (unsigned)v->owner->id, (unsigned)v->vcpu_idx);
+        (void)vcpu_state_step(&v->state, VCPU_EV_OFF);
+        startup_word_take(v, w);
+    }
+    return taken;
+}
+
+/* An ICR's INIT or SIPI to vCPU i of m (vlapic_startup_act decides). No
+ * waiting for the target: two vCPUs INITing each other would deadlock.
+ * The loop repeats only when the latch's CAS loses to a change of the
+ * word (the target's take, another sender), deciding again on it.
+ * A sender that finds the target OFF after publishing takes the word
+ * itself: the target may have parked and taken it already, and an OFF
+ * vCPU never takes it again, so a stale INIT_PEND would latch every
+ * later SIPI and the AP would never start. */
+static void startup_ipi(struct vm *m, u32 i, u32 icr_lo, u32 vector)
+{
+    struct vcpu *t = &m->vcpu[i];
+    u32 *w = &init_sipi[m->id][i];
+    u32 old = __atomic_load_n(w, __ATOMIC_ACQUIRE);
+    bool again = true;
+
+    while (again) {
+        u32 st = __atomic_load_n(&t->state, __ATOMIC_ACQUIRE);
+        bool off = st == VCPU_OFF;
+
+        again = false;
+        switch (vlapic_startup_act(icr_lo, i, off, (old & INIT_PEND) != 0U,
+                                   (old & SIPI_LATCH) != 0U)) {
+        case VLAPIC_SU_INIT:
+            /* A new INIT drops a latched SIPI. Stored before the state is
+             * read, as deliver_ipi's accept: x86_exit_hlt pairs with it,
+             * relying on x86 locked RMWs being full fences. */
+            __atomic_store_n(w, INIT_PEND, __ATOMIC_SEQ_CST);
+            st = __atomic_load_n(&t->state, __ATOMIC_SEQ_CST);
+            if (st == VCPU_BLOCKED) {
+                sched_wake(t);
+            } else if (st == VCPU_OFF) {
+                startup_word_take(t, w);            /* parked since `off` was read */
+            } else if (t != current_vcpu()) {
+                cpu_arch_kick(m->config->vcpu_pcpu[i]);
+            } else {
+                /* a self-INIT: its own next entry takes it */
+            }
+            break;
+        case VLAPIC_SU_LATCH:
+            again = !__atomic_compare_exchange_n(w, &old, old | SIPI_LATCH | vector, false,
+                                                 __ATOMIC_SEQ_CST, __ATOMIC_ACQUIRE);
+            if (!again && __atomic_load_n(&t->state, __ATOMIC_SEQ_CST) == VCPU_OFF)
+                startup_word_take(t, w);
+            break;
+        case VLAPIC_SU_START:
+            start_ap(t, vector);
+            break;
+        default:                                    /* VLAPIC_SU_DROP */
+            break;
+        }
+    }
+}
+
 /* An interrupt message -- an IPI from `src`'s ICR, or an I/O APIC RTE
  * (src NULL) -- to every vCPU of m it hits. Fixed and lowest priority
  * only: a vCPU that is OFF (waiting for SIPI) ignores them. A target's
@@ -198,21 +293,22 @@ static void start_ap(struct vcpu *t, u32 vector)
  * ponytail: lowest priority goes to the first hit that accepts, not by
  * arbitration (SDM 10.6.2.4), broadcasts included; arbitrate when a guest
  * spreads device or IPI load by it (MSI with AMD-DM). INIT and SIPI come
- * only from an ICR (vioapic_raise drops modes above 1) and go to start_ap
- * by vCPU index. NMI, SMI and ExtINT are dropped; NMI IPIs when a guest
+ * only from an ICR (vioapic_raise drops modes above 1) and go to
+ * startup_ipi by vCPU index. NMI, SMI and ExtINT are dropped; NMI IPIs when a guest
  * needs them. */
 static void deliver_ipi(struct vm *m, const struct x86_vlapic *src, const struct vlapic_ipi *ipi)
 {
-    /* INIT: an OFF vCPU already waits for SIPI. shortcut: INIT to a running
-     * vCPU is ignored (resetting it means stopping it on its pCPU); needed
-     * once a guest re-onlines a CPU it took down. */
+    /* INIT to an AP that is on: it parks itself OFF before its next entry
+     * (x86_init_take); a SIPI before that is latched (startup_ipi).
+     * shortcut: vCPU0 takes no INIT (start_ap's shortcut) and INIT
+     * de-assert is dropped, as ACRN; lift with a BSP that goes offline. */
     if ((ipi->mode == 5U || ipi->mode == 6U) && src != NULL) {
         u32 self = (u32)(src - vlapic[m->id]);
 
-        if (ipi->mode == 6U)
-            for (u32 i = 0; i < (u32)m->config->nr_vcpus; i++)
-                if (vlapic_startup_hits(ipi, self, i))
-                    start_ap(&m->vcpu[i], ipi->vector);
+        for (u32 i = 0; i < (u32)m->config->nr_vcpus; i++) {
+            if (vlapic_startup_hits(ipi, self, i))
+                startup_ipi(m, i, src->icr_lo, ipi->vector);
+        }
         return;
     }
     if (ipi->mode > 1U)

@@ -538,6 +538,8 @@ void vcpu_arch_run(struct vcpu *v)
 {
     u8 *vb = v->arch.vmcb;
 
+    if (x86_init_take(v))
+        return;
     irq_flush(v, vb);
     svm_run(pa(vb), &v->regs, pa(host_save[current_vcpu_id()]));
     V8(vb, VMCB_TLB_CONTROL) = 0;

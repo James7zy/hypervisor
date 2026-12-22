@@ -110,6 +110,15 @@ bool vlapic_ipi_hits(const struct vlapic_ipi *ipi, const struct x86_vlapic *src,
  * has a vLAPIC that was never reset. Its LDR is 0 until then, so a logical
  * destination never names it. */
 bool vlapic_startup_hits(const struct vlapic_ipi *ipi, u32 src_idx, u32 idx);
+/* What ICR low word `icr_lo`, an INIT or SIPI hitting vCPU `idx`, does to
+ * it: `off` it waits for SIPI, `pending` an INIT has not parked it yet,
+ * `latched` a SIPI waits for that. INIT de-assert (level bit 0), the BSP
+ * and other delivery modes: DROP. */
+#define VLAPIC_SU_DROP  0U
+#define VLAPIC_SU_INIT  1U          /* park it before its next entry */
+#define VLAPIC_SU_START 2U          /* start it now (start_ap) */
+#define VLAPIC_SU_LATCH 3U          /* keep the vector until it parks */
+u32  vlapic_startup_act(u32 icr_lo, u32 idx, bool off, bool pending, bool latched);
 /* IA32_TSC_DEADLINE: armed only in TSC-deadline mode, reads 0 otherwise
  * and once due. */
 u64  vlapic_tsc_deadline(const struct x86_vlapic *l, u64 now);
