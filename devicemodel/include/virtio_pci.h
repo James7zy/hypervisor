@@ -25,6 +25,7 @@
 #define VIRTIO_PCI_NOTIFY_MULT  4U          /* queue n notifies at NOTIFY + 4n */
 #define VIRTIO_PCI_MAX_QUEUES   8
 #define VIRTIO_PCI_MAX_DEVS     8
+#define VIRTIO_PCI_MSIX_BAR     1           /* ACRN virtio_intr_init's */
 
 struct virtio_pci_dev {
     struct virtio_base *base;
@@ -42,7 +43,15 @@ struct virtio_pci_dev {
     /* Doorbell writes that still came as io_reqs, ioeventfd signals taken
      * (devices on eventfds only). */
     unsigned long long io_notifies, kicks;
+    /* MSI-X (virtio_pci_use_msix): offered, and the vector of the
+     * configuration change and of each queue (NO_VECTOR: unmapped). */
+    int msix;
+    uint16_t cfg_vec, q_vec[VIRTIO_PCI_MAX_QUEUES];
 };
+
+/* the DM's --virtio-msix: devices attached from now on, off eventfds and
+ * with room for nvq + 1 vectors, offer MSI-X besides INTx. */
+void virtio_pci_use_msix(int on);
 
 /* as virtio_mmio_eventfd_counts, over the devices of `device_id`
  * on eventfds; irqfds is their lines' irqfd writes. */

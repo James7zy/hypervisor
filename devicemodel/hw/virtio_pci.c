@@ -17,11 +17,19 @@
 #include "dm.h"
 #include "virtio_pci.h"
 
+/* MSI-X on: the event's vector, nothing if unmapped (virtio 1.x
+ * 4.1.4.5); else INTx. vq NULL: the configuration change. */
 static void pci_notify(struct virtio_base *base, struct virtio_vq_info *vq)
 {
     struct virtio_pci_dev *t = base->transport_dev;
 
-    (void)vq;
+    if (t->pi->msix.enabled) {
+        uint16_t v = vq != NULL ? t->q_vec[vq->num] : t->cfg_vec;
+
+        if (v != VIRTIO_MSI_NO_VECTOR)
+            pci_generate_msix(t->pi, v);
+        return;
+    }
     pci_lintr_assert(t->pi);
 }
 
@@ -144,9 +152,19 @@ static void transport_reset(struct virtio_pci_dev *t)
 
     t->dev_feat_sel = t->drv_feat_sel = t->queue_sel = 0;
     t->drv_features = 0;
-    for (int i = 0; i < b->vops->nvq; i++)
+    t->cfg_vec = VIRTIO_MSI_NO_VECTOR;
+    for (int i = 0; i < b->vops->nvq; i++) {
         b->queues[i].qsize = t->qmax[i];
+        t->q_vec[i] = VIRTIO_MSI_NO_VECTOR;
+    }
     pci_lintr_deassert(t->pi);      /* isr is 0 again */
+}
+
+/* a vector of the table, or NO_VECTOR: a mapping it cannot take reads
+ * back so (virtio 1.x 4.1.5.1.2); without MSI-X the table is empty */
+static uint16_t vector(const struct virtio_pci_dev *t, uint32_t v)
+{
+    return v < (uint32_t)t->pi->msix.table_count ? (uint16_t)v : VIRTIO_MSI_NO_VECTOR;
 }
 
 static uint64_t *ring_gpa(struct virtio_vq_info *vq, uint64_t o)
@@ -171,13 +189,14 @@ static uint32_t common_read(struct virtio_pci_dev *t, uint64_t o, int size)
     case 4 << 8 | VIRTIO_PCI_COMMON_GFSELECT:  return t->drv_feat_sel;
     case 4 << 8 | VIRTIO_PCI_COMMON_GF:
         return t->drv_feat_sel < 2 ? (uint32_t)(t->drv_features >> (32 * t->drv_feat_sel)) : 0;
-    case 2 << 8 | VIRTIO_PCI_COMMON_MSIX:      return VIRTIO_MSI_NO_VECTOR;
+    case 2 << 8 | VIRTIO_PCI_COMMON_MSIX:      return t->cfg_vec;
     case 2 << 8 | VIRTIO_PCI_COMMON_NUMQ:      return (uint32_t)b->vops->nvq;
     case 1 << 8 | VIRTIO_PCI_COMMON_STATUS:    return b->status;
     case 1 << 8 | VIRTIO_PCI_COMMON_CFGGENERATION: return 0;
     case 2 << 8 | VIRTIO_PCI_COMMON_Q_SELECT:  return t->queue_sel;
     case 2 << 8 | VIRTIO_PCI_COMMON_Q_SIZE:    return vq != NULL ? vq->qsize : 0;
-    case 2 << 8 | VIRTIO_PCI_COMMON_Q_MSIX:    return VIRTIO_MSI_NO_VECTOR;
+    case 2 << 8 | VIRTIO_PCI_COMMON_Q_MSIX:
+        return vq != NULL ? t->q_vec[t->queue_sel] : VIRTIO_MSI_NO_VECTOR;
     case 2 << 8 | VIRTIO_PCI_COMMON_Q_ENABLE:  return vq != NULL ? (uint32_t)vq->enabled : 0;
     case 2 << 8 | VIRTIO_PCI_COMMON_Q_NOFF:    return t->queue_sel;  /* notify at 4n */
     case 4 << 8 | VIRTIO_PCI_COMMON_Q_DESCLO:
@@ -213,7 +232,12 @@ static void common_write(struct virtio_pci_dev *t, uint64_t o, int size, uint32_
         if ((uint8_t)v == 0)
             transport_reset(t);
         break;
+    case 2 << 8 | VIRTIO_PCI_COMMON_MSIX:      t->cfg_vec = vector(t, v); break;
     case 2 << 8 | VIRTIO_PCI_COMMON_Q_SELECT:  t->queue_sel = (uint16_t)v; break;
+    case 2 << 8 | VIRTIO_PCI_COMMON_Q_MSIX:
+        if (vq != NULL)
+            t->q_vec[t->queue_sel] = vector(t, v);
+        break;
     case 2 << 8 | VIRTIO_PCI_COMMON_Q_SIZE:
         if (vq != NULL && !vq->enabled && v != 0 && (v & (v - 1)) == 0 &&
             v <= t->qmax[t->queue_sel])
@@ -236,7 +260,7 @@ static void common_write(struct virtio_pci_dev *t, uint64_t o, int size, uint32_
                          : (*gpa & ~0xFFFFFFFFULL) | v;
         }
         break;
-    default:                                   break;  /* read-only, MSI-X or reserved */
+    default:                                   break;  /* read-only or reserved */
     }
 }
 
@@ -248,7 +272,9 @@ static uint64_t bar_read(struct vmctx *ctx, int vcpu, struct pci_vdev *pi, int b
     uint64_t o = off % VIRTIO_PCI_CAP_SIZE;
     uint32_t v = 0;
 
-    (void)ctx; (void)vcpu; (void)baridx;
+    (void)ctx; (void)vcpu;
+    if (baridx == VIRTIO_PCI_MSIX_BAR)
+        return pci_emul_msix_tread(pi, off, size);
     switch (off - o) {
     case VIRTIO_PCI_CAP_COMMON:
         return common_read(t, o, size);
@@ -277,7 +303,11 @@ static void bar_write(struct vmctx *ctx, int vcpu, struct pci_vdev *pi, int bari
     struct virtio_base *b = t->base;
     uint64_t o = off % VIRTIO_PCI_CAP_SIZE, q = o / VIRTIO_PCI_NOTIFY_MULT;
 
-    (void)ctx; (void)vcpu; (void)baridx;
+    (void)ctx; (void)vcpu;
+    if (baridx == VIRTIO_PCI_MSIX_BAR) {
+        pci_emul_msix_twrite(pi, off, size, value);
+        return;
+    }
     switch (off - o) {
     case VIRTIO_PCI_CAP_COMMON:
         common_write(t, o, size, (uint32_t)value);
@@ -311,7 +341,13 @@ static uint32_t class_of(uint32_t id)
 
 static struct virtio_pci_dev devs[VIRTIO_PCI_MAX_DEVS];
 static unsigned int ndevs;
+static int use_msix;
 static struct virtio_pci_dev *attaching;    /* vdev_init's argument */
+
+void virtio_pci_use_msix(int on)
+{
+    use_msix = on;
+}
 
 static int add_cap(struct pci_vdev *pi, uint8_t type, uint32_t off, uint32_t len)
 {
@@ -352,9 +388,10 @@ static int vdev_init(struct vmctx *ctx, struct pci_vdev *pi, char *opts)
         (rc = add_cap(pi, VIRTIO_PCI_CAP_ISR_CFG, VIRTIO_PCI_CAP_ISR, VIRTIO_PCI_CAP_SIZE)) != 0 ||
         (b->vops->cfgsize != 0 &&
          (rc = add_cap(pi, VIRTIO_PCI_CAP_DEVICE_CFG, VIRTIO_PCI_CAP_DEVICE, VIRTIO_PCI_CAP_SIZE)) != 0) ||
-        (rc = add_cap(pi, VIRTIO_PCI_CAP_NOTIFY_CFG, VIRTIO_PCI_CAP_NOTIFY, VIRTIO_PCI_CAP_SIZE)) != 0)
+        (rc = add_cap(pi, VIRTIO_PCI_CAP_NOTIFY_CFG, VIRTIO_PCI_CAP_NOTIFY, VIRTIO_PCI_CAP_SIZE)) != 0 ||
+        (t->msix && (rc = pci_emul_add_msixcap(pi, b->vops->nvq + 1, VIRTIO_PCI_MSIX_BAR)) != 0))
         return rc;
-    return pci_lintr_request(pi);
+    return pci_lintr_request(pi);       /* INTx too, as ACRN's */
 }
 
 static struct pci_vdev_ops virtio_pci_ops = {
@@ -373,9 +410,17 @@ int virtio_attach(struct virtio_base *base, uint32_t device_id, const struct vir
     if (ndevs == VIRTIO_PCI_MAX_DEVS || base->vops->nvq > VIRTIO_PCI_MAX_QUEUES ||
         base->vops->cfgsize > VIRTIO_PCI_CAP_SIZE)
         return -EINVAL;
-    *t = (struct virtio_pci_dev){ .base = base, .device_id = device_id };
-    for (int i = 0; i < base->vops->nvq; i++)
+    /* ponytail: a device on eventfds (vhost-net, vhost-vsock) stays on
+     * INTx, its interrupt the line's irqfd: one call fd per device, not
+     * per vring. Offer it MSI-X with a call fd for each vring. */
+    *t = (struct virtio_pci_dev){ .base = base, .device_id = device_id,
+                                  .msix = use_msix && !w->eventfds &&
+                                          base->vops->nvq + 1 <= PCI_MSIX_MAX,
+                                  .cfg_vec = VIRTIO_MSI_NO_VECTOR };
+    for (int i = 0; i < base->vops->nvq; i++) {
         t->qmax[i] = base->queues[i].qsize;
+        t->q_vec[i] = VIRTIO_MSI_NO_VECTOR;
+    }
     attaching = t;
     rc = pci_emul_add(base->ctx, w->slot, &virtio_pci_ops, NULL, NULL);
     attaching = NULL;
