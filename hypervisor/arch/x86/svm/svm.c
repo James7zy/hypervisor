@@ -66,6 +66,10 @@ static page_t vmcb[NR_VMS][VCPUS_PER_VM];
 const char x86_virt_name[] = "SVM";
 bool x86_pi;                            /* no posted interrupts on SVM */
 static page_t hsave[NR_CPUS], host_save[NR_CPUS];
+/* Per pCPU, the vCPU of each VM it last entered: another vCPU of that VM
+ * needs an ASID flush, even with other VMs' vCPUs run in between (their
+ * ASIDs evict none of this one's entries). */
+static const struct vcpu *last_entered[NR_CPUS][NR_VMS];
 static u8 msrpm[2 * PG] __attribute__((aligned(PG)));
 static u8 iopm[3 * PG] __attribute__((aligned(PG)));
 /* NPT pages for every VM, roots included. One lock for the
@@ -153,9 +157,12 @@ _Static_assert(BOARD_IO_REQ_IPA % IO_REQ_PAGE_SIZE == 0U &&
  * checked too) and never recycled. Reusing it for a rebuilt VM is safe because its vCPUs are not
  * launched again without vcpu_arch_load flushing every ASID on their pinned
  * pCPU; an ASID allocator with generations is needed once VMs outnumber
- * ASIDs or vCPUs migrate. A VM's vCPUs share its ASID, and vcpu_arch_resume
- * does not flush, so they must not share a pCPU: start_ap refuses an AP
- * pinned where a sibling runs (per-vCPU ASIDs or a flush lift that). */
+ * ASIDs or vCPUs migrate. A VM's vCPUs share its ASID: siblings on one
+ * pCPU are told apart by the ASID flush vcpu_arch_run asks for when the
+ * entry changes vCPU of that VM (per-vCPU ASIDs would avoid it; no
+ * allocator, no migration). That flush is not observable on QEMU TCG
+ * (VMRUN's CR3 load flushes the TLB anyway), so real AMD hardware must
+ * confirm it. */
 int vm_arch_create(struct vm *m)
 {
     const struct vm_config *cfg = m->config;
@@ -541,7 +548,16 @@ void vcpu_arch_run(struct vcpu *v)
     if (x86_init_take(v))
         return;
     irq_flush(v, vb);
-    svm_run(pa(vb), &v->regs, pa(host_save[current_vcpu_id()]));
+    u32 pc = current_vcpu_id();
+    const struct vcpu **last = &last_entered[pc][v->owner->id];
+
+    /* A sibling ran here under the same ASID. A flush already asked for
+     * (vcpu_arch_load, vm_arch_mem_region) is at least as strong: keep it. */
+    if ((*last != v) && (*last != NULL) && (V8(vb, VMCB_TLB_CONTROL) == 0U)) {
+        V8(vb, VMCB_TLB_CONTROL) = flush_by_asid ? 3U : 1U;
+    }
+    *last = v;
+    svm_run(pa(vb), &v->regs, pa(host_save[pc]));
     V8(vb, VMCB_TLB_CONTROL) = 0;
     /* A CR8 write changed V_TPR (TPR[3:0] is lost, as with CR8 itself; a
      * write of the same class keeps them). ponytail: lowering TPR by CR8

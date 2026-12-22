@@ -174,17 +174,6 @@ static void start_ap(struct vcpu *t, u32 vector)
         __atomic_store_n(&t->on_claim, 0U, __ATOMIC_RELEASE);
         return;
     }
-    const u8 *pin = t->owner->config->vcpu_pcpu;
-
-    /* SVM: the VM's vCPUs share its ASID (vm_arch_create); VMX's VPIDs are
-     * per vCPU but keep the rule. */
-    for (u32 i = 0; i < (u32)t->owner->config->nr_vcpus; i++)
-        if (i != t->vcpu_idx && pin[i] == pin[t->vcpu_idx]) {
-            printk("[hv] %s: VM%u vCPU%u shares pCPU%u with a sibling: no SIPI\n", x86_virt_name,
-                   (unsigned)t->owner->id, (unsigned)t->vcpu_idx, (unsigned)pin[i]);
-            __atomic_store_n(&t->on_claim, 0U, __ATOMIC_RELEASE);
-            return;
-        }
     vcpu_arch_reset(t, t->owner->config);
     x86_guest_sipi(t, vector);
     t->regs.gpr[X86_RSI] = 0;
