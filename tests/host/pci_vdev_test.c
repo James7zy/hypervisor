@@ -582,6 +582,16 @@ static void test_msix_qword(void)
     mm(&v, 0x2020, 4, true, 0xFEE05000U);
     mm(&v, 0x2024, 4, true, 0x0U);
     TEST_ASSERT(set_n == 2U && set_addrs[0] == 0x3FEE05000ULL && set_addrs[1] == 0xFEE05000ULL);
+    /* Exactly at the table's end (entry 32 of the 32 the guest sees):
+     * 4- and 8-byte writes are dropped, no entry is synced, the device's
+     * entry 32 is untouched, and the address still reads all ones. */
+    set_n = 0;
+    mm(&v, 0x2200, 4, true, 0xFEE06000U);
+    mm(&v, 0x2200, 8, true, 0x4FEE07000ULL);
+    mm(&v, 0x2208, 8, true, 0x88U);
+    TEST_ASSERT(set_n == 0U && bar32(0x2200) == 0U && bar32(0x2204) == 0U && bar32(0x2208) == 0U &&
+                bar32(0x220C) == 0x00010001U && v.msix[31].ctl == 1U);
+    TEST_ASSERT(mm(&v, 0x2200, 8, false, 0) == ~0ULL);
     TEST_ASSERT(bar_bad == 0U);
     pci_vdev_drop(&v);
 }

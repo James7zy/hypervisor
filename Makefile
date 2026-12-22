@@ -658,7 +658,8 @@ $(BUILD_DIR)/host/pci_vdev_test: tests/host/pci_vdev_test.c \
     hypervisor/common/pci/pci_vdev.c hypervisor/include/pci.h hypervisor/include/ptdev.h \
     hypervisor/include/mmio.h tests/host/host_test.h
 	@mkdir -p $(dir $@)
-	$(HOST_CC) $(HOST_TEST_CFLAGS) -Ihypervisor/arch/x86/include \
+	$(HOST_CC) $(HOST_TEST_CFLAGS) -fsanitize=address,undefined -fno-sanitize-recover=all \
+	    -Ihypervisor/arch/x86/include \
 	    -DCONFIG_NR_CPUS=1 -DCONFIG_NR_VMS=2 -o $@ tests/host/pci_vdev_test.c \
 	    hypervisor/common/pci/pci_vdev.c
 
@@ -672,7 +673,8 @@ $(BUILD_DIR)/host/pt_pci_test: $(HOST_PT_PCI_SRCS) hypervisor/arch/arm64/guest/p
     hypervisor/include/pci.h hypervisor/arch/arm64/include/arch/vm_config.h \
     hypervisor/arch/arm64/board/qemu_virt/board.h tests/host/host_test.h
 	@mkdir -p $(dir $@)
-	$(HOST_CC) $(HOST_TEST_CFLAGS) -Itests/host -Ihypervisor/arch/arm64/board/qemu_virt \
+	$(HOST_CC) $(HOST_TEST_CFLAGS) -fsanitize=address,undefined -fno-sanitize-recover=all \
+	    -Itests/host -Ihypervisor/arch/arm64/board/qemu_virt \
 	    -Ihypervisor/arch/arm64/include -Ihypervisor/arch/x86/include \
 	    -include hypervisor/arch/x86/include/arch/spinlock.h \
 	    -DCONFIG_NR_CPUS=1 -DCONFIG_NR_VMS=3 -o $@ $(HOST_PT_PCI_SRCS)
