@@ -10,8 +10,16 @@
  *   0x080 XMM0 changed                   0x100 a general register changed
  *   0x200 an SVM instruction did not #UD 0x400 INVD did not #UD
  *   0x800 a bad MSR access did not #GP   0x1000 #DB was not delivered
- * FS/GS/KernelGsBase/XMM0 and the seeded registers come from RDTSC, so
- * they differ between the VMs. One HLT (a yield while the other VM is
+ *   0x2000 DR0-DR3 changed               0x4000 DR6 changed
+ *   0x8000 DR7 changed                   0x10000 entered with the debug
+ *   registers off their reset values (DR0-DR3 0, DR6 0xFFFF0FF0, DR7 0x400)
+ *   0x20000 a DR0 instruction breakpoint did not reach the #DB handler
+ *   with DR6.B0              0x40000 the single step's #DB had no DR6.BS
+ * FS/GS/KernelGsBase/XMM0, DR0-DR3 and the seeded registers come from
+ * RDTSC, so they differ between the VMs; so does each round's DR6
+ * (B0-B3, a nibble of the seed per round), and DR7 is LE | GE, the
+ * reset value's bit 10 kept. The debug registers are no exit's state:
+ * each vCPU's must survive the other VM's runs on its pCPU. One HLT (a yield while the other VM is
  * queued), then three rounds of ~0.1 s of exit-free spinning, each ending
  * with HC_GUEST_DONE(fail << 8 | round). Last, from ring 3, a
  * HC_GUEST_DONE(0xBAD) that must be refused (the hypervisor never prints
@@ -42,6 +50,23 @@
     .global main
 main:
     xorl %r12d, %r12d
+    movq %db0, %rax
+    movq %db1, %rdx
+    orq  %rdx, %rax
+    movq %db2, %rdx
+    orq  %rdx, %rax
+    movq %db3, %rdx
+    orq  %rdx, %rax
+    jnz  2f
+    movq %db6, %rax
+    movl $0xFFFF0FF0, %edx
+    cmpq %rdx, %rax
+    jne  2f
+    movq %db7, %rax
+    cmpq $0x400, %rax
+    je   1f
+2:  orl  $0x10000, %r12d
+1:
     movq $h_db, %rax
     movl $1, %ecx
     call gate
@@ -117,6 +142,27 @@ main:
     cmpl $1, last_vec
     je   1f
     orl  $0x1000, %r12d
+1:  testl $0x4000, last_dr6
+    jnz  1f
+    orl  $0x40000, %r12d
+1:  /* DR0 on bp_at (L0, execute, 1 byte); the handler's RF steps past it. */
+    movl $0xFFFF0FF0, %eax
+    movq %rax, %db6
+    movq $bp_at, %rax
+    movq %rax, %db0
+    movl $0x401, %eax
+    movq %rax, %db7
+    movl $0, last_vec
+    movl $0, last_dr6
+bp_at:
+    nop
+    movl $0x400, %eax
+    movq %rax, %db7
+    cmpl $1, last_vec
+    jne  2f
+    testl $1, last_dr6
+    jnz  1f
+2:  orl  $0x20000, %r12d
 1:
 
     rdtsc
@@ -144,9 +190,21 @@ main:
     leaq 0x66(%r13), %r10
     leaq 0x77(%r13), %r11
     leaq 0x88(%r13), %r15
+    leaq 0x99(%r13), %rax
+    movq %rax, %db0
+    leaq 0xAA(%r13), %rax
+    movq %rax, %db1
+    leaq 0xBB(%r13), %rax
+    movq %rax, %db2
+    leaq 0xCC(%r13), %rax
+    movq %rax, %db3
+    movl $0x700, %eax
+    movq %rax, %db7
 
     hlt
     movl $1, %r14d
+    call dr6_want
+    movq %rax, %db6
 round:
     movq $SPIN, %rcx
 3:  decq %rcx
@@ -173,6 +231,7 @@ round:
     je   1f
     orl  $0x80, %r12d
 1:  call check_regs
+    call check_dbg
     movl %r12d, %edi
     shll $8, %edi
     orl  %r14d, %edi
@@ -180,6 +239,8 @@ round:
     vmmcall
     call check_regs
     incl %r14d
+    call dr6_want
+    movq %rax, %db6
     cmpl $3, %r14d
     jbe  round
 
@@ -225,6 +286,46 @@ check_regs:
 1:  orl  $0x100, %r12d
 2:  ret
 
+/* R12 |= 0x2000 / 0x4000 / 0x8000 unless DR0-DR3 still hold r13 + k,
+ * DR6 round R14's value, DR7 0x700. */
+check_dbg:
+    movq %db0, %rax
+    leaq 0x99(%r13), %rdx
+    cmpq %rdx, %rax
+    jne  1f
+    movq %db1, %rax
+    leaq 0xAA(%r13), %rdx
+    cmpq %rdx, %rax
+    jne  1f
+    movq %db2, %rax
+    leaq 0xBB(%r13), %rdx
+    cmpq %rdx, %rax
+    jne  1f
+    movq %db3, %rax
+    leaq 0xCC(%r13), %rdx
+    cmpq %rdx, %rax
+    je   2f
+1:  orl  $0x2000, %r12d
+2:  call dr6_want
+    movq %db6, %rdx
+    cmpq %rax, %rdx
+    je   1f
+    orl  $0x4000, %r12d
+1:  movq %db7, %rax
+    cmpq $0x700, %rax
+    je   1f
+    orl  $0x8000, %r12d
+1:  ret
+
+/* RAX = round R14's DR6: the fixed ones, B0-B3 from nibble R14 of r13. */
+dr6_want:
+    leal (,%r14,4), %ecx
+    movq %r13, %rax
+    shrq %cl, %rax
+    andl $0xF, %eax
+    orl  $0xFFFF0FF0, %eax
+    ret
+
 /* IDT gate ECX -> handler RAX (64-bit interrupt gate, CS 0x08). */
 gate:
     shll $4, %ecx
@@ -243,8 +344,13 @@ gate:
     ret
 
 h_db:
+    pushq %rax
+    movq %db6, %rax
+    movl %eax, last_dr6
+    popq %rax
     movl $1, last_vec
     andq $~0x100, 16(%rsp)              /* clear TF in the saved RFLAGS */
+    orq  $0x10000, 16(%rsp)             /* RF: a fault-class breakpoint is not re-taken */
     iretq
 h_gp:
     addq $8, %rsp                       /* error code */
@@ -274,6 +380,8 @@ rdmsr64:
     .data
     .align 8
 last_vec:
+    .long 0, 0
+last_dr6:
     .long 0, 0
 resume:
     .quad 0
