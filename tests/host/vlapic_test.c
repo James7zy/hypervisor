@@ -952,6 +952,37 @@ static void startup_act_case(void)
                 VLAPIC_SU_DROP != VLAPIC_SU_START && VLAPIC_SU_INIT != VLAPIC_SU_LATCH);
 }
 
+/* Whether an entry injects a pending NMI (vlapic_nmi_act): only with no
+ * NMI in service (blocking by NMI, until the guest's IRET), no STI / MOV SS
+ * shadow and no other event already in the entry's injection slot; else it
+ * waits (the backend's NMI window, or the next entry). */
+static void nmi_act_case(void)
+{
+    static const struct {
+        bool pending, blocked, shadow, busy;
+        u32 act;
+    } t[] = {
+        { false, false, false, false, VLAPIC_NMI_NONE },
+        { false, true,  true,  true,  VLAPIC_NMI_NONE },
+        { true,  false, false, false, VLAPIC_NMI_INJECT },
+        { true,  true,  false, false, VLAPIC_NMI_WAIT },     /* the handler has not IRETed */
+        { true,  false, true,  false, VLAPIC_NMI_WAIT },     /* STI / MOV SS shadow */
+        { true,  false, false, true,  VLAPIC_NMI_WAIT },     /* a re-injection first */
+        { true,  true,  true,  true,  VLAPIC_NMI_WAIT },
+        { true,  true,  false, true,  VLAPIC_NMI_WAIT },
+    };
+
+    for (u32 i = 0; i < sizeof(t) / sizeof(t[0]); i++) {
+        u32 a = vlapic_nmi_act(t[i].pending, t[i].blocked, t[i].shadow, t[i].busy);
+
+        TEST_ASSERT(a == t[i].act);
+        if (a != t[i].act)
+            printf("  row %u: -> %u, want %u\n", (unsigned)i, (unsigned)a, (unsigned)t[i].act);
+    }
+    TEST_ASSERT(VLAPIC_NMI_NONE != VLAPIC_NMI_INJECT && VLAPIC_NMI_INJECT != VLAPIC_NMI_WAIT &&
+                VLAPIC_NMI_WAIT != VLAPIC_NMI_NONE);
+}
+
 static void startup_case(void)
 {
     struct vlapic_ipi p = { .vector = 0x9A, .mode = 6, .dest = 1 };
@@ -1042,6 +1073,7 @@ int main(void)
     pi_race_case();
     pi_order_case();
     startup_case();
+    nmi_act_case();
     startup_act_case();
     msi_case();
     printf("vlapic %s (%d assertions)\n", tests_failed ? "FAIL" : "PASS", tests_run);

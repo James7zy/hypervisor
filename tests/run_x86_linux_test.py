@@ -14,7 +14,8 @@ from unittest import mock
 
 sys.dont_write_bytecode = True          # no __pycache__ in the tree from this import
 from run_linux_xvm_test import (ABI, INPUT_SYSFS, MOCK, PROC_STATE, SCHED_PICKS,  # noqa: E402
-                                SCHED_PREEMPTED, XFERS, Qemu, hex_records, sched_picks, trace_format)
+                                SCHED_PREEMPTED, XFERS, Qemu, hex_records, pnmi_backtrace, sched_picks,
+                                trace_format)
 
 # Images staged by QEMU's loader at each VM's ram_pa + the builder's GPAs
 # (board.h, x86_boot.h): bzImage at 64 MB, initramfs at 128 MB.
@@ -252,6 +253,18 @@ def self_test():
     assert not hotplug_ok("VMX", 0, init + sipi) and not hotplug_ok("VMX", 1, "")
     assert not hotplug_ok("VMX", 1, init + sipi, 2) and \
         hotplug_ok("VMX", 2, init.replace("1", "2") + sipi.replace("1", "2"), 2)
+    idle = "[   20.1] NMI backtrace for cpu 1 skipped: idling at pv_native_safe_halt+0xf/0x20\n"
+    assert nmi_idle("x\n" + idle, 1) and nmi_idle(idle.split("] ", 1)[1], 1)
+    assert not nmi_idle(idle, 0) and not nmi_idle(idle.replace(" skipped: idling", ""), 1)
+    assert not nmi_idle("", 1)
+    dump = ("[  18.9] NMI backtrace for cpu 1\n[  18.9] CPU: 1 UID: 0 PID: 0 Comm: swapper/1\n"
+            "[  18.9] Call Trace:\n[  18.9]  default_idle+0x9/0x10\n[  18.9]  do_idle+0x21f/0x250\n")
+    sysrq = ("[  18.9] NMI backtrace for cpu 0\n[  18.9]  default_idle_call+0x32/0xf0\n"
+             "[  18.9]  __handle_sysrq+0xd2/0x190\n[  18.9] Sending NMI from CPU 0 to CPUs 1:\n")
+    assert nmi_idle(sysrq + dump, 1) and not nmi_idle(sysrq + dump, 0)
+    # no dump for CPU1 (its NMI dropped), or one outside the idle loop
+    assert not nmi_idle(sysrq, 1) and not nmi_idle(dump.replace("default_idle+", "pnmi_spin+"), 1)
+    assert not nmi_idle(dump.replace("cpu 1\n", "cpu 1 \n"), 1)
     print("x86 parser self-test PASS")
 
 
@@ -412,6 +425,43 @@ def cpu_hotplug(q, name, vm, rounds=2, cpu=1, masks=("0", "0-1")):
           f"a task on CPU{cpu} after each", flush=True)
 
 
+def nmi_idle(log, cpu):
+    """sysrq l's dmesg with `cpu` halted: its NMI came and found it idle
+    (an NMI wakes a HLT whatever IF is). This kernel's idle HLT is not in
+    __cpuidle text, so no "skipped: idling" line: the dump stops in the
+    idle loop instead."""
+    m = re.search(rf"^(\[[^]]*\] )?NMI backtrace for cpu {cpu}( skipped: idling at |\n)", log, re.M)
+    if m is None:
+        return False
+    dump = log[m.end():].split("NMI backtrace for cpu", 1)[0]
+    return m.group(2) != "\n" or re.search(r"\bdefault_idle\+", dump) is not None
+
+
+def nmi_backtraces(q, vm):
+    """sysrq l's NMI IPIs in VM `vm`: CPU1 idle, then CPU0 inside
+    pnmi_test's 2 s spin with interrupts off (an IPI handler) while CPU1
+    asks for every CPU's backtrace. Only an NMI reaches either."""
+    q.focus(vm)
+    prompt(q)
+    mark = len(q.transcript)
+    # from CPU0, so CPU1 is the one asked (and halted); x86 waits 10 s for
+    # a CPU that does not answer
+    idle = cmd(q, "busybox dmesg -c > /dev/null; busybox taskset -c 0 sh -c 'echo l > /proc/sysrq-trigger'; "
+                  "busybox dmesg", 40)
+    assert nmi_idle(idle, 1), idle
+    # From CPU1, so CPU0 spins: mdelay counts the spinning CPU's own
+    # loops_per_jiffy, which CPU1 recalibrated when cpu_hotplug brought it
+    # back (once on SVM, 2 s took 7 ms).
+    cmd(q, "busybox taskset -c 1 busybox insmod /lib/pnmi_test.ko; busybox sleep 4; true", 40)
+    log = cmd(q, "busybox dmesg | busybox sed -n '/pnmi_test: from/,$p'", 30)
+    # a hypervisor printk can land between the dump's lines
+    log = "".join(l for l in log.splitlines(True) if not l.startswith("[hv]"))
+    cpu, inside = pnmi_backtrace(log)
+    assert cpu == 0 and inside, log
+    assert not re.search(FAILED, q.transcript[mark:]), q.transcript[mark:]
+    print(f"VM{vm}: NMI backtraces: CPU1 in its idle loop; cpu{cpu} inside its masked spin", flush=True)
+
+
 def wdt_bound(q):
     """the hypervisor's i6300ESB at 00:1e.0 (vwdt.c behind
     vm_x86.c's cfg_port) has Linux's driver and a /dev/watchdog0."""
@@ -515,6 +565,7 @@ def run(log, vmx=False, off=()):
             # No ^: a hypervisor line can land inside a guest's line.
             assert re.search(rf"\[hv\] {name}: VM{vm} SIPI vCPU1 at 0x", q.transcript), vm
         cpu_hotplug(q, name, 1)
+        nmi_backtraces(q, 1)
         up0 = hsm_checks(q)
         # the static VM1's watchdog, the hypervisor's PCI
         # function on VM1's own PCI0: the second stage resets VM1 and the
