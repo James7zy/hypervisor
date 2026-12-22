@@ -767,7 +767,8 @@ SVM 的 VMCB 就是普通内存，所以没有问题。VMX 不能直接用 VMREA
 > - guest 改 smp_affinity，或者让 CPU 下线时，会重写 MSI。MSI 打开时，每次重写都经 `ptdev_msi_set` → `vm_arch_msi_bind` 重新绑定：IRTE 指到新目标 vCPU 所在的 pCPU 上。设备里的消息不变。
 > - INTx 的物理线固定在 vCPU0 的 pCPU 上，由 vIOAPIC 的 RTE 决定送到哪个 vCPU。
 > - 这一点代码不用改，现在有了门禁：`make test-x86-dm` 的实时 VM2 在 svm 和 vmx 上把 edu 的 MSI 和 INTx 在两个 vCPU 之间迁移，并且在 CPU1 下线、上线时检查；每次迁移都用 hypervisor 对 pCPU2–3 的 trace 计数。
-> - 已知缺口：失效顺序在 QEMU 上测不出来；MSI-X 每个向量单独设亲和性、VT-d 的 posted 模式都没有覆盖（[spec](../../superpowers/specs/2026-12-22-x86-pt-msi-move.md)）。
+> - MSI-X 的每个向量各占一个 slot 和一个 IRTE。表的写入走 `msix_mmio` → `msix_dword` → `msix_sync`：屏蔽状态下只更新影子副本，到取消屏蔽时才用完整的新消息调 `ptdev_msi_set(idx = 表索引)` 重新绑定。Linux 总是先屏蔽再改写，所以每次迁移只绑定一次。这一点同样有了门禁：e1000e 的向量 1 和 3 分别迁到两个 vCPU 上，再交换，每次迁移都用 trace 计数（[spec](../../superpowers/specs/2026-12-22-x86-pt-msix-move.md)）。
+> - 已知缺口：失效顺序在 QEMU 上测不出来；VT-d 的 posted 模式没有覆盖（[spec](../../superpowers/specs/2026-12-22-x86-pt-msi-move.md)）；不屏蔽直接改写 MSI-X 表项、64 位的表写入也没有覆盖。
 
 `vcpu_arch_reset` 和 `vcpu_arch_destroy` 末尾要调用 `x86_vcpu_reset` / `x86_vcpu_destroy`。`vm_arch_create` 要在配置检查（vmid、APIC 页重叠、ASID 唯一）之后、建二级页表之前调用 `x86_vm_boot_prepare`。`vcpu_arch_resume` / `put` / `block` 用 `x86_fx_load` / `x86_fx_save`。退出之后，用解码出来的信息调用 `x86_exit_*`。进入 guest 之前，用 `x86_vlapic` 和 `vlapic_flush` 决定注入哪个中断、是否打开中断窗口。
 
