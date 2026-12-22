@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /*
  * ivshmem_msix: the Linux gate's driver for the DM's ivshmem-doorbell.
- * It takes the device's one MSI-X vector -- through the vITS, an
- * LPI -- as "ivshmem-msix" in /proc/interrupts and only counts it. The gate
- * rings the doorbell (BAR0 0x0C, peer 0 vector 0) with mmio_peek.ko.
+ * It takes the device's one MSI-X vector -- through the vITS, an LPI, on
+ * arm64; through the vLAPICs on x86 -- as "ivshmem-msix" in /proc/interrupts
+ * and only counts it. The gate rings the doorbell (BAR0 0x0C, peer 0
+ * vector 0) with mmio_peek.ko (arm64) or /resource_peek (x86).
  */
 #include <linux/interrupt.h>
 #include <linux/module.h>

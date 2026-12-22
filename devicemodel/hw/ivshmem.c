@@ -6,7 +6,7 @@
  * POSIX shared memory object any Service VM process can map too.
  * IntrMask, IntrStatus and IVPosition read 0 as in ACRN, the rest of BAR0
  * all ones, writes to it are dropped -- but for the doorbell: where
- * the arch delivers MSIs (pci_msix_supported, arm64's vITS) the device is
+ * the arch delivers MSIs (pci_msix_supported: both do) the device is
  * ivshmem-doorbell with one MSI-X vector in BAR1, and a Doorbell write
  * (BAR0 0x0C: peer << 16 | vector) naming this peer, IVPosition 0, sends
  * that vector -- a loopback, the only peer there is.

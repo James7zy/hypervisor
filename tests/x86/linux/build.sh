@@ -13,7 +13,8 @@
 #                          I2C and GPIO gate's /vinput, /vgpio, /lib/i2c_regchip.ko
 #                          and /lib/gpio-mockup.ko, the vsock gate's
 #                          /vsock_echo, the passthrough gate's
-#                          /lib/edu_dma.ko and /lib/e1000e_msix.ko, the SR-IOV
+#                          /lib/edu_dma.ko and /lib/e1000e_msix.ko, the ivshmem
+#                          doorbell's /lib/ivshmem_msix.ko, the SR-IOV
 #                          round's /lib/igb.ko, /lib/i2c-algo-bit.ko and
 #                          /lib/igbvf.ko, and /guest/: the same
 #                          bzImage and the initramfs without /guest, for the
@@ -54,7 +55,7 @@ make -C "$OUT/linux-src" O="$k" ARCH=x86_64 M="$OUT/hsm" modules
 g="$here/../../../guest"
 rm -rf "$OUT/regchip" && cp -r "$g/i2c_regchip" "$OUT/regchip"
 make -C "$OUT/linux-src" O="$k" ARCH=x86_64 M="$OUT/regchip" modules
-for m in edu_dma e1000e_msix; do
+for m in edu_dma e1000e_msix ivshmem_msix; do
     rm -rf "$OUT/$m" && cp -r "$g/$m" "$OUT/$m"
     make -C "$OUT/linux-src" O="$k" ARCH=x86_64 M="$OUT/$m" modules
 done
@@ -75,7 +76,7 @@ cp "$b/busybox" "$r/bin/busybox"
 cp "$OUT/hcver/hcver.ko" "$r/lib/hcver.ko"
 cp "$OUT/hsm/hsm.ko" "$r/lib/hsm.ko"
 cp "$OUT/regchip/i2c_regchip.ko" "$OUT/edu_dma/edu_dma.ko" "$OUT/e1000e_msix/e1000e_msix.ko" \
-   "$k/drivers/gpio/gpio-mockup.ko" "$r/lib/"
+   "$OUT/ivshmem_msix/ivshmem_msix.ko" "$k/drivers/gpio/gpio-mockup.ko" "$r/lib/"
 # the SR-IOV round's drivers: igb (and i2c-algo-bit) for VM1, igbvf for VM2
 cp "$k/drivers/i2c/algos/i2c-algo-bit.ko" "$k/drivers/net/ethernet/intel/igb/igb.ko" \
    "$k/drivers/net/ethernet/intel/igbvf/igbvf.ko" "$r/lib/"

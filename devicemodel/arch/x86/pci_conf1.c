@@ -59,11 +59,11 @@ uint32_t pci_intx_gsi(int slot, int pin)
            GUEST_PCI_GSI + (uint32_t)(slot + pin) % GUEST_PCI_GSIS;
 }
 
-/* HC_VM_INJECT_MSI answers ENOSYS on x86 (no vMSI yet), so no
- * device offers MSI-X; true once the hypervisor delivers them. */
+/* the hypervisor delivers HC_VM_INJECT_MSI through the vLAPICs
+ * (vm_arch_inject_msi). */
 bool pci_msix_supported(void)
 {
-    return false;
+    return true;
 }
 
 int x86_pci_init(struct vmctx *ctx)

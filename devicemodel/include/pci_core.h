@@ -201,7 +201,7 @@ uint64_t pci_emul_msix_tread(struct pci_vdev *dev, uint64_t offset, int size);
 void pci_emul_msix_twrite(struct pci_vdev *dev, uint64_t offset, int size, uint64_t value);
 void pci_generate_msix(struct pci_vdev *dev, int index);
 /* The arch's: whether the hypervisor delivers this VM's MSIs (arm64: the
- * vITS; x86: not yet). */
+ * vITS; x86: the vLAPICs). */
 bool pci_msix_supported(void);
 
 /* the host bridge (ACRN hostbridge.c), for slot 0. */
