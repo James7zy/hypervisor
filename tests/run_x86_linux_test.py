@@ -1268,6 +1268,27 @@ def run(log, vmx=False, off=()):
         gone = [l for l in cmd(q, "/hsm_test 0 vmop pause 2; busybox sleep 1; /hsm_test 0 vmop destroy 2")
                 .splitlines() if l.startswith("HSM: ")]
         assert gone == ["HSM: vm0 pause rc 0", "HSM: vm0 destroy rc 0"], gone
+        # Every collector and DM is gone: unload unregisters every buffer
+        # (none stopped on a corrupt ring) and drops the devices; loading
+        # again registers afresh (nothing left to replace) and the collector
+        # reads again. The kernel may echo these lines on the console: sets.
+        un = cmd(q, "busybox rmmod hsm && echo DEVICES $(busybox ls /dev | busybox grep -c '^acrn_') && "
+                    "busybox dmesg | busybox grep -E 'hsm: pCPU[0-9]+ (trace|hvlog) '")
+        unreg = set(re.findall(r"hsm: pCPU(\d+) (trace|hvlog) unregistered, (\d+) dropped$", un, re.M))
+        assert sorted((int(c), t) for c, t, _ in unreg) == \
+            sorted((c, t) for c in range(PCPUS) for t in ("trace", "hvlog")) and \
+            re.search(r"^DEVICES 0$", un, re.M) and \
+            not re.search(r"stopped|failed|replaced", un), un
+        # The load line counted across insmod alone: the boot's may have left the ring.
+        loads = f"$(busybox dmesg | busybox grep -c 'hsm: trace/log buffers on {PCPUS} pCPUs')"
+        re_in = cmd(q, f"L0={loads}; busybox insmod /lib/hsm.ko && echo LOADS $(({loads} - L0)) "
+                       "REPLACED $(busybox dmesg | busybox grep -c 'replaced a registration') && "
+                       "busybox mkdir -p /tmp/trace2 && hyper-trace 1 /tmp/trace2 /dev/acrn_trace_0 2>&1", 30)
+        assert re.search(r"^LOADS 1 REPLACED 0$", re_in, re.M) and \
+            re.search(r"^hyper-trace: acrn_trace_0: [1-9]\d* entries", re_in, re.M), re_in
+        print("HSM unload unregistered " + ", ".join(f"pCPU{c} {t} {n} dropped"
+                                                          for c, t, n in sorted(unreg)) +
+              "; reload registered again, collector read pCPU0", flush=True)
         print(f"--rtvm with --vcon refused; real-time VM2 with pci=off and no PCI0; "
               f"its DM stopped: pCPU2 {got['2']}, pCPU3 {got['3']} trace entries in 2 s, picks "
               f"{sum(pk[2].values())}/{sum(pk[3].values())} its own, none preempted, LOC "
