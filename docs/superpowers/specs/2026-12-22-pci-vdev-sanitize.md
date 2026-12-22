@@ -68,7 +68,8 @@ check-commit-message rc=0
     - 对照（不变异，同一个 scratch 构建）：`pci_vdev PASS (155 assertions)`，rc=0。
   - **其余**：两个 parser 自检 PASS；`commitmsg.log` rc=0。
 - **已知缺口**：
-  - 其余 host 测试仍然不开 sanitizer（「设计」不做的那条）。
-  - `pt_pci_root_test` 同样编进了 `pci_vdev.c`，但它的构建规则没有加 sanitizer 选项。
+  - ~~其余 host 测试仍然不开 sanitizer（「设计」不做的那条）。~~
+  - ~~`pt_pci_root_test` 同样编进了 `pci_vdev.c`，但它的构建规则没有加 sanitizer 选项。~~
+  - 2026-12-22 补：以上两条已关闭，现在所有 host 测试都在 ASan/UBSan 下构建（[spec](2026-12-22-host-test-sanitize.md)）。
   - 没有在 RK3588 板子上跑；本片不改 hypervisor 代码。
 

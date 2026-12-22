@@ -24,6 +24,8 @@
 > 只有 fixture/测试注册/参数化确实降低维护成本时，才以 ADR 引入 Unity 并迁移现有断言，
 > 避免两套并存。新增用例：`tests/host/<name>_test.c` + Makefile 目标并接入
 > `make host-test`；硬件行为进 QEMU 场景或 Linux gate。
+>
+> **2026-12-22:** `make host-test` 的所有测试都在 ASan、LSan、UBSan 下构建和运行（`HOST_SAN` 追加在 `HOST_TEST_CFLAGS` 末尾）。静态链接的 dm-x86 和 hyper-trace-x86 不在其内（[spec](../superpowers/specs/2026-12-22-host-test-sanitize.md)）。
 
 A bare-metal EL2 hypervisor is awkward to unit-test: most of its behaviour is
 only observable on real (or emulated) ARM hardware after a context switch into a
