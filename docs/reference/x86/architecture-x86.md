@@ -799,6 +799,15 @@ SVM 的 VMCB 就是普通内存，所以没有问题。VMX 不能直接用 VMREA
 > - SVM 仍是每个 VM 一个 ASID。为此每个 pCPU 按 VM 记住上一个进入 guest 的 vCPU（`last_entered[NR_CPUS][NR_VMS]`）；换成同一 VM 的另一个 vCPU 时，若 `TLB_CONTROL` 为 0，就在进入前按 ASID 刷新。
 > - VMX 的 VPID 本来就按 vCPU 分配，不需要改。
 > - 这次刷新在 QEMU 上无法证伪（[spec](../../superpowers/specs/2026-12-22-x86-shared-pcpu.md)）。
+>
+> **2026-12-22 修订（guest 调试寄存器）**：
+> - DR0–3 和 DR6 按 vCPU 保存在 `vcpu_arch.dr[5]`，就在 FXSAVE 映像旁边，因为 VMCS 和 VMCB 都不存 DR0–3，VMCS 也不存 DR6。
+>   两个后端都在 `vcpu_arch_put` / `block` 里调 `x86_dr_save`，在 `load` / `resume` 里调 `x86_dr_load`。复位时 DR0–3 清零，DR6 置为 0xFFFF0FF0。
+> - VMX 的 exit / entry 控制加上 save / load debug controls（bit 2），`VMCS_GUEST_DR7` 和 `IA32_DEBUGCTL` 这才真正随 vCPU 切换；在此之前，每次 exit 留下的 DR7=0x400 会一直留在 guest 里。
+>   SVM 的 DR6 和 DR7 在 VMCB 里。
+> - VMX 上被 exit 截下的 #DB 不会更新 DR6（SDM 27.1）。`db_status` 把 exit qualification 的 B0–B3、BD、BS 合进 DR6，遇到 BD 时清掉 DR7.GD，然后再注入。
+>   ICEBP 不走这一步，它在 VMX 上被当成硬件异常重新注入，会活锁（`ponytail:`，下一片处理）。
+> - hypervisor 自己不用 DR，exit 后 DR7 是 0x400。block 时的保存没有门禁覆盖（[spec](../../superpowers/specs/2026-12-22-x86-debug-regs.md)）。
 
 ---
 
