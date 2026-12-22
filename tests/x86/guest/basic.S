@@ -20,6 +20,9 @@
  *   0x100000 ICEBP changed DR6      0x200000 ICEBP raised no #DB
  *   0x400000 with DR7.GD set, MOV to DR0 did not fault on the MOV with
  *   DR6.BD set and GD clear in the handler, or the next DR access faulted
+ *   0x800000 with DR7.GD set, a single step (DR6.BS, no BD) or, on VMX, an
+ *   ICEBP did not reach the handler exactly once with GD clear (the last
+ *   bit: the payload is fail << 8 in 32 bits)
  * FS/GS/KernelGsBase/XMM0, DR0-DR3 and the seeded registers come from
  * RDTSC, so they differ between the VMs; so does each round's DR6
  * (B0-B3, a nibble of the seed per round), and DR7 is LE | GE, the
@@ -210,6 +213,46 @@ gd_after:
     cmpl $0, last_vec
     je   1f
 2:  orl  $0x400000, %r12d
+1:  /* GD set, then a #DB from TF and one from ICEBP: each one delivery
+     * with GD clear, so the handler's own DR6 read does not nest a BD.
+     * DR6 reset first: BD and BS are sticky, the GD case left BD set. */
+    movl $0xFFFF0FF0, %eax
+    movq %rax, %db6
+    movl $0x2400, %eax
+    movq %rax, %db7
+    movl $0, db_count
+    movl $0, last_dr6
+    movl $0x2000, last_dr7
+    pushfq
+    orq  $0x100, (%rsp)
+    popfq
+    nop
+    nop
+    cmpl $1, db_count
+    jne  2f
+    testl $0x4000, last_dr6
+    jz   2f
+    testl $0x2000, last_dr6             /* no BD: no nested general detect */
+    jnz  2f
+    testl $0x2000, last_dr7
+    jnz  2f
+#ifdef vmmcall                          /* VMX builds define it (VMCALL) */
+    /* SVM has no #DB intercept for ICEBP (APM), so GD is the CPU's to
+     * clear there -- and TCG leaves it set. VMX exits on it. */
+    movl $0x2400, %eax
+    movq %rax, %db7
+    movl $0, db_count
+    movl $0x2000, last_dr7
+gdicebp_at:
+    .byte 0xf1
+gdicebp_after:
+    cmpl $1, db_count
+    jne  2f
+    testl $0x2000, last_dr7
+    jnz  2f
+#endif
+    jmp  1f
+2:  orl  $0x800000, %r12d
 1:  movl $0x400, %eax
     movq %rax, %db7
     movl $0xFFFF0FF0, %eax
@@ -394,6 +437,7 @@ gate:
     ret
 
 h_db:
+    incl db_count                       /* before any DR access: counts a nested BD */
     pushq %rax
     movq %db6, %rax
     movl %eax, last_dr6
@@ -402,12 +446,17 @@ h_db:
     cmpq $icebp_at, %rax
     jne  7f
     movq $icebp_after, 8(%rsp)          /* delivered on the ICEBP byte: step past */
+#ifdef vmmcall
+7:  cmpq $gdicebp_at, %rax
+    jne  7f
+    movq $gdicebp_after, 8(%rsp)
+#endif
 7:  cmpq $gd_at, %rax
     jne  7f
     movq $gd_after, 8(%rsp)             /* a fault on the MOV: skip it */
-    movq %db7, %rax
+7:  movq %db7, %rax
     movl %eax, last_dr7
-7:  popq %rax
+    popq %rax
     movl $1, last_vec
     andq $~0x100, 16(%rsp)              /* clear TF in the saved RFLAGS */
     orq  $0x10000, 16(%rsp)             /* RF: a fault-class breakpoint is not re-taken */
@@ -446,6 +495,8 @@ last_dr6:
 last_rip:
     .quad 0
 last_dr7:
+    .long 0, 0
+db_count:
     .long 0, 0
 resume:
     .quad 0
