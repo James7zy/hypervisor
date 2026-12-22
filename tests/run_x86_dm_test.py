@@ -13,7 +13,8 @@ the HSM's ioeventfds and irqfd,
 the DM's reset-and-reload, its destroy on power-off, and console focus
 moving between VM0 and VM2. It reports VM2's boot time under TCG. Real-time
 VM2s are given the host's edu, an e1000e and an edu behind a PCIe root
-port.
+port; edu's INTx and MSI follow VM2's CPU affinity and CPU1's offline
+and online.
 
 --vmx: the VMX backend under KVM (nested VMX), the same checks;
 on q35 with intel-iommu instead of AMD-Vi.
@@ -27,8 +28,8 @@ import time
 
 sys.dont_write_bytecode = True
 from run_x86_linux_test import Qemu, qemu_argv, cmd, dm_launch, prompt, wdt_bound, wdt_expire, FORBIDDEN  # noqa: E402
-from run_x86_linux_test import apicv_on, cpu_hotplug, ipi_counts  # noqa: E402
-from run_linux_xvm_test import MSIX_CMD, MSIX_OK, msix_check, msix_rows_ok  # noqa: E402
+from run_x86_linux_test import apicv_on, cpu_hotplug, hotplug_ok, ipi_counts  # noqa: E402
+from run_linux_xvm_test import MSIX_CMD, MSIX_OK, msix_check, msix_rows_ok, trace_lpis  # noqa: E402
 
 DM = ("hyper-dm --vmid 2 --kernel /guest/bzImage --ramdisk /guest/initramfs.cpio.gz "
       "--vcon --vblk /tmp/vda.img --vnet tap0 > /tmp/dm2.log 2>&1 & echo $! > /tmp/dm2.pid")
@@ -110,6 +111,73 @@ def edu_dma(text):
     lines = edu_lines(text)
     row = re.search(r"^\s*\d+:\s+(\d+)\s+(\d+)\s+IO-APIC\s+(\d+)-fasteoi\s+edu_dma$", text, re.M)
     return lines, (int(row.group(3)), int(row.group(1)) + int(row.group(2))) if row else None
+
+
+def edu_cpus(text):
+    """The CPU0 and CPU1 counts of edu_dma's /proc/interrupts row (MSI or INTx)."""
+    m = re.search(r"^\s*\d+:\s+(\d+)\s+(\d+)\s+(?:PCI-MSI\S*\s+\S+-edge|IO-APIC\s+\d+-fasteoi)\s+edu_dma$",
+                  text, re.M)
+    assert m is not None, text
+    return int(m[1]), int(m[2])
+
+
+# edu raises its interrupt: a write to its interrupt-raise register (0x60).
+EDU_RAISE = f"/resource_peek {EDU}/resource0 4 0x60 1"
+EDU_ROW = "busybox grep edu_dma /proc/interrupts"
+# The hypervisor's trace of a pCPU: the physical interrupts it took
+# (TRACE_VMEXIT_EXTERNAL_INTERRUPT, e = host vector) on the MSI slots'
+# vectors (X86_VEC_MSI 0x48 + k, k < 64), as {vector: records}.
+TRACE_MSIS = ("busybox od -An -tx4 -v {f} | busybox awk 'NR%2==1{{id=$3}} NR%2==0&&id==\"00010001\"&&"
+              "$1>=\"00000048\"&&$1<\"00000088\"{{print $1}}' | busybox sort | busybox uniq -c")
+
+
+def edu_move(q, irq, cpu, n):
+    """VM2 moves edu's interrupt `irq` to CPU `cpu` (smp_affinity), raises
+    it once, then `n` times. Linux on x86 without interrupt remapping (VM2
+    has no vIOMMU) moves an interrupt at its next arrival, on the old CPU
+    (GENERIC_PENDING_IRQ): so the first raise. Its effective affinity then,
+    and the CPU0/CPU1 deltas of the first raise and of the `n`."""
+    a = edu_cpus(cmd(q, EDU_ROW))
+    out = cmd(q, f"echo {1 << cpu} > /proc/irq/{irq}/smp_affinity && {EDU_RAISE} && busybox sleep 1 && "
+                 f"cat /proc/irq/{irq}/effective_affinity_list && {EDU_ROW}")
+    b = edu_cpus(out)
+    c = edu_cpus(cmd(q, "".join(f"{EDU_RAISE} && " for _ in range(n)) + f"busybox sleep 1 && {EDU_ROW}"))
+    return out.split()[0], (b[0] - a[0], b[1] - a[1]), (c[0] - b[0], c[1] - b[1])
+
+
+def edu_move_traced(q, irq, cpu, n):
+    """edu_move from VM2's focus under the hypervisor's trace of pCPUs 2-3,
+    drained first: (edu_move's result, {pCPU: {host vector: records}})."""
+    q.focus(0)
+    prompt(q)
+    mtr = "/dev/acrn_trace_2 /dev/acrn_trace_3"
+    cmd(q, f"busybox mkdir -p /tmp/mt0 /tmp/mt && hyper-trace 1 /tmp/mt0 {mtr} 2>/dev/null", 30)
+    cmd(q, f"hyper-trace 0 /tmp/mt {mtr} 2>/dev/null & echo $! > /tmp/mt.pid")
+    q.focus(2)
+    prompt(q)
+    move = edu_move(q, irq, cpu, n)
+    q.focus(0)
+    prompt(q)
+    # every reader its own process: all of them told, all of them gone
+    cmd(q, "busybox killall -TERM hyper-trace; wait $(cat /tmp/mt.pid); "
+           "while busybox pidof hyper-trace > /dev/null; do busybox sleep 1; done", 30)
+    msis = {c: trace_lpis(cmd(q, TRACE_MSIS.format(f=f"/tmp/mt/acrn_trace_{c}"))) for c in (2, 3)}
+    q.focus(2)
+    prompt(q)
+    return move, msis
+
+
+def edu_offline(q, name):
+    """VM2's CPU1 offline (Linux moves its interrupts to CPU0 at once, from
+    CPU1), edu raised once, CPU1 online again: the CPU0/CPU1 delta. The
+    hypervisor saw one INIT and one SIPI of vCPU1."""
+    online = "/sys/devices/system/cpu/cpu1/online"
+    mark = len(q.transcript)
+    a = edu_cpus(cmd(q, EDU_ROW))
+    b = edu_cpus(cmd(q, f"echo 0 > {online} && {EDU_RAISE} && busybox sleep 1 && echo 1 > {online} && "
+                        f"busybox sleep 1 && {EDU_ROW}", 60))
+    assert hotplug_ok(name, 2, q.transcript[mark:]), q.transcript[mark:]
+    return b[0] - a[0], b[1] - a[1]
 
 
 def irq_counts(text):
@@ -639,6 +707,13 @@ def self_test():
            " 27:          0          4  PCI-MSI-0000:00:06.0    0-edge      edu_dma\n")
     assert edu_msi(msi) == (["edu_dma: 0000:00:06.0 irq 27"] + EDU_DMA_OK[1:], 4)
     assert edu_msi(msi.replace("PCI-MSI-0000:00:06.0", "IO-APIC  18"))[1] is None
+    assert edu_cpus(dma) == (3, 1) and edu_cpus(msi) == (0, 4)
+    try:
+        edu_cpus(dma.replace("fasteoi", "edge"))
+    except AssertionError:
+        pass
+    else:
+        raise AssertionError("edu_cpus took an edge IO-APIC row")
     line = ("[hv] PCI: 2:0.0 VF BAR{} {}, 8 x 0x4000, in 0:9.0's window 0xfe200000-0xfe3fffff "
             "used to 0xfe234000: {}\n")
     vf = vf_bars(line.format(0, "0xfe240000", "placed") + line.format(3, "0xfe260000", "placed"))
@@ -1028,6 +1103,18 @@ def run(log, vmx=False):
         # empty entry without logging it (ADR-0043), so there only the zeros.
         assert not vmx or re.search(r"\[hv\] IOMMU: DMA blocked: dev 0x30 \(VM2\) read 0x41000000 ",
                                     q.transcript), "outside read not reported"
+        # The passed-through INTx follows VM2's affinity: taken to CPU1,
+        # CPU1 taken down (Linux moves the line to CPU0) and up again
+        # (INIT, SIPI), the line taken back to CPU1. One raise per phase;
+        # its first raise after a move is the old CPU's (edu_move). The
+        # physical line stays on vCPU0's pCPU (vm_arch_ptdev_bind), the
+        # vIOAPIC's RTE picks the vCPU: guest counts only, as on arm64.
+        intx = re.fullmatch(EDU_DMA_OK[0].format(r"(\d+)"), lines[0]).group(1)
+        ix = [edu_move(q, intx, 1, 1), edu_offline(q, name), edu_move(q, intx, 1, 1)]
+        assert ix[0][0] == "1" and sum(ix[0][1]) == 1 and ix[0][2] == (0, 1) and ix[1] == (1, 0) and \
+            ix[2] == ("1", (1, 0), (0, 1)), ix
+        print(f"VM2 CPU1 offline and online under its passthrough INTx (IRQ {intx}): CPU0/CPU1 on CPU1 "
+              f"{ix[0][2]}, CPU1 down {ix[1]}, back on CPU1 {ix[2][2]}", flush=True)
         # Assignment is the Service VM's call alone: VM2's own is refused.
         own = cmd(q, "busybox insmod /lib/hsm.ko; /hsm_test 2 dev assign 2 0x30").strip()
         assert own.splitlines()[-1] == "HSM: vm2 assign 2 0x30 rc -1", own
@@ -1045,6 +1132,32 @@ def run(log, vmx=False):
         msi_lines, msi_n = edu_msi(cmd(q, EDU_MSI, 30))
         assert msi_n == 4 and msi_lines[1:] == EDU_DMA_OK[1:] and \
             re.fullmatch(r"edu_dma: 0000:00:06\.0 irq \d+", msi_lines[0]), (msi_lines, msi_n)
+        # VM2 moves edu's MSI to vCPU0, then to vCPU1 (smp_affinity: Linux
+        # rewrites the message, which the hypervisor rebinds); three raises
+        # on each, after the move's first raise (edu_move). The hypervisor's
+        # trace of pCPUs 2-3 -- VM2's vCPU1 and vCPU0 (--cpu_affinity 3,2) --
+        # read for each move apart, shows where the physical MSI arrived:
+        # the move's first raise on the old vCPU's pCPU, the three on the
+        # new one's. A remapping entry left on its first target, or aimed
+        # at the other vCPU's pCPU, would be sent on to the right vCPU,
+        # the guest's counts alike: only the trace tells.
+        irq = re.fullmatch(r"edu_dma: 0000:00:06\.0 irq (\d+)", msi_lines[0]).group(1)
+        settle = edu_move(q, irq, 1, 0)                 # from CPU1, a known start
+        assert settle[0] == "1", settle
+        (m0, t0), (m1, t1) = edu_move_traced(q, irq, 0, 3), edu_move_traced(q, irq, 1, 3)
+        moves = [m0, m1]
+        assert moves == [("0", (0, 1), (3, 0)), ("1", (1, 0), (0, 3))], moves
+        mvec = next(iter(t0[3]), None)
+        assert t0 == {2: {mvec: 1}, 3: {mvec: 3}} and t1 == {2: {mvec: 3}, 3: {mvec: 1}}, (t0, t1)
+        # CPU hotplug under the MSI, its affinity left on CPU1: CPU1 down
+        # (Linux moves the MSI to CPU0), one MSI on CPU0, CPU1 up; the MSI
+        # moved back to CPU1 arrives there.
+        mh = [edu_offline(q, name), edu_move(q, irq, 1, 1)]
+        assert mh == [(1, 0), ("1", (1, 0), (0, 1))], mh
+        print(f"VM2 moved edu's MSI (IRQ {irq}) to vCPU0, then vCPU1: guest CPU0/CPU1 {moves[0][2]}, "
+              f"{moves[1][2]}; host vector {mvec:#x} on pCPU2/pCPU3 {t0[2][mvec]}/{t0[3][mvec]} to vCPU0, "
+              f"then {t1[2][mvec]}/{t1[3][mvec]} to vCPU1; "
+              f"CPU1 offline and online under it: {mh[0]}, back on CPU1 {mh[1][2]}", flush=True)
         q.send("busybox poweroff -f\n")
         q.wait(rf"\[hv\] {name}: VM2 power-off \(S5\) - stopping all vCPUs\n", 30)
         q.focus(0)
