@@ -720,8 +720,9 @@ def run(log, vmx=False, off=()):
         bar4 = cmd(q, f"busybox sed -n 5p {RNG}/resource").split()
         assert len(bar4) == 3 and int(bar4[0], 16) > 0, bar4
         doorbell = int(bar4[0], 16) + VIRTIO_PCI_NOTIFY
-        # On x86: ivshmem-plain -- 1af4:1110, class 0500, BAR0 the
-        # 256-byte registers, BAR2 the 1 MiB 64-bit memory -- reached from
+        # On x86: ivshmem -- 1af4:1110, class 0500, BAR0 the
+        # 256-byte registers, BAR1 the doorbell's 4 KiB MSI-X table and PBA,
+        # BAR2 the 1 MiB 64-bit memory -- reached from
         # user space through sysfs; BAR0 is trapped to the DM, BAR2
         # is the shared memory mapped into VM2. resource_peek does one MOV,
         # a form the MMIO decoder emulates.
@@ -730,7 +731,7 @@ def run(log, vmx=False, off=()):
                      f"busybox head -3 {dev}/resource").split()
         bars = [int(v, 16) for v in ids[3:]]
         assert ids[:3] == ["0x1af4", "0x1110", "0x050000"] and bars[1] - bars[0] + 1 == 0x100 and \
-            bars[3:6] == [0, 0, 0] and bars[7] - bars[6] + 1 == 0x100000 and \
+            bars[4] - bars[3] + 1 == 0x1000 and bars[7] - bars[6] + 1 == 0x100000 and \
             bars[8] & 0x00100000, ids                   # IORESOURCE_MEM_64
         regs = cmd(q, f"for o in 0 4 8 12; do /resource_peek {dev}/resource0 4 $o; done").split()
         assert regs == ["0x0", "0x0", "0x0", "0xffffffff"], regs
@@ -777,6 +778,72 @@ def run(log, vmx=False, off=()):
         print(f"hsm-upcalls over 64 BAR2 reads +{u1 - u0}, over 64 BAR0 reads "
               f"+{u2 - u1}; BAR2 moved 0x{bars[6]:x} -> 0xf0000000: its old place read all ones, "
               "back: HYPE again", flush=True)
+        # The doorbell's MSI-X vector, as on arm64: ivshmem_msix.ko takes it
+        # (a PCI-MSIX row) and counts it. Each doorbell write (BAR0 0x0C,
+        # peer 0 vector 0) is an io_req to the DM, which sends the table
+        # entry's message (HC_VM_INJECT_MSI) as it stands; the hypervisor's
+        # vLAPICs take it as the message says (vlapic_msi).
+        r1 = f"/resource_peek {dev}/resource1"
+        cmd(q, "busybox insmod /lib/ivshmem_msix.ko")
+
+        def msis():
+            row = re.search(r"^\s*\d+:\s+(\d+)\s+(\d+)\s+(\S+)\s+0-edge\s+ivshmem-msix$",
+                            cmd(q, "busybox grep ivshmem-msix /proc/interrupts; true"), re.M)
+            return (int(row[1]) + int(row[2]), row[3]) if row else (None, None)
+
+        def ring(n=1):
+            out = cmd(q, f"i=0; while [ $i -lt {n} ]; do /resource_peek {dev}/resource0 4 12 0; "
+                         "i=$((i+1)); done; busybox sleep 1; echo ring-ok")
+            assert out.split()[-1] == "ring-ok", out
+
+        def tbl(off, val=None):
+            """BAR1's dword at `off` (the entry: address, high, data, control;
+            the PBA at 0x800), written first when `val` is given."""
+            w = "" if val is None else f"{r1} 4 {off} {val:#x} && "
+            return int(cmd(q, f"{w}{r1} 4 {off}").split()[-1], 16)
+
+        n0, chip = msis()
+        ent = [tbl(o) for o in (0, 4, 8, 12)]
+        assert n0 == 0 and chip == "PCI-MSIX-0000:00:04.0" and ent[0] >> 20 == 0xFEE and \
+            ent[1] == 0 and ent[2] & 0x700 == 0 and ent[3] == 0, (n0, chip, ent)
+        ring(8)
+        n1 = msis()[0]
+        # Masked (the entry's Vector Control, behind Linux's back), a
+        # doorbell waits in the PBA; unmasked, it is sent once.
+        tbl(12, 1)
+        ring()
+        held, pba = msis()[0], tbl(0x800)
+        tbl(12, 0)
+        n2, pba2 = msis()[0], tbl(0x800)
+        assert (n1, held, pba, n2, pba2) == (8, 8, 1, 9, 0), (n1, held, pba, n2, pba2)
+        # Negative, the entry rewritten: an address outside 0xFEExxxxx and an
+        # SMI delivery mode -- refused by the hypervisor (the DM counts them),
+        # then a destination APIC ID no vCPU has (0x40, nobody in physical
+        # or flat logical mode) -- sent and taken by none. Restored, it works.
+        dest = (ent[0] & ~0xFF000) | 0x40 << 12
+        for off, bad in ((0, 0xFED00000), (8, ent[2] | 0x200), (0, dest)):
+            tbl(off, bad)
+            ring()
+            tbl(off, ent[off // 4])
+        n3 = msis()[0]
+        ring()
+        n4 = msis()[0]
+        assert (n3, n4) == (9, 10), (n3, n4)
+        # rmmod turns MSI-X off: a doorbell is neither sent nor refused.
+        # Bound again (the sysfs enable from above dropped first, as on
+        # arm64), it works.
+        cmd(q, "busybox rmmod ivshmem_msix")
+        gone = msis()[0]
+        ring()
+        cmd(q, f"echo 0 > {dev}/enable && busybox insmod /lib/ivshmem_msix.ko")
+        ring()
+        n5 = msis()[0]
+        assert gone is None and n5 == 1, (gone, n5)
+        msix_sent, msix_refused = 8 + 1 + 1 + 1 + 1, 2      # the DM's counts, checked at its exit
+        print(f"VM2 ivshmem-msix on {chip}, entry 0x{ent[0]:x}/0x{ent[2]:x}: 8 doorbells -> 8 MSIs; "
+              f"masked: pending (PBA 0x{pba:x}), unmasked: sent once; address 0xfed00000 and SMI "
+              f"mode refused, APIC ID 0x40 taken by none; after rmmod nothing sent; rebound: "
+              f"1 doorbell -> 1 MSI", flush=True)
         ints = cmd(q, "busybox grep virtio /proc/interrupts")
         for gsi, dev in ((17, "virtio0"), (18, "virtio1"), (19, "virtio2")):
             # Linux's IRQ number is its own; "17-fasteoi" is the IO-APIC pin.
@@ -882,14 +949,15 @@ def run(log, vmx=False, off=()):
         # the DM saw BAR2 where VM2's sysfs has it.
         rnd = re.search(r"^dm: vm2 rng bytes (\d+) refused 0$", dm, re.M)
         assert rnd and int(rnd.group(1)) >= 2 * 4096, dm
-        shm = re.search(r"^dm: vm2 ivshmem maps (\d+) unmaps (\d+) trapped 0$", dm, re.M)
+        shm = re.search(rf"^dm: vm2 ivshmem maps (\d+) unmaps (\d+) trapped 0 "
+                        rf"msix sent {msix_sent} refused {msix_refused}$", dm, re.M)
         assert shm and int(shm.group(1)) == int(shm.group(2)) + 1 and int(shm.group(2)) >= 2, dm
         assert f"dm: vm2 unhandled read 0x{bars[6]:x} size 4" in dm, dm
         moved = re.findall(r"^dm: ivshmem-pci-4 BAR2 at .*$", dm, re.M)
         assert moved and moved[-1] == f"dm: ivshmem-pci-4 BAR2 at 0x{bars[6]:x}", (moved, bars)
         print(f"VM2 hwrng {rng[0]} (virtio-pci 00:03.0, GSI 19), two 4 KiB reads "
               f"differ, {rng[3]} distinct byte values; {rnd.group(0)[4:]}", flush=True)
-        print(f"VM2 ivshmem 00:04.0 1af4:1110 class 0500, BAR0 256 B, BAR2 1 MiB "
+        print(f"VM2 ivshmem 00:04.0 1af4:1110 class 0500, BAR0 256 B, BAR1 MSI-X, BAR2 1 MiB "
               f"64-bit at 0x{bars[6]:x}; registers 0/0/0, doorbell all ones; read HYPERSHM "
               f"(4 and 8 bytes) and a live LIVE; its 4- and 8-byte replies read back in {SHM}; "
               f"{shm.group(0)[4:]}", flush=True)
