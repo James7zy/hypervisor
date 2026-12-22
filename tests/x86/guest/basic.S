@@ -15,6 +15,9 @@
  *   registers off their reset values (DR0-DR3 0, DR6 0xFFFF0FF0, DR7 0x400)
  *   0x20000 a DR0 instruction breakpoint did not reach the #DB handler
  *   with DR6.B0              0x40000 the single step's #DB had no DR6.BS
+ *   0x80000 ICEBP's #DB returned to the ICEBP byte (a trap: it returns
+ *   past it; the handler skips the byte so the test goes on)
+ *   0x100000 ICEBP changed DR6      0x200000 ICEBP raised no #DB
  * FS/GS/KernelGsBase/XMM0, DR0-DR3 and the seeded registers come from
  * RDTSC, so they differ between the VMs; so does each round's DR6
  * (B0-B3, a nibble of the seed per round), and DR7 is LE | GE, the
@@ -163,6 +166,24 @@ bp_at:
     testl $1, last_dr6
     jnz  1f
 2:  orl  $0x20000, %r12d
+1:  /* ICEBP (INT1): a #DB trap past the byte, DR6 untouched. */
+    movl $0xFFFF0FF5, %eax
+    movq %rax, %db6
+    movl $0, last_vec
+icebp_at:
+    .byte 0xf1
+icebp_after:
+    cmpl $1, last_vec
+    je   1f
+    orl  $0x200000, %r12d
+1:  movq last_rip, %rax
+    cmpq $icebp_after, %rax
+    je   1f
+    orl  $0x80000, %r12d
+1:  movl $0xFFFF0FF5, %eax
+    cmpl %eax, last_dr6
+    je   1f
+    orl  $0x100000, %r12d
 1:
 
     rdtsc
@@ -347,7 +368,12 @@ h_db:
     pushq %rax
     movq %db6, %rax
     movl %eax, last_dr6
-    popq %rax
+    movq 8(%rsp), %rax
+    movq %rax, last_rip
+    cmpq $icebp_at, %rax
+    jne  7f
+    movq $icebp_after, 8(%rsp)          /* delivered on the ICEBP byte: step past */
+7:  popq %rax
     movl $1, last_vec
     andq $~0x100, 16(%rsp)              /* clear TF in the saved RFLAGS */
     orq  $0x10000, 16(%rsp)             /* RF: a fault-class breakpoint is not re-taken */
@@ -383,6 +409,8 @@ last_vec:
     .long 0, 0
 last_dr6:
     .long 0, 0
+last_rip:
+    .quad 0
 resume:
     .quad 0
 idt_desc:
