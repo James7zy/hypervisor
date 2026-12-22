@@ -31,18 +31,21 @@ from run_x86_linux_test import Qemu, qemu_argv, cmd, dm_launch, prompt, wdt_boun
 from run_x86_linux_test import apicv_on, cpu_hotplug, hotplug_ok, ipi_counts  # noqa: E402
 from run_linux_xvm_test import MSIX_CMD, MSIX_OK, msix_check, msix_rows_ok, trace_lpis  # noqa: E402
 
+# --virtio-msix: the console and the disk on MSI-X, the NIC (on eventfds)
+# on INTx.
 DM = ("hyper-dm --vmid 2 --kernel /guest/bzImage --ramdisk /guest/initramfs.cpio.gz "
-      "--vcon --vblk /tmp/vda.img --vnet tap0 > /tmp/dm2.log 2>&1 & echo $! > /tmp/dm2.pid")
+      "--virtio-msix --vcon --vblk /tmp/vda.img --vnet tap0 > /tmp/dm2.log 2>&1 & echo $! > /tmp/dm2.pid")
 # the same VM2 with its NIC on the Service VM's vhost-net (same slots)
 # and a socket device, CID 3, on its vhost-vsock (slot 4, GSI 16).
 DM_VHOST = DM.replace("--vnet tap0", "--vnet tap0,vhost --vsock 3").replace("dm2", "dm3")
 # RAM to 128 MB in two e820 ranges, the PCI hole up to the
-# vIOAPIC, the console's BAR first in it, the disk's next, the NIC's
-# (one 16 KB BAR4 each).
+# vIOAPIC, the console's BARs first in it, the disk's next (a 16 KB BAR4
+# and the 4 KB MSI-X BAR1 each), the NIC's (BAR4 only).
 IOMEM = [r"^\s*00001000-0009fbff : System RAM$", r"^0009fc00-000fffff : Reserved$",
          r"^\s*00100000-07ffffff : System RAM$",
          r"^c0000000-febfffff : PCI Bus 0000:00$", r"^\s+c0000000-c0003fff : 0000:00:01\.0$",
-         r"^\s+c0004000-c0007fff : 0000:00:02\.0$", r"^\s+c0008000-c000bfff : 0000:00:03\.0$",
+         r"^\s+c0004000-c0004fff : 0000:00:01\.0$", r"^\s+c0008000-c000bfff : 0000:00:02\.0$",
+         r"^\s+c000c000-c000cfff : 0000:00:02\.0$", r"^\s+c0010000-c0013fff : 0000:00:03\.0$",
          r"^fec00000-fec003ff : IOAPIC 0$",
          r"^\s+febff000-febff00f : 0000:00:1e\.0$"]     # the hypervisor's
 LSPCI = ["00:00.0 Class 0600: 1275:1275", "00:01.0 Class 0780: 1af4:1043 virtio-pci",
@@ -239,10 +242,32 @@ def irq_counts(text):
     return {(int(p), d): int(a) + int(b) for a, b, p, d in rows}
 
 
-# the NIC's (00:03.0, BAR c0008000) queue doorbells: NOTIFY + 4q, data q.
-NIC_DOORBELLS = {("0xc000b000/2", "0x0"), ("0xc000b004/2", "0x1")}
-# the socket device's (00:04.0, BAR c000c000): rx, tx, event.
-VSOCK_DOORBELLS = {("0xc000f000/2", "0x0"), ("0xc000f004/2", "0x1"), ("0xc000f008/2", "0x2")}
+def msix_counts(text):
+    """{device: (its vectors' names, total of all but -config)} for the
+    virtio rows of /proc/interrupts on MSI-X (2 CPUs); a device's rows must
+    all be on its own function, 00:0s.0 for virtio<s - 1>."""
+    rows = re.findall(r"^\s*\d+:\s+(\d+)\s+(\d+)\s+PCI-MSIX-0000:00:0(\d)\.0\s+\d+-edge\s+(virtio\d)-(\S+)$",
+                      text, re.M)
+    out = {}
+    for a, b, slot, dev, vec in rows:
+        if int(slot) != int(dev[6:]) + 1:
+            return None
+        names, n = out.get(dev, (set(), 0))
+        out[dev] = (names | {vec}, n + (0 if vec == "config" else int(a) + int(b)))
+    return out
+
+
+def msix_ok(m):
+    """The console and the disk each on a config vector and one of their
+    own per queue at least, and nothing else on MSI-X."""
+    return m is not None and set(m) == {"virtio0", "virtio1"} and \
+        all("config" in m[d][0] and len(m[d][0]) >= 2 for d in m)
+
+
+# the NIC's (00:03.0, BAR c0010000) queue doorbells: NOTIFY + 4q, data q.
+NIC_DOORBELLS = {("0xc0013000/2", "0x0"), ("0xc0013004/2", "0x1")}
+# the socket device's (00:04.0, BAR c0014000): rx, tx, event.
+VSOCK_DOORBELLS = {("0xc0017000/2", "0x0"), ("0xc0017004/2", "0x1"), ("0xc0017008/2", "0x2")}
 
 
 def hsm_eventfds(text):
@@ -708,27 +733,43 @@ def self_test():
     assert vf_seen(ls + "00:19.0 Class 0200: 8086:10ca\n00:1a.0 Class 0200: 8086:10ca\n") == \
         ["00:19.0", "00:1a.0"]
     assert irq_counts(ints) == {(17, "virtio0"): 1, (18, "virtio1"): 5, (19, "virtio2"): 6}
+    mx = (" 25:          0          0  PCI-MSIX-0000:00:01.0    0-edge      virtio0-config\n"
+          " 26:          3          1  PCI-MSIX-0000:00:01.0    1-edge      virtio0-input\n"
+          " 27:          2          0  PCI-MSIX-0000:00:01.0    2-edge      virtio0-output\n"
+          " 28:          0          0  PCI-MSIX-0000:00:02.0    0-edge      virtio1-config\n"
+          " 29:          7          9  PCI-MSIX-0000:00:02.0    1-edge      virtio1-req.0\n"
+          " 30:          4          2   IO-APIC  19-fasteoi   virtio2\n")
+    assert msix_counts(mx) == {"virtio0": ({"config", "input", "output"}, 6),
+                               "virtio1": ({"config", "req.0"}, 16)} and msix_ok(msix_counts(mx))
+    assert irq_counts(mx) == {(19, "virtio2"): 6} and msix_counts(ints) == {} and not msix_ok({})
+    assert msix_counts(mx.replace("00:02.0", "00:03.0")) is None             # virtio1 off its slot
+    assert not msix_ok(msix_counts(mx.replace("virtio1-req.0", "virtio1-config")))
+    assert not msix_ok(msix_counts(mx.replace(" 29:          7          9  PCI-MSIX-0000:00:02.0", "")))
+    assert not msix_ok(msix_counts(mx + " 31: 1 1 PCI-MSIX-0000:00:03.0 0-edge virtio2-config\n"))
+    assert "--virtio-msix" in DM and "--virtio-msix" in DM_VHOST and "--virtio-msix" not in SHARE_DM
     good = ("00000000-00000fff : Reserved\n00001000-0009fbff : System RAM\n"
             "0009fc00-000fffff : Reserved\n"
             "00100000-07ffffff : System RAM\n  01000000-01ffffff : Kernel code\n"
             "c0000000-febfffff : PCI Bus 0000:00\n  c0000000-c0003fff : 0000:00:01.0\n"
-            "    c0000000-c0003fff : virtio-pci-modern\n  c0004000-c0007fff : 0000:00:02.0\n"
-            "  c0008000-c000bfff : 0000:00:03.0\n"
+            "    c0000000-c0003fff : virtio-pci-modern\n  c0004000-c0004fff : 0000:00:01.0\n"
+            "  c0008000-c000bfff : 0000:00:02.0\n  c000c000-c000cfff : 0000:00:02.0\n"
+            "  c0010000-c0013fff : 0000:00:03.0\n"
             "  febff000-febff00f : 0000:00:1e.0\n    febff000-febff00f : i6300ESB timer\n"
             "fec00000-fec003ff : IOAPIC 0\n")
     assert iomem_ok(good)
     assert not iomem_ok(good + "08000000-0fffffff : System RAM\n")
     assert not iomem_ok(good.replace("PCI Bus 0000:00", "PCI Bus 0000:01"))
     assert not iomem_ok(good.replace("0009fc00-000fffff : Reserved", "0009fc00-000fffff : System RAM"))
-    assert not iomem_ok(good.replace("  c0004000-c0007fff : 0000:00:02.0\n", ""))
-    assert not iomem_ok(good.replace("  c0008000-c000bfff : 0000:00:03.0\n", ""))
-    k = ("[   20.1] hsm: vm2 ioeventfd 0xc000b000/2 data 0x0 signalled 0\n"
-         "[   20.1] hsm: vm2 ioeventfd 0xc000b004/2 data 0x1 signalled 3\n"
-         "[   70.7] hsm: vm2 ioeventfd 0xc000b000/2 data 0x0 signalled 12\n"
-         "[   70.7] hsm: vm2 ioeventfd 0xc000b004/2 data 0x1 signalled 19\n"
+    assert not iomem_ok(good.replace("  c0004000-c0004fff : 0000:00:01.0\n", ""))   # no MSI-X BAR
+    assert not iomem_ok(good.replace("  c000c000-c000cfff : 0000:00:02.0\n", ""))
+    assert not iomem_ok(good.replace("  c0010000-c0013fff : 0000:00:03.0\n", ""))
+    k = ("[   20.1] hsm: vm2 ioeventfd 0xc0013000/2 data 0x0 signalled 0\n"
+         "[   20.1] hsm: vm2 ioeventfd 0xc0013004/2 data 0x1 signalled 3\n"
+         "[   70.7] hsm: vm2 ioeventfd 0xc0013000/2 data 0x0 signalled 12\n"
+         "[   70.7] hsm: vm2 ioeventfd 0xc0013004/2 data 0x1 signalled 19\n"
          "[   70.7] hsm: vm2 irqfd line 19 injected 37\n")
     assert hsm_eventfds(k) == (NIC_DOORBELLS, 34, [37])
-    assert hsm_eventfds(k.replace("0xc000b004/2 data 0x1", "0xc000b004/2 data 0x0"))[0] != NIC_DOORBELLS
+    assert hsm_eventfds(k.replace("0xc0013004/2 data 0x1", "0xc0013004/2 data 0x0"))[0] != NIC_DOORBELLS
     # user space: the DM read 25 of the 34 signals; vhost: none, vhost's.
     dm_us = "dm: vm2 net notify io_req 0 ioeventfd 25 irqfd 37\ndm: vm2 stopped, io_req 6273 unhandled 0 hsm 6307\n"
     dm_vh = "dm: vm2 net notify io_req 0 ioeventfd 0 irqfd 37\ndm: vm2 stopped, io_req 6273 unhandled 0 hsm 6307\n"
@@ -749,8 +790,8 @@ def self_test():
     # with the socket device its three doorbells are VM2's too
     kv = k + "".join(f"[   70.7] hsm: vm2 ioeventfd {a} data {d} signalled 0\n" for a, d in sorted(VSOCK_DOORBELLS))
     assert refused(dm_vh, kv, True) and eventfds_check(dm_vh, kv, True, NIC_DOORBELLS | VSOCK_DOORBELLS)[2] == 34
-    assert refused(dm_vh + "dm: virtio-net doorbell ioeventfds on at 0xc0008000: No space left\n", k, True)
-    assert refused(dm_vh, k.replace("0xc000b004/2 data 0x1", "0xc000b004/2 data 0x0"), True)
+    assert refused(dm_vh + "dm: virtio-net doorbell ioeventfds on at 0xc0010000: No space left\n", k, True)
+    assert refused(dm_vh, k.replace("0xc0013004/2 data 0x1", "0xc0013004/2 data 0x0"), True)
     assert irq_counts(" 25: 1 0 IO-APIC 20-fasteoi virtio0\n 26: 1 0 0 IO-APIC 17-fasteoi virtio1\n") == {}
     dma = ("[    9.0] edu_dma: loading out-of-tree module taints kernel.\n"
            "[    9.1] edu_dma: 0000:00:06.0 irq 26\n[    9.3] edu_dma: own RAM copy ok\n"
@@ -945,8 +986,9 @@ def run(log, vmx=False):
         assert init, "no 'Run /init' in VM2's dmesg"
         # INTx at run time (the deferred check): the console's and
         # the disk's lines count up while they work.
-        before = irq_counts(cmd(q, "cat /proc/interrupts"))
-        assert set(before) == {(17, "virtio0"), (18, "virtio1"), (19, "virtio2")}, before
+        ints = cmd(q, "cat /proc/interrupts")
+        before, mbefore = irq_counts(ints), msix_counts(ints)
+        assert set(before) == {(19, "virtio2")} and msix_ok(mbefore), ints
         # wait: reap children before the end marker (run_linux_xvm_test.py).
         hvc = cmd(q, "{ busybox stty raw -echo; (busybox sleep 1; echo hvc-echo-ok > /dev/hvc0) & "
                      "busybox timeout 10 busybox head -n1; wait $!; } < /dev/hvc0").strip()
@@ -958,8 +1000,10 @@ def run(log, vmx=False):
                      "busybox md5sum /mnt/copy /bin/busybox && busybox umount /mnt", 60).split()
         assert len(blk) == 4 and blk[0] == blk[2] and blk[1] == "/mnt/copy", blk
         net = vm2_net(q)
-        after = irq_counts(cmd(q, "cat /proc/interrupts"))
-        assert all(after[k] > before[k] for k in before), (before, after)
+        ints = cmd(q, "cat /proc/interrupts")
+        after, mafter = irq_counts(ints), msix_counts(ints)
+        assert all(after[k] > before[k] for k in before) and msix_ok(mafter) and \
+            all(mafter[d][1] > mbefore[d][1] for d in mbefore), (before, mbefore, ints)
         # Focus moves back to VM0, whose shell still answers, and to VM2 again.
         q.focus(0)
         prompt(q)
@@ -985,8 +1029,8 @@ def run(log, vmx=False):
         hvc = cmd(q, "{ busybox stty raw -echo; (busybox sleep 1; echo hvc-echo-ok > /dev/hvc0) & "
                      "busybox timeout 10 busybox head -n1; wait $!; } < /dev/hvc0").strip()
         assert hvc == "hvc-echo-ok", hvc
-        ints = irq_counts(cmd(q, "cat /proc/interrupts"))
-        assert ints.get((17, "virtio0"), 0) > 0 and ints.get((18, "virtio1"), 0) > 0, ints
+        ints = msix_counts(cmd(q, "cat /proc/interrupts"))
+        assert msix_ok(ints) and ints["virtio0"][1] > 0 and ints["virtio1"][1] > 0, ints
         # poweroff: the DM destroys VM2 and exits 0.
         q.send("busybox poweroff -f\n")
         q.wait(rf"\[hv\] {name}: VM2 power-off \(S5\) - stopping all vCPUs\n", 30)
@@ -1022,8 +1066,9 @@ def run(log, vmx=False):
         print(f"VM2: /init {boot1:.0f} s after the DM's start ({'KVM' if vmx else 'TCG'}), at "
               f"{float(init.group(1)):.1f} s on its clock; 2 CPUs; /proc/iomem as the DM's layout; "
               f"lspci host bridge + virtio console, disk, NIC; {rtc}", flush=True)
-        print(f"VM2: INTx pins 17/18/19 {before[(17, 'virtio0')]}/{before[(18, 'virtio1')]}/"
-              f"{before[(19, 'virtio2')]} -> {after[(17, 'virtio0')]}/{after[(18, 'virtio1')]}/"
+        print(f"VM2: MSI-X console/disk {mbefore['virtio0'][1]}/{mbefore['virtio1'][1]} -> "
+              f"{mafter['virtio0'][1]}/{mafter['virtio1'][1]} ({', '.join(sorted(mafter['virtio0'][0]))}; "
+              f"{', '.join(sorted(mafter['virtio1'][0]))}), NIC INTx pin 19 {before[(19, 'virtio2')]} -> "
               f"{after[(19, 'virtio2')]}; hvc0 echo; ext2 copy intact "
               f"after remount and reboot; {vda.group(0)[4:]}", flush=True)
         print(f"VM2: {net}; {nic.group(0)[4:]}", flush=True)

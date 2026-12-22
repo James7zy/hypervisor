@@ -29,11 +29,13 @@ void *paddr_guest2host(struct vmctx *ctx, uint64_t gpa, size_t len)
 uint32_t pci_intx_gsi(int slot, int pin) { return 16U + (uint32_t)(slot + pin) % 4U; }
 
 static struct { int n; uint32_t gsi, op; } line;
+static struct { int n; uint64_t addr; uint32_t data, devid; } msi;
 
 int vm_inject_msi(struct vmctx *ctx, uint64_t addr, uint32_t data, uint32_t devid)
 {
-    (void)ctx; (void)addr; (void)data; (void)devid;
-    return -ENOSYS;
+    (void)ctx;
+    msi.n++; msi.addr = addr; msi.data = data; msi.devid = devid;
+    return 0;
 }
 int vm_set_gsi_irq(struct vmctx *ctx, uint32_t gsi, uint32_t op)
 {
@@ -139,6 +141,15 @@ static void needs_reset(struct virtio_base *b)
     TEST_ASSERT(virtio_needs_reset != NULL);
     if (virtio_needs_reset != NULL)
         virtio_needs_reset(b);
+}
+
+/* weak, as above: the DM's MSI-X switch (default off) */
+void virtio_pci_use_msix(int on) __attribute__((weak));
+static void use_msix(int on)
+{
+    TEST_ASSERT(virtio_pci_use_msix != NULL);
+    if (virtio_pci_use_msix != NULL)
+        virtio_pci_use_msix(on);
 }
 
 #define SLOT 1
@@ -603,6 +614,170 @@ static void kick_fds(void)
                 pci_transport_kick(&kdev.base, 2) == -1);
 }
 
+/* The MSI-X capability of the device on cslot: its offset, or 0. */
+static int msix_cap(void)
+{
+    int ptr = (int)cfg(PCIR_CAP_PTR, 1);
+
+    for (int n = 0; ptr != 0 && n < 8; n++, ptr = (int)cfg(ptr + 1, 1))
+        if (cfg(ptr, 1) == PCIY_MSIX)
+            return ptr;
+    return 0;
+}
+
+/* an MSI-X table access at `off` in BAR 1 of the device on cslot */
+static void tbl_wr(uint64_t off, uint32_t v)
+{
+    uint64_t b4 = bar;
+
+    bar = cfg(PCIR_BAR(1), 4) & ~0xFULL;
+    wr(off, 4, v);
+    bar = b4;
+}
+
+static uint32_t tbl_rd(uint64_t off)
+{
+    uint64_t b4 = bar, v;
+
+    bar = cfg(PCIR_BAR(1), 4) & ~0xFULL;
+    v = rd(off, 4);
+    bar = b4;
+    return (uint32_t)v;
+}
+
+/* MSI-X behind the DM's switch (ACRN virtio_intr_init: nvq + 1 vectors,
+ * the table in BAR 1): msix_config and queue_msix_vector take a vector
+ * of the table or NO_VECTOR, and read anything else back as NO_VECTOR
+ * (virtio 1.x 4.1.5.1.2); a reset unmaps them all. Enabled, a used
+ * buffer is one MSI through its queue's vector and INTx stays low; an
+ * unmapped event sends nothing; MSI-X off, INTx as before. Only for a
+ * device off eventfds (their interrupt is the irqfd) and with nvq + 1
+ * vectors in the table. */
+static void msix(void)
+{
+    static struct vmctx ectx = { .fd = -1, .vmid = 2, .abi_minor = 6 };
+    static struct { struct virtio_base base; struct virtio_vq_info vq[2]; } m, e;
+    static struct { struct virtio_base base; struct virtio_vq_info vq[8]; } g;
+    static struct virtio_ops gops, eops = { .name = "vpmsixe", .nvq = 2, .qnotify = b_qnotify };
+    const uint64_t v1 = 1ULL << VIRTIO_F_VERSION_1;
+    int cap, n0, l0;
+
+    /* Off: the console of the cases above has none. */
+    cslot = SLOT;
+    TEST_ASSERT(msix_cap() == 0);
+
+    use_msix(1);
+    virtio_linkup(&m.base, &ops, NULL, NULL, m.vq);
+    m.base.device_caps = v1;
+    m.vq[0].qsize = m.vq[1].qsize = 8;
+    TEST_ASSERT(virtio_attach(&m.base, VIRTIO_ID_BLOCK, &(struct virtio_where){ .slot = 6 }) == 0);
+    cslot = 6;
+    bar = (cfg(PCIR_BAR(4), 4) & ~0xFULL) | (uint64_t)cfg(PCIR_BAR(5), 4) << 32;
+    cap = msix_cap();
+    /* 3 vectors, table at BAR 1 + 0, PBA at BAR 1 + 0x800, off; a 32-bit
+     * memory BAR 1 placed; INTx still offered. */
+    TEST_ASSERT(cap != 0 && (cfg(cap + 2, 2) & 0x7FF) == 2 && cfg(cap + 4, 4) == 1 &&
+                cfg(cap + 8, 4) == 0x801 && (cfg(cap + 2, 2) & PCIM_MSIXCTRL_MSIX_ENABLE) == 0);
+    TEST_ASSERT((cfg(PCIR_BAR(1), 4) & 0xF) == 0 && (cfg(PCIR_BAR(1), 4) & ~0xFU) != 0);
+    TEST_ASSERT(cfg(PCIR_INTPIN, 1) == 1);
+
+    /* Read-back: a vector of the table, NO_VECTOR, or NO_VECTOR for
+     * anything else; a queue that does not exist has none. */
+    TEST_ASSERT(rd(C(MSIX), 2) == VIRTIO_MSI_NO_VECTOR && rd(C(Q_MSIX), 2) == VIRTIO_MSI_NO_VECTOR);
+    wr(C(MSIX), 2, 2);
+    TEST_ASSERT(rd(C(MSIX), 2) == 2);
+    wr(C(MSIX), 2, 3);
+    TEST_ASSERT(rd(C(MSIX), 2) == VIRTIO_MSI_NO_VECTOR);
+    wr(C(MSIX), 2, 0);
+    TEST_ASSERT(rd(C(MSIX), 2) == 0);
+    wr(C(Q_SELECT), 2, 1);
+    wr(C(Q_MSIX), 2, 2);
+    TEST_ASSERT(rd(C(Q_MSIX), 2) == 2);
+    wr(C(Q_MSIX), 2, 0x8000);
+    TEST_ASSERT(rd(C(Q_MSIX), 2) == VIRTIO_MSI_NO_VECTOR);
+    wr(C(Q_MSIX), 2, 1);
+    wr(C(Q_SELECT), 2, 5);
+    wr(C(Q_MSIX), 2, 1);
+    TEST_ASSERT(rd(C(Q_MSIX), 2) == VIRTIO_MSI_NO_VECTOR);
+    wr(C(Q_SELECT), 2, 1);
+    TEST_ASSERT(rd(C(Q_MSIX), 2) == 1);
+    /* A reset unmaps every event. */
+    wr(C(STATUS), 1, 0);
+    TEST_ASSERT(rd(C(MSIX), 2) == VIRTIO_MSI_NO_VECTOR && rd(C(Q_MSIX), 2) == VIRTIO_MSI_NO_VECTOR);
+    wr(C(Q_SELECT), 2, 0);
+    TEST_ASSERT(rd(C(Q_MSIX), 2) == VIRTIO_MSI_NO_VECTOR);
+
+    /* Linux's order: MSI-X on (INTx left enabled here, to see the
+     * transport keep it low), entries 0 and 1 unmasked, config on 0,
+     * queue 0 on 1, queue 1 unmapped. */
+    if (cap != 0)
+        cfg_wr(cap + 2, 2, PCIM_MSIXCTRL_MSIX_ENABLE);
+    tbl_wr(0x00, 0xFEE00000U);
+    tbl_wr(0x08, 0x4041U);
+    tbl_wr(0x0C, 0);
+    tbl_wr(0x10, 0xFEE01000U);
+    tbl_wr(0x18, 0x4042U);
+    tbl_wr(0x1C, 0);
+    /* BAR 1 reads are the table's and the PBA's, not the common config's. */
+    TEST_ASSERT(tbl_rd(0x08) == 0x4041U && tbl_rd(0x10) == 0xFEE01000U && tbl_rd(0x2C) == 1U &&
+                tbl_rd(0x800) == 0U);
+    wr(C(STATUS), 1, VIRTIO_CONFIG_S_ACKNOWLEDGE | VIRTIO_CONFIG_S_DRIVER);
+    wr(C(GFSELECT), 4, 1);
+    wr(C(GF), 4, 1);
+    wr(C(STATUS), 1, VIRTIO_CONFIG_S_ACKNOWLEDGE | VIRTIO_CONFIG_S_DRIVER |
+                     VIRTIO_CONFIG_S_FEATURES_OK);
+    wr(C(MSIX), 2, 0);
+    for (int q = 0; q < 2; q++) {
+        wr(C(Q_SELECT), 2, (uint64_t)q);
+        wr(C(Q_DESCLO), 4, 0x3000U + 0x400U * (uint32_t)q);
+        wr(C(Q_AVAILLO), 4, 0x3100U + 0x400U * (uint32_t)q);
+        wr(C(Q_USEDLO), 4, 0x3200U + 0x400U * (uint32_t)q);
+        if (q == 0)
+            wr(C(Q_MSIX), 2, 1);
+        wr(C(Q_ENABLE), 2, 1);
+    }
+    wr(C(STATUS), 1, rd(C(STATUS), 1) | VIRTIO_CONFIG_S_DRIVER_OK);
+    n0 = msi.n;
+    l0 = line.n;
+    wr(VIRTIO_PCI_CAP_NOTIFY, 2, 0);
+    TEST_ASSERT(msi.n == n0 + 1 && msi.addr == 0xFEE01000U && msi.data == 0x4042U &&
+                msi.devid == (6U << 3));
+    TEST_ASSERT(line.n == l0 && (cfg(PCIR_STATUS, 2) & PCIM_STATUS_INTxSTATE) == 0);
+    /* The configuration change goes out on vector 0. */
+    needs_reset(&m.base);
+    TEST_ASSERT(msi.n == n0 + 2 && msi.addr == 0xFEE00000U && msi.data == 0x4041U && line.n == l0);
+    /* Queue 1 is unmapped: nothing at all. */
+    wr(VIRTIO_PCI_CAP_NOTIFY + VIRTIO_PCI_NOTIFY_MULT, 2, 1);
+    TEST_ASSERT(qnotifies > 0 && msi.n == n0 + 2 && line.n == l0);
+    /* MSI-X off again: INTx, on slot 6's line, as before. */
+    if (cap != 0)
+        cfg_wr(cap + 2, 2, 0);
+    wr(VIRTIO_PCI_CAP_NOTIFY, 2, 0);
+    TEST_ASSERT(msi.n == n0 + 2 && line.n == l0 + 1 && line.gsi == 18 &&
+                line.op == HV_HSM_IRQLINE_HIGH);
+    TEST_ASSERT(rd(VIRTIO_PCI_CAP_ISR, 1) & VIRTIO_ISR_QUEUE);
+    TEST_ASSERT(line.n == l0 + 2 && line.op == HV_HSM_IRQLINE_LOW);
+    wr(C(STATUS), 1, 0);
+
+    /* No room for nvq + 1 vectors in the table: INTx only. */
+    gops = ops;
+    gops.nvq = 8;
+    virtio_linkup(&g.base, &gops, NULL, NULL, g.vq);
+    for (int q = 0; q < 8; q++)
+        g.vq[q].qsize = 8;
+    TEST_ASSERT(virtio_attach(&g.base, VIRTIO_ID_BLOCK, &(struct virtio_where){ .slot = 7 }) == 0);
+    cslot = 7;
+    TEST_ASSERT(msix_cap() == 0 && cfg(PCIR_INTPIN, 1) == 1);
+    /* A device on eventfds keeps its irqfd INTx. */
+    virtio_linkup(&e.base, &eops, NULL, &ectx, e.vq);
+    e.vq[0].qsize = e.vq[1].qsize = 8;
+    TEST_ASSERT(virtio_attach(&e.base, VIRTIO_ID_NET,
+                              &(struct virtio_where){ .slot = 8, .eventfds = 1 }) == 0);
+    cslot = 8;
+    TEST_ASSERT(msix_cap() == 0 && cfg(PCIR_INTPIN, 1) == 1);
+    use_msix(0);
+}
+
 int main(void)
 {
     struct virtio_ops big = ops;
@@ -634,6 +809,7 @@ int main(void)
     notify_isr_device();
     eventfds();
     kick_fds();
+    msix();
     printf("virtio_pci %s (%d assertions)\n", tests_failed ? "FAIL" : "PASS", tests_run);
     return tests_failed != 0;
 }
