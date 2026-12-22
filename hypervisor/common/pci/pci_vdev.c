@@ -477,7 +477,8 @@ static void msix_sync(struct pci_vdev *v, u32 i, bool was_on)
 
 /* One dword of the table pages at host-physical `a`: a table entry's
  * shadow, the PBA's device value (read only); anything else in the pages
- * reads all ones, its write is dropped. */
+ * reads all ones, its write is dropped. A write only updates the shadow:
+ * msix_mmio syncs the entry once per access. */
 static u32 msix_dword(struct pci_vdev *v, u64 a, bool wr, u32 val)
 {
     const struct pci_pdev *p = v->p;
@@ -486,7 +487,6 @@ static u32 msix_dword(struct pci_vdev *v, u64 a, bool wr, u32 val)
     if (a >= tbl && a < tbl + 16ULL * vmsix_n(p)) {
         struct pci_vmsix *e = &v->msix[(a - tbl) / 16U];
         u32 w = (u32)((a - tbl) % 16U) / 4U;
-        bool was_on = (e->ctl & VEC_MASK) == 0U;
 
         if (!wr)
             return w == 0U ? (u32)e->addr : w == 1U ? (u32)(e->addr >> 32) :
@@ -499,7 +499,6 @@ static u32 msix_dword(struct pci_vdev *v, u64 a, bool wr, u32 val)
             e->data = val;
         else
             e->ctl = val & VEC_MASK;
-        msix_sync(v, (u32)((a - tbl) / 16U), was_on);
         return 0;
     }
     if (!wr && a >= pba && a < pba + pba_len(p))
@@ -509,8 +508,11 @@ static u32 msix_dword(struct pci_vdev *v, u64 a, bool wr, u32 val)
 
 /* The MSI-X table and PBA pages on the VM's MMIO bus (ACRN's
  * vmsix_handle_table_mmio_access): 4- or 8-byte aligned accesses, low
- * dword first. Others, and every access while the function does not
- * decode (as hardware would drop it), read all ones and write nothing. */
+ * dword first. A write to a table entry syncs it once, after the whole
+ * access and from its state before: an aligned qword stays inside one
+ * 16-byte entry, so a per-dword sync would bind a half-written one.
+ * Others, and every access while the function does not decode (as
+ * hardware would drop it), read all ones and write nothing. */
 static int msix_mmio(struct mmio_access *acc, void *ctx)
 {
     struct pci_vdev *v = ctx;
@@ -522,11 +524,18 @@ static int msix_mmio(struct mmio_access *acc, void *ctx)
         return 0;
     spin_lock(&vdev_lock);
     if (decodes(v->p)) {
+        u64 tbl = bar_pa(v->p, v->p->msix_tbl);
+        bool ent = acc->is_write && acc->addr >= tbl && acc->addr < tbl + 16ULL * vmsix_n(v->p);
+        u32 i = ent ? (u32)((acc->addr - tbl) / 16U) : 0U;
+        bool was_on = ent && (v->msix[i].ctl & VEC_MASK) == 0U;
+
         for (u32 h = 0; h < acc->size / 4U; h++)
             d |= (u64)msix_dword(v, acc->addr + 4U * h, acc->is_write,
                                  (u32)(acc->data >> (32U * h))) << (32U * h);
         if (!acc->is_write)
             acc->data = d;
+        if (ent)
+            msix_sync(v, i, was_on);
     }
     spin_unlock(&vdev_lock);
     return 0;
