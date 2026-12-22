@@ -404,11 +404,27 @@ void vcpu_arch_load(struct vcpu *v)
 {
     V8(v->arch.vmcb, VMCB_TLB_CONTROL) = 1;             /* no FlushByAsid on TCG */
     x86_fx_load(v);
+    x86_dr_load(v);
 }
 
-void vcpu_arch_resume(struct vcpu *v) { x86_fx_load(v); }
-void vcpu_arch_put(struct vcpu *v)    { x86_fx_save(v); }
-void vcpu_arch_block(struct vcpu *v)  { x86_fx_save(v); }
+void vcpu_arch_resume(struct vcpu *v)
+{
+    x86_fx_load(v);
+    x86_dr_load(v);
+}
+
+void vcpu_arch_put(struct vcpu *v)
+{
+    x86_fx_save(v);
+    x86_dr_save(v);
+}
+
+/* Saved here too: another VM's vCPU may run on this pCPU while v blocks. */
+void vcpu_arch_block(struct vcpu *v)
+{
+    x86_fx_save(v);
+    x86_dr_save(v);
+}
 
 /* ponytail: overwrites EVENTINJ, so a #DB / #AC raised while delivering an
  * event drops the event re-injected from EXITINTINFO (an interrupt then

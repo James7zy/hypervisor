@@ -139,4 +139,29 @@ int x86_vm_boot_prepare(struct vm *m);
 static inline void x86_fx_save(struct vcpu *v) { __asm__ volatile("fxsaveq %0" : "=m"(v->arch.fx)); }
 static inline void x86_fx_load(struct vcpu *v) { __asm__ volatile("fxrstorq %0" :: "m"(v->arch.fx)); }
 
+/* DR0-DR3 and DR6 across the vCPU's runs, beside the FXSAVE image. Neither
+ * the VMCS nor the VMCB holds DR0-DR3, and the VMCS has no DR6 (on SVM,
+ * VMRUN reloads the VMCB's DR6 over the one loaded here anyway); DR7 is in
+ * both. vCPUs of other VMs share the pCPU, unlike ACRN's partitioned ones,
+ * so each needs its own. The hypervisor never uses the DRs, and an exit
+ * leaves DR7 = 0x400, so a guest's breakpoints never fire in it. */
+#define X86_DR6        4U               /* v->arch.dr[]'s DR6 */
+#define X86_DR6_RESET  0xFFFF0FF0ULL
+static inline void x86_dr_save(struct vcpu *v)
+{
+    u64 *d = v->arch.dr;
+
+    __asm__ volatile("mov %%db0, %0\n\tmov %%db1, %1\n\tmov %%db2, %2\n\t"
+                     "mov %%db3, %3\n\tmov %%db6, %4"
+                     : "=r"(d[0]), "=r"(d[1]), "=r"(d[2]), "=r"(d[3]), "=r"(d[X86_DR6]));
+}
+static inline void x86_dr_load(const struct vcpu *v)
+{
+    const u64 *d = v->arch.dr;
+
+    __asm__ volatile("mov %0, %%db0\n\tmov %1, %%db1\n\tmov %2, %%db2\n\t"
+                     "mov %3, %%db3\n\tmov %4, %%db6"
+                     :: "r"(d[0]), "r"(d[1]), "r"(d[2]), "r"(d[3]), "r"(d[X86_DR6]));
+}
+
 #endif

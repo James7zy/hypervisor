@@ -117,6 +117,8 @@ void x86_vcpu_reset(struct vcpu *v, const struct vm_config *cfg)
     __atomic_store_n(&nmi_pending[v->owner->id][v->vcpu_idx], 0U, __ATOMIC_RELEASE);
     *(u16 *)&v->arch.fx[0] = 0x037F;                    /* FCW */
     *(u32 *)&v->arch.fx[24] = 0x1F80;                   /* MXCSR */
+    __builtin_memset(v->arch.dr, 0, sizeof(v->arch.dr));
+    v->arch.dr[X86_DR6] = X86_DR6_RESET;
     if (v->vcpu_idx == 0U)                              /* an AP prints its SIPI */
         printk("%s: launching VMID=%u entry=0x%lx\n", x86_virt_name,
                (unsigned)cfg->arch.vmid, cfg->entry);
@@ -132,6 +134,7 @@ void x86_vcpu_destroy(struct vcpu *v)
     spin_unlock(&lt->lock);
     __builtin_memset(&v->regs, 0, sizeof(v->regs));
     __builtin_memset(v->arch.fx, 0, sizeof(v->arch.fx));
+    __builtin_memset(v->arch.dr, 0, sizeof(v->arch.dr));
     __atomic_store_n(&init_sipi[v->owner->id][v->vcpu_idx], 0U, __ATOMIC_RELEASE);
     __atomic_store_n(&nmi_pending[v->owner->id][v->vcpu_idx], 0U, __ATOMIC_RELEASE);
 }

@@ -100,11 +100,13 @@
 #define PROC2_INVPCID       (1U << 12)
 #define PROC2_SHADOW_VMCS   (1U << 14)
 #define PIN_PREEMPT_TIMER   (1U << 6)
+#define EXIT_SAVE_DEBUG     (1U << 2)               /* DR7, IA32_DEBUGCTL to the VMCS */
 #define EXIT_HOST_64        (1U << 9)
 #define EXIT_SAVE_PAT       (1U << 18)
 #define EXIT_LOAD_PAT       (1U << 19)
 #define EXIT_SAVE_EFER      (1U << 20)
 #define EXIT_LOAD_EFER      (1U << 21)
+#define ENTRY_LOAD_DEBUG    (1U << 2)               /* and from it */
 #define ENTRY_IA32E         (1U << 9)
 #define ENTRY_LOAD_PAT      (1U << 14)
 #define ENTRY_LOAD_EFER     (1U << 15)
@@ -298,9 +300,12 @@ static void caps_init(void)
     vnmi = ((pin >> 32) & PIN_VIRT_NMI) != 0U && ((proc >> 32) & PROC_NMI_WINDOW) != 0U;
     pin_ctl = ctl(MSR_VMX_PIN + t, 0,
                   PIN_EXT_INTR | PIN_NMI | posted | (vnmi ? PIN_VIRT_NMI : 0U));
-    exit_ctl = ctl(MSR_VMX_EXIT + t, 0, EXIT_HOST_64 | EXIT_SAVE_PAT | EXIT_LOAD_PAT |
-                   EXIT_SAVE_EFER | EXIT_LOAD_EFER | ack);
-    entry_ctl = ctl(MSR_VMX_ENTRY + t, 0, ENTRY_LOAD_PAT | ENTRY_LOAD_EFER) & ~ENTRY_IA32E;
+    /* the debug controls: else VMCS_GUEST_DR7 and _DEBUGCTL are ignored and
+     * the 0x400 each exit leaves in DR7 sticks into the guest */
+    exit_ctl = ctl(MSR_VMX_EXIT + t, 0, EXIT_SAVE_DEBUG | EXIT_HOST_64 | EXIT_SAVE_PAT |
+                   EXIT_LOAD_PAT | EXIT_SAVE_EFER | EXIT_LOAD_EFER | ack);
+    entry_ctl = ctl(MSR_VMX_ENTRY + t, 0, ENTRY_LOAD_DEBUG | ENTRY_LOAD_PAT | ENTRY_LOAD_EFER) &
+                ~ENTRY_IA32E;
     cr0_fixed0 = x86_rdmsr(MSR_VMX_CR0_FIXED0);
     cr0_fixed1 = x86_rdmsr(MSR_VMX_CR0_FIXED1);
     cr4_fixed0 = x86_rdmsr(MSR_VMX_CR4_FIXED0);
@@ -711,6 +716,7 @@ void vcpu_arch_load(struct vcpu *v)
         invvpid(vpid(v));
     }
     x86_fx_load(v);
+    x86_dr_load(v);
 }
 
 void vcpu_arch_resume(struct vcpu *v)
@@ -727,17 +733,43 @@ void vcpu_arch_resume(struct vcpu *v)
         cur_vmcs[pc] = vmcs;
     }
     x86_fx_load(v);
+    x86_dr_load(v);
 }
 
 /* RFLAGS and the rest of vmx_regs are already in memory (every exit). */
-void vcpu_arch_put(struct vcpu *v)   { x86_fx_save(v); }
-void vcpu_arch_block(struct vcpu *v) { x86_fx_save(v); }
+void vcpu_arch_put(struct vcpu *v)
+{
+    x86_fx_save(v);
+    x86_dr_save(v);
+}
+
+/* Saved here too: another VM's vCPU may run on this pCPU while v blocks. */
+void vcpu_arch_block(struct vcpu *v)
+{
+    x86_fx_save(v);
+    x86_dr_save(v);
+}
 
 static void inject(struct vmx_vcpu *x, u32 vector, bool errcode)
 {
     vmx_reg_set(&x->r, VMX_ENTRY_INTR, vector | (VMX_INTR_HW_EXC << 8) | VMX_INTR_VALID |
                                        (errcode ? VMX_INTR_ERRCODE : 0U));
     vmx_reg_set(&x->r, VMX_ENTRY_ERR, 0);
+}
+
+/* A #DB that exits leaves DR6 and DR7.GD as they were (SDM 27.1): give
+ * the guest what its delivery would have -- B0-B3, BD, BS from the exit
+ * qualification into DR6 (still the guest's: nothing here touches it),
+ * GD cleared on BD so the handler may read the DRs. */
+static void db_status(u64 qual)
+{
+    u64 dr6;
+
+    __asm__ volatile("mov %%db6, %0" : "=r"(dr6));
+    dr6 = (dr6 & ~0xFULL) | (qual & 0x600FULL);
+    __asm__ volatile("mov %0, %%db6" :: "r"(dr6));
+    if ((qual & (1ULL << 13)) != 0U)
+        vmcs_write(VMCS_GUEST_DR7, vmcs_read(VMCS_GUEST_DR7) & ~(1ULL << 13));
 }
 
 /* Past an emulated instruction: an STI / MOV SS shadow ends with it. */
@@ -1016,6 +1048,11 @@ void vcpu_arch_run(struct vcpu *v)
             x86_exit_ud(v);
         } else if ((info & 0xFFU) == 1U || (info & 0xFFU) == 17U) {
             ex[VCPU_EXIT_OTHER]++;
+            if ((info & 0xFFU) == 1U && VMX_INTR_TYPE(info) == VMX_INTR_HW_EXC)
+                db_status(qual);                        /* not ICEBP's: it sets no DR6 bit */
+            /* ponytail: an ICEBP #DB goes back as a hardware exception with
+             * RIP still on the ICEBP byte, so it loops; deliver it as a
+             * privileged software exception with the instruction length. */
             inject(x, info & 0xFFU, (info & 0xFFU) == 17U);   /* #AC: error code 0 */
         } else {
             ex[VCPU_EXIT_OTHER]++;

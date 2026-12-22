@@ -25,6 +25,7 @@ struct arch_regs {
 struct vcpu_arch {
     u8 *vmcb;                                   /* svm/svm.c's page for it (vmx/: unused) */
     u8  fx[512] __attribute__((aligned(16)));   /* FXSAVE image */
+    u64 dr[5];                                  /* DR0-DR3, DR6 (x86_dr_save) */
 };
 
 /* The NPT root, from the page pool; the ASID is the config's
