@@ -113,10 +113,13 @@ struct vm;
  * initialised in its own RAM (at most 128 KB with the header), or 0 to
  * drop the registration. Returns the word of the registration it replaced
  * (0 if none): entries the hypervisor could not put [31:0], and
- * HC_SBUF_STOPPED if it stopped on a corrupt head or tail. Drop the
- * registration before freeing the buffer. */
+ * HC_SBUF_STOPPED if it stopped on a corrupt head or tail. ABI 1.15:
+ * HC_SBUF_REGISTERED, set for any earlier registration, so a word of 0
+ * means there was none (before, one that dropped nothing gave 0 too).
+ * Drop the registration before freeing the buffer. */
 #define HC_SETUP_SBUF     HC_NR(HC_MOD_MEM, 2)
 #define HC_SBUF_STOPPED   (1ULL << 32)
+#define HC_SBUF_REGISTERED (1ULL << 33)
 #define HC_MOD_IRQ       4
 /* HC_NR(HC_MOD_IRQ, 0), the 0.4 pulse-only INJECT_IRQ, is retired (ADR-0034):
  * it answers HC_ENOSYS and the number is never reused. */

@@ -21,7 +21,7 @@
  * major, numbers, argument and return encodings and error codes never
  * change; a new call bumps the minor. */
 #define HC_VERSION_MAJOR 1U
-#define HC_VERSION_MINOR 14U  /* 1.1: peer RAM window (ADR-0036); 1.2: VM lifecycle (ADR-0037);
+#define HC_VERSION_MINOR 15U  /* 1.1: peer RAM window (ADR-0036); 1.2: VM lifecycle (ADR-0037);
                                  1.3: port I/O io_reqs;
                                  1.4: interrupt injection throttle;
                                  1.5: trace and log buffers;
@@ -36,7 +36,8 @@
                                        x86 too;
                                  1.12: VM_SET_AFFINITY's PMU flag;
                                  1.13: VM_SET_AFFINITY's TEE flag;
-                                 1.14: ENOSPC, the TEE without room */
+                                 1.14: ENOSPC, the TEE without room;
+                                 1.15: SETUP_SBUF's HC_SBUF_REGISTERED */
 
 /*
  * Caller classes a table entry can require. Every VM is HC_ROLE_ANY; the

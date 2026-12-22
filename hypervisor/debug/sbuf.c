@@ -184,7 +184,7 @@ int sbuf_setup(struct vm *svm, u64 pcpu, u64 id, u64 gpa, u64 *prev)
     was = 0;
     if (s->sb != NULL) {
         was = (u64)__atomic_load_n(&s->dropped, __ATOMIC_RELAXED) |
-              (s->stopped ? HC_SBUF_STOPPED : 0U);
+              (s->stopped ? HC_SBUF_STOPPED : 0U) | HC_SBUF_REGISTERED;
         cpu_arch_unmap_ram_slot(slot);
         __atomic_fetch_sub(&registered, 1U, __ATOMIC_RELAXED);
     }
