@@ -479,6 +479,12 @@ AMD-DM 出口门禁 `make test-x86-dm`（HV-056）：VM0 的 DM 拉起 VM2，带
 > `nic tap0 on vhost-net`、DM 用户态 `net tx 0 rx 0` 与 ioeventfd 0、`hsm == io_req + Σ signalled`、injected 不超过 irqfd。重新 pin：
 > bzImage `5418cbec` → `cdf82f7a`，initramfs `115881e5` → `81055bc7`（备份 `*.pre-vhost`）（[报告](../../reports/2026-12-16-x86-vhost-net.md)）。
 >
+> **2026-12-22 修订（x86 virtio-vsock）**：`--vsock CID` 在 x86 上可用。
+> - DM 复用 `virtio_vsock.c` 和 vhost 后端，走 virtio-pci；只加了 x86 侧的计数行（`main.c` 的 `#else`）。
+> - gate 内核内建 `VSOCKETS`、`VIRTIO_VSOCKETS`、`VHOST_VSOCK`；两层 initramfs 都放了 `/vsock_echo`。
+> - `make test-x86-dm` 里 vhost-net 那个 VM2 加上 `--vsock 3`（slot 4，GSI 16），与 Service VM 双向各传 64 KiB。
+> - 重新 pin：bzImage `9372e9dd` → `e3b64320`，initramfs `d275c4ec` → `ed2ac3d9`（备份 `*.pre-xvsock`）（[spec](../../superpowers/specs/2026-12-22-x86-vsock.md)）。
+>
 > **2026-12-21 修订（SR-IOV 驱动）**：gate 内核再打开 `PCI_IOV`、`ETHERNET`、`NET_VENDOR_INTEL`，`IGB=m`、`IGBVF=m`；`x86_64_defconfig` 默认开启的
 > 网卡驱动全部 `=n`（内建 E1000E 的理由仍在）。igb、igbvf、i2c-algo-bit 放在两层 initramfs 的 `/lib`，不会自动加载。新树
 > `hv-artifacts/archive/x86sriov/x86-img`。重新 pin：bzImage `cdf82f7a` → `9372e9dd`，initramfs `ee7be213` → `b1aac552`（备份 `*.pre-sriov`）
