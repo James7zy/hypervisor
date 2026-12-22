@@ -124,10 +124,19 @@ static int gwrite(uint64_t addr, int size, uint64_t v)
     return emulate_mem(NULL, &r);
 }
 
+/* The DM has no device deinit: a device's state lives until exit, though
+ * init_pci frees its vdev between the cases here (volatile: kept stores). */
+static void *volatile state[PCI_SLOTMAX + 1];
+
 static int add(int slot, const char *o, struct pci_vdev **d)
 {
+    int rc;
+
     snprintf(opts, sizeof(opts), "%s", o);
-    return pci_emul_add(NULL, slot, &pci_ops_ivshmem, opts, d);
+    rc = pci_emul_add(NULL, slot, &pci_ops_ivshmem, opts, d);
+    if (rc == 0 && d != NULL)
+        state[slot] = (*d)->arg;
+    return rc;
 }
 
 static void options(void)
@@ -260,10 +269,10 @@ static void device(void)
 
     /* A second device on the same object shares the memory; one asking
      * for another size is refused. */
-    snprintf(opts, sizeof(opts), "%s,0x2000", name);
-    TEST_ASSERT(pci_emul_add(NULL, 2, &pci_ops_ivshmem, opts, NULL) == -EINVAL);
-    snprintf(opts, sizeof(opts), "%s,1048576", name);
-    TEST_ASSERT(pci_emul_add(NULL, 2, &pci_ops_ivshmem, opts, &e) == 0);
+    snprintf(o, sizeof(o), "%s,0x2000", name);
+    TEST_ASSERT(add(2, o, NULL) == -EINVAL);
+    snprintf(o, sizeof(o), "%s,1048576", name);
+    TEST_ASSERT(add(2, o, &e) == 0);
     pci_vm_created(NULL);
     snprintf(o, sizeof(o), "W10000000+2f000000 M%llx+100000 ", (unsigned long long)e->bar[2].addr);
     TEST_ASSERT(called(o));

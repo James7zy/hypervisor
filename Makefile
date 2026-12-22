@@ -485,9 +485,12 @@ check-offsets-target: $(BUILD_DIR)/check_offsets_target.o
 # arch-neutral logic; NOT part of `make test` (that stays the QEMU gate).
 # -fno-builtin: host gcc -O2 turns string.c's memset loop into a call to
 # itself without it. -U_FORTIFY_SOURCE: Ubuntu default fortify would redirect
-# the tests' memset calls to glibc __memset_chk (fake green).
+# the tests' memset calls to glibc __memset_chk (fake green). Every host
+# test runs under ASan, LSan and UBSan: an out-of-bounds read passes silently
+# without them.
+HOST_SAN := -fsanitize=address,undefined -fno-sanitize-recover=all
 HOST_TEST_CFLAGS := -Wall -Wextra -Werror -O2 -g -fno-builtin -U_FORTIFY_SOURCE \
-    -std=c11 -Ihypervisor/include -Ihypervisor/arch/arm64/vgic
+    -std=c11 -Ihypervisor/include -Ihypervisor/arch/arm64/vgic $(HOST_SAN)
 HOST_TEST_SRCS := tests/host/runner.c tests/host/string_test.c tests/host/mmio_test.c \
     tests/host/vcpu_state_test.c tests/host/sched_q_test.c \
     tests/host/vgic_lr_place_test.c \
@@ -658,7 +661,7 @@ $(BUILD_DIR)/host/pci_vdev_test: tests/host/pci_vdev_test.c \
     hypervisor/common/pci/pci_vdev.c hypervisor/include/pci.h hypervisor/include/ptdev.h \
     hypervisor/include/mmio.h tests/host/host_test.h
 	@mkdir -p $(dir $@)
-	$(HOST_CC) $(HOST_TEST_CFLAGS) -fsanitize=address,undefined -fno-sanitize-recover=all \
+	$(HOST_CC) $(HOST_TEST_CFLAGS) \
 	    -Ihypervisor/arch/x86/include \
 	    -DCONFIG_NR_CPUS=1 -DCONFIG_NR_VMS=2 -o $@ tests/host/pci_vdev_test.c \
 	    hypervisor/common/pci/pci_vdev.c
@@ -673,7 +676,7 @@ $(BUILD_DIR)/host/pt_pci_test: $(HOST_PT_PCI_SRCS) hypervisor/arch/arm64/guest/p
     hypervisor/include/pci.h hypervisor/arch/arm64/include/arch/vm_config.h \
     hypervisor/arch/arm64/board/qemu_virt/board.h tests/host/host_test.h
 	@mkdir -p $(dir $@)
-	$(HOST_CC) $(HOST_TEST_CFLAGS) -fsanitize=address,undefined -fno-sanitize-recover=all \
+	$(HOST_CC) $(HOST_TEST_CFLAGS) \
 	    -Itests/host -Ihypervisor/arch/arm64/board/qemu_virt \
 	    -Ihypervisor/arch/arm64/include -Ihypervisor/arch/x86/include \
 	    -include hypervisor/arch/x86/include/arch/spinlock.h \
@@ -775,7 +778,7 @@ $(BUILD_DIR)/host/vits_test: tests/host/vits_test.c hypervisor/arch/arm64/vgic/v
     hypervisor/arch/arm64/include/arch/vm.h \
     hypervisor/include/vm.h tests/host/host_test.h
 	@mkdir -p $(dir $@)
-	$(HOST_CC) $(HOST_TEST_CFLAGS) -fsanitize=address,undefined -fno-sanitize-recover=all \
+	$(HOST_CC) $(HOST_TEST_CFLAGS) \
 	    -Itests/host -Ihypervisor/arch/arm64/board/qemu_virt \
 	    -Ihypervisor/arch/arm64/include -Ihypervisor/arch/x86/include \
 	    -include hypervisor/arch/x86/include/arch/spinlock.h -DCONFIG_NR_CPUS=4 \
@@ -787,7 +790,7 @@ $(BUILD_DIR)/host/vgic_mmio_test: tests/host/vgic_mmio_test.c hypervisor/arch/ar
     hypervisor/arch/arm64/vgic/vgic_v3_mmio.h hypervisor/arch/arm64/include/arch/vm.h \
     hypervisor/include/vm.h hypervisor/lib/string.c tests/host/arch/percpu.h tests/host/host_test.h
 	@mkdir -p $(dir $@)
-	$(HOST_CC) $(HOST_TEST_CFLAGS) -fsanitize=address,undefined -fno-sanitize-recover=all -Itests/host \
+	$(HOST_CC) $(HOST_TEST_CFLAGS) -Itests/host \
 	    -Ihypervisor/arch/arm64/irq -Ihypervisor/arch/arm64/board/qemu_virt \
 	    -Ihypervisor/arch/arm64/include -Ihypervisor/arch/x86/include \
 	    -include hypervisor/arch/x86/include/arch/spinlock.h -DCONFIG_NR_CPUS=4 \
@@ -801,7 +804,7 @@ $(BUILD_DIR)/host/vpsci_test: tests/host/vpsci_test.c hypervisor/arch/arm64/vmex
     hypervisor/include/vcpu_state.h hypervisor/arch/arm64/include/arch/psci.h \
     hypervisor/include/vm.h tests/host/arch/percpu.h tests/host/arch/barrier.h tests/host/host_test.h
 	@mkdir -p $(dir $@)
-	$(HOST_CC) $(HOST_TEST_CFLAGS) -fsanitize=address,undefined -fno-sanitize-recover=all -Itests/host \
+	$(HOST_CC) $(HOST_TEST_CFLAGS) -Itests/host \
 	    -Ihypervisor/arch/arm64/vmexit -Ihypervisor/arch/arm64/irq \
 	    -Ihypervisor/arch/arm64/board/qemu_virt -Ihypervisor/arch/arm64/include \
 	    -Ihypervisor/arch/x86/include -include hypervisor/arch/x86/include/arch/spinlock.h \
@@ -814,7 +817,7 @@ $(BUILD_DIR)/host/vgic_sgi_test: tests/host/vgic_sgi_test.c hypervisor/arch/arm6
     hypervisor/arch/arm64/vgic/vgic_sgi.h hypervisor/arch/arm64/include/arch/vm.h \
     hypervisor/include/vm.h tests/host/arch/percpu.h tests/host/host_test.h
 	@mkdir -p $(dir $@)
-	$(HOST_CC) $(HOST_TEST_CFLAGS) -fsanitize=address,undefined -fno-sanitize-recover=all -Itests/host \
+	$(HOST_CC) $(HOST_TEST_CFLAGS) -Itests/host \
 	    -Ihypervisor/arch/arm64/irq -Ihypervisor/arch/arm64/board/qemu_virt \
 	    -Ihypervisor/arch/arm64/include -Ihypervisor/arch/x86/include \
 	    -include hypervisor/arch/x86/include/arch/spinlock.h -DCONFIG_NR_CPUS=2 \

@@ -15,11 +15,11 @@ int tests_failed;
 /* Same field layout as the ARM ARM / Linux v6.12 masks. Macros so the
  * table below stays a constant initializer. */
 #define enc_pair(opc, idx, l, imm7, rt2, rn, rt) \
-    (((opc) << 30) | (0x5U << 27) | ((idx) << 23) | ((l) << 22) | \
+    (((u32)(opc) << 30) | (0x5U << 27) | ((idx) << 23) | ((l) << 22) | \
      (((u32)(imm7) & 0x7fU) << 15) | ((rt2) << 10) | ((rn) << 5) | (rt))
 
 #define enc_single(size, opc, idx, imm9, rn, rt) \
-    (((size) << 30) | (0x7U << 27) | ((opc) << 22) | \
+    (((u32)(size) << 30) | (0x7U << 27) | ((opc) << 22) | \
      (((u32)(imm9) & 0x1ffU) << 12) | ((idx) << 10) | ((rn) << 5) | (rt))
 
 static void case_check(const char *name, int cond)

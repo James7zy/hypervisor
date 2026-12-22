@@ -3888,6 +3888,20 @@ static void replug(struct pci_vdev *d)
     TEST_ASSERT(rd32(0x450) == conn && !next_event(&e));
 }
 
+/* The DM has no device deinit: a device's state lives until exit, though
+ * init_pci frees its vdev between the cases here (volatile: kept stores). */
+static void *volatile state[PCI_SLOTMAX + 1];
+
+/* A controller on `slot`. */
+static int add(int slot, struct pci_vdev **d)
+{
+    int rc = pci_emul_add(&ctx, slot, &pci_ops_xhci, NULL, d);
+
+    if (rc == 0)
+        state[slot] = (*d)->arg;
+    return rc;
+}
+
 int main(void)
 {
     struct pci_vdev *d, *t;
@@ -3895,7 +3909,7 @@ int main(void)
     /* with MSI-X (arm64's vITS) */
     msix_on = true;
     init_pci(&ctx, GUEST_PCI_MMIO, GUEST_PCI_MMIO_END);
-    TEST_ASSERT(pci_emul_add(&ctx, 1, &pci_ops_xhci, NULL, &d) == 0);
+    TEST_ASSERT(add(1, &d) == 0);
     bar0 = d->bar[0].addr;
     bar2 = d->bar[2].addr;
     TEST_ASSERT(d->bar[0].size == 0x10000 && bar2 != 0 && d->msix.capoff != 0);
@@ -3948,12 +3962,12 @@ int main(void)
     pt_keeper();
     /* chained TDs: a controller of their own, its four ports free */
     init_pci(&ctx, GUEST_PCI_MMIO, GUEST_PCI_MMIO_END);
-    TEST_ASSERT(pci_emul_add(&ctx, 3, &pci_ops_xhci, NULL, &d) == 0);
+    TEST_ASSERT(add(3, &d) == 0);
     bar0 = d->bar[0].addr;
     chained(d);
     /* a device that goes away: a controller of its own, MSI-X on */
     init_pci(&ctx, GUEST_PCI_MMIO, GUEST_PCI_MMIO_END);
-    TEST_ASSERT(pci_emul_add(&ctx, 4, &pci_ops_xhci, NULL, &d) == 0);
+    TEST_ASSERT(add(4, &d) == 0);
     bar0 = d->bar[0].addr;
     bar2 = d->bar[2].addr;
     cfgwr(4, d->msix.capoff + 2, 2, 0x8000);
@@ -3964,17 +3978,17 @@ int main(void)
     replug(d);
     /* a device lent by port path: a controller of its own */
     init_pci(&ctx, GUEST_PCI_MMIO, GUEST_PCI_MMIO_END);
-    TEST_ASSERT(pci_emul_add(&ctx, 5, &pci_ops_xhci, NULL, &d) == 0);
+    TEST_ASSERT(add(5, &d) == 0);
     bar0 = d->bar[0].addr;
     pt_by_port(d);
     /* ports by speed: two controllers, one with a tablet; then two
      * devices lent at once: a controller of their own */
     init_pci(&ctx, GUEST_PCI_MMIO, GUEST_PCI_MMIO_END);
-    TEST_ASSERT(pci_emul_add(&ctx, 6, &pci_ops_xhci, NULL, &d) == 0 &&
-                pci_emul_add(&ctx, 7, &pci_ops_xhci, NULL, &t) == 0);
+    TEST_ASSERT(add(6, &d) == 0 &&
+                add(7, &t) == 0);
     free_ports(d, t);
     init_pci(&ctx, GUEST_PCI_MMIO, GUEST_PCI_MMIO_END);
-    TEST_ASSERT(pci_emul_add(&ctx, 8, &pci_ops_xhci, NULL, &d) == 0);
+    TEST_ASSERT(add(8, &d) == 0);
     bar0 = d->bar[0].addr;
     pt_two(d);
 
@@ -3982,7 +3996,7 @@ int main(void)
     msix_on = false;
     msis = 0;
     init_pci(&ctx, GUEST_PCI_MMIO, GUEST_PCI_MMIO_END);
-    TEST_ASSERT(pci_emul_add(&ctx, 2, &pci_ops_xhci, NULL, &d) == 0);
+    TEST_ASSERT(add(2, &d) == 0);
     bar0 = d->bar[0].addr;
     TEST_ASSERT(d->msix.capoff == 0 && d->bar[2].size == 0 && cfgrd(2, PCIR_INTPIN, 1) == 1);
     intx(d);
