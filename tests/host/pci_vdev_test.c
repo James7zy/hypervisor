@@ -125,12 +125,16 @@ int mmio_bus_unregister(struct vm *m, u64 base)
 /* The binding table: what pci_vdev asked, and the device's state then. */
 static int set_rc = 1;
 static u32 set_n, set_idx, clear_n, released_n;
-static u64 set_addr;
-static u32 set_data, hw_at_clear, cmd_at_release, msi_at_release, msix_at_release;
+static u64 set_addr, set_addrs[4];
+static u32 set_data, set_datas[4], hw_at_clear, cmd_at_release, msi_at_release, msix_at_release;
 
 int ptdev_msi_set(struct vm *m, u16 bdf, u32 idx, u64 addr, u32 data, u64 *paddr, u32 *pdata)
 {
     (void)m; (void)bdf;
+    if (set_n < 4U) {                   /* every call's message, the first four */
+        set_addrs[set_n] = addr;
+        set_datas[set_n] = data;
+    }
     set_n++;
     set_idx = idx;
     set_addr = addr;
@@ -529,6 +533,59 @@ static void test_msix(void)
     pci_vdev_drop(&v);
 }
 
+/* An 8-byte table write is one write of the whole qword: on a live entry
+ * it binds once, with the complete new message -- never first with the
+ * new half next to the old one -- and a qword that masks the entry masks
+ * the device's vector without binding. 4-byte writes bind per write. */
+static void test_msix_qword(void)
+{
+    struct pci_vdev v;
+    struct vm m;
+
+    mreset();
+    TEST_ASSERT(pci_vdev_assign(&v, &m, &mdev) == 0);
+    put32(0x04, 0x0006U);                               /* decoding */
+    pci_vdev_write(&v, 0x50, 4, 0x80000000U);           /* MSI-X on */
+    /* Entry 2 live at 0xFEE01000 / 0x41. */
+    mm(&v, 0x2020, 4, true, 0xFEE01000U);
+    mm(&v, 0x2024, 4, true, 0x0U);
+    mm(&v, 0x2028, 4, true, 0x41U);
+    mm(&v, 0x202C, 4, true, 0x0U);
+    TEST_ASSERT(set_n == 1U && set_idx == 2U && set_addr == 0xFEE01000ULL && set_data == 0x41U);
+    /* Address low and high in one write: one bind, the whole address. */
+    set_n = 0;
+    mm(&v, 0x2020, 8, true, 0x2FEE03000ULL);
+    TEST_ASSERT(set_n == 1U && set_idx == 2U && set_addrs[0] == 0x2FEE03000ULL &&
+                set_datas[0] == 0x41U);
+    TEST_ASSERT(bar32(0x2020) == 0xFEE00002U && bar32(0x2024) == 1U && bar32(0x2028) == 0x4AU &&
+                (bar32(0x202C) & 1U) == 0U);
+    /* Data and an unmasked ctl in one write: one bind, the new data. */
+    set_n = 0;
+    mm(&v, 0x2028, 8, true, 0x77U);
+    TEST_ASSERT(set_n == 1U && set_idx == 2U && set_addrs[0] == 0x2FEE03000ULL &&
+                set_datas[0] == 0x77U && (bar32(0x202C) & 1U) == 0U);
+    /* Data and a masking ctl: no bind, the device's vector masked. */
+    set_n = 0;
+    mm(&v, 0x2028, 8, true, (1ULL << 32) | 0x55U);
+    TEST_ASSERT(set_n == 0U && bar32(0x202C) == 0x00010001U);
+    /* Masked, the address in one write: no bind. */
+    set_n = 0;
+    mm(&v, 0x2020, 8, true, 0x3FEE04000ULL);
+    TEST_ASSERT(set_n == 0U && bar32(0x202C) == 0x00010001U);
+    /* Data and an unmasking ctl: one bind, the new address and data. */
+    set_n = 0;
+    mm(&v, 0x2028, 8, true, 0x66U);
+    TEST_ASSERT(set_n == 1U && set_idx == 2U && set_addrs[0] == 0x3FEE04000ULL &&
+                set_datas[0] == 0x66U && (bar32(0x202C) & 1U) == 0U);
+    /* 4-byte writes to the live entry: each binds, as before. */
+    set_n = 0;
+    mm(&v, 0x2020, 4, true, 0xFEE05000U);
+    mm(&v, 0x2024, 4, true, 0x0U);
+    TEST_ASSERT(set_n == 2U && set_addrs[0] == 0x3FEE05000ULL && set_addrs[1] == 0xFEE05000ULL);
+    TEST_ASSERT(bar_bad == 0U);
+    pci_vdev_drop(&v);
+}
+
 /* vm_reset / vm_destroy / deassign: the device stops before its bindings
  * go, and the guest sees a function after reset. */
 static void test_quiesce(void)
@@ -574,6 +631,7 @@ int main(void)
     test_msi_pvm();
     test_msix_map();
     test_msix();
+    test_msix_qword();
     test_quiesce();
     printf("pci_vdev %s (%d assertions)\n", tests_failed ? "FAIL" : "PASS", tests_run);
     return tests_failed != 0;
