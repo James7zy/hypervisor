@@ -70,6 +70,7 @@
 #define CR4_OSFXSR          (1ULL << 9)
 #define CR4_OSXMMEXCPT      (1ULL << 10)
 #define CR4_VMXE            (1ULL << 13)
+#define DR7_GD              (1ULL << 13)
 
 #define PIN_EXT_INTR        (1U << 0)
 #define PIN_NMI             (1U << 3)
@@ -757,10 +758,9 @@ static void inject(struct vmx_vcpu *x, u32 vector, bool errcode)
     vmx_reg_set(&x->r, VMX_ENTRY_ERR, 0);
 }
 
-/* A #DB that exits leaves DR6 and DR7.GD as they were (SDM 27.1): give
- * the guest what its delivery would have -- B0-B3, BD, BS from the exit
- * qualification into DR6 (still the guest's: nothing here touches it),
- * GD cleared on BD so the handler may read the DRs. */
+/* A #DB that exits leaves DR6 as it was (SDM 27.1): give the guest what
+ * its delivery would have -- B0-B3, BD, BS from the exit qualification
+ * (DR6 is still the guest's: nothing here touches it). */
 static void db_status(u64 qual)
 {
     u64 dr6;
@@ -768,8 +768,6 @@ static void db_status(u64 qual)
     __asm__ volatile("mov %%db6, %0" : "=r"(dr6));
     dr6 = (dr6 & ~0xFULL) | (qual & 0x600FULL);
     __asm__ volatile("mov %0, %%db6" :: "r"(dr6));
-    if ((qual & (1ULL << 13)) != 0U)
-        vmcs_write(VMCS_GUEST_DR7, vmcs_read(VMCS_GUEST_DR7) & ~(1ULL << 13));
 }
 
 /* Past an emulated instruction: an STI / MOV SS shadow ends with it. */
@@ -1048,8 +1046,13 @@ void vcpu_arch_run(struct vcpu *v)
             x86_exit_ud(v);
         } else if ((info & 0xFFU) == 1U || (info & 0xFFU) == 17U) {
             ex[VCPU_EXIT_OTHER]++;
-            if ((info & 0xFFU) == 1U && VMX_INTR_TYPE(info) == VMX_INTR_HW_EXC)
-                db_status(qual);                        /* not ICEBP's: it sets no DR6 bit */
+            if ((info & 0xFFU) == 1U) {
+                /* Delivering a #DB clears GD (SDM 17.2.4), one that exits
+                 * does not: the handler's first DR access would fault. */
+                vmcs_write(VMCS_GUEST_DR7, vmcs_read(VMCS_GUEST_DR7) & ~DR7_GD);
+                if (VMX_INTR_TYPE(info) == VMX_INTR_HW_EXC)
+                    db_status(qual);                    /* not ICEBP's: it sets no DR6 bit */
+            }
             if (VMX_INTR_TYPE(info) == VMX_INTR_PRIV_SW_EXC) {
                 /* ICEBP, RIP still on it: delivering a trap-like software
                  * exception moves RIP past it by the entry's length (SDM
