@@ -250,6 +250,8 @@ def self_test():
     assert not hotplug_ok("VMX", 1, sipi + init) and not hotplug_ok("VMX", 1, init + init + sipi)
     assert not hotplug_ok("VMX", 1, init + sipi + sipi) and not hotplug_ok("SVM", 1, init + sipi)
     assert not hotplug_ok("VMX", 0, init + sipi) and not hotplug_ok("VMX", 1, "")
+    assert not hotplug_ok("VMX", 1, init + sipi, 2) and \
+        hotplug_ok("VMX", 2, init.replace("1", "2") + sipi.replace("1", "2"), 2)
     print("x86 parser self-test PASS")
 
 
@@ -379,34 +381,35 @@ def check_vm(q, vm, ver=None):
     return hcv.group(2)
 
 
-def hotplug_ok(name, vm, log):
-    """One round of CPU1's offline and online in VM `vm`'s part of the
-    log: one INIT line (the hypervisor parked the running vCPU1), then
+def hotplug_ok(name, vm, log, cpu=1):
+    """One round of CPU `cpu`'s offline and online in VM `vm`'s part of
+    the log: one INIT line (the hypervisor parked the running vCPU), then
     one SIPI line (it started again). No ^: a hypervisor line can land
     inside a guest's."""
-    init = [m.start() for m in re.finditer(rf"\[hv\] {name}: VM{vm} INIT vCPU1: waiting for SIPI\n", log)]
-    sipi = [m.start() for m in re.finditer(rf"\[hv\] {name}: VM{vm} SIPI vCPU1 at 0x[0-9a-f]+\n", log)]
+    init = [m.start() for m in re.finditer(rf"\[hv\] {name}: VM{vm} INIT vCPU{cpu}: waiting for SIPI\n", log)]
+    sipi = [m.start() for m in re.finditer(rf"\[hv\] {name}: VM{vm} SIPI vCPU{cpu} at 0x[0-9a-f]+\n", log)]
     return len(init) == 1 and len(sipi) == 1 and init[0] < sipi[0]
 
 
-def cpu_hotplug(q, name, vm, rounds=2):
-    """VM `vm`'s CPU1 offline -- Linux's play_dead: HLT with interrupts
-    off, so its vCPU stays on -- and online again (INIT, SIPI), `rounds`
-    times; after each, a task pinned to CPU1 runs there."""
+def cpu_hotplug(q, name, vm, rounds=2, cpu=1, masks=("0", "0-1")):
+    """VM `vm`'s CPU `cpu` offline -- Linux's play_dead: HLT with
+    interrupts off, so its vCPU stays on -- and online again (INIT, SIPI),
+    `rounds` times; the online mask reads masks[0], then masks[1]. After
+    each, a task pinned to the CPU runs there."""
     q.focus(vm)
     prompt(q)
-    online = "/sys/devices/system/cpu/cpu1/online"
+    online = f"/sys/devices/system/cpu/cpu{cpu}/online"
     for r in range(rounds):
         mark = len(q.transcript)
         down = cmd(q, f"echo 0 > {online}; cat /sys/devices/system/cpu/online", 30).strip()
         # Linux waits 10 s for the AP ("CPU1 failed to report alive state"), then EIO.
         up = cmd(q, f"echo 1 > {online}; cat /sys/devices/system/cpu/online", 60).strip()
-        assert (down, up) == ("0", "0-1"), (r, down, up)
-        assert hotplug_ok(name, vm, q.transcript[mark:]), q.transcript[mark:]
-        on1 = cmd(q, "busybox taskset -c 1 busybox awk '{print $39}' /proc/self/stat").strip()
-        assert on1 == "1", (r, on1)
-    print(f"VM{vm}: CPU1 offline and online x{rounds} (INIT parks vCPU1, SIPI starts it), "
-          "a task on CPU1 after each", flush=True)
+        assert (down, up) == masks, (r, down, up)
+        assert hotplug_ok(name, vm, q.transcript[mark:], cpu), q.transcript[mark:]
+        on = cmd(q, f"busybox taskset -c {cpu} busybox awk '{{print $39}}' /proc/self/stat").strip()
+        assert on == str(cpu), (r, on)
+    print(f"VM{vm}: CPU{cpu} offline and online x{rounds} (INIT parks vCPU{cpu}, SIPI starts it), "
+          f"a task on CPU{cpu} after each", flush=True)
 
 
 def wdt_bound(q):

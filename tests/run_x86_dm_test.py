@@ -19,6 +19,7 @@ port.
 on q35 with intel-iommu instead of AMD-Vi.
 """
 import argparse
+import base64
 import os
 import re
 import sys
@@ -50,6 +51,25 @@ LSPCI = ["00:00.0 Class 0600: 1275:1275", "00:01.0 Class 0780: 1af4:1043 virtio-
 RT_DM = ("hyper-dm --vmid 2 --kernel /guest/bzImage --ramdisk /guest/initramfs.cpio.gz "
          "--cpu_affinity 3,2 --rtvm --pt 0x30 > /tmp/dm4.log 2>&1 & echo $! > /tmp/dm4.pid")
 RT_LSPCI = ["00:06.0 Class 00ff: 1234:11e8", "00:1e.0 Class 0880: 8086:25ab i6300ESB timer"]
+# VM2 with four vCPUs, two on each of pCPUs 2 and 3 (arm64's 2,3,2,3).
+SHARE_DM = ("hyper-dm --vmid 2 --kernel /guest/bzImage --ramdisk /guest/initramfs.cpio.gz "
+            "--cpu_affinity 2,3,2,3 > /tmp/dm9.log 2>&1 & echo $! > /tmp/dm9.pid")
+# One checker per CPU, pinned: copy its own 1 MiB of random bytes and
+# compare the copy's md5 for `secs` seconds. Each is busybox at the same
+# addresses (static), so a vCPU reading through its sibling's stale
+# translations would see the other's data. Run as: sh /tmp/memchk CPU SECS.
+MEMCHK = """c=$1
+busybox dd if=/dev/urandom of=/tmp/m$c bs=64k count=16 2>/dev/null
+s=$(busybox md5sum < /tmp/m$c)
+n=0; b=0; e=$(($(busybox date +%s) + $2))
+while [ $(busybox date +%s) -lt $e ]; do
+    busybox cp /tmp/m$c /tmp/n$c
+    [ "$(busybox md5sum < /tmp/n$c)" = "$s" ] || b=$((b + 1))
+    n=$((n + 1))
+done
+set -- $(cat /proc/self/stat)
+echo "mem cpu$c on ${39} runs $n bad $b"
+"""
 # MSI-X: another real-time VM2, given the e1000e (0:7.0).
 RT_DM_MSIX = RT_DM.replace("--pt 0x30", "--pt 0x38").replace("dm4", "dm5")
 # behind a root port: a real-time VM2 given the edu at 1:0.0 (the port is
@@ -624,6 +644,13 @@ def self_test():
         assert not vf_bars_ok(vf_bars(line.format(0, b0, "placed") + line.format(3, b3, "placed"))), (b0, b3)
     # a kept one (the firmware's) is not matched: the gate wants both placed
     assert sorted(vf_bars(line.format(0, "0xfe240000", "kept") + line.format(3, "0xfe260000", "placed"))) == [3]
+    mem = "".join(f"mem cpu{c} on {c} runs 12 bad 0\n" for c in range(4))
+    assert mem_ok("x\n" + mem, 4) == {0: 12, 1: 12, 2: 12, 3: 12}
+    assert mem_ok(mem.replace("runs 12 bad 0\nmem cpu3", "runs 12 bad 1\nmem cpu3"), 4) is None
+    assert mem_ok(mem.replace("cpu3 on 3", "cpu3 on 1"), 4) is None         # not where pinned
+    assert mem_ok(mem.replace("mem cpu3 on 3 runs 12", "mem cpu3 on 3 runs 1"), 4) is None
+    assert mem_ok(mem.replace("mem cpu3 on 3 runs 12 bad 0\n", ""), 4) is None
+    assert mem_ok(mem, 3) is None
     print("x86 DM parser self-test PASS")
 
 
@@ -636,12 +663,14 @@ def edu_rw(q, val, edu=EDU):
     return out
 
 
-def vm2_shell(q, t0, prefix):
-    """Wait for VM2's /init, take the focus, quiet its printk; seconds to /init.
+def vm2_shell(q, t0, prefix, cpus=2):
+    """Wait for VM2's /init (with `cpus` CPUs), take the focus, quiet its
+    printk; seconds to /init.
 
     `prefix` is "[vm2] " unless VM2 already has the focus (its reboot)."""
-    q.wait(re.escape(prefix) + r"x86 guest up: 2 cpu", 180)
+    up = q.wait(re.escape(prefix) + r"x86 guest up: (\d+) cpu", 180)
     secs = time.monotonic() - t0
+    assert up.group(1) == str(cpus), up.group(0)
     q.focus(2)
     prompt(q)
     cmd(q, "busybox dmesg -n 1")
@@ -649,6 +678,17 @@ def vm2_shell(q, t0, prefix):
     cl = cmd(q, "cat /proc/cmdline").split()
     assert "hv.vm=2" in cl and "pci=off" not in cl, cl
     return secs
+
+
+def mem_ok(text, cpus):
+    """The checkers' lines (MEMCHK): each CPU's, run on it, two copies at
+    least, none bad. The per-CPU runs."""
+    got = re.findall(r"^mem cpu(\d+) on (\d+) runs (\d+) bad (\d+)$", text, re.M)
+    want = [str(c) for c in range(cpus)]
+    if sorted(c for c, *_ in got) != want or any(c != on or b != "0" or int(n) < 2
+                                                  for c, on, n, b in got):
+        return None
+    return {int(c): int(n) for c, _, n, _ in got}
 
 
 def vm0_now(q):
@@ -900,6 +940,33 @@ def run(log, vmx=False):
               f"reboot -> /init again in {boot_vh2:.0f} s, {net_vh2}, NIC INTx {nic2} -> {nic3}; "
               f"DM moved 0 frames, read 0 kicks, raised {kickv.group(2)} interrupts; "
               f"{iov.group(0)[4:]} ({sigv} NIC doorbells in the HSM, vhost's)", flush=True)
+        # VM2 with four vCPUs on pCPUs 2,3,2,3: siblings take turns on a
+        # pCPU, as on arm64. All four come up (the DM's MADT has as many
+        # CPUs as --cpu_affinity names), each runs a pinned checker while
+        # the others do, and CPU2 -- pCPU2's second vCPU -- goes offline
+        # and online once.
+        mark = len(q.transcript)
+        t7 = time.monotonic()
+        dm_launch(q, name, SHARE_DM)
+        boot_sh = vm2_shell(q, t7, "[vm2] ", cpus=4)
+        assert cmd(q, "cat /sys/devices/system/cpu/online").strip() == "0-3"
+        cmd(q, f"echo {base64.b64encode(MEMCHK.encode()).decode()} | busybox base64 -d > /tmp/memchk")
+        mem = cmd(q, "for c in 0 1 2 3; do busybox taskset -c $c sh /tmp/memchk $c 10 > /tmp/mem$c & done; "
+                     "wait; cat /tmp/mem0 /tmp/mem1 /tmp/mem2 /tmp/mem3", 120)
+        runs = mem_ok(mem, 4)
+        assert runs, mem
+        cpu_hotplug(q, name, 2, rounds=1, cpu=2, masks=("0-1,3", "0-3"))
+        q.send("busybox poweroff -f\n")
+        q.wait(rf"\[hv\] {name}: VM2 power-off \(S5\) - stopping all vCPUs\n", 30)
+        q.focus(0)
+        prompt(q)
+        dm9 = cmd(q, "p=$(cat /tmp/dm9.pid); wait $p; echo rc=$?; cat /tmp/dm9.log", 30)
+        l9 = [l for l in dm9.splitlines() if l.startswith("dm: ") or l.startswith("rc=")]
+        assert l9[0] == "rc=0" and "dm: vm2 affinity 2,3,2,3" in l9 and "dm: vm2 destroyed" in l9, dm9
+        assert "shares pCPU" not in q.transcript[mark:], q.transcript[mark:]
+        print(f"VM2 with 4 vCPUs on pCPUs 2,3,2,3: /init in {boot_sh:.0f} s, online 0-3; "
+              f"pinned 1 MiB copy checks for 10 s, runs per CPU {[runs[c] for c in range(4)]}, none bad; "
+              "CPU2 offline and online; DM exit 0", flush=True)
         # the DM assigns 0:6.0 before the start and exits; the
         # hypervisor keeps answering the function's configuration space (no
         # CF8 of a real-time VM is forwarded) and its BAR stays mapped.
