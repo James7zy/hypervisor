@@ -5,6 +5,8 @@
 #include <errno.h>
 #include <stdio.h>
 #include <string.h>
+#include <sys/eventfd.h>
+#include <unistd.h>
 #include "host_test.h"
 #include "mem.h"
 #include "pci_core.h"
@@ -431,6 +433,114 @@ static void caps(void)
     init_pci(NULL, 0, 0);
 }
 
+/* Two INTx devices on one line, slots 1 and 5 on GSI 17: the line is the
+ * OR of their levels (asserted, Interrupt Disable clear). HIGH or LOW goes
+ * out only when the OR changes, a refused one again at the next change;
+ * with irqfds a HIGH is a write to the irqfd of the device that raised the
+ * line, only on its 0 -> 1, and LOW is still the ioctl. */
+enum { A_ON, A_OFF, B_ON, B_OFF, B_DIS, B_EN, REFUSE, ACCEPT, FDS };
+
+static void line_ev(struct pci_vdev *a, struct pci_vdev *b, int ev)
+{
+    switch (ev) {
+    case A_ON:   pci_lintr_assert(a); break;
+    case A_OFF:  pci_lintr_deassert(a); break;
+    case B_ON:   pci_lintr_assert(b); break;
+    case B_OFF:  pci_lintr_deassert(b); break;
+    case B_DIS:  wr(5, PCIR_COMMAND, 2, rd(5, PCIR_COMMAND, 2) | PCIM_CMD_INTxDIS); break;
+    case B_EN:   wr(5, PCIR_COMMAND, 2, rd(5, PCIR_COMMAND, 2) & ~PCIM_CMD_INTxDIS); break;
+    case REFUSE: line.rc = -19; break;      /* the guest's vCPUs all off */
+    case ACCEPT: line.rc = 0; break;
+    default:
+        a->lintr.irqfd = eventfd(0, EFD_NONBLOCK);
+        b->lintr.irqfd = eventfd(0, EFD_NONBLOCK);
+        break;
+    }
+}
+
+static void shared_line(void)
+{
+    static const struct {
+        int ev, n;                  /* the event; ioctls sent so far */
+        uint32_t op;                /* the last one */
+        unsigned int fa, fb;        /* irqfd writes so far, a's and b's */
+    } t[] = {
+        { A_ON,   1, HV_HSM_IRQLINE_HIGH, 0, 0 },
+        { B_ON,   1, HV_HSM_IRQLINE_HIGH, 0, 0 },   /* already high */
+        { A_OFF,  1, HV_HSM_IRQLINE_HIGH, 0, 0 },   /* b holds it */
+        { B_OFF,  2, HV_HSM_IRQLINE_LOW,  0, 0 },
+        { B_ON,   3, HV_HSM_IRQLINE_HIGH, 0, 0 },
+        { B_ON,   3, HV_HSM_IRQLINE_HIGH, 0, 0 },
+        { B_DIS,  4, HV_HSM_IRQLINE_LOW,  0, 0 },   /* b was the only one */
+        { A_ON,   5, HV_HSM_IRQLINE_HIGH, 0, 0 },
+        { B_EN,   5, HV_HSM_IRQLINE_HIGH, 0, 0 },   /* b back under a: nothing */
+        { A_OFF,  5, HV_HSM_IRQLINE_HIGH, 0, 0 },
+        { B_DIS,  6, HV_HSM_IRQLINE_LOW,  0, 0 },
+        { B_EN,   7, HV_HSM_IRQLINE_HIGH, 0, 0 },
+        { REFUSE, 7, HV_HSM_IRQLINE_HIGH, 0, 0 },
+        { B_OFF,  8, HV_HSM_IRQLINE_LOW,  0, 0 },   /* refused: still high */
+        { ACCEPT, 8, HV_HSM_IRQLINE_LOW,  0, 0 },
+        { A_OFF,  9, HV_HSM_IRQLINE_LOW,  0, 0 },   /* the next change resends it */
+        { A_OFF,  9, HV_HSM_IRQLINE_LOW,  0, 0 },
+        { REFUSE, 9, HV_HSM_IRQLINE_LOW,  0, 0 },
+        { A_ON,  10, HV_HSM_IRQLINE_HIGH, 0, 0 },   /* refused: still low */
+        { ACCEPT, 10, HV_HSM_IRQLINE_HIGH, 0, 0 },
+        { B_ON,  11, HV_HSM_IRQLINE_HIGH, 0, 0 },
+        { A_OFF, 11, HV_HSM_IRQLINE_HIGH, 0, 0 },
+        { B_OFF, 12, HV_HSM_IRQLINE_LOW,  0, 0 },
+        { FDS,   12, HV_HSM_IRQLINE_LOW,  0, 0 },
+        { A_ON,  12, HV_HSM_IRQLINE_LOW,  1, 0 },   /* a's irqfd, no ioctl */
+        { B_ON,  12, HV_HSM_IRQLINE_LOW,  1, 0 },   /* the line was high */
+        { A_OFF, 12, HV_HSM_IRQLINE_LOW,  1, 0 },
+        { B_OFF, 13, HV_HSM_IRQLINE_LOW,  1, 0 },
+        { B_ON,  13, HV_HSM_IRQLINE_LOW,  1, 1 },   /* b's own */
+        { B_ON,  13, HV_HSM_IRQLINE_LOW,  1, 1 },
+        { A_ON,  13, HV_HSM_IRQLINE_LOW,  1, 1 },
+        { B_OFF, 13, HV_HSM_IRQLINE_LOW,  1, 1 },
+        { A_OFF, 14, HV_HSM_IRQLINE_LOW,  1, 1 },
+    };
+    struct pci_vdev *a, *b;
+    uint64_t v = 0;
+
+    init_pci(NULL, 0xC0000000U, 0xFEC00000U);
+    memset(&line, 0, sizeof(line));
+    TEST_ASSERT(pci_emul_add(NULL, 1, &pci_ops_hostbridge, NULL, &a) == 0 && pci_lintr_request(a) == 0);
+    TEST_ASSERT(pci_emul_add(NULL, 5, &pci_ops_hostbridge, NULL, &b) == 0 && pci_lintr_request(b) == 0);
+    TEST_ASSERT(rd(1, PCIR_INTLINE, 1) == 17 && rd(5, PCIR_INTLINE, 1) == 17);
+    for (unsigned int i = 0; i < sizeof(t) / sizeof(t[0]); i++) {
+        line_ev(a, b, t[i].ev);
+        bool ok = line.n == t[i].n && (line.n == 0 || (line.op == t[i].op && line.gsi == 17)) &&
+                  a->lintr.irqfds == t[i].fa && b->lintr.irqfds == t[i].fb;
+
+        TEST_ASSERT(ok);
+        if (!ok)
+            printf("  row %u: %d ioctls, op %u, irqfds %llu %llu\n", i, line.n, (unsigned)line.op,
+                   a->lintr.irqfds, b->lintr.irqfds);
+    }
+    /* Interrupt Status is each device's own, whatever the line. */
+    TEST_ASSERT((rd(1, PCIR_STATUS, 2) & PCIM_STATUS_INTxSTATE) == 0 &&
+                (rd(5, PCIR_STATUS, 2) & PCIM_STATUS_INTxSTATE) == 0);
+    TEST_ASSERT(read(a->lintr.irqfd, &v, sizeof(v)) == (ssize_t)sizeof(v) && v == 1);
+    TEST_ASSERT(read(b->lintr.irqfd, &v, sizeof(v)) == (ssize_t)sizeof(v) && v == 1);
+    close(a->lintr.irqfd);
+    close(b->lintr.irqfd);
+    init_pci(NULL, 0, 0);
+    /* A device joining a high line takes its level: its own assert then
+     * sends nothing, its deassert under a's neither. */
+    init_pci(NULL, 0xC0000000U, 0xFEC00000U);
+    memset(&line, 0, sizeof(line));
+    TEST_ASSERT(pci_emul_add(NULL, 1, &pci_ops_hostbridge, NULL, &a) == 0 && pci_lintr_request(a) == 0);
+    pci_lintr_assert(a);
+    TEST_ASSERT(pci_emul_add(NULL, 9, &pci_ops_hostbridge, NULL, &b) == 0 && pci_lintr_request(b) == 0);
+    TEST_ASSERT(rd(9, PCIR_INTLINE, 1) == 17 && line.n == 1);
+    pci_lintr_assert(b);
+    pci_lintr_deassert(b);
+    TEST_ASSERT(line.n == 1);
+    pci_lintr_deassert(a);
+    TEST_ASSERT(line.n == 2 && line.op == HV_HSM_IRQLINE_LOW);
+    init_pci(NULL, 0, 0);
+}
+
 /* vdev_baraddr follows every decode change of a memory BAR --
  * out at the old place, then in at the new one -- and skips a move the
  * MMIO table refused. */
@@ -504,6 +614,7 @@ int main(void)
     bars();
     window();
     caps();
+    shared_line();
     baraddr();
     printf("pci_core %s (%d assertions)\n", tests_failed ? "FAIL" : "PASS", tests_run);
     return tests_failed != 0;

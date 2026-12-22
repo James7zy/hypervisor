@@ -265,6 +265,11 @@ def self_test():
     # no dump for CPU1 (its NMI dropped), or one outside the idle loop
     assert not nmi_idle(sysrq, 1) and not nmi_idle(dump.replace("default_idle+", "pnmi_spin+"), 1)
     assert not nmi_idle(dump.replace("cpu 1\n", "cpu 1 \n"), 1)
+    row = "  25:          3          4   IO-APIC   17-fasteoi   virtio0, virtio4\n"
+    assert shared_line(row) == 7 and shared_line("x\n" + row + "y\n") == 7
+    assert shared_line(row.replace("virtio0, virtio4", "virtio4, virtio0")) == 7
+    assert shared_line(row.replace(", virtio4", "")) is None and shared_line(row, 18) is None
+    assert shared_line("  25: 3 4 IO-APIC 17-fasteoi virtio0\n  26: 1 1 IO-APIC 17-fasteoi virtio4\n") is None
     print("x86 parser self-test PASS")
 
 
@@ -328,6 +333,16 @@ def guest_lines(out):
 
 def cmd(q, command, timeout=20):
     return guest_lines(q.command(command, timeout))
+
+
+def shared_line(ints, gsi=17, devs=("virtio0", "virtio4")):
+    """/proc/interrupts' count for the line two devices share, or None
+    without that row (Linux names both handlers on it, in the order they
+    were requested)."""
+    a, b = devs
+    row = re.search(rf"^\s*\d+:\s+(\d+)\s+(\d+)\s+IO-APIC\s+{gsi}-fasteoi\s+({a}, {b}|{b}, {a})$",
+                    ints, re.M)
+    return None if row is None else int(row.group(1)) + int(row.group(2))
 
 
 def dm_launch(q, name, command):
@@ -908,9 +923,9 @@ def run(log, vmx=False, off=()):
               f"({len(iofds)} registrations), injected {inj[0]}; {io.group(0)[4:]} "
               f"(hsm = io_req + {sig} kernel-handled)", flush=True)
         # The DM's own stop: a second VM2 in the slot, SIGINT while it runs.
-        # virtio-input, -i2c and -gpio on x86 ride on it: the first VM2's console, disk and
-        # rng already hold GSI 17-19 and a line takes one INTx device
-        # (pci_lintr_request), so input, I2C and GPIO get slots 1-3 here.
+        # virtio-input, -i2c and -gpio on x86 ride on it, after a console and
+        # an rng: five INTx devices on four lines, so the console (slot 1)
+        # and GPIO (slot 5) share GSI 17.
         # The Service VM's sources, as on arm64: a uinput device /vinput
         # creates and drives, the regchip adapter on i2c-0 (chips at 0x50 and
         # 0x51, one register set in each) and gpio-mockup's 8 lines.
@@ -927,26 +942,33 @@ def run(log, vmx=False, off=()):
                        "busybox mount -t debugfs none /sys/kernel/debug && "
                        f"echo /dev/gpiochip* && busybox ls {MOCK} | busybox wc -l").split()
         assert gpio0 == ["/dev/gpiochip0", "8"], gpio0
+        mark = len(q.transcript)
         cmd(q, "hyper-dm --vmid 2 --kernel /guest/bzImage --ramdisk /guest/initramfs.cpio.gz "
-               f"--vinput {evdev0},hyper-vinput-01 --vi2c 0:50 --vgpio 0:1,3 "
+               f"--vcon --vrnd --vinput {evdev0},hyper-vinput-01 --vi2c 0:50 --vgpio 0:1,3 "
                "> /tmp/dm2.log 2>&1 & echo $! > /tmp/dm2.pid")
-        q.wait(r"\[vm2\] x86 guest up: 2 cpu", 120)
-        # Virtio-pci 1af4:1040 + ID: input (18, ACRN's and QEMU's class
-        # 0x098000) at slot 1, I2C (34) and GPIO (41) with QEMU's 0xff0000.
-        for slot, dev, cls in ((1, 0x1052, 0x098000), (2, 0x1062, 0xff0000), (3, 0x1069, 0xff0000)):
+        # A device the DM cannot place ends it before VM2 starts; VM2 can
+        # be up within the wait.
+        alive = cmd(q, "busybox sleep 2; kill -0 $(cat /tmp/dm2.pid) && echo alive || cat /tmp/dm2.log")
+        assert alive.strip().endswith("alive") and "dm: " not in alive, alive
+        if not re.search(r"\[vm2\] x86 guest up: 2 cpu", q.transcript[mark:]):
+            q.wait(r"\[vm2\] x86 guest up: 2 cpu", 120)
+        # Virtio-pci 1af4:1040 + ID: console (3), rng (4), input (18, ACRN's
+        # and QEMU's class 0x098000), I2C (34) and GPIO (41) at slots 1-5.
+        for slot, dev, cls in ((1, 0x1043, 0x078000), (2, 0x1044, 0xff0000), (3, 0x1052, 0x098000),
+                               (4, 0x1062, 0xff0000), (5, 0x1069, 0xff0000)):
             assert re.search(rf"^\[vm2\] .*pci 0000:00:0{slot}\.0: \[1af4:{dev:x}\] type 00 class "
                              rf"{cls:#08x}", q.transcript, re.M), (slot, dev)
         q.focus(2)
         prompt(q)
         cmd(q, "busybox dmesg -n 1")
-        # VM2's input device is the DM's virtio-input on virtio0:
+        # VM2's input device is the DM's virtio-input on virtio2:
         # the Service VM device's name, ids, properties and capabilities, the
         # DM's serial, ABS_X's info; nine events in order while a Service VM
         # reader sees none (grabbed); VM2's CAPSL reaches the source.
-        vin = "/sys/bus/virtio/devices/virtio0/input/input*"
+        vin = "/sys/bus/virtio/devices/virtio2/input/input*"
         inp = cmd(q, f"busybox ls {vin}/ | busybox grep '^event' && cat {vin}/uniq {vin}/phys").split()
         assert len(inp) == 3 and re.fullmatch(r"event\d+", inp[0]) and \
-            inp[1:] == ["hyper-vinput-01", "virtio0/input0"], inp
+            inp[1:] == ["hyper-vinput-01", "virtio2/input0"], inp
         evdev2 = f"/dev/input/{inp[0]}"
         sys2 = cmd(q, INPUT_SYSFS.format(i=f"/sys/class/input/{inp[0]}/device")).splitlines()
         assert len(sys0) == 11 and sys2 == sys0 and sys2[0] == "hyper vinput", (sys0, sys2)
@@ -969,7 +991,7 @@ def run(log, vmx=False, off=()):
         q.focus(0)
         led = cmd(q, "busybox sleep 1; busybox tail -1 /tmp/vsrc.log").strip()
         assert led == "led 1 1", led
-        # VM2's i2c-0 is the DM's virtio-i2c on virtio1, with
+        # VM2's i2c-0 is the DM's virtio-i2c on virtio3, with
         # only 0x50 allowed: it reads the register VM0 set, writes one and
         # three bytes, reads two back; every access to 0x51 fails in VM2
         # and no message reaches VM0's chips.
@@ -977,7 +999,7 @@ def run(log, vmx=False, off=()):
         i2c2 = cmd(q, "cat /sys/bus/i2c/devices/i2c-0/name && busybox i2cget -y 0 0x50 0x10 && "
                       "busybox i2cset -y 0 0x50 0x11 0xa5 && busybox i2ctransfer -y 0 w3@0x50 0x20 0xc0 0xde && "
                       "busybox i2ctransfer -y 0 w1@0x50 0x10 r2", 30).splitlines()
-        assert i2c2 == ["i2c_virtio at virtio bus 1", "0x5a", "0x5a 0xa5"], i2c2
+        assert i2c2 == ["i2c_virtio at virtio bus 3", "0x5a", "0x5a 0xa5"], i2c2
         q.focus(0)
         x0 = cmd(q, XFERS).split()
         q.focus(2)
@@ -990,7 +1012,7 @@ def run(log, vmx=False, off=()):
         vm0 = cmd(q, f"{XFERS} && busybox i2cget -y 0 0x51 0x00 && busybox i2cget -y 0 0x50 0x11 && "
                      "busybox i2ctransfer -y 0 w1@0x50 0x20 r2").split()
         assert vm0 == x0 + ["0x33", "0xa5", "0xc0", "0xde"], (x0, vm0)
-        # VM2's gpiochip0 is the DM's virtio-gpio on virtio2,
+        # VM2's gpiochip0 is the DM's virtio-gpio on virtio4,
         # the Service VM's lines 1 and 3 at their own offsets (4 lines). VM2
         # reads 3, drives 1 high and waits for an edge on 3; VM0 sees 1
         # high, both held by the DM, and raises 3; VM2 gets the rising edge.
@@ -1000,7 +1022,7 @@ def run(log, vmx=False, off=()):
                     "{ /vgpio /dev/gpiochip0 edge 3 30 > /tmp/edge.txt 2>&1 & echo $! > /tmp/edge.pid; "
                     "/vgpio /dev/gpiochip0 out 1 1 30 > /tmp/out.txt 2>&1 & echo $! > /tmp/out.pid; "
                     "busybox sleep 1; } && cat /tmp/out.txt").splitlines()
-        assert g2 == ["virtio2 4", "0", "out 1 1"], g2
+        assert g2 == ["virtio4 4", "0", "out 1 1"], g2
         q.focus(0)
         g0 = cmd(q, f"cat {MOCK}/1 && busybox grep hyper-dm /sys/kernel/debug/gpio && "
                     f"echo 1 > {MOCK}/3 && busybox grep -c '^ gpio-' /sys/kernel/debug/gpio")
@@ -1013,13 +1035,28 @@ def run(log, vmx=False, off=()):
                     "wait $(cat /tmp/out.pid); /vgpio /dev/gpiochip0 in 2; echo rc=$?; "
                     "/vgpio /dev/gpiochip0 out 0 1 0; echo rc=$?")
         assert "edge 3 rising value 1" in g3 and re.findall(r"^rc=(\d+)$", g3, re.M) == ["1", "1"], g3
-        # Each device's INTA: slot 1-3 on GSI 17-19, each line taken.
+        # GSI 17 is the console's and GPIO's: I/O on both at once completes
+        # on it (200 lines echoed through hvc0 while GPIO reads line 3 over
+        # and over), the row grows, and nothing on it goes unhandled. One
+        # device lowering the line under the other would strand the echo.
+        before = shared_line(cmd(q, "busybox grep virtio /proc/interrupts"))
+        hvc = cmd(q, "busybox rm -f /tmp/hdone; (while [ ! -f /tmp/hdone ]; do /vgpio /dev/gpiochip0 in 3 "
+                     "|| break; done) > /tmp/g.txt & g=$!; { busybox stty raw -echo; (busybox sleep 1; "
+                     "busybox seq 1 200 > /dev/hvc0) & busybox timeout 20 busybox head -n 200 | "
+                     "busybox tail -n 1; wait $!; } < /dev/hvc0; : > /tmp/hdone; wait $g; "
+                     "busybox sort -u /tmp/g.txt; busybox wc -l < /tmp/g.txt", 60).split()
+        assert len(hvc) == 3 and hvc[:2] == ["200", "1"] and int(hvc[2]) > 0, hvc
+        # Each device's INTA: slots 1-5 on GSI 17, 18, 19, 16, 17.
         ints = cmd(q, "busybox grep virtio /proc/interrupts")
+        after = shared_line(ints)
+        assert before is not None and after is not None and after > before, (before, ints)
         irqs = []
-        for gsi, dev in ((17, "virtio0"), (18, "virtio1"), (19, "virtio2")):
+        for gsi, dev in ((18, "virtio1"), (19, "virtio2"), (16, "virtio3")):
             row = re.search(rf"^\s*\d+:\s+(\d+)\s+(\d+)\s+IO-APIC\s+{gsi}-fasteoi\s+{dev}$", ints, re.M)
             assert row and int(row.group(1)) + int(row.group(2)) > 0, ints
             irqs.append(int(row.group(1)) + int(row.group(2)))
+        bad = cmd(q, "busybox dmesg | busybox grep -i -e 'nobody cared' -e spurious; true")
+        assert bad.strip() == "", bad
         q.focus(0)
         dm = cmd(q, "p=$(cat /tmp/dm2.pid); kill -INT $p; wait $p; echo rc=$?; cat /tmp/dm2.log", 30)
         assert dm.startswith("rc=0\n") and "dm: vm2 started" in dm and "dm: vm2 destroyed" in dm, dm
@@ -1027,24 +1064,31 @@ def run(log, vmx=False, off=()):
         # The counts, as on arm64: nine events and one LED; six requests to
         # 0x50 through, 0x51 denied three times and the read halves of the
         # two write-then-read groups failed; 16 GPIO requests on lines 1
-        # and 3, 8 refused on 0 and 2, one edge. Nothing refused or lost.
+        # and 3 (4 more for each of the shared line's reads), 8 refused on 0 and 2,
+        # one edge. Nothing refused or lost.
         counts = re.findall(r"^dm: vm2 (?:input|i2c|gpio|stopped)\b.*$", dm, re.M)
         assert counts[:3] == ["dm: vm2 input events 9 status 1 refused 0",
                               "dm: vm2 i2c ok 6 failed 2 denied 3 refused 0",
-                              "dm: vm2 gpio ok 17 failed 0 refused 8 malformed 0 events 1"] and \
-            len(counts) == 4 and re.fullmatch(r"dm: vm2 stopped, io_req (\d+) unhandled 0 hsm \1",
-                                              counts[3]), dm
-        print(f"VM2 {evdev2} (virtio-pci 00:01.0, GSI 17) is the Service VM's {evdev0} "
+                              f"dm: vm2 gpio ok {17 + 4 * int(hvc[2])} failed 0 refused 8 malformed 0 events 1"] and \
+            len(counts) == 4, dm
+        # the HSM's count also has the rng's doorbells it completed itself
+        io = re.fullmatch(r"dm: vm2 stopped, io_req (\d+) unhandled 0 hsm (\d+)", counts[3])
+        rng = re.search(r"^dm: vm2 rng notify io_req 0 ioeventfd (\d+) irqfd \d+$", dm, re.M)
+        assert io and rng and int(io.group(2)) == int(io.group(1)) + int(rng.group(1)), dm
+        print(f"VM2 {evdev2} (virtio-pci 00:03.0, GSI 19) is the Service VM's {evdev0} "
               f"'{sys2[0]}' (ids, properties, capabilities equal), serial {inp[1]}, ABS_X {abs2[4:]}; "
               f"key, rel, abs events arrived in order; a Service VM reader saw {grab[0]} bytes "
-              f"(grabbed); VM2's CAPSL reached the source as '{led}'; virtio0 interrupts {irqs[0]}; "
+              f"(grabbed); VM2's CAPSL reached the source as '{led}'; virtio2 interrupts {irqs[1]}; "
               f"{counts[0][4:]}", flush=True)
-        print(f"VM2 i2c-0 over virtio-i2c (virtio-pci 00:02.0, GSI 18), virtio1 "
-              f"interrupts {irqs[1]}: read 0x5a, wrote 0x11 and 0x20-0x21, write-then-read ok, "
+        print(f"VM2 i2c-0 over virtio-i2c (virtio-pci 00:04.0, GSI 16), virtio3 "
+              f"interrupts {irqs[2]}: read 0x5a, wrote 0x11 and 0x20-0x21, write-then-read ok, "
               f"VM0 sees them; 0x51 failed x3 in VM2, VM0's chips got {x0[0]} -> {vm0[0]} "
               f"messages, 0x51 still 0x33; {counts[1][4:]}", flush=True)
-        print(f"VM2 gpiochip0 over virtio-gpio (virtio-pci 00:03.0, GSI 19), virtio2 "
-              f"interrupts {irqs[2]}: line 1 set out high (VM0 reads 1, held by hyper-dm), line 3 "
+        print(f"VM2 GSI 17 shared by its console (00:01.0, virtio0) and GPIO (00:05.0, virtio4): "
+              f"200 hvc0 lines echoed during {hvc[2]} GPIO reads, the row {before} -> {after}, nothing "
+              f"unhandled; the rng (virtio1, GSI 18) {irqs[0]} interrupts", flush=True)
+        print(f"VM2 gpiochip0 over virtio-gpio (virtio-pci 00:05.0, GSI 17), virtio4: "
+              f"line 1 set out high (VM0 reads 1, held by hyper-dm), line 3 "
               f"read 0 then VM0's rising edge reached VM2 as an interrupt (value 1); lines 0 and 2 "
               f"refused in VM2, free in VM0; {counts[2][4:]}", flush=True)
         # As on arm64: --rtvm with an emulated device is refused
