@@ -771,13 +771,33 @@ def run(log, vmx=False, off=()):
             cmd(q, f"printf '{b}' | busybox dd of={dev}/config bs=4 seek=6 count=1 "
                    "conv=notrunc 2>/dev/null")
 
-        bar2_to(0xf0000000)
+        # The new place is in VM2's PCI window (PCI0's _CRS, checked above:
+        # 0xc0000000-0xfebfffff) and clear of every other BAR. VM2 reaches
+        # it through /dev/mem (busybox devmem; STRICT_DEVMEM lets a page no
+        # driver claims and that is not RAM through): the shared memory both
+        # ways, the Service VM reading the write. Back, sysfs sees it too.
+        new2 = 0xf0000000
+        res = cmd(q, "busybox cat /sys/bus/pci/devices/*/resource").split()
+        spans = [(int(lo, 16), int(hi, 16)) for lo, hi, _ in zip(res[::3], res[1::3], res[2::3])
+                 if int(lo, 16) != 0]
+        assert 0xc0000000 <= new2 and new2 + 0x100000 - 1 <= 0xfebfffff and \
+            not [sp for sp in spans if sp != (bars[6], bars[7]) and sp[0] <= new2 + 0xfffff and
+                 sp[1] >= new2], spans
+        bar2_to(new2)
         gone = cmd(q, f"{r2} 4 0").split()
+        at = cmd(q, f"busybox devmem {new2:#x} 32 && busybox devmem {new2 + 0x200:#x} 32 0x600df00d").split()
+        q.focus(0)
+        took = cmd(q, f"busybox od -An -tx4 -j512 -N4 {SHM}").split()
+        q.focus(2)
         bar2_to(bars[6])
-        assert gone == ["0xffffffff"] and cmd(q, f"{r2} 4 0").split() == ["0x45505948"], gone
+        back = cmd(q, f"{r2} 4 0 && {r2} 4 0x200").split()
+        assert (gone, [int(v, 16) for v in at], took, back) == \
+            (["0xffffffff"], [0x45505948], ["600df00d"], ["0x45505948", "0x600df00d"]), \
+            (gone, at, took, back)
         print(f"hsm-upcalls over 64 BAR2 reads +{u1 - u0}, over 64 BAR0 reads "
-              f"+{u2 - u1}; BAR2 moved 0x{bars[6]:x} -> 0xf0000000: its old place read all ones, "
-              "back: HYPE again", flush=True)
+              f"+{u2 - u1}; BAR2 moved 0x{bars[6]:x} -> 0x{new2:x}: its old place read all ones, "
+              f"the new one HYPE and took a write the Service VM read; back: HYPE and the write "
+              f"again", flush=True)
         # The doorbell's MSI-X vector, as on arm64: ivshmem_msix.ko takes it
         # (a PCI-MSIX row) and counts it. Each doorbell write (BAR0 0x0C,
         # peer 0 vector 0) is an io_req to the DM, which sends the table
