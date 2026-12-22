@@ -447,6 +447,11 @@ AMD-DM 出口门禁 `make test-x86-dm`（HV-056）：VM0 的 DM 拉起 VM2，带
 > 设备（`pci_lintr_request`），第一个 VM2 的 console、disk、rng 已占 GSI 17–19：x86 VM2 最多 4 个 INTx 设备，共享是已知缺口
 > （[H-290 spec](../../superpowers/specs/2026-12-04-amd-vdev-gate-design.md)）。
 >
+> **2026-12-22 修订（INTx 共享）**：一条线可以挂多个 INTx 设备，上面“x86 VM2 最多 4 个 INTx 设备，共享是已知缺口”不再成立。
+> - DM 的 `pci_core.c` 按线求电平：线上所有设备“`asserted` 且没有 Interrupt Disable”的逻辑或。只有结果改变时才发 `vm_set_gsi_irq`；由低变高时才写设备的 LEVEL irqfd。hypervisor 照旧只看线电平。
+> - gate 的第二个 VM2 现在有 console、rng、input、I2C、GPIO 五个设备（slot 1–5），console 与 GPIO 共用 GSI 17。
+> - 只用 INTA（`shortcut:`）（[spec](../../superpowers/specs/2026-12-22-dm-intx-sharing.md)）。
+>
 > **2026-12-16 修订（gate 内核带网络）**：x86 gate 内核原来是 `CONFIG_NET=n`。`tests/x86/linux/x86-linux.config` 打开 `NET`、`INET`、`UNIX`、
 > `NETDEVICES`、`NET_CORE`、`TUN`、`VIRTIO_NET`，供 DM 的用户态 tap 后端与 VM2 的 virtio-net 使用（DM 侧见下一条修订）。`ETHERNET` 与 `E1000`、`E1000E`、`R8169`
 > 显式关掉：内建的 E1000E 会抢在门禁的 `e1000e_msix.ko` 之前绑定直通给 VM2 的 e1000e；`x86_64_defconfig` 随 NET 打开的其余选项（IPv6、netfilter、
