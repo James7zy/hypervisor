@@ -325,7 +325,8 @@ static void test_ids(void)
     TEST_ASSERT(HC_MOD_IO == 2);
     TEST_ASSERT(HC_VM_MEM_REGION == 0x0300U);
     TEST_ASSERT(HC_VM_GPA2HPA == 0x0301U);
-    TEST_ASSERT(HC_SETUP_SBUF == 0x0302U && HC_SBUF_STOPPED == 1ULL << 32);
+    TEST_ASSERT(HC_SETUP_SBUF == 0x0302U && HC_SBUF_STOPPED == 1ULL << 32 &&
+                HC_SBUF_REGISTERED == 1ULL << 33);   /* ABI 1.15 */
     TEST_ASSERT(HC_MOD_MEM == 3);
     TEST_ASSERT(HC_IRQ_OWNER_QUERY == 0x0401U);
     TEST_ASSERT(HC_VM_IRQLINE == 0x0402U);
@@ -362,7 +363,7 @@ static void test_version(void)
 
     /* Any VM, no arguments used. */
     TEST_ASSERT(hypercall_dispatch(&vm[1], HC_VERSION, (const u64[]){0, 0, 0, 0, 0}, &ret) == HC_OK);
-    TEST_ASSERT(ret == 0x0001000EULL);   /* major<<16 | minor = 1.14 (HC_ENOSPC) */
+    TEST_ASSERT(ret == 0x0001000FULL);   /* major<<16 | minor = 1.15 (HC_SBUF_REGISTERED) */
     /* the codes hsm_errno turns into errnos are these */
     TEST_ASSERT(HV_HSM_HC_EINVAL == HC_EINVAL && HV_HSM_HC_EPERM == HC_EPERM &&
                 HV_HSM_HC_ENOSYS == HC_ENOSYS && HV_HSM_HC_ENODEV == HC_ENODEV &&

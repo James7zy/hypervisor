@@ -206,8 +206,8 @@ static void test_setup(void)
     init(hdr(sizeof(ram) - PAGE), 200, SBUF_TRACE_ELE);   /* 6464 bytes */
     TEST_ASSERT(reg(0, SBUF_TRACE, base + sizeof(ram) - PAGE, &w) == -1);
     init(hdr(sizeof(ram) - PAGE), 120, SBUF_TRACE_ELE);   /* fits its page */
-    TEST_ASSERT(reg(0, SBUF_TRACE, base + sizeof(ram) - PAGE, &w) == 0);
-    TEST_ASSERT(reg(0, SBUF_TRACE, 0, &w) == 0);
+    TEST_ASSERT(reg(0, SBUF_TRACE, base + sizeof(ram) - PAGE, &w) == 0 && w == 0U);  /* none before */
+    TEST_ASSERT(reg(0, SBUF_TRACE, 0, &w) == 0 && w == HC_SBUF_REGISTERED);   /* nothing dropped */
     init(h, 200, SBUF_TRACE_ELE);
     scatter = true;                     /* page 1 is not after page 0 */
     TEST_ASSERT(reg(0, SBUF_TRACE, base, &w) == -1);
@@ -246,13 +246,14 @@ static void test_setup(void)
 
     /* Largest accepted: 64 + 4094 * 32 = 128 KB exactly. */
     init(h, 4094, SBUF_TRACE_ELE);
-    TEST_ASSERT(reg(0, SBUF_TRACE, base, &w) == 0);
+    TEST_ASSERT(reg(0, SBUF_TRACE, base, &w) == 0 && w == 0U);   /* after an unregister: none */
     TEST_ASSERT(last_len == CPU_RAM_SLOT_SIZE);
 
-    /* Registered: pCPU0's trace is slot 0; replacing reports the old word. */
+    /* Registered: pCPU0's trace is slot 0; replacing reports the old word,
+     * registered even with nothing dropped. */
     init(h, 64, SBUF_TRACE_ELE);
     con_n = 0;
-    TEST_ASSERT(reg(0, SBUF_TRACE, base, &w) == 0 && w == 0U);
+    TEST_ASSERT(reg(0, SBUF_TRACE, base, &w) == 0 && w == HC_SBUF_REGISTERED);
     TEST_ASSERT(slot_used[0] && last_slot == 0U && last_len == 64U + 64U * 32U);
     TEST_ASSERT(strstr(con, "[hv] sbuf: pCPU0 trace buffer at 0x") != NULL);
 
@@ -268,7 +269,7 @@ static void test_setup(void)
     /* pCPU1's log is slot 1 * 2 + 1. */
     init(hdr(2 * PAGE), 8, SBUF_LOG_ELE);
     TEST_ASSERT(reg(1, SBUF_LOG, base + 2 * PAGE, &w) == 0 && last_slot == 3U);
-    TEST_ASSERT(reg(1, SBUF_LOG, 0, &w) == 0 && w == 0U && !slot_used[3]);
+    TEST_ASSERT(reg(1, SBUF_LOG, 0, &w) == 0 && w == HC_SBUF_REGISTERED && !slot_used[3]);
     TEST_ASSERT(reg(1, SBUF_LOG, 0, &w) == 0 && w == 0U);   /* none: 0 */
 }
 
@@ -281,7 +282,7 @@ static void test_trace(void)
     struct trace_entry *t = (struct trace_entry *)(ram + SBUF_HEAD_SIZE);
 
     init(h, 8, SBUF_TRACE_ELE);
-    TEST_ASSERT(reg(0, SBUF_TRACE, base, &w) == 0);   /* replaces test_setup's */
+    TEST_ASSERT(reg(0, SBUF_TRACE, base, &w) == 0 && w == HC_SBUF_REGISTERED);   /* replaces test_setup's */
     fake_now = 1234;
     trace_2l(TRACE_VMEXIT_VMCALL, 5, 6);
     TEST_ASSERT(h->tail == 32U);
@@ -306,7 +307,7 @@ static void test_trace(void)
     for (u32 i = 0; i < 7U; i++)
         trace_2l(TRACE_VM_EXIT, i, 0);
     TEST_ASSERT(h->tail == 7U * 32U);
-    TEST_ASSERT(reg(0, SBUF_TRACE, 0, &w) == 0 && w == 1U + 2U);
+    TEST_ASSERT(reg(0, SBUF_TRACE, 0, &w) == 0 && w == (HC_SBUF_REGISTERED | (1U + 2U)));
 
     /* A corrupt tail stops the producer for good: even repaired, nothing is
      * written until the Service VM registers again. */
@@ -318,10 +319,10 @@ static void test_trace(void)
     h->tail = 0;
     trace_2l(TRACE_VM_EXIT, 1, 1);
     TEST_ASSERT(h->tail == 0U);
-    TEST_ASSERT(reg(0, SBUF_TRACE, base, &w) == 0 && w == (HC_SBUF_STOPPED | 2U));
+    TEST_ASSERT(reg(0, SBUF_TRACE, base, &w) == 0 && w == (HC_SBUF_REGISTERED | HC_SBUF_STOPPED | 2U));
     trace_2l(TRACE_VM_EXIT, 1, 1);
     TEST_ASSERT(h->tail == 32U);
-    TEST_ASSERT(reg(0, SBUF_TRACE, 0, &w) == 0 && w == 0U);
+    TEST_ASSERT(reg(0, SBUF_TRACE, 0, &w) == 0 && w == HC_SBUF_REGISTERED);
 }
 
 /* ---- the log: leveled printk in ACRN's hvlog format ---- */
@@ -345,7 +346,7 @@ static void test_log(void)
     /* The registration's own message is the first entry. */
     init(h, 16, SBUF_LOG_ELE);
     fake_now = 2500000;
-    TEST_ASSERT(reg(0, SBUF_LOG, base, &w) == 0);
+    TEST_ASSERT(reg(0, SBUF_LOG, base, &w) == 0 && w == 0U);
     snprintf(want, sizeof(want),
              "[2500000us][cpu=0][sev=5][seq=1]:[hv] sbuf: pCPU0 log buffer at 0x%lx, 16 entries",
              (unsigned long)base);
@@ -393,7 +394,8 @@ static void test_log(void)
     for (u32 i = 0; i < 8U; i++)
         printk("%s", msg);
     TEST_ASSERT(h->tail == 15U * SBUF_LOG_ELE);
-    TEST_ASSERT(reg(0, SBUF_LOG, 0, &w) == 0 && w > 0U && (w & HC_SBUF_STOPPED) == 0U);
+    TEST_ASSERT(reg(0, SBUF_LOG, 0, &w) == 0 && (u32)w > 0U &&
+                (w & ~0xFFFFFFFFULL) == HC_SBUF_REGISTERED);
 
     /* Unregistered again: console only. */
     u32 tail = h->tail;
