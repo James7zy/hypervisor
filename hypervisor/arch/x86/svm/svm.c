@@ -51,6 +51,9 @@
 #define EV_EXCEPT  (3ULL << 8)
 
 #define INTERCEPT3_VINTR (1U << 4)
+#define INTERCEPT3_IRET  (1U << 20)
+#define EV_NMI           (2ULL << 8)    /* EVENTINJ type 2 */
+#define INT_SHADOW       1ULL           /* VMCB_INT_STATE: STI / MOV SS shadow */
 #define V_TPR      0xFULL
 #define V_IRQ      (1ULL << 8)
 #define V_PRIO     (0xFULL << 16)
@@ -70,6 +73,21 @@ static page_t hsave[NR_CPUS], host_save[NR_CPUS];
  * needs an ASID flush, even with other VMs' vCPUs run in between (their
  * ASIDs evict none of this one's entries). */
 static const struct vcpu *last_entered[NR_CPUS][NR_VMS];
+/* Each vCPU's NMI blocking, kept here as KVM does: without V_NMI the VMCB
+ * holds none, and TCG's EVENTINJ sets none. `masked` from an injected NMI
+ * until the first exit past the IRET the intercept caught at `iret_rip`,
+ * or until a HLT exit. shortcut: QEMU's TCG never takes the IRET
+ * intercept, so there only a HLT ends it and a vCPU that never halts takes
+ * one NMI. The HLT exit ends it on real AMD hardware too: a guest halting
+ * in its NMI handler (Linux's stop_this_cpu, crash_nmi_callback) can take
+ * a second NMI there, which Linux's NMI entry tolerates as nesting. Use
+ * V_NMI (CPUID 8000_000A EDX 25) where the CPU has it. */
+struct svm_nmi {
+    bool masked;
+    bool iret;                          /* the IRET intercept was taken */
+    u64 iret_rip;
+};
+static struct svm_nmi nmi_state[NR_VMS][VCPUS_PER_VM];
 static u8 msrpm[2 * PG] __attribute__((aligned(PG)));
 static u8 iopm[3 * PG] __attribute__((aligned(PG)));
 /* NPT pages for every VM, roots included. One lock for the
@@ -337,6 +355,7 @@ void vcpu_arch_reset(struct vcpu *v, const struct vm_config *cfg)
 
     v->arch.vmcb = vb;
     __builtin_memset(vb, 0, PG);
+    nmi_state[v->owner->id][v->vcpu_idx] = (struct svm_nmi){ 0 };
     V32(vb, VMCB_INTERCEPT_EXC) = INTERCEPT_EXC;
     V32(vb, VMCB_INTERCEPT3) = INTERCEPT3;
     V32(vb, VMCB_INTERCEPT4) = INTERCEPT4;
@@ -377,6 +396,7 @@ void vcpu_arch_destroy(struct vcpu *v)
 {
     if (v->arch.vmcb != NULL)
         __builtin_memset(v->arch.vmcb, 0, PG);
+    nmi_state[v->owner->id][v->vcpu_idx] = (struct svm_nmi){ 0 };
     x86_vcpu_destroy(v);
 }
 
@@ -494,6 +514,19 @@ static void irq_flush(struct vcpu *v, u8 *vb)
     struct x86_vlapic *l = x86_vlapic(v);
     u64 vi = (V64(vb, VMCB_VINTR) & ~(V_TPR | V_IRQ | V_PRIO | V_IGN_TPR)) | (l->tpr >> 4);
     bool window;
+    struct svm_nmi *n = &nmi_state[v->owner->id][v->vcpu_idx];
+
+    if (n->iret && V64(vb, VMCB_RIP) != n->iret_rip) {
+        *n = (struct svm_nmi){ 0 };     /* the handler's IRET has run */
+    }
+    /* Before the vLAPIC's: an injected NMI fills the slot, its vector waits.
+     * A blocked one waits for the next exit: no NMI window without V_NMI. */
+    if (x86_nmi_flush(v, n->masked, (V64(vb, VMCB_INT_STATE) & INT_SHADOW) != 0U,
+                      (V64(vb, VMCB_EVENTINJ) & EV_VALID) != 0U) == VLAPIC_NMI_INJECT) {
+        V64(vb, VMCB_EVENTINJ) = X86_NMI_VECTOR | EV_NMI | EV_VALID;
+        V32(vb, VMCB_INTERCEPT3) |= INTERCEPT3_IRET;
+        n->masked = true;
+    }
     int vec = vlapic_flush(l, (V64(vb, VMCB_RFLAGS) & RFLAGS_IF) != 0U,
                            (V64(vb, VMCB_INT_STATE) & 1U) != 0U,
                            (V64(vb, VMCB_EVENTINJ) & EV_VALID) != 0U, &window);
@@ -617,7 +650,15 @@ void vcpu_arch_run(struct vcpu *v)
         ex[VCPU_EXIT_SYS]++;
         x86_exit_msr(v, (V64(vb, VMCB_EXITINFO1) & 1U) != 0U);
         break;
+    case SVM_EXIT_IRET:
+        /* Taken before the IRET runs: blocking ends once RIP has left it. */
+        V32(vb, VMCB_INTERCEPT3) &= ~INTERCEPT3_IRET;
+        nmi_state[v->owner->id][v->vcpu_idx].iret = true;
+        nmi_state[v->owner->id][v->vcpu_idx].iret_rip = V64(vb, VMCB_RIP);
+        break;
     case SVM_EXIT_HLT:
+        /* the shortcut at nmi_state: taken as outside an NMI handler */
+        nmi_state[v->owner->id][v->vcpu_idx] = (struct svm_nmi){ 0 };
         ex[VCPU_EXIT_WFX]++;
         x86_exit_hlt(v);
         break;

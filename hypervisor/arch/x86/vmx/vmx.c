@@ -73,12 +73,18 @@
 
 #define PIN_EXT_INTR        (1U << 0)
 #define PIN_NMI             (1U << 3)
+#define PIN_VIRT_NMI        (1U << 5)
+/* guest interruptibility state */
+#define INTR_STATE_STI      (1U << 0)
+#define INTR_STATE_MOV_SS   (1U << 1)
+#define INTR_STATE_NMI      (1U << 3)               /* blocking by (virtual) NMI */
 #define PROC_INTR_WINDOW    (1U << 2)
 #define PROC_HLT            (1U << 7)
 #define PROC_MWAIT          (1U << 10)
 #define PROC_CR8_LOAD       (1U << 19)
 #define PROC_CR8_STORE      (1U << 20)
 #define PROC_TPR_SHADOW     (1U << 21)
+#define PROC_NMI_WINDOW     (1U << 22)
 #define PROC_UNCOND_IO      (1U << 24)
 #define PROC_MSR_BITMAP     (1U << 28)
 #define PROC_MONITOR        (1U << 29)
@@ -163,6 +169,11 @@ static page_t vmxon_page[NR_CPUS];
  * unless APIC-register virtualization (apicv) mirrors the vLAPIC into it. */
 static page_t vapic_page[NR_VMS][VCPUS_PER_VM];
 static bool tpr_shadow, apicv, vid;
+/* Virtual NMIs with NMI-window exiting, which NMI IPIs need: with NMI
+ * exiting alone the guest's IRET does not end blocking by NMI (SDM 25.3).
+ * shortcut: without them NMI IPIs are dropped; track NMI blocking in
+ * software (KVM's soft vNMI) if such a CPU must run guests that use them. */
+static bool vnmi;
 bool x86_pi;                            /* posted interrupts (vmx_pi_ctls) */
 /* apicv: every VM's EPT maps VLAPIC_GPA here. Never read or written: the
  * accesses it catches go to the vCPU's virtual-APIC page or exit. */
@@ -284,7 +295,9 @@ static void caps_init(void)
      * an exit; ack on exit hands the host's own vectors to x86_irq. */
     posted = vmx_pi_ctls(vid, pin, ex, &ack);
     x86_pi = posted != 0U;
-    pin_ctl = ctl(MSR_VMX_PIN + t, 0, PIN_EXT_INTR | PIN_NMI | posted);
+    vnmi = ((pin >> 32) & PIN_VIRT_NMI) != 0U && ((proc >> 32) & PROC_NMI_WINDOW) != 0U;
+    pin_ctl = ctl(MSR_VMX_PIN + t, 0,
+                  PIN_EXT_INTR | PIN_NMI | posted | (vnmi ? PIN_VIRT_NMI : 0U));
     exit_ctl = ctl(MSR_VMX_EXIT + t, 0, EXIT_HOST_64 | EXIT_SAVE_PAT | EXIT_LOAD_PAT |
                    EXIT_SAVE_EFER | EXIT_LOAD_EFER | ack);
     entry_ctl = ctl(MSR_VMX_ENTRY + t, 0, ENTRY_LOAD_PAT | ENTRY_LOAD_EFER) & ~ENTRY_IA32E;
@@ -833,7 +846,25 @@ static void irq_flush(struct vcpu *v, struct vmx_vcpu *x)
     struct x86_vlapic *l = x86_vlapic(v);
     u32 thr = 0;                        /* vid: the CPU evaluates TPR itself */
     u32 proc = proc_ctl;
+    u64 st = x->r.val[VMX_INTR_STATE];
+    u32 nmi = x86_nmi_flush(v, (st & INTR_STATE_NMI) != 0U,
+                            (st & (INTR_STATE_STI | INTR_STATE_MOV_SS)) != 0U,
+                            (x->r.val[VMX_ENTRY_INTR] & VMX_INTR_VALID) != 0U);
 
+    /* Before the vLAPIC's: an injected NMI fills the slot, its vector waits.
+     * Not in an STI shadow (as KVM): NMI-window exiting does not wait past
+     * one, so that waits for the interrupt window (IF is 1 after STI); with
+     * VID too, such an NMI is the reason for an exit 7. */
+    if (!vnmi) {
+        /* an INJECT took it: dropped (vnmi's shortcut) */
+    } else if (nmi == VLAPIC_NMI_INJECT) {
+        vmx_reg_set(&x->r, VMX_ENTRY_INTR, X86_NMI_VECTOR | (VMX_INTR_NMI << 8) | VMX_INTR_VALID);
+    } else if (nmi == VLAPIC_NMI_WAIT) {
+        proc |= ((st & (INTR_STATE_NMI | INTR_STATE_MOV_SS)) == 0U && (st & INTR_STATE_STI) != 0U)
+                ? PROC_INTR_WINDOW : PROC_NMI_WINDOW;
+    } else {
+        /* VLAPIC_NMI_NONE */
+    }
     /* vid: no EVENTINJ and no window for the vLAPIC's vectors; an IDT-
      * vectoring re-injection (vcpu_arch_run) stays as it is. */
     if (!vid && vmx_irq_flush(&x->r, l, &thr))
@@ -927,6 +958,13 @@ void vcpu_arch_run(struct vcpu *v)
         vmx_reg_set(&x->r, VMX_ENTRY_INTR, idt & (VMX_INTR_VALID | 0xFFFU));
         if ((idt & VMX_INTR_ERRCODE) != 0U)
             vmx_reg_set(&x->r, VMX_ENTRY_ERR, vmcs_read(VMCS_IDT_VEC_ERR));
+        /* An NMI whose delivery the exit cut short is not in service yet,
+         * but the exit left blocking by NMI set (SDM 27.7.1.2) and an entry
+         * injecting an NMI under it fails (26.3.1.5): clear it, as KVM's
+         * __vmx_complete_interrupts does. */
+        if (VMX_INTR_TYPE(idt) == VMX_INTR_NMI) {
+            vmx_reg_set(&x->r, VMX_INTR_STATE, x->r.val[VMX_INTR_STATE] & ~(u64)INTR_STATE_NMI);
+        }
     }
     trace_2l(TRACE_VM_EXIT, reason, x->r.val[VMX_RIP]);
     if ((reason & (1U << 31)) != 0U) {                  /* the entry failed: guest state */
@@ -948,6 +986,7 @@ void vcpu_arch_run(struct vcpu *v)
         __asm__ volatile("sti; nop; cli" ::: "memory");
         break;
     case VMX_EXIT_INTR_WINDOW:
+    case VMX_EXIT_NMI_WINDOW:
     case VMX_EXIT_TPR_BELOW:
         /* The guest can take it now: irq_flush injects at the next entry. */
         break;

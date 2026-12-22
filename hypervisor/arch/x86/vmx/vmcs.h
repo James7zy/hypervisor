@@ -92,6 +92,7 @@
 #define VMX_EXIT_EXT_INTR       1U
 #define VMX_EXIT_TRIPLE_FAULT   2U
 #define VMX_EXIT_INTR_WINDOW    7U
+#define VMX_EXIT_NMI_WINDOW     8U
 #define VMX_EXIT_CPUID          10U
 #define VMX_EXIT_HLT            12U
 #define VMX_EXIT_INVD           13U

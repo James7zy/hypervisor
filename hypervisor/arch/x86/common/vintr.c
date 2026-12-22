@@ -35,7 +35,10 @@ static struct x86_vlapic vlapic[NR_VMS][VCPUS_PER_VM];
 #define INIT_PEND   (1U << 31)
 #define SIPI_LATCH  (1U << 30)
 #define SIPI_VECTOR 0xFFU
+#define IPI_DM_NMI  4U          /* ICR / MSI delivery mode */
 static u32 init_sipi[NR_VMS][VCPUS_PER_VM];
+/* An NMI IPI not yet injected: one, as the hardware's single pending NMI. */
+static u32 nmi_pending[NR_VMS][VCPUS_PER_VM];
 static struct vioapic vioapic[NR_VMS];
 static struct spinlock vioapic_lock[NR_VMS] = { [0 ... NR_VMS - 1] = SPINLOCK_INIT };
 /* Each vCPU's LAPIC timer on its affinity pCPU's hv_timer queue; never
@@ -71,11 +74,24 @@ bool x86_irq_wakeable(struct vcpu *v)
 {
     u32 w = __atomic_load_n(&init_sipi[v->owner->id][v->vcpu_idx], __ATOMIC_ACQUIRE);
 
-    /* An INIT wakes a HLT whatever IF is (Linux's play_dead halts with IF = 0).
-     * Against startup_ipi's store, as against the PIR's: x86 locked RMWs
-     * are full fences (x86_exit_hlt). */
+    /* An INIT or an NMI wakes a HLT whatever IF is (Linux's play_dead
+     * halts with IF = 0). Against startup_ipi's and deliver_ipi's stores,
+     * as against the PIR's: x86 locked RMWs are full fences (x86_exit_hlt). */
     return (vlapic_pending(x86_vlapic(v)) >= 0 && (x86_guest_rflags(v) & RFLAGS_IF) != 0U) ||
-           (w & INIT_PEND) != 0U;
+           (w & INIT_PEND) != 0U ||
+           __atomic_load_n(&nmi_pending[v->owner->id][v->vcpu_idx], __ATOMIC_ACQUIRE) != 0U;
+}
+
+u32 x86_nmi_flush(struct vcpu *v, bool blocked, bool shadow, bool busy)
+{
+    u32 *p = &nmi_pending[v->owner->id][v->vcpu_idx];
+    u32 a = vlapic_nmi_act(__atomic_load_n(p, __ATOMIC_ACQUIRE) != 0U, blocked, shadow, busy);
+
+    if (a == VLAPIC_NMI_INJECT) {
+        /* Senders only set it: one more before this entry merges, as on hardware. */
+        __atomic_store_n(p, 0U, __ATOMIC_RELEASE);
+    }
+    return a;
 }
 
 /* The vendor-neutral half of vcpu_arch_reset: registers, the vLAPIC and its
@@ -98,6 +114,7 @@ void x86_vcpu_reset(struct vcpu *v, const struct vm_config *cfg)
         spin_unlock(&vioapic_lock[v->owner->id]);
     }
     __builtin_memset(v->arch.fx, 0, sizeof(v->arch.fx));
+    __atomic_store_n(&nmi_pending[v->owner->id][v->vcpu_idx], 0U, __ATOMIC_RELEASE);
     *(u16 *)&v->arch.fx[0] = 0x037F;                    /* FCW */
     *(u32 *)&v->arch.fx[24] = 0x1F80;                   /* MXCSR */
     if (v->vcpu_idx == 0U)                              /* an AP prints its SIPI */
@@ -116,6 +133,7 @@ void x86_vcpu_destroy(struct vcpu *v)
     __builtin_memset(&v->regs, 0, sizeof(v->regs));
     __builtin_memset(v->arch.fx, 0, sizeof(v->arch.fx));
     __atomic_store_n(&init_sipi[v->owner->id][v->vcpu_idx], 0U, __ATOMIC_RELEASE);
+    __atomic_store_n(&nmi_pending[v->owner->id][v->vcpu_idx], 0U, __ATOMIC_RELEASE);
 }
 
 /* On the vCPU's own pCPU: its exits and its timer callback. */
@@ -283,8 +301,9 @@ static void startup_ipi(struct vm *m, u32 i, u32 icr_lo, u32 vector)
  * arbitration (SDM 10.6.2.4), broadcasts included; arbitrate when a guest
  * spreads device or IPI load by it (MSI with AMD-DM). INIT and SIPI come
  * only from an ICR (vioapic_raise drops modes above 1) and go to
- * startup_ipi by vCPU index. NMI, SMI and ExtINT are dropped; NMI IPIs when a guest
- * needs them. */
+ * startup_ipi by vCPU index. An NMI IPI sets the target's pending NMI
+ * (x86_nmi_flush). Still dropped: SMI, ExtINT, and an NMI from the I/O
+ * APIC, a LINT pin or an MSI (no src). */
 static void deliver_ipi(struct vm *m, const struct x86_vlapic *src, const struct vlapic_ipi *ipi)
 {
     /* INIT to an AP that is on: it parks itself OFF before its next entry
@@ -297,6 +316,29 @@ static void deliver_ipi(struct vm *m, const struct x86_vlapic *src, const struct
         for (u32 i = 0; i < (u32)m->config->nr_vcpus; i++) {
             if (vlapic_startup_hits(ipi, self, i))
                 startup_ipi(m, i, src->icr_lo, ipi->vector);
+        }
+        return;
+    }
+    /* NMI: no IRR, no TPR or IF, no EOI; several merge into one. The
+     * store before the state read, as INIT's (x86_exit_hlt pairs). */
+    if (ipi->mode == IPI_DM_NMI && src != NULL) {
+        for (u32 i = 0; i < VCPUS_PER_VM; i++) {
+            struct vcpu *t = &m->vcpu[i];
+
+            if (!vlapic_ipi_hits(ipi, src, &vlapic[m->id][i]) ||
+                __atomic_load_n(&t->state, __ATOMIC_ACQUIRE) == VCPU_OFF) {
+                continue;
+            }
+            __atomic_store_n(&nmi_pending[m->id][i], 1U, __ATOMIC_SEQ_CST);
+            u32 st = __atomic_load_n(&t->state, __ATOMIC_SEQ_CST);
+
+            if (st == VCPU_BLOCKED) {
+                sched_wake(t);              /* wakeable whatever IF is */
+            } else if (st == VCPU_RUNNING && t != current_vcpu()) {
+                cpu_arch_kick(m->config->vcpu_pcpu[i]);
+            } else {
+                /* it passes x86_nmi_flush before it next enters */
+            }
         }
         return;
     }

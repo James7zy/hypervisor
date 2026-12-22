@@ -96,6 +96,11 @@ void x86_vcpu_destroy(struct vcpu *v);
 /* Before an entry, on v's own pCPU: an INIT for it parks it OFF (true:
  * do not enter), then starts it if a SIPI was latched. */
 bool x86_init_take(struct vcpu *v);
+/* Before an entry, on v's own pCPU: vlapic_nmi_act on v's pending NMI
+ * and the backend's NMI blocking, interrupt shadow and injection slot;
+ * INJECT takes it (the caller injects X86_NMI_VECTOR). */
+#define X86_NMI_VECTOR 2U
+u32  x86_nmi_flush(struct vcpu *v, bool blocked, bool shadow, bool busy);
 
 /* The backend's IOMMU (AMD-Vi / VT-d): enable it with every requester
  * blocked, once, on the boot pCPU after pci_scan; no IOMMU leaves

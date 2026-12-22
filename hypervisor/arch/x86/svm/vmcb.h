@@ -59,6 +59,7 @@
 #define SVM_EXIT_VINTR    0x064U
 #define SVM_EXIT_NMI      0x061U
 #define SVM_EXIT_CPUID    0x072U
+#define SVM_EXIT_IRET     0x074U
 #define SVM_EXIT_HLT      0x078U
 #define SVM_EXIT_IOIO     0x07BU
 #define SVM_EXIT_MSR      0x07CU

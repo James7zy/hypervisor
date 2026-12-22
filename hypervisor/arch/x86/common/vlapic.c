@@ -431,6 +431,16 @@ bool vlapic_startup_hits(const struct vlapic_ipi *ipi, u32 src_idx, u32 idx)
     return !ipi->logical && ipi->dest == idx;   /* APIC ID = vCPU index */
 }
 
+u32 vlapic_nmi_act(bool pending, bool blocked, bool shadow, bool busy)
+{
+    u32 act = VLAPIC_NMI_NONE;
+
+    if (pending) {
+        act = (blocked || shadow || busy) ? VLAPIC_NMI_WAIT : VLAPIC_NMI_INJECT;
+    }
+    return act;
+}
+
 u32 vlapic_startup_act(u32 icr_lo, u32 idx, bool off, bool pending, bool latched)
 {
     u32 mode = (icr_lo >> 8) & 7U, act = VLAPIC_SU_DROP;

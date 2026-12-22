@@ -118,6 +118,14 @@ bool vlapic_startup_hits(const struct vlapic_ipi *ipi, u32 src_idx, u32 idx);
 #define VLAPIC_SU_INIT  1U          /* park it before its next entry */
 #define VLAPIC_SU_START 2U          /* start it now (start_ap) */
 #define VLAPIC_SU_LATCH 3U          /* keep the vector until it parks */
+/* Whether the next entry injects a pending NMI: not while one is in service
+ * (`blocked`: blocking by NMI, until the guest's IRET), in an STI / MOV SS
+ * `shadow`, or with another event in the entry's slot (`busy`); then it
+ * waits for the backend's NMI window or the next entry. */
+#define VLAPIC_NMI_NONE   0U
+#define VLAPIC_NMI_INJECT 1U
+#define VLAPIC_NMI_WAIT   2U
+u32  vlapic_nmi_act(bool pending, bool blocked, bool shadow, bool busy);
 u32  vlapic_startup_act(u32 icr_lo, u32 idx, bool off, bool pending, bool latched);
 /* IA32_TSC_DEADLINE: armed only in TSC-deadline mode, reads 0 otherwise
  * and once due. */

@@ -23,7 +23,7 @@ enum vmx_reg {
     VMX_CR0, VMX_CR3, VMX_CR4,          /* the VMCS's: fixed bits set, not the guest's view */
     VMX_EFER, VMX_PAT,
     VMX_CS_BASE, VMX_CS_AR, VMX_SS_AR,  /* AR: VMX access-rights format */
-    VMX_INTR_STATE,                     /* bit 0 STI, bit 1 MOV SS blocking */
+    VMX_INTR_STATE,                     /* bit 0 STI, 1 MOV SS, 3 NMI blocking */
     VMX_ENTRY_INTR, VMX_ENTRY_ERR,      /* the event the next entry delivers */
     VMX_NREGS
 };
