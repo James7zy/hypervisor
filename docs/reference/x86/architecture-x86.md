@@ -715,6 +715,13 @@ SVM 的 VMCB 就是普通内存，所以没有问题。VMX 不能直接用 VMREA
 > （[报告](../../reports/2026-12-21-vmx-posted-interrupts.md)）。
 > 降级路径（切片 4）：`make X86=vmx test-x86-linux X86_VMX_OFF=posted-intr|apicv-vid|apicv-register|flexpriority` 给 QEMU 的 `-cpu` 关掉对应能力，门禁按关掉的层精确核对 `VMX on:` 行、退出码与 IPI 行；按需运行，不在关卡② 固定集合里。
 >
+> **2026-12-22 修订（NMI IPI）**：ICR 投递模式 4 不再丢弃。
+> - `deliver_ipi` 给命中的、不是 OFF 的 vCPU 置一个 NMI 待处理位（多个合并成一个），然后按状态唤醒或 kick；`x86_irq_wakeable` 在有 NMI 待处理时为真。
+> - 进入 guest 之前，`vlapic_nmi_act(pending, blocked, shadow, busy)` 决定注入、等待还是什么都不做。NMI 先于可屏蔽中断注入向量 2。
+> - **VMX**：用 virtual NMIs 与 NMI-window exiting；处在 STI shadow 里时改等中断窗口。没有 virtual NMIs 时丢弃 NMI（`shortcut:`）。
+> - **SVM**：按 KVM 用软件跟踪 NMI 屏蔽（`struct svm_nmi`）：注入时置位，IRET 截获之后清除；HLT 退出也清除，这是 QEMU TCG 上唯一会出现的路径。
+> - I/O APIC、LINT、MSI 的 NMI 照旧丢弃（[spec](../../superpowers/specs/2026-12-22-x86-nmi-ipi.md)）。
+>
 > **2026-12-04 修订（H-280）**：VMX 上两个静态 Linux VM 到 shell（`make test-x86-linux X86=vmx`，嵌套 KVM，只跑静态部分）。
 > common 多一个出口 `x86_exit_ud`：VMX 拦 #UD，guest 的 VMMCALL（镜像里的 hypercall 指令）按 hypercall 处理，其他 #UD 注回；
 > 故障类退出没有指令长度，后端给 VMMCALL 的 3 字节。MOV 到 CR0 / CR4 的固定位改为模拟（`vmx_regs.c` 的 `vmx_mov_cr`，含
