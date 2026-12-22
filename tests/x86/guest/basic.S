@@ -18,6 +18,8 @@
  *   0x80000 ICEBP's #DB returned to the ICEBP byte (a trap: it returns
  *   past it; the handler skips the byte so the test goes on)
  *   0x100000 ICEBP changed DR6      0x200000 ICEBP raised no #DB
+ *   0x400000 with DR7.GD set, MOV to DR0 did not fault on the MOV with
+ *   DR6.BD set and GD clear in the handler, or the next DR access faulted
  * FS/GS/KernelGsBase/XMM0, DR0-DR3 and the seeded registers come from
  * RDTSC, so they differ between the VMs; so does each round's DR6
  * (B0-B3, a nibble of the seed per round), and DR7 is LE | GE, the
@@ -184,7 +186,34 @@ icebp_after:
     cmpl %eax, last_dr6
     je   1f
     orl  $0x100000, %r12d
-1:
+1:  /* DR7.GD: the MOV faults before writing; the handler skips it. */
+    movl $0xFFFF0FF0, %eax
+    movq %rax, %db6
+    movl $0x2400, %eax
+    movq %rax, %db7
+    movl $0, last_vec
+    movq $0, last_rip
+    movl $0x2000, last_dr7
+gd_at:
+    movq %rax, %db0
+gd_after:
+    cmpl $1, last_vec
+    jne  2f
+    cmpq $gd_at, last_rip
+    jne  2f
+    testl $0x2000, last_dr6
+    jz   2f
+    testl $0x2000, last_dr7
+    jnz  2f
+    movl $0, last_vec
+    movq %db7, %rax                     /* GD is clear now: no fault */
+    cmpl $0, last_vec
+    je   1f
+2:  orl  $0x400000, %r12d
+1:  movl $0x400, %eax
+    movq %rax, %db7
+    movl $0xFFFF0FF0, %eax
+    movq %rax, %db6
 
     rdtsc
     shlq $32, %rdx
@@ -373,6 +402,11 @@ h_db:
     cmpq $icebp_at, %rax
     jne  7f
     movq $icebp_after, 8(%rsp)          /* delivered on the ICEBP byte: step past */
+7:  cmpq $gd_at, %rax
+    jne  7f
+    movq $gd_after, 8(%rsp)             /* a fault on the MOV: skip it */
+    movq %db7, %rax
+    movl %eax, last_dr7
 7:  popq %rax
     movl $1, last_vec
     andq $~0x100, 16(%rsp)              /* clear TF in the saved RFLAGS */
@@ -411,6 +445,8 @@ last_dr6:
     .long 0, 0
 last_rip:
     .quad 0
+last_dr7:
+    .long 0, 0
 resume:
     .quad 0
 idt_desc:
