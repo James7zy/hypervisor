@@ -807,6 +807,7 @@ SVM 的 VMCB 就是普通内存，所以没有问题。VMX 不能直接用 VMREA
 >   SVM 的 DR6 和 DR7 在 VMCB 里。
 > - VMX 上被 exit 截下的 #DB 不会更新 DR6（SDM 27.1）。`db_status` 把 exit qualification 的 B0–B3、BD、BS 合进 DR6，遇到 BD 时清掉 DR7.GD，然后再注入。
 >   ICEBP 不走这一步，它在 VMX 上被当成硬件异常重新注入，会活锁（`ponytail:`，下一片处理）。
+> - 2026-12-22 补：ICEBP 的 #DB（exit 类型 5）现在按类型 5 重新投递，entry 的指令长度填这次 exit 的长度，所以返回到 ICEBP 之后的那条指令。上面那条 `ponytail:` 已解决（[spec](../../superpowers/specs/2026-12-22-x86-vmx-icebp.md)）。
 > - hypervisor 自己不用 DR，exit 后 DR7 是 0x400。block 时的保存没有门禁覆盖（[spec](../../superpowers/specs/2026-12-22-x86-debug-regs.md)）。
 
 ---
