@@ -1050,10 +1050,19 @@ void vcpu_arch_run(struct vcpu *v)
             ex[VCPU_EXIT_OTHER]++;
             if ((info & 0xFFU) == 1U && VMX_INTR_TYPE(info) == VMX_INTR_HW_EXC)
                 db_status(qual);                        /* not ICEBP's: it sets no DR6 bit */
-            /* ponytail: an ICEBP #DB goes back as a hardware exception with
-             * RIP still on the ICEBP byte, so it loops; deliver it as a
-             * privileged software exception with the instruction length. */
-            inject(x, info & 0xFFU, (info & 0xFFU) == 17U);   /* #AC: error code 0 */
+            if (VMX_INTR_TYPE(info) == VMX_INTR_PRIV_SW_EXC) {
+                /* ICEBP, RIP still on it: delivering a trap-like software
+                 * exception moves RIP past it by the entry's length (SDM
+                 * "Checks on VM-Entry Control Fields": 1-15, 0 only with
+                 * IA32_VMX_MISC[30]), a hardware one would return to the
+                 * ICEBP byte and loop. Never stale: only this injects
+                 * type 4/5/6, and vmx_reinject drops those. */
+                vmcs_write(VMCS_ENTRY_INSTR_LEN, x->exit_len);
+                vmx_reg_set(&x->r, VMX_ENTRY_INTR,
+                            1U | (VMX_INTR_PRIV_SW_EXC << 8) | VMX_INTR_VALID);
+            } else {
+                inject(x, info & 0xFFU, (info & 0xFFU) == 17U);   /* #AC: error code 0 */
+            }
         } else {
             ex[VCPU_EXIT_OTHER]++;
             park(v, reason, info);

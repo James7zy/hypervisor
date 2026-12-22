@@ -40,6 +40,7 @@
 #define VMCS_ENTRY_MSR_LOAD_CNT 0x4014U
 #define VMCS_ENTRY_INTR_INFO    0x4016U
 #define VMCS_ENTRY_EXC_ERR      0x4018U
+#define VMCS_ENTRY_INSTR_LEN    0x401AU
 #define VMCS_TPR_THRESHOLD      0x401CU
 #define VMCS_PROC_CTLS2         0x401EU
 #define VMCS_INSTR_ERROR        0x4400U
@@ -123,6 +124,7 @@
 #define VMX_INTR_EXT            0U
 #define VMX_INTR_NMI            2U
 #define VMX_INTR_HW_EXC         3U
+#define VMX_INTR_PRIV_SW_EXC    5U  /* ICEBP's #DB */
 
 #define PIN_POSTED_INTR         (1U << 7)
 #define EXIT_ACK_INTR           (1U << 15)  /* the exit acknowledges an external interrupt */
