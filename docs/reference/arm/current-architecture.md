@@ -221,6 +221,8 @@
 > 新的 `printk_level` 分级；级别够、且本 pCPU 登记了 log 时，消息另外进 log 缓冲区。release 构建整个编译掉（调用返回 ENOSYS）。
 > HSM/DM 还没接（HSM-011）。门禁是 `test-qemu-sbuf`。见 [spec](../../superpowers/specs/2026-12-03-hv032-sbuf-trace-log-design.md)。
 >
+> **2026-12-22 修订（ABI 1.15）**：`HC_SETUP_SBUF` 返回的 word 加了 `HC_SBUF_REGISTERED`（bit 33）：只要这个 slot 原来有注册，就带上这一位，不管 dropped 是多少。所以 word 为 0 只表示原来没有注册。在此之前，没有丢弃过条目的旧注册也返回 0，HSM 的 “replaced a registration” 检查看不到它。低 32 位（dropped）和 `HC_SBUF_STOPPED`（bit 32）的含义不变；hsm.ko 不用改，两个架构共用这段代码（[spec](../../superpowers/specs/2026-12-22-sbuf-registered-bit.md)）。
+>
 > **DM-012/ARM 修订（2026-12-03，顺带 H-282）**：DM 拉起的 VM2 有了 PCI 总线。DM 的 PCI 核心（`core/pci_core.c`、`hw/hostbridge.c`，
 > 原先只有 x86 用）接到 arm64 上：新文件 `arch/arm64/pci_ecam.c` 在 `0x3F00_0000` 注册 1 MB 的 ECAM 范围（只有 bus 0），把偏移拆成
 > bus/dev/fn/reg 交给 `emulate_pci_cfgrw`；BAR 窗口 `0x1000_0000`–`0x3F00_0000`；INTx 走 SPI 3–6（QEMU 的 swizzle）。设备树多一个
