@@ -648,6 +648,10 @@ void vcpu_arch_run(struct vcpu *v)
         break;
     case SVM_EXIT_EXC(1):
         ex[VCPU_EXIT_OTHER]++;
+        /* #DB delivery clears GD (SDM 17.2.4, as KVM's injection does);
+         * the VMCB's DR6 is already the guest's. TCG clears it before the
+         * intercept, real AMD may not: idempotent either way. */
+        V64(vb, VMCB_DR7) &= ~(1ULL << 13);
         inject(vb, 1, false);
         break;
     case SVM_EXIT_EXC(17):
