@@ -901,6 +901,57 @@ static void tmr_case(void)
 }
 
 /* INIT / SIPI targets by vCPU index. */
+/* What an ICR's INIT or SIPI does to a vCPU it hits (vlapic_startup_act):
+ * INIT asserted to a running AP makes it wait for SIPI (its pCPU parks it),
+ * a SIPI then is latched once; an OFF AP takes the SIPI at once. De-assert,
+ * the BSP, a second SIPI and a SIPI to a running AP without INIT: dropped.
+ * Linux's ICR words: INIT assert 0xC500, de-assert 0x8500, SIPI 0x6xx. */
+static void startup_act_case(void)
+{
+    static const struct {
+        u32 icr, idx;
+        bool off, pending, latched;
+        u32 act;
+    } t[] = {
+        { 0xC500, 1, false, false, false, VLAPIC_SU_INIT },    /* running or blocked AP */
+        { 0xC500, 1, false, true,  false, VLAPIC_SU_INIT },    /* already pending: again */
+        { 0xC500, 1, false, true,  true,  VLAPIC_SU_INIT },
+        { 0x4500, 1, false, false, false, VLAPIC_SU_INIT },    /* edge-triggered assert */
+        { 0xCD00, 1, false, false, false, VLAPIC_SU_INIT },    /* mode is bits 10:8 only */
+        { 0xC500, 1, true,  false, false, VLAPIC_SU_DROP },    /* OFF: waits for SIPI already */
+        { 0x8500, 1, false, false, false, VLAPIC_SU_DROP },    /* de-assert */
+        { 0x0500, 1, false, false, false, VLAPIC_SU_DROP },    /* level bit clear: de-assert */
+        { 0x8500, 1, true,  false, false, VLAPIC_SU_DROP },
+        { 0xC500, 0, false, false, false, VLAPIC_SU_DROP },    /* the BSP */
+        { 0x069a, 1, true,  false, false, VLAPIC_SU_START },   /* OFF: start it */
+        { 0x069a, 1, true,  false, true,  VLAPIC_SU_START },   /* a latched one races: start_ap claims */
+        { 0x069a, 1, false, true,  false, VLAPIC_SU_LATCH },   /* INIT not yet taken: latch */
+        { 0x069a, 1, true,  true,  false, VLAPIC_SU_LATCH },   /* pending wins over OFF */
+        { 0x069a, 1, false, true,  true,  VLAPIC_SU_DROP },    /* the second SIPI */
+        { 0x069a, 1, false, false, false, VLAPIC_SU_DROP },    /* running, no INIT */
+        { 0x069a, 1, false, false, true,  VLAPIC_SU_DROP },
+        { 0x069a, 0, true,  false, false, VLAPIC_SU_DROP },    /* the BSP */
+        { 0xC69a, 1, true,  false, false, VLAPIC_SU_START },   /* SIPI ignores the level bits */
+        { 0x0430, 1, true,  false, false, VLAPIC_SU_DROP },    /* fixed, SMI, NMI: not ours */
+        { 0x0230, 1, false, true,  false, VLAPIC_SU_DROP },
+        { 0x0430, 1, false, false, false, VLAPIC_SU_DROP },
+        { 0x0730, 1, true,  false, false, VLAPIC_SU_DROP },    /* ExtINT */
+    };
+
+    for (u32 i = 0; i < sizeof(t) / sizeof(t[0]); i++) {
+        u32 a = vlapic_startup_act(t[i].icr, t[i].idx, t[i].off, t[i].pending, t[i].latched);
+
+        TEST_ASSERT(a == t[i].act);
+        if (a != t[i].act)
+            printf("  row %u: icr 0x%x -> %u, want %u\n", (unsigned)i, (unsigned)t[i].icr,
+                   (unsigned)a, (unsigned)t[i].act);
+    }
+    /* Distinct values: a caller switches on them. */
+    TEST_ASSERT(VLAPIC_SU_DROP != VLAPIC_SU_INIT && VLAPIC_SU_INIT != VLAPIC_SU_START &&
+                VLAPIC_SU_START != VLAPIC_SU_LATCH && VLAPIC_SU_LATCH != VLAPIC_SU_DROP &&
+                VLAPIC_SU_DROP != VLAPIC_SU_START && VLAPIC_SU_INIT != VLAPIC_SU_LATCH);
+}
+
 static void startup_case(void)
 {
     struct vlapic_ipi p = { .vector = 0x9A, .mode = 6, .dest = 1 };
@@ -991,6 +1042,7 @@ int main(void)
     pi_race_case();
     pi_order_case();
     startup_case();
+    startup_act_case();
     msi_case();
     printf("vlapic %s (%d assertions)\n", tests_failed ? "FAIL" : "PASS", tests_run);
     return tests_failed != 0;

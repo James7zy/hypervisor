@@ -243,6 +243,13 @@ def self_test():
         for off, cpu in (((), "host,-hypervisor"), (("apicv-vid", "posted-intr"), "host,-hypervisor,-vmx-apicv-vid,-vmx-posted-intr")):
             argv = qemu_argv(vmx=True, off=off)
             assert argv[argv.index("-cpu") + 1] == cpu, argv
+    init = "[hv] VMX: VM1 INIT vCPU1: waiting for SIPI\n"
+    sipi = "[hv] VMX: VM1 SIPI vCPU1 at 0x9a000\n"
+    assert hotplug_ok("VMX", 1, "x\n" + init + "[vm1] y\n" + sipi) and hotplug_ok("VMX", 1, "ab" + init + sipi)
+    assert not hotplug_ok("VMX", 1, sipi) and not hotplug_ok("VMX", 1, init)          # one half
+    assert not hotplug_ok("VMX", 1, sipi + init) and not hotplug_ok("VMX", 1, init + init + sipi)
+    assert not hotplug_ok("VMX", 1, init + sipi + sipi) and not hotplug_ok("SVM", 1, init + sipi)
+    assert not hotplug_ok("VMX", 0, init + sipi) and not hotplug_ok("VMX", 1, "")
     print("x86 parser self-test PASS")
 
 
@@ -372,6 +379,36 @@ def check_vm(q, vm, ver=None):
     return hcv.group(2)
 
 
+def hotplug_ok(name, vm, log):
+    """One round of CPU1's offline and online in VM `vm`'s part of the
+    log: one INIT line (the hypervisor parked the running vCPU1), then
+    one SIPI line (it started again). No ^: a hypervisor line can land
+    inside a guest's."""
+    init = [m.start() for m in re.finditer(rf"\[hv\] {name}: VM{vm} INIT vCPU1: waiting for SIPI\n", log)]
+    sipi = [m.start() for m in re.finditer(rf"\[hv\] {name}: VM{vm} SIPI vCPU1 at 0x[0-9a-f]+\n", log)]
+    return len(init) == 1 and len(sipi) == 1 and init[0] < sipi[0]
+
+
+def cpu_hotplug(q, name, vm, rounds=2):
+    """VM `vm`'s CPU1 offline -- Linux's play_dead: HLT with interrupts
+    off, so its vCPU stays on -- and online again (INIT, SIPI), `rounds`
+    times; after each, a task pinned to CPU1 runs there."""
+    q.focus(vm)
+    prompt(q)
+    online = "/sys/devices/system/cpu/cpu1/online"
+    for r in range(rounds):
+        mark = len(q.transcript)
+        down = cmd(q, f"echo 0 > {online}; cat /sys/devices/system/cpu/online", 30).strip()
+        # Linux waits 10 s for the AP ("CPU1 failed to report alive state"), then EIO.
+        up = cmd(q, f"echo 1 > {online}; cat /sys/devices/system/cpu/online", 60).strip()
+        assert (down, up) == ("0", "0-1"), (r, down, up)
+        assert hotplug_ok(name, vm, q.transcript[mark:]), q.transcript[mark:]
+        on1 = cmd(q, "busybox taskset -c 1 busybox awk '{print $39}' /proc/self/stat").strip()
+        assert on1 == "1", (r, on1)
+    print(f"VM{vm}: CPU1 offline and online x{rounds} (INIT parks vCPU1, SIPI starts it), "
+          "a task on CPU1 after each", flush=True)
+
+
 def wdt_bound(q):
     """the hypervisor's i6300ESB at 00:1e.0 (vwdt.c behind
     vm_x86.c's cfg_port) has Linux's driver and a /dev/watchdog0."""
@@ -474,6 +511,7 @@ def run(log, vmx=False, off=()):
         for vm in (0, 1):
             # No ^: a hypervisor line can land inside a guest's line.
             assert re.search(rf"\[hv\] {name}: VM{vm} SIPI vCPU1 at 0x", q.transcript), vm
+        cpu_hotplug(q, name, 1)
         up0 = hsm_checks(q)
         # the static VM1's watchdog, the hypervisor's PCI
         # function on VM1's own PCI0: the second stage resets VM1 and the

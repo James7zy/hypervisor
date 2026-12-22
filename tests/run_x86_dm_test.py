@@ -26,7 +26,7 @@ import time
 
 sys.dont_write_bytecode = True
 from run_x86_linux_test import Qemu, qemu_argv, cmd, dm_launch, prompt, wdt_bound, wdt_expire, FORBIDDEN  # noqa: E402
-from run_x86_linux_test import apicv_on, ipi_counts  # noqa: E402
+from run_x86_linux_test import apicv_on, cpu_hotplug, ipi_counts  # noqa: E402
 from run_linux_xvm_test import MSIX_CMD, MSIX_OK, msix_check, msix_rows_ok  # noqa: E402
 
 DM = ("hyper-dm --vmid 2 --kernel /guest/bzImage --ramdisk /guest/initramfs.cpio.gz "
@@ -753,6 +753,9 @@ def run(log, vmx=False):
         boot1 = vm2_shell(q, t0, "[vm2] ")
         # Two CPUs; the DM's x86 layout; the bus as the DM built it.
         assert cmd(q, "cat /sys/devices/system/cpu/online").strip() == "0-1"
+        # VM2's vCPU1 has pCPU3 to itself: offline, it blocks, and only the
+        # INIT's wake brings it to its park (VM1's shares pCPU1 with VM0's).
+        cpu_hotplug(q, name, 2)
         iomem = cmd(q, "cat /proc/iomem")
         assert iomem_ok(iomem), iomem
         lspci = sorted(cmd(q, "busybox lspci -k").strip().splitlines())   # sysfs order
