@@ -58,7 +58,6 @@
 #define V_IRQ      (1ULL << 8)
 #define V_PRIO     (0xFULL << 16)
 #define V_IGN_TPR  (1ULL << 20)
-#define RFLAGS_IF  (1ULL << 9)
 
 #define PG 4096U
 typedef u8 page_t[PG] __attribute__((aligned(PG)));

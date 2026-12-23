@@ -22,6 +22,8 @@
 #define EFER_LMA  (1ULL << 10)
 #define EFER_NXE  (1ULL << 11)
 
+#define RFLAGS_IF (1ULL << 9)
+
 static inline void outb(u16 p, u8 v)
 {
     __asm__ volatile("outb %0, %1" :: "a"(v), "Nd"(p));

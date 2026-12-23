@@ -121,7 +121,6 @@
  * with no exit (CVE-2015-8104, CVE-2015-5307); intercept and inject them
  * ourselves, as svm.c and KVM do. */
 #define EXC_BITMAP ((1U << 1) | (1U << 17) | (1U << 6))     /* and #UD, x86_exit_ud */
-#define RFLAGS_IF  (1ULL << 9)
 /* Shared with svm.c's reset state: 32-bit flat protected mode. */
 #define AR_CODE32  0xC09BU
 #define AR_DATA32  0xC093U

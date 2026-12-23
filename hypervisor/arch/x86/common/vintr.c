@@ -51,7 +51,6 @@ struct lapic_timer {
     struct spinlock lock;
 };
 #define LAPIC_MIN_PERIOD_US 500U        /* ACRN MIN_TIMER_PERIOD_US */
-#define RFLAGS_IF  (1ULL << 9)
 
 static void lapic_timer_fire(struct hv_timer *t);
 static struct lapic_timer lapic_timer[NR_VMS][VCPUS_PER_VM] = {

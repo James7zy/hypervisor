@@ -210,16 +210,24 @@ void x86_exit_hypercall(struct vcpu *v)
     g[X86_RDI] = ret;
 }
 
-/* HLT: an interrupt the guest can take ends it at once; else yield to a
- * queued sibling, else block. Wake sources: its LAPIC timer (local, see
- * vintr.c's lapic_timer_fire) and IPIs from other vCPUs (deliver_ipi, which
- * pairs with the re-check after BLOCK). */
+/* HLT: an interrupt the guest can take ends it at once. With IF set it
+ * blocks: every wake source calls sched_wake on a BLOCKED vCPU -- its
+ * LAPIC timer (a pCPU hv_timer, vintr.c's lapic_timer_fire), IPIs, NMIs
+ * and INITs (deliver_ipi, which pairs with the re-check after BLOCK), the
+ * DM's and passthrough interrupts. With IF clear only an NMI or INIT ends
+ * it, so it yields to a queued sibling instead: the stub guests run with
+ * IF clear and hand the pCPU over that way. Blocking an IF=1 HLT keeps two
+ * idle vCPUs of one pCPU from yielding to each other forever. */
 void x86_exit_hlt(struct vcpu *v)
 {
     x86_guest_skip(v, 1);
     if (x86_irq_wakeable(v))
         return;
-    if (!sched_queue_empty(current_vcpu_id())) {
+    if ((x86_guest_rflags(v) & RFLAGS_IF) == 0U && !sched_queue_empty(current_vcpu_id())) {
+        /* ponytail: an IF=0 HLT yields to a queued sibling and returns with
+         * no interrupt, so two IF=0 halters on one pCPU still ping-pong
+         * (Linux's offlined vCPUs in hlt_play_dead, stop_this_cpu in a
+         * reboot). Block them once the stub guests hand over another way. */
         if (vcpu_state_step(&v->state, VCPU_EV_YIELD) == 0)
             sched_yield_cur();
     } else if (vcpu_state_step(&v->state, VCPU_EV_BLOCK) == 0) {

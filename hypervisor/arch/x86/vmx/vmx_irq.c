@@ -6,8 +6,6 @@
 #include "vmcs.h"
 #include "vmx_irq.h"
 
-#define RFLAGS_IF (1ULL << 9)
-
 /* svm.c's irq_flush on VMX: an interrupt the guest cannot take yet (IF = 0,
  * STI / MOV SS shadow, the slot taken by an exception or a re-injection)
  * opens the window; one TPR holds sets the threshold instead, so lowering
