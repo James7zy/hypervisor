@@ -1,6 +1,8 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
 /* The real generic loop, with x86's existing host-safe layout/lock hooks. */
 #include <setjmp.h>
+#include <stdarg.h>
+#include <string.h>
 #include <sched.h>
 #include <hv_timer.h>
 #include <cpu.h>
@@ -49,7 +51,20 @@ int virq_release(struct vm *m, u32 virq, u8 src) { (void)m; (void)virq; (void)sr
 void virq_throttle_reset(struct vm *m) { (void)m; }
 /* The reset's lifeline notifies the Service VM (none here). */
 int virq_pulse(struct vm *m, u32 virq, u8 src) { (void)m; (void)virq; (void)src; return 0; }
-int printk(const char *fmt, ...) { (void)fmt; return 0; }
+/* what printk wrote since the last reset, for sched_dump's rows */
+static char out[1024];
+static size_t out_len;
+int printk(const char *fmt, ...)
+{
+    va_list ap;
+
+    va_start(ap, fmt);
+    int n = vsnprintf(out + out_len, sizeof(out) - out_len, fmt, ap);
+    va_end(ap);
+    if (n > 0)
+        out_len = out_len + (size_t)n < sizeof(out) ? out_len + (size_t)n : sizeof(out) - 1U;
+    return n;
+}
 /* the hooks are the shared fake (fake_arch.c), which logs each
  * call and asserts the contract; these are this test's scenarios on top.
  * The quantum is an hv_timer: with it the only timer, every re-arm
@@ -486,6 +501,51 @@ static void nr_vcpus_case(void)
     TEST_ASSERT(vcpu_for_pcpu(0) == &vm[1].vcpu[0]);
 }
 
+/* the hv shell's `sched`: a pCPU row with its queue in pick order, then a
+ * row per vCPU with its state and whether it waits in that queue */
+static void dump_case(void)
+{
+    for (u32 i = 0; i < NR_VMS; i++) {
+        vm[i] = (struct vm){ .id = i, .config = &config };
+        for (u32 j = 0; j < 2U; j++)
+            vm[i].vcpu[j] = (struct vcpu){ .owner = &vm[i], .vcpu_idx = j, .state = VCPU_BLOCKED };
+    }
+    sched_init();
+    vm[0].vcpu[0].state = VCPU_RUNNING;
+    percpu[0].cur_vcpu = &vm[0].vcpu[0];
+    percpu[0].idle_window = 0U;         /* an earlier case left the loop idle */
+    vm[0].vcpu[1].state = VCPU_RUNNABLE;
+    vm[1].vcpu[0].state = VCPU_RUNNABLE;
+    sched_enqueue(&vm[0].vcpu[1]);
+    sched_enqueue(&vm[1].vcpu[0]);
+    out_len = 0;
+    out[0] = '\0';
+    sched_dump();
+    TEST_ASSERT(strncmp(out, "pCPU 0 cur 0.0 idle 0 queue 0.1 1.0 slice ", 42) == 0);
+    TEST_ASSERT(strstr(out, "\nvCPU 0.0 pCPU 0 RUNNING queued 0") != NULL);
+    TEST_ASSERT(strstr(out, "\nvCPU 0.1 pCPU 0 RUNNABLE queued 1") != NULL);
+    TEST_ASSERT(strstr(out, "\nvCPU 1.0 pCPU 0 RUNNABLE queued 1") != NULL);
+    TEST_ASSERT(strstr(out, "\nvCPU 1.1 pCPU 0 BLOCKED queued 0 pending -1\n") != NULL);
+    TEST_ASSERT(out[out_len - 1U] == '\n');
+
+    /* past the quantum an earlier case armed, not yet expired: late */
+    fake_now = 1000;
+    out_len = 0;
+    sched_dump();
+    TEST_ASSERT(strstr(out, " slice late ") != NULL);
+    TEST_ASSERT(strstr(out, " due 0 preempt 0 next late ") != NULL);
+    /* expired: no quantum, no timer, and the flag says it fired */
+    hv_timer_expire(0);
+    out_len = 0;
+    sched_dump();
+    TEST_ASSERT(strstr(out, " slice - due 1 preempt 0 next -\n") != NULL);
+    (void)sched_slice_take();
+    fake_now = 0;
+    /* fields past the row's end are cut, never written past it (ASan) */
+    for (u32 i = 0; i < 64U; i++)
+        sched_dump_field("overflow", 1);
+}
+
 int main(void)
 {
     nr_vcpus_case();
@@ -518,6 +578,7 @@ int main(void)
     rt_static_case();
     moved_case();
     restart_case();
+    dump_case();
     printf("scheduler %s (%d assertions)\n", tests_failed ? "FAIL" : "PASS", tests_run);
     return tests_failed != 0;
 }

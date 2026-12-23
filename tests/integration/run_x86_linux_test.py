@@ -144,6 +144,28 @@ def loc_counts(text):
     return tuple(map(int, rows[0]))
 
 
+def hang_self_test():
+    dump = ("pCPU 0 cur 0.0 idle 0 queue - slice 812 due 0 preempt 0 next 812 ticks 9\n"
+            "vCPU 2.0 pCPU 2 BLOCKED queued 0 io 3 pending -1 if 1 nmi 0 init 0 sipi -1\n")
+    hq = mock.Mock(transcript="hv> ", log=io.StringIO())
+    # a stale prompt and the echo come first; the dump arrives in two reads
+    parts = ["hv> sched\n" + dump[:40], dump[40:] + "hv> "]
+    hq.send.side_effect = lambda t: None
+    hq.read.side_effect = lambda t: setattr(hq, "transcript", hq.transcript + (parts.pop(0) if parts else ""))
+    with mock.patch.object(time, "sleep") as nap:
+        assert hv_sched(hq) == dump + "hv> ", hv_sched
+        hq.send.assert_called_with("sched\n")
+        # no answer: bounded (a clock 5 s on per look), and hang_dump goes
+        # on to the next sample and the LAPICs
+        hq.read.side_effect = None
+        with mock.patch.object(time, "monotonic", side_effect=(5.0 * i for i in range(100))):
+            hang_dump(hq)
+        nap.assert_called_once_with(3)
+    out = hq.log.getvalue()
+    assert out.count("[gate] hv sched, sample ") == 2 and 'no dump: TimeoutError("no sched dump' in out, out
+    assert all(f"[gate] info lapic {c}\n" in out for c in range(4)) and out.count("info lapic 3") == 2, out
+
+
 def self_test():
     # a printk inside VM2's /init line (an svm DM gate's transcript)
     up = ("[vm2] x86 guest up: 4 [    2.584746] clocksource: tsc: mask: 0xffffffffffffffff "
@@ -152,7 +174,8 @@ def self_test():
     assert re.search(r"\[vm2\] " + GUEST_UP, up).group(1) == "4"
     assert re.search(r"\[vm2\] " + GUEST_UP, "[vm2] x86 guest up: 2 cpu\n").group(1) == "2"
     # already in the transcript: no wait; a timeout logs the monitor's answer, then raises
-    fq = mock.Mock(transcript="x\n" + up, log=io.StringIO(), wait=mock.Mock(side_effect=TimeoutError))
+    fq = mock.Mock(transcript="x\n" + up, log=io.StringIO(), wait=mock.Mock(side_effect=TimeoutError),
+                   read=mock.Mock(side_effect=AssertionError("QEMU exited: 0")))
     assert guest_up(fq, 4, mark=2).group(1) == "4" and not fq.wait.called
     try:
         guest_up(fq, 2, mark=2)
@@ -160,10 +183,14 @@ def self_test():
     except AssertionError as e:
         assert "up: 4" in str(e), e
     try:
-        guest_up(fq, 4, mark=len(fq.transcript))
+        with mock.patch.object(time, "sleep"):
+            guest_up(fq, 4, mark=len(fq.transcript))
         assert False, "no timeout"
-    except TimeoutError:
-        assert "[gate] VM2 not up: " in fq.log.getvalue()
+    except TimeoutError as e:
+        assert "[gate] VM2 not up: " in fq.log.getvalue() and str(e) == "", e
+        # QEMU gone: each sample says why it has no dump, the timeout stays the error
+        assert fq.log.getvalue().count("no dump: AssertionError('QEMU exited: 0')") == 2, fq.log.getvalue()
+    hang_self_test()
     assert loc_counts(" LOC:   123   456   Local timer interrupts\n") == (123, 456)
     for bad in ("", " LOC: 1 Local timer interrupts\n", " LOC: 1 2 Local timer interrupts\n" * 2):
         try:
@@ -349,15 +376,50 @@ def monitor(command):
     return re.sub(r"\x1b\[[0-9;]*[A-Za-z]", "", out.decode(errors="replace"))
 
 
+def hv_sched(q, timeout=10):
+    """The hv shell's `sched` dump, up to the prompt after it: the shell
+    writes the whole dump before it prompts again."""
+    q.enter_shell()
+    mark = len(q.transcript)
+    q.send("sched\n")
+    end = time.monotonic() + timeout
+    while not (m := re.search(r"^pCPU 0 [\s\S]*?hv> ", q.transcript[mark:], re.M)):
+        if time.monotonic() >= end:
+            raise TimeoutError(f"no sched dump; tail={q.transcript[mark:][-300:]!r}")
+        q.read(0.2)
+    return m.group(0)
+
+
+def hang_dump(q, samples=2, gap=3):
+    """For a VM that never comes up: `sched` and every LAPIC, `samples`
+    times `gap` s apart (what moves between them tells a lost wake from a
+    lost tick). Best effort: the caller's own failure is the gate's."""
+    for k in range(samples):
+        if k:
+            time.sleep(gap)
+        try:
+            text = hv_sched(q)
+        except Exception as e:                  # anything: never hide the caller's error
+            text = f"no dump: {e!r}\n"
+        try:                                    # the LAPICs even when sched did not answer
+            lapics = "".join(f"[gate] info lapic {c}\n" + monitor(f"info lapic {c}") for c in range(4))
+        except Exception as e:
+            lapics = f"[gate] info lapic: no dump: {e!r}\n"
+        q.log.write(f"\n[gate] hv sched, sample {k}\n{text}\n" + lapics)
+        q.log.flush()
+
+
 def guest_up(q, cpus, timeout=120, prefix=r"\[vm2\] ", mark=None):
     """VM2's /init line with `cpus` CPUs, already in the transcript past
-    `mark` or waited for; on a timeout every CPU's registers go in the log."""
+    `mark` or waited for; on a timeout every CPU's registers, then
+    hang_dump(), go in the log, and the timeout is raised."""
     m = re.search(prefix + GUEST_UP, q.transcript[mark:]) if mark is not None else None
     try:
         m = m or q.wait(prefix + GUEST_UP, timeout)
     except TimeoutError:
         q.log.write("\n[gate] VM2 not up: " + monitor("info registers -a"))
         q.log.flush()
+        hang_dump(q)
         raise
     assert m.group(1) == str(cpus), m.group(0)
     return m

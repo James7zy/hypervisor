@@ -51,6 +51,8 @@ drive_shell() {
     sleep "${STEP}"
     printf 'pools\r'              # second-stage table pool use
     sleep "${STEP}"
+    printf 'sched\r'              # run queues, quanta, vCPU states
+    sleep "${STEP}"
     printf 'bogus\r'              # unknown command
     sleep "${STEP}"
     printf 'vm_console 9\r'       # out-of-range id names the valid range
@@ -144,10 +146,17 @@ check "vm_list	list VMs, their pCPUs, state and console focus"
 check "vm_console	vm_console <n> - attach console input to VM n"
 check "stats	per-vCPU exit/IRQ counters"
 check "pools	second-stage table pages in use"
+check "sched	per-pCPU run queue and quantum, per-vCPU state"
 check "second-stage tables: "
 
 # the stats table header is fixed; the values vary with the run.
 check "VM VCPU WFX HVC SMC SYS DABT IABT OTHER SERR MMIO IRQH IRQS LINE MAINT KICK"
+
+# sched: a row per pCPU (the shell runs on pCPU0, inside VM0's time) and
+# per vCPU, on the pCPUs vm_list shows.
+check "pCPU 0 cur 0."
+check "vCPU 0.0 pCPU 0 "
+check "vCPU 1.0 pCPU 2 "
 
 # Error paths.
 check "Error: Invalid command."

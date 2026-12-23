@@ -5,6 +5,7 @@
 #include <stdlib.h>
 #include <cpu.h>
 #include <vm.h>
+#include <sched.h>     /* sched_dump_field */
 #include "fake_arch.h"
 #include "host_test.h"
 
@@ -119,6 +120,10 @@ void cpu_arch_system_off(void)
     TEST_ASSERT(!"platform powered off");
     abort();
 }
+
+void cpu_arch_sched_dump(u32 pcpu) { (void)pcpu; }
+/* a negative field, as x86's "pending -1" */
+void vcpu_arch_sched_dump(const struct vcpu *v) { (void)v; sched_dump_field("pending", -1); }
 
 void cpu_arch_kick(u32 pcpu)
 {
