@@ -56,6 +56,7 @@
   - 重新考虑的条件：再出现一次，并且抓到了卡住时的状态。
 - **两个附带发现**（按范围锁，不在本片做）：
   1. **gate 自己会误报**：`run_x86_dm_test.py:850` 的正则 `x86 guest up: (\d+) cpu` 会被插到行中间的 printk 打断，正常启动也会被判成超时，472 次里出现了 1 次。原始失败不是这个原因：它的日志里根本没有 "guest up"。下一片修：只匹配 `x86 guest up: (\d+)`，同时让下一次卡住时能自己留下诊断信息，例如超时的时候 dump QEMU monitor 的 `info registers -a`。
+     - 2026-12-23 补：已修复。所有 x86 gate 的「guest up」等待只匹配个数；超时时把每个 CPU 的寄存器写进 gate 的串口记录，下一次真的卡住时就能留下现场（[spec](2026-12-23-x86-guest-up-wait.md)）。
   2. 共享 pCPU 的空闲 vCPU 之间 HLT 来回切换，每个 vCPU 每秒大约 1 万次退出（vmexit.c:222-224，run queue 不空就 yield）。这不是卡死，只是在 TCG 下很耗 D 的 CPU。记为已知问题。
 - **证据**：rk3588-gates/xsmp/red/，包括各次循环和压力测试的日志、harness-loop.diff，以及误报那一次的 dump。
 
