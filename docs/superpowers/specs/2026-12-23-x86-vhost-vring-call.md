@@ -193,11 +193,12 @@ head 256ff3a1 done
   - **变异 B**（`DM_FD_SOURCES` 改回 17）：host 测试杀掉了它（`mutB-host-test.log`：`dm_test.c:315`）。
   - **dm_tee**（2026-12-23 补，`rk3588-gates/tee/`）：在 develop `425324f9`（已经合入本片）上用 `flash-g2.bin` 重跑，`optee-check dm_tee flash-g2.bin rc=0`，`dm_tee: PASS`。上面 `sum` 里 dm_tee 的 rc=1 是用错了固件（[spec](2026-12-23-optee-dmtee-firmware.md)）。
 - **已知缺口**：
-  - **M1**：x86 vhost 走 INTx（默认）已经没有 gate 覆盖。
+  - ~~**M1**：x86 vhost 走 INTx（默认）已经没有 gate 覆盖。~~
+    - 2026-12-23 补：已关闭。默认改成 MSI-X 那一片在 DM gate 的 vhost VM2 里，用 `msi_bus=0` 在 guest 里切回 INTx，NIC 和 vsock 的 INTx 计数都在增长（[spec](2026-12-23-x86-virtio-msix-default.md)）。
   - ~~**OP-TEE 的 dm_tee 失败**：xtest `regression_1006` 报 `TEEC_ERROR_OUT_OF_MEMORY`（`regression_1000.c:626`）。~~
     - ~~在 develop `0368d969` 上，以及 12-15 还通过的 `5c0da09e` 上，都是同样的失败（`optee-dmtee-develop0368.log`、`optee-dmtee-old5c0da09e.log`），所以是环境问题，和本片无关。~~
     - ~~下一片做诊断。~~
     - **更正（2026-12-23）**：不是环境问题，是 gate 调用错了。三次失败都用了 4 个 guest 的 `flash.bin`（日志里 BL1 `Built : 11:38:50, Dec  9 2026`），而 dm_tee 一直是用 `flash-g2.bin` 跑的。换回 `flash-g2.bin` 重跑后 `dm_tee: PASS`（见上面「门禁」的补充，以及 [spec](2026-12-23-optee-dmtee-firmware.md)）。
   - 没有在 RK3588 板子上跑。
-  - 默认仍然是 INTx。默认打开另做一片。
+  - ~~默认仍然是 INTx。默认打开另做一片。~~ 2026-12-23 补：x86 virtio 已经默认走 MSI-X（[spec](2026-12-23-x86-virtio-msix-default.md)）。
 

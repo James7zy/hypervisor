@@ -171,6 +171,6 @@ head c23be88f make test-x86-dm rc=0 time=414s [on-D-s1]
     - 2026-12-23 补：诊断切片在约 490 次 svm 启动里没有复现这次卡住，已记为罕见的 svm 偶发问题（[spec](2026-12-23-svm-smp-boot-hang.md)）。
   - ~~vhost-net 和 vsock 仍然走 INTx。要等每个 vring 都有自己的 call fd（第 2 片）。~~
     - 2026-12-23 补：已关闭。vhost 现在每个 vring 一个 call eventfd，eventfd 设备在 `--virtio-msix` 下也走 MSI-X（[spec](2026-12-23-x86-vhost-vring-call.md)）。
-  - 默认仍然是 INTx。
+  - ~~默认仍然是 INTx。~~ 2026-12-23 补：现在默认走 MSI-X，`--virtio-intx` 可以关掉（[spec](2026-12-23-x86-virtio-msix-default.md)）。
   - 没有在裸机上跑过。
 

@@ -494,6 +494,7 @@ AMD-DM 出口门禁 `make test-x86-dm`（HV-056）：VM0 的 DM 拉起 VM2，带
 > - virtio-pci 仍用 INTx；xhci 的 MSI-X 在 x86 上没有门禁（gate 内核没有 USB）（[spec](../../superpowers/specs/2026-12-22-x86-dm-msix.md)）。
 > - 2026-12-22 补：DM 加上 `--virtio-msix`（只有 x86）后，没有 eventfd 的 virtio-pci 设备提供 MSI-X：nvq+1 个向量，表在 BAR1，由 DM 经 `pci_generate_msix` 发送。默认仍是 INTx，vhost-net 和 vsock 仍用 INTx（[spec](../../superpowers/specs/2026-12-22-x86-virtio-msix.md)）。
 > - 2026-12-23 补：eventfd 设备现在也包括在内。vhost 每个 vring 一个 call eventfd，DM 按队列经 `pci_notify` 发它自己的向量，所以 vhost-net 和 vhost-vsock 在 `--virtio-msix` 下也走 MSI-X；默认仍是 INTx。共用的 vhost 代码让 arm64 的 DM 也变了（`DM_FD_SOURCES` 19）（[spec](../../superpowers/specs/2026-12-23-x86-vhost-vring-call.md)）。
+> - 2026-12-23 补：从这一片起，x86 virtio-pci 默认走 MSI-X。DM 的 `--virtio-intx`（只有 x86）可以关掉它，让设备只走 INTx；`--virtio-msix` 已经删掉。上面两行里的「默认仍是 INTx」不再成立。x86 Linux gate 的两个 DM 显式加了 `--virtio-intx`，以保留 INTx 的覆盖（[spec](../../superpowers/specs/2026-12-23-x86-virtio-msix-default.md)）。
 >
 > **2026-12-21 修订（SR-IOV 驱动）**：gate 内核再打开 `PCI_IOV`、`ETHERNET`、`NET_VENDOR_INTEL`，`IGB=m`、`IGBVF=m`；`x86_64_defconfig` 默认开启的
 > 网卡驱动全部 `=n`（内建 E1000E 的理由仍在）。igb、igbvf、i2c-algo-bit 放在两层 initramfs 的 `/lib`，不会自动加载。新树
