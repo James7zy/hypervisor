@@ -4,6 +4,9 @@
 
 struct vcpu;
 
+#define CNTV_CTL_ENABLE (1ULL << 0)
+#define CNTV_CTL_IMASK  (1ULL << 1)
+
 /* Configure the EL1 virtual timer for the guest: let EL1 read the physical
  * counter/timer without trapping (CNTHCTL_EL2=0b11) and use a zero virtual
  * offset (CNTVOFF_EL2=0). Must be called before vm_run(). */

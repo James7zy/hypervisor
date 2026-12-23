@@ -6,7 +6,8 @@
 #include <percpu.h>
 #include <sched.h>
 #include <trace.h>
-#include <vgic.h>               /* vgic_has_pending (M11 B2) */
+#include <vgic.h>               /* vgic_has_pending (M11 B2), guest_veng1 */
+#include <vtimer.h>             /* CNTV_CTL_* */
 #include <arch/hypercall.h>
 #include "vpsci.h"
 #include "data_abort.h"
@@ -137,54 +138,65 @@ static void handle_hvc(struct arch_regs *regs)
     /* ELR_EL2 already points past the HVC instruction */
 }
 
-/* EC=0x01, trapped wfi (HCR_EL2.TWI): the M11-B1 cooperative yield point
- * (see the body). TWE is clear: a wfe never traps here; the
- * WFE leg below only steps over one should it ever arrive. Unlike HVC/SMC, a
- * trapped instruction exception reports ELR AT the instruction, so
- * advancing past it is required -- without it the guest re-executes the
- * same wfi forever. */
+/* A wake source of the vCPU's own: its vGIC interface is up and its
+ * vtimer enabled, not masked, and its PPI not masked at the
+ * redistributor. Live registers: v is the running vCPU. */
+static bool wfi_own_wake(const struct vcpu *v)
+{
+    u64 ctl = SYSREG_READ(CNTV_CTL_EL0);
+
+    return guest_veng1() && (ctl & (CNTV_CTL_ENABLE | CNTV_CTL_IMASK)) == CNTV_CTL_ENABLE &&
+           !__atomic_load_n(&v->arch.timer_ppi_masked, __ATOMIC_RELAXED);
+}
+
+/* EC=0x01, trapped wfi (HCR_EL2.TWI, set only while others are queued:
+ * guest/vm.c). TWE is clear: a wfe never traps here; the WFE leg below
+ * only steps over one should it ever arrive. Unlike HVC/SMC, a trapped
+ * instruction exception reports ELR AT the instruction, so advancing past
+ * it is required -- without it the guest re-executes the same wfi
+ * forever. */
 static void handle_wfx(struct arch_regs *regs, u64 esr)
 {
     /* WFE (bit 0 of the ISS): not trapped (TWE clear); stepped over if seen.
-     * WFI is three-way (M11 B2, gate-1 R2/R3):
-     *  (1) a virtual interrupt already pends (live ICH_LRx probe) — the wfi
-     *      completes immediately: advance ELR and unwind WITHOUT a state
+     * WFI is three-way:
+     *  (1) a virtual interrupt already pends (live ICH_LRx probe) -- the
+     *      wfi completes at once: advance ELR and unwind WITHOUT a state
      *      change; the loop's RUNNING fast path re-enters this vCPU and
      *      the guest takes the pending interrupt (ELR must advance BEFORE
-     *      the unwind — the fast path never looks at ELR again).
-     *  (2) other vCPUs wait on this queue — cooperative yield (B1 path).
-     *  (3) alone — BLOCK: save (vcpu_arch_block, R1) WITHOUT switching and
-     *      without requeue; wake paths (sched_wake at the four injection
-     *      entry points) requeue on the arriving interrupt. TWI is
-     *      set only while others are queued and only this pCPU's pick
-     *      dequeues, so no trapped wfi lands here today; CPU_SUSPEND is
-     *      the guest's way to block. Kept as the answer if a dequeue path
-     *      ever empties the queue under a running vCPU.
-     * The vtimer stays LIVE across a block (R2): it is the blocked vCPU's
-     * own wake source — the PPI fires at EL2, inject_hw targets
-     * cur_vcpu == the blocked owner, sched_wake requeues it. */
+     *      the unwind -- the fast path never looks at ELR again).
+     *  (2) others are queued and nothing of its own would end the wfi
+     *      (wfi_own_wake) -- yield: the stub guests hand the pCPU over
+     *      this way (ctxsw's wfi after its CNTV is off, debug's without a
+     *      GIC or a timer).
+     *  (3) else BLOCK: save (vcpu_arch_block) WITHOUT switching and
+     *      without requeue; wake paths (sched_wake at the injection entry
+     *      points) requeue it. Once another vCPU runs here, its CNTV
+     *      deadline wakes it through vtimer_wake_arm (ADR-0041 rule 5).
+     * ponytail: a vCPU whose timer is stopped (NOHZ, ENABLE=0) or that
+     * waits only on an SPI or SGI still yields, and two such vCPUs still
+     * hand the pCPU back and forth. Block them once there is evidence
+     * they always have a wake source. */
     if ((esr & 1ULL) == 0ULL) {                 /* WFI */
         struct vcpu *v = current_vcpu();
         guest_skip_insn(regs);
 
         if (vgic_has_pending(v))
             ;                                   /* (1) resume via fast path */
-        else if (!sched_queue_empty(current_vcpu_id())) {
+        else if (!sched_queue_empty(current_vcpu_id()) && !wfi_own_wake(v)) {
             if (vcpu_state_step(&v->state, VCPU_EV_YIELD) == 0)
-                sched_yield_cur();              /* (2) B1 yield */
+                sched_yield_cur();              /* (2) yield */
         } else if (vcpu_state_step(&v->state, VCPU_EV_BLOCK) == 0) {
             vcpu_arch_block(v);                 /* (3) save, no switch */
-            /* Gate-2 Important-2: a wake that raced the alone-probe→BLOCK
-             * window was no-op'd (we were still RUNNING at its check) and
-             * burned — the vCPU would sleep with a pending vIRQ and no
-             * queue entry, and unlike the idle residual it does NOT heal on
-             * the next arbitrary interrupt. Re-evaluate: anything queued
-             * behind us, a remotely published SPI shadow, or a leftover
-             * SGI bit (M11 C T2), means the
-             * wake happened — self-WAKE and requeue. (Masked context: the
-             * locked probes are safe here.) */
-            if (!sched_queue_empty(current_vcpu_id()) ||
-                vgic_spi_any(v) || v->arch.sgi_pending) {
+            /* A wake that raced the probe-to-BLOCK window was no-op'd
+             * (we were still RUNNING at its check) and burned: the vCPU
+             * would sleep with a pending vIRQ and no queue entry, and
+             * unlike the idle residual it does NOT heal on the next
+             * arbitrary interrupt. Re-evaluate: a remotely published SPI
+             * shadow or a leftover SGI bit means the wake happened --
+             * self-WAKE and requeue. Others queued is no wake: it blocks
+             * with them queued now. (Masked context: the locked probes
+             * are safe here.) */
+            if (vgic_spi_any(v) || v->arch.sgi_pending) {
                 (void)vcpu_state_step(&v->state, VCPU_EV_WAKE);
                 sched_yield_cur();
             }

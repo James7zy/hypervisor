@@ -42,8 +42,6 @@ void vtimer_init(void)
  * cntv_cval fires at CNTPCT >= cntv_cval + cntvoff. Only ENABLE=1,
  * IMASK=0 can wake the guest. Never re-initialised: a timer may be queued.
  */
-#define CNTV_CTL_ENABLE (1ULL << 0)
-#define CNTV_CTL_IMASK  (1ULL << 1)
 
 static void wake_fire(struct hv_timer *t);
 static struct hv_timer wake[NR_VMS][VCPUS_PER_VM] = {

@@ -28,9 +28,7 @@
 #include "vgic_debug.h"
 #include "vgic_sgi.h"
 
-/* ICH_VMCR_EL2.VENG1 (bit 1): the guest's virtual Group-1 enable. If clear, the
- * guest cannot take a virtual Group-1 IRQ yet (its vGIC interface is not up). */
-static inline bool guest_veng1(void)
+bool guest_veng1(void)
 {
     u64 vmcr;
     asm volatile("mrs %0, S3_4_C12_C11_7" : "=r"(vmcr));   /* ICH_VMCR_EL2 */

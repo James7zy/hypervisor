@@ -19,6 +19,11 @@
 
 #define ICH_VMCR_VEOIM      (1ULL << 9)    /* guest ICC_CTLR_EL1.EOImode */
 
+/* irq_handler.c: ICH_VMCR_EL2.VENG1 (bit 1), the running guest's virtual
+ * Group-1 enable. If clear, the guest cannot take a virtual Group-1 IRQ
+ * yet (its vGIC interface is not up). */
+bool guest_veng1(void);
+
 #include "vgic_lr.h"   /* ICH_LR_* fields */
 
 /* Pre-entry initialization only; never resets the BSS-zeroed SPI lock. */

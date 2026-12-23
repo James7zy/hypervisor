@@ -31,8 +31,9 @@
 
 /* alone on its pCPU, the guest's wfi is not trapped -- it idles
  * on the hardware, woken by the same interrupts (ACRN's idle passthrough,
- * KVM's single_task_running). With others queued it stays a yield point;
- * the kick that queues one re-arms the trap (irq_handler.c). */
+ * KVM's single_task_running). With others queued it traps, and
+ * handle_wfx blocks or yields the vCPU; the kick that queues one re-arms
+ * the trap (irq_handler.c). */
 void vcpu_arch_run(struct vcpu *v)
 {
     if (sched_queue_empty(current_vcpu_id()))
