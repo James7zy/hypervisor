@@ -127,7 +127,7 @@
 > 线号，`ngpio` 是最大允许线 + 1，表外的线一律 `STATUS_ERR`、不碰芯片。中断只做沿：eventq 上每条线挂一个缓冲，line request 的 fd 是 DM
 > 循环的 fd 源（gate 里 4/4），沿到了交还缓冲，没缓冲就锁存。计数退出时打印。arm64 的 gate 里是线 103、`virtio_mmio@b000c00`、`virtio6`；
 > x86 走 virtio-pci（只编过）。gate 内核开 `GPIOLIB=y`、`GPIO_CDEV=y`、`DEBUG_FS=y`、`GPIO_VIRTIO=m`、`GPIO_MOCKUP=m`，**Image 重建**，模块树
-> 合成 `../hv-artifacts/linux-build-gpio` 一棵，DM-021 的 i2c-boardinfo 补丁撤掉；Service VM 的线源是 gpio-mockup，VM2 侧用 `guest/vgpio/`。见
+> 合成 `../hv-artifacts/linux-build-gpio` 一棵，DM-021 的 i2c-boardinfo 补丁撤掉；Service VM 的线源是 gpio-mockup，VM2 侧用 `tests/guest/vgpio/`。见
 > [spec](../../superpowers/specs/2026-12-04-dm022-virtio-gpio-design.md)。
 >
 > **DM-021 修订（2026-12-04）**：DM 有了 virtio-i2c 后端（`--vi2c BUS:ADDR[:ADDR...]`，与 `--kernel` 一起）。代码 vendor 自 ACRN 的
@@ -136,7 +136,7 @@
 > `0x08`–`0x77`；不在表里的地址回 `VIRTIO_I2C_MSG_ERR`、不碰适配器；描述符链严格校验，不合格整条拒绝（used 0，不写状态；环处理拒绝的链——超过 3 段、缓冲在 RAM 外——2026-12-15 起让设备进入 `DEVICE_NEEDS_RESET`，见[报告](../../reports/2026-12-15-virtio-broken-chain-needs-reset.md)）；`FAIL_NEXT` 按规范
 > 传给组内下一个请求。都有计数，退出时打印。走 io_req，不开 eventfd。arm64 的 gate 里是线 102、`virtio_mmio@b000a00`（virtio-input 之后）；x86 走 virtio-pci（只编过）。
 > gate 内核加 `I2C=m`、`I2C_CHARDEV=m`、`I2C_VIRTIO=m`，Image 不变（`i2c-boardinfo.o` 链进 `i2c-core.ko`）；Service VM 的后备适配器是树外测试模块
-> `guest/i2c_regchip/`。见 [spec](../../superpowers/specs/2026-12-04-dm021-virtio-i2c-design.md)。
+> `tests/guest/i2c_regchip/`。见 [spec](../../superpowers/specs/2026-12-04-dm021-virtio-i2c-design.md)。
 >
 > **DM-020 修订（2026-12-04）**：DM 有了 virtio-input 后端（`hw/virtio_input.c`，`--vinput EVDEV[,SERIAL]`，与 `--kernel` 一起），把 Service VM 的
 > 一个 evdev 设备转给 VM2。打开时 `EVIOCGVERSION` 验明、`EVIOCGRAB` 独占（Service VM 自己的读者不再收到）；driver 写 select / subsel 时按
@@ -489,7 +489,7 @@ flowchart TB
 
 `struct vm` 和 `struct vcpu` 在通用头 `include/vm.h` 里定义；架构相关的字段放进嵌入的
 `struct arch_regs` / `struct vcpu_arch`（`arch/arm64/include/arch/vm.h`），汇编偏移宏也在那里，
-由 `tests/check_offsets*.c` 钉住。HV-045/ARM 起每 VM 的架构状态在 `struct vm` 末尾的 `struct vm_arch`：
+由 `tests/checks/check_offsets*.c` 钉住。HV-045/ARM 起每 VM 的架构状态在 `struct vm` 末尾的 `struct vm_arch`：
 Stage-2 根页（从表页池分配）、vGIC 分发器 / 重分发器影子及其锁，由 `vm_arch_create` 建、`vm_arch_destroy`
 拆（ADR-0037 HV-045/ARM 修订）；每个 VM 还有自己的 MMIO 总线 `vm.mmio`（XL-012，启动时注册 vGICv3 与
 vuart，数据中止按出错 VM 查找）；vuart 设备状态仍是按 `vm->id` 下标的 static 数组。
@@ -839,7 +839,7 @@ flowchart LR
 | USB 设备与 tablet | `devicemodel/include/usb_dev.h`、`devicemodel/hw/usb_tablet.c` | 根端口上的设备是一张 `usb_dev_ops` 表（`request` 处理 EP0 控制请求，`data` 处理其它端点，`-EAGAIN` 表示 NAK），仿 ACRN `usb_devemu`；`xhci_attach` 在 guest 运行前挂上。设备有数据时调 `wake`（`xhci_attach` 填入），控制器重跑该设备 Running 端点的传输环。`--vusb-tablet EVDEV` 在端口 1 挂一个高速 HID tablet（仿 ACRN `usb_mouse.c`，`FB5D:0001`，3 键、X/Y 绝对坐标、滚轮），VM 里由 usbhid 和 hid-generic 驱动；输入来自 Service VM 的 EVDEV（打开、抓取同 `--vinput`），坐标按 evdev 范围缩放到 0..0x7fff，`SYN_REPORT` 后状态变了才生成报告，只留一个待发报告（2026-12-14）。`--vusb-pt USBFS` 经 usbdevfs 把 Service VM 的一个 USB 设备挂到同速度组里第一个空闲的端口（`xhci_attach_free`：低速、全速、高速在 1、2 号，SuperSpeed 在 3、4 号；最多给 3 个 `--vusb-pt`，没有空端口时 DM 报错退出；同一端口的设备不借两次，2026-12-14）：接管当前配置的接口；控制传输同步发给设备（`SET_ADDRESS` 不下发，`SET_CONFIGURATION` 只认现有配置）；bulk 和 interrupt 每端点一个异步 URB，完成后唤醒；可选的 `cancel` 回调在 guest 停止、丢弃端点或复位时放弃在途 URB；不支持等时（2026-12-14）。设备从 Service VM 拔出时，usbfs 答 `ENODEV`，usb_pt 经 `usb_dev` 的 `detach` 钩子通知控制器：端口清空（CCS、PED 清零，RxDetect），发一个 Port Status Change Event；slot 留到 guest 发 Disable Slot，其间的 TD 以 USB Transaction Error 完成（2026-12-14）。同一物理端口上插回的设备经内核 uevent（netlink）被认出，重新借出，经 `attach` 钩子回到它离开的 VM2 端口（2026-12-14）。按 usbfs 节点借出的设备只借回它自己：插回时先比较 idVendor、idProduct、bcdDevice 和端口的 sysfs serial，不同就不借，设备留在 Service VM，DM 打印 `back as another device, not lent`；按端口路径借出时不比较（2026-12-14）。按节点借出的设备换一个物理端口插回也借回：uevent 的 `PRODUCT` 与身份相同、新端口没被别的借出设备占着、速度类别相同时才打开比较，借回后它的端口改成新端口，DM 打印 `now on`；按端口路径借出的设备只看自己的端口（2026-12-14）。`--vusb-pt` 也接受端口路径（sysfs 名，如 `2-2`）：端口空着时 DM 照样启动，VM2 的端口保持空，设备插上后经 uevent 借出并接上（2026-12-14）。DM 正常退出时（`atexit`），借出的设备先释放全部接口、再逐个 `USBDEVFS_CONNECT`，回到 Service VM 驱动手里（2026-12-14）。DM 被 SIGKILL 或崩溃时，第一次借出时 fork 的 keeper 进程（经管道记下每个借出设备的 usbfs 节点和接口号）等 DM 的认领消失后逐个 `USBDEVFS_CONNECT`；guest 内存标 `MADV_DONTFORK`，keeper 不复制它（2026-12-14）。Service VM 的 U 盘直通后，VM2 的 usb-storage 和 sd 可以读写（2026-12-14）。见[报告](../../reports/2026-12-14-usb-tablet.md)、[evdev 报告](../../reports/2026-12-14-usb-tablet-evdev.md)、[直通报告](../../reports/2026-12-14-usb-passthrough.md)、[拔出报告](../../reports/2026-12-14-usb-pt-unplug.md)、[归还报告](../../reports/2026-12-14-usb-pt-rebind.md)、[插回报告](../../reports/2026-12-14-usb-pt-replug.md)、[端口路径报告](../../reports/2026-12-14-usb-pt-port.md)、[多设备报告](../../reports/2026-12-14-usb-pt-multi.md)、[身份报告](../../reports/2026-12-14-usb-pt-ident.md)、[换口报告](../../reports/2026-12-14-usb-pt-follow.md)、[keeper 报告](../../reports/2026-12-14-usb-pt-keeper.md)、[链式 TD 报告](../../reports/2026-12-14-usb-chained-td.md)。 |
 | 事件源表 | `devicemodel/core/dm.c` `dm_add_fd` | `dm_run` 的 `ppoll` 除 HSM fd 与 eventfd 外还等至多 17 个设备 fd（ACRN `mevent` 的最小形态，跑在主循环线程里；virtio-blk 的 worker 线程经 eventfd 源交回结果）；每个源有自己要等的事件，`dm_add_fd` 等 POLLIN，`dm_add_fd_ev` 可指定（usbfs 的完成是 POLLOUT） |
 | 中断线表 | `devicemodel/core/irq.c` | 每 VM 一张，段 97 起 32 条，一线一 virtio-mmio 槽；静态 VM 的固定线 `irq_reserve`，DM 拉起的 VM `irq_alloc`（DM-005） |
-| guest 布局与设备树 | `devicemodel/arch/arm64/guest_layout.h`、`fdt.c` | DM 拉起的 ARM guest 的 IPA 布局；FDT Builder，psci / cpus / timer / GIC 从 Service VM 的 `/sys/firmware/fdt` 派生（带边界检查的只读遍历器，白名单），其余节点由布局生成，与 `qemu_virt.dts`（`HV_VM=2`）相同，memory 节点是 DM 给的 RAM；与 `vm_configs[2]`、`board.h`、DTS 的一致性由 host 测试守住（ADR-0039，DM-014/ARM） |
+| guest 布局与设备树 | `devicemodel/arch/arm64/guest_layout.h`、`fdt.c` | DM 拉起的 ARM guest 的 IPA 布局；FDT Builder，psci / cpus / timer / GIC 从 Service VM 的 `/sys/firmware/fdt` 派生（带边界检查的只读遍历器，白名单），其余节点由布局生成，与 `guest/arm64/qemu_virt.dts`（`HV_VM=2`）相同，memory 节点是 DM 给的 RAM；与 `vm_configs[2]`、`board.h`、DTS 的一致性由 host 测试守住（ADR-0039，DM-014/ARM） |
 | 主循环 | `devicemodel/core/dm.c`、`main.c` | 主循环单线程取请求、分发、交还（另有 virtio-blk 的一个 I/O worker 线程，只做文件 I/O）；信号停止时先服务完欠着的请求 |
 | 区间表 | `devicemodel/core/mem.c` | ACRN `register_mem`/`emulate_mem`；整段访问落在区间内才分发，否则空总线 |
 | PCI 核心 | `devicemodel/core/pci_core.c`、`hw/hostbridge.c` | ACRN `pci_core.h` 的子集：总线 0 的配置空间读写（头部只读、状态写 1 清除）、内存 BAR 的分配 / 大小探测 / 移动，按命令寄存器的解码位登记进区间表；hostbridge 0x1275:0x1275。尚未链进 `hyper-dm`，由 DM-012/AMD 接上（DM-012/通用） |

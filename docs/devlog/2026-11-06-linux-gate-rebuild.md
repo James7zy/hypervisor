@@ -14,10 +14,10 @@ initramfs 起两个真实 VM，验证 2×2-on-2 共享拓扑下 vtimer、跨 VM 
 
 ## 前置构建（镜像均为构建产物，不入库）
 
-1. Linux `Image`（内核源 `../linux-6.12.103/`，配置 `guest/linux-6.12-qemu_virt.config`）：
+1. Linux `Image`（内核源 `../linux-6.12.103/`，配置 `guest/arm64/linux-6.12-qemu_virt.config`）：
 
    ```sh
-   cp guest/linux-6.12-qemu_virt.config ../linux-6.12.103/.config
+   cp guest/arm64/linux-6.12-qemu_virt.config ../linux-6.12.103/.config
    cd ../linux-6.12.103
    make ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- olddefconfig
    make -j"$(nproc)" ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- Image
@@ -50,7 +50,7 @@ initramfs 起两个真实 VM，验证 2×2-on-2 共享拓扑下 vtimer、跨 VM 
    > 指向构建目录绝对路径的软链（`bin/sh -> /tmp/ir/bin/busybox`），initramfs 进 guest 后
    > 全部悬空，内核报 `No working init found`。改用相对软链：
    > `for app in $(./busybox --list); do ln -sf busybox "$app"; done`。
-   > 重建后的镜像 sha256 已更新到 `tests/linux-gate.sha256` 第 2 行。
+   > 重建后的镜像 sha256 已更新到 `tests/integration/linux-gate.sha256` 第 2 行。
 
    > **2026-12-02 修订（DM-002/ARM）**：VM0 的 initramfs 还带着 DM 拉起 VM2 用的镜像。VM2 的 initrd 是同一份 busybox
    > rootfs，只是不放 HSM、DM 与 virtio 模块（`init` 照常读 `hv.vm=`，打印 `HSM: vm2 module missing` 属正常）：
@@ -64,12 +64,12 @@ initramfs 起两个真实 VM，验证 2×2-on-2 共享拓扑下 vtimer、跨 VM 
    > (cd ir && find . | sort | cpio -o -H newc --quiet | gzip -9n > /tmp/initramfs.cpio.gz)
    > ```
    >
-   > 压缩后约 4.9 MB，仍在 DTS 里 16 MB 的 initrd 上界之内。只改了 `tests/linux-gate.sha256` 第 2 行。
+   > 压缩后约 4.9 MB，仍在 DTS 里 16 MB 的 initrd 上界之内。只改了 `tests/integration/linux-gate.sha256` 第 2 行。
 
    > **2026-12-02 修订（DM-008）**：内核配置加 `CONFIG_BLK_DEV=y`、`CONFIG_VIRTIO_BLK=m`、`CONFIG_EXT2_FS=m`（不开
    > `EXT2_FS_XATTR`，免得要 `mbcache.ko`），重建 `Image modules`；**Image 变了，两行 sha256 都更新**，`hsm.ko` 与 virtio
    > 模块都要按新内核重建 / 重拷。VM2 initrd 再加 `drivers/block/virtio_blk.ko`、`fs/ext2/ext2.ko`；VM0 initramfs 加
-   > VM2 的磁盘镜像（种子目录里放 `hello.txt` 与 `bin/busybox`，`hello.txt` 的 md5 写在 `run_linux_xvm_test.py` 的
+   > VM2 的磁盘镜像（种子目录里放 `hello.txt` 与 `bin/busybox`，`hello.txt` 的 md5 写在 `tests/integration/run_linux_xvm_test.py` 的
    > `VBLK_SEED_MD5`）：
    >
    > ```sh
@@ -108,12 +108,12 @@ initramfs 起两个真实 VM，验证 2×2-on-2 共享拓扑下 vtimer、跨 VM 
    > （`/sys/firmware/fdt` 由 `of_fdt_raw_init` 创建），本配置都有。
 
    > **2026-12-03 修订（H-169）**：DM 给 VM2 加了 PL031（`hyper-dm` 变了），内核没变。gate 内核既没有 RTC 驱动（`RTC_CLASS` 关）
-   > 也没有 `/dev/mem`（`DEVMEM` 关），VM2 读写 RTC 寄存器靠树外模块 `guest/mmio_peek/`，它放进 **VM2 的 initrd**。
+   > 也没有 `/dev/mem`（`DEVMEM` 关），VM2 读写 RTC 寄存器靠树外模块 `tests/guest/mmio_peek/`，它放进 **VM2 的 initrd**。
    > 换 `/hyper-dm` 之外再套一层，**只更新第 2 行 sha256**：
    >
    > ```sh
    > T=$(mktemp -d) && mkdir "$T/m" "$T/ir" "$T/ir2"
-   > cp guest/mmio_peek/mmio_peek.c guest/mmio_peek/Makefile "$T/m/"
+   > cp tests/guest/mmio_peek/mmio_peek.c tests/guest/mmio_peek/Makefile "$T/m/"
    > make -C ../linux-6.12.103 ARCH=arm64 CROSS_COMPILE=aarch64-none-linux-gnu- M="$T/m" modules
    > (cd "$T/ir" && zcat /tmp/initramfs.cpio.gz | cpio -id --quiet)
    > (cd "$T/ir2" && zcat ../ir/vm2/initrd.cpio.gz | cpio -id --quiet) && cp "$T/m/mmio_peek.ko" "$T/ir2/"
@@ -133,12 +133,12 @@ initramfs 起两个真实 VM，验证 2×2-on-2 共享拓扑下 vtimer、跨 VM 
    >
    > ```sh
    > cp -a ../linux-6.12.103 ../linux-6.12.103-pci && K=../linux-6.12.103-pci
-   > cp guest/linux-6.12-qemu_virt.config $K/.config
+   > cp guest/arm64/linux-6.12-qemu_virt.config $K/.config
    > make -C $K ARCH=arm64 CROSS_COMPILE=aarch64-none-linux-gnu- olddefconfig
    > make -C $K -j"$(nproc)" ARCH=arm64 CROSS_COMPILE=aarch64-none-linux-gnu- Image modules
    > T=$(mktemp -d) && mkdir "$T/hsm" "$T/peek" "$T/ir" "$T/ir2"
    > cp guest/hsm/hsm.c guest/hsm/hsm_hc.h guest/hsm/hsm_uapi.h guest/hsm/Makefile "$T/hsm/"
-   > cp guest/mmio_peek/mmio_peek.c guest/mmio_peek/Makefile "$T/peek/"
+   > cp tests/guest/mmio_peek/mmio_peek.c tests/guest/mmio_peek/Makefile "$T/peek/"
    > for m in hsm peek; do make -C $K ARCH=arm64 CROSS_COMPILE=aarch64-none-linux-gnu- M="$T/$m" modules; done
    > (cd "$T/ir" && zcat /tmp/initramfs.cpio.gz | cpio -id --quiet)
    > (cd "$T/ir2" && zcat ../ir/vm2/initrd.cpio.gz | cpio -id --quiet)
@@ -162,7 +162,7 @@ initramfs 起两个真实 VM，验证 2×2-on-2 共享拓扑下 vtimer、跨 VM 
    >
    > ```sh
    > cp -a ../linux-6.12.103 ../linux-6.12.103-rng && K=../linux-6.12.103-rng
-   > cp guest/linux-6.12-qemu_virt.config $K/.config
+   > cp guest/arm64/linux-6.12-qemu_virt.config $K/.config
    > make -C $K ARCH=arm64 CROSS_COMPILE=aarch64-none-linux-gnu- olddefconfig
    > make -C $K -j"$(nproc)" ARCH=arm64 CROSS_COMPILE=aarch64-none-linux-gnu- modules
    > modinfo -F vermagic $K/drivers/char/hw_random/virtio-rng.ko     # 6.12.103-hv+ SMP mod_unload aarch64
@@ -205,11 +205,11 @@ initramfs 起两个真实 VM，验证 2×2-on-2 共享拓扑下 vtimer、跨 VM 
    > (cd $G/work/ir && zcat /tmp/initramfs.cpio.gz | cpio -id --quiet)
    > (cd $G/work/ir2 && zcat ../ir/vm2/initrd.cpio.gz | cpio -id --quiet)
    > aarch64-none-linux-gnu-gcc -static -O2 -s -Wall -Wextra -Werror -o $G/work/ir2/resource_peek \
-   >     guest/resource_peek/resource_peek.c
+   >     tests/guest/resource_peek/resource_peek.c
    > (cd $G/work/ir2 && find . | sort | cpio -o -H newc --quiet | gzip -9n) > $G/work/ir/vm2/initrd.cpio.gz
    > make dm && cp build/dm/hyper-dm $G/work/ir/hyper-dm
    > (cd $G/work/ir && find . | sort | cpio -o -H newc --quiet | gzip -9n) > $G/initramfs.cpio.gz
-   > sed -i "2s/^[0-9a-f]*/$(sha256sum $G/initramfs.cpio.gz | cut -d' ' -f1)/" tests/linux-gate.sha256
+   > sed -i "2s/^[0-9a-f]*/$(sha256sum $G/initramfs.cpio.gz | cut -d' ' -f1)/" tests/integration/linux-gate.sha256
    > make test-linux LINUX_INITRD=$PWD/$G/initramfs.cpio.gz
    > ```
    >
@@ -228,9 +228,9 @@ initramfs 起两个真实 VM，验证 2×2-on-2 共享拓扑下 vtimer、跨 VM 
    > make dm
    > (cd $G/work/ir && zcat /tmp/initramfs.cpio.gz | cpio -id --quiet)
    > cp $G/hsm/hsm.ko $G/work/ir/hsm.ko && cp build/dm/hyper-dm $G/work/ir/hyper-dm
-   > aarch64-none-linux-gnu-gcc -static -O2 -s -Iguest/hsm -o $G/work/ir/hsm_test guest/hsm/hsm_test.c
+   > aarch64-none-linux-gnu-gcc -static -O2 -s -Iguest/hsm -o $G/work/ir/hsm_test tests/guest/hsm_test/hsm_test.c
    > (cd $G/work/ir && find . | sort | cpio -o -H newc --quiet | gzip -9n) > $G/initramfs.cpio.gz
-   > sed -i "2s/^[0-9a-f]*/$(sha256sum $G/initramfs.cpio.gz | cut -d' ' -f1)/" tests/linux-gate.sha256
+   > sed -i "2s/^[0-9a-f]*/$(sha256sum $G/initramfs.cpio.gz | cut -d' ' -f1)/" tests/integration/linux-gate.sha256
    > make test-linux LINUX_INITRD=$PWD/$G/initramfs.cpio.gz
    > ```
    >
@@ -241,11 +241,11 @@ initramfs 起两个真实 VM，验证 2×2-on-2 共享拓扑下 vtimer、跨 VM 
    > （菜单开关，下面只开 `CONFIG_INPUT_UINPUT=m`）、`CONFIG_VIRTIO_INPUT=m`。**只编模块，Image 不变，只更新第 2 行 sha256**：`make modules`
    > 不重链 vmlinux（`Image` 的时间戳与 `bd67015b…` 都不变），树里没有一个 `.cmd` 依赖 `include/config/{INPUT_EVDEV,INPUT_MISC,INPUT_UINPUT,VIRTIO_INPUT}`。
    > 模块树是私有副本 `../linux-6.12.103-input`（从 `-rng` 复制，`-rng` 与共享树不动）。Service VM 根目录加 `evdev.ko`、`uinput.ko`、`/vinput`
-   > （`guest/vinput/vinput.c`）并换 `/hyper-dm`；VM2 的 initrd 加 `evdev.ko`、`virtio_input.ko`、`/vinput`。以 H-190 的 initramfs（`0b536d4e…`）为底：
+   > （`tests/guest/vinput/vinput.c`）并换 `/hyper-dm`；VM2 的 initrd 加 `evdev.ko`、`virtio_input.ko`、`/vinput`。以 H-190 的 initramfs（`0b536d4e…`）为底：
    >
    > ```sh
    > cp -a ../linux-6.12.103-rng ../linux-6.12.103-input && K=../linux-6.12.103-input
-   > cp guest/linux-6.12-qemu_virt.config $K/.config
+   > cp guest/arm64/linux-6.12-qemu_virt.config $K/.config
    > make -C $K ARCH=arm64 CROSS_COMPILE=aarch64-none-linux-gnu- olddefconfig    # 与 guest 配置逐字相同
    > make -C $K -j"$(nproc)" ARCH=arm64 CROSS_COMPILE=aarch64-none-linux-gnu- modules
    > modinfo -F vermagic $K/drivers/virtio/virtio_input.ko                     # 6.12.103-hv+ SMP mod_unload aarch64
@@ -253,20 +253,20 @@ initramfs 起两个真实 VM，验证 2×2-on-2 共享拓扑下 vtimer、跨 VM 
    > G=build/gate && rm -rf $G/work && mkdir -p $G/work/ir $G/work/ir2
    > (cd $G/work/ir && zcat <H-190 的 initramfs.cpio.gz> | cpio -id --quiet)
    > (cd $G/work/ir2 && zcat ../ir/vm2/initrd.cpio.gz | cpio -id --quiet)
-   > aarch64-none-linux-gnu-gcc -static -O2 -s -Wall -Wextra -Werror -o $G/work/vinput guest/vinput/vinput.c
+   > aarch64-none-linux-gnu-gcc -static -O2 -s -Wall -Wextra -Werror -o $G/work/vinput tests/guest/vinput/vinput.c
    > cp $K/drivers/input/evdev.ko $K/drivers/virtio/virtio_input.ko $G/work/vinput $G/work/ir2/
    > (cd $G/work/ir2 && find . | sort | cpio -o -H newc --quiet | gzip -9n) > $G/work/ir/vm2/initrd.cpio.gz
    > make dm && cp build/dm/hyper-dm $G/work/ir/hyper-dm
    > cp $K/drivers/input/evdev.ko $K/drivers/input/misc/uinput.ko $G/work/vinput $G/work/ir/
    > (cd $G/work/ir && find . | sort | cpio -o -H newc --quiet | gzip -9n) > $G/initramfs.cpio.gz
-   > sed -i "2s/^[0-9a-f]*/$(sha256sum $G/initramfs.cpio.gz | cut -d' ' -f1)/" tests/linux-gate.sha256
+   > sed -i "2s/^[0-9a-f]*/$(sha256sum $G/initramfs.cpio.gz | cut -d' ' -f1)/" tests/integration/linux-gate.sha256
    > make test-linux LINUX_INITRD=$PWD/$G/initramfs.cpio.gz
    > ```
    >
    > 压缩后约 8.2 MB（DTS 的 initrd 上界 16 MB）。之后在模块树里编模块的票以 `../linux-6.12.103-input` 为 `make -C` 的树（它的 `.config`
    > 就是当前的 guest 配置）。
 
-   > **2026-12-04 修订（H-195）**：DM 加了 virtio-i2c（`hyper-dm` 变了），VM0 加测试适配器 `i2c_regchip.ko`（`guest/i2c_regchip/`）。
+   > **2026-12-04 修订（H-195）**：DM 加了 virtio-i2c（`hyper-dm` 变了），VM0 加测试适配器 `i2c_regchip.ko`（`tests/guest/i2c_regchip/`）。
    > 内核配置加 `CONFIG_I2C=m`、`CONFIG_I2C_CHARDEV=m`、`CONFIG_I2C_VIRTIO=m`。**只编模块，Image 不变，只更新第 2 行 sha256**。
    > `I2C=m` 时 `I2C_BOARDINFO`（无提示的 bool）是 `y`，`i2c-boardinfo.o` 本该进 vmlinux；钉住的 vmlinux 没有它，`make modules` 的
    > modpost 报 `__i2c_board_list` 等三个符号 undefined。私有树里改 `drivers/i2c/Makefile` 一行，把它链进 `i2c-core.ko`；下次重建
@@ -276,14 +276,14 @@ initramfs 起两个真实 VM，验证 2×2-on-2 共享拓扑下 vtimer、跨 VM 
    >
    > ```sh
    > cp -a ../linux-6.12.103-rng ../linux-6.12.103-i2c && K=../linux-6.12.103-i2c G=build/gate
-   > cp guest/linux-6.12-qemu_virt.config $K/.config
+   > cp guest/arm64/linux-6.12-qemu_virt.config $K/.config
    > make -C $K ARCH=arm64 CROSS_COMPILE=aarch64-none-linux-gnu- olddefconfig
    > sed -i 's/^obj-\$(CONFIG_I2C_BOARDINFO)\t+= i2c-boardinfo.o$/i2c-core-$(CONFIG_I2C_BOARDINFO)\t+= i2c-boardinfo.o/' \
    >     $K/drivers/i2c/Makefile
    > make -C $K -j"$(nproc)" ARCH=arm64 CROSS_COMPILE=aarch64-none-linux-gnu- modules
    > sha256sum $K/arch/arm64/boot/Image                        # 仍是 bd67015b…（vmlinux 未重链）
    > modinfo -F vermagic $K/drivers/i2c/i2c-core.ko             # 6.12.103-hv+ SMP mod_unload aarch64
-   > mkdir -p $G/regchip && cp guest/i2c_regchip/i2c_regchip.c guest/i2c_regchip/Makefile $G/regchip/
+   > mkdir -p $G/regchip && cp tests/guest/i2c_regchip/i2c_regchip.c tests/guest/i2c_regchip/Makefile $G/regchip/
    > make -C $K ARCH=arm64 CROSS_COMPILE=aarch64-none-linux-gnu- M=$PWD/$G/regchip modules
    > make dm && rm -rf $G/work && mkdir -p $G/work/ir $G/work/ir2
    > (cd $G/work/ir && zcat /tmp/initramfs.cpio.gz | cpio -id --quiet)
@@ -292,7 +292,7 @@ initramfs 起两个真实 VM，验证 2×2-on-2 共享拓扑下 vtimer、跨 VM 
    > cp $K/drivers/i2c/i2c-core.ko $K/drivers/i2c/i2c-dev.ko $K/drivers/i2c/busses/i2c-virtio.ko $G/work/ir2/
    > (cd $G/work/ir2 && find . | sort | cpio -o -H newc --quiet | gzip -9n) > $G/work/ir/vm2/initrd.cpio.gz
    > (cd $G/work/ir && find . | sort | cpio -o -H newc --quiet | gzip -9n) > $G/initramfs.cpio.gz
-   > sed -i "2s/^[0-9a-f]*/$(sha256sum $G/initramfs.cpio.gz | cut -d' ' -f1)/" tests/linux-gate.sha256
+   > sed -i "2s/^[0-9a-f]*/$(sha256sum $G/initramfs.cpio.gz | cut -d' ' -f1)/" tests/integration/linux-gate.sha256
    > make test-linux LINUX_INITRD=$PWD/$G/initramfs.cpio.gz
    > ```
    >
@@ -311,7 +311,7 @@ initramfs 起两个真实 VM，验证 2×2-on-2 共享拓扑下 vtimer、跨 VM 
    > ```sh
    > B=../linux-build-gpio S=$B/src O=$B/out G=$B/ir
    > mkdir -p $S $O && git -C ../linux-6.12.103 archive HEAD | tar -x -C $S
-   > cp guest/linux-6.12-qemu_virt.config $O/.config        # 本票的配置
+   > cp guest/arm64/linux-6.12-qemu_virt.config $O/.config        # 本票的配置
    > KM="make -C $S O=$O ARCH=arm64 CROSS_COMPILE=aarch64-none-linux-gnu- LOCALVERSION=+"
    > $KM olddefconfig                                        # 与 guest 配置逐字相同
    > nice -n 19 $KM -j4 Image modules
@@ -320,8 +320,8 @@ initramfs 起两个真实 VM，验证 2×2-on-2 共享拓扑下 vtimer、跨 VM 
    > mkdir -p $B/m/hsm $B/m/peek $B/m/regchip
    > cp guest/hsm/hsm_main.c guest/hsm/hsm_trace.c guest/hsm/hsm_eventfd.c guest/hsm/hsm_ioeventfd.h \
    >     guest/hsm/hsm_hc.h guest/hsm/hsm_uapi.h guest/hsm/Makefile $B/m/hsm/
-   > cp guest/mmio_peek/mmio_peek.c guest/mmio_peek/Makefile $B/m/peek/
-   > cp guest/i2c_regchip/i2c_regchip.c guest/i2c_regchip/Makefile $B/m/regchip/
+   > cp tests/guest/mmio_peek/mmio_peek.c tests/guest/mmio_peek/Makefile $B/m/peek/
+   > cp tests/guest/i2c_regchip/i2c_regchip.c tests/guest/i2c_regchip/Makefile $B/m/regchip/
    > for m in hsm peek regchip; do $KM M=$B/m/$m modules; done
    > rm -rf $G && mkdir -p $G/ir $G/ir2
    > (cd $G/ir && zcat /tmp/initramfs.cpio.gz | cpio -id --quiet)
@@ -330,8 +330,8 @@ initramfs 起两个真实 VM，验证 2×2-on-2 共享拓扑下 vtimer、跨 VM 
    > for k in $G/ir/*.ko $G/ir2/*.ko; do n=$(basename $k); case $n in
    >     hsm.ko) cp $B/m/hsm/$n $k;; mmio_peek.ko) cp $B/m/peek/$n $k;; i2c_regchip.ko) cp $B/m/regchip/$n $k;;
    >     *) cp $(find $O -name $n | head -1) $k;; esac; done
-   > aarch64-none-linux-gnu-gcc -static -O2 -s -Iguest/hsm -o $G/ir/hsm_test guest/hsm/hsm_test.c   # H-286 改了它
-   > aarch64-none-linux-gnu-gcc -static -O2 -s -Wall -Wextra -Werror -o $B/vgpio guest/vgpio/vgpio.c
+   > aarch64-none-linux-gnu-gcc -static -O2 -s -Iguest/hsm -o $G/ir/hsm_test tests/guest/hsm_test/hsm_test.c   # H-286 改了它
+   > aarch64-none-linux-gnu-gcc -static -O2 -s -Wall -Wextra -Werror -o $B/vgpio tests/guest/vgpio/vgpio.c
    > cp $O/drivers/gpio/gpio-mockup.ko $G/ir/
    > cp $O/drivers/gpio/gpio-virtio.ko $B/vgpio $G/ir2/
    > for k in $G/ir/*.ko $G/ir2/*.ko; do modinfo -F vermagic $k; done | sort | uniq -c   # 30 × 6.12.103-hv+ SMP mod_unload aarch64
@@ -340,7 +340,7 @@ initramfs 起两个真实 VM，验证 2×2-on-2 共享拓扑下 vtimer、跨 VM 
    > make dm && cp build/dm/hyper-dm $G/ir/hyper-dm
    > (cd $G/ir && find . | sort | cpio -o -H newc --quiet | gzip -9n) > $B/initramfs.cpio.gz
    > sed -i "1s/^[0-9a-f]*/$(sha256sum $O/arch/arm64/boot/Image | cut -d' ' -f1)/;2s/^[0-9a-f]*/$(sha256sum $B/initramfs.cpio.gz | cut -d' ' -f1)/" \
-   >     tests/linux-gate.sha256
+   >     tests/integration/linux-gate.sha256
    > make test-linux LINUX_IMAGE=$O/arch/arm64/boot/Image LINUX_INITRD=$B/initramfs.cpio.gz
    > ```
    >
@@ -349,13 +349,14 @@ initramfs 起两个真实 VM，验证 2×2-on-2 共享拓扑下 vtimer、跨 VM 
    > **从此编模块的票都用 `$KM M=…`**（`../linux-build-gpio`），`-rng`、`-input`、`-i2c` 三棵私有树作废。压缩后约 8.5 MB。
 
    > **2026-12-04 修订（H-138）**：hypercall ABI 升到 1.10（`INJECT_MSI`），`hsm.ko`、`/hyper-dm` 变了；VM2 的 initrd 加树外模块
-   > `guest/ivshmem_msix/`（绑定 ivshmem 的 MSI-X 向量，只计数）。内核没变，**两边都只更新第 2 行 sha256**。ARM 以钉住的
+   > `tests/guest/ivshmem_msix/`（绑定 ivshmem 的 MSI-X 向量，只计数）。内核没变，**两边都只更新第 2 行 sha256**。ARM 以钉住的
    > `/tmp/initramfs.cpio.gz`（`636abd4a…`）为底：
    >
    > ```sh
    > H=../hv-artifacts/h138 KM="make -C ../hv-artifacts/linux-build-gpio/src O=../hv-artifacts/linux-build-gpio/out LOCALVERSION=+ ARCH=arm64"
    > mkdir -p $H/hsm $H/mod $H/arm/ir $H/arm/ir2
-   > cp guest/hsm/*.c guest/hsm/*.h guest/hsm/Makefile $H/hsm/ && cp guest/ivshmem_msix/* $H/mod/
+   > cp guest/hsm/hsm_*.c guest/hsm/*.h guest/hsm/Makefile $H/hsm/ && \
+   >     cp tests/guest/ivshmem_msix/ivshmem_msix.c tests/guest/ivshmem_msix/Makefile $H/mod/
    > $KM M=$H/hsm modules && $KM M=$H/mod modules
    > (cd $H/arm/ir && zcat /tmp/initramfs.cpio.gz | cpio -id --quiet)
    > (cd $H/arm/ir2 && zcat ../ir/vm2/initrd.cpio.gz | cpio -id --quiet) && cp $H/mod/ivshmem_msix.ko $H/arm/ir2/
@@ -371,7 +372,7 @@ initramfs 起两个真实 VM，验证 2×2-on-2 共享拓扑下 vtimer、跨 VM 
    > `bin/hyper-dm`（`make dm-x86`），按 `tests/x86/linux/build.sh` 的 `pack` 打包（`touch -d @0`、`--reproducible`），
    > `make test-x86-linux test-x86-dm X86_LINUX_INITRD=…` 验证。VM2 那层 x86 initrd 不动（它不加载 HSM）。合入后再拷到钉住的路径。
 
-   > **2026-12-06 修订（MSI-X 端到端）**：两边 VM2 那层 initrd 加树外模块 `guest/e1000e_msix/`（ARM 放 `/e1000e_msix.ko`，x86 放
+   > **2026-12-06 修订（MSI-X 端到端）**：两边 VM2 那层 initrd 加树外模块 `tests/guest/e1000e_msix/`（ARM 放 `/e1000e_msix.ko`，x86 放
    > `/lib/e1000e_msix.ko`，x86 外层 `/lib` 也放一份）。内核、DM、HSM 都没变，**两边都只更新第 2 行 sha256**。做法同上：ARM 用
    > `$KM M=…` 编、解开钉住的 `/tmp/initramfs.cpio.gz` 与其中的 `vm2/initrd.cpio.gz`、放入模块、按原样打包；x86 对着
    > `../hv-artifacts/x86-linux-gate/linux-build` 编、按 `pack` 打包。完整脚本见 [spec](../superpowers/specs/2026-12-06-hv061d-msix-e2e.md) 的“镜像”。
@@ -379,15 +380,19 @@ initramfs 起两个真实 VM，验证 2×2-on-2 共享拓扑下 vtimer、跨 VM 
    > **2026-12-10 修订（SR-IOV 门禁）**：内核配置加 `CONFIG_PCI_IOV=y`、`CONFIG_ETHERNET=y`、`CONFIG_NET_VENDOR_INTEL=y`、
    > `CONFIG_IGB=m`、`CONFIG_IGBVF=m`，`olddefconfig` 连带 `PCI_ATS=y`、`I2C_ALGOBIT=m` 和其余厂商菜单（只是菜单，不开驱动）。
    > igb 必须是模块：`IGB=y` 会把 `I2C` 拉成 `y`，门禁要 insmod 的 `i2c-core.ko` 就没了。**Image 变了，两行 sha256 都更新**，
-   > 全部模块对着新树重编，包括 `guest/` 下的树外模块和 SP805 的两个模块（源同 H-172 的 `wdt-mod`，配置里没开 `WATCHDOG`）。
+   > 全部模块对着新树重编，包括 `guest/hsm/`、`tests/guest/` 下的树外模块以及 SP805 的两个模块（源同 H-172 的 `wdt-mod`，配置里没开 `WATCHDOG`）。
    > 外层加 `i2c-algo-bit.ko`、`igb.ko`，`vm2/initrd` 加 `igbvf.ko`，`vm2/Image` 换新内核：
    >
    > ```sh
    > A=../hv-artifacts B=$A/linux-build-sriov O=$B/out
    > KM="make -C $A/linux-build-gpio/src O=$O ARCH=arm64 CROSS_COMPILE=aarch64-none-linux-gnu- LOCALVERSION=+"
-   > mkdir -p $O && cp guest/linux-6.12-qemu_virt.config $O/.config && $KM olddefconfig && $KM -j$(nproc) Image modules
-   > for d in hsm i2c_regchip mmio_peek e1000e_msix edu_dma ivshmem_msix; do mkdir -p $B/m/$d; cp guest/$d/*.c guest/$d/Makefile $B/m/$d/
-   >     $KM M=$B/m/$d modules; done          # hsm 还要 *.h
+   > mkdir -p $O && cp guest/arm64/linux-6.12-qemu_virt.config $O/.config && $KM olddefconfig && $KM -j$(nproc) Image modules
+   > mkdir -p $B/m/hsm && cp guest/hsm/hsm_*.c guest/hsm/*.h guest/hsm/Makefile $B/m/hsm/
+   > $KM M=$B/m/hsm modules
+   > for d in i2c_regchip mmio_peek e1000e_msix edu_dma ivshmem_msix; do
+   >     mkdir -p $B/m/$d && cp tests/guest/$d/$d.c tests/guest/$d/Makefile $B/m/$d/
+   >     $KM M=$B/m/$d modules
+   > done
    > mkdir -p $B/m/wdt && cp $A/archive/h172/wdt-mod/{Kbuild,*.c,*.h} $B/m/wdt/ && $KM M=$B/m/wdt modules
    > # 解开钉住的 initramfs 与其中的 vm2/initrd，每个 .ko 按名字换成 $B/m/*/ 或 $O 里的同名新模块，再加上面三个模块
    > cp $O/arch/arm64/boot/Image $B/ir/vm2/Image   # 两层按原样 find | sort | cpio -o -H newc | gzip -9 打包
@@ -402,13 +407,13 @@ initramfs 起两个真实 VM，验证 2×2-on-2 共享拓扑下 vtimer、跨 VM 
    > 不增删模块；外层 `/init` 换成仓库里的 `guest/initramfs-init.sh`（VM0 启动时预留 64 个 2 MB 页），`/hyper-dm` 与 `vm2/Image`
    > 换新。**两行 sha256 都更新**。依据见 [spec](../superpowers/specs/2026-12-12-mem-region-runs.md) 第 2 片。
 
-   > **2026-12-12 修订（pseudo-NMI 检查）**：外层根目录加 `guest/pnmi_test/` 编出的 `pnmi_test.ko`（`$KM M=…` 对着
+   > **2026-12-12 修订（pseudo-NMI 检查）**：外层根目录加 `tests/guest/pnmi_test/` 编出的 `pnmi_test.ko`（`$KM M=…` 对着
    > `linux-build-huge/out`），其余不变，**只更新第 2 行 sha256**。见 [spec](../superpowers/specs/2026-12-12-arm-gate-pseudo-nmi.md)。
 
    > **2026-12-13 修订（PMU 直通）**：配置再打开 `PERF_EVENTS`、`HW_PERF_EVENTS`、`ARM_PMU`、`ARM_PMUV3`
-   > （`guest/linux-6.12-qemu_virt.config` 即全文），树换成 `../hv-artifacts/linux-build-perf/out`，做法同上；全部模块（32 个，
+   > （`guest/arm64/linux-6.12-qemu_virt.config` 即全文），树换成 `../hv-artifacts/linux-build-perf/out`，做法同上；全部模块（32 个，
    > 两个 initramfs 共 44 份）按新树重编，`hsm.ko` 用仓库里的 `guest/hsm`。外层根目录和 `vm2/initrd.cpio.gz` 的根目录都加
-   > `guest/pmu_count/pmu_count.c` 编出的静态 `pmu_count`（编法见源文件开头）；`/hyper-dm`、`vm2/Image` 换新。initramfs 里有
+   > `tests/guest/pmu_count/pmu_count.c` 编出的静态 `pmu_count`（编法见源文件开头）；`/hyper-dm`、`vm2/Image` 换新。initramfs 里有
    > 设备节点，非 root 解包重打会丢，所以这次不解包：逐项替换 newc 条目、在 trailer 前追加新文件，其余条目逐字节保留。
    > **两行 sha256 都更新**。见 [spec](../superpowers/specs/2026-12-13-arm-pmu-passthrough.md) 第 2 片。
 
@@ -427,7 +432,7 @@ initramfs 起两个真实 VM，验证 2×2-on-2 共享拓扑下 vtimer、跨 VM 
    >
    > - 外层根目录追加 `vsock.ko`、`vmw_vsock_virtio_transport_common.ko`、`vhost_vsock.ko`。
    > - `vm2/initrd.cpio.gz` 追加 `vsock.ko`、`vmw_vsock_virtio_transport_common.ko`、`vmw_vsock_virtio_transport.ko`。
-   > - 两处都加 `guest/vsock_echo/vsock_echo.c` 编出的静态 `vsock_echo`（编法见源文件开头）。
+   > - 两处都加 `tests/guest/vsock_echo/vsock_echo.c` 编出的静态 `vsock_echo`（编法见源文件开头）。
    >
    > 做法同上。**只更新第 2 行 sha256**。
 

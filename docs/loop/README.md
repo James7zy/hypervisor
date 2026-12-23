@@ -105,7 +105,7 @@ RK3588，x86 留 stub）演进。
 3. **向架构师报告结论**。逐项给出观察结果和日志位置。失败时列出可复跑的反例，修复后复验。缺少切片合入所需证据时，明确标出阻塞项；属于上层能力的待验项，交由架构师在对应 Jira issue 跟踪。
 4. **编写单元测试与回归用例**（2026-11-28）。把 spec 验收条件和发现的缺陷落成可复跑用例：纯逻辑进
    `tests/host/`（`TEST_ASSERT`，host gcc 编译同一份 arch-neutral 源文件），硬件行为进对应 QEMU
-   场景或 `run_linux_xvm_test.py`。新用例必须接入 `make host-test` / `make test` 聚合目标，
+   场景或 `tests/integration/run_linux_xvm_test.py`。新用例必须接入 `make host-test` / `make test` 聚合目标，
    不留在一次性脚本里；框架选型按 ADR-0009（不引第三方）。写测试同样走 RED→GREEN：
    先提交失败用例，再交给实现方修。
 

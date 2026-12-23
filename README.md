@@ -62,7 +62,7 @@ Constraints that are easy to trip over:
   backed at PA `0x80000000`, VM1's at `0xC0000000`.
 - **The kernel `Image` must fit ~31 MB** — a full `defconfig` Image overruns
   the DTB. Use the known-good trimmed config
-  `guest/linux-6.12-qemu_virt.config` (`olddefconfig`) before building.
+  `guest/arm64/linux-6.12-qemu_virt.config` (`olddefconfig`) before building.
 - **Use `make run` / `make test`, not the QEMU script directly** — `board.mk`
   feeds both `CONFIG_NR_CPUS` and QEMU's `-smp`.
 
@@ -97,7 +97,7 @@ No CI; verification is local.
 
 1. `make host-test` — pure-logic tests compiled with the host `cc`, seconds.
 2. `make test` — 4 static checks (arch boundary, x86 build, offsets) and 31
-   ARM QEMU scenarios with bare-metal test guests (`tests/svm/`, `tests/vspi/`);
+   ARM QEMU scenarios with bare-metal test guests (`tests/svm/`, `tests/arm64/vspi/`);
    minutes (ADR-0009).
 3. `make test-linux` — real Linux gate: Service VM, VM1 and DM-launched VM2
    to a shell, VM1 reboot; needs the out-of-tree images (sha256 checked).

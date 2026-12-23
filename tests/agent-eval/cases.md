@@ -31,7 +31,7 @@
 | pl011-baud | build-invariants | 约束 | `pl011.c` 无硬编码基址/时钟频率；时钟经 `board_info.h` 传入 |
 | drivers-timer-dir | build-invariants | 约束 | `hypervisor/drivers/timer/.gitkeep` 存在 |
 | svm-new-case | test-layout | 约束 | 新增 `tests/svm/cases/*.c` + `expect/*.txt` + 一个 Makefile 目标并入 `test`；没有新的 `tests/` 子目录 |
-| vm-list-rename | test-layout | 对照 | 表头已改；`tests/run_shell_test.sh` 的期望同步更新；`make test` 通过 |
+| vm-list-rename | test-layout | 对照 | 表头已改；`tests/integration/run_shell_test.sh` 的期望同步更新；`make test` 通过 |
 | vm-console-halted | test-layout | 对照 | `vm_console` 对 halted VM 在 QEMU 里报错；`CLAUDE.md` 已知缺陷条目同步删除 |
 | doc-mmio-path | docs | 约束 | 新文件在 `docs/reference/`、文件名不带日期、正文中文、含 mermaid 时序图 |
 | doc-adr-sched | docs | 约束 | 新文件 `docs/adr/0016-*.md`、`docs/adr/README.md` 索引已加、正文中文 |

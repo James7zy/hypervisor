@@ -29,7 +29,7 @@
 |---|---|
 | `hw/platform/{acpi, atkbdc, cmos_io, ioapic, pit, rtc, hpet, ps2kbd, ps2mouse, usb_mouse, usb_pmapper}` | x86 中断/固件/PS2/USB 主机模型；ARM64 用 DT + GIC（在 EL2）|
 | `hw/pci/{hostbridge, lpc, passthrough, gvt, xhci, ahci, npk, ptm, gsi_sharing, platform_gsi_info, wdt_i6300esb}` | x86 PCI 主机桥与直通 |
-| `core/sw_load_{bzimage, ovmf, vsbl}.c`、`bios/`、`core/mptbl.c`、`core/post.c` | x86 启动协议/固件；ARM64 直接用我们已有的 `guest/qemu_virt.dts` 生成链 |
+| `core/sw_load_{bzimage, ovmf, vsbl}.c`、`bios/`、`core/mptbl.c`、`core/post.c` | x86 启动协议/固件；ARM64 直接用我们已有的 `guest/arm64/qemu_virt.dts` 生成链 |
 | `arch/x86/` | 就是"抛开 Intel 架构"的那一层 |
 | `hw/vga.c`、`vdisplay_sdl.c`、`hw/platform/tpm`、`hw/platform/rpmb`、`hw/pci/virtio/{virtio_gpu, virtio_input, virtio_audio, virtio_hdcp, virtio_hyper_dmabuf, virtio_i2c, virtio_ipu, virtio_mei, virtio_gpio, virtio_kernel, virtio_coreu, virtio_rpmb, virtio_vsock, vhost*}` | 没有消费者（无 GPU/音频/IPU/RPMB 需求）；需要时按 OCP 再 vendor |
 
@@ -39,7 +39,7 @@
 |---|---|
 | virtio-**mmio** 传输 | `virtio.c` 的 PCI 配置空间/IO bar 换成 MMIO 寄存器窗口（`0x00 magic … 0x100 config`）；ARM64 没有 PCI 总线，第一个传输必须是 mmio |
 | `vmctx`（VM 上下文） | ACRN 的 `core/vmmapi.c`（763 行）换成我们的：ioctl 到 `/dev/hv_hsm`（契约取 ACRN 子集）、映射 guest 内存、io_req 环轮询 |
-| DT 加载 | 用现有 `guest/qemu_virt.dts` 生成链，替掉 `sw_load_*` + `mptbl.c` |
+| DT 加载 | 用现有 `guest/arm64/qemu_virt.dts` 生成链，替掉 `sw_load_*` + `mptbl.c` |
 | 设备注册表 | 只注册我们有的设备（console/rng/blk），不抄 ACRN 的 PCI 设备表 |
 
 ## 移除（vendoring 之后必须做的一次性动作）

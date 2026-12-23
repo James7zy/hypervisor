@@ -389,7 +389,7 @@ flowchart TD
 边界划进页表。这就是「局部 trap / 细粒度属性」必须从 L1 转 L2 的根本原因。
 
 > 注：本例为聚焦演示，挖洞粒度取整个 2 MB entry（index 64）。GICD 只占 64 KB、GICR 占
-> 128 KB，整个 2 MB 里除 GIC 外没有其它需直通的设备（guest `qemu_virt.dts` 已核对），
+> 128 KB，整个 2 MB 里除 GIC 外没有其它需直通的设备（已核对 `guest/arm64/qemu_virt.dts`），
 > 故 punch 整 2 MB 无副作用。若某天该 2 MB 内混入需直通的设备，则需再下沉一级到 **L3**
 > （4 KB 粒度）只挖 GIC 的那几页——机制与 L1→L2 完全同构，多套一层表而已。
 

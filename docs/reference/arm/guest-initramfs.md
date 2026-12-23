@@ -28,7 +28,7 @@ console.
 
 The initramfs is 64 MB above RAM base and 32 MB above the DTB. The Image sits at
 the 2 MB-aligned RAM base (its header's `text_offset` is 0, as `booting.rst`
-asks) and must fit below the DTB (32 MB budget). `guest/linux-6.12-qemu_virt.config` is a
+asks) and must fit below the DTB (32 MB budget). `guest/arm64/linux-6.12-qemu_virt.config` is a
 known-good full Linux `.config`, not a savedefconfig.
 
 ## Recipe (host tools — needs a static busybox binary)

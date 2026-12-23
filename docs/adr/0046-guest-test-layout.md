@@ -1,6 +1,6 @@
 # 按用途划分 Guest 运行代码与测试代码
 
-> **Status:** Accepted（2026-12-22，目录归属已确定，迁移尚未开始）。**归属:** 工程布局。
+> **Status:** Accepted（2026-12-22）。**归属:** 工程布局。迁移结果见[验收报告](../reports/2026-12-22-guest-test-layout.md)。
 
 `guest/hsm/` 同时放着正式驱动和验收程序 `hsm_test.c`，而 x86 的 Guest 镜像构建脚本又在
 `tests/x86/linux/`。只看代码在哪运行，无法判断新测试该放在哪里。
