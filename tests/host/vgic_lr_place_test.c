@@ -10,8 +10,156 @@
 #define ACTIVE   (2ULL << 62)
 #define VID(lr)  ((unsigned)((lr) & ICH_LR_VINTID_MASK))
 
+/* a hardware-linked slot written Pending and Active: a state HW=1 does not
+ * allow (the physical INTID holds the pending state). */
+static bool hw_pend_active(const u64 *lr, u32 n)
+{
+    for (u32 i = 0; i < n; i++)
+        if ((lr[i] & ICH_LR_HW) != 0ULL && (lr[i] & ST_MASK) == (ACTIVE | ICH_LR_STATE_PENDING))
+            return true;
+    return false;
+}
+
+/* how many slots hold vINTID id, and whether one links pINTID pid */
+static u32 slots_of(const u64 *lr, u32 n, u32 id, u32 pid, bool *linked)
+{
+    u32 k = 0;
+
+    *linked = false;
+    for (u32 i = 0; i < n; i++) {
+        if ((lr[i] & ST_MASK) == 0ULL || VID(lr[i]) != id)
+            continue;
+        k++;
+        *linked = *linked || ((lr[i] & ICH_LR_HW) != 0ULL &&
+                              ((lr[i] >> ICH_LR_PINTID_SHIFT) & 0x1FFFU) == pid);
+    }
+    return k;
+}
+
+/* The PMU's PPI 23, passed through: listed HW=1 to the physical PPI 23,
+ * which stays Active until the guest deactivates that slot. A new pend
+ * of it while the slot is Active waits (unplaced, for the caller to keep)
+ * rather than turning the slot Pending+Active; one for a software slot of
+ * the same vINTID (a pend the guest made by hand) leaves the physical PPI
+ * linked, or it is never deactivated. */
+static void test_vgic_lr_place_hw_ppi(void)
+{
+    const u64 hw_act = ACTIVE | ICH_LR_HW | ICH_LR_GROUP1 | (0xA0ULL << ICH_LR_PRIO_SHIFT) |
+                       (23ULL << ICH_LR_PINTID_SHIFT) | 23U;
+    u64 lr[3];
+    u32 ev[3], nev;
+    bool linked;
+
+    /* the guest's GICR_ISPENDR0 bit 23: a software want from the SGI/PPI
+     * queue, vINTID 23 alone */
+    {
+        const u32 want[] = { 23 };
+        lr[0] = hw_act; lr[1] = lr[2] = 0;
+        u32 placed = vgic_lr_place(lr, 3, want, NULL, 1, false, ev, &nev);
+        TEST_ASSERT(!hw_pend_active(lr, 3));
+        TEST_ASSERT((placed & 1U) == 0U && lr[0] == hw_act && lr[1] == 0 && lr[2] == 0);
+    }
+    /* the overflow's own pend offered again while its slot is Active */
+    {
+        const u32 want[] = { VGIC_LR_WANT(23, 23) };
+        lr[0] = hw_act; lr[1] = lr[2] = 0;
+        u32 placed = vgic_lr_place(lr, 3, want, NULL, 1, false, ev, &nev);
+        TEST_ASSERT(!hw_pend_active(lr, 3));
+        TEST_ASSERT((placed & 1U) == 0U && lr[0] == hw_act);
+    }
+    /* an overflow meeting a software slot of 23 the guest pended by hand,
+     * not yet taken, or taken (Active): placed only with the physical PPI
+     * linked, in one slot, never HW Pending+Active */
+    for (u32 k = 0; k < 2U; k++) {
+        const u32 want[] = { VGIC_LR_WANT(23, 23) };
+        lr[0] = (k == 0U ? ICH_LR_STATE_PENDING : ACTIVE) | ICH_LR_GROUP1 |
+                (0xA0ULL << ICH_LR_PRIO_SHIFT) | 23U;
+        lr[1] = lr[2] = 0;
+        u32 placed = vgic_lr_place(lr, 3, want, NULL, 1, false, ev, &nev);
+        TEST_ASSERT(!hw_pend_active(lr, 3));
+        TEST_ASSERT(slots_of(lr, 3, 23, 23, &linked) == 1U);
+        TEST_ASSERT((placed & 1U) == 0U || linked);
+    }
+    /* still coalesced: a pend of a HW slot not yet taken (Pending only) */
+    {
+        const u32 want[] = { VGIC_LR_WANT(23, 23) };
+        lr[0] = (hw_act & ~ST_MASK) | ICH_LR_STATE_PENDING; lr[1] = lr[2] = 0;
+        TEST_ASSERT(vgic_lr_place(lr, 3, want, NULL, 1, false, ev, &nev) == 0x1);
+        TEST_ASSERT((lr[0] & ST_MASK) == ICH_LR_STATE_PENDING && lr[1] == 0);
+    }
+    /* the hand-pended slot not taken yet becomes the HW entry, at its own
+     * priority; a taken one keeps the want waiting with its EOI armed, the
+     * refill's trigger */
+    {
+        const u32 want[] = { VGIC_LR_WANT(23, 23) };
+        const u64 sw = ICH_LR_GROUP1 | (0x90ULL << ICH_LR_PRIO_SHIFT) | 23U;
+        lr[0] = ICH_LR_STATE_PENDING | sw; lr[1] = lr[2] = 0;
+        TEST_ASSERT(vgic_lr_place(lr, 3, want, NULL, 1, false, ev, &nev) == 0x1);
+        TEST_ASSERT(lr[0] == ((hw_act & ~(ST_MASK | (0xFFULL << ICH_LR_PRIO_SHIFT))) |
+                              ICH_LR_STATE_PENDING | (0x90ULL << ICH_LR_PRIO_SHIFT)));
+        lr[0] = ACTIVE | sw;
+        TEST_ASSERT(vgic_lr_place(lr, 3, want, NULL, 1, false, ev, &nev) == 0);
+        TEST_ASSERT(lr[0] == (ACTIVE | sw | ICH_LR_EOI) && lr[1] == 0 && lr[2] == 0);
+        TEST_ASSERT(vgic_lr_hw_held(lr, 3, want, 1, 0, NULL) == 0);   /* not a HW slot's */
+    }
+    /* what an Active HW slot turned away, and nothing else, is held there,
+     * with that slot's pINTID for the caller to pend; it arms no EOI on
+     * the software slots (no refill is owed for it) */
+    {
+        const u32 want[] = { 23, VGIC_LR_WANT(23, 23), 40 };
+        u32 pid[3] = { 0, 0, 0 };
+        const u64 sw41 = ACTIVE | ICH_LR_GROUP1 | 41U;
+        lr[0] = hw_act; lr[1] = sw41; lr[2] = 0;
+        TEST_ASSERT(vgic_lr_place(lr, 3, want, NULL, 3, false, ev, &nev) == 0x4);
+        TEST_ASSERT(lr[0] == hw_act && lr[1] == sw41 && VID(lr[2]) == 40 &&
+                    (lr[2] & ICH_LR_EOI) == 0ULL);
+        TEST_ASSERT(vgic_lr_hw_held(lr, 3, want, 3, 0x4, pid) == 0x3 && pid[0] == 23 &&
+                    pid[1] == 23);
+        TEST_ASSERT(vgic_lr_hw_held(lr, 3, want, 3, 0x5, NULL) == 0x2);  /* placed: not held */
+        lr[0] = (hw_act & ~ST_MASK) | ICH_LR_STATE_PENDING;
+        TEST_ASSERT(vgic_lr_hw_held(lr, 3, want, 3, 0, NULL) == 0);
+    }
+    /* a passed-through SPI's new edge meeting its old copy still listed
+     * Active (the ICACTIVER race of vgic_lr_clear_vcpu): held, with its
+     * pINTID, nothing listed twice, no EOI armed */
+    {
+        const u32 want[] = { VGIC_LR_WANT(45, 100) };
+        const u64 spi = ACTIVE | ICH_LR_HW | ICH_LR_GROUP1 | (100ULL << ICH_LR_PINTID_SHIFT) | 45U;
+        const u64 sw = ICH_LR_STATE_PENDING | ICH_LR_GROUP1 | 46U;
+        u32 pid[1] = { 0 };
+        lr[0] = spi; lr[1] = sw; lr[2] = 0;
+        TEST_ASSERT(vgic_lr_place(lr, 3, want, NULL, 1, false, ev, &nev) == 0);
+        TEST_ASSERT(lr[0] == spi && lr[1] == sw && lr[2] == 0 && nev == 0);
+        TEST_ASSERT(vgic_lr_hw_held(lr, 3, want, 1, 0, pid) == 0x1 && pid[0] == 100);
+    }
+    /* an evicted HW slot goes back with its link: the caller pends it
+     * again where the pINTID is not lost (not the SGI queue) */
+    {
+        const u32 want[] = { 50 };
+        const u8 p80[] = { 0x80 };
+        lr[0] = (hw_act & ~(ST_MASK | (0xFFULL << ICH_LR_PRIO_SHIFT))) | ICH_LR_STATE_PENDING |
+                (0xC0ULL << ICH_LR_PRIO_SHIFT);
+        lr[1] = lr[2] = ACTIVE | ICH_LR_GROUP1 | 41U;
+        TEST_ASSERT(vgic_lr_place(lr, 3, want, p80, 1, false, ev, &nev) == 0x1);
+        TEST_ASSERT(nev == 1 && ev[0] == VGIC_LR_WANT(23, 23) && VID(lr[0]) == 50 &&
+                    (lr[0] & ICH_LR_HW) == 0ULL);
+        /* and a hand pend of 23 listed again in the same round, in place
+         * of 41, does not cancel that: the link still goes back */
+        const u32 two[] = { 50, 23 };
+        const u8 pp[] = { 0x80, 0x90 };
+        lr[0] = (hw_act & ~(ST_MASK | (0xFFULL << ICH_LR_PRIO_SHIFT))) | ICH_LR_STATE_PENDING |
+                (0xC0ULL << ICH_LR_PRIO_SHIFT);
+        lr[1] = ICH_LR_STATE_PENDING | ICH_LR_GROUP1 | (0xA0ULL << ICH_LR_PRIO_SHIFT) | 40U;
+        lr[2] = ICH_LR_STATE_PENDING | ICH_LR_GROUP1 | (0xB0ULL << ICH_LR_PRIO_SHIFT) | 41U;
+        TEST_ASSERT(vgic_lr_place(lr, 3, two, pp, 2, false, ev, &nev) == 0x3);
+        TEST_ASSERT(nev == 2 && ev[0] == VGIC_LR_WANT(23, 23) && ev[1] == 41 &&
+                    VID(lr[2]) == 23 && (lr[2] & ICH_LR_HW) == 0ULL);
+    }
+}
+
 void test_vgic_lr_place(void)
 {
+    test_vgic_lr_place_hw_ppi();
     u64 lr[3];
     u32 ev[3], nev;
 
@@ -107,14 +255,15 @@ void test_vgic_lr_place(void)
         TEST_ASSERT(!(lr[0] & ICH_LR_EOI) && !(lr[2] & ICH_LR_EOI));
     }
 
-    /* A hardware slot matched by its vINTID alone (coalesce, no second LR). */
+    /* A hardware slot matched by its vINTID alone (no second LR); Active,
+     * it cannot also be Pending: the want waits, the slot is unchanged. */
     {
         const u32 want[] = { 45U | (100U << 16) };
         lr[0] = ICH_LR_HW | ICH_LR_GROUP1 | (100ULL << ICH_LR_PINTID_SHIFT) |
                 ACTIVE | 45U;
         lr[1] = lr[2] = 0;
-        TEST_ASSERT(vgic_lr_place(lr, 3, want, NULL, 1, false, ev, &nev) == 0x1);
-        TEST_ASSERT(lr[1] == 0 && lr[2] == 0);
+        TEST_ASSERT(vgic_lr_place(lr, 3, want, NULL, 1, false, ev, &nev) == 0);
+        TEST_ASSERT(lr[1] == 0 && lr[2] == 0 && (lr[0] & ST_MASK) == ACTIVE);
         TEST_ASSERT(((lr[0] >> ICH_LR_PINTID_SHIFT) & 0x1FFFU) == 100U);
     }
 
@@ -243,7 +392,7 @@ void test_vgic_lr_place(void)
                     (e[1] & ST_MASK) == ACTIVE);
 
         /* A HW slot and a level slot owing its resample EOI are pending
-         * too: evicted by vINTID alone (no pINTID bits), the new entry
+         * too: evicted, the HW one as a want with its pINTID, the new entry
          * fresh -- no HW, EOI only because 45 now waits. */
         e[0] = ICH_LR_STATE_PENDING | ICH_LR_GROUP1 | ICH_LR_HW |
                (100ULL << ICH_LR_PINTID_SHIFT) | 45ULL | (0xA0ULL << ICH_LR_PRIO_SHIFT);
@@ -252,7 +401,7 @@ void test_vgic_lr_place(void)
         const u32 w2[] = { 70, 71 };
         const u8 q2[] = { 0x80, 0x90 };
         TEST_ASSERT(vgic_lr_place(e, 3, w2, q2, 2, false, ev, &nev) == 0x3);
-        TEST_ASSERT(nev == 2 && ev[0] == 46 && ev[1] == 45);
+        TEST_ASSERT(nev == 2 && ev[0] == 46 && ev[1] == VGIC_LR_WANT(45, 100));
         TEST_ASSERT(VID(e[2]) == 70 && VID(e[0]) == 71 && !(e[0] & ICH_LR_HW) &&
                     (e[0] & ICH_LR_EOI) && (e[2] & ICH_LR_EOI));
 
