@@ -58,3 +58,5 @@ sequenceDiagram
   vGIC、不得编程 CNTV、保持 DAIF 掩蔽；B2 协议落地前禁止共享跑 Linux。
 - 不带状态变化的解栈（GUEST_DONE 停车）不经过 pick（RUNNING 直入快路径；timer 出口本就 eret 直回 guest、不经运行循环）——这是 gate-① R1 形状的一个实现
   期修正（RUNNING 的 vCPU 不在队列），已在 B1 plan 修订与日报记录。
+
+> 2026-12-23 补：WFI 不再总是让出点。有其他 vCPU 排队时，有自己唤醒源的 vCPU 的 WFI 会 block，只有没有唤醒源的 vCPU（桩 guest）才让出（[arm-wfi-block](../superpowers/specs/2026-12-23-arm-wfi-block.md)）。

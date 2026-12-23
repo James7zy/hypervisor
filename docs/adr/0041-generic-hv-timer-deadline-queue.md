@@ -154,6 +154,8 @@ flowchart LR
 >    队列）。`cpu_arch_timer_program` 成为 CNTHP 唯一的写者，片①修订第 4 条的偏离就此收拢。
 > 6. 与以前的一个差别（规则 5 已预告）：仍是当前 vCPU 的被挡住者也在队列上，CNTV 的 PPI 27 和 CNTHP 各唤醒一次，`sched_wake` 幂等。
 
+> 2026-12-23 补：有其他 vCPU 排队时，陷入的 WFI 只要这个 vCPU 有自己的唤醒源（VENG1、CNTV 使能且未屏蔽、PPI 未屏蔽）就 block，不再 yield。所以规则 5 的唤醒定时器（`vtimer_wake_arm`）现在也负责这种 WFI，不只是 CPU_SUSPEND 和独占时的 block（[arm-wfi-block](../superpowers/specs/2026-12-23-arm-wfi-block.md)）。
+
 ## 分片与估计
 
 本票：ADR，约半天（已在时间盒内）。ARM 迁移：片① 约 1 天、片② 约 1 天（另开票）。AMD / Intel 的使用随各自批次。

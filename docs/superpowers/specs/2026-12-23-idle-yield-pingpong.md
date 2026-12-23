@@ -135,8 +135,9 @@
 
 ## 后续
 
-- **ARM 的 WFI（下一片 ARM）**：`arch/arm64/vmexit/vmexit.c` 的 `handle_wfx` 里那条「(2) B1 yield」腿，是同样的遗留。这一片不改代码。
-  - 做法照「决定」第 3 条。
+- ~~**ARM 的 WFI（下一片 ARM）**：`arch/arm64/vmexit/vmexit.c` 的 `handle_wfx` 里那条「(2) B1 yield」腿，是同样的遗留。这一片不改代码。~~
+  - 2026-12-23 补：已完成，见 [arm-wfi-block](2026-12-23-arm-wfi-block.md)。没有照「决定」第 3 条一律 block：桩 guest 确实靠 WFI 交出 pCPU。最后的做法是，只有 vCPU 没有自己的唤醒源时才 yield。QEMU 和 RK3588 上空闲 WFI 都降到 0/s。
+  - 下面这条提醒在那一片里得到了回答：ctxsw 和 debug 依赖 yield。
   - 要注意：x86 这边发现了 IF=0 的问题（见「RED 修正」），ARM 的 RED 之前要先确认桩 guest 的 WFI 是不是也靠 yield 交出 pCPU，也就是 PSTATE.I 屏蔽时的 WFI 会不会醒不来。
 - **svm 共享 pCPU 启动卡死**（[svm-smp-boot-hang](2026-12-23-svm-smp-boot-hang.md)）：下一片先给 hv shell 加一个能看 vCPU 状态和 run queue 的命令，下次卡死时就能区分「唤醒丢了」和「没有抢占」。
 - **IF=0 的 HLT**：两个 IF=0 的 halter 共用一个 pCPU 时仍会来回切换（代码里的 `ponytail:`）。等桩 guest 改用别的方式交出 pCPU，再改成一律 block。

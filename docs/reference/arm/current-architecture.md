@@ -296,6 +296,8 @@
 > **HV-034 修订（2026-12-03）**：idle 直通。`vcpu_arch_run` 变成一个 C 包装（汇编改名为 `vcpu_arch_run_asm`），每次进入 guest 时看本 pCPU 的队列：队列空就清 `HCR_EL2.TWI`，guest 的 WFI 直接在硬件上睡；队列不空就置 TWI，WFI 仍是让出点。kick 的处理分支发现有 vCPU 入队时会把 TWI 置回去。`HCR_EL2_GUEST_BASE` 仍带 TWI。陷入的 WFI 只剩前两种情况（有挂起的虚拟中断、让出）：TWI 只在队列不空时置位，`handle_wfx` 的 BLOCK 分支因此走不到，guest 要阻塞就用 PSCI CPU_SUSPEND。RK3588 的调频走 SCMI，留给 XL-007。见
 > [spec](../../superpowers/specs/2026-12-03-hv034-cpu-idle-design.md)。
 >
+> 2026-12-23 补：上面「BLOCK 分支走不到」已经不成立。TWI 打开时（队列不空），`handle_wfx` 先看这个 vCPU 有没有自己的唤醒源（`wfi_own_wake`：VENG1、CNTV 使能且未屏蔽、PPI 未屏蔽）。有就 block，由 `vtimer_wake_arm` 唤醒；没有才 yield，桩 guest 的 ctxsw、debug 就是靠这种 yield 交出 pCPU 的。两个空闲 Linux vCPU 共用 pCPU 时，WFI 退出从每个 vCPU 每秒约 6500 次（QEMU）/ 4.7 万次（RK3588）降到 0（[arm-wfi-block](../../superpowers/specs/2026-12-23-arm-wfi-block.md)）。
+>
 > **HV-033 修订（2026-12-03）**：采用 ACRN 的 S5 规则，最后一个关机的 VM 让平台断电。`vm_guest_stop` 收到 OFF 事件时检查是否所有 VM 都已关机：没有开着的 vCPU，也没有挂着的重启请求。如果是，调用新的 arch 钩子 `cpu_arch_system_off()`，ARM 上就是通过 SMC 发 PSCI SYSTEM_OFF，QEMU 随之退出。S3（SYSTEM_SUSPEND）仍不支持。见
 > [spec](../../superpowers/specs/2026-12-03-hv033-system-power-design.md)。
 >
@@ -322,6 +324,7 @@
 > vCPU1 共享 pCPU1（`vcpu_pcpu = {0, 1}`），协作式轮转（WFI 让出），pCPU2/3 空闲（`-smp 4`
 > 保留）。跨 VM 切换保存 EL1 集、vGIC、vtimer 与 FP/SIMD（ADR-0019/0020）。调度器细节以
 > ADR-0018/0019 与 M11 spec 为准。
+> 2026-12-23 补：Linux vCPU 的空闲 WFI 现在 block，不再让出（见上面 HV-034 修订后的补记）。
 >
 > **M11 片 D 修订（2026-11-07）**：协作轮转之上加了 10 ms 时间片抢占。tick 与背景 vtimer
 > 共用 CNTHP（PPI 26），`el2_timer_rearm()` 是唯一重编程点，取 min(量子到期, 背景最早期限)；
@@ -780,7 +783,7 @@ VM 取得焦点时（`vm_console`、退出 shell）先把它攒着的半行原�
 ## 8. 尚未实现与已知缺陷
 
 - **调度器已带抢占（M11 片 D，2026-11-07）**：10 ms 量子，`CNTHP` 到期后由 `sched_loop`
-  换下（ADR-0021）；协作 WFI 让出仍是常态路径。hypervisor 自身仍 `-mgeneral-regs-only`；
+  换下（ADR-0021）；协作 WFI 让出仍是常态路径（2026-12-23 补：现在只对没有自己唤醒源的 vCPU 成立，主要是桩 guest；Linux 的空闲 WFI 会 block，见 [arm-wfi-block](../../superpowers/specs/2026-12-23-arm-wfi-block.md)）。hypervisor 自身仍 `-mgeneral-regs-only`；
   guest FP/SIMD 由切换路径急切保存（ADR-0020）。已知边界：量子固定、无优先级（只保证
   前向进度，不保证时延）；掩中断构型只在 QEMU 验证（真机 M15）。
 - **DM 与 VM 一一对应**：HSM 每个 VM 一个 io_req 消费者，几个 VM 的 DM 可以同时运行（[每 VM 一个消费者一片](../../superpowers/specs/2026-12-13-hsm-per-vm-consumers.md)）；DM 被 SIGKILL 后它拉起的 VM 无人处理；两次 lifeline 事件之间会合并。
