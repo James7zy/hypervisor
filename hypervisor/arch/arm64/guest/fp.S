@@ -3,7 +3,7 @@
  * Guest FP/SIMD context save/restore (M11 C T3, ADR-0020: eager). The
  * hypervisor itself is built -mgeneral-regs-only and never touches v0-v31,
  * so the live FP file is always the current vCPU's. Layout pinned in
- * tests/check_offsets_target.c: q[0..31] at 0..511, fpsr 512, fpcr 520.
+ * tests/checks/check_offsets_target.c: q[0..31] at 0..511, fpsr 512, fpcr 520.
  * FPSR/FPCR use str/ldr: stp's signed offset tops out at 504.
  */
     .arch   armv8-a+fp+simd

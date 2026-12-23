@@ -47,7 +47,7 @@ void svm_gic_el1_init_timer_off(void);
 
 /* sort the n CNTVCT-tick samples in place and print one line
  * "PERF <name> n=<n> min=<t> median=<t> p99=<t> freq=<CNTFRQ>" for
- * tests/check_perf_output.sh. */
+ * tests/checks/check_perf_output.sh. */
 void svm_perf_report(const char *name, unsigned long *s, unsigned long n);
 
 /* Called from svm_vectors.S on a virtual IRQ. Weak default parks. */

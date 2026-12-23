@@ -43,7 +43,7 @@
 #define VWDT_RESET  2U
 
 #ifndef CONFIG_VWDT_I6300ESB
-/* The guest tree's apb-clk (guest/qemu_virt.dts, the DM's fdt.c): Linux
+/* The guest tree's apb-clk (guest/arm64/qemu_virt.dts, the DM's fdt.c): Linux
  * programs WDOGLoad in its ticks. */
 #define VWDT_CLK_HZ 24000000ULL
 

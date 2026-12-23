@@ -5,7 +5,7 @@
 # with n >= 1000, 0 < min <= median <= p99 and freq > 0. No thresholds:
 # TCG timing is for comparison, not pass/fail. Prints ticks and ns.
 #
-# Usage: sh tests/check_perf_output.sh <metric>... < qemu-output
+# Usage: sh tests/checks/check_perf_output.sh <metric>... < qemu-output
 set -eu
 [ $# -gt 0 ] || { echo "usage: check_perf_output.sh <metric>... < output"; exit 1; }
 tr -d '\r' | awk -v want="$*" '

@@ -13,5 +13,5 @@ if [ "$rc" -ne 124 ]; then
     echo "FAIL: QEMU exit=$rc (expected timeout 124); log=$log"
     exit 1
 fi
-sh tests/check_svm_output.sh "tests/svm/expect/s2perm-$probe.txt" tests/svm/expect/s2perm-forbid.txt <"$log"
-python3 tests/check_s2perm_output.py "$probe" "$log"
+sh tests/checks/check_svm_output.sh "tests/svm/expect/s2perm-$probe.txt" tests/svm/expect/s2perm-forbid.txt <"$log"
+python3 tests/checks/check_s2perm_output.py "$probe" "$log"

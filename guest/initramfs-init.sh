@@ -16,7 +16,7 @@ mount -t sysfs    none /sys
 mount -t devtmpfs none /dev 2>/dev/null || /bin/busybox mdev -s
 
 # Identify which VM this is from the hv.vm= token the hypervisor's per-VM DTB
-# puts in bootargs (see guest/qemu_virt.dts). Both VMs run the SAME Image and
+# puts in bootargs (see guest/arm64/qemu_virt.dts). Both VMs run the SAME Image and
 # initramfs over one shared EL2 console, so without this they render an
 # identical `~ #` prompt and there is no way to see which one the EL2 shell's
 # `vm_console <n>` just attached you to.

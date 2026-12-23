@@ -1,7 +1,7 @@
 #!/bin/sh
 # SPDX-License-Identifier: BSD-3-Clause
 # build the x86 guest images outside the repo (build products, pinned
-# by sha256 in tests/x86-linux-gate.sha256 for make test-x86-linux; only the
+# by sha256 in tests/integration/x86-linux-gate.sha256 for make test-x86-linux; only the
 # DM goes through the repo's build/dm/):
 #   $OUT/bzImage           x86_64 kernel (x86_64_defconfig + x86-linux.config)
 #   $OUT/initramfs.cpio.gz static x86_64 busybox, /init starts a shell,
@@ -25,7 +25,7 @@
 # without root, unpack libelf-dev somewhere and pass HOSTCFLAGS="-I<dir>/usr/include"
 # HOSTLDFLAGS="-L<dir>/usr/lib/x86_64-linux-gnu" through the environment.
 # The kernel and busybox embed build time, user and host, so a rebuild
-# changes both hashes: re-pin tests/x86-linux-gate.sha256 after one. The
+# changes both hashes: re-pin tests/integration/x86-linux-gate.sha256 after one. The
 # image carries the DM: a change under devicemodel/ or to x86_boot.c reaches
 # make test-x86-linux only through a rebuild and a re-pin.
 set -eu

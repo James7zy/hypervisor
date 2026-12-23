@@ -5,7 +5,7 @@
  * _Static_assert fires at 'make' time if the C struct layout diverges
  * from the assembly macros in <arch/vm.h>'s __ASSEMBLER__ block.
  *
- * Companion to tests/check_offsets.c (host cc; catches macro arithmetic).
+ * Companion to tests/checks/check_offsets.c (host cc; catches macro arithmetic).
  * This file catches field-insertion drift because it uses the live structs.
  * Run via: make check-offsets-target  (included in: make test)
  */

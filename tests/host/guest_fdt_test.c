@@ -1,11 +1,11 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
 /* ADR-0039: the DM's guest device tree. Bounds and header here; the
  * tree itself is written out for guest_fdt_compare.py to check against
- * guest/qemu_virt.dts with dtc.
+ * guest/arm64/qemu_virt.dts with dtc.
  * usage: guest_fdt_test VM0.dtb QEMU.dtb OUT.dtb OUT-virtio.dtb OUT-qemu.dtb RK.dtb
  * the tree is derived from a host tree -- VM0.dtb, the
  * Service VM's, QEMU.dtb, a raw QEMU virt one (qemu_virt_host.dts), and
- * RK.dtb, the RK3588 Service VM's (guest/rk3588.dts). */
+ * RK.dtb, the RK3588 Service VM's (guest/arm64/rk3588.dts). */
 #define _GNU_SOURCE             /* memmem */
 #include <stdio.h>
 #include <string.h>
@@ -189,7 +189,7 @@ int main(int argc, char **argv)
     TEST_ASSERT(guest_fdt_build(pt, sizeof(pt), &bad) == n && memcmp(pt, buf, n) == 0);
 
     /* --tee: OP-TEE under /firmware, node for node as the TEE clients'
-     * DTS has it (guest/qemu_virt.dts) -- compatible, then method smc,
+     * DTS has it (guest/arm64/qemu_virt.dts) -- compatible, then method smc,
      * which the hypervisor's mediator answers; no such node without it.
      * A real-time VM takes it too. */
     {

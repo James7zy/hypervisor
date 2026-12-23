@@ -201,7 +201,7 @@
 #define BOARD_SMMU_MEM_PA         0x7FC00000UL
 /* ADR-0036: where VM0 (Service VM) sees VM1's RAM. Above VM0's own
  * RAM and the 1 GB device region, inside the 39-bit IPA space. The Service
- * VM's device tree (guest/qemu_virt.dts, hsm node) repeats it. */
+ * VM's device tree (guest/arm64/qemu_virt.dts, hsm node) repeats it. */
 #define BOARD_PEER_RAM_IPA     0x100000000UL
 
 /* M5 slice 3: dual-SVM scenario, VM1's bare-metal test binary. Guest IPA

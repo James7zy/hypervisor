@@ -5,7 +5,7 @@
  * Service VM's tree (fdt.c) and refuses one that lands in this layout.
  * Every value here the hypervisor also defines (vm_configs[2], board.h)
  * is compared with it by tests/host/stage2_build_test.c; the tree with
- * guest/qemu_virt.dts by tests/host/guest_fdt_compare.py. */
+ * guest/arm64/qemu_virt.dts by tests/host/guest_fdt_compare.py. */
 #ifndef DM_GUEST_LAYOUT_H
 #define DM_GUEST_LAYOUT_H
 

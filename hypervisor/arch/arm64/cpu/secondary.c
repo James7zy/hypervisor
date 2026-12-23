@@ -132,7 +132,7 @@ void secondary_main(u32 id)
     __asm__ volatile("dsb ish" ::: "memory");
 
     printk("[hv] pCPU%u online, entering guest\n", (unsigned)id);
-    /* ^ String kept byte-identical: tests/run_vspi_test.sh greps it to poll
+    /* ^ String kept byte-identical: tests/integration/run_vspi_test.sh greps it to poll
      * boot completion (gate-1 R2). For vcpu[1]-affined pCPUs it now prints
      * at hypervisor boot rather than at the guest's PSCI CPU_ON. With B1's
      * dynamic queues the idle case (no affined vCPU ever) is just an empty

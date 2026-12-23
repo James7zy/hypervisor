@@ -5,7 +5,7 @@
 # must fail the scan, and a clean file must pass. Without this, a dead regex
 # would ship with every gate green.
 set -eu
-cd "$(dirname "$0")/.."
+cd "$(dirname "$0")/../.."
 
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT

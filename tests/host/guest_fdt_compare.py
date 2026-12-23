@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: BSD-3-Clause
-"""ADR-0039: the DM's guest device tree against guest/qemu_virt.dts.
+"""ADR-0039: the DM's guest device tree against guest/arm64/qemu_virt.dts.
 
 usage: guest_fdt_compare.py REF.dtb DM.dtb
        guest_fdt_compare.py --virtio REF1.dtb DM.dtb

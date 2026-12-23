@@ -7,7 +7,7 @@
 # SVM_EXPECT_RE is one extended regex the output must match (a count's range);
 # SVM_EXPECT_COUNT holds "N:regex" lines, each matched by exactly N lines.
 #
-# Usage: sh tests/run_svm_test.sh tests/svm/expect/<scenario>.txt
+# Usage: sh tests/integration/run_svm_test.sh tests/svm/expect/<scenario>.txt
 # Called by: make test-qemu / test-qemu-vtimer / test-qemu-dual
 # Requires: SVM_BIN (and SVM_BIN2 for dual), HYPERVISOR_ELF set by Makefile,
 #           qemu-system-aarch64 in PATH.
@@ -22,7 +22,7 @@ TIMEOUT=${SVM_TEST_TIMEOUT:-10}
 RC=0
 OUTPUT=$(timeout "${TIMEOUT}" ./scripts/run-qemu.sh </dev/null 2>&1) || RC=$?
 
-printf '%s\n' "${OUTPUT}" | sh tests/check_svm_output.sh "${EXPECT}" "${SVM_FORBID:-}"
+printf '%s\n' "${OUTPUT}" | sh tests/checks/check_svm_output.sh "${EXPECT}" "${SVM_FORBID:-}"
 if [ -n "${SVM_EXPECT_RE:-}" ]; then
     printf '%s\n' "${OUTPUT}" | grep -qE -- "${SVM_EXPECT_RE}" ||
         { echo "FAIL: no line matches /${SVM_EXPECT_RE}/"; exit 1; }

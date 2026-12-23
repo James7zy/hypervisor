@@ -15,7 +15,7 @@ tests/svm/cases/pause_confirm.c, and the fixed counter page is:
   service IPA 0x40300000 (+0x08) -> PA 0x40300008
   target  IPA 0x40300010 (+0x10) -> PA 0xC0300010 (VM1 backing)
 
-Run: python3 -B tests/run_pause_confirm.py [--self-test]
+Run: python3 -B tests/integration/run_pause_confirm.py [--self-test]
 Called by: make test-qemu-pause-confirm.
 """
 import json

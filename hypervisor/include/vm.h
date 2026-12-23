@@ -39,7 +39,7 @@ struct vcpu {
     enum vcpu_state state;   /* per-vCPU run state (M11 slice A); appended
                                 after the asm-visible prefix — existing
                                 VCPU_* offsets unchanged (pinned in
-                                tests/check_offsets_target.c) */
+                                tests/checks/check_offsets_target.c) */
     bool       launched;     /* has run at least once since its latest CPU_ON
                                 authorization (M11 B1): false → next entry is
                                 a FRESH boot (vcpu_arch_load: interrupt state

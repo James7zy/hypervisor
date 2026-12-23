@@ -14,7 +14,7 @@ from pathlib import Path
 from unittest.mock import patch
 from urllib.parse import parse_qs
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'scripts/ci'))
 import vmx_controller as controller
 

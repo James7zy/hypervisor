@@ -7,7 +7,7 @@
  * struct arch_regs first and struct vcpu_arch second, so the asm-visible
  * fields keep fixed offsets from the start of struct vcpu. The C layout and
  * the asm offset macros live together here (ADR-0003, as amended by
- * ADR-0015) and are pinned by tests/check_offsets*.c.
+ * ADR-0015) and are pinned by tests/checks/check_offsets*.c.
  */
 
 #ifndef __ASSEMBLER__

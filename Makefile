@@ -309,11 +309,11 @@ VSPI_BINS := $(BUILD_DIR)/vspi/vspi-vm0.bin $(BUILD_DIR)/vspi/vspi-vm1.bin
 .SECONDARY: $(VSPI_BINS:.bin=.elf)
 vspi: $(VSPI_BINS)
 
-$(BUILD_DIR)/vspi/vspi-vm%.elf: tests/vspi/vspi_main.c tests/vspi/vspi_entry.S tests/vspi/vspi_vectors.S tests/vspi/vspi.lds
+$(BUILD_DIR)/vspi/vspi-vm%.elf: tests/arm64/vspi/vspi_main.c tests/arm64/vspi/vspi_entry.S tests/arm64/vspi/vspi_vectors.S tests/arm64/vspi/vspi.lds
 	@mkdir -p $(dir $@)
 	$(CC) $(SVM_CFLAGS) -mgeneral-regs-only -mstrict-align -fno-stack-protector \
-	      -DVSPI_VM_ID=$* -T tests/vspi/vspi.lds -o $@ \
-	      tests/vspi/vspi_main.c tests/vspi/vspi_entry.S tests/vspi/vspi_vectors.S
+	      -DVSPI_VM_ID=$* -T tests/arm64/vspi/vspi.lds -o $@ \
+	      tests/arm64/vspi/vspi_main.c tests/arm64/vspi/vspi_entry.S tests/arm64/vspi/vspi_vectors.S
 
 $(BUILD_DIR)/vspi/vspi-vm%.bin: $(BUILD_DIR)/vspi/vspi-vm%.elf
 	$(OBJCOPY) -O binary $< $@
@@ -323,7 +323,7 @@ test-qemu-vspi:
 	$(MAKE) BUILD_DIR=$(VSPI_BUILD_DIR) HV_GUEST=svm_dual all vspi
 	HYPERVISOR_ELF=$(VSPI_BUILD_DIR)/hypervisor.elf \
 	SVM_BIN=$(VSPI_BUILD_DIR)/vspi/vspi-vm0.bin \
-	SVM_BIN2=$(VSPI_BUILD_DIR)/vspi/vspi-vm1.bin sh tests/run_vspi_test.sh
+	SVM_BIN2=$(VSPI_BUILD_DIR)/vspi/vspi-vm1.bin sh tests/integration/run_vspi_test.sh
 
 # HC_VM_IRQLINE delivers a virtual SPI into a bare-metal guest.
 IRQINJ_BUILD_DIR ?= build/test-irqinj
@@ -332,13 +332,13 @@ IRQINJ_BINS := $(IRQINJ_BUILD_DIR)/irqinj/irqinj-vm0.bin \
 
 irqinj: $(IRQINJ_BINS)
 
-$(IRQINJ_BUILD_DIR)/irqinj/irqinj-vm%.elf: tests/irqinj/irqinj_main.c \
-    tests/irqinj/irqinj_entry.S tests/irqinj/irqinj_vectors.S tests/irqinj/irqinj.lds
+$(IRQINJ_BUILD_DIR)/irqinj/irqinj-vm%.elf: tests/arm64/irqinj/irqinj_main.c \
+    tests/arm64/irqinj/irqinj_entry.S tests/arm64/irqinj/irqinj_vectors.S tests/arm64/irqinj/irqinj.lds
 	@mkdir -p $(dir $@)
 	$(CC) $(SVM_CFLAGS) -mgeneral-regs-only -mstrict-align -fno-stack-protector \
-	      -DIRQINJ_VM_ID=$* -T tests/irqinj/irqinj.lds -o $@ \
-	      tests/irqinj/irqinj_main.c tests/irqinj/irqinj_entry.S \
-	      tests/irqinj/irqinj_vectors.S
+	      -DIRQINJ_VM_ID=$* -T tests/arm64/irqinj/irqinj.lds -o $@ \
+	      tests/arm64/irqinj/irqinj_main.c tests/arm64/irqinj/irqinj_entry.S \
+	      tests/arm64/irqinj/irqinj_vectors.S
 
 $(IRQINJ_BUILD_DIR)/irqinj/irqinj-vm%.bin: $(IRQINJ_BUILD_DIR)/irqinj/irqinj-vm%.elf
 	$(OBJCOPY) -O binary $< $@
@@ -347,7 +347,7 @@ test-qemu-irqinj:
 	$(MAKE) BUILD_DIR=$(IRQINJ_BUILD_DIR) HV_GUEST=svm_ptdev all irqinj
 	HYPERVISOR_ELF=$(IRQINJ_BUILD_DIR)/hypervisor.elf \
 	SVM_BIN=$(IRQINJ_BUILD_DIR)/irqinj/irqinj-vm0.bin \
-	SVM_BIN2=$(IRQINJ_BUILD_DIR)/irqinj/irqinj-vm1.bin sh tests/run_irqinj_test.sh
+	SVM_BIN2=$(IRQINJ_BUILD_DIR)/irqinj/irqinj-vm1.bin sh tests/integration/run_irqinj_test.sh
 
 # M11 ctxsw detector: cooperative round-robin on the shared-affinity
 # profile. Controlled-red through slice A; GREEN and in the `test`
@@ -358,14 +358,14 @@ test-qemu-debug:
 	$(MAKE) BUILD_DIR=$(CTXSW_BUILD_DIR) HV_GUEST=svm_ctxsw all svm
 	LINUX_IMAGE= HYPERVISOR_ELF=$(CTXSW_BUILD_DIR)/hypervisor.elf \
 	SVM_BIN=$(CTXSW_BUILD_DIR)/svm/svm-debug.bin SVM_FORBID=tests/svm/expect/debug-forbid.txt \
-	sh tests/run_svm_test.sh tests/svm/expect/debug.txt
+	sh tests/integration/run_svm_test.sh tests/svm/expect/debug.txt
 
 test-qemu-ctxsw:
 	$(MAKE) BUILD_DIR=$(CTXSW_BUILD_DIR) HV_GUEST=svm_ctxsw all svm
 	LINUX_IMAGE= HYPERVISOR_ELF=$(CTXSW_BUILD_DIR)/hypervisor.elf \
 	SVM_BIN=$(CTXSW_BUILD_DIR)/svm/svm-ctxsw.bin QEMU_EXTRA_ARGS="-cpu cortex-a76" \
 	SVM_EXPECT_RE='wfi exits [0-9]{2,}' \
-	sh tests/run_svm_test.sh tests/svm/expect/ctxsw.txt
+	sh tests/integration/run_svm_test.sh tests/svm/expect/ctxsw.txt
 
 # M11 slice D preemption gate: the same shared-pCPU profile as ctxsw, but
 # neither vCPU ever yields — WITHOUT the EL2 tick the run times out with
@@ -376,7 +376,7 @@ test-qemu-preempt:
 	$(MAKE) BUILD_DIR=$(PREEMPT_BUILD_DIR) HV_GUEST=svm_ctxsw all svm
 	LINUX_IMAGE= HYPERVISOR_ELF=$(PREEMPT_BUILD_DIR)/hypervisor.elf \
 	SVM_BIN=$(PREEMPT_BUILD_DIR)/svm/svm-preempt.bin \
-	sh tests/run_svm_test.sh tests/svm/expect/preempt.txt
+	sh tests/integration/run_svm_test.sh tests/svm/expect/preempt.txt
 
 # M11 slice C cross-VM isolation on a shared pCPU: one source, one image per
 # VM (vspi precedent), FP-canary-safe flags.
@@ -399,7 +399,7 @@ test-qemu-xvm:
 	LINUX_IMAGE= HYPERVISOR_ELF=$(XVM_BUILD_DIR)/hypervisor.elf \
 	SVM_BIN=$(XVM_BUILD_DIR)/xvm/xvm-vm0.bin \
 	SVM_BIN2=$(XVM_BUILD_DIR)/xvm/xvm-vm1.bin \
-	sh tests/run_svm_test.sh tests/svm/expect/xvm.txt
+	sh tests/integration/run_svm_test.sh tests/svm/expect/xvm.txt
 
 # M11 slice C survivor detector: both pCPUs shared 2x2-on-2; after VM1's
 # SYSTEM_OFF the survivor's vCPU1 must keep taking its own timer. NOT yet in
@@ -425,10 +425,10 @@ test-qemu-xvm2:
 	LINUX_IMAGE= HYPERVISOR_ELF=$(XVM2_BUILD_DIR)/hypervisor.elf \
 	SVM_BIN=$(XVM2_BUILD_DIR)/xvm2/xvm2-vm0.bin \
 	SVM_BIN2=$(XVM2_BUILD_DIR)/xvm2/xvm2-vm1.bin \
-	sh tests/run_svm_test.sh tests/svm/expect/xvm2.txt
+	sh tests/integration/run_svm_test.sh tests/svm/expect/xvm2.txt
 
 DTC        ?= dtc
-GUEST_DTS  := $(or $(board-guest-dts),guest/qemu_virt.dts)
+GUEST_DTS  := $(or $(board-guest-dts),guest/arm64/qemu_virt.dts)
 # One DTS, one DTB per VM: they differ in the hv.vm= bootargs token, which
 # the initramfs init turns into a distinct prompt (guest/initramfs-init.sh),
 # and in what `#if HV_VM == 1` adds for VM1 (the virtio-mmio node).
@@ -465,14 +465,14 @@ $(GUEST_DTB1): $(GUEST_DTS)
 
 guest: $(GUEST_DTB) $(GUEST_DTB1)
 
-$(BUILD_DIR)/check_offsets: tests/check_offsets.c
+$(BUILD_DIR)/check_offsets: tests/checks/check_offsets.c
 	@mkdir -p $(BUILD_DIR)
 	$(HOST_CC) -std=c11 -Wall -Wextra -Werror -o $@ $<
 
 check-offsets: $(BUILD_DIR)/check_offsets
 	$(BUILD_DIR)/check_offsets
 
-$(BUILD_DIR)/check_offsets_target.o: tests/check_offsets_target.c \
+$(BUILD_DIR)/check_offsets_target.o: tests/checks/check_offsets_target.c \
     hypervisor/include/vm.h hypervisor/include/percpu.h \
     hypervisor/arch/$(ARCH)/include/arch/vm.h
 	@mkdir -p $(BUILD_DIR)
@@ -1162,19 +1162,19 @@ $(BUILD_DIR)/host/board_dtb_qemu_test $(BUILD_DIR)/host/board_dtb_rk3588_test: \
 
 # and the RK3588 Service VM's: the hypervisor's devices are the board's.
 $(BUILD_DIR)/host/guest-ref-rk3588-vm0.dtb: CPP := cpp
-$(BUILD_DIR)/host/guest-ref-rk3588-vm0.dtb: GUEST_DTS := guest/rk3588.dts
-$(BUILD_DIR)/host/guest-ref-rk3588-vm0.dtb: guest/rk3588.dts
+$(BUILD_DIR)/host/guest-ref-rk3588-vm0.dtb: GUEST_DTS := guest/arm64/rk3588.dts
+$(BUILD_DIR)/host/guest-ref-rk3588-vm0.dtb: guest/arm64/rk3588.dts
 	$(call build_guest_dtb,$@,0)
 
 # Each board's VM1 of the SMMU build (BOARD_LINUX2_PT): its PCI bus and vITS.
 $(BUILD_DIR)/host/guest-ref-vm1-pt.dtb $(BUILD_DIR)/host/guest-ref-rk3588-vm1-pt.dtb: CPP := cpp
 $(BUILD_DIR)/host/guest-ref-vm1-pt.dtb $(BUILD_DIR)/host/guest-ref-rk3588-vm1-pt.dtb: \
     CFLAGS += -DCONFIG_ARM_SMMUV3=1
-$(BUILD_DIR)/host/guest-ref-rk3588-vm1-pt.dtb: GUEST_DTS := guest/rk3588.dts
-$(BUILD_DIR)/host/guest-ref-vm1-pt.dtb: GUEST_DTS := guest/qemu_virt.dts
-$(BUILD_DIR)/host/guest-ref-vm1-pt.dtb: guest/qemu_virt.dts
+$(BUILD_DIR)/host/guest-ref-rk3588-vm1-pt.dtb: GUEST_DTS := guest/arm64/rk3588.dts
+$(BUILD_DIR)/host/guest-ref-vm1-pt.dtb: GUEST_DTS := guest/arm64/qemu_virt.dts
+$(BUILD_DIR)/host/guest-ref-vm1-pt.dtb: guest/arm64/qemu_virt.dts
 	$(call build_guest_dtb,$@,1)
-$(BUILD_DIR)/host/guest-ref-rk3588-vm1-pt.dtb: guest/rk3588.dts
+$(BUILD_DIR)/host/guest-ref-rk3588-vm1-pt.dtb: guest/arm64/rk3588.dts
 	$(call build_guest_dtb,$@,1)
 
 $(BUILD_DIR)/host/qemu-virt-host.dtb: tests/host/qemu_virt_host.dts
@@ -1579,11 +1579,11 @@ host-test: $(BUILD_DIR)/host/pause_confirmation_test $(BUILD_DIR)/host/hook_cont
 	$(BUILD_DIR)/host/virtio_pci_test
 	$(MAKE) --no-print-directory dm-x86 DM_X86_CC=$(HOST_CC)    # needs static libc; build.sh rebuilds it
 	$(MAKE) --no-print-directory hyper-trace-x86 TRACE_X86_CC=$(HOST_CC)
-	sh tests/check_svm_output_test.sh
-	sh tests/check_perf_output_test.sh
-	sh tests/check_arch_boundary_rule_test.sh
-	python3 -B tests/check_s2perm_output_test.py
-	python3 -B tests/run_linux_soak.py --self-test
+	sh tests/checks/check_svm_output_test.sh
+	sh tests/checks/check_perf_output_test.sh
+	sh tests/checks/check_arch_boundary_rule_test.sh
+	python3 -B tests/checks/check_s2perm_output_test.py
+	python3 -B tests/integration/run_linux_soak.py --self-test
 
 TEST_BUILD_DIR := build/test-svm
 
@@ -1603,29 +1603,29 @@ test-svm-tee-clients-build:
 test-qemu: test-svm-build
 	LINUX_IMAGE= HYPERVISOR_ELF=$(TEST_BUILD_DIR)/hypervisor.elf \
 	SVM_BIN=$(TEST_BUILD_DIR)/svm/svm-basic.bin \
-	sh tests/run_svm_test.sh tests/svm/expect/basic.txt
+	sh tests/integration/run_svm_test.sh tests/svm/expect/basic.txt
 
 test-qemu-vtimer: test-svm-build
 	LINUX_IMAGE= HYPERVISOR_ELF=$(TEST_BUILD_DIR)/hypervisor.elf \
 	SVM_BIN=$(TEST_BUILD_DIR)/svm/svm-vtimer.bin SVM_FORBID=tests/svm/expect/vtimer-forbid.txt \
-	sh tests/run_svm_test.sh tests/svm/expect/vtimer.txt
+	sh tests/integration/run_svm_test.sh tests/svm/expect/vtimer.txt
 
 # random accesses to the vGIC's MMIO; the GIC still works afterwards.
 test-qemu-vgicfuzz: test-svm-build
 	LINUX_IMAGE= HYPERVISOR_ELF=$(TEST_BUILD_DIR)/hypervisor.elf \
 	SVM_BIN=$(TEST_BUILD_DIR)/svm/svm-vgicfuzz.bin SVM_FORBID=tests/svm/expect/vgicfuzz-forbid.txt \
-	sh tests/run_svm_test.sh tests/svm/expect/vgicfuzz.txt
+	sh tests/integration/run_svm_test.sh tests/svm/expect/vgicfuzz.txt
 
 # alone on its pCPU, the guest's wfi is not trapped.
 test-qemu-wfi: test-svm-build
 	LINUX_IMAGE= HYPERVISOR_ELF=$(TEST_BUILD_DIR)/hypervisor.elf \
 	SVM_BIN=$(TEST_BUILD_DIR)/svm/svm-wfi.bin \
-	sh tests/run_svm_test.sh tests/svm/expect/wfi.txt
+	sh tests/integration/run_svm_test.sh tests/svm/expect/wfi.txt
 
 test-qemu-traps: test-svm-build
 	LINUX_IMAGE= HYPERVISOR_ELF=$(TEST_BUILD_DIR)/hypervisor.elf \
 	SVM_BIN=$(TEST_BUILD_DIR)/svm/svm-traps.bin \
-	sh tests/run_svm_test.sh tests/svm/expect/traps.txt
+	sh tests/integration/run_svm_test.sh tests/svm/expect/traps.txt
 
 # Guest set/way ops become a clean of the whole VM: two cleans on set/way
 # ops (the second and third op are tracked), one on caches on.
@@ -1633,27 +1633,27 @@ test-qemu-setway: test-svm-build
 	LINUX_IMAGE= HYPERVISOR_ELF=$(TEST_BUILD_DIR)/hypervisor.elf \
 	SVM_BIN=$(TEST_BUILD_DIR)/svm/svm-setway.bin \
 	SVM_EXPECT_COUNT="$$(printf '2:vcpu0: set/way: cleaned [1-9][0-9]* KB to PoC\n1:vcpu0: caches on: cleaned [1-9][0-9]* KB to PoC')" \
-	sh tests/run_svm_test.sh tests/svm/expect/setway.txt
+	sh tests/integration/run_svm_test.sh tests/svm/expect/setway.txt
 
 # TERR traps the ERR* records only where FEAT_RAS exists; cortex-a72
 # has none, so this case runs on cortex-a76 (the later -cpu wins).
 test-qemu-regtrap: test-svm-build
 	LINUX_IMAGE= HYPERVISOR_ELF=$(TEST_BUILD_DIR)/hypervisor.elf \
 	SVM_BIN=$(TEST_BUILD_DIR)/svm/svm-regtrap.bin QEMU_EXTRA_ARGS="-cpu cortex-a76" \
-	sh tests/run_svm_test.sh tests/svm/expect/regtrap.txt
+	sh tests/integration/run_svm_test.sh tests/svm/expect/regtrap.txt
 
 # FEAT_MOPS needs HCRX_EL2.MSCEn at EL1/EL0; cortex-a72 has neither MOPS
 # nor HCRX, -cpu max has both.
 test-qemu-mops: test-svm-build
 	LINUX_IMAGE= HYPERVISOR_ELF=$(TEST_BUILD_DIR)/hypervisor.elf \
 	SVM_BIN=$(TEST_BUILD_DIR)/svm/svm-mops.bin QEMU_EXTRA_ARGS="-cpu max,sve=off,sme=off" \
-	sh tests/run_svm_test.sh tests/svm/expect/mops.txt
+	sh tests/integration/run_svm_test.sh tests/svm/expect/mops.txt
 
 # a trapped register of a feature the guest does not have UNDEFs at its EL1
 test-qemu-undef: test-svm-build
 	LINUX_IMAGE= HYPERVISOR_ELF=$(TEST_BUILD_DIR)/hypervisor.elf \
 	SVM_BIN=$(TEST_BUILD_DIR)/svm/svm-undef.bin SVM_FORBID=tests/svm/expect/undef-forbid.txt \
-	sh tests/run_svm_test.sh tests/svm/expect/undef.txt
+	sh tests/integration/run_svm_test.sh tests/svm/expect/undef.txt
 
 # The FEAT_FGT trap registers reset UNKNOWN and QEMU resets them to 0:
 # pCPU0 starts in a stub that sets them all ones (-cpu max has FEAT_FGT),
@@ -1664,19 +1664,19 @@ test-qemu-fgt: test-svm-build
 	LINUX_IMAGE= HYPERVISOR_ELF=$(TEST_BUILD_DIR)/hypervisor.elf \
 	SVM_BIN=$(TEST_BUILD_DIR)/svm/svm-traps.bin SVM_FORBID=tests/svm/expect/fgt-forbid.txt \
 	QEMU_EXTRA_ARGS="-cpu max,sve=off,sme=off -device loader,file=$(TEST_BUILD_DIR)/fgt_dirty.bin,addr=0x13ff00000,cpu-num=0" \
-	sh tests/run_svm_test.sh tests/svm/expect/fgt.txt
+	sh tests/integration/run_svm_test.sh tests/svm/expect/fgt.txt
 
 test-qemu-mmio-isv0: test-svm-build
 	LINUX_IMAGE= HYPERVISOR_ELF=$(TEST_BUILD_DIR)/hypervisor.elf \
 	SVM_BIN=$(TEST_BUILD_DIR)/svm/svm-mmio_isv0.bin \
-	sh tests/run_svm_test.sh tests/svm/expect/mmio_isv0.txt
+	sh tests/integration/run_svm_test.sh tests/svm/expect/mmio_isv0.txt
 
 # Guest Stage-1 MMU on, device access VA != IPA: prove the ISV=0 fetch path
 # with a real hardware MMU.
 test-qemu-mmio-isv0-mmu: test-svm-build
 	LINUX_IMAGE= HYPERVISOR_ELF=$(TEST_BUILD_DIR)/hypervisor.elf \
 	SVM_BIN=$(TEST_BUILD_DIR)/svm/svm-mmio_isv0_mmu.bin \
-	sh tests/run_svm_test.sh tests/svm/expect/mmio_isv0_mmu.txt
+	sh tests/integration/run_svm_test.sh tests/svm/expect/mmio_isv0_mmu.txt
 
 # VM1's SVM RAM is at PA 0xC0200000, a second RAM partition the fetch reads
 # through the EL2 window. Run the ISV=0 case as VM1 while VM0 only holds the
@@ -1685,18 +1685,18 @@ test-qemu-mmio-isv0-vm1: test-svm-dual-build
 	LINUX_IMAGE= HYPERVISOR_ELF=$(TEST_DUAL_BUILD_DIR)/hypervisor.elf \
 	SVM_BIN=$(TEST_DUAL_BUILD_DIR)/svm/svm-mmio_isv0_hold.bin \
 	SVM_BIN2=$(TEST_DUAL_BUILD_DIR)/svm/svm-mmio_isv0.bin \
-	sh tests/run_svm_test.sh tests/svm/expect/mmio_isv0_vm1.txt
+	sh tests/integration/run_svm_test.sh tests/svm/expect/mmio_isv0_vm1.txt
 
 # the OP-TEE mediator in front of the firmware's smc (optee_med.c).
 test-qemu-tee: test-svm-build
 	LINUX_IMAGE= HYPERVISOR_ELF=$(TEST_BUILD_DIR)/hypervisor.elf \
 	SVM_BIN=$(TEST_BUILD_DIR)/svm/svm-tee.bin SVM_FORBID=tests/svm/expect/tee-forbid.txt \
-	sh tests/run_svm_test.sh tests/svm/expect/tee.txt
+	sh tests/integration/run_svm_test.sh tests/svm/expect/tee.txt
 
 test-qemu-psci: test-svm-build
 	LINUX_IMAGE= HYPERVISOR_ELF=$(TEST_BUILD_DIR)/hypervisor.elf \
 	SVM_BIN=$(TEST_BUILD_DIR)/svm/svm-psci.bin SVM_FORBID=tests/svm/expect/psci-forbid.txt \
-	sh tests/run_svm_test.sh tests/svm/expect/psci.txt
+	sh tests/integration/run_svm_test.sh tests/svm/expect/psci.txt
 
 # the last VM to power off powers the platform off -- VM0 first,
 # then VM1, then QEMU exits by itself.
@@ -1705,7 +1705,7 @@ test-qemu-sysoff: test-svm-dual-build
 	SVM_BIN=$(TEST_DUAL_BUILD_DIR)/svm/svm-sysoff.bin \
 	SVM_BIN2=$(TEST_DUAL_BUILD_DIR)/svm/svm-sysoff_peer.bin \
 	SVM_FORBID=tests/svm/expect/sysoff-forbid.txt SVM_EXPECT_EXIT=1 \
-	sh tests/run_svm_test.sh tests/svm/expect/sysoff.txt
+	sh tests/integration/run_svm_test.sh tests/svm/expect/sysoff.txt
 
 # VM1 real-time with the PMU passed through (pmu.c); cortex-a76 has
 # PMUv3p1, so HPMD is set too.
@@ -1716,13 +1716,13 @@ test-qemu-pmu:
 	LINUX_IMAGE= HYPERVISOR_ELF=$(TEST_PMU_BUILD_DIR)/hypervisor.elf \
 	SVM_BIN=$(TEST_PMU_BUILD_DIR)/svm/svm-basic.bin \
 	SVM_BIN2=$(TEST_PMU_BUILD_DIR)/svm/svm-pmu.bin QEMU_EXTRA_ARGS="-cpu cortex-a76" \
-	sh tests/run_svm_test.sh tests/svm/expect/pmu.txt
+	sh tests/integration/run_svm_test.sh tests/svm/expect/pmu.txt
 
 test-qemu-dual: test-svm-dual-build
 	LINUX_IMAGE= HYPERVISOR_ELF=$(TEST_DUAL_BUILD_DIR)/hypervisor.elf \
 	SVM_BIN=$(TEST_DUAL_BUILD_DIR)/svm/svm-basic.bin \
 	SVM_BIN2=$(TEST_DUAL_BUILD_DIR)/svm/svm-vm1.bin \
-	sh tests/run_svm_test.sh tests/svm/expect/dual.txt
+	sh tests/integration/run_svm_test.sh tests/svm/expect/dual.txt
 
 # Like vSPI, the shell scenario writes QEMU serial stdin; it reuses the
 # dual-SVM build because the EL2 shell needs NR_VMS=2 but no guest OS.
@@ -1730,7 +1730,7 @@ test-qemu-shell: test-svm-dual-build
 	HYPERVISOR_ELF=$(TEST_DUAL_BUILD_DIR)/hypervisor.elf \
 	SVM_BIN=$(TEST_DUAL_BUILD_DIR)/svm/svm-basic.bin \
 	SVM_BIN2=$(TEST_DUAL_BUILD_DIR)/svm/svm-vm1.bin \
-	SVM_BIN_OFF=$(TEST_DUAL_BUILD_DIR)/svm/svm-sysoff.bin sh tests/run_shell_test.sh
+	SVM_BIN_OFF=$(TEST_DUAL_BUILD_DIR)/svm/svm-sysoff.bin sh tests/integration/run_shell_test.sh
 
 # the hypercall ABI end to end. ONE binary for both VMs -- the guest
 # finds its own vmid from HC_VM_QUERY, so the Service branch and the refused
@@ -1739,7 +1739,7 @@ test-qemu-hcall: test-svm-dual-build
 	HYPERVISOR_ELF=$(TEST_DUAL_BUILD_DIR)/hypervisor.elf \
 	SVM_BIN=$(TEST_DUAL_BUILD_DIR)/svm/svm-hcall.bin \
 	SVM_BIN2=$(TEST_DUAL_BUILD_DIR)/svm/svm-hcall.bin \
-	sh tests/run_svm_test.sh tests/svm/expect/hcall.txt
+	sh tests/integration/run_svm_test.sh tests/svm/expect/hcall.txt
 
 # the Service VM throttles VM1's interrupt injection; VM1 counts
 # a storm with and without it. One binary for both VMs, as hcall.
@@ -1747,7 +1747,7 @@ test-qemu-throttle: test-svm-dual-build
 	LINUX_IMAGE= HYPERVISOR_ELF=$(TEST_DUAL_BUILD_DIR)/hypervisor.elf \
 	SVM_BIN=$(TEST_DUAL_BUILD_DIR)/svm/svm-throttle.bin \
 	SVM_BIN2=$(TEST_DUAL_BUILD_DIR)/svm/svm-throttle.bin \
-	sh tests/run_svm_test.sh tests/svm/expect/throttle.txt
+	sh tests/integration/run_svm_test.sh tests/svm/expect/throttle.txt
 
 # the Service VM registers pCPU0's trace and log buffers and reads
 # them back; VM1 is refused. One binary for both VMs, as hcall.
@@ -1755,7 +1755,7 @@ test-qemu-sbuf: test-svm-dual-build
 	LINUX_IMAGE= HYPERVISOR_ELF=$(TEST_DUAL_BUILD_DIR)/hypervisor.elf \
 	SVM_BIN=$(TEST_DUAL_BUILD_DIR)/svm/svm-sbuf.bin \
 	SVM_BIN2=$(TEST_DUAL_BUILD_DIR)/svm/svm-sbuf.bin \
-	sh tests/run_svm_test.sh tests/svm/expect/sbuf.txt
+	sh tests/integration/run_svm_test.sh tests/svm/expect/sbuf.txt
 
 # ADR-0037: the Service VM resets and restarts a running guest; the
 # guest's own SYSTEM_RESET reaches it as a lifeline event. The xvm2 variant
@@ -1764,38 +1764,38 @@ test-qemu-lifecycle: test-svm-dual-build
 	HYPERVISOR_ELF=$(TEST_DUAL_BUILD_DIR)/hypervisor.elf \
 	SVM_BIN=$(TEST_DUAL_BUILD_DIR)/svm/svm-lifecycle.bin \
 	SVM_BIN2=$(TEST_DUAL_BUILD_DIR)/svm/svm-lifecycle.bin \
-	sh tests/run_svm_test.sh tests/svm/expect/lifecycle.txt
+	sh tests/integration/run_svm_test.sh tests/svm/expect/lifecycle.txt
 
 test-qemu-lifecycle-xvm2:
 	$(MAKE) BUILD_DIR=$(PAUSE_CONFIRM_XVM2_BUILD_DIR) HV_GUEST=svm_xvm2 all svm
 	LINUX_IMAGE= HYPERVISOR_ELF=$(PAUSE_CONFIRM_XVM2_BUILD_DIR)/hypervisor.elf \
 	SVM_BIN=$(PAUSE_CONFIRM_XVM2_BUILD_DIR)/svm/svm-lifecycle.bin \
 	SVM_BIN2=$(PAUSE_CONFIRM_XVM2_BUILD_DIR)/svm/svm-lifecycle.bin \
-	sh tests/run_svm_test.sh tests/svm/expect/lifecycle.txt
+	sh tests/integration/run_svm_test.sh tests/svm/expect/lifecycle.txt
 
 # the Service VM sees every VM's io_req page; a guest is refused.
 test-qemu-ioreq: test-svm-dual-build
 	HYPERVISOR_ELF=$(TEST_DUAL_BUILD_DIR)/hypervisor.elf \
 	SVM_BIN=$(TEST_DUAL_BUILD_DIR)/svm/svm-ioreq.bin \
 	SVM_BIN2=$(TEST_DUAL_BUILD_DIR)/svm/svm-ioreq.bin \
-	sh tests/run_svm_test.sh tests/svm/expect/ioreq.txt
+	sh tests/integration/run_svm_test.sh tests/svm/expect/ioreq.txt
 
 # VM1's unregistered MMIO is forwarded to VM0, which completes it.
 test-qemu-mmio-fwd: test-svm-dual-build
 	HYPERVISOR_ELF=$(TEST_DUAL_BUILD_DIR)/hypervisor.elf \
 	SVM_BIN=$(TEST_DUAL_BUILD_DIR)/svm/svm-mmio_fwd.bin \
 	SVM_BIN2=$(TEST_DUAL_BUILD_DIR)/svm/svm-mmio_fwd.bin \
-	sh tests/run_svm_test.sh tests/svm/expect/mmio_fwd.txt
+	sh tests/integration/run_svm_test.sh tests/svm/expect/mmio_fwd.txt
 
 # external QMP progress oracle. The target's counter must freeze
 # while the Service keeps advancing -- a whole-machine stop is not a pass.
 test-qemu-pause-confirm: test-svm-dual-build
-	python3 -B tests/run_pause_confirm.py --self-test
+	python3 -B tests/integration/run_pause_confirm.py --self-test
 	HYPERVISOR_ELF=$(TEST_DUAL_BUILD_DIR)/hypervisor.elf \
 	SVM_BIN=$(TEST_DUAL_BUILD_DIR)/svm/svm-pause_confirm.bin \
 	SVM_BIN2=$(TEST_DUAL_BUILD_DIR)/svm/svm-pause_confirm.bin \
 	PAUSE_CONFIRM_LOG_DIR=build/pause-confirm-logs/dual \
-	python3 -B tests/run_pause_confirm.py
+	python3 -B tests/integration/run_pause_confirm.py
 
 # Same oracle on the 2x2-on-2 profile: both VMs share pCPU0/1, so the target
 # freezing while the Service advances also covers the shared safe point.
@@ -1806,7 +1806,7 @@ test-qemu-pause-confirm-xvm2:
 	SVM_BIN=$(PAUSE_CONFIRM_XVM2_BUILD_DIR)/svm/svm-pause_confirm.bin \
 	SVM_BIN2=$(PAUSE_CONFIRM_XVM2_BUILD_DIR)/svm/svm-pause_confirm.bin \
 	PAUSE_CONFIRM_LOG_DIR=build/pause-confirm-logs/xvm2 \
-	python3 -B tests/run_pause_confirm.py
+	python3 -B tests/integration/run_pause_confirm.py
 
 # Same hcall scenario on the shared-core profile: pause/resume, reject and
 # repeat paths with both VMs time-sharing pCPU0/1.
@@ -1815,7 +1815,7 @@ test-qemu-hcall-xvm2:
 	LINUX_IMAGE= HYPERVISOR_ELF=$(PAUSE_CONFIRM_XVM2_BUILD_DIR)/hypervisor.elf \
 	SVM_BIN=$(PAUSE_CONFIRM_XVM2_BUILD_DIR)/svm/svm-hcall.bin \
 	SVM_BIN2=$(PAUSE_CONFIRM_XVM2_BUILD_DIR)/svm/svm-hcall.bin \
-	sh tests/run_svm_test.sh tests/svm/expect/hcall.txt
+	sh tests/integration/run_svm_test.sh tests/svm/expect/hcall.txt
 
 # Pause scenario 3: two Service vCPUs (CPU_ON) plus pause/resume/reject
 # on the shared-core profile. The deterministic CPU_ON/pause interleavings
@@ -1827,7 +1827,7 @@ test-qemu-pause-smp:
 	    LINUX_IMAGE= HYPERVISOR_ELF=$(PAUSE_CONFIRM_XVM2_BUILD_DIR)/hypervisor.elf \
 	    SVM_BIN=$(PAUSE_CONFIRM_XVM2_BUILD_DIR)/svm/svm-pause_smp.bin \
 	    SVM_BIN2=$(PAUSE_CONFIRM_XVM2_BUILD_DIR)/svm/svm-pause_smp.bin \
-	    sh tests/run_svm_test.sh tests/svm/expect/pause_smp.txt; \
+	    sh tests/integration/run_svm_test.sh tests/svm/expect/pause_smp.txt; \
 	done
 
 # Pause scenario 2: timer/block/wake target on the shared-core profile.
@@ -1838,7 +1838,7 @@ test-qemu-pause-timer:
 	SVM_BIN=$(PAUSE_CONFIRM_XVM2_BUILD_DIR)/svm/svm-pause_timer.bin \
 	SVM_BIN2=$(PAUSE_CONFIRM_XVM2_BUILD_DIR)/svm/svm-pause_timer.bin \
 	PAUSE_CONFIRM_LOG_DIR=build/pause-confirm-logs/timer \
-	python3 -B tests/run_pause_confirm.py
+	python3 -B tests/integration/run_pause_confirm.py
 
 # Pause scenario 2: two target vCPUs (the target CPU_ONs its secondary);
 # BOTH counters must freeze during HOLD on the shared-core profile.
@@ -1849,7 +1849,7 @@ test-qemu-pause-dual:
 	HYPERVISOR_ELF=$(PAUSE_CONFIRM_XVM2_BUILD_DIR)/hypervisor.elf \
 	SVM_BIN=$(PAUSE_CONFIRM_XVM2_BUILD_DIR)/svm/svm-pause_dual.bin \
 	SVM_BIN2=$(PAUSE_CONFIRM_XVM2_BUILD_DIR)/svm/svm-pause_dual.bin \
-	python3 -B tests/run_pause_confirm.py
+	python3 -B tests/integration/run_pause_confirm.py
 
 # Pause controlled red: a rejected PAUSE must make the oracle fail.
 test-qemu-pause-fault:
@@ -1860,7 +1860,7 @@ test-qemu-pause-fault:
 	    SVM_BIN2=$(PAUSE_CONFIRM_XVM2_BUILD_DIR)/svm/svm-pause_fault.bin \
 	    PAUSE_CONFIRM_ROUNDS=1 \
 	    PAUSE_CONFIRM_LOG_DIR=build/pause-confirm-logs/fault \
-	    python3 -B tests/run_pause_confirm.py; then \
+	    python3 -B tests/integration/run_pause_confirm.py; then \
 	    echo "FAIL: oracle passed a rejected PAUSE"; exit 1; \
 	else \
 	    echo "PASS: rejected PAUSE failed the oracle"; \
@@ -1876,7 +1876,7 @@ test-qemu-s2fault:
 	LINUX_IMAGE= HYPERVISOR_ELF=$(S2FAULT_BUILD_DIR)/hypervisor.elf \
 	SVM_BIN=$(S2FAULT_BUILD_DIR)/svm/svm-s2fault.bin \
 	SVM_BIN2=$(S2FAULT_BUILD_DIR)/svm/svm-survivor.bin \
-	sh tests/run_svm_test.sh tests/svm/expect/s2fault.txt
+	sh tests/integration/run_svm_test.sh tests/svm/expect/s2fault.txt
 
 # a guest SError parks its vCPU, not the pCPU. Same shared-pCPU0
 # layout as s2fault; the svm_serror profile adds the EL2 SError hook.
@@ -1887,7 +1887,7 @@ test-qemu-serror:
 	SVM_BIN=$(SERROR_BUILD_DIR)/svm/svm-serror.bin \
 	SVM_BIN2=$(SERROR_BUILD_DIR)/svm/svm-survivor.bin \
 	SVM_FORBID=tests/svm/expect/serror-forbid.txt \
-	sh tests/run_svm_test.sh tests/svm/expect/serror.txt
+	sh tests/integration/run_svm_test.sh tests/svm/expect/serror.txt
 
 # the release build (no CONFIG_DEBUG_UART). VM0 drives the physical
 # PL011 and takes its passed-through SPI; not one hypervisor line may appear.
@@ -1898,7 +1898,7 @@ test-qemu-release:
 	LINUX_IMAGE= HYPERVISOR_ELF=$(RELEASE_BUILD_DIR)/hypervisor.elf \
 	SVM_BIN=$(RELEASE_BUILD_DIR)/svm/svm-release.bin \
 	SVM_FORBID=tests/svm/expect/release-forbid.txt \
-	sh tests/run_svm_test.sh tests/svm/expect/release.txt
+	sh tests/integration/run_svm_test.sh tests/svm/expect/release.txt
 
 # VM1 drives an edu device behind the SMMUv3: a DMA inside its
 # domain arrives, one aimed at its own backing PA is blocked and reported;
@@ -1926,14 +1926,14 @@ test-qemu-smmu:
 	SVM_BIN2=$(SMMU_BUILD_DIR)/svm/svm-smmu.bin \
 	QEMU_EXTRA_ARGS="-global arm-smmuv3.stage=2 $(SMMU_QEMU_ARGS)" SVM_FORBID=tests/svm/expect/smmu-forbid.txt \
 	SVM_TEST_TIMEOUT=30 \
-	sh tests/run_svm_test.sh tests/svm/expect/smmu.txt
+	sh tests/integration/run_svm_test.sh tests/svm/expect/smmu.txt
 	@echo "an SMMUv3 with stage 1 only: refused, VM1 is not started"
 	LINUX_IMAGE= HYPERVISOR_ELF=$(SMMU_BUILD_DIR)/hypervisor.elf \
 	SVM_BIN=$(SMMU_BUILD_DIR)/svm/svm-smmu_unassigned.bin \
 	SVM_BIN2=$(SMMU_BUILD_DIR)/svm/svm-smmu.bin \
 	QEMU_EXTRA_ARGS="$(SMMU_S1_MACHINE) $(SMMU_QEMU_ARGS)" \
 	SVM_FORBID=tests/svm/expect/smmu-refused-forbid.txt \
-	sh tests/run_svm_test.sh tests/svm/expect/smmu-refused.txt
+	sh tests/integration/run_svm_test.sh tests/svm/expect/smmu-refused.txt
 	@echo "VM1's edu behind a PCIe root port, numbered and windowed by the hypervisor"
 	$(MAKE) BUILD_DIR=$(SMMU_BUILD_DIR)-bridge HV_GUEST=svm_smmu SMMU_BRIDGE=1 all svm
 	LINUX_IMAGE= HYPERVISOR_ELF=$(SMMU_BUILD_DIR)-bridge/hypervisor.elf \
@@ -1941,7 +1941,7 @@ test-qemu-smmu:
 	SVM_BIN2=$(SMMU_BUILD_DIR)-bridge/svm/svm-smmu.bin \
 	QEMU_EXTRA_ARGS="-global arm-smmuv3.stage=2 $(SMMU_BRIDGE_QEMU_ARGS)" SVM_FORBID=tests/svm/expect/smmu-forbid.txt \
 	SVM_TEST_TIMEOUT=30 \
-	sh tests/run_svm_test.sh tests/svm/expect/smmu-bridge.txt
+	sh tests/integration/run_svm_test.sh tests/svm/expect/smmu-bridge.txt
 
 # Firmware-reserved memory: the svm_carveout profile declares VM1's
 # RAM firmware's. VM1's Stage-2 build is refused and VM1 left OFF -- its
@@ -1953,7 +1953,7 @@ test-qemu-carveout:
 	SVM_BIN=$(CARVEOUT_BUILD_DIR)/svm/svm-basic.bin \
 	SVM_BIN2=$(CARVEOUT_BUILD_DIR)/svm/svm-vm1.bin \
 	SVM_FORBID=tests/svm/expect/carveout-forbid.txt \
-	sh tests/run_svm_test.sh tests/svm/expect/carveout.txt
+	sh tests/integration/run_svm_test.sh tests/svm/expect/carveout.txt
 
 # EL2's W^X and its unmapped guest RAM. Each boot runs the AT
 # checks, then one access that must kill EL2: independent boots, as s2bounds.
@@ -1975,7 +1975,7 @@ test-qemu-wx:
 	    LINUX_IMAGE= HYPERVISOR_ELF=$(WX_BUILD_DIR)/hypervisor.elf \
 	    SVM_BIN=$(WX_BUILD_DIR)/svm/svm-wx-$$probe.bin \
 	    SVM_FORBID=tests/svm/expect/wx-forbid.txt \
-	    sh tests/run_svm_test.sh tests/svm/expect/wx-$$probe.txt; \
+	    sh tests/integration/run_svm_test.sh tests/svm/expect/wx-$$probe.txt; \
 	done
 
 # FEAT_S2FWB: the same guest on -cpu max (FWB: the Stage-2 forces
@@ -1986,11 +1986,11 @@ test-qemu-fwb:
 	$(MAKE) BUILD_DIR=$(FWB_BUILD_DIR) HV_GUEST=svm_fwb all $(FWB_BUILD_DIR)/svm/svm-fwb.bin
 	QEMU_EXTRA_ARGS="-cpu max,sve=off,sme=off" LINUX_IMAGE= HYPERVISOR_ELF=$(FWB_BUILD_DIR)/hypervisor.elf \
 	SVM_BIN=$(FWB_BUILD_DIR)/svm/svm-fwb.bin \
-	sh tests/run_svm_test.sh tests/svm/expect/fwb.txt
+	sh tests/integration/run_svm_test.sh tests/svm/expect/fwb.txt
 	LINUX_IMAGE= HYPERVISOR_ELF=$(FWB_BUILD_DIR)/hypervisor.elf \
 	SVM_BIN=$(FWB_BUILD_DIR)/svm/svm-fwb.bin \
 	SVM_FORBID=tests/svm/expect/fwb-off-forbid.txt \
-	sh tests/run_svm_test.sh tests/svm/expect/fwb-off.txt
+	sh tests/integration/run_svm_test.sh tests/svm/expect/fwb-off.txt
 
 # independent boots, not several fatal accesses in one guest. Probe 3
 # reads its own device window, then the peer VM's.
@@ -2010,7 +2010,7 @@ test-qemu-s2bounds:
 	    SVM_BIN=$(S2BOUNDS_BUILD_DIR)/svm/svm-s2bounds-$$probe.bin \
 	    SVM_BIN2=$(S2BOUNDS_BUILD_DIR)/svm/svm-survivor.bin \
 	    SVM_FORBID=tests/svm/expect/s2bounds-forbid.txt \
-	    sh tests/run_svm_test.sh tests/svm/expect/s2bounds-$$probe.txt; \
+	    sh tests/integration/run_svm_test.sh tests/svm/expect/s2bounds-$$probe.txt; \
 	done
 
 # VM1 reads and writes QEMU virt's PL061, a device window of its
@@ -2023,7 +2023,7 @@ test-qemu-mmio-pt:
 	SVM_BIN=$(S2BOUNDS_BUILD_DIR)/svm/svm-s2bounds-4.bin \
 	SVM_BIN2=$(S2BOUNDS_BUILD_DIR)/svm/svm-mmio_pt.bin \
 	SVM_FORBID=tests/svm/expect/s2bounds-forbid.txt \
-	sh tests/run_svm_test.sh tests/svm/expect/mmio_pt.txt
+	sh tests/integration/run_svm_test.sh tests/svm/expect/mmio_pt.txt
 
 # Code outside hypervisor/arch/ may reach the architecture only via *_arch_*
 # hooks and <arch/xxx.h> (ADR-0015); zero tolerance, no allowlist.
@@ -2121,22 +2121,22 @@ test-x86: $(X86_GUESTS)
 	        BUILD_DIR=$(X86_SVM_BUILD_DIR) all
 	$(X86_CROSS_COMPILE)objcopy -O elf32-i386 $(X86_SVM_BUILD_DIR)/hypervisor.elf $(X86_SVM_BUILD_DIR)/hypervisor32.elf
 	X86_GUEST_LOADERS="$(X86_SVM_BUILD_DIR)/guest/basic.bin@0x1000000 $(X86_SVM_BUILD_DIR)/guest/basic.bin@0x40200000" \
-	$(X86_VMX_RUN) sh tests/run_x86_test.sh $(X86_SVM_BUILD_DIR)/hypervisor32.elf \
+	$(X86_VMX_RUN) sh tests/integration/run_x86_test.sh $(X86_SVM_BUILD_DIR)/hypervisor32.elf \
 	    tests/x86/expect/boot.txt tests/x86/expect/vmx.txt
 	X86_GUEST_LOADERS="$(X86_SVM_BUILD_DIR)/guest/uart0.bin@0x1000000 $(X86_SVM_BUILD_DIR)/guest/uart1.bin@0x40200000" \
-	X86_TEST_INPUT=x $(X86_VMX_RUN) sh tests/run_x86_test.sh $(X86_SVM_BUILD_DIR)/hypervisor32.elf \
+	X86_TEST_INPUT=x $(X86_VMX_RUN) sh tests/integration/run_x86_test.sh $(X86_SVM_BUILD_DIR)/hypervisor32.elf \
 	    tests/x86/expect/vmx-uart.txt
 	X86_GUEST_LOADERS="$(X86_SVM_BUILD_DIR)/guest/mmio.bin@0x1000000 $(X86_SVM_BUILD_DIR)/guest/mmio1.bin@0x40200000" \
-	$(X86_VMX_RUN) sh tests/run_x86_test.sh $(X86_SVM_BUILD_DIR)/hypervisor32.elf \
+	$(X86_VMX_RUN) sh tests/integration/run_x86_test.sh $(X86_SVM_BUILD_DIR)/hypervisor32.elf \
 	    tests/x86/expect/vmx-mmio.txt
 	X86_GUEST_LOADERS="$(X86_SVM_BUILD_DIR)/guest/npt0.bin@0x1000000 $(X86_SVM_BUILD_DIR)/guest/npt1.bin@0x40200000" \
-	$(X86_VMX_RUN) sh tests/run_x86_test.sh $(X86_SVM_BUILD_DIR)/hypervisor32.elf \
+	$(X86_VMX_RUN) sh tests/integration/run_x86_test.sh $(X86_SVM_BUILD_DIR)/hypervisor32.elf \
 	    tests/x86/expect/vmx-npt.txt
 	X86_GUEST_LOADERS="$(X86_SVM_BUILD_DIR)/guest/irq.bin@0x1000000 $(X86_SVM_BUILD_DIR)/guest/irq1.bin@0x40200000" \
-	$(X86_VMX_RUN) sh tests/run_x86_test.sh $(X86_SVM_BUILD_DIR)/hypervisor32.elf \
+	$(X86_VMX_RUN) sh tests/integration/run_x86_test.sh $(X86_SVM_BUILD_DIR)/hypervisor32.elf \
 	    tests/x86/expect/vmx-irq.txt
 	X86_GUEST_LOADERS="$(X86_SVM_BUILD_DIR)/guest/lifecycle.bin@0x1000000 $(X86_SVM_BUILD_DIR)/guest/basic.bin@0x40200000" \
-	$(X86_VMX_RUN) sh tests/run_x86_test.sh $(X86_SVM_BUILD_DIR)/hypervisor32.elf \
+	$(X86_VMX_RUN) sh tests/integration/run_x86_test.sh $(X86_SVM_BUILD_DIR)/hypervisor32.elf \
 	    tests/x86/expect/vmx-lifecycle.txt
 	$(MAKE) ARCH=x86 CROSS_COMPILE=$(X86_CROSS_COMPILE) HV_GUEST=svm_x86_pt \
 	        CONFIG=hypervisor/arch/x86/configs/qemu_pc_defconfig \
@@ -2144,17 +2144,17 @@ test-x86: $(X86_GUESTS)
 	$(X86_CROSS_COMPILE)objcopy -O elf32-i386 $(X86_VTD_BUILD_DIR)/hypervisor.elf $(X86_VTD_BUILD_DIR)/hypervisor32.elf
 	X86_GUEST_LOADERS="$(X86_SVM_BUILD_DIR)/guest/pt0.bin@0x1000000 $(X86_SVM_BUILD_DIR)/guest/pt1.bin@0x40200000" \
 	X86_TEST_MACHINE=q35,kernel-irqchip=split X86_TEST_DEVICES="$(X86_VTD_DEVICES)" X86_TEST_SECS=20 \
-	$(X86_VMX_RUN) sh tests/run_x86_test.sh $(X86_VTD_BUILD_DIR)/hypervisor32.elf \
+	$(X86_VMX_RUN) sh tests/integration/run_x86_test.sh $(X86_VTD_BUILD_DIR)/hypervisor32.elf \
 	    tests/x86/expect/vmx-pt.txt
 	X86_GUEST_LOADERS="$(X86_SVM_BUILD_DIR)/guest/basic.bin@0x1000000 $(X86_SVM_BUILD_DIR)/guest/basic.bin@0x40200000" \
-	$(X86_VMX_RUN) sh tests/run_x86_test.sh $(X86_VTD_BUILD_DIR)/hypervisor32.elf \
+	$(X86_VMX_RUN) sh tests/integration/run_x86_test.sh $(X86_VTD_BUILD_DIR)/hypervisor32.elf \
 	    tests/x86/expect/vmx-pt-absent.txt
 	$(X86_WX_BUILD)
 	X86_GUEST_LOADERS="$(X86_SVM_BUILD_DIR)/guest/basic.bin@0x1000000 $(X86_SVM_BUILD_DIR)/guest/basic.bin@0x40200000" \
-	$(X86_VMX_RUN) sh tests/run_x86_test.sh $(X86_WX_BUILD_DIR)/hypervisor32.elf tests/x86/expect/wx.txt
+	$(X86_VMX_RUN) sh tests/integration/run_x86_test.sh $(X86_WX_BUILD_DIR)/hypervisor32.elf tests/x86/expect/wx.txt
 	X86_GUEST_LOADERS="$(X86_SVM_BUILD_DIR)/guest/sysoff.bin@0x1000000 $(X86_SVM_BUILD_DIR)/guest/sysoff.bin@0x40200000" \
 	X86_TEST_MACHINE=q35 X86_TEST_EXPECT_EXIT=1 \
-	$(X86_VMX_RUN) sh tests/run_x86_test.sh $(X86_SVM_BUILD_DIR)/hypervisor32.elf tests/x86/expect/sysoff.txt
+	$(X86_VMX_RUN) sh tests/integration/run_x86_test.sh $(X86_SVM_BUILD_DIR)/hypervisor32.elf tests/x86/expect/sysoff.txt
 else
 test-x86: $(X86_GUESTS)
 	$(MAKE) ARCH=x86 CROSS_COMPILE=$(X86_CROSS_COMPILE) HV_GUEST=svm_x86 \
@@ -2162,32 +2162,32 @@ test-x86: $(X86_GUESTS)
 	        BUILD_DIR=$(X86_SVM_BUILD_DIR) all
 	$(X86_CROSS_COMPILE)objcopy -O elf32-i386 $(X86_SVM_BUILD_DIR)/hypervisor.elf $(X86_SVM_BUILD_DIR)/hypervisor32.elf
 	X86_GUEST_LOADERS="$(X86_SVM_BUILD_DIR)/guest/basic.bin@0x1000000 $(X86_SVM_BUILD_DIR)/guest/basic.bin@0x40200000" \
-	sh tests/run_x86_test.sh $(X86_SVM_BUILD_DIR)/hypervisor32.elf \
+	sh tests/integration/run_x86_test.sh $(X86_SVM_BUILD_DIR)/hypervisor32.elf \
 	    tests/x86/expect/boot.txt tests/x86/expect/svm.txt
 	# No PIT (port 0x61 floats) and no CPUID 15h (qemu64): calibration
 	# says so and halts, instead of hanging or timing with a bogus rate.
 	X86_GUEST_LOADERS="$(X86_SVM_BUILD_DIR)/guest/basic.bin@0x1000000 $(X86_SVM_BUILD_DIR)/guest/basic.bin@0x40200000" \
 	X86_TEST_MACHINE=pc,pit=off X86_TEST_SECS=5 \
-	sh tests/run_x86_test.sh $(X86_SVM_BUILD_DIR)/hypervisor32.elf tests/x86/expect/nopit.txt
+	sh tests/integration/run_x86_test.sh $(X86_SVM_BUILD_DIR)/hypervisor32.elf tests/x86/expect/nopit.txt
 	# -m 512M: RAM ends below VM1's at 0x40200000. The memory map check
 	# names that range and halts before the hypervisor writes any fixed
 	# address (no guest images: QEMU could not load them there).
 	X86_TEST_MEM=512M X86_TEST_SECS=5 \
-	sh tests/run_x86_test.sh $(X86_SVM_BUILD_DIR)/hypervisor32.elf tests/x86/expect/mmap-small.txt
+	sh tests/integration/run_x86_test.sh $(X86_SVM_BUILD_DIR)/hypervisor32.elf tests/x86/expect/mmap-small.txt
 	X86_GUEST_LOADERS="$(X86_SVM_BUILD_DIR)/guest/lifecycle.bin@0x1000000 $(X86_SVM_BUILD_DIR)/guest/basic.bin@0x40200000" \
-	sh tests/run_x86_test.sh $(X86_SVM_BUILD_DIR)/hypervisor32.elf \
+	sh tests/integration/run_x86_test.sh $(X86_SVM_BUILD_DIR)/hypervisor32.elf \
 	    tests/x86/expect/lifecycle.txt
 	X86_GUEST_LOADERS="$(X86_SVM_BUILD_DIR)/guest/npt0.bin@0x1000000 $(X86_SVM_BUILD_DIR)/guest/npt1.bin@0x40200000" \
-	sh tests/run_x86_test.sh $(X86_SVM_BUILD_DIR)/hypervisor32.elf \
+	sh tests/integration/run_x86_test.sh $(X86_SVM_BUILD_DIR)/hypervisor32.elf \
 	    tests/x86/expect/npt.txt
 	X86_GUEST_LOADERS="$(X86_SVM_BUILD_DIR)/guest/uart0.bin@0x1000000 $(X86_SVM_BUILD_DIR)/guest/uart1.bin@0x40200000" \
-	X86_TEST_INPUT=x sh tests/run_x86_test.sh $(X86_SVM_BUILD_DIR)/hypervisor32.elf \
+	X86_TEST_INPUT=x sh tests/integration/run_x86_test.sh $(X86_SVM_BUILD_DIR)/hypervisor32.elf \
 	    tests/x86/expect/uart.txt
 	X86_GUEST_LOADERS="$(X86_SVM_BUILD_DIR)/guest/mmio.bin@0x1000000 $(X86_SVM_BUILD_DIR)/guest/mmio1.bin@0x40200000" \
-	sh tests/run_x86_test.sh $(X86_SVM_BUILD_DIR)/hypervisor32.elf \
+	sh tests/integration/run_x86_test.sh $(X86_SVM_BUILD_DIR)/hypervisor32.elf \
 	    tests/x86/expect/mmio.txt
 	X86_GUEST_LOADERS="$(X86_SVM_BUILD_DIR)/guest/irq.bin@0x1000000 $(X86_SVM_BUILD_DIR)/guest/irq1.bin@0x40200000" \
-	sh tests/run_x86_test.sh $(X86_SVM_BUILD_DIR)/hypervisor32.elf \
+	sh tests/integration/run_x86_test.sh $(X86_SVM_BUILD_DIR)/hypervisor32.elf \
 	    tests/x86/expect/irq.txt
 	$(MAKE) ARCH=x86 CROSS_COMPILE=$(X86_CROSS_COMPILE) HV_GUEST=svm_x86_pt \
 	        CONFIG=hypervisor/arch/x86/configs/qemu_pc_defconfig \
@@ -2195,17 +2195,17 @@ test-x86: $(X86_GUESTS)
 	$(X86_CROSS_COMPILE)objcopy -O elf32-i386 $(X86_PT_BUILD_DIR)/hypervisor.elf $(X86_PT_BUILD_DIR)/hypervisor32.elf
 	X86_GUEST_LOADERS="$(X86_SVM_BUILD_DIR)/guest/pt0.bin@0x1000000 $(X86_SVM_BUILD_DIR)/guest/pt1.bin@0x40200000" \
 	X86_TEST_MACHINE=q35 X86_TEST_DEVICES="$(X86_PT_DEVICES)" X86_TEST_SECS=20 \
-	sh tests/run_x86_test.sh $(X86_PT_BUILD_DIR)/hypervisor32.elf \
+	sh tests/integration/run_x86_test.sh $(X86_PT_BUILD_DIR)/hypervisor32.elf \
 	    tests/x86/expect/pt.txt
 	X86_GUEST_LOADERS="$(X86_SVM_BUILD_DIR)/guest/basic.bin@0x1000000 $(X86_SVM_BUILD_DIR)/guest/basic.bin@0x40200000" \
-	sh tests/run_x86_test.sh $(X86_PT_BUILD_DIR)/hypervisor32.elf \
+	sh tests/integration/run_x86_test.sh $(X86_PT_BUILD_DIR)/hypervisor32.elf \
 	    tests/x86/expect/pt-absent.txt
 	$(X86_WX_BUILD)
 	X86_GUEST_LOADERS="$(X86_SVM_BUILD_DIR)/guest/basic.bin@0x1000000 $(X86_SVM_BUILD_DIR)/guest/basic.bin@0x40200000" \
-	sh tests/run_x86_test.sh $(X86_WX_BUILD_DIR)/hypervisor32.elf tests/x86/expect/wx.txt
+	sh tests/integration/run_x86_test.sh $(X86_WX_BUILD_DIR)/hypervisor32.elf tests/x86/expect/wx.txt
 	X86_GUEST_LOADERS="$(X86_SVM_BUILD_DIR)/guest/sysoff.bin@0x1000000 $(X86_SVM_BUILD_DIR)/guest/sysoff.bin@0x40200000" \
 	X86_TEST_MACHINE=q35 X86_TEST_EXPECT_EXIT=1 \
-	sh tests/run_x86_test.sh $(X86_SVM_BUILD_DIR)/hypervisor32.elf tests/x86/expect/sysoff.txt
+	sh tests/integration/run_x86_test.sh $(X86_SVM_BUILD_DIR)/hypervisor32.elf tests/x86/expect/sysoff.txt
 endif
 
 S2PERM_BUILD_DIR := build/test-s2perm
@@ -2223,7 +2223,7 @@ test-qemu-s2perm:
 	    HYPERVISOR_ELF=$(S2PERM_BUILD_DIR)/hypervisor.elf \
 	    SVM_BIN=$(S2PERM_BUILD_DIR)/svm/svm-s2perm-$$probe.bin \
 	    SVM_BIN2=$(S2PERM_BUILD_DIR)/svm/svm-s2perm_survivor.bin \
-	    sh tests/run_s2perm_test.sh $$probe $(S2PERM_BUILD_DIR)/s2perm-$$probe.log; \
+	    sh tests/integration/run_s2perm_test.sh $$probe $(S2PERM_BUILD_DIR)/s2perm-$$probe.log; \
 	done
 
 # out-of-tree guest module + userspace smoke test. Needs a prepared
@@ -2320,7 +2320,7 @@ test: check-arch-boundary test-x86-stub check-offsets check-offsets-target test-
 
 # the performance baseline. NOT in `test` (ADR-0009): TCG timing is
 # no pass/fail. The oracle only guards against rot: each metric must print a
-# sane PERF line (tests/check_perf_output.sh); no thresholds. Two boots of
+# sane PERF line (tests/checks/check_perf_output.sh); no thresholds. Two boots of
 # 10 s each (the guests never power off: timeout's 124 is the normal end):
 # svm_dual for hcall/mmio/virq/ioreq, svm_ctxsw for the vCPU switch. Logs
 # stay in build/bench/ for the report.
@@ -2335,7 +2335,7 @@ bench: test-svm-dual-build
 	LINUX_IMAGE= HYPERVISOR_ELF=$(CTXSW_BUILD_DIR)/hypervisor.elf SVM_BIN=$(CTXSW_BUILD_DIR)/svm/svm-bench_ctxsw.bin \
 	timeout 10 ./scripts/run-qemu.sh </dev/null >$(BENCH_LOG_DIR)/ctxsw.log 2>&1 || [ $$? -eq 124 ]
 	cat $(BENCH_LOG_DIR)/dual.log $(BENCH_LOG_DIR)/ctxsw.log | \
-	    sh tests/check_perf_output.sh hcall mmio virq ioreq ctxsw
+	    sh tests/checks/check_perf_output.sh hcall mmio virq ioreq ctxsw
 
 # the AMD SVM/NPT feasibility spike (spikes/svm/). Not hypervisor
 # code and not in `test`: builds a standalone program and runs it once on
@@ -2353,14 +2353,14 @@ spike-svm:
 # Linux gate (slice D): two real Linux VMs on the 2x2-on-2 shared-pCPU
 # topology in one command. The Image and the initramfs are BUILD PRODUCTS
 # (steps: docs/devlog/2026-11-06-linux-gate-rebuild.md) and their sha256 is
-# pinned in tests/linux-gate.sha256 so a stale or different pair cannot pass
+# pinned in tests/integration/linux-gate.sha256 so a stale or different pair cannot pass
 # silently: line 1 is the Image, line 2 the initramfs (the paths inside the
 # pin file are informational -- LINUX_IMAGE/LINUX_INITRD are what gets
 # checked, so both stay overridable). NOT in `test`: it needs the two images
 # on disk, which a fresh checkout does not have.
 LINUX_IMAGE     ?= $(HOME)/Music/virtual/linux-6.12.103/arch/arm64/boot/Image
 LINUX_INITRD    ?= /tmp/initramfs.cpio.gz
-LINUX_GATE_SHA  := tests/linux-gate.sha256
+LINUX_GATE_SHA  := tests/integration/linux-gate.sha256
 LINUX_BUILD_DIR ?= build/test-linux
 # the SMMUv3 and the low ECAM the linux_smmu build needs, and
 # the edu function at 00:02.0 the DM passes to its real-time VM2 (its DMA
@@ -2427,9 +2427,9 @@ linux-gate-images:
 
 test-linux: linux-gate-images
 	$(LINUX_GATE_ENV) LINUX_IMAGE="$(LINUX_IMAGE)" LINUX_INITRD="$(LINUX_INITRD)" \
-	    python3 tests/run_linux_xvm_test.py --self-test
+	    python3 tests/integration/run_linux_xvm_test.py --self-test
 	$(LINUX_GATE_ENV) LINUX_IMAGE="$(LINUX_IMAGE)" LINUX_INITRD="$(LINUX_INITRD)" \
-	    python3 tests/run_linux_xvm_test.py
+	    python3 tests/integration/run_linux_xvm_test.py
 
 # the long-run gate on the same images -- all three VMs loaded for
 # SOAK_SECONDS while VM2's disk and hwrng traffic runs through the DM's
@@ -2440,9 +2440,9 @@ SOAK_DIR     := build/soak
 
 test-soak: linux-gate-images
 	@mkdir -p $(SOAK_DIR)
-	python3 -B tests/run_linux_soak.py --self-test
+	python3 -B tests/integration/run_linux_soak.py --self-test
 	$(LINUX_GATE_ENV) LINUX_IMAGE="$(LINUX_IMAGE)" LINUX_INITRD="$(LINUX_INITRD)" \
-	    python3 -B tests/run_linux_soak.py --seconds $(SOAK_SECONDS) --log $(SOAK_DIR)/console.log
+	    python3 -B tests/integration/run_linux_soak.py --seconds $(SOAK_SECONDS) --log $(SOAK_DIR)/console.log
 
 # x86 Linux gate: two SMP Linux VMs on the x86 Linux profile --
 # console focus, the cross-vCPU IPI wake, and guest reset by port 0xCF9 --
@@ -2453,7 +2453,7 @@ test-soak: linux-gate-images
 # login lacks the kvm group), the same flow and checks (--vmx).
 X86_LINUX_IMAGE    ?= $(HOME)/Music/virtual/hv-artifacts/x86-linux-gate/bzImage
 X86_LINUX_INITRD   ?= $(HOME)/Music/virtual/hv-artifacts/x86-linux-gate/initramfs.cpio.gz
-X86_LINUX_GATE_SHA := tests/x86-linux-gate.sha256
+X86_LINUX_GATE_SHA := tests/integration/x86-linux-gate.sha256
 X86_LINUX_HELP     := tests/x86/linux/build.sh
 
 test-x86-linux:
@@ -2469,9 +2469,9 @@ test-x86-linux:
 	    exit 1; }
 	$(MAKE) test-x86-stub
 	$(X86_CROSS_COMPILE)objcopy -O elf32-i386 $(X86_BUILD_DIR)/hypervisor.elf $(X86_BUILD_DIR)/hypervisor32.elf
-	python3 tests/run_x86_linux_test.py --self-test
+	python3 tests/integration/run_x86_linux_test.py --self-test
 	X86_HV_ELF=$(X86_BUILD_DIR)/hypervisor32.elf X86_LINUX_IMAGE="$(X86_LINUX_IMAGE)" \
-	X86_LINUX_INITRD="$(X86_LINUX_INITRD)" python3 tests/run_x86_linux_test.py $(if $(filter vmx,$(X86)),--vmx$(if $(X86_VMX_OFF), --vmx-off $(X86_VMX_OFF)))
+	X86_LINUX_INITRD="$(X86_LINUX_INITRD)" python3 tests/integration/run_x86_linux_test.py $(if $(filter vmx,$(X86)),--vmx$(if $(X86_VMX_OFF), --vmx-off $(X86_VMX_OFF)))
 
 # the AMD-DM exit gate on the same pinned images -- VM0's DM boots
 # VM2 to a shell with a virtio-pci console and ext2 disk, through a reboot
@@ -2495,9 +2495,9 @@ test-x86-dm:
 	    exit 1; }
 	$(MAKE) test-x86-stub X86_PF_HOLDER=1 X86_BUILD_DIR=$(X86_PF_BUILD_DIR)
 	$(X86_CROSS_COMPILE)objcopy -O elf32-i386 $(X86_PF_BUILD_DIR)/hypervisor.elf $(X86_PF_BUILD_DIR)/hypervisor32.elf
-	python3 tests/run_x86_dm_test.py --self-test
+	python3 tests/integration/run_x86_dm_test.py --self-test
 	X86_HV_ELF=$(X86_PF_BUILD_DIR)/hypervisor32.elf X86_LINUX_IMAGE="$(X86_LINUX_IMAGE)" \
-	X86_LINUX_INITRD="$(X86_LINUX_INITRD)" python3 tests/run_x86_dm_test.py $(if $(filter vmx,$(X86)),--vmx)
+	X86_LINUX_INITRD="$(X86_LINUX_INITRD)" python3 tests/integration/run_x86_dm_test.py $(if $(filter vmx,$(X86)),--vmx)
 
 run: $(ELF) $(GUEST_DTB) $(GUEST_DTB1)
 	./scripts/run-qemu.sh

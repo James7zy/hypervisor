@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
 /* ADR-0039: a flattened device tree builder (version 17) and the ARM guest
- * tree the DM gives a VM it launches -- the nodes guest/qemu_virt.dts gives
+ * tree the DM gives a VM it launches -- the nodes guest/arm64/qemu_virt.dts gives
  * VM2 (HV_VM=2), with the DM's RAM in the memory node. The psci,
  * cpus, timer, the GIC and the vuart are taken from the Service VM's own
  * tree, the hypervisor's watchdog and vITS from its hsm node; every other

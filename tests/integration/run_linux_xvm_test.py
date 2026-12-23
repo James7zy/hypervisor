@@ -25,7 +25,7 @@ INPUT_SYSFS = ("cat {i}/name {i}/id/bustype {i}/id/vendor {i}/id/product {i}/id/
 XFERS = "cat /sys/module/i2c_regchip/parameters/xfers"  # messages its chips got
 MOCK = "/sys/kernel/debug/gpio-mockup/gpiochip0"   # VM0's lines, one file each
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "misc/debug_tools/hyper_trace"))
 sys.dont_write_bytecode = True  # no __pycache__ in the source tree
 import trace_format  # noqa: E402  (the collector's formatting script)

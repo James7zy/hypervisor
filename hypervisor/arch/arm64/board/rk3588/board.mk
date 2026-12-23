@@ -19,4 +19,4 @@ board-cflags := -DCONFIG_NR_CPUS=$(board-nr-cpus) -DBOARD_EARLY_UART=$(board-gue
                 -DCONFIG_PCI_PDEV_MAX=8U
 
 # The static Linux VMs' device tree.
-board-guest-dts  := guest/rk3588.dts
+board-guest-dts  := guest/arm64/rk3588.dts
