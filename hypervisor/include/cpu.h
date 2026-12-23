@@ -52,6 +52,9 @@ void cpu_arch_kick(u32 pcpu);
 u64 cpu_arch_now(void);
 u64 cpu_arch_timer_freq(void);
 void cpu_arch_timer_program(u64 deadline);
+/* The hv shell's `sched` (sched_dump): append pCPU `pcpu`'s arch fields to
+ * its row with sched_dump_field. Any pCPU, lock-free reads only. */
+void cpu_arch_sched_dump(u32 pcpu);
 
 /* Make [p, p + len) as this pCPU wrote it visible to a reader with its
  * caches off -- a guest booting with its MMU off -- and drop the cached

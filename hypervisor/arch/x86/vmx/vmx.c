@@ -802,7 +802,7 @@ u32  x86_guest_cpl(struct vcpu *v)                { return (u32)(vx(v)->r.val[VM
 u64  x86_guest_pat(struct vcpu *v)                { return vx(v)->r.val[VMX_PAT]; }
 void x86_guest_set_pat(struct vcpu *v, u64 pat)   { vmx_reg_set(&vx(v)->r, VMX_PAT, pat); }
 /* 0 for a vCPU never reset: vmxv is zeroed. */
-u64  x86_guest_rflags(struct vcpu *v)             { return vx(v)->r.val[VMX_RFLAGS]; }
+u64  x86_guest_rflags(const struct vcpu *v)       { return vx(v)->r.val[VMX_RFLAGS]; }
 void x86_guest_set_rflags(struct vcpu *v, u64 val) { vmx_reg_set(&vx(v)->r, VMX_RFLAGS, val); }
 
 void x86_guest_inject(struct vcpu *v, u32 vector, bool errcode)

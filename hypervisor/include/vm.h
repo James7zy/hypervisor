@@ -305,6 +305,9 @@ struct vcpu *vm_arch_virq_route(struct vm *m, u32 virq);
  * anyway). A passthrough line's physical side is known to the arch from
  * vm_arch_ptdev_bind. */
 void vcpu_arch_virq_raise(struct vcpu *v, u32 virq, u32 flags);
+/* The hv shell's `sched` (sched_dump): append `v`'s arch fields to its row
+ * with sched_dump_field. Any pCPU, v anywhere; lock-free reads only. */
+void vcpu_arch_sched_dump(const struct vcpu *v);
 /* make physical source `phys` deliver to `m`'s line `virt`
  * (configure, route to the line's vCPU, enable); -1 if this arch cannot pass
  * it through. unbind quiesces the source. Called under the PTDEV lock. */

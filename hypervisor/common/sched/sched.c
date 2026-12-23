@@ -8,6 +8,7 @@
 #include <spinlock.h>
 #include <printk.h>
 #include <trace.h>
+#include <io_req.h>      /* sched_dump: a vCPU's io_req slot */
 
 /* One queue + one lock per pCPU. Static sizing: NR_CPUS queues of
  * SCHED_Q_MAX entries each — trivial next to struct vm. */
@@ -444,4 +445,151 @@ bool sched_idle_may_sleep(u32 pcpu)
      * nobody signals: poll instead of sleeping. */
     return sched_queue_empty(pcpu) && !sched_pause_pending(pcpu) &&
            !restart_pending(pcpu);
+}
+
+/*
+ * sched_dump's row, written by one printk: a whole line, never split by
+ * another pCPU's output. Only the hv shell dumps (one pCPU, masked), so
+ * one static row serves; a field past its end is cut, not overrun.
+ */
+static char row[256];
+static u32 row_len;
+
+static void row_put(const char *s)
+{
+    while (*s != '\0' && row_len < sizeof(row) - 1U)
+        row[row_len++] = *s++;
+    row[row_len] = '\0';
+}
+
+static void row_num(u64 v)
+{
+    char d[20];
+    u32 n = 0U;
+
+    do {
+        d[n++] = (char)('0' + v % 10U);
+        v /= 10U;
+    } while (v != 0U);
+    while (n > 0U && row_len < sizeof(row) - 1U)
+        row[row_len++] = d[--n];
+    row[row_len] = '\0';
+}
+
+void sched_dump_field(const char *name, s64 value)
+{
+    row_put(" ");
+    row_put(name);
+    row_put(value < 0 ? " -" : " ");
+    row_num(value < 0 ? 0U - (u64)value : (u64)value);
+}
+
+static void row_vcpu(const struct vcpu *v)
+{
+    if (v == NULL) {
+        row_put("-");
+        return;
+    }
+    row_num(v->owner->id);
+    row_put(".");
+    row_num(v->vcpu_idx);
+}
+
+/* " name <us>" until dl, " name late <us>" once past, " name -" for none. */
+static void row_until(const char *name, u64 dl, u64 now, u64 freq)
+{
+    row_put(" ");
+    row_put(name);
+    if (dl == ~0ULL || freq == 0U) {
+        row_put(" -");
+        return;
+    }
+    u64 d = dl >= now ? dl - now : now - dl;
+
+    row_put(dl >= now ? " " : " late ");
+    row_num(d / freq * 1000000U + d % freq * 1000000U / freq);   /* no overflow */
+}
+
+/* p's queue in pick order, without q_lock: head and count read once, at
+ * most SCHED_Q_MAX slots, so a walk racing an enqueue or dequeue ends. A
+ * slot holds NULL (never used) or a vCPU of vm[], which is never freed,
+ * and a pointer load is single-copy atomic: the race costs a stale or a
+ * missing entry, never a bad pointer. */
+static u32 queue_sample(u32 p, const struct vcpu *out[SCHED_Q_MAX])
+{
+    const struct sched_q *q = &queues[p];
+    u8 head = __atomic_load_n(&q->head, __ATOMIC_RELAXED);
+    u8 n = __atomic_load_n(&q->count, __ATOMIC_RELAXED);
+    u32 k = 0U;
+
+    for (u32 i = 0U; i < (u32)n && i < SCHED_Q_MAX; i++) {
+        const struct vcpu *v = __atomic_load_n(&q->slots[(head + i) % SCHED_Q_MAX],
+                                               __ATOMIC_RELAXED);
+        if (v != NULL)
+            out[k++] = v;
+    }
+    return k;
+}
+
+static const char *const state_name[] = {
+    [VCPU_OFF] = "OFF", [VCPU_ON_PENDING] = "ON_PENDING", [VCPU_RUNNABLE] = "RUNNABLE",
+    [VCPU_RUNNING] = "RUNNING", [VCPU_BLOCKED] = "BLOCKED", [VCPU_BLOCKED_IO] = "BLOCKED_IO",
+};
+
+void sched_dump(void)
+{
+    u64 now = cpu_arch_now(), freq = cpu_arch_timer_freq();
+    const struct vcpu *q[SCHED_Q_MAX];
+
+    for (u32 p = 0U; p < (u32)NR_CPUS; p++) {
+        u32 n = queue_sample(p, q);
+        const struct hv_timer *t = &slice[p];
+
+        row_len = 0U;
+        row_put("pCPU ");
+        row_num(p);
+        row_put(" cur ");
+        row_vcpu(__atomic_load_n(&percpu[p].cur_vcpu, __ATOMIC_RELAXED));
+        sched_dump_field("idle", percpu[p].idle_window);
+        row_put(" queue");
+        for (u32 i = 0U; i < n; i++) {
+            row_put(" ");
+            row_vcpu(q[i]);
+        }
+        if (n == 0U)
+            row_put(" -");
+        row_until("slice", __atomic_load_n(&t->pcpu, __ATOMIC_RELAXED) == p
+                  ? __atomic_load_n(&t->deadline, __ATOMIC_RELAXED) : ~0ULL, now, freq);
+        /* a fired slice reads "-" too: due/preempt tell it from one never armed */
+        sched_dump_field("due", __atomic_load_n(&slice_due[p], __ATOMIC_RELAXED));
+        sched_dump_field("preempt", __atomic_load_n(&preempt_req[p], __ATOMIC_RELAXED));
+        row_until("next", hv_timer_next(p), now, freq);
+        cpu_arch_sched_dump(p);
+        printk("%s\n", row);
+    }
+    for (u32 i = 0U; i < (u32)NR_VMS; i++) {
+        const struct io_req_page *pg = io_req_page_get(i);
+
+        for (u32 j = 0U; j < (u32)vm[i].config->nr_vcpus; j++) {
+            const struct vcpu *v = &vm[i].vcpu[j];
+            u32 p = vm[i].config->vcpu_pcpu[j];
+            u32 st = __atomic_load_n(&v->state, __ATOMIC_ACQUIRE);
+            u32 n = queue_sample(p, q);
+            bool queued = false;
+
+            for (u32 k = 0U; k < n; k++)
+                queued = queued || q[k] == v;
+            row_len = 0U;
+            row_put("vCPU ");
+            row_vcpu(v);
+            sched_dump_field("pCPU", p);
+            row_put(" ");
+            row_put(st < sizeof(state_name) / sizeof(state_name[0]) ? state_name[st] : "?");
+            sched_dump_field("queued", queued);
+            if (pg != NULL)
+                sched_dump_field("io", io_req_state(&pg->slot[j]));
+            vcpu_arch_sched_dump(v);
+            printk("%s\n", row);
+        }
+    }
 }

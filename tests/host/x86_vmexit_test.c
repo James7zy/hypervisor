@@ -40,7 +40,7 @@ u64  x86_guest_rax(struct vcpu *v)                { (void)v; return g.rax; }
 void x86_guest_set_rax(struct vcpu *v, u64 val)   { (void)v; g.rax = val; }
 u64  x86_guest_rsp(struct vcpu *v)                { (void)v; return g.rsp; }
 void x86_guest_set_rsp(struct vcpu *v, u64 val)   { (void)v; g.rsp = val; }
-u64  x86_guest_rflags(struct vcpu *v)             { (void)v; return g.rflags; }
+u64  x86_guest_rflags(const struct vcpu *v)       { (void)v; return g.rflags; }
 void x86_guest_set_rflags(struct vcpu *v, u64 val) { (void)v; g.rflags = val; }
 u32  x86_guest_cpl(struct vcpu *v)                { (void)v; return g.cpl; }
 u64  x86_guest_pat(struct vcpu *v)                { (void)v; return g.pat; }

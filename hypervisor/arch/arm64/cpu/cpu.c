@@ -118,6 +118,12 @@ void cpu_arch_irq_disable(void)
     __asm__ volatile("msr daifset, #2" ::: "memory");
 }
 
+/* sched's pCPU row: no arm64 fields */
+void cpu_arch_sched_dump(u32 pcpu)
+{
+    (void)pcpu;
+}
+
 void cpu_arch_kick(u32 pcpu)
 {
     __asm__ volatile("dsb ish" ::: "memory");

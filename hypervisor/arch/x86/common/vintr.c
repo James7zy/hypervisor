@@ -81,6 +81,20 @@ bool x86_irq_wakeable(struct vcpu *v)
            __atomic_load_n(&nmi_pending[v->owner->id][v->vcpu_idx], __ATOMIC_ACQUIRE) != 0U;
 }
 
+/* sched's vCPU row: x86_irq_wakeable's inputs, read as it reads them
+ * from any pCPU -- the vector its vLAPIC would deliver (-1 none), guest
+ * IF, NMIs pending, an INIT pending and a latched SIPI's vector (-1 none). */
+void vcpu_arch_sched_dump(const struct vcpu *v)
+{
+    u32 w = __atomic_load_n(&init_sipi[v->owner->id][v->vcpu_idx], __ATOMIC_RELAXED);
+
+    sched_dump_field("pending", vlapic_pending(x86_vlapic(v)));
+    sched_dump_field("if", (x86_guest_rflags(v) & RFLAGS_IF) != 0U);
+    sched_dump_field("nmi", __atomic_load_n(&nmi_pending[v->owner->id][v->vcpu_idx], __ATOMIC_RELAXED));
+    sched_dump_field("init", (w & INIT_PEND) != 0U);
+    sched_dump_field("sipi", (w & SIPI_LATCH) != 0U ? (s64)(w & SIPI_VECTOR) : -1);
+}
+
 u32 x86_nmi_flush(struct vcpu *v, bool blocked, bool shadow, bool busy)
 {
     u32 *p = &nmi_pending[v->owner->id][v->vcpu_idx];

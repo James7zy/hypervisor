@@ -46,7 +46,7 @@ void x86_guest_set_rax(struct vcpu *v, u64 val);
 u64  x86_guest_rsp(struct vcpu *v);
 void x86_guest_set_rsp(struct vcpu *v, u64 val);
 /* 0 for a vCPU never reset (no control block yet). */
-u64  x86_guest_rflags(struct vcpu *v);
+u64  x86_guest_rflags(const struct vcpu *v);
 /* an emulated instruction's status flags. */
 void x86_guest_set_rflags(struct vcpu *v, u64 val);
 /* gpa through the VM's second stage (NPT / EPT), for a write

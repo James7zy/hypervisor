@@ -14,6 +14,7 @@
 #include <vuart.h>
 #include <console.h>   /* console_focus */
 #include <hv_shell.h>
+#include <sched.h>     /* sched_dump */
 
 #define HV_SHELL_PROMPT "hv> "
 
@@ -89,6 +90,7 @@ static void cmd_vm_list(const char *arg);
 static void cmd_vm_console(const char *arg);
 static void cmd_stats(const char *arg);
 static void cmd_pools(const char *arg);
+static void cmd_sched(const char *arg);
 
 static const struct hv_shell_cmd hv_shell_cmds[] = {
     { "help",       "list commands",                                cmd_help },
@@ -96,6 +98,7 @@ static const struct hv_shell_cmd hv_shell_cmds[] = {
     { "vm_console", "vm_console <n> - attach console input to VM n", cmd_vm_console },
     { "stats",      "per-vCPU exit/IRQ counters",                   cmd_stats },
     { "pools",      "second-stage table pages in use",              cmd_pools },
+    { "sched",      "per-pCPU run queue and quantum, per-vCPU state", cmd_sched },
 };
 
 #define HV_SHELL_NR_CMDS (sizeof(hv_shell_cmds) / sizeof(hv_shell_cmds[0]))
@@ -212,6 +215,12 @@ static void cmd_pools(const char *arg)
 
     (void)arg;
     printk("second-stage tables: %u of %u pages\n", used, total);
+}
+
+static void cmd_sched(const char *arg)
+{
+    (void)arg;
+    sched_dump();
 }
 
 /*

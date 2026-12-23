@@ -43,5 +43,8 @@ void hv_timer_del(struct hv_timer *t);
  * now, earliest first, each with the queue lock released, then program the
  * physical timer to the new head (~0: off). */
 void hv_timer_expire(u32 pcpu);
+/* pcpu's earliest deadline, ~0 when its queue is empty. A lock-free
+ * sample for the hv shell: it may race an add or an expiry there. */
+u64 hv_timer_next(u32 pcpu);
 
 #endif /* HV_HV_TIMER_H */

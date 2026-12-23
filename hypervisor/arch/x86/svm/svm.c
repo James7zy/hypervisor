@@ -473,7 +473,7 @@ void x86_guest_inject(struct vcpu *v, u32 vector, bool errcode)
     inject(v->arch.vmcb, vector, errcode);
 }
 
-u64 x86_guest_rflags(struct vcpu *v)
+u64 x86_guest_rflags(const struct vcpu *v)
 {
     return v->arch.vmcb != NULL ? V64(v->arch.vmcb, VMCB_RFLAGS) : 0U;
 }

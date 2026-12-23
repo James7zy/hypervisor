@@ -57,5 +57,11 @@ bool          sched_preempt_take(void);   /* clear-and-test, in sched_loop */
  * out? Clear-and-test; the caller then requests preemption outside the
  * idle window. */
 bool          sched_slice_take(void);
+/* The hv shell's `sched`: a row per pCPU (current vCPU, queue in pick
+ * order, quantum and next timer deadline) and per vCPU (state, queued,
+ * io_req slot). A lock-free sample: a wedged pCPU cannot block it. */
+void          sched_dump(void);
+/* For the arch hooks of sched_dump's rows: append " name value". */
+void          sched_dump_field(const char *name, s64 value);
 
 #endif /* HV_SCHED_H */

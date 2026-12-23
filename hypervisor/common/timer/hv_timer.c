@@ -68,6 +68,15 @@ void hv_timer_add(struct hv_timer *t, u32 pcpu, u64 deadline)
         cpu_arch_timer_program(dl);
 }
 
+/* Timers are never freed (each is embedded in a static structure), so a
+ * head read without the lock is safe to follow, if stale. */
+u64 hv_timer_next(u32 pcpu)
+{
+    const struct hv_timer *t = __atomic_load_n(&head[pcpu], __ATOMIC_ACQUIRE);
+
+    return t != NULL ? __atomic_load_n(&t->deadline, __ATOMIC_RELAXED) : ~0ULL;
+}
+
 void hv_timer_expire(u32 pcpu)
 {
     u64 now = cpu_arch_now();

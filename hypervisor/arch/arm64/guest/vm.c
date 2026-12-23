@@ -580,6 +580,12 @@ void vcpu_arch_resume(struct vcpu *v)
     vgic_restore(v);          /* also flushes SGIs/SPIs sent while off-CPU */
 }
 
+/* sched's vCPU row: no arm64 fields */
+void vcpu_arch_sched_dump(const struct vcpu *v)
+{
+    (void)v;
+}
+
 /* ADR-0033: the virq core's raise is the SPI path (pending set,
  * remote kick, flush on the owning pCPU). */
 void vcpu_arch_virq_raise(struct vcpu *v, u32 virq, u32 flags)

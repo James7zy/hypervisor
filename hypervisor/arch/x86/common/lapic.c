@@ -312,6 +312,12 @@ void x86_pi_notify(u32 pcpu)
     lapic_ipi(x86_apic_id[pcpu], X86_VEC_PI);           /* fixed, physical, edge */
 }
 
+/* sched's pCPU row: LAPIC timer interrupts taken (frozen = no tick) */
+void cpu_arch_sched_dump(u32 pcpu)
+{
+    sched_dump_field("ticks", (s64)x86_ticks[pcpu]);
+}
+
 void x86_ipi_print(void)
 {
     for (u32 c = 0; c < NR_CPUS; c++) {
