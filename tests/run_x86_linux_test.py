@@ -723,9 +723,11 @@ def run(log, vmx=False, off=()):
               flush=True)
         # VM2 with vCPU0 on pCPU3 and vCPU1 on pCPU2; not real-time: the DM
         # refuses emulated devices to a real-time VM (its launch is below).
+        # Its virtio devices on INTx: the rng's level line is VMX's
+        # EOI-induced exits' source below.
         dm_launch(q, name, "hyper-dm --vmid 2 --kernel /guest/bzImage --ramdisk /guest/initramfs.cpio.gz "
                            "--vcon --vblk /tmp/vda.img --vrnd --ivshmem hyper-shm,0x100000 "
-                           "--cpu_affinity 3,2 > /tmp/dm2.log 2>&1 & echo $! > /tmp/dm2.pid")
+                           "--cpu_affinity 3,2 --virtio-intx > /tmp/dm2.log 2>&1 & echo $! > /tmp/dm2.pid")
         guest_up(q, 2)
         assert re.search(r"\[vm2\] .*Linux version", q.transcript), "no kernel log from VM2"
         # VM2's tables (PCI0, _S5, the sleep registers) parse.
@@ -1072,8 +1074,8 @@ def run(log, vmx=False, off=()):
               f"(hsm = io_req + {sig} kernel-handled)", flush=True)
         # The DM's own stop: a second VM2 in the slot, SIGINT while it runs.
         # virtio-input, -i2c and -gpio on x86 ride on it, after a console and
-        # an rng: five INTx devices on four lines, so the console (slot 1)
-        # and GPIO (slot 5) share GSI 17.
+        # an rng: five INTx devices (--virtio-intx) on four lines, so the
+        # console (slot 1) and GPIO (slot 5) share GSI 17.
         # The Service VM's sources, as on arm64: a uinput device /vinput
         # creates and drives, the regchip adapter on i2c-0 (chips at 0x50 and
         # 0x51, one register set in each) and gpio-mockup's 8 lines.
@@ -1092,7 +1094,7 @@ def run(log, vmx=False, off=()):
         assert gpio0 == ["/dev/gpiochip0", "8"], gpio0
         mark = len(q.transcript)
         cmd(q, "hyper-dm --vmid 2 --kernel /guest/bzImage --ramdisk /guest/initramfs.cpio.gz "
-               f"--vcon --vrnd --vinput {evdev0},hyper-vinput-01 --vi2c 0:50 --vgpio 0:1,3 "
+               f"--vcon --vrnd --vinput {evdev0},hyper-vinput-01 --vi2c 0:50 --vgpio 0:1,3 --virtio-intx "
                "> /tmp/dm2.log 2>&1 & echo $! > /tmp/dm2.pid")
         # A device the DM cannot place ends it before VM2 starts; VM2 can
         # be up within the wait.
