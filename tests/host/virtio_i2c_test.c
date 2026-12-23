@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
-/* ACRN's virtio-i2c backend driven through the virtio-mmio
+/* The port of ACRN's virtio-i2c backend driven through the virtio-mmio
  * registers like a guest driver. The adapter is a fake behind ioctl
  * (-Wl,--wrap=ioctl): every message that reaches it is recorded, so what
  * the allow-list and the chain checks let through is known exactly. */

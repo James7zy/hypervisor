@@ -9,7 +9,7 @@
  * virtio I2C adapter emulation (virtio 1.2 5.21): one Service VM adapter,
  * /dev/i2c-N, forwarded to the guest under a slave-address allow-list.
  *
- * Vendored from Project ACRN, devicemodel/hw/pci/virtio/virtio_i2c.c at
+ * Ported from Project ACRN, devicemodel/hw/pci/virtio/virtio_i2c.c at
  * upstream commit 14d244b99. Modified for this project:
  *  - registered through virtio_attach() on whichever transport the arch
  *    links (virtio-mmio or virtio-pci), not as a PCI vdev type; no ACPI

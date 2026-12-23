@@ -2,8 +2,8 @@
 #ifndef DM_VIRTIO_I2C_H
 #define DM_VIRTIO_I2C_H
 
-/* the virtio I2C adapter (virtio 1.2 5.21), ACRN's virtio_i2c
- * (third_party/acrn/devicemodel/virtio_i2c.c): one Service VM adapter
+/* the virtio I2C adapter (virtio 1.2 5.21), a port of ACRN's virtio_i2c
+ * (devicemodel/hw/virtio_i2c.c): one Service VM adapter
  * forwarded under an allow-list of 7-bit slave addresses. */
 #include <stdint.h>
 #include "virtio.h"

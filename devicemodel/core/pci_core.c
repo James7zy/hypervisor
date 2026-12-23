@@ -51,7 +51,7 @@ static void bar_write1(struct vmctx *ctx, int vcpu, struct pci_vdev *d, int idx,
 
 /* A guest access inside a decoded BAR, handed to the device as ACRN's
  * pci_emul_mem_handler does: cut to its width, an 8-byte one as two
- * 4-byte ones (low half first), which vendored ACRN devices expect. */
+ * 4-byte ones (low half first), which ported ACRN devices expect. */
 static int bar_access(struct vmctx *ctx, int vcpu, int dir, uint64_t addr, int size,
                       uint64_t *val, void *arg1, long arg2)
 {

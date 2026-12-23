@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
-/* ACRN's virtio-rnd backend driven through the virtio-mmio
+/* The port of ACRN's virtio-rnd backend driven through the virtio-mmio
  * registers like a guest driver, its entropy source a pipe the test
  * fills: what reaches the guest, and how much, is known exactly. */
 #include <errno.h>

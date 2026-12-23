@@ -131,7 +131,7 @@ static inline int vq_ring_ready(const struct virtio_vq_info *vq)
  * none also asks the driver to kick for the next one, then looks again. */
 int vq_has_descs(struct virtio_vq_info *vq);
 
-/* Split ring processing, vendored from ACRN (third_party/acrn/). */
+/* Split ring processing, ported from ACRN (devicemodel/core/virtio_vq.c). */
 int vq_getchain(struct virtio_vq_info *vq, uint16_t *pidx, struct iovec *iov,
                 int n_iov, uint16_t *flags);
 void vq_retchain(struct virtio_vq_info *vq);

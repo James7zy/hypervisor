@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
 /* the transport-neutral virtio core -- feature negotiation,
- * status, queue enable and the split ring (vendored from ACRN) -- against a
+ * status, queue enable and the split ring (ported from ACRN) -- against a
  * fake guest memory: guest-physical [0, GMEM) is this file's buffer. */
 #include <signal.h>
 #include <stdint.h>

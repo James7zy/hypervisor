@@ -26,7 +26,7 @@
  */
 
 /*
- * Vendored from Project ACRN, devicemodel/hw/pci/virtio/virtio.c at
+ * Ported from Project ACRN, devicemodel/hw/pci/virtio/virtio.c at
  * upstream commit 14d244b99 (functions _vq_record, vq_getchain,
  * vq_retchain, vq_relchain, vq_endchains). Modified for this project:
  *  - guest memory through paddr_guest2host(base->ctx, ...) instead of the

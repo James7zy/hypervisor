@@ -29,7 +29,7 @@
 /*
  * virtio entropy device emulation.
  *
- * Vendored from Project ACRN, devicemodel/hw/pci/virtio/virtio_rnd.c at
+ * Ported from Project ACRN, devicemodel/hw/pci/virtio/virtio_rnd.c at
  * upstream commit 14d244b99 (VBS-U path). Modified for this project:
  *  - registered through virtio_attach() on whichever transport the arch
  *    links (virtio-mmio or virtio-pci), not as a PCI vdev type;
