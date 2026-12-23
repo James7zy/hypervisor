@@ -2,8 +2,7 @@
 
 > **状态**：清单（2026-11-08）。**依据**：[ADR-0024](../adr/0024-device-model-reuse-acrn-contract.md)。
 > **上游钉点**：`../acrn-hypervisor` @ `883bc6c3c62ee9f3f7faf5c89273d6c7d3f18dc5`（2026-08-06）。
-> **许可**：ACRN 为 `BSD-3-Clause`。vendor 前必须先定本仓库 LICENSE（现在仍是 `TBD`），
-> 并保留原始版权头 + `third_party/acrn/NOTICE`。
+> **现状（2026-12-23）**：上面的钉点和下列取舍是最初评估。实际移植的队列、随机数和 I²C 实现来自 ACRN `14d244b99`，按 [ADR-0047](../adr/0047-dm-virtio-source-layout.md) 归入 `devicemodel/`。各文件保留原始许可和版权头，来源与分发要求见根目录 [NOTICE](../../NOTICE)。
 > **顺序**：本清单**不是开工令**——io_req 环 + HSM 契约（H-148）落地前不 vendor 任何代码。
 
 ## 取（数据面，约 5.6k 行）
@@ -42,16 +41,15 @@
 | DT 加载 | 用现有 `guest/arm64/qemu_virt.dts` 生成链，替掉 `sw_load_*` + `mptbl.c` |
 | 设备注册表 | 只注册我们有的设备（console/rng/blk），不抄 ACRN 的 PCI 设备表 |
 
-## 移除（vendoring 之后必须做的一次性动作）
+## 移植时去掉上游平台依赖
 
-1. 拷入 `third_party/acrn/` 后，**删掉每个文件里的 `pci_vdev`/`pci_*` 引用**（init 签名、
+1. 按职责移入 `devicemodel/core/` 或 `devicemodel/hw/` 后，**删掉每个文件里的 `pci_vdev`/`pci_*` 引用**（init 签名、
    `virtio_linkup` 的 pci 参数、MSI-X 相关分支），改成 `struct hv_vdev *`。
 2. **删掉 `virtio.c` 的 PCI 配置空间与 IO bar 代码**，只留 `vq` 管理与通知。
 3. **删掉所有 `acpi_*` / `mptbl` / `sw_load` 调用点**（数据面文件里通常没有，若命中即说明
    取错了文件）。
 4. 保留文件头版权与 SPDX，追加一行 `Ported from ACRN <commit>, see NOTICE`。
-5. `git grep -n "pci_\|acpi_\|x86"` 在 `third_party/acrn/` 下必须只剩注释——这条作为
-   vendor 提交的机械验收（与 `check-arch-boundary` 同性质）。
+5. 只对移植的数据面文件执行 `git grep -n 'pci_\|acpi_\|x86' -- <文件列表>`，命中项应只剩注释。不要把 DM 自身的 PCI 传输层纳入检查。
 
 ## 触发与前置
 
