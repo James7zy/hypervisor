@@ -28,7 +28,7 @@ import time
 
 sys.dont_write_bytecode = True
 from run_x86_linux_test import Qemu, qemu_argv, cmd, dm_launch, prompt, wdt_bound, wdt_expire, FORBIDDEN  # noqa: E402
-from run_x86_linux_test import apicv_on, cpu_hotplug, hotplug_ok, ipi_counts  # noqa: E402
+from run_x86_linux_test import apicv_on, cpu_hotplug, hotplug_ok, ipi_counts, guest_up, MON  # noqa: E402
 from run_linux_xvm_test import MSIX_CMD, MSIX_OK, msix_check, msix_rows_ok, trace_lpis  # noqa: E402
 
 # --virtio-msix: the console and the disk on MSI-X, the NIC (on eventfds)
@@ -847,9 +847,8 @@ def vm2_shell(q, t0, prefix, cpus=2):
     printk; seconds to /init.
 
     `prefix` is "[vm2] " unless VM2 already has the focus (its reboot)."""
-    up = q.wait(re.escape(prefix) + r"x86 guest up: (\d+) cpu", 180)
+    guest_up(q, cpus, 180, re.escape(prefix))
     secs = time.monotonic() - t0
-    assert up.group(1) == str(cpus), up.group(0)
     q.focus(2)
     prompt(q)
     cmd(q, "busybox dmesg -n 1")
@@ -1408,6 +1407,7 @@ def run(log, vmx=False):
         print("x86 DM PASS", flush=True)
     finally:
         q.close()
+        MON.unlink(missing_ok=True)
 
 
 if __name__ == "__main__":

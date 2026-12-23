@@ -6,14 +6,16 @@
 flow and checks; only the hypervisor's log prefix and the exit codes in
 the trace differ (EXITS)."""
 import argparse
+import io
 import os
 import re
+import socket
 import sys
 import time
 from unittest import mock
 
 sys.dont_write_bytecode = True          # no __pycache__ in the tree from this import
-from run_linux_xvm_test import (ABI, INPUT_SYSFS, MOCK, PROC_STATE, SCHED_PICKS,  # noqa: E402
+from run_linux_xvm_test import (ABI, INPUT_SYSFS, MOCK, PROC_STATE, ROOT, SCHED_PICKS,  # noqa: E402
                                 SCHED_PREEMPTED, XFERS, Qemu, hex_records, pnmi_backtrace, sched_picks,
                                 trace_format)
 
@@ -143,6 +145,25 @@ def loc_counts(text):
 
 
 def self_test():
+    # a printk inside VM2's /init line (an svm DM gate's transcript)
+    up = ("[vm2] x86 guest up: 4 [    2.584746] clocksource: tsc: mask: 0xffffffffffffffff "
+          "max_cycles: 0x2b75f6f9728, max_idle_ns: 440795235804 \n[vm2] ns\n[vm2] cpu\n")
+    assert not re.search(r"\[vm2\] x86 guest up: (\d+) cpu", up)
+    assert re.search(r"\[vm2\] " + GUEST_UP, up).group(1) == "4"
+    assert re.search(r"\[vm2\] " + GUEST_UP, "[vm2] x86 guest up: 2 cpu\n").group(1) == "2"
+    # already in the transcript: no wait; a timeout logs the monitor's answer, then raises
+    fq = mock.Mock(transcript="x\n" + up, log=io.StringIO(), wait=mock.Mock(side_effect=TimeoutError))
+    assert guest_up(fq, 4, mark=2).group(1) == "4" and not fq.wait.called
+    try:
+        guest_up(fq, 2, mark=2)
+        assert False, "count not checked"
+    except AssertionError as e:
+        assert "up: 4" in str(e), e
+    try:
+        guest_up(fq, 4, mark=len(fq.transcript))
+        assert False, "no timeout"
+    except TimeoutError:
+        assert "[gate] VM2 not up: " in fq.log.getvalue()
     assert loc_counts(" LOC:   123   456   Local timer interrupts\n") == (123, 456)
     for bad in ("", " LOC: 1 Local timer interrupts\n", " LOC: 1 2 Local timer interrupts\n" * 2):
         try:
@@ -293,6 +314,44 @@ VTD = {"q35": "q35,kernel-irqchip=split",
        "amd-iommu,pt=off,intremap=on": "intel-iommu,aw-bits=48,intremap=on"}
 
 
+# VM2's /init line. A printk can land inside it ("x86 guest up: 4 [ 2.58]
+# clocksource: ...", the rest on later lines): match the count only.
+GUEST_UP = r"x86 guest up: (\d+)"
+# QEMU's monitor, for the registers of a VM that never comes up.
+MON = ROOT / "build/x86-qemu-mon.sock"
+
+
+def monitor(command):
+    """One HMP command's output, or why there is none."""
+    out = b""
+    try:
+        with socket.socket(socket.AF_UNIX) as s:
+            s.connect(str(MON))
+            s.settimeout(2)
+            s.sendall(command.encode() + b"\n")
+            while chunk := s.recv(65536):
+                out += chunk
+    except TimeoutError:
+        pass                                    # QEMU keeps the connection open
+    except OSError as e:
+        return f"monitor: {e}\n"
+    return re.sub(r"\x1b\[[0-9;]*[A-Za-z]", "", out.decode(errors="replace"))
+
+
+def guest_up(q, cpus, timeout=120, prefix=r"\[vm2\] ", mark=None):
+    """VM2's /init line with `cpus` CPUs, already in the transcript past
+    `mark` or waited for; on a timeout every CPU's registers go in the log."""
+    m = re.search(prefix + GUEST_UP, q.transcript[mark:]) if mark is not None else None
+    try:
+        m = m or q.wait(prefix + GUEST_UP, timeout)
+    except TimeoutError:
+        q.log.write("\n[gate] VM2 not up: " + monitor("info registers -a"))
+        q.log.flush()
+        raise
+    assert m.group(1) == str(cpus), m.group(0)
+    return m
+
+
 def qemu_argv(pt=False, vmx=False, off=()):
     cpu = ["-accel", "kvm", "-cpu", "host,-hypervisor" + "".join(f",-vmx-{o}" for o in off)] if vmx else \
         ["-accel", "tcg", "-cpu", "qemu64,+svm,+npt,-hypervisor,+xsave"]
@@ -300,7 +359,8 @@ def qemu_argv(pt=False, vmx=False, off=()):
     pt_machine = [VTD.get(a, a) for a in PT_MACHINE] if vmx else PT_MACHINE
     argv = ["qemu-system-x86_64"] + cpu + [
             "-smp", "4", "-nodefaults", "-no-reboot", "-display", "none",
-            "-serial", "stdio"] + (pt_machine if pt else ["-m", "3G"])
+            "-serial", "stdio", "-monitor", f"unix:{MON},server=on,wait=off"] + \
+        (pt_machine if pt else ["-m", "3G"])
     for vm, (bz, rd) in STAGE.items():
         for f, addr in ((os.environ["X86_LINUX_IMAGE"], bz), (os.environ["X86_LINUX_INITRD"], rd)):
             argv += ["-device", f"loader,file={f},addr={addr:#x},force-raw=on"]
@@ -666,7 +726,7 @@ def run(log, vmx=False, off=()):
         dm_launch(q, name, "hyper-dm --vmid 2 --kernel /guest/bzImage --ramdisk /guest/initramfs.cpio.gz "
                            "--vcon --vblk /tmp/vda.img --vrnd --ivshmem hyper-shm,0x100000 "
                            "--cpu_affinity 3,2 > /tmp/dm2.log 2>&1 & echo $! > /tmp/dm2.pid")
-        q.wait(r"\[vm2\] x86 guest up: 2 cpu", 120)
+        guest_up(q, 2)
         assert re.search(r"\[vm2\] .*Linux version", q.transcript), "no kernel log from VM2"
         # VM2's tables (PCI0, _S5, the sleep registers) parse.
         vm2 = "\n".join(re.findall(r"^\[vm2\] .*$", q.transcript, re.M))
@@ -1038,8 +1098,7 @@ def run(log, vmx=False, off=()):
         # be up within the wait.
         alive = cmd(q, "busybox sleep 2; kill -0 $(cat /tmp/dm2.pid) && echo alive || cat /tmp/dm2.log")
         assert alive.strip().endswith("alive") and "dm: " not in alive, alive
-        if not re.search(r"\[vm2\] x86 guest up: 2 cpu", q.transcript[mark:]):
-            q.wait(r"\[vm2\] x86 guest up: 2 cpu", 120)
+        guest_up(q, 2, mark=mark)
         # Virtio-pci 1af4:1040 + ID: console (3), rng (4), input (18, ACRN's
         # and QEMU's class 0x098000), I2C (34) and GPIO (41) at slots 1-5.
         for slot, dev, cls in ((1, 0x1043, 0x078000), (2, 0x1044, 0xff0000), (3, 0x1052, 0x098000),
@@ -1193,7 +1252,7 @@ def run(log, vmx=False, off=()):
                "(hyper-trace 0 /tmp/sched /dev/acrn_trace_2 /dev/acrn_trace_3 > /tmp/sched.err 2>&1 &)")
         cmd(q, "hyper-dm --vmid 2 --kernel /guest/bzImage --ramdisk /guest/initramfs.cpio.gz "
                "--cpu_affinity 3,2 --rtvm > /tmp/dm3.log 2>&1 & echo $! > /tmp/dm3.pid")
-        q.wait(r"\[vm2\] x86 guest up: 2 cpu", 120)
+        guest_up(q, 2)
         q.focus(2)
         prompt(q)
         cmd(q, "busybox dmesg -n 1")
@@ -1309,6 +1368,7 @@ def run(log, vmx=False, off=()):
         print(f"x86 Linux PASS ({name})", flush=True)
     finally:
         q.close()
+        MON.unlink(missing_ok=True)
 
 
 if __name__ == "__main__":
