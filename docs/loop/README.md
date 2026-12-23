@@ -66,7 +66,7 @@ flowchart TD
 | 高级研发工程师 | 按批准的 plan 实现切片，提交可复验的改动与自测证据 | 关卡①通过后开工，由测试专家独立验收 |
 | 测试专家 | 独立执行验收，检查边界、并发和寄存器状态 | 必需门禁失败或缺少本片验收证据时阻塞合入 |
 
-三专家以 subagent 实现，主会话负责调度并汇总切片报告。backlog 主轴 = 现有 Jira 路线图；
+三专家以 subagent 实现，主会话负责调度并汇总切片报告；派发点与上限见下文[「subagent 分派（试行）」](#subagent-分派试行)。backlog 主轴 = 现有 Jira 路线图；
 参考树（xvisor/ACRN/bao）只作实现查阅。
 
 ### 架构师职责细则
@@ -111,10 +111,56 @@ RK3588，x86 留 stub）演进。
 
 ### 护栏
 
-- 单切片 subagent 派发上限约 5 次。
+- 单切片新派 subagent 至多 6 次，同时运行至多 3 个；计数规则见下文「subagent 分派（试行）」。
 - 连续 2 次修复仍未通过 gate，停止该切片，在切片报告中记录失败证据，交由用户裁决。
 - 切片完成并交接后，按 Jira 路线图继续开发。
 - 架构师将选型、范围归属和开放问题的裁定记录在对应 spec、ADR 或切片报告中。协议修改由用户决定。
+
+## subagent 分派（试行）
+
+2026-12-14 起试行，3 个切片后由 Evolution Loop 复盘（Jira HV-297），用户裁定采用、调整或放弃。
+目标：主会话上下文只承载决策与证据；RED、实现、验收与审查由互不继承上下文的 subagent 完成。
+
+### 派发点（强制）
+
+| 阶段 | 执行者 | 规则 |
+|---|---|---|
+| 关卡① spec/plan | 主会话（架构师） | 触及 ADR、架构边界或公开 ABI 时，另派 1 个只读审查 subagent；其余由主会话直接批准 |
+| RED | 测试专家 subagent | 只凭 spec 验收条件写失败用例，提交本片唯一的 test 提交 |
+| GREEN | 研发 subagent | 一片一个，在主会话建好的 feature worktree 中实现并自测 |
+| 关卡② | 测试专家 subagent + 审查 subagent | 在同一轮同时派出。测试专家在 detached 门禁 worktree 检出待验 commit，独立跑必需门禁与本片专用场景；审查者只读，按 [REVIEW.md](../../REVIEW.md) 输出 finding |
+| 裁决与合入 | 主会话 | 依据审查 finding、门禁结果和 `git diff --stat` 裁决，只对高风险 finding 读对应完整 diff。门禁全部通过后 rebase、`--ff-only` 合入、推送 `origin/develop`、同步 Jira |
+
+- 主会话不自写生产代码或测试，也不以自跑门禁代替测试专家。
+- 豁免：改动小于约 50 行的纯文档或单文件修复，可由主会话直接完成，或由一个研发 subagent 同时写 RED 与 GREEN；必需门禁照常跑完，切片报告注明豁免。
+- plan 中明确标为互不依赖且文件不重叠的任务，才可同时派两个研发 subagent。
+- 第一阶段每次只开一个切片，不并行推进多个切片。
+
+### 计数与护栏
+
+- 只有新派 subagent 计一次派发；用 SendMessage 续用已有 subagent 不计。
+- 每片新派至多 6 次：正常路径 4 次（RED、GREEN、关卡②两个），备用 2 次（关卡①审查、subagent 卡死或越界时重派）。同时运行至多 3 个。
+- 打回修复时，研发、复验、复审都续用原 subagent，受 2-strike 护栏约束。
+
+### worktree
+
+- 主会话按 `superpowers:using-git-worktrees` 建 `feature/<名称>` worktree 交给研发 subagent；不用 Agent 的 `isolation: "worktree"`（它自建临时分支，违反分支命名与线性合入）。
+- 测试专家在 detached 门禁 worktree 检出待验 commit。
+- rebase、合入、删分支、推送只由主会话执行。
+
+### 交接模板
+
+- **输入**：spec/plan 路径、worktree 路径、基线 commit、要跑的命令、禁止事项（不改 spec/plan、不合入、不推送、不改协议、不动 `master`）。
+- **输出**：commit SHA、实际运行的命令、结果原文摘录、日志路径、未运行项、已知缺口。
+
+### 试行度量
+
+切片报告另记四项，缺失记「未采集」，不为统计另写报告：
+
+1. 新派次数及各 subagent 的 token（任务通知中的 `subagent_tokens`）。
+2. 主会话本片是否发生上下文压缩。
+3. 独立验收与审查各发现、而研发自测未发现的问题数。
+4. 切片墙钟时间（对照试行前约 30–60 分钟）。
 
 ## 分支与产物
 

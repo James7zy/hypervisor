@@ -12,7 +12,7 @@
 | 切片设计/spec | `superpowers:brainstorming`（需求不清时；盘问类交互由用户发起的可豁免） |
 | 切片开工建分支 | `superpowers:using-git-worktrees`（用于 feature 分支规程） |
 | 写实施 plan | `superpowers:writing-plans`（每任务精确路径 + 完整代码 + 验证步骤） |
-| 实现 | `superpowers:executing-plans`（主会话自实现）或 `superpowers:subagent-driven-development`（每任务派新 subagent + 逐个 review） |
+| 实现 | 按 [README「subagent 分派（试行）」](README.md#subagent-分派试行)：RED 由测试专家 subagent、GREEN 由一个研发 subagent 完成；主会话不自实现（豁免见该节） |
 | 编码中 | `superpowers:test-driven-development`（RED-GREEN-REFACTOR，删测试前写的实现） |
 | 任务间/合并前 | `superpowers:requesting-code-review`（三专家关卡②的执行载体之一） |
 | 收尾声明前 | `superpowers:verification-before-completion`（先跑验证再宣称完成） |
@@ -37,20 +37,29 @@
 ```mermaid
 sequenceDiagram
     participant U as 用户
-    participant A as 架构师
-    participant D as 高级研发工程师
-    participant T as 测试专家
+    participant A as 架构师（主会话）
+    participant R as 测试专家（RED subagent）
+    participant D as 研发 subagent
+    participant T as 测试专家（关卡② subagent）
+    participant V as 审查 subagent
     U->>A: 批准切片 spec/plan
-    A-->>D: 关卡①通过，开工
-    D->>D: RED（失败测试）→ GREEN（最小实现）
-    D->>T: 提交待验版本、复跑命令与预期观察
-    T->>T: 独立复跑必需门禁，核对专用场景与反例
-    T-->>A: gate 结果 + 审查发现
-    A->>A: 关卡② code review
+    A->>A: 关卡①（触及 ADR/架构边界/公开 ABI 时另派只读审查）
+    A->>R: spec 验收条件 + feature worktree
+    R-->>A: RED commit（仅失败测试）
+    A->>D: plan + worktree + RED commit
+    D-->>A: GREEN commit、自测命令与结果
+    par 关卡② 同时派出
+        A->>T: 待验 commit + 必需门禁与专用场景
+        T-->>A: gate 结果、日志位置、未运行项
+    and
+        A->>V: 待验 commit + REVIEW.md
+        V-->>A: 审查 finding
+    end
+    A->>A: 关卡② 裁决（finding + gate + diff --stat）
     alt gate 全绿 + review 通过
-        A-->>U: 合入 develop（feature 分支线性合并）+ Jira issue 同步
+        A-->>U: 线性合入 develop、推送 origin/develop、Jira 同步
     else 红 / 审查不过
-        A-->>D: 打回修复（计入 2-strike 护栏）
+        A-->>D: SendMessage 打回修复（计入 2-strike 护栏）
     end
 ```
 
@@ -63,7 +72,7 @@ sequenceDiagram
 - 测试专家从待验 commit 独立取证，记录 commit、命令、环境（包括适用的镜像与工具版本）、结果、日志位置和未运行项。研发自测不能替代独立验收。
 - 合入前确认验收和 review 对应最终提交。rebase 或代码变化后重新评审差异并复跑必需 gate；不得复用与最终版本不匹配的通过结论。
 - 区分「切片可合入」与「能力可关闭」。上层能力缺证据则 Jira issue 继续进行；本片必需证据缺失则不得合入。
-- 当前切片内的失败仍由 Delivery 修复，遵守原有约 5 次派发及 2-strike 护栏；不得通过转入 Quality 重置预算或绕开阻塞。
+- 当前切片内的失败仍由 Delivery 修复，遵守 [README 护栏](README.md#护栏)的派发上限及 2-strike 护栏；不得通过转入 Quality 重置预算或绕开阻塞。
 
 ## 三类反馈的验收交接（试行）
 

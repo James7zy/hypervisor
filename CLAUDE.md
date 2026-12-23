@@ -119,6 +119,7 @@ clearly defined units; high cohesion, low coupling. Each milestone gets a spec i
   ADR-0009 2026-10-30 修订）。不并入 `make test`，gate 语义不变。
 
 切片开工、独立验收与 Jira issue 交接按[loop设计](docs/loop/README.md)执行。
+RED、实现、关卡②验收与审查**必须**按其「subagent 分派（试行）」一节派 subagent；主会话只做架构师与调度，不自行实现或自验（豁免见该节）。
 
 ## 提交信息（commit）
 1、commit 只允许出现英文。
