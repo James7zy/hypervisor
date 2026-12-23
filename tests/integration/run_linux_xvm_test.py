@@ -40,8 +40,10 @@ ABI = "1.10"
 # vmid and vCPU word -- od's two lines per record: the header's low word
 # (event id) and high word (pCPU in its top byte), then e and f.
 # {bb}: "busybox " where the applets are not linked (x86).
-SCHED_PICKS = ("{bb}od -An -tx4 -v {f} | {bb}awk 'NR%2==1{{id=$3;cpu=$4}} "
-               "NR%2==0&&id==\"00000020\"{{print substr(cpu,1,2),$1,$3}}' | {bb}sort | {bb}uniq -c")
+# picks=: od's status (a missing count is a failed od, not no picks).
+SCHED_PICKS = ("{bb}od -An -tx4 -v {f} > /tmp/picks.od && {bb}awk 'NR%2==1{{id=$3;cpu=$4}} "
+               "NR%2==0&&id==\"00000020\"{{print substr(cpu,1,2),$1,$3}}' /tmp/picks.od | {bb}sort | "
+               "{bb}uniq -c; echo picks=$?; {bb}rm -f /tmp/picks.od")
 SCHED_PREEMPTED = 0x100     # hypervisor/include/trace.h TRACE_SCHED_PREEMPTED
 VM2_ARGS = "earlycon=pl011,0x9000000 console=ttyAMA0 nokaslr hv.vm=2"     # the DM's --bootargs
 # The Service VM's USB disk (QEMU's usb-storage, 46f4:0001, serial
@@ -72,14 +74,16 @@ def hex_records(text):
 
 
 def sched_picks(text):
-    """SCHED_PICKS' output as {(pCPU, vmid, vCPU word): records}."""
+    """SCHED_PICKS' output as {(pCPU, vmid, vCPU word): records}. Only its
+    count lines and picks=0 count: any VM's printk may land in between."""
     out = {}
-    for line in text.splitlines():
+    lines = text.splitlines()
+    for line in lines:
         m = re.fullmatch(r"\s*(\d+) ([0-9a-f]{2}) ([0-9a-f]{8}) ([0-9a-f]{8})", line)
         if m:
             out[(int(m[2], 16), int(m[3], 16), int(m[4], 16))] = int(m[1])
-        elif line.strip() and not line.startswith("[hv]"):
-            raise AssertionError(f"not a sched-next count: {line!r}")
+    if "picks=0" not in lines:
+        raise AssertionError(f"no sched-next count: {text!r}")
     return out
 
 
@@ -183,6 +187,13 @@ def self_test():
     assert pnmi_backtrace("") == (None, False)
     idle = "for cpu 1 skipped: idling at default_idle_call+0x1c/0x40\n"
     assert pnmi_backtrace(nmi.replace("for cpu 1\n", idle)) == (1, False)
+    sched = ("pCPU 2 cur 2.1 idle 1 queue - slice - due 0 preempt 0 next -\n"
+             "vCPU 1.1 pCPU 1 BLOCKED_IO queued 0 io 2\nvCPU 2.0 pCPU 3 RUNNING queued 0 io 3\n"
+             "vCPU 2.1 pCPU 2 BLOCKED_IO queued 0 io 2\nvCPU 2.2 pCPU 2 BLOCKED queued 0 io 3\n")
+    assert blocked_io(sched) == ["1"] and blocked_io(sched, 1) == ["1"]
+    assert blocked_io(sched.replace("2.1 pCPU 2 BLOCKED_IO", "2.1 pCPU 2 RUNNING")) == []
+    assert dm_says("dm: vm2 attached, ABI 1.10\nhsm: vm2 irqfd line 98 injected 0\n"
+                   "dm: vm2 destroyed\nrc=0\n") == ["dm: vm2 attached, ABI 1.10", "dm: vm2 destroyed", "rc=0"]
     cpu0 = nmi.replace("target cpu1", "target cpu0").replace("cpu 1", "cpu 0").replace("cpu1", "cpu0")
     assert pnmi_backtrace(cpu0) == (0, True)
     dma = ("[    9.0] edu_dma: loading out-of-tree module taints kernel.\n"
@@ -235,14 +246,17 @@ def self_test():
     rec = lambda tsc, ev, cpu=1, n=2: struct.pack("<QQQQ", tsc, ev | n << 48 | cpu << 56, 0, 0x302)
     good = rec(5, 0x10) + rec(5, 0x10001) + rec(9, 0x10012) + rec(9, 0x20)
     assert [r[2] for r in trace_format.parse(good, 1)] == [0x10, 0x10001, 0x10012, 0x20]
-    assert sched_picks("  12 03 00000002 00000100\n[hv] x\n      1 02 00000002 00000001\n") == \
-        {(3, 2, 0x100): 12, (2, 2, 1): 1}
-    try:
-        sched_picks("od: /tmp/sched/acrn_trace_3: No such file or directory")
-    except AssertionError:
-        pass
-    else:
-        raise AssertionError("accepted a failed sched count")
+    assert sched_picks("  12 03 00000002 00000100\n[hv] x\nhrtimer: interrupt took 9257040 ns\n"
+                       "      1 02 00000002 00000001\npicks=0\n") == {(3, 2, 0x100): 12, (2, 2, 1): 1}
+    assert sched_picks("picks=0\n") == {}
+    for bad in ("od: /tmp/sched/acrn_trace_3: No such file or directory\npicks=1\n",
+                "  12 03 00000002 00000100\n"):
+        try:
+            sched_picks(bad)
+        except AssertionError:
+            pass
+        else:
+            raise AssertionError(f"accepted a failed sched count: {bad!r}")
     assert hex_records("00 01\n[hv] x\n02\n") == bytes([0, 1, 2])
     for bad in (good[:-1], rec(5, 0x10) + rec(4, 0x10), rec(1, 0x11), rec(1, 0x10, n=4),
                 rec(1, 0x10, cpu=2)):
@@ -345,6 +359,24 @@ def vm_lines(q, vm):
     n = sum(int(q.wait(rf"^{vm} {j}((?: \d+){{14}})\n").group(1).split()[11]) for j in (0, 1))
     q.wait(r"hv> ")
     return n
+
+
+def blocked_io(sched, vm=2):
+    """the vCPUs of VM vm that a `sched` dump shows waiting on a request."""
+    return re.findall(rf"^vCPU {vm}\.(\d+) pCPU \d+ BLOCKED_IO\b", sched, re.M)
+
+
+def dm_says(out):
+    """a device model's own lines and the echoed rc= in a command's reply:
+    the HSM's printk can land in between."""
+    return [l for l in out.splitlines() if l.startswith(("dm: ", "rc=", "usage: hyper-dm"))]
+
+
+def hv_sched(q):
+    """the EL2 shell's `sched` dump, up to its prompt."""
+    q.enter_shell()
+    q.send("sched\n")
+    return q.wait(r"^(pCPU 0 [\s\S]*?)hv> ").group(1)
 
 
 def table_pages(q):
@@ -1526,6 +1558,61 @@ def run(log):
               f"held by hyper-dm), line 3 read 0 then VM0's rising edge reached VM2 as an "
               f"interrupt (value 1); lines 0 and 2 refused in VM2, free in VM0; {dm2[16][4:]}",
               flush=True)
+        # A DM killed by SIGKILL leaves VM2 running on the RAM the HSM pins
+        # for it, and a request of VM2's then waits for nobody: STOP and
+        # DESTROY both answer EBUSY. `--reclaim` takes VM2 back (attach,
+        # serve what is owed, stop, pause, destroy); it is refused with its
+        # DM alive, for a VM no DM launched, and with any launch option.
+        q.focus(0)
+        q.command(f"/hyper-dm --vmid 2 --kernel /vm2/Image --ramdisk /vm2/initrd.cpio.gz --bootargs '{VM2_ARGS}' "
+                  "> /tmp/dmr.log 2>&1 & echo $! > /tmp/dmr.pid")
+        vm2_shell(q)
+        q.focus(0)
+        busy = dm_says(q.command("/hyper-dm --vmid 2 --reclaim; echo rc=$?; "
+                                 "kill -0 $(cat /tmp/dmr.pid) && echo rc=alive"))
+        assert busy == ["dm: vm2 reclaim: its device model is still running", "rc=1", "rc=alive"], busy
+        q.focus(2)
+        assert "hv.vm=2" in q.command("cat /proc/cmdline").split(), "VM2 after a refused reclaim"
+        q.focus(0)
+        static = dm_says(q.command("/hyper-dm --vmid 1 --reclaim; echo rc=$?; "
+                                   "/hyper-dm --vmid 0 --reclaim; echo rc=$?"))
+        assert static == ["dm: vm1 reclaim: not a post-launched VM", "rc=1",
+                          "dm: vm0 reclaim: not a post-launched VM", "rc=1"], static
+        mixed = dm_says(q.command("/hyper-dm --vmid 2 --reclaim --kernel /vm2/Image; echo rc=$?; "
+                                  "/hyper-dm --vmid 2 --vcon --reclaim; echo rc=$?"))
+        assert [l[:15] for l in mixed] == ["usage: hyper-dm", "rc=2"] * 2, mixed
+        q.focus(1)
+        assert "hv.vm=1" in q.command("cat /proc/cmdline").split(), "VM1 after a refused reclaim"
+        q.focus(0)
+
+        def huge():
+            got = re.findall(r"^HugePages_(?:Total|Free):\s+(\d+)$",
+                             q.command("grep -E '^HugePages_(Total|Free):' /proc/meminfo"), re.M)
+            return tuple(int(v) for v in got)
+        total, free = huge()
+        assert total >= 64 and free == total - 64, (total, free)    # VM2's 128 MB in 2 MB pages
+        kill = dm_says(q.command("kill -9 $(cat /tmp/dmr.pid); wait $(cat /tmp/dmr.pid); echo rc=$?"))
+        assert kill == ["rc=137"], kill
+        assert huge() == (total, free), "the dead DM's RAM is still pinned"
+        # an ECAM read: the dead DM's host bridge, a request nobody takes
+        q.focus(2)
+        q.send("od -An -tx4 -N4 /sys/bus/pci/devices/0000:00:00.0/config &\n")
+        end = time.monotonic() + 15
+        while not blocked_io(sched := hv_sched(q)):
+            assert time.monotonic() < end, sched
+            time.sleep(1)
+        q.focus(0)
+        rec = dm_says(q.command("/hyper-dm --vmid 2 --reclaim; echo rc=$?", 60))
+        assert rec[0].startswith("dm: vm2 attached, ABI ") and \
+            "dm: vm2 unhandled read 0x3f000000 size 4" in rec and \
+            "dm: vm2 destroyed" in rec and rec[-1] == "rc=0", rec
+        assert huge() == (total, total), "VM2's RAM not back"
+        q.topology()                    # VM1 on, VM2 EMPTY again
+        q.focus(0)
+        print(f"SIGKILLed DM: VM2 kept running on {total - free} pinned 2 MB pages, vCPU 2.{blocked_io(sched)[0]} "
+              f"BLOCKED_IO on an ECAM read; --reclaim refused with the DM alive, for VM1 and VM0, with "
+              f"launch options; then served it, destroyed VM2, {total} of {total} pages free (the "
+              f"real-time VM2 below launches on them)", flush=True)
         # a real-time VM gets nothing the DM emulates -- with --rtvm
         # an emulated device is refused before the DM opens the HSM.
         ref = q.command("/hyper-dm --vmid 2 --kernel /vm2/Image --vblk /vm2/disk.img "
@@ -1628,6 +1715,15 @@ def run(log):
         ctl = [int(v) for v in q.command("wait $(cat /tmp/wdt.pid); cat /tmp/wdt.val").strip().split(",")]
         assert l1 - l0 == 1 and ctl == [1, 0, 1, 1], (l0, l1, ctl)      # ctrl, -, RIS, MIS
         assert "vwdt: VM2 timed out" not in q.transcript
+        # --reclaim with VM2's DM alive: refused -- a real-time VM's DM
+        # never attaches, the lifeline registration it holds tells. VM2
+        # runs on, and its DM still gets its power events: the reset below.
+        q.focus(0)
+        busy = dm_says(q.command("/hyper-dm --vmid 2 --reclaim; echo rc=$?; "
+                                 "kill -0 $(cat /tmp/dm3.pid) && echo rc=alive"))
+        assert busy == ["dm: vm2 reclaim: its device model is still running", "rc=1", "rc=alive"], busy
+        q.focus(2)
+        assert "hv.vm=2" in q.command("cat /proc/cmdline").split(), "VM2 after a refused reclaim"
         # Kicked every second against a 4 s timeout (2 s a stage), it runs
         # on; once the kicks stop (SIGKILL: no magic close), the hypervisor
         # resets it and its DM, as for the guest's own reboot, starts it again.
@@ -1684,20 +1780,16 @@ def run(log):
         q.focus(2)
         t2 = timer_counts(q.command("sleep 1; grep arch_timer /proc/interrupts"))
         assert all(b > a for a, b in zip(t1, t2)), (t1, t2)
-        # Its own power-off stops it; nobody manages it now, so the Service
-        # VM pauses and destroys it.
-        q.command("pkill -f 'while :; do :; done'; wait")
-        q.send("poweroff -f\n")
-        q.wait(r"^\[hv\] PSCI: VM2 SYSTEM_OFF - stopping all vCPUs\n", 30)
+        # Nobody manages it now: --reclaim takes it back, still running.
         q.focus(0)
-        gone = [l for l in q.command("/hsm_test 0 vmop pause 2; sleep 1; /hsm_test 0 vmop destroy 2")
-                .splitlines() if l.startswith("HSM: ")]
-        assert gone == ["HSM: vm0 pause rc 0", "HSM: vm0 destroy rc 0"], gone
+        gone = dm_says(q.command("/hyper-dm --vmid 2 --reclaim; echo rc=$?", 60))
+        assert gone[0].startswith("dm: vm2 attached, ABI ") and \
+            gone[1:] == ["dm: vm2 destroyed", "rc=0"], gone
         print(f"--rtvm with --vblk refused; real-time VM2's tree {' '.join(dt3)}; "
               f"its DM stopped: pCPU2 {got['2']}, pCPU3 {got['3']} trace entries in 2 s, picks "
               f"{sum(pk[2].values())}/{sum(pk[3].values())} its own, none preempted, arch_timer "
-              f"{t0} -> {t1}; SIGTERM: {dm3[6][4:]}, arch_timer -> {t2}; powered off, "
-              f"paused and destroyed by the Service VM", flush=True)
+              f"{t0} -> {t1}; --reclaim refused while its DM lived, the watchdog reset still its DM's; "
+              f"SIGTERM: {dm3[6][4:]}, arch_timer -> {t2}; then --reclaim destroyed it", flush=True)
         # The Service VM's own USB: the qemu-xhci the hypervisor gives it
         # (board.h BOARD_SERVICE_PT, behind root port 00:0d.0) with QEMU's
         # USB keyboard on its first port, driven through the vITS's MSI-X.

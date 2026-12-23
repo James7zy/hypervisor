@@ -29,6 +29,12 @@ static struct hv_hsm_mmio_window last_win;
 static struct hv_hsm_ptdev_intr last_intr;      /* pt INTx */
 static int intr_calls, intr_rc;
 static int aff_rc;                               /* the HSM's answer to SET_AFFINITY */
+static unsigned long calls[64];                 /* every ioctl since the last reset */
+static int ncalls;
+static unsigned long fail_cmd;                  /* one more ioctl that fails, */
+static int fail_rc;                             /* with this */
+static unsigned long long query_state;          /* what VM_QUERY answers, */
+static unsigned long long attach_state;         /* from IO_REQ_ATTACH on, if not 0 */
 
 /* launch_create's PCI step (pci_core.c, not linked): no bus here. */
 void pci_vm_created(struct vmctx *ctx) { (void)ctx; }
@@ -43,6 +49,16 @@ int ioctl(int fd, unsigned long cmd, ...)
     r = va_arg(ap, struct hv_hsm_io_req *);
     va_end(ap);
     last_cmd = cmd;
+    if (ncalls < (int)(sizeof(calls) / sizeof(calls[0])))
+        calls[ncalls++] = cmd;
+    if (cmd == HV_HSM_IOCTL_IO_REQ_ATTACH && attach_state != 0ULL)
+        query_state = attach_state;
+    if (cmd == HV_HSM_IOCTL_VM_QUERY)
+        ((struct hv_hsm_vm_query *)r)->state = query_state;
+    if (cmd == fail_cmd && fail_rc != 0) {
+        errno = -fail_rc;
+        return -1;
+    }
     if (cmd == HV_HSM_IOCTL_VM_SET_AFFINITY) {
         last_aff = *(struct hv_hsm_vm_affinity *)r;
         if (aff_rc != 0) {
@@ -158,9 +174,9 @@ static void test_affinity(void)
                 ctx.nr_vcpus == 8U);
 }
 
-/* launch_create with stdout in a file: whether it answered rc and
- * printed exactly want (else both shown). */
-static int launch_says(struct vmctx *ctx, int rc, const char *want)
+/* fn(ctx) with stdout in a file: whether it answered rc and printed
+ * exactly want (else both shown). */
+static int says(int (*fn)(struct vmctx *), struct vmctx *ctx, int rc, const char *want)
 {
     char s[256];
     FILE *f = tmpfile();
@@ -171,7 +187,7 @@ static int launch_says(struct vmctx *ctx, int rc, const char *want)
     saved = dup(1);
     if (f == NULL || saved < 0 || dup2(fileno(f), 1) != 1)
         return 0;
-    got = launch_create(ctx);
+    got = fn(ctx);
     fflush(stdout);
     if (dup2(saved, 1) != 1 || close(saved) != 0)
         return 0;
@@ -181,8 +197,147 @@ static int launch_says(struct vmctx *ctx, int rc, const char *want)
     fclose(f);
     if (got == rc && strcmp(s, want) == 0)
         return 1;
-    printf("launch_create %d \"%s\", want %d \"%s\"\n", got, s, rc, want);
+    printf("got %d \"%s\", want %d \"%s\"\n", got, s, rc, want);
     return 0;
+}
+
+static int launch_says(struct vmctx *ctx, int rc, const char *want)
+{
+    return says(launch_create, ctx, rc, want);
+}
+
+/* --reclaim, against an HSM of ABI 1.10 */
+static int reclaim(struct vmctx *ctx)
+{
+    return launch_reclaim(ctx, 0x1000AU);
+}
+
+static int reclaim_says(struct vmctx *ctx, unsigned long long state, int rc, const char *want)
+{
+    ncalls = 0;
+    query_state = state;
+    return says(reclaim, ctx, rc, want);
+}
+
+/* how many of the ioctls since reclaim_says were cmd */
+static int count(unsigned long cmd)
+{
+    int n = 0;
+
+    for (int i = 0; i < ncalls; i++)
+        n += calls[i] == cmd;
+    return n;
+}
+
+/* the ioctls among SETUP_VM_EVENT_FD, ATTACH, PAUSE, STOP and DESTROY, in
+ * order, as a string of E A P S D */
+static const char *steps(void)
+{
+    static char s[sizeof(calls) / sizeof(calls[0]) + 1];
+    int n = 0;
+
+    for (int i = 0; i < ncalls; i++) {
+        char c = calls[i] == HV_HSM_IOCTL_SETUP_VM_EVENT_FD ? 'E' :
+                 calls[i] == HV_HSM_IOCTL_IO_REQ_ATTACH ? 'A' : calls[i] == HV_HSM_IOCTL_VM_PAUSE ? 'P' :
+                 calls[i] == HV_HSM_IOCTL_IO_REQ_STOP ? 'S' : calls[i] == HV_HSM_IOCTL_VM_DESTROY ? 'D' : 0;
+        if (c != 0)
+            s[n++] = c;
+    }
+    s[n] = '\0';
+    return s;
+}
+
+#define LC_CREATED (1ULL << 34)
+#define LC_STARTED (2ULL << 34)
+
+/* --reclaim: the Service VM and a static VM are refused before the
+ * attach, and so is an empty slot, and a VM whose lifeline registration
+ * a live device model holds (or that has no upcall line). Otherwise
+ * register, attach, pause, stop, wait for quiescence, unregister,
+ * destroy -- one PAUSE only and none for a VM paused already (asked again
+ * after the attach) or never started; a failed step, the quiesce wait's
+ * timeout included, is the command's failure and nothing but the
+ * unregister follows it. */
+static void test_reclaim(void)
+{
+    struct vmctx ctx = { .fd = 3, .vmid = 0, .abi_minor = 10 };
+
+    aff_rc = -EINVAL;           /* post-launched: PMU without RT is refused */
+    TEST_ASSERT(reclaim_says(&ctx, LC_STARTED | (1ULL << 16), -EPERM,
+                             "dm: vm0 reclaim: not a post-launched VM\n") &&
+                count(HV_HSM_IOCTL_VM_SET_AFFINITY) == 0 && strcmp(steps(), "") == 0);
+    ctx.vmid = 1;
+    aff_rc = -EPERM;            /* a static VM */
+    TEST_ASSERT(reclaim_says(&ctx, LC_STARTED, -EPERM, "dm: vm1 reclaim: not a post-launched VM\n") &&
+                strcmp(steps(), "") == 0);
+    /* the probe asks for the PMU without RT: it never takes */
+    TEST_ASSERT(last_aff.vmid == 1 && last_aff.flags == HV_HSM_AFFINITY_PMU && last_aff.nr_vcpus == 1);
+    ctx.vmid = 2;
+    aff_rc = 0;                 /* taken after all: not this hypervisor */
+    TEST_ASSERT(reclaim_says(&ctx, LC_STARTED, -EPROTO, "dm: vm2 reclaim: Protocol error\n") &&
+                strcmp(steps(), "") == 0);
+    aff_rc = -EINVAL;
+    TEST_ASSERT(reclaim_says(&ctx, 0, -ENOENT, "dm: vm2 reclaim: empty, nothing to reclaim\n") &&
+                strcmp(steps(), "") == 0);
+    /* a live device model holds the lifeline: a real-time VM's never
+     * attaches, so it is the registration that tells, before any attach */
+    fail_cmd = HV_HSM_IOCTL_SETUP_VM_EVENT_FD;
+    fail_rc = -EBUSY;
+    TEST_ASSERT(reclaim_says(&ctx, LC_STARTED, -EBUSY,
+                             "dm: vm2 reclaim: its device model is still running\n") &&
+                strcmp(steps(), "E") == 0);
+    fail_rc = -ENODEV;          /* no upcall line: no telling, refused */
+    TEST_ASSERT(reclaim_says(&ctx, LC_STARTED, -ENODEV, "dm: vm2 reclaim: No such device\n") &&
+                strcmp(steps(), "E") == 0);
+    fail_cmd = HV_HSM_IOCTL_IO_REQ_ATTACH;  /* a consumer another file holds */
+    fail_rc = -EBUSY;
+    TEST_ASSERT(reclaim_says(&ctx, LC_STARTED, -EBUSY, "dm: vm2 attach: Device or resource busy\n") &&
+                strcmp(steps(), "EAE") == 0);
+    fail_rc = 0;
+    /* running: one PAUSE, the quiesce wait (a query), the lifeline let
+     * go, then the destroy */
+    TEST_ASSERT(reclaim_says(&ctx, LC_STARTED | HV_HSM_VM_QUERY_QUIESCED, 0,
+                             "dm: vm2 attached, ABI 1.10\ndm: vm2 destroyed\n") &&
+                strcmp(steps(), "EAPSED") == 0 && count(HV_HSM_IOCTL_VM_QUERY) == 3 &&
+                calls[ncalls - 3] == HV_HSM_IOCTL_VM_QUERY);
+    /* paused already (a reclaim that stopped short): not paused again */
+    TEST_ASSERT(reclaim_says(&ctx, LC_STARTED | HV_HSM_VM_QUERY_PAUSED | HV_HSM_VM_QUERY_QUIESCED, 0,
+                             "dm: vm2 attached, ABI 1.10\ndm: vm2 destroyed\n") &&
+                strcmp(steps(), "EASED") == 0);
+    /* paused by the time we attached: the state after the attach counts */
+    attach_state = LC_STARTED | HV_HSM_VM_QUERY_PAUSED | HV_HSM_VM_QUERY_QUIESCED;
+    TEST_ASSERT(reclaim_says(&ctx, LC_STARTED | HV_HSM_VM_QUERY_QUIESCED, 0,
+                             "dm: vm2 attached, ABI 1.10\ndm: vm2 destroyed\n") &&
+                strcmp(steps(), "EASED") == 0);
+    attach_state = 0;
+    /* created, never started: nothing to pause or wait for */
+    TEST_ASSERT(reclaim_says(&ctx, LC_CREATED, 0, "dm: vm2 attached, ABI 1.10\ndm: vm2 destroyed\n") &&
+                strcmp(steps(), "EASED") == 0 && count(HV_HSM_IOCTL_VM_QUERY) == 2);
+    /* a failed step is the command's failure, and nothing but the
+     * unregister comes after it */
+    fail_cmd = HV_HSM_IOCTL_VM_PAUSE;
+    fail_rc = -EINVAL;
+    TEST_ASSERT(reclaim_says(&ctx, LC_STARTED | HV_HSM_VM_QUERY_QUIESCED, -EINVAL,
+                             "dm: vm2 attached, ABI 1.10\ndm: vm2 pause: Invalid argument\n") &&
+                strcmp(steps(), "EAPE") == 0);
+    fail_cmd = HV_HSM_IOCTL_IO_REQ_STOP;
+    TEST_ASSERT(reclaim_says(&ctx, LC_STARTED | HV_HSM_VM_QUERY_QUIESCED, -EINVAL,
+                             "dm: vm2 attached, ABI 1.10\ndm: vm2 io_req stop: Invalid argument\n") &&
+                strcmp(steps(), "EAPSE") == 0);
+    fail_rc = 0;
+    /* never quiescent: the wait (2 s) times out, no destroy (the query
+     * count is past calls[]: the last ioctl is the unregister) */
+    TEST_ASSERT(reclaim_says(&ctx, LC_STARTED, -ETIMEDOUT,
+                             "dm: vm2 attached, ABI 1.10\ndm: vm2 quiesce: Connection timed out\n") &&
+                last_cmd == HV_HSM_IOCTL_SETUP_VM_EVENT_FD);
+    destroy_rc = -EBUSY;
+    TEST_ASSERT(reclaim_says(&ctx, LC_STARTED | HV_HSM_VM_QUERY_QUIESCED, -EBUSY,
+                             "dm: vm2 attached, ABI 1.10\n"
+                             "dm: vm2 destroy: Device or resource busy (left in place)\n") &&
+                strcmp(steps(), "EAPSED") == 0);
+    destroy_rc = 0;
+    aff_rc = 0;
+    query_state = 0;
 }
 
 /* --tee: launch_create asks for the TEE with the affinity, real-time or
@@ -287,6 +442,7 @@ int main(void)
     test_pt_intx();
     test_tee_launch();
     test_scrub();
+    test_reclaim();
     struct vmctx ctx = { .fd = -1, .vmid = 1 };
 
     /* Nothing mapped: every lookup fails. */

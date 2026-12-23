@@ -29,7 +29,9 @@ import time
 sys.dont_write_bytecode = True
 from run_x86_linux_test import Qemu, qemu_argv, cmd, dm_launch, prompt, wdt_bound, wdt_expire, FORBIDDEN  # noqa: E402
 from run_x86_linux_test import apicv_on, cpu_hotplug, hotplug_ok, ipi_counts, guest_up, MON  # noqa: E402
+from run_x86_linux_test import hv_sched, topology  # noqa: E402
 from run_linux_xvm_test import MSIX_CMD, MSIX_OK, msix_check, msix_rows_ok, trace_lpis  # noqa: E402
+from run_linux_xvm_test import blocked_io, dm_says  # noqa: E402
 
 # MSI-X, the DM's default: the console, the disk and the NIC (on eventfds).
 DM = ("hyper-dm --vmid 2 --kernel /guest/bzImage --ramdisk /guest/initramfs.cpio.gz "
@@ -1137,6 +1139,44 @@ def run(log, vmx=False):
         print(f"VM2: reboot -> DM reset, reloaded, /init again in {boot2:.0f} s; poweroff -> "
               f"destroyed, DM exit 0; {io.group(0)[4:]} ({sig} NIC doorbells in the HSM); "
               f"{kick.group(0)[4:]}", flush=True)
+        # As on arm64: a SIGKILLed DM leaves VM2 running on its pinned RAM;
+        # a port access of VM2's (CF8, the dead DM's PCI bus) then blocks
+        # its vCPU, and `--reclaim` serves it and destroys VM2.
+        t6 = time.monotonic()
+        dm_launch(q, name, "hyper-dm --vmid 2 --kernel /guest/bzImage --ramdisk /guest/initramfs.cpio.gz "
+                           "> /tmp/dmr.log 2>&1 & echo $! > /tmp/dmr.pid")
+        vm2_shell(q, t6, "[vm2] ")
+        q.focus(0)
+        prompt(q)
+        busy = dm_says(cmd(q, "hyper-dm --vmid 2 --reclaim; echo rc=$?"))
+        assert busy == ["dm: vm2 reclaim: its device model is still running", "rc=1"], busy
+
+        def mem_free():
+            return int(re.search(r"^MemFree:\s+(\d+) kB$", cmd(q, "cat /proc/meminfo"), re.M).group(1))
+        kill = dm_says(cmd(q, "kill -9 $(cat /tmp/dmr.pid); wait $(cat /tmp/dmr.pid); echo rc=$?"))
+        assert kill == ["rc=137"], kill
+        killed = mem_free()
+        q.focus(2)
+        prompt(q)
+        q.send("busybox od -An -tx4 -N4 /sys/bus/pci/devices/0000:00:00.0/config &\n")
+        end = time.monotonic() + 15
+        while not blocked_io(sched := hv_sched(q)):
+            assert time.monotonic() < end, sched
+            time.sleep(1)
+        q.focus(0)
+        prompt(q)
+        rec = dm_says(cmd(q, "hyper-dm --vmid 2 --reclaim; echo rc=$?", 60))
+        assert rec[0].startswith("dm: vm2 attached, ABI ") and \
+            any(re.fullmatch(r"dm: vm2 unhandled (?:read|write) port 0xcf[8c] size 4", l) for l in rec) and \
+            "dm: vm2 destroyed" in rec and rec[-1] == "rc=0", rec
+        back = mem_free() - killed
+        assert back >= 120 * 1024, f"VM2's RAM not back: MemFree +{back} kB"
+        topology(q, "on")               # VM2 EMPTY again; the next launch below reuses it
+        q.focus(0)
+        prompt(q)
+        print(f"SIGKILLed DM: vCPU 2.{blocked_io(sched)[0]} BLOCKED_IO on a CF8/CFC access; --reclaim "
+              f"refused with the DM alive, then served it and destroyed VM2: MemFree +{back // 1024} MB",
+              flush=True)
         # vhost-net: VM2 again, its NIC on the Service VM's vhost-net. The
         # frames are vhost's, and so are the kicks (the HSM's ioeventfds);
         # the DM only turns each ring's completions into that ring's MSI-X

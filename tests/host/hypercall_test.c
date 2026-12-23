@@ -722,6 +722,9 @@ static void test_vm_set_affinity(void)
     TEST_ASSERT(hypercall_dispatch(&vm[1], HC_VM_SET_AFFINITY, rt, &ret) == HC_EPERM);
     TEST_ASSERT(hypercall_dispatch(service, HC_VM_SET_AFFINITY,
                                    (const u64[]){ 1, 0x0201, 2, 0, 0 }, &ret) == HC_EPERM);
+    /* the device model's --reclaim probe, {pCPU0}, the PMU without RT: a static VM's EPERM */
+    TEST_ASSERT(hypercall_dispatch(service, HC_VM_SET_AFFINITY,
+                                   (const u64[]){ 1, 0x00, 1, HC_AFFINITY_PMU, 0 }, &ret) == HC_EPERM);
     TEST_ASSERT(hypercall_dispatch(service, HC_VM_SET_AFFINITY,
                                    (const u64[]){ 0, 0x0201, 2, 0, 0 }, &ret) == HC_EINVAL);
     TEST_ASSERT(hypercall_dispatch(service, HC_VM_SET_AFFINITY, rt, &ret) == HC_EINVAL);  /* EMPTY */
@@ -740,6 +743,12 @@ static void test_vm_set_affinity(void)
                                    (const u64[]){ 2, 0x0100, 2, 0, 0 }, &ret) == HC_EBUSY);
     TEST_ASSERT(hypercall_dispatch(service, HC_VM_SET_AFFINITY, rt, &ret) == HC_OK);
     TEST_ASSERT(vm2->config->vcpu_pcpu[0] == 1 && vm2->config->vcpu_pcpu[1] == 2);
+    /* and a CREATED post-launched VM's EINVAL, its configuration as it was */
+    TEST_ASSERT(hypercall_dispatch(service, HC_VM_SET_AFFINITY,
+                                   (const u64[]){ 2, 0x00, 1, HC_AFFINITY_PMU, 0 }, &ret) == HC_EINVAL);
+    TEST_ASSERT(vm2->config->nr_vcpus == 2 && vm2->config->vcpu_pcpu[0] == 1 &&
+                vm2->config->vcpu_pcpu[1] == 2 && vm2->config->rt && !vm2->config->pmu &&
+                !vm2->config->tee);
     /* a count of 0 or a byte past a count of 1; then one vCPU, on pCPU1:
      * slot 1 forgets pCPU2 (the bytes past the count are 0) */
     TEST_ASSERT(hypercall_dispatch(service, HC_VM_SET_AFFINITY,
