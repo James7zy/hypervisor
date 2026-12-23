@@ -1252,7 +1252,7 @@ $(BUILD_DIR)/host/virtio_vhost_test: $(HOST_VHOST_SRCS) tests/host/host_test.h \
     devicemodel/include/irq.h devicemodel/include/dm.h guest/hsm/hsm_uapi.h
 	@mkdir -p $(dir $@)
 	$(HOST_CC) $(HOST_TEST_CFLAGS) -D_DEFAULT_SOURCE -Idevicemodel/include -Iguest/hsm \
-	    -o $@ $(HOST_VHOST_SRCS)
+	    -Wl,--wrap=vq_interrupt -o $@ $(HOST_VHOST_SRCS)
 
 HOST_VTRND_SRCS := tests/host/virtio_rnd_test.c third_party/acrn/devicemodel/virtio_rnd.c \
     devicemodel/hw/virtio_mmio.c devicemodel/core/virtio.c devicemodel/core/mem.c \

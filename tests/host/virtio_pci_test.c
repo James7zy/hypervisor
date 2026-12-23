@@ -650,9 +650,9 @@ static uint32_t tbl_rd(uint64_t off)
  * of the table or NO_VECTOR, and read anything else back as NO_VECTOR
  * (virtio 1.x 4.1.5.1.2); a reset unmaps them all. Enabled, a used
  * buffer is one MSI through its queue's vector and INTx stays low; an
- * unmapped event sends nothing; MSI-X off, INTx as before. Only for a
- * device off eventfds (their interrupt is the irqfd) and with nvq + 1
- * vectors in the table. */
+ * unmapped event sends nothing; MSI-X off, INTx as before. Only with
+ * nvq + 1 vectors in the table; a device on eventfds too, its irqfd
+ * kept for INTx. */
 static void msix(void)
 {
     static struct vmctx ectx = { .fd = -1, .vmid = 2, .abi_minor = 6 };
@@ -768,13 +768,17 @@ static void msix(void)
     TEST_ASSERT(virtio_attach(&g.base, VIRTIO_ID_BLOCK, &(struct virtio_where){ .slot = 7 }) == 0);
     cslot = 7;
     TEST_ASSERT(msix_cap() == 0 && cfg(PCIR_INTPIN, 1) == 1);
-    /* A device on eventfds keeps its irqfd INTx. */
+    /* A device on eventfds: 3 vectors as any other, its irqfd still made
+     * for INTx. */
     virtio_linkup(&e.base, &eops, NULL, &ectx, e.vq);
     e.vq[0].qsize = e.vq[1].qsize = 8;
+    n0 = irqfds_made;
     TEST_ASSERT(virtio_attach(&e.base, VIRTIO_ID_NET,
                               &(struct virtio_where){ .slot = 8, .eventfds = 1 }) == 0);
     cslot = 8;
-    TEST_ASSERT(msix_cap() == 0 && cfg(PCIR_INTPIN, 1) == 1);
+    cap = msix_cap();
+    TEST_ASSERT(cap != 0 && (cfg(cap + 2, 2) & 0x7FF) == 2 && cfg(PCIR_INTPIN, 1) == 1);
+    TEST_ASSERT(irqfds_made == n0 + 1);
     use_msix(0);
 }
 

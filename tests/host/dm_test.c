@@ -308,6 +308,13 @@ int main(void)
         close(pfd[1]);
     }
 
+    /* Room for a VM with every device, the NIC and the socket device on
+     * vhost with a completion eventfd per ring: nineteen sources, the one
+     * above among them; a twentieth is refused. */
+    for (int i = 1; i < 19; i++)
+        TEST_ASSERT(dm_add_fd(1000 + i, on_source, NULL) == 0);
+    TEST_ASSERT(dm_add_fd(1019, on_source, NULL) == -ENOSPC);
+
     printf("dm %s (%d assertions)\n", tests_failed ? "FAIL" : "PASS", tests_run);
     return tests_failed != 0;
 }
