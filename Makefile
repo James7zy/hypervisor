@@ -2240,7 +2240,7 @@ hsm:
 	$(MAKE) -C $(HSM_KERNEL_DIR) M=$(abspath guest/hsm) ARCH=arm64 \
 	    CROSS_COMPILE=$(CROSS_COMPILE_arm64) modules
 	$(CROSS_COMPILE_arm64)gcc -static -O2 -s -Iguest/hsm \
-	    -o $(HSM_BUILD_DIR)/hsm_test guest/hsm/hsm_test.c
+	    -o $(HSM_BUILD_DIR)/hsm_test tests/guest/hsm_test/hsm_test.c
 	cp guest/hsm/hsm.ko $(HSM_BUILD_DIR)/hsm.ko
 
 # the Service VM's trace/log collector, static like the DM; the

@@ -6,10 +6,10 @@
 #   $OUT/bzImage           x86_64 kernel (x86_64_defconfig + x86-linux.config)
 #   $OUT/initramfs.cpio.gz static x86_64 busybox, /init starts a shell,
 #                          /lib/hcver.ko (the hypercall privilege probe),
-#                          /lib/hsm.ko and /hsm_test (guest/hsm),
-#                          /bin/hyper-dm (make dm-x86), /bin/hyper-trace
-#                          (make hyper-trace-x86), /resource_peek (guest/
-#                          resource_peek, VM2's way into a BAR), the input,
+#                          /lib/hsm.ko (guest/hsm) and /hsm_test
+#                          (tests/guest/hsm_test), /bin/hyper-dm (make dm-x86),
+#                          /bin/hyper-trace (make hyper-trace-x86), /resource_peek
+#                          (tests/guest/resource_peek, VM2's way into a BAR), the input,
 #                          I2C and GPIO gate's /vinput, /vgpio, /lib/i2c_regchip.ko
 #                          and /lib/gpio-mockup.ko, the vsock gate's
 #                          /vsock_echo, the passthrough gate's
@@ -52,7 +52,7 @@ make -C "$OUT/linux-src" O="$k" ARCH=x86_64 M="$OUT/hcver" modules
 h="$here/../../../guest/hsm"
 rm -rf "$OUT/hsm" && mkdir "$OUT/hsm" && cp "$h/hsm_main.c" "$h/hsm_trace.c" "$h/hsm_eventfd.c" "$h/hsm_ioeventfd.h" "$h/hsm_hc.h" "$h/hsm_uapi.h" "$h/Makefile" "$OUT/hsm/"
 make -C "$OUT/linux-src" O="$k" ARCH=x86_64 M="$OUT/hsm" modules
-g="$here/../../../guest"
+g="$here/../../guest"
 rm -rf "$OUT/regchip" && cp -r "$g/i2c_regchip" "$OUT/regchip"
 make -C "$OUT/linux-src" O="$k" ARCH=x86_64 M="$OUT/regchip" modules
 for m in edu_dma e1000e_msix ivshmem_msix; do
@@ -80,8 +80,8 @@ cp "$OUT/regchip/i2c_regchip.ko" "$OUT/edu_dma/edu_dma.ko" "$OUT/e1000e_msix/e10
 # the SR-IOV round's drivers: igb (and i2c-algo-bit) for VM1, igbvf for VM2
 cp "$k/drivers/i2c/algos/i2c-algo-bit.ko" "$k/drivers/net/ethernet/intel/igb/igb.ko" \
    "$k/drivers/net/ethernet/intel/igbvf/igbvf.ko" "$r/lib/"
-${CC:-cc} -static -O2 -s -I"$h" -o "$r/hsm_test" "$h/hsm_test.c"
-${CC:-cc} -static -O2 -s -o "$r/resource_peek" "$here/../../../guest/resource_peek/resource_peek.c"
+${CC:-cc} -static -O2 -s -I"$h" -o "$r/hsm_test" "$g/hsm_test/hsm_test.c"
+${CC:-cc} -static -O2 -s -o "$r/resource_peek" "$g/resource_peek/resource_peek.c"
 for t in vinput vgpio vsock_echo; do ${CC:-cc} -static -O2 -s -Wall -Wextra -Werror -o "$r/$t" "$g/$t/$t.c"; done
 make -C "$here/../../.." dm-x86 DM_X86_CC="${CC:-cc}"
 cp "$here/../../../build/dm/hyper-dm-x86" "$r/bin/hyper-dm"
