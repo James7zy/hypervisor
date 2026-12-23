@@ -9,33 +9,44 @@
 #include "dm.h"
 #include "vhost.h"
 
-/* vhost used a ring: interrupt the guest as the DM would have. Drained
+/* vhost used ring q: interrupt its queue as the DM would have. Drained
  * either way; one signalled just before a reset is stale. */
 static void vhost_call(void *arg)
 {
-    struct vhost_dev *v = arg;
+    const struct vhost_ring *r = arg;
+    struct vhost_dev *v = r->v;
     uint64_t n;
 
-    if (read(v->call, &n, sizeof(n)) == (ssize_t)sizeof(n) && v->running)
-        vq_interrupt(v->base, &v->base->queues[0]);     /* the guest looks at every queue */
+    if (read(v->call[r->q], &n, sizeof(n)) == (ssize_t)sizeof(n) && v->running)
+        vq_interrupt(v->base, &v->base->queues[r->q]);
 }
 
 int vhost_dev_init(struct vhost_dev *v, struct virtio_base *base, int fd, int nvqs)
 {
-    *v = (struct vhost_dev){ .base = base, .fd = -1, .nvqs = nvqs, .call = -1 };
+    *v = (struct vhost_dev){ .base = base, .fd = -1, .nvqs = nvqs };
+    for (int q = 0; q < VHOST_MAX_VQS; q++) {
+        v->call[q] = -1;
+    }
     if (nvqs < 1 || nvqs > VHOST_MAX_VQS)
         return -EINVAL;
     if (ioctl(fd, VHOST_SET_OWNER, NULL) != 0 || ioctl(fd, VHOST_GET_FEATURES, &v->caps) != 0)
         return -errno;
     if (!(v->caps & (1ULL << VIRTIO_F_VERSION_1)))
         return -ENOTSUP;
-    v->call = eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
-    if (v->call < 0)
-        return -errno;
     v->fd = fd;
-    if (dm_add_fd(v->call, vhost_call, v) != 0)
-        return -ENOSPC;
-    dm_enable_fd(v->call, 1);           /* sources start unwatched */
+    /* On a failure the rings already added stay: the caller ends the DM. */
+    for (int q = 0; q < nvqs; q++) {
+        v->call[q] = eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
+        if (v->call[q] < 0)
+            return -errno;
+        v->ring[q] = (struct vhost_ring){ .v = v, .q = q };
+        if (dm_add_fd(v->call[q], vhost_call, &v->ring[q]) != 0) {
+            (void)close(v->call[q]);    /* not the loop's: nothing waits on it */
+            v->call[q] = -1;
+            return -ENOSPC;
+        }
+        dm_enable_fd(v->call[q], 1);    /* sources start unwatched */
+    }
     return 0;
 }
 
@@ -83,7 +94,7 @@ int vhost_dev_start(struct vhost_dev *v, uint64_t status)
         struct vhost_vring_state num = { q, vq->qsize }, base = { q, vq->last_avail };
         struct vhost_vring_addr a = { .index = q, .desc_user_addr = (uintptr_t)vq->desc,
             .avail_user_addr = (uintptr_t)vq->avail, .used_user_addr = (uintptr_t)vq->used };
-        struct vhost_vring_file kick = { q, v->kick[q] }, call = { q, v->call };
+        struct vhost_vring_file kick = { q, v->kick[q] }, call = { q, v->call[q] };
 
         if (ioctl(v->fd, VHOST_SET_VRING_NUM, &num) != 0 ||
             ioctl(v->fd, VHOST_SET_VRING_BASE, &base) != 0 ||

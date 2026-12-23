@@ -35,7 +35,8 @@ static void pci_notify(struct virtio_base *base, struct virtio_vq_info *vq)
 
 /* vhost's kick for queue q: its ioeventfd, once the device is on eventfds
  * (virtio_mmio's mmio_kick_fd). vhost's call stays the DM's (vhost_call):
- * the ISR bit and the LEVEL line are the DM's to set, the ISR read lowers it. */
+ * the DM raises the queue's interrupt through pci_notify -- its MSI-X
+ * vector, or on INTx the ISR bit and the LEVEL line the ISR read lowers. */
 static int pci_kick_fd(struct virtio_base *base, int q)
 {
     struct virtio_pci_dev *t = base->transport_dev;
@@ -410,12 +411,8 @@ int virtio_attach(struct virtio_base *base, uint32_t device_id, const struct vir
     if (ndevs == VIRTIO_PCI_MAX_DEVS || base->vops->nvq > VIRTIO_PCI_MAX_QUEUES ||
         base->vops->cfgsize > VIRTIO_PCI_CAP_SIZE)
         return -EINVAL;
-    /* ponytail: a device on eventfds (vhost-net, vhost-vsock) stays on
-     * INTx, its interrupt the line's irqfd: one call fd per device, not
-     * per vring. Offer it MSI-X with a call fd for each vring. */
     *t = (struct virtio_pci_dev){ .base = base, .device_id = device_id,
-                                  .msix = use_msix && !w->eventfds &&
-                                          base->vops->nvq + 1 <= PCI_MSIX_MAX,
+                                  .msix = use_msix && base->vops->nvq + 1 <= PCI_MSIX_MAX,
                                   .cfg_vec = VIRTIO_MSI_NO_VECTOR };
     for (int i = 0; i < base->vops->nvq; i++) {
         t->qmax[i] = base->queues[i].qsize;

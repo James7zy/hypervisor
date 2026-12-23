@@ -5,13 +5,20 @@
 /* A virtio device's rings handed to a Service VM kernel vhost driver
  * (ACRN devicemodel/hw/pci/virtio/vhost.c, struct vhost_dev): the first
  * `nvqs` queues of `base`. The DM keeps the interrupt status register:
- * vhost signals one completion eventfd, which the DM turns into the
- * queue interrupt. The driver-specific ioctls (a backend, a CID, running)
- * are the backend's, around vhost_dev_start() / vhost_dev_stop(). */
+ * vhost signals each ring's completion eventfd, which the DM turns into
+ * that queue's interrupt (its own MSI-X vector, if it has one). The
+ * driver-specific ioctls (a backend, a CID, running) are the backend's,
+ * around vhost_dev_start() / vhost_dev_stop(). */
 #include <stdint.h>
 #include "virtio.h"
 
 #define VHOST_MAX_VQS 2
+
+struct vhost_dev;
+struct vhost_ring {                 /* a completion eventfd's callback argument */
+    struct vhost_dev *v;
+    int q;
+};
 
 struct vhost_dev {
     struct virtio_base *base;
@@ -19,12 +26,13 @@ struct vhost_dev {
     int nvqs;
     uint64_t caps;                  /* vhost's features */
     int kick[VHOST_MAX_VQS];        /* the transport's ioeventfds */
-    int call;                       /* the completion eventfd */
+    int call[VHOST_MAX_VQS];        /* each ring's completion eventfd */
+    struct vhost_ring ring[VHOST_MAX_VQS];
     int running;                    /* vhost has the rings */
 };
 
 /* Own `fd` (SET_OWNER), read its features (VERSION_1 needed) and watch
- * a new completion eventfd. Before virtio_attach. 0 or a negative errno. */
+ * a new completion eventfd per ring. Before virtio_attach. 0 or a negative errno. */
 int vhost_dev_init(struct vhost_dev *v, struct virtio_base *base, int fd, int nvqs);
 /* After virtio_attach: take the transport's ioeventfds of the vhost
  * queues and stop the DM waiting on them. -ENOTSUP without ioeventfds. */
