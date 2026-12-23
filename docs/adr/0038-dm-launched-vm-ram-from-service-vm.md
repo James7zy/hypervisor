@@ -37,7 +37,9 @@ Service VM 用户态分配的页提供，经新的 HSM ioctl 固定并登记进�
    - **只在 `VM_DESTROY` 成功之后解除固定**（`unpin_user_pages_dirty_lock(..., true)`）；模块卸载时只有查询到 lc 为 EMPTY
      才解除，否则告警并保留。新 `mem_lock` 覆盖整个 SET_MEMSEG，以及 DESTROY 的 hypercall + 解除固定；锁序
      `consumer.lock` → `mem_lock`。
-   - DM 死掉后固定仍在（VM 比 DM 活得久，与 H-245 一致），但新 DM 拿不回这块内存，只能销毁 VM——已知缺口。
+   - DM 死掉后固定仍在（VM 比 DM 活得久，与 H-245 一致），~~但新 DM 拿不回这块内存，只能销毁 VM——已知缺口~~。
+     2026-12-24 补：`hyper-dm --vmid N --reclaim` 销毁这样的 VM，destroy 成功后 HSM 解除固定，RAM 回到 Service VM；
+     新 DM 仍然不能接管死掉的 DM 的设备（[报告](../reports/2026-12-24-dm-reclaim.md)）。
 6. **DM**：分配放进已有的 `vm_setup_memory`（ACRN 的位置；本仓库的 `mem.c` 是 DM-010 的 MMIO 表）：静态 VM 仍用对端
    窗口；post-launched VM 用 `mmap` 分配并 SET_MEMSEG，照样填 `ctx->ram / ram_gpa / ram_size`。生命周期只加薄的 ACRN
    同名封装（`vm_create / vm_run / vm_pause / vm_destroy`，各一次 ioctl）；策略归 DM-003——这是有意、有界的范围扩张。
@@ -77,7 +79,7 @@ Service VM 用户态分配的页提供，经新的 HSM ioctl 固定并登记进�
   任何 vCPU 和 DMA 都已碰不到这块 RAM。
 - **不清的情况**：destroy 失败（VM 原样留下，可能还在跑）、DM 退出但不销毁 VM（`vm_close`，VM 比 DM 活得久），以及静态 VM
   的对端窗口（`launched` 为 0）。这三种情况下 VM 还用着这块内存。还有一种：VM 被别人销毁，例如 DM 被 SIGKILL 之后由
-  `hsm_test vmop destroy` 销毁。这时 HSM 解除固定时不清零，页不经清零回到 Service VM。考虑过、没有采用的做法：在 HSM 的
+  `hsm_test vmop destroy` 销毁（2026-12-24 起也包括 `hyper-dm --reclaim`，见[报告](../reports/2026-12-24-dm-reclaim.md)）。这时 HSM 解除固定时不清零，页不经清零回到 Service VM。考虑过、没有采用的做法：在 HSM 的
   `hsm_memseg_release` 里、`unpin_user_pages_dirty_lock` 之前逐页清零。它能覆盖所有销毁路径，也不需要 EL2 映射，但要改
   GPL 模块里的释放路径，而且与 ACRN 的位置不一致。Service VM 是可信的，Linux 也会把匿名页清零后再交给用户态，所以这一种
   记为已知缺口。
