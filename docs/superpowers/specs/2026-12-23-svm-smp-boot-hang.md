@@ -92,3 +92,16 @@
   - HLT 来回切换每个 vCPU 每秒约 1 万次退出。
 - **已知缺口**：svm 上 4 个 vCPU 共享 pCPU 的 VM2 启动偶发卡住，未复现，根因未定。重新考虑的条件见上面的「决定」。
 
+## 补记：复现并抓到现场（2026-12-23）
+
+- **复现**：x86 空闲 HLT 那一片的 soak 里，svm SHARE_DM 启动 800 次，卡死 1 次（`soak-svm-d` 的 run 236），guest 最后一行同样是 `sched_clock: Marking stable`。
+- **现场**（`rk3588-gates/xhlt/gate/hang-svm-d-236/`）：这次是新的 gate 在超时时自动 dump 的寄存器，加上 harness 的 3 次采样。
+  - pCPU2 停在 guest 的 `RIP ffffffff8116d36a`，IF=1。这个地址在 `smp_call_function_many_cond` 里，`csd_lock_wait` 内联在那里。
+  - 其余 pCPU 都在 hypervisor 的 idle 里。
+  - VM2 的退出计数在几次采样之间完全不动。
+  - 据协调者转述：自旋的是 guest CPU2，等的是共用 pCPU2 的 CPU0。
+- **重新考虑的条件已经满足**：再出现了一次，而且抓到了现场。
+  - 剩下两种解释：CPU0 BLOCKED 后，IPI 的唤醒丢了；或者 CPU0 是可运行的，但时间片没有抢占正在自旋的 CPU2。
+  - 下一步：给 hv shell 加一个查看 vCPU 状态和 run queue 的命令，下次卡死时就能区分这两种情况。
+- 详见 [idle-yield-pingpong](2026-12-23-idle-yield-pingpong.md) 的关卡② 一节。
+

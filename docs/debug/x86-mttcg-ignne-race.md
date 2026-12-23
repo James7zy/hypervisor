@@ -161,3 +161,4 @@ if (seen != old) {
 - 偶发失败只出在 pCPU0 / VM0 的 vCPU0 上，而 QEMU 有 `first_cpu` 专属的代码路径时，先查这些路径。
 
 > 2026-12-23 补：另有一个只在 svm 上出现、大约 1/500 的启动卡住，未确认是不是同类的 TCG 竞争，作为候选记在 [svm-smp-boot-hang](../superpowers/specs/2026-12-23-svm-smp-boot-hang.md)。
+> 2026-12-23 再补：这个卡死已经复现（1/800），现场是 VM2 的一个 vCPU 在 `csd_lock_wait` 里自旋，等的 vCPU 一直没有被调度，更像是 hypervisor 的调度或唤醒问题，不像 TCG；见该 spec 的补记。

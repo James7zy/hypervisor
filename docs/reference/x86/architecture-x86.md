@@ -815,6 +815,7 @@ SVM 的 VMCB 就是普通内存，所以没有问题。VMX 不能直接用 VMREA
 > - 2026-12-22 补：ICEBP 的 #DB（exit 类型 5）现在按类型 5 重新投递，entry 的指令长度填这次 exit 的长度，所以返回到 ICEBP 之后的那条指令。上面那条 `ponytail:` 已解决（[spec](../../superpowers/specs/2026-12-22-x86-vmx-icebp.md)）。
 > - hypervisor 自己不用 DR，exit 后 DR7 是 0x400。block 时的保存没有门禁覆盖（[spec](../../superpowers/specs/2026-12-22-x86-debug-regs.md)）。
 > - 2026-12-22 补：block 时的保存在 stub 门禁里结构上到达不了。HLT 在运行队列非空时 yield 并 put，只有队列空时才 block；而 stub 场景里，一个 vCPU block 期间没有别的 vCPU 会回到同一 pCPU 的队列，所以从来不会从一个 BLOCKED 的 vCPU 切走。只有 Linux gate 走这条路径，但它不检查 DR（[spec](../../superpowers/specs/2026-12-22-x86-dr-block-save.md)）。
+> - 2026-12-23 补：上一条里「HLT 在运行队列非空时 yield」现在只对 IF=0 的 HLT 成立。IF=1 的 HLT（Linux 的 `sti; hlt`）一律 block，靠 `sched_wake` 唤醒；IF=0 而且队列不空时仍然 yield，这是桩 guest 交出 pCPU 的方式（[spec](../../superpowers/specs/2026-12-23-idle-yield-pingpong.md)）。
 > - 2026-12-22 补：GD/BD 现在有测试覆盖：guest 置上 DR7.GD 后访问 DR，会在这条 MOV 上产生 #DB，DR6.BD 置位，handler 里 GD 已清。SVM 的 #DB 拦截现在在重新注入前自己清掉 VMCB 里 DR7 的 GD，不再依赖 CPU 模型替它清（[spec](../../superpowers/specs/2026-12-22-x86-dr7-gd.md)）。
 > - 2026-12-22 补：VMX 现在对每一个重新投递的 #DB 都清 GD，不论是硬件类型还是 ICEBP 的类型 5，和 SVM 一样；`db_status` 只合并 DR6，上面「遇到 BD 时清掉 DR7.GD」已不再是它做的事（[spec](../../superpowers/specs/2026-12-22-vmx-db-gd-clear.md)）。
 
