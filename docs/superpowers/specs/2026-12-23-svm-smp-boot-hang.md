@@ -105,3 +105,13 @@
   - 下一步：给 hv shell 加一个查看 vCPU 状态和 run queue 的命令，下次卡死时就能区分这两种情况。
 - 详见 [idle-yield-pingpong](2026-12-23-idle-yield-pingpong.md) 的关卡② 一节。
 
+## 补记：可能的原因（2026-12-23）
+
+- 后续的诊断片（[svm-hang-sched-dump](2026-12-23-svm-hang-sched-dump.md)）又跑了 3000 次启动，一次也没有卡死。
+- 同一片里，在 CPU 下线和上线时找到了 QEMU 9.2.4 SVM helper 丢掉 `interrupt_request` 的竞争（[调试记录](../../debug/x86-mttcg-ignne-race.md)），D 上 gate 用的 QEMU 已经打了补丁。
+- 启动卡死**很可能**也是这个竞争，但没有确认：
+  - hang 236 没有采 `info lapic`；
+  - 那次 pCPU2 在 guest 里（`HLT=0`），hotplug 卡住时则停在 idle 里。不过如果被等的 vCPU 在 pCPU3 上（vCPU1、vCPU3），而 pCPU3 在 idle 的 `hlt` 里丢了唤醒，也能对上；这只是假设。
+  - 打补丁后的 QEMU 上跑了 730 次启动，0 次卡死。这只是计数，不能下结论。
+- 仍然记为已知缺口。gate 等 VM2 启动超时时，现在会自动采 `sched` 和 `info lapic`，下次出现时按该 spec 的判据表判读。
+- 上面补记里「CPU2 在等 CPU0」和「计数不动说明没有 tick」都只是推断，见该 spec 的更正。

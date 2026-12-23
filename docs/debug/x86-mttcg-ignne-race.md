@@ -161,4 +161,49 @@ if (seen != old) {
 - 偶发失败只出在 pCPU0 / VM0 的 vCPU0 上，而 QEMU 有 `first_cpu` 专属的代码路径时，先查这些路径。
 
 > 2026-12-23 补：另有一个只在 svm 上出现、大约 1/500 的启动卡住，未确认是不是同类的 TCG 竞争，作为候选记在 [svm-smp-boot-hang](../superpowers/specs/2026-12-23-svm-smp-boot-hang.md)。
-> 2026-12-23 再补：这个卡死已经复现（1/800），现场是 VM2 的一个 vCPU 在 `csd_lock_wait` 里自旋，等的 vCPU 一直没有被调度，更像是 hypervisor 的调度或唤醒问题，不像 TCG；见该 spec 的补记。
+> ~~2026-12-23 再补：这个卡死已经复现（1/800），现场是 VM2 的一个 vCPU 在 `csd_lock_wait` 里自旋，等的 vCPU 一直没有被调度，更像是 hypervisor 的调度或唤醒问题，不像 TCG；见该 spec 的补记。~~
+> 更正（2026-12-23）：这个判断站不住。「等的 vCPU 没被调度」只是推断；VM2 计数不动，也不能说明 pCPU2 没有收到 tick（svm 的 INTR 退出不计数）。hypervisor 一侧的审计也没有找到窗口。之后又找到了下面这个同族的 QEMU 竞争，启动卡死很可能就是它，但还没有确认。
+
+## 同族的第二个竞争：`interrupt_request` 的 VIRQ 位（2026-12-23）
+
+**结论**：QEMU 9.2.4 的 `target/i386/tcg/sysemu/svm_helper.c:406`（`helper_vmrun` 里的 `|= CPU_INTERRUPT_VIRQ`）在 vCPU 线程里、不持 BQL，对 `cs->interrupt_request` 做非原子的读-改-写。
+
+- `:830`（`do_vmexit` 里的 `&= ~CPU_INTERRUPT_VIRQ`）也是非原子的，但它持着 BQL：`do_vmexit` 只经 `x86_cpu_do_interrupt`（seg_helper.c:120）进入，后者由 `cpu_handle_exception` 在 `bql_lock()` 里调用（accel/tcg/cpu-exec.c:751-752）。所以它不会和主线程竞争，补丁把它也改成原子操作，只是无害的预防。
+
+同一时刻，主线程的 APIC 定时器回调在 BQL 下置 `CPU_INTERRUPT_POLL`（`system/cpus.c:258`，`generic_handle_interrupt`）。两边交错时，POLL 被写回的旧值盖掉。结果是这个 CPU 的 LAPIC 已经把中断挂进 IRR，QEMU 却不知道有中断要处理，CPU 停在 `hlt` 里再也不醒。
+
+和上面的 IGNNE 一样，都是一个线程对共享位字做了非原子的读-改-写。不同之处在于：那次被盖掉的是 `hflags2`，这次是 `interrupt_request`。QEMU 11.1.4 已经改成原子操作（`svm_helper.c:407` 的 `cpu_set_interrupt`、`:834` 的 `cpu_reset_interrupt`）。
+
+**怎么认出来**（hv shell 的 `sched` 加 QEMU monitor）：
+
+- QEMU 寄存器：卡住的 CPU 在 hypervisor idle 的 `sti; hlt` 之后，`HLT=1`，RFL=0x202（IF=1）；
+- `info lapic N`：LVTT 向量 32 没有屏蔽，`current_count = 0`（已到期），`IRR 32`，ISR 为空；
+- `sched`：这个 pCPU 的 `ticks` 在两次采样之间不动，`slice`/`next` 是 `late` 而且越来越大；
+- 给这个 CPU 一次新的中断请求就能恢复：往 VM 串口发一个换行，hypervisor 唤醒 vCPU 并用 IPI kick 这个 pCPU，`ticks` 立刻又涨起来。这也排除了 GIF 被留成 0 的可能。
+
+**复现**：VM2 的 CPU 下线和上线，用 gate 自己的 `cpu_hotplug` 逐条发命令，大约每 100 轮卡一次。在 guest 里用紧循环做，4 万轮一次也没卡，因为 pCPU 很少进入 idle 的 `hlt`。vmx（KVM 嵌套）跑 600 轮、QEMU 11.1.4 跑 400 轮，都是 0 次。详见 [svm-hang-sched-dump](../superpowers/specs/2026-12-23-svm-hang-sched-dump.md)。
+
+**补丁**（`hv-artifacts/qemu-ignne-fix/virqrace-svm-interrupt-request.patch`，打在 gate QEMU 已有的三个补丁之上）：
+
+```c
+     if (ctl_has_irq(env)) {
+-        cs->interrupt_request |= CPU_INTERRUPT_VIRQ;
++        qatomic_or(&cs->interrupt_request, CPU_INTERRUPT_VIRQ);
+     }
+ ...
+-    cs->interrupt_request &= ~CPU_INTERRUPT_VIRQ;
++    qatomic_and(&cs->interrupt_request, ~CPU_INTERRUPT_VIRQ);
+```
+
+`generic_handle_interrupt` 自己的 `|=` 仍然不是原子操作，但它在 BQL 下执行。9.2.4 的 i386 TCG 代码里，不持 BQL 写 `interrupt_request` 的只找到 :406 这一处；accel 公共代码没有逐一审计。
+
+**前后对比**（D，`cpu_hotplug` 方式，`rk3588-gates/sdump/gate/hp/`）：
+
+| QEMU | 轮数 | 卡住 |
+|---|---|---|
+| 旧 `aac74195`（三个补丁） | 约 160（每次遇到第一次卡住就停） | 2 |
+| 新 `b0ac6e0e`（再加这个补丁） | 600 | 0 |
+
+把 RED 期间的数据合起来，旧版大约每 90 轮卡一次，600 轮一次都不卡的概率约 0.14%。之后在新 QEMU 上跑了 730 次启动，0 次卡死，但按启动卡死原来的速率这本来就是预期结果，说明不了它的原因。D 上旧的二进制留作 `qemu-system-x86_64.pre-virqrace`。本机和 GitHub CI 的 QEMU 没动。
+
+**和启动卡死的关系**：很可能吻合，只在 svm（TCG）上出现、多个 pCPU 停在 idle 的 `hlt` 里。但 hang 236 没有采 `info lapic`，而且那次卡住的 pCPU2 在 guest 里（`HLT=0`），不在 idle 里，所以还不能认定是同一个问题。这一处不同也不一定排除它（**假设**）：被等的 vCPU 可能在 pCPU3 上（VM2 的 vCPU1、vCPU3 都在那里），pCPU3 当时停在 hv idle 的 `hlt` 里，可能就是它丢了唤醒。gate 现在超时时会自动采 `sched` 和 `info lapic`，下次出现时就能判断。
