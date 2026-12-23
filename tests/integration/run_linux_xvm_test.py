@@ -255,6 +255,18 @@ def self_test():
     decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
     raw = "up — vm1\r\n".encode()
     assert "".join(decoder.decode(bytes([b])) for b in raw).replace("\r", "") == "up — vm1\n"
+    st = ("VM VCPU WFX HVC SMC SYS DABT IABT OTHER SERR MMIO IRQH IRQS LINE MAINT KICK\n"
+          "0 0 100 1 0 2 3 0 0 0 0 0 0 0 0 0\n0 1 200 1 0 2 3 0 0 0 0 0 0 0 0 0\n"
+          "1 0 300 0 0 2 3 0 0 0 0 0 0 0 0 0\n1 1 400 0 0 2 3 0 0 0 0 0 0 0 0 0\n"
+          "2 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0\nhv> ")
+    a = wfx_counts(st)
+    assert a == {(0, 0): 100, (0, 1): 200, (1, 0): 300, (1, 1): 400, (2, 0): 0}
+    b = wfx_counts(st.replace("0 0 100 ", "0 0 130 ").replace("1 1 400 ", "1 1 60400 "))
+    assert wfx_rates(a, b, 3) == {(0, 0): 10, (0, 1): 0, (1, 0): 0, (1, 1): 20000}
+    assert wfx_rates(a, wfx_counts(st.replace("1 0 300 0 0 2 3 0 0 0 0 0 0 0 0 0\n", "")), 3) is None  # missing
+    assert wfx_rates(a, wfx_counts(st.replace("1 0 300 ", "1 0 299 ")), 3) is None       # went down
+    assert wfx_counts("[vm0] 0 0 100 1 0 2 3 0 0 0 0 0 0 0 0 0\n0 1 5 1\n"
+                      "0 0 100 1 0 2 3 0 0 0 0 0 0 0 0\n") == {}                  # not stats rows
     print("parser self-test PASS")
 
 
@@ -269,6 +281,61 @@ def pnmi_backtrace(log):
     m = re.search(re.escape(bt) + r"(?:.*\n){0,40}?.*pnmi_spin", log)
     done = log.find(f"pnmi_test: cpu{t} spin done")
     return int(t), m is not None and 0 <= m.start() < done
+
+
+# An idle vCPU blocks on WFI or HLT, a sharing sibling or not: a few exits
+# a second (its timer and IPIs). Siblings that yield to each other instead
+# hand the pCPU back and forth, 10k+ WFI/HLT exits a second each.
+IDLE_WFX_MAX = 500
+# busy for 4 s on both CPUs: the VM's two vCPUs and the other VM's on the
+# same pCPUs queued behind each other, then idle together
+# ({bb} as in SCHED_PICKS)
+BUSY = "for c in 1 2; do ({bb}taskset $c {bb}timeout 4 sh -c 'while :; do :; done' &); done"
+
+
+def wfx_counts(text):
+    """{(vm, vcpu): WFX exits} from the hv shell's stats rows (VM VCPU WFX
+    and 13 more columns)."""
+    return {(int(a), int(b)): int(c) for a, b, c in
+            re.findall(r"^(\d+) (\d+) (\d+)(?: \d+){13}$", text, re.M)}
+
+
+def wfx_rates(a, b, secs, vms=(0, 1)):
+    """WFX exits per second of each vCPU of `vms` (two each) between
+    stats snapshots a and b, `secs` apart; None if one is missing from
+    either or its count went down."""
+    keys = [(vm, j) for vm in vms for j in (0, 1)]
+    if any(k not in a or k not in b or b[k] < a[k] for k in keys):
+        return None
+    return {k: (b[k] - a[k]) / secs for k in keys}
+
+
+def idle_wfx(q, bb="", secs=3):
+    """VM0's and VM1's CPUs busy at once, then idle: each of their vCPUs'
+    WFX (WFI or HLT) exits per second over `secs` (wfx_rates); at the hv> prompt
+    after."""
+    for vm in (0, 1):
+        q.focus(vm)
+        q.command(BUSY.format(bb=bb))
+    time.sleep(6)
+    q.enter_shell()
+    rates = None
+    # The console is not arbitrated: a printk can split a stats row, so
+    # one more pair of snapshots before giving up.
+    for _ in range(2):
+        snaps = []
+        for _ in range(2):
+            if snaps:
+                time.sleep(secs)
+            mark = len(q.transcript)
+            q.send("stats\n")
+            q.wait(r"hv> ")
+            snaps.append((time.monotonic(), wfx_counts(q.transcript[mark:])))
+        (t0, a), (t1, b) = snaps
+        rates = wfx_rates(a, b, t1 - t0)
+        if rates is not None:
+            break
+    return rates
 
 
 def vm_lines(q, vm):
@@ -484,6 +551,12 @@ def run(log):
                 ["hsm: no hypervisor trace/log buffers (-1)"]
             assert len(sb) == len(want) and sb[0].endswith(want[0]) and \
                 sb[1:] == want[1:], sb
+        rates = idle_wfx(q)
+        shown = ", ".join(f"VM{k[0]} vCPU{k[1]} {r:.0f}" for k, r in sorted(rates.items())) if rates else rates
+        assert rates is not None and all(r < IDLE_WFX_MAX for r in rates.values()), \
+            f"idle WFI exits per second, not all below {IDLE_WFX_MAX}: {shown}"
+        print(f"VM0 and VM1 idle on pCPUs 0-1 after 4 s busy on both: WFI exits per second {shown}",
+              flush=True)
         # dynamic Stage-2. VM0 maps its page into VM1 at the
         # scratch IPA; VM1 reads it; VM0 then swaps in a second pattern — the
         # second read through the same IPA is the TLB-invalidation proof.

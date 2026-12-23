@@ -16,8 +16,8 @@ from unittest import mock
 
 sys.dont_write_bytecode = True          # no __pycache__ in the tree from this import
 from run_linux_xvm_test import (ABI, INPUT_SYSFS, MOCK, PROC_STATE, ROOT, SCHED_PICKS,  # noqa: E402
-                                SCHED_PREEMPTED, XFERS, Qemu, hex_records, pnmi_backtrace, sched_picks,
-                                trace_format)
+                                SCHED_PREEMPTED, XFERS, IDLE_WFX_MAX, Qemu, hex_records, idle_wfx,
+                                pnmi_backtrace, sched_picks, trace_format)
 
 # Images staged by QEMU's loader at each VM's ram_pa + the builder's GPAs
 # (board.h, x86_boot.h): bzImage at 64 MB, initramfs at 128 MB.
@@ -302,18 +302,6 @@ def self_test():
     assert shared_line(row.replace("virtio0, virtio4", "virtio4, virtio0")) == 7
     assert shared_line(row.replace(", virtio4", "")) is None and shared_line(row, 18) is None
     assert shared_line("  25: 3 4 IO-APIC 17-fasteoi virtio0\n  26: 1 1 IO-APIC 17-fasteoi virtio4\n") is None
-    st = ("VM VCPU WFX HVC SMC SYS DABT IABT OTHER SERR MMIO IRQH IRQS LINE MAINT KICK\n"
-          "0 0 100 1 0 2 3 0 0 0 0 0 0 0 0 0\n0 1 200 1 0 2 3 0 0 0 0 0 0 0 0 0\n"
-          "1 0 300 0 0 2 3 0 0 0 0 0 0 0 0 0\n1 1 400 0 0 2 3 0 0 0 0 0 0 0 0 0\n"
-          "2 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0\nhv> ")
-    a = wfx_counts(st)
-    assert a == {(0, 0): 100, (0, 1): 200, (1, 0): 300, (1, 1): 400, (2, 0): 0}
-    b = wfx_counts(st.replace("0 0 100 ", "0 0 130 ").replace("1 1 400 ", "1 1 60400 "))
-    assert wfx_rates(a, b, 3) == {(0, 0): 10, (0, 1): 0, (1, 0): 0, (1, 1): 20000}
-    assert wfx_rates(a, wfx_counts(st.replace("1 0 300 0 0 2 3 0 0 0 0 0 0 0 0 0\n", "")), 3) is None  # missing
-    assert wfx_rates(a, wfx_counts(st.replace("1 0 300 ", "1 0 299 ")), 3) is None       # went down
-    assert wfx_counts("[vm0] 0 0 100 1 0 2 3 0 0 0 0 0 0 0 0 0\n0 1 5 1\n"
-                      "0 0 100 1 0 2 3 0 0 0 0 0 0 0 0\n") == {}                  # not stats rows
     print("x86 parser self-test PASS")
 
 
@@ -590,60 +578,6 @@ def wdt_expire(q, vm):
     return took
 
 
-# An idle vCPU blocks on HLT, a sharing sibling or not: a few exits a
-# second (its timer and IPIs). Siblings that yield to each other instead
-# hand the pCPU back and forth, 10k+ HLT exits a second each.
-IDLE_WFX_MAX = 500
-# busy for 4 s on both CPUs: the VM's two vCPUs and the other VM's on the
-# same pCPUs queued behind each other, then idle together
-BUSY = "for c in 1 2; do (busybox taskset $c busybox timeout 4 sh -c 'while :; do :; done' &); done"
-
-
-def wfx_counts(text):
-    """{(vm, vcpu): WFX exits} from the hv shell's stats rows (VM VCPU WFX
-    and 13 more columns)."""
-    return {(int(a), int(b)): int(c) for a, b, c in
-            re.findall(r"^(\d+) (\d+) (\d+)(?: \d+){13}$", text, re.M)}
-
-
-def wfx_rates(a, b, secs, vms=(0, 1)):
-    """WFX exits per second of each vCPU of `vms` (two each) between
-    stats snapshots a and b, `secs` apart; None if one is missing from
-    either or its count went down."""
-    keys = [(vm, j) for vm in vms for j in (0, 1)]
-    if any(k not in a or k not in b or b[k] < a[k] for k in keys):
-        return None
-    return {k: (b[k] - a[k]) / secs for k in keys}
-
-
-def idle_wfx(q, secs=3):
-    """VM0's and VM1's CPUs busy at once, then idle: each of their vCPUs'
-    WFX (HLT) exits per second over `secs` (wfx_rates); at the hv> prompt
-    after."""
-    for vm in (0, 1):
-        q.focus(vm)
-        cmd(q, BUSY)
-    time.sleep(6)
-    q.enter_shell()
-    rates = None
-    # The console is not arbitrated: a printk can split a stats row, so
-    # one more pair of snapshots before giving up.
-    for _ in range(2):
-        snaps = []
-        for _ in range(2):
-            if snaps:
-                time.sleep(secs)
-            mark = len(q.transcript)
-            q.send("stats\n")
-            q.wait(r"hv> ")
-            snaps.append((time.monotonic(), wfx_counts(q.transcript[mark:])))
-        (t0, a), (t1, b) = snaps
-        rates = wfx_rates(a, b, t1 - t0)
-        if rates is not None:
-            break
-    return rates
-
-
 def upcall_count(row):
     """The hsm-upcall row of /proc/interrupts (2 CPUs): its total count."""
     assert re.fullmatch(r"\d+:\s+\d+\s+\d+\s+IO-APIC\s+23-edge\s+hsm-upcall", row), row
@@ -752,7 +686,7 @@ def run(log, vmx=False, off=()):
         print(f"VM1 reboot -> reloaded by the hypervisor, shell back in "
               f"{time.monotonic() - t0:.1f} s", flush=True)
         topology(q, "on")
-        rates = idle_wfx(q)
+        rates = idle_wfx(q, "busybox ")
         shown = ", ".join(f"VM{k[0]} vCPU{k[1]} {r:.0f}" for k, r in sorted(rates.items())) if rates else rates
         assert rates is not None and all(r < IDLE_WFX_MAX for r in rates.values()), \
             f"idle HLT exits per second, not all below {IDLE_WFX_MAX}: {shown}"
