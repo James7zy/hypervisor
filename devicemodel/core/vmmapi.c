@@ -153,18 +153,24 @@ int vm_resume(struct vmctx *ctx)
     return hsm_ioctl(ctx, HV_HSM_IOCTL_VM_RESUME, &ctx->vmid);
 }
 
-int vm_pause_quiesced(struct vmctx *ctx)
+int vm_wait_quiesced(struct vmctx *ctx)
 {
     struct timespec ms = { 0, 1000000 };
     unsigned long long s = 0;
-    int rc = vm_pause(ctx);
 
-    for (int i = 0; rc == 0 && i < 2000; i++) {
+    for (int i = 0; i < 2000; i++) {
         if (vm_query(ctx, &s) == 0 && (s & HV_HSM_VM_QUERY_QUIESCED))
             return 0;
         nanosleep(&ms, NULL);
     }
-    return rc != 0 ? rc : -ETIMEDOUT;
+    return -ETIMEDOUT;
+}
+
+int vm_pause_quiesced(struct vmctx *ctx)
+{
+    int rc = vm_pause(ctx);
+
+    return rc != 0 ? rc : vm_wait_quiesced(ctx);
 }
 
 int vm_reset(struct vmctx *ctx)

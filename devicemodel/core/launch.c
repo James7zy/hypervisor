@@ -168,6 +168,122 @@ int launch_load_file(struct vmctx *ctx, const char *path, uint64_t gpa, uint64_t
     return rc;
 }
 
+/* The query word's bit 16: the target is the Service VM (the
+ * hypervisor's VM_QUERY; the uapi gives it no name). */
+#define QUERY_SERVICE (1ULL << 16)
+
+/* --reclaim with the VM's lifeline ours: attach, pause, serve what is
+ * owed and stop, wait for quiescence. From the attach on a failure leaves
+ * the VM in place and the command can be run again: our fd's close lets
+ * go of the consumer, a VM paused by us is not paused again (that is
+ * EBUSY), a stopped consumer is started again by the next attach. */
+static int reclaim_quiesce(struct vmctx *ctx, unsigned int ver)
+{
+    struct dm_stats st = { 0 };
+    volatile sig_atomic_t stop = 1;     /* dm_run: serve what is owed, then STOP */
+    unsigned id = ctx->vmid;
+    unsigned long long s = 0;
+    int rc, started;
+
+    /* takes over the consumer of a dead device model, or starts one if
+     * none runs (a real-time VM's model never had one) */
+    if ((rc = vm_attach_ioreq_client(ctx)) != 0) {
+        printf("dm: vm%u attach: %s\n", id, strerror(-rc));
+        return rc;
+    }
+    printf("dm: vm%u attached, ABI %u.%u\n", id, ver >> 16, ver & 0xFFFFU);
+    /* asked again: paused, or started, since the first query */
+    if ((rc = vm_query(ctx, &s)) != 0) {
+        printf("dm: vm%u reclaim: %s\n", id, strerror(-rc));
+        return rc;
+    }
+    started = HV_HSM_VM_QUERY_LC(s) == 2ULL;
+    /* no new request while the owed ones are served */
+    if (started && (s & HV_HSM_VM_QUERY_PAUSED) == 0ULL && (rc = vm_pause(ctx)) != 0) {
+        printf("dm: vm%u pause: %s\n", id, strerror(-rc));
+        return rc;
+    }
+    rc = dm_run(ctx, &st, &stop, -1);   /* or DM_STOPPED_ELSEWHERE: stopped too */
+    if (rc < 0) {
+        printf("dm: vm%u io_req stop: %s\n", id, strerror(-rc));
+        return rc;
+    }
+    /* a vCPU that waited on a request quiesces once it is served */
+    if (started && (rc = vm_wait_quiesced(ctx)) != 0) {
+        printf("dm: vm%u quiesce: %s\n", id, strerror(-rc));
+        return rc;
+    }
+    return 0;
+}
+
+int launch_reclaim(struct vmctx *ctx, unsigned int ver)
+{
+    unsigned id = ctx->vmid;
+    unsigned long long s = 0;
+    int rc = vm_query(ctx, &s), evfd;
+
+    if (rc != 0) {
+        printf("dm: vm%u reclaim: %s\n", id, strerror(-rc));
+        return rc;
+    }
+    /*
+     * Only a VM a device model launched. The Service VM by its query bit
+     * (to SET_AFFINITY it is the caller itself: EINVAL). A static VM by a
+     * SET_AFFINITY that cannot take: PMU without RT. The hypervisor
+     * answers EPERM for a static VM before any lock, and EINVAL for a
+     * post-launched one in every lifecycle state (not CREATED, or PMU
+     * without RT); a refusal changes neither the TEE client nor the
+     * launch configuration, and the HSM passes the call through. So the
+     * probe has no side effect -- anything but those two answers is an
+     * error of its own.
+     * ponytail: needs hypervisor ABI 1.12 (the PMU flag), which the DM
+     * cannot see -- the HSM reports at most its own minor, 1.10. An older
+     * hypervisor refuses the unknown flag first, EINVAL for a static VM
+     * too; give the query a static bit if the DM ever meets one.
+     */
+    rc = (s & QUERY_SERVICE) != 0ULL ? -EPERM : vm_set_affinity(ctx, "0", HV_HSM_AFFINITY_PMU);
+    if (rc == -EPERM) {
+        printf("dm: vm%u reclaim: not a post-launched VM\n", id);
+        return rc;
+    }
+    if (rc != -EINVAL) {
+        rc = rc != 0 ? rc : -EPROTO;    /* taken: this hypervisor is not the one read above */
+        printf("dm: vm%u reclaim: %s\n", id, strerror(-rc));
+        return rc;
+    }
+    if (HV_HSM_VM_QUERY_LC(s) == 0ULL) {
+        printf("dm: vm%u reclaim: empty, nothing to reclaim\n", id);
+        return -ENOENT;
+    }
+    /*
+     * A live device model holds the VM's lifeline registration (launch_boot)
+     * until it ends -- its HSM fd's close drops it, on a kill too. The
+     * attach cannot tell: EBUSY only while a consumer runs, and a real-time
+     * VM's model never starts one. So the registration tells: EBUSY, a
+     * model lives. ENODEV, no upcall line, is no telling -- refused like
+     * any other error (the attach would fail the same way). Held while we
+     * work, so a second --reclaim is refused too; let go before the
+     * destroy, so the next launch gets its power events.
+     */
+    evfd = eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
+    rc = evfd < 0 ? -errno : vm_setup_event_fd(ctx, evfd);
+    if (rc != 0) {
+        printf("dm: vm%u reclaim: %s\n", id,
+               rc == -EBUSY ? "its device model is still running" : strerror(-rc));
+        if (evfd >= 0)
+            close(evfd);
+        return rc;
+    }
+    rc = reclaim_quiesce(ctx, ver);
+    (void)vm_setup_event_fd(ctx, -1);
+    close(evfd);
+    /* ponytail: the HSM unpins the dead model's RAM unzeroed (ADR-0038
+     * zeroes through the model's own mapping, gone with it); Linux zeroes
+     * a hugepage when it is next faulted in. Zero it here through the HSM's
+     * mmap if the RAM is ever handed out other than by faulting. */
+    return rc != 0 ? rc : launch_stop(ctx, 0, 0);    /* paused above, not again */
+}
+
 /* Stop serving; the HSM's count for this attach adds up (ADR-0040). */
 static void detach(struct vmctx *ctx, struct dm_stats *st)
 {
@@ -200,7 +316,12 @@ int launch_boot(struct vmctx *ctx, const char *kernel, const char *ramdisk,
     if ((rc = launch_create(ctx)) != 0)
         return rc;
     /* ADR-0040: the guest's power-off and reset reach us here;
-     * registered before the first start, so no event predates it. */
+     * registered before the first start, so no event predates it. It is
+     * also our lifeline: --reclaim refuses a VM whose registration is held.
+     * ponytail: from VM_CREATE to here (affinity, memory, devices: a few
+     * ms) a --reclaim sees no live model and destroys the CREATED VM, and
+     * this launch then fails its next step; register in launch_create if
+     * anything ever waits in between. */
     evfd = eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
     if (evfd < 0 || (rc = vm_setup_event_fd(ctx, evfd)) != 0) {
         printf("dm: vm%u no guest power events: %s\n", id,

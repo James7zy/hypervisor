@@ -76,6 +76,7 @@ static int next_where(struct vmctx *ctx, struct virtio_where *w)
 static int usage(void)
 {
     fprintf(stderr, "usage: hyper-dm --vmid N [--test-dev] [--vcon] [--hold] [--launch-test [--pt DEV]]\n"
+                    "       hyper-dm --vmid N --reclaim    (destroys VM N, its device model gone)\n"
                     "       hyper-dm --vmid N --kernel IMAGE [--ramdisk FILE] [--bootargs ARGS] [--vcon]\n"
                     "                [--vblk DISK] [--vnet TAP[,vhost]] [--vsock CID] [--vrnd] [--vusb] [--vusb-tablet EVDEV] [--vusb-pt USBFS|PORT]... [--vinput EVDEV[,SERIAL]]\n"
                     "                [--ivshmem NAME[,SIZE]] [--vi2c BUS:ADDR[:ADDR...]]\n"
@@ -95,6 +96,7 @@ int main(int argc, char **argv)
     int rc;
 
     int test_dev = 0, vcon = 0, vrnd = 0, vusb = 0, hold = 0, launch = 0, pci = 0, rtc = 0;
+    int reclaim = 0;
     const char *kernel = NULL, *ramdisk = NULL, *bootargs = NULL, *vblk = NULL, *vnet = NULL;
     const char *ivshmem = NULL, *serial = NULL, *vi2c = NULL, *vgpio = NULL;
     const char *affinity = NULL, *vsock = NULL;
@@ -117,6 +119,8 @@ int main(int argc, char **argv)
             vrnd = 1;   /* an entropy device for the VM we launch */
         else if (strcmp(argv[i], "--vusb") == 0 && !vusb)
             vusb = 1;   /* an xHCI controller */
+        else if (strcmp(argv[i], "--reclaim") == 0 && argc == 4)
+            reclaim = 1;    /* alone: a VM whose device model died, destroyed */
         else if (strcmp(argv[i], "--hold") == 0 && !hold)
             hold = 1;   /* gate hook: take one request, never answer */
         else if (strcmp(argv[i], "--launch-test") == 0 && !launch)
@@ -211,6 +215,11 @@ int main(int argc, char **argv)
     if (rc != 0) {
         fprintf(stderr, "dm: open HSM: %s\n", strerror(-rc));
         return 1;
+    }
+    if (reclaim) {
+        rc = launch_reclaim(&ctx, ver);
+        vm_close(&ctx);
+        return rc != 0;
     }
     if (kernel != NULL) {
         ctx.launched = 1;

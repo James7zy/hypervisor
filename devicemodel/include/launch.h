@@ -83,4 +83,12 @@ int launch_stop(struct vmctx *ctx, int ran, int rc);
 int launch_load_file(struct vmctx *ctx, const char *path, uint64_t gpa, uint64_t max,
                      size_t *len);
 
+/* --reclaim: take back a post-launched VM whose device model died --
+ * refused while a model holds its lifeline registration; else attach to
+ * its consumer, pause it, serve what it is owed and stop, wait for
+ * quiescence, destroy it, so the HSM unpins its RAM. 0 once destroyed;
+ * one line per step or refusal (`ver` is the HSM's ABI, for the attach
+ * line). A failure frees nothing and can be retried. */
+int launch_reclaim(struct vmctx *ctx, unsigned int ver);
+
 #endif /* DM_LAUNCH_H */

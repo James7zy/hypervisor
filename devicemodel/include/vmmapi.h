@@ -80,6 +80,8 @@ int vm_resume(struct vmctx *ctx);
 /* Pause and wait (2 s at most) for the quiesce confirmation: 0, the
  * pause's error, or -ETIMEDOUT (the pause stays requested). */
 int vm_pause_quiesced(struct vmctx *ctx);
+/* The wait alone, for a VM paused already: 0 or -ETIMEDOUT. */
+int vm_wait_quiesced(struct vmctx *ctx);
 /* ADR-0040: back to CREATED with memory kept (paused and quiesced
  * first); and an eventfd the HSM signals on the VM's lifeline events
  * (fd -1: drop it). */
