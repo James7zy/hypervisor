@@ -68,9 +68,9 @@ static int next_where(struct vmctx *ctx, struct virtio_where *w)
 }
 
 #ifdef GUEST_VIRTIO_BASE
-#define VIRTIO_MSIX_USAGE ""                    /* virtio-mmio: no MSI-X */
+#define VIRTIO_INTX_USAGE ""                    /* virtio-mmio: no MSI-X to turn off */
 #else
-#define VIRTIO_MSIX_USAGE " [--virtio-msix]"
+#define VIRTIO_INTX_USAGE " [--virtio-intx]"
 #endif
 
 static int usage(void)
@@ -79,7 +79,7 @@ static int usage(void)
                     "       hyper-dm --vmid N --kernel IMAGE [--ramdisk FILE] [--bootargs ARGS] [--vcon]\n"
                     "                [--vblk DISK] [--vnet TAP[,vhost]] [--vsock CID] [--vrnd] [--vusb] [--vusb-tablet EVDEV] [--vusb-pt USBFS|PORT]... [--vinput EVDEV[,SERIAL]]\n"
                     "                [--ivshmem NAME[,SIZE]] [--vi2c BUS:ADDR[:ADDR...]]\n"
-                    "                [--vgpio CHIP:LINE[,LINE...]]" VIRTIO_MSIX_USAGE
+                    "                [--vgpio CHIP:LINE[,LINE...]]" VIRTIO_INTX_USAGE
                     " [--cpu_affinity PCPU,PCPU... [--tee] [--rtvm [--pmu] [--pt DEV]]]\n");
     return 2;
 }
@@ -100,7 +100,7 @@ int main(int argc, char **argv)
     const char *affinity = NULL, *vsock = NULL;
     int rtvm = 0, pmu = 0, tee = 0;
 #ifndef GUEST_VIRTIO_BASE
-    int vmsix = 0;
+    int vintx = 0;
 #endif
     char *vinput = NULL, *tablet = NULL, *usbpt[3];
     int nusbpt = 0;
@@ -159,8 +159,8 @@ int main(int argc, char **argv)
         else if (strcmp(argv[i], "--pmu") == 0 && !pmu)
             pmu = 1;                /* passed through to the real-time VM */
 #ifndef GUEST_VIRTIO_BASE
-        else if (strcmp(argv[i], "--virtio-msix") == 0 && !vmsix)
-            vmsix = 1;              /* virtio-pci devices offer MSI-X too */
+        else if (strcmp(argv[i], "--virtio-intx") == 0 && !vintx)
+            vintx = 1;              /* virtio-pci devices offer INTx only */
 #endif
         else
             return usage();
@@ -176,7 +176,7 @@ int main(int argc, char **argv)
         (rtvm && affinity == NULL) || (pmu && !rtvm) || (tee && affinity == NULL))
         return usage();
 #ifndef GUEST_VIRTIO_BASE
-    if (vmsix && kernel == NULL)
+    if (vintx && kernel == NULL)
         return usage();             /* only a VM we boot has virtio-pci */
 #endif
     errno = 0;
@@ -254,7 +254,7 @@ int main(int argc, char **argv)
             return 1;
         }
         pci = 1;
-        virtio_pci_use_msix(vmsix);
+        virtio_pci_use_msix(!vintx);
         /* and the CMOS RTC its tables describe (launch.c), on ports too. */
         rc = vrtc_init();
         if (rc != 0) {

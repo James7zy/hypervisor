@@ -49,8 +49,8 @@ struct virtio_pci_dev {
     uint16_t cfg_vec, q_vec[VIRTIO_PCI_MAX_QUEUES];
 };
 
-/* the DM's --virtio-msix: devices attached from now on, off eventfds and
- * with room for nvq + 1 vectors, offer MSI-X besides INTx. */
+/* on unless the DM's --virtio-intx: devices attached from now on, with
+ * room for nvq + 1 vectors, offer MSI-X besides INTx. */
 void virtio_pci_use_msix(int on);
 
 /* as virtio_mmio_eventfd_counts, over the devices of `device_id`
