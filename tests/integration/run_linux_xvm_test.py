@@ -2386,7 +2386,8 @@ def run(log):
         # interrupt). MSI first: the function's first probe (VM2 Linux leaves
         # a reprobed function without a PM capability in power state
         # "unknown", which MSI refuses), and with no outside read, so any
-        # SMMU fault -- the hypervisor prints only its first eight -- shows.
+        # SMMU fault shows: the hypervisor prints a requester's first report
+        # after each assignment, and 0x10 was just assigned to VM2.
         mark_msi = len(q.transcript)
         mlines, mrow = edu_msi(q.command(f"insmod /edu_dma.ko msi=1 forge={EDU_FORGE}; dmesg | grep edu_dma:; "
                                          "grep edu_dma /proc/interrupts", timeout=30))

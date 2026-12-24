@@ -260,6 +260,14 @@ def self_test():
         assert not exits_ok(backend, codes), (backend, codes)
     assert guest_lines("shm-o\nVMX: launching VMID=3 entry=0x1000000\n[vm2] up\nshm-ok\n") == "shm-ok"
     assert guest_lines("a\n[hv] x\nb\n\n[vm1] y\nc\n") == "a\nb\n\nc"
+    # cut out of the end marker (a gate's 'alive\nGATE_149'); a last line that is no part of it stays
+    assert guest_lines("alive\nGATE_149\n[vm2] up\n", "GATE_149_END:0") == "alive"
+    assert guest_lines("alive\nGATE_14\n[vm2] up\n", "GATE_149_END:0") == "alive"
+    assert guest_lines("alive\n[vm2] up\n", "GATE_149_END:0") == "alive"
+    assert guest_lines("alive\nGATE_148\n[vm2] up\n", "GATE_149_END:0") == "alive\nGATE_148"
+    assert guest_lines("alive\nGATE_149\n[vm2] up\nx\n", "GATE_149_END:0") == "alive\nGATE_149\nx"
+    assert guest_lines("alive\nGATE_149\n[vm2] up\n") == "alive\nGATE_149"
+    assert guest_lines("x\n149\n[hv] a\n", "GATE_149_END:0") == "x\n149"
     # The fallbacks: each disabled set's expected layers, its "VMX on:" line
     # exact, its IPI lines and exit codes.
     for off, layers in (((), LAYERS), (("posted-intr",), LAYERS[:3]), (("apicv-vid",), LAYERS[:2]),
@@ -313,7 +321,7 @@ def self_test():
     # no dump for CPU1 (its NMI dropped), or one outside the idle loop
     assert not nmi_idle(sysrq, 1) and not nmi_idle(dump.replace("default_idle+", "pnmi_spin+"), 1)
     assert not nmi_idle(dump.replace("cpu 1\n", "cpu 1 \n"), 1)
-    # between HLTs: the idle task's RIP in the idle loop (a gate's dump)
+    # between HLTs: the idle task's RIP in the idle loop (a gate's dump), not halted
     loop = ("[   25.797499] NMI backtrace for cpu 1\n"
             "[   25.797564] CPU: 1 UID: 0 PID: 0 Comm: swapper/1 Tainted: G           O       6.12.103 #2\n"
             "[   25.797605] RIP: 0010:do_idle+0xad/0x250\n"
@@ -321,9 +329,37 @@ def self_test():
             "[   25.797897] Call Trace:\n[   25.798001]  <TASK>\n"
             "[   25.798019]  cpu_startup_entry+0x24/0x30\n[   25.798041]  start_secondary+0xf7/0x100\n"
             "[   25.798111]  </TASK>\n")
-    assert nmi_idle(sysrq + loop, 1) and nmi_idle(sysrq + loop.replace("do_idle+", "cpuidle_idle_call+"), 1)
-    assert not nmi_idle(sysrq + loop.replace("do_idle+", "pnmi_spin+"), 1)       # not in the idle loop
-    assert not nmi_idle(sysrq + loop.replace("swapper/1", "sh"), 1)              # not the idle task
+    assert not nmi_idle(sysrq + loop, 1) and not nmi_idle(sysrq + loop.replace("do_idle+", "cpuidle_idle_call+"), 1)
+    # switching to the idle task, a timer interrupt on top (a gate's dump;
+    # its Code: and register lines dropped)
+    switch = ("[   24.308964] NMI backtrace for cpu 1\n"
+              "[   24.309074] CPU: 1 UID: 0 PID: 0 Comm: swapper/1 Tainted: G           O       6.12.103 #2\n"
+              "[   24.309100] Tainted: [O]=OOT_MODULE\n"
+              "[   24.309131] RIP: 0010:native_apic_mem_eoi+0xd/0x20\n"
+              "[   24.309458] Call Trace:\n[   24.309655]  <IRQ>\n"
+              "[   24.309664]  __sysvec_apic_timer_interrupt+0x1b/0x120\n"
+              "[   24.309698]  sysvec_apic_timer_interrupt+0x66/0x80\n"
+              "[   24.309826]  </IRQ>\n[   24.309833]  <TASK>\n"
+              "[   24.309840]  asm_sysvec_apic_timer_interrupt+0x1a/0x20\n"
+              "[   24.309858] RIP: 0010:finish_task_switch.isra.0+0x8b/0x270\n"
+              "[   24.309976]  ? finish_task_switch.isra.0+0x85/0x270\n"
+              "[   24.310011]  __schedule+0x400/0x8e0\n[   24.310038]  schedule_idle+0x1e/0x40\n"
+              "[   24.310052]  cpu_startup_entry+0x24/0x30\n[   24.310067]  start_secondary+0xf7/0x100\n"
+              "[   24.310084]  common_startup_64+0x12c/0x138\n[   24.310158]  </TASK>\n")
+    stuck = dump.replace("default_idle+", "pnmi_spin+")
+    assert not nmi_idle(sysrq + switch, 1) and not nmi_idle(dump.replace("  default_idle+", "  ? default_idle+"), 1)
+    # halted, but an interrupt above it had woken it: not halted when asked
+    woken = dump.replace("Call Trace:\n", "Call Trace:\n[  18.9]  <IRQ>\n"
+                         "[  18.9]  __sysvec_apic_timer_interrupt+0x1b/0x120\n[  18.9]  </IRQ>\n"
+                         "[  18.9]  <TASK>\n[  18.9]  asm_sysvec_apic_timer_interrupt+0x1a/0x20\n")
+    assert not nmi_idle(sysrq + woken, 1) and nmi_idle(sysrq + dump + "[  19.0]  <IRQ>\n", 1)
+    # asked again: halted once is enough, never halted in 3 asks fails
+    assert nmi_halted([sysrq + switch, sysrq + dump], 1) and nmi_halted([sysrq + loop, sysrq + switch, idle], 1)
+    assert not nmi_halted([sysrq + stuck] * 3, 1) and not nmi_halted([], 1) and not nmi_halted([sysrq + dump], 0)
+    asks = iter([sysrq + switch, sysrq + dump, sysrq + stuck])
+    assert nmi_ask(lambda: next(asks), 1) == [sysrq + switch, sysrq + dump]       # stops once halted
+    asks = iter([sysrq + stuck, sysrq + woken, sysrq + loop, sysrq + dump])
+    assert len(nmi_ask(lambda: next(asks), 1)) == NMI_TRIES and next(asks) == sysrq + dump   # a 4th not asked
     row = "  25:          3          4   IO-APIC   17-fasteoi   virtio0, virtio4\n"
     assert shared_line(row) == 7 and shared_line("x\n" + row + "y\n") == 7
     assert shared_line(row.replace("virtio0, virtio4", "virtio4, virtio0")) == 7
@@ -455,17 +491,21 @@ def topology(q, vm1):
 HV_LINE = r"(?:\[(?:hv|vm\d+)\] |(?:SVM|VMX): launching VMID=)"
 
 
-def guest_lines(out):
+def guest_lines(out, end=""):
     """A reply without hypervisor lines. One can land between the reply's
     lines, also in the middle of one: the hypervisor then ends the cut
     part, puts its own line and writes the cut part out again (print.c);
-    the part is dropped here."""
+    the part is dropped here. Cut out of `end`, the line that ends the
+    reply (not in it), the part is the reply's last before them."""
     out = re.sub(rf"^(.+)\n((?:{HV_LINE}.*\n)+)(?=\1)", r"\2", out, flags=re.M)
+    out = re.sub(rf"^(.+)\n((?:{HV_LINE}.*\n)+)\Z", lambda m: m[2] if end.startswith(m[1]) else m[0], out,
+                 flags=re.M)
     return "\n".join(l for l in out.splitlines() if not re.match(HV_LINE, l))
 
 
 def cmd(q, command, timeout=20):
-    return guest_lines(q.command(command, timeout))
+    out = q.command(command, timeout)
+    return guest_lines(out, f"GATE_{q.seq}_END:0")      # Qemu.command's end marker
 
 
 def shared_line(ints, gsi=17, devs=("virtio0", "virtio4")):
@@ -574,18 +614,37 @@ def cpu_hotplug(q, name, vm, rounds=2, cpu=1, masks=("0", "0-1")):
 
 
 def nmi_idle(log, cpu):
-    """sysrq l's dmesg with `cpu` halted: its NMI came and found it idle
+    """sysrq l's dmesg with `cpu` halted: its NMI came and found it in HLT
     (an NMI wakes a HLT whatever IF is). This kernel's idle HLT is not in
     __cpuidle text, so no "skipped: idling" line: the dump stops in the
-    idle loop instead -- in default_idle, or between HLTs with the idle
-    task's RIP in do_idle or cpuidle_idle_call."""
+    idle routine at its HLT instead, default_idle a frame of it (not a
+    "?" one) and no <IRQ> section above it (an interrupt had woken it).
+    Caught between HLTs it is not halted: see nmi_halted."""
     m = re.search(rf"^(\[[^]]*\] )?NMI backtrace for cpu {cpu}( skipped: idling at |\n)", log, re.M)
     if m is None:
         return False
     dump = log[m.end():].split("NMI backtrace for cpu", 1)[0]
-    loop = re.search(r"\bComm: swapper/\d+\b", dump) is not None and \
-        re.search(r"\bRIP: \w+:(do_idle|cpuidle_idle_call)\+", dump) is not None
-    return m.group(2) != "\n" or re.search(r"\bdefault_idle\+", dump) is not None or loop
+    idle = re.search(r"^(\[[^]]*\] )? default_idle\+", dump, re.M)
+    return m.group(2) != "\n" or idle is not None and "<IRQ>" not in dump[:idle.start()]
+
+
+NMI_TRIES = 3
+
+
+def nmi_halted(tries, cpu):
+    """`cpu` halted in at least one of the sysrq l logs `tries`."""
+    return any(nmi_idle(t, cpu) for t in tries)
+
+
+def nmi_ask(ask, cpu):
+    """The logs of `ask()` (one sysrq l each) until one shows `cpu` halted,
+    at most NMI_TRIES: an idle CPU sits in HLT nearly all the time, so one
+    caught on its way between HLTs (a timer interrupt, a switch to the
+    idle task) is asked again, and one never seen halted is not idle."""
+    tries = []
+    while len(tries) < NMI_TRIES and not nmi_halted(tries, cpu):
+        tries.append(ask())
+    return tries
 
 
 def nmi_backtraces(q, vm):
@@ -597,9 +656,9 @@ def nmi_backtraces(q, vm):
     mark = len(q.transcript)
     # from CPU0, so CPU1 is the one asked (and halted); x86 waits 10 s for
     # a CPU that does not answer
-    idle = cmd(q, "busybox dmesg -c > /dev/null; busybox taskset -c 0 sh -c 'echo l > /proc/sysrq-trigger'; "
-                  "busybox dmesg", 40)
-    assert nmi_idle(idle, 1), idle
+    tries = nmi_ask(lambda: cmd(q, "busybox dmesg -c > /dev/null; busybox taskset -c 0 sh -c "
+                                   "'echo l > /proc/sysrq-trigger'; busybox dmesg", 40), 1)
+    assert nmi_halted(tries, 1), tries
     # From CPU1, so CPU0 spins: mdelay counts the spinning CPU's own
     # loops_per_jiffy, which CPU1 recalibrated when cpu_hotplug brought it
     # back (once on SVM, 2 s took 7 ms).
@@ -610,7 +669,7 @@ def nmi_backtraces(q, vm):
     cpu, inside = pnmi_backtrace(log)
     assert cpu == 0 and inside, log
     assert not re.search(FAILED, q.transcript[mark:]), q.transcript[mark:]
-    print(f"VM{vm}: NMI backtraces: CPU1 in its idle loop; cpu{cpu} inside its masked spin", flush=True)
+    print(f"VM{vm}: NMI backtraces: CPU1 halted (ask {len(tries)}); cpu{cpu} inside its masked spin", flush=True)
 
 
 def wdt_bound(q):
@@ -1028,6 +1087,12 @@ def run(log, vmx=False, off=()):
         cmd(q, f"echo 1 > /proc/irq/{rng_irq}/smp_affinity && (busybox taskset 2 sh -c "
                "'while [ ! -e /tmp/rng.stop ]; do busybox dd if=/dev/hwrng of=/dev/null bs=64 count=64 "
                "2>/dev/null; done; echo rng-load-stopped > /tmp/rng.load' &)")
+        # VM1 at its shell can sleep through the window (NO_HZ idle, its
+        # CPU0 with no timer queued, HLT blocking its vCPU0 until one): a
+        # task waking each second on its CPU0 has vCPU0 picked in it. It
+        # ends by itself 20 s on; no later step looks at VM1.
+        q.focus(1)
+        cmd(q, "(busybox taskset 1 sh -c 'i=0; while [ $i -lt 20 ]; do busybox sleep 1; i=$((i+1)); done' &)")
         q.focus(0)
         up3, row = upcall_line(q)
         assert up3 > up2, (up2, row)

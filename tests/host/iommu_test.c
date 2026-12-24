@@ -361,23 +361,126 @@ static void test_mem_region(void)
     post_launched(false);
 }
 
+/* One blocked DMA from `dev`: the line printed, "" if none. */
+static const char *fault(u32 dev, u64 addr)
+{
+    out[0] = '\0';
+    iommu_fault(dev, addr, true);
+    return out;
+}
+
+static bool says(const char *line, const char *want)
+{
+    bool ok = strstr(line, want) != NULL;
+
+    if (!ok)
+        printf("  printed \"%s\", want \"%s\"\n", line, want);
+    return ok;
+}
+
 static void test_fault(void)
 {
-    TEST_ASSERT(iommu_assign(&vm[2], 0x28) == 0);
+    TEST_ASSERT(iommu_assign(&vm[2], 0x28) == 0 && iommu_assign(&vm[2], 0x30) == 0);
     iommu_fault(0x28, 0x5000, true);
-    TEST_ASSERT(strstr(out, "dev 0x28 (VM2) write 0x5000") != NULL);
+    TEST_ASSERT(strstr(out, "dev 0x28 (VM2) write 0x5000 (fault 1)") != NULL);
     iommu_fault(0x99, 0x6000, false);
-    TEST_ASSERT(strstr(out, "dev 0x99 (unassigned) read 0x6000") != NULL);
-    /* A faulting loop: 8 printed, then one in 1024 with the total. */
-    for (u32 i = 3; i <= 8U; i++)
+    TEST_ASSERT(strstr(out, "dev 0x99 (unassigned) read 0x6000 (fault 1)") != NULL);
+    /* A faulting loop: 8 printed, then one in 1024 with that requester's total. */
+    for (u32 i = 2; i <= 8U; i++)
         iommu_fault(0x28, i, true);
-    TEST_ASSERT(strstr(out, "write 0x8 (fault 8)") != NULL);
-    iommu_fault(0x28, 9, true);
-    TEST_ASSERT(strstr(out, "(fault 8)") != NULL);           /* the 9th is not printed */
+    TEST_ASSERT(strstr(out, "dev 0x28 (VM2) write 0x8 (fault 8)") != NULL);
+    TEST_ASSERT(*fault(0x28, 9) == '\0');                   /* the 9th is not printed */
+    /* another requester's faults are its own: a loop elsewhere does not
+     * hide them (the gate's blocked probe ahead of its SR-IOV round) */
+    iommu_fault(0x30, 0x7000, false);
+    TEST_ASSERT(strstr(out, "dev 0x30 (VM2) read 0x7000 (fault 1)") != NULL);
+    iommu_fault(0x99, 0x6004, false);
+    TEST_ASSERT(strstr(out, "dev 0x99 (unassigned) read 0x6004 (fault 2)") != NULL);
     for (u32 i = 10; i <= 1024U; i++)
         iommu_fault(0x28, i, true);
-    TEST_ASSERT(strstr(out, "write 0x400 (fault 1024)") != NULL);
+    TEST_ASSERT(strstr(out, "dev 0x28 (VM2) write 0x400 (fault 1024)") != NULL);
+    /* VM2 again (its reboot, or a DM VM re-created with id 2): the count
+     * goes on, so a reboot loop reopens no flood; its next report prints */
+    TEST_ASSERT(iommu_release(&vm[2], 0x28) == 0 && iommu_assign(&vm[2], 0x28) == 0);
+    TEST_ASSERT(says(fault(0x28, 0x8000), "dev 0x28 (VM2) write 0x8000 (fault 1025)"));
+    TEST_ASSERT(*fault(0x28, 0x8004) == '\0');
+    /* handed from VM2 to VM1: another owner, counted from 1 */
+    TEST_ASSERT(iommu_release(&vm[2], 0x28) == 0 && iommu_assign(&vm[1], 0x28) == 0);
+    TEST_ASSERT(says(fault(0x28, 0x8008), "dev 0x28 (VM1) write 0x8008 (fault 1)"));
+    iommu_vm_release(&vm[1]);
     iommu_vm_release(&vm[2]);
+    log_[0] = '\0';
+}
+
+/* A device released while its DMA still runs: "(released)", a count of its
+ * own that no other requester's loop uses up and no reuse of its table
+ * slot drops. Two release cycles by one VM: the second goes on counting,
+ * its next report printed. */
+static void test_fault_released(void)
+{
+    const char *who = NULL;
+    char want[64];
+    u32 n = 0;
+
+    TEST_ASSERT(iommu_assign(&vm[2], 0x40) == 0 && iommu_release(&vm[2], 0x40) == 0);
+    for (u32 i = 1; i <= 8U; i++)
+        TEST_ASSERT(says(fault(0x40, 0x1000U * i), "dev 0x40 (released) write"));
+    TEST_ASSERT(says(out, "(fault 8)") && *fault(0x40, 0x9000) == '\0');
+    TEST_ASSERT(iommu_assign(&vm[2], 0x40) == 0);
+    TEST_ASSERT(says(fault(0x40, 0xa000), "dev 0x40 (VM2) write 0xa000 (fault 1)"));
+    TEST_ASSERT(iommu_release(&vm[2], 0x40) == 0);
+    TEST_ASSERT(says(fault(0x40, 0xb000), "dev 0x40 (released) write 0xb000 (fault 10)"));
+    TEST_ASSERT(*fault(0x40, 0xb004) == '\0');
+    /* every slot taken, 0x108 released, 0x200 in its slot, a loop from a
+     * requester never assigned: 0x108's first fault still prints */
+    while (iommu_assign(&vm[1], 0x101U + n) == 0)
+        n++;
+    TEST_ASSERT(n == IOMMU_DEV_MAX && iommu_release(&vm[1], 0x108) == 0 && iommu_assign(&vm[1], 0x200) == 0);
+    for (u32 i = 0; i < 8U; i++)
+        (void)fault(0x999, i);
+    TEST_ASSERT(*fault(0x999, 8) == '\0');
+    TEST_ASSERT(says(fault(0x108, 0xc000), "dev 0x108 (released) write 0xc000 (fault 1)"));
+    TEST_ASSERT(says(fault(0x200, 0xd000), "dev 0x200 (VM1) write 0xd000 (fault 1)"));
+    /* the held ones are never forgotten, however many come and go */
+    TEST_ASSERT(iommu_release(&vm[1], 0x101) == 0);
+    for (u32 i = 0; i < 2U * IOMMU_DEV_MAX + 2U; i++)
+        TEST_ASSERT(iommu_assign(&vm[2], 0x600U + i) == 0 && iommu_release(&vm[2], 0x600U + i) == 0);
+    TEST_ASSERT(says(fault(0x102, 0xd004), "dev 0x102 (VM1) write 0xd004 (fault 1)"));
+    TEST_ASSERT(says(fault(0x200, 0xd008), "dev 0x200 (VM1) write 0xd008 (fault 2)"));
+    iommu_vm_release(&vm[1]);
+    /* a requester table full of released ones: the one released longest
+     * ago is forgotten (never assigned, as far as its lines go) */
+    for (u32 i = 0; i < 2U * IOMMU_DEV_MAX; i++)
+        TEST_ASSERT(iommu_assign(&vm[2], 0x500U + i) == 0 && iommu_release(&vm[2], 0x500U + i) == 0);
+    (void)iommu_fault_count(0x40, IOMMU_FAULT_DMA, &who);       /* the shared count, used up */
+    TEST_ASSERT(strcmp(who, "unassigned") == 0);
+    snprintf(want, sizeof(want), "dev 0x%x (released) write 0xe000 (fault 1)", 0x500U + 2U * IOMMU_DEV_MAX - 1U);
+    TEST_ASSERT(says(fault(0x500U + 2U * IOMMU_DEV_MAX - 1U, 0xe000), want));
+    log_[0] = '\0';
+}
+
+/* The arches' other reports (an interrupt VT-d blocked, an AMD-Vi or
+ * SMMUv3 event): the same throttle, per requester, a count of their own
+ * beside its DMA faults, named as its DMA faults are. */
+static void test_fault_count(void)
+{
+    const char *who = NULL;
+
+    TEST_ASSERT(iommu_assign(&vm[0], 0x28) == 0);
+    for (u32 i = 1; i <= 9U; i++)
+        (void)fault(0x28, i);                               /* its DMA prints used up */
+    TEST_ASSERT(iommu_fault_count(0x28, IOMMU_FAULT_OTHER, &who) == 1U && strcmp(who, "VM0") == 0);
+    for (u32 i = 2; i <= 8U; i++)
+        TEST_ASSERT(iommu_fault_count(0x28, IOMMU_FAULT_OTHER, &who) == i);
+    TEST_ASSERT(iommu_fault_count(0x28, IOMMU_FAULT_OTHER, &who) == 0U);       /* the 9th quiet */
+    TEST_ASSERT(iommu_fault_count(0x77, IOMMU_FAULT_OTHER, &who) == 1U && strcmp(who, "unassigned") == 0);
+    for (u32 i = 10; i < 1024U; i++)
+        (void)iommu_fault_count(0x28, IOMMU_FAULT_OTHER, &who);
+    TEST_ASSERT(iommu_fault_count(0x28, IOMMU_FAULT_OTHER, &who) == 1024U);
+    TEST_ASSERT(iommu_release(&vm[0], 0x28) == 0);
+    TEST_ASSERT(iommu_fault_count(0x28, IOMMU_FAULT_OTHER, &who) == 1U && strcmp(who, "released") == 0);
+    TEST_ASSERT(iommu_fault_count(0x77, IOMMU_FAULT_OTHER, &who) == 2U);
+    iommu_vm_release(&vm[0]);
     log_[0] = '\0';
 }
 
@@ -437,6 +540,8 @@ int main(void)
     test_mirror_on_attach();
     test_mem_region();
     test_fault();
+    test_fault_released();
+    test_fault_count();
     test_msi_window();
     test_full();
 

@@ -604,10 +604,14 @@ def vfs_lent_at(text):
 # What the hypervisor logs of a request its IOMMU blocked: a DMA fault
 # (iommu_fault, both backends), a VT-d interrupt fault, an AMD-Vi event
 # other than a page fault, and either unit's one-time overflow notice.
+# Each names its requester ("dev 0x..") and who holds it: "VMn",
+# "released" (it was assigned) or "unassigned" (never). The hypervisor
+# throttles each requester's reports of a kind on their own, but those of
+# every requester never assigned on one count (iommu_fault_count).
 IOMMU_BLOCKED = {"dma": r"\[hv\] IOMMU: DMA blocked: .*", "intr": r"\[hv\] VT-d: interrupt blocked: .*",
                  "event": r"\[hv\] AMD-Vi: event \d+ dev .*",
                  "ovf": r"\[hv\] (?:VT-d: fault records|AMD-Vi: event log) overflowed.*"}
-IOMMU_LOUD = 8      # common/mm/iommu.c IOMMU_FAULT_LOUD; vtd.c, amd_iommu.c the same
+IOMMU_LOUD = 8      # common/mm/iommu.c IOMMU_FAULT_LOUD, per requester and kind
 
 
 def iommu_blocked(log):
@@ -615,12 +619,18 @@ def iommu_blocked(log):
     return re.findall("|".join(IOMMU_BLOCKED.values()), log)
 
 
-def iommu_budget_ok(log):
-    """True while every kind of report still prints: fewer than IOMMU_LOUD
-    of each kind in `log` (each counter prints its first IOMMU_LOUD, then
-    one in 1024) and no overflow notice (printed once a run)."""
-    n = {k: len(re.findall(r, log)) for k, r in IOMMU_BLOCKED.items()}
-    return n["ovf"] == 0 and max(n["dma"], n["intr"], n["event"]) < IOMMU_LOUD
+def iommu_budget_ok(log, devs):
+    """True while every kind of report from the requesters `devs` still
+    prints: fewer than IOMMU_LOUD of each kind in `log` (a count prints its
+    first IOMMU_LOUD, then one in 1024) from them, held or released, and
+    from the requesters never assigned (one count they would fall back on
+    once forgotten, and where a misnumbered RID lands), and no overflow
+    notice (printed once a run, for all). A count starts over only for a
+    new owner, so counting the whole log can only fail early."""
+    def counted(line):
+        return "(unassigned" in line or int(re.search(r"dev (0x[0-9a-f]+)", line)[1], 16) in devs
+    n = [sum(map(counted, re.findall(IOMMU_BLOCKED[k], log))) for k in ("dma", "intr", "event")]
+    return re.search(IOMMU_BLOCKED["ovf"], log) is None and max(n) < IOMMU_LOUD
 
 
 def sriov_round(q, name, vf):
@@ -638,9 +648,9 @@ def sriov_round(q, name, vf):
     VFs' is blocked on the way. Returns a summary."""
     iommu = "VT-d" if name == "VMX" else "AMD-Vi"
     start = len(q.transcript)
-    # an empty window below proves nothing once the earlier rounds have
-    # used up the prints
-    assert iommu_budget_ok(q.transcript[:start]), iommu_blocked(q.transcript[:start])
+    # an empty window below proves nothing once these requesters' prints
+    # are used up (another's, an earlier round's probe, hide none of theirs)
+    assert iommu_budget_ok(q.transcript[:start], {0x200, VF0, VF1}), iommu_blocked(q.transcript[:start])
     c = f"{VM1_IGB}/config"
     ctl = f"echo ctl=$(busybox od -An -tx2 -j360 -N2 {c} | busybox tr -d ' ')"
     ids = "; ".join(f"echo id=$(busybox od -An -tx4 -N4 {d}/config | busybox tr -d ' ')" for d in (VM1_VF1, VM1_VF0))
@@ -760,18 +770,37 @@ def self_test():
     assert msix_irqs("", "PCI-MSIX-0000:00:09.0") == (0, 0)
     flt = ("[hv] VMX: VM2 power-off (S5) - stopping all vCPUs\n"
            "[hv] IOMMU: DMA blocked: dev 0x282 (VM2) write 0x7f000 (fault 3)\n"
-           "[hv] VT-d: interrupt blocked: dev 0x248 handle 0x12 reason 0x22 (fault 1)\n")
+           "[hv] VT-d: interrupt blocked: dev 0x248 handle 0x12 reason 0x22 (VM2, fault 1)\n")
     flt += ("[hv] IOMMU: DMA blocked: dev 0x283 (unassigned) read 0x1000 (fault 4)\n"
             "[hv] VT-d: fault records overflowed; some faults not reported\n"
-            "[hv] AMD-Vi: event 2 dev 0x282 addr 0xfee00000 (event 1)\n"
+            "[hv] AMD-Vi: event 2 dev 0x282 addr 0xfee00000 (unassigned, event 1)\n"
             "[hv] AMD-Vi: event log overflowed; later faults are not reported\n")
     assert iommu_blocked(flt) == flt.splitlines()[1:] and iommu_blocked(flt.splitlines()[0]) == []
     assert iommu_blocked("x86: AMD-Vi at 0xfed80000 (itself 0:1.0): on, every requester blocked\n") == []
     dma = "".join(f"[hv] IOMMU: DMA blocked: dev 0x30 (VM2) read 0x41000000 (fault {i})\n" for i in range(1, 8))
-    assert iommu_budget_ok("") and iommu_budget_ok(dma) and iommu_budget_ok(flt.split("[hv] VT-d: fault")[0])
-    assert not iommu_budget_ok(dma + "[hv] IOMMU: DMA blocked: dev 0x30 (VM2) read 0x41000000 (fault 8)\n")
-    assert not iommu_budget_ok(dma.replace("IOMMU: DMA", "VT-d: interrupt") + flt.splitlines()[2] + "\n")
-    assert not iommu_budget_ok("[hv] VT-d: fault records overflowed; some faults not reported\n")
+    dma8 = dma + "[hv] IOMMU: DMA blocked: dev 0x30 (VM2) read 0x41000000 (fault 8)\n"
+    vfs = {0x200, VF0, VF1}
+    assert iommu_budget_ok("", vfs) and iommu_budget_ok(dma, {0x30}) and \
+        iommu_budget_ok(flt.split("[hv] VT-d: fault")[0], vfs | {0x248})
+    # another requester's prints used up, held or released: these still print
+    assert iommu_budget_ok(dma8, vfs) and iommu_budget_ok(dma8.replace("0x30 (VM2)", "0x30 (released)"), vfs)
+    # one of these used up its own: held, released, or of another kind
+    assert not iommu_budget_ok(dma8, {0x30}) and not iommu_budget_ok(dma8.replace("0x30", "0x280"), vfs)
+    assert not iommu_budget_ok(dma8.replace("0x30 (VM2)", "0x282 (released)"), vfs)
+    # the count of the requesters never assigned used up (QEMU 11.1.4 numbers
+    # a root port's edu 0x0): fails, of any kind
+    assert iommu_budget_ok(dma.replace("0x30 (VM2)", "0x0 (unassigned)"), vfs)
+    assert not iommu_budget_ok(dma8.replace("0x30 (VM2)", "0x0 (unassigned)"), vfs)
+    intr = "".join(f"[hv] VT-d: interrupt blocked: dev 0x282 handle 0x12 reason 0x22 (VM2, fault {i})\n"
+                   for i in range(1, 9))
+    assert not iommu_budget_ok(intr, vfs) and iommu_budget_ok(intr.replace("0x282", "0x248"), vfs)
+    assert not iommu_budget_ok(intr.replace("0x282", "0x248").replace("(VM2,", "(unassigned,"), vfs)
+    assert not iommu_budget_ok(dma.replace("IOMMU: DMA", "VT-d: interrupt") + flt.splitlines()[2] + "\n",
+                               {0x30, 0x248})
+    assert not iommu_budget_ok(intr.replace("VT-d: interrupt blocked: dev 0x282 handle 0x12 reason 0x22 (VM2,",
+                                            "AMD-Vi: event 2 dev 0x200 addr 0xfee00000 (VM1,"), vfs)
+    assert not iommu_budget_ok("[hv] VT-d: fault records overflowed; some faults not reported\n", vfs)
+    assert not iommu_budget_ok("[hv] AMD-Vi: event log overflowed; later faults are not reported\n", set())
     pg = "PING 10.99.0.1 (10.99.0.1): 56 data bytes\n\n--- 10.99.0.1 ping statistics ---\n" \
          "3 packets transmitted, 2 packets received, 33% packet loss\n"
     assert ping_got(pg) == (3, 2) and ping_got("ping: sendto: Network unreachable\n") is None
