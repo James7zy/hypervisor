@@ -16,7 +16,10 @@ for probe in (0, 1):
     progress = "SVM: s2perm survivor vm=1 vcpu=0 pcpu=0 progress="
     pre = progress + "00000001\n"
     post = progress + "00000002\n"
-    good = pre + f"SVM: s2perm {kind} read ok\n" + fault + post
+    # the abort the guest is given faults on its vector fetch, which parks it
+    vec = ("[hv] s2 fault: vCPU0 ipa=0x200 fsc=0x6 ec=0x20 class=translation vm=0 vcpu=0 pcpu=0 "
+           "ipa_valid=1 far_valid=1 far=0x200 elr=0x200 esr=0x82000006 wnr_valid=0 wnr=0\n")
+    good = pre + f"SVM: s2perm {kind} read ok\n" + fault + vec + post
     # VM1 (never the console's focus) prints "[vm1] " lines.
     prefixed = good.replace(progress, "[vm1] " + progress)
     for positive in (good, good.replace("\n", "\r\n"), good.removeprefix(pre),
@@ -36,6 +39,14 @@ for probe in (0, 1):
         good.replace(f"SVM: s2perm {kind} read ok\n", ""),
         # 两条错记录不能拼成一条合法身份/地址记录。
         good.replace(fault, fault.replace("vm=0", "vm=1") + fault.replace("far=" + far, "far=0xdead")),
+        # a plain park of the probe (no abort given: no vector fetch), a
+        # third fault, the two swapped, or a fetch that is another one
+        good.replace(vec, ""), good.replace(vec, vec + vec), good.replace(fault + vec, vec + fault),
+        good.replace(vec, vec.replace("far=0x200", "far=0x400")),
+        good.replace(vec, vec.replace("ec=0x20", "ec=0x24")),
+        good.replace(vec, vec.replace("vm=0", "vm=1")),
+        good.replace(vec, vec.replace("vCPU0", "vCPU1")),
+        good.replace(vec, vec.replace("ipa=0x200", "ipa=0x400")),
     ]
     for case, bad in enumerate(bad_logs):
         if check(bad, probe):
@@ -56,7 +67,7 @@ for probe in (0, 1):
         "duplicate FAR": good.replace("far=" + far, "far=0xdead far=" + far),
         "zero ESR": good.replace(f"esr={esr:#x}", "esr=0x0"),
         "wrong raw EC": good.replace(f"esr={esr:#x}", f"esr={esr ^ (4 << 26):#x}"),
-        "wrong printed EC": good.replace("ec=0x24" if probe == 0 else "ec=0x20", "ec=0x25"),
+        "wrong printed EC": good.replace("ec=0x24" if probe == 0 else "ec=0x20", "ec=0x25", 1),
         "wrong raw FSC": good.replace(f"esr={esr:#x}", f"esr={esr ^ 8:#x}"),
         "S1PTW": good.replace(f"esr={esr:#x}", f"esr={esr | (1 << 7):#x}"),
         "missing ESR": good.replace(f"esr={esr:#x} ", ""),

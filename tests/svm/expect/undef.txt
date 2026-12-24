@@ -11,4 +11,14 @@ UNDEF: the destination register is untouched
 UNDEF: EL1t write took the SP0 sync vector
 UNDEF: SPSR_EL1 says EL1t, ELR_EL1 at the msr, ESR_EL1 EC 0
 UNDEF: DBGCLAIMCLR_EL1 reads 0, no exception
+[hv] s2 fault: vCPU0 ipa=0x80000000
+SEA: a load took the SPx sync vector
+SEA: ESR_EL1 EC 0x25, IL set, DFSC 0x10, WnR clear
+SEA: FAR_EL1 the address, ELR_EL1 at the ldr
+SEA: SPSR_EL1 says EL1h, the handler runs with DAIF masked
+[hv] s2 fault: vCPU0 ipa=0x80000008
+SEA: a store: WnR set, FAR_EL1 the address, ELR_EL1 at the str
+SEA: a fetch: EC 0x21, IFSC 0x10, FAR_EL1 = ELR_EL1 = the address
+[hv] s2 fault: vCPU0 ipa=0x0 fsc=0x4 ec=0x24 class=translation
+SEA: a load past the IPA space: DFSC 0x10, FAR_EL1 the address, ELR_EL1 at the ldr
 SVM HVC: done (x1=0x0)

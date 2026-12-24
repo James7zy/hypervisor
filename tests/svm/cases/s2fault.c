@@ -5,7 +5,9 @@
  *
  * VM0's vCPU0 reads IPA 0x80000000 — one 1 GB L1 block past the RAM window, so
  * there is no mapping and no MMIO handler behind it. EL2 takes an EC=0x24 data
- * abort, logs `[hv] s2 fault: ...` and parks the vCPU (VCPU_EV_OFF + hv_restore).
+ * abort, logs `[hv] s2 fault: ...` and gives the guest an external abort. This
+ * guest has no vector table (VBAR_EL1 0): the fetch of its vector faults too,
+ * and that one parks the vCPU (VCPU_EV_OFF + hv_restore).
  *
  * The scenario runs on the 2x2-on-2 profile (CONFIG_SVM_XVM2): VM1's vCPU0 is
  * affined to the SAME pCPU0 as VM0's vCPU0. VM1 runs the "survivor" case,
@@ -38,7 +40,7 @@ void SVM_ENTRY _start(void)
 
     settle();
     svm_puts("SVM: s2fault vm0 reading unmapped IPA\n");
-    (void)*unmapped;   /* Stage-2 translation fault → park this vCPU */
+    (void)*unmapped;   /* Stage-2 translation fault → abort, then its vector fetch parks */
     svm_puts("SVM: s2fault vm0 SURVIVED THE FAULT\n");
     svm_done(0);
 }

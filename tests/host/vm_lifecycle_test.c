@@ -648,6 +648,8 @@ int main(void)
     x86_this_percpu = &percpu[0];
     TEST_ASSERT(vm_create(m, &rcfg) == VM_LC_OK && vm_start(m) == VM_LC_OK);
     TEST_ASSERT(vm_restart(m) == VM_LC_EINVAL);    /* nothing asked */
+    m->fault_reports = 9U;                          /* the last boot's faults, past its loud ones */
+    m->fault_parks = 10U;
     memset(part, 0x5A, sizeof(part));               /* the last boot's data */
     n_kick = 0;
     m->vcpu[0].state = VCPU_RUNNING;
@@ -678,6 +680,7 @@ int main(void)
     TEST_ASSERT(vm_restart(m) == VM_LC_EBUSY && vm_restart(m) == VM_LC_EBUSY);
     TEST_ASSERT(m->scrub_left == sizeof(part) - 3 * 1280 && n_mapped == 0);
     TEST_ASSERT(vm_restart(m) == VM_LC_OK && m->scrub_left == 0);
+    TEST_ASSERT(m->fault_reports == 9U && m->fault_parks == 10U);   /* its own reboot: the count goes on */
     TEST_ASSERT(create_scrub != 0);         /* created before it read 0: never off */
     TEST_ASSERT(!m->restart && m->lc == VM_LC_STARTED && !vm_is_paused(m));
     TEST_ASSERT(m->vcpu[0].state == VCPU_RUNNABLE && m->vcpu[1].state == VCPU_OFF);
@@ -706,14 +709,20 @@ int main(void)
     vm_guest_stop(m, VM_LIFELINE_GUEST_RESET);
     TEST_ASSERT(vm_reset(m) == VM_LC_OK && !m->restart);
     TEST_ASSERT(m->stopping == 0U);                 /* a reset VM's vCPUs may start again */
+    TEST_ASSERT(m->fault_reports == 9U && m->fault_parks == 10U);   /* the DM's reset of it: the same guest */
     TEST_ASSERT(vm_start(m) == VM_LC_OK);
     m->vcpu[0].state = VCPU_RUNNING;
     vm_guest_stop(m, VM_LIFELINE_GUEST_RESET);
     TEST_ASSERT(vm_destroy(m) == VM_LC_OK && !m->restart);
     TEST_ASSERT(vm_restart(m) == VM_LC_EINVAL && part[0] == 0x5A);
+    TEST_ASSERT(m->fault_reports == 9U && m->fault_parks == 10U);   /* destroyed: the slot's last guest */
 
     /* A rebuild that fails leaves the slot EMPTY and the request gone. */
     TEST_ASSERT(vm_create(m, &rcfg) == VM_LC_OK && vm_start(m) == VM_LC_OK);
+    TEST_ASSERT(m->fault_reports == 0U && m->fault_parks == 0U);   /* a new guest: its first faults print */
+    m->fault_reports = 9U;
+    m->fault_parks = 10U;
+    TEST_ASSERT(vm_create(m, &rcfg) == VM_LC_EINVAL && m->fault_reports == 9U && m->fault_parks == 10U);
     m->vcpu[0].state = VCPU_RUNNING;
     vm_guest_stop(m, VM_LIFELINE_GUEST_RESET);
     arch_create_fail = 1;

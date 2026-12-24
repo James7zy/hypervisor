@@ -1649,7 +1649,8 @@ test-qemu-mops: test-svm-build
 	SVM_BIN=$(TEST_BUILD_DIR)/svm/svm-mops.bin QEMU_EXTRA_ARGS="-cpu max,sve=off,sme=off" \
 	sh tests/integration/run_svm_test.sh tests/svm/expect/mops.txt
 
-# a trapped register of a feature the guest does not have UNDEFs at its EL1
+# a trapped register of a feature the guest does not have UNDEFs at its EL1;
+# an access nothing backs takes a synchronous external abort there
 test-qemu-undef: test-svm-build
 	LINUX_IMAGE= HYPERVISOR_ELF=$(TEST_BUILD_DIR)/hypervisor.elf \
 	SVM_BIN=$(TEST_BUILD_DIR)/svm/svm-undef.bin SVM_FORBID=tests/svm/expect/undef-forbid.txt \

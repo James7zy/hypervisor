@@ -2,7 +2,8 @@
 /*
  * SVM case "mmio_pt": VM1's half of test-qemu-mmio-pt. QEMU
  * virt's PL061 GPIO is a Stage-2 device window of VM1 only; VM0 runs
- * s2bounds probe 4 on the same page and is parked by its Stage-2 fault.
+ * s2bounds probe 4 on the same page and is parked by its Stage-2 fault
+ * (the external abort it is given faults on its missing vector table).
  * Like "survivor", this waits 300 ms first, so the accesses below come
  * after that fault, on the pCPU0 the two VMs share. Unmapped, they would
  * be forwarded to the parked VM0 and never complete.

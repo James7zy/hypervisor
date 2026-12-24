@@ -33,6 +33,9 @@ from run_pause_confirm import Qmp  # noqa: E402  (QEMU's monitor: keys typed on 
 
 # one trace and one log buffer per pCPU (the board's 4).
 PCPUS = 4
+# an IPA no VM's Stage-2 maps and nothing emulates, below the 39-bit IPA
+# limit: 128 GB, past every window on QEMU virt and the RK3588 alike.
+SEA_IPA = 0x2000000000
 # The hypercall ABI the hypervisor, and so the HSM and the DM, report
 # (ADR-0035); the x86 gate imports it.
 ABI = "1.10"
@@ -2894,6 +2897,25 @@ def run(log):
         assert not unhandled, f"debug registers left unhandled: {sorted(set(unhandled))}"
         assert pcpus <= trapped, f"debug traps missing on pCPU {sorted(pcpus - trapped)}"
         print(f"debug-register traps on pCPU {sorted(trapped)}", flush=True)
+        # a read nothing backs: the Service VM's kernel, on vCPU1, reads an
+        # IPA no window maps and nothing emulates (VM2's mmio_peek.ko, the
+        # same kernel build). As on a bus with nothing there, it takes a
+        # synchronous external abort (EC 0x25, DFSC 0x10): the kernel oopses
+        # and kills insmod, and vCPU1 runs on. Last: the oops taints the kernel.
+        q.focus(0)
+        q.command("cd /tmp && zcat /vm2/initrd.cpio.gz | cpio -id mmio_peek.ko 2>/dev/null; cd /")
+        mark = len(q.transcript)
+        q.command(f"(taskset 2 insmod /tmp/mmio_peek.ko addr={SEA_IPA:#x}; echo $? > /tmp/sea.rc) "
+                  ">/dev/null 2>&1 & true")
+        rc = q.command("i=0; while [ ! -s /tmp/sea.rc ] && [ $i -lt 10 ]; do sleep 1; i=$((i+1)); done; "
+                       "cat /tmp/sea.rc 2>/dev/null; true", timeout=30).split()
+        assert rc == ["139"], f"insmod not killed by an abort (vCPU1 lost?): {rc} " \
+            f"{q.transcript[mark:][-600:]!r}"
+        oops = q.command("dmesg | grep 'Internal error:'")
+        assert "Internal error: synchronous external abort: 0000000096000010 [#1]" in oops, oops
+        assert q.command("taskset 2 sh -c 'cut -d\" \" -f39 /proc/self/stat'").split() == ["1"]
+        print(f"VM0 read IPA {SEA_IPA:#x} nothing backs on vCPU1: synchronous external abort, "
+              "the kernel killed insmod, vCPU1 runs on", flush=True)
         print("Linux XVM PASS", flush=True)
     finally:
         q.close()

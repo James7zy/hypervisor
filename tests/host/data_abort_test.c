@@ -59,6 +59,16 @@ static int call_abort(struct arch_regs *regs, const struct abort_snapshot *fault
     return mmio_handle_data_abort(&tvcpu, regs, fault);
 }
 
+/* VM1's abort with its vCPU stopped by another pCPU: not handled here, and
+ * a forward it reaches unwinds (hv_restore) instead of blocking. */
+static bool stopped_abort(struct arch_regs *regs, const struct abort_snapshot *fault)
+{
+    tvcpu = (struct vcpu){ .owner = &vm[1], .state = VCPU_OFF };
+    if (setjmp(io_blocked))
+        return true;
+    return mmio_handle_data_abort(&tvcpu, regs, fault) != 0;
+}
+
 static int call_abort_guest(struct arch_regs *regs,
                             const struct abort_snapshot *fault)
 {
@@ -359,8 +369,7 @@ static void test_isv0_success(void)
     fetched_insn = c->insn;
     fetch_ok = true;
     calls = 0;
-    tvcpu = (struct vcpu){ .owner = &vm[1], .state = VCPU_RUNNABLE };
-    TEST_ASSERT(mmio_handle_data_abort(&tvcpu, &regs, &fault) != 0 && calls == 0);
+    TEST_ASSERT(stopped_abort(&regs, &fault) && calls == 0);
 }
 
 static void test_isv0_rejects(void)
@@ -494,11 +503,16 @@ static void test_forwarding(void)
     TEST_ASSERT(!tvcpu.io_wait.active);
     io_req_release(slot);
 
-    /* State CAS fails (not RUNNING): release the slot and clear the wait. */
-    tvcpu = (struct vcpu){ .owner = &vm[1], .state = VCPU_RUNNABLE };
-    TEST_ASSERT(mmio_handle_data_abort(&tvcpu, &regs, &fault) != 0);
-    TEST_ASSERT(tvcpu.state == VCPU_RUNNABLE);
-    TEST_ASSERT(!tvcpu.io_wait.active);
+    /* State CAS fails (another pCPU stopped it): release the slot, clear
+     * the wait, and unwind as a stopped vCPU does -- no abort for it. */
+    tvcpu = (struct vcpu){ .owner = &vm[1], .state = VCPU_OFF };
+    if (!setjmp(io_blocked)) {
+        (void)mmio_handle_data_abort(&tvcpu, &regs, &fault);
+        TEST_ASSERT(0);   /* hv_restore must not return */
+    }
+    TEST_ASSERT(tvcpu.state == VCPU_OFF);
+    TEST_ASSERT(!tvcpu.io_wait.active && tvcpu.stats.mmio == 0);
+    TEST_ASSERT(upcalls == 1);            /* nothing to answer */
     TEST_ASSERT(io_req_state(&page->slot[0]) == ACRN_IOREQ_STATE_FREE);
 }
 
@@ -526,9 +540,124 @@ static void test_guest_exc(void)
     TEST_ASSERT(guest_exc_pstate(SPSR_EL2_SS | 0x4ULL, span) == 0x3C5ULL);
 }
 
+/* A Stage-2 abort nothing backs reaches the guest as a synchronous external
+ * abort (DFSC/IFSC 0x10), as KVM's inject_abt64: EC by the abort and the mode it
+ * came from, IL as trapped; WnR kept for a data access (unknown on a walk);
+ * every other ISS field (ISV, SAS, SRT, CM, S1PTW, EA, the stage-2 FSC) cleared. */
+static void test_guest_sea(void)
+{
+    const u64 il = 1ULL << 25, wnr = 1ULL << 6, s1ptw = 1ULL << 7;
+    const u64 dabt = (0x24ULL << 26) | il | (1ULL << 24) | (3ULL << 22) | (5ULL << 16);
+
+    for (u64 m = 0; m < 32ULL; m++) {
+        u64 cur = (m == 4ULL || m == 5ULL) ? 1ULL : 0ULL;   /* EL1t/EL1h, else EL0 */
+
+        TEST_ASSERT(guest_sea_esr(dabt | 0x06ULL, m) == (((0x24ULL | cur) << 26) | il | 0x10ULL));
+        TEST_ASSERT(guest_sea_esr((0x20ULL << 26) | il | 0x07ULL, m) ==
+                    (((0x20ULL | cur) << 26) | il | 0x10ULL));
+    }
+    /* a write: WnR kept; permission, access-flag and translation alike */
+    TEST_ASSERT(guest_sea_esr(dabt | wnr | 0x0fULL, 0x3C5ULL) == 0x96000050ULL);
+    TEST_ASSERT(guest_sea_esr(dabt | wnr | 0x0bULL, 0x0ULL) == 0x92000050ULL);
+    /* the stage-1 walk's read of a table: WnR, S1PTW, EA and CM dropped */
+    TEST_ASSERT(guest_sea_esr(dabt | wnr | s1ptw | (1ULL << 9) | (1ULL << 8) | 0x05ULL,
+                              0x3C5ULL) == 0x96000010ULL);
+    /* IL as trapped (a 16-bit T32 access from AArch32 EL0) */
+    TEST_ASSERT(guest_sea_esr((0x24ULL << 26) | 0x06ULL, 0x10ULL) == 0x90000010ULL);
+    /* an instruction abort has no WnR */
+    TEST_ASSERT(guest_sea_esr((0x20ULL << 26) | il | wnr | 0x06ULL, 0x5ULL) == 0x86000010ULL);
+
+    /* the guest's vector table itself cannot be fetched: injecting again would
+     * re-enter the same fault for good, so that one parks */
+    const u64 vbar = 0x40210800ULL, iabt = (0x20ULL << 26) | il | 0x06ULL;
+
+    TEST_ASSERT(guest_sea_loops(iabt, vbar + 0x200ULL, vbar));
+    TEST_ASSERT(guest_sea_loops(iabt, vbar, vbar));
+    TEST_ASSERT(guest_sea_loops(iabt, vbar + 0x7fcULL, vbar));
+    TEST_ASSERT(!guest_sea_loops(iabt, vbar + 0x800ULL, vbar));
+    TEST_ASSERT(!guest_sea_loops(iabt, vbar - 4ULL, vbar));
+    TEST_ASSERT(!guest_sea_loops(dabt | 0x06ULL, vbar + 0x200ULL, vbar));   /* a load from it */
+    /* the stage-1 walk to the vector parks too; a fetch elsewhere on a walk does not */
+    TEST_ASSERT(guest_sea_loops(iabt | s1ptw, vbar + 0x400ULL, vbar));
+    TEST_ASSERT(!guest_sea_loops(iabt | s1ptw, vbar + 0x1000ULL, vbar));
+    /* VBAR_EL1[10:0] are RES0: the table starts at the aligned base */
+    TEST_ASSERT(guest_sea_loops(iabt, vbar + 0x10ULL, vbar | 0x100ULL));
+    TEST_ASSERT(!guest_sea_loops(iabt, vbar + 0x800ULL, vbar | 0x7ffULL));
+    /* at the top of the address space, no wrap into the table */
+    TEST_ASSERT(guest_sea_loops(iabt, ~0ULL - 3ULL, ~0x7ffULL));
+    TEST_ASSERT(!guest_sea_loops(iabt, 0ULL, ~0x7ffULL));
+}
+
+/* A VM's fault reports: the first 8 print, then one in 1024 (a count
+ * wrapping to 0 prints too), on two counts -- the faults its guest is
+ * given an abort for, and the parking ones -- that leave each other alone. */
+static void test_report_throttle(void)
+{
+    struct vm *m = &vm[1];
+
+    m->fault_reports = 0;
+    m->fault_parks = 0;
+    for (u32 n = 1; n <= 8U; n++)
+        TEST_ASSERT(abort_report_prints(m, true) && m->fault_reports == n);
+    TEST_ASSERT(!abort_report_prints(m, true) && m->fault_reports == 9U);
+    for (u32 n = 1; n <= 8U; n++)                   /* the other kind still prints */
+        TEST_ASSERT(abort_report_prints(m, false) && m->fault_parks == n);
+    TEST_ASSERT(!abort_report_prints(m, false) && m->fault_reports == 9U && m->fault_parks == 9U);
+    TEST_ASSERT(vm[0].fault_reports == 0U && vm[0].fault_parks == 0U);   /* another VM's own */
+    TEST_ASSERT(abort_report_prints(&vm[0], true) && abort_report_prints(&vm[0], false));
+    while (m->fault_reports < 1023U)
+        TEST_ASSERT(!abort_report_prints(m, true));
+    TEST_ASSERT(abort_report_prints(m, true) && m->fault_reports == 1024U);
+    TEST_ASSERT(!abort_report_prints(m, true) && m->fault_parks == 9U);
+    m->fault_parks = ~0U;
+    TEST_ASSERT(abort_report_prints(m, false) && m->fault_parks == 0U);
+    m->fault_reports = 0;
+    m->fault_parks = 0;
+    vm[0].fault_reports = 0;
+    vm[0].fault_parks = 0;
+}
+
+/* A cache maintenance op (CM) at an IPA nothing maps, or on a read-only
+ * page, is skipped, as KVM does: ELR past the A64 instruction, single-step's
+ * pending bit cleared, no device called, the registers otherwise untouched,
+ * handled. A CM on a stage-1 walk, on an access-flag fault, past the IPA
+ * space or from an instruction abort is not. */
+static void test_cmo_skip(void)
+{
+    const u64 cm = 1ULL << 8;
+    struct abort_snapshot fault = insn_snapshot(7, false, 0x9000, 0x9000);
+    struct arch_regs regs = { .x = { 1, 2, 3 }, .elr_el2 = fault.elr, .spsr_el2 = SPSR_EL2_SS | 0x5ULL };
+    struct arch_regs before = regs;
+
+    fault.esr |= cm | (1ULL << 25);
+    calls = 0;
+    TEST_ASSERT(abort_classify(&fault).cmo_skip && !abort_classify(&fault).mmio_allowed);
+    TEST_ASSERT(call_abort(&regs, &fault) == 0 && calls == 0);
+    TEST_ASSERT(regs.elr_el2 == fault.elr + 4ULL && regs.spsr_el2 == 0x5ULL);
+    regs.elr_el2 = before.elr_el2;
+    regs.spsr_el2 = before.spsr_el2;
+    TEST_ASSERT(memcmp(&regs, &before, sizeof(regs)) == 0);
+    fault = snapshot(7); fault.esr |= cm; fault.hpfar = 0x90;
+    TEST_ASSERT(abort_classify(&fault).cmo_skip);   /* ISV as trapped: still a CM */
+    for (u32 fsc = 0x0d; fsc <= 0x0f; fsc++) {      /* a read-only page, any level */
+        fault = snapshot(fsc); fault.esr |= cm | (1ULL << 6);
+        regs = before;
+        TEST_ASSERT(call_abort(&regs, &fault) == 0 && regs.elr_el2 == fault.elr + 4ULL);
+    }
+    fault = snapshot(7); fault.esr |= cm | (1ULL << 7); rejected(fault);
+    fault = snapshot(0xf); fault.esr |= cm | (1ULL << 7); rejected(fault);
+    fault = snapshot(0xb); fault.esr |= cm; rejected(fault);            /* access flag: mapped */
+    fault = snapshot(0x10); fault.esr |= cm; rejected(fault);           /* an external abort */
+    fault = snapshot(7); fault.esr |= cm; fault.hpfar |= 1ULL << 39; rejected(fault);
+    fault = snapshot(7); fault.esr = (fault.esr & ~(0x3fULL << 26)) | (0x20ULL << 26) | cm; rejected(fault);
+}
+
 int main(void)
 {
     test_guest_exc();
+    test_guest_sea();
+    test_report_throttle();
+    test_cmo_skip();
     io_req_pages_init(2);
     vm[0].id = 0;
     vm[0].config = &vm_configs[0];
@@ -548,27 +677,49 @@ int main(void)
     TEST_ASSERT(regs.x[3] == 0xabcdef && regs.elr_el2 == fault.elr + 4);
     TEST_ASSERT(regs.spsr_el2 == 0x3c5ULL);
     /* 同一地址从 VM1 触发，走的是 VM1 自己的总线——spy 只在 VM0 上，
-     * 不能被调到（RUNNABLE 让转发失败关闭，不阻塞）。 */
+     * 不能被调到（vCPU 已停：转发退出，不阻塞）。 */
     calls = 0;
-    tvcpu = (struct vcpu){ .owner = &vm[1], .state = VCPU_RUNNABLE };
     regs = (struct arch_regs){ .elr_el2 = fault.elr };
-    TEST_ASSERT(mmio_handle_data_abort(&tvcpu, &regs, &fault) != 0 && calls == 0);
+    TEST_ASSERT(stopped_abort(&regs, &fault) && calls == 0);
     /* 所有 FSC 精确白名单；FnV 在这些类别不是通用无效位。 */
     for (u32 fsc = 0; fsc < 64; fsc++) {
         fault = snapshot(fsc);
-        if (fsc < 5 || fsc > 7)
+        if (fsc < 4 || fsc > 7)
             rejected(fault);
         struct abort_info info = abort_classify(&fault);
-        TEST_ASSERT(info.mmio_allowed == (fsc >= 5 && fsc <= 7));
-        TEST_ASSERT(info.ipa_valid == ((fsc >= 5 && fsc <= 7) ||
+        TEST_ASSERT(info.mmio_allowed == (fsc >= 4 && fsc <= 7));
+        TEST_ASSERT(info.ipa_valid == ((fsc >= 4 && fsc <= 7) ||
                                       (fsc >= 9 && fsc <= 11)));
-        TEST_ASSERT(info.far_valid == ((fsc >= 5 && fsc <= 7) ||
+        TEST_ASSERT(info.far_valid == ((fsc >= 4 && fsc <= 7) ||
                                       (fsc >= 9 && fsc <= 11) ||
-                                      (fsc >= 13 && fsc <= 16)));
+                                      (fsc >= 12 && fsc <= 16)));
+        /* the guest gets an abort for translation, permission and address
+         * size, level 0 included; an external abort (on the walk too), TLB
+         * conflict, access flag, alignment, an unsupported atomic and the
+         * rest park */
+        bool sea = fsc <= 7 || (fsc >= 12 && fsc <= 15);
+        TEST_ASSERT(info.guest_sea == sea);
+        fault.esr = (fault.esr & ~(0x3fULL << 26)) | (0x20ULL << 26);
+        TEST_ASSERT(abort_classify(&fault).guest_sea == sea);           /* a fetch alike */
     }
+    fault = snapshot(7); fault.esr |= 1U << 7;      /* stage-2 translation on the stage-1 walk */
+    TEST_ASSERT(abort_classify(&fault).guest_sea);
+    /* an IPA past the 39-bit input size faults at level 0 (a gate's
+     * 0x8000000000: esr 0x93810004): an abort, never MMIO, nor a skipped
+     * CMO -- KVM gives the guest an abort there too */
+    fault = snapshot(4); fault.hpfar = 0x8000000000ULL >> 8; fault.far = 0;
+    TEST_ASSERT(abort_classify(&fault).guest_sea && !abort_classify(&fault).ipa_valid);
+    TEST_ASSERT(strcmp(abort_classify(&fault).class_name, "translation") == 0);
+    rejected(fault);
+    fault.esr |= 1ULL << 8;
+    TEST_ASSERT(!abort_classify(&fault).cmo_skip && abort_classify(&fault).guest_sea);
+    rejected(fault);
+    for (u32 fsc = 0x10; fsc <= 0x17; fsc++)        /* external abort, on a walk at any level */
+        TEST_ASSERT(!abort_classify(&(struct abort_snapshot){ .esr = snapshot(fsc).esr }).guest_sea);
+    for (u32 fsc = 0x21; fsc <= 0x35; fsc++)        /* alignment, TLB conflict, atomics, IMPDEF */
+        TEST_ASSERT(!abort_classify(&(struct abort_snapshot){ .esr = snapshot(fsc).esr }).guest_sea);
     fault = snapshot(7); fault.esr |= 1U << 7; rejected(fault);
     TEST_ASSERT(!abort_classify(&fault).ipa_valid);
-    fault = snapshot(7); fault.esr |= 1U << 8; rejected(fault);
     fault = snapshot(7); fault.esr &= ~(1U << 24); rejected(fault);
     fault = snapshot(7); fault.hpfar |= 1ULL << 31; rejected(fault);
     fault = snapshot(7); fault.hpfar |= 1ULL << 39; rejected(fault);

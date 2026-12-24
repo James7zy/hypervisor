@@ -16,7 +16,15 @@ def check(text, probe):
         "wnr": "1" if probe == 0 else "0",
     }
     faults = list(re.finditer(r"^\[hv\] s2 fault: vCPU(\d+) ([^\r\n]*)\r?$", text, re.M))
-    if len(faults) != 1 or faults[0].group(1) != "0":
+    # The guest is given an external abort for it; with no vector table
+    # (VBAR_EL1 0) the fetch of its EL1h vector faults next, and parks it:
+    # exactly that second line (a plain park of the probe has none).
+    if len(faults) != 2 or faults[1].group(1) != "0" or \
+            faults[1].group(2).split()[0] != "ipa=0x200" or \
+            not all(t in faults[1].group(2).split() for t in ("ec=0x20", "vm=0", "far=0x200", "elr=0x200")):
+        return False
+    faults = faults[:1]
+    if faults[0].group(1) != "0":
         return False
     fault = faults[0]
     fields = {}

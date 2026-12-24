@@ -9,8 +9,8 @@
  * A read prints the word in hex. The DM's BARs are trapped, and the
  * hypervisor forwards only accesses with a valid syndrome (ISV=1): one
  * LDR or STR without writeback. They are written in asm so the compiler
- * can pick neither LDP/STP nor a pre- or post-index form, which would park
- * the vCPU instead. Build: aarch64-none-linux-gnu-gcc -static -O2 -s.
+ * can pick neither LDP/STP nor a pre- or post-index form, which the
+ * hypervisor does not forward: the process would take a SIGBUS instead. Build: aarch64-none-linux-gnu-gcc -static -O2 -s.
  * x86_64 (the AMD gate, tests/x86/linux/build.sh): one MOV (8B / 89 /r),
  * a form the hypervisor's MMIO decoder emulates, rather than whatever
  * the compiler would pick.
