@@ -12,6 +12,7 @@
 #include "fw_carveout.h"
 #include "host_test.h"
 #include "guest_layout.h"
+#include "hsm_uapi.h"           /* HV_HSM_IO_TEST_IPA */
 
 int tests_run, tests_failed;
 static u64 pages[PG_POOL_PAGES * 512] __attribute__((aligned(4096)));
@@ -394,6 +395,25 @@ static void test_peer_window(void)
 #endif
 }
 
+/* static VM1 forwards only what hyper-dm --vmid 1 serves: the HSM's
+ * io_req probe and the two virtio-mmio slots of its tree, which
+ * guest_fdt_compare.py --virtio ties to guest/arm64/qemu_virt.dts
+ * (virtio_mmio@b000000, @b000200) -- unmapped, so they reach the
+ * forward path at all. The Service VM forwards nothing. */
+static void test_forward_windows(void)
+{
+    const struct vm_config *c = &vm_configs[1];
+
+    TEST_ASSERT(c->arch.fwd_win[0].base == HV_HSM_IO_TEST_IPA && c->arch.fwd_win[0].size == 4U);
+    TEST_ASSERT(c->arch.fwd_win[1].base == GUEST_VIRTIO_BASE &&
+                c->arch.fwd_win[1].size == 2U * GUEST_VIRTIO_STRIDE);
+    TEST_ASSERT(vm_configs[0].arch.fwd_win[0].size == 0U && vm_configs[0].arch.fwd_win[1].size == 0U);
+    TEST_ASSERT(build(c, PG_POOL_PAGES) == 0);
+    for (u32 w = 0; w < 2U; w++)
+        TEST_ASSERT(!mapped(c->arch.fwd_win[w].base) &&
+                    !mapped(c->arch.fwd_win[w].base + c->arch.fwd_win[w].size - 1U));
+}
+
 /* ADR-0038: a post-launched VM is built without RAM (its window stays
  * unmapped and the self-check insists), and no Service VM may take one as
  * its peer -- it has no RAM partition to map. */
@@ -621,6 +641,8 @@ static void test_rk3588(void)
     TEST_ASSERT(gic_irouter_aff(0x200010300ULL) == 0x200010300ULL);
     TEST_ASSERT(gic_typer_aff(0x200010300ULL) == 0x02010300ULL);
     TEST_ASSERT(gic_typer_aff(BOARD_PCPU_MPIDR(3) | 0x81000000ULL) == 0x300ULL);
+    /* rk3588.dts names no device-model device: VM1 forwards nothing. */
+    TEST_ASSERT(vm_configs[1].arch.fwd_win[0].size == 0U && vm_configs[1].arch.fwd_win[1].size == 0U);
 }
 #endif
 
@@ -651,6 +673,7 @@ int main(void)
     test_passthrough_window();
     test_peer_window();
     test_post_launched();
+    test_forward_windows();
     test_carveout();
     test_fwb();
     printf("stage2_build: %d assertions, %d failed\n", tests_run, tests_failed);

@@ -206,6 +206,17 @@ def msix_rows_ok(rows):
     return sorted(rows) == list(range(5)) and min(rows.values()) >= 1
 
 
+PANIC = re.compile(r"Kernel panic|Internal error:|!VEC|\[hv\] BUG")
+SEA_OOPS = "Internal error: synchronous external abort: 0000000096000010 [#1]"
+
+
+def sea_only(seg):
+    """seg holds the abort's oops -- on the console, and again in dmesg --
+    and nothing else the panic check looks for."""
+    hits = list(PANIC.finditer(seg))
+    return bool(hits) and all(seg.startswith(SEA_OOPS, m.start()) for m in hits)
+
+
 def self_test():
     nmi = ("[ 5.0] pnmi_test: from cpu0, target cpu1\n[ 5.0] pnmi_test: cpu1 spinning, irqs_disabled=1\n"
            "[ 5.2] sysrq: Show backtrace of all active CPUs\n[ 5.2] NMI backtrace for cpu 1\n"
@@ -329,6 +340,13 @@ def self_test():
     assert wfx_rates(a, wfx_counts(st.replace("1 0 300 ", "1 0 299 ")), 3) is None       # went down
     assert wfx_counts("[vm0] 0 0 100 1 0 2 3 0 0 0 0 0 0 0 0 0\n0 1 5 1\n"
                       "0 0 100 1 0 2 3 0 0 0 0 0 0 0 0\n") == {}                  # not stats rows
+    sea = (f"/ # prin[ 9.1] {SEA_OOPS} SMP\n[ 9.1] Modules linked in: mmio_peek(+)\n"
+           f"/ # dmesg | grep 'Internal error'\n[ 9.1] {SEA_OOPS} SMP\n")
+    assert sea_only(sea) and not sea_only("/ # dmesg | grep 'Internal error'\n")
+    assert not sea_only(sea.replace("error'", "error:'"))     # with the colon its echo would match
+    for bad in ("[hv] BUG: vgic\n", "!VEC\n", "Kernel panic - not syncing: Oops\n",
+                "Internal error: Oops: 0000000096000004 [#2]\n"):
+        assert not sea_only(sea + bad), bad
     print("parser self-test PASS")
 
 
@@ -758,6 +776,32 @@ def run(log):
         ], hdm
         print(f"held slot {m.group(1)}, steal EPERM, "
               "restarted DM served it: " + hdm.strip().splitlines()[-1], flush=True)
+        # a DM that comes late. The probe address is the DM's in VM1's
+        # tree: with no DM attached VM1 waits there (BLOCKED_IO), as for
+        # a DM device it must, and the DM that starts then answers it.
+        q.focus(1)
+        mark = len(q.transcript)
+        q.send("/hsm_test 1 probe\n")
+        end = time.monotonic() + 15
+        while not (waiting := blocked_io(hv_sched(q), 1)):
+            assert time.monotonic() < end, "VM1's probe did not wait for a DM"
+            time.sleep(1)
+        q.focus(0)
+        q.command("(/hyper-dm --vmid 1 --test-dev > /tmp/hdm.out 2>&1 &)")
+        end = time.monotonic() + 20
+        while not answer.search(q.transcript, mark):
+            assert time.monotonic() < end, "VM1 probe not answered by a late DM"
+            q.read(0.2)
+        rc = answer.search(q.transcript, mark).group(1)
+        assert rc == "0", q.transcript[mark:][-300:]
+        hdm = q.command("killall -TERM hyper-dm; while pidof hyper-dm > /dev/null; do sleep 1; done; cat /tmp/hdm.out")
+        assert hdm.strip().splitlines() == [
+            f"dm: vm1 attached, ABI {ABI}",
+            "dm: vm1 guest RAM mapped, fdt ok",
+            "dm: vm1 stopped, io_req 2 unhandled 0 hsm 2",
+        ], hdm
+        print(f"late DM: vCPU 1.{waiting[0]} BLOCKED_IO on the probe with no DM, "
+              "the DM started then served it", flush=True)
         # VM1's two virtio-mmio devices are the DM's
         # test device (id 0xffff, no driver claims it) and its console (id 3).
         # The virtio modules load in VM1 once the DM is attached; Linux resets
@@ -1764,6 +1808,23 @@ def run(log):
         ctl = [int(v) for v in q.command("wait $(cat /tmp/wdt.pid); cat /tmp/wdt.val").strip().split(",")]
         assert l1 - l0 == 1 and ctl == [1, 0, 1, 1], (l0, l1, ctl)      # ctrl, -, RIS, MIS
         assert "vwdt: VM2 timed out" not in q.transcript
+        # a real-time VM's DM serves no io_req, so nothing it reads is
+        # forwarded: at the address of the RTC a non-real-time VM2 gets
+        # (0x9010000) it takes an external abort instead of waiting
+        # (BLOCKED_IO) for good.
+        # The watchdog's reset below boots it again without the oops.
+        mark = len(q.transcript)
+        q.command("(insmod /mmio_peek.ko addr=0x9010000; echo $? > /tmp/sea.rc) >/dev/null 2>&1 & true")
+        rc = q.command("i=0; while [ ! -s /tmp/sea.rc ] && [ $i -lt 10 ]; do sleep 1; i=$((i+1)); done; "
+                       "cat /tmp/sea.rc 2>/dev/null; true", timeout=30).split()
+        assert rc == ["139"], f"real-time VM2's insmod not killed by an abort: {rc} " \
+            f"{q.transcript[mark:][-600:]!r}"
+        oops = q.command("dmesg | grep 'Internal error'")   # no colon: its echo is no panic match
+        assert SEA_OOPS in oops, oops
+        sea2 = q.transcript[mark:]          # the panic check below excludes it
+        assert sea_only(sea2), sea2[-2000:]
+        print("real-time VM2 read 0x9010000, its DM serves nothing: synchronous external "
+              "abort, the kernel killed insmod", flush=True)
         # --reclaim with VM2's DM alive: refused -- a real-time VM's DM
         # never attaches, the lifeline registration it holds tells. VM2
         # runs on, and its DM still gets its power events: the reset below.
@@ -2789,6 +2850,26 @@ def run(log):
         own = q.command("/hsm_test 1 dev assign 2 0x10").strip()
         assert own == "HSM: vm1 assign 2 0x10 rc -1", own        # -EPERM
         print("boot/topology/console: PASS", flush=True)
+        # the read VM0 does in the last step, now from static VM1, no device
+        # model attached: its tree puts no DM device there, so no DM will
+        # ever answer. It takes the same abort instead of waiting
+        # (BLOCKED_IO) for good. Before the watchdog's reset, which boots
+        # VM1 again without the oops.
+        q.command("cd /tmp && zcat /vm2/initrd.cpio.gz | cpio -id mmio_peek.ko 2>/dev/null; cd /")
+        mark = len(q.transcript)
+        q.command(f"(taskset 2 insmod /tmp/mmio_peek.ko addr={SEA_IPA:#x}; echo $? > /tmp/sea.rc) "
+                  ">/dev/null 2>&1 & true")
+        rc = q.command("i=0; while [ ! -s /tmp/sea.rc ] && [ $i -lt 10 ]; do sleep 1; i=$((i+1)); done; "
+                       "cat /tmp/sea.rc 2>/dev/null; true", timeout=30).split()
+        assert rc == ["139"], f"VM1's insmod not killed by an abort: {rc}, BLOCKED_IO vCPU1." \
+            f"{blocked_io(hv_sched(q), 1)} {q.transcript[mark:][-600:]!r}"
+        oops = q.command("dmesg | grep 'Internal error'")   # no colon: its echo is no panic match
+        assert SEA_OOPS in oops, oops
+        assert q.command("taskset 2 sh -c 'cut -d\" \" -f39 /proc/self/stat'").split() == ["1"]
+        sea1 = q.transcript[mark:]          # the panic check below excludes it
+        assert sea_only(sea1), sea1[-2000:]
+        print(f"VM1 read IPA {SEA_IPA:#x} with no DM attached: synchronous external abort, "
+              "the kernel killed insmod, vCPU1 runs on", flush=True)
         # the static VM1's watchdog: kicks stopped, the hypervisor
         # resets it and, as on its own reboot, boots it again.
         wd = q.command("insmod /watchdog.ko && insmod /sp805_wdt.ko && [ -c /dev/watchdog0 ] && "
@@ -2915,7 +2996,7 @@ def run(log):
         # RAM); the kernel reports a little less than it was given.
         mem = int(q.command("sed -n 's/^MemTotal: *\\([0-9]*\\) kB/\\1/p' /proc/meminfo"))
         assert 600 * 1024 < mem <= 768 * 1024, mem
-        assert not re.search(r"Kernel panic|Internal error:|!VEC|\[hv\] BUG", q.transcript), "panic in log"
+        assert not PANIC.search(q.transcript.replace(sea1, "").replace(sea2, "")), "panic in log"
         print(f"survivor timers: {before} -> {after}; console: PASS", flush=True)
         # nothing typed into any VM was dropped -- every byte the
         # gate sent fitted its VM's ring.

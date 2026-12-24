@@ -999,9 +999,9 @@ $(BUILD_DIR)/host/stage2_build_carveout_test: \
     hypervisor/arch/arm64/include/arch/percpu.h hypervisor/arch/arm64/include/arch/spinlock.h \
     hypervisor/arch/arm64/include/arch/setway.h hypervisor/arch/arm64/include/arch/vdebug.h \
     hypervisor/arch/arm64/board/qemu_virt/board.h tests/host/host_test.h \
-    devicemodel/arch/arm64/guest_layout.h
+    devicemodel/arch/arm64/guest_layout.h guest/hsm/hsm_uapi.h
 	@mkdir -p $(dir $@)
-	$(HOST_CC) $(HOST_TEST_CFLAGS) $(HOST_STAGE2_BUILD_FLAGS) -Idevicemodel/arch/arm64 \
+	$(HOST_CC) $(HOST_TEST_CFLAGS) $(HOST_STAGE2_BUILD_FLAGS) -Idevicemodel/arch/arm64 -Iguest/hsm \
 	    $(if $(findstring _svm_,$@)$(findstring _carveout_,$@),-DCONFIG_GUEST_SVM=1 -DCONFIG_SVM_XVM2=1 -DCONFIG_NR_VMS=2,-DCONFIG_NR_VMS=3) \
 	    $(if $(findstring _carveout_,$@),-DCONFIG_SVM_CARVEOUT=1) \
 	    -o $@ $(HOST_STAGE2_BUILD_SRCS)
@@ -1017,7 +1017,7 @@ $(BUILD_DIR)/host/stage2_build_rk3588_test: $(HOST_STAGE2_BUILD_SRCS) \
 	@mkdir -p $(dir $@)
 	$(HOST_CC) $(HOST_TEST_CFLAGS) -Ihypervisor/arch/arm64/board/rk3588 \
 	    -Ihypervisor/arch/arm64/include -Ihypervisor/arch/arm64/mmu \
-	    -Ihypervisor/arch/arm64/irq -Idevicemodel/arch/arm64 \
+	    -Ihypervisor/arch/arm64/irq -Idevicemodel/arch/arm64 -Iguest/hsm \
 	    -DCONFIG_NR_CPUS=8 -DCONFIG_DEBUG_UART=1 -DCONFIG_GUEST_SVM=1 -DCONFIG_NR_VMS=2 \
 	    -o $@ $(HOST_STAGE2_BUILD_SRCS)
 

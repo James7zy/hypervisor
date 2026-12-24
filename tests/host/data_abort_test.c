@@ -539,6 +539,61 @@ static void test_forwarding(void)
     io_req_release(&page->slot[0]);
 }
 
+/* Which unbacked accesses wait for a device model: all of a VM one
+ * launched; a static VM's only inside the windows its config declares
+ * (the DM's devices in its tree), whole; a real-time VM's never (its DM
+ * serves no io_req). Any other fails closed: -1, the caller's external
+ * abort, nothing published, no upcall, the vCPU still running. */
+static void test_forward_windows(void)
+{
+    static const struct vm_config stat = { .arch.fwd_win = { { 0x09010000, 0x1000 } } };
+    static const struct vm_config rt = { .load_order = VM_LOAD_POST_LAUNCHED, .rt = true };
+    /* slot 0 unused, slot 1 up to the top of the address space */
+    static const struct vm_config top = { .arch.fwd_win = { { 0, 0 }, { 0x2000000000, 0 - 0x2000000000ULL } } };
+    static const struct { const struct vm_config *c; u64 ipa; bool fwd; } cases[] = {
+        { &stat, 0x09010000ULL, true },
+        { &stat, 0x09010ffcULL, true },             /* its last word */
+        { &stat, 0x09010ffeULL, false },            /* across its end */
+        { &stat, 0x09011000ULL, false },
+        { &stat, 0x2000000000ULL, false },          /* nothing there */
+        { &vm_configs[1], 0x2000000000ULL, true },  /* its DM answers all ones */
+        { &rt, 0x09010000ULL, false },
+        { &top, 0x2000000000ULL, true },            /* base + size wraps to 0 */
+        { &top, 0x1ffffffffcULL, false },
+    };
+    struct io_req_page *page = io_req_page_get(1);
+
+    for (u32 i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        struct abort_snapshot fault = snapshot(7);
+        struct arch_regs regs = { .x = { 1, 2, 3, 4 }, .elr_el2 = fault.elr };
+        volatile bool blocked = false;
+        volatile int rc = 0;
+
+        fault.hpfar = cases[i].ipa >> 8;
+        fault.far = cases[i].ipa;
+        io_req_page_init(page);
+        vm[1].config = cases[i].c;
+        upcalls = 0;
+        tvcpu = (struct vcpu){ .owner = &vm[1], .state = VCPU_RUNNING };
+        if (!setjmp(io_blocked))
+            rc = mmio_handle_data_abort(&tvcpu, &regs, &fault);
+        else
+            blocked = true;
+        TEST_ASSERT(blocked == cases[i].fwd);
+        TEST_ASSERT(upcalls == (cases[i].fwd ? 1 : 0));
+        if (cases[i].fwd) {
+            TEST_ASSERT(tvcpu.state == VCPU_BLOCKED_IO && tvcpu.io_wait.active);
+            TEST_ASSERT(page->slot[0].reqs.mmio.address == cases[i].ipa);
+        } else {
+            TEST_ASSERT(rc == -1 && tvcpu.state == VCPU_RUNNING && !tvcpu.io_wait.active);
+            TEST_ASSERT(io_req_state(&page->slot[0]) == ACRN_IOREQ_STATE_FREE);
+            TEST_ASSERT(tvcpu.stats.mmio == 0 && regs.elr_el2 == fault.elr);
+        }
+    }
+    io_req_page_init(page);
+    vm[1].config = &vm_configs[1];
+}
+
 /* An access carries its own width, as KVM's kvm_handle_mmio_return and
  * vcpu_data_guest_to_host do it: a load cuts the device's (or the DM's)
  * value to the access, sign-extends it for LDRS* (ESR SSE) and keeps 32
@@ -1044,6 +1099,7 @@ int main(void)
     test_isv0_rejects();
     test_isv0_partial_pair();
     test_forwarding();
+    test_forward_windows();
     test_access_width();
 
     printf("data_abort_test: %d assertions, %d failures\n", tests_run, tests_failed);
