@@ -89,6 +89,29 @@ wait_marker 'IRQINJ VM0 level driven'
 wait_marker 'IRQINJ VM1 level resampled'
 wait_marker 'IRQINJ VM1 level quiet'
 if grep -q 'IRQINJ VM1 pt cpu. n=7' "$log"; then fail 'extra passthrough delivery'; fi
+# the storm: VM0 pends the passthrough SPI 2000 times as level, 2000 as
+# edge, while VM1 moves its line between its vCPUs; then VM1 stops ('x'
+# on its console) and counts. Every pend taken once: none lost or doubled.
+printf 's' >&3
+wait_marker 'IRQINJ VM0 storm level sent=2000'
+wait_marker 'IRQINJ VM0 storm edge sent=2000'
+wait_marker 'IRQINJ VM0 storm done'
+printf '\024' >&3
+wait_marker 'hv> '
+printf 'vm_console 1\r' >&3
+wait_marker '[hv] console: VM1'
+printf 'x' >&3
+i=0
+until got=$(tr -d '\r' <"$log" | sed -nE 's/^(\[vm1\] )?IRQINJ VM1 storm (got=.*)$/\2/p') && [ -n "$got" ]; do
+    i=$((i + 1)); [ "$i" -lt 600 ] || fail 'missing marker: IRQINJ VM1 storm got='
+    sleep 0.05
+done
+echo "IRQINJ storm: VM0 sent 4000, VM1 $got"
+case "$got" in
+    'got=4000 cpu0=0 '*|'got=4000 cpu0='*' cpu1=0 '*) fail "storm stayed on one vCPU: $got" ;;
+    'got=4000 '*) ;;
+    *) fail "storm deliveries: $got, 4000 sent" ;;
+esac
 
 kill "$qemu_pid" 2>/dev/null || :
 wait "$qemu_pid" 2>/dev/null || :

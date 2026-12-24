@@ -9,7 +9,11 @@
  * At the sixth passthrough delivery VM1 fills its three list registers
  * with Active ones (the HW-linked line plus 40/41 by ISACTIVER), queues a
  * self-SGI and deactivates the HW-linked one by DIR (EOImode=1): the SGI
- * must be listed on return from that DIR. */
+ * must be listed on return from that DIR.
+ * Last, the storm: VM1's vCPU0 moves line 45 between its two vCPUs in a
+ * loop while VM0 pends the passed-through SPI STORM_N times as level and
+ * STORM_N times as edge, each once the last one is neither pending nor
+ * active; VM1 must take every one exactly once. */
 typedef unsigned int u32;
 typedef unsigned long u64;
 
@@ -28,6 +32,7 @@ typedef unsigned long u64;
 #define SVM_PTDEV_HVC 0x8600FFFDUL
 #define SELF_SGI 1U
 #define LVL_INTID    46U   /* a DM-driven level line */
+#define STORM_N      2000U /* pends per trigger mode in the storm */
 /* arm64 wire ids = 0x86000000 | call number (ADR-0034). */
 #define HC_VM_INJECT_IRQ_RETIRED 0x86000400UL
 #define HC_IRQ_OWNER_QUERY 0x86000401UL
@@ -86,6 +91,8 @@ static volatile u32 pt_n;      /* passthrough deliveries, either vCPU */
 static volatile u32 pt_discard;
 static volatile u32 cpu1_up;
 static volatile u32 lvl_n;     /* level-line deliveries */
+static volatile u32 storm_on;  /* VM1 moves line 45 around: count only */
+static volatile u32 storm_n[2];/* its deliveries on vCPU0, vCPU1 */
 
 /* Sixth passthrough delivery: the SGI queued behind three Active slots is
  * listed as soon as DIR frees the HW-linked one (ICC_HPPIR1_EL1 reads the
@@ -126,6 +133,8 @@ void irqinj_irq_handler(void)
         return;
     if (id == LVL_INTID) {
         lvl_n++;                   /* EOI below; the line may still be high */
+    } else if (id == PT_VIRT && storm_on != 0U) {
+        storm_n[(READ(mpidr_el1) & 0xffU) == 1U ? 1 : 0]++;
     } else if (id == PT_VIRT) {
         /* the physical SPI, hardware-linked. Report where it
          * landed; after the second one, send the line to vCPU0. The EOI
@@ -294,6 +303,37 @@ static u64 inject(u64 vmid, u64 virq)
 {
     return hvc3(HC_VM_IRQLINE, vmid, virq, HC_IRQLINE_PULSE);
 }
+
+/* The storm's VM0 side, the SPI bound with trigger `level`: pend it
+ * STORM_N times, each once the last one is neither pending nor active
+ * (VM1 took and deactivated it). One not done within a second, or busy
+ * again just after (a copy that should not exist), stops it. */
+static void storm(u64 level, const char *mode)
+{
+    u64 f = READ(cntfrq_el0);
+    u32 i;
+
+    if (pt_assign(PT_PHYS, PT_VIRT, level) != 0)
+        irqinj_fail("FAIL storm assign");
+    for (i = 0; i < STORM_N; i++) {
+        u64 t0 = now();
+
+        if (pt_op(2, PT_PHYS, 0) != 0)
+            irqinj_fail("FAIL pt pend");
+        while ((pt_op(3, PT_PHYS, 0) & 0xAL) != 0 && now() - t0 < f) { }
+        if ((pt_op(3, PT_PHYS, 0) & 0xAL) != 0)
+            break;
+    }
+    puts("IRQINJ VM0 storm ");
+    puts(mode);
+    puts(" sent=");
+    decimal(i);
+    puts("\n");
+    if (i != STORM_N)
+        irqinj_fail("FAIL storm stuck");
+    if (pt_release(PT_PHYS) != 0)
+        irqinj_fail("FAIL pt release");
+}
 #endif
 
 void irqinj_main(void)
@@ -412,6 +452,11 @@ void irqinj_main(void)
      * console: printing at the same time garbles both). */
     delay_ms(600);
     marker("level driven");
+
+    wait_char();                       /* 's': VM1 moves line 45 around */
+    storm(1, "level");
+    storm(0, "edge");
+    marker("storm done");
 #else
     /* group + priority are set, but ISENABLER is deliberately left
      * clear: an injected SPI must stay pending, not fire. */
@@ -493,6 +538,27 @@ void irqinj_main(void)
     if (sgis != 2U)                    /* the first one, and pt_dir_refill's */
         irqinj_fail("FAIL pt DIR sgi lost");
     marker("level quiet");
+
+    /* the storm: line 45 to vCPU1, to vCPU0, ... until the runner's 'x'
+     * (polled every 64 moves: the console is trapped too). */
+    storm_on = 1;
+    u32 moves = 0;
+
+    do {
+        w64(GICD + 0x6000U + PT_VIRT * 8U, (moves & 1U) == 0U ? 1U : 0U);
+        moves++;
+    } while ((moves & 63U) != 0U || (r32(UART + 0x18) & RXFE) != 0U);
+    (void)r32(UART);
+    delay_ms(100);                     /* a last one in flight lands */
+    puts("IRQINJ VM1 storm got=");
+    decimal(storm_n[0] + storm_n[1]);
+    puts(" cpu0=");
+    decimal(storm_n[0]);
+    puts(" cpu1=");
+    decimal(storm_n[1]);
+    puts(" moves=");
+    decimal(moves);
+    puts("\n");
 #endif
     idle();
 }

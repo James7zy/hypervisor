@@ -843,9 +843,10 @@ $(BUILD_DIR)/host/vits_test: tests/host/vits_test.c hypervisor/arch/arm64/vgic/v
 # rest of the vGIC stubbed; under ASan and UBSan.
 $(BUILD_DIR)/host/vgic_mmio_test: tests/host/vgic_mmio_test.c hypervisor/arch/arm64/vgic/vgic_v3_mmio.c \
     hypervisor/arch/arm64/vgic/vgic_v3_mmio.h hypervisor/arch/arm64/include/arch/vm.h \
+    hypervisor/arch/arm64/irq/gic_v3.h \
     hypervisor/include/vm.h hypervisor/lib/string.c tests/host/arch/percpu.h tests/host/host_test.h
 	@mkdir -p $(dir $@)
-	$(HOST_CC) $(HOST_TEST_CFLAGS) -Itests/host \
+	$(HOST_CC) $(HOST_TEST_CFLAGS) -pthread -Itests/host \
 	    -Ihypervisor/arch/arm64/irq -Ihypervisor/arch/arm64/board/qemu_virt \
 	    -Ihypervisor/arch/arm64/include -Ihypervisor/arch/x86/include \
 	    -include hypervisor/arch/x86/include/arch/spinlock.h -DCONFIG_NR_CPUS=4 \

@@ -8,6 +8,8 @@
  * each stub checks its arguments. */
 #include <stdio.h>
 #include <string.h>
+#include <threads.h>
+#include <time.h>
 #include <types.h>
 #include <vm.h>
 #include <vm_config.h>
@@ -54,9 +56,9 @@ static bool vcpu_ok(const struct vcpu *v)
 
 static void check(bool ok)
 {
-    calls++;
+    __atomic_fetch_add(&calls, 1U, __ATOMIC_RELAXED);    /* also from the race threads */
     if (!ok)
-        bad++;
+        __atomic_fetch_add(&bad, 1U, __ATOMIC_RELAXED);
 }
 
 int printk(const char *fmt, ...) { (void)fmt; return 0; }
@@ -82,7 +84,59 @@ void gic_ppi_set_enable(u32 cpu, u32 intid, bool enable)
 void gic_spi_clear_active(u32 intid) { check(intid >= 32U && intid < 1020U); }
 void gic_spi_clear_pending(u32 intid) { check(intid >= 32U && intid < 1020U); }
 void gic_spi_set_pending(u32 intid) { check(intid >= 32U && intid < 1020U); }
-void gic_spi_route(u32 intid, u32 pcpu) { check(intid >= 32U && intid < 1020U && pcpu < (u32)NR_CPUS); }
+/* the physical SPIs' enable and route, as the GIC holds them, and the
+ * steps in order (D disable, R route, E enable, C config) while `logging` */
+static u8 hw_en[1020], hw_route[1020];
+static char hw_log[16];
+static u32 hw_n;
+static bool logging, quiet;
+
+/* in the race threads: each holds its step a while, so the other side's
+ * steps land inside it */
+static void hold(u32 n)
+{
+    if (__atomic_load_n(&quiet, __ATOMIC_RELAXED))
+        for (volatile u32 i = 0; i < n; i++)
+            ;
+}
+
+static void hw_step(char c)
+{
+    if (logging && hw_n < sizeof(hw_log) - 1U)
+        hw_log[hw_n++] = c;
+}
+
+void gic_spi_disable(u32 intid)
+{
+    check(intid >= 32U && intid < 1020U);
+    __atomic_store_n(&hw_en[intid % 1020U], 0U, __ATOMIC_SEQ_CST);
+    hw_step('D');
+}
+/* never an enabled SPI's: GIC-600 erratum 1494863 */
+void gic_spi_route(u32 intid, u32 pcpu)
+{
+    check(intid >= 32U && intid < 1020U && pcpu < (u32)NR_CPUS &&
+          __atomic_load_n(&hw_en[intid % 1020U], __ATOMIC_SEQ_CST) == 0U);
+    __atomic_store_n(&hw_route[intid % 1020U], (u8)pcpu, __ATOMIC_SEQ_CST);
+    hold(300U);
+    hw_step('R');
+}
+/* configured, routed to `pcpu` and enabled */
+void gic_spi_config(u32 intid, bool level, u32 pcpu)
+{
+    (void)level;
+    check(intid >= 32U && intid < 1020U && pcpu < (u32)NR_CPUS);
+    __atomic_store_n(&hw_route[intid % 1020U], (u8)pcpu, __ATOMIC_SEQ_CST);
+    __atomic_store_n(&hw_en[intid % 1020U], 1U, __ATOMIC_SEQ_CST);
+    hold(1000U);    /* long enough for a reroute to queue behind a bind */
+    hw_step('C');
+}
+void gic_spi_enable(u32 intid)
+{
+    check(intid >= 32U && intid < 1020U);
+    __atomic_store_n(&hw_en[intid % 1020U], 1U, __ATOMIC_SEQ_CST);
+    hw_step('E');
+}
 void sched_wake(struct vcpu *v) { wakes++; check(vcpu_ok(v)); }
 void vgic_activate(u32 base, u32 mask) { (void)mask; check(base < 1024U && (base % 32U) == 0U); }
 void vgic_vtimer_set_pending(struct vcpu *v, bool pending) { (void)v; (void)pending; }
@@ -106,7 +160,7 @@ bool vgic_spi_any(struct vcpu *v) { check(vcpu_ok(v)); return (rnd() & 1U) != 0U
 bool vgic_spi_clear(struct vcpu *v, u32 intid)
 {
     check(vcpu_ok(v) && intid < VGIC_SPI_WORDS * 64U);
-    return (rnd() & 1U) != 0U;
+    return !__atomic_load_n(&quiet, __ATOMIC_RELAXED) && (rnd() & 1U) != 0U;
 }
 u32 vgic_spi_state(struct vm *m, u32 idx, bool active)
 {
@@ -178,6 +232,121 @@ static u64 gicr_off(u64 o, u8 size)
     return (frame * VGICR_STRIDE + in) & ~(u64)(size - 1U);
 }
 
+/* SPI 40 of VM1 behind physical SPI 72: its IROUTER, 64-bit */
+#define PT_ROUTER (0x6100U + 8U * 8U)
+
+static u32 go, arrived;         /* the rerouter's round, and whether it did it */
+
+/* SPI 40 to vCPU `to`, as the vCPU running on this thread */
+static void reroute_once(u64 to)
+{
+    struct mmio_access a = { .offset = PT_ROUTER, .size = 8, .is_write = true, .data = to };
+
+    check(gicd(&a, NULL) == 0);         /* not access(): its count is one thread's */
+}
+
+/* *p's value once it is no longer `v`: a short spin, so the two sides of
+ * a round start together on many CPUs, then a yield, so the other side
+ * runs on one or two */
+static u32 wait_change(const u32 *p, u32 v)
+{
+    u32 g;
+
+    for (u32 k = 0; (g = __atomic_load_n(p, __ATOMIC_ACQUIRE)) == v; k++)
+        if (k >= 256U)
+            thrd_yield();
+    return g;
+}
+
+/* one IROUTER write per round `go` names, to vCPU round & 1: the other
+ * vCPU each round; ~0 stops. */
+static int rerouter(void *arg)
+{
+    u32 seen = 0U;
+
+    (void)arg;
+    for (;;) {
+        u32 g = wait_change(&go, seen);
+
+        if (g == ~0U)
+            return 0;
+        reroute_once(g & 1U);
+        seen = g;
+        __atomic_store_n(&arrived, g, __ATOMIC_RELEASE);
+    }
+}
+
+/* round r: the rerouter writes while this thread binds (r odd) or
+ * unbinds, or, if !bind, reroutes too, to the other vCPU; started a
+ * little later each round. Then waits for the rerouter. */
+static void round_go(u32 r, bool bind)
+{
+    __atomic_store_n(&go, r, __ATOMIC_RELEASE);
+    for (volatile u32 i = 0; i < (r >> 1) % 128U; i++)
+        ;
+    if (!bind)
+        reroute_once((r & 1U) ^ 1U);
+    else if ((r & 1U) != 0U)
+        vgicd_spi_bind(&vm[1], 40U, 72U, true);
+    else
+        vgicd_spi_unbind(&vm[1], 40U, 72U);
+    (void)wait_change(&arrived, r - 1U);
+}
+
+/* the line enabled and routed as the register says, or released and off */
+static bool line_ok(bool bound)
+{
+    if (!bound)
+        return __atomic_load_n(&hw_en[72], __ATOMIC_SEQ_CST) == 0U;
+    return __atomic_load_n(&hw_en[72], __ATOMIC_SEQ_CST) == 1U &&
+           __atomic_load_n(&hw_route[72], __ATOMIC_SEQ_CST) ==
+           cfg[1].vcpu_pcpu[vgicd_spi_target(&vm[1], 40U)];
+}
+
+/* `rounds` more, unless `ms` have passed since *t0 (a loaded host or
+ * a CPU or two: fewer rounds, fewer races caught, never a hang) */
+static bool more(u32 r, u32 rounds, const struct timespec *t0, long ms)
+{
+    struct timespec t;
+
+    (void)timespec_get(&t, TIME_UTC);
+    return r <= rounds && (t.tv_sec - t0->tv_sec) * 1000000000L + (t.tv_nsec - t0->tv_nsec) <
+                          ms * 1000000L;
+}
+
+/* A reroute against the real bind and unbind, each round both at once:
+ * a released line stays disabled, a bound one ends enabled and routed as
+ * the register says (bind does not use a route the reroute changed).
+ * Then two vCPUs rerouting at once (this thread the second): the same.
+ * Two threads only. */
+static void reroute_races(void)
+{
+    thrd_t a;
+    struct timespec t0;
+    u32 wrong = 0U, r = 1U, n1, n2;
+
+    __atomic_store_n(&quiet, true, __ATOMIC_RELAXED);
+    TEST_ASSERT(thrd_create(&a, rerouter, NULL) == thrd_success);
+    (void)timespec_get(&t0, TIME_UTC);
+    for (; more(r, 1000000U, &t0, 1500); r++) {
+        round_go(r, true);
+        wrong += line_ok((r & 1U) != 0U) ? 0U : 1U;
+    }
+    n1 = r - 1U;
+    vgicd_spi_bind(&vm[1], 40U, 72U, true);
+    (void)timespec_get(&t0, TIME_UTC);
+    for (; more(r - n1, 200000U, &t0, 500); r++) {
+        round_go(r, false);
+        wrong += line_ok(true) ? 0U : 1U;
+    }
+    n2 = r - 1U - n1;
+    __atomic_store_n(&go, ~0U, __ATOMIC_RELEASE);
+    TEST_ASSERT(thrd_join(a, NULL) == thrd_success);
+    TEST_ASSERT(wrong == 0U);
+    __atomic_store_n(&quiet, false, __ATOMIC_RELAXED);
+    printf("vgic_mmio races: %u bind/unbind rounds, %u two-vCPU rounds\n", n1, n2);
+}
+
 int main(void)
 {
     for (u32 i = 0; i < (u32)NR_VMS; i++) {
@@ -217,8 +386,37 @@ int main(void)
     percpu[3].cur_vcpu = &vm[1].vcpu[1];
 
     /* passthrough SPIs, so the physical side is reached too */
-    vgicd_spi_set_phys(&vm[1], 40U, 72U);
-    vgicd_spi_set_phys(&vm[0], 41U, 73U);
+    vgicd_spi_bind(&vm[1], 40U, 72U, true);
+    vgicd_spi_bind(&vm[0], 41U, 73U, false);
+    TEST_ASSERT(hw_en[72] == 1U && hw_route[72] == 2U && hw_en[73] == 1U && hw_route[73] == 0U);
+    /* a changed route: disabled around the IROUTER write, which follows
+     * the target to its pCPU; an unchanged one touches nothing, nor does
+     * one of a released line */
+    logging = true;
+    static const struct { u64 off; u8 size; u64 val; const char *steps; u8 pcpu; } rt[] = {
+        { PT_ROUTER, 8, 1U, "DRE", 3U },
+        { PT_ROUTER, 8, 1U, "", 3U },
+        { PT_ROUTER + 4U, 4, 0U, "", 3U },    /* the high half, Aff3: still vCPU1 */
+        { PT_ROUTER, 4, 0U, "DRE", 2U },
+        { PT_ROUTER, 4, 0x80000000U, "", 2U }, /* IRM=1: vCPU0 */
+    };
+    for (u32 i = 0; i < sizeof(rt) / sizeof(rt[0]); i++) {
+        hw_n = 0U;
+        (void)access(gicd, rt[i].off, rt[i].size, true, rt[i].val);
+        hw_log[hw_n] = '\0';
+        TEST_ASSERT(strcmp(hw_log, rt[i].steps) == 0 && hw_route[72] == rt[i].pcpu &&
+                    hw_en[72] == 1U);
+    }
+    hw_n = 0U;
+    vgicd_spi_unbind(&vm[1], 40U, 72U);
+    (void)access(gicd, PT_ROUTER, 8, true, 1U);
+    TEST_ASSERT(hw_n == 1U && hw_log[0] == 'D' && hw_en[72] == 0U);
+    /* bound again: routed as the register says now */
+    hw_n = 0U;
+    vgicd_spi_bind(&vm[1], 40U, 72U, true);
+    TEST_ASSERT(hw_n == 1U && hw_log[0] == 'C' && hw_route[72] == 3U && hw_en[72] == 1U);
+    logging = false;
+    reroute_races();
     for (u32 i = 0; i < 400000U; i++) {
         u64 r = rnd(), v = rnd(), o = rnd();
         u8 size = (u8)(1U << ((r >> 14) & 3U));                 /* 1, 2, 4 or 8 bytes */
