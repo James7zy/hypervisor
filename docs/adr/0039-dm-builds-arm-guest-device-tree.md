@@ -118,6 +118,7 @@ hypervisor 的设备不再写进布局。DM 按下面的来源取：
 
 - DM 开始持有一份 ARM guest 布局；它与 hypervisor 配置、与静态 VM 的 DTS 的一致性只由 host 测试保证，改 `board.h`、
   `vm_configs.c` 或 `qemu_virt.dts` 的人会在 `make host-test` 看到。
+  2026-12-24 补：给静态 VM1 加 DM 设备还要把地址加进 `board.h` 的 `BOARD_VM1_FWD_WIN`，否则 VM1 访问它会拿到外部 abort；`stage2_build_test` 核对窗口与 DM 布局一致（[报告](../reports/2026-12-24-static-vm-forward-window.md)）。
 - DM-002/ARM 只需按布局装 Image / initrd、调用 `guest_fdt_build`（带 bootargs 与 initrd 范围）。
 - **已知缺口**：virtio-mmio 节点（DM-005）；vCPU 数写死；入口与 `x0` 由配置决定；真机上 DM 写入代码与 DTB 后的缓存维护
   （DM-002/ARM）。

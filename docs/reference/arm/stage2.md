@@ -146,7 +146,7 @@ l1_table[2]  → IPA [0x80000000, 0xC0000000)  ...
 | --- | --- | --- |
 | 64 | `[0x08000000, 0x08200000)` | GICD/GICR → vGIC MMIO 模拟 |
 | 72 | `[0x09000000, 0x09200000)` | PL011 → `dm/vuart.c`；Service VM 的 io_req 页在 0x09100000 |
-| 其它 | 未授权地址 | Service VM：`s2 fault` ~~park~~ 后注入同步外部 abort（2026-12-24 补，见[报告](../../reports/2026-12-24-arm-external-abort.md)）；用户 VM：MMIO 转发给 Service VM，转发失败时同样注入 abort |
+| 其它 | 未授权地址 | Service VM：`s2 fault` ~~park~~ 后注入同步外部 abort（2026-12-24 补，见[报告](../../reports/2026-12-24-arm-external-abort.md)）；用户 VM：MMIO 转发给 Service VM，转发失败时同样注入 abort。2026-12-24 补：只转发 DM 能应答的（DM 启动的非实时 VM 全部，静态 VM 只在 `arch.fwd_win` 窗口内），其余注入 abort（[报告](../../reports/2026-12-24-static-vm-forward-window.md)） |
 
 **earlycon 也访问 vuart，不是直通物理 PL011。** hole 覆盖整个 2 MB，而 handler 只接设备窗口，洞中未注册
 且未授权的地址会走 MMIO 未命中后的 fail-stop。
