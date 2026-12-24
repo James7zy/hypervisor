@@ -68,7 +68,7 @@ VF 的配置空间按 PF 能力合成，同一个 vdev 槽表承载；不新增�
   - `make test-linux` 的 SR-IOV 场景改为借 VF 1（`--pt 0x282`），日志要出现 `seen by VM2 at 0:5.0`，VM2 的 igbvf 要拉起链路、收到 MSI-X。
     改动前，同一场景里 VM2 根本看不到这块设备。
 - **不做**：
-  - DM 一次只带一个 `--pt`，所以“同槽两个 VF 借给同一 VM”只有 host 测试覆盖。
+  - ~~DM 一次只带一个 `--pt`，所以“同槽两个 VF 借给同一 VM”只有 host 测试覆盖。~~ 2026-12-24 补：DM 现在接受两个 `--pt`，选 slot 的代码和 x86 共用一份（`pci_pt_vbdf_free`）；arm64 门禁仍然没有两个 VF 的场景，只有 host 测试（[报告](../../reports/2026-12-24-x86-two-vfs.md)）。
   - 找空槽时不考虑该 VM 持有的 PF 的 VF 占的槽（`shortcut:`）。这种冲突只在板上有两个 SR-IOV PF 时出现；而且 VF 随 VF Enable 出现和消失，借出时检查一次也不够。碰上时，借来的 VF 会遮住其中一个 VF。到有两个 SR-IOV PF 的板子时，改为在 VF Enable 时检查 VF 范围。
   - 回绕到槽 0 的分支没有 host 测试：假拓扑里没有槽 31 的根端口。
 - **设计模式**：不新增结构，只改 `guest_bdf` 的放置规则。

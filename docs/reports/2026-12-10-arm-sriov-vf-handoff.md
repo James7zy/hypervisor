@@ -64,7 +64,7 @@ QEMU 手工实测用 `linux_smmu` 构建。另建的 6.12.103 内核（门禁配
 
 - 门禁没有 SR-IOV 场景：门禁内核要加 `PCI_IOV`/`IGB`/`IGBVF`，并重编全部模块与 initramfs。拆为第 4 片。本片门禁只证明新增的 igb 与 VM1 的 PCI 节点不让既有场景回退。
 - 借出期间持有者发的 PF FLR / AF FLR 被丢弃、D3hot 被拒（PF 留在 D0），事后不重放。
-- 功能号非 0 的 VF（igb 的 VF1 在 00:05.2）在目标 Linux 里看不到，同槽两个 VF 不能给同一 VM（`shortcut:`）。
+- ~~功能号非 0 的 VF（igb 的 VF1 在 00:05.2）在目标 Linux 里看不到，同槽两个 VF 不能给同一 VM（`shortcut:`）。~~ 已由 arm64 SR-IOV 第 5 片修复（[spec](../superpowers/specs/2026-12-10-arm-sriov-vf.md)）；2026-12-24 起 x86 也一样，DM 也接受两个 `--pt`（[报告](2026-12-24-x86-two-vfs.md)）。
 - 借出期间 NumVFs 不能改（VF 开着时本来就不能改）。
 - 只有前 64 个 VF 能借出（`shortcut:`）。
 - 借出时读 VF 能力，默认已过 VF Enable 后的 100 ms（`shortcut:`）。

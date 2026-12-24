@@ -162,8 +162,8 @@ RED（test 057f2ac3）的设计，本片采纳：
   延后。x86 的 `vm_arch_dev_assign` / `vm_arch_dev_deassign` 和新增的 `x86_vm_pt_release` 是它的第二个调用方，与 arm64
   `pt_pci_dev_assign` / `pt_pci_dev_deassign` / `pt_pci_vm_release` 一一对应。不新增函数表或抽象；不搬 arm64 `guest_bdf`
   的换槽逻辑。
-- VF 的 vBDF 取根端口槽位的功能 0（Linux 不探测缺少功能 0 的槽位，VF 也没有 INTx）。同一槽位的第二个 VF 被拒绝
-  （`shortcut:`，一个 VM 拿同一 PF 的两个 VF 时再改成换槽）。
+- VF 的 vBDF 取根端口槽位的功能 0（Linux 不探测缺少功能 0 的槽位，VF 也没有 INTx）。~~同一槽位的第二个 VF 被拒绝
+  （`shortcut:`，一个 VM 拿同一 PF 的两个 VF 时再改成换槽）~~（2026-12-24 补：已修复，见[报告](../../reports/2026-12-24-x86-two-vfs.md)）。
 - VF BAR：VM2 经通常的 `bar_op` 路径映射 VF 记录里的切片，GPA = HPA；切片由第 2 片放置，`vfs_on` 在 VF Enable 时填入。
   VM1 写的 VF BAR 地址被 `ext_write` 忽略，不影响 VM2。
 - 拒绝条件：静态表点名 VF → `PCI_PT_EVF`；目标 VM 持有其 PF → EPERM；VF 未开、超出 NumVFs、未解码或已借出 → EBUSY；
@@ -229,7 +229,7 @@ RED（test 6deb66b5）的设计，本片采纳：
 
 带下去的已知缺口：
 - ~~Intel / VT-d 的驱动轮（Intel 列）；~~ 已解决，见下面的“Intel 列结果”；
-- 一个 VM 拿同一 PF 的两个 VF（同槽第二个 VF 被拒）；
+- ~~一个 VM 拿同一 PF 的两个 VF（同槽第二个 VF 被拒）~~（2026-12-24 补：已修复，见[报告](../../reports/2026-12-24-x86-two-vfs.md)）；
 - PF BAR 的信任（借出期间持有者仍能经 PF 的 BAR 干扰 VF）；
 - VF BAR 只放进内存窗口；
 - 根总线上的 PF 不放置 VF BAR；

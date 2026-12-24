@@ -150,7 +150,7 @@ SR-IOV with drivers: VM1's igb link up, sriov_numvfs 2; VF 1 (2:10.2) lent to re
 
 ## 已知缺口
 
-- **一个 VM 拿同一 PF 的两个 VF**：同槽第二个 VF 被拒（shortcut）。
+- ~~**一个 VM 拿同一 PF 的两个 VF**：同槽第二个 VF 被拒（shortcut）。~~（2026-12-24 补：已修复，x86 也把 VF 换到下一个空 slot，DM 接受两个 `--pt`，见[报告](2026-12-24-x86-two-vfs.md)）
 - **PF BAR 的信任**：借出期间持有者仍能经 PF 的 BAR 干扰 VF。
 - **VF BAR 只放进内存窗口**（shortcut）。
 - **根总线上的 PF 不放置 VF BAR**（shortcut）。
