@@ -135,6 +135,8 @@
 
 ## 后续
 
+- 2026-12-24 补：空闲 HLT 改为 block 之后，`run_x86_linux_test.py` 的调度 picks 检查有一个过时假设：它要求 2 s 窗口里 VM1 vCPU0 至少被挑一次。VM1 是 NO_HZ 空闲、CPU0 上没有排定时器时，可以正当地睡 14.1 s（临时探针 `rk3588-gates/sdma/gate2/xidle-1.log`；之后 0.36 s 内应答，不是丢了唤醒）。测试现在在窗口里给 VM1 一个 sleeper，见 [IOMMU 故障节流报告](../../reports/2026-12-24-iommu-fault-throttle.md)。
+
 - ~~**ARM 的 WFI（下一片 ARM）**：`arch/arm64/vmexit/vmexit.c` 的 `handle_wfx` 里那条「(2) B1 yield」腿，是同样的遗留。这一片不改代码。~~
   - 2026-12-23 补：已完成，见 [arm-wfi-block](2026-12-23-arm-wfi-block.md)。没有照「决定」第 3 条一律 block：桩 guest 确实靠 WFI 交出 pCPU。最后的做法是，只有 vCPU 没有自己的唤醒源时才 yield。QEMU 和 RK3588 上空闲 WFI 都降到 0/s。
   - 下面这条提醒在那一片里得到了回答：ctxsw 和 debug 依赖 yield。

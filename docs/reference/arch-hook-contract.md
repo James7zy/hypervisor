@@ -90,6 +90,8 @@
 
 `iommu_fault(dev, addr, write)` 是反方向的入口：arch 的故障处理调用它，不能在上面的钩子里调用。AMD-Vi 在 pCPU0 上用 100 Hz 定时器轮询事件日志，SMMUv3 用同样的方式轮询 event 队列（`F_TRANSLATION` … `F_PERMISSION`），都在中断上下文里调用它，此时不持任何锁。
 
+2026-12-24 补：故障打印按请求者节流。arch 的其他报告（VT-d 挡下的中断、AMD-Vi 与 SMMUv3 不属于 DMA 故障的事件）调 `iommu_fault_count(dev, kind, &who)`（`kind` 为 `IOMMU_FAULT_OTHER`）：返回非 0 时打印这个计数，`who` 是行里要写的归属（`VMn`、`released` 或 `unassigned`）。它自己拿 `iommu_lock`，同样不能在钩子里调用。规则见[报告](../reports/2026-12-24-iommu-fault-throttle.md)。
+
 ## 调用顺序契约（XL-014，[H-214](https://linear.app/jamestam/issue/H-214)）
 
 上表写的是每个钩子单独的语义；下面几条是通用调度路径调用它们的**顺序**，三家后端都可以依赖。

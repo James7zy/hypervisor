@@ -163,7 +163,7 @@ D 上的 QEMU（`rk3588-gates/dmre/gate2/sum`）。第一轮跑在 test `f3911b7
 - **`--launch-test`（只用于门禁）不登记事件**，所以它拉起的 VM 不受这条保护。
 - **静态 VM 的探测依赖 hypervisor 的检查顺序**：EPERM 要在其他检查之前返回。这个顺序现在由 `hypercall_test` 钉住。
   hypervisor ABI 1.12 之前不认 PMU 位，静态 VM 也会回 EINVAL；DM 只能看到 HSM 报的 1.10，所以不按 ABI 拒绝，代码里有 `ponytail:` 注释。
-- **没有在 RK3588 上跑过**，只在 D 的 QEMU 上验证。
+- ~~**没有在 RK3588 上跑过**，只在 D 的 QEMU 上验证。~~ 2026-12-24 补：`--reclaim` 已在 RK3588 上通过，两次上电都通过（`hv-artifacts/rk3588-gates/sdma/board/sum`，hypervisor `09deef80`）：DM 活着时被拒绝（`its device model is still running`，rc=1）；`kill -9` 之后 `--reclaim` 打印 `destroyed`，rc=0，HugePages 64 个全部回来（`HugePages_Free` 0 → 64）；VM2 随后又能启动。板上要同时换上当前的 `hsm.ko` 和 DM。
 - **`--tee` 和直通的回收各只用临时探针在 D 上跑过一次**，没有固定的门禁步骤：
   - OP-TEE（dm_tee 固件，`gate2/probe-tee.log`）：DM 活着时被拒绝（rc=1）；`kill -9` 之后回收 rc=0，再回收一次得到 `empty`；作为 TEE 客户端重新启动后 xtest `40 subtests of which 0 failed`；OP-TEE 的 `Added guest 3` / `Removing guest 3` 成对出现。
   - 直通（svm 上的 edu，`gate2/probe-pt.log`）：实时 VM2 的 DM 活着时被拒绝；回收后 `PCI 0:6.0 quiesced` 从 2 行变成 3 行，设备能再 assign / deassign（rc 0）；重新启动后 edu 的 DMA 和 4 个中断都正常。
