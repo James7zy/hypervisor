@@ -44,7 +44,7 @@
 ## 不做
 
 - EL0 来源（0x400）与 AArch32 来源（0x600）只有 host 测试：SVM 用例都在 EL1 运行。
-- 不注入 abort（外部 abort、SError）：目前没有需要的地方。
+- ~~不注入 abort（外部 abort、SError）：目前没有需要的地方。~~ 2026-12-24 补：同步外部 abort 已经注入，用于 guest 访问没有设备的地址，复用了这里的 `guest_exc_vector` / `guest_exc_pstate`，`inject_undef` 的主体抽成了共用的 `inject_sync`（[报告](../../reports/2026-12-24-arm-external-abort.md)）。SError 仍不注入。
 - FEAT_NMI 的 PSTATE.ALLINT、MTE 的 PSTATE.TCO 不处理：MTE 被隐藏；FEAT_NMI 没被隐藏（QEMU `-cpu max` 有，KVM 则把它藏起来），
   但 Linux 6.12 不置 SCTLR_EL1.NMI，ALLINT 不起作用。
 - ID_AA64PFR1_EL1.CSV2_frac 为 2（CSV2_1p2）同样表示有 SCXTNUM，没有封顶（KVM 6.12 一样）；QEMU 与 RK3588 上为 0，代码里有 `shortcut:`。

@@ -2,6 +2,8 @@
 
 > **Status:** Accepted. **Milestone:** M3.1 (dispatch framework). HVC/PSCI sub-dispatch predates it (M1.5).
 
+> 2026-12-24 补：ARM 上 MMIO 没能处理的 lower-EL Data Abort 和 Instruction Abort 不再一律 park。Stage-2 translation、permission、address size fault 改为向 guest 注入同步外部 abort，这正是下面「Consequences」第一条要求的“用真实处理（注入给 guest）替换 park”。仍然 park 的有：其他 fault 状态码（外部 abort、TLB conflict、access flag 等）、取指落在 guest 自己向量表里的指令 abort、SError、AArch32 入口和未知 EC（[报告](../reports/2026-12-24-arm-external-abort.md)）。
+
 When the guest traps to EL2, `el1_sync_handler` saves the guest frame and calls
 `handle_exit(regs, esr)`. That function is the single decision point for every
 synchronous exit, and it must answer two questions: which class of exit is this,
