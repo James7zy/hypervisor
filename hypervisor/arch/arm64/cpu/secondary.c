@@ -59,6 +59,7 @@ void secondary_main(u32 id)
     el2_mmu_enable();
     SYSREG_WRITE(CPTR_EL2, CPTR_EL2_INIT); /* as cpu_arch_init */
     MDCR_EL2_INIT();                     /* as cpu_arch_init */
+    SYSREG_WRITE(HSTR_EL2, 0ULL);        /* as cpu_arch_init */
     VPIDR_EL2_INIT();                    /* as cpu_arch_init */
     HCRX_EL2_INIT();                     /* as cpu_arch_init */
     FGT_EL2_INIT();                      /* as cpu_arch_init */

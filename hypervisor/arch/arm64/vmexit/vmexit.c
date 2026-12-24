@@ -178,7 +178,7 @@ static void handle_wfx(struct arch_regs *regs, u64 esr)
      * they always have a wake source. */
     if ((esr & 1ULL) == 0ULL) {                 /* WFI */
         struct vcpu *v = current_vcpu();
-        guest_skip_insn(regs);
+        guest_skip_insn(regs, esr);
 
         if (vgic_has_pending(v))
             ;                                   /* (1) resume via fast path */
@@ -205,7 +205,7 @@ static void handle_wfx(struct arch_regs *regs, u64 esr)
          * unwind without requeue. */
         hv_restore();                           /* noreturn */
     }
-    guest_skip_insn(regs);                      /* WFE: step over */
+    guest_skip_insn(regs, esr);                 /* WFE: step over */
 }
 
 /*
@@ -285,11 +285,11 @@ static const struct optee_port optee_port = {
  * from a TEE client -- the Service VM or a VM configured as one (ADR-0017,
  * 2026-12-11 revision) -- and only the OP-TEE calls optee_mediate() lets
  * through; everything else is NOT_SUPPORTED. */
-static void handle_smc(struct arch_regs *regs)
+static void handle_smc(struct arch_regs *regs, u64 esr)
 {
     struct vm *m = current_vcpu()->owner;
 
-    guest_skip_insn(regs);
+    guest_skip_insn(regs, esr);
     switch (smc_route((u32)regs->x[0], vm_tee_client(m), BOARD_SMC_FIRMWARE)) {
     case SMC_LOCAL:
         handle_hvc(regs);
@@ -425,12 +425,12 @@ static void handle_sysreg_trap(struct arch_regs *regs, u64 esr)
 
         setway_apply(v, setway_on_dc((v->arch.hcr_el2 & HCR_EL2_TVM) != 0ULL),
                      "set/way");
-        guest_skip_insn(regs);
+        guest_skip_insn(regs, esr);
         return;
     }
     if (wr && setway_is_tvm_reg(op0, op1, (u32)enc)) {
         tvm_write(current_vcpu(), (u32)enc, (rt == 31U) ? 0ULL : regs->x[rt]);
-        guest_skip_insn(regs);
+        guest_skip_insn(regs, esr);
         return;
     }
 
@@ -452,7 +452,7 @@ static void handle_sysreg_trap(struct arch_regs *regs, u64 esr)
                 vdebug_restore(&v->arch.dbg);
             else if (rt != 31U)
                 regs->x[rt] = val;
-            guest_skip_insn(regs);
+            guest_skip_insn(regs, esr);
             return;
         }
     }
@@ -547,7 +547,7 @@ static void handle_sysreg_trap(struct arch_regs *regs, u64 esr)
             if (rt != 31U)
                 regs->x[rt] = v;
         }
-        guest_skip_insn(regs);
+        guest_skip_insn(regs, esr);
         return;
     }
 
@@ -556,7 +556,7 @@ static void handle_sysreg_trap(struct arch_regs *regs, u64 esr)
     if (crn == 12U && crm == 11U && (op2 == 5U || op2 == 6U || op2 == 7U)) {
         if (wr)
             vgic_sgi_trap((rt == 31U) ? 0ULL : regs->x[rt], op2 == 5U);
-        guest_skip_insn(regs);
+        guest_skip_insn(regs, esr);
         return;
     }
 
@@ -633,7 +633,7 @@ static void handle_sysreg_trap(struct arch_regs *regs, u64 esr)
     }
     if (!wr && rt != 31U)
         regs->x[rt] = val;
-    guest_skip_insn(regs);
+    guest_skip_insn(regs, esr);
 }
 
 /*
@@ -691,7 +691,7 @@ void handle_exit(struct arch_regs *regs, u64 esr)
         handle_hvc(regs);
         return;
     case EC_SMC64:    /* routed by function ID */
-        handle_smc(regs);
+        handle_smc(regs, esr);
         return;
     case EC_SYS64:    /* see handle_sysreg_trap */
         handle_sysreg_trap(regs, esr);
@@ -719,6 +719,21 @@ void handle_exit(struct arch_regs *regs, u64 esr)
         inject_sync(regs, guest_sea_esr(esr, regs->spsr_el2));
         return;
     }
+    case 0x03U:   /* AArch32 MCR/MRC CP15 */
+    case 0x04U:   /* MCRR/MRRC CP15 */
+    case 0x05U:   /* MCR/MRC CP14 */
+    case 0x06U:   /* LDC/STC CP14 */
+    case 0x08U:   /* VMRS, CP10 ID registers */
+    case 0x0CU:   /* MRRC CP14 */
+        /* EL2 emulates no AArch32 register: the program takes an Undefined
+         * Instruction exception at EL1, as KVM's for one it does not know,
+         * unless the instruction failed its condition. Not logged: EL0
+         * repeats it at will. */
+        if (guest_cond_pass(esr, regs->spsr_el2))
+            inject_undef(regs, esr);
+        else
+            guest_skip_insn(regs, esr);
+        return;
     default:
         /* Unknown EC: same rule — a guest that trips an exit we do not
          * implement loses its own vCPU, not the pCPU. */

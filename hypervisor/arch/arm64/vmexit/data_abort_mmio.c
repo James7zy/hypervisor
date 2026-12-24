@@ -120,7 +120,7 @@ static bool mmio_dispatch_one(struct vm *m, u64 addr, u8 size, bool is_write,
  * when another pCPU stopped this vCPU meanwhile: no abort for it then.
  */
 static bool mmio_forward(struct vcpu *v, u64 ipa, u8 size, bool is_write,
-                         u64 data, u8 rt)
+                         u64 data, u8 rt, u64 esr)
 {
     struct acrn_mmio_request req = {
         .direction = is_write ? ACRN_IOREQ_DIR_WRITE : ACRN_IOREQ_DIR_READ,
@@ -144,6 +144,7 @@ static bool mmio_forward(struct vcpu *v, u64 ipa, u8 size, bool is_write,
      * them for the Service VM's completion handler. */
     v->io_wait.is_write = is_write;
     v->io_wait.rt = rt;
+    v->arch.io_esr = esr;
     v->io_wait.active = true;
     if (vcpu_state_step(&v->state, VCPU_EV_BLOCK_IO) != 0) {
         v->io_wait.active = false;
@@ -233,7 +234,7 @@ int mmio_handle_data_abort(struct vcpu *v, struct arch_regs *regs,
     struct abort_info info = abort_classify(fault);
 
     if (info.cmo_skip) {
-        guest_skip_insn(regs);      /* an A64 one: AArch32 guests never get here */
+        guest_skip_insn(regs, fault->esr);
         return 0;
     }
     if (!info.mmio_allowed)
@@ -243,13 +244,16 @@ int mmio_handle_data_abort(struct vcpu *v, struct arch_regs *regs,
         struct insn_access d;
         u32 insn;
 
+        /* from AArch32 (EL0) the word at ELR is no A64 instruction */
+        if ((regs->spsr_el2 & PSTATE_NRW) != 0ULL)
+            return -1;
         if (!guest_insn_fetch(fault->elr, &insn))
             return -1;
         if (!insn_decode(iss, insn, &d))
             return -1;
         if (!mmio_handle_insn(v->owner, regs, &d, fault, &info))
             return -1;
-        guest_skip_insn(regs);
+        guest_skip_insn(regs, fault->esr);
         return 0;
     }
 
@@ -272,7 +276,7 @@ int mmio_handle_data_abort(struct vcpu *v, struct arch_regs *regs,
      * so a misbehaving device is never mistaken for "no device". */
     if (!mmio_bus_has(v->owner, info.ipa)) {
         (void)mmio_forward(v, info.ipa, acc.size, acc.is_write,
-                           acc.is_write ? acc.data : 0, (u8)srt);
+                           acc.is_write ? acc.data : 0, (u8)srt, fault->esr);
         return -1;
     }
 
@@ -286,6 +290,6 @@ int mmio_handle_data_abort(struct vcpu *v, struct arch_regs *regs,
     }
 
     /* Advance past the faulting load/store; el1_sync_handler erets back. */
-    guest_skip_insn(regs);
+    guest_skip_insn(regs, fault->esr);
     return 0;
 }

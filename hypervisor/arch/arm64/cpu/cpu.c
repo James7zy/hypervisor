@@ -53,6 +53,7 @@ void cpu_arch_init(void)
      * not trapped (vcpu_mdcr).
      */
     MDCR_EL2_INIT();
+    SYSREG_WRITE(HSTR_EL2, 0ULL);   /* resets UNKNOWN: trap no CP15 access */
     VPIDR_EL2_INIT();
     HCRX_EL2_INIT();        /* FEAT_MOPS for guests, every pCPU (sysreg.h) */
     FGT_EL2_INIT();         /* no fine-grained trap, every pCPU (sysreg.h) */

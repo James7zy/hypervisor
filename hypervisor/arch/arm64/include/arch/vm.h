@@ -32,13 +32,69 @@ struct arch_regs {
 #define SCTLR_EL1_SPAN  (1ULL << 23)
 #define SCTLR_EL1_DSSBS (1ULL << 44)
 
-/* Past the instruction EL2 emulated. SS cleared: a guest stepping it takes
- * its step exception right after it (active-pending), not one instruction
- * late (as KVM's kvm_incr_pc). */
-static inline void guest_skip_insn(struct arch_regs *r)
+#define ESR_EL2_IL   (1ULL << 25)          /* clear: a 16-bit T32 instruction */
+#define PSTATE_NRW   (1ULL << 4)           /* AArch32 */
+#define PSTATE_T     (1ULL << 5)           /* AArch32: T32 */
+#define PSTATE_IT    ((3ULL << 25) | (0x3FULL << 10))   /* AArch32 IT[1:0], IT[7:2] */
+
+/* AArch32 ITSTATE, IT[7:0], from PSTATE[26:25] (IT[1:0]) and [15:10]. */
+static inline u64 pstate_itstate(u64 p)
 {
-    r->elr_el2 += 4ULL;
-    r->spsr_el2 &= ~SPSR_EL2_SS;
+    return ((p >> 8) & 0xFCULL) | ((p >> 25) & 0x3ULL);
+}
+
+/* Past the instruction `esr` trapped, which EL2 emulated, as KVM's
+ * kvm_skip_instr / kvm_skip_instr32: 4 bytes, 2 for a 16-bit T32 one (IL
+ * clear); in a T32 IT block ITSTATE advances (ITAdvance), which a trap
+ * leaves undone. Only T32 reads IL or ITSTATE: in AArch64 those PSTATE
+ * bits are others (TCO, BTYPE, SSBS). SS cleared: a guest stepping it
+ * takes its step exception right after it (active-pending), not one
+ * instruction late (as KVM's kvm_incr_pc). */
+static inline void guest_skip_insn(struct arch_regs *r, u64 esr)
+{
+    u64 p = r->spsr_el2 & ~SPSR_EL2_SS;
+
+    if ((p & (PSTATE_NRW | PSTATE_T)) != (PSTATE_NRW | PSTATE_T)) {
+        r->elr_el2 += 4ULL;                /* A64, A32 */
+    } else {
+        u64 it = pstate_itstate(p);
+
+        r->elr_el2 += ((esr & ESR_EL2_IL) != 0ULL) ? 4ULL : 2ULL;
+        if (it != 0ULL) {
+            /* the base condition IT[7:5] stays; past the last, all clear */
+            it = ((it & 0x7ULL) == 0ULL) ? 0ULL : ((it & 0xE0ULL) | ((it << 1) & 0x1FULL));
+            p = (p & ~PSTATE_IT) | ((it & 0xFCULL) << 8) | ((it & 0x3ULL) << 25);
+        }
+    }
+    r->spsr_el2 = p;
+}
+
+/* Whether the AArch32 instruction `esr` trapped passed its condition, as
+ * KVM's kvm_condition_valid32: a CPU may trap a CP14/CP15/CP10 access (EC
+ * 0x03-0x08, 0x0C) that failed it (IMPLEMENTATION DEFINED). The ESR's
+ * COND decides if CV is set, else (T32) the IT block's; outside a block it
+ * passes. Any other exit passed: its ISS there holds something else. */
+static inline bool guest_cond_pass(u64 esr, u64 spsr)
+{
+    static const u16 cc_map[16] = {         /* per cond, bit NZCV: passes */
+        0xF0F0U, 0x0F0FU, 0xCCCCU, 0x3333U, 0xFF00U, 0x00FFU, 0xAAAAU, 0x5555U,
+        0x0C0CU, 0xF3F3U, 0xAA55U, 0x55AAU, 0x0A05U, 0xF5FAU, 0xFFFFU, 0U,
+    };
+    const u64 ec = (esr >> 26) & 0x3FULL;
+    u64 cond = (esr >> 20) & 0xFULL;
+
+    if ((ec < 0x03ULL) || ((ec > 0x08ULL) && (ec != 0x0CULL))) {
+        return true;
+    }
+    if ((esr & (1ULL << 24)) == 0ULL) {     /* CV clear */
+        const u64 it = pstate_itstate(spsr);
+
+        if (it == 0ULL) {
+            return true;
+        }
+        cond = it >> 4;
+    }
+    return ((cc_map[cond] >> ((spsr >> 28) & 0xFULL)) & 1U) != 0U;
 }
 
 /* A synchronous exception taken to the guest's EL1, as KVM's
@@ -215,6 +271,9 @@ struct vcpu_arch {
     struct vdebug dbg;
     /* MDCR_EL2 for this vCPU (vcpu_mdcr): written at load and resume. */
     u64 mdcr_el2;
+    /* the ESR of the access forwarded (io_wait, set with it): its
+     * completion steps past that instruction (guest_skip_insn). */
+    u64 io_esr;
 };
 
 /* The guest entry behind vcpu_arch_run (vm.c sets TWI first). */
