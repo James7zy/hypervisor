@@ -175,7 +175,7 @@ ROC-RK3588-RT，2 次上电（`rk3588-gates/sea/board/sum`）。上电前核对�
 
 - **没有消费者的静态 VM1 停在 BLOCKED_IO**：VM1 有 io_req 页、却没有 DM 或 HSM 消费者时，对没有设备的 IPA 的访问让那个 vCPU 一直停在 BLOCKED_IO，而且不打印（探针实测：4 次采样、约 20 s）。这是 ADR-0038 的语义：DM 可以以后再附着，hypervisor 不知道有没有消费者。要修就得有消费者登记，另开一项。
 - **向量能取到、但第一条指令就 fault 的 guest 会一直循环**：每次注入都在 handler 的第一条指令上再 abort，与真实硬件相同。它可以被 10 ms 的调度 tick 抢占，只消耗自己的时间片；循环探针期间 VM1 的 `sleep 5` 用了 5.29–5.33 s。
-- **32 位用户程序**：`guest_skip_insn` 总是跳过 4 字节；AArch32 的异常类别仍停掉 vCPU。都是本片之前的代码，留给下一片。
+- ~~**32 位用户程序**：`guest_skip_insn` 总是跳过 4 字节；AArch32 的异常类别仍停掉 vCPU。都是本片之前的代码，留给下一片。~~ 2026-12-24 补：已由下一片修复：跳过按 IL 走 2 或 4 字节并推进 ITSTATE，CP14/CP15/CP10 的陷入注入 UNDEF（条件不成立时跳过），AArch32 的 ISV=0 访问不再按 A64 解码。EC 0x07 和 AArch32 EL1 仍不支持（[报告](2026-12-24-arm-aarch32-el0-exits.md)）。
 - **x86 不同**：SVM NPF、VMX EPT 违例、MMIO 解码失败仍停掉 vCPU。x86 硬件对没有设备的 MMIO 读返回全 1，不产生异常，所以 x86 的对应修法是 RAZ/WI，不是注入异常；本片只记录现状。
 - **不注入 SError**：lower-EL SError 仍停掉；SError 和未知 EC 的停掉打印不限流。
 - **guest 重启后的第一条 fault 可能不打印**：计数在重启后不清零，是为了防止重启循环刷屏的有意取舍。
