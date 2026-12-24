@@ -563,11 +563,18 @@ def vf_round(q, name, vf):
 
 
 # The SR-IOV round with the drivers: VM1 binds igb to its PF and turns 2
-# VFs on through sriov_numvfs; VF 1 (2:10.2, function 2) is lent to a
-# real-time VM2, which sees it at 00:09.0 (function 0) and binds igbvf.
+# VFs on through sriov_numvfs; both are lent to one real-time VM2: VF 1
+# (2:10.2, function 2) seen at 00:09.0 (function 0), VF 0 (2:10.0), which
+# would be seen there too, at the next slot VM2 has free, 00:0a.0; igbvf
+# binds both.
 VF1 = 0x282
-RT_DM_IGBVF = RT_DM.replace("--pt 0x30", f"--pt {VF1:#x}").replace("dm4", "dm8")
+RT_DM_IGBVF = RT_DM.replace("--pt 0x30", f"--pt {VF1:#x} --pt {VF0:#x}").replace("dm4", "dm8")
 VM1_VF1 = "/sys/bus/pci/devices/0000:00:19.2"       # 00:09.0 + 0x80 + 2
+VM1_VF0 = "/sys/bus/pci/devices/0000:00:19.0"
+# where VM2 sees each VF, as the hypervisor logs its assignment
+VF_AT = {VF1: "0:9.0", VF0: "0:a.0"}
+VM2_VFS = {VF1: ("/sys/bus/pci/devices/0000:00:09.0", "10.99.0", "PCI-MSIX-0000:00:09.0"),
+           VF0: ("/sys/bus/pci/devices/0000:00:0a.0", "10.98.0", "PCI-MSIX-0000:00:0a.0")}
 LINK_UP = ("n=$(busybox ls {d}/net) && busybox ip link set $n up && i=0; "
            "while [ \"$(cat /sys/class/net/$n/carrier 2>/dev/null)\" != 1 ] && [ $i -lt 10 ]; do "
            "busybox sleep 1; i=$((i+1)); done; echo carrier=$(cat /sys/class/net/$n/carrier) dev=$n")
@@ -584,6 +591,14 @@ def ping_got(text):
     """(transmitted, received) of busybox ping's summary, or None."""
     m = re.search(r"^(\d+) packets transmitted, (\d+) packets received", text, re.M)
     return (int(m[1]), int(m[2])) if m else None
+
+
+def vfs_lent_at(text):
+    """{host BDF: where VM2 sees it} of each VF assignment to VM2 the
+    hypervisor logged in `text`, in order (a VF lent twice: the last)."""
+    return {int(b, 16) << 8 | int(d, 16) << 3 | int(f): at for b, d, f, at in re.findall(
+        r"x86: PCI ([0-9a-f]+):([0-9a-f]+)\.([0-7]) 8086:10ca -> VM2\n(?:x86:   BAR.*\n)*"
+        r"x86:   seen by VM2 at (0:[0-9a-f]+\.[0-7])\n", text)}
 
 
 # What the hypervisor logs of a request its IOMMU blocked: a DMA fault
@@ -610,14 +625,17 @@ def iommu_budget_ok(log):
 
 def sriov_round(q, name, vf):
     """VM1's Linux drives its igb PF: link up, then 2 VFs through
-    sriov_numvfs (pci_iov: our ECAM, ext_write, pci_sriov_ctl). The DM
-    lends VF 1 to a real-time VM2, which binds igbvf at 00:09.0: link up
-    (the PF's answer over the device's mailbox), its 3 MSI-X vectors
-    delivered (remapped: AMD-Vi, or VT-d IRTEs), and a ping to VM1's PF
-    over the igb's VF-to-PF switch. Meanwhile VM1 reads VF 1 as absent.
-    VM2's destroy gives it back; VM1 then turns the VFs off (sriov_numvfs
-    0: SR-IOV Control clear) and unloads igb cleanly. No DMA or interrupt
-    of the PF's or the VF's is blocked on the way. Returns a summary."""
+    sriov_numvfs (pci_iov: our ECAM, ext_write, pci_sriov_ctl). Both VFs
+    go to one VM2: by hand first (lent, VF 0 at the next free slot, given
+    back at the destroy); then the DM lends both to a real-time VM2, which
+    binds igbvf to each, at 00:09.0 and 00:0a.0: link up (the PF's answer
+    over the device's mailbox), 3 MSI-X vectors each delivered (remapped:
+    AMD-Vi, or VT-d IRTEs, by each VF's own RID), and a ping to VM1's PF
+    from each over the igb's VF-to-PF switch. Meanwhile VM1 reads both VFs
+    as absent. VM2's destroy gives both back, and they are lent again by
+    hand; VM1 then turns the VFs off (sriov_numvfs 0: SR-IOV Control
+    clear) and unloads igb cleanly. No DMA or interrupt of the PF's or the
+    VFs' is blocked on the way. Returns a summary."""
     iommu = "VT-d" if name == "VMX" else "AMD-Vi"
     start = len(q.transcript)
     # an empty window below proves nothing once the earlier rounds have
@@ -625,12 +643,27 @@ def sriov_round(q, name, vf):
     assert iommu_budget_ok(q.transcript[:start]), iommu_blocked(q.transcript[:start])
     c = f"{VM1_IGB}/config"
     ctl = f"echo ctl=$(busybox od -An -tx2 -j360 -N2 {c} | busybox tr -d ' ')"
+    ids = "; ".join(f"echo id=$(busybox od -An -tx4 -N4 {d}/config | busybox tr -d ' ')" for d in (VM1_VF1, VM1_VF0))
+
+    def lend_both():
+        """Both VFs to a VM2 that never runs, by hand, and back at its
+        destroy: where VM2 saw each, and the HSM lines."""
+        mark = len(q.transcript)
+        got = [l for l in cmd(q, f"/hsm_test 0 vmop create 2; /hsm_test 0 dev assign 2 {VF1:#x}; "
+                                 f"/hsm_test 0 dev assign 2 {VF0:#x}; /hsm_test 0 vmop destroy 2").splitlines()
+               if l.startswith("HSM: ")]
+        return vfs_lent_at(q.transcript[mark:]), got
+
+    both = ["HSM: vm0 create rc 0", f"HSM: vm0 assign 2 {VF1:#x} rc 0", f"HSM: vm0 assign 2 {VF0:#x} rc 0",
+            "HSM: vm0 destroy rc 0"]
     q.focus(1)
     prompt(q)
     cmd(q, "busybox dmesg -c > /dev/null")
-    # the PF's link first: igbvf's reset waits on a PF that is up
+    # the PF's link first: igbvf's reset waits on a PF that is up; one
+    # subnet towards each VF
     on = cmd(q, "busybox insmod /lib/i2c-algo-bit.ko && busybox insmod /lib/igb.ko && " +
              LINK_UP.format(d=VM1_IGB) + " && busybox ip addr add 10.99.0.1/24 dev $n && "
+             "busybox ip addr add 10.98.0.1/24 dev $n && "
              f"echo 0 > {VM1_IGB}/sriov_drivers_autoprobe && echo 2 > {VM1_IGB}/sriov_numvfs && "
              f"echo vfs=$(cat {VM1_IGB}/sriov_numvfs) id=$(busybox od -An -tx4 -N4 {VM1_VF1}/config | "
              f"busybox tr -d ' '); {ctl}", 60)
@@ -639,30 +672,35 @@ def sriov_round(q, name, vf):
         m and int(m[1], 16) & 9 == 9, on
     q.focus(0)
     prompt(q)
+    at, got = lend_both()
+    assert got == both and at == VF_AT, (got, at)
     mark = len(q.transcript)
     t = time.monotonic()
     cmd(q, RT_DM_IGBVF)
     boot = vm2_shell(q, t, "[vm2] ")
-    assert re.search(r"x86: PCI 2:10\.2 8086:10ca -> VM2\n(?:x86:   BAR.*\n)*x86:   seen by VM2 at 0:9\.0\n",
-                     q.transcript[mark:]), "VF 1 not lent at 0:9.0"
+    assert vfs_lent_at(q.transcript[mark:]) == VF_AT, q.transcript[mark:]
     q.focus(0)
     prompt(q)
     dm8 = cmd(q, "p=$(cat /tmp/dm8.pid); kill $p; wait $p; echo rc=$?; cat /tmp/dm8.log", 30)
     assert "rc=0" in dm8.splitlines() and "dm: vm2 real-time, left running" in dm8 and \
-        f"dm: vm2 device {VF1:#x} INTx: refused (Invalid argument), MSI only" in dm8, dm8
+        all(f"dm: vm2 device {d:#x} assigned" in dm8 and
+            f"dm: vm2 device {d:#x} INTx: refused (Invalid argument), MSI only" in dm8 for d in VF_AT), dm8
     q.focus(2)
     prompt(q)
-    vf2 = cmd(q, "busybox insmod /lib/igbvf.ko && " + LINK_UP.format(d="/sys/bus/pci/devices/0000:00:09.0") +
-              " && busybox ip addr add 10.99.0.2/24 dev $n && busybox ping -c 3 -W 2 10.99.0.1; "
-              "busybox sleep 3; busybox grep PCI-MSIX-0000:00:09.0 /proc/interrupts; true", 60)
-    rows, irqs = msix_irqs(vf2, "PCI-MSIX-0000:00:09.0")
-    got = ping_got(vf2)
-    assert re.search(r"^carrier=1 dev=\S+$", vf2, re.M) and rows == 3 and irqs > 0, vf2
-    assert got is not None and got[0] == 3 and got[1] >= 1, vf2
+    lspci = cmd(q, "busybox lspci")
+    assert vf_seen(lspci) == ["00:09.0", "00:0a.0"], lspci
+    vf2 = cmd(q, "busybox insmod /lib/igbvf.ko; " + "; ".join(
+        LINK_UP.format(d=d) + f" && busybox ip addr add {net}.2/24 dev $n && busybox ping -c 3 -W 2 {net}.1"
+        for d, net, _ in VM2_VFS.values()) + "; busybox sleep 3; busybox grep PCI-MSIX /proc/interrupts; true", 90)
+    links = re.findall(r"^carrier=1 dev=(\S+)$", vf2, re.M)
+    pings = [(int(a), int(b)) for a, b in re.findall(r"^(\d+) packets transmitted, (\d+) packets received", vf2, re.M)]
+    irqs = [msix_irqs(vf2, chip) for _, _, chip in VM2_VFS.values()]
+    assert len(set(links)) == 2 and all(r == 3 and n > 0 for r, n in irqs), vf2
+    assert len(pings) == 2 and all(p[0] == 3 and p[1] >= 1 for p in pings), vf2
     q.focus(1)
     prompt(q)
-    held = cmd(q, f"echo id=$(busybox od -An -tx4 -N4 {VM1_VF1}/config | busybox tr -d ' ')")
-    assert re.search(r"^id=ffffffff$", held, re.M), held
+    held = cmd(q, ids)
+    assert re.findall(r"^id=(\S+)$", held, re.M) == ["ffffffff"] * 2, held
     q.focus(2)
     prompt(q)
     q.send("busybox poweroff -f\n")
@@ -672,16 +710,19 @@ def sriov_round(q, name, vf):
     gone = [l for l in cmd(q, "/hsm_test 0 vmop pause 2; busybox sleep 1; /hsm_test 0 vmop destroy 2")
             .splitlines() if l.startswith("HSM: ")]
     assert gone == ["HSM: vm0 pause rc 0", "HSM: vm0 destroy rc 0"], gone
-    assert re.search(rf"\[hv\] {name}: VM2: PCI 2:10\.2 quiesced\n", q.transcript[mark:]), "2:10.2 not quiesced"
-    # given back: VM1 turns the VFs off and unloads igb
+    for d in ("2:10\\.2", "2:10\\.0"):
+        assert re.search(rf"\[hv\] {name}: VM2: PCI {d} quiesced\n", q.transcript[mark:]), f"{d} not quiesced"
+    # given back: lent again, both, by hand
+    at, got = lend_both()
+    assert got == both and at == VF_AT, (got, at)
+    # VM1 turns the VFs off and unloads igb
     q.focus(1)
     prompt(q)
-    off = cmd(q, f"echo id=$(busybox od -An -tx4 -N4 {VM1_VF1}/config | busybox tr -d ' '); "
-                 f"echo 0 > {VM1_IGB}/sriov_numvfs; echo vfs=$(cat {VM1_IGB}/sriov_numvfs); {ctl}; "
+    off = cmd(q, f"{ids}; echo 0 > {VM1_IGB}/sriov_numvfs; echo vfs=$(cat {VM1_IGB}/sriov_numvfs); {ctl}; "
                  f"busybox ls -d {VM1_VF1} 2>/dev/null; busybox rmmod igb; echo rmmod=$?; "
                  f"busybox ls {VM1_IGB}/driver 2>/dev/null; echo end", 60)
     m = re.search(r"^ctl=([0-9a-f]{4})$", off, re.M)
-    assert re.search(r"^id=10ca8086$", off, re.M) and re.search(r"^vfs=0$", off, re.M) and m and \
+    assert re.findall(r"^id=(\S+)$", off, re.M) == ["10ca8086"] * 2 and re.search(r"^vfs=0$", off, re.M) and m and \
         int(m[1], 16) & 9 == 0 and VM1_VF1 not in off and re.search(r"^rmmod=0\nend$", off, re.M), off
     bad = cmd(q, f"busybox dmesg | busybox grep -E '{FORBIDDEN}|WARNING:|BUG:|igb.*(error|fail)'; true").strip()
     assert bad == "", bad
@@ -690,10 +731,12 @@ def sriov_round(q, name, vf):
     assert iommu_blocked(q.transcript[start:]) == [], iommu_blocked(q.transcript[start:])
     q.focus(0)
     prompt(q)
-    return (f"SR-IOV with drivers: VM1's igb link up, sriov_numvfs 2; VF 1 (2:10.2) lent to real-time VM2, /init in "
-            f"{boot:.0f} s: igbvf at 00:09.0 link up, 3 MSI-X vectors ({irqs} interrupts, {iommu}), ping VM1's PF "
-            f"{got[1]}/{got[0]}; VM1 reads it all-ones meanwhile; destroyed: quiesced, given back; VM1 sriov_numvfs 0 "
-            f"(SR-IOV Control clear), igb unloaded cleanly")
+    return (f"SR-IOV with drivers: VM1's igb link up, sriov_numvfs 2; both VFs to one VM2 by hand: 2:10.2 at 0:9.0, "
+            f"2:10.0 at 0:a.0; both lent to real-time VM2, /init in {boot:.0f} s: igbvf at 00:09.0 and 00:0a.0 link "
+            f"up, 3 MSI-X vectors each ({irqs[0][1]} / {irqs[1][1]} interrupts, {iommu}), ping VM1's PF "
+            f"{pings[0][1]}/{pings[0][0]} and {pings[1][1]}/{pings[1][0]}; VM1 reads both all-ones meanwhile; "
+            f"destroyed: quiesced, given back, lent again by hand; VM1 sriov_numvfs 0 (SR-IOV Control clear), "
+            f"igb unloaded cleanly")
 
 
 def self_test():
@@ -732,7 +775,11 @@ def self_test():
     pg = "PING 10.99.0.1 (10.99.0.1): 56 data bytes\n\n--- 10.99.0.1 ping statistics ---\n" \
          "3 packets transmitted, 2 packets received, 33% packet loss\n"
     assert ping_got(pg) == (3, 2) and ping_got("ping: sendto: Network unreachable\n") is None
-    assert RT_DM_IGBVF.count("--pt 0x282") == 1 and "dm8" in RT_DM_IGBVF
+    assert RT_DM_IGBVF.count("--pt 0x282") == 1 and RT_DM_IGBVF.count("--pt 0x280") == 1 and "dm8" in RT_DM_IGBVF
+    two = (lent + lent.replace("2:10.0", "2:10.2").replace("BAR0 mem 0xfe244000", "BAR0 mem 0xfe248000")
+           .replace("0:9.0", "0:a.0"))
+    assert vfs_lent_at(two) == {0x280: "0:9.0", 0x282: "0:a.0"} and vfs_lent_at("") == {}
+    assert vfs_lent_at(lent + lent.replace("0:9.0", "0:a.0")) == {0x280: "0:a.0"}      # the last
     assert vf_lent_ok(vf_lent(lent), vfa)
     assert not vf_lent_ok(vf_lent(lent + lent), vfa)                  # twice
     assert not vf_lent_ok(vf_lent(lent.replace("0:9.0", "0:9.2")), vfa)    # not function 0

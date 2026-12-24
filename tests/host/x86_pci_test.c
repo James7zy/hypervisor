@@ -682,6 +682,43 @@ static void test_vbdf(void)
     pci_n_pdevs = 0;
 }
 
+/* the slot a VM sees a function at, as both arches ask: a VF moves on
+ * past the VM's slots, by slot whatever their function, and the reserved
+ * ones (x86: 0 and the watchdog's 30; arm64: none), wrapping at 32; any
+ * other function stays where pci_pt_vbdf puts it, taken or not. */
+static void test_vbdf_free(void)
+{
+    const struct pci_pdev vf9 = { .bdf = PCI_BDF(0, 9, 2), .vf = 1 },
+                          vf29 = { .bdf = PCI_BDF(0, 29, 4), .vf = 1 },
+                          vf0 = { .bdf = PCI_BDF(0, 0, 1), .vf = 1 },
+                          fn = { .bdf = PCI_BDF(0, 9, 3) }, other = { .bdf = PCI_BDF(0, 7, 0) };
+    const u32 x86 = 1U | 1U << 30;
+    struct pci_vdev held[2] = { { 0 } };
+
+    pci_n_pdevs = 0;
+    TEST_ASSERT(pci_pt_vbdf_free(held, 2, &vf9, x86) == PCI_BDF(0, 9, 0));
+    TEST_ASSERT(pci_pt_vbdf_free(held, 2, &vf0, 0U) == PCI_BDF(0, 0, 0));      /* arm64 */
+    TEST_ASSERT(pci_pt_vbdf_free(held, 2, &vf0, x86) == PCI_BDF(0, 1, 0));
+    held[0] = (struct pci_vdev){ .p = &other, .vbdf = PCI_BDF(0, 9, 5) };     /* slot 9 */
+    TEST_ASSERT(pci_pt_vbdf_free(held, 2, &vf9, x86) == PCI_BDF(0, 10, 0));
+    held[1] = (struct pci_vdev){ .p = &other, .vbdf = PCI_BDF(0, 10, 0) };
+    TEST_ASSERT(pci_pt_vbdf_free(held, 2, &vf9, x86) == PCI_BDF(0, 11, 0));
+    TEST_ASSERT(pci_pt_vbdf_free(held, 1, &vf9, x86) == PCI_BDF(0, 10, 0));    /* only n looked at */
+    held[1].p = NULL;                                                          /* a free entry */
+    TEST_ASSERT(pci_pt_vbdf_free(held, 2, &vf9, x86) == PCI_BDF(0, 10, 0));
+    held[0].vbdf = held[1].vbdf = PCI_BDF(0, 29, 0);
+    held[1].p = &other;
+    TEST_ASSERT(pci_pt_vbdf_free(held, 2, &vf29, x86) == PCI_BDF(0, 31, 0));   /* past 30 */
+    TEST_ASSERT(pci_pt_vbdf_free(held, 2, &vf29, 0U) == PCI_BDF(0, 30, 0));
+    held[1].vbdf = PCI_BDF(0, 31, 0);
+    TEST_ASSERT(pci_pt_vbdf_free(held, 2, &vf29, x86) == PCI_BDF(0, 1, 0));    /* past 0 */
+    TEST_ASSERT(pci_pt_vbdf_free(held, 2, &vf29, 0U) == PCI_BDF(0, 30, 0));
+    TEST_ASSERT(pci_pt_vbdf_free(held, 2, &vf9, 0xFFFFFFFFU) == -1);           /* none free */
+    /* not a VF: where pci_pt_vbdf puts it, its caller's to refuse */
+    held[0].vbdf = PCI_BDF(0, 9, 0);
+    TEST_ASSERT(pci_pt_vbdf_free(held, 2, &fn, 0xFFFFFFFFU) == PCI_BDF(0, 9, 3));
+}
+
 int main(void)
 {
     struct sigaction sa = { .sa_sigaction = on_io, .sa_flags = SA_SIGINFO };
@@ -695,6 +732,7 @@ int main(void)
     test_dyn_check();
     test_topology();
     test_vbdf();
+    test_vbdf_free();
     test_switch();
     if (ecam_mem != MAP_FAILED)
         test_ecam();

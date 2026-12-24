@@ -35,6 +35,8 @@ static unsigned long fail_cmd;                  /* one more ioctl that fails, */
 static int fail_rc;                             /* with this */
 static unsigned long long query_state;          /* what VM_QUERY answers, */
 static unsigned long long attach_state;         /* from IO_REQ_ATTACH on, if not 0 */
+static unsigned long long assigned[4];          /* ASSIGN_DEVICE's devices, in order */
+static int nassigned, assign_ok = -1;           /* that many pass, the next -EBUSY; -1 all */
 
 /* launch_create's PCI step (pci_core.c, not linked): no bus here. */
 void pci_vm_created(struct vmctx *ctx) { (void)ctx; }
@@ -70,6 +72,15 @@ int ioctl(int fd, unsigned long cmd, ...)
         last_seg = *(struct hv_hsm_memseg *)r;
     if (cmd == HV_HSM_IOCTL_VM_SET_MMIO_WINDOW)
         last_win = *(struct hv_hsm_mmio_window *)r;
+    if (cmd == HV_HSM_IOCTL_ASSIGN_DEVICE) {
+        if (nassigned == assign_ok) {
+            errno = EBUSY;
+            return -1;
+        }
+        if (nassigned < (int)(sizeof(assigned) / sizeof(assigned[0])))
+            assigned[nassigned] = ((struct hv_hsm_dev *)r)->dev;
+        nassigned++;
+    }
     if (cmd == HV_HSM_IOCTL_SET_PTDEV_INTR) {
         last_intr = *(struct hv_hsm_ptdev_intr *)r;
         intr_calls++;
@@ -434,12 +445,69 @@ static void test_pt_intx(void)
     TEST_ASSERT(launch_stop(&ctx, 0, 0) == 0);
 }
 
+/* --pt twice (the hypervisor's limit): each device assigned and its INTx
+ * bound in turn; a line two bus-0 slots share bound once; one refused --
+ * the assign or the binding -- and the destroy gives back all of them,
+ * the launch failing. No device three times, nor one twice. */
+static void test_pt_two(void)
+{
+    struct vmctx ctx = { .fd = 3, .vmid = 2, .launched = 1, .ram_size = 0x4000,
+                         .ram_gpa = 0x40000000ULL };
+
+    TEST_ASSERT(launch_pt_add(&ctx, "0x282") == 0 && launch_pt_add(&ctx, "640") == 0 &&
+                ctx.pt_dev[0] == 0x282 && ctx.pt_dev[1] == 0x280);
+    TEST_ASSERT(launch_pt_add(&ctx, "0x283") == -E2BIG && launch_pt_add(&ctx, "0x280") == -EEXIST);
+    TEST_ASSERT(launch_pt_add(&ctx, "0") == -EINVAL && launch_pt_add(&ctx, "0x28z") == -EINVAL &&
+                launch_pt_add(&ctx, "") == -EINVAL && ctx.pt_dev[1] == 0x280);
+    ctx.pt_dev[1] = 0;
+    TEST_ASSERT(launch_pt_add(&ctx, "0x282") == -EEXIST && ctx.pt_dev[1] == 0);
+    ctx.pt_dev[1] = 0x280;
+
+    /* two VFs behind a root port, no INTx: both assigned, MSI only */
+    nassigned = intr_calls = 0;
+    intr_rc = -ENODEV;
+    TEST_ASSERT(launch_create(&ctx) == 0 && nassigned == 2 && assigned[0] == 0x282 &&
+                assigned[1] == 0x280 && intr_calls == 2 && last_intr.phys == 0x280);
+    TEST_ASSERT(launch_stop(&ctx, 0, 0) == 0);
+    intr_rc = 0;
+    /* the second refused: the first given back with the VM, no third call */
+    nassigned = 0;
+    assign_ok = 1;
+    ncalls = 0;
+    TEST_ASSERT(launch_create(&ctx) == -EBUSY && nassigned == 1 && calls[ncalls - 1] == HV_HSM_IOCTL_VM_DESTROY &&
+                ctx.ram == NULL);
+    assign_ok = 0;
+    nassigned = 0;
+    TEST_ASSERT(launch_create(&ctx) == -EBUSY && nassigned == 0 && last_cmd == HV_HSM_IOCTL_VM_DESTROY);
+    assign_ok = -1;
+    /* bus 0, two lines (slots 2 and 1); one line (slots 2 and 6), bound once */
+    ctx.pt_dev[0] = 0x10;
+    ctx.pt_dev[1] = 0x08;
+    intr_calls = 0;
+    TEST_ASSERT(launch_create(&ctx) == 0 && intr_calls == 2 && last_intr.phys == 36U);
+    TEST_ASSERT(launch_stop(&ctx, 0, 0) == 0);
+    ctx.pt_dev[1] = 0x30;
+    intr_calls = 0;
+    TEST_ASSERT(launch_create(&ctx) == 0 && intr_calls == 1 && last_intr.phys == 37U);
+    TEST_ASSERT(launch_stop(&ctx, 0, 0) == 0);
+    /* after a platform device, the function's binding refused: the VM
+     * destroyed with both */
+    ctx.pt_dev[0] = 0x09030000ULL;
+    ctx.pt_dev[1] = 0x08;
+    intr_calls = nassigned = 0;
+    intr_rc = -EBUSY;
+    TEST_ASSERT(launch_create(&ctx) == -EBUSY && nassigned == 2 && intr_calls == 1 &&
+                last_cmd == HV_HSM_IOCTL_VM_DESTROY && ctx.ram == NULL);
+    intr_rc = 0;
+}
+
 int main(void)
 {
     test_abi_fallback();
     test_affinity();
     test_memseg();
     test_pt_intx();
+    test_pt_two();
     test_tee_launch();
     test_scrub();
     test_reclaim();

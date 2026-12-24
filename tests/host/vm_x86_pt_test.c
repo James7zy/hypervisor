@@ -4,9 +4,9 @@
  * configuration window answering at that BDF, and its MSI remapping
  * entries keyed by the host BDF, set and cleared; a static Linux VM's
  * ECAM window (its MCFG's) with the same functions, every register, and
- * the VFs of the PF it holds, one of them lent to VM2 and back. The PCI
- * checks are the real ones (x86 and common pci.c); the vdev, IOMMU, VF
- * lending and bus are stubs. */
+ * the VFs of the PF it holds, one and then both lent to VM2 and back.
+ * The PCI checks are the real ones (x86 and common pci.c); the vdev,
+ * IOMMU, VF lending and bus are stubs. */
 #include <stdarg.h>
 #include "host_test.h"
 #include <vm.h>
@@ -351,7 +351,7 @@ static void test_lend(void)
     /* its MSIs: the remapping entry is the VF's */
     TEST_ASSERT(vm_arch_msi_bind(m, PCI_BDF(0, 9, 0), 0, 7, 0xFEE00000U, 0x32, &pa, &pd) == 0 &&
                 msi_set_bdf == VF1);
-    /* VF 0 would be seen at 0:9.0 too: refused, nothing more lent */
+    /* VM2's two functions taken (2:0.0, VF 1): VF 0 refused, nothing more lent */
     TEST_ASSERT(vm_arch_dev_assign(m, VF0) == VM_DEV_EBUSY && lent == 1 && iommu_held == held + 1);
     /* deassigned: given back, its RID released */
     TEST_ASSERT(vm_arch_dev_deassign(m, VF1) == 0 && lent == 0 && lend_vf == &pci_pdevs[10] &&
@@ -370,6 +370,101 @@ static void test_lend(void)
     lend_vf = NULL;
     x86_vm_pt_release(m);
     TEST_ASSERT(lend_vf == NULL && iommu_held == held);
+}
+
+/* VM2, its 2:0.0 given back, is lent both VFs of PF (test_lend's), which
+ * it would see at 0:9.0: the second goes to the next slot it has free,
+ * 0:a.0, as arm64's guest_bdf does -- its own configuration space and MSI
+ * remapping there, its slot free again at deassign, both given back at
+ * the destroy. Past a taken slot the watchdog's (0:1e.0) and the host
+ * bridge's (0:0.0) are skipped, wrapping at 32. */
+static void test_two_vfs(void)
+{
+    struct vm *m = &vm[2];
+    int held, rc;
+    u64 pa;
+    u32 pd;
+
+    TEST_ASSERT(vm_arch_dev_deassign(m, PCI_BDF(2, 0, 0)) == 0);
+    held = iommu_held;
+    TEST_ASSERT(vm_arch_dev_assign(m, VF1) == 0 && vm_arch_dev_assign(m, VF0) == 0 && lent == 2 &&
+                iommu_held == held + 2);
+    TEST_ASSERT(cfg(0x80000000U | (u32)PCI_BDF(0, 9, 0) << 8, 0, &rc) == 0x11e81234U && rc == 0 &&
+                read_bdf == VF1);
+    TEST_ASSERT(cfg(0x80000000U | (u32)PCI_BDF(0, 10, 0) << 8, 0, &rc) == 0x11e81234U && rc == 0 &&
+                read_bdf == VF0);
+    read_bdf = 0;
+    (void)cfg(0x80000000U | (u32)PCI_BDF(0, 10, 2) << 8, 0, &rc);
+    TEST_ASSERT(rc != 0 && read_bdf == 0);
+    /* each one's MSIs: its own RID's remapping entries */
+    TEST_ASSERT(vm_arch_msi_bind(m, PCI_BDF(0, 10, 0), 0, 9, 0xFEE00000U, 0x33, &pa, &pd) == 0 &&
+                msi_set_bdf == VF0);
+    TEST_ASSERT(vm_arch_msi_bind(m, PCI_BDF(0, 9, 0), 0, 8, 0xFEE00000U, 0x34, &pa, &pd) == 0 &&
+                msi_set_bdf == VF1);
+    vm_arch_msi_unbind(PCI_BDF(0, 10, 0), 0, 9);
+    TEST_ASSERT(msi_clear_bdf == VF0);
+    /* VF 1 given back: 0:9.0 is free, VF 0 stays at 0:a.0; VF 1 lent
+     * again is seen at its own slot */
+    TEST_ASSERT(vm_arch_dev_deassign(m, VF1) == 0 && lent == 1);
+    (void)cfg(0x80000000U | (u32)PCI_BDF(0, 9, 0) << 8, 0, &rc);
+    TEST_ASSERT(rc != 0);
+    TEST_ASSERT(cfg(0x80000000U | (u32)PCI_BDF(0, 10, 0) << 8, 0, &rc) == 0x11e81234U && read_bdf == VF0);
+    TEST_ASSERT(vm_arch_dev_assign(m, VF1) == 0 && lent == 2);
+    TEST_ASSERT(cfg(0x80000000U | (u32)PCI_BDF(0, 9, 0) << 8, 0, &rc) == 0x11e81234U && read_bdf == VF1);
+    /* the destroy gives both back */
+    x86_vm_pt_release(m);
+    TEST_ASSERT(lent == 0 && iommu_held == held);
+    (void)cfg(0x80000000U | (u32)PCI_BDF(0, 10, 0) << 8, 0, &rc);
+    TEST_ASSERT(rc != 0);
+    /* behind root port 0:1d.0: the second past the watchdog's slot, 0:1f.0;
+     * behind 0:1f.0: past slot 0, the host bridge's, to 0:1.0 */
+    pci_pdevs[11] = port(PCI_BDF(0, 29, 0), 5);
+    pci_pdevs[12] = vf_rec(PCI_BDF(5, 16, 0), 0xFEB10000U);
+    pci_pdevs[13] = vf_rec(PCI_BDF(5, 16, 2), 0xFEB14000U);
+    pci_pdevs[14] = port(PCI_BDF(0, 31, 0), 6);
+    pci_pdevs[15] = vf_rec(PCI_BDF(6, 16, 0), 0xFEB20000U);
+    pci_pdevs[16] = vf_rec(PCI_BDF(6, 16, 2), 0xFEB24000U);
+    pci_n_pdevs = 17;
+    TEST_ASSERT(vm_arch_dev_assign(m, PCI_BDF(5, 16, 0)) == 0 && vm_arch_dev_assign(m, PCI_BDF(5, 16, 2)) == 0);
+    TEST_ASSERT(cfg(0x80000000U | (u32)PCI_BDF(0, 29, 0) << 8, 0, &rc) == 0x11e81234U &&
+                read_bdf == PCI_BDF(5, 16, 0));
+    TEST_ASSERT(cfg(0x80000000U | (u32)PCI_BDF(0, 31, 0) << 8, 0, &rc) == 0x11e81234U &&
+                read_bdf == PCI_BDF(5, 16, 2));
+    TEST_ASSERT(cfg(0x80000000U | (u32)PCI_BDF(0, 30, 0) << 8, 0, &rc) == 0x25ab8086U && rc == 0);
+    x86_vm_pt_release(m);
+    TEST_ASSERT(vm_arch_dev_assign(m, PCI_BDF(6, 16, 0)) == 0 && vm_arch_dev_assign(m, PCI_BDF(6, 16, 2)) == 0);
+    TEST_ASSERT(cfg(0x80000000U | (u32)PCI_BDF(0, 31, 0) << 8, 0, &rc) == 0x11e81234U &&
+                read_bdf == PCI_BDF(6, 16, 0));
+    TEST_ASSERT(cfg(0x80000000U | (u32)PCI_BDF(0, 1, 0) << 8, 0, &rc) == 0x11e81234U &&
+                read_bdf == PCI_BDF(6, 16, 2));
+    read_bdf = 0;
+    (void)cfg(0x80000000U | (u32)PCI_BDF(0, 0, 0) << 8, 0, &rc);
+    TEST_ASSERT(rc != 0 && read_bdf == 0);
+    x86_vm_pt_release(m);
+    TEST_ASSERT(lent == 0 && iommu_held == held);
+}
+
+/* The reverse order: a function assigned after a VF was moved to the slot
+ * it would be seen at (root port 0:a.0's) is refused, not hidden behind
+ * the VF; once the VF is given back it is seen there. */
+static void test_vf_moved_first(void)
+{
+    struct vm *m = &vm[2];
+    const int held = iommu_held;
+    int rc;
+
+    pci_pdevs[17] = port(PCI_BDF(0, 10, 0), 7);
+    pci_pdevs[18] = edu(PCI_BDF(7, 0, 0), 0xFE500000U);
+    pci_n_pdevs = 19;
+    TEST_ASSERT(vm_arch_dev_assign(m, VF1) == 0 && vm_arch_dev_assign(m, VF0) == 0 &&
+                vm_arch_dev_deassign(m, VF1) == 0 && lent == 1);
+    TEST_ASSERT(vm_arch_dev_assign(m, PCI_BDF(7, 0, 0)) == VM_DEV_EBUSY && iommu_held == held + 1);
+    TEST_ASSERT(cfg(0x80000000U | (u32)PCI_BDF(0, 10, 0) << 8, 0, &rc) == 0x11e81234U && rc == 0 &&
+                read_bdf == VF0);
+    TEST_ASSERT(vm_arch_dev_deassign(m, VF0) == 0 && vm_arch_dev_assign(m, PCI_BDF(7, 0, 0)) == 0);
+    TEST_ASSERT(cfg(0x80000000U | (u32)PCI_BDF(0, 10, 0) << 8, 0, &rc) == 0x11e81234U && rc == 0 &&
+                read_bdf == PCI_BDF(7, 0, 0));
+    TEST_ASSERT(vm_arch_dev_deassign(m, PCI_BDF(7, 0, 0)) == 0 && lent == 0 && iommu_held == held);
 }
 
 int main(void)
@@ -427,6 +522,8 @@ int main(void)
 
     test_ecam();
     test_lend();
+    test_two_vfs();
+    test_vf_moved_first();
     printf("vm_x86_pt %s (%d assertions)\n", tests_failed ? "FAIL" : "PASS", tests_run);
     return tests_failed != 0;
 }
