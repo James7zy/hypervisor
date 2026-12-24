@@ -96,6 +96,8 @@ else ifeq ($(HV_GUEST),svm_xvm)
 # M11 slice C cross-VM isolation: VM0 vCPU0 and VM1 vCPU1 share pCPU0 (see
 # vm_configs.c); only make test-qemu-xvm builds this profile.
 CFLAGS += -DCONFIG_GUEST_SVM=1 -DCONFIG_NR_VMS=2 -DCONFIG_SVM_XVM=1
+# SVM_MEM_SIZE: VM0's RAM, when it is not 2 MB (test-qemu-setway-share).
+CFLAGS += $(if $(SVM_MEM_SIZE),-DCONFIG_SVM_MEM_SIZE=$(SVM_MEM_SIZE))
 else ifeq ($(HV_GUEST),svm_xvm2)
 # M11 slice C survivor detector: BOTH pCPUs shared 2x2-on-2 (see
 # vm_configs.c); make test-qemu-xvm2 and test-qemu-s2fault build this profile.
@@ -400,6 +402,31 @@ test-qemu-xvm:
 	SVM_BIN=$(XVM_BUILD_DIR)/xvm/xvm-vm0.bin \
 	SVM_BIN2=$(XVM_BUILD_DIR)/xvm/xvm-vm1.bin \
 	sh tests/integration/run_svm_test.sh tests/svm/expect/xvm.txt
+
+# A set/way clean on a shared pCPU: VM0, with about the 1 GB of RAM the
+# Service VM maps, cleans it while VM1 shares pCPU0 and times its longest
+# gap (setway_share.c).
+.PHONY: setway-share test-qemu-setway-share
+SWSHARE_BINS := $(BUILD_DIR)/setway-share/setway-share-vm0.bin $(BUILD_DIR)/setway-share/setway-share-vm1.bin
+.SECONDARY: $(SWSHARE_BINS:.bin=.elf)
+setway-share: $(SWSHARE_BINS)
+
+$(BUILD_DIR)/setway-share/setway-share-vm%.elf: tests/svm/cases/setway_share.c $(SVM_COMMON) tests/svm/svm_lib.h hypervisor/include/hypercall.h tests/svm/svm.lds
+	@mkdir -p $(dir $@)
+	$(CC) $(SVM_CFLAGS) -mgeneral-regs-only -DXVM_ID=$* \
+	      -Wl,--no-warn-rwx-segments -T tests/svm/svm.lds -o $@ $< $(SVM_COMMON)
+
+$(BUILD_DIR)/setway-share/setway-share-vm%.bin: $(BUILD_DIR)/setway-share/setway-share-vm%.elf
+	$(OBJCOPY) -O binary $< $@
+
+SWSHARE_BUILD_DIR := build/test-setway-share
+test-qemu-setway-share:
+	$(MAKE) BUILD_DIR=$(SWSHARE_BUILD_DIR) HV_GUEST=svm_xvm SVM_MEM_SIZE=0x3F800000UL all setway-share
+	LINUX_IMAGE= HYPERVISOR_ELF=$(SWSHARE_BUILD_DIR)/hypervisor.elf \
+	SVM_BIN=$(SWSHARE_BUILD_DIR)/setway-share/setway-share-vm0.bin \
+	SVM_BIN2=$(SWSHARE_BUILD_DIR)/setway-share/setway-share-vm1.bin \
+	SVM_EXPECT_COUNT='3:VM0 vcpu0: set/way: cleaned 10403[0-9]{2} KB to PoC' \
+	sh tests/integration/run_svm_test.sh tests/svm/expect/setway_share.txt
 
 # M11 slice C survivor detector: both pCPUs shared 2x2-on-2; after VM1's
 # SYSTEM_OFF the survivor's vCPU1 must keep taking its own timer. NOT yet in
@@ -2318,7 +2345,7 @@ hsm-clean:
 	rm -f guest/hsm/*.ko guest/hsm/*.mod guest/hsm/*.mod.c \
 	      guest/hsm/.*.cmd guest/hsm/modules.order
 
-test: check-arch-boundary test-x86-stub check-offsets check-offsets-target test-qemu test-qemu-vtimer test-qemu-traps test-qemu-setway test-qemu-regtrap test-qemu-mops test-qemu-fgt test-qemu-undef test-qemu-tee test-qemu-mmio-isv0 test-qemu-mmio-isv0-mmu test-qemu-mmio-isv0-vm1 test-qemu-psci test-qemu-dual test-qemu-pmu test-qemu-shell test-qemu-vspi test-qemu-irqinj test-qemu-ctxsw test-qemu-debug test-qemu-preempt test-qemu-xvm test-qemu-xvm2 test-qemu-hcall test-qemu-ioreq test-qemu-mmio-fwd test-qemu-pause-confirm test-qemu-pause-confirm-xvm2 test-qemu-hcall-xvm2 test-qemu-lifecycle test-qemu-lifecycle-xvm2 test-qemu-pause-smp test-qemu-pause-timer test-qemu-pause-dual test-qemu-pause-fault test-qemu-s2fault test-qemu-serror test-qemu-s2bounds test-qemu-carveout test-qemu-fwb test-qemu-mmio-pt test-qemu-s2perm test-qemu-release test-qemu-sysoff test-qemu-wfi test-qemu-vgicfuzz test-qemu-wx test-qemu-smmu test-qemu-throttle test-qemu-sbuf
+test: check-arch-boundary test-x86-stub check-offsets check-offsets-target test-qemu test-qemu-vtimer test-qemu-traps test-qemu-setway test-qemu-regtrap test-qemu-mops test-qemu-fgt test-qemu-undef test-qemu-tee test-qemu-mmio-isv0 test-qemu-mmio-isv0-mmu test-qemu-mmio-isv0-vm1 test-qemu-psci test-qemu-dual test-qemu-pmu test-qemu-shell test-qemu-vspi test-qemu-irqinj test-qemu-ctxsw test-qemu-debug test-qemu-preempt test-qemu-xvm test-qemu-setway-share test-qemu-xvm2 test-qemu-hcall test-qemu-ioreq test-qemu-mmio-fwd test-qemu-pause-confirm test-qemu-pause-confirm-xvm2 test-qemu-hcall-xvm2 test-qemu-lifecycle test-qemu-lifecycle-xvm2 test-qemu-pause-smp test-qemu-pause-timer test-qemu-pause-dual test-qemu-pause-fault test-qemu-s2fault test-qemu-serror test-qemu-s2bounds test-qemu-carveout test-qemu-fwb test-qemu-mmio-pt test-qemu-s2perm test-qemu-release test-qemu-sysoff test-qemu-wfi test-qemu-vgicfuzz test-qemu-wx test-qemu-smmu test-qemu-throttle test-qemu-sbuf
 
 # the performance baseline. NOT in `test` (ADR-0009): TCG timing is
 # no pass/fail. The oracle only guards against rot: each metric must print a

@@ -295,13 +295,17 @@ def self_test():
     # cut for a hypervisor line, then written again, whole or in part
     assert od_bytes(f"0000000 0a 0a\n[hv] x\n{l0}\n{l1}\n", 19) == b"\n" * 16 + b"\1\2\3"
     assert od_bytes(f"{l0}\n[hv] x\n{l0}\n{l1}\n", 19) == b"\n" * 16 + b"\1\2\3"
+    # a fragment cut mid-byte before the whole line is not a row
+    assert od_bytes(f"0000000 0a 0\n{l0}\n{l1}\n", 19) == b"\n" * 16 + b"\1\2\3"
     for bad in (f"{l0}\n",                                   # a line lost
                 f"{l1}\n",                                   # the first lost
                 f"{l0}\n0000016 01 02[vm1] y\n03\n",        # text inside a line
                 f"{l0}\n{l1}\n0000016 01 09 03\n",          # two readings disagree
                 f"{l0}\n{l1}\n0000032 04\n",                # more than asked
-                f"{l0}\n0000020 01 02 03\n"):               # a gap
+                f"{l0}\n0000020 01 02 03\n",               # a gap
+                f"{l0}\n{l1}[vm1] y\n"):                   # junk after a whole line
         assert od_bytes(bad, 19) is None, bad
+    assert od_bytes(f"{l0}\n{l1}\n", 18) is None          # more bytes than asked
     for bad in (good[:-1], rec(5, 0x10) + rec(4, 0x10), rec(1, 0x11), rec(1, 0x10, n=4),
                 rec(1, 0x10, cpu=2)):
         try:

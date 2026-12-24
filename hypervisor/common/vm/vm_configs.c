@@ -59,7 +59,12 @@ const struct vm_config vm_configs[NR_VMS] = {
             VM0_CONSOLE, VM_SERVICE_UPCALL },
 #else
     [0] = { .arch.vmid = 1, .entry = BOARD_SVM_ENTRY, .mem_base = BOARD_SVM_MEM_BASE,
+#ifdef CONFIG_SVM_MEM_SIZE
+            /* a bigger VM0 (tests/svm/cases/setway_share.c) */
+            .ram_pa = BOARD_SVM_MEM_BASE, .mem_size = CONFIG_SVM_MEM_SIZE,
+#else
             .ram_pa = BOARD_SVM_MEM_BASE, .mem_size = BOARD_SVM_MEM_SIZE,
+#endif
             .arch.bootinfo_ipa = 0, .vcpu_pcpu = {0, 1}, .nr_vcpus = 2,
 #ifdef CONFIG_SVM_XVM2
             /* each VM owns one virtio-mmio page (s2bounds 3). */

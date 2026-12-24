@@ -1,0 +1,6 @@
+[hv] Hello from EL2
+SWSHARE1: start
+SWSHARE0: vtimer IRQ after the clean
+SWSHARE0: cleans done
+SWSHARE1: longest gap under 60 ms
+SVM HVC: done (x1=0x0)

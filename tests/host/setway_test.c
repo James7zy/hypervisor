@@ -2,7 +2,8 @@
 /*
  * Host test: guest set/way decisions (arch/arm64/vmexit/setway.c). The first
  * set/way op cleans and starts tracking; caches toggling cleans again; caches
- * on stops tracking. Plus the DC and TVM encodings.
+ * on stops tracking. A clean goes on across traps of the same instruction.
+ * Plus the DC and TVM encodings.
  */
 #include <arch/setway.h>
 #include "host_test.h"
@@ -28,6 +29,87 @@ int main(void)
     /* On -> off: clean, keep tracking. */
     TEST_ASSERT(setway_on_sctlr(M | C, M) == SW_FLUSH);
     TEST_ASSERT(setway_on_sctlr(M | C, 0) == SW_FLUSH);
+
+    /* A clean split across traps: the instruction at pc is complete only
+     * when a chunk reaches the end (next == 0). */
+    struct setway_clean c = { 0 };
+    const u64 A = 0x40201000ULL, B = 0x40202000ULL;
+    const u32 dc = SW_FLUSH | SW_TVM_ON;
+
+    TEST_ASSERT(setway_begin(&c, A, dc) == dc);
+    TEST_ASSERT(c.ipa == 0U && c.done == 0U);
+    c.done = 0x200000U;                          /* the first chunk's bytes */
+    TEST_ASSERT(!setway_advance(&c, 0x40400000ULL));
+    TEST_ASSERT(c.ipa == 0x40400000ULL);
+    /* The same instruction trapping again goes on from there, with what
+     * its first trap decided (TVM is not on until it completes). */
+    TEST_ASSERT(setway_begin(&c, A, dc) == dc);
+    TEST_ASSERT(setway_begin(&c, A, 0U) == dc);
+    TEST_ASSERT(c.ipa == 0x40400000ULL && c.done == 0x200000U);
+    /* The last chunk completes it: the next trap at A is a new op. */
+    TEST_ASSERT(setway_advance(&c, 0U));
+    TEST_ASSERT(setway_begin(&c, A, dc) == dc);
+    TEST_ASSERT(c.ipa == 0U && c.done == 0U);
+    /* Another instruction between chunks (an interrupt handler's own
+     * set/way op or cache toggle) starts afresh, and the interrupted one
+     * starts over after it. */
+    TEST_ASSERT(!setway_advance(&c, 0x40400000ULL));
+    TEST_ASSERT(setway_begin(&c, B, SW_FLUSH) == SW_FLUSH);
+    TEST_ASSERT(c.pc == B && c.ipa == 0U);
+    TEST_ASSERT(setway_begin(&c, A, dc) == dc);
+    TEST_ASSERT(c.pc == A && c.ipa == 0U);
+    /* One that needs no clean drops it too, and leaves none under way. */
+    TEST_ASSERT(!setway_advance(&c, 0x40400000ULL));
+    TEST_ASSERT(setway_begin(&c, B, SW_TVM_OFF) == SW_TVM_OFF);
+    TEST_ASSERT(setway_begin(&c, B, SW_FLUSH | SW_TVM_OFF) == (SW_FLUSH | SW_TVM_OFF));
+    TEST_ASSERT(c.ipa == 0U);
+    TEST_ASSERT(setway_begin(&c, A, dc) == dc && c.pc == A && c.ipa == 0U);
+    /* A reset vCPU's (zeroed) has none under way, even for pc 0. */
+    c = (struct setway_clean){ 0 };
+    TEST_ASSERT(setway_begin(&c, 0U, SW_TVM_OFF) == SW_TVM_OFF);
+
+    /* Exits while a clean is unfinished (setway_void): one from the
+     * instruction itself (its next trap, an IRQ while the guest sits on
+     * it, an abort fetching it) keeps the clean and delivery off; one from
+     * anywhere else voids it, and delivery is on again. */
+    const u64 C1 = 0x40300000ULL, C2 = 0x40300400ULL;   /* a guest handler */
+
+    c = (struct setway_clean){ 0 };
+    TEST_ASSERT(!setway_void(&c, A));           /* nothing under way */
+    TEST_ASSERT(setway_begin(&c, A, dc) == dc && !setway_advance(&c, 0x40400000ULL));
+    TEST_ASSERT(!setway_void(&c, A) && !setway_void(&c, A));
+    TEST_ASSERT(setway_begin(&c, A, 0U) == dc && c.ipa == 0x40400000ULL);
+    TEST_ASSERT(!setway_advance(&c, 0x40600000ULL));
+    TEST_ASSERT(setway_void(&c, C1));           /* the guest ran elsewhere */
+    TEST_ASSERT(!setway_void(&c, C2) && !setway_void(&c, A));   /* once */
+    TEST_ASSERT(setway_begin(&c, A, dc) == dc && c.ipa == 0U && c.done == 0U);
+    /* the last chunk: nothing left for an exit to void */
+    TEST_ASSERT(setway_advance(&c, 0U) && !setway_void(&c, C1));
+    /* an op with no clean (TVM only) leaves nothing under way */
+    TEST_ASSERT(setway_begin(&c, B, SW_TVM_OFF) == SW_TVM_OFF && !setway_void(&c, C1));
+
+    /* The guest takes an exception to its own EL1 at A (a Stage-1 abort, a
+     * breakpoint); its handler's first exit voids A's clean. A set/way
+     * clean of the handler's own at B is held at B the same way, and the
+     * return to A voids it in turn; A then starts over. */
+    TEST_ASSERT(setway_begin(&c, A, dc) == dc && !setway_advance(&c, 0x40400000ULL));
+    TEST_ASSERT(setway_void(&c, B));
+    TEST_ASSERT(setway_begin(&c, B, SW_FLUSH) == SW_FLUSH && !setway_advance(&c, 0x40400000ULL));
+    TEST_ASSERT(!setway_void(&c, B) && setway_begin(&c, B, 0U) == SW_FLUSH);
+    TEST_ASSERT(c.ipa == 0x40400000ULL && setway_advance(&c, 0U));
+    TEST_ASSERT(!setway_void(&c, A) && setway_begin(&c, A, dc) == dc && c.ipa == 0U);
+    TEST_ASSERT(!setway_advance(&c, 0x40400000ULL) && setway_void(&c, B));
+    TEST_ASSERT(setway_begin(&c, B, SW_FLUSH) == SW_FLUSH && !setway_advance(&c, 0x40400000ULL));
+    TEST_ASSERT(setway_void(&c, A) && setway_begin(&c, A, dc) == dc && c.ipa == 0U);
+
+    /* CPU_ON, reset, destroy and create zero the cursor (vpsci.c, vm.c),
+     * and the load that follows turns delivery on (vgic_init). */
+    TEST_ASSERT(!setway_advance(&c, 0x40400000ULL));
+    c = (struct setway_clean){ 0 };
+    TEST_ASSERT(!setway_void(&c, C1) && setway_begin(&c, A, dc) == dc && c.ipa == 0U);
+    /* FWB: the first chunk is the last (stage2_clean_ram returns 0) */
+    c = (struct setway_clean){ 0 };
+    TEST_ASSERT(setway_begin(&c, A, dc) == dc && setway_advance(&c, 0U) && c.act == 0U);
 
     /* DC ISW / CSW / CISW; not DC IVAC (CRm 6 Op2 1), CVAC (Op1 3), ZVA. */
     TEST_ASSERT(setway_is_dc(1, 0, 7, 6, 2));
