@@ -26,6 +26,13 @@ struct vm_config_arch {
      * calls reach the firmware through the OP-TEE mediator (optee_med.c),
      * and OP-TEE is told of it at create, reset and destroy. */
     bool      tee_client;
+    /* a static VM's device-model addresses (the DM devices its tree
+     * names): an access no window maps and the hypervisor does not
+     * emulate goes to the Service VM only when wholly inside one, any
+     * other takes an external abort (data_abort_mmio.c). size 0 = unused.
+     * shortcut: two windows, VM1's HSM probe and its virtio-mmio slots on
+     * QEMU virt; grow it when a static VM's tree gives a DM a third range. */
+    struct { uintptr_t base; size_t size; } fwd_win[2];
 };
 
 #endif /* HV_ARCH_VM_CONFIG_H */

@@ -7,9 +7,6 @@
  * as arm64 so the shared board table builds: on SVM `vmid` is the ASID
  * and `bootinfo_ipa` goes to the guest's RSI (the boot
  * parameters page).
- * Note: the arm64 stage2_build host test compiles against this header
- * (Makefile HOST_STAGE2_BUILD_FLAGS puts arch/x86/include on its path);
- * reshaping it means pointing that test at arch/arm64/include.
  */
 #include <types.h>
 

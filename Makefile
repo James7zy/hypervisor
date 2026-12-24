@@ -986,8 +986,8 @@ HOST_STAGE2_BUILD_SRCS := tests/host/stage2_build_test.c \
     hypervisor/arch/arm64/mmu/stage2_build.c hypervisor/arch/arm64/mmu/s2_table.c \
     hypervisor/common/mm/pgpool.c \
     hypervisor/common/vm/vm_configs.c
-HOST_STAGE2_BUILD_FLAGS := -Ihypervisor/arch/x86/include \
-    -Ihypervisor/arch/arm64/board/qemu_virt -Ihypervisor/arch/arm64/mmu \
+HOST_STAGE2_BUILD_FLAGS := -Ihypervisor/arch/arm64/board/qemu_virt \
+    -Ihypervisor/arch/arm64/include -Ihypervisor/arch/arm64/mmu \
     -DCONFIG_NR_CPUS=4 -DCONFIG_DEBUG_UART=1
 
 $(BUILD_DIR)/host/stage2_build_linux_test $(BUILD_DIR)/host/stage2_build_svm_test \
@@ -995,6 +995,9 @@ $(BUILD_DIR)/host/stage2_build_carveout_test: \
     $(HOST_STAGE2_BUILD_SRCS) hypervisor/arch/arm64/mmu/stage2_build.h \
     hypervisor/arch/arm64/mmu/fw_carveout.h \
     hypervisor/include/vm_config.h hypervisor/include/io_req.h hypervisor/arch/arm64/mmu/s2_table.h \
+    hypervisor/arch/arm64/include/arch/vm_config.h hypervisor/arch/arm64/include/arch/vm.h \
+    hypervisor/arch/arm64/include/arch/percpu.h hypervisor/arch/arm64/include/arch/spinlock.h \
+    hypervisor/arch/arm64/include/arch/setway.h hypervisor/arch/arm64/include/arch/vdebug.h \
     hypervisor/arch/arm64/board/qemu_virt/board.h tests/host/host_test.h \
     devicemodel/arch/arm64/guest_layout.h
 	@mkdir -p $(dir $@)
@@ -1007,10 +1010,13 @@ $(BUILD_DIR)/host/stage2_build_carveout_test: \
 $(BUILD_DIR)/host/stage2_build_rk3588_test: $(HOST_STAGE2_BUILD_SRCS) \
     hypervisor/arch/arm64/mmu/stage2_build.h hypervisor/arch/arm64/mmu/fw_carveout.h \
     hypervisor/arch/arm64/irq/gic_v3.h hypervisor/arch/arm64/board/rk3588/board.h \
+    hypervisor/arch/arm64/include/arch/vm_config.h hypervisor/arch/arm64/include/arch/vm.h \
+    hypervisor/arch/arm64/include/arch/percpu.h hypervisor/arch/arm64/include/arch/spinlock.h \
+    hypervisor/arch/arm64/include/arch/setway.h hypervisor/arch/arm64/include/arch/vdebug.h \
     tests/host/host_test.h
 	@mkdir -p $(dir $@)
-	$(HOST_CC) $(HOST_TEST_CFLAGS) -Ihypervisor/arch/x86/include \
-	    -Ihypervisor/arch/arm64/board/rk3588 -Ihypervisor/arch/arm64/mmu \
+	$(HOST_CC) $(HOST_TEST_CFLAGS) -Ihypervisor/arch/arm64/board/rk3588 \
+	    -Ihypervisor/arch/arm64/include -Ihypervisor/arch/arm64/mmu \
 	    -Ihypervisor/arch/arm64/irq -Idevicemodel/arch/arm64 \
 	    -DCONFIG_NR_CPUS=8 -DCONFIG_DEBUG_UART=1 -DCONFIG_GUEST_SVM=1 -DCONFIG_NR_VMS=2 \
 	    -o $@ $(HOST_STAGE2_BUILD_SRCS)
@@ -1024,7 +1030,8 @@ HOST_ABORT_SRCS := tests/host/data_abort_test.c \
 $(BUILD_DIR)/host/data_abort_test: $(HOST_ABORT_SRCS) tests/host/host_test.h \
     hypervisor/arch/arm64/vmexit/data_abort.h hypervisor/arch/arm64/include/arch/vm.h \
     hypervisor/arch/arm64/vmexit/insn_decode.h hypervisor/include/io_req.h \
-    hypervisor/include/vm.h hypervisor/include/vm_config.h
+    hypervisor/include/vm.h hypervisor/include/vm_config.h \
+    hypervisor/arch/arm64/include/arch/vm_config.h
 	@mkdir -p $(dir $@)
 	$(HOST_CC) $(HOST_TEST_CFLAGS) -Itests/host \
 	    -Ihypervisor/arch/arm64/include -Ihypervisor/arch/arm64/vmexit \

@@ -2,6 +2,7 @@
 #include "insn_decode.h"
 #include <mmio.h>
 #include <vm.h>
+#include <vm_config.h>
 #include <io_req.h>
 #include "data_abort.h"
 
@@ -179,6 +180,25 @@ static bool mmio_forward(struct vcpu *v, u64 ipa, u8 size, bool is_write,
     return false;   /* not reached */
 }
 
+/* whether a device model may answer this access: any for a VM one
+ * launched, unless real-time (its DM serves no io_req); for a static VM
+ * only one wholly inside a declared window, nobody else would ever answer. */
+static bool dm_serves(const struct vm *m, u64 ipa, u64 size)
+{
+    const struct vm_config *c = m->config;
+
+    if (c->load_order == VM_LOAD_POST_LAUNCHED)
+        return !c->rt;
+    for (u32 w = 0U; w < sizeof(c->arch.fwd_win) / sizeof(c->arch.fwd_win[0]); w++) {
+        u64 base = c->arch.fwd_win[w].base, len = c->arch.fwd_win[w].size;
+
+        /* no ipa + size: it may wrap at the top of the address space */
+        if (ipa >= base && size <= len && ipa - base <= len - size)
+            return true;
+    }
+    return false;
+}
+
 /*
  * Apply one decoded ISV=0 access. The GPRs hold virtual addresses; the abort
  * carries the faulting VA (FAR) and the faulting IPA (HPFAR+offset). They
@@ -282,12 +302,14 @@ int mmio_handle_data_abort(struct vcpu *v, struct arch_regs *regs,
         acc.data = (srt == 31U) ? 0ULL : width_mask(regs->x[srt], acc.size);
     }
 
-    /* No region at all: forward a user VM's access to the Service VM. A
-     * registered handler that failed still falls through to -1 (fail closed),
-     * so a misbehaving device is never mistaken for "no device". */
+    /* No region at all: forward a user VM's access to the Service VM if a
+     * device model serves it, else fail closed. A registered handler that
+     * failed still falls through to -1 (fail closed), so a misbehaving
+     * device is never mistaken for "no device". */
     if (!mmio_bus_has(v->owner, info.ipa)) {
-        (void)mmio_forward(v, info.ipa, acc.size, acc.is_write,
-                           acc.is_write ? acc.data : 0, (u8)srt, fault->esr);
+        if (dm_serves(v->owner, info.ipa, acc.size))
+            (void)mmio_forward(v, info.ipa, acc.size, acc.is_write,
+                               acc.is_write ? acc.data : 0, (u8)srt, fault->esr);
         return -1;
     }
 

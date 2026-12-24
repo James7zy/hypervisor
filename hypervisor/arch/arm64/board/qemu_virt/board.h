@@ -106,6 +106,14 @@
                  { BOARD_SVM_SMMU_VM0_BAR, 0x100000 } }
 #endif
 
+/* VM1's device-model addresses (arch.fwd_win): the HSM's io_req probe
+ * (HV_HSM_IO_TEST_IPA, 4 bytes, guest/hsm/hsm_uapi.h -- a guest header
+ * the hypervisor does not include) and the two virtio-mmio slots of
+ * guest/arm64/qemu_virt.dts (devicemodel/arch/arm64/guest_layout.h);
+ * stage2_build_test checks both. */
+#define BOARD_VM1_FWD_WIN \
+    .arch.fwd_win = { { 0x09010000UL, 4U }, { 0x0b000000UL, 0x400U } }
+
 /* QEMU virt's 32 virtio-mmio transports (0x200 each, 4 pages). The
  * survivor profile authorizes one page per VM. */
 #define BOARD_VIRTIO_MMIO_BASE 0x0a000000UL

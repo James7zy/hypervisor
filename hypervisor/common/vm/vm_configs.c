@@ -117,6 +117,9 @@ const struct vm_config vm_configs[NR_VMS] = {
 #ifdef BOARD_SVM2_SMMU_PT
             BOARD_SVM2_SMMU_PT,     /* a PCI function behind the SMMU */
 #endif
+#ifdef BOARD_VM1_FWD_WIN
+            BOARD_VM1_FWD_WIN,      /* tests/svm/cases/mmio_fwd.c, bench.c */
+#endif
             VM_VUART_CONFIG },
 #endif
 };
@@ -163,6 +166,9 @@ const struct vm_config vm_configs[NR_VMS] = {
 #endif
 #ifdef CONFIG_TEE_CLIENTS
             .arch.tee_client = true,    /* HV_GUEST=linux_tee_clients */
+#endif
+#ifdef BOARD_VM1_FWD_WIN
+            BOARD_VM1_FWD_WIN,      /* what hyper-dm --vmid 1 serves */
 #endif
             VM_VUART_CONFIG, VM_VWDT_CONFIG },
 #endif

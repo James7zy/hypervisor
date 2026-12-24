@@ -19,8 +19,10 @@ static u64 handler_data = 0xabcdef;
 
 /* the forwarding path needs a vCPU. Host tests construct one
  * instead of relying on current_vcpu(), and supply the blocking primitives. */
-/* the Service VM's upcall line, as the board config gives it. */
-const struct vm_config vm_configs[NR_VMS] = { [0] = { .upcall_irq = 96 } };
+/* the Service VM's upcall line, as the board config gives it; VM1 is
+ * one a device model launched, which serves its whole address space. */
+const struct vm_config vm_configs[NR_VMS] = { [0] = { .upcall_irq = 96 },
+                                             [1] = { .load_order = VM_LOAD_POST_LAUNCHED } };
 static struct vcpu tvcpu;
 static int put_calls;
 static jmp_buf io_blocked;
@@ -929,6 +931,7 @@ int main(void)
     vm[0].id = 0;
     vm[0].config = &vm_configs[0];
     vm[1].id = 1;
+    vm[1].config = &vm_configs[1];
     TEST_ASSERT(mmio_bus_register(&vm[0], 0x1000, 0x1000, spy, NULL) == 0);
     /* 陈旧 HPFAR 指向真实注册的 spy；旧 ISV-only 路径会 dispatch 并改寄存器。 */
     rejected(snapshot(0x0f));
