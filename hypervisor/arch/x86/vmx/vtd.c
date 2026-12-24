@@ -200,7 +200,6 @@ static void inval_iec(void)
 static void fault_drain(struct hv_timer *t)
 {
     static bool ovf_told;
-    static u32 ir_faults;
     u32 fs = rd32(R_FSTS);
 
     for (u32 n = 0U; ((fs & FS_PPF) != 0U) && (n < nfr) && (((fs >> 8) & 0xFFU) < nfr); n++) {
@@ -210,10 +209,12 @@ static void fault_drain(struct hv_timer *t)
         vtd_fault_decode(rd64(r), rd64(r + 8U), &f);
         wr32(r + 12U, 1U << 31);            /* F: write 1 to clear */
         if (f.f && f.intr) {
-            ir_faults++;                    /* throttled as iommu_fault is */
-            if ((ir_faults <= 8U) || ((ir_faults % 1024U) == 0U)) {
-                printk("[hv] VT-d: interrupt blocked: dev 0x%x handle 0x%x reason 0x%x (fault %u)\n",
-                       (unsigned)f.sid, (unsigned)f.index, (unsigned)f.reason, (unsigned)ir_faults);
+            const char *who;
+            u32 k = iommu_fault_count(f.sid, IOMMU_FAULT_OTHER, &who);
+
+            if (k != 0U) {
+                printk("[hv] VT-d: interrupt blocked: dev 0x%x handle 0x%x reason 0x%x (%s, fault %u)\n",
+                       (unsigned)f.sid, (unsigned)f.index, (unsigned)f.reason, who, (unsigned)k);
             }
         } else if (f.f) {
             iommu_fault(f.sid, f.addr, f.write);

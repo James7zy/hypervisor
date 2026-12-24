@@ -149,7 +149,6 @@ static bool cr0_set(u32 v)
 static void evt_drain(struct hv_timer *t)
 {
     static bool ovf_told;
-    static u32 others;                      /* throttled as iommu_fault is */
     u32 prod = rd(R_EVTQ_PROD);
 
     __asm__ volatile("dsb ld" ::: "memory");        /* PROD before the records */
@@ -158,11 +157,16 @@ static void evt_drain(struct hv_timer *t)
         struct smmu_event e;
 
         smmu_event_decode(&evtq[(evt_cons & ((1U << SMMU_EVTQ_LOG2) - 1U)) * 4U], &e);
-        if (smmu_event_is_dma_fault(e.type))
+        if (smmu_event_is_dma_fault(e.type)) {
             iommu_fault(e.sid, e.addr, e.write);
-        else if (++others <= 8U || others % 1024U == 0U)
-            printk("[hv] SMMUv3: event 0x%x StreamID 0x%x addr 0x%lx (event %u)\n",
-                   (unsigned)e.type, (unsigned)e.sid, (unsigned long)e.addr, (unsigned)others);
+        } else {
+            const char *who;
+            u32 n = iommu_fault_count(e.sid, IOMMU_FAULT_OTHER, &who);
+
+            if (n != 0U)
+                printk("[hv] SMMUv3: event 0x%x StreamID 0x%x addr 0x%lx (%s, event %u)\n",
+                       (unsigned)e.type, (unsigned)e.sid, (unsigned long)e.addr, who, (unsigned)n);
+        }
     }
     if ((prod & Q_OVF) != (rd(R_EVTQ_CONS) & Q_OVF) && !ovf_told) {
         printk("[hv] SMMUv3: event queue overflowed; some faults were not reported\n");

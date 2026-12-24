@@ -47,6 +47,16 @@ void iommu_vm_unmap(struct vm *m, u64 gpa, u64 len);
 /* The arch saw a DMA its tables refused. Not from inside an iommu_arch_*
  * hook (they run under the table lock). */
 void iommu_fault(u32 dev, u64 addr, bool write);
+/* One more report of `kind` from requester `dev`: its count if it is to
+ * be printed (iommu.c's throttle, per requester), else 0; *who what the
+ * line names: "VMn" holding it, "released" (it was assigned) or
+ * "unassigned" (never). IOMMU_FAULT_OTHER: an arch's other reports (an
+ * interrupt VT-d blocked, an AMD-Vi or SMMUv3 event that is no DMA fault).
+ * Same rule as iommu_fault. */
+#define IOMMU_FAULT_DMA   0U
+#define IOMMU_FAULT_OTHER 1U
+#define IOMMU_FAULT_KINDS 2U
+u32 iommu_fault_count(u32 dev, u32 kind, const char **who);
 
 /*
  * Arch hooks (ADR-0015 Bridge, no weak defaults; arch-hook-contract.md).

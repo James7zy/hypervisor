@@ -134,7 +134,6 @@ static void inval(u16 dev, bool with_dte, u16 dom)
 static void evt_drain(struct hv_timer *t)
 {
     static bool ovf_told;
-    static u32 others;                      /* throttled as iommu_fault is */
     u32 head = (u32)rd(R_EVTHEAD) % RING, tail = (u32)rd(R_EVTTAIL) % RING;
 
     for (; head != tail; head = (head + 16U) % RING) {
@@ -144,11 +143,16 @@ static void evt_drain(struct hv_timer *t)
         if (e.type == 0U)
             break;                          /* tail moved before the entry landed: next tick */
         evtlog[head / 8U] = evtlog[head / 8U + 1U] = 0;
-        if (e.type == AMDVI_EV_IO_PAGE_FAULT)
+        if (e.type == AMDVI_EV_IO_PAGE_FAULT) {
             iommu_fault(e.devid, e.addr, e.write);
-        else if (++others <= 8U || others % 1024U == 0U)
-            printk("[hv] AMD-Vi: event %u dev 0x%x addr 0x%lx (event %u)\n", (unsigned)e.type,
-                   (unsigned)e.devid, (unsigned long)e.addr, (unsigned)others);
+        } else {
+            const char *who;
+            u32 n = iommu_fault_count(e.devid, IOMMU_FAULT_OTHER, &who);
+
+            if (n != 0U)
+                printk("[hv] AMD-Vi: event %u dev 0x%x addr 0x%lx (%s, event %u)\n", (unsigned)e.type,
+                       (unsigned)e.devid, (unsigned long)e.addr, who, (unsigned)n);
+        }
     }
     wr(R_EVTHEAD, head);
     if ((rd(R_STATUS) & ST_EVT_OVF) != 0U && !ovf_told) {

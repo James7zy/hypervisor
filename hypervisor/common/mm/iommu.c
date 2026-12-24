@@ -15,6 +15,9 @@ static struct {
 } table[IOMMU_DEV_MAX];
 static struct spinlock iommu_lock = SPINLOCK_INIT;
 
+static void fault_owned(u32 dev, u32 vmid);
+static void fault_released(u32 dev);
+
 #define IOMMU_PAGE 0x1000ULL
 
 /* A device of `m` is attached: its domain exists and is kept in step. */
@@ -126,6 +129,7 @@ int iommu_assign_group(struct vm *m, u32 dev, u32 lo, u32 hi)
     table[slot].vm = m;
     table[slot].dev = dev;
     table[slot].attached = true;
+    fault_owned(dev, m->id);
     rc = 0;
 out:
     spin_unlock(&iommu_lock);
@@ -178,6 +182,7 @@ static void release_slot(u32 i)
     struct vm *m = table[i].vm;
 
     table[i].vm = NULL;
+    fault_released(table[i].dev);
     /* A blocked one was detached, and its domain emptied, by block_all. */
     if (table[i].attached) {
         iommu_arch_detach(table[i].dev);
@@ -210,29 +215,138 @@ void iommu_vm_release(struct vm *m)
     spin_unlock(&iommu_lock);
 }
 
-/* A guest that owns a device can make it fault in a loop: printing every
- * fault would hold the console (and print_lock) against every pCPU. The
- * first IOMMU_FAULT_LOUD are printed, then one in 1024 with the total. */
+/*
+ * A guest that owns a device can make it fault in a loop: printing every
+ * fault would hold the console (and print_lock) against every pCPU. So
+ * each requester's reports of a kind print the first IOMMU_FAULT_LOUD,
+ * then one in 1024 with the total, on counts of its own: one VM's device
+ * cannot silence another's. A requester ever assigned has two sets, one
+ * while owned, one after its release (DMA that outlives the quiesce); they
+ * start over only when a different VM takes it. The same VM taking it
+ * again (a reboot, or a re-created DM VM with that id, maybe another
+ * guest) goes on counting, so a reboot loop cannot reopen the flood, but
+ * the next report of each kind after any assignment or release prints:
+ * no guest is silent from its first fault, and a loop adds one line per
+ * kind and turn. Requesters never assigned share one count per kind (any
+ * RID can fault; one entry per RID would be 64 K). A record still queued
+ * when the device changed hands is drained (100 Hz) on the new owner's
+ * count: the RID is right, the owner may be the next one.
+ * ponytail: IOMMU_FAULT_REQS = 2 * IOMMU_DEV_MAX requesters kept; when
+ * full, the one released longest ago is forgotten (its faults then count
+ * as never assigned). Grow it when a board hands many more devices around.
+ */
 #define IOMMU_FAULT_LOUD 8U
+#define IOMMU_FAULT_REQS (2U * IOMMU_DEV_MAX)
+#define OWNED    0U     /* a count set: while owned */
+#define RELEASED 1U     /* after its release */
+
+static struct fault_req {
+    bool used;
+    bool owned;
+    u32 dev;
+    u32 vm;             /* the last owner's id */
+    u64 gone;           /* the release's order: the smallest is forgotten first */
+    u32 n[2][IOMMU_FAULT_KINDS];
+    bool again[2][IOMMU_FAULT_KINDS];   /* entered again: the next report prints */
+} reqs[IOMMU_FAULT_REQS];
+static u32 never[IOMMU_FAULT_KINDS];
+static u64 releases;
+_Static_assert(IOMMU_FAULT_REQS > IOMMU_DEV_MAX, "an owned requester always finds an entry");
+
+static const char *const vm_names[] = { "VM0", "VM1", "VM2", "VM3", "VM4", "VM5", "VM6", "VM7" };
+_Static_assert(NR_VMS <= sizeof(vm_names) / sizeof(vm_names[0]), "a name for each VM");
+
+/* Under iommu_lock. */
+static int req_of(u32 dev)
+{
+    for (u32 i = 0; i < IOMMU_FAULT_REQS; i++) {
+        if (reqs[i].used && (reqs[i].dev == dev)) {
+            return (int)i;
+        }
+    }
+    return -1;
+}
+
+/* Under iommu_lock: `vmid` took `dev`. */
+static void fault_owned(u32 dev, u32 vmid)
+{
+    int r = req_of(dev);
+
+    if (r < 0) {
+        /* a free entry, else the unowned one released longest ago */
+        for (u32 i = 0; i < IOMMU_FAULT_REQS; i++) {
+            if (!reqs[i].used) {
+                r = (int)i;
+                break;
+            }
+            if (!reqs[i].owned && ((r < 0) || (reqs[i].gone < reqs[r].gone))) {
+                r = (int)i;
+            }
+        }
+    }
+    if (r < 0) {
+        return;         /* never: more entries than owned devices */
+    }
+    if (!reqs[r].used || (reqs[r].dev != dev) || (reqs[r].vm != vmid)) {
+        reqs[r] = (struct fault_req){ .used = true, .dev = dev, .vm = vmid };
+    } else {
+        for (u32 k = 0U; k < IOMMU_FAULT_KINDS; k++) {
+            reqs[r].again[OWNED][k] = true;
+        }
+    }
+    reqs[r].owned = true;
+}
+
+/* Under iommu_lock: `dev` given back. */
+static void fault_released(u32 dev)
+{
+    int r = req_of(dev);
+
+    if (r >= 0) {
+        releases++;
+        reqs[r].owned = false;
+        reqs[r].gone = releases;
+        for (u32 k = 0U; k < IOMMU_FAULT_KINDS; k++) {
+            reqs[r].again[RELEASED][k] = true;
+        }
+    }
+}
+
+u32 iommu_fault_count(u32 dev, u32 kind, const char **who)
+{
+    u32 *count = &never[kind];
+    bool *again = NULL;
+    bool loud;
+    u32 n;
+    int r;
+
+    *who = "unassigned";
+    spin_lock(&iommu_lock);
+    r = req_of(dev);
+    if (r >= 0) {
+        u32 set = reqs[r].owned ? OWNED : RELEASED;
+
+        *who = reqs[r].owned ? vm_names[reqs[r].vm] : "released";
+        count = &reqs[r].n[set][kind];
+        again = &reqs[r].again[set][kind];
+    }
+    (*count)++;
+    n = *count;
+    loud = (n <= IOMMU_FAULT_LOUD) || ((n % 1024U) == 0U) || ((again != NULL) && *again);
+    if (again != NULL) {
+        *again = false;
+    }
+    spin_unlock(&iommu_lock);
+    return loud ? n : 0U;
+}
 
 void iommu_fault(u32 dev, u64 addr, bool write)
 {
-    static u32 faults;
-    int owner = -1;
-    u32 n;
+    const char *who;
+    u32 n = iommu_fault_count(dev, IOMMU_FAULT_DMA, &who);
 
-    spin_lock(&iommu_lock);
-    for (u32 i = 0; i < IOMMU_DEV_MAX; i++)
-        if (table[i].vm != NULL && table[i].dev == dev)
-            owner = (int)table[i].vm->id;
-    n = ++faults;
-    spin_unlock(&iommu_lock);
-    if (n > IOMMU_FAULT_LOUD && n % 1024U != 0U)
-        return;
-    if (owner < 0)
-        printk("[hv] IOMMU: DMA blocked: dev 0x%x (unassigned) %s 0x%lx (fault %u)\n",
-               (unsigned)dev, write ? "write" : "read", (unsigned long)addr, (unsigned)n);
-    else
-        printk("[hv] IOMMU: DMA blocked: dev 0x%x (VM%d) %s 0x%lx (fault %u)\n",
-               (unsigned)dev, owner, write ? "write" : "read", (unsigned long)addr, (unsigned)n);
+    if (n != 0U) {
+        printk("[hv] IOMMU: DMA blocked: dev 0x%x (%s) %s 0x%lx (fault %u)\n",
+               (unsigned)dev, who, write ? "write" : "read", (unsigned long)addr, (unsigned)n);
+    }
 }
