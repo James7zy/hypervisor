@@ -58,7 +58,7 @@ Data Abort 返回非 0 时故意 fall through 到诊断与停车路径。这里�
 | PSCI VERSION / FEATURES | 由 `vpsci.c` 返回版本或支持状态 |
 | PSCI CPU_ON（32/64 位） | 解析 VM 内 affinity、准备目标 vCPU，调用 `cpu_arch_power_on`，有界等待 online |
 | PSCI CPU_OFF / SYSTEM_OFF / SYSTEM_RESET | 设置所属 VM 的 `off`、kick 其余在线 pCPU 并停车 |
-| `HC_GUEST_DONE` | 打印测试结果，`hv_restore()` 返回本核最近的 `vcpu_arch_run` 调用点 |
+| `HC_GUEST_DONE` | 打印测试结果，`hv_restore()` 返回本核最近的 `vcpu_arch_run` 调用点。2026-12-24 补：这一行每 VM 只打前 8 次，之后每 1024 次一次，行尾带 ` vm=N`（[报告](../../reports/2026-12-24-arm-guest-log-throttle.md)） |
 | 其它 HVC | 返回 `SMCCC_NOT_SUPPORTED` |
 
 `CPU_OFF` 停整个 VM 是**仍未修复的缺陷**；`SYSTEM_RESET` 当前不会真正重启。
@@ -81,8 +81,8 @@ CPU-interface 寄存器，因此 `handle_sysreg_trap()` 处理：
 - `ICC_RPR_EL1`：`vgic_running_prio()` 从 live `ICH_AP0Rn/AP1Rn_EL2` 中最低的置位位算出组优先级（位 n 对应优先级 `n << (8 - PREbits)`），没有 active 时读 0xFF。
 
 这里操作 guest 的**虚拟**接口，不能把 guest 写转发到 EL2 的物理 `ICC_*` 接口。
-未识别的 sysreg 会打印诊断并继续（未处理读返回初始值 0），不走未知 EC 的 fail-stop。
-处理结束后 `regs->elr_el2 += 4`，避免重复执行同一条 MSR/MRS。
+未识别的 sysreg 会打印诊断并继续（未处理读返回初始值 0），不走未知 EC 的 fail-stop。2026-12-24 补：这行诊断每 VM 每类只打前 8 次，之后每 1024 次一次（[报告](../../reports/2026-12-24-arm-guest-log-throttle.md)）。
+处理结束后 ~~`regs->elr_el2 += 4`~~，避免重复执行同一条 MSR/MRS。2026-12-24 补：跳过用 `guest_skip_insn(regs, esr)`，按 ESR 的 IL 前进 2 或 4 字节（[AArch32 EL0 报告](../../reports/2026-12-24-arm-aarch32-el0-exits.md)）；没清完的 set/way 不跳过，回到同一条指令（[set/way 分段报告](../../reports/2026-12-24-arm-setway-preempt.md)）。
 
 ## 5. Data Abort：替 guest 完成一次 MMIO
 

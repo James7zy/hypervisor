@@ -28,7 +28,7 @@ guest 不用改。用 set/way 关 cache 的 guest（u-boot、UEFI、部分 RTOS�
 
 ## 怎么排查
 
-- guest 写 MMU 寄存器后行为异常：看日志有没有 `EC=0x18 unhandled sysreg ... wr`——TVM 打开时，不在表里的寄存器写会被丢弃。
+- guest 写 MMU 寄存器后行为异常：看日志有没有 `EC=0x18 unhandled sysreg ... wr`——TVM 打开时，不在表里的寄存器写会被丢弃。2026-12-24 补：这行每 VM 只打前 8 次，之后每 1024 次一次，所以行数不等于发生的次数（[报告](../reports/2026-12-24-arm-guest-log-throttle.md)）。
   新核上出现时，把该寄存器加进 `setway.h` 的表（或在 ID 过滤里隐藏对应特性）。2026-12-24 补：头文件已移到 `hypervisor/arch/arm64/include/arch/setway.h`。
 - clean 打印 `no RAM window`：本 pCPU 的 EL2 RAM 窗口被占用（正常路径不会发生）。
 - 别的 VM 卡顿：clean 只在每个 2 MB 窗口内持锁；~~陷入的 vCPU 自己的 pCPU 会在 clean 期间不调度（256 MB 在 TCG 上约 1 s）~~。2026-12-24 补：每次陷入最多清 2 MB，两段之间照常调度；一次清理在计数和 trace 里是每 2 MB 一次系统寄存器退出（[set/way 分段报告](../reports/2026-12-24-arm-setway-preempt.md)）。
