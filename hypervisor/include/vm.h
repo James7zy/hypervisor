@@ -65,6 +65,13 @@ _Static_assert(__builtin_offsetof(struct vcpu, stats) % 4 == 0,
 
 struct vm_config;
 
+/* the lines a guest can make EL2 print at will (vm_log_ok); a register
+ * it is given an UNDEF for has its own, apart from read-as-zero probes */
+enum vm_log_kind {
+    VM_LOG_HVC, VM_LOG_SMC, VM_LOG_PSCI, VM_LOG_SYSREG, VM_LOG_UNDEF, VM_LOG_IDREG,
+    VM_LOG_DONE, VM_LOG_KINDS
+};
+
 struct vm {
     struct vcpu            vcpu[VCPUS_PER_VM];
     u32                    id;        /* index into vm[]; keys the per-VM
@@ -102,6 +109,7 @@ struct vm {
      * guest (vm_create), whose first faults print. */
     u32                    fault_reports;
     u32                    fault_parks;
+    u32                    log_count[VM_LOG_KINDS];   /* the same, for vm_log_ok */
     /* this VM's MMIO trap-and-emulate bus; its port I/O
      * bus, the same region table keyed by port (x86 only fills it). */
     struct mmio_bus        mmio;
@@ -117,6 +125,23 @@ _Static_assert(_Alignof(struct vm) >= 8 &&
                "pause atomics must be naturally aligned");
 
 extern struct vm vm[NR_VMS];
+
+/* Whether a line its count throttles prints, one more on the count: the
+ * first 8, then one in 1024 (a count wrapping to 0 too), so one line a
+ * guest repeats cannot bury EL2's other lines. Log hygiene only: the
+ * guest's own vUART can fill the console just as well. */
+static inline bool log_count_prints(u32 *count)
+{
+    u32 n = __atomic_add_fetch(count, 1U, __ATOMIC_RELAXED);
+
+    return (n <= 8U) || ((n % 1024U) == 0U);
+}
+
+/* the same, on VM `m`'s count of `kind`: no other VM or kind is silenced */
+static inline bool vm_log_ok(struct vm *m, enum vm_log_kind kind)
+{
+    return log_count_prints(&m->log_count[kind]);
+}
 
 void vm_init(void);
 void vm_run(void);

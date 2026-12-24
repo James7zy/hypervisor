@@ -298,7 +298,9 @@ void psci_handle(struct arch_regs *regs)
         regs->x[0] = PSCI_RET_NOT_SUPPORTED;
         break;
     default:
-        printk("[hv] PSCI: unknown fn=0x%x\n", (unsigned)fn);
+        if (vm_log_ok(current_vcpu()->owner, VM_LOG_PSCI))
+            printk("[hv] PSCI: unknown fn=0x%x vm=%u\n", (unsigned)fn,
+                   (unsigned)current_vcpu()->owner->id);
         regs->x[0] = PSCI_RET_NOT_SUPPORTED;
         break;
     }

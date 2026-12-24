@@ -108,6 +108,8 @@ int vm_create(struct vm *m, const struct vm_config *cfg)
     if (rc == VM_LC_OK) {               /* vm_restart's create keeps them */
         __atomic_store_n(&m->fault_reports, 0U, __ATOMIC_RELAXED);
         __atomic_store_n(&m->fault_parks, 0U, __ATOMIC_RELAXED);
+        for (u32 k = 0U; k < VM_LOG_KINDS; k++)
+            __atomic_store_n(&m->log_count[k], 0U, __ATOMIC_RELAXED);
     }
     vm_lc_unlock(m);
     return rc;

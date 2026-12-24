@@ -118,9 +118,13 @@ static void handle_hvc(struct arch_regs *regs)
         u32 nr = func_id & ~HVC_VENDOR_MASK;
 
         if (nr == HC_GUEST_DONE) {
-            /* the trapped wfi count shows the idle passthrough. */
-            printk("[hv] SVM HVC: done (x1=0x%lx) wfi exits %u\n", regs->x[1],
-                   (unsigned)current_vcpu()->stats.exits[VCPU_EXIT_WFX]);
+            struct vcpu *v = current_vcpu();
+
+            /* the trapped wfi count shows the idle passthrough. Any guest
+             * may call it again: the vCPU is entered again past the HVC. */
+            if (vm_log_ok(v->owner, VM_LOG_DONE))
+                printk("[hv] SVM HVC: done (x1=0x%lx) wfi exits %u vm=%u\n", regs->x[1],
+                       (unsigned)v->stats.exits[VCPU_EXIT_WFX], (unsigned)v->owner->id);
             hv_restore();   /* no return */
         }
 
@@ -133,7 +137,9 @@ static void handle_hvc(struct arch_regs *regs)
         return;
     }
 
-    printk("[hv] HVC: unknown func_id=0x%x\n", (unsigned)func_id);
+    if (vm_log_ok(current_vcpu()->owner, VM_LOG_HVC))
+        printk("[hv] HVC: unknown func_id=0x%x vm=%u\n", (unsigned)func_id,
+               (unsigned)current_vcpu()->owner->id);
     regs->x[0] = SMCCC_NOT_SUPPORTED;
     /* ELR_EL2 already points past the HVC instruction */
 }
@@ -307,8 +313,9 @@ static void handle_smc(struct arch_regs *regs, u64 esr)
         }
         return;
     default:
-        printk("[hv] SMC func_id=0x%x denied, returning NOT_SUPPORTED\n",
-               (unsigned)(u32)regs->x[0]);
+        if (vm_log_ok(m, VM_LOG_SMC))
+            printk("[hv] SMC func_id=0x%x denied, returning NOT_SUPPORTED vm=%u\n",
+                   (unsigned)(u32)regs->x[0], (unsigned)m->id);
         regs->x[0] = SMCCC_NOT_SUPPORTED;
     }
 }
@@ -480,8 +487,9 @@ static void handle_sysreg_trap(struct arch_regs *regs, u64 esr)
      */
     if (op0 == 3U && crn == 0U && op1 == 0U) {
         if (wr) {
-            printk("[hv] TID3: write to ID reg C0_C%u_%u dropped\n",
-                   (unsigned)crm, (unsigned)op2);
+            if (vm_log_ok(current_vcpu()->owner, VM_LOG_IDREG))
+                printk("[hv] TID3: write to ID reg C0_C%u_%u dropped vm=%u\n",
+                       (unsigned)crm, (unsigned)op2, (unsigned)current_vcpu()->owner->id);
         } else {
             u64 v = 0;
             /*
@@ -546,8 +554,9 @@ static void handle_sysreg_trap(struct arch_regs *regs, u64 esr)
             default:
                 /* Unknown ID-group read: read-as-zero and say so -- matches
                  * hardware without the feature, and keeps the gap visible. */
-                printk("[hv] TID3: unknown ID reg C0_C%u_%u read as 0\n",
-                       (unsigned)crm, (unsigned)op2);
+                if (vm_log_ok(current_vcpu()->owner, VM_LOG_IDREG))
+                    printk("[hv] TID3: unknown ID reg C0_C%u_%u read as 0 vm=%u\n",
+                           (unsigned)crm, (unsigned)op2, (unsigned)current_vcpu()->owner->id);
                 break;
             }
             /* Features EL2 does not switch read as absent (ID filter table;
@@ -632,10 +641,11 @@ static void handle_sysreg_trap(struct arch_regs *regs, u64 esr)
                          (crm >= 3U) && (crm <= 5U);
         const bool razwi = ((op0 == 2U) && (op1 != 1U)) || gic || ras;
 
-        printk("[hv] EC=0x18 unhandled sysreg cpu%u S%u_%u_C%u_C%u_%u %s%s\n",
-               (unsigned)current_vcpu_id(), (unsigned)op0, (unsigned)op1,
-               (unsigned)crn, (unsigned)crm, (unsigned)op2, wr ? "wr" : "rd",
-               razwi ? "" : " -> UNDEF");
+        if (vm_log_ok(current_vcpu()->owner, razwi ? VM_LOG_SYSREG : VM_LOG_UNDEF))
+            printk("[hv] EC=0x18 unhandled sysreg cpu%u S%u_%u_C%u_C%u_%u %s%s vm=%u\n",
+                   (unsigned)current_vcpu_id(), (unsigned)op0, (unsigned)op1,
+                   (unsigned)crn, (unsigned)crm, (unsigned)op2, wr ? "wr" : "rd",
+                   razwi ? "" : " -> UNDEF", (unsigned)current_vcpu()->owner->id);
         if (!razwi) {
             inject_undef(regs, esr);
             return;

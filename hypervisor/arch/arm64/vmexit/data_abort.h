@@ -56,9 +56,7 @@ void data_abort_report(const struct abort_snapshot *fault);
  * others on fault_parks, so neither kind can silence the other. */
 static inline bool abort_report_prints(struct vm *m, bool guest_sea)
 {
-    u32 n = __atomic_add_fetch(guest_sea ? &m->fault_reports : &m->fault_parks, 1U, __ATOMIC_RELAXED);
-
-    return (n <= 8U) || ((n % 1024U) == 0U);
+    return log_count_prints(guest_sea ? &m->fault_reports : &m->fault_parks);
 }
 
 #endif /* HV_ARM64_DATA_ABORT_H */
