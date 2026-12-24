@@ -202,6 +202,14 @@ bool pci_pt_upstream_ok(const struct pci_pdev *p);
  * switch's downstream port's), its own function: the VM needs no bridge to
  * find it. Its DMA and MSIs keep the host BDF. */
 u16  pci_pt_vbdf(const struct pci_pdev *p);
+/* Where a VM whose functions are held[0..n) (a NULL .p: a free entry)
+ * sees `p`: pci_pt_vbdf, but a VF at function 0 -- Linux looks at no other
+ * function of a slot without it -- of that slot or of the next one no
+ * held function and no reserved one (bit i: slot i) takes, wrapping at
+ * 32; -1 if none is free. A VF has no INTx, so its slot names nothing
+ * else. The caller's rules for any other function stay its own. */
+struct pci_vdev;
+int  pci_pt_vbdf_free(const struct pci_vdev *held, u32 n, const struct pci_pdev *p, u32 reserved);
 /* The requester IDs [*lo, *hi] that can reach `p`'s BARs past the IOMMU
  * (iommu_assign_group): `p` alone on the root bus or where every switch
  * downstream port under its Root Port has ACS on (pci_pdev.acs); else the

@@ -400,7 +400,7 @@ static void test_memseg(void)
 static void test_pt_intx(void)
 {
     struct vmctx ctx = { .fd = 3, .vmid = 2, .launched = 1, .ram_size = 0x4000,
-                         .ram_gpa = 0x40000000ULL, .pt_dev = 0x10 };
+                         .ram_gpa = 0x40000000ULL, .pt_dev = { 0x10 } };
     uint32_t h = 0, v = 0;
 
     TEST_ASSERT(guest_pt_intx(0x10, &h, &v) == 0 && h == 37U && v == 37U);
@@ -417,7 +417,7 @@ static void test_pt_intx(void)
     /* behind a root port: the hypervisor's line, asked by the BDF */
     intr_rc = 0;
     intr_calls = 0;
-    ctx.pt_dev = 0x300;
+    ctx.pt_dev[0] = 0x300;
     TEST_ASSERT(launch_create(&ctx) == 0 && intr_calls == 1 && last_intr.phys == 0x300 &&
                 last_intr.virq == 0 && last_intr.flags == (HV_HSM_PTDEV_LEVEL | HV_HSM_PTDEV_PCI));
     TEST_ASSERT(launch_stop(&ctx, 0, 0) == 0);
@@ -429,7 +429,7 @@ static void test_pt_intx(void)
     TEST_ASSERT(launch_stop(&ctx, 0, 0) == 0);
     intr_rc = 0;
     intr_calls = 0;
-    ctx.pt_dev = 0x09030000ULL;
+    ctx.pt_dev[0] = 0x09030000ULL;
     TEST_ASSERT(launch_create(&ctx) == 0 && intr_calls == 0);
     TEST_ASSERT(launch_stop(&ctx, 0, 0) == 0);
 }

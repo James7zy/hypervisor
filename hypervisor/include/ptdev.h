@@ -41,7 +41,7 @@ void ptdev_eoi(struct vm *m, u32 virt);
 /*
  * ADR-0044: the MSI half. A binding ties vector `idx` (0 for MSI)
  * of passed-through function `bdf` of `m` -- the BDF its guest sees,
- * pci_vdev's vbdf (pci_pt_vbdf on x86) -- to the message its guest wrote,
+ * pci_vdev's vbdf -- to the message its guest wrote,
  * through slot k, which is also the arch's physical handle (x86 host
  * vector X86_VEC_MSI + k, VT-d IRTE 24 + k, arm64 LPI 8192 + k: no
  * allocator of its own). Same lock as the INTx half; ptdev_release_vm and

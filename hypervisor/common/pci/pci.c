@@ -675,6 +675,23 @@ u16 pci_pt_vbdf(const struct pci_pdev *p)
     return (u16)(b == NULL ? p->bdf & 0xFFU : (b->bdf & 0xF8U) | (p->bdf & 7U));
 }
 
+int pci_pt_vbdf_free(const struct pci_vdev *held, u32 n, const struct pci_pdev *p, u32 reserved)
+{
+    u32 v = pci_pt_vbdf(p), slot = v >> 3;
+
+    if (p->vf == 0U)
+        return (int)v;
+    for (u32 tries = 0; tries < 32U; tries++, slot = (slot + 1U) & 31U) {
+        bool used = ((reserved >> slot) & 1U) != 0U;
+
+        for (u32 i = 0; i < n && !used; i++)
+            used = held[i].p != NULL && (u32)(held[i].vbdf >> 3) == slot;
+        if (!used)
+            return (int)(slot << 3);
+    }
+    return -1;
+}
+
 void pci_pt_group(const struct pci_pdev *p, u32 *lo, u32 *hi)
 {
     const struct pci_pdev *r = root_port_of(p);

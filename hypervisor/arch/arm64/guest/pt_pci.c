@@ -175,7 +175,8 @@ static const struct pci_pdev *pdev_of(u32 bdf)
  * The SMMU and the physical ITS keep the host BDF.
  * A lent VF is seen at function 0 -- Linux looks at no other function
  * of a slot without it -- of that slot, or of the next one `m` has free,
- * wrapping at 32 (PT_MAX functions leave one free): a VF has no INTx, so
+ * wrapping at 32 (pci_pt_vbdf_free, no slot reserved: PT_MAX functions
+ * leave one free): a VF has no INTx, so
  * its slot names nothing else, and two VFs of one slot both fit. A
  * function assigned later that would be seen where a VF is, is refused
  * (take); one at another function of its slot is not seen.
@@ -186,22 +187,8 @@ static const struct pci_pdev *pdev_of(u32 bdf)
  */
 static u16 guest_bdf(const struct vm *m, const struct pci_pdev *p)
 {
-    u32 v = pci_pt_vbdf(p);
-
-    if (p->vf != 0U) {
-        u32 slot = v >> 3, i = 0;
-
-        while (i < PT_MAX) {
-            if (vdevs[m->id][i].p != NULL && (vdevs[m->id][i].vbdf >> 3) == slot) {
-                slot = (slot + 1U) & 31U;
-                i = 0;
-            } else {
-                i++;
-            }
-        }
-        v = slot << 3;
-    }
-    return (u16)v;
+    /* no slot reserved: never -1 (PT_MAX < 32) */
+    return (u16)pci_pt_vbdf_free(vdevs[m->id], PT_MAX, p, 0U);
 }
 
 /* `p` (pt_check passed) into slot k of `m`: DMA isolation first

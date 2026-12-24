@@ -81,7 +81,7 @@ static int usage(void)
                     "                [--vblk DISK] [--vnet TAP[,vhost]] [--vsock CID] [--vrnd] [--vusb] [--vusb-tablet EVDEV] [--vusb-pt USBFS|PORT]... [--vinput EVDEV[,SERIAL]]\n"
                     "                [--ivshmem NAME[,SIZE]] [--vi2c BUS:ADDR[:ADDR...]]\n"
                     "                [--vgpio CHIP:LINE[,LINE...]]" VIRTIO_INTX_USAGE
-                    " [--cpu_affinity PCPU,PCPU... [--tee] [--rtvm [--pmu] [--pt DEV]]]\n");
+                    " [--cpu_affinity PCPU,PCPU... [--tee] [--rtvm [--pmu] [--pt DEV [--pt DEV]]]]\n");
     return 2;
 }
 
@@ -125,9 +125,13 @@ int main(int argc, char **argv)
             hold = 1;   /* gate hook: take one request, never answer */
         else if (strcmp(argv[i], "--launch-test") == 0 && !launch)
             launch = 1; /* ADR-0038: launch the VM on our RAM, twice */
-        else if (i + 1 < argc && strcmp(argv[i], "--pt") == 0 && ctx.pt_dev == 0 &&
-                 (ctx.pt_dev = strtoull(argv[i + 1], &end, 0)) != 0 && *end == '\0')
-            i++;        /* a device the launch test's VM reads; a real-time VM's */
+        else if (i + 1 < argc && strcmp(argv[i], "--pt") == 0) {
+            /* a device the launch test's VM reads; a real-time VM's two */
+            if ((rc = launch_pt_add(&ctx, argv[++i])) == -EEXIST)
+                fprintf(stderr, "dm: --pt %s: that device is given already\n", argv[i]);
+            if (rc != 0)
+                return usage();
+        }
         else if (i + 1 < argc && strcmp(argv[i], "--kernel") == 0 && !kernel)
             kernel = argv[++i];     /* an arm64 Image or x86 bzImage */
         else if (i + 1 < argc && strcmp(argv[i], "--ramdisk") == 0 && !ramdisk)
@@ -176,7 +180,8 @@ int main(int argc, char **argv)
                             vnet != NULL || vsock != NULL || vrnd || vusb || ivshmem != NULL || vinput != NULL ||
                             vi2c != NULL || vgpio != NULL || affinity != NULL)) ||
         (kernel != NULL && (launch || test_dev || hold)) ||
-        (ctx.pt_dev != 0 && !launch && !(kernel != NULL && rtvm)) ||
+        (ctx.pt_dev[0] != 0 && !launch && !(kernel != NULL && rtvm)) ||
+        (ctx.pt_dev[1] != 0 && !(kernel != NULL && rtvm)) ||
         (rtvm && affinity == NULL) || (pmu && !rtvm) || (tee && affinity == NULL))
         return usage();
 #ifndef GUEST_VIRTIO_BASE
@@ -190,8 +195,8 @@ int main(int argc, char **argv)
     /* a real-time VM gets nothing this process emulates (ACRN's
      * RTVM: passthrough and the hypervisor's own devices) -- a device of
      * ours puts us on its run-time path, and a stalled DM would stall it.
-     * --pt is the one device it takes; the hypervisor answers for
-     * the function (its configuration space at its host BDF: x86 ports,
+     * --pt is the device it takes (two at most); the hypervisor answers for
+     * each function (its configuration space at its host BDF: x86 ports,
      * arm64 a trapped ECAM the tree describes), so it outlives us.
      * shortcut: only a real-time VM we boot takes --pt -- our PCI bus would
      * have to keep the function's slot free for any other (on arm64 the

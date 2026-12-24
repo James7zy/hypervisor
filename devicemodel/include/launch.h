@@ -26,7 +26,7 @@ size_t launch_stub(uint32_t out[LAUNCH_STUB_WORDS], uint64_t addr, uint64_t magi
  * stub at the kernel entry and our device tree at the DTB address
  * (guest_layout.h), start it, wait (5 s at most) for the magic at the last
  * 8 bytes and check the word before it is the FDT magic (and print the
- * word ctx->pt_dev answered), then pause, wait for quiescence and destroy. 0 when all of it worked; one line per step
+ * word ctx->pt_dev[0] answered), then pause, wait for quiescence and destroy. 0 when all of it worked; one line per step
  * on stdout. */
 int launch_test(struct vmctx *ctx);
 
@@ -79,6 +79,9 @@ int guest_load(struct vmctx *ctx, const char *kernel, const char *ramdisk,
 int launch_addr_ok(const struct vmctx *ctx, uint64_t gpa, size_t len);
 double launch_now(void);
 int launch_create(struct vmctx *ctx);
+/* --pt DEV: one more device for launch_create; -EINVAL not a number or
+ * 0, -EEXIST given already, -E2BIG DM_PT_MAX given. */
+int launch_pt_add(struct vmctx *ctx, const char *dev);
 int launch_stop(struct vmctx *ctx, int ran, int rc);
 int launch_load_file(struct vmctx *ctx, const char *path, uint64_t gpa, uint64_t max,
                      size_t *len);

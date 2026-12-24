@@ -13,6 +13,10 @@
 #include "hsm_uapi.h"
 #include "irq.h"
 
+/* --pt devices one VM takes: the hypervisor's limit (x86 X86_PT_MAX,
+ * arm64 PT_MAX) */
+#define DM_PT_MAX 2U
+
 struct vmctx {
     int fd;              /* /dev/acrn_hsm */
     unsigned int vmid;   /* the VM whose io_reqs this DM serves */
@@ -24,7 +28,9 @@ struct vmctx {
     int launched;
     struct dm_irq_table irqs;   /* lines the DM's devices hold */
     unsigned int abi_minor;     /* the HSM's (vm_open): below 3, 32-byte io_reqs */
-    uint64_t pt_dev;            /* a device launch_create assigns; 0 none */
+    /* the devices launch_create assigns (launch_pt_add), the first
+     * first; 0 none */
+    uint64_t pt_dev[DM_PT_MAX];
     /* --cpu_affinity / --rtvm for a VM this DM launches (NULL:
      * where the hypervisor's configuration puts it). A real-time
      * VM has no device of ours, not even the RTC or the PCI bus. */

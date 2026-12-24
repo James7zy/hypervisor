@@ -140,12 +140,12 @@ int main(void)
     TEST_ASSERT(strncmp(cl, "quiet tsc_early_khz=", 20) == 0);
     /* with a passed-through function, PCI0 and the PCI line. */
     memset((uint8_t *)ctx.ram + X86_BOOT_ACPI_GPA, 0, 0x20000);
-    ctx.pt_dev = 0x30;
+    ctx.pt_dev[0] = 0x30;
     TEST_ASSERT(load(NULL, NULL, &klen, &rlen, &span) == 0);
     TEST_ASSERT(memmem((uint8_t *)ctx.ram + X86_BOOT_ACPI_GPA, 0x20000, "PCI0", 4) != NULL);
     TEST_ASSERT(memmem((uint8_t *)ctx.ram + X86_BOOT_ACPI_GPA, 0x20000, "RTC_", 4) == NULL);
     TEST_ASSERT(strcmp(cl, X86_BOOT_PCI_CMDLINE " tsc_early_khz=2504341 hv.vm=2") == 0);
-    ctx.pt_dev = 0;
+    ctx.pt_dev[0] = 0;
     ctx.rtvm = 0;
     /* pt INTx: 0:6.0's INTA is host GSI 22 (q35), its guest's 18 (_PRT);
      * 0:4.0's the static profile's 20 / 16; none past slot 24 or bus 0. */

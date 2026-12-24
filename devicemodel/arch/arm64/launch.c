@@ -133,7 +133,7 @@ int launch_test(struct vmctx *ctx)
     uint32_t code[LAUNCH_STUB_WORDS];
     uint64_t entry = GUEST_KERNEL_IPA;
     uint64_t report = ctx->ram_gpa + ctx->ram_size - 16;   /* FDT word, then magic */
-    size_t n = launch_stub(code, report, MAGIC, ctx->pt_dev);
+    size_t n = launch_stub(code, report, MAGIC, ctx->pt_dev[0]);
     struct guest_dt dt = { .ram_size = ctx->ram_size,
                            .nr_vcpus = ctx->nr_vcpus != 0U ? ctx->nr_vcpus : GUEST_NR_VCPUS };
     unsigned id = ctx->vmid;
@@ -171,12 +171,12 @@ int launch_test(struct vmctx *ctx)
             if (memcmp(word, dtb, 4) == 0) {
                 printf("dm: vm%u found our %zu-byte device tree at x0 = 0x%llx\n", id,
                        dtb_len, (unsigned long long)GUEST_DTB_IPA);
-                if (ctx->pt_dev != 0) {
+                if (ctx->pt_dev[0] != 0) {
                     uint32_t id0;
 
                     memcpy(&id0, word + 4, 4);
                     printf("dm: vm%u read 0x%x from its device at 0x%llx\n", id, id0,
-                           (unsigned long long)ctx->pt_dev + 0xFE0U);
+                           (unsigned long long)ctx->pt_dev[0] + 0xFE0U);
                 }
             } else {
                 printf("dm: vm%u x0 does not point at our device tree\n", id);
@@ -244,7 +244,8 @@ int guest_load(struct vmctx *ctx, const char *kernel, const char *ramdisk,
                            .bootargs = bootargs, .virtio_slots = ctx->irqs.used,
                            .rtvm = ctx->rtvm, .pmu = ctx->pmu, .tee = ctx->tee,
                            /* up to 0xFFFF a BDF (the hypervisor's rule) */
-                           .pt_pci = ctx->pt_dev != 0 && ctx->pt_dev <= 0xFFFFU };
+                           .pt_pci = (ctx->pt_dev[0] != 0 && ctx->pt_dev[0] <= 0xFFFFU) ||
+                                     (ctx->pt_dev[1] != 0 && ctx->pt_dev[1] <= 0xFFFFU) };
     unsigned id = ctx->vmid;
     int rc;
 

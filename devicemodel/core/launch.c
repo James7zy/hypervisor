@@ -5,6 +5,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/eventfd.h>
 #include <sys/stat.h>
@@ -30,12 +31,76 @@ double launch_now(void)
     return (double)t.tv_sec + (double)t.tv_nsec / 1e9;
 }
 
+int launch_pt_add(struct vmctx *ctx, const char *dev)
+{
+    char *end;
+    uint64_t d = strtoull(dev, &end, 0);
+    unsigned n = 0;
+
+    if (d == 0 || *end != '\0')
+        return -EINVAL;
+    for (; n < DM_PT_MAX && ctx->pt_dev[n] != 0; n++)
+        if (ctx->pt_dev[n] == d)
+            return -EEXIST;
+    if (n == DM_PT_MAX)
+        return -E2BIG;
+    ctx->pt_dev[n] = d;
+    return 0;
+}
+
+/* Assign ctx->pt_dev[k] and bind its INTx, before START: destroy hands
+ * the device back and unbinds the line. 0, or what the HSM refused. */
+static int pt_attach(struct vmctx *ctx, unsigned k)
+{
+    unsigned id = ctx->vmid;
+    unsigned long long dev = ctx->pt_dev[k];
+    uint32_t host = 0, virq = 0, h = 0, v = 0;
+    int rc;
+
+    if ((rc = vm_assign_device(ctx, dev)) != 0) {
+        printf("dm: vm%u device 0x%llx: %s\n", id, dev, strerror(-rc));
+        return rc;
+    }
+    printf("dm: vm%u device 0x%llx assigned\n", id, dev);
+    /* A PCI function's INTx (an arm64 platform device's lines are the
+     * caller's). */
+    if (dev > 0xFFFFU)
+        return 0;
+    rc = guest_pt_intx(dev, &host, &virq);
+    if (rc == -ENOENT) {    /* behind a root port: the hypervisor knows its line */
+        rc = vm_set_ptdev_intr(ctx, (uint32_t)dev, 0, HV_HSM_PTDEV_LEVEL | HV_HSM_PTDEV_PCI);
+        /* refused (an older hypervisor, the line another's): INTx
+         * stays off in the device, MSI works as before */
+        if (rc == 0)
+            printf("dm: vm%u device 0x%llx INTx: the hypervisor's line, bound\n", id, dev);
+        else if (rc == -ENODEV)
+            printf("dm: vm%u device 0x%llx INTx: none, MSI only\n", id, dev);
+        else
+            printf("dm: vm%u device 0x%llx INTx: refused (%s), MSI only\n", id, dev,
+                   strerror(-rc));
+        return 0;
+    }
+    /* a level line two bus-0 slots share (slot % 4) is bound once; the
+     * same host line to another guest line is refused below */
+    for (unsigned i = 0; rc == 0 && i < k; i++)
+        if (ctx->pt_dev[i] <= 0xFFFFU && guest_pt_intx(ctx->pt_dev[i], &h, &v) == 0 &&
+            h == host && v == virq) {
+            printf("dm: vm%u device 0x%llx INTx %u -> line %u: shared with 0x%llx\n", id, dev,
+                   host, virq, (unsigned long long)ctx->pt_dev[i]);
+            return 0;
+        }
+    if (rc == 0)
+        rc = vm_set_ptdev_intr(ctx, host, virq, HV_HSM_PTDEV_LEVEL);
+    printf("dm: vm%u device 0x%llx INTx %u -> line %u: %s\n", id, dev, host, virq,
+           rc == 0 ? "bound" : strerror(-rc));
+    return rc;
+}
+
 /* Create the VM and give it ctx->ram_size bytes at ctx->ram_gpa. */
 int launch_create(struct vmctx *ctx)
 {
     unsigned id = ctx->vmid;
     unsigned long long s = 0;
-    uint32_t host = 0, virq = 0;
     int rc;
 
     if ((rc = vm_create(ctx)) != 0) {
@@ -65,40 +130,10 @@ int launch_create(struct vmctx *ctx)
     if (ctx->cpu_affinity != NULL)
         printf("dm: vm%u affinity %s%s\n", id, ctx->cpu_affinity,
                HV_HSM_VM_QUERY_RT(s) ? ", real-time" : "");
-    /* before START; destroy hands it back. */
-    if (ctx->pt_dev != 0 && (rc = vm_assign_device(ctx, ctx->pt_dev)) != 0) {
-        printf("dm: vm%u device 0x%llx: %s\n", id, (unsigned long long)ctx->pt_dev,
-               strerror(-rc));
-        return launch_stop(ctx, 0, rc);
-    }
-    if (ctx->pt_dev != 0)
-        printf("dm: vm%u device 0x%llx assigned\n", id, (unsigned long long)ctx->pt_dev);
-    /* A PCI function's INTx (an arm64 platform device's lines are the
-     * caller's), bound before START; destroy unbinds it. */
-    if (ctx->pt_dev != 0 && ctx->pt_dev <= 0xFFFFU) {
-        rc = guest_pt_intx(ctx->pt_dev, &host, &virq);
-        if (rc == -ENOENT) {    /* behind a root port: the hypervisor knows its line */
-            rc = vm_set_ptdev_intr(ctx, (uint32_t)ctx->pt_dev, 0,
-                                   HV_HSM_PTDEV_LEVEL | HV_HSM_PTDEV_PCI);
-            /* refused (an older hypervisor, the line another's): INTx
-             * stays off in the device, MSI works as before */
-            if (rc == 0)
-                printf("dm: vm%u device 0x%llx INTx: the hypervisor's line, bound\n", id,
-                       (unsigned long long)ctx->pt_dev);
-            else if (rc == -ENODEV)
-                printf("dm: vm%u device 0x%llx INTx: none, MSI only\n", id, (unsigned long long)ctx->pt_dev);
-            else
-                printf("dm: vm%u device 0x%llx INTx: refused (%s), MSI only\n", id,
-                       (unsigned long long)ctx->pt_dev, strerror(-rc));
-            return 0;
-        }
-        if (rc == 0)
-            rc = vm_set_ptdev_intr(ctx, host, virq, HV_HSM_PTDEV_LEVEL);
-        printf("dm: vm%u device 0x%llx INTx %u -> line %u: %s\n", id,
-               (unsigned long long)ctx->pt_dev, host, virq, rc == 0 ? "bound" : strerror(-rc));
-        if (rc != 0)
+    /* one refused: the destroy gives back every one assigned so far */
+    for (unsigned k = 0; k < DM_PT_MAX && ctx->pt_dev[k] != 0; k++)
+        if ((rc = pt_attach(ctx, k)) != 0)
             return launch_stop(ctx, 0, rc);
-    }
     return 0;
 }
 

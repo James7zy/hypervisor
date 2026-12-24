@@ -138,17 +138,20 @@ static u32 cf8[NR_VMS];
 static u16 msi_host[X86_MSI_VECS];
 
 /* where `m` sees `p` (pci_pt_vbdf), or -1: another of its functions, in
- * any slot but k, is seen there, or m's watchdog's slot. A lent VF is seen
- * at function 0 of that slot, as on arm64: Linux looks at no other function
- * of a slot without it (and a VF has no INTx to name its slot).
- * shortcut: a second VF there is refused, not moved to a free slot as
- * arm64's guest_bdf does; do that when a VM is given two VFs of one PF. */
+ * any slot but k, is seen there, or m's watchdog's slot. A lent VF goes to
+ * a slot `m` has free, as on arm64 (pci_pt_vbdf_free), past the ones
+ * cfg_port answers first: 0, a DM-launched VM's host bridge, and the
+ * watchdog's. */
 static int vbdf_free(const struct vm *m, u32 k, const struct pci_pdev *p)
 {
-    u16 v = (u16)(pci_pt_vbdf(p) & (p->vf != 0U ? ~7U : ~0U));
+    bool wdt = m->config->vwdt_base != 0U;
+    int v = pci_pt_vbdf_free(vdevs[m->id], X86_PT_MAX, p,
+                             1U | (wdt ? 1U << X86_BOOT_WDT_SLOT : 0U));
 
+    if (p->vf != 0U)
+        return v;
     /* the watchdog's slot (cfg_port answers it first): not seen there */
-    if (m->config->vwdt_base != 0U && (v >> 3) == X86_BOOT_WDT_SLOT)
+    if (wdt && (v >> 3) == X86_BOOT_WDT_SLOT)
         return -1;
     for (u32 i = 0; i < X86_PT_MAX; i++)
         if (i != k && vdevs[m->id][i].p != NULL && vdevs[m->id][i].vbdf == v)
@@ -194,8 +197,8 @@ static void quiet(const struct vm *m, struct pci_vdev *d)
 /* vm.h: a host function that no static table names, to a VM
  * that sees configuration space, behind the IOMMU -- the steps
  * x86_vm_pt_assign takes for a static one, in a free slot. A
- * DM-launched VM too. Its function sits on the VM's bus 0 (pci_pt_vbdf),
- * BARs GPA = HPA, and cfg_port answers for it ahead of the DM, so it keeps
+ * DM-launched VM too. Its function sits on the VM's bus 0 (vbdf_free: a
+ * VF in a slot the VM has free), BARs GPA = HPA, and cfg_port answers for it ahead of the DM, so it keeps
  * working when the DM is gone (a real-time VM is never forwarded at all);
  * the DM keeps that slot free. Its domain stays empty (iommu.c).
  * A VF is lent out of its PF's VM (pci_vf_lend) while it is on, as on
