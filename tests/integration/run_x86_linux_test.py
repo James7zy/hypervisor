@@ -16,7 +16,7 @@ from unittest import mock
 
 sys.dont_write_bytecode = True          # no __pycache__ in the tree from this import
 from run_linux_xvm_test import (ABI, INPUT_SYSFS, MOCK, PROC_STATE, ROOT, SCHED_PICKS,  # noqa: E402
-                                SCHED_PREEMPTED, XFERS, IDLE_WFX_MAX, Qemu, hex_records, idle_wfx,
+                                SCHED_PREEMPTED, XFERS, IDLE_WFX_MAX, Qemu, od_read, idle_wfx,
                                 pnmi_backtrace, sched_picks, trace_format)
 
 # Images staged by QEMU's loader at each VM's ram_pa + the builder's GPAs
@@ -1116,8 +1116,9 @@ def run(log, vmx=False, off=()):
         for c in range(PCPUS):
             f = f"/tmp/trace/acrn_trace_{c}"
             size = int(cmd(q, f"busybox wc -c < {f}").split()[-1])
-            head = trace_format.parse(hex_records(cmd(q, f"busybox od -An -tx1 -v -N 2048 {f}")), c)
-            tail = trace_format.parse(hex_records(cmd(q, f"busybox tail -c 2048 {f} | busybox od -An -tx1 -v")), c)
+            n = min(size, 2048)
+            head = trace_format.parse(od_read(q, f"busybox od -Ad -tx1 -v -N 2048 {f}", n), c)
+            tail = trace_format.parse(od_read(q, f"busybox tail -c 2048 {f} | busybox od -Ad -tx1 -v", n), c)
             assert size % 32 == 0 and len(head) == len(tail) == 64 and \
                 (size < 4096 or head[-1][0] <= tail[0][0]), (c, size)
             # od -tx8: two lines per record, (tsc, header) then (e, f).

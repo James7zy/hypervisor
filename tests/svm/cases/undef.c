@@ -40,6 +40,14 @@
  * 12. an A32 MRC of DBGDRAR (MDSCR_EL1.TDCC clear, so MDCR_EL2.TDRA traps
  *     it, EC 0x05): EL2 emulates no AArch32 register, so the program takes
  *     an Undefined Instruction exception at EL1.
+ *
+ * Back at EL1, an emulated access carries its own width, on the vUART's
+ * IBRD (EL2 keeps all 32 bits a store gives it):
+ * 13. with 0x8180 in it, LDRB/LDRH read 0x80/0x8180 and LDRSB/LDRSH sign-
+ *     extend into a W or an X register;
+ * 14. with 0x80000001 in it, LDRSW sign-extends into an X register;
+ * 15. STRB/STRH of an X register (also as a writeback form, ISV clear)
+ *     store only the access's bytes.
  */
 #include "../svm_lib.h"
 
@@ -124,7 +132,9 @@ __asm__(
 extern char ud_vectors[], a32_mrc_ne[], a32_ldm[], a32_mrc[], t32_ldr16[], t32_it[];
 void a32_run(const void *pc, unsigned long spsr, volatile unsigned int *r);
 
-#define UARTFR    0x09000018UL     /* the vUART's flag register */
+#define VUART     0x09000000UL     /* the vUART (svm_lib.c's UART_BASE) */
+#define UARTFR    (VUART + 0x18UL) /* its flag register */
+#define UARTIBRD  (VUART + 0x24UL) /* a register that keeps what is stored */
 #define A32_USR   0x1D0UL          /* AArch32 User, A/I/F masked */
 #define T32_USR   0x1F0UL
 #define PSR_N     (1UL << 31)
@@ -240,5 +250,39 @@ void SVM_ENTRY _start(void)
     check(a32_hits == 5UL && a32_esr == (1UL << 25) && a32_elr == (unsigned long)a32_mrc &&
           a32_spsr == A32_USR && r[1] == 0x55U,
           "A32: a trapped MRC: UNDEF at EL1, EC 0, IL set, ELR_EL1 at it, SPSR_EL1 AArch32 User\n");
+
+    /* 13. narrow loads */
+    unsigned long v[6], ibrd = UARTIBRD, x1 = 0xAAAABBBBCCCC1234UL;
+
+    for (int i = 0; i < 6; i++)
+        v[i] = 0x5555UL;
+    __asm__ volatile("str   %w1, [%0]" :: "r"(ibrd), "r"(0x8180UL) : "memory");
+    __asm__ volatile("ldrb  %w0, [%1]" : "+r"(v[0]) : "r"(ibrd) : "memory");
+    __asm__ volatile("ldrh  %w0, [%1]" : "+r"(v[1]) : "r"(ibrd) : "memory");
+    __asm__ volatile("ldrsb %w0, [%1]" : "+r"(v[2]) : "r"(ibrd) : "memory");
+    __asm__ volatile("ldrsb %x0, [%1]" : "+r"(v[3]) : "r"(ibrd) : "memory");
+    __asm__ volatile("ldrsh %w0, [%1]" : "+r"(v[4]) : "r"(ibrd) : "memory");
+    __asm__ volatile("ldrsh %x0, [%1]" : "+r"(v[5]) : "r"(ibrd) : "memory");
+    check(v[0] == 0x80UL && v[1] == 0x8180UL, "WIDTH: LDRB/LDRH read the access's bytes\n");
+    check(v[2] == 0xFFFFFF80UL && v[3] == 0xFFFFFFFFFFFFFF80UL,
+          "WIDTH: LDRSB sign-extends into W and X\n");
+    check(v[4] == 0xFFFF8180UL && v[5] == 0xFFFFFFFFFFFF8180UL,
+          "WIDTH: LDRSH sign-extends into W and X\n");
+
+    /* 14. LDRSW */
+    v[0] = 0x5555UL;
+    __asm__ volatile("str   %w1, [%0]" :: "r"(ibrd), "r"(0x80000001UL) : "memory");
+    __asm__ volatile("ldrsw %x0, [%1]" : "+r"(v[0]) : "r"(ibrd) : "memory");
+    check(v[0] == 0xFFFFFFFF80000001UL, "WIDTH: LDRSW sign-extends into X\n");
+
+    /* 15. narrow stores, read back whole */
+    __asm__ volatile("strb  %w1, [%0]" :: "r"(ibrd), "r"(x1) : "memory");
+    __asm__ volatile("ldr   %w0, [%1]" : "=r"(v[0]) : "r"(ibrd) : "memory");
+    __asm__ volatile("strh  %w1, [%0]" :: "r"(ibrd), "r"(x1) : "memory");
+    __asm__ volatile("ldr   %w0, [%1]" : "=r"(v[1]) : "r"(ibrd) : "memory");
+    __asm__ volatile("strb  %w1, [%0], #0" : "+r"(ibrd) : "r"(x1 + 1UL) : "memory");
+    __asm__ volatile("ldr   %w0, [%1]" : "=r"(v[2]) : "r"(ibrd) : "memory");
+    check(v[0] == 0x34UL && v[1] == 0x1234UL, "WIDTH: STRB/STRH store the access's bytes\n");
+    check(v[2] == 0x35UL, "WIDTH: a writeback STRB (ISV clear) stores one byte\n");
     svm_done(0);
 }

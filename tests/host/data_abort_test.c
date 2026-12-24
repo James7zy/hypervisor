@@ -197,8 +197,8 @@ struct icase {
 
 static const struct icase icases[] = {
     { "isv0_post_store", INSN_STR_W0_X1_POST4, true, 0x1080, 0x1080, 0x1080, 1, 0, 0,
-      0x12345678, 0, 0, 1, 0x1080, 0, 4, 0x12345678, 0,
-      0x12345678, 0, 0x1084, true, false },
+      0xaaaabbbb12345678ULL, 0, 0, 1, 0x1080, 0, 4, 0x12345678, 0,
+      0xaaaabbbb12345678ULL, 0, 0x1084, true, false },
     { "isv0_pre_load", INSN_LDR_X4_X2_PRE8, false, 0x1008, 0x1008, 0x1000, 2, 4, 0,
       0, 0, 0x1122334455667788ULL, 1, 0x1008, 0, 8, 0, 0,
       0x1122334455667788ULL, 0, 0x1008, true, false },
@@ -230,14 +230,14 @@ static const struct icase icases[] = {
       0, 0, 0x8003, 1, 0x1080, 0, 2, 0, 0,
       0xffff8003, 0, 0x1082, true, false },
     { "isv0_strb", INSN_STRB_W0_X1_POST1, true, 0x1080, 0x1080, 0x1080, 1, 0, 0,
-      0x1234, 0, 0, 1, 0x1080, 0, 1, 0x1234, 0,
+      0x1234, 0, 0, 1, 0x1080, 0, 1, 0x34, 0,
       0x1234, 0, 0x1081, true, false },
     { "isv0_ldrb", INSN_LDRB_W5_X2_POST1, false, 0x1080, 0x1080, 0x1080, 2, 5, 0,
       0, 0, 0x1ff, 1, 0x1080, 0, 1, 0, 0,
       0xff, 0, 0x1081, true, false },
     { "isv0_strh", INSN_STRH_W0_X1_POST2, true, 0x1080, 0x1080, 0x1080, 1, 0, 0,
-      0x1234, 0, 0, 1, 0x1080, 0, 2, 0x1234, 0,
-      0x1234, 0, 0x1082, true, false },
+      0x5a5a1234, 0, 0, 1, 0x1080, 0, 2, 0x1234, 0,
+      0x5a5a1234, 0, 0x1082, true, false },
     { "isv0_ldrh", INSN_LDRH_W5_X2_POST2, false, 0x1080, 0x1080, 0x1080, 2, 5, 0,
       0, 0, 0x1ffff, 1, 0x1080, 0, 2, 0, 0,
       0xffff, 0, 0x1082, true, false },
@@ -535,6 +535,153 @@ static void test_forwarding(void)
     TEST_ASSERT(tvcpu.state == VCPU_BLOCKED_IO && tvcpu.io_wait.active);
     TEST_ASSERT(tvcpu.arch.io_esr == t16.esr);
     io_req_release(&page->slot[0]);
+}
+
+/* An access carries its own width, as KVM's kvm_handle_mmio_return and
+ * vcpu_data_guest_to_host do it: a load cuts the device's (or the DM's)
+ * value to the access, sign-extends it for LDRS* (ESR SSE) and keeps 32
+ * bits for a W register (SF clear); a store gives the device and the DM
+ * only the access's bytes of its register. One rule on the three load
+ * paths -- ISV=1 at a device, ISV=0 decoded, a forwarded load's completion
+ * -- and on the store paths. */
+struct wcase {
+    u8 sas;             /* ESR SAS: 1 << sas bytes */
+    bool sse, sf;
+    u64 raw, want;      /* the device's value, the register's */
+    u32 isv0;           /* the same load as a writeback form, into x4 from [x2] */
+};
+
+static const struct wcase wcases[] = {
+    { 0, false, false, 0xffffffffffffff80ULL, 0x80, 0x38401444U },            /* ldrb  w4 */
+    { 0, true,  false, 0xffffffffffffff80ULL, 0xffffff80ULL, 0x38c01444U },   /* ldrsb w4 */
+    { 0, true,  true,  0xffffffffffffff80ULL, 0xffffffffffffff80ULL, 0x38801444U }, /* ldrsb x4 */
+    { 0, true,  true,  0xab7fULL, 0x7fULL, 0x38801444U },
+    { 1, false, false, 0x12348180ULL, 0x8180ULL, 0x78402444U },               /* ldrh  w4 */
+    { 1, true,  false, 0x12348180ULL, 0xffff8180ULL, 0x78c02444U },           /* ldrsh w4 */
+    { 1, true,  true,  0x12348180ULL, 0xffffffffffff8180ULL, 0x78802444U },   /* ldrsh x4 */
+    { 2, false, false, 0xdeadbeef80000001ULL, 0x80000001ULL, 0xb8404444U },   /* ldr   w4 */
+    { 2, true,  true,  0xdeadbeef80000001ULL, 0xffffffff80000001ULL, 0xb8804444U }, /* ldrsw x4 */
+    { 3, false, true,  0x8000000000000001ULL, 0x8000000000000001ULL, 0xf8408444U }, /* ldr x4 */
+};
+
+/* an ISV=1 data abort on IPA 0x1080 (VM0's spy) or 0x09010000 (nothing:
+ * forwarded) */
+static struct abort_snapshot isv1_fault(u8 sas, bool sse, bool sf, u8 srt, bool wr, bool fwd)
+{
+    struct abort_snapshot f = snapshot(7);
+
+    f.esr = (0x24ULL << 26) | ESR_EL2_IL | (1ULL << 24) | ((u64)sas << 22) |
+            ((u64)sse << 21) | ((u64)srt << 16) | ((u64)sf << 15) | ((u64)wr << 6) | 7U;
+    if (fwd) {
+        f.hpfar = 0x90100ULL;
+        f.far = 0x09010000ULL;
+    }
+    return f;
+}
+
+/* VM1's forwarded access: blocked with its request published, the frame
+ * the completion will see in tvcpu.regs. */
+static struct acrn_io_request *forward(struct arch_regs *regs, const struct abort_snapshot *f)
+{
+    struct io_req_page *page = io_req_page_get(1);
+
+    io_req_page_init(page);
+    tvcpu = (struct vcpu){ .owner = &vm[1], .state = VCPU_RUNNING };
+    if (!setjmp(io_blocked)) {
+        (void)mmio_handle_data_abort(&tvcpu, regs, f);
+        TEST_ASSERT(0);   /* hv_restore must not return */
+    }
+    tvcpu.regs = *regs;
+    TEST_ASSERT(tvcpu.state == VCPU_BLOCKED_IO && tvcpu.io_wait.active);
+    return &page->slot[0];
+}
+
+static void test_access_width(void)
+{
+    for (u32 i = 0; i < sizeof(wcases) / sizeof(wcases[0]); i++) {
+        const struct wcase *c = &wcases[i];
+        struct abort_snapshot f = isv1_fault(c->sas, c->sse, c->sf, 4, false, false);
+        struct arch_regs regs = { .x = { [4] = 0x5555 }, .elr_el2 = f.elr, .spsr_el2 = 0x3c5ULL };
+
+        /* ISV=1, at a device */
+        handler_data = c->raw;
+        calls = 0;
+        TEST_ASSERT(call_abort(&regs, &f) == 0 && calls == 1);
+        TEST_ASSERT(captured.size == (1U << c->sas) && regs.x[4] == c->want);
+
+        /* ISV=0, decoded */
+        f = insn_snapshot(7, false, 0x1080, 0x1080);
+        regs = (struct arch_regs){ .x = { [2] = 0x1080, [4] = 0x5555 }, .elr_el2 = f.elr,
+                                   .spsr_el2 = 0x3c5ULL };
+        fetched_insn = c->isv0;
+        fetch_ok = true;
+        TEST_ASSERT(call_abort(&regs, &f) == 0);
+        TEST_ASSERT(captured.size == (1U << c->sas) && regs.x[4] == c->want);
+
+        /* forwarded: the DM's answer through the completion */
+        f = isv1_fault(c->sas, c->sse, c->sf, 4, false, true);
+        regs = (struct arch_regs){ .x = { [4] = 0x5555 }, .elr_el2 = f.elr, .spsr_el2 = 0x3c5ULL };
+        struct acrn_io_request *slot = forward(&regs, &f);
+
+        TEST_ASSERT(slot->reqs.mmio.size == (1U << c->sas));
+        vcpu_arch_io_complete(&tvcpu, c->raw);
+        TEST_ASSERT(tvcpu.regs.x[4] == c->want && tvcpu.regs.elr_el2 == f.elr + 4);
+        TEST_ASSERT(!tvcpu.io_wait.active);
+        io_req_release(slot);
+    }
+
+    /* stores: the access's bytes of x1, at a device, decoded and forwarded */
+    static const u32 stores[4] = { 0x38000401U, 0x78000401U, 0xb8000401U, 0xf8000401U };
+    const u64 x1 = 0xaaaabbbbccccddeeULL;
+
+    for (u8 sas = 0; sas < 4; sas++) {
+        u64 want = sas == 3U ? x1 : x1 & ((1ULL << (8U << sas)) - 1U);
+        struct abort_snapshot f = isv1_fault(sas, false, false, 1, true, false);
+        struct arch_regs regs = { .x = { [0] = 0x1080, [1] = x1 }, .elr_el2 = f.elr,
+                                  .spsr_el2 = 0x3c5ULL };
+
+        TEST_ASSERT(call_abort(&regs, &f) == 0);
+        TEST_ASSERT(captured.is_write && captured.data == want && regs.x[1] == x1);
+
+        f = insn_snapshot(7, true, 0x1080, 0x1080);   /* strb/strh/str w1/str x1, [x0], #0 */
+        fetched_insn = stores[sas];
+        fetch_ok = true;
+        TEST_ASSERT(call_abort(&regs, &f) == 0);
+        TEST_ASSERT(captured.is_write && captured.size == (1U << sas) && captured.data == want);
+
+        f = isv1_fault(sas, false, false, 1, true, true);
+        regs = (struct arch_regs){ .x = { [1] = x1 }, .elr_el2 = f.elr, .spsr_el2 = 0x3c5ULL };
+        struct acrn_io_request *slot = forward(&regs, &f);
+
+        TEST_ASSERT(slot->reqs.mmio.direction == ACRN_IOREQ_DIR_WRITE &&
+                    slot->reqs.mmio.value == want);
+        vcpu_arch_io_complete(&tvcpu, 0x1234);        /* a write's answer is not a value */
+        TEST_ASSERT(tvcpu.regs.x[1] == x1 && tvcpu.regs.elr_el2 == f.elr + 4);
+        io_req_release(slot);
+    }
+
+    /* the completion steps as the access was: a 16-bit T32 ldrh in an ITE
+     * EQ block (IL clear): 2 bytes, ITSTATE 0x0C -> 0x18, SF clear */
+    struct abort_snapshot f = isv1_fault(1, false, false, 4, false, true);
+    f.esr &= ~ESR_EL2_IL;
+    struct arch_regs regs = { .elr_el2 = f.elr, .spsr_el2 = 0x1F0ULL | (0x03ULL << 10) };
+    struct acrn_io_request *slot = forward(&regs, &f);
+
+    vcpu_arch_io_complete(&tvcpu, 0xffff8180ULL);
+    TEST_ASSERT(tvcpu.regs.x[4] == 0x8180ULL && tvcpu.regs.elr_el2 == f.elr + 2);
+    TEST_ASSERT(tvcpu.regs.spsr_el2 == (0x1F0ULL | (0x06ULL << 10)) && !tvcpu.io_wait.active);
+    /* answered twice (a stale DONE): the second changes nothing */
+    vcpu_arch_io_complete(&tvcpu, 0x1ULL);
+    TEST_ASSERT(tvcpu.regs.x[4] == 0x8180ULL && tvcpu.regs.elr_el2 == f.elr + 2);
+    io_req_release(slot);
+
+    /* a load into XZR (SRT 31) writes no register: x[31] would be SP_EL1 */
+    f = isv1_fault(3, false, true, 31, false, true);
+    regs = (struct arch_regs){ .sp_el1 = 0x5000, .elr_el2 = f.elr, .spsr_el2 = 0x3c5ULL };
+    slot = forward(&regs, &f);
+    vcpu_arch_io_complete(&tvcpu, 0x1234ULL);
+    TEST_ASSERT(tvcpu.regs.sp_el1 == 0x5000 && tvcpu.regs.elr_el2 == f.elr + 4);
+    io_req_release(slot);
 }
 
 /* An exception into the guest's EL1 (guest_exc_vector / guest_exc_pstate,
@@ -876,7 +1023,8 @@ int main(void)
                 TEST_ASSERT(calls == 1 && captured.size == (1U << size));
                 TEST_ASSERT(captured.is_write == (bool)wr);
                 TEST_ASSERT(captured.data == (wr && !zero ? 4U : 0U));
-                TEST_ASSERT(regs.x[3] == (!wr && !zero ? 0xabcdefU : 4U));
+                TEST_ASSERT(regs.x[3] == (!wr && !zero ? 0xabcdefU & ((2ULL << (8U * (1U << size) - 1U)) - 1U)
+                                                     : 4U));
                 TEST_ASSERT(regs.elr_el2 == fault.elr + 4);
                 struct arch_regs before = regs;
                 handler_result = -1;
@@ -893,6 +1041,7 @@ int main(void)
     test_isv0_rejects();
     test_isv0_partial_pair();
     test_forwarding();
+    test_access_width();
 
     printf("data_abort_test: %d assertions, %d failures\n", tests_run, tests_failed);
     return tests_failed != 0;

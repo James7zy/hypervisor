@@ -8,5 +8,9 @@ SECTIONS {
         *(.text*)
     }
     .data : { *(.data*) }
-    .bss  : { *(.bss*)  }
+    .bss  : { *(.bss*) *(COMMON) }
+    /* a loaded byte past .bss, so objcopy -O binary fills .bss with zeros
+     * in the .bin: nothing else clears it, and U-Boot loads into DRAM that
+     * is not zero. Every address before it stays as without it. */
+    .bss_fill : { BYTE(0) }
 }

@@ -8,6 +8,13 @@
  * "hcall" and "ioreq" cases. The read returns a magic the service writes;
  * the write carries a magic the service verifies.
  *
+ * Then each access carries its own width: VM1 loads byte, halfword and word
+ * forms (LDRB/LDRSB/LDRH/LDRSH/LDR/LDRSW into W and X) and the service
+ * answers every one with the same 64-bit value, which VM1 must see cut to
+ * the access and sign- or zero-extended into its register; VM1's STRB,
+ * STRH and STR W of one X register reach the service with only the
+ * access's bytes.
+ *
  * Run: make test-qemu-mmio-fwd   (included in the `test` aggregate)
  */
 #include "../svm_lib.h"
@@ -19,6 +26,17 @@
 #define FWD_IPA   0x09010000UL
 #define FWD_READ  0xCAFEF00DUL
 #define FWD_WRITE 0xA5A5C3C3UL
+#define FWD_WIDE  0xDEADBEEF80008180UL   /* the answer to every narrow load */
+#define FWD_SRC   0xAAAABBBBCCCCDD5AUL   /* the register every narrow store stores */
+
+/* requests 2.. in order: the narrow loads, then the narrow stores */
+static const struct { u32 dir; u64 size; } fwd_req[] = {
+    { ACRN_IOREQ_DIR_READ, 1 }, { ACRN_IOREQ_DIR_READ, 1 }, { ACRN_IOREQ_DIR_READ, 1 },
+    { ACRN_IOREQ_DIR_READ, 2 }, { ACRN_IOREQ_DIR_READ, 2 },
+    { ACRN_IOREQ_DIR_READ, 4 }, { ACRN_IOREQ_DIR_READ, 4 },
+    { ACRN_IOREQ_DIR_WRITE, 1 }, { ACRN_IOREQ_DIR_WRITE, 2 }, { ACRN_IOREQ_DIR_WRITE, 4 },
+};
+#define FWD_NREQ (2 + (int)(sizeof(fwd_req) / sizeof(fwd_req[0])))
 
 static int fails;
 
@@ -150,7 +168,7 @@ static void service_loop(unsigned long self)
     mark(self);
     svm_puts("handler start\n");
 
-    while (handled < 2 && now() - start < budget) {
+    while (handled < FWD_NREQ && now() - start < budget) {
         if (load_acquire(&slot->processed) != ACRN_IOREQ_STATE_PENDING)
             continue;
 
@@ -164,11 +182,27 @@ static void service_loop(unsigned long self)
             slot->reqs.mmio.value = FWD_READ;
             mark(self);
             svm_puts("read req\n");
-        } else {
+        } else if (handled == 1) {
             expect(dir == ACRN_IOREQ_DIR_WRITE && addr == FWD_IPA && size == 4 &&
                    slot->reqs.mmio.value == FWD_WRITE, "req1");
             mark(self);
             svm_puts("write req\n");
+        } else {
+            int i = handled - 2;
+
+            expect(dir == fwd_req[i].dir && addr == FWD_IPA && size == fwd_req[i].size,
+                   "narrow req");
+            if (dir == ACRN_IOREQ_DIR_READ) {
+                slot->reqs.mmio.value = FWD_WIDE;
+            } else {
+                u64 want = FWD_SRC & ((1UL << (8U * size)) - 1UL);
+
+                expect(slot->reqs.mmio.value == want, "narrow store value");
+                if (handled == FWD_NREQ - 1 && fails == 0) {
+                    mark(self);
+                    svm_puts("narrow stores ok\n");
+                }
+            }
         }
         store_release(&slot->processed, ACRN_IOREQ_STATE_COMPLETE);
 
@@ -186,8 +220,8 @@ static void service_loop(unsigned long self)
     }
 
     mark(self);
-    if (handled == 2) {
-        svm_puts("handled 2\n");
+    if (handled == FWD_NREQ) {
+        svm_puts("handled all\n");
         svm_done((unsigned long)(fails ? 1 : 0));
     }
     svm_puts("timeout\n");
@@ -209,6 +243,30 @@ static void guest_loop(unsigned long self)
     expect(v == (u32)FWD_READ, "read value");
 
     *p = (u32)FWD_WRITE;   /* blocks until the service completes the write */
+
+    /* each blocks until the service answers it with FWD_WIDE */
+    unsigned long v8 = 0x5555UL, v8s = 0x5555UL, v8sx = 0x5555UL, v16 = 0x5555UL,
+                  v16sx = 0x5555UL, v32 = 0x5555UL, v32sx = 0x5555UL;
+
+    __asm__ volatile("ldrb  %w0, [%1]" : "+r"(v8)    : "r"(p) : "memory");
+    __asm__ volatile("ldrsb %w0, [%1]" : "+r"(v8s)   : "r"(p) : "memory");
+    __asm__ volatile("ldrsb %x0, [%1]" : "+r"(v8sx)  : "r"(p) : "memory");
+    __asm__ volatile("ldrh  %w0, [%1]" : "+r"(v16)   : "r"(p) : "memory");
+    __asm__ volatile("ldrsh %x0, [%1]" : "+r"(v16sx) : "r"(p) : "memory");
+    __asm__ volatile("ldr   %w0, [%1]" : "+r"(v32)   : "r"(p) : "memory");
+    __asm__ volatile("ldrsw %x0, [%1]" : "+r"(v32sx) : "r"(p) : "memory");
+    expect(v8 == 0x80UL && v8s == 0xFFFFFF80UL && v8sx == 0xFFFFFFFFFFFFFF80UL,
+           "byte loads");
+    expect(v16 == 0x8180UL && v16sx == 0xFFFFFFFFFFFF8180UL, "halfword loads");
+    expect(v32 == 0x80008180UL && v32sx == 0xFFFFFFFF80008180UL, "word loads");
+    if (fails == 0) {
+        mark(self);
+        svm_puts("narrow loads ok\n");
+    }
+
+    __asm__ volatile("strb %w0, [%1]" :: "r"(FWD_SRC), "r"(p) : "memory");
+    __asm__ volatile("strh %w0, [%1]" :: "r"(FWD_SRC), "r"(p) : "memory");
+    __asm__ volatile("str  %w0, [%1]" :: "r"(FWD_SRC), "r"(p) : "memory");
 
     /* Let the service finish its "handled 2" line: both vCPUs share the
      * console byte by byte and the wake races that printk. */

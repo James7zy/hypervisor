@@ -71,9 +71,38 @@ def timer_counts(text):
     raise AssertionError(f"missing two-CPU arch_timer row: {text!r}")
 
 
-def hex_records(text):
-    # od -An -tx1 output; a hypervisor printk may land between its lines.
-    return bytes.fromhex(" ".join(l for l in text.splitlines() if not l.startswith("[hv]")))
+def od_bytes(text, n):
+    """`od -Ad -tx1 -v` output as its n bytes, or None if they did not all
+    come through. The console carries other sources' lines too ([hv],
+    [vmN], a background DM): only whole od lines count. A line the
+    hypervisor cut for one of its own is written again after it (print.c):
+    one offset seen twice must agree, the longer kept. Any byte lost, or a
+    line broken by text inside it, leaves a gap: None."""
+    rows = {}
+    for line in text.splitlines():
+        m = re.fullmatch(r"\s*(\d+)((?: [0-9a-f]{2})+)\s*", line)
+        if not m:
+            continue
+        off, b = int(m.group(1)), bytes.fromhex(m.group(2))
+        old = rows.setdefault(off, b)
+        if not (old.startswith(b) or b.startswith(old)):
+            return None
+        rows[off] = max(old, b, key=len)
+    data = b""
+    while len(data) in rows:
+        data += rows.pop(len(data))
+    return data if len(data) == n and not rows else None
+
+
+def od_read(q, cmd, n, tries=3):
+    """od_bytes of `cmd`, read again (the file does not change) when
+    another source's text broke a line of it."""
+    for _ in range(tries):
+        out = q.command(cmd)
+        data = od_bytes(out, n)
+        if data is not None:
+            return data
+    raise AssertionError(f"{cmd}: {n} bytes not read whole in {tries} tries: {out!r}")
 
 
 def sched_picks(text):
@@ -260,7 +289,19 @@ def self_test():
             pass
         else:
             raise AssertionError(f"accepted a failed sched count: {bad!r}")
-    assert hex_records("00 01\n[hv] x\n02\n") == bytes([0, 1, 2])
+    l0 = "0000000" + " 0a" * 16
+    l1 = "0000016" + " 01 02 03"
+    assert od_bytes(f"{l0}\n[hv] x\n[vm1] y\n{l1}\n0000019\n", 19) == b"\n" * 16 + b"\1\2\3"
+    # cut for a hypervisor line, then written again, whole or in part
+    assert od_bytes(f"0000000 0a 0a\n[hv] x\n{l0}\n{l1}\n", 19) == b"\n" * 16 + b"\1\2\3"
+    assert od_bytes(f"{l0}\n[hv] x\n{l0}\n{l1}\n", 19) == b"\n" * 16 + b"\1\2\3"
+    for bad in (f"{l0}\n",                                   # a line lost
+                f"{l1}\n",                                   # the first lost
+                f"{l0}\n0000016 01 02[vm1] y\n03\n",        # text inside a line
+                f"{l0}\n{l1}\n0000016 01 09 03\n",          # two readings disagree
+                f"{l0}\n{l1}\n0000032 04\n",                # more than asked
+                f"{l0}\n0000020 01 02 03\n"):               # a gap
+        assert od_bytes(bad, 19) is None, bad
     for bad in (good[:-1], rec(5, 0x10) + rec(4, 0x10), rec(1, 0x11), rec(1, 0x10, n=4),
                 rec(1, 0x10, cpu=2)):
         try:
@@ -941,8 +982,9 @@ def run(log):
         for c in range(PCPUS):
             f = f"/tmp/trace/acrn_trace_{c}"
             size = int(q.command(f"wc -c < {f}").split()[-1])
-            head = trace_format.parse(hex_records(q.command(f"od -An -tx1 -v -N 2048 {f}")), c)
-            tail = trace_format.parse(hex_records(q.command(f"tail -c 2048 {f} | od -An -tx1 -v")), c)
+            n = min(size, 2048)
+            head = trace_format.parse(od_read(q, f"od -Ad -tx1 -v -N 2048 {f}", n), c)
+            tail = trace_format.parse(od_read(q, f"tail -c 2048 {f} | od -Ad -tx1 -v", n), c)
             assert size % 32 == 0 and len(head) == len(tail) == 64 and \
                 (size < 4096 or head[-1][0] <= tail[0][0]), (c, size)
             # Which events the whole file holds: the low 32 bits of each
