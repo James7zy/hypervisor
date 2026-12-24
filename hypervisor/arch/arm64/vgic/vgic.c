@@ -305,7 +305,7 @@ void vgic_flush(struct vcpu *v)
     for (u32 i = 0; i < n; i++) {
         u32 id = want[i] & 0xFFFFU;
 
-        if (id >= 32U)
+        if (id >= 32U || (want[i] >> 16) != 0U)     /* the PMU's PPI too */
             *pend_word(v, id) &= ~(1ULL << (id % 64U));
     }
     spin_unlock(&v->arch.spi_lock);
@@ -353,6 +353,26 @@ void vgic_flush(struct vcpu *v)
     }
     u32 ev[3], nev;
     u32 placed = vgic_lr_place(lr, 3, want, prio, n, more, ev, &nev);
+    /* A pend its Active HW copy turned away is held by that copy's
+     * physical INTID: pended there, as GICD_ISPENDR does for a passed-through
+     * SPI and vgic_vtimer_set_pending for the vtimer. The physical INTID is
+     * Active until the guest deactivates the copy (EL2 only drops its
+     * priority), so it fires again then and not before. The PMU's PPI by a
+     * hand pend; a passed-through SPI by the race vgic_lr_clear_vcpu
+     * describes. Kept here it would wait for an exit, since a HW deactivate
+     * makes none, and the underflow request with that copy the only valid
+     * LR would fire at once, again and again. */
+    u32 phys[VGIC_FLUSH_WANT];
+    u32 held = vgic_lr_hw_held(lr, 3, want, n, placed, phys);
+    for (u32 i = 0; i < n; i++) {
+        if ((held & (1U << i)) == 0U)
+            continue;
+        if (phys[i] < 32U)
+            gic_ppi_set_pending(current_vcpu_id(), phys[i], true);
+        else
+            gic_spi_set_pending(phys[i]);
+    }
+    placed |= held;
     vgic_lr_mark_resample(lr, 3, rs);
     u32 all = n >= 32U ? ~0U : (1U << n) - 1U;
     bool hw = false;
@@ -377,7 +397,8 @@ void vgic_flush(struct vcpu *v)
     SYSREG_WRITE(ICH_LR3_EL2, lr[2]);
 
     /* Put back what found no slot (n <= VGIC_FLUSH_WANT < 32 bits), and
-     * what a higher priority evicted. */
+     * what a higher priority evicted. A HW-linked PPI goes back to its
+     * pending set, never to the SGI queue, which would drop its link. */
     bool spi_left = false;
     for (u32 i = 0; i < n; i++) {
         if ((placed & (1U << i)) != 0U)
@@ -400,12 +421,15 @@ void vgic_flush(struct vcpu *v)
         for (u32 i = 0; i < n; i++) {
             u32 id = want[i] & 0xFFFFU;         /* drop the pINTID half */
 
-            if ((placed & (1U << i)) == 0U && id >= 32U)
+            if ((placed & (1U << i)) == 0U && want[i] >= 32U)
                 *pend_word(v, id) |= 1ULL << (id % 64U);
         }
-        for (u32 i = 0; i < nev; i++)
+        for (u32 i = 0; i < nev; i++) {
+            u32 id = ev[i] & 0xFFFFU;
+
             if (ev[i] >= 32U)
-                *pend_word(v, ev[i]) |= 1ULL << (ev[i] % 64U);
+                *pend_word(v, id) |= 1ULL << (id % 64U);
+        }
         spin_unlock(&v->arch.spi_lock);
     }
     if (placed != 0U)
@@ -504,10 +528,15 @@ void vgic_vtimer_set_pending(struct vcpu *v, bool pending)
  * through, current on its own pCPU: pending on v's PPI 23, which
  * vgic_flush lists HW=1, so the physical PPI stays Active until the guest
  * deactivates it and a level line cannot storm (as a passed-through SPI).
- * shortcut: a guest GICR_ISPENDR0 write of PPI 23 while its HW=1 copy is
- * listed Active ORs Pending into that slot, a state HW=1 does not allow;
- * Linux never pends PPI 23 by hand. Route that write to the physical PPI's
- * pending if a guest does. */
+ * vgic_flush takes the pending bit when it lists it, and puts it back,
+ * link and all, when it finds no slot or is evicted. A guest's own
+ * GICR_ISPENDR0 pend of PPI 23 is a software one: listed as such, or
+ * merged into a HW copy still pending, or, while that copy is Active,
+ * handed to the physical PPI's pending (vgic_flush). ponytail: that
+ * physical pending is not in GICR_ISPENDR0 reads, nor cleared by
+ * ICPENDR0, and neither is an overflow waiting in the pending set (a level
+ * line still high); track them as timer_ppi_pend does if a guest relies
+ * on either. */
 void vgic_pmu_pend(struct vcpu *v)
 {
     spin_lock(&v->arch.spi_lock);

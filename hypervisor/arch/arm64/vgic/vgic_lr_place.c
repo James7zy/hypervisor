@@ -4,16 +4,22 @@
  * (ADR-0033; generalizes the M11 C T2 SGI placement). Pure -- no sysregs --
  * so tests/host covers it. For each wanted vINTID, highest priority (lowest
  * value) first, ties in delivery order:
- *   - already in a slot (pending and/or active): OR in Pending -- edges
- *     coalesce, and one vINTID must never sit in two LRs. Matched by vINTID
- *     alone: a passthrough SPI cannot re-arrive while its HW slot lives
- *     (it stays Active until the guest's deactivate), and unbind
- *     deactivates it, so a HW want never meets a SW or active HW slot;
+ *   - already in a slot: one vINTID must never sit in two LRs, so it is
+ *     matched by vINTID alone, and edges coalesce. A HW slot is never
+ *     Pending+Active (the physical INTID holds that pending): one still
+ *     pending takes the want, an Active one leaves it to the caller. A SW
+ *     slot ORs in Pending for a SW want; for a HW one (the PMU's PPI the
+ *     guest pended or activated by hand) a pending-only slot becomes the
+ *     HW entry, so the physical INTID stays linked, and an Active one
+ *     leaves it to the caller (its EOI brings the refill). A passthrough
+ *     SPI cannot re-arrive while its HW slot lives (it stays Active until
+ *     the guest's deactivate), and unbind deactivates it;
  *   - else a free slot (State == 0): inject (Group 1, its priority; software, or
  *     HW=1 + pINTID for a passthrough SPI or the PMU's PPI);
  *   - else a slot whose entry is only pending (the guest has not taken
  *     it) at a lower priority -- the lowest such: that entry goes to ev[]
- *     for the caller to pend again, and the want takes its slot. A higher
+ *     for the caller to pend again (as a want: a HW one with its pINTID),
+ *     and the want takes its slot. A higher
  *     priority never waits behind lower ones the guest has not taken yet;
  *     an active slot is the guest's and stays;
  *   - else: leave it to the caller.
@@ -82,15 +88,25 @@ u32 vgic_lr_place(u64 *lr, u32 nlr, const u32 *want, const u8 *prio, u32 nwant, 
                 w = j;
         }
         seen |= 1U << w;
-        for (u32 i = 0; i < nlr; i++) {
-            if (!lr_free(lr[i]) &&
-                (lr[i] & ICH_LR_VINTID_MASK) == (want[w] & 0xFFFFU)) {
+        bool held = false;
+        for (u32 i = 0; i < nlr && !held; i++) {
+            if (lr_free(lr[i]) || (lr[i] & ICH_LR_VINTID_MASK) != (want[w] & 0xFFFFU))
+                continue;
+            held = true;
+            if ((lr[i] & ICH_LR_HW) != 0ULL) {
+                if ((lr[i] & ICH_LR_STATE_ACTIVE) == 0ULL)
+                    placed |= 1U << w;
+            } else if ((want[w] >> 16) == 0U) {
                 lr[i] |= ICH_LR_STATE_PENDING;
                 placed |= 1U << w;
-                break;
+            } else if ((lr[i] & ICH_LR_STATE_ACTIVE) == 0ULL) {
+                lr[i] = lr_encode(want[w], lr_prio(lr[i]));   /* the link takes the slot */
+                placed |= 1U << w;
+            } else {
+                /* a SW Active slot: the want waits for its EOI */
             }
         }
-        if ((placed & (1U << w)) != 0U)
+        if (held)
             continue;
         u32 slot = nlr;
         for (u32 i = 0; i < nlr; i++) {
@@ -105,15 +121,18 @@ u32 vgic_lr_place(u64 *lr, u32 nlr, const u32 *want, const u8 *prio, u32 nwant, 
             slot = lr_victim(lr, nlr, prio_of(prio, w));
             if (slot == nlr)
                 continue;
-            ev[(*nev)++] = (u32)(lr[slot] & ICH_LR_VINTID_MASK);
+            ev[(*nev)++] = VGIC_LR_WANT(lr[slot] & ICH_LR_VINTID_MASK,
+                                        (lr[slot] & ICH_LR_HW) != 0ULL ?
+                                        (lr[slot] >> ICH_LR_PINTID_SHIFT) & 0x1FFFULL : 0ULL);
         }
         lr[slot] = lr_encode(want[w], prio_of(prio, w));
         placed |= 1U << w;
         /* its own copy, evicted this round (the guest changed its priority
-         * while listed), is listed again: not pended a second time. A
+         * while listed), is listed again: not pended a second time -- unless
+         * it was the HW one and this is not, which must not lose the link. A
          * vINTID is evicted at most once a round. */
         for (u32 j = 0; j < *nev; j++) {
-            if (ev[j] == (want[w] & 0xFFFFU)) {
+            if (ev[j] == want[w]) {
                 *nev -= 1U;
                 ev[j] = ev[*nev];
                 break;
@@ -122,7 +141,10 @@ u32 vgic_lr_place(u64 *lr, u32 nlr, const u32 *want, const u8 *prio, u32 nwant, 
     }
 
     u32 all = nwant >= 32U ? ~0U : (1U << nwant) - 1U;
-    bool left = more || placed != all || *nev != 0U;
+    /* what an Active HW slot turned away goes to its physical INTID, not
+     * to a refill: no EOI for it */
+    u32 held = vgic_lr_hw_held(lr, nlr, want, nwant, placed, NULL);
+    bool left = more || (placed | held) != all || *nev != 0U;
 
     for (u32 i = 0; i < nlr; i++) {
         if (lr_free(lr[i]))
@@ -135,6 +157,24 @@ u32 vgic_lr_place(u64 *lr, u32 nlr, const u32 *want, const u8 *prio, u32 nwant, 
             lr[i] &= ~ICH_LR_EOI;
     }
     return placed;
+}
+
+u32 vgic_lr_hw_held(const u64 *lr, u32 nlr, const u32 *want, u32 nwant, u32 placed,
+                    u32 *pintid)
+{
+    u32 held = 0;
+
+    for (u32 w = 0; w < nwant; w++) {
+        for (u32 i = 0; (placed & (1U << w)) == 0U && i < nlr; i++) {
+            if ((lr[i] & (ICH_LR_HW | ICH_LR_STATE_ACTIVE)) == (ICH_LR_HW | ICH_LR_STATE_ACTIVE) &&
+                (lr[i] & ICH_LR_VINTID_MASK) == (want[w] & 0xFFFFU)) {
+                held |= 1U << w;
+                if (pintid != NULL)
+                    pintid[w] = (u32)(lr[i] >> ICH_LR_PINTID_SHIFT) & 0x1FFFU;
+            }
+        }
+    }
+    return held;
 }
 
 u32 vgic_want_keep(u32 *want, u8 *prio, u32 *n, u32 cap, u32 w, u8 p)

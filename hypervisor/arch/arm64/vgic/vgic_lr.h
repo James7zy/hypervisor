@@ -19,10 +19,16 @@
  * the priority of want[j], or prio NULL: all 0xA0) into the list-register
  * images lr[0..nlr); returns a bitmask of the wants placed or coalesced.
  * `more`: the caller holds further wants beyond the list (keeps EOI armed).
- * ev[0..*nev) (room for nlr): vINTIDs evicted by higher-priority wants,
- * which the caller pends again. Rules in vgic_lr_place.c. */
+ * ev[0..*nev) (room for nlr): entries evicted by higher-priority wants, as
+ * wants (a HW one keeps its pINTID), which the caller pends again. Rules in
+ * vgic_lr_place.c. */
 u32 vgic_lr_place(u64 *lr, u32 nlr, const u32 *want, const u8 *prio, u32 nwant, bool more,
                   u32 *ev, u32 *nev);
+/* After vgic_lr_place: the wants left unplaced (bit n = want[n]) because
+ * their vINTID sits in an Active HW slot, whose pending only the physical
+ * INTID can hold; pintid[n] (if not NULL) is that slot's pINTID. */
+u32 vgic_lr_hw_held(const u64 *lr, u32 nlr, const u32 *want, u32 nwant, u32 placed,
+                    u32 *pintid);
 
 #define VGIC_WANT_NONE 0xFFFFFFFFU
 /* Offer want `w` at priority `p` to the list want[0..*n) / prio[], at most
