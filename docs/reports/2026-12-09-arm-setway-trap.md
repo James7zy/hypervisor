@@ -51,8 +51,9 @@ GICv4（HV-114/166）都要 RK3588 或 QEMU 没有的固件，留到真机。理
 ## 已知缺口
 
 - **真机效果未验证**：QEMU 不模拟 cache，clean 是否真把脏行写到 PoC 只能在 RK3588 上看出来。
-- **陷入的 pCPU 不让出**：clean 期间该 pCPU 不调度（256 MB 在 TCG 上约 1 s）；其他 pCPU 上的 VM 不受影响。
-  `ponytail:` 注释写明了上限与重新设计的触发条件。
+- ~~**陷入的 pCPU 不让出**：clean 期间该 pCPU 不调度（256 MB 在 TCG 上约 1 s）；其他 pCPU 上的 VM 不受影响。
+  `ponytail:` 注释写明了上限与重新设计的触发条件。~~
+  2026-12-24 补：已修。实测 256 MB 在 TCG 上是 43 ms，不是 1 s；768 MB 让同 pCPU 的邻居等 131 ms。现在每次陷入最多清 2 MB，没清完就不跳过指令、回 guest 再陷入，两段之间 EL2 照常处理 tick、kick 和 pause，邻居最长间隔 10 ms；那条 `ponytail:` 注释已删（[set/way 分段报告](2026-12-24-arm-setway-preempt.md)）。
 - **FWB 未做**：QEMU `cortex-a72` 无 FEAT_S2FWB，属 HV-013 的真机部分。
 - **TCR2 等新核寄存器**：只靠 ID 过滤不让 guest 用；它们本来也不在 vCPU 上下文切换里（已有缺口）。
 - **TRVM、DC 按 VA、AArch32、MTE 的 set/way 形式**：不做（见 spec「不做」）。

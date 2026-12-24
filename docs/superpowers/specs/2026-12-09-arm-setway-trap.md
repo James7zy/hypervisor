@@ -52,7 +52,8 @@ TVM 只陷入写。被陷入的 11 个寄存器（SCTLR、TTBR0、TTBR1、TCR、
 每段用 `cpu_arch_map_ram` 映射后 `cpu_arch_dcache_clean`，再解除映射；锁在窗口之间放开。
 
 **关卡② 补充**：stage-2 表锁是所有 VM 共用的（MSI 注入 `vits_inject_msi`、DM 内存操作、VM 创建销毁都要拿），整 VM 持锁会让 guest 随意拖住别的 VM，所以改为每 2 MB 一拿一放（票据锁公平，等待者最多等一个窗口）。
-`ponytail:` 陷入的 vCPU 仍一次做完、不让出本 pCPU（256 MB 在 TCG 上约 1 s），只拖住它自己的 pCPU；有延迟要求的 VM 与使用 set/way 的 guest 共享 pCPU 时改为跨多次返回 guest 分段完成。
+~~`ponytail:` 陷入的 vCPU 仍一次做完、不让出本 pCPU（256 MB 在 TCG 上约 1 s），只拖住它自己的 pCPU；有延迟要求的 VM 与使用 set/way 的 guest 共享 pCPU 时改为跨多次返回 guest 分段完成。~~
+> 2026-12-24 补：已按这里写的办法改成跨多次返回 guest 分段完成，每次陷入最多 2 MB，两段之间不给 guest 送中断（`ICH_HCR_EL2.En = 0`）；256 MB 在 TCG 上实测 43 ms，不是 1 s（[set/way 分段报告](../../reports/2026-12-24-arm-setway-preempt.md)）。
 clean 日志全局最多 64 行，之后打印一行“further set/way cleans not logged”（guest 可以无限触发）。
 
 ### 设计模式对照
