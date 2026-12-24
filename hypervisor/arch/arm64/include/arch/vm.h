@@ -14,6 +14,7 @@
 #include <types.h>
 #include <spinlock.h>
 #include <arch/vdebug.h>
+#include <arch/setway.h>
 
 struct arch_regs {
     u64 x[31];      /* x0–x30   offset 0x000 */
@@ -274,6 +275,8 @@ struct vcpu_arch {
     /* the ESR of the access forwarded (io_wait, set with it): its
      * completion steps past that instruction (guest_skip_insn). */
     u64 io_esr;
+    /* a set/way clean split across traps (arch/setway.h) */
+    struct setway_clean sw;
 };
 
 /* The guest entry behind vcpu_arch_run (vm.c sets TWI first). */

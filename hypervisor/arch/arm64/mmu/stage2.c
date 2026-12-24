@@ -367,9 +367,9 @@ static void flush_run(u64 pa, u64 len, void *arg)
     *done += len;
 }
 
-u64 stage2_clean_ram(struct vm *m)
+u64 stage2_clean_ram(struct vm *m, u64 ipa, u64 *done)
 {
-    u64 done = 0;
+    u64 start = *done;
 
     /* FWB: every RAM leaf is forced write-back, so a guest with its
      * caches off still sees what EL2 and the caches hold (KVM's stage2
@@ -378,17 +378,14 @@ u64 stage2_clean_ram(struct vm *m)
         return 0;
 
     /* The table lock is shared by every VM (MSI injection and DM memory
-     * ops take it too), so it is held for one 2 MB of IPA at a time, never
-     * for the whole VM.
-     * ponytail: the trapping vCPU still runs the whole clean without
-     * yielding (about 1 s per 256 MB on TCG), stalling only its own pCPU;
-     * split it across returns to the guest once a latency-bound VM shares
-     * a pCPU with a guest that uses set/way. */
-    for (u64 ipa = 0; ipa < S2_IPA_LIMIT; ) {
+     * ops take it too), so it is held for one 2 MB of IPA at a time. One
+     * call cleans at most that much RAM: the trap returns to the guest
+     * between calls, so EL2's interrupts (the tick, kicks, pauses) get in. */
+    while (ipa < S2_IPA_LIMIT && *done == start) {
         spin_lock(&s2_op_lock);
         ipa = m->arch.s2_root == NULL ? S2_IPA_LIMIT :
-              s2_walk_wb(m->arch.s2_root, ipa, S2_L2_BLOCK, flush_run, &done);
+              s2_walk_wb(m->arch.s2_root, ipa, S2_L2_BLOCK, flush_run, done);
         spin_unlock(&s2_op_lock);
     }
-    return done;
+    return ipa < S2_IPA_LIMIT ? ipa : 0;
 }

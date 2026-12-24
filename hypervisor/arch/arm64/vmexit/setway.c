@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
-#include "setway.h"
+#include <arch/setway.h>
 
 #define SCTLR_M (1ULL << 0)
 #define SCTLR_C (1ULL << 2)
@@ -21,6 +21,40 @@ u32 setway_on_sctlr(u64 old, u64 new_val)
     u32 r = caches_on(old) != caches_on(new_val) ? SW_FLUSH : 0U;
 
     return caches_on(new_val) ? (r | SW_TVM_OFF) : r;
+}
+
+u32 setway_begin(struct setway_clean *c, u64 pc, u32 act)
+{
+    if ((c->act & SW_FLUSH) != 0U && c->pc == pc)
+        return c->act;                      /* the same instruction, again */
+    *c = (struct setway_clean){ .pc = pc, .ipa = 0, .done = 0, .act = act };
+    return act;
+}
+
+bool setway_advance(struct setway_clean *c, u64 next)
+{
+    c->ipa = next;
+    if (next != 0U)
+        return false;
+    c->act = 0U;
+    return true;
+}
+
+/*
+ * shortcut: an exception the guest takes to its own EL1 at the held pc (a
+ * Stage-1 abort, a breakpoint) and returns from with no exit leaves the
+ * clean going on from the cursor, missing lines its handler dirtied behind
+ * it; that handler gets no interrupts until its next exit, bounded by the
+ * 10 ms tick, but not on a real-time vCPU, which has none. Compare ELR_EL1
+ * saved at the hold once a guest that debugs or remaps its own set/way
+ * code turns up.
+ */
+bool setway_void(struct setway_clean *c, u64 pc)
+{
+    if ((c->act & SW_FLUSH) == 0U || pc == c->pc)
+        return false;
+    c->act = 0U;
+    return true;
 }
 
 bool setway_is_dc(u32 op0, u32 op1, u32 crn, u32 crm, u32 op2)

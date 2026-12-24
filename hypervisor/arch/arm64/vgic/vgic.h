@@ -57,6 +57,10 @@ bool vgic_has_pending(struct vcpu *vcpu);
  * -- from its pending SGIs and SPIs (vgic.c). Called on every path that can
  * make something deliverable: injection, kick, maintenance, enable, resume. */
 void vgic_flush(struct vcpu *vcpu);
+/* Whether THIS pCPU's cur_vcpu `vcpu` is offered virtual interrupts at all
+ * (ICH_HCR_EL2.En, kept across switches): off, they wait in the list
+ * registers and the pending sets, and an IAR reads spurious (vgic.c). */
+void vgic_deliver(struct vcpu *vcpu, bool on);
 /* Any SPI (or LPI) pending for `vcpu` (unlocked, relaxed: a wake probe). */
 bool vgic_spi_any(struct vcpu *vcpu);
 /* Drop SPI `intid` from `vcpu`'s pending set (GICD_ICPENDR, or a reroute);

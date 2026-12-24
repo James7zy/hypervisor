@@ -1458,10 +1458,10 @@ $(BUILD_DIR)/host/optee_med_test: tests/host/optee_med_test.c \
 	    -o $@ tests/host/optee_med_test.c hypervisor/arch/arm64/vmexit/optee_med.c
 
 $(BUILD_DIR)/host/setway_test: tests/host/setway_test.c \
-    hypervisor/arch/arm64/vmexit/setway.c hypervisor/arch/arm64/vmexit/setway.h \
+    hypervisor/arch/arm64/vmexit/setway.c hypervisor/arch/arm64/include/arch/setway.h \
     tests/host/host_test.h
 	@mkdir -p $(dir $@)
-	$(HOST_CC) $(HOST_TEST_CFLAGS) -Ihypervisor/arch/arm64/vmexit -o $@ \
+	$(HOST_CC) $(HOST_TEST_CFLAGS) -Ihypervisor/arch/arm64/include -o $@ \
 	    tests/host/setway_test.c hypervisor/arch/arm64/vmexit/setway.c
 
 $(BUILD_DIR)/host/vcpu_stats_test: $(HOST_VCPU_STATS_SRCS) tests/host/host_test.h \

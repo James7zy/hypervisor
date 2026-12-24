@@ -80,6 +80,7 @@ static u64 psci_cpu_on_guest(struct arch_regs *regs)
         v->regs.x[i] = 0;
     /* vCPU0's traps, not its per-vCPU set/way cache tracking */
     v->arch.hcr_el2  = m->vcpu[0].arch.hcr_el2 & ~HCR_EL2_TVM;
+    v->arch.sw       = (struct setway_clean){ 0 };
 
     /* Publish the register file BEFORE the state: a target that wakes through
      * any path other than the kick (spurious pending IRQ completing wfi) must

@@ -54,6 +54,7 @@ el1_irq_handler_asm:
     mrs     x1, spsr_el2
     str     x1, [x0, #VCPU_SPSR]
 
+    bl      handle_irq_exit         /* an unfinished set/way clean (vmexit.c) */
     bl      el2_irq_handler
 
     /* Restore guest state and return (current vCPU via TPIDR_EL2) */

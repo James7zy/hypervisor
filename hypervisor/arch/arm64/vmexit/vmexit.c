@@ -13,7 +13,7 @@
 #include "data_abort.h"
 #include "exit_reason.h"
 #include "id_filter.h"
-#include "setway.h"
+#include <arch/setway.h>
 #include <arch/sysreg.h>
 #include "../mmu/stage2.h"   /* stage2_clean_ram, stage2_ram_gpa2hpa */
 #include <cpu.h>              /* cpu_arch_map_ram */
@@ -317,21 +317,28 @@ static void handle_smc(struct arch_regs *regs, u64 esr)
  * Guest set/way maintenance (HCR_EL2.TSW) and the EL1 MMU-control writes
  * trapped while caches are being tracked (HCR_EL2.TVM). A set/way op only
  * reaches this pCPU's caches, not other PEs' or a system cache, so it is
- * replaced by a clean + invalidate of the whole VM by VA (setway.h).
+ * replaced by a clean + invalidate of the whole VM by VA (arch/setway.h), a
+ * chunk per trap. Returns true once the instruction at pc is complete;
+ * until then the guest goes back to it with nothing delivered.
  */
-static void setway_apply(struct vcpu *v, u32 act, const char *why)
+static bool setway_apply(struct vcpu *v, u64 pc, u32 fresh, const char *why)
 {
     static u32 logged;     /* a guest can repeat this at will: log 64 */
+    struct setway_clean *c = &v->arch.sw;
+    u32 act = setway_begin(c, pc, fresh);
 
     if ((act & SW_FLUSH) != 0U) {
-        u64 n = stage2_clean_ram(v->owner);
+        bool fin = setway_advance(c, stage2_clean_ram(v->owner, c->ipa, &c->done));
 
+        vgic_deliver(v, fin);
+        if (!fin)
+            return false;  /* not stepped over: it traps again, goes on */
         if (logged == 64U)
             printk("[hv] further set/way cleans not logged\n");
         if (logged++ < 64U)
             printk("[hv] VM%u vcpu%u: %s: cleaned %lu KB to PoC\n",
                    (unsigned)v->owner->id, (unsigned)v->vcpu_idx, why,
-                   (unsigned long)(n >> 10));
+                   (unsigned long)(c->done >> 10));
     }
     if ((act & SW_TVM_ON) != 0U)
         v->arch.hcr_el2 |= HCR_EL2_TVM;
@@ -339,20 +346,22 @@ static void setway_apply(struct vcpu *v, u32 act, const char *why)
         v->arch.hcr_el2 &= ~HCR_EL2_TVM;
     if ((act & (SW_TVM_ON | SW_TVM_OFF)) != 0U)
         SYSREG_WRITE(HCR_EL2, v->arch.hcr_el2);
+    return true;
 }
 
-/* A TVM-trapped write: the guest's EL1 state is live in the registers. */
-static void tvm_write(struct vcpu *v, u32 enc, u64 val)
+/* A TVM-trapped write: the guest's EL1 state is live in the registers.
+ * False while the clean a cache toggle asks for is under way: SCTLR_EL1
+ * keeps its old value until the clean is done, as the instruction has not
+ * executed yet. */
+static bool tvm_write(struct vcpu *v, u64 pc, u32 enc, u64 val)
 {
     switch (enc) {
-    case TVM_SCTLR: {
-        u64 old = SYSREG_READ(SCTLR_EL1);
-
+    case TVM_SCTLR:
+        if (!setway_apply(v, pc, setway_on_sctlr(SYSREG_READ(SCTLR_EL1), val),
+                          (val & 0x5ULL) == 0x5ULL ? "caches on" : "caches off"))
+            return false;
         SYSREG_WRITE(SCTLR_EL1, val);
-        setway_apply(v, setway_on_sctlr(old, val),
-                     (val & 0x5ULL) == 0x5ULL ? "caches on" : "caches off");
         break;
-    }
     case TVM_TTBR0:      SYSREG_WRITE(TTBR0_EL1, val);      break;
     case TVM_TTBR1:      SYSREG_WRITE(TTBR1_EL1, val);      break;
     case TVM_TCR:        SYSREG_WRITE(TCR_EL1, val);        break;
@@ -366,6 +375,7 @@ static void tvm_write(struct vcpu *v, u32 enc, u64 val)
     default:             break;
     }
     __asm__ volatile("isb");
+    return true;
 }
 
 /* The guest's EL1 takes an Undefined Instruction exception at the trapped
@@ -423,14 +433,16 @@ static void handle_sysreg_trap(struct arch_regs *regs, u64 esr)
     if (setway_is_dc(op0, op1, crn, crm, op2)) {
         struct vcpu *v = current_vcpu();
 
-        setway_apply(v, setway_on_dc((v->arch.hcr_el2 & HCR_EL2_TVM) != 0ULL),
-                     "set/way");
-        guest_skip_insn(regs, esr);
+        if (setway_apply(v, regs->elr_el2,
+                         setway_on_dc((v->arch.hcr_el2 & HCR_EL2_TVM) != 0ULL),
+                         "set/way"))
+            guest_skip_insn(regs, esr);
         return;
     }
     if (wr && setway_is_tvm_reg(op0, op1, (u32)enc)) {
-        tvm_write(current_vcpu(), (u32)enc, (rt == 31U) ? 0ULL : regs->x[rt]);
-        guest_skip_insn(regs, esr);
+        if (tvm_write(current_vcpu(), regs->elr_el2, (u32)enc,
+                      (rt == 31U) ? 0ULL : regs->x[rt]))
+            guest_skip_insn(regs, esr);
         return;
     }
 
@@ -653,6 +665,18 @@ static void park_current_vcpu(void)
     hv_restore();   /* unwind to this pCPU's run loop; never erets back */
 }
 
+/* Every IRQ exit of a guest, from irq_handler_asm.S before el2_irq_handler:
+ * one away from an unfinished set/way clean's instruction voids it, and the
+ * guest's interrupts come back (setway_apply). */
+void handle_irq_exit(void);
+void handle_irq_exit(void)
+{
+    struct vcpu *v = current_vcpu();
+
+    if (setway_void(&v->arch.sw, v->regs.elr_el2))
+        vgic_deliver(v, true);
+}
+
 /* a lower-EL SError or AArch32 entry (vectors.S). Same rule as an
  * unknown EC: the guest loses its own vCPU, the pCPU keeps scheduling.
  * ponytail: blames whichever vCPU is current. EL2 never unmasks PSTATE.A,
@@ -682,6 +706,8 @@ void handle_exit(struct arch_regs *regs, u64 esr)
     /* every synchronous exit lands here before any park/unwind. */
     v->stats.exits[arm64_exit_reason(ec)]++;
     trace_2l(TRACE_VM_EXIT, esr, regs->elr_el2);
+    if (setway_void(&v->arch.sw, regs->elr_el2))
+        vgic_deliver(v, true);
 
     switch (ec) {
     case EC_WFX:      /* wfi = B1 cooperative yield (wfe untrapped) */

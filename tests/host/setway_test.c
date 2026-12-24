@@ -4,7 +4,7 @@
  * set/way op cleans and starts tracking; caches toggling cleans again; caches
  * on stops tracking. Plus the DC and TVM encodings.
  */
-#include "setway.h"
+#include <arch/setway.h>
 #include "host_test.h"
 
 int tests_run;

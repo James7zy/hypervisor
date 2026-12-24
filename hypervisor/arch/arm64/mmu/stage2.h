@@ -28,8 +28,9 @@ int stage2_ram_gpa2hpa(struct vm *m, u64 gpa, u64 *pa);
  * (EL2 maps its image 1:1, so its address is its PA); NULL if none. */
 u64 *stage2_page_take(void);
 
-/* Clean + invalidate to PoC every Normal-WB page the VM maps (guest set/way
- * maintenance). Returns the bytes cleaned. */
-u64 stage2_clean_ram(struct vm *m);
+/* Clean + invalidate to PoC the Normal-WB pages the VM maps (guest set/way
+ * maintenance), from ipa up to at most 2 MB of them, adding the bytes to
+ * *done. Returns where the next call starts, 0 once the VM is all clean. */
+u64 stage2_clean_ram(struct vm *m, u64 ipa, u64 *done);
 
 #endif /* ARCH_STAGE2_H */

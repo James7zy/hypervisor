@@ -171,6 +171,7 @@ void vcpu_arch_destroy(struct vcpu *v)
     v->regs = (struct arch_regs){ 0 };
     v->arch.el1 = (struct el1_state){ 0 };
     v->arch.vdisr_el2 = 0;
+    v->arch.sw = (struct setway_clean){ 0 };
     v->arch.fp = (struct fp_state){ 0 };
     v->arch.cntvoff = 0;
     v->arch.cntv_ctl = 0;
@@ -239,6 +240,7 @@ void vcpu_arch_reset(struct vcpu *v, const struct vm_config *cfg)
      * with TVM set per vCPU until its caches come on (vmexit.c, setway.c).
      */
     v->arch.hcr_el2 = HCR_EL2_GUEST_BASE;
+    v->arch.sw = (struct setway_clean){ 0 };
     /* TERR: the ERR* error records are global, not per VM, so they trap and
      * read as zero (ERRIDR_EL1.NUM=0: no records), as in KVM. RES0 without
      * FEAT_RAS (ID_AA64PFR0_EL1.RAS[31:28]), so set only where it exists. */

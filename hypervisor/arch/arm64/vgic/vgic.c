@@ -890,6 +890,20 @@ void vgic_vtimer_mask(struct vcpu *v, u32 pcpu, bool mask)
     gic_ppi_set_enable(pcpu, BOARD_VTIMER_IRQ, !mask);
 }
 
+/* Every writer of ICH_HCR_EL2 copies the shadow, so En holds until this
+ * turns it back on or the next load (vgic_init) starts afresh. With En
+ * clear no maintenance interrupt is raised either (GICv3 ICH_HCR_EL2.En). */
+void vgic_deliver(struct vcpu *v, bool on)
+{
+    u64 hcr = on ? (v->arch.ich_hcr_el2 | ICH_HCR_EL2_EN)
+                 : (v->arch.ich_hcr_el2 & ~ICH_HCR_EL2_EN);
+
+    if (hcr != v->arch.ich_hcr_el2) {
+        v->arch.ich_hcr_el2 = hcr;
+        SYSREG_WRITE(ICH_HCR_EL2, hcr);
+    }
+}
+
 /* Entry (vcpu_arch_load) and switch-in (vcpu_arch_resume). Remote publishers
  * only enqueue into the pending sets, so the shadows are
  * restored as saved and vgic_flush below picks up what arrived meanwhile. */
