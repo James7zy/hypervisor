@@ -61,7 +61,7 @@ vCPU 复位和停止都会清掉等待状态，没有等待者的完成会被拒
 - CV=1 时用 ESR 的 COND（[23:20]）；CV=0 时用 IT 块的条件 IT[7:4]，不在 IT 块里视为通过。
 - 用 KVM 的 `cc_map` 表按 NZCV 查；COND=0xF 视为不通过（同 KVM）。
 - QEMU 在翻译阶段就做了条件跳过，条件不成立的 MRC 根本不陷入（develop 上这一步也通过）。
-- **RK3588 的 A55 会陷入条件不成立的 MRC**，和 QEMU 不同（推断，见下面「门禁」）。所以这个条件检查在真实硬件上是需要的：develop 在那里会停掉 vCPU。
+- **RK3588 的 A55 会陷入条件不成立的 MRC**，和 QEMU 不同（~~推断~~ 2026-12-24 补：已在板上坐实，见下面「门禁」）。所以这个条件检查在真实硬件上是需要的：develop 在那里会停掉 vCPU。
 
 ```mermaid
 flowchart TD
@@ -130,12 +130,13 @@ ROC-RK3588-RT，2 次上电，跑的是 `763f95ce`（`rk3588-gates/a32/board/sum
 | Linux 回归（`hv-boot-linux.py`，linux_smmu，hypervisor `29b9d49d`） | 1 | 通过：rc=0，`both VMs answered`，回收、PMU、外部 abort 各步都正常 |
 | 裸机 undef 场景（hypervisor `80469041`，`svm-undef` `2724b00d`，vCPU 在 Cortex-A55 上） | 1 | 只能部分使用，见下 |
 
-- **裸机场景只能部分使用**：场景的通过/失败计数器在 `.bss` 里，没有任何代码清零它，而板上 DRAM 不是零，所以凡是用到这些计数器的检查都打印了 `CHECK FAILED`。这是测试场景的缺陷，不是 hypervisor 的。
+- ~~**裸机场景只能部分使用**：场景的通过/失败计数器在 `.bss` 里，没有任何代码清零它，而板上 DRAM 不是零，所以凡是用到这些计数器的检查都打印了 `CHECK FAILED`。这是测试场景的缺陷，不是 hypervisor 的。~~ 2026-12-24 补：`.bss` 现在全零地放在镜像里，下一片在板上重跑了这个场景：期望的 37 行全部出现，0 条 `CHECK FAILED`，第 4–15 步都有效（[MMIO 访问宽度报告](2026-12-24-arm-mmio-access-width.md)）。bsszero 变体因此不再需要，没有跑。
   一个清零计数器的变体已经构建（`svm-undef-board-bsszero.bin`），但没有跑；它放进下一片的上板运行。
   - 场景里 QEMU virt 的 PL011 地址在板上没有映射，所以临时副本改用板上的 vUART 地址（`svm-undef-board.diff`），没有省掉任何步骤。
 - **它确实说明了的两点**：
   - A55 对 16 位 T32 访问报 IL=0：第 8 步通过（`T32: a 16-bit load: EL2 stepped 2 bytes, the next instruction ran`）。
-  - A55 **会**陷入条件不成立的 MRC，和 QEMU 不同。这一点只依据 exit 计数（`OTHER` = 2），**是推断，没有直接核对**。它意味着条件检查在真实硬件上是需要的：develop 在那里会停掉 vCPU。
+  - A55 **会**陷入条件不成立的 MRC，和 QEMU 不同。这一点只依据 exit 计数（`OTHER` = 2），**是推断，没有直接核对**。
+    > 2026-12-24 补：已坐实。下一片在板上重跑时 `OTHER` 又是 2，其余 exit 都对得上各自的步骤（SYS 3、DABT 3017、IABT 1、HVC 1），而能产生 `OTHER` 的只有第 11 步（条件不成立的 MRC）和第 12 步（被陷入的 MRC）：所以第 11 步的 MRC 确实陷入了，并且被跳过（`A32: a condition-failed MRC is a no-op`）（[MMIO 访问宽度报告](2026-12-24-arm-mmio-access-width.md)）。它意味着条件检查在真实硬件上是需要的：develop 在那里会停掉 vCPU。
 - **没有测**：A76 核；板上 `HSTR_EL2` 的值。
 
 ## 已知缺口
@@ -143,9 +144,9 @@ ROC-RK3588-RT，2 次上电，跑的是 `763f95ce`（`rk3588-gates/a32/board/sum
 - **不模拟 CP14/CP15**：被陷入的 AArch32 寄存器访问一律 UNDEF，不像 A64 路径那样读作 0、写丢弃。
 - **AArch32 EL1 不支持**：`HCR_EL2.RW` 固定为 1；32 位内核的 guest 跑不了，lower-EL AArch32 向量槽仍然停掉 vCPU。
 - **EC 0x07 不处理**：FP/ASIMD 陷入仍走 `default:` 停掉；今天 `CPTR_EL2.TFP` 不置，到不了。
-- **有符号和窄宽度的 MMIO 读写没有扩展或截断**：ISV=1 的读直接 `regs->x[srt] = data`，不看 SSE/SF，所以 `ldrsb/ldrsh/ldrsw`（A64）和 LDRSB/LDRSH（AArch32）读模拟或转发的 MMIO 拿到的是零扩展值；写的时候也把整个 `regs->x[srt]` 交给设备，而从 AArch32 进来时 x0–x14 的高 32 位是 UNKNOWN。这是下一片。
+- ~~**有符号和窄宽度的 MMIO 读写没有扩展或截断**：ISV=1 的读直接 `regs->x[srt] = data`，不看 SSE/SF，所以 `ldrsb/ldrsh/ldrsw`（A64）和 LDRSB/LDRSH（AArch32）读模拟或转发的 MMIO 拿到的是零扩展值；写的时候也把整个 `regs->x[srt]` 交给设备，而从 AArch32 进来时 x0–x14 的高 32 位是 UNKNOWN。这是下一片。~~ 2026-12-24 补：已修，三条读路径和三条写路径共用 `width_mask` / `load_value`，AArch32 的访问 SF=0，LDRSB/LDRSH 扩展到 32 位（[MMIO 访问宽度报告](2026-12-24-arm-mmio-access-width.md)）。
 - **没有 COMPAT 的门禁内核**：Linux 门禁和板上 Linux 都覆盖不到 32 位用户程序，只有裸机用例。
-- **转发访问完成时的跳过没有 host 测试**：测试只核对了发布时存下的 ESR，没有测 `vcpu_arch_io_complete` 用它跳过的那一步；下一片会重写这条路径。
+- ~~**转发访问完成时的跳过没有 host 测试**：测试只核对了发布时存下的 ESR，没有测 `vcpu_arch_io_complete` 用它跳过的那一步；下一片会重写这条路径。~~ 2026-12-24 补：`vcpu_arch_io_complete` 移到 `data_abort_mmio.c`，host 测试直接调用它，钉住了 ITE 块里 16 位 T32 ldrh 的 ELR+2、ITSTATE 推进和第二次应答无效（[MMIO 访问宽度报告](2026-12-24-arm-mmio-access-width.md)）。
 - **`HACR_EL2` 从来没有写过**，和原来的 `HSTR_EL2` 一样依赖复位值。
 - **注入的异常不从 AArch32 带上 PSTATE.DIT**。
-- **undef 场景不清零自己的 `.bss`**：QEMU 上 RAM 是零所以看不出来，板上因此大部分检查失败（见「门禁」）。
+- ~~**undef 场景不清零自己的 `.bss`**：QEMU 上 RAM 是零所以看不出来，板上因此大部分检查失败（见「门禁」）。~~ 2026-12-24 补：`tests/svm/svm.lds` 让 `.bin` 带上全零的 `.bss`，所有用它的裸机镜像都不再依赖装载处的 RAM 内容（[MMIO 访问宽度报告](2026-12-24-arm-mmio-access-width.md)）。

@@ -403,6 +403,8 @@ ARM abort 入口共享单次 ESR/FAR/HPFAR/ELR 快照。合格的 Data translati
 access-flag、Instruction Abort 或未支持类别不模拟，报告后只停当前 vCPU。普通 permission 的
 HPFAR 不可靠，日志必须结合 `ipa_valid` 解读；FAR/WnR 也附有效性字段。
 
+> 2026-12-24 补：模拟和转发的 MMIO 都按访问宽度处理（`vmexit/data_abort_mmio.c`）。写交给设备或 DM 的值只有访问宽度的字节（`width_mask`）；读回的值先截断到访问宽度，LDRS* 再符号扩展，W 寄存器只留 32 位（`load_value`，同 KVM 的 `kvm_handle_mmio_return`）。ISV=1 按 ESR 的 SAS/SSE/SF，ISV=0 按解码出的指令，转发的读在完成时按存下的 `io_esr`。以前 ISV=1 的读和所有写都把整个值交过去。只支持小端 guest（[报告](../../reports/2026-12-24-arm-mmio-access-width.md)）。
+
 正常生产 RAM 权限不因本片改变。`make test-qemu-s2perm` 专用 profile 在首次激活前
 设置两页 RO/XN，分两次启动验证真实写入/取指被拒绝，以及 fault 后同核 VM1 新进度。
 checker 同时验证完整事件行、身份/地址、raw ESR 一致性、禁止穿透与顺序。
@@ -800,6 +802,8 @@ VM 取得焦点时（`vm_console`、退出 shell）先把它攒着的半行原�
 VM1 访问一个既不在 Stage-2、也不在 EL2 MMIO 总线上的地址时，hypervisor 发布 io_req 并阻塞该 vCPU；
 Service VM 的 HSM 经 upcall 中断收到请求，交给用户态 `hyper-dm`。DM 查设备区间表，交给设备处理，
 再经 HSM 交还；hypervisor 收到 DONE 后恢复 vCPU。设备要通知 guest 时经 `SET_IRQLINE` 拉 VM1 的中断线。
+
+> 2026-12-24 补：转发的写只把访问宽度的字节交给 DM；读的完成 `vcpu_arch_io_complete` 已从 `guest/vm.c` 移到 `vmexit/data_abort_mmio.c`，按发布时存下的 `io_esr` 截断、符号扩展后写回寄存器，再按 IL 跳过（[报告](../../reports/2026-12-24-arm-mmio-access-width.md)）。
 
 ```mermaid
 flowchart LR
