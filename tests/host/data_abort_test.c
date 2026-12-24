@@ -115,10 +115,11 @@ static int spy(struct mmio_access *acc, void *ctx)
     return handler_result;
 }
 
+/* An A64 data abort: IL set, as for every A64 one (and RES1 with ISV clear). */
 static struct abort_snapshot snapshot(u32 fsc)
 {
     return (struct abort_snapshot) {
-        .esr = (0x24ULL << 26) | (1U << 24) | (2U << 22) |
+        .esr = (0x24ULL << 26) | (1ULL << 25) | (1U << 24) | (2U << 22) |
                (3U << 16) | fsc,
         .far = 0x1080, .hpfar = 0x10, .elr = 0x8000,
     };
@@ -413,6 +414,12 @@ static void test_isv0_rejects(void)
     rejected_insn(0xf9400440U, false, 0x1080, 0x1080, 0x1080, 1, 0x3c5);
     rejected_insn(INSN_STR_W0_X1_POST4, false, 0x1080, 0x1080, 0x1080, 1, 0x3c5);
     rejected_insn(INSN_LDR_X4_X2_PRE8, true, 0x1008, 0x1008, 0x1000, 2, 0x3c5);
+
+    /* From AArch32 (an EL0 program, PSTATE.nRW set) the word at ELR is an
+     * A32 or T32 one: A32 0xb8900422 is "ldmialt r0, {r1, r5, r10}", in A64
+     * "ldrsw x2, [x1], #-256", whose FAR would match. Never decoded as A64. */
+    rejected_insn(0xb8900422U, false, 0x1080, 0x1080, 0x1080, 1, 0x80000010);
+    rejected_insn(INSN_LDR_W5_X1_POST4, false, 0x1080, 0x1080, 0x1080, 1, 0x30);   /* T32 */
 }
 
 /* A pair whose first element dispatched and second failed must not commit
@@ -474,6 +481,7 @@ static void test_forwarding(void)
     TEST_ASSERT(tvcpu.io_wait.active);
     TEST_ASSERT(tvcpu.io_wait.rt == 3);
     TEST_ASSERT(!tvcpu.io_wait.is_write);
+    TEST_ASSERT(tvcpu.arch.io_esr == fault.esr);   /* how far its completion steps */
     TEST_ASSERT(put_calls == 0);
     TEST_ASSERT(tvcpu.stats.mmio == 1);   /* forwarded MMIO counted */
     TEST_ASSERT(upcalls == 1);            /* Service VM told */
@@ -514,6 +522,19 @@ static void test_forwarding(void)
     TEST_ASSERT(!tvcpu.io_wait.active && tvcpu.stats.mmio == 0);
     TEST_ASSERT(upcalls == 1);            /* nothing to answer */
     TEST_ASSERT(io_req_state(&page->slot[0]) == ACRN_IOREQ_STATE_FREE);
+
+    /* A 16-bit T32 access: its own ESR, IL clear, is kept for the step. */
+    struct abort_snapshot t16 = fault;
+    t16.esr &= ~ESR_EL2_IL;
+    regs.spsr_el2 = 0x1F0ULL;
+    tvcpu = (struct vcpu){ .owner = &vm[1], .state = VCPU_RUNNING };
+    if (!setjmp(io_blocked)) {
+        (void)mmio_handle_data_abort(&tvcpu, &regs, &t16);
+        TEST_ASSERT(0);   /* hv_restore must not return */
+    }
+    TEST_ASSERT(tvcpu.state == VCPU_BLOCKED_IO && tvcpu.io_wait.active);
+    TEST_ASSERT(tvcpu.arch.io_esr == t16.esr);
+    io_req_release(&page->slot[0]);
 }
 
 /* An exception into the guest's EL1 (guest_exc_vector / guest_exc_pstate,
@@ -538,6 +559,103 @@ static void test_guest_exc(void)
     TEST_ASSERT(guest_exc_pstate(0, 0) == ((1ULL << 22) | 0x3C5ULL));
     TEST_ASSERT(guest_exc_pstate(0, span | dssbs) == ((1ULL << 12) | 0x3C5ULL));
     TEST_ASSERT(guest_exc_pstate(SPSR_EL2_SS | 0x4ULL, span) == 0x3C5ULL);
+}
+
+/* Past a trapped or emulated instruction, as KVM's kvm_skip_instr32: an
+ * A64 or A32 one is 4 bytes, a T32 one 2 or 4 by the syndrome's IL; in a
+ * T32 IT block ITSTATE (PSTATE[26:25] IT[1:0], [15:10] IT[7:2]) advances,
+ * and clears after the block's last instruction. SS cleared as before. */
+static void test_guest_skip(void)
+{
+    const u64 il = 1ULL << 25, a32 = 0x1D0ULL, t32 = 0x1F0ULL;   /* usr, AIF masked */
+    struct arch_regs r = { .elr_el2 = 0x8000 };
+
+    /* A64: 4 whatever PSTATE[26:25] and [15:10] hold (TCO, BTYPE, SSBS) */
+    r.spsr_el2 = 0x3C5ULL | (1ULL << 25) | (7ULL << 10) | SPSR_EL2_SS;
+    guest_skip_insn(&r, il);
+    TEST_ASSERT(r.elr_el2 == 0x8004 && r.spsr_el2 == (0x3C5ULL | (1ULL << 25) | (7ULL << 10)));
+    guest_skip_insn(&r, 0);                     /* only T32 reads IL */
+    TEST_ASSERT(r.elr_el2 == 0x8008 && r.spsr_el2 == (0x3C5ULL | (1ULL << 25) | (7ULL << 10)));
+    r = (struct arch_regs){ .elr_el2 = 0x8000, .spsr_el2 = a32 | SPSR_EL2_SS };
+    guest_skip_insn(&r, il);
+    TEST_ASSERT(r.elr_el2 == 0x8004 && r.spsr_el2 == a32);
+    r = (struct arch_regs){ .elr_el2 = 0x8000, .spsr_el2 = t32 };
+    guest_skip_insn(&r, 0);                     /* a 16-bit T32 one */
+    TEST_ASSERT(r.elr_el2 == 0x8002 && r.spsr_el2 == t32);
+    guest_skip_insn(&r, il);                    /* a 32-bit T32 one */
+    TEST_ASSERT(r.elr_el2 == 0x8006 && r.spsr_el2 == t32);
+
+    /* ITE EQ: IT 0x0C, then 0x18 (the else slot, NE), then out of the block */
+    r = (struct arch_regs){ .elr_el2 = 0x8000, .spsr_el2 = t32 | (0x03ULL << 10) };
+    guest_skip_insn(&r, 0);
+    TEST_ASSERT(r.elr_el2 == 0x8002 && r.spsr_el2 == (t32 | (0x06ULL << 10)));
+    guest_skip_insn(&r, il);
+    TEST_ASSERT(r.elr_el2 == 0x8006 && r.spsr_el2 == t32);
+    /* ITE GT: IT 0xCC -> 0xD8 (LE), the base condition IT[7:5] kept */
+    r = (struct arch_regs){ .elr_el2 = 0x8000, .spsr_el2 = t32 | (0x33ULL << 10) };
+    guest_skip_insn(&r, 0);
+    TEST_ASSERT(r.spsr_el2 == (t32 | (0x36ULL << 10)));
+    /* ITTTT EQ: IT 0x01 -> 0x02, IT[1:0] moving from bit 25 to bit 26 */
+    r = (struct arch_regs){ .elr_el2 = 0x8000, .spsr_el2 = t32 | (1ULL << 25) | 0xF0000000ULL };
+    guest_skip_insn(&r, 0);
+    TEST_ASSERT(r.spsr_el2 == (t32 | (1ULL << 26) | 0xF0000000ULL));
+    /* IT 0x06 -> 0x0C: IT[1] (bit 26) clears */
+    r = (struct arch_regs){ .elr_el2 = 0x8000, .spsr_el2 = t32 | (1ULL << 26) | (0x01ULL << 10) };
+    guest_skip_insn(&r, 0);
+    TEST_ASSERT(r.spsr_el2 == (t32 | (0x03ULL << 10)));
+    /* IT 0x14 -> 0x08: IT[4] is the slot's, not the base condition's */
+    r = (struct arch_regs){ .elr_el2 = 0x8000, .spsr_el2 = t32 | (0x05ULL << 10) };
+    guest_skip_insn(&r, 0);
+    TEST_ASSERT(r.spsr_el2 == (t32 | (0x02ULL << 10)));
+}
+
+static bool cond_holds(u32 cond, u32 nzcv)
+{
+    bool n = nzcv & 8U, z = nzcv & 4U, c = nzcv & 2U, v = nzcv & 1U, r;
+
+    switch (cond >> 1) {
+    case 0: r = z; break;
+    case 1: r = c; break;
+    case 2: r = n; break;
+    case 3: r = v; break;
+    case 4: r = c && !z; break;
+    case 5: r = n == v; break;
+    case 6: r = !z && n == v; break;
+    default: return true;                       /* AL */
+    }
+    return (cond & 1U) != 0U ? !r : r;
+}
+
+/* Whether a trapped AArch32 instruction passed its condition, as KVM's
+ * kvm_condition_valid32: a CP14/CP15/CP10 access (EC 0x03-0x06, 0x08, 0x0C)
+ * by ESR CV/COND, else (CV clear, T32) by the IT block's condition; anything
+ * else (WFx, an abort, an A64 exit) is taken as passed. */
+static void test_guest_cond(void)
+{
+    const u64 cv = 1ULL << 24, t32 = 0x1F0ULL;
+    const u32 ecs[] = { 0x03, 0x04, 0x05, 0x06, 0x08, 0x0C };
+
+    for (u32 e = 0; e < sizeof(ecs) / sizeof(ecs[0]); e++)
+        for (u32 cond = 0; cond < 15U; cond++)   /* 0xF: not reported */
+            for (u32 nzcv = 0; nzcv < 16U; nzcv++) {
+                u64 esr = ((u64)ecs[e] << 26) | (1ULL << 25) | cv | ((u64)cond << 20);
+
+                TEST_ASSERT(guest_cond_pass(esr, 0x1D0ULL | ((u64)nzcv << 28)) ==
+                            cond_holds(cond, nzcv));
+            }
+    /* CV clear, T32 in an IT block: IT[7:4] the condition (0x18: NE) */
+    const u64 cp14 = (0x05ULL << 26) | (1ULL << 25);
+    TEST_ASSERT(!guest_cond_pass(cp14, t32 | (0x06ULL << 10) | (4ULL << 28)));  /* Z */
+    TEST_ASSERT(guest_cond_pass(cp14, t32 | (0x06ULL << 10)));
+    TEST_ASSERT(guest_cond_pass(cp14, t32 | (4ULL << 28)));                     /* no IT */
+    TEST_ASSERT(guest_cond_pass(cp14, t32));               /* no IT: COND 0 is no EQ */
+    /* COND 0xF, which no CPU should report: refused, as KVM's cc_map */
+    for (u32 nzcv = 0; nzcv < 16U; nzcv++)
+        TEST_ASSERT(!guest_cond_pass(cp14 | cv | (0xFULL << 20), 0x1D0ULL | ((u64)nzcv << 28)));
+    /* not a conditional class: the ISS bits there are something else */
+    TEST_ASSERT(guest_cond_pass((0x01ULL << 26) | cv | (0x0ULL << 20), 0x1D0ULL));
+    TEST_ASSERT(guest_cond_pass((0x24ULL << 26) | cv | (0x1ULL << 20), 0x1D0ULL | (4ULL << 28)));
+    TEST_ASSERT(guest_cond_pass((0x18ULL << 26) | cv | (0x1ULL << 20), 0x3C5ULL | (4ULL << 28)));
 }
 
 /* A Stage-2 abort nothing backs reaches the guest as a synchronous external
@@ -656,6 +774,8 @@ int main(void)
 {
     test_guest_exc();
     test_guest_sea();
+    test_guest_skip();
+    test_guest_cond();
     test_report_throttle();
     test_cmo_skip();
     io_req_pages_init(2);
@@ -676,6 +796,13 @@ int main(void)
     TEST_ASSERT(captured.size == 4 && !captured.is_write);
     TEST_ASSERT(regs.x[3] == 0xabcdef && regs.elr_el2 == fault.elr + 4);
     TEST_ASSERT(regs.spsr_el2 == 0x3c5ULL);
+    /* the same load as a 16-bit T32 one (IL clear): 2 bytes */
+    struct abort_snapshot t16 = fault;
+    t16.esr &= ~ESR_EL2_IL;
+    regs = (struct arch_regs){ .elr_el2 = fault.elr, .spsr_el2 = 0x1F0ULL };
+    TEST_ASSERT(call_abort(&regs, &t16) == 0);
+    TEST_ASSERT(regs.x[3] == 0xabcdef && regs.elr_el2 == fault.elr + 2);
+    TEST_ASSERT(regs.spsr_el2 == 0x1F0ULL);
     /* 同一地址从 VM1 触发，走的是 VM1 自己的总线——spy 只在 VM0 上，
      * 不能被调到（vCPU 已停：转发退出，不阻塞）。 */
     calls = 0;

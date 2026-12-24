@@ -22,3 +22,10 @@ SEA: a fetch: EC 0x21, IFSC 0x10, FAR_EL1 = ELR_EL1 = the address
 [hv] s2 fault: vCPU0 ipa=0x0 fsc=0x4 ec=0x24 class=translation
 SEA: a load past the IPA space: DFSC 0x10, FAR_EL1 the address, ELR_EL1 at the ldr
 SVM HVC: done (x1=0x0)
+T32: a 16-bit load: back at EL1 by the SVC past it
+T32: a 16-bit load: EL2 stepped 2 bytes, the next instruction ran
+T32: a load in an ITE block: ITSTATE advanced, the else slot skipped
+A32: an LDM to MMIO: SEA, EC 0x24, ELR_EL1 at it, FAR_EL1 the address
+A32: an LDM to MMIO: not run as an A64 load, registers intact
+A32: a condition-failed MRC is a no-op
+A32: a trapped MRC: UNDEF at EL1, EC 0, IL set, ELR_EL1 at it, SPSR_EL1 AArch32 User

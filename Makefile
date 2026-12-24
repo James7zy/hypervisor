@@ -1650,7 +1650,8 @@ test-qemu-mops: test-svm-build
 	sh tests/integration/run_svm_test.sh tests/svm/expect/mops.txt
 
 # a trapped register of a feature the guest does not have UNDEFs at its EL1;
-# an access nothing backs takes a synchronous external abort there
+# an access nothing backs takes a synchronous external abort there; its
+# AArch32 EL0 code's exits step T32/IT right, and an AArch32 trap UNDEFs
 test-qemu-undef: test-svm-build
 	LINUX_IMAGE= HYPERVISOR_ELF=$(TEST_BUILD_DIR)/hypervisor.elf \
 	SVM_BIN=$(TEST_BUILD_DIR)/svm/svm-undef.bin SVM_FORBID=tests/svm/expect/undef-forbid.txt \
