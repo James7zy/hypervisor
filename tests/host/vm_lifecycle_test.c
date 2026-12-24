@@ -463,10 +463,39 @@ static void *stop_thread(void *arg)
     return NULL;
 }
 
+/* A line a guest can repeat at will prints the first 8 times, then one
+ * in 1024 (a count wrapping to 0 prints too), counted per VM and kind:
+ * neither another kind nor another VM is silenced by a flood. */
+static void test_vm_log(void)
+{
+    struct vm *a = &vm[1], *b = &vm[0];
+
+    memset(a->log_count, 0, sizeof(a->log_count));
+    memset(b->log_count, 0, sizeof(b->log_count));
+    for (u32 n = 1; n <= 8U; n++)
+        TEST_ASSERT(vm_log_ok(a, VM_LOG_HVC) && a->log_count[VM_LOG_HVC] == n);
+    TEST_ASSERT(!vm_log_ok(a, VM_LOG_HVC));
+    for (u32 k = 0; k < VM_LOG_KINDS; k++)         /* the other kinds still print */
+        TEST_ASSERT(k == VM_LOG_HVC || vm_log_ok(a, k));
+    for (u32 n = 2; n <= 8U; n++)                    /* an UNDEF flood spares RAZ and done */
+        TEST_ASSERT(vm_log_ok(a, VM_LOG_UNDEF));
+    TEST_ASSERT(!vm_log_ok(a, VM_LOG_UNDEF) && vm_log_ok(a, VM_LOG_SYSREG) && vm_log_ok(a, VM_LOG_DONE));
+    TEST_ASSERT(vm_log_ok(b, VM_LOG_HVC) && b->log_count[VM_LOG_HVC] == 1U);   /* another VM's own */
+    while (a->log_count[VM_LOG_HVC] < 1023U)
+        TEST_ASSERT(!vm_log_ok(a, VM_LOG_HVC));
+    TEST_ASSERT(vm_log_ok(a, VM_LOG_HVC) && !vm_log_ok(a, VM_LOG_HVC));   /* the 1024th */
+    a->log_count[VM_LOG_SYSREG] = ~0U;
+    TEST_ASSERT(vm_log_ok(a, VM_LOG_SYSREG) && a->log_count[VM_LOG_SYSREG] == 0U);
+    memset(a->log_count, 0, sizeof(a->log_count));
+    memset(b->log_count, 0, sizeof(b->log_count));
+}
+
 int main(void)
 {
     int rc;
     struct vm *m = &vm[1], *svc = &vm[0];
+
+    test_vm_log();
 
     TEST_ASSERT(pg_pool_init(&pool, mem, 16) == 0);
     io_req_pages_init(NR_VMS);
@@ -650,6 +679,7 @@ int main(void)
     TEST_ASSERT(vm_restart(m) == VM_LC_EINVAL);    /* nothing asked */
     m->fault_reports = 9U;                          /* the last boot's faults, past its loud ones */
     m->fault_parks = 10U;
+    m->log_count[VM_LOG_HVC] = 11U;                 /* and its logged calls */
     memset(part, 0x5A, sizeof(part));               /* the last boot's data */
     n_kick = 0;
     m->vcpu[0].state = VCPU_RUNNING;
@@ -681,6 +711,7 @@ int main(void)
     TEST_ASSERT(m->scrub_left == sizeof(part) - 3 * 1280 && n_mapped == 0);
     TEST_ASSERT(vm_restart(m) == VM_LC_OK && m->scrub_left == 0);
     TEST_ASSERT(m->fault_reports == 9U && m->fault_parks == 10U);   /* its own reboot: the count goes on */
+    TEST_ASSERT(m->log_count[VM_LOG_HVC] == 11U);
     TEST_ASSERT(create_scrub != 0);         /* created before it read 0: never off */
     TEST_ASSERT(!m->restart && m->lc == VM_LC_STARTED && !vm_is_paused(m));
     TEST_ASSERT(m->vcpu[0].state == VCPU_RUNNABLE && m->vcpu[1].state == VCPU_OFF);
@@ -720,6 +751,7 @@ int main(void)
     /* A rebuild that fails leaves the slot EMPTY and the request gone. */
     TEST_ASSERT(vm_create(m, &rcfg) == VM_LC_OK && vm_start(m) == VM_LC_OK);
     TEST_ASSERT(m->fault_reports == 0U && m->fault_parks == 0U);   /* a new guest: its first faults print */
+    TEST_ASSERT(m->log_count[VM_LOG_HVC] == 0U);                   /* and its first logged calls */
     m->fault_reports = 9U;
     m->fault_parks = 10U;
     TEST_ASSERT(vm_create(m, &rcfg) == VM_LC_EINVAL && m->fault_reports == 9U && m->fault_parks == 10U);

@@ -428,6 +428,34 @@ test-qemu-setway-share:
 	SVM_EXPECT_COUNT='3:VM0 vcpu0: set/way: cleaned 10403[0-9]{2} KB to PoC' \
 	sh tests/integration/run_svm_test.sh tests/svm/expect/setway_share.txt
 
+# A guest repeating what EL2 logs: VM0 makes seven such accesses 2048
+# times each on pCPU0 while VM1 shares it (glog.c). Each kind's lines are
+# counted -- the first 8, then one in 1024, each naming its VM -- and
+# VM1's own lines after them still print. ERRIDR_EL1 traps only with
+# FEAT_RAS, LORC_EL1 exists only with FEAT_LOR: cortex-a76.
+.PHONY: glog test-qemu-glog
+GLOG_BINS := $(BUILD_DIR)/glog/glog-vm0.bin $(BUILD_DIR)/glog/glog-vm1.bin
+.SECONDARY: $(GLOG_BINS:.bin=.elf)
+glog: $(GLOG_BINS)
+
+$(BUILD_DIR)/glog/glog-vm%.elf: tests/svm/cases/glog.c $(SVM_COMMON) tests/svm/svm_lib.h tests/svm/svm.lds
+	@mkdir -p $(dir $@)
+	$(CC) $(SVM_CFLAGS) -mgeneral-regs-only -DXVM_ID=$* \
+	      -Wl,--no-warn-rwx-segments -T tests/svm/svm.lds -o $@ $< $(SVM_COMMON)
+
+$(BUILD_DIR)/glog/glog-vm%.bin: $(BUILD_DIR)/glog/glog-vm%.elf
+	$(OBJCOPY) -O binary $< $@
+
+GLOG_BUILD_DIR := build/test-glog
+GLOG_COUNTS := 10:HVC: unknown func_id=0x82000010\n10:SMC func_id=0x82000010 denied\n10:PSCI: unknown fn=0x8400001e\n10:EC=0x18 unhandled sysreg cpu0 S3_0_C5_C3_0 rd\n10:EC=0x18 unhandled sysreg cpu0 S3_0_C10_C4_3 rd -> UNDEF\n10:TID3: unknown ID reg C0_C3_3 read as 0\n10:SVM HVC: done .x1=0x77. wfi exits [0-9]+
+test-qemu-glog:
+	$(MAKE) BUILD_DIR=$(GLOG_BUILD_DIR) HV_GUEST=svm_xvm all glog
+	LINUX_IMAGE= HYPERVISOR_ELF=$(GLOG_BUILD_DIR)/hypervisor.elf \
+	SVM_BIN=$(GLOG_BUILD_DIR)/glog/glog-vm0.bin \
+	SVM_BIN2=$(GLOG_BUILD_DIR)/glog/glog-vm1.bin QEMU_EXTRA_ARGS="-cpu cortex-a76" \
+	SVM_EXPECT_COUNT="$$(printf '$(GLOG_COUNTS)')" \
+	sh tests/integration/run_svm_test.sh tests/svm/expect/glog.txt
+
 # M11 slice C survivor detector: both pCPUs shared 2x2-on-2; after VM1's
 # SYSTEM_OFF the survivor's vCPU1 must keep taking its own timer. NOT yet in
 # the `test` aggregate: it is RED on dev HEAD (survivor freeze, see
@@ -2352,7 +2380,7 @@ hsm-clean:
 	rm -f guest/hsm/*.ko guest/hsm/*.mod guest/hsm/*.mod.c \
 	      guest/hsm/.*.cmd guest/hsm/modules.order
 
-test: check-arch-boundary test-x86-stub check-offsets check-offsets-target test-qemu test-qemu-vtimer test-qemu-traps test-qemu-setway test-qemu-regtrap test-qemu-mops test-qemu-fgt test-qemu-undef test-qemu-tee test-qemu-mmio-isv0 test-qemu-mmio-isv0-mmu test-qemu-mmio-isv0-vm1 test-qemu-psci test-qemu-dual test-qemu-pmu test-qemu-shell test-qemu-vspi test-qemu-irqinj test-qemu-ctxsw test-qemu-debug test-qemu-preempt test-qemu-xvm test-qemu-setway-share test-qemu-xvm2 test-qemu-hcall test-qemu-ioreq test-qemu-mmio-fwd test-qemu-pause-confirm test-qemu-pause-confirm-xvm2 test-qemu-hcall-xvm2 test-qemu-lifecycle test-qemu-lifecycle-xvm2 test-qemu-pause-smp test-qemu-pause-timer test-qemu-pause-dual test-qemu-pause-fault test-qemu-s2fault test-qemu-serror test-qemu-s2bounds test-qemu-carveout test-qemu-fwb test-qemu-mmio-pt test-qemu-s2perm test-qemu-release test-qemu-sysoff test-qemu-wfi test-qemu-vgicfuzz test-qemu-wx test-qemu-smmu test-qemu-throttle test-qemu-sbuf
+test: check-arch-boundary test-x86-stub check-offsets check-offsets-target test-qemu test-qemu-vtimer test-qemu-traps test-qemu-setway test-qemu-regtrap test-qemu-mops test-qemu-fgt test-qemu-undef test-qemu-tee test-qemu-mmio-isv0 test-qemu-mmio-isv0-mmu test-qemu-mmio-isv0-vm1 test-qemu-psci test-qemu-dual test-qemu-pmu test-qemu-shell test-qemu-vspi test-qemu-irqinj test-qemu-ctxsw test-qemu-debug test-qemu-preempt test-qemu-xvm test-qemu-setway-share test-qemu-glog test-qemu-xvm2 test-qemu-hcall test-qemu-ioreq test-qemu-mmio-fwd test-qemu-pause-confirm test-qemu-pause-confirm-xvm2 test-qemu-hcall-xvm2 test-qemu-lifecycle test-qemu-lifecycle-xvm2 test-qemu-pause-smp test-qemu-pause-timer test-qemu-pause-dual test-qemu-pause-fault test-qemu-s2fault test-qemu-serror test-qemu-s2bounds test-qemu-carveout test-qemu-fwb test-qemu-mmio-pt test-qemu-s2perm test-qemu-release test-qemu-sysoff test-qemu-wfi test-qemu-vgicfuzz test-qemu-wx test-qemu-smmu test-qemu-throttle test-qemu-sbuf
 
 # the performance baseline. NOT in `test` (ADR-0009): TCG timing is
 # no pass/fail. The oracle only guards against rot: each metric must print a

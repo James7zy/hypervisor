@@ -1,0 +1,10 @@
+[hv] Hello from EL2
+GLOG1: start
+GLOG0: flood done
+[hv] HVC: unknown func_id=0x82000011 vm=1
+[hv] SMC func_id=0x82000011 denied, returning NOT_SUPPORTED vm=1
+[hv] PSCI: unknown fn=0x8400001f vm=1
+[hv] EC=0x18 unhandled sysreg cpu2 S3_0_C5_C3_0 rd vm=1
+[hv] EC=0x18 unhandled sysreg cpu2 S3_0_C10_C4_1 rd -> UNDEF vm=1
+[hv] TID3: unknown ID reg C0_C3_7 read as 0 vm=1
+SVM HVC: done (x1=0x0)
