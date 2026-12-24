@@ -116,8 +116,10 @@ vPMU。
   GICD 的 ICACTIVER，那对 PPI 是 RAZ/WI）；PPI 23 在 pending 集合里等着时，GICR_ISPENDR0 读得到它，guest 之后
   再使能它也会立刻投递。
 
-`shortcut:` guest 在 PPI 23 的 HW=1 副本 Active 时自己写 GICR_ISPENDR0，会把 Pending 并进那个 LR，HW=1 不允许这种
-状态；Linux 从不手动 pend PPI 23。真有 guest 这么做时，把这次写转到物理 PPI 的 pending 上。
+~~`shortcut:` guest 在 PPI 23 的 HW=1 副本 Active 时自己写 GICR_ISPENDR0，会把 Pending 并进那个 LR，HW=1 不允许这种
+状态；Linux 从不手动 pend PPI 23。真有 guest 这么做时，把这次写转到物理 PPI 的 pending 上。~~
+
+> 2026-12-24 补：这条低估了问题。普通的 perf 采样在第一次溢出时就写出 HW Pending+Active，还会多注入 PMU 中断（flush 从不清 PPI 23 的 pending 位）。已修复：Active 的 HW 槽不再合并 pend，挡回来的 pend 交给物理 PPI。见[报告](../../reports/2026-12-24-arm-vgic-hw-lr-state.md)。交给物理 PPI 的 pend 在 GICR_ISPENDR0 里读不到，是已知缺口。
 
 ## 验证（第 3 片）
 

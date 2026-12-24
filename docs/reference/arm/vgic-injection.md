@@ -39,6 +39,8 @@ ADR-0001）。HW 项不置 EOI（EOI 位是 pINTID 的一部分）；有放不�
 `ICH_HCR_EL2.UIE`，无剩余时清掉。guest 改这条线的 IROUTER 时，物理 IROUTER 跟着改到新目标
 vCPU 的 pCPU。
 
+> 2026-12-24 补：HW=1 的 LR 从不写成 Pending+Active。同一个 vINTID 在它的 HW 槽 Active 时又来一次 pend（PMU 的 PPI 被 guest 手动 pend，或直通 SPI 在 ICACTIVER 竞争里再次触发），flush 把它记到物理 INTID 的 pending 上，guest 停用之后物理中断再触发（[报告](../../reports/2026-12-24-arm-vgic-hw-lr-state.md)）。
+
 ```mermaid
 sequenceDiagram
     participant G as 物理 GICD
@@ -60,7 +62,7 @@ sequenceDiagram
 | `vgic_inject_sw(v, vintid, prio)` | LR0 | 0 | secondary 启动早期的 timer 回退路径 |
 | `vgic_inject_hw(v, vintid, pintid, prio)` | LR0 | 1 | guest vGIC 已启用后的 timer PPI 27 |
 | `vgic_inject_spi(target, intid)` | LR1–LR3 | 0 | 置 `spi_pend`；本核目标立即 `vgic_flush`，远程目标 kick。优先级取 guest 设置的值（`vgic_prio`，见下） |
-| `vgic_flush(v)` | LR1–LR3 | 0 | 从 `sgi_pending` 与 `spi_pend` 取已使能的项，用纯函数 `vgic_lr_place` 按优先级从高到低放进空 LR（已在 LR 的同号只 OR pending；没有空槽时挤出更低优先级的 pending 槽）；放不下的和被挤出的放回集合，已占用的 LR 置 EOI，guest deactivate 触发维护 PPI 25 再 flush。只在 `v` 是本核当前 vCPU 时生效 |
+| `vgic_flush(v)` | LR1–LR3 | 0 | 从 `sgi_pending` 与 `spi_pend` 取已使能的项，用纯函数 `vgic_lr_place` 按优先级从高到低放进空 LR（已在 LR 的同号只 OR pending——2026-12-24 起有例外：Active 的 HW 槽不合并，挡回来的 pend 交给它的物理 INTID；软件 Pending 槽遇到 PMU 溢出换成 HW 槽，见[报告](../../reports/2026-12-24-arm-vgic-hw-lr-state.md)；没有空槽时挤出更低优先级的 pending 槽，被挤出的 HW 项带着 pINTID 放回 pending 集合）；放不下的和被挤出的放回集合，已占用的 LR 置 EOI，guest deactivate 触发维护 PPI 25 再 flush。只在 `v` 是本核当前 vCPU 时生效 |
 
 sw/hw 路径写**当前核**的 LR0，调用方必须保证目标在本核。
 
