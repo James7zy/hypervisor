@@ -95,6 +95,13 @@ struct vm {
     /* 1 from the guest's own stop (vm_guest_stop) until its vCPUs are
      * reset: a CPU_ON or SIPI that claims a vCPU after the stop refuses. */
     u32                    stopping;
+    /* the guest faults the arch has reported, its throttle's counts (arm64
+     * data_abort_report): those the guest is given an abort for, and those
+     * that park a vCPU. Kept across the guest's own reboot (vm_restart,
+     * vm_reset), so a reboot loop cannot reopen the flood; 0 for a new
+     * guest (vm_create), whose first faults print. */
+    u32                    fault_reports;
+    u32                    fault_parks;
     /* this VM's MMIO trap-and-emulate bus; its port I/O
      * bus, the same region table keyed by port (x86 only fills it). */
     struct mmio_bus        mmio;

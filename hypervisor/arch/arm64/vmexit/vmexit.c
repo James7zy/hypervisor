@@ -371,13 +371,18 @@ static void tvm_write(struct vcpu *v, u32 enc, u64 val)
 /* The guest's EL1 takes an Undefined Instruction exception at the trapped
  * instruction (EC 0, IL as trapped), as on a CPU without the register.
  * The EL1 registers are still the guest's here. */
-static void inject_undef(struct arch_regs *regs, u64 esr)
+static void inject_sync(struct arch_regs *regs, u64 esr_el1)
 {
     SYSREG_WRITE(ELR_EL1, regs->elr_el2);
     SYSREG_WRITE(SPSR_EL1, regs->spsr_el2);
-    SYSREG_WRITE(ESR_EL1, esr & (1ULL << 25));
+    SYSREG_WRITE(ESR_EL1, esr_el1);
     regs->elr_el2  = SYSREG_READ(VBAR_EL1) + guest_exc_vector(regs->spsr_el2);
     regs->spsr_el2 = guest_exc_pstate(regs->spsr_el2, SYSREG_READ(SCTLR_EL1));
+}
+
+static void inject_undef(struct arch_regs *regs, u64 esr)
+{
+    inject_sync(regs, esr & (1ULL << 25));
 }
 
 /*
@@ -699,10 +704,20 @@ void handle_exit(struct arch_regs *regs, u64 esr)
             v->stats.mmio++;
             return;   /* handled: ELR advanced; el1_sync_handler erets back */
         }
-        /* Unmapped IPA or permission fault with no MMIO handler behind it: the
-         * guest's own fault to die of. Report it, park this vCPU. */
+        /* Unmapped IPA or permission fault with no MMIO handler behind it:
+         * the access is not made, Stage-2 unchanged; the guest takes a
+         * synchronous external abort, as from a bus with nothing there.
+         * Any other fault status parks that vCPU (abort_classify says
+         * why), and so does one whose vector table itself is unfetchable,
+         * which an abort would enter for good. */
         data_abort_report(&fault);
-        park_current_vcpu();
+        if (!abort_classify(&fault).guest_sea ||
+            guest_sea_loops(esr, fault.far, SYSREG_READ(VBAR_EL1))) {
+            park_current_vcpu();
+        }
+        SYSREG_WRITE(FAR_EL1, fault.far);
+        inject_sync(regs, guest_sea_esr(esr, regs->spsr_el2));
+        return;
     }
     default:
         /* Unknown EC: same rule — a guest that trips an exit we do not

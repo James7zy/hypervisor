@@ -4,6 +4,7 @@
 
 #include <types.h>
 #include <arch/vm.h>
+#include <vm.h>
 
 struct abort_snapshot {
     u64 esr;
@@ -24,6 +25,8 @@ struct abort_info {
     bool wnr_valid;
     bool isv;
     bool mmio_allowed;
+    bool cmo_skip;
+    bool guest_sea;     /* a Stage-2 translation, permission or address-size fault */
 };
 
 struct abort_info abort_classify(const struct abort_snapshot *fault);
@@ -42,6 +45,20 @@ bool guest_insn_fetch(u64 va, u32 *insn);
  * pass a constructed vCPU instead of relying on current_vcpu(). */
 int mmio_handle_data_abort(struct vcpu *v, struct arch_regs *regs,
                            const struct abort_snapshot *fault);
+/* Report `fault`, throttled per VM and kind (struct vm fault_reports and
+ * fault_parks). */
 void data_abort_report(const struct abort_snapshot *fault);
+
+/* Whether a fault of VM `m` prints, one more on its count: the first 8,
+ * then one in 1024, so a guest looping on its faults cannot hold the
+ * console. Faults of a guest_sea status count on fault_reports (the
+ * vector-table park among them: the status is the same), the parking
+ * others on fault_parks, so neither kind can silence the other. */
+static inline bool abort_report_prints(struct vm *m, bool guest_sea)
+{
+    u32 n = __atomic_add_fetch(guest_sea ? &m->fault_reports : &m->fault_parks, 1U, __ATOMIC_RELAXED);
+
+    return (n <= 8U) || ((n % 1024U) == 0U);
+}
 
 #endif /* HV_ARM64_DATA_ABORT_H */

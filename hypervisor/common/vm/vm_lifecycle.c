@@ -105,6 +105,10 @@ int vm_create(struct vm *m, const struct vm_config *cfg)
     vm_lc_lock(m);
     /* EMPTY while vm_restart puts its RAM back: not the Service VM's yet */
     int rc = m->scrub_left != 0U ? VM_LC_EBUSY : create_locked(m, cfg);
+    if (rc == VM_LC_OK) {               /* vm_restart's create keeps them */
+        __atomic_store_n(&m->fault_reports, 0U, __ATOMIC_RELAXED);
+        __atomic_store_n(&m->fault_parks, 0U, __ATOMIC_RELAXED);
+    }
     vm_lc_unlock(m);
     return rc;
 }

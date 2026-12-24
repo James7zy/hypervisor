@@ -70,6 +70,37 @@ static inline u64 guest_exc_pstate(u64 old, u64 sctlr_el1)
     return p | PSTATE_DAIF | PSTATE_EL1H;
 }
 
+/* The ESR_EL1 of the synchronous external abort a guest takes for `esr`,
+ * a Stage-2 abort (ESR_EL2 EC 0x20/0x24) nothing backs, from PSTATE `old`,
+ * as KVM's inject_abt64: EC from the abort and the mode it came from (EL1:
+ * current EL), IL as trapped, DFSC/IFSC 0x10 (also on a stage-1 walk,
+ * whose level EL2 does not know), WnR kept for a data access but on a
+ * walk, every other ISS field 0. */
+static inline u64 guest_sea_esr(u64 esr, u64 old)
+{
+    const u64 m = old & 0x1FULL;
+    u64 ec = (esr >> 26) & 0x3FULL;
+    u64 iss = 0x10ULL;
+
+    if ((m == PSTATE_EL1H) || (m == 0x4ULL)) {
+        ec |= 1ULL;
+    }
+    if ((ec == 0x24ULL) || (ec == 0x25ULL)) {
+        if ((esr & (1ULL << 7)) == 0ULL) {
+            iss |= esr & (1ULL << 6);
+        }
+    }
+    return (ec << 26) | (esr & (1ULL << 25)) | iss;
+}
+
+/* An instruction abort on the fetch of the guest's own vector table (its
+ * entry or, S1PTW, the walk to it): an injected abort would enter the same
+ * fault again, for good. VBAR_EL1[10:0] are RES0. */
+static inline bool guest_sea_loops(u64 esr, u64 far, u64 vbar)
+{
+    return (((esr >> 26) & 0x3FULL) == 0x20ULL) && ((far - (vbar & ~0x7FFULL)) < 0x800ULL);
+}
+
 #define VGIC_SPI_WORDS 16U   /* 1024 INTIDs */
 /* LPIs of a VM with a vITS -- INTIDs 8192..16383 (GICD_TYPER.IDbits
  * reports 14 bits there). */

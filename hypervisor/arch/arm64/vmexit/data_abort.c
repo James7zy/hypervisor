@@ -39,7 +39,8 @@ bool guest_insn_fetch(u64 va, u32 *insn)
     pa = (par & 0x0000FFFFFFFFF000ULL) | (va & 0xFFFULL);
 
     /* Only the VM's authorized RAM is EL2's to read here; anything else
-     * (a device page, another VM's RAM) fails closed: the vCPU is parked.
+     * (a device page, another VM's RAM) fails closed: the access is not
+     * made and the guest takes an external abort.
      * A post-launched VM's RAM is Service VM pages the DM gave it
      * (ADR-0038): the AT above already went through this VM's own Stage-2,
      * so the page is one it was given. Its PA must lie in the Service VM's
@@ -64,6 +65,8 @@ void data_abort_report(const struct abort_snapshot *fault)
     struct abort_info info = abort_classify(fault);
     struct vcpu *v = current_vcpu();
 
+    if (!abort_report_prints(v->owner, info.guest_sea))
+        return;
     printk("[hv] s2 fault: vCPU%u ipa=0x%lx fsc=0x%x ec=0x%x "
            "class=%s vm=%u vcpu=%u pcpu=%u ipa_valid=%u far_valid=%u "
            "far=0x%lx elr=0x%lx esr=0x%lx wnr_valid=%u wnr=%u\n",

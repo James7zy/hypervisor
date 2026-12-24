@@ -27,9 +27,12 @@ struct abort_info abort_classify(const struct abort_snapshot *fault)
         .fsc = iss & 0x3fU,
         .class_name = "unknown",
     };
-    bool translation = info.fsc >= 0x05 && info.fsc <= 0x07;
+    /* level 0 too: an IPA past the input size (VTCR_EL2.T0SZ) faults
+     * there whatever the start level */
+    bool translation = info.fsc >= 0x04 && info.fsc <= 0x07;
     bool access_flag = info.fsc >= 0x09 && info.fsc <= 0x0b;
-    bool permission = info.fsc >= 0x0d && info.fsc <= 0x0f;
+    bool permission = info.fsc >= 0x0c && info.fsc <= 0x0f;
+    bool address_size = info.fsc <= 0x03;
     bool s1ptw = (iss & (1U << 7)) != 0;
     bool cm = (iss & (1U << 8)) != 0;
 
@@ -56,6 +59,18 @@ struct abort_info abort_classify(const struct abort_snapshot *fault)
      * the ISV=1 path reads the syndrome, the ISV=0 path fetches and decodes. */
     info.mmio_allowed = info.ec == 0x24 && translation &&
                         !s1ptw && !cm && info.ipa_valid;
+    /* a cache maintenance op there, or on a read-only page: no device has
+     * a line to clean (KVM skips it too); on a walk the table itself is
+     * missing */
+    info.cmo_skip = info.ec == 0x24 && !s1ptw && cm &&
+                    ((translation && info.ipa_valid) || permission);
+    /* What a guest's access to an address it may not use causes. An
+     * address-size fault could also be a Stage-2 descriptor of EL2's own
+     * past the PA size. Any other status parks: an external abort (on the
+     * Stage-2 walk too), TLB conflict and access flag are the hardware's
+     * or EL2's; alignment and an exclusive or atomic a Device page does
+     * not support are the guest's, but no abort of ours would mean more. */
+    info.guest_sea = translation || permission || address_size;
     return info;
 }
 
@@ -101,7 +116,8 @@ static bool mmio_dispatch_one(struct vm *m, u64 addr, u8 size, bool is_write,
  * no region covers the IPA. A user VM's request goes to the Service
  * VM through its io_req page and this vCPU blocks until HC_IO_REQ_DONE.
  * Returns false (caller fails closed) for the Service VM itself, a missing
- * page, a busy slot or a lost state race; on success it unwinds (noreturn).
+ * page or a busy slot; on success it unwinds (noreturn), and so it does
+ * when another pCPU stopped this vCPU meanwhile: no abort for it then.
  */
 static bool mmio_forward(struct vcpu *v, u64 ipa, u8 size, bool is_write,
                          u64 data, u8 rt)
@@ -132,7 +148,7 @@ static bool mmio_forward(struct vcpu *v, u64 ipa, u8 size, bool is_write,
     if (vcpu_state_step(&v->state, VCPU_EV_BLOCK_IO) != 0) {
         v->io_wait.active = false;
         io_req_release(slot);
-        return false;
+        hv_restore();   /* swept OFF mid-flight: unwind, as handle_wfx does */
     }
 
     /* No save here: the scheduler's switch-away saves a BLOCKED_IO
@@ -216,6 +232,10 @@ int mmio_handle_data_abort(struct vcpu *v, struct arch_regs *regs,
     u32 iss = (u32)fault->esr;
     struct abort_info info = abort_classify(fault);
 
+    if (info.cmo_skip) {
+        guest_skip_insn(regs);      /* an A64 one: AArch32 guests never get here */
+        return 0;
+    }
     if (!info.mmio_allowed)
         return -1;
 

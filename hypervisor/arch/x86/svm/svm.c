@@ -704,8 +704,8 @@ void vcpu_arch_run(struct vcpu *v)
             break;
         }
         /* Any other GPA of a VM without a device model, or a write / fetch
-         * the NPT forbids: the guest's own fault stops its vCPU, as an
-         * unhandled abort does on arm64. */
+         * the NPT forbids: the guest's own fault stops its vCPU (arm64
+         * gives its guest an external abort instead). */
         printk("[hv] SVM NPF: VM%u gpa=0x%lx info=0x%lx rip=0x%lx vcpu=%u: vCPU parked\n",
                (unsigned)v->owner->id, V64(vb, VMCB_EXITINFO2), V64(vb, VMCB_EXITINFO1),
                V64(vb, VMCB_RIP), (unsigned)v->vcpu_idx);

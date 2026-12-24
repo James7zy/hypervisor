@@ -1136,8 +1136,8 @@ void vcpu_arch_run(struct vcpu *v)
             x86_exit_mmio(v, gpa, (qual & 2U) != 0U);
             break;
         }
-        /* Any other GPA, the guest's page walk, a fetch: its vCPU stops,
-         * as an unhandled abort does on arm64. */
+        /* Any other GPA, the guest's page walk, a fetch: its vCPU stops
+         * (arm64 gives its guest an external abort instead). */
         printk("[hv] VMX EPT: VM%u gpa=0x%lx qual=0x%lx rip=0x%lx vcpu=%u: vCPU parked\n",
                (unsigned)v->owner->id, gpa, qual, x->r.val[VMX_RIP], (unsigned)v->vcpu_idx);
         (void)vcpu_state_step(&v->state, VCPU_EV_OFF);
