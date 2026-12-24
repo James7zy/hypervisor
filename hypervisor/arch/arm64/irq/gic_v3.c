@@ -183,6 +183,12 @@ void gic_spi_disable(u32 intid)
         ;
 }
 
+void gic_spi_enable(u32 intid)
+{
+    mmio_write32(BOARD_GIC_DIST_BASE + GICD_ISENABLER + (intid / 32U) * 4U,
+                 1U << (intid % 32U));
+}
+
 void gic_spi_clear_active(u32 intid)
 {
     mmio_write32(BOARD_GIC_DIST_BASE + GICD_ICACTIVER + (intid / 32U) * 4U,

@@ -101,13 +101,15 @@ static inline u64 gic_typer_aff(u64 mpidr)
 void gic_rdist_check(u32 cpu);
 
 /* a passed-through SPI. config: Group 1 NS, priority 0xA0,
- * level or edge, routed to `pcpu`, enabled. route: retarget only.
+ * level or edge, routed to `pcpu`, enabled. route: retarget only, a
+ * disabled SPI (see vgic_post_run). enable: let it reach its PE again.
  * disable: stop it reaching any PE, complete when it returns (RWP).
  * clear_active: deactivate it at the distributor, from any PE.
  * set_pending: pend it at the distributor, as if the source fired.
  * clear_pending: drop a pending state not yet acknowledged. */
 void gic_spi_config(u32 intid, bool level, u32 pcpu);
 void gic_spi_route(u32 intid, u32 pcpu);
+void gic_spi_enable(u32 intid);
 void gic_spi_disable(u32 intid);
 void gic_spi_clear_active(u32 intid);
 void gic_spi_set_pending(u32 intid);

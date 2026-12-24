@@ -229,9 +229,9 @@ void el2_irq_handler(void)
          * Priority-drop only: it stays Active until the guest deactivates
          * the HW=1 list register linked to it (same rule as the vtimer,
          * ADR-0001), so a level source cannot storm meanwhile.
-         * ponytail: after a reroute the guest may deactivate it from another
-         * PE than this one; QEMU allows it, confirm on GIC-600 at RK3588
-         * bring-up (else deactivate via GICD_ICACTIVER). */
+         * After a reroute the guest may deactivate it from another PE
+         * than this one: allowed for an SPI (IHI 0069G 4.1.1), and the
+         * HW=1 list register sends the deactivation to the Distributor. */
         gic_priority_drop(intid);
     } else {
         /* Unexpected (incl. spurious 1023): drop AND deactivate. */

@@ -117,6 +117,9 @@ static u32 vgicd_read(struct vm *m, struct vgicv3_dist *d, u64 off, u8 size)
     return 0U;   /* RAZ */
 }
 
+/* a passthrough SPI's binding against its reroute (vgicd_spi_bind) */
+static struct spinlock pt_lock = SPINLOCK_INIT;
+
 /* work deferred past the VM's vgic_lock — a kick or an injection must
  * never run while it is held (spinlock.h rule; also avoids the sgi_lock /
  * mmio_lock ABBA). */
@@ -219,13 +222,29 @@ static void vgic_post_run(struct vgic_post *p)
      * LRs (pending or active) finishes there; if that vCPU CPU_OFFs first,
      * vgic_cpu_off hands it on. */
     if (p->reroute != 0U) {
+        /* A passthrough SPI's physical side follows too, so it is taken
+         * on the target's pCPU instead of costing a kick every time.
+         * Disabled around the write, as Linux masks around it: by the
+         * published summary of GIC-600 erratum 1494863 (all we have; it
+         * names r0p2-r1p6, the board's revision is not verified against
+         * it), an IROUTER write to an enabled SPI may stall until its next
+         * trigger. Meanwhile a pending state (level or edge) waits in the
+         * Distributor and an active one stays active. Under pt_lock with
+         * the binding (vgicd_spi_bind), and the route read there: a line
+         * released meanwhile is not enabled again, and of two racing
+         * reroutes the later writes the later route. Costs an RWP wait
+         * per route the guest changes, bounded by the GIC; an unchanged
+         * one costs none (irouter_write). */
+        spin_lock(&pt_lock);
         struct vcpu *t = &p->m->vcpu[vgicd_spi_target(p->m, p->reroute)];
         u32 phys = vgicd_spi_phys(p->m, p->reroute);
 
-        /* A passthrough SPI's physical side follows too, so it is taken
-         * on the target's pCPU instead of costing a kick every time. */
-        if (phys != 0U)
+        if (phys != 0U) {
+            gic_spi_disable(phys);        /* waits for RWP */
             gic_spi_route(phys, t->owner->config->vcpu_pcpu[t->vcpu_idx]);
+            gic_spi_enable(phys);
+        }
+        spin_unlock(&pt_lock);
 
         for (u32 i = 0; i < VCPUS_PER_VM; i++) {
             struct vcpu *v = &p->m->vcpu[i];
@@ -277,10 +296,26 @@ u32 vgicd_spi_phys(struct vm *m, u32 intid)
                            __ATOMIC_RELAXED);
 }
 
-void vgicd_spi_set_phys(struct vm *m, u32 intid, u32 phys)
+/* Bind and unbind whole under pt_lock, so a reroute (vgic_post_run)
+ * falls between no two steps: bind routes the line as the register says
+ * now, configures and enables it, then publishes it; unbind withdraws it
+ * and disables it. A leaf: taken under ptdev_lock (vm_arch_ptdev_bind /
+ * unbind) and alone in vgic_post_run, nothing taken inside. */
+void vgicd_spi_bind(struct vm *m, u32 intid, u32 phys, bool level)
 {
+    spin_lock(&pt_lock);
+    gic_spi_config(phys, level, m->config->vcpu_pcpu[vgicd_spi_target(m, intid)]);
     __atomic_store_n(&m->arch.vgicd.pt_phys[intid - 32U], (u16)phys,
                      __ATOMIC_RELAXED);
+    spin_unlock(&pt_lock);
+}
+
+void vgicd_spi_unbind(struct vm *m, u32 intid, u32 phys)
+{
+    spin_lock(&pt_lock);
+    __atomic_store_n(&m->arch.vgicd.pt_phys[intid - 32U], 0U, __ATOMIC_RELAXED);
+    gic_spi_disable(phys);
+    spin_unlock(&pt_lock);
 }
 
 u32 vgicd_spi_target(struct vm *m, u32 intid)
@@ -306,6 +341,17 @@ static u32 spi_targets(struct vm *m, u32 idx, u32 bits)
     return t;
 }
 
+/* SPI idx + 32's IROUTER becomes `val`, under the vgic_lock. A reroute
+ * only if that changes its target: an unchanged route touches no hardware. */
+static void irouter_write(struct vm *m, u32 idx, u64 val, struct vgic_post *post)
+{
+    u32 was = vgicd_spi_target(m, idx + 32U);
+
+    m->arch.vgicd.irouter[idx] = val;
+    if (vgicd_spi_target(m, idx + 32U) != was)
+        post->reroute = idx + 32U;
+}
+
 static void vgicd_write(struct vgicv3_dist *d, u64 off, u32 val, u8 size,
                         struct vm *m, struct vgic_post *post)
 {
@@ -319,12 +365,10 @@ static void vgicd_write(struct vgicv3_dist *d, u64 off, u32 val, u8 size,
             return;   /* handled in the 8-byte branch of the handler */
         }
         if (off & 0x4ULL)
-            d->irouter[idx] =
-                (d->irouter[idx] & 0x00000000FFFFFFFFULL) | ((u64)val << 32);
+            irouter_write(m, idx, (d->irouter[idx] & 0x00000000FFFFFFFFULL) | ((u64)val << 32),
+                          post);
         else
-            d->irouter[idx] =
-                (d->irouter[idx] & 0xFFFFFFFF00000000ULL) | (u64)val;
-        post->reroute = idx + 32U;
+            irouter_write(m, idx, (d->irouter[idx] & 0xFFFFFFFF00000000ULL) | (u64)val, post);
         return;
     }
 
@@ -474,10 +518,9 @@ static int vgicd_mmio_handler(struct mmio_access *acc, void *ctx)
         acc->offset >= VGICD_IROUTER_BASE && acc->offset <= VGICD_IROUTER_END) {
         u32 idx = (u32)(((acc->offset & ~0x7ULL) - VGICD_IROUTER_BASE) / 8U);
         if (idx < 988U) {
-            if (acc->is_write) {
-                d->irouter[idx] = acc->data;
-                post.reroute = idx + 32U;
-            } else
+            if (acc->is_write)
+                irouter_write(m, idx, acc->data, &post);
+            else
                 acc->data = d->irouter[idx];
         } else if (!acc->is_write) {
             acc->data = 0;

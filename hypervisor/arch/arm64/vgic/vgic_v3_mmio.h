@@ -99,8 +99,11 @@ void vgic_vm_reset(struct vm *m);
  * the guest's GICD_IROUTER. */
 u32 vgicd_spi_target(struct vm *m, u32 intid);
 /* the physical SPI passed through to SPI `intid` (32..1019) of
- * `m`, 0 if none. Set by the PTDEV bind hook; read lock-free by vgic_flush. */
+ * `m`, 0 if none; read lock-free by vgic_flush. bind: route `phys` to the
+ * pCPU of `intid`'s target, configure (level or edge) and enable it, then
+ * record it. unbind: forget it, then disable it. Called by the PTDEV hooks. */
 u32  vgicd_spi_phys(struct vm *m, u32 intid);
-void vgicd_spi_set_phys(struct vm *m, u32 intid, u32 phys);
+void vgicd_spi_bind(struct vm *m, u32 intid, u32 phys, bool level);
+void vgicd_spi_unbind(struct vm *m, u32 intid, u32 phys);
 
 #endif /* HV_VGIC_V3_MMIO_H */

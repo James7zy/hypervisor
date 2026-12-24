@@ -612,27 +612,27 @@ void vm_arch_ptdev_eoi(struct vm *m, u32 phys)
 }
 
 /* SPIs only (an SGI/PPI is per-PE state the guest cannot own).
- * Remember virt -> phys for the HW=1 list register, then configure the
- * physical SPI to reach the pCPU of the vCPU the line routes to. */
+ * The physical SPI reaches the pCPU of the vCPU the line routes to, and
+ * virt -> phys is kept for the HW=1 list register (vgicd_spi_bind). */
 int vm_arch_ptdev_bind(struct vm *m, u32 phys, u32 virt, bool level)
 {
     if (phys < 32U || phys > 1019U)
         return -1;
-    struct vcpu *t = vm_arch_virq_route(m, virt);
-
-    vgicd_spi_set_phys(m, virt, phys);
-    gic_spi_config(phys, level, m->config->vcpu_pcpu[t->vcpu_idx]);
+    vgicd_spi_bind(m, virt, phys, level);
     return 0;
 }
 
-/* Disable, then deactivate at the distributor, and drop a copy still
- * waiting in a pending set: it was acked for the binding that ends here
- * (and pending sets now survive into the next guest's first load). A HW LR
- * still live in the guest later deactivates an inactive SPI: harmless. */
+/* Forget and disable it (vgicd_spi_unbind), then deactivate at the
+ * distributor, and drop a copy still waiting in a pending set: it was
+ * acked for the binding that ends here (and pending sets now survive into
+ * the next guest's first load). These two need no exclusion from a
+ * reroute, which touches neither, and stay outside its leaf lock (the
+ * pending sets take spi_lock). A HW LR still live in the guest later
+ * deactivates an inactive SPI: harmless. An SPI another pCPU took meanwhile
+ * waits on ptdev_lock in ptdev_irq and then finds the table as left. */
 void vm_arch_ptdev_unbind(struct vm *m, u32 phys, u32 virt)
 {
-    gic_spi_disable(phys);
-    vgicd_spi_set_phys(m, virt, 0);
+    vgicd_spi_unbind(m, virt, phys);
     gic_spi_clear_active(phys);
     for (u32 i = 0; i < (u32)VCPUS_PER_VM; i++)
         (void)vgic_spi_clear(&m->vcpu[i], virt);
