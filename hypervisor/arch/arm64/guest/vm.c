@@ -736,18 +736,6 @@ void iommu_arch_detach(u32 dev)
 }
 #endif
 
-/* consume a completed io_req. The vCPU is BLOCKED_IO, so its saved
- * frame is the one eret will use after sched_wake_io re-queues it. */
-void vcpu_arch_io_complete(struct vcpu *v, u64 value)
-{
-    if (!v->io_wait.active)
-        return;
-    if (!v->io_wait.is_write && v->io_wait.rt != 31U)
-        v->regs.x[v->io_wait.rt] = value;
-    guest_skip_insn(&v->regs, v->arch.io_esr);
-    v->io_wait.active = false;
-}
-
 /* the generic hypercall layer's Stage-2 hooks. */
 int vm_arch_mem_region(struct vm *m, u32 op, u64 ipa, u64 pa, u64 len,
                        u32 prot)

@@ -8,7 +8,9 @@
 /* ESR_EL2 ISS fields for a Data Abort (EC = 0x24). */
 #define ISS_ISV(iss)  (((iss) >> 24) & 0x1U)   /* Instruction Syndrome Valid */
 #define ISS_SAS(iss)  (((iss) >> 22) & 0x3U)   /* Access size 00..11 -> 1/2/4/8 */
+#define ISS_SSE(iss)  (((iss) >> 21) & 0x1U)   /* load: sign-extend */
 #define ISS_SRT(iss)  (((iss) >> 16) & 0x1FU)  /* Transfer register 0..31 */
+#define ISS_SF(iss)   (((iss) >> 15) & 0x1U)   /* load: into an X register */
 #define ISS_WNR(iss)  (((iss) >> 6)  & 0x1U)   /* Write not Read */
 
 #define GPR_ZR 31U   /* transfer register 31 is the zero register */
@@ -79,20 +81,29 @@ static u64 *base_reg(struct arch_regs *regs, u8 rn)
     return rn == GPR_ZR ? &regs->sp_el1 : &regs->x[rn];
 }
 
-/* Truncate the device's value to the access width, then apply the
- * instruction's sign/zero extension into the destination register width. */
+/* The access's bytes of a value: what a store gives the device or the DM,
+ * as KVM's vcpu_data_guest_to_host (little-endian guests only). */
+static u64 width_mask(u64 v, u8 size)
+{
+    return size == 8U ? v : v & ((1ULL << (8U * size)) - 1ULL);
+}
+
+/* What a load of `size` bytes leaves in its register, as KVM's
+ * kvm_handle_mmio_return: the device's or the DM's value cut to the access,
+ * sign-extended for LDRS*, 32 bits for a W register. Every load path. */
+static u64 load_value(u64 raw, u8 size, bool sign, bool xreg)
+{
+    u32 sh = 64U - 8U * size;
+    u64 v = width_mask(raw, size);
+
+    if (sign && size < 8U)
+        v = (u64)((s64)(v << sh) >> sh);
+    return xreg ? v : (u64)(u32)v;
+}
+
 static u64 insn_value(const struct insn_access *d, u64 raw)
 {
-    u32 bits = (u32)d->size * 8U;
-    u64 mask = d->size == 8U ? ~0ULL : (1ULL << bits) - 1ULL;
-
-    raw &= mask;
-    if (d->sign_extend) {
-        s64 v = (s64)(raw << (64U - bits)) >> (64U - bits);
-
-        return d->reg_size == 4U ? (u64)(u32)(s32)v : (u64)v;
-    }
-    return raw;
+    return load_value(raw, d->size, d->sign_extend, d->reg_size == 8U);
 }
 
 static bool mmio_dispatch_one(struct vm *m, u64 addr, u8 size, bool is_write,
@@ -209,7 +220,7 @@ static bool mmio_handle_insn(struct vm *m, struct arch_regs *regs,
 
     for (u32 i = 0; i < count; i++) {
         u8 rt = i ? d->rt2 : d->rt;
-        u64 data = (d->is_write && rt != GPR_ZR) ? regs->x[rt] : 0;
+        u64 data = (d->is_write && rt != GPR_ZR) ? width_mask(regs->x[rt], d->size) : 0;
 
         if (!mmio_dispatch_one(m, info->ipa + (u64)i * d->size, d->size,
                                d->is_write, data, &values[i]))
@@ -268,7 +279,7 @@ int mmio_handle_data_abort(struct vcpu *v, struct arch_regs *regs,
 
     if (acc.is_write) {
         /* Source GPR -> data. SRT=31 is the zero register. */
-        acc.data = (srt == 31U) ? 0ULL : regs->x[srt];
+        acc.data = (srt == 31U) ? 0ULL : width_mask(regs->x[srt], acc.size);
     }
 
     /* No region at all: forward a user VM's access to the Service VM. A
@@ -286,10 +297,26 @@ int mmio_handle_data_abort(struct vcpu *v, struct arch_regs *regs,
 
     if (!acc.is_write && srt != 31U) {
         /* Load: device result -> destination GPR. */
-        regs->x[srt] = acc.data;
+        regs->x[srt] = load_value(acc.data, acc.size, ISS_SSE(iss) != 0U, ISS_SF(iss) != 0U);
     }
 
     /* Advance past the faulting load/store; el1_sync_handler erets back. */
     guest_skip_insn(regs, fault->esr);
     return 0;
+}
+
+/* consume a completed io_req. The vCPU is BLOCKED_IO, so its saved
+ * frame is the one eret will use after sched_wake_io re-queues it; the
+ * access's ESR says the load's width and sign and how far to step. */
+void vcpu_arch_io_complete(struct vcpu *v, u64 value)
+{
+    u32 iss = (u32)v->arch.io_esr;
+
+    if (!v->io_wait.active)
+        return;
+    if (!v->io_wait.is_write && v->io_wait.rt != GPR_ZR)
+        v->regs.x[v->io_wait.rt] = load_value(value, mmio_sas_to_bytes(ISS_SAS(iss)),
+                                              ISS_SSE(iss) != 0U, ISS_SF(iss) != 0U);
+    guest_skip_insn(&v->regs, v->arch.io_esr);
+    v->io_wait.active = false;
 }
