@@ -414,6 +414,11 @@ void vcpu_arch_load(struct vcpu *v)
      * OUTGOING VM, and flushing that would leave the incoming VM's stale
      * stage-1 entries live. stage2_activate ends with isb. */
     stage2_activate(v);
+    /* Stage 2 on (VM=1) before the tlbi, which el1_restore's isb orders:
+     * on a pCPU's first load HCR_EL2 is still the host's (VM=0), and a
+     * speculative AT after the flush, both stages off until the entry
+     * code's write, would leave an entry under this VMID (A55 1530923). */
+    SYSREG_WRITE(HCR_EL2, v->arch.hcr_el2);
     __builtin_memset(&v->arch.el1, 0, sizeof(v->arch.el1));
     v->arch.vdisr_el2 = 0;             /* no deferred SError of the last resident's */
     el1_restore(v);                    /* ends with isb */
@@ -575,7 +580,11 @@ void vcpu_arch_resume(struct vcpu *v)
     /* Flush the INCOMING VMID's stage-1 entries (tlbi vmalle1 targets the
      * VMID now in VTTBR_EL2). Conservative: same-VMID siblings with
      * divergent stage-1 must not see each other's walks either. ASID/VMID-
-     * tagged avoidance deferred (condition: RK3588 cost + spec 8.3). */
+     * tagged avoidance deferred (condition: RK3588 cost + spec 8.3).
+     * The order and this tlbi are also the speculative-AT workaround
+     * (Cortex-A55 erratum 1530923): what a walk leaves in the mixed window
+     * is tagged with the incoming VMID and purged here. Dropping the tlbi
+     * for tagging needs KVM's EPD sequence instead. */
     __asm__ volatile("tlbi vmalle1" ::: "memory");
     __asm__ volatile("dsb nsh\n\tisb" ::: "memory");
     /* Reprogram the identity: a resumed vCPU must not read the LAST

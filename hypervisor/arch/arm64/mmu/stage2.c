@@ -214,7 +214,10 @@ void stage2_activate(const struct vcpu *vcpu)
 
 /* Invalidate the target VM's translations from THIS PE. vmalls12e1is is
  * VMID-scoped, so VTTBR_EL2 must name it for the duration; the caller's
- * value is restored before returning (EL2 never walks stage 1/2 itself). */
+ * value is restored before returning. A speculative AT in the window may
+ * leave entries made with the resident's stage 1 under the target's VMID:
+ * unless the two are the same VM, the flush of the target's next load or
+ * resume on this PE drops them before it runs here. */
 static void stage2_flush_vmid(u64 vttbr)
 {
     u64 cur;
