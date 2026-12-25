@@ -141,7 +141,7 @@ guest 的读取来自同一次上电的探测场景（[spec](../../superpowers/s
 | `CLUSTERCFR_EL1`（S3_0_C15_C3_0，guest 在 pCPU0 / pCPU4 读） | `0x07bfda77` | `0x07bfda77` |
 | `CLUSTERIDR_EL1`（S3_0_C15_C3_1，同上） | `0x41` | `0x41` |
 
-part 号对照 Linux `cputype.h`。`ACTLR_EL2 = 0` 表示固件没有放开 EL1 对 CPU* / CLUSTER* 控制寄存器的写：探针里 CPUACTLR_EL1 的
+part 号对照 Linux `cputype.h`。2026-12-26 补：按 Linux 6.12.103 的勘误表，本板 A55 r2p0 受 1530923、2441007 影响，A76 r4p0 受 4193800 影响、不受 1165522、1286807 影响（[推测 AT](../../superpowers/specs/2026-12-25-arm-speculative-at.md)、[重复 TLBI](../../superpowers/specs/2026-12-26-arm-repeat-tlbi.md)）。`ACTLR_EL2 = 0` 表示固件没有放开 EL1 对 CPU* / CLUSTER* 控制寄存器的写：探针里 CPUACTLR_EL1 的
 写回陷入了 EL2，读则都读到了值。DSU 的 C3 一组的寄存器名凭记忆，没有对照 DSU TRM，两个值也没有按位解读。hypervisor 现在在每个
 pCPU 上把 `ACTLR_EL2`、`HACR_EL2` 写 0，不再依赖固件。
 
