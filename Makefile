@@ -462,6 +462,50 @@ test-qemu-glog:
 	SVM_EXPECT_COUNT="$$(printf '$(GLOG_COUNTS)')" \
 	sh tests/integration/run_svm_test.sh tests/svm/expect/glog.txt
 
+# The EL2 entries an unprivileged guest reaches, with pseudo-random
+# arguments: VM1 fuzzes on both vCPUs and checks each result against the
+# architecture and the ABI, while VM0's vCPU0, sharing pCPU0 with VM1's
+# vCPU1 until that is off, checks its own state (gfuzz.c). A longer run:
+# make test-qemu-gfuzz GFUZZ_SEED=7 GFUZZ_STEPS=200000 GFUZZ_SECS=300
+# SVM_TEST_TIMEOUT=360. cortex-a76: LSE atomics, RAS and LOR reach EL2.
+.PHONY: gfuzz test-qemu-gfuzz
+GFUZZ_SEED  ?= 1
+GFUZZ_STEPS ?= 1500
+GFUZZ_SECS  ?= 20
+GFUZZ_CPU   ?= cortex-a76
+GFUZZ_BINS  := $(BUILD_DIR)/gfuzz/gfuzz-vm0.bin $(BUILD_DIR)/gfuzz/gfuzz-vm1.bin
+GFUZZ_ARGS  := -DGFUZZ_SEED=$(GFUZZ_SEED)UL -DGFUZZ_STEPS=$(GFUZZ_STEPS)UL -DGFUZZ_SECS=$(GFUZZ_SECS)UL
+.SECONDARY: $(GFUZZ_BINS:.bin=.elf)
+gfuzz: $(GFUZZ_BINS)
+
+# a new seed, length or board rebuilds the guests
+ifneq ($(filter gfuzz,$(MAKECMDGOALS)),)
+GFUZZ_STAMP := $(BUILD_DIR)/gfuzz/.args
+ifneq ($(GFUZZ_ARGS) $(CONFIG_DEFS),$(file < $(GFUZZ_STAMP)))
+$(shell mkdir -p $(BUILD_DIR)/gfuzz)
+$(file > $(GFUZZ_STAMP),$(GFUZZ_ARGS) $(CONFIG_DEFS))
+endif
+$(GFUZZ_BINS:.bin=.elf): $(GFUZZ_STAMP)
+endif
+
+$(BUILD_DIR)/gfuzz/gfuzz-vm%.elf: tests/svm/cases/gfuzz.c $(SVM_COMMON) tests/svm/svm_lib.h tests/svm/svm_fp.h tests/svm/svm.lds hypervisor/include/hypercall.h
+	@mkdir -p $(dir $@)
+	$(CC) $(SVM_CFLAGS) -mgeneral-regs-only -mstrict-align -DXVM_ID=$* $(GFUZZ_ARGS) \
+	      $(filter -DCONFIG_BOARD_%,$(CONFIG_DEFS)) \
+	      -Wl,--no-warn-rwx-segments -T tests/svm/svm.lds -o $@ $< $(SVM_COMMON)
+
+$(BUILD_DIR)/gfuzz/gfuzz-vm%.bin: $(BUILD_DIR)/gfuzz/gfuzz-vm%.elf
+	$(OBJCOPY) -O binary $< $@
+
+GFUZZ_BUILD_DIR := build/test-gfuzz
+test-qemu-gfuzz:
+	$(MAKE) BUILD_DIR=$(GFUZZ_BUILD_DIR) HV_GUEST=svm_xvm all gfuzz
+	LINUX_IMAGE= HYPERVISOR_ELF=$(GFUZZ_BUILD_DIR)/hypervisor.elf \
+	SVM_BIN=$(GFUZZ_BUILD_DIR)/gfuzz/gfuzz-vm0.bin \
+	SVM_BIN2=$(GFUZZ_BUILD_DIR)/gfuzz/gfuzz-vm1.bin QEMU_EXTRA_ARGS="-cpu $(GFUZZ_CPU)" \
+	SVM_FORBID=tests/svm/expect/gfuzz-forbid.txt SVM_TEST_TIMEOUT=$${SVM_TEST_TIMEOUT:-30} \
+	sh tests/integration/run_svm_test.sh tests/svm/expect/gfuzz.txt
+
 # M11 slice C survivor detector: both pCPUs shared 2x2-on-2; after VM1's
 # SYSTEM_OFF the survivor's vCPU1 must keep taking its own timer. NOT yet in
 # the `test` aggregate: it is RED on dev HEAD (survivor freeze, see
@@ -2396,7 +2440,7 @@ hsm-clean:
 	rm -f guest/hsm/*.ko guest/hsm/*.mod guest/hsm/*.mod.c \
 	      guest/hsm/.*.cmd guest/hsm/modules.order
 
-test: check-arch-boundary test-x86-stub check-offsets check-offsets-target test-qemu test-qemu-vtimer test-qemu-traps test-qemu-setway test-qemu-regtrap test-qemu-mops test-qemu-fgt test-qemu-undef test-qemu-impdef test-qemu-tee test-qemu-mmio-isv0 test-qemu-mmio-isv0-mmu test-qemu-mmio-isv0-vm1 test-qemu-psci test-qemu-dual test-qemu-pmu test-qemu-shell test-qemu-vspi test-qemu-irqinj test-qemu-ctxsw test-qemu-debug test-qemu-preempt test-qemu-xvm test-qemu-setway-share test-qemu-glog test-qemu-xvm2 test-qemu-hcall test-qemu-ioreq test-qemu-mmio-fwd test-qemu-pause-confirm test-qemu-pause-confirm-xvm2 test-qemu-hcall-xvm2 test-qemu-lifecycle test-qemu-lifecycle-xvm2 test-qemu-pause-smp test-qemu-pause-timer test-qemu-pause-dual test-qemu-pause-fault test-qemu-s2fault test-qemu-serror test-qemu-s2bounds test-qemu-carveout test-qemu-fwb test-qemu-mmio-pt test-qemu-s2perm test-qemu-release test-qemu-sysoff test-qemu-wfi test-qemu-vgicfuzz test-qemu-wx test-qemu-smmu test-qemu-throttle test-qemu-sbuf
+test: check-arch-boundary test-x86-stub check-offsets check-offsets-target test-qemu test-qemu-vtimer test-qemu-traps test-qemu-setway test-qemu-regtrap test-qemu-mops test-qemu-fgt test-qemu-undef test-qemu-impdef test-qemu-tee test-qemu-mmio-isv0 test-qemu-mmio-isv0-mmu test-qemu-mmio-isv0-vm1 test-qemu-psci test-qemu-dual test-qemu-pmu test-qemu-shell test-qemu-vspi test-qemu-irqinj test-qemu-ctxsw test-qemu-debug test-qemu-preempt test-qemu-xvm test-qemu-setway-share test-qemu-glog test-qemu-gfuzz test-qemu-xvm2 test-qemu-hcall test-qemu-ioreq test-qemu-mmio-fwd test-qemu-pause-confirm test-qemu-pause-confirm-xvm2 test-qemu-hcall-xvm2 test-qemu-lifecycle test-qemu-lifecycle-xvm2 test-qemu-pause-smp test-qemu-pause-timer test-qemu-pause-dual test-qemu-pause-fault test-qemu-s2fault test-qemu-serror test-qemu-s2bounds test-qemu-carveout test-qemu-fwb test-qemu-mmio-pt test-qemu-s2perm test-qemu-release test-qemu-sysoff test-qemu-wfi test-qemu-vgicfuzz test-qemu-wx test-qemu-smmu test-qemu-throttle test-qemu-sbuf
 
 # the performance baseline. NOT in `test` (ADR-0009): TCG timing is
 # no pass/fail. The oracle only guards against rot: each metric must print a

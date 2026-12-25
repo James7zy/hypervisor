@@ -1,0 +1,5 @@
+[hv] Hello from EL2
+GFUZZ: VM1 starts, seed
+BYSTANDER: intact
+GFUZZ: hypervisor still answers
+GFUZZ: all steps passed
