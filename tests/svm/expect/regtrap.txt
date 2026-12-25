@@ -9,3 +9,4 @@ SVM: LORC_EL1 read UNDEFs
 [hv] EC=0x18 unhandled sysreg cpu0 S3_0_C10_C4_0 wr -> UNDEF
 SVM: LORSA_EL1 write UNDEFs
 SVM HVC: done (x1=0x0)
+[hv] pCPU0: guest exits clear the branch history

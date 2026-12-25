@@ -1705,7 +1705,8 @@ test-qemu-setway: test-svm-build
 	sh tests/integration/run_svm_test.sh tests/svm/expect/setway.txt
 
 # TERR traps the ERR* records only where FEAT_RAS exists; cortex-a72
-# has none, so this case runs on cortex-a76 (the later -cpu wins).
+# has none, so this case runs on cortex-a76 (the later -cpu wins). There
+# guest exits take the vector table with the branch-history loop.
 test-qemu-regtrap: test-svm-build
 	LINUX_IMAGE= HYPERVISOR_ELF=$(TEST_BUILD_DIR)/hypervisor.elf \
 	SVM_BIN=$(TEST_BUILD_DIR)/svm/svm-regtrap.bin QEMU_EXTRA_ARGS="-cpu cortex-a76" \
@@ -1728,6 +1729,7 @@ test-qemu-undef: test-svm-build
 
 # The IMPDEF registers cortex-a72 has (L2CTLR, CPUACTLR) answer a guest
 # unless HCR_EL2.TIDCP traps them; ACTLR_EL1 traps under TACR and works.
+# The A72 keeps the vector table without the branch-history loop.
 test-qemu-impdef: test-svm-build
 	LINUX_IMAGE= HYPERVISOR_ELF=$(TEST_BUILD_DIR)/hypervisor.elf \
 	SVM_BIN=$(TEST_BUILD_DIR)/svm/svm-impdef.bin SVM_FORBID=tests/svm/expect/impdef-forbid.txt \
