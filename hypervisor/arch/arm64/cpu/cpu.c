@@ -54,6 +54,7 @@ void cpu_arch_init(void)
      */
     MDCR_EL2_INIT();
     SYSREG_WRITE(HSTR_EL2, 0ULL);   /* resets UNKNOWN: trap no CP15 access */
+    IMPDEF_EL2_INIT();      /* not firmware's ACTLR_EL2/HACR_EL2 (sysreg.h) */
     VPIDR_EL2_INIT();
     HCRX_EL2_INIT();        /* FEAT_MOPS for guests, every pCPU (sysreg.h) */
     FGT_EL2_INIT();         /* no fine-grained trap, every pCPU (sysreg.h) */

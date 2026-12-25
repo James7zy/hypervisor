@@ -12,6 +12,8 @@
 #define HCR_EL2_TWE  (1ULL << 14)
 #define HCR_EL2_TID3 (1ULL << 18)
 #define HCR_EL2_TSC  (1ULL << 19)
+#define HCR_EL2_TIDCP (1ULL << 20)  /* guest IMPDEF registers trap */
+#define HCR_EL2_TACR (1ULL << 21)   /* guest ACTLR_EL1 traps */
 #define HCR_EL2_TSW  (1ULL << 22)   /* guest DC ISW/CSW/CISW trap */
 #define HCR_EL2_TVM  (1ULL << 26)   /* guest EL1 MMU-control writes trap */
 #define HCR_EL2_RW   (1ULL << 31)
@@ -23,9 +25,10 @@
 #define HCR_EL2_HOST_BASE (HCR_EL2_RW | HCR_EL2_FMO | HCR_EL2_IMO | HCR_EL2_AMO)
 /* No TWE: a trapped wfe only stepped over the instruction. */
 #define HCR_EL2_GUEST_BASE (HCR_EL2_HOST_BASE | HCR_EL2_VM | HCR_EL2_TWI | \
-                            HCR_EL2_TID3 | HCR_EL2_TSC | HCR_EL2_TSW)
+                            HCR_EL2_TID3 | HCR_EL2_TSC | HCR_EL2_TSW | \
+                            HCR_EL2_TIDCP | HCR_EL2_TACR)
 _Static_assert(HCR_EL2_HOST_BASE == 0x80000038ULL, "host HCR baseline");
-_Static_assert(HCR_EL2_GUEST_BASE == 0x804c2039ULL, "guest HCR baseline");
+_Static_assert(HCR_EL2_GUEST_BASE == 0x807c2039ULL, "guest HCR baseline");
 
 /* MDCR_EL2: trap guest PMU (TPM/TPMCR) and debug-register
  * (TDA/TDOSA/TDRA) access; at boot on every pCPU, then per vCPU
@@ -94,6 +97,18 @@ static inline bool cpu_has_s2fwb(void)
  * ponytail: MCE2 stays 0, so a MOPS option-mismatch exception would go to
  * the guest's EL1; it cannot happen while vCPUs never change pCPU. Once
  * they can migrate, set MCE2 and handle EC 0x27 at EL2 as KVM does. */
+/* ACTLR_EL2 and HACR_EL2 are IMPLEMENTATION DEFINED and keep what
+ * firmware left; on Cortex-A55/A76 an ACTLR_EL2 bit lets EL1 write the
+ * core's and the cluster's control registers (CPUACTLR, CPUPWRCTLR,
+ * CLUSTER*) without a trap. Every pCPU writes both 0: no such write
+ * reaches the hardware even if TIDCP were cleared. EL2 never powers a
+ * core down, so the boot paths (cpu_arch_init, secondary_main) are all
+ * the paths a pCPU comes up by. */
+#define IMPDEF_EL2_INIT() do {                                  \
+    SYSREG_WRITE(ACTLR_EL2, 0ULL);                              \
+    SYSREG_WRITE(HACR_EL2, 0ULL);                               \
+} while (0)
+
 #define HCRX_EL2_MSCEN (1ULL << 11)
 #define HCRX_EL2_INIT() do {                                    \
     if (((SYSREG_READ(S3_0_C0_C7_1) >> 40) & 0xFULL) != 0ULL)   \

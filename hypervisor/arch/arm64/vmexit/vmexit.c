@@ -423,7 +423,9 @@ static void inject_undef(struct arch_regs *regs, u64 esr)
  * the other debug registers (DCC, claim tags, MDRAR) take the default branch,
  * read-as-zero and write-ignored, as do the ERR* records (CRn=5,
  * HCR_EL2.TERR). Trace (Op0=2 Op1=1, CPTR_EL2.TTA), AMU (Op1=3 CRn=13,
- * CPTR_EL2.TAM) and the other hidden features' registers UNDEF there.
+ * CPTR_EL2.TAM) and the other hidden features' registers UNDEF there, as
+ * do the IMPLEMENTATION DEFINED ones (Op0=1 and 3, CRn=11 and 15:
+ * HCR_EL2.TIDCP), which act on the whole core or cluster.
  */
 static void handle_sysreg_trap(struct arch_regs *regs, u64 esr)
 {
@@ -568,6 +570,17 @@ static void handle_sysreg_trap(struct arch_regs *regs, u64 esr)
             if (rt != 31U)
                 regs->x[rt] = v;
         }
+        guest_skip_insn(regs, esr);
+        return;
+    }
+
+    /* ACTLR_EL1 (TACR): architected, so no UNDEF; its bits are the core's,
+     * not the VM's. Reads give the physical value, writes are ignored,
+     * unlogged: as KVM (access_actlr, reset_actlr) and Xen. EL2 never
+     * writes it, so the physical value is the reset one KVM records. */
+    if (op0 == 3U && op1 == 0U && enc == ((1U << 8) | 1U)) {
+        if (!wr && rt != 31U)
+            regs->x[rt] = SYSREG_READ(ACTLR_EL1);
         guest_skip_insn(regs, esr);
         return;
     }
