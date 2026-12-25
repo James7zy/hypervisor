@@ -41,7 +41,7 @@ vCPU 的 pCPU。
 
 > 2026-12-24 补：HW=1 的 LR 从不写成 Pending+Active。同一个 vINTID 在它的 HW 槽 Active 时又来一次 pend（PMU 的 PPI 被 guest 手动 pend，或直通 SPI 在 ICACTIVER 竞争里再次触发），flush 把它记到物理 INTID 的 pending 上，guest 停用之后物理中断再触发（[报告](../../reports/2026-12-24-arm-vgic-hw-lr-state.md)）。
 
-> 2026-12-24 补：物理 IROUTER 跟着改时，先 `gic_spi_disable`（ICENABLER，等 RWP），写完再 `gic_spi_enable`：GIC-600 勘误 1494863（只有搜索摘要）说写已使能 SPI 的 IROUTER 可能卡住，Linux 也是先 mask 再写。物理一侧的 bind、unbind（`vgicd_spi_bind`：按此刻的 IROUTER 配置、使能、记 `pt_phys`；`vgicd_spi_unbind`：清 `pt_phys`、关线）和这一段整段在同一把叶子锁（`vgic_v3_mmio.c` 的 `pt_lock`）下，改路由落不到它们的两步之间，所以不会重新打开已释放的线，bind 也不会用中途改掉的路由。目标 vCPU 没变的 IROUTER 写不算改路由，不碰硬件，也不搬 pending 集合（`irouter_write`）。guest 改路由后在另一个 PE 上失活，是规范允许的（IHI 0069G §4.1.1）。见[改路由报告](../../reports/2026-12-24-arm-pt-spi-reroute.md)。
+> 2026-12-24 补：物理 IROUTER 跟着改时，先 `gic_spi_disable`（ICENABLER，等 RWP），写完再 `gic_spi_enable`：GIC-600 勘误 1494863（只有搜索摘要）说写已使能 SPI 的 IROUTER 可能卡住，Linux 也是先 mask 再写。物理一侧的 bind、unbind（`vgicd_spi_bind`：按此刻的 IROUTER 配置、使能、记 `pt_phys`；`vgicd_spi_unbind`：清 `pt_phys`、关线）和这一段整段在同一把叶子锁（`vgic_v3_mmio.c` 的 `pt_lock`）下（2026-12-25 补：guest 写 `ISPENDR` / `ICPENDR` 时，绑定了直通线的位在这把锁下再读一次绑定并操作物理线，逐位取放，软件 SPI 和 word 0 不取锁，`ICPENDR` 在 `vgic_lock` 之内取；见[spec](../../superpowers/specs/2026-12-25-arm-pt-spi-owner.md)），改路由落不到它们的两步之间，所以不会重新打开已释放的线，bind 也不会用中途改掉的路由。目标 vCPU 没变的 IROUTER 写不算改路由，不碰硬件，也不搬 pending 集合（`irouter_write`）。guest 改路由后在另一个 PE 上失活，是规范允许的（IHI 0069G §4.1.1）。见[改路由报告](../../reports/2026-12-24-arm-pt-spi-reroute.md)。
 
 ```mermaid
 sequenceDiagram

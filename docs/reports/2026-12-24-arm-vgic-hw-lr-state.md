@@ -164,6 +164,10 @@ GREEN 阶段的结果（`rk3588-gates/lrst/green/`，跑在审查前的版本上
 - **直通的电平 SPI 在 ICACTIVER 的竞争下可能多出一次伪中断**（上面「交给物理中断」一节说的竞争）。
 - **运行期释放直通 SPI 之后**，同一个 INTID 的软件 pend 如果碰到旧的 Active 副本，会丢失。下一个主人不受影响：
   `gic_spi_config` 在 bind 时清掉 pending 状态（`gic_v3.c:229`）。
+  2026-12-25 补：「下一个主人不受影响」只对 pending 状态成立。unbind 不撤回原 VM 已装进 LR 的 HW=1 副本，线绑给另一个 VM 后，
+  原 VM 能经旧 LR 的 pINTID 动到新主人的线：guest 以 EOImode=0 EOI 由硬件直接 deactivate，不陷入；DIR、ICPENDR / ICACTIVER、
+  CPU_OFF 由 EL2 代做，同样提前结束新主人正在处理的中断；旧副本 Active 时再写 ISPENDR 会给新主人送去多余的中断。
+  线绑给另一个 VM 之前无害。读代码所得，没有观察到，留给下一片（[spec](../superpowers/specs/2026-12-25-arm-pt-spi-owner.md)）。
 - **`vgic.c` 不在任何 host 构建里**：flush 层的改动（清 pending 位、放回、交给物理中断）只有门禁覆盖。Linux 门禁只检查
   PMU 中断到了，不检查中断数和溢出数是否相等；计数只靠临时探针看过。
 - **没有取到 GIC 规范原文**（ICH_LR<n>_EL2，IHI 0069）：合并规则的依据是 KVM（`vgic-v3.c:130`、`vgic-mmio.c:346`）和 bao

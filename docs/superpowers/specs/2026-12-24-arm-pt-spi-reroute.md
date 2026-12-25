@@ -43,6 +43,7 @@ QEMU 门禁加 RK3588（最多上电 2 次）。时间盒 1 天。
   5. 跨 PE 失活这一项代码确实不用改：storm 进了 `test-qemu-irqinj`，ponytail 注释换成依据。D2 是另外改的。
 - **D2、D5**：`vgic_post_run` 对直通 SPI 依次 `gic_spi_disable`（含 RWP）→ `gic_spi_route` → 新的 `gic_spi_enable`。pending 留在 Distributor，Active 保持。
 - **D3**：互斥。新加一把叶子锁（`vgic_v3_mmio.c` 的 static `pt_lock`）。物理一侧的 bind、unbind 搬进 `vgic_v3_mmio.c`，成为 `vgicd_spi_bind`（按此刻的 IROUTER 算目标、`gic_spi_config`、记 `pt_phys`）和 `vgicd_spi_unbind`（清 `pt_phys`、`gic_spi_disable`），整段在锁下；改路由在同一把锁下读绑定和目标并完成关、写、开。改路由落不到两步之间，锁内的先后不再要紧（变异 unb-rev 因此通过）。ICACTIVER 和清 pending 集合留在锁外。`vgicd_spi_set_phys` 删掉了。没有直接用 `ptdev_lock`：它属于通用层，而改路由跑在 arch 里、`vgic_mmio_lock` 放掉之后。锁序是生命周期锁 → `ptdev_lock` → `pt_lock`。
+  - 2026-12-25 补：guest 的 GICD_ISPENDR / ICPENDR 当时还在 `pt_lock` 外读绑定，线换主时可能动到新主人的线；已修（`622bb873`）：对绑定了直通线的位，两条写路径在 `pt_lock` 下再读一次绑定并操作物理线（软件 SPI 和 word 0 不取锁），多了锁序 `vgic_lock` → `pt_lock`，见[spec](2026-12-25-arm-pt-spi-owner.md)。
 - **D4**：`irouter_write` 只在 `vgicd_spi_target` 算出的目标 vCPU 变了时置 `post.reroute`；写同一个值不碰硬件，也不再搬软件 pending 集合。
 - **设计模式**：没有引入新结构。沿用 `vgic_post` 的「锁内记、锁外做」，再加一把叶子锁。
 - **板上**：GICD_IIDR `0x0201743B`、GICD_TYPER `0x007b040f`（INTID 0–511，480 个 SPI；scope.md 写的「988 个 SPI」不对）。两次上电都**没有跑到 storm**，都是我们板上脚本的问题（第一次是临时场景补丁漏改控制台 SPI 号，第二次是驱动脚本等标记的顺序）；Linux 回归通过。板上的 storm 留给下一片的上电。

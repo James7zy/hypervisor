@@ -65,7 +65,7 @@ RED 调查里一次带计数的 4000 次 storm（develop，临时探针）中，
     bind 也不会用一个中途被改掉的路由。两个 vCPU 同时改同一条线的路由，后拿到锁的那个读到影子里最新的 IROUTER，物理路由以它为准。
   - `vm_arch_ptdev_bind` / `unbind` 只调这两个函数；unbind 之后的 ICACTIVER 和清 pending 集合留在锁外（改路由不碰这两样，pending 集合
     要取 `spi_lock`）。`vgicd_spi_set_phys` 删掉了。
-- **锁序**：生命周期锁 → `ptdev_lock` → `pt_lock`（ADR-0037 的「`ptdev_lock` → arch」）。`vgic_post_run` 在 `vgic_mmio_lock` 放掉之后
+- **锁序**：生命周期锁 → `ptdev_lock` → `pt_lock`（ADR-0037 的「`ptdev_lock` → arch」；2026-12-25 补：还有 `vgic_lock` → `pt_lock`，guest 的 ICPENDR，见[spec](../superpowers/specs/2026-12-25-arm-pt-spi-owner.md)）。`vgic_post_run` 在 `vgic_mmio_lock` 放掉之后
   单独取它。锁内只有 GICD 的 MMIO 和 RWP 轮询，不取别的锁。`ptdev_lock` 属于通用层，arch 的改路由路径拿不到，所以没有直接用它。
 - **路由没变就不算改路由**：新的 `irouter_write` 在 `vgic_mmio_lock` 下写影子，只有 `vgicd_spi_target` 算出的目标 vCPU 变了才置
   `post.reroute`。写同一个值、只改高 32 位里 Aff3、或 IRM=1 仍落到 vCPU0，都不碰硬件，也不再搬软件 pending 集合
@@ -203,6 +203,8 @@ IROUTER 写计时。两次上电都没跑到 storm，**两次都是我们自己�
   storm 里走不到。VM0 每次等上一次既不 pending 也不 Active 才 pend；RED 那次带计数的 storm 里 `handoff 0`。
 - **guest 的 pending / active 写在 `pt_lock` 外读绑定**：ISPENDR（`vgic_post_run` 里的 `gic_spi_set_pending`）和 ICPENDR（`gic_spi_clear_pending`、
   `gic_spi_clear_active`）用 `vgicd_spi_phys` 无锁读 `pt_phys`；线刚被释放并交给另一个主人时，这次写可能碰到新主人的这条线。
+  2026-12-25 补：已修（`622bb873`）。两条写路径逐位先无锁读绑定，非 0 时取 `pt_lock` 再读一次并按它操作物理线，软件 SPI 和 word 0 不取锁；锁序 `vgic_lock` → `pt_lock`，见[spec](../superpowers/specs/2026-12-25-arm-pt-spi-owner.md)。
+  同时发现的新缺口：unbind 不撤回原 VM 已装进 LR 的 HW=1 副本；线绑给另一个 VM 之后，原 VM 能经旧 LR 的 pINTID 动到新主人的线：guest 以 EOImode=0 EOI 由硬件直接 deactivate，不陷入；DIR、ICPENDR / ICACTIVER、CPU_OFF 由 EL2 代做，同样提前结束新主人正在处理的中断；旧副本 Active 时再写 ISPENDR 会给新主人送去多余的中断。线绑给另一个 VM 之前无害。读代码所得，没有观察到，留给下一片（`rk3588-gates/ptlr/red/analysis.md`）。
 - **`irouter_write` 用普通存储写 `irouter`，读的地方是原子读**：TSan 报数据竞争。AArch64 上对齐的 64 位存储是单拷贝原子的，
   所以在硬件上读不到半新半旧的值，但按 C 的内存模型不对。
 - **`gic_v3.c:124` 改 UART 的 SPI 路由时没有先关它**：那里假定固件交过来时这条线是关着的，没有核实。
