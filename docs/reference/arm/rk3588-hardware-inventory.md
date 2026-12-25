@@ -141,9 +141,20 @@ guest 的读取来自同一次上电的探测场景（[spec](../../superpowers/s
 | `CLUSTERCFR_EL1`（S3_0_C15_C3_0，guest 在 pCPU0 / pCPU4 读） | `0x07bfda77` | `0x07bfda77` |
 | `CLUSTERIDR_EL1`（S3_0_C15_C3_1，同上） | `0x41` | `0x41` |
 
-part 号对照 Linux `cputype.h`。2026-12-26 补：按 Linux 6.12.103 的勘误表，本板 A55 r2p0 受 1530923、2441007 影响，A76 r4p0 受 4193800 影响、不受 1165522、1286807 影响（[推测 AT](../../superpowers/specs/2026-12-25-arm-speculative-at.md)、[重复 TLBI](../../superpowers/specs/2026-12-26-arm-repeat-tlbi.md)）。`ACTLR_EL2 = 0` 表示固件没有放开 EL1 对 CPU* / CLUSTER* 控制寄存器的写：探针里 CPUACTLR_EL1 的
+part 号对照 Linux `cputype.h`。2026-12-26 补：按 Linux 6.12.103 的勘误表，本板 A55 r2p0 受 1530923、2441007 影响，A76 r4p0 受 4193800 影响、不受 1165522、1286807 影响（[推测 AT](../../superpowers/specs/2026-12-25-arm-speculative-at.md)、[重复 TLBI](../../superpowers/specs/2026-12-26-arm-repeat-tlbi.md)）。侧信道：A76 受 Spectre-BHB（循环 k=24）和 Spectre-v4（有 SSBS，硬件缓解）影响，Spectre-v2 因 CSV2 不受影响；A55 三者都不受影响（[Spectre-BHB](../../superpowers/specs/2026-12-26-arm-spectre-bhb.md)）。`ACTLR_EL2 = 0` 表示固件没有放开 EL1 对 CPU* / CLUSTER* 控制寄存器的写：探针里 CPUACTLR_EL1 的
 写回陷入了 EL2，读则都读到了值。DSU 的 C3 一组的寄存器名凭记忆，没有对照 DSU TRM，两个值也没有按位解读。hypervisor 现在在每个
 pCPU 上把 `ACTLR_EL2`、`HACR_EL2` 写 0，不再依赖固件。
+
+## 勘误普查（2026-12-26）
+
+按 Linux 6.12.103 的勘误表、TF-A v2.12 的 CPU 列表和 Arm 公开页面，对照本板的 A55 r2p0、A76 r4p0、DSU、GIC-600、MMU-600，除上面已处理的
+以外，**没有需要 EL2 改代码的勘误**。A55、A76、MMU-600 与 GIC-600 的勘误原文（SDEN）没有读到，结论依据上述二手来源。
+
+- GIC-600 的 `GICD_IIDR` 为 `0x0201743b`，Revision 字段 7 对应 r1p6（GIC-600 TRM 的表，网页）。勘误 1494863 在这个版本范围内；它的原文没有找到，
+  GIC-600AE 的同类勘误 1568841 给出的规避是先关闭 SPI 再改路由，EL2 的直通 SPI 改路由已经这样做。
+- A55 1024718（硬件脏位）：EL2 不用硬件 AF / 脏位；门禁内核没有打开 `ARM64_HW_AFDBM`，也不涉及。
+- A76 上的 1791580、1946160 只影响 LSE 原子指令，EL2 的二进制里没有；2743102 只在核下电时出现，EL2 不调用固件的 CPU_OFF。固件是否做了
+  这些规避没有核实。
 
 ## 未核实
 

@@ -130,3 +130,5 @@ classDiagram
 
 已知缺口：`ARCH_WORKAROUND_1/2/3` 回 NOT_SUPPORTED 在真机上意味着 guest 认为没有固件缓解；RK3588（Cortex-A76/A55）
 上是否需要由 hypervisor 转发这些调用，随真机 bring-up（XL-007）决定。
+
+> 2026-12-26 补：已分析，本板不需要，回答不变。本板上的 guest Linux 根本不查询 WA1/2/3：A76 有 CSV2，v2 判为不受影响，BHB 按 MIDR 自选循环，排在固件方案之前，v4 用 SSBS；A55 在 v2、v4、BHB 三张安全表里。板上 VM2 的日志也只有 `Spectre-v4`、`Spectre-BHB`。EL2 自己在 A76 的 guest 退出上跑分支历史循环（[spec](../superpowers/specs/2026-12-26-arm-spectre-bhb.md)）。**重开条件**：要支持不看 CSV2、依赖这些回答的 guest（例如旧内核），或者板上的核不在 Linux 的安全表与循环表里时，照 KVM 的表回答（WA1 回 UNAFFECTED，入口已做循环时 WA3 回 SUCCESS）。
