@@ -150,6 +150,8 @@ SMCCC_VERSION，见 [ADR-0022 的 H-244 修订](0022-hypercall-abi-vendor-range-
 > 把 -6 报成 `-EIO`，VM 照样被拒；新 `hsm.ko` 配旧 hypervisor 永远看不到 -6。host 测试与 SVM `hcall` 场景改 1.14。
 > 细节见 [spec](../superpowers/specs/2026-12-15-tee-no-room-error.md)。
 
+> **2026-12-25 修订：`HC_PTDEV_ASSIGN` 可以回 `HC_EBUSY`，不加 minor。** 线是从另一个 VM 释放的、那个 VM 可能还持有它的硬件链接副本（arm64：一个正在运行的 vCPU 仍把它列成 HW=1 LR）时，把线给别的 VM 回 `HC_EBUSY`，意思是“稍后重试”；绑回原来的 VM、来自已销毁 VM 的线从不回；PCI 形式（`HC_PTDEV_PCI`）在同样情况下回 `EINVAL`。`EBUSY`（-5）是已有的错误码，调用号、参数含义都不变，所以不是规则 1 的“新错误码”。hsm.ko 原样映射成 `-EBUSY`。按 RED 的调用方核查，DM 只在 VM 处于 CREATED 时 assign，拿到的线要么没绑过、要么来自已销毁的 VM，实际遇不到；PCI 形式的 `EINVAL` 让 DM 当作“MSI only”放弃 INTx，是安全失败，记为已知缺口。DM、hsm.ko 与门禁镜像都不改。x86 从不回。细节见 [spec](../superpowers/specs/2026-12-25-arm-pt-lr-withdraw.md)。
+
 ## Considered Options
 
 - **一个版本号覆盖三块契约（选中）**：三块总是一起演进（新调用通常配一个新 ioctl），分开计数只会多出

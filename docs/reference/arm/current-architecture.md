@@ -779,7 +779,7 @@ VM 取得焦点时（`vm_console`、退出 shell）先把它攒着的半行原�
 | `include/cpu.h` | `cpu_arch_init` `cpu_arch_halt` `cpu_arch_system_off` `cpu_arch_power_on` `cpu_arch_idle` `cpu_arch_kick` `cpu_arch_irq_enable` `cpu_arch_irq_disable` `cpu_arch_now` `cpu_arch_timer_freq` `cpu_arch_timer_program` |
 | `include/percpu.h` | `cpu_arch_this_percpu` `cpu_arch_set_this_percpu`（内联，在 `<arch/percpu.h>`） |
 | `include/spinlock.h` | `atomic_arch_fetch_inc_u32` `cpu_arch_relax`（内联，在 `<arch/spinlock.h>`） |
-| `include/vm.h` | `vm_arch_create` `vm_arch_destroy` `vcpu_arch_destroy` `vm_arch_devices_init` `vcpu_arch_reset` `vcpu_arch_load` `vcpu_arch_run` `vm_arch_virq_route` `vcpu_arch_virq_raise` `vm_arch_ptdev_bind` `vm_arch_ptdev_unbind` `vm_arch_ptdev_eoi` `vm_arch_msi_bind` `vm_arch_msi_unbind` `vcpu_arch_put` `vcpu_arch_block` `vcpu_arch_resume` `vcpu_arch_io_complete` `vm_arch_mem_region` `vm_arch_gpa2hpa` `vm_arch_dev_assign` `vm_arch_dev_deassign` `vm_arch_dev_quiesce` `vm_arch_reset` `vm_arch_pmu_ok` `vm_arch_tee` |
+| `include/vm.h` | `vm_arch_create` `vm_arch_destroy` `vcpu_arch_destroy` `vm_arch_devices_init` `vcpu_arch_reset` `vcpu_arch_load` `vcpu_arch_run` `vm_arch_virq_route` `vcpu_arch_virq_raise` `vm_arch_ptdev_bind` `vm_arch_ptdev_unbind` `vm_arch_ptdev_settle`（2026-12-25 加） `vm_arch_ptdev_eoi` `vm_arch_msi_bind` `vm_arch_msi_unbind` `vcpu_arch_put` `vcpu_arch_block` `vcpu_arch_resume` `vcpu_arch_io_complete` `vm_arch_mem_region` `vm_arch_gpa2hpa` `vm_arch_dev_assign` `vm_arch_dev_deassign` `vm_arch_dev_quiesce` `vm_arch_reset` `vm_arch_pmu_ok` `vm_arch_tee` |
 
 没有 weak 默认实现：缺钩子在链接时就失败，`make test-x86-stub` 就是靠这一点做第二道
 检查的。新增钩子时要同时给出 x86 实现，并在 [arch 钩子契约表](../arch-hook-contract.md) 里加一行

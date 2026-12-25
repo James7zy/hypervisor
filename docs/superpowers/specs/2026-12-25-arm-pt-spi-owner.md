@@ -135,7 +135,7 @@ guest 线程对 VM1 的 SPI 40（绑定物理 72）写 ICPENDR，再写 ISPENDR�
 
 ### 已知缺口
 
-1. **unbind 后留在原 VM 里的 HW=1 LR**（`rk3588-gates/ptlr/red/analysis.md`）：只有线绑给另一个 VM 之后才有害，在那之前这些动作
+1. ~~**unbind 后留在原 VM 里的 HW=1 LR**~~（`rk3588-gates/ptlr/red/analysis.md`）：只有线绑给另一个 VM 之后才有害，在那之前这些动作
    都落在一条已关、已清 active 的线上。之后原 VM 能通过旧 LR 的 pINTID 动到新主人的线：
    - guest 以 EOImode=0 EOI（Linux guest 就这么用）：硬件直接 deactivate 物理线，不陷入；
    - EL2 代做的：DIR（EOImode=1，`gic_deactivate`）、ICPENDR / ICACTIVER（`vgic_lr_clear_vcpu` → `gic_spi_clear_active`）、
@@ -144,6 +144,7 @@ guest 线程对 VM1 的 SPI 40（绑定物理 72）写 ICPENDR，再写 ISPENDR�
    - `take()`（`vgic.c:236`）建 LR 时也无锁读绑定，unbind 刚完成后仍可能建出这样一条 LR。
    这是读代码得出的，没有观察到。本片只修了 Distributor 路径；`vm.c` 里 unbind 注释原来的「harmless」已改正，`vgicd_spi_bind`
    上方的注释也限定为「through the distributor」。留给下一片。
+   2026-12-25 补：已修（`9487bbe0`）。在 QEMU 和 RK3588 上复现了六种情形（eoir、dir、icactiver、ispendr、icpendr、cpu_off），修复前新主人的中断被提前停用或多收一次；现在 EL2 代做的物理动作先在 `pt_lock` 下核对绑定，`vgic_flush` 在释放之后把旧的 HW=1 项改成软件副本，把线给另一个 VM 之前等旧主人正在运行的 vCPU 确认（否则回可重试的 `HC_EBUSY`），见[spec](2026-12-25-arm-pt-lr-withdraw.md)。
 2. **`vgic.c:677`（`vgic_spi_state`，guest 读 pending 状态的路径）无锁读绑定**：最坏让 guest 读到新主人那条线的 1 位 pending 状态，
    不产生任何动作。
 3. **`was` 的限度**（见「决定」）：线在两步之间被释放又绑回同一个 VM 时，只影响本 VM 自己的线，代码里有 `shortcut:` 注释。

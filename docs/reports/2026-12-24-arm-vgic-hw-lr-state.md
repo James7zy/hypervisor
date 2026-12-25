@@ -168,6 +168,7 @@ GREEN 阶段的结果（`rk3588-gates/lrst/green/`，跑在审查前的版本上
   原 VM 能经旧 LR 的 pINTID 动到新主人的线：guest 以 EOImode=0 EOI 由硬件直接 deactivate，不陷入；DIR、ICPENDR / ICACTIVER、
   CPU_OFF 由 EL2 代做，同样提前结束新主人正在处理的中断；旧副本 Active 时再写 ISPENDR 会给新主人送去多余的中断。
   线绑给另一个 VM 之前无害。读代码所得，没有观察到，留给下一片（[spec](../superpowers/specs/2026-12-25-arm-pt-spi-owner.md)）。
+  2026-12-25 补（第二条）：已修（`9487bbe0`）。在 QEMU 和 RK3588 上复现了六种情形（eoir、dir、icactiver、ispendr、icpendr、cpu_off），修复前新主人的中断被提前停用或多收一次；现在 EL2 代做的物理动作先在 `pt_lock` 下核对绑定，`vgic_flush` 在释放之后把旧的 HW=1 项改成软件副本，把线给另一个 VM 之前等旧主人正在运行的 vCPU 确认（否则回可重试的 `HC_EBUSY`），见[报告](2026-12-25-arm-pt-lr-withdraw.md)。
 - **`vgic.c` 不在任何 host 构建里**：flush 层的改动（清 pending 位、放回、交给物理中断）只有门禁覆盖。Linux 门禁只检查
   PMU 中断到了，不检查中断数和溢出数是否相等；计数只靠临时探针看过。
 - **没有取到 GIC 规范原文**（ICH_LR<n>_EL2，IHI 0069）：合并规则的依据是 KVM（`vgic-v3.c:130`、`vgic-mmio.c:346`）和 bao
