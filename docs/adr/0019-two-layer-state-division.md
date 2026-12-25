@@ -135,8 +135,11 @@ flowchart TB
     一个 guest 关掉接口再让 timer 到期，就能让同 pCPU 的别的 VM 永远收不到 timer 中断）
   - ~~EL1 物理定时器 `CNTP_*` 未保存~~（2026-12-01 已由 [CNTP 隔离](../superpowers/specs/2026-12-01-hv040-cntp-isolation-design.md) 补上），且 `CNTHCTL.EL1PCEN=1` 放行 guest 直接访问。触发 = 首个使用
     CNTP 的 guest（Linux 用 CNTV）。
-  - RK3588 A76/A55 推测性 AT 勘误（1165522/1530923）：切换路径未做勘误要求的序列。触发 =
-    RK3588 bring-up。
+  - ~~RK3588 A76/A55 推测性 AT 勘误（1165522/1530923）：切换路径未做勘误要求的序列。触发 =
+    RK3588 bring-up。~~ 2026-12-25 补：已关。本板 A76 是 r4p0，不受 1165522 影响；A55 r2p0 受 1530923 影响。切换顺序
+    （VTTBR 先写并 isb、EL1 次之、最后刷入 VMID）已经让窗口里留下的错项都带入 VMID 并被清掉，只剩每个 pCPU 第一次 load 时
+    HCR_EL2.VM 还是 0 的一处，已用一行关上（[spec](../superpowers/specs/2026-12-25-arm-speculative-at.md)）。**重开条件**：
+    为了 ASID / VMID 标签优化去掉每次切换的 TLBI 时，必须补上 KVM 的 EPD 序列。
   - `AMAIR_EL1`、`AFSR0/1_EL1`、~~`CSSELR_EL1`~~ 未保存（`CSSELR_EL1` 已于 2026-12-13 由
     [CSSELR 切换](../superpowers/specs/2026-12-13-arm-switch-csselr.md) 补上）。触发 = 首个消费者（Linux 的 CSSELR 只在
     cacheinfo 初始化时写，读 CCSIDR 前现写现用）。
