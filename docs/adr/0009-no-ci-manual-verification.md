@@ -26,6 +26,8 @@
 > `make host-test`；硬件行为进 QEMU 场景或 Linux gate。
 >
 > **2026-12-22:** `make host-test` 的所有测试都在 ASan、LSan、UBSan 下构建和运行（`HOST_SAN` 追加在 `HOST_TEST_CFLAGS` 末尾）。静态链接的 dm-x86 和 hyper-trace-x86 不在其内（[spec](../superpowers/specs/2026-12-22-host-test-sanitize.md)）。
+>
+> **2026-12-25:** `make test` 为 4 项非 QEMU 检查（check-arch-boundary、test-x86-stub、check-offsets、check-offsets-target）+ 53 个 QEMU 目标：加入 IMPDEF 寄存器场景 `test-qemu-impdef`，之前是 52 个（按 Makefile 的 `test:` 依赖数，不是各处写的 46 个）。有的目标启动不止一次，develop 上一次 `make test` 打出 58 行 `ALL PASS`，本片之后是 59 行（[spec](../superpowers/specs/2026-12-25-arm-impdef-sysregs.md)）。
 
 A bare-metal EL2 hypervisor is awkward to unit-test: most of its behaviour is
 only observable on real (or emulated) ARM hardware after a context switch into a

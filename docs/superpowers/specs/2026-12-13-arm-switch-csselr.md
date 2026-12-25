@@ -31,6 +31,6 @@
 ## 不做
 
 - `AFSR0/1_EL1`、`AMAIR_EL1`：IMPLEMENTATION DEFINED。A76/A55 上是 RES0，QEMU 里是常量 0，切换它们没有可观察的效果，也没法测试。保持对照表里的已知缺口状态，等出现实现了它们的核再处理。
-- `ACTLR_EL1`：KVM 用 `HCR_EL2.TACR` 陷入并返回固定值。A76/A55 的 `ACTLR_EL1` 是 RES0，QEMU 的 a72 是常量 0，这一片不处理。
+- `ACTLR_EL1`：KVM 用 `HCR_EL2.TACR` 陷入并返回固定值。A76/A55 的 `ACTLR_EL1` 是 RES0，QEMU 的 a72 是常量 0，这一片不处理。2026-12-25 补：现在置 `HCR_EL2.TACR`，读返回物理值、写忽略，同 KVM；板上 A55 / A76 读到的都是 0（[spec](2026-12-25-arm-impdef-sysregs.md)）。
 - 不按 KVM 的方式用 TID2/TID4 模拟 CCSIDR/CLIDR/CTR。触发条件：vCPU 在 A76 与 A55 簇之间迁移，或需要给所有 vCPU 一个统一的虚拟缓存拓扑（与 2026-12-03 DM FDT spec 里异构 `compatible` 的已知缺口同属一类）。
 - RK3588 未跑。A55 核各有 L2（数据手册），`CSSELR`=2 在两种核上都合法；上板时用 `/sys/devices/system/cpu/cpu*/cache/index2` 确认。

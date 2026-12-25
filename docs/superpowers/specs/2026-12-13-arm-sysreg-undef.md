@@ -52,3 +52,4 @@
   而 ARCH_WORKAROUND_3 返回 NOT_SUPPORTED）；Spectre-v2 仍是 Not affected。功能不受影响，Linux 门禁用 cortex-a72（CSV2=0）。
 - RK3588 的 A55/A76 上，ACTLR_EL2 没放开的 IMPDEF 寄存器（CPUECTLR_EL1、CPUPWRCTLR_EL1、ACTLR_EL1）会陷入并 UNDEF，
   以前是读 0。主线 Linux 不碰它们；厂商内核可能碰，上板时看日志里的 `-> UNDEF`。
+  2026-12-25 补：上一句只对写成立，当时没有实测。板上实测（develop，固件留下 `ACTLR_EL2 = 0`）：CPUACTLR_EL1 的写陷入 EL2 并 UNDEF，但 CPUECTLR_EL1、CPUPWRCTLR_EL1、CLUSTER* 的读不陷入，直接读到硬件值；ACTLR_EL1 不是 IMPDEF 寄存器，读写都不陷入。现在 `HCR_EL2.TIDCP` 让 IMPDEF 寄存器的读写都 UNDEF，`TACR` 让 ACTLR_EL1 读物理值、写忽略（[spec](2026-12-25-arm-impdef-sysregs.md)）。

@@ -128,6 +128,23 @@ VM0 两个 vCPU 都跑死循环之后，相隔 5 秒取两次 EL2 `stats`：
 VM0 两个 vCPU 的 WFX 不变（一次都没让出），VM1 的 WFX 仍在增长（在同一对 pCPU 上运行），VM1 随后也正常进 shell 并完成 `sleep 5`。
 能让出 pCPU 的只有 CNTHP 节拍抢占，所以 CNTHP 在板上能触发。
 
+## CPU 标识与 EL2 入口的 IMPDEF 控制寄存器（2026-12-25 实测）
+
+develop 的 hypervisor 加只读打印，8 个 pCPU 进入 EL2 时（pCPU0 在 `cpu_arch_init`，其余 7 个在 `secondary_main`）各读一次；
+guest 的读取来自同一次上电的探测场景（[spec](../../superpowers/specs/2026-12-25-arm-impdef-sysregs.md)）。
+
+| 项目 | pCPU0–3 | pCPU4–7 |
+|---|---|---|
+| `MIDR_EL1` | `0x412fd050`：Arm，part `0xd05` Cortex-A55，r2p0 | `0x414fd0b0`：Arm，part `0xd0b` Cortex-A76，r4p0 |
+| `ACTLR_EL2`（EL2 入口，固件留下的值） | `0x0` | `0x0` |
+| `HACR_EL2`（EL2 入口） | `0x0` | `0x0` |
+| `CLUSTERCFR_EL1`（S3_0_C15_C3_0，guest 在 pCPU0 / pCPU4 读） | `0x07bfda77` | `0x07bfda77` |
+| `CLUSTERIDR_EL1`（S3_0_C15_C3_1，同上） | `0x41` | `0x41` |
+
+part 号对照 Linux `cputype.h`。`ACTLR_EL2 = 0` 表示固件没有放开 EL1 对 CPU* / CLUSTER* 控制寄存器的写：探针里 CPUACTLR_EL1 的
+写回陷入了 EL2，读则都读到了值。DSU 的 C3 一组的寄存器名凭记忆，没有对照 DSU TRM，两个值也没有按位解读。hypervisor 现在在每个
+pCPU 上把 `ACTLR_EL2`、`HACR_EL2` 写 0，不再依赖固件。
+
 ## 未核实
 
 - MPAM：Cortex-A76/A55 的 TRM 没有 MPAM，但没有在板上读 `ID_AA64PFR0_EL1.MPAM`。路线图 HV-031（Jira HV-82）已关闭，不再跟进。

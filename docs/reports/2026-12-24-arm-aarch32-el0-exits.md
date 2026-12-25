@@ -147,6 +147,6 @@ ROC-RK3588-RT，2 次上电，跑的是 `763f95ce`（`rk3588-gates/a32/board/sum
 - ~~**有符号和窄宽度的 MMIO 读写没有扩展或截断**：ISV=1 的读直接 `regs->x[srt] = data`，不看 SSE/SF，所以 `ldrsb/ldrsh/ldrsw`（A64）和 LDRSB/LDRSH（AArch32）读模拟或转发的 MMIO 拿到的是零扩展值；写的时候也把整个 `regs->x[srt]` 交给设备，而从 AArch32 进来时 x0–x14 的高 32 位是 UNKNOWN。这是下一片。~~ 2026-12-24 补：已修，三条读路径和三条写路径共用 `width_mask` / `load_value`，AArch32 的访问 SF=0，LDRSB/LDRSH 扩展到 32 位（[MMIO 访问宽度报告](2026-12-24-arm-mmio-access-width.md)）。
 - **没有 COMPAT 的门禁内核**：Linux 门禁和板上 Linux 都覆盖不到 32 位用户程序，只有裸机用例。
 - ~~**转发访问完成时的跳过没有 host 测试**：测试只核对了发布时存下的 ESR，没有测 `vcpu_arch_io_complete` 用它跳过的那一步；下一片会重写这条路径。~~ 2026-12-24 补：`vcpu_arch_io_complete` 移到 `data_abort_mmio.c`，host 测试直接调用它，钉住了 ITE 块里 16 位 T32 ldrh 的 ELR+2、ITSTATE 推进和第二次应答无效（[MMIO 访问宽度报告](2026-12-24-arm-mmio-access-width.md)）。
-- **`HACR_EL2` 从来没有写过**，和原来的 `HSTR_EL2` 一样依赖复位值。
+- ~~**`HACR_EL2` 从来没有写过**，和原来的 `HSTR_EL2` 一样依赖复位值。~~ 2026-12-25 补：每个 pCPU 启动时与 `ACTLR_EL2` 一起写 0（`IMPDEF_EL2_INIT()`）；板上固件留下的值本来就是 0（[spec](../superpowers/specs/2026-12-25-arm-impdef-sysregs.md)）。
 - **注入的异常不从 AArch32 带上 PSTATE.DIT**。
 - ~~**undef 场景不清零自己的 `.bss`**：QEMU 上 RAM 是零所以看不出来，板上因此大部分检查失败（见「门禁」）。~~ 2026-12-24 补：`tests/svm/svm.lds` 让 `.bin` 带上全零的 `.bss`，所有用它的裸机镜像都不再依赖装载处的 RAM 内容（[MMIO 访问宽度报告](2026-12-24-arm-mmio-access-width.md)）。
