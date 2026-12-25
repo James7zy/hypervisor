@@ -56,8 +56,9 @@ int vgic_lr_deactivate(u64 *lr, u32 nlr, u32 vintid);
 
 /* GICD/GICR ICPENDR (st = Pending) or ICACTIVER (st = Active): clear st
  * in each slot whose vINTID is base + n for a bit n set in mask. A slot
- * left Invalid that was hardware-linked becomes 0 and its pINTID goes to
- * hw[] (EL2 acked that physical SPI, so it must be deactivated); a
+ * left Invalid that was hardware-linked becomes 0 and goes to hw[] as
+ * VGIC_LR_WANT(vINTID, pINTID) (EL2 acked that physical SPI, so it must be
+ * deactivated); a
  * software one keeps its EOI for vgic_lr_completed. Returns a bitmask of
  * the slots changed; hw holds nlr entries. */
 u32 vgic_lr_clear(u64 *lr, u32 nlr, u32 base, u32 mask, u64 st, u32 *hw, u32 *nh);
@@ -69,6 +70,13 @@ u32 vgic_lr_clear(u64 *lr, u32 nlr, u32 base, u32 mask, u64 st, u32 *hw, u32 *nh
  * Active and Pending), as is an INTID with no slot to take. Returns a
  * bitmask of the n made Active. */
 u32 vgic_lr_activate(u64 *lr, u32 nlr, u32 base, u32 mask, const u8 *prio);
+
+/* A HW slot whose link must go (its physical SPI was released): its
+ * software copy -- Active kept, Pending dropped (that pending was the
+ * physical line's), HW, pINTID and with it EOI clear, so the guest's
+ * deactivate reaches nothing physical and raises no maintenance; 0 if
+ * nothing is left. */
+u64 vgic_lr_unlink(u64 lr);
 
 /* Running priority of a virtual CPU interface: the group priority of the
  * lowest set bit across ap[0..nreg) (each ICH_AP0Rn | ICH_AP1Rn), bit n
@@ -83,7 +91,8 @@ u32 vgic_ap_running_prio(const u32 *ap, u32 nreg, u32 prebits);
  * list). Each SPI (32..1019) still pending goes to pend[] for its route
  * target, each pending LPI for the vCPU's own pending table (a CPU
  * interface going down hands it back to its redistributor); an Active
- * hardware-linked one's pINTID to hwact[] for the distributor. An Active
+ * hardware-linked one to hwact[] for the distributor, as
+ * VGIC_LR_WANT(vINTID, pINTID). An Active
  * software slot is left Invalid with its EOI, for vgic_lr_completed to
  * report a resample; every other slot becomes 0. SGIs are dropped.
  * pend/hwact hold nlr entries each. */

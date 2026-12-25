@@ -4,7 +4,9 @@
 #include <virq.h>
 #include <irq_owner.h>
 #include <spinlock.h>
+#include <percpu.h>
 #include <vm.h>
+#include <vm_config.h>
 
 struct ptdev {
     struct vm *vm;      /* NULL: free slot */
@@ -19,6 +21,49 @@ struct ptdev {
  * more or the scan shows up in the interrupt path. */
 static struct ptdev table[PTDEV_MAX];
 static struct spinlock ptdev_lock = SPINLOCK_INIT;
+
+/* per physical line, under ptdev_lock: the VM it was last released from
+ * while that VM may hold a hardware-linked copy (vm id + 1; 0: none), and
+ * the pt_gen of that release, which each of its vCPUs must have seen
+ * before another VM gets the line (drained). */
+static u8  drain_vm[IRQ_OWNER_MAX];
+static u32 drain_gen[IRQ_OWNER_MAX];
+
+/* Under ptdev_lock: may `phys` go to `to`? Back to the VM it came from,
+ * always: an old copy there only ends that VM's own interrupt early. Else
+ * each vCPU of the old owner has checked since (pt_seen), or holds
+ * nothing it could act on: OFF or ON_PENDING (its next load starts with
+ * an empty list), or not its pCPU's current vCPU (it checks at its next
+ * load, before its guest runs, and EL2 acts on its saved list only for a
+ * line still bound: vgicd_spi_hw) -- what an arch promises by returning
+ * true from vm_arch_ptdev_unbind. The fence pairs with that load's
+ * (arm64: vgic_restore's): the release's pt_gen update happens before
+ * this fence through ptdev_lock, so a load whose fence comes later in the
+ * SC order reads it. Only a check: the record stays until another VM's
+ * bind has succeeded (ptdev_assign), so a refused assign gives no one the
+ * line early. Once true for a record it stays true (pt_seen only moves
+ * on, a vCPU switched out checks at its load). */
+static bool drained(const struct vm *to, u32 phys)
+{
+    if (drain_vm[phys] == 0U || drain_vm[phys] == to->id + 1U)
+        return true;
+
+    struct vm *old = &vm[drain_vm[phys] - 1U];
+
+    __atomic_thread_fence(__ATOMIC_SEQ_CST);
+    for (u32 i = 0; i < (u32)VCPUS_PER_VM; i++) {
+        struct vcpu *v = &old->vcpu[i];
+        enum vcpu_state st = __atomic_load_n(&v->state, __ATOMIC_ACQUIRE);
+
+        if (st == VCPU_OFF || st == VCPU_ON_PENDING ||
+            __atomic_load_n(&percpu[old->config->vcpu_pcpu[i]].cur_vcpu,
+                            __ATOMIC_ACQUIRE) != v ||
+            (s32)(__atomic_load_n(&v->pt_seen, __ATOMIC_ACQUIRE) - drain_gen[phys]) >= 0)
+            continue;
+        return false;
+    }
+    return true;
+}
 
 /* the MSI bindings; the index is the slot k. */
 struct ptdev_msi {
@@ -57,9 +102,12 @@ int ptdev_assign(struct vm *m, u32 phys, u32 virt, bool level)
      * claim succeeded. */
     if (slot != NULL &&
         irq_owner_claim(phys, owner_kind(m), (u8)m->id) == 0) {
-        if (virq_claim(m, virt, VIRQ_SRC_PTDEV, level) == 0) {
+        if (!drained(m, phys))          /* a free line: phys < IRQ_OWNER_MAX */
+            rc = PTDEV_EBUSY;
+        else if (virq_claim(m, virt, VIRQ_SRC_PTDEV, level) == 0) {
             if (vm_arch_ptdev_bind(m, phys, virt, level) == 0) {
                 *slot = (struct ptdev){ m, phys, virt, level, false };
+                drain_vm[phys] = 0U;    /* m's own release writes the next */
                 rc = 0;
             } else {
                 (void)virq_release(m, virt, VIRQ_SRC_PTDEV);
@@ -77,11 +125,17 @@ int ptdev_assign(struct vm *m, u32 phys, u32 virt, bool level)
  * the entry or drives a line PTDEV no longer owns (refused, never
  * re-claimed: see virq_pulse). An active source is NOT let go: the arch
  * quiesces it (unbind), as ACRN masks the pin when it removes a mapping.
- * `unbound`: the caller already quiesced it. */
-static void drop(struct ptdev *p, bool unbound)
+ * `unbound`: the caller already quiesced it. `gone`: its VM no longer
+ * runs and its vCPUs go OFF before anyone else may bind (ptdev_release_vm),
+ * so nobody waits for them. */
+static void drop(struct ptdev *p, bool unbound, bool gone)
 {
-    if (!unbound)
-        vm_arch_ptdev_unbind(p->vm, p->phys, p->virt);
+    if (!unbound && vm_arch_ptdev_unbind(p->vm, p->phys, p->virt) && !gone) {
+        drain_vm[p->phys] = (u8)(p->vm->id + 1U);
+        /* after the unbind: a vCPU that reads this count reads the line
+         * unbound too */
+        drain_gen[p->phys] = __atomic_add_fetch(&p->vm->pt_gen, 1U, __ATOMIC_RELEASE);
+    }
     (void)virq_release(p->vm, p->virt, VIRQ_SRC_PTDEV);
     (void)irq_owner_release(p->phys, owner_kind(p->vm), (u8)p->vm->id);
     *p = (struct ptdev){ 0 };
@@ -94,7 +148,7 @@ int ptdev_release(struct vm *m, u32 phys)
     spin_lock(&ptdev_lock);
     struct ptdev *p = find_phys(phys);
     if (p != NULL && p->vm == m) {
-        drop(p, false);
+        drop(p, false, false);
         rc = 0;
     }
     spin_unlock(&ptdev_lock);
@@ -133,7 +187,10 @@ void ptdev_release_vm(struct vm *m)
     spin_lock(&ptdev_lock);
     for (u32 i = 0; i < PTDEV_MAX; i++)
         if (table[i].vm == m)
-            drop(&table[i], false);
+            drop(&table[i], false, true);
+    for (u32 i = 0; i < IRQ_OWNER_MAX; i++)     /* nor for the lines it released before */
+        if (drain_vm[i] == m->id + 1U)
+            drain_vm[i] = 0U;
     msi_drop_vm(m, true, 0);
     spin_unlock(&ptdev_lock);
 }
@@ -154,17 +211,32 @@ void ptdev_reset_vm(struct vm *m)
 
         if (p->vm != m)
             continue;
-        vm_arch_ptdev_unbind(m, p->phys, p->virt);
+        (void)vm_arch_ptdev_unbind(m, p->phys, p->virt);    /* its vCPUs are off */
         if (p->level)
             (void)virq_set_level(m, p->virt, VIRQ_SRC_PTDEV, false);
         p->active = false;
         if (vm_arch_ptdev_bind(m, p->phys, p->virt, p->level) != 0)
-            drop(p, true);
+            drop(p, true, true);
     }
     /* the next guest starts with MSI off (the shadows were reset,
      * vm_arch_dev_quiesce): nothing of the old bindings is kept. */
     msi_drop_vm(m, true, 0);
     spin_unlock(&ptdev_lock);
+}
+
+void ptdev_settle(u32 phys)
+{
+    struct vm *old = NULL;
+    u32 gen = 0U;
+
+    spin_lock(&ptdev_lock);
+    if (phys < IRQ_OWNER_MAX && drain_vm[phys] != 0U) {
+        old = &vm[drain_vm[phys] - 1U];
+        gen = drain_gen[phys];
+    }
+    spin_unlock(&ptdev_lock);
+    if (old != NULL)
+        vm_arch_ptdev_settle(old, gen);
 }
 
 bool ptdev_irq(u32 phys)

@@ -619,6 +619,11 @@ static s64 hc_ptdev_assign(struct vm *caller, const u64 a[5], u64 *ret)
     if ((a[3] & ~(HC_PTDEV_LEVEL | HC_PTDEV_PCI)) != 0U ||
         ((a[3] & HC_PTDEV_PCI) != 0U ? a[2] != 0U || (a[3] & HC_PTDEV_LEVEL) == 0U : a[2] >= VIRQ_MAX))
         return HC_EINVAL;
+    /* the line's last VM checks first, the caller's own vCPU now (it may
+     * be that VM's, and nothing else would make it check while it loops
+     * on HC_EBUSY), so a retry finds it drained */
+    if ((a[3] & HC_PTDEV_PCI) == 0U)
+        ptdev_settle((u32)a[1]);
     /* under the target's lifecycle lock, so a binding cannot land
      * in a VM that a destroy or reset is tearing down, nor in an EMPTY slot
      * (no configuration to route to; destroy would never release it). */
@@ -629,9 +634,11 @@ static s64 hc_ptdev_assign(struct vm *caller, const u64 a[5], u64 *ret)
         int e = vm_arch_dev_intx(t, a[1]);
 
         rc = e == 0 ? HC_OK : e == VM_DEV_ENODEV ? HC_ENODEV : HC_EINVAL;
-    } else
-        rc = ptdev_assign(t, (u32)a[1], (u32)a[2], (a[3] & HC_PTDEV_LEVEL) != 0U) == 0 ?
-             HC_OK : HC_EINVAL;
+    } else {
+        int e = ptdev_assign(t, (u32)a[1], (u32)a[2], (a[3] & HC_PTDEV_LEVEL) != 0U);
+
+        rc = e == 0 ? HC_OK : e == PTDEV_EBUSY ? HC_EBUSY : HC_EINVAL;
+    }
     vm_lc_unlock(t);
     return rc;
 }
@@ -648,6 +655,8 @@ static s64 hc_ptdev_release(struct vm *caller, const u64 a[5], u64 *ret)
     vm_lc_lock(t);
     rc = ptdev_release(t, (u32)a[1]) == 0 ? HC_OK : HC_EINVAL;
     vm_lc_unlock(t);
+    if (rc == HC_OK)
+        ptdev_settle((u32)a[1]);        /* no lock held: may check the caller's own list */
     return rc;
 }
 

@@ -394,10 +394,17 @@ int vm_arch_ptdev_bind(struct vm *m, u32 phys, u32 virt, bool level)
     return level && phys >= 16U ? x86_ioapic_route(phys, x86_apic_id[m->config->vcpu_pcpu[0]]) : -1;
 }
 
-void vm_arch_ptdev_unbind(struct vm *m, u32 phys, u32 virt)
+/* nothing outlives it: the guest's EOI finds the binding by (VM, line) */
+bool vm_arch_ptdev_unbind(struct vm *m, u32 phys, u32 virt)
 {
     (void)m; (void)virt;
     x86_ioapic_mask(phys, true);
+    return false;
+}
+
+void vm_arch_ptdev_settle(struct vm *m, u32 gen)
+{
+    (void)m; (void)gen;
 }
 
 void vm_arch_ptdev_eoi(struct vm *m, u32 phys)

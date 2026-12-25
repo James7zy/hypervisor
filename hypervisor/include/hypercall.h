@@ -153,7 +153,11 @@ struct vm;
  * call. With PCI (level too), a2 is a PCI function the target holds (its
  * HC_DEV_ASSIGN id) and a3 is 0: the hypervisor picks both lines -- the
  * function's INTx as the board wires it, and the line the target sees it
- * on; ENODEV: the function has no INTx. Where the arch does not, EINVAL. */
+ * on; ENODEV: the function has no INTx. Where the arch does not, EINVAL.
+ * EBUSY: another VM released the line and has not yet let go of it in
+ * hardware (arm64: a vCPU of it running still lists it HW=1); retry. Never
+ * for a line from a destroyed VM, or one given back to the VM it came
+ * from. The PCI form returns EINVAL in that case. */
 #define HC_PTDEV_ASSIGN  HC_NR(HC_MOD_IRQ, 4)
 #define HC_PTDEV_RELEASE HC_NR(HC_MOD_IRQ, 5)
 #define HC_PTDEV_LEVEL   1ULL

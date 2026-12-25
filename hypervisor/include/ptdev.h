@@ -15,16 +15,25 @@ struct vm;
 
 #define PTDEV_MAX 16U
 
+#define PTDEV_EBUSY (-2)
+
 /* Bind physical `phys` to line `virt` of `m`. -1 if either side is taken,
  * out of range or unroutable, the arch refuses the source, or the table is
- * full; nothing is left claimed. */
+ * full; PTDEV_EBUSY if another VM released `phys` and a vCPU of it current
+ * on its pCPU has not checked since (vm_arch_ptdev_unbind): retry, after
+ * ptdev_settle. Nothing is left claimed. */
 int  ptdev_assign(struct vm *m, u32 phys, u32 virt, bool level);
+/* No lock held: the VM `phys` was last released from, if one of its vCPUs
+ * may still have to check, is asked to (vm_arch_ptdev_settle). */
+void ptdev_settle(u32 phys);
 /* Undo `m`'s binding of `phys`; -1 if `m` holds none. The arch quiesces the
  * source (vm_arch_ptdev_unbind); an active one is not released. */
 int  ptdev_release(struct vm *m, u32 phys);
 /* `phys` is bound to m now (0: never). */
 bool ptdev_bound(const struct vm *m, u32 phys);
-/* release every binding `m` holds (vm_destroy, a failed create). */
+/* release every binding `m` holds (vm_destroy, a failed create): a VM that
+ * no longer runs, and whose vCPUs go OFF before its lifecycle lock is let
+ * go, so no other VM waits for them. */
 void ptdev_release_vm(struct vm *m);
 /* vm_reset keeps `m`'s bindings for its next guest, but not their
  * state: each source is quiesced and set up again (unbind, then bind), its

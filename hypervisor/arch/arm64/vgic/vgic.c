@@ -257,6 +257,35 @@ static u64 lr_reprio(struct vcpu *v, u64 lr)
     return r;
 }
 
+/* A passthrough SPI released from v's VM may still be listed HW=1 here:
+ * its link goes before the guest runs again (vgic_lr_unlink), so neither
+ * its EOI nor EL2 on its behalf reaches the line, which may be another
+ * VM's next. Only once the VM's pt_gen moved: read with acquire, so the
+ * bindings read here, and by every take() after, are the release's. The
+ * count read is then this vCPU's acknowledgement (ptdev drained). A link
+ * take() made from a binding read before the release is caught by the
+ * next flush, the count having moved since this one. */
+static void pt_check(struct vcpu *v)
+{
+    u32 g = __atomic_load_n(&v->owner->pt_gen, __ATOMIC_ACQUIRE);
+
+    if (g == v->pt_seen)
+        return;
+    for (u32 j = 1; j < 4U; j++) {
+        u64 lr = lr_get(j);
+        u32 p = (u32)((lr >> ICH_LR_PINTID_SHIFT) & 0x1FFFULL);
+        u32 id = (u32)(lr & ICH_LR_VINTID_MASK);
+
+        if ((lr & ICH_LR_HW) == 0ULL || p < 32U || (lr >> 62) == 0ULL ||
+            (id < 1020U && vgicd_spi_phys(v->owner, id) == p))
+            continue;
+        lr = vgic_lr_unlink(lr);
+        v->arch.ich_lr[j] = lr;
+        lr_set(j, lr);
+    }
+    __atomic_store_n(&v->pt_seen, g, __ATOMIC_RELEASE);
+}
+
 void vgic_flush(struct vcpu *v)
 {
     u32 want[VGIC_FLUSH_WANT], n = 0;
@@ -277,6 +306,7 @@ void vgic_flush(struct vcpu *v)
         }
         return;
     }
+    pt_check(v);
 
     /* SGIs and hand-pended PPIs: only guest-enabled ones are taken and
      * presented. */
@@ -370,7 +400,7 @@ void vgic_flush(struct vcpu *v)
         if (phys[i] < 32U)
             gic_ppi_set_pending(current_vcpu_id(), phys[i], true);
         else
-            gic_spi_set_pending(phys[i]);
+            (void)vgicd_spi_hw(v->owner, want[i] & 0xFFFFU, phys[i], gic_spi_set_pending);
     }
     placed |= held;
     vgic_lr_mark_resample(lr, 3, rs);
@@ -463,8 +493,14 @@ void vgic_deactivate(u32 vintid)
     if (i < 0)
         return;
     lr_set((u32)i, lr[i]);
-    if ((lr[i] & ICH_LR_HW) != 0ULL)
-        gic_deactivate((u32)((lr[i] >> ICH_LR_PINTID_SHIFT) & 0x1FFFULL));
+    if ((lr[i] & ICH_LR_HW) != 0ULL) {
+        u32 p = (u32)((lr[i] >> ICH_LR_PINTID_SHIFT) & 0x1FFFULL);
+
+        if (p < 32U)
+            gic_deactivate(p);
+        else
+            (void)vgicd_spi_hw(current_vcpu()->owner, vintid, p, gic_deactivate);
+    }
     vgic_flush(current_vcpu());
 }
 
@@ -601,7 +637,7 @@ void vgic_cpu_off(void)
     v->arch.ich_hcr_el2 &= ~ICH_HCR_EL2_UIE;
     SYSREG_WRITE(ICH_HCR_EL2, v->arch.ich_hcr_el2);
     for (u32 i = 0; i < nh; i++)
-        gic_spi_clear_active(hwact[i]);
+        (void)vgicd_spi_hw(v->owner, hwact[i] & 0xFFFFU, hwact[i] >> 16, gic_spi_clear_active);
     /* One still routed to v itself waits in v's pending set for its next
      * CPU_ON: no local flush, which would put it back in the LRs. An LPI
      * goes where it was last mapped or moved: Linux MOVIs a CPU's LPIs
@@ -767,10 +803,10 @@ u32 vgic_lr_clear_vcpu(struct vcpu *v, u32 base, u32 mask, bool active, u32 *don
         return 0U;
     }
     for (u32 i = 0; i < nh; i++) {
-        if (hw[i] < 32U)                /* the PMU's PPI: v's own redistributor */
-            gic_ppi_set_active(v->owner->config->vcpu_pcpu[v->vcpu_idx], hw[i], false);
+        if ((hw[i] >> 16) < 32U)        /* the PMU's PPI: v's own redistributor */
+            gic_ppi_set_active(v->owner->config->vcpu_pcpu[v->vcpu_idx], hw[i] >> 16, false);
         else
-            gic_spi_clear_active(hw[i]);
+            (void)vgicd_spi_hw(v->owner, hw[i] & 0xFFFFU, hw[i] >> 16, gic_spi_clear_active);
     }
     for (u32 j = 0; j < 3U; j++) {
         if ((changed & (1U << j)) == 0U)
@@ -811,6 +847,24 @@ void vgic_lr_clear_asked(struct vcpu *v)
         spin_unlock(&v->owner->arch.vgic_lock);
     for (u32 i = 0; i < nd; i++)
         virq_eoi(v->owner, done[i]);
+}
+
+void vgic_pt_settle(struct vm *m, u32 gen)
+{
+    for (u32 i = 0; i < (u32)VCPUS_PER_VM; i++) {
+        struct vcpu *v = &m->vcpu[i];
+
+        if ((s32)(__atomic_load_n(&v->pt_seen, __ATOMIC_ACQUIRE) - gen) >= 0)
+            continue;           /* no kick for a vCPU that has checked */
+        if (v == current_vcpu()) {
+            vgic_flush(v);      /* no kick reaches this pCPU */
+        } else if (__atomic_load_n(&v->state, __ATOMIC_ACQUIRE) != VCPU_OFF &&
+                   __atomic_load_n(&percpu[m->config->vcpu_pcpu[i]].cur_vcpu,
+                                   __ATOMIC_ACQUIRE) == v) {
+            asm volatile("dsb ish" ::: "memory");
+            gic_kick_pcpu(m->config->vcpu_pcpu[i]);    /* its handler flushes */
+        }
+    }
 }
 
 bool vgic_spi_any(struct vcpu *v)
@@ -909,6 +963,10 @@ void vgic_deliver(struct vcpu *v, bool on)
  * restored as saved and vgic_flush below picks up what arrived meanwhile. */
 void vgic_restore(struct vcpu *vcpu)
 {
+    /* cur_vcpu, stored by the switch, before the binding reads below
+     * (pt_check, take()): pairs with ptdev drained's fence, which lets a
+     * vCPU not current go */
+    __atomic_thread_fence(__ATOMIC_SEQ_CST);
     SYSREG_WRITE(ICH_HCR_EL2,  vcpu->arch.ich_hcr_el2);
     SYSREG_WRITE(ICH_VMCR_EL2, vcpu->arch.ich_vmcr_el2);
     /* An outgoing stop-IPI handler may never EOI. Its running priority

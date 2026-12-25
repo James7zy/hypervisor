@@ -311,12 +311,11 @@ u32 vgicd_spi_phys(struct vm *m, u32 intid)
  * falls between no two steps: bind routes the line as the register says
  * now, configures and enables it, then publishes it; unbind withdraws it
  * and disables it. A guest's ISPENDR and ICPENDR on a bound SPI read the
- * binding again and act on the line under it too, so neither write
- * reaches, through the distributor, a line given to another VM (a HW list
- * register left behind still can: vm_arch_ptdev_unbind). A leaf: taken
- * under ptdev_lock (vm_arch_ptdev_bind / unbind), under the VM's
- * vgic_lock (vgicd_write) and alone in vgic_post_run, nothing taken
- * inside. */
+ * binding again and act on the line under it too, as EL2 does for a HW
+ * list register (vgicd_spi_hw), so none of them reaches a line given to
+ * another VM. A leaf: taken under ptdev_lock (vm_arch_ptdev_bind /
+ * unbind), under the VM's vgic_lock (vgicd_write, vgic_lr_clear_vcpu) and
+ * alone elsewhere, nothing taken inside. */
 void vgicd_spi_bind(struct vm *m, u32 intid, u32 phys, bool level)
 {
     spin_lock(&pt_lock);
@@ -324,6 +323,18 @@ void vgicd_spi_bind(struct vm *m, u32 intid, u32 phys, bool level)
     __atomic_store_n(&m->arch.vgicd.pt_phys[intid - 32U], (u16)phys,
                      __ATOMIC_RELAXED);
     spin_unlock(&pt_lock);
+}
+
+bool vgicd_spi_hw(struct vm *m, u32 vintid, u32 pintid, void (*act)(u32 intid))
+{
+    bool ok;
+
+    spin_lock(&pt_lock);
+    ok = vintid >= 32U && vintid < 1020U && vgicd_spi_phys(m, vintid) == pintid;
+    if (ok)
+        act(pintid);
+    spin_unlock(&pt_lock);
+    return ok;
 }
 
 void vgicd_spi_unbind(struct vm *m, u32 intid, u32 phys)

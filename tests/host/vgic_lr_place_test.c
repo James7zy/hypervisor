@@ -322,7 +322,7 @@ void test_vgic_lr_place(void)
     }
 
     /* ICPENDR / ICACTIVER on the list: only the INTIDs in the mask lose
-     * that state; a HW slot left Invalid is emptied and its pINTID reported,
+     * that state; a HW slot left Invalid is emptied and reported with both ids,
      * a SW one keeps vINTID and EOI for the completion. */
     {
         u64 c[4] = { ICH_LR_STATE_PENDING | ICH_LR_HW | (100ULL << ICH_LR_PINTID_SHIFT) | 45U,
@@ -333,7 +333,7 @@ void test_vgic_lr_place(void)
 
         TEST_ASSERT(vgic_lr_clear(c, 4, 32, (1U << 13) | (1U << 8), ICH_LR_STATE_PENDING,
                                   hw, &nh) == 0x3U);
-        TEST_ASSERT(c[0] == 0 && nh == 1 && hw[0] == 100);
+        TEST_ASSERT(c[0] == 0 && nh == 1 && hw[0] == VGIC_LR_WANT(45, 100));
         TEST_ASSERT((c[1] & ST_MASK) == ACTIVE && (c[1] & ICH_LR_EOI));
         TEST_ASSERT((c[2] & ST_MASK) == ICH_LR_STATE_PENDING);      /* not in mask */
         TEST_ASSERT((c[3] & ST_MASK) == ICH_LR_STATE_PENDING);      /* SGI, other word */
@@ -493,7 +493,7 @@ void test_vgic_lr_place(void)
         c[1] = ICH_LR_STATE_PENDING | 46U;         /* pending SW: no EOI kept */
         c[2] = ICH_LR_STATE_PENDING | 9000U;       /* a pending LPI: kept */
         vgic_lr_cpu_off(c, 3, pend, &np, hw, &nh);
-        TEST_ASSERT(nh == 1 && hw[0] == 100 && np == 2 && pend[0] == 46 && pend[1] == 9000);
+        TEST_ASSERT(nh == 1 && hw[0] == VGIC_LR_WANT(45, 100) && np == 2 && pend[0] == 46 && pend[1] == 9000);
         TEST_ASSERT(c[0] == 0 && c[1] == 0 && c[2] == 0);
         c[0] = ICH_LR_EOI | 8192U;                 /* an LPI slot with no state */
         c[1] = 0;

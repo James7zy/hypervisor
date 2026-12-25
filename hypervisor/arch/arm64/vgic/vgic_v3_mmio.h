@@ -105,5 +105,10 @@ u32 vgicd_spi_target(struct vm *m, u32 intid);
 u32  vgicd_spi_phys(struct vm *m, u32 intid);
 void vgicd_spi_bind(struct vm *m, u32 intid, u32 phys, bool level);
 void vgicd_spi_unbind(struct vm *m, u32 intid, u32 phys);
+/* act(pintid) on the physical SPI a HW list register of `m` links to its
+ * SPI `vintid`, only while m's binding still is that line: the copy may
+ * outlive a release (vm_arch_ptdev_unbind). Under pt_lock, so callable
+ * with the VM's vgic_lock held. True if it acted. */
+bool vgicd_spi_hw(struct vm *m, u32 vintid, u32 pintid, void (*act)(u32 intid));
 
 #endif /* HV_VGIC_V3_MMIO_H */

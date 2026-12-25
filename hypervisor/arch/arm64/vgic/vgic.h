@@ -80,6 +80,9 @@ void vgic_pmu_reset(struct vcpu *v);
 void vgic_vtimer_mask(struct vcpu *v, u32 pcpu, bool mask);
 u8   vgic_prio(struct vcpu *v, u32 intid);
 void vgic_lr_clear_asked(struct vcpu *v);
+/* No lock held: m released a passthrough SPI at pt_gen `gen`
+ * (vm_arch_ptdev_settle); vCPUs that have seen it are left alone. */
+void vgic_pt_settle(struct vm *m, u32 gen);
 u32  vgic_lr_clear_vcpu(struct vcpu *v, u32 base, u32 mask, bool active, u32 *done,
                         bool *freed, bool *asked);
 /* Boot-time ICH_VTR probe: BUG-halts if the GIC implements < 4 LRs (M11 B2). */

@@ -225,7 +225,7 @@ u32 vgic_lr_clear(u64 *lr, u32 nlr, u32 base, u32 mask, u64 st, u32 *hw, u32 *nh
         lr[i] &= ~st;
         changed |= 1U << i;
         if (lr_free(lr[i]) && (lr[i] & ICH_LR_HW) != 0ULL) {
-            hw[(*nh)++] = (u32)(lr[i] >> ICH_LR_PINTID_SHIFT) & 0x1FFFU;
+            hw[(*nh)++] = VGIC_LR_WANT(id, (lr[i] >> ICH_LR_PINTID_SHIFT) & 0x1FFFU);
             lr[i] = 0ULL;
         }
     }
@@ -262,6 +262,13 @@ u32 vgic_lr_activate(u64 *lr, u32 nlr, u32 base, u32 mask, const u8 *prio)
     return act;
 }
 
+u64 vgic_lr_unlink(u64 lr)
+{
+    if ((lr & ICH_LR_STATE_ACTIVE) == 0ULL)
+        return 0ULL;
+    return lr & ~(ICH_LR_HW | ICH_LR_STATE_PENDING | (0x1FFFULL << ICH_LR_PINTID_SHIFT));
+}
+
 u32 vgic_ap_running_prio(const u32 *ap, u32 nreg, u32 prebits)
 {
     for (u32 i = 0; i < nreg; i++) {
@@ -293,7 +300,7 @@ void vgic_lr_cpu_off(u64 *lr, u32 nlr, u32 *pend, u32 *np, u32 *hwact, u32 *nh)
             pend[(*np)++] = id;
         if ((lr[i] & ICH_LR_HW) != 0ULL) {
             if (act)
-                hwact[(*nh)++] = (u32)((lr[i] >> ICH_LR_PINTID_SHIFT) & 0x1FFFULL);
+                hwact[(*nh)++] = VGIC_LR_WANT(id, (lr[i] >> ICH_LR_PINTID_SHIFT) & 0x1FFFULL);
             lr[i] = 0;
         } else {
             lr[i] = act ? (lr[i] & ~(ICH_LR_STATE_PENDING | ICH_LR_STATE_ACTIVE))

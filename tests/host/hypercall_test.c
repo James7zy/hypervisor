@@ -263,9 +263,16 @@ int vm_arch_ptdev_bind(struct vm *m, u32 phys, u32 virt, bool level)
     return 0;
 }
 
-void vm_arch_ptdev_unbind(struct vm *m, u32 phys, u32 virt)
+/* as arm64's: a released line may still be listed HW=1 in its VM */
+bool vm_arch_ptdev_unbind(struct vm *m, u32 phys, u32 virt)
 {
     (void)m; (void)phys; (void)virt;
+    return true;
+}
+
+void vm_arch_ptdev_settle(struct vm *m, u32 gen)
+{
+    (void)m; (void)gen;
 }
 
 /* no MSI is remapped here. */

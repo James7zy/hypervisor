@@ -627,22 +627,25 @@ int vm_arch_ptdev_bind(struct vm *m, u32 phys, u32 virt, bool level)
  * acked for the binding that ends here (and pending sets now survive into
  * the next guest's first load). These two need no exclusion from a
  * reroute, which touches neither, and stay outside its leaf lock (the
- * pending sets take spi_lock). A HW LR still live in the guest acts on
- * the physical SPI later: harmless while it stays unbound. Once bound to
- * another VM, known gap: unbind does not withdraw such list registers, so
- * the old VM's EOI, ICPENDR / ICACTIVER and CPU_OFF (vgic.c:
- * vgic_lr_clear_vcpu, vgic_cpu_off) deactivate the new owner's interrupt
- * early, and its ISPENDR while the copy is Active (vgic_flush) pends the
- * new owner stray ones. take() reads the binding lock-free too, so one
- * such LR can still be built just after the unbind. An SPI another pCPU
- * took meanwhile waits on ptdev_lock in ptdev_irq and then finds the
- * table as left. */
-void vm_arch_ptdev_unbind(struct vm *m, u32 phys, u32 virt)
+ * pending sets take spi_lock). A HW LR still live in the guest keeps
+ * the link until its vCPU next checks (vgic_flush, after m's pt_gen moves):
+ * true, so the line goes to no other VM before. Until then EL2 acts on the
+ * physical SPI for it only while m's binding still is that line
+ * (vgicd_spi_hw), and the guest's own EOI deactivates an SPI that is
+ * inactive, or m's own again. An SPI another pCPU took meanwhile waits on
+ * ptdev_lock in ptdev_irq and then finds the table as left. */
+bool vm_arch_ptdev_unbind(struct vm *m, u32 phys, u32 virt)
 {
     vgicd_spi_unbind(m, virt, phys);
     gic_spi_clear_active(phys);
     for (u32 i = 0; i < (u32)VCPUS_PER_VM; i++)
         (void)vgic_spi_clear(&m->vcpu[i], virt);
+    return true;
+}
+
+void vm_arch_ptdev_settle(struct vm *m, u32 gen)
+{
+    vgic_pt_settle(m, gen);
 }
 
 #ifdef CONFIG_ARM_SMMUV3

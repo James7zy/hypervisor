@@ -58,6 +58,10 @@ struct vcpu {
      * stops it: two siblings asking at once must not both write its
      * registers, and a stop waits for a start already under way. */
     u32 on_claim;
+    /* the owner's pt_gen this vCPU's interrupt state was last checked
+     * against: written by the arch on the vCPU's own pCPU (arm64:
+     * vgic_flush), read by ptdev_assign. */
+    u32 pt_seen;
 };
 
 _Static_assert(__builtin_offsetof(struct vcpu, stats) % 4 == 0,
@@ -110,6 +114,10 @@ struct vm {
     u32                    fault_reports;
     u32                    fault_parks;
     u32                    log_count[VM_LOG_KINDS];   /* the same, for vm_log_ok */
+    /* counts the passthrough lines released from this VM while it may
+     * hold a hardware-linked copy of them (vm_arch_ptdev_unbind true);
+     * never reset, so an older count never reads as current. */
+    u32                    pt_gen;
     /* this VM's MMIO trap-and-emulate bus; its port I/O
      * bus, the same region table keyed by port (x86 only fills it). */
     struct mmio_bus        mmio;
@@ -342,9 +350,21 @@ void vcpu_arch_virq_raise(struct vcpu *v, u32 virq, u32 flags);
 void vcpu_arch_sched_dump(const struct vcpu *v);
 /* make physical source `phys` deliver to `m`'s line `virt`
  * (configure, route to the line's vCPU, enable); -1 if this arch cannot pass
- * it through. unbind quiesces the source. Called under the PTDEV lock. */
+ * it through. unbind quiesces the source; true if `m` may still hold a copy
+ * linked to `phys` in hardware (arm64: a HW=1 list register), so
+ * ptdev_assign keeps another VM off the line until each vCPU of m current
+ * on its pCPU has checked (pt_seen := m's pt_gen). True is a promise
+ * ptdev.c's drained relies on: a vCPU checks before its guest runs after
+ * each load, behind a SEQ_CST fence after its pCPU's cur_vcpu store (arm64:
+ * vgic_restore); a vCPU OFF or ON_PENDING holds no copy at its next load;
+ * and EL2 acts on the line for a saved copy only while the binding still is
+ * that line (vgicd_spi_hw). Called under the PTDEV lock. */
 int  vm_arch_ptdev_bind(struct vm *m, u32 phys, u32 virt, bool level);
-void vm_arch_ptdev_unbind(struct vm *m, u32 phys, u32 virt);
+bool vm_arch_ptdev_unbind(struct vm *m, u32 phys, u32 virt);
+/* No lock held: have `m`'s vCPUs that have not seen pt_gen `gen` check
+ * soon -- the caller's own vCPU now, if it is one of them, the others
+ * current elsewhere by a kick. */
+void vm_arch_ptdev_settle(struct vm *m, u32 gen);
 /* `m`'s guest has EOI'd its passthrough level line from
  * physical source `phys`: let the source interrupt again. */
 void vm_arch_ptdev_eoi(struct vm *m, u32 phys);
