@@ -252,6 +252,7 @@ void cpu_arch_unmap_ram(void *va, size_t len)
     for (u32 i = 0; i < n; i++)
         l2[i] = 0;
     __asm__ volatile("dsb ishst" ::: "memory");
+    /* no repeated TLBI: no other PE writes through this window */
     for (u32 i = 0; i < n; i++)
         __asm__ volatile("tlbi vae2is, %0" ::
                          "r"((EL2_WIN_VA(cpu) + (u64)i * EL2_BLOCK) >> 12));
@@ -286,6 +287,7 @@ void cpu_arch_unmap_ram_slot(u32 slot)
     for (u32 i = 0; i < EL2_SLOT_PAGES; i++)
         pte[i] = 0;
     __asm__ volatile("dsb ishst" ::: "memory");
+    /* no repeated TLBI: the owner writes only under sbuf's busy, held here */
     for (u32 i = 0; i < EL2_SLOT_PAGES; i++)
         __asm__ volatile("tlbi vae2is, %0" ::
                          "r"((EL2_SLOT_VA(slot) + (u64)i * EL2_PAGE) >> 12));

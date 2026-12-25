@@ -217,7 +217,13 @@ void stage2_activate(const struct vcpu *vcpu)
  * value is restored before returning. A speculative AT in the window may
  * leave entries made with the resident's stage 1 under the target's VMID:
  * unless the two are the same VM, the flush of the target's next load or
- * resume on this PE drops them before it runs here. */
+ * resume on this PE drops them before it runs here.
+ * A55 2441007 / A76 4193800: a store on another PE through an entry this
+ * drops may complete after the dsb, so a second broadcast TLBI and dsb
+ * follow, as in KVM. Every caller today has the target's vCPUs parked or
+ * never run before a page changes hands, so no store is in flight: the
+ * pause ack's release, which stopped() reads, comes first. On RK3588 every
+ * core is affected, and the issuing core's MIDR would not tell. */
 static void stage2_flush_vmid(u64 vttbr)
 {
     u64 cur;
@@ -230,6 +236,8 @@ static void stage2_flush_vmid(u64 vttbr)
         "isb\n"
         "dsb ish\n"
         "tlbi vmalls12e1is\n"
+        "dsb ish\n"
+        "tlbi vale2is, xzr\n"
         "dsb ish\n"
         "isb\n"
         :: "r"(vttbr) : "memory");
