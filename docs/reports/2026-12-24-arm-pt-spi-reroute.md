@@ -70,7 +70,7 @@ RED 调查里一次带计数的 4000 次 storm（develop，临时探针）中，
 - **路由没变就不算改路由**：新的 `irouter_write` 在 `vgic_mmio_lock` 下写影子，只有 `vgicd_spi_target` 算出的目标 vCPU 变了才置
   `post.reroute`。写同一个值、只改高 32 位里 Aff3、或 IRM=1 仍落到 vCPU0，都不碰硬件，也不再搬软件 pending 集合
   （以前每次写都搬一遍）。还留在旧 vCPU 集合里的副本照常由那个 vCPU 的 flush 列出，是合法的投递。
-- **代价**：guest 每改一次路由，多一次 RWP 等待，上限由 GIC 决定；路由没变的写没有代价。板上的耗时**没有测到**（见「门禁」）。
+- **代价**：guest 每改一次路由，多一次 RWP 等待，上限由 GIC 决定；路由没变的写没有代价。~~板上的耗时**没有测到**（见「门禁」）。~~ 2026-12-25 补：板上测到了，每次 IROUTER 写平均 0.89 µs、最长 7.9 µs（见下面「2026-12-25 补：板上的 storm」）。
 - `irq_handler.c` 的 `ponytail:` 注释换成依据：SPI 可以由另一个 PE 失活（IHI 0069G 4.1.1），HW=1 的 LR 把失活送到 Distributor。
 
 ```mermaid
@@ -151,11 +151,11 @@ sequenceDiagram
 | `vgic_mmio_test` 加 TSan | 本机 | `e5f044c3` | 断言 PASS；TSan 报 3 处，都是 `irouter_write`（`vgic_v3_mmio.c:350`）的普通存储对原子读，见「已知缺口」 |
 | `make test` | QEMU（D） | `64c882c1` | 2 次 rc=0，每次 58 行 `ALL PASS`（与基线相同）；storm `got=4000 cpu0=3386 cpu1=614 moves=162880`、`got=4000 cpu0=3051 cpu1=949 moves=174848` |
 | `test-qemu-irqinj` | QEMU（D），另一个 slot 同时跑 soak | `64c882c1` | 5 次 `ALL PASS`，每次 `got=4000`；cpu1 969 / 1237 / 1185 / 837 / 919，moves 126080–166848；没有一次只落在一个 vCPU，没有卡住 |
-| `make test-linux` | QEMU（D） | `64c882c1` | 3 次：2 次 `Linux XVM PASS`，1 次（lin-1）rc=2，是 runner 外部 abort 步骤的已知竞争（`sea_only` 断言，键入的命令混进了 VM1 的 oops） |
+| `make test-linux` | QEMU（D） | `64c882c1` | 3 次：2 次 `Linux XVM PASS`，1 次（lin-1）rc=2，是 runner 外部 abort 步骤的已知竞争（2026-12-25 补：已修，见[spec](../superpowers/specs/2026-12-25-linux-gate-abort-race.md)）（`sea_only` 断言，键入的命令混进了 VM1 的 oops） |
 | `make test-soak` | QEMU（D） | `64c882c1` | rc=0，`SOAK PASS seconds=1801 samples=30` |
 | `optee-check dm_tee` | QEMU（D） | `64c882c1` | rc=0 |
 | x86 产物对比 | 本机 | `8a2dfc12` 对 `64c882c1` | 30 个 .bin 和 4 个 hypervisor ELF 相同；26 个 x86 guest ELF 去掉调试信息后相同 |
-| 裸机 storm | RK3588 | | **没有跑**（见下） |
+| 裸机 storm | RK3588 | | ~~**没有跑**（见下）~~ 2026-12-25 补：在 develop `6895ff20` 上补跑，4000 / 4000，见下 |
 | Linux 回归（`hv-boot-linux.py`，`HV_SEA=1`） | RK3588 | fix `7ef47c6a` 的 linux_smmu 构建 | rc=0，`both VMs answered`；VM2 reclaim、PMU 采样、SEA 步骤都通过 |
 
 ### RK3588：storm 没有在板上跑过
@@ -174,9 +174,29 @@ IROUTER 写计时。两次上电都没跑到 storm，**两次都是我们自己�
 - 两次上电的 U-Boot 读数相同：GICD_CTLR `0x00000012`、GICD_TYPER `0x007b040f`、GICD_IIDR `0x0201743b`；INTID 476 不 pending、不 Active。
   板子事后都回到正常启动。
 
+### 2026-12-25 补：板上的 storm
+
+在 develop `6895ff20`（hypervisor 代码与 `7ef47c6a` 相同）上补跑，加同一份不提交的板上补丁；驱动脚本是改过的那份（在任意顺序里找场景行）。
+1 次上电跑完 storm、固件复位和 Linux 回归，第 2 次上电没有用。日志 `rk3588-gates/abortrace/board/`（`sum`、`board-storm1-20261224-224130-storm.log`）。
+
+- U-Boot 读数和前两次相同；INTID 476 不 pending、不 Active。场景 30 个 `IRQINJ` 标记按步骤顺序全部出现，storm 日志里没有 FAIL / BUG /
+  SError / panic / Stage-2 fault。
+- **storm**：VM0 `storm edge sent=4000`，VM1 `got=4000 cpu0=3998 cpu1=2 moves=1468992`：一次不丢、一次不多，没有卡住。
+  1,468,992 次改路由写。
+- **每次 IROUTER 写的耗时**（VM1 量的，包括陷入、关、等 RWP、写路由、开；CNTFRQ 24 MHz）：最小 14 tick = 0.58 µs，
+  平均 21.30 tick = 0.89 µs（1,468,992 次合计 31,289,769 tick，约 1.30 s），最大 189 tick = 7.9 µs；超过 10 µs 的 0 次。
+- **固件复位**：storm 之后 VM0 经测试专用的钩子（板上补丁里的 op 4，不提交）请求复位，EL2 打出 `[hv] board copy: PSCI SYSTEM_RESET to firmware`，
+  向固件发 PSCI SYSTEM_RESET，板子回到 U-Boot 提示符，没有断电。
+- **Linux 回归**（`HV_SEA=1`，`6895ff20` 的 linux_smmu 构建）在同一次上电里跑，rc=0，`both VMs answered`；VM2 reclaim、PMU 采样、SEA 步骤都通过。
+- **限度**：4000 次里 3998 次落在 vCPU0，只有 2 次落在 vCPU1（QEMU 上大约 3:1）。所以第二个核上的投递在硬件上几乎没有覆盖到。
+  原因是推测，没有证实：VM1 的 vCPU0 跑改路由循环，一直在运行；vCPU1 空闲，而改路由每约 0.9 µs 写一次，比空闲的 pCPU 接住中断
+  还快，下一次写之前的「关」把它拉回来，「开」之后落到 vCPU0。投递仍然是恰好一次。
+- **这也不说明勘误**：没有丢失、没有卡住，既不能说明这块板有这条勘误，也不能说明没有。
+
 ## 已知缺口
 
-- **板上的 storm 没有跑过**：没有 GIC-600 上的改路由证据，也没有板上每次 IROUTER 写的耗时。计划在下一片的上电里跑。
+- ~~**板上的 storm 没有跑过**：没有 GIC-600 上的改路由证据，也没有板上每次 IROUTER 写的耗时。计划在下一片的上电里跑。~~
+  2026-12-25 补：已在板上跑过（见上面「2026-12-25 补：板上的 storm」）。仍有的限度：4000 次里只有 2 次落在 vCPU1，第二个核上的投递几乎没有覆盖到。
 - **勘误原文没有拿到**，只有搜索摘要；IIDR `0x0201743B` 对应 r1p6 未对照 TRM 核实，所以板上的版本是否受影响不知道；这块板上没有见过
   勘误发生，QEMU 也复现不了。host 测试只证明了顺序（关 → 写 → 开）和与 bind / unbind 的互斥。
 - **直通 SPI 的「交接」仍然没有固定的门禁步骤**：HW 槽 Active 时又来一次 pend、交给物理 pending（`vgic.c` 的 flush）这条路径，
@@ -193,3 +213,4 @@ IROUTER 写计时。两次上电都没跑到 storm，**两次都是我们自己�
   `pci=nomsi` 走 INTx 不可行，它在 VM1 里走 MSI-X → vITS → LPI。直通 INTx 要连控制器的寄存器一起交出去，不在本片范围内。
 - **`run_linux_xvm_test.py` 的外部 abort 步骤**在内核还在打印 oops 时就发下一条命令，回显混进来会误报（`sea_only` 断言）。
   这次 3 次 `make test-linux` 里撞上 1 次。留给下一片。
+  2026-12-25 补：已修（`05229f25`），三处中止步骤改成一条命令，见[spec](../superpowers/specs/2026-12-25-linux-gate-abort-race.md)。
