@@ -19,6 +19,26 @@
      * checks off, little-endian -- whatever a boot loader or PSCI left. */
     .equ SCTLR_EL2_BOOT, 0x30c50830
 
+    /* VBAR_EL2: hv_vectors_bhb on a core whose guest exits must clear the
+     * branch history, hv_vectors elsewhere. Uses x9-x11.
+     * shortcut: only Cortex-A76 (k=24) is listed; other affected cores are
+     * not -- when a board with one arrives, take its k from Linux's
+     * spectre_bhb_loop_affected() and make this a MIDR-to-k table. */
+    .macro hv_vbar_install
+    mrs     x10, midr_el1
+    mov     x11, #0xfff0
+    movk    x11, #0xff00, lsl #16       /* implementer, part number */
+    and     x10, x10, x11
+    mov     x11, #0xd0b0
+    movk    x11, #0x4100, lsl #16       /* Arm, Cortex-A76 */
+    cmp     x10, x11
+    ldr     x9, =hv_vectors
+    ldr     x10, =hv_vectors_bhb
+    csel    x9, x10, x9, eq
+    msr     vbar_el2, x9
+    isb
+    .endm
+
     .section .text._start, "ax"
     .globl _start
 _start:
@@ -79,9 +99,7 @@ image_entry:
     msr     tpidr_el2, x9
 
     /* Install EL2 vector table */
-    ldr     x9, =hv_vectors
-    msr     vbar_el2, x9
-    isb
+    hv_vbar_install
 
     /* Mask D, A, I, F at EL2 */
     msr     daifset, #0xF
@@ -150,9 +168,7 @@ secondary_entry:
     msr     tpidr_el2, x9
 
     /* Install EL2 vector table */
-    ldr     x9, =hv_vectors
-    msr     vbar_el2, x9
-    isb
+    hv_vbar_install
 
     /* Mask D, A, I, F at EL2 */
     msr     daifset, #0xF

@@ -65,6 +65,7 @@ void cpu_arch_init(void)
 
     printk("[hv] Hello from EL2 on %s, CurrentEL=0x%lx\n", board_name,
            SYSREG_READ(CurrentEL));
+    BHB_EL2_REPORT(0U);
 
     gic_init();
     vgic_probe();   /* ICH_VTR: validate the LR-count contract (M11 B2 T6) */

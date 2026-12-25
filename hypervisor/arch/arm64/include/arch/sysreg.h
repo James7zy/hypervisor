@@ -109,6 +109,15 @@ static inline bool cpu_has_s2fwb(void)
     SYSREG_WRITE(HACR_EL2, 0ULL);                               \
 } while (0)
 
+/* The vector table head.S chose for this pCPU: one boot line where guest
+ * exits run the branch-history loop (vectors.S), none elsewhere. */
+extern char hv_vectors_bhb[];
+#define BHB_EL2_REPORT(id) do {                                 \
+    if (SYSREG_READ(VBAR_EL2) == (u64)(uintptr_t)hv_vectors_bhb) \
+        printk("[hv] pCPU%u: guest exits clear the branch history\n", \
+               (unsigned)(id));                                 \
+} while (0)
+
 #define HCRX_EL2_MSCEN (1ULL << 11)
 #define HCRX_EL2_INIT() do {                                    \
     if (((SYSREG_READ(S3_0_C0_C7_1) >> 40) & 0xFULL) != 0ULL)   \

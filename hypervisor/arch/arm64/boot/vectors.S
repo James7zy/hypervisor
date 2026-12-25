@@ -3,15 +3,31 @@
 #include <percpu.h>   /* NR_CPUS, PERCPU_SIZE */
 #include "../mmu/el2_pt.h"   /* EL2_STACK_SLOT */
 
-    .macro VECTOR_ENTRY label
+    /* bhb=1: Arm's branch-history loop first (Linux's
+     * mitigate_spectre_bhb_loop, Xen's bpi.S; k=24 for Cortex-A76), so the
+     * guest's branch history cannot steer EL2's first indirect branches.
+     * x0/x1 go to SP_EL2 and come back as they were. */
+    .macro VECTOR_ENTRY label, bhb=0
     .align 7                    /* each entry is 128 bytes (1 << 7) */
+    .if \bhb
+    stp     x0, x1, [sp, #-16]!
+    mov     x0, #24
+1:  b       . + 4
+    subs    x0, x0, #1
+    b.ne    1b
+    dsb     nsh                 /* sb's fallback: the A76 has no FEAT_SB */
+    isb
+    ldp     x0, x1, [sp], #16
+    .endif
     b   \label
     .endm
 
-    .section .text.vectors, "ax"
+    /* bhb applies to the lower-EL entries only: an EL2 entry follows EL2's
+     * own code, not a guest's. */
+    .macro VECTOR_TABLE name, bhb
     .align 11                   /* table must be 2048-byte aligned */
-    .globl hv_vectors
-hv_vectors:
+    .globl \name
+\name:
     /* Current EL with SP_EL0 */
     VECTOR_ENTRY panic_vector
     VECTOR_ENTRY panic_vector
@@ -28,15 +44,22 @@ hv_vectors:
     /* Lower EL, AArch64. An SError (HCR_EL2.AMO routes it here) is
      * the guest's own to die of -- park its vCPU, not the pCPU. FIQ stays a
      * panic: Group 0 is EL2's to configure, no guest can raise one. */
-    VECTOR_ENTRY el1_sync_handler
-    VECTOR_ENTRY el1_irq_handler_asm
-    VECTOR_ENTRY panic_vector
-    VECTOR_ENTRY lower_el_park_entry
+    VECTOR_ENTRY el1_sync_handler, \bhb
+    VECTOR_ENTRY el1_irq_handler_asm, \bhb
+    VECTOR_ENTRY panic_vector, \bhb
+    VECTOR_ENTRY lower_el_park_entry, \bhb
     /* Lower EL, AArch32: unreachable while HCR_EL2.RW = 1; parked if not. */
-    VECTOR_ENTRY lower_el_park_entry
-    VECTOR_ENTRY lower_el_park_entry
-    VECTOR_ENTRY lower_el_park_entry
-    VECTOR_ENTRY lower_el_park_entry
+    VECTOR_ENTRY lower_el_park_entry, \bhb
+    VECTOR_ENTRY lower_el_park_entry, \bhb
+    VECTOR_ENTRY lower_el_park_entry, \bhb
+    VECTOR_ENTRY lower_el_park_entry, \bhb
+    .org \name + 0x800         /* no entry outgrew its 128 bytes */
+    .endm
+
+    .section .text.vectors, "ax"
+    VECTOR_TABLE hv_vectors, 0
+    /* chosen per pCPU by head.S (hv_vbar_install) */
+    VECTOR_TABLE hv_vectors_bhb, 1
 
     .section .text
     .globl panic_vector

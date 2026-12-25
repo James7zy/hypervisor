@@ -133,6 +133,7 @@ void secondary_main(u32 id)
     percpu[id].online = 1;
     __asm__ volatile("dsb ish" ::: "memory");
 
+    BHB_EL2_REPORT(id);
     printk("[hv] pCPU%u online, entering guest\n", (unsigned)id);
     /* ^ String kept byte-identical: tests/integration/run_vspi_test.sh greps it to poll
      * boot completion (gate-1 R2). For vcpu[1]-affined pCPUs it now prints
