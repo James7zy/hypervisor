@@ -37,16 +37,21 @@
  *     program takes the synchronous external abort, its registers intact;
  * 11. an A32 MRCNE of DBGDRAR, Z set: condition-failed, a no-op (QEMU
  *     never traps one; a CPU that does, EL2 steps over it);
- * 12. an A32 MRC of DBGDRAR (MDSCR_EL1.TDCC clear, so MDCR_EL2.TDRA traps
+ * 12. A32 and T32 MRCs of the IMPLEMENTATION DEFINED CP15 space (CRn
+ *     9-11): HCR_EL2.TIDCP may trap them to EL2 from EL0 (EC 0x03; QEMU
+ *     does not without FEAT_TIDCP1), which then gives the same result the
+ *     CPU does: an Undefined Instruction exception at EL1 if the condition
+ *     passes (also in an IT block), a no-op if not;
+ * 13. an A32 MRC of DBGDRAR (MDSCR_EL1.TDCC clear, so MDCR_EL2.TDRA traps
  *     it, EC 0x05): EL2 emulates no AArch32 register, so the program takes
  *     an Undefined Instruction exception at EL1.
  *
  * Back at EL1, an emulated access carries its own width, on the vUART's
  * IBRD (EL2 keeps all 32 bits a store gives it):
- * 13. with 0x8180 in it, LDRB/LDRH read 0x80/0x8180 and LDRSB/LDRSH sign-
+ * 14. with 0x8180 in it, LDRB/LDRH read 0x80/0x8180 and LDRSB/LDRSH sign-
  *     extend into a W or an X register;
- * 14. with 0x80000001 in it, LDRSW sign-extends into an X register;
- * 15. STRB/STRH of an X register (also as a writeback form, ISV clear)
+ * 15. with 0x80000001 in it, LDRSW sign-extends into an X register;
+ * 16. STRB/STRH of an X register (also as a writeback form, ISV clear)
  *     store only the access's bytes.
  */
 #include "../svm_lib.h"
@@ -118,6 +123,12 @@ __asm__(
     "a32_mrc:\n"
     "   .inst 0xee111e10\n"           /* mrc   p14, 0, r1, c1, c0, 0     */
     "   .inst 0xef000000\n"           /* svc   #0                        */
+    "a32_impdef:\n"
+    "   .inst 0xee191f10\n"           /* mrc   p15, 0, r1, c9, c0, 0     */
+    "   .inst 0xef000000\n"           /* svc   #0                        */
+    "a32_impdef_ne:\n"
+    "   .inst 0x1e3b1f50\n"           /* mrcne p15, 1, r1, c11, c0, 2    */
+    "   .inst 0xef000000\n"           /* svc   #0                        */
     "t32_ldr16:\n"
     "   .hword 0x6981\n"              /* ldr   r1, [r0, #24]             */
     "   .hword 0x2201\n"              /* movs  r2, #1                    */
@@ -128,8 +139,13 @@ __asm__(
     "   .hword 0x2202\n"              /* movne r2, #2                    */
     "   .hword 0xdf00\n"              /* svc   #0                        */
     "   .hword 0xdf01\n"              /* svc   #1: ITSTATE left stale    */
+    "t32_impdef:\n"
+    "   .hword 0xbf08\n"              /* it    eq                        */
+    "   .hword 0xee1a, 0x1f10\n"      /* mrceq p15, 0, r1, c10, c0, 0    */
+    "   .hword 0xdf00\n"              /* svc   #0                        */
     "   .balign 4\n");
 extern char ud_vectors[], a32_mrc_ne[], a32_ldm[], a32_mrc[], t32_ldr16[], t32_it[];
+extern char a32_impdef[], a32_impdef_ne[], t32_impdef[];
 void a32_run(const void *pc, unsigned long spsr, volatile unsigned int *r);
 
 #define VUART     0x09000000UL     /* the vUART (svm_lib.c's UART_BASE) */
@@ -245,13 +261,31 @@ void SVM_ENTRY _start(void)
     check(a32_hits == 4UL && a32_esr == SVC32(1UL, 0UL) && r[1] == 0x55U &&
           a32_elr == (unsigned long)a32_mrc_ne + 8UL, "A32: a condition-failed MRC is a no-op\n");
 
-    /* 12. a trapped MRC EL2 does not emulate: last, as develop parks here */
+    /* 12. the IMPDEF CP15 space, A32 then T32 */
+    a32_run(a32_impdef, A32_USR, r);
+    check(a32_hits == 5UL && a32_esr == (1UL << 25) && a32_elr == (unsigned long)a32_impdef &&
+          a32_spsr == A32_USR && r[1] == 0x55U,
+          "A32: an IMPDEF CP15 MRC: UNDEF at EL1, EC 0, IL set, ELR_EL1 at it\n");
+    a32_run(a32_impdef_ne, A32_USR | PSR_Z, r);
+    check(a32_hits == 6UL && a32_esr == SVC32(1UL, 0UL) && r[1] == 0x55U &&
+          a32_elr == (unsigned long)a32_impdef_ne + 8UL,
+          "A32: a condition-failed IMPDEF CP15 MRC is a no-op\n");
+    a32_run(t32_impdef, T32_USR, r);
+    check(a32_hits == 7UL && a32_esr == SVC32(0UL, 0UL) && r[1] == 0x55U &&
+          a32_elr == (unsigned long)t32_impdef + 8UL,
+          "T32: an IMPDEF CP15 MRC failing its IT condition is a no-op\n");
+    a32_run(t32_impdef, T32_USR | PSR_Z, r);
+    check(a32_hits == 8UL && a32_esr == (1UL << 25) && r[1] == 0x55U &&
+          a32_elr == (unsigned long)t32_impdef + 2UL && (a32_spsr & (1UL << 5)) != 0UL,
+          "T32: an IMPDEF CP15 MRC in an IT block: UNDEF at EL1, IL set, ELR_EL1 at it, T set\n");
+
+    /* 13. a trapped MRC EL2 does not emulate: last, as develop parks here */
     a32_run(a32_mrc, A32_USR, r);
-    check(a32_hits == 5UL && a32_esr == (1UL << 25) && a32_elr == (unsigned long)a32_mrc &&
+    check(a32_hits == 9UL && a32_esr == (1UL << 25) && a32_elr == (unsigned long)a32_mrc &&
           a32_spsr == A32_USR && r[1] == 0x55U,
           "A32: a trapped MRC: UNDEF at EL1, EC 0, IL set, ELR_EL1 at it, SPSR_EL1 AArch32 User\n");
 
-    /* 13. narrow loads */
+    /* 14. narrow loads */
     unsigned long v[6], ibrd = UARTIBRD, x1 = 0xAAAABBBBCCCC1234UL;
 
     for (int i = 0; i < 6; i++)
@@ -269,13 +303,13 @@ void SVM_ENTRY _start(void)
     check(v[4] == 0xFFFF8180UL && v[5] == 0xFFFFFFFFFFFF8180UL,
           "WIDTH: LDRSH sign-extends into W and X\n");
 
-    /* 14. LDRSW */
+    /* 15. LDRSW */
     v[0] = 0x5555UL;
     __asm__ volatile("str   %w1, [%0]" :: "r"(ibrd), "r"(0x80000001UL) : "memory");
     __asm__ volatile("ldrsw %x0, [%1]" : "+r"(v[0]) : "r"(ibrd) : "memory");
     check(v[0] == 0xFFFFFFFF80000001UL, "WIDTH: LDRSW sign-extends into X\n");
 
-    /* 15. narrow stores, read back whole */
+    /* 16. narrow stores, read back whole */
     __asm__ volatile("strb  %w1, [%0]" :: "r"(ibrd), "r"(x1) : "memory");
     __asm__ volatile("ldr   %w0, [%1]" : "=r"(v[0]) : "r"(ibrd) : "memory");
     __asm__ volatile("strh  %w1, [%0]" :: "r"(ibrd), "r"(x1) : "memory");

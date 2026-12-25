@@ -28,6 +28,10 @@ T32: a load in an ITE block: ITSTATE advanced, the else slot skipped
 A32: an LDM to MMIO: SEA, EC 0x24, ELR_EL1 at it, FAR_EL1 the address
 A32: an LDM to MMIO: not run as an A64 load, registers intact
 A32: a condition-failed MRC is a no-op
+A32: an IMPDEF CP15 MRC: UNDEF at EL1, EC 0, IL set, ELR_EL1 at it
+A32: a condition-failed IMPDEF CP15 MRC is a no-op
+T32: an IMPDEF CP15 MRC failing its IT condition is a no-op
+T32: an IMPDEF CP15 MRC in an IT block: UNDEF at EL1, IL set, ELR_EL1 at it, T set
 A32: a trapped MRC: UNDEF at EL1, EC 0, IL set, ELR_EL1 at it, SPSR_EL1 AArch32 User
 WIDTH: LDRB/LDRH read the access's bytes
 WIDTH: LDRSB sign-extends into W and X
