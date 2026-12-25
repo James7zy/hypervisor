@@ -117,7 +117,8 @@ static u32 vgicd_read(struct vm *m, struct vgicv3_dist *d, u64 off, u8 size)
     return 0U;   /* RAZ */
 }
 
-/* a passthrough SPI's binding against its reroute (vgicd_spi_bind) */
+/* a passthrough SPI's binding against its reroute and the guest's
+ * pending writes (vgicd_spi_bind) */
 static struct spinlock pt_lock = SPINLOCK_INIT;
 
 /* work deferred past the VM's vgic_lock — a kick or an injection must
@@ -258,16 +259,26 @@ static void vgic_post_run(struct vgic_post *p)
      * A passthrough SPI is pended at its physical source instead, so EL2
      * takes it and links it while Active, as for the device's own edge.
      * Injected after the lock: an ICPENDR serialised just after may run
-     * first and miss it -- one spurious edge, as for a reroute. */
+     * first and miss it -- one spurious edge, as for a reroute. A bound
+     * one is read again and pended in one pt_lock section: released and
+     * bound to another VM meanwhile, it would pend that VM a stray
+     * interrupt. An unbound one takes no lock, so a VM's own SPIs never
+     * queue behind another VM's reroute; one bound just after it is
+     * pended in software, as if the write came first. */
     for (u32 b = 0; b < 32U; b++) {
         u32 id = p->pend_base + b;
 
         if ((p->pend & (1U << b)) == 0U || id >= 1020U)
             continue;
         u32 phys = vgicd_spi_phys(p->m, id);
-        if (phys != 0U)
-            gic_spi_set_pending(phys);
-        else
+        if (phys != 0U) {
+            spin_lock(&pt_lock);
+            phys = vgicd_spi_phys(p->m, id);    /* 0 if released meanwhile */
+            if (phys != 0U)
+                gic_spi_set_pending(phys);
+            spin_unlock(&pt_lock);
+        }
+        if (phys == 0U)
             vgic_inject_spi(&p->m->vcpu[vgicd_spi_target(p->m, id)], id);
     }
     for (u32 i = 0; i < p->nd; i++)
@@ -299,8 +310,13 @@ u32 vgicd_spi_phys(struct vm *m, u32 intid)
 /* Bind and unbind whole under pt_lock, so a reroute (vgic_post_run)
  * falls between no two steps: bind routes the line as the register says
  * now, configures and enables it, then publishes it; unbind withdraws it
- * and disables it. A leaf: taken under ptdev_lock (vm_arch_ptdev_bind /
- * unbind) and alone in vgic_post_run, nothing taken inside. */
+ * and disables it. A guest's ISPENDR and ICPENDR on a bound SPI read the
+ * binding again and act on the line under it too, so neither write
+ * reaches, through the distributor, a line given to another VM (a HW list
+ * register left behind still can: vm_arch_ptdev_unbind). A leaf: taken
+ * under ptdev_lock (vm_arch_ptdev_bind / unbind), under the VM's
+ * vgic_lock (vgicd_write) and alone in vgic_post_run, nothing taken
+ * inside. */
 void vgicd_spi_bind(struct vm *m, u32 intid, u32 phys, bool level)
 {
     spin_lock(&pt_lock);
@@ -429,7 +445,18 @@ static void vgicd_write(struct vgicv3_dist *d, u64 off, u32 val, u8 size,
          * list register will ever release it. A software level line owes
          * its resample, as from a list register: still high, it is
          * pending again. One already in a list register is left to the
-         * guest's deactivate. */
+         * guest's deactivate. Per bound bit, the binding is read again and
+         * the line acted on in one pt_lock section, under vgic_lock: a line
+         * released meanwhile and bound to another VM is left alone, one
+         * released takes the software path. An unbound one, and word 0,
+         * take no lock, as in vgic_post_run. `was` is read
+         * before it (the pending sets take spi_lock, and pt_lock stays a
+         * leaf); the line acted on is still always this VM's own.
+         * shortcut: released and bound back to this VM in between, `was`
+         * is the old binding's, so a copy the new one pended may be
+         * deactivated early -- this VM's own line, a level one taken
+         * twice; clear the pending sets inside if pt_lock may stop being
+         * a leaf. */
         for (u32 b = 0; b < 32U; b++) {
             u32 id = idx * 32U + b;
             bool was = false;
@@ -440,10 +467,16 @@ static void vgicd_write(struct vgicv3_dist *d, u64 off, u32 val, u8 size,
                 was = vgic_spi_clear(&m->vcpu[i], id) || was;
             u32 phys = (id >= 32U && id < 1020U) ? vgicd_spi_phys(m, id) : 0U;
             if (phys != 0U) {
-                gic_spi_clear_pending(phys);
-                if (was)
-                    gic_spi_clear_active(phys);
-            } else if (was && id >= 32U) {
+                spin_lock(&pt_lock);
+                phys = vgicd_spi_phys(m, id);   /* 0 if released meanwhile */
+                if (phys != 0U) {
+                    gic_spi_clear_pending(phys);
+                    if (was)
+                        gic_spi_clear_active(phys);
+                }
+                spin_unlock(&pt_lock);
+            }
+            if (phys == 0U && was && id >= 32U) {
                 u64 bit = 1ULL << (id % 64U);
                 u64 old = __atomic_fetch_and(&d->resample[id / 64U], ~bit, __ATOMIC_RELAXED);
 

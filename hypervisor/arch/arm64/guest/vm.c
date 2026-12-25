@@ -627,9 +627,16 @@ int vm_arch_ptdev_bind(struct vm *m, u32 phys, u32 virt, bool level)
  * acked for the binding that ends here (and pending sets now survive into
  * the next guest's first load). These two need no exclusion from a
  * reroute, which touches neither, and stay outside its leaf lock (the
- * pending sets take spi_lock). A HW LR still live in the guest later
- * deactivates an inactive SPI: harmless. An SPI another pCPU took meanwhile
- * waits on ptdev_lock in ptdev_irq and then finds the table as left. */
+ * pending sets take spi_lock). A HW LR still live in the guest acts on
+ * the physical SPI later: harmless while it stays unbound. Once bound to
+ * another VM, known gap: unbind does not withdraw such list registers, so
+ * the old VM's EOI, ICPENDR / ICACTIVER and CPU_OFF (vgic.c:
+ * vgic_lr_clear_vcpu, vgic_cpu_off) deactivate the new owner's interrupt
+ * early, and its ISPENDR while the copy is Active (vgic_flush) pends the
+ * new owner stray ones. take() reads the binding lock-free too, so one
+ * such LR can still be built just after the unbind. An SPI another pCPU
+ * took meanwhile waits on ptdev_lock in ptdev_irq and then finds the
+ * table as left. */
 void vm_arch_ptdev_unbind(struct vm *m, u32 phys, u32 virt)
 {
     vgicd_spi_unbind(m, virt, phys);
