@@ -54,6 +54,12 @@ bool guest_insn_fetch(u64 va, u32 *insn)
     p = cpu_arch_map_ram(pa, sizeof(*insn));
     if (p == NULL)
         return false;
+    /* A guest with its MMU or caches off stores its code non-cacheably,
+     * and without FEAT_S2FWB nothing makes EL2's Normal-WB view coherent
+     * with that: a line left by an earlier fetch or a speculative fill
+     * holds an older word. Clean+invalidate it to PoC first (a cached
+     * guest's dirty line is written back); an A64 word never spans two. */
+    cpu_arch_dcache_clean((const void *)p, sizeof(*insn));
     *insn = *p;
     cpu_arch_unmap_ram((void *)(uintptr_t)p, sizeof(*insn));
     return true;
