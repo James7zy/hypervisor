@@ -217,6 +217,67 @@ def sea_only(seg):
     return bool(hits) and all(seg.startswith(SEA_OOPS, m.start()) for m in hits)
 
 
+SEA_END = re.compile(r"^---\[ end trace [0-9a-f]+ \]---$", re.M)
+
+
+def abort_rc(q, insmod, wait_end=10):
+    """Run `insmod`, which must take the abort, and return its exit status
+    ("" if it did not end, None if unreadable). It runs in the background
+    of the one command line that also waits for it, so nothing is typed
+    while its oops prints: an echo inside the oops line fails sea_only.
+    The oops may share the command's reply, so the status is marked. Killed
+    (139), it also waits for the oops' last line before anything else is
+    typed; one cut by a hypervisor line is written out again whole (print.c)."""
+    mark = len(q.transcript)
+    out = q.command(f"({insmod}; echo $? > /tmp/sea.rc) >/dev/null 2>&1 & i=0; "
+                    "while [ ! -s /tmp/sea.rc ] && [ $i -lt 10 ]; do sleep 1; i=$((i+1)); done; "
+                    "printf 'SEA_RC=%s\\n' \"$(cat /tmp/sea.rc 2>/dev/null)\"", timeout=30)
+    m = re.search(r"SEA_RC=(\d*)", out)
+    rc = m[1] if m else None
+    end = time.monotonic() + wait_end
+    while rc == "139" and not SEA_END.search(q.transcript, mark):
+        assert time.monotonic() < end, \
+            f"insmod killed, but no oops end on the console: {q.transcript[mark:][-600:]!r}"
+        q.read(0.2)
+    return rc
+
+
+class FakeConsole:
+    """A guest console for the self-test. A background insmod prints its
+    oops at once if the same line waits for it, else over whatever is typed
+    next, one typed byte every 40 oops bytes (as on the real console).
+    `late` comes after the status, inside the reply; `after` only on a read."""
+    def __init__(self, oops, status="139", late="", after=""):
+        self.oops, self.status, self.late, self.after = oops, status, late, after
+        self.transcript, self.left, self.seq = "", "", 0
+
+    def command(self, command, timeout=20):
+        self.seq += 1
+        line = (f"printf '\\n%s_BEGIN\\n' GATE_{self.seq}; {command}; rc=$?; "
+                f"printf '%s_END:%d\\n' GATE_{self.seq} $rc\n")
+        if self.left:                   # typed while the oops prints
+            out, rest = "", self.left
+            for c in line:
+                out, rest = out + rest[:40] + c, rest[40:]
+            self.transcript += out + rest
+            self.left = ""
+        else:
+            self.transcript += line
+        out = ""
+        if "insmod" in command and "sea.rc ]" in command:     # waited for on its own line
+            out = f"{self.oops}SEA_RC={self.status}\n{self.late}"
+        elif "insmod" in command:
+            self.left = self.oops
+        elif "sea.rc" in command:
+            out = f"{self.status}\n"
+        self.transcript += f"GATE_{self.seq}_BEGIN\n{out}GATE_{self.seq}_END:0\n"
+        return out
+
+    def read(self, timeout):
+        self.transcript, self.after = self.transcript + self.after, ""
+        time.sleep(timeout)
+
+
 def self_test():
     nmi = ("[ 5.0] pnmi_test: from cpu0, target cpu1\n[ 5.0] pnmi_test: cpu1 spinning, irqs_disabled=1\n"
            "[ 5.2] sysrq: Show backtrace of all active CPUs\n[ 5.2] NMI backtrace for cpu 1\n"
@@ -347,6 +408,36 @@ def self_test():
     for bad in ("[hv] BUG: vgic\n", "!VEC\n", "Kernel panic - not syncing: Oops\n",
                 "Internal error: Oops: 0000000096000004 [#2]\n"):
         assert not sea_only(sea + bad), bad
+    # A real console (test-linux on D): the next command typed while the
+    # oops printed, its echo inside the oops line. sea_only rightly fails it.
+    raced = ("prinvm1:~ # printf '\\n%s_BEGINInternal error: synchronous extern\\al abort: "
+             "0000000096000010 [#1] SMP\nnModules linked in: mmio_peek(O+) igb i2c_algo_bit\n"
+             ";---[ end trace 0000000000000000 ]---\n while [ ! -s /tmp/sea.rc ] && [ $i \n"
+             f"GATE_399_BEGIN\n{SEA_OOPS} SMP\nGATE_399_END:0\n")
+    assert not sea_only(raced) and sea_only(raced.replace("extern\\al", "external"))
+    head = f"{SEA_OOPS} SMP\nModules linked in: mmio_peek(O+)\npc : mmio_peek_init+0x130/0x1000\n"
+    tail = ("Call trace:\n mmio_peek_init+0x130/0x1000 [mmio_peek]\n"
+            "---[ end trace 0000000000000000 ]---\n")
+    insmod = "insmod /tmp/mmio_peek.ko"
+    fc = FakeConsole(head + tail)       # the old steps: start it, then poll
+    fc.command(f"({insmod}; echo $? > /tmp/sea.rc) >/dev/null 2>&1 & true")
+    fc.command("i=0; while [ ! -s /tmp/sea.rc ] && [ $i -lt 10 ]; do sleep 1; i=$((i+1)); done; "
+               "cat /tmp/sea.rc 2>/dev/null; true")
+    assert not sea_only(fc.transcript), fc.transcript
+    # one line: the oops whole; its tail after the status, or only once
+    # read on, cut by a hypervisor line and written out again
+    cut = tail.replace("---[ end trace",
+                       "---[ end tr\n[hv] s2 fault: vm1 ipa 0x2000000000\n---[ end trace")
+    for fc in (FakeConsole(head + tail), FakeConsole(head, late=tail), FakeConsole(head, after=cut)):
+        assert abort_rc(fc, insmod, 1) == "139", fc.transcript
+        fc.command("dmesg | grep 'Internal error'")
+        assert sea_only(fc.transcript) and SEA_END.search(fc.transcript), fc.transcript
+    assert abort_rc(FakeConsole("", status=""), insmod, 1) == ""          # no abort: not waited for
+    try:                                                                 # no end of the oops
+        abort_rc(FakeConsole(head), insmod, 0.5)
+        raise SystemExit("an oops without its end went unnoticed")
+    except AssertionError as e:
+        assert "no oops end" in str(e), e
     print("parser self-test PASS")
 
 
@@ -1814,10 +1905,8 @@ def run(log):
         # (BLOCKED_IO) for good.
         # The watchdog's reset below boots it again without the oops.
         mark = len(q.transcript)
-        q.command("(insmod /mmio_peek.ko addr=0x9010000; echo $? > /tmp/sea.rc) >/dev/null 2>&1 & true")
-        rc = q.command("i=0; while [ ! -s /tmp/sea.rc ] && [ $i -lt 10 ]; do sleep 1; i=$((i+1)); done; "
-                       "cat /tmp/sea.rc 2>/dev/null; true", timeout=30).split()
-        assert rc == ["139"], f"real-time VM2's insmod not killed by an abort: {rc} " \
+        rc = abort_rc(q, "insmod /mmio_peek.ko addr=0x9010000")
+        assert rc == "139", f"real-time VM2's insmod not killed by an abort: {rc} " \
             f"{q.transcript[mark:][-600:]!r}"
         oops = q.command("dmesg | grep 'Internal error'")   # no colon: its echo is no panic match
         assert SEA_OOPS in oops, oops
@@ -2857,11 +2946,8 @@ def run(log):
         # VM1 again without the oops.
         q.command("cd /tmp && zcat /vm2/initrd.cpio.gz | cpio -id mmio_peek.ko 2>/dev/null; cd /")
         mark = len(q.transcript)
-        q.command(f"(taskset 2 insmod /tmp/mmio_peek.ko addr={SEA_IPA:#x}; echo $? > /tmp/sea.rc) "
-                  ">/dev/null 2>&1 & true")
-        rc = q.command("i=0; while [ ! -s /tmp/sea.rc ] && [ $i -lt 10 ]; do sleep 1; i=$((i+1)); done; "
-                       "cat /tmp/sea.rc 2>/dev/null; true", timeout=30).split()
-        assert rc == ["139"], f"VM1's insmod not killed by an abort: {rc}, BLOCKED_IO vCPU1." \
+        rc = abort_rc(q, f"taskset 2 insmod /tmp/mmio_peek.ko addr={SEA_IPA:#x}")
+        assert rc == "139", f"VM1's insmod not killed by an abort: {rc}, BLOCKED_IO vCPU1." \
             f"{blocked_io(hv_sched(q), 1)} {q.transcript[mark:][-600:]!r}"
         oops = q.command("dmesg | grep 'Internal error'")   # no colon: its echo is no panic match
         assert SEA_OOPS in oops, oops
@@ -3032,11 +3118,8 @@ def run(log):
         q.focus(0)
         q.command("cd /tmp && zcat /vm2/initrd.cpio.gz | cpio -id mmio_peek.ko 2>/dev/null; cd /")
         mark = len(q.transcript)
-        q.command(f"(taskset 2 insmod /tmp/mmio_peek.ko addr={SEA_IPA:#x}; echo $? > /tmp/sea.rc) "
-                  ">/dev/null 2>&1 & true")
-        rc = q.command("i=0; while [ ! -s /tmp/sea.rc ] && [ $i -lt 10 ]; do sleep 1; i=$((i+1)); done; "
-                       "cat /tmp/sea.rc 2>/dev/null; true", timeout=30).split()
-        assert rc == ["139"], f"insmod not killed by an abort (vCPU1 lost?): {rc} " \
+        rc = abort_rc(q, f"taskset 2 insmod /tmp/mmio_peek.ko addr={SEA_IPA:#x}")
+        assert rc == "139", f"insmod not killed by an abort (vCPU1 lost?): {rc} " \
             f"{q.transcript[mark:][-600:]!r}"
         oops = q.command("dmesg | grep 'Internal error:'")
         assert "Internal error: synchronous external abort: 0000000096000010 [#1]" in oops, oops
