@@ -485,7 +485,7 @@ flowchart TB
 | 规则 | 说明 |
 |---|---|
 | 中立层不碰架构 | 不允许内联汇编、系统寄存器名、PSCI、`gic_*` `vgic_*` `stage2_*`、`BOARD_*`（`vm_configs.c` 除外） |
-| 物理 GIC 与 vGIC 分开 | `irq/gic_v3.c` 不能知道 VM、vCPU 或 vGIC；`vgic/` 只通过 `gic_ppi_set_enable()` 和 `gic_kick_pcpu()` 调用它。不要新建两边共用的 GIC 寄存器头文件：`gic_v3.h` 只放 EL2 写的寄存器，`vgic_v3_mmio.h` 放模拟的 `VGICD_`/`VGICR_` 偏移，两边取的是互不重叠的用途子集 |
+| 物理 GIC 与 vGIC 分开 | `irq/gic_v3.c` 不能知道 VM、vCPU 或 vGIC；~~`vgic/` 只通过 `gic_ppi_set_enable()` 和 `gic_kick_pcpu()` 调用它。~~ 2026-12-24 补：`vgic/` 调用的 `gic_*` 早已不止这两个（直通 SPI 的 `gic_spi_set_pending`、`gic_spi_clear_active`、`gic_deactivate` 等），改路由本来就调 `gic_spi_route`，本片又加了 `gic_spi_disable`、新的 `gic_spi_enable`，bind 的 `gic_spi_config` 也搬进了 `vgic_v3_mmio.c` 的 `vgicd_spi_bind`（[改路由报告](../../reports/2026-12-24-arm-pt-spi-reroute.md)）；参数只有物理 INTID、pCPU 号和开关，`gic_v3.c` 仍然不知道 VM。不要新建两边共用的 GIC 寄存器头文件：`gic_v3.h` 只放 EL2 写的寄存器，`vgic_v3_mmio.h` 放模拟的 `VGICD_`/`VGICR_` 偏移，两边取的是互不重叠的用途子集 |
 | `irq_handler.c` 只做分发 | ack、判断、注入、EOI；设备逻辑（控制台 RX 仲裁）在 `dm/console.c` |
 | 电源策略属于 PSCI | 下电时踢同 VM 其它 pCPU 是 `vpsci.c` 的事，不是 vGIC 的事 |
 | 设备状态归设备模型 | `struct vuart` 私有于 `dm/vuart.c`，`struct vwdt` 私有于 `dm/vwdt.c`，`struct vm` 不嵌入它们 |

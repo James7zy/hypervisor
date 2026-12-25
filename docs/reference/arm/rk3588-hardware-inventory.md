@@ -58,6 +58,8 @@ PCIe 控制器（板上启用的是 `pcie2x1l0` `fe170000` 与 `pcie2x1l2` `fe19
   | PERST# | GPIO3_D1，高有效 |
   | 电源域 | `RK3588_PD_PCIE` |
 
+  2026-12-24 补：所以 RTL8125 的 INTx 不能直通：INTA–D 不是各自一条 GIC SPI，而是汇总到 legacy SPI，要读 `PCIE_CLIENT_INTR_STATUS_LEGACY`（APB 寄存器）解复用（Linux `pcie-dw-rockchip.c`）。直通它要把控制器的寄存器一起交出去；rk3588 的 `BOARD_PCIE_INTX` 是 0（没有 INTx 可直通），`pci=nomsi` 不可行。RTL8125 在 VM1 里走 MSI-X → vITS → LPI。
+
 - **U-Boot 不初始化 PCIe**：`rk3588_defconfig` 没有 `CONFIG_PCI`。从 U-Boot 直接进 hypervisor 时，控制器、PHY、时钟都还关着。
   所以直通前要有人把链路拉起来：要么 hypervisor 自己做 DWC 初始化（时钟门控、复位、combphy、PERST#、LTSSM、iATU），
   要么交给一个 guest 的 Linux 驱动。前者是 HV-292 的主体工作。
@@ -104,9 +106,12 @@ flowchart LR
 |---|---|---|
 | `GICD_PIDR2` `0xfe60ffe8` | `0x3b` | ArchRev = 3：GICv3 |
 | `GICD_TYPER` `0xfe600004` | `0x007b040f` | ITLinesNumber 15（512 个 INTID）、SecurityExtn、MBIS、LPIS = 1；DVIS = 0；IDbits = 15（16 位 INTID） |
+| `GICD_IIDR` `0xfe600008`（2026-12-24 补） | `0x0201743b` | ProductID 0x02 = GIC-600，Variant 1，Revision 7，Implementer 0x43B = Arm。当作 r1p6，未对照 TRM 核实 |
 | `GITS_TYPER` `0xfe640008`、`0xfe660008` | `0x00000013_0001ef31`（两个 ITS 相同） | Physical = 1，**VLPIS = 0**：没有 GICv4 的 vLPI 直接注入 |
 
 结论：GICv4 / v4.1 直接注入在 RK3588 上不可用，路线图 HV-020（Jira HV-114、HV-166）对本板不适用。
+
+> 2026-12-24 补（U-Boot `md.l 0xfe600000 4`，hypervisor 启动前）：GICD_CTLR 读 `0x00000012`（非安全视角：ARE_NS、EnableGrp1NS），TYPER、IIDR 见上表。ITLinesNumber 15 意味着实现了 INTID 0–511，也就是 **480 个 SPI**（INTID 32–511），不是 GICv3 允许的上限 988 个；ESPI = 0。GIC-600 勘误 1494863（写已使能 SPI 的 IROUTER 可能卡住）是否适用于这个版本没有确认，hypervisor 改路由时一律先关这条线（[直通 SPI 改路由报告](../../reports/2026-12-24-arm-pt-spi-reroute.md)）。
 
 ## EL2 定时器（CNTHP）
 

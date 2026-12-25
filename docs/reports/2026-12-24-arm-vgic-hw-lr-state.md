@@ -155,6 +155,10 @@ GREEN 阶段的结果（`rk3588-gates/lrst/green/`，跑在审查前的版本上
 
 - **QEMU 静默接受 HW Pending+Active**，所以 QEMU 证明不了真实 GIC 上原来会怎样，只能证明 LR 的值和计数对了。RK3588 上 develop 在这个负载下也没有出现多注入，真实 GIC 上的后果仍然没有观察到。
 - **两种交接（PMU 手动 pend、直通 SPI）只有 QEMU 上临时探针的证据**，没有硬件证据，也没有固定的门禁步骤。
+  2026-12-24 补：直通 SPI 现在有一个固定的门禁步骤，`test-qemu-irqinj` 的 storm：中断不停到来时反复改路由，4000 次一次不丢、不多
+  （[改路由报告](2026-12-24-arm-pt-spi-reroute.md)）。但它覆盖的是改路由和跨 PE 失活，**不是这里说的交接**：VM0 每次等上一次既不
+  pending 也不 Active 才 pend，HW 槽 Active 时再来一次 pend 的路径走不到，RED 那次带计数的 storm 里 `handoff 0`。所以两种交接仍然
+  只有临时探针的证据，没有固定门禁。硬件上也没有跑过：板上的 storm 两次上电都没有跑到，留给下一片。
 - **交给物理中断的 pend 在 guest 读 GICR_ISPENDR0 时看不到，写 ICPENDR0 也清不掉**。代码里有 `ponytail:` 注释：
   如果有 guest 依赖这两种行为，就像 `timer_ppi_pend` 那样单独记下来。
 - **直通的电平 SPI 在 ICACTIVER 的竞争下可能多出一次伪中断**（上面「交给物理中断」一节说的竞争）。
@@ -164,3 +168,6 @@ GREEN 阶段的结果（`rk3588-gates/lrst/green/`，跑在审查前的版本上
   PMU 中断到了，不检查中断数和溢出数是否相等；计数只靠临时探针看过。
 - **没有取到 GIC 规范原文**（ICH_LR<n>_EL2，IHI 0069）：合并规则的依据是 KVM（`vgic-v3.c:130`、`vgic-mmio.c:346`）和 bao
   （`src/arch/armv8/vgic.c:249`）的源码。xvisor 和我们修改之前一样，把 Pending OR 进已有的 LR。
+  2026-12-24 补：取到了一部分原文（IHI 0069G，见[改路由报告](2026-12-24-arm-pt-spi-reroute.md)）：§12.4.6 的 HW 位说明 guest 失活时
+  按 pINTID 向 Distributor 发失活请求，§6.2 说关联的物理中断随之失活，§4.1.1 允许 SPI 由另一个 PE 失活。HW=1 的 LR 不写成
+  Pending+Active 这条合并规则本身，在取到的这几段里没有直接的条文，仍以 KVM 和 bao 的源码为依据。

@@ -32,7 +32,7 @@
 SGI 在 `sgi_pending`（16 位，`sgi_lock`），待投的 SPI 在 `spi_pend[16]`（1024 位，`spi_lock`）；
 二者都是集合，同号边沿合并，不会丢。`vgic_flush` 按 INTID 从小到大放进空 LR（见第 2、4 节）。
 
-**直通 SPI（HV-019/ARM）**：`vm_arch_ptdev_bind` 在分发器影子里记 `pt_phys[virt] = phys`。flush
+**直通 SPI（HV-019/ARM）**：`vm_arch_ptdev_bind` 在分发器影子里记 `pt_phys[virt] = phys`（2026-12-24 补：经 `vgicd_spi_bind`）。flush
 取到这条线时交给 `vgic_lr_place` 的是 `VGIC_LR_WANT(virt, phys)`，放进去的是 `HW=1 | pINTID`：
 guest 的 deactivate 经 LR 链接直接 deactivate 物理 SPI，EL2 对它只做 priority-drop（同 vtimer，
 ADR-0001）。HW 项不置 EOI（EOI 位是 pINTID 的一部分）；有放不下的项时 flush 另置
@@ -40,6 +40,8 @@ ADR-0001）。HW 项不置 EOI（EOI 位是 pINTID 的一部分）；有放不�
 vCPU 的 pCPU。
 
 > 2026-12-24 补：HW=1 的 LR 从不写成 Pending+Active。同一个 vINTID 在它的 HW 槽 Active 时又来一次 pend（PMU 的 PPI 被 guest 手动 pend，或直通 SPI 在 ICACTIVER 竞争里再次触发），flush 把它记到物理 INTID 的 pending 上，guest 停用之后物理中断再触发（[报告](../../reports/2026-12-24-arm-vgic-hw-lr-state.md)）。
+
+> 2026-12-24 补：物理 IROUTER 跟着改时，先 `gic_spi_disable`（ICENABLER，等 RWP），写完再 `gic_spi_enable`：GIC-600 勘误 1494863（只有搜索摘要）说写已使能 SPI 的 IROUTER 可能卡住，Linux 也是先 mask 再写。物理一侧的 bind、unbind（`vgicd_spi_bind`：按此刻的 IROUTER 配置、使能、记 `pt_phys`；`vgicd_spi_unbind`：清 `pt_phys`、关线）和这一段整段在同一把叶子锁（`vgic_v3_mmio.c` 的 `pt_lock`）下，改路由落不到它们的两步之间，所以不会重新打开已释放的线，bind 也不会用中途改掉的路由。目标 vCPU 没变的 IROUTER 写不算改路由，不碰硬件，也不搬 pending 集合（`irouter_write`）。guest 改路由后在另一个 PE 上失活，是规范允许的（IHI 0069G §4.1.1）。见[改路由报告](../../reports/2026-12-24-arm-pt-spi-reroute.md)。
 
 ```mermaid
 sequenceDiagram
@@ -86,7 +88,7 @@ guest 写的 `GICD_IROUTER`。vCPU 的 `VMPIDR_EL2` 就是 `vcpu_idx`，所以 A
 
 | guest 写 | 动作 |
 |----------|------|
-| `IROUTER[n]` | 其他 vCPU 集合里还没进 LR 的 `n` 取走、投到新目标；已在 LR 的留在原 vCPU 完成（原 vCPU 若先 CPU_OFF，由 `vgic_cpu_off` 转交） |
+| `IROUTER[n]` | 其他 vCPU 集合里还没进 LR 的 `n` 取走、投到新目标；已在 LR 的留在原 vCPU 完成（原 vCPU 若先 CPU_OFF，由 `vgic_cpu_off` 转交）。2026-12-24 补：只在目标 vCPU 变了时；直通 SPI 的物理路由在关着这条线时改（见上） |
 | `ISENABLER` | 每个有 pending SPI 且不是 OFF 的 vCPU：本核当前则 flush，否则 kick |
 | `ISPENDR` | SPI 32..1019（不含第 0 字，它在 ARE 下是 RES0）按路由投到目标 vCPU 的集合，与外设来的 SPI 同一条路；未使能的先留在集合里，使能后再送。直通 SPI 改为在物理分发器上置 pending（`gic_spi_set_pending`），由 EL2 照常 ack 后以 HW 链接注入 |
 | `ICPENDR` | 从每个 vCPU 的集合里清除；直通 SPI 还要在物理分发器上清掉未 ack 的 pending，且若集合里确有一份被丢弃的副本（EL2 已 ack），再 deactivate 物理 SPI；软件电平线在集合里被清掉时，和 LR 里完成一样报告重采样（`virq_eoi`），线仍拉高就重新 pending；已在 LR 里的副本也清掉 pending（`vgic_lr_clear_vcpu`，见下） |
