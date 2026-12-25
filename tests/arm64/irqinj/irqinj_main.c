@@ -13,13 +13,20 @@
  * Last, the storm: VM1's vCPU0 moves line 45 between its two vCPUs in a
  * loop while VM0 pends the passed-through SPI STORM_N times as level and
  * STORM_N times as edge, each once the last one is neither pending nor
- * active; VM1 must take every one exactly once. */
+ * active; VM1 must take every one exactly once.
+ * Then the line changes owner under VM1's copy, once per way VM1 can act
+ * through it (wd_run): VM1 holds the passed-through SPI, VM0 releases it,
+ * binds it to its own line, takes it and holds it; VM1 then acts on its
+ * old copy. VM0's interrupt must stay Active until VM0 ends it, and come
+ * once. */
 typedef unsigned int u32;
 typedef unsigned long u64;
 
-#define UART 0x09000000UL
-#define GICD 0x08000000UL
-#define GICR 0x080A0000UL
+#include <board.h>
+
+#define UART BOARD_UART_BASE
+#define GICD BOARD_GIC_DIST_BASE
+#define GICR BOARD_GIC_RDIST_BASE
 #define SGI_FRAME 0x10000UL
 #define INJ_INTID 40U
 #define INJ_INTID_B 41U
@@ -28,11 +35,15 @@ typedef unsigned long u64;
 #define MOVED_INTID  44U   /* injected towards vCPU0, then rerouted to vCPU1 */
 #define PSCI_CPU_ON_64 0xC4000003UL
 #define PT_VIRT      45U   /* VM1's line for the passed-through SPI */
-#define PT_PHYS      100U  /* an unwired physical SPI on QEMU virt */
+#define PT_PHYS      BOARD_TEST_SPI
 #define SVM_PTDEV_HVC 0x8600FFFDUL
 #define SELF_SGI 1U
 #define LVL_INTID    46U   /* a DM-driven level line */
 #define STORM_N      2000U /* pends per trigger mode in the storm */
+#define WD_SIG       47U   /* VM0 -> VM1: act on the old copy, then finish */
+#define WD_VIRT      48U   /* VM0's own line for the line it takes over */
+#define PSCI_CPU_OFF 0x84000002UL
+#define HC_EBUSY     (-5L)
 /* arm64 wire ids = 0x86000000 | call number (ADR-0034). */
 #define HC_VM_INJECT_IRQ_RETIRED 0x86000400UL
 #define HC_IRQ_OWNER_QUERY 0x86000401UL
@@ -93,6 +104,16 @@ static volatile u32 cpu1_up;
 static volatile u32 lvl_n;     /* level-line deliveries */
 static volatile u32 storm_on;  /* VM1 moves line 45 around: count only */
 static volatile u32 storm_n[2];/* its deliveries on vCPU0, vCPU1 */
+/* how VM1 acts on its old copy, one case each */
+enum { WD_EOIR, WD_DIR, WD_ICACTIVER, WD_ISPENDR, WD_ICPENDR, WD_CPU_OFF, WD_N };
+static volatile u32 wd_case = WD_N; /* VM1: the case running (WD_N: none) */
+static volatile u32 wd_sig;         /* VM1: WD_SIGs taken this case */
+static volatile u32 wd_held;        /* VM1: case + 1 once its copy is held */
+static volatile u32 wd_ended;       /* VM1: case + 1 once vCPU1 ended it */
+static volatile u32 wd_left;        /* VM1: a copy of its own still pending then */
+static volatile u32 wd_again;       /* VM1: such copies taken and ended */
+static volatile u32 wd_n;           /* VM0: copies of its line taken */
+static volatile u64 wd_iar[4];      /* VM0: the first four, held */
 
 /* Sixth passthrough delivery: the SGI queued behind three Active slots is
  * listed as soon as DIR frees the HW-linked one (ICC_HPPIR1_EL1 reads the
@@ -124,6 +145,66 @@ static void irqinj_fail(const char *s)
     idle();
 }
 
+static void wd_say(const char *what, u32 c)
+{
+    puts("IRQINJ VM1 wd ");
+    puts(what);
+    puts(" ");
+    decimal(c);
+    puts("\n");
+}
+
+/* VM1: VM0 has sent WD_SIG n times this case */
+static void wd_wait(u32 n)
+{
+    while (wd_sig < n) { }
+}
+
+/* VM1, in the handler, interrupts masked: hold the passed-through copy
+ * while VM0 releases the line, binds it and takes it; at the first WD_SIG
+ * act on the copy as wd_case says, at the second end it. ICPENDR acts on
+ * a copy never taken (wd_icpendr). */
+static void wd_hold(u64 iar)
+{
+    u32 c = wd_case, bit = 1U << (PT_VIRT % 32U), off = (PT_VIRT / 32U) * 4U;
+
+    wd_held = c + 1U;
+    if (c == WD_DIR) {
+        WRITE(icc_ctlr_el1, 2);                           /* EOImode=1 */
+        __asm__ volatile("isb" ::: "memory");
+        WRITE(icc_eoir1_el1, iar);                        /* priority drop only */
+    }
+    wd_say("held", c);
+    wd_wait(1U);
+    if (c == WD_EOIR)
+        WRITE(icc_eoir1_el1, iar);                        /* EOImode=0: deactivates */
+    else if (c == WD_DIR)
+        WRITE(icc_dir_el1, iar);
+    else if (c == WD_ICACTIVER)
+        w32(GICD + 0x380U + off, bit);
+    else if (c == WD_ISPENDR)
+        w32(GICD + 0x200U + off, bit);
+    __asm__ volatile("isb" ::: "memory");
+    wd_say("acted", c);
+    if (c == WD_CPU_OFF) {
+        register u64 x0 __asm__("x0") = PSCI_CPU_OFF;
+
+        __asm__ volatile("hvc #0" : "+r"(x0) :: "memory");
+        irqinj_fail("FAIL wd cpu_off returned");
+    }
+    wd_wait(2U);
+    if (c == WD_DIR)
+        WRITE(icc_ctlr_el1, 0);
+    else if (c != WD_EOIR)
+        WRITE(icc_eoir1_el1, iar);                        /* VM0 has looked */
+    __asm__ volatile("isb" ::: "memory");
+    /* its ISPENDR's copy once the line has gone: a software SPI of this
+     * VM, routed here, so this read sees it (pending set or live LR) */
+    wd_left = (r32(GICD + 0x200U + off) & bit) != 0U ? 1U : 0U;
+    __asm__ volatile("dsb sy" ::: "memory");
+    wd_ended = c + 1U;
+}
+
 void irqinj_irq_handler(void)
 {
     u64 iar = READ(icc_iar1_el1);
@@ -131,7 +212,24 @@ void irqinj_irq_handler(void)
 
     if (id == 1023U)
         return;
-    if (id == LVL_INTID) {
+    if (IRQINJ_VM_ID == 0 && id == WD_VIRT) {
+        if (wd_n < 4U)
+            wd_iar[wd_n] = iar;
+        wd_n++;
+        return;                    /* held: wd_run ends it */
+    }
+    if (id == WD_SIG) {
+        wd_sig++;
+    } else if (id == PT_VIRT && wd_case != WD_N && wd_held != wd_case + 1U) {
+        wd_hold(iar);
+        return;
+    } else if (id == PT_VIRT && wd_case != WD_N) {
+        /* a copy pended again after the first (ISPENDR): taken and ended */
+        WRITE(icc_eoir1_el1, iar);
+        __asm__ volatile("isb; dsb sy" ::: "memory");
+        wd_again++;
+        return;
+    } else if (id == LVL_INTID) {
         lvl_n++;                   /* EOI below; the line may still be high */
     } else if (id == PT_VIRT && storm_on != 0U) {
         storm_n[(READ(mpidr_el1) & 0xffU) == 1U ? 1 : 0]++;
@@ -228,6 +326,25 @@ static long cpu_on(u64 mpidr, u64 entry)
     __asm__ volatile("hvc #0" : "+r"(x0), "+r"(x1), "+r"(x2), "+r"(x3) :: "memory");
     return (long)x0;
 }
+
+/* ICPENDR: vCPU0, interrupts masked, never takes the copy: it waits
+ * listed, pending, until this vCPU discards it (WD_SIG goes to vCPU1). */
+static void wd_icpendr(void)
+{
+    u32 bit = 1U << (PT_VIRT % 32U), off = (PT_VIRT / 32U) * 4U;
+
+    __asm__ volatile("msr daifset, #2; isb" ::: "memory");
+    wd_say("ready", WD_ICPENDR);
+    while ((r32(GICD + 0x200U + off) & bit) == 0U) { }
+    wd_held = WD_ICPENDR + 1U;
+    wd_say("held", WD_ICPENDR);
+    wd_wait(1U);
+    w32(GICD + 0x280U + off, bit);
+    __asm__ volatile("isb" ::: "memory");
+    wd_say("acted", WD_ICPENDR);
+    wd_wait(2U);
+    __asm__ volatile("msr daifclr, #2; isb" ::: "memory");
+}
 #endif
 
 /* vCPU1 (only VM1 starts it): take Group 1 interrupts, then idle. */
@@ -259,12 +376,12 @@ static long pt_op(u64 op, u64 phys, u64 virt)
     return (long)x0;
 }
 
-/* the real passthrough calls (VM1); the test hook keeps only the
+/* the real passthrough calls; the test hook keeps only the
  * physical trigger and state read-back. */
-static long pt_assign(u64 phys, u64 virt, u64 level)
+static long pt_assign_to(u64 vmid, u64 phys, u64 virt, u64 level)
 {
     register u64 x0 __asm__("x0") = HC_PTDEV_ASSIGN;
-    register u64 x1 __asm__("x1") = 1;          /* VM1 */
+    register u64 x1 __asm__("x1") = vmid;
     register u64 x2 __asm__("x2") = phys;
     register u64 x3 __asm__("x3") = virt;
     register u64 x4 __asm__("x4") = level;
@@ -274,15 +391,18 @@ static long pt_assign(u64 phys, u64 virt, u64 level)
     return (long)x0;
 }
 
-static long pt_release(u64 phys)
+static long pt_release_from(u64 vmid, u64 phys)
 {
     register u64 x0 __asm__("x0") = HC_PTDEV_RELEASE;
-    register u64 x1 __asm__("x1") = 1;          /* VM1 */
+    register u64 x1 __asm__("x1") = vmid;
     register u64 x2 __asm__("x2") = phys;
 
     __asm__ volatile("hvc #0" : "+r"(x0), "+r"(x1), "+r"(x2) :: "memory");
     return (long)x0;
 }
+
+static long pt_assign(u64 phys, u64 virt, u64 level) { return pt_assign_to(1, phys, virt, level); }
+static long pt_release(u64 phys) { return pt_release_from(1, phys); }
 
 static u64 hvc3(u64 id, u64 a1, u64 a2, u64 a3)
 {
@@ -334,6 +454,75 @@ static void storm(u64 level, const char *mode)
     if (pt_release(PT_PHYS) != 0)
         irqinj_fail("FAIL pt release");
 }
+
+/* a bind the hypervisor may answer EBUSY to at first ("not yet": the
+ * line's last owner has not let go of it), retried for up to a second */
+static long pt_bind(u64 vmid, u64 virt)
+{
+    long rc = HC_EBUSY;
+
+    for (u32 i = 0; rc == HC_EBUSY && i < 1000U; i++) {
+        rc = pt_assign_to(vmid, PT_PHYS, virt, 0);
+        if (rc == HC_EBUSY)
+            delay_ms(1);
+    }
+    return rc;
+}
+
+/* Case c (VM1's wd_hold, wd_icpendr): the line, edge-triggered, to VM1
+ * until VM1 holds its copy; then released, bound to VM0's WD_VIRT and
+ * taken by VM0, which holds it while VM1 acts on its old copy. Reports
+ * whether the line was still Active before VM0 ended it, and how many
+ * more copies VM0 took after. The runner's bytes tell VM1's progress. */
+static void wd_run(const char *name)
+{
+    u64 f = READ(cntfrq_el0), t0;
+    long st;
+    u32 n;
+
+    wait_char();                       /* 'w': VM1 is ready */
+    if (pt_bind(1, PT_VIRT) != 0)
+        irqinj_fail("FAIL wd assign VM1");
+    if (pt_op(2, PT_PHYS, 0) != 0)
+        irqinj_fail("FAIL wd pend");
+    wait_char();                       /* 'h': VM1 holds its copy */
+    st = pt_op(3, PT_PHYS, 0);         /* a HW copy: EL2 took the line */
+    if (st < 0 || (st & 2L) == 0)
+        irqinj_fail("FAIL wd VM1's copy not physical");
+    if (pt_release_from(1, PT_PHYS) != 0)
+        irqinj_fail("FAIL wd release VM1");
+    if (pt_bind(0, WD_VIRT) != 0)
+        irqinj_fail("FAIL wd assign VM0");
+    wd_n = 0;
+    if (pt_op(2, PT_PHYS, 0) != 0)
+        irqinj_fail("FAIL wd pend");
+    for (t0 = now(); wd_n == 0U && now() - t0 < f; ) { }
+    if (wd_n == 0U)
+        irqinj_fail("FAIL wd not taken");
+    if (inject(1, WD_SIG) != 0)        /* VM1: act */
+        irqinj_fail("FAIL wd signal");
+    wait_char();                       /* 'a': VM1 acted */
+    delay_ms(50);
+    st = pt_op(3, PT_PHYS, 0);
+    WRITE(icc_eoir1_el1, wd_iar[0]);   /* EOImode=0: VM0 ends its copy */
+    __asm__ volatile("isb" ::: "memory");
+    delay_ms(200);
+    n = wd_n;
+    for (u32 i = 1; i < n && i < 4U; i++)
+        WRITE(icc_eoir1_el1, wd_iar[i]);
+    __asm__ volatile("isb" ::: "memory");
+    puts("IRQINJ VM0 wd ");
+    puts(name);
+    puts(" active=");
+    decimal((st & 2L) != 0 ? 1U : 0U);
+    puts(" extra=");
+    decimal(n - 1U);
+    puts("\n");
+    if (pt_release_from(0, PT_PHYS) != 0)
+        irqinj_fail("FAIL wd release VM0");
+    if (inject(1, WD_SIG) != 0)        /* VM1: finish */
+        irqinj_fail("FAIL wd signal");
+}
 #endif
 
 void irqinj_main(void)
@@ -369,16 +558,16 @@ void irqinj_main(void)
         irqinj_fail("FAIL sgi accepted");
     marker("sgi rejected");
 
-    /* 33 is VM1's console line, owned by the vuart: the Service VM
+    /* VM1's console line, owned by the vuart: the Service VM
      * may not inject into another source's line. */
-    if (inject(1, 33) != (u64)-1)
+    if (inject(1, BOARD_PL011_IRQ) != (u64)-1)
         irqinj_fail("FAIL console line accepted");
     marker("console line rejected");
 
-    /* 33 is EL2's console SPI, 40 is unassigned, 1024 is invalid. */
+    /* EL2's console SPI, 40 is unassigned, 1024 is invalid. */
     u64 w = 0;
 
-    if (query_owner(33, &w) != 0 || w != 1ULL)
+    if (query_owner(BOARD_PL011_IRQ, &w) != 0 || w != 1ULL)
         irqinj_fail("FAIL owner 33");
     marker("owner 33 el2");
     if (query_owner(40, &w) != 0 || w != 0ULL)
@@ -457,6 +646,22 @@ void irqinj_main(void)
     storm(1, "level");
     storm(0, "edge");
     marker("storm done");
+
+    /* the line changes owner under VM1's copy: VM0 takes it on WD_VIRT */
+    static const char *const wd_name[WD_N] = {
+        [WD_EOIR] = "eoir", [WD_DIR] = "dir", [WD_ICACTIVER] = "icactiver",
+        [WD_ISPENDR] = "ispendr", [WD_ICPENDR] = "icpendr", [WD_CPU_OFF] = "cpu_off",
+    };
+    w32(GICD + 0x080U + (WD_VIRT / 32U) * 4U,
+        r32(GICD + 0x080U + (WD_VIRT / 32U) * 4U) | (1U << (WD_VIRT % 32U)));   /* IGROUPR */
+    w32(GICD + 0x400U + WD_VIRT, 0xA0);                                        /* priority */
+    w32(GICD + 0x100U + (WD_VIRT / 32U) * 4U, 1U << (WD_VIRT % 32U));         /* ISENABLER */
+    WRITE(icc_igrpen1_el1, 1);
+    __asm__ volatile("isb; msr daifclr, #2" ::: "memory");
+    for (u32 c = 0; c < WD_N; c++)
+        wd_run(wd_name[c]);
+    delay_ms(300);                     /* VM1 prints its own "wd done" first */
+    marker("wd done");
 #else
     /* group + priority are set, but ISENABLER is deliberately left
      * clear: an injected SPI must stay pending, not fire. */
@@ -559,6 +764,38 @@ void irqinj_main(void)
     puts(" moves=");
     decimal(moves);
     puts("\n");
+
+    /* the line changes owner under this VM's copy (VM0's wd_run): held
+     * on vCPU1, which acts on it from its handler (wd_hold) at VM0's
+     * WD_SIG to vCPU0; for ICPENDR never taken, on vCPU0 (wd_icpendr). */
+    storm_on = 0;
+    w32(GICD + 0x084U, r32(GICD + 0x084U) | (1U << (WD_SIG - 32U)));   /* IGROUPR1 */
+    w32(GICD + 0x104U, 1U << (WD_SIG - 32U));                          /* ISENABLER1 */
+    for (u32 c = 0; c < WD_N; c++) {
+        u32 hold = c == WD_ICPENDR ? 0U : 1U;
+
+        wd_sig = 0;
+        wd_held = 0;
+        wd_ended = 0;
+        wd_left = 0;
+        wd_again = 0;
+        w64(GICD + 0x6000U + PT_VIRT * 8U, hold);
+        w64(GICD + 0x6000U + WD_SIG * 8U, hold ^ 1U);
+        __asm__ volatile("dsb sy" ::: "memory");
+        wd_case = c;
+        if (c == WD_ICPENDR)
+            wd_icpendr();
+        else
+            wd_say("ready", c);
+        wd_wait(2U);
+        /* still case c until vCPU1 has seen the second signal and ended
+         * its copy, and taken and ended any its ISPENDR left: a copy left
+         * over would be the next case's held one */
+        if (c != WD_ICPENDR && c != WD_CPU_OFF)
+            while (wd_ended != c + 1U || wd_again < wd_left) { }
+    }
+    wd_case = WD_N;
+    puts("IRQINJ VM1 wd done\n");
 #endif
     idle();
 }

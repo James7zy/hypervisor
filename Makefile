@@ -335,10 +335,11 @@ IRQINJ_BINS := $(IRQINJ_BUILD_DIR)/irqinj/irqinj-vm0.bin \
 irqinj: $(IRQINJ_BINS)
 
 $(IRQINJ_BUILD_DIR)/irqinj/irqinj-vm%.elf: tests/arm64/irqinj/irqinj_main.c \
-    tests/arm64/irqinj/irqinj_entry.S tests/arm64/irqinj/irqinj_vectors.S tests/arm64/irqinj/irqinj.lds
+    tests/arm64/irqinj/irqinj_entry.S tests/arm64/irqinj/irqinj_vectors.S tests/arm64/irqinj/irqinj.lds \
+    hypervisor/arch/arm64/board/$(BOARD)/board.h
 	@mkdir -p $(dir $@)
 	$(CC) $(SVM_CFLAGS) -mgeneral-regs-only -mstrict-align -fno-stack-protector \
-	      -DIRQINJ_VM_ID=$* -T tests/arm64/irqinj/irqinj.lds -o $@ \
+	      -DIRQINJ_VM_ID=$* -Ihypervisor/arch/arm64/board/$(BOARD) -T tests/arm64/irqinj/irqinj.lds -o $@ \
 	      tests/arm64/irqinj/irqinj_main.c tests/arm64/irqinj/irqinj_entry.S \
 	      tests/arm64/irqinj/irqinj_vectors.S
 

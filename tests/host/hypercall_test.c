@@ -101,7 +101,8 @@ int vm_arch_tee(struct vm *m, bool on)
  * and kick are sched_test's). */
 static unsigned n_vcpu_reset, n_start;
 int vm_arch_create(struct vm *m) { (void)m; return 0; }
-int vm_arch_destroy(struct vm *m) { (void)m; return VM_LC_ENOSYS; }
+static int destroy_rc = VM_LC_ENOSYS;
+int vm_arch_destroy(struct vm *m) { (void)m; return destroy_rc; }
 void iommu_vm_release(struct vm *m) { (void)m; }
 /* pt DMA: what MEM_REGION asked the IOMMU to follow, the last call. */
 static char iommu_call;         /* 'm', 'u'; 0 none */
@@ -270,9 +271,13 @@ bool vm_arch_ptdev_unbind(struct vm *m, u32 phys, u32 virt)
     return true;
 }
 
+static u32 n_settle, settle_gen;
+static struct vm *settle_vm;
 void vm_arch_ptdev_settle(struct vm *m, u32 gen)
 {
-    (void)m; (void)gen;
+    n_settle++;
+    settle_vm = m;
+    settle_gen = gen;
 }
 
 /* no MSI is remapped here. */
@@ -1440,6 +1445,92 @@ static void test_ptdev(void)
     vm[1].lc = VM_LC_STARTED;
 }
 
+/* a line released from a VM that may still list it HW=1 goes to another
+ * VM only once each vCPU of it running has checked (pt_seen); back to the
+ * same VM, or once that VM is destroyed, at once. */
+static void test_ptdev_drain(void)
+{
+    const struct vm saved = vm[1];
+    struct vcpu *v = &vm[1].vcpu[0];        /* RUNNABLE, current on pCPU 0 */
+    const u64 to1[]  = { 1, 110, 50, 1, 0 };
+    const u64 to2[]  = { 2, 110, 50, 1, 0 };
+    const u64 rel1[] = { 1, 110, 0, 0, 0 };
+    const u64 rel2[] = { 2, 110, 0, 0, 0 };
+    const u64 g[5]   = { 1, 0, 0, 0, 0 };
+    u64 ret = 0;
+
+    percpu[vm_configs[1].vcpu_pcpu[0]].cur_vcpu = v;
+    TEST_ASSERT(hypercall_dispatch(&vm[0], HC_PTDEV_ASSIGN, to1, &ret) == HC_OK);
+    n_settle = 0;
+    TEST_ASSERT(hypercall_dispatch(&vm[0], HC_PTDEV_RELEASE, rel1, &ret) == HC_OK);
+    TEST_ASSERT(n_settle == 1U && settle_vm == &vm[1] && settle_gen == vm[1].pt_gen);  /* asked to check */
+    /* VM1's vCPU has not: VM2 must wait, nothing claimed; the caller is
+     * asked to check again first (it may be that very vCPU) */
+    TEST_ASSERT(hypercall_dispatch(&vm[0], HC_PTDEV_ASSIGN, to2, &ret) == HC_EBUSY);
+    TEST_ASSERT(n_settle == 2U && settle_vm == &vm[1]);
+    TEST_ASSERT(irq_owner_query(110) == IRQ_OWNER_UNASSIGNED);
+    TEST_ASSERT(hypercall_dispatch(&vm[0], HC_PTDEV_ASSIGN, to2, &ret) == HC_EBUSY);
+    /* back to VM1 at once: its old copy is its own line's */
+    TEST_ASSERT(hypercall_dispatch(&vm[0], HC_PTDEV_ASSIGN, to1, &ret) == HC_OK);
+    TEST_ASSERT(hypercall_dispatch(&vm[0], HC_PTDEV_RELEASE, rel1, &ret) == HC_OK);
+    v->pt_seen = vm[1].pt_gen - 1U;                         /* the release before */
+    TEST_ASSERT(hypercall_dispatch(&vm[0], HC_PTDEV_ASSIGN, to2, &ret) == HC_EBUSY);
+    v->pt_seen = vm[1].pt_gen;                              /* checked since */
+    n_settle = 0;
+    TEST_ASSERT(hypercall_dispatch(&vm[0], HC_PTDEV_ASSIGN, to2, &ret) == HC_OK);
+    TEST_ASSERT(irq_owner_query(110) == (IRQ_OWNER_USER_VM | (2ULL << 8)));
+    TEST_ASSERT(hypercall_dispatch(&vm[0], HC_PTDEV_RELEASE, rel2, &ret) == HC_OK);
+    TEST_ASSERT(n_settle == 2U && settle_vm == &vm[2]);
+    /* VM2's vCPUs run nowhere: VM1 has it at once */
+    TEST_ASSERT(hypercall_dispatch(&vm[0], HC_PTDEV_ASSIGN, to1, &ret) == HC_OK);
+
+    /* not current, or OFF: nothing to wait for (it checks at its load) */
+    TEST_ASSERT(hypercall_dispatch(&vm[0], HC_PTDEV_RELEASE, rel1, &ret) == HC_OK);
+    percpu[vm_configs[1].vcpu_pcpu[0]].cur_vcpu = NULL;
+    TEST_ASSERT(hypercall_dispatch(&vm[0], HC_PTDEV_ASSIGN, to2, &ret) == HC_OK);
+    TEST_ASSERT(hypercall_dispatch(&vm[0], HC_PTDEV_RELEASE, rel2, &ret) == HC_OK);
+    TEST_ASSERT(hypercall_dispatch(&vm[0], HC_PTDEV_ASSIGN, to1, &ret) == HC_OK);
+    percpu[vm_configs[1].vcpu_pcpu[0]].cur_vcpu = v;
+    TEST_ASSERT(hypercall_dispatch(&vm[0], HC_PTDEV_RELEASE, rel1, &ret) == HC_OK);
+    v->state = VCPU_OFF;
+    TEST_ASSERT(hypercall_dispatch(&vm[0], HC_PTDEV_ASSIGN, to2, &ret) == HC_OK);
+    TEST_ASSERT(hypercall_dispatch(&vm[0], HC_PTDEV_RELEASE, rel2, &ret) == HC_OK);
+    v->state = VCPU_RUNNABLE;
+
+    /* the count wraps */
+    vm[1].pt_gen = v->pt_seen = 0xFFFFFFFFU;
+    TEST_ASSERT(hypercall_dispatch(&vm[0], HC_PTDEV_ASSIGN, to1, &ret) == HC_OK);
+    TEST_ASSERT(hypercall_dispatch(&vm[0], HC_PTDEV_RELEASE, rel1, &ret) == HC_OK);
+    TEST_ASSERT(vm[1].pt_gen == 0U);
+    TEST_ASSERT(hypercall_dispatch(&vm[0], HC_PTDEV_ASSIGN, to2, &ret) == HC_EBUSY);
+
+    /* Destroy, then at once the line to another VM: no wait, for a line it
+     * held (111) nor for one it released unchecked before (110). The DM's
+     * PCI INTx path gives no EBUSY back to retry on. */
+    {
+        const u64 as111[] = { 1, 111, 51, 1, 0 };
+        const u64 to2b[]  = { 2, 111, 51, 1, 0 };
+
+        TEST_ASSERT(hypercall_dispatch(&vm[0], HC_PTDEV_ASSIGN, as111, &ret) == HC_OK);
+        TEST_ASSERT(hypercall_dispatch(&vm[0], HC_VM_PAUSE, g, &ret) == HC_OK);
+        for (u32 p = 0; p < NR_CPUS; p++)
+            vm[1].pause_ack[p] = vm[1].pause_state;
+        destroy_rc = VM_LC_OK;
+        TEST_ASSERT(hypercall_dispatch(&vm[0], HC_VM_DESTROY, g, &ret) == HC_OK);
+        destroy_rc = VM_LC_ENOSYS;
+        TEST_ASSERT(vm[1].lc == VM_LC_EMPTY);
+        v->state = VCPU_RUNNABLE;           /* as if its pCPU had not yet switched */
+        TEST_ASSERT(hypercall_dispatch(&vm[0], HC_PTDEV_ASSIGN, to2b, &ret) == HC_OK);
+        TEST_ASSERT(hypercall_dispatch(&vm[0], HC_PTDEV_ASSIGN, to2, &ret) == HC_OK);
+        TEST_ASSERT(hypercall_dispatch(&vm[0], HC_PTDEV_RELEASE,
+                                       (const u64[]){ 2, 111, 0, 0, 0 }, &ret) == HC_OK);
+        TEST_ASSERT(hypercall_dispatch(&vm[0], HC_PTDEV_RELEASE, rel2, &ret) == HC_OK);
+    }
+    percpu[vm_configs[1].vcpu_pcpu[0]].cur_vcpu = NULL;
+    vm[1] = saved;
+    n_quiesce = 0;                          /* the destroy's */
+}
+
 /* Service VM only, never on itself, only a CREATED target; the
  * arch's answer comes back as the matching HC_* code. */
 static void test_dev(void)
@@ -1597,6 +1688,7 @@ int main(void)
     test_mem_region_runs();
     test_irqline();
     test_ptdev();
+    test_ptdev_drain();
     test_dev();
     test_irq_throttle();
     test_setup_sbuf();

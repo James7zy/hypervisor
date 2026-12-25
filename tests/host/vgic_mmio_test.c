@@ -498,6 +498,9 @@ static void owner_races(void)
     }
 }
 
+static u32 hw_acted;
+static void hw_act(u32 intid) { hw_acted = intid; }
+
 int main(void)
 {
     for (u32 i = 0; i < (u32)NR_VMS; i++) {
@@ -567,6 +570,17 @@ int main(void)
     vgicd_spi_bind(&vm[1], 40U, 72U, true);
     TEST_ASSERT(hw_n == 1U && hw_log[0] == 'C' && hw_route[72] == 3U && hw_en[72] == 1U);
     logging = false;
+    /* a HW list register's physical action, only while the binding is
+     * still that line (it may be a copy from before a release) */
+    hw_acted = 0U;
+    TEST_ASSERT(vgicd_spi_hw(&vm[1], 40U, 72U, hw_act) && hw_acted == 72U);
+    hw_acted = 0U;
+    TEST_ASSERT(!vgicd_spi_hw(&vm[0], 40U, 72U, hw_act));     /* another VM's */
+    TEST_ASSERT(!vgicd_spi_hw(&vm[1], 40U, 73U, hw_act));     /* another line */
+    TEST_ASSERT(!vgicd_spi_hw(&vm[1], 1020U, 72U, hw_act) && !vgicd_spi_hw(&vm[1], 31U, 72U, hw_act));
+    vgicd_spi_unbind(&vm[1], 40U, 72U);
+    TEST_ASSERT(!vgicd_spi_hw(&vm[1], 40U, 72U, hw_act) && hw_acted == 0U);
+    vgicd_spi_bind(&vm[1], 40U, 72U, true);
     reroute_races();
     owner_races();
     for (u32 i = 0; i < 400000U; i++) {

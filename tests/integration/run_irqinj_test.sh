@@ -24,7 +24,7 @@ trap 'exit 1' INT TERM
 
 mkfifo "$tmp/input"
 exec 3<>"$tmp/input"
-LINUX_IMAGE= timeout -k 2 60 ./scripts/run-qemu.sh <"$tmp/input" >"$log" 2>&1 &
+LINUX_IMAGE= timeout -k 2 120 ./scripts/run-qemu.sh <"$tmp/input" >"$log" 2>&1 &
 qemu_pid=$!
 fail() { echo "IRQINJ FAIL: $*" >&2; cat "$log" >&2; exit 1; }
 wait_marker() {
@@ -112,6 +112,33 @@ case "$got" in
     'got=4000 '*) ;;
     *) fail "storm deliveries: $got, 4000 sent" ;;
 esac
+
+# the line changes owner under VM1's copy, once per way VM1 acts on it:
+# VM1 holds it (or, for icpendr, leaves it listed), VM0 releases it, binds
+# it to its own line, takes it and holds it; VM1 acts. VM0's interrupt
+# must stay Active until VM0 ends it, and come once. The bytes go to VM0;
+# VM1's lines say when.
+printf '\024' >&3
+wait_marker 'hv> '
+printf 'vm_console 0\r' >&3
+wait_marker '[hv] console: VM0'
+for c in 0 1 2 3 4 5; do
+    wait_marker "IRQINJ VM1 wd ready $c"
+    printf 'w' >&3
+    wait_marker "IRQINJ VM1 wd held $c"
+    printf 'h' >&3
+    wait_marker "IRQINJ VM1 wd acted $c"
+    printf 'a' >&3
+done
+wait_marker 'IRQINJ VM0 wd done'
+wait_marker 'IRQINJ VM1 wd done'
+stray=
+for name in eoir dir icactiver ispendr icpendr cpu_off; do
+    r=$(tr -d '\r' <"$log" | sed -nE "s/^(\[vm0\] )?IRQINJ VM0 wd $name (active=[01] extra=[0-9]+)$/\2/p")
+    echo "IRQINJ owner change, VM1 $name: VM0 $r"
+    [ "$r" = 'active=1 extra=0' ] || stray="$stray $name($r)"
+done
+[ -z "$stray" ] || fail "the old owner's copy reached the new owner's interrupt:$stray"
 
 kill "$qemu_pid" 2>/dev/null || :
 wait "$qemu_pid" 2>/dev/null || :

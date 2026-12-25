@@ -43,6 +43,9 @@
  * hsm node, interrupts=<0 64 1> → 32+64). An SPI no QEMU virt device
  * drives (UART 33, PCIe 35-38, GPIO 39, virtio-mmio 48-79). */
 #define BOARD_HSM_UPCALL_IRQ  96U
+/* An SPI no QEMU virt device drives and nothing claims: the line the
+ * passthrough test guests bind, pend and read back (tests/arm64/irqinj). */
+#define BOARD_TEST_SPI        100U
 /* the emulated SP805 watchdog of VM1 and VM2 (DTS watchdog node,
  * interrupts=<0 10 4> -> 32+10, level). A page no QEMU virt device uses,
  * between its secure GPIO (0x090b0000) and the io_req pages; an SPI no

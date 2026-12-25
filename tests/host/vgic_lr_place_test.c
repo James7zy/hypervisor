@@ -157,9 +157,25 @@ static void test_vgic_lr_place_hw_ppi(void)
     }
 }
 
+/* a HW slot whose physical SPI was released: the guest keeps its Active
+ * copy, now software -- no pINTID, no EOI maintenance, so its deactivate
+ * reaches nothing physical; the physical line's pending goes. */
+static void test_vgic_lr_unlink(void)
+{
+    const u64 hw = ICH_LR_HW | (100ULL << ICH_LR_PINTID_SHIFT) | (0xA0ULL << 48) | ICH_LR_GROUP1 | 45U;
+    u64 r = vgic_lr_unlink(ACTIVE | ICH_LR_STATE_PENDING | hw);
+
+    TEST_ASSERT((r & ST_MASK) == ACTIVE && (r & ICH_LR_HW) == 0ULL && (r & ICH_LR_EOI) == 0ULL);
+    TEST_ASSERT((r & (0x1FFFULL << ICH_LR_PINTID_SHIFT)) == 0ULL);
+    TEST_ASSERT(VID(r) == 45 && ((r >> 48) & 0xFFULL) == 0xA0ULL && (r & ICH_LR_GROUP1) != 0ULL);
+    TEST_ASSERT(vgic_lr_unlink(ACTIVE | hw) == r);
+    TEST_ASSERT(vgic_lr_unlink(ICH_LR_STATE_PENDING | hw) == 0ULL);    /* pending only: nothing left */
+}
+
 void test_vgic_lr_place(void)
 {
     test_vgic_lr_place_hw_ppi();
+    test_vgic_lr_unlink();
     u64 lr[3];
     u32 ev[3], nev;
 

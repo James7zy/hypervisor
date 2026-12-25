@@ -10,6 +10,7 @@
 #include <irq_owner.h>
 #include <vm.h>
 #include <percpu.h>
+#include <vm_config.h>
 #include "host_test.h"
 
 int tests_run;
@@ -77,9 +78,13 @@ bool vm_arch_ptdev_unbind(struct vm *m, u32 phys, u32 virt)
     return true;
 }
 
+static u32 settle_n, settle_gen;
+static struct vm *settle_vm;
 void vm_arch_ptdev_settle(struct vm *m, u32 gen)
 {
-    (void)m; (void)gen;
+    settle_n++;
+    settle_vm = m;
+    settle_gen = gen;
 }
 
 /* the arch's MSI remapping, recording; it hands back a message
@@ -331,6 +336,67 @@ static void test_vm_teardown(void)
     TEST_ASSERT(ptdev_assign(m, 104, 40, true) == 0);
 }
 
+/* the drain decision (vm_arch_ptdev_unbind true); hypercall_test drives
+ * it through the hypercalls and destroy. */
+static void test_drain(void)
+{
+    static const struct vm_config cfg = { .nr_vcpus = 2 };     /* both on pCPU 0 */
+    struct vm *a = &vm[1], *b = &vm[2];
+    struct vcpu *v = &a->vcpu[1];
+
+    a->config = &cfg;
+    for (u32 i = 0; i < (u32)VCPUS_PER_VM; i++)
+        a->vcpu[i] = (struct vcpu){ .owner = a, .vcpu_idx = i, .state = VCPU_OFF };
+    v->state = VCPU_RUNNING;
+    percpu[0].cur_vcpu = v;
+    settle_n = 0;
+    ptdev_settle(400);
+    ptdev_settle(IRQ_OWNER_MAX);
+    TEST_ASSERT(settle_n == 0U);                        /* nothing released */
+
+    TEST_ASSERT(ptdev_assign(a, 400, 400, true) == 0);
+    TEST_ASSERT(ptdev_release(a, 400) == 0);
+    ptdev_settle(400);
+    TEST_ASSERT(settle_n == 1U && settle_vm == a && settle_gen == a->pt_gen);
+    TEST_ASSERT(ptdev_assign(b, 400, 400, true) == PTDEV_EBUSY);
+    /* a refused assign back to a (its line taken) leaves the record: b
+     * still waits */
+    TEST_ASSERT(virq_claim(a, 400, VIRQ_SRC_DM, false) == 0);
+    TEST_ASSERT(ptdev_assign(a, 400, 400, true) != 0);
+    TEST_ASSERT(virq_release(a, 400, VIRQ_SRC_DM) == 0);
+    TEST_ASSERT(ptdev_assign(b, 400, 400, true) == PTDEV_EBUSY);
+    TEST_ASSERT(irq_owner_query(400) == IRQ_OWNER_UNASSIGNED);
+    TEST_ASSERT(virq_claim(b, 400, VIRQ_SRC_DM, false) == 0 &&
+                virq_release(b, 400, VIRQ_SRC_DM) == 0);  /* nor the line */
+    v->state = VCPU_ON_PENDING;                         /* its load starts empty */
+    TEST_ASSERT(ptdev_assign(b, 400, 400, true) == 0);
+    TEST_ASSERT(ptdev_release(b, 400) == 0);            /* b runs nowhere */
+    v->state = VCPU_RUNNING;
+
+    /* a reset rebinds to the same VM: nothing recorded */
+    TEST_ASSERT(ptdev_assign(a, 400, 400, true) == 0);
+    ptdev_reset_vm(a);
+    settle_n = 0;
+    ptdev_settle(400);
+    TEST_ASSERT(settle_n == 0U);
+    TEST_ASSERT(ptdev_release(a, 400) == 0);
+    v->pt_seen = a->pt_gen;
+    /* checked since: a VM whose line is taken is refused, the record
+     * stays and still lets the next one have it */
+    TEST_ASSERT(virq_claim(&vm[0], 400, VIRQ_SRC_DM, false) == 0);
+    TEST_ASSERT(ptdev_assign(&vm[0], 400, 400, true) != 0);
+    TEST_ASSERT(virq_release(&vm[0], 400, VIRQ_SRC_DM) == 0);
+    settle_n = 0;
+    ptdev_settle(400);
+    TEST_ASSERT(settle_n == 1U);                        /* the record stayed */
+    TEST_ASSERT(ptdev_assign(b, 400, 400, true) == 0);
+    settle_n = 0;
+    ptdev_settle(400);
+    TEST_ASSERT(settle_n == 0U);                        /* the record went */
+    TEST_ASSERT(ptdev_release(b, 400) == 0);
+    percpu[0].cur_vcpu = NULL;
+}
+
 /* ADR-0044: the MSI bindings. */
 static void test_msi(void)
 {
@@ -431,6 +497,7 @@ int main(void)
     test_release();
     test_full();
     test_vm_teardown();
+    test_drain();
     test_msi();
 
     printf("ptdev %s (%d assertions)\n", tests_failed ? "FAIL" : "PASS", tests_run);

@@ -45,6 +45,9 @@
                               .arch.pt_spi = { BOARD_PL011_IRQ }
 /* An SPI no device drives (the DT's highest is 468). */
 #define BOARD_HSM_UPCALL_IRQ  480U
+/* Another SPI no device drives and nothing claims: the line the
+ * passthrough test guests bind, pend and read back (tests/arm64/irqinj). */
+#define BOARD_TEST_SPI        476U
 
 /* Guest-only pages: never in a Stage-2, they fault into their emulation.
  * In 0xFB200000-0xFC000000, where the DT describes no device (the USB
