@@ -81,9 +81,58 @@ void gic_ppi_set_enable(u32 cpu, u32 intid, bool enable)
     (void)enable;
     check(cpu < (u32)NR_CPUS && intid >= 16U && intid < 32U);
 }
-void gic_spi_clear_active(u32 intid) { check(intid >= 32U && intid < 1020U); }
-void gic_spi_clear_pending(u32 intid) { check(intid >= 32U && intid < 1020U); }
-void gic_spi_set_pending(u32 intid) { check(intid >= 32U && intid < 1020U); }
+/* SPI 72 changing owner under a guest's write (owner_races): the write's
+ * first physical action on it, and its deactivate (`stall_act`), stall
+ * until the line is VM0's or 50 ms passed; any action on it once VM0's is
+ * a stray. Or a bind of SPI 73 (owner_hold) holds pt_lock as the write
+ * starts, until `release` or `hold_ms` passed, and moves SPI 72 to VM0
+ * inside if `hold_move`. While `watch`, VM1 has a pending copy of SPI 40
+ * to discard (vgic_spi_clear). */
+static bool watch, stall, stall_act, hold_bind, hold_move;
+static u32 stalled, rebound, stray, held, hold_done, release, actives;
+static long hold_ms;
+static bool more(u32 r, u32 rounds, const struct timespec *t0, long ms);
+
+static void owner_check(u32 intid, bool active)
+{
+    struct timespec t0;
+
+    if (intid != 72U || !__atomic_load_n(&watch, __ATOMIC_ACQUIRE))
+        return;
+    if (active)
+        __atomic_fetch_add(&actives, 1U, __ATOMIC_RELAXED);
+    if (__atomic_exchange_n(&stall, false, __ATOMIC_ACQ_REL) ||
+        (active && __atomic_exchange_n(&stall_act, false, __ATOMIC_ACQ_REL))) {
+        __atomic_store_n(&stalled, 1U, __ATOMIC_RELEASE);
+        (void)timespec_get(&t0, TIME_UTC);
+        while (__atomic_load_n(&rebound, __ATOMIC_ACQUIRE) == 0U && more(1U, 1U, &t0, 50))
+            thrd_yield();
+    }
+    if (vgicd_spi_phys(&vm[0], 42U) == 72U)
+        __atomic_fetch_add(&stray, 1U, __ATOMIC_RELAXED);
+}
+/* in a bind's pt_lock section: SPI 72 leaves VM1's SPI 40 for VM0's 42,
+ * as a release and a bind would that took the lock in between a write's
+ * binding read and its own lock */
+static void owner_hold(u32 intid)
+{
+    struct timespec t0;
+
+    if (intid != 73U || !__atomic_exchange_n(&hold_bind, false, __ATOMIC_ACQ_REL))
+        return;
+    __atomic_store_n(&held, 1U, __ATOMIC_RELEASE);
+    (void)timespec_get(&t0, TIME_UTC);
+    while (__atomic_load_n(&release, __ATOMIC_ACQUIRE) == 0U && more(1U, 1U, &t0, hold_ms))
+        thrd_yield();
+    if (hold_move) {
+        __atomic_store_n(&vm[1].arch.vgicd.pt_phys[40U - 32U], 0U, __ATOMIC_RELAXED);
+        __atomic_store_n(&vm[0].arch.vgicd.pt_phys[42U - 32U], 72U, __ATOMIC_RELAXED);
+    }
+    __atomic_store_n(&hold_done, 1U, __ATOMIC_RELEASE);
+}
+void gic_spi_clear_active(u32 intid) { check(intid >= 32U && intid < 1020U); owner_check(intid, true); }
+void gic_spi_clear_pending(u32 intid) { check(intid >= 32U && intid < 1020U); owner_check(intid, false); }
+void gic_spi_set_pending(u32 intid) { check(intid >= 32U && intid < 1020U); owner_check(intid, false); }
 /* the physical SPIs' enable and route, as the GIC holds them, and the
  * steps in order (D disable, R route, E enable, C config) while `logging` */
 static u8 hw_en[1020], hw_route[1020];
@@ -129,6 +178,7 @@ void gic_spi_config(u32 intid, bool level, u32 pcpu)
     __atomic_store_n(&hw_route[intid % 1020U], (u8)pcpu, __ATOMIC_SEQ_CST);
     __atomic_store_n(&hw_en[intid % 1020U], 1U, __ATOMIC_SEQ_CST);
     hold(1000U);    /* long enough for a reroute to queue behind a bind */
+    owner_hold(intid);
     hw_step('C');
 }
 void gic_spi_enable(u32 intid)
@@ -160,6 +210,8 @@ bool vgic_spi_any(struct vcpu *v) { check(vcpu_ok(v)); return (rnd() & 1U) != 0U
 bool vgic_spi_clear(struct vcpu *v, u32 intid)
 {
     check(vcpu_ok(v) && intid < VGIC_SPI_WORDS * 64U);
+    if (__atomic_load_n(&watch, __ATOMIC_ACQUIRE))
+        return v == &vm[1].vcpu[1] && intid == 40U;
     return !__atomic_load_n(&quiet, __ATOMIC_RELAXED) && (rnd() & 1U) != 0U;
 }
 u32 vgic_spi_state(struct vm *m, u32 idx, bool active)
@@ -347,6 +399,105 @@ static void reroute_races(void)
     printf("vgic_mmio races: %u bind/unbind rounds, %u two-vCPU rounds\n", n1, n2);
 }
 
+/* once the guest's write stalls: SPI 72 leaves VM1's SPI 40 for VM0's 42 */
+static int rebinder(void *arg)
+{
+    (void)arg;
+    (void)wait_change(&stalled, 0U);
+    vgicd_spi_unbind(&vm[1], 40U, 72U);
+    vgicd_spi_bind(&vm[0], 42U, 72U, true);
+    __atomic_store_n(&rebound, 1U, __ATOMIC_RELEASE);
+    return 0;
+}
+
+/* VM0's SPI 43 bound to 73, holding pt_lock a while (owner_hold) */
+static int holder(void *arg)
+{
+    (void)arg;
+    vgicd_spi_bind(&vm[0], 43U, 73U, true);
+    return 0;
+}
+
+/* A guest's ICPENDR and ISPENDR on its passthrough SPI 40 while the line
+ * is released and bound to another VM: the physical action reaches VM1's
+ * line or none, never VM0's (it would pend VM0 a stray interrupt, drop
+ * one VM0 has pending, or deactivate one VM0 is handling). Two threads,
+ * one hand-off each, at most 50 ms. Twice: the line moved while the write
+ * acts, then while the write waits for pt_lock (its binding read must be
+ * under the lock). */
+static void owner_races(void)
+{
+    static const u64 offs[] = { VGICD_ICPENDR_BASE + 4U, VGICD_ISPENDR_BASE + 4U };
+
+    host_this_percpu = &percpu[3];
+    percpu[3].cur_vcpu = &vm[1].vcpu[1];
+    for (u32 n = 0; n < 2U * sizeof(offs) / sizeof(offs[0]); n++) {
+        u32 i = n % 2U;
+        bool wait = n >= 2U;            /* the line moves before the write's lock */
+        thrd_t a;
+
+        __atomic_store_n(&stalled, 0U, __ATOMIC_RELAXED);
+        __atomic_store_n(&rebound, 0U, __ATOMIC_RELAXED);
+        __atomic_store_n(&held, 0U, __ATOMIC_RELAXED);
+        __atomic_store_n(&stray, 0U, __ATOMIC_RELAXED);
+        __atomic_store_n(&actives, 0U, __ATOMIC_RELAXED);
+        __atomic_store_n(&release, 0U, __ATOMIC_RELAXED);
+        hold_ms = 50;
+        hold_move = true;
+        __atomic_store_n(&stall, !wait, __ATOMIC_RELAXED);
+        __atomic_store_n(&stall_act, !wait && i == 0U, __ATOMIC_RELAXED);    /* the deactivate too */
+        __atomic_store_n(&hold_bind, wait, __ATOMIC_RELAXED);
+        __atomic_store_n(&watch, true, __ATOMIC_RELEASE);
+        TEST_ASSERT(vgicd_spi_phys(&vm[1], 40U) == 72U);
+        TEST_ASSERT(thrd_create(&a, wait ? holder : rebinder, NULL) == thrd_success);
+        if (wait)
+            (void)wait_change(&held, 0U);
+        (void)access(gicd, offs[i], 4, true, 1U << (40U - 32U));
+        if (!wait)
+            TEST_ASSERT(__atomic_load_n(&stalled, __ATOMIC_ACQUIRE) == 1U);   /* the stub was reached */
+        if (!wait && i == 0U)
+            TEST_ASSERT(__atomic_load_n(&actives, __ATOMIC_RELAXED) != 0U);   /* VM1's copy deactivated */
+        __atomic_store_n(&stalled, 1U, __ATOMIC_RELEASE);                 /* never a hung join */
+        TEST_ASSERT(thrd_join(a, NULL) == thrd_success);
+        __atomic_store_n(&watch, false, __ATOMIC_RELEASE);
+        if (stray != 0U)
+            printf("vgic_mmio: %s acted on SPI 72 after VM0 took it%s (%u times)\n",
+                   i == 0U ? "ICPENDR" : "ISPENDR", wait ? ", read before" : "", stray);
+        TEST_ASSERT(stray == 0U && vgicd_spi_phys(&vm[0], 42U) == 72U);
+        vgicd_spi_unbind(&vm[0], 42U, 72U);
+        vgicd_spi_bind(&vm[1], 40U, 72U, true);
+        if (wait)
+            vgicd_spi_unbind(&vm[0], 43U, 73U);
+    }
+    /* A write to an unbound SPI, or to word 0 (SGIs and PPIs), takes no
+     * pt_lock: it ends while a bind holds the lock (up to 2 s), so a VM's
+     * own SPIs never wait for another VM's bind or reroute. */
+    static const u64 soft[] = { VGICD_ICPENDR_BASE, VGICD_ICPENDR_BASE + 4U, VGICD_ISPENDR_BASE + 4U };
+    for (u32 k = 0; k < sizeof(soft) / sizeof(soft[0]); k++) {
+        thrd_t a;
+        u32 done;
+
+        __atomic_store_n(&held, 0U, __ATOMIC_RELAXED);
+        __atomic_store_n(&hold_done, 0U, __ATOMIC_RELAXED);
+        __atomic_store_n(&release, 0U, __ATOMIC_RELAXED);
+        hold_ms = 2000;
+        hold_move = false;
+        __atomic_store_n(&hold_bind, true, __ATOMIC_RELEASE);
+        TEST_ASSERT(vgicd_spi_phys(&vm[1], 41U) == 0U);
+        TEST_ASSERT(thrd_create(&a, holder, NULL) == thrd_success);
+        (void)wait_change(&held, 0U);
+        (void)access(gicd, soft[k], 4, true, k == 0U ? 1U << 5 : 1U << (41U - 32U));
+        done = __atomic_load_n(&hold_done, __ATOMIC_ACQUIRE);
+        __atomic_store_n(&release, 1U, __ATOMIC_RELEASE);
+        TEST_ASSERT(thrd_join(a, NULL) == thrd_success);
+        vgicd_spi_unbind(&vm[0], 43U, 73U);
+        if (done != 0U)
+            printf("vgic_mmio: %s of %s waited for pt_lock\n", k == 2U ? "ISPENDR" : "ICPENDR",
+                   k == 0U ? "word 0" : "an unbound SPI");
+        TEST_ASSERT(done == 0U);
+    }
+}
+
 int main(void)
 {
     for (u32 i = 0; i < (u32)NR_VMS; i++) {
@@ -417,6 +568,7 @@ int main(void)
     TEST_ASSERT(hw_n == 1U && hw_log[0] == 'C' && hw_route[72] == 3U && hw_en[72] == 1U);
     logging = false;
     reroute_races();
+    owner_races();
     for (u32 i = 0; i < 400000U; i++) {
         u64 r = rnd(), v = rnd(), o = rnd();
         u8 size = (u8)(1U << ((r >> 14) & 3U));                 /* 1, 2, 4 or 8 bytes */
