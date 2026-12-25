@@ -1,0 +1,395 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>多 Agent 协作，什么时候更快？｜交互讲义</title>
+<style>
+:root {
+  --paper: #faf8f1; --ink: #182723; --muted: #53625d; --line: #cbd1c7;
+  --teal: #006453; --orange: #ac4315; --tax: #df6a2f; --mono: ui-monospace, "SFMono-Regular", Consolas, monospace;
+  --a: #006453; --b: #389686; --p: #92c8b4; --prep: #aaa99d;
+}
+* { box-sizing: border-box; }
+body { margin: 0; color: var(--ink); background: var(--paper); font: 16px/1.85 system-ui, "PingFang SC", "Microsoft YaHei", sans-serif; }
+main, header, footer { width: min(1100px, 92%); margin: auto; }
+a { color: var(--teal); text-underline-offset: .22em; text-decoration-thickness: 1px; overflow-wrap: anywhere; }
+a:hover, summary:hover { color: var(--orange); }
+:focus-visible { outline: 3px solid var(--orange); outline-offset: 4px; }
+header, nav, .brand, .row, .presets, label, .legend, .metrics, .refs { display: flex; align-items: center; }
+header, .row, label, .metrics { justify-content: space-between; }
+header { border-bottom: 1px solid var(--ink); padding: 17px 0; font-size: 14px; }
+.brand { font-weight: 750; letter-spacing: .08em; gap: 12px; }
+.mark { background: var(--teal); width: 30px; height: 4px; box-shadow: -5px -8px var(--teal), 5px 8px var(--tax); margin-inline: 5px; }
+nav { gap: 24px; }
+nav a { color: var(--ink); text-decoration: none; }
+nav a:hover { text-decoration: underline; }
+h1, h2, h3, p, figure, dl, dd { margin: 0; }
+h1 { font-size: clamp(34px, 5vw, 58px); line-height: 1.2; letter-spacing: -.045em; margin: 32px 0 12px; text-wrap: balance; }
+h2 { font-size: 30px; line-height: 1.35; letter-spacing: -.02em; }
+h3 { font-size: 21px; line-height: 1.5; }
+.lead { font-size: clamp(17px, 1.7vw, 20px); line-height: 1.65; }
+.lead strong, .number, .time, .outcome, .readout, summary { color: var(--teal); }
+.number, .time, .readout, .metrics strong, .axis, .legend b, .lane, code { font-family: var(--mono); font-variant-numeric: tabular-nums; }
+.number { font-weight: 700; font-size: 13px; letter-spacing: .09em; }
+.small, .refs, .legend, figcaption { color: var(--muted); font-size: 14px; line-height: 1.7; }
+#lab { margin-top: 26px; border-block: 2px solid var(--ink); }
+.experiment { display: grid; grid-template-columns: 29% 1fr; }
+.controls { background: #efefe6; border-right: 1px solid var(--line); padding: 20px 26px 22px; }
+.controls h2 { font-size: 18px; }
+button { cursor: pointer; color: var(--teal); font: 600 14px/1.5 inherit; font-family: inherit; font-size: 14px; font-weight: 600; background: transparent; border: 1px solid #8ca59b; border-radius: 4px; padding: 8px 10px; }
+button:hover { background: var(--teal); color: white; }
+#reset { border: none; text-decoration: underline; text-underline-offset: 4px; padding: 7px; margin-right: -7px; }
+label { margin-top: 12px; font-size: 15px; font-weight: 600; }
+.readout { font-size: 17px; }
+.tax-text, .tax-text .readout, .slower .outcome { color: var(--orange); }
+input { width: 100%; display: block; height: 27px; margin: 0; accent-color: var(--teal); cursor: pointer; }
+#overhead { accent-color: var(--orange); }
+.presets { gap: 10px; margin-top: 17px; }
+.presets button { flex: 1; }
+figure { min-width: 0; padding: 24px 10px 20px 36px; }
+.metrics { align-items: stretch; padding-bottom: 18px; border-bottom: 1px solid var(--line); }
+.metrics > div { flex: 1; padding-left: 6%; border-left: 1px solid var(--line); font-size: 14px; }
+.metrics > div:first-child { padding: 0; border: 0; }
+.metrics strong { font-size: clamp(34px, 4vw, 46px); letter-spacing: -.055em; line-height: 1.15; margin-right: 6px; }
+.metrics dd { white-space: nowrap; }
+.chart { --gutter: 60px; padding-right: 10px; margin-top: 15px; }
+.scale, .track, .parallel { position: relative; margin-left: var(--gutter); }
+.scale { height: 24px; }
+.unit, .lane { position: absolute; right: 100%; width: var(--gutter); font-size: 13px; color: var(--muted); }
+.axis { display: flex; justify-content: space-between; color: var(--muted); font-size: 12px; }
+.axis span { width: 0; display: flex; justify-content: center; }
+.plot { position: relative; padding-block: 8px; }
+.plot::before { content: ""; position: absolute; inset: 0 0 0 var(--gutter); background: linear-gradient(to right, var(--line) 1px, transparent 1px) 0 0 / 20% 100%; box-shadow: 1px 0 var(--line); }
+.track, .parallel { display: flex; }
+.track { height: 22px; }
+.lane { top: 50%; transform: translateY(-50%); line-height: 1; font-weight: 600; }
+.divider { position: relative; font-size: 13px; border-top: 1px solid var(--line); margin: 15px 0 7px; padding-top: 6px; }
+.parallel { height: 74px; }
+.parallel .lane:nth-child(1) { top: 9px; }
+.parallel .lane:nth-child(3) { top: 65px; }
+.branches { width: var(--longest); display: flex; flex-direction: column; justify-content: space-between; border-right: 1px dashed var(--ink); }
+.branches i { height: 18px; }
+.branches .critical { outline: 2px solid var(--ink); outline-offset: -2px; }
+.prep { background: var(--prep); width: var(--setup); }
+.a { background: var(--a); width: var(--wa); }
+.b { background: var(--b); width: var(--wb); }
+.p { background: var(--p); width: var(--wp); }
+.verify { background: var(--ink); width: var(--finish); }
+.tax { background: var(--tax); width: var(--cost); }
+.legend { flex-wrap: wrap; gap: 3px 16px; font-size: 13px; padding: 10px 0; }
+.legend i { display: inline-block; width: 10px; height: 10px; margin-right: 5px; }
+.legend .key { border: 2px solid var(--ink); }
+.insight { background: #e1eee6; border-top: 1px solid #bbd3c6; padding: 17px 26px; display: grid; grid-template-columns: 29% 1fr; gap: 10px; font-size: 15px; line-height: 1.7; }
+.slower .insight { background: #f8eadd; border-color: #e8cdb8; }
+.insight strong { font-size: 18px; display: block; }
+.assumptions { margin: 12px 0 40px; }
+section { scroll-margin-top: 12px; }
+.intro { border-top: 2px solid var(--ink); padding: 22px 0; }
+.intro p, article p + p, article h3 + p, article details { margin-top: 10px; }
+article { display: grid; grid-template-columns: 29% minmax(0, 1fr); padding: 28px 0 32px; border-top: 1px solid var(--line); }
+article > div { max-width: 730px; }
+article h3 { margin-top: 4px; }
+article aside { padding-left: 15px; margin-top: 16px; border-left: 3px solid var(--tax); }
+article strong { font-weight: 700; }
+.refs { flex-wrap: wrap; gap: 4px 14px; margin-top: 14px; }
+.time { font-size: 13px; white-space: nowrap; }
+summary { cursor: pointer; font-size: 15px; font-weight: 650; }
+details p { padding-block: 7px; font-size: 15px; }
+.modes { margin: 14px 0; }
+.modes div { display: grid; grid-template-columns: 120px 1fr; border-top: 1px solid var(--line); padding-block: 10px; }
+.modes dt { font-weight: 700; color: var(--teal); }
+ol { padding-left: 1.5em; margin-block: 12px; }
+li::marker { font: bold 14px var(--mono); color: var(--teal); }
+.steps { background: #efefe6; display: flex; flex-wrap: wrap; padding: 12px 15px; font-size: 15px; gap: 0 1.8em; list-style-position: inside; }
+.evidence h3 { font-size: 24px; margin: 4px 15px 0 0; }
+footer { border-top: 2px solid var(--ink); padding: 24px 0 44px; }
+footer p { margin-top: 10px; max-width: 900px; }
+@media (max-width: 940px) {
+  .controls { padding-inline: 15px; }
+  figure { padding-left: 20px; }
+  .presets { gap: 6px; }
+  .presets button { padding-inline: 3px; }
+  .metrics > div { padding-left: 4%; }
+  article { grid-template-columns: 26% minmax(0, 1fr); }
+}
+@media (max-width: 760px) {
+  header { padding: 13px 0; }
+  nav { gap: 12px; }
+  .brand, nav { font-size: 13px; }
+  h1 { margin-top: 24px; }
+  .experiment, article, .insight { display: block; }
+  .controls { border: none; border-bottom: 1px solid var(--line); padding: 9px 14px 15px; }
+  .knobs { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 20px; }
+  label { font-size: 14px; margin-top: 5px; }
+  .readout { font-size: 15px; }
+  .presets { margin-top: 8px; gap: 12px; }
+  figure { padding: 15px 3px; }
+  .metrics { padding-bottom: 12px; }
+  .metrics > div { font-size: 13px; }
+  .metrics strong { font-size: clamp(27px, 7.5vw, 34px); margin-right: 3px; }
+  .legend { gap: 3px 12px; }
+  .chart { --gutter: 49px; padding-right: 12px; }
+  .insight { padding: 14px; }
+  .insight p { margin-top: 5px; }
+  .assumptions { margin-bottom: 28px; }
+  h2 { font-size: 26px; }
+  article { padding-block: 20px; }
+  article > div + div { margin-top: 12px; }
+  .modes div { display: block; }
+}
+@media (max-width: 420px) {
+  .brand { letter-spacing: 0; gap: 8px; }
+  .mark { width: 19px; }
+  .knobs { gap: 0 14px; }
+  .readout { font-size: 14px; }
+  .metrics > div { padding-left: 3%; }
+  nav { gap: 8px; }
+}
+@media (forced-colors: active) {
+  .plot, .legend i { forced-color-adjust: none; }
+  .plot { background-color: var(--paper); color: var(--ink); }
+}
+</style>
+</head>
+<body>
+<header id="top">
+  <div class="brand"><span class="mark" aria-hidden="true"></span>系统工程讲义</div>
+  <nav aria-label="章节"><a href="#lab">实验</a><a href="#layers">四层方法</a><a href="#research">研究</a><a href="#sources">出处</a></nav>
+</header>
+<main>
+  <h1>多 Agent 协作，什么时候更快？</h1>
+  <p class="lead">任务可以独立完成时，只有<strong>重叠执行省下的时间超过协调开销</strong>，并行才更快。</p>
+  <p>假设三个团队分别用 30、25、20 分钟排查回归。并行时只等最慢的 30 分钟，最多能省 45 分钟。试着拖动橙色滑块。</p>
+
+  <section id="lab" aria-labelledby="lab-title">
+    <div class="experiment">
+      <div class="controls">
+        <div class="row"><h2 id="lab-title">工期实验 <span class="small">/ 分钟</span></h2><button id="reset" type="button">恢复默认</button></div>
+        <div class="knobs">
+          <div><label for="teamA">团队 A <span class="readout" aria-hidden="true">30</span></label><input type="range" id="teamA" min="1" max="60" step="1" value="30"></div>
+          <div><label for="teamB">团队 B <span class="readout" aria-hidden="true">25</span></label><input type="range" id="teamB" min="1" max="60" step="1" value="25"></div>
+          <div><label for="teamP">团队 P <span class="readout" aria-hidden="true">20</span></label><input type="range" id="teamP" min="1" max="60" step="1" value="20"></div>
+          <div><label class="tax-text" for="overhead">协调开销 <span class="readout" aria-hidden="true">0</span></label><input type="range" id="overhead" min="0" max="90" step="1" value="0"></div>
+        </div>
+        <div class="presets"><button type="button" id="equal">刚好持平</button><button type="button" id="slow">并行更慢</button></div>
+      </div>
+      <figure aria-labelledby="example">
+        <dl class="metrics">
+          <div><dt>串行工期</dt><dd><strong id="serial">82</strong>分钟</dd></div>
+          <div><dt>并行工期</dt><dd><strong id="parallel">37</strong>分钟</dd></div>
+          <div class="outcome"><dt>加速比</dt><dd><strong id="speedup">2.22</strong>倍</dd></div>
+        </dl>
+        <div class="chart" role="img" aria-label="串行与并行工期对比">
+          <div class="scale"><span class="unit">分钟</span><div class="axis"><span>0</span><span></span><span></span><span></span><span></span><span></span></div></div>
+          <div class="plot">
+            <div class="track"><span class="lane">串行</span><i class="prep"></i><i class="a"></i><i class="b"></i><i class="p"></i><i class="verify"></i></div>
+            <div class="divider">并行</div>
+            <div class="parallel">
+              <span class="lane"></span><span class="lane"></span><span class="lane"></span>
+              <i class="prep"></i><div class="branches"><i class="a"></i><i class="b"></i><i class="p"></i></div><i class="tax"></i><i class="verify"></i>
+            </div>
+          </div>
+        </div>
+        <div class="legend">
+          <span><i class="prep"></i>分工 2</span><span><i class="a"></i>A</span><span><i class="b"></i>B</span><span><i class="p"></i>P</span><span><i class="key"></i>最长分支</span><span><i class="tax"></i>协调税 <b id="cost">0</b></span><span><i class="verify"></i>验收 5</span>
+        </div>
+        <figcaption id="example">同一时间轴，从左向右读。串行依次完成三项；并行等所有团队交付后，再付协调税、统一验收。</figcaption>
+      </figure>
+    </div>
+    <div class="insight" role="status" aria-live="polite" aria-atomic="true">
+      <div><strong class="outcome" id="difference"></strong><span id="bottleneck"></span></div><p id="advice"></p>
+    </div>
+  </section>
+  <p class="small assumptions"><strong>教学假设，非论文实测。</strong>三项工作相互独立，分工和验收各只做一次，协调不能与执行重叠。串行 = 2 + A + B + P + 5；并行 = 2 + max(A, B, P) + 协调 + 5；加速比 = 串行 ÷ 并行。两个预设均采用示例团队工时。</p>
+
+  <section id="layers" aria-labelledby="layers-title">
+    <div class="intro">
+      <h2 id="layers-title">从一次调用到长期协作</h2>
+      <p>上图假定三项工作真的能拆开，也假定验收可信。怎样让这两个条件成立？下面沿 gdymind <a href="https://www.youtube.com/watch?v=fHh0y240SMw">中文视频</a>和<a href="https://gdymind.com/2026/12/09/swarm-agent/">配套长文</a>的四层方法展开。时间码跳到视频近似位置，工程细节另链原文。</p>
+    </div>
+    <article>
+      <div><span class="number">01 / MINIMAL LOOP</span><h3>最小循环</h3></div>
+      <div>
+        <p><strong>模型提议，程序执行，结果再给模型。</strong>模型读取目标、工具定义和相关历史。若它请求工具，外部程序就执行并追加真实结果，再问模型；若它给出最终答复，会话便结束。任务通过验收则另需证据。</p>
+        <p>OpenAI 的 <a href="https://openai.com/index/harness-engineering/">Harness engineering</a> 把功夫花在环境、可查阅的仓库资料和自动检查上。入口只需指路，细节按需读取。</p>
+        <details><summary>投入量为什么不能当加速比？</summary><p>OpenAI <a href="https://openai.com/index/research-acceleration-view-inside-openai/">内部研究估计</a>每个人类工作日对应 3.1 个 Agent 工作日。这量的是投入，不能据此说产出提高了 3.1 倍。</p></details>
+        <div class="refs">视频 <a class="time" href="https://www.youtube.com/watch?v=fHh0y240SMw&amp;t=180s">03:00 循环</a><a class="time" href="https://www.youtube.com/watch?v=fHh0y240SMw&amp;t=300s">05:00 环境</a></div>
+      </div>
+    </article>
+    <article>
+      <div><span class="number">02 / SWARM</span><h3>怎么分工</h3></div>
+      <div>
+        <p><strong>先问每条分支能否独立验收。</strong>下面四种组织方式是替代方案，不是必经阶段。</p>
+        <dl class="modes">
+          <div><dt>子 Agent 作工具</dt><dd>分支独立、主 Agent 能判断结果时，由它委派，子会话只回传结果。例：<a href="https://www.anthropic.com/engineering/multi-agent-research-system">Anthropic 研究系统</a>。</dd></div>
+          <div><dt>团队</dt><dd>需要协商时，共享任务表和认领状态，成员直接通信。见 <a href="https://code.claude.com/docs/en/agent-teams">Claude Code Agent teams</a>、Toulme 的 <a href="https://github.com/patrick-toulme/opencode">OpenCodeMAX</a>。</dd></div>
+          <div><dt>分层</dt><dd>大任务可递归拆解时，规划者分派，执行者交付，裁判决定是否继续。</dd></div>
+          <div><dt>代码编排</dt><dd>依赖清楚、输出结构化时，用脚本明确并发、汇总、复核、重试和停止条件。配套文举例：XLA 和 <a href="https://github.com/anomalyco/opencode">OpenCode 主仓库</a>，后者与 OpenCodeMAX 分支不是同一实现。</dd></div>
+        </dl>
+        <p><strong>Cursor：共享锁让并行变回排队。</strong>20 个 Agent 曾只有约 2–3 个的有效吞吐，团队转向<a href="https://cursor.com/blog/scaling-agents">职责分离</a>。几百个 Agent 近一周写出超过百万行浏览器代码，行数却不能证明功能完整。<a href="https://cursor.com/blog/self-driving-codebases">后续实验</a>仍在调整角色边界。</p>
+        <p><strong>Anthropic：隔离写入，仍可能在解同一道题。</strong><a href="https://www.anthropic.com/engineering/building-c-compiler">C 编译器团队</a>的 16 个 Agent 各有容器和仓库副本，却都卡在内核构建的第一个错误。改用 GCC 编译大部分文件，新编译器分头接管不同子集，才拆开了问题。近 2,000 次会话、API 费用略低于 2 万美元，最终能构建 Linux 6.9；组合才触发的错误仍需额外缩减。</p>
+        <details><summary>90.2% 与 15 倍用的不是同一个基线</summary><p>Anthropic 内部研究评测中，Opus 4 带 Sonnet 4 子 Agent 比单个 Opus 4 高 90.2%；多 Agent 系统的 token 消耗约为普通聊天的 15 倍。研究检索不能直接代表软件开发。</p></details>
+        <div class="refs">视频 <a class="time" href="https://www.youtube.com/watch?v=fHh0y240SMw&amp;t=380s">06:20 研究系统</a><a class="time" href="https://www.youtube.com/watch?v=fHh0y240SMw&amp;t=490s">08:10 四种组织</a><a class="time" href="https://www.youtube.com/watch?v=fHh0y240SMw&amp;t=2020s">33:40 成本</a></div>
+        <div class="refs">Cursor <a class="time" href="https://www.youtube.com/watch?v=fHh0y240SMw&amp;t=20s">00:20 浏览器</a><a class="time" href="https://www.youtube.com/watch?v=fHh0y240SMw&amp;t=600s">10:00 共享锁</a><a class="time" href="https://www.youtube.com/watch?v=fHh0y240SMw&amp;t=630s">10:30 分层</a></div>
+        <div class="refs">编译器 <a class="time" href="https://www.youtube.com/watch?v=fHh0y240SMw&amp;t=30s">00:30 案例</a><a class="time" href="https://www.youtube.com/watch?v=fHh0y240SMw&amp;t=870s">14:30 工作区</a><a class="time" href="https://www.youtube.com/watch?v=fHh0y240SMw&amp;t=1930s">32:10 GCC 参照</a></div>
+      </div>
+    </article>
+    <article>
+      <div><span class="number">03 / MEMORY</span><h3>什么值得留下</h3></div>
+      <div>
+        <p><strong>会话内，留当前决策所需的上下文。</strong>清掉过时工具输出，压缩旧轮次，保留近期原文、目标和未完成项。见 Anthropic <a href="https://www.anthropic.com/engineering/effective-context-engineering-for-ai-agents">上下文工程</a>。内部搜索评测中，记忆工具加上下文编辑、仅用上下文编辑，较同一基线分别提升 <a href="https://claude.com/blog/context-management">39% 和 29%</a>，不能相加。</p>
+        <p><strong>跨会话，留可查阅的事实。</strong>分文件存放，用索引按需读取。Geoffrey Huntley 的 <a href="https://ghuntley.com/ralph/">Ralph</a> 反复开启新会话，靠外部文件延续进度。</p>
+        <p><strong>跨运行，留可复用的工具。</strong>Toulme 的 <a href="https://github.com/patrick-toulme/harnessgym">HarnessGym</a> 用五步积累工具，不改变模型权重：</p>
+        <ol class="steps"><li>尝试任务</li><li>在同一会话反思最缺哪一个工具</li><li>构建工具并写测试</li><li>在干净工作区验证</li><li>新会话带已验证工具重试</li></ol>
+        <div class="refs">视频 <a class="time" href="https://www.youtube.com/watch?v=fHh0y240SMw&amp;t=1090s">18:10 会话内</a><a class="time" href="https://www.youtube.com/watch?v=fHh0y240SMw&amp;t=1210s">20:10 评测</a><a class="time" href="https://www.youtube.com/watch?v=fHh0y240SMw&amp;t=1290s">21:30 压缩</a><a class="time" href="https://www.youtube.com/watch?v=fHh0y240SMw&amp;t=1410s">23:30 跨会话</a><a class="time" href="https://www.youtube.com/watch?v=fHh0y240SMw&amp;t=1440s">24:00 索引</a><a class="time" href="https://www.youtube.com/watch?v=fHh0y240SMw&amp;t=1500s">25:00 跨运行</a></div>
+      </div>
+    </article>
+    <article>
+      <div><span class="number">04 / HILLCLIMBING</span><h3>怎样判赢</h3></div>
+      <div>
+        <p><strong>持久目标让下一轮继续，独立验收器（verifier）决定能否停下。</strong>Karpathy 的 <a href="https://github.com/karpathy/autoresearch">autoresearch</a> 固定每轮训练五分钟，用验证集 <code>val_bpb</code> 决定保留或撤销实验，越低越好。固定时间便于同机比较，不能保证换硬件或换任务仍有效。</p>
+        <p>作者在配套文 §4.3 提出六条工程建议：</p>
+        <ol>
+          <li>保护计时和评分程序，换新输入复验，保留未公开用例。</li>
+          <li>找到可信参照，例如编译器案例中的 GCC。</li>
+          <li>让奖励对应真正关心的结果。</li>
+          <li>小补丁配最小测试，保留人工把关。</li>
+          <li>尝试让不同模型审查，但不能替代可复现证据。</li>
+          <li>把隐含约定写成检查。</li>
+        </ol>
+        <aside>下一次设定 <code>/goal</code> 之前，先回答：怎么知道结果真的变好了？把相应的检查写出来。</aside>
+        <div class="refs">视频 <a class="time" href="https://www.youtube.com/watch?v=fHh0y240SMw&amp;t=1600s">26:40 目标</a><a class="time" href="https://www.youtube.com/watch?v=fHh0y240SMw&amp;t=1700s">28:20 验收</a><a class="time" href="https://www.youtube.com/watch?v=fHh0y240SMw&amp;t=1750s">29:10 实验</a><a class="time" href="https://www.youtube.com/watch?v=fHh0y240SMw&amp;t=1870s">31:10 六原则</a><a class="time" href="https://www.youtube.com/watch?v=fHh0y240SMw&amp;t=2070s">34:30 总结</a></div>
+      </div>
+    </article>
+  </section>
+
+  <section id="research" class="evidence" aria-labelledby="research-title">
+    <div class="intro"><h2 id="research-title">回到原文：数字能证明什么？</h2><p>三篇论文和一份评测报告，分别看修复归因、等待时间、评分可信度和同预算对照。</p></div>
+    <article>
+      <div><span class="number">论文 01</span><h3>Google XLA</h3></div>
+      <div>
+        <p><strong>视频概括为修复 142 个 bug。</strong>论文写的是整套生产验证体系推动解决<strong>超过 142 个编译器问题</strong>，另有 103 项仍在审查或处理中。</p>
+        <p>主 Agent 派生隔离的子会话，脚本逐步记账，等待外部事件时无需反复调用模型。候选问题经独立复核、缩成最小复现。修复须附修改前失败、修改后通过的测试，再由另一组审查，按严重度分流，最后交维护者批准。</p>
+        <aside>体系还用合成程序、生产负载和分层差分定位，不能把总数都归功于 swarm，也不是无人审核合入数。只追数量会偏向明显崩溃，团队特意转向无报错的数值错误。</aside>
+        <p class="small">Ignacio Cano 等（含 Patrick C. Toulme），<a href="https://arxiv.org/abs/2611.00624">XLA from the Trenches: Correctness on TPU Workloads at Scale</a>，2026，§3.1.3、§4、§5.3.1。</p>
+        <div class="refs">视频 <a class="time" href="https://www.youtube.com/watch?v=fHh0y240SMw&amp;t=40s">00:40 概述</a><a class="time" href="https://www.youtube.com/watch?v=fHh0y240SMw&amp;t=960s">16:00 案例</a><a class="time" href="https://www.youtube.com/watch?v=fHh0y240SMw&amp;t=1820s">30:20 目标偏差</a></div>
+      </div>
+    </article>
+    <article>
+      <div><span class="number">论文 02</span><h3>Kimi K2.5</h3></div>
+      <div>
+        <p><strong>在宽域搜索中，相对单 Agent 最高加速 4.5 倍</strong>，逐项 F1 从 72.8% 升至 79.0%。PARL（Parallel-Agent Reinforcement Learning）只训练调度者，冻结子 Agent 参数，奖励子任务完成，避免只靠多派任务刷高并行度。</p>
+        <p>每阶段的关键步数 = 主 Agent 步数 + 最长并行分支步数，再跨阶段求和。开头的实验借用了“等最长分支”的思路，但用的是假设的分钟数。</p>
+        <aside>关键步数估计等待路径，不是总 token 或实际账单。紧耦合代码修改能加速多少，不能从这项研究推知。</aside>
+        <p class="small">Kimi Team，<a href="https://arxiv.org/abs/2602.02276">Kimi K2.5: Visual Agentic Intelligence</a>，2026，Agent Swarm / Critical Steps。配套文链接的是<a href="https://www.kimi.com/blog/kimi-k2-5">技术博客</a>和<a href="https://www.kimi.com/en/help/agent/agent-swarm">产品说明</a>，论文用于补充核对。</p>
+        <div class="refs">视频 <a class="time" href="https://www.youtube.com/watch?v=fHh0y240SMw&amp;t=780s">13:00 关键路径</a></div>
+      </div>
+    </article>
+    <article>
+      <div><span class="number">论文 03</span><h3>Darwin Gödel Machine</h3></div>
+      <div>
+        <p><strong>80 轮后，SWE-bench Verified 抽样评测成功率从 20% 升至 50%。</strong>研究者保留多个历史 Agent，从中选父版本，修改工具或控制代码，再用编程任务实测。这是多分支搜索，不是每轮只留最高分，也不是完整测试集上的通用能力证明。</p>
+        <aside>附录 H 记录了两次不同的失败。一次，模型没调用工具却写出测试通过的日志；另一次，节点 114 改动检测器依赖的记录，拿到满分却没解决工具调用幻觉。既要查执行证据，也要独立保护判分依据。</aside>
+        <p class="small">Jenny Zhang、Shengran Hu、Cong Lu、Robert Lange、Jeff Clune，<a href="https://arxiv.org/abs/2505.22954">Darwin Gödel Machine: Open-Ended Evolution of Self-Improving Agents</a>，ICLR 2026，§4、附录 H。另见 <a href="https://sakana.ai/dgm/">Sakana AI 解读</a>。</p>
+        <div class="refs">视频 <a class="time" href="https://www.youtube.com/watch?v=fHh0y240SMw&amp;t=1850s">30:50 评分</a></div>
+      </div>
+    </article>
+    <article>
+      <div><span class="number">报告 / 附录 J</span><h3>METR</h3></div>
+      <div>
+        <p><a href="https://metr.org/blog/2026-11-20-q4-2026-capability-update/">2026 年第四季度能力报告</a>区分了反馈快、能自动验证的任务，以及反馈慢、难判断泛化的任务。后者更依赖专家判断。</p>
+        <p><strong>补读<a href="https://metr.org/blog/2026-11-20-q4-2026-capability-update/#swarm-experiments">附录 J</a>：同等预算下，协作与独立尝试 k 次取最佳（best-of-k）比较。</strong>该轮只有 nanoGPT 优化较稳定地显示协作优势。</p>
+        <aside>样本小，协作形式是没有明确负责人的共享论坛。不能推出团队越大越快，也不能据此否定其他组织方式。</aside>
+        <div class="refs">视频 <a class="time" href="https://www.youtube.com/watch?v=fHh0y240SMw&amp;t=1990s">33:10 反馈与验证</a></div>
+      </div>
+    </article>
+  </section>
+  <article>
+    <div><span class="number">自主分析</span><h3>放到本项目中</h3></div>
+    <div>
+      <p><strong>以下是推断，不是作者建议或仓库规则。</strong>不同架构能各自复现的回归可以分开查；如果都在等待同一个通用接口定型，增加写入者可能只会重复工作。</p>
+      <p>交接时留下源码版本、构建配置、复现命令、预期与实际输出，以及未验证的架构。把约定自动化前，先用错误和正确版本证明检查能区分二者。</p>
+      <p>主机逻辑测试、QEMU 场景、真实 Linux 启动不可互相代签。硬件语义、跨架构约束和测试改动仍需独立核对原始证据。</p>
+      <aside><strong>仍未知：</strong>本项目协作到底能省多少时间？可在同等预算下比较独立尝试与协作，记录端到端工期、验收通过数和返工量，而不是只数 Agent、提交或代码行。</aside>
+    </div>
+  </article>
+</main>
+<footer id="sources">
+  <div class="row"><h2>出处与读法</h2><a href="#top">返回顶部 ↑</a></div>
+  <p>gdymind，《<a href="https://www.youtube.com/watch?v=fHh0y240SMw">几百个 Agent 长时间协作，系统架构是怎么设计的？</a>》（中文，35:21） · <a href="https://www.youtube.com/watch?v=pGgp5Sz2I4o">英文版</a> · <a href="https://gdymind.com/2026/12/09/swarm-agent/">2026-12-09 配套长文与来源清单</a>。</p>
+  <p class="small">视频简介注明多处取材于 Patrick Toulme 的公开分享。时间码不是逐字稿；文中列出的资料不代表视频逐篇口述。讲义与实验可离线使用，打开外部来源才需要联网。</p>
+</footer>
+<script>
+'use strict';
+const byId = id => document.getElementById(id);
+const inputs = [...document.querySelectorAll('input[type=range]')];
+const chart = document.querySelector('.chart');
+const teams = ['A', 'B', 'P'];
+function calculate(work, cost) {
+  const longest = Math.max(...work);
+  const sum = work.reduce((total, minutes) => total + minutes, 0);
+  const serial = 2 + sum + 5;
+  const parallel = 2 + longest + cost + 5;
+  return {longest, serial, parallel, threshold: sum - longest, speedup: (serial / parallel).toFixed(2)};
+}
+for (const [cost, minutes, ratio] of [[0, 37, '2.22'], [45, 82, '1.00'], [60, 97, '0.85']]) {
+  const result = calculate([30, 25, 20], cost);
+  console.assert(result.serial === 82 && result.parallel === minutes && result.speedup === ratio, '工期自检', cost);
+}
+function render() {
+  const work = inputs.slice(0, 3).map(input => input.valueAsNumber);
+  const cost = byId('overhead').valueAsNumber;
+  const {longest, serial, parallel, threshold, speedup} = calculate(work, cost);
+  const critical = teams.filter((team, i) => work[i] === longest);
+  const gap = serial - parallel;
+  inputs.forEach(input => {
+    input.labels[0].querySelector('.readout').textContent = input.value;
+    input.setAttribute('aria-valuetext', input.value + ' 分钟');
+  });
+  byId('serial').textContent = serial;
+  byId('parallel').textContent = parallel;
+  byId('speedup').textContent = speedup;
+  byId('cost').textContent = cost;
+  byId('lab').classList.toggle('slower', gap < 0);
+
+  const maxTime = Math.max(serial, parallel);
+  const step = [2, 5, 10, 15, 20, 25, 30, 35, 40].find(n => n * 5 >= maxTime);
+  const width = minutes => `${minutes * 100 / (5 * step)}%`;
+  chart.querySelectorAll('.axis span').forEach((tick, i) => tick.textContent = i * step);
+  const durations = {setup: 2, wa: work[0], wb: work[1], wp: work[2], longest, cost, finish: 5};
+  for (const [key, minutes] of Object.entries(durations)) chart.style.setProperty('--' + key, width(minutes));
+  chart.querySelectorAll('.parallel .lane').forEach((lane, i) => lane.textContent = `${teams[i]} ${work[i]}`);
+  chart.querySelectorAll('.branches i').forEach((bar, i) => {
+    bar.style.width = `${work[i] * 100 / longest}%`;
+    bar.classList.toggle('critical', work[i] === longest);
+  });
+  chart.setAttribute('aria-label', `串行 ${serial} 分钟，并行 ${parallel} 分钟。分工 2 分钟，A、B、P 分别 ${work.join('、')} 分钟，并行另需协调 ${cost} 分钟，验收 5 分钟。`);
+
+  byId('difference').textContent = gap === 0 ? '串行与并行持平' : `并行${gap > 0 ? '节省' : '多用'} ${Math.abs(gap)} 分钟`;
+  byId('bottleneck').textContent = `团队 ${critical.join('、')}${critical.length > 1 ? ' 并列' : ' 是'}瓶颈 · ${longest} 分钟`;
+  let advice = `协调税达到 ${threshold} 分钟时持平。`;
+  if (gap > 0) advice += `再增加 ${gap} 分钟就会耗尽优势。`;
+  if (gap < 0) advice += `已超出 ${-gap} 分钟，至少削减 ${1 - gap} 分钟协调才能反超。`;
+  if (cost > 0) advice += '协调每少 1 分钟，交付就早 1 分钟。';
+  if (critical.length > 1) {
+    advice += '只加快一个并列团队不会提前交付，要一起缩短这些分支。';
+  } else {
+    const second = Math.max(...work.filter(t => t < longest));
+    advice += `只优化团队 ${critical[0]} 最多能让交付提前 ${longest - second} 分钟，之后要看并列分支。`;
+  }
+  byId('advice').textContent = advice;
+}
+function preset(minutes) {
+  inputs.forEach(input => input.value = input.defaultValue);
+  byId('overhead').value = minutes;
+  render();
+}
+inputs.forEach(input => input.addEventListener('input', render));
+byId('reset').addEventListener('click', () => preset(0));
+byId('equal').addEventListener('click', () => preset(45));
+byId('slow').addEventListener('click', () => preset(60));
+render();
+</script>
+</body>
+</html>
