@@ -77,6 +77,15 @@ static void dm_lines_off(struct vm *m)
     virq_throttle_reset(m);
 }
 
+/* Shut the device model's line and MSI calls out of m (or let them back
+ * in); shutting waits for one under way (vm.h, irq_lock). */
+static void dm_irq_shut(struct vm *m, bool shut)
+{
+    spin_lock(&m->irq_lock);
+    m->irq_shut = shut;
+    spin_unlock(&m->irq_lock);
+}
+
 /* vm_create's body, lock held: from EMPTY only. */
 static int create_locked(struct vm *m, const struct vm_config *cfg)
 {
@@ -208,7 +217,7 @@ int vm_start(struct vm *m)
     if (rc == VM_LC_OK) {
         /* Init-time authorization, not a vcpu_state_step event: nothing
          * runs this vCPU before it is queued (same as the boot path). */
-        m->vcpu[0].state = VCPU_RUNNABLE;
+        __atomic_store_n(&m->vcpu[0].state, VCPU_RUNNABLE, __ATOMIC_RELEASE);
         m->lc = VM_LC_STARTED;
     }
     vm_lc_unlock(m);
@@ -238,6 +247,7 @@ int vm_reset(struct vm *m)
         rc = VM_LC_EINVAL;              /* only a started VM resets */
     if (rc == VM_LC_OK) {
         __atomic_store_n(&m->restart, 0, __ATOMIC_RELEASE);   /* the Service VM's call wins */
+        dm_irq_shut(m, true);
         for (u32 i = 0; i < (u32)VCPUS_PER_VM; i++)
             vcpu_arch_destroy(&m->vcpu[i]);
         vcpus_off(m);
@@ -247,6 +257,10 @@ int vm_reset(struct vm *m)
         dm_lines_off(m);
         vm_arch_dev_quiesce(m);         /* devices kept, quiet */
         vm_arch_reset(m);               /* the firmware forgets the last guest */
+        /* Before the rebind: a source asserted then is the next guest's
+         * and must not be dropped. The device model's calls stay refused
+         * (every vCPU OFF) till start. */
+        dm_irq_shut(m, false);
         ptdev_reset_vm(m);              /* bindings kept, re-armed */
         (void)vm_resume(m);             /* pause bit only: nothing is queued */
         m->lc = VM_LC_CREATED;
@@ -260,8 +274,12 @@ static int destroy_locked(struct vm *m)
 {
     int rc = teardown_check(m);
 
-    if (rc == VM_LC_OK)
+    if (rc == VM_LC_OK) {
+        dm_irq_shut(m, true);           /* before its tables go: the vITS walks them */
         rc = vm_arch_destroy(m);        /* first: on failure nothing changed */
+        if (rc != VM_LC_OK)
+            dm_irq_shut(m, false);
+    }
     if (rc == VM_LC_OK) {
         __atomic_store_n(&m->restart, 0, __ATOMIC_RELEASE);   /* the Service VM's call wins */
         vm_arch_dev_quiesce(m);         /* its devices stop first */
@@ -275,6 +293,7 @@ static int destroy_locked(struct vm *m)
         dm_lines_off(m);
         (void)vm_resume(m);
         m->lc = VM_LC_EMPTY;
+        dm_irq_shut(m, false);
     }
     return rc;
 }

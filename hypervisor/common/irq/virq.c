@@ -186,7 +186,9 @@ void virq_throttle_reset(struct vm *m)
 /* the window closes. Deliver what it held -- an edge once however
  * many arrived, a level line only if still asserted, a released line not at
  * all -- and, if it held anything, open the next window: that delivery is
- * its first. Outside virq.lock, as every delivery (lock order above). */
+ * its first. Outside virq.lock, as every delivery (lock order above); under
+ * irq_lock, and nothing while the VM is torn down (vm.h), whose
+ * virq_throttle_reset then clears the window. */
 static void throttle_end(struct hv_timer *tm)
 {
     struct vm *m = (struct vm *)((char *)tm -
@@ -195,6 +197,11 @@ static void throttle_end(struct hv_timer *tm)
     u32 due[VIRQ_MAX / 32U], rs[VIRQ_MAX / 32U];
     bool any = false;
 
+    spin_lock(&m->irq_lock);
+    if (m->irq_shut) {
+        spin_unlock(&m->irq_lock);
+        return;
+    }
     spin_lock(&t->lock);
     for (u32 w = 0; w < VIRQ_MAX / 32U; w++) {
         u32 bits = t->thr_pend[w];
@@ -229,4 +236,5 @@ static void throttle_end(struct hv_timer *tm)
             (void)deliver(m, w * 32U + b,
                           (rs[w] >> b) & 1U ? VIRQ_RAISE_RESAMPLE : 0U);
         }
+    spin_unlock(&m->irq_lock);
 }

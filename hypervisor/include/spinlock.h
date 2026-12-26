@@ -22,7 +22,13 @@ static inline void cpu_arch_relax(void);               /* spin-wait hint */
  * No device/interrupt/MMIO lock is held across console output, cross-CPU kicks
  * or guest waits. Exception: a VM's lifecycle lock (ADR-0037) is held while
  * pause/resume kick pCPUs and while a second-stage edit may print; neither
- * the kick's target nor printk ever takes a lifecycle lock.
+ * the kick's target nor printk ever takes a lifecycle lock. So is a VM's
+ * irq_lock while a delivery under it (the device model's line or MSI, a
+ * passed-through device's interrupt, the throttle's window end) kicks its
+ * vCPU's pCPU; the kick waits for no answer. irq_lock is also taken in
+ * interrupt context (ptdev_irq, ptdev_msi_irq, throttle_end), so it is
+ * never held with interrupts open: an interrupt on the same pCPU would
+ * spin on it.
  *
  * Ticket lock: `next` hands out tickets, `owner` is the ticket currently
  * served. A waiter spins until owner == its ticket, giving FIFO fairness.

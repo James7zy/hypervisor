@@ -239,6 +239,20 @@ void ptdev_settle(u32 phys)
         vm_arch_ptdev_settle(old, gen);
 }
 
+static void pt_raise(const struct ptdev *e)
+{
+    if (!e->level) {
+        (void)virq_pulse(e->vm, e->virt, VIRQ_SRC_PTDEV);
+        return;
+    }
+    /* Low, then high. With a hardware EOI link (arm64 HW=1) the guest's
+     * deactivation frees the source and EL2 never sees an EOI: arriving
+     * again proves the last one was taken. A source masked until EOI
+     * (x86 IOAPIC) cannot arrive again first, so the low is a no-op. */
+    (void)virq_set_level(e->vm, e->virt, VIRQ_SRC_PTDEV, false);
+    (void)virq_set_level(e->vm, e->virt, VIRQ_SRC_PTDEV, true);
+}
+
 bool ptdev_irq(u32 phys)
 {
     struct ptdev e = { 0 };
@@ -253,16 +267,12 @@ bool ptdev_irq(u32 phys)
     spin_unlock(&ptdev_lock);
     if (e.vm == NULL)
         return false;
-    if (!e.level) {
-        (void)virq_pulse(e.vm, e.virt, VIRQ_SRC_PTDEV);
-        return true;
-    }
-    /* Low, then high. With a hardware EOI link (arm64 HW=1) the guest's
-     * deactivation frees the source and EL2 never sees an EOI: arriving
-     * again proves the last one was taken. A source masked until EOI
-     * (x86 IOAPIC) cannot arrive again first, so the low is a no-op. */
-    (void)virq_set_level(e.vm, e.virt, VIRQ_SRC_PTDEV, false);
-    (void)virq_set_level(e.vm, e.virt, VIRQ_SRC_PTDEV, true);
+    /* Dropped while its VM is torn down (vm.h, irq_shut); a level source
+     * stays held, active, until ptdev_reset_vm or the release. */
+    spin_lock(&e.vm->irq_lock);
+    if (!e.vm->irq_shut)
+        pt_raise(&e);
+    spin_unlock(&e.vm->irq_lock);
     return true;
 }
 
@@ -361,6 +371,9 @@ bool ptdev_msi_irq(u32 k)
     spin_unlock(&ptdev_lock);
     if (e.vm == NULL)
         return false;
-    (void)vm_arch_inject_msi(e.vm, e.addr, e.data, e.bdf);  /* refused: the guest's own tables */
+    spin_lock(&e.vm->irq_lock);         /* not while its VM is torn down (vm.h) */
+    if (!e.vm->irq_shut)
+        (void)vm_arch_inject_msi(e.vm, e.addr, e.data, e.bdf);  /* refused: the guest's own tables */
+    spin_unlock(&e.vm->irq_lock);
     return true;
 }

@@ -551,7 +551,7 @@ static s64 hc_vm_gpa2hpa(struct vm *caller, const u64 a[5], u64 *ret)
 static s64 hc_vm_irqline(struct vm *caller, const u64 a[5], u64 *ret)
 {
     struct vm *target;
-    int rc;
+    s64 rc;
 
     (void)caller;
     (void)ret;
@@ -560,16 +560,18 @@ static s64 hc_vm_irqline(struct vm *caller, const u64 a[5], u64 *ret)
     target = vm_by_id((u32)a[0]);
     if (target == NULL)
         return HC_ENODEV;
-    if (!vm_any_vcpu_on(target))
-        return HC_ENODEV;
-    if (a[1] >= VIRQ_MAX || a[2] > HC_IRQLINE_PULSE)
-        return HC_EINVAL;
-    if (a[2] == HC_IRQLINE_PULSE)
-        rc = virq_pulse(target, (u32)a[1], VIRQ_SRC_DM);
+    spin_lock(&target->irq_lock);       /* not torn down meanwhile (vm.h) */
+    if (target->irq_shut || !vm_any_vcpu_on(target))
+        rc = HC_ENODEV;
+    else if (a[1] >= VIRQ_MAX || a[2] > HC_IRQLINE_PULSE)
+        rc = HC_EINVAL;
+    else if (a[2] == HC_IRQLINE_PULSE)
+        rc = virq_pulse(target, (u32)a[1], VIRQ_SRC_DM) == 0 ? HC_OK : HC_EINVAL;
     else
         rc = virq_set_level(target, (u32)a[1], VIRQ_SRC_DM,
-                            a[2] == HC_IRQLINE_HIGH);
-    return rc == 0 ? HC_OK : HC_EINVAL;
+                            a[2] == HC_IRQLINE_HIGH) == 0 ? HC_OK : HC_EINVAL;
+    spin_unlock(&target->irq_lock);
+    return rc;
 }
 
 /* Service VM only: an MSI from one of the target's emulated
@@ -578,13 +580,16 @@ static s64 hc_vm_inject_msi(struct vm *caller, const u64 a[5], u64 *ret)
 {
     s64 rc;
     struct vm *target = vm_arg_target(caller, a[0], &rc);
+    int r;
 
     (void)ret;
     if (target == NULL)
         return rc;
-    if (!vm_any_vcpu_on(target))
-        return HC_ENODEV;
-    switch (vm_arch_inject_msi(target, a[1], a[2], a[3])) {
+    spin_lock(&target->irq_lock);       /* not torn down meanwhile (vm.h) */
+    r = target->irq_shut || !vm_any_vcpu_on(target) ? VM_MSI_ENODEV :
+        vm_arch_inject_msi(target, a[1], a[2], a[3]);
+    spin_unlock(&target->irq_lock);
+    switch (r) {
     case 0:             return HC_OK;
     case VM_MSI_ENODEV: return HC_ENODEV;
     case VM_MSI_ENOSYS: return HC_ENOSYS;

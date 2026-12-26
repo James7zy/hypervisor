@@ -93,6 +93,19 @@ struct vm {
      * every transition and every edit of the VM's second stage holds. */
     u32                    lc;
     struct spinlock        lc_lock;
+    /* The device model's line and MSI calls (HC_VM_IRQLINE,
+     * HC_VM_INJECT_MSI), a passed-through device's interrupts
+     * (ptdev_irq, ptdev_msi_irq) and the throttle's window end check
+     * irq_shut and deliver under irq_lock. A reset or destroy sets it
+     * first, which waits out a delivery under way, so none reaches a
+     * vCPU after its pending state is cleared. Not lc_lock: a teardown
+     * holds that through a function reset (up to about 2 s), on which an
+     * irqfd's IRQLINE or a device's interrupt would spin at EL2. Order:
+     * lc_lock, then irq_lock, then the virq, vITS, vGIC, Stage-2
+     * (s2_op_lock, the vITS's table walk), timer and run-queue locks;
+     * ptdev_lock is released before it. */
+    struct spinlock        irq_lock;
+    bool                   irq_shut;
     /* Lifeline (ADR-0037): seq << 8 | the last VM_LIFELINE_* the guest
      * itself caused; seq counts every post, so a reader sees a new one. */
     u32                    lifeline;
