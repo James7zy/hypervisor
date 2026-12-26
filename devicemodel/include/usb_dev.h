@@ -17,7 +17,10 @@ struct usb_dev;
 struct usb_dev_ops {
     /* A control transfer on endpoint 0: `setup` its 8-byte packet, `data`
      * its data stage of `len` bytes (no more than wLength), which an IN
-     * request fills and an OUT one reads. Bytes moved, or -1 to stall. */
+     * request fills and an OUT one reads. Bytes moved, -1 to stall, or
+     * -EAGAIN while the device has not answered: it calls wake(u, 0x80)
+     * once it has, and the controller asks again with the same setup for
+     * the result; cancel(u, 0x80) drops it. */
     int (*request)(struct usb_dev *u, const uint8_t setup[8], uint8_t *data, int len);
     /* A transfer on endpoint `ep` (its address: the number, | 0x80 for
      * IN) of up to `len` bytes: bytes moved, -EAGAIN while the device has

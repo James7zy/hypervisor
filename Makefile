@@ -1491,6 +1491,7 @@ $(BUILD_DIR)/host/ivshmem_test: $(HOST_IVSHMEM_SRCS) tests/host/host_test.h \
 
 # the DM's xHCI controller on the PCI core, arm64 bus window.
 HOST_XHCI_SRCS := tests/host/xhci_test.c devicemodel/hw/xhci.c devicemodel/hw/usb_tablet.c devicemodel/hw/usb_pt.c \
+    devicemodel/core/dm_later.c \
     devicemodel/core/pci_core.c devicemodel/core/mem.c
 
 $(BUILD_DIR)/host/xhci_test: $(HOST_XHCI_SRCS) tests/host/host_test.h \

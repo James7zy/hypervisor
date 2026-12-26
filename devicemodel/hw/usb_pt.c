@@ -5,10 +5,14 @@
  * the DM's own loop does it.
  *
  * It takes every interface of the device's active configuration from its
- * Service VM driver (USBDEVFS_DISCONNECT_CLAIM). Control transfers go to
- * the device synchronously (USBDEVFS_CONTROL); bulk and interrupt ones as
- * one URB per endpoint, which the transfer NAKs on until usbfs completes
- * it (its file polls POLLOUT), when the device wakes the controller.
+ * Service VM driver (USBDEVFS_DISCONNECT_CLAIM). Control, bulk and
+ * interrupt transfers go to the device as one URB per endpoint (EP0's
+ * at 0x80, as the controller cancels and wakes it), which the transfer
+ * NAKs on until usbfs completes it (its file polls POLLOUT), when the
+ * device wakes the controller; how long a request may take is the
+ * guest's to decide (its driver stops the endpoint). SET_INTERFACE and
+ * CLEAR_FEATURE(ENDPOINT_HALT) are usbfs's own synchronous calls, for
+ * its state: one per pass of the DM's loop, the rest on later passes.
  * Once usbfs answers ENODEV the device is gone: it detaches from the
  * controller and asks usbfs nothing more. From then on the DM hears the
  * kernel's uevents (one netlink socket for every device): a USB device
@@ -32,8 +36,14 @@
  * over a pipe and, at its EOF, once the DM is gone (its files closed,
  * the interfaces released), connects them again.
  *
- * ponytail: a control transfer holds the DM's loop for up to
- * PT_CTRL_MS; asynchronous control URBs if a device's requests are slow.
+ * ponytail: a pass may still wait on one SET_INTERFACE or CLEAR_HALT
+ * for up to usbcore's 5 s (USB_CTRL_SET_TIMEOUT); a worker thread for
+ * them if a device answers them slowly. The next pass wakes the devices
+ * waiting on one in the same order each time, and the first takes the
+ * pass's call: a guest that keeps refilling the first one's EP0 with
+ * them holds off another device's for as long as it does so -- only its
+ * own devices, all lent to it; rotate the first device woken once one
+ * guest's devices must not hold each other off.
  * ponytail: the guest may set the configuration the device has and no
  * other, and isochronous endpoints stall; both when a device needs them.
  * ponytail: every failed URB is a stall to the guest (no babble or
@@ -67,7 +77,8 @@
 #include "usb_dev.h"
 
 #define PT_EPS          32      /* endpoint addresses: 0-15 OUT, 16-31 IN */
-#define PT_CTRL_MS      1000
+#define PT_EP0          0x80    /* the address EP0's control URB is filed at */
+#define PT_CTRL_MS      1000    /* pt_take's GET_CONFIGURATION, before the guest */
 #define PT_DESC_MAX     4096
 #define PT_IFS          32      /* interfaces of a configuration (usbcore's USB_MAXINTERFACES) */
 #define PT_KEPT         8       /* devices the keeper holds at once (main.c lends three) */
@@ -99,6 +110,7 @@ struct usb_pt {
     char id[PT_ID_LEN];         /* idVendor, idProduct, bcdDevice; its port's serial */
     uint8_t type[PT_EPS];       /* bmAttributes & 3 of each endpoint; 0 none */
     struct pt_ep ep[PT_EPS];
+    int deferred;               /* EP0 waits for the next pass's usbfs call */
 };
 
 /* The keeper: a process the DM forks at its first lend, told over a pipe
@@ -143,15 +155,93 @@ static int pt_ioctl(struct usb_pt *p, unsigned long req, void *arg)
     return r;
 }
 
+static struct usb_pt *pt_lent;
+
+/* usbfs's own calls this pass: one made, the next waits (pt_spent), and
+ * the devices whose EP0 waits are woken on the next pass. */
+static int pt_spent;
+
+static void pt_next_pass(void *arg)
+{
+    (void)arg;
+    pt_spent = 0;
+    for (struct usb_pt *p = pt_lent; p != NULL; p = p->next)
+        if (p->deferred) {
+            p->deferred = 0;
+            if (!p->gone && p->u.wake != NULL)
+                p->u.wake(&p->u, PT_EP0);
+        }
+}
+
+static struct dm_later pt_pass = { pt_next_pass, NULL, 0, NULL };
+
+/* Whether p may make one of usbfs's own calls now; else its EP0 waits
+ * for the next pass. Spent, the pass is queued (dm_later), so the next
+ * one (its first callback: dm_later_init before any device) resets it:
+ * a call from a callback and one from the io_req after it share a pass. */
+static int pt_sync_ok(struct usb_pt *p)
+{
+    if (pt_spent) {
+        p->deferred = 1;
+        return 0;
+    }
+    pt_spent = 1;
+    (void)dm_later(&pt_pass);   /* usb_pt_new made the source */
+    return 1;
+}
+
+/* A control request as a control URB on p->ep[PT_EP0]: its 8-byte setup
+ * packet (wLength as asked: at most the guest's data stage), then the
+ * data stage, in the DM's buffer -- IN data reaches the guest's only when
+ * the TD ends, so a cancelled one leaves it alone. Bytes moved, -EAGAIN
+ * while out, or -1 to stall. */
+static int pt_control(struct usb_pt *p, const uint8_t setup[8], uint8_t *data, int len)
+{
+    struct pt_ep *e = &p->ep[ep_index(PT_EP0)];
+    int n;
+
+    if (e->done) {
+        e->done = 0;
+        if (e->urb->status != 0)
+            return -1;
+        n = e->urb->actual_length < len ? e->urb->actual_length : len;
+        if (setup[0] & 0x80)
+            memcpy(data, e->buf + 8, (size_t)n);
+        return n;
+    }
+    if (e->busy)
+        return -EAGAIN;
+    if (e->urb == NULL && (e->urb = calloc(1, sizeof(*e->urb))) == NULL)
+        return -1;
+    if (8 + len > e->cap) {
+        uint8_t *b = realloc(e->buf, (size_t)(8 + len));
+
+        if (b == NULL)
+            return -1;
+        e->buf = b;
+        e->cap = 8 + len;
+    }
+    memcpy(e->buf, setup, 6);
+    e->buf[6] = (uint8_t)len;
+    e->buf[7] = (uint8_t)(len >> 8);
+    if (!(setup[0] & 0x80) && len > 0)
+        memcpy(e->buf + 8, data, (size_t)len);
+    memset(e->urb, 0, sizeof(*e->urb));
+    e->urb->type = USBDEVFS_URB_TYPE_CONTROL;
+    e->urb->endpoint = PT_EP0;
+    e->urb->buffer = e->buf;
+    e->urb->buffer_length = 8 + len;
+    e->urb->usercontext = e;
+    if (pt_ioctl(p, USBDEVFS_SUBMITURB, e->urb) < 0)
+        return -1;
+    e->busy = 1;
+    return -EAGAIN;
+}
+
 static int pt_request(struct usb_dev *u, const uint8_t setup[8], uint8_t *data, int len)
 {
     struct usb_pt *p = (struct usb_pt *)u;
     unsigned val = setup[2] | (unsigned)setup[3] << 8, idx = setup[4] | (unsigned)setup[5] << 8;
-    struct usbdevfs_ctrltransfer c = {
-        .bRequestType = setup[0], .bRequest = setup[1], .wValue = (uint16_t)val,
-        .wIndex = (uint16_t)idx, .wLength = (uint16_t)len, .timeout = PT_CTRL_MS, .data = data,
-    };
-    int r;
 
     if (p->gone)
         return -1;
@@ -165,15 +255,18 @@ static int pt_request(struct usb_dev *u, const uint8_t setup[8], uint8_t *data, 
     if (setup[0] == 0x01 && setup[1] == 11) {          /* SET_INTERFACE */
         struct usbdevfs_setinterface si = { .interface = idx, .altsetting = val };
 
+        if (!pt_sync_ok(p))
+            return -EAGAIN;
         return pt_ioctl(p, USBDEVFS_SETINTERFACE, &si) == 0 ? 0 : -1;
     }
     if (setup[0] == 0x02 && setup[1] == 1 && val == 0 && (idx & 0xf) != 0) {   /* CLEAR_FEATURE(ENDPOINT_HALT) */
         unsigned ep = idx & 0xff;
 
+        if (!pt_sync_ok(p))
+            return -EAGAIN;
         return pt_ioctl(p, USBDEVFS_CLEAR_HALT, &ep) == 0 ? 0 : -1;
     }
-    r = pt_ioctl(p, USBDEVFS_CONTROL, &c);
-    return r < 0 ? -1 : r;
+    return pt_control(p, setup, data, len);
 }
 
 static int pt_data(struct usb_dev *u, int ep, uint8_t *buf, int len)
@@ -223,6 +316,8 @@ static int pt_data(struct usb_dev *u, int ep, uint8_t *buf, int len)
 
 static void cancel_one(struct usb_pt *p, struct pt_ep *e)
 {
+    if (e == &p->ep[ep_index(PT_EP0)])
+        p->deferred = 0;        /* a call waiting for the next pass: never made */
     e->done = 0;
     if (e->busy && !e->drop && !p->gone) {     /* gone: usbfs killed it */
         e->drop = 1;
@@ -308,8 +403,6 @@ static int take_config(struct usb_pt *p, const uint8_t *d, int n)
     }
     return p->nifs > 0 ? 0 : -EINVAL;
 }
-
-static struct usb_pt *pt_lent;
 
 /* Whether a device lent and not given back, or gone (a failed return
  * gives back what it took, but it still waits on its port), has port
@@ -471,6 +564,16 @@ static void pt_hold(const struct usb_pt *p, const char *node)
  * snd-usb-audio). */
 static void pt_give_back(struct usb_pt *p)
 {
+    struct pt_ep *e0 = &p->ep[ep_index(PT_EP0)];
+
+    /* a control request still out (to the device: no released interface
+     * kills it) stops before the drivers have the device back; raw ioctl,
+     * as connect_all */
+    if (e0->busy && !e0->drop && !p->gone) {
+        e0->drop = 1;
+        (void)ioctl(p->fd, USBDEVFS_DISCARDURB, e0->urb);
+    }
+    p->deferred = 0;
     for (int i = 0; i < p->nifs; i++) {
         unsigned ifno = p->ifs[i];
 
@@ -622,6 +725,7 @@ static void pt_back(struct usb_pt *p, const char *name, const char *port)
     memset(p->type, 0, sizeof(p->type));
     for (int i = 0; i < PT_EPS; i++)        /* their URBs went with the old file */
         p->ep[i].busy = p->ep[i].done = p->ep[i].drop = 0;
+    p->deferred = 0;
     rc = pt_take(p);
     if (rc == 0 && old < 0)
         rc = dm_add_fd_ev(fd, POLLOUT, pt_reap, p);
@@ -832,6 +936,9 @@ struct usb_dev *usb_pt_new(const char *path)
     if (p == NULL)
         return NULL;
     p->fd = -1;
+    /* the next-pass source, before the device's own (main.c's comes first) */
+    if ((rc = dm_later_init()) != 0)
+        goto fail;
     if (strchr(path, '/') == NULL) {        /* a port path, not a usbfs node */
         if ((rc = pt_port_node(p, path, node)) < 0)
             goto fail;

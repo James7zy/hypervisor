@@ -12,8 +12,10 @@
  * when it is plugged in again (the kernel's uevents), and one lent by
  * its port path, there or not yet; one lent by its node is that device
  * alone; ports given by speed, and two lent at once; the keeper that
- * gives a device back when the DM dies; TDs of chained Normal TRBs; and
- * a device that leaves its port and comes back. */
+ * gives a device back when the DM dies; TDs of chained Normal TRBs; a
+ * device that leaves its port and comes back; and a lent device's
+ * control requests as usbfs URBs, out while the guest runs on, with
+ * usbfs's own synchronous calls one per pass of the DM's loop. */
 #include <errno.h>
 #include <fcntl.h>
 #include <stdarg.h>
@@ -476,8 +478,11 @@ static int xfer(struct trb *e, unsigned code, unsigned res, uint64_t at, unsigne
            e->p == at && e->c >> 24 == 1 && ((e->c >> 16) & 0x1f) == dci;
 }
 
+static int pt_answer(void);
+
 /* GET_DESCRIPTOR into BUF: an IN control transfer of wLength len that
- * returns n bytes (short when fewer): its events checked. */
+ * returns n bytes (short when fewer), a lent device's answered by usbfs:
+ * its events checked. */
 static void get_desc(uint8_t type, uint16_t value, uint16_t len, unsigned n)
 {
     struct trb e;
@@ -485,6 +490,7 @@ static void get_desc(uint8_t type, uint16_t value, uint16_t len, unsigned n)
 
     memset(g8(BUF), 0xee, 0x200);
     at = control(type, 6, value, 0, len);
+    (void)pt_answer();
     if (n < len)
         TEST_ASSERT(xfer(&e, 13, len - n, at + 16, 1));     /* the Data TRB, short */
     TEST_ASSERT(xfer(&e, 1, 0, at + (len ? 32 : 16), 1));  /* the Status TRB */
@@ -1055,6 +1061,34 @@ ssize_t readlink(const char *restrict path, char *restrict buf, size_t len)
     return n;
 }
 
+/* The DM's loop as dm.c's serve() runs it, for loop_pass(): every
+ * source added but the uevent socket (which the cases drive). One added
+ * on an fd retires the one closed there (fd -1; kept, as the DM keeps
+ * what its sources point to). */
+static struct {
+    int fd, on;
+    short events;
+    void (*cb)(void *);
+    void *arg;
+} src[256];
+static int nsrc;
+
+static void src_add(int fd, short events, void (*cb)(void *), void *arg)
+{
+    for (int i = 0; i < nsrc; i++)
+        if (src[i].fd == fd)
+            src[i].fd = -1;
+    if (nsrc == 256) {
+        TEST_ASSERT(0);
+        return;
+    }
+    src[nsrc].fd = fd;
+    src[nsrc].on = 0;
+    src[nsrc].events = events;
+    src[nsrc].cb = cb;
+    src[nsrc++].arg = arg;
+}
+
 /* The DM's loop, as the tablet sees it: the fd it watches. */
 static void (*fd_cb)(void *);
 static void *fd_arg;
@@ -1068,6 +1102,7 @@ int dm_add_fd(int fd, void (*cb)(void *arg), void *arg)
         nl_arg = arg;
         return 0;
     }
+    src_add(fd, POLLIN, cb, arg);
     fd_watched = fd;
     fd_cb = cb;
     fd_arg = arg;
@@ -1084,6 +1119,7 @@ static int pt_nadd;
 int dm_add_fd_ev(int fd, short events, void (*cb)(void *arg), void *arg)
 {
     pt_nadd++;
+    src_add(fd, events, cb, arg);
     pt_watched = fd;
     pt_events = events;
     pt_cb = cb;
@@ -1097,6 +1133,9 @@ void dm_enable_fd(int fd, int on)
 {
     if (fd >= 0 && fd < 64)
         pt_fd_off = on ? pt_fd_off & ~(1ULL << fd) : pt_fd_off | 1ULL << fd;
+    for (int i = 0; i < nsrc; i++)
+        if (src[i].fd == fd)
+            src[i].on = on;
     if (fd == nl_fd)
         nl_on = on;
     if (fd == fd_watched)
@@ -1273,6 +1312,17 @@ static struct usbdevfs_ctrltransfer pt_ctrl;
 static struct usbdevfs_setinterface pt_si;
 static struct usbdevfs_urb *pt_flying[4], *pt_done[4];
 static int pt_nfly, pt_ndone;
+/* the file (fd) each URB was submitted on, which alone reaps it */
+static int pt_fly_fd[4], pt_done_fd[4], pt_fd_at = -1;
+/* pt_nctrl counts control requests the device saw, as USBDEVFS_CONTROL
+ * or as a control URB; pt_nsync the former (but the lend's
+ * GET_CONFIGURATION). pt_bad_urb: control URBs usbfs refuses
+ * (proc_do_submiturb) or must not get (usbcore keeps state for them).
+ * pt_sync_log: SETINTERFACE (interface << 8 | altsetting) and CLEAR_HALT
+ * (0x10000 | endpoint), in order. pt_discard_n: bytes a URB discarded
+ * had moved, which usbfs hands over with its -ENOENT. */
+static int pt_nsync, pt_bad_urb, pt_nsync_log, pt_discard_n;
+static unsigned pt_sync_log[16];
 /* the calls on an interface, in order: USBDEVFS_IOCTL as the call it carries */
 struct pt_call {
     unsigned long req;
@@ -1361,6 +1411,46 @@ pid_t fork(void)
     return pid;
 }
 
+/* URB i in flight completes: its file's to reap. */
+static void pt_land(int i)
+{
+    pt_done_fd[pt_ndone] = pt_fly_fd[i];
+    pt_done[pt_ndone++] = pt_flying[i];
+    pt_nfly--;
+    pt_flying[i] = pt_flying[pt_nfly];
+    pt_fly_fd[i] = pt_fly_fd[pt_nfly];
+}
+
+/* A control URB as usbfs takes it (Linux 6.12 proc_do_submiturb): on
+ * endpoint 0, its setup packet the buffer's first 8 bytes and its data
+ * stage after them, the buffer holding wLength; only usbfs's flags.
+ * Counted as the device's request; 0, or -1 for EINVAL -- and for the
+ * requests usbcore keeps state for (SET_ADDRESS, SET_CONFIGURATION,
+ * SET_INTERFACE, CLEAR_FEATURE(ENDPOINT_HALT) of an endpoint), which
+ * usbfs sends as they are and the DM must make its own calls. */
+static int pt_ctrl_urb(const struct usbdevfs_urb *u)
+{
+    const uint8_t *s = u->buffer;
+    unsigned w;
+
+    if ((u->endpoint & 0x7f) != 0 || u->buffer_length < 8 || s == NULL ||
+        (u->flags & ~(unsigned)(USBDEVFS_URB_SHORT_NOT_OK | USBDEVFS_URB_BULK_CONTINUATION |
+                                USBDEVFS_URB_NO_FSBR | USBDEVFS_URB_ZERO_PACKET | USBDEVFS_URB_NO_INTERRUPT)))
+        return -1;
+    w = s[6] | (unsigned)s[7] << 8;
+    if ((unsigned)u->buffer_length < 8 + w)
+        return -1;
+    if ((s[0] == 0x00 && (s[1] == 5 || s[1] == 9)) || (s[0] == 0x01 && s[1] == 11) ||
+        (s[0] == 0x02 && s[1] == 1 && s[2] == 0 && s[3] == 0 && (s[4] & 0xf) != 0))
+        return -1;
+    pt_ctrl = (struct usbdevfs_ctrltransfer){
+        .bRequestType = s[0], .bRequest = s[1], .wValue = (uint16_t)(s[2] | s[3] << 8),
+        .wIndex = (uint16_t)(s[4] | s[5] << 8), .wLength = (uint16_t)w,
+    };
+    pt_nctrl++;
+    return 0;
+}
+
 static int pt_ioctl(unsigned long req, void *p)
 {
     int gone = pt_at == pt_ino2 ? pt_gone2 : pt_gone;
@@ -1392,6 +1482,7 @@ static int pt_ioctl(unsigned long req, void *p)
         }
         pt_ctrl = *c;
         pt_nctrl++;
+        pt_nsync++;
         if (pt_ctrl_ret < 0) {
             errno = EPIPE;
             return -1;
@@ -1420,10 +1511,16 @@ static int pt_ioctl(unsigned long req, void *p)
     }
     if (req == USBDEVFS_SETINTERFACE) {
         pt_si = *(struct usbdevfs_setinterface *)p;
+        if (pt_nsync_log < 16)
+            pt_sync_log[pt_nsync_log] = pt_si.interface << 8 | pt_si.altsetting;
+        pt_nsync_log++;
         return 0;
     }
     if (req == USBDEVFS_CLEAR_HALT) {
         pt_halt = *(unsigned *)p;
+        if (pt_nsync_log < 16)
+            pt_sync_log[pt_nsync_log] = 0x10000 | pt_halt;
+        pt_nsync_log++;
         return 0;
     }
     if (req == USBDEVFS_SUBMITURB) {
@@ -1431,6 +1528,12 @@ static int pt_ioctl(unsigned long req, void *p)
             errno = ENOMEM;
             return -1;
         }
+        if (((struct usbdevfs_urb *)p)->type == USBDEVFS_URB_TYPE_CONTROL && pt_ctrl_urb(p) != 0) {
+            pt_bad_urb++;
+            errno = EINVAL;
+            return -1;
+        }
+        pt_fly_fd[pt_nfly] = pt_fd_at;
         pt_flying[pt_nfly++] = p;
         pt_nsubmit++;
         return 0;
@@ -1438,22 +1541,30 @@ static int pt_ioctl(unsigned long req, void *p)
     if (req == USBDEVFS_DISCARDURB) {
         for (int i = 0; i < pt_nfly; i++)
             if (pt_flying[i] == p) {
-                pt_flying[i] = pt_flying[--pt_nfly];
-                ((struct usbdevfs_urb *)p)->status = -ENOENT;
-                pt_done[pt_ndone++] = p;
+                struct usbdevfs_urb *u = p;
+                int at = u->type == USBDEVFS_URB_TYPE_CONTROL ? 8 : 0;
+
+                /* what the device moved before the kill: still handed over */
+                memset((uint8_t *)u->buffer + at, 0xd5, (size_t)pt_discard_n);
+                u->actual_length = pt_discard_n;
+                u->status = -ENOENT;
+                pt_land(i);
                 return 0;
             }
         errno = EINVAL;
         return -1;
     }
     if (req == USBDEVFS_REAPURBNDELAY) {
-        if (pt_ndone == 0) {
-            errno = gone ? ENODEV : EAGAIN;
-            return -1;
-        }
-        *(void **)p = pt_done[0];
-        memmove(pt_done, pt_done + 1, sizeof(pt_done[0]) * (size_t)--pt_ndone);
-        return 0;
+        for (int i = 0; i < pt_ndone; i++)
+            if (pt_done_fd[i] == pt_fd_at) {
+                *(void **)p = pt_done[i];
+                pt_ndone--;
+                memmove(pt_done + i, pt_done + i + 1, sizeof(pt_done[0]) * (size_t)(pt_ndone - i));
+                memmove(pt_done_fd + i, pt_done_fd + i + 1, sizeof(pt_done_fd[0]) * (size_t)(pt_ndone - i));
+                return 0;
+            }
+        errno = gone ? ENODEV : EAGAIN;
+        return -1;
     }
     errno = ENOTTY;
     return -1;
@@ -1467,15 +1578,102 @@ static void pt_complete(int ep, const void *data, int n, int status)
         if (pt_flying[i]->endpoint == ep) {
             struct usbdevfs_urb *u = pt_flying[i];
 
-            pt_flying[i] = pt_flying[--pt_nfly];
             if (data != NULL)
                 memcpy(u->buffer, data, (size_t)n);
             u->actual_length = n;
             u->status = status;
-            pt_done[pt_ndone++] = u;
+            pt_land(i);
             return;
         }
     TEST_ASSERT(0);
+}
+
+/* One pass of the loop: each enabled source that is ready has its
+ * callback run once. A usbfs file (POLLOUT) is ready when a URB it was
+ * given has completed (usbdev_poll); of the others, only anonymous
+ * files (an eventfd, a timerfd) are polled -- the evdev pipes and files
+ * of earlier cases are their own cases' to drive. */
+static void loop_pass(void)
+{
+    for (int i = 0; i < nsrc; i++) {
+        struct pollfd pf = { src[i].fd, POLLIN, 0 };
+        struct stat st;
+        int ready = 0;
+
+        if (!src[i].on)
+            continue;
+        if (src[i].events == POLLOUT) {
+            for (int k = 0; k < pt_ndone; k++)
+                ready |= pt_done_fd[k] == src[i].fd;
+        } else {
+            ready = fstat(src[i].fd, &st) == 0 && (st.st_mode & S_IFMT) == 0 && poll(&pf, 1, 0) == 1 &&
+                    (pf.revents & POLLIN);
+        }
+        if (ready)
+            src[i].cb(src[i].arg);
+    }
+}
+
+/* The control URB in flight: its index in pt_flying, or -1. */
+static int pt_ctrl_at(void)
+{
+    for (int i = 0; i < pt_nfly; i++)
+        if (pt_flying[i]->type == USBDEVFS_URB_TYPE_CONTROL)
+            return i;
+    return -1;
+}
+
+/* usbfs completes the control URB in flight: `n` bytes of its data stage
+ * (from `data` for IN, after the setup packet), with `status`. */
+static void pt_ctrl_done(const void *data, int n, int status)
+{
+    int i = pt_ctrl_at();
+    struct usbdevfs_urb *u;
+
+    TEST_ASSERT(i >= 0);
+    if (i < 0)
+        return;
+    u = pt_flying[i];
+    if (data != NULL)
+        memcpy((uint8_t *)u->buffer + 8, data, (size_t)n);
+    u->actual_length = n;
+    u->status = status;
+    pt_land(i);
+}
+
+/* The device answers the control URB in flight, if one is, as it did
+ * USBDEVFS_CONTROL (pt_ctrl_ret: a stall when negative, else that many
+ * bytes, 0x5a for IN, at most wLength), and the loop reaps it: 1; 0 when
+ * none flies (the request went to usbfs synchronously). */
+static int pt_answer(void)
+{
+    int i = pt_ctrl_at(), n;
+    const uint8_t *s;
+
+    if (i < 0)
+        return 0;
+    s = pt_flying[i]->buffer;
+    n = pt_ctrl_ret < 0 ? 0 : pt_ctrl_ret < (s[6] | s[7] << 8) ? pt_ctrl_ret : (s[6] | s[7] << 8);
+    if (s[0] & 0x80)
+        memset((uint8_t *)pt_flying[i]->buffer + 8, 0x5a, (size_t)n);
+    pt_ctrl_done(NULL, n, pt_ctrl_ret < 0 ? -EPIPE : 0);
+    loop_pass();
+    return 1;
+}
+
+/* A request of lent device w made as its controller makes it: while not
+ * answered (-EAGAIN), answered (pt_answer) and the loop run, then asked
+ * again; its result. */
+static int pt_req(struct usb_dev *w, const uint8_t setup[8], uint8_t *b, int len)
+{
+    int rc = w->ops->request(w, setup, b, len);
+
+    for (int k = 0; k < 4 && rc == -EAGAIN; k++) {
+        if (!pt_answer())
+            loop_pass();
+        rc = w->ops->request(w, setup, b, len);
+    }
+    return rc;
 }
 
 /* USBDEVFS_GETDRIVER: "usbfs" while some other open of the file holds a
@@ -1507,6 +1705,7 @@ int ioctl(int fd, unsigned long req, ...)
 
         if (req == USBDEVFS_GETDRIVER)
             return pt_driver(fd, p);
+        pt_fd_at = fd;
         r = pt_ioctl(req, p);
         if (r == 0 && req == USBDEVFS_DISCONNECT_CLAIM)
             (void)flock(fd, LOCK_SH);
@@ -1762,12 +1961,13 @@ static void pt_unplug(const char *path, struct usb_dev *u)
     /* a call made for the guest finds it gone: that call is the last */
     for (unsigned k = 0; k < sizeof(how) / sizeof(how[0]); k++) {
         pt_gone = 0;
+        loop_pass();                            /* each call a guest doorbell: a pass of its own */
         TEST_ASSERT((w = usb_pt_new(path)) != NULL);
         w->detach = on_detach;
         detached = 0;
         pt_gone = 1;
         n = pt_nioctl;
-        rc = how[k] != NULL ? w->ops->request(w, how[k], b, 8) : w->ops->data(w, 0x02, b, 8);
+        rc = how[k] != NULL ? pt_req(w, how[k], b, 8) : w->ops->data(w, 0x02, b, 8);
         TEST_ASSERT(rc < 0 && rc != -EAGAIN && detached == 1 && detached_dev == w && pt_on == 0 &&
                     pt_nioctl == n + 1);
         pt_quiet(w);
@@ -1822,9 +2022,11 @@ static void usb_pt(struct pci_vdev *d)
     get_desc(0x80, 0x200, 18, 4);
     pt_ctrl_ret = 0;
     at = control(0x21, 0x0a, 0, 0, 0);                  /* SET_IDLE */
+    (void)pt_answer();
     TEST_ASSERT(xfer(&e, 1, 0, at + 16, 1) && pt_ctrl.bRequestType == 0x21 && pt_ctrl.bRequest == 0x0a);
     pt_ctrl_ret = -1;
     at = control(0x80, 6, 0x300, 0, 4);
+    (void)pt_answer();
     TEST_ASSERT(xfer(&e, 6, 0, at, 1) && ep_state(1) == 2);
     unhalt();
     /* the configuration it has: no request reaches usbfs; another: stall */
@@ -1837,13 +2039,17 @@ static void usb_pt(struct pci_vdev *d)
     /* SET_ADDRESS: not the guest's to send */
     at = control(0x00, 5, 7, 0, 0);
     TEST_ASSERT(xfer(&e, 1, 0, at + 16, 1) && pt_nctrl == 0);
-    /* SET_INTERFACE and CLEAR_FEATURE(ENDPOINT_HALT): usbfs's own calls */
+    /* SET_INTERFACE and CLEAR_FEATURE(ENDPOINT_HALT): usbfs's own calls,
+     * each guest doorbell a pass of the DM's loop of its own */
     at = control(0x01, 11, 1, 1, 0);
+    loop_pass();
     TEST_ASSERT(xfer(&e, 1, 0, at + 16, 1) && pt_si.interface == 1 && pt_si.altsetting == 1);
     at = control(0x02, 1, 0, 0x81, 0);
+    loop_pass();
     TEST_ASSERT(xfer(&e, 1, 0, at + 16, 1) && pt_halt == 0x81 && pt_nctrl == 0);
     pt_ctrl_ret = 0;
     at = control(0x02, 1, 0, 0, 0);                     /* EP0's: to the device */
+    (void)pt_answer();
     TEST_ASSERT(xfer(&e, 1, 0, at + 16, 1) && pt_nctrl == 1 && pt_ctrl.bRequestType == 0x02);
     /* interrupt IN: a URB, the transfer waits; 3 bytes come: short */
     intr_in(EP1R);
@@ -2132,12 +2338,13 @@ static void back_on(struct usb_dev *w, int times, int nadd)
 {
     struct stat st;
     uint8_t b[8];
-    int k = pt_nctrl, sub = pt_nsubmit;
+    int k = pt_nctrl, sub;
 
     TEST_ASSERT(attached == times && attached_dev == w && pt_claimed == 3 && pt_nclaim == 2);
     TEST_ASSERT(pt_nadd == nadd && pt_on == 1 && fstat(pt_watched, &st) == 0 && st.st_ino == pt_ino);
     pt_ctrl_ret = 18;
-    TEST_ASSERT(w->ops->request(w, get_dev_desc, b, 8) == 8 && pt_nctrl == k + 1 && pt_ctrl.wValue == 0x100);
+    TEST_ASSERT(pt_req(w, get_dev_desc, b, 8) == 8 && pt_nctrl == k + 1 && pt_ctrl.wValue == 0x100);
+    sub = pt_nsubmit;                           /* the request's own URB, if one, counted before */
     TEST_ASSERT(w->ops->data(w, 0x81, b, 8) == -EAGAIN && pt_nsubmit == sub + 1 && pt_nfly == 1);
     pt_complete(0x81, "ok", 2, 0);
     pt_cb(pt_arg);
@@ -2852,7 +3059,7 @@ static void kp_back(void)
     w = kp_unplugged();
     pt_gone = 0;
     uevent("add", PT_DEVPATH, "usb", "usb_device", "bus/usb/002/004", 0);
-    if (w->ops->request(w, get_dev_desc, b, 8) < 0 || pt_at != pt_ino2)
+    if (pt_req(w, get_dev_desc, b, 8) < 0 || pt_at != pt_ino2)
         _exit(5);
     raise(SIGKILL);
 }
@@ -2871,7 +3078,7 @@ static void kp_late(void)
         if (fcntl(fd, F_GETFL) >= 0 && (fcntl(fd, F_GETFL) & O_ACCMODE) == O_WRONLY && is_fifo(fd))
             close(fd);
     usleep(300000);
-    if (w->ops->request(w, get_dev_desc, b, 8) < 0)    /* the DM's last usbfs call */
+    if (pt_req(w, get_dev_desc, b, 8) < 0)             /* the DM's last usbfs call */
         _exit(4);
     raise(SIGKILL);
 }
@@ -3360,7 +3567,7 @@ static void pt_two(struct pci_vdev *d)
     n = pt_nioctl;
     TEST_ASSERT(b->ops->request(b, get_dev_desc, buf, 8) == -1 && pt_nioctl == n);
     pt_ctrl_ret = 18;
-    TEST_ASSERT(a->ops->request(a, get_dev_desc, buf, 8) == 8 && pt_at == ia);
+    TEST_ASSERT(pt_req(a, get_dev_desc, buf, 8) == 8 && pt_at == ia);
     /* b's add (node 002/010): b back, a's port as it was */
     p3 = rd32(0x440);
     pt_gone2 = 0;
@@ -3375,7 +3582,7 @@ static void pt_two(struct pci_vdev *d)
                                "dm: usb-pt 2-4 back on /dev/bus/usb/002/010\n"));
     TEST_ASSERT((rd32(0x450) & 1) == 1 && next_event(&e) && type_of(&e) == 34 && e.p >> 24 == 4 &&
                 !next_event(&e) && rd32(0x440) == p3);
-    TEST_ASSERT(b->ops->request(b, get_dev_desc, buf, 8) == 8 && pt_at == pt_ino2);
+    TEST_ASSERT(pt_req(b, get_dev_desc, buf, 8) == 8 && pt_at == pt_ino2);
     /* the DM's exit: each gives back its two interfaces, from its own file */
     pt_nlog = 0;
     usb_pt_release_all();

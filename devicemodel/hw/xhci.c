@@ -501,6 +501,10 @@ static uint32_t cmd_endpoint(struct xhci *x, int id, unsigned type, uint64_t p, 
     case XHCI_TRB_TYPE_RESET_EP:
         if (e->state != XHCI_ST_EP_HALTED)
             return XHCI_TRB_ERROR_CONTEXT_STATE;
+        /* the TD it halted on is dropped: what the device still has out
+         * for it (a TD the guest rewrote under a request) never answers
+         * the next one */
+        dev_cancel(x, id, dci);
         e->state = XHCI_ST_EP_STOPPED;
         break;
     case XHCI_TRB_TYPE_STOP_EP:
@@ -672,6 +676,8 @@ static int control_td(struct xhci *x, int id, struct xhci_ep *e, struct usb_dev 
     if (len > tlen)
         len = tlen;
     rc = u->ops->request(u, setup, buf, (int)len);
+    if (rc == -EAGAIN)
+        return 0;               /* out: the TD waits for the device's wake */
     if (rc < 0) {
         ep_halt(x, id, 1, e->deq, XHCI_TRB_ERROR_STALL);
         return 1;
