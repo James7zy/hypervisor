@@ -86,6 +86,7 @@ void vgic_init(struct vcpu *vcpu)
     for (u32 a = 0; a < 2U; a++)            /* clears asked of a dead list */
         for (u32 w = 0; w < 32U; w++)
             __atomic_store_n(&vcpu->arch.lr_clr[a][w], 0U, __ATOMIC_RELAXED);
+    vcpu->arch.lr_off = false;
     for (u32 i = 0; i < 4U; i++) {
         vcpu->arch.ich_ap0r[i] = 0;
         vcpu->arch.ich_ap1r[i] = 0;
@@ -295,9 +296,11 @@ void vgic_flush(struct vcpu *v)
     if (v == NULL || v != current_vcpu())
         return;                       /* live LRs live on their own pCPU */
     /* A pCPU whose vCPU went OFF still names it current: a kick there (the
-     * CPU_ON's own) must not move its pending sets into LRs its load blanks. */
+     * CPU_ON's own) must not move its pending sets into LRs its load blanks.
+     * Nor one on its way off (lr_off): a line raised again by its own
+     * vgic_cpu_off waits in its pending set. */
     enum vcpu_state st = __atomic_load_n(&v->state, __ATOMIC_ACQUIRE);
-    if (st == VCPU_OFF || st == VCPU_ON_PENDING) {
+    if (st == VCPU_OFF || st == VCPU_ON_PENDING || v->arch.lr_off) {
         /* no refill is owed either: a stale underflow request would keep
          * the maintenance IRQ firing in this pCPU's idle window */
         if ((v->arch.ich_hcr_el2 & ICH_HCR_EL2_UIE) != 0ULL) {
@@ -627,6 +630,7 @@ void vgic_cpu_off(void)
                   SYSREG_READ(ICH_LR3_EL2) };
     u32 pend[3], hwact[3], done[3], np, nh;
 
+    v->arch.lr_off = true;      /* before any raise below can flush */
     vgic_lr_cpu_off(lr, 3U, pend, &np, hwact, &nh);
     u32 nd = vgic_lr_completed(lr, 3U, v->owner->arch.vgicd.resample, done);
     for (u32 i = 0; i < 3U; i++) {
@@ -639,7 +643,7 @@ void vgic_cpu_off(void)
     for (u32 i = 0; i < nh; i++)
         (void)vgicd_spi_hw(v->owner, hwact[i] & 0xFFFFU, hwact[i] >> 16, gic_spi_clear_active);
     /* One still routed to v itself waits in v's pending set for its next
-     * CPU_ON: no local flush, which would put it back in the LRs. An LPI
+     * CPU_ON (lr_off: no local flush puts it back in the LRs). An LPI
      * goes where it was last mapped or moved: Linux MOVIs a CPU's LPIs
      * away before CPU_OFF, and lpi_move leaves listed copies behind (KVM
      * moves a pending one to its new target's list). One still mapped to
@@ -834,6 +838,13 @@ void vgic_lr_clear_asked(struct vcpu *v)
     bool freed = false;
     bool asked = false;
     bool locked = false;
+    enum vcpu_state st = __atomic_load_n(&v->state, __ATOMIC_ACQUIRE);
+
+    /* As vgic_flush: an OFF or ON_PENDING vCPU's live list registers are
+     * a dead list (SYSTEM_OFF leaves them, the idle window's kick gets
+     * here); its load blanks them and lr_clr (vgic_init). */
+    if (st == VCPU_OFF || st == VCPU_ON_PENDING)
+        return;
 
     for (u32 a = 0; a < 2U; a++)
         for (u32 w = 0; w < 32U; w++) {

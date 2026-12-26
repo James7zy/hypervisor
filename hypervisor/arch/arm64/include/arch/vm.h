@@ -251,6 +251,11 @@ struct vcpu_arch {
      * applies them at its next kick or this vCPU's next restore
      * (vgic_lr_clear_asked). */
     u32 lr_clr[2][32];
+    /* From vgic_cpu_off to vgic_init: the vCPU is going off, still
+     * RUNNING, so its list registers take nothing (the load blanks them).
+     * Set by its own pCPU; cleared by vgic_init, at its next load or by
+     * the pCPU resetting it, the vCPU OFF then. */
+    bool lr_off;
     /* pending SPIs, and the PMU's PPI 23, by INTID (bit n = INTID n, under spi_lock).
      * A set, not a queue: an edge pending twice coalesces and nothing is
      * ever dropped; vgic_flush moves them into LR1..LR3. */

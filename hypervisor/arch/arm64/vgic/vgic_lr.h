@@ -94,7 +94,9 @@ u32 vgic_ap_running_prio(const u32 *ap, u32 nreg, u32 prebits);
  * hardware-linked one to hwact[] for the distributor, as
  * VGIC_LR_WANT(vINTID, pINTID). An Active
  * software slot is left Invalid with its EOI, for vgic_lr_completed to
- * report a resample; every other slot becomes 0. SGIs are dropped.
+ * report a resample, and an Invalid one is left as it is (the guest's EOI
+ * may still await its maintenance); every other slot becomes 0. SGIs are
+ * dropped.
  * pend/hwact hold nlr entries each. */
 void vgic_lr_cpu_off(u64 *lr, u32 nlr, u32 *pend, u32 *np, u32 *hwact, u32 *nh);
 

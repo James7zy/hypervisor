@@ -292,7 +292,9 @@ void vgic_lr_cpu_off(u64 *lr, u32 nlr, u32 *pend, u32 *np, u32 *hwact, u32 *nh)
             lr[i] = 0;
             continue;
         }
-        if (lr_free(lr[i]) || id < 32U || id >= 1020U) {
+        if (lr_free(lr[i]))
+            continue;       /* EOIed, its maintenance not taken: still owed a resample */
+        if (id < 32U || id >= 1020U) {
             lr[i] = 0;
             continue;
         }
