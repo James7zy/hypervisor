@@ -2067,6 +2067,49 @@ test-qemu-smmu:
 	SVM_TEST_TIMEOUT=30 \
 	sh tests/integration/run_svm_test.sh tests/svm/expect/smmu-bridge.txt
 
+# A VM's passed-through function and vITS under pseudo-random use: VM1
+# drives edu's configuration space, BAR0, MSI and the vITS, checking each
+# result against the PCI and GIC rules, with a driver's rebuild and a real
+# MSI every 256 steps; VM0 checks its own edu and RAM (pfuzz.c). A longer
+# run: make test-qemu-pfuzz PFUZZ_SEED=7 PFUZZ_STEPS=40000 PFUZZ_SECS=200
+# SVM_TEST_TIMEOUT=240.
+.PHONY: pfuzz test-qemu-pfuzz
+PFUZZ_SEED  ?= 1
+PFUZZ_STEPS ?= 2000
+PFUZZ_SECS  ?= 20
+PFUZZ_BINS  := $(BUILD_DIR)/pfuzz/pfuzz-vm0.bin $(BUILD_DIR)/pfuzz/pfuzz-vm1.bin
+PFUZZ_ARGS  := -DPFUZZ_SEED=$(PFUZZ_SEED)UL -DPFUZZ_STEPS=$(PFUZZ_STEPS)UL -DPFUZZ_SECS=$(PFUZZ_SECS)UL
+.SECONDARY: $(PFUZZ_BINS:.bin=.elf)
+pfuzz: $(PFUZZ_BINS)
+
+# a new seed or length rebuilds the guests
+ifneq ($(filter pfuzz,$(MAKECMDGOALS)),)
+PFUZZ_STAMP := $(BUILD_DIR)/pfuzz/.args
+ifneq ($(PFUZZ_ARGS),$(file < $(PFUZZ_STAMP)))
+$(shell mkdir -p $(BUILD_DIR)/pfuzz)
+$(file > $(PFUZZ_STAMP),$(PFUZZ_ARGS))
+endif
+$(PFUZZ_BINS:.bin=.elf): $(PFUZZ_STAMP)
+endif
+
+$(BUILD_DIR)/pfuzz/pfuzz-vm%.elf: tests/svm/cases/pfuzz.c $(SVM_COMMON) tests/svm/svm_lib.h tests/svm/svm.lds hypervisor/include/hypercall.h
+	@mkdir -p $(dir $@)
+	$(CC) $(SVM_CFLAGS) -mgeneral-regs-only -mstrict-align -DXVM_ID=$* $(PFUZZ_ARGS) \
+	      -Wl,--no-warn-rwx-segments -T tests/svm/svm.lds -o $@ $< $(SVM_COMMON)
+
+$(BUILD_DIR)/pfuzz/pfuzz-vm%.bin: $(BUILD_DIR)/pfuzz/pfuzz-vm%.elf
+	$(OBJCOPY) -O binary $< $@
+
+PFUZZ_BUILD_DIR := build/test-pfuzz
+test-qemu-pfuzz:
+	$(MAKE) BUILD_DIR=$(PFUZZ_BUILD_DIR) HV_GUEST=svm_smmu all pfuzz
+	LINUX_IMAGE= HYPERVISOR_ELF=$(PFUZZ_BUILD_DIR)/hypervisor.elf \
+	SVM_BIN=$(PFUZZ_BUILD_DIR)/pfuzz/pfuzz-vm0.bin \
+	SVM_BIN2=$(PFUZZ_BUILD_DIR)/pfuzz/pfuzz-vm1.bin \
+	QEMU_EXTRA_ARGS="-global arm-smmuv3.stage=2 $(SMMU_QEMU_ARGS)" \
+	SVM_FORBID=tests/svm/expect/pfuzz-forbid.txt SVM_TEST_TIMEOUT=$${SVM_TEST_TIMEOUT:-30} \
+	sh tests/integration/run_svm_test.sh tests/svm/expect/pfuzz.txt
+
 # Firmware-reserved memory: the svm_carveout profile declares VM1's
 # RAM firmware's. VM1's Stage-2 build is refused and VM1 left OFF -- its
 # program never prints -- while VM0 runs to the end.
@@ -2440,7 +2483,7 @@ hsm-clean:
 	rm -f guest/hsm/*.ko guest/hsm/*.mod guest/hsm/*.mod.c \
 	      guest/hsm/.*.cmd guest/hsm/modules.order
 
-test: check-arch-boundary test-x86-stub check-offsets check-offsets-target test-qemu test-qemu-vtimer test-qemu-traps test-qemu-setway test-qemu-regtrap test-qemu-mops test-qemu-fgt test-qemu-undef test-qemu-impdef test-qemu-tee test-qemu-mmio-isv0 test-qemu-mmio-isv0-mmu test-qemu-mmio-isv0-vm1 test-qemu-psci test-qemu-dual test-qemu-pmu test-qemu-shell test-qemu-vspi test-qemu-irqinj test-qemu-ctxsw test-qemu-debug test-qemu-preempt test-qemu-xvm test-qemu-setway-share test-qemu-glog test-qemu-gfuzz test-qemu-xvm2 test-qemu-hcall test-qemu-ioreq test-qemu-mmio-fwd test-qemu-pause-confirm test-qemu-pause-confirm-xvm2 test-qemu-hcall-xvm2 test-qemu-lifecycle test-qemu-lifecycle-xvm2 test-qemu-pause-smp test-qemu-pause-timer test-qemu-pause-dual test-qemu-pause-fault test-qemu-s2fault test-qemu-serror test-qemu-s2bounds test-qemu-carveout test-qemu-fwb test-qemu-mmio-pt test-qemu-s2perm test-qemu-release test-qemu-sysoff test-qemu-wfi test-qemu-vgicfuzz test-qemu-wx test-qemu-smmu test-qemu-throttle test-qemu-sbuf
+test: check-arch-boundary test-x86-stub check-offsets check-offsets-target test-qemu test-qemu-vtimer test-qemu-traps test-qemu-setway test-qemu-regtrap test-qemu-mops test-qemu-fgt test-qemu-undef test-qemu-impdef test-qemu-tee test-qemu-mmio-isv0 test-qemu-mmio-isv0-mmu test-qemu-mmio-isv0-vm1 test-qemu-psci test-qemu-dual test-qemu-pmu test-qemu-shell test-qemu-vspi test-qemu-irqinj test-qemu-ctxsw test-qemu-debug test-qemu-preempt test-qemu-xvm test-qemu-setway-share test-qemu-glog test-qemu-gfuzz test-qemu-xvm2 test-qemu-hcall test-qemu-ioreq test-qemu-mmio-fwd test-qemu-pause-confirm test-qemu-pause-confirm-xvm2 test-qemu-hcall-xvm2 test-qemu-lifecycle test-qemu-lifecycle-xvm2 test-qemu-pause-smp test-qemu-pause-timer test-qemu-pause-dual test-qemu-pause-fault test-qemu-s2fault test-qemu-serror test-qemu-s2bounds test-qemu-carveout test-qemu-fwb test-qemu-mmio-pt test-qemu-s2perm test-qemu-release test-qemu-sysoff test-qemu-wfi test-qemu-vgicfuzz test-qemu-wx test-qemu-smmu test-qemu-pfuzz test-qemu-throttle test-qemu-sbuf
 
 # the performance baseline. NOT in `test` (ADR-0009): TCG timing is
 # no pass/fail. The oracle only guards against rot: each metric must print a

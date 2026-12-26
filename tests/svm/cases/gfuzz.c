@@ -27,7 +27,9 @@
  *
  * Checked for each step:
  *  - an exception only of an allowed class -- UNDEF for MRS/MSR/memory;
- *    for memory the external abort EL2 injects, or an EL1 alignment,
+ *    for memory the external abort EL2 injects -- not for an aligned
+ *    single or pair access inside one page of the vGIC or vUART window,
+ *    which EL2 emulates -- or an EL1 alignment,
  *    address size or exclusive/atomic fault; for the fetch an instruction
  *    abort, external or address size, at the target -- once, at the
  *    instruction, with x0..x29 as they were;
@@ -199,7 +201,7 @@ static unsigned int fz_slot[2][1024] __attribute__((aligned(4096)));
 struct fz {
     unsigned int *slot;
     unsigned long io[30], in[8], seed, step, x0_after, want, freq, t0, t1;
-    unsigned int may, wr, kind, cpu, rz, check;
+    unsigned int may, wr, kind, cpu, rz, check, emu;
     unsigned long undef, sea, align, other;
 };
 static struct fz fzs[2] = { { .slot = fz_slot[0] }, { .slot = fz_slot[1] } };
@@ -460,6 +462,14 @@ static int raz(unsigned long a, unsigned long n)
            within(a, n, UART + 0x4UL, 0x14UL) || within(a, n, UART + 0x4CUL, 0xFE0UL - 0x4CUL);
 }
 
+/* a window EL2 emulates for VM1, the access inside one page: a single or
+ * pair load/store (ISV=1, or the ISV=0 forms EL2 decodes) is served */
+static int emulated(unsigned long a, unsigned long n)
+{
+    return (within(a, n, GICD, 0x10000UL) || within(a, n, GICR, GICR_FRAMES * GICR_STRIDE) ||
+            within(a, n, UART, 0x1000UL)) && (a & 0xFFFUL) + n <= 0x1000UL;
+}
+
 static unsigned long target(unsigned long q, unsigned int *reg)
 {
     *reg = (unsigned int)((q >> 52) % N(regions));
@@ -495,6 +505,7 @@ static unsigned int gen_mem(struct fz *f, unsigned long r, unsigned int rt)
 
     f->may = f->wr = ld ? 1U << rt : 0U;
     f->rz = ld && raz(addr, bytes);
+    f->emu = form <= 5U && (addr & (bytes - 1U)) == 0UL && emulated(addr, bytes);
     switch (form) {
     case 0:     /* LDR/STR, unsigned offset 0 */
         insn = (s << 30) | 0x39000000U | (ld << 22) | rt;
@@ -661,6 +672,8 @@ static const char *judge(struct fz *f, unsigned long n0)
         return NULL;
     }
     if (ec == 0x25UL && f->kind == K_MEM) {
+        if (fsc == 0x10UL && f->emu)
+            return "an access EL2 emulates took an external abort";
         if (fsc == 0x10UL)
             f->sea++;
         else if (fsc == 0x21UL)

@@ -1,0 +1,5 @@
+[hv] PCI 0:2.0 1234:11e8 -> VM1
+PFUZZ: VM1 starts, seed
+PFUZZ: all steps passed
+PFUZZ: hypervisor still answers
+BYSTANDER: intact
