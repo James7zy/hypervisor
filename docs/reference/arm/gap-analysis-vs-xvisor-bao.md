@@ -53,13 +53,14 @@ flowchart LR
 
 ## 3. 未排期或只部分覆盖的项：记为已知缺口
 
-下面五项没有排进任何里程碑，或者只覆盖了一部分。按 `CLAUDE.md` 的
+下面五项（2026-12-26 补一项）没有排进任何里程碑，或者只覆盖了一部分。按 `CLAUDE.md` 的
 “里程碑前置：限时与范围锁”：前置阶段的范围在开工前锁定，**过程中新发现的缺口记成已知缺口，
 不追加进当前前置阶段**；前置 A 的时间盒是 2 周、前置 B 是 1 周，到期未完成的部分也转为已知缺口。
 
 | 项 | 说明 | 何时再评估 |
 |---|---|---|
 | guest cache 维护 | set/way 操作的陷入（`HCR_EL2.TSW`）、指令 cache 一致性。xvisor 在 `cpu_vcpu_helper.c` 里设了 `TSW` | M11 之后。2026-12-26 补：EL2 以 Normal-WB 读写 guest RAM，在没有 FEAT_S2FWB 的核（RK3588）上遇到关着缓存写内存的 guest 会读到旧数据。ISV=0 解码的取指**已修**（读之前 `dc civac`）。仍是缺口：~~vITS `its_mem` 不遵守 GITS_CBASER/BASER 和 GICR_PROPBASER 的 cacheability（另一片处理）~~（同日补：已处理，四个表寄存器读回 EL2 实际用的属性，见 [vITS 表属性](../../superpowers/specs/2026-12-26-arm-vits-table-attributes.md)）；io_req 页（只在 Service VM 的 stage-2 里）的属性没有写进 ABI（[EL2 入口随机测试](../../superpowers/specs/2026-12-26-arm-guest-entry-fuzz.md)） |
+| DM 对不可信 guest 输入 | 2026-12-26 补：virtio-mmio 的 7 个后端和两个 RTC 已有随机测试（[spec](../../superpowers/specs/2026-12-26-dm-guest-input-fuzz.md)）。仍是缺口：USB 直通的同步控制传输（最多约 34 分钟）、慢速 i2c 总线、卡住的 blk 后端文件都会阻塞主循环；ivshmem BAR2 地址未裁剪就交给 HSM；virtio-pci、vhost、xHCI/USB、ivshmem、PCI 核心没有随机覆盖 | 另开一片 |
 | SError 与 RAS | 真机上会遇到，QEMU 里几乎不触发 | M15 上板前 |
 | Spectre 类缓解 | 如 `SMCCC_ARCH_WORKAROUND`。前置 B 的 SMCCC 探测会涉及，但没写成交付物 | M15 上板前。2026-12-26 补：**已完成**本板所需的部分：A76 的 guest 退出先跑分支历史循环；对 guest 的 WORKAROUND 回答不变，本板 guest 不查询（[Spectre-BHB 一片](../../superpowers/specs/2026-12-26-arm-spectre-bhb.md)） |
 | hypervisor 栈保护页 | 开了 Stage-1 之后才有实现基础，但没有排进具体阶段 | **已完成**（[栈保护页一片](../../superpowers/specs/2026-12-13-arm-el2-stack-guard.md)，2026-12-13） |
