@@ -767,9 +767,19 @@ static long hsm_io_probe(u32 *out)
 
 /* ── one module-owned page mapped into a target VM ───────────── */
 
+/* mem_lock also guards the memseg records below; it orders after the
+ * VM's consumer lock (DESTROY holds both). */
+static DEFINE_MUTEX(mem_lock);
+/* The page and where it is mapped; NULL: not mapped. It goes back to the
+ * kernel only once no second stage maps it: an UNMAP of that very place,
+ * or the VM's DESTROY. */
 static void *mem_page;
+static unsigned int mem_vmid;
+static u64 mem_ipa;
 
-/* A pause is a request (ADR-0028); the mapping call needs EXEC_QUIESCED. */
+/* A pause is a request (ADR-0028); the mapping call needs EXEC_QUIESCED.
+ * Its caller holds mem_lock across these sleeps (up to ~200 ms): memseg
+ * ioctls and DESTROY wait meanwhile, acceptable for a debug interface. */
 static int hsm_mem_wait_quiesced(unsigned int vmid)
 {
     for (int i = 0; i < 200; i++) {
@@ -786,19 +796,19 @@ static int hsm_mem_wait_quiesced(unsigned int vmid)
     return -EBUSY;
 }
 
-static long hsm_mem_region(struct hv_hsm_mem_region *r)
+static long hsm_mem_region_locked(struct hv_hsm_mem_region *r)
 {
     s64 rc;
 
     if (r->len != PAGE_SIZE)
-        return -EINVAL;      /* ponytail: one page per call, one caller */
+        return -EINVAL;      /* ponytail: one page per call */
 
     if (r->op == HV_HSM_MEM_OP_MAP) {
-        if (mem_page == NULL) {
-            mem_page = (void *)__get_free_page(GFP_KERNEL);
-            if (mem_page == NULL)
-                return -ENOMEM;
-        }
+        if (mem_page != NULL)
+            return -EBUSY;   /* mapped: neither rewritten nor moved */
+        mem_page = (void *)__get_free_page(GFP_KERNEL);
+        if (mem_page == NULL)
+            return -ENOMEM;
         memset(mem_page, (int)r->pattern, PAGE_SIZE);
         rc = hsm_mem_wait_quiesced(r->vmid);
         if (rc != 0)
@@ -809,14 +819,19 @@ static long hsm_mem_region(struct hv_hsm_mem_region *r)
                       HV_HSM_HC_MEM_X,
                       r->ipa, page_to_phys(virt_to_page(mem_page)), r->len,
                       NULL);
-        if (rc == 0)
+        if (rc == 0) {
+            mem_vmid = r->vmid;
+            mem_ipa = r->ipa;
             return 0;
+        }
         free_page((unsigned long)mem_page);
         mem_page = NULL;
         return hsm_errno(rc);
     }
 
     if (r->op == HV_HSM_MEM_OP_UNMAP) {
+        if (mem_page == NULL || r->vmid != mem_vmid || r->ipa != mem_ipa)
+            return -EINVAL;  /* not where the page is: not ours to unmap */
         rc = hsm_mem_wait_quiesced(r->vmid);
         if (rc != 0)
             return rc;
@@ -824,13 +839,31 @@ static long hsm_mem_region(struct hv_hsm_mem_region *r)
                       r->ipa, 0, r->len, NULL);
         if (rc != 0)
             return hsm_errno(rc);
-        if (mem_page != NULL) {
-            free_page((unsigned long)mem_page);
-            mem_page = NULL;
-        }
+        free_page((unsigned long)mem_page);
+        mem_page = NULL;
         return 0;
     }
     return -EINVAL;
+}
+
+static long hsm_mem_region(struct hv_hsm_mem_region *r)
+{
+    long rc;
+
+    mutex_lock(&mem_lock);
+    rc = hsm_mem_region_locked(r);
+    mutex_unlock(&mem_lock);
+    return rc;
+}
+
+/* Under mem_lock; after vmid is gone from the hypervisor, its second
+ * stage with it. */
+static void hsm_mem_page_release(unsigned int vmid)
+{
+    if (mem_page != NULL && mem_vmid == vmid) {
+        free_page((unsigned long)mem_page);
+        mem_page = NULL;
+    }
 }
 
 /*
@@ -838,12 +871,10 @@ static long hsm_mem_region(struct hv_hsm_mem_region *r)
  * and (ABI 1.9) the memory BARs it backs. A few records per VM; a region's
  * pages stay pinned until its UNSET_MEMSEG or the VM's DESTROY succeeds --
  * releasing them while its second stage still maps them would hand the
- * Service VM pages another VM can write. mem_lock orders after
- * the VM's consumer lock (DESTROY holds both).
+ * Service VM pages another VM can write. Under mem_lock.
  */
 #define HSM_MEMSEG_VMS 8U
 #define HSM_MEMSEGS    4U   /* per VM: RAM, an ivshmem BAR, room to spare */
-static DEFINE_MUTEX(mem_lock);
 static struct hsm_memseg {
     u64 gpa;
     struct page **pages;    /* NULL: a free record */
@@ -1134,6 +1165,7 @@ static long hsm_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
              * the VM -- and its second stage -- is gone. */
             if (rc == 0 && cmd == HV_HSM_IOCTL_VM_DESTROY) {
                 hsm_memseg_release(vmid);
+                hsm_mem_page_release(vmid);
                 /* its ioeventfds and irqfds, whoever made them
                  * (a vmid the hypervisor destroyed is small). */
                 hsm_fds_release(NULL, (int)vmid);
@@ -1505,14 +1537,20 @@ static void __exit hsm_exit(void)
                         hsm_memseg_pinned(v));
         return;
     }
-    if (mem_page != NULL) {
-        free_page((unsigned long)mem_page);
-        mem_page = NULL;
-    }
-
     /* ADR-0038: a VM that still exists may still reach its RAM -- keep
-     * those pages pinned (leak) rather than give them back. */
+     * those pages pinned (leak) rather than give them back; the same for
+     * the module's page. */
     mutex_lock(&mem_lock);
+    if (mem_page != NULL) {
+        u64 state = 0;
+
+        if (hsm_hvc(HV_HSM_HC_VM_QUERY, mem_vmid, &state) == 0 &&
+            HV_HSM_VM_QUERY_LC(state) == 0)
+            hsm_mem_page_release(mem_vmid);
+        else
+            pr_warn("hsm: vm%u still exists; its page at 0x%llx kept\n",
+                    mem_vmid, (unsigned long long)mem_ipa);
+    }
     for (unsigned int v = 0; v < HSM_MEMSEG_VMS; v++) {
         u64 state = 0;
 
