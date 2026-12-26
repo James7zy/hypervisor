@@ -247,10 +247,13 @@ static void vwdt_regs_reset(struct vwdt *w)
 #endif
 
 /*
- * The counter reached zero. Runs on one of m's pCPUs: the timer is armed
- * where m's vCPU wrote the register, and re-armed here. So m cannot be
- * quiesced -- let alone reset or destroyed -- before this returns, and its
- * reset can be asked for outside the lock (no lock across a kick).
+ * The counter reached zero. Runs in the timer interrupt of one of m's
+ * pCPUs: the timer is armed where m's vCPU wrote the register, and
+ * re-armed here. A pause waits for this to return (the pCPU answers only
+ * after it), but a quiesced pCPU idles and still takes the interrupt, so
+ * m may be under reset or destroy meanwhile: the pulse is gated like the
+ * device model's (vm.h, irq_shut). Its reset is asked for outside the
+ * locks (no lock across a kick).
  */
 static void vwdt_fire(struct hv_timer *t)
 {
@@ -266,8 +269,12 @@ static void vwdt_fire(struct hv_timer *t)
         act = vwdt_expire(w);
     spin_unlock(&w->lock);
 
-    if ((act & VWDT_RAISE) != 0U)
-        (void)virq_pulse(m, m->config->vwdt_irq, VIRQ_SRC_HV);
+    if ((act & VWDT_RAISE) != 0U) {
+        spin_lock(&m->irq_lock);
+        if (!m->irq_shut && vm_any_vcpu_on(m))
+            (void)virq_pulse(m, m->config->vwdt_irq, VIRQ_SRC_HV);
+        spin_unlock(&m->irq_lock);
+    }
     if ((act & VWDT_RESET) != 0U) {
         printk("[hv] vwdt: VM%u timed out twice - reset\n", (unsigned)m->id);
         vm_guest_stop(m, VM_LIFELINE_GUEST_RESET);

@@ -491,7 +491,13 @@ void vuart_rx(struct vm *m, u8 ch)
     bool notify = vuart_rx_irq_on(u);
     spin_unlock(&u->lock);
     /* Masked now: the unmask raises the line for what is waiting (ns_write,
-     * vuart_write), as the level-triggered UARTs this models do. */
-    if (notify)
-        (void)virq_pulse(m, m->config->vuart_irq, VIRQ_SRC_VUART);
+     * vuart_write), as the level-triggered UARTs this models do. None while m
+     * is torn down (vm.h): its vuart_reset drops the byte, or one that came
+     * after waits in the FIFO for the next guest's unmask. */
+    if (notify) {
+        spin_lock(&m->irq_lock);
+        if (!m->irq_shut && vm_any_vcpu_on(m))
+            (void)virq_pulse(m, m->config->vuart_irq, VIRQ_SRC_VUART);
+        spin_unlock(&m->irq_lock);
+    }
 }

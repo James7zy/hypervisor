@@ -689,7 +689,14 @@ static u32 lr_state_bits(struct vcpu *v, u32 base, u64 st)
  * and for a passthrough SPI a physical pending EL2 has not yet taken.
  * A vCPU running on another pCPU is read from the list registers it last
  * saved: the MMIO read asks that pCPU to flush (state_asked), so one read
- * may lag but a poll catches up after one kick. */
+ * may lag but a poll catches up after one kick. Likewise a passthrough SPI
+ * being delivered (EL2 has taken it, not yet put it in a pending set) is
+ * in neither place, so one read may give 0 between two that see it
+ * pending. The binding is read without
+ * pt_lock, but a line moves to another VM only once this VM's vCPUs have
+ * acknowledged (ptdev.c, drained), which this trapped one cannot; one a
+ * SYSTEM_OFF has just set OFF runs on at most until its kick lands
+ * (drained's shortcut). */
 u32 vgic_spi_state(struct vm *m, u32 idx, bool active)
 {
     u32 base = idx * 32U;

@@ -463,7 +463,7 @@ static void vgicd_write(struct vgicv3_dist *d, u64 off, u32 val, u8 size,
          * take no lock, as in vgic_post_run. `was` is read
          * before it (the pending sets take spi_lock, and pt_lock stays a
          * leaf); the line acted on is still always this VM's own.
-         * shortcut: released and bound back to this VM in between, `was`
+         * shortcut: bound, or released and bound back, in between, `was`
          * is the old binding's, so a copy the new one pended may be
          * deactivated early -- this VM's own line, a level one taken
          * twice; clear the pending sets inside if pt_lock may stop being

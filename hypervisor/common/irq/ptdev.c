@@ -42,7 +42,15 @@ static u32 drain_gen[IRQ_OWNER_MAX];
  * SC order reads it. Only a check: the record stays until another VM's
  * bind has succeeded (ptdev_assign), so a refused assign gives no one the
  * line early. Once true for a record it stays true (pt_seen only moves
- * on, a vCPU switched out checks at its load). */
+ * on, a vCPU switched out checks at its load).
+ * shortcut: a vCPU another's SYSTEM_OFF has just set OFF (vm_guest_stop)
+ * counts as acknowledged while its guest may run on until the kick lands,
+ * about one IPI; a release and an assign inside that window, then the
+ * new owner's interrupt and an EOI of the old guest, end that interrupt
+ * early. Give each vCPU an "off the hardware" flag, set where the kick
+ * and the run loop see OFF and checked here for OFF current vCPUs, once a
+ * line can change owner within microseconds or the device model moves
+ * lines while their guest powers off. */
 static bool drained(const struct vm *to, u32 phys)
 {
     if (drain_vm[phys] == 0U || drain_vm[phys] == to->id + 1U)

@@ -95,7 +95,8 @@ struct vm {
     struct spinlock        lc_lock;
     /* The device model's line and MSI calls (HC_VM_IRQLINE,
      * HC_VM_INJECT_MSI), a passed-through device's interrupts
-     * (ptdev_irq, ptdev_msi_irq) and the throttle's window end check
+     * (ptdev_irq, ptdev_msi_irq), the throttle's window end, the vUART's
+     * input (vuart_rx) and the watchdog's expiry (vwdt_fire) check
      * irq_shut and deliver under irq_lock. A reset or destroy sets it
      * first, which waits out a delivery under way, so none reaches a
      * vCPU after its pending state is cleared. Not lc_lock: a teardown

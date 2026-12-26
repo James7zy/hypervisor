@@ -73,6 +73,13 @@ int virq_pulse(struct vm *m, u32 virq, u8 src)
     return 0;
 }
 
+static bool vcpus_on = true;
+bool vm_any_vcpu_on(const struct vm *v)
+{
+    (void)v;
+    return vcpus_on;
+}
+
 #ifdef CONFIG_VUART_NS16550
 #define BUS_REGISTER pio_bus_register
 #define ACC_SIZE     1
