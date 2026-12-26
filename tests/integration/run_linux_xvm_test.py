@@ -23,6 +23,7 @@ INPUT_SYSFS = ("cat {i}/name {i}/id/bustype {i}/id/vendor {i}/id/product {i}/id/
                "{i}/properties {i}/capabilities/ev {i}/capabilities/key {i}/capabilities/rel "
                "{i}/capabilities/abs {i}/capabilities/led")
 XFERS = "cat /sys/module/i2c_regchip/parameters/xfers"  # messages its chips got
+REGCHIP_DELAY = "/sys/module/i2c_regchip/parameters/delay_ms"  # each message held that long
 MOCK = "/sys/kernel/debug/gpio-mockup/gpiochip0"   # VM0's lines, one file each
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -1602,12 +1603,32 @@ def run(log):
         q.focus(0)
         png0 = q.command("ping -c 3 -W 3 10.0.2.2", timeout=40)
         assert re.search(r"3 packets transmitted, 3 packets received", png0), png0
+        # A slow bus does not hold the DM's loop: VM0's chips now answer
+        # 5 s late. While VM2's read of one waits in the DM's i2c worker,
+        # VM2's hvc0 (the DM's virtio-console) echoes in about a second,
+        # and the read completes after; a DM running I2C_RDWR on its loop
+        # held the echo for the whole read. rt: the read's own time, to
+        # its end (>= 4 with whole seconds), so the delay was in force.
+        delay = q.command(f"echo 5000 > {REGCHIP_DELAY} && cat {REGCHIP_DELAY}").split()
+        assert delay[-1:] == ["5000"], delay
         q.focus(2)
+        slow = q.command("s0=$(date +%s); i2ctransfer -y 0 r1@0x50 > /tmp/slow.txt 2>&1 & sleep 0.5; "
+                         "t0=$(date +%s); { stty raw -echo; (sleep 1; echo hvc-echo-ok > /dev/hvc0) & "
+                         "timeout 10 head -n1; wait $!; } < /dev/hvc0; t1=$(date +%s); wait; "
+                         "t2=$(date +%s); echo dt=$((t1 - t0)) rt=$((t2 - s0)); cat /tmp/slow.txt",
+                         timeout=30).split()
+        assert slow[-4:-2] in (["hvc-echo-ok", "dt=1"], ["hvc-echo-ok", "dt=2"]) and \
+            re.fullmatch(r"rt=\d+", slow[-2]) and int(slow[-2][3:]) >= 4 and \
+            re.fullmatch(r"0x[0-9a-f]{2}", slow[-1]), slow
+        print(f"VM2 i2c read held by the bus for {slow[-2][3:]} s: hvc0 echoed meanwhile in "
+              f"{slow[-3][3:]} s, read {slow[-1]} after", flush=True)
         # ADR-0040: the guest reboots -- PSCI SYSTEM_RESET, the DM
         # gets the lifeline event, resets the VM, reloads it and starts it
         # again -- and its shell and console come back; then it powers off
-        # and the DM destroys it and exits by itself (wait: status 0).
-        q.send("reboot -f\n")
+        # and the DM destroys it and exits by itself (wait: status 0). It
+        # reboots with a slow i2c read in flight: the DM's reset does not
+        # wait for it, and nothing of it is answered or counted.
+        q.send("i2ctransfer -y 0 r1@0x50 & sleep 1; reboot -f\n")
         q.wait(r"^\[hv\] PSCI: VM2 SYSTEM_RESET - stopping all vCPUs\n", 30)
         q.wait(r"vm2 interactive shell", 90)
         end = time.monotonic() + 30
@@ -1620,6 +1641,10 @@ def run(log):
                     raise
                 q.send("\n")
         assert "hv.vm=2" in cmdline.split(), cmdline
+        q.focus(0)
+        delay = q.command(f"echo 0 > {REGCHIP_DELAY} && cat {REGCHIP_DELAY}").split()
+        assert delay[-1:] == ["0"], delay
+        q.focus(2)
         hvc3 = q.command("insmod /virtio.ko && insmod /virtio_ring.ko && insmod /virtio_mmio.ko && "
                          "insmod /virtio_console.ko && sleep 1 && "
                          "{ stty raw -echo; (sleep 1; echo hvc-echo-ok > /dev/hvc0) & "
@@ -1727,10 +1752,11 @@ def run(log):
                             rf"msix sent {msix_sent} refused {msix_refused}", dm2[14]) \
             if ok else None
         shm2 = shm2 and int(shm2.group(1)) == int(shm2.group(2)) + 1 and int(shm2.group(2)) >= 2
-        # VM2's six requests to 0x50 went through; 0x51 was denied
-        # three times (byte-data read, write, i2ctransfer) and the read halves
-        # of the two write-then-read groups failed without reaching the adapter.
-        i2c3 = dm2[15] == "dm: vm2 i2c ok 6 failed 2 denied 3 refused 0" if ok else None
+        # VM2's six requests to 0x50 went through, and the slow read; 0x51
+        # was denied three times (byte-data read, write, i2ctransfer) and the
+        # read halves of the two write-then-read groups failed without
+        # reaching the adapter. The read cut by the reboot is not counted.
+        i2c3 = dm2[15] == "dm: vm2 i2c ok 7 failed 2 denied 3 refused 0" if ok else None
         # VM2's 17 requests on lines 1 and 3 all went through (the last frees
         # line 1 when its holder is ended); 8 on
         # 0 and 2 were refused (gpiolib reads both directions at probe; each
@@ -1749,7 +1775,7 @@ def run(log):
             dm2[1].startswith("dm: vm2 started, kernel ") and \
             dm2[2] == "dm: vm2 reset by the guest" and dm2[3] == dm2[1] and \
             dm2[4] == "dm: vm2 powered off" and dm2[5] == "dm: vm2 destroyed" and \
-            con2.group(1) == con2.group(2) == str(2 * len("hvc-echo-ok\n")) and \
+            con2.group(1) == con2.group(2) == str(3 * len("hvc-echo-ok\n")) and \
             int(st2.group(2)) == int(st2.group(1)) + int(sig2[0]) + sum(map(int, nsig2)) + \
             int(bsig2[0]), dm2
         print(f"VM2 Linux reached its shell, MemTotal {int(mem.group(1)) // 1024} MB, "

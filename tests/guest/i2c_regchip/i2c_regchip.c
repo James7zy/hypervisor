@@ -9,11 +9,14 @@
  * is stored from there; a read returns bytes from the pointer; the pointer
  * increments and wraps. Other addresses NAK. `xfers` counts the messages
  * that reached a chip, so the gate can see that a denied guest request
- * never got here:
+ * never got here. `delay_ms` (writable) holds every message that long
+ * first, a bus that stretches its clock, for the gate's slow-bus step:
  *
  *   insmod i2c_regchip.ko && i2cset -y 0 0x50 0x10 0x5a && \
  *       cat /sys/module/i2c_regchip/parameters/xfers
+ *   echo 5000 > /sys/module/i2c_regchip/parameters/delay_ms
  */
+#include <linux/delay.h>
 #include <linux/i2c.h>
 #include <linux/module.h>
 
@@ -22,9 +25,11 @@
 static unsigned short chip_addr[NCHIPS] = { 0x50, 0x51 };
 static int nchips = NCHIPS;
 static unsigned int xfers;
+static unsigned int delay_ms;
 
 module_param_array(chip_addr, ushort, &nchips, 0444);
 module_param(xfers, uint, 0444);
+module_param(delay_ms, uint, 0644);
 
 static struct {
 	u8 reg[256];
@@ -39,6 +44,10 @@ static int regchip_xfer(struct i2c_adapter *adap, struct i2c_msg *msgs, int num)
 
 	for (i = 0; i < num; i++) {
 		struct i2c_msg *m = &msgs[i];
+		unsigned int d = READ_ONCE(delay_ms);
+
+		if (d)
+			msleep(d);
 
 		for (c = 0; c < nchips && chip_addr[c] != m->addr; c++)
 			;
