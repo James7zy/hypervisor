@@ -516,5 +516,9 @@ void test_vgic_lr_place(void)
         c[2] = ICH_LR_STATE_PENDING | 3U;          /* an SGI: dropped */
         vgic_lr_cpu_off(c, 3, pend, &np, hw, &nh);
         TEST_ASSERT(np == 0 && nh == 0 && c[0] == 0 && c[2] == 0);
+        c[0] = ICH_LR_EOI | 47U;                   /* EOIed, maintenance not taken */
+        vgic_lr_cpu_off(c, 3, pend, &np, hw, &nh);
+        rs[0] = 1ULL << 47;
+        TEST_ASSERT(np == 0 && vgic_lr_completed(c, 3, rs, done) == 1 && done[0] == 47);
     }
 }
