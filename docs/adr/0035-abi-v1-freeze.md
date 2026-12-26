@@ -174,3 +174,4 @@ SMCCC_VERSION，见 [ADR-0022 的 H-244 修订](0022-hypercall-abi-vendor-range-
 - **HSM 加载时发 hypervisor 调用**：下面没有 hypervisor 时加载会出错；本应先查 arm64 的调用通道，但受上面的
   PSCI_FEATURES 缺口限制，`hsm.c` 处有 `ponytail:`。
 - **AMD/Intel**：复用同一套号码与 uapi，只实现自己的陷入编码；不需要新 ADR。
+- 2026-12-26 补：`HC_VM_IRQLINE` 与 `HC_VM_INJECT_MSI` 在目标 reset / destroy 进行中也回 `ENODEV`（以前可能落进拆除的窗口里投递成功）。错误码与参数不变，不升版本号。见[hypercall 随机测试](../superpowers/specs/2026-12-26-hypercall-fuzz.md)。

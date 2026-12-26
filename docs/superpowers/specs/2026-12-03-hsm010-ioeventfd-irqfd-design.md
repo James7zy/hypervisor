@@ -54,7 +54,7 @@ ACRN 的 ioctl 是每 VM 一个 fd，这里是一个设备 fd，所以结构体�
   内核与 host 测试共用。
 - **irqfd**：eventfd 每被 signal 一次，唤醒回调就 `eventfd_ctx_do_read` 消费计数（KVM 的做法，计数不会涨满）并
   `HC_VM_IRQLINE(vmid, virq, PULSE)` 一次——ACRN 的“一次 signal 注入一个 MSI”在线号模型里就是一个脉冲（边沿）。hypercall 失败
-  （VM 不存在、没有 vCPU 在线、线号非法）只是不计数。登记时已经积着的计数不注入（DM 登记的是新建的 eventfd）。
+  （VM 不存在、没有 vCPU 在线、线号非法）只是不计数（2026-12-26 补：目标正在 reset / destroy 时也回 ENODEV；以前检查与投递之间不持锁，拆除落在中间会让新 Guest 启动时线仍是高的，见[hypercall 随机测试](2026-12-26-hypercall-fuzz.md)）。登记时已经积着的计数不注入（DM 登记的是新建的 eventfd）。
 - **都不要求 VM 已存在**：HSM 不保存 VM 对象（ADR-0037）；DM 在 CREATE 之前就登记（设备初始化在 `launch_boot` 之前），
   VM 不存在时 ioeventfd 永远不匹配（没有请求），irqfd 的 hypercall 回 ENODEV。
 

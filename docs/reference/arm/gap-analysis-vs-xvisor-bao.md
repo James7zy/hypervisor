@@ -87,6 +87,7 @@ flowchart LR
 - `TSC` 陷入可以用 SVM 用例在 QEMU 里验证：guest 执行 `smc`，hypervisor 拦截并返回
   `NOT_SUPPORTED`。
 - M16 的验收（直通设备稳定运行）只能在真机上做。
+- 2026-12-26 补：IRQLINE / INJECT_MSI、直通中断、限流的延迟投递与 reset / destroy 的竞态只在 host 测试里复现与验证（`race_hook` 单线程模拟另一个 pCPU），QEMU 与 RK3588 上没有复现。vUART 的脉冲不经 `irq_shut`。Service VM 侧仍开着的低危项（S1–S6）见 [hypercall 随机测试](../../superpowers/specs/2026-12-26-hypercall-fuzz.md)。
 
 ## 6. 相关文档
 
