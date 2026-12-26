@@ -486,7 +486,8 @@ void vm_guest_stop(struct vm *m, u32 event)
         u32 unclaimed = 0U;
 
         /* a start holds the claim across leaf locks only (x86: its vLAPIC's,
-         * the timer queue's, printk's): call this holding none of them */
+         * the timer queue's, printk's): call this holding none of them
+         * (vwdt_fire holds m's irq_lock, which no start takes) */
         while (!__atomic_compare_exchange_n(&v->on_claim, &unclaimed, 1U, false,
                                             __ATOMIC_ACQUIRE, __ATOMIC_RELAXED)) {
             unclaimed = 0U;

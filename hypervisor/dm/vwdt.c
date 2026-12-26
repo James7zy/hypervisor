@@ -251,9 +251,11 @@ static void vwdt_regs_reset(struct vwdt *w)
  * pCPUs: the timer is armed where m's vCPU wrote the register, and
  * re-armed here. A pause waits for this to return (the pCPU answers only
  * after it), but a quiesced pCPU idles and still takes the interrupt, so
- * m may be under reset or destroy meanwhile: the pulse is gated like the
- * device model's (vm.h, irq_shut). Its reset is asked for outside the
- * locks (no lock across a kick).
+ * m may be under reset or destroy meanwhile. So the expiry is counted, and
+ * its pulse and reset made, in one irq_lock section, only while irq_shut
+ * is clear (vm.h): a teardown's dm_irq_shut waits it out, and one counted
+ * before the teardown cannot act after it. An expiry during a teardown is
+ * not counted: the teardown's vwdt_reset starts the watchdog over.
  */
 static void vwdt_fire(struct hv_timer *t)
 {
@@ -261,23 +263,22 @@ static void vwdt_fire(struct hv_timer *t)
     struct vm *m = &vm[w - vwdts];
     u32 act = 0;
 
+    spin_lock(&m->irq_lock);
     spin_lock(&w->lock);
     /* Stopped, reloaded or re-armed since this expiry left the queue, or
-     * the guest is off already: nothing to count. */
-    if (vwdt_on(w) && __atomic_load_n(&t->pcpu, __ATOMIC_ACQUIRE) == HV_TIMER_IDLE &&
+     * the guest is off already or torn down: nothing to count. */
+    if (!m->irq_shut && vwdt_on(w) &&
+        __atomic_load_n(&t->pcpu, __ATOMIC_ACQUIRE) == HV_TIMER_IDLE &&
         cpu_arch_now() >= t->deadline && vm_any_vcpu_on(m))
         act = vwdt_expire(w);
     spin_unlock(&w->lock);
-
-    if ((act & VWDT_RAISE) != 0U) {
-        spin_lock(&m->irq_lock);
-        if (!m->irq_shut && vm_any_vcpu_on(m))
-            (void)virq_pulse(m, m->config->vwdt_irq, VIRQ_SRC_HV);
-        spin_unlock(&m->irq_lock);
-    }
+    if ((act & VWDT_RAISE) != 0U)
+        (void)virq_pulse(m, m->config->vwdt_irq, VIRQ_SRC_HV);
+    if ((act & VWDT_RESET) != 0U)
+        vm_guest_stop(m, VM_LIFELINE_GUEST_RESET);
+    spin_unlock(&m->irq_lock);
     if ((act & VWDT_RESET) != 0U) {
         printk("[hv] vwdt: VM%u timed out twice - reset\n", (unsigned)m->id);
-        vm_guest_stop(m, VM_LIFELINE_GUEST_RESET);
         /* vm_guest_stop leaves the caller's own vCPU to its exit path, and
          * a timer interrupt is not one: make this pCPU take the kick a
          * remote one would, which unwinds it or confirms the pause. */
