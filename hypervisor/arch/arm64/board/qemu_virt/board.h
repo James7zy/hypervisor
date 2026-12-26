@@ -100,6 +100,11 @@
  * 1 MB BAR on bus 0, is placed first. */
 #define BOARD_SVM2_SMMU_PT     .arch.pt_bdf = { 0x100 }
 #define BOARD_SVM_SMMU_VM0_BAR BOARD_PCIE_MMIO
+#elif defined(CONFIG_SVM_PTRESET)
+/* VM1's static function is instead the link partner of the igb it is
+ * given at run time (tests/svm/cases/ptreset.c). */
+#define BOARD_SVM2_SMMU_PT     .arch.pt_bdf = { 0x28 }
+#define BOARD_SVM_SMMU_VM0_BAR (BOARD_PCIE_MMIO + 0x100000)
 #else
 #define BOARD_SVM2_SMMU_PT     .arch.pt_bdf = { 0x10 }
 #define BOARD_SVM_SMMU_VM0_BAR (BOARD_PCIE_MMIO + 0x100000)

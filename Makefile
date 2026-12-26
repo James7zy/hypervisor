@@ -134,6 +134,8 @@ CFLAGS += -DCONFIG_GUEST_SVM=1 -DCONFIG_NR_VMS=2 -DCONFIG_ARM_SMMUV3=1 -DCONFIG_
 CFLAGS += -DCONFIG_IOMMU_POOL_PAGES=16
 # SMMU_BRIDGE=1, VM1's edu behind a PCIe root port (test-qemu-smmu).
 CFLAGS += $(if $(SMMU_BRIDGE),-DCONFIG_SVM_SMMU_BRIDGE=1)
+# SMMU_PTRESET=1, VM1's static function is igb's link partner, an e1000 (test-qemu-ptreset).
+CFLAGS += $(if $(SMMU_PTRESET),-DCONFIG_SVM_PTRESET=1)
 else ifeq ($(HV_GUEST),svm_x86)
 # svm_xvm2 plus the x86 MMIO test device (make test-x86 only).
 CFLAGS += -DCONFIG_GUEST_SVM=1 -DCONFIG_NR_VMS=2 -DCONFIG_SVM_XVM2=1 -DCONFIG_X86_MMIO_TESTDEV=1
@@ -220,7 +222,7 @@ SVM_CFLAGS := -ffreestanding -nostdlib -nostartfiles -fno-pic -fno-pie \
               -Wall -Wextra -Werror -O2 -g -Ihypervisor/include
 # Bare-metal SVM test guests: one shared runtime, one binary per case
 # (tests/svm/cases/<case>.c -> $(BUILD_DIR)/svm/svm-<case>.bin).
-SVM_CASES  := basic release sysoff sysoff_peer vtimer wfi vgicfuzz vm1 traps psci ctxsw preempt hcall s2fault mmio_isv0 mmio_isv0_mmu mmio_isv0_hold pause_confirm pause_smp pause_timer pause_dual pause_fault ioreq mmio_fwd serror survivor lifecycle mmio_pt smmu smmu_unassigned throttle sbuf bench bench_ctxsw regtrap setway mops tee tee_clients debug undef impdef pmu
+SVM_CASES  := basic release sysoff sysoff_peer vtimer wfi vgicfuzz vm1 traps psci ctxsw preempt hcall s2fault mmio_isv0 mmio_isv0_mmu mmio_isv0_hold pause_confirm pause_smp pause_timer pause_dual pause_fault ioreq mmio_fwd serror survivor lifecycle mmio_pt smmu smmu_unassigned ptreset throttle sbuf bench bench_ctxsw regtrap setway mops tee tee_clients debug undef impdef pmu
 SVM_BINS   := $(SVM_CASES:%=$(BUILD_DIR)/svm/svm-%.bin)
 SVM_COMMON := tests/svm/svm_lib.c tests/svm/svm_vectors.S
 
@@ -298,7 +300,7 @@ $(BUILD_DIR)/svm/svm-mmio_isv0_mmu.elf $(BUILD_DIR)/svm/svm-setway.elf $(BUILD_D
 # The SMMU case's failure messages are char arrays a literal initialises,
 # which GCC copies through q registers: a failing check hung instead of
 # reporting.
-$(BUILD_DIR)/svm/svm-smmu.elf $(BUILD_DIR)/svm/svm-smmu_unassigned.elf: SVM_CFLAGS += -mgeneral-regs-only
+$(BUILD_DIR)/svm/svm-smmu.elf $(BUILD_DIR)/svm/svm-smmu_unassigned.elf $(BUILD_DIR)/svm/svm-ptreset.elf: SVM_CFLAGS += -mgeneral-regs-only
 $(BUILD_DIR)/svm/svm-ioreq.elf $(BUILD_DIR)/svm/svm-vgicfuzz.elf: SVM_CFLAGS += -mgeneral-regs-only
 # The MMIO-forwarding guest polls the shared page; keep the slot loop off FP/SIMD too.
 $(BUILD_DIR)/svm/svm-mmio_fwd.elf: SVM_CFLAGS += -mgeneral-regs-only
@@ -2104,6 +2106,19 @@ test-qemu-smmu:
 	SVM_TEST_TIMEOUT=30 \
 	sh tests/integration/run_svm_test.sh tests/svm/expect/smmu-bridge.txt
 
+# A function back from a VM is reset before its next owner turns bus
+# mastering on (ptreset.c): igb, which has FLR, given to VM1 at run time, and
+# VM1's own e1000, its link partner on a QEMU hub with no other port (no frame
+# leaves QEMU).
+PTRESET_QEMU_ARGS := $(SMMU_QEMU_ARGS) -netdev hubport,id=p0,hubid=0 -netdev hubport,id=p1,hubid=0 \
+    -device igb,addr=4,netdev=p0 -device e1000,addr=5,netdev=p1
+test-qemu-ptreset:
+	$(MAKE) BUILD_DIR=$(SMMU_BUILD_DIR)-ptreset HV_GUEST=svm_smmu SMMU_PTRESET=1 all svm
+	LINUX_IMAGE= HYPERVISOR_ELF=$(SMMU_BUILD_DIR)-ptreset/hypervisor.elf \
+	SVM_BIN=$(SMMU_BUILD_DIR)-ptreset/svm/svm-ptreset.bin SVM_BIN2=$(SMMU_BUILD_DIR)-ptreset/svm/svm-ptreset.bin \
+	QEMU_EXTRA_ARGS="-global arm-smmuv3.stage=2 $(PTRESET_QEMU_ARGS)" SVM_TEST_TIMEOUT=15 \
+	sh tests/integration/run_svm_test.sh tests/svm/expect/ptreset.txt
+
 # A VM's passed-through function and vITS under pseudo-random use: VM1
 # drives edu's configuration space, BAR0, MSI and the vITS, checking each
 # result against the PCI and GIC rules, with a driver's rebuild and a real
@@ -2520,7 +2535,7 @@ hsm-clean:
 	rm -f guest/hsm/*.ko guest/hsm/*.mod guest/hsm/*.mod.c \
 	      guest/hsm/.*.cmd guest/hsm/modules.order
 
-test: check-arch-boundary test-x86-stub check-offsets check-offsets-target test-qemu test-qemu-vtimer test-qemu-traps test-qemu-setway test-qemu-regtrap test-qemu-mops test-qemu-fgt test-qemu-undef test-qemu-impdef test-qemu-tee test-qemu-mmio-isv0 test-qemu-mmio-isv0-mmu test-qemu-mmio-isv0-vm1 test-qemu-psci test-qemu-dual test-qemu-pmu test-qemu-shell test-qemu-vspi test-qemu-irqinj test-qemu-ctxsw test-qemu-debug test-qemu-preempt test-qemu-xvm test-qemu-setway-share test-qemu-glog test-qemu-gfuzz test-qemu-xvm2 test-qemu-hcall test-qemu-ioreq test-qemu-mmio-fwd test-qemu-pause-confirm test-qemu-pause-confirm-xvm2 test-qemu-hcall-xvm2 test-qemu-lifecycle test-qemu-lifecycle-xvm2 test-qemu-pause-smp test-qemu-pause-timer test-qemu-pause-dual test-qemu-pause-fault test-qemu-s2fault test-qemu-serror test-qemu-s2bounds test-qemu-carveout test-qemu-fwb test-qemu-mmio-pt test-qemu-s2perm test-qemu-release test-qemu-sysoff test-qemu-wfi test-qemu-vgicfuzz test-qemu-wx test-qemu-smmu test-qemu-pfuzz test-qemu-throttle test-qemu-sbuf
+test: check-arch-boundary test-x86-stub check-offsets check-offsets-target test-qemu test-qemu-vtimer test-qemu-traps test-qemu-setway test-qemu-regtrap test-qemu-mops test-qemu-fgt test-qemu-undef test-qemu-impdef test-qemu-tee test-qemu-mmio-isv0 test-qemu-mmio-isv0-mmu test-qemu-mmio-isv0-vm1 test-qemu-psci test-qemu-dual test-qemu-pmu test-qemu-shell test-qemu-vspi test-qemu-irqinj test-qemu-ctxsw test-qemu-debug test-qemu-preempt test-qemu-xvm test-qemu-setway-share test-qemu-glog test-qemu-gfuzz test-qemu-xvm2 test-qemu-hcall test-qemu-ioreq test-qemu-mmio-fwd test-qemu-pause-confirm test-qemu-pause-confirm-xvm2 test-qemu-hcall-xvm2 test-qemu-lifecycle test-qemu-lifecycle-xvm2 test-qemu-pause-smp test-qemu-pause-timer test-qemu-pause-dual test-qemu-pause-fault test-qemu-s2fault test-qemu-serror test-qemu-s2bounds test-qemu-carveout test-qemu-fwb test-qemu-mmio-pt test-qemu-s2perm test-qemu-release test-qemu-sysoff test-qemu-wfi test-qemu-vgicfuzz test-qemu-wx test-qemu-smmu test-qemu-ptreset test-qemu-pfuzz test-qemu-throttle test-qemu-sbuf
 
 # the performance baseline. NOT in `test` (ADR-0009): TCG timing is
 # no pass/fail. The oracle only guards against rot: each metric must print a

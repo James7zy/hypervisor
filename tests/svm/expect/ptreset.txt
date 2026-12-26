@@ -1,0 +1,9 @@
+PT: vm1 boot 2 link=1
+PT: vm1 boot 2 sent=1
+PT: vm1 boot 3 kept=0
+PT: vm1 boot 3 written=0
+PT: vm1 boot 3 link=1
+PT: vm1 boot 3 sent=1
+PT: vm1 boot 4 kept=0
+PT: vm1 boot 4 written=0
+PT: vm0 fails=0 boots=4

@@ -278,6 +278,18 @@ class FakeConsole:
         time.sleep(timeout)
 
 
+# VM1's igb PF (seen at 00:05.0): its BAR and VF BAR lines in a dmesg,
+# console prefix or not.
+PF_BARS = re.compile(r"pci 0000:00:05\.0: (?:VF )?BAR \d+ .*")
+
+
+def pf_bars_same(first, again):
+    """A reboot's BAR and VF BAR lines of VM1's PF are the first boot's,
+    and it prints no "can't claim" the first boot had not."""
+    a, b = PF_BARS.findall(first), PF_BARS.findall(again)
+    assert [l for l in b if "can't claim" in l and l not in a] == [] and a == b, (a, b)
+
+
 def self_test():
     nmi = ("[ 5.0] pnmi_test: from cpu0, target cpu1\n[ 5.0] pnmi_test: cpu1 spinning, irqs_disabled=1\n"
            "[ 5.2] sysrq: Show backtrace of all active CPUs\n[ 5.2] NMI backtrace for cpu 1\n"
@@ -438,6 +450,17 @@ def self_test():
         raise SystemExit("an oops without its end went unnoticed")
     except AssertionError as e:
         assert "no oops end" in str(e), e
+    boot = ("pci 0000:00:05.0: VF BAR 0 [mem 0x10344000-0x10347fff 64bit pref]\n"
+            "pci 0000:00:05.0: BAR 2 [io  0x0000-0x001f]: can't claim; no compatible bridge window\n")
+    pf_bars_same(boot, "[vm1] " + boot.replace("\n", "\n[vm1] "))
+    for again in (boot.replace("0x10344000-0x10347fff", "0x00000000-0x00003fff"),
+                  boot + "pci 0000:00:05.0: VF BAR 0 [mem 0x00000000-0x0001ffff 64bit pref]: can't claim; "
+                         "no compatible bridge window\n"):
+        try:
+            pf_bars_same(boot, again)
+            raise SystemExit("VF BARs lost at a reboot went unnoticed")
+        except AssertionError:
+            pass
     print("parser self-test PASS")
 
 
@@ -755,6 +778,10 @@ def run(log):
         m = re.fullmatch(r"HSM: vm0 gpa2hpa 0x([0-9a-f]+)", gpa)
         assert m is not None and int(m.group(1), 16) != 0, gpa
         q.focus(1)
+        # its igb PF's BAR lines at the first boot, early in its log: its
+        # reboots must show the same (the PF reset puts them back)
+        pf_bars = q.command("dmesg | grep 'pci 0000:00:05.0: .*BAR'")
+        assert PF_BARS.findall(pf_bars), pf_bars
         assert q.command("/hsm_test 1 mem-check 0x11111111").strip() == \
             "HSM: vm1 mem-check 11111111 ok"
         q.focus(0)
@@ -3022,6 +3049,8 @@ def run(log):
         took = time.monotonic() - t0
         q.wait(r"^\[hv\] VM1 rebooted from its boot image \(0\)\n", 30)
         assert 0.5 <= took <= 10.0 and "hv.vm=1" in q.reach_shell().split(), took
+        # the PF reset at the reboot: its BARs and VF BARs where they were
+        pf_bars_same(pf_bars, q.command("dmesg | grep 'pci 0000:00:05.0: .*BAR'"))
         print(f"static VM1 kicked 3 s against 2 s, no reset; kicks stopped -> "
               f"hypervisor reset in {took:.1f} s, rebooted from its boot image, shell back",
               flush=True)
@@ -3048,6 +3077,7 @@ def run(log):
                             "cat /tmp/gap").split()[-1]) * 10
         q.focus(1)
         assert gap < 400, f"the Service VM's CPU0 stalled {gap} ms during VM1's reboot"
+        pf_bars_same(pf_bars, q.command("dmesg | grep 'pci 0000:00:05.0: .*BAR'"))
         print(f"VM1 reboot -> reloaded by the hypervisor, shell back in {took:.1f} s; "
               f"the Service VM's CPU0 waited at most {gap} ms", flush=True)
         # SYSTEM_OFF cannot return a guest completion marker.

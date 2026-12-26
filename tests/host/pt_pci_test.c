@@ -3,7 +3,8 @@
  * Host test: enumeration and BAR placement (common pci.c;
  * bridges numbered, windows around their buses) over a fake ECAM, then arch/arm64/guest/pt_pci.c's create-time
  * checks and the VM's trapped ECAM window, over fake IOMMU, Stage-2 and
- * MMIO bus hooks.
+ * MMIO bus hooks; last, the Function Level Reset of a function that
+ * stops for its VM or goes back, over a fake reset and clock.
  */
 #include <string.h>
 #include <board.h>
@@ -106,8 +107,14 @@ static void flr(struct fn *f)
         f->cs[f->pcie + 0x28U] = 0;
         f->cs[f->pcie + 0x29U] = 0;
     }
-    if (f->vf_cap != 0U)
+    if (f->vf_cap != 0U) {
         f->cs[f->vf_cap + 8U] &= 0xE0U;             /* VF Enable, VF MSE, ARI off */
+        put32(f->cs, f->vf_cap + 0x10U, 0);         /* NumVFs */
+        put32(f->cs, f->vf_cap + 0x20U, 1);         /* System Page Size: 4 KB */
+        for (u32 i = 0; i < 6U; i++)                /* VF BARs: their type bits */
+            put32(f->cs, f->vf_cap + 0x24U + 4U * i,
+                  f->vf_size[i] != 0U ? get32(f->cs, f->vf_cap + 0x24U + 4U * i) & 0xFU : 0U);
+    }
 }
 
 /* An access to `f`: when it comes after an FLR, and whether within 100 ms. */
@@ -472,10 +479,19 @@ int iommu_assign_group(struct vm *m, u32 dev, u32 lo, u32 hi)
     return iommu_rc;
 }
 
+/* when released: whether the function still runs what its last guest
+ * left (-1: not on the bus), and the clock */
+static int released_armed = -1;
+static u64 released_at;
+
 int iommu_release(struct vm *m, u32 dev)
 {
+    const struct fn *f = lookup((u16)dev);
+
     (void)m;
     released = dev;
+    released_armed = f != NULL ? f->armed : -1;
+    released_at = now_t;
     return 0;
 }
 
@@ -896,6 +912,7 @@ static void test_sriov_view(void)
     wr(&vm[2], pf + 0x168, 2, 0x19);
     pt_pci_vm_quiesce(&vm[2]);
     TEST_ASSERT((reg(0x100, 0x168) & 9U) == 0U && !s->on && rd(&vm[2], vf0, 4) == ~0U);
+    wr(&vm[2], pf + 0x170, 2, 2);                                   /* the reset cleared it */
     wr(&vm[2], pf + 0x168, 2, 0x19);
     TEST_ASSERT(s->on && pt_pci_dev_deassign(&vm[2], 0x100) == 0);
     TEST_ASSERT((reg(0x100, 0x168) & 9U) == 0U && !s->on);
@@ -913,6 +930,7 @@ static void test_vf_lend(void)
     TEST_ASSERT(assign(0, 0) == 0);                                  /* VM1 holds nothing */
     TEST_ASSERT(pt_pci_dev_assign(&vm[1], 0x180) == VM_DEV_EBUSY);   /* VFs off */
     TEST_ASSERT(pt_pci_dev_assign(&vm[2], 0x100) == 0);
+    wr(&vm[2], pf + 0x170, 2, 2);                                    /* NumVFs, as a boot */
     wr(&vm[2], pf + 0x168, 2, 0x11);                                 /* VF MSE off */
     TEST_ASSERT(s->on && pt_pci_dev_assign(&vm[1], 0x180) == VM_DEV_EBUSY && s->lent == 0U);
     wr(&vm[2], pf + 0x168, 2, 0x19);
@@ -1156,6 +1174,333 @@ static void test_root_bus(void)
     TEST_ASSERT(pt_pci_dev_deassign(&vm[2], 0x4008) == 0);
 }
 
+/* `f` a PCIe endpoint (its capability at 0x40, Function Level Reset
+ * capable), MSI-X at 0x70 with its table in BAR `bir`; Device Control
+ * and Device Control 2 as firmware set them (256 B payload, completion
+ * timeout off): what the hypervisor puts back after a reset. */
+static void flr_fn(struct fn *f, u32 bir)
+{
+    f->cs[0x06] = 0x10;
+    f->cs[0x34] = 0x40;
+    put32(f->cs, 0x40, 0x00027010U);                         /* PCIe endpoint, next 0x70 */
+    put32(f->cs, 0x44, 1U << 28);                            /* DevCap: FLR */
+    put32(f->cs, 0x48, 0x2830U);
+    put32(f->cs, 0x68, 0x0010U);
+    put32(f->cs, 0x70, 0x00020011U);                         /* MSI-X, 3 vectors, last */
+    put32(f->cs, 0x74, bir);                                 /* table at 0 */
+    put32(f->cs, 0x78, 0x800U | bir);                        /* PBA */
+    f->cs[0x0C] = 0x10;                                      /* as firmware set them */
+    f->cs[0x3C] = 0x2B;
+    f->pcie = 0x40;
+    f->msix = 0x70;
+}
+
+/* Bus 0 for the resets: two 1 MB functions first (00:01.1's BAR lands in
+ * VM0's raw window), then a NIC at 00:03.0, one with AF FLR only at
+ * 00:04.0, one with no reset at all (edu) at 00:05.0, and a PF at 00:06.0
+ * whose VFs (00:16.0, 00:16.2) have FLR too. */
+static void flr_board(void)
+{
+    struct fn *f;
+
+    nfns = 0;
+    add(PCI_BDF(0, 0, 0), 0x00081B36U, 0x0600U, 0);
+    bar(add(PCI_BDF(0, 1, 0), 0x0001ABCDU, 0x0880U, 0x80), 0, 0x100000, 0);
+    bar(add(PCI_BDF(0, 1, 1), 0x0001ABCDU, 0x0880U, 0), 0, 0x100000, 0);
+    f = add(PCI_BDF(0, 3, 0), 0x10D38086U, 0x0200U, 0);
+    bar(f, 0, 0x20000, 0);
+    bar(f, 3, 0x4000, 0);
+    flr_fn(f, 3);
+    f = add(PCI_BDF(0, 4, 0), 0x0004ABCDU, 0x0880U, 0);
+    bar(f, 0, 0x10000, 4);                                   /* 64-bit */
+    bar(f, 2, 0x100, 1);                                     /* I/O */
+    f->cs[0x06] = 0x10;
+    f->cs[0x34] = 0x40;
+    put32(f->cs, 0x40, 0x03060013U);                         /* AF: TP, FLR; last */
+    f->af = 0x40;
+    bar(add(PCI_BDF(0, 5, 0), 0x11E81234U, 0x00FFU, 0), 0, 0x10000, 0);
+    f = pf(PCI_BDF(0, 6, 0), 0x100U, 2U);
+    bar(f, 0, 0x20000, 0);
+    bar(f, 3, 0x4000, 0);
+    flr_fn(f, 3);
+    put32(f->cs, 0x114, 0x00020080U);                        /* First VF Offset 0x80, Stride 2 */
+    put32(f->cs, 0x118, 0x10CA0000U);
+    put32(f->cs, 0x120, 1U);
+    f->cs[0x108] = 0x10;                                     /* ARI Capable Hierarchy */
+    f->vf_size[0] = 0x4000;                                  /* 64-bit */
+    put32(f->cs, 0x124, 0x4);
+    for (u32 i = 0; i < 2U; i++) {
+        struct fn *v = add((u16)(0xB0U + 2U * i), 0xFFFFFFFFU, 0x0200U, 0);
+
+        v->vf_of = 0x30;
+        flr_fn(v, 0);
+        put32(v->cs, 0x78, 0x2000U);                         /* PBA at BAR0 + 0x2000 */
+    }
+    pt_pci_init();
+}
+
+/* Past the window in which a function's last reset spares the next
+ * quiesce one (nine of its durations, 1.8 s at most). */
+static void later(void) { now_t += 20000000U; }
+
+/* where `m` sees host function `host` */
+static u64 seen(const struct vm *m, u16 host)
+{
+    for (u32 v = 0; v < 0x100U; v++)
+        if (pt_pci_host_bdf(m, (u16)v) == host)
+            return (u64)v << 12;
+    TEST_ASSERT(!"seen by the VM");
+    return 0;
+}
+
+/* `f` reset once more since `n` resets: the ring the last guest left is
+ * gone, bus mastering was off and nothing pending when the reset began,
+ * no access came within 100 ms of it; decoding and mastering off again,
+ * INTx Disable set, Device Control (2) as firmware set them. */
+static bool reset_ok(const struct fn *f, u32 n)
+{
+    bool ok = f->flr_n == n + 1U && !f->armed;
+
+    TEST_ASSERT(ok && "the function the last guest left running is reset");
+    if (!ok)
+        return false;
+    TEST_ASSERT((f->flr_cmd & 7U) == 0U && !f->trpnd_at_flr);
+    TEST_ASSERT(f->early == 0U && f->first_after >= f->flr_t + FLR_WAIT);
+    TEST_ASSERT((get32(f->cs, 0x04) & 0x7FFU) == 0x400U);
+    if (f->pcie != 0U)
+        TEST_ASSERT((get32(f->cs, f->pcie + 8U) & 0xFFFFU) == 0x2830U &&
+                    (get32(f->cs, f->pcie + 0x28U) & 0xFFFFU) == 0x0010U);
+    return true;
+}
+
+/* A passed-through function the last guest left with a DMA ring running
+ * keeps it through the quiesce alone: the next guest's driver turns bus
+ * mastering on (igb, e1000e, igbvf and nvme before their own reset) and
+ * the device writes into that guest's RAM -- another VM's, once the
+ * function is given to one. So each time it stops for its VM (the VM's
+ * reboot or destroy, pt_pci_vm_quiesce), goes back (deassign), or a lent
+ * VF goes back (deassign, pt_pci_vm_release), the function is reset
+ * (Function Level Reset, else Advanced Features FLR) after its
+ * transactions drain, left 100 ms and until it answers again (at most
+ * about a second), and its Device Control put back; its BARs come back
+ * when its next guest turns Memory Space on. A function with neither
+ * reset is only quiesced; a PF whose VF is lent is not reset (that would
+ * take the VF from its VM). */
+static void test_flr(void)
+{
+    static struct vm_config dm = { .load_order = VM_LOAD_POST_LAUNCHED };
+    struct vm *m = &vm[2];
+    struct fn *nic, *af, *edu, *pff, *vf;
+    struct pci_pdev *rec, keep;
+    struct pci_sriov *s;
+    u64 at, t0;
+    u32 n;
+
+    flr_board();
+    m->config = &dm;
+    TEST_ASSERT(assign(0, 0) == 0 && pt_pci_vm_assign(m) == 0);
+    nic = lookup(0x18);
+    af = lookup(0x20);
+    edu = lookup(0x28);
+    pff = lookup(0x30);
+    /* the reboot: a guest that left MSE, bus mastering, MSI-X and a ring on */
+    TEST_ASSERT(pt_pci_dev_assign(m, 0x18) == 0);
+    at = seen(m, 0x18);
+    wr(m, at + 0x04, 2, 0x6);
+    wr(m, at + 0x72, 2, 0x8000);
+    nic->armed = true;
+    nic->trpnd = now_t + 250000U;                            /* pending for 250 ms */
+    pt_pci_vm_quiesce(m);
+    if (reset_ok(nic, 0)) {
+        /* right after it, decoding still off, the BARs read their
+         * addresses, and the registers a guest cannot write theirs */
+        TEST_ASSERT((reg(0x18, 0x04) & 2U) == 0U && rd(m, at + 0x10, 4) == (u32)pdev(0x18)->bar[0].base &&
+                    rd(m, at + 0x1C, 4) == (u32)pdev(0x18)->bar[3].base &&
+                    (reg(0x18, 0x0C) & 0xFFU) == 0x10U && (reg(0x18, 0x3C) & 0xFFU) == 0x2BU);
+        /* its next guest: Memory Space on puts the BARs back first */
+        wr(m, at + 0x04, 2, 0x2);
+        TEST_ASSERT(reg(0x18, 0x10) == (u32)pdev(0x18)->bar[0].base &&
+                    reg(0x18, 0x1C) == (u32)pdev(0x18)->bar[3].base && (reg(0x18, 0x70) >> 30) == 0U);
+    }
+    /* answering again 150 ms late (Configuration RRS): waited for */
+    later();
+    nic->armed = true;
+    nic->extra = 150000U;
+    n = nic->flr_n;
+    pt_pci_vm_quiesce(m);
+    if (reset_ok(nic, n))
+        TEST_ASSERT(now_t >= nic->flr_t + FLR_WAIT + nic->extra);
+    /* never again: given up on within two seconds */
+    nic->extra = ~0ULL;
+    later();
+    t0 = now_t;
+    pt_pci_vm_quiesce(m);
+    TEST_ASSERT(now_t - t0 < 2000000U && "a function that never answers again is given up on");
+    nic->extra = 0;
+    nic->ready_at = 0;
+    /* that try's nine durations on, the next quiesce is skipped: owed */
+    now_t += 9U * (now_t - t0) - 100000U;
+    n = nic->flr_n;
+    nic->armed = true;
+    pt_pci_vm_quiesce(m);
+    TEST_ASSERT(nic->flr_n == n && nic->armed && pdev(0x18)->owed == m);
+    now_t += 200000U;
+    pt_pci_vm_quiesce(m);
+    TEST_ASSERT(reset_ok(nic, n) && pdev(0x18)->owed == NULL);
+    /* deassign: reset before the SMMU lets it go to another VM */
+    later();
+    nic->armed = true;
+    n = nic->flr_n;
+    TEST_ASSERT(pt_pci_dev_deassign(m, 0x18) == 0 && released == 0x18U);
+    TEST_ASSERT(released_armed == 0 && "reset before it can go to another VM");
+    if (reset_ok(nic, n))
+        TEST_ASSERT(released_at >= nic->flr_t + FLR_WAIT);
+    /* AF FLR only (no PCIe capability): its TP drains first */
+    TEST_ASSERT(pt_pci_dev_assign(m, 0x20) == 0);
+    af->armed = true;
+    af->trpnd = now_t + 150000U;
+    /* a 64-bit BAR above 4 GB and an I/O BAR, as x86 firmware may place
+     * them (the record only, for the reset to write back) */
+    rec = (struct pci_pdev *)pdev(0x20);
+    keep = *rec;
+    rec->bar[0].base = 0x812340000ULL;
+    rec->bar[2].base = 0x1200;
+    pt_pci_vm_quiesce(m);
+    if (reset_ok(af, 0))        /* both back too */
+        TEST_ASSERT(reg(0x20, 0x10) == 0x12340004U && reg(0x20, 0x14) == 8U && reg(0x20, 0x18) == 0x1201U);
+    *rec = keep;
+    TEST_ASSERT(pt_pci_dev_deassign(m, 0x20) == 0);
+    /* no reset at all: quiesced only, its ring left (a known gap) */
+    TEST_ASSERT(pt_pci_dev_assign(m, 0x28) == 0);
+    edu->armed = true;
+    n = cfg_writes;
+    pt_pci_vm_quiesce(m);
+    TEST_ASSERT(edu->flr_n == 0U && edu->armed && (reg(0x28, 0x04) & 0x7FFU) == 0x400U);
+    TEST_ASSERT(pt_pci_dev_deassign(m, 0x28) == 0);
+    /* and another VM gets it so (decided: as Linux's vfio, ADR-0043) */
+    TEST_ASSERT(pt_pci_dev_assign(&vm[1], 0x28) == 0 && edu->flr_n == 0U && edu->armed);
+    TEST_ASSERT(pt_pci_dev_deassign(&vm[1], 0x28) == 0);
+
+    /* the PF in VM2, its VF 0 lent to VM1 */
+    TEST_ASSERT(pt_pci_dev_assign(m, 0x30) == 0);
+    at = seen(m, 0x30);
+    s = pci_sriov_of(0x30);
+    wr(m, at + 0x110, 2, 2);                                 /* NumVFs */
+    wr(m, at + 0x108, 2, 0x19);
+    TEST_ASSERT(s != NULL && s->on && pt_pci_dev_assign(&vm[1], 0xB0) == 0);
+    vf = lookup(0xB0);
+    TEST_ASSERT(vf != NULL);
+    if (s == NULL || vf == NULL)
+        return;
+    vf->armed = true;
+    pff->armed = true;
+    /* VM2 reboots: the PF is not reset under the lent VF */
+    pt_pci_vm_quiesce(m);
+    TEST_ASSERT(pff->flr_n == 0U && s->on && lookup(0xB0) == vf && vf->armed && vf->flr_n == 0U);
+    /* the VF back from VM1 (deassign, then VM1's destroy): reset before
+     * the VFs go off as VM2's reboot asked; the PF not */
+    TEST_ASSERT(s->off_due && pt_pci_dev_deassign(&vm[1], 0xB0) == 0 && released == 0xB0U);
+    TEST_ASSERT(released_armed == 0 && "a lent VF is reset before it goes back");
+    (void)reset_ok(vf, 0);
+    TEST_ASSERT(pff->flr_n == 0U && !s->on);
+    wr(m, at + 0x108, 2, 0x19);
+    n = vf->flr_n;
+    vf->armed = true;
+    TEST_ASSERT(s->on && pt_pci_dev_assign(&vm[1], 0xB0) == 0);
+    /* VM1 (DM-launched now) destroyed right after the reset: none now,
+     * the VF owed one by VM1; VM2 sees it back, read-only; the next
+     * borrower's assign, a new VM1's, resets it */
+    vm[1].config = &dm;
+    pt_pci_vm_release(&vm[1]);
+    TEST_ASSERT(released == 0xB0U && released_armed == 1 && vf->flr_n == n &&
+                pdev(0xB0)->owed == &vm[1]);
+    TEST_ASSERT(pt_pci_dev_assign(&vm[1], 0xB0) == 0 && pdev(0xB0)->owed == NULL);
+    (void)reset_ok(vf, n);
+    later();
+    n = vf->flr_n;
+    vf->armed = true;
+    pt_pci_vm_release(&vm[1]);
+    TEST_ASSERT(released == 0xB0U && released_armed == 0);
+    (void)reset_ok(vf, n);
+    vm[1].config = &cfg;
+    /* none lent: VM2's reboot turns the VFs off and resets the PF; a VF
+     * BAR above 4 GB, as x86 firmware may place it (the record only) */
+    s->vf_bar[0].base = 0x812300000ULL;
+    pt_pci_vm_quiesce(m);
+    (void)reset_ok(pff, 0);
+    /* back as scanned, VFs still off: ARI Capable Hierarchy (the VFs'
+     * RIDs depend on it) and the VF BARs, which the VM reads (Linux
+     * reassigns them otherwise); NumVFs 0 as at a boot */
+    TEST_ASSERT(!s->on && (reg(0x30, 0x108) & 0x19U) == 0x10U);
+    TEST_ASSERT(rd(m, at + 0x124, 4) == 0x12300004U && rd(m, at + 0x128, 4) == 8U &&
+                rd(m, at + 0x110, 2) == 0U);
+    /* scanned without ARI: not set by the reset */
+    later();
+    s->ari = false;
+    pt_pci_vm_quiesce(m);
+    (void)reset_ok(pff, 1);
+    TEST_ASSERT((reg(0x30, 0x108) & 0x10U) == 0U && rd(m, at + 0x124, 4) == 0x12300004U);
+    s->ari = true;
+    TEST_ASSERT(pt_pci_dev_deassign(m, 0x30) == 0);
+
+    /* Given up on at deassign: no VM gets it, its DM-launched one again
+     * neither, while it does not answer; each assign tries the reset
+     * again, and one that finishes puts Device Control back as scanned. */
+    TEST_ASSERT(pt_pci_dev_assign(m, 0x18) == 0);
+    nic->armed = true;
+    nic->extra = ~0ULL;
+    later();
+    TEST_ASSERT(pt_pci_dev_deassign(m, 0x18) == 0);
+    released = 0;
+    TEST_ASSERT(pt_pci_dev_assign(m, 0x18) == VM_DEV_EBUSY && released == 0x18U);
+    TEST_ASSERT(pt_pci_dev_assign(&vm[1], 0x18) == VM_DEV_EBUSY);
+    nic->extra = 0;
+    nic->ready_at = 0;
+    n = nic->flr_n;
+    TEST_ASSERT(pt_pci_dev_assign(&vm[1], 0x18) == 0);
+    (void)reset_ok(nic, n);
+    TEST_ASSERT(pt_pci_dev_deassign(&vm[1], 0x18) == 0);
+    /* VM1's static one: its next create takes it back as it is */
+    TEST_ASSERT(assign(0x18, 0) == 0);
+    nic->armed = true;
+    nic->extra = ~0ULL;
+    later();
+    pt_pci_vm_quiesce(&vm[1]);
+    n = nic->flr_n;
+    TEST_ASSERT(assign(0x18, 0) == 0 && nic->flr_n == n);
+    nic->extra = 0;
+    nic->ready_at = 0;
+    later();
+    pt_pci_vm_quiesce(&vm[1]);
+    (void)reset_ok(nic, n);
+    TEST_ASSERT(assign(0, 0) == 0);
+
+    /* A guest rebooting in a loop (20 ms a boot): a reset at most every
+     * ten of its durations; one in between leaves the function owed by
+     * its VM, which goes on with it, and the next VM's assign resets it
+     * first -- after a skipped deassign too. */
+    later();
+    TEST_ASSERT(pt_pci_dev_assign(m, 0x18) == 0);
+    n = nic->flr_n;
+    t0 = now_t;
+    for (u32 i = 0; i < 100U; i++) {
+        nic->armed = true;
+        pt_pci_vm_quiesce(m);
+        now_t += 20000U;
+    }
+    TEST_ASSERT(nic->flr_n - n >= 2U && (nic->flr_n - n - 1U) * 10U * FLR_WAIT <= now_t - t0 &&
+                "a reboot loop costs the pCPU about a tenth at most");
+    later();
+    pt_pci_vm_quiesce(m);
+    n = nic->flr_n;
+    nic->armed = true;
+    TEST_ASSERT(pt_pci_dev_deassign(m, 0x18) == 0 && released_armed == 1 && nic->flr_n == n &&
+                pdev(0x18)->owed == m);
+    TEST_ASSERT(pt_pci_dev_assign(&vm[1], 0x18) == 0);
+    (void)reset_ok(nic, n);
+    TEST_ASSERT(pt_pci_dev_deassign(&vm[1], 0x18) == 0);
+}
+
 int main(void)
 {
     TEST_ASSERT(CONFIG_PCI_ROOT_BUS != 0U || pci_rid_min_bits() == 8U);
@@ -1174,6 +1519,7 @@ int main(void)
     test_vf_lend();
     test_intx();
     test_switch();
+    test_flr();
 out:
     printf("pt_pci %s (%d assertions)\n", tests_failed ? "FAIL" : "PASS", tests_run);
     return tests_failed != 0;
