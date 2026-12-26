@@ -92,6 +92,7 @@ VF 的配置空间按 PF 能力合成，同一个 vdev 槽表承载；不新增�
 
 - 范围：D3 的 hypervisor 部分、VM1 持有 PF 的板级与设备树配置、host 测试、QEMU 手工实测。
 - 不做：门禁里的 SR-IOV 场景（第 4 片）；持有者被丢弃的 FLR 不重放；借出期间持有者改 NumVFs 仍被丢弃（VF 开着）。
+  2026-12-26 补：hypervisor 现在在借出的 VF 还回之前对它做 FLR；PF 在有 VF 借出时仍不复位，记为欠复位，VF 还回前不给别的 VM，见[直通设备复位](2026-12-26-pt-device-reset-on-reboot.md)。
 - 设计模式：沿用 D2 的 Proxy（VF 在目标 VM 里仍是 `pci_vdev`，只在 ID、BAR、解码判定三处按 `vf` 分支）；
   借出状态放在已有的 `pci_sriov` 记录上，不另建所有者表（SMMU 的 `iommu_assign` 仍是唯一的 DMA 所有者记录）。
 - 时间盒：本片 1 天；第 1、2 片当天完成，三片合计仍在 3 天内，第 4 片另计半天。

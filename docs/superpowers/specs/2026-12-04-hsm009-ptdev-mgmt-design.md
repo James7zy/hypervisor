@@ -92,6 +92,7 @@ sequenceDiagram
   开 INTx Disable，打印 `[hv] SVM: VMn: PCI b:d.f quiesced`。**ARM：没有**——平台设备没有 hypervisor 知道的复位，寄存器留着
   上一个 guest 的状态，下一个驱动自己初始化（写在 `pt_mmio.c` 里）。
 - **没有 FLR**：q35 的 edu 没有 FLR / PM 能力（`shortcut:` 注释写明：设备带 DevCap bit 28 时再发 FLR）。ACPI `_RST` 也没有。
+  2026-12-26 补：~~没有 FLR~~ 现在两种架构的静默都对 PCI function 做 FLR（PCIe，否则 AF），那条 `shortcut:` 已删；没有这两种复位的 function（如 edu）仍只静默，见[直通设备复位](2026-12-26-pt-device-reset-on-reboot.md)。
 - **静态 VM 的 guest reboot（HV-047 `vm_restart`）** 是 destroy + create：运行期设备随之归还。
 - **DEASSIGN**：只撤运行期分配的；静态配置的设备 `ENODEV`。x86 先静默、再拆 BAR、再 `iommu_release`；ARM 拆映射失败时
   `EBUSY` 且保留 owner（映射可能还在）。中断绑定不动——Service VM 先 `RESET_PTDEV_INTR`。
@@ -119,7 +120,7 @@ DMA 可能在飞——都要 guest 配合的协议，本票不做。DM 的顺序
 |---|---|---|---|---|---|
 | `vm_arch_dev_assign(m, dev)` | `hypercall.c` | 持目标的 `vm_lc_lock`，目标 CREATED | `pt_mmio.c`：board 表 + owner + Stage-2 MAP | `vm_x86.c`：`pci_pt_dyn_check` + `iommu_assign` + `map_bars` + vdev 槽 | 同 AMD（VT-d 域、EPT 映射；ACRN `assign_pcidev`） |
 | `vm_arch_dev_deassign(m, dev)` | 同上 | 同上 | owner + Stage-2 UNMAP | 静默 + 拆 BAR + `iommu_release` | 同 AMD（ACRN `deassign_pcidev`） |
-| `vm_arch_dev_quiesce(m)` | `vm_reset`、`destroy_locked` | 持 `vm_lc_lock` | 空 | 命令寄存器关解码与总线主控 | 同 AMD（+ FLR） |
+| `vm_arch_dev_quiesce(m)` | `vm_reset`、`destroy_locked` | 持 `vm_lc_lock` | 空 | 命令寄存器关解码与总线主控（2026-12-26 补：再做 FLR） | 同 AMD（+ FLR） |
 
 ## 测试
 
@@ -141,7 +142,7 @@ DMA 可能在飞——都要 guest 配合的协议，本票不做。DM 的顺序
 ## 已知缺口
 
 - 运行期分配给 DM 拉起的 VM（x86）、ARM 的 DMA 平台设备、热插拔：见 D4、D5。
-- 设备复位：x86 只关命令寄存器，ARM 没有；FLR / `_RST` 等设备有了再做。
+- 设备复位：x86 只关命令寄存器，ARM 没有；FLR / `_RST` 等设备有了再做。（2026-12-26 补：PCI function 的 FLR 已做，见[直通设备复位](2026-12-26-pt-device-reset-on-reboot.md)；ARM 平台设备与 `_RST` 仍没有。）
 - 运行期设备的中断要 Service VM 另行 `SET_PTDEV_INTR`；x86 的 INTx → GSI 要 ACPI `_PRT`（`hc_ptdev_assign` 的 `ponytail:` 注释）。
 - ARM 的 DM 若用 `MEM_REGION` 在同一 IPA 覆盖设备页，deassign 会拆掉 DM 的映射（DM 可信，未设防）。
 

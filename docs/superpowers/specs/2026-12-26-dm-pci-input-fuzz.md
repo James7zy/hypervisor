@@ -195,5 +195,6 @@ D 上 12 个种子（0x100–0x10b），每个 100 万步，开着 Guest 重启�
    - hostbridge、x86 CF8/CFC、ECAM 译码，直通设备的配置空间。
 6. **hypervisor 侧：VM 重启后直通的 function 不是分配时的状态**。`vm_reset` 经 `pci_vdev_quiesce` 关掉 IO / MEM / bus master、置 INTx Disable、关 MSI / MSI-X，没有 FLR；
    命令寄存器因此与分配时不同，设备内部还留着旧 Guest 的状态。新 Guest 的驱动通常会重新初始化，但没有验证（读代码所得）。
+   2026-12-26 补：“通常会重新初始化”不够：igb、igbvf、e1000e、nvme 先开总线主控再复位，运行期分配的 function 换主时会跨 VM。现在静默时做 FLR，见[直通设备复位](2026-12-26-pt-device-reset-on-reboot.md)；两种复位都没有的 function 仍只静默，按决定照常可分配。
 7. ~~**Guest 的 USB 端口复位不到达借出的设备**（早已存在）：设备停在传输中途时，Guest 重启或出错恢复都可能找不回它。另开一片处理，上面那一步门禁随它合入。~~
    2026-12-26 补：已修，读盘时重启的一步已进 Linux 门禁，见[端口复位](2026-12-26-dm-usb-port-reset.md)。

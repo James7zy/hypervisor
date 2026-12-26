@@ -69,6 +69,10 @@ sequenceDiagram
   代码里以 `shortcut:` 注释标出。
 - `vm_destroy` 先挡住设备再让 VM 的 RAM 可被他人使用。被销毁后重建的静态 VM 会在 `vm_arch_create` 里重新拿回设备（x86，见下方修订），但设备本身没有被复位：旧实例还在路上的 DMA 可能到达新实例，影响只在本 VM 内（FLR 未做，HV-027/AMD 记为已知缺口）。
   `vm_reset` 不动设备：旧 guest 发起、还在路上的 DMA 可能写进重启后的镜像，影响只在本 VM 内。复位时对设备做 FLR 是已知缺口（见 HV-027/AMD spec）。
+  2026-12-26 补：~~影响只在本 VM 内~~对运行期分配的 function 与借出的 VF 不成立：deassign 或销毁后它们可以给另一个 VM，新 VM 的驱动一打开总线主控，设备就按旧环读写新 VM 的 RAM。
+  现在 `pci_vdev_quiesce` 在关总线主控之后、`iommu_release` 之前对 function 做 FLR（PCIe，否则 AF）；复位不了的记为欠复位，不给别的 VM。见[直通设备复位](../superpowers/specs/2026-12-26-pt-device-reset-on-reboot.md)。
+  **接受的风险**（同日决定）：两种复位都没有的 function 只静默，照常可以分配给别的 VM（同 Linux vfio），旧 guest 留在设备里的 DMA 仍会到达下一个 VM，hypervisor 打印一行。
+  升级路径：有这样的设备在 VM 之间换主时，加 PM 复位（D3hot → D0，`No_Soft_Reset` 为 0 时），或改为显式选择才可分配（`pci_vdev.c` 的 `ponytail:` 注释）。
 - `iommu_fault` 不在钩子里调用（钩子持表锁）。HV-027/AMD 之后，guest 能编程自己的设备，可以故意让它不停地出故障，所以 `iommu_fault` 只打印前 8 次，之后每 1024 次打印一行并带上总数；否则串口和 `print_lock` 会被占住，拖住所有 pCPU。AMD-Vi 的其他事件也一样处理。（2026-12-24 补：这份额度原来是全系统共用的，一个设备能掩盖其他设备的故障；改为每个请求者、每种报告各自计数，只在换 VM 归属时清零，从未分配的请求者共用一个计数，见[报告](../reports/2026-12-24-iommu-fault-throttle.md)。）
 - **隔离组不检查**：多功能设备的兄弟功能、没有 ACS 的交换机后面的设备之间可以点对点 DMA，不经过 IOMMU。把它们分给不同 VM 会破坏隔离。测试平台没有这种拓扑；真机直通开始之前，要在 XL-022 的扫描里记录拓扑并检查。
   > **2026-12-10 修订（HV-064（Jira HV-276），ARM）**：arm64 开始检查交换机这一半。扫描打开下行端口的 ACS 隔离位；只要 Root Port

@@ -13,7 +13,7 @@
 | 有直通设备的 VM 注册 0xCF8–0xCFF：0xCF8 的地址锁存只认 dword 访问，0xCF9 的复位端口先注册、保持原样 | 扩展配置空间（≥ 0x100）、ECAM：guest 没有 MCFG，机制一也到不了 |
 | 自己的设备经 `pci_vdev` 过滤：读来自设备；BAR 写全 1 后读到大小掩码，别的写不生效；ROM BAR 读 0；命令寄存器只放行 Memory Space、Bus Master、INTx Disable，状态半字从不写（RW1C，所以 guest 清不掉设备的错误位）；头部其余写丢弃；能力区（0x40 起）按原宽度透传，但 PCIe Device Control 的 Max_Payload_Size、Phantom Functions 和 Device Control 2 的 ARI 保持设备的值；打开 Memory Space 时把 BAR 写回检查过的地址 | MSI / MSI-X 能力的模拟：guest 打开的 MSI 被 AMD-Vi 中止（ADR-0043 修订），中断走 INTx（HV-019/AMD） |
 | 其他 BDF 读全 1、写丢弃；没有直通设备的 VM 不注册这组端口，行为不变 | DM 拉起的 VM 的直通 |
-| | FLR：Linear 票没有列入；QEMU 的 edu 没有 FLR，gate 也测不了。销毁重建或复位后，设备不复位，影响只在本 VM 内（ADR-0043 已写明）。记为已知缺口，留给真机直通开始之前 |
+| | FLR：Linear 票没有列入；QEMU 的 edu 没有 FLR，gate 也测不了。销毁重建或复位后，设备不复位，影响只在本 VM 内（ADR-0043 已写明）。记为已知缺口，留给真机直通开始之前。2026-12-26 补：~~影响只在本 VM 内~~ 对运行期分配的 function 不成立；静默时已做 FLR，见[直通设备复位](2026-12-26-pt-device-reset-on-reboot.md) |
 | | Memory Space 关掉时 BAR 仍映射在 NPT 里：guest 这时访问得到 UR，有些平台的 firmware-first AER 会把它升级成主机级错误（VFIO 因此撤掉映射）。QEMU 上没有影响；真机直通开始之前要处理 |
 | | 不拒绝类代码 0x06（桥类）的 type 0 功能：真机 AMD 的 0:18.x 北桥功能属于这一类，它们 0x40 以后的寄存器管 DRAM 和 MMIO 路由。分给 VM 是配置错误，但目前没有拦。真机直通开始之前，在 XL-022 的扫描里记下类代码并拒绝 |
 | | `vm_reset` 不清配置端口的状态（`shortcut:` 注释）：guest 在探测 BAR 的中途复位，重启后的 guest 会把这个 BAR 读成掩码一次 |

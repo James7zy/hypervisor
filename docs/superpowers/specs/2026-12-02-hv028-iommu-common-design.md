@@ -62,7 +62,7 @@ classDiagram
 | m1 没写生命周期前置条件 | 头文件写明：调用方持 `vm_lc_lock`，VM 不是 EMPTY；锁序是生命周期锁 → 设备表锁 |
 | m2 没写 attach 失败的契约 | 头文件和契约表写明：attach 失败时设备仍被挡住 |
 | m3 没写“默认挡住” | `iommu_arch_present` 定义为“已启用，并且没接上的请求方都被挡住”；ADR 表写出三家的做法 |
-| m4 reset 不处理在途 DMA | ADR 写明：影响只在本 VM 内，FLR 归 HV-027 |
+| m4 reset 不处理在途 DMA | ADR 写明：影响只在本 VM 内，FLR 归 HV-027（2026-12-26 补：~~影响只在本 VM 内~~ 对运行期分配的 function 与借出的 VF 不成立；FLR 已做，见[直通设备复位](2026-12-26-pt-device-reset-on-reboot.md)） |
 | m5 测试缺口 | 补了后续设备 attach 失败、已有域的 VM 遇到表满、post-launched 三个用例 |
 | nits：AMD `Mode` / `DomainID`、SMMU 的 `CMD_CFGI_STE` / `CMD_SYNC` / `F_PERMISSION`、VT-d 失效、ATS | ADR 表补上；ATS 写为不启用 |
 | nit：`iommu_assign` 不检查对齐 | 不改：静态配置的对齐由二级页表构建时检查（arm64 `stage2_build.c`，x86 `npt_map`） |
