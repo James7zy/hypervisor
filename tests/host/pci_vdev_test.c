@@ -94,6 +94,8 @@ static bool log_is(const char *want)
 }
 
 static int map_fail, reg_fail;
+static u32 map_fail_at, map_calls;      /* the map_fail_at-th MAP fails (1-based; 0 none) */
+static u32 reg_fail_at, reg_calls;      /* the same for the bus */
 static mmio_handler_t trap;
 static void *trap_ctx;
 
@@ -103,6 +105,10 @@ int vm_arch_mem_region(struct vm *m, u32 op, u64 ipa, u64 pa, u64 len, u32 prot)
     if (op == HC_MEM_OP_MAP && ipa != pa)
         note("BAD%llx%llx ", ipa, pa);
     note(op == HC_MEM_OP_MAP ? "M%llx+%llx " : "U%llx+%llx ", ipa - BAR_PA, len);
+    if (op == HC_MEM_OP_MAP && map_fail_at != 0U && ++map_calls == map_fail_at) {
+        map_calls = 0;
+        return -1;
+    }
     return op == HC_MEM_OP_MAP ? map_fail : 0;
 }
 
@@ -112,6 +118,10 @@ int mmio_bus_register(struct vm *m, u64 base, u64 len, mmio_handler_t h, void *c
     note("R%llx+%llx ", base - BAR_PA, len);
     trap = h;
     trap_ctx = ctx;
+    if (reg_fail_at != 0U && ++reg_calls == reg_fail_at) {
+        reg_calls = 0;
+        return -1;
+    }
     return reg_fail;
 }
 
@@ -449,17 +459,31 @@ static void test_msix_map(void)
     TEST_ASSERT(log_is("M1000+f000 R0+1000 R10000+1000 "));
     pci_vdev_drop(&v);
     log_[0] = '\0';
-    /* Only what was done is undone (another mapping or trap may sit in
-     * the rest): the second stage refuses the first range, nothing; the
-     * bus refuses the region, both ranges unmapped, nothing unregistered. */
+    /* The second stage refuses: only the ranges that were mapped are
+     * unmapped (another mapping may sit in the rest) -- none when the first
+     * fails, the first when the second does -- and nothing is registered
+     * or unregistered; the bus refuses: both ranges unmapped, and only the
+     * regions it took unregistered (another device's trap may sit there). */
     map_fail = -1;
     TEST_ASSERT(pci_vdev_assign(&v, &m, &mdev) == -1 && v.p == NULL);
     TEST_ASSERT(log_is("M0+2000 "));
     map_fail = 0;
+    map_fail_at = 2;
+    TEST_ASSERT(pci_vdev_assign(&v, &m, &mdev) == -1 && v.p == NULL);
+    TEST_ASSERT(log_is("M0+2000 M4000+c000 U0+2000 "));
+    map_fail_at = 0;
     reg_fail = -1;
     TEST_ASSERT(pci_vdev_assign(&v, &m, &mdev) == -1 && v.p == NULL);
     TEST_ASSERT(log_is("M0+2000 M4000+c000 R2000+2000 U0+2000 U4000+c000 "));
     reg_fail = 0;
+    two.bar[2] = (struct pci_bar){ 0 };
+    two.msix_tbl = 0x8000U;
+    two.msix_pba = 0x1000U;
+    reg_fail_at = 2;
+    TEST_ASSERT(pci_vdev_assign(&v, &m, &two) == -1 && v.p == NULL);
+    TEST_ASSERT(log_is("M0+1000 M2000+6000 M9000+7000 R1000+1000 R8000+1000 "
+                       "U0+1000 U2000+6000 U9000+7000 X1000 "));
+    reg_fail_at = 0;
 }
 
 static void test_msix(void)

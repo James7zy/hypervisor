@@ -683,13 +683,17 @@ HOST_HCALL_SRCS := tests/host/hypercall_test.c hypervisor/common/hypercall/hyper
     hypervisor/common/irq/irq_owner.c hypervisor/common/irq/virq.c \
     hypervisor/common/irq/ptdev.c \
     hypervisor/common/vm/vm.c hypervisor/common/io/io_req.c \
-    hypervisor/common/vm/vm_lifecycle.c
+    hypervisor/common/vm/vm_lifecycle.c hypervisor/common/pci/pci_vdev.c \
+    hypervisor/arch/arm64/mmu/s2_table.c hypervisor/arch/x86/svm/npt.c \
+    hypervisor/common/mm/pgpool.c
 
 $(BUILD_DIR)/host/hypercall_test: $(HOST_HCALL_SRCS) tests/host/host_test.h \
     hypervisor/include/hypercall.h hypervisor/include/vm.h hypervisor/include/io_req.h \
-    hypervisor/include/sbuf.h hypervisor/include/trace.h guest/hsm/hsm_hc.h
+    hypervisor/include/sbuf.h hypervisor/include/trace.h guest/hsm/hsm_hc.h \
+    hypervisor/include/pci.h hypervisor/arch/arm64/mmu/s2_table.h hypervisor/arch/x86/svm/npt.h
 	@mkdir -p $(dir $@)
 	$(HOST_CC) $(HOST_TEST_CFLAGS) -Ihypervisor/arch/x86/include \
+	    -Ihypervisor/arch/arm64/mmu -Ihypervisor/arch/x86/svm \
 	    -DCONFIG_NR_CPUS=4 -DCONFIG_NR_VMS=3 -DCONFIG_DEBUG_UART=1 -ffunction-sections -fdata-sections \
 	    -Wl,--gc-sections -o $@ $(HOST_HCALL_SRCS)
 

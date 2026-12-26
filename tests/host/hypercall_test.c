@@ -15,7 +15,11 @@
 #include <sbuf.h>
 #include <trace.h>
 #include <pci.h>
+#include <mmio.h>
+#include <pgpool.h>
 #include "host_test.h"
+#include "s2_table.h"
+#include "npt.h"
 #include "../../guest/hsm/hsm_hc.h"   /* the HSM's copy of the error codes */
 
 int tests_run;
@@ -25,8 +29,12 @@ int tests_failed;
  * Service VM's RAM bounds what MEM_REGION may hand on. VM2 is
  * post-launched (ADR-0038): its RAM goes only inside a 1 MB window. */
 const struct vm_config vm_configs[NR_VMS] = {
-    [0] = { .mem_base = 0x40000000ULL, .mem_size = 0x10000000ULL, .nr_vcpus = 2 },
-    [1] = { .nr_vcpus = 2 },
+    /* ram_pa and VM1's page as vm_arch_gpa2hpa below and the real-table
+     * cases translate them. */
+    [0] = { .mem_base = 0x40000000ULL, .mem_size = 0x10000000ULL, .ram_pa = 0xC0000000ULL,
+            .nr_vcpus = 2 },
+    [1] = { .mem_base = 0x01000000ULL, .mem_size = 0x1000ULL, .ram_pa = 0x40200000ULL,
+            .nr_vcpus = 2 },
     [2] = { .load_order = VM_LOAD_POST_LAUNCHED, .nr_vcpus = 2,
             .mem_base = 0x40000000ULL, .mem_size = 0x100000ULL },
 };
@@ -169,10 +177,51 @@ static u32 mem_fail_call;   /* 1-based arch call that fails with EBUSY; 0 = none
 
 static u32 mem_region_prot;
 
+/* The real tables behind the arch hooks, for the cases where what they
+ * refuse matters (a MAP over a mapping, an UNMAP of what is not wholly
+ * mapped): arm64's s2_table.c as vm.c's vm_arch_mem_region drives it, or
+ * x86's npt.c as svm.c's does -- without the TLBI, the table lock, the
+ * firmware-carveout and APIC checks. MOCK keeps the recording stub. */
+enum { MOCK, ARM_S2, X86_NPT };
+static int tables;
+static u64 tbl_mem[64 * 512] __attribute__((aligned(4096)));
+static struct pg_pool tbl_pool;
+static u64 *tbl_root[NR_VMS];
+
+static int real_region(const struct vm *m, u32 op, u64 ipa, u64 pa, u64 len, u32 prot)
+{
+    u64 *root = tbl_root[m->id];
+    bool flush = false;
+    int rc;
+
+    if (tables == ARM_S2) {
+        u32 attr = op == HC_MEM_OP_UNMAP ? 0U : s2_attr_from_prot(prot);
+
+        if (attr == S2_ATTR_INVALID)
+            return VM_MEM_EINVAL;
+        rc = op == HC_MEM_OP_MAP ? s2_map(root, &tbl_pool, ipa, pa, len, attr, &flush) :
+             op == HC_MEM_OP_UNMAP ? s2_unmap(root, &tbl_pool, ipa, len, &flush) :
+             s2_protect(root, &tbl_pool, ipa, len, attr, &flush);
+        return rc == 0 ? 0 : rc == S2_ENOMEM ? VM_MEM_EBUSY : VM_MEM_EINVAL;
+    }
+    u64 attr = op == HC_MEM_OP_UNMAP ? 0U : npt_attr_from_prot(&npt_fmt_svm, prot);
+
+    if (attr == NPT_ATTR_INVALID)
+        return VM_MEM_EINVAL;
+    rc = op == HC_MEM_OP_MAP ? npt_map(&npt_fmt_svm, &tbl_pool, root, ipa, pa, len, attr, &flush) :
+         op == HC_MEM_OP_UNMAP ? npt_unmap(&npt_fmt_svm, &tbl_pool, root, ipa, len, &flush) :
+         npt_protect(&npt_fmt_svm, &tbl_pool, root, ipa, len, attr, &flush);
+    return rc == 0 ? 0 : rc == NPT_ENOMEM ? VM_MEM_EBUSY : VM_MEM_EINVAL;
+}
+
+static int tbl_lookup(u32 id, u64 ipa, u64 *pa)
+{
+    return tables == ARM_S2 ? s2_lookup(tbl_root[id], ipa, pa) : npt_lookup(tbl_root[id], ipa, pa);
+}
+
 int vm_arch_mem_region(struct vm *m, u32 op, u64 ipa, u64 pa, u64 len,
                        u32 prot)
 {
-    (void)m;
     mem_region_prot = prot;
     mem_region_op = op;
     mem_region_ipa = ipa;
@@ -185,16 +234,11 @@ int vm_arch_mem_region(struct vm *m, u32 op, u64 ipa, u64 pa, u64 len,
         mem_log[mem_log_n].len = len;
     }
     mem_log_n++;
+    if (tables != MOCK)
+        return real_region(m, op, ipa, pa, len, prot);
     if (mem_fail_call != 0U && mem_log_n == mem_fail_call)
         return VM_MEM_EBUSY;
     return mem_region_rc;
-}
-
-/* No function is passed through here. */
-bool pci_vdev_bar_hit(const struct vm *m, u64 ipa, u64 len)
-{
-    (void)m; (void)ipa; (void)len;
-    return false;
 }
 
 /* GPAs at or past caller_ram_end are unmapped in the caller; with
@@ -204,7 +248,8 @@ static bool gpa_scatter;
 
 int vm_arch_gpa2hpa(struct vm *m, u64 gpa, u64 *pa)
 {
-    (void)m;
+    if (tables != MOCK && m != &vm[0])      /* the Service VM keeps its formula */
+        return tbl_lookup(m->id, gpa, pa) == 0 ? 0 : VM_MEM_EINVAL;
     if (gpa >= caller_ram_end)
         return VM_MEM_EINVAL;
     *pa = gpa_scatter ? 0xA0000000ULL - (gpa - 0x40000000ULL)
@@ -951,6 +996,248 @@ static void test_mmio_window(void)
     TEST_ASSERT(vm2->config->mmio_size == 0 &&
                 hypercall_dispatch(service, HC_VM_MEM_REGION, bar, &ret) == HC_EINVAL);
     vm2->lc = VM_LC_STARTED;
+}
+
+/* pci_vdev.c's platform, for its BAR mappings (bar_op): a configuration
+ * space that reads 0, no SR-IOV, no MSI-X table to trap. */
+struct pci_pdev pci_pdevs[PCI_PDEV_MAX];
+struct pci_sriov pci_sriovs[PCI_SRIOV_MAX];
+struct pci_sriov *pci_sriov_of(u16 bdf) { (void)bdf; return NULL; }
+void pci_scan_caps(struct pci_pdev *p) { (void)p; }
+void pci_sriov_ctl(struct pci_sriov *s, u16 vbdf, u32 want) { (void)s; (void)vbdf; (void)want; }
+u32 pci_cfg_read(u16 bdf, u32 off, u32 size) { (void)bdf; (void)off; (void)size; return 0; }
+void pci_cfg_write(u16 bdf, u32 off, u32 size, u32 val) { (void)bdf; (void)off; (void)size; (void)val; }
+u32 pci_bar_read32(u64 pa) { (void)pa; return 0; }
+void pci_bar_write32(u64 pa, u32 val) { (void)pa; (void)val; }
+int mmio_bus_register(struct vm *m, u64 base, u64 len, mmio_handler_t h, void *ctx)
+{
+    (void)m; (void)base; (void)len; (void)h; (void)ctx;
+    return 0;
+}
+int mmio_bus_unregister(struct vm *m, u64 base) { (void)m; (void)base; return 0; }
+
+/* VM2 created, its PCI window declared; VM1 paused and quiesced. */
+static const u64 win2[5] = { 2, 0x10000000ULL, 0x2F000000ULL, 0, 0 };
+
+static void own_setup(void)
+{
+    u64 ret = 0;
+
+    vm[2].lc = VM_LC_EMPTY;
+    TEST_ASSERT(hypercall_dispatch(&vm[0], HC_VM_CREATE, (const u64[]){ 2, 0, 0, 0, 0 }, &ret) == HC_OK);
+    TEST_ASSERT(hypercall_dispatch(&vm[0], HC_VM_SET_MMIO_WINDOW, win2, &ret) == HC_OK);
+    vm[1].pause_state = 1;
+    vm[1].pause_ack[0] = 1;
+    mem_region_rc = 0;
+    mem_log_n = 0;
+}
+
+static void own_done(void)
+{
+    tables = MOCK;
+    vm[1].pause_state = 0;
+    vm[1].pause_ack[0] = 0;
+    vm[2].lc = VM_LC_STARTED;
+}
+
+static s64 mr(u32 vmid, u64 op, u64 ipa, u64 src, u64 len)
+{
+    u64 ret = 0;
+
+    return hypercall_dispatch(&vm[0], HC_VM_MEM_REGION,
+                              (const u64[]){ vmid, op, ipa, src, len }, &ret);
+}
+
+#define OWN_RW    (HC_MEM_OP_MAP | ((u64)(VM_MEM_R | VM_MEM_W) << 2))
+#define OWN_RO    (HC_MEM_OP_PROTECT | ((u64)VM_MEM_R << 2))
+#define OWN_UNMAP HC_MEM_OP_UNMAP
+
+/* UNMAP and PROTECT of a post-launched VM take MAP's window check: RAM
+ * or the declared PCI window, whole, refused before the arch sees it.
+ * What stays allowed is test_mem_region_pt_bar's, on real tables. */
+static void test_mem_region_unmap_window(void)
+{
+    own_setup();
+    TEST_ASSERT(mr(2, OWN_UNMAP, 0x08000000ULL, 0, 0x1000ULL) == HC_EINVAL);      /* the GIC */
+    TEST_ASSERT(mr(2, OWN_RO, 0x08000000ULL, 0, 0x1000ULL) == HC_EINVAL);
+    TEST_ASSERT(mr(2, OWN_UNMAP, 0x60000000ULL, 0, 0x2000ULL) == HC_EINVAL);      /* between and above */
+    TEST_ASSERT(mr(2, OWN_UNMAP, 0x3EFFF000ULL, 0, 0x2000ULL) == HC_EINVAL);      /* straddles its end */
+    TEST_ASSERT(mr(2, OWN_RO, 0x400FF000ULL, 0, 0x2000ULL) == HC_EINVAL);         /* past the RAM window */
+    TEST_ASSERT(mem_log_n == 0);
+    own_done();
+}
+
+static u64 bar_pages_mapped(u32 vmid, const struct pci_pdev *p)
+{
+    u64 n = 0, pa = 0;
+
+    for (u32 b = 0; b < 6U; b++)
+        for (u64 off = 0; off < p->bar[b].size; off += 0x1000ULL)
+            n += tbl_lookup(vmid, p->bar[b].base + off, &pa) == 0 && pa == p->bar[b].base + off;
+    return n;
+}
+
+/* A device page keeps its attributes: arm64's RAM lookup refuses it (the
+ * vITS and OP-TEE read only through Normal-WB RW leaves), x86's write
+ * lookup still finds it writable. */
+static bool device_kept(u32 vmid, u64 ipa)
+{
+    u64 pa = 0;
+
+    return tables == ARM_S2 ? s2_lookup_ram(tbl_root[vmid], ipa, &pa) != 0 :
+           npt_lookup_access(&npt_fmt_svm, tbl_root[vmid], ipa, true, &pa) == 0;
+}
+
+/* What the hypervisor maps itself -- a passed-through function's BARs,
+ * GPA = HPA (pci_vdev_assign) -- is not the Service VM's to unmap or
+ * re-protect, whole or in part, inside the PCI window or out of it; its
+ * release then unmaps every page. The device model's own mappings
+ * (RAM, ivshmem's BAR2, VM1's page from the memory-region gate and VM1's
+ * own RAM as npt0 edits it) are unchanged. On the real tables of `arch`. */
+static void test_mem_region_pt_bar(int arch)
+{
+    static const struct pci_pdev in_a = { .bdf = 0x08, .bar = { { 0x10200000ULL, 0x4000ULL, false, false } } };
+    static const struct pci_pdev in_c = { .bdf = 0x10, .bar = { { 0x10208000ULL, 0x4000ULL, false, false } } };
+    static const struct pci_pdev out_b = { .bdf = 0x18, .bar = { { 0x60000000ULL, 0x2000ULL, false, false } } };
+    static const struct pci_pdev vm1_e = { .bdf = 0x20, .bar = { { 0x30000000ULL, 0x1000ULL, false, false } } };
+    /* its MSI-X table and PBA in its second page: trapped, not mapped */
+    static const struct pci_pdev in_x = { .bdf = 0x28, .bar = { { 0x10210000ULL, 0x4000ULL, false, false } },
+                                          .msix = 0x50, .msix_n = 1, .msix_tbl = 0x1000U, .msix_pba = 0x1800U };
+    const u64 rw = (u64)(VM_MEM_R | VM_MEM_W) << 2;
+    const u64 prot_word = arch == ARM_S2 ? (HC_MEM_OP_PROTECT | rw) : OWN_RO;
+    struct pci_vdev va, vc, vb, ve, vx;
+    bool flush = false;
+    u64 pa = 0;
+
+    tables = arch;
+    TEST_ASSERT(pg_pool_init(&tbl_pool, tbl_mem, 64) == 0);
+    tbl_root[1] = pg_pool_alloc(&tbl_pool);
+    tbl_root[2] = pg_pool_alloc(&tbl_pool);
+    own_setup();
+    /* VM1's own RAM page, as its boot-time tables hold it. */
+    TEST_ASSERT((arch == ARM_S2 ?
+                 s2_map(tbl_root[1], &tbl_pool, 0x01000000ULL, 0x40200000ULL, 0x1000ULL,
+                        s2_attr_from_prot(VM_MEM_R | VM_MEM_W), &flush) :
+                 npt_map(&npt_fmt_svm, &tbl_pool, tbl_root[1], 0x01000000ULL, 0x40200000ULL,
+                         0x1000ULL, npt_attr_from_prot(&npt_fmt_svm, VM_MEM_R | VM_MEM_W),
+                         &flush)) == 0);
+
+    /* The device model's RAM and ivshmem BAR2; the functions' BARs. */
+    TEST_ASSERT(mr(2, OWN_RW, 0x40000000ULL, 0x40000000ULL, 0x2000ULL) == HC_OK);
+    TEST_ASSERT(mr(2, OWN_RW, 0x10100000ULL, 0x40010000ULL, 0x2000ULL) == HC_OK);
+    TEST_ASSERT(pci_vdev_assign(&va, &vm[2], &in_a) == 0 && pci_vdev_assign(&vc, &vm[2], &in_c) == 0 &&
+                pci_vdev_assign(&vb, &vm[2], &out_b) == 0 && pci_vdev_assign(&ve, &vm[1], &vm1_e) == 0 &&
+                pci_vdev_assign(&vx, &vm[2], &in_x) == 0);
+    TEST_ASSERT(bar_pages_mapped(2, &in_x) == 3 && tbl_lookup(2, 0x10211000ULL, &pa) != 0);
+    TEST_ASSERT(bar_pages_mapped(2, &in_a) == 4 && bar_pages_mapped(2, &in_c) == 4 &&
+                bar_pages_mapped(2, &out_b) == 2 && bar_pages_mapped(1, &vm1_e) == 1);
+
+    /* Whole, in part, in the window, out of it, a static VM's: refused,
+     * nothing changed. */
+    TEST_ASSERT(mr(2, prot_word, 0x10200000ULL, 0, 0x4000ULL) == HC_EINVAL);
+    TEST_ASSERT(mr(2, OWN_UNMAP, 0x10200000ULL, 0, 0x4000ULL) == HC_EINVAL);
+    TEST_ASSERT(mr(2, prot_word, 0x1020A000ULL, 0, 0x1000ULL) == HC_EINVAL);
+    TEST_ASSERT(mr(2, OWN_UNMAP, 0x10209000ULL, 0, 0x1000ULL) == HC_EINVAL);
+    TEST_ASSERT(mr(2, prot_word, 0x60000000ULL, 0, 0x1000ULL) == HC_EINVAL);
+    TEST_ASSERT(mr(2, OWN_UNMAP, 0x60001000ULL, 0, 0x1000ULL) == HC_EINVAL);
+    TEST_ASSERT(mr(2, OWN_UNMAP, 0x60000000ULL, 0, 0x1000ULL) == HC_EINVAL);
+    TEST_ASSERT(mr(1, prot_word, 0x30000000ULL, 0, 0x1000ULL) == HC_EINVAL);
+    TEST_ASSERT(mr(1, OWN_UNMAP, 0x30000000ULL, 0, 0x1000ULL) == HC_EINVAL);
+    TEST_ASSERT(bar_pages_mapped(2, &in_a) == 4 && bar_pages_mapped(2, &in_c) == 4 &&
+                bar_pages_mapped(2, &out_b) == 2 && bar_pages_mapped(1, &vm1_e) == 1);
+    TEST_ASSERT(device_kept(2, 0x10200000ULL) && device_kept(2, 0x1020A000ULL) &&
+                device_kept(2, 0x60000000ULL) && device_kept(1, 0x30000000ULL));
+
+    /* From the device model's own page below a BAR into the BAR: refused,
+     * though the arch would take the whole range. */
+    TEST_ASSERT(mr(2, OWN_RW, 0x101FF000ULL, 0x40040000ULL, 0x1000ULL) == HC_OK);
+    TEST_ASSERT(mr(2, OWN_UNMAP, 0x101FF000ULL, 0, 0x2000ULL) == HC_EINVAL);
+    TEST_ASSERT(mr(2, prot_word, 0x101FF000ULL, 0, 0x2000ULL) == HC_EINVAL);
+    TEST_ASSERT(bar_pages_mapped(2, &in_a) == 4 && device_kept(2, 0x10200000ULL));
+    TEST_ASSERT(mr(2, OWN_UNMAP, 0x101FF000ULL, 0, 0x1000ULL) == HC_OK);
+    /* MAP over a BAR, and into the MSI-X page the BAR leaves unmapped:
+     * refused, the page stays trapped. */
+    TEST_ASSERT(mr(2, OWN_RW, 0x10200000ULL, 0x40060000ULL, 0x1000ULL) == HC_EINVAL);
+    TEST_ASSERT(mr(2, OWN_RW, 0x10211000ULL, 0x40060000ULL, 0x1000ULL) == HC_EINVAL);
+    TEST_ASSERT(tbl_lookup(2, 0x10211000ULL, &pa) != 0 && bar_pages_mapped(2, &in_x) == 3);
+    /* The same addresses in a VM the function is not assigned to are that
+     * VM's own: VM1 at VM2's BAR, VM2 (in its window) at VM1's. */
+    TEST_ASSERT(mr(1, OWN_RW, 0x10200000ULL, 0x40050000ULL, 0x1000ULL) == HC_OK);
+    TEST_ASSERT(mr(1, OWN_UNMAP, 0x10200000ULL, 0, 0x1000ULL) == HC_OK);
+    TEST_ASSERT(mr(2, OWN_RW, 0x30000000ULL, 0x40050000ULL, 0x1000ULL) == HC_OK);
+    TEST_ASSERT(mr(2, OWN_UNMAP, 0x30000000ULL, 0, 0x1000ULL) == HC_OK);
+
+    /* Released: nothing of them stays mapped. */
+    pci_vdev_release(&va);
+    pci_vdev_release(&vc);
+    pci_vdev_release(&vb);
+    pci_vdev_release(&ve);
+    pci_vdev_release(&vx);
+    TEST_ASSERT(bar_pages_mapped(2, &in_a) == 0 && bar_pages_mapped(2, &in_c) == 0 &&
+                bar_pages_mapped(2, &out_b) == 0 && bar_pages_mapped(1, &vm1_e) == 0 &&
+                bar_pages_mapped(2, &in_x) == 0);
+
+    /* Unchanged: the device model's RAM and BAR2, VM1's gate page and
+     * its own RAM (npt0's PROTECT, UNMAP). */
+    TEST_ASSERT(mr(2, OWN_RO, 0x40000000ULL, 0, 0x1000ULL) == HC_OK);
+    TEST_ASSERT(mr(2, OWN_UNMAP, 0x40000000ULL, 0, 0x2000ULL) == HC_OK);
+    TEST_ASSERT(mr(2, OWN_UNMAP, 0x10100000ULL, 0, 0x2000ULL) == HC_OK);
+    TEST_ASSERT(mr(1, OWN_RW, 0x08000000ULL, 0x40020000ULL, 0x1000ULL) == HC_OK);
+    TEST_ASSERT(mr(1, OWN_UNMAP, 0x08000000ULL, 0, 0x1000ULL) == HC_OK);
+    TEST_ASSERT(mr(1, OWN_RO, 0x01000000ULL, 0, 0x1000ULL) == HC_OK);
+    TEST_ASSERT(mr(1, OWN_UNMAP, 0x01000000ULL, 0, 0x1000ULL) == HC_OK);
+    TEST_ASSERT(tbl_lookup(2, 0x40000000ULL, &pa) != 0 && tbl_lookup(2, 0x10100000ULL, &pa) != 0 &&
+                tbl_lookup(1, 0x01000000ULL, &pa) != 0);
+    own_done();
+}
+
+/* pci_vdev_bar_hit itself: a 64-bit BAR above 4 GB by its whole address;
+ * an IO BAR and an unimplemented (size 0) one hold no mapping; only the
+ * VM the function is assigned to, only while it is. */
+static void test_pt_bar_hit(void)
+{
+    static const struct pci_pdev hi = { .bdf = 0x30, .bar = {
+        { 0x800000000ULL, 0x4000ULL, false, true }, { 0 },
+        { 0x1000ULL, 0x20ULL, true, false }, { 0x10300000ULL, 0, false, false } } };
+    struct pci_vdev v;
+
+    tables = MOCK;
+    mem_region_rc = 0;
+    TEST_ASSERT(pci_vdev_assign(&v, &vm[2], &hi) == 0);
+    TEST_ASSERT(pci_vdev_bar_hit(&vm[2], 0x800003000ULL, 0x1000ULL));
+    TEST_ASSERT(pci_vdev_bar_hit(&vm[2], 0x7FFFFF000ULL, 0x2000ULL));
+    TEST_ASSERT(!pci_vdev_bar_hit(&vm[2], 0x800004000ULL, 0x1000ULL));
+    TEST_ASSERT(!pci_vdev_bar_hit(&vm[2], 0x3000ULL, 0x1000ULL));        /* its low 32 bits */
+    TEST_ASSERT(!pci_vdev_bar_hit(&vm[2], 0x1000ULL, 0x1000ULL));        /* the IO BAR's number */
+    TEST_ASSERT(!pci_vdev_bar_hit(&vm[2], 0x10300000ULL, 0x1000ULL));    /* the size-0 BAR */
+    TEST_ASSERT(!pci_vdev_bar_hit(&vm[1], 0x800003000ULL, 0x1000ULL));   /* another VM */
+    TEST_ASSERT(!pci_vdev_bar_hit(&vm[2], 0x800003000ULL, 0));           /* an empty range */
+    pci_vdev_release(&v);
+    TEST_ASSERT(!pci_vdev_bar_hit(&vm[2], 0x800003000ULL, 0x1000ULL));
+}
+
+/* A function whose BAR the second stage refuses -- another mapping is in
+ * the way -- is undone: what its assign mapped, and nothing else. The
+ * ivshmem BAR2 in the way stays mapped, still the device model's to unmap. */
+static void test_pt_assign_undo(int arch)
+{
+    static const struct pci_pdev clash = { .bdf = 0x28, .bar = {
+        { 0x10400000ULL, 0x1000ULL, false, false }, { 0x10300000ULL, 0x2000ULL, false, false } } };
+    struct pci_vdev vd;
+    u64 pa = 0;
+
+    tables = arch;
+    TEST_ASSERT(pg_pool_init(&tbl_pool, tbl_mem, 64) == 0);
+    tbl_root[1] = pg_pool_alloc(&tbl_pool);
+    tbl_root[2] = pg_pool_alloc(&tbl_pool);
+    own_setup();
+    TEST_ASSERT(mr(2, OWN_RW, 0x10300000ULL, 0x40030000ULL, 0x2000ULL) == HC_OK);
+    TEST_ASSERT(pci_vdev_assign(&vd, &vm[2], &clash) == -1 && vd.p == NULL);
+    TEST_ASSERT(tbl_lookup(2, 0x10400000ULL, &pa) != 0);                  /* its own: undone */
+    TEST_ASSERT(tbl_lookup(2, 0x10300000ULL, &pa) == 0 && pa == (0x40030000ULL | 0x80000000ULL));
+    TEST_ASSERT(tbl_lookup(2, 0x10301000ULL, &pa) == 0 && pa == (0x40031000ULL | 0x80000000ULL));
+    TEST_ASSERT(mr(2, OWN_UNMAP, 0x10300000ULL, 0, 0x2000ULL) == HC_OK);
+    own_done();
 }
 
 static void test_unknown(void)
@@ -1712,6 +1999,12 @@ int main(void)
     test_vm_tee();
     test_mmio_window();
     test_mem_region_tee();
+    test_mem_region_unmap_window();
+    test_mem_region_pt_bar(ARM_S2);
+    test_mem_region_pt_bar(X86_NPT);
+    test_pt_assign_undo(ARM_S2);
+    test_pt_assign_undo(X86_NPT);
+    test_pt_bar_hit();
     test_unknown();
 
     printf("hypercall %s (%d assertions)\n",

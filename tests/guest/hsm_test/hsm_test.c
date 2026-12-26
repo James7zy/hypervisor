@@ -410,8 +410,9 @@ static int mem_cmd(int fd, unsigned int self, int argc, char **argv)
     r.ipa = HV_HSM_MEM_IPA;
     r.len = 4096;
 
+    /* mem-remap: a second MAP while the page is mapped, no UNMAP first. */
     if (!strcmp(c, "mem-setup") || !strcmp(c, "mem-swap") ||
-        !strcmp(c, "mem-teardown")) {
+        !strcmp(c, "mem-teardown") || !strcmp(c, "mem-remap")) {
         if (self != 0)
             return -EPERM;
         if (pause_vm(fd, 1) < 0)
@@ -426,10 +427,13 @@ static int mem_cmd(int fd, unsigned int self, int argc, char **argv)
         }
         if (strcmp(c, "mem-teardown") != 0) {
             r.op = HV_HSM_MEM_OP_MAP;
-            r.pattern = strcmp(c, "mem-setup") == 0 ? 0x11111111ULL
-                                                    : 0x22222222ULL;
+            r.pattern = strcmp(c, "mem-setup") == 0 ? 0x11111111ULL :
+                        strcmp(c, "mem-remap") == 0 ? 0x33333333ULL : 0x22222222ULL;
             if (ioctl(fd, HV_HSM_IOCTL_MEM_REGION, &r) < 0) {
+                int e = errno;
+
                 resume_vm(fd, 1);
+                errno = e;
                 return -1;
             }
         }
@@ -443,9 +447,62 @@ static int mem_cmd(int fd, unsigned int self, int argc, char **argv)
         struct hv_hsm_mem_check ch = { .gpa = HV_HSM_MEM_IPA,
                                        .expect = (unsigned int)arg };
 
-        if (ioctl(fd, HV_HSM_IOCTL_MEM_CHECK, &ch) < 0)
+        if (ioctl(fd, HV_HSM_IOCTL_MEM_CHECK, &ch) < 0) {
+            int e = errno;
+
+            printf("HSM: vm1 mem-check got %x\n", ch.got);  /* who wrote the page */
+            errno = e;
             return -1;
+        }
         printf("HSM: vm1 mem-check %x ok\n", ch.got);
+        return 0;
+    }
+
+    /* The module's page is mapped at HV_HSM_MEM_IPA; a device-model page
+     * (SET_MEMSEG) goes in next to it, then MEM_REGION is asked to UNMAP
+     * that one -- not the module's -- and UNSET_MEMSEG takes it back. */
+    if (!strcmp(c, "mem-other")) {
+        struct hv_hsm_memseg m = { .vmid = 1, .user_vm_pa = HV_HSM_MEM_IPA + 0x1000ULL,
+                                   .len = 4096 };
+        unsigned int *buf = mmap(NULL, 4096, PROT_READ | PROT_WRITE,
+                                 MAP_PRIVATE | MAP_ANONYMOUS | MAP_POPULATE, -1, 0);
+        int set, unmap, unset;
+
+        if (self != 0)
+            return -EPERM;
+        if (buf == MAP_FAILED)
+            return -1;
+        for (unsigned int i = 0; i < 1024U; i++)
+            buf[i] = 0x55555555U;
+        m.vma_base = (unsigned long long)(uintptr_t)buf;
+        if (pause_vm(fd, 1) < 0 || !pause_quiesced(fd, 1)) {
+            resume_vm(fd, 1);
+            return -1;
+        }
+        set = ioctl(fd, HV_HSM_IOCTL_SET_MEMSEG, &m) < 0 ? -errno : 0;
+        r.op = HV_HSM_MEM_OP_UNMAP;
+        r.ipa = m.user_vm_pa;
+        unmap = ioctl(fd, HV_HSM_IOCTL_MEM_REGION, &r) < 0 ? -errno : 0;
+        m.vma_base = 0;
+        unset = ioctl(fd, HV_HSM_IOCTL_UNSET_MEMSEG, &m) < 0 ? -errno : 0;
+        if (resume_vm(fd, 1) < 0)
+            return -1;
+        printf("HSM: vm0 mem-other set=%d unmap=%d unset=%d\n", set, unmap, unset);
+        return 0;
+    }
+
+    /* Fill and free 32 MB: a page the module freed is likely reused now. */
+    if (!strcmp(c, "mem-churn")) {
+        size_t n = 32U << 20;
+        unsigned int *p = mmap(NULL, n, PROT_READ | PROT_WRITE,
+                               MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+
+        if (p == MAP_FAILED)
+            return -1;
+        for (size_t i = 0; i < n / sizeof(*p); i++)
+            p[i] = 0x44444444U;
+        munmap(p, n);
+        printf("HSM: vm0 mem-churn ok\n");
         return 0;
     }
 

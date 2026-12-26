@@ -762,6 +762,20 @@ def run(log):
         q.focus(1)
         assert q.command("/hsm_test 1 mem-check 0x22222222").strip() == \
             "HSM: vm1 mem-check 22222222 ok"
+        # The module's page stays the one VM1 maps: an UNMAP of another
+        # page (a device-model one next to it) and a second MAP while it is
+        # mapped are refused and leave it alone. After each, VM0 churns
+        # through memory, so a freed page would show VM0's pattern to VM1.
+        def hsm(vm, sub):
+            q.focus(vm)
+            out = q.command(f"/hsm_test {vm} {sub} || true")
+            return "\n".join(l for l in out.splitlines() if not l.startswith("[hv]")).strip()
+        steps = [hsm(0, "mem-other"), hsm(0, "mem-churn"), hsm(1, "mem-check 0x22222222"),
+                 hsm(0, "mem-remap"), hsm(0, "mem-churn"), hsm(1, "mem-check 0x22222222")]
+        assert steps == ["HSM: vm0 mem-other set=0 unmap=-22 unset=0", "HSM: vm0 mem-churn ok",
+                         "HSM: vm1 mem-check 22222222 ok",
+                         "HSM: vm0 mem-remap failed: Device or resource busy",
+                         "HSM: vm0 mem-churn ok", "HSM: vm1 mem-check 22222222 ok"], steps
         q.focus(0)
         assert q.command("/hsm_test 0 mem-teardown").strip() == \
             "HSM: vm0 mem-teardown ok"
