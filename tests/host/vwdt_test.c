@@ -39,7 +39,14 @@ u64 cpu_arch_now(void) { return now; }
 u64 cpu_arch_timer_freq(void) { return FREQ; }
 void cpu_arch_kick(u32 pcpu) { (void)pcpu; kicks++; }
 int printk(const char *fmt, ...) { (void)fmt; return 0; }
-bool vm_any_vcpu_on(const struct vm *v) { (void)v; return vcpus_on; }
+/* whether the expiry's check of the guest, and its reset request, were
+ * made under the VM's irq_lock (vm.h) */
+static bool check_locked, stop_locked;
+bool vm_any_vcpu_on(const struct vm *v)
+{
+    check_locked = v->irq_lock.owner != v->irq_lock.next;
+    return vcpus_on;
+}
 
 void hv_timer_add(struct hv_timer *t, u32 pcpu, u64 deadline)
 {
@@ -74,6 +81,7 @@ void vm_guest_stop(struct vm *m, u32 event)
 {
     TEST_ASSERT(m == &vm[1]);
     stop_event = event;
+    stop_locked = m->irq_lock.owner != m->irq_lock.next;
     stops++;
 }
 
@@ -212,6 +220,31 @@ int main(void)
     vm[1].irq_shut = true;
     fire();
     TEST_ASSERT(pulses == p0 + 1);
+    vm[1].irq_shut = false;
+
+    /* A quiesced pCPU idles and still takes this timer, so a second zero
+     * can come while the VM is reset or destroyed on another pCPU. Its
+     * reset request is then asked for nothing (irq_shut): one that lands
+     * after the teardown's vcpus_off leaves `stopping` set for the next
+     * guest, posts it a reset it never asked for, and once it has started
+     * stops its vCPUs. Otherwise the check of the guest and the request
+     * are made in one irq_lock section, which the teardown's dm_irq_shut
+     * waits out -- a check made before the teardown cannot act after it. */
+    vcpus_on = true;
+    vwdt_reset(&vm[1]);
+    wr(0x000, 99);
+    wr(0x008, 3);                                    /* INTEN | RESEN */
+    fire();                                          /* first zero */
+    int s0 = stops;
+    fire();
+    TEST_ASSERT(stops == s0 + 1 && stop_locked && check_locked);
+    vwdt_reset(&vm[1]);
+    wr(0x000, 99);
+    wr(0x008, 3);
+    fire();
+    vm[1].irq_shut = true;
+    fire();
+    TEST_ASSERT(stops == s0 + 1);
     vm[1].irq_shut = false;
     vwdt_reset(&vm[1]);
 

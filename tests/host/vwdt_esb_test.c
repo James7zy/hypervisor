@@ -69,9 +69,11 @@ int virq_pulse(struct vm *m, u32 virq, u8 src)
     return 0;
 }
 
+static bool stop_locked;     /* under the VM's irq_lock (vm.h, vwdt_fire) */
 void vm_guest_stop(struct vm *m, u32 event)
 {
     TEST_ASSERT(m == &vm[1] && event == VM_LIFELINE_GUEST_RESET);
+    stop_locked = m->irq_lock.owner != m->irq_lock.next;
     stops++;
 }
 
@@ -203,11 +205,17 @@ int main(void)
     kick();
     TEST_ASSERT(armed->deadline == now + CNT(100, KHZ));
 
+    /* Not counted while the VM is torn down (irq_shut, vm.h). */
+    vm[1].irq_shut = true;
+    fire();
+    fire();
+    TEST_ASSERT(stops == 0 && pulses == 0);
+    vm[1].irq_shut = false;
     /* Not kicked: two stages, then the reset -- once, the counter stopped,
      * the flag up for the next boot. */
     fire();
     fire();
-    TEST_ASSERT(stops == 1 && kicks == 1 && !running() && cfg(0x68, 1) == 0);
+    TEST_ASSERT(stops == 1 && stop_locked && kicks == 1 && !running() && cfg(0x68, 1) == 0);
     armed->fn(armed);
     TEST_ASSERT(stops == 1);
     TEST_ASSERT(rd(0x0C, 2) == 0x200);
