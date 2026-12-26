@@ -374,7 +374,10 @@ static void irouter_write(struct vm *m, u32 idx, u64 val, struct vgic_post *post
 {
     u32 was = vgicd_spi_target(m, idx + 32U);
 
-    m->arch.vgicd.irouter[idx] = val;
+    /* vgicd_spi_target reads it unlocked on delivery; relaxed: it takes
+     * nothing else from this write, and old or new target is a route the
+     * GIC allows an interrupt already in flight. */
+    __atomic_store_n(&m->arch.vgicd.irouter[idx], val, __ATOMIC_RELAXED);
     if (vgicd_spi_target(m, idx + 32U) != was)
         post->reroute = idx + 32U;
 }
