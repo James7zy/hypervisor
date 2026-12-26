@@ -5,6 +5,14 @@
 #include <stdio.h>
 #include "virtio.h"
 
+static void vq_unmap(struct virtio_vq_info *vq)
+{
+    vq->enabled = 0;
+    vq->desc = NULL;
+    vq->avail = NULL;
+    vq->used = NULL;
+}
+
 void virtio_linkup(struct virtio_base *base, struct virtio_ops *vops,
                    const struct virtio_transport *transport, struct vmctx *ctx,
                    struct virtio_vq_info *queues)
@@ -21,11 +29,8 @@ void virtio_reset_dev(struct virtio_base *base)
 {
     for (int i = 0; i < base->vops->nvq; i++) {
         struct virtio_vq_info *vq = &base->queues[i];
-        vq->enabled = 0;
+        vq_unmap(vq);
         vq->last_avail = vq->save_used = 0;
-        vq->desc = NULL;
-        vq->avail = NULL;
-        vq->used = NULL;
     }
     base->negotiated_caps = 0;
     base->status = 0;
@@ -86,25 +91,33 @@ int virtio_vq_enable(struct virtio_base *base, struct virtio_vq_info *vq)
 {
     size_t n = vq->qsize;
 
-    vq->enabled = 0;            /* a failed re-enable must not leave it on */
+    vq_unmap(vq);               /* a failed re-enable must not leave it on */
     if (n == 0 || (n & (n - 1)) != 0)
         return -1;
-    /* Ring sizes per virtio 1.x 2.7: avail and used carry the event word. */
-    vq->desc = paddr_guest2host(base->ctx, vq->desc_gpa, 16 * n);
-    vq->avail = paddr_guest2host(base->ctx, vq->avail_gpa, 6 + 2 * n);
-    vq->used = paddr_guest2host(base->ctx, vq->used_gpa, 6 + 8 * n);
+    /* Ring sizes and alignments per virtio 1.x 2.7: avail and used carry
+     * the event word; the DM uses the rings as aligned C objects. */
+    if (((vq->desc_gpa & 15) | (vq->avail_gpa & 1) | (vq->used_gpa & 3)) == 0) {
+        vq->desc = paddr_guest2host(base->ctx, vq->desc_gpa, 16 * n);
+        vq->avail = paddr_guest2host(base->ctx, vq->avail_gpa, 6 + 2 * n);
+        vq->used = paddr_guest2host(base->ctx, vq->used_gpa, 6 + 8 * n);
+    }
     if (vq->desc == NULL || vq->avail == NULL || vq->used == NULL) {
-        fprintf(stderr, "%s: queue %u not in guest memory\n",
+        fprintf(stderr, "%s: queue %u not aligned or not in guest memory\n",
                 base->vops->name, vq->num);
-        vq->desc = NULL;
-        vq->avail = NULL;
-        vq->used = NULL;
+        vq_unmap(vq);
         return -1;
     }
     vq->last_avail = 0;
     vq->save_used = vq->used->idx;
     vq->enabled = 1;
     return 0;
+}
+
+void virtio_vq_disable(struct virtio_base *base, struct virtio_vq_info *vq)
+{
+    if (vq->enabled && base->vops->qstop != NULL)
+        base->vops->qstop(base, vq);
+    vq_unmap(vq);
 }
 
 int vq_has_descs(struct virtio_vq_info *vq)

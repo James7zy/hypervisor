@@ -305,6 +305,15 @@ static void net_reset(void *dev)
     virtio_reset_dev(dev);
 }
 
+/* vhost has both rings: it lets go of both, and starts again once the
+ * driver has the queue enabled again and writes the status (net_status). */
+static void net_qstop(void *dev, struct virtio_vq_info *vq)
+{
+    (void)dev; (void)vq;
+    if (net.vh.running)
+        vhost_stop();
+}
+
 static int net_cfgread(void *dev, int offset, int size, uint32_t *val)
 {
     (void)dev;
@@ -316,7 +325,7 @@ static int net_cfgread(void *dev, int offset, int size, uint32_t *val)
 static struct virtio_ops net_ops = {
     .name = "virtio-net", .nvq = 2, .cfgsize = sizeof(net.config),
     .reset = net_reset, .qnotify = net_qnotify, .cfgread = net_cfgread,
-    .apply_features = net_features, .set_status = net_status,
+    .apply_features = net_features, .set_status = net_status, .qstop = net_qstop,
 };
 
 int virtio_net_tap_open(const char *name)

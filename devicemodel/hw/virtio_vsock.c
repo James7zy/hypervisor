@@ -66,6 +66,15 @@ static void vsock_reset(void *dev)
     virtio_reset_dev(dev);
 }
 
+/* rx or tx stopped: vhost lets go of both, and starts again once the
+ * driver has the queue enabled again and writes the status */
+static void vsock_qstop(void *dev, struct virtio_vq_info *vq)
+{
+    (void)dev;
+    if (vs.vh.running && vq->num < vs.vh.nvqs)
+        vsock_stop();
+}
+
 static int vsock_cfgread(void *dev, int offset, int size, uint32_t *val)
 {
     (void)dev;
@@ -77,7 +86,7 @@ static int vsock_cfgread(void *dev, int offset, int size, uint32_t *val)
 static struct virtio_ops vsock_ops = {
     .name = "virtio-vsock", .nvq = 3, .cfgsize = sizeof(vs.cid),
     .reset = vsock_reset, .qnotify = vsock_qnotify, .cfgread = vsock_cfgread,
-    .set_status = vsock_status,
+    .set_status = vsock_status, .qstop = vsock_qstop,
 };
 
 int virtio_vsock_init(struct vmctx *ctx, const struct virtio_where *w, uint64_t cid, int vhostfd)

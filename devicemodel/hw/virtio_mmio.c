@@ -161,7 +161,7 @@ static void reg_write(struct virtio_mmio_dev *t, uint64_t off, uint32_t v)
         if (v == 1 && !vq->enabled)
             (void)virtio_vq_enable(b, vq);
         else if (v == 0)
-            vq->enabled = 0;
+            virtio_vq_disable(b, vq);
         break;
     case VIRTIO_MMIO_QUEUE_NOTIFY:
         t->io_notifies += t->irq_fd >= 0;   /* not the ioeventfd's write */

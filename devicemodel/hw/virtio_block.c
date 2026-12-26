@@ -4,15 +4,13 @@
  * thread runs preadv / pwritev / fdatasync and writes the status byte, and
  * the DM's loop answers them on the used ring from an eventfd callback.
  * The vq is touched only on the loop's thread; the worker sees a request's
- * iovecs and the file. A reset waits until the worker is idle and drops
- * what it finished: the guest's RAM may be unmapped right after it.
+ * iovecs and the file. A reset or a stopped queue takes back what the
+ * worker has not started, waits for the one it runs and drops what it
+ * finished: the guest's RAM may be unmapped right after a reset, its
+ * rings and buffers reused after a stop.
  * shortcut: one worker, FIFO (a flush follows every earlier write without
  * a barrier), where ACRN runs 8; go to several workers with flush
- * barriers when one disk's throughput or a slow backing store needs it.
- * shortcut: only a device reset drains; a queue disabled (QUEUE_READY 0)
- * and re-enabled without one may get the old ring's requests answered on
- * the new ring. Linux resets first. Drain on disable too (a transport
- * hook to the backend) once a driver is seen stopping a live queue. */
+ * barriers when one disk's throughput or a slow backing store needs it. */
 #define _GNU_SOURCE             /* preadv, pwritev */
 #include <errno.h>
 #include <fcntl.h>
@@ -63,6 +61,7 @@ static struct vtblk {
     pthread_mutex_t lock;
     pthread_cond_t cv;           /* run or put moved */
     unsigned int put, run, get;
+    unsigned int busy;           /* the worker runs slot[run] */
     struct vtblk_req slot[VTBLK_RINGSZ];
 } blk = { .fd = -1, .evfd = -1, .lock = PTHREAD_MUTEX_INITIALIZER,
           .cv = PTHREAD_COND_INITIALIZER };
@@ -182,9 +181,11 @@ static void *blk_worker(void *arg)
             pthread_cond_wait(&blk.cv, &blk.lock);
         struct vtblk_req *r = &blk.slot[blk.run % VTBLK_RINGSZ];
 
+        blk.busy = 1;
         pthread_mutex_unlock(&blk.lock);
         serve(r);
         pthread_mutex_lock(&blk.lock);
+        blk.busy = 0;
         blk.run++;
         pthread_cond_broadcast(&blk.cv);
         if (write(blk.evfd, &one, sizeof(one)) != (ssize_t)sizeof(one))
@@ -210,8 +211,6 @@ static void blk_complete(void *arg)
     run = blk.run;
     pthread_mutex_unlock(&blk.lock);
     for (; blk.get != run; blk.get++) {
-        if (vq->used == NULL)
-            continue;           /* the ring went away (re-enable failed) */
         answer(vq, &blk.slot[blk.get % VTBLK_RINGSZ]);
         any = 1;
     }
@@ -271,13 +270,34 @@ static void blk_qnotify(void *dev, struct virtio_vq_info *vq)
         vq_endchains(vq, 1);
 }
 
+/* A reset or a stop: take back what the worker has not started, wait for
+ * the one it runs, drop what it finished -- none of them is answered.
+ * shortcut: a backing file that does not return holds the DM's loop here
+ * (and in blk_qnotify's full path, which waits for every request); cancel
+ * or time out the request, with NEEDS_RESET, once a backing store that can
+ * stall (NFS, a failing disk) is used. */
+static void drain(void)
+{
+    pthread_mutex_lock(&blk.lock);
+    blk.put = blk.run + blk.busy;
+    while (blk.run != blk.put)
+        pthread_cond_wait(&blk.cv, &blk.lock);
+    pthread_mutex_unlock(&blk.lock);
+    blk.get = blk.put;
+}
+
 /* Nothing may touch the guest after this returns (launch_stop clears and
- * unmaps its RAM next): wait for the worker, drop what it finished. */
+ * unmaps its RAM next). */
 static void blk_reset(void *dev)
 {
-    wait_idle();
-    blk.get = blk.put;
+    drain();
     virtio_reset_dev(dev);
+}
+
+static void blk_qstop(void *dev, struct virtio_vq_info *vq)
+{
+    (void)dev; (void)vq;
+    drain();
 }
 
 static int blk_cfgread(void *dev, int offset, int size, uint32_t *val)
@@ -297,6 +317,7 @@ static int blk_cfgwrite(void *dev, int offset, int size, uint32_t val)
 static struct virtio_ops blk_ops = {
     .name = "virtio-blk", .nvq = 1, .cfgsize = sizeof(blk.config),
     .reset = blk_reset, .qnotify = blk_qnotify, .cfgread = blk_cfgread, .cfgwrite = blk_cfgwrite,
+    .qstop = blk_qstop,
 };
 
 int virtio_block_init(struct vmctx *ctx, const struct virtio_where *w, const char *path)

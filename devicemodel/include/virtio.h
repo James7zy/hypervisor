@@ -37,6 +37,10 @@ struct virtio_ops {
     int (*cfgwrite)(void *dev, int offset, int size, uint32_t value);
     void (*apply_features)(void *dev, uint64_t caps);
     void (*set_status)(void *dev, uint64_t status);
+    /* the driver stops live queue vq (virtio-mmio QueueReady 0): let go of
+     * every chain taken from it, unanswered, before returning; after its
+     * read-back the driver may reuse the ring and the buffers. */
+    void (*qstop)(void *dev, struct virtio_vq_info *vq);
 };
 
 /* Transport operations: how the guest is told a queue has used entries.
@@ -57,6 +61,7 @@ struct virtio_vq_info {
     uint16_t last_avail;     /* next avail entry the device will take */
     uint16_t save_used;      /* used->idx at the last vq_endchains */
     uint64_t desc_gpa, avail_gpa, used_gpa;
+    /* the rings at qsize entries: set together while enabled, else NULL */
     volatile struct vring_desc *desc;
     volatile struct vring_avail *avail;
     volatile struct vring_used *used;
@@ -114,8 +119,11 @@ void virtio_set_driver_features(struct virtio_base *base, uint64_t caps);
  * the device's: a driver-written one is dropped, the device's kept, and
  * while it is set the backend's set_status is not called. */
 void virtio_set_status(struct virtio_base *base, uint8_t status);
-/* Map the three ring areas at their GPAs; -1 leaves the queue disabled. */
+/* Map the three ring areas at their GPAs; -1 (one not aligned as virtio
+ * 1.x 2.7 asks, or not in guest memory) leaves the queue disabled. */
 int virtio_vq_enable(struct virtio_base *base, struct virtio_vq_info *vq);
+/* The driver stops the queue: the backend's qstop, then the rings go. */
+void virtio_vq_disable(struct virtio_base *base, struct virtio_vq_info *vq);
 /* Set the queue bit in isr and notify through the transport. */
 void vq_interrupt(struct virtio_base *base, struct virtio_vq_info *vq);
 /* The device cannot go on until reset (virtio 1.x 2.1.2): set NEEDS_RESET

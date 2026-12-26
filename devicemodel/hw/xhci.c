@@ -270,15 +270,21 @@ static void event(struct xhci *x, uint64_t p0, uint32_t status, uint32_t ctl)
     uint64_t next;
 
     if (!x->er_valid) {
-        const uint64_t *e = paddr_guest2host(x->dev->vmctx, x->erstba, 16);
+        const volatile uint64_t *e = paddr_guest2host(x->dev->vmctx, x->erstba, 16);
+        uint64_t base = 0, size = 0;
 
-        if (e == NULL || (x->erstba & 0x3f) != 0 || x->erstsz != 1 ||
-            (e[1] & 0xffff) < 16 || (e[1] & 0xffff) > 4096 || (e[0] & 0x3f) != 0) {
+        /* read once: the guest may rewrite the entry between check and use */
+        if (e != NULL) {
+            base = e[0];
+            size = e[1] & 0xffff;
+        }
+        if (e == NULL || x->erstsz != 1 ||
+            size < 16 || size > 4096 || (base & 0x3f) != 0) {
             host_error(x, "bad event ring segment table");
             return;
         }
-        x->er_base = e[0];
-        x->er_trbs = (uint32_t)(e[1] & 0xffff);
+        x->er_base = base;
+        x->er_trbs = (uint32_t)size;
         x->er_enq = x->er_base;
         x->er_pcs = 1;
         x->er_valid = 1;

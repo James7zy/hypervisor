@@ -47,6 +47,7 @@
  */
 #include <stdatomic.h>
 #include <stdio.h>
+#include <string.h>
 #include "virtio.h"
 
 /*
@@ -73,12 +74,16 @@ _vq_record(int i, const struct vring_desc *vd, struct vmctx *ctx,
 	return 0;
 }
 
-/* One read of each field of a descriptor the guest may be rewriting. */
+/* One read of a descriptor the guest may be rewriting, into a copy. Any
+ * alignment: virtio 1.x 2.7.5.3 asks none of an indirect table. */
 static inline struct vring_desc
 _vq_snap(volatile const struct vring_desc *vd)
 {
-	return (struct vring_desc){ .addr = vd->addr, .len = vd->len,
-				    .flags = vd->flags, .next = vd->next };
+	struct vring_desc d;
+
+	memcpy(&d, (const void *)vd, sizeof(d));
+	__asm__ volatile("" : : : "memory");	/* d is the only fetch */
+	return d;
 }
 #define	VQ_MAX_DESCRIPTORS	512	/* see below */
 
@@ -281,6 +286,9 @@ vq_relchain(struct virtio_vq_info *vq, uint16_t idx, uint32_t iolen)
 	 * (I apologize for the two fields named idx; the
 	 * virtio spec calls the one that vue points to, "id"...)
 	 */
+	/* a stopped queue's rings may be the driver's again (virtio_vq_disable) */
+	if (!vq_ring_ready(vq))
+		return;
 	mask = vq->qsize - 1;
 	vuh = vq->used;
 
@@ -315,7 +323,7 @@ vq_endchains(struct virtio_vq_info *vq, int used_all_avail)
 	uint16_t event_idx, new_idx, old_idx;
 	int intr;
 
-	if (!vq || !vq->used)
+	if (!vq || !vq_ring_ready(vq))
 		return;
 
 	/*

@@ -412,6 +412,14 @@ static void gpio_reset(void *dev)
     virtio_reset_dev(dev);
 }
 
+/* The eventq stopped: its buffers are the driver's again, unanswered. */
+static void gpio_qstop(void *dev, struct virtio_vq_info *vq)
+{
+    (void)dev;
+    for (int l = 0; vq->num == VGPIO_EVQ && l < VIRTIO_GPIO_LINES; l++)
+        g.held[l] = -1;
+}
+
 static int gpio_cfgread(void *dev, int offset, int size, uint32_t *val)
 {
     (void)dev;
@@ -422,7 +430,7 @@ static int gpio_cfgread(void *dev, int offset, int size, uint32_t *val)
 
 static struct virtio_ops gpio_ops = {
     .name = "virtio-gpio", .nvq = 2, .cfgsize = sizeof(struct vgpio_config),
-    .reset = gpio_reset, .qnotify = gpio_qnotify, .cfgread = gpio_cfgread,
+    .reset = gpio_reset, .qnotify = gpio_qnotify, .cfgread = gpio_cfgread, .qstop = gpio_qstop,
 };
 
 int virtio_gpio_parse(const char *opt, int *chip, uint8_t allow[VIRTIO_GPIO_LINES])
