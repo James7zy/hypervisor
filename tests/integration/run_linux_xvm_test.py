@@ -292,6 +292,9 @@ def pf_bars_same(first, again):
 
 
 def self_test():
+    # the fuzz round's grep, echoed by the console, is no panic
+    assert not PANIC.search(HSM_FUZZ_BAD_ERE) and HSM_FUZZ_BAD.search("Kernel panic - not syncing")
+    assert not KMSG_RC.search(KMSG_AWK) and KMSG_RC.search("kmsg: 9 records 0 gaps 1 1").group(2, 3, 4) == ("0", "1", "1")
     nmi = ("[ 5.0] pnmi_test: from cpu0, target cpu1\n[ 5.0] pnmi_test: cpu1 spinning, irqs_disabled=1\n"
            "[ 5.2] sysrq: Show backtrace of all active CPUs\n[ 5.2] NMI backtrace for cpu 1\n"
            "[ 5.2] Call trace:\n[ 5.2]  __delay_cycles+0x8/0x18\n[ 5.2]  pnmi_spin+0x40/0x80 [pnmi_test]\n"
@@ -587,6 +590,119 @@ def vm2_shell(q):
     assert "hv.vm=2" in cmdline.split(), cmdline
 
 
+# a kernel report in dmesg (POSIX ERE: grep -E in the guest uses it too);
+# our own commands never print these words. "[ ]": the command line the
+# console echoes must not match PANIC itself.
+HSM_FUZZ_BAD_ERE = ("BUG:|WARNING:|KASAN|kmemleak:.*new suspected|possible .*deadlock|"
+                    "inconsistent lock state|lock held when returning|sleeping function called|"
+                    "Oops|Internal[ ]error:|Kernel[ ]panic|soft lockup|hung_task|blocked for more than|"
+                    "hsm: .*kept|hsm: .*outstanding")
+HSM_FUZZ_BAD = re.compile(HSM_FUZZ_BAD_ERE)
+# The run's kernel records, streamed from /dev/kmsg (it overruns the ring:
+# a line per freed irqfd/ioeventfd, read by the x86 DM gate): sequence
+# gaps and both markers, so a lost record cannot pass as a clean run.
+KMSG_AWK = ('/^ /{next} n++ && $2 != p + 1 {g++} {p = $2} /hsm-fuzz: run start/{s = 1} '
+            '/hsm-fuzz: run end/{e = 1} END {print "kmsg:", n + 0, "records", g + 0, "gaps", s + 0, e + 0}')
+KMSG_RC = re.compile(r"kmsg: (\d+) records (\d+) gaps (\d) (\d)")
+HSM_FUZZ_CASES = ("stop-other", "stop-stale", "map-leak", "test-only")
+HSM_FUZZ_SEED = 1
+HSM_FUZZ_SECONDS = 30
+
+
+PROBE_RC = re.compile(r"HSM: vm1 probe rc (-?\d+)\n")   # whole line: output arrives in pieces
+
+
+def probe_served(q, vm0_command):
+    """VM1 probes the DM address while VM0 runs `vm0_command`: VM0's
+    output and the probe's rc ("0": answered with the test magic), None
+    when unanswered 20 s after the command."""
+    q.focus(1)
+    mark = len(q.transcript)
+    q.send("sleep 1; /hsm_test 1 probe\n")
+    q.focus(0)
+    out = q.command(vm0_command, timeout=60)
+    end = time.monotonic() + 20
+    while not (m := PROBE_RC.search(q.transcript, mark)):
+        if time.monotonic() >= end:
+            return out, None
+        q.read(0.2)
+    return out, m.group(1)
+
+
+def foll_pins(q):
+    """pinned pages now: FOLL_PIN acquired - released (/proc/vmstat)."""
+    out = q.command("grep -E '^nr_foll_pin_(acquired|released) ' /proc/vmstat")
+    v = dict(l.split() for l in out.splitlines() if l.startswith("nr_foll_pin"))
+    return int(v["nr_foll_pin_acquired"]) - int(v["nr_foll_pin_released"])
+
+
+def kernel_reports(q):
+    """the report lines among the kernel's since the last call (dmesg -c);
+    filtered in the guest: the run logs a line per freed irqfd/ioeventfd."""
+    out = q.command(f"dmesg -c | grep -E '{HSM_FUZZ_BAD_ERE}' | head -40; true", timeout=60)
+    return [l for l in out.splitlines() if not l.startswith("[hv]") and HSM_FUZZ_BAD.search(l)]
+
+
+def hsm_fuzz_round(q, seed, secs):
+    """/hsm_fuzz in the Service VM (focused): a seeded run, the directed
+    cases, then an unload and a reload of hsm.ko. Kernel messages stay off
+    the console meanwhile. The names of the checks that failed."""
+    failures = []
+
+    def check(name, ok, detail=""):
+        print(f"hsm-fuzz: {name} {'ok' if ok else 'FAIL'}{': ' + detail if detail and not ok else ''}",
+              flush=True)
+        if not ok:
+            failures.append(name)
+
+    level = q.command("cat /proc/sys/kernel/printk").split()[0]
+    q.command("echo 1 > /proc/sys/kernel/printk; mount -t debugfs none /sys/kernel/debug 2>/dev/null; "
+              "dmesg -c > /dev/null; cat /dev/kmsg > /tmp/hsm-kmsg 2>&1 & echo $! > /tmp/hsm-kmsg.pid; "
+              "sleep 1; echo hsm-fuzz: run start > /dev/kmsg; true")
+    leak = q.command("[ -e /sys/kernel/debug/kmemleak ] && echo scan > /sys/kernel/debug/kmemleak "
+                     "&& echo clear > /sys/kernel/debug/kmemleak && echo kmemleak; true").strip()
+    base = foll_pins(q)
+    out = q.command(f"/hsm_fuzz -s {seed} -d {secs} -p 3 -t 4; true", timeout=secs + 300)
+    print("\n".join(l for l in out.splitlines() if l.startswith("hsm_fuzz:")), flush=True)
+    check("the run completes", "hsm_fuzz: run done" in out, out[-300:])
+    check("VMs empty after the run", "clean: vm2 lc 0" in out and not re.search(r"clean: vm\d lc [1-9]", out),
+          out[-300:])
+    left = foll_pins(q) - base
+    for _ in range(20):             # settles: on the debug kernel it lagged the run once
+        if left == 0:
+            break
+        q.command("sleep 0.5")
+        left = foll_pins(q) - base
+    check("pinned pages back to the baseline", left == 0, f"{left} more")
+    # the reader drains on its own time (slow on a debug kernel): wait, bounded, for the end marker
+    st = q.command("echo hsm-fuzz: run end > /dev/kmsg; i=0; "
+                   "while ! grep -q 'hsm-fuzz: run end' /tmp/hsm-kmsg && [ $i -lt 300 ]; do sleep 0.1; i=$((i+1)); done; "
+                   "kill $(cat /tmp/hsm-kmsg.pid); "
+                   f"awk -F'[,;]' '{KMSG_AWK}' /tmp/hsm-kmsg; awk '/hsm-fuzz: run start/{{on = 1}} on' /tmp/hsm-kmsg "
+                   f"| grep -E '{HSM_FUZZ_BAD_ERE}' | head -40; rm -f /tmp/hsm-kmsg /tmp/hsm-kmsg.pid; true",
+                   timeout=120)
+    m = KMSG_RC.search(st)
+    print(m.group(0) if m else "kmsg: no summary", flush=True)
+    check("every kernel record of the run read", m and m.group(2, 3, 4) == ("0", "1", "1"), st[-300:])
+    bad = [l for l in st.splitlines() if not l.startswith("[hv]") and HSM_FUZZ_BAD.search(l)] + kernel_reports(q)
+    check("dmesg clean after the run", not bad, "\n".join(bad[:20]))
+    if leak:
+        rep = q.command("echo scan > /sys/kernel/debug/kmemleak; sleep 5; "
+                        "echo scan > /sys/kernel/debug/kmemleak; cat /sys/kernel/debug/kmemleak | head -c 3000",
+                        timeout=900)
+        check("kmemleak: nothing new", "unreferenced object" not in rep, rep[:1500])
+    for case in HSM_FUZZ_CASES:
+        out = q.command(f"/hsm_fuzz case {case}; true", timeout=60)
+        print(out.strip(), flush=True)
+        check(f"case {case}", f"case {case} PASS" in out, out.strip()[-200:])
+    rm = q.command("rmmod hsm 2>&1; lsmod | grep -c '^hsm ' ; true", timeout=60)
+    check("hsm.ko unloads", rm.strip().endswith("0"), rm)
+    bad = kernel_reports(q)
+    check("unload without kept pages or io_req", not bad, "\n".join(bad[:20]))
+    q.command(f"insmod /hsm.ko && dmesg -c > /dev/null && echo {level} > /proc/sys/kernel/printk")
+    return failures
+
+
 class Qemu:
     def __init__(self, log, argv=None, env=None):
         self.log = open(log, "w")
@@ -804,6 +920,11 @@ def run(log):
                          "HSM: vm1 mem-check 22222222 ok",
                          "HSM: vm0 mem-remap failed: Device or resource busy",
                          "HSM: vm0 mem-churn ok", "HSM: vm1 mem-check 22222222 ok"], steps
+        # MEM_CHECK reads that page and no other (the Service VM's turn
+        # comes with the fuzz round at the end)
+        q.focus(1)
+        only = q.command("/hsm_fuzz case test-only; true")
+        assert "case test-only PASS" in only, only
         q.focus(0)
         assert q.command("/hsm_test 0 mem-teardown").strip() == \
             "HSM: vm0 mem-teardown ok"
@@ -935,6 +1056,12 @@ def run(log):
         ], hdm
         print(f"late DM: vCPU 1.{waiting[0]} BLOCKED_IO on the probe with no DM, "
               "the DM started then served it", flush=True)
+        # a WAIT that cannot copy the request out gives it back: the same
+        # fd's next WAIT gets it, and VM1's probe is answered.
+        fault, rc = probe_served(q, "/hsm_fuzz case wait-fault; true")
+        assert "case wait-fault PASS" in fault and rc == "0", (fault, rc)
+        print("WAIT into a read-only buffer: EFAULT, the request back to ready, "
+              "served by the next WAIT", flush=True)
         # VM1's two virtio-mmio devices are the DM's
         # test device (id 0xffff, no driver claims it) and its console (id 3).
         # The virtio modules load in VM1 once the DM is attached; Linux resets
@@ -3179,6 +3306,13 @@ def run(log):
         print("HSM unload unregistered " + ", ".join(f"pCPU{c} {t} {n} dropped"
                                                           for c, t, n in sorted(gone)) +
               "; reload registered again, collector read pCPU0", flush=True)
+        # the HSM's user interface under a short seeded fuzz, after every
+        # hsm_test check (it stops consumers and destroys VM2): nothing
+        # leaks, the kernel reports nothing, the module still unloads.
+        failed = hsm_fuzz_round(q, HSM_FUZZ_SEED, HSM_FUZZ_SECONDS)
+        assert not failed, f"hsm fuzz: {failed}"
+        print(f"HSM fuzz seed {HSM_FUZZ_SEED}, {HSM_FUZZ_SECONDS} s: no leak, no kernel report, "
+              f"cases {', '.join(HSM_FUZZ_CASES)} pass, unload clean", flush=True)
         # NO_HZ_IDLE legitimately stops arch_timer on an idle CPU. Pin a timer
         # workload on EACH surviving vCPU before requiring counter progress.
         for cpu in (0, 1):

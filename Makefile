@@ -237,7 +237,7 @@ HOST_CC    := cc
 	test-qemu-s2fault test-qemu-serror test-qemu-s2bounds test-qemu-fwb test-qemu-carveout test-qemu-wx test-qemu-mmio-pt test-qemu-mmio-isv0 \
 	test-qemu-mmio-isv0-mmu \
 	test-qemu-mmio-isv0-vm1 test-qemu-throttle test-qemu-sbuf \
-	test-linux linux-gate-images test-soak test-x86-stub test-x86-linux test-x86-dm test guest hsm hsm-clean
+	test-linux linux-gate-images linux-gate-build test-hsm-fuzz test-soak test-x86-stub test-x86-linux test-x86-dm test guest hsm hsm-clean
 
 .NOTPARALLEL: test
 
@@ -2478,6 +2478,8 @@ hsm:
 	    CROSS_COMPILE=$(CROSS_COMPILE_arm64) modules
 	$(CROSS_COMPILE_arm64)gcc -static -O2 -s -Iguest/hsm \
 	    -o $(HSM_BUILD_DIR)/hsm_test tests/guest/hsm_test/hsm_test.c
+	$(CROSS_COMPILE_arm64)gcc -static -O2 -s -Wall -Wextra -Werror -pthread -Iguest/hsm \
+	    -o $(HSM_BUILD_DIR)/hsm_fuzz tests/guest/hsm_fuzz/hsm_fuzz.c
 	cp guest/hsm/hsm.ko $(HSM_BUILD_DIR)/hsm.ko
 
 # the Service VM's trace/log collector, static like the DM; the
@@ -2658,6 +2660,10 @@ linux-gate-images:
 	    $(LINUX_GATE_SHA) | sha256sum -c - || { \
 	    echo "ERROR: image hash != $(LINUX_GATE_SHA) -- rebuild both images per $(LINUX_GATE_HELP)"; \
 	    exit 1; }
+	@$(MAKE) --no-print-directory linux-gate-build
+
+# the hypervisor and the USB disks of the Linux gate, on any images
+linux-gate-build:
 	$(MAKE) BUILD_DIR=$(LINUX_BUILD_DIR) HV_GUEST=linux_smmu all guest
 	seq -w 0 999999 | head -c 4194304 > $(LINUX_USBDISK)    # afresh: the gate writes to it
 	yes hyper-usb-two | head -c 1048576 > $(LINUX_USBDISK2)
@@ -2667,6 +2673,20 @@ test-linux: linux-gate-images
 	    python3 tests/integration/run_linux_xvm_test.py --self-test
 	$(LINUX_GATE_ENV) LINUX_IMAGE="$(LINUX_IMAGE)" LINUX_INITRD="$(LINUX_INITRD)" \
 	    python3 tests/integration/run_linux_xvm_test.py
+
+# HSM ioctl fuzz (tests/guest/hsm_fuzz) in the Service VM, fixed seed, then
+# leak / unload / VM2-launch checks; longer than test-linux's short round
+# and with a reload while a request is held. The gate images carry
+# /hsm_fuzz; pass LINUX_IMAGE / LINUX_INITRD for others (a debug kernel).
+# NOT in `test`.
+HSM_FUZZ_SEED    ?= 1
+HSM_FUZZ_SECONDS ?= 60
+
+test-hsm-fuzz: linux-gate-build
+	python3 -B tests/integration/run_hsm_fuzz.py --self-test
+	$(LINUX_GATE_ENV) LINUX_IMAGE="$(LINUX_IMAGE)" LINUX_INITRD="$(LINUX_INITRD)" \
+	    python3 -B tests/integration/run_hsm_fuzz.py --seed $(HSM_FUZZ_SEED) \
+	    --seconds $(HSM_FUZZ_SECONDS) --log $(LINUX_BUILD_DIR)/hsm-fuzz.log
 
 # the long-run gate on the same images -- all three VMs loaded for
 # SOAK_SECONDS while VM2's disk and hwrng traffic runs through the DM's
