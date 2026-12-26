@@ -1328,9 +1328,27 @@ struct pt_call {
     unsigned long req;
     int ifno;
 };
-static struct pt_call pt_log[16];
-static ino_t pt_log_ino[16];                    /* the file of each */
+#define PT_LOG 64
+static struct pt_call pt_log[PT_LOG];
+static ino_t pt_log_ino[PT_LOG];                    /* the file of each */
 static int pt_nlog, pt_connect_err, pt_connect_busy = -1;  /* the interface whose CONNECT is EBUSY */
+/* USBDEVFS_RESET as Linux 6.12's usb_reset_device does it to usbfs, which
+ * has no pre_reset/post_reset: an interface still claimed is force-unbound
+ * -- its claim gone, its URBs killed -- and once the port is reset rebound,
+ * which probes the Service VM's own driver where it has one (pt_host_drv,
+ * a bit per interface; pt_host_probe counts those probes); EP0's URBs are
+ * flushed (usb_ep0_reinit). An interface released before the reset
+ * (USBDEVFS_RELEASEINTERFACE: its claim gone, interface 0's URBs killed,
+ * as destroy_async_on_interface) is not rebound. pt_reset_gone: the
+ * descriptors changed, usbcore re-enumerates the device: ENODEV, gone.
+ * pt_late_bind: a driver modprobed meanwhile binds each unclaimed
+ * interface it has as the reset ends (pt_host_bound; libusb's
+ * op_reset_device), which DISCONNECT_CLAIM takes from it and
+ * CLAIMINTERFACE does not (EBUSY). pt_fly_at_reset, pt_submit_at_reset:
+ * URBs in flight, and submitted so far, at the last reset. Logged in
+ * pt_sync_log as 0x20000: one of usbfs's synchronous calls. */
+static int pt_nreset, pt_reset_gone, pt_late_bind, pt_host_probe, pt_fly_at_reset, pt_submit_at_reset;
+static unsigned pt_host_drv, pt_host_bound;
 
 static int is_pt(int fd)
 {
@@ -1456,12 +1474,15 @@ static int pt_ioctl(unsigned long req, void *p)
     int gone = pt_at == pt_ino2 ? pt_gone2 : pt_gone;
     struct usbdevfs_ioctl *io = p;
     struct pt_call c = req == USBDEVFS_IOCTL ? (struct pt_call){ (unsigned long)io->ioctl_code, io->ifno } :
-                       req == USBDEVFS_RELEASEINTERFACE ? (struct pt_call){ req, (int)*(unsigned *)p } :
+                       req == USBDEVFS_RELEASEINTERFACE || req == USBDEVFS_CLAIMINTERFACE ?
+                       (struct pt_call){ req, (int)*(unsigned *)p } :
+                       req == USBDEVFS_DISCONNECT_CLAIM ?
+                       (struct pt_call){ req, (int)((struct usbdevfs_disconnect_claim *)p)->interface } :
                        (struct pt_call){ req, -1 };
 
     pt_nioctl++;
     kp_note((struct kp_rec){ .what = KP_CALL, .call = c, .ino = pt_at });
-    if (pt_nlog < 16) {
+    if (pt_nlog < PT_LOG) {
         pt_log_ino[pt_nlog] = pt_at;
         pt_log[pt_nlog] = c;
     }
@@ -1497,11 +1518,53 @@ static int pt_ioctl(unsigned long req, void *p)
             return -1;
         }
         pt_claimed |= 1U << ((struct usbdevfs_disconnect_claim *)p)->interface;
+        pt_host_bound &= ~(1U << ((struct usbdevfs_disconnect_claim *)p)->interface);
         pt_nclaim++;
         return 0;
     }
-    if (req == USBDEVFS_RELEASEINTERFACE)
+    if (req == USBDEVFS_CLAIMINTERFACE) {
+        if ((pt_host_bound | pt_claim_err) >> *(unsigned *)p & 1) {
+            errno = EBUSY;
+            return -1;
+        }
+        pt_claimed |= 1U << *(unsigned *)p;
+        pt_nclaim++;
         return 0;
+    }
+    if (req == USBDEVFS_RELEASEINTERFACE) {
+        pt_claimed &= ~(1U << *(unsigned *)p);
+        for (int i = pt_nfly - 1; i >= 0 && *(unsigned *)p == 0; i--)
+            if (pt_flying[i]->type != USBDEVFS_URB_TYPE_CONTROL) {
+                pt_flying[i]->actual_length = 0;
+                pt_flying[i]->status = -ENOENT;
+                pt_land(i);
+            }
+        return 0;
+    }
+    if (req == USBDEVFS_RESET) {
+        pt_nreset++;
+        pt_fly_at_reset = pt_nfly;
+        pt_submit_at_reset = pt_nsubmit;
+        if (pt_nsync_log < 16)
+            pt_sync_log[pt_nsync_log] = 0x20000;
+        pt_nsync_log++;
+        for (int i = pt_nfly - 1; i >= 0; i--) {
+            pt_flying[i]->actual_length = 0;
+            pt_flying[i]->status = pt_flying[i]->type == USBDEVFS_URB_TYPE_CONTROL ? -ESHUTDOWN : -ENOENT;
+            pt_land(i);
+        }
+        if (pt_reset_gone) {
+            *(pt_at == pt_ino2 ? &pt_gone2 : &pt_gone) = 1;
+            errno = ENODEV;
+            return -1;
+        }
+        pt_host_probe += __builtin_popcount(pt_claimed & pt_host_drv);
+        pt_host_bound |= pt_claimed & pt_host_drv;
+        pt_claimed = 0;
+        if (pt_late_bind)
+            pt_host_bound |= pt_host_drv;
+        return 0;
+    }
     if (req == USBDEVFS_IOCTL && ((struct usbdevfs_ioctl *)p)->ioctl_code == USBDEVFS_CONNECT) {
         if (pt_connect_err || ((struct usbdevfs_ioctl *)p)->ifno == pt_connect_busy) {
             errno = pt_connect_err ? pt_connect_err : EBUSY;
@@ -1697,7 +1760,7 @@ int ioctl(int fd, unsigned long req, ...)
     void *p = NULL;
 
     va_start(ap, req);
-    if (req != USBDEVFS_GET_SPEED)              /* the one without an argument */
+    if (req != USBDEVFS_GET_SPEED && req != USBDEVFS_RESET)    /* the ones without an argument */
         p = va_arg(ap, void *);
     va_end(ap);
     if (is_pt(fd)) {
@@ -1707,9 +1770,9 @@ int ioctl(int fd, unsigned long req, ...)
             return pt_driver(fd, p);
         pt_fd_at = fd;
         r = pt_ioctl(req, p);
-        if (r == 0 && req == USBDEVFS_DISCONNECT_CLAIM)
+        if (r == 0 && (req == USBDEVFS_DISCONNECT_CLAIM || req == USBDEVFS_CLAIMINTERFACE))
             (void)flock(fd, LOCK_SH);
-        else if (r == 0 && req == USBDEVFS_RELEASEINTERFACE)
+        else if (r == 0 && (req == USBDEVFS_RELEASEINTERFACE || (req == USBDEVFS_RESET && pt_claimed == 0)))
             (void)flock(fd, LOCK_UN);
         return r;
     }
@@ -1856,6 +1919,18 @@ static void pt_file_as(char *path, int at, uint8_t v)
     TEST_ASSERT(fd >= 0 && pwrite(fd, &v, 1, at) == 1 && close(fd) == 0);
 }
 
+/* A port reset's Port Status Change Event for `port`, into *e: at once,
+ * or -- the device's own reset deferred -- after passes of the DM's loop. */
+static int psc_after(unsigned port, struct trb *e)
+{
+    for (int k = 0; k < 4; k++) {
+        if (next_event(e))
+            return type_of(e) == 34 && e->p >> 24 == port;
+        loop_pass();
+    }
+    return 0;
+}
+
 /* After a controller reset: the device on port 4 in slot 1, addressed,
  * with EP 0x81 (DCI 3) and EP 0x02 (DCI 4) configured. */
 static void pt_slot(void)
@@ -1864,7 +1939,7 @@ static void pt_slot(void)
 
     restart();
     wr32(0x450, 0x200 | 0x10);
-    TEST_ASSERT(next_event(&e) && type_of(&e) == 34 && e.p >> 24 == 4);
+    TEST_ASSERT(psc_after(4, &e));
     *(uint64_t *)g8(DCBAA + 8) = OCTX;
     wr(0x50, 8, DCBAA);
     TEST_ASSERT(run_cmd(9, 0, 0, NULL) == 1);
@@ -2193,7 +2268,7 @@ static void usb_pt(struct pci_vdev *d)
 static int log_is(const struct pt_call *want, int n, int at)
 {
     for (int i = 0; i < n; i++)
-        if (at + i >= 16 || pt_log[at + i].req != want[i].req || pt_log[at + i].ifno != want[i].ifno)
+        if (at + i >= PT_LOG || pt_log[at + i].req != want[i].req || pt_log[at + i].ifno != want[i].ifno)
             return 0;
     return 1;
 }
@@ -3213,7 +3288,7 @@ static void pt_enum(unsigned port)
 
     wr32(sc, 0x200 | 0x20000);                  /* CSC cleared */
     wr32(sc, 0x200 | 0x10);                     /* PR */
-    TEST_ASSERT(next_event(&e) && type_of(&e) == 34 && e.p >> 24 == port && (rd32(sc) & 3) == 3);
+    TEST_ASSERT(psc_after(port, &e) && (rd32(sc) & 3) == 3);
     wr32(sc, 0x200 | 0x200000);                 /* PRC cleared */
     TEST_ASSERT(run_cmd(9, 0, 0, &slot) == 1 && slot == 1);
     e0i = 0;
@@ -3347,7 +3422,7 @@ static void pt_by_port(struct pci_vdev *d)
     pt_nlog = 0;
     uevent("add", PT_DEVPATH2, "usb", "usb_device", "bus/usb/002/004", 0);
     pt_claim_err = 0;
-    TEST_ASSERT(nl_nopen == opens + 1 && pt_claimed == 1 && pt_nadd == nadd && pt_nlog >= 2 &&
+    TEST_ASSERT(nl_nopen == opens + 1 && pt_claimed == 0 && pt_nadd == nadd && pt_nlog >= 2 &&
                 log_is(back0, 2, pt_nlog - 2) && rd32(0x440) == 0x2a0 && !next_event(&e));
     TEST_ASSERT((n = dup(2)) == fdn);
     close(n);

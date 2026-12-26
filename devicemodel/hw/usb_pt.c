@@ -12,7 +12,9 @@
  * device wakes the controller; how long a request may take is the
  * guest's to decide (its driver stops the endpoint). SET_INTERFACE and
  * CLEAR_FEATURE(ENDPOINT_HALT) are usbfs's own synchronous calls, for
- * its state: one per pass of the DM's loop, the rest on later passes.
+ * its state: one per pass of the DM's loop, the rest on later passes;
+ * so is the device's reset at each of the guest's port resets, its
+ * interfaces released around it (pt_reset).
  * Once usbfs answers ENODEV the device is gone: it detaches from the
  * controller and asks usbfs nothing more. From then on the DM hears the
  * kernel's uevents (one netlink socket for every device): a USB device
@@ -36,13 +38,23 @@
  * over a pipe and, at its EOF, once the DM is gone (its files closed,
  * the interfaces released), connects them again.
  *
- * ponytail: a pass may still wait on one SET_INTERFACE or CLEAR_HALT
- * for up to usbcore's 5 s (USB_CTRL_SET_TIMEOUT); a worker thread for
- * them if a device answers them slowly. The next pass wakes the devices
- * waiting on one in the same order each time, and the first takes the
- * pass's call: a guest that keeps refilling the first one's EP0 with
- * them holds off another device's for as long as it does so -- only its
- * own devices, all lent to it; rotate the first device woken once one
+ * ponytail: a pass waits on its one synchronous call, and so does the
+ * vCPU whose MMIO write made it: a SET_INTERFACE or CLEAR_HALT up to
+ * usbcore's 5 s (USB_CTRL_SET_TIMEOUT); a reset about 0.1-0.15 s (a
+ * 60 ms root port reset, a few control transfers), but about a minute
+ * for a device that does not answer (four port inits, each up to five
+ * 800 ms resets and 5 s descriptor reads, then SET_CONFIGURATION and
+ * each interface's setting at 5 s). A guest that keeps resetting a
+ * port gets one real reset a pass, so its own VM's I/O is served about
+ * once per 0.15 s, and the Service VM's kernel logs each reset. The vCPU
+ * waits inside its PORTSC write -- in Linux with interrupts off -- so a
+ * device that does not answer can make the guest report a stall. A
+ * worker thread for them once a device answers them slowly, or a rate
+ * limit on resets if the Service VM's log matters. The next pass wakes
+ * the devices waiting on one in the same order each time, and the first
+ * takes the pass's call: a guest that keeps refilling the first one's EP0
+ * with them holds off another device's for as long as it does so -- only
+ * its own devices, all lent to it; rotate the first device woken once one
  * guest's devices must not hold each other off.
  * ponytail: the guest may set the configuration the device has and no
  * other, and isochronous endpoints stall; both when a device needs them.
@@ -111,6 +123,7 @@ struct usb_pt {
     uint8_t type[PT_EPS];       /* bmAttributes & 3 of each endpoint; 0 none */
     struct pt_ep ep[PT_EPS];
     int deferred;               /* EP0 waits for the next pass's usbfs call */
+    int reset_deferred;         /* and its port's reset (pt_reset) */
 };
 
 /* The keeper: a process the DM forks at its first lend, told over a pipe
@@ -126,6 +139,8 @@ static int ep_index(int ep)
 }
 
 static int pt_listen(void);
+static void pt_give_back(struct usb_pt *p);
+static void connect_all(int fd, const uint8_t *ifs, int nifs);
 static void pt_tell(int op, const struct usb_pt *p, const char *node);
 static int is_port_path(const char *s);
 static int sys_num(const char *path, long *v);
@@ -165,24 +180,31 @@ static void pt_next_pass(void *arg)
 {
     (void)arg;
     pt_spent = 0;
-    for (struct usb_pt *p = pt_lent; p != NULL; p = p->next)
+    for (struct usb_pt *p = pt_lent; p != NULL; p = p->next) {
         if (p->deferred) {
             p->deferred = 0;
             if (!p->gone && p->u.wake != NULL)
                 p->u.wake(&p->u, PT_EP0);
         }
+        if (p->reset_deferred) {
+            p->reset_deferred = 0;
+            if (!p->gone && p->u.wake != NULL)
+                p->u.wake(&p->u, USB_WAKE_RESET);
+        }
+    }
 }
 
 static struct dm_later pt_pass = { pt_next_pass, NULL, 0, NULL };
 
-/* Whether p may make one of usbfs's own calls now; else its EP0 waits
- * for the next pass. Spent, the pass is queued (dm_later), so the next
- * one (its first callback: dm_later_init before any device) resets it:
- * a call from a callback and one from the io_req after it share a pass. */
-static int pt_sync_ok(struct usb_pt *p)
+/* Whether one of usbfs's own calls may be made now; else *deferred is
+ * set, for the next pass to wake its device. Spent, the pass is queued
+ * (dm_later), so the next one (its first callback: dm_later_init before
+ * any device) resets it: a call from a callback and one from the io_req
+ * after it share a pass. */
+static int pt_sync_ok(int *deferred)
 {
     if (pt_spent) {
-        p->deferred = 1;
+        *deferred = 1;
         return 0;
     }
     pt_spent = 1;
@@ -255,14 +277,14 @@ static int pt_request(struct usb_dev *u, const uint8_t setup[8], uint8_t *data, 
     if (setup[0] == 0x01 && setup[1] == 11) {          /* SET_INTERFACE */
         struct usbdevfs_setinterface si = { .interface = idx, .altsetting = val };
 
-        if (!pt_sync_ok(p))
+        if (!pt_sync_ok(&p->deferred))
             return -EAGAIN;
         return pt_ioctl(p, USBDEVFS_SETINTERFACE, &si) == 0 ? 0 : -1;
     }
     if (setup[0] == 0x02 && setup[1] == 1 && val == 0 && (idx & 0xf) != 0) {   /* CLEAR_FEATURE(ENDPOINT_HALT) */
         unsigned ep = idx & 0xff;
 
-        if (!pt_sync_ok(p))
+        if (!pt_sync_ok(&p->deferred))
             return -EAGAIN;
         return pt_ioctl(p, USBDEVFS_CLEAR_HALT, &ep) == 0 ? 0 : -1;
     }
@@ -365,10 +387,83 @@ static void pt_reap(void *arg)
         dm_enable_fd(p->fd, 0);
 }
 
+/* Every URB of p dropped (pt_cancel) and reaped, ending no TD: usbfs
+ * completes a discarded one once its endpoint stops. One still out after
+ * PT_CTRL_MS is killed by the release or the reset after this, and
+ * reaped for nothing later. */
+static void pt_drain(struct usb_pt *p)
+{
+    struct pollfd pf = { .fd = p->fd, .events = POLLOUT };
+    struct usbdevfs_urb *urb;
+
+    pt_cancel(&p->u, -1);
+    for (int k = 0; k < 2 * PT_EPS && !p->gone; k++) {
+        int busy = 0;
+
+        for (int i = 0; i < PT_EPS; i++)
+            busy |= p->ep[i].busy;
+        if (!busy)
+            return;
+        if (pt_ioctl(p, USBDEVFS_REAPURBNDELAY, &urb) == 0) {
+            struct pt_ep *e = urb->usercontext;
+
+            e->busy = e->drop = 0;
+        } else if (errno != EAGAIN || poll(&pf, 1, PT_CTRL_MS) != 1) {
+            return;
+        }
+    }
+}
+
+/* The guest reset p's port, so the device is reset (USBDEVFS_RESET), one
+ * of usbfs's own calls. usbfs has no pre_reset/post_reset: usbcore would
+ * unbind an interface still claimed and probe its Service VM driver. So,
+ * its URBs drained, each interface is released first and taken back
+ * after (DISCONNECT_CLAIM, over a driver bound meanwhile), as libusb's
+ * reset does; its configuration stays, each interface at alternate
+ * setting 0. An interface usbfs will not hand back: every interface
+ * goes back to its Service VM driver (CONNECT leaves one another holds:
+ * EBUSY) and the device leaves the port (gone, as when pt_back fails). A DM that dies between the release and the claim
+ * leaves the keeper the same interfaces to connect. Given back (the DM's
+ * exit): nothing. */
+static int pt_reset(struct usb_dev *u)
+{
+    struct usb_pt *p = (struct usb_pt *)u;
+    int i;
+
+    if (p->released)
+        return 0;
+    if (!pt_sync_ok(&p->reset_deferred))
+        return -EAGAIN;
+    pt_drain(p);
+    for (i = 0; i < p->nifs && !p->gone; i++) {
+        unsigned ifno = p->ifs[i];
+
+        (void)pt_ioctl(p, USBDEVFS_RELEASEINTERFACE, &ifno);
+    }
+    if (!p->gone && pt_ioctl(p, USBDEVFS_RESET, NULL) < 0 && !p->gone)
+        fprintf(stderr, "dm: usb-pt %s reset: %s\n", p->port, strerror(errno));
+    for (i = 0; i < p->nifs && !p->gone; i++) {
+        struct usbdevfs_disconnect_claim dc = { .interface = p->ifs[i] };
+
+        if (pt_ioctl(p, USBDEVFS_DISCONNECT_CLAIM, &dc) < 0 && !p->gone) {
+            int n = p->nifs;
+
+            fprintf(stderr, "dm: usb-pt %s reset: interface %u not taken back: %s\n", p->port, p->ifs[i],
+                    strerror(errno));
+            p->nifs = i;        /* those taken back: released, then connected */
+            pt_give_back(p);
+            connect_all(p->fd, p->ifs + i, n - i);      /* released at the reset */
+            pt_lost(p);
+        }
+    }
+    return 0;
+}
+
 static const struct usb_dev_ops pt_ops = {
     .request = pt_request,
     .data = pt_data,
     .cancel = pt_cancel,
+    .reset = pt_reset,
 };
 
 /* From the descriptors usbfs reads (the device's, then each

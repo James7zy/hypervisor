@@ -337,6 +337,12 @@ static int pt_ioctl(unsigned long req, void *p)
             return -1;
         }
         return 0;
+    case USBDEVFS_RESET:        /* a guest port reset: synchronous, no URB of the device left out */
+        nsync++;
+        cov.sync++;
+        if (nfly > 0)
+            FAIL("a device reset with %d URBs in flight", nfly);
+        return 0;
     case USBDEVFS_SUBMITURB:
         for (int i = 0; i < nfly; i++)
             if (fly[i] == p)
@@ -390,7 +396,7 @@ int ioctl(int fd, unsigned long req, ...)
     void *p = NULL;
 
     va_start(ap, req);
-    if (req != USBDEVFS_GET_SPEED)      /* the one without an argument */
+    if (req != USBDEVFS_GET_SPEED && req != USBDEVFS_RESET)    /* the ones without an argument */
         p = va_arg(ap, void *);
     va_end(ap);
     if (is_pt(fd))
