@@ -60,9 +60,12 @@ int virq_claim(struct vm *m, u32 virq, u8 src, bool level)
     return 0;
 }
 
+/* whether the last pulse was made under its VM's irq_lock (vm.h) */
+static bool pulse_locked;
 int virq_pulse(struct vm *m, u32 virq, u8 src)
 {
     TEST_ASSERT(m == &vm[1] && virq == 42 && src == VIRQ_SRC_HV);
+    pulse_locked = m->irq_lock.owner != m->irq_lock.next;
     pulses++;
     return 0;
 }
@@ -191,6 +194,26 @@ int main(void)
     vcpus_on = false;
     fire();
     TEST_ASSERT(stops == 1 && armed->pcpu == HV_TIMER_IDLE);
+
+    /* The expiry is made under irq_lock (vm.h); while the VM is torn down
+     * (irq_shut: a reset or destroy on another pCPU, the vCPUs still on
+     * until vcpus_off) it pulses nothing, as its pending state would
+     * outlive the teardown into the next guest. */
+    vcpus_on = true;
+    vwdt_reset(&vm[1]);
+    wr(0x000, 99);
+    wr(0x008, 1);                                    /* INTEN */
+    int p0 = pulses;
+    fire();
+    TEST_ASSERT(pulses == p0 + 1 && pulse_locked);
+    vwdt_reset(&vm[1]);
+    wr(0x000, 99);
+    wr(0x008, 1);
+    vm[1].irq_shut = true;
+    fire();
+    TEST_ASSERT(pulses == p0 + 1);
+    vm[1].irq_shut = false;
+    vwdt_reset(&vm[1]);
 
     printf("vwdt %s (%d assertions)\n", tests_failed ? "FAIL" : "PASS", tests_run);
     return tests_failed != 0;

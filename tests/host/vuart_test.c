@@ -66,9 +66,12 @@ int virq_claim(struct vm *m, u32 virq, u8 src, bool level)
     return 0;
 }
 
+/* whether the last pulse was made under its VM's irq_lock (vm.h) */
+static bool pulse_locked;
 int virq_pulse(struct vm *m, u32 virq, u8 src)
 {
-    (void)m; (void)virq; (void)src;
+    (void)virq; (void)src;
+    pulse_locked = m->irq_lock.owner != m->irq_lock.next;
     pulses++;
     return 0;
 }
@@ -312,6 +315,27 @@ int main(void)
     TEST_ASSERT(access(0, 2, false, 0) == 0x01);     /* FIFO off, nothing pending */
     TEST_ASSERT(access(0, 0, false, 0) == 0);        /* DLAB off: RBR, empty */
 #endif
+
+    /* Input while the VM is torn down (vm.h, irq_shut: a reset or destroy
+     * on another pCPU, before vuart_reset masks it) pulses nothing: the
+     * pending state it would set outlives that teardown, into the next
+     * guest. Otherwise the pulse is made under irq_lock, which is what
+     * lets the teardown wait one out. */
+    vuart_reset(&vm[1]);
+    access(1, REG_RXIE, true, RXIE_ON);
+    pulses = 0;
+    vuart_rx(&vm[1], 'q');
+    TEST_ASSERT(pulses == 1 && pulse_locked);
+    (void)access(1, 0x000, false, 0);               /* read it: FIFO empty */
+    vm[1].irq_shut = true;
+    vuart_rx(&vm[1], 'w');
+    TEST_ASSERT(pulses == 1);
+    vm[1].irq_shut = false;
+    vcpus_on = false;               /* reset since, not started yet */
+    vuart_rx(&vm[1], 'e');
+    TEST_ASSERT(pulses == 1);
+    vcpus_on = true;
+    vuart_reset(&vm[1]);
 
     printf("vuart %s (%d assertions)\n", tests_failed ? "FAIL" : "PASS", tests_run);
     return tests_failed != 0;
