@@ -200,6 +200,8 @@ struct hv_hsm_vm_affinity {
 
 #define HV_HSM_IOCTL_IO_REQ_START _IOW(HV_HSM_IOCTL_MAGIC, 4, unsigned int)
 #define HV_HSM_IOCTL_IO_REQ_STOP  _IOR(HV_HSM_IOCTL_MAGIC, 5, unsigned long long)
+/* Test-only: a read and a write of HV_HSM_IO_TEST_IPA; EPERM in the
+ * Service VM. */
 #define HV_HSM_IOCTL_IO_PROBE     _IOR(HV_HSM_IOCTL_MAGIC, 6, unsigned int)
 
 /* the userspace device model's side of io_req (ACRN ioreq
@@ -255,7 +257,8 @@ struct hv_hsm_gpa2hpa {
 };
 #define HV_HSM_IOCTL_GPA2HPA _IOWR(HV_HSM_IOCTL_MAGIC, 8, struct hv_hsm_gpa2hpa)
 
-/* Test-only: read a GPA through the caller's own second-stage mapping. */
+/* Test-only: read HV_HSM_MEM_IPA through the caller's own second-stage
+ * mapping; EPERM for any other gpa, and in the Service VM. */
 struct hv_hsm_mem_check {
     unsigned long long gpa;
     unsigned int       expect;

@@ -119,6 +119,8 @@ struct hsm_consumer {
 #define HSM_IO_VMS 8U
 static struct hsm_consumer consumers[HSM_IO_VMS];
 static int hsm_irq;                 /* 0: no upcall line in the DT */
+/* The Service VM: the hypervisor takes its service-only calls. */
+static bool hsm_service;
 static struct miscdevice hsm_misc;
 
 /* The consumer `file` attached (ATTACH keeps it in private_data, which
@@ -830,9 +832,14 @@ static int hsm_release(struct inode *inode, struct file *file)
 
 static long hsm_io_probe(u32 *out)
 {
-    void __iomem *p = ioremap((phys_addr_t)HV_HSM_IO_TEST_IPA, 4);
+    void __iomem *p;
     u32 v;
 
+    /* Test-only: the address is forwarded to a DM in the VMs it serves;
+     * in the Service VM it is whatever the board puts there. */
+    if (hsm_service)
+        return -EPERM;
+    p = ioremap((phys_addr_t)HV_HSM_IO_TEST_IPA, 4);
     if (p == NULL)
         return -ENOMEM;
     v = readl(p);                       /* forwarded to the Service VM */
@@ -867,6 +874,10 @@ static int hsm_mem_wait_quiesced(unsigned int vmid)
 
         if (rc != 0)
             return hsm_errno(rc);
+        /* only a STARTED VM pauses; the hypervisor judges the others
+         * (a CREATED one it edits as it is, ADR-0038) */
+        if (HV_HSM_VM_QUERY_LC(state) != 2U)
+            return 0;
         if ((state & HV_HSM_VM_QUERY_PAUSED) &&
             (state & HV_HSM_VM_QUERY_QUIESCED))
             return 0;
@@ -883,29 +894,31 @@ static long hsm_mem_region_locked(struct hv_hsm_mem_region *r)
         return -EINVAL;      /* ponytail: one page per call */
 
     if (r->op == HV_HSM_MEM_OP_MAP) {
+        void *page;
+
         if (mem_page != NULL)
             return -EBUSY;   /* mapped: neither rewritten nor moved */
-        mem_page = (void *)__get_free_page(GFP_KERNEL);
-        if (mem_page == NULL)
-            return -ENOMEM;
-        memset(mem_page, (int)r->pattern, PAGE_SIZE);
         rc = hsm_mem_wait_quiesced(r->vmid);
         if (rc != 0)
             return rc;
+        page = (void *)__get_free_page(GFP_KERNEL);
+        if (page == NULL)
+            return -ENOMEM;
+        memset(page, (int)r->pattern, PAGE_SIZE);
         /* Ordinary guest RAM: R/W/X, write-back (ADR-0034). */
         rc = hsm_hvc5(HV_HSM_HC_VM_MEM_REGION, r->vmid,
                       HV_HSM_MEM_OP_MAP | HV_HSM_HC_MEM_R | HV_HSM_HC_MEM_W |
                       HV_HSM_HC_MEM_X,
-                      r->ipa, page_to_phys(virt_to_page(mem_page)), r->len,
+                      r->ipa, page_to_phys(virt_to_page(page)), r->len,
                       NULL);
-        if (rc == 0) {
-            mem_vmid = r->vmid;
-            mem_ipa = r->ipa;
-            return 0;
+        if (rc != 0) {
+            free_page((unsigned long)page);   /* a failed MAP keeps nothing */
+            return hsm_errno(rc);
         }
-        free_page((unsigned long)mem_page);
-        mem_page = NULL;
-        return hsm_errno(rc);
+        mem_page = page;
+        mem_vmid = r->vmid;
+        mem_ipa = r->ipa;
+        return 0;
     }
 
     if (r->op == HV_HSM_MEM_OP_UNMAP) {
@@ -1119,8 +1132,14 @@ static long hsm_gpa2hpa(struct hv_hsm_gpa2hpa *q)
 
 static long hsm_mem_check(struct hv_hsm_mem_check *c)
 {
-    void *p = memremap(c->gpa, PAGE_SIZE, MEMREMAP_WB);
+    void *p;
 
+    /* Test-only: the gate's scratch page, from the VM it is mapped into.
+     * Any other address could be the Service VM's kernel memory or MMIO
+     * that aborts on a read. */
+    if (hsm_service || c->gpa != HV_HSM_MEM_IPA)
+        return -EPERM;
+    p = memremap(c->gpa, PAGE_SIZE, MEMREMAP_WB);
     if (p == NULL)
         return -ENOMEM;
     c->got = *(volatile u32 *)p;
@@ -1529,6 +1548,8 @@ static int __init hsm_init(void)
                ver >> 16, ver & 0xFFFFU, HV_HSM_ABI_MAJOR);
         return -EPROTONOSUPPORT;
     }
+    /* IRQ_OWNER is service-only and changes nothing */
+    hsm_service = hsm_hvc(HV_HSM_HC_IRQ_OWNER, 0, NULL) != HV_HSM_HC_EPERM;
 
     for (u32 v = 0; v < HSM_IO_VMS; v++) {
         mutex_init(&consumers[v].lock);
