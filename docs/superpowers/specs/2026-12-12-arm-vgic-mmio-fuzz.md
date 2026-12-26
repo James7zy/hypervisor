@@ -38,6 +38,7 @@ vGIC 的 GICD/GICR 窗口是每个 guest 都能直接访问的信任边界。到
   每个 VM 的 vCPU 数（2）放宽到 `NR_CPUS`（4）后，帧 2、3 的寄存器写确实越过 `vgicr[]` 和 `vcpu[]`，写进 hypervisor 自己的数据，
   用例仍然 PASS。要抓这类问题，得在 hypervisor 的 VM 结构里加金丝雀，或在双 VM 配置下检查另一个 VM 的状态，留待以后。
   已由 [GICD/GICR 在 host 上 ASan/UBSan 下随机访问](2026-12-12-arm-vgic-mmio-host-fuzz.md) 补上。
+  2026-12-26 补：QEMU 上的 [EL2 入口随机场景](2026-12-26-arm-guest-entry-fuzz.md)（`test-qemu-gfuzz`）断言 VM 的 vCPU 之外的 GICR 帧读为 0，同样的改动在 seed 1 的第 101 步被抓到。
 - 用例里的 GICR 窗口大小按 `NR_CPUS` = 4 写死；板子 CPU 数变了要一起改。
 - vITS（GITS 寄存器、命令队列、guest 内存里的表）不在本片：它会按 guest 给的地址读写 guest 内存，要先把表的基址限制在
   草稿区，否则 guest 会写坏自己。可作为下一片。已由 [vITS 随机测试](2026-12-12-arm-vits-fuzz.md) 补上。
