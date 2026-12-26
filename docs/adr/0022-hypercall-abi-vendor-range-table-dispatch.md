@@ -105,6 +105,8 @@ classDiagram
 > 入口摊平寄存器后传给 generic。身份仍只从 `current_vcpu()->owner` 取，参数数组只
 > 承载显式入参；首个 5 参调用是 `HC_VM_MEM_REGION`（HSM-004），其余调用的未用参数
 > 忽略不校验。
+>
+> **2026-12-26:** `HC_VM_MEM_REGION` 的范围约束：post-launched VM 的 MAP、UNMAP、PROTECT 都只能落在 RAM 窗口或 DM 声明的 PCI MMIO 窗口内（此前只约束 MAP）；任何 op 碰到已分配直通功能的内存 BAR（含 MSI-X 页），一律返回 `HC_EINVAL`，不分窗口内外，也不分静态 VM 还是 post-launched VM；OP-TEE 客户端的 `HC_EBUSY` 仍最先判断。返回码沿用已有的 `HC_EINVAL`，没有新增调用号或位域（[spec](../superpowers/specs/2026-12-26-hsm-map-bookkeeping.md)）。
 
 ## H-244 修订（2026-12-03）：arm64 线上号段改为厂商 hypervisor 段
 

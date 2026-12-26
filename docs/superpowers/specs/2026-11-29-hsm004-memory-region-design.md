@@ -17,6 +17,8 @@ GPA→HPA；HSM 模块提供对应 ioctl：
 | 撤映射 | `HC_VM_MEM_REGION(UNMAP)` | 撤销已映射区间 |
 | 查询 | `HC_VM_GPA2HPA` | 返回目标 VM 的 GPA 对应 HPA |
 
+> 2026-12-26 补：post-launched VM 的 UNMAP / PROTECT 与 MAP 一样，只能落在 RAM 窗口或声明的 PCI MMIO 窗口内；任何 op 碰到已分配直通功能的内存 BAR（含 MSI-X 页），一律返回 `HC_EINVAL`，静态 VM 也一样。见 [HSM 映射记账](2026-12-26-hsm-map-bookkeeping.md)。
+
 ### 约束（本切片）
 
 - 仅 Service VM 可调用；目标可以是任一 VM（含自身）。
