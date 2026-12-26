@@ -239,7 +239,7 @@ static void take(struct vcpu *v, const u64 *pend, u32 words, u32 base, u32 *want
             if (out == VGIC_WANT_NONE)
                 continue;
             *more = true;
-            if ((out & 0xFFFFU) < 32U)
+            if (out < 32U)      /* an SGI, out of its queue; the PMU's PPI stays in its set */
                 *sgi_keep |= 1U << out;
         }
     }
