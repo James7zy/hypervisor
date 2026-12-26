@@ -1,13 +1,17 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
 /* virtio-blk backend (virtio 1.x 5.2), one queue, a regular file. As in
  * ACRN's block_if, the notify only takes the chains off the ring: a worker
- * thread runs preadv / pwritev / fdatasync and writes the status byte, and
- * the DM's loop answers them on the used ring from an eventfd callback.
- * The vq is touched only on the loop's thread; the worker sees a request's
- * iovecs and the file. A reset or a stopped queue takes back what the
- * worker has not started, waits for the one it runs and drops what it
- * finished: the guest's RAM may be unmapped right after a reset, its
- * rings and buffers reused after a stop.
+ * thread runs preadv / pwritev / fdatasync, and the DM's loop writes the
+ * status byte and answers on the used ring from an eventfd callback.
+ * The vq is touched only on the loop's thread. The worker does its I/O on
+ * its own bounce buffer, a chunk at a time, and copies a chunk between it
+ * and the guest only under `lock` and while the request is of the
+ * device's generation. A reset or a stopped queue bumps the generation,
+ * takes back what the worker has not started and returns: it waits for
+ * one memcpy at most, never for the file. The guest's RAM may be unmapped
+ * right after a reset, its rings and buffers reused after a stop; a
+ * request of an older generation reaches neither, nor the used ring. A
+ * write cut by a reset may be in the file in part, as at a power cut.
  * shortcut: one worker, FIFO (a flush follows every earlier write without
  * a barrier), where ACRN runs 8; go to several workers with flush
  * barriers when one disk's throughput or a slow backing store needs it. */
@@ -32,8 +36,11 @@
 #define VTBLK_MAXIOV  (VTBLK_SEG_MAX + 2)   /* plus header and status */
 #define VTBLK_SECTOR  512U
 #define VTBLK_ID      "hyper-vblk"
+#define VTBLK_CHUNK   (256U * 1024U)          /* the worker's bounce buffer */
 
-/* One chain taken off the ring: what the worker runs and the loop answers. */
+/* One chain taken off the ring: what the worker runs and the loop answers.
+ * The loop fills it before `put` moves past it; the worker reads the
+ * guest's buffers only through guest_copy(). */
 struct vtblk_req {
     struct iovec iov[VTBLK_MAXIOV];
     uint16_t flags[VTBLK_MAXIOV];
@@ -41,15 +48,18 @@ struct vtblk_req {
     uint16_t idx;
     uint8_t st;
     uint32_t wrote;
+    unsigned int gen;                   /* blk.gen when it was queued */
+    struct virtio_blk_outhdr h;         /* a copy: the guest may rewrite its own */
+    unsigned long long *count;          /* reads, writes or flushes, if OK */
 };
 
 /* slot[] is a FIFO: [get, run) done and not yet answered, [run, put) for
- * the worker. put and get move only on the loop's thread, run only on the
- * worker's, under `lock`. A driver keeps at most qsize <= VTBLK_RINGSZ
- * chains out, so the slots never run out but for a broken one. Counters:
- * reads, writes and flushes are written by whoever runs do_request (the
- * worker, or the loop once the worker is idle) and read after a reset's
- * drain; errors only on the loop's thread. */
+ * the worker. put, get and gen move only on the loop's thread, run only
+ * on the worker's, under `lock` (get alone without it: only the loop
+ * reads it). A driver keeps at most qsize <= VTBLK_RINGSZ chains out, but
+ * a request of an older generation may still hold a slot: when they are
+ * all taken the chains wait on the ring (`stalled`) until one frees. The
+ * counters are the loop's, counted as it answers. */
 static struct vtblk {
     struct virtio_base base;     /* first: the backend's handle */
     struct virtio_vq_info vq[1];
@@ -59,12 +69,15 @@ static struct vtblk {
     uint8_t config[16];          /* capacity (le64), size_max (le32), seg_max (le32) */
     unsigned long long reads, writes, flushes, errors;
     pthread_mutex_t lock;
-    pthread_cond_t cv;           /* run or put moved */
+    pthread_cond_t cv;           /* put moved */
     unsigned int put, run, get;
     unsigned int busy;           /* the worker runs slot[run] */
+    unsigned int gen;            /* bumped by a reset or a stop */
+    int stalled;                 /* chains left on the ring, the slots taken */
     struct vtblk_req slot[VTBLK_RINGSZ];
 } blk = { .fd = -1, .evfd = -1, .lock = PTHREAD_MUTEX_INITIALIZER,
           .cv = PTHREAD_COND_INITIALIZER };
+static uint8_t bounce[VTBLK_CHUNK];     /* the worker's; out of blk: no 256 KiB in .data */
 
 static size_t total_len(const struct iovec *iov, int n)
 {
@@ -84,62 +97,96 @@ static int all_dir(const uint16_t *flags, int n, int writable)
     return 1;
 }
 
-/* One request: iov[0] the header, iov[1..n-2] data, iov[n-1] the status
- * (checked by the caller). Returns the status; *wrote gets the data bytes
- * written into the guest. */
-static uint8_t do_request(struct iovec *iov, const uint16_t *flags, int n, uint32_t *wrote)
+/* Copy len bytes between the bounce buffer and r's data from byte pos,
+ * to the guest or from it, under the lock and only while r is of the
+ * device's generation: 0 if it is not, and nothing was copied. */
+static int guest_copy(const struct vtblk_req *r, size_t pos, size_t len, int to_guest)
 {
-    struct virtio_blk_outhdr h;     /* a copy: the guest may rewrite its own */
-    struct iovec *data = iov + 1;
-    int nd = n - 2;
+    const struct iovec *v = r->iov + 1;
+    uint8_t *b = bounce;
+    int ok;
 
-    *wrote = 0;
-    if ((flags[0] & VRING_DESC_F_WRITE) || iov[0].iov_len < sizeof(h))
+    pthread_mutex_lock(&blk.lock);
+    ok = r->gen == blk.gen;
+    for (; ok && len > 0; v++) {     /* the caller keeps pos + len within the data */
+        if (pos >= v->iov_len) {
+            pos -= v->iov_len;
+            continue;
+        }
+        size_t k = v->iov_len - pos < len ? v->iov_len - pos : len;
+        uint8_t *g = (uint8_t *)v->iov_base + pos;
+
+        memcpy(to_guest ? g : b, to_guest ? b : g, k);
+        b += k;
+        len -= k;
+        pos = 0;
+    }
+    pthread_mutex_unlock(&blk.lock);
+    return ok;
+}
+
+/* One request on the worker: iov[0] the header (h its copy), iov[1..n-2]
+ * data, iov[n-1] the status (checked by the loop). Returns the status;
+ * r->wrote gets the data bytes written into the guest. A request whose
+ * generation went by stops at its next chunk; what it returns is dropped. */
+static uint8_t do_request(struct vtblk_req *r)
+{
+    const struct iovec *data = r->iov + 1;
+    const uint16_t *flags = r->flags;
+    int nd = r->n - 2;
+
+    r->wrote = 0;
+    r->count = NULL;
+    if ((flags[0] & VRING_DESC_F_WRITE) || r->iov[0].iov_len < sizeof(r->h))
         return VIRTIO_BLK_S_IOERR;
-    memcpy(&h, iov[0].iov_base, sizeof(h));     /* little-endian, as are we */
 
-    switch (h.type) {
+    switch (r->h.type) {
     case VIRTIO_BLK_T_IN:
     case VIRTIO_BLK_T_OUT: {
-        int in = h.type == VIRTIO_BLK_T_IN;
-        size_t len = total_len(data, nd);
+        int in = r->h.type == VIRTIO_BLK_T_IN;
+        size_t len = total_len(data, nd), k;
         uint64_t nsec = len / VTBLK_SECTOR;
 
         if (!all_dir(flags + 1, nd, in) || len % VTBLK_SECTOR != 0 ||
-            h.sector > blk.sectors || nsec > blk.sectors - h.sector)
+            r->h.sector > blk.sectors || nsec > blk.sectors - r->h.sector)
             return VIRTIO_BLK_S_IOERR;          /* never past the file's end */
         if (len == 0)
             return VIRTIO_BLK_S_OK;
-        off_t off = (off_t)(h.sector * VTBLK_SECTOR);
-        ssize_t r = in ? preadv(blk.fd, data, nd, off) : pwritev(blk.fd, data, nd, off);
-        if (r != (ssize_t)len)
-            return VIRTIO_BLK_S_IOERR;          /* a partial write stays in the file */
-        if (in) {
-            *wrote = (uint32_t)len;
-            blk.reads++;
-        } else {
-            blk.writes++;
+        off_t off = (off_t)(r->h.sector * VTBLK_SECTOR);
+        for (size_t pos = 0; pos < len; pos += k) {
+            struct iovec b = { bounce, len - pos < VTBLK_CHUNK ? len - pos : VTBLK_CHUNK };
+
+            k = b.iov_len;
+            if (!in && !guest_copy(r, pos, k, 0))
+                return VIRTIO_BLK_S_IOERR;      /* reset: no later chunk goes out */
+            ssize_t got = in ? preadv(blk.fd, &b, 1, off + (off_t)pos)
+                             : pwritev(blk.fd, &b, 1, off + (off_t)pos);
+            if (got != (ssize_t)k)
+                return VIRTIO_BLK_S_IOERR;      /* a partial write stays in the file */
+            if (in && !guest_copy(r, pos, k, 1))
+                return VIRTIO_BLK_S_IOERR;      /* a read reaches the guest whole-chunk only */
         }
+        if (in)
+            r->wrote = (uint32_t)len;
+        r->count = in ? &blk.reads : &blk.writes;
         return VIRTIO_BLK_S_OK;
     }
     case VIRTIO_BLK_T_FLUSH:                    /* sector and data ignored */
         if (fdatasync(blk.fd) != 0)
             return VIRTIO_BLK_S_IOERR;
-        blk.flushes++;
+        r->count = &blk.flushes;
         return VIRTIO_BLK_S_OK;
     case VIRTIO_BLK_T_GET_ID: {
         char id[VIRTIO_BLK_ID_BYTES] = VTBLK_ID;    /* NUL-padded */
-        size_t left = sizeof(id);
+        size_t k = total_len(data, nd);
 
         if (nd == 0 || !all_dir(flags + 1, nd, 1))
             return VIRTIO_BLK_S_IOERR;          /* somewhere to put it */
-        for (int i = 0; i < nd && left > 0; i++) {
-            size_t k = data[i].iov_len < left ? data[i].iov_len : left;
-
-            memcpy(data[i].iov_base, id + (sizeof(id) - left), k);
-            left -= k;
-        }
-        *wrote = (uint32_t)(sizeof(id) - left);
+        k = k < sizeof(id) ? k : sizeof(id);
+        memcpy(bounce, id, k);
+        if (!guest_copy(r, 0, k, 1))
+            return VIRTIO_BLK_S_IOERR;
+        r->wrote = (uint32_t)k;
         return VIRTIO_BLK_S_OK;
     }
     default:
@@ -147,27 +194,16 @@ static uint8_t do_request(struct iovec *iov, const uint16_t *flags, int n, uint3
     }
 }
 
-/* Run one request where the caller is, status byte included. */
-static void serve(struct vtblk_req *r)
-{
-    r->st = do_request(r->iov, r->flags, r->n, &r->wrote);
-    *(volatile uint8_t *)r->iov[r->n - 1].iov_base = r->st;
-}
-
-/* Answer a served request on the used ring (loop thread). */
+/* Answer a served request (loop thread): its status byte, its count, the
+ * used ring. */
 static void answer(struct virtio_vq_info *vq, const struct vtblk_req *r)
 {
+    *(volatile uint8_t *)r->iov[r->n - 1].iov_base = r->st;
     if (r->st != VIRTIO_BLK_S_OK)
         blk.errors++;
+    else if (r->count != NULL)
+        (*r->count)++;
     vq_relchain(vq, r->idx, r->wrote + 1);
-}
-
-static void wait_idle(void)
-{
-    pthread_mutex_lock(&blk.lock);
-    while (blk.run != blk.put)
-        pthread_cond_wait(&blk.cv, &blk.lock);
-    pthread_mutex_unlock(&blk.lock);
 }
 
 static void *blk_worker(void *arg)
@@ -183,18 +219,20 @@ static void *blk_worker(void *arg)
 
         blk.busy = 1;
         pthread_mutex_unlock(&blk.lock);
-        serve(r);
+        r->st = do_request(r);
         pthread_mutex_lock(&blk.lock);
         blk.busy = 0;
         blk.run++;
-        pthread_cond_broadcast(&blk.cv);
         if (write(blk.evfd, &one, sizeof(one)) != (ssize_t)sizeof(one))
             fprintf(stderr, "virtio-blk: completion eventfd: %s\n", strerror(errno));
     }
     return NULL;
 }
 
-/* The eventfd's callback: answer what the worker finished. */
+static void blk_qnotify(void *dev, struct virtio_vq_info *vq);
+
+/* The eventfd's callback: answer what the worker finished, of this
+ * generation, and take up the chains left for want of a slot. */
 static void blk_complete(void *arg)
 {
     struct virtio_vq_info *vq = &blk.vq[0];
@@ -211,22 +249,33 @@ static void blk_complete(void *arg)
     run = blk.run;
     pthread_mutex_unlock(&blk.lock);
     for (; blk.get != run; blk.get++) {
-        answer(vq, &blk.slot[blk.get % VTBLK_RINGSZ]);
-        any = 1;
+        const struct vtblk_req *r = &blk.slot[blk.get % VTBLK_RINGSZ];
+
+        if (r->gen == blk.gen) {
+            answer(vq, r);
+            any = 1;
+        }
     }
     if (any)
         vq_endchains(vq, 1);
+    /* as the transports' queue notify */
+    if (blk.stalled && (blk.base.status & VIRTIO_CONFIG_S_DRIVER_OK) && vq->enabled) {
+        blk.stalled = 0;
+        blk_qnotify(&blk.base, vq);
+    }
 }
 
 static void blk_qnotify(void *dev, struct virtio_vq_info *vq)
 {
-    struct vtblk_req spare;
     int n, any = 0;
 
     (void)dev;
     while (vq_has_descs(vq)) {
-        int full = blk.put - blk.get == VTBLK_RINGSZ;
-        struct vtblk_req *r = full ? &spare : &blk.slot[blk.put % VTBLK_RINGSZ];
+        if (blk.put - blk.get == VTBLK_RINGSZ) {
+            blk.stalled = 1;    /* left on the ring: blk_complete comes back */
+            break;
+        }
+        struct vtblk_req *r = &blk.slot[blk.put % VTBLK_RINGSZ];
 
         n = vq_getchain(vq, &r->idx, r->iov, VTBLK_MAXIOV, r->flags);
         if (n < 0) {
@@ -247,20 +296,9 @@ static void blk_qnotify(void *dev, struct virtio_vq_info *vq)
             continue;
         }
         r->n = n;
-        if (full) {
-            /* More chains out than the ring holds: a broken driver. Never
-             * dropped: run here once the worker's are done and answered,
-             * so in order. */
-            fprintf(stderr, "virtio-blk: %u requests in flight, one run synchronously\n",
-                    blk.put - blk.get);
-            blk.errors++;
-            wait_idle();
-            blk_complete(NULL);
-            serve(r);
-            answer(vq, r);
-            any = 1;
-            continue;
-        }
+        r->gen = blk.gen;
+        if (!(r->flags[0] & VRING_DESC_F_WRITE) && r->iov[0].iov_len >= sizeof(r->h))
+            memcpy(&r->h, r->iov[0].iov_base, sizeof(r->h));    /* little-endian, as are we */
         pthread_mutex_lock(&blk.lock);
         blk.put++;
         pthread_cond_broadcast(&blk.cv);
@@ -270,20 +308,23 @@ static void blk_qnotify(void *dev, struct virtio_vq_info *vq)
         vq_endchains(vq, 1);
 }
 
-/* A reset or a stop: take back what the worker has not started, wait for
- * the one it runs, drop what it finished -- none of them is answered.
- * shortcut: a backing file that does not return holds the DM's loop here
- * (and in blk_qnotify's full path, which waits for every request); cancel
- * or time out the request, with NEEDS_RESET, once a backing store that can
- * stall (NFS, a failing disk) is used. */
+/* A reset or a stop: a new generation. What the worker has not started is
+ * taken back; what it finished and the one it runs blk_complete drops by
+ * their generation, and from here on the one it runs copies nothing to or
+ * from the guest. None of them is answered. Waits for one memcpy at most.
+ * A worker stuck in the file (a backing store that does not return) holds
+ * one slot and the file, never the loop: the DM still resets, destroys
+ * the VM and hands its RAM back (launch_stop). The process's own exit
+ * then waits for that thread: a thread in an uninterruptible wait (D)
+ * takes the exit's SIGKILL only once its system call returns, and until
+ * then the process, its fds (the HSM's included) and its memory stay --
+ * none of it the guest's any more. */
 static void drain(void)
 {
     pthread_mutex_lock(&blk.lock);
+    blk.gen++;
     blk.put = blk.run + blk.busy;
-    while (blk.run != blk.put)
-        pthread_cond_wait(&blk.cv, &blk.lock);
     pthread_mutex_unlock(&blk.lock);
-    blk.get = blk.put;
 }
 
 /* Nothing may touch the guest after this returns (launch_stop clears and
@@ -374,7 +415,7 @@ int virtio_block_init(struct vmctx *ctx, const struct virtio_where *w, const cha
     if (rc != 0)
         return -rc;
     /* detached: every exit path resets the devices first (launch_stop),
-     * which leaves the worker idle */
+     * which leaves the worker idle or, stuck in the file, harmless (drain) */
     pthread_detach(t);
     return 0;
 }

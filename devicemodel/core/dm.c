@@ -33,16 +33,19 @@ int dm_emulate_mmio(struct vmctx *ctx, struct hv_hsm_io_req *req)
 /* other things the loop waits on -- a device's host-side fd (a
  * tap), with the callback that drains it (ACRN mevent, minus its thread).
  * A source starts disabled; its device turns it on and off. A VM with
- * every device takes twenty: the tap (1), the blk, net and rng queues'
- * ioeventfds (4), the blk worker's completion eventfd (1), the evdev (1),
- * the GPIO chip's events (1), the socket device's three queue ioeventfds
- * and its two vhost rings' completion eventfds (5), the USB tablet's
- * evdev (1), the lent USB devices' usbfs files (up to 3) and the
- * kernel's uevent socket (1, once a lent device is gone, or one is lent
- * by its port path): 18. A NIC on vhost-net trades its tap for its two
- * rings' completion eventfds: one more, 19. Work left for the next pass
- * (dm_later.c: virtio's queues served again, usb_pt's usbfs calls): 20. */
-#define DM_FD_SOURCES 20
+ * every device takes twenty-one: the tap (1), the blk, net and rng
+ * queues' ioeventfds (4), the blk and i2c workers' completion eventfds
+ * (2), the evdev (1), the GPIO chip's events (1), the socket device's
+ * three queue ioeventfds and its two vhost rings' completion eventfds
+ * (5), the USB tablet's evdev (1), the lent USB devices' usbfs files (up
+ * to 3) and the kernel's uevent socket (1, once a lent device is gone,
+ * or one is lent by its port path): 19. A NIC on vhost-net trades its
+ * tap for its two rings' completion eventfds: one more, 20. Work left
+ * for the next pass (dm_later.c: virtio's queues served again, usb_pt's
+ * usbfs calls): 21. A device past them fails its init: the DM says so
+ * and ends before the VM starts. The uevent socket and a lend absent at
+ * start take their source later in the run, counted in above. */
+#define DM_FD_SOURCES 21
 static struct {
     int fd;
     short events;

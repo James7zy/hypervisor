@@ -1411,8 +1411,8 @@ $(BUILD_DIR)/host/virtio_i2c_test: $(HOST_VTI2C_SRCS) tests/host/host_test.h dev
     devicemodel/include/virtio.h devicemodel/include/mem.h devicemodel/include/vmmapi.h \
     devicemodel/include/irq.h guest/hsm/hsm_uapi.h
 	@mkdir -p $(dir $@)
-	$(HOST_CC) $(HOST_TEST_CFLAGS) -D_DEFAULT_SOURCE -Idevicemodel/include -Iguest/hsm \
-	    -Wl,--wrap=ioctl -o $@ $(HOST_VTI2C_SRCS)
+	$(HOST_CC) $(filter-out -Ihypervisor/include,$(HOST_TEST_CFLAGS)) -D_DEFAULT_SOURCE \
+	    -Idevicemodel/include -Iguest/hsm -pthread -Wl,--wrap=ioctl -o $@ $(HOST_VTI2C_SRCS)
 
 # the virtio-gpio backend over the virtio-mmio transport, the
 # gpiochip a fake behind ioctl (--wrap) whose line request is a pipe.
@@ -1429,8 +1429,9 @@ $(BUILD_DIR)/host/virtio_gpio_test: $(HOST_VTGPIO_SRCS) tests/host/host_test.h d
 	    -Wl,--wrap=ioctl -o $@ $(HOST_VTGPIO_SRCS)
 
 # random guest input for the virtio-mmio devices and the RTCs, one DM
-# process; the adapters behind ioctl, blk's worker synchronised by its
-# broadcasts (--wrap). DMFUZZ_SEED / DMFUZZ_STEPS run it longer.
+# process; the adapters behind ioctl, blk's and i2c's workers synchronised
+# by their handovers and completion writes (--wrap). DMFUZZ_SEED /
+# DMFUZZ_STEPS run it longer.
 HOST_DMFUZZ_SRCS := tests/host/dm_fuzz_test.c devicemodel/hw/virtio_mmio.c devicemodel/core/virtio.c devicemodel/core/dm_later.c \
     devicemodel/core/virtio_vq.c devicemodel/core/mem.c devicemodel/core/inout.c \
     devicemodel/hw/virtio_rnd.c devicemodel/hw/virtio_console.c devicemodel/hw/virtio_block.c \
@@ -1441,7 +1442,7 @@ $(BUILD_DIR)/host/dm_fuzz_test: $(HOST_DMFUZZ_SRCS) tests/host/host_test.h $(wil
     guest/hsm/hsm_uapi.h
 	@mkdir -p $(dir $@)
 	$(HOST_CC) $(filter-out -Ihypervisor/include,$(HOST_TEST_CFLAGS)) -D_DEFAULT_SOURCE \
-	    -Idevicemodel/include -Iguest/hsm -pthread -Wl,--wrap=ioctl,--wrap=pthread_cond_broadcast -o $@ $(HOST_DMFUZZ_SRCS)
+	    -Idevicemodel/include -Iguest/hsm -pthread -Wl,--wrap=ioctl,--wrap=pthread_cond_broadcast,--wrap=write -o $@ $(HOST_DMFUZZ_SRCS)
 
 # the MMIO range table.
 HOST_MEM_SRCS := tests/host/mem_test.c devicemodel/core/mem.c
@@ -2481,7 +2482,7 @@ hyper-trace-x86: $(TRACE_DEPS)
 	    -o $(TRACE_BUILD_DIR)/hyper-trace-x86 $(TRACE_SRCS)
 
 # the userspace device model (Service VM), static, no kernel tree;
-# -pthread for the virtio-blk worker.
+# -pthread for the virtio-blk and virtio-i2c workers.
 DM_BUILD_DIR := build/dm
 DM_CORE_SRCS := devicemodel/core/main.c devicemodel/core/dm.c devicemodel/core/vmmapi.c \
     devicemodel/core/mem.c devicemodel/core/virtio.c devicemodel/core/dm_later.c \

@@ -1,9 +1,11 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
 /* the virtio-blk backend driven through the virtio-mmio registers
- * like a guest driver: fake guest memory, a temporary file as the disk.
- * The disk's preadv / pwritev / fdatasync go through a gate (--wrap) that
- * can hold them, and the backend's completion fd is served the way the
- * DM's loop would serve it. */
+ * like a guest driver: fake guest memory, a memfd as the disk -- no disk
+ * I/O, so only a hang fails a wait. The disk's preadv / pwritev /
+ * fdatasync go through a gate (--wrap) that can hold them; fdatasync then
+ * returns 0. The backend's completion fd is served the way the DM's loop
+ * would serve it. */
+#define _GNU_SOURCE             /* memfd_create */
 #include <errno.h>
 #include <poll.h>
 #include <pthread.h>
@@ -13,6 +15,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
+#include <sys/mman.h>
 #include <sys/stat.h>
 #include <sys/uio.h>
 #include <linux/virtio_blk.h>
@@ -119,7 +122,6 @@ static void gate_leave(char op)
 
 ssize_t __real_preadv(int fd, const struct iovec *iov, int n, off_t off);
 ssize_t __real_pwritev(int fd, const struct iovec *iov, int n, off_t off);
-int __real_fdatasync(int fd);
 ssize_t __wrap_preadv(int fd, const struct iovec *iov, int n, off_t off);
 ssize_t __wrap_pwritev(int fd, const struct iovec *iov, int n, off_t off);
 int __wrap_fdatasync(int fd);
@@ -142,10 +144,10 @@ ssize_t __wrap_pwritev(int fd, const struct iovec *iov, int n, off_t off)
 
 int __wrap_fdatasync(int fd)
 {
+    (void)fd;
     gate_enter();
-    int r = __real_fdatasync(fd);
     gate_leave('F');
-    return r;
+    return 0;
 }
 
 /* Hold the gate (clearing the logs), or let everything through. */
@@ -170,27 +172,19 @@ static int gate_get(const int *v)
     return r;
 }
 
-/* Wait, 2 s at most, until *v >= want: 1 if it got there. */
+/* Wait, 10 s at most, until *v >= want: 1 if it got there. */
 static int gate_wait(const int *v, int want)
 {
     struct timespec ts;
 
     clock_gettime(CLOCK_REALTIME, &ts);
-    ts.tv_sec += 2;
+    ts.tv_sec += 10;
     pthread_mutex_lock(&gm);
     while (*v < want && pthread_cond_timedwait(&gc, &gm, &ts) == 0)
         ;
     int ok = *v >= want;
     pthread_mutex_unlock(&gm);
     return ok;
-}
-
-static void *release_later(void *arg)
-{
-    (void)arg;
-    nanosleep(&(struct timespec){ .tv_nsec = 200000000 }, NULL);
-    gate_hold(0);
-    return NULL;
 }
 
 #define IPA 0x0b000200ULL
@@ -233,11 +227,18 @@ static void offer(int at, const struct seg *s, int n)
     AVAIL->idx++;
 }
 
+/* Wait, 10 s at most, for the worker's completion and serve it once. */
+static void complete_once(void)
+{
+    TEST_ASSERT(poll(&(struct pollfd){ .fd = ev_fd, .events = POLLIN }, 1, 10000) == 1);
+    ev_cb(ev_arg);
+}
+
 /* Serve the completion source, as dm_run would, until the used ring
- * reaches `want` -- 2 s at most, so a lost completion fails, not hangs. */
+ * reaches `want` -- 10 s at most, so a lost completion fails, not hangs. */
 static void complete(uint16_t want)
 {
-    for (int t = 0; t < 20 && USED->idx != want; t++) {
+    for (int t = 0; t < 100 && USED->idx != want; t++) {
         struct pollfd p = { .fd = ev_on ? ev_fd : -1, .events = POLLIN };
 
         if (p.fd < 0)
@@ -317,14 +318,15 @@ static void bringup(uint32_t ring)
 
 int main(void)
 {
-    char path[] = "/tmp/vblk-test-XXXXXX";
-    int fd = mkstemp(path);
+    int fd = memfd_create("vblk-test", MFD_CLOEXEC);
+    char path[32];
     uint8_t disk[SECTORS * 512], st;
     struct stat sb;
 
     setvbuf(stdout, NULL, _IONBF, 0);       /* FAIL lines survive a crash */
     main_tid = pthread_self();
     TEST_ASSERT(fd >= 0);
+    snprintf(path, sizeof(path), "/proc/self/fd/%d", fd);
     for (size_t i = 0; i < sizeof(disk); i++)
         disk[i] = (uint8_t)(i * 7 + 3);
     TEST_ASSERT(write(fd, disk, 100) == 100);           /* not a multiple of 512 */
@@ -515,13 +517,14 @@ int main(void)
     pthread_mutex_unlock(&gm);
     TEST_ASSERT(memcmp(gmem + DATA, gmem + DATA + 0x800, 512) == 0);
 
-    pthread_t rel;
     int d0;
 
     /* More chains out than the 64 slots (a broken driver re-offering
-     * heads): with the 64 held, the 65th is counted as an error and, once
-     * the worker has done the 64 (let go 200 ms later), run on the
-     * notifying thread; all 65 are answered, in order, nothing dropped. */
+     * heads, or a request of an older generation holding a slot): with
+     * the 64 held, the 65th stays on the ring -- the notify neither waits
+     * nor runs it -- and is taken up once a slot frees; all 65 are
+     * answered, in order, by the worker, nothing dropped or overwritten
+     * (the 65th, a read, is counted and answered once). */
     {
         unsigned long long rd0, wr0, fl0, err0, fl1, err1;
         int dn;
@@ -536,37 +539,49 @@ int main(void)
             wr(VIRTIO_MMIO_QUEUE_NOTIFY, 0);
         }
         TEST_ASSERT(gate_wait(&waiting, 1) && USED->idx == u);
-        TEST_ASSERT(pthread_create(&rel, NULL, release_later, NULL) == 0);
-        offer(2, f, 2);
+        header_at(HDR + 0x10, VIRTIO_BLK_T_IN, 3);
+        gmem[STATUS + 1] = 0xEE;
+        offer(2, (struct seg[]){ { HDR + 0x10, 16, 0 }, { DATA, 512, 1 }, { STATUS + 1, 1, 1 } }, 3);
         wr(VIRTIO_MMIO_QUEUE_NOTIFY, 0);
-        pthread_join(rel, NULL);
+        TEST_ASSERT(USED->idx == u && gate_get(&done) == dn && gate_get(&held));
+        gate_hold(0);
+        TEST_ASSERT(gate_wait(&done, dn + 64));     /* then one callback answers them */
         complete((uint16_t)(u + 65));
         TEST_ASSERT(USED->idx == (uint16_t)(u + 65));
-        TEST_ASSERT(gate_get(&done) == dn + 65 && gate_get(&on_main) == 1);
-        TEST_ASSERT(USED->ring[(u + 63) % QS].id == 0 && USED->ring[(u + 64) % QS].id == 2);
-        virtio_block_counts(&rd0, &wr0, &fl1, &err1);
-        TEST_ASSERT(fl1 == fl0 + 65 && err1 == err0 + 1);
+        TEST_ASSERT(gate_get(&done) == dn + 65 && gate_get(&on_main) == 0);
+        TEST_ASSERT(USED->ring[(u + 63) % QS].id == 0 && USED->ring[(u + 64) % QS].id == 2 &&
+                    USED->ring[(u + 64) % QS].len == 513 && gmem[STATUS + 1] == VIRTIO_BLK_S_OK);
+        unsigned long long rd1;
+
+        virtio_block_counts(&rd1, &wr0, &fl1, &err1);
+        TEST_ASSERT(fl1 == fl0 + 64 && rd1 == rd0 + 1 && err1 == err0);
     }
 
-    /* A reset with a read in flight returns only once the read is done
-     * (let go 200 ms later from another thread), and then nothing is
-     * answered, whatever the completion source still holds. */
+    /* A reset with a read in flight returns at once, the read still held;
+     * once it is done nothing of it reaches the guest -- data, status,
+     * used ring, interrupt. */
     u = USED->idx;
     p0 = pulses;
     header(VIRTIO_BLK_T_IN, 2);
+    memset(gmem + DATA, 0x55, 512);
     gmem[STATUS] = 0xEE;
     gate_hold(1);
     offer(0, r1, 3);
     wr(VIRTIO_MMIO_QUEUE_NOTIFY, 0);
     TEST_ASSERT(gate_wait(&waiting, 1));
     d0 = gate_get(&done);
-    TEST_ASSERT(pthread_create(&rel, NULL, release_later, NULL) == 0);
     wr(VIRTIO_MMIO_STATUS, 0);
-    TEST_ASSERT(gate_get(&held) == 0 && gate_get(&done) == d0 + 1);
-    pthread_join(rel, NULL);
-    if (ev_cb != NULL)
-        ev_cb(ev_arg);
-    TEST_ASSERT(USED->idx == u && pulses == p0);
+    TEST_ASSERT(gate_get(&held) && gate_get(&done) == d0 && rd(VIRTIO_MMIO_STATUS) == 0);
+    gate_hold(0);
+    complete_once();
+    TEST_ASSERT(USED->idx == u && pulses == p0 && gmem[STATUS] == 0xEE);
+    {
+        int clean = 1;
+
+        for (unsigned i = 0; i < 512; i++)
+            clean &= gmem[DATA + i] == 0x55;
+        TEST_ASSERT(clean);
+    }
 
     /* The worker outlives the reset: brought up again, a flush works. */
     bringup(0);
@@ -594,9 +609,9 @@ int main(void)
     TEST_ASSERT(pulses == p0 + 1 && AVAIL_EVENT == 2);
 
     /* A queue stopped (QUEUE_READY 0) with a read in flight and two flushes
-     * queued behind it returns, as a reset does, once the read is done (let
-     * go 200 ms later from another thread): the flushes are taken back, never
-     * started, and none of the three is answered -- after the read-back the
+     * queued behind it returns, as a reset does, at once, the read still
+     * held: the flushes are taken back, never started, and none of the
+     * three is answered once the read is done -- after the read-back the
      * driver may reuse the ring. Resized afterwards, nothing is written past
      * the ring it was enabled with either (QS entries: used ring
      * 0x200..0x246) -- RAM may end right after a guest's used ring. */
@@ -614,10 +629,10 @@ int main(void)
     wr(VIRTIO_MMIO_QUEUE_NOTIFY, 0);
     TEST_ASSERT(gate_wait(&waiting, 1));
     d0 = gate_get(&done);
-    TEST_ASSERT(pthread_create(&rel, NULL, release_later, NULL) == 0);
     wr(VIRTIO_MMIO_QUEUE_READY, 0);
-    TEST_ASSERT(gate_get(&held) == 0 && gate_get(&done) == d0 + 1);
-    pthread_join(rel, NULL);
+    TEST_ASSERT(gate_get(&held) && gate_get(&done) == d0 && rd(VIRTIO_MMIO_QUEUE_READY) == 0);
+    gate_hold(0);
+    TEST_ASSERT(poll(&(struct pollfd){ .fd = ev_fd, .events = POLLIN }, 1, 10000) == 1);
     pthread_mutex_lock(&gm);
     TEST_ASSERT(strcmp(order, "R") == 0);
     pthread_mutex_unlock(&gm);
@@ -644,7 +659,6 @@ int main(void)
     TEST_ASSERT(request(f, 2, &st) == 1 && st == VIRTIO_BLK_S_OK);
 
     close(fd);
-    unlink(path);
     printf("virtio_block %s (%d assertions)\n", tests_failed ? "FAIL" : "PASS", tests_run);
     return tests_failed != 0;
 }

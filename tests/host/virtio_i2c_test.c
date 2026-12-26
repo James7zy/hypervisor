@@ -2,8 +2,11 @@
 /* The port of ACRN's virtio-i2c backend driven through the virtio-mmio
  * registers like a guest driver. The adapter is a fake behind ioctl
  * (-Wl,--wrap=ioctl): every message that reaches it is recorded, so what
- * the allow-list and the chain checks let through is known exactly. */
+ * the allow-list and the chain checks let through is known exactly. The
+ * backend's worker sends them; its completion fd is served the way the
+ * DM's loop would serve it. */
 #include <errno.h>
+#include <poll.h>
 #include <stdarg.h>
 #include <string.h>
 #include <sys/ioctl.h>
@@ -50,22 +53,31 @@ int vm_irqfd(struct vmctx *ctx, struct hv_hsm_irqfd *a)
     return -ENOSYS;
 }
 
+/* The worker's completion source as dm_run sees it: its callback runs
+ * only while enabled, on the loop's (here the main) thread. */
+static int ev_fd = -1, ev_on;
+static void (*ev_cb)(void *);
+static void *ev_arg;
+
 int dm_add_fd(int fd, void (*cb)(void *), void *arg)
 {
-    (void)fd; (void)cb; (void)arg;
-    return -ENOSPC;
+    ev_fd = fd;
+    ev_cb = cb;
+    ev_arg = arg;
+    return 0;
 }
 
 void dm_enable_fd(int fd, int on)
 {
-    (void)fd; (void)on;
+    if (fd == ev_fd)
+        ev_on = on;
 }
 
 /* The fake adapter on fd ADAPTER: its functionality, an address a driver
  * owns (I2C_SLAVE says EBUSY), one that NAKs, and the last message. */
 #define ADAPTER 77
 static unsigned long funcs = I2C_FUNC_I2C;
-static int busy = -1, nak = -1, rdwr;
+static int busy = -1, nak = -1, rdwr, multi;
 static struct i2c_msg last;
 static uint8_t last_buf[16];
 
@@ -93,7 +105,7 @@ int __wrap_ioctl(int fd, unsigned long req, ...)
         return -1;
     }
     struct i2c_rdwr_ioctl_data *d = arg;
-    TEST_ASSERT(d->nmsgs == 1);
+    multi += d->nmsgs != 1;     /* the worker's thread: checked on main's */
     rdwr++;
     last = d->msgs[0];
     if (last.addr == nak) {
@@ -179,13 +191,20 @@ static void hdr(unsigned c, uint16_t addr, uint32_t flags, unsigned last)
     *AT(c, last) = 0xEE;
 }
 
-/* Notify; `n` used entries must come back, in order, for the heads given.
- * Returns the used length of entry k through len[k]. */
+/* Notify and serve the completion source, 10 s at most; `n` used entries
+ * must come back, in order, for the heads given. Returns the used length
+ * of entry k through len[k]. */
 static void notify(unsigned n, const uint16_t *head, uint32_t *len)
 {
     uint16_t used0 = USED->idx;
 
     wr(VIRTIO_MMIO_QUEUE_NOTIFY, 0);
+    for (int t = 0; t < 100 && USED->idx != (uint16_t)(used0 + n); t++) {
+        struct pollfd p = { .fd = ev_on ? ev_fd : -1, .events = POLLIN };
+
+        if (poll(&p, 1, 100) == 1)
+            ev_cb(ev_arg);
+    }
     TEST_ASSERT(USED->idx == (uint16_t)(used0 + n));
     for (unsigned k = 0; k < n; k++) {
         TEST_ASSERT(USED->ring[(used0 + k) % QS].id == head[k]);
@@ -388,6 +407,7 @@ int main(void)
     bring_up();
     TEST_ASSERT(!(rd(VIRTIO_MMIO_STATUS) & VIRTIO_CONFIG_S_NEEDS_RESET));
     TEST_ASSERT(one(A(0x50), RDF, 2) == 3 && rdwr == 10);
+    TEST_ASSERT(multi == 0);                    /* one message per I2C_RDWR */
 
     printf("virtio_i2c %s (%d assertions)\n", tests_failed ? "FAIL" : "PASS", tests_run);
     return tests_failed != 0;

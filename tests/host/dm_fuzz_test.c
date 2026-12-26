@@ -28,6 +28,7 @@
 #include <string.h>
 #include <unistd.h>
 #include <sys/ioctl.h>
+#include <sys/mman.h>
 #include <sys/socket.h>
 #include <linux/gpio.h>
 #include <linux/i2c.h>
@@ -352,17 +353,27 @@ static void run_src(int fd)
         }
 }
 
-/* blk's worker, made deterministic: every chain the loop queues (its
- * broadcast) is served (the worker's) before the generator goes on. */
+/* blk's and i2c's workers, made deterministic: every request or job the
+ * loop hands over (its broadcast) is done (the worker's completion write)
+ * before the generator goes on. */
 static volatile unsigned queued, served;
 int __real_pthread_cond_broadcast(pthread_cond_t *c);
 int __wrap_pthread_cond_broadcast(pthread_cond_t *c)
 {
     if (pthread_equal(pthread_self(), main_tid))
         queued++;
-    else
-        __atomic_add_fetch(&served, 1, __ATOMIC_RELEASE);
     return __real_pthread_cond_broadcast(c);
+}
+
+ssize_t __real_write(int fd, const void *b, size_t n);
+ssize_t __wrap_write(int fd, const void *b, size_t n);
+ssize_t __wrap_write(int fd, const void *b, size_t n)
+{
+    ssize_t r = __real_write(fd, b, n);
+
+    if (!pthread_equal(pthread_self(), main_tid))
+        __atomic_add_fetch(&served, 1, __ATOMIC_RELEASE);
+    return r;
 }
 
 static void worker_idle(void)
@@ -375,7 +386,7 @@ static void worker_idle(void)
  * whose reads fill the buffer, an evdev and a tap that take anything. */
 #define CHIP 900
 #define I2CBUS 901
-static int gp[2], inp[2], tap[2], blkevfd = -1;
+static int gp[2], inp[2], tap[2], blkevfd = -1, i2cevfd = -1;
 
 int __real_ioctl(int fd, unsigned long req, ...);
 int __wrap_ioctl(int fd, unsigned long req, ...)
@@ -829,6 +840,9 @@ static void host_step(int dev)
     case BLK:
         run_src(blkevfd);
         break;
+    case I2C:
+        run_src(i2cevfd);
+        break;
     case NET: {
         size_t n = 14 + rn(1500);
         memset(pkt, (int)rn(256), n);
@@ -954,6 +968,9 @@ static int probe(int dev)
         for (int i = 0; i < 8; i++) {   /* the fake bus fails one in 8 */
             uint16_t before = used(d, 0)->idx;
             good(dev, 0, s, 3);
+            /* a job from before the reset first: dropped, this one taken up */
+            for (int k = 0; k < 2 && used(d, 0)->idx == before; k++)
+                run_src(i2cevfd);
             if (used(d, 0)->idx == before + 1 && *last(d, 0, 1) == 0)
                 return 1;
         }
@@ -1001,12 +1018,11 @@ static void checkpoint(void)
 static void init(void)
 {
     static uint8_t gpio_allow[VIRTIO_GPIO_LINES], i2c_allow[VIRTIO_I2C_ADDRS];
-    char path[] = "/tmp/dmfuzz-disk-XXXXXX";
-    int disk = mkstemp(path), rndfd = open("/dev/zero", O_RDONLY);
+    char path[32];
+    int disk = memfd_create("dmfuzz-disk", MFD_CLOEXEC), rndfd = open("/dev/zero", O_RDONLY);
     struct virtio_where w = { .slot = -1 };
 
     TEST_ASSERT(disk >= 0 && rndfd >= 0 && ftruncate(disk, 128 * 512) == 0);
-    unlink(path);
     snprintf(path, sizeof(path), "/proc/self/fd/%d", disk);
     TEST_ASSERT(pipe2(gp, O_NONBLOCK) == 0);
     TEST_ASSERT(socketpair(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK, 0, inp) == 0);
@@ -1025,6 +1041,7 @@ static void init(void)
     TEST_ASSERT(virtio_gpio_init(NULL, &w, CHIP, gpio_allow) == 0);
     w.ipa = devs[I2C].ipa, w.irq = 44;
     TEST_ASSERT(virtio_i2c_init(NULL, &w, I2CBUS, i2c_allow) == 0);
+    i2cevfd = src[nsrc - 1].fd;
     w.ipa = devs[INPUT].ipa, w.irq = 45;
     TEST_ASSERT(virtio_input_init(NULL, &w, inp[0], "dmfuzz") == 0);
     w.ipa = devs[NET].ipa, w.irq = 46;
