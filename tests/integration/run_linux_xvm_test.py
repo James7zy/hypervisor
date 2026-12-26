@@ -2036,6 +2036,11 @@ def run(log):
         evdev5 = re.findall(r"^/dev/input/event\d+$", tsrc, re.M)
         assert len(evdev5) == 1, tsrc
         evdev5 = evdev5[0]
+        # The Service VM's console quiet from here on: VM2's port reset of
+        # a lent device resets it in the Service VM, whose usbcore logs
+        # each ("reset ... USB device"), a line that could split one of
+        # VM2's that a step compares.
+        q.command("echo 1 > /proc/sys/kernel/printk")
         q.command(f"/hyper-dm --vmid 2 --kernel /vm2/Image --ramdisk /vm2/initrd.cpio.gz --bootargs '{VM2_ARGS}' "
                   f"--vnet tap0,vhost --vsock 3 --vusb-tablet {evdev5} --vusb-pt /dev/bus/usb/001/002 "
                   "--cpu_affinity 2,3,2,3 "
@@ -2226,11 +2231,11 @@ def run(log):
                  "insmod /usb-common.ko && insmod /nls_base.ko && insmod /usbcore.ko && "
                  "insmod /xhci-hcd.ko && insmod /xhci-pci.ko && insmod /scsi_common.ko && "
                  "insmod /scsi_mod.ko && insmod /sd_mod.ko && insmod /usb-storage.ko")
-        sda6 = q.command(mods6 + " && for i in $(seq 30); do [ -b /dev/sda ] && break; sleep 1; done; "
-                         "d=$(dirname $(grep -l '^46f4$' /sys/bus/usb/devices/*/idVendor)); "
-                         "echo S: $(cat $d/idProduct $d/speed) $(basename $(readlink $d/$(basename $d):1.0/driver)) "
-                         "$(cat /sys/block/sda/size)", timeout=60)
-        sda6 = [l[3:] for l in sda6.splitlines() if l.startswith("S: ")]
+        sda6q = (mods6 + " && for i in $(seq 30); do [ -b /dev/sda ] && break; sleep 1; done; "
+                 "d=$(dirname $(grep -l '^46f4$' /sys/bus/usb/devices/*/idVendor)); "
+                 "echo S: $(cat $d/idProduct $d/speed) $(basename $(readlink $d/$(basename $d):1.0/driver)) "
+                 "$(cat /sys/block/sda/size)")
+        sda6 = [l[3:] for l in q.command(sda6q, timeout=60).splitlines() if l.startswith("S: ")]
         assert sda6 == ["0001 5000 usb-storage 8192"], \
             (sda6, q.command("dmesg | grep -iE 'usb|scsi|sd ' | tail -40", timeout=20))
         # The disk I/O runs in the background, 60 s at most, so that a
@@ -2256,12 +2261,8 @@ def run(log):
         # device_del in the outer QEMU; QEMU drops its drive with it and
         # nothing later needs it): the DM finds usbfs gone and detaches it
         # from its port, so VM2's hub driver sees the disconnect and sd lets
-        # go of /dev/sda; the DM stays up, VM2 answers. The Service VM's
-        # own disconnect message kept off the console VM2 answers on.
-        q.focus(0)
-        q.command("echo 1 > /proc/sys/kernel/printk")
+        # go of /dev/sda; the DM stays up, VM2 answers.
         Qmp(os.environ.get("LINUX_QMP", "build/test-linux/qmp.sock")).call("device_del", {"id": "usbstick"})
-        q.focus(2)
         gone6 = q.command("for i in $(seq 20); do dmesg | grep -q 'USB disconnect' && [ ! -b /dev/sda ] && break; "
                           "sleep 1; done; dmesg | grep 'USB disconnect'; [ -b /dev/sda ] && echo sda-held; true",
                           timeout=40)
@@ -2300,6 +2301,34 @@ def run(log):
         assert n6 and int(n6.group(1)) >= 2 and "sda-back" in replug6.split(), (replug6, disk_log(), dm6_tail())
         rd6b = disk_io("dd if=/dev/sda bs=64k skip=16 count=4 | md5sum")
         assert rd6b[0] == "rc=0" and new6 in rd6b, (rd6b, disk_log(), dm6_tail())
+        # VM2 reboots with a read loop on the disk in flight and its devices
+        # not shut down (sysrq b: no xhci_shutdown, the controller left
+        # running on its rings): the same DM resets VM2 and starts it again,
+        # and the new kernel enumerates the disk anew, reads both patterns
+        # back and logs no xHCI or USB error.
+        # (two loops: usb-storage takes one command at a time, the other keeps the next one queued)
+        rb6 = q.command("for j in 1 2; do (while :; do dd if=/dev/sda of=/dev/null bs=64k count=64; "
+                        "echo 3 > /proc/sys/vm/drop_caches; done > /dev/null 2>&1 &); done; sleep 1; "
+                        "[ -w /proc/sysrq-trigger ] && echo sysrq-ok; true")
+        assert "sysrq-ok" in rb6.split(), rb6
+        mark6, t6 = len(q.transcript), time.monotonic()
+        q.send("echo b > /proc/sysrq-trigger\n")
+        q.wait(r"^\[hv\] PSCI: VM2 SYSTEM_RESET - stopping all vCPUs\n", 30)
+        vm2_shell(q)
+        sda6r = [l[3:] for l in q.command(sda6q, timeout=60).splitlines() if l.startswith("S: ")]
+        assert sda6r == sda6, (sda6r, disk_log(), dm6_tail())
+        rd6r = disk_io("dd if=/dev/sda bs=64k count=4 | md5sum; dd if=/dev/sda bs=64k skip=16 count=4 | md5sum")
+        assert rd6r[0] == "rc=0" and hashlib.md5(USBDISK_SEQ[:256 * 1024]).hexdigest() in rd6r and \
+            new6 in rd6r, (rd6r, disk_log(), dm6_tail())
+        took6 = time.monotonic() - t6
+        err6 = q.command("dmesg | grep -iE 'xhci|usb|scsi|sd ' | "
+                         "grep -iE 'error|fail|halt|died|timeout|reset|warn|bug|unexpected'; true", timeout=20)
+        assert not [l for l in err6.splitlines() if l.strip()], (err6, disk_log())
+        # the hypervisor's side: the reset, VM2's reload, its second vCPU, nothing else
+        hv6 = [l for l in q.transcript[mark6:].splitlines() if l.startswith("[hv]")]
+        assert len(hv6) == 4 and hv6[0] == "[hv] PSCI: VM2 SYSTEM_RESET - stopping all vCPUs" and \
+            hv6[1].startswith("[hv] Linux guest: VMID=") and \
+            hv6[2].startswith("[hv] PSCI: CPU_ON vCPU1 -> ON_PENDING ") and hv6[3] == "[hv] console: VM2", hv6
         q.send("poweroff -f\n")
         q.wait(r"^\[hv\] PSCI: VM2 SYSTEM_OFF - stopping all vCPUs\n", 30)
         q.focus(0)
@@ -2309,6 +2338,16 @@ def run(log):
         us6 = [re.fullmatch(r"dm: vm2 usb commands (\d+) events (\d+) interrupts (\d+)", l) for l in dm6]
         us6 = [tuple(map(int, m.groups())) for m in us6 if m]
         assert len(us6) == 1 and all(n > 0 for n in us6[0]), dm6
+        # one DM for both boots: created once, reset once, started twice the
+        # same, and nothing in its log beyond what this VM2 explains
+        started6 = [l for l in dm6 if l.startswith("dm: vm2 started, kernel ")]
+        assert len([l for l in dm6 if l.startswith("dm: vm2 created, ")]) == 1 and \
+            dm6.count("dm: vm2 reset by the guest") == 1 and len(started6) == 2 and \
+            len(set(started6)) == 1, dm6
+        known6 = re.compile(r"rc=0|dm: vm2: RAM in 2 MB pages|dm: vm2 (affinity 3,2|created, .*|started, kernel .*|"
+                            r"usb xhci at 00:01\.0|usb \S+ on port 3|reset by the guest|powered off|"
+                            r"usb commands .*|stopped, io_req .*|destroyed)|dm: usb-pt \S+ (gone|back on \S+)")
+        assert not [l for l in dm6 if l.strip() and not known6.fullmatch(l)], ("unexpected DM lines", dm6)
         # the DM logged the unplug, then the return on the same port
         assert re.search(rf"^dm: usb-pt {re.escape(port6)} gone$.*^dm: usb-pt {re.escape(port6)} back on " +
                          re.escape(node6.rsplit("/", 1)[0]) + r"/\d{3}$",
@@ -2325,7 +2364,9 @@ def run(log):
               f"file (DM: {us6[0][0]} commands, {us6[0][1]} events, {us6[0][2]} interrupts); unplugged "
               f"from the Service VM (QMP device_del): VM2 saw the USB disconnect, the DM stayed up; "
               f"plugged in again on the same port (QMP blockdev-add, device_add): lent again, VM2 "
-              f"enumerated it anew and read its 256 KiB back from /dev/sda; powered off",
+              f"enumerated it anew and read its 256 KiB back from /dev/sda; rebooted (sysrq b) with a read "
+              f"loop on it in flight: the same DM reset VM2, which enumerated the disk anew and read both "
+              f"patterns back in {took6:.1f} s, no xHCI or USB error; powered off",
               flush=True)
         # The DM started on that port path while the port is empty (the
         # disk unplugged again; its node usbdisk2 stays, unused): VM2's

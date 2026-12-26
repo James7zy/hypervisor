@@ -15,7 +15,9 @@
  * gives a device back when the DM dies; TDs of chained Normal TRBs; a
  * device that leaves its port and comes back; and a lent device's
  * control requests as usbfs URBs, out while the guest runs on, with
- * usbfs's own synchronous calls one per pass of the DM's loop. */
+ * usbfs's own synchronous calls one per pass of the DM's loop; and the
+ * guest's port resets, which reach a lent device as usbfs's reset and
+ * put the tablet back in its default state. */
 #include <errno.h>
 #include <fcntl.h>
 #include <stdarg.h>
@@ -1320,8 +1322,12 @@ static int pt_fly_fd[4], pt_done_fd[4], pt_fd_at = -1;
  * (proc_do_submiturb) or must not get (usbcore keeps state for them).
  * pt_sync_log: SETINTERFACE (interface << 8 | altsetting) and CLEAR_HALT
  * (0x10000 | endpoint), in order. pt_discard_n: bytes a URB discarded
- * had moved, which usbfs hands over with its -ENOENT. */
-static int pt_nsync, pt_bad_urb, pt_nsync_log, pt_discard_n;
+ * had moved, which usbfs hands over with its -ENOENT. pt_discard_late:
+ * a discarded URB stays in flight (pt_unlinked) through the next reap of
+ * its file and lands at the one after -- usbfs completes it once its
+ * endpoint stops, a while after the call. */
+static int pt_nsync, pt_bad_urb, pt_nsync_log, pt_discard_n, pt_discard_late, pt_nunlinked, pt_unlink_ripe;
+static struct usbdevfs_urb *pt_unlinked[4];
 static unsigned pt_sync_log[16];
 /* the calls on an interface, in order: USBDEVFS_IOCTL as the call it carries */
 struct pt_call {
@@ -1346,8 +1352,11 @@ static int pt_nlog, pt_connect_err, pt_connect_busy = -1;  /* the interface whos
  * op_reset_device), which DISCONNECT_CLAIM takes from it and
  * CLAIMINTERFACE does not (EBUSY). pt_fly_at_reset, pt_submit_at_reset:
  * URBs in flight, and submitted so far, at the last reset. Logged in
- * pt_sync_log as 0x20000: one of usbfs's synchronous calls. */
+ * pt_sync_log as 0x20000: one of usbfs's synchronous calls.
+ * pt_reset_die: the DM is killed (SIGKILL) as it asks for the reset;
+ * pt_reset_err: the reset fails with that errno, the device as it was. */
 static int pt_nreset, pt_reset_gone, pt_late_bind, pt_host_probe, pt_fly_at_reset, pt_submit_at_reset;
+static int pt_reset_die, pt_reset_err;
 static unsigned pt_host_drv, pt_host_bound;
 
 static int is_pt(int fd)
@@ -1542,12 +1551,18 @@ static int pt_ioctl(unsigned long req, void *p)
         return 0;
     }
     if (req == USBDEVFS_RESET) {
+        if (pt_reset_die)
+            raise(SIGKILL);
         pt_nreset++;
         pt_fly_at_reset = pt_nfly;
         pt_submit_at_reset = pt_nsubmit;
         if (pt_nsync_log < 16)
             pt_sync_log[pt_nsync_log] = 0x20000;
         pt_nsync_log++;
+        if (pt_reset_err) {
+            errno = pt_reset_err;
+            return -1;
+        }
         for (int i = pt_nfly - 1; i >= 0; i--) {
             pt_flying[i]->actual_length = 0;
             pt_flying[i]->status = pt_flying[i]->type == USBDEVFS_URB_TYPE_CONTROL ? -ESHUTDOWN : -ENOENT;
@@ -1607,6 +1622,11 @@ static int pt_ioctl(unsigned long req, void *p)
                 struct usbdevfs_urb *u = p;
                 int at = u->type == USBDEVFS_URB_TYPE_CONTROL ? 8 : 0;
 
+                if (pt_discard_late) {
+                    if (pt_nunlinked < 4)
+                        pt_unlinked[pt_nunlinked++] = u;
+                    return 0;
+                }
                 /* what the device moved before the kill: still handed over */
                 memset((uint8_t *)u->buffer + at, 0xd5, (size_t)pt_discard_n);
                 u->actual_length = pt_discard_n;
@@ -1618,6 +1638,17 @@ static int pt_ioctl(unsigned long req, void *p)
         return -1;
     }
     if (req == USBDEVFS_REAPURBNDELAY) {
+        /* the URBs discarded late land at the second reap, those a
+         * release or reset did not kill first */
+        pt_unlink_ripe = pt_nunlinked > 0 && !pt_unlink_ripe;
+        for (; pt_nunlinked > 0 && !pt_unlink_ripe; pt_nunlinked--)
+            for (int i = 0; i < pt_nfly; i++)
+                if (pt_flying[i] == pt_unlinked[pt_nunlinked - 1] && pt_fly_fd[i] == pt_fd_at) {
+                    pt_flying[i]->actual_length = 0;
+                    pt_flying[i]->status = -ENOENT;
+                    pt_land(i);
+                    break;
+                }
         for (int i = 0; i < pt_ndone; i++)
             if (pt_done_fd[i] == pt_fd_at) {
                 *(void **)p = pt_done[i];
@@ -3172,6 +3203,19 @@ static void kp_orphan(void)
     _exit(0);
 }
 
+/* killed in a port reset: its interfaces released, not yet taken back */
+static void kp_reset(void)
+{
+    struct usb_dev *w = usb_pt_new(kp_file);
+
+    if (w == NULL)
+        _exit(3);
+    pt_reset_die = 1;
+    for (int k = 0; k < 4 && w->ops->reset(w) == -EAGAIN; k++)
+        loop_pass();
+    _exit(4);
+}
+
 /* fork fails: lent all the same, one line on stderr. The exit code a
  * bit per failure: 1 not lent, 2 not one fork tried, 4 not one line. */
 static void kp_nofork(void)
@@ -3206,8 +3250,9 @@ static void kp_nofork(void)
  * not given. Once the DM gave everything back itself (its exit) the
  * keeper exits doing nothing; a device the DM gave back, or lost
  * (unplugged), the keeper no longer holds, and one back on a new node
- * it holds by that node. A keeper killed first costs the DM nothing; a
- * fork that fails, one line on stderr, the lend goes on. */
+ * it holds by that node, as one killed in a port reset, its interfaces
+ * released. A keeper killed first costs the DM nothing; a fork that
+ * fails, one line on stderr, the lend goes on. */
 static void pt_keeper(void)
 {
     static const struct pt_call both[] = { { USBDEVFS_CONNECT, 0 }, { USBDEVFS_CONNECT, 1 } };
@@ -3262,6 +3307,10 @@ static void pt_keeper(void)
     kp_run(kp_orphan, &o);
     TEST_ASSERT(exited(o.dm, 0) && o.back == 4);
     TEST_ASSERT(o.forks == 1);
+    /* killed between a port reset's release and its claim: given back */
+    kp_run(kp_reset, &o);
+    TEST_ASSERT(killed(o.dm) && !o.left && o.forks == 1 && o.back == 2);
+    TEST_ASSERT(kp_calls(&o, both, 2, pt_ino) && o.early == 0);
     /* fork fails */
     kp_run(kp_nofork, &o);
     TEST_ASSERT(WIFEXITED(o.dm) && (WEXITSTATUS(o.dm) & ~7) == 0);
@@ -4698,6 +4747,561 @@ out:
     unlink(pb);
 }
 
+/* Where in the call log since pt_nlog was 0: the first USBDEVFS_RESET
+ * (-1: none); the interfaces released before it, and taken with
+ * DISCONNECT_CLAIM or given back (USBDEVFS_CONNECT) after it, as bits. */
+struct reset_log {
+    int at, released, claimed, connected;
+};
+
+static struct reset_log reset_log(void)
+{
+    struct reset_log r = { -1, 0, 0, 0 };
+
+    for (int k = 0; k < pt_nlog && k < PT_LOG; k++) {
+        unsigned long req = pt_log[k].req;
+        int bit = pt_log[k].ifno >= 0 ? 1 << pt_log[k].ifno : 0;
+
+        if (req == USBDEVFS_RESET && r.at < 0)
+            r.at = k;
+        else if (req == USBDEVFS_RELEASEINTERFACE && r.at < 0)
+            r.released |= bit;
+        else if (req == USBDEVFS_DISCONNECT_CLAIM && r.at >= 0)
+            r.claimed |= bit;
+        else if (req == USBDEVFS_CONNECT && r.at >= 0)
+            r.connected |= bit;
+    }
+    return r;
+}
+
+/* The lent device on port 4 (slot 1, just set up), its port's change bits
+ * cleared, and this pass's synchronous usbfs call spent on a CLEAR_HALT
+ * the guest rang (its TD's events drained): a port reset now waits for
+ * the next pass. 0 if the call was not made (the case stops). */
+static int spend_pass(void)
+{
+    struct trb e;
+    int ok;
+
+    wr32(0x450, 0x200 | 0x20000 | 0x200000);
+    loop_pass();
+    (void)ctl_nodata(0x02, 1, 0, 0x81);
+    pt_nsync_log = 0;
+    wr32(0x2004, 1);
+    ok = pt_nsync_log == 1 && pt_sync_log[0] == 0x10081;
+    TEST_ASSERT(ok && "a CLEAR_HALT made on its doorbell");
+    while (next_event(&e))
+        TEST_ASSERT(type_of(&e) == 32);
+    return ok;
+}
+
+/* The guest resets the lent device's port (PORTSC.PR: Linux's
+ * hub_port_reset, at every enumeration -- after a reboot too -- and in
+ * usb_reset_device) while a transfer is out on each of its endpoints:
+ * the reset reaches the device as usbfs's USBDEVFS_RESET -- what a
+ * device left inside a bulk-only transfer by a guest that rebooted needs.
+ * Before it, every URB of the device is dropped and reaped (none in
+ * flight at the reset, none ends a guest TD) and its interfaces released, so that
+ * usbcore rebinds none to the Service VM's own driver (as libusb's
+ * op_reset_device); after it they are taken again with
+ * DISCONNECT_CLAIM, which wins over a driver that bound meanwhile. It is
+ * one of usbfs's synchronous calls, at most one a pass with SET_INTERFACE
+ * and CLEAR_HALT: until it is made the port reads PR set, PED and PRC
+ * clear, and no event comes, however often the guest polls or writes PR;
+ * then PR clear, enabled, U0, PRC, one Port Status Change. No URB goes out
+ * afterwards for a TD rung before it. A controller reset (HCRST, as the
+ * VM's reset) while it waits leaves the port as reset leaves it, with no
+ * event; a halted controller gets its PRC but no event. The device's
+ * interface usbfs will not hand back after it: what was taken goes back
+ * to the Service VM and the device leaves the guest's port. */
+static void pt_port_reset(struct pci_vdev *d)
+{
+    char path[32];
+    struct usb_dev *u;
+    struct reset_log r;
+    struct trb e;
+    int n0, k, psc, calls, ok;
+
+    pt_gone = pt_gone2 = 0;
+    pt_nfly = pt_ndone = 0;
+    pt_claim_err = 0;
+    pt_bad_urb = 0;
+    pt_file(path);
+    pt_claimed = pt_nclaim = 0;
+    u = usb_pt_new(path);
+    TEST_ASSERT(u != NULL && xhci_attach(d, 4, u) == 0 && pt_claimed == 3);
+    if (u == NULL)
+        goto out;
+    pt_slot();
+    wr32(0x450, 0x200 | 0x20000 | 0x200000);    /* CSC and PRC cleared, as Linux does */
+    /* out: interrupt IN, bulk OUT and a control request */
+    intr_in(EP1R);
+    *trb(EP2R) = (struct trb){ .p = BUF, .s = 16, .c = 1 << 10 | 1 << 5 | 1 };
+    wr32(0x2004, 4);
+    (void)control(0x80, 6, 0x100, 0, 18);
+    TEST_ASSERT(pt_nfly == 3 && !next_event(&e));
+    pt_host_drv = 1;                            /* interface 0 has a Service VM driver (usbhid) */
+    pt_late_bind = 1;
+    pt_host_probe = 0;
+    pt_host_bound = 0;
+    pt_discard_late = 1;                        /* the drops land only once reaped */
+    loop_pass();                                /* a pass of its own */
+    n0 = pt_nreset;
+    pt_nlog = 0;
+    wr32(0x450, 0x200 | 0x10);
+    for (k = 0, ok = 1; k < 4 && pt_nreset == n0 && ok; k++) {
+        ok = (rd32(0x450) & 0x200013) == 0x11 && !next_event(&e);
+        TEST_ASSERT(ok && "PR set, PED and PRC clear, no event, until the device's reset is made");
+        loop_pass();
+    }
+    TEST_ASSERT(pt_nreset == n0 + 1 && "the port reset reaches the device");
+    TEST_ASSERT(pt_fly_at_reset == 0 && "no URB in flight at the device's reset");
+    for (k = 0; k < 3; k++)
+        loop_pass();                            /* what was dropped, reaped */
+    TEST_ASSERT(pt_nreset == n0 + 1 && pt_nfly == 0 && pt_ndone == 0 && pt_nsubmit == pt_submit_at_reset &&
+                pt_bad_urb == 0);
+    /* PR clear, PED, U0, CCS, PRC; one Port Status Change; no TD done */
+    TEST_ASSERT((rd32(0x450) & (0x200013 | 0x1e0)) == 0x200003);
+    for (psc = 0; next_event(&e);)
+        if (type_of(&e) == 34 && e.p >> 24 == 4)
+            psc++;
+        else
+            TEST_ASSERT(!(type_of(&e) == 32 && (e.s >> 24 == 1 || e.s >> 24 == 13)));
+    TEST_ASSERT(psc == 1);
+    r = reset_log();
+    TEST_ASSERT(r.at >= 0 && r.released == 3 && r.claimed == 3 && pt_nlog <= PT_LOG);
+    TEST_ASSERT(pt_claimed == 3 && pt_host_probe == 0 && pt_host_bound == 0);
+    pt_host_drv = 0;
+    pt_late_bind = 0;
+    pt_discard_late = 0;
+    /* then Linux's Reset Device and Address Device: the device answers */
+    wr32(0x450, 0x200 | 0x200000);
+    TEST_ASSERT(run_cmd(17, 1U << 24, 0, NULL) == 1);
+    loop_pass();
+    while (next_event(&e))
+        ;
+    e0i = 0;
+    address_ctx(3, 4);
+    TEST_ASSERT(run_cmd(11, 1U << 24, ICTX, NULL) == 1);
+    pt_ctrl_ret = 18;
+    get_desc(0x80, 0x100, 18, 18);
+    TEST_ASSERT(pt_ctrl.wValue == 0x100);
+
+    /* the pass's call spent: PR waits, polled and written again; one
+     * reset on a later pass, never two calls in one */
+    if (!spend_pass())
+        goto out;
+    n0 = pt_nreset;
+    wr32(0x450, 0x200 | 0x10);
+    for (k = 0; k < 8; k++)
+        (void)rd32(0x450);
+    wr32(0x450, 0x200 | 0x10);
+    TEST_ASSERT(pt_nsync_log == 1 && pt_nreset == n0 && (rd32(0x450) & 0x200013) == 0x11 && !next_event(&e));
+    for (k = 0, psc = 0; k < 4; k++) {
+        calls = pt_nsync_log;
+        loop_pass();
+        TEST_ASSERT(pt_nsync_log - calls <= 1);
+        while (next_event(&e))
+            psc += type_of(&e) == 34 && e.p >> 24 == 4;
+    }
+    TEST_ASSERT(pt_nreset == n0 + 1 && psc == 1 && pt_nsync_log == 2 && pt_sync_log[1] == 0x20000 &&
+                pt_claimed == 3 && (rd32(0x450) & 0x200013) == 0x200003);
+
+    /* HCRST while it waits: the port as a controller reset leaves it (CCS,
+     * no PR, PED or PRC), no event, the device's interfaces still taken */
+    pt_slot();
+    if (!spend_pass())
+        goto out;
+    n0 = pt_nreset;
+    wr32(0x450, 0x200 | 0x10);
+    restart();
+    for (k = 0; k < 4; k++)
+        loop_pass();
+    TEST_ASSERT(pt_nreset - n0 <= 1 && !next_event(&e) && (rd32(0x450) & 0x200013) == 0x1 && pt_claimed == 3);
+
+    /* halted (R/S clear) while it waits: done, PRC set, but no event */
+    pt_slot();
+    if (!spend_pass())
+        goto out;
+    n0 = pt_nreset;
+    wr32(0x450, 0x200 | 0x10);
+    wr32(0x20, 4);
+    for (k = 0; k < 4; k++)
+        loop_pass();
+    TEST_ASSERT(pt_nreset == n0 + 1 && !next_event(&e) && (rd32(0x450) & 0x200013) == 0x200003);
+
+    /* a transfer usbfs completes while the reset waits ends no TD: its
+     * data never reaches the guest, no URB follows it */
+    pt_slot();
+    intr_in(EP1R);
+    if (!spend_pass())
+        goto out;
+    wr32(0x450, 0x200 | 0x10);
+    pt_complete(0x81, "abcdefgh", 8, 0);
+    calls = pt_nsubmit;
+    for (k = 0, psc = 0; k < 4; k++) {
+        loop_pass();
+        while (next_event(&e))
+            psc += type_of(&e) == 32;
+    }
+    TEST_ASSERT(psc == 0 && pt_nsubmit == calls && *g8(BUF) == 0xee && (rd32(0x450) & 0x200013) == 0x200003);
+
+    /* usbfs refuses interface 1 back after the reset: both go back to
+     * the Service VM, the device leaves the guest's port */
+    pt_slot();
+    wr32(0x450, 0x200 | 0x20000 | 0x200000);
+    loop_pass();
+    n0 = pt_nreset;
+    pt_nlog = 0;
+    pt_claim_err = 2;
+    wr32(0x450, 0x200 | 0x10);
+    for (k = 0; k < 4; k++)
+        loop_pass();
+    pt_claim_err = 0;
+    r = reset_log();
+    ok = pt_nreset == n0 + 1 && (rd32(0x450) & 0x220013) == 0x20000;
+    TEST_ASSERT(ok && "a device usbfs takes back only in part leaves the port");
+    TEST_ASSERT(r.connected == 3 && (pt_claimed & 1) == 0);
+out:
+    unlink(path);
+}
+
+/* stderr into a file of its own until err_end, which gives its lines */
+static int err_saved = -1;
+static FILE *err_file;
+
+static void err_begin(void)
+{
+    fflush(stderr);
+    err_file = tmpfile();
+    err_saved = dup(2);
+    TEST_ASSERT(err_file != NULL && err_saved >= 0 && dup2(fileno(err_file), 2) == 2);
+}
+
+static int err_end(char *buf, size_t len)
+{
+    size_t n = 0;
+    int lines = 0;
+
+    fflush(stderr);
+    if (err_saved >= 0 && dup2(err_saved, 2) == 2)
+        close(err_saved);
+    err_saved = -1;
+    if (err_file != NULL) {
+        rewind(err_file);
+        n = fread(buf, 1, len - 1, err_file);
+        fclose(err_file);
+        err_file = NULL;
+    }
+    buf[n] = '\0';
+    for (size_t k = 0; k < n; k++)
+        lines += buf[k] == '\n';
+    return lines;
+}
+
+/* The device's reset fails, but not with ENODEV (usbcore refused it):
+ * its interfaces are taken back all the same, the port's reset is done
+ * (enabled, PRC, one event), and stderr has one line. */
+static void pt_reset_fails(struct pci_vdev *d)
+{
+    char path[32], err[256];
+    struct usb_dev *u;
+    struct reset_log r;
+    struct trb e;
+    int n0, k, psc = 0, lines;
+
+    pt_gone = pt_gone2 = 0;
+    pt_nfly = pt_ndone = 0;
+    pt_claim_err = 0;
+    pt_file(path);
+    pt_claimed = 0;
+    u = usb_pt_new(path);
+    TEST_ASSERT(u != NULL && xhci_attach(d, 4, u) == 0);
+    if (u == NULL)
+        goto out;
+    restart();
+    wr32(0x450, 0x200 | 0x20000);
+    loop_pass();
+    n0 = pt_nreset;
+    pt_nlog = 0;
+    pt_reset_err = EINVAL;
+    err_begin();
+    wr32(0x450, 0x200 | 0x10);
+    for (k = 0; k < 4; k++) {
+        loop_pass();
+        while (next_event(&e))
+            psc += type_of(&e) == 34 && e.p >> 24 == 4;
+    }
+    lines = err_end(err, sizeof(err));
+    pt_reset_err = 0;
+    r = reset_log();
+    TEST_ASSERT(pt_nreset == n0 + 1 && r.released == 3 && r.claimed == 3 && pt_claimed == 3 && r.connected == 0);
+    TEST_ASSERT(psc == 1 && (rd32(0x450) & 0x220013) == 0x200003);
+    TEST_ASSERT(lines == 1 && strstr(err, " reset: ") != NULL);
+out:
+    unlink(path);
+}
+
+/* A device of three interfaces whose middle one usbfs will not hand back
+ * after the reset (another claimant has it): interface 0, taken back,
+ * is released again; then all three are connected to their Service VM
+ * drivers -- interface 1 left to its holder (CONNECT: EBUSY), interface
+ * 2, released at the reset, not left without a driver -- and the device
+ * leaves the guest's port. */
+static void pt_reset_refused(struct pci_vdev *d)
+{
+    static const uint8_t desc3[] = {
+        18, 1, 0x00, 0x02, 0, 0, 0, 64, 0x27, 0x06, 0x01, 0x00, 0, 0, 1, 2, 0, 1,
+        9, 2, 36, 0, 3, 1, 0, 0xa0, 50,
+        9, 4, 0, 0, 0, 0xff, 0, 0, 0,
+        9, 4, 1, 0, 0, 0xff, 0, 0, 0,
+        9, 4, 2, 0, 0, 0xff, 0, 0, 0,
+    };
+    char path[32], err[256];
+    struct usb_dev *u;
+    struct reset_log r;
+    int n0, k, fd, rel_after = 0;
+
+    pt_gone = pt_gone2 = 0;
+    pt_nfly = pt_ndone = 0;
+    pt_claim_err = 0;
+    pt_file(path);
+    fd = open(path, O_WRONLY | O_TRUNC);
+    TEST_ASSERT(fd >= 0 && write(fd, desc3, sizeof(desc3)) == (ssize_t)sizeof(desc3) && close(fd) == 0);
+    pt_claimed = 0;
+    u = usb_pt_new(path);
+    TEST_ASSERT(u != NULL && xhci_attach(d, 4, u) == 0 && pt_claimed == 7);
+    if (u == NULL)
+        goto out;
+    restart();
+    wr32(0x450, 0x200 | 0x20000);
+    loop_pass();
+    n0 = pt_nreset;
+    pt_nlog = 0;
+    pt_claim_err = 2;
+    pt_connect_busy = 1;
+    err_begin();
+    wr32(0x450, 0x200 | 0x10);
+    for (k = 0; k < 4; k++)
+        loop_pass();
+    (void)err_end(err, sizeof(err));
+    pt_claim_err = 0;
+    pt_connect_busy = -1;
+    r = reset_log();
+    for (k = r.at + 1; r.at >= 0 && k < pt_nlog && k < PT_LOG; k++)
+        if (pt_log[k].req == USBDEVFS_RELEASEINTERFACE)
+            rel_after |= 1 << pt_log[k].ifno;
+    TEST_ASSERT(pt_nreset == n0 + 1 && r.released == 7 && r.claimed == 3 && rel_after == 1);
+    TEST_ASSERT(r.connected == 7 && (pt_claimed & 5) == 0 && (rd32(0x450) & 0x220013) == 0x20000);
+    TEST_ASSERT(strstr(err, "interface 1 not taken back") != NULL);
+out:
+    unlink(path);
+}
+
+/* The reset finds the device's descriptors changed (usbcore re-enumerates
+ * it: ENODEV): gone, as an unplug -- off the guest's port, no claim made
+ * on the old file, the uevents heard for its return. */
+static void pt_reset_gone_case(struct pci_vdev *d)
+{
+    char path[32];
+    struct usb_dev *u;
+    struct reset_log r;
+    struct trb e;
+    int n0, k, psc = 0;
+
+    pt_gone = pt_gone2 = 0;
+    pt_nfly = pt_ndone = 0;
+    pt_file(path);
+    u = usb_pt_new(path);
+    TEST_ASSERT(u != NULL && xhci_attach(d, 4, u) == 0);
+    if (u == NULL)
+        goto out;
+    pt_slot();
+    wr32(0x450, 0x200 | 0x20000 | 0x200000);
+    loop_pass();
+    n0 = pt_nreset;
+    pt_nlog = 0;
+    pt_reset_gone = 1;
+    wr32(0x450, 0x200 | 0x10);
+    for (k = 0; k < 4; k++) {
+        loop_pass();
+        while (next_event(&e))
+            psc += type_of(&e) == 34 && e.p >> 24 == 4;
+    }
+    pt_reset_gone = 0;
+    r = reset_log();
+    TEST_ASSERT(pt_nreset == n0 + 1 && r.claimed == 0 && psc == 1 && (rd32(0x450) & 0x220013) == 0x20000 &&
+                nl_on == 1);
+out:
+    pt_gone = 0;
+    unlink(path);
+}
+
+/* The DM exits (usb_pt_release_all) while a port reset waits: each
+ * interface goes back to the Service VM once, and no reset or claim
+ * follows. In a child: the exit gives back every device lent so far. */
+static void pt_reset_exit(void)
+{
+    struct pci_vdev *d;
+    char path[32];
+    struct usb_dev *u;
+    int k, status, connects = 0, after = 0, first = -1;
+    pid_t pid = fork();
+
+    TEST_ASSERT(pid >= 0);
+    if (pid != 0) {
+        TEST_ASSERT(pid > 0 && waitpid(pid, &status, 0) == pid && WIFEXITED(status) &&
+                    WEXITSTATUS(status) == 0 && "the DM's exit while a port reset waits");
+        return;
+    }
+    tests_failed = 0;
+    init_pci(&ctx, GUEST_PCI_MMIO, GUEST_PCI_MMIO_END);
+    TEST_ASSERT(pci_emul_add(&ctx, 13, &pci_ops_xhci, NULL, &d) == 0);
+    bar0 = d->bar[0].addr;
+    pt_gone = pt_gone2 = 0;
+    pt_nfly = pt_ndone = 0;
+    pt_file(path);
+    u = usb_pt_new(path);
+    TEST_ASSERT(u != NULL && xhci_attach(d, 4, u) == 0);
+    if (u != NULL) {
+        pt_slot();
+        if (spend_pass()) {
+            wr32(0x450, 0x200 | 0x10);
+            pt_nlog = 0;
+            usb_pt_release_all();
+            for (k = 0; k < 4; k++)
+                loop_pass();
+            for (k = 0; k < pt_nlog && k < PT_LOG; k++) {
+                if (pt_log_ino[k] != pt_ino)
+                    continue;
+                if (pt_log[k].req == USBDEVFS_CONNECT) {
+                    connects++;
+                    first = first < 0 ? k : first;
+                } else if (first >= 0 && (pt_log[k].req == USBDEVFS_RESET ||
+                                          pt_log[k].req == USBDEVFS_DISCONNECT_CLAIM ||
+                                          pt_log[k].req == USBDEVFS_CLAIMINTERFACE)) {
+                    after++;
+                }
+            }
+            TEST_ASSERT(connects == 2 && after == 0);
+        }
+    }
+    unlink(path);
+    fflush(stdout);                             /* _exit flushes nothing */
+    _exit(tests_failed != 0);
+}
+
+/* The guest resets two lent devices' ports in one pass (ports 3 and 4):
+ * the first device is reset then, the other on the next pass, each once
+ * and on its own file; each port's Port Status Change comes once its
+ * device's reset is made. */
+static void pt_reset_two(struct pci_vdev *d)
+{
+    char pa[32], pb[32];
+    struct usb_dev *a, *b;
+    struct trb e;
+    ino_t ia, ib;
+    int psc3 = 0, psc4 = 0, ra = 0, rb = 0, k, calls;
+
+    pt_gone = pt_gone2 = 0;
+    pt_nfly = pt_ndone = 0;
+    pt_file(pb);
+    ib = pt_ino;
+    pt_file(pa);
+    ia = pt_ino;
+    pt_ino2 = ib;
+    a = usb_pt_new(pa);
+    b = usb_pt_new(pb);
+    TEST_ASSERT(a != NULL && b != NULL && xhci_attach(d, 3, a) == 0 && xhci_attach(d, 4, b) == 0);
+    if (a == NULL || b == NULL)
+        goto out;
+    restart();
+    loop_pass();                                /* a pass of their own */
+    pt_nlog = 0;
+    pt_nsync_log = 0;
+    wr32(0x440, 0x200 | 0x10);
+    wr32(0x450, 0x200 | 0x10);
+    TEST_ASSERT(pt_nsync_log == 1 && "one device's reset this pass");
+    for (k = 0; k < 4; k++) {
+        calls = pt_nsync_log;
+        loop_pass();
+        TEST_ASSERT(pt_nsync_log - calls <= 1);
+        while (next_event(&e)) {
+            psc3 += type_of(&e) == 34 && e.p >> 24 == 3;
+            psc4 += type_of(&e) == 34 && e.p >> 24 == 4;
+        }
+    }
+    for (k = 0; k < pt_nlog && k < PT_LOG; k++)
+        if (pt_log[k].req == USBDEVFS_RESET) {
+            ra += pt_log_ino[k] == ia;
+            rb += pt_log_ino[k] == ib;
+        }
+    TEST_ASSERT(ra == 1 && rb == 1 && pt_nsync_log == 2 && psc3 == 1 && psc4 == 1);
+    TEST_ASSERT((rd32(0x440) & 0x200013) == 0x200003 && (rd32(0x450) & 0x200013) == 0x200003);
+out:
+    pt_ino2 = 0;
+    unlink(pa);
+    unlink(pb);
+}
+
+/* Unplugged while its port reset waits: no reset made; the device off
+ * its port (no PR, no connection, CSC), one Port Status Change. */
+static void pt_reset_unplug(struct pci_vdev *d)
+{
+    char path[32];
+    struct usb_dev *u;
+    struct trb e;
+    int n0, k, psc = 0;
+
+    pt_gone = pt_gone2 = 0;
+    pt_nfly = pt_ndone = 0;
+    pt_file(path);
+    u = usb_pt_new(path);
+    TEST_ASSERT(u != NULL && xhci_attach(d, 4, u) == 0);
+    if (u == NULL)
+        goto out;
+    pt_slot();
+    if (!spend_pass())
+        goto out;
+    n0 = pt_nreset;
+    wr32(0x450, 0x200 | 0x10);
+    pt_gone = 1;
+    for (k = 0; k < 4; k++) {
+        loop_pass();
+        while (next_event(&e))
+            psc += type_of(&e) == 34 && e.p >> 24 == 4;
+    }
+    TEST_ASSERT(pt_nreset == n0 && psc == 1 && (rd32(0x450) & 0x220013) == 0x20000);
+out:
+    pt_gone = 0;
+    unlink(path);
+}
+
+/* The tablet's port reset: the device back in its default state --
+ * unconfigured, report protocol, its idle rate as it started. */
+static void tab_port_reset(struct pci_vdev *d)
+{
+    static const uint8_t set_cfg[8] = { 0x00, 9, 1 }, set_boot[8] = { 0x21, 0x0b },
+        set_idle[8] = { 0x21, 0x0a, 0, 0x7d }, get_cfg[8] = { 0x80, 8, 0, 0, 0, 0, 1 },
+        get_proto[8] = { 0xa1, 3, 0, 0, 0, 0, 1 }, get_idle[8] = { 0xa1, 2, 0, 0, 0, 0, 1 };
+    struct usb_dev *t = usb_tablet_new(-1);
+    uint8_t idle0 = 0xff, cfg = 0xff, proto = 0xff, idle = 0xff;
+    struct trb e;
+
+    TEST_ASSERT(t != NULL && xhci_attach(d, 1, t) == 0);
+    if (t == NULL)
+        return;
+    restart();
+    TEST_ASSERT(t->ops->request(t, get_idle, &idle0, 1) == 1);
+    TEST_ASSERT(t->ops->request(t, set_cfg, NULL, 0) == 0 && t->ops->request(t, set_boot, NULL, 0) == 0 &&
+                t->ops->request(t, set_idle, NULL, 0) == 0);
+    wr32(0x420, 0x200 | 0x10);
+    TEST_ASSERT(psc_after(1, &e));
+    TEST_ASSERT(t->ops->request(t, get_cfg, &cfg, 1) == 1 && t->ops->request(t, get_proto, &proto, 1) == 1 &&
+                t->ops->request(t, get_idle, &idle, 1) == 1);
+    TEST_ASSERT(cfg == 0 && proto == 1 && idle == idle0 && "the tablet's port reset: its default state");
+}
+
 /* The DM has no device deinit: a device's state lives until exit, though
  * init_pci frees its vdev between the cases here (volatile: kept stores). */
 static void *volatile state[PCI_SLOTMAX + 1];
@@ -4811,6 +5415,36 @@ int main(void)
     bar0 = d->bar[0].addr;
     pt_ctrl_sync(d);
     pt_ctrl_share();
+    /* the guest's port resets reach the device: a controller each */
+    init_pci(&ctx, GUEST_PCI_MMIO, GUEST_PCI_MMIO_END);
+    TEST_ASSERT(add(11, &d) == 0);
+    bar0 = d->bar[0].addr;
+    pt_port_reset(d);
+    init_pci(&ctx, GUEST_PCI_MMIO, GUEST_PCI_MMIO_END);
+    TEST_ASSERT(add(12, &d) == 0);
+    bar0 = d->bar[0].addr;
+    pt_reset_gone_case(d);
+    pt_reset_exit();
+    init_pci(&ctx, GUEST_PCI_MMIO, GUEST_PCI_MMIO_END);
+    TEST_ASSERT(add(14, &d) == 0);
+    bar0 = d->bar[0].addr;
+    tab_port_reset(d);
+    init_pci(&ctx, GUEST_PCI_MMIO, GUEST_PCI_MMIO_END);
+    TEST_ASSERT(add(15, &d) == 0);
+    bar0 = d->bar[0].addr;
+    pt_reset_two(d);
+    init_pci(&ctx, GUEST_PCI_MMIO, GUEST_PCI_MMIO_END);
+    TEST_ASSERT(add(16, &d) == 0);
+    bar0 = d->bar[0].addr;
+    pt_reset_unplug(d);
+    init_pci(&ctx, GUEST_PCI_MMIO, GUEST_PCI_MMIO_END);
+    TEST_ASSERT(add(17, &d) == 0);
+    bar0 = d->bar[0].addr;
+    pt_reset_fails(d);
+    init_pci(&ctx, GUEST_PCI_MMIO, GUEST_PCI_MMIO_END);
+    TEST_ASSERT(add(18, &d) == 0);
+    bar0 = d->bar[0].addr;
+    pt_reset_refused(d);
 
     /* without (x86 here): INTx */
     msix_on = false;
