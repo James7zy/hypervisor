@@ -55,6 +55,9 @@ sequenceDiagram
      会 `EBUSY`）→ DM 复位自己的设备（ACRN `vm_reset_vdevs`：每个 virtio-mmio 设备回到 status 0，丢掉未送达的数据与旧的
      队列地址）→ 重新装载 Image / initrd / DTB（内核自己清 BSS）→ 有设备则重新附着 → `VM_START`。DM 只驱动边沿线，没有
      电平线要拉低；没有直通要释放（ADR-0037 规则 7 的 DM 义务其余都是空的）。
+     2026-12-26 补：这里只写了 virtio-mmio。现在 `virtio_reset_all` 之后还有 `pci_reset_all`：PCI 设备（xHCI、ivshmem、virtio-pci）
+     的配置空间、BAR、MSI-X 回到 VM 创建时的状态，xHCI 做一次 HCRST。DM 现在也驱动 INTx 电平线：hypervisor 在 `VM_RESET` 时释放它们，
+     DM 随之忘掉线状态。见 [PCI 侧随机测试](../superpowers/specs/2026-12-26-dm-pci-input-fuzz.md)。
    - **登记时机**：`SETUP_VM_EVENT_FD` 在 create 之后、第一次 `VM_START` 之前（lifeline 跨 destroy / create 保留，登记早于
      任何 guest 事件，基线才对）；每次 `VM_START` 之前读空 eventfd 并重取基线序号。
    - **计数**：每次撤消费者，HSM 报告的已处理数**累加**进 `hsm_handled`（重新附着时 HSM 的计数从 0 开始），与 DM 的

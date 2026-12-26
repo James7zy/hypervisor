@@ -190,5 +190,5 @@ DMFUZZ_SEED=n DMFUZZ_STEPS=n build/host/dm_fuzz_test
 2. **每轮上限按链计数，不按字节计数。** 一条链本身的工作量由各后端自己限制（例如 rnd 的 4 KiB）。
 3. **ivshmem 的 BAR2 地址**：不按 PCI 窗口裁剪，直接交给 HSM 映射。hypervisor 对“在已有映射上再做一次 MAP”怎样处理，没有验证。2026-12-26 补：已查清，guest 选的 BAR2 地址在每一层都被拒。落在已有映射上时，HSM 先以 EBUSY 拒绝（与记录重叠，此时还没 pin）；hypervisor 的 `s2_map` 遇到已有表项返回 EINVAL，并且全有或全无。窗口外由窗口检查拒，超出 IPA 的有上限兜底。失败时 BAR2 不映射，访问陷入 DM。见 [HSM 映射记账](2026-12-26-hsm-map-bookkeeping.md)。
 4. **没有随机覆盖的部分**
-   - virtio-pci、vsock/vhost、xHCI/USB、ivshmem 和 PCI 核心：原因见入口地图。
+   - ~~virtio-pci、vsock/vhost、xHCI/USB、ivshmem 和 PCI 核心：原因见入口地图。~~ 2026-12-26 补：除 vsock/vhost 外已有随机测试，见 [PCI 侧](2026-12-26-dm-pci-input-fuzz.md)。
    - blk 请求头的 TOCTOU：请求头在 worker 线程里解析，而钩子只在主线程上，所以没有覆盖。评审确认请求头只取一次。
