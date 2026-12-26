@@ -287,6 +287,78 @@ static u64 gicr_off(u64 o, u8 size)
 /* SPI 40 of VM1 behind physical SPI 72: its IROUTER, 64-bit */
 #define PT_ROUTER (0x6100U + 8U * 8U)
 
+/*
+ * GICR_PROPBASER / GICR_PENDBASER attributes read back as EL2 reaches the
+ * tables (Normal Write-Back, Inner Shareable): Shareability Inner
+ * Shareable and OuterCache "same as inner" whatever was written;
+ * InnerCache Device-nGnRnE or Non-cacheable reads RaWaWb, a cacheable
+ * value as written. Sanitised where the registers are written, here;
+ * vits_set_propbaser keeps what it is given.
+ */
+#define RATTR_IN  7
+#define RATTR_OUT 56
+#define RATTR_SH  10
+#define RATTR     (7ULL << RATTR_IN | 7ULL << RATTR_OUT | 3ULL << RATTR_SH)
+
+static u64 rattr_want(u64 v)
+{
+    u64 in = v >> RATTR_IN & 7ULL;
+
+    return (v & ~RATTR) | (in < 2ULL ? 7ULL : in) << RATTR_IN | 1ULL << RATTR_SH;
+}
+
+/* every attribute value on top of `base`, whole and by halves, at the
+ * RD-page offset `off` of the current vCPU's frame (`frame`); `wo` reads
+ * as 0 (PENDBASER PTZ) */
+static void rattr_reg(u64 frame, u64 off, u64 base, u64 wo)
+{
+    u32 bad64 = 0, bad32 = 0, badhalf = 0;
+    u64 o = frame * VGICR_STRIDE + off;
+
+    for (u64 a = 0; a < 256; a++) {
+        u64 v = (base & ~RATTR) | (a & 7) << RATTR_IN | (a >> 3 & 7) << RATTR_OUT |
+                (a >> 6) << RATTR_SH;
+        u64 want = rattr_want(v & ~wo);
+
+        (void)access(gicr, o, 8, true, v);
+        bad64 += access(gicr, o, 8, false, 0) != want;
+        (void)access(gicr, o, 4, true, (u32)v);
+        (void)access(gicr, o + 4, 4, true, (u32)(v >> 32));
+        bad32 += access(gicr, o, 8, false, 0) != want ||
+                 access(gicr, o, 4, false, 0) != (u32)want ||
+                 access(gicr, o + 4, 4, false, 0) != (u32)(want >> 32);
+        (void)access(gicr, o, 8, true, base);
+        (void)access(gicr, o + 4, 4, true, (u32)(v >> 32));
+        badhalf += access(gicr, o, 8, false, 0) !=
+                   rattr_want(((rattr_want(base & ~wo) & 0xFFFFFFFFULL) | (v & ~0xFFFFFFFFULL)) & ~wo);
+    }
+    if (bad64 + bad32 + badhalf != 0)
+        printf("  attributes of GICR 0x%llx: %u / %u / %u of 256 wrong (64-bit, halves, one half)\n",
+               (unsigned long long)off, bad64, bad32, badhalf);
+    TEST_ASSERT(bad64 == 0 && bad32 == 0 && badhalf == 0);
+}
+
+static void test_lpi_table_attrs(void)
+{
+    const u64 prop = 0x40030000ULL, pend = 0x40050000ULL;
+
+    /* reset: the fixed fields already read so (PROPBASER's: vits_test) */
+    TEST_ASSERT(access(gicr, VGICR_STRIDE + VGICR_PENDBASER, 8, false, 0) == rattr_want(0));
+    /* address and IDbits untouched; PTZ write-only */
+    rattr_reg(1, VGICR_PROPBASER, prop | 15, 0);
+    rattr_reg(1, VGICR_PENDBASER, pend | 1ULL << 62, 1ULL << 62);
+    /* the value Linux (its_cpu_init_lpis) and U-Boot write reads back as written */
+    (void)access(gicr, VGICR_STRIDE + VGICR_PROPBASER, 8, true, prop | 7ULL << 7 | 1ULL << 10 | 15);
+    TEST_ASSERT(access(gicr, VGICR_STRIDE + VGICR_PROPBASER, 8, false, 0) ==
+                (prop | 7ULL << 7 | 1ULL << 10 | 15));
+    TEST_ASSERT(propbaser == (prop | 7ULL << 7 | 1ULL << 10 | 15));   /* what the vITS reads */
+    (void)access(gicr, VGICR_STRIDE + VGICR_PENDBASER, 8, true, pend | 7ULL << 7 | 1ULL << 10);
+    TEST_ASSERT(access(gicr, VGICR_STRIDE + VGICR_PENDBASER, 8, false, 0) ==
+                (pend | 7ULL << 7 | 1ULL << 10));
+    propbaser = 0;
+    vm[1].arch.vgicr[1].pendbaser = 0;
+}
+
 static u32 go, arrived;         /* the rerouter's round, and whether it did it */
 
 /* SPI 40 to vCPU `to`, as the vCPU running on this thread */
@@ -527,6 +599,7 @@ int main(void)
     TEST_ASSERT((access(gicr, VGICR_STRIDE + 0x8U, 8, false, 0) >> 32) == 1U);   /* TYPER Aff0 */
     TEST_ASSERT(access(gicr, 2U * VGICR_STRIDE + 0x8U, 8, false, 0) == 0U);      /* no frame 2 */
     TEST_ASSERT((access(gicr, VGICR_STRIDE + 0x8U, 8, false, 0) & 0x10U) != 0U); /* Last */
+    test_lpi_table_attrs();
 
     /* a 1-vCPU VM: one redistributor, the Last; no route to slot 1 */
     static const struct vm_config one = { .vcpu_pcpu = { 2, 3 }, .nr_vcpus = 1 };

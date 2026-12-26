@@ -191,11 +191,77 @@ static void cmd(u64 d0, u64 d1, u64 d2)
 
 static u32 errs(void) { return vm[1].arch.its.cmd_err; }
 
-/* the attribute fields, which read back as EL2 reaches the tables */
+/*
+ * The table attributes read back as EL2 reaches the tables (its_mem:
+ * Normal Write-Back, Inner Shareable): Shareability reads Inner Shareable
+ * and OuterCache "same as inner" whatever was written (both may be fixed,
+ * deprecated); InnerCache Device-nGnRnE or Non-cacheable reads RaWaWb,
+ * any cacheable value as written (as KVM and Xen sanitise it).
+ */
 #define ATTR_IN   59                        /* GITS_CBASER, GITS_BASER<n> */
 #define ATTR_OUT  53
 #define ATTR_SH   10
 #define ATTR      (7ULL << ATTR_IN | 7ULL << ATTR_OUT | 3ULL << ATTR_SH)
+
+static u64 attr_want(u64 v)
+{
+    u64 in = v >> ATTR_IN & 7ULL;
+
+    return (v & ~ATTR) | (in < 2ULL ? 7ULL : in) << ATTR_IN | 1ULL << ATTR_SH;
+}
+
+/* Every InnerCache x OuterCache x Shareability value written into `off`
+ * on top of `base`, whole and by halves; `fixed` are the bits that read
+ * as `ro` whatever is written (BASER Type, Entry_Size, Indirect). */
+static void attr_reg(u64 off, u64 base, u64 fixed, u64 ro)
+{
+    u32 bad64 = 0, bad32 = 0, badhalf = 0;
+
+    for (u64 a = 0; a < 256; a++) {
+        u64 v = (base & ~ATTR) | (a & 7) << ATTR_IN | (a >> 3 & 7) << ATTR_OUT |
+                (a >> 6) << ATTR_SH;
+        u64 want = attr_want((v & ~fixed) | ro);
+
+        wr(off, v);
+        bad64 += rd(off) != want;
+        wr32(off, (u32)v);                  /* the same, by halves */
+        wr32(off + 4, (u32)(v >> 32));
+        bad32 += rd(off) != want || (u32)rd(off) != (u32)want;
+        /* one half rewritten: the other half's fields stay as they read */
+        wr(off, base);
+        wr32(off + 4, (u32)(v >> 32));
+        badhalf += rd(off) != attr_want((((attr_want((base & ~fixed) | ro) & 0xFFFFFFFFULL) |
+                                          (v & ~0xFFFFFFFFULL)) & ~fixed) | ro);
+    }
+    if (bad64 + bad32 + badhalf != 0)
+        printf("  attributes of GITS 0x%llx: %u / %u / %u of 256 wrong (64-bit, halves, one half)\n",
+               (unsigned long long)off, bad64, bad32, badhalf);
+    TEST_ASSERT(bad64 == 0 && bad32 == 0 && badhalf == 0);
+}
+
+static void test_attrs(void)
+{
+    const u64 ro0 = 1ULL << 56 | 7ULL << 48, ro1 = 4ULL << 56 | 7ULL << 48;
+    const u64 fixed = 7ULL << 56 | 0x1FULL << 48 | 1ULL << 62;
+
+    /* reset: the fixed fields already read so */
+    TEST_ASSERT(rd(0x80) == attr_want(0));
+    TEST_ASSERT(rd(0x100) == attr_want(ro0) && rd(0x108) == attr_want(ro1));
+    TEST_ASSERT(rd(0x110) == 0);                                     /* no table */
+    TEST_ASSERT(vits_propbaser(&vm[1]) == (7ULL << 7 | 1ULL << 10)); /* GICR_PROPBASER's */
+    /* Valid, address, Size (and BASER Page_Size) untouched */
+    attr_reg(0x80, V | CMDQ | 0xF, 0, 0);
+    attr_reg(0x100, V | DEVT | 2ULL << 8 | 0x3, fixed, ro0);
+    attr_reg(0x108, V | COLT | 1ULL << 8 | 0x1, fixed, ro1);
+    /* what Linux writes reads back exactly (its_setup_baser fails the
+     * ITS on any difference) */
+    wr(0x80, V | CMDQ | 7ULL << 59 | 1ULL << 10 | 0xF);
+    TEST_ASSERT(rd(0x80) == (V | CMDQ | 7ULL << 59 | 1ULL << 10 | 0xF));
+    wr(0x100, V | DEVT | ro0 | 7ULL << 59 | 1ULL << 10);
+    TEST_ASSERT(rd(0x100) == (V | DEVT | ro0 | 7ULL << 59 | 1ULL << 10));
+    wr(0x108, V | COLT | ro1 | 7ULL << 59 | 1ULL << 10);
+    TEST_ASSERT(rd(0x108) == (V | COLT | ro1 | 7ULL << 59 | 1ULL << 10));
+}
 
 /*
  * Random use, run under ASan and UBSan (the Makefile builds this test with
@@ -347,6 +413,8 @@ int main(void)
     TEST_ASSERT(!vits_present(&vm[0]) && vits_present(&vm[1]));
     vits_mmio_init();
     TEST_ASSERT(handler != NULL && hctx == &vm[1]);
+    vits_vm_init(&vm[1]);
+    test_attrs();
     vits_vm_init(&vm[1]);
 
     /* Registers as Linux probes them. */
