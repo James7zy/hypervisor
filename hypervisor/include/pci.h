@@ -275,15 +275,21 @@ struct pci_vdev {
     u64 msi_addr;
     u16 msix_ctl;   /* guest's MSI-X Message Control: bits 15 Enable, 14 Function Mask */
     struct pci_vmsix msix[PCI_VMSIX_MAX];
+    struct pci_vdev *held_next;     /* pci_vdev.c's list of assigned slots */
 };
 u32  pci_vdev_read(const struct pci_vdev *v, u32 off, u32 size);
 void pci_vdev_write(struct pci_vdev *v, u32 off, u32 size, u32 val);
 /* Give `p` to `m` in slot `v`: its memory BARs into m's second stage,
  * GPA = HPA, but for the pages of its MSI-X table and PBA, which go on
  * m's MMIO bus (trapped, pci_vdev.c's msix_mmio); the shadow starts as after reset.
- * -1, with nothing left mapped or registered, if either refuses. m is not
- * running. */
+ * -1 if either refuses, with what this call mapped and registered undone
+ * and nothing else. m is not running. */
 int  pci_vdev_assign(struct pci_vdev *v, struct vm *m, const struct pci_pdev *p);
+/* [ipa, ipa + len) shares a byte with a memory BAR of a function assigned
+ * to m, MSI-X pages included: the hypervisor's mapping, which only
+ * pci_vdev_release undoes (MEM_REGION refuses it). m's assignments only
+ * change under its lifecycle lock, which MEM_REGION holds. */
+bool pci_vdev_bar_hit(const struct vm *m, u64 ipa, u64 len);
 /*
  * A PF's extended space (offset 0x100 up, where the arch forwards it:
  * arm64's ECAM): only its SR-IOV capability, at its place, reached from a

@@ -5,6 +5,7 @@
 #include <stdlib.h>
 #include <cpu.h>
 #include <vm.h>
+#include <pci.h>
 #include <sched.h>     /* sched_dump_field */
 #include "fake_arch.h"
 #include "host_test.h"
@@ -160,6 +161,12 @@ int vm_arch_mem_region(struct vm *m, u32 op, u64 ipa, u64 pa, u64 len,
 {
     (void)m; (void)op; (void)ipa; (void)pa; (void)len; (void)prot;
     return VM_MEM_EINVAL;
+}
+
+bool pci_vdev_bar_hit(const struct vm *m, u64 ipa, u64 len)
+{
+    (void)m; (void)ipa; (void)len;
+    return true;        /* fail closed: every range counts as a passed-through BAR */
 }
 
 int vm_arch_gpa2hpa(struct vm *m, u64 gpa, u64 *pa)

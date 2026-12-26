@@ -449,15 +449,16 @@ static void test_msix_map(void)
     TEST_ASSERT(log_is("M1000+f000 R0+1000 R10000+1000 "));
     pci_vdev_drop(&v);
     log_[0] = '\0';
-    /* The second stage refuses: what was mapped is unmapped, nothing is
-     * registered; the bus refuses: the same, the regions unregistered. */
+    /* Only what was done is undone (another mapping or trap may sit in
+     * the rest): the second stage refuses the first range, nothing; the
+     * bus refuses the region, both ranges unmapped, nothing unregistered. */
     map_fail = -1;
     TEST_ASSERT(pci_vdev_assign(&v, &m, &mdev) == -1 && v.p == NULL);
-    TEST_ASSERT(log_is("M0+2000 U0+2000 U4000+c000 X2000 "));
+    TEST_ASSERT(log_is("M0+2000 "));
     map_fail = 0;
     reg_fail = -1;
     TEST_ASSERT(pci_vdev_assign(&v, &m, &mdev) == -1 && v.p == NULL);
-    TEST_ASSERT(log_is("M0+2000 M4000+c000 R2000+2000 U0+2000 U4000+c000 X2000 "));
+    TEST_ASSERT(log_is("M0+2000 M4000+c000 R2000+2000 U0+2000 U4000+c000 "));
     reg_fail = 0;
 }
 

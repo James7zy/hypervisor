@@ -656,11 +656,12 @@ static void test_runtime(void)
     TEST_ASSERT(pt_pci_dev_deassign(m, 0x08) == 0 && unmaps == 2U && released == 0x08U);
     TEST_ASSERT((reg(0x08, 0x04) & 0x407U) == 0x400U && !win[2] && ntraps == 0U);
     TEST_ASSERT(pt_pci_dev_deassign(m, 0x08) == VM_DEV_ENODEV);
-    /* A BAR the Stage-2 refuses: unmapped, released, no window left. */
+    /* A BAR the Stage-2 refuses: released, no window left -- and nothing
+     * unmapped, since nothing was mapped (another mapping may sit there). */
     map_rc = -1;
     released = 0;
     TEST_ASSERT(pt_pci_dev_assign(m, 0x08) == VM_DEV_EBUSY && released == 0x08U &&
-                unmaps == 4U && !win[2]);
+                unmaps == 2U && !win[2]);
     map_rc = 0;
     /* Destroy: the run-time window goes; a static one (VM1's) stays. */
     TEST_ASSERT(pt_pci_dev_assign(m, 0x08) == 0 && win[2]);

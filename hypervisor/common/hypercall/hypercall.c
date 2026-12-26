@@ -16,6 +16,7 @@
 #include <cpu.h>
 #include <sbuf.h>
 #include <trace.h>
+#include <pci.h>
 
 /* The ABI version this build implements. v1 is frozen (ADR-0035): within a
  * major, numbers, argument and return encodings and error codes never
@@ -447,14 +448,20 @@ static s64 mem_region_locked(struct vm *caller, struct vm *target,
         overlaps(ipa, len, target->config->mem_base, target->config->mem_size))
         return HC_EBUSY;
 
-    /* ADR-0038: a post-launched VM's MAP goes only inside its RAM window or
-     * (amendment, ABI 1.9) inside the PCI MMIO window its device model
-     * declared -- never over the rest of its device region. Static VMs keep
-     * their freedom (the memory-region gate maps VM1 outside its RAM). */
-    if (op == HC_MEM_OP_MAP &&
-        target->config->load_order == VM_LOAD_POST_LAUNCHED &&
+    /* ADR-0038: a post-launched VM's MAP, UNMAP and PROTECT go only inside
+     * its RAM window or (amendment, ABI 1.9) inside the PCI MMIO window its
+     * device model declared -- never over the rest of its device region.
+     * Static VMs keep their freedom (the memory-region gate maps VM1
+     * outside its RAM). */
+    if (target->config->load_order == VM_LOAD_POST_LAUNCHED &&
         !in_window(ipa, len, target->config->mem_base, target->config->mem_size) &&
         !in_window(ipa, len, target->config->mmio_base, target->config->mmio_size))
+        return HC_EINVAL;
+    /* A passed-through function's BARs, GPA = HPA, are the hypervisor's
+     * mapping, whose release undoes them whole: no op may punch, re-protect
+     * or fill one, in a window or not, static VM or not. MAP too: the
+     * MSI-X pages in a BAR are unmapped, trapped on the MMIO bus. */
+    if (pci_vdev_bar_hit(target, ipa, len))
         return HC_EINVAL;
 
     if (op != HC_MEM_OP_MAP) {

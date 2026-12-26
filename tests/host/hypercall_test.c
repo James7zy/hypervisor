@@ -14,6 +14,7 @@
 #include <sched.h>
 #include <sbuf.h>
 #include <trace.h>
+#include <pci.h>
 #include "host_test.h"
 #include "../../guest/hsm/hsm_hc.h"   /* the HSM's copy of the error codes */
 
@@ -187,6 +188,13 @@ int vm_arch_mem_region(struct vm *m, u32 op, u64 ipa, u64 pa, u64 len,
     if (mem_fail_call != 0U && mem_log_n == mem_fail_call)
         return VM_MEM_EBUSY;
     return mem_region_rc;
+}
+
+/* No function is passed through here. */
+bool pci_vdev_bar_hit(const struct vm *m, u64 ipa, u64 len)
+{
+    (void)m; (void)ipa; (void)len;
+    return false;
 }
 
 /* GPAs at or past caller_ram_end are unmapped in the caller; with
@@ -1627,7 +1635,8 @@ static void test_mem_region_tee(void)
     TEST_ASSERT(hypercall_dispatch(service, HC_VM_MEM_REGION, bar_unmap, &ret) == HC_OK);
     TEST_ASSERT(mem_log_n == 2 && iommu_call == 'u' && iommu_ipa == 0x10100000ULL);
     /* the window's edges: its last page is RAM, so is a range that wraps
-     * onto it; the pages either side of it are not */
+     * onto it; the pages either side of it are not RAM -- nor in the PCI
+     * window, so UNMAP refuses them as MAP does */
     mem_log_n = 0;
     TEST_ASSERT(hypercall_dispatch(service, HC_VM_MEM_REGION,
                                    (const u64[]){ 2, HC_MEM_OP_UNMAP, 0x400FF000ULL, 0, 0x1000ULL }, &ret)
@@ -1638,11 +1647,11 @@ static void test_mem_region_tee(void)
     TEST_ASSERT(mem_log_n == 0);
     TEST_ASSERT(hypercall_dispatch(service, HC_VM_MEM_REGION,
                                    (const u64[]){ 2, HC_MEM_OP_UNMAP, 0x3FFFF000ULL, 0, 0x1000ULL }, &ret)
-                == HC_OK);
+                == HC_EINVAL);
     TEST_ASSERT(hypercall_dispatch(service, HC_VM_MEM_REGION,
                                    (const u64[]){ 2, HC_MEM_OP_UNMAP, 0x40100000ULL, 0, 0x1000ULL }, &ret)
-                == HC_OK);
-    TEST_ASSERT(mem_log_n == 2);
+                == HC_EINVAL);
+    TEST_ASSERT(mem_log_n == 0);
     /* reset: CREATED, OP-TEE's partition renewed -- RAM free until it runs */
     vm2->vcpu[0].launched = true;
     TEST_ASSERT(hypercall_dispatch(service, HC_VM_RESET, g, &ret) == HC_OK && vm2->lc == VM_LC_CREATED);

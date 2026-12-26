@@ -576,32 +576,45 @@ static u32 holes(const struct pci_pdev *p, u32 b, struct range h[2])
     return n;
 }
 
-/* Memory BAR b of `p` into (or out of) m's second stage, GPA = HPA, but
- * for its MSI-X pages. */
-static int bar_op(struct vm *m, const struct pci_pdev *p, u32 b, bool map)
+/* The memory BARs of `p` into (or out of) m's second stage, GPA = HPA,
+ * but for their MSI-X pages: range by range, the first `max` of them,
+ * and a MAP stops at the first the second stage refuses. *done counts
+ * the ranges handled, so a failed assign undoes only those (another
+ * mapping may sit where it stopped). */
+static int bar_ops(struct vm *m, const struct pci_pdev *p, bool map, u32 max, u32 *done)
 {
-    struct range h[3];
-    u32 n = holes(p, b, h);
-    u64 at = 0, base = p->bar[b].base;
-    int rc = 0;
+    *done = 0;
+    for (u32 b = 0; b < 6U; b++) {
+        struct range h[3];
+        u32 n;
+        u64 at = 0, base = p->bar[b].base;
 
-    h[n] = (struct range){ p->bar[b].size, p->bar[b].size };
-    for (u32 i = 0; i <= n && rc == 0; i++) {
-        if (h[i].lo > at && map)
-            rc = vm_arch_mem_region(m, (u32)HC_MEM_OP_MAP, base + at, base + at, h[i].lo - at,
-                                    VM_MEM_R | VM_MEM_W | VM_MEM_DEVICE);
-        else if (h[i].lo > at)
-            (void)vm_arch_mem_region(m, (u32)HC_MEM_OP_UNMAP, base + at, 0, h[i].lo - at, 0);
-        at = h[i].hi;
+        if (p->bar[b].io || p->bar[b].size == 0U)
+            continue;
+        n = holes(p, b, h);
+        h[n] = (struct range){ p->bar[b].size, p->bar[b].size };
+        for (u32 i = 0; i <= n; i++) {
+            if (h[i].lo > at) {
+                if (*done == max)
+                    return 0;
+                if (map && vm_arch_mem_region(m, (u32)HC_MEM_OP_MAP, base + at, base + at, h[i].lo - at,
+                                              VM_MEM_R | VM_MEM_W | VM_MEM_DEVICE) != 0)
+                    return -1;
+                if (!map)
+                    (void)vm_arch_mem_region(m, (u32)HC_MEM_OP_UNMAP, base + at, 0, h[i].lo - at, 0);
+                (*done)++;
+            }
+            at = h[i].hi;
+        }
     }
-    return rc;
+    return 0;
 }
 
-/* The MSI-X pages onto (or off) m's MMIO bus. */
-static int traps(struct pci_vdev *v, bool on)
+/* The MSI-X pages onto (or off) m's MMIO bus: the first `max` regions; a
+ * registration stops at the first the bus refuses, *done as bar_ops. */
+static int traps(struct pci_vdev *v, bool on, u32 max, u32 *done)
 {
-    int rc = 0;
-
+    *done = 0;
     for (u32 b = 0; b < 6U; b++) {
         struct range h[2];
         u32 n = holes(v->p, b, h);
@@ -609,13 +622,53 @@ static int traps(struct pci_vdev *v, bool on)
         for (u32 i = 0; i < n; i++) {
             u64 at = v->p->bar[b].base + h[i].lo;
 
-            if (on && rc == 0)
-                rc = mmio_bus_register(v->m, at, h[i].hi - h[i].lo, msix_mmio, v);
-            else if (!on)
+            if (*done == max)
+                return 0;
+            if (on && mmio_bus_register(v->m, at, h[i].hi - h[i].lo, msix_mmio, v) != 0)
+                return -1;
+            if (!on)
                 (void)mmio_bus_unregister(v->m, at);
+            (*done)++;
         }
     }
-    return rc;
+    return 0;
+}
+
+/* Every assigned slot, linked through held_next under vdev_lock: what
+ * MEM_REGION may not edit (pci_vdev_bar_hit). */
+static struct pci_vdev *held;
+
+static void hold(struct pci_vdev *v, bool on)
+{
+    struct pci_vdev **at = &held;
+
+    spin_lock(&vdev_lock);
+    while (*at != NULL && *at != v)
+        at = &(*at)->held_next;
+    if (on && *at == NULL) {
+        v->held_next = held;
+        held = v;
+    } else if (!on && *at != NULL) {
+        *at = v->held_next;
+    }
+    spin_unlock(&vdev_lock);
+}
+
+bool pci_vdev_bar_hit(const struct vm *m, u64 ipa, u64 len)
+{
+    bool hit = false;
+
+    spin_lock(&vdev_lock);
+    for (const struct pci_vdev *v = held; v != NULL && !hit; v = v->held_next)
+        for (u32 b = 0; v->m == m && b < 6U && !hit; b++) {
+            u64 base = v->p->bar[b].base, size = v->p->bar[b].size;
+
+            /* wrap-safe: [ipa, ipa + len) and [base, base + size) share a byte */
+            hit = !v->p->bar[b].io && len != 0U && size != 0U &&
+                  (ipa - base < size || base - ipa < len);
+        }
+    spin_unlock(&vdev_lock);
+    return hit;
 }
 
 /* As after reset: MSI and MSI-X off, every vector masked. */
@@ -633,32 +686,44 @@ static void shadow_reset(struct pci_vdev *v)
 
 int pci_vdev_assign(struct pci_vdev *v, struct vm *m, const struct pci_pdev *p)
 {
-    int rc = 0;
+    u32 mapped = 0, regd = 0, n;
+    int rc;
 
+    /* v is empty (p NULL: dropped or never assigned), so not on held. */
     *v = (struct pci_vdev){ .p = p, .m = m, .vbdf = p->bdf };
     shadow_reset(v);
-    for (u32 b = 0; b < 6U && rc == 0; b++)
-        if (!p->bar[b].io && p->bar[b].size != 0U)
-            rc = bar_op(m, p, b, true);
+    rc = bar_ops(m, p, true, ~0U, &mapped);
     if (rc == 0)
-        rc = traps(v, true);
-    if (rc != 0)
-        pci_vdev_release(v);
-    return rc != 0 ? -1 : 0;
+        rc = traps(v, true, ~0U, &regd);
+    if (rc == 0) {
+        hold(v, true);
+        return 0;
+    }
+    /* Only what this call did: a range or region it did not get may be
+     * someone else's. */
+    (void)bar_ops(m, p, false, mapped, &n);
+    (void)traps(v, false, regd, &n);
+    *v = (struct pci_vdev){ 0 };
+    return -1;
 }
 
 void pci_vdev_release(struct pci_vdev *v)
 {
-    for (u32 b = 0; b < 6U; b++)
-        if (!v->p->bar[b].io && v->p->bar[b].size != 0U)
-            (void)bar_op(v->m, v->p, b, false);
+    u32 n;
+
+    if (v->p != NULL)
+        (void)bar_ops(v->m, v->p, false, ~0U, &n);
     pci_vdev_drop(v);
 }
 
 void pci_vdev_drop(struct pci_vdev *v)
 {
-    if (v->p != NULL)
-        (void)traps(v, false);
+    u32 n;
+
+    if (v->p != NULL) {
+        hold(v, false);
+        (void)traps(v, false, ~0U, &n);
+    }
     *v = (struct pci_vdev){ 0 };
 }
 

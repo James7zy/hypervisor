@@ -92,6 +92,11 @@ struct vm;
  * MAP translates every source page with the caller's second-stage mapping.
  * EBUSY also: any op on the RAM window of a started OP-TEE client
  * (vm_config.tee), until it is reset, no longer a client, or destroyed.
+ * EINVAL also: on a post-launched VM, any op -- MAP, UNMAP or PROTECT --
+ * not wholly inside its RAM window or its declared PCI MMIO window; on
+ * any VM, any op touching a memory BAR of a function passed through to
+ * it, MSI-X pages included (the hypervisor's mapping, undone only when
+ * the function goes).
  * GPA2HPA: a1 = vmid, a2 = gpa; returns the host PA. */
 #define HC_MOD_MEM      3
 #define HC_VM_MEM_REGION HC_NR(HC_MOD_MEM, 0)
