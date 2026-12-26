@@ -858,6 +858,8 @@ static void xhci_reset(struct xhci *x)
 {
     struct pci_vdev *d = x->dev;
 
+    /* halted first: what a device's cancel reaps ends no TD (xhci_wake) */
+    x->usbcmd &= ~XHCI_CMD_RS;
     for (int p = 0; p < XHCI_PORTS; p++)
         if (x->dev_at[p] != NULL && x->dev_at[p]->ops->cancel != NULL)
             x->dev_at[p]->ops->cancel(x->dev_at[p], -1);
