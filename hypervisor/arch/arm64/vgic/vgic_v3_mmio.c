@@ -608,6 +608,7 @@ static void regs_reset(struct vm_arch *a)
     for (u32 i = 0; i < (u32)VCPUS_PER_VM; i++) {
         a->vgicr[i] = (struct vgicv3_redist){
             .waker = VGICR_WAKER_PROCESSOR_SLEEP | VGICR_WAKER_CHILDREN_ASLEEP,
+            .pendbaser = vits_table_attrs(0ULL, VITS_GICR_INNER, VITS_GICR_OUTER),
         };
         for (u32 j = 0; j < 8U; j++)
             a->vgicr[i].ipriorityr[j] = PRIO_RESET;
@@ -683,6 +684,7 @@ static void vgicr_write_rd(struct vm *m, struct vgicv3_redist *r, u64 off, u64 v
         u64 sh = (off & 4U) * 8U;
         u64 v = size == 8U ? val : (old & ~(0xFFFFFFFFULL << sh)) | ((val & 0xFFFFFFFFULL) << sh);
 
+        v = vits_table_attrs(v, VITS_GICR_INNER, VITS_GICR_OUTER);
         if (off < VGICR_PENDBASER)
             vits_set_propbaser(m, v);
         else

@@ -222,6 +222,7 @@
          * and for VM1's and the Service VM's functions (board.h
          * BOARD_LINUX2_PT, BOARD_SERVICE_PT). */
         its: its@8080000 {
+            /* no dma-noncoherent: Linux would go non-shareable; the vITS reads Inner */
             compatible = "arm,gic-v3-its";
             msi-controller;
             #msi-cells = <1>;

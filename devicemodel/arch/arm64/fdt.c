@@ -674,6 +674,7 @@ size_t guest_fdt_build(void *buf, size_t cap, const struct guest_dt *dt)
 
         snprintf(name, sizeof(name), "its@%llx", (unsigned long long)hn.its_base);
         begin(&f, name);
+        /* no dma-noncoherent: Linux would go non-shareable; the vITS reads Inner */
         PROP_STR(&f, "compatible", "arm,gic-v3-its");
         prop(&f, "msi-controller", NULL, 0);
         prop_u32(&f, "#msi-cells", 1);

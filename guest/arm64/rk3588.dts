@@ -127,6 +127,7 @@
 #if HV_VM == 1 && defined(CONFIG_ARM_SMMUV3)
         /* the hypervisor's vITS (BOARD_GIC_ITS_BASE), for VM1's function. */
         its: its@fe640000 {
+            /* no dma-noncoherent: Linux would go non-shareable; the vITS reads Inner */
             compatible = "arm,gic-v3-its";
             msi-controller;
             #msi-cells = <1>;

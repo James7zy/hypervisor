@@ -191,6 +191,12 @@ static void cmd(u64 d0, u64 d1, u64 d2)
 
 static u32 errs(void) { return vm[1].arch.its.cmd_err; }
 
+/* the attribute fields, which read back as EL2 reaches the tables */
+#define ATTR_IN   59                        /* GITS_CBASER, GITS_BASER<n> */
+#define ATTR_OUT  53
+#define ATTR_SH   10
+#define ATTR      (7ULL << ATTR_IN | 7ULL << ATTR_OUT | 3ULL << ATTR_SH)
+
 /*
  * Random use, run under ASan and UBSan (the Makefile builds this test with
  * them). Steps: a register access anywhere in the frame; a table base --
@@ -347,15 +353,15 @@ int main(void)
     TEST_ASSERT(rd(0x0) == (1ULL << 31 | 0x43BULL << 32));          /* quiescent, off */
     TEST_ASSERT((rd(0x8) & 1) == 1 && (rd(0x8) >> 4 & 0xF) == 7 &&
                 (rd(0x8) >> 8 & 0x1F) == 15 && (rd(0x8) >> 13 & 0x1F) == 7);
-    TEST_ASSERT(rd(0x100) >> 56 == 1 && rd(0x108) >> 56 == 4 && rd(0x110) == 0);
+    TEST_ASSERT((rd(0x100) >> 56 & 7) == 1 && (rd(0x108) >> 56 & 7) == 4 && rd(0x110) == 0);
     /* BASER: Type and Entry_Size stick, Indirect reads 0, the rest is the
      * guest's (Linux's "doesn't stick" check: write, read back equal). */
     wr(0x100, V | 1ULL << 62 | 0x2ULL << 56 | DEVT);
-    TEST_ASSERT(rd(0x100) == (V | 1ULL << 56 | 7ULL << 48 | DEVT));
+    TEST_ASSERT((rd(0x100) & ~ATTR) == (V | 1ULL << 56 | 7ULL << 48 | DEVT));
     wr(0x108, V | 7ULL << 48 | 4ULL << 56 | COLT);
-    TEST_ASSERT(rd(0x108) == (V | 4ULL << 56 | 7ULL << 48 | COLT));
+    TEST_ASSERT((rd(0x108) & ~ATTR) == (V | 4ULL << 56 | 7ULL << 48 | COLT));
     wr(0x80, V | CMDQ);                                              /* one 4K page */
-    TEST_ASSERT(rd(0x80) == (V | CMDQ) && rd(0x90) == 0);
+    TEST_ASSERT((rd(0x80) & ~ATTR) == (V | CMDQ) && rd(0x90) == 0);
     wr32(0x0, 1);                                                    /* enable */
     TEST_ASSERT((rd(0x0) & 1) == 1);
     /* An enabled ITS keeps its tables. */

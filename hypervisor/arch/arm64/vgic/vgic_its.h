@@ -26,6 +26,28 @@ bool vits_present(const struct vm *m);
 void vits_mmio_init(void);
 /* Reset `m`'s vITS state (VM create; the lock is left alone). */
 void vits_vm_init(struct vm *m);
+/*
+ * The cacheability and shareability a table register reads back: what EL2
+ * uses to reach the tables (its_mem: Normal Write-Back, Inner Shareable),
+ * so a guest that checks the read-back knows not to bypass the cache.
+ * Shareability reads Inner Shareable and OuterCache 0 ("same as inner"),
+ * fixed values the architecture allows; an InnerCache of Device-nGnRnE
+ * or Non-cacheable reads RaWaWb, a cacheable one as written. Rewriting
+ * InnerCache departs from IHI0069's text, as KVM and Xen do. Shareability
+ * is [11:10] everywhere; the cache fields move between the frames.
+ */
+#define VITS_GITS_INNER 59U   /* GITS_CBASER, GITS_BASER<n> */
+#define VITS_GITS_OUTER 53U
+#define VITS_GICR_INNER 7U    /* GICR_PROPBASER, GICR_PENDBASER */
+#define VITS_GICR_OUTER 56U
+static inline u64 vits_table_attrs(u64 v, u32 inner, u32 outer)
+{
+    u64 in = (v >> inner) & 7ULL;
+
+    v &= ~((7ULL << inner) | (7ULL << outer) | (3ULL << 10));
+    return v | ((in < 2ULL ? 7ULL : in) << inner) | (1ULL << 10);
+}
+
 /* GICR side (vgic_v3_mmio.c, under vgic_lock): the shared PROPBASER. */
 u64  vits_propbaser(struct vm *m);
 void vits_set_propbaser(struct vm *m, u64 val);

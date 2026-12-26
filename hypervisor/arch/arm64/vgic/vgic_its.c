@@ -365,7 +365,7 @@ static u64 its_read(struct vits *its, u64 off)
 {
     switch (off) {
     case GITS_CTLR:    return (its->ctlr & GITS_CTLR_ENABLED) | GITS_CTLR_QUIESCENT |
-                              (0x43BULL << 32);          /* GITS_IIDR: ARM */
+                              (0x43BULL << 32);  /* IIDR is ARM's; RK3588's sends Linux non-shareable */
     case GITS_TYPER:   return GITS_TYPER_VAL;
     case GITS_CBASER:  return its->cbaser;
     case GITS_CWRITER: return its->cwriter;
@@ -400,14 +400,15 @@ static int vits_mmio(struct mmio_access *acc, void *ctx)
             its->ctlr = (u32)(v & GITS_CTLR_ENABLED);
             its_process(m, &refill, &moved, &woken);
         } else if (off == GITS_CBASER && off_now) {
-            its->cbaser = v;
+            its->cbaser = vits_table_attrs(v, VITS_GITS_INNER, VITS_GITS_OUTER);
             its->creadr = 0;                   /* IHI0069: CBASER resets CREADR */
         } else if (off == GITS_CWRITER) {
             its->cwriter = v & 0xFFFE0ULL;     /* Offset [19:5] */
             its_process(m, &refill, &moved, &woken);
         } else if ((off == GITS_BASER0 || off == GITS_BASER1) && off_now) {
-            its->baser[off == GITS_BASER1] = (v & ~(BASER_RO | BASER_INDIRECT)) |
-                                              (old & BASER_RO);
+            its->baser[off == GITS_BASER1] =
+                vits_table_attrs((v & ~(BASER_RO | BASER_INDIRECT)) | (old & BASER_RO),
+                                 VITS_GITS_INNER, VITS_GITS_OUTER);
         }
         /* Else WI: read-only, GITS_TRANSLATER (a CPU write carries no
          * DeviceID), or a table moved under an enabled ITS. */
@@ -445,10 +446,13 @@ void vits_vm_init(struct vm *m)
     struct vits *its = &m->arch.its;
 
     its->ctlr = 0;
-    its->cbaser = its->cwriter = its->creadr = 0;
-    its->baser[0] = BASER_TYPE_DEV | BASER_ESZ8;
-    its->baser[1] = BASER_TYPE_COLL | BASER_ESZ8;
-    its->propbaser = 0;
+    its->cwriter = its->creadr = 0;
+    its->cbaser = vits_table_attrs(0ULL, VITS_GITS_INNER, VITS_GITS_OUTER);
+    its->baser[0] = vits_table_attrs(BASER_TYPE_DEV | BASER_ESZ8,
+                                     VITS_GITS_INNER, VITS_GITS_OUTER);
+    its->baser[1] = vits_table_attrs(BASER_TYPE_COLL | BASER_ESZ8,
+                                     VITS_GITS_INNER, VITS_GITS_OUTER);
+    its->propbaser = vits_table_attrs(0ULL, VITS_GICR_INNER, VITS_GICR_OUTER);
     __builtin_memset(its->lpi_cfg, 0, sizeof(its->lpi_cfg));
     __builtin_memset(its->lpi_pend, 0, sizeof(its->lpi_pend));
     __builtin_memset(its->lpi_to, 0, sizeof(its->lpi_to));
