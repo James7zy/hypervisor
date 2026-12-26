@@ -284,7 +284,7 @@ make test-qemu-gfuzz GFUZZ_SEED=7 GFUZZ_STEPS=200000 GFUZZ_SECS=300 SVM_TEST_TIM
 
 ### 已知缺口
 
-1. `svm_xvm` 剖面下 VM1 没有 vPCI 和 vITS，PCIe 窗口和 ITS 帧都只作为空洞覆盖，§问题里列出的 vPCI ECAM 与 BAR 窗口没有打到。要覆盖 vPCI，需要换一个带 `pt_bdf` 的剖面（例如 `svm_smmu`），另开一片。
+1. `svm_xvm` 剖面下 VM1 没有 vPCI 和 vITS，PCIe 窗口和 ITS 帧都只作为空洞覆盖，§问题里列出的 vPCI ECAM 与 BAR 窗口没有打到。要覆盖 vPCI，需要换一个带 `pt_bdf` 的剖面（例如 `svm_smmu`），另开一片。2026-12-26 补：已由 [vPCI 与 vITS 随机测试](2026-12-26-arm-vpci-fuzz.md)（`test-qemu-pfuzz`，`svm_smmu` 剖面）覆盖，MSI-X 表陷入除外。
 2. Service VM 的特权 hypercall 参数没有做模糊测试。§范围允许只用 host 测试覆盖，本片没有做。
 3. AArch32 的入口不在场景里。
 4. vITS 的 `its_mem` 不遵守 guest 给出的表属性。涉及的表有：命令队列，DT/ITT/集合表，以及 GICR_PROPBASER 指向的 LPI 配置表。
@@ -297,7 +297,7 @@ make test-qemu-gfuzz GFUZZ_SEED=7 GFUZZ_STEPS=200000 GFUZZ_SECS=300 SVM_TEST_TIM
    - 属性不一致只可能来自关着 MMU 运行的 Service VM。Linux 的 hsm 驱动按 RAM（WB）映射，不受影响。
    - 修法是双方在 ABI 里约定属性，或者由 EL2 civac。
 
-6. 场景对内存步骤一律接受外部 abort，所以“本该成功的模拟访问被错误地拒绝”看不出来。
+6. 场景对内存步骤一律接受外部 abort，所以“本该成功的模拟访问被错误地拒绝”看不出来。2026-12-26 补：已关闭。对 vGIC（GICD、全部 GICR 帧）和 vUART 窗口里对齐、不跨页的单寄存器或 pair 访问，外部 abort 改判失败（[vPCI 与 vITS 随机测试](2026-12-26-arm-vpci-fuzz.md)）。
 
 第 4、5 两项记在[缺口盘点](../../reference/arm/gap-analysis-vs-xvisor-bao.md) §3 的“guest cache 维护”一行。
 
