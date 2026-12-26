@@ -182,6 +182,7 @@ Service VM 侧的竞态在真机上要命中检查与投递之间的几条指令
 5. **S5 x86 的 HC_GUEST_DONE 每次都打印**，没有经 `vm_log_ok` 限流（早已记为已知缺口）。
 6. **S6 `trace_2l` 在角色检查之前**：普通 Guest 被拒的调用也进 trace。trace 只在调试构建里，没有安全影响。
 7. 只有 arm64 的 Stage-2 表进了 fuzz，x86 NPT / EPT 没有随机化。
-8. **vUART 与虚拟看门狗的脉冲不经 `irq_shut`**：`vuart.c`、`vwdt.c` 的 `virq_pulse` 没有走这道门，拆除期间仍可能打进 VM。
+8. ~~**vUART 与虚拟看门狗的脉冲不经 `irq_shut`**：`vuart.c`、`vwdt.c` 的 `virq_pulse` 没有走这道门，拆除期间仍可能打进 VM。~~
    后果是下一个 Guest 多收一次边沿中断，不会让线一直有效。发给 Service VM 的 upcall 不受影响：VM0 不会被拆除。
+   2026-12-26 补：已关。`vuart_rx` 与 `vwdt_fire` 在 `irq_lock` 下、`irq_shut` 未置且有 vCPU 在线时才发脉冲；新发现 `vwdt_fire` 的复位分支在拆除中途仍可能置 `stopping`，见[中断状态缺口](2026-12-26-irq-state-gaps.md)。
 9. **`vm_arch_destroy` 若拒绝拆除**，期间丢掉的直通中断不会补发。现在两种架构都不会拒绝，此路径不可达。

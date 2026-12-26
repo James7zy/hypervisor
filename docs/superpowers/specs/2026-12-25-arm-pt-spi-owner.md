@@ -37,6 +37,7 @@ D：make test、test-linux、irqinj、soak、dm_tee；RK3588：改路由压力�
   锁内读到的绑定保证操作的总是本 VM 当时拥有的线；但若该线在两步之间被释放又绑回**同一个** VM，`was` 属于旧绑定，
   可能提前 deactivate 新绑定 pend 的副本，只影响本 VM 自己的线（level 线会再收到一次）。
   代码里以 `shortcut:` 注释记下，升级条件是 `pt_lock` 允许不再是叶子。
+  2026-12-26 补：重新核实过，限度准确：没有换绑时 `was` 对清除与同时到达的中断都给出 GIC 允许的结果；不改，见[中断状态缺口](2026-12-26-irq-state-gaps.md)第 3 项。
 - 设计模式：沿用已有的“单锁保护绑定与其使用”（与 reroute 同一 `pt_lock` 临界区），不引入新结构。
 
 已知缺口见下面「最终做法」的最后一节。
@@ -145,8 +146,8 @@ guest 线程对 VM1 的 SPI 40（绑定物理 72）写 ICPENDR，再写 ISPENDR�
    这是读代码得出的，没有观察到。本片只修了 Distributor 路径；`vm.c` 里 unbind 注释原来的「harmless」已改正，`vgicd_spi_bind`
    上方的注释也限定为「through the distributor」。留给下一片。
    2026-12-25 补：已修（`9487bbe0`）。在 QEMU 和 RK3588 上复现了六种情形（eoir、dir、icactiver、ispendr、icpendr、cpu_off），修复前新主人的中断被提前停用或多收一次；现在 EL2 代做的物理动作先在 `pt_lock` 下核对绑定，`vgic_flush` 在释放之后把旧的 HW=1 项改成软件副本，把线给另一个 VM 之前等旧主人正在运行的 vCPU 确认（否则回可重试的 `HC_EBUSY`），见[spec](2026-12-25-arm-pt-lr-withdraw.md)。
-2. **`vgic.c:677`（`vgic_spi_state`，guest 读 pending 状态的路径）无锁读绑定**：最坏让 guest 读到新主人那条线的 1 位 pending 状态，
-   不产生任何动作。
-3. **`was` 的限度**（见「决定」）：线在两步之间被释放又绑回同一个 VM 时，只影响本 VM 自己的线，代码里有 `shortcut:` 注释。
+2. **`vgic.c:677`（`vgic_spi_state`，guest 读 pending 状态的路径）无锁读绑定**：~~最坏让 guest 读到新主人那条线的 1 位 pending 状态~~，
+   不产生任何动作。2026-12-26 补：读到新主人的位已由 9487bbe0 关闭（换主要等读者的 vCPU 确认）；剩下的是一个正在投递的直通 SPI 可能被一次读漏掉，与已接受的“一次读可能滞后”同类，只改注释，见[中断状态缺口](2026-12-26-irq-state-gaps.md)第 2 项。
+3. **`was` 的限度**（见「决定」）：线在两步之间被释放又绑回同一个 VM 时，只影响本 VM 自己的线，代码里有 `shortcut:` 注释。2026-12-26 补：核实后保留，不修（[中断状态缺口](2026-12-26-irq-state-gaps.md)第 3 项）。
 4. **ISACTIVER 写**用 `phys == 0` 判断是否是软件 SPI，只动本 VM 自己的软件 LR，不碰物理 Distributor；最坏是本 VM 一条刚绑定的
    直通线多一个软件 Active 副本，没有跨 VM 的危害，不处理。

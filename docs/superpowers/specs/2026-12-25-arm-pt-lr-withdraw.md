@@ -149,8 +149,9 @@ fix `9487bbe0`、test `6b91dd61`（`gate/sum`），全部通过：
 3. **settle 跳过已确认 vCPU 的那一步没有测试。**
 4. **SYSTEM_OFF 的窗口**：被 SYSTEM_OFF 扫为 OFF 的 vCPU，从 OFF 发布到 kick 落地之间（大约一次 IPI）guest 可能还在运行，
    `drained` 已经把它当作确认过。最坏是新主人一次中断被提前停用，旧 guest 掌握不了这个时机。
+   2026-12-26 补：核实后不修：窗口约一次 IPI，正确的修法要每 vCPU 一个“已离开硬件”标志，代价超过收益；`drained()` 里加了 `shortcut:` 注释写明触发条件，见[中断状态缺口](2026-12-26-irq-state-gaps.md)第 5 项。
 5. **每次陷入的 DIR（EOImode=1）只要是直通 SPI 的就取一次全局 `pt_lock`**；EL1 上的 Linux 用 EOImode=0，不陷入，不受影响。
 6. **PCI 形式的 assign** 在同样情况下回 EINVAL，DM 当作 "MSI only" 放弃 INTx：安全失败。只在运行中的 VM 被 hc release
    之后立刻经 PCI assign 时会遇到，DM 自己不这样做。
 7. **板上 storm 几乎全落在 vCPU0**（fix 4000 / 0，develop 3974 / 26），板上的改路由压力主要在一个 vCPU 上。
-8. `vgic.c` 的 `vgic_spi_state` 无锁读绑定，最坏漏 1 位 pending 状态（[owner spec](2026-12-25-arm-pt-spi-owner.md) 已知缺口第 2 条）。
+8. `vgic.c` 的 `vgic_spi_state` 无锁读绑定，最坏漏 1 位 pending 状态（[owner spec](2026-12-25-arm-pt-spi-owner.md) 已知缺口第 2 条）。2026-12-26 补：漏读确实存在，属于已接受的“一次读可能滞后”，只改注释；跨 VM 的读法已关，见[中断状态缺口](2026-12-26-irq-state-gaps.md)第 2 项。

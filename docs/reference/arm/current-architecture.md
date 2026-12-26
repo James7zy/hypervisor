@@ -89,7 +89,7 @@
 > `CTLR.EnableLPIs`；LPI 配置（使能位和优先级）在 INV / INVALL / EnableLPIs 时从 guest 的属性表读进缓存，待投递位图 `its.lpi_pend` 与 SPI
 > 共用 `vgic_flush` 的取位路径（优先级取属性表配置字节的 [7:2]）。VM 复位时 `vgic_vm_reset` 把分发器、各重分发器里 guest 可写的寄存器和 vITS 都恢复到复位值（直通绑定和重采样位保留）。
 > MSI 由 DM 发起：`HC_VM_INJECT_MSI(vmid, addr, data, devid)`（`0x0403`，ABI 1.10）/ HSM ioctl 31 `INJECT_MSI` /
-> `vm_inject_msi`；翻译不出的回 `ENODEV`（丢弃并计数），x86 回 `ENOSYS`。2026-12-26 补：`HC_VM_INJECT_MSI`、`HC_VM_IRQLINE`、直通的 INTx / MSI 与限流的延迟投递都在目标 VM 的 `irq_lock` 下检查 `irq_shut` 再投递；reset / destroy 拆除前置 `irq_shut`，这期间 DM 的调用回 `ENODEV`、直通与限流的中断丢弃（电平源保持 asserted）；reset 在 `ptdev_reset_vm` 之前重开；vUART 的脉冲不经这道门；锁序 `lc_lock` → `irq_lock` → virq / vITS / vGIC / Stage-2 / 定时器 / 调度队列（[spec](../../superpowers/specs/2026-12-26-hypercall-fuzz.md)）。DM 的 PCI 核心有了 MSI-X（`pci_emul_add_msixcap`、
+> `vm_inject_msi`；翻译不出的回 `ENODEV`（丢弃并计数），x86 回 `ENOSYS`。2026-12-26 补：`HC_VM_INJECT_MSI`、`HC_VM_IRQLINE`、直通的 INTx / MSI 与限流的延迟投递都在目标 VM 的 `irq_lock` 下检查 `irq_shut` 再投递；reset / destroy 拆除前置 `irq_shut`，这期间 DM 的调用回 `ENODEV`、直通与限流的中断丢弃（电平源保持 asserted）；reset 在 `ptdev_reset_vm` 之前重开；~~vUART 的脉冲不经这道门~~（2026-12-26 补：`vuart_rx` 与 `vwdt_fire` 的脉冲也经这道门，见 [spec](../../superpowers/specs/2026-12-26-irq-state-gaps.md)）；锁序 `lc_lock` → `irq_lock` → virq / vITS / vGIC / Stage-2 / 定时器 / 调度队列（[spec](../../superpowers/specs/2026-12-26-hypercall-fuzz.md)）。DM 的 PCI 核心有了 MSI-X（`pci_emul_add_msixcap`、
 > `pci_generate_msix`，PBA 补发），ivshmem 在 arm64 上成了 ivshmem-doorbell：BAR1 一个 MSI-X 向量，BAR0 `0x0C` 门铃写自己（peer 0）
 > 就发这个向量。DM 的设备树给 GIC 加 `its@8080000` 子节点，`pcie` 加 `msi-map = <0 &its 0 0x100>`（DeviceID = RID）。
 >

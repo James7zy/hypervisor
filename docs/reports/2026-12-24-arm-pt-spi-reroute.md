@@ -207,7 +207,7 @@ IROUTER 写计时。两次上电都没跑到 storm，**两次都是我们自己�
   同时发现的新缺口：unbind 不撤回原 VM 已装进 LR 的 HW=1 副本；线绑给另一个 VM 之后，原 VM 能经旧 LR 的 pINTID 动到新主人的线：guest 以 EOImode=0 EOI 由硬件直接 deactivate，不陷入；DIR、ICPENDR / ICACTIVER、CPU_OFF 由 EL2 代做，同样提前结束新主人正在处理的中断；旧副本 Active 时再写 ISPENDR 会给新主人送去多余的中断。线绑给另一个 VM 之前无害。读代码所得，没有观察到，留给下一片（`rk3588-gates/ptlr/red/analysis.md`）。
   2026-12-25 补（第二条）：已修（`9487bbe0`）。在 QEMU 和 RK3588 上复现了六种情形（eoir、dir、icactiver、ispendr、icpendr、cpu_off），修复前新主人的中断被提前停用或多收一次；现在 EL2 代做的物理动作先在 `pt_lock` 下核对绑定，`vgic_flush` 在释放之后把旧的 HW=1 项改成软件副本，把线给另一个 VM 之前等旧主人正在运行的 vCPU 确认（否则回可重试的 `HC_EBUSY`），见[报告](2026-12-25-arm-pt-lr-withdraw.md)。
 - **`irouter_write` 用普通存储写 `irouter`，读的地方是原子读**：TSan 报数据竞争。AArch64 上对齐的 64 位存储是单拷贝原子的，
-  所以在硬件上读不到半新半旧的值，但按 C 的内存模型不对。
+  所以在硬件上读不到半新半旧的值，但按 C 的内存模型不对。2026-12-26 补：已修，改为 relaxed 原子存储（d9dd28c1），见[中断状态缺口](../superpowers/specs/2026-12-26-irq-state-gaps.md)第 4 项。
 - **`gic_v3.c:124` 改 UART 的 SPI 路由时没有先关它**：那里假定固件交过来时这条线是关着的，没有核实。
 - **host 测试里纯自旋的交接**：`vcpu_state_race_test` 在 2 个 CPU 上挂住，`vm_lifecycle_test.c:658` 用的是同样的写法。
 - **共用 pCPU 的布局和 Linux 下的 storm 没有进门禁**：都只在 RED 的临时构建或临时 runner 里跑过。
