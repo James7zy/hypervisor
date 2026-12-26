@@ -17,6 +17,10 @@
 #include <pci.h>
 #include <mmio.h>
 #include <pgpool.h>
+#include <ptdev.h>
+#include <stdlib.h>
+#include <signal.h>
+#include <unistd.h>
 #include "host_test.h"
 #include "s2_table.h"
 #include "npt.h"
@@ -90,7 +94,17 @@ int vm_arch_dev_intx(struct vm *m, u64 dev)
     n_intx_calls++; dev_vm = m; dev_id = dev;
     return dev_rc;
 }
-void vm_arch_dev_quiesce(struct vm *m) { (void)m; n_quiesce++; }
+/* what another pCPU does while a reset or destroy is under way: at
+ * vm_arch_destroy, at each vCPU's vcpu_arch_destroy (its pending
+ * interrupts cleared) and while the devices are quiesced (a function
+ * reset, up to about 2 s on hardware) */
+static void (*teardown_hook)(struct vm *m);
+void vm_arch_dev_quiesce(struct vm *m)
+{
+    n_quiesce++;
+    if (teardown_hook != NULL)
+        teardown_hook(m);
+}
 void vm_arch_reset(struct vm *m) { (void)m; }
 bool vm_arch_pmu_ok(void) { return true; }
 /* the arch's TEE client registration (vm_set_affinity's tee): what it
@@ -111,7 +125,12 @@ int vm_arch_tee(struct vm *m, bool on)
 static unsigned n_vcpu_reset, n_start;
 int vm_arch_create(struct vm *m) { (void)m; return 0; }
 static int destroy_rc = VM_LC_ENOSYS;
-int vm_arch_destroy(struct vm *m) { (void)m; return destroy_rc; }
+int vm_arch_destroy(struct vm *m)
+{
+    if (teardown_hook != NULL)
+        teardown_hook(m);
+    return destroy_rc;
+}
 void iommu_vm_release(struct vm *m) { (void)m; }
 /* pt DMA: what MEM_REGION asked the IOMMU to follow, the last call. */
 static char iommu_call;         /* 'm', 'u'; 0 none */
@@ -130,7 +149,11 @@ void iommu_vm_unmap(struct vm *m, u64 gpa, u64 len)
     iommu_ipa = gpa;
     iommu_len = len;
 }
-void vcpu_arch_destroy(struct vcpu *v) { (void)v; }
+void vcpu_arch_destroy(struct vcpu *v)
+{
+    if (teardown_hook != NULL)
+        teardown_hook(v->owner);
+}
 void vuart_reset(struct vm *m) { (void)m; }
 void vwdt_reset(struct vm *m) { (void)m; }
 void vcpu_arch_reset(struct vcpu *v, const struct vm_config *cfg)
@@ -257,13 +280,22 @@ int vm_arch_gpa2hpa(struct vm *m, u64 gpa, u64 *pa)
     return 0;
 }
 
+/* another pCPU's lifecycle call, landing inside an IRQLINE or
+ * INJECT_MSI after its checks */
+static void (*race_hook)(struct vm *m);
+
 /* INJECT_MSI's arch half, recording what it got. */
 static u64 msi_args[3];
 static int msi_rc;
+static bool msi_live;
+static u32 n_msi;
 
 int vm_arch_inject_msi(struct vm *m, u64 addr, u64 data, u64 devid)
 {
-    (void)m;
+    n_msi++;
+    if (race_hook != NULL)
+        race_hook(m);
+    msi_live = vm_any_vcpu_on(m);       /* the vITS it writes still has a guest */
     msi_args[0] = addr;
     msi_args[1] = data;
     msi_args[2] = devid;
@@ -283,15 +315,20 @@ static u32 injected_intid;
 
 struct vcpu *vm_arch_virq_route(struct vm *m, u32 virq)
 {
+    if (race_hook != NULL)
+        race_hook(m);
     if (virq < 32U || virq > 1019U)
         return NULL;
     return &m->vcpu[0];
 }
 
+static bool raise_live;     /* the last raise found a vCPU of its VM on */
+
 void vcpu_arch_virq_raise(struct vcpu *v, u32 virq, u32 flags)
 {
-    (void)v; (void)flags;
+    (void)flags;
     injected_intid = virq;
+    raise_live = vm_any_vcpu_on(v->owner);
 }
 
 /* the throttle's clock and window timer. A 1 MHz counter makes a
@@ -333,12 +370,15 @@ void vm_arch_ptdev_settle(struct vm *m, u32 gen)
     settle_gen = gen;
 }
 
-/* no MSI is remapped here. */
+/* no MSI is remapped here, unless a test asks (its slot recorded). */
+static int msi_bind_rc = -1;
+static u32 msi_bind_k;
 int vm_arch_msi_bind(struct vm *m, u16 bdf, u32 idx, u32 k, u64 addr, u32 data,
                      u64 *paddr, u32 *pdata)
 {
-    (void)m; (void)bdf; (void)idx; (void)k; (void)addr; (void)data; (void)paddr; (void)pdata;
-    return -1;
+    (void)m; (void)bdf; (void)idx; (void)addr; (void)data; (void)paddr; (void)pdata;
+    msi_bind_k = k;
+    return msi_bind_rc;
 }
 
 void vm_arch_msi_unbind(u16 bdf, u32 idx, u32 k)
@@ -1975,6 +2015,685 @@ static void test_mem_region_tee(void)
     TEST_ASSERT(hypercall_dispatch(service, HC_VM_RESUME, g, &ret) == HC_OK);   /* running again */
 }
 
+static bool held(const struct spinlock *l)
+{
+    return __atomic_load_n(&l->next, __ATOMIC_RELAXED) !=
+           __atomic_load_n(&l->owner, __ATOMIC_RELAXED);
+}
+
+/* One thread: a reset or destroy another pCPU makes inside a call that
+ * holds the VM's lifecycle lock, or the lock it shuts the device model's
+ * lines out with, would wait for it, so it runs after. */
+static bool lc_held(const struct vm *m)
+{
+    return held(&m->lc_lock) || held(&m->irq_lock);
+}
+
+static bool reset_late;
+
+static void reset_vm1(void)
+{
+    u64 ret = 0;
+
+    TEST_ASSERT(hypercall_dispatch(&vm[0], HC_VM_RESET, (const u64[]){ 1, 0, 0, 0, 0 }, &ret) == HC_OK);
+}
+
+/* another pCPU resets VM1 inside the call, once */
+static void reset_vm1_once(struct vm *m)
+{
+    if (m != &vm[1])
+        return;
+    race_hook = NULL;
+    if (lc_held(m))
+        reset_late = true;
+    else
+        reset_vm1();
+}
+
+static void stop_vm1(void)
+{
+    u64 ret = 0;
+
+    author_vms();
+    destroy_rc = 0;
+    TEST_ASSERT(hypercall_dispatch(&vm[0], HC_VM_PAUSE, (const u64[]){ 1, 0, 0, 0, 0 }, &ret) == HC_OK);
+    for (u32 p = 0; p < NR_CPUS; p++)
+        vm[1].pause_ack[p] = vm[1].pause_state;
+}
+
+/* IRQLINE checks that a vCPU is on and then drives the line, with no
+ * lifecycle lock between: a reset (or destroy) that lands in between has
+ * already released the device model's lines (dm_lines_off), and the line
+ * is then claimed and raised again on the reset VM, which boots with it
+ * asserted. The call must take effect before the reset or not at all. */
+static void test_irqline_races_reset(void)
+{
+    u64 ret = 0;
+
+    stop_vm1();
+    injected_intid = 0;
+    reset_late = false;
+    race_hook = reset_vm1_once;
+    (void)hypercall_dispatch(&vm[0], HC_VM_IRQLINE,
+                             (const u64[]){ 1, 40, HC_IRQLINE_HIGH, 0, 0 }, &ret);
+    race_hook = NULL;
+    if (reset_late) {
+        reset_vm1();
+        injected_intid = 0;     /* delivered before the reset, which clears it */
+    }
+    TEST_ASSERT(vm[1].lc == VM_LC_CREATED);
+    TEST_ASSERT(vm[1].virq.line[40].owner != VIRQ_SRC_DM);
+    TEST_ASSERT(injected_intid != 40U);         /* nothing into the reset vCPU */
+    TEST_ASSERT(hypercall_dispatch(&vm[0], HC_VM_START, (const u64[]){ 1, 0, 0, 0, 0 }, &ret) == HC_OK);
+    TEST_ASSERT(vm[1].virq.line[40].asserted == 0U);
+}
+
+/* INJECT_MSI: the same window. The arch is asked to deliver to a VM a
+ * reset has already put back to CREATED, every vCPU OFF. */
+static void test_inject_msi_races_reset(void)
+{
+    u64 ret = 0;
+    s64 rc;
+
+    stop_vm1();
+    msi_rc = 0;
+    msi_live = true;
+    reset_late = false;
+    race_hook = reset_vm1_once;
+    rc = hypercall_dispatch(&vm[0], HC_VM_INJECT_MSI,
+                            (const u64[]){ 1, 0x08090040ULL, 0, 0, 0 }, &ret);
+    race_hook = NULL;
+    if (reset_late)
+        reset_vm1();
+    TEST_ASSERT(vm[1].lc == VM_LC_CREATED);
+    TEST_ASSERT(rc != HC_OK || msi_live);
+}
+
+static s64 mid_line, mid_msi;
+static bool mid_bad;
+static u32 mid_n;
+#define MID_PHYS 112U           /* a passed-through edge line, VM1's 52 */
+
+static void dm_calls(struct vm *m)
+{
+    u64 ret = 0;
+
+    mid_line = hypercall_dispatch(&vm[0], HC_VM_IRQLINE,
+                                  (const u64[]){ m->id, 40, HC_IRQLINE_HIGH, 0, 0 }, &ret);
+    mid_msi = hypercall_dispatch(&vm[0], HC_VM_INJECT_MSI,
+                                 (const u64[]){ m->id, 0x08090040ULL, 0, 0, 0 }, &ret);
+}
+
+/* every source at once: the device model's calls, the passed-through
+ * line and MSI arriving on another pCPU, the throttle's window ending
+ * with a held edge. Nothing may reach the VM. */
+static void sources_mid_teardown(struct vm *m)
+{
+    u32 n = n_msi;
+
+    mid_n++;
+    injected_intid = 0;
+    dm_calls(m);
+    (void)ptdev_irq(MID_PHYS);
+    (void)ptdev_msi_irq(msi_bind_k);
+    m->virq.thr_timer.fn(&m->virq.thr_timer);
+    if (mid_line != HC_ENODEV || mid_msi != HC_ENODEV || injected_intid != 0U || n_msi != n)
+        mid_bad = true;
+}
+
+static void stalled(int sig)
+{
+    (void)sig;
+    printf("FAIL %s: a line or MSI call waited for a teardown\n", __FILE__);
+    fflush(stdout);
+    _exit(1);
+}
+
+/* VM1 stopped with a passed-through edge line, a passed-through MSI and
+ * a throttle window holding an edge of the device model's line 42. */
+static void sources_vm1(void)
+{
+    u64 ret = 0, pa;
+    u32 pd;
+
+    stop_vm1();
+    virq_init(&vm[1]);
+    msi_rc = 0;
+    TEST_ASSERT(hypercall_dispatch(&vm[0], HC_PTDEV_ASSIGN,
+                                   (const u64[]){ 1, MID_PHYS, 52, 0, 0 }, &ret) == HC_OK);
+    msi_bind_rc = 0;
+    TEST_ASSERT(ptdev_msi_set(&vm[1], 0x0800, 0, 0x08090040ULL, 0, &pa, &pd) == 1);
+    msi_bind_rc = -1;
+    TEST_ASSERT(hypercall_dispatch(&vm[0], HC_VM_IRQ_THROTTLE, (const u64[]){ 1, 500, 0, 0, 0 },
+                                   &ret) == HC_OK);
+    for (u32 i = 0; i < 2U; i++)
+        TEST_ASSERT(hypercall_dispatch(&vm[0], HC_VM_IRQLINE,
+                                       (const u64[]){ 1, 42, HC_IRQLINE_PULSE, 0, 0 }, &ret) == HC_OK);
+    TEST_ASSERT(vm[1].virq.thr_pend[1] == 1U << 10);      /* the second, held */
+}
+
+/* A reset from another pCPU inside the delivery of a passed-through
+ * line, a passed-through MSI or the throttle window's held edge: the
+ * delivery comes before it or not at all, never into the reset VM. */
+static void test_sources_race_reset(void)
+{
+    u64 ret = 0;
+
+    for (u32 i = 0; i < 3U; i++) {
+        sources_vm1();
+        raise_live = msi_live = true;
+        reset_late = false;
+        race_hook = reset_vm1_once;
+        if (i == 0U)
+            TEST_ASSERT(ptdev_irq(MID_PHYS));
+        else if (i == 1U)
+            TEST_ASSERT(ptdev_msi_irq(msi_bind_k));
+        else
+            vm[1].virq.thr_timer.fn(&vm[1].virq.thr_timer);
+        race_hook = NULL;
+        if (reset_late)
+            reset_vm1();
+        TEST_ASSERT(vm[1].lc == VM_LC_CREATED);         /* the delivery got that far */
+        TEST_ASSERT(raise_live && msi_live);
+        TEST_ASSERT(hypercall_dispatch(&vm[0], HC_PTDEV_RELEASE,
+                                       (const u64[]){ 1, MID_PHYS, 0, 0, 0 }, &ret) == HC_OK);
+    }
+}
+
+/* While a reset or destroy runs, from its first step on, the device
+ * model's calls (an irqfd's IRQLINE, a vhost signal during pause, reset,
+ * start), a passed-through device's interrupts and the throttle's window
+ * end deliver nothing: the vCPUs' pending state is cleared early in
+ * either, and one landing after that would reach the next guest. The
+ * calls are refused at once: the teardown holds the lifecycle lock
+ * through a function reset, which they must not wait on, spinning at
+ * EL2. Afterwards they are taken again. */
+static void test_irq_mid_teardown(void)
+{
+    static const u32 call[] = { HC_VM_RESET, HC_VM_DESTROY };
+    const u64 g1[] = { 1, 0, 0, 0, 0 };
+    u64 ret = 0;
+
+    for (u32 i = 0; i < 2U; i++) {
+        sources_vm1();
+        mid_bad = false;
+        mid_n = 0;
+        teardown_hook = sources_mid_teardown;
+        signal(SIGALRM, stalled);
+        alarm(5);               /* a wait in one thread never ends */
+        TEST_ASSERT(hypercall_dispatch(&vm[0], call[i], g1, &ret) == HC_OK);
+        alarm(0);
+        teardown_hook = NULL;
+        TEST_ASSERT(mid_n >= 3U && !mid_bad);
+        TEST_ASSERT(vm[1].virq.line[40].owner != VIRQ_SRC_DM && vm[1].virq.line[40].asserted == 0U);
+        /* and taken again once the VM runs again */
+        if (i == 1U)
+            TEST_ASSERT(hypercall_dispatch(&vm[0], HC_VM_CREATE, g1, &ret) == HC_OK);
+        TEST_ASSERT(hypercall_dispatch(&vm[0], HC_VM_START, g1, &ret) == HC_OK);
+        dm_calls(&vm[1]);
+        TEST_ASSERT(mid_line == HC_OK && mid_msi == HC_OK);
+        injected_intid = 0;
+        TEST_ASSERT(ptdev_irq(MID_PHYS) == (i == 0U) && injected_intid == (i == 0U ? 52U : 0U));
+        if (i == 0U)
+            TEST_ASSERT(hypercall_dispatch(&vm[0], HC_PTDEV_RELEASE,
+                                           (const u64[]){ 1, MID_PHYS, 0, 0, 0 }, &ret) == HC_OK);
+    }
+    /* a destroy the arch refuses changes nothing: still taken */
+    stop_vm1();
+    destroy_rc = VM_LC_ENOSYS;
+    TEST_ASSERT(hypercall_dispatch(&vm[0], HC_VM_DESTROY, g1, &ret) != HC_OK);
+    dm_calls(&vm[1]);
+    TEST_ASSERT(mid_line == HC_OK && mid_msi == HC_OK);
+}
+
+/*
+ * Seeded random hypercalls (HCFUZZ_SEED, HCFUZZ_STEPS replay a run,
+ * HCFUZZ_TRACE prints each call; real arm64 tables). An ordinary guest's call is refused -- VERSION and its own
+ * QUERY aside -- and changes nothing; the Service VM's lifecycle calls
+ * follow the state machine; MEM_REGION changes the tables only as its op
+ * says, only inside the windows, only on a stopped VM; a refusal changes
+ * nothing. Half the Service VM's calls are well formed, so each call also
+ * succeeds (counted). Lifecycle calls also land inside the calls that run
+ * unlocked (race_hook). At the end every VM is destroyed and created again:
+ * no table page, line or interrupt kept.
+ */
+
+static u64 fz_rng;
+static u32 fz_step;
+static bool fz_bad, fz_raced, fz_race_ok, fz_trace;
+static u32 fz_late_id, fz_late_vm;
+static u8 sh_lc[NR_VMS];
+static struct { u32 vm; u64 ipa, pa; } sh_map[512];
+static u32 sh_n;
+static bool sh_lost[NR_VMS];             /* a range too large to follow */
+static u8 fz_pt[IRQ_OWNER_MAX];          /* lines a PTDEV_ASSIGN gave */
+
+/* the first failure of each check is printed; the run goes on, so one
+ * seed shows every check it breaks */
+static u32 fz_seen[64], fz_nseen;
+#define FZ(c) do { if (!(c)) fz_fail(__LINE__, #c); } while (0)
+static u64 fz_seed;
+
+static void fz_fail(u32 line, const char *what)
+{
+    fz_bad = true;
+    for (u32 i = 0; i < fz_nseen; i++)
+        if (fz_seen[i] == line)
+            return;
+    if (fz_nseen < 64U)
+        fz_seen[fz_nseen++] = line;
+    printf("FAIL hcfuzz seed %llu step %u line %u: %s\n", (unsigned long long)fz_seed,
+           fz_step, line, what);
+}
+
+static u64 fz(u64 n)
+{
+    fz_rng ^= fz_rng << 13;
+    fz_rng ^= fz_rng >> 7;
+    fz_rng ^= fz_rng << 17;
+    return n != 0U ? fz_rng % n : fz_rng;
+}
+
+static const u32 fz_ids[] = {
+    HC_VERSION, HC_GUEST_DONE, HC_VM_QUERY, HC_VM_PAUSE, HC_VM_RESUME, HC_VM_CREATE,
+    HC_VM_START, HC_VM_RESET, HC_VM_DESTROY, HC_VM_SET_AFFINITY, HC_VM_SET_MMIO_WINDOW,
+    HC_IO_REQ_PAGE, HC_IO_REQ_DONE, HC_VM_MEM_REGION, HC_VM_GPA2HPA, HC_SETUP_SBUF,
+    HC_NR(HC_MOD_IRQ, 0), HC_IRQ_OWNER_QUERY, HC_VM_IRQLINE, HC_VM_INJECT_MSI,
+    HC_PTDEV_ASSIGN, HC_PTDEV_RELEASE, HC_VM_IRQ_THROTTLE, HC_DEV_ASSIGN, HC_DEV_DEASSIGN,
+    HC_NR(HC_MOD_DEV, 2), 0xFFFFU,
+};
+#define FZ_N (sizeof(fz_ids) / sizeof(fz_ids[0]))
+static unsigned fz_ok[FZ_N], fz_no[FZ_N];
+
+static const u64 fz_vals[] = {
+    0, 1, 2, 3, 4, 7, 8, 32, 40, 1019, 1020, 0xFFFF, 0x10000, 0x1000, 0x1001, 0x2000,
+    0x01000000, 0x01001000, 0x40000000, 0x40001000, 0x400FF000, 0x40100000, 0x50000000,
+    0x10000000, 0x2F000000, 0x0201, 0x09100000, 1ULL << 39, ~0ULL, ~0xFFFULL,
+    OWN_RW, OWN_UNMAP, OWN_RO, OWN_RW | (3ULL << 5), HC_AFFINITY_TEE | HC_AFFINITY_RT,
+};
+
+static int sh_find(u32 t, u64 ipa)
+{
+    for (u32 k = 0; k < sh_n; k++)
+        if (sh_map[k].vm == t && sh_map[k].ipa == ipa)
+            return (int)k;
+    return -1;
+}
+
+/* the table holds what the shadow says for this page */
+static bool page_ok(u32 t, u64 ipa)
+{
+    u64 pa = 0;
+    int k = sh_find(t, ipa), r = s2_lookup(tbl_root[t], ipa, &pa);
+
+    return sh_lost[t] || (k < 0 ? r != 0 : r == 0 && pa == sh_map[k].pa);
+}
+
+static bool stopped_now(u32 t)
+{
+    bool p, q;
+
+    vm_pause_query(&vm[t], &p, &q);
+    return p && q;
+}
+
+static u64 fz_digest(void)
+{
+    u64 h = 1469598103934665603ULL;
+#define MIX(x) do { const u8 *b_ = (const u8 *)&(x); \
+    for (size_t i_ = 0; i_ < sizeof(x); i_++) h = (h ^ b_[i_]) * 1099511628211ULL; } while (0)
+    for (u32 i = 0; i < (u32)NR_VMS; i++) {
+        const struct vm *m = &vm[i];
+
+        MIX(m->lc); MIX(m->pause_state); MIX(m->pause_ack); MIX(m->restart);
+        MIX(m->config); MIX(*m->config); MIX(m->virq.line); MIX(m->virq.thr_period);
+        MIX(m->lifeline);
+        for (u32 j = 0; j < (u32)VCPUS_PER_VM; j++) {
+            MIX(m->vcpu[j].state); MIX(m->vcpu[j].io_wait); MIX(m->vcpu[j].launched);
+        }
+    }
+#undef MIX
+    return h;
+}
+
+/* the arch's half of a destroy: the tables go, an empty root waits */
+static void fz_tables_gone(u32 t)
+{
+    s2_teardown(tbl_root[t], &tbl_pool);
+    sh_lost[t] = false;
+    for (u32 k = 0; k < sh_n; )
+        if (sh_map[k].vm == t)
+            sh_map[k] = sh_map[--sh_n];
+        else
+            k++;
+}
+
+static s64 fz_call(struct vm *c, u32 id, const u64 a[5]);
+
+/* a lifecycle call on t, the shadow's rule checked both ways */
+static void fz_lc(u32 id, u32 t)
+{
+    u64 a[5] = { t, 0, 0, 0, 0 };
+    bool paused, q, stop;
+    s64 rc;
+
+    vm_pause_query(&vm[t], &paused, &q);
+    stop = paused && q;
+    rc = fz_call(&vm[0], id, a);
+    bool want = id == HC_VM_CREATE ? sh_lc[t] == VM_LC_EMPTY :
+                id == HC_VM_START ? sh_lc[t] == VM_LC_CREATED :
+                id == HC_VM_RESET ? sh_lc[t] == VM_LC_STARTED && stop :
+                id == HC_VM_DESTROY ? sh_lc[t] == VM_LC_CREATED || (sh_lc[t] == VM_LC_STARTED && stop) :
+                id == HC_VM_PAUSE ? sh_lc[t] == VM_LC_STARTED && !paused :
+                sh_lc[t] == VM_LC_STARTED && paused;            /* RESUME */
+    /* a post-launched start may meet a pCPU another VM holds */
+    FZ(rc == HC_OK ? want : !want || (id == HC_VM_START && t == 2U));
+    if (rc != HC_OK)
+        return;
+    if (id == HC_VM_CREATE || id == HC_VM_RESET)
+        sh_lc[t] = VM_LC_CREATED;
+    else if (id == HC_VM_START)
+        sh_lc[t] = VM_LC_STARTED;
+    else if (id == HC_VM_DESTROY) {
+        sh_lc[t] = VM_LC_EMPTY;
+        fz_tables_gone(t);
+    }
+}
+
+/* another pCPU's Service VM thread, inside an IRQLINE or INJECT_MSI */
+static void fz_race(struct vm *m)
+{
+    if (!fz_race_ok || m->id == 0U || fz(4) != 0U || !stopped_now(m->id))
+        return;
+    fz_race_ok = false;
+    if (lc_held(m)) {                   /* it waits for the lock: after the call */
+        fz_late_id = fz(2) != 0U ? HC_VM_RESET : HC_VM_DESTROY;
+        fz_late_vm = m->id;
+        return;
+    }
+    fz_lc(fz(2) != 0U ? HC_VM_RESET : HC_VM_DESTROY, m->id);
+    fz_raced = true;                    /* after: the nested call clears it */
+}
+
+/* MEM_REGION from the Service VM: the result against the shadow */
+static void fz_mem(const u64 a[5], s64 rc, bool stop_before, u8 lc_before)
+{
+    u32 t = (u32)a[0];
+    u64 op = a[1] & 3U, ipa = a[2], len = a[4], n = len / 0x1000U;
+    const struct vm_config *cfg = t < (u32)NR_VMS ? vm[t].config : NULL;
+    bool aligned = ((ipa | len) & 0xFFFU) == 0U && len != 0U && ipa + len > ipa;
+    u32 mapped = 0;
+
+    /* shortcut: pages are followed for ranges of up to 16 pages (every
+     * well-formed call); a larger one that succeeds (a static VM has no
+     * window) stops the page checks of its VM until it is destroyed.
+     * Widen if such calls should be checked page by page. */
+    if (rc != HC_OK) {
+        for (u64 i = 0; aligned && n <= 16U && t >= 1U && t < (u32)NR_VMS && i < n; i++)
+            FZ(page_ok(t, ipa + i * 0x1000U));
+        return;
+    }
+    FZ(t == 1U || t == 2U);
+    FZ(aligned);
+    if (t != 1U && t != 2U)
+        return;
+    if (n > 16U) {
+        sh_lost[t] = true;
+        return;
+    }
+    FZ(lc_before == VM_LC_CREATED || (lc_before == VM_LC_STARTED && stop_before));
+    if (cfg->load_order == VM_LOAD_POST_LAUNCHED)
+        FZ((ipa >= cfg->mem_base && ipa + len <= cfg->mem_base + cfg->mem_size) ||
+           (ipa >= cfg->mmio_base && ipa + len <= cfg->mmio_base + cfg->mmio_size));
+    for (u64 i = 0; i < n; i++)
+        mapped += sh_find(t, ipa + i * 0x1000U) >= 0 ? 1U : 0U;
+    FZ(sh_lost[t] || (op == HC_MEM_OP_MAP ? mapped == 0U : mapped == n));
+    for (u64 i = 0; i < n; i++) {
+        u64 at = ipa + i * 0x1000U, pa = 0;
+        int k = sh_find(t, at);
+
+        if (op == HC_MEM_OP_MAP && k < 0 && sh_n < 512U) {
+            sh_map[sh_n].vm = t;
+            sh_map[sh_n].ipa = at;
+            sh_map[sh_n++].pa = (a[3] + i * 0x1000U) | 0x80000000ULL;
+        } else if (op == HC_MEM_OP_UNMAP && k >= 0) {
+            sh_map[k] = sh_map[--sh_n];
+        }
+        FZ(page_ok(t, at));
+        /* after a failure the shadow follows the table, so one fault is
+         * reported once and not again at every later check */
+        k = sh_find(t, at);
+        if (s2_lookup(tbl_root[t], at, &pa) == 0 && k < 0 && sh_n < 512U) {
+            sh_map[sh_n].vm = t;
+            sh_map[sh_n].ipa = at;
+            sh_map[sh_n++].pa = pa;
+        } else if (s2_lookup(tbl_root[t], at, &pa) != 0 && k >= 0) {
+            sh_map[k] = sh_map[--sh_n];
+        } else if (k >= 0) {
+            sh_map[k].pa = pa;
+        }
+    }
+}
+
+/* numbers no table entry serves */
+static bool fz_unknown(u32 id)
+{
+    return id == HC_GUEST_DONE || id == HC_NR(HC_MOD_IRQ, 0) || id == HC_NR(HC_MOD_DEV, 2) ||
+           id == 0xFFFFU;
+}
+
+/* One call, checked: an ordinary guest's is refused and changes nothing;
+ * a Service VM call that is refused changes nothing either, but for
+ * IO_REQ_DONE, which retires the slot of a waiter that is gone. */
+static s64 fz_call(struct vm *c, u32 id, const u64 a[5])
+{
+    u64 ret = 0, before = fz_digest();
+    u8 lc_before = a[0] < (u64)NR_VMS ? vm[a[0]].lc : VM_LC_EMPTY;
+    bool stop_before = a[0] < (u64)NR_VMS && stopped_now((u32)a[0]);
+    u32 k = 0;
+
+    while (fz_ids[k] != id)
+        k++;
+    fz_raced = false;
+    fz_race_ok = id == HC_VM_IRQLINE || id == HC_VM_INJECT_MSI;
+    s64 rc = hypercall_dispatch(c, id, a, &ret);
+    fz_race_ok = false;
+    if (fz_late_id != 0U) {
+        u32 late = fz_late_id;
+
+        fz_late_id = 0;
+        fz_lc(late, fz_late_vm);
+        fz_raced = true;
+    }
+    (rc == HC_OK ? fz_ok : fz_no)[k]++;
+    if (fz_trace)
+        printf("hcfuzz %u: VM%u %x(%llx %llx %llx %llx %llx) = %lld%s\n", fz_step, c->id, id,
+               (unsigned long long)a[0], (unsigned long long)a[1], (unsigned long long)a[2],
+               (unsigned long long)a[3], (unsigned long long)a[4], (long long)rc,
+               fz_raced ? " raced" : "");
+    if (!vm_is_service(c)) {
+        FZ(rc == HC_OK ? id == HC_VERSION || (id == HC_VM_QUERY && a[0] == c->id) :
+           rc == (id == HC_VM_QUERY ? (a[0] < (u64)NR_VMS ? HC_EPERM : HC_ENODEV) :
+                  fz_unknown(id) ? HC_ENOSYS : HC_EPERM));
+        FZ(fz_digest() == before);
+    } else if (rc != HC_OK && id != HC_IO_REQ_DONE && !fz_raced) {
+        FZ(fz_digest() == before);
+    }
+    /* an MSI the arch took reached a VM that still runs */
+    if (rc == HC_OK && id == HC_VM_INJECT_MSI)
+        FZ(msi_live);
+    if (rc == HC_OK && id == HC_PTDEV_ASSIGN && (a[3] & HC_PTDEV_PCI) == 0U)
+        fz_pt[a[1]] = 1;
+    if (vm_is_service(c) && id == HC_VM_MEM_REGION && !fz_raced)
+        fz_mem(a, rc, stop_before, lc_before);
+    return rc;
+}
+
+/* the Service VM's well-formed arguments for id, target 1 or 2 */
+static void fz_plausible(u32 id, u64 a[5])
+{
+    u32 t = 1U + (u32)fz(2);
+    u64 base = t == 1U ? 0x01000000ULL : fz(4) != 0U ? 0x40000000ULL : 0x10000000ULL;
+
+    a[0] = t;
+    a[1] = a[2] = a[3] = a[4] = 0;
+    switch (id) {
+    case HC_VM_SET_AFFINITY:
+        a[1] = fz(2) != 0U ? 0x0201 : 0x03;
+        a[2] = a[1] == 0x03 ? 1 : 2;
+        a[3] = fz(4) == 0U ? HC_AFFINITY_TEE : 0;
+        break;
+    case HC_VM_SET_MMIO_WINDOW: a[1] = 0x10000000ULL; a[2] = 0x2F000000ULL; break;
+    case HC_VM_MEM_REGION:
+        /* as the device model does: stop the VM first, mostly */
+        if (fz(4) != 0U && sh_lc[t] == VM_LC_STARTED) {
+            if ((vm[t].pause_state & 1U) == 0U)
+                fz_lc(HC_VM_PAUSE, t);
+            for (u32 p = 0; p < NR_CPUS; p++)
+                vm[t].pause_ack[p] = vm[t].pause_state;
+        }
+        a[1] = fz(3) == 0U ? OWN_UNMAP : fz(2) != 0U ? OWN_RW : OWN_RO;
+        if (sh_n != 0U && fz(2) != 0U) {        /* a page it holds */
+            u32 k = (u32)fz(sh_n);
+
+            if (sh_map[k].vm == t && fz(3) == 0U) {
+                /* a MAP that ends on it: refused, after a prefix when the
+                 * run splits at 2 MB -- the rollback's case */
+                a[1] = OWN_RW;
+                a[2] = sh_map[k].ipa - 0x1000U * (1U + fz(3));
+                a[3] = 0x40000000ULL + 0x1000U * fz(64);
+                a[4] = sh_map[k].ipa + 0x1000U - a[2];
+                break;
+            }
+            if (sh_map[k].vm == t) {
+                a[1] = fz(2) != 0U ? OWN_UNMAP : OWN_RO;
+                a[2] = sh_map[k].ipa;
+                a[3] = 0;
+                a[4] = 0x1000U;
+                break;
+            }
+        }
+        /* also across a 2 MB line, where MAP splits its run */
+        a[2] = base + (fz(2) != 0U ? 0x1000U * fz(8) : 0x1FE000U + 0x1000U * fz(4));
+        a[3] = 0x40000000ULL + 0x1000U * fz(64);
+        a[4] = 0x1000U * (1U + fz(3));
+        break;
+    case HC_VM_GPA2HPA: a[1] = base + 0x1000U * fz(8); break;
+    case HC_IRQ_OWNER_QUERY: a[0] = 32U + fz(64); break;
+    case HC_SETUP_SBUF: a[0] = fz(4); a[1] = fz(2); break;
+    case HC_VM_IRQLINE: a[1] = 32U + fz(8); a[2] = fz(3); break;
+    case HC_PTDEV_ASSIGN: a[1] = 40U + fz(4); a[2] = 40U + fz(4); a[3] = fz(2); break;
+    case HC_PTDEV_RELEASE: a[1] = 40U + fz(4); break;
+    case HC_VM_IRQ_THROTTLE: a[1] = fz(1000); break;
+    default: break;
+    }
+}
+
+/* the invariants between calls */
+static void fz_check(void)
+{
+    for (u32 t = 0; t < (u32)NR_VMS; t++)
+        FZ(!vm[t].irq_shut);                /* only inside a reset or destroy */
+    for (u32 t = 1; t < (u32)NR_VMS; t++) {
+        FZ(vm[t].lc == sh_lc[t]);
+        /* create, reset and destroy release the device model's lines
+         * (dm_lines_off), and a VM with no vCPU on takes none */
+        for (u32 i = 0; sh_lc[t] != VM_LC_STARTED && i < VIRQ_MAX; i++)
+            FZ(vm[t].virq.line[i].owner != VIRQ_SRC_DM);
+    }
+    for (u32 k = 0; k < sh_n; k++)
+        FZ(page_ok(sh_map[k].vm, sh_map[k].ipa));
+}
+
+static void test_fuzz(void)
+{
+    const char *s = getenv("HCFUZZ_SEED"), *n = getenv("HCFUZZ_STEPS");
+    u32 steps = n != NULL ? (u32)strtoul(n, NULL, 0) : 200000U, used;
+
+    fz_seed = s != NULL ? strtoull(s, NULL, 0) : 1U;
+    fz_trace = getenv("HCFUZZ_TRACE") != NULL;
+    fz_rng = fz_seed * 0x9E3779B97F4A7C15ULL + 1U;
+    author_vms();
+    tables = ARM_S2;
+    TEST_ASSERT(pg_pool_init(&tbl_pool, tbl_mem, 64) == 0);
+    tbl_root[1] = pg_pool_alloc(&tbl_pool);
+    tbl_root[2] = pg_pool_alloc(&tbl_pool);
+    used = tbl_pool.used;
+    destroy_rc = dev_rc = msi_rc = sbuf_rc = tee_rc = 0;
+    caller_ram_end = ~0ULL;
+    gpa_scatter = false;
+    for (u32 t = 0; t < (u32)NR_VMS; t++)
+        sh_lc[t] = VM_LC_STARTED;
+    race_hook = fz_race;
+    for (fz_step = 0; fz_step < steps; fz_step++) {
+        u32 t = 1U + (u32)fz(2), r = (u32)fz(16);
+        u64 a[5];
+
+        if (r == 0U) {                  /* its pCPUs reach their safe point */
+            for (u32 p = 0; p < NR_CPUS; p++)
+                vm[t].pause_ack[p] = vm[t].pause_state;
+        } else if (r == 1U && sh_lc[t] == VM_LC_STARTED &&
+                   vm[t].vcpu[0].state != VCPU_OFF) {   /* vCPU0 waits on the DM */
+            vm[t].vcpu[0].state = VCPU_BLOCKED_IO;
+            vm[t].vcpu[0].io_wait.active = true;
+            io_req_page_get(t)->slot[0].processed = ACRN_IOREQ_STATE_COMPLETE;
+        } else if (r < 6U) {
+            static const u32 lc[] = { HC_VM_CREATE, HC_VM_START, HC_VM_RESET, HC_VM_DESTROY,
+                                      HC_VM_PAUSE, HC_VM_RESUME };
+            fz_lc(lc[fz(6)], t);
+        } else {
+            u32 id = fz_ids[fz(FZ_N)];
+            struct vm *c = fz(4) == 0U ? &vm[t] : &vm[0];
+
+            if (vm_is_service(c) && fz(2) != 0U) {
+                fz_plausible(id, a);
+            } else {
+                for (u32 i = 0; i < 5U; i++)
+                    a[i] = fz(8) != 0U ? fz_vals[fz(sizeof(fz_vals) / sizeof(fz_vals[0]))] : fz(0);
+            }
+            if (id == HC_VM_CREATE || id == HC_VM_START || id == HC_VM_RESET ||
+                id == HC_VM_DESTROY || id == HC_VM_PAUSE || id == HC_VM_RESUME) {
+                if (vm_is_service(c) && (a[0] == 1U || a[0] == 2U)) {
+                    fz_lc(id, (u32)a[0]);
+                    fz_check();
+                    continue;
+                }
+            }
+            if (fz_call(c, id, a) == HC_OK && id == HC_IO_REQ_DONE)
+                vm[a[0]].vcpu[a[1]].state = VCPU_RUNNABLE;   /* sched_wake_io's part */
+        }
+        fz_check();
+    }
+    race_hook = NULL;
+    /* every VM goes, every VM comes back: nothing kept */
+    for (u32 t = 1; t < (u32)NR_VMS; t++) {
+        if (sh_lc[t] == VM_LC_STARTED && !stopped_now(t)) {
+            if (!(vm[t].pause_state & 1U))
+                fz_lc(HC_VM_PAUSE, t);
+            for (u32 p = 0; p < NR_CPUS; p++)
+                vm[t].pause_ack[p] = vm[t].pause_state;
+        }
+        if (sh_lc[t] != VM_LC_EMPTY)
+            fz_lc(HC_VM_DESTROY, t);
+        FZ(sh_lc[t] == VM_LC_EMPTY);
+        fz_lc(HC_VM_CREATE, t);
+        FZ(sh_lc[t] == VM_LC_CREATED);
+    }
+    fz_check();
+    FZ(tbl_pool.used == used);
+    for (u32 i = 0; i < IRQ_OWNER_MAX; i++)
+        if (fz_pt[i] != 0U)
+            FZ((irq_owner_query(i) & 3U) != HC_IRQ_OWNER_USER_VM);
+    printf("hcfuzz seed %llu, %u steps, calls that succeeded:", (unsigned long long)fz_seed, fz_step);
+    for (u32 k = 0; k < FZ_N; k++) {
+        printf(" %x:%u/%u", fz_ids[k], fz_ok[k], fz_ok[k] + fz_no[k]);
+        /* every call of the table succeeds at least once; the others never */
+        FZ(steps < 10000U || (fz_unknown(fz_ids[k]) ? fz_ok[k] == 0U : fz_ok[k] != 0U));
+    }
+    printf("\n");
+    TEST_ASSERT(!fz_bad);
+}
+
 int main(void)
 {
     test_ids();
@@ -2007,6 +2726,11 @@ int main(void)
     test_pt_assign_undo(X86_NPT);
     test_pt_bar_hit();
     test_unknown();
+    test_irqline_races_reset();
+    test_inject_msi_races_reset();
+    test_irq_mid_teardown();
+    test_sources_race_reset();
+    test_fuzz();
 
     printf("hypercall %s (%d assertions)\n",
            tests_failed ? "FAIL" : "PASS", tests_run);
