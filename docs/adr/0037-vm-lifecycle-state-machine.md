@@ -32,7 +32,7 @@ stateDiagram-v2
    pCPU、可能打印（`spinlock.h` 的规则写明了这个例外：被踢的 pCPU 与 printk 都不拿生命周期锁）。
    2026-12-26 补：~~一把锁~~ 每个 VM 还有第二把 `irq_lock`。拆除清掉 pending 之后，`HC_VM_IRQLINE` / `HC_VM_INJECT_MSI`、直通的 INTx 与 MSI、限流窗口结束时的延迟投递仍能把中断送进 VM；
    现在每个源都在 `irq_lock` 下检查 `irq_shut` 再投递。reset / destroy 在第一步拆除之前置 `irq_shut`（等进行中的投递做完）；reset 在 `ptdev_reset_vm` 重新 bind 之前清掉，那时仍 asserted 的源交给下一个 Guest，destroy 在结束时清掉，arch 拒绝 destroy 时立即清掉。
-   不用 `lc_lock`：拆除持它做完功能复位（最长约 2 s）。锁序 `lc_lock` → `irq_lock` → virq、vITS、vGIC、Stage-2、定时器、调度队列锁；`ptdev_lock` 在拿 `irq_lock` 之前放掉。~~vUART 的脉冲还不经这道门（已知缺口）。~~ 2026-12-26 补：vUART 的输入与看门狗的到期也走这道门（[中断状态缺口](../superpowers/specs/2026-12-26-irq-state-gaps.md)）。见[hypercall 随机测试](../superpowers/specs/2026-12-26-hypercall-fuzz.md)。
+   不用 `lc_lock`：拆除持它做完功能复位（最长约 2 s）。锁序 `lc_lock` → `irq_lock` → virq、vITS、vGIC、Stage-2、定时器、调度队列锁；`ptdev_lock` 在拿 `irq_lock` 之前放掉。~~vUART 的脉冲还不经这道门（已知缺口）。~~ 2026-12-26 补：vUART 的输入与看门狗的到期也走这道门（[中断状态缺口](../superpowers/specs/2026-12-26-irq-state-gaps.md)）；看门狗第二次到期的复位请求（`vm_guest_stop`）也在同一段 `irq_lock` 里做，锁序 `irq_lock` → 看门狗锁（[Guest 停机竞态](../superpowers/specs/2026-12-26-guest-stop-race.md)）。见[hypercall 随机测试](../superpowers/specs/2026-12-26-hypercall-fuzz.md)。
 2. **前置条件**：reset、对 STARTED 的 destroy 要求目标已暂停且静默（与 `MEM_REGION` 相同）；Service VM（槽 0）
    不能被 reset / destroy。“不能对调用者自己做”由片 B 的 hypercall 层检查（状态机这一层看不到调用者）。
    复位与 create 都把每个 vCPU 置为“从未运行”（`launched = false`），下次进入走 `vcpu_arch_load`，不会恢复复位前的

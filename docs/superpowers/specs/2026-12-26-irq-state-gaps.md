@@ -184,17 +184,19 @@ W3 存活是等价的：`vwdt_fire` 在设备锁下算 `act` 之前已经查过 
   静态 VM1 的看门狗复位、VM1 重启期间在控制台输入，行为都与之前相同。DM、dtb、镜像不变。
 - RK3588（1 次上电）：Linux 回归通过。VM1 重启期间一直在控制台输入，第一个提示符照常应答；启动完成前敲的 9 行没有进到 shell，也没有回显。
   板上没有用旧 hypervisor 做过同样的对照，不能断定这与本片无关；QEMU 上启动期间的输入前后都能到达。
+  2026-12-26 补：下一片上板时再看，拆除之后敲的行 hypervisor 没有计到丢弃，Linux 的串口驱动也没有收到，推断是 Linux 启动时清掉的；hypervisor 只丢拆除期间敲的，这是设计。
 - 独立评审：PASS，没有 Major 或 Minor；第 2、3、5 项的结论经复核成立，三处注释措辞已改（二进制不变）。
 
 ## 已知缺口
 
 1. **SYSTEM_OFF 的窗口**（第 5 项）：约一次 IPI，代码里有 `shortcut:` 注释和重新设计的触发条件。
-2. **拆除期间 `vwdt_fire` 的复位分支**（RED 新发现，读代码所得，未复现）：
+2. ~~**拆除期间 `vwdt_fire` 的复位分支**~~（RED 新发现，读代码所得，未复现）：
    - 交错：第二次到期时 `vwdt_fire` 在设备锁下看到有 vCPU 在线，算出 `VWDT_RESET`；放锁后另一个 pCPU 的拆除走到 `vcpus_off`，它把 `stopping` 清成 0；然后 `vwdt_fire` 调 `vm_guest_stop`，把 `stopping` 又置成 1，并发出一次 GUEST_RESET 事件。
    - 后果：复位之后再启动的 VM 带着 `stopping` = 1，PSCI CPU_ON 一律失败，只有一个 vCPU；DM 还会收到一个多余的 GUEST_RESET 事件。
      destroy 之后重建的 VM 一般不受影响：`create_locked` 也调 `vcpus_off`，会再清一次；除非 `vm_guest_stop` 落在 create 之后。
-   - 窗口：µs 级，从放掉设备锁到 `vm_guest_stop`。
+   - 窗口：~~µs 级~~，从放掉设备锁到 `vm_guest_stop`。2026-12-26 补：中间还有一次同步写 UART 的 `printk`，窗口是毫秒级（估算，未实测）。
    - 候选修法：在同一道闸门下决定复位（`irq_lock` 下 `!irq_shut` 才调 `vm_guest_stop`），或在 VM 启动时清 `stopping`（复位之后的启动不经过 create）。
+   - 2026-12-26 补：已修，用的是第一个候选：`vwdt_fire` 在同一段 `irq_lock` 里判定、发脉冲、请求复位，`printk` 挪到放锁之后，见 [Guest 停机竞态](2026-12-26-guest-stop-race.md)。
 3. 第 1 项在 x86 上的后果没有逐行核实；闸门是公共代码，两种架构一起生效。
 4. 第 4 项的 TSan 证据引用的是旧报告：本机的 TSan 构建这次起不来。
 5. `vgic_spi_state` 没有链接 `vgic.c` 的 host 测试；以后要给第 2 项写竞态测试，需要新建一个测试工程。
