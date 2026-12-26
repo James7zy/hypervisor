@@ -303,11 +303,11 @@ int main(int argc, char **argv)
         }
         pci = 1;
 #endif
-        /* before any device: a queue that must be served again always has
-         * its loop source (vq_has_descs) */
-        rc = virtio_again_init();
+        /* before any device: work left for the next pass (a virtio queue
+         * served again) always has its loop source, the pass's first */
+        rc = dm_later_init();
         if (rc != 0) {
-            fprintf(stderr, "dm: vm%ld virtio: %s\n", vmid, strerror(-rc));
+            fprintf(stderr, "dm: vm%ld next-pass source: %s\n", vmid, strerror(-rc));
             vm_close(&ctx);
             return 1;
         }

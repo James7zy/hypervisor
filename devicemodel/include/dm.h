@@ -43,6 +43,23 @@ int dm_add_fd(int fd, void (*cb)(void *arg), void *arg);
 int dm_add_fd_ev(int fd, short events, void (*cb)(void *arg), void *arg);
 void dm_enable_fd(int fd, int on);
 
+/* Work left for the loop's next pass, so a device that must not do it
+ * all in one (a ring's worth, one blocking call) lets the other sources,
+ * the next io_req and SIGTERM in between: cb(arg) runs once on that
+ * pass, on the loop's thread, from one DM source. dm_later_init adds the
+ * source (once; 0 or a negative errno) -- before any device's, so its
+ * callback comes first in a pass. dm_later queues l if it is not queued
+ * already: 0, or -ENODEV without the source. A queued l is never taken
+ * back: it must live as long as the DM. Loop thread only. */
+struct dm_later {
+    void (*cb)(void *arg);
+    void *arg;
+    int queued;
+    struct dm_later *next;
+};
+int dm_later_init(void);
+int dm_later(struct dm_later *l);
+
 /* Read a non-blocking eventfd empty. */
 void dm_drain_event(int evfd);
 

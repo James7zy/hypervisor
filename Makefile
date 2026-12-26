@@ -1174,7 +1174,7 @@ $(BUILD_DIR)/host/pci_core_test: $(HOST_PCI_CORE_SRCS) tests/host/host_test.h \
 
 # the virtio-pci transport on the PCI core and the MMIO table.
 HOST_VIRTIO_PCI_SRCS := tests/host/virtio_pci_test.c devicemodel/hw/virtio_pci.c \
-    devicemodel/core/pci_core.c devicemodel/core/virtio.c devicemodel/core/mem.c \
+    devicemodel/core/pci_core.c devicemodel/core/virtio.c devicemodel/core/dm_later.c devicemodel/core/mem.c \
     devicemodel/core/virtio_vq.c
 
 $(BUILD_DIR)/host/virtio_pci_test: $(HOST_VIRTIO_PCI_SRCS) tests/host/host_test.h \
@@ -1185,7 +1185,7 @@ $(BUILD_DIR)/host/virtio_pci_test: $(HOST_VIRTIO_PCI_SRCS) tests/host/host_test.
 	    -o $@ $(HOST_VIRTIO_PCI_SRCS)
 
 # the virtio core, guest memory faked by the test.
-HOST_VIRTIO_SRCS := tests/host/virtio_test.c devicemodel/core/virtio.c \
+HOST_VIRTIO_SRCS := tests/host/virtio_test.c devicemodel/core/virtio.c devicemodel/core/dm_later.c \
     devicemodel/core/virtio_vq.c
 
 $(BUILD_DIR)/host/virtio_test: $(HOST_VIRTIO_SRCS) tests/host/host_test.h \
@@ -1196,7 +1196,7 @@ $(BUILD_DIR)/host/virtio_test: $(HOST_VIRTIO_SRCS) tests/host/host_test.h \
 
 # the virtio-mmio transport over the range table.
 HOST_VIRTIO_MMIO_SRCS := tests/host/virtio_mmio_test.c devicemodel/hw/virtio_mmio.c \
-    devicemodel/core/virtio.c devicemodel/core/mem.c devicemodel/core/virtio_vq.c
+    devicemodel/core/virtio.c devicemodel/core/dm_later.c devicemodel/core/mem.c devicemodel/core/virtio_vq.c
 
 $(BUILD_DIR)/host/virtio_mmio_test: $(HOST_VIRTIO_MMIO_SRCS) tests/host/host_test.h devicemodel/include/dm.h \
     devicemodel/include/virtio_mmio.h devicemodel/include/virtio.h devicemodel/include/mem.h \
@@ -1208,14 +1208,14 @@ $(BUILD_DIR)/host/virtio_mmio_test: $(HOST_VIRTIO_MMIO_SRCS) tests/host/host_tes
 # vmmapi's guest address translation bounds.
 HOST_VMMAPI_SRCS := tests/host/vmmapi_test.c devicemodel/core/vmmapi.c \
     devicemodel/core/launch.c devicemodel/arch/arm64/launch.c devicemodel/arch/arm64/fdt.c \
-    devicemodel/core/dm.c devicemodel/core/mem.c devicemodel/core/inout.c devicemodel/hw/virtio_mmio.c devicemodel/core/virtio.c \
+    devicemodel/core/dm.c devicemodel/core/mem.c devicemodel/core/inout.c devicemodel/hw/virtio_mmio.c devicemodel/core/virtio.c devicemodel/core/dm_later.c \
     devicemodel/core/virtio_vq.c
 
 # the DM's x86 loader with the hypervisor's boot builder.
 HOST_DM_X86_LOAD_SRCS := tests/host/dm_x86_load_test.c devicemodel/arch/x86/launch.c \
     hypervisor/arch/x86/guest/x86_boot.c devicemodel/core/launch.c devicemodel/core/vmmapi.c \
     devicemodel/core/dm.c devicemodel/core/mem.c devicemodel/core/inout.c devicemodel/hw/virtio_mmio.c \
-    devicemodel/core/virtio.c devicemodel/core/virtio_vq.c
+    devicemodel/core/virtio.c devicemodel/core/dm_later.c devicemodel/core/virtio_vq.c
 
 $(BUILD_DIR)/host/dm_x86_load_test: $(HOST_DM_X86_LOAD_SRCS) tests/host/host_test.h \
     devicemodel/include/vmmapi.h devicemodel/include/launch.h devicemodel/arch/x86/guest_layout.h \
@@ -1305,7 +1305,7 @@ $(BUILD_DIR)/host/guest-ref-vm1.dtb: $(GUEST_DTS)
 
 # the virtio-console backend over the virtio-mmio transport.
 HOST_VTCON_SRCS := tests/host/virtio_console_test.c devicemodel/hw/virtio_console.c \
-    devicemodel/hw/virtio_mmio.c devicemodel/core/virtio.c devicemodel/core/mem.c \
+    devicemodel/hw/virtio_mmio.c devicemodel/core/virtio.c devicemodel/core/dm_later.c devicemodel/core/mem.c \
     devicemodel/core/virtio_vq.c
 
 $(BUILD_DIR)/host/virtio_console_test: $(HOST_VTCON_SRCS) tests/host/host_test.h devicemodel/include/dm.h \
@@ -1320,7 +1320,7 @@ $(BUILD_DIR)/host/virtio_console_test: $(HOST_VTCON_SRCS) tests/host/host_test.h
 # behind a gate (--wrap) that can hold it. No hypervisor/include, as in
 # the DM's own build: its sched.h would shadow libc's under pthread.h.
 HOST_VTBLK_SRCS := tests/host/virtio_block_test.c devicemodel/hw/virtio_block.c \
-    devicemodel/hw/virtio_mmio.c devicemodel/core/virtio.c devicemodel/core/mem.c \
+    devicemodel/hw/virtio_mmio.c devicemodel/core/virtio.c devicemodel/core/dm_later.c devicemodel/core/mem.c \
     devicemodel/core/virtio_vq.c
 
 $(BUILD_DIR)/host/virtio_block_test: $(HOST_VTBLK_SRCS) tests/host/host_test.h devicemodel/include/dm.h \
@@ -1333,7 +1333,7 @@ $(BUILD_DIR)/host/virtio_block_test: $(HOST_VTBLK_SRCS) tests/host/host_test.h d
 
 # the virtio-net backend over the virtio-mmio transport.
 HOST_VTNET_SRCS := tests/host/virtio_net_test.c devicemodel/hw/virtio_net.c devicemodel/hw/vhost.c \
-    devicemodel/hw/virtio_mmio.c devicemodel/core/virtio.c devicemodel/core/mem.c \
+    devicemodel/hw/virtio_mmio.c devicemodel/core/virtio.c devicemodel/core/dm_later.c devicemodel/core/mem.c \
     devicemodel/core/virtio_vq.c
 
 $(BUILD_DIR)/host/virtio_net_test: $(HOST_VTNET_SRCS) tests/host/host_test.h \
@@ -1359,7 +1359,7 @@ $(BUILD_DIR)/host/hsm_ioeventfd_test: tests/host/hsm_ioeventfd_test.c tests/host
 	$(HOST_CC) $(HOST_TEST_CFLAGS) -Iguest/hsm -o $@ tests/host/hsm_ioeventfd_test.c
 
 HOST_VHOST_SRCS := tests/host/virtio_vhost_test.c devicemodel/hw/virtio_net.c devicemodel/hw/vhost.c devicemodel/hw/virtio_vsock.c \
-    devicemodel/hw/virtio_mmio.c devicemodel/core/virtio.c devicemodel/core/mem.c \
+    devicemodel/hw/virtio_mmio.c devicemodel/core/virtio.c devicemodel/core/dm_later.c devicemodel/core/mem.c \
     devicemodel/core/virtio_vq.c
 
 $(BUILD_DIR)/host/virtio_vhost_test: $(HOST_VHOST_SRCS) tests/host/host_test.h \
@@ -1372,7 +1372,7 @@ $(BUILD_DIR)/host/virtio_vhost_test: $(HOST_VHOST_SRCS) tests/host/host_test.h \
 
 # The port of ACRN's virtio-rnd backend over the virtio-mmio transport.
 HOST_VTRND_SRCS := tests/host/virtio_rnd_test.c devicemodel/hw/virtio_rnd.c \
-    devicemodel/hw/virtio_mmio.c devicemodel/core/virtio.c devicemodel/core/mem.c \
+    devicemodel/hw/virtio_mmio.c devicemodel/core/virtio.c devicemodel/core/dm_later.c devicemodel/core/mem.c \
     devicemodel/core/virtio_vq.c
 
 $(BUILD_DIR)/host/virtio_rnd_test: $(HOST_VTRND_SRCS) tests/host/host_test.h devicemodel/include/dm.h \
@@ -1386,7 +1386,7 @@ $(BUILD_DIR)/host/virtio_rnd_test: $(HOST_VTRND_SRCS) tests/host/host_test.h dev
 # the virtio-input backend over the virtio-mmio transport, its
 # evdev a socket and its EVIOCG* ioctls the test's own ioctl().
 HOST_VTINPUT_SRCS := tests/host/virtio_input_test.c devicemodel/hw/virtio_input.c \
-    devicemodel/hw/virtio_mmio.c devicemodel/core/virtio.c devicemodel/core/mem.c \
+    devicemodel/hw/virtio_mmio.c devicemodel/core/virtio.c devicemodel/core/dm_later.c devicemodel/core/mem.c \
     devicemodel/core/virtio_vq.c
 
 $(BUILD_DIR)/host/virtio_input_test: $(HOST_VTINPUT_SRCS) tests/host/host_test.h devicemodel/include/dm.h \
@@ -1400,7 +1400,7 @@ $(BUILD_DIR)/host/virtio_input_test: $(HOST_VTINPUT_SRCS) tests/host/host_test.h
 # The port of ACRN's virtio-i2c backend over the virtio-mmio transport, the
 # adapter a fake behind ioctl (--wrap): what reaches it is known exactly.
 HOST_VTI2C_SRCS := tests/host/virtio_i2c_test.c devicemodel/hw/virtio_i2c.c \
-    devicemodel/hw/virtio_mmio.c devicemodel/core/virtio.c devicemodel/core/mem.c \
+    devicemodel/hw/virtio_mmio.c devicemodel/core/virtio.c devicemodel/core/dm_later.c devicemodel/core/mem.c \
     devicemodel/core/virtio_vq.c
 
 $(BUILD_DIR)/host/virtio_i2c_test: $(HOST_VTI2C_SRCS) tests/host/host_test.h devicemodel/include/dm.h \
@@ -1414,7 +1414,7 @@ $(BUILD_DIR)/host/virtio_i2c_test: $(HOST_VTI2C_SRCS) tests/host/host_test.h dev
 # the virtio-gpio backend over the virtio-mmio transport, the
 # gpiochip a fake behind ioctl (--wrap) whose line request is a pipe.
 HOST_VTGPIO_SRCS := tests/host/virtio_gpio_test.c devicemodel/hw/virtio_gpio.c \
-    devicemodel/hw/virtio_mmio.c devicemodel/core/virtio.c devicemodel/core/mem.c \
+    devicemodel/hw/virtio_mmio.c devicemodel/core/virtio.c devicemodel/core/dm_later.c devicemodel/core/mem.c \
     devicemodel/core/virtio_vq.c
 
 $(BUILD_DIR)/host/virtio_gpio_test: $(HOST_VTGPIO_SRCS) tests/host/host_test.h devicemodel/include/dm.h \
@@ -1428,7 +1428,7 @@ $(BUILD_DIR)/host/virtio_gpio_test: $(HOST_VTGPIO_SRCS) tests/host/host_test.h d
 # random guest input for the virtio-mmio devices and the RTCs, one DM
 # process; the adapters behind ioctl, blk's worker synchronised by its
 # broadcasts (--wrap). DMFUZZ_SEED / DMFUZZ_STEPS run it longer.
-HOST_DMFUZZ_SRCS := tests/host/dm_fuzz_test.c devicemodel/hw/virtio_mmio.c devicemodel/core/virtio.c \
+HOST_DMFUZZ_SRCS := tests/host/dm_fuzz_test.c devicemodel/hw/virtio_mmio.c devicemodel/core/virtio.c devicemodel/core/dm_later.c \
     devicemodel/core/virtio_vq.c devicemodel/core/mem.c devicemodel/core/inout.c \
     devicemodel/hw/virtio_rnd.c devicemodel/hw/virtio_console.c devicemodel/hw/virtio_block.c \
     devicemodel/hw/virtio_gpio.c devicemodel/hw/virtio_i2c.c devicemodel/hw/virtio_input.c \
@@ -2452,7 +2452,7 @@ hyper-trace-x86: $(TRACE_DEPS)
 # -pthread for the virtio-blk worker.
 DM_BUILD_DIR := build/dm
 DM_CORE_SRCS := devicemodel/core/main.c devicemodel/core/dm.c devicemodel/core/vmmapi.c \
-    devicemodel/core/mem.c devicemodel/core/virtio.c \
+    devicemodel/core/mem.c devicemodel/core/virtio.c devicemodel/core/dm_later.c \
     devicemodel/core/virtio_vq.c \
     devicemodel/hw/virtio_console.c devicemodel/core/launch.c \
     devicemodel/core/irq.c devicemodel/hw/virtio_block.c devicemodel/hw/virtio_net.c devicemodel/hw/vhost.c devicemodel/hw/virtio_vsock.c devicemodel/hw/xhci.c devicemodel/hw/usb_tablet.c devicemodel/hw/usb_pt.c \

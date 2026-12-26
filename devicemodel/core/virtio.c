@@ -1,12 +1,8 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
 /* virtio base -- status, features, queue enable (virtio.h).
  * The split ring itself is in devicemodel/core/virtio_vq.c. */
-#include <errno.h>
 #include <stdatomic.h>
 #include <stdio.h>
-#include <string.h>
-#include <sys/eventfd.h>
-#include <unistd.h>
 #include "dm.h"
 #include "virtio.h"
 
@@ -126,68 +122,27 @@ void virtio_vq_disable(struct virtio_base *base, struct virtio_vq_info *vq)
     vq_unmap(vq);
 }
 
-/* Queues that took a ring's worth with chains left, and the eventfd that
- * brings the DM's loop back to them: other sources, io_reqs and SIGTERM
- * get their turn first. Loop thread only. */
-static struct virtio_vq_info *again_head;
-static int again_fd = -1;
-
+/* A queue that took a ring's worth with chains left, on the loop's next
+ * pass (dm_later): other sources, io_reqs and SIGTERM get their turn
+ * first; a queue still busy then is queued again. */
 static void serve_again(void *arg)
 {
-    struct virtio_vq_info *vq = again_head;
-    uint64_t v;
+    struct virtio_vq_info *vq = arg;
+    struct virtio_base *b = vq->base;
 
-    (void)arg;
-    (void)!read(again_fd, &v, sizeof(v));
-    again_head = NULL;          /* one pass each; a queue still busy re-queues */
-    while (vq != NULL) {
-        struct virtio_vq_info *next = vq->next_again;
-        struct virtio_base *b = vq->base;
-
-        vq->again = 0;
-        vq->taken = 0;
-        /* as the transports' queue notify */
-        if ((b->status & VIRTIO_CONFIG_S_DRIVER_OK) && vq->enabled && b->vops->qnotify != NULL)
-            b->vops->qnotify(b, vq);
-        vq = next;
-    }
-}
-
-int virtio_again_init(void)
-{
-    int fd, rc;
-
-    if (again_fd >= 0)
-        return 0;
-    fd = eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
-    if (fd < 0)
-        return -errno;
-    rc = dm_add_fd(fd, serve_again, NULL);
-    if (rc != 0) {
-        close(fd);
-        return rc;
-    }
-    dm_enable_fd(fd, 1);
-    again_fd = fd;
-    return 0;
+    vq->taken = 0;
+    /* as the transports' queue notify */
+    if ((b->status & VIRTIO_CONFIG_S_DRIVER_OK) && vq->enabled && b->vops->qnotify != NULL)
+        b->vops->qnotify(b, vq);
 }
 
 static void serve_later(struct virtio_vq_info *vq)
 {
-    static const uint64_t one = 1;
-
-    if (vq->again)
-        return;
-    if (again_fd < 0) {         /* a queue without virtio_attach (tests) */
+    vq->again.cb = serve_again;
+    vq->again.arg = vq;
+    if (dm_later(&vq->again) != 0)  /* no loop source (tests) */
         fprintf(stderr, "%s: queue %u left until its next notify: no loop source\n",
                 vq->base->vops->name, vq->num);
-        return;
-    }
-    vq->again = 1;
-    vq->next_again = again_head;
-    again_head = vq;
-    if (write(again_fd, &one, sizeof(one)) != (ssize_t)sizeof(one))
-        fprintf(stderr, "virtio: again eventfd: %s\n", strerror(errno));
 }
 
 int vq_has_descs(struct virtio_vq_info *vq)

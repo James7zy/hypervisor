@@ -538,7 +538,7 @@ static void t_qnotify(void *dev, struct virtio_vq_info *q)
 static void test_again(void)
 {
     /* the source, added once before any device */
-    TEST_ASSERT(virtio_again_init() == 0 && again_cb != NULL && virtio_again_init() == 0);
+    TEST_ASSERT(dm_later_init() == 0 && again_cb != NULL && dm_later_init() == 0);
     setup(1ULL << VIRTIO_F_VERSION_1);
     ops.qnotify = t_qnotify;
     TEST_ASSERT(virtio_vq_enable(&base, &vq[0]) == 0);
@@ -548,23 +548,23 @@ static void test_again(void)
     more = QS + 2;
     served = 0;
     t_qnotify(&base, &vq[0]);
-    TEST_ASSERT(served == QS && vq[0].again && again_cb != NULL);
+    TEST_ASSERT(served == QS && vq[0].again.queued && again_cb != NULL);
     struct pollfd p = { again_fd, POLLIN, 0 };
     TEST_ASSERT(poll(&p, 1, 0) == 1);
     again_cb(NULL);
-    TEST_ASSERT(served == QS + 3 && !vq[0].again && vq[0].taken == 0);
+    TEST_ASSERT(served == QS + 3 && !vq[0].again.queued && vq[0].taken == 0);
     TEST_ASSERT(poll(&p, 1, 0) == 0);   /* drained */
     /* caught up: a full ring's worth again, without the loop */
     more = QS - 1;
     post(0);
     t_qnotify(&base, &vq[0]);
-    TEST_ASSERT(served == 2 * QS + 3 && !vq[0].again);
+    TEST_ASSERT(served == 2 * QS + 3 && !vq[0].again.queued);
     /* stopped, nothing is answered and the loop has nothing to come to */
     more = 0;
     post(0);
     virtio_vq_disable(&base, &vq[0]);
     again_cb(NULL);
-    TEST_ASSERT(served == 2 * QS + 3 && vq[0].used == NULL && !vq[0].again);
+    TEST_ASSERT(served == 2 * QS + 3 && vq[0].used == NULL && !vq[0].again.queued);
     ops.qnotify = NULL;
 }
 

@@ -15,6 +15,7 @@
 #include <sys/uio.h>
 #include <linux/virtio_config.h>
 #include <linux/virtio_ring.h>
+#include "dm.h"
 #include "vmmapi.h"
 
 #define VIRTIO_ISR_QUEUE   0x1   /* isr bits, as the transports report them */
@@ -61,14 +62,13 @@ struct virtio_vq_info {
     uint16_t last_avail;     /* next avail entry the device will take */
     uint16_t save_used;      /* used->idx at the last vq_endchains */
     uint16_t taken;          /* chains taken since the ring was last empty */
-    uint8_t again;           /* on the list of queues served again */
+    struct dm_later again;   /* served again on the loop's next pass */
     uint64_t desc_gpa, avail_gpa, used_gpa;
     /* the rings at qsize entries: set together while enabled, else NULL */
     volatile struct vring_desc *desc;
     volatile struct vring_avail *avail;
     volatile struct vring_used *used;
     struct virtio_base *base;
-    struct virtio_vq_info *next_again;
 };
 
 struct virtio_base {
@@ -105,10 +105,6 @@ struct virtio_where {
 /* Put base, linked up, on this arch's transport as virtio device
  * `device_id`: 0 or a negative errno (nothing registered). */
 int virtio_attach(struct virtio_base *base, uint32_t device_id, const struct virtio_where *w);
-/* The DM loop's source for queues served again (vq_has_descs), added
- * once before the devices: 0 or a negative errno. Without it a queue
- * that stops at a ring's worth waits for its next notify. */
-int virtio_again_init(void);
 /* ADR-0040, ACRN vm_reset_vdevs: every attached device back to
  * status 0, as a guest reset leaves them. */
 void virtio_reset_all(void);

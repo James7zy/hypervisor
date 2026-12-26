@@ -40,8 +40,8 @@ int dm_emulate_mmio(struct vmctx *ctx, struct hv_hsm_io_req *req)
  * evdev (1), the lent USB devices' usbfs files (up to 3) and the
  * kernel's uevent socket (1, once a lent device is gone, or one is lent
  * by its port path): 18. A NIC on vhost-net trades its tap for its two
- * rings' completion eventfds: one more, 19. The virtio core's queues
- * served again (virtio.c): 20. */
+ * rings' completion eventfds: one more, 19. Work left for the next pass
+ * (dm_later.c: virtio's queues served again): 20. */
 #define DM_FD_SOURCES 20
 static struct {
     int fd;
