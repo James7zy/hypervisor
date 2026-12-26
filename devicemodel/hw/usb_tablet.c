@@ -280,9 +280,21 @@ static void tablet_rx(void *arg)
     }
 }
 
+/* A port reset: unconfigured, report protocol, idle as it started. */
+static int tablet_reset(struct usb_dev *u)
+{
+    struct tablet *t = (struct tablet *)u;
+
+    t->config = 0;
+    t->protocol = 1;
+    t->idle = 0;
+    return 0;
+}
+
 static const struct usb_dev_ops tablet_ops = {
     .request = tablet_request,
     .data    = tablet_data,
+    .reset   = tablet_reset,
 };
 
 struct usb_dev *usb_tablet_new(int fd)

@@ -30,7 +30,16 @@ struct usb_dev_ops {
      * every endpoint) is gone -- the guest stopped, reset or dropped it,
      * or reset the device -- so the device lets go of it. */
     void (*cancel)(struct usb_dev *u, int ep);
+    /* Optional: the guest reset the device's port (PORTSC.PR), which
+     * resets the device as a bus reset does. 0 once done (detached
+     * meanwhile if the device went away or could not be taken back), or
+     * -EAGAIN while it waits: it calls wake(u, USB_WAKE_RESET) when it may
+     * go on, and the controller asks again. The port's slots run no TD
+     * meanwhile, so the transfers the device drops end none. */
+    int (*reset)(struct usb_dev *u);
 };
+
+#define USB_WAKE_RESET 0x100    /* wake()'s ep for a reset() that waits */
 
 struct usb_dev {
     const struct usb_dev_ops *ops;

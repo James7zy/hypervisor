@@ -174,6 +174,7 @@ struct xhci_slot {
     int      enabled;
     uint32_t state;             /* the slot context's: 0 enabled, then XHCI_ST_* */
     int      port;              /* its root port, 1-based, once addressed */
+    int      port_reset;        /* its port reset since: no TD runs till Reset or Address Device */
     uint64_t octx;              /* its output device context, once addressed */
     struct xhci_ep ep[XHCI_MAX_DCI + 1];       /* by DCI: 1 is EP0 */
 };
@@ -414,6 +415,7 @@ static uint32_t cmd_address(struct xhci *x, int id, uint64_t ictx, uint32_t ctl)
     memcpy(oc, sc, XHCI_CTX_SIZE);
     memcpy(oc + XHCI_CTX_SIZE / 4, ec, XHCI_CTX_SIZE);
     s->state = bsr ? XHCI_ST_DEFAULT : XHCI_ST_ADDRESSED;
+    s->port_reset = 0;
     ep_load(&s->ep[1], ec);
     slot_put(x, id, 1);
     return XHCI_TRB_ERROR_SUCCESS;
@@ -568,6 +570,7 @@ static uint32_t command(struct xhci *x, uint64_t p, uint32_t ctl, uint32_t *id)
             return XHCI_TRB_ERROR_CONTEXT_STATE;
         eps_disable(x, (int)*id);
         s->state = XHCI_ST_DEFAULT;
+        s->port_reset = 0;
         if ((oc = ctx_at(x, s->octx, 0)) != NULL)  /* Context Entries: EP0 alone */
             oc[0] = (oc[0] & ~(0x1fU << 27)) | 1U << 27;
         slot_put(x, (int)*id, 0);
@@ -790,7 +793,7 @@ static void ep_run(struct xhci *x, int id, int dci)
     uint32_t ctl;
     int left = XHCI_RING_MAX, done = 1;
 
-    if (dci < 1 || dci > XHCI_MAX_DCI || s->state < XHCI_ST_DEFAULT)
+    if (dci < 1 || dci > XHCI_MAX_DCI || s->state < XHCI_ST_DEFAULT || s->port_reset)
         return;
     e = &s->ep[dci];
     if (e->state != XHCI_ST_EP_RUNNING && e->state != XHCI_ST_EP_STOPPED)
@@ -833,9 +836,27 @@ static void port_change(struct xhci *x, int p, uint32_t bit)
               XHCI_TRB_3_TYPE_SET(XHCI_TRB_EVENT_PORT_STS_CHANGE));
 }
 
+/* Port p's reset (PR set) reaches its device: once made, the port is
+ * enabled in U0 with a PRC; while the device waits, PR stays set. The
+ * device may detach meanwhile, which ends the reset with the port. */
+static void port_reset(struct xhci *x, int p)
+{
+    struct usb_dev *u = x->dev_at[p];
+
+    if (u->ops->reset != NULL && u->ops->reset(u) == -EAGAIN)
+        return;
+    if (x->dev_at[p] != u)
+        return;
+    x->portsc[p] = (x->portsc[p] & ~(XHCI_PS_PR | XHCI_PS_PLS)) | XHCI_PS_PED | XHCI_PS_PLS_U0;
+    port_change(x, p, XHCI_PS_PRC);
+}
+
 /* PORTSC: change bits write 1 to clear, the wake enables are the
- * guest's; with a device, PR resets the port at once (enabled, U0), PED
- * disables it, and LWS moves its link to the state written. */
+ * guest's; with a device, PR resets the port (disabled until its device
+ * is reset, port_reset; its slots stopped till Reset or Address Device),
+ * PED disables it, and LWS moves its link to the state written.
+ * ponytail: no warm reset (WPR), which Linux sends only to a link in
+ * SS.Inactive or Compliance, never ours; when a guest sends one. */
 static void port_write(struct xhci *x, int p, uint32_t v)
 {
     uint32_t *ps = &x->portsc[p];
@@ -844,8 +865,11 @@ static void port_write(struct xhci *x, int p, uint32_t v)
     if (x->dev_at[p] == NULL)
         return;
     if (v & XHCI_PS_PR) {
-        *ps = (*ps & ~XHCI_PS_PLS) | XHCI_PS_PED | XHCI_PS_PLS_U0;
-        port_change(x, p, XHCI_PS_PRC);
+        *ps = (*ps & ~(XHCI_PS_PED | XHCI_PS_PLS)) | XHCI_PS_PR;
+        for (int id = 1; id <= XHCI_SLOTS; id++)
+            if (x->slot[id].enabled && x->slot[id].port == p + 1)
+                x->slot[id].port_reset = 1;
+        port_reset(x, p);
         return;
     }
     if (v & XHCI_PS_PED)
@@ -1060,12 +1084,19 @@ static int xhci_init(struct vmctx *ctx, struct pci_vdev *d, char *opts)
 }
 
 /* Device u has data for endpoint ep: run that endpoint's ring for each
- * slot that is u, if it is running -- a stopped one waits for its doorbell. */
+ * slot that is u, if it is running -- a stopped one waits for its doorbell.
+ * USB_WAKE_RESET: the reset u's port waits on may be made. */
 static void xhci_wake(struct usb_dev *u, int ep)
 {
     struct xhci *x = u->hc;
     int dci = (ep & 0xf) * 2 + ((ep & 0x80) != 0);
 
+    if (ep == USB_WAKE_RESET) {             /* halted too: a PRC, no event */
+        for (int p = 0; p < XHCI_PORTS; p++)
+            if (x->dev_at[p] == u && (x->portsc[p] & XHCI_PS_PR))
+                port_reset(x, p);
+        return;
+    }
     if (!(x->usbcmd & XHCI_CMD_RS))
         return;                 /* halted: its doorbells come when it runs */
     for (int id = 1; id <= XHCI_SLOTS; id++) {
@@ -1078,8 +1109,9 @@ static void xhci_wake(struct usb_dev *u, int ep)
 }
 
 /* Device u is gone: it lets go of its transfers and leaves its port (no
- * connection, disabled, RxDetect), a Connect Status Change to the guest.
- * Its slots stay the guest's until Disable Slot; their TDs find no device. */
+ * connection, disabled, no reset waiting, RxDetect), a Connect Status
+ * Change to the guest. Its slots stay the guest's until Disable Slot;
+ * their TDs find no device. */
 static void xhci_detach(struct usb_dev *u)
 {
     struct xhci *x = u->hc;
@@ -1091,8 +1123,8 @@ static void xhci_detach(struct usb_dev *u)
             u->ops->cancel(u, -1);
         x->dev_at[p] = NULL;
         x->left[p] = u;
-        x->portsc[p] = (x->portsc[p] & ~(XHCI_PS_CCS | XHCI_PS_PED | XHCI_PS_PLS | XHCI_PS_SPEED)) |
-                       XHCI_PS_PLS_RXDETECT;
+        x->portsc[p] = (x->portsc[p] & ~(XHCI_PS_CCS | XHCI_PS_PED | XHCI_PS_PR | XHCI_PS_PLS |
+                                         XHCI_PS_SPEED)) | XHCI_PS_PLS_RXDETECT;
         port_change(x, p, XHCI_PS_CSC);
     }
 }
@@ -1168,11 +1200,10 @@ void xhci_counts(const struct pci_vdev *d, unsigned long long *commands,
 }
 
 /* The guest's reset: as its HCRST; its devices stay on their ports, with
- * their USB-level state, as at the guest's own controller reset -- no
- * device here takes a bus reset. A lent device keeps its alternate
- * settings and halted endpoints, the tablet its configuration, protocol
- * and idle rate, and a report it holds: the pointer as it is now, with
- * the wheel steps the old guest had not read (usb_tablet.c). */
+ * their USB-level state, as at the guest's own controller reset, until
+ * the new guest resets their ports -- as it does to enumerate each. The
+ * tablet keeps a report it holds: the pointer as it is now, with the
+ * wheel steps the old guest had not read (usb_tablet.c). */
 static void xhci_vdev_reset(struct vmctx *ctx, struct pci_vdev *d)
 {
     (void)ctx;
