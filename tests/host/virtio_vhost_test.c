@@ -476,6 +476,32 @@ int main(void)
     ring_pos[0] = ring_pos[1] = 0;
     wr(VIRTIO_MMIO_STATUS, 0);
 
+    /* One ring stopped (QUEUE_READY 0) while vhost runs: vhost lets go of
+     * both, as on a reset, and their completions raise nothing; the other
+     * ring stopped next has nothing more to stop. */
+    bring_up(0, 3);
+    ncalls = 0;
+    wr(VIRTIO_MMIO_QUEUE_SEL, 1);
+    wr(VIRTIO_MMIO_QUEUE_READY, 0);
+    TEST_ASSERT(nth(VHOST_NET_SET_BACKEND, 1) >= 0 &&
+                calls[nth(VHOST_NET_SET_BACKEND, 0)].a[1] == (uint64_t)-1 &&
+                calls[nth(VHOST_NET_SET_BACKEND, 1)].a[1] == (uint64_t)-1);
+    TEST_ASSERT(nth(VHOST_GET_VRING_BASE, 1) >= 0);
+    TEST_ASSERT(completes(0, nc[0], irq) == 0 && completes(1, nc[1], irq) == 0);
+    ncalls = 0;
+    wr(VIRTIO_MMIO_QUEUE_SEL, 0);
+    wr(VIRTIO_MMIO_QUEUE_READY, 0);
+    TEST_ASSERT(ncalls == 0);
+    /* both enabled again and the status written: vhost starts again */
+    for (unsigned q = 0; q < 2; q++) {
+        wr(VIRTIO_MMIO_QUEUE_SEL, q);
+        wr(VIRTIO_MMIO_QUEUE_READY, 1);
+    }
+    wr(VIRTIO_MMIO_STATUS, S_LIVE);
+    TEST_ASSERT(nth(VHOST_NET_SET_BACKEND, 1) >= 0 &&
+                calls[nth(VHOST_NET_SET_BACKEND, 1)].a[1] == (uint64_t)tap);
+    wr(VIRTIO_MMIO_STATUS, 0);
+
     /* vhost refuses a ring: it is stopped, the device left to the reset,
      * which the driver is told it needs. */
     (void)irqs(irq, NIRQ);

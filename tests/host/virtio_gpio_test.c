@@ -259,6 +259,7 @@ int main(void)
     uint16_t h, h2, u0;
     int chip;
 
+    setvbuf(stdout, NULL, _IONBF, 0);       /* FAIL lines survive a crash */
     TEST_ASSERT(pipe(p) == 0);
 
     /* The option: decimal chip, distinct decimal lines below 64. */
@@ -448,6 +449,39 @@ int main(void)
     bring_up();
     TEST_ASSERT(!(rd(VIRTIO_MMIO_STATUS) & VIRTIO_CONFIG_S_NEEDS_RESET));
     TEST_ASSERT(req(VIRTIO_GPIO_MSG_GET_DIRECTION, 1, 0, &v) == OK && v == VIRTIO_GPIO_DIRECTION_IN);
+
+    /* An eventq stopped (QUEUE_READY 0) and resized while it holds line
+     * 3's buffer: IRQ_TYPE NONE hands that buffer back within the ring the
+     * queue was enabled with (QS entries: 6 + 8 * QS bytes of used ring),
+     * never past it -- RAM may end right after a guest's used ring. */
+    bring_up();
+    TEST_ASSERT(irqbuf(0, 3, &h) == 0);                 /* held */
+    memset((uint8_t *)USED(1) + 6 + 8 * QS, 0xA5, 0x200 - (6 + 8 * QS));
+    wr(VIRTIO_MMIO_QUEUE_SEL, 1);
+    wr(VIRTIO_MMIO_QUEUE_READY, 0);
+    wr(VIRTIO_MMIO_QUEUE_NUM, 64);
+    USED(1)->idx = 63;
+    TEST_ASSERT(req(VIRTIO_GPIO_MSG_IRQ_TYPE, 3, 0, NULL) == OK);
+    {
+        int clean = 1;
+
+        for (unsigned i = 6 + 8 * QS; i < 0x200; i++)
+            clean &= ((uint8_t *)USED(1))[i] == 0xA5;
+        TEST_ASSERT(clean);
+    }
+
+    /* The same buffer held while the eventq is re-enabled at a used ring
+     * outside RAM, which fails and leaves the queue with no rings:
+     * IRQ_TYPE NONE still answers the request (today it dereferences the
+     * missing used ring: this binary dies here, so it comes last). */
+    bring_up();
+    TEST_ASSERT(irqbuf(0, 3, &h) == 0);
+    wr(VIRTIO_MMIO_QUEUE_SEL, 1);
+    wr(VIRTIO_MMIO_QUEUE_READY, 0);
+    wr(VIRTIO_MMIO_QUEUE_USED_LOW, GMEM);
+    wr(VIRTIO_MMIO_QUEUE_READY, 1);
+    TEST_ASSERT(rd(VIRTIO_MMIO_QUEUE_READY) == 0);
+    TEST_ASSERT(req(VIRTIO_GPIO_MSG_IRQ_TYPE, 3, 0, NULL) == OK);
 
     printf("virtio_gpio %s (%d assertions)\n", tests_failed ? "FAIL" : "PASS", tests_run);
     return tests_failed != 0;

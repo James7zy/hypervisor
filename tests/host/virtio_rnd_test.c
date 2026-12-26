@@ -18,9 +18,15 @@ int tests_failed;
 #define GMEM 0x10000U
 static _Alignas(4096) uint8_t gmem[GMEM];
 
+/* Mappings made, and a cap past which they are refused (0: none) so a
+ * device that would loop for ever stops at a refused chain instead. */
+static unsigned maps, map_cap;
+
 void *paddr_guest2host(struct vmctx *ctx, uint64_t gpa, size_t len)
 {
     (void)ctx;
+    if (map_cap != 0 && ++maps > map_cap)
+        return NULL;
     if (gpa >= GMEM || len > GMEM - gpa)
         return NULL;
     return gmem + gpa;
@@ -172,6 +178,18 @@ int main(void)
     TEST_ASSERT(fd >= 0 && dup2(fd, p[0]) == p[0]);
     TEST_ASSERT(request(1, (uint32_t[]){ 128 }, (uint16_t[]){ W }) == 128);
 
+    /* One chain gets at most 4 KiB however long it is (Linux asks 32 to
+     * 128 bytes; the device may fill less): the rest is left alone. */
+    memset(gmem + BUF, 0xEE, 0x3100);
+    TEST_ASSERT(request(2, (uint32_t[]){ 0x3000, 0x3000 }, (uint16_t[]){ W, W }) == 4096);
+    {
+        int left_alone = 1;
+
+        for (unsigned i = 0x1000; i < 0x3100; i++)
+            left_alone &= gmem[BUF + i] == 0xEE;
+        TEST_ASSERT(left_alone);
+    }
+
     /* A chain the ring code refuses (its head past the ring) puts the
      * device in NEEDS_RESET and raises the configuration change; after a
      * reset a request is served again. */
@@ -186,6 +204,26 @@ int main(void)
     bring_up();
     TEST_ASSERT(!(rd(VIRTIO_MMIO_STATUS) & VIRTIO_CONFIG_S_NEEDS_RESET));
     TEST_ASSERT(request(1, (uint32_t[]){ 16 }, (uint16_t[]){ W }) == 16);
+
+    /* The avail ring on the used ring, the source empty: every chain the
+     * device returns (head 0, length 0) publishes the next, so the guest
+     * needs no second vCPU to keep one notification going. It serves at
+     * most a ring's worth of chains, then returns to the DM's loop. */
+    int e[2];
+    TEST_ASSERT(pipe(e) == 0 && fcntl(e[0], F_SETFL, O_NONBLOCK) == 0 && dup2(e[0], p[0]) == p[0]);
+    memset(gmem, 0, 0x300);
+    bring_up();
+    wr(VIRTIO_MMIO_QUEUE_READY, 0);
+    wr(VIRTIO_MMIO_QUEUE_AVAIL_LOW, 0x200);
+    wr(VIRTIO_MMIO_QUEUE_READY, 1);
+    DESC(0) = (struct vring_desc){ .addr = BUF, .len = 16, .flags = W };
+    ((struct vring_avail *)USED)->ring[0] = 0;
+    ((struct vring_avail *)USED)->idx = 1;
+    maps = 0;
+    map_cap = 64 * QS;
+    wr(VIRTIO_MMIO_QUEUE_NOTIFY, 0);
+    TEST_ASSERT(maps <= QS);
+    map_cap = 0;
 
     printf("virtio_rnd %s (%d assertions)\n", tests_failed ? "FAIL" : "PASS", tests_run);
     return tests_failed != 0;

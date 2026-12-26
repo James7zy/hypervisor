@@ -593,6 +593,56 @@ int main(void)
     TEST_ASSERT(request_indirect(TABLE + 0x40, fi, 2) == 1 && gmem[STATUS] == VIRTIO_BLK_S_OK);
     TEST_ASSERT(pulses == p0 + 1 && AVAIL_EVENT == 2);
 
+    /* A queue stopped (QUEUE_READY 0) with a read in flight and two flushes
+     * queued behind it returns, as a reset does, once the read is done (let
+     * go 200 ms later from another thread): the flushes are taken back, never
+     * started, and none of the three is answered -- after the read-back the
+     * driver may reuse the ring. Resized afterwards, nothing is written past
+     * the ring it was enabled with either (QS entries: used ring
+     * 0x200..0x246) -- RAM may end right after a guest's used ring. */
+    wr(VIRTIO_MMIO_STATUS, 0);
+    bringup(0);
+    memset(gmem + 0x246, 0xA5, 0x400 - 0x246);
+    header(VIRTIO_BLK_T_IN, 2);
+    header_at(HDR + 0x40, VIRTIO_BLK_T_FLUSH, 0);
+    gmem[STATUS + 1] = 0xEE;
+    struct seg fq[] = { { HDR + 0x40, 16, 0 }, { STATUS + 1, 1, 1 } };
+    gate_hold(1);
+    offer(0, r1, 3);
+    offer(3, fq, 2);
+    offer(5, fq, 2);
+    wr(VIRTIO_MMIO_QUEUE_NOTIFY, 0);
+    TEST_ASSERT(gate_wait(&waiting, 1));
+    d0 = gate_get(&done);
+    TEST_ASSERT(pthread_create(&rel, NULL, release_later, NULL) == 0);
+    wr(VIRTIO_MMIO_QUEUE_READY, 0);
+    TEST_ASSERT(gate_get(&held) == 0 && gate_get(&done) == d0 + 1);
+    pthread_join(rel, NULL);
+    pthread_mutex_lock(&gm);
+    TEST_ASSERT(strcmp(order, "R") == 0);
+    pthread_mutex_unlock(&gm);
+    TEST_ASSERT(gmem[STATUS + 1] == 0xEE);
+    TEST_ASSERT(rd(VIRTIO_MMIO_QUEUE_READY) == 0);
+    wr(VIRTIO_MMIO_QUEUE_NUM, 64);
+    u = USED->idx = 63;
+    if (ev_cb != NULL)
+        ev_cb(ev_arg);
+    TEST_ASSERT(USED->idx == u);
+    {
+        int clean = 1;
+
+        for (unsigned i = 0x246; i < 0x400; i++)
+            clean &= gmem[i] == 0xA5;
+        TEST_ASSERT(clean);
+    }
+    /* the flushes stay unstarted; reset and up again, the worker serves */
+    nanosleep(&(struct timespec){ .tv_nsec = 50000000 }, NULL);
+    TEST_ASSERT(gate_get(&done) == d0 + 1);
+    wr(VIRTIO_MMIO_STATUS, 0);
+    bringup(0);
+    header(VIRTIO_BLK_T_FLUSH, 0);
+    TEST_ASSERT(request(f, 2, &st) == 1 && st == VIRTIO_BLK_S_OK);
+
     close(fd);
     unlink(path);
     printf("virtio_block %s (%d assertions)\n", tests_failed ? "FAIL" : "PASS", tests_run);

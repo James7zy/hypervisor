@@ -3,6 +3,7 @@
  * status, queue enable and the split ring (ported from ACRN) -- against a
  * fake guest memory: guest-physical [0, GMEM) is this file's buffer. */
 #include <errno.h>
+#include <poll.h>
 #include <signal.h>
 #include <stdint.h>
 #include <string.h>
@@ -150,6 +151,18 @@ static void test_enable(void)
     vq[0].qsize = 6;                    /* not a power of two */
     TEST_ASSERT(virtio_vq_enable(&base, &vq[0]) != 0 && !vq[0].enabled);
     vq[0].qsize = QS;
+    /* A descriptor table or avail ring not aligned as virtio 1.x 2.7
+     * asks (16 and 2 bytes) is refused: the DM reads and writes the rings
+     * as aligned objects, which is undefined behaviour in C otherwise. */
+    vq[0].desc_gpa = 0x8;
+    TEST_ASSERT(virtio_vq_enable(&base, &vq[0]) != 0 && !vq[0].enabled);
+    vq[0].desc_gpa = 0x0;
+    vq[0].avail_gpa = 0x101;
+    TEST_ASSERT(virtio_vq_enable(&base, &vq[0]) != 0 && !vq[0].enabled);
+    vq[0].avail_gpa = 0x100;
+    vq[0].used_gpa = 0x202;             /* the used ring: 4 bytes */
+    TEST_ASSERT(virtio_vq_enable(&base, &vq[0]) != 0 && !vq[0].enabled && vq[0].desc == NULL);
+    vq[0].used_gpa = 0x200;
     TEST_ASSERT(virtio_vq_enable(&base, &vq[0]) == 0 && vq[0].enabled);
     TEST_ASSERT((void *)vq[0].avail == (void *)AVAIL && (void *)vq[0].used == (void *)USED);
 
@@ -271,6 +284,14 @@ static void test_indirect(void)
     TEST_ASSERT(vq_getchain(&vq[0], &idx, iov, 4, flags) == 2 && idx == 0);
     TEST_ASSERT(iov[0].iov_base == gmem + 0x1000 && iov[0].iov_len == 4 && flags[0] == VRING_DESC_F_NEXT);
     TEST_ASSERT(iov[1].iov_base == gmem + 0x2000 && iov[1].iov_len == 8 && flags[1] == VRING_DESC_F_WRITE);
+
+    /* A table at any alignment (2.7.5.3 asks none): read as one copy. */
+    memmove(gmem + 0x3005, tbl, 2 * sizeof(struct vring_desc));
+    desc(1, 0x3005, 2 * sizeof(struct vring_desc), VRING_DESC_F_INDIRECT, 0);
+    post(1);
+    TEST_ASSERT(vq_getchain(&vq[0], &idx, iov, 4, flags) == 2 && idx == 1);
+    TEST_ASSERT(iov[0].iov_base == gmem + 0x1000 && iov[1].iov_base == gmem + 0x2000 &&
+                iov[1].iov_len == 8 && flags[1] == VRING_DESC_F_WRITE);
 
     /* A table length that is not a whole number of descriptors, or 0. */
     desc(1, 0x3000, 20, VRING_DESC_F_INDIRECT, 0);
@@ -492,6 +513,61 @@ static void test_bad_rings(void)
     TEST_ASSERT(vq_getchain(&vq[0], &idx, big, 600, NULL) == -1);
 }
 
+/* A second vCPU that publishes another chain each time the device returns
+ * one keeps a notification going: the device stops after a ring's worth
+ * (QS) and asks the DM loop, through the source it adds, to come back; the
+ * loop's next pass serves the rest, as a notify would, until caught up. */
+static unsigned int more, served;
+
+static void t_qnotify(void *dev, struct virtio_vq_info *q)
+{
+    struct iovec iov[1];
+    uint16_t idx;
+
+    (void)dev;
+    while (vq_has_descs(q) && vq_getchain(q, &idx, iov, 1, NULL) == 1) {
+        vq_relchain(q, idx, 0);
+        served++;
+        if (more > 0) {
+            more--;
+            post(0);
+        }
+    }
+}
+
+static void test_again(void)
+{
+    /* the source, added once before any device */
+    TEST_ASSERT(virtio_again_init() == 0 && again_cb != NULL && virtio_again_init() == 0);
+    setup(1ULL << VIRTIO_F_VERSION_1);
+    ops.qnotify = t_qnotify;
+    TEST_ASSERT(virtio_vq_enable(&base, &vq[0]) == 0);
+    base.status = VIRTIO_CONFIG_S_FEATURES_OK | VIRTIO_CONFIG_S_DRIVER_OK;
+    desc(0, 0x1000, 8, VRING_DESC_F_WRITE, 0);
+    post(0);
+    more = QS + 2;
+    served = 0;
+    t_qnotify(&base, &vq[0]);
+    TEST_ASSERT(served == QS && vq[0].again && again_cb != NULL);
+    struct pollfd p = { again_fd, POLLIN, 0 };
+    TEST_ASSERT(poll(&p, 1, 0) == 1);
+    again_cb(NULL);
+    TEST_ASSERT(served == QS + 3 && !vq[0].again && vq[0].taken == 0);
+    TEST_ASSERT(poll(&p, 1, 0) == 0);   /* drained */
+    /* caught up: a full ring's worth again, without the loop */
+    more = QS - 1;
+    post(0);
+    t_qnotify(&base, &vq[0]);
+    TEST_ASSERT(served == 2 * QS + 3 && !vq[0].again);
+    /* stopped, nothing is answered and the loop has nothing to come to */
+    more = 0;
+    post(0);
+    virtio_vq_disable(&base, &vq[0]);
+    again_cb(NULL);
+    TEST_ASSERT(served == 2 * QS + 3 && vq[0].used == NULL && !vq[0].again);
+    ops.qnotify = NULL;
+}
+
 int main(void)
 {
     test_features();
@@ -502,6 +578,7 @@ int main(void)
     test_used_event();
     test_avail_event();
     test_bad_rings();
+    test_again();
     printf("virtio %s (%d assertions)\n", tests_failed ? "FAIL" : "PASS", tests_run);
     return tests_failed != 0;
 }
