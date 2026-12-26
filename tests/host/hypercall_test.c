@@ -1005,6 +1005,7 @@ struct pci_sriov pci_sriovs[PCI_SRIOV_MAX];
 struct pci_sriov *pci_sriov_of(u16 bdf) { (void)bdf; return NULL; }
 void pci_scan_caps(struct pci_pdev *p) { (void)p; }
 void pci_sriov_ctl(struct pci_sriov *s, u16 vbdf, u32 want) { (void)s; (void)vbdf; (void)want; }
+void pci_sriov_restore(const struct pci_sriov *s) { (void)s; }
 u32 pci_cfg_read(u16 bdf, u32 off, u32 size) { (void)bdf; (void)off; (void)size; return 0; }
 void pci_cfg_write(u16 bdf, u32 off, u32 size, u32 val) { (void)bdf; (void)off; (void)size; (void)val; }
 u32 pci_bar_read32(u64 pa) { (void)pa; return 0; }

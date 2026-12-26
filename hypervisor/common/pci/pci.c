@@ -70,6 +70,7 @@ void pci_scan_caps(struct pci_pdev *p)
     p->msi = 0;
     p->msix = 0;
     p->port = 0;
+    p->pcie = 0;
 
     for (u32 n = 0; c >= 0x40U && n < 48U; n++) {
         u32 id = pci_cfg_read(p->bdf, c, 1);
@@ -79,6 +80,9 @@ void pci_scan_caps(struct pci_pdev *p)
             p->msi_ctl = (u16)pci_cfg_read(p->bdf, c + 2U, 2);
         } else if (id == 0x10U) {
             p->port = (u8)((pci_cfg_read(p->bdf, c + 2U, 2) >> 4) & 0xFU);
+            p->pcie = (u8)c;
+            p->devctl = (u16)pci_cfg_read(p->bdf, c + 8U, 2);
+            p->devctl2 = (u16)pci_cfg_read(p->bdf, c + 0x28U, 2);
         } else if (id == 0x11U && p->msix == 0U) {
             p->msix_n = (u16)((pci_cfg_read(p->bdf, c + 2U, 2) & 0x7FFU) + 1U);
             p->msix_tbl = pci_cfg_read(p->bdf, c + 4U, 4);
@@ -142,7 +146,8 @@ static void scan_sriov(u16 bdf)
     }
     s = &pci_sriovs[pci_n_sriovs++];
     *s = (struct pci_sriov){ .pf = bdf, .cap = (u16)c,
-                             .total = (u16)pci_cfg_read(bdf, c + SRIOV_TOTAL, 2) };
+                             .total = (u16)pci_cfg_read(bdf, c + SRIOV_TOTAL, 2),
+                             .ari = (ctl & PCI_SRIOV_ARI) != 0U };
     for (u32 i = 0; i < 6U; )
         i = probe_bar(bdf, c + PCI_SRIOV_VF_BAR, s->vf_bar, i, 6U);
     printk("PCI: %x:%x.%u SR-IOV, %u VFs\n", (unsigned)(bdf >> 8),
@@ -184,7 +189,9 @@ static struct pci_pdev *record(u16 bdf, u32 id, u32 type)
     p = &pci_pdevs[pci_n_pdevs++];
     *p = (struct pci_pdev){ .bdf = bdf, .vendor = (u16)id, .device = (u16)(id >> 16),
                             .cls = (u16)(pci_cfg_read(bdf, 0x08, 4) >> 16),
-                            .pin = (u8)pci_cfg_read(bdf, 0x3D, 1) };
+                            .pin = (u8)pci_cfg_read(bdf, 0x3D, 1),
+                            .line = (u8)pci_cfg_read(bdf, 0x3C, 1),
+                            .cache_line = (u8)pci_cfg_read(bdf, 0x0C, 1) };
     if (!host)
         pci_cfg_write(bdf, 0x04, 2, cmd & ~3U);
     for (u32 i = 0, n = type == 1U ? 2U : 6U; i < n; )
@@ -526,6 +533,25 @@ static bool same_bus(u32 rid, u32 d)
     return ((rid + d) >> 8) == (rid >> 8);
 }
 
+/* The VF BAR arrays where they were placed: a reset, the guest's or the
+ * quiesce's, leaves them 0. */
+static void vf_bars_put(const struct pci_sriov *s)
+{
+    for (u32 b = 0; b < 6U; b++)
+        if (s->vf_bar[b].size != 0U) {
+            pci_cfg_write(s->pf, s->cap + PCI_SRIOV_VF_BAR + 4U * b, 4, (u32)s->vf_bar[b].base);
+            if (s->vf_bar[b].is64)
+                pci_cfg_write(s->pf, s->cap + PCI_SRIOV_VF_BAR + 4U * b + 4U, 4,
+                              (u32)(s->vf_bar[b].base >> 32));
+        }
+}
+
+void pci_sriov_restore(const struct pci_sriov *s)
+{
+    pci_cfg_write(s->pf, s->cap + PCI_SRIOV_CTL, 2, s->ari ? PCI_SRIOV_ARI : 0U);
+    vf_bars_put(s);
+}
+
 /*
  * VFs about to go on, as pci_sriov_ctl says, recorded and their BARs
  * written back (a PF reset clears them); false if they may not go on.
@@ -583,13 +609,7 @@ static bool vfs_on(struct pci_sriov *s, u16 vbdf)
                                           .size = s->vf_bar[b].size, .is64 = s->vf_bar[b].is64 };
         v->bdf = (u16)(s->pf + off + st * i);
     }
-    for (u32 b = 0; b < 6U; b++)
-        if (s->vf_bar[b].size != 0U) {
-            pci_cfg_write(s->pf, c + PCI_SRIOV_VF_BAR + 4U * b, 4, (u32)s->vf_bar[b].base);
-            if (s->vf_bar[b].is64)
-                pci_cfg_write(s->pf, c + PCI_SRIOV_VF_BAR + 4U * b + 4U, 4,
-                              (u32)(s->vf_bar[b].base >> 32));
-        }
+    vf_bars_put(s);
     s->num = (u16)n;
     s->offset = (u16)off;
     s->stride = (u16)st;

@@ -9,6 +9,9 @@
 #include <vm.h>
 #include <vm_mem.h>
 #include <hypercall.h>
+#include <cpu.h>
+#include <printk.h>
+#include <vm_config.h>
 
 #define CMD_PASS 0x0406U        /* Memory Space, Bus Master, INTx Disable */
 #define CMD_INTX_DIS 0x0400U
@@ -18,6 +21,12 @@
 #define CAP_AF   0x13U
 #define PM_STATE 0x0003U        /* PMCSR PowerState */
 #define AF_FLR   0x0001U        /* AF Control: Initiate FLR */
+#define AF_CAPS  3U             /* AF Capabilities: TP (bit 0), FLR (bit 1) */
+#define AF_CTL   4U
+#define AF_STA   5U             /* AF Status: TP (bit 0) */
+#define DEVCAP_FLR   (1U << 28)
+#define DEVCTL_FLR   0x8000U    /* Initiate Function Level Reset */
+#define DEVSTA_TRPND 0x0020U    /* Transactions Pending */
 /* Device Control bits that reach beyond the function (VFIO keeps them too):
  * Max_Payload_Size above the upstream port's makes malformed TLPs, which
  * may take the host down; Phantom Functions add requester ids. */
@@ -75,9 +84,9 @@ static u32 keep_hw(u16 bdf, u32 off, u32 size, u32 val, u32 keep)
     return (val & ~k) | ((pci_cfg_read(bdf, off & 0xFCU, 4) >> sh) & k);
 }
 
-/* A function reset the guest started (FLR, D3hot to D0) clears the BARs:
- * put the checked addresses back before decoding starts (ACRN's vpci
- * does the same). The type bits are read-only. */
+/* A function reset (the guest's FLR or D3hot to D0, or the quiesce's)
+ * clears the BARs: put the checked addresses back before decoding starts
+ * (ACRN's vpci does the same). The type bits are read-only. */
 static void restore_bars(const struct pci_pdev *p)
 {
     for (u32 i = 0; i < 6U; i++) {
@@ -684,11 +693,134 @@ static void shadow_reset(struct pci_vdev *v)
         v->msix[i] = (struct pci_vmsix){ .ctl = VEC_MASK };
 }
 
+static void wait_ms(u64 ms)
+{
+    u64 end = cpu_arch_now() + cpu_arch_timer_freq() / 1000U * ms;
+
+    while (cpu_arch_now() < end)
+        cpu_arch_relax();
+}
+
+static void log_fn(const struct pci_pdev *p, const char *what)
+{
+    printk("[hv] PCI %x:%x.%u %s\n", (unsigned)(p->bdf >> 8), (unsigned)((p->bdf >> 3) & 0x1FU),
+           (unsigned)(p->bdf & 7U), what);
+}
+
+/* Linux's pcie_flr / pci_af_flr, bus mastering already off: false if
+ * the function has not answered again about a second after the 100 ms
+ * (Configuration RRS; Command, as a VF's Vendor ID reads all ones), and
+ * is left as it is.
+ * ponytail: a busy wait with IRQs masked, under the VM's lifecycle lock:
+ * about 100 ms a function, at most 0.7 s of pending transactions + 0.1 +
+ * 1 s, a VM's functions one after the other. The VMs sharing the pCPU
+ * stop that long and it acks no pause meanwhile (the device model waits
+ * 2 s for one); vm_restart's 2 ms scrub budget does not bound it; a
+ * guest rebooting in a loop gets a reset at most every ten of its
+ * durations (reset_fn). Not put back: a Resizable BAR's size (none on
+ * our boards) and Link Control. Defer the wait (FLR issued, the rest at
+ * vm_start or the next assign, as scrub_step) once a real-time VM shares
+ * a pCPU with the Service VM or a rebooting VM, or a VM has more than
+ * about two such functions; restore ReBAR once a board has one. */
+static bool flr(const struct pci_pdev *p)
+{
+    u16 b = p->bdf;
+    u32 e = p->pcie != 0U && (pci_cfg_read(b, p->pcie + 4U, 4) & DEVCAP_FLR) != 0U ? p->pcie : 0U;
+    u32 a = e == 0U ? cap_of(b, CAP_AF) : 0U;
+    u64 end;
+
+    if (a != 0U && (pci_cfg_read(b, a + AF_CAPS, 1) & 3U) != 3U)
+        a = 0;
+    /* ponytail: assignable unreset, as with Linux's vfio (ADR-0043 has the
+     * risk): what its last guest left running reaches the next VM. Add PM
+     * D3hot to D0 where No_Soft_Reset is 0, or an opt-in, once such a
+     * device goes from one VM to another. */
+    if (e == 0U && a == 0U) {
+        log_fn(p, "has no function reset: quiesced only");
+        return true;
+    }
+    /* in flight: 0, 100, 300 ms, then reset anyway after 700 (Linux's) */
+    for (u32 i = 0; i < 3U && (e != 0U ? (pci_cfg_read(b, e + 0x0AU, 2) & DEVSTA_TRPND) != 0U :
+                                         (pci_cfg_read(b, a + AF_STA, 1) & 1U) != 0U); i++)
+        wait_ms(100ULL << i);
+    if (e != 0U)
+        pci_cfg_write(b, e + 8U, 2, pci_cfg_read(b, e + 8U, 2) | DEVCTL_FLR);
+    else
+        pci_cfg_write(b, a + AF_CTL, 1, AF_FLR);
+    wait_ms(100);                       /* no configuration access before (PCIe 6.6.2) */
+    end = cpu_arch_now() + cpu_arch_timer_freq();
+    while (pci_cfg_read(b, 0x04, 4) == ~0U) {
+        if (cpu_arch_now() >= end) {
+            log_fn(p, "not answering after its reset: given to no other VM");
+            return false;
+        }
+        wait_ms(1);
+    }
+    if (p->pcie != 0U) {
+        pci_cfg_write(b, p->pcie + 8U, 2, p->devctl & ~DEVCTL_FLR);
+        if ((pci_cfg_read(b, p->pcie + 2U, 2) & 0xFU) >= 2U)     /* has Device Control 2 */
+            pci_cfg_write(b, p->pcie + 0x28U, 2, p->devctl2);
+    }
+    if (p->vf == 0U) {          /* a VF's BARs are its PF's, the rest read-only */
+        restore_bars(p);        /* as vfio's restore, Memory Space off */
+        pci_cfg_write(b, 0x0C, 1, p->cache_line);
+        pci_cfg_write(b, 0x3C, 1, p->line);
+    }
+    pci_cfg_write(b, 0x04, 2, CMD_INTX_DIS);
+    return true;
+}
+
+/* p reset, but not a PF under a VF another VM holds (that would take the
+ * VF away), nor, if `limit`, one whose last reset ended less than nine
+ * of its durations ago: a guest's reboot loop costs the pCPU at most a
+ * tenth (wrap-safe; a clock behind the last end resets). Otherwise owed
+ * one, by `m`, which goes on with it. A record pci_scan did not make
+ * (host tests) keeps nothing and is never limited. */
+static void reset_fn(const struct pci_pdev *p, const struct vm *m, bool limit)
+{
+    struct pci_sriov *s = pci_sriov_of(p->bdf);
+    struct pci_pdev *r = NULL;
+    u64 t = cpu_arch_now();
+    bool done;
+
+    for (u32 i = 0; i < PCI_PDEV_MAX; i++)
+        if (&pci_pdevs[i] == p)
+            r = &pci_pdevs[i];
+    if (limit && r != NULL && t - r->reset_end < 9U * r->reset_cost) {
+        r->owed = m;
+        return;
+    }
+    done = (s == NULL || __atomic_load_n(&s->lent, __ATOMIC_RELAXED) == 0U) && flr(p);
+    if (done && s != NULL)
+        pci_sriov_restore(s);
+    if (r != NULL) {
+        r->owed = done ? NULL : m;
+        r->reset_end = cpu_arch_now();
+        r->reset_cost = r->reset_end - t;
+    }
+}
+
+/* p is owed a reset that keeps it from `m`: its static VM takes it back
+ * as it is. Set before the VM that left it lets the IOMMU go.
+ * shortcut: so does one it got at run time, not only its configured ones
+ * (its own DMA, into its own RAM; another VM is still refused); tell them
+ * apart if a static VM must get a run-time function back reset. */
+static bool owed_from(const struct pci_pdev *p, const struct vm *m)
+{
+    return p->owed != NULL && (p->owed != m || m->config->load_order != VM_LOAD_STATIC);
+}
+
 int pci_vdev_assign(struct pci_vdev *v, struct vm *m, const struct pci_pdev *p)
 {
     u32 mapped = 0, regd = 0, n;
     int rc;
 
+    if (owed_from(p, m))
+        reset_fn(p, p->owed, false);    /* it may answer by now, or its VF be back */
+    if (owed_from(p, m)) {
+        log_fn(p, "not reset since its last VM: refused");
+        return -1;
+    }
     /* v is empty (p NULL: dropped or never assigned), so not on held. */
     *v = (struct pci_vdev){ .p = p, .m = m, .vbdf = p->bdf };
     shadow_reset(v);
@@ -749,5 +881,6 @@ void pci_vdev_quiesce(struct pci_vdev *v)
         spin_unlock(&vdev_lock);
     }
     ptdev_msi_release_dev(v->m, v->vbdf);
+    reset_fn(p, v->m, true);
     shadow_reset(v);
 }

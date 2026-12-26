@@ -45,6 +45,12 @@ struct pci_sriov pci_sriovs[PCI_SRIOV_MAX];
 struct pci_sriov *pci_sriov_of(u16 bdf) { (void)bdf; return NULL; }
 void pci_scan_caps(struct pci_pdev *p) { (void)p; }
 void pci_sriov_ctl(struct pci_sriov *s, u16 vbdf, u32 want) { (void)s; (void)vbdf; (void)want; }
+void pci_sriov_restore(const struct pci_sriov *s) { (void)s; }
+/* the quiesce's reset (pt_pci_test covers it): none of these has one */
+int printk(const char *fmt, ...) { (void)fmt; return 0; }
+static u64 now_t;
+u64 cpu_arch_now(void) { return now_t += 1000U; }
+u64 cpu_arch_timer_freq(void) { return 1000000U; }
 
 /* BAR0 of the MSI-X function, 64 KB at BAR_PA. */
 #define BAR_PA 0xFE800000ULL

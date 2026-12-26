@@ -51,11 +51,16 @@ struct pci_bar {
     bool is64;      /* a 64-bit memory BAR: the next slot is its upper half */
 };
 
+struct vm;
+
 struct pci_pdev {
     u16 bdf;
     u16 vendor, device;
     u16 cls;        /* base class << 8 | subclass */
     u8  pin;        /* interrupt pin, 0 = none */
+    /* Interrupt Line and Cache Line Size as the scan found them: a guest's
+     * writes there are dropped, so a reset puts these back */
+    u8  line, cache_line;
     /* a bridge (class 06, never passed through) is recorded too,
      * with its secondary and subordinate bus; 0 for any other function. */
     u8  sec, sub;
@@ -74,6 +79,14 @@ struct pci_pdev {
     u16 msix_n;     /* MSI-X Table Size, entries */
     u32 msix_tbl;   /* Table Offset | BIR, as the capability holds it */
     u32 msix_pba;   /* PBA Offset | BIR */
+    /* its PCIe capability (0: none) and Device Control (2) as the scan
+     * found them: what pci_vdev_quiesce puts back after its reset */
+    u8  pcie;
+    u16 devctl, devctl2;
+    /* the VM whose last quiesce left it unreset (pci_vdev_quiesce), NULL
+     * if none: pci_vdev_assign gives it to no other VM before a reset */
+    const struct vm *owed;
+    u64 reset_end, reset_cost;      /* the last reset's, cpu_arch_now() counts */
 };
 
 extern struct pci_pdev pci_pdevs[PCI_PDEV_MAX];
@@ -101,6 +114,7 @@ struct pci_sriov {
      * a device with more. */
     u64 lent;
     bool off_due;   /* VF Enable cleared while one was lent: off when none is */
+    bool ari;       /* ARI Capable Hierarchy as the scan found it */
 };
 extern struct pci_sriov pci_sriovs[PCI_SRIOV_MAX];
 extern u32 pci_n_sriovs;
@@ -132,6 +146,16 @@ struct pci_sriov *pci_sriov_of(u16 bdf);
  * effect when the last one comes back. pci_vdev_write keeps the PF's
  * other resets (FLR, D3hot, AF FLR) from the device as long. */
 void pci_sriov_ctl(struct pci_sriov *s, u16 vbdf, u32 want);
+/* After a reset of the PF, VFs off: what the VM reads of its SR-IOV
+ * capability and the reset cleared, back as the scan found or placed it,
+ * in the order of Linux's sriov_restore_state -- ARI Capable Hierarchy
+ * (First VF Offset and VF Stride follow it), then the VF BARs (the VM's
+ * writes never reach them: they stay where placed, as the BARs do). Not
+ * written: System Page Size (the reset leaves its default, 4 KB, the
+ * only size the VM may write), NumVFs (the next VM's own; 0 after the
+ * reset as at a boot), VF Enable and VF Memory Space Enable (off), the
+ * rest read-only, HwInit or RW1C. */
+void pci_sriov_restore(const struct pci_sriov *s);
 
 /* The arch's configuration access: offsets up to 0xFFF (x86: 0x100 and
  * up through the MCFG's ECAM, all ones read and writes dropped without
@@ -252,8 +276,6 @@ void pci_pt_log(const char *who, const struct pci_pdev *p, u32 vm_id);
  * it, for a bigger device. */
 #define PCI_VMSIX_MAX 32U
 
-struct vm;
-
 struct pci_vmsix {
     u64 addr;
     u32 data;
@@ -283,7 +305,9 @@ void pci_vdev_write(struct pci_vdev *v, u32 off, u32 size, u32 val);
  * GPA = HPA, but for the pages of its MSI-X table and PBA, which go on
  * m's MMIO bus (trapped, pci_vdev.c's msix_mmio); the shadow starts as after reset.
  * -1 if either refuses, with what this call mapped and registered undone
- * and nothing else. m is not running. */
+ * and nothing else; -1 too, before anything, for a function left unreset
+ * (pci_pdev.owed) that a reset tried now leaves so, unless `m` is the
+ * static VM it was left by. m is not running. */
 int  pci_vdev_assign(struct pci_vdev *v, struct vm *m, const struct pci_pdev *p);
 /* [ipa, ipa + len) shares a byte with a memory BAR of a function assigned
  * to m, MSI-X pages included: the hypervisor's mapping, which only
@@ -323,7 +347,19 @@ void pci_vdev_release(struct pci_vdev *v);
 void pci_vdev_drop(struct pci_vdev *v);
 /* No decoding, bus mastering, INTx, MSI or MSI-X (Function Mask on), every
  * MSI binding of the function released (ptdev), the shadow as after
- * reset: vm_reset, vm_destroy, deassign. */
+ * reset: vm_reset, vm_destroy, deassign. Then the function is reset, so
+ * nothing its last guest set running (a DMA ring) reaches the next one:
+ * a Function Level Reset (PCIe, else Advanced Features) once its
+ * transactions drain, at least 100 ms and until it answers again; then
+ * INTx Disable, the scanned Device Control (2), and, but on a VF, the
+ * BARs, Interrupt Line and Cache Line Size, decoding still off (a guest
+ * reads its BARs before it turns Memory Space on). A function with
+ * neither reset is only quiesced (logged). One that does not answer
+ * within about a second, a PF while a VF of it is lent, or one whose
+ * last reset ended less than nine of its durations ago (a guest
+ * rebooting in a loop), stays unreset (pci_pdev.owed). A PF gets its
+ * scanned ARI Capable Hierarchy back. Busy-waits: about 100 ms a
+ * function, 1.8 s at most. */
 void pci_vdev_quiesce(struct pci_vdev *v);
 
 #endif

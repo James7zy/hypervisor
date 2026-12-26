@@ -410,7 +410,8 @@ int pt_pci_dev_intx(struct vm *m, u32 bdf)
 }
 
 /* pci_vdev_quiesce, as x86's quiet(): no I/O, memory or bus master, INTx
- * disabled, MSI / MSI-X off and their bindings gone, the shadow reset. */
+ * disabled, MSI / MSI-X off and their bindings gone, the shadow reset,
+ * then the function reset. */
 static void quiet(const struct vm *m, struct pci_vdev *d)
 {
     u16 bdf = d->p->bdf;

@@ -32,6 +32,20 @@ struct fn {
     u32 vf_cap;         /* a PF: its SR-IOV capability, VF BARs sized by vf_size */
     u64 vf_size[6];
     u16 vf_of;          /* a VF: its PF, absent while the PF's VFs are off */
+    /* A Function Level Reset, as PCIe r6.0 6.6.2 has it (pci_cfg_write
+     * starts one): through Initiate FLR in Device Control when the
+     * PCIe capability at `pcie` has DevCap FLR, or through the AF
+     * capability at `af`. It clears what the last guest left running
+     * (`armed`: a DMA ring still enabled), the command register, the BAR
+     * addresses, MSI-X Enable, Device Control (2) and VF Enable; for
+     * 100 ms, plus `extra` (Configuration RRS), the function answers no
+     * configuration access (all ones, writes dropped). Transactions
+     * Pending (AF: TP) reads set until `trpnd`. */
+    u8  pcie, af, msix;
+    bool armed;
+    u32 flr_n, flr_cmd, early;
+    bool trpnd_at_flr;
+    u64 flr_t, ready_at, extra, first_after, trpnd;
 };
 
 static struct fn fns[16];
@@ -60,6 +74,53 @@ static void bar(struct fn *f, u32 i, u64 size, u32 flags)
     put32(f->cs, 0x10U + 4U * i, flags);
 }
 
+/* hv_timer's clock: 1 MHz, a millisecond a reading. */
+static u64 now_t;
+u64 cpu_arch_now(void) { return now_t += 1000U; }
+u64 cpu_arch_timer_freq(void) { return 1000000U; }
+#define FLR_WAIT 100000U        /* 100 ms in those counts */
+
+/* `off`, `size` reach byte `at` of the function's space. */
+static bool covers(u32 off, u32 size, u32 at) { return at >= off && at < off + size; }
+
+static void flr(struct fn *f)
+{
+    f->flr_n++;
+    f->flr_t = now_t;
+    f->flr_cmd = get32(f->cs, 0x04) & 0xFFFFU;
+    f->trpnd_at_flr = now_t < f->trpnd;
+    f->first_after = 0;
+    f->ready_at = f->extra > ~0ULL / 2U ? ~0ULL : now_t + FLR_WAIT + f->extra;
+    f->armed = false;
+    f->cs[0x04] = 0;
+    f->cs[0x05] = 0;
+    f->cs[0x0C] = 0;                                /* Cache Line Size */
+    f->cs[0x3C] = 0;                                /* Interrupt Line */
+    for (u32 i = 0; i < 6U; i++)
+        put32(f->cs, 0x10U + 4U * i, f->size[i] != 0U ? get32(f->cs, 0x10U + 4U * i) & 0xFU : 0U);
+    if (f->msix != 0U)
+        f->cs[f->msix + 3U] &= 0x3FU;
+    if (f->pcie != 0U) {
+        f->cs[f->pcie + 8U] = 0x10;                 /* Device Control as reset leaves it */
+        f->cs[f->pcie + 9U] = 0x28;
+        f->cs[f->pcie + 0x28U] = 0;
+        f->cs[f->pcie + 0x29U] = 0;
+    }
+    if (f->vf_cap != 0U)
+        f->cs[f->vf_cap + 8U] &= 0xE0U;             /* VF Enable, VF MSE, ARI off */
+}
+
+/* An access to `f`: when it comes after an FLR, and whether within 100 ms. */
+static void touch(struct fn *f)
+{
+    if (f->flr_n == 0U)
+        return;
+    if (f->first_after == 0U)
+        f->first_after = now_t;
+    if (now_t < f->flr_t + FLR_WAIT)
+        f->early++;
+}
+
 static struct fn *lookup(u16 bdf)
 {
     for (u32 i = 0; i < nfns; i++)
@@ -74,11 +135,21 @@ static struct fn *lookup(u16 bdf)
 
 u32 pci_cfg_read(u16 bdf, u32 off, u32 size)
 {
-    const struct fn *f = lookup(bdf);
+    struct fn *f = lookup(bdf);
     u32 v = 0xFFFFFFFFU;
 
-    if (f != NULL)
+    if (f != NULL) {
+        touch(f);
+        if (now_t < f->ready_at) {
+            now_t += 10U;                           /* the read's own retries */
+            return size == 4U ? v : v & ((1U << (8U * size)) - 1U);
+        }
         memcpy(&v, f->cs + off, size);
+        if (now_t < f->trpnd && f->pcie != 0U && covers(off, size, f->pcie + 0x0AU))
+            v |= 0x20U << (8U * (f->pcie + 0x0AU - off));      /* Transactions Pending */
+        else if (now_t < f->trpnd && f->af != 0U && covers(off, size, f->af + 5U))
+            v |= 1U << (8U * (f->af + 5U - off));              /* TP */
+    }
     return size == 4U ? v : v & ((1U << (8U * size)) - 1U);
 }
 
@@ -107,6 +178,9 @@ void pci_cfg_write(u16 bdf, u32 off, u32 size, u32 val)
     cfg_writes++;
     if (f == NULL || off >= 0x1000U)
         return;
+    touch(f);
+    if (now_t < f->ready_at)
+        return;                                     /* an FLR under way drops it */
     /* A bridge (header type 1) has two BARs; 0x18 up are its buses and windows. */
     if (off >= 0x10U && off < ((f->cs[0x0E] & 0x7FU) == 1U ? 0x18U : 0x28U) && size == 4U)
         bar_write(f, 0x10U, f->size, (off - 0x10U) / 4U, val);
@@ -114,6 +188,16 @@ void pci_cfg_write(u16 bdf, u32 off, u32 size, u32 val)
         bar_write(f, vf, f->vf_size, (off - vf) / 4U, val);
     else
         memcpy(f->cs + off, &val, size);
+    if (f->pcie != 0U && covers(off, size, f->pcie + 9U) && (f->cs[f->pcie + 9U] & 0x80U) != 0U &&
+        (get32(f->cs, f->pcie + 4U) & (1U << 28)) != 0U)
+        flr(f);
+    else if (f->af != 0U && covers(off, size, f->af + 4U) && (f->cs[f->af + 4U] & 1U) != 0U &&
+             (f->cs[f->af + 3U] & 2U) != 0U)
+        flr(f);
+    if (f->pcie != 0U)
+        f->cs[f->pcie + 9U] &= 0x7FU;               /* Initiate FLR reads 0 */
+    if (f->af != 0U)
+        f->cs[f->af + 4U] &= 0xFEU;
 }
 
 static void board(void)
@@ -310,6 +394,7 @@ static void test_sriov(void)
     put32(f->cs, 0x40, 0x00026010U);                          /* PCIe endpoint, next 0x60 */
     put32(f->cs, 0x60, 0x00037001U);                          /* PM, next 0x70; PMCSR D0 */
     put32(f->cs, 0x70, 0x03060013U);                          /* AF: FLR, last */
+    f->af = 0x70;
     for (u32 i = 0; i < 2U; i++) {                            /* 01:10.0, 01:10.2 */
         struct fn *v = add((u16)(0x180U + 2U * i), 0xFFFFFFFFU, 0x0200U, 0);
 

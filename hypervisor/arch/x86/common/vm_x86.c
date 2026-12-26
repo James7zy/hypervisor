@@ -180,11 +180,8 @@ static bool pt_capable(const struct vm_config *c)
 }
 
 /* Decoding and bus mastering off, INTx disabled, MSI / MSI-X off and their
- * bindings gone (pci_vdev_quiesce): no DMA, no interrupt, no register the
- * last guest set up answers until the next one turns it on.
- * shortcut: no function reset -- QEMU q35's edu has no FLR or power
- * management capability; issue an FLR (PCIe DevCap bit 28) when a device
- * that has one is passed through. */
+ * bindings gone, then the function reset (pci_vdev_quiesce): no DMA, no
+ * interrupt, nothing the last guest set up survives into the next one. */
 static void quiet(const struct vm *m, struct pci_vdev *d)
 {
     const struct pci_pdev *p = d->p;
