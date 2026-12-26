@@ -47,6 +47,14 @@ static bool find(const struct vcpu *v, u32 *i, u32 *j)
 
 void gic_kick_pcpu(u32 cpu) { if (cpu < (u32)NR_CPUS) kicks[cpu]++; else bad++; }
 void sched_wake(struct vcpu *v) { u32 i, j; if (find(v, &i, &j)) wakes[i][j]++; else bad++; }
+u32 vgic_lr_clr_withdraw(struct vcpu *v, u32 base, u32 mask)
+{
+    u32 i, j;
+
+    if (!find(v, &i, &j) || base != 0U || mask == 0U || (mask & (mask - 1U)) != 0U)
+        bad++;
+    return 0U;
+}
 void vgic_flush(struct vcpu *v)
 {
     u32 i, j;

@@ -205,6 +205,7 @@ void vgic_flush(struct vcpu *v) { check(v == current_vcpu()); }
 void vgic_inject_spi(struct vcpu *t, u32 intid) { check(vcpu_ok(t) && intid >= 32U && intid < 1020U); }
 void vgic_sgi_clear_pending(struct vcpu *v, u32 mask) { (void)mask; check(vcpu_ok(v)); }
 void vgic_sgi_putback(struct vcpu *v, u32 bits) { (void)bits; check(vcpu_ok(v)); }
+u32 vgic_lr_clr_withdraw(struct vcpu *v, u32 base, u32 mask) { (void)mask; check(vcpu_ok(v) && base == 0U); return 0U; }
 bool vgic_spi_any(struct vcpu *v) { check(vcpu_ok(v)); return (rnd() & 1U) != 0U; }
 /* any INTID its pending set has bits for: ICPENDR0 clears 0..31, never set */
 bool vgic_spi_clear(struct vcpu *v, u32 intid)
@@ -677,6 +678,12 @@ int main(void)
                          ((r & 0x400U) != 0U) ? (v & 0x80000003ULL) : v);
         else
             (void)access(gicr, gicr_off(o, size), size, (r & 0x800U) != 0U, v);
+        /* now and then the vtimer bit on the writer's own frame: gicr_off
+         * spreads over every frame, so the two bit-27 paths are rare */
+        if ((r & 0x3FF0000ULL) == 0x10000ULL)
+            (void)access(gicr, (u64)(c % 2U) * VGICR_STRIDE + VGICR_SGI_OFFSET +
+                         (((r >> 30) & 1U) != 0U ? VGICR_ICENABLER0 : VGICR_ISENABLER0), 4, true,
+                         1ULL << BOARD_VTIMER_IRQ);
         if ((r & 0xFFFFU) == 0U)
             vgic_vm_reset(&vm[c / 2U]);
         /* advisory, any arguments: it bounds them itself */

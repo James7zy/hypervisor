@@ -287,11 +287,70 @@ static void pt_check(struct vcpu *v)
     __atomic_store_n(&v->pt_seen, g, __ATOMIC_RELEASE);
 }
 
+/* The pending clears asked of v's list (lr_clr) among INTIDs base + n
+ * (mask bit n), taken: a copy leaving the list for a pending set or the
+ * SGI queue is cleared on its way, not missed by the kick. */
+static u32 lr_clr_take(struct vcpu *v, u32 base, u32 mask)
+{
+    if (base >= 1024U)
+        return 0U;                      /* an LPI: no ICPENDR names it */
+    u32 *w = &v->arch.lr_clr[0][base / 32U];
+
+    if ((__atomic_load_n(w, __ATOMIC_RELAXED) & mask) == 0U)
+        return 0U;
+    return __atomic_fetch_and(w, ~mask, __ATOMIC_ACQUIRE) & mask;
+}
+
+static bool lr_clr_take_id(struct vcpu *v, u32 id)
+{
+    return lr_clr_take(v, id & ~31U, 1U << (id % 32U)) != 0U;
+}
+
+/* lr_clr_take_id for an SPI copy leaving the list, want word w (vINTID,
+ * pINTID << 16), taken in the spi_lock section that puts it back in the
+ * pending set: ICPENDR records the clear before it clears the sets, so a
+ * move either sees the record or is undone by that clear. One cleared goes
+ * to cl[] for lr_clr_done. The PMU's PPI is left: its pending set ignores
+ * ICPENDR0 (vgic_pmu_pend). */
+static bool lr_clr_drop(struct vcpu *v, u32 w, u32 *cl, u32 *ncl)
+{
+    u32 id = w & 0xFFFFU;
+
+    if (id < 32U || id >= 1020U || !lr_clr_take_id(v, id))
+        return false;
+    cl[(*ncl)++] = w;
+    return true;
+}
+
+/* After the locks, the SPIs lr_clr_drop cleared, as an ICPENDR on the
+ * pending set does: a hardware-linked copy's physical SPI deactivated at
+ * the distributor (no list register will release it), if still bound to
+ * it; a software level line resampled. */
+static void lr_clr_done(struct vcpu *v, const u32 *cl, u32 ncl)
+{
+    for (u32 i = 0; i < ncl; i++) {
+        u32 id = cl[i] & 0xFFFFU;
+        u64 bit = 1ULL << (id % 64U);
+
+        if ((cl[i] >> 16) != 0U)
+            (void)vgicd_spi_hw(v->owner, id, cl[i] >> 16, gic_spi_clear_active);
+        else if ((__atomic_fetch_and(&v->owner->arch.vgicd.resample[id / 64U], ~bit,
+                                     __ATOMIC_RELAXED) & bit) != 0ULL)
+            virq_eoi(v->owner, id);
+    }
+}
+
+u32 vgic_lr_clr_withdraw(struct vcpu *v, u32 base, u32 mask)
+{
+    return lr_clr_take(v, base, mask);
+}
+
 void vgic_flush(struct vcpu *v)
 {
     u32 want[VGIC_FLUSH_WANT], n = 0;
     u8 prio[VGIC_FLUSH_WANT];
     bool more = false;
+    u32 cl[VGIC_FLUSH_WANT + 6U], ncl = 0;   /* unplaced, evicted (3), retracted (3) */
 
     if (v == NULL || v != current_vcpu())
         return;                       /* live LRs live on their own pCPU */
@@ -380,7 +439,8 @@ void vgic_flush(struct vcpu *v)
             sgi_keep |= 1U << id;
         } else {
             spin_lock(&v->arch.spi_lock);
-            *pend_word(v, id) |= 1ULL << (id % 64U);
+            if (!lr_clr_drop(v, id, cl, &ncl))   /* cleared, as the kick would have */
+                *pend_word(v, id) |= 1ULL << (id % 64U);
             spin_unlock(&v->arch.spi_lock);
         }
     }
@@ -448,19 +508,19 @@ void vgic_flush(struct vcpu *v)
             spi_left = true;
     }
     if (sgi_keep != 0U)
-        vgic_sgi_putback(v, sgi_keep);
+        vgic_sgi_return(v, sgi_keep);
     if (spi_left) {
         spin_lock(&v->arch.spi_lock);
         for (u32 i = 0; i < n; i++) {
             u32 id = want[i] & 0xFFFFU;         /* drop the pINTID half */
 
-            if ((placed & (1U << i)) == 0U && want[i] >= 32U)
+            if ((placed & (1U << i)) == 0U && want[i] >= 32U && !lr_clr_drop(v, want[i], cl, &ncl))
                 *pend_word(v, id) |= 1ULL << (id % 64U);
         }
         for (u32 i = 0; i < nev; i++) {
             u32 id = ev[i] & 0xFFFFU;
 
-            if (ev[i] >= 32U)
+            if (ev[i] >= 32U && !lr_clr_drop(v, ev[i], cl, &ncl))
                 *pend_word(v, id) |= 1ULL << (id % 64U);
         }
         spin_unlock(&v->arch.spi_lock);
@@ -471,6 +531,7 @@ void vgic_flush(struct vcpu *v)
      * finds no completion: this one already rewrote every reported slot. */
     for (u32 i = 0; i < ndone; i++)
         virq_eoi(v->owner, done[i]);
+    lr_clr_done(v, cl, ncl);
 }
 
 /* ICH_HCR_EL2.TC traps the guest's ICC_DIR_EL1, so do what the virtual CPU
@@ -628,7 +689,7 @@ void vgic_cpu_off(void)
     struct vcpu *v = current_vcpu();
     u64 lr[3] = { SYSREG_READ(ICH_LR1_EL2), SYSREG_READ(ICH_LR2_EL2),
                   SYSREG_READ(ICH_LR3_EL2) };
-    u32 pend[3], hwact[3], done[3], np, nh;
+    u32 pend[3], hwact[3], done[3], cl[3], np, nh, ncl = 0;
 
     v->arch.lr_off = true;      /* before any raise below can flush */
     vgic_lr_cpu_off(lr, 3U, pend, &np, hwact, &nh);
@@ -649,8 +710,15 @@ void vgic_cpu_off(void)
      * moves a pending one to its new target's list). One still mapped to
      * v, or to nothing, stays: its redistributor's pending table outlives
      * CPU_OFF. */
+    /* A clear asked of one is taken (lr_clr_drop); its pINTID is not
+     * kept here, so a passed-through one is deactivated as bound now.
+     * shortcut: a clear recorded between that take and the pend on
+     * another vCPU is missed, its copy delivered once -- an ICPENDR
+     * racing the CPU_OFF of a CPU Linux already rerouted from; take it
+     * under the target's spi_lock if a guest ever does that on purpose. */
     for (u32 i = 0; i < np; i++) {
         u32 to = v->vcpu_idx;
+        u32 phys = pend[i] < 1020U ? vgicd_spi_phys(v->owner, pend[i]) : 0U;
         struct vcpu *t;
 
         if (pend[i] < VGIC_LPI_BASE)
@@ -660,15 +728,18 @@ void vgic_cpu_off(void)
         t = &v->owner->vcpu[to];
 
         if (t != v) {
-            vgic_inject_spi(t, pend[i]);
+            if (!lr_clr_drop(v, VGIC_LR_WANT(pend[i], phys), cl, &ncl))
+                vgic_inject_spi(t, pend[i]);
             continue;
         }
         spin_lock(&v->arch.spi_lock);
-        *pend_word(v, pend[i]) |= 1ULL << (pend[i] % 64U);
+        if (!lr_clr_drop(v, VGIC_LR_WANT(pend[i], phys), cl, &ncl))
+            *pend_word(v, pend[i]) |= 1ULL << (pend[i] % 64U);
         spin_unlock(&v->arch.spi_lock);
     }
     for (u32 i = 0; i < nd; i++)
         virq_eoi(v->owner, done[i]);
+    lr_clr_done(v, cl, ncl);
 }
 
 /* The INTIDs base..base+31 in v's list registers in state `st`: live for
@@ -769,7 +840,9 @@ u32 vgic_ppi_state(struct vcpu *v, bool active)
  * level line left Invalid goes to done[] (at most 3) for its resample. Returns how many in done[]; *freed tells a slot was emptied.
  * Another pCPU's current vCPU: its live list registers are that pCPU's
  * alone, so the clear is recorded on v and *asked set; the caller kicks
- * that pCPU, which applies it (vgic_lr_clear_asked). The vtimer PPI in
+ * that pCPU, which applies it (vgic_lr_clear_asked), or a flush there
+ * that moves the copy out of the list first (lr_clr_take); a pend made
+ * after the clear withdraws it (vgic_lr_clr_withdraw). The vtimer PPI in
  * LR0 is kept, here as everywhere. */
 u32 vgic_lr_clear_vcpu(struct vcpu *v, u32 base, u32 mask, bool active, u32 *done,
                        bool *freed, bool *asked)
@@ -917,6 +990,8 @@ void vgic_inject_spi(struct vcpu *target, u32 intid)
     if ((intid >= 32U && intid < VGIC_SPI_WORDS * 64U) ||
         (intid >= VGIC_LPI_BASE && intid < VGIC_LPI_BASE + VGIC_LPI_NR &&
          vits_present(target->owner))) {
+        /* before the pend: the flush that sees it sees the clear gone */
+        (void)lr_clr_take_id(target, intid);
         spin_lock(&target->arch.spi_lock);
         *pend_word(target, intid) |= 1ULL << (intid % 64U);
         spin_unlock(&target->arch.spi_lock);

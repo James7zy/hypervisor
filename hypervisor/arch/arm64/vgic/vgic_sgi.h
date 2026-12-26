@@ -15,6 +15,10 @@ struct vcpu;
  * reads sgi_pending still sees them. */
 u32  vgic_sgi_take(struct vcpu *v, u32 enabled);
 void vgic_sgi_putback(struct vcpu *v, u32 bits);
+/* vgic_flush: listed or taken copies back to the queue, but not those a
+ * clear asked of v's list names (lr_clr), taken under sgi_lock: ICPENDR0
+ * records the clear before it clears the queue. */
+void vgic_sgi_return(struct vcpu *v, u32 bits);
 
 /* drop pending SGI bits the guest cleared via GICR_ICPENDR0. */
 void vgic_sgi_clear_pending(struct vcpu *v, u32 mask);

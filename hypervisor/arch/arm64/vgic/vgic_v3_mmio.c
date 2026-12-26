@@ -471,6 +471,10 @@ static void vgicd_write(struct vgicv3_dist *d, u64 off, u32 val, u8 size,
          * deactivated early -- this VM's own line, a level one taken
          * twice; clear the pending sets inside if pt_lock may stop being
          * a leaf. */
+        /* the lists first: a clear recorded for another pCPU's kick
+         * (lr_clr) before the sets are cleared, so a copy its flush moves
+         * back into a set in between sees the record or is cleared below */
+        lr_clear(m, NULL, idx * 32U, idx != 0U ? val : 0U, false, post);
         for (u32 b = 0; b < 32U; b++) {
             u32 id = idx * 32U + b;
             bool was = false;
@@ -500,7 +504,6 @@ static void vgicd_write(struct vgicv3_dist *d, u64 off, u32 val, u8 size,
                 }
             }
         }
-        lr_clear(m, NULL, idx * 32U, idx != 0U ? val : 0U, false, post);
         return;
     }
     /* ICACTIVER deactivates the copies in list registers. ISACTIVER makes
@@ -798,6 +801,7 @@ static void vgicr_write_sgi(u32 pcpu, struct vgicv3_redist *r, u64 off, u32 val,
             vgic_vtimer_set_pending(current_vcpu(), true);
         val &= ~(1U << BOARD_VTIMER_IRQ);
         if (val != 0U) {
+            vgic_lr_clr_withdraw(&m->vcpu[cpu], 0U, val);
             vgic_sgi_putback(&m->vcpu[cpu], val);
             /* no kick to an OFF vCPU's parked pCPU (see vgic_inject_spi) */
             if (__atomic_load_n(&m->vcpu[cpu].state, __ATOMIC_ACQUIRE) != VCPU_OFF)
@@ -807,8 +811,8 @@ static void vgicr_write_sgi(u32 pcpu, struct vgicv3_redist *r, u64 off, u32 val,
     case VGICR_ICPENDR0:
         if ((val & (1U << BOARD_VTIMER_IRQ)) != 0U && &m->vcpu[cpu] == current_vcpu())
             vgic_vtimer_set_pending(current_vcpu(), false);   /* own frame, as ISPENDR0 */
+        lr_clear(m, &m->vcpu[cpu], 0U, val, false, post);   /* first, as GICD_ICPENDR */
         vgic_sgi_clear_pending(&m->vcpu[cpu], val);
-        lr_clear(m, &m->vcpu[cpu], 0U, val, false, post);
         break;
     case VGICR_ICACTIVER0:
         lr_clear(m, &m->vcpu[cpu], 0U, val, true, post);

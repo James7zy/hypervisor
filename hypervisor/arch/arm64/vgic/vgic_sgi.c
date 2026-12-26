@@ -86,6 +86,7 @@ void vgic_sgi_trap(u64 sgi1r, bool g1)
                     (1U << vintid)) != 0U)
             continue;
 
+        vgic_lr_clr_withdraw(t, 0U, 1U << vintid);   /* before the pend, as an SPI's */
         spin_lock(&sgi_lock);
         t->arch.sgi_pending |= 1U << vintid;
         spin_unlock(&sgi_lock);
@@ -113,6 +114,13 @@ void vgic_sgi_putback(struct vcpu *v, u32 bits)
 {
     spin_lock(&sgi_lock);
     v->arch.sgi_pending |= bits;
+    spin_unlock(&sgi_lock);
+}
+
+void vgic_sgi_return(struct vcpu *v, u32 bits)
+{
+    spin_lock(&sgi_lock);
+    v->arch.sgi_pending |= bits & ~vgic_lr_clr_withdraw(v, 0U, bits);
     spin_unlock(&sgi_lock);
 }
 
