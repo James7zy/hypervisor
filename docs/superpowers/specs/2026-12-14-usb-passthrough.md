@@ -75,12 +75,12 @@ DM 退出时关闭 fd，内核放掉接口并杀掉在途的 URB。
 
 ## 传输
 
-- **控制传输**：同步的 `USBDEVFS_CONTROL`，超时 1 s，失败即 stall。有四个例外：
+- **控制传输**：~~同步的 `USBDEVFS_CONTROL`，超时 1 s~~，失败即 stall。有四个例外（2026-12-26 补：改为 EP0 的控制 URB，超时由 guest 决定，见 [控制传输异步化](2026-12-26-dm-usb-control-async.md)）：
     - `SET_ADDRESS`：直接成功，不发给设备。地址由 Service VM 的主控制器分配，guest 不能改（ACRN 同样拦截）；
     - `SET_CONFIGURATION`：值等于设备当前配置时直接成功，否则 stall。usbfs 在接口被占用时拒绝换配置，而 Linux guest 只会设设备已有的那个；
     - `SET_INTERFACE` 走 `USBDEVFS_SETINTERFACE`；
     - 非 0 端点的 `CLEAR_FEATURE(ENDPOINT_HALT)` 走 `USBDEVFS_CLEAR_HALT`，让 usbfs 和主机控制器的端点状态同步；EP0 的照常透传。
-    - `ponytail:` 同步控制传输最长占住 DM 循环 1 s；设备的控制请求慢时改成异步 URB。
+    - ~~`ponytail:` 同步控制传输最长占住 DM 循环 1 s；设备的控制请求慢时改成异步 URB。~~ 2026-12-26 补：已改成异步 URB；`SET_INTERFACE` 与 `CLEAR_HALT` 仍同步，每轮至多一次，一次至多 5 s（usbcore 的超时，原先写的 1 s 管不到它们）。
 - **bulk / interrupt**：每个端点同时至多一个 URB。
 
 ```mermaid
