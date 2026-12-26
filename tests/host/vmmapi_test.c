@@ -38,8 +38,9 @@ static unsigned long long attach_state;         /* from IO_REQ_ATTACH on, if not
 static unsigned long long assigned[4];          /* ASSIGN_DEVICE's devices, in order */
 static int nassigned, assign_ok = -1;           /* that many pass, the next -EBUSY; -1 all */
 
-/* launch_create's PCI step (pci_core.c, not linked): no bus here. */
+/* launch.c's PCI steps (pci_core.c, not linked): no bus here. */
 void pci_vm_created(struct vmctx *ctx) { (void)ctx; }
+void pci_reset_all(void) {}
 
 int ioctl(int fd, unsigned long cmd, ...)
 {

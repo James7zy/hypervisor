@@ -20,8 +20,9 @@ int tests_failed;
 
 static struct vmctx ctx;
 
-/* launch_create's PCI step (pci_core.c, not linked): no bus here. */
+/* launch.c's PCI steps (pci_core.c, not linked): no bus here. */
 void pci_vm_created(struct vmctx *c) { (void)c; }
+void pci_reset_all(void) {}
 static char kpath[] = "/tmp/dm_x86_kXXXXXX", rpath[] = "/tmp/dm_x86_rXXXXXX";
 static char cpath[] = "/tmp/dm_x86_cXXXXXX";
 

@@ -47,7 +47,7 @@ struct ivshmem {
     uint64_t size;
     uint64_t want;      /* where the guest decodes BAR2; 0: nowhere */
     uint64_t at;        /* where the VM has it mapped; 0: nowhere */
-    int live;           /* the VM exists (vdev_vm_created) */
+    int live;           /* the VM exists and may run (vdev_vm_created to vdev_reset) */
     unsigned long long maps, unmaps, trapped;
 };
 
@@ -114,8 +114,8 @@ static void ivshmem_barwrite(struct vmctx *ctx, int vcpu, struct pci_vdev *d, in
         trapped(d, d->arg, off);
 }
 
-/* The guest decodes BAR2 somewhere else, or nowhere: only guest config
- * writes get here once the VM exists, so it is running. */
+/* The guest decodes BAR2 somewhere else, or nowhere: once the VM is live
+ * only guest config writes get here, so it is running. */
 static void ivshmem_baraddr(struct vmctx *ctx, struct pci_vdev *d, int baridx, int enabled,
                             uint64_t address)
 {
@@ -136,6 +136,16 @@ static void ivshmem_vm_created(struct vmctx *ctx, struct pci_vdev *d)
 
     s->live = 1;
     bar2_sync(ctx, d, s, 0);
+}
+
+/* The guest's reset, the VM CREATED again: BAR2's moves back home only
+ * mark where it decodes, and vdev_vm_created maps it there unpaused. */
+static void ivshmem_reset(struct vmctx *ctx, struct pci_vdev *d)
+{
+    struct ivshmem *s = d->arg;
+
+    (void)ctx;
+    s->live = 0;
 }
 
 /* "name[,size]" -> /name and the size; 0 or -EINVAL. */
@@ -243,4 +253,5 @@ struct pci_vdev_ops pci_ops_ivshmem = {
     .vdev_barread  = ivshmem_barread,
     .vdev_baraddr  = ivshmem_baraddr,
     .vdev_vm_created = ivshmem_vm_created,
+    .vdev_reset = ivshmem_reset,
 };

@@ -1167,9 +1167,22 @@ void xhci_counts(const struct pci_vdev *d, unsigned long long *commands,
     *interrupts = x->interrupts + d->msix.sent;
 }
 
+/* The guest's reset: as its HCRST; its devices stay on their ports, with
+ * their USB-level state, as at the guest's own controller reset -- no
+ * device here takes a bus reset. A lent device keeps its alternate
+ * settings and halted endpoints, the tablet its configuration, protocol
+ * and idle rate, and a report it holds: the pointer as it is now, with
+ * the wheel steps the old guest had not read (usb_tablet.c). */
+static void xhci_vdev_reset(struct vmctx *ctx, struct pci_vdev *d)
+{
+    (void)ctx;
+    xhci_reset(d->arg);
+}
+
 struct pci_vdev_ops pci_ops_xhci = {
     .class_name    = "xhci",
     .vdev_init     = xhci_init,
     .vdev_barwrite = xhci_barwrite,
     .vdev_barread  = xhci_barread,
+    .vdev_reset    = xhci_vdev_reset,
 };

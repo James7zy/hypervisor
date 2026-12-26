@@ -493,12 +493,25 @@ void init_pci(struct vmctx *ctx, uint64_t membase, uint64_t memlimit)
     pci_window = membase;
 }
 
+/* What pci_vm_created found, every device in place (main.c adds them
+ * all before launch_create): the state the DM's firmware leaves, which
+ * pci_reset_all puts back. */
+static uint8_t cfg_home[PCI_SLOTMAX + 1][PCI_REGMAX + 1];
+static uint64_t bar_home[PCI_SLOTMAX + 1][PCI_BARMAX + 1];
+
 void pci_vm_created(struct vmctx *ctx)
 {
     int rc;
 
     if (pci_window == 0)
         return;
+    for (int s = 0; s <= PCI_SLOTMAX; s++) {
+        if (pci_slots[s] == NULL)
+            continue;
+        memcpy(cfg_home[s], pci_slots[s]->cfgdata, sizeof(cfg_home[s]));
+        for (int i = 0; i <= PCI_BARMAX; i++)
+            bar_home[s][i] = pci_slots[s]->bar[i].addr;
+    }
     rc = vm_set_mmio_window(ctx, pci_window, pci_memlimit - pci_window);
     if (rc != 0)        /* the devices' mappings then fail, and say so */
         fprintf(stderr, "dm: PCI window 0x%llx-0x%llx: %s\n", (unsigned long long)pci_window,
@@ -506,6 +519,42 @@ void pci_vm_created(struct vmctx *ctx)
     for (int s = 0; s <= PCI_SLOTMAX; s++)
         if (pci_slots[s] != NULL && pci_slots[s]->dev_ops->vdev_vm_created != NULL)
             pci_slots[s]->dev_ops->vdev_vm_created(ctx, pci_slots[s]);
+}
+
+void pci_reset_all(void)
+{
+    struct pci_vdev *d;
+    int s;
+
+    /* every BAR out first: one the old guest moved onto another's home
+     * would keep that one out */
+    for (s = 0; s <= PCI_SLOTMAX; s++) {
+        if ((d = pci_slots[s]) == NULL)
+            continue;
+        if (d->dev_ops->vdev_reset != NULL)
+            d->dev_ops->vdev_reset(d->vmctx, d);
+        bars_decode(d, 0);
+    }
+    for (s = 0; s <= PCI_SLOTMAX; s++) {
+        if ((d = pci_slots[s]) == NULL)
+            continue;
+        memcpy(d->cfgdata, cfg_home[s], sizeof(d->cfgdata));
+        for (int i = 0; i <= PCI_BARMAX; i++)
+            d->bar[i].addr = bar_home[s][i];
+        d->msix.enabled = d->msix.function_mask = false;
+        d->msix.pba = 0;
+        for (int i = 0; i < d->msix.table_count; i++) {
+            memset(&d->msix.table[i], 0, sizeof(d->msix.table[i]));
+            d->msix.table[i].vector_control = PCIM_MSIX_VCTRL_MASK;
+        }
+        /* vm_reset released the DM's lines, low: a LOW refused then (no
+         * vCPU on) must not leave the next HIGH unsent */
+        d->lintr.asserted = d->lintr.driven = false;
+        if (memen(d))
+            bars_decode(d, 1);
+        if (d->dev_ops->vdev_vm_created != NULL)
+            d->dev_ops->vdev_vm_created(d->vmctx, d);
+    }
 }
 
 int pci_emul_add(struct vmctx *ctx, int slot, struct pci_vdev_ops *ops, char *opts,

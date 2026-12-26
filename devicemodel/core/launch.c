@@ -434,6 +434,7 @@ int launch_boot(struct vmctx *ctx, const char *kernel, const char *ramdisk,
         }
         ran = 0;
         virtio_reset_all();
+        pci_reset_all();        /* the bus as the firmware left it; the xHCI halted */
     }
     if (evfd >= 0) {
         (void)vm_setup_event_fd(ctx, -1);

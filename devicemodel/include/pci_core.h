@@ -104,8 +104,14 @@ struct pci_vdev_ops {
                          int enabled, uint64_t address);
     /* the VM now exists, CREATED with its RAM and the bus's window
      * declared (pci_vm_created): what needs it -- a BAR mapping -- can
-     * happen now. Optional. */
+     * happen now. Again after pci_reset_all, the VM CREATED once more.
+     * Optional. */
     void (*vdev_vm_created)(struct vmctx *ctx, struct pci_vdev *pi);
+    /* The guest's reset (pci_reset_all), the VM paused and CREATED: the
+     * device's own state back to what vdev_init made, nothing more of
+     * the old guest's done. Before the core puts the configuration space
+     * back. Optional. */
+    void (*vdev_reset)(struct vmctx *ctx, struct pci_vdev *pi);
 };
 
 struct pci_vdev {
@@ -150,6 +156,11 @@ void init_pci(struct vmctx *ctx, uint64_t membase, uint64_t memlimit);
  * the VM's PCI MMIO window (ABI 1.9) and tell each device
  * (vdev_vm_created). Without a bus, nothing. */
 void pci_vm_created(struct vmctx *ctx);
+/* The guest's reset (launch.c, after vm_reset): each device's vdev_reset,
+ * then configuration space, BARs, MSI-X and INTx as pci_vm_created found
+ * them, then each vdev_vm_created. As ACRN's vm_reset_vdevs, without its
+ * deinit and init: a lent USB device stays lent. */
+void pci_reset_all(void);
 /* Put a device made by ops at bus 0 `slot` and run its vdev_init: 0,
  * -EINVAL (bad slot), -EEXIST (slot taken), -ENOMEM, or vdev_init's
  * error. *out (may be NULL) gets the device. */
