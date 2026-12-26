@@ -3259,6 +3259,7 @@ static void pt_by_port(struct pci_vdev *d)
     struct trb e;
     uint8_t b[8];
     int n, nadd, opens, out, src, rc, fdn;
+    uint64_t at;
     FILE *f;
 
     /* refused: not a port path, and a bus with no root hub */
@@ -3358,9 +3359,15 @@ static void pt_by_port(struct pci_vdev *d)
     TEST_ASSERT(rd32(0x440) == conn && next_event(&e) && type_of(&e) == 34 && e.p >> 24 == 3 && !next_event(&e));
     TEST_ASSERT(out_is(f, out, "dm: usb-pt 2-2 back on /dev/bus/usb/002/004\n"));
     pt_enum(3);
-    /* unplugged (the loop's reap finds ENODEV): the port empties; the
-     * guest disables its slot; plugged in again on node 002/005: the
-     * same DM source, the port connected again */
+    /* unplugged (the loop's reap finds ENODEV) with a control request
+     * out -- gone with the old file: the next node's first request gets
+     * a URB of its own (pt_enum): the port empties; the guest disables
+     * its slot; plugged in again on node 002/005: the same DM source,
+     * the port connected again */
+    at = control(0x80, 6, 0x100, 0, 18);
+    while (pt_ctrl_at() < 0 && next_event(&e))
+        ;                                       /* answered at once, synchronously */
+    memset(g8(at), 0, 48);                      /* off the ring the next slot reuses */
     src = pt_watched;
     out = out_capture(&f);
     pt_gone = 1;
@@ -4095,6 +4102,527 @@ static void replug(struct pci_vdev *d)
     TEST_ASSERT(rd32(0x450) == conn && !next_event(&e));
 }
 
+/* A lent device's control requests as usbfs control URBs, the guest's
+ * doorbell not waiting on the device: a second slot (the stub on port 3)
+ * has its output context and EP0 ring here. */
+#define OCTX3 (GPA + 0x4800)
+#define EP0R3 (GPA + 0x4c00)
+
+/* The control TD at `at`, just rung: out as a control URB -- the doorbell
+ * back with no event, EP0 running on that TD, no USBDEVFS_CONTROL since
+ * pt_nsync was `nsync`. Else (answered synchronously) its events drained
+ * and 0: the case stops there rather than fail on in a cascade. */
+static int ctl_out(uint64_t at, int nsync)
+{
+    struct trb e;
+    int ok = pt_ctrl_at() >= 0 && pt_nsync == nsync && !next_event(&e) && ep_state(1) == 1 &&
+             ep_deq(1) == (at | 1);
+
+    TEST_ASSERT(ok && "the doorbell back with a control URB out");
+    while (!ok && next_event(&e))
+        ;
+    return ok;
+}
+
+/* A control TD with no data stage (Setup, then Status with IOC) on EP0,
+ * its doorbell not rung: the Setup TRB's address. */
+static uint64_t ctl_nodata(uint8_t type, uint8_t req, uint16_t value, uint16_t index)
+{
+    uint64_t at = EP0R + 16 * e0i;
+
+    *trb(EP0R + 16 * e0i++) = (struct trb){
+        .p = type | req << 8 | (uint64_t)value << 16 | (uint64_t)index << 32, .s = 8, .c = 2 << 10 | 1 << 6 | 1 };
+    *trb(EP0R + 16 * e0i++) = (struct trb){ .c = 4 << 10 | 1U << 16 | 1 << 5 | 1 };
+    return at;
+}
+
+/* A control request of the lent device on port 4 (slot 1, just set up),
+ * GET_DESCRIPTOR of `value` into BUF (0xee before it) for `len` bytes, rung
+ * and out (ctl_out): its Setup TRB's address, or 0 (the case stops). */
+static uint64_t ctl_get(uint16_t value, uint16_t len)
+{
+    uint64_t at;
+
+    memset(g8(BUF), 0xee, 0x200);
+    at = control(0x80, 6, value, 0, len);
+    return ctl_out(at, pt_nsync) ? at : 0;
+}
+
+/* The request out: EP0 rung again submits nothing more; the command ring,
+ * the device's interrupt IN and a stub's request (port 3, slot 2) are
+ * served meanwhile. usbfs's completion, reaped by the DM's loop, ends the
+ * TD: the data in the guest's buffer, then its events (a short IN: Short
+ * Packet on the Data TRB, Success on the Status TRB); its URB as usbfs
+ * takes one -- the setup packet first, room for wLength after it. */
+static void ca_basic(void)
+{
+    static const uint8_t want[8] = { 0x80, 6, 0x00, 0x01, 0, 0, 18, 0 };
+    struct usbdevfs_urb *c;
+    struct trb e;
+    unsigned slot;
+    uint64_t at;
+    int sub = pt_nsubmit;
+
+    pt_slot();
+    *(uint64_t *)g8(DCBAA + 16) = OCTX3;
+    wr32(0x440, 0x200 | 0x10);
+    TEST_ASSERT(next_event(&e) && type_of(&e) == 34 && e.p >> 24 == 3);
+    TEST_ASSERT(run_cmd(9, 0, 0, &slot) == 1 && slot == 2);
+    address_ctx(3, 3);
+    g32(ICTX + 64)[2] = (uint32_t)EP0R3 | 1;
+    TEST_ASSERT(run_cmd(11, 2U << 24, ICTX, NULL) == 1);
+    if ((at = ctl_get(0x100, 18)) == 0)
+        return;
+    c = pt_flying[pt_ctrl_at()];
+    TEST_ASSERT(pt_nsubmit == sub + 1 && memcmp(c->buffer, want, 8) == 0 && c->buffer_length >= 8 + 18);
+    wr32(0x2004, 1);
+    TEST_ASSERT(pt_nsubmit == sub + 1 && !next_event(&e));
+    TEST_ASSERT(run_cmd(23, 0, 0, NULL) == 1);
+    *trb(EP1R) = (struct trb){ .p = BUF + 0x100, .s = 8, .c = 1 << 10 | 1 << 5 | 1 << 2 | 1 };
+    wr32(0x2004, 3);
+    TEST_ASSERT(pt_nfly == 2 && pt_nsubmit == sub + 2);
+    pt_complete(0x81, "ab", 2, 0);
+    loop_pass();
+    TEST_ASSERT(xfer(&e, 13, 6, EP1R, 3) && memcmp(g8(BUF + 0x100), "ab", 2) == 0 && !next_event(&e) &&
+                pt_ctrl_at() >= 0);
+    stub.ret = 18;
+    *trb(EP0R3) = (struct trb){ .p = 0x0012000001000680ULL, .s = 8, .c = 2 << 10 | 1 << 6 | 3U << 16 | 1 };
+    *trb(EP0R3 + 16) = (struct trb){ .p = BUF + 0x180, .s = 18, .c = 3 << 10 | 1U << 16 | 1 };
+    *trb(EP0R3 + 32) = (struct trb){ .c = 4 << 10 | 1 << 5 | 1 };
+    wr32(0x2008, 1);
+    TEST_ASSERT(next_event(&e) && type_of(&e) == 32 && e.p == EP0R3 + 32 && e.s >> 24 == 1 && e.c >> 24 == 2 &&
+                stub.len == 18 && !next_event(&e));
+    pt_ctrl_done("\x12\x01\x10\x02", 4, 0);
+    TEST_ASSERT(!next_event(&e) && g8(BUF)[0] == 0xee);
+    loop_pass();
+    TEST_ASSERT(xfer(&e, 13, 14, at + 16, 1) && xfer(&e, 1, 0, at + 32, 1) && !next_event(&e));
+    TEST_ASSERT(memcmp(g8(BUF), "\x12\x01\x10\x02\xee", 5) == 0 && ep_deq(1) == ((at + 48) | 1) &&
+                pt_ctrl_at() < 0);
+}
+
+/* OUT: with a data stage (SET_REPORT), the guest's bytes after the setup
+ * packet; without one (SET_IDLE). Each ends on its Status TRB. */
+static void ca_out(void)
+{
+    struct usbdevfs_urb *c;
+    struct trb e;
+    uint64_t at;
+
+    pt_slot();
+    memcpy(g8(BUF), "xyz", 3);
+    at = control(0x21, 9, 0x200, 0, 3);
+    if (!ctl_out(at, pt_nsync))
+        return;
+    c = pt_flying[pt_ctrl_at()];
+    TEST_ASSERT(c->buffer_length >= 8 + 3 && memcmp((uint8_t *)c->buffer + 8, "xyz", 3) == 0);
+    pt_ctrl_done(NULL, 3, 0);
+    loop_pass();
+    TEST_ASSERT(xfer(&e, 1, 0, at + 32, 1) && !next_event(&e));
+    at = control(0x21, 0x0a, 0, 0, 0);
+    if (!ctl_out(at, pt_nsync))
+        return;
+    pt_ctrl_done(NULL, 0, 0);
+    loop_pass();
+    TEST_ASSERT(xfer(&e, 1, 0, at + 16, 1) && !next_event(&e));
+}
+
+/* Longer than any before, and again within the 8 bytes of setup packet
+ * its buffer held past the last: the buffer grows each time, the
+ * guest's bytes after the setup packet. */
+static void ca_grow(void)
+{
+    static const uint16_t len[2] = { 0x40, 0x48 };
+    struct usbdevfs_urb *c;
+    struct trb e;
+    uint64_t at;
+
+    pt_slot();
+    for (int k = 0; k < 2; k++) {
+        for (int i = 0; i < len[k]; i++)
+            g8(BUF)[i] = (uint8_t)(i + k);
+        at = control(0x21, 9, 0x200, 0, len[k]);
+        if (!ctl_out(at, pt_nsync))
+            return;
+        c = pt_flying[pt_ctrl_at()];
+        TEST_ASSERT(c->buffer_length == 8 + len[k] &&
+                    memcmp((uint8_t *)c->buffer + 8, g8(BUF), len[k]) == 0);
+        pt_ctrl_done(NULL, len[k], 0);
+        loop_pass();
+        TEST_ASSERT(xfer(&e, 1, 0, at + 32, 1) && !next_event(&e));
+    }
+}
+
+/* Its Data TRB rewritten shorter while out: the device's answer reaches
+ * the guest cut to the TD's new length, the bytes past it untouched. */
+static void ca_shrink(void)
+{
+    struct trb e;
+    uint64_t at;
+
+    pt_slot();
+    if ((at = ctl_get(0x200, 32)) == 0)
+        return;
+    trb(at + 16)->s = 4;
+    pt_ctrl_done("0123456789", 10, 0);
+    loop_pass();
+    TEST_ASSERT(xfer(&e, 1, 0, at + 32, 1) && !next_event(&e) && memcmp(g8(BUF), "0123\xee", 5) == 0);
+}
+
+/* The device stalls it: EP0 halted, the guest's buffer untouched. */
+static void ca_stall(void)
+{
+    struct trb e;
+    uint64_t at;
+
+    pt_slot();
+    if ((at = ctl_get(0x300, 4)) == 0)
+        return;
+    pt_ctrl_done(NULL, 0, -EPIPE);
+    loop_pass();
+    TEST_ASSERT(xfer(&e, 6, 0, at, 1) && ep_state(1) == 2 && !next_event(&e) && g8(BUF)[0] == 0xee);
+}
+
+/* Completed, not yet reaped, when the guest stops EP0: it ends first (as
+ * a bulk transfer does), then the command, no URB left. */
+static void ca_stop_done(void)
+{
+    struct trb e;
+    uint64_t at;
+
+    pt_slot();
+    if ((at = ctl_get(0x100, 18)) == 0)
+        return;
+    pt_ctrl_done("hi", 2, 0);
+    *trb(CMD + 16 * ci) = (struct trb){ .c = 15U << 10 | 1U << 24 | 1U << 16 | 1 };
+    wr32(0x2000, 0);
+    TEST_ASSERT(xfer(&e, 13, 16, at + 16, 1) && xfer(&e, 1, 0, at + 32, 1) && memcmp(g8(BUF), "hi\xee", 3) == 0);
+    TEST_ASSERT(next_event(&e) && type_of(&e) == 33 && e.s >> 24 == 1 && e.p == CMD + 16 * ci++);
+    TEST_ASSERT(pt_nfly == 0 && pt_ndone == 0 && ep_state(1) == 3);
+}
+
+/* Stopped while out (Linux's timeout or unlink): discarded, no event, and
+ * what it moved before the kill stays the DM's; EP0 stopped on the TD.
+ * Past it (Set TR Dequeue) the next request gets a URB of its own. */
+static void ca_stop(void)
+{
+    struct usbdevfs_urb *c;
+    struct trb e;
+    uint64_t at;
+
+    pt_slot();
+    if ((at = ctl_get(0x200, 32)) == 0)
+        return;
+    pt_discard_n = 9;
+    TEST_ASSERT(run_cmd(15, 1U << 24 | 1U << 16, 0, NULL) == 1);
+    pt_discard_n = 0;
+    TEST_ASSERT(pt_ctrl_at() < 0 && pt_ndone == 1 && ep_state(1) == 3 && ep_deq(1) == (at | 1));
+    loop_pass();
+    TEST_ASSERT(!next_event(&e) && pt_ndone == 0 && g8(BUF)[0] == 0xee && g8(BUF)[8] == 0xee);
+    TEST_ASSERT(run_cmd(16, 1U << 24 | 1U << 16, (EP0R + 16 * e0i) | 1, NULL) == 1);
+    at = control(0x80, 6, 0x301, 0x409, 8);
+    if (!ctl_out(at, pt_nsync))
+        return;
+    c = pt_flying[pt_ctrl_at()];
+    TEST_ASSERT(memcmp(c->buffer, "\x80\x06\x01\x03\x09\x04\x08\x00", 8) == 0);
+    pt_ctrl_done("s", 1, 0);
+    loop_pass();
+    TEST_ASSERT(xfer(&e, 13, 7, at + 16, 1) && xfer(&e, 1, 0, at + 32, 1) && g8(BUF)[0] == 's' &&
+                g8(BUF)[1] == 0xee);
+}
+
+/* `cmd` (Reset Device 17, Disable Slot 10; 0: a controller reset) while
+ * out: discarded with what it moved, no event, the guest's buffer
+ * untouched. After Reset Device, addressed again (EP0's ring from its
+ * start), the next request a URB of its own. */
+static void ca_reset(unsigned cmd)
+{
+    struct trb e;
+    uint64_t at;
+
+    pt_slot();
+    if (ctl_get(0x100, 18) == 0)
+        return;
+    pt_discard_n = 4;
+    if (cmd != 0)
+        TEST_ASSERT(run_cmd(cmd, 1U << 24, 0, NULL) == 1);
+    else
+        restart();
+    pt_discard_n = 0;
+    memset(g8(BUF), 0xee, 0x40);                /* a controller reset: guest RAM cleared by start() */
+    TEST_ASSERT(pt_ctrl_at() < 0 && pt_ndone == 1);
+    loop_pass();
+    TEST_ASSERT(!next_event(&e) && pt_ndone == 0 && g8(BUF)[0] == 0xee && g8(BUF)[3] == 0xee);
+    if (cmd != 17)
+        return;
+    e0i = 0;
+    address_ctx(3, 4);
+    TEST_ASSERT(run_cmd(11, 1U << 24, ICTX, NULL) == 1);
+    if ((at = ctl_get(0x100, 18)) == 0)
+        return;
+    pt_ctrl_done("\x12", 1, 0);
+    loop_pass();
+    TEST_ASSERT(xfer(&e, 13, 17, at + 16, 1) && xfer(&e, 1, 0, at + 32, 1) && g8(BUF)[0] == 0x12);
+}
+
+/* Answered for a TD the guest then rewrote, malformed, and rang: EP0
+ * halts on it (TRB Error), and its Reset Endpoint drops the answer. Past
+ * it (Set TR Dequeue) the next TD gets a URB of its own and its own data,
+ * not the old request's. */
+static void ca_halt(void)
+{
+    struct usbdevfs_urb *c;
+    struct trb e;
+    uint64_t at;
+
+    pt_slot();
+    if ((at = ctl_get(0x100, 18)) == 0)
+        return;
+    pt_ctrl_done("old", 3, 0);
+    trb(at)->c &= ~(1U << 6);                   /* no IDT: not a Setup TRB Linux writes */
+    wr32(0x2004, 1);
+    TEST_ASSERT(xfer(&e, 5, 0, at, 1) && ep_state(1) == 2 && !next_event(&e));
+    loop_pass();                                /* reaped: EP0 halted, no one asks */
+    TEST_ASSERT(!next_event(&e) && pt_ndone == 0 && g8(BUF)[0] == 0xee);
+    TEST_ASSERT(run_cmd(14, 1U << 24 | 1U << 16, 0, NULL) == 1 && ep_state(1) == 3);
+    TEST_ASSERT(run_cmd(16, 1U << 24 | 1U << 16, (EP0R + 16 * e0i) | 1, NULL) == 1);
+    at = control(0x80, 6, 0x300, 0, 4);
+    if (!ctl_out(at, pt_nsync))
+        return;
+    c = pt_flying[pt_ctrl_at()];
+    TEST_ASSERT(memcmp(c->buffer, "\x80\x06\x00\x03\x00\x00\x04\x00", 8) == 0);
+    pt_ctrl_done("\x04\x03", 2, 0);
+    loop_pass();
+    TEST_ASSERT(xfer(&e, 13, 2, at + 16, 1) && xfer(&e, 1, 0, at + 32, 1) &&
+                memcmp(g8(BUF), "\x04\x03\xee", 3) == 0);
+}
+
+/* The DM exits (usb_pt_release_all) with a request out: discarded first,
+ * before the interfaces go back to their drivers; nothing left in flight. */
+static void ca_exit(const char *path)
+{
+    struct usb_dev *w = usb_pt_new(path);
+    uint8_t buf[18];
+
+    TEST_ASSERT(w != NULL);
+    if (w == NULL)
+        return;
+    TEST_ASSERT(w->ops->request(w, get_dev_desc, buf, 18) == -EAGAIN && pt_ctrl_at() >= 0);
+    pt_nlog = 0;
+    usb_pt_release_all();
+    TEST_ASSERT(pt_ctrl_at() < 0 && pt_nlog >= 2 && pt_log[0].req == USBDEVFS_DISCARDURB &&
+                pt_log[1].req == USBDEVFS_RELEASEINTERFACE);
+    loop_pass();                                /* reaped, for nothing */
+    TEST_ASSERT(pt_ndone == 0);
+}
+
+/* Unplugged while out: usbfs kills it (-ESHUTDOWN, with the bytes it had)
+ * and then answers ENODEV: no data and no success for the guest, one Port
+ * Status Change, the port empty. Last: the device stays gone. */
+static void ca_unplug(void)
+{
+    struct trb e;
+    int n = 0;
+
+    pt_slot();
+    wr32(0x450, 0x200 | 0x20000 | 0x200000);    /* CSC and PRC cleared, as Linux does */
+    if (ctl_get(0x100, 18) == 0)
+        return;
+    pt_gone = 1;
+    pt_ctrl_done("zzzz", 4, -ESHUTDOWN);
+    loop_pass();
+    while (next_event(&e)) {
+        TEST_ASSERT(type_of(&e) != 32 || (e.s >> 24 != 1 && e.s >> 24 != 13));
+        n += type_of(&e) == 34 && e.p >> 24 == 4;
+    }
+    TEST_ASSERT(n == 1 && g8(BUF)[0] == 0xee && (rd32(0x450) & 1) == 0);
+    pt_gone = 0;
+}
+
+/* A lent device's control requests as usbfs control URBs: the guest's
+ * doorbell returns with one out, the rest of the guest served meanwhile,
+ * and it ends -- or is cancelled, leaving the guest's buffer alone --
+ * as each case says. The device on port 4, a stub on port 3; never a
+ * USBDEVFS_CONTROL, nor a URB usbfs would refuse or must not get. */
+static void pt_ctrl_async(struct pci_vdev *d)
+{
+    char path[32];
+    struct usb_dev *u;
+
+    pt_gone = pt_gone2 = 0;
+    pt_nfly = pt_ndone = 0;
+    pt_bad_urb = 0;
+    pt_file(path);
+    u = usb_pt_new(path);
+    stub.u = (struct usb_dev){ .ops = &stub_ops, .speed = USB_SPEED_SUPER };
+    TEST_ASSERT(u != NULL && xhci_attach(d, 4, u) == 0 && xhci_attach(d, 3, &stub.u) == 0);
+    if (u != NULL) {
+        ca_basic();
+        ca_out();
+        ca_grow();
+        ca_shrink();
+        ca_stall();
+        ca_stop_done();
+        ca_stop();
+        ca_reset(17);
+        ca_reset(10);
+        ca_reset(0);
+        ca_halt();
+        ca_unplug();
+        ca_exit(path);
+        TEST_ASSERT(pt_bad_urb == 0);
+    }
+    unlink(path);
+}
+
+/* The requests usbfs takes only as its own calls, synchronous and as slow
+ * as the device (SET_INTERFACE, CLEAR_FEATURE(ENDPOINT_HALT)): at most one
+ * per pass of the DM's loop. Four TDs on one doorbell end over passes,
+ * in order, each call made once; one left when the guest stops EP0 is
+ * never made; EP0 serves a control URB after. */
+static void pt_ctrl_sync(struct pci_vdev *d)
+{
+    static const uint16_t req[4][3] = { { 11, 1, 1 }, { 1, 0, 0x81 }, { 11, 0, 1 }, { 1, 0, 0x02 } };
+    static const unsigned want[4] = { 0x101, 0x10081, 0x100, 0x10002 };
+    char path[32];
+    struct usb_dev *u;
+    struct trb e;
+    uint64_t at[4];
+    int got = 0, calls, k, ok;
+
+    pt_gone = pt_gone2 = 0;
+    pt_nfly = pt_ndone = 0;
+    pt_bad_urb = 0;
+    pt_file(path);
+    u = usb_pt_new(path);
+    TEST_ASSERT(u != NULL && xhci_attach(d, 4, u) == 0);
+    if (u == NULL)
+        goto out;
+    pt_slot();
+    for (k = 0; k < 4; k++)
+        at[k] = ctl_nodata(req[k][0] == 11 ? 0x01 : 0x02, (uint8_t)req[k][0], req[k][1], req[k][2]);
+    loop_pass();
+    pt_nsync_log = 0;
+    wr32(0x2004, 1);
+    TEST_ASSERT(pt_nsync_log <= 1 && "at most one of usbfs's own calls on a doorbell");
+    for (int pass = 0; pass < 8; pass++) {
+        calls = pt_nsync_log;
+        if (pass > 0) {
+            loop_pass();
+            TEST_ASSERT(pt_nsync_log - calls <= 1);
+        }
+        while (next_event(&e)) {
+            TEST_ASSERT(got < 4 && type_of(&e) == 32 && e.s >> 24 == 1 && e.p == at[got] + 16 &&
+                        ((e.c >> 16) & 0x1f) == 1);
+            got++;
+        }
+    }
+    TEST_ASSERT(got == 4 && pt_nsync_log == 4 && memcmp(pt_sync_log, want, sizeof(want)) == 0 &&
+                ep_deq(1) == ((at[3] + 32) | 1));
+    /* two more, EP0 stopped with the second not yet made: never made */
+    e0i = 0;
+    TEST_ASSERT(run_cmd(15, 1U << 24 | 1U << 16, 0, NULL) == 1);
+    TEST_ASSERT(run_cmd(16, 1U << 24 | 1U << 16, EP0R | 1, NULL) == 1);
+    memset(g8(EP0R), 0, 0x100);
+    at[0] = ctl_nodata(0x01, 11, 1, 1);
+    at[1] = ctl_nodata(0x01, 11, 0, 1);
+    loop_pass();
+    pt_nsync_log = 0;
+    wr32(0x2004, 1);
+    ok = pt_nsync_log <= 1;
+    TEST_ASSERT(ok && "at most one of usbfs's own calls on a doorbell");
+    if (!ok)
+        goto out;
+    for (got = 0; next_event(&e); got++)
+        TEST_ASSERT(got == 0 && type_of(&e) == 32 && e.s >> 24 == 1 && e.p == at[0] + 16);
+    TEST_ASSERT(run_cmd(15, 1U << 24 | 1U << 16, 0, NULL) == 1 && ep_state(1) == 3);
+    for (k = 0; k < 4; k++)
+        loop_pass();
+    TEST_ASSERT(pt_nsync_log == got && !next_event(&e) && ep_deq(1) == (at[got] | 1));
+    /* past them: a control URB, answered */
+    TEST_ASSERT(run_cmd(16, 1U << 24 | 1U << 16, (EP0R + 16 * e0i) | 1, NULL) == 1);
+    pt_ctrl_ret = 18;
+    get_desc(0x80, 0x100, 18, 18);
+    TEST_ASSERT(pt_ctrl.wValue == 0x100 && pt_bad_urb == 0);
+    /* a pass is a pass, not a doorbell: one made from a callback (a
+     * control URB reaped, EP0 on to a SET_INTERFACE) leaves the doorbell
+     * after it, in the same pass, none; the next pass makes it */
+    for (k = 0; k < 2; k++)
+        loop_pass();
+    at[0] = control(0x80, 6, 0x100, 0, 18);
+    if (!ctl_out(at[0], pt_nsync))
+        goto out;
+    at[1] = ctl_nodata(0x01, 11, 1, 1);
+    pt_nsync_log = 0;
+    pt_ctrl_done("\x12", 1, 0);
+    loop_pass();
+    TEST_ASSERT(xfer(&e, 13, 17, at[0] + 16, 1) && xfer(&e, 1, 0, at[0] + 32, 1) &&
+                xfer(&e, 1, 0, at[1] + 16, 1) && pt_nsync_log == 1);
+    at[2] = ctl_nodata(0x02, 1, 0, 0x81);
+    wr32(0x2004, 1);
+    TEST_ASSERT(pt_nsync_log == 1 && !next_event(&e) && ep_deq(1) == (at[2] | 1));
+    loop_pass();
+    TEST_ASSERT(pt_nsync_log == 2 && pt_sync_log[1] == 0x10081 && xfer(&e, 1, 0, at[2] + 16, 1) &&
+                !next_event(&e));
+out:
+    unlink(path);
+}
+
+/* Two lent devices share a pass's one call: a's SET_INTERFACE made, b's
+ * and a's next left for the next pass, which wakes both; the first to ask
+ * then makes its call, the other a pass later. Each made once. */
+static struct usb_dev *woke[4];
+static int nwoke;
+
+static void share_wake(struct usb_dev *u, int ep)
+{
+    TEST_ASSERT(ep == 0x80);
+    if (nwoke < 4)
+        woke[nwoke++] = u;
+}
+
+static void pt_ctrl_share(void)
+{
+    static const uint8_t setif[8] = { 0x01, 11, 1, 0, 0, 0, 0, 0 };
+    char pa[32], pb[32];
+    struct usb_dev *a, *b, *w;
+    ino_t ia, ib;
+
+    pt_gone = pt_gone2 = 0;
+    pt_file(pb);
+    ib = pt_ino;
+    pt_file(pa);
+    ia = pt_ino;
+    pt_ino2 = ib;
+    a = usb_pt_new(pa);
+    b = usb_pt_new(pb);
+    TEST_ASSERT(a != NULL && b != NULL);
+    if (a == NULL || b == NULL)
+        goto out;
+    a->wake = b->wake = share_wake;
+    loop_pass();                                /* a pass of their own */
+    nwoke = 0;
+    pt_nsync_log = 0;
+    TEST_ASSERT(a->ops->request(a, setif, NULL, 0) == 0 && pt_at == ia);
+    TEST_ASSERT(b->ops->request(b, setif, NULL, 0) == -EAGAIN && a->ops->request(a, setif, NULL, 0) == -EAGAIN);
+    TEST_ASSERT(pt_nsync_log == 1 && nwoke == 0);
+    loop_pass();
+    TEST_ASSERT(nwoke == 2 && woke[0] != woke[1] && pt_nsync_log == 1);
+    if (nwoke != 2)
+        goto out;
+    w = woke[1];
+    nwoke = 0;
+    TEST_ASSERT(woke[0]->ops->request(woke[0], setif, NULL, 0) == 0 &&
+                w->ops->request(w, setif, NULL, 0) == -EAGAIN && pt_nsync_log == 2);
+    loop_pass();
+    TEST_ASSERT(nwoke == 1 && woke[0] == w && w->ops->request(w, setif, NULL, 0) == 0 &&
+                pt_nsync_log == 3 && pt_at == (w == a ? ia : ib));
+    loop_pass();
+    TEST_ASSERT(nwoke == 1);                    /* none left */
+out:
+    unlink(pa);
+    unlink(pb);
+}
+
 /* The DM has no device deinit: a device's state lives until exit, though
  * init_pci frees its vdev between the cases here (volatile: kept stores). */
 static void *volatile state[PCI_SLOTMAX + 1];
@@ -4198,6 +4726,16 @@ int main(void)
     TEST_ASSERT(add(8, &d) == 0);
     bar0 = d->bar[0].addr;
     pt_two(d);
+    /* control requests out while the guest runs on: a controller each */
+    init_pci(&ctx, GUEST_PCI_MMIO, GUEST_PCI_MMIO_END);
+    TEST_ASSERT(add(9, &d) == 0);
+    bar0 = d->bar[0].addr;
+    pt_ctrl_async(d);
+    init_pci(&ctx, GUEST_PCI_MMIO, GUEST_PCI_MMIO_END);
+    TEST_ASSERT(add(10, &d) == 0);
+    bar0 = d->bar[0].addr;
+    pt_ctrl_sync(d);
+    pt_ctrl_share();
 
     /* without (x86 here): INTx */
     msix_on = false;

@@ -517,7 +517,7 @@ static void test_bad_rings(void)
  * one keeps a notification going: the device stops after a ring's worth
  * (QS) and asks the DM loop, through the source it adds, to come back; the
  * loop's next pass serves the rest, as a notify would, until caught up. */
-static unsigned int more, served;
+static unsigned int more, served, qnotified;
 
 static void t_qnotify(void *dev, struct virtio_vq_info *q)
 {
@@ -525,6 +525,7 @@ static void t_qnotify(void *dev, struct virtio_vq_info *q)
     uint16_t idx;
 
     (void)dev;
+    qnotified++;
     while (vq_has_descs(q) && vq_getchain(q, &idx, iov, 1, NULL) == 1) {
         vq_relchain(q, idx, 0);
         served++;
@@ -534,6 +535,18 @@ static void t_qnotify(void *dev, struct virtio_vq_info *q)
         }
     }
 }
+
+/* Another device's work, queued after the queue's: run after it. */
+static unsigned int x_runs, x_saw;
+
+static void x_cb(void *arg)
+{
+    (void)arg;
+    x_runs++;
+    x_saw = served;
+}
+
+static struct dm_later x_later = { x_cb, NULL, 0, NULL };
 
 static void test_again(void)
 {
@@ -549,10 +562,17 @@ static void test_again(void)
     served = 0;
     t_qnotify(&base, &vq[0]);
     TEST_ASSERT(served == QS && vq[0].again.queued && again_cb != NULL);
+    /* another's work, then the queue notified again in the same pass:
+     * the queue served once, each in the order queued */
+    TEST_ASSERT(dm_later(&x_later) == 0 && x_later.queued);
+    t_qnotify(&base, &vq[0]);
+    TEST_ASSERT(served == QS && vq[0].again.queued);
     struct pollfd p = { again_fd, POLLIN, 0 };
     TEST_ASSERT(poll(&p, 1, 0) == 1);
+    qnotified = 0;
     again_cb(NULL);
     TEST_ASSERT(served == QS + 3 && !vq[0].again.queued && vq[0].taken == 0);
+    TEST_ASSERT(qnotified == 1 && x_runs == 1 && x_saw == QS + 3 && !x_later.queued);
     TEST_ASSERT(poll(&p, 1, 0) == 0);   /* drained */
     /* caught up: a full ring's worth again, without the loop */
     more = QS - 1;
