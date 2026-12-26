@@ -28,6 +28,7 @@ Service VM 用户态分配的页提供，经新的 HSM ioctl 固定并登记进�
 4. **hypervisor `HC_VM_MEM_REGION`**：目标可以是 CREATED（尚未运行，生命周期锁下；VMID 在 create 时已失效），或已暂停
    **且**静默的 STARTED；EMPTY 明确返回 EINVAL。目标是 post-launched 时，MAP 必须落在 `[mem_base, mem_base+mem_size)` 内
    （只对 post-launched：HSM-004 的 gate 在 VM1 窗口外的 `0x5000_0000` 做映射）。
+   2026-12-26 补：HSM 的测试用 `MEM_REGION` ioctl 以前对 CREATED 的目标也等暂停，约 200 ms 后回 EBUSY；现在只对 STARTED 的等，CREATED 的直接交给 hypervisor（[HSM 随机测试](../superpowers/specs/2026-12-26-hsm-ioctl-fuzz.md)）。
 5. **HSM `HV_HSM_IOCTL_SET_MEMSEG`**（ACRN 同名；`{vmid, attr, user_vm_pa, vma_base, len}`）：
    - 信任边界校验：页对齐、`len > 0`、不溢出、`len` ≤ 1 GB；属性固定（RWX、写回）。
    - `pin_user_pages_fast(FOLL_WRITE | FOLL_LONGTERM)`（页数组 `kvmalloc`）；把 VM0 GPA 连续的页合并成一段，每段一次

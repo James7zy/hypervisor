@@ -32,6 +32,8 @@
 > **2026-12-26:** `make test` 的 QEMU 目标增至 54 个（之前是 53 个）：加入非特权 VM 的 EL2 入口随机场景 `test-qemu-gfuzz`（短版：seed 1，每个 vCPU 1500 步，旁观至 VM1 做完，至多 20 s）。长版和复现某个种子用 `GFUZZ_SEED`、`GFUZZ_STEPS`、`GFUZZ_SECS`、`SVM_TEST_TIMEOUT` 手动运行，不进 `make test`。一次 `make test` 打出 60 行 `ALL PASS`（d5a120fd 上两次实测；之后的修复不增减场景）（[spec](../superpowers/specs/2026-12-26-arm-guest-entry-fuzz.md)）。
 >
 > **2026-12-26（续）:** QEMU 目标增至 55 个（之前是 54 个）：加入直通 PCI 功能与 vITS 的随机场景 `test-qemu-pfuzz`（短版：seed 1，2000 步）。长版用 `PFUZZ_SEED`、`PFUZZ_STEPS`、`PFUZZ_SECS`、`SVM_TEST_TIMEOUT` 手动运行。一次 `make test` 打出 61 行 `ALL PASS`（[spec](../superpowers/specs/2026-12-26-arm-vpci-fuzz.md)）。
+>
+> **2026-12-26（再续）:** `make test-linux` 末尾多一轮 30 s、seed 1 的 HSM ioctl 随机测试（`/hsm_fuzz`，在最后一个 `hsm_test` 检查之后）。长版 `make test-hsm-fuzz` 不进 `make test`：用与 `test-linux` 相同的门禁，参数 `HSM_FUZZ_SEED`（默认 1）、`HSM_FUZZ_SECONDS`（默认 60）；换 debug 内核时给 `LINUX_IMAGE`、`LINUX_INITRD`。它不校验固定镜像（复用新的 `linux-gate-build`）（[spec](../superpowers/specs/2026-12-26-hsm-ioctl-fuzz.md)）。
 
 A bare-metal EL2 hypervisor is awkward to unit-test: most of its behaviour is
 only observable on real (or emulated) ARM hardware after a context switch into a

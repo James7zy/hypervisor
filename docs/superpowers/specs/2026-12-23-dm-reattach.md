@@ -28,7 +28,7 @@ DM 被 SIGKILL 或崩溃后，VM 还在运行，RAM 仍被 HSM 固定。新 DM �
 
 **现状**
 - `kill -9` DM 之后，VM2 照常运行，128 MB 大页一直钉着；同一 vmid 再启动会得到 `create: Invalid argument`。
-- 没有欠着的请求时，用测试工具 `hsm_test` 可以停掉并销毁，RAM 能回来。
+- 没有欠着的请求时，用测试工具 `hsm_test` 可以停掉并销毁，RAM 能回来（2026-12-26 补：已不行，`hsm_test` 从没附着过的 fd 停 DM 的消费者回 `EPERM`，见 [HSM 随机测试](2026-12-26-hsm-ioctl-fuzz.md)）。
 - 有欠着的请求时是死结：STOP 和 DESTROY 都回 EBUSY，要先起一个仅附着的 DM 接管。
 - 更正「问题」一节：RAM 并非拿不回来，缺的是产品里的回收入口。
 - ACRN 也没有接管：DM 死后 VM 若没暂停，销毁失败，页一直钉到 Service VM 重启。

@@ -12,7 +12,7 @@
   MAP 部分失败回滚；失效用临时 `VTTBR_EL2`（目标 VMID）+ `tlbi vmalls12e1is`
   广播后恢复。
 - **HSM**：`hsm_hvc5`、`HV_HSM_IOCTL_MEM_REGION / GPA2HPA / MEM_CHECK`；
-  MAP 前轮询 `EXEC_QUIESCED`（暂停只是请求）。
+  MAP 前轮询 `EXEC_QUIESCED`（暂停只是请求）。2026-12-26 补：只对 STARTED 的目标轮询，CREATED 的直接交给 hypervisor；以前失败的 MAP 留下模块页，之后每次 MAP 都 EBUSY，现在什么也不留；`MEM_CHECK` 只读 `HV_HSM_MEM_IPA` 那一页，在 Service VM 里回 EPERM（[HSM 随机测试](../superpowers/specs/2026-12-26-hsm-ioctl-fuzz.md)的 M2、H1）。
 - **gate**：VM0 暂停 VM1 → 映射 pattern A → 恢复；VM1 读 A；VM0 换成 B；
   VM1 读 B（TLB 失效的 read-back 证明）；VM0 查 VM1 的 GPA→HPA；最后撤销。
 

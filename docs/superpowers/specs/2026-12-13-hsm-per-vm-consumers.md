@@ -19,10 +19,10 @@ hypervisor 一侧本来就按 VM 分开：每个 VM 有自己的 io_req 页与�
 
 - `START` / `ATTACH` 按参数里的 vmid 取消费者；同一个 VM 已在运行时的规则不变：DM 死后留下的、已解除附着的消费者由同一 VM 的新 DM 接管，其余 `EBUSY`。
 - `IO_REQ_WAIT`、`COMPLETE`、`poll`、`STOP` 不带 vmid，按 fd 找消费者：`ATTACH` 把消费者记在 `file->private_data`（`misc_open` 原来在这里放的是 misc 设备本身，用它区分“没附着过”）。
-  - 一个 fd 同一时间只附着一个 VM（它附着的消费者还以它为 DM 时，再 `ATTACH` 别的 VM 回 `EBUSY`）；`STOP` 之后可以再附着。
-  - 没附着过的 fd：取一个运行中的消费者（`WAIT`/`COMPLETE`/`poll` 先取 DM 模式的，`STOP` 先取内核模式的），再没有就取空闲的。没附着过的 fd 在只有一个消费者时，结果与原来相同：别的 fd 去 `COMPLETE` DM 持有的槽仍是 `EPERM`，没有消费者时 `WAIT` 仍是 `ENODEV`。
+  - 一个 fd 同一时间只附着一个 VM（它附着的消费者还以它为 DM 时，再 `ATTACH` 别的 VM 回 `EBUSY`）；`STOP` 之后可以再附着。2026-12-26 补：这个检查以前不在共同的锁下，同一 fd 上两个 `ATTACH` 能都通过；现在在 `hsm_attach_lock` 下检查并认领（[HSM 随机测试](2026-12-26-hsm-ioctl-fuzz.md)的 L3）。
+  - 没附着过的 fd：取一个运行中的消费者（`WAIT`/`COMPLETE`/`poll` 先取 DM 模式的，`STOP` 先取内核模式的），再没有就取空闲的。2026-12-26 补：~~`STOP` 找不到内核模式的就停 DM 模式的~~ 取到之后再查归属：DM 模式的消费者只能由附着它的 fd 停（它仍是 DM 或已脱离），否则 `EPERM`，见[HSM 随机测试](2026-12-26-hsm-ioctl-fuzz.md)的 M1 与“消费者归属”。没附着过的 fd 在只有一个消费者时，结果与原来相同：别的 fd 去 `COMPLETE` DM 持有的槽仍是 `EPERM`，没有消费者时 `WAIT` 仍是 `ENODEV`。
   - `shortcut:` `STOP` 不带 vmid，没附着过的 fd（hsm_test 的内核模式 `START` 与后来另一个进程的 `STOP`）停的是编号最小的那个；以后同时有两个这样的消费者时，给 `STOP` 加 vmid。
-- 附着过的 fd 上，`WAIT`、`COMPLETE`、`poll`、`STOP` 只作用于它附着的那个消费者，`STOP` 之后也一样。与原来的一处差别：fd 附着 VM X、`STOP` 后，只有 VM Y 的消费者在运行时，它的 `STOP` 回 `EINVAL`（原来会停掉 Y），`WAIT` 回 `ENODEV`（原来是 `EPERM`）。没有调用方这样用。
+- 附着过的 fd 上，`WAIT`、`COMPLETE`、`poll`、`STOP` 只作用于它附着的那个消费者，`STOP` 之后也一样（2026-12-26 补：那个消费者被另一个 fd 接管之后，这个旧 fd 的 `STOP` 回 `EPERM`，见[HSM 随机测试](2026-12-26-hsm-ioctl-fuzz.md)）。与原来的一处差别：fd 附着 VM X、`STOP` 后，只有 VM Y 的消费者在运行时，它的 `STOP` 回 `EINVAL`（原来会停掉 Y），`WAIT` 回 `ENODEV`（原来是 `EPERM`）。没有调用方这样用。
 - `release` 逐个检查全部消费者，按文件指针收回槽位、解除附着，与原来一样不依赖 `private_data`：同一个 fd 上两个线程同时 `ATTACH` 不同 VM 时，`private_data` 只记得其中一个。
 - upcall 的 ISR 唤醒全部消费者，各自扫描自己的页；没在运行的消费者被唤醒也无事可做。中断号从消费者结构里移到模块全局（`hsm_irq`）。
 - `RESET` / `DESTROY` 持目标 VM 自己的消费者锁检查（锁序仍是消费者锁 → `mem_lock`）。

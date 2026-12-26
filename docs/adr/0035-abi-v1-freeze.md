@@ -39,7 +39,7 @@ sequenceDiagram
 | io_req 页 | ACRN `acrn_io_request` 布局：每槽 256 字节、槽号即 vCPU 号、16 槽一页；`type` MMIO=1；`mmio` 的 direction/address/size/value 在偏移 64/72/80/88，方向 READ=0/WRITE=1；状态 PENDING=0/COMPLETE=1/PROCESSING=2/FREE=3；`processed` 在偏移 136 | `io_req.h` 的 `_Static_assert` |
 | upcall | Service VM 设备树里 `compatible = "hyper,hsm"` 节点的第一个中断：有新请求时 hypervisor 拉它（脉冲） | HSM-007/ARM |
 | HSM ioctl | magic `'H'`；契约内的编号 0（VERSION）、1–3、5（STOP）、7、8、10–16；各结构体布局只用 `unsigned int` / `unsigned long long` 与显式填充，只支持 64 位用户态（没有 compat_ioctl） | `guest/hsm/hsm_uapi.h` |
-| 测试专用（不属于契约，号码保留） | ioctl 4（内核模式 START）、6（IO_PROBE）、9（MEM_CHECK）；`HV_HSM_IO_TEST_IPA`、`*_MAGIC`、`HV_HSM_MEM_IPA`；hypercall `0x0001` | 以后可改可删，不算 major 变更 |
+| 测试专用（不属于契约，号码保留） | ioctl 4（内核模式 START）、6（IO_PROBE）、9（MEM_CHECK）；`HV_HSM_IO_TEST_IPA`、`*_MAGIC`、`HV_HSM_MEM_IPA`；hypercall `0x0001` | 以后可改可删，不算 major 变更。2026-12-26 补：IO_PROBE 与 MEM_CHECK 在 Service VM 里回 `EPERM`，MEM_CHECK 只读 `HV_HSM_MEM_IPA`（[HSM 随机测试](../superpowers/specs/2026-12-26-hsm-ioctl-fuzz.md)） |
 
 各架构把调用号放到线上的方式（arm64 为 `0x87000000 | nr`，见 ADR-0034）**不属于 v1 契约**，由 arch 自己定，
 可以单独迁移。已知 arm64 的 `0x87` 不合规：它的 owner 号是 7（不属于 hypervisor，SMCCC 新版把它分给厂商 EL3 monitor），厂商 hypervisor 段是 6（`0x86000000`），
@@ -175,3 +175,4 @@ SMCCC_VERSION，见 [ADR-0022 的 H-244 修订](0022-hypercall-abi-vendor-range-
   PSCI_FEATURES 缺口限制，`hsm.c` 处有 `ponytail:`。
 - **AMD/Intel**：复用同一套号码与 uapi，只实现自己的陷入编码；不需要新 ADR。
 - 2026-12-26 补：`HC_VM_IRQLINE` 与 `HC_VM_INJECT_MSI` 在目标 reset / destroy 进行中也回 `ENODEV`（以前可能落进拆除的窗口里投递成功）。错误码与参数不变，不升版本号。见[hypercall 随机测试](../superpowers/specs/2026-12-26-hypercall-fuzz.md)。
+- 2026-12-26 补：`IO_REQ_STOP` 对不属于调用 fd 的 DM 模式消费者回 `EPERM`（以前会停掉它），`IO_REQ_WAIT` 拷出失败时请求退回队列。参数不变，HSM 的 ABI 版本号不变。见 [HSM 随机测试](../superpowers/specs/2026-12-26-hsm-ioctl-fuzz.md)。

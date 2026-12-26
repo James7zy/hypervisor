@@ -17,7 +17,7 @@ D 上 arm64 Linux 门禁实测 3 轮（`rk3588-gates/dmre/red/`），用 `kill -
   - 这时 HSM 的 STOP 和 DESTROY 都返回 EBUSY；pause 能成功，但 destroy 仍是 EBUSY，再 STOP 还是 EBUSY。
   - 只有再起一个仅附着的 `hyper-dm --vmid 2`，接管消费者、把请求按 unhandled 回答掉之后，destroy 才成功，HugePages 回到 64/64。
 - **没有欠着的请求时**，测试工具 `hsm_test` 也能手动停掉并销毁 VM2，RAM 能回来。但它靠的是 `hsm_pick` 的“any running”捷径，
-  不是产品接口。
+  不是产品接口。2026-12-26 补：这条捷径已关，没附着过的 fd 停 DM 模式的消费者回 `EPERM`；`--reclaim` 先 ATTACH 接管，不受影响（[HSM 随机测试](../superpowers/specs/2026-12-26-hsm-ioctl-fuzz.md)）。
 
 所以 ADR-0038 和 ADR-0040 写的“DM 死后拿不回 VM 的 RAM”比实际情况更严重：RAM 能回来，只是产品里没有回收入口，
 有欠着的请求时还需要先有人把请求回答掉。
