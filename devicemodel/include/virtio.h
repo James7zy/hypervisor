@@ -60,12 +60,15 @@ struct virtio_vq_info {
     int enabled;
     uint16_t last_avail;     /* next avail entry the device will take */
     uint16_t save_used;      /* used->idx at the last vq_endchains */
+    uint16_t taken;          /* chains taken since the ring was last empty */
+    uint8_t again;           /* on the list of queues served again */
     uint64_t desc_gpa, avail_gpa, used_gpa;
     /* the rings at qsize entries: set together while enabled, else NULL */
     volatile struct vring_desc *desc;
     volatile struct vring_avail *avail;
     volatile struct vring_used *used;
     struct virtio_base *base;
+    struct virtio_vq_info *next_again;
 };
 
 struct virtio_base {
@@ -102,6 +105,10 @@ struct virtio_where {
 /* Put base, linked up, on this arch's transport as virtio device
  * `device_id`: 0 or a negative errno (nothing registered). */
 int virtio_attach(struct virtio_base *base, uint32_t device_id, const struct virtio_where *w);
+/* The DM loop's source for queues served again (vq_has_descs), added
+ * once before the devices: 0 or a negative errno. Without it a queue
+ * that stops at a ring's worth waits for its next notify. */
+int virtio_again_init(void);
 /* ADR-0040, ACRN vm_reset_vdevs: every attached device back to
  * status 0, as a guest reset leaves them. */
 void virtio_reset_all(void);
@@ -136,7 +143,10 @@ static inline int vq_ring_ready(const struct virtio_vq_info *vq)
 }
 
 /* Whether the driver has chains for the device. Under EVENT_IDX, finding
- * none also asks the driver to kick for the next one, then looks again. */
+ * none also asks the driver to kick for the next one, then looks again.
+ * A queue serves at most qsize chains (what a driver can have out) between
+ * two times it is found empty; past that it says none and is served again,
+ * as if notified, on the DM loop's next pass. */
 int vq_has_descs(struct virtio_vq_info *vq);
 
 /* Split ring processing, ported from ACRN (devicemodel/core/virtio_vq.c). */

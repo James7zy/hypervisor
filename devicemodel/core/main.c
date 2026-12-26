@@ -303,6 +303,14 @@ int main(int argc, char **argv)
         }
         pci = 1;
 #endif
+        /* before any device: a queue that must be served again always has
+         * its loop source (vq_has_descs) */
+        rc = virtio_again_init();
+        if (rc != 0) {
+            fprintf(stderr, "dm: vm%ld virtio: %s\n", vmid, strerror(-rc));
+            vm_close(&ctx);
+            return 1;
+        }
         if (vcon) {
             rc = next_where(&ctx, &w);
             if (rc == 0 && (rc = virtio_console_init(&ctx, &w)) != 0)

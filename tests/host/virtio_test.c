@@ -2,6 +2,7 @@
 /* the transport-neutral virtio core -- feature negotiation,
  * status, queue enable and the split ring (ported from ACRN) -- against a
  * fake guest memory: guest-physical [0, GMEM) is this file's buffer. */
+#include <errno.h>
 #include <signal.h>
 #include <stdint.h>
 #include <string.h>
@@ -21,6 +22,25 @@ void *paddr_guest2host(struct vmctx *ctx, uint64_t gpa, size_t len)
     if (gpa >= GMEM || len > GMEM - gpa)
         return NULL;
     return gmem + gpa;
+}
+
+/* The DM loop: the source the core adds for queues served again. */
+static int again_fd = -1;
+static void (*again_cb)(void *);
+
+int dm_add_fd(int fd, void (*cb)(void *), void *arg)
+{
+    (void)arg;
+    if (again_cb != NULL)
+        return -ENOSPC;
+    again_fd = fd;
+    again_cb = cb;
+    return 0;
+}
+
+void dm_enable_fd(int fd, int on)
+{
+    (void)fd; (void)on;
 }
 
 /* Ring layout (qsize 8): desc 0x0, avail 0x100, used 0x200; data 0x1000+. */

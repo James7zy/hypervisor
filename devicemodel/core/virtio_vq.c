@@ -246,6 +246,8 @@ vq_getchain(struct virtio_vq_info *vq, uint16_t *pidx,
 {
 	int n = vq_parsechain(vq, pidx, iov, n_iov, flags);
 
+	if (n != 0)
+		vq->taken++;		/* bounded in vq_has_descs */
 	if (n < 0)
 		virtio_needs_reset(vq->base);
 	return n;

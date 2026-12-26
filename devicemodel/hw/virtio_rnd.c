@@ -41,6 +41,9 @@
  *    upstream took one and passed no flags to vq_getchain;
  *  - the guest is untrusted: a chain with a device-readable descriptor
  *    is returned with used length 0 and nothing written;
+ *  - one chain gets at most VIRTIO_RND_MAXBYTES, so a guest cannot hold
+ *    the DM's loop in a 2 GB readv per chain; Linux asks 32 to 128 bytes,
+ *    and the device may fill less than the buffer (virtio 1.x 5.4.6.2);
  *  - a failed or empty read returns the chain with what was read (maybe
  *    0) instead of vq_retchain(): upstream's thread retried on the next
  *    notify, which a driver waiting on this buffer never sends;
@@ -59,6 +62,7 @@
 
 #define VIRTIO_RND_RINGSZ	64
 #define VIRTIO_RND_MAXSEG	16	/* descriptors per chain */
+#define VIRTIO_RND_MAXBYTES	4096	/* filled per chain */
 
 /*
  * Per-device struct
@@ -76,6 +80,7 @@ virtio_rnd_notify(void *base, struct virtio_vq_info *vq)
 	struct iovec iov[VIRTIO_RND_MAXSEG];
 	uint16_t flags[VIRTIO_RND_MAXSEG], idx;
 	ssize_t len;
+	size_t room;
 	int i, n, any = 0;
 
 	(void)base;
@@ -88,10 +93,18 @@ virtio_rnd_notify(void *base, struct virtio_vq_info *vq)
 		for (i = 0; i < n && (flags[i] & VRING_DESC_F_WRITE); i++)
 			;
 		len = 0;
-		if (i < n)
+		if (i < n) {
 			rnd.refused++;
-		else if ((len = readv(rnd.fd, iov, n)) < 0)
-			len = 0;
+		} else {
+			/* the first VIRTIO_RND_MAXBYTES of the chain */
+			for (i = 0, room = VIRTIO_RND_MAXBYTES; i < n && room > 0; i++) {
+				if (iov[i].iov_len > room)
+					iov[i].iov_len = room;
+				room -= iov[i].iov_len;
+			}
+			if ((len = readv(rnd.fd, iov, i)) < 0)
+				len = 0;
+		}
 		rnd.bytes += (unsigned long long)len;
 
 		/* release this chain and handle more */
