@@ -15,9 +15,8 @@
  * DMFUZZ_SEED and DMFUZZ_STEPS run the long version, DMFUZZ_SKIP masks the
  * input classes (SK_*) a known finding keeps hitting, DMFUZZ_LOG keeps
  * the DM's messages. A failure prints the seed and the step.
- * Not here: virtio-pci (x86's transport, same core), vsock and vhost-net
- * (their rings go to the kernel), xHCI and USB (their own rings, in
- * xhci_test.c), ivshmem and the PCI core. */
+ * Not here: vsock and vhost-net (their rings go to the kernel); virtio-pci,
+ * xHCI and USB, ivshmem and the PCI core are dm_pci_fuzz_test.c's. */
 #define _GNU_SOURCE
 #include <errno.h>
 #include <fcntl.h>

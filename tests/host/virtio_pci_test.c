@@ -381,6 +381,7 @@ static void eventfds(void)
     struct virtio_where ew = { .slot = 2, .eventfds = 1 };
     const uint64_t one = 1, v1 = 1ULL << VIRTIO_F_VERSION_1;
     unsigned long long io, kicks, irqs;
+    uint64_t home;
     int q0, n0;
 
     for (int i = 0; i < 2; i++) {
@@ -396,6 +397,8 @@ static void eventfds(void)
     TEST_ASSERT(virtio_attach(&edev[1].base, VIRTIO_ID_RNG, &ew) == 0);
     cslot = 3;
     bar = (cfg(PCIR_BAR(4), 4) & ~0xFULL) | (uint64_t)cfg(PCIR_BAR(5), 4) << 32;
+    home = bar;
+    pci_vm_created(NULL);                       /* the bus as the guest's reset puts it back */
     /* The line's irqfd, LEVEL; queue 0's doorbell where the BAR is; the
      * DM loop watches the kick. */
     TEST_ASSERT(irqfds_made == 1 && last_irqfd.vmid == 2 && last_irqfd.virq == 19 &&
@@ -465,10 +468,16 @@ static void eventfds(void)
     /* Writing the same address again moves nothing. */
     cfg_wr(PCIR_BAR(4), 4, 0xD0000000U);
     TEST_ASSERT(niofd == 5);
+    /* The guest's reset (pci_reset_all): dropped where the guest moved
+     * it, assigned back at home, once each. */
+    pci_reset_all();
+    TEST_ASSERT(niofd == 7 && doorbell(5, bar + VIRTIO_PCI_CAP_NOTIFY, 0) &&
+                doorbell(6, home + VIRTIO_PCI_CAP_NOTIFY, 1));
+    bar = home;
 
     /* A reset keeps the registrations; a kick after it is dropped. */
     wr(C(STATUS), 1, 0);
-    TEST_ASSERT(niofd == 5 && !edev[1].vq[0].enabled);
+    TEST_ASSERT(niofd == 7 && !edev[1].vq[0].enabled);
     TEST_ASSERT(write(kick_fd, &one, sizeof(one)) == (ssize_t)sizeof(one));
     kick_cb(kick_arg);
     TEST_ASSERT(qnotifies == q0 + 3);
@@ -485,8 +494,8 @@ static void eventfds(void)
     dm_enable_fd(kick_fd, 0);
     cfg_wr(PCIR_COMMAND, 2, cfg(PCIR_COMMAND, 2) & ~PCIM_CMD_MEMEN);
     cfg_wr(PCIR_COMMAND, 2, cfg(PCIR_COMMAND, 2) | PCIM_CMD_MEMEN);
-    TEST_ASSERT(kick_on == 0 && niofd == 7 && doorbell(5, bar + VIRTIO_PCI_CAP_NOTIFY, 0) &&
-                doorbell(6, bar + VIRTIO_PCI_CAP_NOTIFY, 1));
+    TEST_ASSERT(kick_on == 0 && niofd == 9 && doorbell(7, bar + VIRTIO_PCI_CAP_NOTIFY, 0) &&
+                doorbell(8, bar + VIRTIO_PCI_CAP_NOTIFY, 1));
     /* vhost's completion as the DM turns it into one (vhost_call): ISR
      * bit 0 and the LEVEL irqfd; the guest's ISR read lowers the line. */
     n0 = line.n;

@@ -3,15 +3,18 @@
  * virtqueues must never resolve outside the mapped guest RAM. */
 #define _GNU_SOURCE                     /* memfd_create */
 #include <errno.h>
+#include <fcntl.h>
 #include <stdarg.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
 #include <unistd.h>
 #include "host_test.h"
 #include "vmmapi.h"
 #include "launch.h"
+#include "virtio.h"
 #include "guest_layout.h"
 
 int tests_run;
@@ -38,9 +41,56 @@ static unsigned long long attach_state;         /* from IO_REQ_ATTACH on, if not
 static unsigned long long assigned[4];          /* ASSIGN_DEVICE's devices, in order */
 static int nassigned, assign_ok = -1;           /* that many pass, the next -EBUSY; -1 all */
 
+/* launch.c's guest reset (test_guest_reset): each start ends in the next
+ * lifeline event, the HSM's event fd signalled; the virtio and PCI resets
+ * counted where they fall among the ioctls. pci_reset_all also clears the
+ * Image's magic, which only a reload after it puts back for the start. */
+static struct vmctx *boot;
+static const unsigned *boot_ev;                 /* the event each start ends in */
+static int boot_fd = -1, starts, stale_starts;
+static int vresets, vreset_at, presets, preset_at, presets_seen;
+static unsigned boot_seq;
+
 /* launch.c's PCI steps (pci_core.c, not linked): no bus here. */
 void pci_vm_created(struct vmctx *ctx) { (void)ctx; }
-void pci_reset_all(void) {}
+void pci_reset_all(void)
+{
+    if (presets++ == 0)
+        preset_at = ncalls;
+    if (boot != NULL && boot->ram != NULL)
+        memset((uint8_t *)boot->ram + 56, 0, 4);
+}
+
+static void boot_started(void)
+{
+    static const uint64_t one = 1;
+
+    if (boot == NULL || boot_ev == NULL)
+        return;
+    if (memcmp((uint8_t *)boot->ram + 56, "ARM\x64", 4) != 0)
+        stale_starts++;
+    query_state = HV_HSM_VM_QUERY_QUIESCED | (unsigned long long)boot_ev[starts] << 36 |
+                  (unsigned long long)(++boot_seq & 0xFFU) << 40;
+    starts++;
+    (void)!write(boot_fd, &one, sizeof(one));
+}
+
+/* guest_dtb reads the Service VM's tree at /sys/firmware/fdt: here QEMU
+ * virt's (HOST_DTB, the host-test build's). */
+int open(const char *path, int flags, ...)
+{
+    va_list ap;
+    int mode = 0;
+
+    if (flags & O_CREAT) {
+        va_start(ap, flags);
+        mode = va_arg(ap, int);
+        va_end(ap);
+    }
+    if (strcmp(path, "/sys/firmware/fdt") == 0)
+        path = HOST_DTB;
+    return openat(AT_FDCWD, path, flags, mode);
+}
 
 int ioctl(int fd, unsigned long cmd, ...)
 {
@@ -73,6 +123,10 @@ int ioctl(int fd, unsigned long cmd, ...)
         last_seg = *(struct hv_hsm_memseg *)r;
     if (cmd == HV_HSM_IOCTL_VM_SET_MMIO_WINDOW)
         last_win = *(struct hv_hsm_mmio_window *)r;
+    if (cmd == HV_HSM_IOCTL_SETUP_VM_EVENT_FD)
+        boot_fd = ((struct hv_hsm_vm_event_fd *)r)->fd;
+    if (cmd == HV_HSM_IOCTL_VM_START)
+        boot_started();
     if (cmd == HV_HSM_IOCTL_ASSIGN_DEVICE) {
         if (nassigned == assign_ok) {
             errno = EBUSY;
@@ -502,6 +556,54 @@ static void test_pt_two(void)
     intr_rc = 0;
 }
 
+/* ADR-0040's guest reset in launch_boot: paused and reset by the HSM, then
+ * the virtio devices and then the PCI bus reset, before the kernel is
+ * loaded again for the next start; the guest's power-off then ends it.
+ * Only the reset resets the bus: the stop resets virtio alone. */
+static void v_reset(void *dev)
+{
+    if (vresets++ == 0) {
+        vreset_at = ncalls;
+        presets_seen = presets;
+    }
+    virtio_reset_dev(dev);
+}
+
+static void test_guest_reset(void)
+{
+    static const unsigned ev[] = { HV_HSM_LIFELINE_GUEST_RESET, HV_HSM_LIFELINE_GUEST_OFF };
+    static struct virtio_ops ops = { .name = "vreset", .nvq = 1, .reset = v_reset };
+    static struct { struct virtio_base base; struct virtio_vq_info vq[1]; } dev;
+    static const struct virtio_where w = { .ipa = 0x0a000000ULL, .irq = 48, .slot = -1 };
+    struct vmctx ctx = { .fd = 3, .vmid = 2, .launched = 1, .ram_gpa = GUEST_RAM_BASE,
+                         .ram_size = GUEST_INITRD_IPA - GUEST_RAM_BASE + 0x100000 };
+    volatile sig_atomic_t stop = 0;
+    char path[] = "/tmp/vmmapi-image-XXXXXX";
+    uint8_t hdr[IMAGE_HDR_SIZE] = { 0 };
+    int fd = mkstemp(path), at;
+
+    hdr[16] = IMAGE_HDR_SIZE;                   /* image_size; text_offset 0, LE */
+    memcpy(hdr + 56, "ARM\x64", 4);
+    TEST_ASSERT(fd >= 0 && write(fd, hdr, sizeof(hdr)) == (ssize_t)sizeof(hdr) && close(fd) == 0);
+    virtio_linkup(&dev.base, &ops, NULL, NULL, dev.vq);
+    TEST_ASSERT(virtio_attach(&dev.base, 4, &w) == 0);
+    boot = &ctx;
+    boot_ev = ev;
+    query_state = HV_HSM_VM_QUERY_QUIESCED;
+    ncalls = starts = stale_starts = vresets = presets = 0;
+    TEST_ASSERT(launch_boot(&ctx, path, NULL, "", NULL, &stop) == 0);
+    TEST_ASSERT(starts == 2 && stale_starts == 0 && presets == 1 && vresets == 2 && presets_seen == 0);
+    at = vreset_at;
+    TEST_ASSERT(at > 0 && at < (int)(sizeof(calls) / sizeof(calls[0])) && calls[at - 1] == HV_HSM_IOCTL_VM_RESET &&
+                preset_at == at);
+    /* then the next boot's lifeline query and start */
+    TEST_ASSERT(calls[at] == HV_HSM_IOCTL_VM_QUERY && calls[at + 1] == HV_HSM_IOCTL_VM_START);
+    boot = NULL;
+    boot_ev = NULL;
+    query_state = 0;
+    unlink(path);
+}
+
 int main(void)
 {
     test_abi_fallback();
@@ -512,6 +614,7 @@ int main(void)
     test_tee_launch();
     test_scrub();
     test_reclaim();
+    test_guest_reset();
     struct vmctx ctx = { .fd = -1, .vmid = 1 };
 
     /* Nothing mapped: every lookup fails. */

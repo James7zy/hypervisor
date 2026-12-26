@@ -606,6 +606,90 @@ static void baraddr(void)
     TEST_ASSERT(ba.n == 4 && ba_is(3, 0, 0, 0xF0000000U));
 }
 
+/* The guest's reset (pci_reset_all): each device's vdev_reset, then its
+ * configuration space, BARs, MSI-X and INTx as pci_vm_created found them,
+ * then vdev_vm_created again. A BAR the old guest moved onto another's
+ * home comes back with it; a line left high, its LOW refused by the reset
+ * VM, is sent HIGH again at the next assert. */
+static int r_resets, r_created, r_order;
+
+static void r_reset(struct vmctx *ctx, struct pci_vdev *pi)
+{
+    (void)ctx; (void)pi;
+    r_resets++;
+    r_order = r_order * 10 + 1;
+}
+
+static void r_vm_created(struct vmctx *ctx, struct pci_vdev *pi)
+{
+    (void)ctx; (void)pi;
+    r_created++;
+    r_order = r_order * 10 + 2;
+}
+
+static int r_init(struct vmctx *ctx, struct pci_vdev *pi, char *opts)
+{
+    (void)ctx; (void)opts;
+    return pci_emul_alloc_bar(pi, 0, PCIBAR_MEM32, 0x100) != 0 || pci_emul_add_msixcap(pi, 2, 4) != 0 ||
+           pci_lintr_request(pi) != 0 ? -EIO : 0;
+}
+
+static void bus_reset(void)
+{
+    static struct pci_vdev_ops r_ops = {
+        .class_name = "r", .vdev_init = r_init, .vdev_barread = t_barread,
+        .vdev_vm_created = r_vm_created, .vdev_reset = r_reset,
+    };
+    static uint8_t home[2][PCI_REGMAX + 1];
+    struct pci_vdev *d = NULL, *e = NULL;
+    uint64_t h0, h1;
+    int mc;
+
+    init_pci(NULL, 0xC0000000U, 0xFEC00000U);
+    memset(&line, 0, sizeof(line));
+    TEST_ASSERT(pci_emul_add(NULL, 1, &r_ops, NULL, &d) == 0 && pci_emul_add(NULL, 2, &r_ops, NULL, &e) == 0);
+    if (d == NULL || e == NULL)
+        return;
+    pci_vm_created(NULL);
+    TEST_ASSERT(r_created == 2 && r_resets == 0);
+    memcpy(home[0], d->cfgdata, sizeof(home[0]));
+    memcpy(home[1], e->cfgdata, sizeof(home[1]));
+    h0 = d->bar[0].addr;
+    h1 = e->bar[0].addr;
+    mc = d->msix.capoff;
+    /* the old guest: d's BAR0 away and e's onto its home, d's MSI-X on
+     * with vector 0 aimed and unmasked, one pending under the function
+     * mask, d's line high and the interrupt line register rewritten */
+    wr(1, PCIR_BAR(0), 4, 0xD0000000U);
+    wr(2, PCIR_BAR(0), 4, (uint32_t)h0);
+    TEST_ASSERT(e->bar[0].decoded && mmio(h0) == (uint32_t)BV(0, 0));
+    wr(1, mc + 2, 2, PCIM_MSIXCTRL_MSIX_ENABLE | PCIM_MSIXCTRL_FUNCTION_MASK);
+    pci_emul_msix_twrite(d, 0, 4, 0x08020040);
+    pci_emul_msix_twrite(d, 12, 4, 0);
+    pci_generate_msix(d, 0);
+    TEST_ASSERT(d->msix.enabled && d->msix.pba == 1);
+    wr(1, PCIR_INTLINE, 1, 3);
+    pci_lintr_assert(d);
+    TEST_ASSERT(line.n == 1 && line.op == HV_HSM_IRQLINE_HIGH);
+    /* the reset: the VM's vCPUs off, its DM lines released */
+    line.rc = -19;
+    pci_lintr_deassert(d);
+    r_order = 0;
+    pci_reset_all();
+    line.rc = 0;
+    TEST_ASSERT(r_resets == 2 && r_created == 4 && r_order == 1122);
+    TEST_ASSERT(memcmp(d->cfgdata, home[0], sizeof(home[0])) == 0 &&
+                memcmp(e->cfgdata, home[1], sizeof(home[1])) == 0);
+    TEST_ASSERT(d->bar[0].addr == h0 && d->bar[0].decoded && e->bar[0].addr == h1 && e->bar[0].decoded &&
+                mmio(0xD0000000U) == ~0ULL && mmio(h0) == (uint32_t)BV(0, 0));
+    TEST_ASSERT(!d->msix.enabled && !d->msix.function_mask && d->msix.pba == 0 && d->msix.table[0].addr == 0 &&
+                d->msix.table[0].vector_control == PCIM_MSIX_VCTRL_MASK);
+    TEST_ASSERT(rd(1, PCIR_INTLINE, 1) == 17 && (rd(1, PCIR_STATUS, 2) & PCIM_STATUS_INTxSTATE) == 0);
+    pci_lintr_assert(d);
+    TEST_ASSERT(line.n == 3 && line.op == HV_HSM_IRQLINE_HIGH);
+    init_pci(NULL, 0, 0);
+}
+
 int main(void)
 {
     init_pci(NULL, 0xC0000000U, 0xFEC00000U);
@@ -616,6 +700,7 @@ int main(void)
     caps();
     shared_line();
     baraddr();
+    bus_reset();
     printf("pci_core %s (%d assertions)\n", tests_failed ? "FAIL" : "PASS", tests_run);
     return tests_failed != 0;
 }
