@@ -45,6 +45,7 @@
 #define HSM_IO_STATE_PENDING    0U
 #define HSM_IO_STATE_COMPLETE   1U
 #define HSM_IO_STATE_PROCESSING 2U
+#define HSM_IO_STATE_FREE       3U
 
 struct hsm_io_mmio {
     u32 direction;
@@ -132,6 +133,7 @@ static struct hsm_consumer *hsm_fd_consumer(struct file *file)
 /* The consumer a call from `file` acts on: the one it attached; for an
  * fd that attached none, a running one in DM mode (`user`) or not, else
  * any running one, else an idle one -- with one consumer, the one there is.
+ * The call then checks that `file` may act on it (STOP, WAIT, COMPLETE).
  * shortcut: STOP names no VM, so an fd that attached none (the kernel-mode
  * START and STOP of hsm_test) stops the lowest-numbered such consumer; give
  * STOP a vmid if two of those ever run at once. */
@@ -443,15 +445,28 @@ static int hsm_io_thread(void *arg)
             void __iomem *base = (void __iomem *)c->page +
                                  (size_t)i * HSM_IO_SLOT_SIZE;
 
-            if (READ_ONCE(c->done_pending[i])) {
-                /* Resumable: never give up on EBUSY, or the vCPU stays
-                 * BLOCKED_IO forever. Only HC_OK clears the pending bit. */
+            /* acquire: pairs with COMPLETE's release, so the slot (and the
+             * hypervisor's read of it in the DONE) sees COMPLETE */
+            if (smp_load_acquire(&c->done_pending[i])) {
+                /* Resumable: never give up on EBUSY while the slot is
+                 * COMPLETE, or the vCPU stays BLOCKED_IO forever. */
                 u64 unused = 0;
                 s64 rc = hsm_hvc2(HV_HSM_HC_IO_REQ_DONE, c->vmid, i, &unused);
+                u32 st = readl(base + HSM_IO_OFF_PROCESSED);
 
                 if (rc == 0) {
                     c->done_pending[i] = false;
                     c->handled++;
+                    progress = true;
+                } else if (rc == HV_HSM_HC_EBUSY &&
+                           (st == HSM_IO_STATE_FREE ||
+                            st == HSM_IO_STATE_PENDING)) {
+                    /* Only the hypervisor moves a COMPLETE slot to FREE or
+                     * PENDING, by freeing it (a reset): nothing is owed any
+                     * more. Never on PROCESSING, a state this slot had
+                     * before COMPLETE. A pass more: the restarted vCPU may
+                     * have published again, its upcall spent on this pass. */
+                    c->done_pending[i] = false;
                     progress = true;
                 } else if (rc == HV_HSM_HC_EBUSY) {
                     busy = true;
@@ -492,7 +507,7 @@ static int hsm_io_thread(void *arg)
     return 0;
 }
 
-static long hsm_io_req_start(unsigned int vmid, bool user, struct file *file)
+static long hsm_io_req_begin(unsigned int vmid, bool user, struct file *file)
 {
     struct hsm_consumer *c, *o = hsm_fd_consumer(file);
     u64 ipa = 0;
@@ -546,6 +561,22 @@ static long hsm_io_req_start(unsigned int vmid, bool user, struct file *file)
     c->dm_file = user ? file : NULL;
     memset(c->owner, 0, sizeof(c->owner));
     memset(c->done_pending, 0, sizeof(c->done_pending));
+    /* A slot still PROCESSING or COMPLETE was a consumer's that is gone:
+     * an unload kept the page with it owed. Only a consumer writes those
+     * states, and a STOP leaves none; a reset or destroy frees the slot.
+     * So its vCPU still waits on it: serve it again (a write the gone DM
+     * already did is done twice, as after a takeover), or send the DONE
+     * it never got. Atomic against that free, which needs no lock of
+     * ours (a guest's own reset); the thread drops a DONE whose slot a
+     * free beat it to. */
+    for (u32 i = 0; i < HSM_IO_SLOTS; i++) {
+        u32 *st = (u32 *)(c->page + (size_t)i * HSM_IO_SLOT_SIZE +
+                          HSM_IO_OFF_PROCESSED);
+
+        if (cmpxchg(st, HSM_IO_STATE_PROCESSING, HSM_IO_STATE_PENDING) ==
+            HSM_IO_STATE_COMPLETE)
+            c->done_pending[i] = true;
+    }
     c->task = kthread_run(hsm_io_thread, c, "hsm-io-req/%u", vmid);
     if (IS_ERR(c->task)) {
         long err = PTR_ERR(c->task);
@@ -561,6 +592,23 @@ static long hsm_io_req_start(unsigned int vmid, bool user, struct file *file)
     WRITE_ONCE(c->running, true);
     mutex_unlock(&c->lock);
     return 0;
+}
+
+/* Serializes the ATTACHes: "one VM per fd" is checked and claimed under
+ * it, or two ATTACHes on one fd, of two VMs, could both pass the check. */
+static DEFINE_MUTEX(hsm_attach_lock);
+
+static long hsm_io_req_start(unsigned int vmid, bool user, struct file *file)
+{
+    long rc;
+
+    if (!user)
+        return hsm_io_req_begin(vmid, false, file);
+    if (mutex_lock_interruptible(&hsm_attach_lock))
+        return -ERESTARTSYS;
+    rc = hsm_io_req_begin(vmid, true, file);
+    mutex_unlock(&hsm_attach_lock);
+    return rc;
 }
 
 /* A request is still owed to a blocked vCPU: ready, handed to the DM, or
@@ -593,6 +641,16 @@ static long hsm_io_req_stop(struct file *file, u64 *handled)
         mutex_unlock(&c->lock);
         return -EINVAL;
     }
+    /* A DM consumer only from the fd that attached it, while it holds it
+     * or after its DM died (detached). A stale fd -- it stopped the VM's
+     * consumer, another fd attached it since, private_data still names it
+     * -- is refused while that DM lives, and can stop it once detached,
+     * as any fd that attached it once. Any fd stops a kernel-mode one. */
+    if (c->user && (hsm_fd_consumer(file) != c ||
+                    (c->dm_file != NULL && c->dm_file != file))) {
+        mutex_unlock(&c->lock);
+        return -EPERM;
+    }
     if (hsm_io_outstanding(c)) {
         mutex_unlock(&c->lock);
         return -EBUSY;   /* a vCPU is still blocked; keep the page */
@@ -623,11 +681,23 @@ static long hsm_io_req_stop(struct file *file, u64 *handled)
     return 0;
 }
 
+/* Under the consumer lock: a slot handed out goes back to `ready`, set
+ * before it leaves in_dm, so STOP always sees it owed. */
+static void hsm_io_unclaim(struct hsm_consumer *c, unsigned int slot)
+{
+    c->owner[slot] = NULL;
+    set_bit(slot, &c->ready);
+    smp_mb__before_atomic();
+    clear_bit(slot, &c->in_dm);
+}
+
 /* hand the lowest ready request to the DM -- only to the
- * attached DM's fd, which then owns the slot. */
-static long hsm_io_req_wait(struct hv_hsm_io_req *r, struct file *file)
+ * attached DM's fd, which then owns the slot. `size` bytes of it go to
+ * `arg` (the 1.0-1.2 calls take the first 32). */
+static long hsm_io_req_wait(void __user *arg, size_t size, struct file *file)
 {
     struct hsm_consumer *c = hsm_pick(file, true);
+    struct hv_hsm_io_req r;
     void __iomem *base;
     unsigned int slot;
     int rc;
@@ -667,15 +737,27 @@ static long hsm_io_req_wait(struct hv_hsm_io_req *r, struct file *file)
     set_bit(slot, &c->in_dm);
     clear_bit(slot, &c->ready);
     base = (void __iomem *)c->page + (size_t)slot * HSM_IO_SLOT_SIZE;
-    r->slot = slot;
-    r->type = readl(base);
-    r->reserved = 0;
-    r->dir = readl(base + HSM_IO_OFF_MMIO);
-    r->addr = readq(base + HSM_IO_OFF_MMIO + 8);
-    r->size = readq(base + HSM_IO_OFF_MMIO + 16);
-    r->value = readq(base + HSM_IO_OFF_VALUE);
+    r.slot = slot;
+    r.type = readl(base);
+    r.reserved = 0;
+    r.dir = readl(base + HSM_IO_OFF_MMIO);
+    r.addr = readq(base + HSM_IO_OFF_MMIO + 8);
+    r.size = readq(base + HSM_IO_OFF_MMIO + 16);
+    r.value = readq(base + HSM_IO_OFF_VALUE);
     mutex_unlock(&c->lock);
-    return 0;
+    /* Outside the lock: a fault on `arg` may block. */
+    if (copy_to_user(arg, &r, size) == 0)
+        return 0;
+    /* The DM never got it: give it back, or the vCPU waits on it until
+     * this fd closes. Still ours unless another thread of this fd
+     * completed it meanwhile. */
+    mutex_lock(&c->lock);
+    if (c->owner[slot] == file && test_bit(slot, &c->in_dm)) {
+        hsm_io_unclaim(c, slot);
+        wake_up(&c->dm_wq);
+    }
+    mutex_unlock(&c->lock);
+    return -EFAULT;
 }
 
 /* the DM's result. Under the consumer lock: two COMPLETEs of
@@ -706,7 +788,8 @@ static long hsm_io_req_complete(const struct hv_hsm_io_req *r,
     if (readl(base + HSM_IO_OFF_MMIO) == HV_HSM_IO_DIR_READ)
         writeq(r->value, base + HSM_IO_OFF_VALUE);
     writel(HSM_IO_STATE_COMPLETE, base + HSM_IO_OFF_PROCESSED);
-    WRITE_ONCE(c->done_pending[r->slot], true);
+    /* release: the thread that sees done_pending sees COMPLETE too */
+    smp_store_release(&c->done_pending[r->slot], true);
     smp_mb__before_atomic();
     clear_bit(r->slot, &c->in_dm);
     mutex_unlock(&c->lock);
@@ -726,20 +809,16 @@ static int hsm_release(struct inode *inode, struct file *file)
     (void)inode;
     hsm_event_release(file);
     hsm_fds_release(file, -1);
-    /* every consumer, by pointer: not only the one private_data names,
-     * which two racing ATTACHes on one fd could leave naming the other */
+    /* every consumer, by pointer: private_data names only the last one
+     * this fd attached */
     for (u32 v = 0; v < HSM_IO_VMS; v++) {
         struct hsm_consumer *c = &consumers[v];
 
         mutex_lock(&c->lock);
         if (c->running && c->user) {
             for (u32 i = 0; i < HSM_IO_SLOTS; i++) {
-                if (c->owner[i] != file || !test_bit(i, &c->in_dm))
-                    continue;
-                c->owner[i] = NULL;
-                set_bit(i, &c->ready);
-                smp_mb__before_atomic();
-                clear_bit(i, &c->in_dm);
+                if (c->owner[i] == file && test_bit(i, &c->in_dm))
+                    hsm_io_unclaim(c, i);
             }
             if (c->dm_file == file)
                 c->dm_file = NULL;
@@ -1202,16 +1281,8 @@ static long hsm_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
     }
     /* The 1.0-1.2 calls carry the request's first 32 bytes (no type). */
     case HV_HSM_IOCTL_IO_REQ_WAIT:
-    case HV_HSM_IOCTL_IO_REQ_WAIT_V10: {
-        struct hv_hsm_io_req r;
-        long rc = hsm_io_req_wait(&r, file);
-
-        if (rc != 0)
-            return rc;
-        if (copy_to_user((void __user *)arg, &r, _IOC_SIZE(cmd)))
-            return -EFAULT;
-        return 0;
-    }
+    case HV_HSM_IOCTL_IO_REQ_WAIT_V10:
+        return hsm_io_req_wait((void __user *)arg, _IOC_SIZE(cmd), file);
     case HV_HSM_IOCTL_IO_REQ_COMPLETE:
     case HV_HSM_IOCTL_IO_REQ_COMPLETE_V10: {
         struct hv_hsm_io_req r = { 0 };
