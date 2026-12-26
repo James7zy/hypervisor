@@ -142,7 +142,7 @@ DMFUZZ_SEED=n DMFUZZ_STEPS=n build/host/dm_fuzz_test
 
   此后 `vq_relchain()` 和 `vq_endchains()` 对这个队列什么都不做。
 - 各后端的 `qstop`：
-  - blk：收回 worker 还没开始的请求，只等正在执行的那一个，丢弃已完成的结果。停队列和复位都这样处理。
+  - blk：收回 worker 还没开始的请求，~~只等正在执行的那一个~~，丢弃已完成的结果。停队列和复位都这样处理。2026-12-26 补：不再等正在执行的那一个，换代后立即返回，见[主循环不等慢后端](2026-12-26-dm-loop-stall.md)。
   - gpio：丢弃持有的 eventq 缓冲。
   - virtio-net 和 virtio-vsock（vhost）：从 vhost 收回两个环。驱动重新使能队列并写 status 后，vhost 再启动。
 - 使能时按 virtio 1.x 2.7 检查环的对齐（desc 16、avail 2、used 4 字节）。不合格时与地址越界同样处理，QueueReady 读 0。
@@ -183,12 +183,12 @@ DMFUZZ_SEED=n DMFUZZ_STEPS=n build/host/dm_fuzz_test
 
 1. **仍会阻塞主循环的同步操作**
    - ~~USB 直通的同步控制传输：最多约 34 分钟，取决于设备。~~ 2026-12-26 补：已改为异步 URB；剩下的 `SET_INTERFACE` / `CLEAR_HALT` 每轮至多一次、一次至多 5 s，见 [控制传输异步化](2026-12-26-dm-usb-control-async.md)。
-   - virtio-i2c：总线慢时阻塞。
-   - blk：停队列或复位时要等正在执行的那个请求，后端文件卡住时主循环也跟着卡住。
+   - ~~virtio-i2c：总线慢时阻塞。~~
+   - ~~blk：停队列或复位时要等正在执行的那个请求，后端文件卡住时主循环也跟着卡住。~~
 
-   这些都要改成异步，另开一片（2026-12-26 补：i2c 与 blk 两项仍开着）。
+   这些都要改成异步，另开一片（2026-12-26 补：i2c 与 blk 两项仍开着）。2026-12-26 补：i2c 与 blk 两项已关：i2c 在自己的 worker 里执行，blk 的复位、停队列不再等后端，两者都经 bounce buffer 与代际保证复位后旧请求不碰 guest 内存，见[主循环不等慢后端](2026-12-26-dm-loop-stall.md)。仍在主循环上同步、但有上限的是 gpio 的 ioctl（约 1 s）和 usb_pt 的控制传输与端口复位，见该片的已知缺口。
 2. **每轮上限按链计数，不按字节计数。** 一条链本身的工作量由各后端自己限制（例如 rnd 的 4 KiB）。
 3. **ivshmem 的 BAR2 地址**：不按 PCI 窗口裁剪，直接交给 HSM 映射。hypervisor 对“在已有映射上再做一次 MAP”怎样处理，没有验证。2026-12-26 补：已查清，guest 选的 BAR2 地址在每一层都被拒。落在已有映射上时，HSM 先以 EBUSY 拒绝（与记录重叠，此时还没 pin）；hypervisor 的 `s2_map` 遇到已有表项返回 EINVAL，并且全有或全无。窗口外由窗口检查拒，超出 IPA 的有上限兜底。失败时 BAR2 不映射，访问陷入 DM。见 [HSM 映射记账](2026-12-26-hsm-map-bookkeeping.md)。
 4. **没有随机覆盖的部分**
    - ~~virtio-pci、vsock/vhost、xHCI/USB、ivshmem 和 PCI 核心：原因见入口地图。~~ 2026-12-26 补：除 vsock/vhost 外已有随机测试，见 [PCI 侧](2026-12-26-dm-pci-input-fuzz.md)。
-   - blk 请求头的 TOCTOU：请求头在 worker 线程里解析，而钩子只在主线程上，所以没有覆盖。评审确认请求头只取一次。
+   - blk 请求头的 TOCTOU：请求头在 worker 线程里解析，而钩子只在主线程上，所以没有覆盖。评审确认请求头只取一次。2026-12-26 补：请求头已改在主循环上拷贝，worker 只看副本（[主循环不等慢后端](2026-12-26-dm-loop-stall.md)）；随机测试仍未对它单独设钩子。

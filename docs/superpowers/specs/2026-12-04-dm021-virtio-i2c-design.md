@@ -11,7 +11,7 @@ virtio-pci（`make dm-x86` 编过；x86 的 gate 没接，见“不做”）。
 
 - **后端怎么挂**：与 DM-019 virtio-rnd 相同——后端填 `struct virtio_ops`、`struct virtio_base` 放在自己结构体第一个成员，
   `virtio_attach(base, device_id, where)`；`main.c` 的 `next_where` 按顺序发线/槽。gate 里 console、disk、NIC、熵源、输入
-  （H-194，先合入）占线 97–101，下一个是线 102、`virtio_mmio@b000a00`、`virtio5`。`qnotify` 在 DM 的单线程循环里同步执行。
+  （H-194，先合入）占线 97–101，下一个是线 102、`virtio_mmio@b000a00`、`virtio5`。`qnotify` 在 DM 的单线程循环里同步执行（2026-12-26 补：已改为在 i2c 自己的 worker 线程里执行，见[主循环不等慢后端](2026-12-26-dm-loop-stall.md)）。
 - **eventfd**：`virtio_where.eventfds = 1` 一行就能让 virtio-mmio 给设备登记 ioeventfd / irqfd（H-190），fd 源上限
   `DM_FD_SOURCES` 是 4，现用 3（tap、rnd 的 kick、virtio-input 的 evdev）。但 `virtio_mmio_eventfd_counts` 把所有走 eventfd 的设备加在一起，`main.c`
   把这个和打印成 `rng notify …`，Linux gate 的 HSM-010 检查又用它等于 rng 一个设备的 HSM 计数（`hsm = io_req + rng signalled`）。
@@ -44,7 +44,7 @@ virtio-pci（`make dm-x86` 编过；x86 的 gate 没接，见“不做”）。
 | PCI vdev 类型、ACPI DSDT、`@node` | `virtio_i2c_init(ctx, where, fd, allow)` → `virtio_attach(34)`；不要 ACPI | 传输由 arch 决定；arm64 不用 ACPI |
 | 多个总线，自己打开 `/dev/i2c-N` | 一个总线；`virtio_i2c_parse` 解析选项，DM 打开、传 fd | 票面一个适配器；host 测试能把适配器换成假的 |
 | 地址 `& 127`，可重复检查 | 只收 `0x08`–`0x77`，重复拒绝 | `0x00` 是 general call（总线上所有设备都收），`0x78`–`0x7b` 是 10 位地址前缀：放进表就绕过了表 |
-| 请求线程 + 条件变量 | 在 `qnotify` 里同步处理 | DM 单线程循环；请求在 vCPU 等待期间完成 |
+| 请求线程 + 条件变量 | 在 `qnotify` 里同步处理（2026-12-26 补：~~同步处理~~ 改回一个 worker 线程，一次一个 job，经 eventfd 交回主循环，见[主循环不等慢后端](2026-12-26-dm-loop-stall.md)） | DM 单线程循环；请求在 vCPU 等待期间完成（2026-12-26 补：慢总线会让主循环停到适配器超时，所以改了） |
 | `n` 不对就 `continue`（链丢了），不查方向和长度，就地读头 | 严格校验，不合格整条拒绝：used 0，不写状态，不碰适配器，计 `refused` | guest 不可信；就地读头有 TOCTOU |
 | used 长度恒为 1 | 1（状态）+ 成功读到的缓冲长度 | virtio 规定 used 是写进设备可写段的字节数 |
 | `fail_next` 跨 notify 保留 | 只在一次 notify 内 | Linux 驱动把一个 transfer 的请求全部入队后才 kick；跨 notify 的组只可能来自坏驱动，最坏是少失败一次 |

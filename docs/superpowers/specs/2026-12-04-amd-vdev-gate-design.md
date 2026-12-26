@@ -18,7 +18,7 @@
   （`ponytail:` 注释：第五个 INTx 设备时加共享）。gate 的第一个 VM2 已有 console、disk、rng（slot 1–3，GSI 17–19）；再加三个 virtio 设备，
   slot 5 落回 GSI 17，DM 启动失败。
 - **DM 的 fd 源**（`DM_FD_SOURCES` 4）：x86 上 rng 走 eventfd 占 1 个（每队列一个 kick fd），virtio-input 的 evdev 1 个，
-  virtio-gpio 的线请求 fd 1 个；virtio-i2c 走 io_req、在 `qnotify` 里同步处理，不占。x86 没有 virtio-net。
+  virtio-gpio 的线请求 fd 1 个；virtio-i2c 走 io_req、在 `qnotify` 里同步处理，不占（2026-12-26 补：现在在自己的 worker 里执行，完成的 eventfd 占 1 个源，`DM_FD_SOURCES` 已是 21，见[主循环不等慢后端](2026-12-26-dm-loop-stall.md)）。x86 没有 virtio-net。
 
 ## 决定
 

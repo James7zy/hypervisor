@@ -28,8 +28,8 @@
 
 ### 约束
 
-- **vq 只在主线程碰**：`vq_getchain`、`vq_relchain` 和 `vq_endchains` 都只在主线程调用。worker 只读写 iov 指向的 guest 内存和磁盘文件。
-- **请求槽数 = 环大小 `VTBLK_RINGSZ`**：同一时刻在途的链不会超过环大小，所以槽不会满。万一真满了，按 bug 处理：记日志，计 `errors`，然后在主线程同步执行，绝不丢请求。
+- **vq 只在主线程碰**：`vq_getchain`、`vq_relchain` 和 `vq_endchains` 都只在主线程调用。worker 只读写 iov 指向的 guest 内存和磁盘文件。2026-12-26 补：worker 改为只对自己的 256 KiB bounce buffer 做 I/O，在锁下、代际相符时才与 guest 内存互拷；状态字节由主线程在应答时写，见[主循环不等慢后端](2026-12-26-dm-loop-stall.md)。
+- **请求槽数 = 环大小 `VTBLK_RINGSZ`**：同一时刻在途的链不会超过环大小，所以槽不会满。万一真满了，按 bug 处理：记日志，计 `errors`，然后在主线程同步执行，绝不丢请求。2026-12-26 补：~~在主线程同步执行~~ 旧代际的请求可能还占一个槽，所以槽会满；满了链留在环上，等一个槽空出来再取，见[主循环不等慢后端](2026-12-26-dm-loop-stall.md)。
 - **一个 worker，FIFO**：写、读和 flush 按 guest 提交的顺序执行，flush 的语义自然成立（flush 之前的写都已经完成）。
     - 不采用 ACRN 的 8 线程。多线程要处理 flush 屏障和同一扇区的乱序，这超出本片的范围锁。
     - 本片用 `shortcut:` 记下这个上限。
@@ -37,6 +37,7 @@
     - DM 拆 VM 时（`launch.c` 的 teardown），先调 `virtio_reset_all()`，然后清零并解除映射 guest RAM；guest 自己复位时也走 `virtio_reset_all()`。
     - 所以 blk 的 `reset` 回调要先等 worker 空闲、完成队列排空（丢弃，不再 relchain），再调 `virtio_reset_dev`。
     - 否则 worker 可能在内存释放之后还往 guest RAM 里写。
+    - 2026-12-26 补：~~先等 worker 空闲~~ 不再等：后端文件不返回时主循环会一直停住。复位与停队列换代后立即返回（最多等一次 memcpy），worker 只在代际相符时才碰 guest 内存，见[主循环不等慢后端](2026-12-26-dm-loop-stall.md)。
 - **计数**：`reads`、`writes`、`flushes` 和 `errors` 由 worker 修改，主线程在退出时读取（`virtio_block_counts`）。
     - 要么放在锁里，要么改成 worker 写、主线程只在排空之后读。实现者在 commit 里说明选了哪种。
 - **fd 源上限**：`dm.c` 的 `DM_FD_SOURCES` 是 14。实现者要数清楚 gate 里最多同时挂多少个源（`--vcon --vblk --vnet --vrnd`、USB 等），确认多一个 eventfd 不会越界。必要时加大，并在 commit 里说明。
