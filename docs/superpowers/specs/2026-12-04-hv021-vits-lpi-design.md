@@ -66,6 +66,8 @@ arch 钩子；HSM 一个 ioctl；DM 的 PCI 核心加 MSI-X，ivshmem 加 doorbe
 | GICR_PROPBASER | 每 VM 一份（CommonLPIAff=0），读回写入值 |
 | GICR_PENDBASER | 每 redistributor 存、读回；pending 状态在 hypervisor 里，不写 guest 的 pending 表 |
 
+> 2026-12-26 补：上表中 GITS_CBASER、GITS_BASER0/1、GICR_PROPBASER、GICR_PENDBASER 的属性字段（InnerCache、OuterCache、Shareability）不再原样读回，规整成 EL2 实际用的属性，见 [vITS 表属性](2026-12-26-arm-vits-table-attributes.md)。
+
 表项（都是 8 字节，小端）：
 - 设备表项（DeviceID 下标）：bit63 Valid，[51:8] ITT 地址，[4:0] EventID 位数 − 1。
 - collection 表项（ICID 下标）：bit63 Valid，[15:0] 目标 vCPU（PTA=0 时 RDbase 是处理器号，即 vCPU 下标）。

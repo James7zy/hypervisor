@@ -92,6 +92,8 @@
 > `pci_generate_msix`，PBA 补发），ivshmem 在 arm64 上成了 ivshmem-doorbell：BAR1 一个 MSI-X 向量，BAR0 `0x0C` 门铃写自己（peer 0）
 > 就发这个向量。DM 的设备树给 GIC 加 `its@8080000` 子节点，`pcie` 加 `msi-map = <0 &its 0 0x100>`（DeviceID = RID）。
 >
+> 2026-12-26 补：GITS_CBASER、GITS_BASER0/1、GICR_PROPBASER、GICR_PENDBASER 的属性字段不再原样读回，写入和复位时都规整成 EL2 读表实际用的属性：Shareability 为 Inner Shareable，OuterCache 为 0，InnerCache 的 Device/nC 读回 RaWaWb、可缓存的值原样保留。Linux 写的值读回不变。改写 InnerCache 偏离 IHI0069 原文，见 [spec](../../superpowers/specs/2026-12-26-arm-vits-table-attributes.md)。
+>
 > 2026-12-22 起 x86 的 `HC_VM_INJECT_MSI` 经 vLAPIC 送达（ABI 1.11 起不再回 `ENOSYS`），x86 DM 的 `pci_msix_supported()` 也返回 true：ivshmem 在两个架构上都是 ivshmem-doorbell，xhci 都用 MSI-X（[spec](../../superpowers/specs/2026-12-22-x86-dm-msix.md)）。
 >
 > ```mermaid
