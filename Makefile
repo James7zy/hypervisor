@@ -1048,6 +1048,31 @@ $(BUILD_DIR)/host/vm_vgic_race_test: $(HOST_VMVGIC_SRCS) tests/host/vgic_fuzz/ar
 	    -include tests/host/vgic_race_spinlock.h -DCONFIG_NR_CPUS=4 \
 	    -DCONFIG_NR_VMS=2 -ffunction-sections -fdata-sections -Wl,--gc-sections -o $@ $(HOST_VMVGIC_SRCS)
 
+# Stage-2 edits (stage2.c, s2_table.c, the SMMU's domains) against guest
+# walks, DMA and EL2 lookups, on a model of the TLBs fed by the product's own
+# asm (stage2_race_asm.h: assembler macros, so gnu11 and no reordering).
+HOST_S2RACE_SRCS := tests/host/stage2_race_test.c $(addprefix hypervisor/arch/arm64/mmu/, \
+    stage2.c stage2_build.c s2_table.c) $(addprefix hypervisor/arch/arm64/iommu/, \
+    smmuv3.c smmuv3_tbl.c) hypervisor/common/mm/iommu.c hypervisor/common/mm/pgpool.c \
+    hypervisor/common/hypercall/hypercall.c hypervisor/common/vm/vm.c \
+    hypervisor/common/vm/vm_lifecycle.c hypervisor/common/vm/vcpu_state.c \
+    hypervisor/common/io/io_req.c hypervisor/common/pci/pci_vdev.c \
+    hypervisor/common/irq/irq_owner.c hypervisor/common/irq/virq.c hypervisor/common/irq/ptdev.c
+$(BUILD_DIR)/host/stage2_race_test: $(HOST_S2RACE_SRCS) tests/host/stage2_race_asm.h \
+    hypervisor/arch/arm64/mmu/s2_table.h hypervisor/arch/arm64/mmu/stage2.h \
+    hypervisor/arch/arm64/iommu/smmuv3_tbl.h hypervisor/include/iommu.h hypervisor/include/vm.h \
+    hypervisor/include/spinlock.h hypervisor/include/pgpool.h tests/host/arch/percpu.h \
+    hypervisor/arch/arm64/include/arch/sysreg.h hypervisor/arch/arm64/include/arch/vm.h \
+    hypervisor/arch/arm64/board/qemu_virt/board.h
+	@mkdir -p $(dir $@)
+	$(HOST_CC) $(HOST_TSAN_CFLAGS) -std=gnu11 -fno-toplevel-reorder \
+	    -include tests/host/stage2_race_asm.h -Itests/host \
+	    -Ihypervisor/arch/arm64/board/qemu_virt -Ihypervisor/arch/arm64/include \
+	    -Ihypervisor/arch/arm64/mmu -Ihypervisor/arch/arm64/iommu \
+	    -DCONFIG_NR_CPUS=5 -DCONFIG_NR_VMS=4 -DCONFIG_PGTABLE_POOL_PAGES=24 \
+	    -DCONFIG_IOMMU_POOL_PAGES=6 -Wl,--wrap=pg_pool_alloc -Wl,--wrap=pg_pool_free \
+	    -ffunction-sections -fdata-sections -Wl,--gc-sections -o $@ $(HOST_S2RACE_SRCS)
+
 # the SP805 virtual watchdog over a faked timer queue and clock.
 $(BUILD_DIR)/host/vwdt_test: tests/host/vwdt_test.c hypervisor/dm/vwdt.c \
     hypervisor/include/vwdt.h hypervisor/include/vm.h tests/host/host_test.h
@@ -1856,16 +1881,18 @@ host-test: $(BUILD_DIR)/host/pause_confirmation_test $(BUILD_DIR)/host/hook_cont
 	@if { $(HOST_TSAN_PROBE); } >/dev/null 2>&1; then \
 	    $(MAKE) --no-print-directory $(BUILD_DIR)/host/vgic_race_test \
 	        $(BUILD_DIR)/host/irq_shut_race_test $(BUILD_DIR)/host/hcall_race_test \
-	        $(BUILD_DIR)/host/vm_vgic_race_test $(BUILD_DIR)/host/optee_med_race_test && \
+	        $(BUILD_DIR)/host/vm_vgic_race_test $(BUILD_DIR)/host/optee_med_race_test \
+	        $(BUILD_DIR)/host/stage2_race_test && \
 	    $(HOST_TSAN_RUN):suppressions=$(CURDIR)/tests/host/vgic_race.supp \
 	        $(BUILD_DIR)/host/vgic_race_test && \
 	    $(HOST_TSAN_RUN) $(BUILD_DIR)/host/irq_shut_race_test && \
 	    $(HOST_TSAN_RUN) $(BUILD_DIR)/host/hcall_race_test && \
 	    $(HOST_TSAN_RUN) $(BUILD_DIR)/host/vm_vgic_race_test && \
-	    $(HOST_TSAN_RUN) $(BUILD_DIR)/host/optee_med_race_test; \
+	    $(HOST_TSAN_RUN) $(BUILD_DIR)/host/optee_med_race_test && \
+	    $(HOST_TSAN_RUN) $(BUILD_DIR)/host/stage2_race_test; \
 	else \
 	    echo "$(if $(GITHUB_ACTIONS),::warning::)SKIP vgic_race_test irq_shut_race_test hcall_race_test" \
-	        "vm_vgic_race_test optee_med_race_test:" \
+	        "vm_vgic_race_test optee_med_race_test stage2_race_test:" \
 	        "no ThreadSanitizer here ($(HOST_CC) -fsanitize=thread or setarch -R failed)"; \
 	fi
 	$(BUILD_DIR)/host/instr_emul_test
