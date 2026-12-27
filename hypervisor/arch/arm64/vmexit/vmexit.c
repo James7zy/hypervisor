@@ -155,9 +155,10 @@ static bool wfi_own_wake(const struct vcpu *v)
            !__atomic_load_n(&v->arch.timer_ppi_masked, __ATOMIC_RELAXED);
 }
 
-/* EC=0x01, trapped wfi (HCR_EL2.TWI, set only while others are queued:
- * guest/vm.c). TWE is clear: a wfe never traps here; the WFE leg below
- * only steps over one should it ever arrive. Unlike HVC/SMC, a trapped
+/* EC=0x01, trapped wfi (HCR_EL2.TWI, set only while others are queued
+ * or the loop has its own work here: guest/vm.c). TWE is clear: a wfe
+ * never traps here; the WFE leg below only steps over one should it ever
+ * arrive. Unlike HVC/SMC, a trapped
  * instruction exception reports ELR AT the instruction, so advancing past
  * it is required -- without it the guest re-executes the same wfi
  * forever. */

@@ -33,10 +33,13 @@
  * on the hardware, woken by the same interrupts (ACRN's idle passthrough,
  * KVM's single_task_running). With others queued it traps, and
  * handle_wfx blocks or yields the vCPU; the kick that queues one re-arms
- * the trap (irq_handler.c). */
+ * the trap (irq_handler.c). So it does while the scheduler loop has work
+ * of its own here (sched_idle_may_sleep): an idle guest's wfi then hands
+ * the pCPU back, and a reboot's RAM scrub runs between its wakes instead
+ * of 2 ms per quantum. */
 void vcpu_arch_run(struct vcpu *v)
 {
-    if (sched_queue_empty(current_vcpu_id()))
+    if (sched_idle_may_sleep(current_vcpu_id()))
         v->arch.hcr_el2 &= ~HCR_EL2_TWI;
     else
         v->arch.hcr_el2 |= HCR_EL2_TWI;
