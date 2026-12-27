@@ -58,3 +58,5 @@ amdvi_setevent_bits(evt, addr, 64, 64);
 2. 修事件里的请求者 ID：`amdvi_page_fault` 要带上总线号，就像 `:1961` 的翻译路径那样。
 3. 两处修复进 CI 补丁和 D 的构建，然后在 11.1.4 上重跑 `make test-x86-dm`（svm），确认 `dev 0x0 (unassigned)` 消失，并且记录里的地址是 0x41000000。
 4. virqrace 补丁在 11.1.4 上不需要：`svm_helper.c` 已经改用原子的 `cpu_set_interrupt` / `cpu_reset_interrupt`。
+
+> 2026-12-27 补：第 1、2 步已做，进的是 D 的构建（`remote-gate/amdvi-fault-bus.patch`），CI 补丁没改（CI 不跑 `test-x86-dm`）。D 从这天起用 11.1.4，见[门禁换成 11.1.4](2026-12-27-qemu-11-gate-switch.md)。

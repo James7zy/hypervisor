@@ -181,11 +181,12 @@ D 上长跑各组对应的树，是按日志名和时间推断的。
 ## 已知缺口
 
 1. **HW 链接的线**：测试不绑直通，HW 副本的 deactivate 和换入时才 deactivate 的路径没有并发覆盖。电平线同样没有（`virq_eoi` 是断言不到达的桩）。
-   2026-12-26 补：`vm_vgic_race_test` 在运行中的 guest 上绑定、释放一条直通边沿 SPI，检查 HW 链接的 LR 只链本 VM 持有的线，见[第二步](2026-12-26-host-race-hypercalls.md)。换入时才 deactivate 的路径和电平线仍没有覆盖。
+   2026-12-26 补：`vm_vgic_race_test` 在运行中的 guest 上绑定、释放一条直通边沿 SPI，检查 HW 链接的 LR 只链本 VM 持有的线，见[第二步](2026-12-26-host-race-hypercalls.md)。换入时才 deactivate 的路径和电平线仍没有覆盖。（2026-12-27 补：电平直通线已在 `vgic_race_test` 里，见[vITS 多线程测试](2026-12-27-vits-race-test.md)。）
 2. **LPI / vITS**：`vits_present` 返回 false，LPI 不在测试里。
+   2026-12-27 补：已接上真实的 vITS 和两条 HW 链接的直通线（边沿、电平），修了 3 处，见[vITS 多线程测试](2026-12-27-vits-race-test.md)。
 3. **PMU**：`vm_arch_pmu` 返回 false，PPI 23 的转交路径不在测试里。
 4. **`gic_spi_disable` 等 RWP**：物理 GIC 是假的；这个循环没有上限，真 GIC 不清 RWP 时 EL2 会一直转，测试看不到。
 5. **生命周期这边**：hypercall 注入（IRQLINE / INJECT_MSI 在 `hypercall.c` 里是 static）、MSI 直通、Stage-2 map/unmap、VM 复位与 vGIC 并发、vtimer 的并发路径都没接进来。
-   2026-12-26 补：hypercall（含 IRQLINE / INJECT_MSI、MEM_REGION、直通分配）、VM 复位与销毁和 vGIC 并发已由[第二步](2026-12-26-host-race-hypercalls.md)覆盖，修了 4 处锁外读。仍没有：真正的 `stage2.c`、vtimer、vITS / LPI、静态 VM 的重启。
+   2026-12-26 补：hypercall（含 IRQLINE / INJECT_MSI、MEM_REGION、直通分配）、VM 复位与销毁和 vGIC 并发已由[第二步](2026-12-26-host-race-hypercalls.md)覆盖，修了 4 处锁外读。仍没有：真正的 `stage2.c`、vtimer、~~vITS / LPI~~、静态 VM 的重启。（2026-12-27 补：vITS / LPI 已接上，见[vITS 多线程测试](2026-12-27-vits-race-test.md)。）
 6. **弱内存序与汇编**：见上一节。
 7. **x86**：vLAPIC / vIOAPIC 没有对应的并发测试；`irq_shut_race_test` 测的是通用代码。

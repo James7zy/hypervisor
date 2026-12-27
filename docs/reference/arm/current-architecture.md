@@ -35,7 +35,7 @@
 > **MSI 直通/ARM-b 修订（2026-12-06）**：目标 pCPU 是 guest 的 vITS 把 (BDF, guest 的 EventID) 翻译到的 vCPU 所在 pCPU
 > （`vits_msi_vcpu`，翻译不出取 vCPU0），LPI 在那里到达，`vits_inject_msi` 本地注入、不 kick。vITS 补上 `MOVI`（待投递位随之挪）；
 > `MOVI` / `MAPC` / `MAPTI` 之后 `vits_mmio` 在 vITS 锁外调 `ptdev_msi_retarget`，对本 VM 每个 MSI 槽用原消息重调 `vm_arch_msi_bind`，
-> `gic_its_map` 对在用的槽发 `MOVI` + `SYNC`（旧 RDbase）。锁序 `ptdev_lock → vITS 锁 → 物理 ITS 锁`。见
+> `gic_its_map` 对在用的槽发 `MOVI` + `SYNC`（旧 RDbase）。锁序 `ptdev_lock → vITS 锁 → 物理 ITS 锁`（2026-12-27 补：MSI 现在在 vITS 锁内置待决，和 INT 一样；flush、kick、唤醒在放锁之后，见[vITS 多线程测试](../../superpowers/specs/2026-12-27-vits-race-test.md)）。见
 > [spec](../../superpowers/specs/2026-12-06-hv061-arm-b-lpi-target.md)。
 >
 > **MSI 直通/通用 修订（2026-12-05，[ADR-0044](../../adr/0044-msi-passthrough.md)）**：`pci_scan` 记下 MSI / MSI-X capability；
@@ -90,7 +90,7 @@
 > `CTLR.EnableLPIs`；LPI 配置（使能位和优先级）在 INV / INVALL / EnableLPIs 时从 guest 的属性表读进缓存，待投递位图 `its.lpi_pend` 与 SPI
 > 共用 `vgic_flush` 的取位路径（优先级取属性表配置字节的 [7:2]）。VM 复位时 `vgic_vm_reset` 把分发器、各重分发器里 guest 可写的寄存器和 vITS 都恢复到复位值（直通绑定和重采样位保留）。
 > MSI 由 DM 发起：`HC_VM_INJECT_MSI(vmid, addr, data, devid)`（`0x0403`，ABI 1.10）/ HSM ioctl 31 `INJECT_MSI` /
-> `vm_inject_msi`；翻译不出的回 `ENODEV`（丢弃并计数），x86 回 `ENOSYS`。2026-12-26 补：`HC_VM_INJECT_MSI`、`HC_VM_IRQLINE`、直通的 INTx / MSI 与限流的延迟投递都在目标 VM 的 `irq_lock` 下检查 `irq_shut` 再投递；reset / destroy 拆除前置 `irq_shut`，这期间 DM 的调用回 `ENODEV`、直通与限流的中断丢弃（电平源保持 asserted）；reset 在 `ptdev_reset_vm` 之前重开；~~vUART 的脉冲不经这道门~~（2026-12-26 补：`vuart_rx` 与 `vwdt_fire` 的脉冲也经这道门，见 [spec](../../superpowers/specs/2026-12-26-irq-state-gaps.md)；同日补：`vwdt_fire` 的复位请求也在同一段 `irq_lock` 里，`irq_lock` → 看门狗锁，见 [spec](../../superpowers/specs/2026-12-26-guest-stop-race.md)）；锁序 `lc_lock` → `irq_lock` → virq / vITS / vGIC / Stage-2 / 定时器 / 调度队列（[spec](../../superpowers/specs/2026-12-26-hypercall-fuzz.md)）。DM 的 PCI 核心有了 MSI-X（`pci_emul_add_msixcap`、
+> `vm_inject_msi`；翻译不出的回 `ENODEV`（丢弃并计数），x86 回 `ENOSYS`。2026-12-26 补：`HC_VM_INJECT_MSI`、`HC_VM_IRQLINE`、直通的 INTx / MSI 与限流的延迟投递都在目标 VM 的 `irq_lock` 下检查 `irq_shut` 再投递；reset / destroy 拆除前置 `irq_shut`，这期间 DM 的调用回 `ENODEV`、直通与限流的中断丢弃（电平源保持 asserted）；reset 在 `ptdev_reset_vm` 之前重开；（2026-12-27 补：destroy 不再在结束时重开，`irq_shut` 留到下一次 create 把 VM 建好之后，见[vITS 多线程测试](../../superpowers/specs/2026-12-27-vits-race-test.md)）~~vUART 的脉冲不经这道门~~（2026-12-26 补：`vuart_rx` 与 `vwdt_fire` 的脉冲也经这道门，见 [spec](../../superpowers/specs/2026-12-26-irq-state-gaps.md)；同日补：`vwdt_fire` 的复位请求也在同一段 `irq_lock` 里，`irq_lock` → 看门狗锁，见 [spec](../../superpowers/specs/2026-12-26-guest-stop-race.md)）；锁序 `lc_lock` → `irq_lock` → virq / vITS / vGIC / Stage-2 / 定时器 / 调度队列（[spec](../../superpowers/specs/2026-12-26-hypercall-fuzz.md)）。DM 的 PCI 核心有了 MSI-X（`pci_emul_add_msixcap`、
 > `pci_generate_msix`，PBA 补发），ivshmem 在 arm64 上成了 ivshmem-doorbell：BAR1 一个 MSI-X 向量，BAR0 `0x0C` 门铃写自己（peer 0）
 > 就发这个向量。DM 的设备树给 GIC 加 `its@8080000` 子节点，`pcie` 加 `msi-map = <0 &its 0 0x100>`（DeviceID = RID）。
 >
@@ -779,6 +779,7 @@ VM 取得焦点时（`vm_console`、退出 shell）先把它攒着的半行原�
 - `PSCI_CPU_OFF` 先由 `vgic_cpu_off` 转交 LR1..LR3 里的 SPI：pending 的重新投给路由目标，Active 的 deactivate（直通的在分发器上，电平线走 resample）。下次 CPU_ON 时 `vgic_init` 会清空 LR，所以必须在这之前转交；仍路由给自己的 SPI 只放回自己的 pending 集合。SPI/LPI pending 集合跨 CPU_OFF/CPU_ON 保留（只在 `vcpu_arch_destroy` 和 vGIC 复位 `vgic_vm_reset` 时清），vCPU 处于 OFF/ON_PENDING 时 `vgic_flush` 不动它们。之后只停当前 vCPU（`VCPU_OFF`），pCPU 回到 `sched_loop` 继续跑别的 vCPU；兄弟 vCPU 的
   2026-12-26 补：从 `vgic_cpu_off` 到下一次 load，`lr_off` 让 flush 不往 LR 里放东西（原来再注入的电平线和停回的 SPI 会被放进马上清空的 LR）；已 EOI、维护中断未取的槽留给 resample。远端 ICPENDR 先记清除再清集合，记着的清除在副本离开 LR 时随它带走（在放回集合的同一段锁里），新 pend 之前先撤回；对 OFF / ON_PENDING 的 vCPU，kick 不再改写它留下的旧列表。见 [vGIC 随机测试](../../superpowers/specs/2026-12-26-vgic-fuzz.md)。
   2026-12-26 补：一个 vCPU 的列表（live 或保存的）只由它自己的 pCPU 写：对别的 vCPU（换出的也是）的 ICPENDR / ICACTIVER 只记 `lr_clr`，在 kick 或下一次 `vgic_restore` 执行。`vgic_cpu_off` 转交给另一个 vCPU 的副本，在目标的 `spi_lock` 下取记录并 pend。load 时清 SGI 队列拿 `sgi_lock`。见 [host 真并发测试](../../superpowers/specs/2026-12-26-host-race-test.md)。
+  2026-12-27 补：~~仍路由给自己的 SPI 只放回自己的 pending 集合~~ `vgic_cpu_off` 置 `lr_off` 之后，也在一段 `spi_lock` 里扫自己的待决集合（有 vITS 时含 LPI），已路由（SPI）或映射（LPI）到别的 vCPU 的交给 `off_move`：SPI 在目标的 `spi_lock` 下 pend，LPI 经 `vits_lpi_off` 在 vITS 锁下移动（锁序 vITS 锁 → `spi_lock`）。仍指向自己或没有目标的照旧留下。置待决之后看到 `lr_off` 的 raise 自己转交；转交到也在下线的 vCPU 时沿路由继续，至多 `VCPUS_PER_VM` 跳。见[vITS 多线程测试](../../superpowers/specs/2026-12-27-vits-race-test.md)。
   `CPU_ON` 可以再把它拉起。
 - `SYSTEM_OFF` / `SYSTEM_RESET` 停整个 VM：`vm_guest_stop` 把各 vCPU 置 OFF、踢同 VM 的其它 pCPU，并经
   lifeline 通知 Service VM（ADR-0040）。DM 拉起的 VM 由 DM 复位或销毁；配置了启动窗口的静态 VM1 由

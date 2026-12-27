@@ -35,6 +35,7 @@ KVM 也处理这种情况：vCPU 退出时，仍 pending 的中断按新目标�
   （MSI 和 INT 也要求它开着），返回 false，不改 `*vcpu`。
 - `vgic_cpu_off` 对 LPI 先查这个目标：是别的 vCPU 就 `vgic_inject_spi` 过去（与 SPI 改投同一条路，目标 OFF 时只留
   pending 位）；是自己或没有记录，照旧留下。`vgic_cpu_off` 调用时不持锁，vITS 锁在这里不形成新的锁序。
+  2026-12-27 补：~~是别的 vCPU 就 `vgic_inject_spi` 过去~~ 列在 LR 里的 LPI 先放回自己的待决集合，再和集合里原有的一起经 `vits_lpi_off` 在 vITS 锁下移到目标（MSI 置待决也在这把锁里），所以查目标和置待决之间插不进 DISCARD、CLEAR 或 MOVI。锁序是 vITS 锁 → `spi_lock`，一次一个。见[vITS 多线程测试](2026-12-27-vits-race-test.md)。
 
 设计模式：不引入新结构。目标表与 `lpi_pend` 同构，`vgic_cpu_off` 里 LPI 与 SPI 改投用同一个分支。
 
