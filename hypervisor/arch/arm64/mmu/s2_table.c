@@ -71,6 +71,16 @@ u32 s2_attr_from_prot(u32 prot)
  * truncated into a mapping to some other page. */
 #define S2_PA_LIMIT (1ULL << 48)
 
+/* Write one entry of a table a walker may be reading: a device runs while
+ * its domain changes. Release, so the page an entry links is seen written
+ * first. A Store-Release orders for the observers in its address's
+ * shareability domain: the CPUs here, and the SMMU too for its tables,
+ * Non-cacheable and Outer Shareable at EL2 (el2_mmu.c). */
+static void s2_set(u64 *e, u64 d)
+{
+    __atomic_store_n(e, d, __ATOMIC_RELEASE);
+}
+
 static u64 s2_encode(u64 pa, u32 attr)
 {
     u32 sel = attr & S2_ATTR_MASK;
@@ -107,7 +117,7 @@ static u64 *s2_child(u64 *entry, struct pg_pool *p, int *rc)
         *rc = S2_ENOMEM;
         return NULL;
     }
-    *entry = (u64)(uintptr_t)t | D_TABLE;
+    s2_set(entry, (u64)(uintptr_t)t | D_TABLE);
     *rc = 0;
     return t;
 }
@@ -141,7 +151,7 @@ static int s2_map_leaf(u64 *root, struct pg_pool *p, u64 ipa, u64 pa, u64 len,
         return S2_EINVAL;                    /* already mapped */
 
     bool block = (len == S2_L1_BLOCK) || (len == S2_L2_BLOCK);
-    *slot = s2_encode(pa, attr) | (block ? D_BLOCK : D_TABLE);
+    s2_set(slot, s2_encode(pa, attr) | (block ? D_BLOCK : D_TABLE));
     *flush = true;
     return 0;
 }
@@ -252,7 +262,7 @@ static void s2_reclaim(u64 *parent, u32 idx, struct pg_pool *p)
     if (!s2_table_empty(t))
         return;
     pg_pool_free(p, t);
-    parent[idx] = 0;
+    s2_set(&parent[idx], 0);
 }
 
 /* Reclaim empty table pages on the walk to `ipa`: the L3 under its L2 slot,
@@ -298,9 +308,11 @@ static int s2_split_entry(u64 *entry, u64 size, struct pg_pool *p, bool *flush)
     for (u32 i = 0; i < TABLE_ENTRIES; i++)
         t[i] = attrs | ((*entry & D_OA_MASK) + i * step) | type;
     /* Same translation, different shape: the caller's VMID-wide TLBI before
-     * the VM runs again keeps the old block out of the TLB (spec: TLBI
-     * protocol; the VM is not running while its tables change). */
-    *entry = (u64)(uintptr_t)t | D_TABLE;
+     * the VM runs again keeps the old block out of the TLB. No
+     * break-before-make: a device of the VM may be running, and would fault
+     * on the invalid entry. The output addresses stay the same, so isolation
+     * holds; the device's own accesses to the block may abort or misbehave. */
+    s2_set(entry, (u64)(uintptr_t)t | D_TABLE);
     *flush = true;
     return 0;
 }
@@ -365,7 +377,7 @@ int s2_unmap(u64 *root, struct pg_pool *p, u64 ipa, u64 len, bool *flush)
         if (slot == NULL)
             return S2_EINVAL;                /* not mapped as asked */
 
-        *slot = 0;
+        s2_set(slot, 0);
         *flush = true;
 
         /* Walk back up: an empty L3 frees its L2 slot, an empty L2 its L1. */
@@ -409,7 +421,7 @@ int s2_protect(u64 *root, struct pg_pool *p, u64 ipa, u64 len, u32 attr,
          * the descriptor is rewritten. */
         want = (*slot & ~D_ATTR_MASK) | s2_encode(0, attr);
         if (want != *slot) {
-            *slot = want;
+            s2_set(slot, want);
             *flush = true;
         }
         ipa += granule;
@@ -555,6 +567,6 @@ void s2_teardown(u64 *root, struct pg_pool *p)
                     pg_pool_free(p, (u64 *)(uintptr_t)(l2[j] & D_OA_MASK));
             pg_pool_free(p, l2);
         }
-        root[i] = 0;
+        s2_set(&root[i], 0);
     }
 }
