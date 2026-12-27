@@ -36,6 +36,8 @@
 > **2026-12-26（再续）:** `make test-linux` 末尾多一轮 30 s、seed 1 的 HSM ioctl 随机测试（`/hsm_fuzz`，在最后一个 `hsm_test` 检查之后）。长版 `make test-hsm-fuzz` 不进 `make test`：用与 `test-linux` 相同的门禁，参数 `HSM_FUZZ_SEED`（默认 1）、`HSM_FUZZ_SECONDS`（默认 60）；换 debug 内核时给 `LINUX_IMAGE`、`LINUX_INITRD`。它不校验固定镜像（复用新的 `linux-gate-build`）（[spec](../superpowers/specs/2026-12-26-hsm-ioctl-fuzz.md)）。
 >
 > **2026-12-26（又续）:** `make host-test` 多两个多线程测试 `vgic_race_test`、`irq_shut_race_test`：每个 pCPU 一个线程，在 ThreadSanitizer 下构建（去掉 `HOST_SAN`，TSan 与 ASan 不能同时开），用 `setarch -R` 关掉 ASLR 运行。编译器没有 TSan 运行库或 `setarch -R` 被拒时，打印一行 SKIP（GitHub 上是 warning），不算失败也不算通过。短版是 4 轮 × 20000 步和 5000 次拆除；长版用 `VGICRACE_OPS`、`VGICRACE_ROUNDS`、`VGICRACE_SEED` 与 `IRQSHUT_OPS`、`IRQSHUT_SEED` 在 D 上手动跑（[spec](../superpowers/specs/2026-12-26-host-race-test.md)）。
+>
+> **2026-12-26（第四次补）:** TSan 下的多线程测试增至 4 个：加入 `hcall_race_test`（3 个 Service VM 线程同时发 hypercall，参数 `HCRACE_OPS`、`HCRACE_ROUNDS`、`HCRACE_SEED`）和 `vm_vgic_race_test`（复位、销毁与真实 vGIC 并发，参数 `VMVGIC_OPS`、`VMVGIC_SEED`），SKIP 规则相同（[spec](../superpowers/specs/2026-12-26-host-race-hypercalls.md)）。
 
 A bare-metal EL2 hypervisor is awkward to unit-test: most of its behaviour is
 only observable on real (or emulated) ARM hardware after a context switch into a
