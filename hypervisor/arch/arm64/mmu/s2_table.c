@@ -191,6 +191,8 @@ int s2_map(u64 *root, struct pg_pool *p, u64 ipa, u64 pa, u64 len, u32 attr,
             if (ipa != start)
                 (void)s2_unmap(root, p, start, ipa - start, flush);
             s2_reclaim_path(root, p, ipa);
+            /* A walk may have cached the link to a page just freed. */
+            *flush = true;
             return rc;
         }
         ipa += granule;

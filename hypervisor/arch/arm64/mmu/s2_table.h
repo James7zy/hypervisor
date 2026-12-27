@@ -66,7 +66,8 @@ u32 s2_attr_from_prot(u32 prot);
  * is used (1 GB, then 2 MB, then 4 KB pages). Ranges must be unmapped: an
  * existing entry in the way is S2_EINVAL (map never splits a block). All or
  * nothing: on any failure this call's mappings and the table
- * pages it allocated are undone. *flush is set when a descriptor changed.
+ * pages it allocated are undone. *flush is set when a descriptor changed,
+ * also by a failed map that linked and freed a table page.
  *
  * TLBI protocol (ADR-0025): structural edits -- map, unmap,
  * protect, block splits -- happen only while no vCPU of the VM runs (before
