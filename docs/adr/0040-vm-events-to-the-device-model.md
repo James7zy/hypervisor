@@ -34,7 +34,8 @@ sequenceDiagram
 
 1. **HSM**：`HV_HSM_IOCTL_SETUP_VM_EVENT_FD`（`'H'` 23，`{vmid, fd}`）。`vmid` 先做边界检查（信任边界）；没有 upcall 线时
    `ENODEV`（不轮询）。每个 vmid 至多一个登记（再登记 `EBUSY`；`fd = -1` 注销，只有登记的那个 fd 能注销）；登记时记下
-   当前序号作为基线。登记属于调用的 fd：该 fd 关闭（DM 退出、崩溃）时注销并释放 eventfd。upcall ISR 只在有登记时
+   当前序号作为基线。登记属于调用的 fd：该 fd 关闭（DM 退出、崩溃）时注销并释放 eventfd。
+   2026-12-26 补：登记还会随这个 VM 的 VM_DESTROY 成功而结束，不管是谁销毁的；结束时通知持有者一次（RESET 不结束它）。持有者用 `fd = -1` 判断：回 0 是自己的 VM，回 EINVAL / EPERM 是已被销毁。DM 登记被拒时不再照常启动。不加 ABI，见 [VM 被别的进程销毁之后](../superpowers/specs/2026-12-26-vm-event-after-destroy.md)。upcall ISR 只在有登记时
    `schedule_work`（ISR 里不做 hypercall）；work 对每个登记查一次 `VM_QUERY`，序号与上次不同就 `eventfd_signal(ctx)`
    （6.12 的单参数形式）。卸载时 `free_irq` 之后再 `cancel_work_sync`，然后释放全部登记。work 不拿 `consumer.lock` /
    `mem_lock`，只拿新的 `event_lock`。

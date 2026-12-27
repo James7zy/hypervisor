@@ -48,7 +48,7 @@ ACRN 既没有接管，也没有回收。我们在这之前就已经能手动回
      在任何生命周期状态下都回 EINVAL，两种回答都不改任何配置。回 EPERM 就拒绝（`not a post-launched VM`），回别的也按错误拒绝。
    - 空槽（lc 为 EMPTY）拒绝（`empty, nothing to reclaim`）。
 2. **DM 还活着就拒绝**：先给这个 VM 登记一次生命周期事件（`SETUP_VM_EVENT_FD`）。活着的 DM 在启动 VM 之前就登记了，
-   直到它的 HSM fd 关闭才释放，被杀也一样。所以：
+   直到它的 HSM fd 关闭才释放，被杀也一样。（2026-12-26 补：别的进程销毁这个 VM 时登记也会结束，所以旧 DM 活着却与这个 VM 无关时，不再挡住新 VM 的 `--reclaim`；见 [VM 被别的进程销毁之后](../superpowers/specs/2026-12-26-vm-event-after-destroy.md)。）所以：
    - EBUSY：DM 还活着，拒绝（`its device model is still running`）；
    - 其他任何错误（包括没有 upcall 线的 ENODEV）也拒绝；
    - 登记成功：DM 已经不在。这份登记一直占着，直到销毁之前才放开，下一次启动就能拿到电源事件。

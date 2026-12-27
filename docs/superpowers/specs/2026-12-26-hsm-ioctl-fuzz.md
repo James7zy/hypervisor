@@ -194,4 +194,4 @@ GREEN 的预跑：`make test-linux` 通过（`final2-test-linux.log`，这一轮
 8. `STOP` 不带 vmid：没附着过的 fd 停的是编号最小的内核模式消费者（代码里的 `shortcut:`）。
 9. **对 Service VM 的 root 仍开着的测试入口**：内核模式的 `IO_REQ_START`，以及 MEM_REGION 的单页映射（模块的 scratch 页，能映射进任一 VM，包括静态 VM）。它们不属于 ABI 契约（ADR-0035），但 Service VM 里的 root 能用；这一片没有关。
 10. **`IO_PROBE` 在静态 VM 里仍可用**：地址上没有设备时，该 VM 的内核会报 Oops。只伤那个 VM 自己，而且要 root 才能调用。
-11. **运行中的 VM2 被别的进程销毁后，新 DM 收不到关机事件**：旧 DM 还占着该 vmid 的电源事件注册，新 DM 注册得到 EBUSY，关机后不退出，内存页也不释放。QEMU 上能复现，旧 `hsm.ko` 也一样，不是本片引入。
+11. ~~**运行中的 VM2 被别的进程销毁后，新 DM 收不到关机事件**~~（2026-12-26 补：已修，DESTROY 结束该 vmid 的注册并通知旧 DM，见 [VM 被别的进程销毁之后](2026-12-26-vm-event-after-destroy.md)）：旧 DM 还占着该 vmid 的电源事件注册，新 DM 注册得到 EBUSY，关机后不退出，内存页也不释放。QEMU 上能复现，旧 `hsm.ko` 也一样，不是本片引入。

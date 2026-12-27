@@ -56,6 +56,7 @@ SMCCC_VERSION，见 [ADR-0022 的 H-244 修订](0022-hypercall-abi-vendor-range-
    所以旧 HSM 跑在新 hypervisor 上时 DM 不会去调 HSM 没有的 ioctl；hypervisor 对不认识的调用号返回 ENOSYS。
 2. **major 变更**：改号、改参数含义、删除调用、改 io_req 布局、改已有结构体，都是 major 变更，
    必须写新 ADR。HSM 按 major 拒绝加载，不做跨 major 兼容。
+   > 2026-12-26 补：`SETUP_VM_EVENT_FD` 的登记现在也随 VM 的 DESTROY 结束，并通知持有者一次（`hsm_uapi.h`）。没有新调用号、新返回位或新错误码，`fd = -1` 的 EINVAL / EPERM 本来就有，所以不加 minor。旧 HSM 从不结束登记，新 DM 在它上面读到 0，把 VM 当成自己的，和以前一样（[VM 被别的进程销毁之后](../superpowers/specs/2026-12-26-vm-event-after-destroy.md)）。
 3. **公共契约不出现架构术语**：hypercall 头、HSM uapi 头与本 ADR 不用任何中断控制器或调用约定特有的
    词（清单即 `check-arch-boundary.sh` 的 gic-terms 规则）。通用代码由该脚本守住；uapi 头的注释靠评审守住。
 

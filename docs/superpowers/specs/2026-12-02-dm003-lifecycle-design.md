@@ -15,6 +15,8 @@
 | `devicemodel/core/main.c` | 静态 VM 路径的 `dm_run` 传 `evfd = -1` |
 | `tests/run_linux_xvm_test.py` | VM2 步骤：shell 里 `reboot -f` → 等第二次 `vm2 interactive shell` → 再检查 `/proc/cmdline` 与 hvc0 回显（设备在复位后仍能用）；然后 `poweroff -f` → VM0 里 `wait` DM 返回 0；DM 的输出依次为 created、started、reset by the guest、started、powered off、destroyed、hvc0 计数、stopped（handled = hsm） |
 
+> 2026-12-26 补：注册现在还会随 VM 的 DESTROY 结束（不管谁销毁的），结束时通知持有者一次；DM 被唤醒后先注销再重新注册，以此判断 VM 是否已被别人销毁；注册被拒时 DM 不再启动。见 [VM 被别的进程销毁之后](2026-12-26-vm-event-after-destroy.md)。
+
 不加 `hsm_test` 子命令：gate 的 DM 路径端到端覆盖 ioctl 与 `.poll`；重复登记 `EBUSY`、非登记者注销、`release` 注销只经审查
 （内核模块没有 host 测试）。
 
