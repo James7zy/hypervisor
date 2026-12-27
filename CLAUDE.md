@@ -118,8 +118,12 @@ clearly defined units; high cohesion, low coupling. Each milestone gets a spec i
 - **纯逻辑改动**：`make host-test`（host gcc 直接编译同一份源文件，秒级；tests/host/，
   ADR-0009 2026-10-30 修订）。不并入 `make test`，gate 语义不变。
 
-切片开工、独立验收与 Jira issue 交接按[loop设计](docs/loop/README.md)执行。
-RED、实现、关卡②验收与审查**必须**按其「subagent 分派（试行）」一节派 subagent；主会话只做架构师与调度，不自行实现或自验（豁免见该节）。
+开工先读 [Loop 共同治理](docs/loop/README.md)，再按任务读取对应协议：
+[Delivery](docs/loop/delivery.md) 交付功能、[Quality](docs/loop/quality.md) 处理缺陷与验证缺口、[Evolution](docs/loop/evolution.md) 改进研发系统。
+
+三个 Loop 各有独立团队和上下文，由各自的架构师 subagent 裁定本环事项；无冲突的任务可并行。
+主会话（总架构师）负责调度与代派、裁决跨环冲突、串行合入 develop 和汇总同步 Jira。
+产品切片的 RED、实现、关卡②验收与审查**必须**按共同治理派发 subagent（豁免见共同治理）；主会话和本环架构师均不得替代独立验收。
 
 ## 提交信息（commit）
 1、commit 只允许出现英文。
@@ -156,4 +160,4 @@ vGIC, PSCI, virtio…). Specs: [ARM ARM](https://developer.arm.com/documentation
 
 ## Code Review
 
-切片关卡②按 [REVIEW.md](REVIEW.md) 执行风险分级与独立审查；保留 LOOP 三专家、双关卡、2-strike 护栏及 develop 集成规则。GitHub CI 仅为辅助证据，不替代独立验收。
+产品切片关卡②按 [REVIEW.md](REVIEW.md) 执行风险分级，独立只读审查与测试验收并行，由本环架构师裁定。双关卡、打回护栏及 develop 集成规则见 [Loop 共同治理](docs/loop/README.md)。GitHub CI 仅为辅助证据，不替代独立验收。
