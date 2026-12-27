@@ -14,6 +14,7 @@
 #include <virq.h>         /* virq_eoi */
 #include <gic_v3.h>
 #include <arch/sysreg.h>
+#include <arch/barrier.h>
 #include <board.h>
 
 /* Pre-entry only: IMSC starts zero and only the target guest can enable it
@@ -374,7 +375,10 @@ void vgic_flush(struct vcpu *v)
     u32 want[VGIC_FLUSH_WANT], n = 0;
     u8 prio[VGIC_FLUSH_WANT];
     bool more = false;
-    u32 cl[VGIC_FLUSH_WANT + 6U], ncl = 0;   /* unplaced, evicted (3), retracted (3) */
+    /* Dropped by a clear: retracted, and unplaced or evicted (3). Apart: a
+     * raise after the first drop is a new one, not covered by it. */
+    u32 cr[3], ncr = 0;
+    u32 cl[VGIC_FLUSH_WANT + 3U], ncl = 0;
 
     if (v == NULL || v != current_vcpu())
         return;                       /* live LRs live on their own pCPU */
@@ -393,6 +397,37 @@ void vgic_flush(struct vcpu *v)
         return;
     }
     pt_check(v);
+
+    u64 lr[3] = { SYSREG_READ(ICH_LR1_EL2), SYSREG_READ(ICH_LR2_EL2),
+                  SYSREG_READ(ICH_LR3_EL2) };
+    /* a pending copy the guest made undeliverable (disabled, Group 0,
+     * distributor off) leaves its slot and waits pending, as a GIC
+     * retracts it. Back in its set before the enables are read again below:
+     * a racing enable (store, dmb ish, look at the sets) finds it there and
+     * kicks, or this flush sees the enable and lists it again.
+     * shortcut: software slots only; a HW-linked one stays
+     * (its physical INTID is active), until a passthrough guest masks a
+     * pending line it must not take. */
+    bool back = false;
+    for (u32 i = 0; i < 3U; i++) {
+        const u32 id = (u32)(lr[i] & ICH_LR_VINTID_MASK);
+
+        if ((lr[i] & (ICH_LR_STATE_PENDING | ICH_LR_STATE_ACTIVE | ICH_LR_HW)) !=
+                ICH_LR_STATE_PENDING || id >= 1020U || spi_enabled(v, id))
+            continue;
+        lr[i] = 0ULL;
+        back = true;
+        if (id < 32U) {
+            vgic_sgi_return(v, 1U << id);
+        } else {
+            spin_lock(&v->arch.spi_lock);
+            if (!lr_clr_drop(v, id, cr, &ncr))   /* cleared, as the kick would have */
+                pend_set(v, id, true);
+            spin_unlock(&v->arch.spi_lock);
+        }
+    }
+    if (back)
+        dmb_ish();
 
     /* SGIs and hand-pended PPIs: only guest-enabled ones are taken and
      * presented. */
@@ -426,8 +461,6 @@ void vgic_flush(struct vcpu *v)
     }
     spin_unlock(&v->arch.spi_lock);
 
-    u64 lr[3] = { SYSREG_READ(ICH_LR1_EL2), SYSREG_READ(ICH_LR2_EL2),
-                  SYSREG_READ(ICH_LR3_EL2) };
     /* completed level lines, taken before placement reuses
      * their slots; reported to the virq core at the end, outside locks. */
     u64 *rs = v->owner->arch.vgicd.resample;
@@ -442,31 +475,6 @@ void vgic_flush(struct vcpu *v)
     if (lr0n != lr0) {
         __atomic_store_n(&v->arch.ich_lr[0], lr0n, __ATOMIC_RELAXED);
         SYSREG_WRITE(ICH_LR0_EL2, lr0n);
-    }
-    /* a pending copy the guest made undeliverable (disabled, Group 0,
-     * distributor off) leaves its slot and waits pending, as a GIC
-     * retracts it. shortcut: software slots only; a HW-linked one stays
-     * (its physical INTID is active), until a passthrough guest masks a
-     * pending line it must not take. */
-    for (u32 i = 0; i < 3U; i++) {
-        const u32 id = (u32)(lr[i] & ICH_LR_VINTID_MASK);
-
-        bool taken = false;   /* deliverable at take(): a racing disable's flush retracts it */
-
-        for (u32 j = 0; j < n; j++)
-            taken = taken || (want[j] & 0xFFFFU) == id;
-        if ((lr[i] & (ICH_LR_STATE_PENDING | ICH_LR_STATE_ACTIVE | ICH_LR_HW)) !=
-                ICH_LR_STATE_PENDING || id >= 1020U || taken || spi_enabled(v, id))
-            continue;
-        lr[i] = 0ULL;
-        if (id < 32U) {
-            sgi_keep |= 1U << id;
-        } else {
-            spin_lock(&v->arch.spi_lock);
-            if (!lr_clr_drop(v, id, cl, &ncl))   /* cleared, as the kick would have */
-                pend_set(v, id, true);
-            spin_unlock(&v->arch.spi_lock);
-        }
     }
     u32 ev[3], nev;
     u32 placed = vgic_lr_place(lr, 3, want, prio, n, more, ev, &nev);
@@ -557,6 +565,7 @@ void vgic_flush(struct vcpu *v)
      * finds no completion: this one already rewrote every reported slot. */
     for (u32 i = 0; i < ndone; i++)
         virq_eoi(v->owner, done[i]);
+    lr_clr_done(v, cr, ncr);
     lr_clr_done(v, cl, ncl);
 }
 
