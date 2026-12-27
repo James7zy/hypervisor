@@ -80,10 +80,15 @@ void vgic_pmu_reset(struct vcpu *v);
 void vgic_vtimer_mask(struct vcpu *v, u32 pcpu, bool mask);
 u8   vgic_prio(struct vcpu *v, u32 intid);
 void vgic_lr_clear_asked(struct vcpu *v);
-/* A pend of INTIDs base + n (mask bit n, base < 1024) on v, made after
+/* The clears of INTIDs base + n (mask bit n) asked of v's list (lr_clr) and
+ * not applied yet. A copy moved meanwhile is dropped by them, not they by
+ * it: v's own pCPU ends them (vgic_lr_clear_asked, vgic_init), or a new
+ * pend (vgic_lr_clr_withdraw). */
+u32  vgic_lr_clr_asked(struct vcpu *v, u32 base, u32 mask);
+/* A pend of INTIDs base + n (mask bit n) on v, made after
  * any clear of them asked of v's list (lr_clr): that clear is withdrawn,
  * so the copy the pend may merge into stays pending. Returns the bits
- * withdrawn (vgic_sgi_return: copies the clear meant). */
+ * withdrawn. */
 u32  vgic_lr_clr_withdraw(struct vcpu *v, u32 base, u32 mask);
 /* No lock held: m released a passthrough SPI at pt_gen `gen`
  * (vm_arch_ptdev_settle); vCPUs that have seen it are left alone. */

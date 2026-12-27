@@ -16,7 +16,7 @@ struct vcpu;
 u32  vgic_sgi_take(struct vcpu *v, u32 enabled);
 void vgic_sgi_putback(struct vcpu *v, u32 bits);
 /* vgic_flush: listed or taken copies back to the queue, but not those a
- * clear asked of v's list names (lr_clr), taken under sgi_lock: ICPENDR0
+ * clear asked of v's list names (lr_clr), looked at under sgi_lock: ICPENDR0
  * records the clear before it clears the queue. */
 void vgic_sgi_return(struct vcpu *v, u32 bits);
 

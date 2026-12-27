@@ -55,6 +55,11 @@ u32 vgic_lr_clr_withdraw(struct vcpu *v, u32 base, u32 mask)
         bad++;
     return 0U;
 }
+u32 vgic_lr_clr_asked(struct vcpu *v, u32 base, u32 mask)
+{
+    (void)v; (void)base; (void)mask;
+    return 0U;
+}
 void vgic_flush(struct vcpu *v)
 {
     u32 i, j;

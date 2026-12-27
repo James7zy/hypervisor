@@ -84,10 +84,13 @@ void vgic_init(struct vcpu *vcpu)
     spin_lock(&vcpu->owner->arch.vgic_lock);
     vcpu->arch.timer_ppi_masked =
         (vcpu->owner->arch.vgicr[vcpu->vcpu_idx].isenabler0 & (1U << BOARD_VTIMER_IRQ)) == 0U;
-    spin_unlock(&vcpu->owner->arch.vgic_lock);
-    for (u32 a = 0; a < 2U; a++)            /* clears asked of a dead list */
+    /* Clears asked of a dead list. Under the lock too: not between an
+     * ICPENDR's record and its wipe of the pending sets, or the flush of
+     * this load could list a cleared copy with no record left. */
+    for (u32 a = 0; a < 2U; a++)
         for (u32 w = 0; w < 32U; w++)
             __atomic_store_n(&vcpu->arch.lr_clr[a][w], 0U, __ATOMIC_RELAXED);
+    spin_unlock(&vcpu->owner->arch.vgic_lock);
     __atomic_store_n(&vcpu->arch.lr_off, false, __ATOMIC_RELAXED);
     for (u32 i = 0; i < 4U; i++) {
         vcpu->arch.ich_ap0r[i] = 0;
@@ -244,6 +247,11 @@ static void take(struct vcpu *v, const u64 *pend, u32 words, u32 base, u32 *want
             if (base == VGIC_LPI_BASE ? !vits_lpi_enabled(v->owner, intid)
                                       : !spi_enabled(v, intid))
                 continue;
+            /* A clear not applied yet either wipes this one or is older (a
+             * CPU_OFF handed it on after): listed now, the clear's kick would
+             * take it. That kick, or v's restore, flushes again. */
+            if (vgic_lr_clr_asked(v, intid & ~31U, 1U << (intid % 32U)) != 0U)
+                continue;
             u32 out = vgic_want_keep(want, prio, n, VGIC_FLUSH_WANT,
                                      VGIC_LR_WANT(intid, base == VGIC_LPI_BASE ? 0U :
                                                   intid < 32U ? pend_ppi_phys(v, intid) :
@@ -300,33 +308,23 @@ static void pt_check(struct vcpu *v)
     __atomic_store_n(&v->pt_seen, g, __ATOMIC_RELEASE);
 }
 
-/* The pending clears asked of v's list (lr_clr) among INTIDs base + n
- * (mask bit n), taken: a copy leaving the list for a pending set or the
- * SGI queue is cleared on its way, not missed by the kick. */
-static u32 lr_clr_take(struct vcpu *v, u32 base, u32 mask)
+u32 vgic_lr_clr_asked(struct vcpu *v, u32 base, u32 mask)
 {
     if (base >= 1024U)
         return 0U;                      /* an LPI: no ICPENDR names it */
-    u32 *w = &v->arch.lr_clr[0][base / 32U];
-
-    if ((__atomic_load_n(w, __ATOMIC_RELAXED) & mask) == 0U)
-        return 0U;
-    return __atomic_fetch_and(w, ~mask, __ATOMIC_ACQUIRE) & mask;
+    return __atomic_load_n(&v->arch.lr_clr[0][base / 32U], __ATOMIC_ACQUIRE) & mask;
 }
 
-static bool lr_clr_take_id(struct vcpu *v, u32 id)
-{
-    return lr_clr_take(v, id & ~31U, 1U << (id % 32U)) != 0U;
-}
-
-/* lr_clr_take_id for an SPI copy leaving the list, want word w (vINTID,
- * pINTID << 16), taken in the spi_lock section that puts it back in the
- * pending set: ICPENDR records the clear before it clears the sets, so a
- * move either sees the record or is undone by that clear. One cleared goes
- * to cl[] for lr_clr_done. A flush may hold two copies of one vINTID (the
- * listed one evicted, a newer pend left unplaced): the clear one took
- * covers the other, both from before it. The PMU's PPI is left: its
- * pending set ignores ICPENDR0 (vgic_pmu_pend). */
+/* Whether a clear asked of v's list covers an SPI copy leaving it, want
+ * word w (vINTID, pINTID << 16), looked at in the spi_lock section that
+ * puts it back in the pending set: ICPENDR records the clear before it
+ * clears the sets, so a move either sees the record or is undone by that
+ * clear. Only looked at: another copy may be listed before the sets are
+ * cleared, and the kick needs the record for it. One cleared goes to cl[]
+ * for lr_clr_done, once: a flush may hold two copies of one vINTID (the
+ * listed one evicted, a newer pend left unplaced), both from before the
+ * clear, even if a raise withdraws it in between. The PMU's PPI is left:
+ * its pending set ignores ICPENDR0 (vgic_pmu_pend). */
 static bool lr_clr_drop(struct vcpu *v, u32 w, u32 *cl, u32 *ncl)
 {
     u32 id = w & 0xFFFFU;
@@ -336,7 +334,7 @@ static bool lr_clr_drop(struct vcpu *v, u32 w, u32 *cl, u32 *ncl)
     for (u32 i = 0; i < *ncl; i++)
         if ((cl[i] & 0xFFFFU) == id)
             return true;
-    if (!lr_clr_take_id(v, id))
+    if (vgic_lr_clr_asked(v, id & ~31U, 1U << (id % 32U)) == 0U)
         return false;
     cl[(*ncl)++] = w;
     return true;
@@ -362,7 +360,13 @@ static void lr_clr_done(struct vcpu *v, const u32 *cl, u32 ncl)
 
 u32 vgic_lr_clr_withdraw(struct vcpu *v, u32 base, u32 mask)
 {
-    return lr_clr_take(v, base, mask);
+    if (base >= 1024U)
+        return 0U;                      /* an LPI: no ICPENDR names it */
+    u32 *w = &v->arch.lr_clr[0][base / 32U];
+
+    if ((__atomic_load_n(w, __ATOMIC_RELAXED) & mask) == 0U)
+        return 0U;
+    return __atomic_fetch_and(w, ~mask, __ATOMIC_ACQUIRE) & mask;
 }
 
 void vgic_flush(struct vcpu *v)
@@ -719,8 +723,9 @@ static struct vcpu *off_target(struct vcpu *v, u32 id)
 /* `id`, taken from v going off (or from a vCPU it was handed to, see
  * off_move), pended on t != v under t's spi_lock: an
  * ICPENDR records on v before it clears the sets, so it either finds the
- * pend or left its record for lr_clr_drop to take. Not a new send, so
- * t's own record stays. A clear taken goes to cl[] for lr_clr_done.
+ * pend or left its record for lr_clr_drop to see. Not a new send, so
+ * t's own record stays, and take() leaves the pend till that is applied.
+ * One cleared goes to cl[] for lr_clr_done.
  * True if pended on t and t is going off too, after its scan perhaps
  * (the same order as vgic_inject_spi's): the caller moves it on. */
 static bool off_hand(struct vcpu *v, struct vcpu *t, u32 id, u32 *cl, u32 *ncl)
@@ -786,9 +791,14 @@ static void off_move(struct vcpu *v, struct vcpu *u, u32 id)
 void vgic_cpu_off(void)
 {
     struct vcpu *v = current_vcpu();
+    u32 pend[3], hwact[3], done[3], cl[3], np, nh, ncl = 0;
+
+    /* A clear whose kick is still to come, applied now: left on record it
+     * would also drop, below, an SPI sent after it and handed on to v.
+     * First: a level line it completes may be listed again. */
+    vgic_lr_clear_asked(v);
     u64 lr[3] = { SYSREG_READ(ICH_LR1_EL2), SYSREG_READ(ICH_LR2_EL2),
                   SYSREG_READ(ICH_LR3_EL2) };
-    u32 pend[3], hwact[3], done[3], cl[3], np, nh, ncl = 0;
 
     /* before any raise below can flush, and before the pending-set scan
      * (vgic_inject_spi) */
@@ -811,7 +821,7 @@ void vgic_cpu_off(void)
      * and lpi_move leaves listed copies behind (KVM moves a pending one to
      * its new target's list). One still mapped to v, or to nothing, stays:
      * its redistributor's pending table outlives CPU_OFF. */
-    /* A clear asked of one is taken (lr_clr_drop); its pINTID is not
+    /* One a clear was asked of is dropped (lr_clr_drop); its pINTID is not
      * kept here, so a passed-through one is deactivated as bound now. */
     for (u32 i = 0; i < np; i++) {
         u32 phys = pend[i] < 1020U ? vgicd_spi_phys(v->owner, pend[i]) : 0U;
@@ -946,10 +956,10 @@ u32 vgic_ppi_state(struct vcpu *v, bool active)
  * Any other vCPU's list, live on its pCPU or saved, is written by that
  * pCPU alone: the clear is recorded on v (lr_clr) and *asked set, and that
  * pCPU applies it (vgic_lr_clear_asked) at the caller's kick or at v's
- * next switch-in (vgic_restore), whichever comes first; a flush there that
- * moves the copy out of the list first takes it (lr_clr_take), a pend made
- * after the clear withdraws it (vgic_lr_clr_withdraw), and v's next load
- * blanks list and record alike (vgic_init). A switched-out vCPU's
+ * next switch-in (vgic_restore), whichever comes first; a move of the copy
+ * out of the list before that drops it but keeps the record (lr_clr_drop),
+ * a pend made after the clear withdraws it (vgic_lr_clr_withdraw), and v's
+ * next load blanks list and record alike (vgic_init). A switched-out vCPU's
  * passthrough copy is so deactivated at its switch-in, not here: an
  * ICACTIVER on the active HW copy of a blocked one keeps its physical SPI
  * active until it runs again (or its VM is destroyed, which frees it). The
@@ -992,10 +1002,10 @@ u32 vgic_lr_clear_vcpu(struct vcpu *v, u32 base, u32 mask, bool active, u32 *don
     return vgic_lr_completed(lr, 3U, v->owner->arch.vgicd.resample, done);
 }
 
-/* On v's own pCPU with v its current vCPU (a kick, or v's restore): the
- * clears other vCPUs recorded on v, running or switched out
- * (vgic_lr_clear_vcpu). The caller flushes after, refilling an emptied
- * slot. No lock may be held. */
+/* On v's own pCPU with v its current vCPU (a kick, v's restore, its block
+ * or CPU_OFF): the clears other vCPUs recorded on v, running or switched
+ * out (vgic_lr_clear_vcpu). The caller flushes after, refilling an emptied
+ * slot, unless v goes off. No lock may be held. */
 void vgic_lr_clear_asked(struct vcpu *v)
 {
     u32 done[3];               /* each slot empties at most once */
@@ -1082,7 +1092,7 @@ void vgic_inject_spi(struct vcpu *target, u32 intid)
         (intid >= VGIC_LPI_BASE && intid < VGIC_LPI_BASE + VGIC_LPI_NR &&
          vits_present(target->owner))) {
         /* before the pend: the flush that sees it sees the clear gone */
-        (void)lr_clr_take_id(target, intid);
+        (void)vgic_lr_clr_withdraw(target, intid & ~31U, 1U << (intid % 32U));
         spin_lock(&target->arch.spi_lock);
         pend_set(target, intid, true);
         spin_unlock(&target->arch.spi_lock);

@@ -121,7 +121,7 @@ void vgic_sgi_putback(struct vcpu *v, u32 bits)
 void vgic_sgi_return(struct vcpu *v, u32 bits)
 {
     spin_lock(&sgi_lock);
-    bits &= ~vgic_lr_clr_withdraw(v, 0U, bits);
+    bits &= ~vgic_lr_clr_asked(v, 0U, bits);
     __atomic_store_n(&v->arch.sgi_pending, v->arch.sgi_pending | bits, __ATOMIC_RELAXED);
     spin_unlock(&sgi_lock);
 }

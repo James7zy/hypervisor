@@ -250,7 +250,8 @@ struct vcpu_arch {
      * pCPU or switched out. Only that pCPU writes this vCPU's list, live
      * or saved, so it applies them at its next kick or this vCPU's next
      * restore (vgic_lr_clear_asked); a copy leaving the list before that
-     * is cleared on its way, and a pend made after withdraws its clear. */
+     * is dropped on its way, the clear staying for any other copy, and a
+     * pend made after withdraws its clear. */
     u32 lr_clr[2][32];
     /* From vgic_cpu_off to vgic_init: the vCPU is going off, still
      * RUNNING, so its list registers take nothing (the load blanks them).
