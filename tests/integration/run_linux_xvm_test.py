@@ -3118,7 +3118,8 @@ def run(log):
         ctl = f"ctl=$(od -An -tx2 -j 0x168 -N2 {pf}/config | tr -d \" \")"
         q.focus(1)
         on = q.command("insmod /i2c-core.ko 2>/dev/null; insmod /i2c-algo-bit.ko && insmod /igb.ko && " +
-                       up.format(d=pf) + f" && echo 0 > {pf}/sriov_drivers_autoprobe && "
+                       up.format(d=pf) + f" && ip addr add 10.99.0.1/24 dev $n && "
+                       f"echo 0 > {pf}/sriov_drivers_autoprobe && "
                        f"echo 2 > {pf}/sriov_numvfs && echo vfs=$(cat {pf}/sriov_numvfs) "
                        f"id=$(od -An -tx4 -N4 {vf}/config | tr -d \" \")", timeout=30)
         assert re.search(r"^carrier=1$", on, re.M) and re.search(r"^vfs=2 id=10ca8086$", on, re.M), on
@@ -3141,6 +3142,24 @@ def run(log):
                         "awk '{n++; s+=$2+$3} END{print \"msix=\" n \" irqs=\" s}')", timeout=30)
         m = re.search(r"^msix=3 irqs=(\d+)$", vf2, re.M)
         assert re.search(r"^carrier=1$", vf2, re.M) and m and int(m.group(1)) > 0, vf2
+        # The guest resets its VF (sysfs reset: FLR), igbvf bound: the
+        # device's MSI-X table is cleared, and Linux's restore
+        # (pci_restore_msi_state) writes the messages back -- the only writes
+        # of them; igbvf's reset_prepare / reset_done take the interface down
+        # and up around it (rings, interrupt enables), no message. The
+        # interrupts go on, and traffic once the PF answers the VF's reset
+        # (its link may take more than the 10 s waited for).
+        vfd = "/sys/bus/pci/devices/0000:00:05.0"
+        vf_irqs = ("echo $(grep ITS-PCI-MSIX-0000:00:05.0 /proc/interrupts | "
+                   "awk '{n++; s+=$2+$3} END{print \"msix=\" n \" irqs=\" s}')")
+        rst = q.command(f"ip addr add 10.99.0.2/24 dev $(ls {vfd}/net) && {vf_irqs}; "
+                        f"echo rm=$(cat {vfd}/reset_method); echo 1 > {vfd}/reset; echo reset=$?; "
+                        f"{up.format(d=vfd)}; "
+                        f"ping -c 5 -W 2 10.99.0.1; sleep 3; {vf_irqs}", timeout=60)
+        rst_n = [int(n) for n in re.findall(r"^msix=3 irqs=(\d+)$", rst, re.M)]
+        pong = re.search(r"^(\d+) packets transmitted, (\d+) packets received", rst, re.M)
+        assert re.search(r"^rm=flr$", rst, re.M) and re.search(r"^reset=0$", rst, re.M) and \
+            len(rst_n) == 2 and rst_n[1] > rst_n[0] and pong and int(pong.group(2)) >= 1, rst
         q.focus(1)
         held = q.command(f"echo id=$(od -An -tx4 -N4 {vf}/config | tr -d \" \"); echo 0 > {pf}/sriov_numvfs; "
                          f"echo vfs=$(cat {pf}/sriov_numvfs) {ctl}", timeout=30)
@@ -3167,7 +3186,8 @@ def run(log):
         assert m and int(m.group(1), 16) & 9 == 0, off
         q.focus(0)
         print(f"SR-IOV: VM1 holds the igb PF and turns 2 VFs on; DM --rtvm --pt 0x282 lends VF 1 (function 2) to VM2 "
-              f"(seen at 00:05.0, function 0): igbvf link up, its 3 MSI-X vectors delivered through the vITS; meanwhile VM1 reads it all-ones "
+              f"(seen at 00:05.0, function 0): igbvf link up, its 3 MSI-X vectors delivered through the vITS; reset by VM2 (FLR): "
+              f"interrupts {rst_n[0]} -> {rst_n[1]}, ping {pong.group(2)}/{pong.group(1)}; meanwhile VM1 reads it all-ones "
               f"and its VF Enable clear waits; VM2 destroyed: quiesced, StreamID detached, VFs then off "
               f"({time.monotonic() - t0:.0f} s)", flush=True)
         # ADR-0038: the DM launches the post-launched VM2 on

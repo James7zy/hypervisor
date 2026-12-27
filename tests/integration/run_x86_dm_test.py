@@ -707,6 +707,19 @@ def sriov_round(q, name, vf):
     irqs = [msix_irqs(vf2, chip) for _, _, chip in VM2_VFS.values()]
     assert len(set(links)) == 2 and all(r == 3 and n > 0 for r, n in irqs), vf2
     assert len(pings) == 2 and all(p[0] == 3 and p[1] >= 1 for p in pings), vf2
+    # VM2 resets VF 1 (sysfs reset: FLR), igbvf bound: the device's MSI-X
+    # table is cleared, and Linux's restore (pci_restore_msi_state) writes
+    # the messages back -- the only writes of them; igbvf's reset_prepare /
+    # reset_done take the interface down and up around it (rings, interrupt
+    # enables), no message. The interrupts go on, and traffic once the PF
+    # answers the VF's reset (its link may take more than the 10 s waited).
+    d, net, chip = VM2_VFS[VF1]
+    before = msix_irqs(cmd(q, f"busybox grep {chip} /proc/interrupts; true"), chip)[1]
+    rst = cmd(q, f"echo rm=$(cat {d}/reset_method); echo 1 > {d}/reset; echo reset=$?; {LINK_UP.format(d=d)}; "
+                 f"busybox ping -c 5 -W 2 {net}.1; busybox sleep 3; busybox grep {chip} /proc/interrupts; true", 90)
+    after, pong = msix_irqs(rst, chip)[1], ping_got(rst)
+    assert re.search(r"^rm=flr$", rst, re.M) and re.search(r"^reset=0$", rst, re.M) and \
+        after > before and pong and pong[1] >= 1, rst
     q.focus(1)
     prompt(q)
     held = cmd(q, ids)
@@ -744,7 +757,8 @@ def sriov_round(q, name, vf):
     return (f"SR-IOV with drivers: VM1's igb link up, sriov_numvfs 2; both VFs to one VM2 by hand: 2:10.2 at 0:9.0, "
             f"2:10.0 at 0:a.0; both lent to real-time VM2, /init in {boot:.0f} s: igbvf at 00:09.0 and 00:0a.0 link "
             f"up, 3 MSI-X vectors each ({irqs[0][1]} / {irqs[1][1]} interrupts, {iommu}), ping VM1's PF "
-            f"{pings[0][1]}/{pings[0][0]} and {pings[1][1]}/{pings[1][0]}; VM1 reads both all-ones meanwhile; "
+            f"{pings[0][1]}/{pings[0][0]} and {pings[1][1]}/{pings[1][0]}; reset by VM2 (FLR): 00:09.0 interrupts "
+            f"{before} -> {after}, ping {pong[1]}/{pong[0]}; VM1 reads both all-ones meanwhile; "
             f"destroyed: quiesced, given back, lent again by hand; VM1 sriov_numvfs 0 (SR-IOV Control clear), "
             f"igb unloaded cleanly")
 
