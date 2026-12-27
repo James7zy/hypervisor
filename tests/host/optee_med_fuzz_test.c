@@ -107,6 +107,7 @@ static u8 *pool[POOL_PAGES];
 static u32 pool_used;
 static u32 pool_owner[POOL_PAGES];      /* the client first handed it, 0: none */
 
+/* the pool page v lies in, POOL_PAGES: none */
 static u32 pool_index(u64 v)
 {
     u32 i = 0;
@@ -115,7 +116,7 @@ static u32 pool_index(u64 v)
 
     while (i < n && (v < (u64)(uintptr_t)pool[i] || v >= (u64)(uintptr_t)pool[i] + PG))
         i++;
-    return i;
+    return i < n ? i : POOL_PAGES;
 }
 
 static u64 seed0;
@@ -150,7 +151,7 @@ static bool host_addr(u64 v)
     const u64 r0 = (u64)(uintptr_t)ram;
 
     return (v >= r0 && v < r0 + sizeof(ram)) ||
-           pool_index(v) < __atomic_load_n(&pool_used, __ATOMIC_ACQUIRE);
+           pool_index(v) < POOL_PAGES;
 }
 
 /* page-aligned pa is a page of vm's RAM */
@@ -166,7 +167,7 @@ static bool shadow_of(u32 client, u64 pa)
 {
     const u32 i = pool_index(pa);
 
-    if ((pa & (PG - 1U)) != 0U || i == __atomic_load_n(&pool_used, __ATOMIC_ACQUIRE))
+    if ((pa & (PG - 1U)) != 0U || i == POOL_PAGES)
         return false;
     if (pool_owner[i] == 0U)
         pool_owner[i] = client;
@@ -892,7 +893,7 @@ static void renew(u32 vm, struct gvm *g)
     LOCK(&fw_mu);
     CHECK(!parts[vm + 1U].on);
     /* nothing of this client's is left in a page the next one is handed */
-    for (u32 i = 0; i < pool_used; i++)
+    for (u32 i = 0; i < __atomic_load_n(&pool_used, __ATOMIC_ACQUIRE); i++)
         for (u32 b = 0; pool_owner[i] == vm + 1U && b < PG; b++)
             if (pool[i][b] != 0U) {
                 CHECK(pool[i][b] == 0U);

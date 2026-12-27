@@ -1734,9 +1734,10 @@ $(BUILD_DIR)/host/optee_med_fuzz_test: $(OPTEE_FUZZ_DEPS)
 
 # the same, two vCPUs per VM at once, under ThreadSanitizer (host-test runs
 # it with the other TSan tests).
-$(BUILD_DIR)/host/optee_med_race_test: $(OPTEE_FUZZ_DEPS)
+$(BUILD_DIR)/host/optee_med_race_test: $(OPTEE_FUZZ_DEPS) tests/host/yield_spinlock.h
 	@mkdir -p $(dir $@)
-	$(HOST_CC) $(HOST_TSAN_CFLAGS) $(OPTEE_FUZZ_FLAGS) -DCONFIG_NR_CPUS=1 -DOPTEE_FUZZ_THREADS \
+	$(HOST_CC) $(HOST_TSAN_CFLAGS) -include tests/host/yield_spinlock.h $(OPTEE_FUZZ_FLAGS) \
+	    -DCONFIG_NR_CPUS=1 -DOPTEE_FUZZ_THREADS \
 	    -o $@ tests/host/optee_med_fuzz_test.c hypervisor/arch/arm64/vmexit/optee_med.c
 
 $(BUILD_DIR)/host/setway_test: tests/host/setway_test.c \
