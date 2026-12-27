@@ -998,6 +998,38 @@ $(BUILD_DIR)/host/irq_shut_race_test: $(HOST_IRQSHUT_SRCS) hypervisor/include/vm
 	$(HOST_CC) $(HOST_TSAN_CFLAGS) -Itests/host -Ihypervisor/arch/x86/include \
 	    -DCONFIG_NR_CPUS=4 -DCONFIG_NR_VMS=2 -DCONFIG_DEBUG_UART=1 -o $@ $(HOST_IRQSHUT_SRCS)
 
+# Service VM hypercalls from three threads at once on the same guests, over
+# the real lifecycle, interrupt and Stage-2 table code.
+HOST_HCRACE_SRCS := tests/host/hcall_race_test.c hypervisor/common/hypercall/hypercall.c \
+    hypervisor/common/irq/irq_owner.c hypervisor/common/irq/virq.c hypervisor/common/irq/ptdev.c \
+    hypervisor/common/vm/vm.c hypervisor/common/io/io_req.c hypervisor/common/vm/vm_lifecycle.c \
+    hypervisor/common/pci/pci_vdev.c hypervisor/arch/arm64/mmu/s2_table.c \
+    hypervisor/common/mm/pgpool.c hypervisor/common/vm/vcpu_state.c
+$(BUILD_DIR)/host/hcall_race_test: $(HOST_HCRACE_SRCS) hypervisor/include/hypercall.h \
+    hypervisor/include/vm.h hypervisor/include/spinlock.h hypervisor/arch/arm64/mmu/s2_table.h \
+    tests/host/arch/percpu.h
+	@mkdir -p $(dir $@)
+	$(HOST_CC) $(HOST_TSAN_CFLAGS) -Itests/host -Ihypervisor/arch/x86/include \
+	    -Ihypervisor/arch/arm64/mmu -DCONFIG_NR_CPUS=8 -DCONFIG_NR_VMS=4 -DCONFIG_DEBUG_UART=1 \
+	    -ffunction-sections -fdata-sections -Wl,--gc-sections -o $@ $(HOST_HCRACE_SRCS)
+
+# a guest reset, destroyed and created on the real vGIC while its vCPUs run
+# and its device model's and passed-through lines fire.
+HOST_VMVGIC_SRCS := tests/host/vm_vgic_race_test.c $(VGIC_FUZZ_SRCS) \
+    hypervisor/common/vm/vm_lifecycle.c hypervisor/common/irq/virq.c hypervisor/common/irq/ptdev.c \
+    hypervisor/common/irq/irq_owner.c hypervisor/common/io/io_req.c hypervisor/common/vm/vcpu_state.c \
+    hypervisor/common/mm/pgpool.c
+$(BUILD_DIR)/host/vm_vgic_race_test: $(HOST_VMVGIC_SRCS) tests/host/vgic_fuzz/arch/sysreg.h \
+    hypervisor/arch/arm64/vgic/vgic.h hypervisor/arch/arm64/vgic/vgic_v3_mmio.h \
+    hypervisor/arch/arm64/include/arch/vm.h hypervisor/include/vm.h hypervisor/include/spinlock.h \
+    tests/host/arch/percpu.h
+	@mkdir -p $(dir $@)
+	$(HOST_CC) $(HOST_TSAN_CFLAGS) -Itests/host/vgic_fuzz -Itests/host \
+	    -Ihypervisor/arch/arm64/irq -Ihypervisor/arch/arm64/board/qemu_virt \
+	    -Ihypervisor/arch/arm64/include -Ihypervisor/arch/x86/include \
+	    -include hypervisor/arch/x86/include/arch/spinlock.h -DCONFIG_NR_CPUS=4 \
+	    -DCONFIG_NR_VMS=2 -ffunction-sections -fdata-sections -Wl,--gc-sections -o $@ $(HOST_VMVGIC_SRCS)
+
 # the SP805 virtual watchdog over a faked timer queue and clock.
 $(BUILD_DIR)/host/vwdt_test: tests/host/vwdt_test.c hypervisor/dm/vwdt.c \
     hypervisor/include/vwdt.h hypervisor/include/vm.h tests/host/host_test.h
@@ -1783,12 +1815,15 @@ host-test: $(BUILD_DIR)/host/pause_confirmation_test $(BUILD_DIR)/host/hook_cont
 	@mkdir -p $(BUILD_DIR)/host
 	@if { $(HOST_TSAN_PROBE); } >/dev/null 2>&1; then \
 	    $(MAKE) --no-print-directory $(BUILD_DIR)/host/vgic_race_test \
-	        $(BUILD_DIR)/host/irq_shut_race_test && \
+	        $(BUILD_DIR)/host/irq_shut_race_test $(BUILD_DIR)/host/hcall_race_test \
+	        $(BUILD_DIR)/host/vm_vgic_race_test && \
 	    $(HOST_TSAN_RUN):suppressions=$(CURDIR)/tests/host/vgic_race.supp \
 	        $(BUILD_DIR)/host/vgic_race_test && \
-	    $(HOST_TSAN_RUN) $(BUILD_DIR)/host/irq_shut_race_test; \
+	    $(HOST_TSAN_RUN) $(BUILD_DIR)/host/irq_shut_race_test && \
+	    $(HOST_TSAN_RUN) $(BUILD_DIR)/host/hcall_race_test && \
+	    $(HOST_TSAN_RUN) $(BUILD_DIR)/host/vm_vgic_race_test; \
 	else \
-	    echo "$(if $(GITHUB_ACTIONS),::warning::)SKIP vgic_race_test irq_shut_race_test:" \
+	    echo "$(if $(GITHUB_ACTIONS),::warning::)SKIP vgic_race_test irq_shut_race_test hcall_race_test vm_vgic_race_test:" \
 	        "no ThreadSanitizer here ($(HOST_CC) -fsanitize=thread or setarch -R failed)"; \
 	fi
 	$(BUILD_DIR)/host/instr_emul_test
