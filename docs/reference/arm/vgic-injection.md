@@ -107,6 +107,8 @@ GICR SGI 帧的第 0 字（SGI/PPI）同理，由 `vgic_ppi_state` 汇总：pend
 
 `vgic_lr_clear_vcpu` 持 `vgic_lock` 处理一个 vCPU 的 LR1..LR3：当前 vCPU 改 live LR；不是任何 pCPU 当前 vCPU 的，逐槽 compare-and-swap 保存的 LR；当前 vCPU 改过的槽同时写回保存的 LR（和 `vgic_flush` 一样）：BLOCKED 或被暂停的当前 vCPU 已经保存过，它的 pCPU 换走时不会再保存一次。其它 pCPU 的当前 vCPU 只能由那个 pCPU 改：清除按位记进它的 `lr_clr`，post 阶段 kick 那个 pCPU，由 kick 处理或这个 vCPU 下次 `vgic_restore` 调 `vgic_lr_clear_asked` 在 live LR 上执行（[远程清除一片](../../superpowers/specs/2026-12-13-arm-vgic-remote-lr-clear.md)）。清空的 HW 槽立刻 deactivate 它的物理 SPI；清空的软件电平线在锁外 `virq_eoi` 重采样，有槽空出时锁外 `vgic_vm_refill`。
 
+2026-12-27 补：~~逐槽 compare-and-swap 保存的 LR~~ 对任何别的 vCPU（换出的也是）都只记 `lr_clr`，列表只由它自己的 pCPU 写。ICPENDR 先记 `lr_clr`，再清待决集合，都在 `vgic_lock` 内。副本离开 LR 时按记录丢掉，但记录留着，供同一中断的另一份副本用；`vgic_flush` 不取记录未执行的 SPI。记录在 kick、换入、阻塞、CPU_OFF 开头执行，或被新的 raise 撤回，或由 `vgic_init` 清空（[清除之后仍投递](../../superpowers/specs/2026-12-27-vgic-late-clear.md)）。
+
 ```mermaid
 sequenceDiagram
     participant G as guest vCPU0

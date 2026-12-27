@@ -46,6 +46,8 @@
 > **2026-12-27（续）:** `vgic_race_test` 接上真实的 `vgic_its.c`、`virq.c`、`ptdev.c`：两条 HW 链接的直通 SPI（边沿、电平）由 Service VM 线程随机绑定和收回，vCPU 0 发 vITS 命令，其他 pCPU 注入 MSI；`vm_vgic_race_test` 也接上 vITS。新参数 `VGICRACE_DIRECTED=0` 只跑随机轮（[spec](../superpowers/specs/2026-12-27-vits-race-test.md)）。
 >
 > **2026-12-27（再续）:** TSan 下的多线程测试增至 6 个：加入 `stage2_race_test`，在 TLB 模型上运行真实的 `stage2.c`、`s2_table.c`、`smmuv3.c`，先跑 15 个定向用例，再跑 4 轮 × 1500 步随机。SKIP 规则相同。一次约 1.5 s（16 个 CPU），只有 2 个 CPU 时 5.9–7.8 s。参数 `S2RACE_CASE`、`S2RACE_OPS`、`S2RACE_ROUNDS`、`S2RACE_SEED`（[spec](../superpowers/specs/2026-12-27-stage2-race-test.md)）。
+>
+> **2026-12-27（三续）:** 测试清单不变。`vgic_race_test` 的随机轮在平均每 100 次加锁前睡 20 µs，参数 `VGICRACE_DELAY`（默认 100，0 关闭）；用 `VGICRACE_TRACE` 时要设 `TSAN_OPTIONS=report_bugs=0`（[spec](../superpowers/specs/2026-12-27-vgic-late-clear.md)）。
 
 A bare-metal EL2 hypervisor is awkward to unit-test: most of its behaviour is
 only observable on real (or emulated) ARM hardware after a context switch into a

@@ -784,6 +784,7 @@ VM 取得焦点时（`vm_console`、退出 shell）先把它攒着的半行原�
   2026-12-26 补：从 `vgic_cpu_off` 到下一次 load，`lr_off` 让 flush 不往 LR 里放东西（原来再注入的电平线和停回的 SPI 会被放进马上清空的 LR）；已 EOI、维护中断未取的槽留给 resample。远端 ICPENDR 先记清除再清集合，记着的清除在副本离开 LR 时随它带走（在放回集合的同一段锁里），新 pend 之前先撤回；对 OFF / ON_PENDING 的 vCPU，kick 不再改写它留下的旧列表。见 [vGIC 随机测试](../../superpowers/specs/2026-12-26-vgic-fuzz.md)。
   2026-12-26 补：一个 vCPU 的列表（live 或保存的）只由它自己的 pCPU 写：对别的 vCPU（换出的也是）的 ICPENDR / ICACTIVER 只记 `lr_clr`，在 kick 或下一次 `vgic_restore` 执行。`vgic_cpu_off` 转交给另一个 vCPU 的副本，在目标的 `spi_lock` 下取记录并 pend。load 时清 SGI 队列拿 `sgi_lock`。见 [host 真并发测试](../../superpowers/specs/2026-12-26-host-race-test.md)。
   2026-12-27 补：~~仍路由给自己的 SPI 只放回自己的 pending 集合~~ `vgic_cpu_off` 置 `lr_off` 之后，也在一段 `spi_lock` 里扫自己的待决集合（有 vITS 时含 LPI），已路由（SPI）或映射（LPI）到别的 vCPU 的交给 `off_move`：SPI 在目标的 `spi_lock` 下 pend，LPI 经 `vits_lpi_off` 在 vITS 锁下移动（锁序 vITS 锁 → `spi_lock`）。仍指向自己或没有目标的照旧留下。置待决之后看到 `lr_off` 的 raise 自己转交；转交到也在下线的 vCPU 时沿路由继续，至多 `VCPUS_PER_VM` 跳。见[vITS 多线程测试](../../superpowers/specs/2026-12-27-vits-race-test.md)。
+  2026-12-27 再补：~~记着的清除在副本离开 LR 时随它带走~~ 搬动副本的一方只看 `lr_clr`、不取走。记录只由三处结束：所属 pCPU 执行它（`vgic_lr_clear_asked`：kick、换入，以及新加的阻塞和 CPU_OFF 开头），新的 raise 撤回它，`vgic_init` 在 `vgic_lock` 内清空它。flush 不取记录未执行的 SPI，留在集合里等执行后的那次 flush。CPU_OFF 时 LR 里的 SPI 也先放回自己的集合，由同一次扫描转交；沿路由继续的只有 SPI，LPI 只转交一跳。见[清除之后仍投递](../../superpowers/specs/2026-12-27-vgic-late-clear.md)。
   `CPU_ON` 可以再把它拉起。
 - `SYSTEM_OFF` / `SYSTEM_RESET` 停整个 VM：`vm_guest_stop` 把各 vCPU 置 OFF、踢同 VM 的其它 pCPU，并经
   lifeline 通知 Service VM（ADR-0040）。DM 拉起的 VM 由 DM 复位或销毁；配置了启动窗口的静态 VM1 由
