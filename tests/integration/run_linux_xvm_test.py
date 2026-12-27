@@ -3201,12 +3201,17 @@ def run(log):
         q.wait(r"\[hv\] vwdt: VM1 timed out twice - reset\n", 30)    # may follow the prompt
         took = time.monotonic() - t0
         q.wait(r"^\[hv\] VM1 rebooted from its boot image \(0\)\n", 30)
+        back = time.monotonic() - t0 - took
         assert 0.5 <= took <= 10.0 and "hv.vm=1" in q.reach_shell().split(), took
+        # VM0 idle: its wfi traps while pCPU0 owes the scrub, so VM1's RAM
+        # comes back between its wakes (about 4-8 s), not in 2 ms per
+        # 10 ms quantum (18 s and more, past 30 s on a loaded host)
+        assert back < 15.0, f"VM1's RAM back {back:.1f} s after the reset"
         # the PF reset at the reboot: its BARs and VF BARs where they were
         pf_bars_same(pf_bars, q.command("dmesg | grep 'pci 0000:00:05.0: .*BAR'"))
         print(f"static VM1 kicked 3 s against 2 s, no reset; kicks stopped -> "
-              f"hypervisor reset in {took:.1f} s, rebooted from its boot image, shell back",
-              flush=True)
+              f"hypervisor reset in {took:.1f} s, rebooted from its boot image {back:.1f} s "
+              "later, shell back", flush=True)
         # no device model manages the static VM1, so the hypervisor
         # reboots it: its boot image back, as QEMU loaded it, and a shell.
         # Its 256 MB come back in chunks from pCPU0, which the Service
