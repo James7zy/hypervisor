@@ -20,6 +20,7 @@
 #include <mmio.h>                /* struct mmio_access, mmio_handler_t, bus */
 #include "vgic_v3_mmio.h"
 #include "vgic_debug.h"
+#include <arch/barrier.h>
 #include <vgic.h>        /* vgic_flush, vgic_spi_any */
 #include "vgic_sgi.h"
 #include "vgic_its.h"
@@ -171,8 +172,11 @@ static void vgic_post_flush(struct vcpu *v)
     /* Same pCPU but not current: its next resume flushes it. */
 }
 
+/* The caller's enable (its unlock is only a store-release) is seen by others
+ * before the pending sets are read here, as GICR_IGROUPR0. */
 void vgic_vm_refill(struct vm *m)
 {
+    dmb_ish();
     for (u32 i = 0; i < VCPUS_PER_VM; i++) {
         struct vcpu *v = &m->vcpu[i];
 
@@ -745,11 +749,14 @@ static void vgicr_write_sgi(u32 pcpu, struct vgicv3_redist *r, u64 off, u32 val,
         if ((r->igroupr0 & ~val) != 0U)
             post->reprio |= 1U << cpu;      /* to Group 0: retract (vgic_flush) */
         /* a pending SGI/PPI made Group 1 is deliverable now, as ISENABLER0:
-         * store first, so a sender racing us is seen by one side or the
-         * other; no kick to an OFF vCPU's parked pCPU (as ISPENDR0) */
+         * store, full barrier, then look. The sender pends, then its target
+         * reads the enables: one side sees the other. Without the barrier
+         * our look may pass our store, and nobody kicks the target.
+         * No kick to an OFF vCPU's parked pCPU (as ISPENDR0) */
         const u32 newly = val & ~r->igroupr0;
 
         __atomic_store_n(&r->igroupr0, val, __ATOMIC_RELAXED);
+        dmb_ish();
         if ((__atomic_load_n(&m->vcpu[cpu].arch.sgi_pending, __ATOMIC_RELAXED) & newly) != 0U &&
             __atomic_load_n(&m->vcpu[cpu].state, __ATOMIC_ACQUIRE) != VCPU_OFF)
             post->drain = &m->vcpu[cpu];
@@ -757,6 +764,7 @@ static void vgicr_write_sgi(u32 pcpu, struct vgicv3_redist *r, u64 off, u32 val,
     }
     case VGICR_ISENABLER0:
         __atomic_store_n(&r->isenabler0, r->isenabler0 | val, __ATOMIC_RELAXED);
+        dmb_ish();   /* before the look at the pending sets, as IGROUPR0 */
         /* When the guest enables its vtimer PPI (27), (re-)enable the physical
          * PPI on this cpu's redistributor: it was masked since reset (PPI 27
          * resets disabled), by ICENABLER0, or by el2_irq_handler when it
