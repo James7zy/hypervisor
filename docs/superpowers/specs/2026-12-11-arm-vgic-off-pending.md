@@ -28,6 +28,7 @@
 - `vgic_flush` 在 vCPU 状态为 `VCPU_OFF` 或 `VCPU_ON_PENDING` 时直接返回，只顺手清掉 `ICH_HCR_EL2.UIE`（不再欠补位；否则整机 SYSTEM_OFF 时残留的 UIE 会让维护中断在 idle 窗口里反复触发）。load 时状态已是 RUNNABLE，所以 load 里的 flush 照常把等待的中断放进 LR。
 - `vm_arch_ptdev_unbind` 在 deactivate 物理 SPI 之后，把还在各 vCPU 集合里等待的副本清掉：它属于刚结束的绑定。集合现在会保留到下一个 guest 的第一次 load，不清就会多送一次。
 - `vgic_cpu_off` 对仍路由给自己的 SPI 只把 pending 位写回自己的集合，不走 `vgic_inject_spi`：那会在本地 flush 时把它放回马上要清空的 LR。
+  2026-12-26 补：这样还不够。完成的电平线仍高时会立刻再注入给这个还在 RUNNING 的 vCPU，本地 flush 把它和刚写回的 SPI 一起放进 LR，CPU_ON 时被清掉。现在从 `vgic_cpu_off` 到下一次 load，`lr_off` 挡住 flush（[vGIC 随机测试](2026-12-26-vgic-fuzz.md)的 F1a）。同样的状态判断原来只在 flush 里，`vgic_lr_clear_asked` 会改写 SYSTEM_OFF 留下的旧列表，现在也直接返回（F1c）。
 - `ptdev.c` 的 ponytail 注释改成说明：第一次 load 会保留这个 pending。
 
 设计模式：沿用已有的 pending 集合和状态机，不新增结构。

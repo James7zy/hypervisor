@@ -107,6 +107,7 @@ vPMU。
   SPI 的 pending 集合——第 0 个字本来就覆盖 0..63），`vgic_flush` 把它列成 HW=1、pINTID 23 的 LR：物理中断一直
   Active，直到 guest 的 EOI 经 HW 链接把它 deactivate，电平线不会风暴（与直通 SPI 同一规则）。别的情况是 VM 走了
   以后留下的计数器：屏蔽并 deactivate，下一个 PMU vCPU 加载时再使能。
+  2026-12-26 补：flush 一轮放不下时，挤出的 PPI 23 原来会误进 SGI 队列（按整个 want 字移位，C 的未定义行为，实际是第 23 位），之后可能再列入一次、不带 HW 链接；现在它只留在 pending 集合里。见 [vGIC 随机测试](2026-12-26-vgic-fuzz.md)的 F2。
 - DM 的 PMU 节点加 `interrupts = <GIC_PPI 7 level>`，Linux 能采样。
 
 设计模式：沿用直通 SPI 的 HW 链接与 pending 集合，`take()` 只为 PPI 补一个物理 INTID 的查询（`pend_ppi_phys`），

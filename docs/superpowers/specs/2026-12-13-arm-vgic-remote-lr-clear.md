@@ -56,4 +56,5 @@ kick 处理在可能直接 `hv_restore` 的 pause 分支之前就执行请求；
 - 读回（`ISPENDR`/`ISACTIVER` 读别的 pCPU 上正在运行的 vCPU）仍读保存的 LR，可能晚一次退出（[live state 一片](2026-12-11-arm-vgic-live-state.md) 的 `shortcut:`）：读要同步等对方回答，是另一件事。
 - `ISACTIVER` 写别的 vCPU 仍忽略（[set writes 一片](2026-12-11-arm-vgic-set-writes.md) 的 `shortcut:`）。
 - 写入后到对方 pCPU 收到 kick 之间，guest 仍可能看到这个中断，和真实 GIC 上写入要过一会儿才生效一样。
+  2026-12-26 补：这一段里还有两处偏差。一是 kick 之前目标的 flush 把副本移出了 LR（挤出、撤回、CPU_OFF 转交），kick 找不到它，清掉的中断仍会送达；二是清除之后的新 pend 合并进旧副本，kick 把它也清掉。现在副本离开 LR 时带走清除，pend 之前先撤回清除，见 [vGIC 随机测试](2026-12-26-vgic-fuzz.md)的 F3。
 - RK3588 未跑。

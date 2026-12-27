@@ -22,6 +22,7 @@ guest 改 `GICD_IROUTER` 时，已经进了旧 vCPU LR 的 SPI 留在原地完�
    - SW 槽且 Active：State 置 0，保留 EOI 位，交给 `vgic_lr_completed` 作为一次 resample 完成；
    - 其余（含 SGI、LPI）清 0。
 2. `vgic_lr_completed` 取出要 resample 的电平线；LR1..LR3（live 和影子）全部清 0，`ICH_HCR_EL2.UIE` 也清掉（不再欠补位）。
+   2026-12-26 补：~~“其余清 0”包括 guest 已 EOI、维护中断还没取到的槽~~，那条电平线就再不 resample 了；现在这种槽留给 `vgic_lr_completed`（[vGIC 随机测试](2026-12-26-vgic-fuzz.md)的 F1b）。
 3. `hwact[]` 用 `gic_spi_clear_active` 在分发器上 deactivate（与 unbind 时的做法相同，任何 PE 都能做）。
 4. `pend[]` 用 `vgic_inject_spi` 投给 `vgicd_spi_target` 算出的当前路由目标。直通 SPI 的物理侧仍是 Active，目标 flush 时照常以 HW 链接注入。
 5. 最后对完成的电平线调 `virq_eoi`：线还高就重新 raise，结果与 pending 合并。

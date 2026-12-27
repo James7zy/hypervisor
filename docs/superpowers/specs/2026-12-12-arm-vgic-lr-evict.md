@@ -17,6 +17,7 @@
   - guest 在中断列在 LR 里时改了它的优先级、它又再次到达：同一轮里它可能先被更高的中断挤出，再凭新优先级占进另一个槽。这时把它从 `ev[]` 里去掉，否则它会既在 LR 里又回到 pending 集合，被投递两次（评审发现）。
   - 有被挤出的，就和“放不下”一样保持 EOI 置位：guest deactivate 时维护中断触发 flush，把它放回来。
 - `vgic_flush` 把被挤出的放回原来的集合：SGI 和手动 pend 的 PPI 回 `sgi_pending`，SPI 和 LPI 在 `spi_lock` 下回 `spi_pend` / `lpi_pend`。直通 SPI 的 HW 槽也可以被挤出：放回集合时只记 vINTID，下次取出时 `take` 重新查 pINTID，和 `vgic_lr_cpu_off` 的做法一样。
+  2026-12-26 补：挤出的副本若记着另一个 pCPU 请求的清除，现在带着清除离开，不再放回（F3a）；PMU 的 PPI 23 不进 `sgi_pending`，它一直在 `spi_pend[0]` 里（F2，原来按整个 want 字移位，是未定义行为）。见 [vGIC 随机测试](2026-12-26-vgic-fuzz.md)。
 - 有挤出且表里有 HW 槽时同样请求 UIE（HW 槽不能带 EOI），被挤出的由 EOI 或下溢维护中断触发的 flush 放回来。
 - 被挤出的直通 SPI 在 pending 集合里会跟随 guest 改写的 `IROUTER`，guest 可能在另一个 PE 上 deactivate 它；`irq_handler.c` 里已有的 `ponytail:` 说明覆盖这种情况，本片只是让它更常见。
 
