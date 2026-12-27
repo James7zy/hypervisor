@@ -865,8 +865,19 @@ void pci_vdev_quiesce(struct pci_vdev *v)
 {
     const struct pci_pdev *p = v->p;
     struct pci_sriov *s = pci_sriov_of(p->bdf);
+    bool unmasked = false;
 
     for (u32 i = 0; p->msix != 0U && i < vmsix_n(p); i++)
+        unmasked |= (v->msix[i].ctl & VEC_MASK) == 0U;
+    /* Masked even if the guest turned decoding off: a function without a
+     * reset, or whose reset is skipped, keeps the hypervisor's message
+     * for its next holder. Decoding on (BARs back, bus mastering off) for
+     * the table writes; a lent VF decodes, its PF's MSE held. */
+    if (unmasked && p->vf == 0U && !decodes(p)) {
+        restore_bars(p);
+        pci_cfg_write(p->bdf, 0x04, 2, (pci_cfg_read(p->bdf, 0x04, 2) & ~7U) | CMD_MEM | CMD_INTX_DIS);
+    }
+    for (u32 i = 0; unmasked && i < vmsix_n(p); i++)
         if ((v->msix[i].ctl & VEC_MASK) == 0U && decodes(p))
             vec_mask(bar_pa(p, p->msix_tbl) + 16ULL * i, true);
     pci_cfg_write(p->bdf, 0x04, 2, (pci_cfg_read(p->bdf, 0x04, 2) & ~7U) | 0x400U);

@@ -55,13 +55,13 @@ u64 cpu_arch_timer_freq(void) { return 1000000U; }
 /* BAR0 of the MSI-X function, 64 KB at BAR_PA. */
 #define BAR_PA 0xFE800000ULL
 static u8 bar[0x10000];
-static u32 bar_bad;                     /* accesses outside it */
+static u32 bar_bad;                     /* accesses outside it, or not decoded */
 
 u32 pci_bar_read32(u64 pa)
 {
     u32 v = 0;
 
-    if (pa < BAR_PA || pa + 4U > BAR_PA + sizeof(bar))
+    if (pa < BAR_PA || pa + 4U > BAR_PA + sizeof(bar) || (get32(0x04) & 2U) == 0U)
         bar_bad++;
     else
         memcpy(&v, bar + (pa - BAR_PA), 4);
@@ -70,7 +70,7 @@ u32 pci_bar_read32(u64 pa)
 
 void pci_bar_write32(u64 pa, u32 val)
 {
-    if (pa < BAR_PA || pa + 4U > BAR_PA + sizeof(bar))
+    if (pa < BAR_PA || pa + 4U > BAR_PA + sizeof(bar) || (get32(0x04) & 2U) == 0U)
         bar_bad++;
     else
         memcpy(bar + (pa - BAR_PA), &val, 4);
@@ -652,12 +652,19 @@ static void test_quiesce(void)
     TEST_ASSERT(pci_vdev_read(&v, 0x42, 2) == 0x0080U && pci_vdev_read(&v, 0x44, 4) == 0U);
     TEST_ASSERT(pci_vdev_read(&v, 0x52, 2) == 0x001FU && v.msix[0].ctl == 1U && v.msix[1].addr == 0U);
     TEST_ASSERT(v.sizing == 0U && v.p == &mdev && v.m == &m);
-    /* Decoding already off: the table is not touched. */
+    /* Decoding off, a vector unmasked: decoding goes on (BARs back, bus
+     * mastering off) for the mask, then off again. */
     put32(0x04, 0x0006U);
     mm(&v, 0x200C, 4, true, 0x0U);
     put32(0x04, 0x0000U);
+    put32(0x10, 0);
     pci_vdev_quiesce(&v);
-    TEST_ASSERT(bar32(0x200C) == 0x00010000U && bar_bad == 0U);
+    TEST_ASSERT(bar32(0x200C) == 0x00010001U && bar_bad == 0U);
+    TEST_ASSERT((get32(0x10) & ~0xFU) == (u32)BAR_PA && (get32(0x04) & 7U) == 0U);
+    /* none unmasked: the table is not touched, decoding stays off */
+    bar_put(0x200C, 0x00010000U);
+    pci_vdev_quiesce(&v);
+    TEST_ASSERT(bar32(0x200C) == 0x00010000U && bar_bad == 0U && (get32(0x04) & 2U) == 0U);
     pci_vdev_drop(&v);
 }
 
