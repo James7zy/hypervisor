@@ -452,10 +452,12 @@ void vgic_flush(struct vcpu *v)
      * SPI and vgic_vtimer_set_pending for the vtimer. The physical INTID is
      * Active until the guest deactivates the copy (EL2 only drops its
      * priority), so it fires again then and not before. The PMU's PPI by a
-     * hand pend; a passed-through SPI by the race vgic_lr_clear_vcpu
-     * describes. Kept here it would wait for an exit, since a HW deactivate
-     * makes none, and the underflow request with that copy the only valid
-     * LR would fire at once, again and again. */
+     * hand pend; a passed-through SPI only if deactivated at the
+     * distributor while still listed (none since a remote ICACTIVER is
+     * applied by the list's own pCPU, vgic_lr_clear_vcpu). Kept here it
+     * would wait for an exit, since a HW deactivate makes none, and the
+     * underflow request with that copy the only valid LR would fire at
+     * once, again and again. */
     u32 phys[VGIC_FLUSH_WANT];
     u32 held = vgic_lr_hw_held(lr, 3, want, n, placed, phys);
     for (u32 i = 0; i < n; i++) {
@@ -748,13 +750,18 @@ void vgic_cpu_off(void)
 static u32 lr_state_bits(struct vcpu *v, u32 base, u64 st)
 {
     u32 word = 0U;
+    /* a clear recorded on v and not yet applied (vgic_lr_clear_vcpu) is
+     * done; LR0, which no clear touches, is not */
+    u32 clr = __atomic_load_n(&v->arch.lr_clr[st == ICH_LR_STATE_ACTIVE ? 1 : 0][base / 32U],
+                              __ATOMIC_ACQUIRE);
 
     for (u32 j = base < 32U ? 0U : 1U; j < 4U; j++) {
         u64 lr = v == current_vcpu() ? lr_get(j)
                  : __atomic_load_n(&v->arch.ich_lr[j], __ATOMIC_RELAXED);
         u32 id = (u32)(lr & ICH_LR_VINTID_MASK);
 
-        if ((lr & st) != 0ULL && id >= base && id < base + 32U)
+        if ((lr & st) != 0ULL && id >= base && id < base + 32U &&
+            (j == 0U || (clr & (1U << (id - base))) == 0U))
             word |= 1U << (id - base);
     }
     return word;
@@ -825,26 +832,22 @@ u32 vgic_ppi_state(struct vcpu *v, bool active)
 }
 
 /* GICD/GICR ICPENDR (active false) or ICACTIVER (true) on the copies in
- * v's list registers LR1..3, under the VM's vgic_lock: the current vCPU's
- * live ones; one that is no pCPU's current vCPU, its saved ones, each slot
- * replaced only if unchanged meanwhile. A current vCPU's live list stays
- * authoritative whatever its state (a blocked one is re-picked without a
- * restore), so only cur_vcpu tells the saved list is the one it will run.
- * Its changed slots are written to the saved list too: a blocked or paused
- * one is already saved, and its pCPU may switch away without saving it
- * again (as vgic_flush does); a running one saves over them anyway.
- * One switched in between that check and the swap runs the old list: the
- * clear is lost, yet its deactivate and resample below still happen: one
- * extra resample, and a passthrough SPI made inactive while its HW copy
- * is still listed may fire again, the old copy's EOI then deactivating the
- * new one. A physical SPI a slot no longer holds is deactivated; a software
- * level line left Invalid goes to done[] (at most 3) for its resample. Returns how many in done[]; *freed tells a slot was emptied.
- * Another pCPU's current vCPU: its live list registers are that pCPU's
- * alone, so the clear is recorded on v and *asked set; the caller kicks
- * that pCPU, which applies it (vgic_lr_clear_asked), or a flush there
- * that moves the copy out of the list first (lr_clr_take); a pend made
- * after the clear withdraws it (vgic_lr_clr_withdraw). The vtimer PPI in
- * LR0 is kept, here as everywhere. */
+ * v's list registers LR1..3, under the VM's vgic_lock. The current vCPU's
+ * live ones are cleared here: a physical SPI a slot no longer holds is
+ * deactivated; a software level line left Invalid goes to done[] (at most
+ * 3) for its resample. Returns how many in done[]; *freed tells a slot was
+ * emptied.
+ * Any other vCPU's list, live on its pCPU or saved, is written by that
+ * pCPU alone: the clear is recorded on v (lr_clr) and *asked set, and that
+ * pCPU applies it (vgic_lr_clear_asked) at the caller's kick or at v's
+ * next switch-in (vgic_restore), whichever comes first; a flush there that
+ * moves the copy out of the list first takes it (lr_clr_take), a pend made
+ * after the clear withdraws it (vgic_lr_clr_withdraw), and v's next load
+ * blanks list and record alike (vgic_init). A switched-out vCPU's
+ * passthrough copy is so deactivated at its switch-in, not here: an
+ * ICACTIVER on the active HW copy of a blocked one keeps its physical SPI
+ * active until it runs again (or its VM is destroyed, which frees it). The
+ * vtimer PPI in LR0 is kept, here as everywhere. */
 u32 vgic_lr_clear_vcpu(struct vcpu *v, u32 base, u32 mask, bool active, u32 *done,
                        bool *freed, bool *asked)
 {
@@ -852,41 +855,22 @@ u32 vgic_lr_clear_vcpu(struct vcpu *v, u32 base, u32 mask, bool active, u32 *don
     u64 lr[3];
     u32 hw[3];
     u32 nh = 0U;
-    u32 changed = 0U;
+    u32 changed;
 
-    if (v == current_vcpu()) {
-        for (u32 j = 0; j < 3U; j++)
-            lr[j] = lr_get(j + 1U);
-        changed = vgic_lr_clear(lr, 3U, base, mask, st, hw, &nh);
-        for (u32 j = 0; j < 3U; j++)
-            if ((changed & (1U << j)) != 0U) {
-                lr_set(j + 1U, lr[j]);
-                __atomic_store_n(&v->arch.ich_lr[j + 1U], lr[j], __ATOMIC_RELAXED);
-            }
-    } else if (__atomic_load_n(&percpu[v->owner->config->vcpu_pcpu[v->vcpu_idx]].cur_vcpu,
-                               __ATOMIC_ACQUIRE) != v) {
-        for (u32 j = 0; j < 3U; j++) {
-            u64 old = __atomic_load_n(&v->arch.ich_lr[j + 1U], __ATOMIC_RELAXED);
-            u32 h[1];
-            u32 n1;
-
-            lr[j] = old;
-            if (vgic_lr_clear(&lr[j], 1U, base, mask, st, h, &n1) == 0U ||
-                !__atomic_compare_exchange_n(&v->arch.ich_lr[j + 1U], &old, lr[j], false,
-                                             __ATOMIC_RELAXED, __ATOMIC_RELAXED)) {
-                lr[j] = 0ULL;           /* unchanged, or saved anew: leave it */
-                continue;
-            }
-            changed |= 1U << j;
-            if (n1 != 0U)
-                hw[nh++] = h[0];
-        }
-    } else {
+    if (v != current_vcpu()) {
         __atomic_fetch_or(&v->arch.lr_clr[active ? 1 : 0][base / 32U], mask,
                           __ATOMIC_RELEASE);
         *asked = true;
         return 0U;
     }
+    for (u32 j = 0; j < 3U; j++)
+        lr[j] = lr_get(j + 1U);
+    changed = vgic_lr_clear(lr, 3U, base, mask, st, hw, &nh);
+    for (u32 j = 0; j < 3U; j++)
+        if ((changed & (1U << j)) != 0U) {
+            lr_set(j + 1U, lr[j]);
+            __atomic_store_n(&v->arch.ich_lr[j + 1U], lr[j], __ATOMIC_RELAXED);
+        }
     for (u32 i = 0; i < nh; i++) {
         if ((hw[i] >> 16) < 32U)        /* the PMU's PPI: v's own redistributor */
             gic_ppi_set_active(v->owner->config->vcpu_pcpu[v->vcpu_idx], hw[i] >> 16, false);
@@ -903,8 +887,9 @@ u32 vgic_lr_clear_vcpu(struct vcpu *v, u32 base, u32 mask, bool active, u32 *don
 }
 
 /* On v's own pCPU with v its current vCPU (a kick, or v's restore): the
- * clears other vCPUs recorded on v while it ran (vgic_lr_clear_vcpu). The
- * caller flushes after, refilling an emptied slot. No lock may be held. */
+ * clears other vCPUs recorded on v, running or switched out
+ * (vgic_lr_clear_vcpu). The caller flushes after, refilling an emptied
+ * slot. No lock may be held. */
 void vgic_lr_clear_asked(struct vcpu *v)
 {
     u32 done[3];               /* each slot empties at most once */
@@ -1100,7 +1085,8 @@ void vgic_restore(struct vcpu *vcpu)
     SYSREG_WRITE(ICH_LR1_EL2,  vcpu->arch.ich_lr[1]);
     SYSREG_WRITE(ICH_LR2_EL2,  vcpu->arch.ich_lr[2]);
     SYSREG_WRITE(ICH_LR3_EL2,  vcpu->arch.ich_lr[3]);
-    /* Clears asked while this vCPU was (becoming) its pCPU's current. */
+    /* Clears asked while this vCPU was switched out or (becoming) its
+     * pCPU's current: no other pCPU writes the saved list. */
     vgic_lr_clear_asked(vcpu);
     /* Anything that waited while this vCPU was off gets a chance now. */
     vgic_flush(vcpu);
