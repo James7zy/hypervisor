@@ -199,6 +199,28 @@ static void lpi_unpend(struct vm *m, u32 intid)
     }
 }
 
+/* LPI `intid` pending on vCPU `to`, under the vITS lock (INT, an MSI):
+ * a DISCARD, CLEAR or MOVI after it sees it. lpi_woken then. */
+static void lpi_pend(struct vm *m, u32 intid, u32 to)
+{
+    u32 n = intid - VGIC_LPI_BASE;
+
+    spin_lock(&m->vcpu[to].arch.spi_lock);
+    __atomic_store_n(&m->arch.its.lpi_pend[to][n / 64U],
+                     m->arch.its.lpi_pend[to][n / 64U] | 1ULL << (n % 64U), __ATOMIC_RELAXED);
+    spin_unlock(&m->vcpu[to].arch.spi_lock);
+}
+
+/* After the vITS lock: list, kick or wake the vCPUs (bit = idx) an LPI
+ * was made pending on, as vgic_inject_spi does. */
+static void lpi_woken(struct vm *m, u32 woken)
+{
+    vgic_vm_reprio(m, woken);
+    for (u32 i = 0; i < (u32)VCPUS_PER_VM; i++)
+        if ((woken & (1U << i)) != 0U)
+            sched_wake(&m->vcpu[i]);
+}
+
 /* MOVI: LPI `intid` pending on vCPU `from` is pending on `to` instead
  * (IHI0069 5.3.17); one already in a list register stays there, as one
  * already delivered. */
@@ -294,16 +316,10 @@ static bool its_cmd(struct vm *m, const u64 c[4], bool *refill, bool *moved, u32
         /* What an MSI of (devid, event) does (vits_inject_msi; KVM:
          * vgic_its_trigger_msi); Linux's its_irq_retrigger sends it.
          * Pending at once, so a CLEAR later in the queue sees it. */
-        u32 n;
-
         if (!ite_vcpu(m, devid, event, &e, &a, &to) ||
             (__atomic_load_n(&m->arch.vgicr[to].ctlr, __ATOMIC_RELAXED) & 1U) == 0U)
             return false;
-        n = (u32)e - VGIC_LPI_BASE;
-        spin_lock(&m->vcpu[to].arch.spi_lock);
-        __atomic_store_n(&its->lpi_pend[to][n / 64U],
-                         its->lpi_pend[to][n / 64U] | 1ULL << (n % 64U), __ATOMIC_RELAXED);
-        spin_unlock(&m->vcpu[to].arch.spi_lock);
+        lpi_pend(m, (u32)e, to);
         *woken |= 1U << to;
         return true;
     }
@@ -430,13 +446,8 @@ static int vits_mmio(struct mmio_access *acc, void *ctx)
      * those with something pending (vgic_vm_refill). */
     if (refill)
         vgic_vm_reprio(m, (1U << VCPUS_PER_VM) - 1U);
-    /* INT: list, kick or wake the target, as an MSI does (vgic_inject_spi) */
-    if (woken != 0U) {
-        vgic_vm_reprio(m, woken);
-        for (u32 i = 0; i < (u32)VCPUS_PER_VM; i++)
-            if ((woken & (1U << i)) != 0U)
-                sched_wake(&m->vcpu[i]);
-    }
+    if (woken != 0U)
+        lpi_woken(m, woken);
     return 0;
 }
 
@@ -519,10 +530,12 @@ int vits_inject_msi(struct vm *m, u64 addr, u32 data, u32 devid)
          (__atomic_load_n(&m->arch.vgicr[v].ctlr, __ATOMIC_RELAXED) & 1U) != 0U;
     if (!ok)
         its->dropped++;
+    else
+        lpi_pend(m, (u32)ite, v);       /* as INT: a DISCARD, CLEAR or MOVI after sees it */
     spin_unlock(&its->lock);
     if (!ok)
         return VITS_ENODEV;
-    vgic_inject_spi(&m->vcpu[v], (u32)ite);
+    lpi_woken(m, 1U << v);
     return 0;
 }
 

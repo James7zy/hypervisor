@@ -89,13 +89,6 @@ int mmio_bus_register(struct vm *m, u64 base, u64 len, mmio_handler_t h, void *c
     return 0;
 }
 
-void vgic_inject_spi(struct vcpu *target, u32 intid)
-{
-    injected++;
-    inj_vcpu = (u32)(target - vm[1].vcpu);      /* the index, not a field of what it points at */
-    inj_intid = intid;
-}
-
 void vgic_vm_refill(struct vm *m) { (void)m; refills++; }
 /* INV/INVALL: every vCPU (an LPI in an LR shows in no pending set);
  * INT: the vCPUs it made an LPI pending on */
@@ -108,7 +101,7 @@ void vgic_vm_reprio(struct vm *m, u32 mask)
     reprio_mask = mask;
 }
 
-/* INT wakes its target with the vITS lock free, after the flush */
+/* INT and an MSI wake their target with the vITS lock free, after the flush */
 static int wakes, wake_locked;
 static u32 wake_vcpu;
 
@@ -121,6 +114,28 @@ void sched_wake(struct vcpu *v)
     TEST_ASSERT(wake_vcpu < (u32)VCPUS_PER_VM && (reprio_mask & (1U << wake_vcpu)) != 0U);
     if (l->owner != l->next)
         wake_locked++;
+}
+
+/* vits_inject_msi, and what it made pending (under the vITS lock, with
+ * its pending set): injected, on vCPU inj_vcpu, LPI inj_intid */
+static int msi(struct vm *m, u64 addr, u32 data, u32 devid)
+{
+    u64 was[VCPUS_PER_VM][VGIC_LPI_WORDS];
+    int rc;
+
+    __builtin_memcpy(was, m->arch.its.lpi_pend, sizeof(was));
+    __builtin_memset(m->arch.its.lpi_pend, 0, sizeof(was));
+    rc = vits_inject_msi(m, addr, data, devid);
+    for (u32 c = 0; c < (u32)VCPUS_PER_VM; c++)
+        for (u32 w = 0; w < VGIC_LPI_WORDS; w++) {
+            if (m->arch.its.lpi_pend[c][w] != 0ULL) {
+                injected++;
+                inj_vcpu = c;
+                inj_intid = 8192U + 64U * w + (u32)__builtin_ctzll(m->arch.its.lpi_pend[c][w]);
+            }
+            m->arch.its.lpi_pend[c][w] |= was[c][w];
+        }
+    return rc;
 }
 
 /* what the bind would see when a command moved an event --
@@ -367,7 +382,7 @@ static void test_fuzz(void)
             break;
         case 6:
         case 7:                                             /* an MSI */
-            if (vits_inject_msi(&vm[1], ((r & 0xF0U) != 0U) ? DOORBELL : (DOORBELL + (r >> 60)),
+            if (msi(&vm[1], ((r & 0xF0U) != 0U) ? DOORBELL : (DOORBELL + (r >> 60)),
                                 (u32)(((r & 0x700U) != 0U) ? ((v >> 8) & 7U) : v),
                                 (u32)(((r & 0x3800U) != 0U) ? ((r >> 16) & 7U) : (v >> 32))) == 0)
                 msis++;
@@ -452,7 +467,7 @@ int main(void)
     /* nor does an entry the guest wrote into the table itself name one */
     set(COLT, V | 1);
     MAPTI(8, 3, 8200, 0);
-    TEST_ASSERT(vits_inject_msi(&vm[1], DOORBELL, 3, 8) == VITS_ENODEV && injected == 0);
+    TEST_ASSERT(msi(&vm[1], DOORBELL, 3, 8) == VITS_ENODEV && injected == 0);
     set(COLT, 0);
     vm[1].config = &cfg1;
     vm[1].arch.its.cmd_err = 0;
@@ -465,7 +480,7 @@ int main(void)
 
     /* Translation: the LPI goes pending on the collection's vCPU whatever
      * its configuration; the cached enable follows INV. */
-    TEST_ASSERT(vits_inject_msi(&vm[1], DOORBELL, 3, 8) == 0 && injected == 1 &&
+    TEST_ASSERT(msi(&vm[1], DOORBELL, 3, 8) == 0 && injected == 1 &&
                 inj_vcpu == 1 && inj_intid == 8200);
     TEST_ASSERT(!vits_lpi_enabled(&vm[1], 8200));
     ram[PROP - RAM + 8200 - 8192] = 0xA1;
@@ -480,32 +495,32 @@ int main(void)
 
     /* Drops: counted, ENODEV; a wrong doorbell or a VM with no vITS: EINVAL. */
     u32 dropped = vm[1].arch.its.dropped;
-    TEST_ASSERT(vits_inject_msi(&vm[1], DOORBELL, 4, 8) == VITS_ENODEV);     /* unmapped event */
-    TEST_ASSERT(vits_inject_msi(&vm[1], DOORBELL, 32, 8) == VITS_ENODEV);    /* past its ITT */
-    TEST_ASSERT(vits_inject_msi(&vm[1], DOORBELL, 3, 9) == VITS_ENODEV);     /* unmapped device */
-    TEST_ASSERT(vits_inject_msi(&vm[1], DOORBELL, 3, 256) == VITS_ENODEV);   /* past Devbits */
+    TEST_ASSERT(msi(&vm[1], DOORBELL, 4, 8) == VITS_ENODEV);     /* unmapped event */
+    TEST_ASSERT(msi(&vm[1], DOORBELL, 32, 8) == VITS_ENODEV);    /* past its ITT */
+    TEST_ASSERT(msi(&vm[1], DOORBELL, 3, 9) == VITS_ENODEV);     /* unmapped device */
+    TEST_ASSERT(msi(&vm[1], DOORBELL, 3, 256) == VITS_ENODEV);   /* past Devbits */
     TEST_ASSERT(vm[1].arch.its.dropped == dropped + 4 && injected == 1);
-    TEST_ASSERT(vits_inject_msi(&vm[1], DOORBELL + 4, 3, 8) == VITS_EINVAL);
-    TEST_ASSERT(vits_inject_msi(&vm[0], DOORBELL, 3, 8) == VITS_EINVAL);
+    TEST_ASSERT(msi(&vm[1], DOORBELL + 4, 3, 8) == VITS_EINVAL);
+    TEST_ASSERT(msi(&vm[0], DOORBELL, 3, 8) == VITS_EINVAL);
     /* A redistributor without EnableLPIs takes none. */
     MAPC(1, 0, V);
     MAPTI(8, 5, 8202, 1);
-    TEST_ASSERT(vits_inject_msi(&vm[1], DOORBELL, 5, 8) == VITS_ENODEV);
+    TEST_ASSERT(msi(&vm[1], DOORBELL, 5, 8) == VITS_ENODEV);
     vm[1].arch.vgicr[0].ctlr = 1;
-    TEST_ASSERT(vits_inject_msi(&vm[1], DOORBELL, 5, 8) == 0 && inj_vcpu == 0);
+    TEST_ASSERT(msi(&vm[1], DOORBELL, 5, 8) == 0 && inj_vcpu == 0);
     /* The Collection table is guest memory: an entry rewritten there to a
      * vCPU the VM does not have is dropped, never indexed. */
     int before = injected;
     for (u64 cpu = VCPUS_PER_VM; cpu < 64; cpu++) {
         set(COLT + 8, V | cpu);
-        TEST_ASSERT(vits_inject_msi(&vm[1], DOORBELL, 5, 8) == VITS_ENODEV && injected == before);
+        TEST_ASSERT(msi(&vm[1], DOORBELL, 5, 8) == VITS_ENODEV && injected == before);
     }
     set(COLT + 8, V | 0);
 
     /* MAPI: the EventID is the LPI. */
     MAPD(9, 14, ITT2, V);
     MAPI(9, 8195, 0);
-    TEST_ASSERT(vits_inject_msi(&vm[1], DOORBELL, 8195, 9) == 0 && inj_intid == 8195);
+    TEST_ASSERT(msi(&vm[1], DOORBELL, 8195, 9) == 0 && inj_intid == 8195);
     MAPI(9, 100, 0);                                                 /* not an LPI */
     TEST_ASSERT(errs() == 1);
 
@@ -529,7 +544,7 @@ int main(void)
     DISCARD(8, 3);
     TEST_ASSERT(mem(ITT + 3 * 8) == 0 && vm[1].arch.its.lpi_pend[1][0] == 0);
     TEST_ASSERT(!vits_lpi_vcpu(&vm[1], 8200, &lv) && lv == 7U);      /* sent nowhere now */
-    TEST_ASSERT(vits_inject_msi(&vm[1], DOORBELL, 3, 8) == VITS_ENODEV);
+    TEST_ASSERT(msi(&vm[1], DOORBELL, 3, 8) == VITS_ENODEV);
     DISCARD(8, 3);                                                   /* nothing there */
     TEST_ASSERT(errs() == 2);
 
@@ -550,7 +565,7 @@ int main(void)
     TEST_ASSERT(retargets == r0 + 1 && retarget_locked == 0 && rt_vcpu == 1);
     TEST_ASSERT(vits_msi_vcpu(&vm[1], 8, 5) == 1);
     TEST_ASSERT(vits_lpi_vcpu(&vm[1], 8202, &lv) && lv == 1U);      /* MOVI sent it on */
-    TEST_ASSERT(vits_inject_msi(&vm[1], DOORBELL, 5, 8) == 0 && inj_vcpu == 1 && inj_intid == 8202);
+    TEST_ASSERT(msi(&vm[1], DOORBELL, 5, 8) == 0 && inj_vcpu == 1 && inj_intid == 8202);
     /* Not pending: nothing pends on the new vCPU. */
     vm[1].arch.its.lpi_pend[1][0] = 0;
     MOVI(8, 5, 1);
@@ -584,9 +599,9 @@ int main(void)
     TEST_ASSERT(vits_msi_vcpu(&vm[1], 8, 5) == 0 && retargets == r0 + 5);
     /* MAPD V=0 unmaps the whole device; MAPC V=0 the collection. */
     MAPD(9, 14, 0, 0);
-    TEST_ASSERT(vits_inject_msi(&vm[1], DOORBELL, 8195, 9) == VITS_ENODEV);
+    TEST_ASSERT(msi(&vm[1], DOORBELL, 8195, 9) == VITS_ENODEV);
     MAPC(1, 0, 0);
-    TEST_ASSERT(vits_inject_msi(&vm[1], DOORBELL, 5, 8) == VITS_ENODEV);
+    TEST_ASSERT(msi(&vm[1], DOORBELL, 5, 8) == VITS_ENODEV);
 
     /* INT: the event's LPI pends on its collection's vCPU, which is
      * flushed and woken once the lock is free; CLEAR takes it back. Event 7
@@ -659,7 +674,7 @@ int main(void)
     MAPD(10, 5, FOREIGN, V);
     MAPTI(10, 0, 8200, 0);
     TEST_ASSERT(errs() == e0 + 3 && bad_maps == 0);
-    TEST_ASSERT(vits_inject_msi(&vm[1], DOORBELL, 0, 10) == VITS_ENODEV && bad_maps == 0);
+    TEST_ASSERT(msi(&vm[1], DOORBELL, 0, 10) == VITS_ENODEV && bad_maps == 0);
     /* Device and Collection tables moved outside RAM, to a BAR the DM
      * backs (mapped by Stage-2, outside the RAM window) and past it. */
     wr32(0x0, 0);
