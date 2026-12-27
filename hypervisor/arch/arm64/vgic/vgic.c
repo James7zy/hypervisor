@@ -311,13 +311,20 @@ static bool lr_clr_take_id(struct vcpu *v, u32 id)
  * pINTID << 16), taken in the spi_lock section that puts it back in the
  * pending set: ICPENDR records the clear before it clears the sets, so a
  * move either sees the record or is undone by that clear. One cleared goes
- * to cl[] for lr_clr_done. The PMU's PPI is left: its pending set ignores
- * ICPENDR0 (vgic_pmu_pend). */
+ * to cl[] for lr_clr_done. A flush may hold two copies of one vINTID (the
+ * listed one evicted, a newer pend left unplaced): the clear one took
+ * covers the other, both from before it. The PMU's PPI is left: its
+ * pending set ignores ICPENDR0 (vgic_pmu_pend). */
 static bool lr_clr_drop(struct vcpu *v, u32 w, u32 *cl, u32 *ncl)
 {
     u32 id = w & 0xFFFFU;
 
-    if (id < 32U || id >= 1020U || !lr_clr_take_id(v, id))
+    if (id < 32U || id >= 1020U)
+        return false;
+    for (u32 i = 0; i < *ncl; i++)
+        if ((cl[i] & 0xFFFFU) == id)
+            return true;
+    if (!lr_clr_take_id(v, id))
         return false;
     cl[(*ncl)++] = w;
     return true;
