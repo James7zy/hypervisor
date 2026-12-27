@@ -141,7 +141,11 @@ void gic_init(void)
 
 u32 gic_ack_irq(void)
 {
-    return (u32)(SYSREG_READ(ICC_IAR1_EL1) & 0xFFFFFFULL);
+    u32 iar = (u32)(SYSREG_READ(ICC_IAR1_EL1) & 0xFFFFFFULL);
+
+    /* this ack may cover a later kick too: no read before it is complete */
+    asm volatile("dsb sy\n\tisb" ::: "memory");
+    return iar;
 }
 
 void gic_priority_drop(u32 intid)
