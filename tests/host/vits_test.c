@@ -91,7 +91,7 @@ int mmio_bus_register(struct vm *m, u64 base, u64 len, mmio_handler_t h, void *c
 
 void vgic_vm_refill(struct vm *m) { (void)m; refills++; }
 /* INV/INVALL: every vCPU (an LPI in an LR shows in no pending set);
- * INT: the vCPUs it made an LPI pending on */
+ * INT and MOVI: the vCPUs they made an LPI pending on */
 static u32 reprio_mask;
 
 void vgic_vm_reprio(struct vm *m, u32 mask)
@@ -101,7 +101,7 @@ void vgic_vm_reprio(struct vm *m, u32 mask)
     reprio_mask = mask;
 }
 
-/* INT and an MSI wake their target with the vITS lock free, after the flush */
+/* INT, an MSI and a MOVI of a pending LPI wake their target with the vITS lock free, after the flush */
 static int wakes, wake_locked;
 static u32 wake_vcpu;
 
@@ -559,7 +559,11 @@ int main(void)
     rt_dev = 8;
     rt_ev = 5;
     vm[1].arch.its.lpi_pend[0][0] = 1ULL << 10;
+    int mw = wakes, mk = reprios;
     MOVI(8, 5, 0);
+    /* flushed and woken once, the new vCPU alone, the lock free */
+    TEST_ASSERT(reprios == mk + 1 && reprio_mask == 2U && "MOVI of a pending LPI: one kick, its target's");
+    TEST_ASSERT(wakes == mw + 1 && wake_vcpu == 1U && wake_locked == 0 && "MOVI of a pending LPI: its target woken");
     TEST_ASSERT(errs() == 2 && mem(ITT + 5 * 8) == (V | 8202));
     TEST_ASSERT(vm[1].arch.its.lpi_pend[0][0] == 0 && vm[1].arch.its.lpi_pend[1][0] == 1ULL << 10);
     TEST_ASSERT(retargets == r0 + 1 && retarget_locked == 0 && rt_vcpu == 1);
@@ -568,7 +572,10 @@ int main(void)
     TEST_ASSERT(msi(&vm[1], DOORBELL, 5, 8) == 0 && inj_vcpu == 1 && inj_intid == 8202);
     /* Not pending: nothing pends on the new vCPU. */
     vm[1].arch.its.lpi_pend[1][0] = 0;
+    mw = wakes;
+    mk = reprios;
     MOVI(8, 5, 1);
+    TEST_ASSERT(reprios == mk && wakes == mw && "MOVI of nothing pending: no kick, no wake");
     TEST_ASSERT(mem(ITT + 5 * 8) == (V | 1ULL << 32 | 8202) && rt_vcpu == 0 &&
                 vm[1].arch.its.lpi_pend[0][0] == 0 && vm[1].arch.its.lpi_pend[1][0] == 0);
     /* Refused, ITE kept, nothing retargeted: an unmapped event, an unmapped

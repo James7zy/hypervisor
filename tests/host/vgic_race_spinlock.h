@@ -37,4 +37,8 @@ static inline void spin_unlock(struct spinlock *l)
     race_unlock_seen(l);
 }
 
+/* the product's own full fences stop at host_on_barrier too */
+#include <arch/barrier.h>
+#define __atomic_thread_fence(order) host_barrier()
+
 #endif /* HV_ARCH_SPINLOCK_H */

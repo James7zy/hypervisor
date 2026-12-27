@@ -42,6 +42,7 @@
  * VGICRACE_DIRECTED=0: the random rounds alone. */
 #define _POSIX_C_SOURCE 200809L
 #include <pthread.h>
+#include <setjmp.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -59,6 +60,9 @@
 #include "vgic_its.h"
 #include "vgic_v3_mmio.h"
 #include "gic_v3.h"
+#include "vpsci.h"
+#include <arch/barrier.h>
+#include <arch/psci.h>
 #include "host_test.h"
 #include <arch/sysreg.h>   /* last: the shim's register file */
 
@@ -102,7 +106,7 @@ static _Thread_local u64 rng;
 static u64 bad;
 static void fail(const char *what, int line)
 {
-    if (__atomic_fetch_add(&bad, 1, RLX) < 8U)
+    if (__atomic_fetch_add(&bad, 1, RLX) < 16U)
         printf("FAIL line %d: %s\n", line, what);
 }
 #define FZ(c) do { if (!(c)) fail(#c, __LINE__); } while (0)
@@ -1026,16 +1030,6 @@ static void guest_gic(u32 p)
     }
 }
 
-/* vcpu_arch_block's vGIC part (guest/vm.c, not built here: keep in step),
- * v BLOCKED already */
-static void arch_block(struct vcpu *v)
-{
-    __atomic_thread_fence(__ATOMIC_SEQ_CST);
-    vgic_lr_clear_asked(v);
-    vgic_flush(v);
-    vgic_save(v);
-}
-
 static void step(u32 p)
 {
     struct vcpu *v = cur(p);
@@ -1074,7 +1068,7 @@ static void step(u32 p)
                 return;
             set_st(v, VCPU_BLOCKED);
             ev(12, m << 8 | v->vcpu_idx, 0);
-            arch_block(v);
+            vgic_block(v);
             if (vgic_spi_any(v))
                 (void)cas_st(v, VCPU_BLOCKED, VCPU_RUNNABLE);   /* the wake that raced it */
             if (rnd(2) != 0U)
@@ -1104,10 +1098,17 @@ static u64 seed, steps;
  * between two locked sections. jrng 0: a thread that never sleeps. */
 static _Thread_local u32 *lock_last;
 static _Thread_local u64 jrng;
+static void (*on_any_lock)(void);         /* once, at the any_left'th lock from now */
+static u32 any_left;
 void race_lock_seen(u32 *p)
 {
     const struct timespec t = { 0, 20000 };
+    void (*f)(void) = __atomic_load_n(&on_any_lock, RLX);
 
+    if (f != NULL && any_left-- == 0U) {
+        __atomic_store_n(&on_any_lock, NULL, RLX);
+        f();
+    }
     lock_last = p;
     if (jrng == 0ULL || delay == 0U)
         return;
@@ -2114,9 +2115,17 @@ static void case_send_after_clear_then_off(bool old_listed)
                         : "an SPI sent after a clear lost to its record at a CPU_OFF", __LINE__);
 }
 
-/* And vCPU 1 blocking instead (CPU_SUSPEND: no look at its sets after): its
- * flush alone leaves the SPI for the kick, which finds another vCPU there.
- * The hand-off's own wake came while it still ran. */
+/* And vCPU 1 blocking instead (vgic_block, before the caller's own look at
+ * its sets): its flush alone leaves the SPI for the kick, which finds another vCPU there.
+ * The hand-off's own wake came while it still ran. The barrier between its
+ * BLOCKED and its look at the clears and the sets comes before both. */
+static bool barrier_first;
+static void at_block_barrier(void)
+{
+    struct vcpu *t = &vm[0].vcpu[1];
+
+    barrier_first = st(t) == VCPU_BLOCKED && clr_asked(t, 36) && pend_on(t, 36);
+}
 static void case_send_after_clear_blocks(void)
 {
     struct vcpu *t = &vm[0].vcpu[1];
@@ -2130,7 +2139,12 @@ static void case_send_after_clear_blocks(void)
     FZ(clr_asked(t, 36) && pend_on(t, 36));
     on(1);
     set_st(t, VCPU_BLOCKED);
-    arch_block(t);
+    barrier_first = false;
+    host_on_barrier = at_block_barrier;
+    vgic_block(t);
+    host_on_barrier = NULL;
+    if (!barrier_first)
+        fail("a vCPU blocks with no barrier before it looks at its clears and pending sets", __LINE__);
     if (st(t) != VCPU_RUNNABLE || !listed_on(1, 36))
         fail("a vCPU blocked on an SPI sent after a clear, never woken", __LINE__);
 }
@@ -2293,6 +2307,371 @@ static void case_model_reroute_twice(void)
     FZ(listed_on(1, 36) && guest_ack(1));
 }
 
+/* the four writes that make an interrupt deliverable, and their undoing */
+static const struct { const char *name; u32 id; u64 off_reg; u32 off; u64 on_reg; u32 on; } en_reg[] = {
+    { "GICR_ISENABLER0", 3, VGICR_ICENABLER0, 1U << 3, VGICR_ISENABLER0, 1U << 3 },
+    { "GICR_IGROUPR0", 3, VGICR_IGROUPR0, ~(1U << 3), VGICR_IGROUPR0, ~0U },
+    { "GICD_ISENABLER", 36, VGICD_ICENABLER_BASE + 4U, 1U << 4, VGICD_ISENABLER_BASE + 4U, 1U << 4 },
+    { "GICD_IGROUPR", 36, VGICD_IGROUPR_BASE + 4U, ~(1U << 4), VGICD_IGROUPR_BASE + 4U, ~0U },
+};
+#define NR_EN (sizeof(en_reg) / sizeof(en_reg[0]))
+/* the current vCPU writes register i, for vCPU c's interrupt */
+static void en_write(u32 i, u32 c, bool en)
+{
+    bool dist = en_reg[i].id >= 32U;
+    u64 reg = en ? en_reg[i].on_reg : en_reg[i].off_reg;
+
+    wr(dist, dist ? reg : sgi_frame(c, reg), 4, en ? en_reg[i].on : en_reg[i].off);
+}
+
+/* vCPU c runs. The other vCPU makes an interrupt of c's deliverable (enables
+ * it, or moves it to Group 1), then looks whether it is pending. Right at the
+ * barrier between the two a sender pends it, and c's flush for that sender's
+ * kick has found it still undeliverable: only the writer can kick c now. */
+static struct { struct vcpu *t; u32 id; bool stored; } es;
+static void send_at_barrier(void)
+{
+    es.stored = vgicv3_irq_enabled(0, es.t->vcpu_idx, es.id);
+    if (es.id < 32U) {
+        vgic_sgi_putback(es.t, 1U << es.id);
+    } else {
+        spin_lock(&es.t->arch.spi_lock);
+        es.t->arch.spi_pend[es.id / 64U] |= 1ULL << (es.id % 64U);
+        spin_unlock(&es.t->arch.spi_lock);
+    }
+    FZ(__atomic_load_n(&kick, RLX) == 0U);      /* its kick is spent */
+}
+static void case_enable_racing_send(void)
+{
+    /* c = 0 too: a barrier inside the refill's walk comes too late for it */
+    for (u32 i = 0; i < NR_EN; i++)
+        for (u32 c = 0; c < NVC; c++) {
+            bool ran;
+            const char *what = NULL;
+
+            setup();
+            es.t = &vm[0].vcpu[c];
+            es.id = en_reg[i].id;
+            es.stored = false;
+            on(1U - c);
+            if (en_reg[i].id >= 32U)
+                reroute(0, en_reg[i].id, c);
+            en_write(i, c, false);
+            FZ(!vgicv3_irq_enabled(0, c, en_reg[i].id));
+            on(c);
+            kick_take(c);
+            on(1U - c);
+            __atomic_store_n(&kick, 0U, RLX);
+
+            host_on_barrier = send_at_barrier;
+            en_write(i, c, true);
+            ran = host_on_barrier == NULL;
+            host_on_barrier = NULL;
+            FZ(vgicv3_irq_enabled(0, c, en_reg[i].id));
+            if (!ran)
+                what = "no barrier between an enable's store and its look at what is pending";
+            else if (!es.stored)
+                what = "the barrier comes before the enable's store";
+            else if ((__atomic_load_n(&kick, RLX) & (1U << c)) == 0U)
+                what = "enabled and pending, never kicked: looked before the barrier";
+            on(c);
+            kick_take(c);
+            if (what == NULL && !listed_on(c, en_reg[i].id))
+                what = "enabled, pending and kicked, not listed";
+            if (what != NULL) {
+                fail(what, __LINE__);
+                printf("  %s, INTID %u of vCPU %u\n", en_reg[i].name, en_reg[i].id, c);
+                break;                          /* once a register */
+            }
+        }
+}
+
+/* A pending copy listed on vCPU 1 is disabled (or moved to Group 0); the
+ * flush for that kick takes it back into the pending set. vCPU 0 makes it
+ * deliverable again meanwhile: it sees the copy in the set and kicks, or the
+ * flush sees the enable and lists it again. */
+static u32 rt_reg;
+static bool rt_back;                        /* the copy was in the set then */
+static void retract_enable(void)
+{
+    const struct vcpu *t = &vm[0].vcpu[1];
+    u32 was = me, id = en_reg[rt_reg].id;
+
+    rt_back = id < 32U ? (__atomic_load_n(&t->arch.sgi_pending, RLX) & (1U << id)) != 0U : pend_on(t, id);
+    on(0);
+    en_write(rt_reg, 1, true);
+    on(was);
+}
+static void retract_setup(u32 i)
+{
+    struct vcpu *t = &vm[0].vcpu[1];
+    u32 id = en_reg[i].id;
+
+    setup();
+    rt_reg = i;
+    on(0);
+    if (id >= 32U)
+        reroute(0, id, 1);
+    on(1);
+    if (id >= 32U)
+        vgic_inject_spi(t, id);
+    else
+        vgic_sgi_putback(t, 1U << id);
+    vgic_flush(t);
+    FZ(listed_on(1, id));
+    on(0);
+    en_write(i, 1, false);
+    on(1);
+    FZ(listed_on(1, id) && (__atomic_load_n(&kick, RLX) & 2U) != 0U);
+}
+static void case_enable_racing_retract(void)
+{
+    for (u32 i = 0; i < NR_EN; i++) {
+        u32 id = en_reg[i].id, n;
+        const char *what = NULL;
+
+        /* at every lock the flush takes, however many they are */
+        for (n = 0; ; n++) {
+            retract_setup(i);
+            any_left = n;
+            __atomic_store_n(&on_any_lock, retract_enable, RLX);
+            kick_take(1);                   /* the disable's: what is owed now is the enable's */
+            if (__atomic_load_n(&on_any_lock, RLX) != NULL)
+                break;
+            kick_take(1);
+            if (!listed_on(1, id)) {
+                fail("enabled again as a flush took its disabled copy back: pending, never kicked", __LINE__);
+                printf("  %s, INTID %u, at lock %u of the flush\n", en_reg[i].name, id, n);
+                break;
+            }
+        }
+        __atomic_store_n(&on_any_lock, NULL, RLX);
+        FZ(n != 0U);
+
+        retract_setup(i);
+        host_on_barrier = retract_enable;
+        kick_take(1);
+        if (host_on_barrier != NULL)
+            what = "no barrier between a flush's putting a disabled copy back and its look at the enables";
+        else if (!rt_back)
+            what = "a flush's barrier comes before its disabled copy is back in the set";
+        else if (!listed_on(1, id))
+            what = "a flush looks at the enables before the barrier after its put-back";
+        host_on_barrier = NULL;
+        if (what != NULL) {
+            fail(what, __LINE__);
+            printf("  %s, INTID %u\n", en_reg[i].name, id);
+        }
+    }
+}
+
+/* The disabled copy was cleared too (the record not applied yet): the flush
+ * drops it. SPI 36 is enabled and raised anew meanwhile, and finds no slot:
+ * 37 takes the one freed, the others are Active. That raise is not the old
+ * copy. */
+static void raise_anew(void)
+{
+    u32 was = me;
+
+    on(0);
+    wr(true, VGICD_ISENABLER_BASE + 4U, 4, 1U << 4);
+    vgic_inject_spi(&vm[0].vcpu[1], 36);
+    on(was);
+}
+static void case_raise_after_dropped_copy(void)
+{
+    struct vcpu *t = &vm[0].vcpu[1];
+    u32 n;
+
+    for (n = 0; ; n++) {
+        setup();
+        on(0);
+        reroute(0, 36, 1);
+        reroute(0, 37, 1);
+        wr(true, VGICD_IPRIORITYR_BASE + 37U, 1, 0x20);
+        on(1);
+        vgic_inject_spi(t, 36);
+        for (u32 j = 1; j < 4U; j++)
+            if (LR_ST(live(1)[j]) == 0U)
+                live(1)[j] = ICH_LR_STATE_ACTIVE | ICH_LR_GROUP1 | (3U + j);
+        on(0);
+        wr(true, VGICD_ICENABLER_BASE + 4U, 4, 1U << 4);
+        clear_spi(0, 36);
+        vgic_inject_spi(t, 37);
+        on(1);
+        FZ(listed_on(1, 36) && clr_asked(t, 36) && !pend_on(t, 36) && pend_on(t, 37));
+        any_left = n;
+        __atomic_store_n(&on_any_lock, raise_anew, RLX);
+        vgic_flush(t);
+        if (__atomic_load_n(&on_any_lock, RLX) != NULL)
+            break;
+        FZ(listed_on(1, 37));
+        kick_take(1);
+        if (!listed_on(1, 36) && !pend_on(t, 36)) {
+            fail("an SPI raised anew lost to a flush's drop of its cleared old copy", __LINE__);
+            printf("  at lock %u of the flush\n", n);
+            break;
+        }
+    }
+    __atomic_store_n(&on_any_lock, NULL, RLX);
+    FZ(n != 0U);
+}
+
+/* VM 0's level line, high, listed on vCPU 1 */
+#define LVL_BIT (1U << ((SPI0 + VDML) % 32U))
+static void level_listed(void)
+{
+    setup();
+    on(0);
+    reroute(0, SPI0 + VDML, 1);
+    dev_raise(2, 0);
+    on(1);
+    kick_take(1);
+    FZ(listed_on(1, SPI0 + VDML));
+}
+/* Disabled and cleared, its copy is dropped by a flush before the clear's
+ * kick. Still high, it is pending again at once. */
+static void case_level_after_dropped_copy(void)
+{
+    level_listed();
+    on(0);
+    wr(true, VGICD_ICENABLER_BASE + 4U, 4, LVL_BIT);
+    wr(true, VGICD_ICPENDR_BASE + 4U, 4, LVL_BIT);
+    on(1);
+    vgic_flush(&vm[0].vcpu[1]);
+    kick_take(1);
+    if (!pend_on(&vm[0].vcpu[1], SPI0 + VDML))
+        fail("a level line still high lost with a flush's drop of its cleared copy", __LINE__);
+}
+
+/* vCPU 1 sleeps and another VM's vCPU has its pCPU: the kick finds that
+ * one, so whoever gives vCPU 1 something to take must wake it too. */
+static void block_away(void)
+{
+    struct vcpu *t = &vm[0].vcpu[1];
+
+    on(1);
+    set_st(t, VCPU_BLOCKED);
+    vgic_block(t);
+    FZ(st(t) == VCPU_BLOCKED);
+    __atomic_store_n(&percpu[1].cur_vcpu, on_pcpu(1, 1), __ATOMIC_SEQ_CST);
+    on(0);
+}
+static void case_wake_movi(void)
+{
+    struct vcpu *t = &vm[0].vcpu[1];
+    u32 id = LPI(0, 0), m = 0;
+
+    setup();
+    block_away();
+    on(2);                                  /* pends on vCPU 0, not flushed there */
+    spin_lock(&vm[0].irq_lock);
+    FZ(vits_inject_msi(&vm[0], BOARD_GIC_ITS_BASE + GITS_TRANSLATER, 0, 0) == 0);
+    spin_unlock(&vm[0].irq_lock);
+    FZ(pend_on(&vm[0].vcpu[0], id));
+    on(0);
+    C_MOVI(0, 0, 1);
+    FZ(pend_on(t, id));
+    on(1);
+    kick_take(1);
+    if (st(t) != VCPU_RUNNABLE) {
+        fail("a MOVI gave a sleeping vCPU a pending LPI and did not wake it", __LINE__);
+        return;
+    }
+    switch_in(1, t);
+    FZ(listed_on(1, id));
+}
+/* vCPU 1 sleeps with VM 0's level line Active, still high. Its deactivation
+ * applies, and the line pends again, only once vCPU 1 runs. A read of the
+ * state, or a clear of the pending one, gives it nothing: no wake. */
+static void case_wake_icactiver(void)
+{
+    struct vcpu *t = &vm[0].vcpu[1];
+    u32 id = SPI0 + VDML, bit = LVL_BIT;
+
+    level_listed();
+    for (u32 j = 1; j < 4U; j++)
+        if (LR_ID(live(1)[j]) == id)        /* acknowledged */
+            live(1)[j] = (live(1)[j] & ~ICH_LR_STATE_PENDING) | ICH_LR_STATE_ACTIVE;
+    block_away();
+    FZ((rd(true, VGICD_ISACTIVER_BASE + 4U) & bit) != 0U);
+    (void)rd(false, sgi_frame(1, VGICR_ISACTIVER0));
+    wr(true, VGICD_ICPENDR_BASE + 4U, 4, bit);
+    if (st(t) != VCPU_BLOCKED)
+        fail("a read of the active state or an ICPENDR woke a sleeping vCPU", __LINE__);
+    set_st(t, VCPU_BLOCKED);
+    wr(true, VGICD_ICACTIVER_BASE + 4U, 4, bit);
+    on(1);
+    kick_take(1);
+    if (st(t) != VCPU_RUNNABLE) {
+        fail("an ICACTIVER of a sleeping vCPU's high level line did not wake it", __LINE__);
+        return;
+    }
+    switch_in(1, t);
+    if (!listed_on(1, id) && !pend_on(t, id))
+        fail("a level line still high not pending again after its ICACTIVER", __LINE__);
+}
+
+/* PSCI CPU_SUSPEND (vpsci.c) on this vGIC: the rest of what it calls */
+static jmp_buf unwind;
+void hv_restore(void) { longjmp(unwind, 1); }
+void vcpu_arch_block(struct vcpu *v) { vgic_block(v); }
+void sched_yield_cur(void) { }
+void sched_enqueue(struct vcpu *v) { (void)v; FZ(!"queued by a CPU_SUSPEND"); }
+void cpu_arch_kick(u32 pcpu) { gic_kick_pcpu(pcpu); }
+void vm_guest_stop(struct vm *m, u32 event) { (void)m; (void)event; FZ(!"stopped by a CPU_SUSPEND"); }
+static void suspend(void)
+{
+    static struct arch_regs r;
+
+    r.x[0] = PSCI_CPU_SUSPEND_64;
+    if (setjmp(unwind) == 0)
+        psci_handle(&r);
+    FZ(r.x[0] == PSCI_RET_SUCCESS);
+}
+
+/* vCPU 1 calls CPU_SUSPEND, IRQs masked, with an interrupt waiting that no
+ * flush will place, so none will wake it: it must not stay blocked.
+ *   listed: SPI 36 sits pending in a list register already;
+ *   full:   SGI 3 waits in the set, the three list registers all Active;
+ *   shared: SPI 36 waits disabled; another VM's vCPU then runs here, and
+ *           takes the kick when vCPU 0 enables 36. */
+static void case_suspend_pending(const char *how)
+{
+    struct vcpu *t = &vm[0].vcpu[1];
+    u32 id = how[0] == 'f' ? 3U : 36U;
+
+    setup();
+    on(0);
+    reroute(0, 36, 1);
+    if (how[0] == 's')
+        wr(true, VGICD_ICENABLER_BASE + 4U, 4, 1U << 4);
+    on(1);
+    if (how[0] == 'f') {
+        for (u32 j = 1; j < 4U; j++)
+            live(1)[j] = ICH_LR_STATE_ACTIVE | ICH_LR_GROUP1 | (3U + j);
+        on(0);
+        vgic_sgi_trap((3ULL << 24) | 2U, true);
+        on(1);
+    } else {
+        vgic_inject_spi(t, 36);
+    }
+    kick_take(1);
+    FZ(st(t) == VCPU_RUNNING && listed_on(1, id) == (how[0] == 'l'));
+    suspend();
+    if (how[0] == 's') {
+        __atomic_store_n(&percpu[1].cur_vcpu, on_pcpu(1, 1), __ATOMIC_SEQ_CST);
+        on(0);
+        wr(true, VGICD_ISENABLER_BASE + 4U, 4, 1U << 4);
+        on(1);
+    }
+    kick_take(1);
+    if (st(t) != VCPU_RUNNABLE) {
+        fail("a CPU_SUSPEND with an interrupt waiting left its vCPU blocked", __LINE__);
+        printf("  %s: INTID %u %s\n", how, id, how[0] == 'l' ? "in a list register" : "in the pending set");
+    }
+}
+
 static u64 env(const char *name, u64 dflt)
 {
     const char *s = getenv(name);
@@ -2332,6 +2711,15 @@ int main(void)
         case_clear_later_hop();
         case_off_lpi_past_off();
         case_model_reroute_twice();
+        case_enable_racing_send();
+        case_enable_racing_retract();
+        case_raise_after_dropped_copy();
+        case_level_after_dropped_copy();
+        case_wake_movi();
+        case_wake_icactiver();
+        case_suspend_pending("listed");
+        case_suspend_pending("full");
+        case_suspend_pending("shared");
     }
     for (u32 i = 0; i < rounds && bad == 0U; i++, seed++)
         run();

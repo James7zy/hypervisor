@@ -47,6 +47,7 @@
 #define CLR_SPI         44U   /* listed at running vCPU1, unpended by vCPU0 */
 #define ACT_SPI         46U   /* acked by running vCPU1, deactivated by vCPU0 */
 #define SYNC_SPI        47U   /* deactivated by running vCPU1 with no exit after */
+#define SLEEP_SGI       8U    /* vCPU0 to itself, masked, before a CPU_SUSPEND */
 #define SYNC_SGI        11U   /* the same, an SGI vCPU1 sends itself */
 #define GICD            0x08000000UL
 #define RET_INVALID_PARAMETERS  (~1UL)   /* -2 */
@@ -54,6 +55,7 @@
 static volatile int g_fired;
 static volatile int g_off_spi;
 static volatile int g_self_spi;
+static volatile int g_sleep_sgi;   /* SLEEP_SGI taken */
 static volatile int g_stray_sgi;   /* SGI 6: sent only at a foreign affinity */
 static volatile unsigned long g_off_cpu, g_self_cpu;   /* Aff0 that took it */
 static volatile unsigned long sec_flag;   /* handshake, see psci_secondary_main */
@@ -83,6 +85,9 @@ void svm_irq_handler(void)
             g_self_spi++;
         }
     }
+
+    if (intid == SLEEP_SGI)
+        g_sleep_sgi++;
 
     if (intid == 6U)
         g_stray_sgi++;
@@ -162,9 +167,9 @@ static void psci_secondary_main(void)
     sec_flag = 11;
     (void)svm_hvc4(PSCI_CPU_SUSPEND_32, 0UL, 0UL, 0UL);
     /* And a third time: vCPU0 pends SPI 43 to us disabled, then enables it.
-     * Pending it wakes us already (a spurious return, as PSCI allows):
-     * suspend again until it is taken, IRQs masked from the check to the
-     * call so a delivery in between cannot leave us suspended. */
+     * Pending it wakes us already, and while it waits disabled every further
+     * call returns at once (spurious returns, as PSCI allows): suspend again
+     * until it is taken. The enable finds us awake or between two calls. */
     while (sec_flag != 13)
         ;
     sec_flag = 14;
@@ -478,6 +483,34 @@ void SVM_ENTRY _start(void)
     check(r == 0 && canary == 0xC0FFEEUL,
           "SVM: CPU_SUSPEND(powerdown) returned, context intact\n");
 
+    /* CPU_SUSPEND with an SGI already listed and IRQs masked: a pending
+     * interrupt ends the suspend, taken or not. The timer, 2 s out, would
+     * end it too, so the time tells which did (limit 1 s: a stalled host
+     * must not fail it); ICC_HPPIR1_EL1 shows that the SGI is listed, not
+     * taken, before the call. */
+    {
+        unsigned long hppir, t0, took;
+
+        __asm__ volatile("msr daifset, #2\n\tisb");
+        __asm__ volatile("msr CNTV_TVAL_EL0, %0" :: "r"(freq * 2UL));
+        __asm__ volatile("msr CNTV_CTL_EL0, %0\n\tisb" :: "r"(1UL));
+        __asm__ volatile("msr ICC_SGI1R_EL1, %0\n\tisb" :: "r"(((unsigned long)SLEEP_SGI << 24) | 0x1UL));
+        __asm__ volatile("mrs %0, ICC_HPPIR1_EL1" : "=r"(hppir));
+        t0 = cntvct();
+        r = svm_hvc4(PSCI_CPU_SUSPEND_32, 0UL, 0UL, 0UL);
+        took = cntvct() - t0;
+        __asm__ volatile("msr CNTV_CTL_EL0, %0\n\tisb" :: "r"(0UL));
+        check((hppir & 0xFFFFFFUL) == SLEEP_SGI && g_sleep_sgi == 0,
+              "SVM: an SGI is listed, masked, before the CPU_SUSPEND\n");
+        svm_puts(r == 0 && took < freq
+                     ? "SVM: CPU_SUSPEND with an SGI listed returned at once\n"
+                     : "SVM: CHECK FAILED: CPU_SUSPEND slept on a listed SGI until its timer\n");
+        __asm__ volatile("msr daifclr, #2\n\tisb");
+        for (t0 = cntvct(); g_sleep_sgi == 0 && cntvct() - t0 < freq / 20UL; )
+            ;
+        check(g_sleep_sgi == 1, "SVM: the listed SGI was taken once unmasked\n");
+    }
+
     /* CPU_ON brings up vCPU1 (affinity Aff0=1) via the slice-A kick path. */
     r = svm_hvc4(PSCI_CPU_ON_64, 1UL,
                  (unsigned long)psci_secondary_entry, 0xCAFEUL);
@@ -534,8 +567,8 @@ void SVM_ENTRY _start(void)
           "SVM: GICR_ISPENDR0 on vCPU1's frame woke it blocked\n");
 
     /* An SPI routed to blocked vCPU1, pending but disabled, must not be
-     * taken; the GICD_ISENABLER write must deliver it, waking vCPU1 from
-     * its re-suspend: the refill reaches every vCPU. */
+     * taken; the GICD_ISENABLER write must deliver it to vCPU1, which it
+     * keeps awake: the refill reaches every vCPU. */
     {
         unsigned int bit = 1U << (EN_SPI - 32U);
 

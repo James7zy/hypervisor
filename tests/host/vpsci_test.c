@@ -34,6 +34,8 @@ static jmp_buf unwind;
 static u32 restores, cpu_offs, blocks, stops, stop_event, kicks, last_kick, bad;
 static u32 enq[NR_VMS][VCPUS_PER_VM];
 static struct vm *stop_vm;
+static u32 yields;
+static bool lr_pending, spi_pending;    /* what CPU_SUSPEND finds after blocking */
 static u64 seed = 0x9E3779B97F4A7C15ULL;
 
 static u64 rnd(void)
@@ -48,10 +50,11 @@ int printk(const char *fmt, ...) { (void)fmt; return 0; }
 
 void hv_restore(void) { restores++; longjmp(unwind, 1); }
 void vgic_cpu_off(void) { cpu_offs++; }
-void vcpu_arch_block(struct vcpu *v) { blocks++; if (v != current_vcpu()) bad++; }
-bool vgic_has_pending(struct vcpu *v) { (void)v; return false; }
-bool vgic_spi_any(struct vcpu *v) { (void)v; return false; }
-void sched_yield_cur(void) { bad++; }    /* nothing pends: it stays blocked */
+void vcpu_arch_block(struct vcpu *v) { blocks++; if (v != current_vcpu() || v->state != VCPU_BLOCKED) bad++; }
+bool vgic_has_pending(struct vcpu *v) { if (v != current_vcpu()) bad++; return lr_pending; }
+bool vgic_spi_any(struct vcpu *v) { if (v != current_vcpu()) bad++; return spi_pending; }
+/* as the scheduler's: the current vCPU, RUNNABLE, goes to its queue */
+void sched_yield_cur(void) { yields++; if (current_vcpu()->state != VCPU_RUNNABLE) bad++; }
 void cpu_arch_kick(u32 pcpu) { kicks++; last_kick = pcpu; if (pcpu >= (u32)NR_CPUS) bad++; }
 void vm_guest_stop(struct vm *m, u32 event) { stops++; stop_vm = m; stop_event = event; }
 
@@ -85,6 +88,7 @@ static void reset(void)
 /* One call from vm[i].vcpu[j]: x0 after the call, or ~0 - 0x100 for a
  * call that unwound (CPU_OFF, SUSPEND, SYSTEM_*). */
 #define UNWOUND 0xFFFFFFFFFFFFFEFFULL
+static u64 suspend_x0;                   /* what a CPU_SUSPEND left for its return */
 static u64 call(u32 i, u32 j, u64 fn, u64 a1, u64 a2, u64 a3)
 {
     struct arch_regs r;
@@ -92,8 +96,10 @@ static u64 call(u32 i, u32 j, u64 fn, u64 a1, u64 a2, u64 a3)
     memset(&r, 0, sizeof(r));
     r.x[0] = fn; r.x[1] = a1; r.x[2] = a2; r.x[3] = a3;
     percpu[0].cur_vcpu = &vm[i].vcpu[j];
-    if (setjmp(unwind) != 0)
+    if (setjmp(unwind) != 0) {
+        suspend_x0 = r.x[0];
         return UNWOUND;
+    }
     psci_handle(&r);
     return r.x[0];
 }
@@ -204,6 +210,34 @@ static void directed(void)
                 stops == 3U && stop_event == VM_LIFELINE_GUEST_OFF);
 }
 
+/* CPU_SUSPEND looks again once blocked (as a trapped WFI does): an
+ * interrupt listed or waiting before that is woken for by nobody. Each
+ * place on its own, then none. */
+static void suspend_recheck(void)
+{
+    struct vcpu *v = &vm[1].vcpu[0];
+
+    for (u32 k = 0; k < 4U; k++) {
+        u32 b = blocks, y = yields;
+
+        v->state = VCPU_RUNNING;
+        lr_pending = k == 0U;
+        spi_pending = k == 1U;
+        v->arch.sgi_pending = k == 2U ? 1U << 3 : 0U;
+        TEST_ASSERT(call(1, 0, PSCI_CPU_SUSPEND_64, 0, 0, 0) == UNWOUND &&
+                    suspend_x0 == PSCI_RET_SUCCESS && blocks == b + 1U);
+        if (k == 0U)
+            TEST_ASSERT(v->state == VCPU_RUNNABLE && yields == y + 1U && "listed: suspended for good");
+        else if (k == 1U)
+            TEST_ASSERT(v->state == VCPU_RUNNABLE && yields == y + 1U && "SPI waiting: suspended for good");
+        else if (k == 2U)
+            TEST_ASSERT(v->state == VCPU_RUNNABLE && yields == y + 1U && "SGI waiting: suspended for good");
+        else
+            TEST_ASSERT(v->state == VCPU_BLOCKED && yields == y && "nothing waiting: it sleeps");
+    }
+    lr_pending = spi_pending = false;
+}
+
 static const u32 fns[] = {
     PSCI_VERSION, PSCI_CPU_OFF, PSCI_CPU_SUSPEND_32, PSCI_CPU_SUSPEND_64,
     PSCI_CPU_ON_32, PSCI_CPU_ON_64, PSCI_AFFINITY_INFO_32, PSCI_AFFINITY_INFO_64,
@@ -307,6 +341,7 @@ int main(void)
 {
     one_vcpu();
     directed();
+    suspend_recheck();
     TEST_ASSERT(bad == 0U);
     fuzz();
     printf("vpsci_test: %d run, %d failed\n", tests_run, tests_failed);

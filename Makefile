@@ -915,7 +915,8 @@ $(BUILD_DIR)/host/vits_test: tests/host/vits_test.c hypervisor/arch/arm64/vgic/v
 $(BUILD_DIR)/host/vgic_mmio_test: tests/host/vgic_mmio_test.c hypervisor/arch/arm64/vgic/vgic_v3_mmio.c \
     hypervisor/arch/arm64/vgic/vgic_v3_mmio.h hypervisor/arch/arm64/include/arch/vm.h \
     hypervisor/arch/arm64/irq/gic_v3.h \
-    hypervisor/include/vm.h hypervisor/lib/string.c tests/host/arch/percpu.h tests/host/host_test.h
+    hypervisor/include/vm.h hypervisor/lib/string.c tests/host/arch/percpu.h tests/host/arch/barrier.h \
+    tests/host/host_test.h
 	@mkdir -p $(dir $@)
 	$(HOST_CC) $(HOST_TEST_CFLAGS) -pthread -Itests/host \
 	    -Ihypervisor/arch/arm64/irq -Ihypervisor/arch/arm64/board/qemu_virt \
@@ -964,7 +965,7 @@ $(BUILD_DIR)/host/vgic_fuzz_test: tests/host/vgic_fuzz_test.c $(VGIC_FUZZ_SRCS) 
     hypervisor/arch/arm64/vgic/vgic_debug.h hypervisor/arch/arm64/board/qemu_virt/board.h \
     hypervisor/include/vm.h hypervisor/include/virq.h hypervisor/include/sched.h \
     hypervisor/include/vm_config.h hypervisor/include/mmio.h \
-    tests/host/arch/percpu.h tests/host/host_test.h
+    tests/host/arch/percpu.h tests/host/arch/barrier.h tests/host/host_test.h
 	@mkdir -p $(dir $@)
 	$(HOST_CC) $(HOST_TEST_CFLAGS) -Itests/host/vgic_fuzz -Itests/host \
 	    -Ihypervisor/arch/arm64/irq -Ihypervisor/arch/arm64/board/qemu_virt \
@@ -993,13 +994,15 @@ $(BUILD_DIR)/host/vgic_race_test: tests/host/vgic_race_test.c $(VGIC_FUZZ_SRCS) 
     hypervisor/arch/arm64/vgic/vgic_lr.h hypervisor/arch/arm64/vgic/vgic_v3_mmio.h \
     hypervisor/arch/arm64/include/arch/vm.h hypervisor/arch/arm64/vgic/vgic_sgi.h \
     hypervisor/include/vm.h hypervisor/include/spinlock.h tests/host/arch/percpu.h \
-    tests/host/vgic_race_spinlock.h
+    hypervisor/arch/arm64/vmexit/vpsci.c hypervisor/common/vm/vcpu_state.c \
+    tests/host/arch/barrier.h tests/host/vgic_race_spinlock.h
 	@mkdir -p $(dir $@)
 	$(HOST_CC) $(HOST_TSAN_CFLAGS) -Itests/host/vgic_fuzz -Itests/host \
 	    -Ihypervisor/arch/arm64/irq -Ihypervisor/arch/arm64/board/qemu_virt \
 	    -Ihypervisor/arch/arm64/include -Ihypervisor/arch/x86/include \
 	    -include tests/host/vgic_race_spinlock.h -DCONFIG_NR_CPUS=4 \
-	    -DCONFIG_NR_VMS=2 -o $@ tests/host/vgic_race_test.c $(VGIC_FUZZ_SRCS) \
+	    -DCONFIG_NR_VMS=2 -Ihypervisor/arch/arm64/vmexit -o $@ tests/host/vgic_race_test.c $(VGIC_FUZZ_SRCS) \
+	    hypervisor/arch/arm64/vmexit/vpsci.c hypervisor/common/vm/vcpu_state.c \
 	    hypervisor/common/irq/virq.c hypervisor/common/irq/ptdev.c hypervisor/common/irq/irq_owner.c \
 	    hypervisor/arch/arm64/vgic/vgic_its.c
 
@@ -1040,7 +1043,7 @@ HOST_VMVGIC_SRCS := tests/host/vm_vgic_race_test.c $(VGIC_FUZZ_SRCS) hypervisor/
 $(BUILD_DIR)/host/vm_vgic_race_test: $(HOST_VMVGIC_SRCS) tests/host/vgic_fuzz/arch/sysreg.h \
     hypervisor/arch/arm64/vgic/vgic.h hypervisor/arch/arm64/vgic/vgic_v3_mmio.h \
     hypervisor/arch/arm64/include/arch/vm.h hypervisor/include/vm.h hypervisor/include/spinlock.h \
-    tests/host/arch/percpu.h tests/host/vgic_race_spinlock.h
+    tests/host/arch/percpu.h tests/host/arch/barrier.h tests/host/vgic_race_spinlock.h
 	@mkdir -p $(dir $@)
 	$(HOST_CC) $(HOST_TSAN_CFLAGS) -Itests/host/vgic_fuzz -Itests/host \
 	    -Ihypervisor/arch/arm64/irq -Ihypervisor/arch/arm64/board/qemu_virt \

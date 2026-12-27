@@ -1357,10 +1357,7 @@ static void one_step(void)
             if (vgic_has_pending(v))
                 return;
             v->state = VCPU_BLOCKED;
-            __atomic_thread_fence(__ATOMIC_SEQ_CST);   /* vcpu_arch_block */
-            vgic_lr_clear_asked(v);
-            vgic_flush(v);
-            vgic_save(v);
+            vgic_block(v);                   /* vcpu_arch_block */
             if (vgic_spi_any(v) || v->arch.sgi_pending != 0U)
                 v->state = VCPU_RUNNABLE;    /* the wake that raced the block */
             if (fz(2) != 0U)
@@ -1630,6 +1627,25 @@ static void case_pmu_displaced(void)
     FZ((v->arch.sgi_pending & (1U << BOARD_PMU_IRQ)) == 0U);
 }
 
+/* A PMU overflow in the idle window of its sleeping vCPU, every list
+ * register Active: the flush places nothing, so it does not wake. */
+static void case_pmu_wakes(void)
+{
+    struct vcpu *v = &vm[1].vcpu[0];
+
+    begin("pmu_wakes");
+    switch_in(1, v);
+    on(1);
+    for (u32 j = 1; j < 4U; j++)
+        live(1)[j] = ICH_LR_STATE_ACTIVE | ICH_LR_GROUP1 | (3U + j);
+    v->state = VCPU_BLOCKED;
+    vgic_block(v);
+    FZ(v->state == VCPU_BLOCKED);
+    vgic_pmu_pend(v);
+    FZ((v->arch.spi_pend[0] & (1ULL << BOARD_PMU_IRQ)) != 0ULL);
+    FZ(v->state == VCPU_RUNNABLE && "a PMU overflow that found no slot woke its vCPU");
+}
+
 int main(void)
 {
     const char *s = getenv("VGICFUZZ_SEED"), *n = getenv("VGICFUZZ_STEPS"),
@@ -1654,6 +1670,7 @@ int main(void)
         case_sgi_clear_then_set(false);
         case_sgi_clear_then_set(true);
         case_pmu_displaced();
+        case_pmu_wakes();
         fz_case = NULL;
     }
     for (u32 i = 0; i < seeds; i++)

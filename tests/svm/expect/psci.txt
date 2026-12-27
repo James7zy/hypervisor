@@ -19,6 +19,9 @@ SVM: MIGRATE_INFO_TYPE == 2 (no TOS, MP)
 SVM: timer woke the suspended CPU
 SVM: CPU_SUSPEND(standby) slept and woke
 SVM: CPU_SUSPEND(powerdown) returned, context intact
+SVM: an SGI is listed, masked, before the CPU_SUSPEND
+SVM: CPU_SUSPEND with an SGI listed returned at once
+SVM: the listed SGI was taken once unmasked
 SVM HVC: done (x1=0x0)
 [hv] PSCI: CPU_ON vCPU1 -> ON_PENDING (pCPU1)
 SVM: CPU_ON(vCPU1) == SUCCESS
