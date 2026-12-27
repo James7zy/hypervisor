@@ -747,9 +747,10 @@ static bool off_hand(struct vcpu *v, struct vcpu *t, u32 id, u32 *cl, u32 *ncl)
  * its reroute, an LPI after its MOVI, or one a raise pended on v after
  * reading the old route. Taken under v's spi_lock, so of two takers one
  * hands it on; handed to a vCPU going off too, it follows the route on
- * from there. A clear meanwhile is found on v's record, as for the first
- * hand-off (ICPENDR records on every vCPU but its own): a later hop's
- * source may be in its own CPU_OFF, whose listed copies need its record.
+ * from there. A clear meanwhile is found on v's record at every hop
+ * (ICPENDR records on every vCPU but its own): v stays in its CPU_OFF,
+ * while a later hop's source may be on again and the clear its own. An LPI
+ * goes one hop: pended where it is mapped, the next MOVI takes it along.
  * No lock held.
  * ponytail: VCPUS_PER_VM hops at most, each after a reroute meanwhile (a
  * route to the vCPU it is on ends it); past that it waits on an off vCPU
@@ -764,14 +765,9 @@ static void off_move(struct vcpu *v, struct vcpu *u, u32 id)
         if (id >= VGIC_LPI_BASE) {          /* as an MSI pends: no DISCARD or MOVI between */
             u32 to;
 
-            if (!vits_lpi_off(v->owner, id, u->vcpu_idx, &to))
-                return;
-            t = &v->owner->vcpu[to];
-            spi_notify(t, false);
-            if (!__atomic_load_n(&t->arch.lr_off, __ATOMIC_RELAXED))
-                return;
-            u = t;
-            continue;
+            if (vits_lpi_off(v->owner, id, u->vcpu_idx, &to))
+                spi_notify(&v->owner->vcpu[to], false);
+            return;
         }
         t = off_target(u, id);
         if (t == u)
@@ -814,24 +810,19 @@ void vgic_cpu_off(void)
     SYSREG_WRITE(ICH_HCR_EL2, v->arch.ich_hcr_el2);
     for (u32 i = 0; i < nh; i++)
         (void)vgicd_spi_hw(v->owner, hwact[i] & 0xFFFFU, hwact[i] >> 16, gic_spi_clear_active);
-    /* One still routed to v itself waits in v's pending set for its next
-     * CPU_ON (lr_off: no local flush puts it back in the LRs). An LPI
-     * goes back to v's set, and from there (off_move, below) where it was
-     * last mapped or moved: Linux MOVIs a CPU's LPIs away before CPU_OFF,
-     * and lpi_move leaves listed copies behind (KVM moves a pending one to
-     * its new target's list). One still mapped to v, or to nothing, stays:
-     * its redistributor's pending table outlives CPU_OFF. */
+    /* All go back to v's pending set, and from there (off_move, below) an
+     * SPI to its route target, an LPI where it was last mapped or moved:
+     * Linux MOVIs a CPU's LPIs away before CPU_OFF, and lpi_move leaves
+     * listed copies behind (KVM moves a pending one to its new target's
+     * list). An SPI still routed to v waits there for its next CPU_ON
+     * (lr_off: no local flush puts it back in the LRs); so does an LPI
+     * still mapped to v, or to nothing: its redistributor's pending table
+     * outlives CPU_OFF. */
     /* One a clear was asked of is dropped (lr_clr_drop); its pINTID is not
      * kept here, so a passed-through one is deactivated as bound now. */
     for (u32 i = 0; i < np; i++) {
         u32 phys = pend[i] < 1020U ? vgicd_spi_phys(v->owner, pend[i]) : 0U;
-        struct vcpu *t = pend[i] < VGIC_LPI_BASE ? off_target(v, pend[i]) : v;
 
-        if (t != v) {
-            if (off_hand(v, t, pend[i], cl, &ncl))
-                off_move(v, t, pend[i]);
-            continue;
-        }
         spin_lock(&v->arch.spi_lock);
         if (!lr_clr_drop(v, VGIC_LR_WANT(pend[i], phys), cl, &ncl))
             pend_set(v, pend[i], true);
