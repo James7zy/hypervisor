@@ -984,9 +984,11 @@ HOST_TSAN_PROBE := printf 'int main(void){return 0;}\n' | \
     $(HOST_CC) -x c -fsanitize=thread -o $(BUILD_DIR)/host/tsan_probe - && \
     setarch $$(uname -m) -R $(BUILD_DIR)/host/tsan_probe
 
-# the vGIC driven from two pCPU threads at once: no data race, no interrupt
-# lost, foreign or delivered after its clear.
-$(BUILD_DIR)/host/vgic_race_test: tests/host/vgic_race_test.c $(VGIC_FUZZ_SRCS) \
+# the vGIC, its vITS and passed-through lines driven from two pCPU threads
+# at once: no data race, no interrupt lost, foreign or delivered after its
+# clear, no line stuck.
+$(BUILD_DIR)/host/vgic_race_test: tests/host/vgic_race_test.c $(VGIC_FUZZ_SRCS) hypervisor/arch/arm64/vgic/vgic_its.c \
+    hypervisor/common/irq/virq.c hypervisor/common/irq/ptdev.c hypervisor/common/irq/irq_owner.c \
     tests/host/vgic_fuzz/arch/sysreg.h hypervisor/arch/arm64/vgic/vgic.h \
     hypervisor/arch/arm64/vgic/vgic_lr.h hypervisor/arch/arm64/vgic/vgic_v3_mmio.h \
     hypervisor/arch/arm64/include/arch/vm.h hypervisor/arch/arm64/vgic/vgic_sgi.h \
@@ -997,7 +999,9 @@ $(BUILD_DIR)/host/vgic_race_test: tests/host/vgic_race_test.c $(VGIC_FUZZ_SRCS) 
 	    -Ihypervisor/arch/arm64/irq -Ihypervisor/arch/arm64/board/qemu_virt \
 	    -Ihypervisor/arch/arm64/include -Ihypervisor/arch/x86/include \
 	    -include tests/host/vgic_race_spinlock.h -DCONFIG_NR_CPUS=4 \
-	    -DCONFIG_NR_VMS=2 -o $@ tests/host/vgic_race_test.c $(VGIC_FUZZ_SRCS)
+	    -DCONFIG_NR_VMS=2 -o $@ tests/host/vgic_race_test.c $(VGIC_FUZZ_SRCS) \
+	    hypervisor/common/irq/virq.c hypervisor/common/irq/ptdev.c hypervisor/common/irq/irq_owner.c \
+	    hypervisor/arch/arm64/vgic/vgic_its.c
 
 # a guest reset and destroyed while its vUART, watchdog, throttle timer and
 # passed-through line fire into it from other threads (irq_lock, irq_shut).
@@ -1027,21 +1031,21 @@ $(BUILD_DIR)/host/hcall_race_test: $(HOST_HCRACE_SRCS) hypervisor/include/hyperc
 	    -Ihypervisor/arch/arm64/mmu -DCONFIG_NR_CPUS=8 -DCONFIG_NR_VMS=4 -DCONFIG_DEBUG_UART=1 \
 	    -ffunction-sections -fdata-sections -Wl,--gc-sections -o $@ $(HOST_HCRACE_SRCS)
 
-# a guest reset, destroyed and created on the real vGIC while its vCPUs run
-# and its device model's and passed-through lines fire.
-HOST_VMVGIC_SRCS := tests/host/vm_vgic_race_test.c $(VGIC_FUZZ_SRCS) \
+# a guest reset, destroyed and created on the real vGIC and vITS while its
+# vCPUs run and its device model's lines, MSIs and passed-through line fire.
+HOST_VMVGIC_SRCS := tests/host/vm_vgic_race_test.c $(VGIC_FUZZ_SRCS) hypervisor/arch/arm64/vgic/vgic_its.c \
     hypervisor/common/vm/vm_lifecycle.c hypervisor/common/irq/virq.c hypervisor/common/irq/ptdev.c \
     hypervisor/common/irq/irq_owner.c hypervisor/common/io/io_req.c hypervisor/common/vm/vcpu_state.c \
     hypervisor/common/mm/pgpool.c
 $(BUILD_DIR)/host/vm_vgic_race_test: $(HOST_VMVGIC_SRCS) tests/host/vgic_fuzz/arch/sysreg.h \
     hypervisor/arch/arm64/vgic/vgic.h hypervisor/arch/arm64/vgic/vgic_v3_mmio.h \
     hypervisor/arch/arm64/include/arch/vm.h hypervisor/include/vm.h hypervisor/include/spinlock.h \
-    tests/host/arch/percpu.h
+    tests/host/arch/percpu.h tests/host/vgic_race_spinlock.h
 	@mkdir -p $(dir $@)
 	$(HOST_CC) $(HOST_TSAN_CFLAGS) -Itests/host/vgic_fuzz -Itests/host \
 	    -Ihypervisor/arch/arm64/irq -Ihypervisor/arch/arm64/board/qemu_virt \
 	    -Ihypervisor/arch/arm64/include -Ihypervisor/arch/x86/include \
-	    -include hypervisor/arch/x86/include/arch/spinlock.h -DCONFIG_NR_CPUS=4 \
+	    -include tests/host/vgic_race_spinlock.h -DCONFIG_NR_CPUS=4 \
 	    -DCONFIG_NR_VMS=2 -ffunction-sections -fdata-sections -Wl,--gc-sections -o $@ $(HOST_VMVGIC_SRCS)
 
 # the SP805 virtual watchdog over a faked timer queue and clock.

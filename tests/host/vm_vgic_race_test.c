@@ -13,7 +13,8 @@
  *   - TSan: no data race;
  *   - an SPI is taken by the guest only if this boot enabled it, and (but
  *     the passed-through one, which may fire again for the next guest) only
- *     if this boot sent it;
+ *     if this boot sent it; an LPI (its vITS: MSIs from the device thread,
+ *     the guest's own commands) only if this boot sent it;
  *   - a HW list register links only the line bound to this VM;
  *   - a released line is left disabled and inactive at the GIC.
  * VMVGIC_OPS: the service calls; VMVGIC_SEED. */
@@ -45,6 +46,10 @@
 #define PTV   44U            /* the passed-through one, from */
 #define PHYS  80U
 #define DML   41U            /* the device model's line */
+/* its RAM, holding its vITS tables (a static VM given a PCI function) */
+#define RAM    0x40000000ULL
+#define RAM_SZ 0x20000ULL
+#define PA     0x880000000ULL
 #define VTR   ((4ULL << 29) | (4ULL << 26) | 3ULL)
 #define VMCR_BOOT  ((0xFFULL << 24) | (1ULL << 1))
 #define LR_ST(lr)  ((u32)((lr) >> 62))
@@ -54,7 +59,8 @@
 struct vm vm[NR_VMS];
 const struct vm_config vm_configs[NR_VMS] = {
     [0] = { .vcpu_pcpu = { 0 }, .nr_vcpus = 1 },
-    [1] = { .vcpu_pcpu = { 1, 2 }, .nr_vcpus = 2 },
+    [1] = { .vcpu_pcpu = { 1, 2 }, .nr_vcpus = 2, .mem_base = RAM, .mem_size = RAM_SZ, .ram_pa = PA,
+            .arch.pt_bdf = { 0x10 } },
 };
 struct percpu percpu[NR_CPUS];
 _Thread_local struct percpu *host_this_percpu;
@@ -135,6 +141,8 @@ void vcpu_arch_reset(struct vcpu *v, const struct vm_config *cfg)
 }
 struct vcpu *vm_arch_virq_route(struct vm *m, u32 virq)
 {
+    /* no raise reads an EMPTY VM's vGIC: a create may be zeroing it */
+    FZ(m == NULL || __atomic_load_n(&m->lc, RLX) != VM_LC_EMPTY);
     return m == NULL || virq < 32U || virq > 1019U ? NULL : &m->vcpu[vgicd_spi_target(m, virq)];
 }
 void vcpu_arch_virq_raise(struct vcpu *v, u32 virq, u32 flags)
@@ -176,25 +184,37 @@ bool vm_arch_pmu(const struct vm *m) { (void)m; return false; }
 void iommu_vm_release(struct vm *m) { (void)m; }
 void vuart_reset(struct vm *m) { (void)m; }
 void vwdt_reset(struct vm *m) { (void)m; }
-bool vits_present(const struct vm *m) { (void)m; return false; }
-void vits_mmio_init(void) {}
-void vits_vm_init(struct vm *m) { (void)m; }
-u64  vits_propbaser(struct vm *m) { (void)m; FZ(0); return 0; }
-void vits_set_propbaser(struct vm *m, u64 v) { (void)m; (void)v; FZ(0); }
-void vits_lpis_enabled(struct vm *m) { (void)m; FZ(0); }
-bool vits_lpi_enabled(struct vm *m, u32 i) { (void)m; (void)i; FZ(0); return false; }
-u8   vits_lpi_prio(struct vm *m, u32 i) { (void)m; (void)i; FZ(0); return 0; }
-bool vits_lpi_vcpu(struct vm *m, u32 i, u32 *v) { (void)m; (void)i; (void)v; FZ(0); return false; }
-bool vits_lpi_off(struct vm *m, u32 i, u32 f, u32 *t) { (void)m; (void)i; (void)f; (void)t; FZ(0); return false; }
-
-static mmio_handler_t gicd;
+static mmio_handler_t gicd, gicr, gits;
+static void *its_ctx;
 int mmio_bus_register(struct vm *m, u64 base, u64 len, mmio_handler_t h, void *ctx)
 {
-    (void)m; (void)len; (void)ctx;
+    (void)len;
     if (base == BOARD_GIC_DIST_BASE)
         gicd = h;
+    else if (base == BOARD_GIC_RDIST_BASE)
+        gicr = h;
+    else if (base == BOARD_GIC_ITS_BASE && m == &vm[1]) {
+        gits = h;
+        its_ctx = ctx;
+    }
     return 0;
 }
+
+/* Stage-2: VM1's RAM window to its own; EL2 maps nothing outside */
+static u64 ram[RAM_SZ / 8U];
+int vm_arch_gpa2hpa(struct vm *m, u64 gpa, u64 *pa)
+{
+    if (m != &vm[1] || gpa < RAM || gpa >= RAM + RAM_SZ)
+        return -1;
+    *pa = PA + (gpa - RAM);
+    return 0;
+}
+void *cpu_arch_map_ram(uintptr_t pa, size_t len)
+{
+    FZ(pa >= PA && pa + len <= PA + RAM_SZ);
+    return pa >= PA && pa + len <= PA + RAM_SZ ? (u8 *)ram + (pa - PA) : NULL;
+}
+void cpu_arch_unmap_ram(void *va, size_t len) { (void)va; (void)len; }
 
 /* ---- the rest of the hypervisor ---------------------------------------- */
 u64 cpu_arch_now(void) { return 0; }
@@ -238,7 +258,10 @@ static pthread_mutex_t running[3] = { PTHREAD_MUTEX_INITIALIZER, PTHREAD_MUTEX_I
                                       PTHREAD_MUTEX_INITIALIZER };
 static u32 want_pause, stop;
 static bool loaded[3];
-static u64 n_ack, n_hw, n_pt, n_dm;     /* coverage */
+static u64 n_ack, n_hw, n_pt, n_dm, n_lpi, n_msi;     /* coverage */
+/* LPIs of device 0's events 0..3 (8192..8195): the boot that sent one */
+#define NEV 4U
+static u32 lpi_gen[NEV];
 static u64 steps;                       /* guest steps on vCPU0 */
 
 static enum vcpu_state st(struct vcpu *v) { return __atomic_load_n(&v->state, __ATOMIC_ACQUIRE); }
@@ -268,6 +291,14 @@ static void guest_ack(u32 p)
     u32 id = LR_ID(lr[best]);
     bool pt = __atomic_load_n(&pt_boot, RLX) == gen;     /* bound at some time in this boot */
 
+    if (id >= VGIC_LPI_BASE) {          /* sent in this boot, by its device or INT */
+        FZ(id < VGIC_LPI_BASE + NEV && __atomic_load_n(&lpi_gen[(id - VGIC_LPI_BASE) % NEV], RLX) == gen);
+        __atomic_fetch_add(&n_lpi, 1, RLX);
+        lr[best] = (lr[best] & ~(3ULL << 62)) | ICH_LR_STATE_ACTIVE;
+        g[p].act[g[p].nact] = id;
+        g[p].aprio[g[p].nact++] = (u8)LR_PRIO(lr[best]);
+        return;
+    }
     FZ(id >= SPI0 && id < SPI0 + 8U);
     FZ(__atomic_load_n(&en_gen[id], RLX) == gen);   /* enabled by this boot */
     /* and sent in it -- the passed-through one also fires for the next guest */
@@ -298,10 +329,80 @@ static void guest_eoi(u32 p)
         }
 }
 
+/* ---- its vITS: tables in its RAM, commands from vCPU 0 ------------------- */
+#define DEVT  (RAM + 0x1000)
+#define COLT  (RAM + 0x2000)
+#define CMDQ  (RAM + 0x3000)
+#define ITT   (RAM + 0x4000)
+#define PROP  (RAM + 0x10000)
+static u32 cw;                          /* the next command slot: vCPU 0's */
+static void gw(u64 gpa, u64 v) { __atomic_store_n(&ram[(gpa - RAM) / 8U], v, RLX); }
+static void its_wr(u64 off, u64 v)
+{
+    struct mmio_access a = { .offset = off, .size = 8, .is_write = true, .data = v };
+
+    (void)gits(&a, its_ctx);
+}
+static void its_cmd(u64 c0, u64 c1, u64 c2)
+{
+    gw(CMDQ + cw, c0);
+    gw(CMDQ + cw + 8U, c1);
+    gw(CMDQ + cw + 16U, c2);
+    gw(CMDQ + cw + 24U, 0);
+    cw = (cw + 32U) % 0x1000U;
+    its_wr(0x88U, cw);                  /* GITS_CWRITER */
+}
+static void its_boot(void)
+{
+    struct mmio_access a = { .offset = VGICR_PROPBASER, .size = 8, .is_write = true,
+                             .data = PROP | 13U };
+
+    for (u32 i = 0; i < NEV; i++)
+        __atomic_store_n((u8 *)ram + (PROP - RAM) + i, 0xA1, RLX);
+    for (u32 c = 0; c < 2U; c++) {
+        a.offset = (u64)c * VGICR_STRIDE + VGICR_PROPBASER;
+        a.size = 8;
+        a.data = PROP | 13U;
+        (void)gicr(&a, NULL);
+        a.offset = (u64)c * VGICR_STRIDE + VGICR_CTLR;
+        a.size = 4;
+        a.data = 1;                     /* EnableLPIs */
+        (void)gicr(&a, NULL);
+    }
+    its_wr(0x100U, (1ULL << 63) | DEVT);    /* GITS_BASER0, 1, CBASER, CTLR */
+    its_wr(0x108U, (1ULL << 63) | COLT);
+    its_wr(0x80U, (1ULL << 63) | CMDQ);
+    cw = 0;
+    its_wr(0, 1);
+    its_cmd(0x08U, 1, (1ULL << 63) | ITT);  /* MAPD device 0, 4 events */
+    for (u32 c = 0; c < 2U; c++)
+        its_cmd(0x09U, 0, (1ULL << 63) | (u64)c << 16 | c);        /* MAPC */
+    for (u32 e = 0; e < NEV; e++)
+        its_cmd(0x0AU, (u64)(VGIC_LPI_BASE + e) << 32 | e, e % 2U); /* MAPTI */
+}
+static void its_op(void)
+{
+    u32 e = rnd(NEV);
+
+    switch (rnd(4)) {
+    case 0:
+        __atomic_store_n(&lpi_gen[e], gen, RLX);
+        its_cmd(0x03U, e, 0);                                       /* INT */
+        break;
+    case 1: its_cmd(0x01U, e, rnd(2)); break;                       /* MOVI */
+    case 2: its_cmd(0x0FU, e, 0); break;                            /* DISCARD */
+    default: its_cmd(0x0AU, (u64)(VGIC_LPI_BASE + e) << 32 | e, rnd(2)); break;   /* MAPTI */
+    }
+}
+
 static void guest_gic(u32 p, struct vcpu *v)
 {
     u32 id = SPI0 + rnd(8);
 
+    if (v->vcpu_idx == 0U && rnd(4) == 0U) {
+        its_op();
+        return;
+    }
     switch (rnd(8)) {
     case 0: case 1:
         __atomic_store_n(&en_gen[id], gen, RLX);     /* first: the sibling may take it at once */
@@ -356,8 +457,10 @@ static void *vcpu_main(void *arg)
                 vgic_restore(v);
                 pc[p].sr[FZ_SR_ICH_VMCR_EL2] = VMCR_BOOT;
                 g[p].nact = 0;
-                if (v->vcpu_idx == 0U)
+                if (v->vcpu_idx == 0U) {
                     boot_regs();
+                    its_boot();
+                }
                 v->launched = true;
             } else {
                 vgic_restore(v);
@@ -398,7 +501,17 @@ static void *dev_main(void *arg)
     while (!__atomic_load_n(&stop, __ATOMIC_ACQUIRE)) {
         struct vm *m = &vm[1];
 
-        if (rnd(2) == 0U) {
+        if (rnd(16) == 0U) {                /* an MSI, as HC_VM_INJECT_MSI */
+            u32 e = rnd(NEV);
+
+            spin_lock(&m->irq_lock);
+            if (!m->irq_shut && vm_any_vcpu_on(m)) {
+                __atomic_store_n(&lpi_gen[e], __atomic_load_n(&gen, RLX), RLX);
+                if (vits_inject_msi(m, BOARD_GIC_ITS_BASE + GITS_TRANSLATER, e, 0) == 0)
+                    __atomic_fetch_add(&n_msi, 1, RLX);
+            }
+            spin_unlock(&m->irq_lock);
+        } else if (rnd(2) == 0U) {
             spin_lock(&m->irq_lock);
             if (!m->irq_shut && vm_any_vcpu_on(m)) {
                 __atomic_store_n(&sent_gen[DML], __atomic_load_n(&gen, RLX), RLX);
@@ -530,6 +643,43 @@ static void case_release_in_reroute(void)
     FZ(!ptdev_bound(m, PHYS));
 }
 
+/* Directed: a passed-through interrupt has read its binding when a
+ * destroy, run as it next takes irq_lock, releases it; then it takes
+ * the lock. It must not reach the EMPTY VM (vm_arch_virq_route above):
+ * its next create may be zeroing the vGIC the raise reads. */
+u32 *race_lock_at;
+static void (*on_lock)(void);
+void race_lock_hook(void)
+{
+    __atomic_store_n(&race_lock_at, NULL, RLX);
+    on_lock();
+}
+static void destroy_vm1(void)
+{
+    u32 was = me;
+
+    on(0);
+    FZ(vm_destroy(&vm[1]) == VM_LC_OK);
+    on(was);
+}
+static void case_raise_after_destroy(void)
+{
+    struct vm *m = &vm[1];
+
+    on(0);
+    if (!bound)
+        FZ(ptdev_assign(m, PHYS, PTV, false) == 0);
+    bound = false;
+    on(3);
+    FZ(!__atomic_exchange_n(&p_act[PHYS], 1, RLX));
+    on_lock = destroy_vm1;
+    __atomic_store_n(&race_lock_at, &m->irq_lock.next, RLX);
+    (void)ptdev_irq(PHYS);
+    FZ(__atomic_load_n(&race_lock_at, RLX) == NULL && m->lc == VM_LC_EMPTY);   /* it landed */
+    pset(p_act, PHYS, 0);
+    on(0);
+}
+
 static u64 env(const char *name, u64 dflt)
 {
     const char *s = getenv(name);
@@ -564,14 +714,15 @@ int main(void)
         FZ(pthread_join(t[p], NULL) == 0);
     case_release_in_reroute();
     /* gone: the binding released, the line quiet */
-    FZ(vm_destroy(&vm[1]) == VM_LC_OK);
+    case_raise_after_destroy();
     FZ(!p_en[PHYS]);
     FZ(!ptdev_bound(&vm[1], PHYS));
     printf("vm_vgic_race: seed %llu, %u service calls, %u boots, %llu acks + %llu linked, "
-           "%llu device model pulses, %llu passed-through edges\n", (unsigned long long)seed, ops, gen,
-           (unsigned long long)n_ack, (unsigned long long)n_hw, (unsigned long long)n_dm,
-           (unsigned long long)n_pt);
-    FZ(n_ack != 0U && n_hw != 0U && n_pt != 0U);
+           "%llu device model pulses, %llu passed-through edges, %llu MSIs, %llu LPIs taken\n",
+           (unsigned long long)seed, ops, gen, (unsigned long long)n_ack, (unsigned long long)n_hw,
+           (unsigned long long)n_dm, (unsigned long long)n_pt, (unsigned long long)n_msi,
+           (unsigned long long)n_lpi);
+    FZ(n_ack != 0U && n_hw != 0U && n_pt != 0U && n_msi != 0U && n_lpi != 0U);
     if (bad != 0U) {
         printf("FAIL vm_vgic_race: %llu failures\n", (unsigned long long)bad);
         return 1;
