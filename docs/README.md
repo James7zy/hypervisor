@@ -5,7 +5,7 @@
 
 | 目录 | 回答的问题 | 会不会改 |
 | --- | --- | --- |
-| [loop设计](loop/README.md) | 三个专家如何分工，切片如何验收与交接 | 随开发流程持续更新 |
+| [三环设计](loop/README.md) | 三个团队如何分工，[并行流水线](loop/pipeline.md)如何调度、验收与交接 | 随开发流程持续更新 |
 | [`adr/`](adr/README.md) | **为什么**这么设计,否决了什么(Status / Decision / Consequences) | 不原地改;被推翻时新开编号并标 `Superseded` |
 | [`superpowers/specs/`](superpowers/specs/)、[`plans/`](superpowers/plans/) | 某个里程碑当时**要建什么、怎么拆**(spec = 设计,plan = 执行步骤) | 历史记录,不改 |
 | [`debug/`](#debug-调试实录) | 某次问题**是怎么定位的**,按时间顺序 | 历史记录,不改 |

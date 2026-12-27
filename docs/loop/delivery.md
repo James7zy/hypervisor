@@ -3,7 +3,7 @@
 > 共同治理、专家职责、双关卡、护栏、分支规则与调度节奏见 [README.md](README.md)；
 > 项目治理与决策授权见 [CLAUDE.md](../../CLAUDE.md)。本协议不替代共同规则。
 
-**职责与输入**：Delivery 团队负责从 Jira 功能需求到可合入的切片，包括本片失败的修复。系统架构师作为独立 subagent，依据用户批准的 spec/plan 裁决关卡①，依据独立验收与审查证据裁决关卡②。高级研发工程师负责实现与自测，功能测试专家负责 RED 与独立验收。
+**职责与输入**：Delivery 团队负责从 Jira 功能需求到可合入的切片，包括本片失败的修复。系统架构师在授权范围内组织领取与派发，依据用户批准的 spec/plan 裁决关卡①，依据独立验收与审查证据裁决关卡②。高级研发工程师负责实现与自测，功能测试专家分别在独立上下文完成 RED 与验收，代码审查专家负责独立只读审查。
 
 ## superpowers 技能绑定
 
@@ -14,7 +14,7 @@
 | 切片设计/spec | `superpowers:brainstorming`（需求不清时；盘问类交互由用户发起的可豁免） |
 | 切片开工建分支 | `superpowers:using-git-worktrees`（用于 feature 分支规程） |
 | 写实施 plan | `superpowers:writing-plans`（每任务精确路径 + 完整代码 + 验证步骤） |
-| 实现 | 按 [README「subagent 分派（试行）」](README.md#subagent-分派试行)：RED 由功能测试专家、GREEN 由一名高级研发工程师完成；主会话不自实现（豁免见该节） |
+| 实现 | 按[共同治理](README.md)派发：RED 由功能测试专家、GREEN 默认由一名高级研发工程师完成；主会话不自实现（豁免见共同治理） |
 | 编码中 | `superpowers:test-driven-development`（RED-GREEN-REFACTOR，删测试前写的实现） |
 | 任务间/合并前 | `superpowers:requesting-code-review`（本环关卡②的执行载体之一） |
 | 收尾声明前 | `superpowers:verification-before-completion`（先跑验证再宣称完成） |
@@ -36,41 +36,41 @@
 
 ## Delivery Loop：切片生命周期
 
+下图按[流水线设计](pipeline.md)展示环内分工。启用条件未满足时，按[共同治理](README.md)保守代派，不并行推进同环切片。
+
 ```mermaid
 sequenceDiagram
-    participant U as 用户
-    participant O as 总架构师 Orchestrator（主会话）
-    participant A as 系统架构师（独立 subagent）
-    participant P as 关卡①只读审查 subagent
-    participant R as 功能测试专家（RED）
-    participant D as 高级研发工程师
-    participant T as 功能测试专家（独立验收）
-    participant V as 关卡②只读审查 subagent
-    U->>O: 批准切片 spec/plan
+    participant O as 总架构师
+    participant A as 系统架构师
+    participant T as 功能测试
+    participant D as 研发
+    participant V as 代码审查
+    O->>A: 授权范围、预算与用户批准的 spec/plan
     opt 触及 ADR、架构边界或公开 ABI
-        O->>P: 代派关卡①只读审查
-        P-->>O: 审查意见
+        A->>V: 关卡①只读审查
+        V-->>A: 审查意见
     end
-    O->>A: spec/plan 与适用的审查意见
-    A-->>O: 关卡①裁决（通过才开工）
-    O->>R: spec 验收条件 + feature worktree
-    R-->>O: RED commit（仅失败测试）
-    O->>D: plan + worktree + RED commit
-    D-->>O: GREEN commit、自测命令与结果
-    par 关卡② 同时派出
-        O->>T: 待验 commit + 必需门禁与专用场景
-        T-->>O: gate 结果、日志位置、未运行项
-    and 只读审查
-        O->>V: 待验 commit + REVIEW.md
-        V-->>O: 审查 finding
+    A->>A: 关卡①批准后才开工
+    A->>T: spec 验收条件
+    T-->>A: RED 失败测试提交
+    A->>D: plan、worktree 与 RED 提交
+    D-->>A: GREEN 实现与快速验证结果
+    A->>O: 快速验证通过，切片 A 进入合入队列
+    O->>A: 排到 A，对齐最终 base/head
+    Note over A,V: 资源足够时，A 验收期间可开发独立切片 B
+    par 关卡②成对并行
+        A->>T: 独立验收必需门禁与专用场景
+        T-->>A: 结果、日志与未运行项
+    and 独立只读审查
+        A->>V: 同一 base/head 与 REVIEW.md
+        V-->>A: 审查 finding
     end
-    O->>A: 最终 base/head + finding + gate + diff --stat
-    A-->>O: 关卡②裁决与本环结论
-    alt gate 全绿 + review 通过
-        O-->>U: 串行线性合入 develop、推送 origin/develop、同步 Jira
-    else 红 / 审查不过
-        O->>D: SendMessage 打回修复（2-strike 护栏）
-        Note over O,V: 修复后由主会话代派复验、复审，再交系统架构师裁决
+    alt 系统架构师裁决通过
+        A-->>O: 关卡②结论与两方证据
+        O->>O: 核对后 ff-only 合入 develop，推送并同步 Jira
+    else 验收或审查未通过
+        A->>D: 打回修复，遵守 2-strike 护栏
+        Note over A,V: 修复后在最终版本上复验、复审、重新裁决
     end
 ```
 
@@ -80,8 +80,10 @@ sequenceDiagram
 
 - 开工前在现有 spec/plan 明确目标、非目标、验收行为、可能的假阳性及必需 gate；不另造任务文件。
 - 每个切片使用独立工作上下文，交接后新切片从 CLAUDE.md、CONTEXT.md、Jira issue、相关 ADR/spec/plan 和必要报告恢复，不继承全部聊天历史。
-- 功能测试专家从待验 commit 独立取证，记录 commit、命令、环境（包括适用的镜像与工具版本）、结果、日志位置和未运行项。高级研发工程师的自测不能替代独立验收。
-- 合入前确认验收和 review 对应最终提交。rebase 或代码变化后重新评审差异并复跑必需 gate；不得复用与最终版本不匹配的通过结论。
+- GREEN 后按 plan 快速验证，通过才进入合入队列。A 进入关卡②后，仅当流水线已启用、B 获批且独立、写集不重叠、资源相容时，才可并行开发 B。
+- 排到本片时，总架构师按最新 `develop` 对齐最终 base/head，必要时先 rebase。关卡②成对预留验收和审查资源，不足则等待。
+- 功能测试专家从待验 commit 独立取证，记录 commit、命令、环境（包括适用的镜像与工具版本）、结果、日志位置和未运行项。快速验证不能替代 `make test`、`make test-linux`、适用的 `make host-test` 及本片专用场景的独立验收。
+- 系统架构师结合 `git diff --stat`、审查 finding 和 gate 结果裁决。总架构师核对两方证据及裁决对应最终 base/head 后，串行以 `git merge --ff-only` 合入 `develop`，推送 `origin/develop` 后同步 Jira。base 或 head 变化必须重验、重审、重新裁决。
 - 区分「切片可合入」与「能力可关闭」。上层能力缺证据则 Jira issue 继续进行；本片必需证据缺失则不得合入。
 - 当前切片内的失败仍由 Delivery 修复，遵守 [README 护栏](README.md#护栏)的派发上限及 2-strike 护栏；不得通过转入 Quality 重置预算或绕开阻塞。
 
@@ -101,4 +103,4 @@ sequenceDiagram
 
 ## Code Review 执行细则
 
-关卡②使用 [REVIEW.md](../../REVIEW.md) 的风险分类、审查维度和 finding 输出约定。总架构师 Orchestrator 可通过 `sh scripts/review.sh BASE HEAD` 获取独立只读审查意见，交系统架构师裁决；不增加常驻专家或重试预算。GitHub CI 不替代本协议的独立 gate（尤其 `make test-linux`）。
+关卡②使用 [REVIEW.md](../../REVIEW.md) 的风险分类、审查维度和 finding 输出约定。可通过 `sh scripts/review.sh BASE HEAD` 获取独立只读审查报告，交系统架构师裁决，不增加重试预算。GitHub CI 不替代本协议的独立 gate（尤其 `make test-linux`）。

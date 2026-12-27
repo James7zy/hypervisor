@@ -121,9 +121,10 @@ clearly defined units; high cohesion, low coupling. Each milestone gets a spec i
 开工先读 [Loop 共同治理](docs/loop/README.md)，再按任务读取对应协议：
 [Delivery](docs/loop/delivery.md) 交付功能、[Quality](docs/loop/quality.md) 处理缺陷与验证缺口、[Evolution](docs/loop/evolution.md) 改进研发系统。
 
-三个 Loop 各有独立团队和上下文，由各自的架构师 subagent 裁定本环事项；无冲突的任务可并行。
-主会话（总架构师）负责调度与代派、裁决跨环冲突、串行合入 develop 和汇总同步 Jira。
-产品切片的 RED、实现、关卡②验收与审查**必须**按共同治理派发 subagent（豁免见共同治理）；主会话和本环架构师均不得替代独立验收。
+三个 Loop 各有独立团队和上下文。总架构师（主会话）负责授权、预算、裁决跨环冲突、串行合入 `develop` 和汇总同步 Jira。
+按[流水线设计](docs/loop/pipeline.md)，各环架构师在授权范围内组织领取、派发任务并裁定本环事项，执行者不得转派。
+跨 run 的统一调度器是确定性程序，不是 Agent。调度器未就绪或容量未经验证时，沿用共同治理的保守代派模式。
+产品切片的 RED、实现、关卡②验收与审查**必须**按共同治理派发 subagent（豁免见共同治理）；主会话和本环架构师均不得替代独立验收或审查。
 
 ## 提交信息（commit）
 1、commit 只允许出现英文。
