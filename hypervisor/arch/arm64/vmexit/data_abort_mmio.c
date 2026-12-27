@@ -153,13 +153,14 @@ static bool mmio_forward(struct vcpu *v, u64 ipa, u8 size, bool is_write,
         return false;
 
     /* Publish the wait fields before the state CAS: the release CAS orders
-     * them for the Service VM's completion handler. */
+     * them for the Service VM's completion handler. `active` atomic: that
+     * handler may read it on a state it read before this. */
     v->io_wait.is_write = is_write;
     v->io_wait.rt = rt;
     v->arch.io_esr = esr;
-    v->io_wait.active = true;
+    __atomic_store_n(&v->io_wait.active, true, __ATOMIC_RELAXED);
     if (vcpu_state_step(&v->state, VCPU_EV_BLOCK_IO) != 0) {
-        v->io_wait.active = false;
+        __atomic_store_n(&v->io_wait.active, false, __ATOMIC_RELAXED);
         io_req_release(slot);
         hv_restore();   /* swept OFF mid-flight: unwind, as handle_wfx does */
     }

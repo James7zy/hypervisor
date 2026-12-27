@@ -35,9 +35,9 @@ static bool block_on(struct vcpu *v, struct acrn_io_request *slot, bool is_write
         return false;
     pio_pend[v->owner->id][v->vcpu_idx] = pio_size;
     v->io_wait.is_write = is_write;
-    v->io_wait.active = true;
+    __atomic_store_n(&v->io_wait.active, true, __ATOMIC_RELAXED);  /* as arm64's */
     if (vcpu_state_step(&v->state, VCPU_EV_BLOCK_IO) != 0) {
-        v->io_wait.active = false;
+        __atomic_store_n(&v->io_wait.active, false, __ATOMIC_RELAXED);
         pio_pend[v->owner->id][v->vcpu_idx] = 0;
         io_req_release(slot);
         return false;

@@ -351,14 +351,17 @@ static s64 hc_io_req_done(struct vm *caller, const u64 a[5], u64 *ret)
     /* no waiter, and not between publishing and blocking (that
      * window runs RUNNING): the vCPU was reset or rebooted under the
      * request. Retire it instead of an EBUSY the consumer would retry
-     * forever. State first: BLOCKED_IO's acquire orders `active`. */
-    if (st != VCPU_RUNNING && !v->io_wait.active) {
+     * forever. State first: BLOCKED_IO's acquire orders `active`; on
+     * another state the vCPU may be writing it meanwhile (atomic). */
+    bool active = __atomic_load_n(&v->io_wait.active, __ATOMIC_RELAXED);
+
+    if (st != VCPU_RUNNING && !active) {
         if (io_req_state(slot) == ACRN_IOREQ_STATE_COMPLETE)
             io_req_release(slot);
         vm_lc_unlock(target);
         return HC_ENODEV;
     }
-    if (st != VCPU_BLOCKED_IO || !v->io_wait.active ||
+    if (st != VCPU_BLOCKED_IO || !active ||
         io_req_state(slot) != ACRN_IOREQ_STATE_COMPLETE) {
         vm_lc_unlock(target);
         return HC_EBUSY;
