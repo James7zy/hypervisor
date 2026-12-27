@@ -414,7 +414,6 @@ static void run(void)
     /* every VM goes, every VM comes back: nothing kept */
     on(0);
     for (u32 t = 1; t < (u32)NR_VMS; t++) {
-        FZ(!vm[t].irq_shut);
         if (vm[t].lc == VM_LC_STARTED) {
             if ((vm[t].pause_state & 1U) == 0U)
                 lc(HC_VM_PAUSE, t);
@@ -425,7 +424,7 @@ static void run(void)
             lc(HC_VM_DESTROY, t);
         FZ(vm[t].lc == VM_LC_EMPTY);
         lc(HC_VM_CREATE, t);
-        FZ(vm[t].lc == VM_LC_CREATED);
+        FZ(vm[t].lc == VM_LC_CREATED && !vm[t].irq_shut);
         for (u32 i = 0; i < VIRQ_MAX; i++)
             FZ(vm[t].virq.line[i].owner != VIRQ_SRC_DM && vm[t].virq.line[i].owner != VIRQ_SRC_PTDEV);
     }

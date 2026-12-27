@@ -2662,7 +2662,8 @@ static void fz_plausible(u32 id, u64 a[5])
 static void fz_check(void)
 {
     for (u32 t = 0; t < (u32)NR_VMS; t++)
-        FZ(!vm[t].irq_shut);                /* only inside a reset or destroy */
+        /* only inside a reset or destroy, and after a destroy till the next create */
+        FZ(!vm[t].irq_shut || (vm[t].lc == VM_LC_EMPTY && t != 0U));
     for (u32 t = 1; t < (u32)NR_VMS; t++) {
         FZ(vm[t].lc == sh_lc[t]);
         /* create, reset and destroy release the device model's lines

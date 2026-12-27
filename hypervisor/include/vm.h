@@ -100,7 +100,11 @@ struct vm {
      * counts it and asks for the guest's reset, vm_guest_stop, under the
      * lock) check irq_shut and deliver under irq_lock. A reset or destroy
      * sets it first, which waits out a delivery under way, so none reaches a
-     * vCPU after its pending state is cleared. Not lc_lock: a teardown
+     * vCPU after its pending state is cleared. A destroy leaves it set
+     * till the next create is done: a passed-through interrupt that read
+     * its binding before the release may take irq_lock after the destroy,
+     * and must not reach the EMPTY VM or its vGIC being zeroed (it would
+     * have to wait out a create too to get in). Not lc_lock: a teardown
      * holds that through a function reset (up to about 2 s), on which an
      * irqfd's IRQLINE or a device's interrupt would spin at EL2. Order:
      * lc_lock, then irq_lock, then the watchdog's lock (vwdt.c), the

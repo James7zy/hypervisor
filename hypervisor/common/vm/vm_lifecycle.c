@@ -131,6 +131,7 @@ static int create_locked(struct vm *m, const struct vm_config *cfg)
     vuart_reset(m);         /* nothing typed while EMPTY */
     vwdt_reset(m);          /* nor counted */
     dm_lines_off(m);
+    dm_irq_shut(m, false);  /* a destroy left it shut (vm.h) */
     /* release: affinity_check reads the fields above once it sees this */
     __atomic_store_n(&m->lc, VM_LC_CREATED, __ATOMIC_RELEASE);
     return VM_LC_OK;
@@ -319,7 +320,6 @@ static int destroy_locked(struct vm *m)
         dm_lines_off(m);
         (void)vm_resume(m);
         __atomic_store_n(&m->lc, VM_LC_EMPTY, __ATOMIC_RELAXED);
-        dm_irq_shut(m, false);
     }
     return rc;
 }
