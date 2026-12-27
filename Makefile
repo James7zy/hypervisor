@@ -24,9 +24,11 @@ CONFIG ?= .config
 
 # Goals that only write or remove the config, print help, or build for the
 # host or a guest (host-test, hsm, dm-x86, hyper-trace), need neither a
-# config nor a compiler.
+# config nor a compiler. Nor do host test binaries: host-test builds the
+# ThreadSanitizer ones in a sub-make.
+BUILD_DIR ?= build
 ifeq ($(filter %_defconfig defconfig clean help menuconfig host-test hsm hsm-clean dm-x86 \
-    hyper-trace hyper-trace-x86,$(MAKECMDGOALS)),)
+    hyper-trace hyper-trace-x86 $(BUILD_DIR)/host/%,$(MAKECMDGOALS)),)
 need-config := y
 
 ifeq ($(wildcard $(CONFIG)),)
@@ -63,7 +65,6 @@ CPP     := $(CROSS_COMPILE)cpp
 LD      := $(CROSS_COMPILE)ld
 OBJCOPY := $(CROSS_COMPILE)objcopy
 
-BUILD_DIR ?= build
 OBJ_DIR   := $(BUILD_DIR)/obj
 ELF       := $(BUILD_DIR)/hypervisor.elf
 BIN       := $(BUILD_DIR)/hypervisor.bin
