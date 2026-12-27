@@ -700,6 +700,37 @@ static void test_guest_reset(void)
     }
 }
 
+/* In D3hot and the 10 ms after it the table is not touched; one that
+ * does not answer at its quiesce, and has no reset, goes to no VM again. */
+static void test_not_answering(void)
+{
+    struct pci_vdev v;
+    struct vm m;
+
+    mreset();
+    pci_pdevs[0] = mdev;
+    put32(0x50, 0x003F6011U);           /* MSI-X, next PM at 0x60 */
+    put32(0x60, 0x00030001U);
+    TEST_ASSERT(pci_vdev_assign(&v, &m, &pci_pdevs[0]) == 0);
+    put32(0x04, 0x00100006U);           /* capabilities; Memory, Bus Master */
+    pci_vdev_write(&v, 0x52, 2, 0x8000U);
+    pci_vdev_write(&v, 0x64, 2, 3U);    /* D3hot */
+    mm(&v, 0x200C, 4, true, 0x0U);
+    TEST_ASSERT(bar32(0x200C) == 0x00010001U && mm(&v, 0x200C, 4, false, 0) == ~0U);
+    pci_vdev_write(&v, 0x64, 2, 0U);    /* D0, 10 ms */
+    mm(&v, 0x200C, 4, true, 0x0U);
+    TEST_ASSERT(bar32(0x200C) == 0x00010001U);
+    now_t += 20000U;
+    mm(&v, 0x200C, 4, true, 0x0U);
+    TEST_ASSERT(bar32(0x200C) == 0x00010000U && bar_bad == 0U);
+    put32(0x04, 0xFFFFFFFFU);           /* gone */
+    pci_vdev_quiesce(&v);
+    TEST_ASSERT(bar32(0x200C) == 0x00010000U && bar_bad == 0U && pci_pdevs[0].unmasked_left);
+    pci_vdev_drop(&v);
+    TEST_ASSERT(pci_vdev_assign(&v, &m, &pci_pdevs[0]) == -1);
+    pci_pdevs[0] = (struct pci_pdev){ 0 };
+}
+
 int main(void)
 {
     test_bars();
@@ -714,6 +745,7 @@ int main(void)
     test_msix_qword();
     test_quiesce();
     test_guest_reset();
+    test_not_answering();
     printf("pci_vdev %s (%d assertions)\n", tests_failed ? "FAIL" : "PASS", tests_run);
     return tests_failed != 0;
 }

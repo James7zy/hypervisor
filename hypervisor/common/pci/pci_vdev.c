@@ -21,6 +21,7 @@
 #define CAP_AF   0x13U
 #define PM_STATE 0x0003U        /* PMCSR PowerState */
 #define PM_NSR   0x0008U        /* PMCSR No_Soft_Reset */
+#define STATUS_IMM_READY 0x0001U /* Status: Immediate Readiness */
 #define AF_FLR   0x0001U        /* AF Control: Initiate FLR */
 #define AF_CAPS  3U             /* AF Capabilities: TP (bit 0), FLR (bit 1) */
 #define AF_CTL   4U
@@ -291,7 +292,7 @@ const struct pci_pdev *pci_vdev_vf(const struct pci_vdev *v, u16 vbdf)
 int pci_vf_lend(const struct pci_pdev *vf, bool lend)
 {
     struct pci_sriov *s = &pci_sriovs[vf->vf - 1U];
-    u32 i = (u32)(vf - &pci_pdevs[s->vfs]);
+    u32 i = (u32)(vf - &pci_pdevs[s->vfs]), pm = cap_of(s->pf, CAP_PM);
     int rc = 0;
 
     spin_lock(&vdev_lock);              /* against pci_sriov_ctl */
@@ -303,8 +304,9 @@ int pci_vf_lend(const struct pci_pdev *vf, bool lend)
         }
     } else if (!__atomic_load_n(&s->on, __ATOMIC_ACQUIRE) || i >= s->num || i >= 64U ||
                ((s->lent >> i) & 1U) != 0U ||
-               (pci_cfg_read(s->pf, s->cap + PCI_SRIOV_CTL, 2) & PCI_SRIOV_MSE) == 0U) {
-        rc = -1;
+               (pci_cfg_read(s->pf, s->cap + PCI_SRIOV_CTL, 2) & PCI_SRIOV_MSE) == 0U ||
+               (pm != 0U && (pci_cfg_read(s->pf, pm + 4U, 2) & PM_STATE) != 0U)) {
+        rc = -1;                        /* a PF out of D0 stays so while lent */
     } else {
         /* shortcut: its capabilities are read now, taken to be past the
          * 100 ms after VF Enable (PCIe 9.3.3.3.1); hold a lend back that
@@ -349,25 +351,45 @@ static void shadow_reset(struct pci_vdev *v)
         v->msix[i] = (struct pci_vmsix){ .ctl = VEC_MASK };
 }
 
-/* The guest's write of `val` (`size` bytes at `off`, past the header)
- * resets the function: Initiate FLR where it has FLR (PCIe or AF), or
- * D3hot to D0 without No_Soft_Reset. Read before the write. */
-static bool resets(const struct pci_pdev *p, u32 off, u32 size, u32 val)
+/* The function may not answer memory for `ms` from now: answers() keeps
+ * the table from it until then; the quiesce waits it out.
+ * shortcut: 10 ms out of D3hot also for a device Linux quirks to
+ * d3hot_delay 0 (some Intel devices), whose restore is then dropped;
+ * track such a device's delay once a board has one. */
+static void settle(struct pci_vdev *v, u64 ms)
 {
-    u16 b = p->bdf;
+    v->ready_at = cpu_arch_now() + cpu_arch_timer_freq() / 1000U * ms;
+}
+
+/* The guest's write of `val` (`size` bytes at `off`, past the header),
+ * read before it is made: true if it resets the function, Initiate FLR
+ * where it has FLR (PCIe or AF) or D3hot to D0 without No_Soft_Reset.
+ * Keeps v->pm_low and v->ready_at: 100 ms after an FLR (PCIe 6.6.2) but
+ * for a function with Immediate Readiness (Status bit 0: Linux's pcie_flr
+ * and pci_af_flr wait not at all then), 10 after leaving D3hot (PCI PM
+ * 5.6.1; D1 and D2 need less). */
+static bool resets(struct pci_vdev *v, u32 off, u32 size, u32 val)
+{
+    u16 b = v->p->bdf;
     u32 dw = off & 0xFFCU, d = merge(0, off, size, val);
     u32 e = cap_of(b, CAP_PCIE), a = cap_of(b, CAP_AF), pm = cap_of(b, CAP_PM);
+    bool rst = false;
 
     if (e != 0U && dw == e + 8U)
-        return (d & DEVCTL_FLR) != 0U && (pci_cfg_read(b, e + 4U, 4) & DEVCAP_FLR) != 0U;
-    if (a != 0U && dw == a + AF_CTL)
-        return (d & AF_FLR) != 0U && (pci_cfg_read(b, a + AF_CAPS, 1) & 2U) != 0U;
-    if (pm != 0U && dw == pm + 4U && (off & 3U) == 0U) {
+        rst = (d & DEVCTL_FLR) != 0U && (pci_cfg_read(b, e + 4U, 4) & DEVCAP_FLR) != 0U;
+    else if (a != 0U && dw == a + AF_CTL)
+        rst = (d & AF_FLR) != 0U && (pci_cfg_read(b, a + AF_CAPS, 1) & 2U) != 0U;
+    else if (pm != 0U && dw == pm + 4U && (off & 3U) == 0U) {
         u32 cs = pci_cfg_read(b, pm + 4U, 2);
 
+        if ((cs & PM_STATE) != 0U && (d & PM_STATE) == 0U)
+            settle(v, 10);
+        v->pm_low = (d & PM_STATE) != 0U;
         return (cs & PM_STATE) == 3U && (d & PM_STATE) == 0U && (cs & PM_NSR) == 0U;
     }
-    return false;
+    if (rst && (pci_cfg_read(b, 0x06, 2) & STATUS_IMM_READY) == 0U)
+        settle(v, 100);
+    return rst;
 }
 
 u32 pci_vdev_read(const struct pci_vdev *v, u32 off, u32 size)
@@ -432,7 +454,7 @@ void pci_vdev_write(struct pci_vdev *v, u32 off, u32 size, u32 val)
             else if (dw == cap_of(v->p->bdf, CAP_AF) + 4U)
                 val = keep_hw(v->p->bdf, off, size, val, AF_FLR);
         }
-        bool rst = resets(v->p, off, size, val);
+        bool rst = resets(v, off, size, val);
 
         pci_cfg_write(v->p->bdf, off, size, val);
         /* The device's MSI and MSI-X are as after reset, without the
@@ -483,16 +505,24 @@ static u64 pba_len(const struct pci_pdev *p)
     return 8ULL * ((p->msix_n + 63U) / 64U);
 }
 
-/* The function decodes its memory BARs. The hypervisor touches the table
- * only then: with decoding off the access would be lost, or abort (arm64
- * EL2). */
+/* The function decodes its memory BARs (a register reading all ones: it
+ * does not answer). */
 static bool decodes(const struct pci_pdev *p)
 {
     const struct pci_sriov *s = p->vf != 0U ? &pci_sriovs[p->vf - 1U] : NULL;
+    u32 c = s != NULL ? pci_cfg_read(s->pf, s->cap + PCI_SRIOV_CTL, 2) : pci_cfg_read(p->bdf, 0x04, 2);
 
-    if (s != NULL)                      /* a VF's Memory Space Enable is its PF's */
-        return (pci_cfg_read(s->pf, s->cap + PCI_SRIOV_CTL, 2) & PCI_SRIOV_MSE) != 0U;
-    return (pci_cfg_read(p->bdf, 0x04, 2) & CMD_MEM) != 0U;
+    /* a VF's Memory Space Enable is its PF's */
+    return c != 0xFFFFU && (c & (s != NULL ? PCI_SRIOV_MSE : CMD_MEM)) != 0U;
+}
+
+/* The function answers memory: it decodes, in D0, and past a reset or
+ * D3hot exit the guest began. The hypervisor touches the table only
+ * then: otherwise the access is lost or an Unsupported Request, which
+ * may abort at EL2 (arm64). */
+static bool answers(const struct pci_vdev *v)
+{
+    return !v->pm_low && cpu_arch_now() >= v->ready_at && decodes(v->p);
 }
 
 static void vec_mask(u64 vec, bool mask)
@@ -565,8 +595,8 @@ static u32 msix_dword(struct pci_vdev *v, u64 a, bool wr, u32 val)
  * dword first. A write to a table entry syncs it once, after the whole
  * access and from its state before: an aligned qword stays inside one
  * 16-byte entry, so a per-dword sync would bind a half-written one.
- * Others, and every access while the function does not decode (as
- * hardware would drop it), read all ones and write nothing. */
+ * Others, and every access while the function does not answer memory
+ * (answers: as hardware would drop it), read all ones and write nothing. */
 static int msix_mmio(struct mmio_access *acc, void *ctx)
 {
     struct pci_vdev *v = ctx;
@@ -577,7 +607,7 @@ static int msix_mmio(struct mmio_access *acc, void *ctx)
     if ((acc->size != 4U && acc->size != 8U) || (acc->addr & (acc->size - 1U)) != 0U)
         return 0;
     spin_lock(&vdev_lock);
-    if (decodes(v->p)) {
+    if (answers(v)) {
         u64 tbl = bar_pa(v->p, v->p->msix_tbl);
         bool ent = acc->is_write && acc->addr >= tbl && acc->addr < tbl + 16ULL * vmsix_n(v->p);
         u32 i = ent ? (u32)((acc->addr - tbl) / 16U) : 0U;
@@ -740,6 +770,27 @@ static void log_fn(const struct pci_pdev *p, const char *what)
            (unsigned)(p->bdf & 7U), what);
 }
 
+/* Its function reset: *e its PCIe capability where it has FLR, else *a
+ * its AF capability where that has FLR; both 0: none. */
+static void flr_caps(const struct pci_pdev *p, u32 *e, u32 *a)
+{
+    u16 b = p->bdf;
+
+    *e = p->pcie != 0U && (pci_cfg_read(b, p->pcie + 4U, 4) & DEVCAP_FLR) != 0U ? p->pcie : 0U;
+    *a = *e == 0U ? cap_of(b, CAP_AF) : 0U;
+    if (*a != 0U && (pci_cfg_read(b, *a + AF_CAPS, 1) & 3U) != 3U)
+        *a = 0;
+}
+
+/* pci_pdevs' record of p, NULL for one pci_scan did not make */
+static struct pci_pdev *rec_of(const struct pci_pdev *p)
+{
+    for (u32 i = 0; i < PCI_PDEV_MAX; i++)
+        if (&pci_pdevs[i] == p)
+            return &pci_pdevs[i];
+    return NULL;
+}
+
 /* Linux's pcie_flr / pci_af_flr, bus mastering already off: false if
  * the function has not answered again about a second after the 100 ms
  * (Configuration RRS; Command, as a VF's Vendor ID reads all ones), and
@@ -758,12 +809,10 @@ static void log_fn(const struct pci_pdev *p, const char *what)
 static bool flr(const struct pci_pdev *p)
 {
     u16 b = p->bdf;
-    u32 e = p->pcie != 0U && (pci_cfg_read(b, p->pcie + 4U, 4) & DEVCAP_FLR) != 0U ? p->pcie : 0U;
-    u32 a = e == 0U ? cap_of(b, CAP_AF) : 0U;
+    u32 e, a;
     u64 end;
 
-    if (a != 0U && (pci_cfg_read(b, a + AF_CAPS, 1) & 3U) != 3U)
-        a = 0;
+    flr_caps(p, &e, &a);
     /* ponytail: assignable unreset, as with Linux's vfio (ADR-0043 has the
      * risk): what its last guest left running reaches the next VM. Add PM
      * D3hot to D0 where No_Soft_Reset is 0, or an opt-in, once such a
@@ -812,13 +861,10 @@ static bool flr(const struct pci_pdev *p)
 static void reset_fn(const struct pci_pdev *p, const struct vm *m, bool limit)
 {
     struct pci_sriov *s = pci_sriov_of(p->bdf);
-    struct pci_pdev *r = NULL;
+    struct pci_pdev *r = rec_of(p);
     u64 t = cpu_arch_now();
     bool done;
 
-    for (u32 i = 0; i < PCI_PDEV_MAX; i++)
-        if (&pci_pdevs[i] == p)
-            r = &pci_pdevs[i];
     if (limit && r != NULL && t - r->reset_end < 9U * r->reset_cost) {
         r->owed = m;
         return;
@@ -852,6 +898,10 @@ int pci_vdev_assign(struct pci_vdev *v, struct vm *m, const struct pci_pdev *p)
         reset_fn(p, p->owed, false);    /* it may answer by now, or its VF be back */
     if (owed_from(p, m)) {
         log_fn(p, "not reset since its last VM: refused");
+        return -1;
+    }
+    if (p->unmasked_left) {
+        log_fn(p, "MSI-X vectors left unmasked, no reset: refused");
         return -1;
     }
     /* v is empty (p NULL: dropped or never assigned), so not on held. */
@@ -892,27 +942,49 @@ void pci_vdev_drop(struct pci_vdev *v)
     *v = (struct pci_vdev){ 0 };
 }
 
+/* The vectors the guest left unmasked, masked even if it left decoding
+ * off: one without a reset, or whose reset is skipped, keeps the
+ * hypervisor's message for its next holder. Decoding on for it (BARs
+ * back, bus mastering off; a lent VF decodes, its PF's MSE held). False
+ * if the function does not answer memory: the table is not touched. */
+static bool mask_left(struct pci_vdev *v)
+{
+    const struct pci_pdev *p = v->p;
+
+    if (p->vf == 0U && pci_cfg_read(p->bdf, 0x04, 2) != 0xFFFFU && !decodes(p)) {
+        restore_bars(p);
+        pci_cfg_write(p->bdf, 0x04, 2, (pci_cfg_read(p->bdf, 0x04, 2) & ~7U) | CMD_MEM | CMD_INTX_DIS);
+    }
+    if (!answers(v))
+        return false;
+    for (u32 i = 0; i < vmsix_n(p); i++)
+        if ((v->msix[i].ctl & VEC_MASK) == 0U)
+            vec_mask(bar_pa(p, p->msix_tbl) + 16ULL * i, true);
+    return true;
+}
+
 /* ADR-0044's order: the device stops (vectors the guest left unmasked,
  * decoding, bus mastering, MSI / MSI-X) before its bindings go. */
 void pci_vdev_quiesce(struct pci_vdev *v)
 {
     const struct pci_pdev *p = v->p;
     struct pci_sriov *s = pci_sriov_of(p->bdf);
-    bool unmasked = false;
+    u32 pm = cap_of(p->bdf, CAP_PM), e, a;
+    bool unmasked = false, left;
 
     for (u32 i = 0; p->msix != 0U && i < vmsix_n(p); i++)
         unmasked |= (v->msix[i].ctl & VEC_MASK) == 0U;
-    /* Masked even if the guest turned decoding off: a function without a
-     * reset, or whose reset is skipped, keeps the hypervisor's message
-     * for its next holder. Decoding on (BARs back, bus mastering off) for
-     * the table writes; a lent VF decodes, its PF's MSE held. */
-    if (unmasked && p->vf == 0U && !decodes(p)) {
-        restore_bars(p);
-        pci_cfg_write(p->bdf, 0x04, 2, (pci_cfg_read(p->bdf, 0x04, 2) & ~7U) | CMD_MEM | CMD_INTX_DIS);
+    /* D0 for the next holder too (its reset may be skipped; a PF whose VF
+     * is lent is in D0: pci_vf_lend), then what is left of that (10 ms) or
+     * of a reset the guest began: 100 ms at most, the VM is stopped */
+    if (v->pm_low && pm != 0U) {
+        pci_cfg_write(p->bdf, pm + 4U, 2, pci_cfg_read(p->bdf, pm + 4U, 2) & ~PM_STATE);
+        v->pm_low = false;
+        settle(v, 10);
     }
-    for (u32 i = 0; unmasked && i < vmsix_n(p); i++)
-        if ((v->msix[i].ctl & VEC_MASK) == 0U && decodes(p))
-            vec_mask(bar_pa(p, p->msix_tbl) + 16ULL * i, true);
+    while (cpu_arch_now() < v->ready_at)
+        cpu_arch_relax();
+    left = unmasked && !mask_left(v);
     pci_cfg_write(p->bdf, 0x04, 2, (pci_cfg_read(p->bdf, 0x04, 2) & ~7U) | 0x400U);
     if (p->msi != 0U)
         pci_cfg_write(p->bdf, p->msi + 2U, 2, pci_cfg_read(p->bdf, p->msi + 2U, 2) & ~MSI_EN);
@@ -926,5 +998,15 @@ void pci_vdev_quiesce(struct pci_vdev *v)
     }
     ptdev_msi_release_dev(v->m, v->vbdf);
     reset_fn(p, v->m, true);
+    /* Not masked: a reset does it (now, or before the next VM: owed);
+     * without one the function goes to no VM again.
+     * ponytail: refused until the host reboots; mask it at the next
+     * assign instead once a board has such a function. */
+    flr_caps(p, &e, &a);
+    if (left && e == 0U && a == 0U && rec_of(p) != NULL) {
+        rec_of(p)->unmasked_left = true;
+        log_fn(p, "MSI-X vectors left unmasked, not answering, no reset: given to no other VM");
+    }
+    v->ready_at = 0;
     shadow_reset(v);
 }

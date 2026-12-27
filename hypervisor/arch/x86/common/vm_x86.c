@@ -228,7 +228,7 @@ int vm_arch_dev_assign(struct vm *m, u64 dev)
     if (k == X86_PT_MAX || (v = vbdf_free(m, k, p)) < 0)
         return VM_DEV_EBUSY;                    /* no slot, or its view taken */
     if (p->vf != 0U && pci_vf_lend(p, true) != 0)
-        return VM_DEV_EBUSY;                    /* off, or lent already */
+        return VM_DEV_EBUSY;                    /* off, lent already, its PF not in D0 */
     if (p->bdf != (u16)dev) {                   /* turned off and on again since: */
         (void)pci_vf_lend(p, false);            /* the record is another RID's now */
         return VM_DEV_EBUSY;

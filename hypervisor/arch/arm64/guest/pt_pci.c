@@ -359,7 +359,7 @@ int pt_pci_dev_assign(struct vm *m, u32 bdf)
     if (k == PT_MAX)
         return VM_DEV_EBUSY;
     if (p->vf != 0U && pci_vf_lend(p, true) != 0)
-        return VM_DEV_EBUSY;            /* off, or lent already */
+        return VM_DEV_EBUSY;            /* off, lent already, its PF not in D0 */
     if (p->bdf != bdf) {                /* turned off and on again since pdev_of: */
         (void)pci_vf_lend(p, false);    /* the record is another RID's now */
         return VM_DEV_EBUSY;

@@ -87,6 +87,9 @@ struct pci_pdev {
      * if none: pci_vdev_assign gives it to no other VM before a reset */
     const struct vm *owed;
     u64 reset_end, reset_cost;      /* the last reset's, cpu_arch_now() counts */
+    /* its last quiesce found it not answering memory with MSI-X vectors
+     * its guest left unmasked, and it has no reset: given to no VM again */
+    bool unmasked_left;
 };
 
 extern struct pci_pdev pci_pdevs[PCI_PDEV_MAX];
@@ -299,6 +302,11 @@ struct pci_vdev {
     u16 msi_data;
     u64 msi_addr;
     u16 msix_ctl;   /* guest's MSI-X Message Control: bits 15 Enable, 14 Function Mask */
+    /* what the guest's writes did to its memory space: left in D1-D3hot,
+     * and the cpu_arch_now() before which a reset or D3hot exit it began
+     * may leave it unanswered */
+    bool pm_low;
+    u64 ready_at;
     struct pci_vmsix msix[PCI_VMSIX_MAX];
     struct pci_vdev *held_next;     /* pci_vdev.c's list of assigned slots */
 };
@@ -310,7 +318,8 @@ void pci_vdev_write(struct pci_vdev *v, u32 off, u32 size, u32 val);
  * -1 if either refuses, with what this call mapped and registered undone
  * and nothing else; -1 too, before anything, for a function left unreset
  * (pci_pdev.owed) that a reset tried now leaves so, unless `m` is the
- * static VM it was left by. m is not running. */
+ * static VM it was left by, and for one left with vectors unmasked that
+ * no reset masks (pci_pdev.unmasked_left). m is not running. */
 int  pci_vdev_assign(struct pci_vdev *v, struct vm *m, const struct pci_pdev *p);
 /* [ipa, ipa + len) shares a byte with a memory BAR of a function assigned
  * to m, MSI-X pages included: the hypervisor's mapping, which only
@@ -338,7 +347,7 @@ const struct pci_pdev *pci_vdev_vf(const struct pci_vdev *v, u16 vbdf);
 u32  pci_vdev_vf_read(const struct pci_pdev *vf, u32 off, u32 size);
 /* VF `vf` lent to another VM (`lend`), or back to its PF's VM. Lending
  * takes a VF that is on, decoding (VF Memory Space Enable) and not lent,
- * and records its capabilities
+ * of a PF in D0, and records its capabilities
  * (pci_scan_caps); -1 otherwise. A lent VF passed through reads its
  * Vendor and Device ID and its BARs from its record (the VF's own read
  * FFFFh and 0), and decodes while its PF's VF Memory Space Enable is set. */
@@ -361,8 +370,11 @@ void pci_vdev_drop(struct pci_vdev *v);
  * within about a second, a PF while a VF of it is lent, or one whose
  * last reset ended less than nine of its durations ago (a guest
  * rebooting in a loop), stays unreset (pci_pdev.owed). A PF gets its
- * scanned ARI Capable Hierarchy back. Busy-waits: about 100 ms a
- * function, 1.8 s at most. */
+ * scanned ARI Capable Hierarchy back. First the vectors its guest left
+ * unmasked are masked: in D0 (one left in D1-D3hot is put there), past a
+ * reset or D3hot exit the guest began, decoding on. One that answers no
+ * memory then has its table left alone; without a reset it goes to no VM
+ * again. Busy-waits: about 100 ms a function, 1.9 s at most. */
 void pci_vdev_quiesce(struct pci_vdev *v);
 
 #endif
