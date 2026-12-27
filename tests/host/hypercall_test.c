@@ -119,11 +119,6 @@ int vm_arch_tee(struct vm *m, bool on)
     n_tee_on += on ? 1U : 0U;
     return on ? tee_rc : VM_LC_OK;
 }
-/* the arch's OP-TEE clients: the Service VM and a device-model one */
-bool vm_tee_client(const struct vm *m)
-{
-    return vm_is_service(m) || m->config->tee;
-}
 
 /* VM lifecycle: the arch hooks, and the scheduler's start (its queue
  * and kick are sched_test's). */
@@ -2020,6 +2015,75 @@ static void test_mem_region_tee(void)
     TEST_ASSERT(hypercall_dispatch(service, HC_VM_RESUME, g, &ret) == HC_OK);   /* running again */
 }
 
+/* The arch's OP-TEE clients (arm64 vm.c): the Service VM, a device-model
+ * one (vm_config.tee) and a static one its board makes a client
+ * (vm_config_arch.tee_client), here VM1 while static_client is set. */
+static bool static_client;
+
+bool vm_tee_client(const struct vm *m)
+{
+    return vm_is_service(m) || m->config->tee || (static_client && m->id == 1U);
+}
+
+static void pause1(void)
+{
+    u64 ret = 0;
+
+    TEST_ASSERT(hypercall_dispatch(&vm[0], HC_VM_PAUSE, (const u64[]){ 1, 0, 0, 0, 0 }, &ret) == HC_OK);
+    for (u32 p = 0; p < NR_CPUS; p++)
+        vm[1].pause_ack[p] = vm[1].pause_state;
+}
+
+/* A static client is refused as a device-model one is: no vm_config.tee,
+ * yet OP-TEE may hold its RAM's PAs as well. The way in too: while it is
+ * CREATED (reset) the Service VM may put a page of its own into the
+ * client's RAM window; once the client ran it may have registered that
+ * page with OP-TEE, so the page cannot be taken back. A static VM that
+ * is no client keeps its freedom. */
+static void test_mem_region_static_tee(void)
+{
+    struct vm *service = &vm[0], *vm1 = &vm[1];
+    const u64 rw = (u64)(VM_MEM_R | VM_MEM_W) << 2;
+    const u64 unmap[5] = { 1, HC_MEM_OP_UNMAP, 0x01000000ULL, 0, 0x1000ULL };
+    const u64 ro[5] = { 1, HC_MEM_OP_PROTECT | ((u64)VM_MEM_R << 2), 0x01000000ULL, 0, 0x1000ULL };
+    const u64 give[5] = { 1, HC_MEM_OP_MAP | rw, 0x01000000ULL, 0x40003000ULL, 0x1000ULL };
+    const u64 g[5] = { 1, 0, 0, 0, 0 };
+    u64 ret = 0;
+
+    mem_region_rc = 0;
+    static_client = true;
+    TEST_ASSERT(vm1->lc == VM_LC_STARTED && !vm1->config->tee &&
+                vm1->config->load_order != VM_LOAD_POST_LAUNCHED);
+    pause1();
+    mem_log_n = 0;
+    iommu_call = 0;
+    TEST_ASSERT(hypercall_dispatch(service, HC_VM_MEM_REGION, unmap, &ret) == HC_EBUSY);
+    TEST_ASSERT(hypercall_dispatch(service, HC_VM_MEM_REGION, ro, &ret) == HC_EBUSY);
+    TEST_ASSERT(hypercall_dispatch(service, HC_VM_MEM_REGION, give, &ret) == HC_EBUSY);
+    TEST_ASSERT(mem_log_n == 0 && iommu_call == 0);
+
+    /* reset (paused): CREATED, OP-TEE forgot it; the Service VM's page goes in */
+    vm1->vcpu[0].launched = true;
+    TEST_ASSERT(hypercall_dispatch(service, HC_VM_RESET, g, &ret) == HC_OK && vm1->lc == VM_LC_CREATED);
+    TEST_ASSERT(hypercall_dispatch(service, HC_VM_MEM_REGION, give, &ret) == HC_OK);
+    TEST_ASSERT(hypercall_dispatch(service, HC_VM_START, g, &ret) == HC_OK);
+    /* it ran, registered the page; paused, the page cannot come back */
+    pause1();
+    mem_log_n = 0;
+    TEST_ASSERT(hypercall_dispatch(service, HC_VM_MEM_REGION, unmap, &ret) == HC_EBUSY);
+    TEST_ASSERT(hypercall_dispatch(service, HC_VM_MEM_REGION, ro, &ret) == HC_EBUSY);
+    TEST_ASSERT(mem_log_n == 0);
+    TEST_ASSERT(hypercall_dispatch(service, HC_VM_RESUME, g, &ret) == HC_OK);
+
+    /* no client: as before */
+    static_client = false;
+    pause1();
+    TEST_ASSERT(hypercall_dispatch(service, HC_VM_MEM_REGION, unmap, &ret) == HC_OK);
+    TEST_ASSERT(hypercall_dispatch(service, HC_VM_MEM_REGION, give, &ret) == HC_OK);
+    TEST_ASSERT(hypercall_dispatch(service, HC_VM_RESUME, g, &ret) == HC_OK);
+    TEST_ASSERT(vm1->lc == VM_LC_STARTED);
+}
+
 static bool held(const struct spinlock *l)
 {
     return __atomic_load_n(&l->next, __ATOMIC_RELAXED) !=
@@ -2724,6 +2788,7 @@ int main(void)
     test_vm_tee();
     test_mmio_window();
     test_mem_region_tee();
+    test_mem_region_static_tee();
     test_mem_region_unmap_window();
     test_mem_region_pt_bar(ARM_S2);
     test_mem_region_pt_bar(X86_NPT);
