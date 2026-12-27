@@ -40,6 +40,8 @@
 > **2026-12-26（第四次补）:** TSan 下的多线程测试增至 4 个：加入 `hcall_race_test`（3 个 Service VM 线程同时发 hypercall，参数 `HCRACE_OPS`、`HCRACE_ROUNDS`、`HCRACE_SEED`）和 `vm_vgic_race_test`（复位、销毁与真实 vGIC 并发，参数 `VMVGIC_OPS`、`VMVGIC_SEED`），SKIP 规则相同（[spec](../superpowers/specs/2026-12-26-host-race-hypercalls.md)）。
 >
 > **2026-12-26（第五次补）:** `make host-test` 加入 OP-TEE 中介层的随机测试 `optee_med_fuzz_test`（ASan/UBSan，顺序，可重放）和它的多线程版 `optee_med_race_test`（TSan，和别的 TSan 测试一起，缺 TSan 时 SKIP）。参数 `OPTEE_FUZZ_SEED`（默认 `0xee5eed`）、`OPTEE_FUZZ_STEPS`（默认 100000）（[spec](../superpowers/specs/2026-12-26-optee-med-fuzz.md)）。
+>
+> **2026-12-27:** `make host-test` 加入直通 PCI 配置空间的双 VM 随机测试 `pci_cfg_fuzz_test`（ASan/UBSan，单线程，可重放；定向用例加种子 1 × 20000 步）。`make test-linux`（arm64）和 `make test-x86-dm` 多一步：VM2 用 FLR 复位借到的 igbvf VF，之后 MSI-X 中断继续、能 ping 通 PF。参数 `PCI_FUZZ_SEED`、`PCI_FUZZ_STEPS`、`PCI_FUZZ_TRACE`、`PCI_FUZZ_DIRECTED`（[PCI 配置空间随机测试](../superpowers/specs/2026-12-27-pci-config-fuzz.md)）。
 
 A bare-metal EL2 hypervisor is awkward to unit-test: most of its behaviour is
 only observable on real (or emulated) ARM hardware after a context switch into a

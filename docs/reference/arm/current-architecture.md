@@ -27,6 +27,7 @@
 > （`irq/gic_its.c`，纯编码在 `gic_its_tbl.c`）：表在镜像外的板级 2 MB 块 `BOARD_GIC_ITS_MEM_PA`（`el2_mmu.c` 恒等映射），每 pCPU 一个
 > collection 与 `EnableLPIs`（`gic_its_cpu_init`）。它不认识 VM：`guest/vm.c` 的 `vm_arch_msi_bind` 核对 guest 的消息是 vITS 门铃后调
 > `gic_its_map(BDF, 向量, k, 目标 pCPU)`（`MAPD` / `MAPTI` / `SYNC`），设备写 EventID = 向量号到门铃；`iommu_arch_msi_window` 把门铃页
+> 2026-12-27 补：MSI 的 EventID 是 `PCI_MSI_IDX`（32），不是 0；ITS 要 6 位 EventID，每设备 ITT 1 KB（[PCI 配置空间随机测试](../../superpowers/specs/2026-12-27-pci-config-fuzz.md)）。
 > 放进 SMMU 域。LPI 8192 + k 到达时 `el2_irq_handler` 直接 `ptdev_msi_irq(k)` → `vits_inject_msi`（中断上下文可调，见 spec D5），只做
 > priority drop。有 `pt_bdf` 的静态 VM 也有 vITS；DM 给 `--rtvm --pt` 的 VM2 加 ITS 节点与 `msi-map`。`pt_pci.c` 编译期断言 BAR 窗口在
 > EL2 的 1 GB 设备映射里（`EL2_DEV_END`）。见 [spec](../../superpowers/specs/2026-12-05-hv061-arm-design.md)。

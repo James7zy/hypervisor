@@ -93,7 +93,8 @@ flowchart LR
 - 2026-12-26 补：vGIC 与 VM 拆除有了每 pCPU 一个线程的 ThreadSanitizer 测试（[spec](../../superpowers/specs/2026-12-26-host-race-test.md)），修了 5 处跨 CPU 竞争。仍不覆盖：arm64 弱内存序与汇编、HW 链接的线与电平线、LPI、PMU、`gic_spi_disable` 等 RWP 没有上限、hypercall 注入与 Stage-2 的并发，x86 没有对应的测试。
 - 2026-12-26 补：Service VM 的并发 hypercall、VM 复位与销毁和 vGIC 并发也有了 TSan 测试，修了 4 处锁下写、锁外读（[spec](../../superpowers/specs/2026-12-26-host-race-hypercalls.md)）。仍开着：`hv_shell`、调度转储与 `restart_pending` 的锁外普通读，`stage2_region_op` 在锁外查根，真正的 `stage2.c`、vITS / LPI、静态 VM 重启不在测试里，锁序检查不在仓库里。
 - 2026-12-26 补：OP-TEE 中介层有了 host 随机测试（顺序与 TSan 两版），对着假 OP-TEE 检查每个交出去的地址；真 OP-TEE 仍只在 D 的 `optee-check` 里跑。同时修了 MEM_REGION 不保护静态 OP-TEE 客户端的缺陷（[spec](../../superpowers/specs/2026-12-26-optee-med-fuzz.md)）。
-- 2026-12-26 补：guest 可达、但没有随机测试的代码，按风险排序（普查，基线 381ac707）：`optee_med.c`（已做）> `pt_pci.c` + `pci_vdev.c`（配置写透传到硬件，PF 与借走的 VF 跨 VM 共享状态，只有 QEMU 的 pfuzz）> `vmexit.c` / `data_abort.c`（分派层，gfuzz 已覆盖编码）> `guest/vm.c` > `stage2.c`、`smmuv3.c`、`gic_its.c`（只能间接到达）。下一个候选是两个 VM 的 ECAM 随机测试。
+- 2026-12-26 补：guest 可达、但没有随机测试的代码，按风险排序（普查，基线 381ac707）：`optee_med.c`（已做）> `pt_pci.c` + `pci_vdev.c`（配置写透传到硬件，PF 与借走的 VF 跨 VM 共享状态，只有 QEMU 的 pfuzz）> `vmexit.c` / `data_abort.c`（分派层，gfuzz 已覆盖编码）> `guest/vm.c` > `stage2.c`、`smmuv3.c`、`gic_its.c`（只能间接到达）。~~下一个候选是两个 VM 的 ECAM 随机测试。~~（2026-12-27 补：已做，见[PCI 配置空间随机测试](../../superpowers/specs/2026-12-27-pci-config-fuzz.md)。）
+- 2026-12-27 补：直通 PCI 的配置空间有了双 VM 随机测试，修了 4 处缺陷：关了解码的功能收回时留下未屏蔽的向量、MSI 与 MSI-X 向量 0 共用绑定、guest 复位后影子与绑定不清（这三处只伤持有者自己），以及功能不应答内存时照样访问它的 MSI-X 表。仍开着：没有多线程版本，`d3hot_delay` 为 0 的设备，真实设备上的 AF FLR、MSI 恢复和 Immediate Readiness，`pci_vdev_bar_hit` 不在随机测试里，PF 复位后幽灵 VF 的视图。
 - 2026-12-26 补：`hsm.ko` 的用户态接口有了随机测试，只在 arm64 的 QEMU 上跑（门禁内核与 KASAN / lockdep debug 内核）；x86 没有 fuzz，WAIT / COMPLETE 只由定向用例覆盖。仍开着的低危项（L2 的剩余部分、L4–L6）见 [HSM 随机测试](../../superpowers/specs/2026-12-26-hsm-ioctl-fuzz.md)。
 
 ## 6. 相关文档

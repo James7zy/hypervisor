@@ -145,6 +145,9 @@ MSI Enable 0 → 1：`ptdev_msi_set`；成功则写物理地址 / 数据，再�
 失败（消息不可投递、表满、arch 拒绝）则物理 Enable 保持 0，打印一次。1 → 0：先清物理 Enable，再 `ptdev_msi_clear`。
 没有 PVM 的 MSI（edu 就是）改地址 / 数据时不能先屏蔽：物理消息不变（第 3 条决定），只改重映射项，所以没有半新半旧的窗口。
 
+> **2026-12-27 补：** MSI 的绑定下标原来是 0，与 MSI-X 向量 0 相同，两者会找到对方的绑定；现在 MSI 用 `PCI_MSI_IDX`（排在 MSI-X 的 32 个之后），arm64 的 ITS 因此要 6 位 EventID、每设备 ITT 1 KB。guest 发起的复位（Initiate FLR、AF FLR、D3hot 到 D0 而没有 No_Soft_Reset）同时丢掉影子和这个功能的绑定，否则下面“成功后（只在第一次）写物理地址 / 数据”这条会让恢复流程写不进消息。见[PCI 配置空间随机测试](../superpowers/specs/2026-12-27-pci-config-fuzz.md)。
+
+
 **MSI-X**：
 
 - Message Control：Table Size 读成 `min(硬件, PCI_VMSIX_MAX)`（`shortcut:` 32 个向量；Linux 的 NVMe / virtio 驱动按读到的大小申请，
@@ -154,6 +157,7 @@ MSI Enable 0 → 1：`ptdev_msi_set`；成功则写物理地址 / 数据，再�
   寄存器共用 4 KB 对齐的区间，所以按页挖掉不丢功能；同一 BAR 的其他页照旧 GPA = HPA 映射。挖页的计算是通用辅助函数，x86 的
   `map_bars` 和 arm64 的 `pt_pci_vm_assign` 都按它映射。
 - 表项写：地址 / 数据只进影子；Vector Control 的屏蔽位从 1 变 0 时 `ptdev_msi_set`，成功后（只在第一次）写物理地址 / 数据、再清物理屏蔽；
+  2026-12-27 补：收回时功能不解码而还有未屏蔽的向量，静默先打开解码再屏蔽它们。功能不应答内存时（不在 D0，或在 guest 发起的 FLR 后 100 ms、D3hot 退出后 10 ms 内），hypervisor 不碰它的表：guest 的表访问读全 1、写被丢掉；静默先把功能放回 D0、等完剩下的时间再屏蔽。仍不应答、又没有复位的功能不再分配给任何 VM。见[PCI 配置空间随机测试](../superpowers/specs/2026-12-27-pci-config-fuzz.md)。
   从 0 变 1 时直接置物理屏蔽，绑定保留（避免重映射项反复分配释放）。未屏蔽时改地址 / 数据（规范说结果未定义，Linux 不这样做）也重绑。
   表项读返回影子；PBA 读返回硬件（向量号一一对应）。按 4 / 8 字节对齐访问，其余读全 1、写丢弃。
 - 运行期分配（`HC_DEV_ASSIGN`）的设备要在运行期注册、在 `HC_DEV_DEASSIGN` 时注销这段 MMIO 区间：`common/io/mmio.c` 补一个注销函数，
