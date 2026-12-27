@@ -135,6 +135,9 @@ struct vgic_post {
     bool lpis_enabled;       /* a GICR_CTLR set EnableLPIs */
     bool refill;             /* ICPENDR/ICACTIVER emptied a list register */
     u32  asked;              /* ... or asked these vCPUs' pCPUs (bit = idx) */
+    u32  wake;               /* ICACTIVER asked these: a level line still high,
+                              * or a pend its Active copy held, is due once
+                              * they run. Not asked: a read of the state is too. */
     u32  nd;                 /* level lines they completed, for resample */
     u32  done[3U * VCPUS_PER_VM];
     u32  reprio;             /* IPRIORITYR, enable/group/CTLR: re-list these vCPUs (bit = idx) */
@@ -156,6 +159,8 @@ static void lr_clear(struct vm *m, struct vcpu *one, u32 base, u32 mask, bool ac
                                        &post->refill, &asked);
         if (asked)
             post->asked |= 1U << v->vcpu_idx;
+        if (asked && active)
+            post->wake |= 1U << v->vcpu_idx;
         if (one != NULL)
             break;
     }
@@ -295,6 +300,9 @@ static void vgic_post_run(struct vgic_post *p)
     for (u32 i = 0; i < VCPUS_PER_VM; i++)
         if ((p->asked & (1U << i)) != 0U)
             vgic_post_flush(&p->m->vcpu[i]);   /* kicks its pCPU */
+    for (u32 i = 0; i < VCPUS_PER_VM; i++)
+        if ((p->wake & (1U << i)) != 0U)
+            sched_wake(&p->m->vcpu[i]);
     vgic_vm_reprio(p->m, p->reprio);
     if (p->lpis_enabled)
         vits_lpis_enabled(p->m);

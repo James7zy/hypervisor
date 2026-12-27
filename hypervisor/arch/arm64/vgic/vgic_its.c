@@ -259,8 +259,8 @@ static void lpi_sent(struct vits *its, u32 intid, u32 to)
 
 /* One command (four doublewords); false if skipped. *refill: an LPI may
  * have become deliverable; *moved: an event may now go to another vCPU;
- * *woken: the vCPUs INT made an LPI pending on, to flush and wake once
- * the vITS lock is free. */
+ * *woken: the vCPUs INT or MOVI made an LPI pending on, to flush and wake
+ * once the vITS lock is free. */
 static bool its_cmd(struct vm *m, const u64 c[4], bool *refill, bool *moved, u32 *woken)
 {
     struct vits *its = &m->arch.its;
@@ -307,10 +307,10 @@ static bool its_cmd(struct vm *m, const u64 c[4], bool *refill, bool *moved, u32
         e = (e & ~(0xFFFFULL << 32)) | ((u64)icid << 32);
         if (!its_mem(m, a, &e, true))
             return false;
-        (void)lpi_move(m, (u32)e, from, to);
+        if (lpi_move(m, (u32)e, from, to))
+            *woken |= 1U << to;
         lpi_sent(its, (u32)e, to);
         *moved = true;
-        *refill = true;
         return true;
     case CMD_INT: {
         /* What an MSI of (devid, event) does (vits_inject_msi; KVM:

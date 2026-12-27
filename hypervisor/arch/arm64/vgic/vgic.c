@@ -678,6 +678,7 @@ void vgic_pmu_pend(struct vcpu *v)
     pend_set(v, BOARD_PMU_IRQ, true);
     spin_unlock(&v->arch.spi_lock);
     vgic_flush(v);
+    sched_wake(v);   /* the flush wakes only for what it listed */
 }
 
 /* A PMU vCPU's fresh load, its pCPU's PMU already reset (no overflow, no
