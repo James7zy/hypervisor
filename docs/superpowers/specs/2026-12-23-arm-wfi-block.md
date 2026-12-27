@@ -9,7 +9,7 @@
   2. 队列非空：yield，这就是「B1 yield」；
   3. 只剩自己：block。
 - yield 是 B1 协作调度留下来的。761bc39e（ADR-0041 第 5 条，`vtimer_wake_arm`）之后，被切走的 vCPU 照样能被唤醒，yield 的理由已经不成立。CPU_SUSPEND 早就在有兄弟 vCPU 排队时照样 block。
-- TWI 只在队列里有别人排队时才打开，所以恰好只有「共享 pCPU 且空闲」这种情况会走到 yield，两个空闲 vCPU 就互相来回让。
+- TWI 只在队列里有别人排队时才打开，所以恰好只有「共享 pCPU 且空闲」这种情况会走到 yield，两个空闲 vCPU 就互相来回让。（2026-12-26 补：欠着暂停或重启时 TWI 也打开，见 [空闲的邻居](2026-12-26-reboot-scrub-idle-neighbour.md)。）
 - x86 上同样的问题已经修掉了：IF=1 的 HLT 退出从每秒约 1.5 万次（svm；vmx 是 3.1 万到 3.5 万次）降到 0 到 6 次。
 
 ## 设想的改动（RED 调查后定）

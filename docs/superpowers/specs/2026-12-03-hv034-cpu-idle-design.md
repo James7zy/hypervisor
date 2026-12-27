@@ -25,6 +25,7 @@ ACRN 的做法是：guest 的 idle 不拦截，只有共享 pCPU 时才把它变
 
 1. **每次进入 guest**：`vcpu_arch_run` 改成一个 C 包装，原来的汇编改名为 `vcpu_arch_run_asm`。包装里看本 pCPU 的队列：
    - 队列空，说明 vCPU 独占这个 pCPU：清 TWI，guest 的 WFI 直接在硬件上睡；
+     （2026-12-26 补：现在还要求调度循环自己也没事可做（`sched_idle_may_sleep`：没有欠着的暂停或重启）。否则空闲 guest 占着 pCPU，重启写回只能每个时间片做 2 ms，见 [空闲的邻居](2026-12-26-reboot-scrub-idle-neighbour.md)。）
    - 队列不空：置 TWI，WFI 仍是让出点。
 2. **运行中来了新的可运行 vCPU**：只要有 vCPU 入队，都会 `cpu_arch_kick` 它所在的 pCPU。kick 的处理分支里，如果队列不空而当前 vCPU 的 TWI 是清的，就把 TWI 置上，并直接写到当前的 `HCR_EL2`。kick 让 guest 的 WFI 结束，guest 下次执行 WFI 时就会陷入并让出 pCPU，不必等这个时间片用完。
 3. **唤醒源不变**：guest 在硬件 WFI 里睡着时，下面这些都会把它叫醒：

@@ -302,6 +302,8 @@
 >
 > 2026-12-23 补：上面「BLOCK 分支走不到」已经不成立。TWI 打开时（队列不空），`handle_wfx` 先看这个 vCPU 有没有自己的唤醒源（`wfi_own_wake`：VENG1、CNTV 使能且未屏蔽、PPI 未屏蔽）。有就 block，由 `vtimer_wake_arm` 唤醒；没有才 yield，桩 guest 的 ctxsw、debug 就是靠这种 yield 交出 pCPU 的。两个空闲 Linux vCPU 共用 pCPU 时，WFI 退出从每个 vCPU 每秒约 6500 次（QEMU）/ 4.7 万次（RK3588）降到 0（[arm-wfi-block](../../superpowers/specs/2026-12-23-arm-wfi-block.md)）。
 >
+> 2026-12-26 补：清 TWI 的条件从“队列空”改为 `sched_idle_may_sleep`：队列空，而且没有欠着的暂停或重启。否则空闲 guest 的 wfi 不陷入，重启写回只能每个时间片做 2 ms（[spec](../../superpowers/specs/2026-12-26-reboot-scrub-idle-neighbour.md)）。
+>
 > **HV-033 修订（2026-12-03）**：采用 ACRN 的 S5 规则，最后一个关机的 VM 让平台断电。`vm_guest_stop` 收到 OFF 事件时检查是否所有 VM 都已关机：没有开着的 vCPU，也没有挂着的重启请求。如果是，调用新的 arch 钩子 `cpu_arch_system_off()`，ARM 上就是通过 SMC 发 PSCI SYSTEM_OFF，QEMU 随之退出。S3（SYSTEM_SUSPEND）仍不支持。见
 > [spec](../../superpowers/specs/2026-12-03-hv033-system-power-design.md)。
 >
