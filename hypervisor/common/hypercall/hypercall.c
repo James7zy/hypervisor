@@ -128,12 +128,14 @@ static s64 hc_vm_query(struct vm *caller, const u64 a[5], u64 *ret)
            | ((u64)vm_online_vcpus(target) << 17)
            | (paused ? HC_VM_QUERY_PAUSED : 0)
            | (quiesced ? HC_VM_QUERY_EXEC_QUIESCED : 0);
-    /* Samples, like the rest of the word. */
+    /* Samples, like the rest of the word (a create may publish the config). */
     u32 lifeline = __atomic_load_n(&target->lifeline, __ATOMIC_ACQUIRE);
+    const struct vm_config *c = __atomic_load_n(&target->config, __ATOMIC_ACQUIRE);
+
     *ret |= ((u64)(__atomic_load_n(&target->lc, __ATOMIC_RELAXED) & 0x3U) << 34)
             | ((u64)(lifeline & 0xFU) << 36)
             | ((u64)((lifeline >> 8) & 0xFFU) << 40)
-            | (target->config->rt ? HC_VM_QUERY_RT : 0);
+            | (__atomic_load_n(&c->rt, __ATOMIC_RELAXED) ? HC_VM_QUERY_RT : 0);
     return HC_OK;
 }
 
@@ -329,18 +331,21 @@ static s64 hc_io_req_done(struct vm *caller, const u64 a[5], u64 *ret)
     target = vm_by_id((u32)a[0]);
     if (target == NULL || target == caller)
         return HC_ENODEV;
-    if (a[1] >= (u64)target->config->nr_vcpus)
-        return HC_EINVAL;
+    /* ADR-0037: under the lifecycle lock, so a reset cannot land between
+     * the waiter check and the register write (the restarted vCPU would
+     * boot with a completion applied to it); a create or an affinity
+     * change, which set the vCPU count, cannot either. */
+    vm_lc_lock(target);
     page = io_req_page_get(target->id);
-    if (page == NULL)
-        return HC_ENODEV;
+    s64 err = a[1] >= (u64)target->config->nr_vcpus ? HC_EINVAL :
+              page == NULL ? HC_ENODEV : HC_OK;
+    if (err != HC_OK) {
+        vm_lc_unlock(target);
+        return err;
+    }
 
     v = &target->vcpu[(u32)a[1]];
     slot = &page->slot[(u32)a[1]];
-    /* ADR-0037: under the lifecycle lock, so a reset cannot land between
-     * the waiter check and the register write (the restarted vCPU would
-     * boot with a completion applied to it). */
-    vm_lc_lock(target);
     enum vcpu_state st = __atomic_load_n(&v->state, __ATOMIC_ACQUIRE);
 
     /* no waiter, and not between publishing and blocking (that

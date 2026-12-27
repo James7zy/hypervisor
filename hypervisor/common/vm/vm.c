@@ -251,10 +251,15 @@ bool vm_rt_pcpu_shared(const struct vm_config *cfgs, u32 vmi)
     return false;
 }
 
+/* Without v's lock (the scheduler's every pass): a create may publish
+ * v->config, and it or an affinity change rewrite the fields, meanwhile. */
 bool vm_has_pcpu(const struct vm *v, u32 pcpu)
 {
-    for (u32 i = 0; i < (u32)v->config->nr_vcpus; i++)
-        if (v->config->vcpu_pcpu[i] == pcpu)
+    const struct vm_config *c = __atomic_load_n(&v->config, __ATOMIC_ACQUIRE);
+    u32 n = __atomic_load_n(&c->nr_vcpus, __ATOMIC_RELAXED);
+
+    for (u32 i = 0; i < n; i++)
+        if (__atomic_load_n(&c->vcpu_pcpu[i], __ATOMIC_RELAXED) == pcpu)
             return true;
     return false;
 }

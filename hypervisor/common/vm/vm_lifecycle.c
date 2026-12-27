@@ -86,16 +86,42 @@ static void dm_irq_shut(struct vm *m, bool shut)
     spin_unlock(&m->irq_lock);
 }
 
+/* The device model's choice of pCPUs and rt, a field at a time: the
+ * scheduler (vm_has_pcpu), VM_QUERY and other VMs' affinity checks read
+ * them without this VM's lock. */
+static void launch_affinity(struct vm_config *l, const u8 pcpu[VCPUS_PER_VM], u32 n,
+                            bool rt, bool pmu, bool tee)
+{
+    for (u32 i = 0; i < (u32)VCPUS_PER_VM; i++)
+        __atomic_store_n(&l->vcpu_pcpu[i], pcpu[i], __ATOMIC_RELAXED);
+    __atomic_store_n(&l->nr_vcpus, (u8)n, __ATOMIC_RELAXED);
+    __atomic_store_n(&l->rt, rt, __ATOMIC_RELAXED);
+    l->pmu = pmu;
+    l->tee = tee;
+}
+
 /* vm_create's body, lock held: from EMPTY only. */
 static int create_locked(struct vm *m, const struct vm_config *cfg)
 {
     if (m->lc != VM_LC_EMPTY)
         return VM_LC_EINVAL;
     if (cfg->load_order == VM_LOAD_POST_LAUNCHED && cfg != &launch_cfg[m->id]) {
-        launch_cfg[m->id] = *cfg;       /* the board's affinity, not the last DM's */
-        cfg = &launch_cfg[m->id];
+        struct vm_config *l = &launch_cfg[m->id];
+
+        /* the board's affinity, not the last DM's. Whole while nothing
+         * reads the copy (m->config is not on it yet); then only what
+         * the device model sets, since the rest is the board's (const). */
+        if (m->config != l) {
+            *l = *cfg;
+        } else {
+            launch_affinity(l, cfg->vcpu_pcpu, cfg->nr_vcpus, cfg->rt, cfg->pmu, cfg->tee);
+            l->mmio_base = cfg->mmio_base;
+            l->mmio_size = cfg->mmio_size;
+        }
+        cfg = l;
     }
-    m->config = cfg;
+    if (m->config != cfg)       /* filled first: lock-free readers acquire it */
+        __atomic_store_n(&m->config, cfg, __ATOMIC_RELEASE);
     vcpus_off(m);
     /* Any arch failure is one answer: its own codes may equal
      * VM_LC_EINVAL (stage2_init's S2_EINVAL is -1). */
@@ -146,12 +172,15 @@ static int affinity_check(const struct vm *m, const u8 pcpu[VCPUS_PER_VM], u32 n
     }
     for (u32 k = 0; k < (u32)NR_VMS; k++) {
         const struct vm *o = &vm[k];
+        /* o's own lock is not held: it may be created meanwhile */
+        const struct vm_config *c = __atomic_load_n(&o->config, __ATOMIC_ACQUIRE);
 
-        if (o == m || (o->config->load_order == VM_LOAD_POST_LAUNCHED &&
+        if (o == m || (c->load_order == VM_LOAD_POST_LAUNCHED &&
                        __atomic_load_n(&o->lc, __ATOMIC_ACQUIRE) == VM_LC_EMPTY))
             continue;
         for (u32 i = 0; i < n; i++)
-            if (vm_has_pcpu(o, pcpu[i]) && (rt || o->config->rt || vm_is_service(o)))
+            if (vm_has_pcpu(o, pcpu[i]) &&
+                (rt || __atomic_load_n(&c->rt, __ATOMIC_RELAXED) || vm_is_service(o)))
                 return VM_LC_EBUSY;
     }
     return VM_LC_OK;
@@ -161,7 +190,8 @@ int vm_set_affinity(struct vm *m, const u8 pcpu[VCPUS_PER_VM], u32 n, bool rt, b
 {
     int rc;
 
-    if (m->config->load_order != VM_LOAD_POST_LAUNCHED)
+    /* before the lock: a create may publish m->config meanwhile */
+    if (__atomic_load_n(&m->config, __ATOMIC_ACQUIRE)->load_order != VM_LOAD_POST_LAUNCHED)
         return VM_LC_EPERM;
     spin_lock(&affinity_lock);
     vm_lc_lock(m);
@@ -173,12 +203,7 @@ int vm_set_affinity(struct vm *m, const u8 pcpu[VCPUS_PER_VM], u32 n, bool rt, b
     if (rc == VM_LC_OK && tee != m->config->tee)
         rc = vm_arch_tee(m, tee);
     if (rc == VM_LC_OK) {
-        for (u32 i = 0; i < (u32)VCPUS_PER_VM; i++)
-            launch_cfg[m->id].vcpu_pcpu[i] = pcpu[i];
-        launch_cfg[m->id].nr_vcpus = (u8)n;
-        launch_cfg[m->id].rt = rt;
-        launch_cfg[m->id].pmu = pmu;
-        launch_cfg[m->id].tee = tee;
+        launch_affinity(&launch_cfg[m->id], pcpu, n, rt, pmu, tee);
         ptdev_reset_vm(m);      /* its passthrough lines follow it */
     }
     vm_lc_unlock(m);
@@ -190,7 +215,7 @@ int vm_set_mmio_window(struct vm *m, u64 base, u64 size)
 {
     int rc;
 
-    if (m->config->load_order != VM_LOAD_POST_LAUNCHED)
+    if (__atomic_load_n(&m->config, __ATOMIC_ACQUIRE)->load_order != VM_LOAD_POST_LAUNCHED)
         return VM_LC_EPERM;
     vm_lc_lock(m);      /* MEM_REGION reads the window under this lock */
     rc = m->lc != VM_LC_CREATED ? VM_LC_EINVAL : VM_LC_OK;
