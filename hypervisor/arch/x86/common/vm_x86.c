@@ -314,6 +314,12 @@ int vm_arch_tee(struct vm *m, bool on)
     return on ? VM_LC_EINVAL : VM_LC_OK;
 }
 
+bool vm_tee_client(const struct vm *m)
+{
+    (void)m;
+    return false;
+}
+
 void vm_arch_dev_quiesce(struct vm *m)
 {
     cf8[m->id] = 0;

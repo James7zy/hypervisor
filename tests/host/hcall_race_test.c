@@ -108,6 +108,7 @@ void vcpu_arch_reset(struct vcpu *v, const struct vm_config *cfg) { (void)v; (vo
 void vm_arch_dev_quiesce(struct vm *m) { (void)m; }
 bool vm_arch_pmu_ok(void) { return true; }
 int vm_arch_tee(struct vm *m, bool on) { (void)m; (void)on; return VM_LC_OK; }
+bool vm_tee_client(const struct vm *m) { return vm_is_service(m) || m->config->tee; }
 void iommu_vm_release(struct vm *m) { (void)m; }
 void iommu_vm_map(struct vm *m, u64 gpa, u64 len) { (void)m; (void)gpa; (void)len; }
 void iommu_vm_unmap(struct vm *m, u64 gpa, u64 len) { (void)m; (void)gpa; (void)len; }

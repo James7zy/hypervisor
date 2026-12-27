@@ -333,6 +333,9 @@ int vm_arch_destroy(struct vm *m);
 void vm_arch_reset(struct vm *m);
 /* The CPU has a PMU a real-time VM may be given (vm_config.pmu). */
 bool vm_arch_pmu_ok(void);
+/* m's Trusted OS calls go to the firmware: the Service VM, a device-model
+ * client (vm_config.tee) or one its board makes a client (arch). */
+bool vm_tee_client(const struct vm *m);
 /* Drop a vCPU's arch state so it can be reset again (registers, timers,
  * FP; the arch may defer the rest to the vCPU's next fresh load), under
  * m->lc_lock with the vCPU not running. */

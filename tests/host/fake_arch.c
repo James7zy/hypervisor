@@ -267,3 +267,9 @@ int vm_arch_tee(struct vm *m, bool on)
     (void)m;
     return on ? VM_LC_EINVAL : VM_LC_OK;
 }
+
+bool vm_tee_client(const struct vm *m)
+{
+    (void)m;
+    return false;
+}

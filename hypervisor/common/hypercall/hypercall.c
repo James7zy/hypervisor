@@ -451,8 +451,9 @@ static s64 mem_region_locked(struct vm *caller, struct vm *target,
     /* An OP-TEE client that ran since it registered may have handed OP-TEE
      * PAs of its RAM, which OP-TEE uses until VM_DESTROYED: no op may take
      * a RAM page back or change it meanwhile. A CREATED one has not run
-     * since OP-TEE last forgot it (create, reset). */
-    if (target->config->tee && target->lc == VM_LC_STARTED &&
+     * since OP-TEE last forgot it (create, reset). Any client: the device
+     * model's (vm_config.tee) or one its board makes static. */
+    if (vm_tee_client(target) && target->lc == VM_LC_STARTED &&
         overlaps(ipa, len, target->config->mem_base, target->config->mem_size))
         return HC_EBUSY;
 

@@ -119,6 +119,11 @@ int vm_arch_tee(struct vm *m, bool on)
     n_tee_on += on ? 1U : 0U;
     return on ? tee_rc : VM_LC_OK;
 }
+/* the arch's OP-TEE clients: the Service VM and a device-model one */
+bool vm_tee_client(const struct vm *m)
+{
+    return vm_is_service(m) || m->config->tee;
+}
 
 /* VM lifecycle: the arch hooks, and the scheduler's start (its queue
  * and kick are sched_test's). */

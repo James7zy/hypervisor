@@ -91,7 +91,7 @@ struct vm;
  * must be paused and not the caller; the op is atomic and 4 KB granular, and
  * MAP translates every source page with the caller's second-stage mapping.
  * EBUSY also: any op on the RAM window of a started OP-TEE client
- * (vm_config.tee), until it is reset, no longer a client, or destroyed.
+ * (vm_tee_client), until it is reset, no longer a client, or destroyed.
  * EINVAL also: on a post-launched VM, any op -- MAP, UNMAP or PROTECT --
  * not wholly inside its RAM window or its declared PCI MMIO window; on
  * any VM, any op touching a memory BAR of a function passed through to
