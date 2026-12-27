@@ -648,6 +648,8 @@ static void case_release_in_reroute(void)
  * the lock. It must not reach the EMPTY VM (vm_arch_virq_route above):
  * its next create may be zeroing the vGIC the raise reads. */
 u32 *race_lock_at;
+void race_lock_seen(u32 *p) { (void)p; }
+void race_unlock_seen(struct spinlock *l) { (void)l; }
 static void (*on_lock)(void);
 void race_lock_hook(void)
 {
@@ -678,6 +680,40 @@ static void case_raise_after_destroy(void)
     FZ(__atomic_load_n(&race_lock_at, RLX) == NULL && m->lc == VM_LC_EMPTY);   /* it landed */
     pset(p_act, PHYS, 0);
     on(0);
+}
+
+/* Directed, after it: the destroy left the VM shut to interrupts; created
+ * and started again, given the line and enabling it, its guest must get
+ * the next edge, HW-linked in vCPU 0's list. */
+static void case_raise_after_recreate(void)
+{
+    struct vm *m = &vm[1];
+    struct vcpu *v = &m->vcpu[0];
+    bool listed = false;
+
+    on(0);
+    FZ(m->lc == VM_LC_EMPTY);
+    FZ(vm_create(m, &vm_configs[1]) == VM_LC_OK && vm_start(m) == VM_LC_OK);
+    FZ(ptdev_assign(m, PHYS, PTV, false) == 0);
+    on(1);
+    __atomic_store_n(&percpu[1].cur_vcpu, v, __ATOMIC_SEQ_CST);
+    vgic_init(v);                       /* vcpu_main's fresh load */
+    vgic_restore(v);
+    (void)cas_st(v, VCPU_ON_PENDING, VCPU_RUNNING);
+    (void)cas_st(v, VCPU_RUNNABLE, VCPU_RUNNING);
+    boot_regs();
+    wr(VGICD_ISENABLER_BASE + 4U, 4, 1U << (PTV - 32U));
+    on(3);
+    FZ(!__atomic_exchange_n(&p_act[PHYS], 1, RLX));
+    (void)ptdev_irq(PHYS);              /* true when dropped too: no proof */
+    on(1);
+    vgic_flush(v);                      /* the kick's */
+    for (u32 j = 1; j < 4U; j++)
+        listed = listed || (LR_ID(live(1)[j]) == PTV && LR_ST(live(1)[j]) == 1U &&
+                            (live(1)[j] & ICH_LR_HW) != 0ULL);
+    FZ(listed || !"a VM created again after a destroy gets no interrupt");
+    on(0);
+    FZ(ptdev_release(m, PHYS) == 0);
 }
 
 static u64 env(const char *name, u64 dflt)
@@ -715,6 +751,7 @@ int main(void)
     case_release_in_reroute();
     /* gone: the binding released, the line quiet */
     case_raise_after_destroy();
+    case_raise_after_recreate();
     FZ(!p_en[PHYS]);
     FZ(!ptdev_bound(&vm[1], PHYS));
     printf("vm_vgic_race: seed %llu, %u service calls, %u boots, %llu acks + %llu linked, "

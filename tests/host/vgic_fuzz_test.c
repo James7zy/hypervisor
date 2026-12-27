@@ -1357,7 +1357,9 @@ static void one_step(void)
             if (vgic_has_pending(v))
                 return;
             v->state = VCPU_BLOCKED;
-            vgic_flush(v);                   /* vcpu_arch_block */
+            __atomic_thread_fence(__ATOMIC_SEQ_CST);   /* vcpu_arch_block */
+            vgic_lr_clear_asked(v);
+            vgic_flush(v);
             vgic_save(v);
             if (vgic_spi_any(v) || v->arch.sgi_pending != 0U)
                 v->state = VCPU_RUNNABLE;    /* the wake that raced the block */
