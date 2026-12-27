@@ -255,7 +255,8 @@ struct vcpu_arch {
     /* From vgic_cpu_off to vgic_init: the vCPU is going off, still
      * RUNNING, so its list registers take nothing (the load blanks them).
      * Set by its own pCPU; cleared by vgic_init, at its next load or by
-     * the pCPU resetting it, the vCPU OFF then. */
+     * the pCPU resetting it, the vCPU OFF then. Atomic: a raise on
+     * another pCPU reads it (vgic_inject_spi). */
     bool lr_off;
     /* pending SPIs, and the PMU's PPI 23, by INTID (bit n = INTID n, under spi_lock).
      * A set, not a queue: an edge pending twice coalesces and nothing is

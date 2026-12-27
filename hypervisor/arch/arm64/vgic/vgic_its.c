@@ -202,7 +202,7 @@ static void lpi_unpend(struct vm *m, u32 intid)
 /* MOVI: LPI `intid` pending on vCPU `from` is pending on `to` instead
  * (IHI0069 5.3.17); one already in a list register stays there, as one
  * already delivered. */
-static void lpi_move(struct vm *m, u32 intid, u32 from, u32 to)
+static bool lpi_move(struct vm *m, u32 intid, u32 from, u32 to)
 {
     u32 n = intid - VGIC_LPI_BASE;
     u64 bit = 1ULL << (n % 64U);
@@ -219,6 +219,7 @@ static void lpi_move(struct vm *m, u32 intid, u32 from, u32 to)
                          m->arch.its.lpi_pend[to][n / 64U] | bit, __ATOMIC_RELAXED);
         spin_unlock(&m->vcpu[to].arch.spi_lock);
     }
+    return was;
 }
 
 /* LPI `intid` was last sent to vCPU `to` (VCPUS_PER_VM: to none). */
@@ -284,7 +285,7 @@ static bool its_cmd(struct vm *m, const u64 c[4], bool *refill, bool *moved, u32
         e = (e & ~(0xFFFFULL << 32)) | ((u64)icid << 32);
         if (!its_mem(m, a, &e, true))
             return false;
-        lpi_move(m, (u32)e, from, to);
+        (void)lpi_move(m, (u32)e, from, to);
         lpi_sent(its, (u32)e, to);
         *moved = true;
         *refill = true;
@@ -547,19 +548,41 @@ u32 vits_msi_vcpu(struct vm *m, u32 devid, u32 event)
  * none of these to a live LPI: it moves events with MOVI and DISCARDs
  * before MAPD V=0); the LPI then goes to the vCPU it was last sent to.
  * Keep a per-LPI ICID and event instead if a guest needs that. */
-bool vits_lpi_vcpu(struct vm *m, u32 intid, u32 *vcpu)
+static u32 lpi_last(const struct vits *its, u32 intid)
 {
-    struct vits *its = &m->arch.its;
     u32 n = intid - VGIC_LPI_BASE, i;
 
-    spin_lock(&its->lock);
     for (i = 0; i < (u32)VCPUS_PER_VM; i++)
         if ((its->lpi_to[i][n / 64U] & (1ULL << (n % 64U))) != 0ULL)
             break;
+    return i;
+}
+
+bool vits_lpi_vcpu(struct vm *m, u32 intid, u32 *vcpu)
+{
+    struct vits *its = &m->arch.its;
+
+    spin_lock(&its->lock);
+    u32 i = lpi_last(its, intid);
     spin_unlock(&its->lock);
     if (i == (u32)VCPUS_PER_VM ||
         (__atomic_load_n(&m->arch.vgicr[i].ctlr, __ATOMIC_RELAXED) & 1U) == 0U)
         return false;
     *vcpu = i;
     return true;
+}
+
+bool vits_lpi_off(struct vm *m, u32 intid, u32 from, u32 *to)
+{
+    struct vits *its = &m->arch.its;
+    bool moved = false;
+
+    spin_lock(&its->lock);
+    u32 i = lpi_last(its, intid);
+    if (i < (u32)VCPUS_PER_VM && i != from &&
+        (__atomic_load_n(&m->arch.vgicr[i].ctlr, __ATOMIC_RELAXED) & 1U) != 0U)
+        moved = lpi_move(m, intid, from, i);
+    spin_unlock(&its->lock);
+    *to = i;
+    return moved;
 }

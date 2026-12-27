@@ -239,6 +239,7 @@ void vits_lpis_enabled(struct vm *m) { (void)m; FZ(0); }
 bool vits_lpi_enabled(struct vm *m, u32 i) { (void)m; (void)i; FZ(0); return false; }
 u8   vits_lpi_prio(struct vm *m, u32 i) { (void)m; (void)i; FZ(0); return 0; }
 bool vits_lpi_vcpu(struct vm *m, u32 i, u32 *v) { (void)m; (void)i; (void)v; FZ(0); return false; }
+bool vits_lpi_off(struct vm *m, u32 i, u32 f, u32 *t) { (void)m; (void)i; (void)f; (void)t; FZ(0); return false; }
 
 static mmio_handler_t gicd, gicr;
 int mmio_bus_register(struct vm *m, u64 base, u64 len, mmio_handler_t h, void *ctx)

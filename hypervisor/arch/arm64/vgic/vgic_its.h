@@ -70,5 +70,10 @@ u32  vits_msi_vcpu(struct vm *m, u32 devid, u32 event);
  * by MAPTI, MAPI or MOVI; false if none, DISCARDed since, or that vCPU's
  * redistributor has EnableLPIs off. Takes the vITS lock. */
 bool vits_lpi_vcpu(struct vm *m, u32 intid, u32 *vcpu);
+/* vCPU `from` going off (vgic.c off_move): LPI `intid` pending on it
+ * moves, under the vITS lock as an MSI pends, to the vCPU vits_lpi_vcpu
+ * names if another; true if one was pending and moved, *to that vCPU.
+ * Takes the vITS lock, then spi_locks one at a time. */
+bool vits_lpi_off(struct vm *m, u32 intid, u32 from, u32 *to);
 
 #endif /* HV_VGIC_ITS_H */
