@@ -54,7 +54,7 @@
 #define LPI_CFG         (0xA0U | 1U)            /* priority 0xA0, enabled */
 #define CMDQ_SIZE       0x1000U                 /* one page: 128 commands */
 
-_Static_assert((1U << ITS_EVENT_BITS) >= PCI_VMSIX_MAX, "an EventID per MSI-X vector");
+_Static_assert((1U << ITS_EVENT_BITS) > PCI_MSI_IDX, "an EventID per MSI-X vector and MSI");
 _Static_assert(PTDEV_MSI_MAX <= ITS_PROP_SIZE, "every slot an LPI below 16384");
 
 /* Laid out from the 2 MB block's base, 64 KB-aligned members first. */

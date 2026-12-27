@@ -20,6 +20,7 @@
 #define CAP_PCIE 0x10U
 #define CAP_AF   0x13U
 #define PM_STATE 0x0003U        /* PMCSR PowerState */
+#define PM_NSR   0x0008U        /* PMCSR No_Soft_Reset */
 #define AF_FLR   0x0001U        /* AF Control: Initiate FLR */
 #define AF_CAPS  3U             /* AF Capabilities: TP (bit 0), FLR (bit 1) */
 #define AF_CTL   4U
@@ -165,11 +166,11 @@ static void msi_sync(struct pci_vdev *v, bool was)
     if ((v->msi_ctl & MSI_EN) == 0U) {
         if (was) {
             pci_cfg_write(p->bdf, c, 2, ctl & ~MSI_EN);
-            ptdev_msi_clear(v->m, v->vbdf, 0);
+            ptdev_msi_clear(v->m, v->vbdf, PCI_MSI_IDX);
         }
         return;
     }
-    rc = ptdev_msi_set(v->m, v->vbdf, 0, v->msi_addr, v->msi_data, &pa, &pd);
+    rc = ptdev_msi_set(v->m, v->vbdf, PCI_MSI_IDX, v->msi_addr, v->msi_data, &pa, &pd);
     if (rc < 0) {
         pci_cfg_write(p->bdf, c, 2, ctl & ~MSI_EN);
     } else if (rc == 1) {
@@ -335,6 +336,40 @@ u32 pci_vdev_vf_read(const struct pci_pdev *vf, u32 off, u32 size)
     return size == 4U ? d : d & ((1U << (8U * size)) - 1U);
 }
 
+/* As after reset: MSI and MSI-X off, every vector masked. */
+static void shadow_reset(struct pci_vdev *v)
+{
+    v->sizing = 0;
+    v->vf_sizing = 0;
+    v->msi_ctl = 0;
+    v->msi_data = 0;
+    v->msi_addr = 0;
+    v->msix_ctl = 0;
+    for (u32 i = 0; i < PCI_VMSIX_MAX; i++)
+        v->msix[i] = (struct pci_vmsix){ .ctl = VEC_MASK };
+}
+
+/* The guest's write of `val` (`size` bytes at `off`, past the header)
+ * resets the function: Initiate FLR where it has FLR (PCIe or AF), or
+ * D3hot to D0 without No_Soft_Reset. Read before the write. */
+static bool resets(const struct pci_pdev *p, u32 off, u32 size, u32 val)
+{
+    u16 b = p->bdf;
+    u32 dw = off & 0xFFCU, d = merge(0, off, size, val);
+    u32 e = cap_of(b, CAP_PCIE), a = cap_of(b, CAP_AF), pm = cap_of(b, CAP_PM);
+
+    if (e != 0U && dw == e + 8U)
+        return (d & DEVCTL_FLR) != 0U && (pci_cfg_read(b, e + 4U, 4) & DEVCAP_FLR) != 0U;
+    if (a != 0U && dw == a + AF_CTL)
+        return (d & AF_FLR) != 0U && (pci_cfg_read(b, a + AF_CAPS, 1) & 2U) != 0U;
+    if (pm != 0U && dw == pm + 4U && (off & 3U) == 0U) {
+        u32 cs = pci_cfg_read(b, pm + 4U, 2);
+
+        return (cs & PM_STATE) == 3U && (d & PM_STATE) == 0U && (cs & PM_NSR) == 0U;
+    }
+    return false;
+}
+
 u32 pci_vdev_read(const struct pci_vdev *v, u32 off, u32 size)
 {
     u32 dw = off & 0xFFCU, d;
@@ -397,7 +432,17 @@ void pci_vdev_write(struct pci_vdev *v, u32 off, u32 size, u32 val)
             else if (dw == cap_of(v->p->bdf, CAP_AF) + 4U)
                 val = keep_hw(v->p->bdf, off, size, val, AF_FLR);
         }
+        bool rst = resets(v->p, off, size, val);
+
         pci_cfg_write(v->p->bdf, off, size, val);
+        /* The device's MSI and MSI-X are as after reset, without the
+         * hypervisor's messages: so are the shadow and the bindings, and
+         * the guest's restore programs them anew. Nothing touches the
+         * device in its reset window. */
+        if (rst) {
+            shadow_reset(v);
+            ptdev_msi_release_dev(v->m, v->vbdf);
+        }
     } else if (dw == 0x04U && sh < 16U) {
         /* The command bytes written; the status half (RW1C) is dropped. */
         u32 m = ((size == 4U ? 0xFFFFU : (1U << (8U * size)) - 1U) << sh) & 0xFFFFU;
@@ -680,18 +725,6 @@ bool pci_vdev_bar_hit(const struct vm *m, u64 ipa, u64 len)
     return hit;
 }
 
-/* As after reset: MSI and MSI-X off, every vector masked. */
-static void shadow_reset(struct pci_vdev *v)
-{
-    v->sizing = 0;
-    v->vf_sizing = 0;
-    v->msi_ctl = 0;
-    v->msi_data = 0;
-    v->msi_addr = 0;
-    v->msix_ctl = 0;
-    for (u32 i = 0; i < PCI_VMSIX_MAX; i++)
-        v->msix[i] = (struct pci_vmsix){ .ctl = VEC_MASK };
-}
 
 static void wait_ms(u64 ms)
 {

@@ -379,8 +379,9 @@ static void test_msi(void)
     /* Enable, asking for 4 vectors: bound once; the device gets the
      * hypervisor's message and one vector. */
     pci_vdev_write(&v, 0x42, 2, 0x0021U);
-    TEST_ASSERT(set_n == 1U && set_idx == 0U && set_addr == 0x1FEE01000ULL && set_data == 0x4041U);
-    TEST_ASSERT(get32(0x44) == 0xFEE00000U && get32(0x48) == 1U && (get32(0x4C) & 0xFFFFU) == 0x48U);
+    TEST_ASSERT(set_n == 1U && set_idx == PCI_MSI_IDX && set_addr == 0x1FEE01000ULL && set_data == 0x4041U);
+    TEST_ASSERT(get32(0x44) == 0xFEE00000U + PCI_MSI_IDX && get32(0x48) == 1U &&
+                (get32(0x4C) & 0xFFFFU) == 0x48U + PCI_MSI_IDX);
     TEST_ASSERT(get32(0x40) >> 16 == 0x0087U);                      /* Enable, MME 0 */
     TEST_ASSERT(pci_vdev_read(&v, 0x42, 2) == 0x0081U);             /* MME reads 0 */
     /* The guest moves it: rebound, the device left alone. */
@@ -668,6 +669,37 @@ static void test_quiesce(void)
     pci_vdev_drop(&v);
 }
 
+/* A write that resets the function drops the shadow and the bindings:
+ * D3hot to D0 without No_Soft_Reset, the AF's FLR where it has one. */
+static void test_guest_reset(void)
+{
+    struct pci_vdev v;
+    static const struct { u32 pmcsr, af_caps, at, size, val; bool rst; } c[] = {
+        { 0x0BU, 3U, 0x64U, 2U, 0x08U, false },    /* D3hot, No_Soft_Reset: to D0 */
+        { 0x03U, 3U, 0x64U, 2U, 0x00U, true },     /* D3hot to D0 */
+        { 0x03U, 3U, 0x64U, 2U, 0x03U, false },    /* D3hot to D3hot */
+        { 0x00U, 3U, 0x64U, 2U, 0x00U, false },    /* D0 to D0 */
+        { 0x03U, 3U, 0x65U, 1U, 0x00U, false },    /* not the PowerState byte */
+        { 0x00U, 1U, 0x74U, 1U, 0x01U, false },    /* AF without FLR */
+        { 0x00U, 3U, 0x74U, 1U, 0x01U, true },     /* AF Initiate FLR */
+    };
+
+    for (u32 i = 0; i < sizeof(c) / sizeof(c[0]); i++) {
+        mreset();
+        v = (struct pci_vdev){ .p = &mdev, .vbdf = 0x20 };
+        put32(0x50, 0x003F6011U);       /* MSI-X, next PM at 0x60, AF at 0x70 */
+        put32(0x60, 0x00037001U);
+        put32(0x64, c[i].pmcsr);
+        put32(0x70, c[i].af_caps << 24 | 0x13U);
+        pci_vdev_write(&v, 0x44, 4, 0xFEE01000U);
+        pci_vdev_write(&v, 0x42, 2, 0x0001U);
+        TEST_ASSERT(set_n == 1U && (pci_vdev_read(&v, 0x42, 2) & 1U) != 0U);
+        pci_vdev_write(&v, c[i].at, c[i].size, c[i].val);
+        TEST_ASSERT(released_n == (c[i].rst ? 1U : 0U));
+        TEST_ASSERT(((pci_vdev_read(&v, 0x42, 2) & 1U) == 0U) == c[i].rst);
+    }
+}
+
 int main(void)
 {
     test_bars();
@@ -681,6 +713,7 @@ int main(void)
     test_msix();
     test_msix_qword();
     test_quiesce();
+    test_guest_reset();
     printf("pci_vdev %s (%d assertions)\n", tests_failed ? "FAIL" : "PASS", tests_run);
     return tests_failed != 0;
 }

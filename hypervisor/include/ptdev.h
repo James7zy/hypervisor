@@ -48,7 +48,7 @@ bool ptdev_irq(u32 phys);
 void ptdev_eoi(struct vm *m, u32 virt);
 
 /*
- * ADR-0044: the MSI half. A binding ties vector `idx` (0 for MSI)
+ * ADR-0044: the MSI half. A binding ties vector `idx` (PCI_MSI_IDX for MSI)
  * of passed-through function `bdf` of `m` -- the BDF its guest sees,
  * pci_vdev's vbdf -- to the message its guest wrote,
  * through slot k, which is also the arch's physical handle (x86 host

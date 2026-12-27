@@ -19,7 +19,7 @@
 #define ITS_ID_BITS     14U         /* INTIDs below 16384: PROPBASER.IDbits = 13 */
 #define ITS_PROP_SIZE   ((1U << ITS_ID_BITS) - ITS_LPI_BASE)   /* 8 KB, a byte per LPI */
 #define ITS_PEND_SIZE   ((1U << ITS_ID_BITS) / 8U)             /* 2 KB, a bit per INTID */
-#define ITS_EVENT_BITS  5U          /* EventID = vector index, < PCI_VMSIX_MAX */
+#define ITS_EVENT_BITS  6U          /* EventID = vector index, <= PCI_MSI_IDX */
 /* DeviceIDs of up to 16 bits (a host BDF on any bus), as many as
  * GITS_TYPER.Devbits and the Device table's slot allow, at least the
  * root bus's (pci_rid_min_bits). An ITT only for a device with a bound
@@ -27,7 +27,7 @@
 #define ITS_DEV_BITS    16U
 #define ITS_DEV_MIN_BITS pci_rid_min_bits()
 #define ITS_ITT_MAX     PTDEV_MSI_MAX
-#define ITS_ITT_SIZE    512U        /* 2^5 events x the largest (16-byte) ITT entry */
+#define ITS_ITT_SIZE    1024U       /* 2^6 events x the largest (16-byte) ITT entry */
 #define ITS_TABLE_MAX   0x10000U    /* the Collection table: one 64 KB slot */
 #define ITS_DEV_TABLE_MAX 0x80000U  /* the Device table: 2^16 8-byte entries */
 #define ITS_BATCH       3U          /* the most commands one bind or unbind sends */

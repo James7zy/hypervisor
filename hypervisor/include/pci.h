@@ -269,12 +269,15 @@ void pci_pt_log(const char *who, const struct pci_pdev *p, u32 vm_id);
  * (and the PBA's) are not mapped but trapped (pci_vdev_assign). The
  * device holds the hypervisor's message, written when a vector is first
  * bound (ptdev_msi_set); a vector the arch refuses stays masked (MSI: off).
- * MSI's Mask and Pending and the PBA read the device.
+ * A binding stands for a message the device holds: MSI's is its own
+ * (PCI_MSI_IDX), and a reset the guest starts drops the bindings with
+ * the shadow. MSI's Mask and Pending and the PBA read the device.
  */
 /* ponytail: 32 MSI-X vectors per function (Linux's NVMe and virtio
  * drivers ask for what Table Size reads); allocate per vector, or raise
  * it, for a bigger device. */
 #define PCI_VMSIX_MAX 32U
+#define PCI_MSI_IDX   PCI_VMSIX_MAX     /* MSI's binding index, after MSI-X's */
 
 struct pci_vmsix {
     u64 addr;
