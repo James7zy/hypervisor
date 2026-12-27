@@ -44,6 +44,8 @@
 > **2026-12-27:** `make host-test` 加入直通 PCI 配置空间的双 VM 随机测试 `pci_cfg_fuzz_test`（ASan/UBSan，单线程，可重放；定向用例加种子 1 × 20000 步）。`make test-linux`（arm64）和 `make test-x86-dm` 多一步：VM2 用 FLR 复位借到的 igbvf VF，之后 MSI-X 中断继续、能 ping 通 PF。参数 `PCI_FUZZ_SEED`、`PCI_FUZZ_STEPS`、`PCI_FUZZ_TRACE`、`PCI_FUZZ_DIRECTED`（[PCI 配置空间随机测试](../superpowers/specs/2026-12-27-pci-config-fuzz.md)）。
 >
 > **2026-12-27（续）:** `vgic_race_test` 接上真实的 `vgic_its.c`、`virq.c`、`ptdev.c`：两条 HW 链接的直通 SPI（边沿、电平）由 Service VM 线程随机绑定和收回，vCPU 0 发 vITS 命令，其他 pCPU 注入 MSI；`vm_vgic_race_test` 也接上 vITS。新参数 `VGICRACE_DIRECTED=0` 只跑随机轮（[spec](../superpowers/specs/2026-12-27-vits-race-test.md)）。
+>
+> **2026-12-27（再续）:** TSan 下的多线程测试增至 6 个：加入 `stage2_race_test`，在 TLB 模型上运行真实的 `stage2.c`、`s2_table.c`、`smmuv3.c`，先跑 15 个定向用例，再跑 4 轮 × 1500 步随机。SKIP 规则相同。一次约 1.5 s（16 个 CPU），只有 2 个 CPU 时 5.9–7.8 s。参数 `S2RACE_CASE`、`S2RACE_OPS`、`S2RACE_ROUNDS`、`S2RACE_SEED`（[spec](../superpowers/specs/2026-12-27-stage2-race-test.md)）。
 
 A bare-metal EL2 hypervisor is awkward to unit-test: most of its behaviour is
 only observable on real (or emulated) ARM hardware after a context switch into a

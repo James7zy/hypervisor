@@ -107,3 +107,7 @@ sequenceDiagram
 > （ADR-0028），在 EL2 内临时把 `VTTBR_EL2` 换为目标 VMID 做 `tlbi vmalls12e1is`
 > （IS 广播）后恢复；gate 用「map A → guest 读 A → unmap/map B → guest 读 B」
 > 证明失效确实生效（第二次读必须看到 B）。仍不做运行中目标的并发映射。
+>
+> **2026-12-27:** TLBI 协议补两条。(1) 失败的 `s2_map` 一律要求失效：它可能挂上又还回过表页，走表缓存里会留下指向这页的项，之前第一个叶子就耗尽时漏了。
+> (2) “没有 vCPU 在跑”不包括直通设备：SMMU 域会在设备 DMA 时改，所以表项用 store-release 写，新表页的内容先于指向它的表项可见。
+> 拆块仍没有 break-before-make：输出地址不变，隔离不受影响，但设备自己对这一块的访问可能中止（已知缺口）。见 [spec](../superpowers/specs/2026-12-27-stage2-race-test.md)。

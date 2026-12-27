@@ -635,6 +635,10 @@ sequenceDiagram
     L-->>S: CREATED
 ```
 
+**2026-12-27 补（改表与失效）**：`s2_table.c` 的表项用 store-release 写，新表页的内容先于指向它的表项可见，因为 SMMU 域会在设备 DMA 时改。
+`stage2_region_op` 在 `s2_op_lock` 内改表，只要动过描述符就做整个 VMID 的 `tlbi vmalls12e1is`；失败的 MAP 也一律做，它可能还回了刚挂上的表页。
+见 [spec](../../superpowers/specs/2026-12-27-stage2-race-test.md)。
+
 **HV-047 修订（2026-12-03）**：静态 VM 的 guest reset 由 hypervisor 自己完成（ADR-0037 HV-047 修订）。配置了
 `boot_len` 的 VM（今天是 VM1）在 `vm_init` 时把启动窗口（Image、DTB、initramfs，`0xC0000000` 起 80 MB）拷到
 `0xD0000000`。guest 发 PSCI SYSTEM_RESET 后，`vm_guest_stop` 请求重启并暂停它；VM1 的 vCPU0 所在的 pCPU0 在调度循环
