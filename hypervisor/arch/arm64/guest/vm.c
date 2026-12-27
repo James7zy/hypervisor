@@ -544,18 +544,7 @@ void vcpu_arch_put(struct vcpu *v)
  * ADR-0041 rule 5). */
 void vcpu_arch_block(struct vcpu *v)
 {
-    /* report a level line the guest completed just before
-     * blocking, while its LRs are still live -- a sibling's restore would
-     * bury the completion in our shadow, and a line still high would never
-     * wake us. The re-delivery's sched_wake undoes the block.
-     * The clears asked of v first: the flush leaves an SPI with a clear on
-     * record, and its kick may find another vCPU current. The fence pairs
-     * with spi_notify's dsb: an SPI pended before v was BLOCKED (no wake)
-     * is seen here, with any clear older than it. */
-    __atomic_thread_fence(__ATOMIC_SEQ_CST);
-    vgic_lr_clear_asked(v);
-    vgic_flush(v);
-    vgic_save(v);
+    vgic_block(v);
     el1_save(v);
     fp_save(&v->arch.fp);   /* switching away from a blocker skips put */
     v->arch.cntv_cval = SYSREG_READ(CNTV_CVAL_EL0);

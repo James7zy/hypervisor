@@ -102,5 +102,8 @@ void vgic_probe(void);
  * of THIS pCPU's vGIC state; remote publishers touch only the pending sets. */
 void vgic_save(struct vcpu *vcpu);
 void vgic_restore(struct vcpu *vcpu);
+/* The current vCPU `v` has just become BLOCKED: apply the clears asked of
+ * it, list what waits, then save (vcpu_arch_block). No lock held. */
+void vgic_block(struct vcpu *v);
 
 #endif /* HV_VGIC_H */
