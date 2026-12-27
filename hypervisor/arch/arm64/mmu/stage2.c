@@ -120,6 +120,8 @@ int stage2_init(struct vm *m)
              * pages it had taken). */
             s2_teardown(root, &s2_pool);
             pg_pool_free(&s2_pool, root);
+        } else {
+            m->arch.s2_root = root;     /* its walkers read it under this lock */
         }
     }
     spin_unlock(&s2_op_lock);
@@ -127,7 +129,6 @@ int stage2_init(struct vm *m)
         printk("[hv] stage2: VM%u has no root page\n", (unsigned)m->id);
     if (rc != 0)
         return rc;
-    m->arch.s2_root = root;
 
     /* Every vCPU of the VM shares the same Stage-2 table / VMID. */
     u64 vttbr = ((u64)m->config->arch.vmid << 48) | (u64)(uintptr_t)root;
@@ -249,6 +250,9 @@ int stage2_region_op(struct vm *m, u32 op, u64 ipa, u64 pa, u64 len, u32 attr)
     bool flush = false;
     int rc = 0;
 
+    /* s2_root read unlocked: only create and destroy change it, under the
+     * target's lifecycle lock, which every caller holds or runs in the
+     * VM's own live context. */
     if (m == NULL || !s2_pool_ready || m->arch.s2_root == NULL)
         return S2_EINVAL;
     if (len == 0U || (ipa & (S2_PAGE_SIZE - 1ULL)) != 0U ||
