@@ -10,8 +10,12 @@
  * still comes from arm64.
  */
 /* NULL unless the test defines host_this_percpu (weak: tests that never
- * ask for a current vCPU need not). */
-extern struct percpu *host_this_percpu __attribute__((weak));
+ * ask for a current vCPU need not). HOST_PERCPU_TLS=_Thread_local: one
+ * per thread, for a test whose threads are pCPUs. */
+#ifndef HOST_PERCPU_TLS
+#define HOST_PERCPU_TLS
+#endif
+extern HOST_PERCPU_TLS struct percpu *host_this_percpu __attribute__((weak));
 
 static inline struct percpu *cpu_arch_this_percpu(void)
 {

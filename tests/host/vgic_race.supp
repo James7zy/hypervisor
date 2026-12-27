@@ -1,0 +1,8 @@
+# ThreadSanitizer suppressions for vgic_race_test: none needed. The vGIC
+# peeks at some words without their lock (relaxed atomic loads: the
+# enable, group and CTLR bits in vgicv3_irq_enabled, the pending sets in
+# vgic_spi_any and a GICR write's drain check, the SGI queue); their
+# writers, holding the lock, store them relaxed too, so C11 and TSan see
+# no race, and a stale peek is corrected by the writer's own flush or
+# kick. A peek that cannot be written so goes here as race:<function>,
+# with its reason.

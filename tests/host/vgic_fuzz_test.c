@@ -627,9 +627,11 @@ static void switch_in(u32 p, struct vcpu *n)
         if (vm_arch_pmu(n->owner))
             vgic_pmu_reset(n);
         vgic_restore(n);
+        apply_defer(n);               /* the load blanked list and record */
         pc[p].sr[FZ_SR_ICH_VMCR_EL2] = VMCR_BOOT | (fz(2) ? ICH_VMCR_VEOIM : 0ULL);
     } else if (n->state == VCPU_RUNNABLE && n != o) {
         vgic_restore(n);              /* a woken blocker re-picked: none */
+        apply_defer(n);               /* the restore applied its clears */
     }
     if (n->state != VCPU_OFF)
         n->state = VCPU_RUNNING;
@@ -849,10 +851,10 @@ static void access(u32 p, bool dist, u32 c, struct mmio_access a, bool odd)
     struct vcpu *v = cur(p);
     u32 m = v->owner->id;
 
-    /* the other vCPU, current on its pCPU: a clear of its list waits for
-     * its kick (lr_clr), the guest there may take the line until then */
+    /* the other vCPU, current on its pCPU or switched out: a clear of its
+     * list waits for its kick or its restore (lr_clr), the guest there may
+     * take the line until then */
     u32 o1 = 1U - v->vcpu_idx;
-    bool remote = cur(cfg[m].vcpu_pcpu[o1]) == &vm[m].vcpu[o1];
     u64 off = a.offset, d = a.data;
     bool wr = a.is_write;
 
@@ -873,10 +875,7 @@ static void access(u32 p, bool dist, u32 c, struct mmio_access a, bool odd)
                     send(m, id);
                 } else if (off >= VGICD_ICPENDR_BASE && off <= VGICD_ICPENDR_END &&
                            !level[m][id]) {   /* a level line still high stays pending */
-                    if (remote)
-                        defer[m][o1][id] = true;
-                    else
-                        cred[m][id] = 0U;
+                    defer[m][o1][id] = true;
                     due[m][id] = false;
                 } else if (off >= VGICD_ISACTIVER_BASE && off <= VGICD_ISACTIVER_END) {
                     excl[m][id] = true;
@@ -891,7 +890,7 @@ static void access(u32 p, bool dist, u32 c, struct mmio_access a, bool odd)
                 if (o == VGICR_ISPENDR0) {
                     sendl(m, c, b);
                 } else if (o == VGICR_ICPENDR0) {
-                    if (remote && c == o1)
+                    if (c == o1)
                         defer[m][c][b] = true;
                     else
                         credl[m][c][b] = 0U;
