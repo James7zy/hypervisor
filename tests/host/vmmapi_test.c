@@ -32,7 +32,7 @@ static struct hv_hsm_mmio_window last_win;
 static struct hv_hsm_ptdev_intr last_intr;      /* pt INTx */
 static int intr_calls, intr_rc;
 static int aff_rc;                               /* the HSM's answer to SET_AFFINITY */
-static unsigned long calls[64];                 /* every ioctl since the last reset */
+static unsigned long calls[4096];                /* every ioctl since the last reset */
 static int ncalls;
 static unsigned long fail_cmd;                  /* one more ioctl that fails, */
 static int fail_rc;                             /* with this */
@@ -44,6 +44,33 @@ static int nassigned, assign_ok = -1;           /* that many pass, the next -EBU
 
 #define LC_CREATED (1ULL << 34)
 #define LC_STARTED (2ULL << 34)
+
+/* What another process does to the VM while our DM has it (test_foreign):
+ * right before the DM's ioctl `on` is answered -- 0: as the DM opens its
+ * kernel -- the VM goes to `state`, and with `lost` it is another one by
+ * then: dropping our registration answers lost_rc from there on, and
+ * registering EBUSY. While foreign is set the VM's own state follows the
+ * calls, as the hypervisor has it: a PAUSE of a paused VM is EBUSY, of
+ * one not started EINVAL; quiescent some queries after the PAUSE; a
+ * DESTROY of a started VM not quiescent EBUSY, or with our consumer
+ * attached. */
+struct foreign {
+    unsigned long on;
+    unsigned long long state;
+    int lost, lost_rc;
+};
+static const struct foreign *foreign;
+static int foreign_done, quiet_in;
+static int attached, owed;                      /* our consumer; a request its STOP waits for */
+static int hsm_fd = -1;
+static const char *image;                       /* the kernel the DM is given */
+static volatile sig_atomic_t *stop_at_start;    /* a signal once the VM runs */
+
+static void foreign_acts(void)
+{
+    query_state = foreign->state;
+    foreign_done = 1;
+}
 
 /* launch.c's guest reset (test_guest_reset): each start ends in the next
  * lifeline event, the HSM's event fd signalled; the virtio and PCI resets
@@ -65,6 +92,8 @@ void pci_reset_all(void)
         memset((uint8_t *)boot->ram + 56, 0, 4);
 }
 
+static unsigned long long boot_state;           /* more of the state once started */
+
 static void boot_started(void)
 {
     static const uint64_t one = 1;
@@ -73,7 +102,7 @@ static void boot_started(void)
         return;
     if (memcmp((uint8_t *)boot->ram + 56, "ARM\x64", 4) != 0)
         stale_starts++;
-    query_state = LC_STARTED | HV_HSM_VM_QUERY_QUIESCED | (unsigned long long)boot_ev[starts] << 36 |
+    query_state = boot_state | LC_STARTED | HV_HSM_VM_QUERY_QUIESCED | (unsigned long long)boot_ev[starts] << 36 |
                   (unsigned long long)(++boot_seq & 0xFFU) << 40;
     starts++;
     (void)!write(boot_fd, &one, sizeof(one));
@@ -93,7 +122,46 @@ int open(const char *path, int flags, ...)
     }
     if (strcmp(path, "/sys/firmware/fdt") == 0)
         path = HOST_DTB;
+    if (foreign != NULL && foreign->on == 0 && image != NULL && strcmp(path, image) == 0)
+        foreign_acts();
     return openat(AT_FDCWD, path, flags, mode);
+}
+
+/* the VM's state under foreign: 0, or the errno the call gets */
+static int foreign_vm(unsigned long cmd, const void *arg)
+{
+    if (cmd == foreign->on)
+        foreign_acts();
+    if (cmd == HV_HSM_IOCTL_SETUP_VM_EVENT_FD && foreign_done && foreign->lost)
+        return ((const struct hv_hsm_vm_event_fd *)arg)->fd >= 0 ? EBUSY : -foreign->lost_rc;
+    if (cmd == HV_HSM_IOCTL_VM_CREATE)
+        query_state = LC_CREATED;
+    if (cmd == HV_HSM_IOCTL_VM_START && stop_at_start != NULL) {
+        query_state = foreign->on == cmd ? foreign->state : LC_STARTED;
+        *stop_at_start = 1;
+    }
+    if (cmd == HV_HSM_IOCTL_VM_PAUSE) {
+        if (HV_HSM_VM_QUERY_LC(query_state) != 2ULL)
+            return EINVAL;
+        if (query_state & HV_HSM_VM_QUERY_PAUSED)
+            return EBUSY;
+        query_state |= HV_HSM_VM_QUERY_PAUSED;
+    }
+    if (cmd == HV_HSM_IOCTL_VM_QUERY && (query_state & HV_HSM_VM_QUERY_PAUSED) && quiet_in-- <= 0)
+        query_state |= HV_HSM_VM_QUERY_QUIESCED;
+    if (cmd == HV_HSM_IOCTL_IO_REQ_ATTACH)
+        attached = 1;
+    if (cmd == HV_HSM_IOCTL_IO_REQ_COMPLETE)
+        owed = 0;
+    if (cmd == HV_HSM_IOCTL_IO_REQ_STOP) {
+        if (owed)
+            return EBUSY;
+        attached = 0;
+    }
+    if (cmd == HV_HSM_IOCTL_VM_DESTROY &&
+        (attached || (HV_HSM_VM_QUERY_LC(query_state) == 2ULL && !(query_state & HV_HSM_VM_QUERY_QUIESCED))))
+        return EBUSY;
+    return 0;
 }
 
 int ioctl(int fd, unsigned long cmd, ...)
@@ -108,6 +176,10 @@ int ioctl(int fd, unsigned long cmd, ...)
     last_cmd = cmd;
     if (ncalls < (int)(sizeof(calls) / sizeof(calls[0])))
         calls[ncalls++] = cmd;
+    if (foreign != NULL && (errno = foreign_vm(cmd, r)) != 0)
+        return -1;
+    if (cmd == HV_HSM_IOCTL_VM_RESET)
+        query_state = LC_CREATED;
     if (cmd == HV_HSM_IOCTL_IO_REQ_ATTACH && attach_state != 0ULL)
         query_state = attach_state;
     if (cmd == HV_HSM_IOCTL_VM_QUERY)
@@ -593,10 +665,11 @@ static void test_guest_reset(void)
     TEST_ASSERT(virtio_attach(&dev.base, 4, &w) == 0);
     boot = &ctx;
     boot_ev = ev;
-    query_state = HV_HSM_VM_QUERY_QUIESCED;
+    query_state = LC_CREATED;
     ncalls = starts = stale_starts = vresets = presets = 0;
     TEST_ASSERT(launch_boot(&ctx, path, NULL, "", NULL, &stop) == 0);
     TEST_ASSERT(starts == 2 && stale_starts == 0 && presets == 1 && vresets == 2 && presets_seen == 0);
+    TEST_ASSERT(count(HV_HSM_IOCTL_VM_PAUSE) == 2 && count(HV_HSM_IOCTL_VM_DESTROY) == 1);
     at = vreset_at;
     TEST_ASSERT(at > 0 && at < (int)(sizeof(calls) / sizeof(calls[0])) && calls[at - 1] == HV_HSM_IOCTL_VM_RESET &&
                 preset_at == at);
@@ -639,7 +712,7 @@ static void test_vm_lost(void)
 
         boot = &ctx;
         boot_ev = ev;
-        query_state = HV_HSM_VM_QUERY_QUIESCED;
+        query_state = LC_CREATED;
         ncalls = starts = 0;
         fail_cmd = HV_HSM_IOCTL_SETUP_VM_EVENT_FD;
         fail_skip = c[i].skip;
@@ -655,6 +728,224 @@ static void test_vm_lost(void)
     unlink(path);
 }
 
+/* the first of the ioctls that was cmd; ncalls if none was */
+static int first(unsigned long cmd)
+{
+    int i = 0;
+
+    while (i < ncalls && calls[i] != cmd)
+        i++;
+    return i;
+}
+
+/* what the calls on the vmid came to, for a failed row */
+static int row(const char *what, int ok)
+{
+    if (!ok)
+        printf("foreign: %s: attach %d start %d pause %d reset %d destroy %d\n", what,
+               count(HV_HSM_IOCTL_IO_REQ_ATTACH), count(HV_HSM_IOCTL_VM_START),
+               count(HV_HSM_IOCTL_VM_PAUSE), count(HV_HSM_IOCTL_VM_RESET),
+               count(HV_HSM_IOCTL_VM_DESTROY));
+    return ok;
+}
+
+/* launch_boot of a VM with a pCPU list and a device, rt a real-time one
+ * (no io_req client), sig a signal as soon as it runs */
+static int foreign_boot(const struct foreign *f, const char *kernel, int rt, int sig)
+{
+    static const unsigned ev[] = { HV_HSM_LIFELINE_GUEST_OFF };
+    struct vmctx ctx = { .fd = hsm_fd, .vmid = 2, .abi_minor = 10, .launched = 1, .ram_gpa = GUEST_RAM_BASE,
+                         .ram_size = GUEST_INITRD_IPA - GUEST_RAM_BASE + 0x100000,
+                         .cpu_affinity = "3,2", .rtvm = rt, .pt_dev = { 0x300 } };
+    struct dm_stats st = { 0 };
+    volatile sig_atomic_t stop = 0;
+    int rc;
+
+    boot = sig ? NULL : &ctx;
+    boot_ev = ev;
+    boot_fd = -1;
+    foreign = f;
+    foreign_done = ncalls = starts = nassigned = attached = 0;
+    quiet_in = 3;
+    image = kernel;
+    stop_at_start = sig ? &stop : NULL;
+    rc = launch_boot(&ctx, kernel, NULL, "", rt ? NULL : &st, &stop);
+    TEST_ASSERT(ctx.ram == NULL);
+    foreign = NULL;
+    stop_at_start = NULL;
+    boot = NULL;
+    boot_ev = NULL;
+    image = NULL;
+    query_state = 0;
+    return rc;
+}
+
+/* Another process acts on the VM of a running device model. The vmid
+ * another VM's by then: nothing of ours touches it -- no ATTACH, START,
+ * PAUSE, RESET or DESTROY -- and the launch ends with ESTALE. Still ours:
+ * paused if it runs unpaused, whoever started it, destroyed once
+ * quiescent, right after our registration is dropped. */
+static void test_foreign(void)
+{
+    static const struct { const char *what; int lost_rc; } gone[] = {
+        { "lost while loading, EINVAL", -EINVAL }, { "lost while loading, EPERM", -EPERM },
+        { "lost while loading, registered by another", 0 },
+    };
+    /* a step of the launch that fails, and the VM lost by then or not */
+    static const struct { const char *what, *lost; unsigned long cmd; int rc; } bad[] = {
+        { "load failed", "load failed, VM lost", 0, -ENOENT },
+        { "affinity refused", "affinity refused, VM lost",
+          HV_HSM_IOCTL_VM_SET_AFFINITY, -EBUSY },
+        { "memory refused", "memory refused, VM lost",
+          HV_HSM_IOCTL_SET_MEMSEG, -ENOMEM },
+        { "device refused", "device refused, VM lost",
+          HV_HSM_IOCTL_ASSIGN_DEVICE, -EBUSY },
+    };
+    /* the VM's state at the signal, and what the stop does then */
+    static const struct { const char *what; unsigned long long state; int rt, lost, rc, pauses, destroys; } sig[] = {
+        { "signal, VM reset elsewhere", LC_CREATED, 0, 0, 0, 0, 1 },
+        { "signal, VM running", LC_STARTED, 0, 0, 0, 1, 1 },
+        { "signal, VM paused elsewhere", LC_STARTED | HV_HSM_VM_QUERY_PAUSED, 0, 0, 0, 0, 1 },
+        { "signal, real-time VM reset elsewhere", LC_CREATED, 1, 0, 0, 0, 1 },
+        { "signal, real-time VM running", LC_STARTED, 1, 0, 0, 0, 0 },
+        { "signal, real-time VM paused elsewhere", LC_STARTED | HV_HSM_VM_QUERY_PAUSED, 1, 0, 0, 0, 0 },
+        { "signal, real-time VM lost, the new one created", LC_CREATED, 1, 1, -ESTALE, 0, 0 },
+        { "signal, real-time VM lost, the new one running", LC_STARTED, 1, 1, -ESTALE, 0, 0 },
+    };
+    char path[] = "/tmp/vmmapi-image-XXXXXX";
+    uint8_t hdr[IMAGE_HDR_SIZE] = { 0 };
+    int fd = mkstemp(path);
+
+    hdr[16] = IMAGE_HDR_SIZE;
+    memcpy(hdr + 56, "ARM\x64", 4);
+    TEST_ASSERT(fd >= 0 && write(fd, hdr, sizeof(hdr)) == (ssize_t)sizeof(hdr) && close(fd) == 0);
+    for (unsigned i = 0; i < 2 * sizeof(gone) / sizeof(gone[0]); i++) {
+        const struct foreign f = { 0, LC_CREATED, 1, gone[i / 2].lost_rc };
+        int rc = foreign_boot(&f, path, (int)(i & 1U), 0);
+
+        TEST_ASSERT(row(gone[i / 2].what, foreign_done && rc == -ESTALE && count(HV_HSM_IOCTL_IO_REQ_ATTACH) == 0 &&
+                        count(HV_HSM_IOCTL_VM_START) == 0 && count(HV_HSM_IOCTL_VM_PAUSE) == 0 &&
+                        count(HV_HSM_IOCTL_VM_RESET) == 0 && count(HV_HSM_IOCTL_VM_DESTROY) == 0));
+    }
+    for (unsigned i = 0; i < 2 * sizeof(bad) / sizeof(bad[0]); i++) {
+        unsigned k = i / 2;
+        int lost = (int)(i & 1U), at, rc;
+        const struct foreign f = { bad[k].cmd, LC_CREATED, lost, -EINVAL };
+
+        fail_cmd = bad[k].cmd;
+        fail_rc = bad[k].cmd != 0 ? bad[k].rc : 0;
+        fail_skip = 0;
+        rc = foreign_boot(&f, bad[k].cmd != 0 ? path : "/nonexistent/Image", 1, 0);
+        fail_rc = 0;
+        at = first(HV_HSM_IOCTL_VM_DESTROY);
+        TEST_ASSERT(row(lost ? bad[k].lost : bad[k].what, foreign_done && count(HV_HSM_IOCTL_VM_START) == 0 &&
+                        (lost ? rc == -ESTALE && at == ncalls
+                              : rc == bad[k].rc && count(HV_HSM_IOCTL_VM_DESTROY) == 1 && at > 0 &&
+                                calls[at - 1] == HV_HSM_IOCTL_SETUP_VM_EVENT_FD && boot_fd == -1)));
+        /* registered before anything that takes time */
+        at = first(HV_HSM_IOCTL_SETUP_VM_EVENT_FD);
+        TEST_ASSERT(row("registered first", at < ncalls && at > first(HV_HSM_IOCTL_VM_CREATE) &&
+                        at < first(HV_HSM_IOCTL_VM_SET_AFFINITY) && at < first(HV_HSM_IOCTL_SET_MEMSEG)));
+    }
+    /* started elsewhere while loading, the load failed: paused, destroyed */
+    {
+        const struct foreign f = { 0, LC_STARTED, 0, 0 };
+
+        TEST_ASSERT(row("load failed, VM started elsewhere",
+                        foreign_boot(&f, "/nonexistent/Image", 1, 0) == -ENOENT &&
+                        count(HV_HSM_IOCTL_VM_PAUSE) == 1 && count(HV_HSM_IOCTL_VM_DESTROY) == 1));
+    }
+    for (unsigned i = 0; i < sizeof(sig) / sizeof(sig[0]); i++) {
+        const struct foreign f = { HV_HSM_IOCTL_VM_START, sig[i].state, sig[i].lost, -EINVAL };
+        int rc = foreign_boot(&f, path, sig[i].rt, 1);
+
+        /* a DESTROY before the VM is quiescent is EBUSY: rc tells the wait */
+        TEST_ASSERT(row(sig[i].what, foreign_done && rc == sig[i].rc && count(HV_HSM_IOCTL_VM_START) == 1 &&
+                        count(HV_HSM_IOCTL_VM_PAUSE) == sig[i].pauses &&
+                        count(HV_HSM_IOCTL_VM_DESTROY) == sig[i].destroys));
+    }
+    /* started elsewhere before our START, a request owed: served, stopped */
+    {
+        const struct foreign f = { HV_HSM_IOCTL_VM_START, LC_STARTED, 0, 0 };
+        int fds[2], rc;
+
+        TEST_ASSERT(pipe(fds) == 0 && write(fds[1], "", 1) == 1);
+        hsm_fd = fds[0];        /* readable: a request to take */
+        owed = 1;
+        fail_cmd = HV_HSM_IOCTL_VM_START;
+        fail_rc = -EINVAL;
+        fail_skip = 0;
+        rc = foreign_boot(&f, path, 0, 0);
+        fail_rc = 0;
+        TEST_ASSERT(row("start refused, VM started elsewhere", foreign_done && rc == -EINVAL && !owed && !attached &&
+                        count(HV_HSM_IOCTL_VM_PAUSE) == 1 && count(HV_HSM_IOCTL_VM_DESTROY) == 1 &&
+                        first(HV_HSM_IOCTL_VM_PAUSE) < first(HV_HSM_IOCTL_IO_REQ_COMPLETE) && last_cmd == HV_HSM_IOCTL_VM_DESTROY));
+        owed = 0;
+        hsm_fd = -1;
+        close(fds[0]);
+        close(fds[1]);
+    }
+    /* the guest reboots, paused elsewhere just before: not paused again */
+    {
+        static const unsigned ev[] = { HV_HSM_LIFELINE_GUEST_RESET, HV_HSM_LIFELINE_GUEST_OFF };
+        struct vmctx ctx = { .fd = -1, .vmid = 2, .launched = 1, .ram_gpa = GUEST_RAM_BASE,
+                             .ram_size = GUEST_INITRD_IPA - GUEST_RAM_BASE + 0x100000 };
+        volatile sig_atomic_t stop = 0;
+
+        boot = &ctx;
+        boot_ev = ev;
+        boot_state = HV_HSM_VM_QUERY_PAUSED;
+        query_state = LC_CREATED;
+        ncalls = starts = 0;
+        TEST_ASSERT(row("guest reset, VM paused elsewhere", launch_boot(&ctx, path, NULL, "", NULL, &stop) == 0 &&
+                        starts == 2 && count(HV_HSM_IOCTL_VM_RESET) == 1 && count(HV_HSM_IOCTL_VM_PAUSE) == 0 &&
+                        count(HV_HSM_IOCTL_VM_DESTROY) == 1));
+        boot = NULL;
+        boot_ev = NULL;
+        boot_state = query_state = 0;
+    }
+    /* ours when the stop asked first, replaced as it paused */
+    {
+        const struct foreign f = { HV_HSM_IOCTL_VM_PAUSE, LC_CREATED, 1, -EINVAL };
+
+        TEST_ASSERT(row("signal, VM lost during the pause", foreign_boot(&f, path, 0, 1) == -ESTALE && foreign_done &&
+                        count(HV_HSM_IOCTL_VM_PAUSE) == 1 && count(HV_HSM_IOCTL_VM_DESTROY) == 0));
+    }
+    unlink(path);
+    /* the launch test asks before its start too */
+    {
+        const struct foreign f = { HV_HSM_IOCTL_SET_MEMSEG, LC_CREATED, 1, -EINVAL };
+        struct vmctx ctx = { .fd = -1, .vmid = 2, .launched = 1, .ram_gpa = GUEST_RAM_BASE,
+                             .ram_size = GUEST_INITRD_IPA - GUEST_RAM_BASE + 0x100000 };
+        int rc;
+
+        foreign = &f;
+        foreign_done = ncalls = 0;
+        rc = launch_test(&ctx);
+        TEST_ASSERT(row("launch test, VM lost", foreign_done && rc == -ESTALE && count(HV_HSM_IOCTL_VM_START) == 0 &&
+                        count(HV_HSM_IOCTL_VM_DESTROY) == 0));
+        foreign = NULL;
+        query_state = 0;
+    }
+    /* --reclaim: the VM another's once its consumer is stopped */
+    {
+        const struct foreign f = { HV_HSM_IOCTL_IO_REQ_STOP, LC_STARTED | HV_HSM_VM_QUERY_QUIESCED, 1,
+                                   -EINVAL };
+        struct vmctx ctx = { .fd = -1, .vmid = 2, .abi_minor = 10 };
+        int rc;
+
+        aff_rc = -EINVAL;       /* post-launched, see test_reclaim */
+        foreign = &f;
+        foreign_done = ncalls = quiet_in = 0;
+        query_state = LC_STARTED;
+        rc = reclaim(&ctx);
+        TEST_ASSERT(row("--reclaim, VM lost", foreign_done && rc < 0 && count(HV_HSM_IOCTL_VM_DESTROY) == 0));
+        foreign = NULL;
+        aff_rc = 0;
+        query_state = 0;
+    }
+}
+
 int main(void)
 {
     test_abi_fallback();
@@ -668,6 +959,8 @@ int main(void)
     test_guest_reset();
     (void)alarm(20);        /* a lost VM not noticed waits for ever */
     test_vm_lost();
+    (void)alarm(60);
+    test_foreign();
     (void)alarm(0);
     struct vmctx ctx = { .fd = -1, .vmid = 1 };
 

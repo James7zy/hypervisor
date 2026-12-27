@@ -647,8 +647,11 @@ def probe_served(q, vm0_command):
 
 
 def foll_pins(q):
-    """pinned pages now: FOLL_PIN acquired - released (/proc/vmstat)."""
-    out = q.command("grep -E '^nr_foll_pin_(acquired|released) ' /proc/vmstat")
+    """pinned pages now: FOLL_PIN acquired - released (/proc/vmstat). The
+    counters are per CPU and folded about once a second: a read of
+    stat_refresh folds them now."""
+    out = q.command("cat /proc/sys/vm/stat_refresh > /dev/null; "
+                    "grep -E '^nr_foll_pin_(acquired|released) ' /proc/vmstat")
     v = dict(l.split() for l in out.splitlines() if l.startswith("nr_foll_pin"))
     return int(v["nr_foll_pin_acquired"]) - int(v["nr_foll_pin_released"])
 
