@@ -138,7 +138,7 @@ int launch_test(struct vmctx *ctx)
                            .nr_vcpus = ctx->nr_vcpus != 0U ? ctx->nr_vcpus : GUEST_NR_VCPUS };
     unsigned id = ctx->vmid;
     size_t dtb_len;
-    int ran = 0, rc;
+    int rc;
 
     /* The device tree describes RAM at GUEST_RAM_BASE: it must be there. */
     if (ctx->ram_gpa != GUEST_RAM_BASE || launch_addr_ok(ctx, entry, sizeof(code)) == 0 ||
@@ -163,7 +163,6 @@ int launch_test(struct vmctx *ctx)
     } else {
         double end = launch_now() + 5.0;
 
-        ran = 1;
         /* Acquire pairs with the guest's dsb: its word is older. */
         do
             line_from_poc(seen);
@@ -189,7 +188,7 @@ int launch_test(struct vmctx *ctx)
             rc = -ETIMEDOUT;
         }
     }
-    return launch_stop(ctx, ran, rc);
+    return launch_stop(ctx, rc);
 }
 
 int image_check(const uint8_t *hdr, size_t file_len, uint64_t *span)

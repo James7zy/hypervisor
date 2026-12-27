@@ -42,7 +42,8 @@ int image_check(const uint8_t *hdr, size_t file_len, uint64_t *span);
  * per line taken in ctx->irqs, start it, and run until *stop -- serving
  * io_reqs into *st when there are devices (st must then be given); then
  * pause to quiescence and destroy. 0 when all of it worked. A
- * real-time VM (ctx->rtvm) still running at *stop is left running. */
+ * real-time VM (ctx->rtvm) still running at *stop is left running, one
+ * reset by another process is destroyed. */
 struct dm_stats;
 int launch_boot(struct vmctx *ctx, const char *kernel, const char *ramdisk,
                 const char *bootargs, struct dm_stats *st, volatile sig_atomic_t *stop);
@@ -74,7 +75,7 @@ int guest_load(struct vmctx *ctx, const char *kernel, const char *ramdisk,
 /* The core's helpers for the arch's half: [gpa, gpa + len) in the VM's RAM
  * without wrapping; a monotonic clock in seconds; create the VM,
  * registered for its power events (ctx->evfd), with its RAM (one line per
- * failure); pause to quiescence if it ran, destroy and hand the RAM back
+ * failure); pause to quiescence if it runs, destroy and hand the RAM back
  * (rc kept unless 0), or -ESTALE with the VM left alone if it is another's
  * by now; ask that, before a START: 0 ours, 1 lost, else no more
  * registration -- launch_stop either way; read a regular file into RAM at
@@ -85,7 +86,7 @@ int launch_create(struct vmctx *ctx);
 /* --pt DEV: one more device for launch_create; -EINVAL not a number or
  * 0, -EEXIST given already, -E2BIG DM_PT_MAX given. */
 int launch_pt_add(struct vmctx *ctx, const char *dev);
-int launch_stop(struct vmctx *ctx, int ran, int rc);
+int launch_stop(struct vmctx *ctx, int rc);
 int launch_lost(struct vmctx *ctx);
 int launch_load_file(struct vmctx *ctx, const char *path, uint64_t gpa, uint64_t max,
                      size_t *len);

@@ -172,7 +172,7 @@ int launch_create(struct vmctx *ctx)
      * takes time. Refused, nobody would see the power-off: no launch. */
     if ((rc = lifeline_open(ctx)) != 0) {
         printf("dm: vm%u no guest power events: %s\n", id, strerror(-rc));
-        return launch_stop(ctx, 0, rc);
+        return launch_stop(ctx, rc);
     }
     /* before anything runs; the query shows what was adopted. */
     if (ctx->cpu_affinity != NULL &&
@@ -183,11 +183,11 @@ int launch_create(struct vmctx *ctx)
          (rc = vm_query(ctx, &s)) != 0)) {
         printf("dm: vm%u affinity %s: %s\n", id, ctx->cpu_affinity,
                rc == -ENOSPC ? "no room in OP-TEE for another guest" : strerror(-rc));
-        return launch_stop(ctx, 0, rc);
+        return launch_stop(ctx, rc);
     }
     if ((rc = vm_setup_memory(ctx)) != 0) {
         printf("dm: vm%u memory: %s\n", id, strerror(-rc));
-        return launch_stop(ctx, 0, rc);
+        return launch_stop(ctx, rc);
     }
     pci_vm_created(ctx);    /* the PCI window, the BARs it maps */
     printf("dm: vm%u created, %zu MB at 0x%llx\n", id, ctx->ram_size >> 20,
@@ -198,22 +198,45 @@ int launch_create(struct vmctx *ctx)
     /* one refused: the destroy gives back every one assigned so far */
     for (unsigned k = 0; k < DM_PT_MAX && ctx->pt_dev[k] != 0; k++)
         if ((rc = pt_attach(ctx, k)) != 0)
-            return launch_stop(ctx, 0, rc);
+            return launch_stop(ctx, rc);
     return 0;
 }
 
-/* The one way to a DESTROY. Pause to quiescence if it ran, destroy, zero
+/* Pause the VM if it runs, by its state and not by what we did: another
+ * process may have started, paused or reset it. 1, STARTED and paused (now
+ * or before): the quiesce wait is due; 0, not started; or -errno. */
+static int pause_started(struct vmctx *ctx)
+{
+    unsigned long long s = 0;
+    int rc = vm_query(ctx, &s);
+
+    if (rc != 0 || HV_HSM_VM_QUERY_LC(s) != 2ULL)
+        return rc;
+    if ((s & HV_HSM_VM_QUERY_PAUSED) == 0ULL && (rc = vm_pause(ctx)) != 0)
+        return rc;
+    return 1;
+}
+
+/* And wait until it is quiescent: 0 -- at once if not started -- or -errno. */
+static int quiesce(struct vmctx *ctx)
+{
+    int rc = pause_started(ctx);
+
+    return rc > 0 ? vm_wait_quiesced(ctx) : rc;
+}
+
+/* The one way to a DESTROY. Pause to quiescence if it runs, destroy, zero
  * and hand the RAM back; rc is the caller's result so far, kept unless it
  * was 0. A VM that is no longer ours (launch_lost) is not touched, only
  * what is ours let go of -- the hypervisor took back the devices passed
  * through: -ESTALE. Asked twice, as the VM may go while we wait. */
-int launch_stop(struct vmctx *ctx, int ran, int rc)
+int launch_stop(struct vmctx *ctx, int rc)
 {
     unsigned id = ctx->vmid;
     int lost = ctx->evfd != 0 && launch_lost(ctx) == 1, drc = 0;
 
-    if (!lost && ran) {
-        int prc = vm_pause_quiesced(ctx);
+    if (!lost) {
+        int prc = quiesce(ctx);
         if (prc != 0) {
             printf("dm: vm%u pause: %s\n", id, strerror(-prc));
             if (rc == 0)
@@ -296,7 +319,6 @@ static int reclaim_quiesce(struct vmctx *ctx, unsigned int ver)
     struct dm_stats st = { 0 };
     volatile sig_atomic_t stop = 1;     /* dm_run: serve what is owed, then STOP */
     unsigned id = ctx->vmid;
-    unsigned long long s = 0;
     int rc, started;
 
     /* takes over the consumer of a dead device model, or starts one if
@@ -306,16 +328,11 @@ static int reclaim_quiesce(struct vmctx *ctx, unsigned int ver)
         return rc;
     }
     printf("dm: vm%u attached, ABI %u.%u\n", id, ver >> 16, ver & 0xFFFFU);
-    /* asked again: paused, or started, since the first query */
-    if ((rc = vm_query(ctx, &s)) != 0) {
-        printf("dm: vm%u reclaim: %s\n", id, strerror(-rc));
-        return rc;
-    }
-    started = HV_HSM_VM_QUERY_LC(s) == 2ULL;
-    /* no new request while the owed ones are served */
-    if (started && (s & HV_HSM_VM_QUERY_PAUSED) == 0ULL && (rc = vm_pause(ctx)) != 0) {
-        printf("dm: vm%u pause: %s\n", id, strerror(-rc));
-        return rc;
+    /* asked again: paused, or started, since the first query; no new
+     * request while the owed ones are served */
+    if ((started = pause_started(ctx)) < 0) {
+        printf("dm: vm%u pause: %s\n", id, strerror(-started));
+        return started;
     }
     rc = dm_run(ctx, &st, &stop, -1);   /* or DM_STOPPED_ELSEWHERE: stopped too */
     if (rc < 0) {
@@ -391,7 +408,7 @@ int launch_reclaim(struct vmctx *ctx, unsigned int ver)
      * zeroes through the model's own mapping, gone with it); Linux zeroes
      * a hugepage when it is next faulted in. Zero it here through the HSM's
      * mmap if the RAM is ever handed out other than by faulting. */
-    return launch_stop(ctx, 0, 0);    /* paused above, not again */
+    return launch_stop(ctx, 0);
 }
 
 /* Stop serving; the HSM's count for this attach adds up (ADR-0040). */
@@ -419,7 +436,7 @@ int launch_boot(struct vmctx *ctx, const char *kernel, const char *ramdisk,
     unsigned id = ctx->vmid;
     size_t klen, rlen;
     uint64_t span = 0;
-    int ran = 0, left = 0, rc, evfd;
+    int left = 0, rc, evfd;
 
     if ((rc = guest_check(ctx, st != NULL)) != 0)
         return rc;
@@ -448,11 +465,17 @@ int launch_boot(struct vmctx *ctx, const char *kernel, const char *ramdisk,
         }
         if ((rc = vm_run(ctx)) != 0) {
             printf("dm: vm%u start: %s\n", id, strerror(-rc));
-            if (st != NULL)
-                detach(ctx, st);    /* nothing owed yet; DESTROY needs it gone */
+            if (st != NULL) {
+                /* DESTROY needs our consumer gone, STOP nothing owed: started
+                 * by another process, the VM may have asked already. */
+                volatile sig_atomic_t now = 1;
+
+                if (launch_lost(ctx) != 1)
+                    (void)pause_started(ctx);
+                (void)dm_run(ctx, st, &now, -1);
+            }
             break;
         }
-        ran = 1;
         printf("dm: vm%u started, kernel %zu bytes (%llu in memory), ramdisk %zu bytes\n",
                id, klen, (unsigned long long)span, rlen);
         rc = st != NULL ? dm_run(ctx, st, stop, evfd) : dm_wait_event(stop, evfd);
@@ -467,7 +490,13 @@ int launch_boot(struct vmctx *ctx, const char *kernel, const char *ramdisk,
                 if (st != NULL)
                     detach(ctx, st);    /* once more */
             }
-            left = rc == 0 && ctx->rtvm;    /* a signal, the guest still running */
+            /* a signal, the guest still running. Whose it is first: the
+             * state of another's VM says nothing of ours. */
+            if (rc == 0 && ctx->rtvm && launch_lost(ctx) != 1) {
+                unsigned long long s = 0;
+
+                left = vm_query(ctx, &s) == 0 && HV_HSM_VM_QUERY_LC(s) == 2ULL;
+            }
             break;
         }
         if ((rc = launch_lost(ctx)) != 0)
@@ -491,11 +520,10 @@ int launch_boot(struct vmctx *ctx, const char *kernel, const char *ramdisk,
         /* ACRN vm_system_reset: back to CREATED with memory and Stage-2
          * kept (no create, no SET_MEMSEG), our devices reset, reload. */
         printf("dm: vm%u reset by the guest\n", id);
-        if ((rc = vm_pause_quiesced(ctx)) != 0 || (rc = vm_reset(ctx)) != 0) {
+        if ((rc = quiesce(ctx)) != 0 || (rc = vm_reset(ctx)) != 0) {
             printf("dm: vm%u reset: %s\n", id, strerror(-rc));
             break;
         }
-        ran = 0;
         virtio_reset_all();
         pci_reset_all();        /* the bus as the firmware left it; the xHCI halted */
     }
@@ -504,10 +532,11 @@ int launch_boot(struct vmctx *ctx, const char *kernel, const char *ramdisk,
          * nothing of ours, so it outlives us. Its RAM stays pinned by the
          * HSM, unzeroed -- it runs on it -- until its own power-off and a
          * Service VM's pause and destroy. */
-        (void)lifeline_drop(ctx);
+        if (ctx->evfd != 0)
+            (void)lifeline_drop(ctx);
         vm_unsetup_memory(ctx);
         printf("dm: vm%u real-time, left running\n", id);
         return 0;
     }
-    return launch_stop(ctx, ran, rc);
+    return launch_stop(ctx, rc);
 }

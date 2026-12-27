@@ -116,6 +116,8 @@ int ioctl(int fd, unsigned long cmd, ...)
         errno = -fail_rc;
         return -1;
     }
+    if (cmd == HV_HSM_IOCTL_VM_PAUSE)
+        query_state |= HV_HSM_VM_QUERY_PAUSED;
     if (cmd == HV_HSM_IOCTL_VM_SET_AFFINITY) {
         last_aff = *(struct hv_hsm_vm_affinity *)r;
         if (aff_rc != 0) {
@@ -201,7 +203,7 @@ static void test_scrub(void)
         TEST_ASSERT(probe != MAP_FAILED && ctx.ram != MAP_FAILED);
         memset(probe, 0x5A, len);
         destroy_rc = fail ? -EBUSY : 0;
-        TEST_ASSERT(launch_stop(&ctx, 0, 0) == destroy_rc && ctx.ram == NULL);
+        TEST_ASSERT(launch_stop(&ctx, 0) == destroy_rc && ctx.ram == NULL);
         for (size_t i = 0; i < len; i++)
             dirty += probe[i] != 0;
         TEST_ASSERT(dirty == (keep ? len : 0));  /* still in use: untouched */
@@ -365,8 +367,8 @@ static void test_reclaim(void)
      * go, then the destroy */
     TEST_ASSERT(reclaim_says(&ctx, LC_STARTED | HV_HSM_VM_QUERY_QUIESCED, 0,
                              "dm: vm2 attached, ABI 1.10\ndm: vm2 destroyed\n") &&
-                strcmp(steps(), "EAPSEEED") == 0 && count(HV_HSM_IOCTL_VM_QUERY) == 3 &&
-                calls[ncalls - 5] == HV_HSM_IOCTL_VM_QUERY);
+                strcmp(steps(), "EAPSEEED") == 0 && count(HV_HSM_IOCTL_VM_QUERY) == 5 &&
+                calls[ncalls - 3] == HV_HSM_IOCTL_VM_QUERY);
     /* paused already (a reclaim that stopped short): not paused again */
     TEST_ASSERT(reclaim_says(&ctx, LC_STARTED | HV_HSM_VM_QUERY_PAUSED | HV_HSM_VM_QUERY_QUIESCED, 0,
                              "dm: vm2 attached, ABI 1.10\ndm: vm2 destroyed\n") &&
@@ -379,7 +381,7 @@ static void test_reclaim(void)
     attach_state = 0;
     /* created, never started: nothing to pause or wait for */
     TEST_ASSERT(reclaim_says(&ctx, LC_CREATED, 0, "dm: vm2 attached, ABI 1.10\ndm: vm2 destroyed\n") &&
-                strcmp(steps(), "EASEEED") == 0 && count(HV_HSM_IOCTL_VM_QUERY) == 2);
+                strcmp(steps(), "EASEEED") == 0 && count(HV_HSM_IOCTL_VM_QUERY) == 3);
     /* a failed step is the command's failure, and nothing but the
      * unregister comes after it */
     fail_cmd = HV_HSM_IOCTL_VM_PAUSE;
@@ -417,14 +419,14 @@ static void test_tee_launch(void)
                          .ram_gpa = 0x40000000ULL, .cpu_affinity = "3,2", .tee = 1 };
 
     TEST_ASSERT(launch_create(&ctx) == 0 && last_aff.flags == HV_HSM_AFFINITY_TEE);
-    TEST_ASSERT(launch_stop(&ctx, 0, 0) == 0);
+    TEST_ASSERT(launch_stop(&ctx, 0) == 0);
     ctx.rtvm = 1;
     TEST_ASSERT(launch_create(&ctx) == 0 && last_aff.flags == (HV_HSM_AFFINITY_RT | HV_HSM_AFFINITY_TEE));
-    TEST_ASSERT(launch_stop(&ctx, 0, 0) == 0);
+    TEST_ASSERT(launch_stop(&ctx, 0) == 0);
     ctx.rtvm = 0;
     ctx.tee = 0;
     TEST_ASSERT(launch_create(&ctx) == 0 && last_aff.flags == 0);
-    TEST_ASSERT(launch_stop(&ctx, 0, 0) == 0);
+    TEST_ASSERT(launch_stop(&ctx, 0) == 0);
     ctx.tee = 1;
     aff_rc = -EBUSY;
     TEST_ASSERT(launch_create(&ctx) == -EBUSY && last_cmd == HV_HSM_IOCTL_VM_DESTROY && ctx.ram == NULL);
@@ -439,7 +441,7 @@ static void test_tee_launch(void)
                 last_cmd == HV_HSM_IOCTL_VM_DESTROY && ctx.ram == NULL);
     aff_rc = 0;
     TEST_ASSERT(launch_create(&ctx) == 0 && last_aff.flags == HV_HSM_AFFINITY_TEE);  /* next launch */
-    TEST_ASSERT(launch_stop(&ctx, 0, 0) == 0);
+    TEST_ASSERT(launch_stop(&ctx, 0) == 0);
 }
 
 /* ABI 1.9: the region calls and the window as the HSM gets them;
@@ -478,7 +480,7 @@ static void test_pt_intx(void)
     TEST_ASSERT(launch_create(&ctx) == 0 && intr_calls == 1 &&
                 last_intr.vmid == 2 && last_intr.phys == 37 && last_intr.virq == 37 &&
                 last_intr.flags == HV_HSM_PTDEV_LEVEL);
-    TEST_ASSERT(launch_stop(&ctx, 0, 0) == 0 && ctx.ram == NULL);
+    TEST_ASSERT(launch_stop(&ctx, 0) == 0 && ctx.ram == NULL);
     intr_rc = -EBUSY;
     TEST_ASSERT(launch_create(&ctx) == -EBUSY && last_cmd == HV_HSM_IOCTL_VM_DESTROY &&
                 ctx.ram == NULL);
@@ -488,18 +490,18 @@ static void test_pt_intx(void)
     ctx.pt_dev[0] = 0x300;
     TEST_ASSERT(launch_create(&ctx) == 0 && intr_calls == 1 && last_intr.phys == 0x300 &&
                 last_intr.virq == 0 && last_intr.flags == (HV_HSM_PTDEV_LEVEL | HV_HSM_PTDEV_PCI));
-    TEST_ASSERT(launch_stop(&ctx, 0, 0) == 0);
+    TEST_ASSERT(launch_stop(&ctx, 0) == 0);
     intr_rc = -ENODEV;                                          /* none (a VF): MSI only */
     TEST_ASSERT(launch_create(&ctx) == 0 && intr_calls == 2);
-    TEST_ASSERT(launch_stop(&ctx, 0, 0) == 0);
+    TEST_ASSERT(launch_stop(&ctx, 0) == 0);
     intr_rc = -EINVAL;                                          /* refused: MSI only too */
     TEST_ASSERT(launch_create(&ctx) == 0 && intr_calls == 3);
-    TEST_ASSERT(launch_stop(&ctx, 0, 0) == 0);
+    TEST_ASSERT(launch_stop(&ctx, 0) == 0);
     intr_rc = 0;
     intr_calls = 0;
     ctx.pt_dev[0] = 0x09030000ULL;
     TEST_ASSERT(launch_create(&ctx) == 0 && intr_calls == 0);
-    TEST_ASSERT(launch_stop(&ctx, 0, 0) == 0);
+    TEST_ASSERT(launch_stop(&ctx, 0) == 0);
 }
 
 /* --pt twice (the hypervisor's limit): each device assigned and its INTx
@@ -525,7 +527,7 @@ static void test_pt_two(void)
     intr_rc = -ENODEV;
     TEST_ASSERT(launch_create(&ctx) == 0 && nassigned == 2 && assigned[0] == 0x282 &&
                 assigned[1] == 0x280 && intr_calls == 2 && last_intr.phys == 0x280);
-    TEST_ASSERT(launch_stop(&ctx, 0, 0) == 0);
+    TEST_ASSERT(launch_stop(&ctx, 0) == 0);
     intr_rc = 0;
     /* the second refused: the first given back with the VM, no third call */
     nassigned = 0;
@@ -542,11 +544,11 @@ static void test_pt_two(void)
     ctx.pt_dev[1] = 0x08;
     intr_calls = 0;
     TEST_ASSERT(launch_create(&ctx) == 0 && intr_calls == 2 && last_intr.phys == 36U);
-    TEST_ASSERT(launch_stop(&ctx, 0, 0) == 0);
+    TEST_ASSERT(launch_stop(&ctx, 0) == 0);
     ctx.pt_dev[1] = 0x30;
     intr_calls = 0;
     TEST_ASSERT(launch_create(&ctx) == 0 && intr_calls == 1 && last_intr.phys == 37U);
-    TEST_ASSERT(launch_stop(&ctx, 0, 0) == 0);
+    TEST_ASSERT(launch_stop(&ctx, 0) == 0);
     /* after a platform device, the function's binding refused: the VM
      * destroyed with both */
     ctx.pt_dev[0] = 0x09030000ULL;
