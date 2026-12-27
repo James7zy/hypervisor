@@ -42,6 +42,9 @@ static unsigned long long attach_state;         /* from IO_REQ_ATTACH on, if not
 static unsigned long long assigned[4];          /* ASSIGN_DEVICE's devices, in order */
 static int nassigned, assign_ok = -1;           /* that many pass, the next -EBUSY; -1 all */
 
+#define LC_CREATED (1ULL << 34)
+#define LC_STARTED (2ULL << 34)
+
 /* launch.c's guest reset (test_guest_reset): each start ends in the next
  * lifeline event, the HSM's event fd signalled; the virtio and PCI resets
  * counted where they fall among the ioctls. pci_reset_all also clears the
@@ -70,7 +73,7 @@ static void boot_started(void)
         return;
     if (memcmp((uint8_t *)boot->ram + 56, "ARM\x64", 4) != 0)
         stale_starts++;
-    query_state = HV_HSM_VM_QUERY_QUIESCED | (unsigned long long)boot_ev[starts] << 36 |
+    query_state = LC_STARTED | HV_HSM_VM_QUERY_QUIESCED | (unsigned long long)boot_ev[starts] << 36 |
                   (unsigned long long)(++boot_seq & 0xFFU) << 40;
     starts++;
     (void)!write(boot_fd, &one, sizeof(one));
@@ -314,14 +317,11 @@ static const char *steps(void)
     return s;
 }
 
-#define LC_CREATED (1ULL << 34)
-#define LC_STARTED (2ULL << 34)
-
 /* --reclaim: the Service VM and a static VM are refused before the
  * attach, and so is an empty slot, and a VM whose lifeline registration
  * a live device model holds (or that has no upcall line). Otherwise
- * register, attach, pause, stop, wait for quiescence, unregister,
- * destroy -- one PAUSE only and none for a VM paused already (asked again
+ * register, attach, pause, stop, wait for quiescence, ask whether the VM
+ * is still ours (EE), unregister, destroy -- one PAUSE only and none for a VM paused already (asked again
  * after the attach) or never started; a failed step, the quiesce wait's
  * timeout included, is the command's failure and nothing but the
  * unregister follows it. */
@@ -365,21 +365,21 @@ static void test_reclaim(void)
      * go, then the destroy */
     TEST_ASSERT(reclaim_says(&ctx, LC_STARTED | HV_HSM_VM_QUERY_QUIESCED, 0,
                              "dm: vm2 attached, ABI 1.10\ndm: vm2 destroyed\n") &&
-                strcmp(steps(), "EAPSED") == 0 && count(HV_HSM_IOCTL_VM_QUERY) == 3 &&
-                calls[ncalls - 3] == HV_HSM_IOCTL_VM_QUERY);
+                strcmp(steps(), "EAPSEEED") == 0 && count(HV_HSM_IOCTL_VM_QUERY) == 3 &&
+                calls[ncalls - 5] == HV_HSM_IOCTL_VM_QUERY);
     /* paused already (a reclaim that stopped short): not paused again */
     TEST_ASSERT(reclaim_says(&ctx, LC_STARTED | HV_HSM_VM_QUERY_PAUSED | HV_HSM_VM_QUERY_QUIESCED, 0,
                              "dm: vm2 attached, ABI 1.10\ndm: vm2 destroyed\n") &&
-                strcmp(steps(), "EASED") == 0);
+                strcmp(steps(), "EASEEED") == 0);
     /* paused by the time we attached: the state after the attach counts */
     attach_state = LC_STARTED | HV_HSM_VM_QUERY_PAUSED | HV_HSM_VM_QUERY_QUIESCED;
     TEST_ASSERT(reclaim_says(&ctx, LC_STARTED | HV_HSM_VM_QUERY_QUIESCED, 0,
                              "dm: vm2 attached, ABI 1.10\ndm: vm2 destroyed\n") &&
-                strcmp(steps(), "EASED") == 0);
+                strcmp(steps(), "EASEEED") == 0);
     attach_state = 0;
     /* created, never started: nothing to pause or wait for */
     TEST_ASSERT(reclaim_says(&ctx, LC_CREATED, 0, "dm: vm2 attached, ABI 1.10\ndm: vm2 destroyed\n") &&
-                strcmp(steps(), "EASED") == 0 && count(HV_HSM_IOCTL_VM_QUERY) == 2);
+                strcmp(steps(), "EASEEED") == 0 && count(HV_HSM_IOCTL_VM_QUERY) == 2);
     /* a failed step is the command's failure, and nothing but the
      * unregister comes after it */
     fail_cmd = HV_HSM_IOCTL_VM_PAUSE;
@@ -401,7 +401,7 @@ static void test_reclaim(void)
     TEST_ASSERT(reclaim_says(&ctx, LC_STARTED | HV_HSM_VM_QUERY_QUIESCED, -EBUSY,
                              "dm: vm2 attached, ABI 1.10\n"
                              "dm: vm2 destroy: Device or resource busy (left in place)\n") &&
-                strcmp(steps(), "EAPSED") == 0);
+                strcmp(steps(), "EAPSEEED") == 0);
     destroy_rc = 0;
     aff_rc = 0;
     query_state = 0;
@@ -431,10 +431,11 @@ static void test_tee_launch(void)
     aff_rc = -EINVAL;
     TEST_ASSERT(launch_create(&ctx) == -EINVAL && last_cmd == HV_HSM_IOCTL_VM_DESTROY && ctx.ram == NULL);
     aff_rc = -EBUSY;
-    TEST_ASSERT(launch_says(&ctx, -EBUSY, "dm: vm2 affinity 3,2: Device or resource busy\n") &&
+    TEST_ASSERT(launch_says(&ctx, -EBUSY, "dm: vm2 affinity 3,2: Device or resource busy\ndm: vm2 destroyed\n") &&
                 last_cmd == HV_HSM_IOCTL_VM_DESTROY && ctx.ram == NULL);
     aff_rc = -ENOSPC;
-    TEST_ASSERT(launch_says(&ctx, -ENOSPC, "dm: vm2 affinity 3,2: no room in OP-TEE for another guest\n") &&
+    TEST_ASSERT(launch_says(&ctx, -ENOSPC, "dm: vm2 affinity 3,2: no room in OP-TEE for another guest\n"
+                             "dm: vm2 destroyed\n") &&
                 last_cmd == HV_HSM_IOCTL_VM_DESTROY && ctx.ram == NULL);
     aff_rc = 0;
     TEST_ASSERT(launch_create(&ctx) == 0 && last_aff.flags == HV_HSM_AFFINITY_TEE);  /* next launch */
@@ -597,8 +598,9 @@ static void test_guest_reset(void)
     at = vreset_at;
     TEST_ASSERT(at > 0 && at < (int)(sizeof(calls) / sizeof(calls[0])) && calls[at - 1] == HV_HSM_IOCTL_VM_RESET &&
                 preset_at == at);
-    /* then the next boot's lifeline query and start */
-    TEST_ASSERT(calls[at] == HV_HSM_IOCTL_VM_QUERY && calls[at + 1] == HV_HSM_IOCTL_VM_START);
+    /* then the next boot: still ours, the lifeline query and the start */
+    TEST_ASSERT(calls[at] == HV_HSM_IOCTL_SETUP_VM_EVENT_FD && calls[at + 1] == HV_HSM_IOCTL_SETUP_VM_EVENT_FD &&
+                calls[at + 2] == HV_HSM_IOCTL_VM_QUERY && calls[at + 3] == HV_HSM_IOCTL_VM_START);
     boot = NULL;
     boot_ev = NULL;
     query_state = 0;
@@ -609,14 +611,17 @@ static void test_guest_reset(void)
  * drop after the wake answers EINVAL (EPERM: another model's since), or
  * the registration again EBUSY (taken in between). Then nothing of the
  * vmid is touched -- no PAUSE, RESET or DESTROY after the wake -- our RAM
- * is let go and the launch fails. A registration refused at the launch:
- * no start, the VM destroyed, the launch's failure. */
+ * is let go and the launch fails. The registration again refused for
+ * another reason: still ours, so destroyed. A registration refused at the
+ * launch: no start, the VM destroyed, the launch's failure. EEE is the
+ * registration and the ask before the start; the stop asks once more. */
 static void test_vm_lost(void)
 {
     static const unsigned ev[] = { HV_HSM_LIFELINE_GUEST_OFF };
-    static const struct { int skip, rc; const char *steps; } c[] = {
-        { 1, -EINVAL, "EE" }, { 1, -EPERM, "EE" }, { 2, -EBUSY, "EEE" },
-        { 0, -EBUSY, "ED" },
+    static const struct { int skip, rc, want; const char *steps; } c[] = {
+        { 3, -EINVAL, -ESTALE, "EEE" "E" "EE" }, { 3, -EPERM, -ESTALE, "EEE" "E" "EE" },
+        { 4, -EBUSY, -ESTALE, "EEE" "EE" "EE" }, { 4, -ENODEV, -ENODEV, "EEE" "EEE" "PD" },
+        { 0, -EBUSY, -EBUSY, "ED" },
     };
     char path[] = "/tmp/vmmapi-image-XXXXXX";
     uint8_t hdr[IMAGE_HDR_SIZE] = { 0 };
@@ -637,10 +642,9 @@ static void test_vm_lost(void)
         fail_cmd = HV_HSM_IOCTL_SETUP_VM_EVENT_FD;
         fail_skip = c[i].skip;
         fail_rc = c[i].rc;
-        TEST_ASSERT(launch_boot(&ctx, path, NULL, "", NULL, &stop) ==
-                    (c[i].skip != 0 ? -ESTALE : c[i].rc));
+        TEST_ASSERT(launch_boot(&ctx, path, NULL, "", NULL, &stop) == c[i].want);
         TEST_ASSERT(starts == (c[i].skip != 0) && strcmp(steps(), c[i].steps) == 0 &&
-                    count(HV_HSM_IOCTL_VM_RESET) == 0 && ctx.ram == NULL);
+                    count(HV_HSM_IOCTL_VM_RESET) == 0 && ctx.ram == NULL && ctx.evfd == 0);
     }
     fail_rc = fail_skip = 0;
     boot = NULL;

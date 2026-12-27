@@ -72,9 +72,12 @@ int guest_load(struct vmctx *ctx, const char *kernel, const char *ramdisk,
                const char *bootargs, size_t *klen, size_t *rlen, uint64_t *span);
 
 /* The core's helpers for the arch's half: [gpa, gpa + len) in the VM's RAM
- * without wrapping; a monotonic clock in seconds; create the VM with its
- * RAM (one line per failure); pause to quiescence if it ran, destroy and
- * hand the RAM back (rc kept unless 0); read a regular file into RAM at
+ * without wrapping; a monotonic clock in seconds; create the VM,
+ * registered for its power events (ctx->evfd), with its RAM (one line per
+ * failure); pause to quiescence if it ran, destroy and hand the RAM back
+ * (rc kept unless 0), or -ESTALE with the VM left alone if it is another's
+ * by now; ask that, before a START: 0 ours, 1 lost, else no more
+ * registration -- launch_stop either way; read a regular file into RAM at
  * gpa, at most max bytes. */
 int launch_addr_ok(const struct vmctx *ctx, uint64_t gpa, size_t len);
 double launch_now(void);
@@ -83,6 +86,7 @@ int launch_create(struct vmctx *ctx);
  * 0, -EEXIST given already, -E2BIG DM_PT_MAX given. */
 int launch_pt_add(struct vmctx *ctx, const char *dev);
 int launch_stop(struct vmctx *ctx, int ran, int rc);
+int launch_lost(struct vmctx *ctx);
 int launch_load_file(struct vmctx *ctx, const char *path, uint64_t gpa, uint64_t max,
                      size_t *len);
 

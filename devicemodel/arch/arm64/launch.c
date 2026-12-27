@@ -156,6 +156,8 @@ int launch_test(struct vmctx *ctx)
         guest_ram_to_poc(ctx, entry - ctx->ram_gpa, n * sizeof(code[0]));
     if (dtb_len == 0) {
         rc = -EINVAL;
+    } else if ((rc = launch_lost(ctx)) != 0) {
+        /* not ours to start: launch_stop says so */
     } else if ((rc = vm_run(ctx)) != 0) {
         printf("dm: vm%u start: %s\n", id, strerror(-rc));
     } else {

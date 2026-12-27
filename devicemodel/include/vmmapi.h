@@ -42,6 +42,9 @@ struct vmctx {
      * 0: the configuration's (GUEST_NR_VCPUS). The guest's tree
      * describes that many. */
     unsigned int nr_vcpus;
+    /* the eventfd of our power-event registration (launch_create); 0
+     * none: descriptor 0 is stdin's or the HSM's */
+    int evfd;
 };
 
 /* Open the HSM and check the ABI major (ADR-0035); *ver gets major.minor. */

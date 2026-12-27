@@ -96,6 +96,65 @@ static int pt_attach(struct vmctx *ctx, unsigned k)
     return rc;
 }
 
+/* Register for the VM's power events: ctx->evfd, or what was refused. */
+static int lifeline_open(struct vmctx *ctx)
+{
+    int fd = eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
+    int rc = fd < 0 ? -errno : vm_setup_event_fd(ctx, fd);
+
+    if (rc == 0)
+        ctx->evfd = fd;
+    else if (fd >= 0)
+        close(fd);
+    return rc;
+}
+
+/* Drop it: 0, or -EINVAL / -EPERM if the VM was lost (launch_lost). */
+static int lifeline_drop(struct vmctx *ctx)
+{
+    int rc = vm_setup_event_fd(ctx, -1);
+
+    close(ctx->evfd);
+    ctx->evfd = 0;
+    return rc;
+}
+
+/* Is the VM still the one we registered for? Anyone's VM_DESTROY ends our
+ * registration (hsm_uapi.h), so dropping it tells: 0, ours, and
+ * registered again at once; 1, destroyed meanwhile -- the vmid may be
+ * another model's by now -- or taken by another in between (EBUSY: a
+ * --reclaim, which ends the VM), and so for every later ask; else what the
+ * HSM refused: ours, but the registration is gone.
+ * ponytail: what another process does in these windows goes unseen:
+ * - its DESTROY and CREATE after our CREATE and before our SET_MEMSEG,
+ *   pci_vm_created or ASSIGN_DEVICE: our RAM, window or device goes to the
+ *   new VM, whose own model is then refused (EBUSY), destroys it and has to
+ *   be run again; before our registration, we take the new VM for ours;
+ * - the same in the microseconds between the drop and the register again,
+ *   or between an answer and the ioctl it is for; a --reclaim takes us for
+ *   dead between the two: we exit, and with our consumer still attached it
+ *   may need a second run;
+ * - the same during a guest reset's quiesce wait (2 s at most): the RESET is
+ *   the second ioctl after the ask, and hits the new VM if that is paused;
+ * - its RESUME between our quiesce wait and the DESTROY: EBUSY, the VM is
+ *   left in place (--reclaim takes it).
+ * Have the HSM check the caller's registration on START/PAUSE/RESET/DESTROY
+ * if models are ever raced so. */
+int launch_lost(struct vmctx *ctx)
+{
+    int rc = vm_setup_event_fd(ctx, -1);
+
+    if (rc == -EINVAL || rc == -EPERM)
+        return 1;
+    if (rc == 0)
+        rc = vm_setup_event_fd(ctx, ctx->evfd);
+    if (rc == 0 || rc == -EBUSY)
+        return rc != 0;
+    printf("dm: vm%u lifeline registration: %s\n", ctx->vmid, strerror(-rc));
+    (void)lifeline_drop(ctx);   /* nothing left to ask with: not a lost VM */
+    return rc;
+}
+
 /* Create the VM and give it ctx->ram_size bytes at ctx->ram_gpa. */
 int launch_create(struct vmctx *ctx)
 {
@@ -107,6 +166,14 @@ int launch_create(struct vmctx *ctx)
         printf("dm: vm%u create: %s\n", id, strerror(-rc));
         return rc;
     }
+    /* ADR-0040: the guest's power-off and reset reach us here. It is also
+     * our lifeline -- --reclaim refuses a VM whose registration is held,
+     * and it tells whether the VM is still ours -- so before anything that
+     * takes time. Refused, nobody would see the power-off: no launch. */
+    if ((rc = lifeline_open(ctx)) != 0) {
+        printf("dm: vm%u no guest power events: %s\n", id, strerror(-rc));
+        return launch_stop(ctx, 0, rc);
+    }
     /* before anything runs; the query shows what was adopted. */
     if (ctx->cpu_affinity != NULL &&
         ((rc = vm_set_affinity(ctx, ctx->cpu_affinity,
@@ -116,13 +183,11 @@ int launch_create(struct vmctx *ctx)
          (rc = vm_query(ctx, &s)) != 0)) {
         printf("dm: vm%u affinity %s: %s\n", id, ctx->cpu_affinity,
                rc == -ENOSPC ? "no room in OP-TEE for another guest" : strerror(-rc));
-        (void)vm_destroy(ctx);
-        return rc;
+        return launch_stop(ctx, 0, rc);
     }
     if ((rc = vm_setup_memory(ctx)) != 0) {
         printf("dm: vm%u memory: %s\n", id, strerror(-rc));
-        (void)vm_destroy(ctx);
-        return rc;
+        return launch_stop(ctx, 0, rc);
     }
     pci_vm_created(ctx);    /* the PCI window, the BARs it maps */
     printf("dm: vm%u created, %zu MB at 0x%llx\n", id, ctx->ram_size >> 20,
@@ -137,13 +202,17 @@ int launch_create(struct vmctx *ctx)
     return 0;
 }
 
-/* Pause to quiescence if it ran, destroy, zero and hand the RAM back; rc
- * is the caller's result so far, kept unless it was 0. */
+/* The one way to a DESTROY. Pause to quiescence if it ran, destroy, zero
+ * and hand the RAM back; rc is the caller's result so far, kept unless it
+ * was 0. A VM that is no longer ours (launch_lost) is not touched, only
+ * what is ours let go of -- the hypervisor took back the devices passed
+ * through: -ESTALE. Asked twice, as the VM may go while we wait. */
 int launch_stop(struct vmctx *ctx, int ran, int rc)
 {
     unsigned id = ctx->vmid;
+    int lost = ctx->evfd != 0 && launch_lost(ctx) == 1, drc = 0;
 
-    if (ran) {
+    if (!lost && ran) {
         int prc = vm_pause_quiesced(ctx);
         if (prc != 0) {
             printf("dm: vm%u pause: %s\n", id, strerror(-prc));
@@ -154,12 +223,22 @@ int launch_stop(struct vmctx *ctx, int ran, int rc)
     /* devices let go of the RAM first: vhost-net may still write into
      * it from the tap until its rings are taken back */
     virtio_reset_all();
-    int drc = vm_destroy(ctx);
+    if (ctx->evfd != 0) {
+        int erc = lifeline_drop(ctx);
+
+        lost = lost || erc == -EINVAL || erc == -EPERM;
+    }
+    if (!lost)
+        drc = vm_destroy(ctx);
     /* As ACRN's vm_unsetup_memory: the guest's data must not outlive
      * it. Only after a destroy: until then the VM may still run on it. */
     if (drc == 0 && ctx->launched && ctx->ram != NULL)
         memset(ctx->ram, 0, ctx->ram_size);
     vm_unsetup_memory(ctx);
+    if (lost) {
+        printf("dm: vm%u destroyed by another process, its vmid left alone\n", id);
+        return -ESTALE;
+    }
     if (drc != 0) {
         printf("dm: vm%u destroy: %s (left in place)\n", id, strerror(-drc));
         return rc != 0 ? rc : drc;
@@ -255,7 +334,7 @@ int launch_reclaim(struct vmctx *ctx, unsigned int ver)
 {
     unsigned id = ctx->vmid;
     unsigned long long s = 0;
-    int rc = vm_query(ctx, &s), evfd;
+    int rc = vm_query(ctx, &s);
 
     if (rc != 0) {
         printf("dm: vm%u reclaim: %s\n", id, strerror(-rc));
@@ -297,26 +376,22 @@ int launch_reclaim(struct vmctx *ctx, unsigned int ver)
      * VM's model never starts one. So the registration tells: EBUSY, a
      * model lives. ENODEV, no upcall line, is no telling -- refused like
      * any other error (the attach would fail the same way). Held while we
-     * work, so a second --reclaim is refused too; let go before the
-     * destroy, so the next launch gets its power events.
+     * work, so a second --reclaim is refused too.
      */
-    evfd = eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
-    rc = evfd < 0 ? -errno : vm_setup_event_fd(ctx, evfd);
-    if (rc != 0) {
+    if ((rc = lifeline_open(ctx)) != 0) {
         printf("dm: vm%u reclaim: %s\n", id,
                rc == -EBUSY ? "its device model is still running" : strerror(-rc));
-        if (evfd >= 0)
-            close(evfd);
         return rc;
     }
-    rc = reclaim_quiesce(ctx, ver);
-    (void)vm_setup_event_fd(ctx, -1);
-    close(evfd);
+    if ((rc = reclaim_quiesce(ctx, ver)) != 0) {
+        (void)lifeline_drop(ctx);
+        return rc;
+    }
     /* ponytail: the HSM unpins the dead model's RAM unzeroed (ADR-0038
      * zeroes through the model's own mapping, gone with it); Linux zeroes
      * a hugepage when it is next faulted in. Zero it here through the HSM's
      * mmap if the RAM is ever handed out other than by faulting. */
-    return rc != 0 ? rc : launch_stop(ctx, 0, 0);    /* paused above, not again */
+    return launch_stop(ctx, 0, 0);    /* paused above, not again */
 }
 
 /* Stop serving; the HSM's count for this attach adds up (ADR-0040). */
@@ -338,29 +413,6 @@ static int lifeline(struct vmctx *ctx, unsigned *event, unsigned *seq)
     return rc;
 }
 
-/* Woken: is the VM still the one we registered for? Anyone's VM_DESTROY
- * ends our registration (hsm_uapi.h), so dropping it tells: 0, ours, and
- * registered again at once; 1, destroyed meanwhile -- the vmid may be
- * another model's by now -- or taken by another in between (EBUSY: a
- * --reclaim, which ends the VM); else what the HSM refused.
- * ponytail: a DESTROY and CREATE elsewhere between the drop and the
- * register again (the new model not yet registered: it is refused, and
- * we take its VM), or between this answer and our pause or reset, go
- * unseen; for those microseconds a --reclaim also takes us for dead: we
- * exit, and with our consumer still attached it may need a second run.
- * Have the HSM check the caller's registration on PAUSE/RESET/DESTROY if
- * models are ever raced so. */
-static int vm_lost(struct vmctx *ctx, int evfd)
-{
-    int rc = vm_setup_event_fd(ctx, -1);
-
-    if (rc == -EINVAL || rc == -EPERM)
-        return 1;
-    if (rc == 0)
-        rc = vm_setup_event_fd(ctx, evfd);
-    return rc == -EBUSY ? 1 : rc;
-}
-
 int launch_boot(struct vmctx *ctx, const char *kernel, const char *ramdisk,
                 const char *bootargs, struct dm_stats *st, volatile sig_atomic_t *stop)
 {
@@ -373,22 +425,7 @@ int launch_boot(struct vmctx *ctx, const char *kernel, const char *ramdisk,
         return rc;
     if ((rc = launch_create(ctx)) != 0)
         return rc;
-    /* ADR-0040: the guest's power-off and reset reach us here;
-     * registered before the first start, so no event predates it. It is
-     * also our lifeline: --reclaim refuses a VM whose registration is held.
-     * Refused, nobody would see the power-off: no launch.
-     * ponytail: from VM_CREATE to here (affinity, memory, devices: a few
-     * ms) a --reclaim sees no live model and destroys the CREATED VM, and
-     * this launch then fails its next step; register in launch_create if
-     * anything ever waits in between. */
-    evfd = eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
-    if (evfd < 0 || (rc = vm_setup_event_fd(ctx, evfd)) != 0) {
-        rc = evfd < 0 ? -errno : rc;
-        printf("dm: vm%u no guest power events: %s\n", id, strerror(-rc));
-        if (evfd >= 0)
-            close(evfd);
-        return launch_stop(ctx, 0, rc);
-    }
+    evfd = ctx->evfd;
     for (;;) {
         unsigned ev = 0, seq0 = 0, seq = 0;
 
@@ -399,6 +436,8 @@ int launch_boot(struct vmctx *ctx, const char *kernel, const char *ramdisk,
             break;
         }
         dm_drain_event(evfd);   /* only events of this boot count */
+        if ((rc = launch_lost(ctx)) != 0)
+            break;              /* the drain took a DESTROY's signal too */
         if ((rc = lifeline(ctx, &ev, &seq0)) != 0) {
             printf("dm: vm%u query: %s\n", id, strerror(-rc));
             break;
@@ -431,21 +470,8 @@ int launch_boot(struct vmctx *ctx, const char *kernel, const char *ramdisk,
             left = rc == 0 && ctx->rtvm;    /* a signal, the guest still running */
             break;
         }
-        if ((rc = vm_lost(ctx, evfd)) == 1) {
-            /* Not ours to pause or destroy: let go of what is ours only.
-             * The hypervisor took back the devices passed through. */
-            close(evfd);
-            virtio_reset_all();     /* our devices let go of the RAM */
-            if (ctx->launched && ctx->ram != NULL)
-                memset(ctx->ram, 0, ctx->ram_size);
-            vm_unsetup_memory(ctx);
-            printf("dm: vm%u destroyed by another process, its vmid left alone\n", id);
-            return -ESTALE;
-        }
-        if (rc != 0) {
-            printf("dm: vm%u lifeline registration: %s\n", id, strerror(-rc));
-            break;
-        }
+        if ((rc = launch_lost(ctx)) != 0)
+            break;              /* not ours: launch_stop says so */
         if (*stop)
             break;              /* a signal wins over the guest's event */
         if ((rc = lifeline(ctx, &ev, &seq)) != 0 || seq == seq0) {
@@ -473,13 +499,12 @@ int launch_boot(struct vmctx *ctx, const char *kernel, const char *ramdisk,
         virtio_reset_all();
         pci_reset_all();        /* the bus as the firmware left it; the xHCI halted */
     }
-    (void)vm_setup_event_fd(ctx, -1);
-    close(evfd);
     if (left) {
         /* As in ACRN, a DM does not destroy a running RTVM: the VM needs
          * nothing of ours, so it outlives us. Its RAM stays pinned by the
          * HSM, unzeroed -- it runs on it -- until its own power-off and a
          * Service VM's pause and destroy. */
+        (void)lifeline_drop(ctx);
         vm_unsetup_memory(ctx);
         printf("dm: vm%u real-time, left running\n", id);
         return 0;
