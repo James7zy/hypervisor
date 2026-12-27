@@ -642,6 +642,30 @@ int main(int argc, char **argv)
         return 0;
     }
 
+    /* vmid N's lifecycle state (0 EMPTY, 1 CREATED, 2 STARTED). */
+    if (argc > 3 && !strcmp(argv[2], "lc")) {
+        unsigned int t = (unsigned int)strtoul(argv[3], NULL, 0);
+
+        printf("HSM: vm%s lc %u %llu\n", vm, t, HV_HSM_VM_QUERY_LC(lc_state(fd, t)));
+        close(fd);
+        return 0;
+    }
+
+    /* hold vmid N's power-event registration until a signal ends us:
+     * a device model's registration that nobody drops. */
+    if (argc > 3 && !strcmp(argv[2], "event")) {
+        struct hv_hsm_vm_event_fd e = { .vmid = (unsigned int)strtoul(argv[3], NULL, 0),
+                                        .fd = eventfd(0, EFD_CLOEXEC) };
+        int rc = ioctl(fd, HV_HSM_IOCTL_SETUP_VM_EVENT_FD, &e) < 0 ? -errno : 0;
+
+        printf("HSM: vm%s event %u rc %d\n", vm, e.vmid, rc);
+        fflush(stdout);
+        while (rc == 0)
+            pause();
+        close(fd);
+        return 0;
+    }
+
     /* one ASSIGN / DEASSIGN_DEVICE, its result as -errno. */
     if (argc > 5 && !strcmp(argv[2], "dev")) {
         struct hv_hsm_dev d = { .vmid = (unsigned int)strtoul(argv[4], NULL, 0),

@@ -465,6 +465,23 @@ def self_test():
             raise SystemExit("VF BARs lost at a reboot went unnoticed")
         except AssertionError:
             pass
+    # a reply whose END never came: the guest UART's counts join the
+    # timeout, which still stands even when the END turns up meanwhile
+    q = ScriptedQemu(["\nGATE_1_BEGIN\n 25: virtio\n",
+                      "\nGATE_2_BEGIN\n0: uart:PL011 rev3 mmio:0x9000000 irq:13 tx:4096 rx:77\n"
+                      "GATE_1_END:0\nGATE_2_END:0\n"])
+    try:
+        q.command("grep virtio /proc/interrupts", timeout=0.5)
+        raise SystemExit("a reply without its END passed")
+    except TimeoutError as e:
+        assert "guest uart: 0: uart:PL011 rev3 mmio:0x9000000 irq:13 tx:4096 rx:77" in str(e), e
+    assert len(q.sent) == 2, q.sent
+    q = ScriptedQemu([])                # not begun: nothing asked
+    try:
+        q.command("true", timeout=0.2)
+        raise SystemExit("a reply that never came passed")
+    except TimeoutError as e:
+        assert "guest uart" not in str(e) and len(q.sent) == 1, (e, q.sent)
     print("parser self-test PASS")
 
 
@@ -704,6 +721,8 @@ def hsm_fuzz_round(q, seed, secs):
 
 
 class Qemu:
+    ask_over = 5        # seconds: a reply timeout longer than this asks uart_counts
+
     def __init__(self, log, argv=None, env=None):
         self.log = open(log, "w")
         self.pending = ""
@@ -711,6 +730,7 @@ class Qemu:
         self.decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
         self.seq = 0
         self.shell = False
+        self.asking = False             # uart_counts: never from within itself
         if argv is None:                # the arm64 gate; run_x86_linux_test.py passes its own
             argv = [str(ROOT / "scripts/run-qemu.sh")]
             env = dict(os.environ, HV_NR_CPUS="4", SVM_BIN="", SVM_BIN2="")
@@ -779,9 +799,29 @@ class Qemu:
         self.seq += 1
         token = f"GATE_{self.seq}"
         self.send(f"printf '\\n%s_BEGIN\\n' {token}; {command}; rc=$?; printf '%s_END:%d\\n' {token} $rc\n")
-        m = self.wait(reply_pattern(token), timeout)
+        try:
+            m = self.wait(reply_pattern(token), timeout)
+        except TimeoutError as e:
+            # a short wait is one of a retry loop's: no time for the question
+            raise TimeoutError(f"{e}{self.uart_counts(token) if timeout > self.ask_over else ''}") from None
         assert m.group(2) == "0", f"guest command failed: {command!r}: {m.group(1)!r}"
         return m.group(1)
+
+    def uart_counts(self, token):
+        """A reply that began but never ended: the guest UART's tx/rx counts,
+        asked once, tell a line lost in the guest from one lost after it.
+        Only ever text for the error; the timeout stands either way."""
+        if f"\n{token}_BEGIN\n" not in self.pending or self.asking:
+            return ""
+        self.asking = True
+        try:
+            out = self.command("busybox cat /proc/tty/driver/serial /proc/tty/driver/ttyAMA "
+                               "2>/dev/null; true", timeout=5)
+            return "; guest uart: " + " | ".join(l.strip() for l in out.splitlines() if "tx:" in l)
+        except (TimeoutError, AssertionError) as e:
+            return f"; guest uart counts not read: {str(e)[:120]}"
+        finally:
+            self.asking = False
 
     def reach_shell(self):
         # Guest TX is byte-interleaved: even two healthy boot banners
@@ -803,6 +843,28 @@ class Qemu:
             self.proc.kill()
             self.proc.wait()
         self.log.close()
+
+
+class ScriptedQemu(Qemu):
+    """Qemu's command over scripted console output, for the self-test:
+    chunk i is the console's answer to the i-th line sent."""
+    ask_over = 0
+
+    def __init__(self, chunks):         # no QEMU: the state command() needs
+        self.pending = self.transcript = ""
+        self.seq, self.shell, self.asking, self.sent, self.chunks = 0, False, False, [], chunks
+        self.seen = 0
+
+    def send(self, text):
+        self.sent.append(text)
+
+    def read(self, timeout):
+        if self.chunks and len(self.sent) > self.seen:
+            data, self.seen = self.chunks.pop(0), self.seen + 1
+            self.pending += data
+            self.transcript += data
+        else:
+            time.sleep(timeout)
 
 
 def run(log):

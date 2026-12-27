@@ -36,6 +36,7 @@ static unsigned long calls[64];                 /* every ioctl since the last re
 static int ncalls;
 static unsigned long fail_cmd;                  /* one more ioctl that fails, */
 static int fail_rc;                             /* with this */
+static int fail_skip;                           /* after this many of it pass */
 static unsigned long long query_state;          /* what VM_QUERY answers, */
 static unsigned long long attach_state;         /* from IO_REQ_ATTACH on, if not 0 */
 static unsigned long long assigned[4];          /* ASSIGN_DEVICE's devices, in order */
@@ -108,7 +109,7 @@ int ioctl(int fd, unsigned long cmd, ...)
         query_state = attach_state;
     if (cmd == HV_HSM_IOCTL_VM_QUERY)
         ((struct hv_hsm_vm_query *)r)->state = query_state;
-    if (cmd == fail_cmd && fail_rc != 0) {
+    if (cmd == fail_cmd && fail_rc != 0 && fail_skip-- <= 0) {
         errno = -fail_rc;
         return -1;
     }
@@ -604,6 +605,50 @@ static void test_guest_reset(void)
     unlink(path);
 }
 
+/* A VM another process destroyed takes our registration with it: the
+ * drop after the wake answers EINVAL (EPERM: another model's since), or
+ * the registration again EBUSY (taken in between). Then nothing of the
+ * vmid is touched -- no PAUSE, RESET or DESTROY after the wake -- our RAM
+ * is let go and the launch fails. A registration refused at the launch:
+ * no start, the VM destroyed, the launch's failure. */
+static void test_vm_lost(void)
+{
+    static const unsigned ev[] = { HV_HSM_LIFELINE_GUEST_OFF };
+    static const struct { int skip, rc; const char *steps; } c[] = {
+        { 1, -EINVAL, "EE" }, { 1, -EPERM, "EE" }, { 2, -EBUSY, "EEE" },
+        { 0, -EBUSY, "ED" },
+    };
+    char path[] = "/tmp/vmmapi-image-XXXXXX";
+    uint8_t hdr[IMAGE_HDR_SIZE] = { 0 };
+    int fd = mkstemp(path);
+
+    hdr[16] = IMAGE_HDR_SIZE;
+    memcpy(hdr + 56, "ARM\x64", 4);
+    TEST_ASSERT(fd >= 0 && write(fd, hdr, sizeof(hdr)) == (ssize_t)sizeof(hdr) && close(fd) == 0);
+    for (unsigned i = 0; i < sizeof(c) / sizeof(c[0]); i++) {
+        struct vmctx ctx = { .fd = 3, .vmid = 2, .launched = 1, .ram_gpa = GUEST_RAM_BASE,
+                             .ram_size = GUEST_INITRD_IPA - GUEST_RAM_BASE + 0x100000 };
+        volatile sig_atomic_t stop = 0;
+
+        boot = &ctx;
+        boot_ev = ev;
+        query_state = HV_HSM_VM_QUERY_QUIESCED;
+        ncalls = starts = 0;
+        fail_cmd = HV_HSM_IOCTL_SETUP_VM_EVENT_FD;
+        fail_skip = c[i].skip;
+        fail_rc = c[i].rc;
+        TEST_ASSERT(launch_boot(&ctx, path, NULL, "", NULL, &stop) ==
+                    (c[i].skip != 0 ? -ESTALE : c[i].rc));
+        TEST_ASSERT(starts == (c[i].skip != 0) && strcmp(steps(), c[i].steps) == 0 &&
+                    count(HV_HSM_IOCTL_VM_RESET) == 0 && ctx.ram == NULL);
+    }
+    fail_rc = fail_skip = 0;
+    boot = NULL;
+    boot_ev = NULL;
+    query_state = 0;
+    unlink(path);
+}
+
 int main(void)
 {
     test_abi_fallback();
@@ -615,6 +660,9 @@ int main(void)
     test_scrub();
     test_reclaim();
     test_guest_reset();
+    (void)alarm(20);        /* a lost VM not noticed waits for ever */
+    test_vm_lost();
+    (void)alarm(0);
     struct vmctx ctx = { .fd = -1, .vmid = 1 };
 
     /* Nothing mapped: every lookup fails. */
