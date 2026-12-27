@@ -163,6 +163,14 @@ SPI 的 pending 集合由 `target->arch.spi_lock` 保护；live LR 只由目标�
   SGI/SPI 位，放置后把放不下的**放回**；`sgi_lock` 与 `spi_lock` 从不嵌套。取走与放回之间发布者
   新置的位留在集合里，由随后的 kick 或下一次 flush 处理。
 
+2026-12-28 补，屏障规则（[逐对核对表](../../superpowers/specs/2026-12-28-sched-wake-order.md)）：
+
+- **置待决对阻塞**：靠同一把锁，不靠 kick 的屏障。目标先写 BLOCKED，再在锁里取集合（`vgic_block`）；例外是 `lr_clr`，它不在 `spi_lock` 里，靠 `spi_notify` 的 `dsb ish` 与 `vgic_block` 开头的全屏障配对。
+- **写使能或分组对置待决**：不在同一把锁里，写完必须 `dmb ish` 再看待决集合（`vgic_vm_refill`、GICR_ISENABLER0、GICR_IGROUPR0）。
+- **flush 撤回对写使能**（F1）：撤回的副本先放回集合，再 `dmb ish`，然后才读使能位、取中断；次序反过来，中间来的使能会漏掉它。
+- **唤醒**：睡着的 vCPU 待决集合为空，所以往集合里加东西的一方必须 `sched_wake`，只 kick 不够（目标可能不是那个 pCPU 的当前 vCPU）；MOVI、ICACTIVER、PMU 溢出也是（F2）。只改使能、分组、优先级的不必唤醒。
+- **kick**：发送前 `dsb ishst`；接收方读 IAR 后 `dsb sy; isb`，因为一次应答可能合并了后到的 kick。
+
 普通 IPI 也会进入 kick 分支；集合里没有新东西时 flush 不改任何 LR，不会重放已消费的中断。
 
 ```mermaid

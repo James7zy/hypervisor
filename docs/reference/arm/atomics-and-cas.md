@@ -32,6 +32,9 @@ exclusive monitor 是 **per-PE 的（地址, 大小）单槽状态**：同一 PE
 - RMW 不能用 `LDAR`+`STLR` 手工拼，那不是原子对；要 RMW 就得 `CAS*` 或 `LDXR/STXR`。
 - `DMB ISH` 只保证**顺序**，不保证**完成**：跨核"写完数据再发 kick/中断"要用 `DSB ISH`，
   否则中断可能先于数据到达（本仓库 `vpsci.c` 的 CPU_ON 就是 `dmb ish` 发布寄存器 → `dsb ish` → kick）。
+- 2026-12-28 补，**写后读**（写 A，再读 B，对方写 B，再读 A）：普通写加普通读不够，`STLR` 加普通读、`DMB ISHST` 也不够。
+  够的有 `DMB ISH`，`STLR` 之后的 `LDAR`（不是 `LDAPR`），以及 DSB；`DSB ISHST` 也约束随后的读，与 `DMB ISHST` 不同。
+  双方在同一把锁里碰同一个条件时不需要另加屏障。vGIC 的实例见[唤醒与使能的内存序](../../superpowers/specs/2026-12-28-sched-wake-order.md)。
 
 ## 本仓库怎么用
 
