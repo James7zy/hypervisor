@@ -706,6 +706,8 @@ u32 vgic_running_prio(void)
  * servicing is deactivated: a passthrough SPI at the distributor, a level
  * line through its resample. The PMU's PPI is dropped, its physical one
  * left Active until the next fresh load's vgic_pmu_reset. */
+static void spi_notify(struct vcpu *target, bool local);
+
 void vgic_cpu_off(void)
 {
     struct vcpu *v = current_vcpu();
@@ -734,10 +736,10 @@ void vgic_cpu_off(void)
      * CPU_OFF. */
     /* A clear asked of one is taken (lr_clr_drop); its pINTID is not
      * kept here, so a passed-through one is deactivated as bound now.
-     * shortcut: a clear recorded between that take and the pend on
-     * another vCPU is missed, its copy delivered once -- an ICPENDR
-     * racing the CPU_OFF of a CPU Linux already rerouted from; take it
-     * under the target's spi_lock if a guest ever does that on purpose. */
+     * One for another vCPU is taken and pended under that vCPU's
+     * spi_lock: an ICPENDR records on v before it clears that set, so it
+     * either finds the pend or left its record for the take. Not a new
+     * send, so the target's own record stays. */
     for (u32 i = 0; i < np; i++) {
         u32 to = v->vcpu_idx;
         u32 phys = pend[i] < 1020U ? vgicd_spi_phys(v->owner, pend[i]) : 0U;
@@ -750,8 +752,13 @@ void vgic_cpu_off(void)
         t = &v->owner->vcpu[to];
 
         if (t != v) {
-            if (!lr_clr_drop(v, VGIC_LR_WANT(pend[i], phys), cl, &ncl))
-                vgic_inject_spi(t, pend[i]);
+            spin_lock(&t->arch.spi_lock);
+            bool cleared = lr_clr_drop(v, VGIC_LR_WANT(pend[i], phys), cl, &ncl);
+            if (!cleared)
+                pend_set(t, pend[i], true);
+            spin_unlock(&t->arch.spi_lock);
+            if (!cleared)
+                spi_notify(t, false);
             continue;
         }
         spin_lock(&v->arch.spi_lock);
@@ -990,7 +997,6 @@ bool vgic_spi_clear(struct vcpu *v, u32 intid)
 void vgic_inject_spi(struct vcpu *target, u32 intid)
 {
     bool local = target == current_vcpu();
-    u32 pcpu = target->owner->config->vcpu_pcpu[target->vcpu_idx];
 
     if ((intid >= 32U && intid < VGIC_SPI_WORDS * 64U) ||
         (intid >= VGIC_LPI_BASE && intid < VGIC_LPI_BASE + VGIC_LPI_NR &&
@@ -1001,6 +1007,13 @@ void vgic_inject_spi(struct vcpu *target, u32 intid)
         pend_set(target, intid, true);
         spin_unlock(&target->arch.spi_lock);
     }
+    spi_notify(target, local);
+}
+
+/* target's pending set grew: its list refilled here, or its pCPU kicked */
+static void spi_notify(struct vcpu *target, bool local)
+{
+    u32 pcpu = target->owner->config->vcpu_pcpu[target->vcpu_idx];
 
     if (local)
         vgic_flush(target);
