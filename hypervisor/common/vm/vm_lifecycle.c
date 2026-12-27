@@ -105,7 +105,8 @@ static int create_locked(struct vm *m, const struct vm_config *cfg)
     vuart_reset(m);         /* nothing typed while EMPTY */
     vwdt_reset(m);          /* nor counted */
     dm_lines_off(m);
-    m->lc = VM_LC_CREATED;
+    /* release: affinity_check reads the fields above once it sees this */
+    __atomic_store_n(&m->lc, VM_LC_CREATED, __ATOMIC_RELEASE);
     return VM_LC_OK;
 }
 
@@ -218,7 +219,7 @@ int vm_start(struct vm *m)
         /* Init-time authorization, not a vcpu_state_step event: nothing
          * runs this vCPU before it is queued (same as the boot path). */
         __atomic_store_n(&m->vcpu[0].state, VCPU_RUNNABLE, __ATOMIC_RELEASE);
-        m->lc = VM_LC_STARTED;
+        __atomic_store_n(&m->lc, VM_LC_STARTED, __ATOMIC_RELAXED);
     }
     vm_lc_unlock(m);
     spin_unlock(&affinity_lock);
@@ -263,7 +264,7 @@ int vm_reset(struct vm *m)
         dm_irq_shut(m, false);
         ptdev_reset_vm(m);              /* bindings kept, re-armed */
         (void)vm_resume(m);             /* pause bit only: nothing is queued */
-        m->lc = VM_LC_CREATED;
+        __atomic_store_n(&m->lc, VM_LC_CREATED, __ATOMIC_RELAXED);
     }
     vm_lc_unlock(m);
     return rc;
@@ -292,7 +293,7 @@ static int destroy_locked(struct vm *m)
         vwdt_reset(m);
         dm_lines_off(m);
         (void)vm_resume(m);
-        m->lc = VM_LC_EMPTY;
+        __atomic_store_n(&m->lc, VM_LC_EMPTY, __ATOMIC_RELAXED);
         dm_irq_shut(m, false);
     }
     return rc;
@@ -393,7 +394,7 @@ static int scrub_step(struct vm *m)
     if (rc == VM_LC_OK) {
         /* as vm_start; before scrub_left drops, for vm_all_off */
         __atomic_store_n(&m->vcpu[0].state, VCPU_RUNNABLE, __ATOMIC_RELEASE);
-        m->lc = VM_LC_STARTED;
+        __atomic_store_n(&m->lc, VM_LC_STARTED, __ATOMIC_RELAXED);
     }
     __atomic_store_n(&m->scrub_left, 0, __ATOMIC_RELEASE);
     return rc;
