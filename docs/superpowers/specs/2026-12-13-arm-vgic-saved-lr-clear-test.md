@@ -33,3 +33,4 @@
 
 - HW 槽（直通 SPI）和电平线 resample 在保存 LR 上的清除：仍没有用例，要在共享 pCPU 的 profile 里配直通设备。
 - compare-and-swap 失败（清除的同时那个 vCPU 正好被换进来）的路径：时序上构造不出来。
+  2026-12-26 补：compare-and-swap 已删除（它会丢清除），清除现在记进换出 vCPU 的 `lr_clr`，在它换入时执行；ISPENDR0 读回去掉已记着清除的副本，所以这一步的第二次读仍为 0。上面的变异指的是已删除的分支。见[host 真并发测试](2026-12-26-host-race-test.md)的 T2。

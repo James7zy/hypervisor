@@ -12,6 +12,7 @@
 guest 写 `GICD_ICPENDR`/`ICACTIVER`（或别的 vCPU 帧上的 `GICR_ICPENDR0`/`ICACTIVER0`）时，`vgic_lr_clear_vcpu` 要清掉已经列在目标 vCPU LR 里的副本。原来分三种情况：
 - 目标是当前 vCPU：改 live LR；
 - 目标不是任何 pCPU 的当前 vCPU：对保存的 LR 做 compare-and-swap；
+  2026-12-26 补：这条路径会丢清除（先读 `cur_vcpu`，再 CAS 一份换入方已经读过的保存 LR），已删除。现在除调用者自己的当前 vCPU 外一律记 `lr_clr`，换出的 vCPU 在下一次 `vgic_restore` 执行；一个 vCPU 的列表只由它自己的 pCPU 写。见[host 真并发测试](2026-12-26-host-race-test.md)的 T2。
 - 目标是另一个 pCPU 的当前 vCPU：直接忽略。
 
 忽略的结果是 guest 看得到的偏差：中断已经被清掉，仍然会送达；Active 也清不掉。用例可以稳定复现：vCPU1 独占 pCPU1，屏蔽中断自旋时不会退出。

@@ -46,4 +46,5 @@
 ## 不做
 
 - 发给 OFF vCPU 的 SGI 照旧在 CPU_ON 时丢弃（`sgi_pending` 在 load 时清），与原有设计一致。
+  2026-12-26 补：load 时的清除原来不拿 `sgi_lock`，并发的发送者可以把 CPU_OFF 之前的 SGI 写回，投给新上下文；现在经 `vgic_sgi_clear_pending` 在锁里清。见[host 真并发测试](2026-12-26-host-race-test.md)的 T1。
 - 软件线（例如 `vuart_reset` 之前 vUART 的一次脉冲）在 `vcpu_arch_destroy` 清集合之后、新 guest 第一次 load 之前置的 pending，会留到新 guest，最多多送一次。直通线的副本由 unbind 清掉。

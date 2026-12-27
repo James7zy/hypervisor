@@ -90,6 +90,7 @@ flowchart LR
 - 2026-12-26 补：IRQLINE / INJECT_MSI、直通中断、限流的延迟投递与 reset / destroy 的竞态只在 host 测试里复现与验证（`race_hook` 单线程模拟另一个 pCPU），QEMU 与 RK3588 上没有复现。~~vUART 的脉冲不经 `irq_shut`。~~（2026-12-26 补：vUART 与看门狗的脉冲已经过 `irq_shut`；~~`vwdt_fire` 的复位分支在拆除中途仍可能置 `stopping`~~，见 [spec](../../superpowers/specs/2026-12-26-irq-state-gaps.md)（同日补：已修，见 [spec](../../superpowers/specs/2026-12-26-guest-stop-race.md)）。）Service VM 侧仍开着的低危项（S1–S6）见 [hypercall 随机测试](../../superpowers/specs/2026-12-26-hypercall-fuzz.md)。
 - 2026-12-26 补：VM 被别的进程销毁后，旧 DM 不再占着电源事件注册（[spec](../../superpowers/specs/2026-12-26-vm-event-after-destroy.md)）。仍开着：别的进程 RESET 实时 VM 时旧 DM 收不到事件；板上 fuzz 之后剩 8 页 pin 没有解释。
 - 2026-12-26 补：整个 vGIC（distributor、LR、SGI、放置）有了 host 随机测试，对照参考模型逐步检查；不含 vITS / LPI 和真实并发，x86 没有对应的测试（[vGIC 随机测试](../../superpowers/specs/2026-12-26-vgic-fuzz.md)）。
+- 2026-12-26 补：vGIC 与 VM 拆除有了每 pCPU 一个线程的 ThreadSanitizer 测试（[spec](../../superpowers/specs/2026-12-26-host-race-test.md)），修了 5 处跨 CPU 竞争。仍不覆盖：arm64 弱内存序与汇编、HW 链接的线与电平线、LPI、PMU、`gic_spi_disable` 等 RWP 没有上限、hypercall 注入与 Stage-2 的并发，x86 没有对应的测试。
 - 2026-12-26 补：`hsm.ko` 的用户态接口有了随机测试，只在 arm64 的 QEMU 上跑（门禁内核与 KASAN / lockdep debug 内核）；x86 没有 fuzz，WAIT / COMPLETE 只由定向用例覆盖。仍开着的低危项（L2 的剩余部分、L4–L6）见 [HSM 随机测试](../../superpowers/specs/2026-12-26-hsm-ioctl-fuzz.md)。
 
 ## 6. 相关文档

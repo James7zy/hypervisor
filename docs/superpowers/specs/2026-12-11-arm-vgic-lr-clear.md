@@ -27,7 +27,8 @@
   - `GICR_ICPENDR0`：清 SGI 队列之后，对该 vCPU 清 Pending；
   - `GICR_ICACTIVER0`：对该 vCPU 清 Active；
   - `ISACTIVER`/`ISACTIVER0` 的写仍忽略（`shortcut:`）。
-- 已知的竞争：一个 vCPU 在 `cur_vcpu` 检查和 compare-and-swap 之间被切入，会带着旧 LR 运行，这次清除就丢了；但物理 SPI 的 deactivate 和电平线的 resample 已经做了，结果是一次多余的物理 deactivate 和一次多余的重采样。窗口只有几条指令，而且只在 pCPU 分时给别的 vCPU 时存在。
+- 已知的竞争：一个 vCPU 在 `cur_vcpu` 检查和 compare-and-swap 之间被切入，会带着旧 LR 运行，这次清除就丢了；但物理 SPI 的 deactivate 和电平线的 resample 已经做了，~~结果是一次多余的物理 deactivate 和一次多余的重采样~~。窗口只有几条指令，而且只在 pCPU 分时给别的 vCPU 时存在。
+  2026-12-26 补：后果还有 guest 看得到的一面：清掉的中断照样送达（TSan 测试每次都报这对访问）。compare-and-swap 路径已删除，改为记 `lr_clr` 由目标自己的 pCPU 执行，见[host 真并发测试](2026-12-26-host-race-test.md)的 T2。
 
 设计模式：沿用 `vgic_lr_*` 纯函数加 `vgic_post` 锁外动作的既有结构，不新增结构。
 
