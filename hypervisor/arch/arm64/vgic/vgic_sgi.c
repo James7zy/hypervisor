@@ -88,7 +88,8 @@ void vgic_sgi_trap(u64 sgi1r, bool g1)
 
         vgic_lr_clr_withdraw(t, 0U, 1U << vintid);   /* before the pend, as an SPI's */
         spin_lock(&sgi_lock);
-        t->arch.sgi_pending |= 1U << vintid;
+        __atomic_store_n(&t->arch.sgi_pending, t->arch.sgi_pending | 1U << vintid,
+                         __ATOMIC_RELAXED);
         spin_unlock(&sgi_lock);
 
         if (t == sender) {
@@ -105,7 +106,7 @@ u32 vgic_sgi_take(struct vcpu *v, u32 enabled)
 {
     spin_lock(&sgi_lock);
     u32 pend = v->arch.sgi_pending & enabled;
-    v->arch.sgi_pending &= ~pend;
+    __atomic_store_n(&v->arch.sgi_pending, v->arch.sgi_pending & ~pend, __ATOMIC_RELAXED);
     spin_unlock(&sgi_lock);
     return pend;
 }
@@ -113,20 +114,21 @@ u32 vgic_sgi_take(struct vcpu *v, u32 enabled)
 void vgic_sgi_putback(struct vcpu *v, u32 bits)
 {
     spin_lock(&sgi_lock);
-    v->arch.sgi_pending |= bits;
+    __atomic_store_n(&v->arch.sgi_pending, v->arch.sgi_pending | bits, __ATOMIC_RELAXED);
     spin_unlock(&sgi_lock);
 }
 
 void vgic_sgi_return(struct vcpu *v, u32 bits)
 {
     spin_lock(&sgi_lock);
-    v->arch.sgi_pending |= bits & ~vgic_lr_clr_withdraw(v, 0U, bits);
+    bits &= ~vgic_lr_clr_withdraw(v, 0U, bits);
+    __atomic_store_n(&v->arch.sgi_pending, v->arch.sgi_pending | bits, __ATOMIC_RELAXED);
     spin_unlock(&sgi_lock);
 }
 
 void vgic_sgi_clear_pending(struct vcpu *v, u32 mask)
 {
     spin_lock(&sgi_lock);
-    v->arch.sgi_pending &= ~mask;
+    __atomic_store_n(&v->arch.sgi_pending, v->arch.sgi_pending & ~mask, __ATOMIC_RELAXED);
     spin_unlock(&sgi_lock);
 }

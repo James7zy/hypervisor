@@ -112,7 +112,7 @@ void el2_irq_handler(void)
     } else if (intid == BOARD_VTIMER_IRQ) {
         /* vtimer PPI is per-CPU: inject into THIS core's current vCPU.
          * Taking it consumes a pending set by hand. */
-        current_vcpu()->arch.timer_ppi_pend = false;
+        __atomic_store_n(&current_vcpu()->arch.timer_ppi_pend, false, __ATOMIC_RELAXED);
         if (__atomic_load_n(&current_vcpu()->arch.timer_ppi_masked, __ATOMIC_RELAXED)) {
             /* its guest has PPI 27 disabled (from reset, or ICENABLER0,
              * maybe from another frame), yet the physical PPI was on: another VM's enable on

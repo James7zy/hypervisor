@@ -192,7 +192,9 @@ static void lpi_unpend(struct vm *m, u32 intid)
 
     for (u32 i = 0; i < (u32)VCPUS_PER_VM; i++) {
         spin_lock(&m->vcpu[i].arch.spi_lock);
-        m->arch.its.lpi_pend[i][n / 64U] &= ~(1ULL << (n % 64U));
+        __atomic_store_n(&m->arch.its.lpi_pend[i][n / 64U],
+                         m->arch.its.lpi_pend[i][n / 64U] & ~(1ULL << (n % 64U)),
+                         __ATOMIC_RELAXED);
         spin_unlock(&m->vcpu[i].arch.spi_lock);
     }
 }
@@ -208,11 +210,13 @@ static void lpi_move(struct vm *m, u32 intid, u32 from, u32 to)
 
     spin_lock(&m->vcpu[from].arch.spi_lock);
     was = (m->arch.its.lpi_pend[from][n / 64U] & bit) != 0ULL;
-    m->arch.its.lpi_pend[from][n / 64U] &= ~bit;
+    __atomic_store_n(&m->arch.its.lpi_pend[from][n / 64U],
+                     m->arch.its.lpi_pend[from][n / 64U] & ~bit, __ATOMIC_RELAXED);
     spin_unlock(&m->vcpu[from].arch.spi_lock);
     if (was) {
         spin_lock(&m->vcpu[to].arch.spi_lock);
-        m->arch.its.lpi_pend[to][n / 64U] |= bit;
+        __atomic_store_n(&m->arch.its.lpi_pend[to][n / 64U],
+                         m->arch.its.lpi_pend[to][n / 64U] | bit, __ATOMIC_RELAXED);
         spin_unlock(&m->vcpu[to].arch.spi_lock);
     }
 }
@@ -296,7 +300,8 @@ static bool its_cmd(struct vm *m, const u64 c[4], bool *refill, bool *moved, u32
             return false;
         n = (u32)e - VGIC_LPI_BASE;
         spin_lock(&m->vcpu[to].arch.spi_lock);
-        its->lpi_pend[to][n / 64U] |= 1ULL << (n % 64U);
+        __atomic_store_n(&its->lpi_pend[to][n / 64U],
+                         its->lpi_pend[to][n / 64U] | 1ULL << (n % 64U), __ATOMIC_RELAXED);
         spin_unlock(&m->vcpu[to].arch.spi_lock);
         *woken |= 1U << to;
         return true;

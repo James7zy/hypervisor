@@ -408,7 +408,7 @@ static void vgicd_write(struct vgicv3_dist *d, u64 off, u32 val, u8 size,
          * listed is not (vgic_flush retracts it). Re-list everyone. */
         if (((d->ctlr & 0x3U) == 0U) != ((val & 0x3U) == 0U))
             post->reprio = (1U << VCPUS_PER_VM) - 1U;
-        d->ctlr = (val & ~VGICD_CTLR_DS) | VGICD_CTLR_ARE_NS;
+        __atomic_store_n(&d->ctlr, (val & ~VGICD_CTLR_DS) | VGICD_CTLR_ARE_NS, __ATOMIC_RELAXED);
         return;
     case VGICD_TYPER: /* fallthrough */
     case VGICD_IIDR:  /* fallthrough */
@@ -422,13 +422,13 @@ static void vgicd_write(struct vgicv3_dist *d, u64 off, u32 val, u8 size,
         if ((val & ~d->igroupr[idx]) != 0U)
             post->spi_enabled = true;   /* made Group 1: as ISENABLER */
         post->reprio |= spi_targets(m, idx, d->igroupr[idx] & ~val);
-        d->igroupr[idx] = val;
+        __atomic_store_n(&d->igroupr[idx], val, __ATOMIC_RELAXED);
         return;
     }
     if (off >= VGICD_ISENABLER_BASE && off <= VGICD_ISENABLER_END) {
         u32 idx = reg_index(off, VGICD_ISENABLER_BASE);
 
-        d->enabled[idx] |= val;
+        __atomic_store_n(&d->enabled[idx], d->enabled[idx] | val, __ATOMIC_RELAXED);
         /* anything waiting on a vCPU may now be enabled. */
         post->spi_enabled = true;
         return;
@@ -437,7 +437,7 @@ static void vgicd_write(struct vgicv3_dist *d, u64 off, u32 val, u8 size,
         u32 idx = reg_index(off, VGICD_ICENABLER_BASE);
 
         post->reprio |= spi_targets(m, idx, d->enabled[idx] & val);
-        d->enabled[idx] &= ~val;
+        __atomic_store_n(&d->enabled[idx], d->enabled[idx] & ~val, __ATOMIC_RELAXED);
         return;
     }
     if (off >= VGICD_ISPENDR_BASE && off <= VGICD_ISPENDR_END) {
@@ -702,7 +702,7 @@ static void vgicr_write_rd(struct vm *m, struct vgicv3_redist *r, u64 off, u64 v
         /* EnableLPIs 0 -> 1 reads the configuration table. */
         if (vits_present(m) && (val & 1U) != 0U && (r->ctlr & 1U) == 0U)
             post->lpis_enabled = true;
-        r->ctlr = (u32)(vits_present(m) ? val & 1U : val);
+        __atomic_store_n(&r->ctlr, (u32)(vits_present(m) ? val & 1U : val), __ATOMIC_RELAXED);
         break;
     case VGICR_WAKER:
         /* Handshake: guest clears ProcessorSleep, then polls ChildrenAsleep
@@ -749,14 +749,14 @@ static void vgicr_write_sgi(u32 pcpu, struct vgicv3_redist *r, u64 off, u32 val,
          * other; no kick to an OFF vCPU's parked pCPU (as ISPENDR0) */
         const u32 newly = val & ~r->igroupr0;
 
-        r->igroupr0 = val;
+        __atomic_store_n(&r->igroupr0, val, __ATOMIC_RELAXED);
         if ((__atomic_load_n(&m->vcpu[cpu].arch.sgi_pending, __ATOMIC_RELAXED) & newly) != 0U &&
             __atomic_load_n(&m->vcpu[cpu].state, __ATOMIC_ACQUIRE) != VCPU_OFF)
             post->drain = &m->vcpu[cpu];
         break;
     }
     case VGICR_ISENABLER0:
-        r->isenabler0 |= val;
+        __atomic_store_n(&r->isenabler0, r->isenabler0 | val, __ATOMIC_RELAXED);
         /* When the guest enables its vtimer PPI (27), (re-)enable the physical
          * PPI on this cpu's redistributor: it was masked since reset (PPI 27
          * resets disabled), by ICENABLER0, or by el2_irq_handler when it
@@ -790,7 +790,7 @@ static void vgicr_write_sgi(u32 pcpu, struct vgicv3_redist *r, u64 off, u32 val,
                 __atomic_store_n(&m->vcpu[cpu].arch.timer_ppi_masked, true,
                                  __ATOMIC_RELAXED);
         }
-        r->isenabler0 &= ~val;
+        __atomic_store_n(&r->isenabler0, r->isenabler0 & ~val, __ATOMIC_RELAXED);
         break;
     case VGICR_ISPENDR0:
         /* an SGI pends as if sent, a PPI the same way. The vtimer's

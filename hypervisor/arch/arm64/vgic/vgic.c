@@ -63,10 +63,10 @@ void vgic_init(struct vcpu *vcpu)
     vcpu->arch.ich_hcr_el2  = ICH_HCR_EL2_EN | ICH_HCR_EL2_TC |
                               ICH_HCR_EL2_EOICOUNT;
     vcpu->arch.ich_vmcr_el2 = 0;
-    vcpu->arch.ich_lr[0] = 0;
-    vcpu->arch.ich_lr[1] = 0;
-    vcpu->arch.ich_lr[2] = 0;
-    vcpu->arch.ich_lr[3] = 0;
+    __atomic_store_n(&vcpu->arch.ich_lr[0], 0, __ATOMIC_RELAXED);
+    __atomic_store_n(&vcpu->arch.ich_lr[1], 0, __ATOMIC_RELAXED);
+    __atomic_store_n(&vcpu->arch.ich_lr[2], 0, __ATOMIC_RELAXED);
+    __atomic_store_n(&vcpu->arch.ich_lr[3], 0, __ATOMIC_RELAXED);
     /* The SPI/LPI pending sets are kept: what was routed here while the
      * vCPU was OFF waits for it, as at a GIC for a PE powered down. A new
      * guest's start clears them (vcpu_arch_destroy, vgic_vm_reset). */
@@ -75,7 +75,8 @@ void vgic_init(struct vcpu *vcpu)
      * sent from here on is the new context's, as to a PE powering on. */
     vgic_sgi_clear_pending(vcpu, ~0U);
     vcpu->arch.timer_ppi_active = false;   /* restore clears a dead owner's */
-    vcpu->arch.timer_ppi_pend = false;     /* likewise its hand-pended one */
+    /* likewise its hand-pended one */
+    __atomic_store_n(&vcpu->arch.timer_ppi_pend, false, __ATOMIC_RELAXED);
     /* PPI 27 is forwarded only while enabled in this vCPU's frame:
      * GICR_ISENABLER0 resets to 0 and a CPU_ON keeps the frame. Under the
      * lock the frame's ISENABLER0 / ICENABLER0 hold, so a sibling's enable
@@ -101,7 +102,7 @@ void vgic_inject_sw(struct vcpu *vcpu, u32 vintid, u8 prio)
              ((u64)vintid & ICH_LR_VINTID_MASK);
 
     vcpu->stats.virq_sw++;
-    vcpu->arch.ich_lr[0] = lr;
+    __atomic_store_n(&vcpu->arch.ich_lr[0], lr, __ATOMIC_RELAXED);
     /* Write the live register; the eret back to EL1 synchronises (no isb). */
     SYSREG_WRITE(ICH_LR0_EL2, lr);
 }
@@ -114,7 +115,7 @@ void vgic_inject_hw(struct vcpu *vcpu, u32 vintid, u32 pintid, u8 prio)
              ((u64)vintid & ICH_LR_VINTID_MASK);
 
     vcpu->stats.virq_hw++;
-    vcpu->arch.ich_lr[0] = lr;
+    __atomic_store_n(&vcpu->arch.ich_lr[0], lr, __ATOMIC_RELAXED);
     /* Write the live register; the eret back to EL1 synchronises (no isb). */
     SYSREG_WRITE(ICH_LR0_EL2, lr);
 }
@@ -207,6 +208,17 @@ static u64 *pend_word(struct vcpu *v, u32 intid)
     return &v->arch.spi_pend[intid / 64U];
 }
 
+/* intid's bit in v's pending set, under spi_lock. A relaxed store: the
+ * sets are also peeked without the lock (vgic_spi_any, a GICR write's
+ * drain check), and on arm64 it is the same plain str. */
+static void pend_set(struct vcpu *v, u32 intid, bool on)
+{
+    u64 *w = pend_word(v, intid);
+    u64 bit = 1ULL << (intid % 64U);
+
+    __atomic_store_n(w, on ? (*w | bit) : (*w & ~bit), __ATOMIC_RELAXED);
+}
+
 /* the physical INTID a pending PPI is linked to: the PMU's own for a VM
  * that has it passed through (vgic_pmu_pend), none otherwise. */
 static u32 pend_ppi_phys(struct vcpu *v, u32 intid)
@@ -282,7 +294,7 @@ static void pt_check(struct vcpu *v)
             (id < 1020U && vgicd_spi_phys(v->owner, id) == p))
             continue;
         lr = vgic_lr_unlink(lr);
-        v->arch.ich_lr[j] = lr;
+        __atomic_store_n(&v->arch.ich_lr[j], lr, __ATOMIC_RELAXED);
         lr_set(j, lr);
     }
     __atomic_store_n(&v->pt_seen, g, __ATOMIC_RELEASE);
@@ -406,7 +418,7 @@ void vgic_flush(struct vcpu *v)
         u32 id = want[i] & 0xFFFFU;
 
         if (id >= 32U || (want[i] >> 16) != 0U)     /* the PMU's PPI too */
-            *pend_word(v, id) &= ~(1ULL << (id % 64U));
+            pend_set(v, id, false);
     }
     spin_unlock(&v->arch.spi_lock);
 
@@ -424,7 +436,7 @@ void vgic_flush(struct vcpu *v)
     u64 lr0 = SYSREG_READ(ICH_LR0_EL2);
     u64 lr0n = lr_reprio(v, lr0);
     if (lr0n != lr0) {
-        v->arch.ich_lr[0] = lr0n;
+        __atomic_store_n(&v->arch.ich_lr[0], lr0n, __ATOMIC_RELAXED);
         SYSREG_WRITE(ICH_LR0_EL2, lr0n);
     }
     /* a pending copy the guest made undeliverable (disabled, Group 0,
@@ -448,7 +460,7 @@ void vgic_flush(struct vcpu *v)
         } else {
             spin_lock(&v->arch.spi_lock);
             if (!lr_clr_drop(v, id, cl, &ncl))   /* cleared, as the kick would have */
-                *pend_word(v, id) |= 1ULL << (id % 64U);
+                pend_set(v, id, true);
             spin_unlock(&v->arch.spi_lock);
         }
     }
@@ -492,9 +504,9 @@ void vgic_flush(struct vcpu *v)
         v->arch.ich_hcr_el2 = hcr;
         SYSREG_WRITE(ICH_HCR_EL2, hcr);
     }
-    v->arch.ich_lr[1] = lr[0];
-    v->arch.ich_lr[2] = lr[1];
-    v->arch.ich_lr[3] = lr[2];
+    __atomic_store_n(&v->arch.ich_lr[1], lr[0], __ATOMIC_RELAXED);
+    __atomic_store_n(&v->arch.ich_lr[2], lr[1], __ATOMIC_RELAXED);
+    __atomic_store_n(&v->arch.ich_lr[3], lr[2], __ATOMIC_RELAXED);
     SYSREG_WRITE(ICH_LR1_EL2, lr[0]);
     SYSREG_WRITE(ICH_LR2_EL2, lr[1]);
     SYSREG_WRITE(ICH_LR3_EL2, lr[2]);
@@ -525,13 +537,13 @@ void vgic_flush(struct vcpu *v)
             u32 id = want[i] & 0xFFFFU;         /* drop the pINTID half */
 
             if ((placed & (1U << i)) == 0U && want[i] >= 32U && !lr_clr_drop(v, want[i], cl, &ncl))
-                *pend_word(v, id) |= 1ULL << (id % 64U);
+                pend_set(v, id, true);
         }
         for (u32 i = 0; i < nev; i++) {
             u32 id = ev[i] & 0xFFFFU;
 
             if (ev[i] >= 32U && !lr_clr_drop(v, ev[i], cl, &ncl))
-                *pend_word(v, id) |= 1ULL << (id % 64U);
+                pend_set(v, id, true);
         }
         spin_unlock(&v->arch.spi_lock);
     }
@@ -617,17 +629,17 @@ void vgic_vtimer_set_pending(struct vcpu *v, bool pending)
 
     if (hw && st == ICH_LR_STATE_ACTIVE) {
         gic_ppi_set_pending(current_vcpu_id(), BOARD_VTIMER_IRQ, pending);
-        v->arch.timer_ppi_pend = pending;
+        __atomic_store_n(&v->arch.timer_ppi_pend, pending, __ATOMIC_RELAXED);
     } else if (hw && st == ICH_LR_STATE_PENDING && !pending) {
         lr &= ~ICH_LR_STATE_PENDING;
-        v->arch.ich_lr[0] = lr;
+        __atomic_store_n(&v->arch.ich_lr[0], lr, __ATOMIC_RELAXED);
         SYSREG_WRITE(ICH_LR0_EL2, lr);
         gic_deactivate(BOARD_VTIMER_IRQ);
     } else if (pending && st == 0ULL) {
         vgic_inject_sw(v, BOARD_VTIMER_IRQ, vgic_prio(v, BOARD_VTIMER_IRQ));
     } else if (!hw && st != 0ULL) {
         lr = pending ? (lr | ICH_LR_STATE_PENDING) : (lr & ~ICH_LR_STATE_PENDING);
-        v->arch.ich_lr[0] = lr;
+        __atomic_store_n(&v->arch.ich_lr[0], lr, __ATOMIC_RELAXED);
         SYSREG_WRITE(ICH_LR0_EL2, lr);
     } else {
         /* already pending, or nothing to clear */
@@ -650,7 +662,7 @@ void vgic_vtimer_set_pending(struct vcpu *v, bool pending)
 void vgic_pmu_pend(struct vcpu *v)
 {
     spin_lock(&v->arch.spi_lock);
-    v->arch.spi_pend[0] |= 1ULL << BOARD_PMU_IRQ;
+    pend_set(v, BOARD_PMU_IRQ, true);
     spin_unlock(&v->arch.spi_lock);
     vgic_flush(v);
 }
@@ -664,7 +676,7 @@ void vgic_pmu_reset(struct vcpu *v)
     u32 pcpu = current_vcpu_id();
 
     spin_lock(&v->arch.spi_lock);
-    v->arch.spi_pend[0] &= ~(1ULL << BOARD_PMU_IRQ);
+    pend_set(v, BOARD_PMU_IRQ, false);
     spin_unlock(&v->arch.spi_lock);
     gic_ppi_set_pending(pcpu, BOARD_PMU_IRQ, false);
     gic_ppi_set_active(pcpu, BOARD_PMU_IRQ, false);
@@ -705,7 +717,7 @@ void vgic_cpu_off(void)
     vgic_lr_cpu_off(lr, 3U, pend, &np, hwact, &nh);
     u32 nd = vgic_lr_completed(lr, 3U, v->owner->arch.vgicd.resample, done);
     for (u32 i = 0; i < 3U; i++) {
-        v->arch.ich_lr[i + 1U] = 0;
+        __atomic_store_n(&v->arch.ich_lr[i + 1U], 0, __ATOMIC_RELAXED);
         lr_set(i + 1U, 0);
     }
     /* No refill is owed any more: drop an underflow request. */
@@ -744,7 +756,7 @@ void vgic_cpu_off(void)
         }
         spin_lock(&v->arch.spi_lock);
         if (!lr_clr_drop(v, VGIC_LR_WANT(pend[i], phys), cl, &ncl))
-            *pend_word(v, pend[i]) |= 1ULL << (pend[i] % 64U);
+            pend_set(v, pend[i], true);
         spin_unlock(&v->arch.spi_lock);
     }
     for (u32 i = 0; i < nd; i++)
@@ -970,7 +982,7 @@ bool vgic_spi_clear(struct vcpu *v, u32 intid)
 
     spin_lock(&v->arch.spi_lock);
     was = (v->arch.spi_pend[intid / 64U] & bit) != 0ULL;
-    v->arch.spi_pend[intid / 64U] &= ~bit;
+    pend_set(v, intid, false);
     spin_unlock(&v->arch.spi_lock);
     return was;
 }
@@ -986,7 +998,7 @@ void vgic_inject_spi(struct vcpu *target, u32 intid)
         /* before the pend: the flush that sees it sees the clear gone */
         (void)lr_clr_take_id(target, intid);
         spin_lock(&target->arch.spi_lock);
-        *pend_word(target, intid) |= 1ULL << (intid % 64U);
+        pend_set(target, intid, true);
         spin_unlock(&target->arch.spi_lock);
     }
 
@@ -1121,12 +1133,12 @@ void vgic_save(struct vcpu *vcpu)
         vcpu->arch.ich_ap0r[3] = SYSREG_READ(ICH_AP0R3_EL2);
         vcpu->arch.ich_ap1r[3] = SYSREG_READ(ICH_AP1R3_EL2);
     }
-    vcpu->arch.ich_lr[0] = SYSREG_READ(ICH_LR0_EL2);
+    __atomic_store_n(&vcpu->arch.ich_lr[0], SYSREG_READ(ICH_LR0_EL2), __ATOMIC_RELAXED);
     vcpu->arch.timer_ppi_active =
         gic_ppi_get_active(current_vcpu_id(), BOARD_VTIMER_IRQ);
     /* LR1..LR3: the pending sets are separate memory, so the live registers
      * are simply the last state this vCPU's guest saw. */
-    vcpu->arch.ich_lr[1] = SYSREG_READ(ICH_LR1_EL2);
-    vcpu->arch.ich_lr[2] = SYSREG_READ(ICH_LR2_EL2);
-    vcpu->arch.ich_lr[3] = SYSREG_READ(ICH_LR3_EL2);
+    __atomic_store_n(&vcpu->arch.ich_lr[1], SYSREG_READ(ICH_LR1_EL2), __ATOMIC_RELAXED);
+    __atomic_store_n(&vcpu->arch.ich_lr[2], SYSREG_READ(ICH_LR2_EL2), __ATOMIC_RELAXED);
+    __atomic_store_n(&vcpu->arch.ich_lr[3], SYSREG_READ(ICH_LR3_EL2), __ATOMIC_RELAXED);
 }

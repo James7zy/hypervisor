@@ -166,10 +166,10 @@ void vcpu_arch_destroy(struct vcpu *v)
     /* Here, not at load: a load after CPU_ON keeps what waited for it. */
     spin_lock(&v->arch.spi_lock);
     for (u32 i = 0; i < VGIC_SPI_WORDS; i++)
-        v->arch.spi_pend[i] = 0;
+        __atomic_store_n(&v->arch.spi_pend[i], 0ULL, __ATOMIC_RELAXED);   /* peeked unlocked */
     spin_unlock(&v->arch.spi_lock);
     for (u32 i = 0; i < 4U; i++)
-        v->arch.ich_lr[i] = 0;
+        __atomic_store_n(&v->arch.ich_lr[i], 0, __ATOMIC_RELAXED);
     vtimer_wake_del(v);     /* stopped vCPU: may sit on its pCPU's queue */
     v->regs = (struct arch_regs){ 0 };
     v->arch.el1 = (struct el1_state){ 0 };
