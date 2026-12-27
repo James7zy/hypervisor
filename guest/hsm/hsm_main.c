@@ -395,6 +395,29 @@ static long hsm_setup_event_fd(const struct hv_hsm_vm_event_fd *e, struct file *
     return rc;
 }
 
+/* VM_DESTROY took vmid: its registration ends with it, whoever made it
+ * (as its ioeventfds), its holder signalled once to look. Under mem_lock,
+ * as SETUP_VM_EVENT_FD: a holder that still finds its registration knows
+ * no DESTROY has passed since it registered. */
+static void hsm_event_end(unsigned int vmid)
+{
+    struct eventfd_ctx *gone = NULL;
+
+    if (vmid >= HSM_EVENT_VMS)
+        return;
+    spin_lock(&event_lock);
+    gone = vm_events[vmid].ctx;
+    if (gone != NULL) {
+        eventfd_signal(gone);
+        vm_events[vmid].ctx = NULL;
+        vm_events[vmid].file = NULL;
+        WRITE_ONCE(vm_events_nr, vm_events_nr - 1U);
+    }
+    spin_unlock(&event_lock);
+    if (gone != NULL)
+        eventfd_ctx_put(gone);
+}
+
 /* Drop the registrations `file` holds (every one when file is NULL). */
 static void hsm_event_release(struct file *file)
 {
@@ -1267,6 +1290,7 @@ static long hsm_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
                 /* its ioeventfds and irqfds, whoever made them
                  * (a vmid the hypervisor destroyed is small). */
                 hsm_fds_release(NULL, (int)vmid);
+                hsm_event_end(vmid);
             }
             mutex_unlock(&mem_lock);
             mutex_unlock(&c->lock);
@@ -1329,10 +1353,14 @@ static long hsm_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
     }
     case HV_HSM_IOCTL_SETUP_VM_EVENT_FD: {
         struct hv_hsm_vm_event_fd e;
+        long rc;
 
         if (copy_from_user(&e, (void __user *)arg, sizeof(e)))
             return -EFAULT;
-        return hsm_setup_event_fd(&e, file);
+        mutex_lock(&mem_lock);      /* ordered with DESTROY's hsm_event_end */
+        rc = hsm_setup_event_fd(&e, file);
+        mutex_unlock(&mem_lock);
+        return rc;
     }
     case HV_HSM_IOCTL_IOEVENTFD: {
         struct hv_hsm_ioeventfd a;

@@ -104,7 +104,11 @@ struct hv_hsm_msi {
 /* ADR-0040, ACRN SETUP_VM_EVENT_FD: signal eventfd `fd` whenever
  * VM `vmid` posts a lifeline event (the guest powered off or reset); read
  * which with VM_QUERY. One registration per VM, owned by this file: it
- * goes when the file is closed, or with fd = -1 from the same file.
+ * goes when the file is closed, or with fd = -1 from the same file, or
+ * with the VM's successful VM_DESTROY by anyone, which signals it once
+ * (not VM_RESET). So fd = -1 tells its holder whether the VM is still the
+ * one it registered for: 0 (registration dropped: register again), or
+ * EINVAL / EPERM, destroyed meanwhile (the vmid may be another's now).
  * EBUSY: already registered; EPERM: another file's; ENODEV: no upcall
  * line (events are interrupt-driven only). Also new: poll() on the file
  * is readable when IO_REQ_WAIT would not block. */
