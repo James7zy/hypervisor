@@ -26,6 +26,7 @@
 
 - 精确跟踪 OP-TEE 持有哪些页（REGISTER_SHM 等），这超出了中介层现有的状态。
 - 静态 TEE 客户端（vm_configs 的 `arch.tee_client`）：守卫不覆盖它们。MEM_REGION 其实也接受静态目标；不做的理由是，今天只有测试配置（linux_tee_clients）里才有静态客户端，而且 Service VM 的 DM 从来不对它们发 MEM_REGION。
+  2026-12-26 补：这条不做留下了一个洞：Service VM 可以先把自己的页 MAP 进复位后的静态客户端，等它登记给 OP-TEE 后再收回。守卫已改用 `vm_tee_client`，覆盖所有客户端，见[OP-TEE 中介层随机测试](2026-12-26-optee-med-fuzz.md)。
 
 ## 验收
 
@@ -49,7 +50,8 @@ RED 只改了 `tests/host/hypercall_test.c`，加了一个 case `test_mem_region
 - **退一步方案不可行**：
     - DM 在 `launch_create` 里先登记 TEE，之后才 MAP RAM；
     - ivshmem 的 `bar2_sync` 会在 VM 运行中 UNMAP 和 MAP BAR2。
-- **客户端判定**：用 `target->config->tee`。它是 common 状态，只有登记成功才为真，TEE off 或 create 时清掉。静态客户端不在范围内。
+- **客户端判定**：~~用 `target->config->tee`。它是 common 状态，只有登记成功才为真，TEE off 或 create 时清掉。静态客户端不在范围内。~~
+  2026-12-26 补：改用 `vm_tee_client`（Service VM、设备模型的客户端、板级配置的静态客户端），见[OP-TEE 中介层随机测试](2026-12-26-optee-med-fuzz.md)。
 - **只在 STARTED 时拒绝**：
     - OP-TEE 只能从 guest 自己的调用里得知物理地址，所以登记之后还没运行过的 VM 不持有任何物理地址。
     - CREATED 的 VM 正是这种情况，包括 reset 之后：reset 会先 VM_DESTROYED，再重新登记。

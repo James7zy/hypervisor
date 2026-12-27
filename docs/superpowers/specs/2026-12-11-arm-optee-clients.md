@@ -96,6 +96,7 @@ HV-010/ARM-b（Jira HV-34）。
 ### 第 3 片：两个 Linux VM 同时当客户端跑 xtest
 
 - **范围决定（2026-12-11）**：第 2 片的 SVM 用例里，两个 VM 的调用是先后进行的，中介层还没有被两个 VM 同时调用过。真实 Linux 驱动并发调用也没跑过。所以补这一片，时间盒 0.5 天，只加构建配置，中介层代码不动。
+  2026-12-26 补：中介层现在有一个多线程的随机测试，每个 VM 两个 vCPU 同时调用，在 TSan 下运行，见[OP-TEE 中介层随机测试](2026-12-26-optee-med-fuzz.md)。
 - **代码**：
   - 新 profile `HV_GUEST=linux_tee_clients`：在 `linux` 的基础上把 VM1 标为 TEE 客户端。
   - `guest/qemu_virt.dts` 在 `CONFIG_TEE_CLIENTS` 下给 VM0、VM1 的 guest DTB 加 `firmware/optee` 节点（`linaro,optee-tz`，`method = "smc"`）。

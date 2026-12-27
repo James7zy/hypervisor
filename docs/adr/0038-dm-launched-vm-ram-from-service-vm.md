@@ -153,8 +153,10 @@ EBUSY（ENOMEM）。DM 的 RAM 仍是 4 KB 匿名页，物理上多半不连续�
 
 ## OP-TEE 客户端 RAM 修订（2026-12-15）
 
-规则 4 加一条：目标的 `vm_config.tee` 为真（登记了的 OP-TEE 客户端）且处于 STARTED（含暂停）时，与 `[mem_base, mem_base+mem_size)` 重叠的
+规则 4 加一条：目标~~的 `vm_config.tee` 为真~~（登记了的 OP-TEE 客户端）且处于 STARTED（含暂停）时，与 `[mem_base, mem_base+mem_size)` 重叠的
 MAP、UNMAP、PROTECT 一律回 EBUSY，表和 IOMMU 都不动。OP-TEE 会一直持有客户端共享内存的物理地址，直到 `VM_DESTROYED`；这期间页不能回到
 Service VM。CREATED 不受限（DM 先登记再 MAP RAM；复位先发 `VM_DESTROYED` 再重新登记），PCI MMIO 窗口（ivshmem BAR）不受限。
 arm64 的中介层也只把 RAM 窗口内的 IPA 交给 OP-TEE。EBUSY 本是已有的答复，ABI 不变。见 [spec](../superpowers/specs/2026-12-15-tee-client-ram-pinned.md)、
 [报告](../reports/2026-12-15-tee-client-ram-pinned.md)。
+
+> **2026-12-26 补：** 客户端判定改为 `vm_tee_client`，板级配置的静态客户端也受这条规则保护；原来只看 `vm_config.tee`，Service VM 能收回静态客户端登记给 OP-TEE 的页（[spec](../superpowers/specs/2026-12-26-optee-med-fuzz.md)）。
