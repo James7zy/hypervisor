@@ -60,7 +60,7 @@ DM 被 SIGKILL 或崩溃后，VM 还在运行，RAM 仍被 HSM 固定。新 DM �
 - 旧 DM 在 D 上复现了 M1：销毁了 DM 还活着的实时 VM2（green/demo-olddm.log）。
 - `--reclaim` 先登记生命周期事件，EBUSY 或其他任何错误都拒绝；工作期间一直占着登记，销毁前才放开。（2026-12-26 补：登记也随别人的 DESTROY 结束；`--reclaim` 自己销毁前已经放开，不受影响，见 [VM 被别的进程销毁之后](2026-12-26-vm-event-after-destroy.md)。）
 - ABI minor 的检查不做：DM 看到的是 hypervisor 与 HSM 的较小值（1.10），按 1.12 拒绝等于永远拒绝。探测处留 `ponytail:` 注释。
-- 仍开着的窗口：DM 在 VM_CREATE 之后、登记之前；此时只会销毁一个从未启动的 VM，那次启动随即失败。
+- 仍开着的窗口：DM 在 VM_CREATE 之后、登记之前；此时只会销毁一个从未启动的 VM，那次启动随即失败。（2026-12-28 补：登记提前到 VM_CREATE 之后立刻做，窗口只剩两个相邻的 ioctl。`--reclaim` 的登记也改由 `launch_stop` 在销毁前放开，放开时发现 VM 已被换掉就不销毁，见 [DM 运行期间，VM 被别的进程改了状态](2026-12-28-dm-foreign-lifecycle.md)。）
 
 ## 最终做法（feat a1b0a857，test 03302caa）
 

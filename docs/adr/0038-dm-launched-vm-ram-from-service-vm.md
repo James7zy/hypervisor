@@ -78,6 +78,7 @@ Service VM 用户态分配的页提供，经新的 HSM ioctl 固定并登记进�
   hypervisor 已拆掉 Stage-2，HSM 也已解除固定。**在哪清**与 ACRN 相同：DM 的 `vm_unsetup_memory`，hypervisor 的 `shutdown_vm`
   不清。**何时清**有意不同：ACRN 在 VM 暂停后、destroy 之前清，而且不看 destroy 的结果；我们在 destroy 成功之后清，这时
   任何 vCPU 和 DMA 都已碰不到这块 RAM。
+- 2026-12-28 补：DM 的 `launch_stop` 发现 VM 已被别的进程销毁时，不再 DESTROY，但照样清零并解除映射自己的 RAM（那次销毁已拆掉 Stage-2）。
 - **不清的情况**：destroy 失败（VM 原样留下，可能还在跑）、DM 退出但不销毁 VM（`vm_close`，VM 比 DM 活得久），以及静态 VM
   的对端窗口（`launched` 为 0）。这三种情况下 VM 还用着这块内存。还有一种：VM 被别人销毁，例如 DM 被 SIGKILL 之后由
   `hsm_test vmop destroy` 销毁（2026-12-24 起也包括 `hyper-dm --reclaim`，见[报告](../reports/2026-12-24-dm-reclaim.md)）。这时 HSM 解除固定时不清零，页不经清零回到 Service VM。考虑过、没有采用的做法：在 HSM 的

@@ -127,6 +127,8 @@ HSM 的 MEM_REGION ioctl（测试用的单页映射）以前对任何目标都�
 - 整轮的内核记录从 `/dev/kmsg` 流式读出，前后各写一个标记；记录序号有缺口或缺标记就算失败（“every kernel record of the run read”）；读者在 debug 内核上排空得慢，结束前最多等 30 s 看到结束标记；
 - 随机运行之前还查一次 L2：DM 被杀时持有的请求，在卸载、重新加载 hsm.ko 之后由新 DM 服务。
 
+2026-12-28 补：随机运行之前还有两组用真实 DM 的定向用例：`vm_event_cases`（2026-12-26）和 `foreign_cases`。后者让别的进程在 DM 装载或运行 VM2 时换掉、启动、复位或暂停它，共 34 项检查，每次多 20 s，见 [DM 运行期间，VM 被别的进程改了状态](2026-12-28-dm-foreign-lifecycle.md)。pin 页数现在先读 `/proc/sys/vm/stat_refresh` 再算，不再受按 CPU 计数的滞后影响。
+
 `linux-gate-images` 拆出 `linux-gate-build`（hypervisor 构建与 USB 盘），`test-hsm-fuzz` 复用它而不校验固定镜像；`test-linux` 的行为不变。
 
 ## debug 内核

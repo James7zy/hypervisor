@@ -130,6 +130,8 @@ RED 推荐过另一种做法：给 `VM_QUERY` 加一个 flag，问"调用的 fd 
 
 ## 剩下的窗口
 
+> 2026-12-28 补：`vm_lost` 现在叫 `launch_lost`，注册提前到 CREATE 之后，START 之前和 `launch_stop` 里也会问。窗口的现状见 [DM 运行期间，VM 被别的进程改了状态](2026-12-28-dm-foreign-lifecycle.md)。
+
 `vm_lost` 的 `ponytail:` 注释写明了上限。别处的一次 DESTROY 加 CREATE，如果正好落在下面两段时间里，DM 看不出来：
 - 在"注销"与"重新注册"之间：新 DM 还没注册，它的注册会被拒（新 DM 结束），旧 DM 反而接管了它的 VM；
 - 在这次回答与随后的暂停或复位之间。
@@ -172,6 +174,8 @@ GREEN（`rk3588-gates/vmevent/green/`，D 上）：
 其中的 hsm.ko 是 arm64 `8dc6c506`、x86 `3d1cd60c`；hyper-dm 是 arm64 `0a239732`、x86 `139b625a`；hsm_test 是 arm64 `3e17b7fe`、x86 `a0b9fcf5`。
 评审后两个 `*.sha256` 不变。hsm.ko、arm64 的 hyper-dm 和两份 hsm_test 都已从 initramfs 里取出核对；x86 的 hyper-dm 在内层 cpio 里，没有核对。
 
+2026-12-28 补：两份 initramfs 又换过，arm64 `b362bfb2`、x86 `12e45d38`，只换 `hyper-dm`，见 [DM 运行期间，VM 被别的进程改了状态](2026-12-28-dm-foreign-lifecycle.md)。
+
 ## 控制台证据
 
 hsmfuzz 门禁的 `test-x86-linux` SVM 有一次失败：VM2 一次命令回复里少了 `GATE_167_END:0` 那一行（16 字节），提示符照常回来；重跑两次都通过（`rk3588-gates/conburst/diag.md`）。
@@ -197,9 +201,11 @@ parser 的 self-test 覆盖了两条路径：已经开始的回复附上计数�
 ## 已知缺口
 
 1. **别的进程 RESET 实时 VM**：A 收不到任何事件。之后 A 收到 SIGTERM 时走 `left` 分支，CREATED 的 VM 连同 pin 住的页一直留着，要靠 `--reclaim` 收拾。范围锁之外。
+   （2026-12-28 补：收尾已修，SIGTERM 时 CREATED 的 VM 会被销毁、页被释放；RESET 当时仍没有通知。同时修了更重的一处：装载内核期间 VM 被换掉，旧 DM 会启动或销毁新 VM。见 [DM 运行期间，VM 被别的进程改了状态](2026-12-28-dm-foreign-lifecycle.md)。）
 2. **只靠读代码的路径**：
    - `vm_lost` 的 EPERM 与重新注册 EBUSY 两种回答（host 测试覆盖，QEMU 上没有走到）；
    - 注册在别的方式下丢失；
    - "剩下的窗口"那两段时间。
 3. **板上那 8 页**：hsmfuzz 上板第 2 次运行（`rk3588-gates/hsmfuzz/board/sum`）。fuzz 之前有一个活着的实时 DM 占着 32768 页，fuzz 之后剩 8 页，`clean: vm2 lc 0`。按代码，它们不该在 hsm 名下（RED §4），QEMU 上同样的组合是 0 页，属于谁没有查清。同一次运行里，之后拉起的 VM2 关机后 DM 不退出、VM2 停在 paused，这正是本片修掉的缺陷。下次上板按 RED §4 的方法查：先 `rmmod hsm` 看 pin 数是否归零，同时检查旧实时 DM 是否还活着。
+   （2026-12-28 补：很可能是读数滞后，不是泄漏。pin 计数按 CPU 记，约 1 s 才汇总，板上脚本立刻就读；QEMU 上同样的读法有 -14 到 17 的偏差，先读 `/proc/sys/vm/stat_refresh` 后都是 0。板上没有验证。见[调试记录](../../debug/2026-12-28-dm-acts-on-anothers-vm.md)。）
 4. **没有 upcall 线的 Service VM 拉不起 DM 的 VM**：注册回 ENODEV 时，DM 现在会放弃启动，以前是照常启动、收不到电源事件。这是有意的：没有电源事件，DM 就不知道客体什么时候关机（读代码；门禁配置都有 upcall 线）。

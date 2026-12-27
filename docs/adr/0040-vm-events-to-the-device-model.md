@@ -61,9 +61,11 @@ sequenceDiagram
      DM 随之忘掉线状态。见 [PCI 侧随机测试](../superpowers/specs/2026-12-26-dm-pci-input-fuzz.md)。
    - **登记时机**：`SETUP_VM_EVENT_FD` 在 create 之后、第一次 `VM_START` 之前（lifeline 跨 destroy / create 保留，登记早于
      任何 guest 事件，基线才对）；每次 `VM_START` 之前读空 eventfd 并重取基线序号。
+     2026-12-28 补：登记现在紧跟 VM_CREATE，早于亲和性、内存和设备。读空 eventfd 会把“VM 已被销毁”的通知一起读掉，所以读空之后要再问一次归属，才能 ATTACH 和 START。见 [DM 运行期间，VM 被别的进程改了状态](../superpowers/specs/2026-12-28-dm-foreign-lifecycle.md)。
    - **计数**：每次撤消费者，HSM 报告的已处理数**累加**进 `hsm_handled`（重新附着时 HSM 的计数从 0 开始），与 DM 的
      `handled` 可比。
    - **SIGTERM/SIGINT**：与现在相同（暂停静默 → 销毁）。
+     2026-12-28 补：所有销毁都经过 `launch_stop`：先问归属，按 VM 的实际状态暂停，注销时再确认一次，才销毁；VM 已是别人的就不动它。实时 VM 仍归自己而且还在运行才留下。
    - 重启次数不设上限；ponytail：guest 在启动早期反复重启会让 DM 一直重载——出现时加计数与退避。
 5. **静态 VM 不在本 ADR**：VM1 的关机 / 重启仍由 hypervisor 停下、无人重载（H-247）；lifeline 对它照常记录，只是没人登记。
 

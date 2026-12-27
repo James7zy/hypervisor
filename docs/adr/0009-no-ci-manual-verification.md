@@ -48,6 +48,8 @@
 > **2026-12-27（再续）:** TSan 下的多线程测试增至 6 个：加入 `stage2_race_test`，在 TLB 模型上运行真实的 `stage2.c`、`s2_table.c`、`smmuv3.c`，先跑 15 个定向用例，再跑 4 轮 × 1500 步随机。SKIP 规则相同。一次约 1.5 s（16 个 CPU），只有 2 个 CPU 时 5.9–7.8 s。参数 `S2RACE_CASE`、`S2RACE_OPS`、`S2RACE_ROUNDS`、`S2RACE_SEED`（[spec](../superpowers/specs/2026-12-27-stage2-race-test.md)）。
 >
 > **2026-12-27（三续）:** 测试清单不变。`vgic_race_test` 的随机轮在平均每 100 次加锁前睡 20 µs，参数 `VGICRACE_DELAY`（默认 100，0 关闭）；用 `VGICRACE_TRACE` 时要设 `TSAN_OPTIONS=report_bugs=0`（[spec](../superpowers/specs/2026-12-27-vgic-late-clear.md)）。
+>
+> **2026-12-28:** `make test` 和 `make test-linux` 的清单不变。`make test-hsm-fuzz` 在随机运行之前多一组定向用例（别的进程改动 DM 的 VM2），每次多 20 s（[spec](../superpowers/specs/2026-12-28-dm-foreign-lifecycle.md)）。
 
 A bare-metal EL2 hypervisor is awkward to unit-test: most of its behaviour is
 only observable on real (or emulated) ARM hardware after a context switch into a

@@ -88,7 +88,7 @@ flowchart LR
   `NOT_SUPPORTED`。
 - M16 的验收（直通设备稳定运行）只能在真机上做。
 - 2026-12-26 补：IRQLINE / INJECT_MSI、直通中断、限流的延迟投递与 reset / destroy 的竞态只在 host 测试里复现与验证（`race_hook` 单线程模拟另一个 pCPU），QEMU 与 RK3588 上没有复现。~~vUART 的脉冲不经 `irq_shut`。~~（2026-12-26 补：vUART 与看门狗的脉冲已经过 `irq_shut`；~~`vwdt_fire` 的复位分支在拆除中途仍可能置 `stopping`~~，见 [spec](../../superpowers/specs/2026-12-26-irq-state-gaps.md)（同日补：已修，见 [spec](../../superpowers/specs/2026-12-26-guest-stop-race.md)）。）Service VM 侧仍开着的低危项（S1–S6）见 [hypercall 随机测试](../../superpowers/specs/2026-12-26-hypercall-fuzz.md)。
-- 2026-12-26 补：VM 被别的进程销毁后，旧 DM 不再占着电源事件注册（[spec](../../superpowers/specs/2026-12-26-vm-event-after-destroy.md)）。仍开着：别的进程 RESET 实时 VM 时旧 DM 收不到事件；板上 fuzz 之后剩 8 页 pin 没有解释。
+- 2026-12-26 补：VM 被别的进程销毁后，旧 DM 不再占着电源事件注册（[spec](../../superpowers/specs/2026-12-26-vm-event-after-destroy.md)）。仍开着：别的进程 RESET 实时 VM 时旧 DM 收不到事件；~~板上 fuzz 之后剩 8 页 pin 没有解释~~。（2026-12-28 补：RESET 仍不通知，但 DM 停止时会收干净；那 8 页很可能是计数滞后，板上未验证；同时修了旧 DM 启动或销毁别人 VM 的缺陷，见 [spec](../../superpowers/specs/2026-12-28-dm-foreign-lifecycle.md)。）
 - 2026-12-26 补：整个 vGIC（distributor、LR、SGI、放置）有了 host 随机测试，对照参考模型逐步检查；不含 vITS / LPI 和真实并发，x86 没有对应的测试（[vGIC 随机测试](../../superpowers/specs/2026-12-26-vgic-fuzz.md)）。
 - 2026-12-26 补：vGIC 与 VM 拆除有了每 pCPU 一个线程的 ThreadSanitizer 测试（[spec](../../superpowers/specs/2026-12-26-host-race-test.md)），修了 5 处跨 CPU 竞争。仍不覆盖：arm64 弱内存序与汇编、HW 链接的线与电平线、LPI、PMU、`gic_spi_disable` 等 RWP 没有上限、hypercall 注入与 Stage-2 的并发，x86 没有对应的测试。
 - 2026-12-26 补：Service VM 的并发 hypercall、VM 复位与销毁和 vGIC 并发也有了 TSan 测试，修了 4 处锁下写、锁外读（[spec](../../superpowers/specs/2026-12-26-host-race-hypercalls.md)）。仍开着：`hv_shell`、调度转储与 `restart_pending` 的锁外普通读，`stage2_region_op` 在锁外查根，真正的 `stage2.c`、vITS / LPI、静态 VM 重启不在测试里，锁序检查不在仓库里。
