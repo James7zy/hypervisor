@@ -49,6 +49,9 @@ int printk(const char *fmt, ...) { (void)fmt; return 0; }
 void hv_restore(void) { restores++; longjmp(unwind, 1); }
 void vgic_cpu_off(void) { cpu_offs++; }
 void vcpu_arch_block(struct vcpu *v) { blocks++; if (v != current_vcpu()) bad++; }
+bool vgic_has_pending(struct vcpu *v) { (void)v; return false; }
+bool vgic_spi_any(struct vcpu *v) { (void)v; return false; }
+void sched_yield_cur(void) { bad++; }    /* nothing pends: it stays blocked */
 void cpu_arch_kick(u32 pcpu) { kicks++; last_kick = pcpu; if (pcpu >= (u32)NR_CPUS) bad++; }
 void vm_guest_stop(struct vm *m, u32 event) { stops++; stop_vm = m; stop_event = event; }
 

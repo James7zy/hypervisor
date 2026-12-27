@@ -10,7 +10,7 @@
 #include <arch/barrier.h>
 #include "vpsci.h"
 #include <gic_v3.h>
-#include <vgic.h>          /* vgic_cpu_off */
+#include <vgic.h>          /* vgic_cpu_off, vgic_has_pending, vgic_spi_any */
 #include <cpu.h>
 #include <sched.h>
 
@@ -169,8 +169,17 @@ static void psci_cpu_suspend(struct arch_regs *regs)
     struct vcpu *v = current_vcpu();
 
     regs->x[0] = PSCI_RET_SUCCESS;
-    if (vcpu_state_step(&v->state, VCPU_EV_BLOCK) == 0)
+    if (vcpu_state_step(&v->state, VCPU_EV_BLOCK) == 0) {
         vcpu_arch_block(v);
+        /* What was listed or pending before the BLOCK wakes nobody: look
+         * again, as handle_wfx does. The list registers too: a WFI looks at
+         * them before it blocks. Pending but disabled counts, as there. */
+        if (vgic_has_pending(v) || vgic_spi_any(v) ||
+            __atomic_load_n(&v->arch.sgi_pending, __ATOMIC_RELAXED) != 0U) {
+            (void)vcpu_state_step(&v->state, VCPU_EV_WAKE);
+            sched_yield_cur();
+        }
+    }
     hv_restore();   /* no return: the loop re-picks (us after wake, or next) */
 }
 
