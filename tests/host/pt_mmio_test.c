@@ -34,6 +34,9 @@ int vm_arch_mem_region(struct vm *m, u32 op, u64 ipa, u64 pa, u64 len, u32 prot)
     return s2_rc;
 }
 
+/* Every page is still mapped GPA = HPA. */
+int vm_arch_gpa2hpa(struct vm *m, u64 gpa, u64 *pa) { (void)m; *pa = gpa; return 0; }
+
 #define PL061 0x09030000ULL
 
 /* ids up to 0xFFFF are PCI functions (pt_pci.c's). */

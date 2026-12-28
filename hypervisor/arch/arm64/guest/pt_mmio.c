@@ -84,6 +84,9 @@ int vm_arch_dev_intx(struct vm *m, u64 dev)
     return dev <= 0xFFFFU ? pt_pci_dev_intx(m, (u32)dev) : VM_DEV_EINVAL;
 }
 
+/* Only pages still GPA = HPA are the device's: the Service VM may have
+ * taken out or replaced others (HC_VM_MEM_REGION). */
+/* shortcut: splitting a 2 MB block takes a free table page, else EBUSY; if listed, go by block */
 int vm_arch_dev_deassign(struct vm *m, u64 dev)
 {
     int err = VM_DEV_ENODEV;
@@ -93,8 +96,14 @@ int vm_arch_dev_deassign(struct vm *m, u64 dev)
     spin_lock(&pt_lock);
     for (u32 i = 0; i < N_DEVS; i++)
         if (owner[i] == m && devs[i].base == dev) {
-            err = vm_arch_mem_region(m, (u32)HC_MEM_OP_UNMAP, devs[i].base, 0, devs[i].size,
-                                     0) != 0 ? VM_DEV_EBUSY : 0;
+            err = 0;
+            for (u64 p = dev; p < dev + devs[i].size && err == 0; p += HC_MEM_PAGE) {
+                u64 pa;
+
+                if (vm_arch_gpa2hpa(m, p, &pa) == 0 && pa == p &&
+                    vm_arch_mem_region(m, (u32)HC_MEM_OP_UNMAP, p, 0, HC_MEM_PAGE, 0) != 0)
+                    err = VM_DEV_EBUSY;
+            }
             if (err == 0)
                 owner[i] = NULL;
         }
