@@ -5,8 +5,31 @@
  * one SET memset at EL1, as a libc memcpy would at EL0. Both are UNDEFINED
  * unless EL2 sets HCRX_EL2.MSCEn; the guest then takes an exception to an
  * uninstalled vector and never prints its lines.
+ *
+ * Last, PACGA: the CPU has PAuth, the guest is told it has not. No EL1
+ * register turns this instruction off, so EL0 reaches EL2 with it too
+ * (HCR_EL2.API clear, EC 0x09). It is UNDEFINED for the guest: the
+ * exception is taken at its own EL1, ESR_EL1 EC 0 with IL set, ELR_EL1 at
+ * the instruction, its destination untouched, and the guest runs on.
  */
 #include "../svm_lib.h"
+
+volatile unsigned long pac_hits, pac_esr, pac_elr;
+
+__asm__(
+    "   .section .text.pacvec, \"ax\"\n"
+    "   .align 11\n"
+    "pac_vectors:\n"
+    "   .rept 4\n   .align 7\n   b .\n   .endr\n"
+    "   .align 7\n"                                   /* 0x200 SPx Sync */
+    "   adrp x10, pac_hits\n   ldr x11, [x10, :lo12:pac_hits]\n   add x11, x11, #1\n"
+    "   str x11, [x10, :lo12:pac_hits]\n"
+    "   mrs x11, esr_el1\n   adrp x10, pac_esr\n   str x11, [x10, :lo12:pac_esr]\n"
+    "   mrs x11, elr_el1\n   adrp x10, pac_elr\n   str x11, [x10, :lo12:pac_elr]\n"
+    "   add x11, x11, #4\n   msr elr_el1, x11\n   eret\n"
+    "   .rept 11\n   .align 7\n   b .\n   .endr\n"
+    "   .text\n");
+extern char pac_vectors[];
 
 static char src[16] __attribute__((aligned(16))) = "copied by CPYF\n";
 static char dst[16] __attribute__((aligned(16)));
@@ -39,5 +62,15 @@ void SVM_ENTRY _start(void)
     svm_puts(dst);
     svm_puts("SVM: mops: set ");
     svm_puts(set);
+
+    unsigned long at, val = 0x55UL;
+
+    __asm__ volatile("msr vbar_el1, %2\n\tisb\n\t"
+                     "adr %0, 1f\n"
+                     "1:\t.arch_extension pauth\n\tpacga %1, %2, %2"
+                     : "=&r"(at), "+r"(val) : "r"(pac_vectors) : "x10", "x11", "memory");
+    svm_puts(pac_hits == 1UL && pac_esr == (1UL << 25) && pac_elr == at && val == 0x55UL ?
+             "SVM: mops: PACGA is UNDEFINED at EL1, the guest runs on\n" :
+             "SVM: mops: PACGA: CHECK FAILED\n");
     svm_done(svm_hvc(PSCI_VERSION, 0));
 }

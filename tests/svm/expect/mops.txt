@@ -1,3 +1,4 @@
 SVM: mops: copied by CPYF
 SVM: mops: set xxxx
+SVM: mops: PACGA is UNDEFINED at EL1, the guest runs on
 SVM HVC: done (x1=0x10001)

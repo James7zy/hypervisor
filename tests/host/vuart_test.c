@@ -205,6 +205,13 @@ int main(void)
     /* create / reset / destroy empty it: no input, no mask, no part line;
      * the focused VM's reset also drops the console's kept line (print.c),
      * a background VM's does not, nor any with the shell in front. */
+#ifndef CONFIG_VUART_NS16550
+    /* nor what the old guest stored in UARTIBRD, FBRD, LCR_H, CR and IFLS */
+    for (u64 off = 0x024; off <= 0x034; off += 4U) {
+        access(1, off, true, 0xDEAD0000U | off);
+        TEST_ASSERT(access(1, off, false, 0) == (0xDEAD0000U | off));
+    }
+#endif
     puts_vm(0, "half");                              /* VM0 is not the focus */
     drops = 0;
     vuart_reset(&vm[1]);
@@ -219,6 +226,11 @@ int main(void)
     TEST_ASSERT(access(1, REG_RXIE, false, 0) == 0);
 #ifndef CONFIG_VUART_NS16550
     TEST_ASSERT(access(1, 0x03C, false, 0) == 0);    /* UARTRIS */
+    TEST_ASSERT(access(1, 0x024, false, 0) == 0 && "UARTIBRD outlives a reset");
+    TEST_ASSERT(access(1, 0x028, false, 0) == 0 && "UARTFBRD outlives a reset");
+    TEST_ASSERT(access(1, 0x02C, false, 0) == 0 && "UARTLCR_H outlives a reset");
+    TEST_ASSERT(access(1, 0x030, false, 0) == 0 && "UARTCR outlives a reset");
+    TEST_ASSERT(access(1, 0x034, false, 0) == 0 && "UARTIFLS outlives a reset");
 #endif
     pulses = 0;
     vuart_rx(&vm[1], 'z');
