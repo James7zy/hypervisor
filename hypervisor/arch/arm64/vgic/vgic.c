@@ -659,6 +659,22 @@ void vgic_vtimer_set_pending(struct vcpu *v, bool pending)
     }
 }
 
+/* GICR_ICACTIVER0 on the vtimer's bit, where vgic_vtimer_set_pending is
+ * called: its Active state in LR0 ends, and with it a HW one's physical
+ * PPI's, as the guest's own deactivate would do. Pending stays. */
+void vgic_vtimer_clear_active(struct vcpu *v)
+{
+    u64 lr = SYSREG_READ(ICH_LR0_EL2);
+
+    if ((lr & ICH_LR_STATE_ACTIVE) == 0ULL)
+        return;
+    lr &= ~ICH_LR_STATE_ACTIVE;
+    __atomic_store_n(&v->arch.ich_lr[0], lr, __ATOMIC_RELAXED);
+    SYSREG_WRITE(ICH_LR0_EL2, lr);
+    if ((lr & ICH_LR_HW) != 0ULL)
+        gic_deactivate(BOARD_VTIMER_IRQ);
+}
+
 /* The PMU overflow PPI fired at EL2 with v, a VM that has the PMU passed
  * through, current on its own pCPU: pending on v's PPI 23, which
  * vgic_flush lists HW=1, so the physical PPI stays Active until the guest

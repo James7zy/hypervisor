@@ -200,6 +200,8 @@ void vgic_vtimer_mask(struct vcpu *v, u32 pcpu, bool mask)
           (!mask || (v == current_vcpu() && pcpu == current_vcpu_id())));
     vt_masks[mask ? 1 : 0]++;
 }
+static u32 vt_deact;
+void vgic_vtimer_clear_active(struct vcpu *v) { vt_deact++; check(v == current_vcpu()); }
 /* it writes this pCPU's live list registers: only ever the current vCPU */
 void vgic_flush(struct vcpu *v) { check(v == current_vcpu()); }
 void vgic_inject_spi(struct vcpu *t, u32 intid) { check(vcpu_ok(t) && intid >= 32U && intid < 1020U); }
@@ -682,7 +684,8 @@ int main(void)
          * spreads over every frame, so the two bit-27 paths are rare */
         if ((r & 0x3FF0000ULL) == 0x10000ULL)
             (void)access(gicr, (u64)(c % 2U) * VGICR_STRIDE + VGICR_SGI_OFFSET +
-                         (((r >> 30) & 1U) != 0U ? VGICR_ICENABLER0 : VGICR_ISENABLER0), 4, true,
+                         (((r >> 31) & 1U) != 0U ? VGICR_ICACTIVER0
+                          : ((r >> 30) & 1U) != 0U ? VGICR_ICENABLER0 : VGICR_ISENABLER0), 4, true,
                          1ULL << BOARD_VTIMER_IRQ);
         if ((r & 0xFFFFU) == 0U)
             vgic_vm_reset(&vm[c / 2U]);
@@ -692,7 +695,7 @@ int main(void)
             bad++;
     }
     TEST_ASSERT(bad == 0U && calls > 100000U && kicks > 100U && wakes > 10U);
-    TEST_ASSERT(vt_masks[0] != 0U && vt_masks[1] != 0U);   /* both bit-27 writes reached */
+    TEST_ASSERT(vt_masks[0] != 0U && vt_masks[1] != 0U && vt_deact != 0U);   /* every bit-27 write reached */
 
     printf("vgic_mmio %s (%d assertions, %u checked calls)\n", tests_failed ? "FAIL" : "PASS",
            tests_run, calls);

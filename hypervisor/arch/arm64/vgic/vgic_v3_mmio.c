@@ -831,6 +831,11 @@ static void vgicr_write_sgi(u32 pcpu, struct vgicv3_redist *r, u64 off, u32 val,
         vgic_sgi_clear_pending(&m->vcpu[cpu], val);
         break;
     case VGICR_ICACTIVER0:
+        /* the vtimer's is in LR0, which lr_clear does not look at.
+         * shortcut: only on its own frame, as ISPENDR0; Linux writes no
+         * other. For another's, ask its pCPU, as lr_clear does. */
+        if ((val & (1U << BOARD_VTIMER_IRQ)) != 0U && &m->vcpu[cpu] == current_vcpu())
+            vgic_vtimer_clear_active(current_vcpu());
         lr_clear(m, &m->vcpu[cpu], 0U, val, true, post);
         break;
     case VGICR_ISACTIVER0:     /* its own frame only, as GICD_ISACTIVER */
