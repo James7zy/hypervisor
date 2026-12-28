@@ -51,9 +51,9 @@ void el2_irq_handler(void)
          * pCPU): it sees prev OFF and picks the next vCPU. Halting here, as
          * before, bricked a SHARED pCPU — another VM's vCPUs queued on it
          * never ran again.
-         * The cur_vcpu NULL guard is defense in depth for a future path that
-         * reaches EL2 C on a vCPU-less pCPU (today only a Lower-EL exit gets
-         * here, which such a pCPU never takes; gate-1 A1).
+         * cur_vcpu is NULL in the idle window of a pCPU that has loaded no
+         * vCPU yet or let go of its last at a pause; elsewhere the guard is
+         * defense in depth (gate-1 A1).
          */
         struct vcpu *cv = current_vcpu();
         if (cv == NULL || __atomic_load_n(&cv->state, __ATOMIC_ACQUIRE) == VCPU_OFF) {
@@ -102,6 +102,12 @@ void el2_irq_handler(void)
          * sibling, or plain IPI traffic, finds nothing new -- its resume
          * flushes. */
         vgic_flush(cv);
+    } else if (intid == BOARD_VTIMER_IRQ && current_vcpu() == NULL) {
+        /* the timer of a vCPU let go at a pause, still live: left Active so
+         * the level line cannot storm; the next vgic_restore writes the
+         * incoming vCPU's own active state. A blocked one is woken by its
+         * hv_timer. */
+        gic_priority_drop(intid);
     } else if (intid == BOARD_VTIMER_IRQ) {
         /* vtimer PPI is per-CPU: inject into THIS core's current vCPU.
          * Taking it consumes a pending set by hand. */
@@ -138,6 +144,10 @@ void el2_irq_handler(void)
         if (cv != NULL) {
             cv->stats.maint++;
             vgic_flush(cv);          /* refill the freed slot */
+        } else {
+            /* let go at a pause: nobody refills, so no more of them; the
+             * next vgic_restore writes ICH_HCR_EL2 whole */
+            SYSREG_WRITE(ICH_HCR_EL2, 0ULL);
         }
         gic_priority_drop(intid);
         gic_deactivate(intid);
@@ -146,7 +156,8 @@ void el2_irq_handler(void)
          * passed through: its PPI 23, priority drop only -- Active until
          * the guest deactivates the HW=1 list register (vgic_pmu_pend).
          * Otherwise it is counters a gone VM left running: masked here
-         * and deactivated; the next PMU vCPU's load enables it again. */
+         * and deactivated; the next PMU vCPU's load or resume enables it
+         * again (a paused one's level line then fires for it). */
         struct vcpu *cv = current_vcpu();
 
         gic_priority_drop(intid);

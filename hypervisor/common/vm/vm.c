@@ -81,8 +81,7 @@ void vm_init(void)
 
         /* ADR-0038: a post-launched slot is the device model's to create
          * and to give RAM. Only what does not depend on its resources is set
-         * up here: its vCPUs know their VM and index, and stay OFF (an idle
-         * pCPU's cur_vcpu may name one). */
+         * up here: its vCPUs know their VM and index, and stay OFF. */
         if (cfg->load_order == VM_LOAD_POST_LAUNCHED) {
             for (u32 i = 0; i < (u32)VCPUS_PER_VM; i++) {
                 m->vcpu[i].owner    = m;
@@ -214,11 +213,11 @@ void vm_run(void)
 
     /*
      * M11 slice A boot flow: the hypervisor brings up EVERY physical pCPU.
-     * Each secondary finds its statically affined vCPU (secondary_main ->
-     * vcpu_for_pcpu) or idles; boot vCPUs were authored RUNNABLE by vm_init,
-     * so their pCPUs enter them right away. This replaces the old "power on
-     * only each VM's boot pCPU" loop and turns guest CPU_ON into a kick (the
-     * pCPU is already online), not a firmware power-on.
+     * Each secondary runs what is queued for it or idles; boot vCPUs were
+     * authored RUNNABLE by vm_init, so their pCPUs enter them right away.
+     * This replaces the old "power on only each VM's boot pCPU" loop and
+     * turns guest CPU_ON into a kick (the pCPU is already online), not a
+     * firmware power-on.
      */
     for (u32 p = 1; p < (u32)NR_CPUS; p++) {
         s64 r = cpu_arch_power_on(p);

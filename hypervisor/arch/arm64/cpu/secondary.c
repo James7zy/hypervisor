@@ -114,17 +114,6 @@ void secondary_main(u32 id)
     SYSREG_WRITE(CNTHCTL_EL2, 0x3ULL);
     asm volatile("isb");
 
-    /*
-     * M11 slice A run loop. The pCPU's vCPU comes from the affinity table
-     * (vcpu_for_pcpu; NULL = idle pCPU). cur_vcpu is set BEFORE the
-     * authorization wait: defense in depth for any path that reads
-     * current_vcpu() from EL2 C on this core (the kick branch is reachable
-     * from a Lower-EL exit and, since M11 B2, from the idle window's
-     * current-EL vector — the seeding below is what holds in both).
-     */
-    struct vcpu *v = vcpu_for_pcpu(id);
-    percpu[id].cur_vcpu = v;
-
     /* Publish online AFTER this core's EL2 per-CPU init is complete. */
     __asm__ volatile("dmb ish" ::: "memory");
     percpu[id].online = 1;

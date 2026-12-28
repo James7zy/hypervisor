@@ -704,8 +704,8 @@ void vgic_pmu_pend(struct vcpu *v)
 
 /* A PMU vCPU's fresh load, its pCPU's PMU already reset (no overflow, no
  * interrupt enable): nothing the last one left pending or active, the
- * physical PPI enabled -- for good: anyone else's overflow there is
- * masked again by the handler. */
+ * physical PPI enabled. An overflow with no PMU vCPU current masks it
+ * again (the handler), so vcpu_arch_resume enables it too. */
 void vgic_pmu_reset(struct vcpu *v)
 {
     u32 pcpu = current_vcpu_id();
@@ -1154,7 +1154,8 @@ void vgic_vtimer_apply(struct vcpu *v, bool fired)
     }
 }
 
-/* Every writer of ICH_HCR_EL2 copies the shadow, so En holds until this
+/* Every writer of ICH_HCR_EL2 copies the shadow (but the maintenance
+ * interrupt with no vCPU current, which writes 0), so En holds until this
  * turns it back on or the next load (vgic_init) starts afresh. With En
  * clear no maintenance interrupt is raised either (GICv3 ICH_HCR_EL2.En). */
 void vgic_deliver(struct vcpu *v, bool on)

@@ -69,7 +69,8 @@ static inline struct percpu *cpu_arch_this_percpu(void);
 static inline void cpu_arch_set_this_percpu(struct percpu *pc);
 #include <arch/percpu.h>
 
-/* This pCPU's slot → its current vCPU. */
+/* This pCPU's slot → its current vCPU; NULL while it holds none (before its
+ * first load, and from a pause it confirmed to the next pick). */
 static inline struct vcpu *current_vcpu(void)
 {
     return cpu_arch_this_percpu()->cur_vcpu;

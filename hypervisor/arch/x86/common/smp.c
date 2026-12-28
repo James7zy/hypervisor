@@ -90,8 +90,6 @@ void x86_secondary_main(u32 id)
     lapic_enable();
     x86_virt_cpu_init(id);
 
-    struct vcpu *v = vcpu_for_pcpu(id);
-    percpu[id].cur_vcpu = v;
     percpu[id].cpu_id = id;
     __atomic_store_n(&percpu[id].online, 1, __ATOMIC_RELEASE);
 

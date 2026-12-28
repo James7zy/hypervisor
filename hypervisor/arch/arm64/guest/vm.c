@@ -539,7 +539,8 @@ void vcpu_arch_put(struct vcpu *v)
  * physical timer stays LIVE (armed/unmasked as the guest left it) — it is
  * the blocked vCPU's own wake source: the PPI fires at EL2, inject_hw
  * targets cur_vcpu == this blocked owner, sched_wake requeues. Once this
- * pCPU switches ANOTHER vCPU in, the live CNTV is the newcomer's; the
+ * pCPU switches ANOTHER vCPU in, the live CNTV is the newcomer's, and once
+ * it confirms a pause of this VM, cur_vcpu is NULL; the
  * sleeper's deadline is then covered by its hv_timer wake-up (vtimer.c,
  * ADR-0041 rule 5). */
 void vcpu_arch_block(struct vcpu *v)
@@ -590,6 +591,9 @@ void vcpu_arch_resume(struct vcpu *v)
     SYSREG_WRITE(VMPIDR_EL2, (u64)v->vcpu_idx);
     SYSREG_WRITE(MDCR_EL2, v->arch.mdcr_el2);   /* the isb below syncs it */
     vdebug_restore(&v->arch.dbg);   /* ends with isb */
+    /* masked if a counter overflowed while v was let go at a pause */
+    if (vm_arch_pmu(v->owner))
+        gic_ppi_set_enable(current_vcpu_id(), BOARD_PMU_IRQ, true);
     vgic_restore(v);          /* also flushes SGIs/SPIs sent while off-CPU */
 }
 

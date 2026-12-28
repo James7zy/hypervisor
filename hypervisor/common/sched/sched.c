@@ -166,19 +166,24 @@ int sched_vm_resume(struct vm *v)
 /* Only the owner loop excludes a resident and publishes its execution ack.
  * Excluding also saves it (ADR-0037): once a paused VM is quiesced, every
  * one of its vCPUs is in memory and no pCPU touches it again, so reset can
- * rewrite it. Returns true when the hardware no longer holds `v` -- the
- * caller then forgets it as prev, so the next entry restores it. */
+ * rewrite it. Returns true when the hardware no longer holds `v`, which is
+ * then nobody's cur_vcpu -- the caller forgets it as prev, so the next
+ * entry restores it. */
 static bool sched_pause_exclude(struct vcpu *v)
 {
     VM_PAUSE_TEST_POINT(PAUSE_BEFORE_EXCLUDE, v->owner);
     if (vcpu_state_step(&v->state, VCPU_EV_YIELD) != 0)
         return false;
     vcpu_arch_put(v);
+    __atomic_store_n(&percpu[current_vcpu_id()].cur_vcpu, NULL, __ATOMIC_RELEASE);
     sched_enqueue(v); /* unconditional: RESUME may already have scanned RUNNING */
     return true;
 }
 
-/* Returns true when it saved prev off the hardware (see sched_pause_exclude). */
+/* Before it confirms a pause, this pCPU lets go of the VM whole: after the
+ * ack a reset, or another pCPU, may own prev, so neither a later switch nor
+ * an interrupt here may touch it. Returns true when prev is let go: the
+ * caller forgets it. */
 static bool sched_pause_safe_point(u32 pcpu, struct vcpu *prev)
 {
     bool saved = false;
@@ -190,20 +195,22 @@ static bool sched_pause_safe_point(u32 pcpu, struct vcpu *prev)
         u64 s = __atomic_load_n(&m->pause_state, __ATOMIC_ACQUIRE);
         if (!(s & 1ULL))
             continue;
-        if (prev != NULL && prev->owner == m && !saved) {
+        if (prev != NULL && prev->owner == m) {
             enum vcpu_state ps = __atomic_load_n(&prev->state, __ATOMIC_ACQUIRE);
 
             if (ps == VCPU_RUNNING) {
-                saved = sched_pause_exclude(prev);
+                (void)sched_pause_exclude(prev);
             } else if (ps == VCPU_RUNNABLE || ps == VCPU_BLOCKED_IO) {
                 /* Still on the hardware: left RUNNABLE by the kick's own
                  * preemption (or a tick/yield) before this point, or
                  * BLOCKED_IO, whose block site does not save.
-                 * BLOCKED was saved by vcpu_arch_block, and its live timer
-                 * is its wake source, so it stays. */
+                 * BLOCKED was saved by vcpu_arch_block, whose hv_timer
+                 * wakes it; OFF has nothing to save. */
                 vcpu_arch_put(prev);
-                saved = true;
             }
+            /* after the save: ptdev.c's drained reads it */
+            __atomic_store_n(&percpu[pcpu].cur_vcpu, NULL, __ATOMIC_RELEASE);
+            saved = true;
         }
         VM_PAUSE_TEST_POINT(PAUSE_BEFORE_ACK, m);
         __atomic_store_n(&m->pause_ack[pcpu], s, __ATOMIC_RELEASE);
@@ -266,12 +273,13 @@ bool sched_pause_pending(u32 pcpu)
  * prev directly), pick with idle-continue and swept-skip, put(prev) only
  * on real switch-away, cur_vcpu re-bound every pick, launched fork
  * (fresh load vs resume) in BOTH the switch-in and self-repick branches.
- * Callers seed cur_vcpu and run their own bring-up before dropping in. */
+ * Callers run their own bring-up before dropping in. */
 void sched_loop(u32 pcpu) __attribute__((noreturn));
 void sched_loop(u32 pcpu)
 {
     struct vcpu *prev = NULL;
 
+    percpu[pcpu].cur_vcpu = NULL;   /* nothing is loaded yet */
     for (;;) {
         struct vcpu *v;
         bool preempted = false;
