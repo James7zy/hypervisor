@@ -92,5 +92,5 @@ flowchart LR
 - **CPU_ON / CPU_OFF 不限流**：门禁精确匹配这两行，所以每次都打印；root EL0 能用 CPU 热插拔循环刷。
 - **OP-TEE 和 set/way 的上限是全局的**：两者都是全局计数，64 行之后不再打印，一个 VM 用完了，另一个 VM 的同类行也就没了。
 - **计数在 guest 自己重启后保留**：guest 重启多次之后，同类的一个新问题可能已经不在前 8 行里，看不到。
-- **x86 的 `HC_GUEST_DONE` 行没有上限**；Service VM 反复分配、释放设备的行也没有上限。
+- **x86 的 `HC_GUEST_DONE` 行没有上限**（2026-12-28 补：已限流，见[缺口裁定](../superpowers/specs/2026-12-28-hypercall-gaps.md)）；Service VM 反复分配、释放设备的行也没有上限。
 - **写 ID 寄存器那一行哪里都没跑到**：QEMU 上 guest 自己就拿到 UNDEF，到不了 EL2；读未知 ID 寄存器那一行只在 QEMU 上跑到，板上不陷入。

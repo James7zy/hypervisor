@@ -112,5 +112,7 @@ HSM 只在 hypervisor 撤掉映射或 DESTROY 成功之后才 unpin。所以 gue
 ## 已知缺口
 
 1. **hypervisor 不校验 DM 声明的 MMIO 窗口**（S4）。它不查窗口是否与 RAM、vGIC、vITS、vUART、VPCI ECAM 重叠，也不查 IPA 上限。窗口一旦声明错，MAP 可以盖住陷入式窗口，但只伤这个 VM 自己。
+   2026-12-28 补：接受，DM 本来就能改写这个 VM 的全部 RAM，见[缺口裁定](2026-12-28-hypercall-gaps.md)。
 2. **模块退出时静态 VM 的调试页会泄漏。** 静态 VM 不会被 destroy，所以这一页一直保留，直到重启。这是有意为之：一页泄漏，好过释放一页仍被映射的内存。
 3. **MAP 回滚失败的路径**（S5）。hypervisor 回滚失败时只打日志，返回码与干净的失败一样是 EINVAL，HSM 于是 unpin 全部页，而这次已映射的前缀其实还在。现在这条路径不可达：被撤的前缀正好是完整的段，不会拆块，所以 `s2_unmap` 不会 ENOMEM。将来改切段方式时要重新检查。
+   2026-12-28 补：重查过，仍不可达，不改（[拆块 spec](2026-12-28-stage2-live-split.md)）。

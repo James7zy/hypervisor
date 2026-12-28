@@ -176,11 +176,17 @@ Service VM 侧的竞态在真机上要命中检查与投递之间的几条指令
 ## 已知缺口
 
 1. **S1 静态 VM 的 MEM_REGION 不保护运行期分配的平台设备窗口**：没有窗口限制是 ADR-0038 有意保留的，只挡 PCI BAR。Service VM 可以 UNMAP / PROTECT `pt_mmio` 窗口里的一页，之后 deassign 整段 UNMAP 回 EBUSY，设备留在那个 VM 直到 destroy。只伤 Service VM 自己，可恢复。
+   2026-12-28 补：已修。deassign 改为逐页撤，只撤仍是 GPA = HPA 的页，有洞也能收回设备；MEM_REGION 不加拒绝。现有 hsm.ko 发不出这个序列，见[缺口裁定](2026-12-28-hypercall-gaps.md)。
 2. **S2 GPA2HPA 不走 `vm_arg_target`**：可以查自己和 EMPTY 槽；非法 vmid 回 EINVAL，而别的调用回 ENODEV。
+   2026-12-28 补：接受。只读且安全；错误码在 ABI v1 冻结。MEM_REGION、IRQLINE、PTDEV 对超宽 vmid 同样回 EINVAL。
 3. **S3 IRQLINE 与 PTDEV 允许目标是调用者自己**；非 PCI 的 `ptdev_settle` 在加锁和生命周期检查之前。注释说是有意的（让调用者自己的 vCPU 排干）。
+   2026-12-28 补：接受。只影响调用者自己。
 4. **S4 SET_MMIO_WINDOW 只查对齐与回绕**，不查窗口是否盖住目标的 vGIC / ITS doorbell。只在 CREATED 时可设，在 Service VM 的信任范围内。
+   2026-12-28 补：接受。只伤目标 VM 自己，Guest 选不了窗口。
 5. **S5 x86 的 HC_GUEST_DONE 每次都打印**，没有经 `vm_log_ok` 限流（早已记为已知缺口）。
+   2026-12-28 补：已修。与 arm64 相同：每 VM 前 8 次打印，之后每 1024 次一行。
 6. **S6 `trace_2l` 在角色检查之前**：普通 Guest 被拒的调用也进 trace。trace 只在调试构建里，没有安全影响。
+   2026-12-28 补：接受。每次陷入本来就记一条 trace，挪位置挡不住，还会丢掉被拒调用的记录。
 7. 只有 arm64 的 Stage-2 表进了 fuzz，x86 NPT / EPT 没有随机化。
 8. ~~**vUART 与虚拟看门狗的脉冲不经 `irq_shut`**：`vuart.c`、`vwdt.c` 的 `virq_pulse` 没有走这道门，拆除期间仍可能打进 VM。~~
    后果是下一个 Guest 多收一次边沿中断，不会让线一直有效。发给 Service VM 的 upcall 不受影响：VM0 不会被拆除。

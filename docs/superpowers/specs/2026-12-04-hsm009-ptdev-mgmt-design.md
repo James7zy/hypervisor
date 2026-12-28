@@ -96,6 +96,7 @@ sequenceDiagram
 - **静态 VM 的 guest reboot（HV-047 `vm_restart`）** 是 destroy + create：运行期设备随之归还。
 - **DEASSIGN**：只撤运行期分配的；静态配置的设备 `ENODEV`。x86 先静默、再拆 BAR、再 `iommu_release`；ARM 拆映射失败时
   `EBUSY` 且保留 owner（映射可能还在）。中断绑定不动——Service VM 先 `RESET_PTDEV_INTR`。
+  2026-12-28 补：ARM 现在逐页撤，只撤仍是 GPA = HPA 的页；窗口有洞不再算失败，真正的 UNMAP 失败仍回 `EBUSY`。含 2 MB 块的窗口拆块要一个空闲表页（现在没有板子列这样的设备），见[缺口裁定](2026-12-28-hypercall-gaps.md)。
 
 ### D4 只在 CREATED 时改（不做热插拔）
 
@@ -145,6 +146,7 @@ DMA 可能在飞——都要 guest 配合的协议，本票不做。DM 的顺序
 - 设备复位：x86 只关命令寄存器，ARM 没有；FLR / `_RST` 等设备有了再做。（2026-12-26 补：PCI function 的 FLR 已做，见[直通设备复位](2026-12-26-pt-device-reset-on-reboot.md)；ARM 平台设备与 `_RST` 仍没有。）
 - 运行期设备的中断要 Service VM 另行 `SET_PTDEV_INTR`；x86 的 INTx → GSI 要 ACPI `_PRT`（`hc_ptdev_assign` 的 `ponytail:` 注释）。
 - ARM 的 DM 若用 `MEM_REGION` 在同一 IPA 覆盖设备页，deassign 会拆掉 DM 的映射（DM 可信，未设防）。
+  2026-12-28 补：不再拆。覆盖要先 UNMAP 设备页再 MAP；deassign 只撤仍是 GPA = HPA 的页，见[缺口裁定](2026-12-28-hypercall-gaps.md)。
 
 ## 结果
 
