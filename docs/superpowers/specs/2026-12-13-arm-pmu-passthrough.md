@@ -39,6 +39,7 @@ vPMU。
   标志清掉、事件类型与过滤清零、EL0 访问关闭。上一个实时 VM 的计数不会留给下一个；别的 VM 都被陷入，看不到
   残留。
 - ID 过滤：直通 VM 读 `ID_AA64DFR0_EL1` 时保留物理 PMUVer，其余照旧隐藏。
+  > 2026-12-28 补：最高报 PMUv3p8，0xF 读 0；`ID_DFR0_EL1.PerfMon` 同样处理，见 [ID 白名单](2026-12-28-id-hidden-features.md)。
 
 `shortcut:` guest 仍能看到它自己 pCPU 上 EL2 的部分时间（它自己的退出、发给它的 kick）：没有 PMUv3p1 的 CPU
 （QEMU `cortex-a72`）没有 `HPMD`，事件类型的 NSH 位置 1 就能数到 EL2；有 `HPMD` 时周期计数器在 EL2 照样计数，

@@ -88,6 +88,8 @@ flowchart TB
   - 2026-12-28 补：上一条原写“guest 崩在 EC 0x09”，并假定 guest 按 ID 寄存器行事。用户程序不必这样做，而 PACGA 没有 EL1
     使能位，guest 内核也拦不住：在有 PAuth 的 CPU 上，EL0 的一条 PACGA 曾能停掉所在的 vCPU。
     现在 EC 0x09 注入 UNDEF，guest 不再停在这里（[spec](../superpowers/specs/2026-12-28-trap-fuzz.md)）。密钥仍不保存，触发条件不变。
+  - 2026-12-28 再补：T6 的屏蔽现在来自白名单 `id_show[]`，没有列出的 ID 字段都读 0，PAuth 的各字段（含 ISAR2.PAC_frac）不在其中
+    （[spec](../superpowers/specs/2026-12-28-id-hidden-features.md)）。结论不变。
   - 真正的密钥存取触发条件 = 首个要求 guest 使用 PAuth 的目标。
 - ~~**共享 pCPU 自 timer 唤醒缺口**~~（**片 C T4 修复**）：阻塞 vCPU 的 pCPU 后来跑了
   他者时，其 PPI 误投 cur_vcpu。现由 EL2 背景定时器覆盖：每 pCPU 一个 CNTHP（PPI 26），

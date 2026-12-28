@@ -33,7 +33,7 @@
 “不陷入、不改变行为”的值（`-cpu max` 报告的 FEAT_NMI：TALLINT / VINMI / VFNMI 为 0 即不陷入、无虚拟超优先级；FEAT_CMOW：CMOW 为 0
 即保持旧的 CMO 权限规则）。
 
-> 2026-12-28 补：QEMU 11.1.4 的 `-cpu max` 已有 FPMR，而 `id_filter` 没有隐藏它；FEAT_D128 也没有隐藏。处置见[退出处理的随机测试](2026-12-28-trap-fuzz.md)的“已知缺口”。
+> 2026-12-28 补：QEMU 11.1.4 的 `-cpu max` 已有 FPMR，而 `id_filter` 没有隐藏它，Linux 因此 panic；FEAT_D128 也没有隐藏。两者和 FEAT_NMI 现在都已隐藏，见 [ID 白名单](2026-12-28-id-hidden-features.md)。HCRX_EL2 仍只置 MSCEn。
 
 ### 设计模式对照
 

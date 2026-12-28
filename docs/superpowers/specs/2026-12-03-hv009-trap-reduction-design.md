@@ -42,6 +42,8 @@ QEMU 上的可观测性：QEMU 本来就不陷入 WFE，所以这一改动在 QE
 
 ### 表
 
+> 2026-12-28 补：下面的黑名单已换成白名单 `id_show[]`，没有列出的字段和寄存器读 0，见 [spec](2026-12-28-id-hidden-features.md)。原则不变，下文是当时的设计。
+
 `hypervisor/arch/arm64/vmexit/id_filter.c`：`{ 编码, 要清零的字段掩码 }` 一行一个寄存器，`id_reg_filter(enc, v)` 查表清字段。读物理值仍由 `handle_sysreg_trap` 里的 `FWD_ID` 开关完成（`mrs` 要求编码是立即数，不能查表），读出后统一过一次 `id_reg_filter`。
 
 | 寄存器 | 隐藏的字段 | 原因 |
