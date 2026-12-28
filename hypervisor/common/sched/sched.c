@@ -348,6 +348,11 @@ void sched_loop(u32 pcpu)
         enum vcpu_state state = __atomic_load_n(&v->state, __ATOMIC_ACQUIRE);
         if (state != VCPU_RUNNABLE && state != VCPU_ON_PENDING)
             continue;                       /* swept: drop it, pick again */
+        /* A stale entry: its VM was destroyed and started again with another
+         * affinity, which queued it there. Read after the state, whose
+         * RUNNABLE is published after the affinity. */
+        if (__atomic_load_n(&v->owner->config->vcpu_pcpu[v->vcpu_idx], __ATOMIC_RELAXED) != pcpu)
+            continue;
         if (__atomic_load_n(&v->state, __ATOMIC_ACQUIRE) == VCPU_ON_PENDING)
             (void)vcpu_state_step(&v->state, VCPU_EV_PICK);
         if (__atomic_load_n(&v->state, __ATOMIC_ACQUIRE) != VCPU_RUNNABLE)
