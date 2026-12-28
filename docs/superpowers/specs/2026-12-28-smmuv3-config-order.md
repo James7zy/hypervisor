@@ -52,7 +52,7 @@
 | 时机 | bus master | 后果 |
 |---|---|---|
 | 再次交出（`HC_DEV_DEASSIGN` 之后再 `HC_DEV_ASSIGN`、VM 重建） | 关：`pci_vdev_quiesce` 先关再复位（`pci_vdev.c:988`），然后才 `iommu_release`（`pt_pci.c:431-437`、`vm_lifecycle.c:312-313`） | 没有 DMA |
-| **首次交出**，`take`（`pt_pci.c:215`） | **固件留下什么就是什么**：`pci.c:205` 扫描后写回原来的命令字，`pci_vdev_assign` 也不关 | 可能有。QEMU 没有固件；RK3588 的链路由 hypervisor 拉起。所以现在是关的 |
+| **首次交出**，`take`（`pt_pci.c:215`） | **固件留下什么就是什么**：`pci.c:205` 扫描后写回原来的命令字，`pci_vdev_assign` 也不关 | 可能有。QEMU 没有固件；RK3588 的链路由 hypervisor 拉起。所以现在是关的。2026-12-28 补：`pci_scan` 现在一律关掉它，见已知缺口 3 |
 | 失败后挡住，`block_all`（`iommu.c:74`） | **开** | S2 → abort，只改一个字，安全 |
 | guest 重启 | 关，设备不换主 | STE 不变 |
 
@@ -186,4 +186,5 @@ QEMU 在第一次 DMA 时读取并缓存 STE，不会读到一半，也不会主
 1. 固件若留下 `IRQ_CTRL` 使能和 MSI 地址，单元仍会往那里写。重做条件：某块板的固件会打开 SMMU，或本驱动开始用中断。
 2. 固件若留下未确认的 `CMDQ_ERR`，启动会打印并停机。安全但起不来；条件同上。
 3. `pci_vdev_assign` 首次交出设备时不关 bus master，也不复位。固件启动的 DMA 会在 attach 后落进新主人自己的 RAM；不越过隔离。建议单独一片，在 `common/pci`，x86 的交出次序相同（读，`vm_x86.c:236-238`）。
+   **2026-12-28 补：bus master 已修**，在 `pci_scan` 里关，三个架构共用，见[直通交接的三个小缺口](2026-12-28-passthrough-release-gaps.md)第 3 节。首次交出仍不复位，是那一片的已知缺口。D1 的次序照旧需要：它是规范的要求，不靠设备安静。
 4. `GERROR` 的其他位（如事件队列写入失败）没有人看，只影响诊断。

@@ -189,7 +189,7 @@ B4 用真的停机、运行循环、vGIC 和 ptdev，只有旧 guest 的 EOI 由
 | 1 | guest EOI 之后由陷入离开（WFI、CPU_SUSPEND），在没有 bhb 向量的核上（A55、QEMU），清 `leaving` 之前没有 DSB。读代码和手册，没有复现 | 已修，R2 第 6 步。评审原先建议放 `hv_restore`，复查时同意入口才对 |
 | 2 | 停机时先看状态、只给 RUNNING 打标志的错误写法，全部测试都抓不住；CPU_OFF 抢先时标志留在 1 也一样 | `vm_lifecycle_test` 补两个用例，两个变异都被杀死 |
 | 3 | `off_move` 在锁外读目标，全部测试都抓不住 | `vgic_race_test` 补用例，变异被杀死 |
-| 4 | 释放直通线时清待决集合不持 `vgic_lock`，副本可能随改路由躲过；最多是旧 VM 自己的一次多余中断。原有 | 不在本片，下一片处理 |
+| 4 | 释放直通线时清待决集合不持 `vgic_lock`，副本可能随改路由躲过；最多是旧 VM 自己的一次多余中断。原有 | 不在本片。后来裁定接受，不加锁：锁只堵住几个窗口中的一个，见[直通交接的三个小缺口](2026-12-28-passthrough-release-gaps.md) |
 | 5 | `vgic_cpu_off` 开头的注释过时 | 已改 |
 
 ### RK3588
@@ -215,8 +215,8 @@ B4 用真的停机、运行循环、vGIC 和 ptdev，只有旧 guest 的 EOI 由
 1. 屏障的强度没有动态测试：TSan 只看 happens-before，`model.py` 只看顺序一致。入口的 DSB 去掉也没有测试会失败，只有注释守着。
 2. `HC_DEV_DEASSIGN` 之后不调 `ptdev_settle`，INTx 的 assign 把 EBUSY 报成 EINVAL，见“范围”。
 3. `vgic_cpu_off` 开头的 `vgic_lr_clear_asked` 可能多余，没有删。
-4. guest 的 DIR 陷入时，EL2 代做的停用在入口的 DSB 之后，同一次陷入里的 flush 可能接着写 `pt_seen`，release 若落在两者之间就确认早了（评审，读）。原有，不影响 `leaving`。下一片处理。
-5. 释放直通线时的清扫不持 `vgic_lock`，见“评审”第 4 条。下一片处理。
+4. guest 的 DIR 陷入时，EL2 代做的停用在入口的 DSB 之后，同一次陷入里的 flush 可能接着写 `pt_seen`，release 若落在两者之间就确认早了（评审，读）。原有，不影响 `leaving`。**已修**，见[直通交接的三个小缺口](2026-12-28-passthrough-release-gaps.md)第 2 节。
+5. 释放直通线时的清扫不持 `vgic_lock`，见“评审”第 4 条。**接受**，只改了注释，见[直通交接的三个小缺口](2026-12-28-passthrough-release-gaps.md)第 1 节。
 6. 亲和性检查与清 `leaving` 之间，若这个 pCPU 停住，而那个 VM 走完销毁、重建、启动、停机，标志会被清错。只有被外层抢占的嵌套 pCPU 才可能（推断）。接受。
 7. 真机上没有看到的几项，见“RK3588”。
 

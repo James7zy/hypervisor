@@ -32,7 +32,7 @@
 **STE 的半新半旧（本片不改；2026-12-28 补：已修，见 [SMMUv3 的写入次序](2026-12-28-smmuv3-config-order.md)）**：Linux 在写字 0 之前多做一次 `CFGI_STE` + `SYNC`，因为硬件只保证 64 位原子。本驱动没有这一步，理论上一次跨越两次写的取 STE 可能读到旧的字 1–7。
 要触发，设备必须在 attach 期间发 DMA；而交出设备前 `pci_vdev_quiesce` 已关掉 bus master 并复位功能，RK3588 的链路由 hypervisor 自己拉起（代码）。
 **重做条件**：出现 attach 时仍可能发 DMA 的设备（不经 quiesce 的交接、平台设备）。
-**2026-12-28 更正**：上面漏了首次交出。那时没有 quiesce，bus master 是固件留下的样子；QEMU 和 RK3588 上是关的。
+**2026-12-28 更正**：上面漏了首次交出。那时没有 quiesce，bus master 是固件留下的样子；QEMU 和 RK3588 上是关的。后来改为扫描时一律关掉，见[直通交接的三个小缺口](2026-12-28-passthrough-release-gaps.md)。
 
 ### 哪些路径会在设备活着时跑
 

@@ -202,3 +202,12 @@ sequenceDiagram
 - **`GBPA`**：写之前、写之后都等 `Update` 清零，上限 100 万次读。等不到就拒绝一切直通，而且不动 `CR0`，寄存器保持固件留下的样子；这不是可以依靠的保护，固件的流表可能在后来分给 guest 的 RAM 里。拒绝后，没有分给 VM 的设备与没有 SMMU 的板子一样不受限。
 - **事件队列**：读完记录，`dsb ld`，再写 `EVENTQ_CONS`。
 - 只在 host 模型上复现；QEMU 看不到。RK3588 的 SMMU-600 上新次序能走完，DMA 正常，但那里没有出现过这些缺陷，只算回归。
+
+## 2026-12-28 修订：扫描时关掉 bus master
+
+[spec](../superpowers/specs/2026-12-28-passthrough-release-gaps.md) 第 3 节。首次交出一个设备之前没有 `pci_vdev_quiesce`，以前它带着固件留下的 bus master 进入 VM 的域。
+
+- **规则**：`pci_scan` 在探测 BAR 之前关掉每个记录下来的功能的 bus master，以后由 VM 的驱动自己打开。三个架构共用。除外的有 hypervisor 自己留着的（`pci_pt_hyp`：06xx 和 0806）和头类型为 1 的：桥靠这一位转发，类码可能是错的；AMD 的 IOMMU 也是一个 PCI 功能。
+- **原来的隔离没有破**：attach 之后 DMA 只落在本 VM 的 RAM 里。但它会写坏已经装好的镜像；IOMMU 打开之前它不受限制；AMD-Vi 放行从未分配的设备的 MSI（`IV` = 0），没有 IDT 门的向量会停掉整机。这三条是读代码所得，没有观察到。
+- **没有做**：除外的功能和设备表满时没记录的功能，在 AMD 上留下的 MSI 仍然放行，后果同上（spec 已知缺口 5）。首次交出不做 FLR。驱动在复位设备之前就打开 bus master 时，旧的 DMA 仍会落进本 VM 的 RAM。
+- **代价**：没有 IOMMU 的 x86 机器上，固件的画面可能停住。
