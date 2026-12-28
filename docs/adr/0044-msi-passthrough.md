@@ -133,7 +133,9 @@ classDiagram
 **扫描时记录**（`pci_scan`）：MSI capability 的偏移与 64 位 / 每向量屏蔽（PVM）标志；MSI-X capability 的偏移、Table Size、表与 PBA
 所在的 BIR 和偏移。`pci_vdev` 加一个所属 VM 指针（建绑定要用）和影子。
 
-> **2026-12-28 补：** 扫描同时把固件留下的 MSI / MSI-X Enable 关掉：影子从“关”开始，设备若还开着就不发 INTx，只用 INTx 的 guest 收不到中断。表或 PBA 放不进 BAR 的 MSI-X 不记录，也就没有影子，原样透传；收回时不关它是已知缺口。见 [spec](../superpowers/specs/2026-12-28-spi-ack-owner.md)。
+> **2026-12-28 补：** 扫描同时把固件留下的 MSI / MSI-X Enable 关掉：影子从“关”开始，设备若还开着就不发 INTx，只用 INTx 的 guest 收不到中断。见 [spec](../superpowers/specs/2026-12-28-spi-ack-owner.md)。
+>
+> **同日修订：** 扫描没有记录的 MSI / MSI-X（表或 PBA 放不进 BAR，或同一功能的第二个）没有影子，也不再透传：VM 看到的是 Null Capability（ID 与 Message Control 读 0，Next 保留），写不进它的头，所以 Enable 一直关着，收回时没有东西要清。见 [spec](../superpowers/specs/2026-12-28-msix-unfit-table.md)。
 
 **MSI capability**（读写都按影子，硬件只放 hypervisor 的消息）：
 
@@ -141,7 +143,7 @@ classDiagram
 |---|---|---|
 | Message Control | 影子；Multiple Message Capable 读 0（只给 1 个向量，同 ACRN 关掉 MMC），64 位 / PVM 位取硬件 | 只收 MSI Enable；MME 丢弃 |
 | Address / Upper Address / Data | 影子 | 只写影子；已使能时立即 `ptdev_msi_set` 重绑 |
-| Mask / Pending（有 PVM 时） | Mask 读影子；Pending 读硬件 | Mask 原样写硬件（向量号一一对应） |
+| Mask / Pending（有 PVM 时） | ~~Mask 读影子~~（2026-12-28 更正：实现读硬件）；Pending 读硬件 | Mask 原样写硬件（向量号一一对应）；收回或 VM 重启时清 0（2026-12-28） |
 
 MSI Enable 0 → 1：`ptdev_msi_set`；成功则写物理地址 / 数据，再置物理 Enable（物理 INTx Disable 由 guest 自己置，`CMD_PASS` 已放行）。
 失败（消息不可投递、表满、arch 拒绝）则物理 Enable 保持 0，打印一次。1 → 0：先清物理 Enable，再 `ptdev_msi_clear`。
@@ -297,7 +299,7 @@ x86 MSI 解码成 `vlapic_ipi`。每个新检查做一次变异（CLAUDE.md、ag
 
 - 直通需要 MSI / MSI-X 的设备从“功能上不可用”变成可用；ADR-0043 的“设备不能发 MSI”变成“设备只能经 hypervisor 填的重映射项发给本 VM”，
   落地时各子票在 0043 追加修订说明。没有中断重映射能力的平台仍然一律挡住（VT-d 的 D4 fail-closed 不变；arm64 没有可用 ITS 时同样）。
-- `pci_vdev` 的规则从“0x40 以上透传，只扣 PCIe Device Control 几位”变成“MSI / MSI-X 字段走影子，其余透传”。`pci.h` 的注释与
+- `pci_vdev` 的规则从“0x40 以上透传，只扣 PCIe Device Control 几位”变成“MSI / MSI-X 字段走影子，其余透传”（2026-12-28 起，没有影子的 MSI / MSI-X 能力头例外，见第一节）。`pci.h` 的注释与
   `current-architecture.md` 随 /通用 更新。
 - 新不变量：**设备里的物理消息只在绑定第一次建立时写入，之后只有重映射项变化**；**`vm_arch_msi_bind` 失败时向量保持物理屏蔽 / 物理 MSI 关**；
   **释放顺序：quiesce（Bus Master、Enable 关）→ 解绑（重映射项清除并失效）→ `iommu_release`**。host 测试覆盖前两条，第三条由 lifecycle 测试覆盖。

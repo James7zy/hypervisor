@@ -63,7 +63,8 @@ unmasked: delivered once, PBA 0x0
 - **x86 列**（AMD-Vi、VT-d 多跳路径、`pt_one` 的上游别名 / ACS 检查、x86 的 vBDF）：HV-064 剩下的部分，未做。
 - **桥后设备的 INTx**：不绑定（D4，fail-closed）；以后要 INTx 时由 `HC_DEV_ASSIGN` 回报槽位的线。
 - **INTx Disable 只在 guest 写命令寄存器时强制**：分配时不主动置位，FLR 后会被清掉；线若被别的 VM 持有，只会多出
-  一次虚假中断，不跨 VM 投递数据。
+  一次虚假中断，不跨 VM 投递数据。（2026-12-28 补：分配时它已经置位了，扫描和收回都置，见
+  [spec](../superpowers/specs/2026-12-28-msix-unfit-table.md)；guest 自己 FLR 之后仍会被清掉，直到它写命令字。）
 - **guest 看到的虚拟桥、交换芯片后的设备**：未做（上一片 D4 仍拒绝交换芯片后的设备）。
 - **vITS 只有 256 个 DeviceID**：guest BDF 都在总线 0，目前够用；guest 要看到多条总线时需要扩。
 - **Root Port 后只有 fn≠0 的设备**：VM 在该槽位看不到 fn 0，Linux 不会探测这个槽位。
