@@ -178,7 +178,7 @@ void pci_bar_write32(u64 pa, u32 val);
  * (a board no firmware set up): give an unnumbered bridge its
  * buses; else such a bridge is not walked (x86: firmware numbers them).
  * Leaves bus mastering off, but for bridges and pci_pt_hyp's functions,
- * and every function's MSI and MSI-X off.
+ * and MSI and MSI-X off in every function it reads, also with a full table.
  * Boot pCPU, before any VM is created. */
 void pci_scan(bool number);
 /* For a board no firmware set up: give the memory BARs

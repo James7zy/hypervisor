@@ -181,19 +181,13 @@ static bool acs_on(u16 bdf)
 /* A type 0 or type 1 (bridge) function into pci_pdevs; NULL if full. */
 static struct pci_pdev *record(u16 bdf, u32 id, u32 type)
 {
-    struct pci_pdev *p;
+    struct pci_pdev spare, *p = &spare;     /* not recorded, but still made quiet */
     u16 cmd = (u16)pci_cfg_read(bdf, 0x04, 2);
     /* A host bridge keeps decoding (Linux mmio_always_on). */
     bool host = (pci_cfg_read(bdf, 0x08, 4) >> 16) == 0x0600U;
 
-    if (pci_n_pdevs == PCI_PDEV_MAX) {
-        if (!full)
-            printk("PCI: table full, %x:%x.%u and later not recorded\n",
-                   (unsigned)(bdf >> 8), (unsigned)((bdf >> 3) & 0x1FU), (unsigned)(bdf & 7U));
-        full = true;
-        return NULL;
-    }
-    p = &pci_pdevs[pci_n_pdevs++];
+    if (pci_n_pdevs < PCI_PDEV_MAX)
+        p = &pci_pdevs[pci_n_pdevs++];
     *p = (struct pci_pdev){ .bdf = bdf, .vendor = (u16)id, .device = (u16)(id >> 16),
                             .cls = (u16)(pci_cfg_read(bdf, 0x08, 4) >> 16),
                             .pin = (u8)pci_cfg_read(bdf, 0x3D, 1),
@@ -206,6 +200,15 @@ static struct pci_pdev *record(u16 bdf, u32 id, u32 type)
      * reads below push out writes still under way. */
     if (type == 0U && !pci_pt_hyp(p))
         cmd &= (u16)~4U;
+    if (p == &spare) {
+        if (!full)
+            printk("PCI: table full, %x:%x.%u and later not recorded\n",
+                   (unsigned)(bdf >> 8), (unsigned)((bdf >> 3) & 0x1FU), (unsigned)(bdf & 7U));
+        full = true;
+        pci_cfg_write(bdf, 0x04, 2, cmd);
+        pci_scan_caps(p);
+        return NULL;
+    }
     if (!host)
         pci_cfg_write(bdf, 0x04, 2, cmd & ~3U);
     for (u32 i = 0, n = type == 1U ? 2U : 6U; i < n; )
