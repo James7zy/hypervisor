@@ -1490,7 +1490,7 @@ static void case_wfi_race(void)
     start_on(&vm[3], 2);                    /* waits: VM2's WFI traps */
     run(2, v2_up);
     for (u32 n = 0; n < 100U; n++) {
-        todo[SV(V2)] = TD_TIMER;            /* a wake source: it blocks, not yields */
+        todo[SV(V2)] = TD_TIMER;            /* armed too: must not be what wakes it */
         run(2, v2_in_guest);
         run(2, v2_timer_set);
         PRE(v2_timer_set() && !sched_queue_empty(2));

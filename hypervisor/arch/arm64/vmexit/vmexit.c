@@ -7,7 +7,6 @@
 #include <sched.h>
 #include <trace.h>
 #include <vgic.h>               /* vgic_has_pending (M11 B2) */
-#include <vtimer.h>             /* CNTV_CTL_* */
 #include <arch/hypercall.h>
 #include "vpsci.h"
 #include "data_abort.h"
@@ -144,16 +143,10 @@ static void handle_hvc(struct arch_regs *regs)
     /* ELR_EL2 already points past the HVC instruction */
 }
 
-/* A wake source of the vCPU's own: its vGIC interface is up and its
- * vtimer enabled, not masked, and its PPI not masked at the
- * redistributor. Live registers: v is the running vCPU. */
-static bool wfi_own_wake(const struct vcpu *v)
+/* An interrupt can end the running vCPU's wfi: its vGIC interface is on. */
+static bool wfi_own_wake(void)
 {
-    u64 ctl = SYSREG_READ(CNTV_CTL_EL0);
-
-    return (SYSREG_READ(ICH_VMCR_EL2) & ICH_VMCR_VENG1) != 0ULL &&
-           (ctl & (CNTV_CTL_ENABLE | CNTV_CTL_IMASK)) == CNTV_CTL_ENABLE &&
-           !__atomic_load_n(&v->arch.timer_ppi_masked, __ATOMIC_RELAXED);
+    return (SYSREG_READ(ICH_VMCR_EL2) & ICH_VMCR_VENG1) != 0ULL;
 }
 
 /* EC=0x01, trapped wfi or wfit (HCR_EL2.TWI, set only while others are
@@ -173,25 +166,22 @@ static void handle_wfx(struct arch_regs *regs, u64 esr)
      *      change; the loop's RUNNING fast path re-enters this vCPU and
      *      the guest takes the pending interrupt (ELR must advance BEFORE
      *      the unwind -- the fast path never looks at ELR again).
-     *  (2) others are queued and nothing of its own would end the wfi
+     *  (2) others are queued and no interrupt would end the wfi
      *      (wfi_own_wake) -- yield: the stub guests hand the pCPU over
-     *      this way (ctxsw's wfi after its CNTV is off, debug's without a
-     *      GIC or a timer).
+     *      this way (svm_yield, debug's without a GIC).
      *  (3) else BLOCK: save (vcpu_arch_block) WITHOUT switching and
      *      without requeue; wake paths (sched_wake at the injection entry
      *      points) requeue it. Once another vCPU runs here, its CNTV
      *      deadline wakes it through vtimer_wake_arm (ADR-0041 rule 5).
-     * ponytail: a vCPU whose timer is stopped (NOHZ, ENABLE=0) or that
-     * waits only on an SPI or SGI still yields, and two such vCPUs still
-     * hand the pCPU back and forth. Block them once there is evidence
-     * they always have a wake source. */
+     *      Its timer may be off (Linux stops it on an idle CPU with none
+     *      queued): two such vCPUs would yield to each other for ever. */
     if ((esr & 3ULL) == 0ULL) {                 /* WFI */
         struct vcpu *v = current_vcpu();
         guest_skip_insn(regs, esr);
 
         if (vgic_has_pending(v))
             ;                                   /* (1) resume via fast path */
-        else if (!sched_queue_empty(current_vcpu_id()) && !wfi_own_wake(v)) {
+        else if (!sched_queue_empty(current_vcpu_id()) && !wfi_own_wake()) {
             if (vcpu_state_step(&v->state, VCPU_EV_YIELD) == 0)
                 sched_yield_cur();              /* (2) yield */
         } else if (vcpu_state_step(&v->state, VCPU_EV_BLOCK) == 0) {
@@ -202,9 +192,11 @@ static void handle_wfx(struct arch_regs *regs, u64 esr)
              * unlike the idle residual it does NOT heal on the next
              * arbitrary interrupt. Re-evaluate: a remotely published SPI
              * shadow or a leftover SGI bit means the wake happened --
-             * self-WAKE and requeue. Others queued is no wake: it blocks
-             * with them queued now. (Masked context: the locked probes
-             * are safe here.) */
+             * self-WAKE and requeue. One not deliverable yet counts too:
+             * enabling an SPI later, or the distributor over an SGI, at
+             * most kicks this pCPU, which wakes nobody but its current
+             * vCPU. Others queued is no wake. (Masked context: the locked
+             * probes are safe here.) */
             if (vgic_spi_any(v) || v->arch.sgi_pending) {
                 (void)vcpu_state_step(&v->state, VCPU_EV_WAKE);
                 sched_yield_cur();
@@ -731,7 +723,7 @@ void handle_exit(struct arch_regs *regs, u64 esr)
         vgic_deliver(v, true);
 
     switch (ec) {
-    case EC_WFX:      /* wfi = B1 cooperative yield (wfe untrapped) */
+    case EC_WFX:      /* wfi: block or yield (wfe untrapped) */
         handle_wfx(regs, esr);
         return;
     case EC_HVC64:

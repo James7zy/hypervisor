@@ -48,7 +48,7 @@ void svm_irq_handler(void)
         fired_count++;
         /* Unlike xvm2's terminal stop IPI, this active IRQ must survive a
          * round-trip and then EOI. Clearing AP on every switch is wrong. */
-        __asm__ volatile("wfi");
+        svm_yield();
         unsigned long aff, blocked;
         __asm__ volatile("mrs %0, mpidr_el1" : "=r"(aff));
         __asm__ volatile("msr ICC_SGI1R_EL1, %0\n\tisb"
@@ -77,14 +77,14 @@ static void arm_my_timer(unsigned long divisor)
     __asm__ volatile("msr daifclr, #2");
 }
 
-/* Rotate (print + wfi-yield) until `cond`; returns 0 on timeout. */
+/* Rotate (print + svm_yield) until `cond`; returns 0 on timeout. */
 static int rotate_until(volatile int *cond, int vcpu1)
 {
     for (int i = 0; i < 4000; i++) {
         if (*cond)
             return 1;
         svm_puts(vcpu1 ? "CTXSW: v1\n" : "CTXSW: r0\n");
-        __asm__ volatile("wfi");
+        svm_yield();
     }
     return *cond;
 }
@@ -252,8 +252,8 @@ void SVM_ENTRY _start(void)
     /* Timer phase (D4): I arm the SHORT deadline; vCPU1 arms the LONG one
      * when it sees the GPR rounds are done. Exactly two PPIs total; each
      * must land in its OWNER's context (its handler disarms its own view);
-     * each owner's CTL must read its own disarm afterwards. My wait loop
-     * keeps yielding (wfi three-way), so vCPU1 rotates meanwhile. */
+     * each owner's CTL must read its own disarm afterwards. My wfi
+     * blocks until my timer, so vCPU1 runs meanwhile. */
     svm_gic_el1_init();
     arm_my_timer(50UL);
     while (fired_count < 1UL)
@@ -265,10 +265,10 @@ void SVM_ENTRY _start(void)
         svm_puts("CTXSW: t0 timer fired\n");
     }
     while (fired_count < 2UL)
-        __asm__ volatile("wfi");            /* vCPU1's long deadline */
+        svm_yield();                        /* vCPU1's long deadline */
     t1_done = 1;                            /* release vCPU1's waiter */
     while (!v1_final)
-        __asm__ volatile("wfi");            /* rotate while vCPU1 checks */
+        svm_yield();                        /* rotate while vCPU1 checks */
     {
         unsigned long a, b, c, d, e, f;
         __asm__ volatile(

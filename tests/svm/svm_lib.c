@@ -101,6 +101,16 @@ void svm_gic_el1_init_timer_off(void)
     gic_el1_init(0U);
 }
 
+/* Hand a shared pCPU to the vCPU queued on it: with the CPU interface off
+ * nothing here ends a wfi, so the hypervisor yields instead of blocking. */
+void svm_yield(void)
+{
+    unsigned long g;
+
+    __asm__ volatile("mrs %0, ICC_IGRPEN1_EL1\n\tmsr ICC_IGRPEN1_EL1, xzr\n\tisb\n\twfi\n\t"
+                     "msr ICC_IGRPEN1_EL1, %0\n\tisb" : "=&r"(g));
+}
+
 static void put_field(const char *key, unsigned long v)
 {
     char buf[21];

@@ -517,7 +517,7 @@ static void state(int el, bool aarch32)
 }
 
 /* ---- WFI and WFIT ------------------------------------------------------------ */
-/* own: the vCPU's timer can wake it. */
+/* own: an interrupt can end its wait. */
 static void wfx(u64 esr, bool own)
 {
     const u32 ti = esr & 3U;
@@ -534,7 +534,7 @@ static void wfx(u64 esr, bool own)
     } else if (ti == 0U || ti == 2U) {
         if (ti == 2U && V->state == VCPU_BLOCKED) {
             /* nothing arms its deadline */
-            bad(own ? "WFIT blocks past its deadline, until the vCPU's own timer"
+            bad(own ? "WFIT blocks past its deadline, until an interrupt"
                     : "WFIT blocks with nothing to end it");
         }
         if (ti == 0U) {
@@ -571,9 +571,8 @@ static void t_wfx(void)
         hits[C_WFI_STOPPED]++;
     }
     hits[ti == 0U ? C_WFI : ti == 2U ? C_WFIT : C_WFE]++;
-    /* VENG1, and CNTV_CTL ENABLE without IMASK */
-    wfx(esr, (REG(R_VMCR2) & 2U) != 0U && (REG(R_CNTV_CTL) & 3U) == 1U &&
-             !V->arch.timer_ppi_masked);
+    /* ICH_VMCR_EL2.VENG1: an interrupt can end the wait */
+    wfx(esr, (REG(R_VMCR2) & 2U) != 0U);
 }
 
 /* ---- HVC and SMC ------------------------------------------------------------- */
@@ -1486,9 +1485,10 @@ static void test_wfit(void)
     }
 }
 
-/* WFI with nothing pending: it blocks, unless others are queued and its own
- * timer cannot wake it; then it yields. Every combination of what decides,
- * twice: the other bits of the two registers clear, then set. */
+/* WFI with nothing pending: it blocks, unless others are queued and its
+ * interrupts are off (VENG1 clear); then it yields. Its timer decides
+ * nothing: every combination, twice, the other bits of the two registers
+ * clear, then set. */
 static void test_wfi_wake(void)
 {
     u32 blocked = 0, yielded = 0;
@@ -1496,15 +1496,14 @@ static void test_wfi_wake(void)
     for (u32 i = 0; i < 64U; i++) {
         const u32 veng1 = i & 1U, enable = i >> 1 & 1U, imask = i >> 2 & 1U, ppi = i >> 3 & 1U;
         const u32 others = i >> 4 & 1U;
-        const bool own = veng1 == 1U && enable == 1U && imask == 0U && ppi == 0U;
-        const bool block = others == 0U || own;
+        const bool block = others == 0U || veng1 == 1U;
 
         fixed(5);
         REG(R_VMCR2) = veng1 << 1 | (i >= 32U ? 0xFFFFFFFDU : 0U);
         REG(R_CNTV_CTL) = enable | imask << 1 | (i >= 32U ? 4U : 0U);
         V->arch.timer_ppi_masked = ppi != 0U;
         queued = others != 0U;
-        wfx(0x07E00000U, own);
+        wfx(0x07E00000U, veng1 == 1U);
         blocked += V->state == VCPU_BLOCKED && n_block == 1U && n_yield == 0U;
         yielded += V->state == VCPU_RUNNABLE && n_yield == 1U && n_block == 0U;
         checks++;
@@ -1515,7 +1514,7 @@ static void test_wfi_wake(void)
                    block ? "block" : "yield", veng1, enable, imask, ppi, others, i / 32U);
         }
     }
-    CHECK(blocked == 34U && yielded == 30U, "how many WFIs block and how many yield");
+    CHECK(blocked == 48U && yielded == 16U, "how many WFIs block and how many yield");
 }
 
 /* A value register written, then its control register, then read back. A

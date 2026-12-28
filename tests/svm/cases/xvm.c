@@ -19,7 +19,7 @@
  *   +400  VM1 v1 yields. Nothing but the bg timer can have queued VM0 v0
  *         yet (the SGIs come at +500 and would also wake it — so VM0 v0
  *         checks it resumed BEFORE +500), takes its own expired timer,
- *         and yields straight back.
+ *         and waits for them BLOCKED.
  *   +500  VM0 v1 (pCPU1) sends SGI 5, 6, 7 to VM0 v0 while VM1 v1 is
  *         current on pCPU0: VM1 v1 must take none (T2, per-vCPU pending).
  *   +700  VM1 v1 yields; VM0 v0 resumes: 5, 6 and 7 share LR1..LR3
@@ -224,7 +224,7 @@ void SVM_ENTRY _start(void)
     unsigned long ctl;
     __asm__ volatile("mrs %0, CNTV_CTL_EL0" : "=r"(ctl));
     while (!(sgi5 && sgi6 && sgi7))
-        __asm__ volatile("wfi");             /* first one yields to VM1 v1 */
+        __asm__ volatile("wfi");             /* BLOCKED: VM1 v1 runs */
     check(fired == 1 && ctl == 0UL && t_wake >= t_start + ms(300) &&
           t_wake < t_start + ms(500),
           "XVM0: own timer woke it via the bg timer, before the SGIs\n");
@@ -235,7 +235,7 @@ void SVM_ENTRY _start(void)
      * forever after its own round 8, so only the SYSTEM_OFF kick unwind
      * (T6) gives pCPU0 back. */
     for (int i = 0; i < ROUNDS; i++)
-        __asm__ volatile("wfi");
+        svm_yield();
     check(all_intact(), "XVM0: isolation intact (EL1/FP/memory/CNTP)\n");
     svm_puts("XVM0: ran after VM1 SYSTEM_OFF\n");
     svm_done(0);
@@ -269,12 +269,12 @@ static void secondary_main(void)
     stamp_all();
 
     busy_until(t_start + ms(400));           /* VM0's deadline passes now */
-    __asm__ volatile("wfi");                 /* yield: VM0 v0 queued only by CNTHP */
+    svm_yield();                             /* yield: VM0 v0 queued only by CNTHP */
     busy_until(t_start + ms(700));           /* SGIs for VM0 v0 land now */
     check(sgi5 + sgi6 + sgi7 + sgi_other == 0, "XVM1: no SGI leaked from VM0\n");
 
     for (int i = 0; i < ROUNDS; i++)
-        __asm__ volatile("wfi");             /* rotate with VM0 v0 */
+        svm_yield();                         /* rotate with VM0 v0 */
     check(all_intact(), "XVM1: isolation intact (EL1/FP/memory/CNTP)\n");
 
     v1_final = 1;

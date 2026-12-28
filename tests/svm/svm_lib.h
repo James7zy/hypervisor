@@ -44,6 +44,8 @@ void svm_done(unsigned long result) __attribute__((noreturn));
  * when ready. */
 void svm_gic_el1_init(void);
 void svm_gic_el1_init_timer_off(void);
+/* Hand a shared pCPU to the vCPU queued on it (svm_lib.c). */
+void svm_yield(void);
 
 /* sort the n CNTVCT-tick samples in place and print one line
  * "PERF <name> n=<n> min=<t> median=<t> p99=<t> freq=<CNTFRQ>" for
