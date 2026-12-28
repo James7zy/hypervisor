@@ -4,6 +4,8 @@
 
 > 2026-12-24 补：ARM 上 MMIO 没能处理的 lower-EL Data Abort 和 Instruction Abort 不再一律 park。Stage-2 translation、permission、address size fault 改为向 guest 注入同步外部 abort，这正是下面「Consequences」第一条要求的“用真实处理（注入给 guest）替换 park”。仍然 park 的有：其他 fault 状态码（外部 abort、TLB conflict、access flag 等）、取指落在 guest 自己向量表里的指令 abort、SError、AArch32 入口和未知 EC（[报告](../reports/2026-12-24-arm-external-abort.md)）。
 
+> 2026-12-28 补：EC 0x09（PACGA）、0x0A（LS64）、0x14（MRRS / MSRR / SYSP）、0x19（SVE）、0x1D（SME）、0x2D（GCSSTR）不再 park，改为向 guest 的 EL1 注入 UNDEF，不打印。它们是已知的异常类别，不是“未建模的退出”：对应特性不提供给 guest。其中 PACGA 没有 EL1 使能位，guest 的用户程序就能触发，park 等于让它停掉自己 VM 的 vCPU。表外的 EC 仍然 park（[spec](../superpowers/specs/2026-12-28-trap-fuzz.md)）。
+
 When the guest traps to EL2, `el1_sync_handler` saves the guest frame and calls
 `handle_exit(regs, esr)`. That function is the single decision point for every
 synchronous exit, and it must answer two questions: which class of exit is this,

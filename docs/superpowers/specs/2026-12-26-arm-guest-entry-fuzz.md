@@ -286,7 +286,7 @@ make test-qemu-gfuzz GFUZZ_SEED=7 GFUZZ_STEPS=200000 GFUZZ_SECS=300 SVM_TEST_TIM
 
 1. `svm_xvm` 剖面下 VM1 没有 vPCI 和 vITS，PCIe 窗口和 ITS 帧都只作为空洞覆盖，§问题里列出的 vPCI ECAM 与 BAR 窗口没有打到。要覆盖 vPCI，需要换一个带 `pt_bdf` 的剖面（例如 `svm_smmu`），另开一片。2026-12-26 补：已由 [vPCI 与 vITS 随机测试](2026-12-26-arm-vpci-fuzz.md)（`test-qemu-pfuzz`，`svm_smmu` 剖面）覆盖，MSI-X 表陷入除外。
 2. ~~Service VM 的特权 hypercall 参数没有做模糊测试。§范围允许只用 host 测试覆盖，本片没有做。~~ 2026-12-26 补：已由 host 测试覆盖，并修了 IRQLINE / INJECT_MSI 与 reset / destroy 的竞态，见[hypercall 随机测试](2026-12-26-hypercall-fuzz.md)。
-3. AArch32 的入口不在场景里。
+3. AArch32 的入口不在场景里。2026-12-28 补：EL0 的 AArch32 退出（EC 0x03–0x06、0x08、0x0C，以及被模拟的 AArch32 访存）已由 host 测试随机覆盖，见[退出处理的随机测试](2026-12-28-trap-fuzz.md)；QEMU 场景仍不含。
 4. vITS 的 `its_mem` 不遵守 guest 给出的表属性。涉及的表有：命令队列，DT/ITT/集合表，以及 GICR_PROPBASER 指向的 LPI 配置表。
    - guest 在 GITS_CBASER/GITS_BASER/GICR_PROPBASER 里写的 cacheability 和 shareability 被原样存下、读回，EL2 一律用 WB 访问。按 IHI0069，这些字段就是访问该表时使用的属性。
    - guest 如果写 nC 或 Device，并以非缓存方式写表，EL2 可能读到旧数据。

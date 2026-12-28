@@ -721,10 +721,12 @@ WFI 让出、阻塞、下电、暂停）经 `hv_restore()` 回到本核的 `sche
 | `0x24` | lower-EL Data Abort | ARM 先分类/检查地址有效性，仅合格 translation 才调用 MMIO；~~未处理则报告并 park~~ 2026-12-24 补：未处理时报告（按 VM 限流），Stage-2 translation / permission / address size fault 向 guest 的 EL1 注入同步外部 abort（DFSC 0x10，`guest_sea_esr`）；CM=1 的缓存维护在未映射 IPA 或只读页上跳过；其他状态码仍 park（[报告](../../reports/2026-12-24-arm-external-abort.md)）。2026-12-24 补：用户 VM 的无主 ISV=1 访问只在 `dm_serves` 为真时转发（DM 启动的非实时 VM 全部；静态 VM 只在 `arch.fwd_win` 窗口内），其余同样注入外部 abort（[报告](../../reports/2026-12-24-static-vm-forward-window.md)） |
 | `0x20` | lower-EL Instruction Abort | 分类与有效性诊断，不模拟 MMIO，~~park 当前 vCPU~~ 2026-12-24 补：与 0x24 同样的规则注入指令 abort（IFSC 0x10，FAR_EL1 = 出错地址）；取指落在 guest 自己的向量表里（`guest_sea_loops`）时仍 park（[报告](../../reports/2026-12-24-arm-external-abort.md)） |
 | `0x03`–`0x06`、`0x08`、`0x0C` | 64 位 guest 的 EL0 上 32 位代码被陷入的 CP15 / CP14 / CP10 访问（2026-12-24 补） | 条件成立：向 guest 的 EL1 注入 UNDEF（EC 0，向量 0x600）；条件不成立（`guest_cond_pass`）：跳过。不模拟寄存器，不打印（[报告](../../reports/2026-12-24-arm-aarch32-el0-exits.md)） |
+| `0x01` | 被陷入的 WFI、WFIT（`HCR_EL2.TWI` 只在本 pCPU 还有别的事时打开） | WFI：有待处理中断就继续，否则让出或阻塞（`handle_wfx`）。WFIT：直接步过，架构允许它提前结束（2026-12-28 补，[spec](../../superpowers/specs/2026-12-28-trap-fuzz.md)） |
+| `0x09`、`0x0A`、`0x14`、`0x19`、`0x1D`、`0x2D` | 不提供给 guest 的特性的指令：PACGA、LS64、MRRS / MSRR / SYSP、SVE、SME、GCSSTR（2026-12-28 补） | 向 guest 的 EL1 注入 UNDEF，不打印：EL0 能反复触发 PACGA（[spec](../../superpowers/specs/2026-12-28-trap-fuzz.md)） |
 | 其它 | 未预期 | 打印并 park 当前 vCPU（ADR-0007）。2026-12-24 补：EC 0x07、0x11–0x13 也在这里，EL0 到不了 |
 | `0x2F` | lower-EL SError（异步，经 `lower_el_park_entry`，不走 `handle_exit`） | 计入 `SERR`，打印并 park 当前 vCPU（HV-041）；lower-EL AArch32 槽位同样 park（2026-12-24 补：这些槽位只在 EL1 是 AArch32 时用到；64 位内核下 EL0 的 32 位代码走 AArch64 槽位，进 `handle_exit`） |
 
-> 2026-12-24 补：所有跳过指令的地方都调 `guest_skip_insn(regs, esr)`：A64、A32 前进 4 字节；T32 按 ESR 的 IL 前进 2 或 4 字节，在 IT 块里推进 ITSTATE。转发的 MMIO 在完成时用发布时存下的 `vcpu_arch.io_esr`。从 AArch32 来的 ISV=0 数据 abort 不再按 A64 解码，直接注入外部 abort。每个 pCPU 启动时写 `HSTR_EL2 = 0`（[报告](../../reports/2026-12-24-arm-aarch32-el0-exits.md)）。
+> 2026-12-24 补：所有跳过指令的地方都调 `guest_skip_insn(regs, esr)`：A64、A32 前进 4 字节；T32 按 ESR 的 IL 前进 2 或 4 字节，在 IT 块里推进 ITSTATE。转发的 MMIO 在完成时用发布时存下的 `vcpu_arch.io_esr`。从 AArch32 来的 ISV=0 数据 abort 不再按 A64 解码，直接注入外部 abort。每个 pCPU 启动时写 `HSTR_EL2 = 0`（[报告](../../reports/2026-12-24-arm-aarch32-el0-exits.md)）。2026-12-28 补：A64 还清 PSTATE.BTYPE（[spec](../../superpowers/specs/2026-12-28-trap-fuzz.md)）。
 
 **物理 IRQ**（`irq_handler.c` 的 `el2_irq_handler`，只分发）：
 

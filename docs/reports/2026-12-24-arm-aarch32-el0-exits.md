@@ -46,7 +46,7 @@ develop `1fdfc329` 跑 RED 的 undef 场景（`red/develop-undef.log`，cortex-a
 
 **`guest_skip_insn(regs, esr)`**（`arch/vm.h`），照 KVM 的 `kvm_skip_instr32`：
 
-- A64 和 A32：前进 4 字节，PSTATE 不动。AArch64 里与 ITSTATE 同位置的那几位是 TCO、BTYPE、SSBS，不能碰。
+- A64 和 A32：前进 4 字节，PSTATE 不动。AArch64 里与 ITSTATE 同位置的那几位是 TCO、BTYPE、SSBS，不能碰。2026-12-28 订正：BTYPE 要清零，只有间接跳转才会置它；TCO、SSBS 仍不动（[spec](../superpowers/specs/2026-12-28-trap-fuzz.md)）。
 - T32：IL=1 前进 4 字节，IL=0 前进 2 字节；在 IT 块里时按 ITAdvance 推进 ITSTATE：基础条件 IT[7:5] 保留，IT[4:0] 左移一位，IT[2:0] 为 0（块的最后一条）时整体清零。ITSTATE 是 PSTATE[26:25]（IT[1:0]）和 [15:10]（IT[7:2]）。
 - 一律清 SS：单步的 guest 在这条指令之后立即拿到单步异常。
 - 所有调用点都传自己那次 exit 的 ESR（原来 13 处，加上新的 CP 分支共 14 处）。

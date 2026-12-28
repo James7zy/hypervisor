@@ -47,7 +47,7 @@ QEMU 上的可观测性：QEMU 本来就不陷入 WFE，所以这一改动在 QE
 | 寄存器 | 隐藏的字段 | 原因 |
 |---|---|---|
 | `ID_AA64PFR0_EL1` | SVE[35:32]、MPAM[43:40]、AMU[47:44] | SVE 被 `CPTR_EL2.TZ` 陷入且无处理；MPAM 分区 ID 不切换（HV-031 之前）；AMU 计数器不切换 |
-| `ID_AA64PFR1_EL1` | MTE[11:8]、MPAM_frac[19:16]、SME[27:24] | MTE 标签状态不切换；SME 被 `CPTR_EL2.TSM` 陷入且无处理 |
+| `ID_AA64PFR1_EL1` | MTE[11:8]、MPAM_frac[19:16]、SME[27:24] | MTE 标签状态不切换；SME 被 `CPTR_EL2.TSM` 陷入且无处理（2026-12-28 补：SVE、SME 的陷入现在注入 UNDEF，见[spec](2026-12-28-trap-fuzz.md)） |
 | `ID_AA64DFR0_EL1` | TraceVer[7:4]、PMUVer[11:8]、PMSVer[35:32]、TraceFilt[43:40]、TraceBuffer[47:44]、BRBE[55:52] | PMU 被 `TPM` 陷入、读作 0；其余寄存器不陷入、不切换 |
 | `ID_AA64ISAR1_EL1` | APA[7:4]、API[11:8]、GPA[27:24]、GPI[31:28] | PAuth 密钥不保存（原有，迁入表） |
 | `ID_AA64ISAR2_EL1` | GPA3[11:8]、APA3[15:12] | 同上（原有，迁入表） |

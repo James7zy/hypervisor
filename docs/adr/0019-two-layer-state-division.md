@@ -83,8 +83,11 @@ flowchart TB
   - PAC 改为 **TID3 特性屏蔽**（T6）：ISAR1 APA/API/GPA/GPI 与 ISAR2 APA3/GPA3 读作 0，
     guest 不会启用 PAuth，HINT 空间的 PAC 指令保持 NOP。
   - 订正原理由："Linux 用 PAuth 故必须存密钥"不成立：HCR_EL2.APK/API=0 已把密钥访问陷到 EL2，
-    风险是 guest 崩在 EC 0x09，不是密钥泄漏；cortex-a72（v8.0）与 RK3588 的 A76/A55
+    风险~~是 guest 崩在 EC 0x09，~~不是密钥泄漏（2026-12-28 订正，见下）；cortex-a72（v8.0）与 RK3588 的 A76/A55
     均无 PAuth。
+  - 2026-12-28 补：上一条原写“guest 崩在 EC 0x09”，并假定 guest 按 ID 寄存器行事。用户程序不必这样做，而 PACGA 没有 EL1
+    使能位，guest 内核也拦不住：在有 PAuth 的 CPU 上，EL0 的一条 PACGA 曾能停掉所在的 vCPU。
+    现在 EC 0x09 注入 UNDEF，guest 不再停在这里（[spec](../superpowers/specs/2026-12-28-trap-fuzz.md)）。密钥仍不保存，触发条件不变。
   - 真正的密钥存取触发条件 = 首个要求 guest 使用 PAuth 的目标。
 - ~~**共享 pCPU 自 timer 唤醒缺口**~~（**片 C T4 修复**）：阻塞 vCPU 的 pCPU 后来跑了
   他者时，其 PPI 误投 cur_vcpu。现由 EL2 背景定时器覆盖：每 pCPU 一个 CNTHP（PPI 26），

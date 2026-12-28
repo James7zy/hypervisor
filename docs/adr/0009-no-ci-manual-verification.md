@@ -58,6 +58,8 @@
 > **2026-12-28（四续）:** `make host-test` 加入 `gic_v3_test`：真实的 `gic_v3.c` 跑在假的 GICD、GICR 寄存器上，查 RWP 和 redistributor 唤醒的等待会等够、也会放弃。插桩方式与上一条相同（`-fsanitize=thread`，不链接 libtsan），所以被测驱动不带 `HOST_SAN`，也没有 SKIP。QEMU 的 RWP 恒为 0，QEMU 门禁看不到这类等待。门禁的清单不变（[spec](../superpowers/specs/2026-12-28-bounded-hw-waits.md)）。
 >
 > **2026-12-28（五续）:** `make host-test` 加入 `smmuv3_order_test`：真实的 `smmuv3.c` 跑在一个 SMMU 模型上，查流表、寄存器和事件队列的写入次序，以及 `GBPA`、`CR0` 不应答时的拒绝。插桩方式同上，被测驱动不带 `HOST_SAN`，没有 SKIP。QEMU 一次读完整个 STE，`GBPA` 和 `CR0` 立刻应答，QEMU 门禁看不到这类缺陷。门禁的清单不变（[spec](../superpowers/specs/2026-12-28-smmuv3-config-order.md)）。
+>
+> **2026-12-28（六续）:** `make host-test` 加入 `trap_fuzz_test`：整个 `handle_exit()` 对照一个独立的架构模型（ASan/UBSan，单线程，没有 SKIP）。先跑定向用例，再跑种子 1–3 各 30 万次退出。参数：`TRAP_FUZZ_SEED`、`TRAP_FUZZ_STEPS`，`TRAP_FUZZ_DIRECTED=0` 去掉定向用例。QEMU 门禁的清单不变，`mops` 场景多一步：EL1 执行 PACGA，要收到 UNDEF 并继续（[spec](../superpowers/specs/2026-12-28-trap-fuzz.md)）。
 
 A bare-metal EL2 hypervisor is awkward to unit-test: most of its behaviour is
 only observable on real (or emulated) ARM hardware after a context switch into a

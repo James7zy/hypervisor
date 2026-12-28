@@ -64,7 +64,7 @@ flowchart LR
 | SError 与 RAS | 真机上会遇到，QEMU 里几乎不触发 | M15 上板前 |
 | Spectre 类缓解 | 如 `SMCCC_ARCH_WORKAROUND`。前置 B 的 SMCCC 探测会涉及，但没写成交付物 | M15 上板前。2026-12-26 补：**已完成**本板所需的部分：A76 的 guest 退出先跑分支历史循环；对 guest 的 WORKAROUND 回答不变，本板 guest 不查询（[Spectre-BHB 一片](../../superpowers/specs/2026-12-26-arm-spectre-bhb.md)） |
 | hypervisor 栈保护页 | 开了 Stage-1 之后才有实现基础，但没有排进具体阶段 | **已完成**（[栈保护页一片](../../superpowers/specs/2026-12-13-arm-el2-stack-guard.md)，2026-12-13） |
-| ID 过滤与保存状态对齐 | 前置 A 过滤后暴露的特性，M11 的上下文切换是否都保存了，需要在两份 spec 里对齐 | **已完成**（HV-009，2026-12-03）：PMU、SPE、TRBE、trace、BRBE、SVE、SME、MTE、AMU、MPAM、PAuth 报告为未实现，约束的是遵守 ID 寄存器的 guest；对不遵守的 guest，trace / AMU / SPE / TRBE / MPAM / RAS 寄存器的陷入还没开，随真机（XL-007、HV-038） |
+| ID 过滤与保存状态对齐 | 前置 A 过滤后暴露的特性，M11 的上下文切换是否都保存了，需要在两份 spec 里对齐 | **已完成**（HV-009，2026-12-03）：PMU、SPE、TRBE、trace、BRBE、SVE、SME、MTE、AMU、MPAM、PAuth 报告为未实现，约束的是遵守 ID 寄存器的 guest；对不遵守的 guest，trace / AMU / SPE / TRBE / MPAM / RAS 寄存器的陷入还没开，随真机（XL-007、HV-038）。2026-12-28 补：不遵守的 guest 执行 PACGA、LS64、SVE、SME、MRRS 等指令现在得到 UNDEF，不再停掉 vCPU。仍报告给 guest、EL2 却不支持的字段还有 FPMR、D128、NMI，见 [spec](../../superpowers/specs/2026-12-28-trap-fuzz.md) 的“已知缺口” |
 
 > **更正：** 此前我曾提议把其中三类作为前置 A 的可选切片写进 spec。前置 A 已定 2 周时间盒且范围
 > 锁定，所以这里改为已知缺口，不并入前置 A。

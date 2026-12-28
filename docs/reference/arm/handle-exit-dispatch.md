@@ -43,7 +43,10 @@ void handle_exit(struct arch_regs *regs, u64 esr)
 | `0x16` | AArch64 HVC | `handle_hvc(regs)` |
 | `0x18` | MSR/MRS trap | `handle_sysreg_trap(regs, esr)` |
 | `0x24` | 来自低 EL 的 Data Abort | `mmio_handle_data_abort(regs, esr)` |
-| 其它 | 未处理的同步异常 | 打印 CPU/EC/ESR/ELR，`cpu_arch_halt()` |
+| `0x09`、`0x0A`、`0x14`、`0x19`、`0x1D`、`0x2D` | 不提供给 guest 的特性的指令：PACGA、LS64、MRRS / MSRR / SYSP、SVE、SME、GCSSTR（2026-12-28 补） | `inject_undef(regs, esr)`，不打印（[spec](../../superpowers/specs/2026-12-28-trap-fuzz.md)） |
+| 其它 | 未处理的同步异常 | 打印 CPU/EC/ESR/ELR，~~`cpu_arch_halt()`~~ 2026-12-28 订正：`park_current_vcpu()`，只停当前 vCPU |
+
+> 2026-12-28 补：上表只列主要的几类，完整的表见 [current-architecture.md](current-architecture.md) 第 4 节。
 
 Data Abort 返回非 0 时故意 fall through 到诊断与停车路径。这里不是通用缺页分配器：
 无 handler 或不支持的访存不会得到新内存映射。
@@ -150,7 +153,7 @@ sequenceDiagram
 - 总线只检查表容量和地址命中，不检查注册区间重叠、整个访问是否跨区间边界。
 - Data Abort 处理不是完整 AArch64 load/store 模拟器；当前未实现 SSE/SF 等完整语义，
   不能从“支持 1/2/4/8 字节”推断任意 guest 访存指令都可模拟。
-- 未命中 MMIO、ISV=0、未知 EC 会停当前 pCPU；未知 HVC 则返回错误，未识别 sysreg
+- 未命中 MMIO、ISV=0、未知 EC 会停当前 ~~pCPU~~ vCPU（2026-12-28 订正；前两种多数已改为注入外部 abort，见 [ADR-0007](../../adr/0007-exception-dispatch-fail-stop.md)）；未知 HVC 则返回错误，未识别 sysreg
   打印后继续。三者不能笼统描述成“一律 park”。
 
 这些是现有实现边界，不是本次文档同步新增的支持。Stage-2 地址布局见
