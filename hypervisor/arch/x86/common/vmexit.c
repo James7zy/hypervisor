@@ -198,8 +198,10 @@ void x86_exit_hypercall(struct vcpu *v)
         return;
     }
     if (nr == HC_GUEST_DONE) {
-        printk("[hv] %s HVC: done VM%u (x1=0x%lx)\n", x86_virt_name, (unsigned)v->owner->id,
-               g[X86_RDI]);
+        /* any guest kernel may repeat it: it returns to the guest */
+        if (vm_log_ok(v->owner, VM_LOG_DONE))
+            printk("[hv] %s HVC: done VM%u (x1=0x%lx)\n", x86_virt_name,
+                   (unsigned)v->owner->id, g[X86_RDI]);
         return;
     }
     u64 ret = 0;
