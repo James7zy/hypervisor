@@ -49,7 +49,7 @@
 | GICR_ISPENDR0（`vgic_v3_mmio.c:803-808`） | `sgi_lock` 内置位，解锁后唤醒 | 够：同一把锁 |
 | vtimer PPI、`hv_timer` 唤醒、PMU | 都在本 pCPU，EL2 关中断；定时器队列有锁 | 够：同一个 pCPU |
 | vUART RX、看门狗、DM 的线、直通线 | 最后都走 SPI；vUART 的条件在 `u->lock` 内 | 够：同 SPI |
-| 改路由、CPU_OFF 转交 | 走 `vgic_inject_spi` 或 `off_move` → `spi_notify` | 够：同 SPI |
+| 改路由、CPU_OFF 转交 | 走 `vgic_inject_spi` 或 `off_move` → `spi_notify` | 够：同 SPI。2026-12-28 补：两者现在都是 `vgic_spi_follow` → `vgic_spi_notify`（原 `spi_notify`），结论不变，见[SPI 转交的缺口](2026-12-28-spi-handover-gaps.md) |
 | **MOVI**：`lpi_move` 放进目标的集合 | 只置 `*refill`，`vgic_vm_reprio` 只 kick | 修复前**不够，F2** |
 | **GICD / GICR_ICACTIVER**，目标不是当前 vCPU | 记入 `lr_clr`，只 kick。清除 Active 会引出新中断：软件电平线要重采样，直通线的物理 SPI 要停用。两者都等目标换入才做，而它在睡 | 修复前**不够，F2 同类** |
 | **PMU 溢出**：`vgic_pmu_pend`（目标是当前 vCPU，在空闲窗口里 BLOCKED） | 只有 flush 放进了 LR 才唤醒；三个 LR 都 Active 时放不进 | 修复前**不够，F2 同类** |

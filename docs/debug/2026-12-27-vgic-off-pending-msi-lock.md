@@ -36,6 +36,7 @@ sequenceDiagram
 - 转交到另一个也在下线的 vCPU 时，沿新路由继续，至多 `VCPUS_PER_VM` 跳（`ponytail:`）。
 
   2026-12-27 补：沿路由继续的只有 SPI。LPI 只转交一跳，之后的 MOVI 会带走它；LR 里的 SPI 也先放回自己的集合，由同一次扫描转交。这次修复还引入了一处“清除之后仍投递”，见[清除记录的调试记录](2026-12-27-vgic-late-clear.md)。
+  2026-12-28 补：SPI 也不再沿路由继续：整跳在 `vgic_lock` 内，转交时不看清除记录，见[SPI 转交的缺口](../superpowers/specs/2026-12-28-spi-handover-gaps.md)。
 
 ## 2. MSI 在 vITS 锁外置待决（177afc71）
 

@@ -85,12 +85,12 @@ arch 外的注入都经通用 virq 核心（ADR-0033）：
 **路由（HV-042/ARM 第二片）**：`vm_arch_virq_route` 调 `vgicd_spi_target`，读分发器影子里
 guest 写的 `GICD_IROUTER`。vCPU 的 `VMPIDR_EL2` 就是 `vcpu_idx`，所以 Aff3.Aff2.Aff1 为 0
 且 Aff0 小于 `VCPUS_PER_VM` 时送到 `vcpu[Aff0]`；IRM=1 与不存在的亲和值落到 vCPU0
-（pending 集合按 vCPU 存，没有分发器级的停放处）。分发器写的配套动作都在 `vgic_mmio_lock`
-之外经 `vgic_post` 执行：
+（pending 集合按 vCPU 存，没有分发器级的停放处）。分发器写的配套动作都在 `vgic_lock`
+之外经 `vgic_post` 执行（2026-12-28 起，`IROUTER` 搬待决集合这一步例外，在锁内）：
 
 | guest 写 | 动作 |
 |----------|------|
-| `IROUTER[n]` | 其他 vCPU 集合里还没进 LR 的 `n` 取走、投到新目标；已在 LR 的留在原 vCPU 完成（原 vCPU 若先 CPU_OFF，由 `vgic_cpu_off` 转交）。2026-12-24 补：只在目标 vCPU 变了时；直通 SPI 的物理路由在关着这条线时改（见上） |
+| `IROUTER[n]` | 其他 vCPU 集合里还没进 LR 的 `n` 取走、放进新目标的集合（`vgic_spi_follow`，与写路由在同一段 `vgic_lock` 内；放锁后 `vgic_spi_notify`）；已在 LR 的留在原 vCPU 完成（原 vCPU 若先 CPU_OFF，由 `vgic_cpu_off` 转交）。2026-12-24 补：只在目标 vCPU 变了时；直通 SPI 的物理路由在关着这条线时改（见上） |
 | `ISENABLER` | 每个有 pending SPI 且不是 OFF 的 vCPU：本核当前则 flush，否则 kick |
 | `ISPENDR` | SPI 32..1019（不含第 0 字，它在 ARE 下是 RES0）按路由投到目标 vCPU 的集合，与外设来的 SPI 同一条路；未使能的先留在集合里，使能后再送。直通 SPI 改为在物理分发器上置 pending（`gic_spi_set_pending`），由 EL2 照常 ack 后以 HW 链接注入 |
 | `ICPENDR` | 从每个 vCPU 的集合里清除；直通 SPI 还要在物理分发器上清掉未 ack 的 pending，且若集合里确有一份被丢弃的副本（EL2 已 ack），再 deactivate 物理 SPI；软件电平线在集合里被清掉时，和 LR 里完成一样报告重采样（`virq_eoi`），线仍拉高就重新 pending；已在 LR 里的副本也清掉 pending（`vgic_lr_clear_vcpu`，见下） |
@@ -116,11 +116,15 @@ sequenceDiagram
     participant P as vgic_post_run
     participant A as 旧目标 vCPU
     participant B as 新目标 vCPU
-    G->>D: 写 IROUTER[n]（持 vgic_mmio_lock）
-    D-->>P: post.reroute = n（放锁后）
-    P->>A: vgic_spi_clear(n) == true?
-    P->>B: vgic_inject_spi(n)：置位，本核 flush / 远端 kick
+    G->>D: 写 IROUTER[n]（以下到放锁，持 VM 的 vgic_lock）
+    D->>A: vgic_spi_follow(n)：从集合取走
+    D->>B: 取到了就放进集合
+    D-->>P: post.moved、post.reroute（放锁后）
+    P->>B: vgic_spi_notify：本核 flush / 远端 kick，唤醒
 ```
+
+2026-12-28 补：图里 D 的各步原先有两步在放锁之后做，中间来的 ICPENDR 清不到手里的副本。CPU_OFF 和迟到的 raise（`off_move`）也用 `vgic_spi_follow`，
+因此调 `vgic_inject_spi` 时不得持 `vgic_lock`、`pt_lock` 或 `spi_lock`。见[SPI 转交的缺口](../../superpowers/specs/2026-12-28-spi-handover-gaps.md)。
 
 `stats.line` 在 `vcpu_arch_virq_raise` 计数，搬移不算新注入。
 
@@ -170,7 +174,7 @@ SPI 的 pending 集合由 `target->arch.spi_lock` 保护；live LR 只由目标�
 
 2026-12-28 补，屏障规则（[逐对核对表](../../superpowers/specs/2026-12-28-sched-wake-order.md)）：
 
-- **置待决对阻塞**：靠同一把锁，不靠 kick 的屏障。目标先写 BLOCKED，再在锁里取集合（`vgic_block`）；例外是 `lr_clr`，它不在 `spi_lock` 里，靠 `spi_notify` 的 `dsb ish` 与 `vgic_block` 开头的全屏障配对。
+- **置待决对阻塞**：靠同一把锁，不靠 kick 的屏障。目标先写 BLOCKED，再在锁里取集合（`vgic_block`）；例外是 `lr_clr`，它不在 `spi_lock` 里，靠 `vgic_spi_notify` 的 `dsb ish` 与 `vgic_block` 开头的全屏障配对。
 - **写使能或分组对置待决**：不在同一把锁里，写完必须 `dmb ish` 再看待决集合（`vgic_vm_refill`、GICR_ISENABLER0、GICR_IGROUPR0）。
 - **flush 撤回对写使能**（F1）：撤回的副本先放回集合，再 `dmb ish`，然后才读使能位、取中断；次序反过来，中间来的使能会漏掉它。
 - **唤醒**：睡着的 vCPU 待决集合为空，所以往集合里加东西的一方必须 `sched_wake`，只 kick 不够（目标可能不是那个 pCPU 的当前 vCPU）；MOVI、ICACTIVER、PMU 溢出也是（F2）。只改使能、分组、优先级的不必唤醒。

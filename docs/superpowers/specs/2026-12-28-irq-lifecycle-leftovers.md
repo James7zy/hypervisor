@@ -22,9 +22,9 @@
 
 | # | 缺口 | 还在吗，在哪 | 谁能触发 | 代价 | 证据 | 裁定 |
 |---|---|---|---|---|---|---|
-| 1a | 两个 vCPU 同时 CPU_OFF，其间有清除：丢一次新 SPI | 在。`vgic/vgic.c:746`（`off_hand`）按下线 vCPU 的记录丢副本 | ≥ 3 个 vCPU 的 guest，还要两次改路由正好落在窗口里。现有静态配置都是 2 个 vCPU；Linux 一次只下线一个 | 本 VM 丢一次中断 | 复现（第二次改路由只做到“写完 IROUTER、还没搬集合”；去掉清除的对照不丢） | 接受，后续 3 |
-| 1b | 改路由与清除重叠：多一次边沿 | 在。`vgic/vgic_v3_mmio.c:262`（`vgic_post_run`）在 `vgic_lock` 外搬副本 | 2 个 vCPU 的 guest | 本 VM 多一次中断，驱动本来就要容忍 | 读 | 接受，后续 3 |
-| 1c | 转交的跳数上限 | 在。`vgic/vgic.c:769`（`off_move`）最多 `VCPUS_PER_VM`（4）跳 | 每一跳都要碰上一次改路由和一个正在下线的 vCPU | SPI 等到那个 vCPU 再次上线 | 读 | 接受，已有 `ponytail:` 注释 |
+| 1a | 两个 vCPU 同时 CPU_OFF，其间有清除：丢一次新 SPI | 在。`vgic/vgic.c:746`（`off_hand`）按下线 vCPU 的记录丢副本 | ≥ 3 个 vCPU 的 guest，还要两次改路由正好落在窗口里。现有静态配置都是 2 个 vCPU；Linux 一次只下线一个 | 本 VM 丢一次中断 | 复现（第二次改路由只做到“写完 IROUTER、还没搬集合”；去掉清除的对照不丢） | 接受，后续 3。2026-12-28 补：**已修** 6ce225dd |
+| 1b | 改路由与清除重叠：多一次边沿 | 在。`vgic/vgic_v3_mmio.c:262`（`vgic_post_run`）在 `vgic_lock` 外搬副本 | 2 个 vCPU 的 guest | 本 VM 多一次中断，驱动本来就要容忍 | 读 | 接受，后续 3。2026-12-28 补：复现，**已修** 6ce225dd |
+| 1c | 转交的跳数上限 | 在。`vgic/vgic.c:769`（`off_move`）最多 `VCPUS_PER_VM`（4）跳 | 每一跳都要碰上一次改路由和一个正在下线的 vCPU | SPI 等到那个 vCPU 再次上线 | 读 | 接受，已有 `ponytail:` 注释。2026-12-28 补：上限已不存在，6ce225dd |
 | **2a** | 从别的帧使能 PPI 27 会丢 | 在，三处：`vgic/vgic.c:1146`、`:1205`，`irq/irq_handler.c:116-123`，见 P1 | 2 个 vCPU 的 guest；Linux 只写自己的帧 | 目标 vCPU 没有时钟，只伤本 VM | 复现两种交错；缺屏障是读 | **已修** 9a6b506a |
 | 2b | `GICR_ICACTIVER0` 对睡着的 vCPU | **没有缺陷**：会唤醒，切入后副本离开 LR | — | — | 复现为正常 | 已补测试（A5） |
 | 2c | 睡着的 vCPU 的直通电平线停在 Active | **没有缺陷**：会唤醒，切入后物理 SPI 停用 | — | — | 复现为正常 | 已补测试（A5） |
@@ -32,7 +32,7 @@
 | 3a | `gic_spi_disable` 等 RWP 没有上限 | 在。`irq/gic_v3.c:186` | guest 触发不了：RWP 只由硬件清；三处调用都持 `pt_lock`，本工程不会有别人不停写 GICD 让它清不掉。只有 GIC 坏了才会 | 本 pCPU 在 EL2 无声地转，握着 `pt_lock`；别的 pCPU 一碰直通 SPI 也卡住 | 读 | 后续 1 |
 | 3b | 等 redistributor 唤醒没有上限 | 在。`irq/gic_v3.c:71`、`cpu/secondary.c:83` | 只在启动时 | 启动无声地停住 | 读 | 后续 1 |
 | 3c | ITS、SMMU | **已有上限**：`irq/gic_its.c` 的 `its_send`、`iommu/smmuv3.c` 的 `sync` 超时后打印并停机；初始化超时则不用该硬件 | — | — | 读 | 关闭 |
-| 4 | SYSTEM_OFF 窗口：`drained()` 把刚置 OFF、还在 guest 里跑的 vCPU 当作已确认 | 在。`common/irq/ptdev.c:54`（`drained`，在 `hypervisor/` 下） | 旧 guest 关机，同时 Service VM 释放并改派同一条线，都在 kick 落地之前 | 旧 guest 若正好 EOI，新主人的这次中断被提前停用。拆除不受影响：它要求已暂停且每个 pCPU 应答 | 复现（assign 返回 0，旧 LR 仍是 HW 链接）；后果是推断 | 接受，后续 4 |
+| 4 | SYSTEM_OFF 窗口：`drained()` 把刚置 OFF、还在 guest 里跑的 vCPU 当作已确认 | 在。`common/irq/ptdev.c:54`（`drained`，在 `hypervisor/` 下） | 旧 guest 关机，同时 Service VM 释放并改派同一条线，都在 kick 落地之前 | 旧 guest 若正好 EOI，新主人的这次中断被提前停用。拆除不受影响：它要求已暂停且每个 pCPU 应答 | 复现（assign 返回 0，旧 LR 仍是 HW 链接）；后果是推断 | 接受，后续 4。2026-12-28 补：**已修** 5dbcab2e |
 | 5 | `sched_vm_resume` 靠 LDAR 的次序 | `common/sched/sched.c:143`，现在**不是缺陷**：Makefile 没有 `-march` / `-mcpu`，编译器不会用 LDAPR；上一片的反汇编 `ldapr` 为 0 | 无 | 若改用 `+rcpc`：被暂停的 vCPU 可能不再入队 | 读；herd7 见上一片 | 接受，后续 5 |
 
 xvisor 的 RWP 等待有上限，超时打印后继续（`drivers/irqchip/irq-gic-v3.c:146`），Linux 6.12.103 同样（1 s）。
@@ -173,6 +173,8 @@ QEMU 上另跑 3 个（`red/qmut.txt`）：
 2. **VENG1 关着时到来的时钟会一直屏蔽 PPI 27**（分诊时读到，未复现）：`irq_handler.c` 的第三个分支置标志，只有再写 `ISENABLER0` 才解除。这个写还有一个竞态：别的 vCPU 同时写 `ISENABLER0` 时，使能会被它盖掉。修这一条要两样一起解决。先使能 PPI 27、后开 ICC_IGRPEN1 是合法次序，这样的 guest 只收到一次时钟；Linux 若在 CPU_PM 里关 group 1（要有 idle-states 节点，现在没有）也会碰到。候选：像 KVM 一样照常 HW 链接；要先弄清当年“会卡在 Active”的情形，P2 可能已是它的一半。
    **2026-12-28 补：已修**，按这个候选，分支已删；QEMU 上先复现（[spec](2026-12-28-vtimer-group-off.md)）。
 3. **一次搬一个副本，整跳都在 `vgic_lock` 内**（1a、1b）：ICPENDR 就不会落在一跳中间，`off_hand` 不必再看记录，代码更少（推断）。要重排现有的竞态用例。出现 3 个以上 vCPU 并且并发下线的 guest 时做。
+   **2026-12-28 补：已修**（6ce225dd），1b 和跳数上限一并关掉。见[SPI 转交的缺口](2026-12-28-spi-handover-gaps.md) R1。
 4. **SYSTEM_OFF 窗口**：每 vCPU 一个“已离开硬件”标志，触发条件见 `drained()` 的 `shortcut:`。
+   **2026-12-28 补：已修**（5dbcab2e），`shortcut:` 注释已删。后果也在 host 上复现：旧 guest 的 EOI（由测试模拟）停用了新主人的中断。见[SPI 转交的缺口](2026-12-28-spi-handover-gaps.md) R2。
 5. **`+rcpc`**：打开它之前，`sched_vm_resume` 在读 vCPU 状态前加全屏障，并重跑反汇编检查。
 6. 写别的 vCPU 的帧的 `ICACTIVER0` / `ISPENDR0` / `ICPENDR0`，对 PPI 27 仍忽略。

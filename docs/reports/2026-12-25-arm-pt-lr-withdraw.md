@@ -143,6 +143,7 @@ fix `9487bbe0`、test `6b91dd61`，全部通过，明细见 [spec](../superpower
 - **D1 的四个调用点只有评审看过**；`vgicd_spi_hw` 本身有 host 测试。**settle 跳过已确认 vCPU 的那一步没有测试。**
 - **SYSTEM_OFF 的窗口**：被 SYSTEM_OFF 扫为 OFF 的 vCPU，从 OFF 发布到 kick 落地之间（大约一次 IPI）guest 可能还在运行，
   `drained` 已把它当作确认过。最坏是新主人一次中断被提前停用，旧 guest 掌握不了这个时机。2026-12-26 补：核实后不修，`drained()` 里有 `shortcut:` 注释，见[中断状态缺口](../superpowers/specs/2026-12-26-irq-state-gaps.md)第 5 项。
+  2026-12-28 补：已修，见[SPI 转交的缺口](../superpowers/specs/2026-12-28-spi-handover-gaps.md) R2。
 - **每次陷入的 DIR，只要是直通 SPI 的，就取一次全局 `pt_lock`**（见上面的代价）。
 - **PCI 形式的 assign** 在同样情况下回 EINVAL，DM 当作 "MSI only" 放弃 INTx，安全失败；只在运行中的 VM 被 hc release
   之后立刻经 PCI assign 时会遇到，DM 自己不这样做。

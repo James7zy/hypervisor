@@ -140,6 +140,7 @@ Linux 6.12 的核心代码不读 SPI 的 pending（`__synchronize_irq` 读的是
 - 只改 `drained` 的条件不行：静态亲和下，OFF 的 vCPU 一直是它那个 pCPU 的当前 vCPU，“OFF 且不是当前 vCPU”会让 assign 一直 EBUSY。
 - 正确的修法要加每 vCPU 的“已离开硬件”标志：kick 处理和运行循环看到 OFF 时置位，load 时清掉，`drained` 对 OFF 的当前 vCPU 检查它，配一道屏障。代价超过收益。
 - 不修；6b0f1ee6 在 `drained()` 写了 `shortcut:` 注释：窗口有多大，以及重新设计的触发条件（线能在 µs 内自动换主，或 DM 在 Guest 关机时搬线）。
+- 2026-12-28 补：**已修**（5dbcab2e），用每 vCPU 的标志，但由停机方置位、运行循环清掉，只碰停机路径；`shortcut:` 注释已删。见[SPI 转交的缺口](2026-12-28-spi-handover-gaps.md) R2。
 
 ## 测试
 
@@ -191,6 +192,7 @@ W3 存活是等价的：`vwdt_fire` 在设备锁下算 `act` 之前已经查过 
 
 1. **SYSTEM_OFF 的窗口**（第 5 项）：约一次 IPI，代码里有 `shortcut:` 注释和重新设计的触发条件。
    2026-12-28 补：复核后仍**接受**。host 上复现了前半：OFF 发布后 assign 返回 0，旧 LR 仍是 HW 链接；中断被提前停用仍是推断。见[遗留缺口分诊](2026-12-28-irq-lifecycle-leftovers.md)第 4 项。
+   2026-12-28 再补：**已修**，见[SPI 转交的缺口](2026-12-28-spi-handover-gaps.md) R2。
 2. ~~**拆除期间 `vwdt_fire` 的复位分支**~~（RED 新发现，读代码所得，未复现）：
    - 交错：第二次到期时 `vwdt_fire` 在设备锁下看到有 vCPU 在线，算出 `VWDT_RESET`；放锁后另一个 pCPU 的拆除走到 `vcpus_off`，它把 `stopping` 清成 0；然后 `vwdt_fire` 调 `vm_guest_stop`，把 `stopping` 又置成 1，并发出一次 GUEST_RESET 事件。
    - 后果：复位之后再启动的 VM 带着 `stopping` = 1，PSCI CPU_ON 一律失败，只有一个 vCPU；DM 还会收到一个多余的 GUEST_RESET 事件。
