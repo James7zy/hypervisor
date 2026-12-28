@@ -729,6 +729,45 @@ u32 vgic_running_prio(void)
     return vgic_ap_running_prio(ap, vgic_apr_count, vgic_prebits);
 }
 
+bool vgic_spi_follow(struct vm *m, u32 id)
+{
+    struct vcpu *t = &m->vcpu[vgicd_spi_target(m, id)];
+    bool moved = false;
+
+    for (u32 i = 0; i < (u32)VCPUS_PER_VM; i++)
+        if (&m->vcpu[i] != t)
+            moved = vgic_spi_clear(&m->vcpu[i], id) || moved;
+    if (moved) {
+        spin_lock(&t->arch.spi_lock);
+        pend_set(t, id, true);
+        spin_unlock(&t->arch.spi_lock);
+    }
+    return moved;
+}
+
+/* v going or gone off (lr_off): `id` in its pending set goes where it is
+ * routed (an SPI: evicted back there after its reroute, or pended on v by a
+ * raise that read the old route) or mapped (an LPI, after its MOVI) now. A
+ * target going off too keeps it: the next reroute or MOVI takes it along.
+ * No lock held. */
+static void off_move(struct vcpu *v, u32 id)
+{
+    struct vm *m = v->owner;
+    u32 to;
+    bool moved;
+
+    if (id >= VGIC_LPI_BASE) {          /* as an MSI pends: no DISCARD or MOVI between */
+        moved = vits_lpi_off(m, id, v->vcpu_idx, &to);
+    } else {
+        spin_lock(&m->arch.vgic_lock);
+        to = vgicd_spi_target(m, id);
+        moved = vgic_spi_follow(m, id);
+        spin_unlock(&m->arch.vgic_lock);
+    }
+    if (moved)
+        vgic_spi_notify(&m->vcpu[to]);
+}
+
 /* PSCI CPU_OFF of the current vCPU, before it goes OFF: vgic_init at its
  * next CPU_ON blanks the list registers, so hand their SPIs and LPIs on
  * now. One still pending is sent again to its route target (Linux reroutes a CPU's lines
@@ -736,87 +775,12 @@ u32 vgic_running_prio(void)
  * servicing is deactivated: a passthrough SPI at the distributor, a level
  * line through its resample. The PMU's PPI is dropped, its physical one
  * left Active until the next fresh load's vgic_pmu_reset. */
-static void spi_notify(struct vcpu *target, bool local);
-
-/* the vCPU SPI `id`, held by v, goes to now: its route target (v itself
- * for a 1-of-N or unaffinable one, as vgicd_spi_target names it). An LPI
- * moves under the vITS lock instead (vits_lpi_off). */
-static struct vcpu *off_target(struct vcpu *v, u32 id)
-{
-    return &v->owner->vcpu[vgicd_spi_target(v->owner, id)];
-}
-
-/* `id`, taken from v going off (or from a vCPU it was handed to, see
- * off_move), pended on t != v under t's spi_lock: an
- * ICPENDR records on v before it clears the sets, so it either finds the
- * pend or left its record for lr_clr_drop to see. Not a new send, so
- * t's own record stays, and take() leaves the pend till that is applied.
- * One cleared goes to cl[] for lr_clr_done.
- * True if pended on t and t is going off too, after its scan perhaps
- * (the same order as vgic_inject_spi's): the caller moves it on. */
-static bool off_hand(struct vcpu *v, struct vcpu *t, u32 id, u32 *cl, u32 *ncl)
-{
-    u32 phys = id < 1020U ? vgicd_spi_phys(v->owner, id) : 0U;
-
-    spin_lock(&t->arch.spi_lock);
-    bool cleared = lr_clr_drop(v, VGIC_LR_WANT(id, phys), cl, ncl);
-    if (!cleared)
-        pend_set(t, id, true);
-    spin_unlock(&t->arch.spi_lock);
-    if (!cleared)
-        spi_notify(t, false);
-    return !cleared && __atomic_load_n(&t->arch.lr_off, __ATOMIC_RELAXED);
-}
-
-/* v going or gone off (lr_off): `id` in v's own pending set goes to
- * off_target if that is another vCPU -- an SPI evicted back there after
- * its reroute, an LPI after its MOVI, or one a raise pended on v after
- * reading the old route. Taken under v's spi_lock, so of two takers one
- * hands it on; handed to a vCPU going off too, it follows the route on
- * from there. A clear meanwhile is found on v's record at every hop
- * (ICPENDR records on every vCPU but its own): v stays in its CPU_OFF,
- * while a later hop's source may be on again and the clear its own. An LPI
- * goes one hop: pended where it is mapped, the next MOVI takes it along.
- * No lock held.
- * ponytail: VCPUS_PER_VM hops at most, each after a reroute meanwhile (a
- * route to the vCPU it is on ends it); past that it waits on an off vCPU
- * till its CPU_ON. Rethink if a guest needs SPIs rerouted that fast
- * across vCPUs going off. */
-static void off_move(struct vcpu *v, struct vcpu *u, u32 id)
-{
-    for (u32 hop = 0; hop < (u32)VCPUS_PER_VM; hop++) {
-        struct vcpu *t;
-        u32 cl[1], ncl = 0;
-
-        if (id >= VGIC_LPI_BASE) {          /* as an MSI pends: no DISCARD or MOVI between */
-            u32 to;
-
-            if (vits_lpi_off(v->owner, id, u->vcpu_idx, &to))
-                spi_notify(&v->owner->vcpu[to], false);
-            return;
-        }
-        t = off_target(u, id);
-        if (t == u)
-            return;
-        spin_lock(&u->arch.spi_lock);
-        bool had = ((*pend_word(u, id) >> (id % 64U)) & 1ULL) != 0ULL;
-        pend_set(u, id, false);
-        spin_unlock(&u->arch.spi_lock);
-        bool on_off = had && off_hand(v, t, id, cl, &ncl);
-        lr_clr_done(v, cl, ncl);
-        if (!on_off)
-            return;
-        u = t;
-    }
-}
-
 void vgic_cpu_off(void)
 {
     struct vcpu *v = current_vcpu();
     u32 pend[3], hwact[3], done[3], cl[3], np, nh, ncl = 0;
 
-    /* A clear whose kick is still to come, applied now: left on record it
-     * would also drop, below, an SPI sent after it and handed on to v.
+    /* A clear whose kick is still to come, applied now as that kick would.
      * First: a level line it completes may be listed again. */
     vgic_lr_clear_asked(v);
     u64 lr[3] = { SYSREG_READ(ICH_LR1_EL2), SYSREG_READ(ICH_LR2_EL2),
@@ -871,7 +835,7 @@ void vgic_cpu_off(void)
 
         for (; bits != 0ULL; bits &= bits - 1ULL)
             if (base + (u32)__builtin_ctzll(bits) >= 32U)   /* the PMU's PPI stays */
-                off_move(v, v, base + (u32)__builtin_ctzll(bits));
+                off_move(v, base + (u32)__builtin_ctzll(bits));
     }
     for (u32 i = 0; i < nd; i++)
         virq_eoi(v->owner, done[i]);
@@ -1102,8 +1066,6 @@ bool vgic_spi_clear(struct vcpu *v, u32 intid)
 
 void vgic_inject_spi(struct vcpu *target, u32 intid)
 {
-    bool local = target == current_vcpu();
-
     if ((intid >= 32U && intid < VGIC_SPI_WORDS * 64U) ||
         (intid >= VGIC_LPI_BASE && intid < VGIC_LPI_BASE + VGIC_LPI_NR &&
          vits_present(target->owner))) {
@@ -1116,14 +1078,14 @@ void vgic_inject_spi(struct vcpu *target, u32 intid)
          * CPU_OFF scanned that word, from a route read before a reroute,
          * follows the route now */
         if (intid < VGIC_LPI_BASE && __atomic_load_n(&target->arch.lr_off, __ATOMIC_RELAXED))
-            off_move(target, target, intid);
+            off_move(target, intid);
     }
-    spi_notify(target, local);
+    vgic_spi_notify(target);
 }
 
-/* target's pending set grew: its list refilled here, or its pCPU kicked */
-static void spi_notify(struct vcpu *target, bool local)
+void vgic_spi_notify(struct vcpu *target)
 {
+    bool local = target == current_vcpu();
     u32 pcpu = target->owner->config->vcpu_pcpu[target->vcpu_idx];
 
     if (local)
@@ -1287,7 +1249,7 @@ void vgic_block(struct vcpu *v)
      * wake us. The re-delivery's sched_wake undoes the block.
      * The clears asked of v first: the flush leaves an SPI with a clear on
      * record, and its kick may find another vCPU current. The fence pairs
-     * with spi_notify's dsb: an SPI pended before v was BLOCKED (no wake)
+     * with vgic_spi_notify's dsb: an SPI pended before v was BLOCKED (no wake)
      * is seen here, with any clear older than it. */
     __atomic_thread_fence(__ATOMIC_SEQ_CST);
     vgic_lr_clear_asked(v);

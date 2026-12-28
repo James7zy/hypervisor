@@ -37,8 +37,18 @@ void vgic_inject_hw(struct vcpu *vcpu, u32 vintid, u32 pintid, u8 prio);
 /* Make SPI `intid` pending for `target` (its pending set, under spi_lock)
  * and get it delivered: flush now when target is this pCPU's current vCPU,
  * else kick the target's affinity pCPU, whose kick handler flushes. Return
- * means delivery initiated, not acknowledged; edges coalesce. */
+ * means delivery initiated, not acknowledged; edges coalesce. May take the
+ * VM's vgic_lock (a target going off): held by no caller, nor pt_lock. */
 void vgic_inject_spi(struct vcpu *target, u32 intid);
+/* Under m's vgic_lock: SPI `id` in any pending set but its route target's
+ * goes to that one; true if one did, and the caller calls vgic_spi_notify
+ * on the target once unlocked. The lock keeps the route, and a clear
+ * (ICPENDR) whole on either side: a copy found here is newer than every
+ * clear done, so only the target's own record (lr_clr) still counts. */
+bool vgic_spi_follow(struct vm *m, u32 id);
+/* target's pending set grew: its list refilled if it is current here, else
+ * its pCPU kicked; woken if BLOCKED. No vGIC, vITS or spi_lock held. */
+void vgic_spi_notify(struct vcpu *target);
 
 /* The current vCPU's trapped ICC_DIR_EL1 write (vgic.c). */
 void vgic_deactivate(u32 vintid);
@@ -59,8 +69,8 @@ void vgic_flush(struct vcpu *vcpu);
 void vgic_deliver(struct vcpu *vcpu, bool on);
 /* Any SPI (or LPI) pending for `vcpu` (unlocked, relaxed: a wake probe). */
 bool vgic_spi_any(struct vcpu *vcpu);
-/* Drop SPI `intid` from `vcpu`'s pending set (GICD_ICPENDR, or a reroute);
- * true if it was there. */
+/* Drop SPI `intid` from `vcpu`'s pending set (GICD_ICPENDR, a reroute, a
+ * passthrough release); true if it was there. */
 bool vgic_spi_clear(struct vcpu *vcpu, u32 intid);
 u32  vgic_spi_state(struct vm *m, u32 idx, bool active);
 u32  vgic_ppi_state(struct vcpu *v, bool active);

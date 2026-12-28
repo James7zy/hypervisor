@@ -205,6 +205,14 @@ void vgic_vtimer_clear_active(struct vcpu *v) { vt_deact++; check(v == current_v
 /* it writes this pCPU's live list registers: only ever the current vCPU */
 void vgic_flush(struct vcpu *v) { check(v == current_vcpu()); }
 void vgic_inject_spi(struct vcpu *t, u32 intid) { check(vcpu_ok(t) && intid >= 32U && intid < 1020U); }
+bool vgic_spi_follow(struct vm *m, u32 id)
+{
+    check(m >= &vm[0] && m < &vm[NR_VMS] && id >= 32U && id < 1020U &&
+          __atomic_load_n(&m->arch.vgic_lock.next, __ATOMIC_RELAXED) !=
+              __atomic_load_n(&m->arch.vgic_lock.owner, __ATOMIC_RELAXED));
+    return (rnd() & 1U) != 0U;
+}
+void vgic_spi_notify(struct vcpu *t) { check(vcpu_ok(t)); }
 void vgic_sgi_clear_pending(struct vcpu *v, u32 mask) { (void)mask; check(vcpu_ok(v)); }
 void vgic_sgi_putback(struct vcpu *v, u32 bits) { (void)bits; check(vcpu_ok(v)); }
 u32 vgic_lr_clr_withdraw(struct vcpu *v, u32 base, u32 mask) { (void)mask; check(vcpu_ok(v) && base == 0U); return 0U; }

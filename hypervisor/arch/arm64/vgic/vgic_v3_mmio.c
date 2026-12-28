@@ -130,6 +130,7 @@ struct vgic_post {
     struct vcpu *drain;      /* re-drain this vCPU's pending SGIs */
     bool spi_enabled;        /* refill every vCPU holding a pending SPI */
     u32  reroute;            /* this SPI's IROUTER changed (0: none) */
+    bool moved;              /* ... and a pending copy went to its target */
     u32  pend_base;          /* GICD_ISPENDR: SPIs pend_base + n, for each */
     u32  pend;               /* bit n set, are made pending */
     bool lpis_enabled;       /* a GICR_CTLR set EnableLPIs */
@@ -228,9 +229,9 @@ static void vgic_post_run(struct vgic_post *p)
         vgic_post_flush(p->drain);
         sched_wake(p->drain);         /* a BLOCKED one not current there */
     }
-    /* A pending SPI follows its new route. One already in the old vCPU's
-     * LRs (pending or active) finishes there; if that vCPU CPU_OFFs first,
-     * vgic_cpu_off hands it on. */
+    /* A pending SPI followed its new route (irouter_write). One already in
+     * the old vCPU's LRs (pending or active) finishes there; if that vCPU
+     * CPU_OFFs first, vgic_cpu_off hands it on. */
     if (p->reroute != 0U) {
         /* A passthrough SPI's physical side follows too, so it is taken
          * on the target's pCPU instead of costing a kick every time.
@@ -256,22 +257,17 @@ static void vgic_post_run(struct vgic_post *p)
         }
         spin_unlock(&pt_lock);
 
-        for (u32 i = 0; i < VCPUS_PER_VM; i++) {
-            struct vcpu *v = &p->m->vcpu[i];
-
-            if (v != t && vgic_spi_clear(v, p->reroute))
-                vgic_inject_spi(t, p->reroute);
-        }
+        if (p->moved)
+            vgic_spi_notify(t);
     }
     /* Software-pending SPIs (Linux resends a lost edge this way) go to
      * their route target like any other SPI; a disabled one waits there.
      * A passthrough SPI is pended at its physical source instead, so EL2
      * takes it and links it while Active, as for the device's own edge.
      * Injected after the lock: an ICPENDR serialised just after may run
-     * first and miss it -- one spurious edge, as for a reroute. A bound
-     * one is read again and pended in one pt_lock section: released and
-     * bound to another VM meanwhile, it would pend that VM a stray
-     * interrupt. An unbound one takes no lock, so a VM's own SPIs never
+     * first and miss it -- one spurious edge. A bound one is read again
+     * and pended in one pt_lock section: released and bound to another VM
+     * meanwhile, it would pend that VM a stray interrupt. An unbound one takes no lock, so a VM's own SPIs never
      * queue behind another VM's reroute; one bound just after it is
      * pended in software, as if the write came first. */
     for (u32 b = 0; b < 32U; b++) {
@@ -390,8 +386,10 @@ static void irouter_write(struct vm *m, u32 idx, u64 val, struct vgic_post *post
      * nothing else from this write, and old or new target is a route the
      * GIC allows an interrupt already in flight. */
     __atomic_store_n(&m->arch.vgicd.irouter[idx], val, __ATOMIC_RELAXED);
-    if (vgicd_spi_target(m, idx + 32U) != was)
+    if (vgicd_spi_target(m, idx + 32U) != was) {
         post->reroute = idx + 32U;
+        post->moved = vgic_spi_follow(m, idx + 32U);
+    }
 }
 
 static void vgicd_write(struct vgicv3_dist *d, u64 off, u32 val, u8 size,

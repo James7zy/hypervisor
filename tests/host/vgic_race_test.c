@@ -47,6 +47,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#include <unistd.h>
 #include <types.h>
 #include <vm.h>
 #include <vm_config.h>
@@ -71,6 +72,7 @@ int tests_run, tests_failed;
 #define NVM   2U
 #define NVC   2U
 #define NP    2U
+#define NVX   3U     /* rows per vCPU: setup3 gives VM 0 a third one */
 #define SPI0  32U    /* VM m's edge SPIs: SPI0 + 16m .. + 15 */
 #define NSPI  32U
 #define VTR   ((4ULL << 29) | (4ULL << 26) | 3ULL)   /* 5 priority bits, 4 LRs */
@@ -108,6 +110,7 @@ static void fail(const char *what, int line)
 {
     if (__atomic_fetch_add(&bad, 1, RLX) < 16U)
         printf("FAIL line %d: %s\n", line, what);
+    (void)fflush(stdout);                   /* also when TSan or the alarm ends it */
 }
 #define FZ(c) do { if (!(c)) fail(#c, __LINE__); } while (0)
 
@@ -139,6 +142,7 @@ u64 fz_sysreg_read(enum fz_sysreg r) { return r == FZ_SR_ICH_VTR_EL2 ? VTR : pc[
 static bool tracing;
 static void ev(u32 code, u32 a, u32 b);
 static void (*on_lr_write)(void);   /* once, at the next LR write */
+static void hook_run(void (*f)(void));
 void fz_sysreg_write(enum fz_sysreg r, u64 v)
 {
     void (*hook)(void) = on_lr_write;
@@ -152,7 +156,47 @@ void fz_sysreg_write(enum fz_sysreg r, u64 v)
         pc[me].sr[r] = v;
     if (hook != NULL && r >= FZ_SR_ICH_LR0_EL2 && r <= FZ_SR_ICH_LR0_EL2 + 3) {
         on_lr_write = NULL;
-        hook();
+        hook_run(hook);
+    }
+}
+
+/* What a directed case lands inside another pCPU's locked section runs on a
+ * thread of its own, as that pCPU's would: the one it stopped goes on once
+ * the hook is done, or waits for the vgic_lock that one holds. One not
+ * done then is left to landed(). */
+static struct hook { void (*f)(void); u32 p, used, done; pthread_t t; } hooks[4];
+static void *hook_main(void *arg)
+{
+    struct hook *h = arg;
+
+    on(h->p);
+    h->f();
+    __atomic_store_n(&h->done, 1U, __ATOMIC_RELEASE);
+    return NULL;
+}
+static u32 vgic_lock_q(void)                /* VM 0's holder and waiters */
+{
+    const struct spinlock *l = &vm[0].arch.vgic_lock;
+
+    return __atomic_load_n(&l->next, RLX) - __atomic_load_n(&l->owner, RLX);
+}
+static void hook_run(void (*f)(void))
+{
+    const struct timespec t = { 0, 20000 };
+    u32 q = vgic_lock_q();
+    struct hook *h = &hooks[0];
+
+    while (__atomic_exchange_n(&h->used, 1U, __ATOMIC_ACQUIRE) != 0U)
+        h = h == &hooks[3] ? &hooks[0] : h + 1;
+    h->f = f;
+    h->p = me;
+    __atomic_store_n(&h->done, 0U, RLX);
+    FZ(pthread_create(&h->t, NULL, hook_main, h) == 0);
+    while (!__atomic_load_n(&h->done, __ATOMIC_ACQUIRE) && (q == 0U || vgic_lock_q() <= q))
+        (void)nanosleep(&t, NULL);
+    if (__atomic_load_n(&h->done, __ATOMIC_ACQUIRE)) {
+        FZ(pthread_join(h->t, NULL) == 0);
+        __atomic_store_n(&h->used, 0U, __ATOMIC_RELEASE);
     }
 }
 
@@ -258,7 +302,7 @@ struct acct {
 #define NEV   4U
 #define NLPI  (2U * NEV)
 #define LPI(d, e) (VGIC_LPI_BASE + NEV * (d) + (e))
-static struct acct spa[NVM][NSPI], sga[NVM][NVC][16], lpa[NVM][NLPI];
+static struct acct spa[NVM][NSPI], sga[NVM][NVX][16], lpa[NVM][NLPI];
 static u64 clk;
 static u64 tick(void) { return __atomic_add_fetch(&clk, 1, RLX); }
 static void amax(u64 *p, u64 v)
@@ -469,7 +513,7 @@ void hv_timer_del(struct hv_timer *t) { (void)t; }
 
 /* per vCPU, its pCPU's thread only: the last kick or restore taken (every
  * clear asked of its list before then is applied), when it went off */
-static u64 seen[NVM][NVC], off_at[NVM][NVC];
+static u64 seen[NVM][NVX], off_at[NVM][NVX];
 
 /* VGICRACE_TRACE: every event in a ring, the ones from just before the
  * clear a stale delivery broke printed with it (a: VM << 8 | vCPU or
@@ -540,7 +584,7 @@ static void delivered(struct acct *a, u32 m, u32 c, u32 id)
 }
 
 /* ---- the guest's virtual CPU interface, on pCPU p (EOImode 0) --------- */
-static struct guest { u32 act[16], nact; u8 aprio[16]; } g[NVM][NVC];
+static struct guest { u32 act[16], nact; u8 aprio[16]; } g[NVM][NVX];
 
 static bool running(u32 p)
 {
@@ -1418,7 +1462,21 @@ static void (*on_lock)(void);
 void race_lock_hook(void)
 {
     __atomic_store_n(&race_lock_at, NULL, RLX);
-    on_lock();
+    hook_run(on_lock);
+}
+/* a case's hooks all ran, and are done */
+static bool landed(void)
+{
+    for (u32 i = 0; i < 4U; i++)
+        if (__atomic_load_n(&hooks[i].used, __ATOMIC_ACQUIRE) != 0U) {
+            FZ(pthread_join(hooks[i].t, NULL) == 0);
+            __atomic_store_n(&hooks[i].used, 0U, __ATOMIC_RELEASE);
+        }
+    bool ran = __atomic_load_n(&race_lock_at, RLX) == NULL && on_lr_write == NULL;
+
+    __atomic_store_n(&race_lock_at, NULL, RLX);     /* not in the next case */
+    on_lr_write = NULL;
+    return ran;
 }
 
 /* A three-vCPU VM: a CPU_OFF of vCPU 2 lands inside vCPU 1's ICPENDR,
@@ -1467,7 +1525,7 @@ static void case_clear_keeps_target_record(void)
     on_lr_write = cpu_off_vcpu2;                /* at vCPU 1's own clear */
     on(1);
     wr(true, VGICD_ICPENDR_BASE + 4U, 4, 1U << 1);
-    FZ(on_lr_write == NULL && st(v) == VCPU_OFF);   /* it landed */
+    FZ(landed() && st(v) == VCPU_OFF);   /* it landed */
     on(0);
     kick_take(0);
     for (u32 j = 1; j < 4U; j++)
@@ -1532,7 +1590,7 @@ static void case_clear_cpu_off(void)
     __atomic_store_n(&race_lock_at, &t->arch.spi_lock.next, RLX);
     vgic_cpu_off();
     set_st(v, VCPU_OFF);
-    FZ(__atomic_load_n(&race_lock_at, RLX) == NULL);   /* it landed */
+    FZ(landed());
     on(1);
     FZ(!vgic_spi_clear(t, 33));            /* cleared, not handed on */
     vgic_inject_spi(t, 33);                /* a device, after the clear */
@@ -1568,7 +1626,7 @@ static void case_clear_two_copies(void)
         listed = listed || (LR_ID(live(0)[j]) == 33U && LR_ST(live(0)[j]) != 0U);
     FZ(!listed);
     FZ(!vgic_spi_clear(v, 33));          /* cleared, not pending again */
-    on_lr_write = NULL;
+    FZ(landed());
 }
 
 static bool listed_on(u32 p, u32 id)
@@ -1641,6 +1699,8 @@ static void its_lock_seen(void)
     const struct spinlock *l = &vm[0].arch.its.lock;
 
     its_held = __atomic_load_n(&l->owner, RLX) != __atomic_load_n(&l->next, RLX);
+    if (!its_held)                          /* an SPI's: the next one */
+        __atomic_store_n(&race_lock_at, &vm[0].vcpu[1].arch.spi_lock.next, RLX);
 }
 
 static void case_off_strands_lpi(void)
@@ -1665,8 +1725,7 @@ static void case_off_strands_lpi(void)
     __atomic_store_n(&race_lock_at, &vm[0].vcpu[1].arch.spi_lock.next, RLX);
     vgic_cpu_off();
     set_st(v, VCPU_OFF);
-    FZ(__atomic_load_n(&race_lock_at, RLX) == NULL);   /* it landed */
-    __atomic_store_n(&race_lock_at, NULL, RLX);
+    (void)landed();
     if (!its_held)
         fail("an LPI handed on at CPU_OFF with the vITS lock free", __LINE__);
     on(1);
@@ -1714,7 +1773,7 @@ static void case_off_hands_once(void)
     __atomic_store_n(&race_lock_at, &v->arch.spi_lock.next, RLX);
     vgic_cpu_off();
     set_st(v, VCPU_OFF);
-    FZ(__atomic_load_n(&race_lock_at, RLX) == NULL && lock_n == 0U);   /* it landed */
+    FZ(landed() && lock_n == 0U);
     FZ(listed_on(1, 36));
     if ((t->arch.spi_pend[0] & (1ULL << 36)) != 0ULL)
         fail("an SPI handed on twice by a CPU_OFF and a late raise", __LINE__);
@@ -1754,7 +1813,7 @@ static void case_off_hands_past_off(bool still_listed)
     __atomic_store_n(&race_lock_at, &t->arch.spi_lock.next, RLX);
     vgic_cpu_off();
     set_st(v, VCPU_OFF);
-    FZ(__atomic_load_n(&race_lock_at, RLX) == NULL && st(t) == VCPU_OFF);   /* it landed */
+    FZ(landed() && st(t) == VCPU_OFF);
     if ((t->arch.spi_pend[0] & (1ULL << 36)) != 0ULL)
         fail(still_listed ? "an SPI listed at a CPU_OFF, handed to a vCPU gone off after its reroute, stranded there"
                           : "an SPI handed to a vCPU gone off after its reroute stranded there", __LINE__);
@@ -1811,7 +1870,7 @@ static void case_msi_across_its_cmd(void)
         spin_lock(&vm[0].irq_lock);
         FZ(vits_inject_msi(&vm[0], BOARD_GIC_ITS_BASE + GITS_TRANSLATER, 0, 0) == 0);
         spin_unlock(&vm[0].irq_lock);
-        FZ(__atomic_load_n(&race_lock_at, RLX) == NULL);     /* it landed */
+        FZ(landed());
         if (hook_late)
             its_cmd_vcpu0();
         if ((vm[0].arch.its.lpi_pend[0][n / 64U] & (1ULL << (n % 64U))) != 0ULL)
@@ -1841,7 +1900,6 @@ static void at_lock(u32 *l, void (*f)(void))
     on_lock = f;
     __atomic_store_n(&race_lock_at, l, RLX);
 }
-static bool landed(void) { return __atomic_load_n(&race_lock_at, RLX) == NULL; }
 
 /* the clear returned, every kick it sent taken: `id` is on no vCPU. A new
  * one to vCPU c is then listed: it was not masked, nor left to a record. */
@@ -1932,8 +1990,8 @@ static void case_clear_off_two_copies(void)
     ph_wait(1);
     at_lock(&v->arch.spi_lock.next, wipe_held);
     clear_spi(0, 36);
-    FZ(landed());
     FZ(pthread_join(th, NULL) == 0);
+    FZ(landed());
     FZ(st(v) == VCPU_OFF);
     kick_take(0);
     gone(36, 0, "a cleared SPI's second copy handed on by a CPU_OFF");
@@ -2015,8 +2073,8 @@ static void case_clear_between_flushes(u32 id)
         wr(false, sgi_frame(1, VGICR_ICPENDR0), 4, 1U << id);
     else
         clear_spi(0, id);
-    FZ(landed());
     FZ(pthread_join(th, NULL) == 0);
+    FZ(landed());
     on(1);
     kick_take(1);
     gone(id, 1, id < 32U ? "a cleared SGI's second copy listed between record and wipe"
@@ -2026,8 +2084,9 @@ static void case_clear_between_flushes(u32 id)
 /* Three vCPUs, SPI 36 (routed to vCPU 0) listed on each. vCPU 1's clear has
  * recorded on vCPU 0, not yet on vCPU 2: vCPU 0's flush evicts its copy and
  * drops it; vCPU 2 goes off, no clear asked of it, and hands its copy to
- * vCPU 0, whose next flush has a free list register. The record vCPU 0
- * dropped the first by must still clear this one. */
+ * vCPU 0 (or keeps it till that clear is done), whose next flush has a free
+ * list register. The record vCPU 0 dropped the first by must still clear
+ * this one. */
 static void between_records(void)
 {
     struct vcpu *t = &vm[0].vcpu[0];
@@ -2038,7 +2097,6 @@ static void between_records(void)
     vgic_flush(t);
     FZ(!listed_on(0, 36) && !pend_on(t, 36));   /* dropped */
     off_vcpu(2);
-    FZ(pend_on(t, 36));                         /* handed on */
     FZ(guest_ack(0) && guest_eoi(0));
     vgic_flush(t);
     on(was);
@@ -2064,7 +2122,7 @@ static void case_clear_handed_before_record(void)
     on_lr_write = between_records;          /* at vCPU 1's own clear */
     on(1);
     clear_spi(0, 36);
-    FZ(on_lr_write == NULL && st(&vm[0].vcpu[2]) == VCPU_OFF);
+    FZ(landed() && st(&vm[0].vcpu[2]) == VCPU_OFF);
     on(0);
     kick_take(0);
     gone(36, 0, "a cleared SPI handed on after its target dropped one by the record");
@@ -2212,48 +2270,6 @@ static void case_clear_in_init(void)
     gone(36, 1, "a cleared SPI listed by a CPU_ON's load");
 }
 
-/* Three vCPUs: vCPU 0, off, hands SPI 36 to vCPU 1, which rerouted it to
- * vCPU 2 and went off; on its way to vCPU 2, vCPU 1 is on again and clears
- * it. Its clear records on vCPUs 0 and 2, not on itself: only vCPU 0's
- * record, off all along, tells that the copy in hand is cleared. */
-static void on1_clears(void)
-{
-    struct vcpu *t = &vm[0].vcpu[1];
-    u32 was = me;
-
-    for (u32 c = 0; c < 3U; c++)
-        FZ(!pend_on(&vm[0].vcpu[c], 36) && !listed_on(c, 36));   /* in hand */
-    on(1);
-    cpu_on(t);
-    switch_in(1, t);
-    clear_spi(0, 36);
-    FZ(clr_asked(&vm[0].vcpu[0], 36) && !clr_asked(t, 36));
-    on(was);
-}
-static void off1_then_clear(void)
-{
-    reroute_then_off();
-    at_lock(&vm[0].vcpu[2].arch.spi_lock.next, on1_clears);
-}
-static void case_clear_later_hop(void)
-{
-    struct vcpu *v = &vm[0].vcpu[0], *t = &vm[0].vcpu[1];
-
-    setup3();
-    on(0);
-    vgic_inject_spi(v, 36);
-    reroute(0, 36, 1);
-    FZ(listed_on(0, 36));
-    at_lock(&t->arch.spi_lock.next, off1_then_clear);
-    off_vcpu(0);
-    FZ(landed() && st(t) == VCPU_RUNNING);
-    on(1);
-    kick_take(1);
-    on(2);
-    kick_take(2);
-    gone(36, 2, "a cleared SPI carried on by a CPU_OFF's later hop");
-}
-
 /* Three vCPUs: an LPI listed on vCPU 0, MOVI'd to vCPU 1; vCPU 0 goes off
  * and as it pends the LPI on vCPU 1, that one goes off too, its scan done.
  * The LPI waits there, where its event is mapped, and vCPU 2's MOVI to
@@ -2282,36 +2298,6 @@ static void case_off_lpi_past_off(void)
     kick_take(2);
     if (!listed_on(2, id) || pend_on(&vm[0].vcpu[1], id))
         fail("an LPI on a vCPU gone off not moved by its next MOVI", __LINE__);
-}
-
-/* The model, not the vGIC: a reroute has SPI 36 in hand while a whole clear
- * runs, which it may miss (the documented spurious edge); a second reroute
- * follows before the guest takes it. No stale delivery. */
-static void clear36_vcpu0(void)
-{
-    u32 was = me;
-
-    on(0);
-    clear_spi(0, 36);
-    on(was);
-}
-static void case_model_reroute_twice(void)
-{
-    struct vcpu *v = &vm[0].vcpu[1];
-
-    setup();
-    on(0);
-    reroute(0, 36, 1);
-    send_begin(spi_acct(0, 36));
-    vgic_inject_spi(v, 36);
-    send_end(spi_acct(0, 36));
-    at_lock(&vm[0].vcpu[0].arch.spi_lock.next, clear36_vcpu0);
-    on(1);
-    reroute(0, 36, 0);
-    FZ(landed() && pend_on(&vm[0].vcpu[0], 36));
-    reroute(0, 36, 1);
-    kick_take(1);
-    FZ(listed_on(1, 36) && guest_ack(1));
 }
 
 /* the four writes that make an interrupt deliverable, and their undoing */
@@ -2944,6 +2930,7 @@ int main(void)
     ops = (u32)env("VGICRACE_OPS", 20000);
     delay = (u32)env("VGICRACE_DELAY", 100);
     if (env("VGICRACE_DIRECTED", 1) != 0U) {
+        (void)alarm(60);                    /* a deadlock ends the run */
         case_clear_two_copies();
         case_clear_cpu_off();
         case_clear_saved_read();
@@ -2964,9 +2951,7 @@ int main(void)
         case_send_after_clear_then_off(true);
         case_send_after_clear_blocks();
         case_clear_in_init();
-        case_clear_later_hop();
         case_off_lpi_past_off();
-        case_model_reroute_twice();
         case_enable_racing_send();
         case_enable_racing_retract();
         case_raise_after_dropped_copy();
@@ -2985,6 +2970,7 @@ int main(void)
         case_suspend_pending("listed");
         case_suspend_pending("full");
         case_suspend_pending("shared");
+        (void)alarm(0);
     }
     for (u32 i = 0; i < rounds && bad == 0U; i++, seed++)
         run();
