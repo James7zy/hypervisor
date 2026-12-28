@@ -895,6 +895,21 @@ $(BUILD_DIR)/host/gic_its_root_test: tests/host/gic_its_test.c hypervisor/arch/a
 	$(HOST_CC) $(HOST_TEST_CFLAGS) -DCONFIG_PCI_ROOT_BUS=0x40U -o $@ tests/host/gic_its_test.c \
 	    hypervisor/arch/arm64/irq/gic_its_tbl.c
 
+# the physical GIC driver's waits, over fake frames. -fsanitize=thread only
+# makes the compiler announce gic_v3.c's accesses; the test takes the calls,
+# so the link has no TSan runtime.
+$(BUILD_DIR)/host/gic_v3_test: tests/host/gic_v3_test.c tests/host/gic_v3_fake.h \
+    hypervisor/arch/arm64/irq/gic_v3.c hypervisor/arch/arm64/irq/gic_v3.h \
+    hypervisor/arch/arm64/include/arch/sysreg.h hypervisor/include/cpu.h \
+    hypervisor/arch/arm64/board/qemu_virt/board.h tests/host/host_test.h
+	@mkdir -p $(dir $@)
+	$(HOST_CC) $(filter-out $(HOST_SAN),$(HOST_TEST_CFLAGS)) -fsanitize=thread \
+	    -Wno-unused-variable -Ihypervisor/arch/arm64/board/qemu_virt \
+	    -Ihypervisor/arch/arm64/irq -Ihypervisor/arch/arm64/include \
+	    -include tests/host/gic_v3_fake.h -c -o $@.o hypervisor/arch/arm64/irq/gic_v3.c
+	$(HOST_CC) $(HOST_TEST_CFLAGS) -Ihypervisor/arch/arm64/board/qemu_virt \
+	    -Ihypervisor/arch/arm64/irq -o $@ tests/host/gic_v3_test.c $@.o
+
 # EL2 Stage-1 W^X page attributes and RAM window spans.
 $(BUILD_DIR)/host/el2_pt_test: tests/host/el2_pt_test.c hypervisor/arch/arm64/mmu/el2_pt.c \
     hypervisor/arch/arm64/mmu/el2_pt.h tests/host/host_test.h
@@ -1829,7 +1844,7 @@ host-test: $(BUILD_DIR)/host/pause_confirmation_test $(BUILD_DIR)/host/hook_cont
     $(BUILD_DIR)/host/pci_core_test $(BUILD_DIR)/host/pci_conf1_test $(BUILD_DIR)/host/vrtc_test $(BUILD_DIR)/host/x86_io_fwd_test \
     $(BUILD_DIR)/host/x86_pci_test $(BUILD_DIR)/host/vm_x86_pt_test $(BUILD_DIR)/host/pci_vdev_test $(BUILD_DIR)/host/pt_pci_test $(BUILD_DIR)/host/pt_pci_root_test $(BUILD_DIR)/host/pci_cfg_fuzz_test $(BUILD_DIR)/host/pci_dwc_test $(BUILD_DIR)/host/x86_ioapic_test $(BUILD_DIR)/host/amdvi_test $(BUILD_DIR)/host/vtd_test \
     $(BUILD_DIR)/host/iommu_order_vtd_test $(BUILD_DIR)/host/iommu_order_amd_test $(BUILD_DIR)/host/smmuv3_test $(BUILD_DIR)/host/gic_its_test \
-    $(BUILD_DIR)/host/smmuv3_root_test $(BUILD_DIR)/host/gic_its_root_test $(BUILD_DIR)/host/vgic_mmio_test $(BUILD_DIR)/host/vpsci_test $(BUILD_DIR)/host/vgic_sgi_test $(BUILD_DIR)/host/vgic_fuzz_test \
+    $(BUILD_DIR)/host/smmuv3_root_test $(BUILD_DIR)/host/gic_its_root_test $(BUILD_DIR)/host/gic_v3_test $(BUILD_DIR)/host/vgic_mmio_test $(BUILD_DIR)/host/vpsci_test $(BUILD_DIR)/host/vgic_sgi_test $(BUILD_DIR)/host/vgic_fuzz_test \
     $(BUILD_DIR)/host/virtio_pci_test $(BUILD_DIR)/host/x86_vmexit_test $(BUILD_DIR)/host/x86_vmx_test
 	$(BUILD_DIR)/host/pause_confirmation_test
 	$(BUILD_DIR)/host/data_abort_test
@@ -1958,6 +1973,7 @@ host-test: $(BUILD_DIR)/host/pause_confirmation_test $(BUILD_DIR)/host/hook_cont
 	$(BUILD_DIR)/host/gic_its_test
 	$(BUILD_DIR)/host/smmuv3_root_test
 	$(BUILD_DIR)/host/gic_its_root_test
+	$(BUILD_DIR)/host/gic_v3_test
 	$(BUILD_DIR)/host/x86_vmexit_test
 	$(BUILD_DIR)/host/x86_vmx_test
 	$(BUILD_DIR)/host/virtio_pci_test
