@@ -17,10 +17,11 @@
  * Bus 0: a host bridge, a root port 00:01.0 with an SR-IOV PF 01:00.0
  * behind it (MSI 64-bit with masking, MSI-X, PM, PCIe FLR, AF FLR; 3 VFs
  * with MSI and MSI-X), and a plain function 00:02.0 with MSI and MSI-X but
- * no function reset. VM-A (1) mostly holds the PF, VM-B (2) mostly borrows
- * a VF. Each step: a guest access through the VM's trapped ECAM window
- * (1/2/4/8 bytes, any alignment, any BDF) or its MSI-X pages, or create,
- * start, reset, destroy, assign, deassign, INTx of a VM.
+ * no function reset, and before that MSI-X one whose table no BAR holds.
+ * VM-A (1) mostly holds the PF, VM-B (2) mostly borrows a VF. Each step: a
+ * guest access through the VM's trapped ECAM window (1/2/4/8 bytes, any
+ * alignment, any BDF) or its MSI-X pages, or create, start, reset,
+ * destroy, assign, deassign, INTx of a VM.
  *
  * Checked after every step:
  *  - every config access the hypervisor makes is 1, 2 or 4 bytes,
@@ -33,7 +34,8 @@
  *  - a guest reads all ones from a function that is not its own (but the
  *    VFs of its PF that are not lent), and its access writes no other
  *    function nor another function's MSI-X table;
- *  - a function no VM holds: no decoding, bus mastering, MSI / MSI-X, no
+ *  - an MSI-X capability with its table outside its BAR is never on;
+ *  - a function no VM holds: no decoding, bus mastering, MSI / MSI-X, INTx, no
  *    Stage-2 page, MSI-X trap, MSI or INTx binding, IOMMU owner; a VM's
  *    Stage-2 pages and traps are those of the functions it holds;
  *  - a function seen away from its BDF has INTx disabled unless its line is
@@ -63,7 +65,7 @@ int printk(const char *fmt, ...) { (void)fmt; return 0; }
 static u64 seed, rs;
 static u32 step, fails, checks;
 /* what the run reached: each must be nonzero at the end */
-static u32 n_lend, n_bind, n_pf_reset, n_vf_on, n_back, n_destroy;
+static u32 n_lend, n_bind, n_pf_reset, n_vf_on, n_back, n_destroy, n_quiet, n_raw;
 static bool keep;               /* a directed case: count, go on */
 static bool trace;              /* PCI_FUZZ_TRACE: every step printed */
 #define TRACE(...) do { if (trace) printf(__VA_ARGS__); } while (0)
@@ -108,6 +110,7 @@ struct fn {
     u16 bdf;
     u8  cs[4096], wm[4096], w1c[4096], init[4096];
     u8  pcie, af, pm, msi, msix;
+    u8  raw;            /* an MSI-X capability whose table is past its BAR, 0: none */
     bool flr_cap;
     u32 nvec;           /* MSI-X vectors */
     u64 tbl, pba;       /* host-physical MSI-X table and PBA, once placed */
@@ -264,7 +267,9 @@ static void board(void)
     header(f, PL_BDF, 0x0005ABCDU, 0x0880U, 0, 1);
     membar(f, 0x10, 0x2000, false);
     f->cs[0x34] = 0x40;
-    cap_msi(f, 0x40, 0x50, false, false);
+    cap_msi(f, 0x40, 0xA0, false, false);
+    cap_msix(f, 0xA0, 0x50, 4, 0x2000U, 0x1800U);    /* no such place in BAR0 */
+    f->raw = f->msix;
     cap_msix(f, 0x50, 0x60, 2, 0x1000U, 0x1800U);
     cap_pcie(f, 0x60, 0, 0, false);                  /* no FLR, no AF: never reset */
     for (u32 i = 0; i < NF; i++)
@@ -762,8 +767,12 @@ static void check_all(void)
         check_msi(k);
         check_msix(k);
         CHECK(owner[f->bdf] == (h >= 0 ? (u32)h + 1U : 0U));
+        CHECK((f->raw == 0U || (get(f, f->raw + 2U, 2) & 0x8000U) == 0U) &&
+              "a guest turned on an MSI-X nothing virtualizes");
         if (h < 0) {
             CHECK((f->cs[CMD] & 7U) == 0U);
+            CHECK((vf || (f->cs[CMD + 1U] & 4U) != 0U) && "INTx on in a function no VM holds");
+            n_quiet += !vf;
             CHECK((get(f, f->msi + 2U, 2) & 1U) == 0U && (get(f, f->msix + 2U, 2) & 0x8000U) == 0U);
         }
         /* decoding, it can be made to assert its pin */
@@ -969,6 +978,14 @@ static void guest(u32 v)
             if (rn(3) == 0U)
                 msix_at(v, e + 12U, 4, true, 1);        /* masked again */
         }
+        return;
+    }
+    if (fns[k].raw != 0U && rn(8) == 0U) {
+        /* the MSI-X past its BAR turned on, at each width */
+        u8 w = (u8)(1U << rn(3));
+
+        (void)ecam_op(v, at, fns[k].raw + 4U - w, w, true, 0x80ULL << (8U * (w - 1U)));
+        n_raw += holder[k] == (int)v && at == vbdf_of[k];
         return;
     }
     if (rn(8) == 0U) {
@@ -1483,6 +1500,8 @@ int main(void)
         test_lent_pf_reset();
         test_lend_pf_low(2);
         test_lend_pf_low(3);
+        fns[F_PF].cs[CMD + 1U] |= 4U;       /* INTx off again after the fn_resets above */
+        fns[F_PL].cs[CMD + 1U] |= 4U;
         keep = true;
         for (u32 k = 0; k < NBIND; k++)
             CHECK(!binds[k].used);
@@ -1496,7 +1515,7 @@ int main(void)
     keep = true;
     if (steps >= 20000U)
         CHECK(n_lend != 0U && n_bind != 0U && n_pf_reset != 0U && n_vf_on != 0U && n_back != 0U &&
-              n_destroy != 0U);
+              n_destroy != 0U && n_quiet != 0U && n_raw != 0U);
     if (trace || steps >= 20000U)
         printf("pci_cfg_fuzz: %u lends, %u bindings, %u PF resets, %u VFs on, %u deassigns, "
                "%u destroys\n", n_lend, n_bind, n_pf_reset, n_vf_on, n_back, n_destroy);

@@ -88,6 +88,17 @@ static bool hyp_cls(u16 bdf)
  * writes found I/O, Memory Space or Bus Master still on */
 static u32 sizings, sizings_on;
 static bool bar_ones[ECAM_BUSES << 8];  /* by BDF: a BAR was written all ones */
+/* MSI or MSI-X Enables turned off in the others, and how many of those
+ * writes found INTx Disable clear */
+static u32 msi_offs, msi_offs_intx;
+
+/* the capability header at `dw` is an MSI's or MSI-X's, its Enable on */
+static bool msi_en(u16 bdf, u32 dw)
+{
+    const u8 *h = cs_of(bdf) + dw;
+
+    return (h[0] == 0x05U && (h[2] & 1U) != 0U) || (h[0] == 0x11U && (h[3] & 0x80U) != 0U);
+}
 
 u32 __wrap_pci_cfg_read(u16 bdf, u32 off, u32 size)
 {
@@ -109,9 +120,15 @@ void __wrap_pci_cfg_write(u16 bdf, u32 off, u32 size, u32 val)
         bar_reg_write(bdf, off, val);
     else if (off >= 0x100U)
         __real_pci_cfg_write(bdf, off, size, val);
-    else if (off < 0x10U || off >= ((cs_of(bdf)[0x0E] & 0x7FU) == 1U ? 0x18U : 0x28U))
+    else if (off < 0x10U || off >= ((cs_of(bdf)[0x0E] & 0x7FU) == 1U ? 0x18U : 0x28U)) {
+        bool en = off >= 0x40U && !hyp_cls(bdf) && msi_en(bdf, off & ~3U);
+
         memcpy(cs_of(bdf) + off, &val, size);
-    else {
+        if (en && !msi_en(bdf, off & ~3U)) {
+            msi_offs++;
+            msi_offs_intx += (cs_of(bdf)[0x05] & 4U) == 0U;
+        }
+    } else {
         if (val == ~0U)
             bar_ones[bdf] = true;
         if (val == ~0U && !hyp_cls(bdf)) {
@@ -657,8 +674,9 @@ static void test_fw_msi(void)
 
 /* More functions than pci_pdevs holds. No VM is given one it has no room
  * for, but AMD-Vi lets that one's MSIs pass and nothing holds its DMA
- * before the IOMMU is on: it loses bus mastering, MSI and MSI-X as the
- * others do; a bridge and an IOMMU keep mastering. Its BARs are left alone. */
+ * before the IOMMU is on: it loses bus mastering, INTx, then MSI and MSI-X
+ * as the others do; a bridge and an IOMMU keep the first two. Its BARs are
+ * left alone. */
 static void test_fw_full(void)
 {
     static const struct { u16 bdf; u32 cls; } late[] = {        /* in the scan's order */
@@ -669,6 +687,7 @@ static void test_fw_full(void)
     };
     const u32 n = sizeof(late) / sizeof(late[0]);
     u8 bars[sizeof(late) / sizeof(late[0])][0x18];
+    u32 on = 0;
 
     bus_fake = true;
     memset(ecam_mem, 0xFF, (size_t)ECAM_BUSES << 20);
@@ -681,13 +700,21 @@ static void test_fw_full(void)
         memcpy(bars[i], cs_of(late[i].bdf) + 0x10, sizeof(bars[i]));
     }
     memset(bar_ones, 0, sizeof(bar_ones));
+    msi_offs = msi_offs_intx = 0;
     pci_scan(false);
     TEST_ASSERT(pci_n_pdevs == PCI_PDEV_MAX && pci_pdevs[PCI_PDEV_MAX - 1U].bdf == 7U + PCI_PDEV_MAX &&
                 bar_ones[8]);
+    TEST_ASSERT(msi_offs == 2U * (PCI_PDEV_MAX + 2U));
+    TEST_ASSERT(msi_offs_intx == 0U && "the scan turns MSI or MSI-X off while the function may send INTx");
+    for (u32 i = 0; i < PCI_PDEV_MAX; i++)
+        on += (cs_of((u16)(8U + i))[0x05] & 4U) == 0U;
+    TEST_ASSERT(on == 0U && "INTx off after the scan in every function recorded");
     for (u32 i = 0; i < n; i++) {
-        u32 now = cs_of(late[i].bdf)[0x04], want = late[i].cls == 0x0200U ? 2U : 6U;
+        const u8 *cs = cs_of(late[i].bdf);
+        u32 now = cs[0x04] | (u32)cs[0x05] << 8, want = late[i].cls == 0x0200U ? 0x0402U : 6U;
 
-        TEST_ASSERT(now == want && "bus mastering off where the table is full too, but for bridges and IOMMUs");
+        TEST_ASSERT(now == want &&
+                    "bus mastering and INTx off where the table is full too, but for bridges and IOMMUs");
         if (now != want)
             printf("  %x:%x.%u class %04x, not recorded: command %x, want %x\n", late[i].bdf >> 8,
                    (late[i].bdf >> 3) & 0x1FU, late[i].bdf & 7U, late[i].cls, now, want);

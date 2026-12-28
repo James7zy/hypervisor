@@ -4,8 +4,10 @@
  * bridges numbered, windows around their buses) over a fake ECAM, then arch/arm64/guest/pt_pci.c's create-time
  * checks and the VM's trapped ECAM window, over fake IOMMU, Stage-2 and
  * MMIO bus hooks; the Function Level Reset of a function that stops for
- * its VM or goes back, over a fake reset and clock; last, the bus
- * mastering, MSI and MSI-X firmware left on.
+ * its VM or goes back, over a fake reset and clock; the bus mastering,
+ * MSI, MSI-X and INTx firmware left on; last, what a VM sees of an MSI or
+ * MSI-X capability not recorded and of INTx Disable, and the MSI Mask Bits
+ * it leaves.
  */
 #include <string.h>
 #include <board.h>
@@ -64,9 +66,20 @@ static bool hyp_cls(const struct fn *f)
 /* BARs of the others written all ones (sized), and how many of those
  * writes found I/O, Memory Space or Bus Master still on */
 static u32 sizings, sizings_on;
+/* MSI or MSI-X Enables turned off in the others, and how many of those
+ * writes found INTx Disable clear */
+static u32 msi_offs, msi_offs_intx;
 
 static void put32(u8 *cs, u32 off, u32 v) { memcpy(cs + off, &v, 4); }
 static u32 get32(const u8 *cs, u32 off) { u32 v; memcpy(&v, cs + off, 4); return v; }
+
+/* the capability header at `dw` is an MSI's or MSI-X's, its Enable on */
+static bool msi_en(const struct fn *f, u32 dw)
+{
+    u32 h = get32(f->cs, dw);
+
+    return ((h & 0xFFU) == 0x05U && (h & 0x10000U) != 0U) || ((h & 0xFFU) == 0x11U && (h >> 31) != 0U);
+}
 
 static struct fn *add(u16 bdf, u32 id, u32 cls, u8 hdr)
 {
@@ -193,6 +206,7 @@ void pci_cfg_write(u16 bdf, u32 off, u32 size, u32 val)
 {
     struct fn *f = lookup(bdf);
     u32 vf = f != NULL ? f->vf_cap + 0x24U : 0U;
+    bool en = f != NULL && off >= 0x40U && off < 0x100U && !hyp_cls(f) && msi_en(f, off & ~3U);
 
     cfg_writes++;
     if (f == NULL || off >= 0x1000U)
@@ -214,6 +228,10 @@ void pci_cfg_write(u16 bdf, u32 off, u32 size, u32 val)
         bar_write(f, vf, f->vf_size, (off - vf) / 4U, val);
     else
         memcpy(f->cs + off, &val, size);
+    if (en && !msi_en(f, off & ~3U)) {
+        msi_offs++;
+        msi_offs_intx += (f->cs[0x05] & 4U) == 0U;
+    }
     if (f->pcie != 0U && covers(off, size, f->pcie + 9U) && (f->cs[f->pcie + 9U] & 0x80U) != 0U &&
         (get32(f->cs, f->pcie + 4U) & (1U << 28)) != 0U)
         flr(f);
@@ -1637,6 +1655,382 @@ static void test_fw_msi(void)
     TEST_ASSERT(pt_pci_dev_deassign(m, 0x08) == 0);
 }
 
+/* the first capability `id` a guest finds along the chain, 0: none */
+static u32 vcap(struct vm *m, u64 at, u32 id)
+{
+    u32 c = (u32)rd(m, at + 0x34, 1) & 0xFCU;
+
+    for (u32 n = 0; c >= 0x40U && n < 48U; n++) {
+        if (rd(m, at + c, 1) == id)
+            return c;
+        c = (u32)rd(m, at + c + 1U, 1) & 0xFCU;
+    }
+    return 0;
+}
+
+/* The header of the capability at `c`, which the scan did not record: a
+ * Null Capability at every width, its Next pointer the device's; and no
+ * write of the VM's, at any width and place that touches it, one that
+ * begins in the capability before it too, changes it in the device. */
+static void null_cap(struct vm *m, u64 at, struct fn *f, u32 c, const char *what)
+{
+    u32 hdr = get32(f->cs, c), next = (hdr >> 8) & 0xFFU, hits = 0;
+    bool bad;
+
+    TEST_ASSERT(((hdr & 0xFFU) == 0x05U || (hdr & 0xFFU) == 0x11U) && (hdr & 0x80000000U) == 0U);
+    bad = rd(m, at + c, 4) != next << 8 || rd(m, at + c, 2) != next << 8 || rd(m, at + c + 2U, 2) != 0U ||
+          rd(m, at + c, 1) != 0U || rd(m, at + c + 1U, 1) != next || rd(m, at + c + 2U, 1) != 0U ||
+          rd(m, at + c + 3U, 1) != 0U;
+    TEST_ASSERT(!bad && "a VM sees an MSI or MSI-X capability nothing virtualizes");
+    if (bad)
+        printf("  %s: at %x the VM reads %x, want %x\n", what, c, (u32)rd(m, at + c, 4), next << 8);
+    for (u32 size = 1; size <= 8U; size *= 2U)
+        for (u32 off = c - 7U; off < c + 4U; off++) {
+            if (off + size <= c)
+                continue;
+            wr(m, at + off, (u8)size, ~0ULL);
+            if (get32(f->cs, c) != hdr && hits++ == 0U)
+                printf("  %s: %u bytes written at %x: %x in the device, was %x\n", what, size, off,
+                       get32(f->cs, c), hdr);
+            put32(f->cs, c, hdr);
+        }
+    TEST_ASSERT(hits == 0U && "a VM writes the header of an MSI or MSI-X capability nothing virtualizes");
+    /* as a driver does it, left for the next VM */
+    wr(m, at + c + 2U, 2, (hdr >> 16) | ((hdr & 0xFFU) == 0x05U ? 0x0001U : 0x8000U));
+    TEST_ASSERT(get32(f->cs, c) == hdr && "a VM turns on an MSI or MSI-X capability nothing virtualizes");
+    TEST_ASSERT(rd(m, at + c + 4U, 4) == get32(f->cs, c + 4U) && "more than the header is hidden");
+}
+
+/* An MSI or MSI-X capability the scan does not record -- a table or a PBA
+ * outside its BAR, a second one -- first, in the middle, last or alone in
+ * the chain: its VM sees a Null Capability it cannot write and finds what
+ * follows; the recorded ones work as ever. Nothing is left on for the
+ * next VM, in a function with no reset. */
+static void test_null_cap(void)
+{
+    static const struct { const char *what; u32 cap[4][3]; u8 c, msi, msix; } t[] = {
+        { "MSI-X, table past its BAR, first",
+          { { 0x40, 0x00025011U, 0x00100004U }, { 0x50, 0x01807005U, 0 }, { 0x70, 0x00100009U, 0 } }, 0x40, 0x50, 0 },
+        { "MSI-X, only the PBA past its BAR",
+          { { 0x40, 0x00025011U, 4U }, { 0x48, 0x00100804U, 0 }, { 0x50, 0x01800005U, 0 } }, 0x40, 0x50, 0 },
+        { "a second MSI, last",
+          { { 0x50, 0x0180E005U, 0 }, { 0xE0, 0x01800005U, 0 } }, 0xE0, 0x50, 0x40 },
+        { "a second MSI, in the middle",
+          { { 0x40, 0x01806005U, 0 }, { 0x60, 0x00808005U, 0 }, { 0x80, 0x00020011U, 4U } }, 0x60, 0x40, 0x80 },
+        { "MSI-X past its BAR, alone",
+          { { 0x40, 0x00020011U, 0x00100004U } }, 0x40, 0, 0 },
+        { "MSI-X past its BAR, last, a vendor capability before it",
+          { { 0x40, 0x01806005U, 0 }, { 0x60, 0x00107009U, 0 }, { 0x70, 0x00020011U, 0x00100004U } }, 0x70, 0x40, 0 },
+        { "a second MSI-X, the first good",
+          { { 0x50, 0x00020011U, 0x1004U } }, 0x50, 0, 0x40 },
+        { "MSI-X past its BAR, a good one next",
+          { { 0x44, 0x00100004U, 0 }, { 0x50, 0x00020011U, 0x1004U } }, 0x40, 0, 0x50 },
+    };
+    struct vm *m = &vm[2];
+
+    for (u32 i = 0; i < sizeof(t) / sizeof(t[0]); i++) {
+        const struct pci_pdev *p;
+        struct fn *f;
+        u32 hdr;
+
+        board();
+        f = lookup(0x08);
+        put32(f->cs, 0x58, 0x00001804U);                    /* a PBA, for the MSI-X at 0x50 */
+        put32(f->cs, 0x88, 0x00000804U);                    /* ... at 0x80 */
+        for (u32 k = 0; k < 4U && t[i].cap[k][0] != 0U; k++) {
+            put32(f->cs, t[i].cap[k][0], t[i].cap[k][1]);
+            if (t[i].cap[k][2] != 0U)
+                put32(f->cs, t[i].cap[k][0] + 4U, t[i].cap[k][2]);
+        }
+        hdr = get32(f->cs, t[i].c);
+        pci_scan(true);
+        pci_place_bars(BOARD_PCIE_MMIO, BOARD_PCIE_MMIO_SIZE);
+        p = pdev(0x08);
+        TEST_ASSERT(p->msi == t[i].msi && p->msix == t[i].msix && t[i].c != p->msi && t[i].c != p->msix);
+        TEST_ASSERT(assign(0, 0) == 0 && pt_pci_vm_assign(m) == 0);
+        for (u32 round = 0; round < 2U; round++) {
+            u64 at;
+            bool ok;
+
+            TEST_ASSERT(pt_pci_dev_assign(m, 0x08) == 0);
+            at = seen(m, 0x08);
+            ok = vcap(m, at, 0x05) == p->msi && vcap(m, at, 0x11) == p->msix;
+            TEST_ASSERT(ok && "a VM finds the MSI and MSI-X the scan recorded, and only them");
+            if (!ok)
+                printf("  %s: MSI at %x, MSI-X at %x, want %x, %x\n", t[i].what, vcap(m, at, 0x05),
+                       vcap(m, at, 0x11), p->msi, p->msix);
+            null_cap(m, at, f, t[i].c, t[i].what);
+            if (p->msi != 0U) {
+                wr(m, at + p->msi + 2U, 2, 1);
+                TEST_ASSERT((rd(m, at + p->msi + 2U, 2) & 1U) == 1U);
+            }
+            if (p->msix != 0U) {
+                wr(m, at + p->msix + 2U, 2, 0x8000);
+                TEST_ASSERT((rd(m, at + p->msix + 2U, 2) & 0x8000U) != 0U && (reg(0x08, p->msix) >> 31) == 1U);
+            }
+            if (i == 5U) {                                  /* its neighbour is the device's own */
+                wr(m, at + 0x6C, 4, 0x11223344U);
+                TEST_ASSERT(reg(0x08, 0x6C) == 0x11223344U && rd(m, at + 0x6C, 4) == 0x11223344U);
+            }
+            TEST_ASSERT(pt_pci_dev_deassign(m, 0x08) == 0 && f->flr_n == 0U);
+            TEST_ASSERT(reg(0x08, t[i].c) == hdr && "left on for the next VM");
+            put32(f->cs, t[i].c, hdr);
+        }
+    }
+}
+
+/* The same in a VF, read anew at each lend: one lent with its MSI-X table
+ * outside its BAR, then with a table that fits, then with another
+ * capability in its place. */
+static void test_null_cap_vf(void)
+{
+    struct vm *m = &vm[2];
+    struct fn *vf;
+    u64 at;
+
+    flr_board();
+    TEST_ASSERT(assign(0, 0) == 0 && pt_pci_vm_assign(m) == 0 && pt_pci_dev_assign(m, 0x30) == 0);
+    at = seen(m, 0x30);
+    wr(m, at + 0x110, 2, 2);                                /* NumVFs */
+    wr(m, at + 0x108, 2, 0x19);
+    vf = lookup(0xB0);
+    TEST_ASSERT(vf != NULL);
+    if (vf == NULL)
+        return;
+    put32(vf->cs, 0x74, 0x4000U);                           /* its slice: 16 KB */
+    TEST_ASSERT(pt_pci_dev_assign(&vm[1], 0xB0) == 0 && pdev(0xB0)->msix == 0U && pdev(0xB0)->msix_n == 3U);
+    at = seen(&vm[1], 0xB0);
+    TEST_ASSERT(vcap(&vm[1], at, 0x10) == 0x40U);
+    null_cap(&vm[1], at, vf, 0x70, "a lent VF's MSI-X past its BAR");
+    TEST_ASSERT(pt_pci_dev_deassign(&vm[1], 0xB0) == 0);
+    put32(vf->cs, 0x70, 0x00040011U);                       /* 5 vectors */
+    put32(vf->cs, 0x74, 0);
+    TEST_ASSERT(pt_pci_dev_assign(&vm[1], 0xB0) == 0 && pdev(0xB0)->msix == 0x70U && pdev(0xB0)->msix_n == 5U);
+    at = seen(&vm[1], 0xB0);
+    TEST_ASSERT(vcap(&vm[1], at, 0x11) == 0x70U && rd(&vm[1], at + 0x70, 4) == 0x00040011U &&
+                "a VF's MSI-X that fits is still hidden from an earlier lend");
+    TEST_ASSERT(pt_pci_dev_deassign(&vm[1], 0xB0) == 0);
+    put32(vf->cs, 0x70, 0x00109009U);                       /* a vendor's; MSI-X after it */
+    put32(vf->cs, 0x90, 0x00020011U);
+    put32(vf->cs, 0x98, 0x2000U);
+    TEST_ASSERT(pt_pci_dev_assign(&vm[1], 0xB0) == 0 && pdev(0xB0)->msix == 0x90U);
+    at = seen(&vm[1], 0xB0);
+    wr(&vm[1], at + 0x72, 2, 0x1234);
+    TEST_ASSERT(rd(&vm[1], at + 0x70, 4) == 0x12349009U && reg(0xB0, 0x70) == 0x12349009U &&
+                "a VF's capability is still hidden from an earlier lend");
+    TEST_ASSERT(pt_pci_dev_deassign(&vm[1], 0xB0) == 0 && pt_pci_dev_deassign(m, 0x30) == 0);
+}
+
+/* Firmware left a function decoding, MSI and MSI-X on and maybe an
+ * interrupt pending: with those off it would assert INTx, on a pin another
+ * VM's function may share. So INTx Disable goes on in the scan, before
+ * them; the hypervisor's own functions keep theirs. */
+static void test_fw_intx(void)
+{
+    for (u32 number = 0; number < 2U; number++) {
+        board();
+        add(PCI_BDF(0, 9, 0), 0x14191022U, 0x0806U, 0);         /* an IOMMU */
+        for (u32 i = 0; i < nfns; i++)
+            put32(fns[i].cs, 0x04, (get32(fns[i].cs, 0x04) & 0xFFFF0000U) | (i == 1U ? 0x0147U : 6U));
+        put32(lookup(0x08)->cs, 0x40, 0x80025011U);
+        put32(lookup(0x08)->cs, 0x50, 0x00810005U);
+        put32(lookup(0x10)->cs, 0x40, 0x00010005U);
+        put32(lookup(0x18)->cs, 0x40, 0x80005011U);             /* neither of the two recorded */
+        put32(lookup(0x18)->cs, 0x50, 0x80000011U);
+        msi_offs = msi_offs_intx = 0;
+        pci_scan(number != 0U);
+        for (u32 i = 0; i < nfns; i++) {
+            u32 now = get32(fns[i].cs, 0x04) & 0xFFFFU;
+            bool want = !hyp_cls(&fns[i]) && pdev(fns[i].bdf) != NULL, ok = ((now & 0x400U) != 0U) == want;
+
+            TEST_ASSERT(ok && "INTx off after the scan, but for the hypervisor's own functions");
+            if (!ok)
+                printf("  %x:%x.%u class %02x%02x: command %x\n", fns[i].bdf >> 8, (fns[i].bdf >> 3) & 0x1FU,
+                       fns[i].bdf & 7U, fns[i].cs[0x0B], fns[i].cs[0x0A], now);
+        }
+        TEST_ASSERT(msi_offs == 5U);
+        TEST_ASSERT(msi_offs_intx == 0U && "the scan turns MSI or MSI-X off while the function may send INTx");
+    }
+}
+
+/* A VM's first look at Command since the function came to it (`what`), at
+ * each width: INTx Disable 0, as after a reset, the status half the
+ * device's; its reads leave the device's bit, `dis`. */
+static void intx_seen_on(struct vm *m, u64 at, const struct fn *f, bool dis, const char *what)
+{
+    u32 d = (u32)rd(m, at + 0x04, 4), w = (u32)rd(m, at + 0x04, 2), b = (u32)rd(m, at + 0x05, 1);
+    bool ok = (d & 0x400U) == 0U && (w & 0x400U) == 0U && (b & 4U) == 0U, dev = (f->cs[0x05] & 4U) != 0U;
+
+    TEST_ASSERT(ok && "a VM that has not written Command reads INTx Disable set");
+    TEST_ASSERT(d >> 16 == get32(f->cs, 0x04) >> 16 && w == (d & 0xFFFFU) && b == w >> 8);
+    TEST_ASSERT(dev == dis && "INTx on in a device whose VM has not written Command");
+    if (!ok || dev != dis)
+        printf("  %s: the VM reads %x, %x, %x; the device has %x\n", what, d, w, b, get32(f->cs, 0x04) & 0xFFFFU);
+}
+
+/* Memory Space and Bus Master on as a driver does that never heard of
+ * INTx Disable: read and or, 2 or 4 bytes wide, or the low byte alone. */
+static void cmd_on(struct vm *m, u64 at, u32 how)
+{
+    if (how == 0U)
+        wr(m, at + 0x04, 2, rd(m, at + 0x04, 2) | 6U);
+    else if (how == 1U)
+        wr(m, at + 0x04, 1, 6);
+    else
+        wr(m, at + 0x04, 4, rd(m, at + 0x04, 4) | 6U);
+}
+
+/* INTx Disable as a VM sees it each time a function comes to it or its VM
+ * starts over. Off in the device until the VM writes Command, 0 to the
+ * VM, so that a driver which only turns decoding on gets its INTx. */
+static void test_cmd_view(void)
+{
+    static const char *const when[] = { "first assign", "VM rebooted", "assigned again" };
+    struct vm *m = &vm[2];
+    struct fn *f;
+    u64 at;
+
+    for (u32 how = 0; how < 3U; how++) {
+        board();
+        f = lookup(0x08);
+        pci_scan(true);
+        pci_place_bars(BOARD_PCIE_MMIO, BOARD_PCIE_MMIO_SIZE);
+        TEST_ASSERT(assign(0, 0) == 0 && pt_pci_vm_assign(m) == 0 && pt_pci_dev_assign(m, 0x08) == 0);
+        for (u32 w = 0; w < 3U; w++) {
+            bool ok;
+
+            if (w == 1U)
+                pt_pci_vm_quiesce(m);
+            else if (w == 2U)
+                TEST_ASSERT(pt_pci_dev_deassign(m, 0x08) == 0 && (reg(0x08, 0x04) & 0x407U) == 0x400U &&
+                            pt_pci_dev_assign(m, 0x08) == 0);
+            at = seen(m, 0x08);
+            intx_seen_on(m, at, f, true, when[w]);
+            wr(m, at + 0x06, 2, 0xFFFF);                    /* status alone: not a write of Command */
+            intx_seen_on(m, at, f, true, when[w]);
+            cmd_on(m, at, how);
+            ok = (reg(0x08, 0x04) & 0x406U) == 6U && (rd(m, at + 0x04, 2) & 0x406U) == 6U;
+            TEST_ASSERT(ok && "a driver that only turns decoding on gets no INTx");
+            if (!ok)
+                printf("  %s, write %u: command %x\n", when[w], how, reg(0x08, 0x04) & 0xFFFFU);
+            wr(m, at + 0x04, 2, 0x406);                     /* the VM's own: it reads what it wrote */
+            TEST_ASSERT((reg(0x08, 0x04) & 0x406U) == 0x406U && (rd(m, at + 0x04, 2) & 0x406U) == 0x406U &&
+                        (rd(m, at + 0x05, 1) & 4U) != 0U);
+            wr(m, at + 0x04, 1, 2);                         /* and keeps it on a write of the low byte */
+            TEST_ASSERT((reg(0x08, 0x04) & 0x406U) == 0x402U);
+        }
+        TEST_ASSERT(pt_pci_dev_deassign(m, 0x08) == 0 && f->flr_n == 0U);
+    }
+
+    /* the guest's own reset, of a function slow to answer after it: all
+     * ones until then, which Linux's pci_dev_wait polls Command for; a
+     * capability not recorded (its table past its BAR) too */
+    flr_board();
+    f = lookup(0x18);
+    put32(f->cs, 0x74, 0x00100003U);
+    pt_pci_init();
+    TEST_ASSERT(pt_pci_vm_assign(m) == 0 && pt_pci_dev_assign(m, 0x18) == 0);
+    at = seen(m, 0x18);
+    TEST_ASSERT(pdev(0x18)->msix == 0U && rd(m, at + 0x70, 4) == 0U);
+    wr(m, at + 0x04, 2, 0x406);
+    f->extra = 1000000U;
+    wr(m, at + 0x48, 2, 0xA830);                            /* Initiate FLR */
+    TEST_ASSERT(f->flr_n == 1U && now_t < f->ready_at);
+    TEST_ASSERT(rd(m, at + 0x04, 4) == 0xFFFFFFFFU && rd(m, at + 0x04, 2) == 0xFFFFU &&
+                rd(m, at + 0x05, 1) == 0xFFU && rd(m, at + 0x70, 4) == 0xFFFFFFFFU && now_t < f->ready_at &&
+                "a function not answering yet reads as if it did");
+    now_t = f->ready_at;
+    f->extra = 0;
+    intx_seen_on(m, at, f, false, "after its own reset");
+    cmd_on(m, at, 0);
+    TEST_ASSERT((reg(0x18, 0x04) & 0x406U) == 6U);
+    TEST_ASSERT(pt_pci_dev_deassign(m, 0x18) == 0);
+}
+
+/* A function behind a root port, seen away from its BDF: the line its
+ * port is wired to may be another VM's, so INTx stays off in the device
+ * until the line is bound to its VM; then, over a reboot too, its driver
+ * turns it on. */
+static void test_cmd_view_away(void)
+{
+    struct vm *m = &vm[2];
+    struct fn *f;
+    u64 at;
+
+    board();
+    f = lookup(0x200);
+    f->cs[0x3D] = 1;
+    pci_scan(true);
+    pci_place_bars(BOARD_PCIE_MMIO, BOARD_PCIE_MMIO_SIZE);
+    bound_vm = NULL;
+    TEST_ASSERT(assign(0, 0) == 0 && pt_pci_vm_assign(m) == 0);
+    for (u32 round = 0; round < 2U; round++) {
+        TEST_ASSERT(pt_pci_dev_assign(m, 0x200) == 0);
+        at = seen(m, 0x200);
+        TEST_ASSERT(at != 0x200UL << 12);
+        intx_seen_on(m, at, f, true, "behind a port, not bound");
+        wr(m, at + 0x04, 2, 6);
+        TEST_ASSERT((reg(0x200, 0x04) & 0x406U) == 0x406U && (rd(m, at + 0x04, 2) & 0x406U) == 0x406U &&
+                    "INTx on, or shown on, with its line not the VM's");
+        TEST_ASSERT(pt_pci_dev_intx(m, 0x200) == 0 && bound_vm == m);
+        wr(m, at + 0x04, 2, 6);
+        TEST_ASSERT((reg(0x200, 0x04) & 0x406U) == 6U && (rd(m, at + 0x04, 2) & 0x406U) == 6U);
+        pt_pci_vm_quiesce(m);
+        intx_seen_on(m, at, f, true, "behind a port, bound, VM rebooted");
+        cmd_on(m, at, round);
+        TEST_ASSERT((reg(0x200, 0x04) & 0x406U) == 6U && "a rebooted VM's driver gets no INTx");
+        TEST_ASSERT(pt_pci_dev_deassign(m, 0x200) == 0);
+    }
+    bound_vm = NULL;
+}
+
+/* MSI's Mask Bits are the device's own: the last VM's go when it stops or
+ * gives the function back (one with no reset), 32- and 64-bit; without
+ * per-vector masking nothing past the message is written. */
+static void test_mask_bits(void)
+{
+    static const struct { u32 hdr, mask; const char *what; } t[] = {
+        { 0x01800005U, 0x60, "64-bit" }, { 0x01000005U, 0x5C, "32-bit" },
+        { 0x00800005U, 0, "64-bit, no masking" }, { 0x00000005U, 0, "32-bit, no masking" },
+    };
+    struct vm *m = &vm[2];
+
+    for (u32 i = 0; i < 4U; i++)
+        for (u32 back = 0; back < 2U; back++) {
+            struct fn *f;
+
+            board();
+            f = lookup(0x08);
+            put32(f->cs, 0x50, t[i].hdr);
+            for (u32 o = 0x54; o < 0x70U; o += 4U)
+                put32(f->cs, o, 0xA5000000U + o);
+            pci_scan(true);
+            pci_place_bars(BOARD_PCIE_MMIO, BOARD_PCIE_MMIO_SIZE);
+            TEST_ASSERT(pdev(0x08)->msi == 0x50U);
+            TEST_ASSERT(assign(0, 0) == 0 && pt_pci_vm_assign(m) == 0 && pt_pci_dev_assign(m, 0x08) == 0);
+            if (t[i].mask != 0U) {
+                wr(m, seen(m, 0x08) + t[i].mask, 4, ~0U);
+                TEST_ASSERT(reg(0x08, t[i].mask) == ~0U);
+            }
+            if (back != 0U)
+                TEST_ASSERT(pt_pci_dev_deassign(m, 0x08) == 0 && pt_pci_dev_assign(m, 0x08) == 0);
+            else
+                pt_pci_vm_quiesce(m);
+            for (u32 o = 0x54; o < 0x70U; o += 4U) {
+                u32 want = o == t[i].mask ? 0U : 0xA5000000U + o;
+                bool ok = reg(0x08, o) == want;
+
+                TEST_ASSERT(ok && "MSI Mask Bits, and only they, cleared when a VM lets the function go");
+                if (!ok)
+                    printf("  %s, %s: %x at %x, want %x\n", t[i].what, back != 0U ? "deassigned" : "VM rebooted",
+                           reg(0x08, o), o, want);
+            }
+            if (t[i].mask != 0U)
+                TEST_ASSERT(rd(m, seen(m, 0x08) + t[i].mask, 4) == 0U && "a VM reads the last one's MSI Mask Bits");
+            TEST_ASSERT(pt_pci_dev_deassign(m, 0x08) == 0 && f->flr_n == 0U);
+        }
+}
+
 int main(void)
 {
     TEST_ASSERT(CONFIG_PCI_ROOT_BUS != 0U || pci_rid_min_bits() == 8U);
@@ -1658,6 +2052,12 @@ int main(void)
     test_flr();
     test_fw_master();
     test_fw_msi();
+    test_null_cap();
+    test_null_cap_vf();
+    test_fw_intx();
+    test_cmd_view();
+    test_cmd_view_away();
+    test_mask_bits();
 out:
     printf("pt_pci %s (%d assertions)\n", tests_failed ? "FAIL" : "PASS", tests_run);
     return tests_failed != 0;
