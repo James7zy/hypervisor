@@ -143,7 +143,8 @@ static void psci_secondary_main(void) __attribute__((used));
  * unpended it; 19 not taken after unmask; 20 SPI 46 pended; 21 acked here;
  * 22 vCPU0 deactivated it; 23 it reads inactive here; 5 go-off; 6 off done;
  * 9 re-on done; 24 go off armed; 25 armed, CPU_OFF imminent; 26 the armed
- * re-ON checked. */
+ * re-ON checked; 32 PPI 27 disabled from vCPU0; 33 our timer expired since;
+ * 34 the timer never expired. */
 static void psci_secondary_main(void)
 {
     svm_puts("SVM: vCPU1 alive\n");
@@ -358,6 +359,18 @@ static void reon_armed_main(void)
     for (t0 = cntvct(); g_t1_timer == g_t1_stale && cntvct() - t0 < cntfrq() / 20UL; )
         ;                                                 /* 1 ms, 50 ms bound */
     sec_flag = 26;
+    while (sec_flag != 32)
+        ;
+    /* PPI 27 is disabled now, from vCPU0's side: the expiry must not arrive */
+    unsigned long tctl = 0UL;
+
+    __asm__ volatile("msr CNTV_TVAL_EL0, %0" :: "r"(cntfrq() / 1000UL));
+    __asm__ volatile("msr CNTV_CTL_EL0, %0\n\tisb" :: "r"(1UL));
+    for (unsigned long s = 200000000UL; (tctl & 5UL) != 5UL && --s; )
+        __asm__ volatile("isb\n\tmrs %0, CNTV_CTL_EL0" : "=r"(tctl));
+    for (volatile unsigned long i = 0; i < 2000000UL; i++)
+        ;                                                 /* room for a wrong one */
+    sec_flag = (tctl & 5UL) == 5UL ? 33 : 34;             /* enabled, ISTATUS */
     for (;;)
         __asm__ volatile("wfi");
 }
@@ -715,6 +728,20 @@ void SVM_ENTRY _start(void)
           "SVM: a vtimer that expired while vCPU1 was OFF is not taken at the re-ON\n");
     check(g_t1_timer == 1,
           "SVM: vCPU1's vtimer fires after a CPU_OFF that left it armed\n");
+    /* PPI 27 disabled and enabled for the running vCPU1 through its frame:
+     * its timer, expired in between, waits for the enable and comes once. */
+    int taken = g_t1_timer, held;
+
+    rd1x[0x180U / 4U] = 1U << VTIMER_INTID;               /* ICENABLER0 */
+    sec_flag = 32;
+    held = wait_flag(33, 1000000000UL) && g_t1_timer == taken;
+    rd1x[0x100U / 4U] = 1U << VTIMER_INTID;               /* ISENABLER0 */
+    for (spins = 200000000UL; g_t1_timer == taken && --spins; )
+        ;
+    for (volatile unsigned long i8 = 0; i8 < 2000000UL; i8++)
+        ;                             /* room for a second one */
+    check(held && g_t1_timer == taken + 1,
+          "SVM: vCPU1's vtimer waits while vCPU0 has its PPI 27 disabled, and comes once enabled\n");
     /* (vCPU1 parks silently — its re-execution is proven by the flag.) */
 
     svm_done(0);

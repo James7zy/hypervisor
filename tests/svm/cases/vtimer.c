@@ -38,7 +38,9 @@
  * GICD_CTLR off: each is not taken once IRQs open, still reads pending,
  * and arrives once re-enabled. Last, the vtimer PPI disabled by
  * GICR_ICENABLER0 does not arrive when the timer fires, and does once
- * GICR_ISENABLER0 enables it again (the line is still high).
+ * GICR_ISENABLER0 enables it again (the line is still high). And a handler
+ * that ends the vtimer by GICR_ICACTIVER0 instead of DIR, as a crash kernel
+ * does: the timer must fire again.
  * Then HVC HC_GUEST_DONE.
  *
  * Before the priority steps, SPI 40 routed to this vCPU: made pending by
@@ -68,6 +70,7 @@ static volatile unsigned g_repend;       /* handler: pend the vtimer again (1),
                                             also take it back (2) */
 static volatile unsigned g_repend_rd;    /* ISPENDR0 bit 27 read: after the
                                             pend (bit 0), after the unpend (bit 1) */
+static volatile unsigned g_vt_icact;     /* handler: ICACTIVER0 ends the vtimer, no DIR */
 
 void svm_irq_handler(void)
 {
@@ -116,7 +119,12 @@ void svm_irq_handler(void)
     /* Priority-drop then deactivate the virtual INTID. EOImode is independent
      * for the virtual interface; DIR releases the forwarded physical INTID. */
     __asm__ volatile("msr ICC_EOIR1_EL1, %0" :: "r"(iar));
-    __asm__ volatile("msr ICC_DIR_EL1, %0"   :: "r"(iar));
+    if (intid == VTIMER_INTID && g_vt_icact != 0U) {
+        g_vt_icact = 0U;
+        g_rd_sgi[0x380U / 4U] = 1U << VTIMER_INTID;
+    } else {
+        __asm__ volatile("msr ICC_DIR_EL1, %0"   :: "r"(iar));
+    }
     __asm__ volatile("isb");
 
     if (intid == VTIMER_INTID)
@@ -698,6 +706,24 @@ void SVM_ENTRY _start(void)
     vtok &= g_timer == vt + 1U;
     if (vtok)
         svm_puts("[svm] a disabled vtimer PPI is held while the timer fires, and comes once enabled\n");
+
+    /* EOImode=1, so nothing but the handler's GICR_ICACTIVER0 deactivates
+     * the first one: left Active, it holds back the second. */
+    vt = g_timer;
+    g_vt_icact = 1U;
+    arm_timer(freq);
+    for (unsigned long spins = 200000000UL; g_timer == vt && --spins; )
+        ;
+    unsigned int icact = g_timer == vt + 1U && g_vt_icact == 0U;
+    arm_timer(freq);
+    for (unsigned long spins = 200000000UL; g_timer < vt + 2U && --spins; )
+        ;
+    for (volatile unsigned long i = 0; i < 2000000UL; i++)
+        ;                                   /* room for a duplicate */
+    if (icact && g_timer == vt + 2U)
+        svm_puts("[svm] a vtimer ended by GICR_ICACTIVER0 without a DIR fires again\n");
+    else                                    /* deactivated for what follows */
+        __asm__ volatile("msr ICC_DIR_EL1, %0\n\tisb" :: "r"((unsigned long)VTIMER_INTID));
 
     svm_puts("[svm] signalling HVC done\n");
     svm_done(0);

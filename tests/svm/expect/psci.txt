@@ -54,3 +54,4 @@ SVM: vCPU1 CPU_OFF with its vtimer armed
 SVM: the armed vtimer expired while vCPU1 was OFF
 SVM: a vtimer that expired while vCPU1 was OFF is not taken at the re-ON
 SVM: vCPU1's vtimer fires after a CPU_OFF that left it armed
+SVM: vCPU1's vtimer waits while vCPU0 has its PPI 27 disabled, and comes once enabled

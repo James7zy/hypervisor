@@ -41,4 +41,21 @@ static inline void spin_unlock(struct spinlock *l)
 #include <arch/barrier.h>
 #define __atomic_thread_fence(order) host_barrier()
 
+/* Set by a directed case: another pCPU's steps, run once, right after the
+ * next atomic load of the bool at host_bool_at. Weak, as host_on_barrier. */
+__attribute__((weak)) const volatile void *host_bool_at;
+__attribute__((weak)) void (*host_on_bool)(void);
+static inline void host_bool_read(const volatile void *p)
+{
+    if (p == host_bool_at) {
+        host_bool_at = NULL;
+        host_on_bool();
+    }
+}
+#define __atomic_load_n(p, order) __extension__ ({ \
+    __typeof__(*(p)) val_ = __atomic_load_n(p, order); \
+    if (__builtin_types_compatible_p(__typeof__(*(p)), bool)) \
+        host_bool_read(p); \
+    val_; })
+
 #endif /* HV_ARCH_SPINLOCK_H */

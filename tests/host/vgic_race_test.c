@@ -159,9 +159,16 @@ void fz_sysreg_write(enum fz_sysreg r, u64 v)
 void gic_priority_drop(u32 i) { (void)i; }
 /* a redistributor's PPI registers: any pCPU may write them */
 void gic_deactivate(u32 i) { if (i < 32U) __atomic_store_n(&pc[me].ppi_act[i], 0, RLX); }
+static void (*on_vt_off)(void);    /* once, before a disable of PPI 27 lands */
 void gic_ppi_set_enable(u32 cpu, u32 i, bool en)
 {
+    void (*hook)(void) = on_vt_off;
+
     FZ(cpu < NR_CPUS && i < 32U);      /* a third pCPU in one directed case */
+    if (hook != NULL && i == BOARD_VTIMER_IRQ && !en) {
+        on_vt_off = NULL;
+        hook();
+    }
     if (cpu < NR_CPUS && i < 32U)
         __atomic_store_n(&pc[cpu].ppi_en[i], en, RLX);
 }
@@ -2612,6 +2619,255 @@ static void case_wake_icactiver(void)
         fail("a level line still high not pending again after its ICACTIVER", __LINE__);
 }
 
+/* vCPU 1's list register of `id` as its guest's acknowledge leaves it */
+static void acked_on1(u32 id)
+{
+    u32 n = 0;
+
+    for (u32 j = 1; j < 4U; j++)
+        if (LR_ID(live(1)[j]) == id && LR_ST(live(1)[j]) != 0U) {
+            live(1)[j] = (live(1)[j] & ~ICH_LR_STATE_PENDING) | ICH_LR_STATE_ACTIVE;
+            n++;
+        }
+    FZ(n == 1U);
+}
+/* asleep, pCPU 1 another VM's */
+static void asleep1(void)
+{
+    block_away();
+    FZ(st(&vm[0].vcpu[1]) == VCPU_BLOCKED && cur(1) != &vm[0].vcpu[1]);
+}
+/* vCPU 1 sleeps with a passed-through level line Active in its list: an
+ * ICACTIVER from vCPU 0 wakes it, and its switch-in deactivates the SPI. */
+static void case_wake_icactiver_pt(void)
+{
+    struct vcpu *t = &vm[0].vcpu[1];
+    u32 id = pt_virt(0, 1);
+
+    setup();
+    on(0);
+    reroute(0, id, 1);
+    FZ(ptdev_assign(&vm[0], PHYS0 + 1U, id, true) == 0);
+    dev_raise(1, 0);
+    on(1);
+    FZ(phys_take(1));
+    kick_take(1);
+    acked_on1(id);
+    asleep1();
+    FZ(pg[1].act != 0U);
+    wr(true, VGICD_ICACTIVER_BASE + 4U * (id / 32U), 4, 1U << (id % 32U));
+    on(1);
+    kick_take(1);
+    if (st(t) != VCPU_RUNNABLE)
+        fail("an ICACTIVER of a sleeping vCPU's passed-through level line did not wake it", __LINE__);
+    switch_in(1, t);
+    if (pg[1].act != 0U)
+        fail("a passed-through level line still Active after its ICACTIVER and a switch-in", __LINE__);
+    on(2);
+    ptdev_release_vm(&vm[0]);
+}
+/* The same for an SGI and GICR_ICACTIVER0 on vCPU 1's frame. */
+static void case_wake_icactiver0(void)
+{
+    struct vcpu *t = &vm[0].vcpu[1];
+
+    setup();
+    on(0);
+    vgic_sgi_trap((3ULL << 24) | 2U, true);
+    on(1);
+    kick_take(1);
+    acked_on1(3);
+    asleep1();
+    wr(false, sgi_frame(1, VGICR_ICACTIVER0), 4, 1U << 3);
+    on(1);
+    kick_take(1);
+    if (st(t) != VCPU_RUNNABLE)
+        fail("a GICR_ICACTIVER0 of a sleeping vCPU's SGI did not wake it", __LINE__);
+    switch_in(1, t);
+    if (listed_on(1, 3))
+        fail("an SGI still listed after its GICR_ICACTIVER0 and a switch-in", __LINE__);
+}
+
+/* ---- the vtimer's PPI 27 ----------------------------------------------- *
+ * masked for vCPU 1 in two places: its flag, and pCPU 1's redistributor. */
+#define VT     BOARD_VTIMER_IRQ
+#define VT_BIT (1U << BOARD_VTIMER_IRQ)
+/* vCPU c writes bit 27 of `reg` in vCPU 1's frame */
+static void vt_wr(u32 c, u64 reg)
+{
+    u32 was = me;
+
+    on(c);
+    wr(false, sgi_frame(1, reg), 4, VT_BIT);
+    on(was);
+}
+static u32 vt_ran;
+static void vt_enable0(void) { vt_ran++; vt_wr(0, VGICR_ISENABLER0); }
+/* vCPU 0's enable lands in pCPU 1's next apply of the flag: right after it
+ * read the flag (at_off false), or right before its disable */
+static void vt_race(bool at_off)
+{
+    vt_ran = 0;
+    if (at_off) {
+        on_vt_off = vt_enable0;
+    } else {
+        host_on_bool = vt_enable0;
+        host_bool_at = &vm[0].vcpu[1].arch.timer_ppi_masked;
+    }
+}
+static void vt_enabled(bool at_off, const char *what)
+{
+    bool phys = pc[1].ppi_en[VT] != 0U, masked = vm[0].vcpu[1].arch.timer_ppi_masked;
+
+    FZ(vt_ran == 1U);
+    on_vt_off = NULL;
+    host_bool_at = NULL;
+    if (phys && !masked)
+        return;
+    fail(what, __LINE__);
+    printf("  enabled %s: physical PPI 27 %s, the vCPU's flag %s\n",
+           at_off ? "before the disable landed" : "after the flag was read", phys ? "on" : "off",
+           masked ? "masked" : "enabled");
+}
+/* vCPU 1, PPI 27 masked, is switched in after another VM's vCPU while vCPU 0
+ * enables PPI 27 in its frame: on at once, not at the next switch. */
+static void case_vtimer_enable_in_switch(bool at_off)
+{
+    struct vcpu *b = on_pcpu(1, 1);
+
+    setup();
+    vt_wr(1, VGICR_ICENABLER0);
+    on(1);
+    FZ(pc[1].ppi_en[VT] == 0U);
+    switch_in(1, b);
+    FZ(pc[1].ppi_en[VT] != 0U);
+    vt_race(at_off);
+    switch_in(1, &vm[0].vcpu[1]);
+    vt_enabled(at_off, "a GICR_ISENABLER0 of PPI 27 lost to its vCPU's switch-in");
+}
+/* PPI 27 fires on pCPU 1, disabled from vCPU 0 (only the flag, so far); as
+ * the handler applies that, vCPU 0 enables it again. */
+static void case_vtimer_enable_in_irq(bool at_off)
+{
+    setup();
+    vt_wr(0, VGICR_ICENABLER0);
+    FZ(vm[0].vcpu[1].arch.timer_ppi_masked && pc[1].ppi_en[VT] != 0U);
+    on(1);
+    vt_race(at_off);
+    vgic_vtimer_apply(&vm[0].vcpu[1], true);
+    vt_enabled(at_off, "a GICR_ISENABLER0 of PPI 27 lost to the handler masking it");
+}
+/* No enable meanwhile: it is masked, and stays so until one. pre: pCPU 1 had
+ * masked it itself, and vCPU 0 enabled and disabled it since. */
+static void case_vtimer_masked_irq(bool pre)
+{
+    struct vcpu *t = &vm[0].vcpu[1];
+
+    setup();
+    if (pre) {
+        vt_wr(1, VGICR_ICENABLER0);
+        vt_wr(0, VGICR_ISENABLER0);
+    }
+    vt_wr(0, VGICR_ICENABLER0);
+    FZ(pc[1].ppi_en[VT] != 0U);
+    on(1);
+    vgic_vtimer_apply(t, true);
+    if (pc[1].ppi_en[VT] != 0U || !t->arch.timer_ppi_masked)
+        fail("a disabled PPI 27 left on by the handler", __LINE__);
+    vt_wr(0, VGICR_ISENABLER0);
+    if (pc[1].ppi_en[VT] == 0U || t->arch.timer_ppi_masked)
+        fail("a GICR_ISENABLER0 of PPI 27 from another frame did nothing", __LINE__);
+}
+/* The enable from vCPU 0 needs a barrier between the flag and the physical
+ * enable, or pCPU 1 takes the PPI and still reads the flag masked. */
+static u32 vt_bars, vt_between;
+static void vt_barrier(void)
+{
+    vt_bars++;
+    if (!vm[0].vcpu[1].arch.timer_ppi_masked && pc[1].ppi_en[VT] == 0U)
+        vt_between++;
+    host_on_barrier = vt_barrier;
+}
+static void case_vtimer_enable_barrier(void)
+{
+    setup();
+    vt_wr(1, VGICR_ICENABLER0);
+    FZ(vm[0].vcpu[1].arch.timer_ppi_masked && pc[1].ppi_en[VT] == 0U);
+    vt_bars = 0;
+    vt_between = 0;
+    host_on_barrier = vt_barrier;
+    vt_wr(0, VGICR_ISENABLER0);
+    host_on_barrier = NULL;
+    FZ(pc[1].ppi_en[VT] != 0U);
+    if (vt_between == 0U) {
+        fail("no barrier between PPI 27's flag and its physical enable", __LINE__);
+        printf("  %u barriers in the write, none there\n", vt_bars);
+    }
+}
+
+/* pCPU p's vCPU has the vtimer in LR0 so, saved too; its physical PPI Active */
+static void vt_list(u32 p, u64 state, bool hw)
+{
+    struct vcpu *v = cur(p);
+
+    on(p);
+    pc[p].ppi_act[VT] = 1;
+    if (hw)
+        vgic_inject_hw(v, VT, VT, 0xA0);
+    else
+        vgic_inject_sw(v, VT, 0xA0);
+    FZ(LR_ID(live(p)[0]) == VT && ((live(p)[0] & ICH_LR_HW) != 0ULL) == hw);
+    live(p)[0] = (live(p)[0] & ~(3ULL << 62)) | state;
+    v->arch.ich_lr[0] = live(p)[0];
+}
+static void vt_expect(u32 p, u64 lr0, bool act, const char *what)
+{
+    if (live(p)[0] == lr0 && cur(p)->arch.ich_lr[0] == lr0 && (pc[p].ppi_act[VT] != 0U) == act)
+        return;
+    fail(what, __LINE__);
+    printf("  pCPU %u: LR0 state %u (want %u), saved %u, physical PPI 27 %s\n", p, LR_ST(live(p)[0]),
+           LR_ST(lr0), LR_ST(cur(p)->arch.ich_lr[0]), pc[p].ppi_act[VT] != 0U ? "Active" : "inactive");
+}
+/* GICR_ICACTIVER0 with bit 27: vCPU 1 in its timer's handler ends it there,
+ * as its own deactivate would: a kdump kernel does no other. */
+static void case_vtimer_icactiver0(void)
+{
+    static const u64 A = ICH_LR_STATE_ACTIVE, P = ICH_LR_STATE_PENDING;
+    u64 lr, lr0;
+
+    setup();
+    vt_list(1, A, true);
+    lr = live(1)[0];
+    FZ((rd(false, sgi_frame(1, VGICR_ISACTIVER0)) & VT_BIT) != 0U);
+    wr(false, sgi_frame(1, VGICR_ICACTIVER0), 4, ~VT_BIT);
+    vt_expect(1, lr, true, "a GICR_ICACTIVER0 without bit 27 changed the vtimer");
+    wr(false, sgi_frame(1, VGICR_ICACTIVER0), 4, ~0U);
+    vt_expect(1, lr & ~A, false, "GICR_ICACTIVER0 left the vtimer Active");
+    if ((rd(false, sgi_frame(1, VGICR_ISACTIVER0)) & VT_BIT) != 0U)
+        fail("GICR_ISACTIVER0 reads the vtimer Active after its GICR_ICACTIVER0", __LINE__);
+
+    setup();                                /* EL2's own, no physical link */
+    vt_list(1, A | P, false);
+    lr = live(1)[0];
+    wr(false, sgi_frame(1, VGICR_ICACTIVER0), 4, ~0U);
+    vt_expect(1, lr & ~A, true, "GICR_ICACTIVER0 on a software vtimer, Active and pending: want pending only");
+
+    setup();
+    vt_list(1, P, true);
+    lr = live(1)[0];
+    wr(false, sgi_frame(1, VGICR_ICACTIVER0), 4, ~0U);
+    vt_expect(1, lr, true, "GICR_ICACTIVER0 changed a vtimer that is only pending");
+
+    setup();                                /* another vCPU's frame: ignored */
+    vt_list(1, A, true);
+    vt_list(0, A, true);
+    lr = live(1)[0];
+    lr0 = live(0)[0];
+    wr(false, sgi_frame(1, VGICR_ICACTIVER0), 4, ~0U);
+    vt_expect(0, lr0, true, "GICR_ICACTIVER0 on another vCPU's frame ended the writer's own vtimer");
+    vt_expect(1, lr, true, "GICR_ICACTIVER0 from another vCPU changed a live LR0");
+}
+
 /* PSCI CPU_SUSPEND (vpsci.c) on this vGIC: the rest of what it calls */
 static jmp_buf unwind;
 void hv_restore(void) { longjmp(unwind, 1); }
@@ -2717,6 +2973,15 @@ int main(void)
         case_level_after_dropped_copy();
         case_wake_movi();
         case_wake_icactiver();
+        case_wake_icactiver_pt();
+        case_wake_icactiver0();
+        for (u32 off = 0; off < 2U; off++) {
+            case_vtimer_enable_in_switch(off != 0U);
+            case_vtimer_enable_in_irq(off != 0U);
+            case_vtimer_masked_irq(off != 0U);
+        }
+        case_vtimer_enable_barrier();
+        case_vtimer_icactiver0();
         case_suspend_pending("listed");
         case_suspend_pending("full");
         case_suspend_pending("shared");

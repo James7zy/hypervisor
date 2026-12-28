@@ -35,5 +35,6 @@ SVM: launching VMID=
 [svm] IGROUPR0, IGROUPR1 and GICD_CTLR writes deliver what they enable
 [svm] a listed IRQ made undeliverable is retracted, kept pending, and comes once re-enabled
 [svm] a disabled vtimer PPI is held while the timer fires, and comes once enabled
+[svm] a vtimer ended by GICR_ICACTIVER0 without a DIR fires again
 [svm] signalling HVC done
 SVM HVC: done
