@@ -116,6 +116,14 @@ static bool sizing(const struct pci_vdev *v, u32 dw)
     return dw >= BAR0 && dw < BAR_END && (v->sizing & (1U << ((dw - BAR0) / 4U))) != 0U;
 }
 
+/* Command as the VM sees it: INTx Disable, left on for whoever shares the
+ * pin, reads 0 as after a reset until the VM writes the register. All
+ * ones: the function does not answer yet (Linux's pci_dev_wait). */
+static u32 cmd_view(const struct pci_vdev *v, u32 d)
+{
+    return v->cmd_set || d == ~0U ? d : d & ~CMD_INTX_DIS;
+}
+
 /* A dword `old` with the `size` bytes at `off` replaced by `val`. */
 static u32 merge(u32 old, u32 off, u32 size, u32 val)
 {
@@ -338,7 +346,7 @@ u32 pci_vdev_vf_read(const struct pci_pdev *vf, u32 off, u32 size)
     return size == 4U ? d : d & ((1U << (8U * size)) - 1U);
 }
 
-/* As after reset: MSI and MSI-X off, every vector masked. */
+/* As after reset: Command not written, MSI and MSI-X off, every vector masked. */
 static void shadow_reset(struct pci_vdev *v)
 {
     v->sizing = 0;
@@ -347,6 +355,7 @@ static void shadow_reset(struct pci_vdev *v)
     v->msi_data = 0;
     v->msi_addr = 0;
     v->msix_ctl = 0;
+    v->cmd_set = false;
     for (u32 i = 0; i < PCI_VMSIX_MAX; i++)
         v->msix[i] = (struct pci_vmsix){ .ctl = VEC_MASK };
 }
@@ -402,6 +411,8 @@ u32 pci_vdev_read(const struct pci_vdev *v, u32 off, u32 size)
         d = msi_read(v, dw);
     else if (v->p->msix != 0U && dw == v->p->msix)
         d = msix_read(v);
+    else if (dw == 0x04U)
+        d = cmd_view(v, pci_cfg_read(v->p->bdf, dw, 4));
     else if (v->p->vf != 0U && dw == 0U)
         d = v->p->vendor | ((u32)v->p->device << 16);
     else if (v->p->vf != 0U && dw >= BAR0 && dw < BAR_END)
@@ -468,7 +479,8 @@ void pci_vdev_write(struct pci_vdev *v, u32 off, u32 size, u32 val)
     } else if (dw == 0x04U && sh < 16U) {
         /* The command bytes written; the status half (RW1C) is dropped. */
         u32 m = ((size == 4U ? 0xFFFFU : (1U << (8U * size)) - 1U) << sh) & 0xFFFFU;
-        u32 cmd = pci_cfg_read(v->p->bdf, 0x04, 2), want = (cmd & ~m) | ((val << sh) & m);
+        u32 cmd = pci_cfg_read(v->p->bdf, 0x04, 2);
+        u32 want = (cmd_view(v, cmd) & ~m) | ((val << sh) & m);
         u32 out = (cmd & ~CMD_PASS) | (want & CMD_PASS);
 
         /* one seen away from its host BDF keeps INTx off unless its line
@@ -484,6 +496,7 @@ void pci_vdev_write(struct pci_vdev *v, u32 off, u32 size, u32 val)
         if ((out & CMD_MEM) != 0U && (cmd & CMD_MEM) == 0U && v->p->vf == 0U)
             restore_bars(v->p);         /* a VF's MEM reads 0, its BARs too */
         pci_cfg_write(v->p->bdf, 0x04, 2, out);
+        v->cmd_set = true;
     } else if (dw >= BAR0 && dw < BAR_END && size == 4U) {
         u8 bit = (u8)(1U << ((dw - BAR0) / 4U));
 

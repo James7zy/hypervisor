@@ -195,11 +195,13 @@ static struct pci_pdev *record(u16 bdf, u32 id, u32 type)
                             .cache_line = (u8)pci_cfg_read(bdf, 0x0C, 1) };
     /* DMA and MSIs the firmware left running stop here: no IOMMU holds them
      * yet, and later they would hit the function's VM, whose driver turns
-     * bus mastering on itself. The hypervisor's own keep it: a bridge
-     * (one with a wrong class too, by its header type) forwards by it. The
-     * reads below push out writes still under way. */
+     * bus mastering on itself. INTx too: it would hold a pin other VMs'
+     * functions may share, with nobody to acknowledge it. The hypervisor's
+     * own keep both: a bridge (one with a wrong class too, by its header
+     * type) forwards by bus mastering. The reads below push out writes
+     * still under way. */
     if (type == 0U && !pci_pt_hyp(p))
-        cmd &= (u16)~4U;
+        cmd = (u16)((cmd & ~4U) | 0x0400U);
     if (p == &spare) {
         if (!full)
             printk("PCI: table full, %x:%x.%u and later not recorded\n",

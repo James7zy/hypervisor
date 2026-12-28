@@ -177,9 +177,9 @@ void pci_bar_write32(u64 pa, u32 val);
 /* Walk the root bus and the buses behind its bridges into pci_pdevs. `number`
  * (a board no firmware set up): give an unnumbered bridge its
  * buses; else such a bridge is not walked (x86: firmware numbers them).
- * Leaves bus mastering off, but for bridges and pci_pt_hyp's functions,
- * and MSI and MSI-X off in every function it reads, also with a full table.
- * Boot pCPU, before any VM is created. */
+ * Leaves bus mastering off and INTx Disable on, but for bridges and
+ * pci_pt_hyp's functions, and MSI and MSI-X off in every function it
+ * reads, also with a full table. Boot pCPU, before any VM is created. */
 void pci_scan(bool number);
 /* For a board no firmware set up: give the memory BARs
  * addresses in [base, base + size) (32-bit BARs below 4 GB), largest
@@ -260,12 +260,14 @@ void pci_pt_log(const char *who, const struct pci_pdev *p, u32 vm_id);
  * Reads come from the device, except a BAR being sized (the guest wrote
  * all ones: it reads the size mask, as hardware answers) and the
  * expansion ROM BAR (0: no ROM). Writes reach the command register's
- * Memory Space, Bus Master and INTx Disable bits, and the capabilities
- * (0x40 and up) except the PCIe Device Control bits that reach beyond
- * the function. BARs never move (mapped GPA = HPA when the function is
- * given): turning Memory Space on writes them back, after a reset the
- * guest started. The rest of the header is dropped. `off` is naturally
- * aligned for `size` (1, 2 or 4) within one dword.
+ * Memory Space, Bus Master and INTx Disable bits (INTx Disable, on in a
+ * function no VM drives, reads 0 until the VM first writes Command after
+ * it got or reset the function), and the capabilities (0x40 and up)
+ * except the PCIe Device Control bits that reach beyond the function.
+ * BARs never move (mapped GPA = HPA when the function is given): turning
+ * Memory Space on writes them back, after a reset the guest started. The
+ * rest of the header is dropped. `off` is naturally aligned for `size`
+ * (1, 2 or 4) within one dword.
  *
  * ADR-0044: the MSI and MSI-X fields are the guest's own (a
  * shadow), never the device's: MSI Message Control (Enable only; Multiple
@@ -309,6 +311,7 @@ struct pci_vdev {
      * and the cpu_arch_now() before which a reset or D3hot exit it began
      * may leave it unanswered */
     bool pm_low;
+    bool cmd_set;   /* it wrote Command since the last reset (cmd_view) */
     u64 ready_at;
     struct pci_vmsix msix[PCI_VMSIX_MAX];
     struct pci_vdev *held_next;     /* pci_vdev.c's list of assigned slots */

@@ -1527,7 +1527,7 @@ static void test_flr(void)
  * network boot). Off from the scan on, before its BARs are sized: until
  * the IOMMU is on nothing holds its DMA, and its first VM would find the
  * old ring running. The hypervisor's own keep it: a bridge forwards by
- * it. All other command bits stay as they were. */
+ * it. INTx Disable goes on; all other command bits stay as they were. */
 static void test_fw_master(void)
 {
     static const u32 seen_n[2] = { 13, 15 };    /* one port not numbered: 2 fewer */
@@ -1545,7 +1545,7 @@ static void test_fw_master(void)
         TEST_ASSERT(pci_n_pdevs == seen_n[number] && pdev(0x48) != NULL && pdev(0x100) != NULL);
         for (u32 i = 0; i < nfns; i++) {
             u32 was = i == 1U ? 0x0147U : 6U, now = get32(fns[i].cs, 0x04) & 0xFFFFU;
-            u32 want = hyp_cls(&fns[i]) || pdev(fns[i].bdf) == NULL ? was : was & ~4U;
+            u32 want = hyp_cls(&fns[i]) || pdev(fns[i].bdf) == NULL ? was : (was & ~4U) | 0x0400U;
 
             TEST_ASSERT(now == want && "bus mastering off after the scan, but for bridges and IOMMUs");
             if (now != want)

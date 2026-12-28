@@ -552,18 +552,18 @@ static void test_ecam(void)
 /* As arm64's pt_pci_test: firmware left every function decoding and
  * mastering; the scan turns mastering off, before it sizes the BARs, but
  * for the hypervisor's own (a bridge forwards by it, AMD's IOMMU is a
- * function too). All other command bits stay. */
+ * function too). INTx Disable goes on; all other command bits stay. */
 static void test_fw_master(void)
 {
     static const struct { u16 bdf, cmd, want; } f[] = {
         { PCI_BDF(0, 0, 0), 6, 6 },                     /* host bridge */
         { PCI_BDF(0, 1, 0), 6, 6 },                     /* ISA bridge */
         { PCI_BDF(0, 2, 0), 6, 6 },                     /* IOMMU */
-        { PCI_BDF(0, 3, 0), 0x0147, 0x0143 },           /* I/O, parity, SERR# too */
+        { PCI_BDF(0, 3, 0), 0x0147, 0x0543 },           /* I/O, parity, SERR# too */
         { PCI_BDF(0, 8, 0), 6, 6 },                     /* the ports; this one gives no class */
         { PCI_BDF(1, 0, 0), 6, 6 },
         { PCI_BDF(2, 0, 0), 6, 6 },
-        { PCI_BDF(3, 0, 0), 6, 2 },                     /* behind them */
+        { PCI_BDF(3, 0, 0), 6, 0x0402 },                /* behind them */
     };
     const u32 n = sizeof(f) / sizeof(f[0]);
 
