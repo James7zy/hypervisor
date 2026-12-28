@@ -419,6 +419,7 @@ void vuart_reset(struct vm *m)
     spin_lock(&u->lock);
     u->rx_head = u->rx_tail = 0;
     u->imsc = u->ris = 0;
+    u->ibrd = u->fbrd = u->lcr_h = u->cr = u->ifls = 0;
     u->ier = u->lcr = u->mcr = u->scr = u->dll = u->dlm = u->fcr = 0;
     u->thri = false;
     spin_unlock(&u->lock);
