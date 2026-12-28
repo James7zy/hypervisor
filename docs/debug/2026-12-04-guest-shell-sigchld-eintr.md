@@ -78,3 +78,14 @@ sequenceDiagram
 ## 复现手段
 
 复现脚本没有提交，思路见上文第 2 步：在 VM2 的 shell 里循环，用 `printf ... || echo "$i" >> /tmp/lost` 记录 guest 侧的写失败，再和串口收到的行对照。这个办法同样能把 guest 丢字节和 hypervisor 丢字节分开。
+
+## 2026-12-28 补：标记行自己重试
+
+`X86=svm test-x86-linux` 在同一条命令上又丢了两次 END（两棵不同的代码树，重跑都通过）。这次的子进程是 `busybox timeout` 的监视进程：它每秒看一次目标是否还在，目标结束后最多再活 1 s，成为 PID 1 的孤儿后没法 `wait`。逐处 `wait` 堵不完，所以改在公共处：
+
+- `run_linux_xvm_test.py` 的 `typed()` 把两个标记写成 `until printf ...; do :; done`。`printf` 的返回值就是写失败的依据（见上文第 2 步）。
+- host 上用镜像里的 busybox（pty，ash 收养孤儿）对比：原写法 345600 条命令丢 17 次回复；新写法同样条数，标记 0 丢失，13 次只丢了提示符，脚本不等它。给 ash 的 SIGCHLD 加上 `SA_RESTART` 重编，同样条数 0 丢失。
+- 副作用：信号打在回车那一次写上时，stdout 的错误标志留到下一个 `printf`，BEGIN 已经到了还会再打一次，精确比较回复的用例会误报（34.56 万条里 8 次）。`reply_pattern()` 跳过重复的 BEGIN，再跑同样条数为 0。
+- 命令行变长 36 字节，`typed()` 检查总长不超过 ash 行编辑的 1024。
+
+没有覆盖：命令自己的 `echo` 仍可能这样丢。彻底的办法是下次重做镜像时改 `ash.c` 的 `sa_flags`，还没有做。两次门禁失败与此同因，是按现象和 guest 的 UART 计数推断的，没有在 guest 里抓到那次 write。
