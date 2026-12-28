@@ -846,6 +846,27 @@ $(BUILD_DIR)/host/vtd_test: tests/host/vtd_test.c hypervisor/arch/x86/vmx/vtd_tb
 	$(HOST_CC) $(HOST_TEST_CFLAGS) -o $@ tests/host/vtd_test.c \
 	    hypervisor/arch/x86/vmx/vtd_tbl.c hypervisor/arch/x86/svm/npt.c hypervisor/common/mm/pgpool.c
 
+# What an IOMMU that does not snoop finds in memory while its tables are
+# edited: the whole driver, its stores seen through ThreadSanitizer's
+# callbacks (the test's own, no libtsan), its .bss a section of its own.
+HOST_IOMMU_ORDER_vtd := arch/x86/vmx/vtd arch/x86/vmx/vtd_tbl arch/x86/svm/npt common/mm/pgpool
+HOST_IOMMU_ORDER_amd := arch/x86/svm/amd_iommu arch/x86/svm/amdvi_tbl common/mm/pgpool
+HOST_IOMMU_ORDER_CFLAGS = $(filter-out $(HOST_SAN),$(HOST_TEST_CFLAGS)) -std=gnu11 \
+    -Itests/host -Ihypervisor/arch/x86/include -DCONFIG_NR_CPUS=2 -DCONFIG_NR_VMS=4 \
+    -DCONFIG_IOMMU_POOL_PAGES=16
+$(BUILD_DIR)/host/iommu_order_vtd_test $(BUILD_DIR)/host/iommu_order_amd_test: \
+$(BUILD_DIR)/host/iommu_order_%_test: tests/host/iommu_order_test.c tests/host/iommu_order_asm.h \
+    $(addprefix hypervisor/,$(addsuffix .c,$(sort $(HOST_IOMMU_ORDER_vtd) $(HOST_IOMMU_ORDER_amd)))) \
+    hypervisor/arch/x86/vmx/vtd_tbl.h hypervisor/arch/x86/svm/npt.h hypervisor/arch/x86/svm/amdvi_tbl.h \
+    hypervisor/include/pgpool.h hypervisor/include/iommu.h hypervisor/include/spinlock.h
+	@mkdir -p $@.o
+	for f in $(HOST_IOMMU_ORDER_$*); do o=$@.o/$${f##*/}.o; \
+	    $(HOST_CC) $(HOST_IOMMU_ORDER_CFLAGS) -fsanitize=thread -mgeneral-regs-only \
+	        -include tests/host/iommu_order_asm.h -c -o $$o hypervisor/$$f.c && \
+	    objcopy --rename-section .bss=drvbss,alloc $$o || exit 1; done
+	$(HOST_CC) $(HOST_IOMMU_ORDER_CFLAGS) $(if $(filter amd,$*),-DORDER_AMD) -o $@ \
+	    tests/host/iommu_order_test.c $(foreach f,$(HOST_IOMMU_ORDER_$*),$@.o/$(notdir $f).o)
+
 # SMMUv3 stream table entries, queue pointers, events, ID check.
 $(BUILD_DIR)/host/smmuv3_test: tests/host/smmuv3_test.c hypervisor/arch/arm64/iommu/smmuv3_tbl.c \
     hypervisor/arch/arm64/iommu/smmuv3_tbl.h hypervisor/include/pci.h tests/host/host_test.h
@@ -1806,7 +1827,8 @@ $(BUILD_DIR)/host/vcpu_stats_test: $(HOST_VCPU_STATS_SRCS) tests/host/host_test.
 
 host-test: $(BUILD_DIR)/host/pause_confirmation_test $(BUILD_DIR)/host/hook_contract_test $(BUILD_DIR)/host/id_filter_test $(BUILD_DIR)/host/vdebug_test $(BUILD_DIR)/host/setway_test $(BUILD_DIR)/host/smc_route_test $(BUILD_DIR)/host/optee_med_test $(BUILD_DIR)/host/optee_med_fuzz_test $(BUILD_DIR)/host/data_abort_test $(BUILD_DIR)/host/host_test $(BUILD_DIR)/host/sched_test $(BUILD_DIR)/host/vcpu_state_race_test $(BUILD_DIR)/host/hypercall_test $(BUILD_DIR)/host/sbuf_test $(BUILD_DIR)/host/s2_test $(BUILD_DIR)/host/el2_pt_test $(BUILD_DIR)/host/stage2_build_linux_test $(BUILD_DIR)/host/stage2_build_svm_test $(BUILD_DIR)/host/stage2_build_carveout_test $(BUILD_DIR)/host/stage2_build_rk3588_test $(BUILD_DIR)/host/insn_decode_test $(BUILD_DIR)/host/io_req_test $(BUILD_DIR)/host/irq_owner_test $(BUILD_DIR)/host/vcpu_stats_test $(BUILD_DIR)/host/virq_test $(BUILD_DIR)/host/ptdev_test $(BUILD_DIR)/host/iommu_test $(BUILD_DIR)/host/pt_mmio_test $(BUILD_DIR)/host/pt_mmio_claim_test $(BUILD_DIR)/host/pt_mmio_win3_test $(BUILD_DIR)/host/dm_test $(BUILD_DIR)/host/mem_test $(BUILD_DIR)/host/pl031_test $(BUILD_DIR)/host/pci_ecam_test $(BUILD_DIR)/host/ivshmem_test $(BUILD_DIR)/host/xhci_test $(BUILD_DIR)/host/virtio_test $(BUILD_DIR)/host/virtio_mmio_test $(BUILD_DIR)/host/vmmapi_test $(BUILD_DIR)/host/virtio_console_test $(BUILD_DIR)/host/pgpool_test $(BUILD_DIR)/host/npt_test $(BUILD_DIR)/host/ept_test $(BUILD_DIR)/host/vm_memmap_test $(BUILD_DIR)/host/vm_lifecycle_test $(BUILD_DIR)/host/guest_fdt_test $(BUILD_DIR)/host/guest-ref-vm2.dtb $(BUILD_DIR)/host/irq_table_test $(BUILD_DIR)/host/acpi_test $(BUILD_DIR)/host/guest-ref-vm1.dtb $(BUILD_DIR)/host/guest-ref-vm0.dtb $(BUILD_DIR)/host/guest-ref-rk3588-vm0.dtb $(BUILD_DIR)/host/guest-ref-vm1-pt.dtb $(BUILD_DIR)/host/guest-ref-rk3588-vm1-pt.dtb $(BUILD_DIR)/host/board_dtb_qemu_test $(BUILD_DIR)/host/board_dtb_rk3588_test $(BUILD_DIR)/host/qemu-virt-host.dtb $(BUILD_DIR)/host/virtio_block_test $(BUILD_DIR)/host/virtio_net_test $(BUILD_DIR)/host/virtio_vhost_test $(BUILD_DIR)/host/virtio_rnd_test $(BUILD_DIR)/host/virtio_input_test $(BUILD_DIR)/host/virtio_i2c_test $(BUILD_DIR)/host/dm_stall_test $(BUILD_DIR)/host/virtio_gpio_test $(BUILD_DIR)/host/dm_fuzz_test $(BUILD_DIR)/host/dm_pci_fuzz_test $(BUILD_DIR)/host/hyper_trace_test $(BUILD_DIR)/host/hsm_ioeventfd_test $(BUILD_DIR)/host/vuart_test $(BUILD_DIR)/host/vuart16550_test $(BUILD_DIR)/host/vwdt_test $(BUILD_DIR)/host/vwdt_esb_test $(BUILD_DIR)/host/vits_test $(BUILD_DIR)/host/instr_emul_test $(BUILD_DIR)/host/guest_fetch_test $(BUILD_DIR)/host/x86_pt_test $(BUILD_DIR)/host/hv_timer_test $(BUILD_DIR)/host/lapic_conv_test $(BUILD_DIR)/host/mb_mmap_test $(BUILD_DIR)/host/vlapic_test $(BUILD_DIR)/host/vioapic_test $(BUILD_DIR)/host/x86_boot_test $(BUILD_DIR)/host/x86_guest_layout_test $(BUILD_DIR)/host/dm_x86_load_test \
     $(BUILD_DIR)/host/pci_core_test $(BUILD_DIR)/host/pci_conf1_test $(BUILD_DIR)/host/vrtc_test $(BUILD_DIR)/host/x86_io_fwd_test \
-    $(BUILD_DIR)/host/x86_pci_test $(BUILD_DIR)/host/vm_x86_pt_test $(BUILD_DIR)/host/pci_vdev_test $(BUILD_DIR)/host/pt_pci_test $(BUILD_DIR)/host/pt_pci_root_test $(BUILD_DIR)/host/pci_cfg_fuzz_test $(BUILD_DIR)/host/pci_dwc_test $(BUILD_DIR)/host/x86_ioapic_test $(BUILD_DIR)/host/amdvi_test $(BUILD_DIR)/host/vtd_test $(BUILD_DIR)/host/smmuv3_test $(BUILD_DIR)/host/gic_its_test \
+    $(BUILD_DIR)/host/x86_pci_test $(BUILD_DIR)/host/vm_x86_pt_test $(BUILD_DIR)/host/pci_vdev_test $(BUILD_DIR)/host/pt_pci_test $(BUILD_DIR)/host/pt_pci_root_test $(BUILD_DIR)/host/pci_cfg_fuzz_test $(BUILD_DIR)/host/pci_dwc_test $(BUILD_DIR)/host/x86_ioapic_test $(BUILD_DIR)/host/amdvi_test $(BUILD_DIR)/host/vtd_test \
+    $(BUILD_DIR)/host/iommu_order_vtd_test $(BUILD_DIR)/host/iommu_order_amd_test $(BUILD_DIR)/host/smmuv3_test $(BUILD_DIR)/host/gic_its_test \
     $(BUILD_DIR)/host/smmuv3_root_test $(BUILD_DIR)/host/gic_its_root_test $(BUILD_DIR)/host/vgic_mmio_test $(BUILD_DIR)/host/vpsci_test $(BUILD_DIR)/host/vgic_sgi_test $(BUILD_DIR)/host/vgic_fuzz_test \
     $(BUILD_DIR)/host/virtio_pci_test $(BUILD_DIR)/host/x86_vmexit_test $(BUILD_DIR)/host/x86_vmx_test
 	$(BUILD_DIR)/host/pause_confirmation_test
@@ -1930,6 +1952,8 @@ host-test: $(BUILD_DIR)/host/pause_confirmation_test $(BUILD_DIR)/host/hook_cont
 	$(BUILD_DIR)/host/x86_ioapic_test
 	$(BUILD_DIR)/host/amdvi_test
 	$(BUILD_DIR)/host/vtd_test
+	$(BUILD_DIR)/host/iommu_order_vtd_test
+	$(BUILD_DIR)/host/iommu_order_amd_test
 	$(BUILD_DIR)/host/smmuv3_test
 	$(BUILD_DIR)/host/gic_its_test
 	$(BUILD_DIR)/host/smmuv3_root_test
