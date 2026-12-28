@@ -147,7 +147,7 @@ static bool running, settle, quiet;
 static const char *what = "random";         /* the case, for the messages */
 static bool (*until)(void);                 /* directed: stop once it holds, */
 static u64 until_step;                      /* or at this step */
-enum todo { TD_RUN, TD_WFI, TD_SUSPEND, TD_OFF, TD_TIMER, TD_HOLD };
+enum todo { TD_RUN, TD_WFI, TD_IDLE, TD_SUSPEND, TD_OFF, TD_TIMER, TD_HOLD };
 static enum todo todo[NV];
 static u32 got[NV], got27[NV];              /* directed: SPIs taken, by bit; timer interrupts */
 
@@ -846,9 +846,10 @@ static void directed_guest(struct vcpu *v)
 
     if (t != TD_HOLD && guest_irq(v))
         return;
-    if (t != TD_HOLD)
+    if (t != TD_HOLD && t != TD_IDLE)
         todo[SV(v)] = TD_RUN;
     switch (t) {
+    case TD_IDLE:                           /* one WFI after another */
     case TD_WFI: wfi(v); break;
     case TD_SUSPEND: leave(v); suspend(v); break;
     case TD_OFF: leave(v); psci(v, PSCI_CPU_OFF, 0, 0, 0); break;
@@ -1509,6 +1510,193 @@ static void case_wfi_race(void)
     }
 }
 
+/* VM2's and VM3's vCPU share pCPU2, neither with a timer set: Linux stops
+ * the clock event device of a CPU that has no timer queued. */
+static bool v3_in_guest(void) { return in_guest(2, V3); }
+static bool v3_got0(void) { return (got[SV(V3)] & 1U) != 0U; }
+static void quanta(u32 n, bool (*c)(void))  /* of the 10 ms slice, or till c */
+{
+    for (; n != 0U && !c(); n--) {
+        now += R(2, CNTFRQ) / 50U;
+        run(2, c);
+    }
+}
+static void share_pcpu2(enum todo t2, enum todo t3)
+{
+    start_on(&vm[2], 2);
+    start_on(&vm[3], 2);
+    run(2, v2_up);
+    PRE(v2_up());
+    quanta(10, v3_up);
+    PRE(v3_up() && !sched_queue_empty(2));
+    PRE(!mv[SV(V2)].armed && !mv[SV(V3)].armed && (R(2, CNTV_CTL) & 1U) == 0U);
+    todo[SV(V2)] = t2;
+    todo[SV(V3)] = t3;
+}
+
+/* Both idle: the pCPU sleeps, and an interrupt for either, or for both,
+ * arrives. Yielding to each other they would keep it awake for good. */
+static void case_idle_pair(void)
+{
+    share_pcpu2(TD_IDLE, TD_IDLE);
+    for (u32 n = 0; n < 21U; n++) {
+        u64 w = cov[C_WFI];
+
+        run(2, never);
+        CK(45, hw[2].asleep && cov[C_WFI] - w <= 4U,
+           "two idle vCPUs keep pCPU2 awake: round %u, %lu trapped WFIs", n, cov[C_WFI] - w);
+        got[SV(V2)] = got[SV(V3)] = 0;
+        if (n % 3U != 0U)
+            pulse(&vm[2], SPI(&vm[2]));
+        if (n % 3U != 1U)
+            pulse(&vm[3], SPI(&vm[3]));
+        if (n % 3U != 0U) {
+            run(2, v2_got0);
+            CK(36, v2_got0(), VN ", idle, is not woken by its SPI: round %u", VA(V2), n);
+        }
+        if (n % 3U != 1U) {
+            run(2, v3_got0);
+            CK(36, v3_got0(), VN ", idle, is not woken by its SPI: round %u", VA(V3), n);
+        }
+    }
+}
+
+/* A guest that never turned its interrupt interface on (VENG1 clear) waits
+ * by polling: no interrupt would end its WFI, so it stays in the queue. */
+static void case_wfi_no_gic(void)
+{
+    share_pcpu2(TD_RUN, TD_IDLE);
+    u64 w = cov[C_WFI];
+
+    PRE(v3_in_guest());
+    R(2, ICH_VMCR) &= ~(u64)ICH_VMCR_VENG1;
+    run(2, v2_in_guest);
+    PRE(v2_in_guest() && cov[C_WFI] == w + 1U);
+    CK(35, V3->state == VCPU_RUNNABLE && !sched_queue_empty(2),
+       VN " waits in WFI with its interrupts off: state %u, not queued", VA(V3), (unsigned)V3->state);
+    quanta(10, v3_in_guest);
+    CK(35, v3_in_guest(), VN " never runs again after its WFI", VA(V3));
+}
+
+/* V2 has done its WFI, V3 has the pCPU and V2's CPU interface is off the
+ * hardware: whatever makes an interrupt deliverable to V2 must wake it. What
+ * waits undeliverable (disabled, Group 0, distributor off) must not be
+ * slept on: the write that frees it only kicks the pCPU. The writer is
+ * another vCPU of VM2, on pCPU0. */
+static void vm2_wr(u64 addr, u32 val)       /* addr 0: sends SGI val */
+{
+    struct vcpu *was = percpu[0].cur_vcpu;
+
+    percpu[0].cur_vcpu = &vm[2].vcpu[1];
+    if (addr != 0U)
+        wr(&vm[2], addr, 4, val);
+    else
+        vgic_sgi_trap(((u64)val << 24) | 1U, true);
+    percpu[0].cur_vcpu = was;
+}
+static bool v2_got_sgi(void) { return mv[SV(V2)].owed == 0U; }
+static bool v2_got27(void) { return got27[SV(V2)] != 0U; }
+static void case_wfi_wakes(void)
+{
+    enum { SPI0, SGI1, T_SOON, T_DUE };
+    const u64 d = BOARD_GIC_DIST_BASE, r = BOARD_GIC_RDIST_BASE + VGICR_SGI_OFFSET;
+    const u32 w = 4U * (SPI(&vm[2]) / 32U), b = 1U << (SPI(&vm[2]) % 32U), t = 1U << T27;
+    const struct { const char *name; u32 kind; u64 off; u32 offv; u64 on; u32 onv; bool by_on; } src[] = {
+        { "SPI", SPI0, 0, 0, 0, 0, false },
+        { "SGI", SGI1, 0, 0, 0, 0, false },
+        { "SPI set pending", SPI0, 0, 0, d + VGICD_ISPENDR_BASE + w, b, true },
+        { "SGI set pending", SGI1, 0, 0, r + VGICR_ISPENDR0, 2, true },
+        { "SPI enabled late", SPI0, d + VGICD_ICENABLER_BASE + w, b, d + VGICD_ISENABLER_BASE + w, b, false },
+        { "SPI made Group 1 late", SPI0, d + VGICD_IGROUPR_BASE + w, ~b, d + VGICD_IGROUPR_BASE + w, ~0U, false },
+        { "SPI, distributor on late", SPI0, d + VGICD_CTLR, 0, d + VGICD_CTLR, 2, false },
+        { "SGI enabled late", SGI1, r + VGICR_ICENABLER0, 2, r + VGICR_ISENABLER0, 2, false },
+        { "SGI, distributor on late", SGI1, d + VGICD_CTLR, 0, d + VGICD_CTLR, 2, false },
+        { "SGI made Group 1 late", SGI1, r + VGICR_IGROUPR0, ~2U, r + VGICR_IGROUPR0, ~0U, false },
+        { "timer, its PPI enabled late", T_SOON, r + VGICR_ICENABLER0, t, r + VGICR_ISENABLER0, t, false },
+        { "timer, its PPI enabled after it was due", T_DUE, r + VGICR_ICENABLER0, t, r + VGICR_ISENABLER0, t, false },
+    };
+
+    share_pcpu2(TD_IDLE, TD_RUN);
+    for (u32 i = 0; i < sizeof(src) / sizeof(src[0]); i++) {
+        const u32 kind = src[i].kind;
+        bool (*taken)(void) = kind == SPI0 ? v2_got0 : kind == SGI1 ? v2_got_sgi : v2_got27;
+        u64 n;
+
+        if (src[i].off != 0U)
+            vm2_wr(src[i].off, src[i].offv);
+        if (kind >= T_SOON) {
+            todo[SV(V2)] = TD_TIMER;
+            pulse(&vm[2], SPI(&vm[2]) + 1U);        /* out of its WFI, to set it */
+            quanta(10, v2_timer_set);
+            PRE(v2_timer_set() && v2_armed());
+            todo[SV(V2)] = TD_IDLE;
+        }
+        got[SV(V2)] = got27[SV(V2)] = 0;
+        n = cov[C_WFI];
+        quanta(2, never);
+        quanta(10, v3_in_guest);
+        PRE(v3_in_guest() && cov[C_WFI] != n);
+        if (kind == SGI1)
+            mv[SV(V2)].owed |= 2U;
+        if (src[i].by_on)
+            mm[2].spi_sent |= 1U;                   /* not through the virq core */
+        else if (kind == SPI0)
+            pulse(&vm[2], SPI(&vm[2]));
+        else if (kind == SGI1)
+            vm2_wr(0, 1);
+        else if (kind == T_DUE)
+            now = V2->arch.cntv_cval;
+        if (src[i].off != 0U) {                     /* it looks, and cannot take it */
+            quanta(4, never);
+            quanta(10, v3_in_guest);
+            PRE(v3_in_guest() && !taken());
+        }
+        if (src[i].on != 0U)
+            vm2_wr(src[i].on, src[i].onv);
+        if (kind == T_SOON)
+            now = V2->arch.cntv_cval;
+        quanta(10, taken);
+        CK(36, taken(), "%s: does not wake " VN " out of its WFI", src[i].name, VA(V2));
+    }
+}
+
+/* An SPI made pending while disabled, at every step of V2's trapped WFI. Its
+ * sender wakes only a BLOCKED vCPU and the save lists only what is enabled:
+ * the look after BLOCKED alone finds one that came just before. Enabled
+ * once V3 runs, which kicks and wakes nobody. */
+static void case_wfi_race_disabled(void)
+{
+    const u64 en = BOARD_GIC_DIST_BASE + VGICD_ISENABLER_BASE + 4U * (SPI(&vm[2]) / 32U);
+    const u64 dis = en - VGICD_ISENABLER_BASE + VGICD_ICENABLER_BASE;
+    const u32 bit = 1U << (SPI(&vm[2]) % 32U);
+    u32 early = 0, late = 0;
+
+    share_pcpu2(TD_RUN, TD_RUN);
+    for (u32 n = 0; n < 100U; n++) {
+        vm2_wr(dis, bit);
+        quanta(10, v2_in_guest);
+        PRE(v2_in_guest() && !sched_queue_empty(2));
+        got[SV(V2)] = 0;
+        todo[SV(V2)] = TD_WFI;
+        run(2, v2_in_wfi);
+        PRE(v2_in_wfi());
+        until = never;
+        for (until_step = steps + n; n != 0U && steps < until_step;)
+            to(2);
+        early += V2->state == VCPU_RUNNING;
+        late += V2->state == VCPU_BLOCKED;
+        pulse(&vm[2], SPI(&vm[2]));
+        run(2, v3_in_guest);
+        quanta(10, v3_in_guest);
+        PRE(v3_in_guest() && !v2_got0());
+        vm2_wr(en, bit);
+        quanta(10, v2_got0);
+        CK(36, v2_got0(), "SPI %u, pending %u steps into its WFI and enabled later, does not wake " VN,
+           SPI(&vm[2]), n, VA(V2));
+    }
+    PRE(early > 1U && late > 1U);           /* both sides of BLOCKED */
+}
+
 static const struct { const char *name; void (*fn)(void); } cases[] = {
     { "stale queue entry", case_stale_entry },
     { "save of an OFF vCPU", case_save_off },
@@ -1523,6 +1711,10 @@ static const struct { const char *name; void (*fn)(void); } cases[] = {
     { "restart during the pick", case_pick_race },
     { "loop entry", case_loop_entry },
     { "interrupt in a WFI", case_wfi_race },
+    { "two idle vCPUs", case_idle_pair },
+    { "WFI, interrupts off", case_wfi_no_gic },
+    { "what ends a WFI", case_wfi_wakes },
+    { "disabled interrupt in a WFI", case_wfi_race_disabled },
 };
 #define NCASE (sizeof(cases) / sizeof(cases[0]))
 static void (*directed)(void);
