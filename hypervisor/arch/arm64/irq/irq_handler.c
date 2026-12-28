@@ -117,10 +117,11 @@ void el2_irq_handler(void)
             /* its guest has PPI 27 disabled (from reset, or ICENABLER0,
              * maybe from another frame), yet the physical PPI was on: another VM's enable on
              * this pCPU, or a mask not yet applied. Not delivered; mask it
-             * again, the line stays high for the guest's ISENABLER0. */
+             * again, the line stays high for the guest's ISENABLER0, which
+             * another pCPU may be writing right now: apply, never set. */
             gic_priority_drop(intid);
             gic_deactivate(intid);
-            vgic_vtimer_mask(current_vcpu(), current_vcpu_id(), true);
+            vgic_vtimer_apply(current_vcpu(), true);
         } else if (guest_veng1()) {
             /* Guest's vGIC interface is up: hardware-forward (HW=1) and leave
              * Active — the guest's deactivate releases the physical via the LR

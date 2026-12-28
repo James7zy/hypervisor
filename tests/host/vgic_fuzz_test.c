@@ -594,7 +594,7 @@ static void vtimer_fire(u32 p)
     v->arch.timer_ppi_pend = false;
     if (v->arch.timer_ppi_masked) {
         gic_deactivate(27);
-        vgic_vtimer_mask(v, p, true);
+        vgic_vtimer_apply(v, true);
     } else if ((pc[p].sr[FZ_SR_ICH_VMCR_EL2] & VMCR_VENG1) != 0ULL) {
         vgic_inject_hw(v, 27, 27, vgic_prio(v, 27));
         sched_wake(v);

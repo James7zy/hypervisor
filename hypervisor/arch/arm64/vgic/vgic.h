@@ -78,6 +78,9 @@ void vgic_pmu_pend(struct vcpu *v);
 void vgic_pmu_reset(struct vcpu *v);
 /* v's physical PPI 27 mask (its timer fired with its interface down). */
 void vgic_vtimer_mask(struct vcpu *v, u32 pcpu, bool mask);
+/* That mask applied to THIS pCPU, whose current vCPU is v; never changes it.
+ * fired: PPI 27 was just taken here. */
+void vgic_vtimer_apply(struct vcpu *v, bool fired);
 u8   vgic_prio(struct vcpu *v, u32 intid);
 void vgic_lr_clear_asked(struct vcpu *v);
 /* The clears of INTIDs base + n (mask bit n) asked of v's list (lr_clr) and
