@@ -483,8 +483,8 @@ static void handle_sysreg_trap(struct arch_regs *regs, u64 esr)
 
     /*
      * TID3 ID group (op0=3, op1=0, CRn=0): read the physical register and
-     * forward it through id_reg_filter, which reports the features EL2 does
-     * not switch as absent. CRm=0 never comes here: MIDR_EL1 and MPIDR_EL1
+     * forward it through id_reg_filter, which shows only the features a
+     * guest can use. CRm=0 never comes here: MIDR_EL1 and MPIDR_EL1
      * read VPIDR_EL2 / VMPIDR_EL2 untrapped, REVIDR_EL1 traps only under
      * TID1 (clear), so they read zero should it ever change. TID2's
      * CSSELR/CCSIDR/CLIDR/CTR_EL0 are not trapped (TID2 clear) and never
@@ -564,12 +564,7 @@ static void handle_sysreg_trap(struct arch_regs *regs, u64 esr)
                            (unsigned)crm, (unsigned)op2, (unsigned)current_vcpu()->owner->id);
                 break;
             }
-            /* Features EL2 does not switch read as absent (ID filter table;
-             * PAuth there since M11 C T6). */
-            v = id_reg_filter((u32)enc, v);
-            /* but a VM with the PMU passed through sees its version */
-            if (enc == ID_ENC(5U, 0U) && vm_arch_pmu(current_vcpu()->owner))
-                v |= SYSREG_READ(ID_AA64DFR0_EL1) & DFR0_PMUVER_MASK;
+            v = id_reg_filter((u32)enc, v, vm_arch_pmu(current_vcpu()->owner));
             if (rt != 31U)
                 regs->x[rt] = v;
         }

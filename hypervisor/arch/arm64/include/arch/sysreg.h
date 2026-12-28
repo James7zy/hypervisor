@@ -93,8 +93,8 @@ static inline bool cpu_has_s2fwb(void)
  * FEAT_MOPS memcpy/memset instructions the ID filter reports: clear, they
  * are UNDEFINED and a guest libc that picked them by HWCAP dies of SIGILL.
  * Every other bit stays 0: its feature is hidden or absent, or 0 is the
- * no-trap value (FEAT_NMI, FEAT_CMOW on -cpu max). D128 and FPMR are
- * neither: still reported, yet MRRS, MSRR and FPMR trap, to UNDEF.
+ * no-trap value (FEAT_XS, FEAT_CMOW on -cpu max). MRRS, MSRR and FPMR
+ * trap, to UNDEF: the ID filter hides D128 and FPMR.
  * ponytail: MCE2 stays 0, so a MOPS option-mismatch exception would go to
  * the guest's EL1; it cannot happen while vCPUs never change pCPU. Once
  * they can migrate, set MCE2 and handle EC 0x27 at EL2 as KVM does. */
@@ -131,11 +131,9 @@ extern char hv_vectors_bhb[];
  * as Linux's __init_el2_fgt(2): no fine-grained trap. Their nXXX bits then
  * trap -- registers of features EL2 does not switch, hidden by the ID
  * filter (SME, AIE, S1PIE, S1POE, S2POE, GCS, THE, PFAR, LS64, BRBE, SPE,
- * PMUv3p9). HAFGRTR_EL2 exists only with AMU, ID_AA64PFR0_EL1.AMU[47:44].
- * shortcut: the remaining FGT2-only ones stay visible yet trap: RASv2
- * ERXGSR, Debugv8p9 MDSELR, STEP2 and SPMU read as zero, SRMASK and PoPS
- * UNDEF (handle_sysreg_trap's default); absent on QEMU 9.2.4 and RK3588.
- * On an FGT2 core, cap or hide them. */
+ * PMUv3p9, Debugv8p9, STEP2, SPMU, SRMASK, PoPS). Only RASv2's ERXGSR_EL1
+ * is visible and traps: it reads 0, no error record. HAFGRTR_EL2 exists
+ * only with AMU, ID_AA64PFR0_EL1.AMU[47:44]. */
 #define FGT_EL2_INIT() do {                                                \
     const u64 fgt_ = (SYSREG_READ(S3_0_C0_C7_0) >> 56) & 0xFULL;          \
     if (fgt_ != 0ULL) {                                                   \

@@ -1744,7 +1744,7 @@ $(BUILD_DIR)/host/io_req_test: $(HOST_IO_REQ_SRCS) tests/host/host_test.h \
 HOST_VCPU_STATS_SRCS := tests/host/vcpu_stats_test.c \
     hypervisor/arch/arm64/vmexit/exit_reason.c
 
-# the arm64 ID-register hide table, asm-free like exit_reason.c.
+# the arm64 ID-register filter, asm-free like exit_reason.c.
 HOST_ID_FILTER_SRCS := tests/host/id_filter_test.c hypervisor/arch/arm64/vmexit/id_filter.c
 
 # the virq core against recording arch stubs (ADR-0033).
@@ -1800,7 +1800,7 @@ $(BUILD_DIR)/host/pt_mmio_test $(BUILD_DIR)/host/pt_mmio_claim_test \
 	    $(if $(findstring _win3,$@),-DPT_WIN3=1 -include tests/host/pt_mmio_win3.h) \
 	    -o $@ $(HOST_PT_MMIO_SRCS)
 
-$(BUILD_DIR)/host/id_filter_test: $(HOST_ID_FILTER_SRCS) tests/host/host_test.h \
+$(BUILD_DIR)/host/id_filter_test: $(HOST_ID_FILTER_SRCS) tests/host/host_test.h tests/host/id_fields.h \
     hypervisor/arch/arm64/vmexit/id_filter.h hypervisor/arch/arm64/include/arch/vdebug.h
 	@mkdir -p $(dir $@)
 	$(HOST_CC) $(HOST_TEST_CFLAGS) -Ihypervisor/arch/arm64/vmexit -Ihypervisor/arch/arm64/include \
@@ -1851,7 +1851,7 @@ HOST_TRAPFUZZ_SRCS := tests/host/trap_fuzz_test.c $(addprefix hypervisor/arch/ar
     data_abort.c data_abort_mmio.c insn_decode.c setway.c vdebug.c id_filter.c smc_route.c \
     exit_reason.c vpsci.c) hypervisor/common/io/mmio.c hypervisor/common/io/io_req.c \
     hypervisor/common/vm/vcpu_state.c
-$(BUILD_DIR)/host/trap_fuzz_test: $(HOST_TRAPFUZZ_SRCS) tests/host/trap_fuzz_asm.h \
+$(BUILD_DIR)/host/trap_fuzz_test: $(HOST_TRAPFUZZ_SRCS) tests/host/trap_fuzz_asm.h tests/host/id_fields.h \
     hypervisor/arch/arm64/vmexit/vmexit.c $(wildcard hypervisor/arch/arm64/vmexit/*.h \
     hypervisor/arch/arm64/include/arch/*.h hypervisor/include/*.h) \
     tests/host/arch/percpu.h tests/host/arch/barrier.h

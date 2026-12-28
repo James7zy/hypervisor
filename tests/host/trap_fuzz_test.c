@@ -46,6 +46,7 @@
 #include <vgic.h>
 #include <arch/sysreg.h>
 #include "optee_med.h"
+#include "id_fields.h"
 
 void handle_exit(struct arch_regs *r, u64 esr);
 void handle_irq_exit(void);
@@ -93,7 +94,7 @@ static struct arch_regs before;
 static u64 E;                           /* its ESR_EL2 */
 static u32 insn_word;                   /* the word at its PC */
 
-static struct { const char *what; u64 n; } kind[64];
+static struct { const char *what; u64 n; } kind[512];
 static u32 nkind;
 static u64 fails, checks;
 
@@ -105,7 +106,7 @@ static void bad(const char *what)
     while (i < nkind && strcmp(kind[i].what, what) != 0)
         i++;
     if (i == nkind) {
-        if (nkind == 64U)
+        if (nkind == sizeof(kind) / sizeof(kind[0]))
             return;
         kind[i].what = what;
         kind[i].n = 0;
@@ -710,46 +711,12 @@ static u64 sys_esr(u32 op0, u32 op1, u32 crn, u32 crm, u32 op2, u32 rt, bool wr)
            crm << 1 | (wr ? 0U : 1U);
 }
 
-/* What a guest reads in ID_AA64*_EL1, S3_0_C0_C<crm>_<op2>. A field is 0
- * when EL2 neither switches nor emulates what it announces: */
-static const struct { u8 crm, op2, lsb; } id_absent[] = {
-    /* PFR0 */  { 4, 0, 32 } /* SVE */, { 4, 0, 40 } /* MPAM */, { 4, 0, 44 } /* AMU */,
-    /* PFR1 */  { 4, 1, 8 } /* MTE */, { 4, 1, 16 } /* MPAM_frac */, { 4, 1, 24 } /* SME */,
-                { 4, 1, 44 } /* GCS */, { 4, 1, 48 } /* THE */, { 4, 1, 60 } /* PFAR */,
-    /* DFR0 */  { 5, 0, 4 } /* TraceVer */, { 5, 0, 8 } /* PMUVer */, { 5, 0, 32 } /* PMSVer */,
-                { 5, 0, 40 } /* TraceFilt */, { 5, 0, 44 } /* TraceBuffer */,
-                { 5, 0, 52 } /* BRBE */,
-    /* ISAR1 */ { 6, 1, 4 } /* APA */, { 6, 1, 8 } /* API */, { 6, 1, 24 } /* GPA */,
-                { 6, 1, 28 } /* GPI */, { 6, 1, 60 } /* LS64 */,
-    /* ISAR2 */ { 6, 2, 8 } /* GPA3 */, { 6, 2, 12 } /* APA3 */,
-    /* MMFR1 */ { 7, 1, 16 } /* LO */,
-    /* MMFR3 */ { 7, 3, 0 } /* TCRX */, { 7, 3, 4 } /* SCTLRX */, { 7, 3, 8 } /* S1PIE */,
-                { 7, 3, 16 } /* S1POE */, { 7, 3, 20 } /* S2POE */, { 7, 3, 24 } /* AIE */ };
-/* and at most this where EL2 has only so much: CSV2 without SCXTNUM_ELx,
- * 6 breakpoints, 4 watchpoints, 6 context-aware (fields: number - 1). */
-static const struct { u8 crm, op2, lsb, max; } id_most[] = {
-    { 4, 0, 56, 1 }, { 5, 0, 12, 5 }, { 5, 0, 20, 3 }, { 5, 0, 28, 5 } };
-/* the op2 with a register behind it, by CRm; the others read as zero */
-static const u8 id_known[8] = { 0, 0xFF, 0xFF, 0x77, 0xB7, 0x33, 0x0F, 0x1F };
-
-static u64 id_value(u32 crm, u32 op2, u64 raw)
+/* An ID register read, S3_0_C0_C<crm>_<op2>: what the guest gets. */
+static u64 id_read(u32 crm, u32 op2, u32 rt)
 {
-    u64 v = raw;
-
-    if ((id_known[crm] >> op2 & 1U) == 0U)
-        return 0;
-    for (u32 i = 0; i < sizeof(id_absent) / sizeof(id_absent[0]); i++)
-        if (id_absent[i].crm == crm && id_absent[i].op2 == op2)
-            v &= ~(15ULL << id_absent[i].lsb);
-    for (u32 i = 0; i < sizeof(id_most) / sizeof(id_most[0]); i++) {
-        const u32 lsb = id_most[i].lsb;
-
-        if (id_most[i].crm == crm && id_most[i].op2 == op2 && (v >> lsb & 15U) > id_most[i].max)
-            v = (v & ~(15ULL << lsb)) | (u64)id_most[i].max << lsb;
-    }
-    if (crm == 5U && op2 == 0U && pmu_vm)               /* the PMU is this VM's */
-        v |= raw & 0xF00U;
-    return v;
+    begin();
+    go(sys_esr(3, 0, 0, crm, op2, rt, false));
+    return rt == 31U ? 0U : V->regs.x[rt];
 }
 
 static void t_id(void)
@@ -763,10 +730,16 @@ static void t_id(void)
     const u32 r = sr_index(name);
 
     REG(r) = rnd();
-    begin();
-    go(sys_esr(3, 0, 0, crm, op2, rt, false));
+    const u64 want = id_want(crm, op2, REG(r), pmu_vm), got = id_read(crm, op2, rt);
+
+    for (u32 i = 0; rt != 31U && got != want && i < ID_NFIELDS; i++) {
+        const struct id_field *const f = &id_fields[i];
+
+        if (f->crm == crm && f->op2 == op2 && ((got ^ want) >> f->lsb & id_field_max(f)) != 0U)
+            bad(f->name);
+    }
     want_step();
-    want_gpr(rt, id_value(crm, op2, REG(r)));
+    want_gpr(rt, want);
     match("an ID register read stops the vCPU");
     hits[C_ID]++;
     hits[C_DFR0_PMU] += crm == 5U && op2 == 0U && pmu_vm;
