@@ -304,7 +304,7 @@ $(BUILD_DIR)/svm/svm-mmio_isv0_mmu.elf $(BUILD_DIR)/svm/svm-setway.elf $(BUILD_D
 $(BUILD_DIR)/svm/svm-smmu.elf $(BUILD_DIR)/svm/svm-smmu_unassigned.elf $(BUILD_DIR)/svm/svm-ptreset.elf: SVM_CFLAGS += -mgeneral-regs-only
 $(BUILD_DIR)/svm/svm-ioreq.elf $(BUILD_DIR)/svm/svm-vgicfuzz.elf: SVM_CFLAGS += -mgeneral-regs-only
 # The MMIO-forwarding guest polls the shared page; keep the slot loop off FP/SIMD too.
-$(BUILD_DIR)/svm/svm-mmio_fwd.elf: SVM_CFLAGS += -mgeneral-regs-only
+$(BUILD_DIR)/svm/svm-mmio_fwd.elf $(BUILD_DIR)/svm/svm-throttle.elf: SVM_CFLAGS += -mgeneral-regs-only
 # The OP-TEE guest builds its messages in loops; it never enables FP either.
 $(BUILD_DIR)/svm/svm-tee.elf $(BUILD_DIR)/svm/svm-tee_clients.elf: SVM_CFLAGS += -mgeneral-regs-only
 $(BUILD_DIR)/svm/svm-tee_clients.elf: tests/svm/cases/tee.c
@@ -2210,7 +2210,7 @@ test-qemu-hcall: test-svm-dual-build
 test-qemu-throttle: test-svm-dual-build
 	LINUX_IMAGE= HYPERVISOR_ELF=$(TEST_DUAL_BUILD_DIR)/hypervisor.elf \
 	SVM_BIN=$(TEST_DUAL_BUILD_DIR)/svm/svm-throttle.bin \
-	SVM_BIN2=$(TEST_DUAL_BUILD_DIR)/svm/svm-throttle.bin \
+	SVM_BIN2=$(TEST_DUAL_BUILD_DIR)/svm/svm-throttle.bin SVM_SHOW='vm1 counts' \
 	sh tests/integration/run_svm_test.sh tests/svm/expect/throttle.txt
 
 # the Service VM registers pCPU0's trace and log buffers and reads

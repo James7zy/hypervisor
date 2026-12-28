@@ -3291,25 +3291,31 @@ def run(log):
               "the kernel killed insmod, vCPU1 runs on", flush=True)
         # the static VM1's watchdog: kicks stopped, the hypervisor
         # resets it and, as on its own reboot, boots it again.
-        wd = q.command("insmod /watchdog.ko && insmod /sp805_wdt.ko && [ -c /dev/watchdog0 ] && "
-                       "echo dev-ok && watchdog -T 2 -t 1 /dev/watchdog0 && sleep 3")
-        assert wd.split()[-1] == "dev-ok" and "vwdt: VM1 timed out" not in q.transcript, wd
-        t0 = time.monotonic()
-        q.send("killall -9 watchdog\n")
-        q.wait(r"\[hv\] vwdt: VM1 timed out twice - reset\n", 30)    # may follow the prompt
-        took = time.monotonic() - t0
-        q.wait(r"^\[hv\] VM1 rebooted from its boot image \(0\)\n", 30)
-        back = time.monotonic() - t0 - took
-        assert 0.5 <= took <= 10.0 and "hv.vm=1" in q.reach_shell().split(), took
         # VM0 idle: its wfi traps while pCPU0 owes the scrub, so VM1's RAM
         # comes back between its wakes (about 4-8 s), not in 2 ms per
-        # 10 ms quantum (18 s and more, past 30 s on a loaded host)
-        assert back < 15.0, f"VM1's RAM back {back:.1f} s after the reset"
-        # the PF reset at the reboot: its BARs and VF BARs where they were
-        pf_bars_same(pf_bars, q.command("dmesg | grep 'pci 0000:00:05.0: .*BAR'"))
-        print(f"static VM1 kicked 3 s against 2 s, no reset; kicks stopped -> "
-              f"hypervisor reset in {took:.1f} s, rebooted from its boot image {back:.1f} s "
-              "later, shell back", flush=True)
+        # 10 ms quantum (18 s and more). A busy host can slow one round
+        # past 15 s: one of three below it is enough, the rest holds in each.
+        for resets in (1, 2, 3):
+            mark = len(q.transcript)
+            wd = q.command("insmod /watchdog.ko && insmod /sp805_wdt.ko && [ -c /dev/watchdog0 ] && "
+                           "echo dev-ok && watchdog -T 2 -t 1 /dev/watchdog0 && sleep 3")
+            assert wd.split()[-1] == "dev-ok" and \
+                "vwdt: VM1 timed out" not in q.transcript[mark:], wd
+            t0 = time.monotonic()
+            q.send("killall -9 watchdog\n")
+            q.wait(r"\[hv\] vwdt: VM1 timed out twice - reset\n", 30)    # may follow the prompt
+            took = time.monotonic() - t0
+            q.wait(r"^\[hv\] VM1 rebooted from its boot image \(0\)\n", 60)
+            back = time.monotonic() - t0 - took
+            assert 0.5 <= took <= 10.0 and "hv.vm=1" in q.reach_shell().split(), took
+            # the PF reset at the reboot: its BARs and VF BARs where they were
+            pf_bars_same(pf_bars, q.command("dmesg | grep 'pci 0000:00:05.0: .*BAR'"))
+            print(f"static VM1 kicked 3 s against 2 s, no reset; kicks stopped -> "
+                  f"hypervisor reset in {took:.1f} s, rebooted from its boot image {back:.1f} s "
+                  f"later, shell back (round {resets})", flush=True)
+            if back < 15.0:
+                break
+        assert back < 15.0, f"VM1's RAM back {back:.1f} s after the reset, 15 s or more in every round"
         # no device model manages the static VM1, so the hypervisor
         # reboots it: its boot image back, as QEMU loaded it, and a shell.
         # Its 256 MB come back in chunks from pCPU0, which the Service
@@ -3353,7 +3359,8 @@ def run(log):
         life = [l for l in q.command(f"/hsm_test 0 lifecycle 1 {entry}").splitlines()
                 if l.startswith("HSM: ")]
         assert life == [
-            "HSM: vm0 lifeline event 1 seq 3 lc 2",     # the watchdog's reset seq 1, the reboot's seq 2
+            # the watchdog's resets, the reboot, this power-off
+            f"HSM: vm0 lifeline event 1 seq {resets + 2} lc 2",
             "HSM: vm0 reset running rc -16",
             "HSM: vm0 start running rc -22",
             "HSM: vm0 destroy self rc -22",

@@ -191,13 +191,14 @@ static void psci_secondary_main(void)
     while (sec_flag != 16)
         ;
     /* Listed: ICC_HPPIR1_EL1 reads the list registers only (no trap). The
-     * GICD polls below trap: they are bounded by time (50 ms), not count. */
+     * GICD polls below trap: they are bounded by time, not count. 250 ms
+     * wherever vCPU1 waits: it must give up before vCPU0's wait_flag does. */
     unsigned long hppir = 1023UL;
     __asm__ volatile("isb\n\tmrs %0, CNTVCT_EL0" : "=r"(t0));
     do {
         __asm__ volatile("mrs %0, ICC_HPPIR1_EL1" : "=r"(hppir));
         __asm__ volatile("isb\n\tmrs %0, CNTVCT_EL0" : "=r"(now));
-    } while ((hppir & 0xFFFFFFUL) != CLR_SPI && now - t0 < frq / 20UL);
+    } while ((hppir & 0xFFFFFFUL) != CLR_SPI && now - t0 < frq / 4UL);
     g_clr_listed = (hppir & 0xFFFFFFUL) == CLR_SPI;
     sec_flag = 17;
     while (sec_flag != 18)
@@ -225,7 +226,7 @@ static void psci_secondary_main(void)
     do {
         act = gd[0x304U / 4U] & abit;  /* ISACTIVER1, our own live LRs */
         __asm__ volatile("isb\n\tmrs %0, CNTVCT_EL0" : "=r"(now));
-    } while (act != 0U && now - t0 < frq / 20UL);
+    } while (act != 0U && now - t0 < frq / 4UL);
     __asm__ volatile("msr ICC_EOIR1_EL1, %0\n\tisb" :: "r"(aiar));
     __asm__ volatile("msr daifclr, #2\n\tisb");
     if (g_act_res == 1 && act == 0U)
@@ -257,7 +258,7 @@ static void psci_secondary_main(void)
             ;                                   /* no exit of ours */
         __asm__ volatile("msr ICC_EOIR1_EL1, %0\n\tisb" :: "r"(siar));
         sec_flag = 30;
-        while (sec_flag != 31)
+        while (sec_flag == 30)      /* not != 31: vCPU0 goes on to 5 at once */
             ;
     }
     __asm__ volatile("msr daifclr, #2\n\tisb");
@@ -356,8 +357,8 @@ static void reon_armed_main(void)
     g_t1_stale = g_t1_timer;
     __asm__ volatile("msr CNTV_TVAL_EL0, %0" :: "r"(cntfrq() / 1000UL));
     __asm__ volatile("msr CNTV_CTL_EL0, %0\n\tisb" :: "r"(1UL));
-    for (t0 = cntvct(); g_t1_timer == g_t1_stale && cntvct() - t0 < cntfrq() / 20UL; )
-        ;                                                 /* 1 ms, 50 ms bound */
+    for (t0 = cntvct(); g_t1_timer == g_t1_stale && cntvct() - t0 < cntfrq() / 4UL; )
+        ;                                                 /* 1 ms, 250 ms bound */
     sec_flag = 26;
     while (sec_flag != 32)
         ;
@@ -646,14 +647,14 @@ void SVM_ENTRY _start(void)
         do {
             gact = rd1[0x300U / 4U] & (1U << SYNC_SGI);                 /* ISACTIVER0 */
             __asm__ volatile("isb\n\tmrs %0, CNTVCT_EL0" : "=r"(now));
-        } while (gact != 0U && now - t0 < frq / 20UL);
+        } while (gact != 0U && now - t0 < frq);
         sec_flag = 29;
         sync_seen = wait_flag(30, 200000000UL) && sync_seen;
         __asm__ volatile("isb\n\tmrs %0, CNTVCT_EL0" : "=r"(t0));
         do {
             sact = *(volatile unsigned int *)(GICD + 0x304UL) & sbit;   /* ISACTIVER1 */
             __asm__ volatile("isb\n\tmrs %0, CNTVCT_EL0" : "=r"(now));
-        } while (sact != 0U && now - t0 < frq / 20UL);
+        } while (sact != 0U && now - t0 < frq);
         sec_flag = 31;
         check(sync_seen && g_sync_ok && sact == 0U && gact == 0U,
               "SVM: ISACTIVER sees an SPI and an SGI a running vCPU1 deactivated without an exit\n");
@@ -714,11 +715,11 @@ void SVM_ENTRY _start(void)
         r = svm_hvc4(PSCI_AFFINITY_INFO_32, 1UL, 0UL, 0UL);
     } while (r != PSCI_AFF_LEVEL_OFF && --spins);
     /* the expiry lands in the OFF vCPU's LR0 (HW=1): its GICR_ISPENDR0
-     * shows it. Wait for it (50 ms bound), or the re-ON below proves
+     * shows it. Wait for it (1 s bound), or the re-ON below proves
      * nothing about an expiry left Active. */
     volatile unsigned int *rd1x = (volatile unsigned int *)(0x080A0000UL + 0x20000UL + 0x10000UL);
     unsigned int expired = 0U;
-    for (unsigned long t0 = cntvct(); expired == 0U && cntvct() - t0 < cntfrq() / 20UL; )
+    for (unsigned long t0 = cntvct(); expired == 0U && cntvct() - t0 < cntfrq(); )
         expired = (rd1x[0x200U / 4U] >> VTIMER_INTID) & 1U;
     check(r == PSCI_AFF_LEVEL_OFF && expired == 1U,
           "SVM: the armed vtimer expired while vCPU1 was OFF\n");

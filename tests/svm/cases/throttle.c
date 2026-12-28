@@ -4,21 +4,25 @@
  * interrupt injection with HC_VM_IRQ_THROTTLE.
  *
  * ONE binary for both VMs of svm_dual (as hcall): HC_VM_QUERY of vmid 0
- * answers only the Service VM. VM0 storms VM1's DM edge line 40 through
- * HC_VM_IRQLINE and closes each phase with a pulse on line 41:
- *   A  200 ms storm, unthrottled;
- *   B  the same storm under a 5 ms throttle: at most 200/5 + 2 deliveries
- *      of line 40 (each window one, plus the held one at the last end);
+ * answers only the Service VM. VM0 pulses VM1's DM edge line 40 through
+ * HC_VM_IRQLINE and marks with a pulse on line 41. In A and B it is a burst
+ * of 8 pulses for every read VM1 makes of FWD_IPA, which blocks VM1 until
+ * VM0 has sent them (as mmio_fwd); a write there ends the phase:
+ *   A  unthrottled, 200 bursts: each brings VM1 at least one interrupt;
+ *   B  under a 5 ms throttle, 200 bursts and at least 200 ms: at most one
+ *      delivery a window, whatever number of bursts.
  *   C  a 300 ms throttle, two pulses on 40 and the marker back to back:
  *      the first goes at once, the second and the marker are held and
  *      arrive together ~300 ms later -- coalesced, not lost.
+ * The bursts wait for VM1 so that no count depends on how the
+ * host schedules the two VMs: a free-running storm keeps VM1 off its CPU on
+ * a quiet host and not on a busy one.
  * Last, VM0 holds VM1's level line 42 high while VM1 keeps it disabled,
  * then marks; VM1 discards the pending line with GICD_ICPENDR and enables
  * it -- a line still high is pending again, so it must arrive.
- * VM1 counts per line and judges. What the storm costs VM1 is not the
- * count it sees -- the vGIC's pending bit coalesces most pulses -- but the
- * kick every pulse sends its pCPU: VM1 measures its longest stall (loop
- * turn to loop turn), ~100-200 ms in A, under the window in B. Negative
+ * VM1 counts per line and judges. A throttle that does nothing gives B one
+ * interrupt a burst or more, far over the bound unless the host is so slow
+ * that a burst takes a window (the counts line shows both). Negative
  * checks: VM0 targeting itself, an unknown vmid and an over-range
  * interval; VM1 calling at all.
  *
@@ -27,14 +31,17 @@
 #include "../svm_lib.h"
 
 #include <hypercall.h>
+#include <io_req.h>
 
 #define GICD        0x08000000UL
 #define STORM_LINE  40U
 #define MARK_LINE   41U
 #define LEVEL_LINE  42U
+#define FWD_IPA     0x09010000UL     /* forwarded to the Service VM */
+#define BURSTS      200UL
+#define BURST       8
 #define STORM_MS    200UL
 #define B_PERIOD_US 5000UL
-#define B_BOUND     (STORM_MS * 1000UL / B_PERIOD_US + 2UL)
 #define C_PERIOD_US 300000UL
 
 static int fails;
@@ -67,6 +74,17 @@ static long hvc3(unsigned long nr, unsigned long a1, unsigned long a2,
                  unsigned long a3)
 {
     return (long)svm_hvc4(SVM_HC(nr), a1, a2, a3);
+}
+
+/* HC_IO_REQ_PAGE for VM1: the page's IPA comes back in x1. */
+static long io_req_page(unsigned long *ipa)
+{
+    register unsigned long r0 __asm__("x0") = SVM_HC(HC_IO_REQ_PAGE);
+    register unsigned long r1 __asm__("x1") = 1UL;
+
+    __asm__ volatile("hvc #0" : "+r"(r0), "+r"(r1) :: "x2", "x3", "memory");
+    *ipa = r1;
+    return (long)r0;
 }
 
 static long throttle(unsigned long vmid, unsigned long us)
@@ -124,7 +142,7 @@ void svm_irq_handler(void)
     id = iar & 0xFFFFFFUL;
     if (id == STORM_LINE) {
         n40++;
-        if (n41 == 2UL && c_first == 0UL)
+        if (n41 == 1UL && c_first == 0UL)
             c_first = now();
     } else if (id == MARK_LINE) {
         t41 = now();
@@ -137,50 +155,72 @@ void svm_irq_handler(void)
     __asm__ volatile("msr ICC_EOIR1_EL1, %0\n\tisb" :: "r"(iar) : "memory");
 }
 
-/* VM1: wait for the k-th marker, at most 5 s, keeping the longest time
- * between two loop turns: how long the storm stalled this vCPU. */
-static unsigned long gap;
-
+/* VM1: wait for the k-th marker, at most 5 s. */
 static int marker(unsigned long k)
 {
-    unsigned long until = now() + ms(5000), last = now(), t;
+    unsigned long until = now() + ms(5000);
 
-    gap = 0;
-    while (n41 < k) {
-        t = now();
-        if (t - last > gap)
-            gap = t - last;
-        last = t;
-        if (t > until)
+    while (n41 < k)
+        if (now() > until)
             return 0;
-    }
     return 1;
 }
 
-static void storm(void)
+/* VM0: answer VM1's request. It may not have blocked yet: HC_EBUSY is the
+ * documented retry. */
+static void answer(struct acrn_io_request *slot)
 {
-    unsigned long until = now() + ms(STORM_MS);
+    unsigned long until = now() + ms(1000);
+    long rc;
 
-    while (now() < until)
-        if (pulse(STORM_LINE) != 0L)
-            fails++;
+    __atomic_store_n(&slot->processed, ACRN_IOREQ_STATE_COMPLETE, __ATOMIC_RELEASE);
+    do {
+        rc = hvc3(HC_IO_REQ_DONE, 1, 0, 0);
+    } while (rc == HC_EBUSY && now() < until);
+    fails += rc != 0L;
+}
+
+/* VM0: a burst for every read, until VM1's write. That one is left for the
+ * caller to answer, once it has set up the next phase. */
+static void storm(struct acrn_io_request *slot)
+{
+    unsigned long until = now() + ms(5000);
+
+    for (;;) {
+        while (__atomic_load_n(&slot->processed, __ATOMIC_ACQUIRE) != ACRN_IOREQ_STATE_PENDING)
+            if (now() > until) {
+                svm_puts("THROTTLE: FAIL vm0 no request in time\n");
+                svm_done(1);
+            }
+        if (slot->reqs.mmio.direction == ACRN_IOREQ_DIR_WRITE)
+            return;
+        for (int i = 0; i < BURST; i++)
+            fails += pulse(STORM_LINE) != 0L;
+        answer(slot);
+    }
 }
 
 static void service(void)
 {
-    wait_ms(300);                       /* VM1 has its lines enabled */
+    unsigned long ipa = 0;
+    struct acrn_io_request *slot;
+
     report("vm0 self", throttle(0, 1000));
     report("vm0 bad vmid", throttle(7, 1000));
     report("vm0 range", throttle(1, HC_IRQ_THROTTLE_MAX_US + 1UL));
 
-    /* Each marker 50 ms after its storm: every storm delivery is in. */
-    storm();                            /* A */
-    wait_ms(50);
-    fails += pulse(MARK_LINE) != 0L;
-    wait_ms(50);
+    if (io_req_page(&ipa) != 0L || ipa == 0UL) {
+        svm_puts("THROTTLE: FAIL vm0 io_req page\n");
+        svm_done(1);
+    }
+    slot = &((struct io_req_page *)ipa)->slot[0];
+
+    storm(slot);                        /* A */
     fails += throttle(1, B_PERIOD_US) != 0L;
-    storm();                            /* B */
-    wait_ms(50);
+    answer(slot);
+    storm(slot);                        /* B */
+    answer(slot);
+    wait_ms(50);                        /* every delivery of B is in */
     fails += pulse(MARK_LINE) != 0L;
     wait_ms(50);
     fails += throttle(1, C_PERIOD_US) != 0L;
@@ -199,7 +239,9 @@ static void service(void)
 
 static void guest(void)
 {
-    unsigned long a, b, c, ga, gb;
+    volatile unsigned int *fwd = (volatile unsigned int *)FWD_IPA;
+    unsigned long a, b, c, n, bursts, t0, took, bound;
+    int every = 1;
 
     svm_gic_el1_init();
     __asm__ volatile("msr ICC_CTLR_EL1, %0" :: "r"(0UL));   /* EOI deactivates */
@@ -214,19 +256,31 @@ static void guest(void)
 
     long rc = throttle(1, 1000);       /* not the Service VM */
 
-    if (!marker(1)) {
-        verdict(0, "marker A missing");
-        svm_done(0x100UL | 1UL);
+    for (n = 0; n < BURSTS && every; n++) {
+        unsigned long had = n40, until;
+
+        (void)*fwd;                     /* a burst */
+        until = now() + ms(1000);
+        while (n40 == had && now() < until)
+            ;
+        every = n40 != had;
     }
+    *fwd = 0;                           /* the throttle is on after this */
     a = n40;
-    ga = gap;
-    if (!marker(2)) {
+
+    t0 = now();
+    for (bursts = 0; bursts < BURSTS || now() - t0 < ms(STORM_MS); bursts++)
+        (void)*fwd;
+    *fwd = 0;
+    if (!marker(1)) {
         verdict(0, "marker B missing");
         svm_done(0x100UL | 2UL);
     }
     b = n40 - a;
-    gb = gap;
-    if (!marker(3)) {
+    took = now() - t0;
+    /* One a window, the first and one of A's that came late. */
+    bound = took / (ms(1) * B_PERIOD_US / 1000UL) + 2UL;
+    if (!marker(2)) {
         verdict(0, "marker C missing (held interrupt lost)");
         svm_done(0x100UL | 3UL);
     }
@@ -236,26 +290,26 @@ static void guest(void)
     report("vm1 call", rc);
     svm_puts("THROTTLE: vm1 counts A=");
     put_dec(a);
+    svm_puts(" bursts=");
+    put_dec(bursts);
     svm_puts(" B=");
     put_dec(b);
+    svm_puts(" bound=");
+    put_dec(bound);
+    svm_puts(" ms=");
+    put_dec(took / ms(1));
     svm_puts(" C=");
     put_dec(c);
-    svm_puts(" stall us A=");
-    put_dec(ga * 1000UL / ms(1));
-    svm_puts(" B=");
-    put_dec(gb * 1000UL / ms(1));
     svm_puts(" C delay ms=");
     put_dec((t41 - c_first) / ms(1));
     svm_puts("\n");
-    /* The unthrottled storm kicks this vCPU out at every pulse; throttled,
-     * it is interrupted at most once a window. */
-    verdict(gb < ga && gb < ms(B_PERIOD_US / 1000UL), "throttle shortened the stall");
-    verdict(b >= 1UL && b <= B_BOUND, "throttled storm within bound");
+    verdict(every && a >= BURSTS, "unthrottled: every burst delivered");
+    verdict(b >= 2UL && b <= bound, "throttled storm within bound");
     verdict(c == 2UL && t41 - c_first >= ms(C_PERIOD_US / 1000UL - 50UL),
             "held edge delivered at window end");
 
     unsigned int lbit = 1U << (LEVEL_LINE - 32U);
-    if (!marker(4)) {
+    if (!marker(3)) {
         verdict(0, "marker D missing");
         svm_done(0x100UL | 4UL);
     }

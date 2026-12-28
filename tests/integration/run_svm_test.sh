@@ -5,7 +5,8 @@
 # (fixed-string match, order-independent). Optional SVM_FORBID names forbidden markers;
 # SVM_EXPECT_EXIT=1 also requires QEMU to exit by itself (platform power-off);
 # SVM_EXPECT_RE is one extended regex the output must match (a count's range);
-# SVM_EXPECT_COUNT holds "N:regex" lines, each matched by exactly N lines.
+# SVM_EXPECT_COUNT holds "N:regex" lines, each matched by exactly N lines;
+# SVM_SHOW is an extended regex whose matching lines are printed (no check).
 #
 # Usage: sh tests/integration/run_svm_test.sh tests/svm/expect/<scenario>.txt
 # Called by: make test-qemu / test-qemu-vtimer / test-qemu-dual
@@ -23,6 +24,7 @@ RC=0
 OUTPUT=$(timeout "${TIMEOUT}" ./scripts/run-qemu.sh </dev/null 2>&1) || RC=$?
 
 printf '%s\n' "${OUTPUT}" | sh tests/checks/check_svm_output.sh "${EXPECT}" "${SVM_FORBID:-}"
+[ -z "${SVM_SHOW:-}" ] || printf '%s\n' "${OUTPUT}" | grep -E -- "${SVM_SHOW}" || true
 if [ -n "${SVM_EXPECT_RE:-}" ]; then
     printf '%s\n' "${OUTPUT}" | grep -qE -- "${SVM_EXPECT_RE}" ||
         { echo "FAIL: no line matches /${SVM_EXPECT_RE}/"; exit 1; }

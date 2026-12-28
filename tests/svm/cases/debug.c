@@ -172,10 +172,12 @@ void SVM_ENTRY _start(void)
           "DEBUG: v0 breakpoint taken at target\n");
     mdscr(MDSCR_ON);
 
-    check(svm_hvc4(PSCI_CPU_ON_64, 1UL, (unsigned long)dbg_secondary, 0UL) == 0UL,
-          "DEBUG: CPU_ON(vCPU1) == SUCCESS\n");
+    unsigned long on = svm_hvc4(PSCI_CPU_ON_64, 1UL, (unsigned long)dbg_secondary, 0UL);
+
     for (int i = 0; i < 4000 && !v1_done; i++)
         __asm__ volatile("wfi");
+    /* Printed only now: vCPU1's lines would land inside this one. */
+    check(on == 0UL, "DEBUG: CPU_ON(vCPU1) == SUCCESS\n");
     check(v1_done, "DEBUG: vCPU1 done\n");
 
     target();
