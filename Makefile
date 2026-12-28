@@ -946,6 +946,18 @@ $(BUILD_DIR)/host/s2_test: $(HOST_S2_SRCS) tests/host/host_test.h \
 	@mkdir -p $(dir $@)
 	$(HOST_CC) $(HOST_TEST_CFLAGS) -Ihypervisor/arch/arm64/mmu -o $@ $(HOST_S2_SRCS)
 
+# every second-stage and I/O page table walker against one reference map.
+HOST_S2MODEL_SRCS := tests/host/s2_model_test.c hypervisor/arch/arm64/mmu/s2_table.c \
+    hypervisor/arch/x86/svm/npt.c hypervisor/arch/x86/svm/amdvi_tbl.c \
+    hypervisor/arch/x86/vmx/ept.c hypervisor/arch/x86/vmx/vtd_tbl.c hypervisor/common/mm/pgpool.c
+$(BUILD_DIR)/host/s2_model_test: $(HOST_S2MODEL_SRCS) hypervisor/arch/arm64/mmu/s2_table.h \
+    hypervisor/arch/x86/svm/npt.h hypervisor/arch/x86/svm/amdvi_tbl.h hypervisor/arch/x86/vmx/ept.h \
+    hypervisor/arch/x86/vmx/vtd_tbl.h hypervisor/include/pgpool.h hypervisor/include/vm_mem.h
+	@mkdir -p $(dir $@)
+	$(HOST_CC) $(HOST_TEST_CFLAGS) -Ihypervisor/arch/arm64/mmu -Ihypervisor/arch/x86/svm \
+	    -Ihypervisor/arch/x86/vmx -DCONFIG_PGTABLE_POOL_PAGES=64 -Wl,--wrap=pg_pool_alloc \
+	    -Wl,--wrap=pg_pool_free -o $@ $(HOST_S2MODEL_SRCS)
+
 # The VM lifecycle state machine, arch hooks faked by the test.
 # the vUART's console multiplexing (input drops, background lines).
 $(BUILD_DIR)/host/vuart_test: tests/host/vuart_test.c hypervisor/dm/vuart.c \
@@ -1119,6 +1131,7 @@ HOST_S2RACE_SRCS := tests/host/stage2_race_test.c $(addprefix hypervisor/arch/ar
     hypervisor/common/io/io_req.c hypervisor/common/pci/pci_vdev.c \
     hypervisor/common/irq/irq_owner.c hypervisor/common/irq/virq.c hypervisor/common/irq/ptdev.c
 $(BUILD_DIR)/host/stage2_race_test: $(HOST_S2RACE_SRCS) tests/host/stage2_race_asm.h \
+    tests/host/stage2_hw_model.h \
     hypervisor/arch/arm64/mmu/s2_table.h hypervisor/arch/arm64/mmu/stage2.h \
     hypervisor/arch/arm64/iommu/smmuv3_tbl.h hypervisor/include/iommu.h hypervisor/include/vm.h \
     hypervisor/include/spinlock.h hypervisor/include/pgpool.h tests/host/arch/percpu.h \
@@ -1178,6 +1191,26 @@ $(BUILD_DIR)/host/lifecycle_x86_test: $(HOST_LIFEX86_SRCS) $(wildcard hypervisor
 	    -ffunction-sections -fdata-sections -Wl,--gc-sections -Wl,--wrap=vcpu_arch_run \
 	    -Wl,--wrap=vm_arch_create -Wl,--wrap=vm_arch_destroy \
 	    -o $@ $(HOST_LIFEX86_SRCS)
+
+# the same product code and TLB model, one thread, against a reference map of
+# every page. No sanitizer: ASan's shadow lies on the pools' fixed addresses.
+$(BUILD_DIR)/host/stage2_model_test: tests/host/stage2_model_test.c $(HOST_S2RACE_SRCS) \
+    tests/host/stage2_race_asm.h tests/host/stage2_hw_model.h \
+    hypervisor/arch/arm64/mmu/s2_table.h hypervisor/arch/arm64/mmu/stage2.h \
+    hypervisor/arch/arm64/iommu/smmuv3_tbl.h hypervisor/include/iommu.h hypervisor/include/vm.h \
+    hypervisor/include/spinlock.h hypervisor/include/pgpool.h tests/host/arch/percpu.h \
+    hypervisor/arch/arm64/include/arch/sysreg.h hypervisor/arch/arm64/include/arch/vm.h \
+    hypervisor/arch/arm64/board/qemu_virt/board.h
+	@mkdir -p $(dir $@)
+	$(HOST_CC) $(filter-out $(HOST_SAN),$(HOST_TEST_CFLAGS)) -std=gnu11 -pthread \
+	    -DHOST_PERCPU_TLS=_Thread_local -fno-toplevel-reorder \
+	    -include tests/host/stage2_race_asm.h -Itests/host \
+	    -Ihypervisor/arch/arm64/board/qemu_virt -Ihypervisor/arch/arm64/include \
+	    -Ihypervisor/arch/arm64/mmu -Ihypervisor/arch/arm64/iommu \
+	    -DCONFIG_NR_CPUS=5 -DCONFIG_NR_VMS=4 -DCONFIG_PGTABLE_POOL_PAGES=24 \
+	    -DCONFIG_IOMMU_POOL_PAGES=10 -Wl,--wrap=pg_pool_alloc -Wl,--wrap=pg_pool_free \
+	    -Wl,--wrap=pg_pool_init -ffunction-sections -fdata-sections -Wl,--gc-sections -o $@ \
+	    tests/host/stage2_model_test.c $(filter-out tests/host/%,$(HOST_S2RACE_SRCS))
 
 # the SP805 virtual watchdog over a faked timer queue and clock.
 $(BUILD_DIR)/host/vwdt_test: tests/host/vwdt_test.c hypervisor/dm/vwdt.c \
@@ -1937,7 +1970,7 @@ $(BUILD_DIR)/host/vcpu_stats_test: $(HOST_VCPU_STATS_SRCS) tests/host/host_test.
 	@mkdir -p $(dir $@)
 	$(HOST_CC) $(HOST_TEST_CFLAGS) -Ihypervisor/arch/arm64/vmexit -o $@ $(HOST_VCPU_STATS_SRCS)
 
-host-test: $(BUILD_DIR)/host/pause_confirmation_test $(BUILD_DIR)/host/hook_contract_test $(BUILD_DIR)/host/id_filter_test $(BUILD_DIR)/host/vdebug_test $(BUILD_DIR)/host/setway_test $(BUILD_DIR)/host/smc_route_test $(BUILD_DIR)/host/optee_med_test $(BUILD_DIR)/host/optee_med_fuzz_test $(BUILD_DIR)/host/trap_fuzz_test $(BUILD_DIR)/host/data_abort_test $(BUILD_DIR)/host/host_test $(BUILD_DIR)/host/sched_test $(BUILD_DIR)/host/vcpu_state_race_test $(BUILD_DIR)/host/hypercall_test $(BUILD_DIR)/host/sbuf_test $(BUILD_DIR)/host/s2_test $(BUILD_DIR)/host/el2_pt_test $(BUILD_DIR)/host/stage2_build_linux_test $(BUILD_DIR)/host/stage2_build_svm_test $(BUILD_DIR)/host/stage2_build_carveout_test $(BUILD_DIR)/host/stage2_build_rk3588_test $(BUILD_DIR)/host/insn_decode_test $(BUILD_DIR)/host/io_req_test $(BUILD_DIR)/host/irq_owner_test $(BUILD_DIR)/host/vcpu_stats_test $(BUILD_DIR)/host/virq_test $(BUILD_DIR)/host/ptdev_test $(BUILD_DIR)/host/iommu_test $(BUILD_DIR)/host/pt_mmio_test $(BUILD_DIR)/host/pt_mmio_claim_test $(BUILD_DIR)/host/pt_mmio_win3_test $(BUILD_DIR)/host/dm_test $(BUILD_DIR)/host/mem_test $(BUILD_DIR)/host/pl031_test $(BUILD_DIR)/host/pci_ecam_test $(BUILD_DIR)/host/ivshmem_test $(BUILD_DIR)/host/xhci_test $(BUILD_DIR)/host/virtio_test $(BUILD_DIR)/host/virtio_mmio_test $(BUILD_DIR)/host/vmmapi_test $(BUILD_DIR)/host/virtio_console_test $(BUILD_DIR)/host/pgpool_test $(BUILD_DIR)/host/npt_test $(BUILD_DIR)/host/ept_test $(BUILD_DIR)/host/vm_memmap_test $(BUILD_DIR)/host/vm_lifecycle_test $(BUILD_DIR)/host/guest_fdt_test $(BUILD_DIR)/host/guest-ref-vm2.dtb $(BUILD_DIR)/host/irq_table_test $(BUILD_DIR)/host/acpi_test $(BUILD_DIR)/host/guest-ref-vm1.dtb $(BUILD_DIR)/host/guest-ref-vm0.dtb $(BUILD_DIR)/host/guest-ref-rk3588-vm0.dtb $(BUILD_DIR)/host/guest-ref-vm1-pt.dtb $(BUILD_DIR)/host/guest-ref-rk3588-vm1-pt.dtb $(BUILD_DIR)/host/board_dtb_qemu_test $(BUILD_DIR)/host/board_dtb_rk3588_test $(BUILD_DIR)/host/qemu-virt-host.dtb $(BUILD_DIR)/host/virtio_block_test $(BUILD_DIR)/host/virtio_net_test $(BUILD_DIR)/host/virtio_vhost_test $(BUILD_DIR)/host/virtio_rnd_test $(BUILD_DIR)/host/virtio_input_test $(BUILD_DIR)/host/virtio_i2c_test $(BUILD_DIR)/host/dm_stall_test $(BUILD_DIR)/host/virtio_gpio_test $(BUILD_DIR)/host/dm_fuzz_test $(BUILD_DIR)/host/dm_pci_fuzz_test $(BUILD_DIR)/host/hyper_trace_test $(BUILD_DIR)/host/hsm_ioeventfd_test $(BUILD_DIR)/host/vuart_test $(BUILD_DIR)/host/vuart16550_test $(BUILD_DIR)/host/vwdt_test $(BUILD_DIR)/host/vwdt_esb_test $(BUILD_DIR)/host/lifecycle_model_test $(BUILD_DIR)/host/lifecycle_x86_test $(BUILD_DIR)/host/vits_test $(BUILD_DIR)/host/instr_emul_test $(BUILD_DIR)/host/guest_fetch_test $(BUILD_DIR)/host/x86_pt_test $(BUILD_DIR)/host/hv_timer_test $(BUILD_DIR)/host/lapic_conv_test $(BUILD_DIR)/host/mb_mmap_test $(BUILD_DIR)/host/vlapic_test $(BUILD_DIR)/host/vioapic_test $(BUILD_DIR)/host/x86_boot_test $(BUILD_DIR)/host/x86_guest_layout_test $(BUILD_DIR)/host/dm_x86_load_test \
+host-test: $(BUILD_DIR)/host/pause_confirmation_test $(BUILD_DIR)/host/hook_contract_test $(BUILD_DIR)/host/id_filter_test $(BUILD_DIR)/host/vdebug_test $(BUILD_DIR)/host/setway_test $(BUILD_DIR)/host/smc_route_test $(BUILD_DIR)/host/optee_med_test $(BUILD_DIR)/host/optee_med_fuzz_test $(BUILD_DIR)/host/trap_fuzz_test $(BUILD_DIR)/host/data_abort_test $(BUILD_DIR)/host/host_test $(BUILD_DIR)/host/sched_test $(BUILD_DIR)/host/vcpu_state_race_test $(BUILD_DIR)/host/hypercall_test $(BUILD_DIR)/host/sbuf_test $(BUILD_DIR)/host/s2_test $(BUILD_DIR)/host/el2_pt_test $(BUILD_DIR)/host/stage2_build_linux_test $(BUILD_DIR)/host/stage2_build_svm_test $(BUILD_DIR)/host/stage2_build_carveout_test $(BUILD_DIR)/host/stage2_build_rk3588_test $(BUILD_DIR)/host/insn_decode_test $(BUILD_DIR)/host/io_req_test $(BUILD_DIR)/host/irq_owner_test $(BUILD_DIR)/host/vcpu_stats_test $(BUILD_DIR)/host/virq_test $(BUILD_DIR)/host/ptdev_test $(BUILD_DIR)/host/iommu_test $(BUILD_DIR)/host/pt_mmio_test $(BUILD_DIR)/host/pt_mmio_claim_test $(BUILD_DIR)/host/pt_mmio_win3_test $(BUILD_DIR)/host/dm_test $(BUILD_DIR)/host/mem_test $(BUILD_DIR)/host/pl031_test $(BUILD_DIR)/host/pci_ecam_test $(BUILD_DIR)/host/ivshmem_test $(BUILD_DIR)/host/xhci_test $(BUILD_DIR)/host/virtio_test $(BUILD_DIR)/host/virtio_mmio_test $(BUILD_DIR)/host/vmmapi_test $(BUILD_DIR)/host/virtio_console_test $(BUILD_DIR)/host/pgpool_test $(BUILD_DIR)/host/npt_test $(BUILD_DIR)/host/ept_test $(BUILD_DIR)/host/vm_memmap_test $(BUILD_DIR)/host/vm_lifecycle_test $(BUILD_DIR)/host/guest_fdt_test $(BUILD_DIR)/host/guest-ref-vm2.dtb $(BUILD_DIR)/host/irq_table_test $(BUILD_DIR)/host/acpi_test $(BUILD_DIR)/host/guest-ref-vm1.dtb $(BUILD_DIR)/host/guest-ref-vm0.dtb $(BUILD_DIR)/host/guest-ref-rk3588-vm0.dtb $(BUILD_DIR)/host/guest-ref-vm1-pt.dtb $(BUILD_DIR)/host/guest-ref-rk3588-vm1-pt.dtb $(BUILD_DIR)/host/board_dtb_qemu_test $(BUILD_DIR)/host/board_dtb_rk3588_test $(BUILD_DIR)/host/qemu-virt-host.dtb $(BUILD_DIR)/host/virtio_block_test $(BUILD_DIR)/host/virtio_net_test $(BUILD_DIR)/host/virtio_vhost_test $(BUILD_DIR)/host/virtio_rnd_test $(BUILD_DIR)/host/virtio_input_test $(BUILD_DIR)/host/virtio_i2c_test $(BUILD_DIR)/host/dm_stall_test $(BUILD_DIR)/host/virtio_gpio_test $(BUILD_DIR)/host/dm_fuzz_test $(BUILD_DIR)/host/dm_pci_fuzz_test $(BUILD_DIR)/host/hyper_trace_test $(BUILD_DIR)/host/hsm_ioeventfd_test $(BUILD_DIR)/host/vuart_test $(BUILD_DIR)/host/vuart16550_test $(BUILD_DIR)/host/vwdt_test $(BUILD_DIR)/host/vwdt_esb_test $(BUILD_DIR)/host/lifecycle_model_test $(BUILD_DIR)/host/lifecycle_x86_test $(BUILD_DIR)/host/vits_test $(BUILD_DIR)/host/instr_emul_test $(BUILD_DIR)/host/guest_fetch_test $(BUILD_DIR)/host/x86_pt_test $(BUILD_DIR)/host/hv_timer_test $(BUILD_DIR)/host/lapic_conv_test $(BUILD_DIR)/host/mb_mmap_test $(BUILD_DIR)/host/vlapic_test $(BUILD_DIR)/host/vioapic_test $(BUILD_DIR)/host/x86_boot_test $(BUILD_DIR)/host/x86_guest_layout_test $(BUILD_DIR)/host/dm_x86_load_test $(BUILD_DIR)/host/s2_model_test $(BUILD_DIR)/host/stage2_model_test \
     $(BUILD_DIR)/host/pci_core_test $(BUILD_DIR)/host/pci_conf1_test $(BUILD_DIR)/host/vrtc_test $(BUILD_DIR)/host/x86_io_fwd_test \
     $(BUILD_DIR)/host/x86_pci_test $(BUILD_DIR)/host/vm_x86_pt_test $(BUILD_DIR)/host/pci_vdev_test $(BUILD_DIR)/host/pt_pci_test $(BUILD_DIR)/host/pt_pci_root_test $(BUILD_DIR)/host/pci_cfg_fuzz_test $(BUILD_DIR)/host/pci_dwc_test $(BUILD_DIR)/host/x86_ioapic_test $(BUILD_DIR)/host/amdvi_test $(BUILD_DIR)/host/vtd_test \
     $(BUILD_DIR)/host/iommu_order_vtd_test $(BUILD_DIR)/host/iommu_order_amd_test $(BUILD_DIR)/host/smmuv3_test $(BUILD_DIR)/host/smmuv3_order_test $(BUILD_DIR)/host/gic_its_test \
@@ -1959,6 +1992,8 @@ host-test: $(BUILD_DIR)/host/pause_confirmation_test $(BUILD_DIR)/host/hook_cont
 	$(BUILD_DIR)/host/hypercall_test
 	$(BUILD_DIR)/host/sbuf_test
 	$(BUILD_DIR)/host/s2_test
+	$(BUILD_DIR)/host/s2_model_test
+	$(BUILD_DIR)/host/stage2_model_test
 	$(BUILD_DIR)/host/el2_pt_test
 	$(BUILD_DIR)/host/stage2_build_linux_test
 	$(BUILD_DIR)/host/stage2_build_svm_test
