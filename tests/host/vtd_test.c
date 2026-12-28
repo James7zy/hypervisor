@@ -23,6 +23,12 @@ int printk(const char *fmt, ...)
     return 0;
 }
 
+/* vtd.c's: nothing to flush here, the test reads through the cache */
+void vtd_publish(const u64 *t)
+{
+    (void)t;
+}
+
 #define ADDR 0x000FFFFFFFFFF000ULL
 
 static u64 mem[16][512] __attribute__((aligned(4096)));

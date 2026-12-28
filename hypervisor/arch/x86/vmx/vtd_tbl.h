@@ -19,6 +19,8 @@
 #define VTD_SL_R (1ULL << 0)
 #define VTD_SL_W (1ULL << 1)
 extern const struct npt_fmt vtd_fmt;
+/* vtd_fmt.publish (vtd.c): table page t out of the caches, in memory on return. */
+void vtd_publish(const u64 *t);
 
 /* A context entry pointing `ce` at a 4-level (48-bit, AW = 2) second-level
  * table `root`, translating untranslated requests only (TT = 0), in domain

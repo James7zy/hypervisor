@@ -26,9 +26,13 @@
 /* An entry format's leaves: `leaf` is set in every one (it must hold bit
  * 0); `attrs` are the bits npt_protect rewrites, the bits w / x / nx and a
  * memory type among them; type[] is the type field (in `type_mask`) for
- * VM_MEM_WB, VM_MEM_DEVICE, VM_MEM_WC, the only ones accepted. */
+ * VM_MEM_WB, VM_MEM_DEVICE, VM_MEM_WC, the only ones accepted.
+ * publish(t), called once new table page t is filled and before the entry
+ * naming it is stored, puts t in memory for a walker that does not snoop
+ * the caches; NULL when the walker does (a CPU). */
 struct npt_fmt {
     u64 leaf, attrs, w, x, nx, type_mask, type[3];
+    void (*publish)(const u64 *t);
 };
 
 /* NPT leaf attribute bits: writable, the host PAT

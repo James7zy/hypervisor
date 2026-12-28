@@ -17,7 +17,9 @@
  * waits for its own completion under qi_lock (below), so the 256-entry
  * queue never fills. Table writes are flushed from the caches
  * (clflush) whatever ECAP.C says: QEMU and many client units do not snoop
- * their page walks.
+ * their page walks. A new table page is flushed before the entry naming it
+ * is stored (vtd_publish): a dirty line may be evicted at any time, and the
+ * unit must not find the page's previous contents behind that entry.
  *
  * interrupt remapping is on, compatibility-format
  * interrupts blocked (CFI = 0). A device's MSI -- a DMA write to
@@ -122,6 +124,11 @@ static void flush(const volatile void *p, u64 len)
         __asm__ volatile("clflush (%0)" :: "r"(a) : "memory");
     }
     __asm__ volatile("mfence" ::: "memory");
+}
+
+void vtd_publish(const u64 *t)
+{
+    flush(t, 4096U);
 }
 
 /* A unit that never answers halts the host: returning would let a caller

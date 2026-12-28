@@ -7,7 +7,7 @@
  * ECAP.SC): a domain is RAM mapped read / write, nothing else. */
 const struct npt_fmt vtd_fmt = {
     .leaf = VTD_SL_R, .attrs = VTD_SL_W, .w = VTD_SL_W, .x = 0U, .nx = 0U,
-    .type_mask = 0U, .type = { 0U, 0U, 0U },
+    .type_mask = 0U, .type = { 0U, 0U, 0U }, .publish = vtd_publish,
 };
 
 #define CE_P     (1ULL << 0)

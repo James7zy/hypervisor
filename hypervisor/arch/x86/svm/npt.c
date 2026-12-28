@@ -10,7 +10,7 @@
  * reclaim_path, split_at, prepare, leaf_cover ...), and deliberately not
  * merged with it: descriptor formats are ISA encodings that stay in arch/
  * (ADR-0015), and the level count, leaf sizes and leaf encoding differ, so
- * a shared walker would need a hook table instead of npt_fmt's data. A fix
+ * a shared walker would need a hook per format step, npt_fmt has one. A fix
  * to the shared algorithm goes into both files.
  */
 #include <vm_mem.h>
@@ -68,7 +68,7 @@ static bool range_ok(u64 gpa, u64 len)
 
 /* The table under entry *e (level lvl), made if absent; NULL with *rc set
  * when *e is a leaf or the pool is empty. */
-static u64 *child(u64 *e, u32 lvl, struct pg_pool *pool, int *rc)
+static u64 *child(const struct npt_fmt *f, u64 *e, u32 lvl, struct pg_pool *pool, int *rc)
 {
     if ((*e & E_P) != 0U) {
         if (!is_table(*e, lvl)) {
@@ -83,6 +83,8 @@ static u64 *child(u64 *e, u32 lvl, struct pg_pool *pool, int *rc)
         *rc = NPT_ENOMEM;
         return NULL;
     }
+    if (f->publish != NULL)
+        f->publish(t);
     *e = (u64)(uintptr_t)t | E_TBL;
     return t;
 }
@@ -95,7 +97,7 @@ static int map_leaf(const struct npt_fmt *f, struct pg_pool *pool, u64 *root, u6
     int rc = 0;
 
     for (u32 lvl = 3; lvl > leaf; lvl--) {
-        u64 *t = child(e, lvl, pool, &rc);
+        u64 *t = child(f, e, lvl, pool, &rc);
 
         if (t == NULL)
             return rc;
@@ -214,6 +216,8 @@ static int split_at(const struct npt_fmt *f, struct pg_pool *pool, u64 *root, u6
 
     for (u32 i = 0; i < 512U; i++)
         t[i] = keep | (base + i * NPT_PAGE);
+    if (f->publish != NULL)
+        f->publish(t);
     *e = (u64)(uintptr_t)t | E_TBL;
     *flush = true;
     return 0;
