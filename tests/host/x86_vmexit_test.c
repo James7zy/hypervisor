@@ -8,6 +8,7 @@
  * are not emulated -- and VMMCALL behind an intercepted #UD.
  * MMIO's access sequence -- a read-modify-write reads, then writes; a CMP
  * only reads; MOVS's RAM side and its bounds; RFLAGS written back. */
+#include <stdarg.h>
 #include <stdio.h>
 #include <string.h>
 #include <sys/mman.h>
@@ -65,7 +66,19 @@ static struct percpu pc;
 static struct x86_vlapic lapic;
 static u64 hc_args[5];
 static u32 hc_nr;
-int printk(const char *fmt, ...) { (void)fmt; return 0; }
+/* the lines printed, and the last one as the console has it */
+static u32 lines;
+static char line[128];
+int printk(const char *fmt, ...)
+{
+    va_list ap;
+
+    va_start(ap, fmt);
+    (void)vsnprintf(line, sizeof(line), fmt, ap);
+    va_end(ap);
+    lines++;
+    return 0;
+}
 u64 cpu_arch_now(void) { return 0; }
 bool sched_queue_empty(u32 pcpu) { (void)pcpu; return true; }
 void sched_yield_cur(void) {}
@@ -481,6 +494,80 @@ static void test_hypercall(void)
     TEST_ASSERT(g.rax == 7 && v->regs.gpr[X86_RDI] == 0x1234 && g.skipped == 3);
 }
 
+/* HC_GUEST_DONE from vCPU `idx` of `m`, a1 = `a1`: whatever it prints, the
+ * guest sees the 3-byte instruction done and its registers as they were.
+ * Returns whether it printed; a printed line names this VM and value. */
+static bool guest_done(struct vm *m, u32 idx, u64 a1)
+{
+    struct vcpu *v = &m->vcpu[idx];
+    u64 before[sizeof(v->regs.gpr) / sizeof(v->regs.gpr[0])];
+    u32 n = lines;
+    char want[128];
+
+    (void)fresh();
+    *v = (struct vcpu){ .owner = m, .vcpu_idx = idx, .state = VCPU_RUNNING };
+    for (u32 i = 0; i < sizeof(before) / sizeof(before[0]); i++)
+        v->regs.gpr[i] = 0xA5A50000ULL + i;
+    v->regs.gpr[X86_RDI] = a1;
+    memcpy(before, v->regs.gpr, sizeof(before));
+    g.rax = HC_GUEST_DONE;
+    x86_exit_hypercall(v);
+    TEST_ASSERT(g.rip == 0x1003 && g.skipped == 3 && !g.injected);
+    TEST_ASSERT(g.rax == HC_GUEST_DONE && memcmp(before, v->regs.gpr, sizeof(before)) == 0);
+    TEST_ASSERT(hc_nr == 0);                    /* never dispatched, printed or not */
+    if (lines == n)
+        return false;
+    (void)snprintf(want, sizeof(want), "[hv] FAKE HVC: done VM%u (x1=0x%lx)\n",
+                   (unsigned)m->id, (unsigned long)a1);
+    TEST_ASSERT(lines == n + 1U && strcmp(line, want) == 0);
+    return true;
+}
+
+/* Any guest kernel can repeat HC_GUEST_DONE: a VM's first 8 print, then one
+ * in 1024, on whichever vCPU; another VM has its own count. */
+static void test_guest_done_log(void)
+{
+    static struct vm other = { .id = 2, .config = &cfg };
+    u32 printed = 0, wrong = 0, first = 0;
+    int failed = tests_failed;
+    struct vcpu *v;
+
+    memset(vm0.log_count, 0, sizeof(vm0.log_count));
+    for (u32 n = 1; n <= 2048U; n++) {
+        bool p = guest_done(&vm0, n & 1U, n);
+
+        printed += p;
+        if (p != (n <= 8U || n == 1024U || n == 2048U) && wrong++ == 0U)
+            first = n;
+        if (tests_failed != failed)
+            return;                             /* said once, not 2048 times */
+    }
+    tests_run++;
+    if (wrong != 0U) {
+        tests_failed++;
+        printf("FAIL %s:%d: 2048 HC_GUEST_DONE printed %u lines, want 10 (1-8, 1024, 2048); "
+               "first wrong call %u\n", __FILE__, __LINE__, (unsigned)printed, (unsigned)first);
+    }
+    /* No other kind of line is used up by it. */
+    for (u32 k = 0; k < VM_LOG_KINDS; k++)
+        TEST_ASSERT(k == VM_LOG_DONE || vm0.log_count[k] == 0U);
+    TEST_ASSERT(guest_done(&other, 0, 0x55));
+    /* CPL 3 is refused before the line and the count: the next kernel call
+     * of a new VM is still its first. */
+    memset(other.log_count, 0, sizeof(other.log_count));
+    for (u32 n = 0; n < 9U; n++) {
+        u32 before = lines;
+
+        v = fresh();
+        v->owner = &other;
+        g.cpl = 3, g.rax = HC_GUEST_DONE;
+        x86_exit_hypercall(v);
+        TEST_ASSERT(g.rax == (u64)(s64)HC_EPERM && g.rip == 0x1003 && hc_nr == 0);
+        TEST_ASSERT(lines == before && other.log_count[VM_LOG_DONE] == 0U);
+    }
+    TEST_ASSERT(guest_done(&other, 1, 0x56));
+}
+
 static void test_pio_hlt(void)
 {
     struct vcpu *v = fresh();
@@ -506,6 +593,7 @@ int main(void)
     test_msr();
     test_cpuid();
     test_hypercall();
+    test_guest_done_log();
     test_pio_hlt();
     test_ud();
     test_mmio_exit();
