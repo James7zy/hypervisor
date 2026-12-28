@@ -240,8 +240,7 @@ struct vcpu_arch {
      * reads it back as GICR_ISPENDR0 bit 27. */
     bool timer_ppi_pend;
     /* PPI 27 is disabled in this vCPU's frame (from reset, or by
-     * ICENABLER0), or its timer fired before its vGIC interface was up, so
-     * the physical PPI 27 is masked for it (irq_handler.c) until its guest
+     * ICENABLER0), so the physical PPI 27 is masked for it until its guest
      * enables PPI 27. The vCPU's, not the pCPU's: restore applies the
      * incoming vCPU's, or one guest silences a co-resident's timer. */
     bool timer_ppi_masked;

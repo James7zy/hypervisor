@@ -1151,10 +1151,10 @@ static void spi_notify(struct vcpu *target, bool local)
  * costs one PPI that the handler masks again). */
 static bool vtimer_masked[CONFIG_NR_CPUS];
 
-/* v's PPI 27 mask, written through to pCPU `pcpu`: set when v's timer
- * fires with its interface down or its guest disables PPI 27 (both only
- * with v current on pcpu), cleared when its guest enables PPI 27, from
- * any pCPU: vgic_vtimer_apply there may be masking v meanwhile. */
+/* v's PPI 27 mask, written through to pCPU `pcpu`: set when v's guest
+ * disables PPI 27 (only with v current on pcpu), cleared when its guest
+ * enables PPI 27, from any pCPU: vgic_vtimer_apply there may be masking
+ * v meanwhile. */
 void vgic_vtimer_mask(struct vcpu *v, u32 pcpu, bool mask)
 {
     __atomic_store_n(&v->arch.timer_ppi_masked, mask, __ATOMIC_RELAXED);

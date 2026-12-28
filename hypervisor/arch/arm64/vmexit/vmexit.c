@@ -6,7 +6,7 @@
 #include <percpu.h>
 #include <sched.h>
 #include <trace.h>
-#include <vgic.h>               /* vgic_has_pending (M11 B2), guest_veng1 */
+#include <vgic.h>               /* vgic_has_pending (M11 B2) */
 #include <vtimer.h>             /* CNTV_CTL_* */
 #include <arch/hypercall.h>
 #include "vpsci.h"
@@ -151,7 +151,8 @@ static bool wfi_own_wake(const struct vcpu *v)
 {
     u64 ctl = SYSREG_READ(CNTV_CTL_EL0);
 
-    return guest_veng1() && (ctl & (CNTV_CTL_ENABLE | CNTV_CTL_IMASK)) == CNTV_CTL_ENABLE &&
+    return (SYSREG_READ(ICH_VMCR_EL2) & ICH_VMCR_VENG1) != 0ULL &&
+           (ctl & (CNTV_CTL_ENABLE | CNTV_CTL_IMASK)) == CNTV_CTL_ENABLE &&
            !__atomic_load_n(&v->arch.timer_ppi_masked, __ATOMIC_RELAXED);
 }
 

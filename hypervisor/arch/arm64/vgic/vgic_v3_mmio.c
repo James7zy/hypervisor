@@ -775,8 +775,7 @@ static void vgicr_write_sgi(u32 pcpu, struct vgicv3_redist *r, u64 off, u32 val,
         dmb_ish();   /* before the look at the pending sets, as IGROUPR0 */
         /* When the guest enables its vtimer PPI (27), (re-)enable the physical
          * PPI on this cpu's redistributor: it was masked since reset (PPI 27
-         * resets disabled), by ICENABLER0, or by el2_irq_handler when it
-         * fired before the guest's vGIC was up; by now VENG1 is set. */
+         * resets disabled) or by ICENABLER0. */
         if (val & (1U << BOARD_VTIMER_IRQ))
             vgic_vtimer_mask(&m->vcpu[cpu], pcpu, false);
         {

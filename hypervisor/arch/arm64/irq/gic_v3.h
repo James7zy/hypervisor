@@ -50,9 +50,8 @@ void gic_priority_drop(u32 intid);
 void gic_deactivate(u32 intid);
 
 /* Enable/disable a private INTID (SGI/PPI, 0..31) at cpu `cpu`'s physical
- * redistributor SGI frame. Used by the M3.5 secondary vtimer gating: the
- * vtimer PPI is masked here if it fires before the guest's vGIC is ready, and
- * re-enabled when the guest enables its virtual PPI. */
+ * redistributor SGI frame. The vtimer PPI follows the guest's own enable of
+ * its virtual PPI: masked while that is off. */
 void gic_ppi_set_enable(u32 cpu, u32 intid, bool enable);
 
 /* Physical Active state of a PPI at `cpu`'s redistributor (M11 C): read /

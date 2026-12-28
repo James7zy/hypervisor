@@ -28,13 +28,6 @@
 #include "vgic_debug.h"
 #include "vgic_sgi.h"
 
-bool guest_veng1(void)
-{
-    u64 vmcr;
-    asm volatile("mrs %0, S3_4_C12_C11_7" : "=r"(vmcr));   /* ICH_VMCR_EL2 */
-    return (vmcr & (1ULL << 1)) != 0ULL;
-}
-
 void el2_irq_handler(void)
 {
     u32 intid = gic_ack_irq();
@@ -122,34 +115,16 @@ void el2_irq_handler(void)
             gic_priority_drop(intid);
             gic_deactivate(intid);
             vgic_vtimer_apply(current_vcpu(), true);
-        } else if (guest_veng1()) {
-            /* Guest's vGIC interface is up: hardware-forward (HW=1) and leave
-             * Active — the guest's deactivate releases the physical via the LR
-             * linkage (ADR-0001). This is the steady-state path (always true on
-             * cpu0). */
+        } else {
+            /* Hardware-forward (HW=1) and leave Active — the guest's
+             * deactivate releases the physical via the LR linkage (ADR-0001).
+             * Also with the guest's group 1 off (ICC_IGRPEN1_EL1, not
+             * trapped): it waits in LR0 for the enable and cannot storm. */
             vgic_dbg("inject HW PPI=%u (timer, ICH_LR0)\n", intid);
             vgic_inject_hw(current_vcpu(), BOARD_VTIMER_IRQ, BOARD_VTIMER_IRQ,
                            vgic_prio(current_vcpu(), BOARD_VTIMER_IRQ));
             sched_wake(current_vcpu());   /* blocked-idle timer wake (R2) */
             gic_priority_drop(intid);   /* EOIR1 only — leave Active (ADR-0001) */
-        } else {
-            /*
-             * Guest's vGIC interface is NOT up yet (early SMP secondary bring-up:
-             * the guest arms its vtimer before enabling VENG1). A HW=1 forward
-             * would wedge Active (the guest can't take/deactivate it) and the
-             * core would never tick again. Instead: software-inject (HW=0) so
-             * the vIRQ sits Pending in the LR for when the guest enables its
-             * interface; deactivate the physical; and MASK the physical PPI at
-             * this cpu's redistributor to stop the storm -- for this vCPU
-             * only: vgic_restore applies each incoming vCPU's own mask. The
-             * guest's later write to its virtual PPI-27 enable re-enables the
-             * physical PPI (vgicr_write_sgi → vgic_vtimer_mask). */
-            vgic_inject_sw(current_vcpu(), BOARD_VTIMER_IRQ,
-                           vgic_prio(current_vcpu(), BOARD_VTIMER_IRQ));
-            sched_wake(current_vcpu());   /* gate-1 R6: 4th entry point */
-            gic_priority_drop(intid);
-            gic_deactivate(intid);
-            vgic_vtimer_mask(current_vcpu(), current_vcpu_id(), true);
         }
     } else if (intid == BOARD_VGIC_MAINT_IRQ) {
         /* EOI maintenance (M11 C T2): the guest deactivated an LR
