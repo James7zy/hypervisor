@@ -1520,6 +1520,218 @@ static void test_btype(void)
     }
 }
 
+/* What HCRX_EL2, the fine-grained trap registers, CPTR_EL2 and HCR_EL2
+ * leave trapped or UNDEFINED, by the enable (En*, n*) bit that is 0 or the
+ * CPTR_EL2 trap bit that is 1, and the ID field that must then read less
+ * than below; a name that ends in * is every field of the register. No
+ * field: why a 0 takes nothing from the guest. */
+#define B(n)    (1ULL << (n))
+#define PFR1(f)  "ID_AA64PFR1_EL1." f
+#define DFR0(f)  "ID_AA64DFR0_EL1." f
+#define DFR1(f)  "ID_AA64DFR1_EL1." f
+#define ISAR2(f) "ID_AA64ISAR2_EL1." f
+#define MMFR3(f) "ID_AA64MMFR3_EL1." f
+enum { HCRX, HFGRTR, HFGWTR, HFGITR, HDFGRTR, HDFGWTR, HAFGRTR, HFGRTR2, HFGWTR2, HFGITR2,
+       HDFGRTR2, HDFGWTR2, CPTR, HCR, NCTL };
+/* bits: the enable bits of the register, for HCRX every bit it has. No enc:
+ * the product's constant, of which only bits are looked at. vm.c, not built
+ * here, adds TERR, TLOR and FWB to HCR_EL2_GUEST_BASE. */
+static const struct { const char *name, *enc; u64 bits; } ctl[NCTL] = {
+    [HCRX]     = { "HCRX_EL2",     "s3_4_c1_c2_2", 0x70DFFCFFFULL },
+    [HFGRTR]   = { "HFGRTR_EL2",   "s3_4_c1_c1_4", 0xFFF4ULL << 48 },
+    [HFGWTR]   = { "HFGWTR_EL2",   "s3_4_c1_c1_5", 0xFFF4ULL << 48 },
+    [HFGITR]   = { "HFGITR_EL2",   "s3_4_c1_c1_6", 0x1FULL << 55 },
+    [HDFGRTR]  = { "HDFGRTR_EL2",  "s3_4_c3_c1_4", 0xFULL << 59 },
+    [HDFGWTR]  = { "HDFGWTR_EL2",  "s3_4_c3_c1_5", 0x7ULL << 60 },
+    [HAFGRTR]  = { "HAFGRTR_EL2",  "s3_4_c3_c1_6", 0 },
+    [HFGRTR2]  = { "HFGRTR2_EL2",  "s3_4_c3_c1_2", 0x7FFFU },
+    [HFGWTR2]  = { "HFGWTR2_EL2",  "s3_4_c3_c1_3", 0x7FFDU },
+    [HFGITR2]  = { "HFGITR2_EL2",  "s3_4_c3_c1_7", 0x2U },
+    [HDFGRTR2] = { "HDFGRTR2_EL2", "s3_4_c3_c1_0", 0x1DFFFFFU },
+    [HDFGWTR2] = { "HDFGWTR2_EL2", "s3_4_c3_c1_1", 0x1F9FFBFU },
+    [CPTR]     = { "CPTR_EL2",     NULL, B(8) | B(12) | B(20) | B(30) },
+    [HCR]      = { "HCR_EL2",      NULL, B(40) | B(41) | B(53) | B(56) } };
+static const struct { u8 reg; u64 bits; const char *bit, *field; u8 below; const char *why; }
+contract[] = {
+    { HCRX, B(0), "EnAS0", "ID_AA64ISAR1_EL1.LS64", 3, NULL },
+    { HCRX, B(1), "EnALS", "ID_AA64ISAR1_EL1.LS64", 1, NULL },
+    { HCRX, B(2), "EnASR", "ID_AA64ISAR1_EL1.LS64", 2, NULL },
+    { HCRX, B(3) | B(4), "FnXS, FGTnXS", NULL, 0, "0 traps no TLBI nXS" },
+    { HCRX, B(5), "SMPME", PFR1("SME"), 1, NULL },
+    { HCRX, B(6), "TALLINT", NULL, 0, "0 traps no ALLINT write" },
+    { HCRX, B(7) | B(8), "VINMI, VFNMI", PFR1("NMI"), 1, NULL },
+    { HCRX, B(9), "CMOW", NULL, 0, "0 asks no more of stage 2 for a DC or IC" },
+    { HCRX, B(10), "MCE2", NULL, 0, "a memcpy exception goes to EL1, vCPUs do not migrate" },
+    { HCRX, B(11), "MSCEn", ISAR2("MOPS"), 1, NULL },
+    { HCRX, B(14), "TCR2En", MMFR3("TCRX"), 1, NULL },
+    { HCRX, B(14), "TCR2En", "ID_AA64MMFR1_EL1.HAFDBS", 3, NULL },
+    { HCRX, B(15), "SCTLR2En", MMFR3("SCTLRX"), 1, NULL },
+    { HCRX, B(16), "PTTWI", MMFR3("TCRX"), 1, NULL },
+    { HCRX, B(17), "D128En", ISAR2("SYSREG_128"), 1, NULL },
+    { HCRX, B(17), "D128En", MMFR3("D128"), 1, NULL },
+    { HCRX, B(17), "D128En", "ID_AA64MMFR0_EL1.PARANGE", 7, NULL },
+    { HCRX, B(17), "D128En", "ID_AA64MMFR2_EL1.VARange", 2, NULL },
+    { HCRX, B(18), "EnSNERR", MMFR3("SNERR"), 1, NULL },
+    { HCRX, B(18), "EnSNERR", MMFR3("ANERR"), 1, NULL },
+    { HCRX, B(19), "TMEA", PFR1("DF2"), 1, NULL },
+    { HCRX, B(20), "EnSDERR", MMFR3("SDERR"), 1, NULL },
+    { HCRX, B(20), "EnSDERR", MMFR3("ADERR"), 1, NULL },
+    { HCRX, B(21), "EnIDCP128", ISAR2("SYSINSTR_128"), 1, NULL },
+    { HCRX, B(22), "GCSEn", PFR1("GCS"), 1, NULL },
+    { HCRX, B(23), "EnFPM", "ID_AA64PFR2_EL1.FPMR", 1, NULL },
+    { HCRX, B(23), "EnFPM", "ID_AA64FPFR0_EL1.*", 1, NULL },
+    { HCRX, B(24), "PACMEn", "ID_AA64ISAR3_EL1.PACM", 1, NULL },
+    { HCRX, B(26), "SRMASKEn", "ID_AA64MMFR4_EL1.SRMASK", 1, NULL },
+    { HCRX, B(27) | B(32) | B(33) | B(34), "NVTGE, NVnTTLB*", NULL, 0, "nested EL2 only" },
+    { HFGRTR, B(63) | B(62), "nAMAIR2_EL1, nMAIR2_EL1", MMFR3("AIE"), 1, NULL },
+    { HFGRTR, B(61), "nS2POR_EL1", MMFR3("S2POE"), 1, NULL },
+    { HFGRTR, B(60) | B(59), "nPOR_EL1, nPOR_EL0", MMFR3("S1POE"), 1, NULL },
+    { HFGRTR, B(58) | B(57), "nPIR_EL1, nPIRE0_EL1", MMFR3("S1PIE"), 1, NULL },
+    { HFGRTR, B(56), "nRCWMASK_EL1", PFR1("THE"), 1, NULL },
+    { HFGRTR, B(55) | B(54), "nTPIDR2_EL0, nSMPRI_EL1", PFR1("SME"), 1, NULL },
+    { HFGRTR, B(53) | B(52), "nGCS_EL1, nGCS_EL0", PFR1("GCS"), 1, NULL },
+    { HFGRTR, B(50), "nACCDATA_EL1", "ID_AA64ISAR1_EL1.LS64", 3, NULL },
+    { HFGITR, B(59) | B(58) | B(57), "nGCSEPP, nGCSSTR_EL1, nGCSPUSHM_EL1", PFR1("GCS"), 1, NULL },
+    { HFGITR, B(56) | B(55), "nBRBIALL, nBRBINJ", DFR0("BRBE"), 1, NULL },
+    { HDFGRTR, B(62), "nPMSNEVFR_EL1", DFR0("PMSVer"), 1, NULL },
+    { HDFGRTR, B(61) | B(60) | B(59), "nBRBDATA, nBRBCTL, nBRBIDR", DFR0("BRBE"), 1, NULL },
+    { HFGRTR2, B(0), "nPFAR_EL1", PFR1("PFAR"), 1, NULL },
+    { HFGRTR2, B(1), "nERXGSR_EL1", NULL, 0, "trapped, reads 0: no error record" },
+    { HFGRTR2, B(2), "nRCWSMASK_EL1", PFR1("THE"), 1, NULL },
+    { HFGRTR2, 0x7FF8U, "n*MASK_EL1, n*ALIAS_EL1", "ID_AA64MMFR4_EL1.SRMASK", 1, NULL },
+    { HFGITR2, B(1), "nDCCIVAPS", "ID_AA64MMFR4_EL1.PoPS", 1, NULL },
+    { HDFGRTR2, B(0) | B(1), "nPMECR_EL1, nPMIAR_EL1", DFR0("SEBEP"), 1, NULL },
+    { HDFGRTR2, B(0) | B(1), "nPMECR_EL1, nPMIAR_EL1", DFR1("EBEP"), 1, NULL },
+    { HDFGRTR2, B(2) | B(3), "nPMICNTR_EL0, nPMICFILTR_EL0", DFR1("PMICNTR"), 1, NULL },
+    { HDFGRTR2, B(4), "nPMUACR_EL1", DFR0("PMUVer"), 9, NULL },
+    { HDFGRTR2, B(5), "nMDSELR_EL1", DFR0("DebugVer"), 11, NULL },
+    { HDFGRTR2, B(6) | B(7), "nPMSSDATA, nPMSSCR_EL1", DFR0("PMSS"), 1, NULL },
+    { HDFGRTR2, 0x7FF00U, "nSPM*", DFR1("SPMU"), 1, NULL },
+    { HDFGRTR2, B(19) | B(24), "nPMSDSFR_EL1, nPMBMAR_EL1", DFR0("PMSVer"), 1, NULL },
+    { HDFGRTR2, B(20), "nTRCITECR_EL1", DFR1("ITE"), 1, NULL },
+    { HDFGRTR2, B(22), "nTRBMPAM_EL1", DFR0("TraceBuffer"), 1, NULL },
+    { HDFGRTR2, B(23), "nMDSTEPOP_EL1", "ID_AA64DFR2_EL1.STEP", 1, NULL },
+    { HDFGWTR2, B(21), "nPMZR_EL0", DFR0("PMUVer"), 9, NULL },
+    { CPTR, B(8), "not TZ", "ID_AA64PFR0_EL1.SVE", 1, NULL },
+    { CPTR, B(8), "not TZ", "ID_AA64ZFR0_EL1.*", 1, NULL },
+    { CPTR, B(12), "not TSM", PFR1("SME"), 1, NULL },
+    { CPTR, B(12), "not TSM", "ID_AA64SMFR0_EL1.*", 1, NULL },
+    { CPTR, B(20), "not TTA", DFR0("TraceVer"), 1, NULL },
+    { CPTR, B(20), "not TTA", "ID_DFR0_EL1.CopTrc", 1, NULL },
+    { CPTR, B(30), "not TAM", "ID_AA64PFR0_EL1.AMU", 1, NULL },
+    { CPTR, B(30), "not TAM", "ID_PFR0_EL1.AMU", 1, NULL },
+    { HCR, B(40) | B(41), "APK, API", "ID_AA64ISAR1_EL1.APA", 1, NULL },
+    { HCR, B(40) | B(41), "APK, API", "ID_AA64ISAR1_EL1.API", 1, NULL },
+    { HCR, B(40) | B(41), "APK, API", "ID_AA64ISAR1_EL1.GPA", 1, NULL },
+    { HCR, B(40) | B(41), "APK, API", "ID_AA64ISAR1_EL1.GPI", 1, NULL },
+    { HCR, B(40) | B(41), "APK, API", ISAR2("APA3"), 1, NULL },
+    { HCR, B(40) | B(41), "APK, API", ISAR2("GPA3"), 1, NULL },
+    { HCR, B(40) | B(41), "APK, API", ISAR2("PAC_frac"), 1, NULL },
+    { HCR, B(53), "EnSCXT", "ID_AA64PFR0_EL1.CSV2", 2, NULL },
+    { HCR, B(53), "EnSCXT", "ID_PFR0_EL1.CSV2", 2, NULL },
+    { HCR, B(53), "EnSCXT", PFR1("CSV2_frac"), 2, NULL },
+    { HCR, B(56), "ATA", PFR1("MTE"), 1, NULL } };
+#define NCONTRACT (sizeof(contract) / sizeof(contract[0]))
+
+/* the read trap register whose rows a write one shares: the same bits */
+static u32 rows_of(u32 c)
+{
+    return c == HFGWTR ? HFGRTR : c == HDFGWTR ? HDFGRTR : c == HFGWTR2 ? HFGRTR2 :
+           c == HDFGWTR2 ? HDFGRTR2 : c;
+}
+
+static void contract_bad(u32 c, const char *bit, const char *what)
+{
+    fails++;
+    printf("FAIL trap_fuzz: %s.%s: %s\n", ctl[c].name, bit, what);
+}
+
+static void test_id_contract(void)
+{
+    u64 val[NCTL];
+
+    fixed(5);
+    pmu_vm = true;                      /* the VM that sees the most */
+    for (u32 c = 0; c < CPTR; c++)
+        REG(sr_index(ctl[c].enc)) = ~0ULL;
+    /* the least that has all of them: AMU 1, FGT 2, HCX 1 */
+    REG(sr_index("s3_0_c0_c4_0")) = B(44);
+    REG(sr_index("s3_0_c0_c7_0")) = B(57);
+    REG(sr_index("s3_0_c0_c7_1")) = B(40);
+    HCRX_EL2_INIT();
+    FGT_EL2_INIT();
+    for (u32 i = 0; i < ID_NFIELDS; i++) {      /* a CPU with everything */
+        char name[20];
+
+        snprintf(name, sizeof(name), "s3_0_c0_c%u_%u", id_fields[i].crm, id_fields[i].op2);
+        REG(sr_index(name)) = ~0ULL;
+    }
+    REG(R_DFR0) &= ~(6ULL << 8);        /* PMUVer 9: 0xF is no PMUv3, and hidden */
+    for (u32 c = 0; c < NCTL; c++) {
+        u64 known = 0;
+
+        val[c] = c == CPTR ? ~CPTR_EL2_INIT & ctl[c].bits :     /* a 1 traps */
+                 c == HCR  ? HCR_EL2_GUEST_BASE & ctl[c].bits : REG(sr_index(ctl[c].enc));
+        checks++;
+        if ((val[c] & ~ctl[c].bits) != 0U)      /* ~0 too: not written */
+            contract_bad(c, "*", "not written, or a trap bit set");
+        for (u32 i = 0; i < NCONTRACT; i++) {
+            /* nPMZR is the write register's alone */
+            const bool mine = contract[i].reg == c || contract[i].reg == rows_of(c);
+            const u64 off = mine ? contract[i].bits & ctl[c].bits & ~val[c] : 0U;
+            const char *const f = contract[i].field;
+            const size_t len = f != NULL ? strlen(f) : 0U;
+            u32 found = 0;
+
+            known |= mine ? contract[i].bits : 0U;
+            checks++;
+            if (!mine || off == 0U || f == NULL)
+                continue;
+            for (u32 k = 0; k < ID_NFIELDS; k++) {
+                const struct id_field *const d = &id_fields[k];
+
+                if (f[len - 1U] == '*' ? strncmp(f, d->name, len - 1U) != 0
+                                       : strcmp(f, d->name) != 0)
+                    continue;
+                found++;
+                const u64 got = id_read(d->crm, d->op2, 1) >> d->lsb & id_field_max(d);
+
+                if (got >= contract[i].below) {
+                    fails++;
+                    printf("FAIL trap_fuzz: %s.%s is 0, yet %s reads %llu\n", ctl[c].name,
+                           contract[i].bit, d->name, (unsigned long long)got);
+                }
+            }
+            if (found == 0U)
+                contract_bad(c, contract[i].bit, "no such ID field");
+        }
+        checks++;
+        if ((ctl[c].bits & ~known) != 0U)
+            contract_bad(c, "*", "an enable bit with no row");
+    }
+    CHECK(val[HCRX] == B(11) && (id_read(6, 2, 1) >> 16 & 15U) != 0U,
+          "HCRX_EL2 is MSCEn alone, and the guest has FEAT_MOPS");
+}
+
+/* The PMU's version, 64-bit and AArch32: at most 8 (PMUv3p8) for the VM
+ * that has the PMU, 0 for any other and for 0xF, IMPLEMENTATION DEFINED. */
+static void test_id_pmu(void)
+{
+    static const char what[] = "ID_AA64DFR0_EL1.PMUVer or ID_DFR0_EL1.PerfMon, by the VM";
+
+    for (u32 ver = 0; ver < 16U; ver++) {
+        for (u32 has = 0; has < 2U; has++) {
+            const u64 want = has == 0U || ver == 15U ? 0U : ver < 8U ? ver : 8U;
+
+            fixed(5);
+            pmu_vm = has != 0U;
+            REG(R_DFR0) = (u64)ver << 8;
+            REG(sr_index("s3_0_c0_c1_2")) = (u64)ver << 24;
+            CHECK(id_read(5, 0, 1) == want << 8 && id_read(1, 2, 1) == want << 24, what);
+        }
+    }
+}
+
 /* ---- the run ------------------------------------------------------------------- */
 static void one_step(void)
 {
@@ -1593,6 +1805,8 @@ int main(void)
         test_feature_undef();
         test_wfit();
         test_btype();
+        test_id_contract();
+        test_id_pmu();
         totals();
         directed = false;
     }

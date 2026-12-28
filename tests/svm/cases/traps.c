@@ -11,7 +11,7 @@
  *     past it as a no-op. Reaching the next print proves the return path.
  *  3. wfe -- not trapped (TWE clear); it returns in place.
  *  4. ID filter: ID_AA64DFR0_EL1.PMUVer reads 0 (cortex-a72 has
- *     PMUv3, so only the hide table makes it 0), and MDSCR_EL1 -- a debug
+ *     PMUv3, so only the ID filter makes it 0), and MDSCR_EL1 -- a debug
  *     register (Op0=2) trapped by MDCR_EL2.TDA, sharing CRn=0 with the ID
  *     group -- reads 0, not the ID_ISAR2_EL1 value the old decode forwarded.
  *

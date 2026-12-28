@@ -1,3 +1,8 @@
+SVM: mops: ID_AA64PFR1_EL1.NMI reads 0
+SVM: mops: ID_AA64PFR2_EL1 reads 0
+SVM: mops: ID_AA64FPFR0_EL1 reads 0
+SVM: mops: ID_AA64MMFR3_EL1 reads 0
+SVM: mops: ID_AA64MMFR4_EL1 reads 0
 SVM: mops: copied by CPYF
 SVM: mops: set xxxx
 SVM: mops: PACGA is UNDEFINED at EL1, the guest runs on

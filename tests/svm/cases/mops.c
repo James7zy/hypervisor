@@ -11,6 +11,10 @@
  * (HCR_EL2.API clear, EC 0x09). It is UNDEFINED for the guest: the
  * exception is taken at its own EL1, ESR_EL1 EC 0 with IL set, ELR_EL1 at
  * the instruction, its destination untouched, and the guest runs on.
+ *
+ * Beside MOPS the CPU reports what EL2 leaves UNDEFINED or does not
+ * emulate (FPMR and the FP8 formats, NMI, the MTE extras, ASID2): the
+ * guest reads 0.
  */
 #include "../svm_lib.h"
 
@@ -35,6 +39,14 @@ static char src[16] __attribute__((aligned(16))) = "copied by CPYF\n";
 static char dst[16] __attribute__((aligned(16)));
 static char set[8] __attribute__((aligned(8))) = "....\n";
 
+/* one line for each ID register: S3_0_C0_<r> has none of these bits */
+#define ABSENT(r, bits, name) do {                                          \
+    unsigned long v_;                                                       \
+    __asm__ volatile("mrs %0, s3_0_c0_" #r : "=r"(v_));                     \
+    svm_puts((v_ & (bits)) == 0UL ? "SVM: mops: " name " reads 0\n" :       \
+             "SVM: mops: " name " NOT 0: CHECK FAILED\n");                  \
+} while (0)
+
 void SVM_ENTRY _start(void)
 {
     unsigned long isar2;
@@ -48,6 +60,11 @@ void SVM_ENTRY _start(void)
         svm_puts("SVM: mops: not reported\n");
         svm_done(0);
     }
+    ABSENT(c4_1, 0xFUL << 36, "ID_AA64PFR1_EL1.NMI");
+    ABSENT(c4_2, ~0UL, "ID_AA64PFR2_EL1");
+    ABSENT(c4_7, ~0UL, "ID_AA64FPFR0_EL1");
+    ABSENT(c7_3, ~0UL, "ID_AA64MMFR3_EL1");
+    ABSENT(c7_4, ~0UL, "ID_AA64MMFR4_EL1");
     __asm__ volatile(".arch_extension mops\n\t"
                      "cpyfp [%0]!, [%1]!, %2!\n\t"
                      "cpyfm [%0]!, [%1]!, %2!\n\t"

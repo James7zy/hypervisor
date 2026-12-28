@@ -2097,7 +2097,7 @@ test-qemu-regtrap: test-svm-build
 	sh tests/integration/run_svm_test.sh tests/svm/expect/regtrap.txt
 
 # FEAT_MOPS needs HCRX_EL2.MSCEn at EL1/EL0; cortex-a72 has neither MOPS
-# nor HCRX, -cpu max has both.
+# nor HCRX, -cpu max has both, and FPMR and NMI, which the guest must not see.
 test-qemu-mops: test-svm-build
 	LINUX_IMAGE= HYPERVISOR_ELF=$(TEST_BUILD_DIR)/hypervisor.elf \
 	SVM_BIN=$(TEST_BUILD_DIR)/svm/svm-mops.bin QEMU_EXTRA_ARGS="-cpu max,sve=off,sme=off" \
