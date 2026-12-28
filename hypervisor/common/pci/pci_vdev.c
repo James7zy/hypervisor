@@ -116,6 +116,20 @@ static bool sizing(const struct pci_vdev *v, u32 dw)
     return dw >= BAR0 && dw < BAR_END && (v->sizing & (1U << ((dw - BAR0) / 4U))) != 0U;
 }
 
+/* The header of an MSI or MSI-X capability the scan did not record. */
+static bool null_dw(const struct pci_pdev *p, u32 dw)
+{
+    return dw >= CAPS && dw < 0x100U && ((p->nullcap >> ((dw - CAPS) / 4U)) & 1U) != 0U;
+}
+
+/* Only its Next pointer; all ones if the function does not answer. */
+static u32 null_read(const struct pci_pdev *p, u32 dw)
+{
+    u32 d = pci_cfg_read(p->bdf, dw, 4);
+
+    return d == ~0U ? d : d & 0xFF00U;
+}
+
 /* Command as the VM sees it: INTx Disable, left on for whoever shares the
  * pin, reads 0 as after a reset until the VM writes the register. All
  * ones: the function does not answer yet (Linux's pci_dev_wait). */
@@ -411,6 +425,8 @@ u32 pci_vdev_read(const struct pci_vdev *v, u32 off, u32 size)
         d = msi_read(v, dw);
     else if (v->p->msix != 0U && dw == v->p->msix)
         d = msix_read(v);
+    else if (null_dw(v->p, dw))
+        d = null_read(v->p, dw);
     else if (dw == 0x04U)
         d = cmd_view(v, pci_cfg_read(v->p->bdf, dw, 4));
     else if (v->p->vf != 0U && dw == 0U)
@@ -437,6 +453,8 @@ void pci_vdev_write(struct pci_vdev *v, u32 off, u32 size, u32 val)
         msi_write(v, dw, off, size, val);
     } else if (v->p->msix != 0U && dw == v->p->msix) {
         msix_write(v, off, size, val);
+    } else if (null_dw(v->p, dw)) {
+        /* read-only */
     } else if (dw >= CAPS) {
         u32 c = cap_of(v->p->bdf, CAP_PCIE);
         struct pci_sriov *s = pci_sriov_of(v->p->bdf);

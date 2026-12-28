@@ -69,6 +69,7 @@ void pci_scan_caps(struct pci_pdev *p)
 
     p->msi = 0;
     p->msix = 0;
+    p->nullcap = 0;
     p->port = 0;
     p->pcie = 0;
 
@@ -98,6 +99,8 @@ void pci_scan_caps(struct pci_pdev *p)
                 msix_fits(p, p->msix_pba, 8ULL * ((p->msix_n + 63U) / 64U)))
                 p->msix = (u8)c;
         }
+        if (en != 0U && c != p->msi && c != p->msix)
+            p->nullcap |= 1ULL << ((c - 0x40U) / 4U);
         c = pci_cfg_read(p->bdf, c + 1U, 1) & 0xFCU;
     }
 }

@@ -79,6 +79,9 @@ struct pci_pdev {
     u16 msix_n;     /* MSI-X Table Size, entries */
     u32 msix_tbl;   /* Table Offset | BIR, as the capability holds it */
     u32 msix_pba;   /* PBA Offset | BIR */
+    /* bit i: an MSI or MSI-X capability at 0x40 + 4i not recorded above;
+     * its VM sees a Null Capability (ID 0) there and cannot write it */
+    u64 nullcap;
     /* its PCIe capability (0: none) and Device Control (2) as the scan
      * found them: what pci_vdev_quiesce puts back after its reset */
     u8  pcie;
@@ -274,7 +277,9 @@ void pci_pt_log(const char *who, const struct pci_pdev *p, u32 vm_id);
  * Message Capable and Enable read 0), Address and Data; MSI-X Message
  * Control's Enable and Function Mask (written to the device too; Table
  * Size reads at most PCI_VMSIX_MAX), and the MSI-X table, whose pages
- * (and the PBA's) are not mapped but trapped (pci_vdev_assign). The
+ * (and the PBA's) are not mapped but trapped (pci_vdev_assign). An MSI
+ * or MSI-X the scan did not record (pci_pdev.nullcap) reads ID and
+ * Message Control 0 and its header takes no write: Enable stays off. The
  * device holds the hypervisor's message, written when a vector is first
  * bound (ptdev_msi_set); a vector the arch refuses stays masked (MSI: off).
  * A binding stands for a message the device holds: MSI's is its own
