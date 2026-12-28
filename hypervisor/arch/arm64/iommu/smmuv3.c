@@ -324,6 +324,13 @@ static int l2_add(u32 dev)
     return 0;
 }
 
+/* The SMMU has dropped what it cached of `dev`'s STE. */
+static void ste_sync(u32 dev)
+{
+    cmd(CMD_CFGI_STE | (u64)dev << 32, 1);  /* Leaf */
+    sync();
+}
+
 int iommu_arch_attach(struct vm *m, u32 dev)
 {
     u64 **r = &roots[m->id], e[8], *ste;
@@ -335,10 +342,9 @@ int iommu_arch_attach(struct vm *m, u32 dev)
     smmu_ste_s2(e, *r, vmid(m));
     for (u32 i = 1; i < 8U; i++)            /* ignored while Config is abort */
         ste[i] = e[i];
-    publish();
+    ste_sync(dev);                          /* no old word is left to meet the new word 0 */
     ste[0] = e[0];                          /* translation switches on here */
-    cmd(CMD_CFGI_STE | (u64)dev << 32, 1);  /* Leaf */
-    sync();
+    ste_sync(dev);
     return 0;
 }
 
@@ -350,7 +356,6 @@ void iommu_arch_detach(u32 dev)
         return;                             /* never attached */
     smmu_ste_abort(e);
     ste[0] = e[0];                          /* Config abort: the rest is ignored */
-    cmd(CMD_CFGI_STE | (u64)dev << 32, 1);
-    sync();
+    ste_sync(dev);
     printk("[hv] SMMUv3: StreamID 0x%x detached, aborted again\n", (unsigned)dev);
 }
