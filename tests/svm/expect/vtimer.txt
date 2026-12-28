@@ -36,5 +36,13 @@ SVM: launching VMID=
 [svm] a listed IRQ made undeliverable is retracted, kept pending, and comes once re-enabled
 [svm] a disabled vtimer PPI is held while the timer fires, and comes once enabled
 [svm] a vtimer ended by GICR_ICACTIVER0 without a DIR fires again
+[svm] a vtimer fired with Group 1 off reads pending and is not taken
+[svm] a vtimer fired before Group 1 is on keeps ticking after
+[svm] a vtimer whose handler turned Group 1 off keeps ticking once it is on
+[svm] GICR_ICPENDR0 with Group 1 off: a vtimer line still high pends again
+[svm] a vtimer unpended with Group 1 off keeps ticking once it is on
+[svm] a vtimer held by Group 1 leaves the guest its CPU time
+[svm] CPU_SUSPEND returns with a vtimer held by Group 1
+[svm] a vtimer firing with Group 1 off ends a CPU_SUSPEND
 [svm] signalling HVC done
 SVM HVC: done

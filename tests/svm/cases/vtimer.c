@@ -40,7 +40,8 @@
  * GICR_ICENABLER0 does not arrive when the timer fires, and does once
  * GICR_ISENABLER0 enables it again (the line is still high). And a handler
  * that ends the vtimer by GICR_ICACTIVER0 instead of DIR, as a crash kernel
- * does: the timer must fire again.
+ * does: the timer must fire again. Last, the timer firing while the guest's
+ * Group 1 is off (group_off_cases).
  * Then HVC HC_GUEST_DONE.
  *
  * Before the priority steps, SPI 40 routed to this vCPU: made pending by
@@ -71,6 +72,22 @@ static volatile unsigned g_repend;       /* handler: pend the vtimer again (1),
 static volatile unsigned g_repend_rd;    /* ISPENDR0 bit 27 read: after the
                                             pend (bit 0), after the unpend (bit 1) */
 static volatile unsigned g_vt_icact;     /* handler: ICACTIVER0 ends the vtimer, no DIR */
+static volatile unsigned g_periodic;     /* handler: arm the vtimer again, 1 ms */
+static volatile unsigned g_grp_off;      /* handler: Group 1 off before the EOIR */
+
+static void arm_1ms(void)
+{
+    unsigned long freq;
+
+    __asm__ volatile("mrs %0, CNTFRQ_EL0" : "=r"(freq));
+    __asm__ volatile("msr CNTV_TVAL_EL0, %0" :: "r"(freq / 1000UL));
+    __asm__ volatile("msr CNTV_CTL_EL0, %0\n\tisb" :: "r"(1UL));
+}
+
+static void group1(unsigned long on)
+{
+    __asm__ volatile("msr ICC_IGRPEN1_EL1, %0\n\tisb" :: "r"(on));
+}
 
 void svm_irq_handler(void)
 {
@@ -88,6 +105,12 @@ void svm_irq_handler(void)
         /* Disarm the timer so the level-sensitive line de-asserts. */
         __asm__ volatile("msr CNTV_CTL_EL0, %0" :: "r"(0UL));
         __asm__ volatile("isb");
+        if (g_periodic != 0U)
+            arm_1ms();
+        if (g_grp_off != 0U) {
+            g_grp_off = 0U;
+            group1(0UL);
+        }
         if (g_repend != 0U) {               /* while it is Active */
             unsigned mode = g_repend;
 
@@ -149,6 +172,185 @@ static void arm_timer(unsigned long freq)
     __asm__ volatile("msr CNTV_TVAL_EL0, %0" :: "r"(freq / 100UL));
     __asm__ volatile("msr CNTV_CTL_EL0, %0"  :: "r"(1UL));   /* ENABLE, unmasked */
     __asm__ volatile("isb");
+}
+
+/* ---- the vtimer fires while Group 1 is off --------------------------- */
+/* ICC_IGRPEN1_EL1 does not trap, so EL2 never learns when the guest opens
+ * its group: the timer must wait in the list register and go on by itself
+ * from there. Nothing between the fire and the count writes ISENABLER0,
+ * which would hide a timer EL2 left masked. Waits are for an event, with a
+ * limit far above what a loaded host needs. */
+#define VT_BIT      (1U << VTIMER_INTID)
+#define VT_TICKS    20U                 /* wanted within a second: 1 ms period */
+#define PSCI_CPU_SUSPEND_64  0xC4000001UL
+
+static unsigned long g_freq;
+
+static unsigned long vct(void)
+{
+    unsigned long t;
+
+    __asm__ volatile("isb\n\tmrs %0, CNTVCT_EL0" : "=r"(t));
+    return t;
+}
+
+static unsigned long vt_ctl(void)
+{
+    unsigned long v;
+
+    __asm__ volatile("isb\n\tmrs %0, CNTV_CTL_EL0" : "=r"(v));
+    return v;
+}
+
+static void wait_ms(unsigned long ms)
+{
+    for (unsigned long t0 = vct(); vct() - t0 < ms * g_freq / 1000UL; )
+        ;
+}
+
+/* GICR_ISPENDR0 shows the vtimer, within a second */
+static unsigned int vt_pends(void)
+{
+    for (unsigned long t0 = vct(); vct() - t0 < g_freq; )
+        if ((g_rd_sgi[0x200U / 4U] & VT_BIT) != 0U)
+            return 1U;
+    return 0U;
+}
+
+/* n more vtimer interrupts, within a second */
+static unsigned int vt_ticks(unsigned int n)
+{
+    const unsigned int from = g_timer;
+
+    for (unsigned long t0 = vct(); vct() - t0 < g_freq; )
+        if (g_timer - from >= n)
+            return 1U;
+    return 0U;
+}
+
+/* Timer off, PPI 27 enabled, Group 1 on, nothing left over: also after a
+ * failed step, so each step fails on its own. */
+static void vt_quiet(void)
+{
+    g_periodic = 0U;
+    group1(1UL);
+    for (unsigned long t0 = vct(); (vt_ctl() & 1UL) != 0UL && vct() - t0 < g_freq / 10UL; )
+        ;                                   /* the last one disarms it */
+    __asm__ volatile("msr CNTV_CTL_EL0, xzr\n\tisb");
+    g_rd_sgi[0x100U / 4U] = VT_BIT;         /* ISENABLER0 */
+    wait_ms(2UL);
+}
+
+/* The most loop turns in one of 25 windows of 2 ms: a busy host spoils
+ * some windows, an interrupt storm all of them. */
+static unsigned long best_loops(void)
+{
+    unsigned long best = 0UL;
+
+    for (unsigned int w = 0U; w < 25U; w++) {
+        unsigned long n = 0UL;
+
+        for (unsigned long t0 = vct(); vct() - t0 < g_freq / 500UL; )
+            n++;
+        if (n > best)
+            best = n;
+    }
+    return best;
+}
+
+static void verdict(unsigned int ok, const char *pass, const char *fail)
+{
+    svm_puts(ok != 0U ? pass : fail);
+}
+
+static void group_off_cases(void)
+{
+    unsigned int at, held, more, n;
+    unsigned long idle, high;
+
+    __asm__ volatile("mrs %0, CNTFRQ_EL0" : "=r"(g_freq));
+
+    /* PPI 27 enabled, the timer fires, Group 1 on: in this order */
+    vt_quiet();
+    g_rd_sgi[0x180U / 4U] = VT_BIT;         /* ICENABLER0 */
+    group1(0UL);
+    g_rd_sgi[0x100U / 4U] = VT_BIT;         /* ISENABLER0 */
+    at = g_timer;
+    g_periodic = 1U;
+    arm_1ms();
+    held = vt_pends();
+    wait_ms(5UL);                           /* room for a wrong delivery */
+    held &= vt_pends() & (g_timer == at ? 1U : 0U);
+    group1(1UL);
+    more = vt_ticks(VT_TICKS);
+    verdict(held, "[svm] a vtimer fired with Group 1 off reads pending and is not taken\n",
+            "[svm] FAIL: a vtimer fired with Group 1 off does not pend, or is taken\n");
+    verdict(more, "[svm] a vtimer fired before Group 1 is on keeps ticking after\n",
+            "[svm] FAIL: the vtimer stops: it fired before Group 1 was on\n");
+
+    /* Group 1 turned off by the timer's handler, the timer armed again */
+    vt_quiet();
+    g_periodic = 1U;
+    arm_1ms();
+    held = vt_ticks(3U);
+    g_grp_off = 1U;
+    for (unsigned long t0 = vct(); g_grp_off != 0U && vct() - t0 < g_freq; )
+        ;
+    at = g_timer;
+    held &= (g_grp_off == 0U ? 1U : 0U) & vt_pends();
+    wait_ms(5UL);
+    held &= g_timer == at ? 1U : 0U;
+    group1(1UL);
+    more = vt_ticks(VT_TICKS);
+    verdict(held & more,
+            "[svm] a vtimer whose handler turned Group 1 off keeps ticking once it is on\n",
+            "[svm] FAIL: the vtimer stops: its handler turned Group 1 off for a while\n");
+
+    /* ICPENDR0 while the line is high: a level PPI pends again */
+    vt_quiet();
+    group1(0UL);
+    g_periodic = 1U;
+    arm_1ms();
+    held = vt_pends();
+    g_rd_sgi[0x280U / 4U] = VT_BIT;         /* ICPENDR0 */
+    wait_ms(1UL);
+    held &= vt_pends() & ((vt_ctl() & 4UL) != 0UL ? 1U : 0U);
+    group1(1UL);
+    more = vt_ticks(VT_TICKS);
+    verdict(held, "[svm] GICR_ICPENDR0 with Group 1 off: a vtimer line still high pends again\n",
+            "[svm] FAIL: GICR_ICPENDR0 with Group 1 off loses a vtimer line still high\n");
+    verdict(more, "[svm] a vtimer unpended with Group 1 off keeps ticking once it is on\n",
+            "[svm] FAIL: the vtimer stops: it was unpended with Group 1 off\n");
+
+    /* the line high and not taken: no storm at EL2, CPU_SUSPEND returns */
+    vt_quiet();
+    idle = best_loops();
+    group1(0UL);
+    arm_1ms();
+    held = vt_pends();
+    high = best_loops();
+    verdict(held & (high >= idle / 4UL ? 1U : 0U),
+            "[svm] a vtimer held by Group 1 leaves the guest its CPU time\n",
+            "[svm] FAIL: a vtimer held by Group 1 takes the guest's CPU time\n");
+    for (n = 0U; n < 100U; n++)
+        (void)svm_hvc4(PSCI_CPU_SUSPEND_64, 0UL, 0UL, 0UL);
+    verdict(vt_pends(), "[svm] CPU_SUSPEND returns with a vtimer held by Group 1\n",
+            "[svm] FAIL: CPU_SUSPEND lost a vtimer held by Group 1\n");
+
+    /* asleep first, then it fires (20 ms) */
+    vt_quiet();
+    group1(0UL);
+    __asm__ volatile("msr CNTV_TVAL_EL0, %0" :: "r"(g_freq / 50UL));
+    __asm__ volatile("msr CNTV_CTL_EL0, %0\n\tisb" :: "r"(1UL));
+    n = 0U;
+    do {
+        (void)svm_hvc4(PSCI_CPU_SUSPEND_64, 0UL, 0UL, 0UL);
+        n++;
+    } while ((vt_ctl() & 4UL) == 0UL);
+    verdict((n < 100U ? 1U : 0U) & vt_pends(),
+            "[svm] a vtimer firing with Group 1 off ends a CPU_SUSPEND\n",
+            "[svm] FAIL: CPU_SUSPEND does not sleep until a vtimer with Group 1 off\n");
+    vt_quiet();
 }
 
 void SVM_ENTRY _start(void)
@@ -724,6 +926,8 @@ void SVM_ENTRY _start(void)
         svm_puts("[svm] a vtimer ended by GICR_ICACTIVER0 without a DIR fires again\n");
     else                                    /* deactivated for what follows */
         __asm__ volatile("msr ICC_DIR_EL1, %0\n\tisb" :: "r"((unsigned long)VTIMER_INTID));
+
+    group_off_cases();
 
     svm_puts("[svm] signalling HVC done\n");
     svm_done(0);

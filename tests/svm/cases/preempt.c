@@ -36,9 +36,15 @@
  *
  * Then a vtimer taken before a vCPU's interface is up: vCPU1 turns its
  * Group 1 interface off (ICC_IGRPEN1_EL1 = 0, so VENG1 = 0) and lets its
- * timer fire; EL2 then masks the physical PPI 27 of pCPU0 until vCPU1
- * enables it again, which it never does. vCPU0, on the same pCPU with
- * its PPI 27 enabled long ago, must still take its next timer interrupt.
+ * timer fire; it waits in vCPU1's list register, and the physical PPI 27 of
+ * pCPU0 stays Active until vCPU1 deactivates it, which it does not here.
+ * vCPU0, on the same pCPU, must still take its next timer interrupt.
+ *
+ * Last, both timers with a 1 ms period. vCPU1's fires with its Group 1 off
+ * and vCPU1 loops in WFI: vCPU0's keeps ticking, and vCPU1's does once its
+ * group is on, with no write of ISENABLER0. Held the same way again, vCPU1
+ * is switched out and back and goes CPU_OFF: vCPU0's keeps ticking, and
+ * vCPU1's works after a CPU_ON.
  *
  * Run: make test-qemu-preempt   (in the `test` aggregate since slice D)
  */
@@ -46,6 +52,8 @@
 
 /* Keep in sync with arch/psci.h (test guest has no access to hv headers). */
 #define PSCI_CPU_ON_64  0xC4000003UL
+#define PSCI_CPU_OFF_32 0x84000002UL
+#define PSCI_AFFINITY_INFO_64 0xC4000004UL
 
 #define V0_SPINS  20000000UL   /* >> one 10 ms quantum of TCG guest time */
 #define V1_SPINS  200000UL
@@ -53,6 +61,7 @@
 #define CANARY(i) ((unsigned long)0xD11E0000UL + (i))
 
 #define VTIMER_INTID 27U
+#define V_TICKS      30     /* wanted within two seconds: 1 ms period */
 #define SGI_SAVED    3U
 
 static volatile int v1_ran;
@@ -68,7 +77,53 @@ static volatile int v1_sgi_done;       /* vCPU1 unmasked and waited */
 static volatile int g_s1;              /* SGI 3 taken by vCPU1 */
 static volatile int v0_go_mask;        /* vCPU1 may take its timer unready */
 static volatile int v1_masked;         /* it has, and disarmed it */
-static volatile int v1_swpend;         /* EL2 took the interface-off path */
+static volatile int v1_pended;         /* it is pending, not taken */
+static volatile int g_periodic[2];     /* handler: arm it again, per vCPU */
+static volatile int v0_go_hold;        /* vCPU1: let it fire, Group 1 off */
+static volatile int v1_held;           /* 1: it pends; -1: it does not */
+static volatile unsigned long v1_sleeps;   /* its WFIs since */
+static volatile int v0_go_open;        /* vCPU1: Group 1 on */
+static volatile int v1_early;          /* taken before that */
+static volatile int v1_open;           /* on */
+static volatile int v0_go_off;         /* vCPU1: once more, then CPU_OFF */
+static volatile int v1_held_off;       /* as v1_held */
+static volatile int v1_boots;
+
+static unsigned long vct(void)
+{
+    unsigned long t;
+
+    __asm__ volatile("isb\n\tmrs %0, CNTVCT_EL0" : "=r"(t));
+    return t;
+}
+
+static unsigned long cntfrq(void)
+{
+    unsigned long f;
+
+    __asm__ volatile("mrs %0, CNTFRQ_EL0" : "=r"(f));
+    return f;
+}
+
+static void wait_ms(unsigned long ms)
+{
+    for (unsigned long t0 = vct(); vct() - t0 < ms * cntfrq() / 1000UL; )
+        ;
+}
+
+static void arm_1ms(void)
+{
+    __asm__ volatile("msr CNTV_TVAL_EL0, %0" :: "r"(cntfrq() / 1000UL));
+    __asm__ volatile("msr CNTV_CTL_EL0, %0\n\tisb" :: "r"(1UL));
+}
+
+/* *p reaches want, within two seconds: far above what a loaded host needs */
+static int reaches(volatile int *p, int want)
+{
+    for (unsigned long t0 = vct(); *p < want && vct() - t0 < 2UL * cntfrq(); )
+        __asm__ volatile("yield");
+    return *p >= want;
+}
 
 void svm_irq_handler(void)
 {
@@ -82,6 +137,8 @@ void svm_irq_handler(void)
             g_t0++;
         else
             g_t1++;
+        if (g_periodic[mpidr & 1UL] != 0)
+            arm_1ms();
     }
     if ((iar & 0xFFFFFFUL) == SGI_SAVED)
         g_s1++;
@@ -93,11 +150,40 @@ void svm_irq_handler(void)
 }
 static volatile unsigned char v1_stack[0x4000] __attribute__((aligned(16), used));
 
+/* vCPU1: timer and list register clean, then its timer fires with Group 1
+ * off, IRQs open. 1 if it pends then, -1 if not or if one was left over. */
+static int v1_hold(void)
+{
+    volatile unsigned int *rd1 = (volatile unsigned int *)(0x080A0000UL + 0x20000UL + 0x10000UL);
+    int left, pend = 0;
+
+    g_periodic[1] = 0;
+    __asm__ volatile("msr CNTV_CTL_EL0, xzr\n\tisb");
+    svm_gic_el1_init();                 /* Group 1 on, PPI 27 enabled */
+    __asm__ volatile("msr daifclr, #2\n\tisb");
+    wait_ms(2UL);                       /* takes what was left over */
+    __asm__ volatile("msr ICC_IGRPEN1_EL1, xzr\n\tisb");
+    left = (int)((rd1[0x200U / 4U] >> VTIMER_INTID) & 1U);
+    g_periodic[1] = 1;
+    arm_1ms();
+    for (unsigned long t0 = vct(); pend == 0 && vct() - t0 < cntfrq(); )
+        pend = (int)((rd1[0x200U / 4U] >> VTIMER_INTID) & 1U);
+    return pend != 0 && left == 0 ? 1 : -1;
+}
+
 /* Compute-bound by design: after the marker, vCPU0 still has to be preempted
  * a second time to get the pCPU back. `yield` is a HINT, not a trap. */
 static void v1_main(void) __attribute__((used, noreturn));
 static void v1_main(void)
 {
+    if (v1_boots++ != 0) {              /* the CPU_ON after its CPU_OFF */
+        svm_gic_el1_init();
+        g_periodic[1] = 1;
+        __asm__ volatile("msr daifclr, #2\n\tisb");
+        arm_1ms();
+        for (;;)
+            __asm__ volatile("yield");
+    }
     __asm__ volatile("msr daifclr, #2");
     for (unsigned long i = 0; i < V1_SPINS; i++)
         __asm__ volatile("yield");
@@ -142,9 +228,27 @@ static void v1_main(void)
         __asm__ volatile("isb\n\tmrs %0, CNTVCT_EL0" : "=r"(t));
     while (t - t0 < freq / 500UL);
     __asm__ volatile("msr CNTV_CTL_EL0, %0\n\tisb" :: "r"(0UL));
-    /* the interface-off path pends it by software in LR0: ISPENDR0 shows it */
-    v1_swpend = (rd1[0x200U / 4U] >> VTIMER_INTID) & 1U;
+    /* it waits in LR0 for the group: ISPENDR0 shows it */
+    v1_pended = (rd1[0x200U / 4U] >> VTIMER_INTID) & 1U;
     v1_masked = 1;
+    while (!v0_go_hold)
+        __asm__ volatile("yield");
+    int held = v1_hold(), at = g_t1;
+    v1_held = held;
+    while (!v0_go_open) {
+        __asm__ volatile("wfi");
+        v1_sleeps++;
+    }
+    v1_early = g_t1 != at;
+    __asm__ volatile("msr ICC_IGRPEN1_EL1, %0\n\tisb" :: "r"(1UL));
+    v1_open = 1;
+    while (!v0_go_off)
+        __asm__ volatile("yield");
+    v1_held_off = v1_hold();
+    at = g_t0;
+    while (g_t0 == at)                  /* switched out and back holding it */
+        __asm__ volatile("yield");
+    (void)svm_hvc4(PSCI_CPU_OFF_32, 0UL, 0UL, 0UL);
     for (;;)
         __asm__ volatile("yield");
 }
@@ -158,6 +262,48 @@ __asm__(
     "   mov sp, x0\n"
     "   b v1_main\n"
 );
+
+/* vCPU0, IRQs open: vCPU1's timer held by its Group 1 on the shared pCPU */
+static void held_neighbour(void)
+{
+    g_periodic[0] = 1;
+    arm_1ms();
+
+    v0_go_hold = 1;
+    int held = reaches(&v1_held, 1);
+    unsigned long sleeps = v1_sleeps;
+    int ticks = reaches(&g_t0, g_t0 + V_TICKS);
+    if (held && ticks && v1_sleeps != sleeps)
+        svm_puts("PREEMPT: vCPU0's vtimer ticks while vCPU1 sleeps on one held by its Group 1\n");
+    else
+        svm_puts("PREEMPT: FAIL: vCPU0's vtimer stops beside one held by vCPU1's Group 1\n");
+
+    v0_go_open = 1;
+    int open = reaches(&v1_open, 1);
+    ticks = reaches(&g_t1, g_t1 + V_TICKS);
+    if (held && open && !v1_early && ticks)
+        svm_puts("PREEMPT: vCPU1's vtimer ticks once its Group 1 is on\n");
+    else
+        svm_puts("PREEMPT: FAIL: vCPU1's vtimer stops: it fired before its Group 1 was on\n");
+
+    v0_go_off = 1;
+    held = reaches(&v1_held_off, 1);
+    int off = 0;
+    for (unsigned long t0 = vct(); !off && vct() - t0 < 2UL * cntfrq(); )
+        off = svm_hvc4(PSCI_AFFINITY_INFO_64, 1UL, 0UL, 0UL) == 1UL;
+    ticks = reaches(&g_t0, g_t0 + V_TICKS);
+    if (held && off && ticks)
+        svm_puts("PREEMPT: vCPU0's vtimer ticks after vCPU1 went OFF with one held\n");
+    else
+        svm_puts("PREEMPT: FAIL: vCPU0's vtimer stops after vCPU1 went OFF with one held\n");
+
+    int on = svm_hvc4(PSCI_CPU_ON_64, 1UL, (unsigned long)preempt_secondary_entry, 0UL) == 0UL;
+    ticks = reaches(&g_t1, g_t1 + V_TICKS);
+    if (off && on && ticks && v1_boots == 2)
+        svm_puts("PREEMPT: vCPU1's vtimer ticks after the CPU_ON\n");
+    else
+        svm_puts("PREEMPT: FAIL: vCPU1 has no vtimer after the CPU_ON\n");
+}
 
 void SVM_ENTRY _start(void)
 {
@@ -252,7 +398,8 @@ void SVM_ENTRY _start(void)
     do                                  /* 200 ms: several quanta */
         __asm__ volatile("isb\n\tmrs %0, CNTVCT_EL0" : "=r"(t));
     while (g_t0 == before && t - t0 < freq / 5UL);
-    if (v1_masked && v1_swpend && g_t0 == before + 1)
+    if (v1_masked && v1_pended && g_t0 == before + 1)
         svm_puts("PREEMPT: a vtimer vCPU1 took with its interface off leaves vCPU0's working\n");
+    held_neighbour();
     svm_done(0);
 }
