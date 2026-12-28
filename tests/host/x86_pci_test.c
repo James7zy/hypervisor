@@ -2,7 +2,7 @@
 /* BAR sizing from the all-ones read-back, the static VMs'
  * passthrough tables checked against the devices found at boot, the
  * configuration access (mechanism one below 0x100, the MCFG's ECAM above)
- * and the bus mastering firmware left on. */
+ * and the bus mastering, MSI and MSI-X firmware left on. */
 #define _GNU_SOURCE                     /* REG_RIP */
 #include <signal.h>
 #include <stdio.h>
@@ -87,6 +87,7 @@ static bool hyp_cls(u16 bdf)
 /* BARs of the others written all ones (sized), and how many of those
  * writes found I/O, Memory Space or Bus Master still on */
 static u32 sizings, sizings_on;
+static bool bar_ones[ECAM_BUSES << 8];  /* by BDF: a BAR was written all ones */
 
 u32 __wrap_pci_cfg_read(u16 bdf, u32 off, u32 size)
 {
@@ -111,6 +112,8 @@ void __wrap_pci_cfg_write(u16 bdf, u32 off, u32 size, u32 val)
     else if (off < 0x10U || off >= ((cs_of(bdf)[0x0E] & 0x7FU) == 1U ? 0x18U : 0x28U))
         memcpy(cs_of(bdf) + off, &val, size);
     else {
+        if (val == ~0U)
+            bar_ones[bdf] = true;
         if (val == ~0U && !hyp_cls(bdf)) {
             sizings++;
             sizings_on += (cs_of(bdf)[0x04] & 7U) != 0U;
@@ -601,6 +604,102 @@ static void sized_bar(u16 bdf, u32 reg, u64 size, u32 flags, u32 at, u32 hi)
         put32(cs_of(bdf) + reg + 4U, hi);
 }
 
+/* `cs` as firmware left it: decoding, mastering, MSI (at 0x60, Multiple
+ * Message Enable 7) and MSI-X (at 0x70, 3 vectors, in BAR0) on. */
+static void fw_on(u8 *cs)
+{
+    cs[0x04] = 6;
+    cs[0x06] = 0x10;
+    cs[cs[0x34] != 0U ? cs[0x34] + 1U : 0x34U] = 0x60;
+    put32(cs + 0x60, 0x00F17005U);
+    put32(cs + 0x70, 0x80020011U);
+    put32(cs + 0x78, 0x00000800U);
+}
+
+/* `bdf`'s MSI and MSI-X Enable off, all else in both Message Controls kept. */
+static bool msi_off(u16 bdf)
+{
+    u32 msi, msix;
+
+    memcpy(&msi, cs_of(bdf) + 0x60, 4);
+    memcpy(&msix, cs_of(bdf) + 0x70, 4);
+    if (msi == 0x00F07005U && msix == 0x00020011U)
+        return true;
+    printf("  %x:%x.%u: MSI Message Control %x, want f0, MSI-X %x, want 2\n", bdf >> 8,
+           (bdf >> 3) & 0x1FU, bdf & 7U, msi >> 16, msix >> 16);
+    return false;
+}
+
+/* As arm64's pt_pci_test: MSI and MSI-X firmware left on are off after the
+ * scan, a bridge's too. */
+static void test_fw_msi(void)
+{
+    const u16 dev = PCI_BDF(0, 3, 0), br = PCI_BDF(0, 8, 0);
+
+    bus_fake = true;
+    ecam_board();
+    n_sized = 0;
+    fw_on(fn(dev, 0x0200U, 0));
+    sized_bar(dev, 0x10, 0x1000, 0, 0xFE000000U, 0);
+    fw_on(cs_of(br));
+    pci_scan(false);
+    TEST_ASSERT(pci_n_pdevs == 6U && pci_pdevs[1].bdf == dev && pci_pdevs[1].msi == 0x60U &&
+                pci_pdevs[1].msix == 0x70U && pci_pdevs[1].msix_n == 3U && pci_pdevs[2].bdf == br &&
+                pci_pdevs[2].msi == 0x60U);
+    TEST_ASSERT(msi_off(dev) && "MSI and MSI-X Enable, and only they, off after the scan");
+    TEST_ASSERT(msi_off(br) && "a bridge's MSI Enable, and only it, off after the scan");
+    TEST_ASSERT(cs_of(br)[0x04] == 6U);
+    TEST_ASSERT(pci_pdevs[1].msi_ctl == 0x00F0U && "the record of MSI's Message Control keeps Enable");
+    n_sized = 0;
+    bus_fake = false;
+    pci_n_pdevs = 0;
+}
+
+/* More functions than pci_pdevs holds. No VM is given one it has no room
+ * for, but AMD-Vi lets that one's MSIs pass and nothing holds its DMA
+ * before the IOMMU is on: it loses bus mastering, MSI and MSI-X as the
+ * others do; a bridge and an IOMMU keep mastering. Its BARs are left alone. */
+static void test_fw_full(void)
+{
+    static const struct { u16 bdf; u32 cls; } late[] = {        /* in the scan's order */
+        { PCI_BDF(0, 5, 0), 0x0200U },
+        { PCI_BDF(0, 6, 0), 0x0604U },
+        { PCI_BDF(1, 0, 0), 0x0200U },                          /* behind it */
+        { PCI_BDF(0, 7, 0), 0x0806U },
+    };
+    const u32 n = sizeof(late) / sizeof(late[0]);
+    u8 bars[sizeof(late) / sizeof(late[0])][0x18];
+
+    bus_fake = true;
+    memset(ecam_mem, 0xFF, (size_t)ECAM_BUSES << 20);
+    n_sized = 0;
+    for (u32 i = 0; i < PCI_PDEV_MAX; i++)                      /* 0:1.0 up: these fill it */
+        fw_on(fn((u16)(8U + i), 0x0200U, 0x80));
+    for (u32 i = 0; i < n; i++) {
+        fw_on(late[i].cls == 0x0604U ? port(late[i].bdf, PCI_PORT_ROOT, 1, 1) : fn(late[i].bdf, late[i].cls, 0));
+        sized_bar(late[i].bdf, 0x10, 0x1000, 0, 0xFE000000U + 0x1000U * i, 0);
+        memcpy(bars[i], cs_of(late[i].bdf) + 0x10, sizeof(bars[i]));
+    }
+    memset(bar_ones, 0, sizeof(bar_ones));
+    pci_scan(false);
+    TEST_ASSERT(pci_n_pdevs == PCI_PDEV_MAX && pci_pdevs[PCI_PDEV_MAX - 1U].bdf == 7U + PCI_PDEV_MAX &&
+                bar_ones[8]);
+    for (u32 i = 0; i < n; i++) {
+        u32 now = cs_of(late[i].bdf)[0x04], want = late[i].cls == 0x0200U ? 2U : 6U;
+
+        TEST_ASSERT(now == want && "bus mastering off where the table is full too, but for bridges and IOMMUs");
+        if (now != want)
+            printf("  %x:%x.%u class %04x, not recorded: command %x, want %x\n", late[i].bdf >> 8,
+                   (late[i].bdf >> 3) & 0x1FU, late[i].bdf & 7U, late[i].cls, now, want);
+        TEST_ASSERT(msi_off(late[i].bdf) && "MSI and MSI-X Enable off where the table is full too");
+        TEST_ASSERT(!bar_ones[late[i].bdf] && memcmp(bars[i], cs_of(late[i].bdf) + 0x10, sizeof(bars[i])) == 0 &&
+                    "a function not recorded had its BARs sized");
+    }
+    n_sized = 0;
+    bus_fake = false;
+    pci_n_pdevs = 0;
+}
+
 /* A PF: AER, then SR-IOV at 0x160, TotalVFs `total`. */
 static u8 *pf(u16 bdf, u8 hdr, u16 total)
 {
@@ -799,6 +898,10 @@ int main(void)
         test_ecam();
     if (ecam_mem != MAP_FAILED)
         test_fw_master();
+    if (ecam_mem != MAP_FAILED)
+        test_fw_msi();
+    if (ecam_mem != MAP_FAILED)
+        test_fw_full();
     if (ecam_mem != MAP_FAILED)
         test_vf_bars();
     printf("x86_pci %s (%d assertions)\n", tests_failed ? "FAIL" : "PASS", tests_run);

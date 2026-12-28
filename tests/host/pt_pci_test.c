@@ -5,7 +5,7 @@
  * checks and the VM's trapped ECAM window, over fake IOMMU, Stage-2 and
  * MMIO bus hooks; the Function Level Reset of a function that stops for
  * its VM or goes back, over a fake reset and clock; last, the bus
- * mastering firmware left on.
+ * mastering, MSI and MSI-X firmware left on.
  */
 #include <string.h>
 #include <board.h>
@@ -48,6 +48,8 @@ struct fn {
     u32 flr_n, flr_cmd, early;
     bool trpnd_at_flr;
     u64 flr_t, ready_at, extra, first_after, trpnd;
+    u8  ctl[2];         /* Message Controls watched (0: none), and the writes to each */
+    u32 ctl_w[2];
 };
 
 static struct fn fns[16];
@@ -196,6 +198,8 @@ void pci_cfg_write(u16 bdf, u32 off, u32 size, u32 val)
     if (f == NULL || off >= 0x1000U)
         return;
     touch(f);
+    for (u32 k = 0; k < 2U; k++)
+        f->ctl_w[k] += f->ctl[k] != 0U && off < f->ctl[k] + 2U && off + size > f->ctl[k];
     if (now_t < f->ready_at)
         return;                                     /* an FLR under way drops it */
     /* A bridge (header type 1) has two BARs; 0x18 up are its buses and windows. */
@@ -951,7 +955,10 @@ static void test_vf_lend(void)
     wr(&vm[2], pf + 0x168, 2, 0x19);
     TEST_ASSERT(s->on && s->num == 2U && s->lent == 0U);
     maps = 0;
+    pci_cfg_write(0x180, 0x42, 2, 0x8002U);                          /* MSI-X left on */
+    TEST_ASSERT(reg(0x180, 0x40) == 0x80020011U);
     TEST_ASSERT(pt_pci_dev_assign(&vm[1], 0x180) == 0 && iommu_dev == 0x180U && s->lent == 1U);
+    TEST_ASSERT(reg(0x180, 0x40) == 0x00020011U && "a VF is lent with MSI-X Enable still on");
     TEST_ASSERT(pdev(0x180)->msix == 0x40U && pdev(0x180)->msix_n == 3U && maps == 3U);
     TEST_ASSERT(pt_pci_dev_intx(&vm[1], 0x180) == VM_DEV_ENODEV && bound_vm == NULL);  /* a VF */
     TEST_ASSERT(rd(&vm[2], vf0, 4) == ~0U && rd(&vm[2], vf1, 4) == 0x10CA8086U);
@@ -1559,6 +1566,77 @@ static void test_fw_master(void)
     TEST_ASSERT(pt_pci_dev_deassign(m, 0x08) == 0);
 }
 
+/* Firmware left MSI and MSI-X on. Off from the scan on, all other bits of
+ * Message Control kept: a guest's shadow of them starts off, so its
+ * driver never turns them off, and with either on the device sends no
+ * INTx. So for MSI-X the scan does not record (table outside its BAR) and for a
+ * bridge's MSI. Where firmware left them off, nothing is written. */
+static void test_fw_msi(void)
+{
+    static const struct { u16 bdf; u8 i, cap; u16 was, want; const char *what; } f[] = {
+        { 0x08, 0, 0x40, 0x8002, 0x0002, "MSI-X" },
+        { 0x08, 1, 0x50, 0x00F1, 0x00F0, "MSI" },               /* 64-bit, Multiple Message Enable 7 */
+        { 0x18, 0, 0x40, 0xC000, 0x4000, "MSI-X outside its BAR" },
+        { 0x40, 0, 0x44, 0x0081, 0x0080, "a bridge's MSI" },
+        { 0x10, 0, 0x40, 0x0070, 0x0070, "MSI" },               /* the last two off */
+        { 0x38, 0, 0x40, 0x4000, 0x4000, "MSI-X" },
+    };
+    struct vm *m = &vm[2];
+    u64 at;
+
+    for (u32 number = 0; number < 2U; number++) {
+        board();
+        put32(lookup(0x40)->cs, 0x40, 0x00424410U);             /* the port's PCIe, then its MSI */
+        put32(lookup(0x40)->cs, 0x44, 0x00000005U);
+        put32(lookup(0x40)->cs, 0x04, 0x00100006U);
+        put32(lookup(0x38)->cs, 0x04, 0x00100000U);
+        put32(lookup(0x38)->cs, 0x34, 0x40U);
+        put32(lookup(0x38)->cs, 0x40, 0x00000011U);             /* table and PBA in BAR0 */
+        put32(lookup(0x38)->cs, 0x48, 0x00000800U);
+        for (u32 i = 0; i < sizeof(f) / sizeof(f[0]); i++) {
+            struct fn *d = lookup(f[i].bdf);
+
+            d->ctl[f[i].i] = (u8)(f[i].cap + 2U);
+            pci_cfg_write(f[i].bdf, f[i].cap + 2U, 2, f[i].was);
+            TEST_ASSERT(reg(f[i].bdf, f[i].cap) >> 16 == f[i].was && d->ctl_w[f[i].i] == 1U);
+            d->ctl_w[f[i].i] = 0;
+        }
+        pci_scan(number != 0U);
+        for (u32 i = 0; i < sizeof(f) / sizeof(f[0]); i++) {
+            u32 now = reg(f[i].bdf, f[i].cap) >> 16, w = lookup(f[i].bdf)->ctl_w[f[i].i];
+            bool ok = now == f[i].want && (w != 0U) == (f[i].was != f[i].want);
+
+            if (f[i].was != f[i].want)
+                TEST_ASSERT(ok && "MSI and MSI-X Enable, and only they, off after the scan");
+            else
+                TEST_ASSERT(ok && "Message Control written though firmware left it off");
+            if (!ok)
+                printf("  %x:%x.%u %s: Message Control %x, want %x, %u writes\n", f[i].bdf >> 8,
+                       (f[i].bdf >> 3) & 0x1FU, f[i].bdf & 7U, f[i].what, now, f[i].want, w);
+        }
+        /* each capability was found; the record starts off as well */
+        TEST_ASSERT(pdev(0x08)->msi == 0x50U && pdev(0x08)->msix == 0x40U && pdev(0x08)->msix_n == 3U &&
+                    pdev(0x40)->msi == 0x44U && pdev(0x10)->msi == 0x40U && pdev(0x38)->msix == 0x40U);
+        TEST_ASSERT(pdev(0x18)->msix == 0U && (reg(0x40, 0x04) & 0xFFFFU) == 6U);
+        TEST_ASSERT(pdev(0x08)->msi_ctl == 0x00F0U && pdev(0x40)->msi_ctl == 0x0080U &&
+                    "the record of MSI's Message Control keeps Enable");
+    }
+
+    /* given to a VM whose driver only uses INTx: it reads both off, writes
+     * neither, and turns bus mastering on */
+    pci_place_bars(BOARD_PCIE_MMIO, BOARD_PCIE_MMIO_SIZE);
+    TEST_ASSERT(assign(0, 0) == 0 && pt_pci_vm_assign(m) == 0 && pt_pci_dev_assign(m, 0x08) == 0);
+    at = seen(m, 0x08);
+    TEST_ASSERT((rd(m, at + 0x42, 2) & 0x8000U) == 0U && (rd(m, at + 0x52, 2) & 1U) == 0U);
+    wr(m, at + 0x04, 2, 0x6);
+    TEST_ASSERT((reg(0x08, 0x04) & 6U) == 6U);
+    TEST_ASSERT((reg(0x08, 0x40) >> 31) == 0U && (reg(0x08, 0x50) & 0x10000U) == 0U &&
+                "MSI or MSI-X on in the device, off to its VM: no INTx reaches it");
+    wr(m, at + 0x42, 2, 0x8000);
+    TEST_ASSERT((reg(0x08, 0x40) >> 31) == 1U && (rd(m, at + 0x42, 2) & 0x8000U) != 0U);
+    TEST_ASSERT(pt_pci_dev_deassign(m, 0x08) == 0);
+}
+
 int main(void)
 {
     TEST_ASSERT(CONFIG_PCI_ROOT_BUS != 0U || pci_rid_min_bits() == 8U);
@@ -1579,6 +1657,7 @@ int main(void)
     test_switch();
     test_flr();
     test_fw_master();
+    test_fw_msi();
 out:
     printf("pt_pci %s (%d assertions)\n", tests_failed ? "FAIL" : "PASS", tests_run);
     return tests_failed != 0;
