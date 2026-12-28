@@ -1019,6 +1019,8 @@ void pci_vdev_quiesce(struct pci_vdev *v)
     pci_cfg_write(p->bdf, 0x04, 2, (pci_cfg_read(p->bdf, 0x04, 2) & ~7U) | 0x400U);
     if (p->msi != 0U)
         pci_cfg_write(p->bdf, p->msi + 2U, 2, pci_cfg_read(p->bdf, p->msi + 2U, 2) & ~MSI_EN);
+    if (p->msi != 0U && (p->msi_ctl & 0x100U) != 0U)     /* Mask Bits, as after a reset */
+        pci_cfg_write(p->bdf, p->msi + msi_data_off(p) + 4U, 4, 0);
     if (p->msix != 0U)
         pci_cfg_write(p->bdf, p->msix + 2U, 2,
                       (pci_cfg_read(p->bdf, p->msix + 2U, 2) & ~MSIX_EN) | MSIX_FM);

@@ -368,17 +368,17 @@ void pci_vdev_release(struct pci_vdev *v);
 /* The same for a slot the last destroy left (its mappings went with the
  * tables): only its trapped pages leave m's bus. An empty slot: nothing. */
 void pci_vdev_drop(struct pci_vdev *v);
-/* No decoding, bus mastering, INTx, MSI or MSI-X (Function Mask on), every
- * MSI binding of the function released (ptdev), the shadow as after
- * reset: vm_reset, vm_destroy, deassign. Then the function is reset, so
- * nothing its last guest set running (a DMA ring) reaches the next one:
- * a Function Level Reset (PCIe, else Advanced Features) once its
- * transactions drain, at least 100 ms and until it answers again; then
- * INTx Disable, the scanned Device Control (2), and, but on a VF, the
- * BARs, Interrupt Line and Cache Line Size, decoding still off (a guest
- * reads its BARs before it turns Memory Space on). A function with
- * neither reset is only quiesced (logged). One that does not answer
- * within about a second, a PF while a VF of it is lent, or one whose
+/* No decoding, bus mastering, INTx, MSI (Mask Bits cleared) or MSI-X
+ * (Function Mask on), every MSI binding of the function released (ptdev),
+ * the shadow as after reset: vm_reset, vm_destroy, deassign. Then the
+ * function is reset, so nothing its last guest set running (a DMA ring)
+ * reaches the next one: a Function Level Reset (PCIe, else Advanced
+ * Features) once its transactions drain, at least 100 ms and until it
+ * answers again; then INTx Disable, the scanned Device Control (2), and,
+ * but on a VF, the BARs, Interrupt Line and Cache Line Size, decoding
+ * still off (a guest reads its BARs before it turns Memory Space on). A
+ * function with neither reset is only quiesced (logged). One that does
+ * not answer within about a second, a PF while a VF of it is lent, or one whose
  * last reset ended less than nine of its durations ago (a guest
  * rebooting in a loop), stays unreset (pci_pdev.owed). A PF gets its
  * scanned ARI Capable Hierarchy back. First the vectors its guest left
