@@ -133,6 +133,8 @@ classDiagram
 **扫描时记录**（`pci_scan`）：MSI capability 的偏移与 64 位 / 每向量屏蔽（PVM）标志；MSI-X capability 的偏移、Table Size、表与 PBA
 所在的 BIR 和偏移。`pci_vdev` 加一个所属 VM 指针（建绑定要用）和影子。
 
+> **2026-12-28 补：** 扫描同时把固件留下的 MSI / MSI-X Enable 关掉：影子从“关”开始，设备若还开着就不发 INTx，只用 INTx 的 guest 收不到中断。表或 PBA 放不进 BAR 的 MSI-X 不记录，也就没有影子，原样透传；收回时不关它是已知缺口。见 [spec](../superpowers/specs/2026-12-28-spi-ack-owner.md)。
+
 **MSI capability**（读写都按影子，硬件只放 hypervisor 的消息）：
 
 | 字段 | guest 读 | guest 写 |

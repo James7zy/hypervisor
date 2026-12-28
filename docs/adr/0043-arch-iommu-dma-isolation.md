@@ -209,5 +209,6 @@ sequenceDiagram
 
 - **规则**：`pci_scan` 在探测 BAR 之前关掉每个记录下来的功能的 bus master，以后由 VM 的驱动自己打开。三个架构共用。除外的有 hypervisor 自己留着的（`pci_pt_hyp`：06xx 和 0806）和头类型为 1 的：桥靠这一位转发，类码可能是错的；AMD 的 IOMMU 也是一个 PCI 功能。
 - **原来的隔离没有破**：attach 之后 DMA 只落在本 VM 的 RAM 里。但它会写坏已经装好的镜像；IOMMU 打开之前它不受限制；AMD-Vi 放行从未分配的设备的 MSI（`IV` = 0），没有 IDT 门的向量会停掉整机。这三条是读代码所得，没有观察到。
-- **没有做**：除外的功能和设备表满时没记录的功能，在 AMD 上留下的 MSI 仍然放行，后果同上（spec 已知缺口 5）。首次交出不做 FLR。驱动在复位设备之前就打开 bus master 时，旧的 DMA 仍会落进本 VM 的 RAM。
+- **同日再修订**（[spec](../superpowers/specs/2026-12-28-spi-ack-owner.md) 第 2 节）：扫描还关掉它读到的每个功能的 MSI 和 MSI-X Enable，桥和 IOMMU 也不除外；设备表满时没记录的功能同样关 bus master 和 MSI。原来这两类功能在 AMD 上留下的 MSI 仍然放行，后果同上。
+- **没有做**：扫描读不到的功能（没记录的 PF 的 VF、头类型 2、x86 上没编号的桥后面的）。表满的功能不关 INTx。首次交出不做 FLR。驱动在复位设备之前就打开 bus master 时，旧的 DMA 仍会落进本 VM 的 RAM。
 - **代价**：没有 IOMMU 的 x86 机器上，固件的画面可能停住。

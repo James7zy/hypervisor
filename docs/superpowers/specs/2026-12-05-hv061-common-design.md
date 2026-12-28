@@ -49,6 +49,7 @@
 
 MSI-X 表或 PBA 不完整落在一个已实现的内存 BAR 里时不记录 `msix`（BIR 指向没实现的 BAR、I/O BAR，或越过 BAR 末尾）。这样的设备是坏的，
 挖页无从谈起；它的 MSI-X capability 照旧透传，设备发出的消息仍被 IOMMU 挡住（三家今天都挡），不比改前差。
+（2026-12-28 补：但 Enable 开着的设备不发 INTx，而收回时不关它，会留给下一个 VM，见 [spec](2026-12-28-spi-ack-owner.md) 已知缺口 1。）
 
 ### D2 MSI：影子，绑定成功时才写设备
 

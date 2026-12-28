@@ -45,6 +45,7 @@
 > 64 个 MSI 槽，键 (VM, BDF, 向量)，槽号就是各家的物理句柄；reset / destroy / deassign 清掉。新钩子 `vm_arch_msi_bind / unbind`、
 > `iommu_arch_msi_window` 三家都是拒绝的桩：guest 打开 MSI 得到的是物理上关着 / 屏蔽的向量，仍然没有 MSI 能到 guest。见
 > [spec](../../superpowers/specs/2026-12-05-hv061-common-design.md)。
+> 2026-12-28 补：`pci_scan` 关掉固件留下的 bus master（桥和 `pci_pt_hyp` 除外）和 MSI / MSI-X Enable（都不除外），设备表满后没记录的功能也一样；借出 VF 时同样关它的 MSI / MSI-X（[spec](../../superpowers/specs/2026-12-28-spi-ack-owner.md)）。
 > 2026-12-26 补：`pci_vdev_quiesce` 最后对 function 做 FLR（PCIe，否则 AF），之后写回扫描时的 Device Control (2)、INTx Disable、PF 的 ARI Capable Hierarchy，非 VF 还写回 BAR、Cache Line Size、Interrupt Line（解码仍关），再 `iommu_release`；两种复位都没有的只静默、照常可分配；复位不了的（不应答、有 VF 借出的 PF、离上次复位不到其耗时的九倍）记为欠复位，`pci_vdev_assign` 先重试，仍欠着就不交给别的 VM（[spec](../../superpowers/specs/2026-12-26-pt-device-reset-on-reboot.md)）。
 > 2026-12-22 补：表页上的一次访问只同步所在表项一次（`msix_mmio` 在所有 dword 写完后调 `msix_sync`），所以 8 字节写不会先用半新半旧的消息绑定一次（[spec](../../superpowers/specs/2026-12-22-msix-qword-bind.md)）。
 >
