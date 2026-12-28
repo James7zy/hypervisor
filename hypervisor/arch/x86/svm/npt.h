@@ -8,7 +8,7 @@
  * semantics as arm64's s2_table.h. Pure C: the hypervisor is identity-mapped,
  * so table pointers are their addresses; TLB work is the caller's. Edits
  * happen only while no vCPU of the VM runs; *flush tells the caller a
- * translation changed.
+ * translation changed or a linked table page was freed.
  * Intel's EPT has the same shape -- bit 0 present (EPT: R),
  * bit 7 PS, table entries 0x7 (EPT: R W X) -- so the walker is shared and
  * a struct npt_fmt (Strategy) holds what differs: npt_fmt_svm here,

@@ -141,8 +141,15 @@ int main(void)
     TEST_ASSERT(npt_map(&npt_fmt_svm, &p, root, 0, 0, MB2 + PG, 0x2, &f) == NPT_ENOMEM);
     TEST_ASSERT(pg_pool_used(&p) == 1 && root[0] == 0 && look(0) == ~0ULL);
     /* ENOMEM on the first leaf: the tables it just made go back too. */
+    f = false;
     TEST_ASSERT(npt_map(&npt_fmt_svm, &p, root, 0, 0, PG, 0x2, &f) == NPT_ENOMEM);
     TEST_ASSERT(pg_pool_used(&p) == 1 && root[0] == 0);
+    /* ... and *flush is set: a walk may have cached the links to them. */
+    TEST_ASSERT(f);
+    /* With no page for the first table nothing was linked: not set. */
+    reset(1);
+    f = false;
+    TEST_ASSERT(npt_map(&npt_fmt_svm, &p, root, 0, 0, PG, 0x2, &f) == NPT_ENOMEM && !f);
     /* ... and an existing mapping in the middle of a map: same. */
     reset(16);
     TEST_ASSERT(npt_map(&npt_fmt_svm, &p, root, 3 * PG, 0, PG, 0x2, &f) == 0);

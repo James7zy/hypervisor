@@ -156,10 +156,15 @@ int npt_map(const struct npt_fmt *f, struct pg_pool *pool, u64 *root, u64 gpa,
         int rc = map_leaf(f, pool, root, gpa, hpa, size, attr, flush);
 
         if (rc != 0) {
+            u32 used = pg_pool_used(pool);
+
             /* All or nothing: this call's leaves are whole, so no split. */
             if (gpa != start)
                 (void)npt_unmap(f, pool, root, start, gpa - start, flush);
             reclaim_path(pool, root, gpa);
+            /* A walk may have cached the link to a page just freed. */
+            if (pg_pool_used(pool) != used)
+                *flush = true;
             return rc;
         }
         gpa += size;
