@@ -120,9 +120,21 @@ def sched_picks(text):
     return out
 
 
+def typed(token, command):
+    """The line typed for one command. busybox ash drops a printf's output
+    when a child's SIGCHLD interrupts the write (its handler has no
+    SA_RESTART) and says so in the status only: repeat the markers."""
+    line = (f"until printf '\\n%s_BEGIN\\n' {token}; do :; done; {command}; rc=$?; "
+            f"until printf '%s_END:%d\\n' {token} $rc; do :; done\n")
+    assert len(line.encode()) < 1024, line      # ash's line editor cuts it there
+    return line
+
+
 def reply_pattern(token):
     # Whole output lines only: never accept the command's terminal echo.
-    return re.compile(r"^" + token + r"_BEGIN\n(.*?)^" + token + r"_END:(\d+)\n", re.M | re.S)
+    # typed() may print BEGIN again although it arrived: not part of the reply.
+    begin = token + r"_BEGIN\n"
+    return re.compile(r"^" + begin + r"(?:\n" + begin + r")*(.*?)^" + token + r"_END:(\d+)\n", re.M | re.S)
 
 
 # pt DMA and INTx: VM2's edu copies through its own RAM and is refused the
@@ -254,8 +266,7 @@ class FakeConsole:
 
     def command(self, command, timeout=20):
         self.seq += 1
-        line = (f"printf '\\n%s_BEGIN\\n' GATE_{self.seq}; {command}; rc=$?; "
-                f"printf '%s_END:%d\\n' GATE_{self.seq} $rc\n")
+        line = typed(f"GATE_{self.seq}", command)
         if self.left:                   # typed while the oops prints
             out, rest = "", self.left
             for c in line:
@@ -348,13 +359,15 @@ def self_test():
     else:
         raise AssertionError("accepted a failed LPI count")
     p = reply_pattern("GATE_1")
-    echo = "# printf '\\n%s_BEGIN\\n' GATE_1; echo alive; printf '%s_END:%d\\n' GATE_1 0\n"
+    echo = "# " + typed("GATE_1", "echo alive")
     assert p.search(echo) is None
     assert p.search("GATE_0_BEGIN\nalive\nGATE_0_END:0\n") is None
     assert p.search("GATE_1_BEGIN\nalive\n") is None
     m = p.search(echo + "\nGATE_1_BEGIN\nalive\nGATE_1_END:0\n")
     assert m.groups() == ("alive\n", "0")
     assert p.search("GATE_1_BEGIN\nfailed\nGATE_1_END:127\n").group(2) == "127"
+    assert p.search("GATE_1_BEGIN\n\nGATE_1_BEGIN\n0-1\nGATE_1_END:0\n").group(1) == "0-1\n"
+    assert p.search("GATE_1_BEGIN\n\nrow\nGATE_1_END:0\n").group(1) == "\nrow\n"
     assert timer_counts(" 11: 123 456 GICv3 27 Level arch_timer\n") == (123, 456)
     for bad in ("", "11: 123 GICv3 27 Level arch_timer", "grep arch_timer /proc/interrupts"):
         try:
@@ -801,7 +814,7 @@ class Qemu:
         assert not self.shell
         self.seq += 1
         token = f"GATE_{self.seq}"
-        self.send(f"printf '\\n%s_BEGIN\\n' {token}; {command}; rc=$?; printf '%s_END:%d\\n' {token} $rc\n")
+        self.send(typed(token, command))
         try:
             m = self.wait(reply_pattern(token), timeout)
         except TimeoutError as e:
