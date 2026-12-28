@@ -108,6 +108,7 @@ sequenceDiagram
 
 - 静默时，若这个 function 上次复位结束到现在不到上次复位耗时的九倍，就不复位，记为欠复位；它的 VM 照常带着它继续。
 - 原因：Guest 可以不停地重启，每次都让 hypervisor 关中断忙等至少 100 ms。限制后循环重启在这件事上至多占这个 pCPU 约十分之一（每个 function）。
+- **2026-12-28 补**：“上次复位”只算受这个限制的复位，即静默时的；assign 里的不算。同一天起首个 VM 的 assign 也复位，若它也算，刚启动就重启的 VM 会带着旧环继续，见[首次交出也复位](2026-12-28-first-handover-reset.md)。
 - 时钟比上次结束时间小（回绕）时照常复位；不是 `pci_scan` 建的记录（host 测试）不受限。
 - assign 前的重试不受限：function 要换主时一定复位。所以重启后紧接着销毁或 deassign 的 function 是欠着的，下一个 VM 的 assign 会复位它；离开它的若是静态 VM、又由它自己拿回，则按下面的例外不复位。
 
@@ -115,9 +116,9 @@ sequenceDiagram
 
 - **何时记下**：`pci_pdev.owed` 记成离开它的那个 VM，情形有三：
   - 它是 PF，且有 VF 正借给别的 VM：复位会把 VF 拿走，所以不复位；
-  - FLR 之后约 1 s 仍不应答：打印 `not answering after its reset: given to no other VM`；
+  - FLR 之后约 1 s 仍不应答：打印 `not answering after its reset: given to no other VM`（2026-12-28 起只到 `reset`）；
   - 被频率限制跳过（见上）。
-- **拒绝什么**：`pci_vdev_assign` 先再试一次复位，不受频率限制（设备可能已经应答，或 VF 已还回）；仍欠着就打印 `not reset since its last VM: refused`，返回 -1。
+- **拒绝什么**：`pci_vdev_assign` 先再试一次复位，不受频率限制（设备可能已经应答，或 VF 已还回）；仍欠着就打印 `not reset since its last VM: refused`（2026-12-28 起是 `not reset: refused`），返回 -1。
   DM 拉起的 VM 也不例外，包括离开它的那个 VM 自己再拿。
 - **何时清除**：任何一次复位成功（静默时或 assign 前的重试）。
 - **静态 VM 例外**：离开它的若是静态 VM，这个 VM 拿回自己的 function 时不重试、不拒绝，按原样接回。静态 function 只属于它，拒绝就等于让它重建失败；它自己的旧 DMA 只伤自己。这个例外不区分静态表里的与运行期分配的 function，见已知缺口 6。

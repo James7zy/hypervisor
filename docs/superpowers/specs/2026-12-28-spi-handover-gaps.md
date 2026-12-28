@@ -31,7 +31,7 @@
 
 - **两方都要参与**：旧 VM 的一个 vCPU 执行 SYSTEM_OFF / RESET（看门狗复位也走 `vm_guest_stop`），兄弟 vCPU 的 LR 里正有这条线的 HW 副本；同时 Service VM 执行 `HC_PTDEV_RELEASE`，再把线 `HC_PTDEV_ASSIGN` 给别的 VM。guest 单独做不到。
 - **hypercall 次序允许**：release 只要求 VM 存在，不要求暂停。release 之后的 `ptdev_settle` 不等确认；assign 看到 OFF 就放行。
-- **仓库里的 DM 不会这样做**：它只在启动时 SET，退出走 `VM_DESTROY`。destroy 要求已暂停且每个 pCPU 应答，不受影响。能走到的是自己发 `RESET_PTDEV_INTR` ioctl 的程序，和 `HC_DEV_DEASSIGN` 一条仍在运行的 VM 的 INTx。
+- **仓库里的 DM 不会这样做**：它只在启动时 SET，退出走 `VM_DESTROY`。destroy 要求已暂停且每个 pCPU 应答，不受影响。能走到的是自己发 `RESET_PTDEV_INTR` ioctl 的程序~~，和 `HC_DEV_DEASSIGN` 一条仍在运行的 VM 的 INTx~~。**更正**：`HC_DEV_DEASSIGN` 只接受 CREATED 的 VM，vCPU 全是 OFF，走不到，见[首次交出也复位](2026-12-28-first-handover-reset.md)第 2 节。
 - **窗口**：从 `vm_guest_stop` 写 OFF 到兄弟 pCPU 接到 kick，约一次 IPI（推断，没有测量）；guest 屏蔽不了 EL2 的中断，不能拉长它。assign、新中断到来、旧 guest 的 EOI 要都落在里面。Service VM 用另一个 vCPU 循环重试 assign 时，不需要额外的 ioctl 往返。
 - **为什么仍然修**：这是唯一跨 VM 的一项，修法不在任何热路径上。
 
@@ -104,7 +104,8 @@ sequenceDiagram
 - 产品：`arch/arm64/vgic/{vgic.c,vgic.h,vgic_v3_mmio.c}`；`common/irq/ptdev.c`、`common/sched/sched.c`、`common/vm/vm_lifecycle.c`、`include/vm.h`。草图共 +63 −79；最终 10 个文件 +108 −121。
 - x86：`vm_arch_ptdev_unbind` 返回 false，`drained()` 总是直接放行，行为不变；只多了标志的写和清。
 - **不做**：`iommu/`；hypercall ABI；`vgic_cpu_off` 开头的 `vgic_lr_clear_asked`（R1 之后可能多余，去掉它没有用例失败，但不在本片删）；一次注入读到旧路由、停在仍在线的旧 vCPU 上（架构允许）。
-- **不做，记为已知缺口**（读）：`HC_DEV_DEASSIGN` 放掉 INTx 后不调 `ptdev_settle`，INTx 的 assign 又把 EBUSY 报成 EINVAL。安全，只是可能要等旧 vCPU 退出一次。DM 开始在线搬设备时再做。
+- ~~**不做，记为已知缺口**（读）：`HC_DEV_DEASSIGN` 放掉 INTx 后不调 `ptdev_settle`，INTx 的 assign 又把 EBUSY 报成 EINVAL。安全，只是可能要等旧 vCPU 退出一次。DM 开始在线搬设备时再做。~~
+  **更正**：不用等，也没有 vCPU 可踢，见[首次交出也复位](2026-12-28-first-handover-reset.md)第 2 节。EBUSY 报成 EINVAL 属实，只剩微秒级的窗口，接受。
 
 ## 验收条件
 
@@ -213,7 +214,7 @@ B4 用真的停机、运行循环、vGIC 和 ptdev，只有旧 guest 的 EOI 由
 ## 已知缺口
 
 1. 屏障的强度没有动态测试：TSan 只看 happens-before，`model.py` 只看顺序一致。入口的 DSB 去掉也没有测试会失败，只有注释守着。
-2. `HC_DEV_DEASSIGN` 之后不调 `ptdev_settle`，INTx 的 assign 把 EBUSY 报成 EINVAL，见“范围”。
+2. ~~`HC_DEV_DEASSIGN` 之后不调 `ptdev_settle`~~（**更正**：不是缺口，这个调用碰不到在跑的 vCPU）；INTx 的 assign 把 EBUSY 报成 EINVAL，接受，重做条件见[首次交出也复位](2026-12-28-first-handover-reset.md)第 2 节。
 3. `vgic_cpu_off` 开头的 `vgic_lr_clear_asked` 可能多余，没有删。
 4. guest 的 DIR 陷入时，EL2 代做的停用在入口的 DSB 之后，同一次陷入里的 flush 可能接着写 `pt_seen`，release 若落在两者之间就确认早了（评审，读）。原有，不影响 `leaving`。**已修**，见[直通交接的三个小缺口](2026-12-28-passthrough-release-gaps.md)第 2 节。
 5. 释放直通线时的清扫不持 `vgic_lock`，见“评审”第 4 条。**接受**，只改了注释，见[直通交接的三个小缺口](2026-12-28-passthrough-release-gaps.md)第 1 节。

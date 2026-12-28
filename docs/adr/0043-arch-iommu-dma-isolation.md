@@ -211,5 +211,10 @@ sequenceDiagram
 - **原来的隔离没有破**：attach 之后 DMA 只落在本 VM 的 RAM 里。但它会写坏已经装好的镜像；IOMMU 打开之前它不受限制；AMD-Vi 放行从未分配的设备的 MSI（`IV` = 0），没有 IDT 门的向量会停掉整机。这三条是读代码所得，没有观察到。
 - **同日再修订**（[spec](../superpowers/specs/2026-12-28-spi-ack-owner.md) 第 2 节）：扫描还关掉它读到的每个功能的 MSI 和 MSI-X Enable，桥和 IOMMU 也不除外；设备表满时没记录的功能同样关 bus master 和 MSI。原来这两类功能在 AMD 上留下的 MSI 仍然放行，后果同上。
 - **同日三次修订**（[spec](../superpowers/specs/2026-12-28-msix-unfit-table.md) R2）：同一处还置 INTx Disable，除外的与 bus master 相同，表满时没记录的功能也置。没有 VM 在用的功能因此不会拉起与直通设备共用的引脚。VM 写命令字之前读到这一位是 0。
-- **没有做**：扫描读不到的功能（没记录的 PF 的 VF、头类型 2、x86 上没编号的桥后面的）。首次交出不做 FLR。驱动在复位设备之前就打开 bus master 时，旧的 DMA 仍会落进本 VM 的 RAM。
+- **同日四次修订**（[spec](../superpowers/specs/2026-12-28-first-handover-reset.md) 第 1 节）：首次交出也复位。只关 bus master 不够：驱动在复位设备之前就打开它时，固件留下的环会写进这个 VM 的 RAM。
+  - 扫描把记录下来的功能标成 `pci_pdev.fw`；`pci_vdev_assign` 接上 IOMMU 域之后、映射 BAR 之前复位它，成功才清掉标记。静态 VM 不例外。VF 不标：VF Enable 刚建出它。
+  - 复位后不应答的，谁也不给，下次 assign 再试；静态 VM 因此起不来，与设备缺失时相同。
+  - 频率限制只从受它限制的复位（停机、归还时的）开始计；assign 里的复位不计。否则首次交出后很快重启的 VM 会带着自己的旧环继续，静态 VM 重启和 `HC_VM_RESET` 都没有下一次复位来补。
+  - 每个能复位的功能每次开机多等约 100 ms，至多 1.8 s：静态的在启动时，运行期的在 `HC_DEV_ASSIGN` 里，关中断。
+- **没有做**：扫描读不到的功能（没记录的 PF 的 VF、头类型 2、x86 上没编号的桥后面的）。没有 FLR 也没有 AF FLR 的功能，首次交出时固件的环仍在，与上面“接受的风险”相同。
 - **代价**：没有 IOMMU 的 x86 机器上，固件的画面可能停住。
