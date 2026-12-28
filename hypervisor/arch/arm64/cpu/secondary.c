@@ -76,12 +76,10 @@ void secondary_main(u32 id)
     SYSREG_WRITE(ICC_SRE_EL2, 0xFULL);          /* SRE|DFB|DIB|Enable */
     asm volatile("isb");
 
-    /* 2. Wake this core's redistributor: clear ProcessorSleep, wait
-     *    ChildrenAsleep == 0. */
-    mmio_write32(rd + GICR_WAKER,
-                 mmio_read32(rd + GICR_WAKER) & ~GICR_WAKER_PROC_SLEEP);
-    while (mmio_read32(rd + GICR_WAKER) & GICR_WAKER_CHILD_ASLEEP)
-        ;
+    /* 2. Wake this core's redistributor. Its id first: a wake that never
+     *    ends prints as this pCPU. */
+    percpu[id].cpu_id = id;
+    gic_rdist_wake(id);
 
     /* 3. Enable the per-CPU INTIDs in this GICR's SGI/PPI frame: the vtimer
      *    PPI (27), the cross-core kick-SGI and the vGIC maintenance PPI
@@ -129,7 +127,6 @@ void secondary_main(u32 id)
 
     /* Publish online AFTER this core's EL2 per-CPU init is complete. */
     __asm__ volatile("dmb ish" ::: "memory");
-    percpu[id].cpu_id = id;
     percpu[id].online = 1;
     __asm__ volatile("dsb ish" ::: "memory");
 

@@ -34,6 +34,36 @@ static inline void mmio_write64(unsigned long addr, u64 val)
     *(volatile u64 *)addr = val;
 }
 
+/* Wait until `bit` of a GIC register reads 0: microseconds on a working GIC.
+ * After GIC_WAIT_S seconds the GIC is dead: this pCPU halts and keeps its
+ * locks (as its_send), since a caller that went on could hand over a line
+ * that is still enabled. */
+#define GIC_WAIT_S 10U
+static void wait_clear(unsigned long reg, u32 bit, const char *what)
+{
+    const u64 hz = cpu_arch_timer_freq();
+    const u64 end = cpu_arch_now() + GIC_WAIT_S * (hz != 0U ? hz : 1000000000U); /* 0: not set by firmware */
+    u64 now;
+    u32 v;
+
+    do {
+        now = cpu_arch_now();   /* first: after a stall the register gets one more look */
+        v = mmio_read32(reg);
+        if ((v & bit) == 0U)
+            return;
+    } while (now < end);
+    printk("[hv] BUG: GIC: %s stuck (0x%lx reads 0x%x), halting\n", what, reg, (unsigned)v);
+    cpu_arch_halt();
+}
+
+void gic_rdist_wake(u32 cpu)
+{
+    const unsigned long waker = BOARD_GIC_RDIST_BASE + (unsigned long)cpu * 0x20000UL + GICR_WAKER;
+
+    mmio_write32(waker, mmio_read32(waker) & ~GICR_WAKER_PROC_SLEEP);
+    wait_clear(waker, GICR_WAKER_CHILD_ASLEEP, "GICR_WAKER.ChildrenAsleep");
+}
+
 /* Two assumptions real hardware can break: the GICR at index `cpu` is that
  * PE's (redistributors in core order), and the kick SGI is ours -- with
  * GICD_CTLR.DS = 0 (any EL3 firmware), it may keep an SGI Secure and kicks
@@ -65,11 +95,8 @@ void gic_init(void)
     /* 1. Distributor: affinity routing + Group 1 NS. */
     mmio_write32(dist + GICD_CTLR, GICD_CTLR_ARE_NS | GICD_CTLR_ENGRP1NS);
 
-    /* 2. Wake CPU0 redistributor: clear ProcessorSleep, wait ChildrenAsleep=0. */
-    mmio_write32(rd + GICR_WAKER,
-                 mmio_read32(rd + GICR_WAKER) & ~GICR_WAKER_PROC_SLEEP);
-    while (mmio_read32(rd + GICR_WAKER) & GICR_WAKER_CHILD_ASLEEP)
-        ;
+    /* 2. Wake CPU0 redistributor. */
+    gic_rdist_wake(0);
 
     /* 3. Configure the virtual-timer PPI in the SGI/PPI frame:
      *    Group 1 NS, priority 0xA0, enabled. */
@@ -183,8 +210,7 @@ void gic_spi_disable(u32 intid)
                  1U << (intid % 32U));
     /* The disable is only guaranteed visible once RWP clears (Linux
      * gic_poke_irq does the same); ICFGR must not change before that. */
-    while (mmio_read32(BOARD_GIC_DIST_BASE + GICD_CTLR) & GICD_CTLR_RWP)
-        ;
+    wait_clear(BOARD_GIC_DIST_BASE + GICD_CTLR, GICD_CTLR_RWP, "GICD_CTLR.RWP");
 }
 
 void gic_spi_enable(u32 intid)

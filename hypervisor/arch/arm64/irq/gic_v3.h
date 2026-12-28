@@ -95,6 +95,10 @@ static inline u64 gic_typer_aff(u64 mpidr)
     return (((mpidr >> 32) & 0xFFULL) << 24) | (mpidr & 0xFFFFFFULL);
 }
 
+/* Wake pCPU `cpu`'s redistributor: clear ProcessorSleep, wait until
+ * ChildrenAsleep reads 0; halts if it never does. Called on the PE itself. */
+void gic_rdist_wake(u32 cpu);
+
 /* Halt unless pCPU `cpu`'s redistributor (BOARD_GIC_RDIST_BASE + cpu * 128 KB)
  * belongs to that PE and the kick SGI there is Non-secure (its enable bit
  * reads back set). Called once the frame is configured, on the PE itself. */
@@ -103,7 +107,8 @@ void gic_rdist_check(u32 cpu);
 /* a passed-through SPI. config: Group 1 NS, priority 0xA0,
  * level or edge, routed to `pcpu`, enabled. route: retarget only, a
  * disabled SPI (see vgic_post_run). enable: let it reach its PE again.
- * disable: stop it reaching any PE, complete when it returns (RWP).
+ * disable: stop it reaching any PE, complete when it returns (RWP);
+ * halts if it never completes.
  * clear_active: deactivate it at the distributor, from any PE.
  * set_pending: pend it at the distributor, as if the source fired.
  * clear_pending: drop a pending state not yet acknowledged. */
