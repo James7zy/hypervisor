@@ -809,6 +809,11 @@ static void test_vf_bars(void)
     TEST_ASSERT(sa != NULL && sb != NULL && pci_n_pdevs == 8U);
     if (sa == NULL || sb == NULL)
         return;
+    /* a PF, and one that is not, owe a reset before their first VM */
+    TEST_ASSERT(pci_pdevs[2].bdf == a && pci_pdevs[2].fw && pci_pdevs[7].bdf == b && pci_pdevs[7].fw &&
+                "a PF scanned is not marked as firmware left it");
+    TEST_ASSERT(pci_pdevs[3].bdf == PCI_BDF(1, 0, 1) && pci_pdevs[3].fw &&
+                "a function scanned is not marked as firmware left it");
     /* the firmware's VF BAR3 kept; VF BAR0 above everything: past 1:1.0's
      * memory window and 1:2.0's prefetchable one (it ends at 0xFE300000);
      * 1:1.0's prefetchable window is above 4 GB, not in it */

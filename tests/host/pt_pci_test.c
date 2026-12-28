@@ -4,7 +4,8 @@
  * bridges numbered, windows around their buses) over a fake ECAM, then arch/arm64/guest/pt_pci.c's create-time
  * checks and the VM's trapped ECAM window, over fake IOMMU, Stage-2 and
  * MMIO bus hooks; the Function Level Reset of a function that stops for
- * its VM or goes back, over a fake reset and clock; the bus mastering,
+ * its VM or goes back, and before its first VM, over a fake reset and
+ * clock; the bus mastering,
  * MSI, MSI-X and INTx firmware left on; last, what a VM sees of an MSI or
  * MSI-X capability not recorded and of INTx Disable, and the MSI Mask Bits
  * it leaves.
@@ -1544,6 +1545,242 @@ static void test_flr(void)
     TEST_ASSERT(pt_pci_dev_deassign(&vm[1], 0x18) == 0);
 }
 
+/* A clock just started and flr_board() scanned again, no VM holding
+ * anything: `bdf` with the ring firmware left running (a NIC after a
+ * network boot), not reset by the scan. */
+static struct fn *fw_board(u16 bdf)
+{
+    struct fn *f;
+
+    TEST_ASSERT(assign(0, 0) == 0 && pt_pci_vm_assign(&vm[2]) == 0);
+    now_t = 0;
+    flr_board();
+    f = lookup(bdf);
+    f->armed = true;
+    TEST_ASSERT(f->flr_n == 0U);
+    return f;
+}
+
+/* `bdf` to VM1, whose static one it is, or at run time to VM2 */
+static int give(bool run, u16 bdf)
+{
+    return run ? pt_pci_dev_assign(&vm[2], bdf) : assign(bdf, 0);
+}
+
+/* `f`, just given to a VM, was reset once since the boot, its old ring
+ * gone: that VM's driver may turn bus mastering on. */
+static bool first_ok(const struct fn *f, int rc, const char *what)
+{
+    bool ok = rc == 0 && f->flr_n == 1U && !f->armed;
+
+    TEST_ASSERT(ok && "a function reaches its first VM with the DMA ring firmware left running");
+    if (!ok)
+        printf("  %s: assign %d, %u resets, ring %s\n", what, rc, f->flr_n, f->armed ? "on" : "off");
+    return ok;
+}
+
+/* The first VM given a function, a static one at boot too, gets it reset:
+ * the scan turned bus mastering off, but the VM's driver turns it on
+ * before its own reset. Once only, whatever refuses it on the way; the
+ * device's registers read as the scan left them. One that does not answer
+ * after the reset goes to no VM until it does, tried again at each assign.
+ * One without a reset is given as it is (as in test_flr). */
+static void test_first_reset(void)
+{
+    static struct vm_config dm = { .load_order = VM_LOAD_POST_LAUNCHED };
+    static const struct { u16 bdf; const char *what; } t[] = {
+        { 0x18, "PCIe FLR" }, { 0x20, "AF FLR" }, { 0x30, "PF" },
+    };
+    static u8 was[4096];
+    struct fn *f, *g;
+    struct pci_sriov *s;
+    u64 t0;
+    u32 n;
+    int rc;
+
+    vm[1].config = &cfg;
+    vm[2].config = &dm;
+    for (u32 run = 0; run < 2U; run++) {
+        for (u32 i = 0; i < sizeof(t) / sizeof(t[0]); i++) {
+            f = fw_board(t[i].bdf);
+            memcpy(was, f->cs, sizeof(was));
+            rc = give(run != 0U, t[i].bdf);
+            for (n = 0; n < sizeof(was) && was[n] == f->cs[n]; n++)
+                ;
+            TEST_ASSERT(n == sizeof(was) && "a register the first assign did not put back as scanned");
+            if (n != sizeof(was))
+                printf("  %s, VM%u: %x at %x, scanned %x\n", t[i].what, run + 1U, f->cs[n], n, was[n]);
+            if (!first_ok(f, rc, t[i].what) || !reset_ok(f, 0))
+                continue;
+            /* back at once (the static one: at VM1's reboot, VM1 then
+             * without it): its VM's reset; none at the next assign */
+            f->armed = true;
+            if (run == 0U)
+                pt_pci_vm_quiesce(&vm[1]);
+            TEST_ASSERT((run == 0U ? assign(0, 0) : pt_pci_dev_deassign(&vm[2], t[i].bdf)) == 0 &&
+                        f->flr_n == 2U && !f->armed &&
+                        "a function given back soon after its first assign keeps its old DMA ring running");
+            TEST_ASSERT(give(run == 0U, t[i].bdf) == 0 && f->flr_n == 2U &&
+                        "a function reset when it went back is reset again as if firmware had left it");
+        }
+        /* no reset to do: given all the same */
+        f = fw_board(0x28);
+        TEST_ASSERT(give(run != 0U, 0x28) == 0 && f->flr_n == 0U && f->armed);
+    }
+
+    /* the scan resets nothing, nor does lending a VF, which VF Enable made */
+    f = fw_board(0x30);
+    for (u32 i = 0; i < nfns; i++)
+        TEST_ASSERT(fns[i].flr_n == 0U && "a function reset though no VM is given it");
+    TEST_ASSERT(give(true, 0x30) == 0);
+    s = pci_sriov_of(0x30);
+    TEST_ASSERT(s != NULL);
+    if (s == NULL)
+        return;
+    n = f->flr_n;
+    wr(&vm[2], seen(&vm[2], 0x30) + 0x110, 2, 2);
+    wr(&vm[2], seen(&vm[2], 0x30) + 0x108, 2, 0x19);
+    TEST_ASSERT(s->on && give(false, 0) == 0 && pt_pci_dev_assign(&vm[1], 0xB0) == 0 && s->lent == 1U);
+    g = lookup(0xB0);
+    TEST_ASSERT(g != NULL && g->flr_n == 0U && f->flr_n == n && "a VF reset at its first lending");
+    TEST_ASSERT(pt_pci_dev_deassign(&vm[1], 0xB0) == 0);
+
+    /* Never answering, transactions pending for good: no VM gets it, the
+     * static one neither, each try over in two seconds. Once it answers
+     * the next assign, right after, resets it. */
+    f = fw_board(0x18);
+    f->extra = f->trpnd = ~0ULL;
+    for (u32 run = 0; run < 2U; run++) {
+        bool ok;
+
+        released = 0;
+        t0 = now_t;
+        rc = give(run != 0U, 0x18);
+        ok = rc != 0 && released == 0x18U;
+        TEST_ASSERT(ok && "a function not answering after its first reset is given to a VM");
+        if (!ok)
+            printf("  VM%u: assign %d, SMMU released %x\n", run + 1U, rc, released);
+        TEST_ASSERT(now_t - t0 < 2000000U);
+        f->armed = true;
+    }
+    f->extra = f->trpnd = f->ready_at = 0;
+    n = f->flr_n;
+    rc = give(true, 0x18);
+    TEST_ASSERT(rc == 0 && f->flr_n == n + 1U && !f->armed &&
+                "a function that answers again is not reset at the next assign");
+
+    /* Refused on the way: by the SMMU, before anything touched it; for a
+     * BAR (no memory); as its VM's second function is refused. The VM that
+     * gets it then finds no ring. */
+    for (u32 how = 0; how < 3U; how++) {
+        static const char *const why[] = { "SMMU refused", "BAR not mapped", "second function refused" };
+
+        f = fw_board(0x18);
+        iommu_rc = how == 0U ? -1 : 0;
+        map_rc = how == 1U ? -1 : 0;
+        TEST_ASSERT((how == 2U ? assign(0x18, 0x09) : give(true, 0x18)) != 0);
+        iommu_rc = map_rc = 0;
+        if (how == 0U)
+            TEST_ASSERT(f->flr_n == 0U && f->armed && "a function reset before the SMMU holds its DMA");
+        if (how == 2U)
+            TEST_ASSERT(assign(0, 0) == 0);
+        (void)first_ok(f, give(true, 0x18), why[how]);
+    }
+
+    /* Two functions of one device: each its own reset. And an IOMMU that
+     * is a function with one: never touched. */
+    f = fw_board(0x18);
+    f->cs[0x0E] = 0x80;
+    g = add(PCI_BDF(0, 3, 1), 0x10D38086U, 0x0200U, 0);
+    bar(g, 0, 0x20000, 0);
+    bar(g, 3, 0x4000, 0);
+    flr_fn(g, 3);
+    flr_fn(add(PCI_BDF(0, 9, 0), 0x14191022U, 0x0806U, 0), 3);
+    pt_pci_init();
+    g->armed = true;
+    rc = give(false, 0x18);
+    TEST_ASSERT(g->flr_n == 0U && g->armed && "a function reset for its neighbour's VM");
+    (void)first_ok(f, rc, "function 0");
+    (void)first_ok(g, give(true, 0x19), "function 1");
+    TEST_ASSERT(f->flr_n <= 1U && "a function a VM holds is reset for its neighbour's");
+    TEST_ASSERT(give(true, 0x48) != 0 && lookup(0x48)->flr_n == 0U);
+
+    /* Firmware left it decoding, with MSI-X on, and a PF with its VFs on:
+     * the scan turns those off and keeps no VFs. Bus mastering is off as
+     * the reset starts (decoding need not be), all of Command but INTx
+     * Disable after it. */
+    for (u32 i = 0; i < 2U; i++) {
+        const u16 bdf = i == 0U ? 0x18 : 0x30;
+
+        f = fw_board(bdf);
+        f->cs[0x04] = 0x47;
+        f->cs[0x05] = 0x01;
+        f->cs[0x73] = 0x80;
+        if (i != 0U) {
+            f->cs[0x108] = 0x19;
+            f->cs[0x110] = 2;
+        }
+        pt_pci_init();
+        TEST_ASSERT(pci_sriov_of(0x30) == NULL || i == 0U);
+        if (first_ok(f, give(false, bdf), i == 0U ? "decoding" : "VFs on"))
+            TEST_ASSERT((f->flr_cmd & 0x404U) == 0x400U && (reg(bdf, 0x04) & 0xFFFFU) == 0x400U);
+        TEST_ASSERT((reg(bdf, 0x04) & 0x404U) == 0x400U && (reg(bdf, 0x70) >> 31) == 0U &&
+                    reg(bdf, 0x10) == (u32)pdev(bdf)->bar[0].base &&
+                    reg(bdf, 0x1C) == (u32)pdev(bdf)->bar[3].base && (reg(0x30, 0x108) & 9U) == 0U);
+    }
+    TEST_ASSERT(assign(0, 0) == 0 && pt_pci_vm_assign(&vm[2]) == 0);
+}
+
+/* VM1's reboot, which takes its static `bdf` again, or HC_VM_RESET of
+ * VM2: no assign */
+static void reboot(bool run, u16 bdf)
+{
+    pt_pci_vm_quiesce(&vm[run ? 2 : 1]);
+    TEST_ASSERT(run || assign(bdf, 0) == 0);
+}
+
+/* A VM that reboots soon after its first assign, whose reset may have been
+ * slow (`extra` ms more to answer): the ring its driver has set up by then
+ * stops, the assign's reset not counting for the rate limit. That holds
+ * from one reboot to the next. */
+static void test_early_reboot(void)
+{
+    static const struct { u32 extra, at; } t[] = {
+        { 0, 300 }, { 0, 850 }, { 900, 300 }, { 900, 850 }, { 900, 5000 },
+    };
+
+    for (u32 run = 0; run < 2U; run++)
+        for (u32 i = 0; i < sizeof(t) / sizeof(t[0]); i++) {
+            struct fn *f = fw_board(0x18);
+            u64 t0;
+            bool ok;
+
+            f->extra = t[i].extra * 1000U;
+            if (!first_ok(f, give(run != 0U, 0x18), "early reboot"))
+                continue;
+            f->armed = true;
+            now_t += t[i].at * 1000U;
+            t0 = now_t;
+            reboot(run != 0U, 0x18);
+            ok = f->flr_n == 2U && !f->armed;
+            TEST_ASSERT(ok && "a VM rebooted soon after its first assign keeps its old DMA ring running");
+            if (!ok) {
+                printf("  VM%u, %u ms after a first reset %u ms slow: %u resets, ring %s\n", run + 1U, t[i].at,
+                       t[i].extra, f->flr_n, f->armed ? "on" : "off");
+                continue;
+            }
+            t0 = now_t - t0;                                /* that reset's duration, about */
+            f->armed = true;
+            now_t += 7U * t0;
+            reboot(run != 0U, 0x18);
+            TEST_ASSERT(f->flr_n == 2U && f->armed && "a second reboot within the rate limit resets again");
+            now_t += 3U * t0;
+            reboot(run != 0U, 0x18);
+            TEST_ASSERT(f->flr_n == 3U && !f->armed && "a reboot past the rate limit does not reset");
+        }
+    TEST_ASSERT(assign(0, 0) == 0 && pt_pci_vm_assign(&vm[2]) == 0);
+}
+
 /* Firmware left every function decoding and mastering (a NIC after a
  * network boot). Off from the scan on, before its BARs are sized: until
  * the IOMMU is on nothing holds its DMA, and its first VM would find the
@@ -2055,6 +2292,8 @@ int main(void)
     test_intx();
     test_switch();
     test_flr();
+    test_first_reset();
+    test_early_reboot();
     test_fw_master();
     test_fw_msi();
     test_null_cap();
