@@ -73,18 +73,25 @@ void pci_scan_caps(struct pci_pdev *p)
     p->pcie = 0;
 
     for (u32 n = 0; c >= 0x40U && n < 48U; n++) {
-        u32 id = pci_cfg_read(p->bdf, c, 1);
+        u32 id = pci_cfg_read(p->bdf, c, 1), ctl = pci_cfg_read(p->bdf, c + 2U, 2);
+        u32 en = id == 0x05U ? 0x0001U : id == 0x11U ? 0x8000U : 0U;    /* MSI, MSI-X Enable */
 
+        /* Left on by firmware, it would keep the function from sending the
+         * INTx of a guest that reads MSI as off (as Linux's pci_msi_init). */
+        if ((ctl & en) != 0U) {
+            ctl &= ~en;
+            pci_cfg_write(p->bdf, c + 2U, 2, ctl);
+        }
         if (id == 0x05U && p->msi == 0U) {
             p->msi = (u8)c;
-            p->msi_ctl = (u16)pci_cfg_read(p->bdf, c + 2U, 2);
+            p->msi_ctl = (u16)ctl;
         } else if (id == 0x10U) {
-            p->port = (u8)((pci_cfg_read(p->bdf, c + 2U, 2) >> 4) & 0xFU);
+            p->port = (u8)((ctl >> 4) & 0xFU);
             p->pcie = (u8)c;
             p->devctl = (u16)pci_cfg_read(p->bdf, c + 8U, 2);
             p->devctl2 = (u16)pci_cfg_read(p->bdf, c + 0x28U, 2);
         } else if (id == 0x11U && p->msix == 0U) {
-            p->msix_n = (u16)((pci_cfg_read(p->bdf, c + 2U, 2) & 0x7FFU) + 1U);
+            p->msix_n = (u16)((ctl & 0x7FFU) + 1U);
             p->msix_tbl = pci_cfg_read(p->bdf, c + 4U, 4);
             p->msix_pba = pci_cfg_read(p->bdf, c + 8U, 4);
             if (msix_fits(p, p->msix_tbl, 16ULL * p->msix_n) &&

@@ -75,7 +75,7 @@ struct pci_pdev {
      * capabilities; offset 0 = none. An MSI-X table or PBA that does not
      * lie inside an implemented memory BAR is not recorded (msix = 0). */
     u8  msi, msix;
-    u16 msi_ctl;    /* MSI Message Control: 64-bit (bit 7), per-vector mask (bit 8) */
+    u16 msi_ctl;    /* MSI Message Control, Enable off: 64-bit (bit 7), per-vector mask (bit 8) */
     u16 msix_n;     /* MSI-X Table Size, entries */
     u32 msix_tbl;   /* Table Offset | BIR, as the capability holds it */
     u32 msix_pba;   /* PBA Offset | BIR */
@@ -131,7 +131,8 @@ extern u32 pci_n_sriovs;
 #define PCI_SRIOV_VF_BAR  0x24U
 
 /* `p`'s MSI, MSI-X and PCIe capabilities as the scan records them: a
- * VF's once it is lent (the scan reads none of a VF's before). */
+ * VF's once it is lent (the scan reads none of a VF's before). Turns MSI
+ * and MSI-X off: never for a function a VM holds. */
 void pci_scan_caps(struct pci_pdev *p);
 /* the PF at `bdf`'s record, NULL if it has none. */
 struct pci_sriov *pci_sriov_of(u16 bdf);
@@ -176,7 +177,8 @@ void pci_bar_write32(u64 pa, u32 val);
 /* Walk the root bus and the buses behind its bridges into pci_pdevs. `number`
  * (a board no firmware set up): give an unnumbered bridge its
  * buses; else such a bridge is not walked (x86: firmware numbers them).
- * Leaves bus mastering off, but for bridges and pci_pt_hyp's functions.
+ * Leaves bus mastering off, but for bridges and pci_pt_hyp's functions,
+ * and every function's MSI and MSI-X off.
  * Boot pCPU, before any VM is created. */
 void pci_scan(bool number);
 /* For a board no firmware set up: give the memory BARs
