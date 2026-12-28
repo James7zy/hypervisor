@@ -132,13 +132,28 @@ static void sync(void)
     }
 }
 
+/* Register `r` reads `v` under `mask` within a million reads. */
+static bool settles(u32 r, u32 mask, u32 v)
+{
+    for (u32 spin = 0; spin < 1000000U; spin++)
+        if ((rd(r) & mask) == v)
+            return true;
+    return false;
+}
+
 static bool cr0_set(u32 v)
 {
     wr(R_CR0, v);
-    for (u32 spin = 0; spin < 1000000U; spin++)
-        if (rd(R_CR0ACK) == v)
-            return true;
-    return false;
+    return settles(R_CR0ACK, ~0U, v);
+}
+
+/* DMA is aborted while SMMUEN is 0. GBPA takes no write during an update. */
+static bool gbpa_abort(void)
+{
+    if (!settles(R_GBPA, GBPA_UPDATE, 0))
+        return false;
+    wr(R_GBPA, GBPA_ABORT | GBPA_UPDATE);
+    return settles(R_GBPA, GBPA_UPDATE, 0);
 }
 
 /*
@@ -205,10 +220,7 @@ void smmuv3_init(void)
         return;
     }
     /* Firmware may have left it on: abort everything while it is off. */
-    wr(R_GBPA, GBPA_ABORT | GBPA_UPDATE);
-    for (u32 spin = 0; (rd(R_GBPA) & GBPA_UPDATE) != 0U && spin < 1000000U; spin++)
-        ;
-    if (!cr0_set(0))
+    if (!gbpa_abort() || !cr0_set(0))
         goto stuck;
     sid_bits = smmu_sid_bits(rd(R_IDR1));
     for (u32 i = 0; i < NL1; i++)
@@ -239,7 +251,8 @@ void smmuv3_init(void)
            (unsigned long)BOARD_SMMUV3_BASE);
     return;
 stuck:
-    printk("[hv] SMMUv3 at 0x%lx: CR0 not acknowledged, no DMA passthrough\n",
+    printk("[hv] SMMUv3 at 0x%lx: GBPA or CR0 not acknowledged, no DMA passthrough, "
+           "unassigned devices not restricted\n",
            (unsigned long)BOARD_SMMUV3_BASE);
 }
 
