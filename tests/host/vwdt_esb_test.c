@@ -286,6 +286,28 @@ int main(void)
     fire();
     TEST_ASSERT(stops == 1 && !running());
 
+    /* Both preloads zero and WDT_OUTPUT off: the stages take turns for
+     * ever, each an EL2 timer interrupt, so never closer than 500 us (the
+     * vLAPIC's periodic floor); a period above that is the guest's own. */
+    vcpus_on = true;
+    for (u32 i = 0; i < 2U; i++) {                  /* 1 kHz, then 1 MHz scale */
+        vwdt_reset(&vm[1]);
+        cfgw(0x60, 2, 0x0023U | i << 2);
+        heartbeat(i * 100U);                        /* 0, then 96 us */
+        cfgw(0x68, 1, 0x02);
+        for (int z = 0; z < 4; z++) {
+            u64 gap = armed->deadline - now;
+
+            if (gap < FREQ / 2000U)
+                printf("vwdt_esb: preload %u, zero %d: EL2's next timer interrupt in %lu ns: a storm\n",
+                       i * 100U, z, (unsigned long)gap);
+            TEST_ASSERT(gap >= FREQ / 2000U);
+            fire();
+        }
+    }
+    heartbeat(1000);
+    TEST_ASSERT(running() && armed->deadline == now + CNT(1000, MHZ));
+
     printf("vwdt_esb %s (%d assertions)\n", tests_failed ? "FAIL" : "PASS", tests_run);
     return tests_failed != 0;
 }

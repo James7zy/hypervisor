@@ -248,6 +248,30 @@ int main(void)
     vm[1].irq_shut = false;
     vwdt_reset(&vm[1]);
 
+    /* A period the guest chooses is EL2's timer interrupt: a load of no
+     * ticks, interrupt only, re-arms itself for ever, and with nothing in
+     * between the pCPU never leaves EL2. 500 us at least, as the vLAPIC's
+     * periodic timer; a period above that is the guest's own. */
+    static const u32 tiny[] = { 0, 1, 99, (u32)(CLK / 2500U) };
+    for (u32 i = 0; i < 4U; i++) {
+        wr(0x000, tiny[i]);
+        wr(0x008, 1);                                /* INTEN */
+        for (int z = 0; z < 3; z++) {
+            u64 gap = armed->deadline - now;
+
+            if (gap < FREQ / 2000U)
+                printf("vwdt: load %u, zero %d: EL2's next timer interrupt in %lu ns: a storm\n",
+                       tiny[i], z, (unsigned long)(gap * 1000000000U / FREQ));
+            TEST_ASSERT(gap >= FREQ / 2000U);
+            fire();
+        }
+        vwdt_reset(&vm[1]);
+    }
+    wr(0x000, (u32)(CLK / 1000U * 6U / 10U) - 1U);   /* 600 us */
+    wr(0x008, 1);
+    TEST_ASSERT(armed->deadline == now + FREQ / 1000U * 6U / 10U);
+    vwdt_reset(&vm[1]);
+
     printf("vwdt %s (%d assertions)\n", tests_failed ? "FAIL" : "PASS", tests_run);
     return tests_failed != 0;
 }
