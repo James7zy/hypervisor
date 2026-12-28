@@ -126,9 +126,14 @@ static struct vwdt vwdts[NR_VMS] = {
 
 /* Backend, under w->lock: the next zero `counts` cpu_arch_now() counts
  * from now, on this pCPU (one of the VM's: an MMIO write's, or the expiry's
- * own). */
+ * own). At least 500 us, as LAPIC_MIN_PERIOD_US: a guest's zero period must
+ * not keep the pCPU in its timer interrupt. */
 static void vwdt_arm(struct vwdt *w, u64 counts)
 {
+    const u64 min = cpu_arch_timer_freq() / 2000U;
+
+    if (counts < min)
+        counts = min;
     w->start = cpu_arch_now();
     hv_timer_add(&w->timer, current_vcpu_id(), w->start + counts);
 }
