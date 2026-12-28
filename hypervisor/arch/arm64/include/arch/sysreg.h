@@ -93,7 +93,8 @@ static inline bool cpu_has_s2fwb(void)
  * FEAT_MOPS memcpy/memset instructions the ID filter reports: clear, they
  * are UNDEFINED and a guest libc that picked them by HWCAP dies of SIGILL.
  * Every other bit stays 0: its feature is hidden or absent, or 0 is the
- * no-trap value (FEAT_NMI, FEAT_CMOW on -cpu max).
+ * no-trap value (FEAT_NMI, FEAT_CMOW on -cpu max). D128 and FPMR are
+ * neither: still reported, yet MRRS, MSRR and FPMR trap, to UNDEF.
  * ponytail: MCE2 stays 0, so a MOPS option-mismatch exception would go to
  * the guest's EL1; it cannot happen while vCPUs never change pCPU. Once
  * they can migrate, set MCE2 and handle EC 0x27 at EL2 as KVM does. */

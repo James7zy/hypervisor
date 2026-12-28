@@ -785,6 +785,18 @@ void handle_exit(struct arch_regs *regs, u64 esr)
         else
             guest_skip_insn(regs, esr);
         return;
+    case 0x09U:   /* PAuth: PACGA, which no EL1 register turns off */
+    case 0x0AU:   /* LS64 */
+    case 0x14U:   /* MRRS, MSRR, SYSP (FEAT_SYSREG128, FEAT_SYSINSTR128) */
+    case 0x19U:   /* SVE */
+    case 0x1DU:   /* SME */
+    case 0x2DU:   /* GCS: GCSSTR, if firmware left GCSCR_EL1.STREn set */
+        /* Features the guest does not have, whose instructions trap: it
+         * takes the UNDEF a CPU without them gives. Not logged, as above.
+         * FP (0x07) and ERET (0x1A) are not here: EL2 does not trap them,
+         * so its own setup is wrong if one gets to default. */
+        inject_undef(regs, esr);
+        return;
     default:
         /* Unknown EC: same rule — a guest that trips an exit we do not
          * implement loses its own vCPU, not the pCPU. */

@@ -6,8 +6,9 @@
  * what the guest must see as absent. A feature whose state EL2 does
  * not save, switch or emulate would either UNDEF on every access (PMU:
  * MDCR_EL2.TPM, handle_sysreg_trap's default) or leak across VMs (trace, SPE, TRBE, BRBE,
- * MPAM, AMU, MTE); SVE and SME trap through CPTR_EL2.TZ/TSM with no handler;
- * PAuth keys are not saved; LORegions' LORSA/LOREA/LORN/LORC_EL1 are not
+ * MPAM, AMU, MTE); SVE and SME trap through CPTR_EL2.TZ/TSM to UNDEF;
+ * PAuth keys are not saved and PACGA traps to UNDEF;
+ * LORegions' LORSA/LOREA/LORN/LORC_EL1 are not
  * saved and trap (HCR_EL2.TLOR) to UNDEF; the registers of GCS, THE, PFAR, LS64_ACCDATA
  * and S2POE are neither saved nor switched and UNDEF through the zeroed
  * fine-grained trap registers (FGT_EL2_INIT). Every
