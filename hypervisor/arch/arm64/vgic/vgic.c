@@ -1155,9 +1155,10 @@ void vgic_vtimer_apply(struct vcpu *v, bool fired)
 }
 
 /* Every writer of ICH_HCR_EL2 copies the shadow (but the maintenance
- * interrupt with no vCPU current, which writes 0), so En holds until this
- * turns it back on or the next load (vgic_init) starts afresh. With En
- * clear no maintenance interrupt is raised either (GICv3 ICH_HCR_EL2.En). */
+ * interrupt with no vCPU current, or a stopped one, which writes 0), so
+ * En holds until this turns it back on or the next load (vgic_init) starts
+ * afresh. With En clear no maintenance interrupt is raised either (GICv3
+ * ICH_HCR_EL2.En). */
 void vgic_deliver(struct vcpu *v, bool on)
 {
     u64 hcr = on ? (v->arch.ich_hcr_el2 | ICH_HCR_EL2_EN)

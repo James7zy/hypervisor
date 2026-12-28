@@ -137,16 +137,19 @@ void el2_irq_handler(void)
          * that vgic_flush marked EOI because leftovers were waiting, or
          * because it is a level line to resample.
          * Refilling (or zeroing) the free slot removes the level
-         * condition, so a full deactivate is storm-free. The live LRs are
-         * cur_vcpu's in every context that can take this (masked sched
-         * loop rebinds before restoring). */
+         * condition, so a full deactivate is storm-free. If a vCPU is
+         * current, the live LRs are its own (the masked sched loop
+         * rebinds before restoring). */
         struct vcpu *cv = current_vcpu();
-        if (cv != NULL) {
+        enum vcpu_state st = cv != NULL ? __atomic_load_n(&cv->state, __ATOMIC_ACQUIRE) : VCPU_OFF;
+
+        if (st != VCPU_OFF && st != VCPU_ON_PENDING) {
             cv->stats.maint++;
             vgic_flush(cv);          /* refill the freed slot */
         } else {
-            /* let go at a pause: nobody refills, so no more of them; the
-             * next vgic_restore writes ICH_HCR_EL2 whole */
+            /* let go at a pause, or stopped by another pCPU with its list
+             * still live: nobody refills, so no more of them; the next
+             * vgic_restore writes ICH_HCR_EL2 whole */
             SYSREG_WRITE(ICH_HCR_EL2, 0ULL);
         }
         gic_priority_drop(intid);
