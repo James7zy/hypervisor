@@ -768,18 +768,20 @@ static void test_guest_exc(void)
 /* Past a trapped or emulated instruction, as KVM's kvm_skip_instr32: an
  * A64 or A32 one is 4 bytes, a T32 one 2 or 4 by the syndrome's IL; in a
  * T32 IT block ITSTATE (PSTATE[26:25] IT[1:0], [15:10] IT[7:2]) advances,
- * and clears after the block's last instruction. SS cleared as before. */
+ * and clears after the block's last instruction. SS cleared as before, and
+ * an A64 one's BTYPE, as KVM's kvm_skip_instr. */
 static void test_guest_skip(void)
 {
     const u64 il = 1ULL << 25, a32 = 0x1D0ULL, t32 = 0x1F0ULL;   /* usr, AIF masked */
     struct arch_regs r = { .elr_el2 = 0x8000 };
 
-    /* A64: 4 whatever PSTATE[26:25] and [15:10] hold (TCO, BTYPE, SSBS) */
+    /* A64: 4 whatever PSTATE[26:25] and [15:10] hold: TCO and SSBS stay,
+     * BTYPE is 0 after any instruction but an indirect branch */
     r.spsr_el2 = 0x3C5ULL | (1ULL << 25) | (7ULL << 10) | SPSR_EL2_SS;
     guest_skip_insn(&r, il);
-    TEST_ASSERT(r.elr_el2 == 0x8004 && r.spsr_el2 == (0x3C5ULL | (1ULL << 25) | (7ULL << 10)));
+    TEST_ASSERT(r.elr_el2 == 0x8004 && r.spsr_el2 == (0x3C5ULL | (1ULL << 25) | (1ULL << 12)));
     guest_skip_insn(&r, 0);                     /* only T32 reads IL */
-    TEST_ASSERT(r.elr_el2 == 0x8008 && r.spsr_el2 == (0x3C5ULL | (1ULL << 25) | (7ULL << 10)));
+    TEST_ASSERT(r.elr_el2 == 0x8008 && r.spsr_el2 == (0x3C5ULL | (1ULL << 25) | (1ULL << 12)));
     r = (struct arch_regs){ .elr_el2 = 0x8000, .spsr_el2 = a32 | SPSR_EL2_SS };
     guest_skip_insn(&r, il);
     TEST_ASSERT(r.elr_el2 == 0x8004 && r.spsr_el2 == a32);

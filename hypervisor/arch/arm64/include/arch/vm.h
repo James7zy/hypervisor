@@ -34,6 +34,7 @@ struct arch_regs {
 #define SCTLR_EL1_DSSBS (1ULL << 44)
 
 #define ESR_EL2_IL   (1ULL << 25)          /* clear: a 16-bit T32 instruction */
+#define PSTATE_BTYPE (3ULL << 10)          /* AArch64 */
 #define PSTATE_NRW   (1ULL << 4)           /* AArch32 */
 #define PSTATE_T     (1ULL << 5)           /* AArch32: T32 */
 #define PSTATE_IT    ((3ULL << 25) | (0x3FULL << 10))   /* AArch32 IT[1:0], IT[7:2] */
@@ -48,7 +49,8 @@ static inline u64 pstate_itstate(u64 p)
  * kvm_skip_instr / kvm_skip_instr32: 4 bytes, 2 for a 16-bit T32 one (IL
  * clear); in a T32 IT block ITSTATE advances (ITAdvance), which a trap
  * leaves undone. Only T32 reads IL or ITSTATE: in AArch64 those PSTATE
- * bits are others (TCO, BTYPE, SSBS). SS cleared: a guest stepping it
+ * bits are others (TCO, BTYPE, SSBS), of which BTYPE is cleared: only an
+ * indirect branch sets it. SS cleared: a guest stepping it
  * takes its step exception right after it (active-pending), not one
  * instruction late (as KVM's kvm_incr_pc). */
 static inline void guest_skip_insn(struct arch_regs *r, u64 esr)
@@ -57,6 +59,8 @@ static inline void guest_skip_insn(struct arch_regs *r, u64 esr)
 
     if ((p & (PSTATE_NRW | PSTATE_T)) != (PSTATE_NRW | PSTATE_T)) {
         r->elr_el2 += 4ULL;                /* A64, A32 */
+        if ((p & PSTATE_NRW) == 0ULL)
+            p &= ~PSTATE_BTYPE;
     } else {
         u64 it = pstate_itstate(p);
 
