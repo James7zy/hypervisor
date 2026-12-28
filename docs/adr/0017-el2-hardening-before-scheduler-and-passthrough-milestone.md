@@ -35,6 +35,8 @@
 > **2026-12-13 修订:** `MDCR_EL2` 陷入 guest 的 PMU 不再是每个 pCPU 一次性设定，而是按 vCPU 写：标了
 > PMU（`vm_config.pmu`）的实时 VM 不陷入 PMU（它独占 pCPU，PMU 状态不必切换），其余 VM 照旧陷入并 UNDEF。见
 > [PMU 直通 spec](../superpowers/specs/2026-12-13-arm-pmu-passthrough.md)。
+> **2026-12-28 修订:** 陷入位再加 `TPMS`（SPE）和 `TTRF`（`TRFCR_EL1`），所有 VM 都置，包括有 PMU 的。没有这两个特性的 CPU
+> 上它们是 RES0。见 [spec](../superpowers/specs/2026-12-28-arm-debug-trace-gaps.md)。
 
 arch 边界重构完成后,对照 xvisor、bao 的 ARM64 实现盘点了现有实现的缺口。其中有几项
 **不在 ADR-0016 的路线里**,却是学透 EL2 和在 RK3588 上跑业务都绕不开的(以下都已在

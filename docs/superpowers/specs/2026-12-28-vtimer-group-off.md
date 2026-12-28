@@ -197,5 +197,6 @@ LR0 在两种做法里都一直被占着（都是 Pending），差别只在 HW �
 3. 只用 group 0（FIQ）的 guest 收不到时钟：LR 都写成 group 1。
 4. 真机上没有观察过 group 关着的情形；事实 6 的竞态只是读出来的。
 5. `wfi_own_wake` 的 VENG1 条件没有测试守住：本片只改了写法，去掉或写反都能通过。写反时，有邻居排队的 vCPU 在 WFI 时让出而不是睡下，费 CPU，不影响正确性（推断）。原来的写法同样没有测试。
+   > 已由 [调试、采样与 trace 的小缺口](2026-12-28-arm-debug-trace-gaps.md) 补上：`trap_fuzz_test` 的定向用例，去掉或写反都会失败。
 6. host 测试不编译 `irq_handler.c`，`vtimer_fire` 仍是手写副本。这个文件已没有内联汇编，以后可以直接编译它。
 7. 持有时钟时遇到 set/way 清理或 guest 调试，只读过代码。

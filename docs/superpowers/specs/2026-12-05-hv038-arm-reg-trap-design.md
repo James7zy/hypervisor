@@ -191,3 +191,4 @@ QEMU 9.2.4 源码（`target/arm/helper.c`、`tcg/cpu64.c`）核对结果：
 - **日志洪泛**：默认分支每次访问打印一行，恶意 guest 可以刷屏。调试寄存器路径已有同样问题，限速另立票。
 - **其余未陷入项**：SPE（`MDCR_EL2.TPMS`）、TRBE（`MDCR_EL2.E2TB`）、MPAM（`MPAM2_EL2`）、`TRFCR_EL1`
   （`MDCR_EL2.TTRF`）仍按 HV-009 的已知缺口跟踪。
+  > 2026-12-28 补：`TPMS`、`TTRF` 已置位，访问得到 UNDEF；`E2TB` 为 0，TRBE 寄存器本来就陷入。见 [spec](2026-12-28-arm-debug-trace-gaps.md)。

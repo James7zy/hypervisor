@@ -62,6 +62,8 @@
 > **2026-12-28（六续）:** `make host-test` 加入 `trap_fuzz_test`：整个 `handle_exit()` 对照一个独立的架构模型（ASan/UBSan，单线程，没有 SKIP）。先跑定向用例，再跑种子 1–3 各 30 万次退出。参数：`TRAP_FUZZ_SEED`、`TRAP_FUZZ_STEPS`，`TRAP_FUZZ_DIRECTED=0` 去掉定向用例。QEMU 门禁的清单不变，`mops` 场景多一步：EL1 执行 PACGA，要收到 UNDEF 并继续（[spec](../superpowers/specs/2026-12-28-trap-fuzz.md)）。
 >
 > **2026-12-28（七续）:** `id_filter_test` 改为对照逐字段清单 `tests/host/id_fields.h`（398 个字段）；`trap_fuzz_test` 共用它，并多一项契约检查：EL2 留作陷入的特性，它的 ID 字段必须不可见。没有新的测试程序，也没有 SKIP。QEMU 门禁的清单不变，`mops` 场景多 5 行：guest 读 NMI、PFR2、FPFR0、MMFR3、MMFR4 都是 0（[spec](../superpowers/specs/2026-12-28-id-hidden-features.md)）。
+>
+> **2026-12-28（八续）:** `trap_fuzz_test` 的契约检查加上 `MDCR_EL2`（有、没有 PMU 的 VM 各一次），并按数值核对它；另有定向用例核对断点和观察点的值、WFI 阻塞还是让出。`gfuzz` 在有 FEAT_IDST 的 CPU 上按 EC 0x18 核对 ID 空间的异常，保留的 ID 寄存器必须读 0，不得有异常。host 与 QEMU 门禁的清单都不变；`-cpu max` 上的 `gfuzz` 是手动跑，不进 `make test`（[spec](../superpowers/specs/2026-12-28-arm-debug-trace-gaps.md)）。
 
 A bare-metal EL2 hypervisor is awkward to unit-test: most of its behaviour is
 only observable on real (or emulated) ARM hardware after a context switch into a

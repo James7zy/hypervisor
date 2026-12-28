@@ -128,6 +128,8 @@ A2 的对应（控制位 → 字段须小于）：
 
 契约**不覆盖**：`vm.c` 后加的 HCR 位（TERR、TLOR、FWB）、MDCR_EL2、没有使能位的特性（如 UINJ）。这些字段的裁定只有一个来源，就是本 spec；spec 判错，产品和清单会一起错。
 
+> 后来补：契约已包含 `MDCR_EL2`，见 [调试、采样与 trace 的小缺口](2026-12-28-arm-debug-trace-gaps.md)。
+
 **变异**（每个都必须被 A1–A5 之一发现）：`show` 加回 FPMR、NMI、SYSREG_128、ASID2 各一；表外寄存器改为原样返回；FP 或 TGRAN4 从 `show` 去掉；MOPS 从 `show` 去掉；去掉 HAFDBS、VARange、DebugVer、PMUVer 各上限；上限差 1；`pmu` 取反；PerfMon 不看 `pmu`；AArch32 PFR0.CSV2 上限去掉。
 
 ### A8：RK3588 上 guest 读到的真实值
@@ -196,10 +198,12 @@ A2 的对应（控制位 → 字段须小于）：
   - EL2 没有参与：`HCR_EL2.TID1` 是 0，这次读不陷入，日志里没有对应的 sysreg 行；`inject_undef` 只写 EC 0，写不出这个值。所以 EL2 既没有给值，也没有注入 UNDEF，异常是 CPU 直接送到 EL1 的，与真机行为一致（I）。
   - 反方向也没有问题（R）：CRm 1–7 的 TID3 组读都给值，不会走到 `inject_undef`，guest 不会在这里看到本该是 0x18 的 EC 0。
   - 修法：K_MRS 且编码在 ID 空间时也接受 EC 0x18，并核对 ISS 与该指令一致。`make test` 用 A72，碰不到；下次改 `gfuzz.c` 时一起做，在此之前不要把这个 CPU 配置加进门禁。
+  > 已由 [调试、采样与 trace 的小缺口](2026-12-28-arm-debug-trace-gaps.md) 修：要求 ESR 与该指令完全一致。
 - 异构核、迁移：每个 pCPU 各报各的，不变。
 - 没有 AArch32 的 CPU 上，AArch32 ID 寄存器是 UNKNOWN，仍转发；Linux 只在支持 32 位 EL0 时读。KVM 读 0。换这样的板子时再处理。
 - **SPE 与 TraceFilt 的寄存器不陷入也不切换**（早已存在，审查重提；[HV-038 spec](2026-12-05-hv038-arm-reg-trap-design.md) 已记为未陷入项）。`MDCR_EL2` 没有置 TPMS（bit 14）和 TTRF（bit 19）。ID 字段已隐藏，守规矩的 guest 不会用；不守规矩的 guest 可以读写 PMS*（如 PMSCR_EL1）和 TRFCR_EL1，值会留给同一 pCPU 上的下一个 VM。KVM 无条件置这两位（6.12 `kvm/debug.c`）。
   - **哪些核**（按 QEMU 11.1.4 模型的 ID 值）：SPE 有 Neoverse N1、V1、N2 和 Cortex-A78AE；TraceFilt 有 Neoverse V1、N2 和 Cortex-A710。A53、A55、A57、A72、A76 都没有；QEMU 启动时把两个字段清 0。
   - **后果有限（I）**：E2PB、E2TB 是 0，缓冲区寄存器 PMB*、TRB* 仍陷入，trace 寄存器由 TTA 陷入，所以采不到数据，只剩几个寄存器的内容跨 VM 可见。
   - **裁定：不作为下一片。** 今天的目标核都碰不到，也没有能跑的验证环境。第一次支持上述任一种核之前必须做：两个常量加进 `MDCR_EL2_TRAPS` 和透传 PMU 的分支，契约加 MDCR 两行，改动很小。
+  > 已由 [调试、采样与 trace 的小缺口](2026-12-28-arm-debug-trace-gaps.md) 提前补上：两位都置，访问得到 UNDEF。还缺在有这两个特性的核上的证据。
 - AMAIR_EL1 不切换是 [ADR-0019](../../adr/0019-two-layer-state-division.md) 的已知缺口；AFSR0_EL1、AFSR1_EL1 同样不切换，原先没有记录。QEMU 里三者恒为 0；A55、A76 上有没有可写的位没有核实。

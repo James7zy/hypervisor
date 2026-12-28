@@ -23,6 +23,7 @@ gdb 硬件断点、观察点、`PTRACE_SINGLESTEP`、kgdb、kprobes 的单步都
 
 - `arch/vdebug.h` / `vmexit/vdebug.c`（asm-free）：`struct vdebug` 含 MDSCR_EL1（只留 MDE、KDE、TDCC、SS）、
   断点对 BVR/BCR、观察点对 WVR/WCR、虚拟 OS lock。
+  > 2026-12-28 补：BVR 原先丢掉 [1:0]，上下文 ID 断点因此比错；现在整个 64 位照写入值保存，WVR 仍去掉 [1:0]。见 [spec](2026-12-28-arm-debug-trace-gaps.md)。
   - `vdebug_access` 处理 Op0=2、Op1=0 的这些寄存器：OSLAR 写锁位；OSLSR 读回 OSLM=0b10 与锁位；
     OSDLR、DBGPRCR 读作 0、写入丢弃（Linux 启动时写 OSDLR=0）。超出 CPU 实有对数的读作 0、写入丢弃。
     其余调试寄存器返回 false，仍走默认分支。
