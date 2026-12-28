@@ -26,7 +26,9 @@
  *  - WFI with the virtual timer armed, on vCPU1, whose WFI traps.
  *
  * Checked for each step:
- *  - an exception only of an allowed class -- UNDEF for MRS/MSR/memory;
+ *  - an exception only of an allowed class -- UNDEF for MRS/MSR/memory,
+ *    but with FEAT_IDST, for an MRS of the ID space, EC 0x18 and that
+ *    instruction's ISS;
  *    for memory the external abort EL2 injects -- not for an aligned
  *    single or pair access inside one page of the vGIC or vUART window,
  *    which EL2 emulates -- or an EL1 alignment,
@@ -37,7 +39,8 @@
  *    (SMCCC: x4..x29 across a call; x30 and SP, or the return fails);
  *  - a completed read changed its destination (preloaded at random);
  *  - reserved ID registers, the vUART's undecoded offsets and the GICR
- *    frames after VM1's last vCPU read as zero;
+ *    frames after VM1's last vCPU read as zero; the ID registers without
+ *    any exception;
  *  - a call with #0 returns the x0 the ABI gives: NOT_SUPPORTED for a
  *    function SMCCC_ARCH_FEATURES / PSCI_FEATURES does not list or of an
  *    owner EL2 does not serve, the version from SMCCC/PSCI_VERSION, both
@@ -201,7 +204,7 @@ static unsigned int fz_slot[2][1024] __attribute__((aligned(4096)));
 struct fz {
     unsigned int *slot;
     unsigned long io[30], in[8], seed, step, x0_after, want, freq, t0, t1;
-    unsigned int may, wr, kind, cpu, rz, check, emu;
+    unsigned int may, wr, kind, cpu, rz, check, emu, idst;
     unsigned long undef, sea, align, other;
 };
 static struct fz fzs[2] = { { .slot = fz_slot[0] }, { .slot = fz_slot[1] } };
@@ -627,6 +630,18 @@ static void report(struct fz *f, const char *why)
     fz_failed[f->cpu] = 1U;
 }
 
+/* the ESR_EL1 FEAT_IDST gives an MRS of the ID space (op0 3, op1 0, 1 or 3,
+ * CRn 0, CRm 0 to 7) that takes an exception; 0 for any other instruction */
+static unsigned long idst_esr(unsigned int insn)
+{
+    unsigned int op1 = (insn >> 16) & 7U;
+
+    if ((insn & 0xFFF8F800U) != 0xD5380000U || (op1 != 0U && op1 != 1U && op1 != 3U))
+        return 0UL;
+    return (0x18UL << 26) | (1UL << 25) | (3UL << 20) | (((insn >> 5) & 7UL) << 17) |
+           ((unsigned long)op1 << 14) | ((insn & 31UL) << 5) | (((insn >> 8) & 15UL) << 1) | 1UL;
+}
+
 /* the step's outcome against what the architecture and the ABI allow */
 static const char *judge(struct fz *f, unsigned long n0)
 {
@@ -665,6 +680,14 @@ static const char *judge(struct fz *f, unsigned long n0)
         if (ec != 0x21UL || (fsc != 0x10UL && fsc > 3UL) || e->far != f->in[0])
             return "a fetch from a hole took another abort";
         f->sea++;
+        return NULL;
+    }
+    if (f->rz && f->kind == K_MRS)
+        return "a reserved ID register did not read as zero but took an exception";
+    if (f->idst && idst_esr(f->slot[0]) != 0UL) {
+        if (e->esr != idst_esr(f->slot[0]))
+            return "an MRS of the ID space took another syndrome than FEAT_IDST's";
+        f->undef++;
         return NULL;
     }
     if (ec == 0UL && (f->kind == K_MRS || f->kind == K_MSR || f->kind == K_MEM)) {
@@ -744,7 +767,7 @@ static void step(struct fz *f)
 
 void fuzz_vcpu(void)
 {
-    unsigned long mpidr;
+    unsigned long mpidr, mmfr2;
     struct fz *f;
 
     __asm__ volatile("mrs %0, mpidr_el1" : "=r"(mpidr));
@@ -753,6 +776,8 @@ void fuzz_vcpu(void)
     f->seed = GFUZZ_SEED * 0x9E3779B97F4A7C15UL + f->cpu + 1UL;
     __asm__ volatile("msr cpacr_el1, %0\n\tisb" :: "r"(3UL << 20));    /* FP/SIMD on */
     __asm__ volatile("mrs %0, cntfrq_el0" : "=r"(f->freq));
+    __asm__ volatile("mrs %0, S3_0_C0_C7_2" : "=r"(mmfr2));     /* ID_AA64MMFR2_EL1 */
+    f->idst = ((mmfr2 >> 36) & 0xFUL) != 0UL;   /* IDS */
     __asm__ volatile("msr daifclr, #4");        /* an SError would be seen */
     f->t0 = now();
     for (f->step = 0; f->step < GFUZZ_STEPS && !fz_failed[0] && !fz_failed[1]; f->step++)

@@ -26,8 +26,8 @@
  * Not modelled: accesses the architecture leaves CONSTRAINED UNPREDICTABLE
  * (writeback into the transfer register), CPU_ON / CPU_OFF / SYSTEM_* /
  * CPU_SUSPEND (vpsci_test), fault statuses that are EL2's or the
- * hardware's (they stop the vCPU by design), an unknown EC. Nor whether a
- * WFI yields or blocks: both pass, the ctxsw and wfi guests on QEMU tell.
+ * hardware's (they stop the vCPU by design), an unknown EC. The fuzz lets
+ * a WFI yield or block; test_wfi_wake checks which.
  */
 #include <setjmp.h>
 #include <stdio.h>
@@ -992,7 +992,7 @@ static void t_undef(void)
         { 3, 0, 13, 0, 5 } /* ACCDATA_EL1 */, { 3, 0, 6, 0, 5 } /* PFAR_EL1 */,
         { 3, 3, 13, 0, 5 } /* TPIDR2_EL0 */, { 3, 0, 1, 2, 4 } /* SMPRI_EL1 */,
         { 3, 0, 9, 9, 0 } /* PMSCR_EL1 */, { 3, 0, 9, 11, 0 } /* TRBLIMITR_EL1 */,
-        { 3, 0, 10, 5, 0 } /* MPAM1_EL1 */ };
+        { 3, 0, 10, 5, 0 } /* MPAM1_EL1 */, { 3, 0, 1, 2, 1 } /* TRFCR_EL1 */ };
     const u32 which = pick(4), rt = pick(32);
     u32 op0 = 3, op1 = 3, crn, crm, op2 = pick(8);
 
@@ -1486,6 +1486,73 @@ static void test_wfit(void)
     }
 }
 
+/* WFI with nothing pending: it blocks, unless others are queued and its own
+ * timer cannot wake it; then it yields. Every combination of what decides,
+ * twice: the other bits of the two registers clear, then set. */
+static void test_wfi_wake(void)
+{
+    u32 blocked = 0, yielded = 0;
+
+    for (u32 i = 0; i < 64U; i++) {
+        const u32 veng1 = i & 1U, enable = i >> 1 & 1U, imask = i >> 2 & 1U, ppi = i >> 3 & 1U;
+        const u32 others = i >> 4 & 1U;
+        const bool own = veng1 == 1U && enable == 1U && imask == 0U && ppi == 0U;
+        const bool block = others == 0U || own;
+
+        fixed(5);
+        REG(R_VMCR2) = veng1 << 1 | (i >= 32U ? 0xFFFFFFFDU : 0U);
+        REG(R_CNTV_CTL) = enable | imask << 1 | (i >= 32U ? 4U : 0U);
+        V->arch.timer_ppi_masked = ppi != 0U;
+        queued = others != 0U;
+        wfx(0x07E00000U, own);
+        blocked += V->state == VCPU_BLOCKED && n_block == 1U && n_yield == 0U;
+        yielded += V->state == VCPU_RUNNABLE && n_yield == 1U && n_block == 0U;
+        checks++;
+        if (V->state != (block ? VCPU_BLOCKED : VCPU_RUNNABLE)) {
+            fails++;
+            printf("FAIL trap_fuzz: WFI should %s: ICH_VMCR_EL2.VENG1 %u, CNTV_CTL_EL0.ENABLE %u "
+                   "IMASK %u, PPI masked %u, others queued %u, their other bits %u\n",
+                   block ? "block" : "yield", veng1, enable, imask, ppi, others, i / 32U);
+        }
+    }
+    CHECK(blocked == 34U && yielded == 30U, "how many WFIs block and how many yield");
+}
+
+/* A value register written, then its control register, then read back. A
+ * context ID breakpoint (BT 0b0011) compares all of CONTEXTIDR_EL1, so a
+ * breakpoint value keeps [1:0]; a watchpoint value's are RES0. */
+static void test_debug_values(void)
+{
+    fixed(5);
+    const struct vdebug was = V->arch.dbg;
+
+    for (u32 i = 0; i < 10U; i++) {
+        const bool bp = i < 6U;
+        const u32 n = bp ? i : i - 6U, op2 = bp ? 4U : 6U;
+        const u64 v = 0xFEDCBA9876543213ULL, want = bp ? v : v & ~3ULL;
+
+        fixed(5);
+        REG(R_DFR0) = 0x10305106U;              /* 6 breakpoints, 4 watchpoints */
+        V->regs.x[1] = v;
+        V->regs.x[2] = bp ? 0x003001E7U : 0x1FFFU;
+        V->regs.x[3] = ~want;
+        begin();
+        go(sys_esr(2, 0, 0, n, op2, 1, true));
+        go(sys_esr(2, 0, 0, n, op2 + 1U, 2, true));
+        go(sys_esr(2, 0, 0, n, op2, 3, false));
+        const u64 live = bp ? V->arch.dbg.bvr[n] : V->arch.dbg.wvr[n], got = V->regs.x[3];
+
+        checks++;
+        if (live != want || got != want) {
+            fails++;
+            printf("FAIL trap_fuzz: DBG%cVR%u_EL1[1:0]: wrote 0x%llx, the CPU gets 0x%llx, "
+                   "a read 0x%llx, want 0x%llx\n", bp ? 'B' : 'W', n, (unsigned long long)v,
+                   (unsigned long long)live, (unsigned long long)got, (unsigned long long)want);
+        }
+    }
+    V->arch.dbg = was;
+}
+
 /* Reached by an indirect branch (BTYPE 1 to 3), emulated: BTYPE is 0. */
 static void test_btype(void)
 {
@@ -1520,9 +1587,9 @@ static void test_btype(void)
     }
 }
 
-/* What HCRX_EL2, the fine-grained trap registers, CPTR_EL2 and HCR_EL2
- * leave trapped or UNDEFINED, by the enable (En*, n*) bit that is 0 or the
- * CPTR_EL2 trap bit that is 1, and the ID field that must then read less
+/* What HCRX_EL2, the fine-grained trap registers, CPTR_EL2, HCR_EL2 and
+ * MDCR_EL2 leave trapped or UNDEFINED, by the enable (En*, n*) bit that is 0
+ * or the CPTR_EL2 or MDCR_EL2 trap bit that is 1, and the ID field that must then read less
  * than below; a name that ends in * is every field of the register. No
  * field: why a 0 takes nothing from the guest. */
 #define B(n)    (1ULL << (n))
@@ -1532,10 +1599,14 @@ static void test_btype(void)
 #define ISAR2(f) "ID_AA64ISAR2_EL1." f
 #define MMFR3(f) "ID_AA64MMFR3_EL1." f
 enum { HCRX, HFGRTR, HFGWTR, HFGITR, HDFGRTR, HDFGWTR, HAFGRTR, HFGRTR2, HFGWTR2, HFGITR2,
-       HDFGRTR2, HDFGWTR2, CPTR, HCR, NCTL };
+       HDFGRTR2, HDFGWTR2, CPTR, HCR, MDCR, MDCR_PMU, NCTL };
 /* bits: the enable bits of the register, for HCRX every bit it has. No enc:
  * the product's constant, of which only bits are looked at. vm.c, not built
- * here, adds TERR, TLOR and FWB to HCR_EL2_GUEST_BASE. */
+ * here, adds TERR, TLOR and FWB to HCR_EL2_GUEST_BASE, and HPMN and HPMD
+ * to MDCR_EL2_DEBUG_TRAPS for the VM that has the PMU (MDCR_PMU); MDCR is
+ * every other VM's. */
+#define MDCR_BITS  0x40B10FF8AFFE0ULL  /* every field but HPMN */
+#define MDCR_TRAPS 0x8084F60ULL           /* those of them that trap when 1 */
 static const struct { const char *name, *enc; u64 bits; } ctl[NCTL] = {
     [HCRX]     = { "HCRX_EL2",     "s3_4_c1_c2_2", 0x70DFFCFFFULL },
     [HFGRTR]   = { "HFGRTR_EL2",   "s3_4_c1_c1_4", 0xFFF4ULL << 48 },
@@ -1550,7 +1621,9 @@ static const struct { const char *name, *enc; u64 bits; } ctl[NCTL] = {
     [HDFGRTR2] = { "HDFGRTR2_EL2", "s3_4_c3_c1_0", 0x1DFFFFFU },
     [HDFGWTR2] = { "HDFGWTR2_EL2", "s3_4_c3_c1_1", 0x1F9FFBFU },
     [CPTR]     = { "CPTR_EL2",     NULL, B(8) | B(12) | B(20) | B(30) },
-    [HCR]      = { "HCR_EL2",      NULL, B(40) | B(41) | B(53) | B(56) } };
+    [HCR]      = { "HCR_EL2",      NULL, B(40) | B(41) | B(53) | B(56) },
+    [MDCR]     = { "MDCR_EL2",     NULL, MDCR_BITS },
+    [MDCR_PMU] = { "MDCR_EL2 with the PMU", NULL, MDCR_BITS } };
 static const struct { u8 reg; u64 bits; const char *bit, *field; u8 below; const char *why; }
 contract[] = {
     { HCRX, B(0), "EnAS0", "ID_AA64ISAR1_EL1.LS64", 3, NULL },
@@ -1630,14 +1703,43 @@ contract[] = {
     { HCR, B(53), "EnSCXT", "ID_AA64PFR0_EL1.CSV2", 2, NULL },
     { HCR, B(53), "EnSCXT", "ID_PFR0_EL1.CSV2", 2, NULL },
     { HCR, B(53), "EnSCXT", PFR1("CSV2_frac"), 2, NULL },
-    { HCR, B(56), "ATA", PFR1("MTE"), 1, NULL } };
+    { HCR, B(56), "ATA", PFR1("MTE"), 1, NULL },
+    { MDCR, B(5), "not TPMCR", DFR0("PMUVer"), 1, NULL },
+    { MDCR, B(5), "not TPMCR", "ID_DFR0_EL1.PerfMon", 1, NULL },
+    { MDCR, B(6), "not TPM", DFR0("PMUVer"), 1, NULL },
+    { MDCR, B(6), "not TPM", "ID_DFR0_EL1.PerfMon", 1, NULL },
+    { MDCR, B(7), "HPME", NULL, 0, "counters from HPMN up: no guest has them" },
+    { MDCR, B(8), "not TDE", NULL, 0, "a guest's BRK is its own" },
+    { MDCR, B(9), "not TDA", NULL, 0, "vdebug.c emulates them" },
+    { MDCR, B(10), "not TDOSA", NULL, 0, "vdebug.c emulates them" },
+    { MDCR, B(11), "not TDRA", NULL, 0, "MDRAR_EL1 reads 0" },
+    { MDCR, B(12) | B(13), "E2PB", DFR0("PMSVer"), 1, NULL },
+    { MDCR, B(14), "not TPMS", DFR0("PMSVer"), 1, NULL },
+    { MDCR, B(15), "EnSPM", DFR1("SPMU"), 1, NULL },
+    { MDCR, B(17), "HPMD", NULL, 0, "counting at EL2, not a guest's register" },
+    { MDCR, B(19), "not TTRF", DFR0("TraceFilt"), 1, NULL },
+    { MDCR, B(19), "not TTRF", "ID_DFR0_EL1.TraceFilt", 1, NULL },
+    { MDCR, B(23), "HCCD", NULL, 0, "counting at EL2, not a guest's register" },
+    { MDCR, B(24) | B(25), "E2TB", DFR0("TraceBuffer"), 1, NULL },
+    { MDCR, B(26), "HLP", NULL, 0, "counters from HPMN up: no guest has them" },
+    { MDCR, B(27), "not TDCC", NULL, 0, "TDA traps the DCC too" },
+    { MDCR, B(28), "MTPME", DFR0("MTPMU"), 1, NULL },
+    { MDCR, B(28), "MTPME", "ID_DFR1_EL1.MTPMU", 1, NULL },
+    { MDCR, B(29), "HPMFZO", NULL, 0, "counters from HPMN up: no guest has them" },
+    { MDCR, B(30) | B(31), "PMSSE", DFR0("PMSS"), 1, NULL },
+    { MDCR, B(36), "HPMFZS", NULL, 0, "counters from HPMN up: no guest has them" },
+    { MDCR, B(40) | B(41), "PMEE", DFR0("SEBEP"), 1, NULL },
+    { MDCR, B(40) | B(41), "PMEE", DFR1("EBEP"), 1, NULL },
+    { MDCR, B(43), "EBWE", DFR0("DebugVer"), 11, NULL },
+    { MDCR, B(50), "EnSTEPOP", "ID_AA64DFR2_EL1.STEP", 1, NULL } };
 #define NCONTRACT (sizeof(contract) / sizeof(contract[0]))
 
-/* the read trap register whose rows a write one shares: the same bits */
+/* the register whose rows this one shares, the same bits: a write trap
+ * register its read one's */
 static u32 rows_of(u32 c)
 {
     return c == HFGWTR ? HFGRTR : c == HDFGWTR ? HDFGRTR : c == HFGWTR2 ? HFGRTR2 :
-           c == HDFGWTR2 ? HDFGRTR2 : c;
+           c == HDFGWTR2 ? HDFGRTR2 : c == MDCR_PMU ? MDCR : c;
 }
 
 static void contract_bad(u32 c, const char *bit, const char *what)
@@ -1671,7 +1773,10 @@ static void test_id_contract(void)
         u64 known = 0;
 
         val[c] = c == CPTR ? ~CPTR_EL2_INIT & ctl[c].bits :     /* a 1 traps */
-                 c == HCR  ? HCR_EL2_GUEST_BASE & ctl[c].bits : REG(sr_index(ctl[c].enc));
+                 c == HCR  ? HCR_EL2_GUEST_BASE & ctl[c].bits :
+                 c == MDCR ? MDCR_EL2_TRAPS ^ MDCR_TRAPS :
+                 c == MDCR_PMU ? MDCR_EL2_DEBUG_TRAPS ^ MDCR_TRAPS : REG(sr_index(ctl[c].enc));
+        pmu_vm = c != MDCR;
         checks++;
         if ((val[c] & ~ctl[c].bits) != 0U)      /* ~0 too: not written */
             contract_bad(c, "*", "not written, or a trap bit set");
@@ -1711,6 +1816,50 @@ static void test_id_contract(void)
     }
     CHECK(val[HCRX] == B(11) && (id_read(6, 2, 1) >> 16 & 15U) != 0U,
           "HCRX_EL2 is MSCEn alone, and the guest has FEAT_MOPS");
+}
+
+static void mdcr_is(const char *whose, u64 got, u64 want)
+{
+    checks++;
+    if (got == want)
+        return;
+    fails++;
+    printf("FAIL trap_fuzz: MDCR_EL2 %s is 0x%llx, want 0x%llx:", whose, (unsigned long long)got,
+           (unsigned long long)want);
+    for (u32 b = 0; b < 64U; b++) {
+        const char *name = b < 5U ? "HPMN" : "?";
+
+        for (u32 i = 0; i < NCONTRACT; i++)
+            if (contract[i].reg == MDCR && (contract[i].bits & B(b)) != 0U)
+                name = strncmp(contract[i].bit, "not ", 4) == 0 ? contract[i].bit + 4
+                                                                : contract[i].bit;
+        if (((got ^ want) >> b & 1U) != 0U)
+            printf(" %s (bit %u) is %u", name, b, (u32)(got >> b & 1U));
+    }
+    printf("\n");
+}
+
+/* MDCR_EL2 after the boot code ran on old. The macro's asm does not tell
+ * the compiler that it reads and writes sr[]. */
+static u64 mdcr_boot(u64 old)
+{
+    const u32 r = sr_index("mdcr_el2");
+
+    REG(r) = old;
+    __asm__ volatile("" ::: "memory");
+    MDCR_EL2_INIT();
+    __asm__ volatile("" ::: "memory");
+    return REG(r);
+}
+
+/* The traps themselves, in numbers: test_id_contract finds a register
+ * trapped yet reported, not one that is hidden and does not trap. Set are
+ * TPMCR, TPM, TDA, TDOSA, TDRA, TPMS and TTRF; HPMN stays. */
+static void test_mdcr(void)
+{
+    mdcr_is("at boot, HPMN 0,", mdcr_boot(~0x1FULL), 0x84E60U);
+    mdcr_is("at boot, HPMN 31,", mdcr_boot(~0ULL), 0x84E7FU);
+    mdcr_is("of a VM with the PMU, less HPMN and HPMD,", MDCR_EL2_DEBUG_TRAPS, 0x84E00U);
 }
 
 /* The PMU's version, 64-bit and AArch32: at most 8 (PMUv3p8) for the VM
@@ -1804,8 +1953,11 @@ int main(void)
         directed = true;
         test_feature_undef();
         test_wfit();
+        test_wfi_wake();
+        test_debug_values();
         test_btype();
         test_id_contract();
+        test_mdcr();
         test_id_pmu();
         totals();
         directed = false;
