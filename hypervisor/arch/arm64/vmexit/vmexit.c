@@ -645,7 +645,7 @@ static void handle_sysreg_trap(struct arch_regs *regs, u64 esr)
          * registers vdebug does not shadow (Op0=2 except Op1=1, trace and
          * BRBE), the RAS error records (ERRIDR_EL1 zero: no records) and
          * the GIC CPU interface. Any other trapped one is of a feature the
-         * guest is told is absent (PMU, AMU, trace, BRBE, what FGT traps):
+         * guest is told is absent (PMU, SPE, AMU, trace, BRBE, what FGT traps):
          * UNDEF, as on a CPU without it. */
         const bool gic = (op0 == 3U) && (op1 == 0U) && (crn == 12U);
         const bool ras = (op0 == 3U) && (op1 == 0U) && (crn == 5U) &&
