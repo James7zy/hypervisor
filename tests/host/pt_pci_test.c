@@ -3,8 +3,9 @@
  * Host test: enumeration and BAR placement (common pci.c;
  * bridges numbered, windows around their buses) over a fake ECAM, then arch/arm64/guest/pt_pci.c's create-time
  * checks and the VM's trapped ECAM window, over fake IOMMU, Stage-2 and
- * MMIO bus hooks; last, the Function Level Reset of a function that
- * stops for its VM or goes back, over a fake reset and clock.
+ * MMIO bus hooks; the Function Level Reset of a function that stops for
+ * its VM or goes back, over a fake reset and clock; last, the bus
+ * mastering firmware left on.
  */
 #include <string.h>
 #include <board.h>
@@ -52,6 +53,15 @@ struct fn {
 static struct fn fns[16];
 static u32 nfns;
 static u32 cfg_writes;
+
+/* The hypervisor keeps it: a bridge, by class or by header type, an IOMMU. */
+static bool hyp_cls(const struct fn *f)
+{
+    return (f->cs[0x0E] & 0x7FU) == 1U || f->cs[0x0B] == 0x06U || (f->cs[0x0B] == 0x08U && f->cs[0x0A] == 0x06U);
+}
+/* BARs of the others written all ones (sized), and how many of those
+ * writes found I/O, Memory Space or Bus Master still on */
+static u32 sizings, sizings_on;
 
 static void put32(u8 *cs, u32 off, u32 v) { memcpy(cs + off, &v, 4); }
 static u32 get32(const u8 *cs, u32 off) { u32 v; memcpy(&v, cs + off, 4); return v; }
@@ -189,8 +199,13 @@ void pci_cfg_write(u16 bdf, u32 off, u32 size, u32 val)
     if (now_t < f->ready_at)
         return;                                     /* an FLR under way drops it */
     /* A bridge (header type 1) has two BARs; 0x18 up are its buses and windows. */
-    if (off >= 0x10U && off < ((f->cs[0x0E] & 0x7FU) == 1U ? 0x18U : 0x28U) && size == 4U)
+    if (off >= 0x10U && off < ((f->cs[0x0E] & 0x7FU) == 1U ? 0x18U : 0x28U) && size == 4U) {
+        if (val == ~0U && !hyp_cls(f)) {
+            sizings++;
+            sizings_on += (f->cs[0x04] & 7U) != 0U;
+        }
         bar_write(f, 0x10U, f->size, (off - 0x10U) / 4U, val);
+    }
     else if (f->vf_cap != 0U && off >= vf && off < vf + 24U && size == 4U)
         bar_write(f, vf, f->vf_size, (off - vf) / 4U, val);
     else
@@ -1501,6 +1516,49 @@ static void test_flr(void)
     TEST_ASSERT(pt_pci_dev_deassign(&vm[1], 0x18) == 0);
 }
 
+/* Firmware left every function decoding and mastering (a NIC after a
+ * network boot). Off from the scan on, before its BARs are sized: until
+ * the IOMMU is on nothing holds its DMA, and its first VM would find the
+ * old ring running. The hypervisor's own keep it: a bridge forwards by
+ * it. All other command bits stay as they were. */
+static void test_fw_master(void)
+{
+    static const u32 seen_n[2] = { 13, 15 };    /* one port not numbered: 2 fewer */
+    struct vm *m = &vm[2];
+    u64 at;
+
+    for (u32 number = 0; number < 2U; number++) {
+        board();
+        add(PCI_BDF(0, 9, 0), 0x14191022U, 0x0806U, 0);         /* an IOMMU */
+        put32(lookup(0x20)->cs, 0x08, 0);                       /* a bridge that gives no class */
+        for (u32 i = 0; i < nfns; i++)                          /* 00:01.0: I/O, parity, SERR# too */
+            put32(fns[i].cs, 0x04, (get32(fns[i].cs, 0x04) & 0xFFFF0000U) | (i == 1U ? 0x0147U : 6U));
+        sizings = sizings_on = 0;
+        pci_scan(number != 0U);
+        TEST_ASSERT(pci_n_pdevs == seen_n[number] && pdev(0x48) != NULL && pdev(0x100) != NULL);
+        for (u32 i = 0; i < nfns; i++) {
+            u32 was = i == 1U ? 0x0147U : 6U, now = get32(fns[i].cs, 0x04) & 0xFFFFU;
+            u32 want = hyp_cls(&fns[i]) || pdev(fns[i].bdf) == NULL ? was : was & ~4U;
+
+            TEST_ASSERT(now == want && "bus mastering off after the scan, but for bridges and IOMMUs");
+            if (now != want)
+                printf("  %x:%x.%u class %02x%02x: command %x, want %x\n", fns[i].bdf >> 8,
+                       (fns[i].bdf >> 3) & 0x1FU, fns[i].bdf & 7U, fns[i].cs[0x0B], fns[i].cs[0x0A], now, want);
+        }
+        TEST_ASSERT(sizings != 0U);
+        TEST_ASSERT(sizings_on == 0U && "a BAR sized while its function decodes or masters the bus");
+    }
+
+    /* given to a VM: off until its driver turns it on */
+    pci_place_bars(BOARD_PCIE_MMIO, BOARD_PCIE_MMIO_SIZE);
+    TEST_ASSERT(assign(0, 0) == 0 && pt_pci_vm_assign(m) == 0 && pt_pci_dev_assign(m, 0x08) == 0);
+    at = seen(m, 0x08);
+    TEST_ASSERT((rd(m, at + 0x04, 2) & 4U) == 0U && "a VM's first look finds the firmware's bus mastering on");
+    wr(m, at + 0x04, 2, 0x6);
+    TEST_ASSERT((reg(0x08, 0x04) & 6U) == 6U && (rd(m, at + 0x04, 2) & 6U) == 6U);
+    TEST_ASSERT(pt_pci_dev_deassign(m, 0x08) == 0);
+}
+
 int main(void)
 {
     TEST_ASSERT(CONFIG_PCI_ROOT_BUS != 0U || pci_rid_min_bits() == 8U);
@@ -1520,6 +1578,7 @@ int main(void)
     test_intx();
     test_switch();
     test_flr();
+    test_fw_master();
 out:
     printf("pt_pci %s (%d assertions)\n", tests_failed ? "FAIL" : "PASS", tests_run);
     return tests_failed != 0;

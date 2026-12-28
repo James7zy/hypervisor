@@ -202,7 +202,14 @@ static void hook_run(void (*f)(void))
 
 void gic_priority_drop(u32 i) { (void)i; }
 /* a redistributor's PPI registers: any pCPU may write them */
-void gic_deactivate(u32 i) { if (i < 32U) __atomic_store_n(&pc[me].ppi_act[i], 0, RLX); }
+static void (*on_dir)(u32 i);      /* a directed case's: after each DIR of an SPI */
+void gic_deactivate(u32 i)
+{
+    if (i < 32U)
+        __atomic_store_n(&pc[me].ppi_act[i], 0, RLX);
+    else if (on_dir != NULL)
+        on_dir(i);
+}
 static void (*on_vt_off)(void);    /* once, before a disable of PPI 27 lands */
 void gic_ppi_set_enable(u32 cpu, u32 i, bool en)
 {
@@ -3058,6 +3065,60 @@ static void case_suspend_pending(const char *how)
     }
 }
 
+/* A guest with EOImode 1 ends a passed-through line by ICC_DIR_EL1, which
+ * EL2 issues for it. The flush in the same trap acknowledges a release that
+ * came meanwhile (pt_seen), and ptdev then gives the line to another VM: a
+ * DIR still under way would end that VM's interrupt. So a barrier between
+ * the two (its kind, and the isb before it, only the disassembly shows). */
+static u32 dirs, dir_ends, dir_seen;
+static void dir_end(void)                   /* the first barrier after the DIR */
+{
+    dir_ends++;
+    dir_seen = vm[0].vcpu[0].pt_seen;
+}
+static void dir_sent(u32 i)
+{
+    FZ(i == PHYS0);
+    dirs++;
+    host_on_barrier = dir_end;
+}
+static void case_dir_before_release_ack(void)
+{
+    const u32 id = pt_virt(0, 0);
+    struct vcpu *v = &vm[0].vcpu[0];
+    u32 was, slot = 0;
+
+    setup();
+    on(0);
+    FZ(ptdev_assign(&vm[0], PHYS0, id, false) == 0);
+    reroute(0, id, 0);
+    dev_raise(0, 0);
+    FZ(phys_take(0));
+    kick_take(0);
+    for (u32 j = 1; j < 4U; j++)
+        if (LR_ID(live(0)[j]) == id)
+            slot = j;
+    FZ(slot != 0U && LR_ST(live(0)[slot]) == 1U && (live(0)[slot] & ICH_LR_HW) != 0ULL);
+    /* acknowledged, and its priority dropped by the EOI */
+    live(0)[slot] = (live(0)[slot] & ~(3ULL << 62)) | ICH_LR_STATE_ACTIVE;
+    pc[0].sr[FZ_SR_ICH_VMCR_EL2] |= ICH_VMCR_VEOIM;
+    was = v->pt_seen;
+    vm[0].pt_gen++;                         /* another line's release */
+    dirs = dir_ends = 0;
+    on_dir = dir_sent;
+    vgic_deactivate(id);
+    on_dir = NULL;
+    host_on_barrier = NULL;
+    FZ(dirs == 1U && v->pt_seen == vm[0].pt_gen && v->pt_seen != was);
+    if (dir_ends == 0U)
+        fail("no barrier after a DIR EL2 issued for its guest: a release is acknowledged with it under way",
+             __LINE__);
+    else if (dir_seen != was)
+        fail("a release is acknowledged before the barrier after a DIR EL2 issued for its guest", __LINE__);
+    on(2);
+    ptdev_release_vm(&vm[0]);
+}
+
 static u64 env(const char *name, u64 dflt)
 {
     const char *s = getenv(name);
@@ -3118,6 +3179,7 @@ int main(void)
         case_suspend_pending("listed");
         case_suspend_pending("full");
         case_suspend_pending("shared");
+        case_dir_before_release_ack();
         (void)alarm(0);
     }
     for (u32 i = 0; i < rounds && bad == 0U; i++, seed++)

@@ -1,7 +1,8 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
 /* BAR sizing from the all-ones read-back, the static VMs'
- * passthrough tables checked against the devices found at boot, and the
- * configuration access: mechanism one below 0x100, the MCFG's ECAM above. */
+ * passthrough tables checked against the devices found at boot, the
+ * configuration access (mechanism one below 0x100, the MCFG's ECAM above)
+ * and the bus mastering firmware left on. */
 #define _GNU_SOURCE                     /* REG_RIP */
 #include <signal.h>
 #include <stdio.h>
@@ -76,6 +77,17 @@ void __real_pci_cfg_write(u16 bdf, u32 off, u32 size, u32 val);
 u32 __wrap_pci_cfg_read(u16 bdf, u32 off, u32 size);
 void __wrap_pci_cfg_write(u16 bdf, u32 off, u32 size, u32 val);
 
+/* The hypervisor keeps it: a bridge, by class or by header type, an IOMMU. */
+static bool hyp_cls(u16 bdf)
+{
+    const u8 *cs = cs_of(bdf);
+
+    return (cs[0x0E] & 0x7FU) == 1U || cs[0x0B] == 0x06U || (cs[0x0B] == 0x08U && cs[0x0A] == 0x06U);
+}
+/* BARs of the others written all ones (sized), and how many of those
+ * writes found I/O, Memory Space or Bus Master still on */
+static u32 sizings, sizings_on;
+
 u32 __wrap_pci_cfg_read(u16 bdf, u32 off, u32 size)
 {
     u32 v = 0;
@@ -98,8 +110,13 @@ void __wrap_pci_cfg_write(u16 bdf, u32 off, u32 size, u32 val)
         __real_pci_cfg_write(bdf, off, size, val);
     else if (off < 0x10U || off >= ((cs_of(bdf)[0x0E] & 0x7FU) == 1U ? 0x18U : 0x28U))
         memcpy(cs_of(bdf) + off, &val, size);
-    else
+    else {
+        if (val == ~0U && !hyp_cls(bdf)) {
+            sizings++;
+            sizings_on += (cs_of(bdf)[0x04] & 7U) != 0U;
+        }
         bar_reg_write(bdf, off, val);
+    }
 }
 
 /* Mechanism one, caught: port I/O faults in user mode, so each in / out
@@ -529,6 +546,50 @@ static void test_ecam(void)
     TEST_ASSERT(x86_pci_ecam_init(mcfg_of(0xFFFFFFFFFFF00000ULL, 0, 0)) == -1);
 }
 
+/* As arm64's pt_pci_test: firmware left every function decoding and
+ * mastering; the scan turns mastering off, before it sizes the BARs, but
+ * for the hypervisor's own (a bridge forwards by it, AMD's IOMMU is a
+ * function too). All other command bits stay. */
+static void test_fw_master(void)
+{
+    static const struct { u16 bdf, cmd, want; } f[] = {
+        { PCI_BDF(0, 0, 0), 6, 6 },                     /* host bridge */
+        { PCI_BDF(0, 1, 0), 6, 6 },                     /* ISA bridge */
+        { PCI_BDF(0, 2, 0), 6, 6 },                     /* IOMMU */
+        { PCI_BDF(0, 3, 0), 0x0147, 0x0143 },           /* I/O, parity, SERR# too */
+        { PCI_BDF(0, 8, 0), 6, 6 },                     /* the ports; this one gives no class */
+        { PCI_BDF(1, 0, 0), 6, 6 },
+        { PCI_BDF(2, 0, 0), 6, 6 },
+        { PCI_BDF(3, 0, 0), 6, 2 },                     /* behind them */
+    };
+    const u32 n = sizeof(f) / sizeof(f[0]);
+
+    bus_fake = true;
+    ecam_board();
+    fn(PCI_BDF(0, 1, 0), 0x0601U, 0);
+    fn(PCI_BDF(0, 2, 0), 0x0806U, 0);
+    fn(PCI_BDF(0, 3, 0), 0x0200U, 0);
+    put32(cs_of(PCI_BDF(0, 8, 0)) + 0x08, 0);
+    for (u32 i = 0; i < n; i++)
+        put16(cs_of(f[i].bdf) + 0x04, f[i].cmd);
+    sizings = sizings_on = 0;
+    pci_scan(false);
+    TEST_ASSERT(pci_n_pdevs == n);
+    for (u32 i = 0; i < n; i++) {
+        const u8 *cs = cs_of(f[i].bdf);
+        u32 now = cs[0x04] | (u32)cs[0x05] << 8;
+
+        TEST_ASSERT(now == f[i].want && "bus mastering off after the scan, but for bridges and IOMMUs");
+        if (now != f[i].want)
+            printf("  %x:%x.%u class %02x%02x: command %x, want %x\n", f[i].bdf >> 8,
+                   (f[i].bdf >> 3) & 0x1FU, f[i].bdf & 7U, cs[0x0B], cs[0x0A], now, f[i].want);
+    }
+    TEST_ASSERT(sizings != 0U);
+    TEST_ASSERT(sizings_on == 0U && "a BAR sized while its function decodes or masters the bus");
+    bus_fake = false;
+    pci_n_pdevs = 0;
+}
+
 /* BAR (or VF BAR) register `reg` of `bdf`: `size`, type bits `flags`
  * (0x4 64-bit, 0x8 prefetchable), at `at` (its upper half: `hi`). */
 static void sized_bar(u16 bdf, u32 reg, u64 size, u32 flags, u32 at, u32 hi)
@@ -736,6 +797,8 @@ int main(void)
     test_switch();
     if (ecam_mem != MAP_FAILED)
         test_ecam();
+    if (ecam_mem != MAP_FAILED)
+        test_fw_master();
     if (ecam_mem != MAP_FAILED)
         test_vf_bars();
     printf("x86_pci %s (%d assertions)\n", tests_failed ? "FAIL" : "PASS", tests_run);
