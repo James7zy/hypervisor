@@ -64,9 +64,38 @@ stateDiagram-v2
    共用，HSM 收到后查询即可）。guest 的关机 / 重启请求本身只让它的 vCPU 全部 OFF，下一步由 Service VM 决定。对
    Service VM 自身发布的事件没有意义。
 6. **静默的含义加强**：暂停的 pCPU 在确认（ack）之前保存仍在硬件上的该 VM 的 vCPU——RUNNING（排除时）、RUNNABLE
-   （暂停的踢核先被当成抢占）、BLOCKED_IO（H-179 的阻塞点不保存）。BLOCKED 已由 `vcpu_arch_block` 保存，但它的
-   物理定时器仍是唤醒源，EL2 背景定时器与踢核仍可能写它的 vGIC 影子，所以**不**在确认前再保存（再保存会让它
+   （暂停的踢核先被当成抢占）、BLOCKED_IO（H-179 的阻塞点不保存）。BLOCKED 已由 `vcpu_arch_block` 保存，~~但它的
+   物理定时器仍是唤醒源，EL2 背景定时器与踢核仍可能写它的 vGIC 影子，所以~~**不**在确认前再保存（再保存会让它
    永远醒不来）。因此复位的安全性靠：vCPU 全部置 OFF 且“未运行过”，下次进入由 `vcpu_arch_load` 全部重新初始化。
+   **2026-12-28 修订（确认之前放手）**：确认的 pCPU 不再持有这个 VM 的任何 vCPU。以前 BLOCKED 和 OFF 的 vCPU 留在硬件上，
+   确认之后仍会被再保存一次（x86 上，上一代 guest 的 FP 和调试寄存器因此进入重置后的 VM），idle 窗口里的中断也会改写它。
+   现在的次序是：保存（只有 RUNNING、RUNNABLE、BLOCKED_IO）→ `cur_vcpu = NULL`（RELEASE）→ 写 `pause_ack`，循环随后忘掉 `prev`。
+   确认之后：
+   - 要再运行这个 VM 的 vCPU，必须经过 `vcpu_arch_load` 或 `vcpu_arch_resume`；
+   - BLOCKED 的 vCPU 由 `vtimer_wake_arm` 的 EL2 定时器唤醒，不靠留在硬件上的 CNTV；
+   - idle 窗口里的中断看到 `current_vcpu()` 为 NULL，不碰任何 vCPU：kick 直接返回，vtimer PPI 只降优先级，维护中断关掉 `ICH_HCR_EL2`，PMU PPI 屏蔽（下次 `vcpu_arch_resume` 再使能）；
+   - 队列里的旧条目可能比这个 VM 活得久：VM 重建后换了 pCPU，`sched_loop` 取出时按绑定丢弃它。
+   查询位的含义不变（ADR-0028）：这仍不是对 DMA、TLB 和中断发布者的承诺。见 [spec](../superpowers/specs/2026-12-28-lifecycle-model.md)。
+
+   ```mermaid
+   sequenceDiagram
+       participant S as Service VM
+       participant P as pCPU 的 sched_loop
+       participant V as vCPU（内存）
+       participant I as 同一 pCPU 的 idle 窗口
+       S->>P: PAUSE：暂停字，kick
+       P->>P: 安全点：prev 属于这个 VM
+       alt RUNNING / RUNNABLE / BLOCKED_IO
+           P->>V: vcpu_arch_put
+       else BLOCKED / OFF
+           Note over P,V: 已保存 / 没有要保存的
+       end
+       P->>P: cur_vcpu = NULL（RELEASE）
+       P-->>S: pause_ack = 暂停字（RELEASE）
+       P->>P: 忘掉 prev
+       S->>V: reset / destroy：现在只有它在写
+       I->>I: 中断：current_vcpu() 为 NULL，不写 V
+   ```
 7. **复位丢弃的与保留的**：丢弃待处理的 SPI / SGI、vCPU 正在等待的 MMIO 访问（等待标记清除、槽位释放）；
    `HC_IO_REQ_DONE` 在生命周期锁内，晚到的完成找不到等待者（`EBUSY`）；HV-045/ARM 起 arm64 的 `vcpu_arch_destroy`
    还清零寄存器（x0–x30 等）、EL1 状态、FP/SIMD 与定时器。保留：内存（DM 拉起的 VM 在 destroy 后由 DM 清零，HV-035，见 ADR-0038）、经 MEM_REGION 做的 Stage-2
@@ -173,7 +202,7 @@ HSM 的 DESTROY 在消费者锁之后再取 `mem_lock`（锁序 `consumer.lock` 
    对配置了启动镜像的 VM 由此关闭。
 3. **执行**：vCPU0 所在的 pCPU 在 `sched_loop` 的安全点之后调 `vm_restart`，持生命周期锁（2026-12-13 起分批持锁，见下面的修订）：destroy 的主体 → 拷回启动镜像
    → 窗口以外清零 → `cpu_arch_dcache_clean`（guest 关着 MMU 启动）→ create 的主体 → STARTED，vCPU0 RUNNABLE 入队。
-   重启的 VM 的 vCPU 若是本 pCPU 的 `prev`，循环把它忘掉（新的 vCPU0 在硬件上什么也没有，不能被 put）。
+   重启的 VM 的 vCPU 若是本 pCPU 的 `prev`，循环把它忘掉（新的 vCPU0 在硬件上什么也没有，不能被 put）。2026-12-28 补：确认暂停时已经忘掉（规则 6 的修订），这里只是后备。
    不用 reset：reset 保留 MEM_REGION 改过的第二阶段，x86 的 `boot_params` 也只在 create 里生成（vGIC 仿真状态自 2026-12-12 起 reset 也会恢复，见规则 7 的修订）。
    这个 pCPU 在请求未完成时不进 WFI（别的 pCPU 的确认没有人通知它）。
    **2026-12-13 修订（分块写回）**：RAM 不再一次写完。destroy 之后每轮调度循环写回约 2 ms 的量，每批各自持锁，批与批之间

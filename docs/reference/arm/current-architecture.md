@@ -118,6 +118,7 @@
 > `watchdog@90c0000`。ABI 不变。见 [spec](../../superpowers/specs/2026-12-04-dm017-vwdt-design.md)。
 > DM-017/AMD 起 `dm/vwdt.c` 分成后端（`hv_timer`、到期、复位）与两个前端，按构建二选一：arm64 是 SP805，x86（`CONFIG_VWDT_I6300ESB`）
 > 是 i6300ESB PCI 功能，见 [x86 spec](../../superpowers/specs/2026-12-04-dm017amd-i6300esb-design.md)。ARM 行为不变。
+> 2026-12-28 补：两次到期至少相隔 500 µs（`vwdt_arm`），guest 不能用 0 装载值占住 pCPU（[spec](../../superpowers/specs/2026-12-28-lifecycle-model.md) D4）。
 >
 > **DM-013 修订（2026-12-04）**：实时 VM 不依赖 DM。`hyper-dm --rtvm` 拒绝所有由 DM 模拟的设备选项（`--vcon`、`--vblk`、`--vnet`、
 > `--vrnd`、`--vinput`、`--ivshmem`、`--vi2c`、`--vgpio`），在打开 HSM 之前就退出 1；也不再给它 DM 自带的 PL031 与 PCI 总线（arm64 设备树没有
@@ -605,6 +606,9 @@ classDiagram
 - **`percpu.cur_vcpu` 必须是 `struct percpu` 的第一个字段，`PERCPU_SIZE` 固定**：arm64 汇编通过
   `TPIDR_EL2` 读到 `&percpu[id]`，再按偏移取当前 vCPU。这是"arch 汇编读通用结构"的契约，
   `_Static_assert` 钉住（ADR-0015"已知语义耦合"表里接受保留）。
+- **`cur_vcpu` 可以是 NULL**（2026-12-28）：`sched_loop` 首次装载之前，以及确认一次暂停之后到下一次取出之前。确认之前的次序是
+  保存 → `cur_vcpu = NULL` → `pause_ack`，此后这个 pCPU 不碰那个 VM 的 vCPU（图见 [ADR-0037](../../adr/0037-vm-lifecycle-state-machine.md) 规则 6，
+  [spec](../../superpowers/specs/2026-12-28-lifecycle-model.md)）。NULL 只在 EL2 的循环和 idle 窗口里出现；guest 退出的路径上总是非 NULL。
 - **亲和与调度**：每个 vCPU 的 pCPU 由 `vm_config.vcpu_pcpu` 给出，多个 vCPU 可以共用一个 pCPU；
   每个 pCPU 一条运行队列，`sched_loop` 选下一个 vCPU（`common/sched/sched.c`，ADR-0018/0021）。
   post-launched VM 的 `m->config` 是 create 时拷出的副本，DM 在 start 之前可以改其中的亲和与 `rt`（HSM-003）；
@@ -654,8 +658,8 @@ sequenceDiagram
     participant P1 as pCPU1 sched_loop
     G->>L: SYSTEM_RESET → vm_guest_stop：vCPU 全 OFF，暂停，restart = 暂停字，kick pCPU0
     L-->>L: lifeline GUEST_RESET（Service VM 照常收到）
-    P1->>P1: 安全点：确认暂停
-    P0->>P0: 安全点：确认暂停
+    P1->>P1: 安全点：放手（cur_vcpu = NULL），确认暂停
+    P0->>P0: 安全点：放手，确认暂停
     P0->>L: restart_poll → vm_restart（两个 pCPU 都已确认）
     L->>L: destroy 主体（EMPTY），scrub_left = 内存大小，做第一块
     loop 每轮调度循环一批（64 KB 一步，约 2 ms 为止）
@@ -663,7 +667,7 @@ sequenceDiagram
         P0->>L: restart_poll → vm_restart → scrub_step：窗口内拷回、窗口外清零、cpu_arch_dcache_clean
     end
     L->>L: 最后一块之后 create 主体 → STARTED
-    P0->>P0: 入队 vCPU0，忘掉旧的 prev，vcpu_arch_load，从 Image 入口重新启动
+    P0->>P0: 入队 vCPU0，vcpu_arch_load，从 Image 入口重新启动
 ```
 
 RAM 分块写回（[2026-12-13 分块重写](../../superpowers/specs/2026-12-13-chunked-reboot-scrub.md)）：以前 256 MB 一次写完，
@@ -734,9 +738,10 @@ WFI 让出、阻塞、下电、暂停）经 `hv_restore()` 回到本核的 `sche
 
 | INTID | 来源 | 处理 |
 |---|---|---|
-| kick SGI | 跨核踢醒 | 如果本 VM 已下电则停核；否则 `vgic_flush` 把当前 vCPU 待投递的 SGI 与 SPI（各自的 pending 集合）放进 LR1–LR3（HV-042/ARM） |
-| 27 | 虚拟 timer PPI | 一律硬件转发（`vgic_inject_hw`），guest 的 group 1 关着时等在 LR0（2026-12-28 改，[spec](../../superpowers/specs/2026-12-28-vtimer-group-off.md)）。guest 自己屏蔽了 PPI 27 时不送达，只套用屏蔽（`vgic_vtimer_apply`，2026-12-28 补，[spec](../../superpowers/specs/2026-12-28-irq-lifecycle-leftovers.md)） |
-| 23 | PMU 溢出 PPI | 当前 vCPU 的 VM 有 PMU 直通：只做 priority drop，挂到它的 PPI 23 上，`vgic_flush` 列成 HW=1 LR，guest EOI 时一并 deactivate（`vgic_pmu_pend`）；否则是走了的 VM 留下的计数器，屏蔽并 deactivate，下一个 PMU vCPU 加载时再使能（`vgic_pmu_reset`，[spec](../../superpowers/specs/2026-12-13-arm-pmu-passthrough.md) 第 3 片） |
+| kick SGI | 跨核踢醒 | ~~如果本 VM 已下电则停核；~~ 当前 vCPU 是 OFF 或没有当前 vCPU：回到调度循环（2026-12-28 订正）；否则 `vgic_flush` 把当前 vCPU 待投递的 SGI 与 SPI（各自的 pending 集合）放进 LR1–LR3（HV-042/ARM） |
+| 27 | 虚拟 timer PPI | 一律硬件转发（`vgic_inject_hw`），guest 的 group 1 关着时等在 LR0（2026-12-28 改，[spec](../../superpowers/specs/2026-12-28-vtimer-group-off.md)）。guest 自己屏蔽了 PPI 27 时不送达，只套用屏蔽（`vgic_vtimer_apply`，2026-12-28 补，[spec](../../superpowers/specs/2026-12-28-irq-lifecycle-leftovers.md)）。没有当前 vCPU（确认暂停后的 idle 窗口）：只降优先级，留作 Active，下一次 `vgic_restore` 写入新 vCPU 的状态（2026-12-28 补，[spec](../../superpowers/specs/2026-12-28-lifecycle-model.md)） |
+| 25 | vGIC 维护中断（电平） | `vgic_flush` 重填或清空已结束的 LR。没有当前 vCPU，或它是 OFF / ON_PENDING：没有人再填，`ICH_HCR_EL2` 写 0，否则电平线会反复触发；下一次 `vgic_restore` 整个重写它（2026-12-28 补，同上） |
+| 23 | PMU 溢出 PPI | 当前 vCPU 的 VM 有 PMU 直通：只做 priority drop，挂到它的 PPI 23 上，`vgic_flush` 列成 HW=1 LR，guest EOI 时一并 deactivate（`vgic_pmu_pend`）；否则是走了的 VM 留下的计数器，屏蔽并 deactivate，下一个 PMU vCPU 加载时再使能（`vgic_pmu_reset`，[spec](../../superpowers/specs/2026-12-13-arm-pmu-passthrough.md) 第 3 片）；2026-12-28 补：换入（`vcpu_arch_resume`）时也使能，因为暂停中的 PMU VM 自己的溢出也会走到这里 |
 | PL011 SPI | 物理 UART RX | `console_rx_drain()`，设备逻辑不在这里 |
 
 ## 5. 控制台时序

@@ -47,6 +47,8 @@ vCPU 发 kick，hypercall 返回不保证目标已离开硬件。方向正确，
    确认。恢复 RUNNABLE/ON_PENDING 的入队规则，BLOCKED 不伪唤醒。
 9. **不持锁进入 guest/idle/等待远端 ack**；ack 只在调度安全点发布，不在 IRQ handler 里
    先确认再返回。
+   2026-12-28 补：ack 之前的次序是保存 → `cur_vcpu = NULL` → ack，这个 pCPU 从此不持有目标 VM 的 vCPU（[ADR-0037](0037-vm-lifecycle-state-machine.md) 规则 6 的修订）。
+   bit33 的承诺不变，仍只是执行确认。
 
 ```mermaid
 sequenceDiagram
@@ -59,9 +61,9 @@ sequenceDiagram
     H->>R: kick
     H->>I: kick（全 affinity，不只看 RUNNING）
     H-->>S: HC_OK（请求已接受，未必静止）
-    R->>R: 安全点排除 entry，YIELD 后无条件入队
+    R->>R: 安全点排除 entry，保存，cur_vcpu = NULL，无条件入队
     R->>H: release ack(本代)
-    I->>I: 睡眠判据见待确认，或 kick 结束 WFI
+    I->>I: 睡眠判据见待确认，或 kick 结束 WFI；放手（cur_vcpu = NULL）
     I->>H: release ack(本代)
     S->>H: HC_VM_QUERY（有界轮询）
     H-->>S: bit32=1, bit33=1（稳定同代、全部 ack）

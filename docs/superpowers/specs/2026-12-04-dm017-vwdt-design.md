@@ -16,7 +16,7 @@ H-156 刚让实时 VM 脱离 DM：带 `--rtvm` 时 DM 拒绝一切要它模拟�
 
 1. **看门狗在 hypervisor 里**：模拟 ARM SP805（`arm,sp805`，PrimeCell id `0x141805`），和 xvisor 一样，也和本仓库 vuart 一样挂在 VM 自己的
    MMIO 总线上。静态 VM、DM 拉起的 VM、实时 VM 用同一份实现。
-2. **到期语义按 SP805**：第一次数到 0，若 INTEN 置位则拉中断并重新计数；中断没被清掉又数到 0，若 RESEN 置位则复位 VM，否则继续计数。
+2. **到期语义按 SP805**（2026-12-28 补：两次到期至少相隔 500 µs，见 [spec](2026-12-28-lifecycle-model.md) D4）：第一次数到 0，若 INTEN 置位则拉中断并重新计数；中断没被清掉又数到 0，若 RESEN 置位则复位 VM，否则继续计数。
 3. **复位走现有路径**：`vm_guest_stop(m, VM_LIFELINE_GUEST_RESET)`，与 guest 自己发 PSCI SYSTEM_RESET 完全一样——
    静态 VM（有启动镜像）由 hypervisor 重启（HV-047 `vm_restart`），DM 拉起的 VM 由 DM 收到 lifeline 事件后复位并重新装载（DM-003）。
 4. **启用方式**：板级 VM 配置里的 `vwdt_base` / `vwdt_irq`（和 `vuart_base` / `vuart_irq` 同一风格）。qemu_virt 给 VM1 和 VM2；

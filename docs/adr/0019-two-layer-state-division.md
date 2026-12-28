@@ -28,9 +28,10 @@ M11 的上下文切换需要回答"哪些状态在异常入口保存、哪些在
    `spi_shadow_pending` 置位即远端发布更新，保影子弃活读；否则活读。B1 的"无发布者"
    限定解除。
 4. **block 与 put 的 vtimer 分叉**：put/rot = save-then-IMASK（xvisor 先例：过期期限在
-   resume 解掩时电平 PPI 重升）；block = 存影子但 timer 保持 LIVE（阻塞者唯一自身唤醒源）。
+   resume 解掩时电平 PPI 重升）；block = 存影子但 timer 保持 LIVE（~~阻塞者唯一自身唤醒源~~ 2026-12-28 订正：EL2 定时器也会唤醒它，
+   确认暂停之后只靠后者，ADR-0037 规则 6）。
 5. **快路径不变式集（关卡② B1 账单 5 复审结论）**：静态亲和；cur_vcpu 恒为本 pCPU 亲和
-   vCPU；RUNNING 永不入队；无迁移；wake 仅自 BLOCKED。任何松动须重审 `sched_loop`。
+   vCPU（2026-12-28 补：或为 NULL，即首次装载之前，以及确认暂停之后到下一次取出之前；队列里的旧条目取出时按绑定丢弃）；RUNNING 永不入队；无迁移；wake 仅自 BLOCKED。任何松动须重审 `sched_loop`。
 6. **ADR-0018 待决一落定**：`VCPU_EV_YIELD` 边**保留**——有竞争让出与独处阻塞互补
    （B2 实现三分后并存，非吸收）。
 7. **ADR-0018 待决二落定**：spec §4"`switch_to` 唯一公开入口"措辞**宣布被

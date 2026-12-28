@@ -14,8 +14,9 @@
 
 ## 1. 进入前：先 load，再 run
 
-通用接口声明在 `include/vm.h`。每个 pCPU 首先设置 `percpu[id].cur_vcpu` 与本核指针
-（arm64 为 `TPIDR_EL2 = &percpu[id]`），然后：
+通用接口声明在 `include/vm.h`。每个 pCPU 首先设置 ~~`percpu[id].cur_vcpu` 与~~ 本核指针
+（arm64 为 `TPIDR_EL2 = &percpu[id]`）。2026-12-28 订正：`cur_vcpu` 由 `sched_loop` 在每次取出时设置，首次装载之前和确认暂停之后是 NULL
+（[spec](../../superpowers/specs/2026-12-28-lifecycle-model.md)）。然后：
 
 ```c
 /* 省略 CPU 启动、UART 等步骤；这是每个已准备好 vCPU 的进入顺序。 */

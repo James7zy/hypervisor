@@ -105,7 +105,7 @@ guest 写的 `GICD_IROUTER`。vCPU 的 `VMPIDR_EL2` 就是 `vcpu_idx`，所以 A
 
 GICR SGI 帧的第 0 字（SGI/PPI）同理，由 `vgic_ppi_state` 汇总：pending 是还在排队的 SGI（`sgi_pending`）加 LR0..LR3 的 pending 位，再加 `timer_ppi_pend` 为真时的第 27 位（LR0 是 Active 的 HW 槽时手工 pend 的 vtimer，[读回一片](../../superpowers/specs/2026-12-13-arm-vtimer-pend-readback.md)），active 是 LR0..LR3 的 active 位。写 `GICR_ISPENDR0` 会像发送一样把 SGI 放进队列：目标 vCPU 不是 OFF 时，经 `drain` 送达。PPI 位走同一个队列（`sgi_pending` 的第 16..31 位），只有 vtimer PPI 例外：它只放在 LR0，本 vCPU 自己帧上的 `ISPENDR0`/`ICPENDR0` 由 `vgic_vtimer_set_pending` 直接改 LR0；LR0 是 Active 的 HW 槽时改的是物理 PPI 27 的 pending（[vtimer ISPENDR 一片](../../superpowers/specs/2026-12-13-arm-vgic-vtimer-ispendr.md)），同时记在 `timer_ppi_pend` 里，`vgic_restore` 按它把物理 pending 放回给这个 vCPU、对别的 vCPU 清掉（[随 vCPU 换下、换回一片](../../superpowers/specs/2026-12-13-arm-vtimer-pend-switch.md)）；LR0 是只 pending 的 HW 槽时，`ICPENDR0` 把它置 Invalid 并 `gic_deactivate` 物理 PPI 27（[撤销已列入的 vtimer 一片](../../superpowers/specs/2026-12-13-arm-vgic-vtimer-icpendr-hw.md)）。别的 vCPU 的帧上仍然忽略（`shortcut:`）。`GICR_ICPENDR0`/`ICACTIVER0` 除了清队列，也清该 vCPU LR 里的副本（LR1..LR3）；2026-12-28 补：vtimer 在 LR0，`ICACTIVER0` 的第 27 位在写自己的帧时由 `vgic_vtimer_clear_active` 清掉 LR0 的 Active，HW 链接的再停用物理 PPI 27，pending 不动（[spec](../../superpowers/specs/2026-12-28-irq-lifecycle-leftovers.md) P2）；`GICR_ISACTIVER0` 只在写自己的帧时生效，与 `GICD_ISACTIVER` 一样置 Active。
 
-`vgic_lr_clear_vcpu` 持 `vgic_lock` 处理一个 vCPU 的 LR1..LR3：当前 vCPU 改 live LR；不是任何 pCPU 当前 vCPU 的，逐槽 compare-and-swap 保存的 LR；当前 vCPU 改过的槽同时写回保存的 LR（和 `vgic_flush` 一样）：BLOCKED 或被暂停的当前 vCPU 已经保存过，它的 pCPU 换走时不会再保存一次。其它 pCPU 的当前 vCPU 只能由那个 pCPU 改：清除按位记进它的 `lr_clr`，post 阶段 kick 那个 pCPU，由 kick 处理或这个 vCPU 下次 `vgic_restore` 调 `vgic_lr_clear_asked` 在 live LR 上执行（[远程清除一片](../../superpowers/specs/2026-12-13-arm-vgic-remote-lr-clear.md)）。清空的 HW 槽立刻 deactivate 它的物理 SPI；清空的软件电平线在锁外 `virq_eoi` 重采样，有槽空出时锁外 `vgic_vm_refill`。
+`vgic_lr_clear_vcpu` 持 `vgic_lock` 处理一个 vCPU 的 LR1..LR3：当前 vCPU 改 live LR；不是任何 pCPU 当前 vCPU 的，逐槽 compare-and-swap 保存的 LR；当前 vCPU 改过的槽同时写回保存的 LR（和 `vgic_flush` 一样）：BLOCKED 或被暂停的当前 vCPU 已经保存过，它的 pCPU 换走时不会再保存一次（2026-12-28 补：确认暂停之后它不再是当前 vCPU）。其它 pCPU 的当前 vCPU 只能由那个 pCPU 改：清除按位记进它的 `lr_clr`，post 阶段 kick 那个 pCPU，由 kick 处理或这个 vCPU 下次 `vgic_restore` 调 `vgic_lr_clear_asked` 在 live LR 上执行（[远程清除一片](../../superpowers/specs/2026-12-13-arm-vgic-remote-lr-clear.md)）。清空的 HW 槽立刻 deactivate 它的物理 SPI；清空的软件电平线在锁外 `virq_eoi` 重采样，有槽空出时锁外 `vgic_vm_refill`。
 
 2026-12-27 补：~~逐槽 compare-and-swap 保存的 LR~~ 对任何别的 vCPU（换出的也是）都只记 `lr_clr`，列表只由它自己的 pCPU 写。ICPENDR 先记 `lr_clr`，再清待决集合，都在 `vgic_lock` 内。副本离开 LR 时按记录丢掉，但记录留着，供同一中断的另一份副本用；`vgic_flush` 不取记录未执行的 SPI。记录在 kick、换入、阻塞、CPU_OFF 开头执行，或被新的 raise 撤回，或由 `vgic_init` 清空（[清除之后仍投递](../../superpowers/specs/2026-12-27-vgic-late-clear.md)）。
 
@@ -170,7 +170,8 @@ SPI 的 pending 集合由 `target->arch.spi_lock` 保护；live LR 只由目标�
 - **远程**：锁内置位，解锁后 `dsb ish`，再 `gic_kick_pcpu`。
 - **目标核**：kick 分支调用 `vgic_flush(current_vcpu())`。flush 在各自的锁下**取走**已使能的
   SGI/SPI 位，放置后把放不下的**放回**；`sgi_lock` 与 `spi_lock` 从不嵌套。取走与放回之间发布者
-  新置的位留在集合里，由随后的 kick 或下一次 flush 处理。
+  新置的位留在集合里，由随后的 kick 或下一次 flush 处理。2026-12-28 补：确认暂停之后 `current_vcpu()` 是 NULL，kick 不 flush；
+  位留在集合里，等目标下一次换入（[spec](../../superpowers/specs/2026-12-28-lifecycle-model.md) D3）。
 
 2026-12-28 补，屏障规则（[逐对核对表](../../superpowers/specs/2026-12-28-sched-wake-order.md)）：
 

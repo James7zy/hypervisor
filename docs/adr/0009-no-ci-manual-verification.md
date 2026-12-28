@@ -64,6 +64,11 @@
 > **2026-12-28（七续）:** `id_filter_test` 改为对照逐字段清单 `tests/host/id_fields.h`（398 个字段）；`trap_fuzz_test` 共用它，并多一项契约检查：EL2 留作陷入的特性，它的 ID 字段必须不可见。没有新的测试程序，也没有 SKIP。QEMU 门禁的清单不变，`mops` 场景多 5 行：guest 读 NMI、PFR2、FPFR0、MMFR3、MMFR4 都是 0（[spec](../superpowers/specs/2026-12-28-id-hidden-features.md)）。
 >
 > **2026-12-28（八续）:** `trap_fuzz_test` 的契约检查加上 `MDCR_EL2`（有、没有 PMU 的 VM 各一次），并按数值核对它；另有定向用例核对断点和观察点的值、WFI 阻塞还是让出。`gfuzz` 在有 FEAT_IDST 的 CPU 上按 EC 0x18 核对 ID 空间的异常，保留的 ID 寄存器必须读 0，不得有异常。host 与 QEMU 门禁的清单都不变；`-cpu max` 上的 `gfuzz` 是手动跑，不进 `make test`（[spec](../superpowers/specs/2026-12-28-arm-debug-trace-gaps.md)）。
+> **2026-12-28（九续）:** `make host-test` 加入两个测试，共约 1.1 s，没有 SKIP（[spec](../superpowers/specs/2026-12-28-lifecycle-model.md)）：
+> - `lifecycle_model_test`：真实的调度循环、VM 生命周期、vPSCI、vGIC、定时器和 arm64 保存恢复，在 5 个 pCPU（协程）上按种子随机交错，对照模型（ASan/UBSan）。先跑定向用例，再跑种子 1–40 各 100 万步。参数：`LIFE_SEED`、`LIFE_SEEDS`、`LIFE_STEPS`，`LIFE_CASES=0` 去掉定向用例。改动 `sched.c`、`vm_lifecycle.c`、`vpsci.c`、`irq_handler.c` 或 `vgic.c` 时，手动跑一次种子 1–102 × 2000 万步：默认参数抓不到窄的窗口。
+> - `lifecycle_x86_test`：SVM 后端的真实保存恢复，查重置后的 VM 看不到上一代的 XMM 和 DR。
+> QEMU 门禁的清单不变。
+>
 > **2026-12-28（八续）:** 门禁的清单不变，两条规则（[spec](../superpowers/specs/2026-12-28-wall-clock-scenarios.md)）：
 > - **场景内的多轮**：计时判据最多三轮，有一轮达到限值即可；正确性判据每轮都要成立。用到第二轮或第三轮（日志里的 `(round 2)`、`(round 3)`）要写进报告。现在只有 `test-linux` 的看门狗复位和 `test-x86-linux` 的 IPI 计数这样做。
 > - **门禁失败后的重跑**：先保存日志，先解释失败。只有拿得出外部原因的证据（不是推断），才可以重跑一次，两次的结果都要报告。拿不出，就按产品或测试的缺陷处理。
