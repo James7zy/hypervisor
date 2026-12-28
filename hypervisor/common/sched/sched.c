@@ -281,6 +281,11 @@ void sched_loop(u32 pcpu)
          * or yield it from here. */
         if (prev != NULL && prev->owner->config->vcpu_pcpu[prev->vcpu_idx] != pcpu)
             prev = NULL;
+        /* Back from prev's guest and it is OFF: it runs no more (ptdev.c,
+         * drained). Not before the check above: the mark of a vCPU pinned
+         * elsewhere by now is that pCPU's, which may still run its guest. */
+        if (prev != NULL && __atomic_load_n(&prev->state, __ATOMIC_ACQUIRE) == VCPU_OFF)
+            __atomic_store_n(&prev->leaving, 0U, __ATOMIC_RELEASE);
         /* Quantum expired (slice D): the tick's handler only set the flag
          * and unwound via hv_restore, leaving prev RUNNING. Convert it here
          * — the same VCPU_EV_YIELD path a WFI yield takes, so every state

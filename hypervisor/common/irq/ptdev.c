@@ -32,25 +32,19 @@ static u32 drain_gen[IRQ_OWNER_MAX];
 /* Under ptdev_lock: may `phys` go to `to`? Back to the VM it came from,
  * always: an old copy there only ends that VM's own interrupt early. Else
  * each vCPU of the old owner has checked since (pt_seen), or holds
- * nothing it could act on: OFF or ON_PENDING (its next load starts with
- * an empty list), or not its pCPU's current vCPU (it checks at its next
- * load, before its guest runs, and EL2 acts on its saved list only for a
- * line still bound: vgicd_spi_hw) -- what an arch promises by returning
- * true from vm_arch_ptdev_unbind. The fence pairs with that load's
+ * nothing it could act on: OFF and out of its guest (not `leaving`, read
+ * after the state: vm_guest_stop writes it first), or ON_PENDING (its next
+ * load starts with an empty list), or not its pCPU's current vCPU (it
+ * checks at its next load, before its guest runs, and EL2 acts on its saved
+ * list only for a line still bound: vgicd_spi_hw) -- what an arch promises
+ * by returning true from vm_arch_ptdev_unbind. The fence pairs with that load's
  * (arm64: vgic_restore's): the release's pt_gen update happens before
  * this fence through ptdev_lock, so a load whose fence comes later in the
  * SC order reads it. Only a check: the record stays until another VM's
  * bind has succeeded (ptdev_assign), so a refused assign gives no one the
  * line early. Once true for a record it stays true (pt_seen only moves
- * on, a vCPU switched out checks at its load).
- * shortcut: a vCPU another's SYSTEM_OFF has just set OFF (vm_guest_stop)
- * counts as acknowledged while its guest may run on until the kick lands,
- * about one IPI; a release and an assign inside that window, then the
- * new owner's interrupt and an EOI of the old guest, end that interrupt
- * early. Give each vCPU an "off the hardware" flag, set where the kick
- * and the run loop see OFF and checked here for OFF current vCPUs, once a
- * line can change owner within microseconds or the device model moves
- * lines while their guest powers off. */
+ * on, a vCPU switched out checks at its load, one stopped starts again
+ * only after its VM's reset). */
 static bool drained(const struct vm *to, u32 phys)
 {
     if (drain_vm[phys] == 0U || drain_vm[phys] == to->id + 1U)
@@ -63,7 +57,8 @@ static bool drained(const struct vm *to, u32 phys)
         struct vcpu *v = &old->vcpu[i];
         enum vcpu_state st = __atomic_load_n(&v->state, __ATOMIC_ACQUIRE);
 
-        if (st == VCPU_OFF || st == VCPU_ON_PENDING ||
+        if ((st == VCPU_OFF && __atomic_load_n(&v->leaving, __ATOMIC_ACQUIRE) == 0U) ||
+            st == VCPU_ON_PENDING ||
             __atomic_load_n(&percpu[old->config->vcpu_pcpu[i]].cur_vcpu,
                             __ATOMIC_ACQUIRE) != v ||
             (s32)(__atomic_load_n(&v->pt_seen, __ATOMIC_ACQUIRE) - drain_gen[phys]) >= 0)

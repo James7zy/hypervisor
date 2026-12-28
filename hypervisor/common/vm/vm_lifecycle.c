@@ -56,6 +56,7 @@ static void vcpus_off(struct vm *m)
         m->vcpu[i].owner    = m;
         m->vcpu[i].vcpu_idx = i;
         m->vcpu[i].launched = false;
+        __atomic_store_n(&m->vcpu[i].leaving, 0U, __ATOMIC_RELEASE);
         m->vcpu[i].io_wait.active = false;
         if (page != NULL)
             io_req_release(&page->slot[i]);
@@ -519,8 +520,15 @@ void vm_guest_stop(struct vm *m, u32 event)
             unclaimed = 0U;
             cpu_arch_relax();
         }
-        if (vcpu_state_stop(&v->state) == VCPU_RUNNING && pcpu != here)
-            cpu_arch_kick(pcpu);   /* orders the OFF store before the IPI */
+        /* leaving before OFF, for ptdev.c's drained; one OFF already keeps
+         * the mark an earlier stop may have left. */
+        if (__atomic_load_n(&v->state, __ATOMIC_ACQUIRE) != VCPU_OFF) {
+            __atomic_store_n(&v->leaving, 1U, __ATOMIC_RELAXED);
+            if (vcpu_state_stop(&v->state) != VCPU_RUNNING)
+                __atomic_store_n(&v->leaving, 0U, __ATOMIC_RELEASE);   /* in no guest */
+            else if (pcpu != here)
+                cpu_arch_kick(pcpu);   /* orders the OFF store before the IPI */
+        }
         __atomic_store_n(&v->on_claim, 0U, __ATOMIC_RELEASE);
     }
     /* a static VM that kept its boot image is rebooted by the

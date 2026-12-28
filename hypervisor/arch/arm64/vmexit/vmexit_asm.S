@@ -164,6 +164,10 @@ el1_sync_handler:
     mrs     x1, spsr_el2
     str     x1, [x0, #VCPU_SPSR]
 
+    /* The guest's last hardware deactivate is seen by the GIC before EL2
+     * says the guest left (IHI 0069 12.1.6; an IRQ exit: gic_ack_irq). */
+    dsb     nsh
+
     /* handle_exit(struct arch_regs *regs, u64 esr) */
     mrs     x1, esr_el2
     bl      handle_exit

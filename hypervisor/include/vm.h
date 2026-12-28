@@ -58,6 +58,9 @@ struct vcpu {
      * stops it: two siblings asking at once must not both write its
      * registers, and a stop waits for a start already under way. */
     u32 on_claim;
+    /* 1 from a stop that finds this vCPU RUNNING (vm_guest_stop) until its
+     * own pCPU is back in the run loop: OFF, yet its guest may still run. */
+    u32 leaving;
     /* the owner's pt_gen this vCPU's interrupt state was last checked
      * against: written by the arch on the vCPU's own pCPU (arm64:
      * vgic_flush), read by ptdev_assign. */
@@ -381,7 +384,8 @@ void vcpu_arch_sched_dump(const struct vcpu *v);
  * on its pCPU has checked (pt_seen := m's pt_gen). True is a promise
  * ptdev.c's drained relies on: a vCPU checks before its guest runs after
  * each load, behind a SEQ_CST fence after its pCPU's cur_vcpu store (arm64:
- * vgic_restore); a vCPU OFF or ON_PENDING holds no copy at its next load;
+ * vgic_restore); a vCPU OFF (and not `leaving`) or ON_PENDING holds no
+ * copy at its next load;
  * and EL2 acts on the line for a saved copy only while the binding still is
  * that line (vgicd_spi_hw). Called under the PTDEV lock. */
 int  vm_arch_ptdev_bind(struct vm *m, u32 phys, u32 virt, bool level);

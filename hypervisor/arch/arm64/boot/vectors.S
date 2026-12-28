@@ -92,6 +92,7 @@ panic_vector:
 /* no frame save -- the vCPU is parked, and CPU_ON rebuilds it. */
     .globl lower_el_park_entry
 lower_el_park_entry:
+    dsb     nsh                 /* as el1_sync_handler's */
     mrs     x0, esr_el2
     mrs     x1, elr_el2
     b       handle_lower_park

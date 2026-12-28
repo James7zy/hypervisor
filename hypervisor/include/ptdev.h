@@ -20,7 +20,8 @@ struct vm;
 /* Bind physical `phys` to line `virt` of `m`. -1 if either side is taken,
  * out of range or unroutable, the arch refuses the source, or the table is
  * full; PTDEV_EBUSY if another VM released `phys` and a vCPU of it current
- * on its pCPU has not checked since (vm_arch_ptdev_unbind): retry, after
+ * on its pCPU has not checked since (vm_arch_ptdev_unbind), nor left its
+ * guest after a stop (vcpu.leaving): retry, after
  * ptdev_settle. Nothing is left claimed. */
 int  ptdev_assign(struct vm *m, u32 phys, u32 virt, bool level);
 /* No lock held: the VM `phys` was last released from, if one of its vCPUs

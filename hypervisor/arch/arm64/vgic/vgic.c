@@ -910,9 +910,8 @@ static u32 lr_state_bits(struct vcpu *v, u32 base, u64 st)
  * in neither place, so one read may give 0 between two that see it
  * pending. The binding is read without
  * pt_lock, but a line moves to another VM only once this VM's vCPUs have
- * acknowledged (ptdev.c, drained), which this trapped one cannot; one a
- * SYSTEM_OFF has just set OFF runs on at most until its kick lands
- * (drained's shortcut). */
+ * acknowledged or left their guest (ptdev.c, drained), which this trapped
+ * one cannot. */
 u32 vgic_spi_state(struct vm *m, u32 idx, bool active)
 {
     u32 base = idx * 32U;
