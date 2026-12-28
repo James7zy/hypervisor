@@ -149,7 +149,7 @@
 
 ## 已知缺口
 
-1. **D3**：设备运行时拆块没有 break-before-make。要先定设备静默的规则。
+1. **D3**：设备运行时拆块没有 break-before-make。**2026-12-27 已裁定，不改代码**：只有部分撤回 SMMU 的块时会这样拆，HSM ioctl 能做到，但仓库里没有程序这样做；理由、触发条件和以后的首选方案见[拆块 spec](2026-12-28-stage2-live-split.md)。
 2. **弱内存序**：TSan 只查 happens-before，不能证明 `stlr` 对 SMMU 走表足够（见上面的推断）。
 3. **照抄的胶水**：`guest/vm.c` 不编入，`vm_arch_*` 和 vCPU load 的失效顺序是测试里的副本；原文件改了，测试不会知道。
 4. **不模拟的部分**：缓存内容、FWB、页池与 RAM 重叠的检查。OP-TEE 只覆盖翻译入口，中介层由 `optee_med_*` 覆盖。

@@ -111,3 +111,5 @@ sequenceDiagram
 > **2026-12-27:** TLBI 协议补两条。(1) 失败的 `s2_map` 一律要求失效：它可能挂上又还回过表页，走表缓存里会留下指向这页的项，之前第一个叶子就耗尽时漏了。
 > (2) “没有 vCPU 在跑”不包括直通设备：SMMU 域会在设备 DMA 时改，所以表项用 store-release 写，新表页的内容先于指向它的表项可见。
 > 拆块仍没有 break-before-make：输出地址不变，隔离不受影响，但设备自己对这一块的访问可能中止（已知缺口）。见 [spec](../superpowers/specs/2026-12-27-stage2-race-test.md)。
+> 同日裁定不改代码：HSM ioctl 能在设备接着时撤掉 SMMU 块的一部分，但仓库里没有程序这样做。出现以下任一情况时重做，首选让 DM 拉起的 VM 的 SMMU 域一开始就按 4 KB 页映射：
+> 对带直通设备的 VM 部分 UNMAP（balloon、按页回收、热迁移，或单独撤多个 memseg 中的一个）；域开始跟随 PROTECT；真机日志出现 `SMMUv3: event 0x20`。见[拆块 spec](../superpowers/specs/2026-12-28-stage2-live-split.md)。

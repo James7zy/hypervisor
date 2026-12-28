@@ -168,7 +168,7 @@ sequenceDiagram
 - **跟进**：`HC_VM_MEM_REGION` 的 MAP / UNMAP 成功后、hypercall 返回前，`iommu_vm_map` / `iommu_vm_unmap` 改域（有设备接着时）。
   UNMAP 在返回 Service VM 之前已从域里撤掉并失效，加上 destroy 在返回前 `iommu_vm_release`、HSM 返回后才放 pin（ADR-0038），
   页回到 Service VM 或别的 VM 时任何设备都 DMA 不到它。PROTECT 不镜像（`shortcut:`，`hypercall.c`）。
-- **新钩子** `iommu_arch_unmap(m, gpa, len)`：整页、不拆块，失败 -1。`iommu_arch_map` 在设备已接上时由后端失效缓存。
+- **新钩子** `iommu_arch_unmap(m, gpa, len)`：整页，失败 -1。范围端点落在块内时，AMD-Vi 不拆、返回 -1；SMMUv3 和 VT-d 会拆，整段都已映射时只有表页不够才返回 -1（2026-12-27 更正，原写“不拆块”，见[拆块 spec](../superpowers/specs/2026-12-28-stage2-live-split.md)）。`iommu_arch_map` 在设备已接上时由后端失效缓存。
 - **降级**：域的 map / unmap 失败时 VM 的设备全部 detach（挡住）、域清空、归属保留、打一行日志；MEM_REGION 本身照常成功
   （Stage-2 已变，挡住设备是安全的一边）。
 - **锁序**：`vm_lc_lock` → `iommu_lock` → arch 的 Stage-2 锁（叶子）。
