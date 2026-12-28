@@ -70,7 +70,7 @@ RED 调查里一次带计数的 4000 次 storm（develop，临时探针）中，
 - **路由没变就不算改路由**：新的 `irouter_write` 在 `vgic_mmio_lock` 下写影子，只有 `vgicd_spi_target` 算出的目标 vCPU 变了才置
   `post.reroute`。写同一个值、只改高 32 位里 Aff3、或 IRM=1 仍落到 vCPU0，都不碰硬件，也不再搬软件 pending 集合
   （以前每次写都搬一遍）。还留在旧 vCPU 集合里的副本照常由那个 vCPU 的 flush 列出，是合法的投递。
-- **代价**：guest 每改一次路由，多一次 RWP 等待，上限由 GIC 决定；路由没变的写没有代价。~~板上的耗时**没有测到**（见「门禁」）。~~ 2026-12-25 补：板上测到了，每次 IROUTER 写平均 0.89 µs、最长 7.9 µs（见下面「2026-12-25 补：板上的 storm」）。
+- **代价**：guest 每改一次路由，多一次 RWP 等待，上限由 GIC 决定（2026-12-28 补：EL2 最多等 10 s，见 [spec](../superpowers/specs/2026-12-28-bounded-hw-waits.md)）；路由没变的写没有代价。~~板上的耗时**没有测到**（见「门禁」）。~~ 2026-12-25 补：板上测到了，每次 IROUTER 写平均 0.89 µs、最长 7.9 µs（见下面「2026-12-25 补：板上的 storm」）。
 - `irq_handler.c` 的 `ponytail:` 注释换成依据：SPI 可以由另一个 PE 失活（IHI 0069G 4.1.1），HW=1 的 LR 把失活送到 Distributor。
 
 ```mermaid

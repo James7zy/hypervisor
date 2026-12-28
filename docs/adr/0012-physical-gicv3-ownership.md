@@ -65,7 +65,7 @@ interface（系统寄存器）**。
 
 | 寄存器 | 偏移 | 本项目的用法 | 作用说明 |
 | --- | --- | --- | --- |
-| `GICR_WAKER` | `0x0014`（RD frame） | 清 `ProcessorSleep`，轮询 `ChildrenAsleep`=0 | 唤醒握手。复位后 redistributor 处于睡眠、不转发任何中断。清 `ProcessorSleep`(bit1) 后须自旋等 `ChildrenAsleep`(bit2) 变 0，表示 redistributor 已上电就绪。这是访问 SGI/PPI 帧前的强制前置步骤。 |
+| `GICR_WAKER` | `0x0014`（RD frame） | 清 `ProcessorSleep`，轮询 `ChildrenAsleep`=0 | 唤醒握手。复位后 redistributor 处于睡眠、不转发任何中断。清 `ProcessorSleep`(bit1) 后须自旋等 `ChildrenAsleep`(bit2) 变 0，表示 redistributor 已上电就绪（2026-12-28 补：最多等 10 s，到期打印 `BUG` 并停机，见 [spec](../superpowers/specs/2026-12-28-bounded-hw-waits.md)）。这是访问 SGI/PPI 帧前的强制前置步骤。 |
 | `GICR_IGROUPR0` | `0x0080`（SGI/PPI 帧，RD_base+`0x10000`） | PPI 27 置位 | 与 GICD_IGROUPR 同义，但作用于本 PE 私有的 INTID 0–31。把 vtimer PPI 27 标为 Group 1 NS。 |
 | `GICR_IPRIORITYR` | `0x0400`（SGI/PPI 帧） | PPI 27 写 `0xA0` | 私有 INTID 的逐字节优先级，含义同 GICD_IPRIORITYR。 |
 | `GICR_ISENABLER0` | `0x0100`（SGI/PPI 帧） | PPI 27 对应位写 1 | 私有 INTID（SGI/PPI）的置位使能。使能 vtimer PPI 27，使其能被转发到 EL2。 |
