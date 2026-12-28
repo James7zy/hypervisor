@@ -183,3 +183,13 @@ sequenceDiagram
   用 Device-nGnRE。上文的“设备不能发 MSI”在 arm64 上变成：设备只能往这一页写，且只能命中 hypervisor 为它的 DeviceID 填的 ITT 项。
 - 物理 ITS 不可用时窗口不存在，域仍然只有 RAM，MSI 绑定一律被拒绝（fail-closed，与 SMMU 不可用时相同）。
 - 去掉门铃映射的变异：设备的 MSI 写在 SMMU 上得到 `F_TRANSLATION`（地址是门铃 IOVA），由 `iommu_fault` 打印并挡住。
+
+## 2026-12-28 修订：表页先到内存，再挂表项
+
+[spec](../superpowers/specs/2026-12-28-iommu-table-order.md)。设备接着时域会变（上文“跟进”），所以走表的单元随时可能读到改了一半的表。
+
+- **规则**：走表不 snoop 缓存的后端，新表页必须先写回内存，才能写指向它的表项。改完再统一刷不够：脏缓存行随时可能被换出。
+- **VT-d**：`npt_fmt` 加 `publish`，`npt.c` 在新表页填好之后、挂上之前调用；`vtd_fmt` 用它 `clflush` 这一页。NPT、EPT 不设，CPU 走表是一致的。不看 `ECAP.C`，一律刷。
+- **AMD-Vi**：`Control.Coherent` 保持置位，读设备表时 snoop；以前被驱动清掉。页表靠 `DTE.SD` = 0，不变。
+- **SMMUv3**：不变，表在 Non-cacheable 内存里。
+- 两个缺陷都只在 host 模型上复现，没有在真机上见过。

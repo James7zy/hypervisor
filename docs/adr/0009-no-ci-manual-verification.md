@@ -52,6 +52,8 @@
 > **2026-12-28:** `make test` 和 `make test-linux` 的清单不变。`make test-hsm-fuzz` 在随机运行之前多一组定向用例（别的进程改动 DM 的 VM2），每次多 20 s（[spec](../superpowers/specs/2026-12-28-dm-foreign-lifecycle.md)）。
 >
 > **2026-12-28（续）:** `make host-test` 加入 `pt_mmio_win3_test`：`pt_mmio_test` 的三页窗口构建（ASan/UBSan）。QEMU 门禁的清单不变（[spec](../superpowers/specs/2026-12-28-hypercall-gaps.md)）。
+>
+> **2026-12-28（再续）:** `make host-test` 加入 `iommu_order_vtd_test`、`iommu_order_amd_test`：真实的 VT-d、AMD-Vi 驱动跑在缓存模型上，查走表的单元在内存里会读到什么。QEMU 的 IOMMU 直接读 guest 内存，QEMU 门禁看不到这类缺陷，所以这一项由 host 测试负责。驱动用 `-fsanitize=thread` 插桩但不链接 libtsan（回调由测试实现），因此不带 `HOST_SAN`，也没有 TSan 测试的 SKIP。参数：种子、随机步数。QEMU 门禁的清单不变（[spec](../superpowers/specs/2026-12-28-iommu-table-order.md)）。
 
 A bare-metal EL2 hypervisor is awkward to unit-test: most of its behaviour is
 only observable on real (or emulated) ARM hardware after a context switch into a
