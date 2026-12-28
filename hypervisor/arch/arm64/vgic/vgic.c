@@ -599,6 +599,11 @@ void vgic_deactivate(u32 vintid)
             gic_deactivate(p);
         else
             (void)vgicd_spi_hw(current_vcpu()->owner, vintid, p, gic_deactivate);
+        /* Done before vgic_flush may acknowledge a release (pt_seen): later
+         * it could end the interrupt of the line's next owner (IHI 0069
+         * 12.1.6; the guest's own deactivate: el1_sync_handler). */
+        asm volatile("isb");
+        dsb_ish();
     }
     vgic_flush(current_vcpu());
 }

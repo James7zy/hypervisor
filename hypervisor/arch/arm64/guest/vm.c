@@ -636,9 +636,14 @@ int vm_arch_ptdev_bind(struct vm *m, u32 phys, u32 virt, bool level)
 /* Forget and disable it (vgicd_spi_unbind), then deactivate at the
  * distributor, and drop a copy still waiting in a pending set: it was
  * acked for the binding that ends here (and pending sets now survive into
- * the next guest's first load). These two need no exclusion from a
- * reroute, which touches neither, and stay outside its leaf lock (the
- * pending sets take spi_lock). A HW LR still live in the guest keeps
+ * the next guest's first load). These two stay outside pt_lock, a leaf
+ * (the pending sets take spi_lock). A reroute (vgic_spi_follow), a flush
+ * or a delivery under way may still put a copy back behind the loop, and
+ * vgic_lock would stop the first only. Accepted: it is one more interrupt
+ * for m, never another VM's, and a software one, its EOI reaching no
+ * line; if m has bound virt again by then, that EOI may end the new
+ * line's interrupt early, and a level line raises it again.
+ * A HW LR still live in the guest keeps
  * the link until its vCPU next checks (vgic_flush, after m's pt_gen moves):
  * true, so the line goes to no other VM before. Until then EL2 acts on the
  * physical SPI for it only while m's binding still is that line
