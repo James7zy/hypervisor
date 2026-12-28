@@ -5,7 +5,7 @@
 #define MDSCR_RW  ((1ULL << 15) | (1ULL << 13) | (1ULL << 12) | 1ULL) /* MDE KDE TDCC SS */
 #define BCR_RW    0x00FFE1E7ULL     /* E PMC BAS HMC SSC LBN BT */
 #define WCR_RW    0x1F1FFFFFULL     /* E PAC LSC BAS HMC SSC LBN WT MASK */
-#define VR_RW     (~3ULL)           /* [1:0] RES0 */
+#define WVR_RW    (~3ULL)           /* [1:0] RES0; not in a BVR: a context ID has them */
 #define OSLSR_OSLM 0x8ULL           /* OSLM = 0b10: OS lock implemented */
 
 static u32 cap(u64 dfr0, u32 lsb, u32 max)
@@ -45,7 +45,7 @@ bool vdebug_access(struct vdebug *d, u32 crn, u32 crm, u32 op2, bool wr, u64 *va
         if (crm < n)
             reg = bp ? (op2 == 4U ? &d->bvr[crm] : &d->bcr[crm])
                      : (op2 == 6U ? &d->wvr[crm] : &d->wcr[crm]);
-        rw(reg, wr, val, (op2 & 1U) == 0U ? VR_RW : (bp ? BCR_RW : WCR_RW));
+        rw(reg, wr, val, (op2 & 1U) == 0U ? (bp ? ~0ULL : WVR_RW) : (bp ? BCR_RW : WCR_RW));
         return true;
     }
     if (crn == 0U && crm == 2U && op2 == 2U) {          /* MDSCR_EL1 */

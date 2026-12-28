@@ -921,10 +921,10 @@ static void t_debug(void)
             got = *reg;
             live = wr;
             /* BCR: E PMC BAS HMC SSC LBN BT; WCR: E PAC LSC BAS HMC SSC LBN
-             * WT MASK. The values: [1:0] RES0 (a context ID breakpoint's are
-             * not, EL2 drops them all the same). */
+             * WT MASK. The values: all of a breakpoint's (a context ID has
+             * [1:0]), a watchpoint's [1:0] are RES0. */
             if (wr)
-                *reg = v & (!ctl ? ~3ULL : bp ? 0x00FFE1E7ULL : 0x1F1FFFFFULL);
+                *reg = v & (!ctl ? (bp ? ~0ULL : ~3ULL) : bp ? 0x00FFE1E7ULL : 0x1F1FFFFFULL);
         }
     } else if (which == 4U) {                           /* MDSCR_EL1: SS TDCC KDE MDE */
         crm = 2;

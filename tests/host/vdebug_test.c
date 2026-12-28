@@ -59,7 +59,8 @@ int main(void)
     wr(&d, 0, 2, 2, 0x8000ULL, A72_DFR0);
     TEST_ASSERT(vdebug_mdscr_hw(&d) == 0x8000ULL);
 
-    /* each pair in its own slot, RES0 bits dropped */
+    /* each pair in its own slot, RES0 bits dropped; a breakpoint value
+     * has none, a context ID uses [1:0] */
     vdebug_reset(&d);
     for (u32 n = 0; n < 6U; n++) {
         wr(&d, 0, n, 4, 0x1000ULL * (n + 1U) + 3U, A72_DFR0);     /* DBGBVRn */
@@ -70,7 +71,7 @@ int main(void)
         wr(&d, 0, n, 7, ~0ULL, A72_DFR0);                         /* DBGWCRn */
     }
     for (u32 n = 0; n < 6U; n++) {
-        TEST_ASSERT(d.bvr[n] == 0x1000ULL * (n + 1U) && d.bcr[n] == 0x00FFE1E7ULL);
+        TEST_ASSERT(d.bvr[n] == 0x1000ULL * (n + 1U) + 3U && d.bcr[n] == 0x00FFE1E7ULL);
         TEST_ASSERT(rd(&d, 0, n, 4, A72_DFR0) == d.bvr[n] && rd(&d, 0, n, 5, A72_DFR0) == d.bcr[n]);
     }
     for (u32 n = 0; n < 4U; n++) {
