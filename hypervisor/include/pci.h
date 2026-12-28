@@ -83,13 +83,14 @@ struct pci_pdev {
      * its VM sees a Null Capability (ID 0) there and cannot write it */
     u64 nullcap;
     /* its PCIe capability (0: none) and Device Control (2) as the scan
-     * found them: what pci_vdev_quiesce puts back after its reset */
+     * found them: what a reset (pci_vdev_quiesce, pci_vdev_assign) puts back */
     u8  pcie;
     u16 devctl, devctl2;
     /* the VM whose last quiesce left it unreset (pci_vdev_quiesce), NULL
      * if none: pci_vdev_assign gives it to no other VM before a reset */
     const struct vm *owed;
-    u64 reset_end, reset_cost;      /* the last reset's, cpu_arch_now() counts */
+    bool fw;        /* as firmware left it: no VM gets it before a reset */
+    u64 reset_end, reset_cost;      /* pci_vdev_quiesce's last, cpu_arch_now() counts */
     /* its last quiesce found it not answering memory with MSI-X vectors
      * its guest left unmasked, and it has no reset: given to no VM again */
     bool unmasked_left;
@@ -329,8 +330,10 @@ void pci_vdev_write(struct pci_vdev *v, u32 off, u32 size, u32 val);
  * -1 if either refuses, with what this call mapped and registered undone
  * and nothing else; -1 too, before anything, for a function left unreset
  * (pci_pdev.owed) that a reset tried now leaves so, unless `m` is the
- * static VM it was left by, and for one left with vectors unmasked that
- * no reset masks (pci_pdev.unmasked_left). m is not running. */
+ * static VM it was left by, for one no VM had yet that does not answer
+ * after its first reset (pci_pdev.fw), and for one left with vectors
+ * unmasked that no reset masks (pci_pdev.unmasked_left). The reset
+ * busy-waits: about 100 ms, 1.8 s at most. m is not running. */
 int  pci_vdev_assign(struct pci_vdev *v, struct vm *m, const struct pci_pdev *p);
 /* [ipa, ipa + len) shares a byte with a memory BAR of a function assigned
  * to m, MSI-X pages included: the hypervisor's mapping, which only
@@ -379,7 +382,7 @@ void pci_vdev_drop(struct pci_vdev *v);
  * still off (a guest reads its BARs before it turns Memory Space on). A
  * function with neither reset is only quiesced (logged). One that does
  * not answer within about a second, a PF while a VF of it is lent, or one whose
- * last reset ended less than nine of its durations ago (a guest
+ * last reset here ended less than nine of its durations ago (a guest
  * rebooting in a loop), stays unreset (pci_pdev.owed). A PF gets its
  * scanned ARI Capable Hierarchy back. First the vectors its guest left
  * unmasked are masked: in D0 (one left in D1-D3hot is put there), past a

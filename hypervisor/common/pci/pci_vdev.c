@@ -832,7 +832,8 @@ static struct pci_pdev *rec_of(const struct pci_pdev *p)
  * stop that long and it acks no pause meanwhile (the device model waits
  * 2 s for one); vm_restart's 2 ms scrub budget does not bound it; a
  * guest rebooting in a loop gets a reset at most every ten of its
- * durations (reset_fn). Not put back: a Resizable BAR's size (none on
+ * durations (reset_fn). The first assign waits as long, a static VM's at
+ * boot, before any VM runs. Not put back: a Resizable BAR's size (none on
  * our boards) and Link Control. Defer the wait (FLR issued, the rest at
  * vm_start or the next assign, as scrub_step) once a real-time VM shares
  * a pCPU with the Service VM or a rebooting VM, or a VM has more than
@@ -845,9 +846,9 @@ static bool flr(const struct pci_pdev *p)
 
     flr_caps(p, &e, &a);
     /* ponytail: assignable unreset, as with Linux's vfio (ADR-0043 has the
-     * risk): what its last guest left running reaches the next VM. Add PM
-     * D3hot to D0 where No_Soft_Reset is 0, or an opt-in, once such a
-     * device goes from one VM to another. */
+     * risk): what firmware or its last guest left running reaches the next
+     * VM. Add PM D3hot to D0 where No_Soft_Reset is 0, or an opt-in, once
+     * such a device goes from one VM to another. */
     if (e == 0U && a == 0U) {
         log_fn(p, "has no function reset: quiesced only");
         return true;
@@ -864,7 +865,7 @@ static bool flr(const struct pci_pdev *p)
     end = cpu_arch_now() + cpu_arch_timer_freq();
     while (pci_cfg_read(b, 0x04, 4) == ~0U) {
         if (cpu_arch_now() >= end) {
-            log_fn(p, "not answering after its reset: given to no other VM");
+            log_fn(p, "not answering after its reset");
             return false;
         }
         wait_ms(1);
@@ -884,8 +885,8 @@ static bool flr(const struct pci_pdev *p)
 }
 
 /* p reset, but not a PF under a VF another VM holds (that would take the
- * VF away), nor, if `limit`, one whose last reset ended less than nine
- * of its durations ago: a guest's reboot loop costs the pCPU at most a
+ * VF away), nor, if `limit`, one whose last limited reset ended less than
+ * nine of its durations ago: a guest's reboot loop costs the pCPU at most a
  * tenth (wrap-safe; a clock behind the last end resets). Otherwise owed
  * one, by `m`, which goes on with it. A record pci_scan did not make
  * (host tests) keeps nothing and is never limited. */
@@ -905,19 +906,23 @@ static void reset_fn(const struct pci_pdev *p, const struct vm *m, bool limit)
         pci_sriov_restore(s);
     if (r != NULL) {
         r->owed = done ? NULL : m;
-        r->reset_end = cpu_arch_now();
-        r->reset_cost = r->reset_end - t;
+        r->fw = r->fw && !done;
+        if (limit) {        /* an assign's is the Service VM's or the boot's, not the guest's */
+            r->reset_end = cpu_arch_now();
+            r->reset_cost = r->reset_end - t;
+        }
     }
 }
 
-/* p is owed a reset that keeps it from `m`: its static VM takes it back
- * as it is. Set before the VM that left it lets the IOMMU go.
+/* p is owed a reset that keeps it from `m`: as firmware left it, from any
+ * VM; as a VM left it, not from that VM if static, which takes it back as
+ * it is (set before that VM lets the IOMMU go).
  * shortcut: so does one it got at run time, not only its configured ones
  * (its own DMA, into its own RAM; another VM is still refused); tell them
  * apart if a static VM must get a run-time function back reset. */
 static bool owed_from(const struct pci_pdev *p, const struct vm *m)
 {
-    return p->owed != NULL && (p->owed != m || m->config->load_order != VM_LOAD_STATIC);
+    return p->fw || (p->owed != NULL && (p->owed != m || m->config->load_order != VM_LOAD_STATIC));
 }
 
 int pci_vdev_assign(struct pci_vdev *v, struct vm *m, const struct pci_pdev *p)
@@ -928,7 +933,7 @@ int pci_vdev_assign(struct pci_vdev *v, struct vm *m, const struct pci_pdev *p)
     if (owed_from(p, m))
         reset_fn(p, p->owed, false);    /* it may answer by now, or its VF be back */
     if (owed_from(p, m)) {
-        log_fn(p, "not reset since its last VM: refused");
+        log_fn(p, "not reset: refused");
         return -1;
     }
     if (p->unmasked_left) {

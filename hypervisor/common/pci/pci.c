@@ -195,7 +195,7 @@ static struct pci_pdev *record(u16 bdf, u32 id, u32 type)
                             .cls = (u16)(pci_cfg_read(bdf, 0x08, 4) >> 16),
                             .pin = (u8)pci_cfg_read(bdf, 0x3D, 1),
                             .line = (u8)pci_cfg_read(bdf, 0x3C, 1),
-                            .cache_line = (u8)pci_cfg_read(bdf, 0x0C, 1) };
+                            .cache_line = (u8)pci_cfg_read(bdf, 0x0C, 1), .fw = true };
     /* DMA and MSIs the firmware left running stop here: no IOMMU holds them
      * yet, and later they would hit the function's VM, whose driver turns
      * bus mastering on itself. INTx too: it would hold a pin other VMs'

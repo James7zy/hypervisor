@@ -1334,7 +1334,7 @@ static void test_flr(void)
     struct pci_pdev *rec, keep;
     struct pci_sriov *s;
     u64 at, t0;
-    u32 n;
+    u32 n, pn;
 
     flr_board();
     m->config = &dm;
@@ -1345,13 +1345,14 @@ static void test_flr(void)
     pff = lookup(0x30);
     /* the reboot: a guest that left MSE, bus mastering, MSI-X and a ring on */
     TEST_ASSERT(pt_pci_dev_assign(m, 0x18) == 0);
+    n = nic->flr_n;
     at = seen(m, 0x18);
     wr(m, at + 0x04, 2, 0x6);
     wr(m, at + 0x72, 2, 0x8000);
     nic->armed = true;
     nic->trpnd = now_t + 250000U;                            /* pending for 250 ms */
     pt_pci_vm_quiesce(m);
-    if (reset_ok(nic, 0)) {
+    if (reset_ok(nic, n)) {
         /* right after it, decoding still off, the BARs read their
          * addresses, and the registers a guest cannot write theirs */
         TEST_ASSERT((reg(0x18, 0x04) & 2U) == 0U && rd(m, at + 0x10, 4) == (u32)pdev(0x18)->bar[0].base &&
@@ -1397,6 +1398,7 @@ static void test_flr(void)
         TEST_ASSERT(released_at >= nic->flr_t + FLR_WAIT);
     /* AF FLR only (no PCIe capability): its TP drains first */
     TEST_ASSERT(pt_pci_dev_assign(m, 0x20) == 0);
+    n = af->flr_n;
     af->armed = true;
     af->trpnd = now_t + 150000U;
     /* a 64-bit BAR above 4 GB and an I/O BAR, as x86 firmware may place
@@ -1406,7 +1408,7 @@ static void test_flr(void)
     rec->bar[0].base = 0x812340000ULL;
     rec->bar[2].base = 0x1200;
     pt_pci_vm_quiesce(m);
-    if (reset_ok(af, 0))        /* both back too */
+    if (reset_ok(af, n))        /* both back too */
         TEST_ASSERT(reg(0x20, 0x10) == 0x12340004U && reg(0x20, 0x14) == 8U && reg(0x20, 0x18) == 0x1201U);
     *rec = keep;
     TEST_ASSERT(pt_pci_dev_deassign(m, 0x20) == 0);
@@ -1423,6 +1425,7 @@ static void test_flr(void)
 
     /* the PF in VM2, its VF 0 lent to VM1 */
     TEST_ASSERT(pt_pci_dev_assign(m, 0x30) == 0);
+    pn = pff->flr_n;
     at = seen(m, 0x30);
     s = pci_sriov_of(0x30);
     wr(m, at + 0x110, 2, 2);                                 /* NumVFs */
@@ -1436,13 +1439,13 @@ static void test_flr(void)
     pff->armed = true;
     /* VM2 reboots: the PF is not reset under the lent VF */
     pt_pci_vm_quiesce(m);
-    TEST_ASSERT(pff->flr_n == 0U && s->on && lookup(0xB0) == vf && vf->armed && vf->flr_n == 0U);
+    TEST_ASSERT(pff->flr_n == pn && s->on && lookup(0xB0) == vf && vf->armed && vf->flr_n == 0U);
     /* the VF back from VM1 (deassign, then VM1's destroy): reset before
      * the VFs go off as VM2's reboot asked; the PF not */
     TEST_ASSERT(s->off_due && pt_pci_dev_deassign(&vm[1], 0xB0) == 0 && released == 0xB0U);
     TEST_ASSERT(released_armed == 0 && "a lent VF is reset before it goes back");
     (void)reset_ok(vf, 0);
-    TEST_ASSERT(pff->flr_n == 0U && !s->on);
+    TEST_ASSERT(pff->flr_n == pn && !s->on);
     wr(m, at + 0x108, 2, 0x19);
     n = vf->flr_n;
     vf->armed = true;
@@ -1467,7 +1470,7 @@ static void test_flr(void)
      * BAR above 4 GB, as x86 firmware may place it (the record only) */
     s->vf_bar[0].base = 0x812300000ULL;
     pt_pci_vm_quiesce(m);
-    (void)reset_ok(pff, 0);
+    (void)reset_ok(pff, pn);
     /* back as scanned, VFs still off: ARI Capable Hierarchy (the VFs'
      * RIDs depend on it) and the VF BARs, which the VM reads (Linux
      * reassigns them otherwise); NumVFs 0 as at a boot */
@@ -1478,7 +1481,7 @@ static void test_flr(void)
     later();
     s->ari = false;
     pt_pci_vm_quiesce(m);
-    (void)reset_ok(pff, 1);
+    (void)reset_ok(pff, pn + 1U);
     TEST_ASSERT((reg(0x30, 0x108) & 0x10U) == 0U && rd(m, at + 0x124, 4) == 0x12300004U);
     s->ari = true;
     TEST_ASSERT(pt_pci_dev_deassign(m, 0x30) == 0);
@@ -1889,6 +1892,7 @@ static void test_cmd_view(void)
     struct vm *m = &vm[2];
     struct fn *f;
     u64 at;
+    u32 n;
 
     for (u32 how = 0; how < 3U; how++) {
         board();
@@ -1934,8 +1938,9 @@ static void test_cmd_view(void)
     TEST_ASSERT(pdev(0x18)->msix == 0U && rd(m, at + 0x70, 4) == 0U);
     wr(m, at + 0x04, 2, 0x406);
     f->extra = 1000000U;
+    n = f->flr_n;
     wr(m, at + 0x48, 2, 0xA830);                            /* Initiate FLR */
-    TEST_ASSERT(f->flr_n == 1U && now_t < f->ready_at);
+    TEST_ASSERT(f->flr_n == n + 1U && now_t < f->ready_at);
     TEST_ASSERT(rd(m, at + 0x04, 4) == 0xFFFFFFFFU && rd(m, at + 0x04, 2) == 0xFFFFU &&
                 rd(m, at + 0x05, 1) == 0xFFU && rd(m, at + 0x70, 4) == 0xFFFFFFFFU && now_t < f->ready_at &&
                 "a function not answering yet reads as if it did");
