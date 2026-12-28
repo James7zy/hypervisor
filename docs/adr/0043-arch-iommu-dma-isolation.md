@@ -39,10 +39,10 @@ sequenceDiagram
 
 | 钩子 | SMMUv3（HV-028/ARM） | AMD-Vi（HV-028/AMD） | VT-d（Intel-Passthrough，移植 ACRN） |
 |---|---|---|---|
-| `present` | IORT / 设备树找到 SMMU；启用前 STE 全部为 abort（`GBPA.ABORT` 也置上） | IVRS 找到 IOMMU；启用前每个 DTE 都写成挡住（`V` = 0 的 DTE 不翻译，设备能碰全部内存） | DMAR 找到 DRHD；启用翻译，上下文表项默认 `P` = 0（`init_iommu`） |
+| `present` | IORT / 设备树找到 SMMU；启用前 STE 全部为 abort（`GBPA.ABORT` 先置上并等它生效，等不到就不启用） | IVRS 找到 IOMMU；启用前每个 DTE 都写成挡住（`V` = 0 的 DTE 不翻译，设备能碰全部内存） | DMAR 找到 DRHD；启用翻译，上下文表项默认 `P` = 0（`init_iommu`） |
 | 域 | 每个 VM 一份 Stage-2 表，一个 S2VMID | 每个 VM 一份 I/O 页表（v1 格式），一个域 ID | 每个 VM 一份二级页表，一个域 ID（`create_iommu_domain`） |
 | `map` / `unmap_all` | 填 / 拆 Stage-2 表，`CMD_TLBI_S12_VMALL` | 填 / 拆 I/O 页表，`INVALIDATE_IOMMU_PAGES` + `COMPLETION_WAIT` | 填 / 拆二级页表，IOTLB 失效 |
-| `attach` | STE：`Config` = S2 only，指向域；`CMD_CFGI_STE` + `CMD_SYNC` | DTE：`V` = `TV` = 1，`Mode`（页表级数）、页表根、`DomainID`、IR = IW = 1；`INVALIDATE_DEVTAB_ENTRY` + `COMPLETION_WAIT` | 上下文表项指向域（`move_pt_device`），上下文缓存失效 |
+| `attach` | STE：先写字 1–7，`CMD_CFGI_STE` + `CMD_SYNC`；再写字 0（`Config` = S2 only），`CMD_CFGI_STE` + `CMD_SYNC` | DTE：`V` = `TV` = 1，`Mode`（页表级数）、页表根、`DomainID`、IR = IW = 1；`INVALIDATE_DEVTAB_ENTRY` + `COMPLETION_WAIT` | 上下文表项指向域（`move_pt_device`），上下文缓存失效 |
 | `detach` / 默认 | STE：`Config` = abort，`CMD_CFGI_STE` + `CMD_SYNC` | DTE：`V` = `TV` = 1、`Mode` = 0、IR = IW = 0（挡住，同 Linux `clear_dte_entry`），失效同上 | 上下文表项 `P` = 0，上下文缓存与 IOTLB 失效 |
 | 故障 | event 队列 `F_TRANSLATION` / `F_PERMISSION` | 事件日志 `IO_PAGE_FAULT` | fault 记录寄存器 |
 
@@ -193,3 +193,12 @@ sequenceDiagram
 - **AMD-Vi**：`Control.Coherent` 保持置位，读设备表时 snoop；以前被驱动清掉。页表靠 `DTE.SD` = 0，不变。
 - **SMMUv3**：不变，表在 Non-cacheable 内存里。
 - 两个缺陷都只在 host 模型上复现，没有在真机上见过。
+
+## 2026-12-28 修订：SMMUv3 的配置次序
+
+[spec](../superpowers/specs/2026-12-28-smmuv3-config-order.md)。按规范原文（IHI 0070 H.a）核对了每一处要同步的写入，改了三处：
+
+- **STE**：打开翻译前，字 1–7 要先 `CFGI_STE` + `SYNC`（§3.21.3.1）。单元可以只缓存 STE 的一部分，否则新的字 0 可能配上旧的表根或 VMID。
+- **`GBPA`**：写之前、写之后都等 `Update` 清零，上限 100 万次读。等不到就拒绝一切直通，而且不动 `CR0`，寄存器保持固件留下的样子；这不是可以依靠的保护，固件的流表可能在后来分给 guest 的 RAM 里。拒绝后，没有分给 VM 的设备与没有 SMMU 的板子一样不受限。
+- **事件队列**：读完记录，`dsb ld`，再写 `EVENTQ_CONS`。
+- 只在 host 模型上复现；QEMU 看不到。RK3588 的 SMMU-600 上新次序能走完，DMA 正常，但那里没有出现过这些缺陷，只算回归。

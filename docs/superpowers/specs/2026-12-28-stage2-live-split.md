@@ -8,7 +8,7 @@
 
 1. **CPU 侧：产品代码没有问题。** 目标 VM 的表只在它没有 vCPU 运行时才会改，恢复运行前整个 VMID 已失效。例外只在测试镜像 `svm_fwb`：它的钩子拆正在运行的调用方 VM 的块。
 2. **SMMU 侧有一条路径，仓库里没有程序走它。** 带直通设备的 DM 拉起的 VM，撤掉 SMMU 块里的一部分 RAM 时，设备可能正在 DMA。Service VM 里的特权进程用 HSM ioctl 就能做到（见“怎样走到”），内核直接发 hypercall 也行。
-3. **走到时，SMMUv3 上隔离不受影响（推断），受影响的是这个 VM 自己的设备**：在 BBML 0 的 SMMU 上，它对这一块的 DMA 可能被中止。
+3. **走到时，SMMUv3 上隔离不受影响（规范，2026-12-28 补：IHI 0070 H.a §3.20.1），受影响的是这个 VM 自己的设备**：在 BBML 0 的 SMMU 上，它对这一块的 DMA 可能被中止。
 4. **VT-d 不适用第 3 条**：同一路径上有隔离缺口，已在另一片修复，见“未决问题”。
 5. arm64 只改正文档，写明哪种改动出现时必须重做，以及那时用哪个方案。
 
@@ -56,12 +56,13 @@ unmap 0 次说明拆块的路径在门禁里**根本没有被试过**：这次�
 ## 架构与硬件
 
 Arm ARM（DDI 0487）和 SMMU 规范（IHI 0070）原文没有读到，标“推断”的是按二手来源和已知规则推出的。
+**2026-12-28 补**：[SMMUv3 的写入次序](2026-12-28-smmuv3-config-order.md)一片取得了 IHI 0070 H.a，SMMU 侧的两行已按原文改；CPU 侧仍是推断。
 
 | 项目 | 内容 | 依据 |
 |---|---|---|
-| 级别 0 | 改块大小必须先写无效项、失效，再写新项（BBM）。不这样做，TLB 里可能同时有块和页两种项 | Linux 提交说明（见下）；CPU 侧为推断 |
+| 级别 0 | 改块大小必须先写无效项、失效，再写新项（BBM）。不这样做，TLB 里可能同时有块和页两种项 | SMMU：规范 §3.21.1，与 Linux 提交说明（见下）一致；CPU 侧为推断 |
 | 级别 1 / 2 | 级别 2 允许直接换大小，SMMU 从多个命中项里任选一个即合规；CPU 仍可能报 TLB conflict abort。级别 1 要借助 nT 位（推断） | QEMU 提交 f8e7163d、75d08a40；[Linux BBML2 讨论](https://lkml.iu.edu/hypermail/linux/kernel/2412.1/05981.html) |
-| 违反时的后果 | CPU 报 TLB conflict abort，SMMU 中止访问并记 `F_TLB_CONFLICT`（0x20），或者用几个项混合出的结果。不会越出该 VMID 本来能到的地址 | 推断 |
+| 违反时的后果 | CPU 报 TLB conflict abort，SMMU 中止访问并记 `F_TLB_CONFLICT`（0x20），或者用几个项混合出的结果。不会越出该 VMID 本来能到的地址 | SMMU：规范 §3.20.1，与 BBML 级别无关（§3.21.1）；检测和上报都不是强制的。CPU：推断 |
 | Cortex-A55 / A76 | `ID_AA64MMFR2_EL1` = 0x1011，BBM（位 55:52）= 0 | QEMU `tcg/cpu64.c:228`、`:361` 的模型值，没有在板上读 |
 | RK3588 的 MMU-600 | SMMUv3.1；BBML 是 v3.2 才有的字段，按级别 0 处理。Intel Agilex 5 的 SMMU TCU 在这几位上也是保留 0 | 推断。板上寄存器没有读，也不允许读 |
 | QEMU SMMUv3 | IDR3.BBML = 2；代码里没有产生 `F_TLB_CONFLICT` 的地方 | `hw/arm/smmuv3.c:309` |
@@ -170,4 +171,4 @@ sequenceDiagram
 ## 没有验证的部分
 
 - 真机上拆块时 DMA 会怎样：没有测，也没有办法不写测试代码就测到。板上现有的直通只有静态 VM1 的网卡（`rk3588/board.h:98`），静态 VM 的域不跟随 hypercall，走不到这条路径。
-- Arm ARM、SMMU 规范、MMU-600 TRM 的原文。
+- Arm ARM、MMU-600 TRM 的原文。SMMU 规范后来读了相关的几节，见“架构与硬件”。

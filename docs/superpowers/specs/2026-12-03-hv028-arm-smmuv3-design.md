@@ -129,5 +129,6 @@ QEMU 上实测：一次越界写报出两条故障（`0xc0302000` 和 `0xc030200
 - **detach / unmap_all 在 QEMU 上没有被执行过**：ARM 没有场景会销毁一个带设备的 VM。这两个函数的顺序由 `iommu_test` 在 host 上覆盖，但 SMMU 命令本身没有被验证。
   触发条件：HV-027/ARM，或者第一个带直通设备的 ARM lifecycle 场景。
 - **`CFGI_STE`、启动时的失效命令**：QEMU 上观察不到（见上面两条没被抓到的变异）。在真机上验证，或者等到有 detach 后再 attach 的场景。
+  2026-12-28 补：两者现在由 host 的 `smmuv3_order_test` 覆盖；attach 改为写 qword 0 之前也 `CFGI_STE` + `SYNC`，`GBPA` 不应答时拒绝直通，见 [spec](2026-12-28-smmuv3-config-order.md)。
 - **真机未验证**：只有 QEMU。屏障（`dsb st` / `dsb ld`）与一致性假设只在 QEMU 上跑过。
 - **MSI 被挡住**是按规范推断的，没有测试。

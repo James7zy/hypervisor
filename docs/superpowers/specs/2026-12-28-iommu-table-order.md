@@ -12,7 +12,7 @@
 |---|---|
 | **VT-d** | **有隔离缺陷，已修。** 设备接着时新增表页或拆块，父表项可能先于新表页进内存。不 snoop 的单元会按旧内容走表：别的 VM 的旧叶子，甚至把 IOMMU 自己的表页当成可写叶子 |
 | **AMD-Vi** | 页表、中断表、命令环没有问题。**设备表有缺陷，已修**：驱动把 `Control.Coherent`（复位值 1）写成 0，IOMMU 读 DTE 不再 snoop，而驱动从不 `clflush` |
-| **SMMUv3** | **不改。** 表在 Non-cacheable 内存里，没有缓存这一层；表项用 store-release 写，已有测试 |
+| **SMMUv3** | **本片不改**（STE 的次序后来另片修，见下）。表在 Non-cacheable 内存里，没有缓存这一层；表项用 store-release 写，已有测试 |
 
 两处都没有在真机上观察到。证据等级：**规范**＝读过原文；**模型**＝真实驱动代码在 host 缓存模型上复现；**代码**＝读代码；**推断**。
 
@@ -29,9 +29,10 @@
 | 表页何时能再用 | `inval_all` 等到完成；`unmap_all` 在 detach 之后。没有问题 | 同左，`COMPLETION_WAIT`。没有问题 | 同左，`CMD_SYNC`。没有问题 |
 | 中途失败 | `npt_map` 撤回本次叶子和空表页，仍刷池并全局失效；`iommu.c` 再 `block_all`。次序缺陷相同 | 留下部分叶子，`block_all` 先 detach 再清空。没有问题 | `s2_map` 撤回并要求失效。没有问题 |
 
-**STE 的半新半旧（不改）**：Linux 在写字 0 之前多做一次 `CFGI_STE` + `SYNC`，因为硬件只保证 64 位原子。本驱动没有这一步，理论上一次跨越两次写的取 STE 可能读到旧的字 1–7。
+**STE 的半新半旧（本片不改；2026-12-28 补：已修，见 [SMMUv3 的写入次序](2026-12-28-smmuv3-config-order.md)）**：Linux 在写字 0 之前多做一次 `CFGI_STE` + `SYNC`，因为硬件只保证 64 位原子。本驱动没有这一步，理论上一次跨越两次写的取 STE 可能读到旧的字 1–7。
 要触发，设备必须在 attach 期间发 DMA；而交出设备前 `pci_vdev_quiesce` 已关掉 bus master 并复位功能，RK3588 的链路由 hypervisor 自己拉起（代码）。
 **重做条件**：出现 attach 时仍可能发 DMA 的设备（不经 quiesce 的交接、平台设备）。
+**2026-12-28 更正**：上面漏了首次交出。那时没有 quiesce，bus master 是固件留下的样子；QEMU 和 RK3588 上是关的。
 
 ### 哪些路径会在设备活着时跑
 
@@ -97,7 +98,7 @@ sequenceDiagram
 | `ECAP.C` = 0 就拒绝该单元 | 客户端平台失去直通 |
 | 改表前先 detach 设备 | 丢掉正常 DMA |
 | AMD-Vi 对 DTE 做 `clflush` | 一个控制位就够 |
-| 顺手给 STE 加一次 `CFGI_STE` + `SYNC` | 现在走不到，却要多一轮 RK3588 门禁 |
+| 顺手给 STE 加一次 `CFGI_STE` + `SYNC` | 现在走不到，却要多一轮 RK3588 门禁（后来与 `GBPA` 合成一片做了） |
 
 ### 不做
 
@@ -188,5 +189,5 @@ QEMU 的 IOMMU 直接读 guest 内存，**任何 QEMU 门禁都看不到这两�
 - 模型不含：`mfence`、中断表、未插桩的产品目标文件里编译器排出的写次序。
 - 已知缺口：VT-d 的 IRTE 改写漏了 `clflush`，或次序不对，现在没有测试能发现（评审去掉 `x86_iommu_rte` 里的 flush，测试仍通过）。现有代码是对的；下次改中断重映射时把 IRTE 加进这个模型。
 - 真机：没有 VT-d 或 AMD-Vi 的机器跑过；`ECAP.C` = 0 的单元有多常见没有查。现代 AMD 处理器内部是否真的理会 Coherent 位不知道。
-- VT-d 规范读的是 rev 4.0，代码注释引用的是 4.1。SMMU 规范和 MMU-600 TRM 没有读到，SMMU 一栏按 Linux 源码、已有板上日志和代码。
+- VT-d 规范读的是 rev 4.0，代码注释引用的是 4.1。SMMU 规范和 MMU-600 TRM 没有读到，SMMU 一栏按 Linux 源码、已有板上日志和代码。2026-12-28 补：STE 部分已按 IHI 0070 H.a 原文核对，见上。
 - `stlr` 对 SMMU 走表是否足够仍是推断；Linux 注释说 `cmpxchg64_release` 就够，与之相符。

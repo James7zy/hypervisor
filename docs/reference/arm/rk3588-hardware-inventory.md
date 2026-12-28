@@ -95,7 +95,7 @@ flowchart LR
 ## 直通白名单（决定）
 
 - **PCIe 端点**：唯一的候选。要先启用 `mmu600_pcie`，在 guest/host 侧补 `iommu-map`（RID → StreamID），
-  再上板核实 SMMU-600 的 IDR 与 StreamID 映射。现有的 SMMUv3 驱动在 QEMU 上可用，板上未跑过。
+  再上板核实 SMMU-600 的 IDR 与 StreamID 映射。现有的 SMMUv3 驱动在 QEMU 上可用；2026-12-28 更正：板上的双 Linux 镜像（`linux_smmu`）自 2026-12-13 起就用它隔离 PCIe 网卡（`0xfc900000`）。
 - **rk-iommu 后面的设备**：不进白名单。rk-iommu 不是 ARM 架构 IOMMU，本仓库没有驱动；而且都是 GPU/VPU 类多媒体设备，路线图 XL-007（Jira HV-89）已明确不做。
 - **没有 IOMMU 的设备**：不进白名单。本仓库的 Linux VM 都是 IPA ≠ PA（VM0 的 IPA `0x40000000` 落在 PA `0x80000000`），
   guest 驱动把 IPA 写进设备的 DMA 地址，设备会写到错误的物理内存。只有 1:1 映射并接受“VM 可 DMA 到任意物理地址”时才可能直通，本仓库不做。
