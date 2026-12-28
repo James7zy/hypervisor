@@ -2,6 +2,13 @@
 
 > **Status:** Accepted. **Milestone:** M3.5 (SMP). Supersedes [[0002-single-global-vm-single-vcpu]].
 
+> **Amended 2026-12-28（[spec](../superpowers/specs/2026-12-28-vtimer-group-off.md)）：vtimer 不再看 VENG1。**
+> Consequences 里 “vtimer on the secondary is VENG1-gated” 一条作废。guest 使能了 PPI 27 而 group 1 还关着时，
+> 时钟照常以 HW=1 挂进 LR0，物理 PPI 停在 Active，等 guest 开 group 后自己应答、停用。
+> 当初担心的 “wedge Active” 不再成立：未使能的 PPI 27 不送达；Active 按 vCPU 保存，重新上线时清掉；`GICR_ICACTIVER0` 能停用它。
+> 原来的软件注入加屏蔽要靠 guest 再写一次 `ISENABLER0` 才能恢复，先使能 PPI、后开 group 的 guest 从此没有时钟。
+> 物理屏蔽只跟随 guest 的 PPI 27 使能位。其余决定不变。
+
 M3.5 turns the single-vCPU machine into a **2-vCPU SMP guest** (an unmodified
 `-smp 2` Linux that reaches `nproc = 2`), with the two vCPUs **statically pinned
 1:1** to two physical CPUs and **no scheduler**. The single-`g_vm`/single-vCPU
@@ -99,7 +106,8 @@ sequenceDiagram
   `ICC_*`, which is EL2's own interface. Dropping these writes silently
   mis-masks the secondary's interrupts and wedges bring-up; this was the
   load-bearing M3.5 debugging finding. (`handle_sysreg_trap` in `vmexit.c`.)
-- **vtimer on the secondary is VENG1-gated:** a guest may arm its physical vtimer
+- **vtimer on the secondary is VENG1-gated** (withdrawn 2026-12-28, see the
+  amendment above)**:** a guest may arm its physical vtimer
   before enabling its virtual GIC interface; a HW-forwarded timer that fires then
   would wedge Active. When the guest's `VENG1 = 0` the handler software-injects
   and masks the physical PPI, re-enabling it when the guest enables its virtual

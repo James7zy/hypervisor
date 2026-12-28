@@ -58,11 +58,11 @@ vCPU1 的 GICR_TYPER，不是物理 pCPU1；真实物理核需加该 VM 的 `pcp
 [vgic] inject HW PPI=27 (timer, ICH_LR0)
 ```
 
-该行表示物理 timer PPI 已进入 EL2，且 guest VENG1 已开启，正在调用
+该行表示物理 timer PPI 已进入 EL2，且 guest 已使能 PPI 27，正在调用
 `vgic_inject_hw()`。它使用 LR0 / HW=1，EL2 只 priority-drop；guest deactivate
 通过 LR 链接释放物理中断。
 
-secondary 启动早期的 VENG1=0 软件回退路径**不打印这行**。旧说明中的
+guest 的 group 1 关着（VENG1=0）时也打印这行（2026-12-28 起）；PPI 27 被 guest 屏蔽时不打印。旧说明中的
 `inject SPI=33 (PL011 RX, ICH_LR1)` 已没有对应代码，敲键不会产生它。
 
 ## 4. 排查时能得出什么结论
@@ -70,7 +70,7 @@ secondary 启动早期的 VENG1=0 软件回退路径**不打印这行**。旧说
 - 在确认 debug 构建正确、guest 已运行到 GIC 初始化后，若仍无 GICD/GICR 日志，
   再检查 Stage-2 hole 与总线注册；单凭“没有日志”不能断定 guest 直通了物理 GIC。
 - GIC 访问正常但无 HW timer 行：区分 timer 尚未触发、物理 IRQ 路由未就绪，以及
-  VENG1=0 回退路径。日志只覆盖其中一个分支。
+  guest 没有使能 PPI 27。有这行而 guest 收不到时，查它的 group 1、PMR 和 PSTATE.I。
 - 键盘无响应：检查 `console_rx_drain → vuart_rx → virq_pulse → vgic_inject_spi` 与目标核
   kick / pending gate，而不是寻找不存在的 SPI 日志。`make test-qemu-vspi` 有
   guest 可见的 RX/IPI/replay 断言，`make test-qemu-shell` 检查焦点和命令交互。

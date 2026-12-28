@@ -133,14 +133,14 @@ sequenceDiagram
 物理 Active。guest 对虚拟 IRQ 的 deactivate 经 LR 的 HW 链接释放物理中断。
 这是 [ADR-0001](../../adr/0001-vtimer-hardware-forwarding.md) 的核心约束。
 
-例外是 secondary 启动早期 `ICH_VMCR_EL2.VENG1 == 0`：guest 还不能接收 Group 1
-虚拟 IRQ，不能让 HW 链接永远卡在 Active。因此改用 LR0 软件 pending，同时 drop、
-deactivate 并屏蔽物理 PPI。屏蔽记在这个 vCPU 上（`timer_ppi_masked`，`vgic_vtimer_mask`），
-`vgic_restore` 按切入 vCPU 自己的值写物理 enable（按 pCPU 缓存，状态不变时不写），
-共享 pCPU 的其它 vCPU 不受影响。guest 之后写虚拟 PPI-27 enable 时，
-`vgicr_write_sgi → vgic_vtimer_mask()` 清掉屏蔽、重新启用物理 PPI；fresh load 也清掉。
-guest 写 `GICR_ICENABLER0` 关掉 PPI 27 时用同一个屏蔽：定时器照样触发，线保持拉高，
-等 `ISENABLER0` 解除屏蔽才送达（[spec](../../superpowers/specs/2026-12-13-arm-vtimer-disable.md)）。
+guest 的 group 1 关着（`ICH_VMCR_EL2.VENG1 == 0`）时也一样：中断等在 LR0，物理 PPI 停在 Active，不会风暴；
+guest 打开 group 后自己应答、停用。`ICC_IGRPEN1_EL1` 不陷入，EL2 不知道它何时打开，所以不能靠软件注入加屏蔽
+（2026-12-28 之前的做法，时钟从此不来，见 [spec](../../superpowers/specs/2026-12-28-vtimer-group-off.md)）。
+
+物理 PPI 27 的屏蔽只跟随 guest 的使能位，记在 vCPU 上（`timer_ppi_masked`，`vgic_vtimer_mask`）：复位后和
+guest 写 `GICR_ICENABLER0` 后为屏蔽，定时器照样触发，线保持拉高，等 `ISENABLER0` 解除屏蔽才送达
+（[spec](../../superpowers/specs/2026-12-13-arm-vtimer-disable.md)）；fresh load 按使能位重算。
+`vgic_restore` 按切入 vCPU 自己的值写物理 enable（按 pCPU 缓存，状态不变时不写），共享 pCPU 的其它 vCPU 不受影响。
 只有写自己的帧才立即屏蔽物理 PPI；写别的 vCPU 的帧只记在那个 vCPU 上，等它下一次切入时由
 `vgic_restore` 套用——那个 pCPU 上此刻可能正跑着别的 VM 的 vCPU。定时器 PPI 到来时，
 handler 先看当前 vCPU 的屏蔽标志：已屏蔽就不送达、重新关掉物理 PPI（物理 PPI 被别的 vCPU 的
@@ -148,9 +148,8 @@ handler 先看当前 vCPU 的屏蔽标志：已屏蔽就不送达、重新关掉
 
 2026-12-28 补：屏蔽标志属于 guest，`vgic_restore` 和 handler 的已屏蔽分支只经 `vgic_vtimer_apply` 套用它，不写它。
 两边没有共同的锁，靠次序：使能方（可能在别的 pCPU）写标志、`dsb ish`、开物理 PPI；套用方关物理 PPI、
-`dsb sy`、**再读一次标志**，已变成使能就重新打开。写标志的只有 guest 对使能寄存器的写、VENG1 未开的分支和
+`dsb sy`、**再读一次标志**，已变成使能就重新打开。写标志的只有 guest 对使能寄存器的写和
 `vgic_init`（[spec](../../superpowers/specs/2026-12-28-irq-lifecycle-leftovers.md) P1）。
-VENG1 未开的分支不走这条次序：它写下的屏蔽可能盖掉别的 vCPU 同时写的 `ISENABLER0`，这时使能仍会丢（已知缺口，同一 spec 的后续 2）。
 
 ## 4. SPI：锁、发布与跨核通知
 
@@ -210,9 +209,9 @@ flowchart TD
     K --> OFF{"所属 VM off?"}
     OFF -->|"是"| HALT["cpu_arch_halt"]
     OFF -->|"否"| RELOAD["vgic_flush<br/>SGI + SPI → LR1–LR3"]
-    A --> TIMER{"timer PPI 27<br/>guest VENG1?"}
+    A --> TIMER{"timer PPI 27<br/>guest 已使能?"}
     TIMER -->|"是"| HW["HW=1 LR0<br/>只 priority-drop"]
-    TIMER -->|"否"| SW["HW=0 LR0<br/>drop + deactivate + mask PPI"]
+    TIMER -->|"否"| MASK["不送达<br/>drop + deactivate + 套用屏蔽"]
     A --> UART["PL011 SPI 33<br/>console_rx_drain<br/>drop + deactivate"]
     UART --> DM["dm: shell / vuart 路由"]
     DM --> HOOK["需要虚拟 IRQ 时<br/>virq_pulse → vGIC"]

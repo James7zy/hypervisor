@@ -160,7 +160,7 @@ QEMU 上另跑 3 个（`red/qmut.txt`）：
 2. 屏障的强度没有动态测试，只有位置（A3）和反汇编。
 3. kdump 没有跑过；P1、P2 在真机上没有专门的用例，板测只说明没有回归。
 4. 别的 vCPU 使能之后马上又屏蔽时，物理 PPI 可能还开着，至多多来一次，处理函数不送达并关掉它。修复前也这样。
-5. VENG1 未开的分支仍可能盖掉同时到来的跨帧使能（后续 2）。
+5. ~~VENG1 未开的分支仍可能盖掉同时到来的跨帧使能（后续 2）。~~（已关，见后续 2）
 6. 关物理 PPI 的写是 Device-nGnRE，`dsb sy` 可能在提前应答时就完成；关掉之后读回一次寄存器可以堵上（推断，没有观察到）。
 7. 对 HW、Active 的 vtimer 依次写 `ISPENDR0`、`ICENABLER0`、`ICACTIVER0`、`ICPENDR0`，会留下一次多余的时钟。
 8. 手工 pend 的 vtimer 到来时，若别的 vCPU 刚屏蔽了它而线是低的，这一次可能丢。
@@ -171,6 +171,7 @@ QEMU 上另跑 3 个（`red/qmut.txt`）：
 
 1. **RWP 与 redistributor 唤醒加上限**（3a、3b）：三处共用一个有时限的等待，超时打印 `BUG` 并停机，同 `its_send`。不照 Linux 继续跑：返回后线可能已换主而旧使能还在。不放进本片：没有 guest 能触发，文件和原因都不同，`gic_v3.c` 还没有 host 测试。下次改这个文件时做。
 2. **VENG1 关着时到来的时钟会一直屏蔽 PPI 27**（分诊时读到，未复现）：`irq_handler.c` 的第三个分支置标志，只有再写 `ISENABLER0` 才解除。这个写还有一个竞态：别的 vCPU 同时写 `ISENABLER0` 时，使能会被它盖掉。修这一条要两样一起解决。先使能 PPI 27、后开 ICC_IGRPEN1 是合法次序，这样的 guest 只收到一次时钟；Linux 若在 CPU_PM 里关 group 1（要有 idle-states 节点，现在没有）也会碰到。候选：像 KVM 一样照常 HW 链接；要先弄清当年“会卡在 Active”的情形，P2 可能已是它的一半。
+   **2026-12-28 补：已修**，按这个候选，分支已删；QEMU 上先复现（[spec](2026-12-28-vtimer-group-off.md)）。
 3. **一次搬一个副本，整跳都在 `vgic_lock` 内**（1a、1b）：ICPENDR 就不会落在一跳中间，`off_hand` 不必再看记录，代码更少（推断）。要重排现有的竞态用例。出现 3 个以上 vCPU 并且并发下线的 guest 时做。
 4. **SYSTEM_OFF 窗口**：每 vCPU 一个“已离开硬件”标志，触发条件见 `drained()` 的 `shortcut:`。
 5. **`+rcpc`**：打开它之前，`sched_vm_resume` 在读 vCPU 状态前加全屏障，并重跑反汇编检查。
