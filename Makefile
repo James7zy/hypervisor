@@ -1096,7 +1096,7 @@ $(BUILD_DIR)/host/hcall_race_test: $(HOST_HCRACE_SRCS) hypervisor/include/hyperc
 HOST_VMVGIC_SRCS := tests/host/vm_vgic_race_test.c $(VGIC_FUZZ_SRCS) hypervisor/arch/arm64/vgic/vgic_its.c \
     hypervisor/common/vm/vm_lifecycle.c hypervisor/common/irq/virq.c hypervisor/common/irq/ptdev.c \
     hypervisor/common/irq/irq_owner.c hypervisor/common/io/io_req.c hypervisor/common/vm/vcpu_state.c \
-    hypervisor/common/mm/pgpool.c
+    hypervisor/common/mm/pgpool.c hypervisor/common/sched/sched.c hypervisor/common/sched/sched_q.c
 $(BUILD_DIR)/host/vm_vgic_race_test: $(HOST_VMVGIC_SRCS) tests/host/vgic_fuzz/arch/sysreg.h \
     hypervisor/arch/arm64/vgic/vgic.h hypervisor/arch/arm64/vgic/vgic_v3_mmio.h \
     hypervisor/arch/arm64/include/arch/vm.h hypervisor/include/vm.h hypervisor/include/spinlock.h \
@@ -1233,7 +1233,8 @@ $(BUILD_DIR)/host/vm_lifecycle_test: tests/host/vm_lifecycle_test.c \
     hypervisor/include/vm.h hypervisor/include/pgpool.h tests/host/host_test.h
 	@mkdir -p $(dir $@)
 	$(HOST_CC) $(HOST_TEST_CFLAGS) -Ihypervisor/arch/x86/include -pthread -DCONFIG_NR_CPUS=4 \
-	    -DCONFIG_NR_VMS=4 -DVM_SCRUB_CHUNK=640 -o $@ tests/host/vm_lifecycle_test.c \
+	    -DCONFIG_NR_VMS=4 -DVM_SCRUB_CHUNK=640 -Wl,--wrap=vcpu_state_stop -o $@ \
+	    tests/host/vm_lifecycle_test.c \
 	    hypervisor/common/vm/vm_lifecycle.c hypervisor/common/mm/pgpool.c \
 	    hypervisor/common/io/io_req.c hypervisor/common/vm/vcpu_state.c
 
@@ -1768,12 +1769,12 @@ $(BUILD_DIR)/host/sbuf_test: $(HOST_SBUF_SRCS) tests/host/host_test.h \
 HOST_PTDEV_SRCS := tests/host/ptdev_test.c hypervisor/common/irq/ptdev.c \
     hypervisor/common/irq/virq.c hypervisor/common/irq/irq_owner.c
 
-$(BUILD_DIR)/host/ptdev_test: $(HOST_PTDEV_SRCS) tests/host/host_test.h \
+$(BUILD_DIR)/host/ptdev_test: $(HOST_PTDEV_SRCS) tests/host/host_test.h tests/host/atomic_hook.h \
     hypervisor/include/ptdev.h hypervisor/include/virq.h \
     hypervisor/include/irq_owner.h hypervisor/include/vm.h
 	@mkdir -p $(dir $@)
 	$(HOST_CC) $(HOST_TEST_CFLAGS) -Ihypervisor/arch/x86/include \
-	    -DCONFIG_NR_CPUS=1 -DCONFIG_NR_VMS=3 -o $@ $(HOST_PTDEV_SRCS)
+	    -include tests/host/atomic_hook.h -DCONFIG_NR_CPUS=1 -DCONFIG_NR_VMS=3 -o $@ $(HOST_PTDEV_SRCS)
 
 # the DMA requester table over a fake IOMMU backend.
 $(BUILD_DIR)/host/iommu_test: tests/host/iommu_test.c hypervisor/common/mm/iommu.c \

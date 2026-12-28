@@ -108,6 +108,24 @@ static void stop(struct vm *v, u32 event)
         vm_guest_stop(v, event);
 }
 
+/* every OFF of vm_guest_stop (the linker's --wrap): whoever sees OFF must
+ * find `leaving` set already */
+static bool load_races, off_races;     /* vCPU1's, between the stop's look and its OFF */
+enum vcpu_state __real_vcpu_state_stop(enum vcpu_state *s);
+enum vcpu_state __wrap_vcpu_state_stop(enum vcpu_state *s);
+enum vcpu_state __wrap_vcpu_state_stop(enum vcpu_state *s)
+{
+    const struct vcpu *v = (const void *)((const char *)s - __builtin_offsetof(struct vcpu, state));
+
+    TEST_ASSERT(*s != VCPU_RUNNING || v->leaving == 1U ||
+                !"a running vCPU set OFF before it is marked leaving");
+    if (load_races && v->vcpu_idx == 1U && *s == VCPU_RUNNABLE)
+        *s = VCPU_RUNNING;
+    if (off_races && v->vcpu_idx == 1U && *s == VCPU_RUNNING)
+        *s = VCPU_OFF;
+    return __real_vcpu_state_stop(s);
+}
+
 /* The last VM to power off powers the platform off, whichever it is; a
  * reset is not a power-off, and a VM with a reboot pending is on. */
 static void system_off_case(void)
@@ -316,6 +334,56 @@ static void reset_counts(void)
     quiesce_iommu = -1;
     arch_create_fail = 0;
     arch_destroy_rc = 0;
+}
+
+/* Only a vCPU stopped while it ran is `leaving`, till its own pCPU sees OFF
+ * (sched_test): a second stop leaves the mark alone, a reset clears it. */
+static void leaving_case(void)
+{
+    static const enum vcpu_state from[] = { VCPU_RUNNING, VCPU_RUNNABLE, VCPU_BLOCKED, VCPU_BLOCKED_IO,
+                                            VCPU_ON_PENDING, VCPU_OFF };
+    struct vm *m = &vm[1];
+
+    if (m->lc != VM_LC_EMPTY) {
+        pause(m, true);
+        TEST_ASSERT(vm_destroy(m) == VM_LC_OK);
+    }
+    TEST_ASSERT(vm_create(m, &vm_configs[1]) == VM_LC_OK && vm_start(m) == VM_LC_OK);
+    x86_this_percpu = &percpu[0];                   /* stopped by its vCPU0 */
+    for (u32 i = 0; i < sizeof(from) / sizeof(from[0]); i++) {
+        u32 want = from[i] == VCPU_RUNNING ? 1U : 0U;
+
+        for (u32 j = 0; j < VCPUS_PER_VM; j++)
+            m->vcpu[j].leaving = 0U;
+        m->vcpu[0].state = VCPU_RUNNING;
+        m->vcpu[1].state = from[i];
+        vm_guest_stop(m, VM_LIFELINE_GUEST_RESET);
+        TEST_ASSERT(m->vcpu[1].state == VCPU_OFF);
+        TEST_ASSERT(m->vcpu[0].leaving == 1U && (m->vcpu[1].leaving == want ||
+                    !"leaving after a stop: 1 for a vCPU that ran, else 0"));
+        vm_guest_stop(m, VM_LIFELINE_GUEST_RESET);
+        TEST_ASSERT(m->vcpu[0].leaving == 1U && (m->vcpu[1].leaving == want ||
+                    !"a second stop changed leaving"));
+    }
+    m->vcpu[1].leaving = 0U;
+    m->vcpu[0].state = VCPU_RUNNING;
+    m->vcpu[1].state = VCPU_RUNNABLE;
+    load_races = true;
+    vm_guest_stop(m, VM_LIFELINE_GUEST_RESET);
+    load_races = false;
+    TEST_ASSERT(m->vcpu[1].leaving == 1U || !"a vCPU loaded as the stop came is not marked leaving");
+    m->vcpu[1].leaving = 0U;
+    m->vcpu[1].state = VCPU_RUNNING;
+    off_races = true;
+    vm_guest_stop(m, VM_LIFELINE_GUEST_RESET);
+    off_races = false;
+    TEST_ASSERT(m->vcpu[1].leaving == 0U || !"a vCPU that went OFF as the stop came is left marked leaving");
+    m->vcpu[0].leaving = m->vcpu[1].leaving = 1U;
+    pause(m, true);
+    TEST_ASSERT(vm_reset(m) == VM_LC_OK);
+    TEST_ASSERT((m->vcpu[0].leaving == 0U && m->vcpu[1].leaving == 0U) ||
+                !"leaving kept across a reset");
+    TEST_ASSERT(vm_destroy(m) == VM_LC_OK);
 }
 
 /* the device model's affinity for post-launched VMs, checked
@@ -819,6 +887,7 @@ int main(void)
     c.load_order = VM_LOAD_POST_LAUNCHED;           /* the DM reloads those */
     TEST_ASSERT(!vm_boot_image_ok(&c));
 
+    leaving_case();
     system_off_case();
     affinity_case();
     printf("vm_lifecycle %s (%d assertions)\n", tests_failed ? "FAIL" : "PASS", tests_run);

@@ -20,6 +20,7 @@
  * VMVGIC_OPS: the service calls; VMVGIC_SEED. */
 #define _POSIX_C_SOURCE 200809L
 #include <pthread.h>
+#include <setjmp.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -33,6 +34,8 @@
 #include <virq.h>
 #include <ptdev.h>
 #include <io_req.h>
+#include <sched.h>
+#include <cpu.h>
 #include "vgic.h"
 #include "vgic_sgi.h"
 #include "vgic_its.h"
@@ -226,7 +229,6 @@ void cpu_arch_halt(void) { printf("FAIL: cpu_arch_halt\n"); exit(1); }
 int printk(const char *fmt, ...) { (void)fmt; return 0; }
 bool vm_is_service(const struct vm *v) { return v->id == 0U; }
 void vm_service_upcall(void) {}
-void sched_wake(struct vcpu *v) { (void)v; }
 /* the teardowns run on a guest whose pCPUs wait at their safe point */
 void vm_pause_query(const struct vm *v, bool *paused, bool *quiesced)
 {
@@ -716,6 +718,89 @@ static void case_raise_after_recreate(void)
     FZ(ptdev_release(m, PHYS) == 0);
 }
 
+/* Directed: VM1's vCPU 0, in its guest on pCPU1 under the real run loop
+ * (sched.c), is servicing the passed-through line, HW-linked in its list,
+ * when the Service VM takes the line back and VM1's watchdog, its timer on
+ * pCPU2, stops the VM (a reset, as a sibling's SYSTEM_RESET would). Till
+ * pCPU1 is back in its loop the guest may still EOI, which deactivates the
+ * physical line whoever has it: VM0 must not get it before, and must then. */
+static jmp_buf out_of_loop;
+void cpu_arch_idle(void) { longjmp(out_of_loop, 1); }
+void cpu_arch_irq_enable(void) {}
+void cpu_arch_irq_disable(void) {}
+void cpu_arch_system_off(void) { printf("FAIL: powered off by a guest reset\n"); exit(1); }
+void cpu_arch_dcache_clean(const void *p, size_t len) { (void)p; (void)len; }
+void vcpu_arch_put(struct vcpu *v) { vgic_save(v); }
+void vcpu_arch_resume(struct vcpu *v) { vgic_restore(v); }
+void vcpu_arch_load(struct vcpu *v)
+{
+    vgic_init(v);
+    vgic_restore(v);
+    g[me].nact = 0;
+}
+static void edge_taken(void)                /* EL2 acknowledges PHYS */
+{
+    on(3);
+    FZ(__atomic_load_n(&p_en[PHYS], RLX) && !__atomic_exchange_n(&p_act[PHYS], 1, RLX));
+}
+void vcpu_arch_run(struct vcpu *v)          /* the guest, till the stop's kick */
+{
+    struct vm *m = v->owner;
+    bool linked = false;
+    int rc;
+
+    boot_regs();
+    __atomic_store_n(&en_gen[PTV], gen, RLX);
+    wr(VGICD_ISENABLER_BASE + 4U, 4, 1U << (PTV - 32U));
+    edge_taken();
+    FZ(ptdev_irq(PHYS));
+    on(1);
+    vgic_flush(v);
+    guest_ack(1);
+    for (u32 j = 1; j < 4U; j++)
+        linked = linked || (LR_ID(live(1)[j]) == PTV && LR_ST(live(1)[j]) == 2U &&
+                            (live(1)[j] & ICH_LR_HW) != 0ULL);
+    FZ(linked);
+    on(0);
+    FZ(ptdev_release(m, PHYS) == 0);
+    FZ(st(v) == VCPU_RUNNING && ptdev_assign(&vm[0], PHYS, PTV, false) == PTDEV_EBUSY);
+    on(2);
+    vm_guest_stop(m, VM_LIFELINE_GUEST_RESET);
+    FZ(st(v) == VCPU_OFF);
+    on(0);
+    rc = ptdev_assign(&vm[0], PHYS, PTV, false);
+    FZ(rc == PTDEV_EBUSY || !"a line given away while its stopped guest still runs");
+    if (rc == 0) {
+        edge_taken();                       /* VM0's */
+        on(1);
+        guest_eoi(1);
+        FZ(p_act[PHYS] != 0U || !"the stopped guest's EOI ended the new owner's interrupt");
+        pset(p_act, PHYS, 0);
+        on(0);
+        FZ(ptdev_release(&vm[0], PHYS) == 0);
+    }
+    on(1);
+}
+static void case_stop_before_assign(void)
+{
+    struct vm *m = &vm[1];
+
+    on(0);
+    FZ(vm_destroy(m) == VM_LC_OK && vm_create(m, &vm_configs[1]) == VM_LC_OK && vm_start(m) == VM_LC_OK);
+    FZ(vm_create(&vm[0], &vm_configs[0]) == VM_LC_OK);
+    FZ(ptdev_assign(m, PHYS, PTV, false) == 0);
+    __atomic_store_n(&pt_boot, gen, RLX);
+    percpu[1].cur_vcpu = percpu[2].cur_vcpu = NULL;
+    sched_init();
+    on(1);
+    if (setjmp(out_of_loop) == 0)
+        sched_loop(1);
+    on(0);
+    FZ(ptdev_assign(&vm[0], PHYS, PTV, false) == 0 ||
+       !"a line still refused after its stopped guest's pCPU left it");
+    FZ(ptdev_release(&vm[0], PHYS) == 0);
+}
+
 static u64 env(const char *name, u64 dflt)
 {
     const char *s = getenv(name);
@@ -752,6 +837,7 @@ int main(void)
     /* gone: the binding released, the line quiet */
     case_raise_after_destroy();
     case_raise_after_recreate();
+    case_stop_before_assign();
     FZ(!p_en[PHYS]);
     FZ(!ptdev_bound(&vm[1], PHYS));
     printf("vm_vgic_race: seed %llu, %u service calls, %u boots, %llu acks + %llu linked, "

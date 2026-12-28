@@ -397,6 +397,51 @@ static void test_drain(void)
     percpu[0].cur_vcpu = NULL;
 }
 
+/* the stop's two stores, in its order */
+const volatile void *host_load_at;
+static struct vcpu *stopped;
+void host_load_hook(void)
+{
+    stopped->leaving = 1U;
+    stopped->state = VCPU_OFF;
+}
+
+/* a vCPU another's stop set OFF while it ran (`leaving`) may still run its
+ * guest: no other VM gets the line till its pCPU has left. */
+static void test_drain_stopped(void)
+{
+    struct vm *a = &vm[1], *b = &vm[2];
+    struct vcpu *v = &a->vcpu[1];                       /* test_drain's fixture */
+
+    v->state = VCPU_RUNNING;
+    v->leaving = 0U;
+    percpu[0].cur_vcpu = v;
+    TEST_ASSERT(ptdev_assign(a, 400, 400, true) == 0);
+    TEST_ASSERT(ptdev_release(a, 400) == 0);
+    TEST_ASSERT(ptdev_assign(b, 400, 400, true) == PTDEV_EBUSY);   /* not checked since */
+
+    /* the stop comes after a look at `leaving`, if that is the first one */
+    stopped = v;
+    host_load_at = &v->leaving;
+    TEST_ASSERT(ptdev_assign(b, 400, 400, true) == PTDEV_EBUSY ||
+                !"a line given away on a leaving read before the state");
+    host_load_at = NULL;
+    host_load_hook();
+    TEST_ASSERT(ptdev_assign(b, 400, 400, true) == PTDEV_EBUSY ||
+                !"a line given away while its stopped guest may still run");
+    TEST_ASSERT(irq_owner_query(400) == IRQ_OWNER_UNASSIGNED);     /* nothing taken */
+    TEST_ASSERT(virq_claim(b, 400, VIRQ_SRC_DM, false) == 0 &&
+                virq_release(b, 400, VIRQ_SRC_DM) == 0);
+    TEST_ASSERT(ptdev_assign(a, 400, 400, true) == 0);             /* back to its own VM */
+    TEST_ASSERT(ptdev_release(a, 400) == 0);
+    TEST_ASSERT(ptdev_assign(b, 400, 400, true) == PTDEV_EBUSY);
+    v->leaving = 0U;
+    TEST_ASSERT(ptdev_assign(b, 400, 400, true) == 0 ||
+                !"a line refused after its stopped guest left");
+    TEST_ASSERT(ptdev_release(b, 400) == 0);
+    percpu[0].cur_vcpu = NULL;
+}
+
 /* ADR-0044: the MSI bindings. */
 static void test_msi(void)
 {
@@ -498,6 +543,7 @@ int main(void)
     test_full();
     test_vm_teardown();
     test_drain();
+    test_drain_stopped();
     test_msi();
 
     printf("ptdev %s (%d assertions)\n", tests_failed ? "FAIL" : "PASS", tests_run);

@@ -289,14 +289,12 @@ void cpu_arch_unmap_ram(void *va, size_t len) { (void)va; (void)len; }
  * accounted to it only after that (pw_set); lvl: a level
  * line, sent and taken as its device says (no count or clear rule); lpi:
  * an LPI, whose CLEAR and DISCARD leave a listed copy (no clear rule), ok
- * the start of its last send the vITS translated; rb, re: reroutes begun and
- * ended, rr the last ended one's window (printed only). All of it
- * relaxed: a stronger order would hide races from TSan. */
+ * the start of its last send the vITS translated. All of it relaxed: a
+ * stronger order would hide races from TSan. */
 struct acct {
-    u64 sends, done, last_send, last_send_end, acks, last_ack, clr, rr, rb, re, rel, ok;
+    u64 sends, done, last_send, last_send_end, acks, last_ack, clr, rel, ok;
     bool lvl, lpi;
 };
-#define CLR_OVER (1ULL << 31)    /* in clr's start half: a reroute overlapped it */
 /* the LPIs of devices 0 and 1 (four events each), translated by the vITS */
 #define NDEV  3U                 /* device 2: tables its guest garbles */
 #define NEV   4U
@@ -550,18 +548,15 @@ static void delivered(struct acct *a, u32 m, u32 c, u32 id)
     u64 t = tick();
     u64 n = __atomic_add_fetch(&a->acks, 1, RLX);
     u64 clr = __atomic_load_n(&a->clr, RLX);
-    u64 ce = clr >> 32, cs = clr & (CLR_OVER - 1ULL);
-    bool over = (clr & CLR_OVER) != 0ULL;
+    u64 ce = clr >> 32, cs = clr & 0xFFFFFFFFULL;
 
     FZ(a->lvl || n <= __atomic_load_n(&a->sends, RLX));   /* never more often than sent */
     if (!a->lvl && !a->lpi && clr != 0U && ce < seen[m][c]) {
         u64 sends = __atomic_load_n(&a->sends, RLX);
-        u64 rr = __atomic_load_n(&a->rr, RLX);
-        /* every send finished before the clear began: it took them all.
-         * A reroute overlapping the clear, ended by now or not, may move a
-         * copy past it (the documented spurious edge, vgicd post-run). */
+        /* every send finished before the clear began: it took them all,
+         * also one a reroute was moving meanwhile. */
         if (__atomic_load_n(&a->done, RLX) == sends &&
-            __atomic_load_n(&a->last_send_end, RLX) < cs && !over)
+            __atomic_load_n(&a->last_send_end, RLX) < cs)
         {
             FZ(!"delivered after its clear");   /* a stale copy */
             printf("  vm%u vcpu%u id %u: clr %llu..%llu seen %llu sends %llu/%llu last %llu..%llu at %llu\n",
@@ -570,10 +565,6 @@ static void delivered(struct acct *a, u32 m, u32 c, u32 id)
                    (unsigned long long)__atomic_load_n(&a->done, RLX),
                    (unsigned long long)__atomic_load_n(&a->last_send, RLX),
                    (unsigned long long)__atomic_load_n(&a->last_send_end, RLX), (unsigned long long)t);
-            printf("  overlap %d, last reroute %llu..%llu, begun %llu ended %llu\n", over,
-                   (unsigned long long)(rr & 0xFFFFFFFFULL), (unsigned long long)(rr >> 32),
-                   (unsigned long long)__atomic_load_n(&a->rb, RLX),
-                   (unsigned long long)__atomic_load_n(&a->re, RLX));
             dump(cs);
         }
         else
@@ -983,21 +974,15 @@ static void msi_send(u32 t)
 static void clear_spi(u32 m, u32 id)
 {
     struct acct *a = spi_acct(m, id);
-    u64 t = tick(), e = __atomic_load_n(&a->re, RLX);
+    u64 t = tick();
 
     wr(true, VGICD_ICPENDR_BASE + 4U * (id / 32U), 4, 1ULL << (id % 32U));
-    /* one begun by now had not ended before */
-    clr_mark(a, t | (__atomic_load_n(&a->rb, RLX) != e ? CLR_OVER : 0ULL));
+    clr_mark(a, t);
 }
 static void reroute(u32 m, u32 id, u32 c)
 {
-    struct acct *a = spi_acct(m, id);
-    u64 t = tick();
-
-    __atomic_fetch_add(&a->rb, 1, RLX);
+    FZ(own_spi(m, id));
     wr(true, VGICD_IROUTER_BASE + 8U * (id - 32U), 8, c);
-    __atomic_fetch_add(&a->re, 1, RLX);
-    amax(&a->rr, tick() << 32 | t);
 }
 
 /* the guest on pCPU p writes its GIC */
@@ -2854,6 +2839,165 @@ static void case_vtimer_icactiver0(void)
     vt_expect(1, lr, true, "GICR_ICACTIVER0 from another vCPU changed a live LR0");
 }
 
+/* ---- an SPI moved between pending sets is in no pCPU's hands ----------- *
+ * Three vCPUs. vCPU 1 is in its CPU_OFF, the clears asked of it done, when
+ * vCPU 0 clears SPI 36; it comes again, listed on vCPU 2, whose own CPU_OFF
+ * hands it to vCPU 1, routed there. As vCPU 0 routes it to itself, vCPU 1
+ * goes on: the clear on its record is older than the copy in its set. */
+static bool two_clear;                      /* else the same without the clear */
+static pthread_t two_th;
+static void two_hold(void)                  /* the reroute's look at vCPU 1's set */
+{
+    ph_set(1);
+    ph_wait(2);
+}
+static void *two_reroute(void *arg)
+{
+    (void)arg;
+    on(0);
+    at_lock(&vm[0].vcpu[1].arch.spi_lock.next, two_hold);
+    reroute(0, 36, 0);
+    return NULL;
+}
+static void two_mid(void)
+{
+    struct vcpu *t = &vm[0].vcpu[1];
+
+    on(0);
+    if (two_clear)
+        clear_spi(0, 36);
+    on(2);
+    kick_take(2);
+    vgic_inject_spi(&vm[0].vcpu[2], 36);
+    FZ(listed_on(2, 36));
+    on(0);
+    reroute(0, 36, 1);
+    off_vcpu(2);
+    FZ(pend_on(t, 36) && clr_asked(t, 36) == two_clear);
+    FZ(pthread_create(&two_th, NULL, two_reroute, NULL) == 0);
+    ph_wait(1);
+}
+static void case_new_across_two_offs(bool clear)
+{
+    setup3();
+    two_clear = clear;
+    on(0);
+    reroute(0, 36, 2);
+    ph_set(0);
+    on(1);
+    vgic_inject_spi(&vm[0].vcpu[1], 50);    /* listed: its CPU_OFF puts it back */
+    at_lock(&vm[0].vcpu[1].arch.spi_lock.next, two_mid);
+    off_vcpu(1);
+    ph_set(2);
+    FZ(pthread_join(two_th, NULL) == 0);
+    FZ(landed() && st(&vm[0].vcpu[1]) == VCPU_OFF && st(&vm[0].vcpu[2]) == VCPU_OFF);
+    on(0);
+    kick_take(0);
+    if (!listed_on(0, 36))
+        fail(clear ? "an SPI sent after a clear lost across two CPU_OFFs"
+                   : "an SPI lost across two CPU_OFFs, no clear in between", __LINE__);
+}
+
+/* vCPU 1's reroute has taken SPI 36 from its own set and is about to pend it
+ * on vCPU 0, whose clear then runs, or waits for the reroute. Either way 36
+ * was sent before it, and is gone once it returned. */
+static void clear36_in_hand(void)
+{
+    for (u32 c = 0; c < NVC; c++)
+        FZ(!pend_on(&vm[0].vcpu[c], 36) && !listed_on(c, 36));
+    on(0);
+    clear_spi(0, 36);
+}
+static void case_clear_in_reroute(void)
+{
+    setup();
+    on(0);
+    reroute(0, 36, 1);
+    vgic_inject_spi(&vm[0].vcpu[1], 36);
+    FZ(pend_on(&vm[0].vcpu[1], 36));
+    at_lock(&vm[0].vcpu[0].arch.spi_lock.next, clear36_in_hand);
+    on(1);
+    reroute(0, 36, 0);
+    FZ(landed());
+    for (u32 c = 0; c < NVC; c++) {
+        on(c);
+        kick_take(c);
+    }
+    gone(36, 0, "a cleared SPI back: the clear missed the copy a reroute was moving");
+}
+
+static void reroute_to_blocked(void)
+{
+    struct vcpu *u = &vm[0].vcpu[2];
+
+    on(0);
+    reroute(0, 36, 2);
+    clear_spi(0, 36);                       /* that copy is done with */
+    set_st(u, VCPU_BLOCKED);
+    /* a raise that read the old route, up to its own look at lr_off */
+    __atomic_fetch_or(&vm[0].vcpu[1].arch.spi_pend[0], 1ULL << 36, RLX);
+}
+
+/* A pending SPI moved to vCPU 0, by vCPU 1's reroute from its set or by its
+ * CPU_OFF from its list: vCPU 0 is kicked if it runs, woken if it blocked.
+ * A reroute by vCPU 0 itself lists it there at once, and takes along a
+ * second copy, pended on vCPU 2 by a raise that read an older route. A
+ * reroute that lands as the CPU_OFF is about to move it changes whom it
+ * wakes. */
+static void case_move_notifies(void)
+{
+    struct vcpu *t = &vm[0].vcpu[0], *v = &vm[0].vcpu[1];
+
+    for (u32 how = 0; how < 4U; how++) {
+        bool off = (how & 1U) != 0U, blocked = (how & 2U) != 0U;
+
+        setup();
+        on(0);
+        reroute(0, 36, 1);
+        vgic_inject_spi(v, 36);
+        on(1);
+        if (off) {
+            kick_take(1);
+            reroute(0, 36, 0);
+        }
+        FZ(listed_on(1, 36) == off && pend_on(v, 36) == !off);
+        if (blocked)
+            set_st(t, VCPU_BLOCKED);
+        __atomic_store_n(&kick, 0U, RLX);
+        if (off)
+            off_vcpu(1);
+        else
+            reroute(0, 36, 0);
+        FZ(pend_on(t, 36));
+        if (blocked ? st(t) != VCPU_RUNNABLE : (__atomic_load_n(&kick, RLX) & 1U) == 0U)
+            fail(off ? blocked ? "a CPU_OFF moved an SPI to a blocked vCPU and did not wake it"
+                               : "a CPU_OFF moved an SPI to a running vCPU and did not kick it"
+                     : blocked ? "a reroute moved an SPI to a blocked vCPU and did not wake it"
+                               : "a reroute moved an SPI to a running vCPU and did not kick it", __LINE__);
+    }
+
+    setup3();
+    on(0);
+    reroute(0, 36, 1);
+    vgic_inject_spi(v, 36);
+    vgic_inject_spi(&vm[0].vcpu[2], 36);
+    reroute(0, 36, 0);
+    if (!listed_on(0, 36))
+        fail("a reroute moved an SPI to its own vCPU and did not list it", __LINE__);
+    if (pend_on(v, 36) || pend_on(&vm[0].vcpu[2], 36))
+        fail("a reroute left a copy of its SPI in another vCPU's set", __LINE__);
+
+    setup3();
+    on(0);
+    reroute(0, 36, 1);
+    vgic_inject_spi(v, 36);
+    at_lock(&vm[0].arch.vgic_lock.next, reroute_to_blocked);
+    off_vcpu(1);
+    FZ(landed() && pend_on(&vm[0].vcpu[2], 36));
+    if (st(&vm[0].vcpu[2]) != VCPU_RUNNABLE)
+        fail("a CPU_OFF moved an SPI to its new route and notified the old one", __LINE__);
+}
+
 /* PSCI CPU_SUSPEND (vpsci.c) on this vGIC: the rest of what it calls */
 static jmp_buf unwind;
 void hv_restore(void) { longjmp(unwind, 1); }
@@ -2960,6 +3104,10 @@ int main(void)
         case_wake_icactiver();
         case_wake_icactiver_pt();
         case_wake_icactiver0();
+        case_new_across_two_offs(true);
+        case_new_across_two_offs(false);
+        case_clear_in_reroute();
+        case_move_notifies();
         for (u32 off = 0; off < 2U; off++) {
             case_vtimer_enable_in_switch(off != 0U);
             case_vtimer_enable_in_irq(off != 0U);

@@ -33,6 +33,9 @@ static bool rt_mode;
 /* A's VM is rebuilt pinned to pCPU1 while this pCPU still holds it. */
 static bool moved_mode;
 static struct vm_config moved;
+/* A is stopped from another pCPU while its guest runs here: S_STOP; with
+ * its VM paused too; with it pinned to pCPU1 since. */
+static enum { S_NONE, S_STOP, S_PAUSED, S_ELSEWHERE } stop_mode;
 
 /* the loop polls vm_restart; restart_case reboots VM1 through
  * these lifecycle hooks. */
@@ -107,6 +110,19 @@ static void switch_in(struct vcpu *v)
 
 static void run(struct vcpu *v)
 {
+    if (stop_mode != S_NONE) {
+        if (++run_count == 1) {
+            v->leaving = 1U;                /* the stop's first store */
+            return;                         /* an unwind before its OFF */
+        }
+        TEST_ASSERT(v->leaving == 1U || !"leaving cleared while the vCPU is RUNNING");
+        v->state = VCPU_OFF;
+        if (stop_mode == S_PAUSED)
+            TEST_ASSERT(vm_pause(v->owner) == 0);
+        if (stop_mode == S_ELSEWHERE)
+            moved.vcpu_pcpu[0] = 1;
+        return;
+    }
     if (moved_mode) {
         if (v != &vm[0].vcpu[0])
             longjmp(finished, 1);           /* B, the only one queued here */
@@ -476,6 +492,35 @@ static void moved_case(void)
     TEST_ASSERT(fake_count(F_RUN, &vm[0].vcpu[1]) == 1 && sched_pick(0) == NULL);
 }
 
+/* The run loop finds its vCPU OFF: its guest runs no more, `leaving` goes,
+ * and not a pass earlier nor later: VM1's vCPU is picked next. The mark of
+ * a vCPU pinned to another pCPU by now is that one's to clear. */
+static void leaving_case(void)
+{
+    for (volatile u32 mode = S_STOP; mode <= S_ELSEWHERE; mode++) {
+        moved = config;
+        for (u32 i = 0; i < NR_VMS; i++) {
+            vm[i] = (struct vm){ .id = i, .config = i == 0 ? &moved : &config };
+            vm[i].vcpu[0].owner = &vm[i];
+            vm[i].vcpu[0].state = VCPU_RUNNABLE;
+            vm[i].vcpu[0].launched = true;
+        }
+        fake_reset();
+        run_count = 0;
+        percpu[0].cur_vcpu = NULL;
+        stop_mode = mode;
+        idle_expected = true;
+        sched_init();
+        if (!setjmp(finished))
+            sched_loop(0);
+        idle_expected = false;
+        stop_mode = S_NONE;
+        TEST_ASSERT(run_count == 2);
+        TEST_ASSERT(vm[0].vcpu[0].leaving == (mode == S_ELSEWHERE ? 1U : 0U) ||
+                    !"leaving after the loop saw OFF: 0, or kept for the pCPU it is pinned to now");
+    }
+}
+
 /* The quantum: an expiry past the slice's deadline flags it once, for
  * this pCPU; sched_slice_take clears it. */
 static void slice_case(void)
@@ -577,6 +622,7 @@ int main(void)
     rt_case();
     rt_static_case();
     moved_case();
+    leaving_case();
     restart_case();
     dump_case();
     printf("scheduler %s (%d assertions)\n", tests_failed ? "FAIL" : "PASS", tests_run);
