@@ -165,7 +165,7 @@ x86 没有对应问题（读）：`lapic.c:241-243` 先屏蔽引脚再查表，�
 | 变异（`green/mutants.txt`） | 23 个杀掉 21 个。活下来的：表满时先关 MSI 后关 bus master（等价）；第二个 MSI-X 不关（只有不合规的设备才有两个，不加用例） |
 | 每个提交单独（`green/builds.sum`） | qemu_virt、RK3588（各含 SMMU 配置）、x86 SVM / VMX 构建 0 警告，arch 边界检查和 `make host-test` 通过 |
 | `test-x86`（D，`green/sum`） | SVM、VMX 都通过 |
-| `make test`（D） | 第一次停在 `throttle`（“vm1 throttle shortened the stall”）；单独重跑通过，1029 s。归因于主机负载，是推断：本片不在这条路径上，同一断言在没有本片代码时也失败过。让这个用例不受主机抖动影响，应另开一片 |
+| `make test`（D） | 第一次停在 `throttle`（“vm1 throttle shortened the stall”）；单独重跑通过，1029 s。归因于主机负载，是推断：本片不在这条路径上，同一断言在没有本片代码时也失败过。让这个用例不受主机抖动影响，应另开一片（2026-12-28 补：已修，见 [spec](2026-12-28-wall-clock-scenarios.md)） |
 | 独立审查（`review.md`） | PASS，无 blocking、major。2 条 minor 是已知缺口 1、2；2 条 nit（`pci.h` 的说法、S）已改 |
 | 共用门禁（D，栈顶 6f611076，与 ID 寄存器过滤那一片叠在一起，`stack9/gate/sum`） | `make test`（868 s，`throttle` 这次第一遍就过）、`test-soak`、`test-linux` 两遍、`test-x86`、`test-x86-linux`、`test-x86-dm`（各 SVM 与 VMX）、OP-TEE 都通过。直通设备在真 Linux 驱动下收到中断：arm64 的 INTx、MSI、MSI-X（含 root port 后和 SR-IOV VF），x86 的 INTx、MSI、MSI-X |
 | 同一轮里唯一的失败 | `test-qemu-gfuzz`，`GFUZZ_CPU=max,sve=off,sme=off`：guest 读 SMIDR_EL1 得到 EC 0x18。基线 d9d94e83 在同一步同样失败，与本片无关，未修；`GFUZZ_CPU=max` 通过 |
