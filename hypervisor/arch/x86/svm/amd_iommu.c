@@ -248,10 +248,10 @@ int iommu_arch_map(struct vm *m, u64 gpa, u64 hpa, u64 len)
 int iommu_arch_unmap(struct vm *m, u64 gpa, u64 len)
 {
     u64 *r = roots[m->id];
-    int rc = r != NULL ? amdvi_pt_unmap(r, gpa, len) : -1;
+    int rc = r != NULL ? amdvi_pt_unmap(&pool, r, gpa, len) : -1;
 
     spin_lock(&lock);
-    inval(0, false, domid(m));              /* the leaves cleared before a failure too */
+    inval(0, false, domid(m));              /* before a freed table is reused; after a failure too */
     spin_unlock(&lock);
     return rc == 0 ? 0 : -1;
 }

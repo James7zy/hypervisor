@@ -52,27 +52,36 @@ static void test_pt(void)
     TEST_ASSERT(amdvi_pt_map(&pool, root, 0x3001000U, 0x5000U, 0x2000U) == 0);
     TEST_ASSERT(pg_pool_used(&pool) == 4U);
     TEST_ASSERT(amdvi_pt_lookup(root, 0x3002010U, &pa) == 0 && pa == 0x6010U);
-    /* A post-launched VM's MEM_REGION UNMAP: the 4 KB leaves go, the
-     * table stays (until teardown); unmapped pages around them are fine. */
-    TEST_ASSERT(amdvi_pt_unmap(root, 0x3000000U, 0x3000U) == 0);
+    /* A post-launched VM's MEM_REGION UNMAP: the 4 KB leaves go, and
+     * the table with the last of them; unmapped pages around them are fine. */
+    TEST_ASSERT(amdvi_pt_unmap(&pool, root, 0x3000000U, 0x3000U) == 0);
     TEST_ASSERT(amdvi_pt_lookup(root, 0x3001000U, &pa) == AMDVI_EINVAL &&
                 amdvi_pt_lookup(root, 0x3002000U, &pa) == AMDVI_EINVAL);
-    TEST_ASSERT(pg_pool_used(&pool) == 4U);
+    TEST_ASSERT(pg_pool_used(&pool) == 3U);
+    /* So 2 MB fit where one page was: a table left behind refused them, and
+     * the VM's devices were blocked. */
+    TEST_ASSERT(amdvi_pt_map(&pool, root, 0x3001000U, 0x40001000U, 0x1000U) == 0);
+    TEST_ASSERT(pg_pool_used(&pool) == 4U);              /* it had a table */
+    TEST_ASSERT(amdvi_pt_unmap(&pool, root, 0x3001000U, 0x1000U) == 0);
+    TEST_ASSERT(amdvi_pt_map(&pool, root, 0x3000000U, 0x40000000U, 0x200000U) == 0);
+    TEST_ASSERT(pg_pool_used(&pool) == 3U);
+    TEST_ASSERT(amdvi_pt_lookup(root, 0x3001008U, &pa) == 0 && pa == 0x40001008U);
+    TEST_ASSERT(amdvi_pt_unmap(&pool, root, 0x3000000U, 0x200000U) == 0);
     TEST_ASSERT(amdvi_pt_map(&pool, root, 0x3001000U, 0x7000U, 0x1000U) == 0);   /* again */
     TEST_ASSERT(amdvi_pt_lookup(root, 0x3001000U, &pa) == 0 && pa == 0x7000U);
     /* Part of a 2 MB leaf: refused, the leaf kept (no split). The whole
      * leaf, and an absent level-3 span (1 GB on), go. */
-    TEST_ASSERT(amdvi_pt_unmap(root, 0x1001000U, 0x1000U) == AMDVI_EINVAL);
-    TEST_ASSERT(amdvi_pt_unmap(root, 0x1000000U, 0x1000U) == AMDVI_EINVAL);
+    TEST_ASSERT(amdvi_pt_unmap(&pool, root, 0x1001000U, 0x1000U) == AMDVI_EINVAL);
+    TEST_ASSERT(amdvi_pt_unmap(&pool, root, 0x1000000U, 0x1000U) == AMDVI_EINVAL);
     TEST_ASSERT(amdvi_pt_lookup(root, 0x1001000U, &pa) == 0 && pa == 0x40201000U);
-    TEST_ASSERT(amdvi_pt_unmap(root, 0x1000000U, 0x200000U) == 0);
+    TEST_ASSERT(amdvi_pt_unmap(&pool, root, 0x1000000U, 0x200000U) == 0);
     TEST_ASSERT(amdvi_pt_lookup(root, 0x1000000U, &pa) == AMDVI_EINVAL);
-    TEST_ASSERT(amdvi_pt_unmap(root, 0x40000000U, 0x40001000U) == 0);
+    TEST_ASSERT(amdvi_pt_unmap(&pool, root, 0x40000000U, 0x40001000U) == 0);
     TEST_ASSERT(amdvi_pt_lookup(root, 0x3001000U, &pa) == 0);                    /* untouched */
     /* Unaligned, empty, past 48 bits: refused. */
-    TEST_ASSERT(amdvi_pt_unmap(root, 0x3000800U, 0x1000U) == AMDVI_EINVAL);
-    TEST_ASSERT(amdvi_pt_unmap(root, 0x3000000U, 0) == AMDVI_EINVAL);
-    TEST_ASSERT(amdvi_pt_unmap(root, (1ULL << 48) - 0x1000U, 0x2000U) == AMDVI_EINVAL);
+    TEST_ASSERT(amdvi_pt_unmap(&pool, root, 0x3000800U, 0x1000U) == AMDVI_EINVAL);
+    TEST_ASSERT(amdvi_pt_unmap(&pool, root, 0x3000000U, 0) == AMDVI_EINVAL);
+    TEST_ASSERT(amdvi_pt_unmap(&pool, root, (1ULL << 48) - 0x1000U, 0x2000U) == AMDVI_EINVAL);
     TEST_ASSERT(amdvi_pt_map(&pool, root, 0x1000000U, 0x40200000U, 0x200000U) == 0);
     /* A different level-4 slot (IOVA 512 GB). */
     TEST_ASSERT(amdvi_pt_map(&pool, root, 1ULL << 39, 0x200000U, 0x400000U) == 0);

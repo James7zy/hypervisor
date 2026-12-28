@@ -27,9 +27,10 @@ int  amdvi_pt_map(struct pg_pool *pool, u64 *root, u64 iova, u64 pa, u64 len);
 /* Clear every leaf in [iova, iova + len); nothing mapped there is fine. A
  * 2 MB leaf the range only covers part of is AMDVI_EINVAL (the leaves
  * before it are cleared already: the caller empties the domain). Tables
- * left empty stay until teardown.
+ * left empty go back to `pool`: the caller invalidates the domain, cached
+ * directory entries too, before it allocates from `pool` again.
  * ponytail: no split -- a device model unmaps the RAM it mapped, whole. */
-int  amdvi_pt_unmap(u64 *root, u64 iova, u64 len);
+int  amdvi_pt_unmap(struct pg_pool *pool, u64 *root, u64 iova, u64 len);
 /* Every table below `root` back to `pool`; the root page is the caller's. */
 void amdvi_pt_teardown(struct pg_pool *pool, u64 *root);
 /* Software walk: 0 and the physical address (offset included), or

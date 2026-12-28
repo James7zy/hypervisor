@@ -65,7 +65,15 @@ int amdvi_pt_map(struct pg_pool *pool, u64 *root, u64 iova, u64 pa, u64 len)
     return 0;
 }
 
-int amdvi_pt_unmap(u64 *root, u64 iova, u64 len)
+static bool table_empty(const u64 *t)
+{
+    for (u32 i = 0; i < 512U; i++)
+        if (t[i] != 0U)
+            return false;
+    return true;
+}
+
+int amdvi_pt_unmap(struct pg_pool *pool, u64 *root, u64 iova, u64 len)
 {
     if (((iova | len) & (AMDVI_PAGE - 1U)) != 0U || len == 0U || iova >= IOVA_LIMIT ||
         len > IOVA_LIMIT - iova)
@@ -75,17 +83,27 @@ int amdvi_pt_unmap(u64 *root, u64 iova, u64 len)
 
     while (done < len) {
         u64 a = iova + done, *e = &root[idx(a, AMDVI_LEVELS)], span;
+        u64 *link[AMDVI_LEVELS] = { NULL };         /* [n]: the entry naming the level-n table */
         u32 lvl = AMDVI_LEVELS;
 
         while (lvl > 1U && is_table(*e)) {
-            e = &tbl(*e)[idx(a, lvl - 1U)];
             lvl--;
+            link[lvl] = e;
+            e = &tbl(*e)[idx(a, lvl)];
         }
         span = 1ULL << (12U + 9U * (lvl - 1U));     /* what this entry covers */
         if ((*e & E_PR) != 0U) {                    /* a leaf */
             if (a % span != 0U || len - done < span)
                 return AMDVI_EINVAL;                /* part of a 2 MB leaf: no split */
             *e = 0;
+            /* Tables this left empty, bottom up; a device may be walking
+             * them: a freed page stays all zero until it is allocated. */
+            for (; lvl < AMDVI_LEVELS && table_empty(tbl(*link[lvl])); lvl++) {
+                u64 *t = tbl(*link[lvl]);
+
+                *link[lvl] = 0;
+                pg_pool_free(pool, t);
+            }
         }
         done += span - a % span;                    /* an absent entry: its span is unmapped */
     }
