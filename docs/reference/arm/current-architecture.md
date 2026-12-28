@@ -731,7 +731,7 @@ WFI 让出、阻塞、下电、暂停）经 `hv_restore()` 回到本核的 `sche
 | INTID | 来源 | 处理 |
 |---|---|---|
 | kick SGI | 跨核踢醒 | 如果本 VM 已下电则停核；否则 `vgic_flush` 把当前 vCPU 待投递的 SGI 与 SPI（各自的 pending 集合）放进 LR1–LR3（HV-042/ARM） |
-| 27 | 虚拟 timer PPI | guest 使能了虚拟中断时硬件转发（`vgic_inject_hw`），否则软件注入并临时屏蔽 |
+| 27 | 虚拟 timer PPI | guest 使能了虚拟中断时硬件转发（`vgic_inject_hw`），否则软件注入并临时屏蔽。guest 自己屏蔽了 PPI 27 时不送达，只套用屏蔽（`vgic_vtimer_apply`，2026-12-28 补，[spec](../../superpowers/specs/2026-12-28-irq-lifecycle-leftovers.md)） |
 | 23 | PMU 溢出 PPI | 当前 vCPU 的 VM 有 PMU 直通：只做 priority drop，挂到它的 PPI 23 上，`vgic_flush` 列成 HW=1 LR，guest EOI 时一并 deactivate（`vgic_pmu_pend`）；否则是走了的 VM 留下的计数器，屏蔽并 deactivate，下一个 PMU vCPU 加载时再使能（`vgic_pmu_reset`，[spec](../../superpowers/specs/2026-12-13-arm-pmu-passthrough.md) 第 3 片） |
 | PL011 SPI | 物理 UART RX | `console_rx_drain()`，设备逻辑不在这里 |
 

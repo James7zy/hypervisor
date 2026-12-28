@@ -300,9 +300,12 @@ ACRN 的 `wake_thread` 和睡眠用同一把调度锁，与本工程“同一把
 ## 已知缺口
 
 1. **PPI 27 的跨帧使能**：别的 pCPU 写 `timer_ppi_masked = false` 后开物理 PPI，中间没有屏障（`vgic_vtimer_mask`）；目标可能读到旧值，把 PPI 重新关掉。同一函数已有 `shortcut:` 注释承认跨帧使能会输给换入，Linux 只写自己的帧。
+   2026-12-28 补：**已修**（9a6b506a）。加了屏障，换入和中断处理关掉物理 PPI 后重读标志。host 上复现：除了输给换入，中断处理还会把标志写回屏蔽，不会自愈。VENG1 未开的分支仍可能盖掉使能，留给后续。见[遗留缺口分诊](2026-12-28-irq-lifecycle-leftovers.md) P1。
 2. `sched_vm_resume` 依赖 LDAR。以后若用 `+rcpc` 编译，编译器会改用 LDAPR，这里要补全屏障。
+   2026-12-28 补：**接受**，现在不是缺陷：构建没有 `-march` / `-mcpu`，`ldapr` 为 0（[遗留缺口分诊](2026-12-28-irq-lifecycle-leftovers.md)第 5 项）。
 3. 屏障的强度没有动态测试，包括 `vgic_block` 里与 `spi_notify` 的 `dsb` 配对的那道。G2 只有反汇编检查。
 4. CPU_SUSPEND 在集合里有未使能的待决中断时睡不下去，和 WFI 相同。F2 的唤醒同样不看是否使能。
 5. MOVALL 未实现，见 F2 的路径表。
 6. 写 GICD_ICACTIVER 会叫醒本 VM 所有睡着的兄弟 vCPU，不看它们有没有那个 Active 副本。
 7. F1、F2 只有 host 测试，QEMU 和真机上没有专门的用例。
+   2026-12-28 补：ICACTIVER 对睡着的 vCPU 又补了两个 host 用例：Active 的直通电平线和 SGI。都会唤醒，换入后生效，没有缺陷（[遗留缺口分诊](2026-12-28-irq-lifecycle-leftovers.md) A5）。

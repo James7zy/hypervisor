@@ -103,7 +103,7 @@ guest 写的 `GICD_IROUTER`。vCPU 的 `VMPIDR_EL2` 就是 `vcpu_idx`，所以 A
 - active：各 LR 的 active 位；
 - 当前 vCPU 读它的 live LR，其它 vCPU 读它们上次保存的 LR。这次读还会让那些不是 OFF 的 vCPU 冲刷一次（`state_asked`，经 `vgic_post_flush` 踢它们的 pCPU），把 LR1..LR3 重新保存（LR0 的 vtimer 仍是上次换下时的，`shortcut:`）。所以单次读可能晚一步，但轮询的 guest 在一次踢之后就能看到（Linux 的 `synchronize_irq` 就这样轮询 `ISACTIVER`；[状态读取同步一片](../../superpowers/specs/2026-12-13-arm-vgic-state-read-sync.md)）。GICR SGI 帧的这四个寄存器同理，只踢帧所属的 vCPU。
 
-GICR SGI 帧的第 0 字（SGI/PPI）同理，由 `vgic_ppi_state` 汇总：pending 是还在排队的 SGI（`sgi_pending`）加 LR0..LR3 的 pending 位，再加 `timer_ppi_pend` 为真时的第 27 位（LR0 是 Active 的 HW 槽时手工 pend 的 vtimer，[读回一片](../../superpowers/specs/2026-12-13-arm-vtimer-pend-readback.md)），active 是 LR0..LR3 的 active 位。写 `GICR_ISPENDR0` 会像发送一样把 SGI 放进队列：目标 vCPU 不是 OFF 时，经 `drain` 送达。PPI 位走同一个队列（`sgi_pending` 的第 16..31 位），只有 vtimer PPI 例外：它只放在 LR0，本 vCPU 自己帧上的 `ISPENDR0`/`ICPENDR0` 由 `vgic_vtimer_set_pending` 直接改 LR0；LR0 是 Active 的 HW 槽时改的是物理 PPI 27 的 pending（[vtimer ISPENDR 一片](../../superpowers/specs/2026-12-13-arm-vgic-vtimer-ispendr.md)），同时记在 `timer_ppi_pend` 里，`vgic_restore` 按它把物理 pending 放回给这个 vCPU、对别的 vCPU 清掉（[随 vCPU 换下、换回一片](../../superpowers/specs/2026-12-13-arm-vtimer-pend-switch.md)）；LR0 是只 pending 的 HW 槽时，`ICPENDR0` 把它置 Invalid 并 `gic_deactivate` 物理 PPI 27（[撤销已列入的 vtimer 一片](../../superpowers/specs/2026-12-13-arm-vgic-vtimer-icpendr-hw.md)）。别的 vCPU 的帧上仍然忽略（`shortcut:`）。`GICR_ICPENDR0`/`ICACTIVER0` 除了清队列，也清该 vCPU LR 里的副本；`GICR_ISACTIVER0` 只在写自己的帧时生效，与 `GICD_ISACTIVER` 一样置 Active。
+GICR SGI 帧的第 0 字（SGI/PPI）同理，由 `vgic_ppi_state` 汇总：pending 是还在排队的 SGI（`sgi_pending`）加 LR0..LR3 的 pending 位，再加 `timer_ppi_pend` 为真时的第 27 位（LR0 是 Active 的 HW 槽时手工 pend 的 vtimer，[读回一片](../../superpowers/specs/2026-12-13-arm-vtimer-pend-readback.md)），active 是 LR0..LR3 的 active 位。写 `GICR_ISPENDR0` 会像发送一样把 SGI 放进队列：目标 vCPU 不是 OFF 时，经 `drain` 送达。PPI 位走同一个队列（`sgi_pending` 的第 16..31 位），只有 vtimer PPI 例外：它只放在 LR0，本 vCPU 自己帧上的 `ISPENDR0`/`ICPENDR0` 由 `vgic_vtimer_set_pending` 直接改 LR0；LR0 是 Active 的 HW 槽时改的是物理 PPI 27 的 pending（[vtimer ISPENDR 一片](../../superpowers/specs/2026-12-13-arm-vgic-vtimer-ispendr.md)），同时记在 `timer_ppi_pend` 里，`vgic_restore` 按它把物理 pending 放回给这个 vCPU、对别的 vCPU 清掉（[随 vCPU 换下、换回一片](../../superpowers/specs/2026-12-13-arm-vtimer-pend-switch.md)）；LR0 是只 pending 的 HW 槽时，`ICPENDR0` 把它置 Invalid 并 `gic_deactivate` 物理 PPI 27（[撤销已列入的 vtimer 一片](../../superpowers/specs/2026-12-13-arm-vgic-vtimer-icpendr-hw.md)）。别的 vCPU 的帧上仍然忽略（`shortcut:`）。`GICR_ICPENDR0`/`ICACTIVER0` 除了清队列，也清该 vCPU LR 里的副本（LR1..LR3）；2026-12-28 补：vtimer 在 LR0，`ICACTIVER0` 的第 27 位在写自己的帧时由 `vgic_vtimer_clear_active` 清掉 LR0 的 Active，HW 链接的再停用物理 PPI 27，pending 不动（[spec](../../superpowers/specs/2026-12-28-irq-lifecycle-leftovers.md) P2）；`GICR_ISACTIVER0` 只在写自己的帧时生效，与 `GICD_ISACTIVER` 一样置 Active。
 
 `vgic_lr_clear_vcpu` 持 `vgic_lock` 处理一个 vCPU 的 LR1..LR3：当前 vCPU 改 live LR；不是任何 pCPU 当前 vCPU 的，逐槽 compare-and-swap 保存的 LR；当前 vCPU 改过的槽同时写回保存的 LR（和 `vgic_flush` 一样）：BLOCKED 或被暂停的当前 vCPU 已经保存过，它的 pCPU 换走时不会再保存一次。其它 pCPU 的当前 vCPU 只能由那个 pCPU 改：清除按位记进它的 `lr_clr`，post 阶段 kick 那个 pCPU，由 kick 处理或这个 vCPU 下次 `vgic_restore` 调 `vgic_lr_clear_asked` 在 live LR 上执行（[远程清除一片](../../superpowers/specs/2026-12-13-arm-vgic-remote-lr-clear.md)）。清空的 HW 槽立刻 deactivate 它的物理 SPI；清空的软件电平线在锁外 `virq_eoi` 重采样，有槽空出时锁外 `vgic_vm_refill`。
 
@@ -143,8 +143,14 @@ guest 写 `GICR_ICENABLER0` 关掉 PPI 27 时用同一个屏蔽：定时器照�
 等 `ISENABLER0` 解除屏蔽才送达（[spec](../../superpowers/specs/2026-12-13-arm-vtimer-disable.md)）。
 只有写自己的帧才立即屏蔽物理 PPI；写别的 vCPU 的帧只记在那个 vCPU 上，等它下一次切入时由
 `vgic_restore` 套用——那个 pCPU 上此刻可能正跑着别的 VM 的 vCPU。定时器 PPI 到来时，
-handler 先看当前 vCPU 的屏蔽标志：已屏蔽就不送达、重新屏蔽（物理 PPI 被别的 vCPU 的
+handler 先看当前 vCPU 的屏蔽标志：已屏蔽就不送达、重新关掉物理 PPI（物理 PPI 被别的 vCPU 的
 `ISENABLER0` 远程打开，或别帧写的屏蔽尚未套用时会这样），线保持拉高。
+
+2026-12-28 补：屏蔽标志属于 guest，`vgic_restore` 和 handler 的已屏蔽分支只经 `vgic_vtimer_apply` 套用它，不写它。
+两边没有共同的锁，靠次序：使能方（可能在别的 pCPU）写标志、`dsb ish`、开物理 PPI；套用方关物理 PPI、
+`dsb sy`、**再读一次标志**，已变成使能就重新打开。写标志的只有 guest 对使能寄存器的写、VENG1 未开的分支和
+`vgic_init`（[spec](../../superpowers/specs/2026-12-28-irq-lifecycle-leftovers.md) P1）。
+VENG1 未开的分支不走这条次序：它写下的屏蔽可能盖掉别的 vCPU 同时写的 `ISENABLER0`，这时使能仍会丢（已知缺口，同一 spec 的后续 2）。
 
 ## 4. SPI：锁、发布与跨核通知
 
