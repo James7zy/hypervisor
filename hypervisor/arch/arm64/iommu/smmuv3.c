@@ -187,6 +187,7 @@ static void evt_drain(struct hv_timer *t)
         printk("[hv] SMMUv3: event queue overflowed; some faults were not reported\n");
         ovf_told = true;
     }
+    __asm__ volatile("dsb ld" ::: "memory");        /* the records before CONS frees them */
     wr(R_EVTQ_CONS, evt_cons | (prod & Q_OVF));     /* entries consumed, overflow acked */
     hv_timer_add(t, current_vcpu_id(), cpu_arch_now() + cpu_arch_timer_freq() / 100U);
 }
