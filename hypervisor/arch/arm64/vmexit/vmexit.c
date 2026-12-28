@@ -156,16 +156,17 @@ static bool wfi_own_wake(const struct vcpu *v)
            !__atomic_load_n(&v->arch.timer_ppi_masked, __ATOMIC_RELAXED);
 }
 
-/* EC=0x01, trapped wfi (HCR_EL2.TWI, set only while others are queued
- * or the loop has its own work here: guest/vm.c). TWE is clear: a wfe
- * never traps here; the WFE leg below only steps over one should it ever
+/* EC=0x01, trapped wfi or wfit (HCR_EL2.TWI, set only while others are
+ * queued or the loop has its own work here: guest/vm.c). TWE is clear: a
+ * wfe never traps here; the last leg only steps over one should it ever
  * arrive. Unlike HVC/SMC, a trapped
  * instruction exception reports ELR AT the instruction, so advancing past
  * it is required -- without it the guest re-executes the same wfi
  * forever. */
 static void handle_wfx(struct arch_regs *regs, u64 esr)
 {
-    /* WFE (bit 0 of the ISS): not trapped (TWE clear); stepped over if seen.
+    /* TI, ISS[1:0]: WFI 0, WFE 1, WFIT 2, WFET 3. A WFIT is stepped over:
+     * it may end at any time, and nothing here would end it at its deadline.
      * WFI is three-way:
      *  (1) a virtual interrupt already pends (live ICH_LRx probe) -- the
      *      wfi completes at once: advance ELR and unwind WITHOUT a state
@@ -184,7 +185,7 @@ static void handle_wfx(struct arch_regs *regs, u64 esr)
      * waits only on an SPI or SGI still yields, and two such vCPUs still
      * hand the pCPU back and forth. Block them once there is evidence
      * they always have a wake source. */
-    if ((esr & 1ULL) == 0ULL) {                 /* WFI */
+    if ((esr & 3ULL) == 0ULL) {                 /* WFI */
         struct vcpu *v = current_vcpu();
         guest_skip_insn(regs, esr);
 
@@ -213,7 +214,7 @@ static void handle_wfx(struct arch_regs *regs, u64 esr)
          * unwind without requeue. */
         hv_restore();                           /* noreturn */
     }
-    guest_skip_insn(regs, esr);                 /* WFE: step over */
+    guest_skip_insn(regs, esr);                 /* WFIT, WFE, WFET */
 }
 
 /*
