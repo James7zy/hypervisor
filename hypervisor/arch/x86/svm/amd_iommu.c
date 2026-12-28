@@ -42,6 +42,7 @@
 
 #define CTL_IOMMU_EN   (1ULL << 0)
 #define CTL_EVTLOG_EN  (1ULL << 2)
+#define CTL_COHERENT   (1ULL << 10)      /* device table reads snoop the caches */
 #define CTL_CMDBUF_EN  (1ULL << 12)
 #define ST_EVT_OVF     (1ULL << 0)
 
@@ -191,7 +192,7 @@ void x86_iommu_init(void)
     self_devid = h.devid;
     for (u32 i = 0; i < 65536U; i++)
         amdvi_dte_blocked(devtab[i]);
-    wr(R_CONTROL, 0);
+    wr(R_CONTROL, CTL_COHERENT);
     wr(R_DEVTAB, pa(devtab) | DEVTAB_SIZE);
     wr(R_CMDBASE, pa(cmdbuf) | RING_LEN);
     wr(R_EVTBASE, pa(evtlog) | RING_LEN);
@@ -199,7 +200,7 @@ void x86_iommu_init(void)
     wr(R_CMDTAIL, 0);
     wr(R_EVTHEAD, 0);
     wr(R_EVTTAIL, 0);
-    wr(R_CONTROL, CTL_IOMMU_EN | CTL_EVTLOG_EN | CTL_CMDBUF_EN);
+    wr(R_CONTROL, CTL_IOMMU_EN | CTL_EVTLOG_EN | CTL_COHERENT | CTL_CMDBUF_EN);
     /* Firmware may have left translations cached (pre-boot DMA protection,
      * a warm reboot): forget them before anything relies on the table. */
     if ((rd(R_EXTFEAT) & EFR_IA) != 0U) {
