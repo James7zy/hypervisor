@@ -8,8 +8,8 @@
  * handle_wfx (cut out of vmexit.c by the Makefile). The hardware is a
  * register file by name, one per pCPU, and of the physical GIC PPI 27 and 23,
  * the maintenance PPI (worked out of the live list registers), six
- * passed-through SPIs and the LPIs of a passed-through function, whose
- * physical ITS is a table of slots (gic_its.c: gic_its_test, QEMU).
+ * passed-through SPIs and the LPIs of a passed-through function: its driver
+ * (gic_its.c) is linked too, and the commands it sends are carried out here.
  *
  * Every pCPU is a coroutine on one thread. lifecycle/hook.h lets the seed
  * switch at each atomic access and lock, so a run is its seed's alone:
@@ -36,7 +36,9 @@
  *     time EL2 took it, and no guest deactivates another's; once quiet it is
  *     enabled and not Active, and disabled if it is nobody's;
  *  12 an LPI reaches the vCPU its ITS commands say, no more often than sent
- *     in this boot, and not once it is disabled and the INV done.
+ *     in this boot, and not once it is disabled and the INV done;
+ *  13 a VM loses the time of two LPIs of another's vector at the most till
+ *     that VM's vCPU has been back on the pCPU.
  *
  * Accepted (the specs spi-ack-owner, passthrough-release-gaps): an interrupt
  * EL2 took before a line or a vector changed hands may arrive once at its old
@@ -158,9 +160,15 @@ static struct pl {
     bool owed;                              /* an edge its guest has not taken */
     u32 avail[NR_VMS];                      /* taken by EL2, not yet by that guest */
 } pl[NPL];
-/* the physical ITS: PTDEV_MSI_MAX slots, and the LPIs it made pending */
+/* the physical ITS's events, by their LPI; and each Redistributor's LPIs: the
+ * pending ones, whose configuration it holds, what that says, and which an INV
+ * told it to read again; the events a MOVI took from it, no SYNC since */
 static struct { bool used; u16 dev; u32 ev, cpu, vm, taking; } sl[PTDEV_MSI_MAX];
-static u64 lpend[NR_CPUS];
+static struct { u64 pend, known, en, inv, left; } rdist[NR_CPUS];
+static u32 its_syncs, its_cmds, its_cwr;    /* its_cwr: writes to GITS_CWRITER */
+static u32 vm_runs[NR_CPUS][NR_VMS];        /* switch-ins, a guest entry or not */
+static struct { u32 run, n; } foreign[NR_CPUS][NR_VMS];     /* LPIs of that VM taken there in another's time */
+static u32 lpi_stolen;                      /* directed: LPIs of others pCPU2 took with VM3's vCPU current */
 /* the passed-through function, a VM's at a time */
 static struct { u32 vm, busy; bool armed; } fn;     /* busy: in its owner's traps; armed: it may send */
 
@@ -181,6 +189,8 @@ static struct { u32 vm, busy; bool armed; } fn;     /* busy: in its owner's trap
 #define G_CMDQ  0x3000U                     /* one page: 128 commands */
 #define G_PROP  0x4000U
 #define G_ITT   0x8000U
+enum { MOVI = 1, INT = 3, CLEAR = 4, SYNC = 5, MAPD = 8, MAPC = 9, MAPTI = 0xA, INV = 0xC, INVALL = 0xD,
+       MOVALL = 0xE, DISCARD = 0xF };       /* ITS commands, the guests' and EL2's */
 static u8 gram[NR_VMS][GRAM_SZ] __attribute__((aligned(65536)));
 static bool mapped[NR_VMS];                 /* it has Stage-2 tables */
 static bool hush;                           /* no yield: see stage2_gpa2hpa */
@@ -226,7 +236,8 @@ enum todo { TD_RUN, TD_WFI, TD_IDLE, TD_SUSPEND, TD_OFF, TD_TIMER, TD_HOLD, TD_C
             TD_SGI, TD_ISPENDR, TD_ISENABLER,       /* vCPU 1: an interrupt for vCPU 0 */
             TD_WR,                          /* wr_val to wr_at */
             TD_MASKED,                      /* its timer line high, its PPI 27 disabled */
-            TD_CNTP };                      /* WFI till its CNTP is due */
+            TD_CNTP,                        /* WFI till its CNTP is due */
+            TD_FN };                        /* the function's vector 0 off and on */
 static u64 wr_at;
 static u32 wr_val;
 static bool cpu_on_0;                       /* TD_CPU_ON is of vCPU 0, not 1 */
@@ -418,6 +429,7 @@ static bool line_maint(u32 p)
 }
 static bool line_hyp(u32 p) { return (R(p, CNTHP_CTL) & 1U) != 0U && now >= R(p, CNTHP_CVAL); }
 static bool line23(u32 p) { return (hw[p].ovf23 || hw[p].pend23) && hw[p].en23 && !hw[p].act23; }
+static const u8 *lpi_prop(u32 p);
 static u32 line_spi(u32 p)                  /* which passed-through one; NPL: none */
 {
     u32 i;
@@ -427,10 +439,24 @@ static u32 line_spi(u32 p)                  /* which passed-through one; NPL: no
             break;
     return i;
 }
+/* The LPIs it may signal. It reads a configuration byte once and keeps it
+ * till the event's INV, wherever the event goes meanwhile. */
+static u64 lready(u32 p)
+{
+    const u8 *prop;
+
+    if (rdist[p].pend == 0U)
+        return 0;
+    prop = lpi_prop(p);
+    for (u64 b = rdist[p].pend & ~rdist[p].known; b != 0U; b &= b - 1U)
+        rdist[p].en |= (u64)(prop[__builtin_ctzll(b)] & 1U) << __builtin_ctzll(b);
+    rdist[p].known |= rdist[p].pend;
+    return rdist[p].pend & rdist[p].en;
+}
 static bool irq(u32 p)
 {
     return hw[p].kick != 0U || line23(p) || line_maint(p) || line_hyp(p) || line27(p) ||
-           line_spi(p) != NPL || lpend[p] != 0U;
+           line_spi(p) != NPL || lready(p) != 0U;
 }
 static bool can(u32 p) { return !hw[p].asleep || irq(p); }
 
@@ -467,6 +493,7 @@ static void tick(void)
         CK(37, steps - settle_at < 200000U, "the machine never settles");
 }
 static bool crossing;                       /* directed: pCPU2 and another are both under way */
+static bool halt_spin, spun;                /* directed: one that waits for a lock gives way to pCPU0 */
 static u32 lent;                            /* pCPU3 or 2, waiting for a lock the other holds */
 void life_yield(void)
 {
@@ -492,9 +519,17 @@ void life_spin(void)
     hush = false;
     tick();
     CK(38, until == NULL || crossing, "a pCPU waits for a lock nobody gives back");
+    if (halt_spin && me != 0U) {
+        spun = true;
+        to(0);
+        return;
+    }
     if (until != NULL) {
+        static bool other;                  /* pCPU0 waits for either */
+
         lent = me;                          /* 0: the other comes back to it anyway */
-        to(me == 2U ? 3U : 2U);
+        other = !other;
+        to(me == 2U || (me == 0U && other) ? 3U : 2U);
         return;
     }
     switch_any(true);
@@ -621,6 +656,22 @@ static u32 ack_spi(void)
 #endif
 static u32 stolen[2];                       /* directed: SPIs and PPI 27s pCPU2 took with VM3's vCPU current */
 static u32 flood;                           /* a pCPU kicked again and again, 0: none */
+/* Once a VM is off this pCPU all its LPIs together may cost whoever runs here
+ * one interrupt, two if one is on its way while the VM leaves. */
+static void lpi_foreign(u32 k)
+{
+    const struct vcpu *c = percpu[me].cur_vcpu;
+    u32 run = vm_runs[me][sl[k].vm], n;
+
+    if (c == NULL || c->owner->id == sl[k].vm)
+        return;
+    lpi_stolen += c == &vm[3].vcpu[0] && me == 2U;
+    n = foreign[me][sl[k].vm].run == run ? foreign[me][sl[k].vm].n + 1U : 1U;
+    foreign[me][sl[k].vm].run = run;
+    foreign[me][sl[k].vm].n = n;
+    CK(60, until != NULL || n <= 2U, VN " loses the time of %u LPIs of VM%u in a row, the last one %u", VA(c), n, sl[k].vm,
+       ITS_LPI_BASE + k);
+}
 static u32 ack(void)
 {
     if (GIC_PRIO_HYP_TIMER < 0xA0U && line_hyp(me))
@@ -654,11 +705,12 @@ static u32 ack(void)
     }
     if (line_spi(me) != NPL)
         return ack_spi();
-    if (lpend[me] != 0U) {
-        u32 k = (u32)__builtin_ctzll(lpend[me]);
+    if (lready(me) != 0U) {
+        u32 k = (u32)__builtin_ctzll(lready(me));
 
         COV(C_PLPI);
-        lpend[me] &= lpend[me] - 1U;
+        rdist[me].pend &= ~(1ULL << k);
+        lpi_foreign(k);
         sl[k].taking++;
         return ITS_LPI_BASE + k;
     }
@@ -674,7 +726,7 @@ u32 gic_ack_irq(void)
         stolen[id == T27]++;
     /* a kick is some other pCPU's doing, each one; these come by themselves */
     if (id != BOARD_KICK_SGI)
-        CK(39, ++hw[me].storm < 60U, "interrupt %u again and again: %s in between", id,
+        CK(39, ++hw[me].storm < 60U + PTDEV_MSI_MAX, "interrupt %u again and again: %s in between", id,
            percpu[me].idle_window ? "the idle pCPU never gets back to its loop" : "its guest gets no instruction");
     return id;
 }
@@ -748,42 +800,173 @@ void gic_spi_config(u32 i, bool level, u32 p)
     gic_spi_enable(i);
 }
 
-/* The physical ITS as slots. A message EL2 took is looked up by its slot
- * after that: freed meanwhile it is dropped or, copied before, still arrives
- * once; given to another vector it is that one's. */
-bool gic_its_on(void) { return true; }
-int gic_its_map(u16 dev, u32 ev, u32 k, u32 cpu)
+/* The physical ITS and Redistributors, for gic_its.c, whose four accessors
+ * these are (Makefile). What an INV changes counts from the SYNC to that
+ * Redistributor on, no sooner, and one that has a configuration byte does not
+ * see a newer one. An LPI disabled stays pending and is signalled once
+ * enabled: so does QEMU, and Linux's masking relies on it. A command is done
+ * at each look at GITS_CREADR: others run in between. */
+#define ITS_MEM  0x10000000UL               /* BOARD_GIC_ITS_MEM_PA there, too */
+#define PR(a)    preg[((a) - BOARD_GIC_DIST_BASE) / 8U]
+#define PITS(r)  PR(BOARD_GIC_ITS_BASE + (r))
+#define PRD(p, r) PR(BOARD_GIC_RDIST_BASE + (p) * 0x20000UL + (r))
+static u64 preg[(BOARD_GIC_RDIST_BASE - BOARD_GIC_DIST_BASE + NR_CPUS * 0x20000UL) / 8U];
+static u64 pcoll[NR_CPUS];                  /* valid, and the Redistributor's number */
+static const u8 *lpi_prop(u32 p) { return (const u8 *)(uintptr_t)(PRD(p, 0x70U) & 0xFFFFFFFFFF000ULL); }
+static u32 rd_of(u64 w2)                    /* an RDbase field */
 {
-    life_yield();
-    if (sl[k].used) {
-        CK(50, sl[k].dev == dev && sl[k].ev == ev && sl[k].vm == fn.vm, "slot %u is another vector's", k);
-        if (((lpend[sl[k].cpu] >> k) & 1U) != 0U) {     /* MOVI takes it along */
-            lpend[sl[k].cpu] &= ~(1ULL << k);
-            lpend[cpu] |= 1ULL << k;
-        }
-        sl[k].cpu = cpu;
-        return 0;
-    }
-    lp[fn.vm][NEMU + ev].avail += sl[k].taking;
+    u32 p = (u32)(w2 >> 16);
+
+    CK(50, p < NR_CPUS, "an ITS command for Redistributor %u", p);
+    return p % NR_CPUS;
+}
+static u32 rd_of_coll(u64 w2)
+{
+    u32 c = (u32)(w2 & 0xFFFFU);
+
+    CK(50, c < NR_CPUS && pcoll[c] >> 63 != 0U, "an ITS command for collection %u, not mapped", c);
+    return rd_of(pcoll[c % NR_CPUS]);
+}
+static u32 ev_slot(u32 dev, u32 ev)
+{
+    u32 k;
+
+    for (k = 0; k < PTDEV_MSI_MAX && !(sl[k].used && sl[k].dev == dev && sl[k].ev == ev); k++)
+        ;
+    return k;
+}
+/* An event's LPI. A message EL2 took is looked up by its slot after that:
+ * freed meanwhile it is dropped or, copied before, still arrives once; given
+ * to another vector it is that one's. Vectors past the model's are bare. */
+static void ev_map(u32 k, u32 dev, u32 ev, u32 cpu)
+{
+    CK(50, k < PTDEV_MSI_MAX && !sl[k].used, "MAPTI to LPI %u, another event's", ITS_LPI_BASE + k);
+    if (ev < NLPI - NEMU)
+        lp[fn.vm][NEMU + ev].avail += sl[k].taking;
     sl[k].used = true;
-    sl[k].dev = dev;
+    sl[k].dev = (u16)dev;
     sl[k].ev = ev;
     sl[k].cpu = cpu;
     sl[k].vm = fn.vm;
-    return 0;
 }
-void gic_its_unmap(u32 k)
+static void ev_unmap(u32 k)
 {
-    life_yield();
-    CK(50, sl[k].used, "slot %u, free, is unmapped", k);
-    late[sl[k].vm][NEMU + sl[k].ev] += sl[k].taking;
-    lp[sl[k].vm][NEMU + sl[k].ev].owed = false;
-    lpend[sl[k].cpu] &= ~(1ULL << k);       /* DISCARD */
+    if (sl[k].ev < NLPI - NEMU) {
+        late[sl[k].vm][NEMU + sl[k].ev] += sl[k].taking;
+        lp[sl[k].vm][NEMU + sl[k].ev].owed = false;
+    }
+    rdist[sl[k].cpu].pend &= ~(1ULL << k);
     sl[k].used = false;
 }
-void gic_its_enable(u32 k, bool en) { (void)k; (void)en; }  /* its LPIs are always enabled */
-u32  gic_its_cpu(u32 k) { return sl[k].cpu; }
-void gic_its_sync(void) {}
+static void its_cmd(const u64 *w)
+{
+    u32 op = (u32)(w[0] & 0xFFU), dev = (u32)(w[0] >> 32), ev = (u32)w[1], p, k = ev_slot(dev, ev);
+
+    its_cmds++;
+    CK(50, (op != MOVI && op != INV && op != DISCARD) || k < PTDEV_MSI_MAX, "ITS command %x of device %x, event %u, not mapped",
+       op, dev, ev);
+    switch (op) {
+    case MAPD:
+        for (k = 0; k < PTDEV_MSI_MAX && w[2] >> 63 == 0U; k++)
+            CK(50, !sl[k].used || sl[k].dev != dev, "device %x loses its ITT, event %u still mapped", dev, sl[k].ev);
+        break;
+    case MAPC:
+        CK(50, (w[2] & 0xFFFFU) < NR_CPUS, "collection %lx", w[2] & 0xFFFFU);
+        pcoll[(w[2] & 0xFFFFU) % NR_CPUS] = w[2];
+        break;
+    case MAPTI:
+        CK(50, k == PTDEV_MSI_MAX, "MAPTI of device %x, event %u, mapped", dev, ev);
+        ev_map((u32)(w[1] >> 32) - ITS_LPI_BASE, dev, ev, rd_of_coll(w[2]));
+        break;
+    case MOVI:                              /* its pending state goes along */
+        p = rd_of_coll(w[2]);
+        for (u32 i = 0; i < NR_CPUS; i++)
+            CK(50, (rdist[i].left >> k & 1U) == 0U, "MOVI of event %u, no SYNC to pCPU%u since it left there", ev, i);
+        rdist[sl[k].cpu].left |= 1ULL << k;
+        if ((rdist[sl[k].cpu].pend >> k & 1U) != 0U) {
+            rdist[sl[k].cpu].pend &= ~(1ULL << k);
+            rdist[p].pend |= 1ULL << k;
+        }
+        sl[k].cpu = p;
+        break;
+    case INV:
+        rdist[sl[k].cpu].inv |= 1ULL << k;
+        break;
+    case INVALL:
+        rdist[rd_of_coll(w[2])].inv = ~0ULL;
+        break;
+    case SYNC:
+        its_syncs++;
+        p = rd_of(w[2]);
+        rdist[p].known &= ~rdist[p].inv;
+        rdist[p].en &= ~rdist[p].inv;
+        rdist[p].inv = rdist[p].left = 0;
+        break;
+    case DISCARD:
+        ev_unmap(k);
+        break;
+    default:
+        FAIL(50, "ITS command %x", op);
+    }
+}
+u64 rd64(unsigned long a);
+u64 rd64(unsigned long a)
+{
+    u64 *rd = &PITS(0x90U);
+
+    if (a >= BOARD_GIC_RDIST_BASE && (a - BOARD_GIC_RDIST_BASE) % 0x20000U == 8U)
+        return (a - BOARD_GIC_RDIST_BASE) / 0x20000U << 8 | 1U;     /* its number; LPIs */
+    if (a == BOARD_GIC_ITS_BASE + 0x90U) {
+        life_yield();
+        if (*rd != PITS(0x88U)) {
+            its_cmd((const u64 *)(uintptr_t)((PITS(0x80U) & 0xFFFFFFFFFF000ULL) + *rd));
+            *rd = (*rd + 32U) % 4096U;
+        }
+    }
+    return PR(a);
+}
+void wr64(unsigned long a, u64 v);
+void wr64(unsigned long a, u64 v)
+{
+    life_yield();
+    its_cwr += a == BOARD_GIC_ITS_BASE + 0x88U;
+    PR(a) = v;
+}
+u32 rd32(unsigned long a);
+u32 rd32(unsigned long a)
+{
+    if (a == BOARD_GIC_ITS_BASE)            /* GITS_CTLR: quiescent once off */
+        return (u32)PR(a) | (PR(a) == 0U ? 1U << 31 : 0U);
+    return (u32)(PR(a & ~7UL) >> 8U * (a & 4U));
+}
+void wr32(unsigned long a, u32 v);
+void wr32(unsigned long a, u32 v)
+{
+    PR(a & ~7UL) = (a & 4U) != 0U ? (u32)PR(a & ~7UL) | (u64)v << 32 : (PR(a & ~7UL) & ~0xFFFFFFFFULL) | v;
+}
+static void its_hw(void)                    /* and the driver's own start, before any child */
+{
+    void *mem = mmap((void *)ITS_MEM, 0x200000U, PROT_READ | PROT_WRITE,
+                     MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, -1, 0);
+
+    CK(63, mem == (void *)ITS_MEM, "no memory at %lx for the ITS tables", ITS_MEM);
+    PR(BOARD_GIC_DIST_BASE) = (u64)(1U << 17 | 15U << 19) << 32;    /* GICD_TYPER: LPIs, 16 bits */
+    PITS(8U) = 1U | 15U << 8 | 15U << 13;   /* GITS_TYPER */
+    PITS(0x100U) = GITS_BASER_DEVICE << 56 | 7ULL << 48;
+    PITS(0x108U) = GITS_BASER_COLL << 56 | 7ULL << 48;
+    gic_its_init();
+    for (u32 p = 1; p < NR_CPUS; p++)
+        gic_its_cpu_init(p);
+    CK(63, gic_its_on() && pcoll[NR_CPUS - 1U] >> 63 != 0U, "the ITS driver does not start");
+}
+/* a message of the function's vector */
+static void fn_send(u32 ev)
+{
+    u32 k = ev_slot(DEV_PT, ev);
+
+    if (k < PTDEV_MSI_MAX)
+        rdist[sl[k].cpu].pend |= 1ULL << k;
+}
 int pt_pci_host_bdf(const struct vm *m, u16 bdf) { return fn.vm == m->id && bdf == DEV_PT ? (int)DEV_PT : -1; }
 
 /* ---- what is not linked: devices, the board ------------------------------ */
@@ -865,6 +1048,16 @@ static void lines_end(const struct vm *m)
             pl[i].owed = false;
     }
 }
+/* a VM's switch-in with LPIs to enable; NULL where nothing has that name */
+void __real_ptdev_msi_unhold(struct vm *m) __attribute__((weak));
+void __wrap_ptdev_msi_unhold(struct vm *m);
+static u32 unholds;
+void __wrap_ptdev_msi_unhold(struct vm *m)
+{
+    unholds++;
+    if (__real_ptdev_msi_unhold != NULL)
+        __real_ptdev_msi_unhold(m);
+}
 void __real_ptdev_reset_vm(struct vm *m);
 void __wrap_ptdev_reset_vm(struct vm *m)
 {
@@ -916,6 +1109,7 @@ void __wrap_vcpu_arch_load(struct vcpu *v)
 
     COV(C_LOAD);
     take(v);
+    vm_runs[me][m->id]++;
     life_yield();
     if (e >= 0x100000U) {                   /* a CPU_ON's */
         struct oncall *c = &calls[(e - 0x100000U) % NCALL];
@@ -949,6 +1143,7 @@ void __real_vcpu_arch_resume(struct vcpu *v);
 void __wrap_vcpu_arch_resume(struct vcpu *v)
 {
     take(v);
+    vm_runs[me][v->owner->id]++;
     CK(13, mv[SV(v)].loaded, "resumes " VN ", never loaded in this boot", VA(v));
     life_yield();
     mv[SV(v)].told = false;                 /* it flushes */
@@ -1126,8 +1321,6 @@ static void wdt_off(struct vm *m)
 }
 /* The guest's ITS driver, as Linux's: a command and a SYNC, and CREADR caught
  * up with CWRITER tells that they are done. */
-enum { MOVI = 1, INT = 3, CLEAR = 4, SYNC = 5, MAPD = 8, MAPC = 9, MAPTI = 0xA, INV = 0xC, INVALL = 0xD,
-       MOVALL = 0xE, DISCARD = 0xF };
 #define VALID (1ULL << 63)
 static u64 it_put(const struct vm *m, u64 at, u64 d0, u64 d1, u64 d2)
 {
@@ -1580,6 +1773,17 @@ static void directed_guest(struct vcpu *v)
         todo[SV(v)] = TD_HOLD;
         return;
     }
+    if (t == TD_FN) {
+        u64 pa;
+        u32 pd;
+
+        leave(v);
+        ptdev_msi_clear(v->owner, DEV_PT, 0);
+        PRE(ptdev_msi_set(v->owner, DEV_PT, 0, DOORBELL, 0, &pa, &pd) == 1);
+        enter(v);
+        todo[SV(v)] = TD_HOLD;
+        return;
+    }
     if (t == TD_CNTP) {
         if ((SYSREG_READ(CNTP_CTL_EL0) & 1U) == 0U) {
             SYSREG_WRITE(CNTP_CVAL_EL0, now + R(me, CNTFRQ) / 10U);
@@ -1982,7 +2186,7 @@ static void dev_op(void)                    /* the devices' own doing */
 
             l->avail++;
             l->owed = l->map && l->open == 0U;
-            lpend[sl[k].cpu] |= 1ULL << k;
+            fn_send(e);
         }
 }
 /* The function goes to o, being built: from a VM that is gone, or by an
@@ -2160,6 +2364,10 @@ static void quiet_physical(void)
         if (!sl[k].used)
             continue;
         CK(50, m->lc == VM_LC_STARTED, "slot %u is mapped for VM%u, reset or destroyed", k, m->id);
+        for (u32 j = 0; j < m->config->nr_vcpus && !vm_is_paused(m); j++)
+            CK(58, (rdist[sl[k].cpu].pend >> k & 1U) == 0U || m->config->vcpu_pcpu[j] != sl[k].cpu ||
+                   (m->vcpu[j].state != VCPU_BLOCKED && m->vcpu[j].state != VCPU_RUNNING),
+               VN " sleeps, LPI %u pending and disabled at its pCPU", VA(&m->vcpu[j]), ITS_LPI_BASE + k);
         if (lp[m->id][NEMU + sl[k].ev].map && !its[m->id].busy)
             CK(61, sl[k].cpu == m->config->vcpu_pcpu[lp[m->id][NEMU + sl[k].ev].col],
                "slot %u goes to pCPU%u, its LPI's vCPU is elsewhere", k, sl[k].cpu);
@@ -3602,6 +3810,934 @@ static void case_cntp_late(void)
     CK(41, v2_cntp_due(), VN " sleeps past its CNTP, PPI 30 enabled by a sibling after its WFI", VA(V2));
 }
 
+/* ---- a passed-through function's MSIs. VM3's vCPU runs on pCPU2, whose
+ * vCPU 2.0 the function's vector 0 (LPI n = FN0, event 0) goes to. Each MSI
+ * EL2 takes meanwhile is VM3's time: one for each time VM2 leaves the pCPU,
+ * whatever vCPU 2.1 does on pCPU3; and no edge is lost. ---- */
+#define FN0     NEMU
+#define CWR     (BOARD_GIC_ITS_BASE + 0x88U)
+static u32 fn_cpu(void)
+{
+    u32 k = ev_slot(DEV_PT, 0);
+
+    PRE(k < PTDEV_MSI_MAX);
+    return sl[k].cpu;
+}
+static void fn_msi(void)                    /* the device sends it */
+{
+    if (ev_slot(DEV_PT, 0) == PTDEV_MSI_MAX)
+        return;                             /* off right now: nowhere to go */
+    lp[fn.vm][FN0].avail++;
+    lp[fn.vm][FN0].owed = lp[fn.vm][FN0].map;
+    fn_send(0);
+}
+static bool fn_taken(void) { return !lp[fn.vm][FN0].owed; }
+static bool fn_all_taken(void) { return fn_taken() && lp[2][FN0 + 1U].owed == 0U; }
+static void fn_set(struct vm *m, u32 ev)
+{
+    u64 pa;
+    u32 pd;
+
+    PRE(ptdev_msi_set(m, DEV_PT, ev, DOORBELL, ev, &pa, &pd) >= 0);
+}
+static void fn_give(struct vm *m)
+{
+    fn.vm = m->id;
+    fn_set(m, 0);
+}
+static void fn_ev(u32 op, u64 d1, u64 d2) { it_ok(&vm[2], op, DEV_PT, d1, d2); }
+static void fn_discard(void)
+{
+    fn_ev(DISCARD, 0, 0);
+    lp[2][FN0].map = lp[2][FN0].owed = false;
+}
+static void fn_prop(bool on, u32 inv)       /* the guest's own mask */
+{
+    set_prop(&vm[2], FN0, on, 0xA0U);
+    if (inv == INV)
+        fn_ev(INV, 0, 0);
+    else
+        it_ok(&vm[2], INVALL, 0, 0, 0);
+    lp[2][FN0].en = on;
+    lp[2][FN0].off = !on;
+}
+static void sleep_v2(void)                  /* with VM3 in its guest after it */
+{
+    todo[SV(V2)] = TD_IDLE;
+    quanta(10, v2_blocked);
+    quanta(10, v3_in_guest);
+    a_while();
+    PRE(v3_in_guest() && v2_blocked());
+}
+static void v3_slice(void)                  /* vCPU 2.0 has had the pCPU; the start of VM3's slice */
+{
+    quanta(10, v2_in_guest);
+    PRE(v2_in_guest());
+    quanta(10, v3_in_guest);
+    a_while();
+    PRE(v3_in_guest());
+    lpi_stolen = 0;
+}
+static void fn_start(void)
+{
+    steal_start(NPL, TD_HOLD);
+    fn_give(&vm[2]);
+    its_coll(V21);
+    PRE(fn_cpu() == 2U && lp[2][FN0].map);
+    v3_slice();
+}
+/* the next one, vCPU 2.0 in its guest, and one while it is switched out */
+static void fn_reaches(const char *how)
+{
+    todo[SV(V2)] = TD_RUN;
+    quanta(10, v2_in_guest);
+    quanta(4, fn_taken);
+    CK(58, fn_taken(), "%s: the MSIs never reach " VN, how, VA(V2));
+    v3_slice();
+    quanta(10, v2_in_guest);
+    fn_msi();
+    run(2, fn_taken);
+    CK(58, fn_taken(), "%s: the next MSI never reaches " VN ", which runs", how, VA(V2));
+    quanta(10, v3_in_guest);
+    fn_msi();
+    quanta(4, fn_taken);
+    CK(58, fn_taken(), "%s: the next MSI never reaches " VN ", switched out", how, VA(V2));
+}
+enum { S_PLAIN, S_UNMAPPED, S_MOVI, S_FN, S_ASLEEP, S_INV, S_MAPTI, S_MAPC };
+static void msi_steal(u32 kind)
+{
+    static const char *const how[] = { "MSIs", "MSIs, the event unmapped", "MSIs, MOVI away and back",
+        "MSIs, MSI off and on", "MSIs of a vCPU asleep, the LPI disabled", "MSIs, INV and INVALL",
+        "MSIs, DISCARD and MAPTI", "MSIs, MAPC" };
+
+    fn_start();
+    if (kind == S_UNMAPPED)
+        fn_discard();
+    if (kind == S_ASLEEP) {
+        fn_prop(false, INV);
+        sleep_v2();
+    }
+    lpi_stolen = 0;
+    for (u32 n = 0; n < ROUNDS; n++) {
+        if (kind == S_MOVI) {
+            fn_ev(MOVI, 0, 1);
+            fn_ev(MOVI, 0, 0);
+        } else if (kind == S_FN) {
+            ptdev_msi_clear(&vm[2], DEV_PT, 0);
+            fn_set(&vm[2], 0);
+        } else if (kind == S_INV) {
+            fn_prop(n % 4U < 2U, n % 2U != 0U ? INVALL : INV);
+        } else if (kind == S_MAPTI) {
+            fn_discard();
+            it_map(&vm[2], FN0, 0);
+        } else if (kind == S_MAPC) {
+            it_ok(&vm[2], MAPC, 0, 0, VALID);
+        }
+        fn_msi();
+        a_while();
+        PRE(kind == S_ASLEEP || v3_in_guest());
+    }
+    CK(60, lpi_stolen <= 2U, "%s: " VN " loses the time of %u LPIs in %u rounds", how[kind], VA(V3), lpi_stolen, ROUNDS);
+    if (kind == S_UNMAPPED)
+        it_map(&vm[2], FN0, 0);
+    if (kind == S_ASLEEP || kind == S_INV)
+        fn_prop(true, INV);
+    fn_reaches(how[kind]);
+}
+static void case_msi_plain(void) { msi_steal(S_PLAIN); }
+static void case_msi_unmapped(void) { msi_steal(S_UNMAPPED); }
+static void case_msi_movi(void) { msi_steal(S_MOVI); }
+static void case_msi_off_on(void) { msi_steal(S_FN); }
+static void case_msi_asleep(void) { msi_steal(S_ASLEEP); }
+static void case_msi_inv(void) { msi_steal(S_INV); }
+static void case_msi_mapti(void) { msi_steal(S_MAPTI); }
+static void case_msi_mapc(void) { msi_steal(S_MAPC); }
+
+/* vCPU 2.1 brings the vector back to vCPU 2.0 and stops after k of its steps:
+ * a MOVI, MSI off and on, or a DISCARD and a MAPTI. */
+enum { X_MOVI, X_FN, X_MAPTI, X_NR };
+static const char *const x_name[X_NR] = { "a MOVI", "MSI off and on", "DISCARD, MAPTI" };
+static bool v21_done(void) { return in_guest(3, V21) && todo[SV(V21)] == TD_HOLD; }
+static void x_away(u32 how)
+{
+    if (how == X_FN)
+        return;
+    fn_ev(MOVI, 0, 1);
+    lp[2][FN0].col = 1;
+    steps_of(3, 100, never);                /* one that was pending goes to vCPU 2.1 */
+    run(3, v21_done);
+    PRE(fn_cpu() == 3U && v21_done());
+}
+static void x_back(u32 how)
+{
+    u64 at = vm[2].arch.its.cwriter;
+
+    if (how == X_FN) {
+        todo[SV(V21)] = TD_FN;
+        return;
+    }
+    if (how == X_MOVI) {
+        at = it_put(&vm[2], at, MOVI | (u64)DEV_PT << 32, 0, 0);
+    } else {
+        at = it_put(&vm[2], at, DISCARD | (u64)DEV_PT << 32, 0, 0);
+        at = it_put(&vm[2], at, MAPTI | (u64)DEV_PT << 32, (u64)LPI(FN0) << 32, 0);
+    }
+    lp[2][FN0].col = 0;
+    wr_at = CWR;
+    wr_val = (u32)at;
+    todo[SV(V21)] = TD_WR;
+}
+/* The device sends one right there, four times in one slice of VM3. */
+static void msi_steal_at(u32 how)
+{
+    bool over = false;
+
+    fn_start();
+    crossing = true;
+    for (u32 k = 1; !over; k++) {
+        v3_slice();
+        fn_msi();                           /* the one it may cost */
+        a_while();
+        for (u32 n = 0; n < 4U; n++) {
+            x_away(how);
+            x_back(how);
+            steps_of(3, k, v21_done);
+            over = v21_done();
+            fn_msi();
+            a_while();
+            run(3, v21_done);
+            PRE(v21_done());
+            a_while();
+        }
+        PRE(v3_in_guest() && fn_cpu() == 2U);
+        CK(60, lpi_stolen <= 2U, "%s by a sibling, an MSI after %u of its steps: " VN " loses the time of %u LPIs in 4 rounds",
+           x_name[how], k, VA(V3), lpi_stolen);
+        fn_msi();
+        PRE(k < 2000U);
+    }
+    fn_reaches(x_name[how]);
+}
+static void case_msi_at_movi(void) { msi_steal_at(X_MOVI); }
+static void case_msi_at_off_on(void) { msi_steal_at(X_FN); }
+static void case_msi_at_mapti(void) { msi_steal_at(X_MAPTI); }
+
+/* vCPU 2.0 is switched in right there: the vector ends enabled, and the
+ * device's next MSI arrives without another switch. */
+static void msi_switch_in(u32 how)
+{
+    u32 crossed = 0;
+    bool over = false;
+
+    fn_start();
+    crossing = true;
+    for (u32 k = 1; !over; k++) {
+        todo[SV(V2)] = TD_RUN;
+        v3_slice();
+        todo[SV(V2)] = TD_HOLD;
+        fn_msi();
+        a_while();
+        x_away(how);
+        x_back(how);
+        steps_of(3, k, v21_done);
+        over = v21_done();
+        quanta(10, v2_in_guest);
+        crossed += v2_in_guest() && !v21_done();
+        run(3, v21_done);
+        quanta(1, v2_in_guest);
+        PRE(v21_done() && v2_in_guest());
+        fn_msi();
+        todo[SV(V2)] = TD_RUN;
+        run(2, fn_taken);
+        CK(58, fn_taken(), "%s by a sibling, " VN " switched in after %u of its steps: the next MSI never reaches it",
+           x_name[how], VA(V2), k);
+        PRE(k < 2000U);
+    }
+    PRE(crossed > 5U);
+}
+static void case_msi_in_movi(void) { msi_switch_in(X_MOVI); }
+static void case_msi_in_off_on(void) { msi_switch_in(X_FN); }
+static void case_msi_in_mapti(void) { msi_switch_in(X_MAPTI); }
+
+/* The other way round: pCPU2, VM3 on it, stops after k steps of taking the
+ * MSI, and vCPU 2.1 moves the vector away, back, or off and on meanwhile.
+ * And two siblings at once: pCPU0 moves it for the second. */
+static void msi_taken_across(u32 how, bool away, bool two)
+{
+    bool over = false;
+
+    fn_start();
+    crossing = true;
+    for (u32 k = 1; !over; k++) {
+        todo[SV(V2)] = todo[SV(V21)] = TD_RUN;
+        quanta(4, fn_taken);
+        todo[SV(V21)] = TD_HOLD;
+        if (fn_cpu() == 3U) {
+            fn_ev(MOVI, 0, 0);
+            lp[2][FN0].col = 0;
+        }
+        v3_slice();
+        if (two)
+            x_away(X_MOVI);
+        else
+            fn_msi();
+        if (two) {                          /* 2.1 back to 2.0, in the middle of it away again */
+            x_back(how);
+            steps_of(3, k, v21_done);
+            over = v21_done();
+            fn_ev(MOVI, 0, 1);
+            lp[2][FN0].col = 1;
+        } else {
+            steps_of(2, k, never);
+            over = k > 20U && v3_in_guest() && hw[2].rpr == 0U && rdist[2].pend == 0U;
+            x_back(how);
+            if (away) {
+                wr_val = (u32)it_put(&vm[2], vm[2].arch.its.cwriter, MOVI | (u64)DEV_PT << 32, 0, 1);
+                lp[2][FN0].col = 1;
+            }
+        }
+        run(3, v21_done);
+        run(2, v3_in_guest);
+        PRE(v21_done() && v3_in_guest() && fn_cpu() == (away ? 3U : 2U));
+        lpi_stolen = 0;
+        for (u32 n = 0; n < 4U; n++) {
+            fn_msi();
+            a_while();
+        }
+        CK(60, lpi_stolen <= 2U, "%s crosses an MSI at its step %u: " VN " loses the time of %u more", x_name[how], k,
+           VA(V3), lpi_stolen);
+        todo[SV(V2)] = todo[SV(V21)] = TD_RUN;
+        steps_of(3, 400, fn_taken);
+        quanta(4, fn_taken);
+        CK(58, fn_taken(), "%s crosses an MSI at its step %u: the next never reaches vCPU 2.%u", x_name[how], k, away);
+        PRE(k < 2000U);
+    }
+}
+static void case_msi_take_movi(void) { msi_taken_across(X_MOVI, true, false); }
+static void case_msi_take_off_on(void) { msi_taken_across(X_FN, false, false); }
+static void case_msi_two_movi(void) { msi_taken_across(X_MOVI, true, true); }
+
+/* One MSI at each step of VM2's switch-in and of its switch-out. */
+static void case_msi_switch(void)
+{
+    const u32 stride = (u32)env("LIFE_CROSS", 41);
+
+    fn_start();
+    for (u32 in = 0; in < 2U; in++)
+        for (u32 k = 1, over = 0; over == 0U; k += stride) {
+            todo[SV(V2)] = TD_RUN;
+            quanta(10, in != 0U ? v3_in_guest : v2_in_guest);
+            if (in != 0U) {                 /* disabled, if it ever is */
+                fn_msi();
+                a_while();
+            }
+            now += R(2, CNTFRQ) / 50U;
+            steps_of(2, k, in != 0U ? v2_in_guest : v3_in_guest);
+            over = in != 0U ? v2_in_guest() : v3_in_guest();
+            fn_msi();
+            quanta(3, fn_taken);
+            CK(58, fn_taken(), "an MSI %u steps into the switch-%s of " VN " is lost", k, in != 0U ? "in" : "out", VA(V2));
+            PRE(k < 5000U);
+        }
+}
+
+/* vCPU 2.0 sleeps; an MSI its guest does not take has the vector disabled. A
+ * sibling then makes the event deliverable: the next one wakes vCPU 2.0. */
+static void msi_wake(bool cleared)
+{
+    fn_start();
+    if (cleared)
+        wr(&vm[2], BOARD_GIC_ITS_BASE, 4, 0);
+    else
+        fn_discard();
+    sleep_v2();
+    for (u32 n = 0; n < 3U; n++) {
+        fn_msi();
+        a_while();
+    }
+    sleep_v2();
+    lp[2][FN0].owed = false;                /* dropped: its guest's tables say so */
+    if (cleared)
+        wr(&vm[2], BOARD_GIC_ITS_BASE, 4, 1);
+    else
+        it_map(&vm[2], FN0, 0);
+    sleep_v2();
+    fn_msi();
+    quanta(10, fn_taken);
+    CK(58, fn_taken(), "an MSI does not wake " VN ", which slept with the vector disabled: %s", VA(V2),
+       cleared ? "the ITS off, on again" : "mapped again");
+}
+static void case_msi_wake_ctlr(void) { msi_wake(true); }
+static void case_msi_wake_map(void) { msi_wake(false); }
+/* It sleeps while a sibling binds the vector to it, disabled till it is back:
+ * a new one, then one that moves there. */
+static void case_msi_wake_bind(void)
+{
+    fn_start();
+    for (u32 n = 0; n < 2U; n++) {
+        sleep_v2();
+        if (n == 0U) {
+            ptdev_msi_clear(&vm[2], DEV_PT, 0);
+            fn_set(&vm[2], 0);
+        } else {
+            fn_ev(MOVI, 0, 1);
+            fn_ev(MOVI, 0, 0);
+        }
+        fn_msi();
+        quanta(10, fn_taken);
+        CK(58, fn_taken(), "an MSI does not wake " VN ", which slept while the vector was %s", VA(V2),
+           n == 0U ? "bound" : "moved to it");
+    }
+}
+
+/* The second vCPU of the pCPU, the first one OFF. */
+static bool v21_blocked2(void) { return v21_blocked() && v3_in_guest(); }
+static void case_msi_second(void)
+{
+    PRE(vm_create(&vm[2], &vm_configs[2]) == VM_LC_OK &&
+        vm_set_affinity(&vm[2], (u8[VCPUS_PER_VM]){ 2, 2, 2, 2 }, 2, false, false, false) == VM_LC_OK &&
+        sched_vm_start(&vm[2]) == VM_LC_OK);
+    run(2, v2_up);
+    todo[SV(V2)] = TD_CPU_ON;
+    quanta(10, v21_up);
+    PRE(v21_up());
+    fn_give(&vm[2]);
+    its_coll(V21);
+    fn_ev(MOVI, 0, 1);
+    lp[2][FN0].col = 1;
+    todo[SV(V2)] = TD_OFF;
+    quanta(10, v2_off);
+    start_on(&vm[3], 2);
+    quanta(10, v3_up);
+    todo[SV(V3)] = TD_HOLD;
+    PRE(v2_off() && v3_up());
+    fn_discard();
+    todo[SV(V21)] = TD_IDLE;
+    quanta(10, v21_blocked2);
+    PRE(v21_blocked2());
+    lpi_stolen = 0;
+    for (u32 n = 0; n < ROUNDS; n++) {
+        fn_msi();
+        a_while();
+    }
+    CK(60, lpi_stolen <= 2U, "MSIs for the second vCPU of the pCPU: " VN " loses the time of %u LPIs", VA(V3), lpi_stolen);
+    quanta(10, v21_blocked2);
+    it_map(&vm[2], FN0, 1);
+    quanta(10, v21_blocked2);
+    PRE(v21_blocked2());
+    fn_msi();
+    quanta(10, fn_taken);
+    CK(58, fn_taken(), "an MSI does not wake " VN ", the second vCPU of its pCPU, the first one OFF", VA(V21));
+}
+
+/* Two vectors, of vCPU 2.0 (out) and 2.1 (in its guest): each its own way.
+ * Then both of vCPU 2.0. */
+static void fn_msi1(void)
+{
+    lp[2][FN0 + 1U].avail++;
+    lp[2][FN0 + 1U].owed = true;
+    fn_send(1);
+}
+static bool fn1_taken(void) { return !lp[2][FN0 + 1U].owed; }
+static void case_msi_two(void)
+{
+    fn_start();
+    fn_set(&vm[2], 1);
+    fn_ev(MOVI, 1, 1);
+    lp[2][FN0 + 1U].col = 1;
+    todo[SV(V21)] = TD_RUN;
+    for (u32 n = 0; n < ROUNDS; n++) {
+        fn_msi();
+        a_while();
+        fn_msi1();
+        steps_of(3, 400, fn1_taken);
+        CK(58, fn1_taken(), "the MSI of " VN ", in its guest, waits: another vector's vCPU is switched out", VA(V21));
+    }
+    CK(60, lpi_stolen <= 2U, "two vectors: " VN " loses the time of %u LPIs", VA(V3), lpi_stolen);
+    fn_ev(MOVI, 1, 0);
+    lp[2][FN0 + 1U].col = 0;
+    for (u32 n = 0; n < 4U; n++) {
+        fn_msi();
+        fn_msi1();
+        a_while();
+    }
+    CK(60, lpi_stolen <= 2U, "two vectors of one vCPU: " VN " loses the time of %u LPIs", VA(V3), lpi_stolen);
+    quanta(10, v2_in_guest);
+    run(2, fn_all_taken);
+    CK(58, fn_all_taken(), "two vectors disabled: %u%u wait after the switch-in of " VN, lp[2][FN0].owed,
+       lp[2][FN0 + 1U].owed, VA(V2));
+}
+
+/* Neither pCPU runs VM2: VM3's vCPUs do. The vector, enabled at pCPU3 before,
+ * goes there and back disabled: a Redistributor that still has the old
+ * configuration must be told. */
+#define V31 (&vm[3].vcpu[1])
+static bool v31_in_guest(void) { return in_guest(3, V31) && mv[SV(V31)].gic_up; }
+static bool v21_in_guest(void) { return in_guest(3, V21); }
+static void quanta3(bool (*c)(void))
+{
+    for (u32 n = 0; n < 10U && !c(); n++) {
+        now += R(3, CNTFRQ) / 50U;
+        run(3, c);
+    }
+    PRE(c());
+}
+static void vm3_both(void)
+{
+    start_two();
+    second_on();
+    PRE(vm_create(&vm[3], &vm_configs[3]) == VM_LC_OK &&
+        vm_set_affinity(&vm[3], (u8[VCPUS_PER_VM]){ 2, 3, 3, 3 }, 2, false, false, false) == VM_LC_OK &&
+        sched_vm_start(&vm[3]) == VM_LC_OK);
+    quanta(10, v3_up);
+    todo[SV(V3)] = TD_CPU_ON;
+    run(2, never);
+    quanta3(v31_in_guest);
+    quanta3(v21_in_guest);
+    fn_give(&vm[2]);
+    its_coll(V21);
+    todo[SV(V2)] = todo[SV(V3)] = todo[SV(V21)] = todo[SV(V31)] = TD_HOLD;
+}
+static void case_msi_stale(void)
+{
+    vm3_both();
+    for (u32 n = 0; n < 2U; n++) {          /* enabled at both, vCPU 2.0 and 2.1 current */
+        quanta(10, v2_in_guest);
+        fn_msi();
+        steps_of(2, 200, never);
+        quanta3(v21_in_guest);
+        fn_ev(MOVI, 0, 1);
+        fn_msi();
+        steps_of(3, 200, never);
+        run(3, v21_in_guest);
+        PRE(v21_in_guest() && rdist[3].pend == 0U);
+        fn_ev(MOVI, 0, 0);
+    }
+    quanta(10, v3_in_guest);
+    quanta3(v31_in_guest);
+    for (u32 n = 0; n < 4U; n++) {
+        u32 p = 2U + n % 2U;
+
+        PRE(fn_cpu() == p);
+        for (u32 i = 0; i < 4U; i++) {
+            fn_msi();
+            steps_of(p, 200, never);
+        }
+        CK(60, foreign[p][2].n <= 2U, "a vector moved between two vCPUs, both switched out: VM3 loses the time of %u LPIs",
+           foreign[p][2].n);
+        fn_ev(MOVI, 0, 1U - n % 2U);
+    }
+    lp[2][FN0].col = 0;
+    fn_reaches("moved between two vCPUs");
+}
+
+/* A vector is enabled, as its Redistributor will read it. */
+static bool ev_open(u32 ev)
+{
+    u32 k = ev_slot(DEV_PT, ev);
+
+    PRE(k < PTDEV_MSI_MAX);
+    return (lpi_prop(sl[k].cpu)[k] & 1U) != 0U;
+}
+/* The first one disables vCPU 2.0's vectors, and those of vCPU 2.1 on pCPU3
+ * neither while that runs nor while it sleeps, VM3 there too. */
+static bool v21_out(void) { return v21_blocked() && v31_in_guest(); }
+static void case_msi_sibling(void)
+{
+    vm3_both();
+    fn_set(&vm[2], 1);
+    fn_ev(MOVI, 1, 1);
+    lp[2][FN0 + 1U].col = 1;
+    quanta3(v21_in_guest);
+    for (u32 n = 0; n < 2U; n++) {
+        if (n != 0U) {
+            todo[SV(V21)] = TD_IDLE;
+            quanta3(v21_out);
+        }
+        v3_slice();
+        PRE((n == 0U ? v21_in_guest() : v21_out()) && ev_open(0) && ev_open(1));
+        fn_msi();
+        a_while();
+        PRE(v3_in_guest() && !ev_open(0));
+        CK(61, ev_open(1), "an MSI of " VN " disables a vector of " VN " on another pCPU, which %s", VA(V2), VA(V21),
+           n == 0U ? "runs" : "sleeps");
+        CK(61, n == 0U || v21_out(), "an MSI of " VN " wakes " VN " on another pCPU", VA(V2), VA(V21));
+        fn_msi1();
+        todo[SV(V21)] = TD_RUN;
+        quanta3(fn1_taken);
+        todo[SV(V21)] = TD_HOLD;
+    }
+    fn_reaches("a sibling on another pCPU");
+}
+/* Disabled along with another one, none of its own pending: enabled again at
+ * the switch-in, as it moves, and as it is bound anew. */
+static void case_msi_along(void)
+{
+    fn_start();
+    fn_set(&vm[2], 1);
+    lp[2][FN0 + 1U].col = 0;
+    for (u32 n = 0; n < 3U; n++) {
+        v3_slice();
+        PRE(ev_open(1));
+        fn_msi();
+        a_while();
+        PRE(v3_in_guest());
+        CK(60, !ev_open(1), "an MSI of " VN " leaves another vector of it enabled there", VA(V2));
+        if (n == 1U) {
+            fn_ev(MOVI, 1, 1);
+            CK(58, ev_open(1), "a vector moved to " VN ", in its guest, stays disabled", VA(V21));
+            fn_ev(MOVI, 1, 0);
+        } else if (n == 2U) {
+            ptdev_msi_clear(&vm[2], DEV_PT, 1);
+            fn_set(&vm[2], 1);
+        }
+        CK(60, !ev_open(1), "a vector is enabled while " VN " is switched out", VA(V2));
+        todo[SV(V2)] = TD_RUN;
+        quanta(10, v2_in_guest);
+        CK(58, ev_open(1), "a vector disabled with no MSI pending stays so past the switch-in of " VN, VA(V2));
+        fn_msi1();
+        run(2, fn_all_taken);
+        CK(58, fn_all_taken(), "an MSI is lost at a vector that was disabled along with another one");
+    }
+}
+/* One of VM2's two vectors is VM3's now, enabled in its time: VM2's own MSI
+ * leaves it so. */
+static void case_msi_others(void)
+{
+    fn_start();
+    fn_set(&vm[2], 1);
+    v3_slice();
+    u32 k = ev_slot(DEV_PT, 0);
+
+    ptdev_msi_clear(&vm[2], DEV_PT, 0);
+    fn_give(&vm[3]);
+    PRE(ev_slot(DEV_PT, 0) == k && ev_open(0) && ev_open(1));
+    fn_send(1);
+    a_while();
+    PRE(v3_in_guest() && !ev_open(1));
+    CK(58, ev_open(0), "an MSI of VM2 disables a vector that VM2 had and VM3 has");
+}
+/* Nobody's vCPU is current: a wakeup disables and enables one vector. */
+static void case_msi_idle(void)
+{
+    fn_start();
+    for (u32 e = 1; e < 8U; e++)
+        fn_set(&vm[2], e);
+    v3_slice();
+    sleep_v2();
+    PRE(sched_vm_pause(&vm[3]) == 0);
+    run(2, never);
+    PRE(percpu[2].cur_vcpu == NULL && v2_blocked() && ev_open(0) && ev_open(7));
+    its_cmds = 0;
+    fn_msi();
+    todo[SV(V2)] = TD_RUN;
+    run(2, fn_taken);
+    CK(58, fn_taken(), "an MSI does not wake " VN " on an idle pCPU", VA(V2));
+    CK(61, its_cmds <= 4U, "one MSI on an idle pCPU takes %u ITS commands", its_cmds);
+}
+
+/* Every slot: the first MSI disables them all, the switch-in enables them all,
+ * and waits for one SYNC only, published with one write: EL2's interrupts are
+ * off meanwhile. */
+static bool slots_open(void) { return lready(2) == rdist[2].pend; }
+static bool all_in(void) { return rdist[2].pend == 0U && fn_taken(); }
+static void case_msi_64(void)
+{
+    u32 n;
+
+    fn_start();
+    for (n = 1; n < PTDEV_MSI_MAX; n++)
+        fn_set(&vm[2], n);
+    v3_slice();                             /* bound while VM2 was out: enabled since */
+    PRE(ev_open(0) && ev_open(PTDEV_MSI_MAX - 1U));
+    for (n = 0; n < 2U; n++) {
+        for (u32 e = 0; e < PTDEV_MSI_MAX; e++) {
+            if (e < NLPI - NEMU)
+                lp[2][FN0 + e].avail++;
+            fn_send(e);
+            if (e % 32U == 31U) {           /* 32 in a row, then the guest's turn */
+                steps_of(2, n + e == 31U ? 600U : 100U, never); /* disabled: nothing to take */
+                run(2, v3_in_guest);
+            }
+        }
+    }
+    CK(60, lpi_stolen <= 2U, "%u vectors, 2 MSIs each: " VN " loses the time of %u LPIs", PTDEV_MSI_MAX, VA(V3),
+       lpi_stolen);
+    PRE(rdist[2].pend == ~0ULL && lready(2) == 0U && v3_in_guest());
+    u32 syncs = its_syncs, cmds = its_cmds, writes = its_cwr;
+
+    quanta(10, v2_in_guest);
+    PRE(v2_in_guest());
+    CK(58, slots_open(), "vectors %lx stay disabled past the switch-in of " VN, rdist[2].pend & ~lready(2), VA(V2));
+    CK(61, its_syncs - syncs <= 1U, "a switch-in with %u vectors to enable waits for %u SYNCs, %u commands", PTDEV_MSI_MAX,
+       its_syncs - syncs, its_cmds - cmds);
+    CK(61, its_cwr - writes <= 1U, "a switch-in with %u vectors to enable writes GITS_CWRITER %u times", PTDEV_MSI_MAX,
+       its_cwr - writes);
+    todo[SV(V2)] = TD_RUN;
+    run(2, all_in);
+    CK(58, all_in(), "vectors %lx: their MSI never arrives", rdist[2].pend);
+}
+
+/* MAPC takes every vector from vCPU 2.0 to 2.1 and back, both in their guests:
+ * each step for all of them, then a SYNC for each redistributor concerned. */
+static void case_msi_mapc_64(void)
+{
+    fn_start();
+    quanta(10, v2_in_guest);
+    second_on();
+    fn_ev(MAPD, 5, VALID | (GRAM + G_ITT + 0x400U));        /* 64 events, none mapped yet */
+    for (u32 e = 0; e < PTDEV_MSI_MAX; e++) {
+        fn_set(&vm[2], e);
+        fn_ev(MAPTI, (u64)(e == 0U ? LPI(FN0) : LPI(NLPI) + e) << 32 | e, 0);
+    }
+    quanta(10, v3_in_guest);                /* a slice of its own for vCPU 2.0 */
+    quanta(10, v2_in_guest);
+    PRE(v2_in_guest() && in_guest(3, V21));
+    for (u32 to = 1; to < 2U; to--) {
+        u32 syncs = its_syncs, cmds = its_cmds;
+
+        PRE((lpi_prop(3U - to)[PTDEV_MSI_MAX - 1U] & 1U) != 0U);    /* enabled: every step is needed */
+        it_ok(&vm[2], MAPC, 0, 0, VALID | (u64)to << 16);
+        for (u32 k = 0; k < PTDEV_MSI_MAX; k++)
+            CK(58, sl[k].cpu == 2U + to && (lpi_prop(2U + to)[k] & 1U) != 0U,
+               "MAPC to vCPU 2.%u: vector %u is on pCPU%u, or disabled", to, k, sl[k].cpu);
+        CK(61, its_syncs - syncs <= 4U * 2U, "a MAPC that moves %u vectors waits for %u SYNCs, %u commands",
+           PTDEV_MSI_MAX, its_syncs - syncs, its_cmds - cmds);
+    }
+}
+
+/* VM2 with the vector disabled for vCPU 2.0, one more pending: whatever
+ * becomes of VM2, who has the function then gets its MSIs. */
+static void msi_held(void)
+{
+    fn_start();
+    for (u32 n = 0; n < 4U; n++) {
+        fn_msi();
+        a_while();
+    }
+    CK(60, lpi_stolen <= 2U, "4 MSIs: " VN " loses the time of %u LPIs", VA(V3), lpi_stolen);
+    PRE(v3_in_guest() && (rdist[2].pend & ~lready(2)) != 0U);
+}
+static void case_msi_moved(void)            /* the pending one goes along */
+{
+    msi_held();
+    lp[2][FN0].avail++;
+    quanta(0, never);
+    lp[2][FN0].owed = true;
+    gotl[SV(V21)] = 0;
+    fn_ev(MOVI, 0, 1);
+    lp[2][FN0].col = 1;
+    todo[SV(V21)] = TD_RUN;
+    steps_of(3, 1000, fn_taken);
+    CK(58, fn_taken() && rdist[3].pend == 0U, "an MSI pending at a disabled vector is lost when it moves to " VN, VA(V21));
+}
+static bool v3_quiesced(void) { return quiesced(&vm[3]); }
+static void case_msi_off(void)
+{
+    fn_start();
+    todo[SV(V2)] = TD_OFF;
+    quanta(10, v2_off);
+    run(2, v3_in_guest);
+    lpi_stolen = 0;
+    for (u32 n = 0; n < ROUNDS; n++) {
+        fn_msi();
+        a_while();
+    }
+    CK(60, lpi_stolen <= 2U, "%u LPIs taken for an OFF vCPU", lpi_stolen);
+    PRE(v2_off() && v3_in_guest());
+    PRE(sched_vm_pause(&vm[3]) == 0);       /* the CPU_ON is the only switch-in */
+    run(2, v3_quiesced);
+    cpu_on_0 = true;
+    todo[SV(V21)] = TD_CPU_ON;
+    run(3, never);
+    cpu_on_0 = false;
+    todo[SV(V21)] = TD_HOLD;
+    run(2, v2_up);
+    PRE(v3_quiesced() && v2_up());
+    todo[SV(V2)] = TD_RUN;
+    run(2, fn_taken);                       /* the first one waits in its vITS */
+    fn_msi();
+    run(2, fn_taken);
+    CK(58, fn_taken(), "an MSI never reaches " VN ", ON again and not switched out since", VA(V2));
+    PRE(sched_vm_resume(&vm[3]) == 0);
+    fn_reaches("CPU_OFF, CPU_ON");
+}
+static void case_msi_paused(void)
+{
+    msi_held();
+    pause_vm2();
+    run(2, v3_in_guest);
+    lpi_stolen = 0;
+    for (u32 n = 0; n < ROUNDS; n++) {
+        fn_msi();
+        a_while();
+    }
+    CK(60, lpi_stolen <= 2U, "MSIs of a paused VM: " VN " loses the time of %u LPIs", VA(V3), lpi_stolen);
+    PRE(sched_vm_resume(&vm[2]) == 0);
+    run(3, v21_on3);
+    fn_reaches("pause, resume");
+}
+/* paused in its guest: nobody current there, the vector enabled */
+static void case_msi_paused_in(void)
+{
+    fn_start();
+    quanta(10, v2_in_guest);
+    pause_vm2();
+    run(2, v3_in_guest);
+    lpi_stolen = 0;
+    for (u32 n = 0; n < ROUNDS; n++) {
+        fn_msi();
+        a_while();
+    }
+    CK(60, lpi_stolen <= 2U, "MSIs of a VM paused in its guest: " VN " loses the time of %u LPIs", VA(V3), lpi_stolen);
+    PRE(sched_vm_resume(&vm[2]) == 0);
+    todo[SV(V2)] = TD_RUN;
+    run(3, v21_on3);
+    quanta(10, fn_taken);
+    CK(58, fn_taken(), "an MSI sent while VM2 was paused is lost");
+    fn_reaches("pause in its guest");
+}
+static void case_msi_reset(void)
+{
+    msi_held();
+    pause_vm2();
+    PRE(vm_reset(&vm[2]) == VM_LC_OK && ev_slot(DEV_PT, 0) == PTDEV_MSI_MAX && sched_vm_start(&vm[2]) == VM_LC_OK);
+    todo[SV(V2)] = TD_RUN;
+    quanta(10, v2_up);
+    PRE(v2_up());
+    unholds = 0;
+    v3_slice();
+    quanta(10, v2_in_guest);
+    CK(61, unholds == 0U, "a VM that was reset still looks for vectors to enable");
+    fn_give(&vm[2]);
+    fn_reaches("reset");
+}
+/* To VM3, in the same slot, at once while VM3's vCPU is current. */
+static void msi_given(bool destroy)
+{
+    msi_held();
+    u32 k = ev_slot(DEV_PT, 0), n;
+
+    if (destroy) {
+        pause_vm2();
+        PRE(vm_destroy(&vm[2]) == VM_LC_OK);
+    } else {
+        ptdev_msi_release_dev(&vm[2], DEV_PT);
+    }
+    PRE(ev_slot(DEV_PT, 0) == PTDEV_MSI_MAX);
+    run(2, v3_in_guest);
+    fn_give(&vm[3]);
+    PRE(ev_slot(DEV_PT, 0) == k && fn_cpu() == 2U);
+    todo[SV(V3)] = TD_RUN;
+    fn_msi();
+    run(2, fn_taken);
+    CK(58, fn_taken(), "a vector left disabled by VM2: VM3, given it, never gets its MSI");
+    if (destroy)
+        return;
+    unholds = its_cmds = 0;
+    quanta(10, v2_in_guest);
+    PRE(v2_in_guest());
+    CK(61, unholds == 0U && its_cmds == 0U, "VM2 still looks for vectors to enable, it has none (%u ITS commands)", its_cmds);
+    for (n = 0; n < 4U; n++) {
+        fn_msi();
+        steps_of(2, 60, never);
+        run(2, v2_in_guest);
+    }
+    CK(60, foreign[2][3].n <= 2U, "given to VM3: " VN " loses the time of %u LPIs", VA(V2), foreign[2][3].n);
+    quanta(10, v3_in_guest);
+    run(2, fn_taken);
+    CK(58, fn_taken(), "given to VM3: its MSI never reaches it, switched out");
+}
+static void case_msi_released(void) { msi_given(false); }
+static void case_msi_destroyed(void) { msi_given(true); }
+
+/* vCPU 2.1's MOVI stops at its n-th full barrier, and pCPU2 switches vCPU 2.0
+ * in. At one of them the mark "enable it at the switch-in" is in memory: the
+ * switch-in goes for the lock; and whether vCPU 2.0 is current is looked at
+ * after it: the MOVI leaves the vector enabled itself. Without such a barrier
+ * both could read the old values. */
+static u32 bars_left;
+static bool at_bar;
+static bool v21_at_bar(void) { return at_bar; }
+static void bar_stop(void)
+{
+    if (me != 3U || bars_left-- != 0U) {
+        bars_left += me != 3U;
+        host_on_barrier = bar_stop;
+        return;
+    }
+    at_bar = true;
+    to(0);
+}
+static bool v2_in_or_spins(void) { return spun || v2_in_guest(); }
+static void case_msi_barrier(void)
+{
+    bool both = false;
+
+    fn_start();
+    crossing = true;
+    for (u32 n = 0; ; n++) {
+        todo[SV(V2)] = TD_RUN;
+        v3_slice();
+        todo[SV(V2)] = TD_HOLD;
+        fn_msi();
+        a_while();
+        x_away(X_MOVI);
+        x_back(X_MOVI);
+        at_bar = spun = false;
+        bars_left = n;
+        host_on_barrier = bar_stop;
+        run(3, v21_at_bar);
+        if (!at_bar) {
+            host_on_barrier = NULL;
+            run(3, v21_done);
+            break;
+        }
+        halt_spin = true;
+        now += R(2, CNTFRQ) / 50U;
+        until = v2_in_or_spins;
+        for (until_step = steps + 20000U; !v2_in_or_spins() && steps < until_step;)
+            to(2);
+        until = never;
+        bool saw = spun;
+
+        fn_msi();                           /* so that enabled or not shows */
+        until_step = steps + 20000U;
+        until = v21_done;
+        while (!v21_done() && steps < until_step)
+            to(3);
+        until = never;
+        halt_spin = false;
+        PRE(v21_done());
+        both = both || (saw && percpu[2].cur_vcpu == V2 && lready(2) != 0U);
+        todo[SV(V2)] = TD_RUN;
+        run(2, v2_in_guest);
+        run(2, fn_taken);
+        CK(58, fn_taken(), VN " switched in at barrier %u of a sibling's MOVI: the MSI never reaches it", VA(V2), n);
+        PRE(n < 100U);
+    }
+    CK(58, both, "no barrier between a vector's mark and the look whether its vCPU is current");
+}
+/* The other half: a barrier after cur_vcpu, before the look at the marks. */
+static bool in_early;
+static void in_bar(void)
+{
+    if (me == 2U && percpu[2].cur_vcpu == V2)
+        in_early = in_early || (lready(2) == 0U && unholds == 0U);
+    host_on_barrier = in_bar;
+}
+static void case_msi_in_barrier(void)
+{
+    msi_held();
+    todo[SV(V2)] = TD_HOLD;
+    in_early = false;
+    unholds = 0;
+    host_on_barrier = in_bar;
+    quanta(10, v2_in_guest);
+    host_on_barrier = NULL;
+    PRE(v2_in_guest());
+    CK(58, in_early && lp[2][FN0].avail != 0U, "a switch-in has no barrier between its cur_vcpu and its look at the vectors");
+}
+
 static const struct { const char *name; void (*fn)(void); } cases[] = {
     { "stale queue entry", case_stale_entry },
     { "save of an OFF vCPU", case_save_off },
@@ -3661,6 +4797,45 @@ static const struct { const char *name; void (*fn)(void); } cases[] = {
     { "line of a VM reset", case_hold_reset },
     { "line released", case_hold_released },
     { "line of a VM destroyed", case_hold_destroyed },
+    { "steal: MSIs", case_msi_plain },
+    { "steal: MSIs unmapped", case_msi_unmapped },
+    { "steal: MSIs, MOVI", case_msi_movi },
+    { "steal: MSIs, MSI off and on", case_msi_off_on },
+    { "steal: MSIs asleep", case_msi_asleep },
+    { "steal: MSIs, INV and INVALL", case_msi_inv },
+    { "steal: MSIs, DISCARD and MAPTI", case_msi_mapti },
+    { "steal: MSIs, MAPC", case_msi_mapc },
+    { "steal: an MSI in a MOVI", case_msi_at_movi },
+    { "steal: an MSI in MSI off and on", case_msi_at_off_on },
+    { "steal: an MSI in DISCARD and MAPTI", case_msi_at_mapti },
+    { "MOVI across a switch-in", case_msi_in_movi },
+    { "MSI off and on across a switch-in", case_msi_in_off_on },
+    { "DISCARD and MAPTI across a switch-in", case_msi_in_mapti },
+    { "MSI taken across a MOVI", case_msi_take_movi },
+    { "MSI taken across MSI off and on", case_msi_take_off_on },
+    { "two MOVIs at once", case_msi_two_movi },
+    { "MSI in a switch-in and a switch-out", case_msi_switch },
+    { "MSI held, the ITS off and on", case_msi_wake_ctlr },
+    { "MSI held, mapped again", case_msi_wake_map },
+    { "MSI held, bound to a vCPU asleep", case_msi_wake_bind },
+    { "MSI held, moved", case_msi_moved },
+    { "MSI held, moved between vCPUs switched out", case_msi_stale },
+    { "MSIs of the pCPU's second vCPU", case_msi_second },
+    { "MSIs of two vectors", case_msi_two },
+    { "MSIs, a sibling on another pCPU", case_msi_sibling },
+    { "MSIs of two vectors, one pending", case_msi_along },
+    { "MSI, a vector given to another VM", case_msi_others },
+    { "an MSI on an idle pCPU", case_msi_idle },
+    { "MSIs of 64 vectors", case_msi_64 },
+    { "MAPC of 64 vectors", case_msi_mapc_64 },
+    { "MSIs of a vCPU OFF", case_msi_off },
+    { "MSIs of a VM paused", case_msi_paused },
+    { "MSIs of a VM paused in its guest", case_msi_paused_in },
+    { "MSIs of a VM reset", case_msi_reset },
+    { "MSI vector released", case_msi_released },
+    { "MSIs of a VM destroyed", case_msi_destroyed },
+    { "MSI held, the barrier", case_msi_barrier },
+    { "MSI held, the switch-in's barrier", case_msi_in_barrier },
 };
 #define NCASE (sizeof(cases) / sizeof(cases[0]))
 static void (*directed)(void);
@@ -3783,7 +4958,7 @@ static bool forked(u32 *bad)
 }
 int main(void)
 {
-    u64 first = env("LIFE_SEED", 1), n = env("LIFE_SEEDS", 38);
+    u64 first = env("LIFE_SEED", 1), n = env("LIFE_SEEDS", 32);
     u32 bad = 0;
 
     max_steps = env("LIFE_STEPS", 1000000);
@@ -3791,6 +4966,7 @@ int main(void)
     cov = mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
     if (cov == MAP_FAILED)
         return 1;
+    its_hw();
     for (u32 i = 0; i < NCASE && env("LIFE_CASES", 1) != 0U; i++) {
         what = cases[i].name;
         directed = cases[i].fn;

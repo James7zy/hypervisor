@@ -1,0 +1,3 @@
+MSTORM0: its share of its quiet time or more in each storm
+MSTORM1: 1000 or more MSIs in each storm
+MSTORM1: each single MSI arrived

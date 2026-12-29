@@ -29,4 +29,8 @@ static inline void cpu_arch_relax(void) { life_spin(); }
         life_yield(); \
         __atomic_compare_exchange_n(p, e, d, w, s, f); })
 
+/* and a full fence runs a directed case's host_on_barrier */
+#include <arch/barrier.h>
+#define __atomic_thread_fence(o) host_barrier()
+
 #endif /* HV_TEST_LIFECYCLE_HOOK_H */

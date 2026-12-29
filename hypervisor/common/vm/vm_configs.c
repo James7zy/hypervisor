@@ -120,6 +120,9 @@ const struct vm_config vm_configs[NR_VMS] = {
             /* Cross-VM isolation profile (M11 C T5): VM1 vCPU1 shares
              * pCPU0 with VM0 vCPU0 (tests/svm/cases/xvm.c). */
             .vcpu_pcpu = {2, 0}, .nr_vcpus = 2,
+#elif defined(CONFIG_SVM_MSI_STORM)
+            /* its device's MSIs come where VM0 runs (tests/svm/cases/msi_storm.c). */
+            .vcpu_pcpu = {0, 2}, .nr_vcpus = 2,
 #else
             .vcpu_pcpu = {2, 3}, .nr_vcpus = 2,
 #endif

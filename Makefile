@@ -141,6 +141,8 @@ CFLAGS += -DCONFIG_IOMMU_POOL_PAGES=16
 CFLAGS += $(if $(SMMU_BRIDGE),-DCONFIG_SVM_SMMU_BRIDGE=1)
 # SMMU_PTRESET=1, VM1's static function is igb's link partner, an e1000 (test-qemu-ptreset).
 CFLAGS += $(if $(SMMU_PTRESET),-DCONFIG_SVM_PTRESET=1)
+# SMMU_MSI_STORM=1, VM1's vCPU 0 on VM0's pCPU0 (test-qemu-msi-storm).
+CFLAGS += $(if $(SMMU_MSI_STORM),-DCONFIG_SVM_MSI_STORM=1)
 else ifeq ($(HV_GUEST),svm_x86)
 # svm_xvm2 plus the x86 MMIO test device (make test-x86 only).
 CFLAGS += -DCONFIG_GUEST_SVM=1 -DCONFIG_NR_VMS=2 -DCONFIG_SVM_XVM2=1 -DCONFIG_X86_MMIO_TESTDEV=1
@@ -227,7 +229,7 @@ SVM_CFLAGS := -ffreestanding -nostdlib -nostartfiles -fno-pic -fno-pie \
               -Wall -Wextra -Werror -O2 -g -Ihypervisor/include
 # Bare-metal SVM test guests: one shared runtime, one binary per case
 # (tests/svm/cases/<case>.c -> $(BUILD_DIR)/svm/svm-<case>.bin).
-SVM_CASES  := basic release sysoff sysoff_peer vtimer wfi vgicfuzz vm1 traps psci ctxsw preempt hcall s2fault mmio_isv0 mmio_isv0_mmu mmio_isv0_hold pause_confirm pause_smp pause_timer pause_dual pause_fault ioreq mmio_fwd serror survivor lifecycle mmio_pt smmu smmu_unassigned ptreset throttle sbuf bench bench_ctxsw regtrap setway mops tee tee_clients debug undef impdef pmu kick
+SVM_CASES  := basic release sysoff sysoff_peer vtimer wfi vgicfuzz vm1 traps psci ctxsw preempt hcall s2fault mmio_isv0 mmio_isv0_mmu mmio_isv0_hold pause_confirm pause_smp pause_timer pause_dual pause_fault ioreq mmio_fwd serror survivor lifecycle mmio_pt smmu smmu_unassigned ptreset throttle sbuf bench bench_ctxsw regtrap setway mops tee tee_clients debug undef impdef pmu kick msi_storm
 SVM_BINS   := $(SVM_CASES:%=$(BUILD_DIR)/svm/svm-%.bin)
 SVM_COMMON := tests/svm/svm_lib.c tests/svm/svm_vectors.S
 
@@ -1186,7 +1188,9 @@ $(BUILD_DIR)/host/stage2_race_test: $(HOST_S2RACE_SRCS) tests/host/stage2_race_a
 
 # the vCPU lifecycle: five pCPUs as coroutines, the run loop, the lifecycle,
 # vPSCI, the vGIC and arm64's save and restore linked, handle_wfx cut out of
-# vmexit.c (the build fails unless both functions are found, whole).
+# vmexit.c (the build fails unless both functions are found, whole). gic_its.c
+# is built with its four register accessors (all must be found) and its table
+# memory the test's.
 # LIFE_SEED / LIFE_SEEDS / LIFE_STEPS replay a run or make a longer one.
 HOST_LIFE_SRCS := tests/host/lifecycle_model_test.c $(addprefix hypervisor/, \
     common/sched/sched.c common/sched/sched_q.c common/vm/vm.c common/vm/vm_lifecycle.c \
@@ -1194,17 +1198,21 @@ HOST_LIFE_SRCS := tests/host/lifecycle_model_test.c $(addprefix hypervisor/, \
     common/io/mmio.c common/irq/ptdev.c common/irq/irq_owner.c dm/vwdt.c lib/string.c) \
     $(addprefix hypervisor/arch/arm64/, \
     guest/vm.c timer/vtimer.c irq/irq_handler.c vmexit/vpsci.c vmexit/vdebug.c vmexit/optee_med.c \
-    vgic/vgic.c vgic/vgic_v3_mmio.c vgic/vgic_sgi.c vgic/vgic_lr_place.c vgic/vgic_its.c)
+    vgic/vgic.c vgic/vgic_v3_mmio.c vgic/vgic_sgi.c vgic/vgic_lr_place.c vgic/vgic_its.c irq/gic_its_tbl.c)
 HOST_LIFE_WRAP := vcpu_arch_load vcpu_arch_resume vcpu_arch_put vcpu_arch_block vcpu_arch_destroy \
-    vcpu_arch_virq_raise vgic_flush vgic_inject_hw sched_wake ptdev_reset_vm ptdev_release_vm
+    vcpu_arch_virq_raise vgic_flush vgic_inject_hw sched_wake ptdev_reset_vm ptdev_release_vm ptdev_msi_unhold
 $(BUILD_DIR)/host/lifecycle_model_test: $(HOST_LIFE_SRCS) hypervisor/arch/arm64/vmexit/vmexit.c \
-    tests/host/lifecycle/hook.h tests/host/lifecycle/arch/sysreg.h $(wildcard hypervisor/include/*.h) \
+    hypervisor/arch/arm64/irq/gic_its.c tests/host/lifecycle/hook.h tests/host/lifecycle/arch/sysreg.h $(wildcard hypervisor/include/*.h) \
     $(wildcard hypervisor/arch/arm64/*/*.h hypervisor/arch/arm64/include/arch/*.h) \
     hypervisor/arch/arm64/board/qemu_virt/board.h tests/host/arch/percpu.h tests/host/arch/barrier.h
 	@mkdir -p $(dir $@)
 	awk '/^static (bool wfi_own_wake|void handle_wfx)\(/ { keep = 1; heads++ } \
 	    keep { print; if (/^}/) { keep = 0; ends++ } } \
 	    END { exit !(heads == 2 && ends == 2) }' hypervisor/arch/arm64/vmexit/vmexit.c > $@.wfx.inc
+	awk 'BEGIN { print "#include <board.h>\n#include <arch/sysreg.h>\n#undef BOARD_GIC_ITS_MEM_PA"; \
+	        print "#define BOARD_GIC_ITS_MEM_PA 0x10000000UL" } \
+	    /^static (u32|u64|void) +(rd|wr)(32|64)\(unsigned long a/ { sub(/^static /, ""); sub(/ *\{.*/, ";"); n++ } \
+	    { print } END { exit n != 4 }' hypervisor/arch/arm64/irq/gic_its.c > $@.its.c
 	$(HOST_CC) $(HOST_TEST_CFLAGS) -Itests/host/lifecycle -Itests/host \
 	    -Ihypervisor/arch/arm64/irq -Ihypervisor/arch/arm64/guest -Ihypervisor/arch/arm64/timer \
 	    -Ihypervisor/arch/arm64/vmexit -Ihypervisor/arch/arm64/board/qemu_virt \
@@ -1212,7 +1220,7 @@ $(BUILD_DIR)/host/lifecycle_model_test: $(HOST_LIFE_SRCS) hypervisor/arch/arm64/
 	    -include tests/host/lifecycle/hook.h -DLIFE_WFX='"$(abspath $@).wfx.inc"' \
 	    -DCONFIG_NR_CPUS=5 -DCONFIG_NR_VMS=4 -DVM_SCRUB_CHUNK=4096 -DCONFIG_ARM_SMMUV3 \
 	    -ffunction-sections -fdata-sections -Wl,--gc-sections \
-	    $(foreach f,$(HOST_LIFE_WRAP),-Wl,--wrap=$(f)) -o $@ $(HOST_LIFE_SRCS)
+	    $(foreach f,$(HOST_LIFE_WRAP),-Wl,--wrap=$(f)) -o $@ $(HOST_LIFE_SRCS) $@.its.c
 
 # a reset VM's registers on x86: SVM's save and restore under the run loop.
 # No XMM register but the guest's, as in the hypervisor's own build.
@@ -2557,6 +2565,18 @@ test-qemu-ptreset:
 	QEMU_EXTRA_ARGS="-global arm-smmuv3.stage=2 $(PTRESET_QEMU_ARGS)" SVM_TEST_TIMEOUT=15 \
 	sh tests/integration/run_svm_test.sh tests/svm/expect/ptreset.txt
 
+# MSIs without end from VM1's edu leave VM0, on the same pCPU, its time, and
+# none is lost (msi_storm.c: three sets of 1.9 s at the most, then single
+# MSIs). SVM_SHOW: what VM0 ran in each window, for the log.
+.PHONY: test-qemu-msi-storm
+test-qemu-msi-storm:
+	$(MAKE) BUILD_DIR=$(SMMU_BUILD_DIR)-storm HV_GUEST=svm_smmu SMMU_MSI_STORM=1 all $(SMMU_BUILD_DIR)-storm/svm/svm-msi_storm.bin
+	LINUX_IMAGE= HYPERVISOR_ELF=$(SMMU_BUILD_DIR)-storm/hypervisor.elf \
+	SVM_BIN=$(SMMU_BUILD_DIR)-storm/svm/svm-msi_storm.bin SVM_BIN2=$(SMMU_BUILD_DIR)-storm/svm/svm-msi_storm.bin \
+	QEMU_EXTRA_ARGS="-global arm-smmuv3.stage=2 $(SMMU_QEMU_ARGS)" SVM_FORBID=tests/svm/expect/msi_storm-forbid.txt \
+	SVM_SHOW='MSTORM[01]: (ran|fewest)' SVM_TEST_TIMEOUT=13 \
+	sh tests/integration/run_svm_test.sh tests/svm/expect/msi_storm.txt
+
 # A VM's passed-through function and vITS under pseudo-random use: VM1
 # drives edu's configuration space, BAR0, MSI and the vITS, checking each
 # result against the PCI and GIC rules, with a driver's rebuild and a real
@@ -2975,7 +2995,7 @@ hsm-clean:
 	rm -f guest/hsm/*.ko guest/hsm/*.mod guest/hsm/*.mod.c \
 	      guest/hsm/.*.cmd guest/hsm/modules.order
 
-test: check-arch-boundary test-x86-stub check-offsets check-offsets-target check-atomics test-qemu test-qemu-vtimer test-qemu-traps test-qemu-setway test-qemu-regtrap test-qemu-mops test-qemu-fgt test-qemu-undef test-qemu-impdef test-qemu-tee test-qemu-mmio-isv0 test-qemu-mmio-isv0-mmu test-qemu-mmio-isv0-vm1 test-qemu-psci test-qemu-dual test-qemu-pmu test-qemu-shell test-qemu-vspi test-qemu-irqinj test-qemu-ctxsw test-qemu-debug test-qemu-preempt test-qemu-xvm test-qemu-kick test-qemu-setway-share test-qemu-glog test-qemu-gfuzz test-qemu-xvm2 test-qemu-hcall test-qemu-ioreq test-qemu-mmio-fwd test-qemu-pause-confirm test-qemu-pause-confirm-xvm2 test-qemu-hcall-xvm2 test-qemu-lifecycle test-qemu-lifecycle-xvm2 test-qemu-pause-smp test-qemu-pause-timer test-qemu-pause-dual test-qemu-pause-fault test-qemu-s2fault test-qemu-serror test-qemu-s2bounds test-qemu-carveout test-qemu-fwb test-qemu-mmio-pt test-qemu-s2perm test-qemu-release test-qemu-sysoff test-qemu-wfi test-qemu-vgicfuzz test-qemu-wx test-qemu-smmu test-qemu-ptreset test-qemu-pfuzz test-qemu-throttle test-qemu-sbuf
+test: check-arch-boundary test-x86-stub check-offsets check-offsets-target check-atomics test-qemu test-qemu-vtimer test-qemu-traps test-qemu-setway test-qemu-regtrap test-qemu-mops test-qemu-fgt test-qemu-undef test-qemu-impdef test-qemu-tee test-qemu-mmio-isv0 test-qemu-mmio-isv0-mmu test-qemu-mmio-isv0-vm1 test-qemu-psci test-qemu-dual test-qemu-pmu test-qemu-shell test-qemu-vspi test-qemu-irqinj test-qemu-ctxsw test-qemu-debug test-qemu-preempt test-qemu-xvm test-qemu-kick test-qemu-setway-share test-qemu-glog test-qemu-gfuzz test-qemu-xvm2 test-qemu-hcall test-qemu-ioreq test-qemu-mmio-fwd test-qemu-pause-confirm test-qemu-pause-confirm-xvm2 test-qemu-hcall-xvm2 test-qemu-lifecycle test-qemu-lifecycle-xvm2 test-qemu-pause-smp test-qemu-pause-timer test-qemu-pause-dual test-qemu-pause-fault test-qemu-s2fault test-qemu-serror test-qemu-s2bounds test-qemu-carveout test-qemu-fwb test-qemu-mmio-pt test-qemu-s2perm test-qemu-release test-qemu-sysoff test-qemu-wfi test-qemu-vgicfuzz test-qemu-wx test-qemu-smmu test-qemu-ptreset test-qemu-msi-storm test-qemu-pfuzz test-qemu-throttle test-qemu-sbuf
 
 # the performance baseline. NOT in `test` (ADR-0009): TCG timing is
 # no pass/fail. The oracle only guards against rot: each metric must print a
