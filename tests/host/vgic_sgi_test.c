@@ -2,8 +2,10 @@
 /* The guest's ICC_SGI1R_EL1 relay (vgic_sgi.c) on the host, under ASan
  * and UBSan: which vCPUs a write marks, kicks and wakes, directed and
  * against a decoding of the register written out here, and the pending
- * bitmap's take / putback / clear. The scheduler, the physical GIC and
+ * bitmap's take / putback / clear. A target's pCPU is kicked only while the
+ * target is current there. The scheduler, the physical GIC and
  * the list-register flush are stubs that record their calls. */
+#include <pthread.h>
 #include <string.h>
 #include <types.h>
 #include <vm.h>
@@ -13,6 +15,7 @@
 #include "vgic.h"
 #include "vgic_sgi.h"
 #include "gic_v3.h"
+#include <arch/barrier.h>
 #include "host_test.h"
 
 int tests_run, tests_failed;
@@ -83,14 +86,17 @@ static void reset(void)
     memset(kicks, 0, sizeof(kicks));
     memset(wakes, 0, sizeof(wakes));
     memset(flushes, 0, sizeof(flushes));
+    memset(percpu, 0, sizeof(percpu));
+    for (u32 p = 0; p < (u32)NR_CPUS; p++) {
+        percpu[p].cpu_id = p;
+        percpu[p].cur_vcpu = &vm[0].vcpu[p];    /* VM0 has both, vCPU n on pCPU n */
+    }
 }
 
 /* vm[i].vcpu[j], running on its own pCPU, writes ICC_SGI1R_EL1 = v (g1),
  * or ICC_SGI0R_EL1 / ICC_ASGI1R_EL1 (!g1) */
 static void send_g(u32 i, u32 j, u64 v, bool g1)
 {
-    for (u32 b = 0; b < cfg[i].nr_vcpus; b++)       /* the targets are current */
-        percpu[cfg[i].vcpu_pcpu[b]].cur_vcpu = &vm[i].vcpu[b];
     host_this_percpu = &percpu[cfg[i].vcpu_pcpu[j]];
     host_this_percpu->cur_vcpu = &vm[i].vcpu[j];
     vgic_sgi_trap(v, g1);
@@ -164,11 +170,119 @@ static void directed(void)
     vm[0].arch.vgicr[1].igroupr0 = 0U;
 }
 
+/* vCPU1, on pCPU1, gets an SGI from vCPU0. What is current there decides on
+ * the kick: neither the target's state nor the idle window does. */
+static u32 seen_at_switch;
+static void switch_in(void)
+{
+    percpu[1].cur_vcpu = &vm[0].vcpu[1];
+    seen_at_switch = vm[0].vcpu[1].arch.sgi_pending;    /* as vgic_restore's flush */
+}
+static void kick_if_current(void)
+{
+    static const struct vm_config three = { .vcpu_pcpu = { 0, 1, 1 }, .nr_vcpus = 3 };
+    struct vcpu *t = &vm[0].vcpu[1];
+
+    reset();                                      /* another VM's vCPU runs there */
+    percpu[1].cur_vcpu = &vm[1].vcpu[0];
+    send(0, 0, SGI(3, 0x2));
+    TEST_ASSERT(t->arch.sgi_pending == 1U << 3 && wakes[0][1] == 1U);
+    TEST_ASSERT(kicks[1] == 0U);
+
+    reset();                                      /* a sibling of the target's */
+    vm[0].config = &three;
+    percpu[1].cur_vcpu = &vm[0].vcpu[2];
+    send(0, 0, SGI(3, 0x2));
+    TEST_ASSERT(t->arch.sgi_pending == 1U << 3 && wakes[0][1] == 1U);
+    TEST_ASSERT(kicks[1] == 0U);
+
+    reset();                                      /* nobody: a pause took it off */
+    percpu[1].cur_vcpu = NULL;
+    send(0, 0, SGI(3, 0x2));
+    TEST_ASSERT(t->arch.sgi_pending == 1U << 3 && wakes[0][1] == 1U);
+    TEST_ASSERT(kicks[1] == 0U);
+
+    reset();                                      /* being switched in, its flush done */
+    t->state = VCPU_RUNNABLE;
+    send(0, 0, SGI(3, 0x2));
+    TEST_ASSERT(t->arch.sgi_pending == 1U << 3 && kicks[1] == 1U);
+
+    reset();                                      /* on the hardware, waiting for I/O */
+    percpu[1].idle_window = 1U;
+    t->state = VCPU_BLOCKED_IO;
+    send(0, 0, SGI(3, 0x2));
+    TEST_ASSERT(t->arch.sgi_pending == 1U << 3 && kicks[1] == 1U);
+
+    reset();                                      /* switched in between the pend and the look */
+    percpu[1].cur_vcpu = &vm[1].vcpu[0];
+    seen_at_switch = 0U;
+    host_on_barrier = switch_in;
+    send(0, 0, SGI(3, 0x2));
+    TEST_ASSERT(host_on_barrier == NULL);         /* there is a barrier */
+    TEST_ASSERT(seen_at_switch == 1U << 3);       /* after the pend */
+    TEST_ASSERT(kicks[1] == 1U);                  /* and before the look */
+    host_on_barrier = NULL;
+}
+
+/* The same race for real: vCPU1 is switched in on another thread as vCPU0
+ * sends, each round. x86 too lets a load pass an older store, so without a
+ * full fence both now and then miss each other, given two host CPUs. This is
+ * no run under TSan: every access is atomic, so it has nothing to report. */
+#define ROUNDS 300000U
+int sched_yield(void);               /* <sched.h> is the hypervisor's here */
+static void wait_for(const u32 *p, u32 n)
+{
+    for (u32 i = 1; __atomic_load_n(p, __ATOMIC_ACQUIRE) != n; i++)
+        if (i % 64U == 0U)
+            (void)sched_yield();                /* the host has one CPU for both */
+        else
+            __builtin_ia32_pause();
+}
+static u32 go, done;
+static void *switcher(void *arg)
+{
+    u32 *saw = arg;
+
+    for (u32 n = 1; n <= ROUNDS; n++) {
+        wait_for(&go, n);
+        __atomic_store_n(&percpu[1].cur_vcpu, &vm[0].vcpu[1], __ATOMIC_RELAXED);
+        __atomic_thread_fence(__ATOMIC_SEQ_CST);        /* vgic_restore's */
+        *saw = __atomic_load_n(&vm[0].vcpu[1].arch.sgi_pending, __ATOMIC_RELAXED);
+        __atomic_store_n(&done, n, __ATOMIC_RELEASE);
+    }
+    return NULL;
+}
+static void switch_in_race(void)
+{
+    u32 saw = 0, by_kick = 0, by_flush = 0, lost = 0;
+    pthread_t t;
+
+    reset();
+    TEST_ASSERT(pthread_create(&t, NULL, switcher, &saw) == 0);
+    for (u32 n = 1; n <= ROUNDS; n++) {
+        percpu[1].cur_vcpu = &vm[1].vcpu[0];
+        vm[0].vcpu[1].arch.sgi_pending = 0U;
+        kicks[1] = 0U;
+        __atomic_store_n(&go, n, __ATOMIC_RELEASE);
+        for (u32 d = (u32)rnd() % 64U; d != 0U; d--)
+            __asm__ volatile("");
+        send(0, 0, SGI(3, 0x2));
+        wait_for(&done, n);
+        by_kick += kicks[1];
+        by_flush += saw != 0U;
+        lost += kicks[1] == 0U && saw == 0U;
+    }
+    TEST_ASSERT(pthread_join(t, NULL) == 0);
+    TEST_ASSERT(lost == 0U);
+    printf("vgic_sgi switch-in race: %u rounds, %u kicked, %u seen, %u lost\n", ROUNDS, by_kick, by_flush, lost);
+}
+
 /* Random writes from random vCPUs, checked against the register decoded
- * here: the bits each vCPU gains, its kicks, wakes and flushes. */
+ * here: the bits each vCPU gains, its kicks, wakes and flushes. Who is
+ * current on the other pCPU, its state and its idle window are random. */
 static void fuzz(void)
 {
-    u32 delivered = 0, refused = 0;
+    u32 delivered = 0, refused = 0, to_current = 0;
 
     reset();
     for (u32 n = 0; n < 200000U; n++) {
@@ -203,9 +317,21 @@ static void fuzz(void)
         memcpy(f, flushes, sizeof(f));
         memcpy(k, kicks, sizeof(k));
 
+        const u32 there = 1U - cfg[i].vcpu_pcpu[j];     /* not the sender's pCPU */
+        const u32 who = (u32)(rnd() % 5U);
+        struct vcpu *c = who == 4U ? NULL : &vm[who / 2U].vcpu[who % 2U];
+
+        if (c != NULL && cfg[who / 2U].vcpu_pcpu[who % 2U] != there)
+            c = &vm[0].vcpu[there];
+        percpu[there].cur_vcpu = c;
+        percpu[there].idle_window = (u32)(rnd() & 1U);
+        for (u32 a = 0; a < (u32)NR_VMS; a++)
+            for (u32 b = 0; b < (u32)VCPUS_PER_VM; b++)
+                vm[a].vcpu[b].state = (enum vcpu_state)(rnd() % (VCPU_BLOCKED_IO + 1U));
+
         send_g(i, j, v, g1);
 
-        u32 kicked = 0;
+        u32 kicked[NR_CPUS] = { 0 };
 
         for (u32 a = 0; a < (u32)NR_VMS; a++)
             for (u32 b = 0; b < (u32)VCPUS_PER_VM; b++) {
@@ -219,20 +345,22 @@ static void fuzz(void)
                     bad++;
                 if (flushes[a][b] - f[a][b] != ((t && b == j) ? 1U : 0U))
                     bad++;
-                if (t && b != j && cfg[i].vcpu_pcpu[b] != cfg[i].vcpu_pcpu[j])
-                    kicked++;
+                if (t && b != j && percpu[cfg[i].vcpu_pcpu[b]].cur_vcpu == &vm[a].vcpu[b])
+                    kicked[cfg[i].vcpu_pcpu[b]]++;
             }
-        for (u32 c = 0; c < (u32)NR_CPUS; c++)
-            kicked -= kicks[c] - k[c];
-        if (kicked != 0U)
-            bad++;
+        for (u32 p = 0; p < (u32)NR_CPUS; p++) {
+            if (kicks[p] - k[p] != kicked[p])
+                bad++;
+            to_current += kicked[p];
+        }
         if (want != 0U)
             delivered++;
         else
             refused++;
     }
-    TEST_ASSERT(bad == 0U && delivered > 50000U && refused > 50000U);
-    printf("vgic_sgi fuzz: %u writes delivered, %u named nobody\n", delivered, refused);
+    TEST_ASSERT(bad == 0U);
+    TEST_ASSERT(delivered > 50000U && refused > 50000U && to_current > 5000U);
+    printf("vgic_sgi fuzz: %u writes delivered, %u named nobody, %u kicks\n", delivered, refused, to_current);
 }
 
 /* a 1-vCPU VM: neither a list nor IRM reaches the empty slot 1 */
@@ -254,6 +382,8 @@ int main(void)
 {
     one_vcpu();
     directed();
+    kick_if_current();
+    switch_in_race();
     TEST_ASSERT(bad == 0U);
     fuzz();
     printf("vgic_sgi_test: %d run, %d failed\n", tests_run, tests_failed);

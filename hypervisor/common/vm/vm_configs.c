@@ -65,7 +65,14 @@ const struct vm_config vm_configs[NR_VMS] = {
 #else
             .ram_pa = BOARD_SVM_MEM_BASE, .mem_size = BOARD_SVM_MEM_SIZE,
 #endif
-            .arch.bootinfo_ipa = 0, .vcpu_pcpu = {0, 1}, .nr_vcpus = 2,
+            .arch.bootinfo_ipa = 0,
+#ifdef CONFIG_SVM_KICK
+            /* siblings that kick each other, VM1 on two of their pCPUs
+             * (tests/svm/cases/kick.c). */
+            .vcpu_pcpu = {0, 1, 2, 3}, .nr_vcpus = 4,
+#else
+            .vcpu_pcpu = {0, 1}, .nr_vcpus = 2,
+#endif
 #ifdef CONFIG_SVM_XVM2
             /* each VM owns one virtio-mmio page (s2bounds 3). */
             .dev_win = { { BOARD_VIRTIO_MMIO_BASE, 0x1000 } },
@@ -107,6 +114,8 @@ const struct vm_config vm_configs[NR_VMS] = {
 #ifdef BOARD_SVM2_PT
             .arch.pt = BOARD_SVM2_PT,       /* x86 passthrough profile */
 #endif
+#elif defined(CONFIG_SVM_KICK)
+            .vcpu_pcpu = {0, 1}, .nr_vcpus = 2,
 #elif defined(CONFIG_SVM_XVM)
             /* Cross-VM isolation profile (M11 C T5): VM1 vCPU1 shares
              * pCPU0 with VM0 vCPU0 (tests/svm/cases/xvm.c). */

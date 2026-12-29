@@ -3005,6 +3005,210 @@ static void case_move_notifies(void)
         fail("a CPU_OFF moved an SPI to its new route and notified the old one", __LINE__);
 }
 
+/* What vCPU 0, on pCPU0, does that vCPU 1, bound to pCPU1, has to see: an
+ * interrupt sent, one that waits made deliverable, one listed made more
+ * urgent, one listed cleared. */
+enum { KW_SPI, KW_SGI, KW_ISPENDR, KW_CTLR, KW_EN, KW_PRIO = KW_EN + NR_EN, KW_CLEAR, KW_NR };
+static const char *const kw_name[KW_NR] = {
+    "a device's SPI", "an SGI", "GICD_ISPENDR", "GICD_CTLR", "GICR_ISENABLER0", "GICR_IGROUPR0",
+    "GICD_ISENABLER", "GICD_IGROUPR", "GICD_IPRIORITYR", "GICD_ICPENDR" };
+static u32 kw_id(u32 w) { return w >= KW_EN && w < KW_PRIO ? en_reg[w - KW_EN].id : w == KW_SGI ? 3U : 36U; }
+/* up to that: no kick is left, and vCPU 1 or VM1's vCPU is current on pCPU1 */
+static void kw_setup(u32 w, bool current)
+{
+    struct vcpu *t = &vm[0].vcpu[1];
+
+    setup();
+    on(0);
+    reroute(0, 36, 1);
+    wr(true, VGICD_IPRIORITYR_BASE + 36U, 1, 0xA0);
+    if (w == KW_CTLR)
+        wr(true, VGICD_CTLR, 4, 0);
+    if (w >= KW_EN && w < KW_PRIO)
+        en_write(w - KW_EN, 1, false);
+    if (w >= KW_CTLR) {
+        if (kw_id(w) >= 32U)
+            vgic_inject_spi(t, 36);
+        else
+            vgic_sgi_putback(t, 1U << 3);
+    }
+    on(1);
+    __atomic_store_n(&kick, 0U, RLX);
+    vgic_flush(t);
+    FZ(listed_on(1, kw_id(w)) == (w >= KW_PRIO));
+    if (!current)
+        switch_in(1, on_pcpu(1, 1));
+    FZ((cur(1) == t) == current);
+    on(0);
+}
+static void kw_do(u32 w)
+{
+    if (w == KW_SPI)
+        vgic_inject_spi(&vm[0].vcpu[1], 36);
+    else if (w == KW_SGI)
+        vgic_sgi_trap((3ULL << 24) | 2U, true);
+    else if (w == KW_ISPENDR)
+        wr(true, VGICD_ISPENDR_BASE + 4U, 4, 1U << 4);
+    else if (w == KW_CTLR)
+        wr(true, VGICD_CTLR, 4, 2);
+    else if (w < KW_PRIO)
+        en_write(w - KW_EN, 1, true);
+    else if (w == KW_PRIO)
+        wr(true, VGICD_IPRIORITYR_BASE + 36U, 1, 0x20);
+    else
+        wr(true, VGICD_ICPENDR_BASE + 4U, 4, 1U << 4);
+}
+/* it is all in memory: a switch-in that looks from now on finds it */
+static bool kw_stored(u32 w)
+{
+    const struct vcpu *t = &vm[0].vcpu[1];
+    const u32 id = kw_id(w);
+
+    if (w == KW_PRIO)
+        return (vm[0].arch.vgicd.ipriorityr[36U / 4U] & 0xFFU) == 0x20U;
+    if (w == KW_CLEAR)
+        return clr_asked(t, 36) || (t->arch.ich_lr[1] | t->arch.ich_lr[2] | t->arch.ich_lr[3]) >> 62 == 0U;
+    return vgicv3_irq_enabled(0, 1, id) && (__atomic_load_n(&vm[0].arch.vgicd.ctlr, RLX) & 2U) != 0U &&
+           (id < 32U ? (__atomic_load_n(&t->arch.sgi_pending, RLX) & (1U << id)) != 0U : pend_on(t, id));
+}
+/* vCPU 1's list registers, live on pCPU1, tell of it */
+static bool kw_seen(u32 w)
+{
+    for (u32 j = 1; w == KW_PRIO && j < 4U; j++)
+        if (LR_ST(live(1)[j]) == 1U && LR_ID(live(1)[j]) == 36U)
+            return LR_PRIO(live(1)[j]) == 0x20U;
+    return listed_on(1, kw_id(w)) == (w != KW_CLEAR);
+}
+
+/* pCPU1 is kicked if vCPU 1 is current there. If it is not, another VM's
+ * guest keeps its time, and vCPU 1's switch-in finds all by itself. */
+static void case_kick_if_current(void)
+{
+    for (u32 w = 0; w < KW_NR; w++) {
+        const char *what = NULL;
+
+        kw_setup(w, true);
+        kw_do(w);
+        if ((__atomic_load_n(&kick, RLX) & 2U) == 0U)
+            what = "a vCPU current on another pCPU is not kicked";
+        on(1);
+        kick_take(1);
+        if (what == NULL && !kw_seen(w))
+            what = "a vCPU took the kick and does not have it";
+        if (what == NULL) {
+            kw_setup(w, false);
+            kw_do(w);
+            if (__atomic_load_n(&kick, RLX) != 0U)
+                what = "a pCPU is kicked, another VM's vCPU current there";
+            on(1);
+            __atomic_store_n(&kick, 0U, RLX);
+            switch_in(1, &vm[0].vcpu[1]);
+            if (what == NULL && !kw_seen(w))
+                what = "a vCPU switched in later does not have it";
+        }
+        if (what != NULL) {
+            fail(what, __LINE__);
+            printf("  %s\n", kw_name[w]);
+        }
+    }
+}
+
+/* vCPU 1 is switched in at the n-th barrier, or the n-th lock, of vCPU 0's
+ * way through each: it finds it, or is kicked. And one barrier has it all in
+ * memory before, the look at who is current after it: without, on arm64 both
+ * could read the old values. */
+static u32 kw_now, bars_left;
+static bool kw_was, kw_ran;
+static void kw_switch(void)
+{
+    on(1);
+    kw_was = kw_stored(kw_now);
+    switch_in(1, &vm[0].vcpu[1]);
+    kw_ran = true;
+}
+static void kw_barrier(void)
+{
+    if (bars_left-- != 0U)
+        host_on_barrier = kw_barrier;       /* not yet: the next one */
+    else
+        hook_run(kw_switch);
+}
+static void kw_lock(void) { hook_run(kw_switch); }
+static void case_kick_or_seen(void)
+{
+    for (u32 w = 0; w < KW_NR; w++) {
+        bool stored = false, lost = false;
+
+        for (u32 locks = 0; locks < 2U; locks++)
+            for (u32 n = 0; !lost; n++) {
+                kw_setup(w, false);
+                kw_now = w;
+                kw_ran = false;
+                if (locks != 0U) {
+                    any_left = n;
+                    __atomic_store_n(&on_any_lock, kw_lock, RLX);
+                } else {
+                    bars_left = n;
+                    host_on_barrier = kw_barrier;
+                }
+                kw_do(w);
+                __atomic_store_n(&on_any_lock, NULL, RLX);
+                FZ(landed());
+                host_on_barrier = NULL;
+                if (!kw_ran)
+                    break;
+                /* kicked: the look came after this barrier */
+                stored = stored || (locks == 0U && kw_was && (__atomic_load_n(&kick, RLX) & 2U) != 0U);
+                on(1);
+                kick_take(1);
+                lost = !kw_seen(w);
+                if (lost) {
+                    fail("a vCPU switched in meanwhile is not kicked and does not have it", __LINE__);
+                    printf("  %s, at %s %u\n", kw_name[w], locks != 0U ? "lock" : "barrier", n);
+                }
+            }
+        if (!stored && !lost) {
+            fail("no barrier between a store for a vCPU and the look whether it is current", __LINE__);
+            printf("  %s\n", kw_name[w]);
+        }
+    }
+}
+
+/* The other half: vCPU 1's switch-in has a barrier between its cur_vcpu and
+ * its look at what waits. A sender right there sees it current. */
+static bool rs_early;
+static u32 rs_kick;
+static void rs_send(void)
+{
+    rs_early = cur(1) == &vm[0].vcpu[1] && !listed_on(1, 37);
+    on(0);
+    vgic_inject_spi(&vm[0].vcpu[1], 36);
+    rs_kick = __atomic_load_n(&kick, RLX) & 2U;
+}
+static void rs_barrier(void) { hook_run(rs_send); }
+static void case_switch_in_barrier(void)
+{
+    struct vcpu *t = &vm[0].vcpu[1];
+
+    kw_setup(KW_SPI, false);
+    reroute(0, 37, 1);
+    vgic_inject_spi(t, 37);
+    __atomic_store_n(&kick, 0U, RLX);
+    on(1);
+    rs_early = false;
+    rs_kick = 0;
+    host_on_barrier = rs_barrier;
+    switch_in(1, t);
+    FZ(landed());
+    host_on_barrier = NULL;
+    if (!rs_early)
+        fail("a switch-in has no barrier between its cur_vcpu and its look at the pending sets", __LINE__);
+    else if (rs_kick == 0U)
+        fail("a sender does not kick a vCPU it sees current, on its way in", __LINE__);
+    kick_take(1);
+    FZ(listed_on(1, 36) && listed_on(1, 37));
+}
+
 /* PSCI CPU_SUSPEND (vpsci.c) on this vGIC: the rest of what it calls */
 static jmp_buf unwind;
 void hv_restore(void) { longjmp(unwind, 1); }
@@ -3169,6 +3373,9 @@ int main(void)
         case_new_across_two_offs(false);
         case_clear_in_reroute();
         case_move_notifies();
+        case_kick_if_current();
+        case_kick_or_seen();
+        case_switch_in_barrier();
         for (u32 off = 0; off < 2U; off++) {
             case_vtimer_enable_in_switch(off != 0U);
             case_vtimer_enable_in_irq(off != 0U);

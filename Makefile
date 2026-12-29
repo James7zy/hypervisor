@@ -99,6 +99,10 @@ else ifeq ($(HV_GUEST),svm_xvm)
 CFLAGS += -DCONFIG_GUEST_SVM=1 -DCONFIG_NR_VMS=2 -DCONFIG_SVM_XVM=1
 # SVM_MEM_SIZE: VM0's RAM, when it is not 2 MB (test-qemu-setway-share).
 CFLAGS += $(if $(SVM_MEM_SIZE),-DCONFIG_SVM_MEM_SIZE=$(SVM_MEM_SIZE))
+else ifeq ($(HV_GUEST),svm_kick)
+# VM0's four vCPUs on pCPU0-3, VM1's two on pCPU0 and 1 (vm_configs.c);
+# only make test-qemu-kick builds this profile.
+CFLAGS += -DCONFIG_GUEST_SVM=1 -DCONFIG_NR_VMS=2 -DCONFIG_SVM_KICK=1
 else ifeq ($(HV_GUEST),svm_xvm2)
 # M11 slice C survivor detector: BOTH pCPUs shared 2x2-on-2 (see
 # vm_configs.c); make test-qemu-xvm2 and test-qemu-s2fault build this profile.
@@ -177,7 +181,7 @@ else ifeq ($(HV_GUEST),linux_smmu)
 CFLAGS += -DCONFIG_NR_VMS=3 -DCONFIG_ARM_SMMUV3=1 -DCONFIG_IOMMU_POOL_PAGES=88 \
           -DCONFIG_PGTABLE_POOL_PAGES=192 -DCONFIG_GUEST_PSEUDO_NMI=1
 else
-$(error HV_GUEST must be 'linux', 'linux_smmu', 'linux_tee_clients', 'svm', 'svm_dual', 'svm_pmu', 'svm_tee_clients', 'svm_ctxsw', 'svm_xvm', 'svm_xvm2', 'svm_s2perm', 'svm_carveout', 'svm_serror', 'svm_wx', 'svm_fwb', 'svm_ptdev', 'svm_smmu', 'svm_x86', 'svm_x86_pt' or 'svm_x86_wx')
+$(error HV_GUEST must be 'linux', 'linux_smmu', 'linux_tee_clients', 'svm', 'svm_dual', 'svm_pmu', 'svm_tee_clients', 'svm_ctxsw', 'svm_xvm', 'svm_kick', 'svm_xvm2', 'svm_s2perm', 'svm_carveout', 'svm_serror', 'svm_wx', 'svm_fwb', 'svm_ptdev', 'svm_smmu', 'svm_x86', 'svm_x86_pt' or 'svm_x86_wx')
 endif
 
 ASFLAGS := -g
@@ -223,7 +227,7 @@ SVM_CFLAGS := -ffreestanding -nostdlib -nostartfiles -fno-pic -fno-pie \
               -Wall -Wextra -Werror -O2 -g -Ihypervisor/include
 # Bare-metal SVM test guests: one shared runtime, one binary per case
 # (tests/svm/cases/<case>.c -> $(BUILD_DIR)/svm/svm-<case>.bin).
-SVM_CASES  := basic release sysoff sysoff_peer vtimer wfi vgicfuzz vm1 traps psci ctxsw preempt hcall s2fault mmio_isv0 mmio_isv0_mmu mmio_isv0_hold pause_confirm pause_smp pause_timer pause_dual pause_fault ioreq mmio_fwd serror survivor lifecycle mmio_pt smmu smmu_unassigned ptreset throttle sbuf bench bench_ctxsw regtrap setway mops tee tee_clients debug undef impdef pmu
+SVM_CASES  := basic release sysoff sysoff_peer vtimer wfi vgicfuzz vm1 traps psci ctxsw preempt hcall s2fault mmio_isv0 mmio_isv0_mmu mmio_isv0_hold pause_confirm pause_smp pause_timer pause_dual pause_fault ioreq mmio_fwd serror survivor lifecycle mmio_pt smmu smmu_unassigned ptreset throttle sbuf bench bench_ctxsw regtrap setway mops tee tee_clients debug undef impdef pmu kick
 SVM_BINS   := $(SVM_CASES:%=$(BUILD_DIR)/svm/svm-%.bin)
 SVM_COMMON := tests/svm/svm_lib.c tests/svm/svm_vectors.S
 
@@ -411,6 +415,17 @@ test-qemu-xvm:
 	SVM_BIN=$(XVM_BUILD_DIR)/xvm/xvm-vm0.bin \
 	SVM_BIN2=$(XVM_BUILD_DIR)/xvm/xvm-vm1.bin \
 	sh tests/integration/run_svm_test.sh tests/svm/expect/xvm.txt
+
+# SGIs without end between VM0's vCPUs leave VM1, on the same pCPUs, its time
+# (kick.c). SVM_SHOW: what it ran in each window, for the log.
+KICK_BUILD_DIR := build/test-kick
+.PHONY: test-qemu-kick
+test-qemu-kick:
+	$(MAKE) BUILD_DIR=$(KICK_BUILD_DIR) HV_GUEST=svm_kick all $(KICK_BUILD_DIR)/svm/svm-kick.bin
+	LINUX_IMAGE= HYPERVISOR_ELF=$(KICK_BUILD_DIR)/hypervisor.elf \
+	SVM_BIN=$(KICK_BUILD_DIR)/svm/svm-kick.bin SVM_BIN2=$(KICK_BUILD_DIR)/svm/svm-kick.bin \
+	SVM_FORBID=tests/svm/expect/kick-forbid.txt SVM_SHOW='KICK[01]: (pCPU|fewest)' \
+	sh tests/integration/run_svm_test.sh tests/svm/expect/kick.txt
 
 # A set/way clean on a shared pCPU: VM0, with about the 1 GB of RAM the
 # Service VM maps, cleans it while VM1 shares pCPU0 and times its longest
@@ -1009,12 +1024,14 @@ $(BUILD_DIR)/host/vpsci_test: tests/host/vpsci_test.c hypervisor/arch/arm64/vmex
 	    hypervisor/arch/arm64/vmexit/vpsci.c hypervisor/common/vm/vcpu_state.c
 
 # the guest's ICC_SGI1R_EL1 relay: which vCPUs a write marks, kicks and
-# wakes, directed and random; under ASan and UBSan.
+# wakes, directed, at random and against a switch-in on a second thread;
+# under ASan and UBSan.
 $(BUILD_DIR)/host/vgic_sgi_test: tests/host/vgic_sgi_test.c hypervisor/arch/arm64/vgic/vgic_sgi.c \
-    hypervisor/arch/arm64/vgic/vgic_sgi.h hypervisor/arch/arm64/include/arch/vm.h \
-    hypervisor/include/vm.h tests/host/arch/percpu.h tests/host/host_test.h
+    hypervisor/arch/arm64/vgic/vgic_sgi.h hypervisor/arch/arm64/vgic/vgic.h \
+    hypervisor/arch/arm64/irq/gic_v3.h hypervisor/arch/arm64/include/arch/vm.h \
+    hypervisor/include/vm.h tests/host/arch/percpu.h tests/host/arch/barrier.h tests/host/host_test.h
 	@mkdir -p $(dir $@)
-	$(HOST_CC) $(HOST_TEST_CFLAGS) -Itests/host \
+	$(HOST_CC) $(HOST_TEST_CFLAGS) -pthread -Itests/host \
 	    -Ihypervisor/arch/arm64/irq -Ihypervisor/arch/arm64/board/qemu_virt \
 	    -Ihypervisor/arch/arm64/include -Ihypervisor/arch/x86/include \
 	    -include hypervisor/arch/x86/include/arch/spinlock.h -DCONFIG_NR_CPUS=2 \
@@ -2935,7 +2952,7 @@ hsm-clean:
 	rm -f guest/hsm/*.ko guest/hsm/*.mod guest/hsm/*.mod.c \
 	      guest/hsm/.*.cmd guest/hsm/modules.order
 
-test: check-arch-boundary test-x86-stub check-offsets check-offsets-target test-qemu test-qemu-vtimer test-qemu-traps test-qemu-setway test-qemu-regtrap test-qemu-mops test-qemu-fgt test-qemu-undef test-qemu-impdef test-qemu-tee test-qemu-mmio-isv0 test-qemu-mmio-isv0-mmu test-qemu-mmio-isv0-vm1 test-qemu-psci test-qemu-dual test-qemu-pmu test-qemu-shell test-qemu-vspi test-qemu-irqinj test-qemu-ctxsw test-qemu-debug test-qemu-preempt test-qemu-xvm test-qemu-setway-share test-qemu-glog test-qemu-gfuzz test-qemu-xvm2 test-qemu-hcall test-qemu-ioreq test-qemu-mmio-fwd test-qemu-pause-confirm test-qemu-pause-confirm-xvm2 test-qemu-hcall-xvm2 test-qemu-lifecycle test-qemu-lifecycle-xvm2 test-qemu-pause-smp test-qemu-pause-timer test-qemu-pause-dual test-qemu-pause-fault test-qemu-s2fault test-qemu-serror test-qemu-s2bounds test-qemu-carveout test-qemu-fwb test-qemu-mmio-pt test-qemu-s2perm test-qemu-release test-qemu-sysoff test-qemu-wfi test-qemu-vgicfuzz test-qemu-wx test-qemu-smmu test-qemu-ptreset test-qemu-pfuzz test-qemu-throttle test-qemu-sbuf
+test: check-arch-boundary test-x86-stub check-offsets check-offsets-target test-qemu test-qemu-vtimer test-qemu-traps test-qemu-setway test-qemu-regtrap test-qemu-mops test-qemu-fgt test-qemu-undef test-qemu-impdef test-qemu-tee test-qemu-mmio-isv0 test-qemu-mmio-isv0-mmu test-qemu-mmio-isv0-vm1 test-qemu-psci test-qemu-dual test-qemu-pmu test-qemu-shell test-qemu-vspi test-qemu-irqinj test-qemu-ctxsw test-qemu-debug test-qemu-preempt test-qemu-xvm test-qemu-kick test-qemu-setway-share test-qemu-glog test-qemu-gfuzz test-qemu-xvm2 test-qemu-hcall test-qemu-ioreq test-qemu-mmio-fwd test-qemu-pause-confirm test-qemu-pause-confirm-xvm2 test-qemu-hcall-xvm2 test-qemu-lifecycle test-qemu-lifecycle-xvm2 test-qemu-pause-smp test-qemu-pause-timer test-qemu-pause-dual test-qemu-pause-fault test-qemu-s2fault test-qemu-serror test-qemu-s2bounds test-qemu-carveout test-qemu-fwb test-qemu-mmio-pt test-qemu-s2perm test-qemu-release test-qemu-sysoff test-qemu-wfi test-qemu-vgicfuzz test-qemu-wx test-qemu-smmu test-qemu-ptreset test-qemu-pfuzz test-qemu-throttle test-qemu-sbuf
 
 # the performance baseline. NOT in `test` (ADR-0009): TCG timing is
 # no pass/fail. The oracle only guards against rot: each metric must print a

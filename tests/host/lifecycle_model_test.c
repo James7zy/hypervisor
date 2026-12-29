@@ -222,7 +222,8 @@ static u64 until_step;                      /* or at this step */
 enum todo { TD_RUN, TD_WFI, TD_IDLE, TD_SUSPEND, TD_OFF, TD_TIMER, TD_HOLD, TD_CPU_ON,
             TD_OFF_NOW,                     /* CPU_OFF, whatever it is servicing */
             TD_PEND_WFI, TD_PEND_SUSPEND, TD_PEND_ACTIVE, TD_PEND_MASKED,   /* PPI 27 by hand, in its handler */
-            TD_PEND_EOI, TD_PEND_EOI23 };   /* PPI 27, 23: pended so and ended, no more */
+            TD_PEND_EOI, TD_PEND_EOI23,     /* PPI 27, 23: pended so and ended, no more */
+            TD_SGI, TD_ISPENDR, TD_ISENABLER };     /* vCPU 1: an interrupt for vCPU 0 */
 static enum todo todo[NV];
 static u32 got[NV], got27[NV], got23[NV];   /* directed: SPIs taken, by bit; timer and PMU interrupts */
 static u32 gotl[NV];                        /* LPIs, by bit */
@@ -459,13 +460,20 @@ static void tick(void)
     if (settle)
         CK(37, steps - settle_at < 200000U, "the machine never settles");
 }
+static bool crossing;                       /* directed: pCPU2 and another are both under way */
+static u32 lent;                            /* pCPU3 or 2, waiting for a lock the other holds */
 void life_yield(void)
 {
     if (!running || hush)
         return;
     tick();
     if (until != NULL) {
-        if (me != 0U && (until() || steps >= until_step))
+        if (lent != 0U && me != lent) {     /* one step nearer to letting go of it */
+            u32 p = lent;
+
+            lent = 0;
+            to(p);
+        } else if (me != 0U && (until() || steps >= until_step))
             to(0);
     } else if (rnd(steps < burst ? 2U : den) == 0U) {
         switch_any(false);
@@ -477,7 +485,12 @@ void life_spin(void)
         return;
     hush = false;
     tick();
-    CK(38, until == NULL, "a pCPU waits for a lock nobody gives back");
+    CK(38, until == NULL || crossing, "a pCPU waits for a lock nobody gives back");
+    if (until != NULL) {
+        lent = me;                          /* 0: the other comes back to it anyway */
+        to(me == 2U ? 3U : 2U);
+        return;
+    }
     switch_any(true);
 }
 /* the next timer to go off anywhere, TICK_NEVER for none */
@@ -594,11 +607,17 @@ static u32 ack_spi(void)
         q->avail[to_vm]++;
     return PLID(i);
 }
-/* EL2 gave all of them one priority: lowest INTID first, but that the GIC
- * may take a passed-through SPI before the timer */
+/* The EL2 timer first if the product put it above the others (0xA0, all one
+ * priority): lowest INTID first, but that the GIC may take a passed-through
+ * SPI before the timer */
+#ifndef GIC_PRIO_HYP_TIMER
+#define GIC_PRIO_HYP_TIMER 0xA0U
+#endif
 static u32 flood;                           /* a pCPU kicked again and again, 0: none */
 static u32 ack(void)
 {
+    if (GIC_PRIO_HYP_TIMER < 0xA0U && line_hyp(me))
+        return BOARD_HYP_TIMER_IRQ;
     if (hw[me].kick != 0U) {
         hw[me].kick = me == flood;
         return BOARD_KICK_SGI;
@@ -1500,6 +1519,19 @@ static void directed_guest(struct vcpu *v)
         ended = true;
         return;
     }
+    if (t >= TD_SGI && t <= TD_ISENABLER) {
+        const u64 d = BOARD_GIC_DIST_BASE + 4U * (SPI(v->owner) / 32U);
+
+        leave(v);
+        if (t == TD_SGI)
+            vgic_sgi_trap((1ULL << 24) | 1U, true);
+        else
+            wr(v->owner, d + (t == TD_ISPENDR ? VGICD_ISPENDR_BASE : VGICD_ISENABLER_BASE), 4,
+               1U << (SPI(v->owner) % 32U));
+        enter(v);
+        todo[SV(v)] = TD_HOLD;
+        return;
+    }
     if (t == TD_OFF_NOW) {
         mv[SV(v)].act = 0;
         leave(v);
@@ -2206,6 +2238,12 @@ static void operator0(void)
     }
 }
 
+static u64 env(const char *name, u64 dflt)
+{
+    const char *s = getenv(name);
+
+    return s != NULL ? strtoull(s, NULL, 0) : dflt;
+}
 /* ---- the directed cases, pCPU0 in charge ------------------------------- */
 #define V2 (&vm[2].vcpu[0])
 #define V3 (&vm[3].vcpu[0])
@@ -3106,6 +3144,123 @@ static void case_idle_pause_flood(void)
     flood = 0;
 }
 
+/* The same while VM3 waits for pCPU2: the time slice of VM2, which its
+ * siblings keep kicked, still ends. */
+static void case_slice_flood(void)
+{
+    share_pcpu2(TD_RUN, TD_RUN);
+    quanta(10, v2_in_guest);
+    PRE(v2_in_guest() && !sched_queue_empty(2));
+    flood = 2;
+    gic_kick_pcpu(2);
+    quanta(50, v3_in_guest);
+    CK(60, v3_in_guest(), "kicks without end keep the time slice of " VN " from ending: " VN " waits, 50 are over",
+       VA(V2), VA(V3));
+    flood = 0;
+}
+
+/* vCPU 2.1, on pCPU3, sends vCPU 2.0 an interrupt, and stops after k of its
+ * steps; pCPU2 does n of its own, then the sender ends. vCPU 2.0 meanwhile
+ * is switched in after VM3, or sleeps (VM3 is switched in). LIFE_CROSS=1:
+ * every k and n; by default every k, and one n in 97. Whatever the order,
+ * once the sender is done nobody is on the way: the interrupt is listed, or
+ * a kick or the pCPU's queue brings it. */
+static bool v21_sent(void) { return in_guest(3, V21) && todo[SV(V21)] == TD_HOLD; }
+static bool v2_or_v3(void) { return v2_in_guest() || v3_in_guest(); }
+static bool v2_got_it(void) { return mv[SV(V2)].owed == 0U && v2_got0(); }
+static void steps_of(u32 p, u32 n, bool (*c)(void))
+{
+    until = c;
+    for (until_step = steps + n; !c() && can(p) && steps < until_step;)
+        to(p);
+    until = never;
+}
+static void send_across(enum todo how, bool sleeps)
+{
+    const u64 dis = BOARD_GIC_DIST_BASE + VGICD_ICENABLER_BASE + 4U * (SPI(&vm[2]) / 32U);
+    const char *const name = how == TD_SGI ? "an SGI" : how == TD_ISPENDR ? "GICD_ISPENDR" : "GICD_ISENABLER";
+    const u32 stride = (u32)env("LIFE_CROSS", 97);
+    u32 orders = 0, away = 0;
+
+    for (u32 k = 0, sent = 0; sent == 0U; k++)
+        for (u32 n = k % stride, over = 0; over == 0U; n += stride) {
+            quanta(10, sleeps ? v2_in_guest : v3_in_guest);
+            PRE(sleeps ? v2_in_guest() : v3_in_guest());
+            PRE(sleeps ? !sched_queue_empty(2) : V2->state == VCPU_RUNNABLE);
+            got[SV(V2)] = how == TD_SGI ? 1U : 0U;
+            if (how == TD_SGI) {
+                mv[SV(V2)].owed |= 2U;
+            } else {
+                mm[2].spi_sent |= 1U;
+                if (how == TD_ISENABLER) {
+                    vm2_wr(dis, 1U << (SPI(&vm[2]) % 32U));
+                    pulse(&vm[2], SPI(&vm[2]));
+                    hw[2].kick = 0;         /* spent, nothing to list */
+                }
+            }
+            if (sleeps) {
+                todo[SV(V2)] = TD_WFI;
+                run(2, v2_in_wfi);
+                PRE(v2_in_wfi());
+            } else {
+                now += R(2, CNTFRQ) / 50U;  /* VM3's time is over */
+            }
+            todo[SV(V21)] = how;
+            steps_of(3, k, v21_sent);
+            sent = v21_sent();
+            steps_of(2, n, sleeps ? v3_in_guest : v2_in_guest);
+            away += percpu[2].cur_vcpu != V2;
+            over = sleeps ? v3_in_guest() : v2_in_guest();
+            run(3, v21_sent);
+            PRE(v21_sent());
+            orders++;
+            run(2, v2_or_v3);               /* out of the hypervisor */
+            CK(47, stays(V2) == NULL, VN " stays %s: %s, stopped after %u steps, crosses %u of its pCPU's", VA(V2),
+               stays(V2), name, k, n);
+            if (v2_in_guest())
+                run(2, v2_got_it);
+            quanta(10, v2_got_it);
+            CK(36, v2_got_it(), "%s, stopped after %u steps, crosses %u of pCPU2's: " VN " never gets it",
+               name, k, n, VA(V2));
+        }
+    PRE(orders > 100U && away != 0U);
+}
+static void across(bool sleeps)
+{
+    start_two();
+    second_on();
+    start_on(&vm[3], 2);
+    quanta(10, v3_up);
+    PRE(v3_up() && v21_on3());
+    todo[SV(V21)] = TD_HOLD;
+    crossing = true;
+    for (enum todo how = TD_SGI; how <= TD_ISENABLER; how++)
+        send_across(how, sleeps);
+}
+static void case_send_switch_in(void) { across(false); }
+static void case_send_sleep(void) { across(true); }
+
+/* An SPI at every step of VM2's pause: with cur_vcpu gone nobody is kicked,
+ * so the resume has to bring it. */
+static void case_send_pause(void)
+{
+    start_on(&vm[2], 2);
+    run(2, v2_up);
+    crossing = true;
+    for (u32 n = 0, over = 0; over == 0U; n++) {
+        run(2, v2_in_guest);
+        PRE(v2_in_guest() && sched_vm_pause(&vm[2]) == 0);
+        steps_of(2, n, v2_quiesced);
+        over = v2_quiesced();
+        got[SV(V2)] = 0;
+        pulse(&vm[2], SPI(&vm[2]));
+        run(2, v2_quiesced);
+        PRE(v2_quiesced() && percpu[2].cur_vcpu == NULL && sched_vm_resume(&vm[2]) == 0);
+        run(2, v2_got0);
+        CK(36, v2_got0(), "SPI %u, sent %u steps into the pause of " VN ", is lost", SPI(&vm[2]), n, VA(V2));
+    }
+}
+
 static const struct { const char *name; void (*fn)(void); } cases[] = {
     { "stale queue entry", case_stale_entry },
     { "save of an OFF vCPU", case_save_off },
@@ -3147,6 +3302,10 @@ static const struct { const char *name; void (*fn)(void); } cases[] = {
     { "LPI in a WFI", case_lpi_wfi },
     { "disabled LPI in a WFI", case_lpi_wfi_disabled },
     { "idle, kicks without end", case_idle_pause_flood },
+    { "time slice, kicks without end", case_slice_flood },
+    { "interrupt sent across a switch-in", case_send_switch_in },
+    { "interrupt sent across a WFI", case_send_sleep },
+    { "SPI sent across a pause", case_send_pause },
 };
 #define NCASE (sizeof(cases) / sizeof(cases[0]))
 static void (*directed)(void);
@@ -3266,12 +3425,6 @@ static bool forked(u32 *bad)
         return false;
     }
     return true;
-}
-static u64 env(const char *name, u64 dflt)
-{
-    const char *s = getenv(name);
-
-    return s != NULL ? strtoull(s, NULL, 0) : dflt;
 }
 int main(void)
 {

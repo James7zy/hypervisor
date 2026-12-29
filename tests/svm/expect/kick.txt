@@ -1,0 +1,2 @@
+KICK0: every sender sent 1000 or more in each storm
+KICK1: 40 % of its quiet time or more in each storm

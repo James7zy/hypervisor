@@ -6,7 +6,8 @@
  * gic_v3.c is compiled with -fsanitize=thread but linked without its
  * runtime: the compiler's calls ahead of each access land here, so the two
  * bits follow a clock that only the driver's own reads move. No signal, no
- * thread: a wait without a limit ends at HANG_S of that clock. */
+ * thread: a wait without a limit ends at HANG_S of that clock.
+ * And the priorities gic_init gives this pCPU's private interrupts. */
 #include <setjmp.h>
 #include <stdarg.h>
 #include <string.h>
@@ -239,6 +240,33 @@ static void test_stuck(const struct entry *e, const char *when)
     check_regs(e, when);
 }
 
+/* The EL2 timer ends the time slices. Which of two pending interrupts of one
+ * priority is taken first is the GIC's choice (IHI 0069, 4.8), so kicks
+ * without a gap could hold the timer off for good: it goes above every other
+ * private interrupt. Four bits are the fewest a GIC has with two security
+ * states, seen from the Non-secure one. */
+static void test_timer_prio(const struct entry *e)
+{
+    const u8 *p = fake_gicr + GICR_SGI_OFFSET + GICR_IPRIORITYR;
+    const enum end end = run(e, 0, 0);
+    const u32 hyp = p[BOARD_HYP_TIMER_IRQ] & 0xF0U;
+    u32 others = 0;
+    char what[80];
+
+    check(end == RETURNED && hyp != 0U, e, "clear at once",
+          "the EL2 timer's priority is not set, or is the highest there is");
+    for (u32 i = 0; i < 32U; i++) {
+        if (i == BOARD_HYP_TIMER_IRQ || p[i] == 0U)
+            continue;                   /* 0: never written, never enabled */
+        others++;
+        snprintf(what, sizeof(what), "the EL2 timer (0x%x) does not go before INTID %u (0x%x)",
+                 p[BOARD_HYP_TIMER_IRQ], i, p[i]);
+        check(hyp < (p[i] & 0xF0U), e, "clear at once", what);
+    }
+    check(others >= 3U && p[BOARD_KICK_SGI] == 0xA0U, e, "clear at once",
+          "the kick's priority is not 0xA0, or too few are set");
+}
+
 int main(void)
 {
     alarm(10);      /* a loop that reads neither clock nor register */
@@ -261,6 +289,8 @@ int main(void)
         test_clears(e, "clear after 3 ms, CNTFRQ 0", 3U * MS, 0);
         test_stuck(e, "stuck, CNTFRQ 0");
         freq = HZ;
+        if (e->fn == gic_init)
+            test_timer_prio(e);
     }
     printf("gic_v3: %d run, %d failed\n", tests_run, tests_failed);
     return tests_failed != 0;
