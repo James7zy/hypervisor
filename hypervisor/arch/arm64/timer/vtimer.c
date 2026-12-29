@@ -79,10 +79,9 @@ void vtimer_wake_arm(struct vcpu *v)
                                   __ATOMIC_RELAXED);
 
     /* A disabled PPI ends no WFI: a CNTP that firmware left expired must not
-     * keep an idle vCPU spinning.
-     * ponytail: read once, here. A sibling that enables PPI 30 in this frame
-     * after the block arms nothing; have ISENABLER0 wake the vCPU when a
-     * guest does that. */
+     * keep an idle vCPU spinning. A sibling that enables PPI 30 later wakes
+     * v, to block again: BLOCKED was stored before vgic_block's fence, so it
+     * sees that, or this sees its enable. */
     if ((enabled & (1U << CNTP_PPI)) != 0U && cntp < dl)
         dl = cntp;
     if (dl != ~0ULL)

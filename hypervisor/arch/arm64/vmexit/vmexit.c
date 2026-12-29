@@ -172,7 +172,8 @@ static void handle_wfx(struct arch_regs *regs, u64 esr)
      *  (3) else BLOCK: save (vcpu_arch_block) WITHOUT switching and
      *      without requeue; wake paths (sched_wake at the injection entry
      *      points) requeue it. Once another vCPU runs here, its CNTV
-     *      deadline wakes it through vtimer_wake_arm (ADR-0041 rule 5).
+     *      deadline, or its CNTP one if PPI 30 is enabled, whichever is
+     *      earlier, wakes it through vtimer_wake_arm (ADR-0041 rule 5).
      *      Its timer may be off (Linux stops it on an idle CPU with none
      *      queued): two such vCPUs would yield to each other for ever. */
     if ((esr & 3ULL) == 0ULL) {                 /* WFI */

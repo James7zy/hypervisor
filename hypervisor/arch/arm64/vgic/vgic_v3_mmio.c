@@ -139,7 +139,8 @@ struct vgic_post {
     u32  wake;               /* ICACTIVER asked these: a level line still high,
                               * or a pend its Active copy held, is due once
                               * they run. Not asked: a read of the state is too.
-                              * And these have a line held (spi_rearm). */
+                              * And these have a line held (spi_rearm),
+                              * or their PPI 30 enabled. */
     u32  nd;                 /* level lines they completed, for resample */
     u32  done[3U * VCPUS_PER_VM];
     u32  reprio;             /* IPRIORITYR, enable/group/CTLR: re-list these vCPUs (bit = idx) */
@@ -815,6 +816,8 @@ static void vgicr_write_sgi(u32 pcpu, struct vgicv3_redist *r, u64 off, u32 val,
     case VGICR_ISENABLER0:
         __atomic_store_n(&r->isenabler0, r->isenabler0 | val, __ATOMIC_RELAXED);
         dmb_ish();   /* before the look at the pending sets, as IGROUPR0 */
+        if ((val & (1U << 30)) != 0U)
+            post->wake |= 1U << cpu;        /* asleep, its CNTP counts from now (vtimer_wake_arm) */
         /* When the guest enables its vtimer PPI (27), (re-)enable the physical
          * PPI on this cpu's redistributor, now or at its next switch-in: it
          * was masked since reset (PPI 27 resets disabled) or by ICENABLER0. */
