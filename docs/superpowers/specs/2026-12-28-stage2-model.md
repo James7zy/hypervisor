@@ -46,7 +46,7 @@ arm64 Stage-2、它的 FWB 格式、NPT、EPT、VT-d、AMD-Vi。
 | I4 | 池里在用的页＝从根走得到的页；不留空表；每页只释放一次，分到的页全 0 | 两层 |
 | I5 | 改过已有的表项，或释放过挂上的表页，就必须置 `*flush`；什么都没改的 protect 不许置 | 表层 |
 | I6 | hypercall 返回后，任何 pCPU 和 SMMU 的缓存项都与参考映射一致，不指向已释放的表页，SMMU 不留旧的 STE；VTTBR 是调用方自己的 | 系统层 |
-| I7 | DM 拉起的 VM 的设备域＝它 RAM 窗口里的映射，**只比地址**：权限一律读写，类型在 SMMU 上一律 Normal WB（已知缺口 1，写在 `dom_want()` 里）。设备被挡住，只允许是因为 SMMU 的页池用完 | 系统层 |
+| I7 | DM 拉起的 VM 的设备域＝它 RAM 窗口里的映射，**只比地址**：权限一律读写，类型在 SMMU 上一律 Normal WB（写在 `dom_want()` 里；只读页一项后来由 I9 关闭，见已知缺口 1）。设备被挡住，只允许是因为 SMMU 的页池用完 | 系统层 |
 | I8 | guest 和 DMA 每次访问的结果（通过、缺页、拒绝）、EL2 查询、清理的页数都等于参考映射；一次清理不超过 2 MB | 系统层 |
 
 ## 发现
@@ -175,7 +175,8 @@ sequenceDiagram
    - RAM 窗口里的 Device 或 Non-cacheable 页，在 SMMU 域里是 Normal WB；VT-d、AMD-Vi 的域不带类型。设备和 guest 看同一页的属性不同，可能读到旧数据（推断）。
    - 域的内容在 SMMU 上实测；VT-d、AMD-Vi 按源码。默认参数下 DMA 碰到这两种页 595 次和 951 次，测试单独计数。
    - HSM 只发 RWX、WB（源码），要直接发 hypercall 才走得到。改它要动三个后端；跟随 PROTECT 还落在[拆块 spec](2026-12-28-stage2-live-split.md) 的重做条件 2 上。改了之后 I7 会失败，这是有意的：同时改 `dom_want()`。
-2. **切开 AMD-Vi 的 2 MB 叶子**：对带直通设备的 DM VM 部分 UNMAP 一块 2 MB，仍会挡住它的全部设备而 hypercall 返回 HC_OK，现象与 D1 相同。这是写明的行为（ADR-0043 的降级），本片不改。
+   - **2026-12-28 已裁定**（[VM 只读的页和它的直通设备](2026-12-28-dma-permissions.md)）：只读页与直通设备互斥，后来的一方得到 EBUSY，模型加了不变量 I9；类型不进域是规则，不是缺陷。
+2. **切开 AMD-Vi 的 2 MB 叶子**：对带直通设备的 DM VM 部分 UNMAP 一块 2 MB，仍会挡住它的全部设备而 hypercall 返回 HC_OK，现象与 D1 相同。这是写明的行为（ADR-0043 的降级），本片不改。**2026-12-28 已裁定**：不改代码，后果写进 `hypercall.h`（[spec](2026-12-28-dma-permissions.md) 的 F3）。
 3. **PA 上限**：`s2_map` 收 2^48 以下的 PA，而 `VTCR_EL2.PS` 是 40 位；测试的参考映射用同一个上限，所以看不出来。现在的调用方只传检查过的 PA（源码）。
 4. **大范围 UNMAP 的耗时**：每撤一页 4 KB 都从头扫一遍所在的表，全程持表锁。D1 修复后 AMD-Vi 的域也是这样，持 `iommu_lock`，在 CPU 的表之外再扫一遍：审查在本机实测 `amdvi_pt_unmap`，128 MB 从 0.10 ms 变成 3.7 ms，480 MB 从 0.37 ms 变成 10 ms；这时若有设备故障，`iommu_fault_count` 要等同一把锁（源码）。Stage-2 本机实测 128 MB 约 4 ms，480 MB 约 15 ms，PROTECT 是 0.3 ms、0.7 ms（`bench.c`）；A55 上更慢（推断）。DM 的正常路径是 destroy，不受影响。改法：离开一张表时才检查它是否空，`s2_table.c`、`npt.c`、`amdvi_tbl.c` 一起改。
 5. 没有随机覆盖：`svm.c`、`vmx.c`、`vtd.c`、`amd_iommu.c` 的胶水（只有表层）；静态 VM 的设备域；PCI BAR 和平台设备的映射；VM1 重启（`stage2_race_test` 有）；系统层的 FWB 和 1 GB 块。

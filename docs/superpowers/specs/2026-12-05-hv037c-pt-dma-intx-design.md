@@ -201,6 +201,7 @@ classDiagram
 - 只假设 INTA（D3 `shortcut:`）；只有 q35 与 QEMU virt 的连线；多个功能共享一条主机 INTx 线时第二个绑定被 `irq_owner` 拒绝（DM 报错并销毁 VM），未在 gate 上验证。
 - `HC_MEM_OP_PROTECT` 不镜像：域里仍是读写（`shortcut:`，hypercall.c）。今天的 DM 不对直通 VM 用 PROTECT。
   2026-12-28 补：MAP 时的只读和内存类型同样不进域（[参考映射测试](2026-12-28-stage2-model.md)的已知缺口 1）。
+  同日再补：不再靠“今天不用”。有直通设备的 VM，RAM 上没有 W 的 MAP、PROTECT 回 EBUSY（[spec](2026-12-28-dma-permissions.md)），`shortcut:` 已删。
 - AMD-Vi 的 `amdvi_pt_unmap` 不拆 2 MB 叶：DM 拉起的 VM 的 RAM 都是 4 KB 页，静态 VM 不走 unmap。
 - 表页池按 128 MB 的 VM2 定；更大的 RAM 窗口要加池（或把池移出镜像），否则走降级路径（设备被挡住，有日志）。
 - 只在 QEMU 上验证；真实硬件上的 IOTLB 失效时序、ATS 未覆盖。

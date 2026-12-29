@@ -167,7 +167,7 @@ sequenceDiagram
   静态 VM 不变（配置的一段 RAM）。窗口里还没有 RAM 时 attach 一个空域（后端在 attach 时建表）。
 - **跟进**：`HC_VM_MEM_REGION` 的 MAP / UNMAP 成功后、hypercall 返回前，`iommu_vm_map` / `iommu_vm_unmap` 改域（有设备接着时）。
   UNMAP 在返回 Service VM 之前已从域里撤掉并失效，加上 destroy 在返回前 `iommu_vm_release`、HSM 返回后才放 pin（ADR-0038），
-  页回到 Service VM 或别的 VM 时任何设备都 DMA 不到它。PROTECT 不镜像（`shortcut:`，`hypercall.c`）；MAP 的权限和类型也不跟，见文末 2026-12-28 的修订。
+  页回到 Service VM 或别的 VM 时任何设备都 DMA 不到它。PROTECT 不镜像，MAP 的权限和类型也不跟；RAM 窗口里的只读页与设备因此互斥，见文末 2026-12-28 的修订。
 - **新钩子** `iommu_arch_unmap(m, gpa, len)`：整页，失败 -1。范围端点落在块内时，AMD-Vi 不拆、返回 -1；SMMUv3 和 VT-d 会拆，整段都已映射时只有表页不够才返回 -1（2026-12-27 更正，原写“不拆块”，见[拆块 spec](../superpowers/specs/2026-12-28-stage2-live-split.md)）。`iommu_arch_map` 在设备已接上时由后端失效缓存。
 - **降级**：域的 map / unmap 失败时 VM 的设备全部 detach（挡住）、域清空、归属保留、打一行日志；MEM_REGION 本身照常成功
   （Stage-2 已变，挡住设备是安全的一边）。
@@ -226,4 +226,16 @@ sequenceDiagram
 - **缺陷**：`amdvi_pt_unmap` 只清叶子，空表留到拆除。同一处以后再 MAP 对齐的 2 MB 会被当作“已映射”而拒绝，于是走上文的降级：VM 的设备全部被挡住，而 hypercall 返回成功。隔离没有破。只有 Service VM 对带直通设备的 DM VM 先撤后映才走得到，仓库里的程序不这样做（读代码所得）。
 - **规则**：三个后端的 unmap 都把变空的表还给池。设备可能正在走表，所以先清父项再还页，页在再次分配之前保持为 0；失效（含缓存的目录项）在放开 `iommu_lock` 之前完成。
 - **不变**：AMD-Vi 仍不拆 2 MB 叶子，端点落在块内时照旧降级。
-- **写明的缺口**：域只跟地址。RAM 一律读写，VM 只读的页，它的设备能写。类型也不跟：SMMU 上一律 Normal WB，VT-d、AMD-Vi 的域不带类型，所以 VM 的 Device 或 Non-cacheable 页，设备不按那个类型访问。HSM 只发 RWX、WB，要直接发 hypercall 才走得到。
+- **写明的缺口**（只读一项已由下一节的规则关闭，类型一项改为规则）：域只跟地址。RAM 一律读写，VM 只读的页，它的设备能写。类型也不跟：SMMU 上一律 Normal WB，VT-d、AMD-Vi 的域不带类型，所以 VM 的 Device 或 Non-cacheable 页，设备不按那个类型访问。HSM 只发 RWX、WB，要直接发 hypercall 才走得到。
+
+## 2026-12-28 修订：只读的 RAM 与直通设备互斥
+
+[spec](../superpowers/specs/2026-12-28-dma-permissions.md)。域里的 RAM 一律读写，所以 VM 只读的页，它的设备以前能写，而 `HC_VM_MEM_REGION` 返回成功。DM 拉起的 VM 的 RAM 是 Service VM 借出的，这一页可能 Service VM 自己在用，或同时借给了别的 VM。只有 Service VM 的内核直接发 hypercall 才走得到，仓库里没有程序这样做（读代码所得）。
+
+- **规则**：VM 的 RAM 窗口里有只读页时，没有能 DMA 的设备；反过来也一样。后来的一方得到 `HC_EBUSY`，什么都没变。
+  - 被挡住但仍归它的设备也算；静态 VM 也算。
+  - 造过只读页的记录保留到 VM 销毁，那一页撤了或改回可写也不清（`shortcut:`，`iommu.c`）。
+- **落点**：只在通用层。设备接着时权限不会收紧，三个后端不用管失效次序，也不用拆块。没有新调用、新错误码，ABI 不加 minor。
+- **内存类型不进域，是规则，不是缺口**：类型是 CPU 映射的属性，guest 自己在 stage 1 就能造成同样的不一致；KVM + VFIO 也不跟。
+- **域跟不上时**（表页用完，或切到 AMD-Vi 的 2 MB 叶子）：设备全部挡住，`HC_OK` 不变，因为撤页已经做到。现在写进了 `hypercall.h`。
+- **放弃：域跟随权限**（ACRN、Xen、QEMU + VFIO 的做法）。要改三个后端和一个钩子，跟随 PROTECT 还会拆 SMMU 正在用的块，今天没有人用。有人要给带直通设备的 VM 只读 RAM 时改做它，那时只会放宽现在的拒绝。

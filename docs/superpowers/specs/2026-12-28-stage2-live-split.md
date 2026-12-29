@@ -128,7 +128,7 @@ sequenceDiagram
 
 **必须重做的触发条件**（任一出现）
 1. 仓库里出现对运行过的、带直通设备的 VM 的部分 UNMAP，或把它的 RAM 分成多个 memseg 再单独撤其中一个：balloon、按页回收、热迁移。
-2. 域开始跟随 PROTECT（`mem_region_locked` 里的 `shortcut:`），例如写保护做脏页跟踪。MAP 时的权限和类型现在也不进域（[参考映射测试](2026-12-28-stage2-model.md)的已知缺口 1）；只补这一项不会拆块，不算触发。
+2. 域开始跟随 PROTECT（`mem_region_locked` 里的 `shortcut:`），例如写保护做脏页跟踪。MAP 时的权限和类型现在也不进域（[参考映射测试](2026-12-28-stage2-model.md)的已知缺口 1）；只补这一项不会拆块，不算触发。2026-12-28 再补：有设备时，RAM 上没有 W 的 MAP、PROTECT 现在被拒绝（[spec](2026-12-28-dma-permissions.md)）；改成跟随权限时，这一条照样触发。
 3. 真机日志里出现 `SMMUv3: event 0x20`。
 
 **守卫**：不加断言和新测试。

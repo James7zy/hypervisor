@@ -161,3 +161,5 @@ arm64 的中介层也只把 RAM 窗口内的 IPA 交给 OP-TEE。EBUSY 本是已
 [报告](../reports/2026-12-15-tee-client-ram-pinned.md)。
 
 > **2026-12-26 补：** 客户端判定改为 `vm_tee_client`，板级配置的静态客户端也受这条规则保护；原来只看 `vm_config.tee`，Service VM 能收回静态客户端登记给 OP-TEE 的页（[spec](../superpowers/specs/2026-12-26-optee-med-fuzz.md)）。
+
+> **2026-12-28 补：** 规则 4 再加一条：目标持有能 DMA 的直通设备时，碰到 RAM 窗口、没有 W 的 MAP 和 PROTECT 回 EBUSY；造过这种只读页的 VM 分配设备也回 EBUSY，直到销毁。域是读写的，设备会写只读页（[ADR-0043](0043-arch-iommu-dma-isolation.md) 文末，[spec](../superpowers/specs/2026-12-28-dma-permissions.md)）。
