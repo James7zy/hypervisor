@@ -5,15 +5,20 @@
 
 #include <types.h>
 
-#define X86_VEC_TIMER     0x20U
+/* The LAPIC hands over the highest vector pending first (SDM 10.8.3), and a
+ * guest can keep its siblings' kicks pending: the kick is below the devices'
+ * vectors, or it would hold back another VM's device. It carries nothing, so
+ * it can wait: any interrupt makes the target leave its guest. */
+#define X86_VEC_KICK      0x20U
 /* ADR-0044: MSI binding slot k arrives on X86_VEC_MSI + k, k <
  * X86_MSI_VECS = PTDEV_MSI_MAX: past the I/O APIC pins' 0x30-0x47. */
 #define X86_VEC_MSI       0x48U
 #define X86_MSI_VECS      64U
-#define X86_VEC_KICK      0xF0U
 /* VMX posted interrupts' notification vector: in a guest the CPU takes it
  * (no exit); in the host it is only counted and EOIed (lapic.c). */
 #define X86_VEC_PI        0xF1U
+/* It ends the time slice: before all that a guest can keep pending. */
+#define X86_VEC_TIMER     0xF2U
 #define X86_VEC_SPURIOUS  0xFFU
 #define X86_TRAMP_BASE    0x8000UL       /* the AP trampoline's page: head.S's TRAMP_BASE */
 

@@ -31,10 +31,11 @@ extern const u64 x86_irq_vectors[4];      /* timer, kick, spurious, posted (entr
 extern const u64 x86_gsi_vectors[IOAPIC_PINS_MAX];
 extern const u64 x86_msi_vectors[X86_MSI_VECS];
 
-_Static_assert(X86_VEC_GSI + IOAPIC_PINS_MAX <= X86_VEC_MSI &&
-               X86_VEC_MSI + X86_MSI_VECS <= X86_VEC_KICK, "the MSI gates overlap no other");
-_Static_assert(X86_VEC_PI > X86_VEC_KICK && X86_VEC_PI < X86_VEC_SPURIOUS && (X86_VEC_PI >> 4) == 0xFU,
-               "the notification vector: the kick's priority class, no other gate");
+_Static_assert(X86_VEC_KICK >= 32U && X86_VEC_KICK < X86_VEC_GSI &&
+               X86_VEC_GSI + IOAPIC_PINS_MAX <= X86_VEC_MSI &&
+               X86_VEC_MSI + X86_MSI_VECS <= X86_VEC_PI &&
+               X86_VEC_PI < X86_VEC_TIMER && X86_VEC_TIMER < X86_VEC_SPURIOUS,
+               "the gates overlap no other; the timer goes first, the kick after the devices");
 void x86_exception(struct x86_frame *f);
 
 #ifdef CONFIG_X86_WX_TEST

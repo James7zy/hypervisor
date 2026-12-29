@@ -127,7 +127,7 @@ static void pt_dma_msi_sid(const struct pci_pdev *p)
 /* attached, VM1's edu remaps its MSIs through its own interrupt
  * table, whose entries only the hypervisor fills (none yet: VM1 has not
  * run). Its message as a guest-controlled device could send it -- data
- * 0xF0, index 0xF0 of that table -- is target-aborted; IV = 0 would
+ * 0x20, index 0x20 of that table -- is target-aborted; IV = 0 would
  * deliver it as vector X86_VEC_KICK to APIC ID 0 (so would IntCtl 01b on
  * hardware; QEMU 9.2's pass path sends vector 0 instead). A guest
  * cannot forge it by DMA on QEMU: 9.2's edu DMA carries no requester id,
