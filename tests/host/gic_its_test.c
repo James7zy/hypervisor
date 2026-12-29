@@ -124,28 +124,31 @@ static void test_bind(void)
     struct its_cmd c[ITS_BATCH];
     u8 n = 0;
 
-    /* First event of 00:02.0: MAPD (its ITT) first, then MAPTI, SYNC. */
-    TEST_ASSERT(its_bind_cmds(c, &n, 0x10, 0, ITS_LPI_BASE, 2, 0xD5063200ULL, 2) == 3 && n == 1);
+    /* First event of 00:02.0: MAPD (its ITT) first, then MAPTI, INV, SYNC. */
+    TEST_ASSERT(its_bind_cmds(c, &n, 0x10, 0, ITS_LPI_BASE, 2, 0xD5063200ULL, 2) == 4 && n == 1);
     TEST_ASSERT(OP(c[0]) == 0x08 && (c[0].w[2] & V) != 0 && DEV(c[0]) == 0x10 &&
                 (c[0].w[2] & 0x000FFFFFFFFFFF00ULL) == 0xD5063200ULL);
     TEST_ASSERT(OP(c[1]) == 0x0A && (u32)c[1].w[1] == 0 && (u32)(c[1].w[1] >> 32) == 8192 &&
                 c[1].w[2] == 2);
-    TEST_ASSERT(OP(c[2]) == 0x05 && c[2].w[2] == 2ULL << 16);
+    TEST_ASSERT(OP(c[2]) == 0x0C && DEV(c[2]) == 0x10 && c[2].w[1] == 0 && c[2].w[2] == 0);
+    TEST_ASSERT(OP(c[3]) == 0x05 && c[3].w[2] == 2ULL << 16);
     /* A second vector: the ITT is already there. */
-    TEST_ASSERT(its_bind_cmds(c, &n, 0x10, 1, ITS_LPI_BASE + 7, 2, 0xD5063200ULL, 2) == 2 && n == 2);
-    TEST_ASSERT(OP(c[0]) == 0x0A && (u32)(c[0].w[1] >> 32) == 8199 && OP(c[1]) == 0x05);
+    TEST_ASSERT(its_bind_cmds(c, &n, 0x10, 1, ITS_LPI_BASE + 7, 2, 0xD5063200ULL, 2) == 3 && n == 2);
+    TEST_ASSERT(OP(c[0]) == 0x0A && (u32)(c[0].w[1] >> 32) == 8199 &&
+                OP(c[1]) == 0x0C && c[1].w[1] == 1 && OP(c[2]) == 0x05);
     /* Unbinding one of two keeps the ITT; the last one drops it. */
     TEST_ASSERT(its_unbind_cmds(c, &n, 0x10, 0, 2) == 2 && n == 1);
     TEST_ASSERT(OP(c[0]) == 0x0F && DEV(c[0]) == 0x10 && c[0].w[1] == 0 && OP(c[1]) == 0x05);
     TEST_ASSERT(its_unbind_cmds(c, &n, 0x10, 1, 2) == 3 && n == 0);
     TEST_ASSERT(OP(c[0]) == 0x0F && c[0].w[1] == 1 && OP(c[1]) == 0x08 && DEV(c[1]) == 0x10 &&
                 (c[1].w[2] & V) == 0 && OP(c[2]) == 0x05);
-    /* a move is MOVI to the new collection, then SYNC to the
-     * redistributor the event left (PTA: its address). */
-    TEST_ASSERT(its_move_cmds(c, 0x10, 3, 2, 0x080C0000ULL >> 16) == 2);
+    /* a move is MOVI to the new collection; a SYNC names the redistributor
+     * the event left (PTA: its address). */
+    its_movi(&c[0], 0x10, 3, 2);
+    its_sync(&c[1], 0x080C0000ULL >> 16);
     TEST_ASSERT(OP(c[0]) == 0x01 && DEV(c[0]) == 0x10 && c[0].w[1] == 3 && c[0].w[2] == 2);
     TEST_ASSERT(OP(c[1]) == 0x05 && c[1].w[2] == 0x080C0000ULL);
-    TEST_ASSERT(2U <= ITS_BATCH);
+    TEST_ASSERT(4U <= ITS_BATCH);
 }
 
 /* a device keeps its ITT; a new one takes the first free;

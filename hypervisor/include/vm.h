@@ -421,6 +421,14 @@ int  vm_arch_inject_msi(struct vm *m, u64 addr, u64 data, u64 devid);
 int  vm_arch_msi_bind(struct vm *m, u16 bdf, u32 idx, u32 k, u64 addr, u32 data,
                       u64 *paddr, u32 *pdata);
 void vm_arch_msi_unbind(u16 bdf, u32 idx, u32 k);
+/* After binds of `m`'s vectors, when slot k of it arrived (`slots`: bit k),
+ * and at a switch-in of `m` (ptdev_msi_unhold): keep the slots that go to a
+ * pCPU where no vCPU of `m` is current from interrupting there again before
+ * one is, losing none, and let the others; a slot that arrived in another
+ * VM's time takes all of `m`'s on that pCPU along. Returns the vCPUs (bit i: vCPU i)
+ * to wake, or a held slot would wait for a vCPU that sleeps. Under
+ * ptdev_lock, any pCPU, also in an interrupt handler. */
+u32  vm_arch_msi_settle(struct vm *m, u64 slots);
 /* consume a completed io_req for a BLOCKED_IO vCPU — write the
  * result into the saved frame (reads only) and advance the guest past the
  * faulting instruction. The completion hypercall calls this before sched_wake_io. */

@@ -80,8 +80,12 @@ void ptdev_msi_release_dev(struct vm *m, u16 bdf);
  * interrupt handler. */
 void ptdev_msi_retarget(struct vm *m);
 /* Physical slot k arrived (arch dispatch, interrupt context): inject the
- * guest's message, outside the lock. False if k is not bound (a release
+ * guest's message, outside the lock; an arch that must hold the slot till its
+ * VM runs does (vm_arch_msi_settle). False if k is not bound (a release
  * raced it): dropped. */
 bool ptdev_msi_irq(u32 k);
+/* The arch switched a vCPU of `m` in and some of `m`'s slots are held
+ * (vm_arch_msi_settle): those that go to a pCPU `m` runs on may interrupt. */
+void ptdev_msi_unhold(struct vm *m);
 
 #endif /* HV_PTDEV_H */

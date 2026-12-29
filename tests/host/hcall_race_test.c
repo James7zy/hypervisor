@@ -210,6 +210,8 @@ int vm_arch_msi_bind(struct vm *m, u16 bdf, u32 idx, u32 k, u64 addr, u32 data,
     return -1;
 }
 void vm_arch_msi_unbind(u16 bdf, u32 idx, u32 k) { (void)bdf; (void)idx; (void)k; }
+void sched_wake(struct vcpu *v) { (void)v; }
+u32 vm_arch_msi_settle(struct vm *m, u64 slots) { (void)m; (void)slots; return 0U; }
 int vm_arch_dev_assign(struct vm *m, u64 dev)
 {
     (void)dev;

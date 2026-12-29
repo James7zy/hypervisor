@@ -30,7 +30,7 @@
 #define ITS_ITT_SIZE    1024U       /* 2^6 events x the largest (16-byte) ITT entry */
 #define ITS_TABLE_MAX   0x10000U    /* the Collection table: one 64 KB slot */
 #define ITS_DEV_TABLE_MAX 0x80000U  /* the Device table: 2^16 8-byte entries */
-#define ITS_BATCH       3U          /* the most commands one bind or unbind sends */
+#define ITS_BATCH       4U          /* the most commands one bind or unbind sends */
 
 #define GITS_BASER_TYPE(b)  (((b) >> 56) & 7ULL)
 #define GITS_BASER_DEVICE   1ULL
@@ -47,6 +47,7 @@ void its_mapc(struct its_cmd *c, u32 icid, u64 rd);
 void its_mapti(struct its_cmd *c, u32 dev, u32 ev, u32 lpi, u32 icid);
 void its_movi(struct its_cmd *c, u32 dev, u32 ev, u32 icid);
 void its_discard(struct its_cmd *c, u32 dev, u32 ev);
+void its_inv(struct its_cmd *c, u32 dev, u32 ev);
 void its_sync(struct its_cmd *c, u64 rd);
 
 /* NULL if GICD_TYPER and GITS_TYPER have what the driver needs for
@@ -67,16 +68,13 @@ u32 its_dev_bits(u64 gits_typer);
 
 /* What binding event `ev` of device `dev` to `lpi` on collection `icid`
  * sends, into c[ITS_BATCH]: MAPD with `itt` first if the device has no
- * mapped event yet, MAPTI, then SYNC to `rd`. Unbinding: DISCARD, MAPD
+ * mapped event yet, MAPTI, INV (the redistributor may have kept the LPI's
+ * configuration from its last use), then SYNC to `rd`. Unbinding: DISCARD, MAPD
  * invalid after the device's last event, SYNC. *n_ev counts the device's
  * mapped events; returns the number of commands. */
 u32 its_bind_cmds(struct its_cmd *c, u8 *n_ev, u32 dev, u32 ev, u32 lpi, u32 icid,
                   u64 itt, u64 rd);
 u32 its_unbind_cmds(struct its_cmd *c, u8 *n_ev, u32 dev, u32 ev, u64 rd);
-/* moving a mapped event to collection `icid`: MOVI, then
- * SYNC to the redistributor it left (`rd_old`), as Linux's its_send_movi
- * does -- the move is complete once that one has let go of it. Returns 2. */
-u32 its_move_cmds(struct its_cmd *c, u32 dev, u32 ev, u32 icid, u64 rd_old);
 
 /* an ITT of the pool, the DeviceID it serves and how many
  * of its events are mapped (free at 0). its_itt_pick: the one `dev`
@@ -94,11 +92,19 @@ void gic_its_init(void);
 void gic_its_cpu_init(u32 cpu);
 /* Map EventID `ev` of DeviceID `dev` to LPI ITS_LPI_BASE + `k` on pCPU
  * `cpu`'s collection (-1: the ITS is off, an argument out of range, or that
- * pCPU's redistributor not up); a slot already mapped moves to `cpu` (MOVI)
- * if that pCPU takes LPIs, else stays, and is never refused. Unmap slot
- * `k`. Whether the ITS is in use. */
+ * pCPU's redistributor not up); a slot already mapped moves to `cpu` (MOVI,
+ * sent by gic_its_sync) if that pCPU takes LPIs, else stays, and is never
+ * refused. 1: mapped or to move, its LPI disabled; 0: nothing changed.
+ * Unmap slot `k`. Whether the ITS is in use. */
 int gic_its_map(u16 dev, u32 ev, u32 k, u32 cpu);
 void gic_its_unmap(u32 k);
 bool gic_its_on(void);
+/* Under ptdev_lock, `k` mapped: its LPI enabled or not (one that arrives
+ * while it is disabled stays pending), and the pCPU it goes to. gic_its_sync
+ * ends each change: the moves asked for are made, and on return whatever
+ * was sent has taken effect. */
+void gic_its_enable(u32 k, bool en);
+u32 gic_its_cpu(u32 k);
+void gic_its_sync(void);
 
 #endif /* HV_GIC_ITS_H */

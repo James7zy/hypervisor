@@ -27,6 +27,7 @@
 #include <gic_v3.h>    /* physical SPI configuration */
 #include <gic_its.h>   /* passthrough MSIs */
 #include <board.h>
+#include <arch/barrier.h>
 #include "../vmexit/optee_med.h"
 
 /* alone on its pCPU, the guest's wfi is not trapped -- it idles
@@ -385,6 +386,14 @@ static void pmu_reset(void)
     __asm__ volatile("isb");
 }
 
+/* After vgic_restore, whose fence comes after the store of cur_vcpu and
+ * before this look: vm_arch_msi_settle's other half. */
+static void msi_unhold(struct vm *m)
+{
+    if (__atomic_load_n(&m->arch.msi_held, __ATOMIC_RELAXED) != 0ULL)
+        ptdev_msi_unhold(m);
+}
+
 void vcpu_arch_load(struct vcpu *v)
 {
     /* Blank the per-vCPU virtual interface on every load: every slice-A load
@@ -460,6 +469,7 @@ void vcpu_arch_load(struct vcpu *v)
     }
 
     vgic_restore(v);   /* also flushes SGIs/SPIs sent while off-CPU */
+    msi_unhold(v->owner);
 }
 
 
@@ -595,6 +605,7 @@ void vcpu_arch_resume(struct vcpu *v)
     if (vm_arch_pmu(v->owner))
         gic_ppi_set_enable(current_vcpu_id(), BOARD_PMU_IRQ, true);
     vgic_restore(v);          /* also flushes SGIs/SPIs sent while off-CPU */
+    msi_unhold(v->owner);
 }
 
 /* sched's vCPU row: no arm64 fields */
@@ -678,17 +689,22 @@ void vm_arch_ptdev_settle(struct vm *m, u32 gen)
  * the LPI targets the pCPU of the vCPU the guest's vITS
  * sends (bdf, data) to -- vCPU0 while it sends it nowhere -- so the vITS
  * injects locally, no kick. ptdev_msi_retarget calls this again when a
- * vITS command moves it; gic_its_map then sends a MOVI. */
+ * vITS command moves it; gic_its_map then has it moved. */
 /* `bdf` is the BDF the guest sees, its vITS's DeviceID; the
  * physical ITS knows the function by its host BDF (pt_pci_host_bdf). */
 int vm_arch_msi_bind(struct vm *m, u16 bdf, u32 idx, u32 k, u64 addr, u32 data,
                      u64 *paddr, u32 *pdata)
 {
-    int host = pt_pci_host_bdf(m, bdf);
+    int host = pt_pci_host_bdf(m, bdf), rc;
 
-    if (!vits_present(m) || addr != BOARD_GIC_ITS_BASE + GITS_TRANSLATER || host < 0 ||
-        gic_its_map((u16)host, idx, k, m->config->vcpu_pcpu[vits_msi_vcpu(m, bdf, data)]) != 0)
+    if (!vits_present(m) || addr != BOARD_GIC_ITS_BASE + GITS_TRANSLATER || host < 0)
         return -1;
+    rc = gic_its_map((u16)host, idx, k, m->config->vcpu_pcpu[vits_msi_vcpu(m, bdf, data)]);
+    if (rc < 0)
+        return -1;
+    m->arch.msi_slots |= 1ULL << k;
+    if (rc != 0)        /* disabled: vm_arch_msi_settle enables it, or a switch-in */
+        __atomic_store_n(&m->arch.msi_held, m->arch.msi_held | 1ULL << k, __ATOMIC_RELAXED);
     *paddr = addr;
     *pdata = idx;
     return 0;
@@ -698,6 +714,62 @@ void vm_arch_msi_unbind(u16 bdf, u32 idx, u32 k)
 {
     (void)bdf; (void)idx;
     gic_its_unmap(k);
+    for (u32 i = 0; i < (u32)NR_VMS; i++) {     /* its VM's: k's next one is not held */
+        vm[i].arch.msi_slots &= ~(1ULL << k);
+        __atomic_store_n(&vm[i].arch.msi_held, vm[i].arch.msi_held & ~(1ULL << k), __ATOMIC_RELAXED);
+    }
+}
+
+/* An LPI is taken by whoever runs on its pCPU, so the first one for a VM that
+ * does not run there disables all of that VM's there: what the device sends
+ * stays pending in the redistributor till the VM is back (msi_unhold). With
+ * no vCPU current it takes nobody's time, and only that one is. One taken in
+ * its own VM's time changes nothing: if its slot is held by now, it went to
+ * another pCPU since, and whoever moved it has settled it. */
+static u64 msi_to_hold(const struct vm *m, u64 slot)
+{
+    const struct vcpu *c = current_vcpu();
+    u64 open = m->arch.msi_slots & ~m->arch.msi_held, here = 0ULL;
+
+    if (c == NULL)
+        return open & slot;
+    for (; c->owner != m && open != 0ULL; open &= open - 1ULL)
+        if (gic_its_cpu((u32)__builtin_ctzll(open)) == current_vcpu_id())
+            here |= open & -open;
+    return here;
+}
+
+/* The slots looked at are marked held first, then cur_vcpu is read: a
+ * switch-in stores cur_vcpu and then looks at the marks, so one of the two
+ * enables the LPI. */
+u32 vm_arch_msi_settle(struct vm *m, u64 slots)
+{
+    u64 look = slots != 0ULL ? msi_to_hold(m, slots) : m->arch.msi_held;
+    u64 held = m->arch.msi_held | look;
+    u32 cpus = 0U, wake = 0U;
+
+    if (look == 0ULL)
+        return 0U;
+    gic_its_sync();             /* moved, before anything is enabled */
+    __atomic_store_n(&m->arch.msi_held, held, __ATOMIC_RELAXED);
+    dmb_ish();
+    for (; look != 0ULL; look &= look - 1ULL) {
+        u32 k = (u32)__builtin_ctzll(look), cpu = gic_its_cpu(k);
+        const struct vcpu *c = __atomic_load_n(&percpu[cpu].cur_vcpu, __ATOMIC_ACQUIRE);
+        bool here = c != NULL && c->owner == m;
+
+        gic_its_enable(k, here);
+        if (here)
+            held &= ~(1ULL << k);
+        else
+            cpus |= 1U << cpu;
+    }
+    __atomic_store_n(&m->arch.msi_held, held, __ATOMIC_RELAXED);
+    gic_its_sync();
+    for (u32 i = 0; i < m->config->nr_vcpus; i++)
+        if ((cpus >> m->config->vcpu_pcpu[i] & 1U) != 0U)
+            wake |= 1U << i;
+    return wake;
 }
 
 bool iommu_arch_msi_window(u64 *iova, u64 *pa)
@@ -723,6 +795,12 @@ int vm_arch_msi_bind(struct vm *m, u16 bdf, u32 idx, u32 k, u64 addr, u32 data,
 void vm_arch_msi_unbind(u16 bdf, u32 idx, u32 k)
 {
     (void)bdf; (void)idx; (void)k;
+}
+
+u32 vm_arch_msi_settle(struct vm *m, u64 slots)
+{
+    (void)m; (void)slots;
+    return 0U;
 }
 
 bool iommu_arch_msi_window(u64 *iova, u64 *pa)

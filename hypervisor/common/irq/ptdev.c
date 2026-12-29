@@ -5,6 +5,7 @@
 #include <irq_owner.h>
 #include <spinlock.h>
 #include <percpu.h>
+#include <sched.h>
 #include <vm.h>
 #include <vm_config.h>
 
@@ -299,9 +300,17 @@ void ptdev_eoi(struct vm *m, u32 virt)
     spin_unlock(&ptdev_lock);
 }
 
+/* What vm_arch_msi_settle returned, without ptdev_lock; m's irq_lock may be
+ * held, or the vPCI's vdev_lock (spinlock.h). */
+static void msi_wake(struct vm *m, u32 vcpus)
+{
+    for (; vcpus != 0U; vcpus &= vcpus - 1U)
+        sched_wake(&m->vcpu[__builtin_ctz(vcpus)]);
+}
+
 int ptdev_msi_set(struct vm *m, u16 bdf, u32 idx, u64 addr, u32 data, u64 *paddr, u32 *pdata)
 {
-    u32 k = PTDEV_MSI_MAX, free_k = PTDEV_MSI_MAX;
+    u32 k = PTDEV_MSI_MAX, free_k = PTDEV_MSI_MAX, wake = 0U;
     int rc = -1;
 
     spin_lock(&ptdev_lock);
@@ -319,11 +328,13 @@ int ptdev_msi_set(struct vm *m, u16 bdf, u32 idx, u64 addr, u32 data, u64 *paddr
         if (vm_arch_msi_bind(m, bdf, idx, k, addr, data, paddr, pdata) == 0) {
             msi[k] = (struct ptdev_msi){ m, bdf, idx, addr, data };
             rc = fresh ? 1 : 0;
+            wake = vm_arch_msi_settle(m, 0ULL);
         } else if (!fresh) {
             msi_drop(k);    /* the old message is not what the guest wants now */
         }
     }
     spin_unlock(&ptdev_lock);
+    msi_wake(m, wake);
     return rc;
 }
 
@@ -350,13 +361,22 @@ void ptdev_msi_release_dev(struct vm *m, u16 bdf)
 void ptdev_msi_retarget(struct vm *m)
 {
     u64 pa;
-    u32 pd;
+    u32 pd, wake;
 
     spin_lock(&ptdev_lock);
     for (u32 k = 0; k < PTDEV_MSI_MAX; k++)
         if (msi[k].vm == m)
             (void)vm_arch_msi_bind(m, msi[k].bdf, msi[k].idx, k, msi[k].addr, msi[k].data,
                                    &pa, &pd);
+    wake = vm_arch_msi_settle(m, 0ULL);
+    spin_unlock(&ptdev_lock);
+    msi_wake(m, wake);
+}
+
+void ptdev_msi_unhold(struct vm *m)
+{
+    spin_lock(&ptdev_lock);
+    (void)vm_arch_msi_settle(m, 0ULL);      /* those still held were woken for when they were */
     spin_unlock(&ptdev_lock);
 }
 
@@ -366,17 +386,22 @@ void ptdev_msi_retarget(struct vm *m)
 bool ptdev_msi_irq(u32 k)
 {
     struct ptdev_msi e = { 0 };
+    u32 wake = 0U;
 
     if (k >= PTDEV_MSI_MAX)
         return false;
     spin_lock(&ptdev_lock);
     e = msi[k];
+    if (e.vm != NULL)
+        wake = vm_arch_msi_settle(e.vm, 1ULL << k);
     spin_unlock(&ptdev_lock);
     if (e.vm == NULL)
         return false;
     spin_lock(&e.vm->irq_lock);         /* not while its VM is torn down (vm.h) */
-    if (!e.vm->irq_shut)
+    if (!e.vm->irq_shut) {
         (void)vm_arch_inject_msi(e.vm, e.addr, e.data, e.bdf);  /* refused: the guest's own tables */
+        msi_wake(e.vm, wake);
+    }
     spin_unlock(&e.vm->irq_lock);
     return true;
 }

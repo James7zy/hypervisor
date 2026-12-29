@@ -10,6 +10,7 @@
 #define CMD_MAPD    0x08ULL
 #define CMD_MAPC    0x09ULL
 #define CMD_MAPTI   0x0AULL
+#define CMD_INV     0x0CULL
 #define CMD_DISCARD 0x0FULL
 /* GITS_BASER / CBASER: InnerCache [61:59] non-cacheable, Shareability
  * [11:10] non-shareable; OuterCache 0 = as inner. */
@@ -41,6 +42,11 @@ void its_movi(struct its_cmd *c, u32 dev, u32 ev, u32 icid)
 void its_discard(struct its_cmd *c, u32 dev, u32 ev)
 {
     *c = (struct its_cmd){ { CMD_DISCARD | (u64)dev << 32, ev, 0ULL, 0ULL } };
+}
+
+void its_inv(struct its_cmd *c, u32 dev, u32 ev)
+{
+    *c = (struct its_cmd){ { CMD_INV | (u64)dev << 32, ev, 0ULL, 0ULL } };
 }
 
 void its_sync(struct its_cmd *c, u64 rd)
@@ -99,6 +105,7 @@ u32 its_bind_cmds(struct its_cmd *c, u8 *n_ev, u32 dev, u32 ev, u32 lpi, u32 ici
     if (*n_ev == 0U)
         its_mapd(&c[n++], dev, itt, true);
     its_mapti(&c[n++], dev, ev, lpi, icid);
+    its_inv(&c[n++], dev, ev);
     its_sync(&c[n++], rd);
     (*n_ev)++;
     return n;
@@ -127,11 +134,4 @@ u32 its_itt_pick(const struct its_itt *pool, u32 n, u16 dev)
             free = i;
     }
     return free;
-}
-
-u32 its_move_cmds(struct its_cmd *c, u32 dev, u32 ev, u32 icid, u64 rd_old)
-{
-    its_movi(&c[0], dev, ev, icid);
-    its_sync(&c[1], rd_old);
-    return 2U;
 }

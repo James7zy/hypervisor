@@ -444,6 +444,14 @@ void vm_arch_msi_unbind(u16 bdf, u32 idx, u32 k)
         x86_iommu_msi_clear(msi_host[k], idx, k);
 }
 
+/* ponytail: nothing is held: a device's MSIs may take the time of another VM
+ * on the pCPU they go to. A bound needs the TPR or posted interrupts. */
+u32 vm_arch_msi_settle(struct vm *m, u64 slots)
+{
+    (void)m; (void)slots;
+    return 0U;
+}
+
 /* x86 MSIs are interrupt requests (0xFEExxxxx), remapped, never DMA. */
 bool iommu_arch_msi_window(u64 *iova, u64 *pa)
 {

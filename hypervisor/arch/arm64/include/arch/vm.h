@@ -372,6 +372,10 @@ struct vm_arch {
     struct vgicv3_dist vgicd;
     struct vgicv3_redist vgicr[VCPUS_PER_VM];
     struct vits its;                /* post-launched VMs only */
+    u64 msi_slots;                  /* its MSI slots (ptdev.h), under ptdev_lock */
+    /* those whose LPI is disabled till a vCPU of this VM is switched in on
+     * the pCPU it goes to; written under ptdev_lock */
+    u64 msi_held;
 };
 
 #endif /* !__ASSEMBLER__ */

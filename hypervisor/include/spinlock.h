@@ -27,7 +27,9 @@ static inline void cpu_arch_relax(void);               /* spin-wait hint */
  * passed-through device's interrupt, the throttle's window end, the
  * vUART's input, the watchdog's expiry) kicks its vCPU's pCPU, or the
  * watchdog's reset request (vm_guest_stop) kicks m's pCPUs and the
- * Service VM's; the kick waits for no answer. irq_lock is also taken in
+ * Service VM's; the kick waits for no answer. So is the vPCI's vdev_lock
+ * while the MSI or MSI-X vector its guest programs wakes the vCPU it goes to
+ * (ptdev_msi_set). irq_lock is also taken in
  * interrupt context (ptdev_irq, ptdev_msi_irq, throttle_end, vuart_rx,
  * vwdt_fire), so it is never held with interrupts open: an interrupt on
  * the same pCPU would spin on it.

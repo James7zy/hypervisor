@@ -781,6 +781,9 @@ void gic_its_unmap(u32 k)
     lpend[sl[k].cpu] &= ~(1ULL << k);       /* DISCARD */
     sl[k].used = false;
 }
+void gic_its_enable(u32 k, bool en) { (void)k; (void)en; }  /* its LPIs are always enabled */
+u32  gic_its_cpu(u32 k) { return sl[k].cpu; }
+void gic_its_sync(void) {}
 int pt_pci_host_bdf(const struct vm *m, u16 bdf) { return fn.vm == m->id && bdf == DEV_PT ? (int)DEV_PT : -1; }
 
 /* ---- what is not linked: devices, the board ------------------------------ */
