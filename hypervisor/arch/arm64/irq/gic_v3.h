@@ -72,6 +72,12 @@ void gic_ppi_set_active(u32 cpu, u32 intid, bool active);
  * then does with the kick is decided entirely in el2_irq_handler. */
 void gic_kick_pcpu(u32 cpu);
 
+/* The EL2 timer's priority; every other physical interrupt has 0xA0. Which of
+ * several pending at one priority comes first is the GIC's choice (IHI 0069
+ * 4.8): kicks without a gap could keep a time slice from ending. EL2 takes
+ * one interrupt at a time, masked: this orders them and nests none. */
+#define GIC_PRIO_HYP_TIMER 0x90U
+
 /* ICC_SGI1R_EL1's target fields for the PE `mpidr` (Arm IHI0069): its
  * Aff3.Aff2.Aff1 and a TargetList bit for its Aff0, below 16 on every board
  * here (RS = 0). */

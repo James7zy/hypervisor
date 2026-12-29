@@ -126,7 +126,7 @@ void gic_init(void)
         mmio_write32(sgi + GICR_IGROUPR0,
                      mmio_read32(sgi + GICR_IGROUPR0) | (1U << maint) | (1U << hyp));
         mmio_write8(sgi + GICR_IPRIORITYR + maint, 0xA0);
-        mmio_write8(sgi + GICR_IPRIORITYR + hyp, 0xA0);
+        mmio_write8(sgi + GICR_IPRIORITYR + hyp, GIC_PRIO_HYP_TIMER);
         mmio_write32(sgi + GICR_ISENABLER0, (1U << maint) | (1U << hyp));
         /* the PMU overflow PPI: configured, enabled only by a PMU vCPU's
          * load (vgic_pmu_reset); secondary_main does the same. */

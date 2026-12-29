@@ -84,7 +84,7 @@ void secondary_main(u32 id)
     /* 3. Enable the per-CPU INTIDs in this GICR's SGI/PPI frame: the vtimer
      *    PPI (27), the cross-core kick-SGI and the vGIC maintenance PPI
      *    (25, M11 C T2), and the EL2 background timer PPI (26, M11 C T4).
-     *    Group 1 NS, priority 0xA0. */
+     *    Group 1 NS, priority 0xA0, the EL2 timer's above it. */
     mmio_write32(sgi + GICR_IGROUPR0,
                  mmio_read32(sgi + GICR_IGROUPR0) | (1U << ppi) | (1U << kick) |
                  (1U << maint) | (1U << hyp) | (1U << BOARD_PMU_IRQ));
@@ -92,7 +92,7 @@ void secondary_main(u32 id)
     mmio_write8(sgi + GICR_IPRIORITYR + BOARD_PMU_IRQ, 0xA0);   /* enabled by vgic_pmu_reset */
     mmio_write8(sgi + GICR_IPRIORITYR + kick, 0xA0);
     mmio_write8(sgi + GICR_IPRIORITYR + maint, 0xA0);
-    mmio_write8(sgi + GICR_IPRIORITYR + hyp, 0xA0);
+    mmio_write8(sgi + GICR_IPRIORITYR + hyp, GIC_PRIO_HYP_TIMER);
     mmio_write32(sgi + GICR_ISENABLER0,
                  (1U << ppi) | (1U << kick) | (1U << maint) | (1U << hyp));
     gic_rdist_check(id);
