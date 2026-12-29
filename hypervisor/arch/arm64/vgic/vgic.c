@@ -181,7 +181,8 @@ bool vgic_has_pending(struct vcpu *vcpu)
 
 static bool spi_enabled(struct vcpu *v, u32 intid)
 {
-    return vgicv3_irq_enabled(v->owner->id, v->vcpu_idx, intid);
+    return intid >= VGIC_LPI_BASE ? vits_lpi_enabled(v->owner, intid)
+                                  : vgicv3_irq_enabled(v->owner->id, v->vcpu_idx, intid);
 }
 
 /* the guest's priority for INTID `intid` on v: its redistributor's
@@ -245,8 +246,7 @@ static void take(struct vcpu *v, const u64 *pend, u32 words, u32 base, u32 *want
             u32 intid = base + w * 64U + b;
 
             bits &= bits - 1ULL;
-            if (base == VGIC_LPI_BASE ? !vits_lpi_enabled(v->owner, intid)
-                                      : !spi_enabled(v, intid))
+            if (!spi_enabled(v, intid))
                 continue;
             /* A clear not applied yet either wipes this one or is older (a
              * CPU_OFF handed it on after): listed now, the clear's kick would
@@ -413,7 +413,7 @@ void vgic_flush(struct vcpu *v)
         const u32 id = (u32)(lr[i] & ICH_LR_VINTID_MASK);
 
         if ((lr[i] & (ICH_LR_STATE_PENDING | ICH_LR_STATE_ACTIVE | ICH_LR_HW)) !=
-                ICH_LR_STATE_PENDING || id >= 1020U || spi_enabled(v, id))
+                ICH_LR_STATE_PENDING || spi_enabled(v, id))
             continue;
         lr[i] = 0ULL;
         back = true;
@@ -1080,9 +1080,11 @@ void vgic_inject_spi(struct vcpu *target, u32 intid)
         pend_set(target, intid, true);
         spin_unlock(&target->arch.spi_lock);
         /* after the pend: an SPI pended on a vCPU going off after its
-         * CPU_OFF scanned that word, from a route read before a reroute,
-         * follows the route now */
-        if (intid < VGIC_LPI_BASE && __atomic_load_n(&target->arch.lr_off, __ATOMIC_RELAXED))
+         * CPU_OFF scanned that word, or on one never on (lr_off is false
+         * then), from a route read before a reroute, follows the route now */
+        if (intid < VGIC_LPI_BASE &&
+            (__atomic_load_n(&target->arch.lr_off, __ATOMIC_RELAXED) ||
+             __atomic_load_n(&target->state, __ATOMIC_ACQUIRE) == VCPU_OFF))
             off_move(target, intid);
     }
     vgic_spi_notify(target);

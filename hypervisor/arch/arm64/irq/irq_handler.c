@@ -109,9 +109,7 @@ void el2_irq_handler(void)
          * hv_timer. */
         gic_priority_drop(intid);
     } else if (intid == BOARD_VTIMER_IRQ) {
-        /* vtimer PPI is per-CPU: inject into THIS core's current vCPU.
-         * Taking it consumes a pending set by hand. */
-        __atomic_store_n(&current_vcpu()->arch.timer_ppi_pend, false, __ATOMIC_RELAXED);
+        /* vtimer PPI is per-CPU: inject into THIS core's current vCPU. */
         if (__atomic_load_n(&current_vcpu()->arch.timer_ppi_masked, __ATOMIC_RELAXED)) {
             /* its guest has PPI 27 disabled (from reset, or ICENABLER0,
              * maybe from another frame), yet the physical PPI was on: another VM's enable on
@@ -121,11 +119,17 @@ void el2_irq_handler(void)
             gic_priority_drop(intid);
             gic_deactivate(intid);
             vgic_vtimer_apply(current_vcpu(), true);
+            /* the acknowledge took a pending set by hand with it: back, for
+             * the guest's ISENABLER0 */
+            if (__atomic_load_n(&current_vcpu()->arch.timer_ppi_pend, __ATOMIC_RELAXED))
+                gic_ppi_set_pending(current_vcpu_id(), intid, true);
         } else {
             /* Hardware-forward (HW=1) and leave Active — the guest's
              * deactivate releases the physical via the LR linkage (ADR-0001).
              * Also with the guest's group 1 off (ICC_IGRPEN1_EL1, not
-             * trapped): it waits in LR0 for the enable and cannot storm. */
+             * trapped): it waits in LR0 for the enable and cannot storm.
+             * Listing it consumes a pending set by hand. */
+            __atomic_store_n(&current_vcpu()->arch.timer_ppi_pend, false, __ATOMIC_RELAXED);
             vgic_dbg("inject HW PPI=%u (timer, ICH_LR0)\n", intid);
             vgic_inject_hw(current_vcpu(), BOARD_VTIMER_IRQ, BOARD_VTIMER_IRQ,
                            vgic_prio(current_vcpu(), BOARD_VTIMER_IRQ));
@@ -161,7 +165,9 @@ void el2_irq_handler(void)
          * Otherwise it is counters a gone VM left running, or those of a
          * vCPU let go at a pause: masked here and deactivated; the next PMU
          * vCPU's load or resume enables it again (the let-go one's level
-         * line then fires for it). A blocked one is woken for that, or it
+         * line then fires for it, and so does the pending put back here: it
+         * may be one set by hand, with no level behind it; a fresh load
+         * clears it, vgic_pmu_reset). A blocked one is woken for that, or it
          * would never resume (sched_wake: no-op in any other state). */
         struct vcpu *cv = current_vcpu();
 
@@ -170,6 +176,7 @@ void el2_irq_handler(void)
             vgic_pmu_pend(cv);
         } else {
             gic_ppi_set_enable(current_vcpu_id(), intid, false);
+            gic_ppi_set_pending(current_vcpu_id(), intid, true);
             gic_deactivate(intid);
             for (u32 i = 0; i < (u32)NR_VMS; i++) {
                 /* without its lock, as vm_has_pcpu; no VM runs with pmu but not rt */
