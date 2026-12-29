@@ -190,14 +190,14 @@ static void handle_wfx(struct arch_regs *regs, u64 esr)
              * (we were still RUNNING at its check) and burned: the vCPU
              * would sleep with a pending vIRQ and no queue entry, and
              * unlike the idle residual it does NOT heal on the next
-             * arbitrary interrupt. Re-evaluate: a remotely published SPI
-             * shadow or a leftover SGI bit means the wake happened --
-             * self-WAKE and requeue. One not deliverable yet counts too:
+             * arbitrary interrupt. Re-evaluate: what vgic_must_wake finds
+             * means the wake happened -- self-WAKE and requeue. An SPI or
+             * SGI not deliverable yet counts too:
              * enabling an SPI later, or the distributor over an SGI, at
              * most kicks this pCPU, which wakes nobody but its current
              * vCPU. Others queued is no wake. (Masked context: the locked
              * probes are safe here.) */
-            if (vgic_spi_any(v) || v->arch.sgi_pending) {
+            if (vgic_must_wake(v)) {
                 (void)vcpu_state_step(&v->state, VCPU_EV_WAKE);
                 sched_yield_cur();
             }

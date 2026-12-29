@@ -780,7 +780,10 @@ static void vgicr_write_sgi(u32 pcpu, struct vgicv3_redist *r, u64 off, u32 val,
             u32 pend = __atomic_load_n(&m->vcpu[cpu].arch.sgi_pending,
                                        __ATOMIC_RELAXED) |
                        (u32)__atomic_load_n(&m->vcpu[cpu].arch.spi_pend[0],
-                                            __ATOMIC_RELAXED);   /* the PMU's PPI */
+                                            __ATOMIC_RELAXED) |  /* the PMU's PPI */
+                       /* a hand-pended vtimer: disabled, it let v sleep */
+                       ((u32)__atomic_load_n(&m->vcpu[cpu].arch.timer_ppi_pend,
+                                             __ATOMIC_RELAXED) << BOARD_VTIMER_IRQ);
 
             if ((pend & val) != 0U)
                 post->drain = &m->vcpu[cpu];   /* re-drain after unlock */

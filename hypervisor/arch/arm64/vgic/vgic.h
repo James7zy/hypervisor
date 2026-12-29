@@ -69,6 +69,18 @@ void vgic_flush(struct vcpu *vcpu);
 void vgic_deliver(struct vcpu *vcpu, bool on);
 /* Any SPI (or LPI) pending for `vcpu` (unlocked, relaxed: a wake probe). */
 bool vgic_spi_any(struct vcpu *vcpu);
+/* The current vCPU `v` is BLOCKED and saved (vcpu_arch_block): whether
+ * something from before, which wakes nobody any more, must end its sleep. In
+ * its list registers; in its pending sets, deliverable or not (enabling it
+ * later may only kick); or a vtimer pended by hand that would fire at once:
+ * one still Active or disabled would only make it spin. */
+static inline bool vgic_must_wake(struct vcpu *v)
+{
+    return vgic_has_pending(v) || vgic_spi_any(v) ||
+           __atomic_load_n(&v->arch.sgi_pending, __ATOMIC_RELAXED) != 0U ||
+           (!__atomic_load_n(&v->arch.timer_ppi_masked, __ATOMIC_RELAXED) &&
+            __atomic_load_n(&v->arch.timer_ppi_pend, __ATOMIC_RELAXED) && !v->arch.timer_ppi_active);
+}
 /* Drop SPI `intid` from `vcpu`'s pending set (GICD_ICPENDR, a reroute, a
  * passthrough release); true if it was there. */
 bool vgic_spi_clear(struct vcpu *vcpu, u32 intid);
