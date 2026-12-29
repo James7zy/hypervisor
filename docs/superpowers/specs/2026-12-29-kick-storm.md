@@ -269,7 +269,7 @@ VM0.0 与 VM1.0 都不停地跑，安静时各占约一半，所以比的是同�
 - G2 设备中断仍会打断别的 VM：直通 SPI 与 LPI 送到路由所指的 pCPU，不管当前是谁。SPI 被接下后保持 Active，guest 停用之前不会再来，
   **但 guest 不必停用就能解除它**（G6；2026-12-29 审查后订正，原文写“每次至多一个”）。LPI 没有 Active 状态，直通功能的 MSI 风暴不受限制。比本片早，应单独评估。
   2026-12-29 补：MSI 已限制，每次换下，每个 VM 在一个 pCPU 上至多两个，见 [MSI 风暴](2026-12-29-device-interrupt-storm.md)。
-- G3 攻击者自己的时间片内，别的 VM 路由到同一 pCPU 的设备中断和 kick 同级，最多晚一个时间片（10 ms）。共享 pCPU 本来就有这个量级的延迟。
+- G3 攻击者自己的时间片内，别的 VM 路由到同一 pCPU 的设备中断和 kick 同级，最多晚一个时间片（10 ms）。共享 pCPU 本来就有这个量级的延迟。2026-12-29 补：在 QEMU 上，受害者的 vCPU 睡着时原来没有上限，`cur_vcpu` 一直不变，kick 就一直压着叫醒它的中断；已修。RK3588 上没有出现。见 [kick-priority](2026-12-29-kick-priority.md)。
 - G4 `sgi_lock` 是全局的，SGI 风暴会让别的 VM 的 SGI 和 flush 排队。票号锁，最多等其他 pCPU 各一次很短的持有，未测。
 - G5 guest 触发的广播 TLBI、缓存维护对别的 pCPU 的影响，不在本片。
 - G6 直通 SPI 路由到共享 pCPU 上已换下的 vCPU 时，兄弟 vCPU 写 `GICD_ICPENDR` 会当场 `gic_spi_clear_active`。之后再写 `ISPENDR`，或电平线本来就为高，

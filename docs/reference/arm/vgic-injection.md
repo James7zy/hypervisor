@@ -179,6 +179,7 @@ SPI 的 pending 集合由 `target->arch.spi_lock` 保护；live LR 只由目标�
   新置的位留在集合里，由随后的 kick 或下一次 flush 处理。2026-12-28 补：确认暂停之后 `current_vcpu()` 是 NULL，kick 不 flush；
   位留在集合里，等目标下一次换入（[spec](../../superpowers/specs/2026-12-28-lifecycle-model.md) D3）。
   同日补：flush 在 kick 分支任何离开之前做。一次 kick 可能同时带来别的 VM 的暂停，先离开的话，循环重选同一个 vCPU 时不 restore，中断就没人列入（[lost-wakes](../../superpowers/specs/2026-12-28-lost-wakes.md) F1）。
+  2026-12-29 补：物理 kick 在 flush 期间保持 Active，直到 EL2 第二次应答之后才 deactivate；这段时间到的 kick 留作待决，返回后再来一次异常，再 flush 一次（[kick-priority](../../superpowers/specs/2026-12-29-kick-priority.md)）。
 
 2026-12-28 补，屏障规则（[逐对核对表](../../superpowers/specs/2026-12-28-sched-wake-order.md)）：
 
@@ -229,13 +230,14 @@ sequenceDiagram
 ```mermaid
 flowchart TD
     P["物理 IRQ → el2_irq_handler"] --> A["gic_ack_irq"]
-    A --> K["kick SGI<br/>drop + deactivate"]
+    A --> K["kick SGI<br/>drop，仍 Active"]
     K --> OFF{"所属 VM off?"}
     OFF -->|"是"| HALT["cpu_arch_halt"]
     OFF -->|"否"| RELOAD["vgic_flush<br/>SGI + SPI → LR1–LR3"]
     RELOAD --> PAUSE{"有未确认的暂停?"}
-    PAUSE -->|"是"| LOOP["hv_restore<br/>回 sched_loop"]
-    PAUSE -->|"否"| ERET["eret 回 guest"]
+    PAUSE -->|"是"| LOOP["deactivate，hv_restore<br/>回 sched_loop"]
+    PAUSE -->|"否"| SECOND["再应答一次，deactivate kick<br/>处理应答到的中断"]
+    SECOND --> ERET["eret 回 guest"]
     A --> TIMER{"timer PPI 27<br/>guest 已使能?"}
     TIMER -->|"是"| HW["HW=1 LR0<br/>只 priority-drop"]
     TIMER -->|"否"| MASK["不送达<br/>drop + deactivate + 套用屏蔽"]
