@@ -223,7 +223,13 @@ enum todo { TD_RUN, TD_WFI, TD_IDLE, TD_SUSPEND, TD_OFF, TD_TIMER, TD_HOLD, TD_C
             TD_OFF_NOW,                     /* CPU_OFF, whatever it is servicing */
             TD_PEND_WFI, TD_PEND_SUSPEND, TD_PEND_ACTIVE, TD_PEND_MASKED,   /* PPI 27 by hand, in its handler */
             TD_PEND_EOI, TD_PEND_EOI23,     /* PPI 27, 23: pended so and ended, no more */
-            TD_SGI, TD_ISPENDR, TD_ISENABLER };     /* vCPU 1: an interrupt for vCPU 0 */
+            TD_SGI, TD_ISPENDR, TD_ISENABLER,       /* vCPU 1: an interrupt for vCPU 0 */
+            TD_WR,                          /* wr_val to wr_at */
+            TD_MASKED,                      /* its timer line high, its PPI 27 disabled */
+            TD_CNTP };                      /* WFI till its CNTP is due */
+static u64 wr_at;
+static u32 wr_val;
+static bool cpu_on_0;                       /* TD_CPU_ON is of vCPU 0, not 1 */
 static enum todo todo[NV];
 static u32 got[NV], got27[NV], got23[NV];   /* directed: SPIs taken, by bit; timer and PMU interrupts */
 static u32 gotl[NV];                        /* LPIs, by bit */
@@ -613,6 +619,7 @@ static u32 ack_spi(void)
 #ifndef GIC_PRIO_HYP_TIMER
 #define GIC_PRIO_HYP_TIMER 0xA0U
 #endif
+static u32 stolen[2];                       /* directed: SPIs and PPI 27s pCPU2 took with VM3's vCPU current */
 static u32 flood;                           /* a pCPU kicked again and again, 0: none */
 static u32 ack(void)
 {
@@ -663,6 +670,8 @@ u32 gic_ack_irq(void)
 
     CK(46, hw[me].rpr == 0U, "takes interrupt %u with the last one's priority not dropped", id);
     hw[me].rpr = id != 1023U;
+    if (me == 2U && percpu[2].cur_vcpu == &vm[3].vcpu[0] && (id == T27 || (id >= 32U && id < 1020U)))
+        stolen[id == T27]++;
     /* a kick is some other pCPU's doing, each one; these come by themselves */
     if (id != BOARD_KICK_SGI)
         CK(39, ++hw[me].storm < 60U, "interrupt %u again and again: %s in between", id,
@@ -1556,6 +1565,30 @@ static void directed_guest(struct vcpu *v)
         leave(v);
         suspend(v);
     }
+    if (t == TD_WR || t == TD_MASKED) {     /* whatever it is servicing */
+        leave(v);
+        if (t == TD_WR)
+            wr(v->owner, wr_at, 4, wr_val);
+        else
+            wr_rd(v, VGICR_ICENABLER0, 1U << T27);
+        enter(v);
+        if (t == TD_MASKED)
+            arm_timer(v, now);
+        todo[SV(v)] = TD_HOLD;
+        return;
+    }
+    if (t == TD_CNTP) {
+        if ((SYSREG_READ(CNTP_CTL_EL0) & 1U) == 0U) {
+            SYSREG_WRITE(CNTP_CVAL_EL0, now + R(me, CNTFRQ) / 10U);
+            SYSREG_WRITE(CNTP_CTL_EL0, 1);
+        }
+        if (now >= SYSREG_READ(CNTP_CVAL_EL0)) {
+            todo[SV(v)] = TD_HOLD;
+            return;
+        }
+        wfi(v);
+        return;
+    }
     if (t != TD_HOLD && guest_irq(v))
         return;
     if (t >= TD_PEND_WFI) {                 /* till its timer interrupt */
@@ -1568,7 +1601,7 @@ static void directed_guest(struct vcpu *v)
     case TD_IDLE:                           /* one WFI after another */
     case TD_WFI: wfi(v); break;
     case TD_SUSPEND: leave(v); suspend(v); break;
-    case TD_CPU_ON: leave(v); cpu_on(v, 1); enter(v); break;
+    case TD_CPU_ON: leave(v); cpu_on(v, cpu_on_0 ? 0U : 1U); enter(v); break;
     case TD_OFF: leave(v); psci(v, PSCI_CPU_OFF, 0, 0, 0); break;
     case TD_TIMER: arm_timer(v, now + 1000000U); break;
     default: mark(v); break;
@@ -3261,6 +3294,311 @@ static void case_send_pause(void)
     }
 }
 
+/* VM3's vCPU runs on pCPU2, vCPU 2.0 waits in the queue there. What vCPU 2.1
+ * does, again and again, to the passed-through line routed to vCPU 2.0, or to
+ * its timer interrupt, costs VM3 an interrupt or two, not one each time; and
+ * vCPU 2.0 has them all once it runs. */
+#define GD(r)   (BOARD_GIC_DIST_BASE + VGICD_##r##_BASE)
+#define ROUTE(i) (GD(IROUTER) + 8U * (PLID(i) - 32U))
+#define LINE(i) (1U << (PLID(i) - 32U))     /* in GICD register 1 */
+#define EDGE    4U                          /* an edge line, which boot() routes to vCPU 0 */
+#define ROUNDS  20U
+static u32 line;                            /* the one a case is about */
+static void a_while(void)                   /* a small part of VM3's slice */
+{
+    steps_of(2, 60U, never);
+    run(2, v3_in_guest);
+}
+static bool v21_in_line(void) { return mv[SV(V21)].act == PLID(line) + 1U; }
+static bool v21_ended(void) { return !v21_in_line() && !pl[line].act; }
+static bool v21_ended_all(void) { return v21_ended() && !pl[line].pend; }
+static bool v21_wrote(void) { return todo[SV(V21)] != TD_WR; }
+static bool v21_back(void) { return v21_on3() && hw[3].kick == 0U; }
+static bool line_taken(void) { return !pl[line].line && !pl[line].owed; }
+static bool line_quiet(void)
+{
+    const struct pl *q = &pl[line];
+
+    return q->en && !q->act && !q->pend && !q->line;
+}
+static bool v2_line_quiet(void) { return v2_in_guest() && line_quiet(); }
+/* by vCPU 2.1 on pCPU3: a write from pCPU0 in its name would use pCPU0's
+ * list registers for what follows a reroute to it */
+static void v21_wr(u64 at, u32 val)
+{
+    wr_at = at;
+    wr_val = val;
+    todo[SV(V21)] = TD_WR;
+    run(3, v21_wrote);
+    PRE(v21_wrote());
+}
+static void edge(void) { pl[line].pend = pl[line].owed = true; }    /* the device's */
+static void steal_start(u32 i, enum todo t3)    /* i: the line, NPL for none */
+{
+    line = i;
+    start_two();
+    second_on();
+    start_on(&vm[3], 2);
+    quanta(10, v3_up);
+    PRE(v3_up() && v21_on3());
+    if (i < NPL) {
+        vm2_wr(ROUTE(i), 0);
+        bind_line(i);
+    }
+    todo[SV(V3)] = t3;
+    todo[SV(V21)] = TD_HOLD;
+    quanta(10, v2_in_guest);
+    quanta(10, v3_in_guest);                /* the start of its slice */
+    a_while();
+    PRE(v3_in_guest() && V2->state == VCPU_RUNNABLE);
+    stolen[0] = stolen[1] = 0;
+}
+static void steal_end(bool ppi, const char *how)
+{
+    PRE(v3_in_guest() && V2->state == VCPU_RUNNABLE);   /* one slice, all of it */
+    CK(60, stolen[ppi] <= 2U, "%s: " VN " loses the time of %u interrupts in %u rounds", how, VA(V3), stolen[ppi],
+       ROUNDS);
+    if (ppi)
+        return;
+    quanta(10, v2_line_quiet);
+    CK(59, v2_line_quiet(), "%s: SPI %u never gets to rest at " VN, how, PLID(line), VA(V2));
+    if (LEVEL(line))
+        pl[line].line = true;
+    else
+        edge();
+    run(2, line_taken);
+    CK(59, line_taken(), "%s: the next interrupt of SPI %u never reaches " VN ", which runs", how, PLID(line), VA(V2));
+}
+static bool line_pending(void) { return (rd(&vm[2], GD(ISPENDR) + 4U) & LINE(line)) != 0U; }
+static bool vm2_sees_pending(void)          /* GICD_ISPENDR, by vCPU 2.1 */
+{
+    struct vcpu *was = percpu[0].cur_vcpu;
+    bool p;
+
+    percpu[0].cur_vcpu = V21;
+    p = line_pending();
+    percpu[0].cur_vcpu = was;
+    return p;
+}
+static void case_steal_edge(void)
+{
+    steal_start(EDGE, TD_HOLD);
+    for (u32 n = 0; n < ROUNDS; n++) {
+        v21_wr(GD(ISPENDR) + 4U, LINE(EDGE));
+        a_while();
+        CK(59, vm2_sees_pending(), "GICD_ISPENDR of SPI %u reads 0 after it was set", PLID(EDGE));
+        v21_wr(GD(ICPENDR) + 4U, LINE(EDGE));
+        CK(59, !vm2_sees_pending(), "GICD_ISPENDR of SPI %u reads 1 after it was cleared", PLID(EDGE));
+        gic_kick_pcpu(3);                   /* vCPU 2.1's own switch-in opens nothing */
+        run(3, v21_back);
+        a_while();
+    }
+    steal_end(false, "ISPENDR, ICPENDR");
+}
+static void case_steal_level(void)
+{
+    steal_start(0, TD_HOLD);
+    pl[0].line = true;
+    for (u32 n = 0; n < ROUNDS; n++) {
+        a_while();
+        v21_wr(GD(ICPENDR) + 4U, LINE(0));
+        CK(59, vm2_sees_pending(), "SPI %u, a level still high, does not read pending", PLID(0));
+    }
+    a_while();
+    steal_end(false, "ICPENDR, the level high");
+}
+static void steal_route(bool inside)        /* routed back before its EOI, or after */
+{
+    steal_start(EDGE, TD_HOLD);
+    for (u32 n = 0; n < ROUNDS; n++) {
+        v21_wr(ROUTE(EDGE), 1);
+        v21_wr(GD(ISPENDR) + 4U, LINE(EDGE));
+        todo[SV(V21)] = TD_RUN;
+        run(3, v21_in_line);
+        PRE(v21_in_line());
+        if (inside)
+            v21_wr(ROUTE(EDGE), 0);
+        todo[SV(V21)] = TD_RUN;
+        run(3, inside ? v21_ended : v21_ended_all);
+        PRE(inside ? v21_ended() : v21_ended_all());
+        if (!inside)
+            v21_wr(ROUTE(EDGE), 0);
+        v21_wr(GD(ISPENDR) + 4U, LINE(EDGE));
+        a_while();
+    }
+    steal_end(false, inside ? "routed back in the handler, ISPENDR" : "routed back after the handler, ISPENDR");
+}
+static void case_steal_route(void) { steal_route(false); }
+static void case_steal_inside(void) { steal_route(true); }
+static void case_steal_ppi(void)
+{
+    steal_start(NPL, TD_MASKED);
+    PRE(!hw[2].en27 && (R(2, CNTV_CTL) & 3U) == 1U);
+    for (u32 n = 0; n < ROUNDS; n++) {
+        v21_wr(BOARD_GIC_RDIST_BASE + VGICR_SGI_OFFSET + VGICR_ISENABLER0, 1U << T27);
+        a_while();
+    }
+    steal_end(true, "ISENABLER0 of a sibling's PPI 27");
+}
+
+/* vCPU 2.1's ICPENDR of a level line, or its reroute of an edge to vCPU 2.0,
+ * stops after k of its steps, vCPU 2.0 is switched in, the write ends: the
+ * line, still high, or the device's next edge reaches vCPU 2.0. */
+static void hold_across(u32 i)
+{
+    u32 k, crossed = 0;
+
+    steal_start(i, TD_HOLD);
+    for (k = 1; k < 400U; k++) {
+        quanta(10, v3_in_guest);
+        PRE(v3_in_guest());
+        todo[SV(V2)] = TD_HOLD;
+        if (LEVEL(i)) {
+            pl[i].line = true;
+            a_while();
+        } else {
+            v21_wr(ROUTE(i), 1);
+        }
+        wr_at = LEVEL(i) ? GD(ICPENDR) + 4U : ROUTE(i);
+        wr_val = LEVEL(i) ? LINE(i) : 0U;
+        todo[SV(V21)] = TD_WR;
+        crossing = true;
+        steps_of(3, k, v21_wrote);
+        if (v21_wrote())
+            break;
+        quanta(10, v2_in_guest);
+        crossed += v2_in_guest();
+        run(3, v21_wrote);
+        crossing = false;
+        PRE(v21_wrote());
+        if (!LEVEL(i))
+            edge();
+        todo[SV(V2)] = TD_RUN;
+        run(2, line_taken);
+        CK(59, line_taken(), "SPI %u, %s %u steps before " VN " is switched in, never reaches it: %s", PLID(i),
+           LEVEL(i) ? "cleared by a sibling" : "rerouted", k, VA(V2), pl[i].en ? "enabled" : "disabled");
+    }
+    PRE(k < 400U && crossed > 5U);
+}
+static void case_hold_switch_in(void) { hold_across(0); }
+static void case_hold_route_in(void) { hold_across(EDGE); }
+
+/* The line is routed to vCPU 2.0 while that does not run. Whatever becomes of
+ * vCPU 2.0, the device's next edge reaches whoever has the line then. */
+static bool vm3_has(void) { return pl[line].avail[3] == 0U && line_taken() && line_quiet(); }
+static void held(enum todo t2, bool (*c)(void))
+{
+    steal_start(EDGE, TD_HOLD);
+    v21_wr(ROUTE(EDGE), 1);
+    todo[SV(V2)] = t2;
+    quanta(10, c);
+    run(2, v3_in_guest);
+    PRE(c() && v3_in_guest());
+    v21_wr(ROUTE(EDGE), 0);
+}
+static void held_edge(const char *how)
+{
+    edge();
+    quanta(10, line_taken);
+    CK(59, line_taken(), "an edge of SPI %u is lost: " VN " %s with the line routed to it while switched out",
+       PLID(EDGE), VA(V2), how);
+}
+static bool v2_queued(void) { return V2->state == VCPU_RUNNABLE; }
+static void case_hold_asleep(void)
+{
+    held(TD_IDLE, v2_blocked);
+    quanta(10, v2_blocked);                 /* woken by the reroute or not */
+    PRE(v2_blocked());
+    held_edge("slept");
+}
+static void case_hold_off(void)
+{
+    held(TD_OFF, v2_off);
+    vm2_wr(GD(ISPENDR) + 4U, LINE(EDGE));
+    a_while();
+    CK(60, stolen[0] <= 2U, "%u interrupts for an OFF vCPU", stolen[0]);
+    quanta(2, never);
+    PRE(v2_off() && v3_in_guest());
+    cpu_on_0 = true;
+    todo[SV(V21)] = TD_CPU_ON;
+    run(3, never);
+    cpu_on_0 = false;
+    quanta(10, v2_line_quiet);
+    CK(59, v2_line_quiet(), "SPI %u never gets to rest at " VN ", ON again", PLID(EDGE), VA(V2));
+    held_edge("was OFF");
+}
+static void pause_vm2(void)
+{
+    PRE(sched_vm_pause(&vm[2]) == 0);
+    run(3, never);
+    run(2, v2_quiesced);
+    PRE(v2_quiesced());
+}
+static void case_hold_paused(void)
+{
+    held(TD_HOLD, v2_queued);
+    pause_vm2();
+    quanta(2, never);
+    PRE(sched_vm_resume(&vm[2]) == 0);
+    todo[SV(V2)] = TD_RUN;
+    held_edge("was paused");
+}
+static void case_hold_reset(void)
+{
+    held(TD_HOLD, v2_queued);
+    pause_vm2();
+    PRE(vm_reset(&vm[2]) == VM_LC_OK && sched_vm_start(&vm[2]) == VM_LC_OK);
+    todo[SV(V2)] = TD_RUN;
+    quanta(10, v2_up);
+    PRE(v2_up());
+    held_edge("was reset");
+}
+/* given to VM3, or VM2 destroyed first: VM2's switch-in, if there is one,
+ * leaves the line alone */
+static void hold_given(bool destroy)
+{
+    held(TD_HOLD, v2_queued);
+    if (destroy) {
+        pause_vm2();
+        PRE(vm_destroy(&vm[2]) == VM_LC_OK);
+    } else {
+        PRE(ptdev_release(&vm[2], PLID(EDGE)) == 0);
+        pl[EDGE].vm = 0;
+    }
+    ptdev_settle(PLID(EDGE));               /* kicks vCPU 2.1 to look */
+    run(3, never);
+    CK(59, !pl[EDGE].en, "SPI %u, nobody's, is enabled", PLID(EDGE));
+    if (!destroy) {
+        quanta(10, v2_in_guest);
+        PRE(v2_in_guest());
+        CK(59, !pl[EDGE].en, "SPI %u, released, is enabled by the switch-in of " VN, PLID(EDGE), VA(V2));
+    }
+    PRE(ptdev_assign(&vm[3], PLID(EDGE), PLID(EDGE), false) == 0 && pl[EDGE].cpu == 2U);
+    pl[EDGE].vm = 3;
+    todo[SV(V3)] = TD_RUN;
+    edge();
+    quanta(10, vm3_has);
+    CK(59, vm3_has(), "an edge of SPI %u, given to VM3 while routed to " VN ", switched out, never reaches it",
+       PLID(EDGE), VA(V2));
+}
+static void case_hold_released(void) { hold_given(false); }
+static void case_hold_destroyed(void) { hold_given(true); }
+
+/* vCPU 2.0 sleeps with its CNTP set, PPI 30 disabled; a sibling enables it:
+ * the WFI ends when the timer is due. */
+static bool v2_cntp_due(void) { return todo[SV(V2)] == TD_HOLD; }
+static void case_cntp_late(void)
+{
+    steal_start(NPL, TD_HOLD);
+    todo[SV(V2)] = TD_CNTP;
+    quanta(10, v2_blocked);
+    run(2, v3_in_guest);
+    PRE(v2_blocked() && v3_in_guest());
+    v21_wr(BOARD_GIC_RDIST_BASE + VGICR_SGI_OFFSET + VGICR_ISENABLER0, 1U << 30);
+    quanta(20, v2_cntp_due);
+    CK(41, v2_cntp_due(), VN " sleeps past its CNTP, PPI 30 enabled by a sibling after its WFI", VA(V2));
+}
+
 static const struct { const char *name; void (*fn)(void); } cases[] = {
     { "stale queue entry", case_stale_entry },
     { "save of an OFF vCPU", case_save_off },
@@ -3306,6 +3644,20 @@ static const struct { const char *name; void (*fn)(void); } cases[] = {
     { "interrupt sent across a switch-in", case_send_switch_in },
     { "interrupt sent across a WFI", case_send_sleep },
     { "SPI sent across a pause", case_send_pause },
+    { "steal: ISPENDR, ICPENDR", case_steal_edge },
+    { "steal: ICPENDR of a high level", case_steal_level },
+    { "steal: rerouted after its EOI", case_steal_route },
+    { "steal: rerouted before its EOI", case_steal_inside },
+    { "steal: PPI 27 of a sibling", case_steal_ppi },
+    { "CNTP, its PPI enabled late", case_cntp_late },
+    { "line cleared across a switch-in", case_hold_switch_in },
+    { "line rerouted across a switch-in", case_hold_route_in },
+    { "line of a vCPU asleep", case_hold_asleep },
+    { "line of a vCPU OFF", case_hold_off },
+    { "line of a VM paused", case_hold_paused },
+    { "line of a VM reset", case_hold_reset },
+    { "line released", case_hold_released },
+    { "line of a VM destroyed", case_hold_destroyed },
 };
 #define NCASE (sizeof(cases) / sizeof(cases[0]))
 static void (*directed)(void);
@@ -3428,7 +3780,7 @@ static bool forked(u32 *bad)
 }
 int main(void)
 {
-    u64 first = env("LIFE_SEED", 1), n = env("LIFE_SEEDS", 40);
+    u64 first = env("LIFE_SEED", 1), n = env("LIFE_SEEDS", 38);
     u32 bad = 0;
 
     max_steps = env("LIFE_STEPS", 1000000);

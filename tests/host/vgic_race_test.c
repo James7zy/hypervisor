@@ -397,8 +397,26 @@ void gic_spi_config(u32 i, bool level, u32 pcpu)
     pw_end(g);                              /* the last owner's latch */
     __atomic_store_n(&g->en, 1, RLX);
 }
-void gic_spi_route(u32 i, u32 pcpu) { __atomic_store_n(&line(i)->route, pcpu, RLX); }
-void gic_spi_enable(u32 i) { __atomic_store_n(&line(i)->en, 1, RLX); }
+static void (*at_route)(void);              /* once, after a route write */
+static bool stolen;                         /* a line enabled at pCPU1, VM1 current there */
+void gic_spi_route(u32 i, u32 pcpu)
+{
+    void (*f)(void) = at_route;
+
+    __atomic_store_n(&line(i)->route, pcpu, RLX);
+    if (f != NULL) {
+        at_route = NULL;
+        f();
+    }
+}
+void gic_spi_enable(u32 i)
+{
+    struct vcpu *c = cur(1);
+
+    if (__atomic_load_n(&line(i)->route, RLX) == 1U && c != NULL && c->owner == &vm[1])
+        __atomic_store_n(&stolen, true, RLX);
+    __atomic_store_n(&line(i)->en, 1, RLX);
+}
 void gic_spi_disable(u32 i) { __atomic_store_n(&line(i)->en, 0, RLX); }
 void gic_spi_clear_active(u32 i) { ev(22, i, 0); __atomic_store_n(&line(i)->act, 0, RLX); }
 void gic_spi_set_pending(u32 i) { (void)line(i); pw_set((i - PHYS0) % NPT); }
@@ -3323,6 +3341,243 @@ static void case_dir_before_release_ack(void)
     ptdev_release_vm(&vm[0]);
 }
 
+/* vCPU 0's ICPENDR of a passed-through line that waits for vCPU 1, or its
+ * reroute to it, with VM1's vCPU current on pCPU1: the line stays disabled
+ * till vCPU 1 is switched in. vCPU 1 current by the barrier in the write:
+ * enabled at once, for its switch-in may have looked before. */
+static bool hs_ran, hs_in_time;
+static void hs_current(void)                /* no more of a switch-in: the write holds pt_lock */
+{
+    hs_ran = true;
+    hs_in_time = pg[0].en == 0U;            /* past the disable */
+    __atomic_store_n(&percpu[1].cur_vcpu, &vm[0].vcpu[1], __ATOMIC_SEQ_CST);
+}
+static void (*hs_hook)(void);
+static void hs_barrier(void)                /* the bars_left-th from now */
+{
+    if (bars_left-- != 0U)
+        host_on_barrier = hs_barrier;
+    else
+        hook_run(hs_hook);
+}
+static void hs_at_barrier(u32 n, void (*f)(void))
+{
+    hs_ran = false;
+    hs_hook = f;
+    bars_left = n;
+    host_on_barrier = hs_barrier;
+}
+static void hs_setup(u32 id, bool route)
+{
+    setup();
+    on(0);
+    FZ(ptdev_assign(&vm[0], PHYS0, id, false) == 0);
+    reroute(0, id, route ? 0 : 1);
+    switch_in(1, on_pcpu(1, 1));
+    on(1);
+    if (!route) {
+        dev_raise(0, 0);
+        FZ(phys_take(1) && pend_on(&vm[0].vcpu[1], id) && pg[0].act != 0U);
+    }
+    on(0);
+}
+static void hs_write(u32 id, bool route)
+{
+    if (route)
+        reroute(0, id, 1);
+    else
+        wr(true, VGICD_ICPENDR_BASE + 4U * (id / 32U), 4, 1U << (id % 32U));
+}
+static void hs_end(void)
+{
+    on(2);
+    ptdev_release_vm(&vm[0]);
+}
+static void case_hold_or_open(bool route)
+{
+    const u32 id = pt_virt(0, 0);
+    bool opened = false;
+
+    hs_setup(id, route);
+    hs_write(id, route);
+    if (pg[0].en != 0U)
+        fail("a line is enabled for a vCPU that is not current", __LINE__);
+    switch_in(0, on_pcpu(1, 0));            /* its sibling's opens nothing */
+    switch_in(0, &vm[0].vcpu[0]);
+    if (pg[0].en != 0U)
+        fail("a line is enabled by the switch-in of another vCPU than its own", __LINE__);
+    on(1);
+    switch_in(1, &vm[0].vcpu[1]);
+    if (pg[0].en == 0U || pg[0].act != 0U)
+        fail("a line stays disabled for a vCPU switched in", __LINE__);
+    hs_end();
+    hs_ran = true;
+    for (u32 n = 0; hs_ran; n++) {
+        hs_setup(id, route);
+        hs_at_barrier(n, hs_current);
+        hs_write(id, route);
+        host_on_barrier = NULL;
+        opened = opened || (hs_ran && hs_in_time && pg[0].en != 0U);
+        hs_end();
+    }
+    if (!opened)
+        fail("no barrier between holding a line and the look whether its vCPU is current", __LINE__);
+}
+
+/* Two lines wait for a vCPU each, neither current: the switch-in of one
+ * enables its line, and the other line is not forgotten. */
+static void case_hold_two(void)
+{
+    setup3();
+    for (u32 l = 0; l < 2U; l++) {
+        FZ(ptdev_assign(&vm[0], PHYS0 + l, pt_virt(0, l), l != 0U) == 0);
+        reroute(0, pt_virt(0, l), 2);
+        on(l);
+        switch_in(l, on_pcpu(1, l));
+        on(2);
+    }
+    for (u32 l = 0; l < 2U; l++)
+        reroute(0, pt_virt(0, l), l);
+    for (u32 c = 0; c < 2U; c++) {
+        on(c);
+        switch_in(c, &vm[0].vcpu[c]);
+        if (pg[c].en == 0U)
+            fail("a line stays disabled, its vCPU switched in, after another's was", __LINE__);
+    }
+    on(3);
+    ptdev_release_vm(&vm[0]);
+}
+
+/* Two siblings route one line at once: vCPU 2 writes IROUTER to itself when
+ * vCPU 0, that routes it to vCPU 1, has written the physical route. vCPU 2 is
+ * current, but the line still points at pCPU1, where VM1 runs. */
+static pthread_t sib;
+static void *sib_run(void *a)
+{
+    (void)a;
+    on(2);
+    reroute(0, pt_virt(0, 0), 2);
+    return NULL;
+}
+static void sib_reroutes(void)
+{
+    FZ(pthread_create(&sib, NULL, sib_run, NULL) == 0);
+    while (vgicd_spi_target(&vm[0], pt_virt(0, 0)) != 2U)   /* then it waits for pt_lock */
+        ;
+}
+static void case_two_reroutes(void)
+{
+    const u32 id = pt_virt(0, 0);
+
+    setup3();
+    on(0);
+    FZ(ptdev_assign(&vm[0], PHYS0, id, false) == 0);
+    on(1);
+    switch_in(1, on_pcpu(1, 1));
+    on(0);
+    stolen = false;
+    at_route = sib_reroutes;
+    reroute(0, id, 1);
+    FZ(at_route == NULL && pthread_join(sib, NULL) == 0);
+    if (stolen)
+        fail("a line is enabled for a sibling's new route before it points there", __LINE__);
+    if (pg[0].en == 0U || pg[0].route != 2U)
+        fail("of two reroutes the later leaves the line disabled or routed elsewhere", __LINE__);
+    on(3);
+    ptdev_release_vm(&vm[0]);
+}
+
+/* The same with the sibling between its IROUTER store and pt_lock: an ICPENDR,
+ * or the switch-in of the new target, enables the line at that one's pCPU. */
+static void case_reroute_not_done(bool held)
+{
+    const u32 id = pt_virt(0, 0);
+
+    hs_setup(id, held);
+    if (held)
+        reroute(0, id, 1);
+    __atomic_store_n(&vm[0].arch.vgicd.irouter[id - 32U], 0ULL, RLX);
+    stolen = false;
+    if (held) {
+        switch_in(0, on_pcpu(1, 0));
+        switch_in(0, &vm[0].vcpu[0]);
+    } else {
+        hs_write(id, false);
+    }
+    if (stolen || pg[0].en == 0U || pg[0].route != 0U)
+        fail("a line is enabled where its last target runs, not its new one", __LINE__);
+    hs_end();
+}
+
+/* The same of vCPU 1's PPI 27, enabled by vCPU 0: pCPU1's stays disabled, as
+ * VM1's vCPU there has it, till vCPU 1 is switched in or current. */
+static void vh_current(void)
+{
+    hs_ran = true;
+    hs_in_time = !__atomic_load_n(&vm[0].vcpu[1].arch.timer_ppi_masked, RLX);
+    __atomic_store_n(&percpu[1].cur_vcpu, &vm[0].vcpu[1], __ATOMIC_SEQ_CST);
+}
+static void vh_setup(void)
+{
+    struct vcpu *b = on_pcpu(1, 1);
+
+    setup();
+    vt_wr(1, VGICR_ICENABLER0);
+    on(1);
+    switch_in(1, b);
+    wr(false, sgi_frame(b->vcpu_idx, VGICR_ICENABLER0), 4, VT_BIT);
+    on(0);
+    FZ(pc[1].ppi_en[VT] == 0U && vm[0].vcpu[1].arch.timer_ppi_masked && b->arch.timer_ppi_masked);
+}
+static void case_vtimer_enable_not_current(void)
+{
+    bool opened = false;
+
+    vh_setup();
+    vt_wr(0, VGICR_ISENABLER0);
+    if (pc[1].ppi_en[VT] != 0U)
+        fail("PPI 27 is enabled on a pCPU for a vCPU that is not current there", __LINE__);
+    on(1);
+    switch_in(1, &vm[0].vcpu[1]);
+    if (pc[1].ppi_en[VT] == 0U)
+        fail("PPI 27, enabled by a sibling, stays off for a vCPU switched in", __LINE__);
+    hs_ran = true;
+    for (u32 n = 0; hs_ran; n++) {
+        vh_setup();
+        hs_at_barrier(n, vh_current);
+        vt_wr(0, VGICR_ISENABLER0);
+        host_on_barrier = NULL;
+        opened = opened || (hs_ran && hs_in_time && pc[1].ppi_en[VT] != 0U);
+    }
+    if (!opened)
+        fail("no barrier between PPI 27's flag and the look whether its vCPU is current", __LINE__);
+}
+
+/* Both vCPUs on pCPU1, PPI 27 disabled by both; vCPU 0, there, enables vCPU
+ * 1's: not physically, and vCPU 1's switch-in must not take it for done. */
+static void case_vtimer_enable_same_pcpu(void)
+{
+    static const struct vm_config same = { .vcpu_pcpu = { 1, 1 }, .nr_vcpus = 2,
+                                           .load_order = VM_LOAD_POST_LAUNCHED,
+                                           .mem_base = RAM, .mem_size = RAM_SZ };
+
+    setup();
+    vm[0].config = &same;
+    percpu[0].cur_vcpu = NULL;
+    vt_wr(1, VGICR_ICENABLER0);
+    on(1);
+    switch_in(1, &vm[0].vcpu[0]);
+    wr(false, sgi_frame(0, VGICR_ICENABLER0), 4, VT_BIT);
+    FZ(pc[1].ppi_en[VT] == 0U);
+    vt_wr(1, VGICR_ISENABLER0);
+    if (pc[1].ppi_en[VT] != 0U)
+        fail("PPI 27 is enabled for a sibling on the same pCPU, not current", __LINE__);
+    switch_in(1, &vm[0].vcpu[1]);
+    if (pc[1].ppi_en[VT] == 0U)
+        fail("PPI 27, enabled by a sibling on the same pCPU, stays off", __LINE__);
+    vm[0].config = &cfg[0];
+}
+
 static u64 env(const char *name, u64 dflt)
 {
     const char *s = getenv(name);
@@ -3376,12 +3631,20 @@ int main(void)
         case_kick_if_current();
         case_kick_or_seen();
         case_switch_in_barrier();
+        case_hold_or_open(false);
+        case_hold_or_open(true);
+        case_hold_two();
+        case_two_reroutes();
+        case_reroute_not_done(false);
+        case_reroute_not_done(true);
         for (u32 off = 0; off < 2U; off++) {
             case_vtimer_enable_in_switch(off != 0U);
             case_vtimer_enable_in_irq(off != 0U);
             case_vtimer_masked_irq(off != 0U);
         }
         case_vtimer_enable_barrier();
+        case_vtimer_enable_not_current();
+        case_vtimer_enable_same_pcpu();
         case_vtimer_icactiver0();
         case_suspend_pending("listed");
         case_suspend_pending("full");
