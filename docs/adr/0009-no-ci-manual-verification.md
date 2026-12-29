@@ -80,8 +80,10 @@
 > **2026-12-29（续）:** `make test` 的非 QEMU 检查增至 5 项（之前是 4 项）：加入 `check-atomics`，反汇编两块 arm64 板的映像，rk3588 只许有 LSE 原子指令、且不许有 `ST<op>`（Cortex-A76 勘误 1791580），`qemu_virt` 只许有独占指令。它查的是指令，不是公平；公平只有 RK3588 能测。QEMU 目标仍是 57 个。`make host-test` 加 `spinlock_test` 和检查脚本自己的测试（[spec](../superpowers/specs/2026-12-29-el2-lock-fairness.md)）。
 >
 > **2026-12-29（再续）:** `test-qemu-kick` 加一段兄弟帧 `ISENABLER0` 第 27 位的风暴，按读 CNTVCT 的次数量，门限是安静时的 45%；SGI 两段的门限由 40% 改为 60%。第一组好就通过，两组坏才失败。超时 15 s。`lifecycle_model_test` 多 14 个定向用例（偷时间、扣住的直通线、迟到的 PPI 30），默认种子由 1–40 改为 1–38，运行仍在 2 s 以内。改动 `spi_rearm`、`vgicd_spi_unhold` 或 `vgic_vtimer_mask` 时先跑它和 `vgic_race_test`（[spec](../superpowers/specs/2026-12-29-irq-steal.md)）。
-
+>
 > **2026-12-29（三续）:** `make test` 的 QEMU 目标增至 58 个（之前是 57 个）：加入 `test-qemu-msi-storm`，直通的 edu 不停发 MSI，共用 pCPU 的另一个 VM 要拿到安静时的 80%；目标 VM 睡着时不低于 400 ‰；200 个单次 MSI 不丢。`lifecycle_model_test` 链接真正的物理 ITS 驱动，多 39 个定向用例，默认种子由 1–38 改为 1–32，运行仍在 2 s 以内。改动 `gic_its.c`、`vm_arch_msi_settle` 或 `ptdev_msi_*` 时先跑它（[spec](../superpowers/specs/2026-12-29-device-interrupt-storm.md)）。
+>
+> **2026-12-29（x86）:** `make test-x86` 的 SVM 和 VMX 各多一个场景 `kick`：VM0 的 vCPU 不停地向换下的兄弟发 INIT，共用 pCPU 的 VM1 不受打扰的时间要有对照段（同样的 INIT 发给已停下的 vCPU）的 60% 以上。一般 5 s 跑完，超时 25 s。第一组好就通过，两组坏才失败；都忙就以“environment”失败，不算通过。`wx` 场景加中断窗口自检。`make host-test` 加入 `x86_vintr_test`（INIT、SIPI 对目标 pCPU 的所有交错，至多 4 次切换），改动 `startup_ipi`、`x86_init_take` 或 `x86_exit_hlt` 时先跑它。`make test` 的清单不变（[spec](../superpowers/specs/2026-12-29-x86-kick-window.md)）。
 
 A bare-metal EL2 hypervisor is awkward to unit-test: most of its behaviour is
 only observable on real (or emulated) ARM hardware after a context switch into a

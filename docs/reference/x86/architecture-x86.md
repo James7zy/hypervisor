@@ -342,7 +342,7 @@ sequenceDiagram
 > 的解码分流过来）；注入只用 `EVENTINJ`，guest 不能接收时用 `V_IRQ` + VINTR 拦截当中断窗口（ADR-0033 B1 修订）。目前只有自 IPI；
 > 片 C：LAPIC 定时器（一次性 / 周期 / TSC-deadline）挂在 vCPU 亲和 pCPU 的 `hv_timer` 队列上，虚拟时钟取 TSC 频率，到期回调置 IRR 并唤醒 HLT
 > 中的 vCPU（ADR-0041 C 修订）。片 B2：x2APIC（`IA32_APIC_BASE` 的 EXTD、MSR 0x800–0x8FF 复用同一寄存器模型）、ICR 按物理 / 逻辑 /
-> 简写目标给同一 VM 的 vCPU 发固定 IPI（XL-021 起是 `common/vintr.c` 的 `deliver_ipi`：BLOCKED 且可唤醒才唤醒、RUNNING 才 kick；`common/vmexit.c` 的 `x86_exit_hlt` 在 BLOCK 后再查）。INIT / SIPI
+> 简写目标给同一 VM 的 vCPU 发固定 IPI（XL-021 起是 `common/vintr.c` 的 `deliver_ipi`：BLOCKED 且可唤醒才唤醒、RUNNING 才 kick，2026-12-29 起 INIT 也一样；`common/vmexit.c` 的 `x86_exit_hlt` 在 BLOCK 后再查）。INIT / SIPI
 > （AP 启动）由 HV-054 L2 实现（§6），跨 vCPU 投递从那时起在 SMP Linux 下运行。片 D：每 VM 一个 vIOAPIC（`arch/x86/common/vioapic.c`，
 > 82093AA 版本 0x11、24 引脚，挂 VM 的 MMIO 总线 `0xFEC00000`）实现 ADR-0033 的 `vm_arch_virq_route` / `vcpu_arch_virq_raise`：RTE 变成
 > 与 IPI 同一种消息走 `deliver_ipi`；电平线靠 vLAPIC 的 TMR 与 EOI 广播回 `virq_eoi`。vUART 的线 4 由此可认领。
@@ -737,6 +737,11 @@ SVM 的 VMCB 就是普通内存，所以没有问题。VMX 不能直接用 VMREA
 > 那时 EOI-exit 位图已按 TMR 写好。进入时 `vlapic_pi_drain` 先清 ON 再 drain，IF 关到 VM entry；外部中断退出时向量取自
 > exit interruption info，直接调 `x86_irq`（0xF1 在 host 里只计数并 EOI）。每次 S5 关机打印每 pCPU 的 kick / tick / 通知计数
 > （[报告](../../reports/2026-12-21-vmx-posted-interrupts.md)）。
+> **2026-12-29 补**（[x86-kick-window](../../superpowers/specs/2026-12-29-x86-kick-window.md)）：物理向量从高到低是定时器 0xF2、posted interrupt 通知 0xF1、直通的 MSI（0x48–0x87）和 GSI（0x30–0x47）、kick 0x20（`cpu.c` 的静态断言）。
+> LAPIC 先交出待决向量中最大的。定时器结束时间片，要在 guest 能让它一直待决的那些前面；kick 在设备后面，否则兄弟 vCPU 互相 kick 会拖住别的 VM 的设备中断。
+> kick 不带数据，它等得起：定时器和设备的中断同样让目标退出，进 guest 前的检查不看是谁引起的退出。只有通知 0xF1 在开 PI 时由 CPU 在 guest 里处理、不退出，但它由 ON 合并，kick 随后就走。
+> 中断窗口（`sti; nop; cli`、`sti; hlt; cli`）一次只接一个：处理函数返回时 IF = 0。开窗口后要等某个中断的代码，每圈都要重新 `sti`（`lapic_timer_selftest`、AP 的 kick 握手）。
+> INIT 只 kick RUNNING 的目标：发送方先写 `init_sipi` 再读状态，目标先变成 RUNNING 再在 `x86_init_take` 里读它，两边都是 locked 操作，至少一方看见对方。
 > 降级路径（切片 4）：`make X86=vmx test-x86-linux X86_VMX_OFF=posted-intr|apicv-vid|apicv-register|flexpriority` 给 QEMU 的 `-cpu` 关掉对应能力，门禁按关掉的层精确核对 `VMX on:` 行、退出码与 IPI 行；按需运行，不在关卡② 固定集合里。
 >
 > **2026-12-22 修订（NMI IPI）**：ICR 投递模式 4 不再丢弃。

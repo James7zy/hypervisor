@@ -171,13 +171,14 @@ GoF：没有新结构。现成的“发布待决、由拥有者消费”已经�
 - 优先级（源码）：定时器向量 0x20，是所有向量里最低的；kick 0xF0、posted interrupt 通知 0xF1。LAPIC 取待决向量中最大的，kick 总赢。
 - 窗口（源码）：SVM 的 `SVM_EXIT_INTR` 与 VMX 无 PI 时用 `sti; nop; cli`，空闲用 `sti; hlt; cli`。`iretq` 恢复 IF=1 后没有影子，下一个待决中断在 `cli` 之前就被取走，
   所以 kick 不断时窗口不结束，暂停不确认。
-- K2 在 x86 上**没有**：`deliver_ipi` 只 kick 状态为 RUNNING 的目标，换下的 vCPU 是 RUNNABLE。
+- ~~K2 在 x86 上**没有**：`deliver_ipi` 只 kick 状态为 RUNNING 的目标，换下的 vCPU 是 RUNNABLE。~~
+  2026-12-29 订正：**不对**。固定向量和 NMI 是这样，INIT 不看状态就 kick，换下的目标也打断；已复现并修正，见 [x86-kick-window](2026-12-29-x86-kick-window.md)。
 - VMX 开着 PI 时固定向量的 IPI 由 `ON` 位合并，风暴只剩 NMI IPI 和电平线；SVM 的每个固定 IPI 都 kick，不合并。
 - 严重程度低于 arm64（推断）：处理函数很短，只要有一次间隙定时器就被取走。
 
 建议的改法，两样缺一不可：
 
-1. `X86_VEC_TIMER` 改为 0xF2（`x86.h`，`entry.S` 的两处字面量，`cpu.c` 的断言）。
+1. `X86_VEC_TIMER` 改为 0xF2（`x86.h`，`entry.S` 的两处字面量，`cpu.c` 的断言）。2026-12-29 补：kick 也要降到设备之下（0x20），否则改完第 2 条它会拖住别的 VM 的设备中断。
 2. `entry.S`：外部中断返回前清掉栈上 RFLAGS 的 IF（与 `r3.patch` 对应）。`lapic_timer_selftest` 和 AP 的 kick 握手也用这种窗口，要核对。
 
 不放进本片的原因：代码只有几行，但要有自己的 RED（x86 裸机场景、共享 pCPU 的配置）和 SVM、VMX 两套门禁，比改动本身大得多，也与 arm64 的结论互不依赖。
@@ -264,7 +265,7 @@ VM0.0 与 VM1.0 都不停地跑，安静时各占约一半，所以比的是同�
 
 已知缺口：
 
-- G1 x86 的窗口与优先级，见第 5 节。
+- G1 x86 的窗口与优先级，见第 5 节。2026-12-29 已修，连同 INIT 的 kick：[x86-kick-window](2026-12-29-x86-kick-window.md)。
 - G2 设备中断仍会打断别的 VM：直通 SPI 与 LPI 送到路由所指的 pCPU，不管当前是谁。SPI 被接下后保持 Active，guest 停用之前不会再来，
   **但 guest 不必停用就能解除它**（G6；2026-12-29 审查后订正，原文写“每次至多一个”）。LPI 没有 Active 状态，直通功能的 MSI 风暴不受限制。比本片早，应单独评估。
   2026-12-29 补：MSI 已限制，每次换下，每个 VM 在一个 pCPU 上至多两个，见 [MSI 风暴](2026-12-29-device-interrupt-storm.md)。

@@ -163,6 +163,8 @@ flowchart LR
 > 2026-12-29 补：规则 5 的唤醒截止时间是 CNTV 和 CNTP 中较早的一个，仍是每个 vCPU 一个定时器。CNTP 只在 PPI 30 于本 vCPU 的 `GICR_ISENABLER0` 里已使能时才算，不加 `cntvoff`；都没有就 `hv_timer_del`（[arm-guest-visible-gaps](../superpowers/specs/2026-12-29-arm-guest-visible-gaps.md)）。
 >
 > 2026-12-29 再补：arm64 的 CNTHP（PPI 26）物理优先级是 0x90，高于其他物理中断的 0xA0。规则 5 的时间片依赖它：同级时先取哪个由 GIC 决定，接连不断的 kick 会让定时器一直排不上。x86 的定时器向量现在是最低的，另开切片（[kick-storm](../superpowers/specs/2026-12-29-kick-storm.md) 第 5 节）。
+>
+> 2026-12-29 订正：x86 的定时器向量改为 0xF2，高于 kick、posted interrupt 通知和直通设备的向量，时间片同样依赖它；kick 改为 0x20，低于设备；中断窗口一次只接一个中断（[x86-kick-window](../superpowers/specs/2026-12-29-x86-kick-window.md)）。
 
 ## 分片与估计
 
