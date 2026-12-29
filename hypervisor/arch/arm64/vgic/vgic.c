@@ -1111,19 +1111,23 @@ void vgic_spi_notify(struct vcpu *target)
 /* The physical PPI 27 enable each pCPU last gave itself (true: masked), so
  * a switch writes the redistributor only when the incoming vCPU differs.
  * Only its own pCPU writes an entry, with EL2 IRQs masked; another pCPU
- * may only unmask the physical PPI (a mask from another frame is only
- * recorded on the vCPU), so false always means enabled (a stale true
- * costs one PPI that the handler masks again). */
+ * may only unmask the physical PPI, for the vCPU current here (else, and
+ * for a mask from another frame, only the vCPU's flag is written), so false
+ * always means enabled (a stale true costs one PPI that the handler masks
+ * again). */
 static bool vtimer_masked[CONFIG_NR_CPUS];
 
 /* v's PPI 27 mask, written through to pCPU `pcpu`: set when v's guest
  * disables PPI 27 (only with v current on pcpu), cleared when its guest
  * enables PPI 27, from any pCPU: vgic_vtimer_apply there may be masking
- * v meanwhile. */
+ * v meanwhile. With v not current on pcpu only the flag: the enable would
+ * let the timer of the vCPU that is interrupt it, again and again. */
 void vgic_vtimer_mask(struct vcpu *v, u32 pcpu, bool mask)
 {
     __atomic_store_n(&v->arch.timer_ppi_masked, mask, __ATOMIC_RELAXED);
-    dsb_ish();      /* the flag before the enable: pcpu's vgic_vtimer_apply */
+    dsb_ish();      /* the flag before the look and the enable: pcpu's vgic_vtimer_apply */
+    if (!vgic_is_current(v))
+        return;     /* its vgic_restore applies the flag */
     if (pcpu == current_vcpu_id())
         vtimer_masked[pcpu] = mask;
     gic_ppi_set_enable(pcpu, BOARD_VTIMER_IRQ, !mask);
@@ -1176,9 +1180,9 @@ void vgic_restore(struct vcpu *vcpu)
 {
     /* cur_vcpu, stored by the switch, before the binding reads below
      * (pt_check, take()): pairs with ptdev drained's fence, which lets a
-     * vCPU not current go -- and before the clears, the pending sets and
-     * the lines held: for a vCPU not current vgic_kick sends no kick, and
-     * spi_rearm enables no line */
+     * vCPU not current go -- and before the clears, the pending sets,
+     * the lines held and PPI 27's flag: for a vCPU not current vgic_kick
+     * sends no kick, spi_rearm and vgic_vtimer_mask enable nothing */
     __atomic_thread_fence(__ATOMIC_SEQ_CST);
     SYSREG_WRITE(ICH_HCR_EL2,  vcpu->arch.ich_hcr_el2);
     SYSREG_WRITE(ICH_VMCR_EL2, vcpu->arch.ich_vmcr_el2);
