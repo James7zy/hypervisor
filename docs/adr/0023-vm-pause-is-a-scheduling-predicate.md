@@ -24,6 +24,7 @@ HV-004 要 VM 级生命周期，而完整的 `CREATED/READY/RUNNING/PAUSED/DESTR
 2. **正在跑的由 kick 强制换下**：`sched_vm_pause()` 对每个 `RUNNING` 的 vCPU 发 kick；
    目标 pCPU 的 kick 处理分支发现 `cur_vcpu` 属于暂停 VM → `sched_preempt_request()` +
    `hv_restore()`（与量子 tick 同形，含 idle 窗口门）。状态转换与入队仍在 `sched_loop`。
+   2026-12-28 补：同一次 kick 还可能带着给当前 vCPU 的中断，所以离开之前先 `vgic_flush`（[lost-wakes](../superpowers/specs/2026-12-28-lost-wakes.md) F1）。
 3. **恢复**：清标志后把该 VM 的 `RUNNABLE` **与 `ON_PENDING`** vCPU 重新入队并 kick；
    `BLOCKED` 不动——它在等自己的事件，暂停不该伪造唤醒。
    （`ON_PENDING` 是必需的：与暂停竞争的 CPU_ON 会被 pick 丢弃，漏掉它就等于让 secondary
@@ -68,7 +69,7 @@ stateDiagram-v2
 - **`ON_PENDING` 是一个真实的坑**：任何新增的"跳过某类 vCPU"的调度判据，都要同时回答
   "它被丢弃后谁把它放回来"。
 - **BLOCKED 的 vCPU 在暂停期间仍可能被自己的事件唤醒**：它会被入队、然后在 pick 处再次
-  被丢弃。无害（多一次队列往返），但别把它误读成"暂停失效"。
+  被丢弃，恢复时重新入队（2026-12-28 补：PMU 溢出也是这样的事件，[lost-wakes](../superpowers/specs/2026-12-28-lost-wakes.md) F3）。无害（多一次队列往返），但别把它误读成"暂停失效"。
 - **冻结的确定性证明在 host，不在 QEMU**：QEMU 场景用 `CNTPCT` 空洞证明目标真的停过，
   但"pick 不再选它"这条由 `tests/host/sched_test.c` 钉死。
 - **kick 分支没有回归门**（2026-11-08 测试专家实测）：删掉 `irq_handler.c` 的强制换下分支，

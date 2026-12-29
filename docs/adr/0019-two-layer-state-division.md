@@ -32,6 +32,8 @@ M11 的上下文切换需要回答"哪些状态在异常入口保存、哪些在
    确认暂停之后只靠后者，ADR-0037 规则 6）。
 5. **快路径不变式集（关卡② B1 账单 5 复审结论）**：静态亲和；cur_vcpu 恒为本 pCPU 亲和
    vCPU（2026-12-28 补：或为 NULL，即首次装载之前，以及确认暂停之后到下一次取出之前；队列里的旧条目取出时按绑定丢弃）；RUNNING 永不入队；无迁移；wake 仅自 BLOCKED。任何松动须重审 `sched_loop`。
+   2026-12-28 补，丢唤醒的两条不变式（[lost-wakes](../superpowers/specs/2026-12-28-lost-wakes.md)）：谁消费 kick，谁在离开处理函数之前 flush 当前 vCPU，因为快路径重选自己时不 restore；
+   BLOCKED 的 vCPU 没有投得出去的中断，之后置待决的一方必须 `sched_wake`。前者只在 kick 分支守，后者由 `vgic_must_wake` 在写下 BLOCKED 之后查。
 6. **ADR-0018 待决一落定**：`VCPU_EV_YIELD` 边**保留**——有竞争让出与独处阻塞互补
    （B2 实现三分后并存，非吸收）。2026-12-28 订正：分界不再是有没有竞争，有人排队时也 block，只有
    VENG1=0 的 vCPU 才让出（[wfx-exit-jump](../superpowers/specs/2026-12-28-wfx-exit-jump.md)）。

@@ -73,7 +73,8 @@ stateDiagram-v2
    确认之后：
    - 要再运行这个 VM 的 vCPU，必须经过 `vcpu_arch_load` 或 `vcpu_arch_resume`；
    - BLOCKED 的 vCPU 由 `vtimer_wake_arm` 的 EL2 定时器唤醒，不靠留在硬件上的 CNTV；
-   - idle 窗口里的中断看到 `current_vcpu()` 为 NULL，不碰任何 vCPU：kick 直接返回，vtimer PPI 只降优先级，维护中断关掉 `ICH_HCR_EL2`，PMU PPI 屏蔽（下次 `vcpu_arch_resume` 再使能）；
+   - idle 窗口里的中断看到 `current_vcpu()` 为 NULL，不碰任何 vCPU：kick 直接返回，vtimer PPI 只降优先级，维护中断关掉 `ICH_HCR_EL2`，PMU PPI 屏蔽（下次 `vcpu_arch_resume` 再使能），
+     并唤醒绑定在本 pCPU 的 PMU vCPU，否则 BLOCKED 的那个等不到下次 resume（同日补，[lost-wakes](../superpowers/specs/2026-12-28-lost-wakes.md)）；
    - 队列里的旧条目可能比这个 VM 活得久：VM 重建后换了 pCPU，`sched_loop` 取出时按绑定丢弃它。
    查询位的含义不变（ADR-0028）：这仍不是对 DMA、TLB 和中断发布者的承诺。见 [spec](../superpowers/specs/2026-12-28-lifecycle-model.md)。
 

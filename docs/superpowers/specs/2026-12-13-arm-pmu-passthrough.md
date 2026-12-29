@@ -109,6 +109,7 @@ vPMU。
   Active，直到 guest 的 EOI 经 HW 链接把它 deactivate，电平线不会风暴（与直通 SPI 同一规则）。别的情况是 VM 走了
   以后留下的计数器：屏蔽并 deactivate，下一个 PMU vCPU 加载时再使能。
   2026-12-28 补：确认暂停之后没有当前 vCPU，被暂停的 PMU VM 自己的溢出也走这一支，所以 `vcpu_arch_resume` 也使能它（[spec](2026-12-28-lifecycle-model.md)）。
+  再补：BLOCKED 的 vCPU 没人换入就等不到那次使能，所以这一支还对绑定在本 pCPU 的 PMU vCPU 调 `sched_wake`（[lost-wakes](2026-12-28-lost-wakes.md) F3）。
   2026-12-26 补：flush 一轮放不下时，挤出的 PPI 23 原来会误进 SGI 队列（按整个 want 字移位，C 的未定义行为，实际是第 23 位），之后可能再列入一次、不带 HW 链接；现在它只留在 pending 集合里。见 [vGIC 随机测试](2026-12-26-vgic-fuzz.md)的 F2。
 - DM 的 PMU 节点加 `interrupts = <GIC_PPI 7 level>`，Linux 能采样。
 

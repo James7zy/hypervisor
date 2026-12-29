@@ -172,6 +172,7 @@ SPI 的 pending 集合由 `target->arch.spi_lock` 保护；live LR 只由目标�
   SGI/SPI 位，放置后把放不下的**放回**；`sgi_lock` 与 `spi_lock` 从不嵌套。取走与放回之间发布者
   新置的位留在集合里，由随后的 kick 或下一次 flush 处理。2026-12-28 补：确认暂停之后 `current_vcpu()` 是 NULL，kick 不 flush；
   位留在集合里，等目标下一次换入（[spec](../../superpowers/specs/2026-12-28-lifecycle-model.md) D3）。
+  同日补：flush 在 kick 分支任何离开之前做。一次 kick 可能同时带来别的 VM 的暂停，先离开的话，循环重选同一个 vCPU 时不 restore，中断就没人列入（[lost-wakes](../../superpowers/specs/2026-12-28-lost-wakes.md) F1）。
 
 2026-12-28 补，屏障规则（[逐对核对表](../../superpowers/specs/2026-12-28-sched-wake-order.md)）：
 
@@ -179,6 +180,7 @@ SPI 的 pending 集合由 `target->arch.spi_lock` 保护；live LR 只由目标�
 - **写使能或分组对置待决**：不在同一把锁里，写完必须 `dmb ish` 再看待决集合（`vgic_vm_refill`、GICR_ISENABLER0、GICR_IGROUPR0）。
 - **flush 撤回对写使能**（F1）：撤回的副本先放回集合，再 `dmb ish`，然后才读使能位、取中断；次序反过来，中间来的使能会漏掉它。
 - **唤醒**：睡着的 vCPU 待决集合为空，所以往集合里加东西的一方必须 `sched_wake`，只 kick 不够（目标可能不是那个 pCPU 的当前 vCPU）；MOVI、ICACTIVER、PMU 溢出也是（F2）。只改使能、分组、优先级的不必唤醒。2026-12-28 补：不必唤醒，是因为 WFI 和 CPU_SUSPEND 在写下 BLOCKED 之后重查待决集合，有未使能的待决中断就不睡；这次重查不能去掉（[wfx-exit-jump](../../superpowers/specs/2026-12-28-wfx-exit-jump.md)）。
+  同日补（[lost-wakes](../../superpowers/specs/2026-12-28-lost-wakes.md)）：重查是 `vgic_must_wake`，也看手工置位的 PPI 27。它未使能或 Active 时不算，否则 vCPU 会和邻居来回让；所以使能 PPI 27 是上面“不必唤醒”的例外，写 ISENABLER0 的一方要唤醒。没有当前 vCPU 时的 PMU 溢出，由 PPI 23 的处理函数唤醒绑定在本 pCPU 的 PMU vCPU。
 - **kick**：发送前 `dsb ishst`；接收方读 IAR 后 `dsb sy; isb`，因为一次应答可能合并了后到的 kick。
 
 普通 IPI 也会进入 kick 分支；集合里没有新东西时 flush 不改任何 LR，不会重放已消费的中断。
@@ -214,6 +216,9 @@ flowchart TD
     K --> OFF{"所属 VM off?"}
     OFF -->|"是"| HALT["cpu_arch_halt"]
     OFF -->|"否"| RELOAD["vgic_flush<br/>SGI + SPI → LR1–LR3"]
+    RELOAD --> PAUSE{"有未确认的暂停?"}
+    PAUSE -->|"是"| LOOP["hv_restore<br/>回 sched_loop"]
+    PAUSE -->|"否"| ERET["eret 回 guest"]
     A --> TIMER{"timer PPI 27<br/>guest 已使能?"}
     TIMER -->|"是"| HW["HW=1 LR0<br/>只 priority-drop"]
     TIMER -->|"否"| MASK["不送达<br/>drop + deactivate + 套用屏蔽"]

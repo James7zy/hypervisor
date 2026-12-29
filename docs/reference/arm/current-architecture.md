@@ -741,10 +741,10 @@ WFI 让出、阻塞、下电、暂停）经 `hv_restore()` 回到本核的 `sche
 
 | INTID | 来源 | 处理 |
 |---|---|---|
-| kick SGI | 跨核踢醒 | ~~如果本 VM 已下电则停核；~~ 当前 vCPU 是 OFF 或没有当前 vCPU：回到调度循环（2026-12-28 订正）；否则 `vgic_flush` 把当前 vCPU 待投递的 SGI 与 SPI（各自的 pending 集合）放进 LR1–LR3（HV-042/ARM） |
+| kick SGI | 跨核踢醒 | ~~如果本 VM 已下电则停核；~~ 当前 vCPU 是 OFF 或没有当前 vCPU：回到调度循环（2026-12-28 订正）；否则 `vgic_flush` 把当前 vCPU 待投递的 SGI 与 SPI（各自的 pending 集合）放进 LR1–LR3（HV-042/ARM）；有未确认的暂停时，flush 之后才离开去调度循环（2026-12-28 补，[lost-wakes](../../superpowers/specs/2026-12-28-lost-wakes.md)） |
 | 27 | 虚拟 timer PPI | 一律硬件转发（`vgic_inject_hw`），guest 的 group 1 关着时等在 LR0（2026-12-28 改，[spec](../../superpowers/specs/2026-12-28-vtimer-group-off.md)）。guest 自己屏蔽了 PPI 27 时不送达，只套用屏蔽（`vgic_vtimer_apply`，2026-12-28 补，[spec](../../superpowers/specs/2026-12-28-irq-lifecycle-leftovers.md)）。没有当前 vCPU（确认暂停后的 idle 窗口）：只降优先级，留作 Active，下一次 `vgic_restore` 写入新 vCPU 的状态（2026-12-28 补，[spec](../../superpowers/specs/2026-12-28-lifecycle-model.md)） |
 | 25 | vGIC 维护中断（电平） | `vgic_flush` 重填或清空已结束的 LR。没有当前 vCPU，或它是 OFF / ON_PENDING：没有人再填，`ICH_HCR_EL2` 写 0，否则电平线会反复触发；下一次 `vgic_restore` 整个重写它（2026-12-28 补，同上） |
-| 23 | PMU 溢出 PPI | 当前 vCPU 的 VM 有 PMU 直通：只做 priority drop，挂到它的 PPI 23 上，`vgic_flush` 列成 HW=1 LR，guest EOI 时一并 deactivate（`vgic_pmu_pend`）；否则是走了的 VM 留下的计数器，屏蔽并 deactivate，下一个 PMU vCPU 加载时再使能（`vgic_pmu_reset`，[spec](../../superpowers/specs/2026-12-13-arm-pmu-passthrough.md) 第 3 片）；2026-12-28 补：换入（`vcpu_arch_resume`）时也使能，因为暂停中的 PMU VM 自己的溢出也会走到这里 |
+| 23 | PMU 溢出 PPI | 当前 vCPU 的 VM 有 PMU 直通：只做 priority drop，挂到它的 PPI 23 上，`vgic_flush` 列成 HW=1 LR，guest EOI 时一并 deactivate（`vgic_pmu_pend`）；否则是走了的 VM 留下的计数器，屏蔽并 deactivate，下一个 PMU vCPU 加载时再使能（`vgic_pmu_reset`，[spec](../../superpowers/specs/2026-12-13-arm-pmu-passthrough.md) 第 3 片）；2026-12-28 补：换入（`vcpu_arch_resume`）时也使能，因为暂停中的 PMU VM 自己的溢出也会走到这里；屏蔽之后还唤醒绑定在本 pCPU 的 PMU vCPU，BLOCKED 的那个才会换入（[lost-wakes](../../superpowers/specs/2026-12-28-lost-wakes.md)） |
 | PL011 SPI | 物理 UART RX | `console_rx_drain()`，设备逻辑不在这里 |
 
 ## 5. 控制台时序
@@ -799,7 +799,7 @@ VM 取得焦点时（`vm_console`、退出 shell）先把它攒着的半行原�
   2026-12-27 再补：~~记着的清除在副本离开 LR 时随它带走~~ 搬动副本的一方只看 `lr_clr`、不取走。记录只由三处结束：所属 pCPU 执行它（`vgic_lr_clear_asked`：kick、换入，以及新加的阻塞和 CPU_OFF 开头），新的 raise 撤回它，`vgic_init` 在 `vgic_lock` 内清空它。flush 不取记录未执行的 SPI，留在集合里等执行后的那次 flush。CPU_OFF 时 LR 里的 SPI 也先放回自己的集合，由同一次扫描转交；~~沿路由继续的只有 SPI~~，LPI 只转交一跳。见[清除之后仍投递](../../superpowers/specs/2026-12-27-vgic-late-clear.md)。
   2026-12-28 补：改路由和 CPU_OFF 都用 `vgic_spi_follow` 搬 SPI：读路由、从别的 vCPU 的集合取走、放进目标的集合，整跳在 VM 的 `vgic_lock` 内（锁序 `vgic_lock` → `spi_lock`，一次一把），与 ICPENDR 互斥，所以不再看 `lr_clr`，也没有第二跳；目标也在下线时留在它的集合里，由下一次改路由带走。通知（`vgic_spi_notify`）在锁外。见[SPI 转交的缺口](../../superpowers/specs/2026-12-28-spi-handover-gaps.md)。
   `CPU_ON` 可以再把它拉起。
-- 2026-12-28 补：`PSCI_CPU_SUSPEND` 写下 BLOCKED 并保存之后重查 LR、`vgic_spi_any` 和 `sgi_pending`，有就自己唤醒、重新入队，和陷入的 WFI 一样；有未使能的待决中断时因此立即返回。阻塞时的 vGIC 步骤在 `vgic_block`（`vcpu_arch_block` 调它）。guest 写使能或分组后，先 `dmb ish` 再看待决集合；`gic_ack_irq` 读 IAR 后 `dsb sy; isb`。`vgic_flush` 先把已禁用的副本撤回待决集合，`dmb ish`，再取中断。睡着的 vCPU 待决集合为空，往里加东西的一方除了 kick 还要 `sched_wake`：MOVI、PMU 溢出也是；ICACTIVER 同样唤醒，因为清除 Active 会引出新中断。见[唤醒与使能的内存序](../../superpowers/specs/2026-12-28-sched-wake-order.md)。陷入的 WFI 不能少了这次重查：之后使能一个已经待决的 SPI，或打开分发器放行一个 SGI，最多 kick 这个 pCPU，叫不醒不是当前 vCPU 的那个（[wfx-exit-jump](../../superpowers/specs/2026-12-28-wfx-exit-jump.md)）。
+- 2026-12-28 补：`PSCI_CPU_SUSPEND` 写下 BLOCKED 并保存之后重查 LR、`vgic_spi_any` 和 `sgi_pending`，有就自己唤醒、重新入队，和陷入的 WFI 一样；有未使能的待决中断时因此立即返回。阻塞时的 vGIC 步骤在 `vgic_block`（`vcpu_arch_block` 调它）。guest 写使能或分组后，先 `dmb ish` 再看待决集合；`gic_ack_irq` 读 IAR 后 `dsb sy; isb`。`vgic_flush` 先把已禁用的副本撤回待决集合，`dmb ish`，再取中断。睡着的 vCPU 待决集合为空，往里加东西的一方除了 kick 还要 `sched_wake`：MOVI、PMU 溢出也是；ICACTIVER 同样唤醒，因为清除 Active 会引出新中断。见[唤醒与使能的内存序](../../superpowers/specs/2026-12-28-sched-wake-order.md)。陷入的 WFI 不能少了这次重查：之后使能一个已经待决的 SPI，或打开分发器放行一个 SGI，最多 kick 这个 pCPU，叫不醒不是当前 vCPU 的那个（[wfx-exit-jump](../../superpowers/specs/2026-12-28-wfx-exit-jump.md)）。两处重查现在共用 `vgic_must_wake`，它还看手工置位的 PPI 27，但只在它已使能、不是 Active 时才算；写 ISENABLER0 使能它的一方负责唤醒（[lost-wakes](../../superpowers/specs/2026-12-28-lost-wakes.md)）。
 - `SYSTEM_OFF` / `SYSTEM_RESET` 停整个 VM：`vm_guest_stop` 把各 vCPU 置 OFF、踢同 VM 的其它 pCPU，并经
   lifeline 通知 Service VM（ADR-0040）。DM 拉起的 VM 由 DM 复位或销毁；配置了启动窗口的静态 VM1 由
   hypervisor 自己重建（§2 的 HV-047 修订）。

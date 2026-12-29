@@ -124,6 +124,7 @@ sequenceDiagram
    而且不能假定留在硬件上的 guest 状态（arm64：CNTV、LR、`ICH_HCR_EL2`；x86：FP、DR）属于谁（ADR-0037 规则 6 的修订）。
 3. 已经 BLOCKED 的 vCPU（arch 的 block 路径已保存）不再 put；OFF 的也不 put。2026-12-28 补：两者的 VM 确认暂停之后也从 `cur_vcpu` 去掉，
    所以 `vcpu_arch_block` 必须装好不依赖 `cur_vcpu` 的唤醒源（arm64 `vtimer_wake_arm`，x86 vLAPIC 的 `hv_timer`）。
+   靠物理 PPI 送来的其它中断也一样：arm64 的 PMU 溢出在没有当前 vCPU 时按绑定找到 vCPU 再 `sched_wake`（[lost-wakes](../superpowers/specs/2026-12-28-lost-wakes.md)）。
 4. `vcpu_arch_io_complete` 在 vCPU 仍是 BLOCKED_IO、`io_wait.active` 为真时调用，之后才唤醒它（`sched_wake_io`）；钩子负责清 `io_wait.active`。
 5. 每次选中后进入 guest 前都重新武装时间片的 `hv_timer`（`cpu_arch_timer_freq()` 为 0 时不武装）；硬件定时器只在队首变化时经 `cpu_arch_timer_program` 重编程，
    所以与其他 hv_timer（ARM 的 vtimer 唤醒、AMD 的 vLAPIC 定时器）共存时，并非每次 run 前都调这个钩子。RUNNING 快路径沿用原来的截止时间。
