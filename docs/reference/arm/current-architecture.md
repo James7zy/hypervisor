@@ -743,7 +743,8 @@ WFI 让出、阻塞、下电、暂停）经 `hv_restore()` 回到本核的 `sche
 
 | INTID | 来源 | 处理 |
 |---|---|---|
-| kick SGI | 跨核踢醒 | ~~如果本 VM 已下电则停核；~~ 当前 vCPU 是 OFF 或没有当前 vCPU：回到调度循环（2026-12-28 订正）；否则 `vgic_flush` 把当前 vCPU 待投递的 SGI 与 SPI（各自的 pending 集合）放进 LR1–LR3（HV-042/ARM）；有未确认的暂停时，flush 之后才离开去调度循环（2026-12-28 补，[lost-wakes](../../superpowers/specs/2026-12-28-lost-wakes.md)） |
+| kick SGI | 跨核踢醒 | ~~如果本 VM 已下电则停核；~~ 当前 vCPU 是 OFF 或没有当前 vCPU：回到调度循环（2026-12-28 订正）；否则 `vgic_flush` 把当前 vCPU 待投递的 SGI 与 SPI（各自的 pending 集合）放进 LR1–LR3（HV-042/ARM）；有未确认的暂停时，flush 之后才离开去调度循环（2026-12-28 补，[lost-wakes](../../superpowers/specs/2026-12-28-lost-wakes.md)）。vGIC 只在目标是它的 pCPU 的当前 vCPU 时发（`vgic_kick`，2026-12-29 补，[kick-storm](../../superpowers/specs/2026-12-29-kick-storm.md)）；调度、PSCI、暂停和停机经 `cpu_arch_kick`，仍无条件 |
+| 26 | EL2 定时器 CNTHP（电平） | `hv_timer_expire` 之后才降优先级并 deactivate；时间片到期则回调度循环（空闲窗口里不离开）。物理优先级 0x90（`GIC_PRIO_HYP_TIMER`），其余物理中断都是 0xA0：同级的先后由 GIC 决定，接连不断的 kick 会让时间片到不了期（2026-12-29 补，同上） |
 | 27 | 虚拟 timer PPI | 一律硬件转发（`vgic_inject_hw`），guest 的 group 1 关着时等在 LR0（2026-12-28 改，[spec](../../superpowers/specs/2026-12-28-vtimer-group-off.md)）。guest 自己屏蔽了 PPI 27 时不送达，只套用屏蔽（`vgic_vtimer_apply`，2026-12-28 补，[spec](../../superpowers/specs/2026-12-28-irq-lifecycle-leftovers.md)）。没有当前 vCPU（确认暂停后的 idle 窗口）：只降优先级，留作 Active，下一次 `vgic_restore` 写入新 vCPU 的状态（2026-12-28 补，[spec](../../superpowers/specs/2026-12-28-lifecycle-model.md)） |
 | 25 | vGIC 维护中断（电平） | `vgic_flush` 重填或清空已结束的 LR。没有当前 vCPU，或它是 OFF / ON_PENDING：没有人再填，`ICH_HCR_EL2` 写 0，否则电平线会反复触发；下一次 `vgic_restore` 整个重写它（2026-12-28 补，同上） |
 | 23 | PMU 溢出 PPI | 当前 vCPU 的 VM 有 PMU 直通：只做 priority drop，挂到它的 PPI 23 上，`vgic_flush` 列成 HW=1 LR，guest EOI 时一并 deactivate（`vgic_pmu_pend`）；否则是走了的 VM 留下的计数器，屏蔽并 deactivate，下一个 PMU vCPU 加载时再使能（`vgic_pmu_reset`，[spec](../../superpowers/specs/2026-12-13-arm-pmu-passthrough.md) 第 3 片）；2026-12-28 补：换入（`vcpu_arch_resume`）时也使能，因为暂停中的 PMU VM 自己的溢出也会走到这里；屏蔽之后还唤醒绑定在本 pCPU 的 PMU vCPU，BLOCKED 的那个才会换入（[lost-wakes](../../superpowers/specs/2026-12-28-lost-wakes.md)） |
@@ -775,7 +776,7 @@ sequenceDiagram
     else 否则
         C->>VU: vuart_rx 到 console_focus 的 VM（环满：丢弃并计数，不发中断）
         VU->>VG: virq_pulse 经 vcpu_arch_virq_raise 到 vgic_inject_spi
-        VG->>G: 置 spi_pend；本核 vgic_flush，远程 gic_kick_pcpu 后由目标核 flush 进 LR1–LR3
+        VG->>G: 置 spi_pend；本核 vgic_flush；远程目标是当前 vCPU 时 vgic_kick，由目标核 flush 进 LR1–LR3，否则等它换入
     end
     G->>VU: 读 DR，Stage-2 trap 到 mmio_bus_dispatch
     G->>VU: 写 DR：焦点 VM 经 console_putc 直出；其他 VM 攒成整行，printk "[vmN] 行"

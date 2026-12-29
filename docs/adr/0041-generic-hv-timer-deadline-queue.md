@@ -161,6 +161,8 @@ flowchart LR
 > 2026-12-28 订正：条件只剩 VENG1。CNTV 停着或屏蔽时 `vtimer_wake_arm` 不装定时器，这样的 WFI 由 SPI、SGI 或 LPI 叫醒；PPI 27 在 GICR 被关着时仍装（[wfx-exit-jump](../superpowers/specs/2026-12-28-wfx-exit-jump.md)）。
 >
 > 2026-12-29 补：规则 5 的唤醒截止时间是 CNTV 和 CNTP 中较早的一个，仍是每个 vCPU 一个定时器。CNTP 只在 PPI 30 于本 vCPU 的 `GICR_ISENABLER0` 里已使能时才算，不加 `cntvoff`；都没有就 `hv_timer_del`（[arm-guest-visible-gaps](../superpowers/specs/2026-12-29-arm-guest-visible-gaps.md)）。
+>
+> 2026-12-29 再补：arm64 的 CNTHP（PPI 26）物理优先级是 0x90，高于其他物理中断的 0xA0。规则 5 的时间片依赖它：同级时先取哪个由 GIC 决定，接连不断的 kick 会让定时器一直排不上。x86 的定时器向量现在是最低的，另开切片（[kick-storm](../superpowers/specs/2026-12-29-kick-storm.md) 第 5 节）。
 
 ## 分片与估计
 

@@ -9,6 +9,10 @@
 > 原来的软件注入加屏蔽要靠 guest 再写一次 `ISENABLER0` 才能恢复，先使能 PPI、后开 group 的 guest 从此没有时钟。
 > 物理屏蔽只跟随 guest 的 PPI 27 使能位。其余决定不变。
 
+> **Amended 2026-12-29（[spec](../superpowers/specs/2026-12-29-kick-storm.md)）：目标不是当前 vCPU 时不发 kick。**
+> 决定 3 原来总是 kick 目标 vCPU 的 pCPU。pCPU 由几个 VM 共用之后，一个 VM 能这样占掉别的 VM 的时间。现在待决位照旧记下，
+> 只有目标是那个 pCPU 的当前 vCPU 才 kick；否则它换入时自己列入，BLOCKED 的由 `sched_wake` 唤醒。
+
 M3.5 turns the single-vCPU machine into a **2-vCPU SMP guest** (an unmodified
 `-smp 2` Linux that reaches `nproc = 2`), with the two vCPUs **statically pinned
 1:1** to two physical CPUs and **no scheduler**. The single-`g_vm`/single-vCPU
