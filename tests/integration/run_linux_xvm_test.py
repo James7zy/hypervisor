@@ -137,6 +137,12 @@ def reply_pattern(token):
     return re.compile(r"^" + begin + r"(?:\n" + begin + r")*(.*?)^" + token + r"_END:(\d+)\n", re.M | re.S)
 
 
+# Linux says once per boot that a timer interrupt ran late (a preempted vCPU on
+# a loaded host), in the middle of any command's reply. As a line of its own, or
+# after a bare prompt, it is no part of the reply; transcript and log keep it.
+LATE_TIMER = re.compile(r"^(?:(?:\[vm\d\] )?(?:vm\d:)?~ # )?(?:\[ *\d+\.\d+\] )?hrtimer: interrupt took \d+ ns\n", re.M)
+
+
 # pt DMA and INTx: VM2's edu copies through its own RAM and is refused the
 # Service VM's kernel (0x80080000, inside its Image), each of its 4 transfers
 # raising INTA -- SPI 5 (INTID 37) on the host and, by the DM's
@@ -489,6 +495,11 @@ def self_test():
     except TimeoutError as e:
         assert "guest uart: 0: uart:PL011 rev3 mmio:0x9000000 irq:13 tx:4096 rx:77" in str(e), e
     assert len(q.sent) == 2, q.sent
+    late = "hrtimer: interrupt took 15761328 ns\n"       # no part of a reply, but only as a whole line
+    q = ScriptedQemu([f"\nGATE_1_BEGIN\n{late}led 1 1\n[    1.313059] {late}GATE_1_END:0\n",
+                      f"\nGATE_2_BEGIN\n[vm0] vm0:~ # {late}x {late}hrtimer: other\nGATE_2_END:0\n"])
+    assert q.command("led") == "led 1 1\n" and late in q.transcript
+    assert q.command("x") == f"x {late}hrtimer: other\n"
     q = ScriptedQemu([])                # not begun: nothing asked
     try:
         q.command("true", timeout=0.2)
@@ -770,6 +781,7 @@ class Qemu:
         regex = re.compile(pattern, re.M) if isinstance(pattern, str) else pattern
         end = time.monotonic() + timeout
         while True:
+            self.pending = LATE_TIMER.sub("", self.pending)
             m = regex.search(self.pending)
             if m:
                 self.pending = self.pending[m.end():]
