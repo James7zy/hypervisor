@@ -106,9 +106,9 @@ el2_irq_entry:
     /* Interrupted context is EL2 C on this pCPU's own stack. Save the
      * caller-saved frame the C handler is allowed to clobber, plus the
      * exception-return pair; callee-saved regs are the handler's job per
-     * the ABI. Exception entry masked DAIF — restoring SPSR_EL2 (the
-     * interrupted PSTATE, I clear inside cpu_arch_idle's window) unmasked
-     * on eret. */
+     * the ABI. It returns with IRQs masked: a window (cpu_arch_irq_enable)
+     * takes one interrupt at most, so vCPUs that kick this pCPU as fast as
+     * they can do not keep it from its run loop. */
     stp     x29, x30, [sp, #-16]!
     stp     x0,  x1,  [sp, #-16]!
     stp     x2,  x3,  [sp, #-16]!
@@ -132,6 +132,7 @@ el2_irq_entry:
     bl      el2_irq_handler
 
     ldp     x9,  x10, [sp], #16
+    orr     x10, x10, #(1 << 7)     /* SPSR_EL2.I */
     msr     elr_el2, x9
     msr     spsr_el2, x10
     ldp     x28, xzr, [sp], #16
