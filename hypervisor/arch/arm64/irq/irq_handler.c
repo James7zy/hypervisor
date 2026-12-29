@@ -12,6 +12,7 @@
 #include <types.h>
 #include <printk.h>
 #include <vm.h>
+#include <vm_config.h>
 #include <board.h>
 #include <percpu.h>
 #include <cpu.h>
@@ -157,9 +158,11 @@ void el2_irq_handler(void)
         /* a PMU counter overflowed. The current vCPU's VM has the PMU
          * passed through: its PPI 23, priority drop only -- Active until
          * the guest deactivates the HW=1 list register (vgic_pmu_pend).
-         * Otherwise it is counters a gone VM left running: masked here
-         * and deactivated; the next PMU vCPU's load or resume enables it
-         * again (a paused one's level line then fires for it). */
+         * Otherwise it is counters a gone VM left running, or those of a
+         * vCPU let go at a pause: masked here and deactivated; the next PMU
+         * vCPU's load or resume enables it again (the let-go one's level
+         * line then fires for it). A blocked one is woken for that, or it
+         * would never resume (sched_wake: no-op in any other state). */
         struct vcpu *cv = current_vcpu();
 
         gic_priority_drop(intid);
@@ -168,6 +171,15 @@ void el2_irq_handler(void)
         } else {
             gic_ppi_set_enable(current_vcpu_id(), intid, false);
             gic_deactivate(intid);
+            for (u32 i = 0; i < (u32)NR_VMS; i++) {
+                /* without its lock, as vm_has_pcpu; no VM runs with pmu but not rt */
+                const struct vm_config *c = __atomic_load_n(&vm[i].config, __ATOMIC_ACQUIRE);
+                bool pmu = __atomic_load_n(&c->pmu, __ATOMIC_RELAXED);
+
+                for (u32 j = 0; pmu && j < (u32)VCPUS_PER_VM; j++)
+                    if (__atomic_load_n(&c->vcpu_pcpu[j], __ATOMIC_RELAXED) == current_vcpu_id())
+                        sched_wake(&vm[i].vcpu[j]);
+            }
         }
     } else if (intid == BOARD_HYP_TIMER_IRQ) {
         /* EL2 timer: the hv_timer queue (ADR-0041; the preemption quantum

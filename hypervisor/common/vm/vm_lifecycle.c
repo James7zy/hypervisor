@@ -87,9 +87,9 @@ static void dm_irq_shut(struct vm *m, bool shut)
     spin_unlock(&m->irq_lock);
 }
 
-/* The device model's choice of pCPUs and rt, a field at a time: the
- * scheduler (vm_has_pcpu), VM_QUERY and other VMs' affinity checks read
- * them without this VM's lock. */
+/* The device model's choice of pCPUs, rt and pmu, a field at a time: the
+ * scheduler (vm_has_pcpu), arm64's PMU interrupt, VM_QUERY and other VMs'
+ * affinity checks read them without this VM's lock. */
 static void launch_affinity(struct vm_config *l, const u8 pcpu[VCPUS_PER_VM], u32 n,
                             bool rt, bool pmu, bool tee)
 {
@@ -97,7 +97,7 @@ static void launch_affinity(struct vm_config *l, const u8 pcpu[VCPUS_PER_VM], u3
         __atomic_store_n(&l->vcpu_pcpu[i], pcpu[i], __ATOMIC_RELAXED);
     __atomic_store_n(&l->nr_vcpus, (u8)n, __ATOMIC_RELAXED);
     __atomic_store_n(&l->rt, rt, __ATOMIC_RELAXED);
-    l->pmu = pmu;
+    __atomic_store_n(&l->pmu, pmu, __ATOMIC_RELAXED);
     l->tee = tee;
 }
 
