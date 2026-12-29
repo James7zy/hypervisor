@@ -361,6 +361,64 @@ static void test_mem_region(void)
     post_launched(false);
 }
 
+/* A domain is read/write: a VM with a read-only page in its RAM
+ * (iommu_vm_ram_ro) gets no device until all it has is released with it
+ * (iommu_vm_release), and iommu_vm_owns names the VMs that have one, which
+ * get no such page. For a DM-launched VM and a static one. */
+static void test_ram_ro(void)
+{
+    post_launched(true);
+    s2[0] = 0x90000000U;
+    for (u32 i = 1; i <= 2U; i++) {
+        struct vm *m = &vm[i], *other = &vm[3U - i];
+        char took[32], gone[32];
+
+        snprintf(took, sizeof(took), "M%u A%u:0x30 ", (unsigned)i, (unsigned)i);
+        snprintf(gone, sizeof(gone), "D:0x30 U%u ", (unsigned)i);
+        /* who has a device: until the last one is given back */
+        TEST_ASSERT(!iommu_vm_owns(m) && !iommu_vm_owns(other));
+        TEST_ASSERT(iommu_assign(m, 0x30) == 0 && iommu_assign(m, 0x38) == 0);
+        TEST_ASSERT(iommu_vm_owns(m) && !iommu_vm_owns(other));
+        TEST_ASSERT(iommu_release(m, 0x30) == 0 && iommu_vm_owns(m));
+        TEST_ASSERT(iommu_release(m, 0x38) == 0 && !iommu_vm_owns(m));
+        /* read-only RAM: refused before the arch hears of it, any device,
+         * alone or as a group, however often */
+        log_[0] = '\0';
+        iommu_vm_ram_ro(m);
+        TEST_ASSERT(iommu_assign(m, 0x30) == -1 && iommu_assign(m, 0x38) == -1);
+        TEST_ASSERT(iommu_assign_group(m, 0x30, 0x30, 0x3F) == -1);
+        TEST_ASSERT(log_is("") && !iommu_vm_owns(m));
+        /* the page moved, went or came back: still refused */
+        iommu_vm_unmap(m, cfg[i].mem_base, PG);
+        iommu_vm_map(m, cfg[i].mem_base, PG);
+        TEST_ASSERT(iommu_assign(m, 0x30) == -1 && log_is(""));
+        /* the other VM may have the same device, and its end changes nothing */
+        TEST_ASSERT(iommu_assign(other, 0x30) == 0 && iommu_vm_owns(other) && !iommu_vm_owns(m));
+        TEST_ASSERT(iommu_release(m, 0x30) == -1);
+        iommu_vm_release(other);
+        log_[0] = '\0';
+        TEST_ASSERT(iommu_assign(m, 0x30) == -1 && log_is(""));
+        /* destroyed: the very same call succeeds */
+        iommu_vm_release(m);
+        TEST_ASSERT(iommu_assign(m, 0x30) == 0 && log_is(took));
+        /* one device released is not the VM destroyed */
+        iommu_vm_ram_ro(m);
+        TEST_ASSERT(iommu_release(m, 0x30) == 0 && log_is(gone));
+        TEST_ASSERT(iommu_assign(m, 0x30) == -1 && log_is(""));
+        iommu_vm_release(m);
+        TEST_ASSERT(log_is(""));
+    }
+    /* a device blocked because the domain could not follow is still owned */
+    TEST_ASSERT(iommu_assign(&vm[2], 0x30) == 0);
+    fail_unmap = -1;
+    iommu_vm_unmap(&vm[2], cfg[2].mem_base, PG);
+    fail_unmap = 0;
+    TEST_ASSERT(strstr(log_, "D:0x30 U2 ") != NULL && iommu_vm_owns(&vm[2]));
+    TEST_ASSERT(iommu_release(&vm[2], 0x30) == 0 && !iommu_vm_owns(&vm[2]));
+    log_[0] = '\0';
+    post_launched(false);
+}
+
 /* One blocked DMA from `dev`: the line printed, "" if none. */
 static const char *fault(u32 dev, u64 addr)
 {
@@ -539,6 +597,7 @@ int main(void)
     test_post_launched();
     test_mirror_on_attach();
     test_mem_region();
+    test_ram_ro();
     test_fault();
     test_fault_released();
     test_fault_count();

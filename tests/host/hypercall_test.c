@@ -2094,6 +2094,120 @@ static void test_mem_region_static_tee(void)
     TEST_ASSERT(vm1->lc == VM_LC_STARTED);
 }
 
+/* One MEM_REGION, `who` having a device: its answer; whether it reached the
+ * tables (else nothing at all changed) and was recorded as read-only RAM. */
+static bool ro_call(const struct vm *who, const u64 a[5], s64 want, bool recorded)
+{
+    u64 ret = 0;
+    s64 rc;
+    bool ok;
+
+    iommu_owner = who;
+    mem_log_n = 0;
+    iommu_call = 0;
+    ro_vm = NULL;
+    n_ro = 0;
+    rc = hypercall_dispatch(&vm[0], HC_VM_MEM_REGION, a, &ret);
+    iommu_owner = NULL;
+    ok = rc == want && (mem_log_n != 0U) == (want == HC_OK) && (want == HC_OK || iommu_call == 0) &&
+         n_ro == (recorded ? 1U : 0U) && ro_vm == (recorded ? &vm[a[0]] : NULL);
+    if (!ok)
+        printf("  VM%u op %u prot 0x%x 0x%lx+0x%lx, device of VM%d (-1: none): %ld, want %ld; %u arch calls; "
+               "recorded %u times, want %u\n", (unsigned)a[0], (unsigned)(a[1] & 3U), (unsigned)(a[1] >> 2),
+               (unsigned long)a[2], (unsigned long)a[4], who == NULL ? -1 : (int)who->id, (long)rc,
+               (long)want, (unsigned)mem_log_n, (unsigned)n_ro, recorded ? 1U : 0U);
+    return ok;
+}
+
+/* A device writes all of its VM's RAM, so a page of it the VM may only read
+ * and a device exclude each other: MEM_REGION refuses the page while the
+ * VM has a device, before anything changed, and records the one it made,
+ * which iommu_assign then refuses the VM for. */
+static void test_mem_region_ro_device(void)
+{
+    const u64 r = (u64)VM_MEM_R << 2, x = (u64)VM_MEM_X << 2, w = (u64)VM_MEM_W << 2;
+    const u64 g[5] = { 2, 0, 0, 0, 0 };
+    /* DM-launched VM2: RAM 0x40000000+0x100000; a PCI window over the RAM's
+     * first two pages and what is below, so that a call may span its edge */
+    const u64 win[5] = { 2, 0x3FF00000ULL, 0x102000ULL, 0, 0 };
+    /* static VM1: RAM 0x01000000+0x1000 */
+    const struct { const char *what; u64 vmid, op, ipa, len; bool ram; } c[] = {
+        { "a page",                    2, HC_MEM_OP_MAP,     0x40000000ULL, PG, true },
+        { "a page",                    2, HC_MEM_OP_PROTECT, 0x40000000ULL, PG, true },
+        { "the last page",             2, HC_MEM_OP_MAP,     0x400FF000ULL, PG, true },
+        { "the last page",             2, HC_MEM_OP_PROTECT, 0x400FF000ULL, PG, true },
+        { "all of it",                 2, HC_MEM_OP_PROTECT, 0x40000000ULL, 0x100000ULL, true },
+        { "into it from below",        2, HC_MEM_OP_MAP,     0x3FFFF000ULL, 2U * PG, true },
+        { "into it from below",        2, HC_MEM_OP_PROTECT, 0x3FFFF000ULL, 2U * PG, true },
+        { "the page below",            2, HC_MEM_OP_MAP,     0x3FFFF000ULL, PG, false },
+        { "the page below",            2, HC_MEM_OP_PROTECT, 0x3FFFF000ULL, PG, false },
+        { "a static VM's",             1, HC_MEM_OP_MAP,     0x01000000ULL, PG, true },
+        { "a static VM's",             1, HC_MEM_OP_PROTECT, 0x01000000ULL, PG, true },
+        { "a static VM's, from below", 1, HC_MEM_OP_PROTECT, 0x00FFF000ULL, 2U * PG, true },
+        { "a static VM's, past it",    1, HC_MEM_OP_PROTECT, 0x01000000ULL, 2U * PG, true },
+        { "a static VM's, around it",  1, HC_MEM_OP_MAP,     0x00FFF000ULL, 3U * PG, true },
+        { "below a static VM's",       1, HC_MEM_OP_MAP,     0x00FFF000ULL, PG, false },
+        { "above a static VM's",       1, HC_MEM_OP_PROTECT, 0x01001000ULL, PG, false },
+    };
+    u64 ret = 0;
+
+    mem_region_rc = 0;
+    vm[2].lc = VM_LC_EMPTY;
+    TEST_ASSERT(hypercall_dispatch(&vm[0], HC_VM_CREATE, g, &ret) == HC_OK);
+    TEST_ASSERT(hypercall_dispatch(&vm[0], HC_VM_SET_MMIO_WINDOW, win, &ret) == HC_OK);
+    pause1();
+    for (u32 i = 0; i < sizeof(c) / sizeof(c[0]); i++) {
+        const struct vm *m = &vm[c[i].vmid], *other = &vm[3U - c[i].vmid];
+        const u64 src = c[i].op == HC_MEM_OP_MAP ? 0x40004000ULL : 0U;
+        const u64 ro[5] = { c[i].vmid, c[i].op | r, c[i].ipa, src, c[i].len };
+        const u64 rox[5] = { c[i].vmid, c[i].op | r | x, c[i].ipa, src, c[i].len };
+        const u64 rw[5] = { c[i].vmid, c[i].op | r | w, c[i].ipa, src, c[i].len };
+        const u64 wc[5] = { c[i].vmid, c[i].op | r | w | (u64)VM_MEM_WC << 2, c[i].ipa, src, c[i].len };
+        const u64 dv[5] = { c[i].vmid, c[i].op | r | w | (u64)VM_MEM_DEVICE << 2, c[i].ipa, src, c[i].len };
+        const u64 un[5] = { c[i].vmid, HC_MEM_OP_UNMAP, c[i].ipa, 0, c[i].len };
+        int failed = tests_failed;
+
+        TEST_ASSERT(ro_call(m, ro, c[i].ram ? HC_EBUSY : HC_OK, false));
+        TEST_ASSERT(ro_call(m, rox, c[i].ram ? HC_EBUSY : HC_OK, false));
+        /* the same call when it has none, or only another VM has */
+        TEST_ASSERT(ro_call(NULL, ro, HC_OK, c[i].ram));
+        TEST_ASSERT(ro_call(other, ro, HC_OK, c[i].ram));
+        /* writable of any memory type, or taken back: nothing to refuse */
+        TEST_ASSERT(ro_call(m, rw, HC_OK, false));
+        TEST_ASSERT(ro_call(m, wc, HC_OK, false));
+        TEST_ASSERT(ro_call(m, dv, HC_OK, false));
+        TEST_ASSERT(ro_call(m, un, HC_OK, false));
+        if (tests_failed != failed)
+            printf("  read-only RAM and a device: %s\n", c[i].what);
+    }
+    /* a call that failed made no read-only page: nothing recorded */
+    for (u32 vmid = 1; vmid <= 2U; vmid++) {
+        const u64 ipa = vm_configs[vmid].mem_base;
+        const u64 pr[5] = { vmid, HC_MEM_OP_PROTECT | r, ipa, 0, PG };
+        const u64 mp[5] = { vmid, HC_MEM_OP_MAP | r, ipa, 0x40004000ULL, 2U * PG };
+
+        n_ro = 0;
+        mem_region_rc = VM_MEM_EINVAL;
+        TEST_ASSERT(hypercall_dispatch(&vm[0], HC_VM_MEM_REGION, pr, &ret) == HC_EINVAL);
+        TEST_ASSERT(hypercall_dispatch(&vm[0], HC_VM_MEM_REGION, mp, &ret) == HC_EINVAL);
+        mem_region_rc = VM_MEM_EBUSY;
+        TEST_ASSERT(hypercall_dispatch(&vm[0], HC_VM_MEM_REGION, pr, &ret) == HC_EBUSY);
+        mem_region_rc = 0;
+        gpa_scatter = true;                     /* two runs: the second fails, the first is undone */
+        mem_fail_call = 2;
+        mem_log_n = 0;
+        TEST_ASSERT(hypercall_dispatch(&vm[0], HC_VM_MEM_REGION, mp, &ret) == HC_EBUSY);
+        TEST_ASSERT(mem_log_n == 3U && mem_region_op == HC_MEM_OP_UNMAP);
+        mem_fail_call = 0;
+        gpa_scatter = false;
+        TEST_ASSERT(n_ro == 0U);
+    }
+    TEST_ASSERT(hypercall_dispatch(&vm[0], HC_VM_RESUME, (const u64[]){ 1, 0, 0, 0, 0 }, &ret) == HC_OK);
+    vm[2].lc = VM_LC_EMPTY;                     /* the window goes with it */
+    TEST_ASSERT(hypercall_dispatch(&vm[0], HC_VM_CREATE, g, &ret) == HC_OK);
+    vm[2].lc = VM_LC_STARTED;
+}
+
 static bool held(const struct spinlock *l)
 {
     return __atomic_load_n(&l->next, __ATOMIC_RELAXED) !=
@@ -2800,6 +2914,7 @@ int main(void)
     test_mmio_window();
     test_mem_region_tee();
     test_mem_region_static_tee();
+    test_mem_region_ro_device();
     test_mem_region_unmap_window();
     test_mem_region_pt_bar(ARM_S2);
     test_mem_region_pt_bar(X86_NPT);
