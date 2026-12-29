@@ -4,21 +4,11 @@
 
 #include <types.h>
 
-/* Atomically return *p and store *p + 1 (LDXR/STXR retry loop; no LSE, and
- * no outline-atomics helper, which the freestanding link does not provide). */
+/* Atomically return *p and store *p + 1: LDADD where the board's cores have
+ * LSE (board.mk), else an LDXR/STXR loop, which has no bound. */
 static inline u32 atomic_arch_fetch_inc_u32(u32 *p)
 {
-    u32 old, tmp, fail;
-
-    __asm__ volatile(
-        "1: ldxr    %w0, [%3]\n"        /* old = *p                    */
-        "   add     %w1, %w0, #1\n"     /* tmp = old + 1               */
-        "   stxr    %w2, %w1, [%3]\n"   /* try *p = tmp; fail==0 wins  */
-        "   cbnz    %w2, 1b\n"
-        : "=&r"(old), "=&r"(tmp), "=&r"(fail)
-        : "r"(p)
-        : "memory");
-    return old;
+    return __atomic_fetch_add(p, 1U, __ATOMIC_RELAXED);
 }
 
 /* Spin-wait hint. */

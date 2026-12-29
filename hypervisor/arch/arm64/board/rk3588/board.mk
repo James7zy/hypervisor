@@ -14,9 +14,11 @@ board-nr-cpus := 8
 board-guest-uart := 0xfeb50000
 # pcie2x1l2's bus-range, 0x40-0x4F: its msi-map's RIDs 0x4000-0x4FFF.
 # Its bus holds the root port and the RTL8125: a table of 8 is plenty.
+# Both core types have LSE: no atomic is an exclusive loop, which one core can
+# keep another in without bound.
 board-cflags := -DCONFIG_NR_CPUS=$(board-nr-cpus) -DBOARD_EARLY_UART=$(board-guest-uart) \
                 -DCONFIG_PCI_ROOT_BUS=0x40U -DCONFIG_PCI_LAST_BUS=0x4FU \
-                -DCONFIG_PCI_PDEV_MAX=8U
+                -DCONFIG_PCI_PDEV_MAX=8U -march=armv8-a+lse
 
 # The static Linux VMs' device tree.
 board-guest-dts  := guest/arm64/rk3588.dts
