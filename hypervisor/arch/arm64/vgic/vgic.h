@@ -114,11 +114,19 @@ void vgic_activate(u32 base, u32 mask);
 void vgic_vtimer_set_pending(struct vcpu *v, bool pending);
 /* GICR_ICACTIVER0's, likewise. */
 void vgic_vtimer_clear_active(struct vcpu *v);
-/* the PMU overflow PPI for v, a VM with the PMU passed through, current:
- * pend it (the handler); clear what the last one left and enable it (a
- * fresh load, after the PMU's own reset). */
-void vgic_pmu_pend(struct vcpu *v);
+/* The PPIs passed through to v, current on its own pCPU: the PMU overflow's
+ * if its VM has the PMU, the EL1 physical timer's if it is real-time.
+ * phys: PPI `intid`'s physical INTID, 0 if v does not have it. pend: it fired
+ * (the handler). reset: a fresh load, the PMU or CNTP itself reset before:
+ * clear what the last vCPU left, then enable it. */
+u32  vgic_ppi_phys(struct vcpu *v, u32 intid);
+void vgic_ppi_pend(struct vcpu *v, u32 intid);
 void vgic_pmu_reset(struct vcpu *v);
+void vgic_cntp_reset(struct vcpu *v);
+/* v real-time: its physical PPI 30 enabled as its GICR_ISENABLER0 says. resume:
+ * v's switch-in, no lock held; enable: under its VM's vgic_lock, any pCPU. */
+void vgic_cntp_resume(struct vcpu *v);
+void vgic_cntp_enable(struct vcpu *v);
 /* v's physical PPI 27 mask (its timer fired with its interface down). */
 void vgic_vtimer_mask(struct vcpu *v, u32 pcpu, bool mask);
 /* That mask applied to THIS pCPU, whose current vCPU is v; never changes it.

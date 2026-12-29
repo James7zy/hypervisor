@@ -808,7 +808,9 @@ static void vgicr_write_sgi(u32 pcpu, struct vgicv3_redist *r, u64 off, u32 val,
 
         __atomic_store_n(&r->igroupr0, val, __ATOMIC_RELAXED);
         dmb_ish();
-        if ((__atomic_load_n(&m->vcpu[cpu].arch.sgi_pending, __ATOMIC_RELAXED) & newly) != 0U &&
+        if (((__atomic_load_n(&m->vcpu[cpu].arch.sgi_pending, __ATOMIC_RELAXED) |
+              (u32)__atomic_load_n(&m->vcpu[cpu].arch.spi_pend[0], __ATOMIC_RELAXED)) &    /* PPI 23, 30 */
+             newly) != 0U &&
             __atomic_load_n(&m->vcpu[cpu].state, __ATOMIC_ACQUIRE) != VCPU_OFF)
             post->drain = &m->vcpu[cpu];
         break;
@@ -816,8 +818,11 @@ static void vgicr_write_sgi(u32 pcpu, struct vgicv3_redist *r, u64 off, u32 val,
     case VGICR_ISENABLER0:
         __atomic_store_n(&r->isenabler0, r->isenabler0 | val, __ATOMIC_RELAXED);
         dmb_ish();   /* before the look at the pending sets, as IGROUPR0 */
-        if ((val & (1U << 30)) != 0U)
+        if ((val & (1U << CNTP_PPI)) != 0U) {
             post->wake |= 1U << cpu;        /* asleep, its CNTP counts from now (vtimer_wake_arm) */
+            if (m->config->rt)
+                vgic_cntp_enable(&m->vcpu[cpu]);
+        }
         /* When the guest enables its vtimer PPI (27), (re-)enable the physical
          * PPI on this cpu's redistributor, now or at its next switch-in: it
          * was masked since reset (PPI 27 resets disabled) or by ICENABLER0. */
@@ -854,6 +859,8 @@ static void vgicr_write_sgi(u32 pcpu, struct vgicv3_redist *r, u64 off, u32 val,
                                  __ATOMIC_RELAXED);
         }
         __atomic_store_n(&r->isenabler0, r->isenabler0 & ~val, __ATOMIC_RELAXED);
+        if ((val & (1U << CNTP_PPI)) != 0U && m->config->rt)
+            vgic_cntp_enable(&m->vcpu[cpu]);
         break;
     case VGICR_ISPENDR0:
         /* an SGI pends as if sent, a PPI the same way. The vtimer's

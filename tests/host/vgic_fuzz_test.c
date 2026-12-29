@@ -572,7 +572,7 @@ static bool pmu_fire(u32 p, bool overflow)
     if (vm_arch_pmu(cv->owner)) {
         if (overflow)       /* a hand pend was counted at its ISPENDR0 */
             sendl(cv->owner->id, cv->vcpu_idx, BOARD_PMU_IRQ);
-        vgic_pmu_pend(cv);
+        vgic_ppi_pend(cv, BOARD_PMU_IRQ);
     } else {
         gic_ppi_set_enable(p, BOARD_PMU_IRQ, false);
         gic_deactivate(BOARD_PMU_IRQ);
@@ -1618,7 +1618,7 @@ static void case_pmu_displaced(void)
     for (u32 id = 32; id < 43U; id++)
         raise_line(&vm[1], id, false);    /* 3 listed, 8 wait */
     on(1);
-    vgic_pmu_pend(v);
+    vgic_ppi_pend(v, BOARD_PMU_IRQ);
     FZ((v->arch.sgi_pending & (1U << BOARD_PMU_IRQ)) == 0U);
 }
 
@@ -1636,7 +1636,7 @@ static void case_pmu_wakes(void)
     v->state = VCPU_BLOCKED;
     vgic_block(v);
     FZ(v->state == VCPU_BLOCKED);
-    vgic_pmu_pend(v);
+    vgic_ppi_pend(v, BOARD_PMU_IRQ);
     FZ((v->arch.spi_pend[0] & (1ULL << BOARD_PMU_IRQ)) != 0ULL);
     FZ(v->state == VCPU_RUNNABLE && "a PMU overflow that found no slot woke its vCPU");
 }

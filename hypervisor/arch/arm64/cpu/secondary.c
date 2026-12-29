@@ -87,9 +87,11 @@ void secondary_main(u32 id)
      *    Group 1 NS, priority 0xA0, the EL2 timer's above it. */
     mmio_write32(sgi + GICR_IGROUPR0,
                  mmio_read32(sgi + GICR_IGROUPR0) | (1U << ppi) | (1U << kick) |
-                 (1U << maint) | (1U << hyp) | (1U << BOARD_PMU_IRQ));
+                 (1U << maint) | (1U << hyp) | (1U << BOARD_PMU_IRQ) |
+                 (1U << CNTP_PPI));
     mmio_write8(sgi + GICR_IPRIORITYR + ppi,  0xA0);
     mmio_write8(sgi + GICR_IPRIORITYR + BOARD_PMU_IRQ, 0xA0);   /* enabled by vgic_pmu_reset */
+    mmio_write8(sgi + GICR_IPRIORITYR + CNTP_PPI, 0xA0);        /* by vgic_cntp_enable */
     mmio_write8(sgi + GICR_IPRIORITYR + kick, 0xA0);
     mmio_write8(sgi + GICR_IPRIORITYR + maint, 0xA0);
     mmio_write8(sgi + GICR_IPRIORITYR + hyp, GIC_PRIO_HYP_TIMER);

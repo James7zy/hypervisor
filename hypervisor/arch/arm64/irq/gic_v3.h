@@ -79,6 +79,7 @@ void gic_kick_pcpu(u32 cpu);
  * its interrupts masked, one after the other: this orders them, nests none. */
 #define GIC_PRIO_HYP_TIMER 0x90U
 #define GIC_SPURIOUS       1023U    /* an acknowledge with nothing to take */
+#define CNTP_PPI        30U     /* EL1 physical timer: both boards, the guest FDTs */
 
 /* ICC_SGI1R_EL1's target fields for the PE `mpidr` (Arm IHI0069): its
  * Aff3.Aff2.Aff1 and a TargetList bit for its Aff0, below 16 on every board

@@ -1312,7 +1312,7 @@ $(BUILD_DIR)/host/vtimer_wake_test: tests/host/vtimer_wake_test.c hypervisor/arc
     tests/host/lifecycle/hook.h tests/host/arch/percpu.h tests/host/host_test.h
 	@mkdir -p $(dir $@)
 	$(HOST_CC) $(HOST_TEST_CFLAGS) -Itests/host/lifecycle -Itests/host \
-	    -Ihypervisor/arch/arm64/timer -Ihypervisor/arch/arm64/include \
+	    -Ihypervisor/arch/arm64/timer -Ihypervisor/arch/arm64/irq -Ihypervisor/arch/arm64/include \
 	    -include tests/host/lifecycle/hook.h -DCONFIG_NR_CPUS=2 -DCONFIG_NR_VMS=2 \
 	    -o $@ tests/host/vtimer_wake_test.c hypervisor/arch/arm64/timer/vtimer.c
 

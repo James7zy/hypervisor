@@ -158,22 +158,23 @@ static void irq_take(u32 intid)
         }
         gic_priority_drop(intid);
         gic_deactivate(intid);
-    } else if (intid == BOARD_PMU_IRQ) {
-        /* a PMU counter overflowed. The current vCPU's VM has the PMU
-         * passed through: its PPI 23, priority drop only -- Active until
-         * the guest deactivates the HW=1 list register (vgic_pmu_pend).
-         * Otherwise it is counters a gone VM left running, or those of a
-         * vCPU let go at a pause: masked here and deactivated; the next PMU
+    } else if (intid == BOARD_PMU_IRQ || intid == CNTP_PPI) {
+        /* a PMU counter overflowed, or the EL1 physical timer is due. The
+         * current vCPU's VM has it passed through (vgic_ppi_phys): its PPI
+         * 23 or 30, priority drop only -- Active until the guest
+         * deactivates the HW=1 list register (vgic_ppi_pend).
+         * Otherwise it is one a gone VM left running, or that of a
+         * vCPU let go at a pause: masked here and deactivated; the next such
          * vCPU's load or resume enables it again (the let-go one's level
          * line then fires for it, and so does the pending put back here: it
          * may be one set by hand, with no level behind it; a fresh load
-         * clears it, vgic_pmu_reset). A blocked one is woken for that, or it
+         * clears it, ppi_blank). A blocked one is woken for that, or it
          * would never resume (sched_wake: no-op in any other state). */
         struct vcpu *cv = current_vcpu();
 
         gic_priority_drop(intid);
-        if (cv != NULL && vm_arch_pmu(cv->owner)) {
-            vgic_pmu_pend(cv);
+        if (cv != NULL && vgic_ppi_phys(cv, intid) != 0U) {
+            vgic_ppi_pend(cv, intid);
         } else {
             gic_ppi_set_enable(current_vcpu_id(), intid, false);
             gic_ppi_set_pending(current_vcpu_id(), intid, true);
@@ -181,9 +182,9 @@ static void irq_take(u32 intid)
             for (u32 i = 0; i < (u32)NR_VMS; i++) {
                 /* without its lock, as vm_has_pcpu; no VM runs with pmu but not rt */
                 const struct vm_config *c = __atomic_load_n(&vm[i].config, __ATOMIC_ACQUIRE);
-                bool pmu = __atomic_load_n(&c->pmu, __ATOMIC_RELAXED);
+                bool has = __atomic_load_n(intid == CNTP_PPI ? &c->rt : &c->pmu, __ATOMIC_RELAXED);
 
-                for (u32 j = 0; pmu && j < (u32)VCPUS_PER_VM; j++)
+                for (u32 j = 0; has && j < (u32)VCPUS_PER_VM; j++)
                     if (__atomic_load_n(&c->vcpu_pcpu[j], __ATOMIC_RELAXED) == current_vcpu_id())
                         sched_wake(&vm[i].vcpu[j]);
             }

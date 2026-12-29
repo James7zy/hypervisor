@@ -262,7 +262,7 @@ struct vcpu_arch {
      * the pCPU resetting it, the vCPU OFF then. Atomic: a raise on
      * another pCPU reads it (vgic_inject_spi). */
     bool lr_off;
-    /* pending SPIs, and the PMU's PPI 23, by INTID (bit n = INTID n, under spi_lock).
+    /* pending SPIs, and the PPIs passed through (23, 30), by INTID (bit n = INTID n, under spi_lock).
      * A set, not a queue: an edge pending twice coalesces and nothing is
      * ever dropped; vgic_flush moves them into LR1..LR3. */
     u64 spi_pend[VGIC_SPI_WORDS];

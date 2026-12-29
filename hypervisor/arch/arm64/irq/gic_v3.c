@@ -128,11 +128,14 @@ void gic_init(void)
         mmio_write8(sgi + GICR_IPRIORITYR + maint, 0xA0);
         mmio_write8(sgi + GICR_IPRIORITYR + hyp, GIC_PRIO_HYP_TIMER);
         mmio_write32(sgi + GICR_ISENABLER0, (1U << maint) | (1U << hyp));
-        /* the PMU overflow PPI: configured, enabled only by a PMU vCPU's
-         * load (vgic_pmu_reset); secondary_main does the same. */
+        /* the PMU overflow PPI and the EL1 physical timer's: configured,
+         * enabled only for a vCPU that has them passed through
+         * (vgic_pmu_reset, vgic_cntp_enable); secondary_main does the same. */
         mmio_write32(sgi + GICR_IGROUPR0,
-                     mmio_read32(sgi + GICR_IGROUPR0) | (1U << BOARD_PMU_IRQ));
+                     mmio_read32(sgi + GICR_IGROUPR0) | (1U << BOARD_PMU_IRQ) |
+                     (1U << CNTP_PPI));
         mmio_write8(sgi + GICR_IPRIORITYR + BOARD_PMU_IRQ, 0xA0);
+        mmio_write8(sgi + GICR_IPRIORITYR + CNTP_PPI, 0xA0);
     }
 
 #ifdef CONFIG_DEBUG_UART

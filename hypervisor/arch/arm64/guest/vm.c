@@ -282,8 +282,10 @@ void vcpu_arch_reset(struct vcpu *v, const struct vm_config *cfg)
 static void el1_restore(struct vcpu *v);
 
 /* CNTHCTL_EL2.EL1PCEN gives the guest CNTP_* untrapped, so they
- * are vCPU state. No IMASK at put: EL2 never enables PPI 30, so an expired
- * deadline interrupts no one, and the next load/resume overwrites both. */
+ * are vCPU state. No IMASK at put: PPI 30 is enabled for a real-time vCPU
+ * alone (vgic_cntp_enable). Due while its pCPU has let go of it, it masks
+ * itself (irq_handler.c); the next load or resume overwrites both, and only
+ * then sets the enable. */
 static void cntp_save(struct vcpu *v)
 {
     v->arch.cntp_cval = SYSREG_READ(CNTP_CVAL_EL0);
@@ -467,6 +469,8 @@ void vcpu_arch_load(struct vcpu *v)
         pmu_reset();
         vgic_pmu_reset(v);
     }
+    if (v->owner->config->rt)
+        vgic_cntp_reset(v);
 
     vgic_restore(v);   /* also flushes SGIs/SPIs sent while off-CPU */
     msi_unhold(v->owner);
@@ -601,9 +605,11 @@ void vcpu_arch_resume(struct vcpu *v)
     SYSREG_WRITE(VMPIDR_EL2, (u64)v->vcpu_idx);
     SYSREG_WRITE(MDCR_EL2, v->arch.mdcr_el2);   /* the isb below syncs it */
     vdebug_restore(&v->arch.dbg);   /* ends with isb */
-    /* masked if a counter overflowed while v was let go at a pause */
+    /* masked if one fired while v was let go at a pause */
     if (vm_arch_pmu(v->owner))
         gic_ppi_set_enable(current_vcpu_id(), BOARD_PMU_IRQ, true);
+    if (v->owner->config->rt)
+        vgic_cntp_resume(v);
     vgic_restore(v);          /* also flushes SGIs/SPIs sent while off-CPU */
     msi_unhold(v->owner);
 }

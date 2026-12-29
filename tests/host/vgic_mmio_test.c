@@ -200,6 +200,7 @@ void vgic_vtimer_mask(struct vcpu *v, u32 pcpu, bool mask)
           (!mask || (v == current_vcpu() && pcpu == current_vcpu_id())));
     vt_masks[mask ? 1 : 0]++;
 }
+void vgic_cntp_enable(struct vcpu *v) { check(vcpu_ok(v)); }
 static u32 vt_deact;
 void vgic_vtimer_clear_active(struct vcpu *v) { vt_deact++; check(v == current_vcpu()); }
 /* it writes this pCPU's live list registers: only ever the current vCPU */

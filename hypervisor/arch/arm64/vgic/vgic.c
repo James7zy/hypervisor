@@ -203,7 +203,7 @@ u8 vgic_prio(struct vcpu *v, u32 intid)
     return (u8)(word >> ((intid % 4U) * 8U)) & vgic_prio_mask;
 }
 
-/* the pending set INTID `intid` (an SPI, an LPI or the PMU's PPI) lives in. */
+/* the pending set INTID `intid` (an SPI, an LPI or a passed-through PPI) lives in. */
 _Static_assert(VGIC_LR_LPI_BASE == VGIC_LPI_BASE, "vgic_lr.h's LPI base");
 
 static u64 *pend_word(struct vcpu *v, u32 intid)
@@ -224,11 +224,12 @@ static void pend_set(struct vcpu *v, u32 intid, bool on)
     __atomic_store_n(w, on ? (*w | bit) : (*w & ~bit), __ATOMIC_RELAXED);
 }
 
-/* the physical INTID a pending PPI is linked to: the PMU's own for a VM
- * that has it passed through (vgic_pmu_pend), none otherwise. */
-static u32 pend_ppi_phys(struct vcpu *v, u32 intid)
+/* the physical INTID a pending PPI is linked to: its own if v has it passed
+ * through (vgic_ppi_pend), none otherwise. */
+u32 vgic_ppi_phys(struct vcpu *v, u32 intid)
 {
-    return intid == BOARD_PMU_IRQ && vm_arch_pmu(v->owner) ? BOARD_PMU_IRQ : 0U;
+    return (intid == BOARD_PMU_IRQ && vm_arch_pmu(v->owner)) ||
+           (intid == CNTP_PPI && v->owner->config->rt) ? intid : 0U;
 }
 
 /* Under spi_lock: offer the deliverable bits of one pending set -- SPIs
@@ -255,7 +256,7 @@ static void take(struct vcpu *v, const u64 *pend, u32 words, u32 base, u32 *want
                 continue;
             u32 out = vgic_want_keep(want, prio, n, VGIC_FLUSH_WANT,
                                      VGIC_LR_WANT(intid, base == VGIC_LPI_BASE ? 0U :
-                                                  intid < 32U ? pend_ppi_phys(v, intid) :
+                                                  intid < 32U ? vgic_ppi_phys(v, intid) :
                                                   vgicd_spi_phys(v->owner, intid)),
                                      vgic_prio(v, intid));
             if (out == VGIC_WANT_NONE)
@@ -324,8 +325,8 @@ u32 vgic_lr_clr_asked(struct vcpu *v, u32 base, u32 mask)
  * cleared, and the kick needs the record for it. One cleared goes to cl[]
  * for lr_clr_done, once: a flush may hold two copies of one vINTID (the
  * listed one evicted, a newer pend left unplaced), both from before the
- * clear, even if a raise withdraws it in between. The PMU's PPI is left:
- * its pending set ignores ICPENDR0 (vgic_pmu_pend). */
+ * clear, even if a raise withdraws it in between. A passed-through PPI
+ * is left: its pending set ignores ICPENDR0 (vgic_ppi_pend). */
 static bool lr_clr_drop(struct vcpu *v, u32 w, u32 *cl, u32 *ncl)
 {
     u32 id = w & 0xFFFFU;
@@ -686,42 +687,76 @@ void vgic_vtimer_clear_active(struct vcpu *v)
         gic_deactivate(BOARD_VTIMER_IRQ);
 }
 
-/* The PMU overflow PPI fired at EL2 with v, a VM that has the PMU passed
- * through, current on its own pCPU: pending on v's PPI 23, which
- * vgic_flush lists HW=1, so the physical PPI stays Active until the guest
- * deactivates it and a level line cannot storm (as a passed-through SPI).
+/* PPI `intid`, the PMU overflow's or the EL1 physical timer's, fired at EL2
+ * with v, which has it passed through, current on its own pCPU: pending on
+ * v's own PPI, which vgic_flush lists HW=1, so the physical PPI stays Active
+ * until the guest deactivates it and a level line cannot storm (as a
+ * passed-through SPI).
  * vgic_flush takes the pending bit when it lists it, and puts it back,
  * link and all, when it finds no slot or is evicted. A guest's own
- * GICR_ISPENDR0 pend of PPI 23 is a software one: listed as such, or
+ * GICR_ISPENDR0 pend of it is a software one: listed as such, or
  * merged into a HW copy still pending, or, while that copy is Active,
  * handed to the physical PPI's pending (vgic_flush). ponytail: that
  * physical pending is not in GICR_ISPENDR0 reads, nor cleared by
- * ICPENDR0, and neither is an overflow waiting in the pending set (a level
+ * ICPENDR0, and neither is one waiting in the pending set (a level
  * line still high); track them as timer_ppi_pend does if a guest relies
  * on either. */
-void vgic_pmu_pend(struct vcpu *v)
+void vgic_ppi_pend(struct vcpu *v, u32 intid)
 {
     spin_lock(&v->arch.spi_lock);
-    pend_set(v, BOARD_PMU_IRQ, true);
+    pend_set(v, intid, true);
     spin_unlock(&v->arch.spi_lock);
     vgic_flush(v);
     sched_wake(v);   /* the flush wakes only for what it listed */
 }
 
-/* A PMU vCPU's fresh load, its pCPU's PMU already reset (no overflow, no
- * interrupt enable): nothing the last one left pending or active, the
- * physical PPI enabled. An overflow with no PMU vCPU current masks it
- * again (the handler), so vcpu_arch_resume enables it too. */
-void vgic_pmu_reset(struct vcpu *v)
+/* A fresh load of v, the source of its PPI `intid` already off: nothing the
+ * last one left pending or active. */
+static void ppi_blank(struct vcpu *v, u32 intid)
 {
     u32 pcpu = current_vcpu_id();
 
     spin_lock(&v->arch.spi_lock);
-    pend_set(v, BOARD_PMU_IRQ, false);
+    pend_set(v, intid, false);
     spin_unlock(&v->arch.spi_lock);
-    gic_ppi_set_pending(pcpu, BOARD_PMU_IRQ, false);
-    gic_ppi_set_active(pcpu, BOARD_PMU_IRQ, false);
-    gic_ppi_set_enable(pcpu, BOARD_PMU_IRQ, true);
+    gic_ppi_set_pending(pcpu, intid, false);
+    gic_ppi_set_active(pcpu, intid, false);
+}
+
+/* A PMU vCPU's fresh load. An overflow with no PMU vCPU current masks the
+ * PPI again (the handler), so vcpu_arch_resume enables it too. */
+void vgic_pmu_reset(struct vcpu *v)
+{
+    ppi_blank(v, BOARD_PMU_IRQ);
+    gic_ppi_set_enable(current_vcpu_id(), BOARD_PMU_IRQ, true);
+}
+
+/* A real-time vCPU's fresh load, its CNTP already off. */
+void vgic_cntp_reset(struct vcpu *v)
+{
+    ppi_blank(v, CNTP_PPI);
+    vgic_cntp_resume(v);
+}
+
+/* Under the lock a sibling writes v's ISENABLER0 with: the last of the two
+ * physical writes is from the last look. */
+void vgic_cntp_resume(struct vcpu *v)
+{
+    spin_lock(&v->owner->arch.vgic_lock);
+    vgic_cntp_enable(v);
+    spin_unlock(&v->owner->arch.vgic_lock);
+}
+
+/* The physical PPI 30 on v's pCPU follows v's GICR_ISENABLER0: v is
+ * real-time, so no other vCPU runs there. Under its VM's vgic_lock. While it
+ * is disabled a CNTP that is due stays a level at the GIC, and goes with the
+ * timer: always enabled, as the PMU's, it would be delivered late. */
+void vgic_cntp_enable(struct vcpu *v)
+{
+    const u32 en = v->owner->arch.vgicr[v->vcpu_idx].isenabler0;
+
+    gic_ppi_set_enable(v->owner->config->vcpu_pcpu[v->vcpu_idx], CNTP_PPI,
+                       (en & (1U << CNTP_PPI)) != 0U);
 }
 
 /* ICC_RPR_EL1, trapped by TC: the current vCPU's live active priorities
@@ -784,8 +819,8 @@ static void off_move(struct vcpu *v, u32 id)
  * now. One still pending is sent again to its route target (Linux reroutes a CPU's lines
  * before it goes down; the LR copy stayed behind). One the guest was
  * servicing is deactivated: a passthrough SPI at the distributor, a level
- * line through its resample. The PMU's PPI is dropped, its physical one
- * left Active until the next fresh load's vgic_pmu_reset. */
+ * line through its resample. A passed-through PPI is dropped, its physical
+ * one left Active until the next fresh load's ppi_blank. */
 void vgic_cpu_off(void)
 {
     struct vcpu *v = current_vcpu();

@@ -17,6 +17,7 @@
 #include <percpu.h>
 #include <sched.h>
 #include <hv_timer.h>
+#include <gic_v3.h>
 
 void vtimer_init(void)
 {
@@ -28,15 +29,13 @@ void vtimer_init(void)
     printk("[hv] vtimer: CNTHCTL_EL2=0x3 (CNTVOFF per-vCPU, B2)\n");
 }
 
-#define CNTP_PPI        30U     /* EL1 physical timer: both boards, the guest FDTs */
-
 /*
  * Blocked vCPUs' wake-ups (ADR-0041 rule 5). A vCPU that blocks
  * leaves its CNTV live (its own wake source), but once this pCPU switches
- * another vCPU in, the live CNTV is the newcomer's; its CNTP never
- * interrupts EL2. So the block site also puts the sleeper's earlier
- * deadline on this pCPU's hv_timer queue, which owns
- * CNTHP (QEMU virt/cortex-a72 is v8.0 -- no CNTHV). A wake by interrupt
+ * another vCPU in, the live CNTV is the newcomer's; its CNTP interrupts EL2
+ * only if it is real-time, and not once let go at a pause. So the block site
+ * also puts the sleeper's earlier deadline on this pCPU's hv_timer queue,
+ * which owns CNTHP (QEMU virt/cortex-a72 is v8.0 -- no CNTHV). A wake by interrupt
  * leaves the timer queued: its callback is then a no-op (sched_wake only
  * moves a BLOCKED vCPU) and the next block re-arms it. A vCPU still
  * current while blocked gets both its own CNTV PPI and this; harmless.
