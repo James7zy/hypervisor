@@ -40,6 +40,7 @@ void x86_exception(struct x86_frame *f);
 
 #ifdef CONFIG_X86_WX_TEST
 #include "wx_test.h"
+#include "irq_window_test.h"
 #endif
 
 static u64 idt[2 * 256] __attribute__((aligned(16)));
@@ -148,7 +149,8 @@ void cpu_arch_init(void)
     x86_iommu_init();
     s5_init();
 #ifdef CONFIG_X86_WX_TEST
-    x86_wx_test();                        /* test-only */
+    x86_irq_window_test();                /* test-only, both */
+    x86_wx_test();
 #endif
 }
 

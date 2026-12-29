@@ -2,8 +2,8 @@
 # SPDX-License-Identifier: BSD-3-Clause
 # Run the x86 hypervisor once on QEMU's TCG (SVM + NPT exposed) and check its
 # console against one or more expect files: every line must appear (fixed
-# strings), every line starting with "!" must not, and there must be no
-# "EXCEPTION" report. X86_GUEST_LOADERS="file@addr ..." loads raw guest
+# strings; ">=N " before one: in N lines or more), every line starting with
+# "!" must not, and there must be no "EXCEPTION" report. X86_GUEST_LOADERS="file@addr ..." loads raw guest
 # images (QEMU's loader device). The hypervisor does not exit by itself, so
 # QEMU runs until the timeout; -no-reboot turns a triple fault into an early
 # exit. X86_TEST_EXPECT_EXIT=1 instead requires QEMU to exit by
@@ -57,6 +57,10 @@ for expect in "$@"; do
         '!'*)
             bad=${want#!}
             printf '%s\n' "$out" | grep -qF -- "$bad" && { echo "x86 test: present: $bad"; fail=1; } ;;
+        '>='*)
+            n=${want#>=}; n=${n%% *}; text=${want#* }
+            c=$(printf '%s\n' "$out" | grep -cF -- "$text")
+            [ "$c" -ge "$n" ] || { echo "x86 test: only $c lines, not $n: $text"; fail=1; } ;;
         *)
             printf '%s\n' "$out" | grep -qF -- "$want" || { echo "x86 test: missing: $want"; fail=1; } ;;
         esac

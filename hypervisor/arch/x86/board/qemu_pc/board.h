@@ -19,8 +19,15 @@
 #define BOARD_IO_REQ_IPA       0xFE000000UL
 
 #define BOARD_SVM_ENTRY        0x01000000UL
+#ifdef CONFIG_SVM_KICK
+/* tests/x86/guest/kick.c starts its APs: a SIPI names a page below 1 MB */
+#define BOARD_SVM_MEM_BASE     0x00000000UL
+#define BOARD_SVM_RAM_PA       0x60000000UL
+#define BOARD_SVM_MEM_SIZE     0x01200000UL
+#else
 #define BOARD_SVM_MEM_BASE     0x01000000UL
 #define BOARD_SVM_MEM_SIZE     0x00200000UL
+#endif
 #define BOARD_SVM2_RAM_PA      0x40200000UL
 #define BOARD_VIRTIO_MMIO_BASE 0x0A000000UL   /* placeholder: not mapped on x86 */
 

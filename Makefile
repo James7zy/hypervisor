@@ -101,7 +101,7 @@ CFLAGS += -DCONFIG_GUEST_SVM=1 -DCONFIG_NR_VMS=2 -DCONFIG_SVM_XVM=1
 CFLAGS += $(if $(SVM_MEM_SIZE),-DCONFIG_SVM_MEM_SIZE=$(SVM_MEM_SIZE))
 else ifeq ($(HV_GUEST),svm_kick)
 # VM0's four vCPUs on pCPU0-3, VM1's two on pCPU0 and 1 (vm_configs.c);
-# only make test-qemu-kick builds this profile.
+# only make test-qemu-kick and test-x86 build this profile.
 CFLAGS += -DCONFIG_GUEST_SVM=1 -DCONFIG_NR_VMS=2 -DCONFIG_SVM_KICK=1
 else ifeq ($(HV_GUEST),svm_xvm2)
 # M11 slice C survivor detector: BOTH pCPUs shared 2x2-on-2 (see
@@ -1239,6 +1239,19 @@ $(BUILD_DIR)/host/lifecycle_x86_test: $(HOST_LIFEX86_SRCS) $(wildcard hypervisor
 	    -Wl,--wrap=vm_arch_create -Wl,--wrap=vm_arch_destroy \
 	    -o $@ $(HOST_LIFEX86_SRCS)
 
+# x86's IPIs: whom one interrupts, and INIT / SIPI against the target's own
+# pCPU, two pCPUs as coroutines (x86_vintr_atomic.h). The run loop is real.
+HOST_X86_VINTR_SRCS := tests/host/x86_vintr_test.c $(addprefix hypervisor/, \
+    common/sched/sched.c common/sched/sched_q.c common/vm/vcpu_state.c \
+    $(addprefix arch/x86/common/, vintr.c vlapic.c vioapic.c vmexit.c))
+$(BUILD_DIR)/host/x86_vintr_test: $(HOST_X86_VINTR_SRCS) tests/host/x86_vintr_atomic.h \
+    tests/host/host_test.h $(wildcard hypervisor/include/*.h) \
+    $(wildcard hypervisor/arch/x86/common/*.h hypervisor/arch/x86/include/arch/*.h)
+	@mkdir -p $(dir $@)
+	$(HOST_CC) $(HOST_TEST_CFLAGS) -include tests/host/x86_vintr_atomic.h -Ihypervisor/arch/x86/include \
+	    -DCONFIG_NR_CPUS=2 -DCONFIG_NR_VMS=2 -ffunction-sections -fdata-sections -Wl,--gc-sections \
+	    -o $@ $(HOST_X86_VINTR_SRCS)
+
 # the same product code and TLB model, one thread, against a reference map of
 # every page. No sanitizer: ASan's shadow lies on the pools' fixed addresses.
 $(BUILD_DIR)/host/stage2_model_test: tests/host/stage2_model_test.c $(HOST_S2RACE_SRCS) \
@@ -2034,7 +2047,7 @@ host-test: $(BUILD_DIR)/host/pause_confirmation_test $(BUILD_DIR)/host/hook_cont
     $(BUILD_DIR)/host/x86_pci_test $(BUILD_DIR)/host/vm_x86_pt_test $(BUILD_DIR)/host/pci_vdev_test $(BUILD_DIR)/host/pt_pci_test $(BUILD_DIR)/host/pt_pci_root_test $(BUILD_DIR)/host/pci_cfg_fuzz_test $(BUILD_DIR)/host/pci_dwc_test $(BUILD_DIR)/host/x86_ioapic_test $(BUILD_DIR)/host/amdvi_test $(BUILD_DIR)/host/vtd_test \
     $(BUILD_DIR)/host/iommu_order_vtd_test $(BUILD_DIR)/host/iommu_order_amd_test $(BUILD_DIR)/host/smmuv3_test $(BUILD_DIR)/host/smmuv3_order_test $(BUILD_DIR)/host/gic_its_test \
     $(BUILD_DIR)/host/smmuv3_root_test $(BUILD_DIR)/host/gic_its_root_test $(BUILD_DIR)/host/gic_v3_test $(BUILD_DIR)/host/vgic_mmio_test $(BUILD_DIR)/host/vpsci_test $(BUILD_DIR)/host/vgic_sgi_test $(BUILD_DIR)/host/vgic_fuzz_test \
-    $(BUILD_DIR)/host/virtio_pci_test $(BUILD_DIR)/host/x86_vmexit_test $(BUILD_DIR)/host/x86_vmx_test
+    $(BUILD_DIR)/host/virtio_pci_test $(BUILD_DIR)/host/x86_vmexit_test $(BUILD_DIR)/host/x86_vmx_test $(BUILD_DIR)/host/x86_vintr_test
 	$(BUILD_DIR)/host/pause_confirmation_test
 	$(BUILD_DIR)/host/data_abort_test
 	$(BUILD_DIR)/host/host_test
@@ -2173,6 +2186,7 @@ host-test: $(BUILD_DIR)/host/pause_confirmation_test $(BUILD_DIR)/host/hook_cont
 	$(BUILD_DIR)/host/gic_v3_test
 	$(BUILD_DIR)/host/x86_vmexit_test
 	$(BUILD_DIR)/host/x86_vmx_test
+	$(BUILD_DIR)/host/x86_vintr_test
 	$(BUILD_DIR)/host/virtio_pci_test
 	$(MAKE) --no-print-directory dm-x86 DM_X86_CC=$(HOST_CC)    # needs static libc; build.sh rebuilds it
 	$(MAKE) --no-print-directory hyper-trace-x86 TRACE_X86_CC=$(HOST_CC)
@@ -2761,7 +2775,17 @@ X86_WX_BUILD := $(MAKE) ARCH=x86 CROSS_COMPILE=$(X86_CROSS_COMPILE) HV_GUEST=svm
 X86_PT_DEVICES := -device amd-iommu,pt=off,intremap=on -device edu,addr=4,dma_mask=0xffffffff \
     -device pcie-root-port,id=rp0,addr=5 -device edu,bus=rp0 \
     -device edu,addr=6,dma_mask=0xffffffff
-X86_GUESTS := $(addprefix $(X86_SVM_BUILD_DIR)/guest/,basic.bin lifecycle.bin npt0.bin npt1.bin uart0.bin uart1.bin mmio.bin mmio1.bin irq.bin irq1.bin pt0.bin pt1.bin sysoff.bin)
+# svm_kick: INITs to a vCPU switched out do not take another VM's time. Both
+# VMs at GPA 0 (board.h), and both power off when they are done: 5 s of QEMU
+# as a rule, X86_TEST_SECS is for three sets on a busy host.
+X86_KICK_BUILD_DIR := $(X86_SVM_BUILD_DIR)-kick
+X86_KICK_BUILD := $(MAKE) ARCH=x86 CROSS_COMPILE=$(X86_CROSS_COMPILE) HV_GUEST=svm_kick \
+	        CONFIG=hypervisor/arch/x86/configs/qemu_pc_defconfig BUILD_DIR=$(X86_KICK_BUILD_DIR) all && \
+	$(X86_CROSS_COMPILE)objcopy -O elf32-i386 $(X86_KICK_BUILD_DIR)/hypervisor.elf $(X86_KICK_BUILD_DIR)/hypervisor32.elf
+X86_KICK_RUN = X86_GUEST_LOADERS="$(X86_SVM_BUILD_DIR)/guest/kick.bin@0x61000000 $(X86_SVM_BUILD_DIR)/guest/kick.bin@0x41200000" \
+	X86_TEST_MACHINE=q35 X86_TEST_EXPECT_EXIT=1 X86_TEST_SECS=25 $(if $(filter vmx,$(X86)),$(X86_VMX_RUN)) \
+	sh tests/integration/run_x86_test.sh $(X86_KICK_BUILD_DIR)/hypervisor32.elf tests/x86/expect/kick.txt
+X86_GUESTS := $(addprefix $(X86_SVM_BUILD_DIR)/guest/,kick.bin basic.bin lifecycle.bin npt0.bin npt1.bin uart0.bin uart1.bin mmio.bin mmio1.bin irq.bin irq1.bin pt0.bin pt1.bin sysoff.bin)
 .SECONDARY: $(X86_GUESTS:.bin=.elf)
 
 $(X86_SVM_BUILD_DIR)/guest/%.elf: tests/x86/guest/boot.S tests/x86/guest/%.S tests/x86/guest/guest.lds
@@ -2769,6 +2793,14 @@ $(X86_SVM_BUILD_DIR)/guest/%.elf: tests/x86/guest/boot.S tests/x86/guest/%.S tes
 	$(X86_CROSS_COMPILE)gcc -nostdlib -static -no-pie -Wl,--build-id=none \
 	    $(if $(filter vmx,$(X86)),-Dvmmcall=vmcall -DVTD) \
 	    -T tests/x86/guest/guest.lds -o $@ tests/x86/guest/boot.S tests/x86/guest/$*.S
+
+$(X86_SVM_BUILD_DIR)/guest/kick.elf: tests/x86/guest/boot.S tests/x86/guest/kick_ap.S tests/x86/guest/kick.c \
+    tests/x86/guest/guest.lds
+	@mkdir -p $(dir $@)
+	$(X86_CROSS_COMPILE)gcc -O2 -Wall -Wextra -Werror -ffreestanding -fno-pic -mno-red-zone -mgeneral-regs-only \
+	    -fno-stack-protector -fno-asynchronous-unwind-tables -fcf-protection=none -nostdlib -static -no-pie \
+	    -Wl,--build-id=none $(if $(filter vmx,$(X86)),-Dvmmcall=vmcall) -T tests/x86/guest/guest.lds \
+	    -o $@ tests/x86/guest/boot.S tests/x86/guest/kick_ap.S tests/x86/guest/kick.c
 
 $(X86_SVM_BUILD_DIR)/guest/%.bin: $(X86_SVM_BUILD_DIR)/guest/%.elf
 	$(X86_CROSS_COMPILE)objcopy -O binary $< $@
@@ -2832,6 +2864,8 @@ test-x86: $(X86_GUESTS)
 	X86_GUEST_LOADERS="$(X86_SVM_BUILD_DIR)/guest/sysoff.bin@0x1000000 $(X86_SVM_BUILD_DIR)/guest/sysoff.bin@0x40200000" \
 	X86_TEST_MACHINE=q35 X86_TEST_EXPECT_EXIT=1 \
 	$(X86_VMX_RUN) sh tests/integration/run_x86_test.sh $(X86_SVM_BUILD_DIR)/hypervisor32.elf tests/x86/expect/sysoff.txt
+	$(X86_KICK_BUILD)
+	$(X86_KICK_RUN)
 else
 test-x86: $(X86_GUESTS)
 	$(MAKE) ARCH=x86 CROSS_COMPILE=$(X86_CROSS_COMPILE) HV_GUEST=svm_x86 \
@@ -2883,6 +2917,8 @@ test-x86: $(X86_GUESTS)
 	X86_GUEST_LOADERS="$(X86_SVM_BUILD_DIR)/guest/sysoff.bin@0x1000000 $(X86_SVM_BUILD_DIR)/guest/sysoff.bin@0x40200000" \
 	X86_TEST_MACHINE=q35 X86_TEST_EXPECT_EXIT=1 \
 	sh tests/integration/run_x86_test.sh $(X86_SVM_BUILD_DIR)/hypervisor32.elf tests/x86/expect/sysoff.txt
+	$(X86_KICK_BUILD)
+	$(X86_KICK_RUN)
 endif
 
 S2PERM_BUILD_DIR := build/test-s2perm

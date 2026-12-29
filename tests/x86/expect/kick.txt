@@ -1,0 +1,7 @@
+KICK0: every sender sent 1000 or more in each storm
+KICK0: vCPU 1 started again after each storm
+>=20 VM0 INIT vCPU1: waiting for SIPI
+[vm1] KICK1: INITs to a vCPU switched out leave its pCPU alone
+!CHECK FAILED
+!vCPU parked
+!power-on failed

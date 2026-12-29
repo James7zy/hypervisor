@@ -33,6 +33,10 @@
 /* the Service VM (VM0) is told of a new io_req on this line. */
 #define VM_SERVICE_UPCALL .upcall_irq = BOARD_HSM_UPCALL_IRQ
 
+/* VM0's test-guest RAM is identity-mapped unless the board says where it is */
+#ifndef BOARD_SVM_RAM_PA
+#define BOARD_SVM_RAM_PA BOARD_SVM_MEM_BASE
+#endif
 #ifdef CONFIG_GUEST_SVM
 const struct vm_config vm_configs[NR_VMS] = {
 #ifdef CONFIG_SVM_SHARED_PCPU
@@ -61,14 +65,14 @@ const struct vm_config vm_configs[NR_VMS] = {
     [0] = { .arch.vmid = 1, .entry = BOARD_SVM_ENTRY, .mem_base = BOARD_SVM_MEM_BASE,
 #ifdef CONFIG_SVM_MEM_SIZE
             /* a bigger VM0 (tests/svm/cases/setway_share.c) */
-            .ram_pa = BOARD_SVM_MEM_BASE, .mem_size = CONFIG_SVM_MEM_SIZE,
+            .ram_pa = BOARD_SVM_RAM_PA, .mem_size = CONFIG_SVM_MEM_SIZE,
 #else
-            .ram_pa = BOARD_SVM_MEM_BASE, .mem_size = BOARD_SVM_MEM_SIZE,
+            .ram_pa = BOARD_SVM_RAM_PA, .mem_size = BOARD_SVM_MEM_SIZE,
 #endif
             .arch.bootinfo_ipa = 0,
 #ifdef CONFIG_SVM_KICK
             /* siblings that kick each other, VM1 on two of their pCPUs
-             * (tests/svm/cases/kick.c). */
+             * (tests/svm/cases/kick.c, tests/x86/guest/kick.c). */
             .vcpu_pcpu = {0, 1, 2, 3}, .nr_vcpus = 4,
 #else
             .vcpu_pcpu = {0, 1}, .nr_vcpus = 2,

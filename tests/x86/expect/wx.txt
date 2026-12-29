@@ -11,8 +11,11 @@ x86: W^X page tables, guest RAM unmapped: NX WP SMEP SMAP
 [hv] wx: run a slot: #PF 0x11
 [hv] wx: read a slot after unmap: #PF 0x0
 [hv] wx probe: PASS (0x0)
+[hv] irq window: four pending
+[hv] irq window: one interrupt each: timer, posted, device, kick: PASS
 [hv] pCPU3 online
 HVC: done VM1 (x1=0x3)
 !vCPU parked
 !SURVIVED
 !wx probe: FAIL
+!LAPIC timer self-test FAILED
