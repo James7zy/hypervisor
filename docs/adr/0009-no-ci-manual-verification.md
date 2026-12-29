@@ -76,6 +76,8 @@
 > **2026-12-28（十续）:** `make host-test` 加入 `s2_model_test`（arm64 Stage-2、FWB、NPT、EPT、VT-d、AMD-Vi 六种表对照同一份参考映射，ASan/UBSan）和 `stage2_model_test`（真实 hypercall、`stage2.c`、`iommu.c`、`smmuv3.c` 跑在 TLB 模型上；表在固定 PA 上，不带 `HOST_SAN`）。都是单线程、按种子可重放、没有 SKIP，合计约 1.5 s。参数 `S2MODEL_SEED`、`S2MODEL_SEEDS`、`S2MODEL_STEPS`，前者另有 `S2MODEL_FMT`。QEMU 门禁的清单不变（[spec](../superpowers/specs/2026-12-28-stage2-model.md)）。
 >
 > **2026-12-29:** `make test` 的 QEMU 目标增至 57 个（之前是 56 个）：加入 `test-qemu-kick`，一个 VM 的 vCPU 互发 SGI 不停，共用 pCPU 的另一个 VM 仍要拿到安静时 40% 以上的时间。一组里有安静窗口不足一半的 80% 时说明机器忙，换下一组，至多三组；都忙就以“environment”失败，不算通过。`make host-test` 没有新程序：`lifecycle_model_test` 多 4 个定向用例，`LIFE_CROSS=1` 走遍发送方与换入、WFI 的所有交错（默认 97 取 1），改动 `vgic_kick`、`vgic_restore` 或 `sched_loop` 时手动跑一次（[spec](../superpowers/specs/2026-12-29-kick-storm.md)）。
+>
+> **2026-12-29（续）:** `make test` 的非 QEMU 检查增至 5 项（之前是 4 项）：加入 `check-atomics`，反汇编两块 arm64 板的映像，rk3588 只许有 LSE 原子指令、且不许有 `ST<op>`（Cortex-A76 勘误 1791580），`qemu_virt` 只许有独占指令。它查的是指令，不是公平；公平只有 RK3588 能测。QEMU 目标仍是 57 个。`make host-test` 加 `spinlock_test` 和检查脚本自己的测试（[spec](../superpowers/specs/2026-12-29-el2-lock-fairness.md)）。
 
 A bare-metal EL2 hypervisor is awkward to unit-test: most of its behaviour is
 only observable on real (or emulated) ARM hardware after a context switch into a

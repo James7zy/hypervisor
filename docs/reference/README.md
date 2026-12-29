@@ -72,7 +72,7 @@
   HW 转发、SPI 锁与 pending 发布、远程 kick；为什么现有 save/restore 不能直接用于调度。
 - [arm/atomics-and-cas.md](arm/atomics-and-cas.md) — **CAS / 独占访问笔记**：LSE `CAS*` 与
   `LDXR/STXR` 两条路径的取舍，acquire/release 后缀与 `DMB` vs `DSB` 的区别，六个只在真机暴露的坑；
-  附本仓库为什么手写 `ldxr/stxr` 而不用 `__atomic_*`(outline atomics)。
+  附本仓库怎样按板选 LSE 或 `ldxr/stxr`，以及为什么禁用 outline atomics。
 - [arm/vgic-debug-logging.md](arm/vgic-debug-logging.md) — `CONFIG_DEBUG_VGIC` 的开启、
   当前 3 个打印点（GICD/GICR + timer HW 注入）及诊断限制；没有 SPI/SGI 日志点。
 - [arm/rk3588-hardware-inventory.md](arm/rk3588-hardware-inventory.md) — **RK3588 硬件盘点**：

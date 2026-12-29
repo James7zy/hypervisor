@@ -1,7 +1,7 @@
 # ARM64 CAS 与独占访问同步
 
-> 知识点笔记：AArch64 上"比较并交换"到底怎么实现、什么时候会静默失败，以及本仓库为什么用
-> 手写 `LDXR/STXR` 而不是 `CAS`。规格细节回查 ARM ARM（DDI0487）对应章节，本文只记结论和坑。
+> 知识点笔记：AArch64 上"比较并交换"到底怎么实现、什么时候会静默失败，以及本仓库
+> 按板选 LSE 还是 `LDXR/STXR`。规格细节回查 ARM ARM（DDI0487）对应章节，本文只记结论和坑。
 
 ## 一句话
 
@@ -38,12 +38,19 @@ exclusive monitor 是 **per-PE 的（地址, 大小）单槽状态**：同一 PE
 
 ## 本仓库怎么用
 
-**`hypervisor/arch/arm64/include/arch/spinlock.h` 用 `LDXR/STXR` 手写 fetch-and-increment，刻意不用 LSE：**
+**C 代码只写 `__atomic_*`，用哪种指令由板的 `board.mk` 决定**（2026-12-29，
+[EL2 自旋锁的公平性](../../superpowers/specs/2026-12-29-el2-lock-fairness.md)）：
 
-- 构建没有开 `-march=armv8.1-a`；一旦对普通 `u32` 用 `__atomic_*`，GCC 会降级成 **outline atomics**
-  （调用 `__aarch64_ldadd4_acq_rel` 之类的 libgcc helper），freestanding 链接拿不到这些符号。
-  自己写内联汇编是唯一不引入运行时依赖的做法。
-- 取票（`next++`）用 **relaxed** 的 `ldxr/stxr` 就够了：票据本身不携带数据，真正的 publish 发生在
+- `rk3588` 带 `-march=armv8-a+lse`（A55、A76 都有 LSE）：每个 RMW 是一条指令。
+  `qemu_virt` 不带（cortex-a72 没有 LSE）：GCC 内联 `LDXR/STXR` 循环。
+  `make check-atomics` 反汇编两块板的映像，混用就失败；rk3588 上出现 `ST<op>` 也失败（Cortex-A76 勘误 1791580）。
+- 原因是公平：`LDXR/STXR` 循环没有上界。RK3588 上一个核紧循环取放同一把锁，另一个核
+  300 ms 取不到票；换成 `LDADD` 最坏 0.5 us。QEMU 看不出这个差别。
+- `-mno-outline-atomics` 必须留着：否则 GCC 改调 `__aarch64_ldadd4_relax` 之类的 libgcc
+  helper，freestanding 链接拿不到这些符号。
+- LSE 与独占指令一样，只在 Normal WB 可共享内存上有保证。MMU 打开之前、ITS 和 SMMU 的
+  NC 表上都不能用。实测过 NC 页上的 `LDXR`：RK3588 异常，QEMU 不报错；MMU 关闭时没有测过。
+- 取票（`next++`）用 **relaxed** 就够了：票据本身不携带数据，真正的 publish 发生在
   后面 `while (__atomic_load_n(&lock->owner, __ATOMIC_ACQUIRE) != my)`——这条 acquire load 才是临界区入口。
   这一层顺序是 ticket lock 的经典论证，抄的时候容易误以为取票也要 acquire。
 - 解锁只有 owner 写 `owner`，所以是 `ldr`+`__atomic_store_n(..., RELEASE)`，不需要 RMW。
@@ -52,8 +59,9 @@ exclusive monitor 是 **per-PE 的（地址, 大小）单槽状态**：同一 PE
 - 锁**不屏蔽中断**；调用者必须已经在 mask 状态（启动期或异常入口），持锁时不得解除屏蔽。
   已知限制见 `hypervisor/include/spinlock.h` 头注释。
 
-**CAS 本身当前没有出现在 EL2 代码里**：没有任何"比较后交换"的需求。客机里的 CAS（Linux 的
-atomic ops、futex）编译成 EL1 的 LSE/独占指令，由硬件直接执行，EL2 不模拟也不 trap。
+**CAS 在 EL2 里有**：vCPU 状态、`pause_state`、`on_claim` 等用
+`__atomic_compare_exchange_n`，失败时由调用者决定是否重来；那种重来没有排队，LSE 也不给上界。
+客机里的 CAS（Linux 的 atomic ops、futex）由硬件直接执行，EL2 不模拟也不 trap。
 
 **对照实现**：`../bao-hypervisor/src/arch/armv8/aarch64/inc/arch/spinlock.h`（同类 ticket lock，
 `ldaxr`+`stxr`，解锁 `stlr`+`dsb ish`+`sev` 供 `wfe` 唤醒）；`../xvisor/arch/arm/cpu/arm64/cpu_locks.c`。
@@ -77,4 +85,4 @@ atomic ops、futex）编译成 EL1 的 LSE/独占指令，由硬件直接执行�
   C6.2 各条 `CAS*`/`LDXR`/`STXR` 指令页、附录 K11/K13 barrier 与 litmus 测试、spinlock 示例。
 - 本仓库：`hypervisor/include/spinlock.h`、`hypervisor/arch/arm64/include/arch/spinlock.h`、
   `hypervisor/arch/arm64/vmexit/vpsci.c`（发布 + kick 的 `dmb`/`dsb` 组合）。
-- 无对应 host test：这些是硬件语义，`make host-test` 验证不了；实机行为靠 QEMU 场景间接覆盖。
+- `spinlock_test`（`make host-test`）查锁算法，`make check-atomics` 查用了哪种指令；公平性和内存类型只有真机能验证。
