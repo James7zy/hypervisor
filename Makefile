@@ -419,15 +419,15 @@ test-qemu-xvm:
 	sh tests/integration/run_svm_test.sh tests/svm/expect/xvm.txt
 
 # Interrupts without end between VM0's vCPUs leave VM1, on the same pCPUs, its
-# time (kick.c: three sets of 2.75 s at the most). SVM_SHOW: what it ran in
-# each window, for the log.
+# time (kick.c: three sets of 2.75 s), and the interrupt it sleeps for (three
+# of 1.2 s). SVM_SHOW: what it ran in each window, for the log.
 KICK_BUILD_DIR := build/test-kick
 .PHONY: test-qemu-kick
 test-qemu-kick:
 	$(MAKE) BUILD_DIR=$(KICK_BUILD_DIR) HV_GUEST=svm_kick all $(KICK_BUILD_DIR)/svm/svm-kick.bin
 	LINUX_IMAGE= HYPERVISOR_ELF=$(KICK_BUILD_DIR)/hypervisor.elf \
 	SVM_BIN=$(KICK_BUILD_DIR)/svm/svm-kick.bin SVM_BIN2=$(KICK_BUILD_DIR)/svm/svm-kick.bin \
-	SVM_FORBID=tests/svm/expect/kick-forbid.txt SVM_SHOW='KICK[01]: (pCPU|fewest|began)' SVM_TEST_TIMEOUT=15 \
+	SVM_FORBID=tests/svm/expect/kick-forbid.txt SVM_SHOW='KICK[01]: (pCPU|fewest|began|waits)' SVM_TEST_TIMEOUT=19 \
 	sh tests/integration/run_svm_test.sh tests/svm/expect/kick.txt
 
 # A set/way clean on a shared pCPU: VM0, with about the 1 GB of RAM the

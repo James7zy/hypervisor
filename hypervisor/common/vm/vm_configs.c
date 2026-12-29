@@ -120,6 +120,9 @@ const struct vm_config vm_configs[NR_VMS] = {
 #endif
 #elif defined(CONFIG_SVM_KICK)
             .vcpu_pcpu = {0, 1}, .nr_vcpus = 2,
+#ifdef BOARD_SVM2_WAKE_PT
+            BOARD_SVM2_WAKE_PT,     /* what VM1 sleeps for (tests/svm/cases/kick.c) */
+#endif
 #elif defined(CONFIG_SVM_XVM)
             /* Cross-VM isolation profile (M11 C T5): VM1 vCPU1 shares
              * pCPU0 with VM0 vCPU0 (tests/svm/cases/xvm.c). */

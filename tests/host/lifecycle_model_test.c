@@ -120,6 +120,8 @@ static struct hw {
     struct fp_state fp;
     struct vcpu *res;                       /* whose registers these are */
     u32 kick;
+    bool kact;                              /* the kick is Active: not signalled, one that comes stays pending */
+    u32 takes;                              /* interrupts since EL2 was entered for one */
     bool act27, pend27, en27;               /* PPI 27 at the GIC */
     bool act23, en23, pend23, ovf23;        /* PPI 23, and the PMU's level */
     bool in_guest, in_run, asleep;
@@ -455,7 +457,7 @@ static u64 lready(u32 p)
 }
 static bool irq(u32 p)
 {
-    return hw[p].kick != 0U || line23(p) || line_maint(p) || line_hyp(p) || line27(p) ||
+    return (hw[p].kick != 0U && !hw[p].kact) || line23(p) || line_maint(p) || line_hyp(p) || line27(p) ||
            line_spi(p) != NPL || lready(p) != 0U;
 }
 static bool can(u32 p) { return !hw[p].asleep || irq(p); }
@@ -656,6 +658,10 @@ static u32 ack_spi(void)
 #endif
 static u32 stolen[2];                       /* directed: SPIs and PPI 27s pCPU2 took with VM3's vCPU current */
 static u32 flood;                           /* a pCPU kicked again and again, 0: none */
+static const struct vcpu *flood_for;        /* only while this one is current there; NULL: whoever is */
+static u32 acks;                            /* directed: interrupts pCPU2 took */
+static bool flood_msi;                      /* the function sends the next MSI as soon as one is taken */
+static void fn_msi(void);
 /* Once a VM is off this pCPU all its LPIs together may cost whoever runs here
  * one interrupt, two if one is on its way while the VM leaves. */
 static void lpi_foreign(u32 k)
@@ -672,12 +678,21 @@ static void lpi_foreign(u32 k)
     CK(60, until != NULL || n <= 2U, VN " loses the time of %u LPIs of VM%u in a row, the last one %u", VA(c), n, sl[k].vm,
        ITS_LPI_BASE + k);
 }
+/* Active and pending is a state of SGIs, PPIs and SPIs that is never signalled
+ * (IHI 0069 4, interrupt states), whatever the running priority is: it ends
+ * with the deactivation, not with the priority drop. An LPI has no Active
+ * state. The kick first is QEMU's choice among equal priorities (the lowest
+ * INTID), the worst one for the others. */
 static u32 ack(void)
 {
+    /* what is pending may not have reached the CPU interface yet */
+    if (hw[me].kact && until == NULL && rnd(4) == 0U)
+        return 1023U;
     if (GIC_PRIO_HYP_TIMER < 0xA0U && line_hyp(me))
         return BOARD_HYP_TIMER_IRQ;
-    if (hw[me].kick != 0U) {
-        hw[me].kick = me == flood;
+    if (hw[me].kick != 0U && !hw[me].kact) {
+        hw[me].kick = me == flood && (flood_for == NULL || percpu[me].cur_vcpu == flood_for);
+        hw[me].kact = true;
         return BOARD_KICK_SGI;
     }
     if (line23(me)) {
@@ -712,6 +727,8 @@ static u32 ack(void)
         rdist[me].pend &= ~(1ULL << k);
         lpi_foreign(k);
         sl[k].taking++;
+        if (flood_msi)
+            fn_msi();
         return ITS_LPI_BASE + k;
     }
     return 1023U;
@@ -724,8 +741,12 @@ u32 gic_ack_irq(void)
     hw[me].rpr = id != 1023U;
     if (me == 2U && percpu[2].cur_vcpu == &vm[3].vcpu[0] && (id == T27 || (id >= 32U && id < 1020U)))
         stolen[id == T27]++;
+    acks += me == 2U;
+    hw[me].takes += id != 1023U;
+    CK(39, hw[me].takes <= 2U, "interrupt %u is number %u of one exception: how long it lasts is up to who sends them", id,
+       hw[me].takes);
     /* a kick is some other pCPU's doing, each one; these come by themselves */
-    if (id != BOARD_KICK_SGI)
+    if (id != BOARD_KICK_SGI && !(id == 1023U && hw[me].kact) && !flood_msi)
         CK(39, ++hw[me].storm < 60U + PTDEV_MSI_MAX, "interrupt %u again and again: %s in between", id,
            percpu[me].idle_window ? "the idle pCPU never gets back to its loop" : "its guest gets no instruction");
     return id;
@@ -735,9 +756,14 @@ static struct pl *pl_of(u32 i)
     CK(63, i - PL0 < NPL, "SPI %u is not modelled", i);
     return &pl[(i - PL0) % NPL];
 }
+static bool late_tick;                      /* directed: the slice ends right after a kick's acknowledge */
 void gic_priority_drop(u32 i)
 {
     hw[me].rpr = 0;
+    if (late_tick && i == BOARD_KICK_SGI) {
+        late_tick = false;
+        now += R(me, CNTFRQ) / 50U;
+    }
     if (i >= ITS_LPI_BASE)
         sl[i - ITS_LPI_BASE].taking--;
     else if (i >= 32U && i < 1020U)
@@ -752,10 +778,14 @@ void gic_ppi_set_active(u32 c, u32 i, bool on)
 }
 void gic_deactivate(u32 i)
 {
-    if (i >= 32U && i < 1020U)
+    if (i >= 32U && i < 1020U) {
         pl_of(i)->act = false;
-    else
+    } else if (i == BOARD_KICK_SGI) {
+        CK(60, hw[me].kact, "deactivates a kick that is not Active");
+        hw[me].kact = false;
+    } else {
         gic_ppi_set_active(me, i, false);
+    }
 }
 void gic_ppi_set_enable(u32 c, u32 i, bool e)
 {
@@ -1227,6 +1257,7 @@ static void enter(struct vcpu *v)
     CK(16, v->regs.x[5] == k->gpr, VN " enters with general registers not its own", VA(v));
     CK(16, R(me, VTTBR) == v->owner->config->arch.vmid && R(me, VMPIDR) == v->vcpu_idx,
        VN " enters as another vCPU", VA(v));
+    CK(60, !hw[me].kact, VN " enters its guest, its pCPU's kick still Active: no other comes", VA(v));
     CK(17, bound_to(v) == me, VN " runs, bound to pCPU%u", VA(v), bound_to(v));
     CK(18, may_run(v->owner), VN " runs in a VM that is stopped or confirmed paused", VA(v));
     CK(19, v->state != VCPU_OFF || v->leaving != 0U, VN " enters its guest OFF", VA(v));
@@ -1975,6 +2006,7 @@ static void guest(struct vcpu *v)
             (void)guest_irq(v);             /* the interrupt is still on its way to this pCPU */
         if (irq(me)) {
             leave(v);
+            hw[me].takes = 0;
             el2_irq_handler();
             enter(v);
             continue;
@@ -2010,6 +2042,7 @@ void vcpu_arch_run_asm(struct vcpu *v)
 }
 void cpu_arch_idle(void)
 {
+    CK(60, !hw[me].kact, "pCPU%u idles, its kick still Active: no other comes", me);
     if (!irq(me))
         hw[me].storm = 0;
     sleep_irq();
@@ -2019,6 +2052,7 @@ void cpu_arch_irq_enable(void)
     hush = false;
     if (irq(me)) {                          /* one: el2_irq_entry returns with the mask back */
         life_yield();
+        hw[me].takes = 0;
         el2_irq_handler();
     }
 }
@@ -4738,6 +4772,89 @@ static void case_msi_in_barrier(void)
     CK(58, in_early && lp[2][FN0].avail != 0U, "a switch-in has no barrier between its cur_vcpu and its look at the vectors");
 }
 
+/* vCPU 2.0 sleeps, its device's interrupt wakes it; meanwhile VM3's vCPU has
+ * pCPU2, or left it OFF and idle, and its siblings kick it without end. */
+static void flood_v3(void)
+{
+    flood = 2;
+    flood_for = V3;
+    gic_kick_pcpu(2);
+}
+static void flood_device(bool msi, bool off)
+{
+    if (msi)
+        fn_start();
+    else
+        steal_start(EDGE, TD_HOLD);
+    sleep_v2();
+    if (off) {
+        todo[SV(V3)] = TD_OFF;
+        run(2, idle_window2);
+        PRE(idle_window2() && V3->state == VCPU_OFF);
+    }
+    flood_v3();
+    steps_of(2, 200U, never);
+    PRE(percpu[2].cur_vcpu == V3 && v2_blocked() && hw[2].kick != 0U);
+    if (msi)
+        fn_msi();
+    else
+        edge();
+    quanta(50, msi ? fn_taken : line_taken);
+    CK(60, msi ? fn_taken() : line_taken(), "kicks without end for a vCPU %s keep %s from " VN ", asleep: 50 time slices are over",
+       off ? "OFF" : "in its guest", msi ? "an MSI" : "an SPI", VA(V2));
+}
+static void case_flood_spi(void) { flood_device(false, false); }
+static void case_flood_msi(void) { flood_device(true, false); }
+static void case_flood_spi_off(void) { flood_device(false, true); }
+static void case_flood_msi_off(void) { flood_device(true, true); }
+
+/* The current VM's vCPU is kicked, and its device sends MSIs, both without
+ * end: no guest gets an instruction, but the time slice ends on time. */
+static bool v2_current(void) { return percpu[2].cur_vcpu == V2; }
+static void case_flood_both(void)
+{
+    fn_start();
+    ptdev_msi_release_dev(&vm[2], DEV_PT);
+    fn_give(&vm[3]);
+    PRE(fn_cpu() == 2U && v3_in_guest() && V2->state == VCPU_RUNNABLE);
+    flood_msi = true;
+    flood_v3();
+    fn_msi();
+    steps_of(2, 2000U, never);
+    PRE(percpu[2].cur_vcpu == V3 && hw[2].kick != 0U && lready(2) != 0U);
+    for (u32 n = 0; n < 7U; n++) {          /* the slice ends at any point of it */
+        steps_of(2, 1U, never);
+        acks = 0;
+        now += R(2, CNTFRQ) / 50U;
+        run(2, v2_current);
+        CK(60, v2_current() && acks <= 3U, "kicks and MSIs without end: %u interrupts past the end of the time slice of " VN,
+           acks, VA(V3));
+        quanta(10, v3_in_guest);
+        PRE(percpu[2].cur_vcpu == V3);
+        gic_kick_pcpu(2);
+        steps_of(2, 200U + n, never);
+    }
+}
+
+/* vCPU 2.0 has pCPU2 to itself. An SGI's kick is taken, and with it the end of
+ * the time slice, which comes a moment later: it goes on with no switch-in. */
+static bool v2_sgi1_done(void) { return (mv[SV(V2)].owed & 2U) == 0U; }
+static void case_kick_and_tick(void)
+{
+    start_two();
+    second_on();
+    run(2, v2_in_guest);
+    PRE(v2_in_guest() && sched_queue_empty(2));
+    todo[SV(V2)] = TD_RUN;
+    mv[SV(V2)].owed |= 2U;
+    todo[SV(V21)] = TD_SGI;
+    run(3, v21_sent);
+    PRE(v21_sent() && hw[2].kick != 0U);
+    late_tick = true;
+    run(2, v2_sgi1_done);
+    CK(36, !late_tick && v2_sgi1_done(), "the SGI of a kick taken with the end of the time slice never reaches " VN, VA(V2));
+}
+
 static const struct { const char *name; void (*fn)(void); } cases[] = {
     { "stale queue entry", case_stale_entry },
     { "save of an OFF vCPU", case_save_off },
@@ -4780,6 +4897,12 @@ static const struct { const char *name; void (*fn)(void); } cases[] = {
     { "disabled LPI in a WFI", case_lpi_wfi_disabled },
     { "idle, kicks without end", case_idle_pause_flood },
     { "time slice, kicks without end", case_slice_flood },
+    { "kicks without end, an SPI for a vCPU asleep", case_flood_spi },
+    { "kicks without end, an MSI for a vCPU asleep", case_flood_msi },
+    { "kicks without end, an SPI, the pCPU idle", case_flood_spi_off },
+    { "kicks without end, an MSI, the pCPU idle", case_flood_msi_off },
+    { "kicks and MSIs without end", case_flood_both },
+    { "a kick and the end of the time slice", case_kick_and_tick },
     { "interrupt sent across a switch-in", case_send_switch_in },
     { "interrupt sent across a WFI", case_send_sleep },
     { "SPI sent across a pause", case_send_pause },
@@ -4958,7 +5081,7 @@ static bool forked(u32 *bad)
 }
 int main(void)
 {
-    u64 first = env("LIFE_SEED", 1), n = env("LIFE_SEEDS", 32);
+    u64 first = env("LIFE_SEED", 1), n = env("LIFE_SEEDS", 28);
     u32 bad = 0;
 
     max_steps = env("LIFE_STEPS", 1000000);

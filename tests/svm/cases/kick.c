@@ -34,11 +34,24 @@
  * set proves nothing. A first good set passes, two bad ones fail; one of
  * each, and the last of the three decides.
  *
+ * After these sets three more, of another kind: VM1's vCPU 0 sleeps in WFI
+ * with no timer, and only its device wakes it: the passed-through SPI, one
+ * edge after another, each made by vCPU 1 (GICD_ISPENDR) once the last one was
+ * taken. Meanwhile VM0's vCPU 0 has pCPU0 to itself, and vCPU 2-3 send to it.
+ * Among equal priorities QEMU's GIC takes the lowest INTID, the kick: an SPI
+ * waited 200 to 500 ms, and 2 to 9 came in a storm of 500 ms, not 48. One that
+ * is not held back waits for VM0's slice of 10 ms at the most, as the quiet
+ * windows show.
+ * A set is bad with a wait over 100 ms and less than half the interrupts of a
+ * quiet window: a host that stalls once does the first alone, and such a set
+ * tells as little as one with 40 ms in a quiet window.
+ *
  * Run: make test-qemu-kick   (in the `test` aggregate)
  */
 #include "../svm_lib.h"
 
 #define PSCI_CPU_ON_64  0xC4000003UL
+#define PSCI_CPU_OFF    0x84000002UL
 #define SETS            3UL
 #define FIRST_MS        200UL           /* after a VM's first instruction: all vCPUs are up by then */
 #define SET_MS          2750UL
@@ -48,12 +61,24 @@
 enum { QUIET1, THREE_ON_1, TWO_ON_2, PPI_ON_2, QUIET2, WINDOWS };
 static const struct { unsigned long at, len; } win[WINDOWS] = {     /* ms, in a set */
     { 0, 400 }, { 450, 400 }, { 900, 900 }, { 1850, 400 }, { 2300, 400 } };
+#define GICD            0x08000000UL
+#define SPI             100UL           /* BOARD_TEST_SPI, VM1's */
+#define WAIT_SET_MS     1200UL
+#define WAIT_MAX        100UL           /* ms, in the storm */
+#define WAIT_QUIET      40UL            /* ms, else the host is busy */
+enum { WQUIET1, WSTORM, WQUIET2, WAITS };
+static const struct { unsigned long at, len; } wwin[WAITS] = {      /* ms, in such a set */
+    { 0, 250 }, { 300, 500 }, { 900, 250 } };
 
 static volatile unsigned long sent[SETS][WINDOWS][4];   /* VM0: by vCPU */
 static volatile unsigned long ran[SETS][WINDOWS][2];    /* VM1: per mille, by vCPU */
 static volatile unsigned long reads[SETS][WINDOWS][2];  /* VM1: of CNTVCT per ms, by vCPU */
 static volatile unsigned long first;                    /* CNTVCT at this VM's first instruction */
 static volatile unsigned long over[4];                  /* sets a vCPU is done with */
+static volatile unsigned long wsent[SETS][4];           /* VM0: by vCPU, while VM1 waits */
+static volatile unsigned long taken, taken_at;          /* VM1: SPIs, CNTVCT at the last one */
+static volatile unsigned long all_waited;               /* VM1: vCPU 1 is done */
+static unsigned long waits[SETS][WAITS], longest[SETS][WAITS];  /* VM1: SPIs, CNTVCT ticks */
 static unsigned char stacks[4][0x2000] __attribute__((aligned(16), used));
 
 static unsigned long now(void)
@@ -73,6 +98,11 @@ static unsigned long ms(unsigned long n)
 static unsigned long start_of(unsigned long set, unsigned long w)
 {
     return first + ms(FIRST_MS + set * SET_MS + win[w].at);
+}
+
+static unsigned long wstart_of(unsigned long set, unsigned long w)
+{
+    return start_of(SETS, 0) + ms(200UL + set * WAIT_SET_MS + wwin[w].at);
 }
 
 static void put(const char *s, unsigned long v)
@@ -117,6 +147,85 @@ static void storms(unsigned long cpu)
     }
 }
 
+/* VM0's vCPU 2, 3: SGI 1 to vCPU 0 while VM1's vCPU 0 waits for its SPI */
+static void wait_storms(unsigned long cpu)
+{
+    for (unsigned long s = 0; s < SETS; s++) {
+        unsigned long t = wstart_of(s, WSTORM), n = 0;
+
+        while (now() < t)
+            ;
+        for (; now() < t + ms(wwin[WSTORM].len); n += 16UL)
+            for (int k = 0; k < 16; k++)
+                __asm__ volatile("msr ICC_SGI1R_EL1, %0\n\tisb" :: "r"((1UL << 24) | 1UL));
+        wsent[s][cpu] = n;
+        over[cpu] = SETS + s + 1UL;
+    }
+}
+
+/* VM1's vCPU 0: asleep but for the SPI, which it takes by hand */
+static void sleeper(void)
+{
+    unsigned long i;
+
+    __asm__ volatile("msr CNTV_CTL_EL0, xzr\n\tisb");
+    svm_gic_el1_init_timer_off();
+    *(volatile unsigned int *)(GICD + 0x80UL + 4UL * (SPI / 32UL)) = 1U << (SPI % 32UL);    /* IGROUPR */
+    *(volatile unsigned char *)(GICD + 0x400UL + SPI) = 0xA0U;
+    *(volatile unsigned long *)(GICD + 0x6000UL + 8UL * SPI) = 0UL;                         /* IROUTER: here */
+    *(volatile unsigned int *)(GICD + 0x100UL + 4UL * (SPI / 32UL)) = 1U << (SPI % 32UL);   /* ISENABLER */
+    while (all_waited == 0UL) {
+        __asm__ volatile("dsb sy\n\twfi\n\tmrs %0, ICC_IAR1_EL1" : "=r"(i));
+        if ((i & 0xFFFFFFUL) != SPI)
+            continue;
+        taken_at = now();
+        __asm__ volatile("dmb ish" ::: "memory");
+        taken = taken + 1UL;
+        __asm__ volatile("msr ICC_EOIR1_EL1, %0\n\tisb" :: "r"(i));
+    }
+    __asm__ volatile("dmb ish" ::: "memory");
+}
+
+/* one SPI for vCPU 0; how long till it is there. Lost: no more to do. */
+static unsigned long wake_sleeper(unsigned long end)
+{
+    unsigned long was = taken, t = now();
+
+    *(volatile unsigned int *)(GICD + 0x200UL + 4UL * (SPI / 32UL)) = 1U << (SPI % 32UL);   /* ISPENDR */
+    while (taken == was)
+        if (now() > end + ms(1000)) {
+            svm_puts("KICK1: CHECK FAILED an SPI never came, a second after the storm\n");
+            for (;;)
+                __asm__ volatile("wfi");
+        }
+    __asm__ volatile("dmb ish" ::: "memory");
+    return taken_at - t;
+}
+
+/* VM1's vCPU 1: vCPU 0's device */
+static void device(void)
+{
+    for (unsigned long s = 0; s < SETS; s++)
+        for (unsigned long w = 0; w < WAITS; w++) {
+            unsigned long t = wstart_of(s, w), end = t + ms(wwin[w].len);
+
+            while (now() < t)
+                ;
+            while (now() < end) {
+                unsigned long d = wake_sleeper(end);
+
+                waits[s][w]++;
+                longest[s][w] = d > longest[s][w] ? d : longest[s][w];
+                /* 1 to 3 ms, for it to sleep again, at any point of VM0's slice */
+                for (t = now() + ms(1) + (waits[s][w] % 7UL) * ms(1) / 3UL; now() < t; )
+                    ;
+            }
+        }
+    __asm__ volatile("dmb ish" ::: "memory");   /* the results first */
+    all_waited = 1UL;
+    (void)wake_sleeper(now());
+}
+
 /* VM1: the time it ran in each window, its timer line high */
 static void measure(unsigned long cpu)
 {
@@ -140,10 +249,15 @@ static void measure(unsigned long cpu)
 static void secondary_main(unsigned long arg) __attribute__((used, noreturn));
 static void secondary_main(unsigned long arg)           /* its index, + 4 for VM1 */
 {
-    if (arg < 4UL)
+    if (arg < 4UL) {
         storms(arg);
-    else
+        if (arg == 1UL)                         /* pCPU1 for VM1's vCPU 1 */
+            (void)svm_hvc(PSCI_CPU_OFF, 0);
+        wait_storms(arg);
+    } else {
         measure(arg - 4UL);
+        device();
+    }
     for (;;)
         __asm__ volatile("yield");
 }
@@ -181,6 +295,13 @@ static void vm0(void)
                 if (sent[s][w][i] < low)
                     low = sent[s][w][i];
     }
+    for (unsigned long s = 0; s < SETS; s++)
+        for (unsigned long i = 2; i < 4UL; i++) {
+            while (over[i] <= SETS + s)
+                ;                               /* busy: the target */
+            if (wsent[s][i] < low)
+                low = wsent[s][i];
+        }
     put("KICK0: began at ms ", first / ms(1));
     put("\nKICK0: fewest writes of a sender in a storm: ", low);
     svm_puts(low >= SENT_MIN ? "\nKICK0: every sender sent 1000 or more in each storm\n" :
@@ -216,12 +337,32 @@ static int verdict(unsigned long s)
     return busy ? 0 : bad ? 2 : 1;
 }
 
+/* the same of a set of waits */
+static int wait_verdict(unsigned long s)
+{
+    const unsigned long *l = longest[s], *n = waits[s];
+
+    svm_puts("KICK1: waits for an SPI, longest us");
+    for (int w = 0; w < WAITS; w++)
+        put(" ", l[w] * 1000UL / ms(1));
+    svm_puts(", taken");
+    for (int w = 0; w < WAITS; w++)
+        put(" ", n[w]);
+    svm_puts("\n");
+    if (l[WQUIET1] > ms(WAIT_QUIET) || l[WQUIET2] > ms(WAIT_QUIET))
+        return 0;
+    if (l[WSTORM] <= ms(WAIT_MAX))
+        return 1;
+    return n[WSTORM] * 2UL < n[WQUIET1] + n[WQUIET2] ? 2 : 0;   /* the quiet ones are 500 ms together */
+}
+
 static void vm1(void)
 {
-    int n[3] = { 0, 0, 0 };                     /* sets, by verdict */
+    int n[3] = { 0, 0, 0 }, k[3] = { 0, 0, 0 }; /* sets, by verdict */
 
     cpu_on(1UL, 5UL);
     measure(0UL);
+    sleeper();
     put("KICK1: began at ms ", first / ms(1));
     svm_puts("\n");
     for (unsigned long s = 0; s < SETS && n[1] <= n[2] && n[2] < 2; s++)
@@ -229,6 +370,11 @@ static void vm1(void)
     svm_puts(n[1] > n[2] ? "KICK1: its share of its quiet time or more in each storm\n" :
              n[2] > 1 ? "KICK1: CHECK FAILED under its share of its quiet time in a storm\n" :
                       "KICK1: CHECK FAILED environment: the host is too busy to tell\n");
+    for (unsigned long s = 0; s < SETS && k[1] <= k[2] && k[2] < 2; s++)
+        k[wait_verdict(s)]++;
+    svm_puts(k[1] > k[2] ? "KICK1: no SPI waited for the end of a storm\n" :
+             k[2] > 1 ? "KICK1: CHECK FAILED an SPI waited for the end of a storm\n" :
+                      "KICK1: CHECK FAILED environment: the host is too busy to tell the waits\n");
 }
 
 void SVM_ENTRY _start(void)
