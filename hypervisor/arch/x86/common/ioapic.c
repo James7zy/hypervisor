@@ -13,6 +13,7 @@
 static volatile u32 *io;        /* IOREGSEL at 0x00, IOWIN at 0x10 */
 static u32 base, npins;
 static u64 rte[IOAPIC_PINS_MAX];
+static u8 dest[IOAPIC_PINS_MAX];        /* its LAPIC: VT-d's format of rte[] has none */
 static struct spinlock lock = SPINLOCK_INIT;
 
 u64 x86_ioapic_rte(u32 pin, u8 apic_id, bool masked)
@@ -67,6 +68,7 @@ int x86_ioapic_route(u32 gsi, u8 apic_id)
     e = x86_iommu_rte((u32)pin, x86_ioapic_rte((u32)pin, apic_id, false));
     spin_lock(&lock);
     rte[pin] = e;
+    dest[pin] = apic_id;
     put((u32)pin);
     spin_unlock(&lock);
     return 0;
@@ -82,6 +84,16 @@ void x86_ioapic_mask(u32 gsi, bool masked)
     rte[pin] = (rte[pin] & ~RTE_MASKED) | (masked ? RTE_MASKED : 0U);
     put((u32)pin);
     spin_unlock(&lock);
+}
+
+void x86_ioapic_unmask_to(u32 gsi, u8 apic_id)
+{
+    int pin = pin_of(gsi);
+
+    if (pin >= 0 && dest[pin] == apic_id)
+        x86_ioapic_mask(gsi, false);
+    else
+        (void)x86_ioapic_route(gsi, apic_id);
 }
 
 bool x86_ioapic_masked(u32 gsi)

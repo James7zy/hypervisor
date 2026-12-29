@@ -388,7 +388,7 @@ int x86_vm_pt_assign(struct vm *m)
 }
 
 /* a passed-through PCI INTx -- level, active low -- goes to
- * the pCPU of the VM's vCPU0; edge sources are not offered, nor the ISA
+ * the pCPU of the VM's vCPU0, then to that of the last EOI; edge sources are not offered, nor the ISA
  * GSIs 0-15 (edge, active high: COM1's among them). Masked from its
  * arrival (lapic.c) until the guest EOIs the line. */
 int vm_arch_ptdev_bind(struct vm *m, u32 phys, u32 virt, bool level)
@@ -410,10 +410,13 @@ void vm_arch_ptdev_settle(struct vm *m, u32 gen)
     (void)m; (void)gen;
 }
 
+/* Called on the EOI's pCPU. A line still high interrupts at once: there, in
+ * the time of the vCPU that ended it. A sibling that ends it again and again
+ * would else take the time of whoever runs on vCPU0's pCPU. */
 void vm_arch_ptdev_eoi(struct vm *m, u32 phys)
 {
     (void)m;
-    x86_ioapic_mask(phys, false);
+    x86_ioapic_unmask_to(phys, x86_apic_id[current_vcpu_id()]);
 }
 
 /* ADR-0044: slot k is host vector X86_VEC_MSI + k on the pCPU of

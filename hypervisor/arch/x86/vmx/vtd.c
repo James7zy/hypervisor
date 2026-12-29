@@ -188,8 +188,9 @@ static void inval_all(void)
     spin_unlock(&qi_lock);
 }
 
-/* Forget every cached IRTE (global: a pin is routed at VM creation, an MSI
- * bound when a guest programs it; neither is hot). */
+/* Forget every cached IRTE (global: a pin is routed at VM creation and when
+ * a vCPU on another pCPU ends its interrupt, an MSI bound when a guest
+ * programs it; none is hot). */
 static void inval_iec(void)
 {
     spin_lock(&qi_lock);

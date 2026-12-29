@@ -16,6 +16,7 @@
 #include <iommu.h>
 #include <ptdev.h>
 #include <cpu.h>
+#include <percpu.h>
 #include "../../hypervisor/arch/x86/common/vendor.h"
 #include "../../hypervisor/arch/x86/common/vintr.h"
 #include "../../hypervisor/arch/x86/common/ioapic.h"
@@ -40,6 +41,8 @@ const struct vm_config vm_configs[NR_VMS] = {
 struct vm vm[NR_VMS];
 const char x86_virt_name[] = "SVM";
 u8 x86_apic_id[1];
+struct percpu percpu[NR_CPUS];
+struct percpu *x86_this_percpu = &percpu[0];
 void x86_ipi_print(void) {}
 
 int printk(const char *fmt, ...) { (void)fmt; return 0; }
@@ -54,6 +57,7 @@ int x86_boot_build(u8 *ram, const struct x86_boot_cfg *c) { (void)ram; boot = *c
 int x86_ioapic_mmio(struct mmio_access *a, void *ctx) { (void)a; (void)ctx; return -1; }
 int x86_ioapic_route(u32 gsi, u8 apic_id) { (void)gsi; (void)apic_id; return -1; }
 void x86_ioapic_mask(u32 gsi, bool masked) { (void)gsi; (void)masked; }
+void x86_ioapic_unmask_to(u32 gsi, u8 apic_id) { (void)gsi; (void)apic_id; }
 int x86_msi_pcpu(struct vm *m, u64 addr, u32 data) { (void)m; (void)addr; (void)data; return 0; }
 int ptdev_assign(struct vm *m, u32 phys, u32 virt, bool level)
 { (void)m; (void)phys; (void)virt; (void)level; return -1; }

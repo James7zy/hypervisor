@@ -109,8 +109,9 @@ void x86_iommu_init(void);
 /* ioapic.c: what pin `pin` of the I/O APIC holds for the redirection entry
  * `rte` (compatibility format). AMD-Vi: `rte` (the I/O APIC's requests are
  * not remapped). VT-d with interrupt remapping: the pin's IRTE is written
- * from `rte` and the remappable-format entry returned. Boot pCPU or VM
- * creation, not in an interrupt handler (it may wait for the IOMMU). */
+ * from `rte` and the remappable-format entry returned. Boot pCPU, VM
+ * creation or a guest's EOI (x86_ioapic_unmask_to), not in an interrupt
+ * handler (it may wait for the IOMMU). */
 u64 x86_iommu_rte(u32 pin, u64 rte);
 /* ADR-0044: remap MSI vector `idx` of passed-through function
  * `bdf`, binding slot k, to host `vector` on the pCPU with LAPIC ID
