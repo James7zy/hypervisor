@@ -74,6 +74,9 @@ const struct vm_config vm_configs[NR_VMS] = {
             /* siblings that kick each other, VM1 on two of their pCPUs
              * (tests/svm/cases/kick.c, tests/x86/guest/kick.c). */
             .vcpu_pcpu = {0, 1, 2, 3}, .nr_vcpus = 4,
+#elif defined(CONFIG_SVM_X86_STORM)
+            /* its device interrupts where VM1 runs (tests/x86/guest/storm.c). */
+            .vcpu_pcpu = {0, 2}, .nr_vcpus = 2, .arch.pt = BOARD_SVM_PT,
 #else
             .vcpu_pcpu = {0, 1}, .nr_vcpus = 2,
 #endif
@@ -123,6 +126,8 @@ const struct vm_config vm_configs[NR_VMS] = {
 #ifdef BOARD_SVM2_WAKE_PT
             BOARD_SVM2_WAKE_PT,     /* what VM1 sleeps for (tests/svm/cases/kick.c) */
 #endif
+#elif defined(CONFIG_SVM_X86_STORM)
+            .vcpu_pcpu = {0, 1}, .nr_vcpus = 2,
 #elif defined(CONFIG_SVM_XVM)
             /* Cross-VM isolation profile (M11 C T5): VM1 vCPU1 shares
              * pCPU0 with VM0 vCPU0 (tests/svm/cases/xvm.c). */

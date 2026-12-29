@@ -19,8 +19,8 @@
 #define BOARD_IO_REQ_IPA       0xFE000000UL
 
 #define BOARD_SVM_ENTRY        0x01000000UL
-#ifdef CONFIG_SVM_KICK
-/* tests/x86/guest/kick.c starts its APs: a SIPI names a page below 1 MB */
+#if defined(CONFIG_SVM_KICK) || defined(CONFIG_SVM_X86_STORM)
+/* tests/x86/guest/kick.c and storm.c start their APs: a SIPI names a page below 1 MB */
 #define BOARD_SVM_MEM_BASE     0x00000000UL
 #define BOARD_SVM_RAM_PA       0x60000000UL
 #define BOARD_SVM_MEM_SIZE     0x01200000UL
@@ -69,6 +69,11 @@
  * the edu device, its INTx on the guest's GSI 16, host GSI 20. */
 #ifdef CONFIG_X86_PT_TEST
 #define BOARD_SVM2_PT          { { 0x20U, 16U, BOARD_PCI_INTX_GSI(4U, 0U) } }
+#endif
+/* tests/x86/guest/storm.c (svm_x86_storm, the same machine): VM0 has the
+ * edu device. */
+#ifdef CONFIG_SVM_X86_STORM
+#define BOARD_SVM_PT           { { 0x20U, 16U, BOARD_PCI_INTX_GSI(4U, 0U) } }
 #endif
 /* make test-x86-dm (X86_PF_HOLDER=1, its q35 machine: igb behind root
  * port 0:9.0): VM1 holds the igb PF (2:0.0), seen at 0:9.0, on MSI only.

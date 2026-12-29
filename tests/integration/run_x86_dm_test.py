@@ -23,12 +23,14 @@ import argparse
 import base64
 import os
 import re
+import subprocess
 import sys
 import time
 
 sys.dont_write_bytecode = True
 from run_x86_linux_test import Qemu, qemu_argv, cmd, dm_launch, prompt, wdt_bound, wdt_expire, FORBIDDEN  # noqa: E402
 from run_x86_linux_test import apicv_on, cpu_hotplug, hotplug_ok, ipi_counts, guest_up, MON  # noqa: E402
+from run_x86_linux_test import APICV, VMX_OFF, apicv_layers, monitor  # noqa: E402
 from run_x86_linux_test import hv_sched, topology  # noqa: E402
 from run_linux_xvm_test import MSIX_CMD, MSIX_OK, msix_check, msix_rows_ok, trace_lpis  # noqa: E402
 from run_linux_xvm_test import blocked_io, dm_says  # noqa: E402
@@ -1093,15 +1095,28 @@ def vm2_net(q, kib=256, tap=True):
     return f"ping 3/3 both ways over virtio-net (00:03.0) and tap0; {kib} KiB each way by nc, md5 {up[1][:8]} / {down[1][:8]}"
 
 
-def run(log, vmx=False):
+def pi_sent():
+    """The hypervisor's count of posted-interrupt notifications sent, per pCPU,
+    from its memory: with posted interrupts off it prints none."""
+    nm = subprocess.run(["nm", os.environ["X86_HV_ELF"]], capture_output=True, text=True, check=True).stdout
+    addr = re.search(r"^([0-9a-f]+) \w x86_pi_sent$", nm, re.M)[1]
+    out = monitor(f"xp /4wd 0x{addr}")
+    sent = [int(x) for line in re.findall(rf"^0*{addr.lstrip('0')}:(.*)$", out, re.M) for x in line.split()]
+    assert len(sent) == 4, out
+    return sent
+
+
+def run(log, vmx=False, off=()):
     name = "VMX" if vmx else "SVM"
-    q = Qemu(log, qemu_argv(pt=True, vmx=vmx), dict(os.environ))
+    on = apicv_layers(off)
+    posted = vmx and APICV[2] in on
+    q = Qemu(log, qemu_argv(pt=True, vmx=vmx, off=off), dict(os.environ))
     try:
         q.wait(r"^\[hv\] vuart: .* registered\n", 30)
         # q35's MCFG: the igb's SR-IOV capability (0x160) read through the
         # ECAM; the igb is VM1's
         assert "x86: PCI ECAM at 0xb0000000, buses 0-255\n" in q.transcript, "no ECAM"
-        assert apicv_on(name, q.transcript), "VMX on: not exactly the APICv layers"
+        assert apicv_on(name, q.transcript, on), f"VMX on: not exactly {on}"
         assert re.search(r"PCI: 2:0\.0 SR-IOV, 8 VFs\n", q.transcript), "igb's SR-IOV not found"
         vf = vf_bars(q.transcript)
         assert sorted(vf) == [0, 3] and vf_bars_ok(vf), vf
@@ -1184,9 +1199,9 @@ def run(log, vmx=False):
         # poweroff: the DM destroys VM2 and exits 0.
         q.send("busybox poweroff -f\n")
         q.wait(rf"\[hv\] {name}: VM2 power-off \(S5\) - stopping all vCPUs\n", 30)
-        ipis = ipi_counts(name, q.transcript)
+        ipis = ipi_counts(name, q.transcript, posted)
         assert ipis, "no IPI counters" + (", no notification sent or most taken in the host"
-                                          if name == "VMX" else "")
+                                          if posted else ", or posted interrupts counted" if vmx else "")
         print("IPIs per pCPU (kicks, ticks, posted sent, host): " +
               ", ".join(f"pCPU{c} {v}" for c, v in sorted(ipis.items())), flush=True)
         q.focus(0)
@@ -1628,6 +1643,9 @@ def run(log, vmx=False):
         print(pf, flush=True)
         print(vflend, flush=True)
         print(sriov, flush=True)
+        sent = pi_sent()
+        assert (sum(sent) > 0) == posted, f"posted interrupts {'on' if posted else 'off'}, sent {sent}"
+        print(f"posted interrupts {'on' if posted else 'off'}: sent per pCPU {sent}", flush=True)
         print("x86 DM PASS", flush=True)
     finally:
         q.close()
@@ -1638,9 +1656,13 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--self-test", action="store_true")
     parser.add_argument("--vmx", action="store_true")
+    parser.add_argument("--vmx-off", default="", metavar="LIST", help="as run_x86_linux_test.py's")
     parser.add_argument("--log", default="build/x86-dm-gate.log")
     args = parser.parse_args()
+    off = tuple(o for o in args.vmx_off.split(",") if o)
+    if any(o not in VMX_OFF for o in off) or (off and not args.vmx):
+        parser.error(f"--vmx-off: with --vmx, from {','.join(VMX_OFF)}")
     if args.self_test:
         self_test()
     else:
-        run(args.log, args.vmx)
+        run(args.log, args.vmx, off)

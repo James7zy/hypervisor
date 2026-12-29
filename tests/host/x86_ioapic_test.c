@@ -2,7 +2,8 @@
 /* the host I/O APIC driver against a fake register window --
  * the redirection entry's encoding, every pin masked at init, a route
  * unmasked, the mask on arrival and the unmask on the guest's EOI keeping
- * the route, and the GSI <-> vector mapping. A route is
+ * the route, or moving it to the pCPU that ends the interrupt, and the
+ * GSI <-> vector mapping. A route is
  * what the IOMMU backend makes of the entry (x86_iommu_rte). */
 #include "host_test.h"
 #include "../../hypervisor/arch/x86/common/ioapic.h"
@@ -15,9 +16,13 @@ int tests_failed;
  * whose entry it is), AMD-Vi's identity otherwise. */
 static bool remap;
 static u32 rte_calls;
+static u64 rte_last;
+/* weak: a driver without it fails its check, not the link */
+void x86_ioapic_unmask_to(u32 gsi, u8 apic_id) __attribute__((weak));
 u64 x86_iommu_rte(u32 pin, u64 rte)
 {
     rte_calls++;
+    rte_last = rte;
     return remap ? ((rte & 0x1A0FFULL) | (1ULL << 48) | ((u64)pin << 49) | 0x800U) : rte;
 }
 
@@ -80,11 +85,45 @@ static void test_route(void)
     TEST_ASSERT(x86_ioapic_gsi(0x44) == 44);
 }
 
+/* Unmasked for the LAPIC that ends the interrupt: a new target is a new
+ * route (VT-d: the destination is in the pin's entry), the same one is not. */
+static void test_unmask_to(void)
+{
+    win[4] = 0x00170011U;
+    x86_ioapic_init((u64)(uintptr_t)win, 0);
+    TEST_ASSERT(x86_ioapic_unmask_to != NULL);
+    if (x86_ioapic_unmask_to == NULL)
+        return;
+    for (u32 r = 0; r < 2U; r++) {
+        remap = r != 0U;
+        TEST_ASSERT(x86_ioapic_route(20, 3) == 0);
+        rte_calls = 0U;
+        x86_ioapic_mask(20, true);
+        x86_ioapic_unmask_to(20, 3);
+        TEST_ASSERT(rte_calls == 0U && !x86_ioapic_masked(20));
+        TEST_ASSERT(win[0] == 0x10U + 40U && win[4] == (remap ? 0xA844U : 0xA044U));
+        x86_ioapic_mask(20, true);
+        x86_ioapic_unmask_to(20, 7);
+        TEST_ASSERT(rte_calls == 1U && rte_last == (0xA044ULL | (7ULL << 56)) && !x86_ioapic_masked(20));
+        x86_ioapic_mask(20, true);              /* and it is the new target's from now on */
+        x86_ioapic_unmask_to(20, 7);
+        TEST_ASSERT(rte_calls == 1U && !x86_ioapic_masked(20));
+        TEST_ASSERT(x86_ioapic_route(20, 3) == 0 && rte_calls == 2U);
+        x86_ioapic_mask(20, true);              /* a bind moves it back */
+        x86_ioapic_unmask_to(20, 7);
+        TEST_ASSERT(rte_calls == 3U && rte_last >> 56 == 7U);
+    }
+    remap = false;
+    x86_ioapic_unmask_to(24, 0);                /* past its pins */
+    TEST_ASSERT(x86_ioapic_masked(24) && x86_ioapic_masked(21));
+}
+
 int main(void)
 {
     test_none();
     test_rte();
     test_route();
+    test_unmask_to();
     printf("x86_ioapic %s (%d assertions)\n", tests_failed ? "FAIL" : "PASS", tests_run);
     return tests_failed != 0;
 }

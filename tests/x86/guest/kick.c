@@ -34,11 +34,8 @@
  * Both VMs power off at the end, which ends QEMU.
  * Run: make test-x86 [X86=vmx]
  */
-typedef unsigned char u8;
-typedef unsigned int u32;
-typedef unsigned long u64;
+#include "smp.h"
 
-#define MS          3000000UL       /* TSC cycles, at a nominal 3 GHz */
 #define SETS        3UL
 #define FIRST_MS    300UL           /* after a VM's first instruction: all vCPUs are up by then */
 #define WINDOW_MS   450UL
@@ -46,19 +43,11 @@ typedef unsigned long u64;
 #define FINE        (MS / 2000UL)   /* 0.5 us */
 #define SENT_MIN    1000UL
 #define SHARE       60U             /* per cent */
-#define AP_PAGE     0x8000UL        /* below 1 MB, for the SIPI's vector */
 #define ICR_FIXED   0x40U
 #define ICR_NMI     0x400U
-#define ICR_INIT    0x4500U
-#define ICR_SIPI    (0x4600U | (u32)(AP_PAGE >> 12))
-#define HC_VM_QUERY 0x100UL
-#define STR_(x)     #x
-#define STR(x)      STR_(x)
-#define HYPERCALL   STR(vmmcall)    /* VMX: built with -Dvmmcall=vmcall */
 enum { QUIET1, FIXED3, FIXED2, NMI2, PARKED, INITS, QUIET2, WINDOWS };
 static const u32 at_ms[WINDOWS] = { 0, 500, 1000, 1500, 2000, 2500, 3100 };     /* in a set */
 
-extern const u8 ap16[], ap16_end[];
 static volatile u64 first;                      /* TSC at this VM's first instruction */
 static volatile u32 service_vm;                 /* 1 in VM0 */
 static volatile u64 over[4];                    /* sets a vCPU is done with */
@@ -69,77 +58,7 @@ static volatile u32 ran[SETS][WINDOWS][2];      /* VM1: per mille of the window,
 static volatile u32 fine[SETS][WINDOWS][2];     /* ... undisturbed */
 static volatile u32 longest[SETS][WINDOWS][2];  /* ... the longest step, in 0.1 ms */
 
-static inline u64 now(void)
-{
-    u32 a, d;
-
-    __asm__ volatile("lfence; rdtsc" : "=a"(a), "=d"(d));
-    return (u64)d << 32 | a;
-}
-static inline void wrmsr(u32 m, u64 v)
-{
-    __asm__ volatile("wrmsr" :: "c"(m), "a"((u32)v), "d"((u32)(v >> 32)) : "memory");
-}
-static inline u64 rdmsr(u32 m)
-{
-    u32 a, d;
-
-    __asm__ volatile("rdmsr" : "=a"(a), "=d"(d) : "c"(m));
-    return (u64)d << 32 | a;
-}
-static inline void outb(unsigned short port, u8 v) { __asm__ volatile("outb %0, %1" :: "a"(v), "Nd"(port)); }
-static u64 query(u64 id, u64 *val)              /* HC_VM_QUERY */
-{
-    u64 rc;
-
-    __asm__ volatile(HYPERCALL : "=a"(rc), "+D"(id) : "a"(HC_VM_QUERY), "S"(0UL) : "rcx", "rdx", "memory");
-    *val = id;
-    return rc;
-}
-static void power_off(void) { outb(0x600, (5U << 2) | (1U << 5)); }     /* sysoff.S */
-
-static void icr(u32 dst, u32 lo) { wrmsr(0x830U, (u64)dst << 32 | lo); }
-static void x2apic_on(void)
-{
-    wrmsr(0x1BU, rdmsr(0x1BU) | 0x400U);
-    wrmsr(0x80FU, 0x1FFU);
-}
-static void wait_until(u64 t)
-{
-    while (now() < t)
-        __asm__ volatile("pause");
-}
 static u64 start_of(u64 set, u32 w) { return first + (FIRST_MS + set * SET_MS + at_ms[w]) * MS; }
-
-static void puts_(const char *s)
-{
-    while (*s != '\0')
-        outb(0x3F8, (u8)*s++);
-}
-static void put(const char *s, u64 v)
-{
-    char b[21];
-    u32 i = sizeof(b) - 1U;
-
-    b[i] = '\0';
-    do {
-        b[--i] = (char)('0' + v % 10U);
-        v /= 10U;
-    } while (v != 0U);
-    puts_(s);
-    puts_(&b[i]);
-}
-static void start_aps(u32 n)
-{
-    volatile u8 *d = (volatile u8 *)AP_PAGE;
-
-    for (const u8 *p = ap16; p < ap16_end; )
-        *d++ = *p++;
-    for (u32 i = 1; i < n; i++) {
-        icr(i, ICR_INIT);
-        icr(i, ICR_SIPI);
-    }
-}
 
 /* ---- VM0 -------------------------------------------------------------- */
 static void send(u32 w, u32 k)

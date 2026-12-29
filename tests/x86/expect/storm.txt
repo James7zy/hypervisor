@@ -1,0 +1,6 @@
+STORM0: 150 single INTx: lost 0
+STORM0: done
+[vm1] STORM1: a storm leaves VM1 its time
+!CHECK FAILED
+!STORM0: environment
+!vCPU parked
